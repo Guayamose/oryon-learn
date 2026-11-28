@@ -45,7 +45,8 @@ const REG = {
   c: [CX, CYY - 1],
 } as const;
 
-export default function XorSynergy() {
+export default function XorSynergy({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const uid = useId().replace(/:/g, '');
   const [sys, setSys] = useState<SystemKey>('xor');
@@ -54,20 +55,20 @@ export default function XorSynergy() {
   const P = makeXyz(sys, eps);
   const A = atoms(P);
   const synergy = -A.c;
-  const desc = SYSTEMS.find((s) => s.value === sys)!.desc;
+  const desc = en ? ({ xor: '$X, Y$ are independent uniform bits and $Z = X \\oplus Y$, flipped with probability $\\varepsilon$.', and: '$X, Y$ are independent uniform bits and $Z = X \\wedge Y$, flipped with probability $\\varepsilon$.', cadena: '$X$ is a uniform bit; $Y$ is $X$ flipped with probability $\\varepsilon$ and $Z$ is $Y$ flipped with probability $\\varepsilon$.', causa: '$Z$ is a uniform bit; $X$ and $Y$ are copies of $Z$, each flipped with probability $\\varepsilon$.' } as const)[sys] : SYSTEMS.find((s) => s.value === sys)!.desc;
 
   const msg =
     A.c < -0.005
       ? {
           tone: 'warn' as const,
-          text: `La región central vale $I(X;Y;Z) = ${f2(A.c, 2)}$ bits: es negativa. $X$ e $Y$ juntas dicen sobre $Z$ ${f2(synergy, 2)} bits más que la suma de lo que dicen por separado. Condicionar en $Z$ crea dependencia: $I(X;Y) = ${f2(A.Ixy, 2)}$ pero $I(X;Y\\mid Z) = ${f2(A.axy, 2)}$.`,
+          text: en ? `The central region is $I(X;Y;Z) = ${f2(A.c, 2)}$ bits: negative. Together $X$ and $Y$ reveal ${f2(synergy, 2)} bits more about $Z$ than the sum of their separate contributions. Conditioning on $Z$ creates dependence: $I(X;Y) = ${f2(A.Ixy, 2)}$ but $I(X;Y\\mid Z) = ${f2(A.axy, 2)}$.` : `La región central vale $I(X;Y;Z) = ${f2(A.c, 2)}$ bits: es negativa. $X$ e $Y$ juntas dicen sobre $Z$ ${f2(synergy, 2)} bits más que la suma de lo que dicen por separado. Condicionar en $Z$ crea dependencia: $I(X;Y) = ${f2(A.Ixy, 2)}$ pero $I(X;Y\\mid Z) = ${f2(A.axy, 2)}$.`,
         }
       : A.c > 0.005
         ? {
             tone: 'good' as const,
-            text: `La región central vale $I(X;Y;Z) = ${f2(A.c, 2)}$ bits: redundancia. Lo que $X$ e $Y$ dicen sobre $Z$ se solapa, y condicionar en $Z$ reduce la dependencia: $I(X;Y) = ${f2(A.Ixy, 2)}$ y $I(X;Y\\mid Z) = ${f2(A.axy, 2)}$.`,
+            text: en ? `The central region is $I(X;Y;Z) = ${f2(A.c, 2)}$ bits: redundancy. What $X$ and $Y$ reveal about $Z$ overlaps, and conditioning on $Z$ reduces dependence: $I(X;Y) = ${f2(A.Ixy, 2)}$ and $I(X;Y\\mid Z) = ${f2(A.axy, 2)}$.` : `La región central vale $I(X;Y;Z) = ${f2(A.c, 2)}$ bits: redundancia. Lo que $X$ e $Y$ dicen sobre $Z$ se solapa, y condicionar en $Z$ reduce la dependencia: $I(X;Y) = ${f2(A.Ixy, 2)}$ y $I(X;Y\\mid Z) = ${f2(A.axy, 2)}$.`,
           }
-        : { tone: 'info' as const, text: 'La región central es cero: lo que $X$ e $Y$ aportan sobre $Z$ se suma exactamente, sin redundancia ni sinergia.' };
+        : { tone: 'info' as const, text: en ? 'The central region is zero: the information $X$ and $Y$ provide about $Z$ adds exactly, without redundancy or synergy.' : 'La región central es cero: lo que $X$ e $Y$ aportan sobre $Z$ se suma exactamente, sin redundancia ni sinergia.' };
 
   const regionFill = (v: number, kind: 'ent' | 'pair' | 'c') => {
     if (kind === 'c') return v < 0 ? COL_NEG : COL_POS;
@@ -106,23 +107,23 @@ export default function XorSynergy() {
   const rows: { label: string; segs: { v: number; color: string }[]; total: number }[] = [
     { label: 'I(X;Z)', segs: [{ v: A.Ixz, color: 'var(--viz-1)' }], total: A.Ixz },
     { label: 'I(Y;Z)', segs: [{ v: A.Iyz, color: 'var(--viz-3)' }], total: A.Iyz },
-    { label: 'por separado', segs: [{ v: A.Ixz, color: 'var(--viz-1)' }, { v: A.Iyz, color: 'var(--viz-3)' }], total: A.Ixz + A.Iyz },
-    { label: 'I(X,Y;Z) juntas', segs: [{ v: A.IxyZ, color: 'var(--viz-5)' }], total: A.IxyZ },
+    { label: en ? 'separately' : 'por separado', segs: [{ v: A.Ixz, color: 'var(--viz-1)' }, { v: A.Iyz, color: 'var(--viz-3)' }], total: A.Ixz + A.Iyz },
+    { label: en ? 'I(X,Y;Z) together' : 'I(X,Y;Z) juntas', segs: [{ v: A.IxyZ, color: 'var(--viz-5)' }], total: A.IxyZ },
     { label: 'I(X;Z|Y)', segs: [{ v: A.axz, color: 'var(--viz-2)' }], total: A.axz },
   ];
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setSys('xor');
         setEps(0);
       }}
-      hint="Elige un sistema y sube el ruido. Observa qué región del diagrama cambia de signo y cómo se separan «por separado» y «juntas» en las barras de la derecha."
+      hint={en ? 'Choose a system and increase noise. Observe which diagram region changes sign and how “separately” and “together” differ in the bars on the right.' : 'Elige un sistema y sube el ruido. Observa qué región del diagrama cambia de signo y cómo se separan «por separado» y «juntas» en las barras de la derecha.'}
       controls={
         <>
-          <Select label="Sistema" value={sys} onChange={setSys} options={SYSTEMS.map((s) => ({ value: s.value, label: s.label }))} />
-          <Slider label="Ruido ε" value={eps} min={0} max={0.5} step={0.01} onChange={setEps} format={(v) => f2(v, 2)} />
+          <Select label={en ? 'System' : 'Sistema'} value={sys} onChange={setSys} options={SYSTEMS.map((s, i) => ({ value: s.value, label: en ? ['XOR: Z = X ⊕ Y', 'AND (collider): Z = X ∧ Y', 'Markov chain: X → Y → Z', 'Common cause: X ← Z → Y'][i] : s.label }))} />
+          <Slider label={en ? 'Noise ε' : 'Ruido ε'} value={eps} min={0} max={0.5} step={0.01} onChange={setEps} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
@@ -132,7 +133,7 @@ export default function XorSynergy() {
           <Readout label="$I(Y;Z)$" value={f2(A.Iyz, 3)} color="var(--viz-3)" />
           <Readout label="$I(X,Y;Z)$" value={f2(A.IxyZ, 3)} color="var(--viz-5)" />
           <Readout label="$I(X;Z\mid Y)$" value={f2(A.axz, 3)} color="var(--viz-2)" />
-          <Readout label="$I(X;Y;Z)$ = región central" value={sgn(A.c, 3)} color={A.c < -0.005 ? COL_NEG : COL_POS} emphasis />
+          <Readout label={en ? '$I(X;Y;Z)$ = central region' : '$I(X;Y;Z)$ = región central'} value={sgn(A.c, 3)} color={A.c < -0.005 ? COL_NEG : COL_POS} emphasis />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -142,7 +143,7 @@ export default function XorSynergy() {
       <RichText text={desc} />
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem', alignItems: 'center', marginTop: '0.3rem' }}>
         <div style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 420, margin: '0 auto' }} role="img" aria-label="Diagrama de información de tres variables con las siete regiones">
+          <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 420, margin: '0 auto' }} role="img" aria-label={en ? 'Three-variable information diagram with seven regions' : 'Diagrama de información de tres variables con las siete regiones'}>
             <defs>
               {(['x', 'y', 'z'] as const).map((k) => (
                 <clipPath key={k} id={id('clip-' + k)}>
@@ -188,9 +189,9 @@ export default function XorSynergy() {
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 420, margin: '0 auto' }} role="img" aria-label="Barras con la información sobre Z que aportan X, Y por separado y juntas, y las probabilidades de los ocho resultados">
+          <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 420, margin: '0 auto' }} role="img" aria-label={en ? 'Bars for information about Z from X and Y separately and together, and probabilities of eight outcomes' : 'Barras con la información sobre Z que aportan X, Y por separado y juntas, y las probabilidades de los ocho resultados'}>
             <text x={4} y={16} fontSize={12} fill="var(--ink-2)">
-              Información sobre Z, en bits
+              {en ? 'Information about Z, in bits' : 'Información sobre Z, en bits'}
             </text>
             {[0, 1, 2].map((b) => (
               <g key={b}>
@@ -246,10 +247,10 @@ export default function XorSynergy() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: '$H(\\cdot\\mid\\text{resto})$', color: COL_ENT, kind: 'area' },
-            { label: '$I(\\cdot\\,;\\cdot\\mid\\text{resto})$', color: COL_PAIR, kind: 'area' },
+            { label: en ? '$H(\\cdot\\mid\\text{rest})$' : '$H(\\cdot\\mid\\text{resto})$', color: COL_ENT, kind: 'area' },
+            { label: en ? '$I(\\cdot\\,;\\cdot\\mid\\text{rest})$' : '$I(\\cdot\\,;\\cdot\\mid\\text{resto})$', color: COL_PAIR, kind: 'area' },
             { label: '$I(X;Y;Z) \\ge 0$', color: COL_POS, kind: 'area' },
-            { label: '$I(X;Y;Z) < 0$ (sinergia)', color: COL_NEG, kind: 'area' },
+            { label: en ? '$I(X;Y;Z) < 0$ (synergy)' : '$I(X;Y;Z) < 0$ (sinergia)', color: COL_NEG, kind: 'area' },
           ]}
         />
       </div>

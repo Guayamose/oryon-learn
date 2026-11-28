@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, useNarrow } from '@/widgets/kit';
 
@@ -70,7 +72,10 @@ function refines(b: number[], a: number[]): boolean {
 
 const atomColor = (i: number) => `var(--viz-${(i % 8) + 1})`;
 
-export default function SigmaInformation() {
+export default function SigmaInformation({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const obsLabel = (id: string) => en ? ({none:'nothing',x1:'first',x12:'first 2',x123:'all 3',sum:'number of heads',par:'heads parity',x3:'third only'} as Record<string,string>)[id] : OBS.find(o=>o.id===id)!.label;
+  const eventsEn = ['first is heads','second is heads','third is heads','first 2 match','first and third match','at least 2 heads','exactly 1 heads','even number of heads','no heads','all three equal'];
   const [obsId, setObsId] = useState('x12');
   const [cmpId, setCmpId] = useState('x1');
   const [omega, setOmega] = useState(5);
@@ -115,9 +120,9 @@ export default function SigmaInformation() {
   });
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
-      hint="Elige qué observas y pulsa un resultado como «verdad». Las celdas del mismo color son indistinguibles para el observador; solo los sucesos que son unión de celdas están decididos."
+      hint={en?'Choose what you observe and select an outcome as truth. Cells of the same color are indistinguishable to the observer; only events that are unions of cells are decided.':'Elige qué observas y pulsa un resultado como «verdad». Las celdas del mismo color son indistinguibles para el observador; solo los sucesos que son unión de celdas están decididos.'}
       onReset={() => {
         setObsId('x12');
         setCmpId('x1');
@@ -125,30 +130,30 @@ export default function SigmaInformation() {
       }}
       controls={
         <>
-          <Segmented label="Lo que observas" value={obsId} onChange={setObsId} options={OBS.map((o) => ({ value: o.id, label: o.label }))} />
+          <Segmented label={en?'What you observe':'Lo que observas'} value={obsId} onChange={setObsId} options={OBS.map((o) => ({ value: o.id, label: obsLabel(o.id) }))} />
           <Segmented
-            label="Comparar con"
+            label={en?'Compare with':'Comparar con'}
             value={cmpId}
             onChange={setCmpId}
-            options={OBS.map((o) => ({ value: o.id, label: o.label }))}
+            options={OBS.map((o) => ({ value: o.id, label: obsLabel(o.id) }))}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="átomos $k$ de la partición" value={String(k)} emphasis />
-          <Readout label="sucesos de $\mathcal{F} = 2^k$" value={String(size)} emphasis />
-          <Readout label="resultados que siguen posibles" value={`${compatible.length} de 8: ${compatible.join(', ')}`} />
-          <Readout label="sucesos de la lista decididos" value={`${nDecided} de ${EVENTS.length}`} />
+          <Readout label={en?'partition atoms $k$':'átomos $k$ de la partición'} value={String(k)} emphasis />
+          <Readout label={en?'events in $\\mathcal{F} = 2^k$':'sucesos de $\\mathcal{F} = 2^k$'} value={String(size)} emphasis />
+          <Readout label={en?'outcomes still possible':'resultados que siguen posibles'} value={`${compatible.length} ${en?'of':'de'} 8: ${compatible.join(', ')}`} />
+          <Readout label={en?'listed events decided':'sucesos de la lista decididos'} value={`${nDecided} ${en?'of':'de'} ${EVENTS.length}`} />
           {cmp && cmp.id !== obs.id && (
             <Callout tone={sub || sup ? 'good' : 'warn'}>
               <RichText
                 text={
                   sub
-                    ? `$\\sigma$ de «${obs.label}» $\\subseteq$ $\\sigma$ de «${cmp.label}»: observar «${cmp.label}» revela todo lo que revelaba «${obs.label}» (${size} $\\le$ ${2 ** kc} sucesos).`
+                    ? en?`$\\sigma$ of “${obsLabel(obs.id)}” $\\subseteq$ $\\sigma$ of “${obsLabel(cmp.id)}”: observing “${obsLabel(cmp.id)}” reveals everything “${obsLabel(obs.id)}” revealed (${size} $\\le$ ${2 ** kc} events).`:`$\\sigma$ de «${obs.label}» $\\subseteq$ $\\sigma$ de «${cmp.label}»: observar «${cmp.label}» revela todo lo que revelaba «${obs.label}» (${size} $\\le$ ${2 ** kc} sucesos).`
                     : sup
-                      ? `$\\sigma$ de «${cmp.label}» $\\subseteq$ $\\sigma$ de «${obs.label}»: lo observado ahora es más fino.`
-                      : `Ninguna contiene a la otra: «${obs.label}» y «${cmp.label}» revelan informaciones distintas, no comparables. No forman una filtración.`
+                      ? en?`$\\sigma$ of “${obsLabel(cmp.id)}” $\\subseteq$ $\\sigma$ of “${obsLabel(obs.id)}”: the current observation is finer.`:`$\\sigma$ de «${cmp.label}» $\\subseteq$ $\\sigma$ de «${obs.label}»: lo observado ahora es más fino.`
+                      : en?`Neither contains the other: “${obsLabel(obs.id)}” and “${obsLabel(cmp.id)}” reveal distinct, incomparable information. They do not form a filtration.`:`Ninguna contiene a la otra: «${obs.label}» y «${cmp.label}» revelan informaciones distintas, no comparables. No forman una filtración.`
                 }
               />
             </Callout>
@@ -159,11 +164,11 @@ export default function SigmaInformation() {
       <div style={{ minWidth: 0, display: 'grid', gap: '0.7rem' }}>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.3rem' }}>
-            <RichText text="Espacio muestral $\Omega$ de tres lanzamientos (C = cara, X = cruz). Cada color es un átomo de la σ-álgebra que genera lo observado." />
+            <RichText text={en?'Sample space $\\Omega$ for three tosses (C = heads, X = tails). Each color is an atom of the σ-algebra generated by the observation.':'Espacio muestral $\\Omega$ de tres lanzamientos (C = cara, X = cruz). Cada color es un átomo de la σ-álgebra que genera lo observado.'} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: `repeat(${narrow ? 4 : 8}, minmax(0, 1fr))`, gap: '0.4rem' }}>
             {OUTCOMES.map((w, i) => (
-              <button key={w} type="button" onClick={() => setOmega(i)} style={cardStyle(i)} aria-pressed={i === omega} aria-label={`Resultado ${w}, átomo ${atoms[i] + 1}`}>
+              <button key={w} type="button" onClick={() => setOmega(i)} style={cardStyle(i)} aria-pressed={i === omega} aria-label={`${en?'Outcome':'Resultado'} ${w}, ${en?'atom':'átomo'} ${atoms[i] + 1}`}>
                 <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 650, fontSize: '0.92rem', letterSpacing: '0.04em' }}>{w}</div>
                 <div style={{ fontSize: '0.7rem', color: 'var(--ink-2)', marginTop: 1 }}>A{atoms[i] + 1}</div>
               </button>
@@ -173,7 +178,7 @@ export default function SigmaInformation() {
 
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.3rem' }}>
-            <RichText text={`Si el resultado real es **${OUTCOMES[omega]}**, ¿qué sucesos puedes afirmar o negar viendo solo lo observado?`} />
+            <RichText text={en?`If the actual outcome is **${OUTCOMES[omega]}**, which events can you affirm or deny from the observation alone?`:`Si el resultado real es **${OUTCOMES[omega]}**, ¿qué sucesos puedes afirmar o negar viendo solo lo observado?`} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.35rem' }}>
             {EVENTS.map((e, i) => {
@@ -196,7 +201,7 @@ export default function SigmaInformation() {
                     minWidth: 0,
                   }}
                 >
-                  <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{e.label}</span>
+                  <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{en?eventsEn[i]:e.label}</span>
                   <span
                     style={{
                       flex: 'none',
@@ -207,7 +212,7 @@ export default function SigmaInformation() {
                       border: `1px solid ${d ? (val ? 'var(--viz-3)' : 'var(--viz-8)') : 'var(--line)'}`,
                     }}
                   >
-                    {d ? (val ? 'sí' : 'no') : '¿?'}
+                    {d ? (val ? (en?'yes':'sí') : 'no') : '¿?'}
                   </span>
                 </div>
               );
@@ -217,7 +222,7 @@ export default function SigmaInformation() {
 
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.3rem' }}>
-            <RichText text="La filtración «primeros $t$ lanzamientos»: cada σ-álgebra contiene a la anterior." />
+            <RichText text={en?'The filtration “first $t$ tosses”: each σ-algebra contains the previous one.':'La filtración «primeros $t$ lanzamientos»: cada σ-álgebra contiene a la anterior.'} />
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.35rem' }}>
             {CHAIN.map((c, j) => {
@@ -238,7 +243,7 @@ export default function SigmaInformation() {
                       cursor: 'pointer',
                     }}
                   >
-                    <RichText text={`$${c.t}$ · ${2 ** (2 ** j)} sucesos`} />
+                    <RichText text={`$${c.t}$ · ${2 ** (2 ** j)} ${en?'events':'sucesos'}`} />
                   </button>
                   {j < CHAIN.length - 1 && <span style={{ color: 'var(--ink-3)' }} aria-hidden="true">⊂</span>}
                 </span>

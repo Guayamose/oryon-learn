@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Button, Readout, Callout, RichText, ControlGroup, Select, useWidth, useNarrow, rng, r2 } from '@/widgets/kit';
 import { MATH_FONT, ek, parseKey, componentsOf, findCycle, bfsPath, cycleEdges, adjacency, countSimplePaths, circlePos, type Edge } from './lib';
 
@@ -87,7 +88,8 @@ const PRESETS: Record<string, { label: string; n: number; edges: Edge[] }> = {
 const comboOf = (C: boolean, A: boolean, E: boolean): Combo => `${+C}${+A}${+E}`;
 const ALL_COMBOS: Combo[] = ['111', '110', '101', '011', '100', '010', '001', '000'];
 
-export default function TreeEquivalences() {
+export default function TreeEquivalences({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(START_N);
   const [edges, setEdges] = useState<Set<string>>(() => new Set(START_EDGES.map(([a, b]) => ek(a, b))));
   const [sel, setSel] = useState<number | null>(null);
@@ -114,16 +116,16 @@ export default function TreeEquivalences() {
     if (!connected) {
       const u = comp.indexOf(0);
       const v = comp.findIndex((x) => x !== 0);
-      parts.push(`entre ${u + 1} y ${v + 1} no hay ningún camino`);
+      parts.push(en ? `there is no path between ${u + 1} and ${v + 1}` : `entre ${u + 1} y ${v + 1} no hay ningún camino`);
     }
     if (cyc) {
       const u = cyc[0];
       const v = cyc[1];
       const k = countSimplePaths(adjacency(n, E), u, v, 999);
-      parts.push(`entre ${u + 1} y ${v + 1} hay ${k >= 999 ? 'más de 998' : k} caminos simples`);
+      parts.push(en ? `there are ${k >= 999 ? 'more than 998' : k} simple paths between ${u + 1} and ${v + 1}` : `entre ${u + 1} y ${v + 1} hay ${k >= 999 ? 'más de 998' : k} caminos simples`);
     }
     return parts;
-  }, [connected, comp, cyc, n, E]);
+  }, [connected, comp, cyc, n, E, en]);
 
   const record = (nextN: number, next: Set<string>) => {
     const ee = [...next].map(parseKey);
@@ -141,13 +143,13 @@ export default function TreeEquivalences() {
       const p = bfsPath(n, ee, a, b);
       if (p)
         setAction({
-          text: `Quitar $\\{${a + 1}, ${b + 1}\\}$ rompe un ciclo: ${a + 1} y ${b + 1} siguen unidos por otro camino (resaltado). El número de componentes no cambia.`,
+          text: en ? `Removing $\\{${a + 1}, ${b + 1}\\}$ breaks a cycle: ${a + 1} and ${b + 1} remain connected by another path (highlighted). The number of components does not change.` : `Quitar $\\{${a + 1}, ${b + 1}\\}$ rompe un ciclo: ${a + 1} y ${b + 1} siguen unidos por otro camino (resaltado). El número de componentes no cambia.`,
           hi: p.slice(1).map((v, i) => ek(p[i], v)),
           tone: 'info',
         });
       else
         setAction({
-          text: `Quitar $\\{${a + 1}, ${b + 1}\\}$ desconecta: era el único camino entre ${a + 1} y ${b + 1}. Ahora hay una componente más.`,
+          text: en ? `Removing $\\{${a + 1}, ${b + 1}\\}$ disconnects: it was the only path between ${a + 1} and ${b + 1}. There is now one more component.` : `Quitar $\\{${a + 1}, ${b + 1}\\}$ desconecta: era el único camino entre ${a + 1} y ${b + 1}. Ahora hay una componente más.`,
           hi: [],
           tone: 'warn',
         });
@@ -157,13 +159,13 @@ export default function TreeEquivalences() {
       if (p) {
         const cy = [...p];
         setAction({
-          text: `Añadir $\\{${a + 1}, ${b + 1}\\}$ cierra el ciclo ${[...cy, cy[0]].map((v) => v + 1).join(' → ')}: ya había un camino de ${a + 1} a ${b + 1}.`,
+          text: en ? `Adding $\\{${a + 1}, ${b + 1}\\}$ closes cycle ${[...cy, cy[0]].map((v) => v + 1).join(' → ')}: there was already a path from ${a + 1} to ${b + 1}.` : `Añadir $\\{${a + 1}, ${b + 1}\\}$ cierra el ciclo ${[...cy, cy[0]].map((v) => v + 1).join(' → ')}: ya había un camino de ${a + 1} a ${b + 1}.`,
           hi: cycleEdges(cy),
           tone: 'warn',
         });
       } else
         setAction({
-          text: `Añadir $\\{${a + 1}, ${b + 1}\\}$ une dos componentes distintas: no puede crear ningún ciclo.`,
+          text: en ? `Adding $\\{${a + 1}, ${b + 1}\\}$ joins two different components: it cannot create a cycle.` : `Añadir $\\{${a + 1}, ${b + 1}\\}$ une dos componentes distintas: no puede crear ningún ciclo.`,
           hi: [k],
           tone: 'good',
         });
@@ -230,14 +232,15 @@ export default function TreeEquivalences() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa dos vértices para poner o quitar la arista entre ellos. Busca un grafo con exactamente dos de las tres primeras propiedades."
+      hint={en ? 'Select two vertices to add or remove their edge. Look for a graph with exactly two of the first three properties.' : 'Pulsa dos vértices para poner o quitar la arista entre ellos. Busca un grafo con exactamente dos de las tres primeras propiedades.'}
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={en ? 'Examples' : 'Ejemplos'}
             value={preset}
-            options={[...(preset === 'custom' ? [{ value: 'custom', label: 'Tu grafo' }] : []), ...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: p.label }))]}
+            options={[...(preset === 'custom' ? [{ value: 'custom', label: en ? 'Your graph' : 'Tu grafo' }] : []), ...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: en ? p.label.replace('Un árbol', 'A tree').replace('Trampa: n − 1 aristas', 'Trap: n − 1 edges').replace('Bosque de tres árboles', 'Forest of three trees').replace('Un ciclo', 'A cycle').replace('Sin aristas', 'No edges') : p.label }))]}
             onChange={(k) => {
               if (k === 'custom') return;
               setPreset(k);
@@ -245,7 +248,7 @@ export default function TreeEquivalences() {
             }}
           />
           <Slider
-            label="Vértices $n$"
+            label={en ? 'Vertices $n$' : 'Vértices $n$'}
             value={n}
             min={3}
             max={9}
@@ -267,7 +270,7 @@ export default function TreeEquivalences() {
                   load(n, randomTree(n, s));
                 }}
               >
-                Árbol aleatorio
+                {en ? 'Random tree' : 'Árbol aleatorio'}
               </Button>
               <Button
                 onClick={() => {
@@ -275,7 +278,7 @@ export default function TreeEquivalences() {
                   load(n, []);
                 }}
               >
-                Vaciar
+                {en ? 'Clear' : 'Vaciar'}
               </Button>
             </div>
           </ControlGroup>
@@ -283,21 +286,21 @@ export default function TreeEquivalences() {
       }
       readouts={
         <>
-          <Readout label="aristas $m$" value={String(m)} />
-          <Readout label="componentes $c$" value={String(c)} />
-          <Readout label="$m - n + c$ (ciclos independientes)" value={String(m - n + c)} emphasis={m - n + c === 0} />
-          <Readout label="¿Es un árbol?" value={isTree ? 'sí' : 'no'} emphasis={isTree} />
+          <Readout label={en ? 'edges $m$' : 'aristas $m$'} value={String(m)} />
+          <Readout label={en ? 'components $c$' : 'componentes $c$'} value={String(c)} />
+          <Readout label={en ? '$m - n + c$ (independent cycles)' : '$m - n + c$ (ciclos independientes)'} value={String(m - n + c)} emphasis={m - n + c === 0} />
+          <Readout label={en ? 'Is it a tree?' : '¿Es un árbol?'} value={isTree ? (en ? 'yes' : 'sí') : 'no'} emphasis={isTree} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))', gap: '0.35rem', marginBottom: '0.4rem' }}>
-        {badge(connected, 'Conexo', c === 1 ? 'una componente' : `${c} componentes`)}
-        {badge(acyclic, 'Acíclico', acyclic ? 'ningún ciclo' : `${m - n + c} ciclo${m - n + c === 1 ? '' : 's'} independiente${m - n + c === 1 ? '' : 's'}`)}
-        {badge(nm1, 'n − 1 aristas', `m = ${m}, n − 1 = ${n - 1}`)}
-        {badge(uniquePath, 'Camino único', uniquePath ? 'entre cada par' : witness[0] ? 'falla en algún par' : '')}
+        {badge(connected, en ? 'Connected' : 'Conexo', c === 1 ? (en ? 'one component' : 'una componente') : `${c} ${en ? 'components' : 'componentes'}`)}
+        {badge(acyclic, en ? 'Acyclic' : 'Acíclico', acyclic ? (en ? 'no cycle' : 'ningún ciclo') : en ? `${m - n + c} independent cycle${m - n + c === 1 ? '' : 's'}` : `${m - n + c} ciclo${m - n + c === 1 ? '' : 's'} independiente${m - n + c === 1 ? '' : 's'}`)}
+        {badge(nm1, en ? 'n − 1 edges' : 'n − 1 aristas', `m = ${m}, n − 1 = ${n - 1}`)}
+        {badge(uniquePath, en ? 'Unique path' : 'Camino único', uniquePath ? (en ? 'between every pair' : 'entre cada par') : witness[0] ? (en ? 'fails for a pair' : 'falla en algún par') : '')}
       </div>
       <div ref={boxRef} style={{ width: '100%' }}>
-        <svg width={W} height={H} role="img" aria-label={`Grafo con ${n} vértices y ${m} aristas`} style={{ display: 'block', touchAction: 'manipulation' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? `Graph with ${n} vertices and ${m} edges` : `Grafo con ${n} vértices y ${m} aristas`} style={{ display: 'block', touchAction: 'manipulation' }}>
           {E.map(([a, b]) => {
             const k = ek(a, b);
             const inCyc = cycSet.has(k);
@@ -331,7 +334,7 @@ export default function TreeEquivalences() {
                 key={v}
                 role="button"
                 tabIndex={0}
-                aria-label={`vértice ${v + 1}${isSel ? ', seleccionado' : ''}`}
+                aria-label={`${en ? 'vertex' : 'vértice'} ${v + 1}${isSel ? (en ? ', selected' : ', seleccionado') : ''}`}
                 onClick={() => clickVertex(v)}
                 onKeyDown={(ev) => {
                   if (ev.key === 'Enter' || ev.key === ' ') {
@@ -358,13 +361,13 @@ export default function TreeEquivalences() {
           </Callout>
         ) : (
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', padding: '0.3rem 0.25rem' }}>
-            {isTree ? 'Es un árbol: las cuatro propiedades se cumplen a la vez. Añade una arista o quita una y mira qué se apaga.' : `Camino único: ${witness.join('; ')}.`}
+            {isTree ? (en ? 'This is a tree: all four properties hold. Add or remove an edge and see what changes.' : 'Es un árbol: las cuatro propiedades se cumplen a la vez. Añade una arista o quita una y mira qué se apaga.') : `${en ? 'Unique path' : 'Camino único'}: ${witness.join('; ')}.`}
           </div>
         )}
       </div>
       <div style={{ marginTop: '0.5rem', border: '1px solid var(--line)', borderRadius: 10, padding: '0.5rem 0.6rem', background: 'var(--surface-2)' }}>
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink)', marginBottom: '0.35rem' }}>
-          <RichText text="Combinaciones de **C** (conexo), **A** (acíclico) y **E** ($m = n - 1$) que has visto. Tachada, la propiedad que falla." />
+          <RichText text={en ? 'Combinations of **C** (connected), **A** (acyclic) and **E** ($m = n - 1$) seen so far. The failing property is crossed out.' : 'Combinaciones de **C** (conexo), **A** (acíclico) y **E** ($m = n - 1$) que has visto. Tachada, la propiedad que falla.'} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(4, minmax(0, 1fr))' : 'repeat(8, minmax(0, 1fr))', gap: '0.3rem' }}>
           {ALL_COMBOS.map((cb) => {
@@ -374,7 +377,7 @@ export default function TreeEquivalences() {
             return (
               <div
                 key={cb}
-                title={two ? 'exactamente dos de las tres' : undefined}
+                title={two ? (en ? 'exactly two of the three' : 'exactamente dos de las tres') : undefined}
                 style={{
                   minWidth: 0,
                   textAlign: 'center',
@@ -397,7 +400,7 @@ export default function TreeEquivalences() {
           })}
         </div>
         <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginTop: '0.35rem' }}>
-          Las casillas de borde discontinuo tienen exactamente dos propiedades. ¿Consigues encender alguna?
+          {en ? 'Dashed cells have exactly two properties. Can you light any of them?' : 'Las casillas de borde discontinuo tienen exactamente dos propiedades. ¿Consigues encender alguna?'}
         </div>
       </div>
     </Widget>

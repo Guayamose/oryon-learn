@@ -40,14 +40,14 @@ function toBary(q: Vec2): number[] {
 
 const clampZ = (v: number) => Math.max(-Z_MAX, Math.min(Z_MAX, v));
 
-function Heatmap({ J }: { J: number[][] }) {
+function Heatmap({ J, english }: { J: number[][]; english: boolean }) {
   const c = 50;
   const lab = 22;
   const sumW = 46;
   const W = lab + 3 * c + 10 + sumW;
   const H = lab + 3 * c + 4;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: 300, display: 'block', margin: '0 auto' }} role="img" aria-label="Mapa de calor del jacobiano de softmax con las sumas por filas">
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: 300, display: 'block', margin: '0 auto' }} role="img" aria-label={english ? 'Softmax Jacobian heat map with row sums' : 'Mapa de calor del jacobiano de softmax con las sumas por filas'}>
       {[0, 1, 2].map((k) => (
         <g key={`l${k}`}>
           <text x={lab + k * c + c / 2} y={14} textAnchor="middle" fontSize={12} fontWeight={700} fill={CLASS_COLORS[k]}>
@@ -69,7 +69,7 @@ function Heatmap({ J }: { J: number[][] }) {
         )),
       )}
       <text x={lab + 3 * c + 10 + sumW / 2} y={14} textAnchor="middle" fontSize={12} fill="var(--ink-2)">
-        Σ fila
+        {english ? 'Σ row' : 'Σ fila'}
       </text>
       {J.map((row, i) => (
         <text key={`s${i}`} x={lab + 3 * c + 10 + sumW / 2} y={lab + i * c + c / 2 + 4} textAnchor="middle" fontSize={11.5} fontFamily="var(--font-mono)" fill="var(--ink-2)">
@@ -80,7 +80,8 @@ function Heatmap({ J }: { J: number[][] }) {
   );
 }
 
-export default function SoftmaxJacobian() {
+export default function SoftmaxJacobian({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [z, setZ] = useState<number[]>(DEFAULT_Z);
   const [tau, setTau] = useState(1);
   const p = useMemo(() => softmax(z, tau), [z, tau]);
@@ -128,7 +129,7 @@ export default function SoftmaxJacobian() {
   return (
     <Widget
       layout="bottom"
-      hint="Arrastra $\vb{p}$ por el símplex o mueve los logits y la temperatura. Pulsa «Sumar 1 a todos»: $\vb{p}$ no se mueve."
+      hint={english ? String.raw`Drag $\vb{p}$ around the simplex or adjust logits and temperature. Press “Add 1 to all”: $\vb{p}$ does not move.` : String.raw`Arrastra $\vb{p}$ por el símplex o mueve los logits y la temperatura. Pulsa «Sumar 1 a todos»: $\vb{p}$ no se mueve.`}
       onReset={() => {
         setZ(DEFAULT_Z);
         setTau(1);
@@ -147,16 +148,16 @@ export default function SoftmaxJacobian() {
                   setZ(z.map((x) => clampZ(Number((x + shift).toFixed(3)))));
                 }}
               >
-                Sumar 1 a todos
+                {english ? 'Add 1 to all' : 'Sumar 1 a todos'}
               </Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Temperatura y ejemplos">
+          <ControlGroup title={english ? 'Temperature and examples' : 'Temperatura y ejemplos'}>
             <Slider label="$\tau$" value={tau} min={0.25} max={3} step={0.05} format={(v) => v.toFixed(2)} onChange={setTau} />
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-              <Button onClick={() => { setZ([0, 0, 0]); setTau(1); }}>Uniforme</Button>
-              <Button onClick={() => { setZ([2, 2, -3]); setTau(1); }}>Dos empatan</Button>
-              <Button onClick={() => { setZ([6, 0, -1]); setTau(1); }}>Un logit domina</Button>
+              <Button onClick={() => { setZ([0, 0, 0]); setTau(1); }}>{english ? 'Uniform' : 'Uniforme'}</Button>
+              <Button onClick={() => { setZ([2, 2, -3]); setTau(1); }}>{english ? 'Two tied' : 'Dos empatan'}</Button>
+              <Button onClick={() => { setZ([6, 0, -1]); setTau(1); }}>{english ? 'One logit dominates' : 'Un logit domina'}</Button>
             </div>
           </ControlGroup>
         </>
@@ -164,16 +165,16 @@ export default function SoftmaxJacobian() {
       readouts={
         <>
           <Readout label="$\vb{p}$" value={`(${p.map((v) => num(v, 3)).join(', ')})`} />
-          <Readout label="Autovalores de $\mat{J}$" value={eig.map((v) => num(v, 3)).join(', ')} emphasis />
-          <Readout label="Cota $\min(\tfrac12,\, 2(1 - p_{\max}))/\tau$" value={num(bound, 3)} />
+          <Readout label={english ? String.raw`Eigenvalues of $\mat{J}$` : String.raw`Autovalores de $\mat{J}$`} value={eig.map((v) => num(v, 3)).join(String.raw`, `)} emphasis />
+          <Readout label={english ? String.raw`Bound $\min(\tfrac12,\, 2(1 - p_{\max}))/\tau$` : String.raw`Cota $\min(\tfrac12,\, 2(1 - p_{\max}))/\tau$`} value={num(bound, 3)} />
           <Readout label="$\norm{\mat{J}}_F$" value={num(fro, 3)} />
           {saturated ? (
             <Callout tone="warn">
-              <RichText text={`Saturación: $p_{\\max} = ${num(pmax, 3)}$ y el jacobiano casi se anula. Un gradiente que llegue a $\\vb{p}$ apenas pasa a los logits.`} />
+              <RichText text={english ? `Saturation: $p_{\\max} = ${num(pmax, 3)}$ and the Jacobian nearly vanishes. A gradient arriving at $\\vb{p}$ barely reaches the logits.` : `Saturación: $p_{\\max} = ${num(pmax, 3)}$ y el jacobiano casi se anula. Un gradiente que llegue a $\\vb{p}$ apenas pasa a los logits.`} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Las filas suman cero: $\mat{J}\vb{1} = \vb{0}$. Subir todos los logits a la vez no cambia $\vb{p}$." />
+              <RichText text={english ? String.raw`Rows sum to zero: $\mat{J}\vb{1} = \vb{0}$. Raising every logit together does not change $\vb{p}$.` : String.raw`Las filas suman cero: $\mat{J}\vb{1} = \vb{0}$. Subir todos los logits a la vez no cambia $\vb{p}$.`} />
             </Callout>
           )}
         </>
@@ -181,16 +182,16 @@ export default function SoftmaxJacobian() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.5rem 1.25rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-1.35, 1.35]} y={[-0.92, 1.42]} grid={false} axes={false} ariaLabel="Símplex de probabilidades con el punto p y las columnas del jacobiano">
+          <Plot x={[-1.35, 1.35]} y={[-0.92, 1.42]} grid={false} axes={false} ariaLabel={english ? 'Probability simplex with point p and Jacobian columns' : 'Símplex de probabilidades con el punto p y las columnas del jacobiano'}>
             <Polygon points={V} fill="var(--ink-3)" fillOpacity={0.05} stroke="var(--line-strong)" width={1.2} />
             <Curve points={path} color="var(--ink-3)" width={1.3} dashed />
             {cols.map((c, k) => (
               <Arrow key={k} from={P} to={c.to} color={CLASS_COLORS[k]} width={2.4} dashed={c.capped} headSize={9} />
             ))}
-            <Draggable value={P} onChange={onDrag} color="var(--viz-1)" r={7} name="Punto p del símplex" />
-            <Label at={V[0]} text="clase 1" offset={[-8, 24]} color={CLASS_COLORS[0]} />
-            <Label at={V[1]} text="clase 2" offset={[-40, 24]} color={CLASS_COLORS[1]} />
-            <Label at={V[2]} text="clase 3" offset={[-22, -24]} color={CLASS_COLORS[2]} />
+            <Draggable value={P} onChange={onDrag} color="var(--viz-1)" r={7} name={english ? 'Simplex point p' : 'Punto p del símplex'} />
+            <Label at={V[0]} text={english ? 'class 1' : 'clase 1'} offset={[-8, 24]} color={CLASS_COLORS[0]} />
+            <Label at={V[1]} text={english ? 'class 2' : 'clase 2'} offset={[-40, 24]} color={CLASS_COLORS[1]} />
+            <Label at={V[2]} text={english ? 'class 3' : 'clase 3'} offset={[-22, -24]} color={CLASS_COLORS[2]} />
             <Label at={P} tex="\vb{p}" offset={[-22, -24]} />
           </Plot>
         </div>
@@ -198,19 +199,19 @@ export default function SoftmaxJacobian() {
           <div style={{ textAlign: 'center', marginBottom: '0.35rem', overflowX: 'auto' }}>
             <Tex>{String.raw`\mat{J} = \tfrac{1}{\tau}\big(\diag(\vb{p}) - \vb{p}\vb{p}\T\big)`}</Tex>
           </div>
-          <Heatmap J={J} />
+          <Heatmap J={J} english={english} />
           <div style={{ marginTop: '0.5rem' }}>
             <Legend
               items={[
-                { label: 'columna $k$: $\\partial\\vb{p}/\\partial z_k$ (×2.5)', color: 'var(--viz-2)', kind: 'arrow' },
-                { label: 'camino al variar $\\tau$', color: 'var(--ink-3)', kind: 'dash' },
+                { label: english ? 'column $k$: $\\partial\\vb{p}/\\partial z_k$ (×2.5)' : 'columna $k$: $\\partial\\vb{p}/\\partial z_k$ (×2.5)', color: 'var(--viz-2)', kind: 'arrow' },
+                { label: english ? 'path as $\\tau$ varies' : 'camino al variar $\\tau$', color: 'var(--ink-3)', kind: 'dash' },
               ]}
             />
           </div>
         </div>
       </div>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', padding: '0.35rem 0.25rem 0' }}>
-        <RichText text={`Cada flecha es la velocidad de $\\vb{p}$ al subir un logit, y las tres suman $\\vb{0}$.${cols.some((c) => c.capped) ? ' Las discontinuas están recortadas para que quepan.' : ''}`} />
+        <RichText text={english ? `Each arrow is the velocity of $\\vb{p}$ as a logit rises, and all three sum to $\\vb{0}$.${cols.some((c) => c.capped) ? ' Dashed arrows are clipped to fit.' : ''}` : `Cada flecha es la velocidad de $\\vb{p}$ al subir un logit, y las tres suman $\\vb{0}$.${cols.some((c) => c.capped) ? ' Las discontinuas están recortadas para que quepan.' : ''}`} />
       </div>
     </Widget>
   );

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, PointMark, Readout, Segment, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -45,7 +47,9 @@ function seriesPoints(values: number[]): Vec2[] {
   return values.map((value, index) => [index + 1, value]);
 }
 
-function PathPlot({ title, plain, shocked, min, max }: { title: string; plain: number[]; shocked: number[]; min: number; max: number }) {
+function PathPlot({ title, plain, shocked, min, max, locale = 'es' }: { title: string; plain: number[]; shocked: number[]; min: number; max: number; locale?: Locale }) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const pad = Math.max(0.5, (max - min) * 0.12);
   return <div style={{ minWidth: 0 }}>
     <p style={{ margin: '0.4rem 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{title}</p>
@@ -55,12 +59,14 @@ function PathPlot({ title, plain, shocked, min, max }: { title: string; plain: n
       <Curve points={seriesPoints(plain)} color="var(--viz-1)" width={1.7} />
       <Curve points={seriesPoints(shocked)} color="var(--viz-2)" width={1.8} dashed />
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Tiempo t</div>
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo t")}{""}</div>
   </div>;
 }
 
 /** Un choque común permite comparar la respuesta aislada sin cambiar el resto del ruido. */
-export default function ShockPersistence() {
+export default function ShockPersistence({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [phi, setPhi] = useState(0.8);
   const [shock, setShock] = useState(4);
   const [horizon, setHorizon] = useState(10);
@@ -75,36 +81,34 @@ export default function ShockPersistence() {
   const high = Math.max(0, ...responseAr.map((p) => p[1]), shock);
   const pad = Math.max(0.4, (high - low) * 0.15);
   const arEffect = shock * phi ** horizon;
-  return <Widget layout="bottom" onReset={() => { setPhi(0.8); setShock(4); setHorizon(10); setSeed(INITIAL_SEED); }}
-    hint="Acerca φ a 1 y compara cómo evoluciona la diferencia entre las dos trayectorias de cada modelo."
+  return <Widget locale={locale} layout="bottom" onReset={() => { setPhi(0.8); setShock(4); setHorizon(10); setSeed(INITIAL_SEED); }}
+    hint={tr("Acerca φ a 1 y compara cómo evoluciona la diferencia entre las dos trayectorias de cada modelo.")}
     controls={<>
-      <Slider label="Persistencia φ" value={phi} min={-0.9} max={1} step={0.05} onChange={setPhi} />
-      <Slider label="Tamaño del choque δ" value={shock} min={-6} max={6} step={0.25} onChange={setShock} />
-      <Slider label="Retardo h tras el choque" value={horizon} min={0} max={HORIZON} step={1} onChange={setHorizon} />
-      <Button onClick={() => setSeed((old) => old + 1)}>Nuevas innovaciones</Button>
+      <Slider label={tr("Persistencia φ")} value={phi} min={-0.9} max={1} step={0.05} onChange={setPhi} />
+      <Slider label={tr("Tamaño del choque δ")} value={shock} min={-6} max={6} step={0.25} onChange={setShock} />
+      <Slider label={tr("Retardo h tras el choque")} value={horizon} min={0} max={HORIZON} step={1} onChange={setHorizon} />
+      <Button onClick={() => setSeed((old) => old + 1)}>{""}{tr("Nuevas innovaciones")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Efecto del choque en AR, δφʰ" value={num(arEffect, 3)} color="var(--viz-1)" />
-      <Readout label="Efecto en el paseo, δ" value={num(shock, 3)} color="var(--viz-3)" />
-      <Readout label="Residuo AR" value={phi === 1 ? 'Raíz unitaria' : 'Estable en régimen'} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Efecto del choque en AR, δφʰ")} value={num(arEffect, 3)} color="var(--viz-1)" />
+      <Readout label={tr("Efecto en el paseo, δ")} value={num(shock, 3)} color="var(--viz-3)" />
+      <Readout label={tr("Residuo AR")} value={phi === 1 ? tr("Raíz unitaria") : tr("Estable en régimen")} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Las cuatro curvas usan las mismas innovaciones normales independientes de desviación típica {SIGMA}, la misma deriva {DRIFT} por paso y estado inicial cero. La versión con choque añade δ a la innovación en t={SHOCK_TIME}; la versión sin choque conserva el resto del ruido. Ambas gráficas comparten escala vertical.
-    </p>
+      {"\n      "}{tr("Las cuatro curvas usan las mismas innovaciones normales independientes de desviación típica")}{" "}{SIGMA}{""}{tr(", la misma deriva")}{" "}{DRIFT} {" "}{tr("por paso y estado inicial cero. La versión con choque añade δ a la innovación en t=")}{""}{SHOCK_TIME}{""}{tr("; la versión sin choque conserva el resto del ruido. Ambas gráficas comparten escala vertical.")}{"\n    "}</p>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 310px), 1fr))', gap: '0.8rem' }}>
-      <PathPlot title="Tendencia determinista y residuo AR(1)" plain={data.trend} shocked={data.trendShock} min={minimum} max={maximum} />
-      <PathPlot title="Paseo aleatorio con deriva" plain={data.walk} shocked={data.walkShock} min={minimum} max={maximum} />
+      <PathPlot locale={locale} title={tr("Tendencia determinista y residuo AR(1)")} plain={data.trend} shocked={data.trendShock} min={minimum} max={maximum} />
+      <PathPlot locale={locale} title={tr("Paseo aleatorio con deriva")} plain={data.walk} shocked={data.walkShock} min={minimum} max={maximum} />
     </div>
     <Legend items={[
-      { label: 'Sin choque', color: 'var(--viz-1)', kind: 'line' },
-      { label: 'Con choque', color: 'var(--viz-2)', kind: 'dash' },
-      { label: 'Instante del choque', color: 'var(--ink-2)', kind: 'dash' },
+      { label: tr("Sin choque"), color: 'var(--viz-1)', kind: 'line' },
+      { label: tr("Con choque"), color: 'var(--viz-2)', kind: 'dash' },
+      { label: tr("Instante del choque"), color: 'var(--ink-2)', kind: 'dash' },
     ]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.7rem 0.4rem 0.3rem' }}>
-      La gráfica siguiente resta, en cada modelo, la trayectoria sin choque a la trayectoria con choque. Esta diferencia elimina exactamente el ruido compartido y permite observar la respuesta aislada.
-    </p>
-    <Plot x={[-6, HORIZON + 2]} y={[low - 2.5 * pad, high + pad]} axes={false} grid="major" xStep={5} equal={false} height={210} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Respuesta al choque en función del retardo para ambos modelos">
+      {"\n      "}{tr("La gráfica siguiente resta, en cada modelo, la trayectoria sin choque a la trayectoria con choque. Esta diferencia elimina exactamente el ruido compartido y permite observar la respuesta aislada.")}{"\n    "}</p>
+    <Plot x={[-6, HORIZON + 2]} y={[low - 2.5 * pad, high + pad]} axes={false} grid="major" xStep={5} equal={false} height={210} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Respuesta al choque en función del retardo para ambos modelos")}>
       <Labels xTicks={[0, 5, 10, 15, 20, 25, 30]} yTicks={[low, (low + high) / 2, high]} xAt={0} labelY={low - 1.5 * pad} />
       <Segment from={[0, 0]} to={[HORIZON, 0]} color="var(--ink-2)" width={1} />
       <Segment from={[horizon, low]} to={[horizon, high]} color="var(--ink-2)" width={1} dashed />
@@ -113,13 +117,11 @@ export default function ShockPersistence() {
       <PointMark at={responseWalk[horizon]} color="var(--viz-3)" r={4} />
       <PointMark at={responseAr[horizon]} color="var(--viz-1)" r={4} hollow />
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Pasos h desde el choque</div>
-    <Legend items={[{ label: 'Respuesta AR: δφʰ', color: 'var(--viz-1)', kind: 'dash' }, { label: 'Respuesta del paseo: δ', color: 'var(--viz-3)', kind: 'line' }]} />
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Pasos h desde el choque")}{""}</div>
+    <Legend items={[{ label: tr("Respuesta AR: δφʰ"), color: 'var(--viz-1)', kind: 'dash' }, { label: tr("Respuesta del paseo: δ"), color: 'var(--viz-3)', kind: 'line' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      Si uₜ=φuₜ₋₁+εₜ, el efecto de un impulso δ tras h pasos es δφʰ; para |φ|&lt;1 tiende a cero, y si φ&lt;0 cambia de signo. En el paseo la diferencia permanece igual a δ. Con φ=1 las dos recursiones coinciden para el mismo estado inicial, deriva e innovaciones: el efecto no desaparece.
-    </p>
+      {"\n      "}{tr("Si uₜ=φuₜ₋₁+εₜ, el efecto de un impulso δ tras h pasos es δφʰ; para |φ|<1 tiende a cero, y si φ<0 cambia de signo. En el paseo la diferencia permanece igual a δ. Con φ=1 las dos recursiones coinciden para el mismo estado inicial, deriva e innovaciones: el efecto no desaparece.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      El residuo AR admite una solución causal estacionaria solo para |φ|&lt;1; estas muestras comienzan en cero, de modo que su distribución inicial es transitoria. La serie que añade una tendencia determinista no es estacionaria en niveles. En φ=1 aparece una raíz unitaria y el nombre «residuo estacionario» deja de aplicar.
-    </p>
+      {"\n      "}{tr("El residuo AR admite una solución causal estacionaria solo para |φ|<1; estas muestras comienzan en cero, de modo que su distribución inicial es transitoria. La serie que añade una tendencia determinista no es estacionaria en niveles. En φ=1 aparece una raíz unitaria y el nombre «residuo estacionario» deja de aplicar.")}{"\n    "}</p>
   </Widget>;
 }

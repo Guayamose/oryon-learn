@@ -59,7 +59,8 @@ function run(res: number[][], hos: number[][], side: Side) {
 
 const ordinal = (k: number) => `${k}.ª`;
 
-export default function StableMarriage() {
+export default function StableMarriage({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('texto');
   const [seed, setSeed] = useState(1);
   const [prefs, setPrefs] = useState(() => presetPrefs('texto', 1));
@@ -179,7 +180,7 @@ export default function StableMarriage() {
           style={{ cursor: isLiar || pos === 0 ? 'default' : 'pointer' }}
           role="button"
           tabIndex={0}
-          aria-label={`Subir a ${label} un puesto en la lista de ${who === 'res' ? resName(idx) : `el hospital ${hosName(idx)}`}`}
+          aria-label={en ? `Move ${label} up one place in ${who === 'res' ? resName(idx) : `hospital ${hosName(idx)}`}'s list` : `Subir a ${label} un puesto en la lista de ${who === 'res' ? resName(idx) : `el hospital ${hosName(idx)}`}`}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
@@ -258,15 +259,37 @@ export default function StableMarriage() {
           ? `${nm[0].toUpperCase()}${nm.slice(1)} propone: ninguna de las 24 listas posibles le da algo mejor que su ${ordinal(lie.truthRank + 1)} opción. Para quien propone, decir la verdad es una estrategia dominante.`
           : `${nm[0].toUpperCase()}${nm.slice(1)} no puede mejorar su ${ordinal(lie.truthRank + 1)} opción con ninguna de las 24 listas posibles.`;
   }
+  if (en) {
+    const proposer = (k: number) => side === 'res' ? resName(k) : `hospital ${hosName(k)}`;
+    const receiver = (k: number) => side === 'res' ? `hospital ${hosName(k)}` : resName(k);
+    if (s === 0) text = `${side === 'res' ? 'Residents' : 'Hospitals'} propose: each free proposer approaches the next option on their list; the receiver keeps the best proposal so far (**deferred** acceptance: nothing is final until the end).`;
+    else if (!done && proposal) {
+      const rank = propList(proposal.from).indexOf(proposal.to) + 1;
+      const head = `Proposal ${s}: ${proposer(proposal.from)} proposes to ${receiver(proposal.to)} (choice number ${rank}). `;
+      text = head + (proposal.result === 'accept' ? 'The receiver was free and accepts provisionally.' : proposal.result === 'replace' ? `The receiver prefers this proposal to ${proposer(proposal.displaced)}, who becomes free and must continue down the list.` : 'The receiver prefers the current partner and rejects.');
+    } else {
+      const bp = blockingPairs(res, hos, cur.resToHos).length;
+      text = lieActive ? (bp === 0 ? `Finished after ${cur.log.length} proposals with a false list. The outcome is also stable under **true** preferences: the lie leads to another stable matching that is better for the liar.` : `Finished after ${cur.log.length} proposals with a false list. Under **true** preferences the result has ${bp} blocking pair(s).`) : `All matched after ${cur.log.length} proposals with no blocking pairs: the result is stable. It is optimal for ${side === 'res' ? 'residents' : 'hospitals'}: each gets their best partner in any stable matching, while the other side gets its worst.`;
+    }
+    lieText = 'Choose someone to see whether misrepresenting their list helps with the current proposing side.';
+    if (lie && liarSide) {
+      const nm = liarSide === 'res' ? resName(liarIdx) : `hospital ${hosName(liarIdx)}`;
+      const toName = (t: number) => liarSide === 'res' ? hosName(t) : resName(t);
+      lieText = lie.bestRank < lie.truthRank
+        ? `Truthfully, ${nm} gets choice ${lie.truthRank + 1}. Declaring ${lie.bestList.map(toName).join(' ')} instead of ${(liarSide === 'res' ? res : hos)[liarIdx].map(toName).join(' ')} yields choice ${lie.bestRank + 1}.`
+        : liarSide === side ? `${nm} proposes: none of the 24 possible lists improves on choice ${lie.truthRank + 1}. For proposers, telling the truth is a dominant strategy.` : `${nm} cannot improve on choice ${lie.truthRank + 1} with any of the 24 possible lists.`;
+    }
+  }
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa una ficha de una lista para subirla un puesto. Cambia el lado que propone y compara la tabla. Elige quién miente para buscar su mejor mentira."
+      hint={en ? 'Click an item in a list to move it up one place. Change the proposing side and compare the table. Choose who lies to find their best misrepresentation.' : 'Pulsa una ficha de una lista para subirla un puesto. Cambia el lado que propone y compara la tabla. Elige quién miente para buscar su mejor mentira.'}
       controls={
         <>
           <Segmented<Side>
-            label="Proponen"
+            label={en ? 'Proposers' : 'Proponen'}
             value={side}
             onChange={(v) => {
               setSide(v);
@@ -274,23 +297,23 @@ export default function StableMarriage() {
               stepper.reset();
             }}
             options={[
-              { value: 'res', label: 'Residentes' },
-              { value: 'hos', label: 'Hospitales' },
+              { value: 'res', label: en ? 'Residents' : 'Residentes' },
+              { value: 'hos', label: en ? 'Hospitals' : 'Hospitales' },
             ]}
           />
           <Segmented<Preset>
-            label="Preferencias"
+            label={en ? 'Preferences' : 'Preferencias'}
             value={preset}
             onChange={(p) => load(p, p === 'azar' ? seed + 1 : seed)}
             options={[
-              { value: 'texto', label: 'Ejemplo' },
-              { value: 'iguales', label: 'Iguales' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'texto', label: en ? 'Example' : 'Ejemplo' },
+              { value: 'iguales', label: en ? 'Identical' : 'Iguales' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>Otras listas</Button>}
+          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>{en ? 'Other lists' : 'Otras listas'}</Button>}
           <Select
-            label="Quién miente"
+            label={en ? 'Who lies' : 'Quién miente'}
             value={liar}
             onChange={(v) => {
               setLiar(v);
@@ -298,8 +321,8 @@ export default function StableMarriage() {
               stepper.reset();
             }}
             options={[
-              { value: 'none', label: 'Nadie' },
-              ...Array.from({ length: n }, (_, a) => ({ value: `r${a}`, label: `Residente ${resName(a)}` })),
+              { value: 'none', label: en ? 'Nobody' : 'Nadie' },
+              ...Array.from({ length: n }, (_, a) => ({ value: `r${a}`, label: `${en ? 'Resident' : 'Residente'} ${resName(a)}` })),
               ...Array.from({ length: n }, (_, h) => ({ value: `h${h}`, label: `Hospital ${hosName(h)}` })),
             ]}
           />
@@ -312,27 +335,27 @@ export default function StableMarriage() {
                 stepper.setStep(1000);
               }}
             >
-              {lieOn ? 'Decir la verdad' : 'Declarar la mentira'}
+              {lieOn ? (en ? 'Tell the truth' : 'Decir la verdad') : (en ? 'Declare the false list' : 'Declarar la mentira')}
             </Button>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Propuestas" value={`${s} de ${cur.log.length}`} emphasis />
-          <Readout label="Emparejamientos estables" value={`${stable.length} de 24`} color={VIZ(3)} />
-          <Readout label="Propuestas si proponen residentes" value={String(outRes.log.length)} color={VIZ(1)} />
-          <Readout label="Propuestas si proponen hospitales" value={String(outHos.log.length)} color={VIZ(2)} />
+          <Readout label={en ? 'Proposals' : 'Propuestas'} value={`${s} ${en ? 'of' : 'de'} ${cur.log.length}`} emphasis />
+          <Readout label={en ? 'Stable matchings' : 'Emparejamientos estables'} value={`${stable.length} ${en ? 'of' : 'de'} 24`} color={VIZ(3)} />
+          <Readout label={en ? 'Proposals when residents propose' : 'Propuestas si proponen residentes'} value={String(outRes.log.length)} color={VIZ(1)} />
+          <Readout label={en ? 'Proposals when hospitals propose' : 'Propuestas si proponen hospitales'} value={String(outHos.log.length)} color={VIZ(2)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={Hsvg} role="img" aria-label="Residentes y hospitales con sus listas de preferencias, los emparejamientos provisionales y la propuesta en curso" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={Hsvg} role="img" aria-label={en ? 'Residents and hospitals with preference lists, provisional matchings and current proposal' : 'Residentes y hospitales con sus listas de preferencias, los emparejamientos provisionales y la propuesta en curso'} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={4} y={13} style={{ font: '600 11px var(--font-sans)', fill: VIZ(1) }}>
-            residentes y sus listas
+            {en ? 'residents and their lists' : 'residentes y sus listas'}
           </text>
           <text x={W - 4} y={13} textAnchor="end" style={{ font: '600 11px var(--font-sans)', fill: VIZ(2) }}>
-            hospitales y sus listas
+            {en ? 'hospitals and their lists' : 'hospitales y sus listas'}
           </text>
           {/* parejas provisionales */}
           {resPartner.map((h, a) =>
@@ -372,14 +395,14 @@ export default function StableMarriage() {
         </svg>
         <Legend
           items={[
-            { label: 'acepta', color: VIZ(6), kind: 'arrow' },
-            { label: 'cambia de pareja', color: VIZ(4), kind: 'arrow' },
-            { label: 'rechaza', color: VIZ(8), kind: 'dash' },
-            { label: 'lista declarada falsa', color: VIZ(5), kind: 'area' },
+            { label: en ? 'accepts' : 'acepta', color: VIZ(6), kind: 'arrow' },
+            { label: en ? 'switches partner' : 'cambia de pareja', color: VIZ(4), kind: 'arrow' },
+            { label: en ? 'rejects' : 'rechaza', color: VIZ(8), kind: 'dash' },
+            { label: en ? 'declared false list' : 'lista declarada falsa', color: VIZ(5), kind: 'area' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }}>
-          <Player stepper={stepper} label={(k) => (k === 0 ? 'inicio' : k >= cur.log.length ? 'fin' : `propuesta ${k}`)} />
+          <Player locale={locale} stepper={stepper} label={(k) => en ? (k === 0 ? 'start' : k >= cur.log.length ? 'end' : `proposal ${k}`) : (k === 0 ? 'inicio' : k >= cur.log.length ? 'fin' : `propuesta ${k}`)} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '4.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={text} />
@@ -389,7 +412,7 @@ export default function StableMarriage() {
           <table style={{ borderCollapse: 'collapse', font: '0.8rem/1.3 var(--font-sans)', color: 'var(--ink-2)', width: '100%', minWidth: 0, tableLayout: 'fixed' }}>
             <thead>
               <tr>
-                <th style={{ textAlign: 'left', fontWeight: 600, padding: '0.2rem 0.3rem', width: narrow ? '30%' : '26%' }}>Puesto obtenido</th>
+                <th style={{ textAlign: 'left', fontWeight: 600, padding: '0.2rem 0.3rem', width: narrow ? '30%' : '26%' }}>{en ? 'Rank obtained' : 'Puesto obtenido'}</th>
                 {people.map((p) => (
                   <th key={p.key} style={{ fontWeight: 700, color: p.col, padding: '0.2rem 0', textAlign: 'center' }}>
                     {p.name}
@@ -399,8 +422,8 @@ export default function StableMarriage() {
             </thead>
             <tbody>
               {[
-                { label: narrow ? 'prop. resid.' : 'proponen residentes', get: (p: (typeof people)[number]) => p.r1, other: (p: (typeof people)[number]) => p.r2 },
-                { label: narrow ? 'prop. hosp.' : 'proponen hospitales', get: (p: (typeof people)[number]) => p.r2, other: (p: (typeof people)[number]) => p.r1 },
+                { label: en ? (narrow ? 'res. propose' : 'residents propose') : (narrow ? 'prop. resid.' : 'proponen residentes'), get: (p: (typeof people)[number]) => p.r1, other: (p: (typeof people)[number]) => p.r2 },
+                { label: en ? (narrow ? 'hosp. propose' : 'hospitals propose') : (narrow ? 'prop. hosp.' : 'proponen hospitales'), get: (p: (typeof people)[number]) => p.r2, other: (p: (typeof people)[number]) => p.r1 },
               ].map((row) => (
                 <tr key={row.label} style={{ borderTop: '1px solid var(--line)' }}>
                   <td style={{ padding: '0.25rem 0.3rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.label}</td>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useRef, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, rng, f2, pctf, PhiInv, Phi, RACE, accelFromJack, type RaceKey, type Tick } from './lib';
@@ -39,7 +41,10 @@ function quant(s: Float64Array, p: number): number {
   return s[lo] + (h - lo) * (s[hi] - s[lo]);
 }
 
-export default function IntervalCoverageRace() {
+export default function IntervalCoverageRace({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const scenarioLabels: Record<RaceKey, string> = { meanLn: 'mean, lognormal', varN: 'variance, normal', corrN: 'correlation, normal' };
+  const names = en ? ['normal', 'percentile', 'basic', 'bootstrap-t', 'BCa'] : NAMES;
   const narrow = useNarrow();
   const [sc, setSc] = useState<RaceKey>('meanLn');
   const [nIdx, setNIdx] = useState(1);
@@ -159,44 +164,44 @@ export default function IntervalCoverageRace() {
       : `Con ${R} muestras, el error de Monte Carlo de cada cobertura es de unos ${f2(100 * mcse, 1)} puntos. El más cercano al 95 % aquí es ${NAMES[best]}. Mira también la derecha: un intervalo «del 95 %» que falla un ${pctf(Math.max(cur.lo[1], cur.hi[1]) / R, 0)} por un solo lado no es un 95 % con errores repartidos.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setSc('meanLn');
         setNIdx(1);
         setSeed(1);
       }}
-      hint="Cada carrera repite mil veces el procedimiento completo. Compara la cobertura (izquierda) y el reparto de los fallos entre las dos colas (derecha): lo nominal es un 2.5 % por cada lado."
+      hint={en ? "Each race repeats the full procedure a thousand times. Compare coverage (left) and the distribution of misses across both tails (right): the nominal value is 2.5% on each side." : "Cada carrera repite mil veces el procedimiento completo. Compara la cobertura (izquierda) y el reparto de los fallos entre las dos colas (derecha): lo nominal es un 2.5 % por cada lado."}
       controls={
         <>
-          <Segmented label="Estadístico y población" value={sc} options={(Object.keys(RACE) as RaceKey[]).map((k) => ({ value: k, label: RACE[k].label }))} onChange={(v) => setSc(v)} />
-          <Slider label="Tamaño de la muestra $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Repetir la carrera</Button>
+          <Segmented label={en ? "Statistic and population" : "Estadístico y población"} value={sc} options={(Object.keys(RACE) as RaceKey[]).map((k) => ({ value: k, label: en ? scenarioLabels[k] : RACE[k].label }))} onChange={(v) => setSc(v)} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Repeat the race" : "Repetir la carrera"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Parámetro verdadero $\theta$ | muestras simuladas" value={`${f2(S.truth, 3)} | ${done} de ${R}`} />
-          <Readout label="Anchura media: normal | percentil | básico" value={done ? `${f2(cur.width[0] / done, 3)} | ${f2(cur.width[1] / done, 3)} | ${f2(cur.width[2] / done, 3)}` : '…'} />
-          <Readout label="Anchura media: bootstrap-t | BCa" value={done ? `${f2(cur.width[3] / done, 3)} | ${f2(cur.width[4] / done, 3)}` : '…'} />
+          <Readout label={en ? "True parameter $\\theta$ | simulated samples" : "Parámetro verdadero $\\theta$ | muestras simuladas"} value={en ? `${f2(S.truth, 3)} | ${done} of ${R}` : `${f2(S.truth, 3)} | ${done} de ${R}`} />
+          <Readout label={en ? "Mean width: normal | percentile | basic" : "Anchura media: normal | percentil | básico"} value={done ? `${f2(cur.width[0] / done, 3)} | ${f2(cur.width[1] / done, 3)} | ${f2(cur.width[2] / done, 3)}` : '…'} />
+          <Readout label={en ? "Mean width: bootstrap-t | BCa" : "Anchura media: bootstrap-t | BCa"} value={done ? `${f2(cur.width[3] / done, 3)} | ${f2(cur.width[4] / done, 3)}` : '…'} />
           <Callout tone={done >= R ? 'warn' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? (done < R ? `Simulating: ${done} of ${R} samples, each with ${B} resamples and five intervals.` : `With ${R} samples, the Monte Carlo error of each coverage is about ${f2(100 * mcse, 1)} percentage points. The closest to 95% here is ${names[best]}. Look also at the right: a “95%” interval that misses ${pctf(Math.max(cur.lo[1], cur.hi[1]) / R, 0)} on one side alone does not have errors evenly split across both tails.`) : message} />
           </Callout>
         </>
       }
     >
       <div style={twoCols(narrow, 1.1)}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Cobertura real (%) de los intervalos del 95 %</div>
+          <div style={panelTitle}>{en ? "Actual coverage (%) of the 95% intervals" : "Cobertura real (%) de los intervalos del 95 %"}</div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={[]} xLabel="cobertura (%)" ariaLabel="Cobertura simulada de cinco intervalos bootstrap" overlay={
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={[]} xLabel={en ? "coverage (%)" : "cobertura (%)"} ariaLabel={en ? "Simulated coverage of five bootstrap intervals" : "Cobertura simulada de cinco intervalos bootstrap"} overlay={
               <>
-                {NAMES.map((nm, j) => (
+                {names.map((nm, j) => (
                   <SvgText key={nm} x={mA.l - 6} y={syA(j + 0.5) + 4} anchor="end" color={COLS[j]} size={11.5}>
                     {nm}
                   </SvgText>
                 ))}
-                {NAMES.map((nm, j) =>
+                {names.map((nm, j) =>
                   done ? (
                     <SvgText key={`v${nm}`} x={wA - mA.r + 4} y={syA(j + 0.5) + 4} color="var(--ink)" size={11}>
                       {f2(100 * cov(j), 1)}
@@ -208,7 +213,7 @@ export default function IntervalCoverageRace() {
               {done > 0 && (
                 <rect x={sxA(0.95 - 2 * mcse)} y={mA.t} width={Math.max(0, sxA(0.95 + 2 * mcse) - sxA(0.95 - 2 * mcse))} height={hA - mA.t - mA.b} fill="var(--ink-3)" fillOpacity={0.12} />
               )}
-              {NAMES.map((nm, j) => {
+              {names.map((nm, j) => {
                 const c = cov(j);
                 if (!Number.isFinite(c)) return null;
                 return <rect key={nm} x={sxA(lo0)} y={syA(j + 0.5) - 9} width={Math.max(0, sxA(Math.max(lo0, c)) - sxA(lo0))} height={18} rx={2} fill={COLS[j]} fillOpacity={0.9} />;
@@ -218,10 +223,10 @@ export default function IntervalCoverageRace() {
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Fallos por cola (%): θ por debajo | θ por encima del intervalo</div>
+          <div style={panelTitle}>{en ? "Misses by tail (%): θ below | θ above the interval" : "Fallos por cola (%): θ por debajo | θ por encima del intervalo"}</div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={[]} xLabel="← el intervalo se queda alto | se queda bajo →" ariaLabel="Fallos de cada intervalo por la izquierda y por la derecha" overlay={narrow ? <>{NAMES.map((nm, j) => (<SvgText key={nm} x={mB.l - 6} y={syB(j + 0.5) + 4} anchor="end" color={COLS[j]} size={11}>{nm}</SvgText>))}</> : undefined}>
-              {NAMES.map((nm, j) => {
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={[]} xLabel={en ? "← interval lies too high | lies too low →" : "← el intervalo se queda alto | se queda bajo →"} ariaLabel={en ? "Misses on the left and right of each interval" : "Fallos de cada intervalo por la izquierda y por la derecha"} overlay={narrow ? <>{names.map((nm, j) => (<SvgText key={nm} x={mB.l - 6} y={syB(j + 0.5) + 4} anchor="end" color={COLS[j]} size={11}>{nm}</SvgText>))}</> : undefined}>
+              {names.map((nm, j) => {
                 if (!done) return null;
                 const l = Math.min(maxMiss, cur.lo[j] / done);
                 const r = Math.min(maxMiss, cur.hi[j] / done);
@@ -249,10 +254,10 @@ export default function IntervalCoverageRace() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'nominal: 95 % y 2.5 % por cola', color: 'var(--ink)', kind: 'dash' },
-            { label: '±2 errores de Monte Carlo', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'θ < extremo inferior', color: C_LO, kind: 'area' },
-            { label: 'θ > extremo superior', color: C_HI, kind: 'area' },
+            { label: (en ? "nominal: 95% and 2.5% per tail" : 'nominal: 95 % y 2.5 % por cola'), color: 'var(--ink)', kind: 'dash' },
+            { label: (en ? "±2 Monte Carlo errors" : '±2 errores de Monte Carlo'), color: 'var(--ink-3)', kind: 'area' },
+            { label: (en ? "θ < lower endpoint" : 'θ < extremo inferior'), color: C_LO, kind: 'area' },
+            { label: (en ? "θ > upper endpoint" : 'θ > extremo superior'), color: C_HI, kind: 'area' },
           ]}
         />
       </div>

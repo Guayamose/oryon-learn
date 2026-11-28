@@ -100,7 +100,8 @@ const VLAB: { tex: string; off: Vec2 }[] = [
   { tex: '\\vb{e}_3', off: [-9, -30] },
 ];
 
-export default function BregmanBalls() {
+export default function BregmanBalls({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [yb, setYb] = useState<Vec3>(Y0);
   const [logR, setLogR] = useState(R0);
   const [phi, setPhi] = useState(PHI0);
@@ -133,12 +134,22 @@ export default function BregmanBalls() {
   const eOnEdge = Math.min(...xE) === 0;
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (ks.limit) {
+    status = { tone: 'warn', text: 'The radius is so large that the KL ball contains a vertex: the constrained step reaches it. Mirror descent does not have this limiting case: it penalizes KL with a fixed weight instead of bounding it, and its step keeps all coordinates positive.' };
+  } else if (eOnEdge) {
+    status = { tone: 'info', text: `The Euclidean ball crosses an edge and the Euclidean step lands exactly on it, with one coordinate equal to $0$. The KL step has all coordinates positive: it is $\\vb{x} \\propto \\vb{y} \\odot e^{-\\vb{g}/\\lambda}$.` };
+  } else {
+    status = { tone: 'good', text: `At this radius neither ball touches the boundary. Move the center toward an edge or increase $r$: the KL ball only touches edge $x_${nearest} = 0$ when $r \\ge -\\log(1 - y_${nearest}) = ${num(touchR, 3)}$, and does so tangentially.` };
+  }
+  } else {
   if (ks.limit) {
     status = { tone: 'warn', text: 'El radio es tan grande que la bola KL contiene ya un vértice: el paso restringido llega a él. Mirror descent no tiene este caso límite: penaliza la KL con un peso fijo en vez de acotarla, y su paso siempre deja todas las coordenadas positivas.' };
   } else if (eOnEdge) {
     status = { tone: 'info', text: `La bola euclídea cruza una arista y el paso euclídeo se queda exactamente en ella, con una coordenada igual a $0$. El paso KL tiene todas las coordenadas positivas: es $\\vb{x} \\propto \\vb{y} \\odot e^{-\\vb{g}/\\lambda}$.` };
   } else {
     status = { tone: 'good', text: `Con este radio ninguna bola toca el borde. Acerca el centro a una arista o sube $r$: la bola KL solo toca la arista $x_${nearest} = 0$ cuando $r \\ge -\\log(1 - y_${nearest}) = ${num(touchR, 3)}$, y lo hace de forma tangente.` };
+  }
   }
 
   const reset = () => {
@@ -153,29 +164,30 @@ export default function BregmanBalls() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el centro $\vb{y}$ hacia una arista y cambia el radio y la dirección del paso."
+      hint={en ? "Drag the center $\\vb{y}$ toward an edge and change the step radius and direction." : "Arrastra el centro $\\vb{y}$ hacia una arista y cambia el radio y la dirección del paso."}
       controls={
         <>
-          <Slider label="Radio $r$" value={logR} min={-2.5} max={-0.3} step={0.01} onChange={setLogR} format={(v) => num(Math.pow(10, v), 3)} />
-          <Slider label="Dirección de $-\vb{g}$" value={phi} min={-180} max={180} step={1} onChange={setPhi} format={(v) => `${num(v, 0)}°`} />
-          <Toggle label="Curvas de $\tfrac12\norm{\vb{x} - \vb{y}}_2^2$" checked={showE} onChange={setShowE} color={COL.pgd} />
-          <Toggle label="Curvas de $\KL(\vb{x} \,\|\, \vb{y})$" checked={showK} onChange={setShowK} color={COL.eg} />
+          <Slider label={en ? "Radius $r$" : "Radio $r$"} value={logR} min={-2.5} max={-0.3} step={0.01} onChange={setLogR} format={(v) => num(Math.pow(10, v), 3)} />
+          <Slider label={en ? "Direction of $-\\vb{g}$" : "Dirección de $-\\vb{g}$"} value={phi} min={-180} max={180} step={1} onChange={setPhi} format={(v) => `${num(v, 0)}°`} />
+          <Toggle label={en ? "Contours of $\\tfrac12\\norm{\\vb{x} - \\vb{y}}_2^2$" : "Curvas de $\\tfrac12\\norm{\\vb{x} - \\vb{y}}_2^2$"} checked={showE} onChange={setShowE} color={COL.pgd} />
+          <Toggle label={en ? "Contours of $\\KL(\\vb{x} \\,\\|\\, \\vb{y})$" : "Curvas de $\\KL(\\vb{x} \\,\\|\\, \\vb{y})$"} checked={showK} onChange={setShowK} color={COL.eg} />
         </>
       }
       readouts={
         <>
-          <Readout label="Paso euclídeo: menor coordenada" value={eOnEdge ? '0 (exacto)' : num(Math.min(...xE), 3)} color={COL.pgd} emphasis />
-          <Readout label="Paso KL: menor coordenada" value={sci(Math.min(...xK))} color={COL.eg} emphasis />
-          <Readout label="$\KL(\vb{x}_{\mathrm{KL}} \,\|\, \vb{y})$ frente a $\KL(\vb{y} \,\|\, \vb{x}_{\mathrm{KL}})$" value={`${num(kl(xK, yb), 3)} y ${num(kl(yb, xK), 3)}`} color={COL.eg} />
-          <Readout label={`Radio KL que toca la arista $x_${nearest} = 0$`} value={num(touchR, 3)} />
+          <Readout label={en ? "Euclidean step: smallest coordinate" : "Paso euclídeo: menor coordenada"} value={eOnEdge ? (en ? '0 (exact)' : '0 (exacto)') : num(Math.min(...xE), 3)} color={COL.pgd} emphasis />
+          <Readout label={en ? "KL step: smallest coordinate" : "Paso KL: menor coordenada"} value={sci(Math.min(...xK))} color={COL.eg} emphasis />
+          <Readout label={en ? "$\\KL(\\vb{x}_{\\mathrm{KL}} \\,\\|\\, \\vb{y})$ versus $\\KL(\\vb{y} \\,\\|\\, \\vb{x}_{\\mathrm{KL}})$" : "$\\KL(\\vb{x}_{\\mathrm{KL}} \\,\\|\\, \\vb{y})$ frente a $\\KL(\\vb{y} \\,\\|\\, \\vb{x}_{\\mathrm{KL}})$"} value={`${num(kl(xK, yb), 3)} ${en ? 'and' : 'y'} ${num(kl(yb, xK), 3)}`} color={COL.eg} />
+          <Readout label={`${en ? 'KL radius touching edge' : 'Radio KL que toca la arista'} $x_${nearest} = 0$`} value={num(touchR, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.14, 1.14]} y={[-0.1, 0.96]} height={narrow ? 320 : 430} grid={false} ticks={false} axes={false} ariaLabel="Símplex de tres componentes con bolas euclídeas y de KL">
+      <Plot x={[-0.14, 1.14]} y={[-0.1, 0.96]} height={narrow ? 320 : 430} grid={false} ticks={false} axes={false} ariaLabel={en ? "Three-component simplex with Euclidean and KL balls" : "Símplex de tres componentes con bolas euclídeas y de KL"}>
         <Polygon points={TRI} fill={COL.set} fillOpacity={0.07} stroke="none" width={0} />
         <ClipToPolygon poly={TRI}>
           {showE && <Contours f={negE} levels={[-r]} color="none" fillRamp={() => 'color-mix(in srgb, var(--viz-1) 16%, transparent)'} resolution={140} />}
@@ -202,12 +214,12 @@ export default function BregmanBalls() {
           r={6.5}
           label="\vb{y}"
           labelOffset={[-22, -14]}
-          name="centro y de las bolas"
+          name={en ? "center y of the balls" : "centro y de las bolas"}
         />
       </Plot>
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.2rem 1.4rem', fontSize: 'var(--text-sm)', fontFamily: 'var(--font-mono)', color: 'var(--ink-2)', padding: '0.3rem 0.25rem 0' }}>
         <span>y = {triple(yb)}</span>
-        <span style={{ color: COL.pgd }}>euclídeo = {triple(xE)}</span>
+        <span style={{ color: COL.pgd }}>{en ? 'Euclidean' : 'euclídeo'} = {triple(xE)}</span>
         <span style={{ color: COL.eg }}>KL = {triple(xK)}</span>
       </div>
     </Widget>

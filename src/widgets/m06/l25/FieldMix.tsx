@@ -76,7 +76,8 @@ function Dots({ pts, color }: { pts: Vec2[]; color: string }) {
 
 const panelTitle = { font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' } as const;
 
-export default function FieldMix() {
+export default function FieldMix({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [alpha, setAlpha] = useState(A0);
   const [eta, setEta] = useState(E0);
   const [z0, setZ0] = useState<Vec2>(Z0);
@@ -115,6 +116,11 @@ export default function FieldMix() {
 
   const R = 2.4;
   const h = narrow ? 300 : 340;
+  const statusEn = complex
+    ? `Complex eigenvalues: trajectories rotate. GDA converges only if $\\eta < ${num(etaMax, 3)}$.`
+    : alpha === 0
+      ? 'Pure potential game: $F = \\grad\\phi$ with $\\phi = \\tfrac12 x^2 + \\tfrac18 y^2$. GDA is gradient descent.'
+      : `Real eigenvalues: the potential part dominates. Dashed lines show nonrotating directions.`;
   const status = complex
     ? `Autovalores complejos: las trayectorias giran. GDA solo converge si $\\eta < ${num(etaMax, 3)}$.`
     : alpha === 0
@@ -123,6 +129,7 @@ export default function FieldMix() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setAlpha(A0);
@@ -131,34 +138,34 @@ export default function FieldMix() {
         setShowG(true);
         setShowE(true);
       }}
-      hint="Sube $\alpha$ desde 0 y mira cuándo se separan del eje real los autovalores. Después mueve $\eta$ hasta que un punto salga de su región."
+      hint={en ? "Increase $\\alpha$ from 0 and watch when eigenvalues leave the real axis. Then change $\\eta$ until a point leaves its stability region." : "Sube $\\alpha$ desde 0 y mira cuándo se separan del eje real los autovalores. Después mueve $\\eta$ hasta que un punto salga de su región."}
       controls={
         <>
-          <Slider label="Peso de la rotación $\alpha$" value={alpha} min={0} max={1} step={0.005} onChange={setAlpha} format={(v) => num(v, 3)} />
-          <Slider label="Paso $\eta$" value={eta} min={0.05} max={2} step={0.01} onChange={setEta} format={(v) => num(v, 2)} />
-          <ControlGroup title="Trayectorias">
-            <Toggle label="GDA simultáneo" checked={showG} color={C_GDA} onChange={setShowG} />
-            <Toggle label="Extragradiente" checked={showE} color={C_EG} onChange={setShowE} />
+          <Slider label={en ? "Rotation weight $\\alpha$" : "Peso de la rotación $\\alpha$"} value={alpha} min={0} max={1} step={0.005} onChange={setAlpha} format={(v) => num(v, 3)} />
+          <Slider label={en ? "Step $\\eta$" : "Paso $\\eta$"} value={eta} min={0.05} max={2} step={0.01} onChange={setEta} format={(v) => num(v, 2)} />
+          <ControlGroup title={en ? "Trajectories" : "Trayectorias"}>
+            <Toggle label={en ? "Simultaneous GDA" : "GDA simultáneo"} checked={showG} color={C_GDA} onChange={setShowG} />
+            <Toggle label={en ? "Extragradient" : "Extragradiente"} checked={showE} color={C_EG} onChange={setShowE} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Autovalores de $\mat{M}_\alpha$" value={`${cfmt(lams[0], 3)},  ${cfmt(lams[1], 3)}`} color={C_EIG} />
-          <Readout label="Factor por paso de GDA" value={num(rG, 4)} color={C_GDA} emphasis={rG >= 1} />
-          <Readout label="Factor por paso del extragradiente" value={num(rE, 4)} color={C_EG} emphasis={rE >= 1} />
-          <Readout label="Mayor $\eta$ estable para GDA" value={num(etaMax, 3)} />
-          <Readout label="Choque de autovalores en" value={`α* = ${num(ALPHA_STAR, 4)}`} />
+          <Readout label={en ? "Eigenvalues of $\\mat{M}_\\alpha$" : "Autovalores de $\\mat{M}_\\alpha$"} value={`${cfmt(lams[0], 3)},  ${cfmt(lams[1], 3)}`} color={C_EIG} />
+          <Readout label={en ? "GDA per-step factor" : "Factor por paso de GDA"} value={num(rG, 4)} color={C_GDA} emphasis={rG >= 1} />
+          <Readout label={en ? "Extragradient per-step factor" : "Factor por paso del extragradiente"} value={num(rE, 4)} color={C_EG} emphasis={rE >= 1} />
+          <Readout label={en ? "Largest stable $\\eta$ for GDA" : "Mayor $\\eta$ estable para GDA"} value={num(etaMax, 3)} />
+          <Readout label={en ? "Eigenvalue collision at" : "Choque de autovalores en"} value={`α* = ${num(ALPHA_STAR, 4)}`} />
           <Callout tone={complex ? 'warn' : 'info'}>
-            <RichText text={status} />
+            <RichText text={en ? statusEn : status} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Plano del juego: campo y trayectorias</div>
-          <Plot x={[-R, R]} y={[-R, R]} height={h} grid="major" ticks={false} xStep={1} yStep={1} ariaLabel="Campo del juego mezclado y trayectorias de GDA y extragradiente">
+          <div style={panelTitle}>{en ? 'Game plane: field and trajectories' : 'Plano del juego: campo y trayectorias'}</div>
+          <Plot x={[-R, R]} y={[-R, R]} height={h} grid="major" ticks={false} xStep={1} yStep={1} ariaLabel={en ? "Mixed game field and GDA and extragradient trajectories" : "Campo del juego mezclado y trayectorias de GDA y extragradiente"}>
             <VectorField f={(p) => {
               const F = [M[0][0] * p[0] + M[0][1] * p[1], M[1][0] * p[0] + M[1][1] * p[1]];
               return [-F[0], -F[1]];
@@ -179,14 +186,14 @@ export default function FieldMix() {
               </>
             )}
             <PointMark at={[0, 0]} color="var(--ink-2)" r={4.5} hollow />
-            <Draggable value={z0} onChange={(p) => setZ0([Math.max(-2.2, Math.min(2.2, p[0])), Math.max(-2.2, Math.min(2.2, p[1]))])} color="var(--ink-2)" r={7} label="\vb{z}_0" labelOffset={[10, -22]} name="punto inicial z0" />
+            <Draggable value={z0} onChange={(p) => setZ0([Math.max(-2.2, Math.min(2.2, p[0])), Math.max(-2.2, Math.min(2.2, p[1]))])} color="var(--ink-2)" r={7} label="\vb{z}_0" labelOffset={[10, -22]} name={en ? "starting point z0" : "punto inicial z0"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Plano complejo: $\eta\lambda$ y regiones de estabilidad" />
+            <RichText text={en ? "Complex plane: $\\eta\\lambda$ and stability regions" : "Plano complejo: $\\eta\\lambda$ y regiones de estabilidad"} />
           </div>
-          <Plot x={[-0.7, 2.5]} y={[-1.6, 1.6]} height={h} grid="major" ticks={!narrow} xStep={0.5} yStep={0.5} ariaLabel="Autovalores escalados por el paso frente a las regiones de estabilidad de GDA y extragradiente">
+          <Plot x={[-0.7, 2.5]} y={[-1.6, 1.6]} height={h} grid="major" ticks={!narrow} xStep={0.5} yStep={0.5} ariaLabel={en ? "Step-scaled eigenvalues against the GDA and extragradient stability regions" : "Autovalores escalados por el paso frente a las regiones de estabilidad de GDA y extragradiente"}>
             <Polygon points={GDA_DISK} fill={C_GDA} fillOpacity={0.1} stroke={C_GDA} width={1.4} />
             <Polygon points={EG_BOUNDARY} fill={C_EG} fillOpacity={0.12} stroke={C_EG} width={1.4} />
             <Curve points={locus.up} color="var(--ink-3)" width={1.1} dashed />
@@ -201,10 +208,10 @@ export default function FieldMix() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'GDA: región $|1 - \\eta\\lambda| < 1$', color: C_GDA, kind: 'area' },
-            { label: 'extragradiente: $|1 - \\eta\\lambda + \\eta^2\\lambda^2| < 1$', color: C_EG, kind: 'area' },
-            { label: '$\\eta\\lambda$ para $\\alpha \\in [0, 1]$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'autovalores actuales', color: C_EIG, kind: 'dot' },
+            { label: en ? 'GDA: region $|1 - \\eta\\lambda| < 1$' : 'GDA: región $|1 - \\eta\\lambda| < 1$', color: C_GDA, kind: 'area' },
+            { label: en ? 'extragradient: $|1 - \\eta\\lambda + \\eta^2\\lambda^2| < 1$' : 'extragradiente: $|1 - \\eta\\lambda + \\eta^2\\lambda^2| < 1$', color: C_EG, kind: 'area' },
+            { label: en ? '$\\eta\\lambda$ for $\\alpha \\in [0, 1]$' : '$\\eta\\lambda$ para $\\alpha \\in [0, 1]$', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'current eigenvalues' : 'autovalores actuales', color: C_EIG, kind: 'dot' },
           ]}
         />
       </div>

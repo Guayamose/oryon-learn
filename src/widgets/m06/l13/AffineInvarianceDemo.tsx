@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -28,7 +29,8 @@ import { lse, runMethod, affineProblem, matVec, inv2, eigSym2, fnum, type Mat, t
 const WIN = lse.win!;
 const X0: V2 = [-0.8, 0.9];
 
-export default function AffineInvarianceDemo() {
+export default function AffineInvarianceDemo({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [la, setLa] = useState(0.6); // log10 del estiramiento del eje 1
   const [lb, setLb] = useState(-0.3); // log10 del estiramiento del eje 2
   const [theta, setTheta] = useState(35);
@@ -91,7 +93,7 @@ export default function AffineInvarianceDemo() {
   const clampX = (p: Vec2): V2 => [Math.max(WIN.x[0], Math.min(WIN.x[1], p[0])), Math.max(WIN.y[0], Math.min(WIN.y[1], p[1]))];
   const clampY = (p: Vec2): V2 => [Math.max(yWin.x[0], Math.min(yWin.x[1], p[0])), Math.max(yWin.y[0], Math.min(yWin.y[1], p[1]))];
 
-  const iters = (r: (typeof runs)['gdX']) => (r.status === 'converged' ? `${r.steps.length - 1}` : `más de ${r.steps.length - 1}`);
+  const iters = (r: (typeof runs)['gdX']) => (r.status === 'converged' ? `${r.steps.length - 1}` : `${en ? 'more than' : 'más de'} ${r.steps.length - 1}`);
   const nDiff = Math.max(
     ...nX.map((p, i) => (i < nYinX.length ? Math.hypot(p[0] - nYinX[i][0], p[1] - nYinX[i][1]) : 0)),
     0,
@@ -103,15 +105,15 @@ export default function AffineInvarianceDemo() {
     return e.vals[1] / Math.max(e.vals[0], 1e-300);
   };
   // por debajo de 1e-10 la diferencia es ruido de redondeo (y varía entre motores): se muestra como cero
-  const dNewtonTxt = nDiff < 1e-10 ? 'menos de 1e-10' : fnum(nDiff, 2);
+  const dNewtonTxt = nDiff < 1e-10 ? (en ? 'less than 1e-10' : 'menos de 1e-10') : fnum(nDiff, 2);
   const kx = kappa(lse.hess(x0));
   const ky = kappa(gprob.hess(y0));
 
   const identityish = Math.abs(la) < 0.03 && Math.abs(lb) < 0.03 && Math.abs(theta) < 1;
   const tone: 'info' | 'good' | 'warn' = identityish ? 'info' : 'good';
   const msg = identityish
-    ? 'Con $\\mat{A} = \\mat{I}$ las dos reparametrizaciones son la misma. Estira o gira el espacio con los controles.'
-    : `Newton: las dos trayectorias coinciden (diferencia: ${dNewtonTxt}). Descenso: la trayectoria en $\\vb{y}$, llevada a $\\vb{x}$, se separa hasta ${fnum(gdDiff, 2)} de la original, y el número de iteraciones cambia de ${iters(runs.gdX)} a ${iters(runs.gdY)}.`;
+    ? en ? 'With $\\mat{A} = \\mat{I}$ both parameterizations are the same. Stretch or rotate the space with the controls.' : 'Con $\\mat{A} = \\mat{I}$ las dos reparametrizaciones son la misma. Estira o gira el espacio con los controles.'
+    : en ? `Newton: both paths coincide (difference: ${dNewtonTxt}). Gradient descent: the path in $\\vb{y}$, mapped to $\\vb{x}$, deviates up to ${fnum(gdDiff, 2)} from the original, and the iteration count changes from ${iters(runs.gdX)} to ${iters(runs.gdY)}.` : `Newton: las dos trayectorias coinciden (diferencia: ${dNewtonTxt}). Descenso: la trayectoria en $\\vb{y}$, llevada a $\\vb{x}$, se separa hasta ${fnum(gdDiff, 2)} de la original, y el número de iteraciones cambia de ${iters(runs.gdX)} a ${iters(runs.gdY)}.`;
 
   const reset = () => {
     setLa(0.6);
@@ -128,24 +130,25 @@ export default function AffineInvarianceDemo() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Estira y gira el espacio de parámetros: el descenso por gradiente cambia de camino, Newton no. Arrastra la salida en cualquiera de los dos planos."
+      hint={en ? "Stretch and rotate parameter space: gradient descent changes its path, Newton does not. Drag the starting point in either plane." : "Estira y gira el espacio de parámetros: el descenso por gradiente cambia de camino, Newton no. Arrastra la salida en cualquiera de los dos planos."}
       controls={
         <>
-          <Slider label="Estirar el eje 1 de $\vb{y}$ (factor)" value={la} min={-1} max={1} step={0.02} onChange={setLa} format={(v) => fnum(10 ** v, 3)} color="var(--viz-2)" />
-          <Slider label="Estirar el eje 2 de $\vb{y}$ (factor)" value={lb} min={-1} max={1} step={0.02} onChange={setLb} format={(v) => fnum(10 ** v, 3)} color="var(--viz-3)" />
-          <Slider label="Giro (grados)" value={theta} min={-90} max={90} step={1} onChange={setTheta} format={(v) => `${v}°`} />
-          <Toggle label="Descenso por gradiente" checked={showGD} onChange={setShowGD} />
-          <Toggle label="Newton amortiguado" checked={showNewton} onChange={setShowNewton} />
+          <Slider label={en ? "Stretch $\\vb{y}$ axis 1 (factor)" : "Estirar el eje 1 de $\\vb{y}$ (factor)"} value={la} min={-1} max={1} step={0.02} onChange={setLa} format={(v) => fnum(10 ** v, 3)} color="var(--viz-2)" />
+          <Slider label={en ? "Stretch $\\vb{y}$ axis 2 (factor)" : "Estirar el eje 2 de $\\vb{y}$ (factor)"} value={lb} min={-1} max={1} step={0.02} onChange={setLb} format={(v) => fnum(10 ** v, 3)} color="var(--viz-3)" />
+          <Slider label={en ? "Rotation (degrees)" : "Giro (grados)"} value={theta} min={-90} max={90} step={1} onChange={setTheta} format={(v) => `${v}°`} />
+          <Toggle label={en ? "Gradient descent" : "Descenso por gradiente"} checked={showGD} onChange={setShowGD} />
+          <Toggle label={en ? "Damped Newton" : "Newton amortiguado"} checked={showNewton} onChange={setShowNewton} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteraciones del gradiente: en $\vb{x}$ y en $\vb{y}$" value={`${iters(runs.gdX)} y ${iters(runs.gdY)}`} />
-          <Readout label="Iteraciones de Newton: en $\vb{x}$ y en $\vb{y}$" value={`${iters(runs.nX)} y ${iters(runs.nY)}`} emphasis />
-          <Readout label="Distancia entre trayectorias de Newton" value={dNewtonTxt} />
-          <Readout label="Distancia entre trayectorias del gradiente" value={fnum(gdDiff, 2)} />
-          <Readout label="$\kappa(\hess)$ en la salida, en $\vb{x}$ y en $\vb{y}$" value={`${fnum(kx, 3)} y ${fnum(ky, 3)}`} />
+          <Readout label={en ? "Gradient iterations: in $\\vb{x}$ and $\\vb{y}$" : "Iteraciones del gradiente: en $\\vb{x}$ y en $\\vb{y}$"} value={`${iters(runs.gdX)} ${en ? 'and' : 'y'} ${iters(runs.gdY)}`} />
+          <Readout label={en ? "Newton iterations: in $\\vb{x}$ and $\\vb{y}$" : "Iteraciones de Newton: en $\\vb{x}$ y en $\\vb{y}$"} value={`${iters(runs.nX)} ${en ? 'and' : 'y'} ${iters(runs.nY)}`} emphasis />
+          <Readout label={en ? "Distance between Newton paths" : "Distancia entre trayectorias de Newton"} value={dNewtonTxt} />
+          <Readout label={en ? "Distance between gradient paths" : "Distancia entre trayectorias del gradiente"} value={fnum(gdDiff, 2)} />
+          <Readout label={en ? "$\\kappa(\\hess)$ at start, in $\\vb{x}$ and $\\vb{y}$" : "$\\kappa(\\hess)$ en la salida, en $\\vb{x}$ y en $\\vb{y}$"} value={`${fnum(kx, 3)} ${en ? 'and' : 'y'} ${fnum(ky, 3)}`} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -155,9 +158,9 @@ export default function AffineInvarianceDemo() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.7rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
-            <RichText text="Espacio original, $f(\vb{x})$" />
+            <RichText text={en ? "Original space, $f(\\vb{x})$" : "Espacio original, $f(\\vb{x})$"} />
           </div>
-          <Plot x={WIN.x} y={WIN.y} height={plotH} grid="major" ariaLabel="Trayectorias en el espacio original">
+          <Plot x={WIN.x} y={WIN.y} height={plotH} grid="major" ariaLabel={en ? "Paths in original space" : "Trayectorias en el espacio original"}>
             <Contours f={(a, b) => lse.f([a, b])} levels={levels} color="var(--ink-3)" width={1.1} />
             <PointMark at={lse.minima[0] as Vec2} color="var(--ink-2)" r={4} hollow />
             {showGD && <Curve points={gdYinX} color="var(--viz-2)" width={1.6} dashed opacity={0.9} />}
@@ -166,14 +169,14 @@ export default function AffineInvarianceDemo() {
             {showNewton && <Curve points={nX} color="var(--viz-1)" width={2.4} />}
             {showNewton && mkDots(nX, 'var(--viz-1)', 3.2)}
             {showNewton && mkDots(nYinX, 'var(--viz-1)', 6.5, true)}
-            <Draggable value={x0} onChange={(p) => setX0(clampX(p))} constrain={clampX} color="var(--viz-8)" r={7} label="x_0" labelOffset={[0, -16]} name="salida en el espacio original" />
+            <Draggable value={x0} onChange={(p) => setX0(clampX(p))} constrain={clampX} color="var(--viz-8)" r={7} label="x_0" labelOffset={[0, -16]} name={en ? "start in original space" : "salida en el espacio original"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
-            <RichText text="Espacio reparametrizado, $g(\vb{y}) = f(\mat{A}\vb{y})$" />
+            <RichText text={en ? "Reparameterized space, $g(\\vb{y}) = f(\\mat{A}\\vb{y})$" : "Espacio reparametrizado, $g(\\vb{y}) = f(\\mat{A}\\vb{y})$"} />
           </div>
-          <Plot x={yWin.x} y={yWin.y} height={plotH} grid="major" ariaLabel="Trayectorias en el espacio reparametrizado">
+          <Plot x={yWin.x} y={yWin.y} height={plotH} grid="major" ariaLabel={en ? "Paths in reparameterized space" : "Trayectorias en el espacio reparametrizado"}>
             <Contours f={(a, b) => gprob.f([a, b])} levels={levels} color="var(--ink-3)" width={1.1} />
             <PointMark at={toY(lse.minima[0]) as Vec2} color="var(--ink-2)" r={4} hollow />
             {showGD && <Curve points={gdXinY} color="var(--viz-2)" width={1.6} dashed opacity={0.9} />}
@@ -182,17 +185,17 @@ export default function AffineInvarianceDemo() {
             {showNewton && <Curve points={nY} color="var(--viz-1)" width={2.4} />}
             {showNewton && mkDots(nY, 'var(--viz-1)', 3.2)}
             {showNewton && mkDots(nXinY, 'var(--viz-1)', 6.5, true)}
-            <Draggable value={y0} onChange={(p) => setX0(toX(clampY(p)) as V2)} constrain={clampY} color="var(--viz-8)" r={7} label="y_0" labelOffset={[0, -16]} name="salida en el espacio reparametrizado" />
+            <Draggable value={y0} onChange={(p) => setX0(toX(clampY(p)) as V2)} constrain={clampY} color="var(--viz-8)" r={7} label="y_0" labelOffset={[0, -16]} name={en ? "start in reparameterized space" : "salida en el espacio reparametrizado"} />
           </Plot>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'gradiente en este espacio', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'gradiente del otro espacio, llevado aquí', color: 'var(--viz-2)', kind: 'dash' },
-            { label: 'Newton en este espacio', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'Newton del otro espacio, llevado aquí (círculos)', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'gradient in this space' : 'gradiente en este espacio', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'gradient from the other space, mapped here' : 'gradiente del otro espacio, llevado aquí', color: 'var(--viz-2)', kind: 'dash' },
+            { label: en ? 'Newton in this space' : 'Newton en este espacio', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'Newton from the other space, mapped here (circles)' : 'Newton del otro espacio, llevado aquí (círculos)', color: 'var(--viz-1)', kind: 'dot' },
           ]}
         />
       </div>

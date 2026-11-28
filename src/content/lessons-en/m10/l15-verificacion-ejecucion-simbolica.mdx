@@ -1,0 +1,1023 @@
+---
+lesson: m10-l15
+status: completa
+summary: "Solvers can prove a program never reaches an error state or find an input that reaches it. Starting from bounded verification and k-induction from m01, study IC3/PDR, which constructs inductive invariants without unrolling; its generalization to programs as constrained Horn clauses solved by Z3 Spacer; and symbolic and concolic execution (KLEE, SAGE, angr), which generates failure-triggering inputs, together with its main enemy: path explosion."
+objectives:
+  - "Explain IC3/PDR using frames, blocked cubes, relative induction queries and fixed points, and implement a teaching version for small Boolean systems."
+  - "Express verification of a program with loops as constrained Horn clauses and solve it with Z3 Spacer."
+  - "Build a symbolic executor that generates failure-triggering inputs for a 32-bit bit-vector minilanguage."
+  - "Implement concolic execution by negating path conditions and compare its effectiveness with random fuzzing."
+  - "Choose path-explosion techniques (state merging, summaries, search heuristics and limits) for a given program."
+---
+
+import Ic3Frames from '@/widgets/m10/l15/Ic3Frames';
+import ConcolicExplorer from '@/widgets/m10/l15/ConcolicExplorer';
+import PathExplosion from '@/widgets/m10/l15/PathExplosion';
+
+## Motivation: prove it cannot fail or find an input that fails
+
+Given a program and a property (“never two processes in the critical section”, “the index is always within the buffer”), there are two distinct questions, and this lesson's tools divide between them:
+
+- **Can it ever fail?** Answering “no” requires an argument covering *all* executions, including arbitrarily long ones. That argument is an <Ref to="m01.loop-invariant">inductive invariant</Ref>: a set of states containing the initial states, closed under a step and excluding bad states. IC3 and Horn clause solvers *construct* it.
+- **Which input makes it fail?** Answering “this one” only requires a witness: a concrete input that leads to a violated assertion. Symbolic and concolic execution *search* for it by asking the solver about the condition defining each path.
+
+Both questions are undecidable in general. Deciding whether a program reaches the error line contains the halting problem (put the error just after code whose termination you want to know), and <Ref to="m01.rice-theorem">Rice's theorem</Ref> extends the impossibility to every nontrivial property of what a program computes. Each technique pays that price differently. IC3 on a finite system always terminates, but on programs with unbounded integers (Spacer) it may not; symbolic execution never reports a false positive if the solver and environment model are exact, but gives up completeness: finding no bug proves nothing. The lesson covers both sides with a common thread, the SMT solver from preceding lessons (<Ref to="m10.dpll-t">DPLL(T)</Ref>, <Ref to="m10.bit-blasting">bit-blasting</Ref> and <Ref to="m10.incremental-solving-unsat-cores">incremental solving</Ref>), and three labs: a symbolic and concolic executor from scratch, IC3 on Peterson's algorithm and loop verification with Z3's Spacer engine.
+
+### What you already know: BMC and k-induction
+
+A **transition system** is a pair of formulas over a vector of state variables $\vb{x}$: the initial predicate $I(\vb{x})$ and transition relation $T(\vb{x}, \vb{x}')$, where $\vb{x}'$ are next-state variables. A safety property $P(\vb{x})$ is **invariant** if it holds in every reachable state. <Ref to="m01.bounded-model-checking">Bounded model checking</Ref> (BMC, Biere, Cimatti, Clarke and Zhu, 1999) unrolls $k$ steps and asks whether a trace reaches a bad state:
+
+$$
+\mathrm{BMC}_k \;=\; I(\vb{x}_0) \wedge \bigwedge_{i=0}^{k-1} T(\vb{x}_i, \vb{x}_{i+1}) \wedge \neg P(\vb{x}_k).
+$$
+
+If $\mathrm{BMC}_k$ is satisfiable, the model is a counterexample of exactly $k$ steps; trying $k = 0, 1, 2, \dots$ makes the first one the shortest. If unsatisfiable for all $k \le K$, you only know there are no failures of length $\le K$. To close the gap, **k-induction** adds an inductive step: if no trace of $k$ consecutive good states can step to a bad state,
+
+$$
+\bigwedge_{i=0}^{k-1}\big(P(\vb{x}_i) \wedge T(\vb{x}_i, \vb{x}_{i+1})\big) \Rightarrow P(\vb{x}_k),
+$$
+
+and $\mathrm{BMC}_j$ is also unsatisfiable for $j < k$, then $P$ is invariant. The issue is that the inductive step concerns *any* good state, reachable or not. If a cycle of **unreachable** good states can reach a bad state, the step fails for every $k$ even though the property is true. The classic solution is <Ref to="m01.induction-strengthening">strengthening the hypothesis</Ref>: prove an invariant stronger than $P$. Finding it by hand is the hard work, which is exactly what IC3 automates.
+
+The running example is Peterson's mutual exclusion algorithm for two processes. Each process $i$ visits four positions: $L_0$ (outside), $L_1$ (flag set: on arrival it does $f_i \gets 1$), $L_2$ (turn yielded: on arrival it does $t \gets j$, with $j = 1 - i$) and $L_3$ (critical section, entered from $L_2$ if $f_j = 0$ or $t = i$; on exit, $f_i \gets 0$). With each process position in two bits, two flags and the turn, the state has **7 bits**: 128 states. The buggy variant swaps the first two writes (turn before flag), a classic error breaking mutual exclusion. The next cell explores both models explicitly.
+
+```python run title="Explicit Peterson: reachable states, BMC and why k-induction fails"
+from collections import deque
+from itertools import product
+
+# Estado: (pc0, pc1, f0, f1, t); pc ∈ {0 fuera, 1 bandera, 2 turno, 3 crítica}
+ESTADOS = list(product(range(4), range(4), (0, 1), (0, 1), (0, 1)))   # 2^7 = 128
+INICIAL = (0, 0, 0, 0, 0)
+malo = lambda s: s[0] == 3 and s[1] == 3
+
+def sucesores(s, fallo=False):
+    out = []
+    for i in (0, 1):
+        j = 1 - i
+        pc, f, t = list(s[:2]), list(s[2:4]), s[4]
+        if pc[i] == 0:
+            if fallo: t = j            # el fallo: el turno antes que la bandera
+            else: f[i] = 1
+            pc[i] = 1
+        elif pc[i] == 1:
+            if fallo: f[i] = 1
+            else: t = j
+            pc[i] = 2
+        elif pc[i] == 2:
+            if f[j] == 1 and t != i:
+                continue               # espera activa: este proceso no puede avanzar
+            pc[i] = 3
+        else:
+            f[i], pc[i] = 0, 0
+        out.append((pc[0], pc[1], f[0], f[1], t))
+    return out
+
+def alcanzables(fallo):
+    dist, cola = {INICIAL: 0}, deque([INICIAL])
+    while cola:
+        s = cola.popleft()
+        for y in sucesores(s, fallo):
+            if y not in dist:
+                dist[y] = dist[s] + 1
+                cola.append(y)
+    return dist
+
+for fallo in (False, True):
+    d = alcanzables(fallo)
+    malos = [k for s, k in d.items() if malo(s)]
+    print(f"{'con el fallo' if fallo else 'correcto    '}: {len(d)} estados alcanzables; "
+          f"contraejemplo más corto (lo que encuentra BMC): {min(malos) if malos else 'no hay'}")
+
+# Paso de k-inducción: ¿hay un camino s0 … sk con s0 … s(k-1) buenos y sk malo?
+# B_k = estados buenos desde los que un camino de k pasos por estados buenos llega a uno malo.
+alc = set(alcanzables(False))
+B, tam = {s for s in ESTADOS if malo(s)}, []
+for k in range(1, 130):
+    B = {s for s in ESTADOS if not malo(s) and any(y in B for y in sucesores(s))}
+    tam.append(len(B))
+print("\nPeterson correcto, |B_k| para k = 1 … 8:", tam[:8], "  |B_129| =", tam[-1])
+print("¿Algún estado de B_129 es alcanzable?", bool(B & alc))
+print("Un camino de 129 estados buenos entre 128 posibles repite alguno: hay un ciclo de estados")
+print("inalcanzables que lleva al error, y el paso de k-inducción falla para todo k.")
+```
+
+The output summarizes the problem. Correct Peterson reaches 20 of the 128 states and none is bad; the buggy version reaches 32, and the shortest counterexample has 6 steps, which BMC would find at $k = 6$. But the k-induction step for correct Peterson always fails: $B_k$, the set of good states from which $k$ steps through good states lead to a bad state, never empties (it has 16 states at $k = 129$), and none of its states is reachable. A path of 129 good states must repeat one, so an unreachable cycle feeds the induction counterexample for any $k$. The lab shows that the k-induction variant requiring paths without repeated states does terminate, but needs $k = 17$.
+
+<Warning title="Concluding the property holds because BMC found nothing up to k">
+$\mathrm{BMC}_k$ being unsatisfiable up to $K$ only rules out failures of length $\le K$. Peterson's bug appears after 6 steps; in a real controller with 16-bit counters, the first may appear after 65,536 steps. BMC finds bugs, but proves their absence only if $K$ exceeds the system's **diameter** (greatest distance from the initial state to a reachable state), which is almost never known. Any “verified with BMC” report must state the depth.
+</Warning>
+
+## IC3/PDR: inductive invariants without unrolling
+
+IC3 (Bradley, 2011), also called PDR (*property directed reachability*, the name Eén, Mishchenko and Brayton gave their 2011 implementation), never unrolls $T$. None of its solver queries contains more than one copy of $T$: the typical one is “a frame, at most one clause, $T$ and a primed cube”. The formulas are small, numerous and almost all unsatisfiable. The idea is to maintain a sequence of overapproximations of reachability and refine them only where needed to exclude bad states.
+
+<Figure title="IC3 frames" interactive caption="IC3 on Peterson (7 bits, 128 states). The grid is the focused frame: rows $(pc_0, pc_1)$, columns $(f_0, f_1, t)$; blue marks frame states, dots reachable states, red borders bad states ($pc_0 = pc_1 = L_3$). Initially the first learned clause appears: the bad cube (orange) has no predecessors in the preceding frame and the generalized clause (magenta) excludes 32 states at once. Advance to see predecessors (green diamond) that must first be blocked, new frames and clauses moving forward until two frames coincide. Switch to buggy Peterson: the bad cube ends in a chain of predecessors reaching the initial state, numbered step by step.">
+  <Ic3Frames client:visible locale="en" />
+</Figure>
+
+### Frames and their four invariants
+
+<Definition title="IC3/PDR">
+Let $(I, T)$ be a finite transition system over $n$ Boolean variables and $P$ a property. <Concept id="m10.ic3-pdr">IC3/PDR</Concept> maintains a sequence of **frames** $F_0, F_1, \dots, F_k$, each a conjunction of clauses over $\vb{x}$, satisfying at all times:
+
+1. $F_0 = I$;
+2. $F_i \Rightarrow F_{i+1}$ for $0 \le i < k$ (as clause sets, $F_{i+1} \subseteq F_i$ for $i \ge 1$);
+3. $F_i \wedge T \Rightarrow F_{i+1}'$ for $0 \le i < k$;
+4. $F_i \Rightarrow P$ for $0 \le i < k$.
+
+It searches for bad cubes in the last frame, blocks them with relative-induction queries, generalizes each blocked cube to a short clause and propagates clauses forward. It terminates with a counterexample when an obligation contains an initial state, or an inductive invariant when $F_i = F_{i+1}$ for some $i < k$.
+</Definition>
+
+The invariants read directly. Call $R_i$ the set of states reachable in at most $i$ steps. By induction on $i$, $R_i \subseteq F_i$: $R_0 = I = F_0$, and if $R_i \subseteq F_i$, a state of $R_{i+1}$ is in $R_i \subseteq F_i \subseteq F_{i+1}$ (invariant 2) or succeeds one in $R_i \subseteq F_i$, so it is in $F_{i+1}$ (invariant 3). Each frame is an **overapproximation** of states reachable in $i$ steps, and invariant 4 says these overapproximations are already safe through $k - 1$. IC3 does not yet guarantee long traces; it gets that when the sequence stabilizes.
+
+### Relative-induction queries
+
+The central ingredient is a weak form of induction.
+
+<Definition title="Relative induction">
+A clause $c$ is **inductive relative** to a formula $F$ if $I \Rightarrow c$ and
+$$
+F \wedge c \wedge T \Rightarrow c'.
+$$
+That is, from states of $F$ satisfying $c$, one step never leaves $c$.
+</Definition>
+
+If $c = \neg s$ for a cube $s$ (a conjunction of literals; a concrete state is a cube over all $n$ variables), the check is the SAT query
+
+$$
+\mathrm{SAT}\big(F_{i-1} \wedge \neg s \wedge T \wedge s'\big).
+$$
+
+If unsatisfiable, no state in $F_{i-1}$ outside $s$ reaches $s$ in one step, and $\neg s$ can be added to $F_1, \dots, F_i$ without breaking the invariants. Notice $\neg s$ on the left: this makes the query *relative*, not simply $F_{i-1} \wedge T \Rightarrow \neg s'$. A state reachable only from itself (a loop) does not prevent blocking it. If satisfiable, the model gives a predecessor $t \in F_{i-1}$ of $s$ that must also be blocked one level down.
+
+### The algorithm
+
+With frames in delta form (each clause stored once, at the highest frame where it holds), the main loop is:
+
+1. **Blocking.** While $F_k \wedge \neg P$ is satisfiable, take the bad state $s$ from the model and create **obligation** $(s, k)$. Process lowest-level obligations first:
+   - if $s$ is already excluded from $F_i$ by subsequently learned clauses, discard it;
+   - if $\mathrm{SAT}(F_{i-1} \wedge \neg s \wedge T \wedge s')$ yields predecessor $t$, create obligation $(t, i - 1)$ and retain $(s, i)$; if $t$ is an initial state (always when $i - 1 = 0$, but possibly earlier), the chain of obligations is a **counterexample**. Check at every level: blocking an initial state would break $F_0 \Rightarrow F_1$;
+   - if unsatisfiable, **generalize** $s$ to a shorter cube $g \subseteq s$, add $\neg g$ to $F_1, \dots, F_j$ at the greatest $j$ where it remains relatively inductive, and requeue $(s, j + 1)$ if $j < k$.
+2. **New frame.** When $F_k$ contains no bad states, open $F_{k+1}$ without clauses (all states) and move to $k + 1$.
+3. **Propagation.** For $i = 1, \dots, k - 1$ and each clause $c$ of $F_i$ (not in $F_{i+1}$): if $F_i \wedge T \Rightarrow c'$, push it to $F_{i+1}$. If a layer $F_i$ is left with no clauses of its own, $F_i = F_{i+1}$ and **$F_i$ is an inductive invariant** implying $P$.
+
+You will prove this in the guided exercise: with $F_i = F_{i+1}$, invariant 3 says $F_i \wedge T \Rightarrow F_i'$ (consecution), the chain of 1 and 2 gives $I \Rightarrow F_i$ (initiation) and 4 gives $F_i \Rightarrow P$ (safety).
+
+**Why the trace is real.** Each obligation carries a complete state and each predecessor comes from a model of $F_{i-1} \wedge T \wedge s'$, so consecutive obligations have a concrete transition between them. When one reaches level 0, its state satisfies $I$: the chain is an execution of the system. Its length need not be $k$, or minimal: obligations requeued at higher levels lengthen the chain. In the interactive, with the bug, IC3 finds the counterexample with $k = 3$ and a 6-step trace, also minimal in this case.
+
+<Theorem title="Termination on finite systems">
+If $(I, T)$ has $n$ Boolean variables, IC3 terminates with at most $2^n + 1$ frames.
+</Theorem>
+
+<Proof>
+After propagation, consecutive frames $F_i$ and $F_{i+1}$ with $i \ge 1$ that were **semantically** equal (same states) would also be syntactically equal: for each clause $c$ of $F_i$, $F_i \wedge T \Rightarrow F_{i+1}' \equiv F_i' \Rightarrow c'$, so $c$ would have been pushed to $F_{i+1}$ and IC3 would have stopped. Thus while it has not stopped, $F_1 \subsetneq F_2 \subsetneq \cdots \subsetneq F_{k-1}$ as state sets (inclusion is invariant 2 and is strict by the above). A strictly increasing chain of nonempty subsets (all contain $I$) of a set of $2^n$ states has at most $2^n$ links, so $k - 1 \le 2^n$. That each blocking phase terminates follows similarly: each clause learned at level $i$ excludes from $F_i$ at least one state previously included (the obligation's state), frames only lose states and there are finitely many.
+</Proof>
+
+The bound is terrible, but only a bound: in practice IC3 converges in few frames because generalized clauses exclude entire regions. On Peterson, with 7 variables, it stops at $k = 6$.
+
+### Generalization: from one state to a region
+
+Blocking state by state would enumerate the space. **Generalization** removes literals from cube $s$ while the clause remains valid: for each literal $\ell \in s$, it tries $h = s \setminus \{\ell\}$ and accepts it if
+
+- $I \wedge h$ is unsatisfiable (clause $\neg h$ excludes no initial states), and
+- $F_{i-1} \wedge \neg h \wedge T \wedge h'$ is unsatisfiable ($\neg h$ remains relatively inductive).
+
+Each removed literal doubles the excluded region. In the interactive's first step, the bad 7-literal state is generalized to $b_1 \wedge \neg f_1$ (process 1 is at $L_1$ or $L_3$, the positions with low bit 1, but its flag is down), which has 2 literals and excludes $2^5 = 32$ states. Clause $\neg(b_1 \wedge \neg f_1)$ is a protocol property any person would write: “at $L_1$ and $L_3$ my flag is set”. Later its companion $\neg(a_1 \wedge \neg f_1)$ appears for $L_2$ and $L_3$. Bradley calls this **inductive generalization** and searches for a minimal inductive subclause (none of its proper subclauses is relatively inductive); this lesson's single literal-by-literal pass is a cheap approximation, because relative induction is not monotone (removing a literal may make another previously rejected literal removable). Serious implementations also use the query's <Ref to="m10.incremental-solving-unsat-cores">unsatisfiable core</Ref> to remove all literals unused in the refutation at once.
+
+<Warning title="Generalizing without the relative query">
+The second check is not optional. If literals are removed merely because the clause excludes no initial state, it may exclude reachable states, invariant 3 breaks and the final “proof” is false. In the IC3 lab, a variant generalizing this way declares **buggy** Peterson correct, and the independent invariant check returns a consecution counterexample. Always check the final invariant with a fresh solver: three cheap queries independent of the IC3 code.
+</Warning>
+
+### Lab: from BMC to IC3 on Peterson
+
+The lab models Peterson as a Boolean transition system in Z3, searches for the counterexample with BMC, measures k-induction and implements a teaching version of IC3 using Z3 as a SAT oracle. It is deliberately simple: a new solver per query, frames as lists of cubes and literal-by-literal generalization. Production implementations (ABC, nuXmv, Z3's PDR engine) use one incremental solver per frame with activation literals, core-based generalization and ternary simulation to enlarge predecessors.
+
+```python run runtime=local title="Peterson in Z3: BMC and k-induction"
+import time
+from z3 import *
+
+# pc_i ∈ {0 fuera, 1 bandera, 2 turno, 3 crítica} con dos bits (a_i alto, b_i bajo); banderas f0, f1; turno t.
+NOMBRES = ['a0', 'b0', 'a1', 'b1', 'f0', 'f1', 't']
+
+def variables(sufijo=''):
+    return {n: Bool(n + sufijo) for n in NOMBRES}
+
+def pc_es(x, i, v):
+    return And(x[f'a{i}'] == bool(v >> 1), x[f'b{i}'] == bool(v & 1))
+
+def init(x):
+    return And([Not(x[n]) for n in NOMBRES])
+
+def malo(x):
+    return And(pc_es(x, 0, 3), pc_es(x, 1, 3))
+
+def trans(x, y, fallo=False):
+    """y es sucesor de x: avanza el proceso 0 o el 1 (entrelazado)."""
+    pasos = []
+    for i in (0, 1):
+        j = 1 - i
+        fi, fj, a, b = f'f{i}', f'f{j}', f'a{i}', f'b{i}'
+        igual = lambda *cambian: And([y[n] == x[n] for n in NOMBRES if n not in cambian])
+        turno_a_j = y['t'] == bool(j)
+        if fallo:   # el fallo: escribe el turno antes que la bandera
+            pasos.append(And(pc_es(x, i, 0), pc_es(y, i, 1), turno_a_j, igual(a, b, 't')))
+            pasos.append(And(pc_es(x, i, 1), pc_es(y, i, 2), y[fi], igual(a, b, fi)))
+        else:
+            pasos.append(And(pc_es(x, i, 0), pc_es(y, i, 1), y[fi], igual(a, b, fi)))
+            pasos.append(And(pc_es(x, i, 1), pc_es(y, i, 2), turno_a_j, igual(a, b, 't')))
+        puede = Or(Not(x[fj]), x['t'] == bool(i))
+        pasos.append(And(pc_es(x, i, 2), puede, pc_es(y, i, 3), igual(a, b)))
+        pasos.append(And(pc_es(x, i, 3), pc_es(y, i, 0), Not(y[fi]), igual(a, b, fi)))
+    return Or(pasos)
+
+def estado(m, x):
+    v = {n: is_true(m.eval(x[n], model_completion=True)) for n in NOMBRES}
+    pc = [2 * v[f'a{i}'] + v[f'b{i}'] for i in (0, 1)]
+    return f"pc=(L{pc[0]},L{pc[1]}) f=({int(v['f0'])},{int(v['f1'])}) t={int(v['t'])}"
+
+def bmc(fallo, kmax):
+    for k in range(kmax + 1):
+        xs = [variables(f'_{s}') for s in range(k + 1)]
+        s = Solver()
+        s.add(init(xs[0]), malo(xs[k]), *[trans(xs[i], xs[i + 1], fallo) for i in range(k)])
+        if s.check() == sat:
+            return k, [estado(s.model(), x) for x in xs]
+    return None, None
+
+k, traza = bmc(fallo=True, kmax=12)
+print(f"BMC, Peterson con el fallo: contraejemplo de longitud {k}")
+for i, e in enumerate(traza):
+    print(f"   {i}: {e}")
+print(f"BMC, Peterson correcto: contraejemplo hasta k = 12: {bmc(fallo=False, kmax=12)[0]}")
+
+def paso_inductivo(k, camino_simple):
+    """¿Es UNSAT P(x0) ∧ T ∧ … ∧ P(x_{k-1}) ∧ T ∧ ¬P(x_k)? (Peterson correcto)"""
+    xs = [variables(f'_{s}') for s in range(k + 1)]
+    s = Solver()
+    s.add(*[Not(malo(xs[i])) for i in range(k)], malo(xs[k]))
+    s.add(*[trans(xs[i], xs[i + 1]) for i in range(k)])
+    if camino_simple:   # todos los estados del camino distintos dos a dos
+        s.add(*[Or([xs[i][n] != xs[j][n] for n in NOMBRES]) for i in range(k + 1) for j in range(i + 1, k + 1)])
+    return s.check() == unsat
+
+for simple in (False, True):
+    ks = [k for k in range(1, 21) if paso_inductivo(k, simple)]
+    print(f"k-inducción {'con caminos simples' if simple else 'simple         '}: "
+          f"primer k que funciona entre 1 y 20: {ks[0] if ks else 'ninguno'}")
+```
+
+```python run runtime=local title="Teaching IC3 with Z3 as oracle and independent checking"
+X, Xp = variables(), variables("'")
+lit = lambda x, n, v: x[n] if v else Not(x[n])
+como_formula = lambda cubo, x: And([lit(x, n, v) for n, v in cubo])
+texto_cubo = lambda c: ' ∧ '.join(('' if v else '¬') + n for n, v in c)
+
+def cubo_de(m):
+    """Cubo completo (las 7 variables) del estado actual de un modelo."""
+    return tuple((n, is_true(m.eval(X[n], model_completion=True))) for n in NOMBRES)
+
+class IC3:
+    def __init__(self, fallo, generalizar_bien=True):
+        self.fallo, self.bien = fallo, generalizar_bien
+        self.T = trans(X, Xp, fallo)
+        self.delta = [[], []]          # delta[i]: cubos bloqueados cuyo marco más alto es i
+        self.consultas = 0
+
+    def F(self, i):
+        if i == 0:
+            return init(X)
+        return And([Not(como_formula(c, X)) for j in range(i, len(self.delta)) for c in self.delta[j]])
+
+    def sat(self, *fs):
+        self.consultas += 1
+        s = Solver()
+        s.add(*fs)
+        return s.model() if s.check() == sat else None
+
+    def relativa(self, cubo, i):
+        """¿F_i ∧ ¬c ∧ T ∧ c'? Devuelve un modelo (con el predecesor) o None."""
+        return self.sat(self.F(i), Not(como_formula(cubo, X)), self.T, como_formula(cubo, Xp))
+
+    def generaliza(self, cubo, i):
+        g = list(cubo)
+        for l in cubo:
+            h = [m for m in g if m != l]
+            if not h or self.sat(init(X), como_formula(h, X)) is not None:
+                continue                          # ¬h debe valer en el estado inicial
+            if not self.bien or self.relativa(tuple(h), i - 1) is None:
+                g = h                             # sin la consulta relativa, la cláusula puede ser falsa
+        return tuple(g)
+
+    def bloquea(self, cubo, k):
+        cola = [(k, cubo, None)]
+        while cola:
+            cola.sort(key=lambda o: o[0])
+            nivel, c, padre = cola.pop(0)
+            if nivel == 0 or all(not v for _, v in c):   # un estado inicial: la cadena es un contraejemplo
+                traza = [c]
+                while padre:
+                    traza.append(padre[1]); padre = padre[2]
+                return traza
+            if self.sat(self.F(nivel), como_formula(c, X)) is None:
+                continue                          # ya bloqueado por cláusulas posteriores
+            m = self.relativa(c, nivel - 1)
+            if m is not None:
+                ob = (nivel, c, padre)
+                cola += [(nivel - 1, cubo_de(m), ob), ob]
+            else:
+                g = self.generaliza(c, nivel)
+                j = nivel
+                while j < k and self.relativa(g, j) is None:
+                    j += 1
+                for jj in range(1, j + 1):        # quita los cubos que g subsume
+                    self.delta[jj] = [d for d in self.delta[jj] if not set(g) <= set(d)]
+                self.delta[j].append(g)
+                if j < k:
+                    cola.append((j + 1, c, padre))
+        return None
+
+    def run(self):
+        k = 1
+        while True:
+            while (m := self.sat(self.F(k), malo(X))) is not None:
+                traza = self.bloquea(cubo_de(m), k)
+                if traza:
+                    return 'contraejemplo', traza, k
+            k += 1
+            self.delta.append([])
+            for i in range(1, k):
+                for c in list(self.delta[i]):
+                    if self.relativa(c, i) is None:      # F_i ∧ T ⇒ ¬c': la cláusula sube
+                        self.delta[i].remove(c)
+                        self.delta[i + 1].append(c)
+                if not self.delta[i]:                    # F_i = F_{i+1}
+                    inv = [c for j in range(i + 1, len(self.delta)) for c in self.delta[j]]
+                    return 'invariante', inv, k
+
+def es_inductivo(inv, fallo):
+    """Iniciación, consecución y seguridad, con solvers nuevos y sin mirar los marcos."""
+    I = And([Not(como_formula(c, X)) for c in inv])
+    Ip = substitute(I, *[(X[n], Xp[n]) for n in NOMBRES])
+    res = {}
+    for nombre, f in [('iniciación', And(init(X), Not(I))),
+                      ('consecución', And(I, trans(X, Xp, fallo), Not(Ip))),
+                      ('seguridad', And(I, malo(X)))]:
+        s = Solver(); s.add(f)
+        res[nombre] = 'ok' if s.check() == unsat else 'FALLA en ' + estado(s.model(), X)
+    return res
+
+for fallo in (False, True):
+    ic3 = IC3(fallo)
+    r, datos, k = ic3.run()
+    print(f"IC3, Peterson {'con el fallo' if fallo else 'correcto'}: {r} con k = {k}, {ic3.consultas} consultas")
+    if r == 'invariante':
+        print(f"   {len(datos)} cláusulas:")
+        for c in datos:
+            print(f"     ¬({texto_cubo(c)})")
+        print("   comprobación independiente:", es_inductivo(datos, fallo))
+    else:
+        print(f"   traza de {len(datos) - 1} pasos desde el estado inicial")
+
+ic3 = IC3(fallo=True, generalizar_bien=False)
+r, datos, k = ic3.run()
+print(f"\nIC3 que generaliza sin la consulta relativa, Peterson CON el fallo: {r}")
+if r == 'invariante':
+    print("   comprobación independiente:", es_inductivo(datos, True))
+```
+
+The results, one by one:
+
+- **BMC** finds the buggy Peterson counterexample exactly at $k = 6$, the minimum distance calculated by the explicit cell. The trace is the classic error: one process yields the turn before setting its flag; the other also yields the turn, sets its flag and enters because the first flag is still down; then the first sets its flag and enters too, because the last yielded turn gives it priority. (There are two symmetric minimal traces depending on which starts; Z3 returns one.) On correct Peterson, BMC finds nothing up to $k = 12$, proving nothing.
+- Unrestricted **k-induction** fails for every $k$ between 1 and 20 (and the explicit cell proved it fails for all). Requiring simple paths (all states distinct), the first valid $k$ is 17: this finite-system variant always terminates because a simple path cannot exceed the number of states, but query size grows with $k^2$ inequality constraints.
+- **IC3** proves correct Peterson with $k = 6$ and an **8-clause** invariant, mostly 2 literals each, confirmed by independent checking (initiation, consecution and safety). The interactive shows exactly those 8 clauses: its oracle enumerates 128 states instead of Z3, but the search policy is the same and both reach the same invariant. With the bug, IC3 finds the counterexample at $k = 3$ and returns a 6-step trace.
+- The variant **generalizing without the relative query** declares an invariant for *buggy* Peterson, and independent checking refutes it on consecution.
+
+## From transition systems to programs: constrained Horn clauses
+
+A program with loops is a transition system whose states are code position and variable values, but writing it that way and applying IC3 over bits would be inefficient: variables are integers, and natural invariants are linear inequalities such as $i \le n$, not bit conjunctions. Modern tools' formulation generalizes both Hoare logic's <Ref to="m01.verification-condition">verification conditions</Ref> and propositional <Ref to="m01.horn-sat">Horn-SAT</Ref>.
+
+<Definition title="Constrained Horn clauses">
+Fix a theory $\mathcal{T}$ (linear arithmetic, bit vectors, arrays) and a set of **unknown** predicate symbols $P_1, \dots, P_m$. A <Concept id="m10.constrained-horn-clauses">constrained Horn clause</Concept> (CHC) is a formula
+$$
+\forall \vb{v}.\;\; \varphi(\vb{v}) \wedge P_{j_1}(\vb{v}_1) \wedge \cdots \wedge P_{j_r}(\vb{v}_r) \;\Rightarrow\; H,
+$$
+where $\varphi$ is a formula of $\mathcal{T}$ (the **constraint**) and head $H$ is an unknown predicate applied to terms, $P_j(\vb{t})$, or $\mathit{false}$ (a **query**). A CHC system is **satisfiable** if an interpretation of each $P_j$ as a relation exists (verification seeks one definable by a formula of $\mathcal{T}$) that makes all clauses valid.
+</Definition>
+
+To verify a loop, the invariant is the unknown predicate. A bounded copy like this one, in C with 32-bit unsigned integers,
+
+```c
+if (off + len > 64) return;          // buf tiene 64 bytes
+for (i = 0; i < len; i++)
+    buf[off + i] = src[i];
+```
+
+generates three clauses over a predicate $\mathit{Inv}(o, \ell, i)$, one per edge of the control-flow graph:
+
+$$
+\begin{aligned}
+o + \ell \le 64 \wedge i = 0 &\;\Rightarrow\; \mathit{Inv}(o, \ell, i) &&\text{(entrada al bucle)}\\
+\mathit{Inv}(o, \ell, i) \wedge i < \ell &\;\Rightarrow\; \mathit{Inv}(o, \ell, i + 1) &&\text{(una iteración)}\\
+\mathit{Inv}(o, \ell, i) \wedge i < \ell \wedge o + i \ge 64 &\;\Rightarrow\; \mathit{false} &&\text{(acceso fuera del buffer)}
+\end{aligned}
+$$
+
+An interpretation of $\mathit{Inv}$ making them valid is exactly a loop invariant implying safety: the first clause is initiation, the second consecution and the third safety. **Satisfiable means safe.** If the system is unsatisfiable, the refutation is a finite derivation (a hyperresolution tree) that, read as an execution, is a counterexample. Clauses with one predicate in the body (**linear**) describe transition systems; those with several, such as $\mathit{Sum}(x, y) \wedge \mathit{Sum}(y, z) \Rightarrow \cdots$, arise with procedure calls and recursion, where the predicate summarizes the function.
+
+This formulation separates two previously joined problems: the tool translating the language (C, LLVM, Java, Solidity, Rust) into clauses, and the solver solving them. **SeaHorn** (Gurfinkel, Kahsai, Komuravelli and Navas, 2015) compiles C to LLVM, simplifies the code and emits CHCs; **Spacer** (Komuravelli, Gurfinkel and Chaki, 2014), integrated into Z3, solves them. Spacer lifts IC3 to theories: frames are sets of linear arithmetic lemmas instead of Boolean clauses, it simultaneously maintains overapproximations (“may” summaries) and underapproximations (“must” summaries) of each predicate, and generalizes predecessors by **model-based projection**: instead of a concrete state, a formula containing it and eliminating local variables. Bjørner, Gurfinkel, McMillan and Rybalchenko (2015) give the overview. With unbounded integers the problem is undecidable (linear integer CHCs encode counter machines), so Spacer may not terminate: Rice's theorem on this side.
+
+### Lab: loops verified with Spacer
+
+The cell writes two functions as CHCs and solves them with `SolverFor('HORN')`, which uses Spacer. Binary search traverses `a[0..n)` with `mid = (lo + hi) / 2` and checks that every access `a[mid]` is in range; the injected bug is the classic `while (lo <= hi)` with `hi = n`. The copy is modeled three ways: ideal arithmetic, the C code's actual 32-bit addition (written in linear arithmetic as “add, and if it exceeds $2^{32}$, subtract $2^{32}$”) and the corrected check.
+
+```python run runtime=local title="CHCs with Spacer: binary search and bounded copy"
+from z3 import *
+
+def resuelve(nombre, Inv, vs, init, pasos, error, testigo):
+    """init ⇒ Inv;  Inv ∧ guarda ⇒ Inv(siguiente);  Inv ∧ error ⇒ false. Spacer busca Inv."""
+    s = SolverFor('HORN')
+    s.set('timeout', 20000)
+    s.add(ForAll(vs, Implies(init, Inv(*vs))))
+    for (guarda, extra), sig in pasos:
+        s.add(ForAll(vs + extra, Implies(And(Inv(*vs), guarda), Inv(*sig))))
+    s.add(ForAll(vs + error[1], Implies(And(Inv(*vs), error[0]), False)))
+    r = s.check()
+    if r == sat:
+        print(f"{nombre}: seguro. Invariante: {s.model().eval(Inv(*vs))}")
+    elif r == unsat:
+        print(f"{nombre}: INSEGURO. {testigo()}")
+    else:
+        print(f"{nombre}: unknown ({s.reason_unknown()})")
+
+def busqueda(con_error):
+    lo, hi, n, mid, r = Ints('lo hi n mid r')
+    Inv = Function('Inv', IntSort(), IntSort(), IntSort(), BoolSort())
+    guarda = (lo <= hi) if con_error else (lo < hi)
+    calc = And(guarda, 2 * mid + r == lo + hi, r >= 0, r <= 1)     # mid = (lo + hi) / 2, sin división
+    pasos = [((calc, [mid, r]), (mid + 1, hi, n)),                 # a[mid] < clave
+             ((calc, [mid, r]), (lo, mid, n))]                     # a[mid] >= clave
+    error = (And(calc, Or(mid < 0, mid >= n)), [mid, r])           # a[mid] fuera de rango
+
+    def testigo():   # el contraejemplo más corto, desenrollando como en BMC
+        for k in range(6):
+            los, his = Ints(' '.join(f'lo{i}' for i in range(k + 1))), Ints(' '.join(f'hi{i}' for i in range(k + 1)))
+            M, R, N = Ints(' '.join(f'm{i}' for i in range(k + 1))), Ints(' '.join(f'r{i}' for i in range(k + 1))), Int('N')
+            c = lambda i: And((los[i] <= his[i]) if con_error else (los[i] < his[i]),
+                              2 * M[i] + R[i] == los[i] + his[i], R[i] >= 0, R[i] <= 1)
+            s = Solver()
+            s.add(N >= 0, los[0] == 0, his[0] == N, c(k), Or(M[k] < 0, M[k] >= N))
+            for i in range(k):
+                s.add(c(i), Or(And(los[i + 1] == M[i] + 1, his[i + 1] == his[i]),
+                               And(los[i + 1] == los[i], his[i + 1] == M[i])))
+            if s.check() == sat:
+                m = s.model()
+                return f"Contraejemplo: n = {m[N]}, tras {k} iteraciones se lee a[{m[M[k]]}]"
+    resuelve('búsqueda binaria' + (' con lo <= hi' if con_error else ''), Inv, [lo, hi, n],
+             And(n >= 0, lo == 0, hi == n), pasos, error, testigo)
+
+W, CAP = 2**32, 64
+suma32 = lambda a, b: If(a + b >= W, a + b - W, a + b)    # suma de 32 bits sin signo, en aritmética lineal
+
+def copia(modo):
+    off, ln, i = Ints('off len i')
+    Inv = Function('Inv', IntSort(), IntSort(), IntSort(), BoolSort())
+    rango = And(off >= 0, off < W, ln >= 0, ln < W)
+    if modo == 'ideal':        # off + len nunca desborda
+        guarda, idx = off + ln <= CAP, off + i
+    elif modo == 'u32':        # el código C real
+        guarda, idx = suma32(off, ln) <= CAP, suma32(off, i)
+    else:                      # if (len > 64 || off > 64 - len) return;
+        guarda, idx = And(ln <= CAP, off <= CAP - ln), suma32(off, i)
+
+    def testigo():
+        s = Solver(); s.add(rango, guarda, 0 < ln, i == 0, idx >= CAP)    # falla en la primera iteración
+        s.check(); m = s.model()
+        o, l = m[off].as_long(), m[ln].as_long()
+        return f"Contraejemplo: off = {hex(o)}, len = {hex(l)}; (off + len) mod 2^32 = {(o + l) % W} pasa la comprobación y se escribe buf[{hex(o)}]"
+    resuelve(f'copia ({modo})', Inv, [off, ln, i], And(rango, guarda, i == 0),
+             [((i < ln, []), (off, ln, i + 1))], (And(i < ln, idx >= CAP), []), testigo)
+
+busqueda(False)
+busqueda(True)
+for modo in ('ideal', 'u32', 'corregida'):
+    copia(modo)
+```
+
+Read Spacer's invariants: they explain why the code is correct:
+
+- In correct **binary search**, the invariant is $lo \ge 0 \wedge lo + hi \ge 0 \wedge hi \le n$. It does not include $lo \le hi$ and need not: inside the loop $lo < hi$, so $2\,mid + r = lo + hi$ gives $lo \le mid < hi \le n$. With `while (lo <= hi)` the system is unsatisfiable and the counterexample is the smallest possible: $n = 0$, with no iterations, reads `a[0]` from an empty array.
+- In the **copy**, the ideal model is safe with invariant $off + len \le 64$. The 32-bit model is **unsafe**: with $off = 64$ and $len = 2^{32} - 64$, the addition wraps to 0, the check passes and the first write lands at `buf[64]`, one byte past the end. The corrected check never adds two caller-controlled quantities ($len \le 64$ first and then $off \le 64 - len$, which does not overflow), and Spacer proves it with the same invariant.
+
+The second point explains why low-level code verification uses bit vectors, or linear arithmetic with overflow modeled as here. Ideal integers prove safety of a program other than the one being executed. Spacer also supports bit vectors directly, but reasons about them much worse than linear arithmetic (its lemmas and model-based projection target linear inequalities) and readily returns `unknown` on timeout; hence the lab encodes overflow using integers. Try it: rewrite the corrected version using `BitVec(32)`, `ULE` and `ULT`, and compare.
+
+## Symbolic execution
+
+We switch sides: now we seek an input rather than an invariant. King's idea (1976) is to execute the program with **symbols** instead of values.
+
+<Definition title="Symbolic execution">
+Inputs are replaced by symbols $\alpha_1, \dots, \alpha_m$. A **symbolic state** is a triple $(\mathit{pc}, \sigma, \pi)$: the current instruction, an environment $\sigma$ mapping each variable to an expression over $\alpha$, and the **path condition** $\pi$, the conjunction of taken branch conditions. <Concept id="m10.symbolic-execution">Symbolic execution</Concept> proceeds as follows:
+
+- an assignment $x \gets e$ updates $\sigma(x) \gets \sigma(e)$;
+- a branch `if` $e$ queries the solver for $\pi \wedge \sigma(e)$ and $\pi \wedge \neg\sigma(e)$; if both are satisfiable, the state **forks** into two with conditions $\pi \wedge \sigma(e)$ and $\pi \wedge \neg\sigma(e)$; if only one is satisfiable, it follows that one without forking;
+- an assertion `assert` $e$ queries $\pi \wedge \neg\sigma(e)$: if satisfiable, the model is an **input violating the assertion**; execution then continues with $\pi \wedge \sigma(e)$.
+</Definition>
+
+Two properties make the method meaningful. First is King's theorem: if a concrete input $\vb{a}$ satisfies path condition $\pi$, concrete execution on $\vb{a}$ follows that path, and each variable's final value is $\sigma(x)$ evaluated at $\vb{a}$. Thus the solver model is a test case reproducing the bug without false positives, provided the symbolic semantics is exact. Second, conditions of different paths are **disjoint** (paths diverge at a branch, one taking $e$ and the other $\neg e$), and for a terminating program their union covers every input. Symbolic execution partitions input space into equivalence classes, one per path. Exploration searches a tree of symbolic-state nodes; <Ref to="m10.depth-first-search">depth-first</Ref> traversal needs memory proportional to depth and fits an incremental solver (`push` on descent, `pop` on ascent).
+
+**Queries.** Each branch costs one or two feasibility queries, and formulas are conjunctions of path conditions in the theory of <Ref to="m10.smt-theories">bit vectors</Ref>: exactly the kind of problem solved by bit-blasting. Real tools make them cheap through optimizations measured in the KLEE paper. Its table 1 shows that, over 5-minute Coreutils runs, going from no optimization to all optimizations reduces the mean from 13,717 queries to 699 and time from 300 s to 20 s. The two main ones are **constraint independence** (send only constraints sharing variables with the new condition) and the **counterexample cache** (reuse models and previous query results: if a subset was unsatisfiable, its superset is too; if a subset model satisfies the new constraints, no solver call is needed).
+
+**Memory.** This lesson's mini-language has only variables, but real code indexes memory with input-dependent values. There are three responses, most to least precise: model memory as an array in array theory, from 32- or 64-bit addresses to bytes, with `select` and `store` (exact but costly); **fork** the state for every object a symbolic pointer may point to, as KLEE does; or **concretize** the address, fixing it to the concrete execution's value and adding equality to the path condition, which is cheap but loses paths where the pointer differs.
+
+### Machine integers, not mathematical integers
+
+A symbolic executor for C must use bit vectors of each type's width. With ideal integers, `len + 8 > 64` and `len > 56` are the same condition, and the lesson's bug disappears from the model. With unsigned 32-bit integers they differ: for $len \ge 2^{32} - 8$, addition wraps, the length check passes and the copy writes billions of bytes. The following interactive and lab compare the two models on the same program.
+
+### Lab: a symbolic executor for a mini-language
+
+The lab writes an interpreter for a mini-language of assignments, jumps and assertions over 32-bit integers: concrete, symbolic (depth-first, pruning infeasible paths, over `BitVec(32)` or ideal integers) and, below, concolic. The test program is a header parser with a vulnerable length check: that of the earlier copy, preceded by an 8-byte header.
+
+```python run runtime=local title="Symbolic execution of the mini-language with BitVec(32)"
+import random, time
+from z3 import *
+
+MASK = 2**32 - 1
+
+# in x | x = a | x = a op b (op: + - * & | ^ << >>) | if a cmp b goto L | goto L | assert a cmp b | halt
+# Comparaciones sin signo: == != u< u<= u> u>=. Todo valor es un entero de 32 bits.
+def compila(src):
+    prog, etiquetas = [], {}
+    for linea in src.strip().splitlines():
+        l = linea.split('#')[0].strip()
+        if not l:
+            continue
+        if l.endswith(':'):
+            etiquetas[l[:-1]] = len(prog)
+            continue
+        t = l.split()
+        if t[0] in ('in', 'goto', 'halt'):
+            prog.append(tuple(t))
+        elif t[0] == 'if':                     # if a cmp b goto L
+            prog.append(('if', t[1], t[2], t[3], t[5]))
+        elif t[0] == 'assert':
+            prog.append(('assert', t[1], t[2], t[3]))
+        elif t[1] == '=':
+            prog.append(('set', t[0], *t[2:]))
+        else:
+            raise SyntaxError(l)
+    return prog, etiquetas
+
+CMP_C = {'==': lambda a, b: a == b, '!=': lambda a, b: a != b, 'u<': lambda a, b: a < b,
+         'u<=': lambda a, b: a <= b, 'u>': lambda a, b: a > b, 'u>=': lambda a, b: a >= b}
+OPS_C = {'+': lambda a, b: (a + b) & MASK, '-': lambda a, b: (a - b) & MASK, '*': lambda a, b: (a * b) & MASK,
+         '&': lambda a, b: a & b, '|': lambda a, b: a | b, '^': lambda a, b: a ^ b,
+         '<<': lambda a, b: (a << b) & MASK if b < 32 else 0, '>>': lambda a, b: a >> b if b < 32 else 0}
+es_const = lambda a: a[0].isdigit()
+
+def concreto(P, entradas):
+    """Ejecución normal. Devuelve ('fallo', pc) si una aserción falla, o ('fin', entorno)."""
+    prog, et = P
+    env, pc, pasos = {}, 0, 0
+    val = lambda a: int(a, 0) & MASK if es_const(a) else env[a]
+    while pc < len(prog) and pasos < 100000:
+        pasos += 1
+        ins = prog[pc]
+        if ins[0] == 'in':
+            env[ins[1]] = entradas[ins[1]] & MASK; pc += 1
+        elif ins[0] == 'set':
+            env[ins[1]] = val(ins[2]) if len(ins) == 3 else OPS_C[ins[3]](val(ins[2]), val(ins[4])); pc += 1
+        elif ins[0] == 'goto':
+            pc = et[ins[1]]
+        elif ins[0] == 'if':
+            pc = et[ins[4]] if CMP_C[ins[2]](val(ins[1]), val(ins[3])) else pc + 1
+        elif ins[0] == 'assert':
+            if not CMP_C[ins[2]](val(ins[1]), val(ins[3])):
+                return 'fallo', pc
+            pc += 1
+        else:
+            break
+    return 'fin', env
+
+def semantica(ideal):
+    """Constructores de Z3: bit-vectores de 32 bits o enteros matemáticos (sin desbordamiento)."""
+    if ideal:
+        cmp = {'==': lambda a, b: a == b, '!=': lambda a, b: a != b, 'u<': lambda a, b: a < b,
+               'u<=': lambda a, b: a <= b, 'u>': lambda a, b: a > b, 'u>=': lambda a, b: a >= b}
+        ops = {'+': lambda a, b: a + b, '-': lambda a, b: a - b, '*': lambda a, b: a * b}
+        return Int, IntVal, ops, cmp, lambda x: And(x >= 0, x <= MASK)
+    cmp = {'==': lambda a, b: a == b, '!=': lambda a, b: a != b, 'u<': ULT, 'u<=': ULE, 'u>': UGT, 'u>=': UGE}
+    ops = {'+': lambda a, b: a + b, '-': lambda a, b: a - b, '*': lambda a, b: a * b,
+           '&': lambda a, b: a & b, '|': lambda a, b: a | b, '^': lambda a, b: a ^ b,
+           '<<': lambda a, b: a << b, '>>': lambda a, b: LShR(a, b)}
+    return (lambda n: BitVec(n, 32)), (lambda c: BitVecVal(c, 32)), ops, cmp, (lambda x: BoolVal(True))
+
+class Explorador:
+    """Ejecución simbólica en profundidad con poda de caminos infactibles y, opcionalmente, fusión de estados."""
+    def __init__(self, P, ideal=False, fusion=False):
+        self.P, self.fusion = P, fusion
+        self.var, self.cte, self.ops, self.cmp, self.dominio = semantica(ideal)
+        self.consultas, self.entradas = 0, []
+
+    def factible(self, camino):
+        self.consultas += 1
+        s = Solver(); s.set('timeout', 10000)
+        s.add(*camino)
+        return s.model() if s.check() == sat else None
+
+    def val(self, env, a):
+        return self.cte(int(a, 0) & MASK) if es_const(a) else env[a]
+
+    def entrada_de(self, m):
+        return {n: m.eval(self.var(n), model_completion=True).as_long() for n in self.entradas}
+
+    def funde(self, env1, cam1, env2, cam2):
+        """Un estado para dos: valores con If(guarda, ...) y condición prefijo común ∧ (resto1 ∨ resto2)."""
+        k = 0
+        while k < min(len(cam1), len(cam2)) and cam1[k].eq(cam2[k]):
+            k += 1
+        g1, g2 = And(cam1[k:]), And(cam2[k:])
+        env = {n: env1[n] if env1[n].eq(env2[n]) else If(g1, env1[n], env2[n]) for n in env1.keys() & env2.keys()}
+        return env, cam1[:k] + [simplify(Or(g1, g2))]
+
+    def explora(self, max_segundos=30):
+        prog, et = self.P
+        t0 = time.perf_counter()
+        pila, caminos = [(0, {}, [])], 0          # estados (pc, entorno simbólico, condición de camino)
+        while pila and time.perf_counter() - t0 < max_segundos:
+            if self.fusion:                       # el estado de menor pc absorbe a los que estén en su mismo pc
+                pila.sort(key=lambda e: -e[0])
+                pc, env, cam = pila.pop()
+                while pila and pila[-1][0] == pc:
+                    _, env2, cam2 = pila.pop()
+                    env, cam = self.funde(env, cam, env2, cam2)
+            else:
+                pc, env, cam = pila.pop()
+            primero = True
+            while pc < len(prog):
+                if self.fusion and not primero and any(p == pc for p, _, _ in pila):
+                    pila.append((pc, env, cam))   # otro estado espera aquí: se fundirán
+                    break
+                primero = False
+                ins = prog[pc]
+                if ins[0] == 'in':
+                    x = self.var(ins[1]); env[ins[1]] = x; cam = cam + [self.dominio(x)]
+                    self.entradas.append(ins[1]); pc += 1
+                elif ins[0] == 'set':
+                    a = self.val(env, ins[2])
+                    env[ins[1]] = a if len(ins) == 3 else simplify(self.ops[ins[3]](a, self.val(env, ins[4])))
+                    pc += 1
+                elif ins[0] == 'goto':
+                    pc = et[ins[1]]
+                elif ins[0] == 'if':
+                    c = simplify(self.cmp[ins[2]](self.val(env, ins[1]), self.val(env, ins[3])))
+                    hijos = []
+                    for cond, destino in ((c, et[ins[4]]), (simplify(Not(c)), pc + 1)):
+                        if is_false(cond):
+                            continue
+                        if is_true(cond) or self.factible(cam + [cond]):
+                            hijos.append((destino, dict(env), cam + ([] if is_true(cond) else [cond])))
+                    if len(hijos) == 1:           # una sola rama factible: no se bifurca
+                        pc, env, cam = hijos[0]
+                        continue
+                    pila.extend(reversed(hijos))
+                    break
+                elif ins[0] == 'assert':
+                    c = simplify(self.cmp[ins[2]](self.val(env, ins[1]), self.val(env, ins[3])))
+                    if not is_true(c):
+                        m = self.factible(cam + [Not(c)])
+                        if m is not None:         # una entrada que viola la aserción
+                            return caminos, self.entrada_de(m), time.perf_counter() - t0
+                        cam = cam + [c]
+                    pc += 1
+                else:
+                    caminos += 1                  # halt: fin de un camino
+                    break
+            else:
+                caminos += 1
+        return caminos, None, time.perf_counter() - t0
+
+CABECERA = """
+in magic
+in ver
+in len
+if magic != 0x4F52594E goto rechaza
+if ver u< 3 goto antigua
+if ver u> 9 goto rechaza
+if ver == 1 goto depuracion
+t = len + 8
+if t u> 64 goto rechaza
+assert len u<= 56        # copia len bytes en buf + 8; buf tiene 64
+goto fin
+antigua:
+if len u> 64 goto rechaza
+assert len u<= 64
+goto fin
+depuracion:
+r = 2
+goto fin
+rechaza:
+r = 1
+fin:
+halt
+"""
+cab = compila(CABECERA)
+hexd = lambda d: {k: hex(v) for k, v in d.items()} if d else 'ninguno'
+for ideal in (False, True):
+    ex = Explorador(cab, ideal=ideal)
+    caminos, fallo, dt = ex.explora()
+    print(f"simbólica, {'enteros ideales' if ideal else 'BitVec(32)     '}: {caminos} caminos terminados antes de "
+          f"{'parar' if fallo else 'agotar el árbol'}, {ex.consultas} consultas, fallo: {hexd(fallo)}")
+print("comprobación concreta de la entrada:", concreto(cab, Explorador(cab).explora()[1])[0])
+```
+
+With `BitVec(32)` the explorer finishes 5 paths and finds the bug on the sixth, with 14 queries: an input with the correct header, version 3 and `len` equal to `0xfffffffc` (any value from `0xfffffff8` works; Z3 returns one). Concrete execution confirms the violation. With ideal integers the tree has 6 paths, all traversed with the same 14 queries and no bug: the vulnerable branch does not exist in that model.
+
+## Concolic execution
+
+Pure symbolic execution has two practical problems: it keeps many states alive at once, and cannot answer as soon as the program does something the solver cannot model (a system call, cryptographic function, expensive nonlinear arithmetic). Concolic execution, from *concrete* plus *symbolic*, avoids them by always executing a real input.
+
+<Definition title="Concolic execution">
+<Concept id="m10.concolic-execution">Concolic execution</Concept> runs the program on a concrete input $\vb{a}$ and, in parallel, maintains the symbolic environment and condition of the traversed path, $\pi = c_1 \wedge c_2 \wedge \cdots \wedge c_m$, where each $c_j$ is a branch condition **oriented as the execution took it**. To explore another path, choose an $j$, solve
+$$
+c_1 \wedge \cdots \wedge c_{j-1} \wedge \neg c_j
+$$
+and execute the model as the next input. Anything that cannot be handled symbolically is **concretized**: use the concrete execution value.
+</Definition>
+
+The first tool was DART (Godefroid, Klarlund and Sen, 2005): random input, instrumented execution, negate the last unexplored condition and repeat, equivalent to depth-first traversal of the path tree with one execution in memory. CUTE (Sen, Marinov and Agha, 2005) named it *concolic* and extended it to pointer inputs. SAGE (Godefroid, Levin and Molnar, 2008) brought it to complete x86 applications reading files, with very long traces, and changed the strategy to **generational search**: negate *all* conditions of each execution, not just the last, and each child obtained by negating $c_j$ receives bound $j + 1$, so it only negates conditions after $j$ and does not regenerate its siblings. Each execution, expensive with such long traces, thus yields many new cases. The paper reports SAGE had already found over 30 new bugs in shipped Windows applications while still in development, and detected the MS07-017 animated-cursor loader vulnerability without format knowledge.
+
+KLEE (Cadar, Dunbar and Engler, 2008) is the other branch of the family: it is not concolic, but **online** symbolic execution maintaining every state in memory and forking at each branch, with environment models (about 2500 lines of code for about 40 system calls and a symbolic filesystem). On the 89 GNU Coreutils utilities, its automatically generated tests achieved mean line coverage of 90.9% (median 94.7%), versus 68.4% for the developers' hand-written suite, and across the 452 applications analyzed found 56 serious bugs, three in Coreutils undetected for over 15 years.
+
+**Concretization** has a cost. If the program computes `h = hash(x)` and then compares `h == k`, concolic execution uses the concrete value of `h` and branch `h == k` no longer depends symbolically on `x`: it cannot negate it, and that path is lost. Worse, if concretization omits the equality from the path condition, the solver's input may not follow the intended path (a **divergence**), detected when the new trace differs from the expected prefix. This is the price of never losing the ability to execute: no solver answer is needed to proceed.
+
+<Figure title="Concolic explorer" interactive caption="The lab's header parser. On the left, the program with lines executed by the current input; on the right, its path condition. ‘Negate the last condition’ retains $\pi_1 \dots \pi_{m-1}$, inverts $\pi_m$, solves using an exact solver written for this program (each constraint $x + c \bowtie k$ defines a union of 32-bit $x$ intervals), and runs the new input. From a valid header one negation exposes the bug: see the solver's interval for len. Below, the tree of all feasible paths: traversed in gray, current in blue; × marks infeasible paths. Disable 32-bit integers and repeat: the bug branch disappears. Compare with 20,000 random inputs.">
+  <ConcolicExplorer client:visible locale="en" />
+</Figure>
+
+The interactive shows three things. The first negation, on `len ≤ 56`, asks for $len > 56$ together with $len + 8 \le 64$ in 32 bits, and the solver returns interval $[\texttt{0xFFFFFFF8}, \texttt{0xFFFFFFFF}]$: overflow comes from the solver, not someone thinking of it. Full generational search from the valid header traverses all 7 feasible paths with 7 executions and 8 queries, 2 unsatisfiable (branch `ver == 1`, dead code because there $ver \ge 3$, and violation of `len ≤ 64` in the old branch, impossible with $len \le 64$). Random fuzzing does not get past the first line: with `magic` uniform over 32 bits, the probability of matching the signature is $2^{-32}$, and 20,000 inputs traverse one path.
+
+### Lab: concolic versus random fuzzing
+
+```python run runtime=local title="Generational concolic execution and random fuzzing: time to failure"
+def concolico(P, semilla, max_segundos=15):
+    """Búsqueda generacional (SAGE): de cada ejecución se niegan todas las condiciones por encima de su cota."""
+    prog, et = P
+    var, cte, ops, cmp, _ = semantica(False)
+    t0 = time.perf_counter()
+    trabajo, vistos, ejecuciones, consultas = [(dict(semilla), 0)], set(), 0, 0
+    while trabajo and time.perf_counter() - t0 < max_segundos:
+        entrada, cota = trabajo.pop()
+        ejecuciones += 1
+        env_c, env_s, camino, pc = {}, {}, [], 0
+        vc = lambda a: int(a, 0) & MASK if es_const(a) else env_c[a]
+        vs = lambda a: cte(int(a, 0) & MASK) if es_const(a) else env_s[a]
+        while pc < len(prog):
+            ins = prog[pc]
+            if ins[0] == 'in':
+                env_c[ins[1]], env_s[ins[1]] = entrada[ins[1]] & MASK, var(ins[1]); pc += 1
+            elif ins[0] == 'set':
+                if len(ins) == 3:
+                    env_c[ins[1]], env_s[ins[1]] = vc(ins[2]), vs(ins[2])
+                else:
+                    env_c[ins[1]] = OPS_C[ins[3]](vc(ins[2]), vc(ins[4]))
+                    env_s[ins[1]] = simplify(ops[ins[3]](vs(ins[2]), vs(ins[4])))
+                pc += 1
+            elif ins[0] == 'goto':
+                pc = et[ins[1]]
+            elif ins[0] in ('if', 'assert'):
+                r = CMP_C[ins[2]](vc(ins[1]), vc(ins[3]))           # lo que hace la ejecución concreta
+                c = simplify(cmp[ins[2]](vs(ins[1]), vs(ins[3])))   # y su condición simbólica
+                if not (is_true(c) or is_false(c)):
+                    camino.append(c if r else simplify(Not(c)))
+                if ins[0] == 'assert' and not r:
+                    return dict(fallo=entrada, ejecuciones=ejecuciones, consultas=consultas)
+                pc = (et[ins[4]] if r else pc + 1) if ins[0] == 'if' else pc + 1
+            else:
+                break
+        for j in range(cota, len(camino)):                          # niega cada condición por encima de la cota
+            consultas += 1
+            s = Solver(); s.add(*camino[:j], Not(camino[j]))
+            if s.check() == sat:
+                m = s.model()
+                nueva = {n: m.eval(var(n), model_completion=True).as_long() for n in entrada}
+                if tuple(sorted(nueva.items())) not in vistos:
+                    vistos.add(tuple(sorted(nueva.items())))
+                    trabajo.append((nueva, j + 1))
+    return dict(fallo=None, ejecuciones=ejecuciones, consultas=consultas)
+
+def fuzz(P, nombres, max_segundos=10, semilla=0):
+    rnd, t0, n = random.Random(semilla), time.perf_counter(), 0
+    while time.perf_counter() - t0 < max_segundos:
+        n += 1
+        entrada = {v: rnd.getrandbits(32) for v in nombres}
+        if concreto(P, entrada)[0] == 'fallo':
+            return n, entrada
+    return n, None
+
+r = concolico(cab, {'magic': 0x4F52594E, 'ver': 3, 'len': 16})
+print(f"concólica desde una cabecera válida: {r['ejecuciones']} ejecuciones, {r['consultas']} consultas, fallo: {hexd(r['fallo'])}")
+n, f = fuzz(cab, ['magic', 'ver', 'len'], max_segundos=10)
+print(f"fuzzing aleatorio durante 10 s: {n} entradas, fallo: {hexd(f)}")
+print(f"probabilidad por entrada de que el fuzzing dispare el fallo: 2^-32 · 7/2^32 · 8/2^32 = {7 * 8 / 2**96:.1e}")
+```
+
+Concolic execution starts with a valid input whose path has 6 conditions; generational search negates all 6 (6 queries) and the second execution already violates the assertion. Random fuzzing runs on the order of millions of inputs in 10 s (the exact number depends on the machine) and none fails: it needs the exact signature ($2^{-32}$), a version from 3 to 9 ($7 \cdot 2^{-32}$) and one of the 8 overflowing lengths ($8 \cdot 2^{-32}$) simultaneously, total $7.1 \times 10^{-28}$ per input. This is ideal for the solver: few conditions, each very narrow.
+
+## Path explosion
+
+The downside appears as soon as there are loops. A loop of $n$ iterations with $b$ branches each has $b^n$ paths: with $b = 2$ and $n = 32$, over four billion. No path enumeration, symbolic or concolic, can traverse them, and if the bug requires a particular combination of branches in every iteration, on average a constant fraction of the tree must be traversed before finding it. It is the technique's major enemy and a principal challenge Cadar and Sen (2013) analyze in their review of three decades of symbolic execution.
+
+<Figure title="Path explosion" interactive caption="Explicit model: a loop of $n$ iterations with $b$ branches; only the progress branch in every iteration leads to the bug (the rightmost leaf). The tree shows the first levels, with iterations executed by the strategy (darker means earlier). Depth and breadth choose children in random order (change the seed); ‘new coverage’ prefers the latest state that executed uncovered lines. The logarithmic plot shows path count, expected depth-first and breadth-first cost, and the size of the formula produced by merging states at the loop header, as a DAG and written as a tree. Start with the uniform loop: no strategy escapes exponential growth. Switch to ‘stage machine’ with new coverage.">
+  <PathExplosion client:visible locale="en" />
+</Figure>
+
+The interactive's model is small but exact. With depth-first search and random child order, on average $(b - 1)/2$ complete subtrees are explored before the progress child, and expected iterations satisfy $E(d) = 1 + \tfrac{b - 1}{2}\,C(d - 1) + E(d - 1)$, with $C(d) = (b^d - 1)/(b - 1)$ internal nodes in a subtree of height $d$; breadth-first traverses all earlier levels and half the last. Both expectations are $\Theta(b^n)$. Techniques for taming the explosion attack it from four sides.
+
+**State merging.** When two states reach the same program point, replace them with one with condition $\pi_1 \vee \pi_2$ and values $\mathrm{ite}(\pi_1, \sigma_1(x), \sigma_2(x))$. Merging at the loop header gives one state per iteration instead of $b^n$, moving the explosion from paths to formulas: the interactive actually builds the merged formula with shared subexpressions (a hash-consed DAG) and measures its size. As a DAG it grows linearly with $n$ (65 nodes with $b = 2$ and $n = 10$); written as a tree without sharing, it grows as $2^n$ (7216 nodes with the same parameters), because each iteration uses the previous value twice. Merging transfers work to the solver, and queries on formulas with many nested `ite` can be much more expensive than many small queries. Tools therefore merge selectively: Kuznetsov, Kinder, Bucur and Candea (2012) estimate how many future queries depend on each variable before merging, and Avgerinos, Rebert, Cha and Brumley's *veritesting* (2014) merges only statically selected loop-free regions.
+
+**Summaries.** A function called from many places is analyzed once and its summary saved: a disjunction of (precondition, postcondition) pairs over its parameters, reusable at each call. The concolic version is compositional dynamic execution (SMART, Godefroid, 2007). For loops, infer relationships between iteration count and variables (for example $c = \#\{i : \text{rama 1 en la iteración } i\}$) rather than unrolling.
+
+**Search heuristics.** Exploration order does not change tree size, but changes time to the first bug. KLEE alternates two heuristics: **random path selection**, traversing the binary state tree from the root and choosing each branch with probability $1/2$, favoring shallow states and preventing a tight loop from monopolizing search; and **coverage-oriented search**, weighting states likely to cover new code soon more heavily. The interactive shows when the latter works: in the uniform loop all iterations execute the same lines, after the first nothing new remains to cover and the heuristic degenerates to depth-first; in a stage machine, where each advance enters new code, the progress branch always covers something new and cost becomes linear in $n$ (about $2n$ iterations with $b = 3$).
+
+**Limits.** No strategy prevents an occasional very expensive query or nonterminating path. Real executors impose a per-solver-query timeout (treating `unknown` as “unexplored branch”), maximum depth, maximum live states and a global budget, and prioritize coverage achievable within it.
+
+<Warning title="Exploring without limits">
+Running a symbolic executor on a program with input-dependent loops without a depth limit or per-query timeout and with the default strategy ends in one of two places: memory fills with live states or the executor hangs on one huge query. Always set per-query, per-path and global budgets, measure coverage and choose a strategy for the type of program.
+</Warning>
+
+### Lab: when fuzzing wins and when merging wins
+
+The second program has a “bug” depending on all 32 bits at once: it fails if exactly half the bits of $x$ are 1. It counts bits with a 32-iteration loop and one branch per bit, so it has $2^{32}$ paths, but about one in seven random inputs triggers it: the probability is $\binom{32}{16}/2^{32} \approx 0.14$.
+
+```python run runtime=local title="Half the bits: fuzzing, depth-first, concolic execution and state merging"
+MITAD = """
+in x
+c = 0
+i = 0
+bucle:
+if i == 32 goto fin
+b = x >> i
+b = b & 1
+if b == 0 goto sigue
+c = c + 1
+sigue:
+i = i + 1
+goto bucle
+fin:
+assert c != 16          # «fallo» si exactamente la mitad de los bits están a 1
+halt
+"""
+mitad = compila(MITAD)
+n, f = fuzz(mitad, ['x'], max_segundos=10)
+print(f"fuzzing aleatorio: fallo en la entrada número {n}: x = {hex(f['x'])}")
+ex = Explorador(mitad)
+caminos, fallo, dt = ex.explora(max_segundos=15)
+print(f"simbólica en profundidad, 15 s: {caminos} caminos terminados, {ex.consultas} consultas, fallo: {hexd(fallo)}")
+r = concolico(mitad, {'x': 0}, max_segundos=15)
+print(f"concólica desde x = 0, 15 s: {r['ejecuciones']} ejecuciones, {r['consultas']} consultas, fallo: {hexd(r['fallo'])}")
+ex = Explorador(mitad, fusion=True)
+caminos, fallo, dt = ex.explora()
+x = fallo['x']
+print(f"simbólica con fusión de estados: {ex.consultas} consultas, fallo: x = {hex(x)} con {bin(x).count('1')} bits a 1")
+```
+
+The roles reverse. Random fuzzing finds the bug in a few inputs (expected attempts: $2^{32}/\binom{32}{16} \approx 7.1$). Depth-first symbolic execution finishes on the order of thousands of paths in 15 s without finding it: the tree has $2^{32}$ leaves and, because the explorer tries the 0-bit branch first and the last iterations change first, leaves come in integer order with bit 0 as the most significant; the first with 16 ones has bits 16 through 31 set, number $2^{16} = 65\,536$. Generational concolic execution from $x = 0$ does not get there either: it too discovers paths one at a time in the same tree, and each execution contributes only its path's 32 conditions. With **state merging** at the loop header, however, counter $c$ becomes a single expression with 32 nested `ite`, the final assertion is one query and the executor needs 65 queries (two feasibility checks per iteration and the assertion) to return an input with 16 bits set. Exact path and execution counts vary with the machine; the conclusion does not.
+
+## Security applications
+
+These techniques are everyday defensive tools: they run on one's own code before release, in continuous integration or during patch review. Four typical uses share the same “formula plus solver” pattern:
+
+- **Inputs reaching a bug.** Every assertion, memory access with its implicit bounds check and division (zero divisor) is a query $\pi \wedge \neg\mathit{seguro}$. If satisfiable, the model is a test case reproducing the problem and can join the regression suite after the fix. SAGE did this with Windows format parsers and KLEE with Coreutils.
+- **Overflow with bit vectors.** This lesson's length check is the pattern of many real bugs: adding two attacker-controlled quantities wraps before comparison. With correctly sized bit vectors the solver finds the wrapping combination; ideal integers hide it. The fix can also be verified: Spacer or an unsatisfiable query proves the rewritten check that never adds two external quantities.
+- **Function equivalence.** To check that optimized `g` does the same as reference `f`, ask $\mathrm{SAT}(f(\vb{x}) \neq g(\vb{x}))$ over bit vectors: if unsatisfiable, they are equivalent for all inputs; otherwise the model is an input where they differ. This is the same *miter* construction as <Ref to="m01.bounded-model-checking">circuit equivalence</Ref>, used to validate patches (does the change only alter behavior for intended inputs?) and compiler optimizations.
+- **Binary analysis with angr.** Without source code, angr (Shoshitaishvili and colleagues' 2016 SoK) translates machine code into an intermediate representation (VEX, from Valgrind), symbolically executes it using a Z3-based constraint engine (claripy), models memory and the OS, and offers this lesson's techniques (directed exploration, state merging, veritesting) as composable Python building blocks. It is used to audit one's own binaries, firmware and third-party components.
+
+**Complementing fuzzing.** The lab shows this in miniature: fuzzing is unbeatable when the bug occupies a non-negligible fraction of inputs (millions of executions per second, without a solver), and stalls on narrow comparisons like signatures, checksums or exact lengths; symbolic execution solves those comparisons with one query but drowns in path explosion. Hybrid systems alternate them: fuzzing while coverage progresses, then a concolic query to pass the comparison blocking it. SAGE already called itself *whitebox fuzzing*, and Driller (Stephens and colleagues, 2016) combines a coverage-guided fuzzer with angr's concolic execution in this way. The same applies at the boundary with language models: <Ref to="m23.autonomous-vulnerability-agents">autonomous security agents</Ref> propose hypotheses and inputs, and a symbolic executor or verifier confirms each finding with a reproducible witness. Neural network verification, <Ref to="m30.certified-robustness">certified robustness</Ref>, poses queries of the same form (“is there a small perturbation changing the class?”) with SMT and mixed-integer linear programming.
+
+<Warning title="Careless environment modeling">
+Everything the program does not compute itself (system calls, libraries, files, network) needs a model, and the two errors are symmetric. An **overly permissive** model (for example, `read` may return any number of bytes, including more than requested) produces false positives: paths the real environment never produces. An **overly strict** model (for example, `open` always succeeds, or files are concrete) misses real paths, particularly error handling, where the most bugs occur. KLEE devotes about 2500 lines of models to about 40 system calls. Whenever you concretize, record which paths you are leaving out.
+</Warning>
+
+## Common mistakes
+
+<Warning title="Using ideal arithmetic for machine code">
+`Int` in Z3 are mathematical integers. If the code is C, Rust with `wrapping_add`, Solidity or assembly, operations wrap at $2^w$ and comparisons may be signed or unsigned. With `Int`, `len + 8 > 64` is equivalent to `len > 56`, and the lesson's bug disappears from the model. Use `BitVec(w)` with each type's width and the correct comparison (`ULT` versus `<`, which in Z3 is signed for bit vectors), or explicitly model overflow as in the Spacer lab.
+</Warning>
+
+The other four design mistakes appeared where relevant: concluding safety because BMC found nothing up to $k$, generalizing in IC3 without the relative query, exploring without limits and careless environment modeling.
+
+## Exercises
+
+<NumericExercise id="deadbeef-fuzz" title="A 32-bit signature against fuzzing" difficulty={2} question="The program contains `if (x == 0xDEADBEEF) bug();` with 32-bit `x`. If fuzzing generates $x$ uniformly and independently on every execution, what is the probability of passing it at least once in $10^9$ executions?" answer={0.2077122589016286} rtol={0.003} hints={["Calculate the probability of the complement: no hit in any execution.", String.raw`For small $p$, $(1 - p)^N \approx e^{-Np}$.`]} solution="Each execution hits with probability $p = 2^{-32}$. The probability of never hitting is $(1 - 2^{-32})^{10^9} \approx e^{-10^9/2^{32}} = e^{-0.2328}$, so the probability of at least one hit is $1 - e^{-0.2328} \approx 0.2077$. One billion executions, about an hour at a million per second, give a probability of 21%." commonMistakes={{ "0.2328306436538696": String.raw`That is $N p = 10^9 / 2^{32}$, the expected number of hits. The probability of at least one is $1 - e^{-Np}$, slightly lower.`, "1": String.raw`$10^9$ is less than a quarter of $2^{32} \approx 4.3 \times 10^9$: even traversing values without repetition would not guarantee success.`, "2.3283064365386963e-10": String.raw`That is the probability for one execution, $2^{-32}$.` }} />
+
+<NumericExercise id="deadbeef-concolica" title="The same signature with concolic execution" difficulty={1} question="With concolic execution, starting from any $x$ other than `0xDEADBEEF`, how many solver queries are needed to obtain an input entering the `bug()` branch?" answer={1} hints={["The first execution's path condition has one condition. What is it?"]} solution="The first execution takes the false branch and has path condition $x \neq \texttt{0xDEADBEEF}$. Negating it gives $x = \texttt{0xDEADBEEF}$, which the solver solves in one query, and the second execution enters the branch. This is the lesson's asymmetry: what takes fuzzing $2^{32}$ attempts on average takes the solver one trivial query." commonMistakes={{ "2": "The second is an execution, not a query: the solver is called only to negate the first condition.", "32": "The solver does not try bit by bit; it solves the whole equality at once.", "0": "The first input does not enter the branch; the solver must be asked for the negated condition." }} />
+
+<Quiz id="int-o-bitvec" title="Int or BitVec(32)" difficulty={2} question="You want to verify this C check in Z3, with caller-controlled `len` of type `uint32_t`: `if (len + 8 > 64) return; memcpy(buf + 8, src, len);` (buf has 64 bytes). How do you model `len`, and what happens with the other option?" options={[String.raw`With “Int” and constraint $0 \le len < 2^{32}$: the model respects the range of “uint32_t” and is equivalent.`, String.raw`With “BitVec(32)”: with “Int”, $len + 8 > 64$ is equivalent to $len > 56$ and the case where the sum wraps ($len \ge 2^{32} - 8$), which passes the check and overflows the buffer, disappears.`, "With “BitVec(64)” to leave room and prevent overflow in the model.", "It does not matter: “memcpy” receives a “size_t” and overflow of the addition does not affect the copy."]} answer={1} optionNotes={["Bounding len does not bound len + 8: with “Int” the sum still does not wrap, and $len = 2^{32} - 4$ gives $len + 8 = 2^{32} + 4 > 64$, rejected. In C it gives 4 and passes. The range constraint does not model modular arithmetic.", String.raw`Correct. This is the bug branch of the lab and interactive: with “BitVec(32)” the solver returns $len \in [\texttt{0xFFFFFFF8}, \texttt{0xFFFFFFFF}]$; with ideal integers the tree has one fewer path and none fails.`, "Using 64 bits changes semantics: in C addition of two “uint32_t” values occurs in 32 bits and wraps; with 64 bits it would not, and the bug would disappear just as with “Int”.", "On the contrary: the check uses the wrapped sum (4, for example), and “memcpy” receives the original, huge len. That difference is the vulnerability."]} explanation="The general rule: each variable has the width and semantics of its type, and each operation those of the language (signed or unsigned, defined or undefined overflow). Ideal integers help reason about the algorithm, not the code being executed." />
+
+<Quiz id="mil-iteraciones" title="A thousand iterations with three branches" difficulty={2} question="A decoder always processes 1000 blocks; each has three branches according to block type, and each branch only increments a counter ($c_1$, $c_2$ or $c_3$). After the loop an assertion fails if $c_2 = 3 c_3 + 7$. How many loop paths are there and what technique would you choose to find a failing input?" options={["About 3000 paths (3 per iteration): depth-first symbolic execution traverses them in minutes.", "On the order of $10^{477}$ paths; state merging at the loop header (or a loop summary: $c_1 + c_2 + c_3 = 1000$ with $c_k$ the number of type-$k$ blocks), leaving a single query at the end.", "On the order of $10^{477}$ paths; concolic execution negating the last condition, limited to 1000 executions.", "On the order of $10^{477}$ paths; breadth-first, because it finds short-path bugs sooner."]} answer={1} optionNotes={[String.raw`Paths multiply, not add: $3^{1000}$. The number $3 \cdot 1000$ counts edges of the unrolled control-flow graph.`, String.raw`Correct: $3^{1000} = 10^{1000 \log_{10} 3} \approx 1.3 \times 10^{477}$. The three branches return to the header with states differing only in counters, so merging (or summarizing the loop) produces linear expressions and a simple query: for example, $c_3 = 0$, $c_2 = 7$, $c_1 = 993$.`, "Negating the last condition traverses the tree depth-first: it changes the last block's type and leaves the other 999. With 1000 executions you would only explore paths differing in the last blocks, none with $c_2 = 3 c_3 + 7$ except by luck of the seed.", "All paths have exactly 1000 iterations: there are no ‘short’ bugs. Breadth-first would have to complete earlier levels, on the order of $3^{999}$ states."]} explanation="When a loop's branches only update a small regular state, path count is irrelevant: the number of distinct states matters, and merging or summarizing collapses it. When each iteration leaves very different states, merging merely moves the explosion into the formula." />
+
+<Quiz id="consulta-relativa" title="Reading an IC3 query" difficulty={2} question="In IC3 you process obligation $(s, i)$ and the query $\mathrm{SAT}(F_{i-1} \wedge \neg s \wedge T \wedge s')$ is satisfiable. What does it mean?" options={["That $s$ is reachable and there is a counterexample.", String.raw`There is a state $t \in F_{i-1}$, outside $s$, with a successor in $s$; $t$ becomes obligation $(t, i - 1)$, because blocking $s$ in $F_i$ first requires excluding $t$ from $F_{i-1}$.`, String.raw`Clause $\neg s$ is inductive relative to $F_{i-1}$ and can be added to $F_1, \dots, F_i$.`, "That $F_{i-1}$ is too strong and clauses must be removed."]} answer={1} optionNotes={["$F_{i-1}$ is an overapproximation: the predecessor may be unreachable. There is a counterexample only if the predecessor chain reaches $F_0 = I$.", "Correct. The model gives the predecessor and the search goes down a level; if $t$ is also blocked, the query on $s$ is repeated and may become unsatisfiable.", "That corresponds to an unsatisfiable answer. Satisfiable means the opposite: there is a step entering $s$.", "IC3 never removes valid clauses from a frame; it only adds them (and pushes them to higher frames). Frames are refined, not relaxed."]} explanation="Unsatisfiable: learn a clause (after generalizing it). Satisfiable: learn a predecessor that must be blocked first. Counterexample: only when the obligation reaches level 0." />
+
+<Quiz id="chc-sat" title="What does sat mean in Spacer?" difficulty={1} question="You express loop verification as CHCs with query `Inv(x) ∧ error(x) ⇒ false` and `SolverFor('HORN').check()` returns `sat`. What have you obtained?" options={["A counterexample: an execution reaches the error.", "A safety proof: an interpretation of `Inv` makes all clauses valid, i.e. an inductive invariant excluding the error; `model()` returns it.", "Nothing conclusive: `sat` means the solver could not decide.", "The loop terminates."]} answer={1} optionNotes={["This is the most common confusion, because in BMC and symbolic execution ‘satisfiable’ means ‘there is a bug’. In CHCs the clause system is satisfied, and a solution is an invariant.", "Correct. Satisfiable means safe; unsatisfiable means unsafe, and the refutation is a counterexample.", "That is `unknown`, returned by Spacer if it times out or cannot find an invariant in its language.", "The clauses express only safety (the error is unreachable). Termination is a liveness property needing another formulation, for example ranking functions."]} explanation="Remember the correspondence: initiation, consecution and safety are the three clause families, and the system's model is the invariant satisfying them." />
+
+<Quiz id="cobertura-bucle" title="When does coverage-guided search help?" difficulty={2} question="In the path-explosion interactive, with $b = 3$ and $n = 10$, the ‘new coverage’ strategy needs about 20 iterations in the stage machine, but on the order of ten thousand in the uniform loop (as many as depth-first). Why?" options={["Because the stage machine has fewer paths.", "Because in the uniform loop all iterations execute the same lines: after the first there is no new coverage and the heuristic behaves like depth-first; in the stage machine, the progress branch always enters uncovered code and the heuristic pursues it.", "Because state merging is automatic in the stage machine.", "Because new coverage uses a faster solver in the stage machine."]} answer={1} optionNotes={["Both programs have the same tree, with $3^{10}$ paths: only the lines each branch executes differ.", "Correct. The heuristic only informs the search if the coverage signal distinguishes the progressing state. That is why KLEE alternates it with random path selection, which does not depend on that signal.", "There is no merging in the model: each iteration runs separately in both variants.", "Cost is counted in executed iterations, not solver time; the difference is exploration order."]} explanation="A search heuristic is a bet on program structure. In format parsers and state machines, covering new code often correlates with progress; in homogeneous computational loops, it does not." />
+
+<ProofExercise id="ic3-punto-fijo" title="The IC3 fixed point is an inductive invariant" difficulty={3} statement="If IC3 has $F_i = F_{i+1}$ for some $i < k$, then $F_i$ is an inductive invariant implying $P$, and therefore $P$ holds in every reachable state." setup="Use the frame invariants: $F_0 = I$; $F_j \Rightarrow F_{j+1}$; $F_j \wedge T \Rightarrow F_{j+1}'$; and $F_j \Rightarrow P$, all for $0 \le j < k$." steps={[
+  { prompt: String.raw`How do you prove initiation, $I \Rightarrow F_i$?`, options: [String.raw`$I = F_0 \Rightarrow F_1 \Rightarrow \cdots \Rightarrow F_i$ by the first invariant and applying the second $i$ times.`, String.raw`$F_i \Rightarrow P$ and the initial state satisfies $P$, so it is in $F_i$.`, String.raw`Because $F_i \wedge T \Rightarrow F_{i+1}'$ and the initial state has a successor.`], answer: 0, optionNotes: ["Correct: the chain of implications between consecutive frames takes $I$ to any $F_i$.", String.raw`This reverses the implication: $F_i \Rightarrow P$ and $I \Rightarrow P$ do not imply $I \Rightarrow F_i$. A state satisfying $P$ can lie outside $F_i$.`, String.raw`That invariant concerns successors of states in $F_i$, not whether the initial state belongs to $F_i$.`] },
+  { prompt: String.raw`And consecution, $F_i \wedge T \Rightarrow F_i'$?`, options: [String.raw`The third invariant gives $F_i \wedge T \Rightarrow F_{i+1}'$, and since $F_{i+1} = F_i$, this is $F_i \wedge T \Rightarrow F_i'$.`, String.raw`By the second invariant, $F_i \Rightarrow F_{i+1}$, so $F_i$ is closed under $T$.`, String.raw`By induction on trace length: states reachable in $j$ steps are in $F_j$.`], answer: 0, optionNotes: ["Exactly: this is the only point using equality, which turns a sequence of approximations into an invariant.", String.raw`$F_i \Rightarrow F_{i+1}$ compares two sets of states; it says nothing about successors. Without the third invariant there is no consecution.`, String.raw`That proves $R_j \subseteq F_j$ for each $j \le k$, but not that $F_i$ is closed under $T$, which consecution requires. It also only reaches $k$, not arbitrary traces.`] },
+  { prompt: String.raw`And safety, $F_i \Rightarrow P$?`, options: [String.raw`By the fourth invariant, because $i < k$.`, String.raw`Because every frame implies $P$, including the last, $F_k$.`, String.raw`Because $F_i$ is inductive and so is $P$.`], answer: 0, optionNotes: [String.raw`Correct. The hypothesis $i < k$ is necessary: the newly opened frame $F_k$ starts with no clauses and contains every state, including bad ones.`, String.raw`False in general: right after opening $F_{k}$ it has no clauses and contains bad states. That is why the fixed point is sought between $1$ and $k - 1$.`, String.raw`$P$ need not be inductive; in Peterson it is not (as k-induction showed). This is precisely why we need $F_i$, which strengthens it.`] },
+  { prompt: String.raw`How do you conclude that $P$ holds in every reachable state?`, options: [String.raw`By induction on trace length: the initial state is in $F_i$ (initiation) and every step from $F_i$ remains in $F_i$ (consecution); thus every reachable state is in $F_i$, and $F_i \Rightarrow P$.`, String.raw`By running BMC up to the system diameter.`, String.raw`Safety alone suffices: $F_i \Rightarrow P$.`], answer: 0, optionNotes: ["Exactly: this is the argument of every inductive-invariant proof, for traces of arbitrary length.", "The diameter is neither needed nor known: the inductive invariant covers all lengths at once.", String.raw`Without initiation and consecution, $F_i$ might not contain reachable states (for example, $F_i = \emptyset$ implies $P$).`] }
+]} conclusion="Therefore $F_i$ is an inductive invariant implying $P$. This is what the IC3 cell checks afterward with three independent queries, and what you will check in the coding exercise." />
+
+<CodeExercise id="is-inductive" title="Check an inductive invariant" difficulty={2} prompt="Implement `is_inductive(estados, init, trans, bad, inv)`. The arguments describe an explicit finite system: `estados` is an iterable of all states, `init(s)`, `bad(s)` and `inv(s)` return booleans and `trans(s)` returns an iterable of successors of `s`. Check, **in this order**, initiation (every initial state satisfies `inv`), consecution (every successor of a state in `inv` satisfies `inv`) and safety (no state in `inv` is bad). Return `(True, None)` if all three hold, or `(False, (motivo, testigo))` for the first failure: `'iniciación'` with an initial state outside `inv`; `'consecución'` with a pair `(s, t)`, `s` in `inv` and successor `t` of `s` outside `inv`; or `'seguridad'` with a bad state in `inv`. There is no Z3 in the browser, so the oracle enumerates states; the IC3 lab function `es_inductivo` does the same with three Z3 queries, and each counterexample the solver returns is the witness you find here by traversal." starter={`def is_inductive(estados, init, trans, bad, inv):
+    """Iniciación, consecución y seguridad, en ese orden. Devuelve (True, None) o (False, (motivo, testigo))."""
+    estados = list(estados)
+    # tu código
+    return True, None`} tests={`from itertools import product
+
+def _peterson():
+    estados = list(product(range(4), range(4), (0, 1), (0, 1), (0, 1)))
+    def suc(s):
+        out = []
+        for i in (0, 1):
+            j = 1 - i
+            pc, f, t = list(s[:2]), list(s[2:4]), s[4]
+            if pc[i] == 0: f[i], pc[i] = 1, 1
+            elif pc[i] == 1: t, pc[i] = j, 2
+            elif pc[i] == 2:
+                if f[j] == 1 and t != i: continue
+                pc[i] = 3
+            else: f[i], pc[i] = 0, 0
+            out.append((pc[0], pc[1], f[0], f[1], t))
+        return out
+    malo = lambda s: s[0] == 3 and s[1] == 3
+    ini = lambda s: s == (0, 0, 0, 0, 0)
+    return estados, ini, suc, malo
+
+def _clausulas_ic3(s):
+    pc0, pc1, f0, f1, t = s
+    a0, b0, a1, b1 = pc0 >> 1, pc0 & 1, pc1 >> 1, pc1 & 1
+    cubos = [a1 and not f1, b1 and not f1, a0 and a1 and b1 and f0 and not t,
+             b0 and a1 and not f0 and t, a0 and b0 and not b1 and f1 and t,
+             a0 and not f0, a0 and b0 and a1 and t, b0 and not f0]
+    return not any(cubos)
+
+def _valida(res, init, trans, bad, inv, motivo):
+    ok, info = res
+    assert ok is False, f"esperaba un fallo de {motivo}, devolviste {res}"
+    assert info is not None and info[0] == motivo, f"esperaba el motivo '{motivo}', devolviste {info}"
+    w = info[1]
+    if motivo == 'iniciación':
+        assert init(w) and not inv(w), f"{w} no es un estado inicial fuera de inv"
+    elif motivo == 'consecución':
+        s, t = w
+        assert inv(s) and t in list(trans(s)) and not inv(t), f"{w} no es un par (s, t) con s en inv, t sucesor y t fuera de inv"
+    else:
+        assert inv(w) and bad(w), f"{w} no es un estado malo dentro de inv"
+
+def test_contador():
+    "Contador de 2 en 2 módulo 8; el estado 5 es malo"
+    E, ini, tr, bad = range(8), (lambda s: s == 0), (lambda s: [(s + 2) % 8]), (lambda s: s == 5)
+    assert is_inductive(E, ini, tr, bad, lambda s: s % 2 == 0) == (True, None), "«s es par» es inductivo y excluye el 5"
+    _valida(is_inductive(E, ini, tr, bad, lambda s: s != 5), ini, tr, bad, lambda s: s != 5, 'consecución')
+    _valida(is_inductive(E, ini, tr, bad, lambda s: s in (2, 4, 6)), ini, tr, bad, lambda s: s in (2, 4, 6), 'iniciación')
+    _valida(is_inductive(E, ini, tr, bad, lambda s: True), ini, tr, bad, lambda s: True, 'seguridad')
+
+def test_orden():
+    "Se comprueba la iniciación, luego la consecución y luego la seguridad"
+    E, ini, tr, bad = range(8), (lambda s: s == 0), (lambda s: [(s + 2) % 8]), (lambda s: s == 5)
+    inv = lambda s: s in (2, 5)
+    _valida(is_inductive(E, ini, tr, bad, inv), ini, tr, bad, inv, 'iniciación')
+    inv2 = lambda s: s in (0, 5, 2)
+    _valida(is_inductive(E, ini, tr, bad, inv2), ini, tr, bad, inv2, 'consecución')
+
+def test_peterson():
+    "La propiedad sola no es inductiva; el invariante que encuentra IC3 sí"
+    E, ini, tr, bad = _peterson()
+    P = lambda s: not bad(s)
+    _valida(is_inductive(E, ini, tr, bad, P), ini, tr, bad, P, 'consecución')
+    assert is_inductive(E, ini, tr, bad, _clausulas_ic3) == (True, None), "las 8 cláusulas de IC3 forman un invariante inductivo"
+`} solution={`def is_inductive(estados, init, trans, bad, inv):
+    estados = list(estados)
+    for s in estados:                       # 1. iniciación: I ⇒ Inv
+        if init(s) and not inv(s):
+            return False, ('iniciación', s)
+    for s in estados:                       # 2. consecución: Inv ∧ T ⇒ Inv'
+        if inv(s):
+            for t in trans(s):
+                if not inv(t):
+                    return False, ('consecución', (s, t))
+    for s in estados:                       # 3. seguridad: Inv ⇒ P
+        if inv(s) and bad(s):
+            return False, ('seguridad', s)
+    return True, None`} hints={["Use three loops over the states, one per condition, and return as soon as you find the first failure.", "For consecution only states satisfying `inv` matter: outside states can have arbitrary successors.", "The consecution witness is the pair (state, successor), not just the successor: it shows which transition breaks the invariant."]} />
+
+## Summary
+
+<KeyIdea>A solver answers both questions about a program: with IC3 and Horn clauses it constructs the inductive invariant proving the error unreachable, refining frames with small queries instead of unrolling; with symbolic and concolic execution it solves each path condition to obtain an input triggering it, and its limit is the number of paths.</KeyIdea>
+
+- BMC finds bounded-length counterexamples; k-induction can fail for every $k$ because its step concerns unreachable states. An invariant stronger than the property is needed.
+- IC3 maintains frames $F_0 = I \Rightarrow F_1 \Rightarrow \cdots \Rightarrow F_k$ overapproximating reachability, blocks bad cubes with relative queries $F_{i-1} \wedge \neg s \wedge T \wedge s'$, generalizes each cube to a short clause (checking it remains relatively inductive) and propagates until $F_i = F_{i+1}$, an inductive invariant. On Peterson: 8 clauses with $k = 6$.
+- Constrained Horn clauses separate language from solver: initiation, consecution and safety are clauses, the invariant is the unknown predicate, and *sat* means safe. Spacer (in Z3) is IC3 over theories.
+- Symbolic execution partitions inputs by path and obtains an input traversing each path from its condition; concolic execution follows real inputs, negates conditions (generational search in SAGE) and concretizes what it cannot model.
+- Use bit vectors of the actual width: ideal integers make overflow disappear, precisely the security bugs.
+- Path explosion ($b^n$) is fought with state merging (which moves it into formulas), summaries, search heuristics depending on program structure, and strict limits. Fuzzing and symbolic execution complement each other: one sweeps broad regions, the other crosses narrow comparisons.

@@ -35,7 +35,8 @@ function Layer({ children }: { children: (c: ReturnType<typeof usePlot>) => Reac
 
 const clamp = (p: Vec2): Vec2 => [Math.min(W - 0.15, Math.max(0.15, p[0])), Math.min(H - 0.15, Math.max(0.15, p[1]))];
 
-export default function DelaunayVoronoi() {
+export default function DelaunayVoronoi({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [seed, setSeed] = useState(3);
   const [pts, setPts] = useState<Vec2[]>(() => makePoints(3, 12));
   const [mode, setMode] = useState<'del' | 'greedy'>('del');
@@ -83,16 +84,16 @@ export default function DelaunayVoronoi() {
         setMst(false);
         setProbe([6, 3.6]);
       }}
-      hint="Arrastra los puntos y mueve el puntero por un triángulo para ver su círculo circunscrito. Compara Delaunay con la triangulación voraz."
+      hint={en ? "Drag the points and hover over a triangle to see its circumcircle. Compare Delaunay with greedy triangulation." : "Arrastra los puntos y mueve el puntero por un triángulo para ver su círculo circunscrito. Compara Delaunay con la triangulación voraz."}
       controls={
         <>
-          <ControlGroup title="Triangulación">
-            <Segmented options={[{ value: 'del', label: 'Delaunay' }, { value: 'greedy', label: 'Voraz por longitud' }]} value={mode} onChange={setMode} />
+          <ControlGroup title={en ? "Triangulation" : "Triangulación"}>
+            <Segmented options={[{ value: 'del', label: 'Delaunay' }, { value: 'greedy', label: en ? 'Greedy by length' : 'Voraz por longitud' }]} value={mode} onChange={setMode} />
           </ControlGroup>
-          <ControlGroup title="Capas">
-            <Toggle label="Diagrama de Voronoi" checked={voro} onChange={setVoro} color={C_V} />
-            <Toggle label="Vecino más próximo" checked={nn} onChange={setNn} color={C_NN} />
-            <Toggle label="Árbol generador mínimo" checked={mst} onChange={setMst} color={C_MST} />
+          <ControlGroup title={en ? "Layers" : "Capas"}>
+            <Toggle label={en ? "Voronoi diagram" : "Diagrama de Voronoi"} checked={voro} onChange={setVoro} color={C_V} />
+            <Toggle label={en ? "Nearest neighbor" : "Vecino más próximo"} checked={nn} onChange={setNn} color={C_NN} />
+            <Toggle label={en ? "Minimum spanning tree" : "Árbol generador mínimo"} checked={mst} onChange={setMst} color={C_MST} />
           </ControlGroup>
           <Button
             onClick={() => {
@@ -100,37 +101,37 @@ export default function DelaunayVoronoi() {
               setPts(makePoints(seed + 1, 12));
             }}
           >
-            Otros puntos
+            {en ? 'Other points' : 'Otros puntos'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Puntos $n$ / envolvente $h$" value={`${n} / ${h}`} />
-          <Readout label="Triángulos (esperados $2n - 2 - h$)" value={`${tris.length} (${2 * n - 2 - h})`} />
-          <Readout label="Aristas (esperadas $3n - 3 - h$)" value={`${edges.size} (${3 * n - 3 - h})`} />
-          <Readout label="Triángulos con círculo no vacío" value={String(bad)} emphasis />
-          <Readout label="Vecino más próximo en la triangulación" value={`${nnIn} de ${n}`} color={C_NN} />
-          <Readout label="Aristas del MST en la triangulación" value={`${mstIn} de ${n - 1}`} color={C_MST} />
+          <Readout label={en ? "Points $n$ / hull $h$" : "Puntos $n$ / envolvente $h$"} value={`${n} / ${h}`} />
+          <Readout label={en ? "Triangles (expected $2n - 2 - h$)" : "Triángulos (esperados $2n - 2 - h$)"} value={`${tris.length} (${2 * n - 2 - h})`} />
+          <Readout label={en ? "Edges (expected $3n - 3 - h$)" : "Aristas (esperadas $3n - 3 - h$)"} value={`${edges.size} (${3 * n - 3 - h})`} />
+          <Readout label={en ? "Triangles with nonempty circumcircle" : "Triángulos con círculo no vacío"} value={String(bad)} emphasis />
+          <Readout label={en ? "Nearest neighbor in triangulation" : "Vecino más próximo en la triangulación"} value={`${nnIn} ${en ? 'of' : 'de'} ${n}`} color={C_NN} />
+          <Readout label={en ? "MST edges in triangulation" : "Aristas del MST en la triangulación"} value={`${mstIn} ${en ? 'of' : 'de'} ${n - 1}`} color={C_MST} />
           {mode === 'greedy' && bad > 0 && (
             <Callout tone="warn">
-              <RichText text="Esta triangulación es válida pero no es de Delaunay: hay círculos circunscritos con puntos dentro (sus triángulos, en rojo), así que alguna arista se puede «voltear» para acercarse a ángulos mejores." />
+              <RichText text={en ? "This triangulation is valid but not Delaunay: some circumcircles contain points (their triangles are red), so an edge can be flipped to improve angles." : "Esta triangulación es válida pero no es de Delaunay: hay círculos circunscritos con puntos dentro (sus triángulos, en rojo), así que alguna arista se puede «voltear» para acercarse a ángulos mejores."} />
             </Callout>
           )}
           {mode === 'greedy' && bad === 0 && (
             <Callout tone="info">
-              <RichText text="Con estos puntos la triangulación voraz coincide con la de Delaunay (todos los círculos vacíos). No siempre es así: pide otros puntos o arrastra alguno." />
+              <RichText text={en ? "For these points the greedy triangulation matches Delaunay (all circumcircles are empty). This is not always true: try other points or drag one." : "Con estos puntos la triangulación voraz coincide con la de Delaunay (todos los círculos vacíos). No siempre es así: pide otros puntos o arrastra alguno."} />
             </Callout>
           )}
           {mode === 'del' && (
             <Callout tone="good">
-              <RichText text={`Los ${nnInDel} vecinos más próximos y las ${n - 1} aristas del MST están siempre en Delaunay. Círculo bajo el puntero: ${sel ? `${inside} puntos dentro` : 'fuera de la envolvente'}.`} />
+              <RichText text={en ? `The ${nnInDel} nearest neighbors and ${n - 1} MST edges are always in Delaunay. Circle under pointer: ${sel ? `${inside} points inside` : 'outside the hull'}.` : `Los ${nnInDel} vecinos más próximos y las ${n - 1} aristas del MST están siempre en Delaunay. Círculo bajo el puntero: ${sel ? `${inside} puntos dentro` : 'fuera de la envolvente'}.`} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[0, W]} y={[0, H]} grid={false} ticks={false} axes={false} onHover={(p) => p && setProbe(p)} onClick={(p) => setProbe(p)} ariaLabel="Puntos con su triangulación de Delaunay y su diagrama de Voronoi">
+      <Plot x={[0, W]} y={[0, H]} grid={false} ticks={false} axes={false} onHover={(p) => p && setProbe(p)} onClick={(p) => setProbe(p)} ariaLabel={en ? "Points with their Delaunay triangulation and Voronoi diagram" : "Puntos con su triangulación de Delaunay y su diagrama de Voronoi"}>
         <Layer>
           {({ sx, sy }) => {
             const P = (p: Vec2) => `${r2(sx(p[0]))},${r2(sy(p[1]))}`;
@@ -165,17 +166,17 @@ export default function DelaunayVoronoi() {
           }}
         </Layer>
         {pts.map((p, i) => (
-          <Draggable key={i} value={p} onChange={(v) => set(i, clamp(v))} color="var(--ink)" r={5} name={`punto ${i + 1}`} />
+          <Draggable key={i} value={p} onChange={(v) => set(i, clamp(v))} color="var(--ink)" r={5} name={`${en ? 'point' : 'punto'} ${i + 1}`} />
         ))}
       </Plot>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'aristas de la triangulación', color: C_D, kind: 'line' },
-            { label: 'celdas de Voronoi', color: C_V, kind: 'line' },
-            { label: 'vecino más próximo', color: C_NN, kind: 'line' },
-            { label: 'árbol generador mínimo', color: C_MST, kind: 'line' },
-            ...(mode === 'greedy' ? [{ label: 'triángulo con círculo no vacío', color: 'var(--viz-8)', kind: 'area' as const }] : []),
+            { label: en ? 'triangulation edges' : 'aristas de la triangulación', color: C_D, kind: 'line' },
+            { label: en ? 'Voronoi cells' : 'celdas de Voronoi', color: C_V, kind: 'line' },
+            { label: en ? 'nearest neighbor' : 'vecino más próximo', color: C_NN, kind: 'line' },
+            { label: en ? 'minimum spanning tree' : 'árbol generador mínimo', color: C_MST, kind: 'line' },
+            ...(mode === 'greedy' ? [{ label: en ? 'triangle with nonempty circumcircle' : 'triángulo con círculo no vacío', color: 'var(--viz-8)', kind: 'area' as const }] : []),
           ]}
         />
       </div>

@@ -62,7 +62,9 @@ function Dots({ pts, color, upto }: { pts: Vec2[]; color: string; upto: number }
   );
 }
 
-export default function GdaSpiral() {
+export default function GdaSpiral({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const methodLabel = (m: Method) => en ? ({sim: 'Simultaneous GDA', alt: 'Alternating GDA', eg: 'Extragradient', og: 'Optimistic gradient', pp: 'Proximal point'} as Record<Method, string>)[m] : METHODS.find(x => x.key === m)!.label;
   const [eta, setEta] = useState(ETA0);
   const [z0, setZ0] = useState<Vec2>(Z0);
   const [on, setOn] = useState<Record<Method, boolean>>(ON0);
@@ -80,7 +82,7 @@ export default function GdaSpiral() {
   const R = 3.2;
 
   const series = METHODS.filter((m) => on[m.key]).map((m) => ({
-    name: m.label,
+    name: methodLabel(m.key),
     color: m.color,
     points: trajs[m.key].map((p, i) => {
       const v = nrm(p) / r0;
@@ -98,6 +100,7 @@ export default function GdaSpiral() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setEta(ETA0);
@@ -106,22 +109,22 @@ export default function GdaSpiral() {
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Reproduce la animación y sube $\eta$. Arrastra $\vb{z}_0$: el tamaño cambia, la forma no."
+      hint={en ? "Play the animation and increase $\\eta$. Drag $\\vb{z}_0$: the size changes, but the shape does not." : "Reproduce la animación y sube $\\eta$. Arrastra $\\vb{z}_0$: el tamaño cambia, la forma no."}
       controls={
         <>
-          <Slider label="Paso $\eta$" value={eta} min={0.05} max={0.6} step={0.01} onChange={setEta} format={(v) => num(v, 2)} />
-          <ControlGroup title="Métodos">
+          <Slider label={en ? "Step $\\eta$" : "Paso $\\eta$"} value={eta} min={0.05} max={0.6} step={0.01} onChange={setEta} format={(v) => num(v, 2)} />
+          <ControlGroup title={en ? "Methods" : "Métodos"}>
             {METHODS.map((m) => (
-              <Toggle key={m.key} label={m.label} checked={on[m.key]} color={m.color} onChange={(v) => setOn((o) => ({ ...o, [m.key]: v }))} />
+              <Toggle key={m.key} label={methodLabel(m.key)} checked={on[m.key]} color={m.color} onChange={(v) => setOn((o) => ({ ...o, [m.key]: v }))} />
             ))}
           </ControlGroup>
-          <Player stepper={stepper} label={(s) => `k = ${s}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `k = ${s}`} />
         </>
       }
       readouts={
         <>
           <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0.1rem' }}>
-            <RichText text="$\|\vb{z}_k\| / \|\vb{z}_0\|$  ·  factor por paso $\rho$" />
+            <RichText text={en ? "$\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$  ·  per-step factor $\\rho$" : "$\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$  ·  factor por paso $\\rho$"} />
           </div>
           {METHODS.filter((m) => on[m.key]).map((m) => {
             const ratio = nrm(trajs[m.key][k]) / r0;
@@ -129,7 +132,7 @@ export default function GdaSpiral() {
             return (
               <Readout
                 key={m.key}
-                label={theory[m.key] ? `${m.label}, $\\rho = ${theory[m.key]}$` : m.label}
+                label={theory[m.key] ? `${methodLabel(m.key)}, $\\rho = ${theory[m.key]}$` : methodLabel(m.key)}
                 value={`${ratio > 999 ? '> 999' : num(ratio, 3)} · ${num(rho, 4)}`}
                 color={m.color}
                 emphasis={m.key === 'sim'}
@@ -141,7 +144,7 @@ export default function GdaSpiral() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
       <div style={{ minWidth: 0 }}>
-      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 330 : 400} grid="major" ticks={!narrow} xStep={1} yStep={1} ariaLabel="Trayectorias de los métodos en el juego bilineal f(x, y) = xy">
+      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 330 : 400} grid="major" ticks={!narrow} xStep={1} yStep={1} ariaLabel={en ? "Method trajectories in the bilinear game f(x, y) = xy" : "Trayectorias de los métodos en el juego bilineal f(x, y) = xy"}>
         <VectorField f={([x, y]) => [-y, x]} step={0.8} scale={0.42} normalize color="var(--ink-3)" />
         <Parametric f={(t) => [r0 * Math.cos(t), r0 * Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.2} dashed />
         {METHODS.filter((m) => on[m.key]).map((m) => (
@@ -162,26 +165,26 @@ export default function GdaSpiral() {
           r={7}
           label="\vb{z}_0"
           labelOffset={[10, -22]}
-          name="punto inicial z0"
+          name={en ? "starting point z0" : "punto inicial z0"}
         />
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'campo $-F(\\vb{z}) = (-y, x)$', color: 'var(--ink-3)', kind: 'arrow' },
-            { label: 'órbita del flujo continuo', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'field $-F(\\vb{z}) = (-y, x)$' : 'campo $-F(\\vb{z}) = (-y, x)$', color: 'var(--ink-3)', kind: 'arrow' },
+            { label: en ? 'continuous-flow orbit' : 'órbita del flujo continuo', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>
       </div>
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.25rem' }}>
-          <RichText text="Distancia al punto de silla, $\|\vb{z}_k\| / \|\vb{z}_0\|$ en escala logarítmica" />
+          <RichText text={en ? "Distance to saddle point, $\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$ on a logarithmic scale" : "Distancia al punto de silla, $\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$ en escala logarítmica"} />
         </div>
         <ClientOnly minHeight={narrow ? 230 : 360}>
           <LineChart
             series={series}
-            x={{ label: 'paso k', domain: [0, K] }}
+            x={{ label: en ? 'step k' : 'paso k', domain: [0, K] }}
             y={{ label: '‖z_k‖ / ‖z_0‖', log: true, domain: [0.01, 60] }}
             height={narrow ? 230 : 340}
             marker={k}

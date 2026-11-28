@@ -16,7 +16,8 @@ const GCOL = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-7)', 'v
 const soft = (c: string, p = 30) => `color-mix(in srgb, ${c} ${p}%, var(--viz-surface))`;
 const PMAX = 16;
 
-export default function WorkSpanDag() {
+export default function WorkSpanDag({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [key, setKey] = useState<DagKey>('tree');
   const [p, setP] = useState(4);
   const [prio, setPrio] = useState<Priority>('fifo');
@@ -80,9 +81,16 @@ export default function WorkSpanDag() {
       tone: 'good',
       text: `Con $p$ bastante menor que el paralelismo ($\\approx ${parallelism.toFixed(1)}$) casi todos los pasos están completos y la aceleración es casi lineal: $T_1/T_p = ${(T1 / sched.T).toFixed(2)}$.`,
     };
+  const msgEn = key === 'seq' ? 'A chain: $T_\\infty = T_1$ and parallelism is 1. No number of processors speeds it up; the algorithm must change.'
+    : key === 'chain' && prio === 'fifo' && p > 1 ? `The arrival-order queue handles loose tasks first and leaves the chain until last: $T_p = ${sched.T}$, versus Brent's bound $(T_1 - T_\\infty)/p + T_\\infty = ${sharpTxt}$. Try critical-path priority.`
+      : p >= parallelism ? `With $p \\ge T_1/T_\\infty \\approx ${parallelism.toFixed(1)}$, there are excess processors: the span law $T_p \\ge T_\\infty = ${Tinf}$ dominates and speedup no longer grows.`
+        : 2 * p > parallelism ? `$p$ approaches parallelism ($\\approx ${parallelism.toFixed(1)}$): incomplete steps appear as gaps in the Gantt chart, and speedup $T_1/T_p = ${(T1 / sched.T).toFixed(2)}$ stays below $p$.`
+          : `With $p$ much smaller than parallelism ($\\approx ${parallelism.toFixed(1)}$), almost all steps are full and speedup is almost linear: $T_1/T_p = ${(T1 / sched.T).toFixed(2)}$.`;
+  const groupEn = (g: string) => g.replace('suma', 'sum').replace('nivel', 'level').replace('ronda', 'round').replace('subida', 'upsweep').replace('bajada', 'downsweep').replace('hojas', 'leaves').replace('mezclas de', 'merges of').replace('mezcla de', 'merge of').replace('cadena', 'chain').replace('sueltas', 'loose tasks');
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setKey('tree');
@@ -91,13 +99,13 @@ export default function WorkSpanDag() {
         stepper.setPlaying(false);
         stepper.setStep(1000);
       }}
-      hint="Mueve $p$ y observa los huecos del diagrama de Gantt. Reproduce para ver el planificador voraz paso a paso."
+      hint={en ? 'Move $p$ and observe gaps in the Gantt chart. Press play to see the greedy scheduler step by step.' : 'Mueve $p$ y observa los huecos del diagrama de Gantt. Reproduce para ver el planificador voraz paso a paso.'}
       controls={
         <>
           <Select<DagKey>
-            label="Algoritmo"
+            label={en ? 'Algorithm' : 'Algoritmo'}
             value={key}
-            options={(Object.keys(DAGS) as DagKey[]).map((k) => ({ value: k, label: DAGS[k].label }))}
+            options={(Object.keys(DAGS) as DagKey[]).map((k) => ({ value: k, label: en ? ({ seq: 'Sequential sum (n = 32)', tree: 'Tree reduction (n = 32)', hs: 'Hillis–Steele scan (n = 16)', blelloch: 'Blelloch scan (n = 16)', msort: 'Mergesort, sequential merge (n = 16)', chain: 'Chain plus loose tasks' } as Record<DagKey, string>)[k] : DAGS[k].label }))}
             onChange={(k) => {
               setKey(k);
               stepper.setPlaying(false);
@@ -105,7 +113,7 @@ export default function WorkSpanDag() {
             }}
           />
           <Slider
-            label="Procesadores $p$"
+            label={en ? 'Processors $p$' : 'Procesadores $p$'}
             value={p}
             min={1}
             max={PMAX}
@@ -118,11 +126,11 @@ export default function WorkSpanDag() {
             }}
           />
           <Segmented<Priority>
-            label="Cola de listos"
+            label={en ? 'Ready queue' : 'Cola de listos'}
             value={prio}
             options={[
-              { value: 'fifo', label: 'Por llegada' },
-              { value: 'cp', label: 'Camino crítico' },
+              { value: 'fifo', label: en ? 'Arrival order' : 'Por llegada' },
+              { value: 'cp', label: en ? 'Critical path' : 'Camino crítico' },
             ]}
             onChange={setPrio}
           />
@@ -130,21 +138,21 @@ export default function WorkSpanDag() {
       }
       readouts={
         <>
-          <Readout label="Trabajo $T_1$" value={String(T1)} />
-          <Readout label="Profundidad $T_\infty$" value={String(Tinf)} />
-          <Readout label="Paralelismo $T_1/T_\infty$" value={parallelism.toFixed(2)} />
-          <Readout label="Tiempo voraz $T_p$" value={String(sched.T)} emphasis />
-          <Readout label="Cotas: $\max(T_1/p, T_\infty)$ y $T_1/p + T_\infty$" value={`${lower.toFixed(1)} ≤ ${sched.T} ≤ ${brent.toFixed(1)}`} />
-          <Readout label="Utilización $T_1/(p\,T_p)$" value={`${Math.round(100 * util)} %`} />
+          <Readout label={en ? 'Work $T_1$' : 'Trabajo $T_1$'} value={String(T1)} />
+          <Readout label={en ? 'Span $T_\\infty$' : 'Profundidad $T_\\infty$'} value={String(Tinf)} />
+          <Readout label={en ? 'Parallelism $T_1/T_\\infty$' : 'Paralelismo $T_1/T_\\infty$'} value={parallelism.toFixed(2)} />
+          <Readout label={en ? 'Greedy time $T_p$' : 'Tiempo voraz $T_p$'} value={String(sched.T)} emphasis />
+          <Readout label={en ? 'Bounds: $\\max(T_1/p, T_\\infty)$ and $T_1/p + T_\\infty$' : 'Cotas: $\\max(T_1/p, T_\\infty)$ y $T_1/p + T_\\infty$'} value={`${lower.toFixed(1)} ≤ ${sched.T} ≤ ${brent.toFixed(1)}`} />
+          <Readout label={en ? 'Utilization $T_1/(p\\,T_p)$' : 'Utilización $T_1/(p\\,T_p)$'} value={`${Math.round(100 * util)} %`} />
           <Callout tone={msg.tone}>
-            <RichText text={msg.text} />
+            <RichText text={en ? msgEn : msg.text} />
           </Callout>
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <Player stepper={stepper} label={(s) => `paso ${s} de ${sched.T}`} />
-        <svg width={W} height={H} role="img" aria-label="DAG de tareas y diagrama de Gantt de la planificación voraz" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+        <Player locale={locale} stepper={stepper} label={(s) => en ? `step ${s} of ${sched.T}` : `paso ${s} de ${sched.T}`} />
+        <svg width={W} height={H} role="img" aria-label={en ? 'Task DAG and Gantt chart of greedy scheduling' : 'DAG de tareas y diagrama de Gantt de la planificación voraz'} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
           {dag.preds.flatMap((ps, v) =>
             ps.map((u) => (
               <line
@@ -180,7 +188,7 @@ export default function WorkSpanDag() {
 
           {/* Gantt */}
           <text x={0} y={gTop - 7} style={{ ...txt, fontSize: 10.5, fontWeight: 600 }}>
-            {`procesadores × pasos (${sched.T} pasos, ${p * sched.T - T1} huecos ociosos)`}
+            {en ? `processors × steps (${sched.T} steps, ${p * sched.T - T1} idle slots)` : `procesadores × pasos (${sched.T} pasos, ${p * sched.T - T1} huecos ociosos)`}
           </text>
           {Array.from({ length: p }, (_, q) => (
             <text key={`pl${q}`} x={gLab - 5} y={px(gTop + q * rowH + rowH / 2 + 3.5)} textAnchor="end" style={{ ...txt, fontSize: rowH >= 11 ? 9.5 : 0, fill: 'var(--ink-3)' }}>
@@ -203,24 +211,24 @@ export default function WorkSpanDag() {
           )}
           {t > 0 && <rect x={px(gLab + (t - 1) * cellW)} y={gTop - 2} width={px(cellW)} height={px(ganttH + 4)} fill="none" stroke="var(--ink)" strokeWidth={1.5} rx={2} />}
           <text x={gLab} y={px(gTop + ganttH + 14)} style={{ ...txt, fontSize: 10, fill: 'var(--ink-3)' }}>
-            paso 1
+            {en ? 'step 1' : 'paso 1'}
           </text>
           <text x={W - 2} y={px(gTop + ganttH + 14)} textAnchor="end" style={{ ...txt, fontSize: 10, fill: 'var(--ink-3)' }}>
-            {`paso ${sched.T}`}
+            {`${en ? 'step' : 'paso'} ${sched.T}`}
           </text>
         </svg>
-        <Legend items={dag.groups.map((g, i) => ({ label: g, color: GCOL[i % GCOL.length], kind: 'dot' as const }))} />
+        <Legend items={dag.groups.map((g, i) => ({ label: en ? groupEn(g) : g, color: GCOL[i % GCOL.length], kind: 'dot' as const }))} />
         <div style={{ marginTop: '0.5rem' }}>
           <LineChart
             height={narrow ? 200 : 220}
             marker={p}
             series={[
-              { name: 'voraz medido T₁/Tₚ', points: speedMeasured, color: 'var(--viz-5)' },
-              { name: 'techo min(p, T₁/T∞)', points: speedUpper, color: 'var(--ink-2)', dashed: true },
-              { name: 'garantía voraz T₁/(T₁/p + T∞)', points: speedBrent, color: 'var(--viz-3)', dashed: true },
+              { name: en ? 'measured greedy T₁/Tₚ' : 'voraz medido T₁/Tₚ', points: speedMeasured, color: 'var(--viz-5)' },
+              { name: en ? 'ceiling min(p, T₁/T∞)' : 'techo min(p, T₁/T∞)', points: speedUpper, color: 'var(--ink-2)', dashed: true },
+              { name: en ? 'greedy guarantee T₁/(T₁/p + T∞)' : 'garantía voraz T₁/(T₁/p + T∞)', points: speedBrent, color: 'var(--viz-3)', dashed: true },
             ]}
-            x={{ label: 'procesadores p', domain: [1, PMAX] }}
-            y={{ label: 'aceleración', domain: [0, Math.max(2, Math.ceil(Math.min(PMAX, parallelism) + 0.5))] }}
+            x={{ label: en ? 'processors p' : 'procesadores p', domain: [1, PMAX] }}
+            y={{ label: en ? 'speedup' : 'aceleración', domain: [0, Math.max(2, Math.ceil(Math.min(PMAX, parallelism) + 0.5))] }}
           />
         </div>
       </div>

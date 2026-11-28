@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, PointMark, Slider, Toggle, Readout, Legend, rng, num, type Vec2 } from '@/widgets/kit';
 
 /** Integración plana de IMU, correcciones GNSS y covarianza simplificada. */
-export default function InertialDrift() {
+export default function InertialDrift({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [ba,setBa]=useState(0.05), [bg,setBg]=useState(0.01), [sigma,setSigma]=useState(0.03), [gyroNoise,setGyroNoise]=useState(0.002), [gnss,setGnss]=useState(true), [step,setStep]=useState(200);
   const data=useMemo(()=>{
     const gen=rng(12), gps=rng(13), dt=0.1, omega=0.18, speed=1.5;
@@ -36,11 +37,11 @@ export default function InertialDrift() {
   const shown=[...data.truth.slice(0,step+1),...data.est.slice(0,step+1),...ellipse];
   const xd:Vec2=[Math.min(-12,...shown.map(v=>v[0]-1)),Math.max(16,...shown.map(v=>v[0]+1))];
   const yd:Vec2=[Math.min(-4,...shown.map(v=>v[1]-1)),Math.max(22,...shown.map(v=>v[1]+1))];
-  return <Widget layout="bottom" hint="Añade sesgos y compara con GNSS activado o desactivado. La covarianza ignora el sesgo y no debe interpretarse como cobertura garantizada." onReset={()=>{setBa(0.05);setBg(0.01);setSigma(0.03);setGyroNoise(0.002);setGnss(true);setStep(200);}}
-    controls={<><Slider label="Sesgo de aceleración (m/s²)" value={ba} min={0} max={0.12} step={0.01} onChange={setBa}/><Slider label="Sesgo de giro (rad/s)" value={bg} min={0} max={0.03} step={0.001} format={v=>num(v,3)} onChange={setBg}/><Slider label="Ruido de aceleración por muestra (m/s²)" value={sigma} min={0} max={0.1} step={0.01} onChange={setSigma}/><Slider label="Ruido de giro por muestra (rad/s)" value={gyroNoise} min={0} max={0.02} step={0.001} format={v=>num(v,3)} onChange={setGyroNoise}/><Slider label="Tiempo (s)" value={step} min={0} max={200} step={1} format={v=>num(v/10,1)} onChange={setStep}/><Toggle label="Correcciones GNSS a 1 Hz" checked={gnss} onChange={setGnss}/></>}
-    readouts={<><Readout label="Error de posición (m)" value={num(Math.hypot(p[0]-q[0],p[1]-q[1]),2)}/><Readout label="Desviación declarada (m)" value={num(Math.sqrt(data.variances[step]),2)}/></>}>
-    <Legend items={[{label:'Trayectoria verdadera',color:'var(--viz-1)',kind:'line'},{label:'Estimación',color:'var(--viz-5)',kind:'line'},{label:'Radio 2σ simplificado',color:'var(--ink-2)',kind:'dash'}]}/>
-    <Plot x={xd} y={yd} equal={false} height={320} xLabel="x (m)" yLabel="y (m)" ariaLabel="Trayectoria verdadera y estimada de la IMU">
+  return <Widget layout="bottom" hint={english ? "Add biases and compare with GNSS on or off. Covariance ignores bias and should not be interpreted as guaranteed coverage." : "Añade sesgos y compara con GNSS activado o desactivado. La covarianza ignora el sesgo y no debe interpretarse como cobertura garantizada."} onReset={()=>{setBa(0.05);setBg(0.01);setSigma(0.03);setGyroNoise(0.002);setGnss(true);setStep(200);}}
+    controls={<><Slider label={english ? "Acceleration bias (m/s²)" : "Sesgo de aceleración (m/s²)"} value={ba} min={0} max={0.12} step={0.01} onChange={setBa}/><Slider label={english ? "Gyro bias (rad/s)" : "Sesgo de giro (rad/s)"} value={bg} min={0} max={0.03} step={0.001} format={v=>num(v,3)} onChange={setBg}/><Slider label={english ? "Acceleration noise per sample (m/s²)" : "Ruido de aceleración por muestra (m/s²)"} value={sigma} min={0} max={0.1} step={0.01} onChange={setSigma}/><Slider label={english ? "Gyro noise per sample (rad/s)" : "Ruido de giro por muestra (rad/s)"} value={gyroNoise} min={0} max={0.02} step={0.001} format={v=>num(v,3)} onChange={setGyroNoise}/><Slider label={english ? "Time (s)" : "Tiempo (s)"} value={step} min={0} max={200} step={1} format={v=>num(v/10,1)} onChange={setStep}/><Toggle label={english ? "GNSS corrections at 1 Hz" : "Correcciones GNSS a 1 Hz"} checked={gnss} onChange={setGnss}/></>}
+    readouts={<><Readout label={english ? "Position error (m)" : "Error de posición (m)"} value={num(Math.hypot(p[0]-q[0],p[1]-q[1]),2)}/><Readout label={english ? "Declared deviation (m)" : "Desviación declarada (m)"} value={num(Math.sqrt(data.variances[step]),2)}/></>}>
+    <Legend items={[{label:(english ? "True trajectory" : "Trayectoria verdadera"),color:'var(--viz-1)',kind:'line'},{label:(english ? "Estimate" : "Estimación"),color:'var(--viz-5)',kind:'line'},{label:(english ? "Simplified 2σ radius" : "Radio 2σ simplificado"),color:'var(--ink-2)',kind:'dash'}]}/>
+    <Plot x={xd} y={yd} equal={false} height={320} xLabel="x (m)" yLabel="y (m)" ariaLabel={english ? "True and estimated IMU trajectory" : "Trayectoria verdadera y estimada de la IMU"}>
       <Curve points={data.truth.slice(0,step+1)} color="var(--viz-1)" width={2}/><Curve points={data.est.slice(0,step+1)} color="var(--viz-5)" width={2}/><Curve points={ellipse} color="var(--ink-2)" dashed/><PointMark at={q} color="var(--viz-1)"/><PointMark at={p} color="var(--viz-5)"/>
     </Plot>
   </Widget>;

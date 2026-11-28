@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Arrow, Segment, PointMark, Draggable, InfiniteLine, Select, Slider, Readout, Callout, RichText, LiveTex, ControlGroup, useNarrow, clamp, num, VIZ } from '@/widgets/kit';
 import { UNARY, dual, type Dual, type UnaryKey } from './lib';
@@ -26,7 +27,9 @@ const VAR = ['x', 'u_1', 'u_2', 'u_3'];
 
 const sig = (x: number) => (Math.abs(x) >= 1000 ? x.toExponential(2).replace('-', '−').replace('e+', '·10^') : num(x, Math.abs(x) >= 100 ? 1 : 3));
 
-export default function DualChain() {
+export default function DualChain({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const opts = OPTS.map((o) => ({ ...o, label: locale === 'en' && o.value === 'sin' ? 'sin' : o.label }));
   const narrow = useNarrow();
   const [a, setA] = useState(1);
   const [b, setB] = useState(1);
@@ -55,26 +58,26 @@ export default function DualChain() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setA(1);
         setB(1);
         setG(['sin', 'exp', 'sq']);
       }}
-      hint="Arrastra el punto o la punta del cateto naranja de la primera gráfica. El cateto vertical de cada etapa reaparece, con el mismo color, como cateto horizontal de la siguiente."
+      hint={tr("Arrastra el punto o la punta del cateto naranja de la primera gráfica. El cateto vertical de cada etapa reaparece, con el mismo color, como cateto horizontal de la siguiente.", "Drag the point or tip of the orange leg in the first graph. The vertical leg of each stage reappears in the same color as the horizontal leg of the next.")}
       controls={
         <>
-          <ControlGroup title="Composición">
+          <ControlGroup title={tr("Composición", "Composition")}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.4rem', minWidth: 0 }}>
-              <Select label="$g_1$" value={g[0]} options={OPTS} onChange={(k) => setStage(0, k)} />
-              <Select label="$g_2$" value={g[1]} options={[{ value: 'none', label: '(nada)' }, ...OPTS]} onChange={(k) => setStage(1, k)} />
-              <Select label="$g_3$" value={g[2]} options={[{ value: 'none', label: '(nada)' }, ...OPTS]} onChange={(k) => setStage(2, k)} />
+              <Select label="$g_1$" value={g[0]} options={opts} onChange={(k) => setStage(0, k)} />
+              <Select label="$g_2$" value={g[1]} options={[{ value: 'none', label: tr("(nada)", "(none)") }, ...opts]} onChange={(k) => setStage(1, k)} />
+              <Select label="$g_3$" value={g[2]} options={[{ value: 'none', label: tr("(nada)", "(none)") }, ...opts]} onChange={(k) => setStage(2, k)} />
             </div>
           </ControlGroup>
-          <ControlGroup title="Dual de entrada">
+          <ControlGroup title={tr("Dual de entrada", "Input dual")}>
             <Slider label="$a$ (primal)" value={a} min={-2} max={2} step={0.05} onChange={setA} color={VIZ(1)} />
-            <Slider label="$b$ (tangente)" value={b} min={-1.5} max={1.5} step={0.05} onChange={setB} color={TCOL[0]} />
+            <Slider label={tr("$b$ (tangente)", "$b$ (tangent)")} value={b} min={-1.5} max={1.5} step={0.05} onChange={setB} color={TCOL[0]} />
           </ControlGroup>
         </>
       }
@@ -82,11 +85,11 @@ export default function DualChain() {
         <>
           <LiveTex tex={`F(x) = ${texF}`} />
           <Readout label="$F(a + b\varepsilon)$" value={`${sig(last.v)} + ${sig(last.d)} ε`.replace('+ −', '− ')} emphasis color={TCOL[stages.length]} />
-          <Readout label="Regla de la cadena: $b \cdot \prod_k g_k'(u_{k-1})$" value={sig(b * factors.reduce((p, f) => p * f, 1))} />
-          <Readout label="Diferencias centradas de $F$ en la dirección $b$" value={sig(fd)} />
+          <Readout label={tr("Regla de la cadena: $b \\cdot \\prod_k g_k'(u_{k-1})$", "Chain rule: $b \\cdot \\prod_k g_k'(u_{k-1})$")} value={sig(b * factors.reduce((p, f) => p * f, 1))} />
+          <Readout label={tr("Diferencias centradas de $F$ en la dirección $b$", "Central differences of $F$ in direction $b$")} value={sig(fd)} />
           {b === 0 && (
             <Callout tone="info">
-              <RichText text="Con $b = 0$ el dual es un número real: la parte $\varepsilon$ se queda en 0 en todas las etapas y solo se calcula $F(a)$." />
+              <RichText text={tr("Con $b = 0$ el dual es un número real: la parte $\\varepsilon$ se queda en 0 en todas las etapas y solo se calcula $F(a)$.", "With $b = 0$ the dual is a real number: the $\\varepsilon$ component stays at 0 in every stage, and only $F(a)$ is computed.")} />
             </Callout>
           )}
         </>
@@ -96,6 +99,7 @@ export default function DualChain() {
         {stages.map((k, i) => (
           <StagePanel
             key={i}
+            locale={locale}
             k={k}
             i={i}
             u={ds[i]}
@@ -110,7 +114,8 @@ export default function DualChain() {
   );
 }
 
-function StagePanel({ k, i, u, out, narrow, onA, onB }: { k: UnaryKey; i: number; u: Dual; out: Dual; narrow: boolean; onA?: (x: number) => void; onB?: (x: number) => void }) {
+function StagePanel({ k, i, u, out, narrow, onA, onB, locale }: { k: UnaryKey; i: number; u: Dual; out: Dual; narrow: boolean; onA?: (x: number) => void; onB?: (x: number) => void; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const f = (x: number) => UNARY[k].f(dual(x)).v;
   const slope = UNARY[k].f(dual(u.v, 1)).d;
   // ventana: fija en la primera etapa (para poder arrastrar) y adaptada al dual en las demás
@@ -137,9 +142,9 @@ function StagePanel({ k, i, u, out, narrow, onA, onB }: { k: UnaryKey; i: number
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>
-        <RichText text={`Etapa ${i + 1}: $${VAR[i + 1]} = ${UNARY[k].tex(VAR[i])}$`} />
+        <RichText text={`${tr('Etapa', 'Stage')} ${i + 1}: $${VAR[i + 1]} = ${UNARY[k].tex(VAR[i])}$`} />
       </div>
-      <Plot x={[x0, x1]} y={[y0 - pad, y1 + pad]} equal={false} height={narrow ? 210 : 250} grid ticks ariaLabel={`Gráfica de la etapa ${i + 1} con el dual y su tangente`}>
+      <Plot x={[x0, x1]} y={[y0 - pad, y1 + pad]} equal={false} height={narrow ? 210 : 250} grid ticks ariaLabel={`${tr('Gráfica de la etapa', 'Plot of stage')} ${i + 1} ${tr('con el dual y su tangente', 'with dual and tangent')}`}>
         <FunctionGraph f={f} color="var(--ink-3)" width={1.75} />
         <InfiniteLine point={P} direction={[1, slope]} color="var(--ink-3)" width={1} dashed opacity={0.6} />
         {Math.abs(u.d) > 1e-9 && (
@@ -150,15 +155,15 @@ function StagePanel({ k, i, u, out, narrow, onA, onB }: { k: UnaryKey; i: number
           </>
         )}
         <PointMark at={P} color={VIZ(1)} r={5} />
-        {onA && <Draggable value={P} onChange={(p) => onA(p[0])} constrain={(p) => [clamp(p[0], -2, 2), f(clamp(p[0], -2, 2))]} color={VIZ(1)} r={7} name="valor a del dual" />}
-        {onB && <Draggable value={corner} onChange={(p) => onB(p[0] - u.v)} constrain={(p) => [clamp(p[0], u.v - 1.5, u.v + 1.5), out.v]} color={cin} r={6} name="tangente b del dual" />}
+        {onA && <Draggable value={P} onChange={(p) => onA(p[0])} constrain={(p) => [clamp(p[0], -2, 2), f(clamp(p[0], -2, 2))]} color={VIZ(1)} r={7} name={tr("valor a del dual", "dual value a")} />}
+        {onB && <Draggable value={corner} onChange={(p) => onB(p[0] - u.v)} constrain={(p) => [clamp(p[0], u.v - 1.5, u.v + 1.5), out.v]} color={cin} r={6} name={tr("tangente b del dual", "dual tangent b")} />}
       </Plot>
       <div style={{ font: '0.76rem var(--font-mono)', color: 'var(--ink-2)', margin: '0.2rem 0 0 0.2rem', lineHeight: 1.45 }}>
         <span style={{ color: cin, fontWeight: 600 }}>{`${sig(u.v)} ${u.d < 0 ? '−' : '+'} ${sig(Math.abs(u.d))}ε`}</span>
         {' ↦ '}
         <span style={{ color: cout, fontWeight: 600 }}>{`${sig(out.v)} ${out.d < 0 ? '−' : '+'} ${sig(Math.abs(out.d))}ε`}</span>
         <br />
-        <span style={{ color: 'var(--ink-3)' }}>{`pendiente g′(u) = ${sig(slope)}`}</span>
+        <span style={{ color: 'var(--ink-3)' }}>{`${tr('pendiente', 'slope')} g′(u) = ${sig(slope)}`}</span>
       </div>
     </div>
   );

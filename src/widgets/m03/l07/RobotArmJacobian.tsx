@@ -64,7 +64,8 @@ const DET_CURVE: [number, number][] = Array.from({ length: 181 }, (_, i) => {
   return [d, L1 * L2 * Math.sin(rad(d))];
 });
 
-export default function RobotArmJacobian() {
+export default function RobotArmJacobian({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [th1, setTh1] = useState(DEF.th1);
   const [th2, setTh2] = useState(DEF.th2);
   const [v, setV] = useState<Vec2>(DEF.v);
@@ -106,7 +107,8 @@ export default function RobotArmJacobian() {
 
   return (
     <Widget
-      hint="Arrastra la pinza o mueve $\theta_2$ hacia 0°. Arrastra también la punta roja: es la velocidad que pides a la pinza."
+      locale={locale}
+      hint={en ? 'Drag the gripper or move $\\theta_2$ toward 0°. Also drag the red tip: it is the requested gripper velocity.' : 'Arrastra la pinza o mueve $\\theta_2$ hacia 0°. Arrastra también la punta roja: es la velocidad que pides a la pinza.'}
       onReset={() => {
         setTh1(DEF.th1);
         setTh2(DEF.th2);
@@ -114,11 +116,11 @@ export default function RobotArmJacobian() {
       }}
       controls={
         <>
-          <Slider label="Ángulo $\theta_1$" value={th1} min={-180} max={180} step={1} onChange={setTh1} format={fmtDeg} color={C1} />
-          <Slider label="Ángulo $\theta_2$" value={th2} min={-180} max={180} step={1} onChange={setTh2} format={fmtDeg} color={C2} />
+          <Slider label={en ? 'Angle $\\theta_1$' : 'Ángulo $\\theta_1$'} value={th1} min={-180} max={180} step={1} onChange={setTh1} format={fmtDeg} color={C1} />
+          <Slider label={en ? 'Angle $\\theta_2$' : 'Ángulo $\\theta_2$'} value={th2} min={-180} max={180} step={1} onChange={setTh2} format={fmtDeg} color={C2} />
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4 }}>
-              <RichText text="$\det \mat{J} = L_1 L_2 \sin\theta_2$ frente a $\theta_2$" />
+              <RichText text={en ? '$\\det \\mat{J} = L_1 L_2 \\sin\\theta_2$ versus $\\theta_2$' : '$\\det \\mat{J} = L_1 L_2 \\sin\\theta_2$ frente a $\\theta_2$'} />
             </div>
             <LineChart
               height={130}
@@ -136,17 +138,17 @@ export default function RobotArmJacobian() {
         <>
           <LiveTex tex={`\\mat{J}(\\theta) = ${texM(J)}`} />
           <Readout label="$\det \mat{J} = L_1L_2\sin\theta_2$" value={fmtSigned(dJ, 3)} emphasis color={CEND} />
-          <Readout label="semiejes $\sigma_1, \sigma_2$" value={`${s[0].toFixed(2)}, ${s[1].toFixed(3)}`} />
-          <Readout label="velocidad pedida $\dot{\vb{p}}$" value={pair(v)} color={CV} />
-          <Readout label="$\dot{\theta} = \mat{J}^{-1}\dot{\vb{p}}$ (rad/s)" value={thd ? pair(thd) : 'no existe'} />
+          <Readout label={en ? 'semiaxes $\\sigma_1, \\sigma_2$' : 'semiejes $\\sigma_1, \\sigma_2$'} value={`${s[0].toFixed(2)}, ${s[1].toFixed(3)}`} />
+          <Readout label={en ? 'requested velocity $\\dot{\\vb{p}}$' : 'velocidad pedida $\\dot{\\vb{p}}$'} value={pair(v)} color={CV} />
+          <Readout label="$\dot{\theta} = \mat{J}^{-1}\dot{\vb{p}}$ (rad/s)" value={thd ? pair(thd) : (en ? 'does not exist' : 'no existe')} />
           <Readout label="$\norm{\dot{\theta}}$" value={Number.isFinite(nthd) ? nthd.toFixed(2) : '∞'} emphasis />
           {singular ? (
             <Callout tone="warn">
-              <RichText text="Singularidad: $\det \mat{J} \approx 0$ y la elipse es un segmento. Las velocidades de la pinza en la dirección del brazo son imposibles, y cerca de aquí piden velocidades articulares enormes." />
+              <RichText text={en ? 'Singularity: $\\det \\mat{J} \\approx 0$ and the ellipse is a segment. Gripper velocities along the arm are impossible, and near here require enormous joint velocities.' : 'Singularidad: $\\det \\mat{J} \\approx 0$ y la elipse es un segmento. Las velocidades de la pinza en la dirección del brazo son imposibles, y cerca de aquí piden velocidades articulares enormes.'} />
             </Callout>
           ) : nthd > 4 ? (
             <Callout tone="info">
-              <RichText text="La velocidad pedida queda muy fuera de la elipse: hace falta $\norm{\dot{\theta}} > 4$ rad/s. Cerca de una singularidad basta una velocidad modesta en la dirección del semieje menor, porque el coste crece como $1/\sigma_2$." />
+              <RichText text={en ? 'Requested velocity lies far outside the ellipse: $\\norm{\\dot{\\theta}} > 4$ rad/s is needed. Near a singularity even modest velocity along the minor semiaxis suffices, because cost grows as $1/\\sigma_2$.' : 'La velocidad pedida queda muy fuera de la elipse: hace falta $\\norm{\\dot{\\theta}} > 4$ rad/s. Cerca de una singularidad basta una velocidad modesta en la dirección del semieje menor, porque el coste crece como $1/\\sigma_2$.'} />
             </Callout>
           ) : null}
         </>
@@ -155,16 +157,16 @@ export default function RobotArmJacobian() {
       <div style={{ padding: '0 0.25rem 0.4rem' }}>
         <Legend
           items={[
-            { label: 'eslabón 1', color: C1, kind: 'line' },
-            { label: 'eslabón 2', color: C2, kind: 'line' },
+            { label: en ? 'link 1' : 'eslabón 1', color: C1, kind: 'line' },
+            { label: en ? 'link 2' : 'eslabón 2', color: C2, kind: 'line' },
             { label: '$\\partial\\vb{p}/\\partial\\theta_1$', color: ROLE.e1, kind: 'arrow' },
             { label: '$\\partial\\vb{p}/\\partial\\theta_2$', color: ROLE.e2, kind: 'arrow' },
-            { label: 'elipse $\\{\\mat{J}\\dot\\theta : \\norm{\\dot\\theta} = 1\\}$', color: CEND, kind: 'area' },
-            { label: 'velocidad pedida', color: CV, kind: 'arrow' },
+            { label: en ? 'ellipse $\\{\\mat{J}\\dot\\theta : \\norm{\\dot\\theta} = 1\\}$' : 'elipse $\\{\\mat{J}\\dot\\theta : \\norm{\\dot\\theta} = 1\\}$', color: CEND, kind: 'area' },
+            { label: en ? 'requested velocity' : 'velocidad pedida', color: CV, kind: 'arrow' },
           ]}
         />
       </div>
-      <Plot x={narrow ? [-3.7, 3.7] : [-4.3, 4.3]} y={narrow ? [-2.6, 4.4] : [-2.9, 4.5]} ariaLabel="Brazo de dos eslabones con su elipse de manipulabilidad">
+      <Plot x={narrow ? [-3.7, 3.7] : [-4.3, 4.3]} y={narrow ? [-2.6, 4.4] : [-2.9, 4.5]} ariaLabel={en ? 'Two-link arm with manipulability ellipse' : 'Brazo de dos eslabones con su elipse de manipulabilidad'}>
         <Curve
           points={Array.from({ length: 121 }, (_, i) => [(L1 + L2) * Math.cos((2 * Math.PI * i) / 120), (L1 + L2) * Math.sin((2 * Math.PI * i) / 120)] as Vec2)}
           color="var(--ink-3)"
@@ -208,7 +210,7 @@ export default function RobotArmJacobian() {
         <Arrow from={p} to={at(c1)} color={ROLE.e1} width={2.25} headSize={8} />
         <Arrow from={p} to={at(c2)} color={ROLE.e2} width={2.25} headSize={8} />
         <Arrow from={p} to={at(v)} color={CV} width={2.5} headSize={9} />
-        <Draggable value={p} onChange={dragEnd} color={CEND} r={6} label="\vb{p}" labelOffset={[-22, 8]} name="pinza (efector final)" />
+        <Draggable value={p} onChange={dragEnd} color={CEND} r={6} label="\vb{p}" labelOffset={[-22, 8]} name={en ? 'gripper (end effector)' : 'pinza (efector final)'} />
         <Draggable
           value={at(v)}
           onChange={(q) => setV([Math.round(((q[0] - p[0]) / S) * 100) / 100, Math.round(((q[1] - p[1]) / S) * 100) / 100])}
@@ -216,7 +218,7 @@ export default function RobotArmJacobian() {
           r={5}
           label="\dot{\vb{p}}"
           labelOffset={[8, -18]}
-          name="velocidad pedida a la pinza"
+          name={en ? 'requested gripper velocity' : 'velocidad pedida a la pinza'}
         />
       </Plot>
     </Widget>

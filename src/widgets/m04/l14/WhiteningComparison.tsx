@@ -22,7 +22,8 @@ type Order = 'a' | 'b';
 
 const swap: M2 = [0, 1, 1, 0];
 
-export default function WhiteningComparison() {
+export default function WhiteningComparison({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [rho, setRho] = useState(0.8);
   const [sy, setSy] = useState(0.7);
@@ -97,10 +98,10 @@ export default function WhiteningComparison() {
   const cloudColors = useMemo(() => X.map((p) => sectorColor(center(p))), [X, mean]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const methods: { key: string; label: string; M: M2 }[] = [
-    { key: 'orig', label: 'Datos originales', M: [1, 0, 0, 1] },
+    { key: 'orig', label: tr("Datos originales", "Original data"), M: [1, 0, 0, 1] },
     { key: 'pca', label: String.raw`PCA: $\mat{\Lambda}^{-1/2}\mat{U}\T$`, M: W.pca },
     { key: 'zca', label: String.raw`ZCA: $\mat{\Sigma}^{-1/2}$`, M: W.zca },
-    { key: 'chol', label: order === 'a' ? String.raw`Cholesky: $\mat{L}\inv$` : String.raw`Cholesky, $x_2$ primero`, M: W.chol },
+    { key: 'chol', label: order === 'a' ? String.raw`Cholesky: $\mat{L}\inv$` : tr(String.raw`Cholesky, $x_2$ primero`, String.raw`Cholesky, $x_2$ first`), M: W.chol },
   ];
 
   // métricas con t = 1
@@ -154,6 +155,7 @@ export default function WhiteningComparison() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setRho(0.8);
@@ -161,22 +163,22 @@ export default function WhiteningComparison() {
         setT(1);
         setOrder('a');
       }}
-      hint="Cambia la correlación y avanza $t$ de 0 a 1 (cada panel aplica $(1 - t)\mat{I} + t\mat{W}$). Las tres versiones acaban con covarianza $\mat{I}$ (circunferencia de radio 1), pero cada una coloca la rejilla de forma distinta."
+      hint={tr("Cambia la correlación y avanza $t$ de 0 a 1 (cada panel aplica $(1 - t)\\mat{I} + t\\mat{W}$). Las tres versiones acaban con covarianza $\\mat{I}$ (circunferencia de radio 1), pero cada una coloca la rejilla de forma distinta.", "Change correlation and move $t$ from 0 to 1 (each panel applies $(1 - t)\\mat{I} + t\\mat{W}$). All three end with covariance $\\mat{I}$ (radius-1 circle), but place the grid differently.")}
       controls={
         <>
-          <Slider label="Correlación $\rho$ de los datos" value={rho} min={-0.95} max={0.95} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />
-          <Slider label="Cociente $\sigma_2/\sigma_1$" value={sy / SX} min={0.15} max={1.1} step={0.01} onChange={(v) => setSy(v * SX)} format={(v) => num(v, 2)} />
-          <Slider label="Blanqueado parcial $t$" value={t} min={0} max={1} step={0.01} onChange={setT} format={(v) => num(v, 2)} />
-          <Segmented label="Orden en Cholesky" value={order} options={[{ value: 'a', label: '$x_1$ primero' }, { value: 'b', label: '$x_2$ primero' }]} onChange={setOrder} />
+          <Slider label={tr("Correlación $\\rho$ de los datos", "Data correlation $\\rho$")} value={rho} min={-0.95} max={0.95} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />
+          <Slider label={tr("Cociente $\\sigma_2/\\sigma_1$", "Ratio $\\sigma_2/\\sigma_1$")} value={sy / SX} min={0.15} max={1.1} step={0.01} onChange={(v) => setSy(v * SX)} format={(v) => num(v, 2)} />
+          <Slider label={tr("Blanqueado parcial $t$", "Partial whitening $t$")} value={t} min={0} max={1} step={0.01} onChange={setT} format={(v) => num(v, 2)} />
+          <Segmented label={tr("Orden en Cholesky", "Cholesky order")} value={order} options={[{ value: 'a', label: tr("$x_1$ primero", "$x_1$ first") }, { value: 'b', label: tr("$x_2$ primero", "$x_2$ first") }]} onChange={setOrder} />
         </>
       }
       readouts={
         <>
-          <Readout label="Error de $\operatorname{Cov}(\mat{W}\vb{X})$ frente a $\mat{I}$ (las tres, $t = 1$)" value={num(errI, 4)} emphasis />
-          <Readout label="Distorsión $\mathbb{E}\norm{\mat{W}\vb{X} - \vb{X}}^2$: PCA, ZCA, Cholesky" value={`${num(dist.pca, 2)},  ${num(dist.zca, 2)},  ${num(dist.chol, 2)}`} />
-          <Readout label="Giro angular medio de cada punto: PCA, ZCA, Cholesky" value={`${num(turns.pca, 0)}°,  ${num(turns.zca, 0)}°,  ${num(turns.chol, 0)}°`} />
+          <Readout label={tr("Error de $\\operatorname{Cov}(\\mat{W}\\vb{X})$ frente a $\\mat{I}$ (las tres, $t = 1$)", "Error of $\\operatorname{Cov}(\\mat{W}\\vb{X})$ versus $\\mat{I}$ (all three, $t = 1$)")} value={num(errI, 4)} emphasis />
+          <Readout label={tr("Distorsión $\\mathbb{E}\\norm{\\mat{W}\\vb{X} - \\vb{X}}^2$: PCA, ZCA, Cholesky", "Distortion $\\mathbb{E}\\norm{\\mat{W}\\vb{X} - \\vb{X}}^2$: PCA, ZCA, Cholesky")} value={`${num(dist.pca, 2)},  ${num(dist.zca, 2)},  ${num(dist.chol, 2)}`} />
+          <Readout label={tr("Giro angular medio de cada punto: PCA, ZCA, Cholesky", "Mean angular rotation per point: PCA, ZCA, Cholesky")} value={`${num(turns.pca, 0)}°,  ${num(turns.zca, 0)}°,  ${num(turns.chol, 0)}°`} />
           <Callout tone="info">
-            <RichText text={`Menor distorsión: ${minKey}. Las tres blanquean y se diferencian en un giro: $\\mat{W} = \\mat{Q}\\mat{\\Sigma}^{-1/2}$ con $\\mat{Q}$ ortogonal.`} />
+            <RichText text={(locale === 'en' ? `Least distortion: ${minKey}. All three whiten and differ by a rotation: $\\mat{W} = \\mat{Q}\\mat{\\Sigma}^{-1/2}$ with $\\mat{Q}$ orthogonal.` : `Menor distorsión: ${minKey}. Las tres blanquean y se diferencian en un giro: $\\mat{W} = \\mat{Q}\\mat{\\Sigma}^{-1/2}$ con $\\mat{Q}$ ortogonal.`)} />
           </Callout>
         </>
       }
@@ -190,7 +192,7 @@ export default function WhiteningComparison() {
               <div style={{ ...panelTitle, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 <RichText text={m.label} />
               </div>
-              <Plot x={[-LIM, LIM]} y={[-LIM, LIM]} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 4, bottom: 4, top: 4, right: 4 }} ariaLabel={`Datos y rejilla: ${m.key}`}>
+              <Plot x={[-LIM, LIM]} y={[-LIM, LIM]} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 4, bottom: 4, top: 4, right: 4 }} ariaLabel={(locale === 'en' ? `Data and grid: ${m.key}` : `Datos y rejilla: ${m.key}`)}>
                 {[1, 2, 3].map((k) => (
                   <Region2 key={k} points={ellipsePoints([1, 0, 0, 1], k, 72)} fill="var(--ink-3)" fillOpacity={0} stroke="var(--ink-3)" width={k === 1 ? 1.25 : 0.75} dashed opacity={k === 1 ? 0.85 : 0.45} />
                 ))}
@@ -207,8 +209,8 @@ export default function WhiteningComparison() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'rejilla: un color por sector angular de los datos originales', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'circunferencias de radio 1, 2 y 3', color: 'var(--ink-3)', kind: 'dash' },
+            { label: tr("rejilla: un color por sector angular de los datos originales", "grid: one color per angular sector of original data"), color: 'var(--viz-2)', kind: 'dot' },
+            { label: tr("circunferencias de radio 1, 2 y 3", "circles of radii 1, 2 and 3"), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

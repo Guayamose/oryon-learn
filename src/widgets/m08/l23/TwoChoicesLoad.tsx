@@ -26,7 +26,8 @@ interface Meas {
   tails?: number[][];
 }
 
-export default function TwoChoicesLoad() {
+export default function TwoChoicesLoad({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [n, setN] = useState(60);
   const [seed, setSeed] = useState(5);
   const [mseed, setMseed] = useState(1);
@@ -131,7 +132,7 @@ export default function TwoChoicesLoad() {
           ))}
         <line x1={0} x2={W} y1={r2(base - mx * unit)} y2={r2(base - mx * unit)} stroke={COLORS[di]} strokeWidth={1.2} strokeDasharray="4 3" />
         <text x={8} y={y0 + 15} fontSize={11.5} fontWeight={650} fill="var(--ink-2)">{`d = ${di + 1}`}</text>
-        <text x={W - 6} y={r2(base - mx * unit - 4)} textAnchor="end" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-2)">{`máx ${mx}`}</text>
+        <text x={W - 6} y={r2(base - mx * unit - 4)} textAnchor="end" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-2)">{`${en ? 'max' : 'máx'} ${mx}`}</text>
       </g>
     );
   });
@@ -147,6 +148,7 @@ export default function TwoChoicesLoad() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setN(60);
@@ -154,12 +156,12 @@ export default function TwoChoicesLoad() {
         stepper.setPlaying(false);
         stepper.setStep(Number.MAX_SAFE_INTEGER);
       }}
-      hint="Reproduce el lanzamiento: los triángulos bajo cada fila son las cajas que mira la bola actual. Abajo, la carga máxima se mide en directo hasta un millón de bolas."
+      hint={en ? 'Play the placement: triangles below each row are the bins inspected by the current ball. Below, maximum load is measured live up to one million balls.' : 'Reproduce el lanzamiento: los triángulos bajo cada fila son las cajas que mira la bola actual. Abajo, la carga máxima se mide en directo hasta un millón de bolas.'}
       controls={
         <>
-          <ControlGroup title="Lanzamiento">
+          <ControlGroup title={en ? 'Placement' : 'Lanzamiento'}>
             <Slider
-              label="$n$ bolas en $n$ cajas"
+              label={en ? '$n$ balls in $n$ bins' : '$n$ bolas en $n$ cajas'}
               value={n}
               min={20}
               max={160}
@@ -178,48 +180,48 @@ export default function TwoChoicesLoad() {
                 stepper.setPlaying(true);
               }}
             >
-              Otra tanda
+              {en ? 'Another batch' : 'Otra tanda'}
             </Button>
           </ControlGroup>
-          <ControlGroup title="Medición">
+          <ControlGroup title={en ? 'Measurement' : 'Medición'}>
             <Button onClick={() => setMseed((s) => s + 1)} disabled={!done}>
-              Medir otra vez
+              {en ? 'Measure again' : 'Medir otra vez'}
             </Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label={`Carga máxima con n = ${n} (d = 1, 2, 3)`} value={loads.map((l) => maxOf(l)).join(' · ')} emphasis />
-          <Readout label="Bolas lanzadas" value={`${t} / ${n}`} />
-          {last && <Readout label={`Medida a n = ${grp(last.n)}`} value={last.max.map((m) => m.toFixed(1)).join(' · ')} />}
+          <Readout label={en ? `Maximum load with n = ${n} (d = 1, 2, 3)` : `Carga máxima con n = ${n} (d = 1, 2, 3)`} value={loads.map((l) => maxOf(l)).join(' · ')} emphasis />
+          <Readout label={en ? 'Balls placed' : 'Bolas lanzadas'} value={`${t} / ${n}`} />
+          {last && <Readout label={en ? `Measured at n = ${grp(last.n)}` : `Medida a n = ${grp(last.n)}`} value={last.max.map((m) => m.toFixed(1)).join(' · ')} />}
           {last && last.n >= 100 && (
             <Readout
-              label="Orden teórico: $\ln n \,/\, \ln\ln n$, $\ln\ln n \,/\, \ln 2$, $\ln\ln n \,/\, \ln 3$"
+              label={en ? 'Theoretical order: $\\ln n \\,/\\, \\ln\\ln n$, $\\ln\\ln n \\,/\\, \\ln 2$, $\\ln\\ln n \\,/\\, \\ln 3$' : 'Orden teórico: $\\ln n \\,/\\, \\ln\\ln n$, $\\ln\\ln n \\,/\\, \\ln 2$, $\\ln\\ln n \\,/\\, \\ln 3$'}
               value={[Math.log(last.n) / Math.log(Math.log(last.n)), Math.log(Math.log(last.n)) / Math.log(2), Math.log(Math.log(last.n)) / Math.log(3)].map((v) => v.toFixed(1)).join(' · ')}
             />
           )}
           <Callout tone={done ? 'good' : 'info'}>
-            <RichText text={done ? 'Medición completa. Con una elección la carga máxima sigue subiendo; con dos, apenas se mueve de 3 a 4 entre mil y un millón de cajas.' : `Midiendo en el navegador: n = ${grp(N_GRID[meas.length] ?? 0)}...`} />
+            <RichText text={en ? (done ? 'Measurement complete. With one choice, maximum load keeps rising; with two, it barely moves from 3 to 4 between a thousand and a million bins.' : `Measuring in the browser: n = ${grp(N_GRID[meas.length] ?? 0)}...`) : (done ? 'Medición completa. Con una elección la carga máxima sigue subiendo; con dos, apenas se mueve de 3 a 4 entre mil y un millón de cajas.' : `Midiendo en el navegador: n = ${grp(N_GRID[meas.length] ?? 0)}...`)} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={3 * RH + 2 * gap} viewBox={`0 0 ${W} ${3 * RH + 2 * gap}`} role="img" aria-label="Cargas de las cajas con una, dos y tres elecciones" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={3 * RH + 2 * gap} viewBox={`0 0 ${W} ${3 * RH + 2 * gap}`} role="img" aria-label={en ? 'Bin loads with one, two and three choices' : 'Cargas de las cajas con una, dos y tres elecciones'} style={{ display: 'block', maxWidth: '100%' }}>
           {rows}
         </svg>
-        <Player stepper={stepper} label={(k) => `${k} bolas`} />
+        <Player locale={locale} stepper={stepper} label={(k) => `${k} ${en ? 'balls' : 'bolas'}`} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 270px), 1fr))', gap: '0.5rem 1rem', marginTop: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>Carga máxima al crecer n (media de 3 tandas)</div>
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>{en ? 'Maximum load as n grows (mean of 3 batches)' : 'Carga máxima al crecer n (media de 3 tandas)'}</div>
           <LineChart
             height={250}
             endDots={false}
             hover={done}
-            x={{ label: 'n (bolas = cajas)', domain: [10, 1e6], log: true, format: pow10 }}
-            y={{ label: 'carga máxima', domain: [0, 11], ticks: 6 }}
+            x={{ label: en ? 'n (balls = bins)' : 'n (bolas = cajas)', domain: [10, 1e6], log: true, format: pow10 }}
+            y={{ label: en ? 'maximum load' : 'carga máxima', domain: [0, 11], ticks: 6 }}
             series={[
               ...[0, 1, 2].map((di) => ({ name: `d = ${di + 1}`, color: COLORS[di], points: meas.map((m) => [m.n, m.max[di]] as [number, number]) })),
               ...[1, 2, 3].map((d) => ({ name: d === 1 ? 'ln n / ln ln n' : `ln ln n / ln ${d}`, color: COLORS[d - 1], dashed: true, points: theory(d) })),
@@ -227,17 +229,17 @@ export default function TwoChoicesLoad() {
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>Fracción de cajas con carga ≥ k, n = 10⁵</div>
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>{en ? 'Fraction of bins with load ≥ k, n = 10⁵' : 'Fracción de cajas con carga ≥ k, n = 10⁵'}</div>
           <LineChart
             height={250}
             endDots={false}
             hover={!!tailRow}
             x={{ label: 'k', domain: [0, 9], ticks: 9, format: (v) => String(Math.round(v)) }}
-            y={{ label: 'fracción', domain: [1e-5, 1], log: true, format: (v) => pow10(v) || '' }}
+            y={{ label: en ? 'fraction' : 'fracción', domain: [1e-5, 1], log: true, format: (v) => pow10(v) || '' }}
             series={
               tailRow?.tails
                 ? tailRow.tails.map((tl, di) => ({ name: `d = ${di + 1}`, color: COLORS[di], points: tl.map((f, k) => [k, f] as [number, number]).filter((p) => p[1] > 0) }))
-                : [{ name: 'midiendo', color: 'var(--ink-3)', points: [] }]
+                : [{ name: en ? 'measuring' : 'midiendo', color: 'var(--ink-3)', points: [] }]
             }
           />
         </div>

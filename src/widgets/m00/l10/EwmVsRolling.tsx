@@ -27,7 +27,8 @@ function alphaOf(p: Param, v: number): number {
   return v;
 }
 
-export default function EwmVsRolling() {
+export default function EwmVsRolling({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState(10);
   const [param, setParam] = useState<Param>('span');
   const [span, setSpan] = useState(10);
@@ -109,14 +110,14 @@ export default function EwmVsRolling() {
         setLock(true);
         setT0(68);
       }}
-      hint="Mueve la ventana y la memoria de la EWMA. Pulsa o arrastra sobre la gráfica para cambiar el instante cuyos pesos se dibujan debajo."
+      hint={en ? 'Adjust the window and EWMA memory. Click or drag on the chart to change the instant whose weights are shown below.' : 'Mueve la ventana y la memoria de la EWMA. Pulsa o arrastra sobre la gráfica para cambiar el instante cuyos pesos se dibujan debajo.'}
       controls={
         <>
           <ControlGroup title="rolling">
-            <Slider label="Ventana $n$" value={n} min={2} max={40} step={1} onChange={setN} color={C_ROLL} />
+            <Slider label={en ? 'Window $n$' : 'Ventana $n$'} value={n} min={2} max={40} step={1} onChange={setN} color={C_ROLL} />
           </ControlGroup>
           <ControlGroup title="ewm">
-            <Toggle label="Mismo centro de masas: span $= n$" checked={lock} onChange={setLock} color={C_EWM} />
+            <Toggle label={en ? 'Same center of mass: span $= n$' : 'Mismo centro de masas: span $= n$'} checked={lock} onChange={setLock} color={C_EWM} />
             {!lock && (
               <>
                 <Segmented
@@ -138,20 +139,20 @@ export default function EwmVsRolling() {
       }
       readouts={
         <>
-          <Readout label="$\alpha$ de la EWMA" value={num(a, 3)} color={C_EWM} />
-          <Readout label="Retardo medio (centro de masas), rolling · ewm" value={`${num(comRoll, 1)} · ${num(comEwm, 1)}`} emphasis />
-          <Readout label="Desv. típica del ruido, teórica" value={`${num(sdRoll, 3)} · ${num(sdEwm, 3)}`} />
-          <Readout label="Medida en 6000 datos de ruido puro" value={`${num(sdRollMeas, 3)} · ${num(sdEwmMeas, 3)}`} />
-          <Readout label="Pasos hasta el 90 % del salto, sin ruido" value={`${reachRollTh} · ${reachEwmTh}`} />
-          <Readout label="Pasos hasta cruzar 0.9, con ruido" value={`${num(reach(roll), 0)} · ${num(reach(ew), 0)}`} />
+          <Readout label={en ? String.raw`EWMA $\alpha$` : String.raw`$\alpha$ de la EWMA`} value={num(a, 3)} color={C_EWM} />
+          <Readout label={en ? 'Mean lag (center of mass), rolling · ewm' : 'Retardo medio (centro de masas), rolling · ewm'} value={`${num(comRoll, 1)} · ${num(comEwm, 1)}`} emphasis />
+          <Readout label={en ? 'Theoretical noise standard deviation' : 'Desv. típica del ruido, teórica'} value={`${num(sdRoll, 3)} · ${num(sdEwm, 3)}`} />
+          <Readout label={en ? 'Measured on 6000 pure-noise points' : 'Medida en 6000 datos de ruido puro'} value={`${num(sdRollMeas, 3)} · ${num(sdEwmMeas, 3)}`} />
+          <Readout label={en ? 'Steps to 90% of jump, no noise' : 'Pasos hasta el 90 % del salto, sin ruido'} value={`${reachRollTh} · ${reachEwmTh}`} />
+          <Readout label={en ? 'Steps to cross 0.9, with noise' : 'Pasos hasta cruzar 0.9, con ruido'} value={`${num(reach(roll), 0)} · ${num(reach(ew), 0)}`} />
           <Callout tone="info">
             <RichText
               text={
                 Math.abs(comRoll - comEwm) < 0.05
-                  ? 'Mismo retardo medio y misma varianza: la diferencia está en la forma de los pesos. La ventana olvida de golpe a los $n$ pasos; la EWMA reacciona antes al salto pero arrastra una cola que nunca se anula del todo.'
+                  ? (en ? 'Same mean lag and variance: the difference is the shape of the weights. The window forgets abruptly after $n$ steps; EWMA reacts sooner to the jump but retains a tail that never quite vanishes.' : 'Mismo retardo medio y misma varianza: la diferencia está en la forma de los pesos. La ventana olvida de golpe a los $n$ pasos; la EWMA reacciona antes al salto pero arrastra una cola que nunca se anula del todo.')
                   : comEwm > comRoll
-                    ? 'La EWMA recuerda más que la ventana: más suave, pero más lenta en la rampa.'
-                    : 'La EWMA recuerda menos que la ventana: sigue antes los cambios, pero deja pasar más ruido.'
+                    ? (en ? 'EWMA remembers more than the window: smoother, but slower on the ramp.' : 'La EWMA recuerda más que la ventana: más suave, pero más lenta en la rampa.')
+                    : (en ? 'EWMA remembers less than the window: it follows changes sooner but admits more noise.' : 'La EWMA recuerda menos que la ventana: sigue antes los cambios, pero deja pasar más ruido.')
               }
             />
           </Callout>
@@ -159,9 +160,9 @@ export default function EwmVsRolling() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block', touchAction: 'pan-y' }} role="img" aria-label="Serie con ruido, media móvil y media exponencial, y sus pesos">
+        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block', touchAction: 'pan-y' }} role="img" aria-label={en ? 'Noisy series, rolling and exponential means, and their weights' : 'Serie con ruido, media móvil y media exponencial, y sus pesos'}>
           <text x={ML} y={yT0 - 7} fontSize={fs + 0.5} fontWeight={600} fill="var(--ink-2)">
-            {`rolling(${n}).mean() frente a ewm(${ewmLabel}).mean()`}
+            {`rolling(${n}).mean() ${en ? 'versus' : 'frente a'} ewm(${ewmLabel}).mean()`}
           </text>
           {niceTicks(yLo, yHi, 4).map((v) => (
             <g key={v}>
@@ -181,15 +182,15 @@ export default function EwmVsRolling() {
           {Number.isFinite(roll[t0]) && <circle cx={r2(X(t0))} cy={r2(Y(roll[t0]))} r={4} fill={C_ROLL} stroke="var(--viz-surface)" strokeWidth={1.2} />}
           <circle cx={r2(X(t0))} cy={r2(Y(ew[t0]))} r={4} fill={C_EWM} stroke="var(--viz-surface)" strokeWidth={1.2} />
           <text x={r2(X(STEP_AT) + 4)} y={r2(Y(2.5))} fontSize={fs - 0.5} fill="var(--ink-3)">
-            salto
+            {en ? 'jump' : 'salto'}
           </text>
           <text x={r2(X(RAMP_AT) + 4)} y={r2(Y(2.5))} fontSize={fs - 0.5} fill="var(--ink-3)">
-            rampa
+            {en ? 'ramp' : 'rampa'}
           </text>
 
           {/* pesos en t0 */}
           <text x={ML} y={yW0 - 8} fontSize={fs + 0.5} fontWeight={600} fill="var(--ink-2)">
-            {`Pesos que recibe cada observación en t = ${t0}`}
+            {en ? `Weight of each observation at t = ${t0}` : `Pesos que recibe cada observación en t = ${t0}`}
           </text>
           <line x1={ML} x2={ML + pw} y1={yW0 + hW} y2={yW0 + hW} stroke="var(--viz-axis)" strokeWidth={1} />
           {wE.map((w, k) => {
@@ -211,11 +212,11 @@ export default function EwmVsRolling() {
         <div style={{ padding: '0.35rem 0.25rem 0' }}>
           <Legend
             items={[
-              { label: 'datos', color: C_DATA, kind: 'dot' },
-              { label: 'nivel verdadero', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? 'data' : 'datos', color: C_DATA, kind: 'dot' },
+              { label: en ? 'true level' : 'nivel verdadero', color: 'var(--ink-2)', kind: 'dash' },
               { label: `rolling(${n})`, color: C_ROLL, kind: 'line' },
               { label: 'ewm', color: C_EWM, kind: 'line' },
-              { label: 'centro de masas de los pesos', color: 'var(--ink-3)', kind: 'arrow' },
+              { label: en ? 'center of mass of weights' : 'centro de masas de los pesos', color: 'var(--ink-3)', kind: 'arrow' },
             ]}
           />
         </div>

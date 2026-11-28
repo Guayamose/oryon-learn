@@ -18,7 +18,8 @@ const C_RIDGE = 'var(--viz-3)';
 const INIT_LAM = 1;
 const INIT_Z = 2.5;
 
-export default function ThresholdingFunctions() {
+export default function ThresholdingFunctions({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lam, setLam] = useState(INIT_LAM);
   const [z, setZ] = useState(INIT_Z);
   const narrow = useNarrow();
@@ -51,7 +52,7 @@ export default function ThresholdingFunctions() {
   return (
     <Widget
       onReset={reset}
-      hint="Mueve $\lambda$ y arrastra $z = \hat\beta_{\text{MCO}}$ por el eje. A la derecha, el error cuadrático medio de cada regla según el coeficiente verdadero $\theta$."
+      hint={en ? "Move $\\lambda$ and drag $z = \\hat\\beta_{\\text{MCO}}$ along the axis. At right, mean squared error of each rule versus true coefficient $\\theta$." : "Mueve $\\lambda$ y arrastra $z = \\hat\\beta_{\\text{MCO}}$ por el eje. A la derecha, el error cuadrático medio de cada regla según el coeficiente verdadero $\\theta$."}
       controls={
         <>
           <Slider label="$\lambda$" value={lam} min={0} max={3} step={0.05} onChange={setLam} format={(v) => num(v, 2)} />
@@ -60,24 +61,24 @@ export default function ThresholdingFunctions() {
       readouts={
         <>
           <Readout label="$z = \hat\beta_{\text{MCO}}$" value={num(z, 2)} />
-          <Readout label="Mejor subconjunto (hard)" value={num(hard(z), 3)} color={C_HARD} />
+          <Readout label={en ? "Best subset (hard)" : "Mejor subconjunto (hard)"} value={num(hard(z), 3)} color={C_HARD} />
           <Readout label="Lasso (soft)" value={num(sft(z), 3)} color={C_SOFT} />
           <Readout label="Ridge" value={num(rdg(z), 3)} color={C_RIDGE} />
-          <Readout label="Riesgo de hard en $\theta = 0$" value={num(stats.hard0, 3)} color={C_HARD} />
-          <Readout label="Riesgo de soft en $\theta = 0$" value={num(stats.soft0, 3)} color={C_SOFT} />
-          <Readout label="Riesgo de ridge en $\theta = 0$" value={num(stats.ridge0, 3)} color={C_RIDGE} />
-          <Readout label="Riesgo máximo de hard (en $\theta$)" value={`${num(stats.maxH, 3)} (${num(stats.argH, 2)})`} color={C_HARD} />
-          <Readout label="Riesgo de soft cuando $\theta \to \infty$" value={num(stats.softInf, 3)} color={C_SOFT} />
+          <Readout label={en ? "Hard risk at $\\theta = 0$" : "Riesgo de hard en $\\theta = 0$"} value={num(stats.hard0, 3)} color={C_HARD} />
+          <Readout label={en ? "Soft risk at $\\theta = 0$" : "Riesgo de soft en $\\theta = 0$"} value={num(stats.soft0, 3)} color={C_SOFT} />
+          <Readout label={en ? "Ridge risk at $\\theta = 0$" : "Riesgo de ridge en $\\theta = 0$"} value={num(stats.ridge0, 3)} color={C_RIDGE} />
+          <Readout label={en ? "Maximum hard risk (at $\\theta$)" : "Riesgo máximo de hard (en $\\theta$)"} value={`${num(stats.maxH, 3)} (${num(stats.argH, 2)})`} color={C_HARD} />
+          <Readout label={en ? "Soft risk as $\\theta \\to \\infty$" : "Riesgo de soft cuando $\\theta \\to \\infty$"} value={num(stats.softInf, 3)} color={C_SOFT} />
           <Callout tone="info">
-            <RichText text={`Para coeficientes grandes, hard no tiene sesgo, soft resta siempre $\\lambda = ${num(lam, 2)}$ y ridge resta una fracción $\\lambda/(1+\\lambda) = ${num(lam / (1 + lam), 2)}$ del valor: su error crece sin límite con $\\theta$.`} />
+            <RichText text={en ? `For large coefficients, hard has no bias, soft always subtracts $\\lambda = ${num(lam, 2)}$ and ridge subtracts a fraction $\\lambda/(1+\\lambda) = ${num(lam / (1 + lam), 2)}$ of the value: its error grows without bound with $\\theta$.` : `Para coeficientes grandes, hard no tiene sesgo, soft resta siempre $\\lambda = ${num(lam, 2)}$ y ridge resta una fracción $\\lambda/(1+\\lambda) = ${num(lam / (1 + lam), 2)}$ del valor: su error crece sin límite con $\\theta$.`} />
           </Callout>
         </>
       }
     >
       <TwoPanels narrow={narrow}>
         <Cell>
-          <PanelTitle text="Estimación frente a $z = \hat\beta_{\text{MCO}}$ (diseño ortonormal)" />
-          <Plot x={[-4, 4]} y={[-4, 4]} height={narrow ? 300 : 330} grid="major" xStep={1} yStep={1} ticks ariaLabel="Funciones de umbral duro, suave y de ridge">
+          <PanelTitle text={en ? "Estimate versus $z = \\hat\\beta_{\\text{MCO}}$ (orthonormal design)" : "Estimación frente a $z = \\hat\\beta_{\\text{MCO}}$ (diseño ortonormal)"} />
+          <Plot x={[-4, 4]} y={[-4, 4]} height={narrow ? 300 : 330} grid="major" xStep={1} yStep={1} ticks ariaLabel={en ? "Hard thresholding, soft thresholding and ridge functions" : "Funciones de umbral duro, suave y de ridge"}>
             <FunctionGraph f={(u) => u} color="var(--ink-3)" width={1} dashed />
             <Segment from={[-lam, -4]} to={[-lam, 4]} color="var(--ink-3)" width={1} dashed opacity={0.6} />
             <Segment from={[lam, -4]} to={[lam, 4]} color="var(--ink-3)" width={1} dashed opacity={0.6} />
@@ -91,20 +92,20 @@ export default function ThresholdingFunctions() {
             <PointMark at={[z, sft(z)]} color={C_SOFT} r={4.5} />
             <PointMark at={[z, rdg(z)]} color={C_RIDGE} r={4.5} />
             <PlotText at={[3.3, 3.6]} anchor="end" style={{ fontWeight: 400 }}>
-              identidad (MCO)
+              {en ? 'identity (OLS)' : 'identidad (MCO)'}
             </PlotText>
-            <Draggable value={[z, 0] as Vec2} onChange={(p) => setZ(Math.max(-3.9, Math.min(3.9, p[0])))} constrain={(p) => [p[0], 0]} color="var(--ink-2)" r={6} label="z" labelOffset={[8, 16]} name="coeficiente de mínimos cuadrados" />
+            <Draggable value={[z, 0] as Vec2} onChange={(p) => setZ(Math.max(-3.9, Math.min(3.9, p[0])))} constrain={(p) => [p[0], 0]} color="var(--ink-2)" r={6} label="z" labelOffset={[8, 16]} name={en ? "least-squares coefficient" : "coeficiente de mínimos cuadrados"} />
           </Plot>
         </Cell>
         <Cell>
-          <PanelTitle text="Riesgo $\E[(\hat\beta - \theta)^2]$ con $\hat\beta_{\text{MCO}} \sim \Normal(\theta, 1)$" />
-          <Plot x={[0, TH]} y={[0, yMax]} equal={false} height={narrow ? 240 : 330} grid="major" xStep={1} yStep={0.5} ticks margin={{ left: 30, bottom: 22 }} ariaLabel="Riesgo cuadrático de las tres reglas en función del coeficiente verdadero">
+          <PanelTitle text={en ? "Risk $\\E[(\\hat\\beta - \\theta)^2]$ with $\\hat\\beta_{\\text{MCO}} \\sim \\Normal(\\theta, 1)$" : "Riesgo $\\E[(\\hat\\beta - \\theta)^2]$ con $\\hat\\beta_{\\text{MCO}} \\sim \\Normal(\\theta, 1)$"} />
+          <Plot x={[0, TH]} y={[0, yMax]} equal={false} height={narrow ? 240 : 330} grid="major" xStep={1} yStep={0.5} ticks margin={{ left: 30, bottom: 22 }} ariaLabel={en ? "Squared risk of the three rules versus true coefficient" : "Riesgo cuadrático de las tres reglas en función del coeficiente verdadero"}>
             <Segment from={[0, 1]} to={[TH, 1]} color="var(--ink-3)" width={1.25} dashed />
             <FunctionGraph f={(th) => riskRidge(th, lam)} color={C_RIDGE} width={2.25} />
             <FunctionGraph f={(th) => riskHard(th, lam)} color={C_HARD} width={2.25} />
             <FunctionGraph f={(th) => riskSoft(th, lam)} color={C_SOFT} width={2.25} />
             <PlotText at={[TH - 0.1, 1]} anchor="end" offset={[0, -9]} style={{ fontWeight: 400 }}>
-              MCO
+              {en ? 'OLS' : 'MCO'}
             </PlotText>
             <PlotText at={[TH - 0.1, 0.12]} anchor="end" style={{ fontWeight: 400 }}>
               θ
@@ -115,10 +116,10 @@ export default function ThresholdingFunctions() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'mejor subconjunto (umbral duro)', color: C_HARD, kind: 'line' },
-            { label: 'lasso (umbral suave)', color: C_SOFT, kind: 'line' },
-            { label: 'ridge (encogimiento proporcional)', color: C_RIDGE, kind: 'line' },
-            { label: 'mínimos cuadrados', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'best subset (hard threshold)' : 'mejor subconjunto (umbral duro)', color: C_HARD, kind: 'line' },
+            { label: en ? 'lasso (soft threshold)' : 'lasso (umbral suave)', color: C_SOFT, kind: 'line' },
+            { label: en ? 'ridge (proportional shrinkage)' : 'ridge (encogimiento proporcional)', color: C_RIDGE, kind: 'line' },
+            { label: en ? 'least squares' : 'mínimos cuadrados', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

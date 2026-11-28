@@ -55,7 +55,8 @@ function Heat({ url, title, size }: { url: string; title: string; size: number }
   );
 }
 
-export default function IrregularTarget() {
+export default function IrregularTarget({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [k, setK] = useState(0);
@@ -90,7 +91,7 @@ export default function IrregularTarget() {
   const dBand = pathOf([...diffs.map((v, i) => [sx(i), sy(cl(Math.max(...v)))] as [number, number]), ...diffs.map((v, i) => [sx(i), sy(cl(Math.min(...v)))] as [number, number]).reverse()]) + 'Z';
 
   const rel = (n.mean - g.mean) / g.mean;
-  const msg =
+  const msg = english ? (vs === 'f' ? (k === 0 ? `Without smoothing, GBDT wins clearly: RMSE ${num(g.mean, 3)} versus ${num(n.mean, 3)}, or ${num(100 * rel, 0)}% more error for the MLP. Its map blurs the plateau edges and the narrow strip near x₁ ≈ 0.25. Increase ℓ.` : k === 1 ? `At ℓ = 0.01 smoothing barely touches irregularities (it is on the scale of nearest-neighbor distance) and the advantage remains ${num(n.mean - g.mean, 3)}. Keep increasing it.` : `At ℓ = ${ELLS[k]} the advantage is ${num(n.mean - g.mean, 3)} (${num(100 * rel, 1)}% more MLP error). Removing irregularities removes the GBDT’s distinction: both errors grow from smoothing bias and the advantage disappears.`) : 'Against each model’s training target (the smoothed target), the MLP becomes better from about ℓ = 0.05: with a smooth target, its bias toward smooth functions is no longer a drawback. At ℓ = 0.01 the target still contains noise averaged over very few neighbors.') :
     vs === 'f'
       ? k === 0
         ? `Sin suavizar, el GBDT gana con claridad: RMSE ${num(g.mean, 3)} frente a ${num(n.mean, 3)}, un ${num(100 * rel, 0)} % más de error para el MLP. Mira su mapa: difumina los bordes de la meseta y de la franja estrecha de $x_1 \\approx 0.25$. Sube $\\ell$.`
@@ -106,18 +107,18 @@ export default function IrregularTarget() {
         setK(0);
         setVs('f');
       }}
-      hint="Mueve ℓ: el primer mapa es el objetivo con el que se entrena; los otros dos, lo que aprende cada modelo. Abajo, cuánto error de más tiene el MLP para cada ℓ."
+      hint={english ? "Move ℓ: the first map is the training target; the other two show what each model learns. Below is the MLP’s excess error for each ℓ." : "Mueve ℓ: el primer mapa es el objetivo con el que se entrena; los otros dos, lo que aprende cada modelo. Abajo, cuánto error de más tiene el MLP para cada ℓ."}
       controls={
         <>
-          <Slider label="Anchura ℓ del suavizado del objetivo" value={k} min={0} max={ELLS.length - 1} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(ELLS[Math.round(v)])} />
-          <Segmented label="Error medido frente a" value={vs} onChange={setVs} options={[{ value: 'f', label: 'f original' }, { value: 'smooth', label: 'objetivo suavizado' }]} />
+          <Slider label={english ? "Target smoothing width ℓ" : "Anchura ℓ del suavizado del objetivo"} value={k} min={0} max={ELLS.length - 1} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(ELLS[Math.round(v)])} />
+          <Segmented label={english ? "Error measured against" : "Error medido frente a"} value={vs} onChange={setVs} options={[{ value: 'f', label: 'f original' }, { value: 'smooth', label: english ? 'smoothed target' : 'objetivo suavizado' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="RMSE de prueba del GBDT" value={num(g.mean, 3)} />
-          <Readout label="RMSE de prueba del MLP" value={num(n.mean, 3)} />
-          <Readout label="Ventaja del GBDT (RMSE MLP − GBDT)" value={num(n.mean - g.mean, 3)} color="var(--viz-7)" emphasis />
+          <Readout label={english ? "GBDT test RMSE" : "RMSE de prueba del GBDT"} value={num(g.mean, 3)} />
+          <Readout label={english ? "MLP test RMSE" : "RMSE de prueba del MLP"} value={num(n.mean, 3)} />
+          <Readout label={english ? "GBDT advantage (MLP RMSE − GBDT RMSE)" : "Ventaja del GBDT (RMSE MLP − GBDT)"} value={num(n.mean - g.mean, 3)} color="var(--viz-7)" emphasis />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -126,14 +127,14 @@ export default function IrregularTarget() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: 8, justifyItems: 'center' }}>
-          <Heat url={urls[0]} title={k === 0 ? 'Objetivo de entrenamiento: $f$' : `Objetivo suavizado, $\\ell = ${ELLS[k]}$`} size={size} />
-          <Heat url={urls[1]} title="Predicción del GBDT" size={size} />
-          <Heat url={urls[2]} title="Predicción del MLP" size={size} />
+          <Heat url={urls[0]} title={english ? (k === 0 ? 'Training target: $f$' : `Smoothed target, $\\ell = ${ELLS[k]}$`) : k === 0 ? 'Objetivo de entrenamiento: $f$' : `Objetivo suavizado, $\\ell = ${ELLS[k]}$`} size={size} />
+          <Heat url={urls[1]} title={english ? "GBDT prediction" : "Predicción del GBDT"} size={size} />
+          <Heat url={urls[2]} title={english ? "MLP prediction" : "Predicción del MLP"} size={size} />
         </div>
         <div style={{ ...panelTitle, marginTop: 8 }}>
-          <RichText text={vs === 'f' ? 'Ventaja del GBDT: RMSE del MLP menos RMSE del GBDT, frente a $f$ original (media y rango de 3 semillas)' : 'Ventaja del GBDT frente al objetivo suavizado (negativa: gana el MLP)'} />
+          <RichText text={english ? (vs === 'f' ? 'GBDT advantage: MLP RMSE minus GBDT RMSE versus original $f$ (mean and range of 3 seeds)' : 'GBDT advantage versus smoothed target (negative: MLP wins)') : vs === 'f' ? 'Ventaja del GBDT: RMSE del MLP menos RMSE del GBDT, frente a $f$ original (media y rango de 3 semillas)' : 'Ventaja del GBDT frente al objetivo suavizado (negativa: gana el MLP)'} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy} xTicks={ELLS.map((e, i) => ({ v: i, label: String(e) }))} yTicks={linearTicks(yLo, yHi, 4)} xLabel="anchura ℓ del suavizado" ariaLabel="Ventaja del GBDT sobre el MLP en función de la anchura del suavizado">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy} xTicks={ELLS.map((e, i) => ({ v: i, label: String(e) }))} yTicks={linearTicks(yLo, yHi, 4)} xLabel={english ? "smoothing width ℓ" : "anchura ℓ del suavizado"} ariaLabel={english ? "GBDT advantage over MLP versus smoothing width" : "Ventaja del GBDT sobre el MLP en función de la anchura del suavizado"}>
           <line x1={mg.l} x2={W - mg.r} y1={sy(0)} y2={sy(0)} stroke="var(--ink-2)" strokeWidth={1.2} />
           <path d={dBand} fill="var(--viz-7)" opacity={0.18} />
           <path d={dLine} fill="none" stroke="var(--viz-7)" strokeWidth={2.2} />
@@ -141,14 +142,14 @@ export default function IrregularTarget() {
             <circle key={i} cx={sx(i)} cy={sy(cl(v))} r={i === k ? 5 : 2.5} fill={i === k ? 'var(--viz-surface)' : 'var(--viz-7)'} stroke="var(--viz-7)" strokeWidth={2} />
           ))}
           <SvgText x={W - mg.r - 4} y={sy(0) - 6} anchor="end" size={10}>
-            sin ventaja
+            {english ? 'no advantage' : 'sin ventaja'}
           </SvgText>
         </Frame>
       </div>
       <Legend
         items={[
-          { label: 'RMSE del MLP − RMSE del GBDT', color: 'var(--viz-7)', kind: 'line' },
-          { label: 'mapas: azul negativo, rojo positivo (de −3 a 3)', color: 'var(--div-pos)', kind: 'area' },
+          { label: english ? 'MLP RMSE − GBDT RMSE' : 'RMSE del MLP − RMSE del GBDT', color: 'var(--viz-7)', kind: 'line' },
+          { label: english ? 'maps: blue negative, red positive (−3 to 3)' : 'mapas: azul negativo, rojo positivo (de −3 a 3)', color: 'var(--div-pos)', kind: 'area' },
         ]}
       />
     </Widget>

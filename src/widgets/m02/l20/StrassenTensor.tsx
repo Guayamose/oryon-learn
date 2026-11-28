@@ -62,12 +62,12 @@ function dest(w: number[]) {
 }
 
 /** Interactivo de m02-l20: el tensor del producto 2×2 como suma de 8 (escuela) o 7 (Strassen) tensores de rango uno. */
-export default function StrassenTensor() {
+export default function StrassenTensor({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner en={locale === 'en'} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ en }: { en: boolean }) {
   const [algo, setAlgo] = useState<Algo>('std');
   const terms = algo === 'std' ? STD : STRASSEN;
   const R = terms.length;
@@ -133,7 +133,7 @@ function Inner() {
 
   return (
     <Widget
-      hint="Reproduce o avanza término a término. Señala una casilla para ver qué productos la tocan; pulsa un término para saltar a él."
+      hint={en ? "Play or advance term by term. Point at a cell to see which products touch it; select a term to jump to it." : "Reproduce o avanza término a término. Señala una casilla para ver qué productos la tocan; pulsa un término para saltar a él."}
       onReset={() => {
         setAlgo('std');
         stepper.setPlaying(false);
@@ -142,25 +142,25 @@ function Inner() {
       controls={
         <>
           <Segmented
-            label="Algoritmo"
+            label={en ? "Algorithm" : "Algoritmo"}
             value={algo}
             onChange={switchAlgo}
             options={[
-              { value: 'std', label: 'Escuela (8)' },
+              { value: 'std', label: en ? 'School method (8)' : 'Escuela (8)' },
               { value: 'strassen', label: 'Strassen (7)' },
             ]}
           />
-          <Player stepper={stepper} label={(s) => (s === 0 ? 'Suma vacía' : `${Math.min(s, R)} de ${R} productos`)} />
+          <Player stepper={stepper} label={(s) => (s === 0 ? (en ? 'Empty sum' : 'Suma vacía') : `${Math.min(s, R)} ${en ? 'of' : 'de'} ${R} ${en ? 'products' : 'productos'}`)} />
         </>
       }
       readouts={
         <>
-          <Readout label="multiplicaciones escalares usadas" value={`${t}`} emphasis />
-          <Readout label="casillas que aún no coinciden con $\mat{\mathcal{T}}$" value={`${wrong} de 64`} />
+          <Readout label={en ? "scalar multiplications used" : "multiplicaciones escalares usadas"} value={`${t}`} emphasis />
+          <Readout label={en ? "cells not yet matching $\\mat{\\mathcal{T}}$" : "casillas que aún no coinciden con $\\mat{\\mathcal{T}}$"} value={`${wrong} ${en ? 'of' : 'de'} 64`} />
           <Readout label="$\norm{\mat{\mathcal{T}} - \sum_{k \le t} \vb{u}_k\circ\vb{v}_k\circ\vb{w}_k}_F^2$" value={`${sq}`} />
           {hover && (
             <Readout
-              label={`casilla $(a_{${IDX[hover.p]}}, b_{${IDX[hover.q]}}, c_{${IDX[hover.r]}})$`}
+              label={`${en ? 'cell' : 'casilla'} $(a_{${IDX[hover.p]}}, b_{${IDX[hover.q]}}, c_{${IDX[hover.r]}})$`}
               value={contrib.length === 0 ? '0' : `${contrib.map((c) => `${c.val > 0 ? '+' : '−'}${Math.abs(c.val)} (m${c.k + 1})`).join(' ')} = ${S[hover.p][hover.q][hover.r]}`.replace('-', '−')}
             />
           )}
@@ -170,7 +170,14 @@ function Inner() {
           <Callout tone={done ? 'good' : 'info'}>
             <RichText
               text={
-                done
+                en ? (done
+                  ? algo === 'std'
+                    ? 'Eight rank-one terms, each a $1$ in its place: $\\mat{\\mathcal{T}}$ has rank $\\le 8$. Try Strassen.'
+                    : 'Seven terms sum to **exactly** $\\mat{\\mathcal{T}}$: rank $\\le 7$. All extra cells canceled.'
+                  : algo === 'strassen' && t > 0
+                    ? 'Each Strassen term fills several cells with $\\pm 1$; the extras cancel with later terms.'
+                    : 'Outlines mark the $8$ ones of $\\mat{\\mathcal{T}}$: $a_p b_q$ appears in $c_r$.')
+                : done
                   ? algo === 'std'
                     ? 'Ocho términos de rango uno, cada uno un $1$ en su sitio: $\\mat{\\mathcal{T}}$ tiene rango $\\le 8$. Prueba con Strassen.'
                     : 'Siete términos y la suma es **exactamente** $\\mat{\\mathcal{T}}$: rango $\\le 7$. Todas las casillas sobrantes se han cancelado.'
@@ -187,15 +194,15 @@ function Inner() {
         <div style={{ marginBottom: 6 }}>
           <Legend
             items={[
-              { label: 'valor $+1$', color: 'var(--div-pos)', kind: 'area' },
-              { label: 'valor $-1$', color: 'var(--div-neg)', kind: 'area' },
-              { label: 'uno de $\\mat{\\mathcal{T}}$ (objetivo)', color: 'var(--ink)', kind: 'line' },
-              { label: 'tocada por el último término', color: 'var(--viz-5)', kind: 'line' },
+              { label: en ? 'value $+1$' : 'valor $+1$', color: 'var(--div-pos)', kind: 'area' },
+              { label: en ? 'value $-1$' : 'valor $-1$', color: 'var(--div-neg)', kind: 'area' },
+              { label: en ? 'one in $\\mat{\\mathcal{T}}$ (target)' : 'uno de $\\mat{\\mathcal{T}}$ (objetivo)', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'touched by last term' : 'tocada por el último término', color: 'var(--viz-5)', kind: 'line' },
             ]}
           />
         </div>
         <div style={{ display: 'flex', justifyContent: 'center' }}>
-          <svg width={svgW} height={svgH} role="img" aria-label="cortes del tensor del producto de matrices" style={{ display: 'block', overflow: 'visible' }} onPointerLeave={() => setHover(null)}>
+          <svg width={svgW} height={svgH} role="img" aria-label={en ? "slices of the matrix multiplication tensor" : "cortes del tensor del producto de matrices"} style={{ display: 'block', overflow: 'visible' }} onPointerLeave={() => setHover(null)}>
             {[0, 1, 2, 3].map((r) => {
               const row = twoRows ? Math.floor(r / 2) : 0;
               const col = twoRows ? r % 2 : r;

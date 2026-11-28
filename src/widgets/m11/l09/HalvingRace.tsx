@@ -52,7 +52,8 @@ function modelCurves(seed: number): Curves {
 
 const range = (a: number, b: number) => Array.from({ length: b - a }, (_, k) => a + k);
 
-export default function HalvingRace() {
+export default function HalvingRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [src, setSrc] = useState<Src>('real');
   const [mode, setMode] = useState<Mode>('sh');
@@ -132,7 +133,7 @@ export default function HalvingRace() {
     const finalRound = upto === run.rounds.length - 1;
     const order = [...pIds].sort((a, b) => (a === best ? 1 : 0) - (b === best ? 1 : 0));
     return (
-      <Frame width={width} height={height} m={m} sx={sx} sy={sy} xTicks={xTicks} yTicks={linearTicks(yLo, yHi, 4)} xLabel="épocas (escala log)" ariaLabel="Curvas de aprendizaje en la carrera de successive halving">
+      <Frame width={width} height={height} m={m} sx={sx} sy={sy} xTicks={xTicks} yTicks={linearTicks(yLo, yHi, 4)} xLabel={en ? "epochs (log scale)" : "épocas (escala log)"} ariaLabel={en ? "Learning curves in the successive halving race" : "Curvas de aprendizaje en la carrera de successive halving"}>
         {run.rounds.slice(0, upto + 1).map((rd) => (
           <line key={`v${rd.r}`} x1={sx(rd.r)} x2={sx(rd.r)} y1={m.t} y2={height - m.b} stroke="var(--viz-axis)" strokeWidth={1} strokeDasharray="3 3" />
         ))}
@@ -184,20 +185,20 @@ export default function HalvingRace() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Reproduce la carrera ronda a ronda. Sube el presupuesto mínimo y mira si la curva naranja sobrevive. En Hyperband, compara los cuatro brackets."
+      hint={en ? "Play the race round by round. Increase the minimum budget and see whether the orange curve survives. In Hyperband, compare the four brackets." : "Reproduce la carrera ronda a ronda. Sube el presupuesto mínimo y mira si la curva naranja sobrevive. En Hyperband, compara los cuatro brackets."}
       controls={
         <>
           <Segmented
-            label="Curvas"
+            label={en ? "Curves" : "Curvas"}
             value={src}
             onChange={(v) => setSrc(v as Src)}
             options={[
               { value: 'real', label: 'SGD real' },
-              { value: 'model', label: 'Modelo' },
+              { value: 'model', label: en ? 'Model' : 'Modelo' },
             ]}
           />
           <Segmented
-            label="Algoritmo"
+            label={en ? "Algorithm" : "Algoritmo"}
             value={mode}
             onChange={(v) => setMode(v as Mode)}
             options={[
@@ -208,7 +209,7 @@ export default function HalvingRace() {
           {mode === 'sh' && (
             <>
               <Segmented
-                label="Carrera (27 configuraciones)"
+                label={en ? "Race (27 configurations)" : "Carrera (27 configuraciones)"}
                 value={String(race)}
                 onChange={(v) => setRace(Number(v))}
                 options={[
@@ -218,7 +219,7 @@ export default function HalvingRace() {
                 ]}
               />
               <Segmented
-                label="$\eta$ (se queda 1 de cada $\eta$)"
+                label={en ? "$\\eta$ (keeps 1 in every $\\eta$)" : "$\\eta$ (se queda 1 de cada $\\eta$)"}
                 value={String(eta)}
                 onChange={(v) => setEta(Number(v))}
                 options={[
@@ -227,7 +228,7 @@ export default function HalvingRace() {
                 ]}
               />
               <Segmented
-                label="Presupuesto mínimo $r_{\min}$ (épocas)"
+                label={en ? "Minimum budget $r_{\\min}$ (epochs)" : "Presupuesto mínimo $r_{\\min}$ (épocas)"}
                 value={String(rMin)}
                 onChange={(v) => setRMin(Number(v))}
                 options={[
@@ -238,20 +239,20 @@ export default function HalvingRace() {
               />
             </>
           )}
-          <Toggle label="Curvas completas (lo que el algoritmo no ve)" checked={ghost} onChange={setGhost} />
-          {src === 'model' && <Button onClick={() => setSeed((x) => x + 1)}>Otras curvas del modelo</Button>}
+          <Toggle label={en ? "Full curves (what the algorithm cannot see)" : "Curvas completas (lo que el algoritmo no ve)"} checked={ghost} onChange={setGhost} />
+          {src === 'model' && <Button onClick={() => setSeed((x) => x + 1)}>{en ? 'Other model curves' : 'Otras curvas del modelo'}</Button>}
         </>
       }
       readouts={
         mode === 'sh' ? (
           <>
-            <Readout label="Ronda" value={`${k + 1} de ${sh.rounds.length}: ${rd.alive.length} ${rd.alive.length === 1 ? 'viva' : 'vivas'} a ${rd.r} ${rd.r === 1 ? 'época' : 'épocas'}`} />
-            <Readout label={`Coste en épocas (entrenarlas todas: ${27 * R})`} value={String(rd.cost)} emphasis />
-            <Readout label="Elegida: error a 27 épocas" value={num(pick27, 4)} color={C_PICK} />
-            <Readout label="Mejor a 27 épocas" value={num(target27, 4)} color={C_TARGET} />
-            {src === 'real' && <Readout label="Test (397) de la elegida / de la mejor" value={`${num(CURVES_TEST27[sh.best] / 397, 4)} / ${num(CURVES_TEST27[target] / 397, 4)}`} />}
+            <Readout label={en ? "Round" : "Ronda"} value={en ? `${k + 1} of ${sh.rounds.length}: ${rd.alive.length} alive at ${rd.r} ${rd.r === 1 ? 'epoch' : 'epochs'}` : `${k + 1} de ${sh.rounds.length}: ${rd.alive.length} ${rd.alive.length === 1 ? 'viva' : 'vivas'} a ${rd.r} ${rd.r === 1 ? 'época' : 'épocas'}`} />
+            <Readout label={en ? `Cost in epochs (training all: ${27 * R})` : `Coste en épocas (entrenarlas todas: ${27 * R})`} value={String(rd.cost)} emphasis />
+            <Readout label={en ? "Chosen: error at 27 epochs" : "Elegida: error a 27 épocas"} value={num(pick27, 4)} color={C_PICK} />
+            <Readout label={en ? "Best at 27 epochs" : "Mejor a 27 épocas"} value={num(target27, 4)} color={C_TARGET} />
+            {src === 'real' && <Readout label={en ? "Test (397) for chosen / best" : "Test (397) de la elegida / de la mejor"} value={`${num(CURVES_TEST27[sh.best] / 397, 4)} / ${num(CURVES_TEST27[target] / 397, 4)}`} />}
             <Callout tone={target === sh.best ? 'good' : 'warn'}>
-              <RichText text={shMsg} />
+              <RichText text={en ? (targetRound >= 0 ? `The best at 27 epochs (orange) is eliminated in round ${targetRound + 1}, after ${sh.rounds[targetRound].r} epochs, ranked ${rankAt(target, sh.rounds[targetRound])} of ${sh.rounds[targetRound].alive.length}: it started slowly. Successive halving chooses another, with ${num(pick27, 4)} at 27 epochs versus ${num(target27, 4)}.` : target === sh.best ? `The best at 27 epochs survives every round and is chosen, using ${sh.cost} epochs instead of ${27 * R}.` : `The best at 27 epochs survives to the final round, but the last evaluation error favors another.`) : shMsg} />
             </Callout>
           </>
         ) : (
@@ -259,17 +260,17 @@ export default function HalvingRace() {
             {hb.map((b) => (
               <Readout
                 key={b.s}
-                label={`Ganadora del bracket $s = ${b.s}$, error a 27 épocas`}
-                value={`${num(C.truth(b.run.best), 4)} (coste ${b.run.cost})`}
+                label={en ? `Winner of bracket $s = ${b.s}$, error at 27 epochs` : `Ganadora del bracket $s = ${b.s}$, error a 27 épocas`}
+                value={`${num(C.truth(b.run.best), 4)} (${en ? 'cost' : 'coste'} ${b.run.cost})`}
                 color={b === hbPick ? C_PICK : undefined}
                 emphasis={b === hbPick}
               />
             ))}
-            <Readout label="Coste total de Hyperband" value={`${hbCost} épocas`} />
-            <Readout label="Mejor de las 49 a 27 épocas" value={num(C.truth(hbOracle), 4)} color={C_TARGET} />
+            <Readout label={en ? "Total Hyperband cost" : "Coste total de Hyperband"} value={`${hbCost} ${en ? 'epochs' : 'épocas'}`} />
+            <Readout label={en ? "Best of 49 at 27 epochs" : "Mejor de las 49 a 27 épocas"} value={num(C.truth(hbOracle), 4)} color={C_TARGET} />
             <Callout tone="info">
               <RichText
-                text={`Cada bracket hace successive halving con configuraciones nuevas y un $r_{\\min}$ distinto. Gana el bracket $s = ${hbPick.s}$. Los brackets conservadores no tiran a nadie antes de ${hb[2].r} épocas: si la buena arranca despacio, ahí sobrevive.`}
+                text={en ? `Each bracket performs successive halving with new configurations and a different $r_{\\min}$. Bracket $s = ${hbPick.s}$ wins. Conservative brackets eliminate nobody before ${hb[2].r} epochs: if the good one starts slowly, it survives there.` : `Cada bracket hace successive halving con configuraciones nuevas y un $r_{\\min}$ distinto. Gana el bracket $s = ${hbPick.s}$. Los brackets conservadores no tiran a nadie antes de ${hb[2].r} épocas: si la buena arranca despacio, ahí sobrevive.`}
               />
             </Callout>
           </>
@@ -280,18 +281,18 @@ export default function HalvingRace() {
         {mode === 'sh' ? (
           <>
             <div style={panelTitle}>
-              <RichText text={`${src === 'real' ? 'Error de validación de 27 configuraciones reales' : 'Modelo de curvas con arranques lentos'}; los puntos de corte son las rondas`} />
+              <RichText text={en ? `${src === 'real' ? 'Validation error of 27 real configurations' : 'Model curves with slow starts'}; the cutoffs are the rounds` : `${src === 'real' ? 'Error de validación de 27 configuraciones reales' : 'Modelo de curvas con arranques lentos'}; los puntos de corte son las rondas`} />
             </div>
             {panel(ids, sh, k, target, w, H)}
             <div style={{ marginTop: '0.4rem' }}>
-              <Player stepper={stepper} label={(s) => `ronda ${s + 1}: ${sh.rounds[s].alive.length} a ${sh.rounds[s].r} ep.`} />
+              <Player stepper={stepper} label={(s) => `${en ? 'round' : 'ronda'} ${s + 1}: ${sh.rounds[s].alive.length} ${en ? 'at' : 'a'} ${sh.rounds[s].r} ep.`} />
             </div>
           </>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem' }}>
             {hb.map((b) => (
               <div key={b.s} style={{ minWidth: 0 }}>
-                <div style={panelTitle}>{`Bracket s = ${b.s}: ${b.n} configuraciones desde ${b.r} ${b.r === 1 ? 'época' : 'épocas'}`}</div>
+                <div style={panelTitle}>{`Bracket s = ${b.s}: ${b.n} ${en ? 'configurations from' : 'configuraciones desde'} ${b.r} ${en ? (b.r === 1 ? 'epoch' : 'epochs') : (b.r === 1 ? 'época' : 'épocas')}`}</div>
                 {panel(b.ids, b.run, b.run.rounds.length - 1, b.best, narrow ? w : Math.floor((w - 8) / 2), narrow ? 220 : 210)}
               </div>
             ))}
@@ -300,11 +301,11 @@ export default function HalvingRace() {
       </div>
       <Legend
         items={[
-          { label: 'viva', color: C_ALIVE, kind: 'line' },
-          { label: 'eliminada', color: C_OUT, kind: 'line' },
-          { label: 'mejor a 27 épocas', color: C_TARGET, kind: 'line' },
-          { label: 'elegida', color: C_PICK, kind: 'line' },
-          ...(ghost ? [{ label: 'curva completa', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+          { label: en ? "alive" : "viva", color: C_ALIVE, kind: 'line' },
+          { label: en ? "eliminated" : "eliminada", color: C_OUT, kind: 'line' },
+          { label: en ? "best at 27 epochs" : "mejor a 27 épocas", color: C_TARGET, kind: 'line' },
+          { label: en ? "chosen" : "elegida", color: C_PICK, kind: 'line' },
+          ...(ghost ? [{ label: en ? "full curve" : "curva completa", color: 'var(--ink-3)', kind: 'dash' as const }] : []),
         ]}
       />
     </Widget>

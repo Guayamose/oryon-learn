@@ -6,7 +6,8 @@ const weights=[.5,.3,.2];
 const teacher=[[.6,.3,.1],[.3,.4,.3],[.1,.3,.6]];
 type Row={policy:number[];success:number[];entropy:number};
 /** Dinámica determinista de mezcla de estrategias con filtrado y rescate hipotético. */
-export default function StarLoop(){
+export default function StarLoop({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [round,setRound]=useState(4),[rational,setRational]=useState(false),[balanced,setBalanced]=useState(false);
   const history=useMemo(()=>{
     let p=[1/3,1/3,1/3]; const rows:Row[]=[];
@@ -26,10 +27,10 @@ export default function StarLoop(){
     return rows;
   },[rational,balanced]);
   const current=history[round];
-  return <Widget layout="bottom" hint="Recorre las iteraciones; activa racionalización y equilibrado para comparar la dinámica del modelo." onReset={()=>{setRound(4);setRational(false);setBalanced(false);}}
-    controls={<><Slider label="Iteración" value={round} min={0} max={10} step={1} onChange={setRound}/><Toggle label="Racionalización hipotética" checked={rational} onChange={setRational}/><Toggle label="Equilibrar por dificultad" checked={balanced} onChange={setBalanced}/></>}
-    readouts={<><Readout label="Acierto en fáciles" value={pct(current.success[0])}/><Readout label="Acierto en difíciles" value={pct(current.success[2])}/><Readout label="Entropía de la política" value={num(current.entropy,3)}/></>}>
-    <LineChart series={['Fácil','Media','Difícil'].map((name,i)=>({name,points:history.map((v,t)=>[t,v.success[i]]),color:`var(--viz-${i+1})`}))} x={{label:'Iteración',domain:[0,10]}} y={{label:'Probabilidad de acierto',domain:[0,1]}} marker={round} height={260}/>
-    <p style={{padding:'0 1rem',color:'var(--ink-2)'}}>Modelo de expectativas, no entrenamiento real: ocho intentos por problema; el rescate hipotético añade una cadena en el 60 % de los casos no resueltos.</p>
+  return <Widget locale={locale} layout="bottom" hint={en ? "Step through iterations; enable rationalization and balancing to compare model dynamics." : "Recorre las iteraciones; activa racionalización y equilibrado para comparar la dinámica del modelo."} onReset={()=>{setRound(4);setRational(false);setBalanced(false);}}
+    controls={<><Slider label={en ? "Iteration" : "Iteración"} value={round} min={0} max={10} step={1} onChange={setRound}/><Toggle label={en ? "Hypothetical rationalization" : "Racionalización hipotética"} checked={rational} onChange={setRational}/><Toggle label={en ? "Balance by difficulty" : "Equilibrar por dificultad"} checked={balanced} onChange={setBalanced}/></>}
+    readouts={<><Readout label={en ? "Accuracy on easy problems" : "Acierto en fáciles"} value={pct(current.success[0])}/><Readout label={en ? "Accuracy on hard problems" : "Acierto en difíciles"} value={pct(current.success[2])}/><Readout label={en ? "Policy entropy" : "Entropía de la política"} value={num(current.entropy,3)}/></>}>
+    <LineChart series={[(en ? 'Easy' : 'Fácil'),(en ? 'Medium' : 'Media'),(en ? 'Hard' : 'Difícil')].map((name,i)=>({name,points:history.map((v,t)=>[t,v.success[i]]),color:`var(--viz-${i+1})`}))} x={{label:(en ? 'Iteration' : 'Iteración'),domain:[0,10]}} y={{label:(en ? 'Success probability' : 'Probabilidad de acierto'),domain:[0,1]}} marker={round} height={260}/>
+    <p style={{padding:'0 1rem',color:'var(--ink-2)'}}>{en ? "Expectation model, not real training: eight attempts per problem; hypothetical rescue adds a chain in 60% of unsolved cases." : "Modelo de expectativas, no entrenamiento real: ocho intentos por problema; el rescate hipotético añade una cadena en el 60 % de los casos no resueltos."}</p>
   </Widget>;
 }

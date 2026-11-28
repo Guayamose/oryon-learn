@@ -16,7 +16,8 @@ const KS = data.ks;
 type Crit = 'lbd' | 'actividad';
 const COL: Record<Crit, string> = { lbd: VIZ(1), actividad: VIZ(2) };
 
-export default function LbdCollector() {
+export default function LbdCollector({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ki, setKi] = useState(2); // k = 4
   const [crit, setCrit] = useState<Crit>('lbd');
   const [metric, setMetric] = useState<'perKilo' | 'perClause'>('perKilo');
@@ -61,35 +62,36 @@ export default function LbdCollector() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Mueve el umbral k: con el criterio LBD se borran las cláusulas con LBD mayor que k; con el de actividad, el mismo número de cláusulas, las menos activas."
+      hint={en ? 'Move threshold k: the LBD criterion deletes clauses with LBD above k; the activity criterion deletes the same number, choosing the least active.' : 'Mueve el umbral k: con el criterio LBD se borran las cláusulas con LBD mayor que k; con el de actividad, el mismo número de cláusulas, las menos activas.'}
       controls={
         <>
           <Slider
-            label="Umbral k"
+            label={en ? 'Threshold k' : 'Umbral k'}
             value={ki}
             min={0}
             max={KS.length}
             step={1}
             onChange={(v) => setKi(Math.round(v))}
-            format={(v) => (Math.round(v) === KS.length ? 'sin borrar' : `LBD ≤ ${KS[Math.round(v)]}`)}
+            format={(v) => (Math.round(v) === KS.length ? (en ? 'no deletion' : 'sin borrar') : `LBD ≤ ${KS[Math.round(v)]}`)}
           />
           <Segmented
-            label="Criterio de las lecturas"
+            label={en ? 'Readout criterion' : 'Criterio de las lecturas'}
             value={crit}
             options={[
               { value: 'lbd', label: 'LBD' },
-              { value: 'actividad', label: 'Actividad' },
+              { value: 'actividad', label: en ? 'Activity' : 'Actividad' },
             ]}
             onChange={setCrit}
           />
           <Segmented
-            label="Usos (arriba)"
+            label={en ? 'Uses (top)' : 'Usos (arriba)'}
             value={metric}
             options={[
-              { value: 'perKilo', label: 'por 1000 conflictos de vida' },
-              { value: 'perClause', label: 'por cláusula' },
+              { value: 'perKilo', label: en ? 'per 1000 lifetime conflicts' : 'por 1000 conflictos de vida' },
+              { value: 'perClause', label: en ? 'per clause' : 'por cláusula' },
             ]}
             onChange={setMetric}
           />
@@ -97,21 +99,21 @@ export default function LbdCollector() {
       }
       readouts={
         <>
-          <Readout label="Traza: usos futuros perdidos" value={sim ? `${num(sim.lost, 1)} %` : '0 %'} color={COL[crit]} emphasis />
-          <Readout label="Traza: memoria media (aprendidas vivas)" value={sim ? num(sim.mem, 1) : num(data.sim.memNone, 1)} />
-          <Readout label="Ejecución real: conflictos (sin borrar, 4121)" value={String(real.conf)} />
-          <Readout label="Ejecución real: memoria · visitas por propagación" value={`${num(real.mem, 1)} · ${num(real.vpp, 2)}`} />
+          <Readout label={en ? 'Trace: future uses lost' : 'Traza: usos futuros perdidos'} value={sim ? `${num(sim.lost, 1)} %` : '0 %'} color={COL[crit]} emphasis />
+          <Readout label={en ? 'Trace: average memory (live learned clauses)' : 'Traza: memoria media (aprendidas vivas)'} value={sim ? num(sim.mem, 1) : num(data.sim.memNone, 1)} />
+          <Readout label={en ? 'Actual run: conflicts (4121 without deletion)' : 'Ejecución real: conflictos (sin borrar, 4121)'} value={String(real.conf)} />
+          <Readout label={en ? 'Actual run: memory · visits per propagation' : 'Ejecución real: memoria · visitas por propagación'} value={`${num(real.mem, 1)} · ${num(real.vpp, 2)}`} />
           <Callout tone={none ? 'info' : sim && simOther && sim.lost <= simOther.lost ? 'good' : 'warn'}>
             {none
-              ? 'Sin borrar no se pierde ningún uso, pero la base crece con cada conflicto y cada propagación visita más cláusulas.'
-              : `Con k = ${k}, el criterio ${crit === 'lbd' ? 'LBD' : 'de actividad'} pierde el ${num(sim!.lost, 1)} % de los usos futuros con ${num(sim!.mem, 0)} cláusulas de media; el otro criterio, el ${num(simOther!.lost, 1)} % con ${num(simOther!.mem, 0)}.`}
+              ? (en ? 'Without deletion no uses are lost, but the database grows with each conflict and each propagation visits more clauses.' : 'Sin borrar no se pierde ningún uso, pero la base crece con cada conflicto y cada propagación visita más cláusulas.')
+              : en ? `At k = ${k}, the ${crit === 'lbd' ? 'LBD' : 'activity'} criterion loses ${num(sim!.lost, 1)}% of future uses with ${num(sim!.mem, 0)} clauses on average; the other loses ${num(simOther!.lost, 1)}% with ${num(simOther!.mem, 0)}.` : `Con k = ${k}, el criterio ${crit === 'lbd' ? 'LBD' : 'de actividad'} pierde el ${num(sim!.lost, 1)} % de los usos futuros con ${num(sim!.mem, 0)} cláusulas de media; el otro criterio, el ${num(simOther!.lost, 1)} % con ${num(simOther!.mem, 0)}.`}
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 2px 2px' }}>Cláusulas aprendidas por LBD y cuánto se usan después</div>
-        <svg width={width} height={H1} viewBox={`0 0 ${width} ${H1}`} role="img" aria-label="Histograma del LBD de las cláusulas aprendidas y sus usos posteriores" style={{ display: 'block' }}>
+        <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 2px 2px' }}>{en ? 'Learned clauses by LBD and later use' : 'Cláusulas aprendidas por LBD y cuánto se usan después'}</div>
+        <svg width={width} height={H1} viewBox={`0 0 ${width} ${H1}`} role="img" aria-label={en ? 'Histogram of learned-clause LBD and subsequent uses' : 'Histograma del LBD de las cláusulas aprendidas y sus usos posteriores'} style={{ display: 'block' }}>
           {[0, 0.5, 1].map((f) => (
             <g key={f}>
               <line x1={m1.l} x2={width - m1.r} y1={yC(maxC * f)} y2={yC(maxC * f)} style={{ stroke: 'var(--viz-grid)' }} />
@@ -151,18 +153,18 @@ export default function LbdCollector() {
             <circle key={h.lbd} cx={r2(m1.l + (i + 0.5) * bw)} cy={yU(h[metric])} r={3.4} style={{ fill: VIZ(5) }} />
           ))}
           <text x={r2((m1.l + width - m1.r) / 2)} y={H1 - 4} textAnchor="middle" style={tick}>
-            LBD de la cláusula al aprenderla
+            {en ? 'Clause LBD when learned' : 'LBD de la cláusula al aprenderla'}
           </text>
         </svg>
         <Legend
           items={[
-            { label: 'cláusulas que se conservan (glue, LBD 2, en verde)', color: COL.lbd, kind: 'area' },
-            { label: 'las borraría el criterio LBD con este umbral', color: 'var(--ink-3)', kind: 'area' },
-            { label: metric === 'perKilo' ? 'usos en el análisis por 1000 conflictos de vida (eje derecho)' : 'usos en el análisis por cláusula (eje derecho)', color: VIZ(5), kind: 'line' },
+            { label: en ? 'retained clauses (glue, LBD 2, in green)' : 'cláusulas que se conservan (glue, LBD 2, en verde)', color: COL.lbd, kind: 'area' },
+            { label: en ? 'deleted by LBD at this threshold' : 'las borraría el criterio LBD con este umbral', color: 'var(--ink-3)', kind: 'area' },
+            { label: metric === 'perKilo' ? (en ? 'analysis uses per 1000 lifetime conflicts (right axis)' : 'usos en el análisis por 1000 conflictos de vida (eje derecho)') : (en ? 'analysis uses per clause (right axis)' : 'usos en el análisis por cláusula (eje derecho)'), color: VIZ(5), kind: 'line' },
           ]}
         />
-        <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', margin: '10px 0 2px 2px' }}>Memoria frente a usos futuros perdidos (borrado sobre la misma traza)</div>
-        <svg width={width} height={H2} viewBox={`0 0 ${width} ${H2}`} role="img" aria-label="Compromiso entre memoria y usos perdidos para los dos criterios" style={{ display: 'block' }}>
+        <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', margin: '10px 0 2px 2px' }}>{en ? 'Memory versus future uses lost (deletion on the same trace)' : 'Memoria frente a usos futuros perdidos (borrado sobre la misma traza)'}</div>
+        <svg width={width} height={H2} viewBox={`0 0 ${width} ${H2}`} role="img" aria-label={en ? 'Memory and lost-use trade-off for both criteria' : 'Compromiso entre memoria y usos perdidos para los dos criterios'} style={{ display: 'block' }}>
           {[0, 10, 20, 30, 40].map((l) => (
             <g key={l}>
               <line x1={m2.l} x2={width - m2.r} y1={y2(l)} y2={y2(l)} style={{ stroke: 'var(--viz-grid)' }} />
@@ -177,7 +179,7 @@ export default function LbdCollector() {
             </text>
           ))}
           <text x={r2((m2.l + width - m2.r) / 2)} y={H2 - 4} textAnchor="middle" style={tick}>
-            memoria media: cláusulas aprendidas vivas
+            {en ? 'average memory: live learned clauses' : 'memoria media: cláusulas aprendidas vivas'}
           </text>
           {(['actividad', 'lbd'] as Crit[]).map((c) => (
             <g key={c}>
@@ -189,13 +191,13 @@ export default function LbdCollector() {
           ))}
           <circle cx={x2(data.sim.memNone)} cy={y2(0)} r={none ? 6.5 : 4} style={{ fill: 'var(--ink-2)' }} />
           <text x={r2(x2(data.sim.memNone) - 6)} y={r2(y2(0) - 9)} textAnchor="end" style={tick}>
-            sin borrar
+            {en ? 'no deletion' : 'sin borrar'}
           </text>
         </svg>
         <Legend
           items={[
-            { label: 'borrar por LBD (LBD > k)', color: COL.lbd, kind: 'line' },
-            { label: 'borrar por actividad (mismo número)', color: COL.actividad, kind: 'line' },
+            { label: en ? 'delete by LBD (LBD > k)' : 'borrar por LBD (LBD > k)', color: COL.lbd, kind: 'line' },
+            { label: en ? 'delete by activity (same count)' : 'borrar por actividad (mismo número)', color: COL.actividad, kind: 'line' },
           ]}
         />
       </div>

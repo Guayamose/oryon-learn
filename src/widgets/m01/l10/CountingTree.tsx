@@ -1,4 +1,5 @@
 import { useMemo, useState, type CSSProperties } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Toggle,
@@ -48,7 +49,8 @@ function multisetLabel(key: string) {
   return '{' + key.split(',').map((s) => LETTERS[Number(s)]).join(', ') + '}';
 }
 
-export default function CountingTree() {
+export default function CountingTree({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(4);
   const [k, setK] = useState(3);
   const [ordered, setOrdered] = useState(true);
@@ -187,21 +189,22 @@ export default function CountingTree() {
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={reset}
-      hint="Conmuta el orden y la repetición, y pulsa una hoja o una selección para ver su camino. Sin orden, cada clase de hojas es una sola selección."
+      hint={en ? 'Toggle order and repetition, and select a leaf or selection to see its path. Without order, each class of leaves is one selection.' : 'Conmuta el orden y la repetición, y pulsa una hoja o una selección para ver su camino. Sin orden, cada clase de hojas es una sola selección.'}
       controls={
         <>
-          <Toggle label="Importa el orden" checked={ordered} onChange={setOrdered} />
-          <Toggle label="Se permite repetir" checked={repeat} onChange={setRepeat} />
+          <Toggle label={en ? 'Order matters' : 'Importa el orden'} checked={ordered} onChange={setOrdered} />
+          <Toggle label={en ? 'Repetition allowed' : 'Se permite repetir'} checked={repeat} onChange={setRepeat} />
           <Segmented
-            label="Símbolos disponibles $n$"
+            label={en ? 'Available symbols $n$' : 'Símbolos disponibles $n$'}
             options={N_OPTS.map((v) => ({ value: v, label: v }))}
             value={String(n) as (typeof N_OPTS)[number]}
             onChange={(v) => setN(Number(v))}
           />
           <Segmented
-            label="Elecciones $k$"
+            label={en ? 'Choices $k$' : 'Elecciones $k$'}
             options={K_OPTS.map((v) => ({ value: v, label: v }))}
             value={String(k) as (typeof K_OPTS)[number]}
             onChange={(v) => {
@@ -210,8 +213,8 @@ export default function CountingTree() {
               stepper.setStep(Number(v));
             }}
           />
-          <ControlGroup title="Construir el árbol nivel a nivel">
-            <Player stepper={stepper} label={(s) => `nivel ${Math.min(s, k)} de ${k}`} />
+          <ControlGroup title={en ? 'Build the tree level by level' : 'Construir el árbol nivel a nivel'}>
+            <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'level' : 'nivel'} ${Math.min(s, k)} ${en ? 'of' : 'de'} ${k}`} />
           </ControlGroup>
         </>
       }
@@ -219,46 +222,46 @@ export default function CountingTree() {
         <>
           <div style={{ display: 'grid', gridTemplateColumns: '4.6rem minmax(0, 1fr) minmax(0, 1fr)', gap: '0.3rem' }}>
             <span />
-            <span style={headStyle}>con orden</span>
-            <span style={headStyle}>sin orden</span>
-            <span style={rowHead}>sin repetir</span>
+            <span style={headStyle}>{en ? 'ordered' : 'con orden'}</span>
+            <span style={headStyle}>{en ? 'unordered' : 'sin orden'}</span>
+            <span style={rowHead}>{en ? 'no repetition' : 'sin repetir'}</span>
             {cell('seqNoRep')}
             {cell('setNoRep')}
-            <span style={rowHead}>repitiendo</span>
+            <span style={rowHead}>{en ? 'repetition' : 'repitiendo'}</span>
             {cell('seqRep')}
             {cell('setRep')}
           </div>
-          <Readout label="Hojas del árbol (secuencias)" value={`${productStr} = ${nLeaves}`} emphasis={ordered} />
-          {!ordered && <Readout label="Selecciones (clases de hojas)" value={String(classes.length)} emphasis />}
+          <Readout label={en ? 'Tree leaves (sequences)' : 'Hojas del árbol (secuencias)'} value={`${productStr} = ${nLeaves}`} emphasis={ordered} />
+          {!ordered && <Readout label={en ? 'Selections (leaf classes)' : 'Selecciones (clases de hojas)'} value={String(classes.length)} emphasis />}
           {!ordered && nLeaves > 0 && (
-            <Readout label="Tamaños de clase" value={uniform ? `todas ${sizes[0]} = ${k}!` : `${sizes.join(', ')}: distintos`} />
+            <Readout label={en ? 'Class sizes' : 'Tamaños de clase'} value={uniform ? `${en ? 'all' : 'todas'} ${sizes[0]} = ${k}!` : `${sizes.join(', ')}: ${en ? 'different' : 'distintos'}`} />
           )}
           {!ordered && nLeaves > 0 && (
             <Readout
-              label="Hojas $/\, k!$"
+              label={en ? 'Leaves $/\\, k!$' : 'Hojas $/\\, k!$'}
               value={`${nLeaves} / ${kf} = ${Number.isInteger(nLeaves / kf) ? nLeaves / kf : (nLeaves / kf).toFixed(2)} ${uniform && nLeaves / kf === classes.length ? '✓' : '✗'}`}
             />
           )}
           {!ordered && nLeaves > 0 && !uniform && (
             <Callout tone="warn">
-              <RichText text={`Con repetición las clases no tienen el mismo tamaño: $k!$ no es el factor de sobreconteo. La cuenta correcta es la de las ramas crecientes, $\\binom{${n}+${k}-1}{${k}} = ${result}$.`} />
+              <RichText text={en ? `With repetition the classes do not have equal size: $k!$ is not the overcounting factor. The correct count uses increasing branches, $\\binom{${n}+${k}-1}{${k}} = ${result}$.` : `Con repetición las clases no tienen el mismo tamaño: $k!$ no es el factor de sobreconteo. La cuenta correcta es la de las ramas crecientes, $\\binom{${n}+${k}-1}{${k}} = ${result}$.`} />
             </Callout>
           )}
           {!ordered && nLeaves > 0 && uniform && k > 1 && (
             <Callout tone="good">
-              <RichText text={`Cada selección aparece exactamente $${k}! = ${kf}$ veces entre las hojas: dividir por $${k}!$ es la regla del cociente.`} />
+              <RichText text={en ? `Each selection occurs exactly $${k}! = ${kf}$ times among the leaves: dividing by $${k}!$ is the quotient rule.` : `Cada selección aparece exactamente $${k}! = ${kf}$ veces entre las hojas: dividir por $${k}!$ es la regla del cociente.`} />
             </Callout>
           )}
           {nLeaves === 0 && (
             <Callout tone="info">
-              <RichText text={`Sin repetir no se pueden elegir $${k}$ símbolos de solo $${n}$: el producto $${productStr}$ se anula.`} />
+              <RichText text={en ? `Without repetition you cannot choose $${k}$ symbols from only $${n}$: the product $${productStr}$ is zero.` : `Sin repetir no se pueden elegir $${k}$ símbolos de solo $${n}$: el producto $${productStr}$ se anula.`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={`Árbol de decisiones de ${k} elecciones entre ${n} símbolos`} style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={en ? `Decision tree of ${k} choices among ${n} symbols` : `Árbol de decisiones de ${k} elecciones entre ${n} símbolos`} style={{ display: 'block', maxWidth: '100%' }}>
           {/* aristas */}
           {placed
             .filter((p) => p.level > 0 && p.level <= shown)
@@ -305,7 +308,7 @@ export default function CountingTree() {
                   )}
                   {p.level === 0 && (
                     <text x={r2(p.x + 14)} y={r2(p.y + 4)} style={{ font: '500 11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-                      inicio
+                      {en ? 'start' : 'inicio'}
                     </text>
                   )}
                 </g>
@@ -315,18 +318,18 @@ export default function CountingTree() {
           {!narrow &&
             Array.from({ length: shown }, (_, i) => (
               <text key={`l${i}`} x={2} y={r2(top + (i + 1) * levelH + 4)} style={{ font: '500 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-                {`elección ${i + 1} · ${repeat ? n : Math.max(0, n - i)} ramas`}
+                {`${en ? 'choice' : 'elección'} ${i + 1} · ${repeat ? n : Math.max(0, n - i)} ${en ? 'branches' : 'ramas'}`}
               </text>
             ))}
         </svg>
       </div>
       <Legend
         items={[
-          { label: ordered ? 'secuencia permitida' : 'representante canónica (creciente)', color: ordered ? COL_SEQ : COL_CANON, kind: 'dot' as const },
-          ...(ordered ? [] : [{ label: 'otra ordenación de la misma selección', color: 'var(--ink-3)', kind: 'dot' as const }]),
-          { label: 'rama que repite (descartada)', color: 'var(--ink-3)', kind: 'dash' as const },
-          { label: ordered ? 'secuencia seleccionada' : 'clase seleccionada', color: COL_SEL, kind: 'dot' as const },
-        ].filter((it) => repeat ? !it.label.startsWith('rama') : true)}
+          { label: ordered ? (en ? 'allowed sequence' : 'secuencia permitida') : en ? 'canonical representative (increasing)' : 'representante canónica (creciente)', color: ordered ? COL_SEQ : COL_CANON, kind: 'dot' as const },
+          ...(ordered ? [] : [{ label: en ? 'another ordering of the same selection' : 'otra ordenación de la misma selección', color: 'var(--ink-3)', kind: 'dot' as const }]),
+          ...(!repeat ? [{ label: en ? 'repeated branch (discarded)' : 'rama que repite (descartada)', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+          { label: ordered ? (en ? 'selected sequence' : 'secuencia seleccionada') : en ? 'selected class' : 'clase seleccionada', color: COL_SEL, kind: 'dot' as const },
+        ]}
       />
       {/* hojas como palabras, agrupadas por clase cuando no importa el orden */}
       <div style={{ marginTop: '0.6rem', maxHeight: 340, overflowY: 'auto', minWidth: 0 }}>

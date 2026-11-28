@@ -38,7 +38,8 @@ const GRID = 240;
 
 type Key = 'mle' | 'bayes' | 'mm' | 'cst';
 
-export default function RiskFunctionsCompare() {
+export default function RiskFunctionsCompare({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [n, setN] = useState(16);
   const [a, setA] = useState(1);
@@ -49,7 +50,7 @@ export default function RiskFunctionsCompare() {
   const s = Math.sqrt(n) / 2;
   const rules: Record<Key, { label: string; short: string; toggle: string; color: string; R: (p: number) => number; max: number; bayes: number }> = useMemo(
     () => ({
-      mle: { label: 'EMV $X/n$', short: 'EMV', toggle: 'EMV $X/n$', color: C_MLE, R: (p) => riskBetaRule(p, n, 0, 0), max: 1 / (4 * n), bayes: 1 / (6 * n) },
+      mle: { label: en ? 'MLE $X/n$' : 'EMV $X/n$', short: en ? 'MLE' : 'EMV', toggle: en ? 'MLE $X/n$' : 'EMV $X/n$', color: C_MLE, R: (p) => riskBetaRule(p, n, 0, 0), max: 1 / (4 * n), bayes: 1 / (6 * n) },
       bayes: {
         label: `Bayes, prior $\\mathrm{Beta}(${num(a, 2)}, ${num(b, 2)})$`,
         short: 'Bayes',
@@ -68,9 +69,9 @@ export default function RiskFunctionsCompare() {
         max: 1 / (4 * (1 + Math.sqrt(n)) ** 2),
         bayes: 1 / (4 * (1 + Math.sqrt(n)) ** 2),
       },
-      cst: { label: 'Constante $\\delta \\equiv 1/2$', short: 'Constante', toggle: 'Constante $1/2$', color: C_CONST, R: (p) => (p - 0.5) ** 2, max: 0.25, bayes: 1 / 12 },
+      cst: { label: en ? 'Constant $\\delta \\equiv 1/2$' : 'Constante $\\delta \\equiv 1/2$', short: en ? 'Constant' : 'Constante', toggle: en ? 'Constant $1/2$' : 'Constante $1/2$', color: C_CONST, R: (p) => (p - 0.5) ** 2, max: 0.25, bayes: 1 / 12 },
     }),
-    [n, a, b, s],
+    [n, a, b, s, en],
   );
 
   const keys = (Object.keys(rules) as Key[]).filter((k) => show[k]);
@@ -120,7 +121,7 @@ export default function RiskFunctionsCompare() {
           if (ri > rj + 1e-12) le = false;
           if (ri < rj - 1e-12) lt = true;
         }
-        if (le && lt) return `${rules[i].short} domina a ${rules[j].short.toLowerCase()}`;
+        if (le && lt) return en ? `${rules[i].short} dominates ${rules[j].short}` : `${rules[i].short} domina a ${rules[j].short.toLowerCase()}`;
       }
     return null;
   })();
@@ -130,6 +131,7 @@ export default function RiskFunctionsCompare() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setN(16);
         setA(1);
@@ -137,11 +139,11 @@ export default function RiskFunctionsCompare() {
         setP0(0.3);
         setShow({ mle: true, bayes: true, mm: true, cst: true });
       }}
-      hint="Mueve $n$ y el prior Beta$(a, b)$. Busca el prior que hace plana la curva naranja; mira quién gana en cada tramo de $p$ en la franja inferior."
+      hint={en ? 'Move $n$ and the Beta$(a, b)$ prior. Find the prior that flattens the orange curve; see which rule wins in each range of $p$ in the lower strip.' : 'Mueve $n$ y el prior Beta$(a, b)$. Busca el prior que hace plana la curva naranja; mira quién gana en cada tramo de $p$ en la franja inferior.'}
       controls={
         <>
-          <Slider label="Tamaño muestral $n$" value={n} min={1} max={100} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <ControlGroup title="Prior de la regla de Bayes">
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={n} min={1} max={100} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <ControlGroup title={en ? 'Prior for the Bayes rule' : 'Prior de la regla de Bayes'}>
             <Slider label="$a$" value={a} min={0.1} max={10} step={0.05} onChange={setA} format={(v) => num(v, 2)} color={C_BAYES} />
             <Slider label="$b$" value={b} min={0.1} max={10} step={0.05} onChange={setB} format={(v) => num(v, 2)} color={C_BAYES} />
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -159,12 +161,12 @@ export default function RiskFunctionsCompare() {
                   setB(1);
                 }}
               >
-                Uniforme
+                {en ? 'Uniform' : 'Uniforme'}
               </Button>
             </div>
           </ControlGroup>
-          <Slider label="$p$ verdadero (cursor)" value={p0} min={0} max={1} step={0.005} onChange={setP0} format={(v) => num(v, 3)} />
-          <ControlGroup title="Reglas visibles">
+          <Slider label={en ? 'True $p$ (cursor)' : '$p$ verdadero (cursor)'} value={p0} min={0} max={1} step={0.005} onChange={setP0} format={(v) => num(v, 3)} />
+          <ControlGroup title={en ? 'Visible rules' : 'Reglas visibles'}>
             {(Object.keys(rules) as Key[]).map((k) => (
               <Toggle key={k} label={rules[k].toggle} checked={show[k]} color={rules[k].color} onChange={(v) => setShow({ ...show, [k]: v })} />
             ))}
@@ -173,18 +175,18 @@ export default function RiskFunctionsCompare() {
       }
       readouts={
         <>
-          <RiskTable rows={keys.map((k) => ({ name: rules[k].short, color: rules[k].color, vals: [rules[k].R(p0), rules[k].max, rules[k].bayes] }))} p0={p0} />
+          <RiskTable rows={keys.map((k) => ({ name: rules[k].short, color: rules[k].color, vals: [rules[k].R(p0), rules[k].max, rules[k].bayes] }))} p0={p0} en={en} />
           {flat ? (
             <Callout tone="good">
-              <RichText text={`Con $a = b = \\sqrt{n}/2 = ${num(s, 2)}$ el riesgo de la regla de Bayes es constante, $1/(4(1+\\sqrt n)^2) = ${num(rules.mm.max * 1000, 3)}\\cdot 10^{-3}$: coincide con el minimax y este prior es el menos favorable.`} />
+              <RichText text={en ? `With $a = b = \\sqrt{n}/2 = ${num(s, 2)}$, the risk of the Bayes rule is constant, $1/(4(1+\\sqrt n)^2) = ${num(rules.mm.max * 1000, 3)}\\cdot 10^{-3}$: it equals the minimax rule and this prior is least favorable.` : `Con $a = b = \\sqrt{n}/2 = ${num(s, 2)}$ el riesgo de la regla de Bayes es constante, $1/(4(1+\\sqrt n)^2) = ${num(rules.mm.max * 1000, 3)}\\cdot 10^{-3}$: coincide con el minimax y este prior es el menos favorable.`} />
             </Callout>
           ) : dominated ? (
             <Callout tone="info">
-              <RichText text={`${dominated} en todo $p$.`} />
+              <RichText text={en ? `${dominated} for every $p$.` : `${dominated} en todo $p$.`} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Ninguna regla visible domina a otra: cada una gana en algún tramo de $p$." />
+              <RichText text={en ? 'No visible rule dominates another: each wins over some range of $p$.' : 'Ninguna regla visible domina a otra: cada una gana en algún tramo de $p$.'} />
             </Callout>
           )}
         </>
@@ -199,9 +201,9 @@ export default function RiskFunctionsCompare() {
         xStep={narrow ? 0.2 : 0.1}
         yStep={yStepNice}
         margin={{ left: ML, bottom: 22, top: 10, right: 12 }}
-        xLabel="p verdadero"
-        yLabel="riesgo R(p, δ)"
-        ariaLabel="Funciones de riesgo cuadrático de varios estimadores de una proporción"
+        xLabel={en ? 'true p' : 'p verdadero'}
+        yLabel={en ? 'risk R(p, δ)' : 'riesgo R(p, δ)'}
+        ariaLabel={en ? 'Squared-error risk functions of several proportion estimators' : 'Funciones de riesgo cuadrático de varios estimadores de una proporción'}
       >
         {keys.map((k) => (
           <FunctionGraph key={k} f={(p) => rules[k].R(p)} domain={[0, 1]} color={rules[k].color} width={k === 'bayes' ? 3 : 2.25} dashed={k === 'cst'} />
@@ -212,7 +214,7 @@ export default function RiskFunctionsCompare() {
           return v <= ymax * 1.05 ? <PointMark key={k} at={[p0, v]} color={rules[k].color} r={4.5} /> : null;
         })}
       </Plot>
-      <Plot x={[0, 1]} y={[0, 1]} equal={false} height={20} grid={false} axes={false} ticks={false} margin={{ left: ML, right: 12, top: 2, bottom: 2 }} ariaLabel="Regla con menor riesgo en cada p">
+      <Plot x={[0, 1]} y={[0, 1]} equal={false} height={20} grid={false} axes={false} ticks={false} margin={{ left: ML, right: 12, top: 2, bottom: 2 }} ariaLabel={en ? 'Rule with lowest risk at each p' : 'Regla con menor riesgo en cada p'}>
         {strips.map((st, i) => (
           <Polygon
             key={i}
@@ -229,7 +231,7 @@ export default function RiskFunctionsCompare() {
         ))}
       </Plot>
       <div style={{ font: '500 0.72rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.1rem 0 0 0', paddingLeft: ML }}>
-        franja: regla con menor riesgo en cada p
+        {en ? 'strip: rule with lowest risk at each p' : 'franja: regla con menor riesgo en cada p'}
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend items={keys.map((k) => ({ label: rules[k].label, color: rules[k].color, kind: k === 'cst' ? ('dash' as const) : ('line' as const) }))} />
@@ -239,7 +241,7 @@ export default function RiskFunctionsCompare() {
 }
 
 /** Tabla compacta de lecturas: riesgo en el cursor, riesgo máximo y riesgo de Bayes con prior uniforme (× 10⁻³). */
-function RiskTable({ rows, p0 }: { rows: { name: string; color: string; vals: number[] }[]; p0: number }) {
+function RiskTable({ rows, p0, en }: { rows: { name: string; color: string; vals: number[] }[]; p0: number; en: boolean }) {
   const cell = { minWidth: 0, textAlign: 'right' as const, fontVariantNumeric: 'tabular-nums' as const, whiteSpace: 'nowrap' as const };
   const head = { ...cell, font: '600 0.72rem var(--font-sans)', color: 'var(--ink-3)' };
   return (
@@ -248,7 +250,7 @@ function RiskTable({ rows, p0 }: { rows: { name: string; color: string; vals: nu
       <div style={head}>
         <RichText text={`$R(${num(p0, 2)})$`} />
       </div>
-      <div style={head}>máx</div>
+      <div style={head}>{en ? 'max' : 'máx'}</div>
       <div style={head}>Bayes</div>
       {rows.map((r) => (
         <div key={r.name} style={{ display: 'contents' }}>

@@ -3,7 +3,8 @@ import { Widget, Slider, Readout, fmt, useThemeTokens } from '@/widgets/kit';
 import { Scene3D, Surface, Arrow3D, Points3D } from '@/widgets/kit/Scene3D';
 
 /** Superficie z = f(x, y) con el gradiente en un punto: el gradiente apunta hacia donde más sube f. */
-export default function SurfaceDemo() {
+export default function SurfaceDemo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [px, setPx] = useState(1);
   const [py, setPy] = useState(-0.5);
   const t = useThemeTokens();
@@ -13,7 +14,8 @@ export default function SurfaceDemo() {
   const z = f(px, py);
   return (
     <Widget
-      hint="Gira la escena arrastrando; usa la rueda para acercarte."
+      locale={locale}
+      hint={en ? "Drag to rotate the scene and use the wheel to zoom." : "Gira la escena arrastrando; usa la rueda para acercarte."}
       controls={
         <>
           <Slider label="$x$" value={px} min={-2.5} max={2.5} step={0.05} onChange={setPx} />

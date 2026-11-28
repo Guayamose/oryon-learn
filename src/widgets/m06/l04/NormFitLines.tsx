@@ -25,7 +25,8 @@ const C2 = 'var(--viz-1)';
 const C1 = 'var(--viz-3)';
 const CI = 'var(--viz-2)';
 
-export default function NormFitLines() {
+export default function NormFitLines({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [pts, setPts] = useState<Vec2[]>([...BASE]);
   const [out, setOut] = useState<Vec2>(OUTLIER);
   const [withOut, setWithOut] = useState(true);
@@ -50,31 +51,31 @@ export default function NormFitLines() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra cualquier punto. Prueba a mover el atípico: ¿qué recta se deja arrastrar y cuál ni se inmuta?"
+      hint={en ? 'Drag any point. Move the outlier: which line follows it and which barely moves?' : 'Arrastra cualquier punto. Prueba a mover el atípico: ¿qué recta se deja arrastrar y cuál ni se inmuta?'}
       controls={
         <>
-          <ControlGroup title="Datos">
-            <Toggle label="Incluir el punto atípico" checked={withOut} onChange={setWithOut} />
+          <ControlGroup title={en ? 'Data' : 'Datos'}>
+            <Toggle label={en ? 'Include the outlier' : 'Incluir el punto atípico'} checked={withOut} onChange={setWithOut} />
           </ControlGroup>
-          <ControlGroup title="Rectas">
-            <Toggle label="ℓ2 (mínimos cuadrados)" checked={show.l2} onChange={(v) => setShow((s) => ({ ...s, l2: v }))} color={C2} />
-            <Toggle label="ℓ1 (suma de residuos)" checked={show.l1} onChange={(v) => setShow((s) => ({ ...s, l1: v }))} color={C1} />
-            <Toggle label="ℓ∞ (residuo máximo)" checked={show.li} onChange={(v) => setShow((s) => ({ ...s, li: v }))} color={CI} />
+          <ControlGroup title={en ? 'Lines' : 'Rectas'}>
+            <Toggle label={en ? 'ℓ2 (least squares)' : 'ℓ2 (mínimos cuadrados)'} checked={show.l2} onChange={(v) => setShow((s) => ({ ...s, l2: v }))} color={C2} />
+            <Toggle label={en ? 'ℓ1 (sum of residuals)' : 'ℓ1 (suma de residuos)'} checked={show.l1} onChange={(v) => setShow((s) => ({ ...s, l1: v }))} color={C1} />
+            <Toggle label={en ? 'ℓ∞ (maximum residual)' : 'ℓ∞ (residuo máximo)'} checked={show.li} onChange={(v) => setShow((s) => ({ ...s, li: v }))} color={CI} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="ℓ2: pendiente, ordenada" value={`${num(f2.a, 2)},  ${num(f2.b, 2)}`} color={C2} />
-          <Readout label="ℓ1: pendiente, ordenada" value={`${num(f1.a, 2)},  ${num(f1.b, 2)}`} color={C1} />
-          <Readout label="ℓ∞: pendiente, ordenada" value={`${num(fi.a, 2)},  ${num(fi.b, 2)}`} color={CI} />
-          <Readout label="Residuo máximo de ℓ1" value={num(maxRes(f1.a, f1.b), 2)} />
-          <Readout label="Puntos sobre la recta ℓ1" value={String(f1.active.length)} />
-          <Readout label="Puntos en la banda ℓ∞" value={String(fi.active.length)} />
+          <Readout label={en ? 'ℓ2: slope, intercept' : 'ℓ2: pendiente, ordenada'} value={`${num(f2.a, 2)},  ${num(f2.b, 2)}`} color={C2} />
+          <Readout label={en ? 'ℓ1: slope, intercept' : 'ℓ1: pendiente, ordenada'} value={`${num(f1.a, 2)},  ${num(f1.b, 2)}`} color={C1} />
+          <Readout label={en ? 'ℓ∞: slope, intercept' : 'ℓ∞: pendiente, ordenada'} value={`${num(fi.a, 2)},  ${num(fi.b, 2)}`} color={CI} />
+          <Readout label={en ? 'Maximum ℓ1 residual' : 'Residuo máximo de ℓ1'} value={num(maxRes(f1.a, f1.b), 2)} />
+          <Readout label={en ? 'Points on the ℓ1 line' : 'Puntos sobre la recta ℓ1'} value={String(f1.active.length)} />
+          <Readout label={en ? 'Points on the ℓ∞ band' : 'Puntos en la banda ℓ∞'} value={String(fi.active.length)} />
         </>
       }
     >
-      <Plot x={[0, 10]} y={[-0.5, 9.5]} equal={false} height={380} grid="major" xStep={2} yStep={2} ariaLabel="Puntos y rectas de ajuste en normas ℓ2, ℓ1 y ℓ∞">
+      <Plot x={[0, 10]} y={[-0.5, 9.5]} equal={false} height={380} grid="major" xStep={2} yStep={2} ariaLabel={en ? 'Points and fitting lines in ℓ2, ℓ1 and ℓ∞ norms' : 'Puntos y rectas de ajuste en normas ℓ2, ℓ1 y ℓ∞'}>
         {show.li && (
           <>
             <FunctionGraph f={line(fi.a, fi.b + fi.cost)} color={CI} width={1.25} dashed opacity={0.7} domain={[0, 10]} />
@@ -87,23 +88,23 @@ export default function NormFitLines() {
         {show.li && fi.active.map((k) => <PointMark key={`b${k}`} at={all[k]} color={CI} r={14} hollow />)}
         {show.l1 && f1.active.map((k) => <PointMark key={`a${k}`} at={all[k]} color={C1} r={10} hollow />)}
         {pts.map((p, i) => (
-          <Draggable key={i} value={p} onChange={(q) => setPts((prev) => prev.map((v, k) => (k === i ? clamp(q) : v)))} color="var(--ink-2)" r={6} name={`punto ${i + 1}`} />
+          <Draggable key={i} value={p} onChange={(q) => setPts((prev) => prev.map((v, k) => (k === i ? clamp(q) : v)))} color="var(--ink-2)" r={6} name={`${en ? 'point' : 'punto'} ${i + 1}`} />
         ))}
-        {withOut && <Draggable value={out} onChange={(q) => setOut(clamp(q))} color="var(--viz-8)" r={7} name="punto atípico" />}
+        {withOut && <Draggable value={out} onChange={(q) => setOut(clamp(q))} color="var(--viz-8)" r={7} name={en ? 'outlier' : 'punto atípico'} />}
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'ℓ2: minimiza $\\sum r_i^2$', color: C2, kind: 'line' },
-            { label: 'ℓ1: minimiza $\\sum\\abs{r_i}$', color: C1, kind: 'line' },
-            { label: 'ℓ∞: minimiza $\\max\\abs{r_i}$ (banda discontinua)', color: CI, kind: 'dash' },
-            { label: 'dato', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'ℓ2: minimizes $\\sum r_i^2$' : 'ℓ2: minimiza $\\sum r_i^2$', color: C2, kind: 'line' },
+            { label: en ? 'ℓ1: minimizes $\\sum\\abs{r_i}$' : 'ℓ1: minimiza $\\sum\\abs{r_i}$', color: C1, kind: 'line' },
+            { label: en ? 'ℓ∞: minimizes $\\max\\abs{r_i}$ (dashed band)' : 'ℓ∞: minimiza $\\max\\abs{r_i}$ (banda discontinua)', color: CI, kind: 'dash' },
+            { label: en ? 'data point' : 'dato', color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>
       {f1.active.length === 2 && fi.active.length >= 3 && (
         <Callout tone="info">
-          <RichText text="Los dos ajustes que son LP caen en vértices: la recta $\ell_1$ pasa exactamente por dos datos y la banda $\ell_\infty$ se apoya en tres." />
+          <RichText text={en ? String.raw`Both LP fits land on vertices: the $\ell_1$ line passes exactly through two data points and the $\ell_\infty$ band is supported by three.` : String.raw`Los dos ajustes que son LP caen en vértices: la recta $\ell_1$ pasa exactamente por dos datos y la banda $\ell_\infty$ se apoya en tres.`} />
         </Callout>
       )}
     </Widget>

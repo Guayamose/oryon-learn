@@ -40,7 +40,8 @@ export function summarize(values:number[],ate:number):Summary {
 }
 
 /** Diferencia de medias, ANCOVA y Lin sobre las mismas asignaciones. */
-export default function LinAdjustment() {
+export default function LinAdjustment({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [allocation,setAllocation]=useState<Allocation>('3'),[heterogeneity,setHeterogeneity]=useState(1);
   const [ref,width]=useWidth<HTMLDivElement>(650,260);
   const experiment=useMemo(()=>linExperiment(Number(allocation),heterogeneity),[allocation,heterogeneity]);
@@ -57,22 +58,22 @@ export default function LinAdjustment() {
   const sy=(y:number)=>bottom-y/ymax*(bottom-top);
   const path=(data:number[])=>data.map((v,i)=>(i?'L':'M')+r2(sx(lo+(i+.5)*(hi-lo)/bins))+' '+r2(sy(v))).join(' ');
   const paragraph={color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'.6rem 0'};
-  return <Widget layout="bottom" hint="Cambia el desequilibrio y la heterogeneidad; compara varianza y sesgo, no solo una estimación."
+  return <Widget locale={locale} layout="bottom" hint={en ? "Change imbalance and heterogeneity; compare variance and bias, not just one estimate." : "Cambia el desequilibrio y la heterogeneidad; compara varianza y sesgo, no solo una estimación."}
     onReset={()=>{setAllocation('3');setHeterogeneity(1);}}
     controls={<>
-      <Segmented label="Número de tratados de 12" value={allocation} onChange={setAllocation} options={[
+      <Segmented label={en ? "Number treated out of 12" : "Número de tratados de 12"} value={allocation} onChange={setAllocation} options={[
         {value:'3',label:'3'},{value:'4',label:'4'},{value:'6',label:'6'}]} />
-      <Slider label="Heterogeneidad lineal h" min={0} max={1} step={.05} value={heterogeneity} onChange={setHeterogeneity} />
+      <Slider label={en ? "Linear heterogeneity h" : "Heterogeneidad lineal h"} min={0} max={1} step={.05} value={heterogeneity} onChange={setHeterogeneity} />
     </>}
     readouts={<>
-      <Readout label="ATE finito" value={num(experiment.ate,3)} />
-      <Readout label="Varianza diferencia" value={num(stats[0].variance,3)} />
-      <Readout label="Varianza ANCOVA" value={num(stats[1].variance,3)} />
-      <Readout label="Varianza Lin" value={num(stats[2].variance,3)} emphasis />
+      <Readout label={en ? "Finite-population ATE" : "ATE finito"} value={num(experiment.ate,3)} />
+      <Readout label={en ? "Difference variance" : "Varianza diferencia"} value={num(stats[0].variance,3)} />
+      <Readout label={en ? "ANCOVA variance" : "Varianza ANCOVA"} value={num(stats[1].variance,3)} />
+      <Readout label={en ? "Lin variance" : "Varianza Lin"} value={num(stats[2].variance,3)} emphasis />
     </>}>
-    <p style={paragraph}>La figura recorre las {experiment.difference.length} asignaciones posibles con ese número fijo de tratados. Cada curva muestra la fracción por intervalo; la línea vertical indica el ATE conocido de la población simulada.</p>
+    <p style={paragraph}>{en ? <>The figure covers the {experiment.difference.length} possible assignments with that fixed number treated. Each curve shows the fraction per bin; the vertical line indicates the known ATE of the simulated population.</> : <>La figura recorre las {experiment.difference.length} asignaciones posibles con ese número fijo de tratados. Cada curva muestra la fracción por intervalo; la línea vertical indica el ATE conocido de la población simulada.</>}</p>
     <div ref={ref} style={{width:'100%',minWidth:0}}>
-      <svg width="100%" height="230" viewBox={'0 0 '+width+' 230'} role="img" aria-label="Distribuciones de diferencia de medias, ANCOVA y Lin en todas las asignaciones">
+      <svg width="100%" height="230" viewBox={'0 0 '+width+' 230'} role="img" aria-label={en ? "Distributions of difference in means, ANCOVA and Lin over all assignments" : "Distribuciones de diferencia de medias, ANCOVA y Lin en todas las asignaciones"}>
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--line)" />
         <line x1={left} x2={left} y1={top} y2={bottom} stroke="var(--line)" />
         <line x1={r2(sx(experiment.ate))} x2={r2(sx(experiment.ate))} y1={top} y2={bottom} stroke="var(--ink-2)" strokeDasharray="5 4" />
@@ -80,17 +81,17 @@ export default function LinAdjustment() {
         <text x={left-4} y={top+4} textAnchor="end" fontSize="10" fill="var(--ink-2)">{num(ymax,2)}</text>
         <text x={left-4} y={bottom} textAnchor="end" fontSize="10" fill="var(--ink-2)">0</text>
         {[lo,(lo+hi)/2,hi].map((v,i)=><text key={i} x={r2(sx(v))} y={bottom+16} textAnchor="middle" fontSize="10" fill="var(--ink-2)">{num(v,1)}</text>)}
-        <text x={r2((left+right)/2)} y="226" textAnchor="middle" fontSize="11" fill="var(--ink-2)">Estimación del ATE</text>
+        <text x={r2((left+right)/2)} y="226" textAnchor="middle" fontSize="11" fill="var(--ink-2)">{en ? "ATE estimate" : "Estimación del ATE"}</text>
       </svg>
     </div>
-    <Legend items={[{label:'Diferencia de medias',color:'var(--viz-1)'},{label:'ANCOVA sin interacción',color:'var(--viz-2)'},{label:'Lin con interacción',color:'var(--viz-3)'}]} />
+    <Legend items={[{label:(en ? 'Difference in means' : 'Diferencia de medias'),color:'var(--viz-1)'},{label:(en ? 'ANCOVA without interaction' : 'ANCOVA sin interacción'),color:'var(--viz-2)'},{label:(en ? 'Lin with interaction' : 'Lin con interacción'),color:'var(--viz-3)'}]} />
     <div style={{overflowX:'auto'}}>
-      <table aria-label="Sesgo, varianza y error cuadrático medio sobre todas las asignaciones" style={{width:'100%',fontSize:'var(--text-sm)',fontVariantNumeric:'tabular-nums'}}>
-        <thead><tr><th>Método</th><th>Sesgo</th><th>Varianza</th><th>Error cuadrático medio</th></tr></thead>
-        <tbody>{['Diferencia','ANCOVA','Lin'].map((name,i)=><tr key={name}><th scope="row">{name}</th><td>{num(stats[i].bias,3)}</td><td>{num(stats[i].variance,3)}</td><td>{num(stats[i].mse,3)}</td></tr>)}</tbody>
+      <table aria-label={en ? "Bias, variance and mean squared error across all assignments" : "Sesgo, varianza y error cuadrático medio sobre todas las asignaciones"} style={{width:'100%',fontSize:'var(--text-sm)',fontVariantNumeric:'tabular-nums'}}>
+        <thead><tr><th>{en ? "Method" : "Método"}</th><th>{en ? "Bias" : "Sesgo"}</th><th>{en ? "Variance" : "Varianza"}</th><th>{en ? "Mean squared error" : "Error cuadrático medio"}</th></tr></thead>
+        <tbody>{[(en ? 'Difference' : 'Diferencia'),'ANCOVA','Lin'].map((name,i)=><tr key={name}><th scope="row">{name}</th><td>{num(stats[i].bias,3)}</td><td>{num(stats[i].variance,3)}</td><td>{num(stats[i].mse,3)}</td></tr>)}</tbody>
       </table>
     </div>
-    <p style={paragraph}>La población es explícita: X toma 12 valores equiespaciados entre −1,5 y 1,5; q=X²−media(X²). Define Y(0)=2X+0,4q y Y(1)=1+(2−4h)X+0,2q+0,15X³. Ambos resultados potenciales se conocen aquí solo porque son simulados. Se asignan aleatoriamente {allocation} tratamientos sin reemplazo y las demás unidades son controles.</p>
-    <p style={paragraph}>ANCOVA estima una pendiente común de X. Lin centra X en la media de toda la población experimental e incluye interacción tratamiento por X, equivalente a ajustar una recta en cada grupo y comparar predicciones en esa media. Ambos ajustes pueden tener sesgo finito. La igualdad o mejora de precisión de Lin es una conclusión asintótica bajo las condiciones apropiadas, no una garantía para cada muestra finita ni cada asignación. La tabla muestra tanto sesgo como varianza; su error cuadrático medio es varianza más sesgo al cuadrado.</p>
+    <p style={paragraph}>{en ? <>The population is explicit: X takes 12 equally spaced values from −1.5 to 1.5; q=X²−mean(X²). Define Y(0)=2X+0.4q and Y(1)=1+(2−4h)X+0.2q+0.15X³. Both potential outcomes are known here only because they are simulated. {allocation} treatments are assigned randomly without replacement and the remaining units are controls.</> : <>La población es explícita: X toma 12 valores equiespaciados entre −1,5 y 1,5; q=X²−media(X²). Define Y(0)=2X+0,4q y Y(1)=1+(2−4h)X+0,2q+0,15X³. Ambos resultados potenciales se conocen aquí solo porque son simulados. Se asignan aleatoriamente {allocation} tratamientos sin reemplazo y las demás unidades son controles.</>}</p>
+    <p style={paragraph}>{en ? "ANCOVA estimates a common slope for X. Lin centers X at the mean of the whole experimental population and includes a treatment-by-X interaction, equivalent to fitting a line in each group and comparing predictions at that mean. Both adjustments can have finite-sample bias. Equal or improved precision for Lin is an asymptotic result under suitable conditions, not a guarantee for every finite sample or assignment. The table shows both bias and variance; mean squared error is variance plus squared bias." : "ANCOVA estima una pendiente común de X. Lin centra X en la media de toda la población experimental e incluye interacción tratamiento por X, equivalente a ajustar una recta en cada grupo y comparar predicciones en esa media. Ambos ajustes pueden tener sesgo finito. La igualdad o mejora de precisión de Lin es una conclusión asintótica bajo las condiciones apropiadas, no una garantía para cada muestra finita ni cada asignación. La tabla muestra tanto sesgo como varianza; su error cuadrático medio es varianza más sesgo al cuadrado."}</p>
   </Widget>;
 }

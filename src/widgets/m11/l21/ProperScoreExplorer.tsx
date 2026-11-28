@@ -21,7 +21,8 @@ const sphE = (q: number, p: number) => {
 };
 const YMAX = 1.2;
 
-export default function ProperScoreExplorer() {
+export default function ProperScoreExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [p, setP] = useState(0.7);
   const [q, setQ] = useState(0.9);
@@ -41,36 +42,36 @@ export default function ProperScoreExplorer() {
         setQ(0.9);
         setMore(false);
       }}
-      hint="Fija la probabilidad verdadera $p$ y arrastra el punto para elegir la $q$ que reportas. Busca el mínimo de cada curva."
+      hint={english ? "Set the true probability $p$ and drag the point to choose the $q$ you report. Find the minimum of each curve." : "Fija la probabilidad verdadera $p$ y arrastra el punto para elegir la $q$ que reportas. Busca el mínimo de cada curva."}
       controls={
         <>
-          <Slider label="Probabilidad verdadera $p$" value={p} min={0.02} max={0.98} step={0.01} onChange={setP} format={(v) => num(v, 2)} />
-          <Slider label="Probabilidad reportada $q$" value={q} min={0.01} max={0.99} step={0.01} onChange={setQ} format={(v) => num(v, 2)} />
-          <Toggle label="Mostrar 0-1 y esférica" checked={more} onChange={setMore} />
+          <Slider label={english ? "True probability $p$" : "Probabilidad verdadera $p$"} value={p} min={0.02} max={0.98} step={0.01} onChange={setP} format={(v) => num(v, 2)} />
+          <Slider label={english ? "Reported probability $q$" : "Probabilidad reportada $q$"} value={q} min={0.01} max={0.99} step={0.01} onChange={setQ} format={(v) => num(v, 2)} />
+          <Toggle label={english ? "Show 0-1 and spherical" : "Mostrar 0-1 y esférica"} checked={more} onChange={setMore} />
         </>
       }
       readouts={
         <>
-          <Readout label="Log-loss esperada" value={num(vals.log, 3)} color={C_LOG} />
-          <Readout label="Exceso sobre $q = p$ (es $\KL$)" value={num(regret.log, 4)} color={C_LOG} />
-          <Readout label="Brier esperado" value={num(vals.brier, 3)} color={C_BRIER} />
-          <Readout label="Exceso sobre $q = p$: $(q - p)^2$" value={num(regret.brier, 4)} color={C_BRIER} />
-          <Readout label="Absoluta esperada" value={num(vals.abs, 3)} color={C_ABS} />
-          <Readout label="Exceso sobre $q = p$" value={num(regret.abs, 4)} color={C_ABS} emphasis={regret.abs < -1e-9} />
-          {more && <Readout label="0-1 esperada, esférica esperada" value={`${num(vals.zo, 3)}, ${num(vals.sph, 3)}`} />}
+          <Readout label={english ? "Expected log-loss" : "Log-loss esperada"} value={num(vals.log, 3)} color={C_LOG} />
+          <Readout label={english ? "Excess over $q = p$ (the $\\KL$)" : "Exceso sobre $q = p$ (es $\\KL$)"} value={num(regret.log, 4)} color={C_LOG} />
+          <Readout label={english ? "Expected Brier" : "Brier esperado"} value={num(vals.brier, 3)} color={C_BRIER} />
+          <Readout label={english ? "Excess over $q = p$: $(q - p)^2$" : "Exceso sobre $q = p$: $(q - p)^2$"} value={num(regret.brier, 4)} color={C_BRIER} />
+          <Readout label={english ? "Expected absolute loss" : "Absoluta esperada"} value={num(vals.abs, 3)} color={C_ABS} />
+          <Readout label={english ? "Excess over $q = p$" : "Exceso sobre $q = p$"} value={num(regret.abs, 4)} color={C_ABS} emphasis={regret.abs < -1e-9} />
+          {more && <Readout label={english ? "Expected 0-1, expected spherical" : "0-1 esperada, esférica esperada"} value={`${num(vals.zo, 3)}, ${num(vals.sph, 3)}`} />}
           <Callout tone={regret.abs < -1e-9 ? 'warn' : 'info'}>
             <RichText
               text={
                 Number.isNaN(absArg)
-                  ? 'Con $p = 0.5$ la absoluta vale $0.5$ para cualquier $q$: no distingue nada.'
-                  : `Log-loss y Brier tienen su mínimo en $q = p = ${num(p, 2)}$. La absoluta lo tiene en $q = ${absArg}$: reportar la verdad le cuesta ${num(absE(p, p) - absE(absArg, p), 3)} frente a mentir del todo.`
+                  ? (english ? 'For $p = 0.5$, absolute loss is $0.5$ for every $q$: it makes no distinction.' : 'Con $p = 0.5$ la absoluta vale $0.5$ para cualquier $q$: no distingue nada.')
+                  : english ? `Log-loss and Brier are minimized at $q = p = ${num(p, 2)}$. Absolute loss is minimized at $q = ${absArg}$: reporting the truth costs ${num(absE(p, p) - absE(absArg, p), 3)} compared with fully misreporting.` : `Log-loss y Brier tienen su mínimo en $q = p = ${num(p, 2)}$. La absoluta lo tiene en $q = ${absArg}$: reportar la verdad le cuesta ${num(absE(p, p) - absE(absArg, p), 3)} frente a mentir del todo.`
               }
             />
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.1, 1.03]} y={[-0.12, YMAX]} equal={false} height={narrow ? 300 : 360} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 6, top: 6, bottom: 4 }} ariaLabel="Pérdida esperada en función de la probabilidad reportada">
+      <Plot x={[-0.1, 1.03]} y={[-0.12, YMAX]} equal={false} height={narrow ? 300 : 360} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 6, top: 6, bottom: 4 }} ariaLabel={english ? "Expected loss versus reported probability" : "Pérdida esperada en función de la probabilidad reportada"}>
         {[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => (
           <g key={v}>
             <Segment from={[v, 0]} to={[v, YMAX]} color="var(--viz-grid)" width={1} />
@@ -104,21 +105,21 @@ export default function ProperScoreExplorer() {
         <PointMark at={[q, Math.min(YMAX, vals.log)]} color={C_LOG} r={4.5} />
         <PointMark at={[q, vals.brier]} color={C_BRIER} r={4.5} />
         <PointMark at={[q, vals.abs]} color={C_ABS} r={4.5} />
-        <Draggable value={[q, -0.0]} onChange={(v) => setQ(Math.round(clamp(v[0], 0.01, 0.99) * 100) / 100)} constrain={(v) => [clamp(v[0], 0.01, 0.99), 0]} color="var(--ink)" r={7} label="q" labelOffset={[10, -10]} name="probabilidad reportada q" />
+        <Draggable value={[q, -0.0]} onChange={(v) => setQ(Math.round(clamp(v[0], 0.01, 0.99) * 100) / 100)} constrain={(v) => [clamp(v[0], 0.01, 0.99), 0]} color="var(--ink)" r={7} label="q" labelOffset={[10, -10]} name={english ? "reported probability q" : "probabilidad reportada q"} />
       </Plot>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
             { label: 'log-loss', color: C_LOG, kind: 'line' },
             { label: 'Brier', color: C_BRIER, kind: 'line' },
-            { label: 'absoluta $\\abs{y - q}$', color: C_ABS, kind: 'line' },
+            { label: english ? 'absolute $\\abs{y - q}$' : 'absoluta $\\abs{y - q}$', color: C_ABS, kind: 'line' },
             ...(more
               ? [
-                  { label: '0-1 con umbral 0.5', color: C_01, kind: 'dash' as const },
-                  { label: 'esférica (desplazada)', color: C_SPH, kind: 'dash' as const },
+                  { label: english ? '0-1 at threshold 0.5' : '0-1 con umbral 0.5', color: C_01, kind: 'dash' as const },
+                  { label: english ? 'spherical (shifted)' : 'esférica (desplazada)', color: C_SPH, kind: 'dash' as const },
                 ]
               : []),
-            { label: 'mínimo de cada curva', color: 'var(--ink-2)', kind: 'dot' },
+            { label: english ? 'minimum of each curve' : 'mínimo de cada curva', color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>

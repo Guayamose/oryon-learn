@@ -20,7 +20,9 @@ type Scen = 'A' | 'B';
 const COL = { max: VIZ(1), min: VIZ(8), qs: VIZ(5), leaf: VIZ(3) };
 const sgn = (v: number) => (v > 0 ? `+${v}` : v < 0 ? `−${-v}` : '0');
 
-export default function HorizonEffect() {
+export default function HorizonEffect({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const moveLabel = (move: string) => en ? ({ 'tranq.': 'quiet', salva: 'save', jaque: 'check', espera: 'wait', '×peón': '×pawn', '×torre': '×rook' } as Record<string, string>)[move] ?? move : move;
   const [scen, setScen] = useState<Scen>('A');
   const [depth, setDepth] = useState(1);
   const [qs, setQs] = useState(false);
@@ -108,7 +110,7 @@ export default function HorizonEffect() {
           opacity={v || onPath ? 1 : 0.45}
           style={{ font: `600 ${narrow ? 8.5 : 10}px var(--font-sans)`, fill: n.check ? 'var(--viz-2)' : 'var(--ink-2)', paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}
         >
-          {n.move}
+          {moveLabel(n.move)}
         </text>,
       );
     }
@@ -141,23 +143,23 @@ export default function HorizonEffect() {
     );
   });
 
-  const chosen = res.best !== null ? tree.nodes[res.best].move : '';
+  const chosen = res.best !== null ? moveLabel(tree.nodes[res.best].move) : '';
   const gameText = game
     .slice(1)
-    .map((g, k) => (k + 1 <= step ? `**${tree.nodes[g.node].move}**` : tree.nodes[g.node].move))
+    .map((g, k) => (k + 1 <= step ? `**${moveLabel(tree.nodes[g.node].move)}**` : moveLabel(tree.nodes[g.node].move)))
     .join(' → ');
 
   const note = (() => {
     if (scen === 'A') {
-      if (!qs && depth === 1) return { tone: 'warn' as const, text: `El horizonte cae justo después de D×T: la evaluación cuenta la torre ganada (+5) y no ve P×D. La partida acaba en ${sgn(final)}.` };
-      if (!qs && depth === 2) return { tone: 'warn' as const, text: 'Ahora ve P×D, pero el horizonte corta C×P a mitad de intercambio: tras D×C cree perder el caballo (−2) y no ve A×D. Prefiere la jugada tranquila (0) a C×P, que vale +1.' };
-      if (qs) return { tone: 'good' as const, text: 'La quiescencia sigue las capturas hasta una posición tranquila: los intercambios se evalúan enteros y el motor elige C×P (+1), el valor real.' };
-      return { tone: 'info' as const, text: 'Con profundidad suficiente para ver los intercambios enteros, la búsqueda sin quiescencia también acierta: el problema es dónde corta el horizonte.' };
+      if (!qs && depth === 1) return { tone: 'warn' as const, text: en ? `The horizon falls immediately after D×T: the evaluation counts the rook captured (+5) and misses P×D. The game ends at ${sgn(final)}.` : `El horizonte cae justo después de D×T: la evaluación cuenta la torre ganada (+5) y no ve P×D. La partida acaba en ${sgn(final)}.` };
+      if (!qs && depth === 2) return { tone: 'warn' as const, text: en ? 'Now it sees P×D, but the horizon cuts C×P off mid-exchange: after D×C it thinks the knight is lost (−2) and misses A×D. It prefers the quiet move (0) to C×P, worth +1.' : 'Ahora ve P×D, pero el horizonte corta C×P a mitad de intercambio: tras D×C cree perder el caballo (−2) y no ve A×D. Prefiere la jugada tranquila (0) a C×P, que vale +1.' };
+      if (qs) return { tone: 'good' as const, text: en ? 'Quiescence follows captures until a quiet position: exchanges are evaluated in full and the engine chooses C×P (+1), the true value.' : 'La quiescencia sigue las capturas hasta una posición tranquila: los intercambios se evalúan enteros y el motor elige C×P (+1), el valor real.' };
+      return { tone: 'info' as const, text: en ? 'With enough depth to see complete exchanges, search without quiescence also succeeds: the problem is where the horizon cuts off.' : 'Con profundidad suficiente para ver los intercambios enteros, la búsqueda sin quiescencia también acierta: el problema es dónde corta el horizonte.' };
     }
-    if (res.value === truth && final === rootTruth) return { tone: 'good' as const, text: 'El jaque y su respuesta forzada no gastan profundidad: la búsqueda ve que cada sacrificio cuesta un peón y que la torre se pierde igual. Salva lo que puede (−4).' };
-    if (qs && !ext) return { tone: 'warn' as const, text: `La quiescencia no basta: en los nodos de MAX el stand-pat supone que MAX puede «no hacer nada» y conservar la torre, que en realidad cuelga. Los jaques siguen empujando la pérdida más allá del horizonte: la partida acaba en ${sgn(final)} en lugar de ${sgn(rootTruth)}.` };
-    if (ext && !qs) return { tone: 'warn' as const, text: `La extensión ve los sacrificios hasta el final, pero «espera» se evalúa en el horizonte con la torre aún viva (0): sin quiescencia no ve ×torre. Combina las dos.` };
-    return { tone: 'warn' as const, text: `Cada jaque retrasa ×torre dos jugadas y la saca del horizonte: el motor cree que el resultado será ${sgn(res.value)}, con la torre a salvo. La partida acaba en ${sgn(final)}; lo mejor era ${sgn(rootTruth)}.` };
+    if (res.value === truth && final === rootTruth) return { tone: 'good' as const, text: en ? 'The check and its forced response do not consume depth: the search sees that each sacrifice costs a pawn and the rook is lost anyway. It saves what it can (−4).' : 'El jaque y su respuesta forzada no gastan profundidad: la búsqueda ve que cada sacrificio cuesta un peón y que la torre se pierde igual. Salva lo que puede (−4).' };
+    if (qs && !ext) return { tone: 'warn' as const, text: en ? `Quiescence is not enough: at MAX nodes stand-pat assumes MAX can do nothing and keep the rook, which is actually hanging. Checks push the loss beyond the horizon: the game ends at ${sgn(final)} instead of ${sgn(rootTruth)}.` : `La quiescencia no basta: en los nodos de MAX el stand-pat supone que MAX puede «no hacer nada» y conservar la torre, que en realidad cuelga. Los jaques siguen empujando la pérdida más allá del horizonte: la partida acaba en ${sgn(final)} en lugar de ${sgn(rootTruth)}.` };
+    if (ext && !qs) return { tone: 'warn' as const, text: en ? `The extension sees the sacrifices through, but wait is evaluated at the horizon with the rook still alive (0): without quiescence it misses ×rook. Combine both.` : `La extensión ve los sacrificios hasta el final, pero «espera» se evalúa en el horizonte con la torre aún viva (0): sin quiescencia no ve ×torre. Combina las dos.` };
+    return { tone: 'warn' as const, text: en ? `Each check delays ×rook by two moves and pushes it beyond the horizon: the engine expects ${sgn(res.value)}, with the rook safe. The game ends at ${sgn(final)}; the best was ${sgn(rootTruth)}.` : `Cada jaque retrasa ×torre dos jugadas y la saca del horizonte: el motor cree que el resultado será ${sgn(res.value)}, con la torre a salvo. La partida acaba en ${sgn(final)}; lo mejor era ${sgn(rootTruth)}.` };
   })();
 
   const reset = () => {
@@ -169,31 +171,32 @@ export default function HorizonEffect() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cambia la profundidad y activa la quiescencia o la extensión de jaques; reproduce la partida que juega el motor."
+      hint={en ? "Change the depth and enable quiescence or check extensions; replay the game the engine plays." : "Cambia la profundidad y activa la quiescencia o la extensión de jaques; reproduce la partida que juega el motor."}
       controls={
         <>
           <Segmented<Scen>
-            label="Posición"
+            label={en ? "Position" : "Posición"}
             value={scen}
             onChange={setScen}
             options={[
-              { value: 'A', label: 'Captura envenenada' },
-              { value: 'B', label: 'Torre atrapada' },
+              { value: 'A', label: en ? 'Poisoned capture' : 'Captura envenenada' },
+              { value: 'B', label: en ? 'Trapped rook' : 'Torre atrapada' },
             ]}
           />
-          <Slider label="Profundidad de la búsqueda" value={depth} min={1} max={4} step={1} onChange={(v) => setDepth(Math.round(v))} format={(v) => `${Math.round(v)}`} />
-          <Toggle label="Quiescencia (capturas con stand-pat)" checked={qs} onChange={setQs} color={COL.qs} />
-          <Toggle label="Extensión de jaques" checked={ext} onChange={setExt} />
+          <Slider label={en ? "Search depth" : "Profundidad de la búsqueda"} value={depth} min={1} max={4} step={1} onChange={(v) => setDepth(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+          <Toggle label={en ? "Quiescence (captures with stand-pat)" : "Quiescencia (capturas con stand-pat)"} checked={qs} onChange={setQs} color={COL.qs} />
+          <Toggle label={en ? "Check extension" : "Extensión de jaques"} checked={ext} onChange={setExt} />
         </>
       }
       readouts={
         <>
-          <Readout label="Jugada elegida en el nodo marcado" value={chosen} emphasis />
-          <Readout label="Lo que cree el motor · valor real" value={`${sgn(res.value)} · ${sgn(truth)}`} />
-          <Readout label="Nodos: búsqueda principal · quiescencia" value={`${res.mainNodes} · ${res.qsNodes}`} />
-          <Readout label="Final de la partida · lo mejor posible" value={`${sgn(final)} · ${sgn(rootTruth)}`} />
+          <Readout label={en ? "Chosen move at the marked node" : "Jugada elegida en el nodo marcado"} value={chosen} emphasis />
+          <Readout label={en ? "Engine estimate · true value" : "Lo que cree el motor · valor real"} value={`${sgn(res.value)} · ${sgn(truth)}`} />
+          <Readout label={en ? "Nodes: main search · quiescence" : "Nodos: búsqueda principal · quiescencia"} value={`${res.mainNodes} · ${res.qsNodes}`} />
+          <Readout label={en ? "Game result · best possible" : "Final de la partida · lo mejor posible"} value={`${sgn(final)} · ${sgn(rootTruth)}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -201,23 +204,23 @@ export default function HorizonEffect() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Árbol de juego con los nodos que visitan la búsqueda principal y la quiescencia">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? "Game tree showing nodes visited by the main search and quiescence" : "Árbol de juego con los nodos que visitan la búsqueda principal y la quiescencia"}>
           {edges}
           {nodes}
           {labels}
         </svg>
         <div style={{ font: '500 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.2rem 0 0.3rem' }}>
-          <RichText text={`Partida: ${gameText}`} />
+          <RichText text={`${en ? "Game" : "Partida"}: ${gameText}`} />
         </div>
-        <Player stepper={st} label={(k) => (k === 0 ? 'posición inicial' : `jugada ${k} / ${game.length - 1}`)} />
+        <Player locale={locale} stepper={st} label={(k) => (k === 0 ? (en ? 'starting position' : 'posición inicial') : `${en ? 'move' : 'jugada'} ${k} / ${game.length - 1}`)} />
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: 'MAX (▲) y MIN (▼) en la búsqueda principal', color: COL.max, kind: 'area' },
-              { label: 'nodos que añade la quiescencia', color: COL.qs, kind: 'dash' },
-              { label: 'círculo punteado: evaluado en el horizonte o con stand-pat', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'partida jugada hasta ahora (discontinua: lo que queda); contorno: raíz de la búsqueda', color: 'var(--accent)', kind: 'line' },
-              { label: 'jugada con jaque', color: 'var(--viz-2)', kind: 'line' },
+              { label: en ? 'MAX (▲) and MIN (▼) in the main search' : 'MAX (▲) y MIN (▼) en la búsqueda principal', color: COL.max, kind: 'area' },
+              { label: en ? 'nodes added by quiescence' : 'nodos que añade la quiescencia', color: COL.qs, kind: 'dash' },
+              { label: en ? 'dotted circle: evaluated at the horizon or with stand-pat' : 'círculo punteado: evaluado en el horizonte o con stand-pat', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? 'game played so far (dashed: remaining moves); outline: search root' : 'partida jugada hasta ahora (discontinua: lo que queda); contorno: raíz de la búsqueda', color: 'var(--accent)', kind: 'line' },
+              { label: en ? 'move with check' : 'jugada con jaque', color: 'var(--viz-2)', kind: 'line' },
             ]}
           />
         </div>

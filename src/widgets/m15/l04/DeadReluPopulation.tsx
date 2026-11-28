@@ -73,7 +73,8 @@ function simulate(lr: number, bias: number) {
 
 const COLORS = ['var(--viz-1)', 'var(--ink-3)', 'var(--viz-8)'];
 
-export default function DeadReluPopulation() {
+export default function DeadReluPopulation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lr, setLr] = useState(0.3);
   const [bias, setBias] = useState(0);
   const [step, setStep] = useState(200);
@@ -86,42 +87,42 @@ export default function DeadReluPopulation() {
 
   return (
     <Widget
-      hint="Cambia el bias inicial o la tasa y recorre el entrenamiento. Gris significa inactiva en el minilote mostrado; rojo significa inactiva en todo el conjunto."
+      hint={en ? 'Change the initial bias or learning rate and step through training. Gray means inactive in the displayed minibatch; red means inactive over the entire dataset.' : 'Cambia el bias inicial o la tasa y recorre el entrenamiento. Gris significa inactiva en el minilote mostrado; rojo significa inactiva en todo el conjunto.'}
       onReset={() => { setLr(0.3); setBias(0); setStep(200); }}
       controls={<>
-        <Slider label="Tasa de aprendizaje" min={0.1} max={2} step={0.1} value={lr} onChange={setLr} />
-        <Slider label="Desplazamiento del bias inicial" min={-1} max={0.3} step={0.1} value={bias} onChange={setBias} />
-        <Slider label="Paso examinado" min={0} max={200} step={5} value={step} onChange={setStep} />
+        <Slider label={en ? 'Learning rate' : 'Tasa de aprendizaje'} min={0.1} max={2} step={0.1} value={lr} onChange={setLr} />
+        <Slider label={en ? 'Initial bias offset' : 'Desplazamiento del bias inicial'} min={-1} max={0.3} step={0.1} value={bias} onChange={setBias} />
+        <Slider label={en ? 'Step inspected' : 'Paso examinado'} min={0} max={200} step={5} value={step} onChange={setStep} />
       </>}
       readouts={<>
-        <Readout label="Paso disponible" value={String(current.step)} />
-        <Readout label="Inactivas en todo el conjunto" value={`${current.dead} / ${UNITS}`} emphasis />
-        <Readout label="Inactivas en el minilote" value={`${current.inactiveBatch} / ${UNITS}`} />
-        <Readout label="Pérdida en entrenamiento" value={num(current.loss, 4)} />
-        {run.diverged && <Readout label="Simulación interrumpida" value="divergencia numérica" />}
+        <Readout label={en ? 'Available step' : 'Paso disponible'} value={String(current.step)} />
+        <Readout label={en ? 'Inactive across dataset' : 'Inactivas en todo el conjunto'} value={`${current.dead} / ${UNITS}`} emphasis />
+        <Readout label={en ? 'Inactive in minibatch' : 'Inactivas en el minilote'} value={`${current.inactiveBatch} / ${UNITS}`} />
+        <Readout label={en ? 'Training loss' : 'Pérdida en entrenamiento'} value={num(current.loss, 4)} />
+        {run.diverged && <Readout label={en ? 'Simulation interrupted' : 'Simulación interrumpida'} value={en ? 'numerical divergence' : 'divergencia numérica'} />}
       </>}
     >
-      <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem', margin: '0.5rem 0.25rem' }}>Cada fila es una neurona y cada columna es un estado, cada 5 pasos. La línea marca el paso seleccionado.</div>
-      <svg viewBox="0 0 410 256" preserveAspectRatio="none" role="img" aria-label="Mapa de actividad de 64 neuronas durante el entrenamiento" style={{ width: '100%', height: 256, display: 'block' }}>
+      <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem', margin: '0.5rem 0.25rem' }}>{en ? 'Each row is a neuron and each column a state, every 5 steps. The line marks the selected step.' : 'Cada fila es una neurona y cada columna es un estado, cada 5 pasos. La línea marca el paso seleccionado.'}</div>
+      <svg viewBox="0 0 410 256" preserveAspectRatio="none" role="img" aria-label={en ? 'Activity map of 64 neurons during training' : 'Mapa de actividad de 64 neuronas durante el entrenamiento'} style={{ width: '100%', height: 256, display: 'block' }}>
         {run.frames.flatMap((frame, t) => frame.status.map((status, j) => <rect key={`${t}-${j}`} x={t * 10} y={j * 4} width={10} height={4} fill={COLORS[status]} />))}
         <line x1={index * 10 + 5} x2={index * 10 + 5} y1={0} y2={256} stroke="var(--ink)" strokeWidth={1.5} />
       </svg>
       <Legend items={[
-        { label: 'Activa en el minilote', color: COLORS[0], kind: 'area' },
-        { label: 'Inactiva en ese minilote', color: COLORS[1], kind: 'area' },
-        { label: 'Inactiva en todo el conjunto', color: COLORS[2], kind: 'area' },
+        { label: en ? 'Active in minibatch' : 'Activa en el minilote', color: COLORS[0], kind: 'area' },
+        { label: en ? 'Inactive in that minibatch' : 'Inactiva en ese minilote', color: COLORS[1], kind: 'area' },
+        { label: en ? 'Inactive across dataset' : 'Inactiva en todo el conjunto', color: COLORS[2], kind: 'area' },
       ]} />
-      <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem', margin: '0.8rem 0.25rem 0' }}>Fracción inactiva, sobre 64 neuronas</div>
-      <Plot x={[0, 200]} y={[0, 1]} equal={false} height={narrow ? 160 : 180} grid="major" ariaLabel="Fracción de unidades inactivas por paso">
+      <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem', margin: '0.8rem 0.25rem 0' }}>{en ? 'Inactive fraction among 64 neurons' : 'Fracción inactiva, sobre 64 neuronas'}</div>
+      <Plot x={[0, 200]} y={[0, 1]} equal={false} height={narrow ? 160 : 180} grid="major" ariaLabel={en ? 'Fraction of inactive units per step' : 'Fracción de unidades inactivas por paso'}>
         <Curve points={batchCurve} color="var(--ink-3)" width={1.5} />
         <Curve points={deadCurve} color="var(--viz-8)" width={2.5} />
       </Plot>
-      <div style={{ color: 'var(--ink-2)', fontSize: '0.75rem', textAlign: 'center', marginTop: '0.5rem' }}>Pasos de entrenamiento</div>
+      <div style={{ color: 'var(--ink-2)', fontSize: '0.75rem', textAlign: 'center', marginTop: '0.5rem' }}>{en ? 'Training steps' : 'Pasos de entrenamiento'}</div>
       <p style={{ color: 'var(--ink-2)', fontSize: '0.875rem', lineHeight: 1.5 }}>
-        Se entrena una red 1 → 64 → 1 para aproximar sin(πx), con 128 entradas fijas entre −1 y 1, lotes de 16, pérdida cuadrática media dividida por 2 y SGD. El minilote mostrado es el usado en el último paso, evaluado después de la actualización; en el paso 0 se muestra el primero. La curva gris incluye las rojas. Aquí hay {pct(current.dead / UNITS, 1)} inactivas en todo el conjunto.
+        {en ? 'A 1 → 64 → 1 network is trained to approximate sin(πx), with 128 fixed inputs between −1 and 1, batches of 16, mean squared loss divided by 2, and SGD. The displayed minibatch was used in the last step and evaluated after the update; at step 0 the first is shown. The gray curve includes the red units. Currently ' : 'Se entrena una red 1 → 64 → 1 para aproximar sin(πx), con 128 entradas fijas entre −1 y 1, lotes de 16, pérdida cuadrática media dividida por 2 y SGD. El minilote mostrado es el usado en el último paso, evaluado después de la actualización; en el paso 0 se muestra el primero. La curva gris incluye las rojas. Aquí hay '}{pct(current.dead / UNITS, 1)}{en ? ' are inactive across the dataset.' : ' inactivas en todo el conjunto.'}
       </p>
       <p style={{ color: 'var(--ink-2)', fontSize: '0.875rem', lineHeight: 1.5 }}>
-        Para esta primera capa, con entradas fijas, SGD sin momento ni regularización y derivada cero en el codo, una neurona roja no vuelve a actualizar sus pesos entrantes ni su bias: seguirá inactiva en este conjunto. Un minilote gris puede dejar de serlo. Esto no garantiza inactividad para entradas fuera de [−1, 1], ni con otros optimizadores o entradas aprendidas. La semilla es 42 y al cambiar controles se repite la misma secuencia de lotes.
+        {en ? 'For this first layer, with fixed inputs, SGD without momentum or regularization and zero derivative at the corner, a red neuron no longer updates its incoming weights or bias: it remains inactive on this dataset. A gray minibatch can become active again. This does not guarantee inactivity for inputs outside [−1, 1], or with other optimizers or learned inputs. The seed is 42 and changing controls repeats the same batch sequence.' : 'Para esta primera capa, con entradas fijas, SGD sin momento ni regularización y derivada cero en el codo, una neurona roja no vuelve a actualizar sus pesos entrantes ni su bias: seguirá inactiva en este conjunto. Un minilote gris puede dejar de serlo. Esto no garantiza inactividad para entradas fuera de [−1, 1], ni con otros optimizadores o entradas aprendidas. La semilla es 42 y al cambiar controles se repite la misma secuencia de lotes.'}
       </p>
     </Widget>
   );

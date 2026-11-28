@@ -19,7 +19,8 @@ const NF = STEPS / FRAME + 1;
 const START: P2 = [-0.95, 0.42];
 type Field = 'L' | 'sam';
 
-export default function SamPerturbation() {
+export default function SamPerturbation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [rho, setRho] = useState(0.25);
   const [sigma, setSigma] = useState(1);
   const [seed, setSeed] = useState(2);
@@ -65,7 +66,7 @@ export default function SamPerturbation() {
 
   const endSGD = trajSGD[trajSGD.length - 1];
   const endSAM = trajSAM[trajSAM.length - 1];
-  const name = (b: 'A' | 'B' | '?') => (b === 'A' ? 'afilado (A)' : b === 'B' ? 'plano (B)' : 'atrapado en la cresta');
+  const name = (b: 'A' | 'B' | '?') => (b === 'A' ? (en ? 'sharp (A)' : 'afilado (A)') : b === 'B' ? (en ? 'flat (B)' : 'plano (B)') : (en ? 'stuck on ridge' : 'atrapado en la cresta'));
 
   const fSam = useCallback((x: number, y: number) => ballMax(x, y, rho, 20, 2).val, [rho]);
   const fField = field === 'L' ? loss : fSam;
@@ -73,6 +74,15 @@ export default function SamPerturbation() {
   const color = useCallback((v: number) => ramp(stops, (v + 0.05) / 0.95), [stops]);
   const levels = useMemo(() => [-0.03, 0.02, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8], []);
 
+  const statusEn = (() => {
+    if (!mounted) return null;
+    const bs = basin(endSAM);
+    if (rho === 0) return { tone: 'info' as const, text: 'With $\\rho = 0$, SAM is SGD: the trajectories coincide. Increase $\\rho$.' };
+    if (bs === 'B' && basin(endSGD) === 'A') return { tone: 'good' as const, text: `With the same noise, SGD stays in the hole ($\\lambda_{\\max} = ${num(lamMax(endSGD[0], endSGD[1]), 1)}$) and SAM ends in the wide bowl ($\\lambda_{\\max} = ${num(lamMax(endSAM[0], endSAM[1]), 2)}$), even though the loss there is larger.` };
+    if (bs === '?') return { tone: 'warn' as const, text: 'SAM escaped the hole but oscillates at its edge: the normalized perturbation repeatedly crosses the ridge. It remains near a saddle of $L$, which SAM dynamics can turn into an attractor (Kim et al., 2023). More noise breaks this.' };
+    if (bs === 'A') return { tone: 'info' as const, text: 'SAM stayed in the hole: with small $\\rho$ the ball fits inside and SAM sees a region almost as curved as SGD does; with little noise the perturbation is also insufficient to escape. Try $\\rho = 0.25$ and $\\sigma = 1$.' };
+    return { tone: 'info' as const, text: 'Both trajectories end in the wide bowl: here noise alone was enough to remove SGD from the hole.' };
+  })();
   const status = (() => {
     if (!mounted) return null;
     const bs = basin(endSAM);
@@ -85,6 +95,7 @@ export default function SamPerturbation() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setRho(0.25);
         setSigma(1);
@@ -93,34 +104,34 @@ export default function SamPerturbation() {
         setField('L');
         stepper.reset();
       }}
-      hint="Pulsa reproducir para recorrer la trayectoria de SAM; en cada paso ves la bola de radio $\rho$, la perturbación $\hat{\vb{\varepsilon}}$ y los dos gradientes. Arrastra el punto de partida."
+      hint={en ? "Press play to follow the SAM trajectory; each step shows the ball of radius $\\rho$, the perturbation $\\hat{\\vb{\\varepsilon}}$ and both gradients. Drag the starting point." : "Pulsa reproducir para recorrer la trayectoria de SAM; en cada paso ves la bola de radio $\\rho$, la perturbación $\\hat{\\vb{\\varepsilon}}$ y los dos gradientes. Arrastra el punto de partida."}
       controls={
         <>
-          <Slider label="Radio $\rho$" value={rho} min={0} max={0.4} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Slider label="Ruido del minilote $\sigma$" value={sigma} min={0} max={2} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Segmented<Field> label="Color del plano" value={field} onChange={setField} options={[{ value: 'L', label: '$L(\\vb{w})$' }, { value: 'sam', label: '$\\max_{\\norm{\\vb{\\varepsilon}} \\le \\rho} L$' }]} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra semilla de ruido</Button>
+          <Slider label={en ? "Radius $\\rho$" : "Radio $\\rho$"} value={rho} min={0} max={0.4} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Minibatch noise $\\sigma$" : "Ruido del minilote $\\sigma$"} value={sigma} min={0} max={2} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Segmented<Field> label={en ? "Plane color" : "Color del plano"} value={field} onChange={setField} options={[{ value: 'L', label: '$L(\\vb{w})$' }, { value: 'sam', label: '$\\max_{\\norm{\\vb{\\varepsilon}} \\le \\rho} L$' }]} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another noise seed' : 'Otra semilla de ruido'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Paso $k$" value={String(k)} />
+          <Readout label={en ? "Step $k$" : "Paso $k$"} value={String(k)} />
           <Readout label="$L(\vb{w}_k)$" value={fmtLoss(loss(w[0], w[1]))} />
-          <Readout label="$L(\vb{w}_k + \hat{\vb{\varepsilon}})$, primer orden" value={fmtLoss(loss(wp[0], wp[1]))} color="var(--viz-5)" />
+          <Readout label={en ? "$L(\\vb{w}_k + \\hat{\\vb{\\varepsilon}})$, first order" : "$L(\\vb{w}_k + \\hat{\\vb{\\varepsilon}})$, primer orden"} value={fmtLoss(loss(wp[0], wp[1]))} color="var(--viz-5)" />
           <Readout label="$\max_{\norm{\vb{\varepsilon}} \le \rho} L(\vb{w}_k + \vb{\varepsilon})$" value={fmtLoss(bm.val)} />
-          <Readout label="Ángulo entre $\hat{\vb{\varepsilon}}$ y el maximizador exacto" value={`${num(angle, 1)}°`} />
-          <Readout label="Final de SGD" value={mounted ? name(basin(endSGD)) : '…'} color="var(--viz-2)" />
-          <Readout label="Final de SAM" value={mounted ? name(basin(endSAM)) : '…'} color="var(--viz-1)" emphasis />
-          <Readout label="En 20 semillas acaban en el plano" value={stats ? `SAM ${stats.sam}, SGD ${stats.sgd}` : '…'} />
-          {status && (
-            <Callout tone={status.tone}>
-              <RichText text={status.text} />
+          <Readout label={en ? "Angle between $\\hat{\\vb{\\varepsilon}}$ and the exact maximizer" : "Ángulo entre $\\hat{\\vb{\\varepsilon}}$ y el maximizador exacto"} value={`${num(angle, 1)}°`} />
+          <Readout label={en ? "SGD endpoint" : "Final de SGD"} value={mounted ? name(basin(endSGD)) : '…'} color="var(--viz-2)" />
+          <Readout label={en ? "SAM endpoint" : "Final de SAM"} value={mounted ? name(basin(endSAM)) : '…'} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Ending in flat basin across 20 seeds" : "En 20 semillas acaban en el plano"} value={stats ? `SAM ${stats.sam}, SGD ${stats.sgd}` : '…'} />
+          {(en ? statusEn : status) && (
+            <Callout tone={(en ? statusEn : status)!.tone}>
+              <RichText text={(en ? statusEn : status)!.text} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-1.9, 1.9]} y={[-1.35, 1.45]} height={narrow ? 300 : 400} grid={false} ticks={!narrow} xStep={0.5} yStep={0.5} ariaLabel="Pérdida 2D con un mínimo afilado y otro plano, trayectorias de SGD y SAM y la bola de perturbación">
+      <Plot x={[-1.9, 1.9]} y={[-1.35, 1.45]} height={narrow ? 300 : 400} grid={false} ticks={!narrow} xStep={0.5} yStep={0.5} ariaLabel={en ? "2D loss with sharp and flat minima, SGD and SAM trajectories and perturbation ball" : "Pérdida 2D con un mínimo afilado y otro plano, trayectorias de SGD y SAM y la bola de perturbación"}>
         {mounted && <HeatmapImage f={fField} color={color} resolution={narrow ? 90 : 120} />}
         <Contours f={fField} levels={levels} color="var(--viz-surface)" width={0.8} resolution={narrow ? 70 : 90} />
         <Curve points={trajSGD.filter((_, i) => i % 2 === 0)} color="var(--viz-2)" width={1.5} opacity={0.9} />
@@ -128,8 +139,8 @@ export default function SamPerturbation() {
         <Curve points={trajSAM.filter((_, i) => i % 2 === 0 && i >= k)} color="var(--viz-1)" width={1} opacity={0.35} />
         <PointMark at={A} color="var(--ink)" r={3.5} />
         <PointMark at={B} color="var(--ink)" r={3.5} />
-        <PlotText at={A} offset={[0, -36]}>A, afilado</PlotText>
-        <PlotText at={B} offset={[0, 18]}>B, plano</PlotText>
+        <PlotText at={A} offset={[0, -36]}>{en ? 'A, sharp' : 'A, afilado'}</PlotText>
+        <PlotText at={B} offset={[0, 18]}>{en ? 'B, flat' : 'B, plano'}</PlotText>
         {rho > 0 && <MathCircle center={w as Vec2} r={rho} color="var(--viz-5)" width={1.5} fill="var(--viz-5)" fillOpacity={0.1} />}
         {rho > 0 && <Arrow from={w as Vec2} to={wp} color="var(--viz-5)" width={2} />}
         {rho > 0 && <PointMark at={bm.at as Vec2} color="var(--viz-8)" r={4.5} hollow />}
@@ -143,23 +154,23 @@ export default function SamPerturbation() {
           }}
           color="var(--ink-2)"
           r={6}
-          name="punto de partida"
+          name={en ? "starting point" : "punto de partida"}
         />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
-        <Player stepper={stepper} label={(s) => `paso ${Math.min(s * FRAME, STEPS)} de ${STEPS}`} />
+        <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${Math.min(s * FRAME, STEPS)} ${en ? 'of' : 'de'} ${STEPS}`} />
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'SGD y su dirección $-\\nabla L(\\vb{w})$', color: 'var(--viz-2)', kind: 'arrow' },
-            { label: 'SAM y su dirección $-\\nabla L(\\vb{w} + \\hat{\\vb{\\varepsilon}})$', color: 'var(--viz-1)', kind: 'arrow' },
-            { label: 'bola de radio $\\rho$ y $\\hat{\\vb{\\varepsilon}} = \\rho\\,\\vb{g}/\\norm{\\vb{g}}$', color: 'var(--viz-5)', kind: 'arrow' },
-            { label: 'máximo exacto en la bola', color: 'var(--viz-8)', kind: 'dot' },
+            { label: en ? 'SGD and its direction $-\\nabla L(\\vb{w})$' : 'SGD y su dirección $-\\nabla L(\\vb{w})$', color: 'var(--viz-2)', kind: 'arrow' },
+            { label: en ? 'SAM and its direction $-\\nabla L(\\vb{w} + \\hat{\\vb{\\varepsilon}})$' : 'SAM y su dirección $-\\nabla L(\\vb{w} + \\hat{\\vb{\\varepsilon}})$', color: 'var(--viz-1)', kind: 'arrow' },
+            { label: en ? 'ball of radius $\\rho$ and $\\hat{\\vb{\\varepsilon}} = \\rho\\,\\vb{g}/\\norm{\\vb{g}}$' : 'bola de radio $\\rho$ y $\\hat{\\vb{\\varepsilon}} = \\rho\\,\\vb{g}/\\norm{\\vb{g}}$', color: 'var(--viz-5)', kind: 'arrow' },
+            { label: en ? 'exact maximum in the ball' : 'máximo exacto en la bola', color: 'var(--viz-8)', kind: 'dot' },
           ]}
         />
         <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-          <RichText text={`$\\eta = ${ETA}$, ${STEPS} pasos; mínimo afilado: $L = -0.043$, $\\lambda_{\\max} \\approx 20$; mínimo plano: $L = 0$, $\\lambda_{\\max} = 0.9$.`} />
+          <RichText text={`$\\eta = ${ETA}$, ${STEPS} ${en ? 'steps; sharp minimum' : 'pasos; mínimo afilado'}: $L = -0.043$, $\\lambda_{\\max} \\approx 20$; ${en ? 'flat minimum' : 'mínimo plano'}: $L = 0$, $\\lambda_{\\max} = 0.9$.`} />
         </div>
       </div>
     </Widget>

@@ -1,5 +1,7 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, BarChart, Readout, rng, num } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 
 type Scheme = 'multinomial' | 'stratified' | 'systematic';
 
@@ -35,21 +37,22 @@ function experiment(first: number, seed: number) {
 }
 
 /** Compara la varianza de copias para un mismo vector de pesos y tres remuestreos. */
-export default function ResamplingSchemes() {
+export default function ResamplingSchemes({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [first, setFirst] = useState(0.5);
   const [particle, setParticle] = useState(1);
   const result = useMemo(() => experiment(first, 2026), [first]);
   const i = particle - 1;
   return (
-    <Widget layout="bottom" hint="Cambia el peso y la partícula; cada barra resume 1000 remuestreos con semilla fija." onReset={() => { setFirst(0.5); setParticle(1); }}
-      controls={<><Slider label="Peso de la primera partícula" min={0.1} max={0.9} step={0.05} value={first} onChange={setFirst} />
-        <Slider label="Partícula observada" min={1} max={4} step={1} value={particle} onChange={setParticle} /></>}
-      readouts={<><Readout label="Peso de la partícula" value={num(result.weights[i], 3)} /><Readout label="Copias esperadas" value={num(4 * result.weights[i], 3)} /></>}>
+    <Widget locale={localeOverride} layout="bottom" hint={en?'Change the weight and particle; each bar summarizes 1000 resamples with a fixed seed.':'Cambia el peso y la partícula; cada barra resume 1000 remuestreos con semilla fija.'} onReset={() => { setFirst(0.5); setParticle(1); }}
+      controls={<><Slider label={en?'First particle weight':'Peso de la primera partícula'} min={0.1} max={0.9} step={0.05} value={first} onChange={setFirst} />
+        <Slider label={en?'Observed particle':'Partícula observada'} min={1} max={4} step={1} value={particle} onChange={setParticle} /></>}
+      readouts={<><Readout label={en?'Particle weight':'Peso de la partícula'} value={num(result.weights[i], 3)} /><Readout label={en?'Expected copies':'Copias esperadas'} value={num(4 * result.weights[i], 3)} /></>}>
       <BarChart data={[
         { label: 'Multinomial', value: result.variance[0][i] },
-        { label: 'Estratificado', value: result.variance[1][i] },
-        { label: 'Sistemático', value: result.variance[2][i] },
-      ]} y={{ label: 'Varianza de copias' }} />
+        { label: en?'Stratified':'Estratificado', value: result.variance[1][i] },
+        { label: en?'Systematic':'Sistemático', value: result.variance[2][i] },
+      ]} y={{ label: en?'Copy variance':'Varianza de copias' }} />
     </Widget>
   );
 }

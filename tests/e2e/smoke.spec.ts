@@ -37,7 +37,7 @@ test('el buscador encuentra conceptos', async ({ page, isMobile }) => {
   test.skip(isMobile, 'atajo de teclado de escritorio');
   await page.goto('/', { waitUntil: 'networkidle' });
   await page.keyboard.press('Control+k');
-  await page.getByRole('dialog').getByRole('textbox').fill('svd');
+  await page.getByRole('dialog').getByRole('combobox').fill('svd');
   await expect(page.getByRole('option').first()).toBeVisible();
 });
 

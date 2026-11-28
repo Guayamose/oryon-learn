@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, RichText, Legend, Player, useStepper, useWidth, useNarrow, num, fmtBytes, r2 } from '@/widgets/kit';
 import { gotoBlocks, gotoTraffic } from './lib';
@@ -17,7 +18,8 @@ const ORDER: Lvl[] = ['jc', 'pc', 'ic', 'jr', 'ir'];
 const LVL_LABEL: Record<Lvl, string> = { jc: 'Bucle 5 · jc', pc: 'Bucle 4 · pc', ic: 'Bucle 3 · ic', jr: 'Bucle 2 · jr', ir: 'Bucle 1 · ir' };
 const COL = { B: 'var(--viz-3)', A: 'var(--viz-2)', L1: 'var(--viz-7)', C: 'var(--viz-5)' };
 
-export default function GotoGemm() {
+export default function GotoGemm({ locale = 'es' }: { locale?: Locale }) {
+  const loc = (es: string, en: string) => locale === 'en' ? en : es;
   const [dtype, setDtype] = useState<'f32' | 'f64'>('f32');
   const [L1k, setL1k] = useState(48);
   const [L2k, setL2k] = useState(2048);
@@ -109,7 +111,7 @@ export default function GotoGemm() {
   const mkX = r2((Wd - (nr * cellW + 46)) / 2) + 46;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setDtype('f32');
@@ -120,13 +122,13 @@ export default function GotoGemm() {
         setLvl('pc');
         setIdx({ jc: 0, pc: 2, ic: 1, jr: 0, ir: 0 });
       }}
-      hint="Elige qué bucle avanzar y reprodúcelo. Después encoge las cachés: los bloques se achican y crece el número de veces que se relee C o A."
+      hint={loc("Elige qué bucle avanzar y reprodúcelo. Después encoge las cachés: los bloques se achican y crece el número de veces que se relee C o A.", "Choose which loop to advance and play it. Then shrink the caches: blocks shrink and C or A must be reread more often.")}
       controls={
         <>
-          <Segmented label="Bucle que avanzas" value={lvl} options={ORDER.map((l) => ({ value: l, label: narrow ? l : LVL_LABEL[l] }))} onChange={setLvl} />
-          <Player stepper={stepper} label={(k) => `${lvl} = ${k} de ${counts[lvl]}`} />
+          <Segmented label={loc("Bucle que avanzas", "Loop to advance")} value={lvl} options={ORDER.map((l) => ({ value: l, label: narrow ? l : locale === 'en' ? LVL_LABEL[l].replace('Bucle', 'Loop') : LVL_LABEL[l] }))} onChange={setLvl} />
+          <Player stepper={stepper} label={(k) => `${lvl} = ${k} ${loc('de', 'of')} ${counts[lvl]}`} />
           <Segmented
-            label="Tipo (micronúcleo)"
+            label={loc("Tipo (micronúcleo)", "Type (microkernel)")}
             value={dtype}
             options={[
               { value: 'f32', label: 'float32 · 6 × 16' },
@@ -134,26 +136,26 @@ export default function GotoGemm() {
             ]}
             onChange={setDtype}
           />
-          <Slider label="L1 por núcleo (KiB)" value={L1k} min={16} max={64} step={8} onChange={setL1k} format={(v) => `${v}`} />
-          <Slider label="L2 por núcleo (KiB)" value={L2k} min={256} max={4096} step={256} onChange={setL2k} format={(v) => `${v}`} />
+          <Slider label={loc("L1 por núcleo (KiB)", "L1 per core (KiB)")} value={L1k} min={16} max={64} step={8} onChange={setL1k} format={(v) => `${v}`} />
+          <Slider label={loc("L2 por núcleo (KiB)", "L2 per core (KiB)")} value={L2k} min={256} max={4096} step={256} onChange={setL2k} format={(v) => `${v}`} />
           <Slider label="L3 (MiB)" value={L3m} min={2} max={64} step={1} onChange={setL3m} format={(v) => `${v}`} />
-          <Slider label="Tamaño $N$ (m = n = k)" value={N} min={1024} max={8192} step={512} onChange={setN} format={(v) => `${v}`} />
+          <Slider label={loc("Tamaño $N$ (m = n = k)", "Size $N$ (m = n = k)")} value={N} min={1024} max={8192} step={512} onChange={setN} format={(v) => `${v}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Bloques $k_c \cdot m_c \cdot n_c$" value={`${kc} · ${mc} · ${nc}`} emphasis />
-          <Readout label="$\tilde{\mat{B}}$ ($k_c \times n_c$) en L3" value={`${fmtBytes(kc * nc * s)} de ${L3m} MiB`} color={COL.B} />
-          <Readout label="$\tilde{\mat{A}}$ ($m_c \times k_c$) en L2" value={`${fmtBytes(mc * kc * s)} de ${fmtBytes(L2k * 1024)}`} color={COL.A} />
-          <Readout label="Microtira de $\tilde{\mat{B}}$ ($k_c \times n_r$) en L1" value={`${fmtBytes(kc * nr * s)} de ${L1k} KiB`} color={COL.L1} />
-          <Readout label="Accesos a memoria por elemento" value={`A ${tr.perA} · B 1 · C ${tr.perC} + ${tr.perC}`} />
-          <Readout label="Intensidad: este esquema · ideal" value={`${num(flops / bytes, 0)} · ${num(ideal, 0)} flop/B`} />
-          <Readout label="Registros ymm del micronúcleo" value={`${(mr * nr) / Wv + nr / Wv + 1} de 16`} />
+          <Readout label={loc("Bloques $k_c \\cdot m_c \\cdot n_c$", "Blocks $k_c \\cdot m_c \\cdot n_c$")} value={`${kc} · ${mc} · ${nc}`} emphasis />
+          <Readout label={loc("$\\tilde{\\mat{B}}$ ($k_c \\times n_c$) en L3", "$\\tilde{\\mat{B}}$ ($k_c \\times n_c$) in L3")} value={`${fmtBytes(kc * nc * s)} ${loc('de', 'of')} ${L3m} MiB`} color={COL.B} />
+          <Readout label={loc("$\\tilde{\\mat{A}}$ ($m_c \\times k_c$) en L2", "$\\tilde{\\mat{A}}$ ($m_c \\times k_c$) in L2")} value={`${fmtBytes(mc * kc * s)} ${loc('de', 'of')} ${fmtBytes(L2k * 1024)}`} color={COL.A} />
+          <Readout label={loc("Microtira de $\\tilde{\\mat{B}}$ ($k_c \\times n_r$) en L1", "Micro-panel of $\\tilde{\\mat{B}}$ ($k_c \\times n_r$) in L1")} value={`${fmtBytes(kc * nr * s)} ${loc('de', 'of')} ${L1k} KiB`} color={COL.L1} />
+          <Readout label={loc("Accesos a memoria por elemento", "Memory accesses per element")} value={`A ${tr.perA} · B 1 · C ${tr.perC} + ${tr.perC}`} />
+          <Readout label={loc("Intensidad: este esquema · ideal", "Intensity: this scheme · ideal")} value={`${num(flops / bytes, 0)} · ${num(ideal, 0)} flop/B`} />
+          <Readout label={loc("Registros ymm del micronúcleo", "Microkernel ymm registers")} value={`${(mr * nr) / Wv + nr / Wv + 1} ${loc('de', 'of')} 16`} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${Wd} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label="Matrices A, B y C con los bloques empaquetados resaltados">
+        <svg viewBox={`0 0 ${Wd} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label={loc("Matrices A, B y C con los bloques empaquetados resaltados", "Matrices A, B and C with packed blocks highlighted")}>
           {/* marcos */}
           {[
             { o: A0, t: `A (${N} × ${N})` },
@@ -195,16 +197,16 @@ export default function GotoGemm() {
             <text x={x0} y={r2(14 + S / 2)} style={{ fill: 'var(--ink-2)', font: '400 11px var(--font-sans)' }}>
               <tspan x={x0} dy={0}>{`jc = ${jc} · pc = ${pc} · ic = ${ic}`}</tspan>
               <tspan x={x0} dy={16}>{`jr = ${jr} · ir = ${ir}`}</tspan>
-              <tspan x={x0} dy={22} style={{ fill: 'var(--ink-3)' }}>{`C se ha leído y escrito`}</tspan>
-              <tspan x={x0} dy={15} style={{ fill: 'var(--ink-3)' }}>{`${pc + 1} de ${counts.pc} veces`}</tspan>
+              <tspan x={x0} dy={22} style={{ fill: 'var(--ink-3)' }}>{loc('C se ha leído y escrito', 'C has been read and written')}</tspan>
+              <tspan x={x0} dy={15} style={{ fill: 'var(--ink-3)' }}>{`${pc + 1} ${loc('de', 'of')} ${counts.pc} ${loc('veces', 'times')}`}</tspan>
             </text>
           )}
         </svg>
         {/* micronúcleo */}
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0' }}>
-          <RichText text={String.raw`Micronúcleo $${mr} \times ${nr}$: para $p = 0, \dots, ${kcEff - 1}$, $c_{ij} \mathrel{+}= \tilde a_{ip}\,\tilde b_{pj}$. Cada recuadro es un registro ymm de ${Wv} ${dtype === 'f32' ? 'float32' : 'float64'}: en cada $p$, una FMA por recuadro de $\mat{C}$.`} />
+          <RichText text={locale === 'en' ? String.raw`Microkernel $${mr} \times ${nr}$: for $p = 0, \dots, ${kcEff - 1}$, $c_{ij} \mathrel{+}= \tilde a_{ip}\,\tilde b_{pj}$. Each box is a ymm register of ${Wv} ${dtype === 'f32' ? 'float32' : 'float64'} values: at each $p$, one FMA per $\mat{C}$ box.` : String.raw`Micronúcleo $${mr} \times ${nr}$: para $p = 0, \dots, ${kcEff - 1}$, $c_{ij} \mathrel{+}= \tilde a_{ip}\,\tilde b_{pj}$. Cada recuadro es un registro ymm de ${Wv} ${dtype === 'f32' ? 'float32' : 'float64'}: en cada $p$, una FMA por recuadro de $\mat{C}$.`} />
         </div>
-        <svg viewBox={`0 0 ${Wd} ${mkH}`} width="100%" height={mkH} style={{ display: 'block', marginTop: 4 }} role="img" aria-label="Micronúcleo: tesela de C en registros, columna de A difundida y fila de B">
+        <svg viewBox={`0 0 ${Wd} ${mkH}`} width="100%" height={mkH} style={{ display: 'block', marginTop: 4 }} role="img" aria-label={loc("Micronúcleo: tesela de C en registros, columna de A difundida y fila de B", "Microkernel: C tile in registers, broadcast A column and B row")}>
           {/* fila de B */}
           {Array.from({ length: nr }, (_, j) => (
             <rect key={`b${j}`} x={r2(mkX + j * cellW)} y={6} width={r2(cellW - 2)} height={r2(cellW - 2)} rx={2} fill={COL.L1} fillOpacity={0.6} />
@@ -232,15 +234,15 @@ export default function GotoGemm() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: String.raw`$\tilde{\mat{B}}$ empaquetado: L3`, color: COL.B, kind: 'area' },
-            { label: String.raw`$\tilde{\mat{A}}$ empaquetado: L2`, color: COL.A, kind: 'area' },
-            { label: String.raw`microtira de $\tilde{\mat{B}}$: L1`, color: COL.L1, kind: 'area' },
-            { label: 'tesela de C: registros (más oscuro, más pasadas acumuladas)', color: COL.C, kind: 'area' },
+            { label: locale === 'en' ? String.raw`$\tilde{\mat{B}}$ packed: L3` : String.raw`$\tilde{\mat{B}}$ empaquetado: L3`, color: COL.B, kind: 'area' },
+            { label: locale === 'en' ? String.raw`$\tilde{\mat{A}}$ packed: L2` : String.raw`$\tilde{\mat{A}}$ empaquetado: L2`, color: COL.A, kind: 'area' },
+            { label: locale === 'en' ? String.raw`micro-panel of $\tilde{\mat{B}}$: L1` : String.raw`microtira de $\tilde{\mat{B}}$: L1`, color: COL.L1, kind: 'area' },
+            { label: loc("tesela de C: registros (más oscuro, más pasadas acumuladas)", "C tile: registers (darker means more accumulated passes)"), color: COL.C, kind: 'area' },
           ]}
         />
       </div>
       <div style={{ font: '400 0.78rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-        <RichText text="Reglas de bloque del modelo: la microtira de $\tilde{\mat{B}}$ ocupa la mitad de L1, $\tilde{\mat{A}}$ la mitad de L2 y $\tilde{\mat{B}}$ la mitad de L3." />
+        <RichText text={loc("Reglas de bloque del modelo: la microtira de $\\tilde{\\mat{B}}$ ocupa la mitad de L1, $\\tilde{\\mat{A}}$ la mitad de L2 y $\\tilde{\\mat{B}}$ la mitad de L3.", "Model block rules: the $\\tilde{\\mat{B}}$ micro-panel occupies half of L1, $\\tilde{\\mat{A}}$ half of L2 and $\\tilde{\\mat{B}}$ half of L3.")} />
       </div>
     </Widget>
   );

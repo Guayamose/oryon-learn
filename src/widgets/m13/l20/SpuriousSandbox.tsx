@@ -30,7 +30,7 @@ function Points({ pts }: { pts: Pt[] }) {
   );
 }
 
-function Bars({ rows }: { rows: { name: string; color: string; worst: number; test: number; train: number }[] }) {
+function Bars({ rows, en }: { rows: { name: string; color: string; worst: number; test: number; train: number }[]; en: boolean }) {
   const pctW = (v: number) => `${(100 * Math.max(0, Math.min(1, v))).toFixed(2)}%`;
   return (
     <div style={{ display: 'grid', gap: '0.7rem', fontSize: '0.82rem', minWidth: 0 }}>
@@ -40,9 +40,9 @@ function Bars({ rows }: { rows: { name: string; color: string; worst: number; te
             <span style={{ color: r.color }}>{r.name}</span>
           </div>
           {[
-            { label: 'peor grupo', v: r.worst, op: 1 },
-            { label: 'entorno de test', v: r.test, op: 0.55 },
-            { label: 'entrenamiento', v: r.train, op: 0.25 },
+            { label: en ? 'worst group' : 'peor grupo', v: r.worst, op: 1 },
+            { label: en ? 'test environment' : 'entorno de test', v: r.test, op: 0.55 },
+            { label: en ? 'training' : 'entrenamiento', v: r.train, op: 0.25 },
           ].map((b) => (
             <div key={b.label} style={{ display: 'grid', gridTemplateColumns: '6.6rem minmax(0, 1fr) 3.4rem', alignItems: 'center', gap: 6, marginTop: 3 }}>
               <span style={{ color: 'var(--ink-2)' }}>{b.label}</span>
@@ -57,13 +57,14 @@ function Bars({ rows }: { rows: { name: string; color: string; worst: number; te
         </div>
       ))}
       <div style={{ color: 'var(--ink-3)', fontSize: '0.76rem' }}>
-        <RichText text={`Línea discontinua: ${pct(BAYES_INV, 1)}, el mejor clasificador que solo usa $x_c$ (igual en todos los grupos y entornos). Punteada: azar.`} />
+        <RichText text={en ? `Dashed line: ${pct(BAYES_INV, 1)}, the best classifier using only $x_c$ (equal across groups and environments). Dotted: chance.` : `Línea discontinua: ${pct(BAYES_INV, 1)}, el mejor clasificador que solo usa $x_c$ (igual en todos los grupos y entornos). Punteada: azar.`} />
       </div>
     </div>
   );
 }
 
-export default function SpuriousSandbox() {
+export default function SpuriousSandbox({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rho, setRho] = useState(0.9);
   const [gap, setGap] = useState(0.08);
@@ -94,6 +95,12 @@ export default function SpuriousSandbox() {
   else if (rho < 0.55) status = { tone: 'info', text: 'Con $\\rho \\approx 0.5$ el rasgo espurio no está correlacionado con la etiqueta: los tres métodos coinciden con el clasificador invariante.' };
   else if (Math.abs(ratio(fit.irm)) > 0.15) status = { tone: 'warn', text: `ERM pone un peso ${num(ratio(fit.erm), 2)} veces el causal sobre $x_s$. IRMv1 se queda a medio camino (${num(ratio(fit.irm), 2)}): con entornos tan parecidos o con $\\lambda$ pequeño, la penalización es casi plana cerca de la invariancia.` };
   else status = { tone: 'good', text: `ERM pone un peso ${num(ratio(fit.erm), 2)} veces el causal sobre $x_s$ y en el peor grupo acierta un ${pct(rows[0].worst, 1)}. Group DRO e IRMv1 casi anulan ese peso y se acercan al ${pct(BAYES_INV, 1)} del clasificador invariante.` };
+  if (en) {
+    if (gap < 0.005) status = { tone: 'warn', text: 'With $\\Delta = 0$ both environments are identical: the IRMv1 penalty vanishes at the ERM optimum, so IRMv1 cannot distinguish the spurious feature and returns ERM.' };
+    else if (rho < 0.55) status = { tone: 'info', text: 'With $\\rho \\approx 0.5$ the spurious feature is uncorrelated with the label, so all three methods match the invariant classifier.' };
+    else if (Math.abs(ratio(fit.irm)) > 0.15) status = { tone: 'warn', text: `ERM assigns $x_s$ ${num(ratio(fit.erm), 2)} times the causal weight. IRMv1 remains in between (${num(ratio(fit.irm), 2)}): with similar environments or small $\\lambda$, the penalty is nearly flat near invariance.` };
+    else status = { tone: 'good', text: `ERM assigns $x_s$ ${num(ratio(fit.erm), 2)} times the causal weight and achieves ${pct(rows[0].worst, 1)} worst-group accuracy. Group DRO and IRMv1 nearly eliminate that weight and approach the invariant classifier's ${pct(BAYES_INV, 1)}.` };
+  }
 
   return (
     <Widget
@@ -104,13 +111,13 @@ export default function SpuriousSandbox() {
         setLogLam(4);
         setShowTest(false);
       }}
-      hint="Sube $\rho$ y mira cómo gira la flecha de ERM hacia el rasgo espurio. Después reduce $\Delta$ a 0 y observa qué le pasa a IRMv1."
+      hint={en ? "Increase $\\rho$ and watch the ERM arrow turn toward the spurious feature. Then reduce $\\Delta$ to 0 and observe IRMv1." : "Sube $\\rho$ y mira cómo gira la flecha de ERM hacia el rasgo espurio. Después reduce $\\Delta$ a 0 y observa qué le pasa a IRMv1."}
       controls={
         <>
-          <Slider label="Correlación espuria en entrenamiento $\rho = P(a = y)$" value={rho} min={0.5} max={0.95} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />
-          <Slider label="Diferencia entre entornos $\Delta$" value={gap} min={0} max={0.1} step={0.01} onChange={setGap} format={(v) => `Δ = ${num(v, 2)}`} />
-          <Slider label="Penalización de IRMv1 $\lambda$" value={logLam} min={0} max={5} step={0.5} onChange={setLogLam} format={(v) => `10^${num(v, 1)}`} color={MODELS[2].color} />
-          <Toggle label="Mostrar el entorno de test (correlación invertida)" checked={showTest} onChange={setShowTest} />
+          <Slider label={en ? "Training spurious correlation $\\rho = P(a = y)$" : "Correlación espuria en entrenamiento $\\rho = P(a = y)$"} value={rho} min={0.5} max={0.95} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Difference between environments $\\Delta$" : "Diferencia entre entornos $\\Delta$"} value={gap} min={0} max={0.1} step={0.01} onChange={setGap} format={(v) => `Δ = ${num(v, 2)}`} />
+          <Slider label={en ? "IRMv1 penalty $\\lambda$" : "Penalización de IRMv1 $\\lambda$"} value={logLam} min={0} max={5} step={0.5} onChange={setLogLam} format={(v) => `10^${num(v, 1)}`} color={MODELS[2].color} />
+          <Toggle label={en ? "Show test environment (reversed correlation)" : "Mostrar el entorno de test (correlación invertida)"} checked={showTest} onChange={setShowTest} />
         </>
       }
       readouts={
@@ -118,8 +125,8 @@ export default function SpuriousSandbox() {
           {MODELS.map((m) => (
             <Readout key={m.key} label={`${m.name}: $w_s / w_c$`} value={num(ratio(fit[m.key] as W2), 3)} color={m.color} emphasis={m.key === 'erm'} />
           ))}
-          <Readout label="Penalización IRMv1 en su solución" value={fit.irmPen.toExponential(1).replace('-', '−')} color={MODELS[2].color} />
-          <Readout label="Group DRO: peso del grupo minoritario $q$" value={num(fit.q[1], 2)} color={MODELS[1].color} />
+          <Readout label={en ? "IRMv1 penalty at its solution" : "Penalización IRMv1 en su solución"} value={fit.irmPen.toExponential(1).replace('-', '−')} color={MODELS[2].color} />
+          <Readout label={en ? "Group DRO: minority-group weight $q$" : "Group DRO: peso del grupo minoritario $q$"} value={num(fit.q[1], 2)} color={MODELS[1].color} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -128,7 +135,7 @@ export default function SpuriousSandbox() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '1rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-3.4, 3.4]} y={[-2.4, 2.4]} equal={false} height={narrow ? 250 : 300} ticks xLabel="x_c (causal)" yLabel="x_s (espurio)" ariaLabel="Datos y fronteras de decisión de ERM, group DRO e IRMv1">
+          <Plot x={[-3.4, 3.4]} y={[-2.4, 2.4]} equal={false} height={narrow ? 250 : 300} ticks xLabel="x_c (causal)" yLabel={en ? "x_s (spurious)" : "x_s (espurio)"} ariaLabel={en ? "Data and decision boundaries of ERM, group DRO and IRMv1" : "Datos y fronteras de decisión de ERM, group DRO e IRMv1"}>
             <Points pts={pts} />
             <InfiniteLine point={[0, 0]} direction={[0, 1]} color="var(--ink-2)" dashed width={1.2} />
             {rows.map((r) => (
@@ -143,14 +150,14 @@ export default function SpuriousSandbox() {
               { label: '$y = +1$', color: C_POS, kind: 'dot' },
               { label: '$y = -1$', color: C_NEG, kind: 'dot' },
               ...MODELS.map((m) => ({ label: m.name, color: m.color, kind: 'arrow' as const })),
-              { label: `invariante ($w_s = 0$, $w_c = ${num(wInv, 2)}$)`, color: 'var(--ink-2)', kind: 'dash' as const },
+              { label: `${en ? 'invariant' : 'invariante'} ($w_s = 0$, $w_c = ${num(wInv, 2)}$)`, color: 'var(--ink-2)', kind: 'dash' as const },
             ]}
           />
           <div style={{ fontSize: '0.78rem', color: 'var(--ink-3)' }}>
-            <RichText text={showTest ? `Entorno de test: $P(a = y) = ${num(pTest, 2)}$.` : `Entornos de entrenamiento: $P(a = y) = ${num(p1, 2)}$ y $${num(p2, 2)}$ (130 puntos de cada uno, solo para dibujar).`} />
+            <RichText text={showTest ? `${en ? 'Test environment' : 'Entorno de test'}: $P(a = y) = ${num(pTest, 2)}$.` : en ? `Training environments: $P(a = y) = ${num(p1, 2)}$ and $${num(p2, 2)}$ (130 points each, for display only).` : `Entornos de entrenamiento: $P(a = y) = ${num(p1, 2)}$ y $${num(p2, 2)}$ (130 puntos de cada uno, solo para dibujar).`} />
           </div>
         </div>
-        <Bars rows={rows} />
+        <Bars rows={rows} en={en} />
       </div>
     </Widget>
   );

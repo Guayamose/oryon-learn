@@ -123,7 +123,9 @@ function Tag({ at, text, color }: { at: Vec2; text: string; color: string }) {
   );
 }
 
-export default function LpVertexWalker() {
+export default function LpVertexWalker({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetNames: Record<PresetKey, string> = { basic: 'One optimal vertex', edge: 'Cost parallel to a face', unbounded: 'Unbounded', infeasible: 'Infeasible' };
   const [preset, setPreset] = useState<PresetKey>('basic');
   const [hs, setHs] = useState<HalfPlane[]>(PRESETS.basic.hs());
   const [ang, setAng] = useState(PRESETS.basic.ang);
@@ -166,31 +168,31 @@ export default function LpVertexWalker() {
 
   const status =
     sol.status === 'infeasible'
-      ? { tone: 'warn' as const, text: 'Infactible: ningún punto cumple todas las restricciones a la vez. El valor óptimo es $+\\infty$.' }
+      ? { tone: 'warn' as const, text: en ? 'Infeasible: no point satisfies all constraints at once. The optimal value is $+\\infty$.' : 'Infactible: ningún punto cumple todas las restricciones a la vez. El valor óptimo es $+\\infty$.' }
       : sol.status === 'unbounded'
-        ? { tone: 'warn' as const, text: 'No acotado: $-\\vb{c}$ apunta por una dirección en la que la región no termina. El valor óptimo es $-\\infty$.' }
+        ? { tone: 'warn' as const, text: en ? 'Unbounded: $-\\vb{c}$ points in a direction where the region does not end. The optimal value is $-\\infty$.' : 'No acotado: $-\\vb{c}$ apunta por una dirección en la que la región no termina. El valor óptimo es $-\\infty$.' }
         : sol.opt.length >= 2
-          ? { tone: 'info' as const, text: 'Toda una arista es óptima: $\\vb{c}$ es perpendicular a ella y el solver devuelve solo uno de sus puntos.' }
+          ? { tone: 'info' as const, text: en ? 'An entire edge is optimal: $\\vb{c}$ is perpendicular to it and the solver returns only one of its points.' : 'Toda una arista es óptima: $\\vb{c}$ es perpendicular a ella y el solver devuelve solo uno de sus puntos.' }
           : sol.optRay
-            ? { tone: 'info' as const, text: 'El conjunto de óptimos es una semirrecta: el valor es finito aunque la región no esté acotada.' }
-            : { tone: 'good' as const, text: 'Óptimo único en un vértice: ahí se cruzan al menos dos restricciones.' };
+            ? { tone: 'info' as const, text: en ? 'The set of optima is a ray: the value is finite although the region is unbounded.' : 'El conjunto de óptimos es una semirrecta: el valor es finito aunque la región no esté acotada.' }
+            : { tone: 'good' as const, text: en ? 'Unique optimum at a vertex: at least two constraints intersect there.' : 'Óptimo único en un vértice: ahí se cruzan al menos dos restricciones.' };
 
-  const reading = sol.opt.length === 1 ? `(${num(sol.opt[0][0], 2)}, ${num(sol.opt[0][1], 2)})` : sol.opt.length === 2 ? 'toda la arista' : '-';
+  const reading = sol.opt.length === 1 ? `(${num(sol.opt[0][0], 2)}, ${num(sol.opt[0][1], 2)})` : sol.opt.length === 2 ? (en ? 'entire edge' : 'toda la arista') : '-';
 
   return (
     <Widget
       onReset={() => loadPreset(preset)}
-      hint="Arrastra las rectas (círculo numerado), gira cada una con el aro de su flecha y orienta el coste con el dial de abajo a la derecha."
+      hint={en ? 'Drag the lines (numbered circles), rotate each with its arrow ring, and orient the cost with the dial at bottom right.' : 'Arrastra las rectas (círculo numerado), gira cada una con el aro de su flecha y orienta el coste con el dial de abajo a la derecha.'}
       layout="bottom"
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? presetNames[k] : PRESETS[k].label }))}
             onChange={loadPreset}
           />
-          <ControlGroup title={`Restricción ${sel + 1}`}>
+          <ControlGroup title={`${en ? 'Constraint' : 'Restricción'} ${sel + 1}`}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               {hs.map((h, i) => (
                 <Button key={i} variant={i === sel ? 'primary' : 'default'} onClick={() => setSel(i)}>
@@ -198,29 +200,29 @@ export default function LpVertexWalker() {
                 </Button>
               ))}
             </div>
-            <Toggle label={hs[sel].on ? 'Activa' : 'Quitada'} checked={hs[sel].on} onChange={(v) => setH(sel, (h) => ({ ...h, on: v }))} />
+            <Toggle label={hs[sel].on ? (en ? 'Active' : 'Activa') : (en ? 'Removed' : 'Quitada')} checked={hs[sel].on} onChange={(v) => setH(sel, (h) => ({ ...h, on: v }))} />
           </ControlGroup>
           <ControlGroup title="Simplex">
-            <Toggle label="Mostrar el recorrido por vértices" checked={walk} onChange={setWalk} disabled={!path.length} />
-            {walk && path.length > 0 && <Player stepper={stepper} label={(s) => `vértice ${s + 1} de ${path.length}`} />}
+            <Toggle label={en ? 'Show the vertex path' : 'Mostrar el recorrido por vértices'} checked={walk} onChange={setWalk} disabled={!path.length} />
+            {walk && path.length > 0 && <Player stepper={stepper} label={(s) => en ? `vertex ${s + 1} of ${path.length}` : `vértice ${s + 1} de ${path.length}`} />}
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Estado" value={sol.status === 'optimal' ? 'óptimo' : sol.status === 'unbounded' ? 'no acotado' : 'infactible'} emphasis />
-          <Readout label="Valor $p^\star$" value={sol.status === 'optimal' ? num(sol.value, 3) : sol.status === 'unbounded' ? '−∞' : '+∞'} />
-          <Readout label="Solución" value={reading} />
-          <Readout label="Restricciones activas" value={sol.opt.length === 1 ? String(activeCount(hs, sol.opt[0])) : '-'} />
-          <Readout label="Vértices" value={String(sol.vertices.length)} />
-          {cur && curVal !== null && <Readout label="Coste en el vértice actual" value={num(curVal, 3)} />}
+          <Readout label={en ? 'Status' : 'Estado'} value={sol.status === 'optimal' ? (en ? 'optimal' : 'óptimo') : sol.status === 'unbounded' ? (en ? 'unbounded' : 'no acotado') : (en ? 'infeasible' : 'infactible')} emphasis />
+          <Readout label={en ? String.raw`Value $p^\star$` : String.raw`Valor $p^\star$`} value={sol.status === 'optimal' ? num(sol.value, 3) : sol.status === 'unbounded' ? '−∞' : '+∞'} />
+          <Readout label={en ? 'Solution' : 'Solución'} value={reading} />
+          <Readout label={en ? 'Active constraints' : 'Restricciones activas'} value={sol.opt.length === 1 ? String(activeCount(hs, sol.opt[0])) : '-'} />
+          <Readout label={en ? 'Vertices' : 'Vértices'} value={String(sol.vertices.length)} />
+          {cur && curVal !== null && <Readout label={en ? 'Cost at current vertex' : 'Coste en el vértice actual'} value={num(curVal, 3)} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={X_DOM} y={Y_DOM} height={440} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Región factible de un programa lineal, restricciones arrastrables y vector de coste">
+      <Plot x={X_DOM} y={Y_DOM} height={440} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={en ? 'Linear program feasible region, draggable constraints and cost vector' : 'Región factible de un programa lineal, restricciones arrastrables y vector de coste'}>
         {sol.status !== 'infeasible' && draw.length > 2 && <Polygon points={draw} fill={ROLE.u} fillOpacity={0.14} stroke="none" />}
 
         {/* rectas de nivel del coste */}
@@ -271,7 +273,7 @@ export default function LpVertexWalker() {
                 }}
                 color={i === sel ? 'var(--accent)' : 'var(--ink-3)'}
                 r={4.5}
-                name={`normal de la restricción ${i + 1}`}
+                name={en ? `normal of constraint ${i + 1}` : `normal de la restricción ${i + 1}`}
                 constrain={(q) => {
                   const v: Vec2 = [q[0] - h.p[0], q[1] - h.p[1]];
                   const L = Math.hypot(v[0], v[1]) || 1;
@@ -289,7 +291,7 @@ export default function LpVertexWalker() {
               onDragStart={() => setSel(i)}
               color={!h.on ? 'var(--ink-3)' : i === sel ? 'var(--accent)' : 'var(--ink-2)'}
               r={8}
-              name={`restricción ${i + 1}`}
+              name={`${en ? 'constraint' : 'restricción'} ${i + 1}`}
             />
             <Tag at={h.p} text={String(i + 1)} color="var(--ink-inverse)" />
           </g>
@@ -308,7 +310,7 @@ export default function LpVertexWalker() {
           }}
           color={ROLE.e1}
           r={7}
-          name="dirección de descenso, menos c"
+          name={en ? 'descent direction, minus c' : 'dirección de descenso, menos c'}
           constrain={(q) => {
             const v: Vec2 = [q[0] - DIAL[0], q[1] - DIAL[1]];
             const L = Math.hypot(v[0], v[1]) || 1;
@@ -319,10 +321,10 @@ export default function LpVertexWalker() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'región factible', color: ROLE.u, kind: 'area' },
-            { label: '$-\\vb{c}$ y rectas de nivel de $\\vb{c}\\T\\vb{x}$', color: ROLE.e1, kind: 'arrow' },
-            { label: 'óptimo', color: ROLE.w, kind: 'dot' },
-            ...(walk ? [{ label: 'recorrido simplex', color: ROLE.e2, kind: 'line' as const }] : []),
+            { label: en ? 'feasible region' : 'región factible', color: ROLE.u, kind: 'area' },
+            { label: en ? '$-\\vb{c}$ and level lines of $\\vb{c}\\T\\vb{x}$' : '$-\\vb{c}$ y rectas de nivel de $\\vb{c}\\T\\vb{x}$', color: ROLE.e1, kind: 'arrow' },
+            { label: en ? 'optimum' : 'óptimo', color: ROLE.w, kind: 'dot' },
+            ...(walk ? [{ label: en ? 'simplex path' : 'recorrido simplex', color: ROLE.e2, kind: 'line' as const }] : []),
           ]}
         />
       </div>

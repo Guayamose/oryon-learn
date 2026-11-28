@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Button, Readout, Callout, Legend, RichText, rng, num, r2, useWidth } from '@/widgets/kit';
 
@@ -77,7 +79,9 @@ const LOG_NS: number[] = (() => {
   return [...s].sort((a, b) => a - b);
 })();
 
-export default function BertrandChords() {
+export default function BertrandChords({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const labels: Record<Method, {name:string;short:string;recipe:string}> = {endpoints:{name:'Two circumference points',short:'endpoints',recipe:'Choose two uniform points on the circumference and join them.'},radius:{name:'A point on a radius',short:'radius',recipe:'Choose a random radius and a uniform point on it; draw the perpendicular chord through that point.'},midpoint:{name:'Midpoint in the disk',short:'midpoint',recipe:'Choose a uniform point in the disk and draw its chord.'}};
   const [method, setMethod] = useState<Method>('endpoints');
   const [view, setView] = useState<'chords' | 'mid'>('chords');
   const [logN, setLogN] = useState(2.5);
@@ -122,9 +126,9 @@ export default function BertrandChords() {
   const nowLong = Math.round(fracs[mi] * n);
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
-      hint="Cambia de método y de vista: la misma pregunta tiene tres respuestas. En la vista de puntos medios se ve dónde pone su masa cada receta."
+      hint={en?'Change method and view: the same question has three answers. Midpoint view shows where each recipe places mass.':'Cambia de método y de vista: la misma pregunta tiene tres respuestas. En la vista de puntos medios se ve dónde pone su masa cada receta.'}
       onReset={() => {
         setMethod('endpoints');
         setView('chords');
@@ -135,23 +139,23 @@ export default function BertrandChords() {
       controls={
         <>
           <Segmented
-            label="Receta para elegir la cuerda"
+            label={en?'Chord selection recipe':'Receta para elegir la cuerda'}
             value={method}
             onChange={setMethod}
-            options={METHODS.map((m) => ({ value: m.id, label: m.short }))}
+            options={METHODS.map((m) => ({ value: m.id, label: en?labels[m.id].short:m.short }))}
           />
           <Segmented
-            label="Vista"
+            label={en?'View':'Vista'}
             value={view}
             onChange={setView}
             options={[
-              { value: 'chords', label: 'cuerdas' },
-              { value: 'mid', label: 'puntos medios' },
+              { value: 'chords', label: en?'chords':'cuerdas' },
+              { value: 'mid', label: en?'midpoints':'puntos medios' },
             ]}
           />
-          <Slider label="Número de cuerdas $n$" value={logN} min={0} max={Math.log10(NMAX)} step={0.02} onChange={setLogN} format={() => String(n)} color={M.color} />
-          <Toggle label="Círculo crítico $d = 1/2$" checked={critical} onChange={setCritical} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+          <Slider label={en?'Number of chords $n$':'Número de cuerdas $n$'} value={logN} min={0} max={Math.log10(NMAX)} step={0.02} onChange={setLogN} format={() => String(n)} color={M.color} />
+          <Toggle label={en?'Critical circle $d = 1/2$':'Círculo crítico $d = 1/2$'} checked={critical} onChange={setCritical} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en?'New sample':'Nueva muestra'}</Button>
         </>
       }
       readouts={
@@ -159,25 +163,25 @@ export default function BertrandChords() {
           {METHODS.map((m, i) => (
             <Readout
               key={m.id}
-              label={`${m.short}: frecuencia de cuerdas largas`}
-              value={`${num(fracs[i], 3)}  (exacto ${m.exactTex})`}
+              label={`${en?labels[m.id].short:m.short}: ${en?'long-chord frequency':'frecuencia de cuerdas largas'}`}
+              value={`${num(fracs[i], 3)}  (${en?'exact':'exacto'} ${m.exactTex})`}
               color={m.color}
               emphasis={m.id === method}
             />
           ))}
           <Callout tone="warn">
-            <RichText text="Misma pregunta, tres respuestas: $1/3$, $1/2$ y $1/4$. «Al azar» no significa nada hasta fijar la medida de probabilidad sobre las cuerdas." />
+            <RichText text={en?'Same question, three answers: $1/3$, $1/2$ and $1/4$. “At random” has no meaning until a probability measure on chords is fixed.':'Misma pregunta, tres respuestas: $1/3$, $1/2$ y $1/4$. «Al azar» no significa nada hasta fijar la medida de probabilidad sobre las cuerdas.'} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ padding: '0 0.3rem 0.4rem', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', overflowWrap: 'anywhere' }}>
-          <strong style={{ color: M.color }}>{M.name}.</strong> <RichText text={M.recipe} />
+          <strong style={{ color: M.color }}>{en?labels[M.id].name:M.name}.</strong> <RichText text={en?labels[M.id].recipe:M.recipe} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem', alignItems: 'center' }}>
           <div style={{ minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-            <svg viewBox={`0 0 ${S} ${S}`} style={{ width: '100%', maxWidth: 330, height: 'auto', display: 'block' }} role="img" aria-label="Círculo con las cuerdas o los puntos medios generados por el método elegido">
+            <svg viewBox={`0 0 ${S} ${S}`} style={{ width: '100%', maxWidth: 330, height: 'auto', display: 'block' }} role="img" aria-label={en?'Circle with chords or midpoints generated by the chosen method':'Círculo con las cuerdas o los puntos medios generados por el método elegido'}>
               <circle cx={C} cy={C} r={Rad} fill="var(--viz-surface)" stroke="var(--ink-2)" strokeWidth={1.5} />
               <polygon points={tri.map((p) => p.join(',')).join(' ')} fill="none" stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="4 3" />
               {critical && <circle cx={C} cy={C} r={Rad / 2} fill={M.color} fillOpacity={0.07} stroke={M.color} strokeWidth={1.4} strokeDasharray="5 4" />}
@@ -201,7 +205,7 @@ export default function BertrandChords() {
             </svg>
           </div>
           <div style={{ minWidth: 0 }}>
-            <svg width={CW} height={CH} viewBox={`0 0 ${CW} ${CH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Frecuencia acumulada de cuerdas largas frente al número de cuerdas, para los tres métodos">
+            <svg width={CW} height={CH} viewBox={`0 0 ${CW} ${CH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en?'Cumulative long-chord frequency against number of chords for the three methods':'Frecuencia acumulada de cuerdas largas frente al número de cuerdas, para los tres métodos'}>
               {[0, 0.25, 0.5, 0.75, 1].map((v) => (
                 <g key={v}>
                   <line x1={ML} x2={ML + iw} y1={r2(Y(v))} y2={r2(Y(v))} stroke="var(--line)" />
@@ -219,7 +223,7 @@ export default function BertrandChords() {
                 </g>
               ))}
               <text x={ML + iw} y={CH - 4} textAnchor="end" fontSize={11} fill="var(--ink-2)">
-                número de cuerdas n (escala log)
+                {en?'number of chords n (log scale)':'número de cuerdas n (escala log)'}
               </text>
               {METHODS.map((m, i) => (
                 <g key={m.id} opacity={m.id === method ? 1 : 0.55}>
@@ -240,9 +244,9 @@ export default function BertrandChords() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: `cuerda larga ($d < 1/2$): ${nowLong} de ${n}`, color: M.color, kind: 'line' },
-              { label: 'cuerda corta', color: 'var(--ink-3)', kind: 'line' },
-              { label: 'triángulo inscrito', color: 'var(--ink-3)', kind: 'dash' },
+              { label: `${en?'long chord':'cuerda larga'} ($d < 1/2$): ${nowLong} ${en?'of':'de'} ${n}`, color: M.color, kind: 'line' },
+              { label: en?'short chord':'cuerda corta', color: 'var(--ink-3)', kind: 'line' },
+              { label: en?'inscribed triangle':'triángulo inscrito', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
         </div>

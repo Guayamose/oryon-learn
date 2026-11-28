@@ -27,7 +27,8 @@ function fit(data: Datum[]): [number,number] | null {
 }
 
 /** Ajuste logístico y bootstrap de tareas sobre un ejemplo sintético explícito. */
-export default function HorizonFit() {
+export default function HorizonFit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [data,setData]=useState<Datum[]>(initial);
   const [selected,setSelected]=useState('0');
   const narrow=useNarrow();
@@ -52,22 +53,22 @@ export default function HorizonFit() {
   }) : [];
   const chosen=Number(selected), item=data[chosen];
   const update=(index:number, patch:Partial<Datum>)=>setData(old=>old.map((d,i)=>i===index?{...d,...patch}:d));
-  return <Widget layout="bottom" hint="Arrastra un punto o elige una tarea y cambia su resultado o inclusión. El conjunto inicial es sintético."
+  return <Widget locale={locale} layout="bottom" hint={en ? "Drag a point or choose a task and change its outcome or inclusion. The initial set is synthetic." : "Arrastra un punto o elige una tarea y cambia su resultado o inclusión. El conjunto inicial es sintético."}
     onReset={()=>{setData(initial);setSelected('0');}}
-    controls={<><Select label="Tarea" value={selected} onChange={setSelected} options={data.map((d,i)=>({value:String(i),label:`Tarea ${i+1}: ${shown(d.x)} min`}))}/>
-      <Toggle label="Incluir tarea" checked={item.included} onChange={v=>update(chosen,{included:v})}/>
-      <Toggle label="Éxito" checked={item.y===1} onChange={v=>update(chosen,{y:v?1:0})}/></>}
-    readouts={<><Readout label="Horizonte al 50 % (min)" value={logH===null ? 'no estimable' : shown(logH)}/>
-      <Readout label="Bootstrap condicional 95 %" value={result.interval ? `${shown(result.interval[0])} a ${shown(result.interval[1])}` : 'no estimable'}/>
-      <Readout label="Ajustes decrecientes conservados" value={`${result.kept} / 200`}/></>}>
+    controls={<><Select label={en ? "Task" : "Tarea"} value={selected} onChange={setSelected} options={data.map((d,i)=>({value:String(i),label:`${en ? "Task" : "Tarea"} ${i+1}: ${shown(d.x)} min`}))}/>
+      <Toggle label={en ? "Include task" : "Incluir tarea"} checked={item.included} onChange={v=>update(chosen,{included:v})}/>
+      <Toggle label={en ? "Success" : "Éxito"} checked={item.y===1} onChange={v=>update(chosen,{y:v?1:0})}/></>}
+    readouts={<><Readout label={en ? "50% horizon (min)" : "Horizonte al 50 % (min)"} value={logH===null ? (en ? 'not estimable' : 'no estimable') : shown(logH)}/>
+      <Readout label={en ? "95% conditional bootstrap" : "Bootstrap condicional 95 %"} value={result.interval ? `${shown(result.interval[0])} ${en ? "to" : "a"} ${shown(result.interval[1])}` : (en ? 'not estimable' : 'no estimable')}/>
+      <Readout label={en ? "Retained decreasing fits" : "Ajustes decrecientes conservados"} value={`${result.kept} / 200`}/></>}>
     <div style={{padding:'1rem',color:'var(--ink)'}}>
-      <Plot x={[-.3,7.3]} y={[-.15,1.15]} equal={false} height={240} grid="major" xStep={narrow?2:1} yStep={0.5} margin={{left:35,bottom:25,right:15,top:15}} xLabel="log₂ minutos" yLabel="éxito" ariaLabel="Resultados sintéticos y ajuste logístico">
+      <Plot x={[-.3,7.3]} y={[-.15,1.15]} equal={false} height={240} grid="major" xStep={narrow?2:1} yStep={0.5} margin={{left:35,bottom:25,right:15,top:15}} xLabel={en ? "log₂ minutes" : "log₂ minutos"} yLabel={en ? "success" : "éxito"} ariaLabel={en ? "Synthetic results and logistic fit" : "Resultados sintéticos y ajuste logístico"}>
         {curve.length>0 && <Curve points={curve} color="var(--viz-1)" width={2}/>}
         {result.interval && result.interval[1] >= 0 && result.interval[0] <= 7 &&
           <Curve points={[[Math.max(0,result.interval[0]),0.14],[Math.min(7,result.interval[1]),0.14]]} color="var(--viz-3)" width={5}/>}
-        {data.map((d,i)=>d.included && <Draggable key={i} value={[d.x,d.y]} onChange={p=>update(i,{x:Math.max(0,Math.min(7,Math.round(p[0]*10)/10)),y:p[1]>=0.5?1:0})} color="var(--viz-2)" r={6} name={`tarea ${i+1}`}/>)}
+        {data.map((d,i)=>d.included && <Draggable key={i} value={[d.x,d.y]} onChange={p=>update(i,{x:Math.max(0,Math.min(7,Math.round(p[0]*10)/10)),y:p[1]>=0.5?1:0})} color="var(--viz-2)" r={6} name={`${en ? "task" : "tarea"} ${i+1}`}/>)}
       </Plot>
-      <p>La banda inferior representa el intervalo del horizonte, recortado al eje visible. Descarta remuestras sin ajuste finito o con pendiente no decreciente; la proporción descartada es una señal de inestabilidad. El horizonte puede quedar fuera del rango observado.</p>
+      <p>{en ? "The lower band shows the horizon interval, clipped to the visible axis. It discards resamples without a finite fit or with non-decreasing slope; the discarded proportion signals instability. The horizon may lie outside the observed range." : "La banda inferior representa el intervalo del horizonte, recortado al eje visible. Descarta remuestras sin ajuste finito o con pendiente no decreciente; la proporción descartada es una señal de inestabilidad. El horizonte puede quedar fuera del rango observado."}</p>
     </div>
   </Widget>;
 }

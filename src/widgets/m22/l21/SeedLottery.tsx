@@ -12,21 +12,22 @@ const RUNS = [
 const STEPS = [2560, 5120, 7680, 10240];
 
 /** Dos grupos de cinco ejecuciones de la misma configuración, no dos algoritmos. */
-export default function SeedLottery() {
+export default function SeedLottery({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [offset, setOffset] = useState(0);
   const a = Array.from({ length: 5 }, (_, i) => (i + offset) % 10);
   const b = Array.from({ length: 5 }, (_, i) => (i + offset + 5) % 10);
   const mean = (group: number[], k: number) => group.reduce((sum, i) => sum + RUNS[i][k], 0) / group.length;
   const series = [
-    { name: 'Grupo A', color: 'var(--viz-1)', points: STEPS.map((x, k): [number, number] => [x, mean(a, k)]) },
-    { name: 'Grupo B', color: 'var(--viz-2)', points: STEPS.map((x, k): [number, number] => [x, mean(b, k)]) },
+    { name: english ? 'Group A' : 'Grupo A', color: 'var(--viz-1)', points: STEPS.map((x, k): [number, number] => [x, mean(a, k)]) },
+    { name: english ? 'Group B' : 'Grupo B', color: 'var(--viz-2)', points: STEPS.map((x, k): [number, number] => [x, mean(b, k)]) },
   ];
   return (
-    <Widget hint="Desplaza el reparto: todos los agentes usan la misma configuración de PPO." onReset={() => setOffset(0)}
-      controls={<Slider label="Desplazamiento del reparto" value={offset} min={0} max={9} step={1} onChange={setOffset} />}
-      readouts={<><Readout label="Semillas A" value={a.join(', ')} /><Readout label="Semillas B" value={b.join(', ')} />
-        <Readout label="Diferencia final A − B" value={num(mean(a, 3) - mean(b, 3), 1)} /></>}>
-      <LineChart series={series} x={{ label: 'transiciones', domain: [2560, 10240] }} y={{ label: 'retorno medio', domain: [0, 160] }} height={260} />
+    <Widget locale={locale} hint={english ? 'Shift the split: all agents use the same PPO configuration.' : 'Desplaza el reparto: todos los agentes usan la misma configuración de PPO.'} onReset={() => setOffset(0)}
+      controls={<Slider label={english ? 'Split offset' : 'Desplazamiento del reparto'} value={offset} min={0} max={9} step={1} onChange={setOffset} />}
+      readouts={<><Readout label={english ? 'Seeds A' : 'Semillas A'} value={a.join(', ')} /><Readout label={english ? 'Seeds B' : 'Semillas B'} value={b.join(', ')} />
+        <Readout label={english ? 'Final difference A − B' : 'Diferencia final A − B'} value={num(mean(a, 3) - mean(b, 3), 1)} /></>}>
+      <LineChart series={series} x={{ label: english ? 'transitions' : 'transiciones', domain: [2560, 10240] }} y={{ label: english ? 'mean return' : 'retorno medio', domain: [0, 160] }} height={260} />
     </Widget>
   );
 }

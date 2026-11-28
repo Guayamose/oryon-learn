@@ -42,7 +42,8 @@ function simulate(a: number, n: number, ratio: number, seed: number) {
   return W.sort();
 }
 
-export default function WilksBoundary() {
+export default function WilksBoundary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [a, setA] = useState(10);
   const [n, setN] = useState(5);
@@ -119,28 +120,28 @@ export default function WilksBoundary() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Compara el tamaño real con los dos valores críticos. Después sube el número de grupos $a$ y mira cómo la masa en 0 baja hacia el 50 %."
+      hint={en ? "Compare the actual size at the two critical values. Then increase the number of groups $a$ and watch the mass at 0 approach 50%." : "Compara el tamaño real con los dos valores críticos. Después sube el número de grupos $a$ y mira cómo la masa en 0 baja hacia el 50 %."}
       controls={
         <>
-          <Segmented label="Número de grupos $a$" value={String(a)} options={AS.map((k) => ({ value: String(k), label: String(k) }))} onChange={(v) => setA(Number(v))} />
-          <Segmented label="Observaciones por grupo $n$" value={String(n)} options={NS.map((k) => ({ value: String(k), label: String(k) }))} onChange={(v) => setN(Number(v))} />
-          <Slider label="Verdad: $\tau^2/\sigma^2$ (0 es $H_0$)" value={ratio} min={0} max={0.3} step={0.01} onChange={setRatio} format={(v) => f2(v, 2)} />
+          <Segmented label={en ? "Number of groups $a$" : "Número de grupos $a$"} value={String(a)} options={AS.map((k) => ({ value: String(k), label: String(k) }))} onChange={(v) => setA(Number(v))} />
+          <Segmented label={en ? "Observations per group $n$" : "Observaciones por grupo $n$"} value={String(n)} options={NS.map((k) => ({ value: String(k), label: String(k) }))} onChange={(v) => setN(Number(v))} />
+          <Slider label={en ? "True $\\tau^2/\\sigma^2$ (0 is $H_0$)" : "Verdad: $\\tau^2/\\sigma^2$ (0 es $H_0$)"} value={ratio} min={0} max={0.3} step={0.01} onChange={setRatio} format={(v) => f2(v, 2)} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra simulación</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another simulation' : 'Otra simulación'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$P(W = 0)$ simulada | exacta" value={`${pctf(stats.p0, 1)} | ${pctf(p0Exact, 1)}`} color={C_SIM} />
-          <Readout label={isNull ? 'Tamaño real con $\\chi^2_1$ ($c = 3.84$)' : 'Potencia con $\\chi^2_1$ ($c = 3.84$)'} value={pctf(stats.s1, 2)} color={C_CHI} emphasis />
-          <Readout label={isNull ? 'Tamaño real con la mezcla ($c = 2.71$)' : 'Potencia con la mezcla ($c = 2.71$)'} value={pctf(stats.sM, 2)} color={C_MIX} emphasis />
+          <Readout label={en ? "$P(W = 0)$ simulated | exact" : "$P(W = 0)$ simulada | exacta"} value={`${pctf(stats.p0, 1)} | ${pctf(p0Exact, 1)}`} color={C_SIM} />
+          <Readout label={en ? (isNull ? 'Actual size with $\\chi^2_1$ ($c = 3.84$)' : 'Power with $\\chi^2_1$ ($c = 3.84$)') : (isNull ? 'Tamaño real con $\\chi^2_1$ ($c = 3.84$)' : 'Potencia con $\\chi^2_1$ ($c = 3.84$)')} value={pctf(stats.s1, 2)} color={C_CHI} emphasis />
+          <Readout label={en ? (isNull ? 'Actual size with mixture ($c = 2.71$)' : 'Power with mixture ($c = 2.71$)') : (isNull ? 'Tamaño real con la mezcla ($c = 2.71$)' : 'Potencia con la mezcla ($c = 2.71$)')} value={pctf(stats.sM, 2)} color={C_MIX} emphasis />
           <Callout tone={isNull ? 'warn' : 'info'}>
             <RichText
               text={
                 isNull
-                  ? `Con el $\\chi^2_1$ de Wilks el test que dice ser del 5 % rechaza solo el ${pctf(stats.s1, 1)} de las veces: es conservador. La mezcla se acerca más; la masa en 0 por encima del 50 % es un efecto de $a$ finito.`
-                  : `Bajo esta alternativa, el valor crítico de la mezcla detecta el efecto el ${pctf(stats.sM, 0)} de las veces frente al ${pctf(stats.s1, 0)} con $\\chi^2_1$: la potencia que regala el test conservador.`
+                  ? (en ? `Using Wilks' $\\chi^2_1$, the nominal 5% test rejects only ${pctf(stats.s1, 1)} of the time: it is conservative. The mixture comes closer; mass at 0 above 50% is a finite-$a$ effect.` : `Con el $\\chi^2_1$ de Wilks el test que dice ser del 5 % rechaza solo el ${pctf(stats.s1, 1)} de las veces: es conservador. La mezcla se acerca más; la masa en 0 por encima del 50 % es un efecto de $a$ finito.`)
+                  : (en ? `Under this alternative, the mixture critical value detects the effect ${pctf(stats.sM, 0)} of the time versus ${pctf(stats.s1, 0)} with $\\chi^2_1$: power given up by the conservative test.` : `Bajo esta alternativa, el valor crítico de la mezcla detecta el efecto el ${pctf(stats.sM, 0)} de las veces frente al ${pctf(stats.s1, 0)} con $\\chi^2_1$: la potencia que regala el test conservador.`)
               }
             />
           </Callout>
@@ -150,36 +151,36 @@ export default function WilksBoundary() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución de $W = 2(\\ell_1 - \\ell_0)$ en 20 000 réplicas, $a = ${a}$, $n = ${n}$`} />
+            <RichText text={en ? `Distribution of $W = 2(\\ell_1 - \\ell_0)$ in 20,000 replicates, $a = ${a}$, $n = ${n}$` : `Distribución de $W = 2(\\ell_1 - \\ell_0)$ en 20 000 réplicas, $a = ${a}$, $n = ${n}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, XMAX, 4)} yTicks={linearTicks(0, yMax, 4)} xLabel="W" yLabel="densidad" ariaLabel="Histograma del estadístico de razón de verosimilitudes con la masa en cero y las densidades de referencia">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, XMAX, 4)} yTicks={linearTicks(0, yMax, 4)} xLabel="W" yLabel={en ? "density" : "densidad"} ariaLabel={en ? "Histogram of the likelihood ratio statistic with mass at zero and reference densities" : "Histograma del estadístico de razón de verosimilitudes con la masa en cero y las densidades de referencia"}>
               <path d={histPath(stats.dens, 0, BW, sxA, syA)} fill={C_SIM} fillOpacity={0.35} stroke={C_SIM} strokeWidth={1.2} />
               <path d={linePath(ref.xs, ref.f1, sxA, syA)} fill="none" stroke={C_CHI} strokeWidth={1.8} strokeDasharray="6 4" />
               <path d={linePath(ref.xs, ref.fm, sxA, syA)} fill="none" stroke={C_MIX} strokeWidth={2.2} />
               {/* masa puntual en 0: no es una densidad, se dibuja como barra aparte con su porcentaje */}
               <rect x={sxA(-0.45)} y={syA(0.9)} width={Math.round((sxA(-0.05) - sxA(-0.45)) * 100) / 100} height={Math.round((syA(0) - syA(0.9)) * 100) / 100} fill={C_SIM} />
               <SvgText x={sxA(0.05)} y={syA(0.9) + 4} color={C_SIM} size={11}>
-                {`← W = 0: ${pctf(stats.p0, 0)} de las réplicas`}
+                {en ? `← W = 0: ${pctf(stats.p0, 0)} of replicates` : `← W = 0: ${pctf(stats.p0, 0)} de las réplicas`}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.25rem' }}>
             <Legend
               items={[
-                { label: `simulación (barra en 0: ${pctf(stats.p0, 0)} de masa)`, color: C_SIM, kind: 'area' },
-                { label: '$\\chi^2_1$ (Wilks ingenuo)', color: C_CHI, kind: 'dash' },
-                { label: '$\\tfrac12\\chi^2_0 + \\tfrac12\\chi^2_1$, parte continua', color: C_MIX, kind: 'line' },
+                { label: en ? `simulation (bar at 0: ${pctf(stats.p0, 0)} mass)` : `simulación (barra en 0: ${pctf(stats.p0, 0)} de masa)`, color: C_SIM, kind: 'area' },
+                { label: en ? '$\\chi^2_1$ (naive Wilks)' : '$\\chi^2_1$ (Wilks ingenuo)', color: C_CHI, kind: 'dash' },
+                { label: en ? '$\\tfrac12\\chi^2_0 + \\tfrac12\\chi^2_1$, continuous part' : '$\\tfrac12\\chi^2_0 + \\tfrac12\\chi^2_1$, parte continua', color: C_MIX, kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cola $P(W > c)$ en escala logarítmica: es el tamaño del test con valor crítico $c$" />
+            <RichText text={en ? "Tail $P(W > c)$ on a log scale: the test size at critical value $c$" : "Cola $P(W > c)$ en escala logarítmica: es el tamaño del test con valor crítico $c$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, XMAX, 4)} yTicks={logTicks.filter((t) => !narrow || [0.002, 0.01, 0.05, 0.2, 1].includes(t.v))} xLabel="valor crítico c" ariaLabel="Probabilidad de cola del estadístico frente a las de chi cuadrado con un grado de libertad y la mezcla">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, XMAX, 4)} yTicks={logTicks.filter((t) => !narrow || [0.002, 0.01, 0.05, 0.2, 1].includes(t.v))} xLabel={en ? "critical value c" : "valor crítico c"} ariaLabel={en ? "Tail probability of the statistic versus chi-square with one degree of freedom and the mixture" : "Probabilidad de cola del estadístico frente a las de chi cuadrado con un grado de libertad y la mezcla"}>
               <line x1={sxB(0)} x2={sxB(XMAX)} y1={syB(0.05)} y2={syB(0.05)} stroke="var(--ink-2)" strokeDasharray="2 3" />
               <line x1={sxB(CMIX)} x2={sxB(CMIX)} y1={syB(1)} y2={syB(YLO)} stroke={C_MIX} strokeDasharray="3 3" strokeWidth={1.2} />
               <line x1={sxB(C1)} x2={sxB(C1)} y1={syB(1)} y2={syB(YLO)} stroke={C_CHI} strokeDasharray="3 3" strokeWidth={1.2} />
@@ -202,7 +203,7 @@ export default function WilksBoundary() {
           <div style={{ marginTop: '0.25rem' }}>
             <Legend
               items={[
-                { label: isNull ? 'simulación bajo $H_0$' : 'simulación bajo la alternativa', color: C_SIM, kind: 'line' },
+                { label: en ? (isNull ? 'simulation under $H_0$' : 'simulation under the alternative') : (isNull ? 'simulación bajo $H_0$' : 'simulación bajo la alternativa'), color: C_SIM, kind: 'line' },
                 { label: '$P(\\chi^2_1 > c)$', color: C_CHI, kind: 'dash' },
                 { label: '$\\tfrac12 P(\\chi^2_1 > c)$', color: C_MIX, kind: 'line' },
               ]}

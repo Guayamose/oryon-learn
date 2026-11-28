@@ -1,0 +1,789 @@
+---
+lesson: m02-l19
+status: completa
+summary: "In deep learning everything is a tensor: image batches (B, C, H, W), sequences (B, T, D) and per-head scores (B, H, T, T); shape errors are a major source of bugs. Connect the mathematical view (tensor products and multilinear maps) with computation (axes, reshape, broadcasting and contractions), and master einsum for expressing and reasoning about linear tensor operations."
+objectives:
+  - "Describe a tensor by its shape and axis semantics and relate it to multilinear maps."
+  - "Predict reshape, permute and broadcasting results and detect accidental axis mixing."
+  - "Use einsum for batched matrix products, traces, diagonals, bilinear forms and outer products."
+  - "Express per-head operations in an attention model as contractions without depending on the mechanism."
+  - "Choose a tensor contraction order to minimize cost and memory."
+---
+
+import ReshapeVsPermute from '@/widgets/m02/l19/ReshapeVsPermute';
+import BroadcastAligner from '@/widgets/m02/l19/BroadcastAligner';
+import EinsumVisualizer from '@/widgets/m02/l19/EinsumVisualizer';
+import ContractionOrderCost from '@/widgets/m02/l19/ContractionOrderCost';
+
+## Motivation: everything in deep learning is a tensor
+
+Open any modern network's code and you will barely see isolated matrices. An image batch has shape $(B, C, H, W)$: examples, channels, height and width. A sequence of tokens converted to vectors is $(B, T, d)$. Inside transformer attention, pairwise token scores for each head and example form $(B, H, T, T)$. Multi-head attention weights can be written as $(d, H, d_k)$. Everything is a tensor; nearly all the network does is combine tensors with linear operations and apply elementwise nonlinearities.
+
+This ubiquity has a practical cost: **shape errors are the leading source of bugs** in model implementation. Benign ones throw an exception (`mat1 and mat2 shapes cannot be multiplied`). Dangerous ones do not. Subtracting a vector of shape $(n,)$ from a column $(n, 1)$ silently produces a matrix $(n, n)$; splitting attention heads using `reshape` instead of `reshape` followed by `permute` produces a tensor with the correct shape and scrambled contents. In both cases the network trains, loss falls somewhat, and nobody knows why the model underperforms.
+
+This lesson gives you tools to prevent that:
+
+- Two readings of **tensor**: an array with meaningful axes (programming) and a multilinear map (mathematics), linked by the **tensor product**.
+- **Memory**: tensor storage, what `reshape` and `permute` actually do, and when `reshape` preserves axis meaning.
+- **Broadcasting**: precise rules, uses and silent traps.
+- Tensor **contraction**, generalizing dot product, matrix multiplication and trace, and **einsum**, an index language expressing any contraction in one line.
+- **Cost**: why the order of contracting tensors can change time and memory by orders of magnitude.
+
+With these tools you can read and write transformer code confidently and reason about its cost before running it.
+
+<MarginNote label="History">Einstein introduced the convention of summing repeated indices in his 1916 general relativity paper to avoid writing sums in every equation. NumPy turned it into `einsum` in version 1.6 (2011).</MarginNote>
+
+## Two readings of tensor
+
+### Tensor as an array: shape, order and axes
+
+The computational reading is most direct. A vector is a list of numbers indexed once, a matrix a table indexed twice, and nothing prevents us from going further.
+
+<Definition title="Tensor as a multidimensional array">
+A <Concept id="m02.tensor">tensor</Concept> of **order** $k$ (or with $k$ **axes**) and **shape** $(n_1, \dots, n_k)$ is a family of real numbers indexed by $k$ indices,
+
+$$
+\mat{T} = \big(T_{i_1 i_2 \cdots i_k}\big), \qquad 1 \le i_r \le n_r,
+$$
+
+that is, an element of $\R^{n_1 \times n_2 \times \cdots \times n_k}$. It has $n_1 n_2 \cdots n_k$ entries. A scalar is order 0, a vector order 1 and a matrix order 2.
+</Definition>
+
+With entrywise addition and scalar multiplication, $\R^{n_1 \times \cdots \times n_k}$ is a <Ref to="m02.vector-space">vector space</Ref> of dimension $n_1 \cdots n_k$. As a vector space it is nothing special: $\R^N$ with coordinates arranged on a grid. The grid itself makes it useful, because **each axis has meaning**. In $\mat{X} \in \R^{B \times T \times d}$, entry $X_{btj}$ is feature $j$ of token $t$ of example $b$. Meaningful operations respect those meanings: summing (or averaging) over $t$ aggregates each example's tokens; summing over $b$ mixes unrelated examples.
+
+That is why this platform writes shapes with letters naming each axis ($B \times T \times d$); your code should do the same in comments or shape annotations.
+
+<Warning>
+**Order is not rank.** NumPy calls the number of axes `ndim`, but other libraries call it *rank*: `tf.rank(x)` returns axis count, not algebraic rank. Matrix <Ref to="m02.rank">rank</Ref> is different: column-space dimension. A $1000 \times 1000$ matrix always has order 2 and can have any rank from 0 to 1000. Higher-order tensors also have a **tensor rank**, covered in <Ref to="m02.tensor-rank">lesson 20</Ref>. Oryon Learn uses “order” or “number of axes” for the first and “rank” for the second, as do [Kolda and Bader (2009)](https://doi.org/10.1137/07070111X).
+</Warning>
+
+### Tensor as a multilinear map
+
+The mathematical reading starts with a question: what does a matrix represent? In <Ref to="m02.linear-map">lesson 3</Ref> the answer was a linear map. But $\mat{A} \in \R^{m \times n}$ also represents a **bilinear form**,
+
+$$
+\beta(\vb{x}, \vb{y}) = \vb{x}\T\mat{A}\vb{y} = \sum_{i=1}^{m}\sum_{j=1}^{n} x_i A_{ij} y_j,
+$$
+
+a function of two vectors, linear in each with the other fixed. Recover the matrix by evaluating on the standard basis: $A_{ij} = \beta(\vb{e}_i, \vb{e}_j)$. An order-3 array does the same with three arguments:
+
+$$
+\tau(\vb{u}, \vb{v}, \vb{w}) = \sum_{i,j,k} T_{ijk}\, u_i v_j w_k, \qquad T_{ijk} = \tau(\vb{e}_i, \vb{e}_j, \vb{e}_k).
+$$
+
+Thus an order-$k$ array is a coefficient table for a **multilinear map** of $k$ arguments in specific bases, just as a matrix is a coefficient table for a linear map.
+
+The distinction between table and object appears under a basis change. Take square $\mat{A}$, $n \times n$. If columns of $\mat{P}$ form a new basis of $\R^n$, linear map $\mat{A}$ has matrix $\mat{P}\inv\mat{A}\mat{P}$ (<Ref to="m02.change-of-basis">change of basis</Ref>), but bilinear form $\vb{x}\T\mat{A}\vb{y}$ has matrix $\mat{P}\T\mat{A}\mat{P}$. Same starting numbers, different transformation rules: physics and differential geometry call the object plus rule a tensor, distinguishing “vector” and “covector” indices by how they transform. Deep learning rarely changes basis explicitly and uses the array reading; the multilinear reading reappears when determining coordinate-independent operations, as with trace.
+
+### The tensor product
+
+The simplest order-2 tensor that is not “just a table” is the outer product of two vectors: $\vb{u} \in \R^m$ and $\vb{v} \in \R^n$ yield matrix $\vb{u}\vb{v}\T$ with entries $u_i v_j$, a <Ref to="m02.rank-one-matrix">rank-one matrix</Ref>. Three vectors give order-3 array $(u_i v_j w_k)$. These pieces build everything else.
+
+<Definition title="Tensor product">
+Let $V$ and $W$ be finite-dimensional real vector spaces with bases $\vb{e}_1, \dots, \vb{e}_m$ and $\vb{f}_1, \dots, \vb{f}_n$. The <Concept id="m02.tensor-product">tensor product</Concept> $V \otimes W$ is the $mn$-dimensional vector space with basis $\{\vb{e}_i \otimes \vb{f}_j\}$, together with bilinear map $\otimes : V \times W \to V \otimes W$ defined by
+
+$$
+\Big(\sum_i a_i\vb{e}_i\Big) \otimes \Big(\sum_j b_j\vb{f}_j\Big) = \sum_{i,j} a_i b_j\, \vb{e}_i \otimes \vb{f}_j.
+$$
+
+Elements $\vb{v} \otimes \vb{w}$ are **elementary** (or rank one if nonzero). For $V = \R^m$ and $W = \R^n$ with standard bases, $V \otimes W \cong \R^{m \times n}$ and $\vb{u} \otimes \vb{v} = \vb{u}\vb{v}\T$. Products of three or more spaces are defined similarly, with basis $\{\vb{e}_i \otimes \vb{f}_j \otimes \vb{g}_k\}$.
+</Definition>
+
+Two observations explain the definition. First, not every element of $V \otimes W$ is elementary. A rank-$r$ matrix is a sum of $r$ outer products and no fewer; elementary elements are the exception. For order 3 or more, the minimum number of elementary terms is lesson 20's tensor rank, generally NP-hard to calculate (Håstad, 1990), unlike matrix rank.
+
+Second, the tensor product **linearizes** bilinear maps. Every bilinear map $\beta : V \times W \to U$ is uniquely written as $\beta(\vb{v}, \vb{w}) = L(\vb{v} \otimes \vb{w})$ with linear $L : V \otimes W \to U$; define $L(\vb{e}_i \otimes \vb{f}_j) = \beta(\vb{e}_i, \vb{f}_j)$ and extend linearly. This **universal property** says studying bilinear (or multilinear) maps is the same as studying linear maps on a larger space. Thus both tensor readings agree: array $(T_{ijk})$ contains coordinates of an element of $\R^m \otimes \R^n \otimes \R^p$, and coefficients of a trilinear form.
+
+<Theorem title="Dimension of bilinear forms">
+If $\dim V = m$ and $\dim W = n$, the space $\operatorname{Bil}(V, W)$ of bilinear maps $V \times W \to \R$ has dimension $mn$. Thus $\operatorname{Bil}(V, W) \cong (V \otimes W)^* \cong \R^{m \times n}$: a bilinear form is exactly an $m \times n$ matrix.
+</Theorem>
+
+The proof constructs an explicit basis from bases of $V$ and $W$. Do it step by step:
+
+<ProofExercise id="dim-bilineales" title="A basis for bilinear forms" difficulty={2} statement="If $\dim V = m$ and $\dim W = n$, then $\dim \operatorname{Bil}(V, W) = mn$." setup="Let $\vb{e}_1, \dots, \vb{e}_m$ be a basis of $V$ and $\vb{f}_1, \dots, \vb{f}_n$ a basis of $W$. Every $\vb{v} \in V$ is $\vb{v} = \sum_i a_i\vb{e}_i$ and every $\vb{w} \in W$ is $\vb{w} = \sum_j b_j\vb{f}_j$. $\operatorname{Bil}(V, W)$ is a vector space with pointwise addition and scalar multiplication." steps={[
+  { prompt: String.raw`What completely determines a bilinear form $\beta$?`, options: [String.raw`The $mn$ values $\beta(\vb{e}_i, \vb{f}_j)$, because $\beta(\vb{v}, \vb{w}) = \sum_{i,j} a_i b_j\, \beta(\vb{e}_i, \vb{f}_j)$.`, String.raw`The $m + n$ values $\beta(\vb{e}_i, \vb{0})$ and $\beta(\vb{0}, \vb{f}_j)$.`, String.raw`The diagonal values $\beta(\vb{e}_i, \vb{f}_i)$ for $i \le \min(m, n)$.`, String.raw`The values of $\beta$ on basis $(\vb{e}_i, \vb{0}), (\vb{0}, \vb{f}_j)$ of $V \times W$, because $\beta$ is linear on $V \times W$.`], answer: 0, optionNotes: ["Correct: use linearity in the first argument with the second fixed, then in the second.", String.raw`All those values are zero: $\beta(\vb{v}, \vb{0}) = 0$ by linearity in the second argument. They determine nothing.`, String.raw`Cross values $\beta(\vb{e}_i, \vb{f}_j)$ with $i \ne j$ are missing: different forms may agree on the diagonal.`, String.raw`A bilinear form is **not** linear on $V \times W$: $\beta(2\vb{v}, 2\vb{w}) = 4\beta(\vb{v}, \vb{w})$, not $2\beta(\vb{v}, \vb{w})$. It vanishes on those vectors.`] },
+  { prompt: "Which family is a basis candidate?", options: [String.raw`$\varphi_{ij}(\vb{v}, \vb{w}) = a_i b_j$ for $1 \le i \le m$, $1 \le j \le n$.`, String.raw`$\psi_{i}(\vb{v}, \vb{w}) = a_i + b_i$.`, String.raw`$\chi_{ij}(\vb{v}, \vb{w}) = a_i a_j$.`, String.raw`$\varphi_{ii}(\vb{v}, \vb{w}) = a_i b_i$, diagonal terms only.`], answer: 0, optionNotes: [String.raw`Correct. Each $\varphi_{ij}$ is bilinear (product of a linear function of $\vb{v}$ and one of $\vb{w}$), equals $1$ on $(\vb{e}_i, \vb{f}_j)$ and $0$ on the other basis pairs. It is $\vb{e}_i^* \otimes \vb{f}_j^*$.`, String.raw`Not bilinear: with $\vb{w}$ fixed, $\vb{v} \mapsto a_i + b_i$ is not linear (it does not vanish at $\vb{v} = \vb{0}$).`, String.raw`It does not depend on $\vb{w}$: with $\vb{v}$ fixed it is constant, and a constant linear function is zero. Not bilinear unless zero.`, String.raw`Too few: they only yield diagonal-matrix forms such as $\vb{x}\T\mat{D}\vb{y}$.`] },
+  { prompt: String.raw`Why is every $\beta$ a linear combination of the $\varphi_{ij}$?`, options: [String.raw`Because $\beta$ and $\sum_{i,j} \beta(\vb{e}_i, \vb{f}_j)\, \varphi_{ij}$ are bilinear and agree on all pairs $(\vb{e}_k, \vb{f}_l)$, which determine them by the first step.`, String.raw`Because there are $mn$ functions $\varphi_{ij}$ and dimension is $mn$.`, String.raw`Because $\beta(\vb{v}, \vb{w}) = \beta(\vb{v}, \vb{0}) + \beta(\vb{0}, \vb{w})$.`], answer: 0, optionNotes: [String.raw`Correct: $\sum_{i,j} \beta(\vb{e}_i, \vb{f}_j)\varphi_{ij}(\vb{e}_k, \vb{f}_l) = \beta(\vb{e}_k, \vb{f}_l)$, because only the term $i = k$, $j = l$ survives.`, "That is what we aim to prove; it cannot be assumed.", String.raw`False: the right side is $0$. That identity holds for a linear map on $V \times W$, not a bilinear form.`] },
+  { prompt: String.raw`How do you see the $\varphi_{ij}$ are linearly independent?`, options: [String.raw`If $\sum_{i,j} c_{ij}\varphi_{ij} = 0$, evaluate at $(\vb{e}_k, \vb{f}_l)$ to get $c_{kl} = 0$ for each $k, l$.`, String.raw`Because none is a multiple of another.`, String.raw`Because they are orthogonal in the standard inner product.`], answer: 0, optionNotes: ["Correct: the same trick of evaluating basis pairs.", String.raw`Insufficient: for three or more vectors, no pair being multiples does not imply independence ($\vb{e}_1, \vb{e}_2, \vb{e}_1 + \vb{e}_2$).`, String.raw`$\operatorname{Bil}(V, W)$ comes with no specified inner product, and the correct argument does not need one even if supplied.`] }
+]} conclusion="The $mn$ forms $\varphi_{ij}$ are a basis, so $\dim \operatorname{Bil}(V, W) = mn$. The coordinate of $\beta$ relative to $\varphi_{ij}$ is $\beta(\vb{e}_i, \vb{f}_j)$: the form's matrix. As $\varphi_{ij}$ is the linear form on $V \otimes W$ reading the coordinate of $\vb{e}_i \otimes \vb{f}_j$, the isomorphism with $(V \otimes W)^*$ is immediate." />
+
+In code this takes one or two lines. Outer product and trilinear-form evaluation use `einsum`, studied below; for now read it as “multiply entries with matching indices and sum indices absent after the arrow”.
+
+```python run title="Tensors as arrays and multilinear maps"
+import numpy as np
+rng = np.random.default_rng(0)
+
+x = rng.standard_normal((2, 3, 4))      # (B, T, d): 2 secuencias de 3 tokens con 4 características
+print("forma:", x.shape, " orden (ndim):", x.ndim, " elementos:", x.size)
+
+u, v, w = rng.standard_normal(3), rng.standard_normal(4), rng.standard_normal(2)
+uv = np.einsum('i,j->ij', u, v)          # u ⊗ v = u vᵀ
+print("u⊗v es u vᵀ:", np.allclose(uv, np.outer(u, v)), " rango:", np.linalg.matrix_rank(uv))
+uvw = np.einsum('i,j,k->ijk', u, v, w)   # u ⊗ v ⊗ w, de orden 3
+print("forma de u⊗v⊗w:", uvw.shape)
+
+# un arreglo de orden 3 es una forma trilineal: tau(a, b, c) = sum_ijk T_ijk a_i b_j c_k
+T = rng.standard_normal((3, 4, 2))
+tau = lambda a, b, c: np.einsum('ijk,i,j,k->', T, a, b, c)
+a1, a2, b, c = rng.standard_normal(3), rng.standard_normal(3), rng.standard_normal(4), rng.standard_normal(2)
+print("lineal en el primer argumento:", np.isclose(tau(2*a1 - 3*a2, b, c), 2*tau(a1, b, c) - 3*tau(a2, b, c)))
+e, f, g = np.eye(3), np.eye(4), np.eye(2)
+print("T[1, 2, 0] = tau(e_1, f_2, g_0):", np.isclose(tau(e[1], f[2], g[0]), T[1, 2, 0]))
+```
+
+## Axes, shape and memory: reshape and permute
+
+### How a tensor is stored
+
+Computer memory is a single row of locations. A tensor of shape $(n_1, \dots, n_k)$ is stored as a block of $n_1 \cdots n_k$ consecutive numbers plus a rule for locating entries: **strides** $(s_1, \dots, s_k)$, the memory positions advanced when each index increases by one. Entry $(i_1, \dots, i_k)$, zero-indexed as in code, lives at offset
+
+$$
+\operatorname{off}(i_1, \dots, i_k) = \sum_{r=1}^{k} i_r\, s_r .
+$$
+
+NumPy and PyTorch create tensors in **row-major order** (C order): the last index varies fastest. Strides are $s_k = 1$ and $s_r = n_{r+1} n_{r+2} \cdots n_k$. For $(2, 3, 4)$ they are $(12, 4, 1)$; entry $[1, 2, 3]$ is at $1\cdot 12 + 2\cdot 4 + 3\cdot 1 = 23$, the last location. The flat index is a mixed-radix number with digits $i_1, \dots, i_k$ and “bases” $n_1, \dots, n_k$. The <Ref to="m00.ndarray-memory-model">array memory model</Ref> and <Ref to="m00.strides">strides</Ref> are in the tools module; here their consequences for meaning matter.
+
+### Reshape and permute
+
+Two operations reorganize a tensor without changing its numbers, but are fundamentally different.
+
+<Definition title="Reshape and permute">
+The two <Concept id="m02.tensor-reshaping">axis-reorganization</Concept> operations are:
+
+- **reshape** to shape $(m_1, \dots, m_l)$ with $\prod m_q = \prod n_r$: the result is the tensor whose row-major reading matches the original. Numbers are reread in the same logical order and distributed into the new grid.
+- **permute** with permutation $\sigma$ of $\{1, \dots, k\}$: output axis $r$ is input axis $\sigma(r)$, $Y_{i_1 \dots i_k} = X_{j_1 \dots j_k}$ with $j_{\sigma(r)} = i_r$. Matrix transpose is permutation $(2, 1)$.
+</Definition>
+
+A permute never moves data: permute shape and strides. The transpose of a contiguous $3 \times 4$ matrix with strides $(4, 1)$ is a **view** of shape $(4, 3)$ and strides $(1, 4)$ on the same memory. That view is no longer row-major (**contiguous**). Reshape instead is defined by logical order. For a contiguous tensor this is memory order and reshape is a free view; otherwise no stride choice may describe the result, requiring a copy. `torch.Tensor.view` refuses to copy and errors; `reshape` copies when needed; `contiguous()` copies to row-major order. <Ref to="m00.views-vs-copies">Views versus copies</Ref> affect performance and aliasing. Here the question is when reshape preserves axis **meaning**.
+
+<Theorem label="Proposition" title="When reshape respects axes">
+A reshape that only **merges groups of consecutive axes** or **splits one axis into consecutive axes** (without changing axis order) preserves meaning: entry $(\dots, i_r, i_{r+1}, \dots)$ goes to $(\dots, i_r n_{r+1} + i_{r+1}, \dots)$ when merging axes $r$ and $r + 1$, with remaining indices unchanged. Any other reshape mixes axes: an output entry depends on indices of multiple original axes in a way corresponding to no merge or split.
+</Theorem>
+
+<Proof>
+Row-major order maps each index tuple to flat index $\sum_r i_r s_r$, a mixed-radix number. Merging consecutive digits $i_r$ (base $n_r$) and $i_{r+1}$ (base $n_{r+1}$) into digit $i_r n_{r+1} + i_{r+1}$ (base $n_r n_{r+1}$) does not change the represented number: $i_r s_r + i_{r+1}s_{r+1} = (i_r n_{r+1} + i_{r+1})s_{r+1}$, since $s_r = n_{r+1}s_{r+1}$. Reshape preserves flat index, so the entry moves exactly to the tuple with merged digits; other digits remain intact. Splitting an axis reverses this. If instead a new axis grouped nonconsecutive digits or changed their order, the same number would need a different mixed radix and new digits would no longer depend on single groups of old digits. Example $(2, 3) \to (3, 2)$ shows this: original entry $[0, 2]$ (flat index 2) moves to $[1, 0]$, so the new first index depends on both old ones.
+</Proof>
+
+Attention heads are the important case. Input is $\mat{X} \in \R^{B \times T \times d}$ and model dimension splits into $H$ heads of size $d_k = d/H$, with head $h$ owning features $h d_k, \dots, (h+1)d_k - 1$. We want $(B, H, T, d_k)$ where each $[b, h]$ block is head $h$'s $T \times d_k$ matrix.
+
+- `X.reshape(B, T, H, dk)` splits the last axis into $(H, d_k)$ with $j = h d_k + c$: a split preserving meaning. Then `.permute(0, 2, 1, 3)` moves the head axis before the token axis without moving data. **Correct.**
+- `X.reshape(B, H, T, dk)` has the desired shape, but splits no axis: it rereads each example's $T d$ numbers as if ordered by head then token. **Wrong, silently.**
+
+<Figure title="Reshape is not permute" interactive caption="A $(2, 3, 4)$ tensor interpreted as (batch, token, feature), with $d = 4$ split into 2 heads of $d_k = 2$. Color denotes token, intensity head; each cell's number is its original memory location. Above is memory, below the logical view. In split with reshape only, the block intended for head 0 mixes tokens and heads, detected by panel checks. Compare split with reshape and permute: memory is unchanged, only strides change. In merge without undoing permute, the last reshape must copy and still scrambles tokens. Hover a cell for its stride-calculated address.">
+  <ReshapeVsPermute client:visible locale="en" />
+</Figure>
+
+<Warning>
+**The `contiguous()` folklore.** People often say “reshape after permute without calling `contiguous()` mixes data”. Not in NumPy or PyTorch: `reshape` always uses logical order and copies as needed if noncontiguous. What breaks without `contiguous()` is `view`, which errors instead of copying. What **does** mix data is reshape that does not merge or split consecutive axes, like merging $(H, d_k)$ with $T$ between them. Undo the head-splitting permute before merging: `O.permute(0, 2, 1, 3).reshape(B, T, d)`.
+</Warning>
+
+Named-axis notation libraries such as <Ref to="m00.einops">einops</Ref> ([Rogozhnikov, 2022](https://openreview.net/forum?id=oapKSVM2bcj)) make this error impossible by construction: `rearrange(X, 'b t (h k) -> b h t k', h=H)` explicitly says which axis splits, in what order and where each piece goes. Underneath it is precisely reshape followed by permute.
+
+```python run title="Strides, views and reshape mixing heads"
+import numpy as np
+x = np.arange(24).reshape(2, 3, 4)       # cada elemento vale su posición en memoria
+print("strides en elementos:", tuple(s // x.itemsize for s in x.strides))
+print("x[1, 2, 3] =", x[1, 2, 3], "= 1*12 + 2*4 + 3*1")
+
+B, T, d, H = 2, 3, 4, 2
+dk = d // H
+bien = x.reshape(B, T, H, dk).transpose(0, 2, 1, 3)   # (B, H, T, dk)
+mal = x.reshape(B, H, T, dk)                           # misma forma, otro contenido
+print("formas:", bien.shape, mal.shape)
+print("bloque [0, 0] (cabeza 0), bien:\n", bien[0, 0])
+print("bloque [0, 0] (cabeza 0), mal:\n", mal[0, 0])
+cabeza = lambda ids: (ids % d) // dk       # cabeza a la que pertenece cada elemento original
+print("cabezas presentes en el bloque [0, 0], bien:", np.unique(cabeza(bien[0, 0])))
+print("cabezas presentes en el bloque [0, 0], mal: ", np.unique(cabeza(mal[0, 0])))
+
+p = x.transpose(0, 2, 1)                   # permute: solo cambian forma y strides
+print("strides tras transpose(0, 2, 1):", tuple(s // x.itemsize for s in p.strides), " contiguo:", p.flags['C_CONTIGUOUS'])
+print("comparte memoria con x:", np.shares_memory(p, x))
+r = p.reshape(2, 12)                       # no puede ser una vista: NumPy copia
+print("el reshape posterior comparte memoria:", np.shares_memory(r, x))
+print("y respeta el orden lógico:", np.array_equal(r, np.ascontiguousarray(p).reshape(2, 12)))
+```
+
+## Broadcasting
+
+### The exact rules
+
+Adding bias vector $\vb{b} \in \R^d$ to each token in $\mat{X} \in \R^{B \times T \times d}$ is a common network operation. Loops would be absurd, and a copy of $\vb{b}$ with shape $(B, T, d)$ would waste memory. Broadcasting allows `X + b` and lets the system understand “the same $\vb{b}$ for each $b$ and $t$”.
+
+<Definition title="Broadcasting">
+Two shapes are **compatible** for <Concept id="m02.broadcasting">broadcasting</Concept> if, aligned from the right and with the shorter padded on the left with size-1 axes, each pair of axis sizes is equal or one is 1. Each result-axis size is the larger of the two. An elementwise operation $\odot$ between compatible $\mat{A}$ and $\mat{B}$ is
+
+$$
+C_{i_1 \dots i_k} = A_{\phi_A(i_1 \dots i_k)} \odot B_{\phi_B(i_1 \dots i_k)},
+$$
+
+where $\phi_A$ removes indices of added axes and replaces by $0$ the index of every axis where $\mat{A}$ has size 1 (likewise $\phi_B$). For more than two operands, apply the rule to all at once.
+</Definition>
+
+In words: a size-1 axis is **stretched** to the other's size by repeating its sole value; a missing axis counts as size 1. Stretching copies nothing: it uses **stride 0** on that axis, so advancing its index does not advance in memory. Thus `np.broadcast_to(b, (3, 4))` with `b` of shape `(4,)` and type `float64` is a view with byte strides `(0, 8)`. <Ref to="m00.broadcasting-rules">NumPy and PyTorch rules</Ref> are identical.
+
+<Figure title="Align right and stretch ones" interactive caption="Shapes align on the right, the shorter is padded with ones (dashed), and each size-1 axis stretches (orange) to the other's size; differing non-1 sizes error. Start with the trap: $A$ of shape $(3,)$ minus $B$ of shape $(3, 1)$ yields a $3 \times 3$ matrix with only the intended values on the diagonal. Note the warning: both operands stretch. Try the fix, bias and per-channel normalization examples, pairwise distances (where stretching both is intended), and the error. Readouts show broadcast operand strides: zeros are copies that do not exist.">
+  <BroadcastAligner client:visible locale="en" />
+</Figure>
+
+### Uses
+
+Three patterns cover most network uses.
+
+- **Bias and feature scaling.** `X + b` with `X` $(B, T, d)$ and `b` $(d,)$, or `X * gamma` in layer normalization. The vector aligns with the last, feature axis.
+- **Per-axis statistics with `keepdims`.** <Ref to="m15.batch-normalization">Batch normalization</Ref> of images $(N, C, H, W)$ subtracts each channel's mean: `mu = X.mean(axis=(0, 2, 3), keepdims=True)` has shape $(1, C, 1, 1)$ and `X - mu` broadcasts unambiguously. Without `keepdims`, `mu` would have shape $(C,)$ and align with $W$: error if $W \ne C$, silently wrong if equal.
+- **Pairwise operations.** Insert size-1 axes at different positions (`X[:, None, :]` and `Y[None, :, :]`, shapes $(n, 1, d)$ and $(1, m, d)$) to combine each row of $\mat{X}$ with each row of $\mat{Y}$. Subtraction and squaring yield all pairwise differences, shape $(n, m, d)$; summing the last axis gives squared distances.
+
+### Pairwise distances without loops
+
+Matrix $D_{ij} = \norm{\vb{x}_i - \vb{y}_j}^2$ appears in $k$-nearest neighbors, Gaussian kernels, clustering and many contrastive-model losses. Broadcasting is correct but creates an intermediate of $n m d$ numbers: with $n = m = 10^4$ and $d = 128$ in `float32` that is 51 GB. Expanding the square avoids it:
+
+$$
+\norm{\vb{x}_i - \vb{y}_j}^2 = \norm{\vb{x}_i}^2 + \norm{\vb{y}_j}^2 - 2\,\vb{x}_i\T\vb{y}_j,
+\qquad
+\mat{D} = \vb{a}\,\vb{1}\T + \vb{1}\,\vb{c}\T - 2\,\mat{X}\mat{Y}\T,
+$$
+
+with $a_i = \norm{\vb{x}_i}^2$ and $c_j = \norm{\vb{y}_j}^2$. The first two terms broadcast column $(n, 1)$ and row $(1, m)$, and the third is one matrix product, the most optimized operation available. The largest intermediate is $\mat{D}$ itself.
+
+The price is numerical. If points are far from the origin and close together, $\norm{\vb{x}_i}^2$ and $2\vb{x}_i\T\vb{y}_j$ are enormous nearly equal numbers, and subtraction loses nearly all significant digits (catastrophic cancellation). The result can be **negative** and its square root `NaN`. Combine two remedies: subtract the same center from all points (distances unchanged, norms smaller), and clip to zero using `np.maximum(D, 0)`.
+
+```python run title="Broadcasting from scratch, pitfalls and pairwise distances"
+import numpy as np
+
+def broadcast_shape(*shapes):
+    """Forma resultante de difundir varias formas, o ValueError si son incompatibles."""
+    n = max(len(s) for s in shapes)
+    padded = [(1,) * (n - len(s)) + tuple(s) for s in shapes]   # rellenar con 1 por la izquierda
+    out = []
+    for k, sizes in enumerate(zip(*padded)):
+        distintos = {t for t in sizes if t != 1}
+        if len(distintos) > 1:
+            raise ValueError(f"eje {k - n}: tamaños {sizes} incompatibles")
+        out.append(distintos.pop() if distintos else 1)
+    return tuple(out)
+
+casos = [((2, 3, 4), (4,)), ((5, 1), (1, 6)), ((3,), (3, 1)), ((), (2, 2)), ((4, 1, 3), (5, 1), (1, 1, 1))]
+for c in casos:
+    assert broadcast_shape(*c) == np.broadcast_shapes(*c), c
+    print(c, "->", broadcast_shape(*c))
+try:
+    broadcast_shape((3, 4), (3,))
+except ValueError as e:
+    print("(3, 4) y (3,):", e)
+print("strides de (4,) difundido a (3, 4):", np.broadcast_to(np.arange(4.0), (3, 4)).strides, "bytes")
+
+# trampa 1: (n, 1) - (n,)
+y = np.array([1.0, 2.0, 3.0])
+pred = np.array([[1.1], [1.9], [3.2]])     # salida típica de un modelo: (n, 1)
+print("forma de pred - y:", (pred - y).shape)
+print("MSE equivocado:", np.mean((pred - y) ** 2).round(4), "  MSE correcto:", np.mean((pred[:, 0] - y) ** 2).round(4))
+
+# trampa 2: olvidar keepdims con una matriz cuadrada
+X = np.arange(9.0).reshape(3, 3)
+print("suma de cada fila tras 'centrar' sin keepdims:", (X - X.mean(axis=1)).sum(axis=1))
+print("suma de cada fila con keepdims:              ", (X - X.mean(axis=1, keepdims=True)).sum(axis=1))
+
+# distancias por pares: dos formas de calcularlas
+rng = np.random.default_rng(1)
+X, Y = rng.standard_normal((500, 64)), rng.standard_normal((400, 64))
+D_bc = ((X[:, None, :] - Y[None, :, :]) ** 2).sum(-1)                        # intermedio (n, m, d)
+D_mm = (X**2).sum(1)[:, None] + (Y**2).sum(1)[None, :] - 2 * X @ Y.T          # intermedio (n, m)
+print("misma matriz:", np.allclose(D_bc, D_mm), D_bc.shape)
+print(f"intermedio: {500 * 400 * 64 * 8 / 2**20:.0f} MiB frente a {500 * 400 * 8 / 2**20:.1f} MiB")
+
+# cancelación: puntos lejos del origen y muy cerca entre sí
+Z = 1e5 + rng.standard_normal((6, 3)) * 1e-3
+W = Z + rng.standard_normal((6, 3)) * 1e-3
+exacta = ((Z[:, None] - W[None]) ** 2).sum(-1)
+truco = (Z**2).sum(1)[:, None] + (W**2).sum(1)[None, :] - 2 * Z @ W.T
+print("entradas negativas con el truco:", (truco < 0).sum(), "de", truco.size, "  mínimo:", truco.min())
+c0 = Z.mean(0)                                                               # trasladar no cambia distancias
+Zc, Wc = Z - c0, W - c0
+arreglada = np.maximum((Zc**2).sum(1)[:, None] + (Wc**2).sum(1)[None, :] - 2 * Zc @ Wc.T, 0)
+print(f"error relativo máximo: sin centrar {np.abs(truco - exacta).max() / exacta.max():.1e}, centrando {np.abs(arreglada - exacta).max() / exacta.max():.1e}")
+```
+
+## Tensor contraction
+
+Dot product, matrix multiplication, matrix–vector multiplication and trace seem different. They are the same: multiply entries whose indices are paired and sum those indices.
+
+<Definition title="Contraction">
+Let $\mat{T}$ be an order-$k \ge 2$ tensor whose axes $p$ and $q$ both have size $n$. The <Concept id="m02.tensor-contraction">contraction</Concept> of $\mat{T}$ on axes $(p, q)$ is the order-$k - 2$ tensor obtained by equating and summing those indices:
+
+$$
+(\mathcal{C}_{pq}\mat{T})_{\dots} = \sum_{s=1}^{n} T_{\dots s \dots s \dots},
+$$
+
+with $s$ in positions $p$ and $q$ and remaining indices free. Contracting tensors $\mat{A}$ and $\mat{B}$ on one axis each means contracting their tensor product $\mat{A} \otimes \mat{B}$ (order $\text{order}(\mat{A}) + \text{order}(\mat{B})$) on those axes.
+</Definition>
+
+The familiar catalog follows:
+
+- **Dot product**: $\vb{u}\T\vb{v} = \sum_i u_i v_i$ contracts both axes of $\vb{u} \otimes \vb{v}$.
+- **Matrix product**: $(\mat{A}\mat{B})_{ik} = \sum_j A_{ij}B_{jk}$ contracts $\mat{A}$'s second axis with $\mat{B}$'s first in order-4 $\mat{A} \otimes \mat{B}$. Result order is $2 + 2 - 2 = 2$.
+- **Matrix–vector product**: $(\mat{A}\vb{x})_i = \sum_j A_{ij}x_j$, order $2 + 1 - 2 = 1$.
+- **Trace**: $\tr \mat{A} = \sum_i A_{ii}$ contracts two axes of one matrix. It alone needs no second tensor.
+- **Bilinear form**: $\vb{x}\T\mat{A}\vb{y} = \sum_{i,j} x_i A_{ij} y_j$, two contractions on $\vb{x} \otimes \mat{A} \otimes \vb{y}$.
+
+Generally, contracting $c$ axis pairs between order-$p$ and order-$q$ tensors leaves order $p + q - 2c$. Loop cost is easy to read: one iteration per combination of values of **all** involved indices, free and summed, and one multiplication per iteration. Multiplying $m \times n$ by $n \times p$ costs $mnp$ multiplications because three indices have sizes $m$, $n$ and $p$.
+
+The multilinear reading adds a useful nuance. Basis-independent contraction pairs a “vector” index with a “covector” index: evaluation $V^* \otimes V \to \R$, $\varphi \otimes \vb{v} \mapsto \varphi(\vb{v})$. Thus the <Ref to="m02.trace">trace</Ref> of a linear map is invariant, $\tr(\mat{P}\inv\mat{A}\mat{P}) = \tr\mat{A}$, whereas the “trace” of a bilinear-form matrix is not: $\tr(\mat{P}\T\mat{A}\mat{P}) \ne \tr\mat{A}$ generally. With orthonormal bases and orthogonal changes ($\mat{P}\inv = \mat{P}\T$), the difference disappears, the setting of nearly all deep learning. Libraries contract any equal-size axes without asking their meaning; deciding whether contraction makes sense is your job.
+
+## Einstein notation and einsum
+
+### Einstein summation convention
+
+Writing summation symbols in every formula quickly gets tedious. The **Einstein summation convention** omits them: an index repeated in a term is summed. Thus $y_i = A_{ij}x_j$ means $y_i = \sum_j A_{ij}x_j$, and $C_{ik} = A_{ij}B_{jk}$ is matrix multiplication. Indices appearing once are **free** and index the output. Physics also distinguishes upper and lower indices for the preceding transformation rule; computing uses the version without index height.
+
+`einsum` turns this convention into a language. String `'ij,jk->ik'` says: first operand has axes $i, j$; second $j, k$; output $i, k$. Everything else follows.
+
+<Definition title="Einsum semantics">
+An <Concept id="m02.einsum-notation">einsum</Concept> call with string $\texttt{t}_1\texttt{,}\dots\texttt{,t}_p\texttt{->o}$ and operands $\mat{A}^{(1)}, \dots, \mat{A}^{(p)}$ follows these rules:
+
+1. Each term $\texttt{t}_q$ has exactly one letter per axis of $\mat{A}^{(q)}$.
+2. The same letter is the same loop variable: wherever it appears, axes must have equal size (NumPy and PyTorch also accept size 1 and broadcast it).
+3. Output letters $\texttt{o}$ are free indices in that order and cannot repeat.
+4. Letters absent from output are summed.
+5. A repeated letter within one term traverses those axes' diagonal.
+
+The result is
+
+$$
+R_{\texttt{o}} = \sum_{\text{letters outside } \texttt{o}} \ \prod_{q=1}^{p} A^{(q)}_{\texttt{t}_q} .
+$$
+
+Without an arrow (**implicit mode**), output consists of letters appearing once, **in alphabetical order**.
+</Definition>
+
+The formula nests loops: one per letter, free letters outside and summed letters inside. That is literally what the visualizer does.
+
+<Figure title="Einsum visualizer" interactive caption="Enter an einsum string and operand shapes, or select an example. Each letter is a loop: blue if retained in output, orange if summed. Play: each iteration highlights multiplied cells and output cell $R$ accumulating the product; faint orange operand cells all contribute to that output cell. Start with attention scores `bhqd,bhkd->bhqk`: batch and head survive, $d$ is summed and heads never mix. Click an $R$ cell to jump there. Try trace, diagonal, outer product and implicit mode, and trigger shape errors to read their explanation.">
+  <EinsumVisualizer client:visible locale="en" />
+</Figure>
+
+### A dictionary
+
+These rules fit nearly all elementary linear algebra into a table. Read each row asking “which letters survive and which are summed?”
+
+| Operation | einsum | Common equivalent |
+|---|---|---|
+| Dot product $\vb{u}\T\vb{v}$ | `i,i->` | `u @ v` |
+| Outer product $\vb{u}\vb{v}\T$ | `i,j->ij` | `np.outer(u, v)` |
+| Matrix–vector | `ij,j->i` | `A @ x` |
+| Matrix product | `ij,jk->ik` | `A @ B` |
+| $\mat{A}\mat{B}\T$ | `ik,jk->ij` | `A @ B.T` |
+| Transpose | `ij->ji` | `A.T` |
+| Trace | `ii->` | `np.trace(A)` |
+| Diagonal | `ii->i` | `np.diag(A)` |
+| Total sum, by columns | `ij->`, `ij->j` | `A.sum()`, `A.sum(0)` |
+| Hadamard product | `ij,ij->ij` | `A * B` |
+| Frobenius inner product | `ij,ij->` | `(A * B).sum()` |
+| Bilinear form $\vb{x}\T\mat{A}\vb{y}$ | `i,ij,j->` | `x @ A @ y` |
+| Batched product | `bij,bjk->bik` | `A @ B` (batched) |
+| Batched bilinear form | `bi,ij,bj->b` | `((X @ A) * Y).sum(1)` |
+| Batched trace | `bii->b` | `np.trace(A, axis1=1, axis2=2)` |
+
+Two practical details. Ellipsis `...` represents any number of batch axes: `'...ij,...jk->...ik'` works for both $(n, n)$ and $(B, H, n, n)$. Implicit mode is a trap: `np.einsum('ij,jk', A, B)` is matrix multiplication, but `np.einsum('ba', A)` transposes because implicit output sorts letters alphabetically. Always write the arrow.
+
+## Einsum in deep learning
+
+Einsum's value in real models is that its string **documents shapes** and removes intermediate `reshape`, `permute` and `transpose`, where bugs hide. Examples return in the <Ref to="m18.multi-head-attention">transformer module</Ref> (mechanisms there; index algebra here).
+
+**Per-head projections.** Store query weights as tensor $\mat{W}^Q \in \R^{d \times H \times d_k}$ instead of matrix $d \times d$, and all heads' queries follow by contraction over $d$:
+
+$$
+Q_{bhtk} = \sum_{j} X_{btj}\, W^Q_{jhk} \qquad \texttt{'btd,dhk->bhtk'} .
+$$
+
+Output is already ordered $(B, H, T, d_k)$: no reshape or permute to get wrong. Matrix version `(X @ Wq.reshape(d, H*dk)).reshape(B, T, H, dk).permute(0, 2, 1, 3)` calculates exactly the same because `Wq.reshape(d, H*dk)` merges consecutive axes $(H, d_k)$ and output reshape splits them again. Both end in the same GPU matrix product.
+
+**Scores by batch and head.** $S_{bhqs} = \sum_k Q_{bhqk}K_{bhsk}$, i.e. `'bhqk,bhsk->bhqs'` (factor $1/\sqrt{d_k}$ and softmax are elementwise and row-wise). Batch and head appear throughout: they survive and never mix. This is $\mat{Q}\mat{K}\T$ per $(b, h)$ without writing a transpose.
+
+**Join heads and project.** After attention, per-head output $\mat{O} \in \R^{B \times H \times T \times d_k}$ is joined and multiplied by $\mat{W}^O$. With $\mat{W}^O$ stored as $(H, d_k, d)$, both are one contraction over $h$ and $k$:
+
+$$
+Y_{btj} = \sum_{h}\sum_{k} O_{bhtk}\, W^O_{hkj} \qquad \texttt{'bhtk,hkj->btj'} .
+$$
+
+The formula reveals what reshape code hides: output projection is a **sum over heads** of each contribution (<Ref to="m18.output-projection-head-sum">output as a head sum</Ref>), key to interpretability.
+
+**Bilinear layers.** A layer $y_o = \vb{x}\T\mat{W}_o\vb{z} + b_o$, with weight tensor $\mat{W} \in \R^{O \times I \times J}$, is `'bi,oij,bj->bo'`. This is `torch.nn.Bilinear`, combining two representations with multiplicative interactions.
+
+**Mixture of experts as weighted contraction.** With $E$ linear experts $\mat{W}_e$ and per-token gate weights $g_{te}$, output $\vb{y}_t = \sum_e g_{te}\mat{W}_e\vb{x}_t$, weights stored as $(E, d_{\text{out}}, d_{\text{in}})$, is `'te,efd,td->tf'`. This dense version sends every token through every expert; a real <Ref to="m18.mixture-of-experts-layer">mixture-of-experts layer</Ref> selects only a few per token to save compute, but algebra is the same with most $g_{te}$ zero.
+
+**Graph message passing.** With adjacency $\mat{A}$ of size $N \times N$ and batched features $(B, N, d)$, aggregating neighbors is `'ij,bjd->bid'` (<Ref to="m25.message-passing-framework">message passing</Ref>).
+
+<Connection>
+Convolution is also a contraction over local windows: after extracting patches with <Ref to="m16.im2col">im2col</Ref>, a convolutional layer is `'bpck,ock->bpo'` (patch $p$, input channel $c$, kernel position $k$, output channel $o$). <Ref to="m21.tensor-parallelism">Tensor parallelism</Ref> distributes contraction indices across GPUs: splitting a free index needs no communication; splitting a summed index requires adding partial results across devices.
+</Connection>
+
+## Cost and contraction order
+
+### Same result, very different costs
+
+With three or more operands, an einsum string admits many evaluation orders. Most directly use one loop nest over all letters, with $p - 1$ multiplications per iteration: cost is the product of **all** letter sizes. Alternatively contract in pairs: choose two operands, contract into an intermediate, repeat. A pair contraction costs the product of participating letter sizes and retains only letters still needed (appearing in another operand or output).
+
+An example with three matrices and one vector, all size $n$: `'ij,jk,kl,l->i'`, namely $\mat{A}\mat{B}\mat{C}\vb{x}$.
+
+- One loop: four letters, $n^4$ iterations with three products each.
+- Left to right, $((\mat{A}\mat{B})\mat{C})\vb{x}$: two matrix products and one matrix–vector, $2n^3 + n^2$.
+- Right to left, $\mat{A}(\mat{B}(\mat{C}\vb{x}))$: three matrix–vector products, $3n^2$.
+
+With $n = 256$ these are $1.3 \cdot 10^{10}$, $3.4 \cdot 10^{7}$ and $196\,608$ multiplications: the best order is about 170 times cheaper than starting left and $65\,536$ times cheaper than the single loop. You saw matrices in <Ref to="m02-l01">lesson 1</Ref>; tensors can differ much more because a bad pair can create an intermediate with many axes.
+
+<Theorem label="Proposition" title="How many orders?">
+Ways to pairwise contract $p$ tensors down to one correspond to binary trees with $p$ labeled leaves: $(2p - 3)!! = 1 \cdot 3 \cdot 5 \cdots (2p - 3)$. For $p = 4$ there are $15$; for $p = 10$, over 34 million.
+</Theorem>
+
+<Proof collapsed>
+By induction. With $p = 2$ there is one tree. A tree with $p$ leaves has $2p - 1$ nodes and $2p - 2$ edges; every tree with $p + 1$ leaves comes from exactly one $p$-leaf tree by inserting the new leaf on an edge or above the root (subdividing the edge and attaching the leaf to the new node): $2p - 1$ choices. Thus $N(p + 1) = (2p - 1)N(p)$, giving $N(p) = (2p - 3)!!$. For $p = 10$, $17!! = 34\,459\,425$.
+</Proof>
+
+Finding a general tensor network's optimal order is NP-hard, so many operands call for heuristics. `opt_einsum` offers several: `'optimal'` tries all orders (feasible for few operands), `'dp'` uses dynamic programming, `'greedy'` contracts the cheapest pair each step, and `'auto'` chooses by problem size. Also watch **intermediate memory**: an order can be cheap in multiplications yet produce a tensor too large for GPU memory.
+
+<Figure title="Contraction order" interactive caption="Four tensors form a network: each node is a tensor (size grows with element count), each edge a shared index; dashed legs are output indices. Drag a node onto another or click one then another to contract. Each step shows cost (product of all involved index sizes) and intermediate size. Bars rank 15 possible orders logarithmically: decisions gray out discarded ones, green is optimum, as opt_einsum would choose. In batched bilinear form, first contract $X$ with $Y$: only the batch is shared, so intermediate $(b, i, k)$ has 64 times as many elements as the optimal largest one, and contracting it with $U$ exceeds 50 times optimal cost. In linear attention order decides whether the $T \times T$ matrix appears. Change sizes: the optimum changes.">
+  <ContractionOrderCost client:visible locale="en" />
+</Figure>
+
+### What libraries do
+
+- `np.einsum` **does not optimize by default** (`optimize=False`): with many operands it runs one loop nest costing the product of all sizes. With `optimize=True` (or `'greedy'`, `'optimal'`, or a precomputed path) it contracts pairs and uses BLAS matrix products where possible. `np.einsum_path` returns path and cost report.
+- `torch.einsum` uses `opt_einsum` to choose order with three or more operands **if installed** (`torch.backends.opt_einsum.is_available()`); otherwise contracts left to right, per its [documentation](https://docs.pytorch.org/docs/stable/generated/torch.einsum.html). Each pair contraction becomes batched matrix multiplication, so on GPU a well-ordered chain runs as fast as hand-written code.
+
+Compare counts carefully: NumPy's report counts “FLOP” as multiplications plus additions, so a contraction over summed indices counts twice the multiplications used here. The tools module covers <Ref to="m00.contraction-order">contraction order</Ref> from an engineering perspective.
+
+## Implementation from scratch
+
+### A toy einsum
+
+Implementing einsum using explicit loops shows there is no magic: semantics fit in twenty lines. The interpreter validates the string using the definition's rules, decides which letters survive and which are summed, and traverses all value combinations with `itertools.product`.
+
+```python run title="A toy einsum validated against np.einsum"
+import numpy as np
+from itertools import product
+
+def toy_einsum(spec, *ops):
+    """einsum con bucles explícitos: un bucle por letra; se suman las letras que no están en la salida."""
+    spec = spec.replace(' ', '')
+    if '->' in spec:
+        lhs, out = spec.split('->')
+    else:                                  # modo implícito: letras que aparecen una vez, en orden alfabético
+        lhs = spec
+        letras = lhs.replace(',', '')
+        out = ''.join(sorted(c for c in set(letras) if letras.count(c) == 1))
+    terms = lhs.split(',')
+    assert len(terms) == len(ops), "hace falta un término por operando"
+    sizes = {}
+    for t, op in zip(terms, ops):
+        assert len(t) == op.ndim, f"'{t}' tiene {len(t)} letras y el operando {op.ndim} ejes"
+        for c, n in zip(t, op.shape):
+            assert sizes.setdefault(c, n) == n, f"la letra {c} mide {sizes[c]} y {n}"
+    assert len(set(out)) == len(out) and set(out) <= set(sizes), "salida no válida"
+    loop = list(out) + [c for c in sizes if c not in out]      # libres por fuera, sumadas por dentro
+    R = np.zeros(tuple(sizes[c] for c in out))
+    for vals in product(*(range(sizes[c]) for c in loop)):
+        a = dict(zip(loop, vals))
+        term = 1.0
+        for t, op in zip(terms, ops):
+            term *= op[tuple(a[c] for c in t)]
+        R[tuple(a[c] for c in out)] += term
+    return R
+
+rng = np.random.default_rng(0)
+r = lambda *s: rng.standard_normal(s)
+A, B, M = r(3, 4), r(4, 2), r(3, 3)
+u, v, x3, y4 = r(3), r(4), r(3), r(4)
+Ab, Bb = r(2, 3, 4), r(2, 4, 2)
+Q, K = r(2, 2, 3, 4), r(2, 2, 5, 4)
+casos = [
+    ('i,i->', u, x3), ('i,j->ij', u, v), ('ij,j->i', A, v), ('ij,jk->ik', A, B), ('ij->ji', A),
+    ('ii->', M), ('ii->i', M), ('ij->', A), ('ij->j', A), ('ij,ij->ij', A, A),
+    ('ij,ij->', A, A), ('i,ij,j->', x3, A, y4), ('bij,bjk->bik', Ab, Bb), ('bij->bji', Ab), ('bij->b', Ab),
+    ('bhqd,bhkd->bhqk', Q, K), ('ij,jk', A, B), ('ba', A), ('i,j,k->ijk', u, v, x3), ('ik,jk->ij', A, A),
+]
+for spec, *ops in casos:
+    assert np.allclose(toy_einsum(spec, *ops), np.einsum(spec, *ops)), spec
+print(f"{len(casos)} expresiones: el intérprete de juguete coincide con np.einsum")
+print("modo implícito, 'ba' es la traspuesta:", np.allclose(toy_einsum('ba', A), A.T))
+```
+
+The interpreter is correct and extremely slow: Python runs every single-loop iteration, exactly the cost the previous section taught you to avoid. Libraries also contract pairs in a good order and translate each pair to matrix multiplication (grouping each operand's free letters into one axis and summed letters into another with reshape and permute) for BLAS or cuBLAS.
+
+### Contraction order in NumPy
+
+```python run title="np.einsum_path and the cost of bad ordering"
+import numpy as np, time
+rng = np.random.default_rng(0)
+n = 400
+A, B, C = rng.standard_normal((3, n, n))
+x = rng.standard_normal(n)
+
+path, info = np.einsum_path('ij,jk,kl,l->i', A, B, C, x, optimize='optimal')
+print(path)
+print(info)
+
+def tiempo(f, rep=3):
+    t = time.perf_counter()
+    for _ in range(rep):
+        f()
+    return (time.perf_counter() - t) / rep
+
+t_izq = tiempo(lambda: ((A @ B) @ C) @ x, rep=1)
+t_der = tiempo(lambda: A @ (B @ (C @ x)))
+t_opt = tiempo(lambda: np.einsum('ij,jk,kl,l->i', A, B, C, x, optimize=path))
+print(f"((AB)C)x: {1e3 * t_izq:.1f} ms   A(B(Cx)): {1e3 * t_der:.2f} ms   einsum con el camino óptimo: {1e3 * t_opt:.2f} ms")
+print("mismo resultado:", np.allclose(((A @ B) @ C) @ x, A @ (B @ (C @ x))))
+```
+
+The report confirms the previous calculation: the optimal path contracts vector with $\mat{C}$ first and the largest intermediate has $n$ elements. `np.einsum` without `optimize` would use a single loop costing order $n^4$ operations; do not try with $n = 400$.
+
+## The professional version: PyTorch on GPU
+
+In PyTorch `torch.einsum` has the same syntax and runs on GPU. The next cell requires the local lab. It computes multi-head attention scores two ways, using einsum and reshape, permute and matmul, verifies equality and times them. It then plants the memory section's bug (splitting heads with direct reshape) and shows a **property test** catching it: changing only head 0's weights may change only head 0's scores.
+
+```python run runtime=local title="Multi-head projections with torch.einsum on GPU"
+import torch, time
+
+torch.manual_seed(0)
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+B, T, d, H = 16, 512, 768, 12
+dk = d // H
+X = torch.randn(B, T, d, device=dev)
+Wq = torch.randn(d, H, dk, device=dev) / d**0.5   # pesos por cabeza: (d, H, dk)
+Wk = torch.randn(d, H, dk, device=dev) / d**0.5
+
+def scores_einsum(X, Wq, Wk):
+    Q = torch.einsum("btd,dhk->bhtk", X, Wq)       # ya en (B, H, T, dk)
+    K = torch.einsum("btd,dhk->bhtk", X, Wk)
+    return torch.einsum("bhqk,bhsk->bhqs", Q, K) / dk**0.5
+
+def scores_matmul(X, Wq, Wk):
+    Q = (X @ Wq.reshape(d, H * dk)).reshape(B, T, H, dk).permute(0, 2, 1, 3)
+    K = (X @ Wk.reshape(d, H * dk)).reshape(B, T, H, dk).permute(0, 2, 1, 3)
+    return Q @ K.transpose(-1, -2) / dk**0.5
+
+def scores_bug(X, Wq, Wk):                          # el error plantado: reshape directo a (B, H, T, dk)
+    Q = (X @ Wq.reshape(d, H * dk)).reshape(B, H, T, dk)
+    K = (X @ Wk.reshape(d, H * dk)).reshape(B, H, T, dk)
+    return Q @ K.transpose(-1, -2) / dk**0.5
+
+S1, S2, S3 = scores_einsum(X, Wq, Wk), scores_matmul(X, Wq, Wk), scores_bug(X, Wq, Wk)
+print("forma:", tuple(S1.shape), "  einsum frente a matmul, error máx.:", (S1 - S2).abs().max().item())
+print("con el reshape mal hecho, error máx.:", round((S3 - S2).abs().max().item(), 3), "  y la forma es la misma:", tuple(S3.shape))
+
+def cronometra(f, rep=20):
+    for _ in range(3):
+        f()                                        # calentamiento
+    if dev == "cuda":
+        torch.cuda.synchronize()
+    t = time.perf_counter()
+    for _ in range(rep):
+        f()
+    if dev == "cuda":
+        torch.cuda.synchronize()                   # la GPU es asíncrona: sin esto solo mides el lanzamiento
+    return 1e3 * (time.perf_counter() - t) / rep
+
+print(f"{dev}: einsum {cronometra(lambda: scores_einsum(X, Wq, Wk)):.2f} ms   reshape+permute+matmul {cronometra(lambda: scores_matmul(X, Wq, Wk)):.2f} ms")
+
+# prueba de propiedad: tocar los pesos de la cabeza 0 solo debe cambiar las puntuaciones de la cabeza 0
+def cabezas_afectadas(f):
+    Wq2 = Wq.clone()
+    Wq2[:, 0, :] += 1.0
+    cambio = (f(X, Wq2, Wk) - f(X, Wq, Wk)).abs().amax(dim=(0, 2, 3))
+    return [h for h in range(H) if cambio[h] > 1e-4]
+
+print("cabezas que cambian (correcto):  ", cabezas_afectadas(scores_matmul))
+print("cabezas que cambian (con el error):", cabezas_afectadas(scores_bug))
+
+# sin opt_einsum, torch.einsum contrae de izquierda a derecha
+print("opt_einsum disponible para torch.einsum:", torch.backends.opt_einsum.is_available())
+n = 4096
+A, Bm, C = torch.randn(3, n, n, device=dev) / n**0.5
+x = torch.randn(n, device=dev)
+t_ein = cronometra(lambda: torch.einsum("ij,jk,kl,l->i", A, Bm, C, x), rep=5)
+t_man = cronometra(lambda: A @ (Bm @ (C @ x)), rep=5)
+print(f"einsum('ij,jk,kl,l->i'): {t_ein:.2f} ms   A @ (B @ (C @ x)): {t_man:.3f} ms")
+```
+
+Expected result: the correct versions agree up to rounding, often exactly because both end in the same batched-product kernel, and take the same time; the buggy version has the same shape and entirely different values; the property test shows one head's change contaminating all heads. Such a test, checking a structural invariant instead of one value, best catches silent shape errors. Finally, if `opt_einsum` is absent, the four-operand string is evaluated left to right with two $n \times n$ matrix products and is tens of times slower than right to left. Installing `opt_einsum` or writing the order manually fixes it.
+
+## Common mistakes
+
+<Warning>
+**Silent broadcasting.** `pred - y` with `pred` of shape $(n, 1)$ and `y` of shape $(n,)$ silently produces $(n, n)$; a later mean turns it into a plausible number. Check every loss input's shape (`assert pred.shape == y.shape`) and use `keepdims=True` on reductions to be broadcast again.
+</Warning>
+
+<Warning>
+**Using reshape to transpose or split nonconsecutive axes.** `A.reshape(n, m)` on an $m \times n$ matrix has transpose shape but not contents. Splitting heads with `reshape(B, H, T, dk)` has the right shape and mixes tokens and heads. Reshape only splits or merges **consecutive** axes; use permute to reorder. If unsure, write it in einops, which forces you to name every axis.
+</Warning>
+
+<Warning>
+**Confusing order with rank.** A library's “rank 3 tensor” has three axes, not matrix rank 3. Matrix rank cannot be read from shape either: a $(512, 512)$ matrix can have any rank from 0 to 512, and practical rank (numerical or <Ref to="m02.effective-rank">effective rank</Ref>) depends on singular values, not axes.
+</Warning>
+
+<Warning>
+**Unoptimized einsum with many operands.** `np.einsum` without `optimize` runs a single loop costing the product of all letter sizes, and `torch.einsum` without `opt_einsum` contracts left to right. With three or more operands, pass `optimize=True` in NumPy, install `opt_einsum` for PyTorch, or specify order yourself. Check largest intermediate size, not just operations.
+</Warning>
+
+<Warning>
+**Implicit mode.** Without an arrow output is alphabetical: `np.einsum('ba', A)` transposes and `np.einsum('ij,jk', A, B)` works, but `np.einsum('bnd,bmd', P, Q)` also sums over batch ($b$ appears twice) and returns $(m, n)$. Always write the arrow.
+</Warning>
+
+## Exercises
+
+<Quiz id="broadcast-forma" title="Broadcast result shape" difficulty={1} question="What is the shape of the sum of tensors shaped $(8, 1, 6, 1)$ and $(7, 1, 5)$?" options={["$(8, 7, 6, 5)$", "Error: different numbers of axes.", "$(8, 7, 6, 1)$", "Error: on the second axis from the right, 6 and 1 differ.", "$(8, 1, 6, 5)$"]} answer={0} optionNotes={[String.raw`Correct. Pad the second to $(1, 7, 1, 5)$ and axis by axis $(8, 1) \to 8$, $(1, 7) \to 7$, $(6, 1) \to 6$, $(1, 5) \to 5$.`, "Missing axes count as size 1 on the left: axis counts may differ.", "Last axis: $1$ versus $5$, and 1 stretches to 5.", "A 1 never causes an error: it stretches. Errors require different sizes neither of which is 1.", "You forgot to stretch the second axis: $1$ (first) versus $7$ (aligned second) gives $7$."]} explanation="Align right, pad with ones on the left, and take the larger axis size when the other is 1. Neither operand had the result shape: both stretch." />
+
+<Quiz id="separar-cabezas" title="Splitting heads" difficulty={2} question="`X` has shape $(B, T, d)$ with $d = H d_k$, and head $h$ owns features $h d_k, \dots, (h + 1)d_k - 1$. Which PyTorch expressions yield the correct $(B, H, T, d_k)$ tensor, with head $h$'s matrix in block `[b, h]`? Multiple answers may apply." options={["`X.reshape(B, H, T, dk)`", "`X.reshape(B, T, H, dk).permute(0, 2, 1, 3)`", "`X.transpose(1, 2).reshape(B, H, dk, T).transpose(2, 3)`", "`X.reshape(B, T, dk, H).permute(0, 3, 1, 2)`", "`X.view(B, H, T, dk)`"]} answer={[1, 2]} optionNotes={["Correct shape, wrong contents: this splits no axis, so rereads each example as if ordered by head then token.", "Correct: splits the final axis into $(H, d_k)$, a consecutive-axis split, then moves head before token.", "Correct though elaborate: after transpose, axis $d$ is second and is split into $(H, d_k)$; final transpose gives $(B, H, T, d_k)$. It copies nothing: although transposed tensor is noncontiguous, splitting a single axis can always be a view (axis $d$ with stride 1 becomes $(H, d_k)$ with strides $(d_k, 1)$).", String.raw`It splits $d$ as $(d_k, H)$: feature $j$ goes to head $j \bmod H$, not $\lfloor j/d_k \rfloor$. A valid split but a different convention, incompatible with weight order.`, "Same as the first: for a contiguous tensor `view` and `reshape` do exactly the same. Scrambled contents and no exception: `view` complains only if copying would be required."]} explanation="Reshape preserves meaning only when splitting or merging consecutive axes in order. Reordering axes needs permute (or transpose), which does not move data." />
+
+<Quiz id="leer-einsum" title="Reading einsum" difficulty={2} question="`P` has shape $(B, n, d)$ and `Q` shape $(B, m, d)$. Which calls calculate, for each $b$, $\mat{P}_b\mat{Q}_b\T$ of shape $(B, n, m)$? Multiple answers may apply." options={["`np.einsum('bnd,bmd->bnm', P, Q)`", "`np.einsum('bik,bjk->bij', P, Q)`", "`np.einsum('bij,bjk->bik', P, Q)`", "`np.einsum('bnd,bmd->bmn', P, Q)`", "`np.einsum('bnd,bmd', P, Q)`"]} answer={[0, 1]} optionNotes={["Correct: $b$, $n$ and $m$ survive in that order; $d$ is summed.", "Correct: same string with different letters. Names do not matter, only repetition.", "Requires `Q`'s second axis to match `P`'s last ($m$ with $d$): error unless $m = d$, and even then computes an untransposed product.", "Computes " + String.raw`$\mat{Q}_b\mat{P}_b\T$, the transpose: shape $(B, m, n)$.`, "Implicit mode: $b$ and $d$ appear twice and are summed; output `mn` is alphabetic. Returns one $(m, n)$ matrix mixing all batches."]} explanation="Read letters: output ones survive in order, others are summed. The arrow avoids implicit reordering and summation." />
+
+<Quiz id="centrar-filas" title="Centering without keepdims" difficulty={2} question="`X` has shape $(n, d)$, with $n, d \ge 2$, and you want to subtract each row's mean. You write `X - X.mean(axis=1)`. What happens?" options={["Always works: each row mean is subtracted from its row.", String.raw`Error if $n \ne d$; if $n = d$, silently subtract row $j$'s mean from column $j$.`, "Always errors because shapes $(n, d)$ and $(n,)$ are never compatible.", "Subtracts each column's mean."]} answer={1} optionNotes={[String.raw`The mean has shape $(n,)$ and aligns on the right with $d$, not $n$. (With $n = 1$ it works by chance; with $d = 1$ it yields $(n, n)$, hence $n, d \ge 2$.)`, String.raw`Correct. With $n \ne d$ final sizes differ and error. With $n = d$ they match and result is $X_{ij} - \bar{x}_j$, where $\bar{x}_j$ is row $j$'s mean: a meaningless unnoticed number.`, "Compatible precisely when $n = d$: $(n,)$ aligns with the last axis.", "No: it subtracts row means, but placed by column. The intended operation is `X - X.mean(axis=1, keepdims=True)`."]} explanation="Reductions without `keepdims` remove the axis, and broadcasting aligns the result right. `keepdims=True` leaves a size-1 axis in place so broadcasting behaves as intended." />
+
+<Quiz id="orden-rango" title="Order and rank" difficulty={1} question="A library says tensor `t` has ‘rank 2’ and shape $(64, 10)$. What can you assert about its algebraic matrix rank?" options={["It is 2.", "It is between 0 and 10.", "It is 10, because there are 10 columns.", "Nothing: rank is defined only for square matrices."]} answer={1} optionNotes={["That ‘rank’ is axis count (order), not algebraic rank.", String.raw`Correct: a $64 \times 10$ matrix has rank between 0 and $\min(64, 10) = 10$. Shape gives only that bound.`, String.raw`Only if columns are independent. A $64 \times 10$ matrix can have any rank from 0 to 10.`, "Rank (column-space dimension) is defined for any matrix, square or not."]} explanation="Two concepts share the English name: an array's axis count and the dimension of a matrix's column space." />
+
+<NumericExercise id="orden-optimo" title="Best order" difficulty={2} question="How many scalar multiplications does `np.einsum('ij,jk,k->i', A, B, z)` need in the best pairwise contraction order, with $i = j = k = 1000$?" answer={2000000} rtol={1e-6} hints={[String.raw`There are three orders: $(\mat{A}\mat{B})\vb{z}$, $\mat{A}(\mat{B}\vb{z})$ and contracting $\mat{A}$ with $\vb{z}$ first, sharing no indices.`, "Pairwise contraction costs the product of all involved letter sizes."]} solution="Best is $\mat{A}(\mat{B}\vb{z})$: first `jk,k->j`, letters $j, k$, costs $10^6$ multiplications and leaves a vector; then `ij,j->i`, letters $i, j$, another $10^6$. Total $2\,000\,000$. Starting with $\mat{A}\mat{B}$ costs $10^9$ (letters $i, j, k$) plus $10^6$; contracting $\mat{A}$ and $\vb{z}$ first, with no shared index, is a $10^9$-element outer product. Unoptimized single loop takes $10^9$ iterations with two products each." commonMistakes={{ "1001000000": String.raw`That starts with $\mat{A}\mat{B}$: a full matrix product later reduced to a vector.`, "2000000000": "That is unoptimized `np.einsum`'s single loop: $10^9$ iterations, two products each.", "4000000": "You counted multiplications and additions, like NumPy `einsum_path`. Only multiplications are requested.", "1000000": "You counted only one of two contractions." }} />
+
+<NumericExercise id="memoria-puntuaciones" title="Attention-score memory" difficulty={1} question="A model computes attention scores $(B, H, T, T)$ with $B = 8$, $H = 12$, $T = 1024$ in `float32`. How many MiB does the tensor use? ($1$ MiB $= 2^{20}$ bytes.)" answer={384} rtol={1e-3} hints={[String.raw`Element count: $8 \cdot 12 \cdot 1024^2$.`, "Each `float32` uses 4 bytes."]} solution="$8 \cdot 12 \cdot 1024 \cdot 1024 = 100\,663\,296$ elements times 4 bytes is $402\,653\,184$ bytes, or $402\,653\,184 / 2^{20} = 384$ MiB. This is only one intermediate of one layer: if 24 layers save it for backpropagation, that is 9 GiB. Avoiding materializing the full $T \times T$ matrix matters, as the contraction-order interactive's linear attention example shows." commonMistakes={{ "96": "You counted elements in Mi, not bytes: multiply by 4.", "402.653": "That is decimal MB ($10^6$ bytes). Divide by $2^{20}$ for MiB.", "768": "You used 8 bytes per element (`float64`)." }} />
+
+<NumericExercise id="strides-permute" title="Address after permute" difficulty={2} question="`x` is contiguous with shape $(2, 3, 4)$ and `y = x.permute(0, 2, 1)`, shape $(2, 4, 3)$, is a view. At what memory offset (elements, zero-based) is `y[0, 1, 2]`?" answer={9} rtol={1e-9} hints={["`x` strides are $(12, 4, 1)$. What about `y`?", "Permute reorders strides as it does shape."]} solution="`y` strides are `x` strides permuted: $(12, 1, 4)$. Offset is $0\cdot 12 + 1\cdot 1 + 2\cdot 4 = 9$. Check: `y[0, 1, 2]` is `x[0, 2, 1]`, at $0\cdot 12 + 2\cdot 4 + 1\cdot 1 = 9$." commonMistakes={{ "6": String.raw`You used the strides of` + " `x` " + String.raw`without permuting: $1\cdot 4 + 2\cdot 1$.`, "5": "You calculated offset as if `y` were contiguous, with strides $(12, 3, 1)$. Permute does not reorder memory." }} />
+
+<CodeExercise id="distancias-pares" title="Pairwise distances without loops" difficulty={2} prompt="Implement `pairwise_sq_dists(X, Y)` that, for `X` shaped `(n, d)` and `Y` shaped `(m, d)`, returns `(n, m)` matrix of **squared** Euclidean distances $D_{ij} = \norm{\vb{x}_i - \vb{y}_j}^2$. No Python loops or `(n, m, d)` intermediate: use expansion $\norm{\vb{x}}^2 + \norm{\vb{y}}^2 - 2\vb{x}\T\vb{y}$ with broadcasting. Output cannot have negative entries and must be accurate (relative error on the order of rounding), even for nearby points far from the origin." starter={`import numpy as np
+
+def pairwise_sq_dists(X, Y):
+    # tu código
+    return None
+`} tests={`import numpy as np
+
+def _exacta(X, Y):
+    return ((X[:, None, :] - Y[None, :, :]) ** 2).sum(-1)
+
+def test_forma():
+    "Devuelve una matriz (n, m)"
+    rng = np.random.default_rng(0)
+    D = pairwise_sq_dists(rng.standard_normal((5, 3)), rng.standard_normal((4, 3)))
+    assert D is not None, "la función devuelve None"
+    assert np.shape(D) == (5, 4), f"esperaba (5, 4), obtuve {np.shape(D)}"
+
+def test_precision():
+    "Coincide con el cálculo directo"
+    rng = np.random.default_rng(1)
+    X, Y = rng.standard_normal((30, 7)), rng.standard_normal((20, 7))
+    D = pairwise_sq_dists(X, Y)
+    assert np.allclose(D, _exacta(X, Y), atol=1e-9), "los valores no coinciden con las distancias al cuadrado"
+
+def test_una_dimension():
+    "Funciona con d = 1 y con un solo punto"
+    X = np.array([[0.0], [3.0]])
+    Y = np.array([[1.0]])
+    D = pairwise_sq_dists(X, Y)
+    assert np.allclose(D, [[1.0], [4.0]]), f"esperaba [[1], [4]], obtuve {D}"
+
+def test_no_negativos():
+    "Sin entradas negativas aunque haya cancelación"
+    rng = np.random.default_rng(1)
+    Z = 1e5 + rng.standard_normal((6, 3)) * 1e-3
+    W = Z + rng.standard_normal((6, 3)) * 1e-3
+    D = pairwise_sq_dists(Z, W)
+    assert (np.asarray(D) >= 0).all(), f"hay {(np.asarray(D) < 0).sum()} entradas negativas (mínimo {np.min(D):.3g})"
+    E = _exacta(Z, W)
+    err = np.abs(np.asarray(D) - E).max() / E.max()
+    assert err < 1e-6, f"error relativo {err:.1e}: la cancelación se come las cifras; recortar a cero no basta, hay que centrar"
+
+def test_diagonal():
+    "La distancia de cada punto a sí mismo es cero"
+    rng = np.random.default_rng(2)
+    X = rng.standard_normal((10, 5)) * 100
+    D = pairwise_sq_dists(X, X)
+    assert np.allclose(np.diag(D), 0, atol=1e-6), "la diagonal debería ser cero"
+    assert (np.asarray(D) >= 0).all(), "hay entradas negativas"
+`} solution={`import numpy as np
+
+def pairwise_sq_dists(X, Y):
+    X = np.asarray(X, dtype=float)
+    Y = np.asarray(Y, dtype=float)
+    c = X.mean(axis=0)            # trasladar no cambia las distancias y reduce la cancelación
+    Xc, Yc = X - c, Y - c
+    D = (Xc**2).sum(1)[:, None] + (Yc**2).sum(1)[None, :] - 2 * Xc @ Yc.T
+    return np.maximum(D, 0.0)     # el redondeo puede dejar negativos diminutos
+`} hints={["Row squared norms are `(X**2).sum(1)`, shape `(n,)`. Turn them into a column with `[:, None]` and `Y` norms into a row with `[None, :]`.", "The cross term is one matrix product: `X @ Y.T`.", "For cancellation, subtract the same vector (e.g. `X` mean) from `X` and `Y` before calculating, then clip to zero with `np.maximum`."]} />
+
+<CodeExercise id="cinco-einsums" title="Five operations, five einsums" difficulty={2} prompt="Implement each function with **one** `np.einsum` call. `batch_trace(A)`: `A` shaped `(B, n, n)`, return `B` traces. `batch_bilinear(x, A, y)`: `x` `(B, n)`, `A` `(B, n, m)`, `y` `(B, m)`, return `B` values $\vb{x}_b\T\mat{A}_b\vb{y}_b$. `batch_outer(u, v)`: `u` `(B, n)`, `v` `(B, m)`, return outer products `(B, n, m)`. `diag_sum(A)`: `A` `(B, n, n)`, return a scalar summing diagonals of all matrices. `heads_matmul(P, V)`: `P` `(B, H, T, S)`, `V` `(B, H, S, d)`, return matrix product for each batch and head, `(B, H, T, d)`." starter={`import numpy as np
+
+def batch_trace(A):
+    return None
+
+def batch_bilinear(x, A, y):
+    return None
+
+def batch_outer(u, v):
+    return None
+
+def diag_sum(A):
+    return None
+
+def heads_matmul(P, V):
+    return None
+`} tests={`import numpy as np
+rng = np.random.default_rng(0)
+
+def test_traza():
+    "Traza por lotes"
+    A = rng.standard_normal((4, 3, 3))
+    r = batch_trace(A)
+    assert r is not None and np.shape(r) == (4,), f"esperaba forma (4,), obtuve {np.shape(r)}"
+    assert np.allclose(r, [np.trace(a) for a in A]), "las trazas no coinciden"
+
+def test_bilineal():
+    "Forma bilineal por lotes"
+    x, A, y = rng.standard_normal((5, 3)), rng.standard_normal((5, 3, 2)), rng.standard_normal((5, 2))
+    r = batch_bilinear(x, A, y)
+    assert r is not None and np.shape(r) == (5,), f"esperaba forma (5,), obtuve {np.shape(r)}"
+    assert np.allclose(r, [x[b] @ A[b] @ y[b] for b in range(5)]), "los valores no coinciden"
+
+def test_exterior():
+    "Producto exterior por lotes"
+    u, v = rng.standard_normal((3, 4)), rng.standard_normal((3, 2))
+    r = batch_outer(u, v)
+    assert r is not None and np.shape(r) == (3, 4, 2), f"esperaba forma (3, 4, 2), obtuve {np.shape(r)}"
+    assert np.allclose(r, [np.outer(u[b], v[b]) for b in range(3)]), "los valores no coinciden"
+
+def test_suma_diagonales():
+    "Suma de todas las diagonales"
+    A = rng.standard_normal((6, 4, 4))
+    r = diag_sum(A)
+    assert r is not None and np.ndim(r) == 0, f"esperaba un escalar, obtuve forma {np.shape(r)}"
+    assert np.isclose(r, sum(np.trace(a) for a in A)), "el valor no coincide"
+
+def test_cabezas():
+    "Producto de matrices por lote y cabeza"
+    P, V = rng.standard_normal((2, 3, 5, 4)), rng.standard_normal((2, 3, 4, 6))
+    r = heads_matmul(P, V)
+    assert r is not None and np.shape(r) == (2, 3, 5, 6), f"esperaba forma (2, 3, 5, 6), obtuve {np.shape(r)}"
+    assert np.allclose(r, P @ V), "los valores no coinciden"
+`} solution={`import numpy as np
+
+def batch_trace(A):
+    return np.einsum('bii->b', A)
+
+def batch_bilinear(x, A, y):
+    return np.einsum('bi,bij,bj->b', x, A, y)
+
+def batch_outer(u, v):
+    return np.einsum('bi,bj->bij', u, v)
+
+def diag_sum(A):
+    return np.einsum('bii->', A)
+
+def heads_matmul(P, V):
+    return np.einsum('bhts,bhsd->bhtd', P, V)
+`} hints={["A repeated letter inside one operand traverses its diagonal; if absent from output it is summed.", "Batch index must appear in every operand and output to avoid mixing batches.", "For diagonal sum, put no letters after the arrow."]} />
+
+## Summary
+
+<KeyIdea>A tensor is an array whose axes have meaning, and almost everything a network does with it is contraction: multiply entries with paired indices and sum those that do not survive. Einsum expresses any contraction as a string specifying what is summed and what survives.</KeyIdea>
+
+- **Two readings, one object.** An order-$k$ array gives coordinates of a tensor-product element and coefficients of a multilinear map. Outer product $\vb{u} \otimes \vb{v} = \vb{u}\vb{v}\T$ is elementary, and bilinear forms on $V \times W$ form a space of dimension $\dim V \cdot \dim W$.
+- **Reshape rereads, permute reorders.** Reshape preserves axis meaning only when splitting or merging consecutive axes; permute changes strides without moving data. Split heads using `reshape(B, T, H, dk)` then `permute(0, 2, 1, 3)`, and undo permute before joining.
+- **Broadcasting**: align right, pad with ones, stretch ones with stride 0. When both operands stretch, the result is an outer product: correct for pairwise distances, a silent bug in `pred - y`.
+- **Contraction and einsum.** Dot product, matrix product, trace and bilinear forms are contractions. Each einsum letter is a loop: output letters survive, the rest are summed, and a repeated letter in one operand traverses its diagonal.
+- **Order matters.** Pair contraction costs the product of involved letter sizes; with $p$ operands there are $(2p - 3)!!$ possible orders with costs and memory differing by orders of magnitude. `np.einsum` does not optimize by default and `torch.einsum` does only with `opt_einsum` installed.

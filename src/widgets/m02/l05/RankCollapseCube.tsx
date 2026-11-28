@@ -119,7 +119,8 @@ function niceDir(v: Vec3): Vec3 {
   return v.map((x) => x * s) as Vec3;
 }
 
-export default function RankCollapseCube() {
+export default function RankCollapseCube({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [t1, setT1] = useState(T1_0);
   const [t2, setT2] = useState(0);
@@ -198,56 +199,57 @@ export default function RankCollapseCube() {
   if (r === 3)
     status = (
       <Callout tone="good">
-        <RichText text={`Rango 3: volumen ${fmt(vol, 2)}, ninguna dirección se pierde. La roja, $\\vb{v}$, es la que menos se estira: $\\norm{\\mat{A}\\vb{v}} = ${texN(sMin, 2)}$.`} />
+        <RichText text={(en ? `Rank 3: volume ${fmt(vol, 2)}, no direction is lost. The red one, $\\vb{v}$, is stretched the least: $\\norm{\\mat{A}\\vb{v}} = ${texN(sMin, 2)}$.` : `Rango 3: volumen ${fmt(vol, 2)}, ninguna dirección se pierde. La roja, $\\vb{v}$, es la que menos se estira: $\\norm{\\mat{A}\\vb{v}} = ${texN(sMin, 2)}$.`)} />
       </Callout>
     );
   else if (r === 2) {
     const n = niceDir(nullBasis[0]);
     status = (
       <Callout tone="warn">
-        <RichText text={`Rango 2: el sólido es plano (volumen 0) y cada segmento rojo va a un solo punto. $\\nullsp(\\mat{A}) = \\spn\\{(${n.map((x) => texN(x, 2)).join(',\\ ')})\\}$.`} />
+        <RichText text={(en ? `Rank 2: the solid is flat (volume 0) and each red segment maps to a single point. $\\nullsp(\\mat{A}) = \\spn\\{(${n.map((x) => texN(x, 2)).join(',\\ ')})\\}$.` : `Rango 2: el sólido es plano (volumen 0) y cada segmento rojo va a un solo punto. $\\nullsp(\\mat{A}) = \\spn\\{(${n.map((x) => texN(x, 2)).join(',\\ ')})\\}$.`)} />
       </Callout>
     );
   } else
     status = (
       <Callout tone="warn">
-        <RichText text="Rango 1: todo cae sobre una recta y el núcleo es un plano entero: se pierden dos direcciones independientes." />
+        <RichText text={en ? "Rank 1: everything falls onto a line and the null space is a whole plane: two independent directions are lost." : "Rango 1: todo cae sobre una recta y el núcleo es un plano entero: se pierden dos direcciones independientes."} />
       </Callout>
     );
 
   return (
     <Widget
-      hint="Mueve los deslizadores o usa los botones; «Antes» y «Después» animan la deformación. Gira la escena arrastrando."
+      locale={locale}
+      hint={en ? "Move the sliders or use the buttons; Before and After animate the deformation. Drag to rotate the scene." : "Mueve los deslizadores o usa los botones; «Antes» y «Después» animan la deformación. Gira la escena arrastrando."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Transformación"
+            label={en ? "Transformation" : "Transformación"}
             value={view}
             onChange={setView}
             options={[
-              { value: 'antes', label: 'Antes' },
-              { value: 'despues', label: 'Después' },
+              { value: 'antes', label: (en ? 'Before' : 'Antes') },
+              { value: 'despues', label: (en ? 'After' : 'Después') },
             ]}
           />
-          <ControlGroup title="Columnas de $\mat{A}$">
+          <ControlGroup title={en ? "Columns of $\\mat{A}$" : "Columnas de $\\mat{A}$"}>
             <Slider label="$\vb{a}_3 \to 0.5\,\vb{a}_1 + 0.6\,\vb{a}_2$" value={t1} min={0} max={1} step={0.01} onChange={setT1} color={ROLE.e3} format={(x) => `${Math.round(100 * x)} %`} />
             <Slider label="$\vb{a}_2 \to -0.5\,\vb{a}_1$" value={t2} min={0} max={1} step={0.01} onChange={setT2} color={ROLE.e2} format={(x) => `${Math.round(100 * x)} %`} />
           </ControlGroup>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <Button onClick={() => animateTo(0, 0)}>Cubo</Button>
-            <Button onClick={() => animateTo(1, 0)}>Aplanar a un plano</Button>
-            <Button onClick={() => animateTo(1, 1)}>Aplanar a una recta</Button>
+            <Button onClick={() => animateTo(0, 0)}>{en ? "Cube" : "Cubo"}</Button>
+            <Button onClick={() => animateTo(1, 0)}>{en ? "Flatten to a plane" : "Aplanar a un plano"}</Button>
+            <Button onClick={() => animateTo(1, 1)}>{en ? "Flatten to a line" : "Aplanar a una recta"}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\mat{A} = \\begin{bmatrix} ${[0, 1, 2].map((i) => A[i].map((x) => texN(x, 2)).join(' & ')).join(' \\\\ ')} \\end{bmatrix}`} />
-          <Readout label="Rango $r$" value={String(r)} emphasis />
-          <Readout label="Volumen $\abs{\det\mat{A}}$" value={vol < 5e-4 ? '0.000' : fmt(vol, 3)} />
+          <Readout label={en ? "Rank $r$" : "Rango $r$"} value={String(r)} emphasis />
+          <Readout label={en ? "Volume $\\abs{\\det\\mat{A}}$" : "Volumen $\\abs{\\det\\mat{A}}$"} value={vol < 5e-4 ? '0.000' : fmt(vol, 3)} />
           <Readout label="$\dim\nullsp(\mat{A}) = 3 - r$" value={String(3 - r)} color={SUB.null} />
-          <Readout label="$\norm{\mat{A}\vb{v}}$ (dirección roja)" value={sMin < 5e-4 ? '0.000' : fmt(sMin, 3)} />
+          <Readout label={en ? "$\\norm{\\mat{A}\\vb{v}}$ (red direction)" : "$\\norm{\\mat{A}\\vb{v}}$ (dirección roja)"} value={sMin < 5e-4 ? '0.000' : fmt(sMin, 3)} />
           {status}
         </>
       }
@@ -255,15 +257,15 @@ export default function RankCollapseCube() {
       <div style={{ padding: '0 2px 6px' }}>
         <Legend
           items={[
-            { label: 'cubo unidad', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'su imagen', color: SUB.result, kind: 'area' },
-            { label: r < 3 ? 'segmentos paralelos a $\\nullsp(\\mat{A})$' : 'segmentos paralelos a $\\vb{v}$', color: SUB.null, kind: 'line' },
+            { label: (en ? 'unit cube' : 'cubo unidad'), color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? 'its image' : 'su imagen'), color: SUB.result, kind: 'area' },
+            { label: r < 3 ? (en ? 'segments parallel to $\\nullsp(\\mat{A})$' : 'segmentos paralelos a $\\nullsp(\\mat{A})$') : (en ? 'segments parallel to $\\vb{v}$' : 'segmentos paralelos a $\\vb{v}$'), color: SUB.null, kind: 'line' },
             ...(r < 3 ? [{ label: '$\\col(\\mat{A})$', color: SUB.col, kind: 'area' as const }] : []),
           ]}
         />
       </div>
       <div ref={sceneRef}>
-      <Scene3D height={narrow ? 400 : 530} extent={2} camera={narrow ? CAM_NARROW : CAM} ariaLabel="El cubo unidad, su imagen por A y los segmentos paralelos a la dirección que más se aplasta">
+      <Scene3D height={narrow ? 400 : 530} extent={2} camera={narrow ? CAM_NARROW : CAM} ariaLabel={en ? "The unit cube, its image under A and segments parallel to the direction that is most compressed" : "El cubo unidad, su imagen por A y los segmentos paralelos a la dirección que más se aplasta"}>
         <WheelZoomWithModifier />
         <OrbitTarget target={TARGET} />
         <UnitCube color={t.ink3} />

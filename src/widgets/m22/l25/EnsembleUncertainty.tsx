@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Readout, Plot, Curve, PointMark, num, rng } from '@/widgets/kit';
 
@@ -40,7 +42,8 @@ function fit(points:Point[],seed:number):Net{
   return net;
 }
 const colors=['var(--viz-1)','var(--viz-2)','var(--viz-3)','var(--viz-4)','var(--viz-5)'];
-export default function EnsembleUncertainty(){
+export default function EnsembleUncertainty({ locale: localeOverride }: { locale?: Locale } = {}){
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [points,setPoints]=useState<Point[]>(initial),[x,setX]=useState(1.8),[y,setY]=useState(0);
   const models=useMemo(()=>Array.from({length:5},(_,i)=>fit(points,500+i)),[points]);
   const predictions=models.map(m=>predict(m,x));
@@ -51,17 +54,17 @@ export default function EnsembleUncertainty(){
     const t=-3+6*i/120;return [t,predict(m,t).mean];
   }));
   function add(p:Point){setPoints(old=>old.length<20?[...old,p]:old);}
-  return <Widget hint="Pulsa el gráfico o usa x e y y añade un dato. Cinco redes se vuelven a entrenar con bootstrap."
+  return <Widget locale={localeOverride} hint={en ? "Click the plot or use x and y to add a data point. Five networks are retrained with bootstrap." : "Pulsa el gráfico o usa x e y y añade un dato. Cinco redes se vuelven a entrenar con bootstrap."}
     onReset={()=>{setPoints(initial);setX(1.8);setY(0);}}
-    controls={<><Slider label="Coordenada x" value={x} min={-3} max={3} step={.1} onChange={setX} />
-      <Slider label="Coordenada y" value={y} min={-2} max={2} step={.1} onChange={setY} />
-      <Button onClick={()=>add([x,y])} disabled={points.length>=20}>Añadir punto</Button></>}
-    readouts={<><Readout label="Media de las predicciones" value={num(mean,3)} />
-      <Readout label="Desacuerdo entre medias" value={num(epistemic,3)} />
-      <Readout label="Raíz de varianza aleatoria media" value={num(aleatoric,3)} />
-      <Readout label="Puntos" value={String(points.length)} /></>}>
+    controls={<><Slider label={en ? "x coordinate" : "Coordenada x"} value={x} min={-3} max={3} step={.1} onChange={setX} />
+      <Slider label={en ? "y coordinate" : "Coordenada y"} value={y} min={-2} max={2} step={.1} onChange={setY} />
+      <Button onClick={()=>add([x,y])} disabled={points.length>=20}>{en ? "Add point" : "Añadir punto"}</Button></>}
+    readouts={<><Readout label={en ? "Mean prediction" : "Media de las predicciones"} value={num(mean,3)} />
+      <Readout label={en ? "Disagreement between means" : "Desacuerdo entre medias"} value={num(epistemic,3)} />
+      <Readout label={en ? "Square root of mean aleatoric variance" : "Raíz de varianza aleatoria media"} value={num(aleatoric,3)} />
+      <Readout label={en ? "Points" : "Puntos"} value={String(points.length)} /></>}>
     <Plot x={[-3,3]} y={[-2,2]} equal={false} height={300} xLabel="x" yLabel="y"
-      ariaLabel="Cinco regresiones gaussianas; pulsa para añadir un dato" onClick={p=>add([limit(p[0],-3,3),limit(p[1],-2,2)])}>
+      ariaLabel={en ? "Five Gaussian regressions; click to add a data point" : "Cinco regresiones gaussianas; pulsa para añadir un dato"} onClick={p=>add([limit(p[0],-3,3),limit(p[1],-2,2)])}>
       {curves.map((curve,i)=><Curve key={i} points={curve} color={colors[i]} width={2} />)}
       {points.map((p,i)=><PointMark key={i} at={p} color="var(--ink-2)" r={4} />)}
       <PointMark at={[x,y]} color="var(--success-ink)" r={5} hollow />

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Player, Readout, Widget, num, rng, useStepper } from '@/widgets/kit';
 import trained from './digits-model.json';
@@ -28,7 +30,9 @@ function trace(seed: number, overrides: Overrides): Frame[] {
 }
 
 /** Muestreo ancestral exacto de un modelo de mezcla Bernoulli ajustado a dígitos. */
-export default function AncestralDigit() {
+export default function AncestralDigit({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [seed, setSeed] = useState(9);
   const [overrides, setOverrides] = useState<Overrides>({});
   const player = useStepper(65, { interval: 180, startAtEnd: true });
@@ -45,18 +49,18 @@ export default function AncestralDigit() {
   const forcedCount = Object.keys(overrides).length;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Reproduce la generación. Pulsa un píxel ya generado para cambiarlo y observa cómo se recalcula la continuación con los mismos números aleatorios."
+      hint={tr("Reproduce la generación. Pulsa un píxel ya generado para cambiarlo y observa cómo se recalcula la continuación con los mismos números aleatorios.")}
       onReset={() => { setSeed(9); setOverrides({}); player.reset(); player.setStep(64); }}
       controls={<>
-        <Button onClick={() => { setSeed((s) => s + 1); setOverrides({}); player.reset(); player.setStep(64); }}>Otra muestra</Button>
-        <Button onClick={() => setOverrides({})}>Quitar píxeles fijados</Button>
+        <Button onClick={() => { setSeed((s) => s + 1); setOverrides({}); player.reset(); player.setStep(64); }}>{""}{tr("Otra muestra")}{""}</Button>
+        <Button onClick={() => setOverrides({})}>{""}{tr("Quitar píxeles fijados")}{""}</Button>
       </>}
       readouts={<>
-        <Readout label="Siguiente píxel activo" value={current ? num(current.probability, 3) : 'terminado'} emphasis />
-        <Readout label="Clase más probable dado el prefijo" value={`${maxClass} (${num(posterior[maxClass], 3)})`} />
-        <Readout label="Píxeles fijados" value={String(forcedCount)} />
+        <Readout label={tr("Siguiente píxel activo")} value={current ? num(current.probability, 3) : tr("terminado")} emphasis />
+        <Readout label={tr("Clase más probable dado el prefijo")} value={`${maxClass} (${num(posterior[maxClass], 3)})`} />
+        <Readout label={tr("Píxeles fijados")} value={String(forcedCount)} />
       </>}
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))', gap: '1rem', alignItems: 'start', padding: '0.5rem', minWidth: 0 }}>
@@ -69,7 +73,7 @@ export default function AncestralDigit() {
               return <button key={i} type="button" disabled={!seen} onClick={() => {
                 player.setPlaying(false);
                 setOverrides((old) => ({ ...old, [i]: frame.value ? 0 : 1 }));
-              }} aria-label={`Píxel ${i + 1}: ${seen ? (frame.value ? 'activo' : 'inactivo') : isNext ? 'siguiente' : 'sin generar'}${fixed ? ', fijado' : ''}`} title={seen ? 'Pulsa para fijar el valor opuesto' : isNext ? 'Siguiente píxel' : 'Aún sin generar'} style={{
+              }} aria-label={`${en ? "Pixel " : "Píxel "}${i + 1}: ${seen ? (frame.value ? tr("activo") : tr("inactivo")) : isNext ? tr("siguiente") : tr("sin generar")}${fixed ? tr(", fijado") : ''}`} title={seen ? tr("Pulsa para fijar el valor opuesto") : isNext ? tr("Siguiente píxel") : tr("Aún sin generar")} style={{
                 aspectRatio: '1', minWidth: 0, padding: 0, borderRadius: 2,
                 background: seen ? (frame.value ? 'var(--viz-1)' : 'var(--surface)') : 'var(--surface-2)',
                 border: isNext ? '2px solid var(--viz-5)' : fixed ? '2px solid var(--viz-2)' : '1px solid var(--line-strong)',
@@ -77,23 +81,22 @@ export default function AncestralDigit() {
               }} />;
             })}
           </div>
-          <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0' }}>Azul: activo. Borde violeta: siguiente. Borde naranja: fijado por ti.</p>
+          <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0' }}>{""}{tr("Azul: activo. Borde violeta: siguiente. Borde naranja: fijado por ti.")}{""}</p>
         </div>
         <div style={{ minWidth: 0 }}>
-          <strong style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)' }}>Probabilidad de cada clase tras el prefijo</strong>
+          <strong style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)' }}>{""}{tr("Probabilidad de cada clase tras el prefijo")}{""}</strong>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(10, minmax(0, 1fr))', gap: 3, alignItems: 'end', height: 100, marginTop: '0.5rem' }}>
             {posterior.map((p, k) => <div key={k} title={`${k}: ${num(p, 3)}`} style={{ height: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'end', alignItems: 'stretch' }}>
               <div style={{ height: `${Math.max(1, p * 75)}%`, background: 'var(--viz-3)', borderRadius: '2px 2px 0 0' }} />
               <span style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{k}</span>
             </div>)}
           </div>
-          <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0' }}>Las barras son la posterior de la clase latente. El siguiente píxel promedia sus probabilidades con esos pesos.</p>
+          <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0' }}>{""}{tr("Las barras son la posterior de la clase latente. El siguiente píxel promedia sus probabilidades con esos pesos.")}{""}</p>
         </div>
       </div>
-      <Player stepper={player} label={(s) => `${s} / 64`} />
+      <Player locale={locale} stepper={player} label={(s) => `${s} / 64`} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', padding: '0 0.5rem', margin: '0.5rem 0' }}>
-        Modelo verificable: mezcla de diez Bernoulli producto ajustada con las etiquetas de entrenamiento de load_digits, umbral &gt; 8 y suavizado Beta(1,1). La clase se marginaliza, no se revela al generar. No es MADE: dentro de cada clase los píxeles son independientes. Las muestras son esquemáticas y pueden ser ruidosas.
-      </p>
+        {"\n        "}{tr("Modelo verificable: mezcla de diez Bernoulli producto ajustada con las etiquetas de entrenamiento de load_digits, umbral > 8 y suavizado Beta(1,1). La clase se marginaliza, no se revela al generar. No es MADE: dentro de cada clase los píxeles son independientes. Las muestras son esquemáticas y pueden ser ruidosas.")}{"\n      "}</p>
     </Widget>
   );
 }

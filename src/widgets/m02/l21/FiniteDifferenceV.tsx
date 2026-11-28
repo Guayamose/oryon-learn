@@ -124,12 +124,13 @@ const texSci = (x: number) => {
 const shift = (X: Mat, V: Mat, h: number, R: R) => X.map((r, i) => r.map((x, j) => R(x + R(h * V[i][j]))));
 
 /** Interactivo de m02-l21: la V del error de las diferencias finitas en float64 y float32. */
-export default function FiniteDifferenceV() {
+export default function FiniteDifferenceV({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+ const en = locale === 'en';
   const [fk, setFk] = useState<FnKey>('logdet');
   const [method, setMethod] = useState<'c' | 'f'>('c');
   const [logH, setLogH] = useState(-5);
@@ -199,20 +200,20 @@ function Inner() {
   const notes: LLNote[] = [];
   const val64 = (e: number) => data.c64[Math.round((e + 14) * 10)][1];
   if (!bug) {
-    notes.push({ at: [1e-13, Math.min(10, val64(-13) * 4)], text: 'redondeo ∝ 1/h', dy: -4, anchor: 'start' });
+    notes.push({ at: [1e-13, Math.min(10, val64(-13) * 4)], text: (en ? "roundoff ∝ 1/h" : 'redondeo ∝ 1/h'), dy: -4, anchor: 'start' });
     // en móvil el rótulo junto a la curva pisa la rama de float32: se sube a la franja libre de arriba
     if (fk !== 'quad' || method === 'f')
-      notes.push({ at: [10 ** -0.4, narrow ? 10 ** 0.3 : Math.max(1e-15, val64(-0.4))], text: method === 'c' ? 'truncamiento ∝ h²' : 'truncamiento ∝ h', anchor: 'end', dx: -8, dy: narrow ? 0 : -8 });
-  } else notes.push({ at: [1e-13, data.bugRel], text: 'tamaño del fallo', dy: -7, anchor: 'start' });
+      notes.push({ at: [10 ** -0.4, narrow ? 10 ** 0.3 : Math.max(1e-15, val64(-0.4))], text: method === 'c' ? (en ? "truncation ∝ h²" : 'truncamiento ∝ h²') : (en ? "truncation ∝ h" : 'truncamiento ∝ h'), anchor: 'end', dx: -8, dy: narrow ? 0 : -8 });
+  } else notes.push({ at: [1e-13, data.bugRel], text: (en ? "bug magnitude" : 'tamaño del fallo'), dy: -7, anchor: 'start' });
 
   const legend: LegendItem[] = [
     { label: 'float64', color: C64, kind: 'line' },
     { label: 'float32', color: C32, kind: 'line' },
-    ...(theory ? [{ label: 'modelo teórico: truncamiento + redondeo', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+    ...(theory ? [{ label: (en ? "theoretical model: truncation + roundoff" : 'modelo teórico: truncamiento + redondeo'), color: 'var(--ink-3)', kind: 'dash' as const }] : []),
     ...(bug
       ? [
-          { label: 'error relativo del gradiente defectuoso', color: BUGC, kind: 'dash' as const },
-          { label: 'trazo tenue: la V con el gradiente correcto', color: 'color-mix(in srgb, var(--viz-1) 35%, transparent)', kind: 'line' as const },
+          { label: (en ? "relative error of faulty gradient" : 'error relativo del gradiente defectuoso'), color: BUGC, kind: 'dash' as const },
+          { label: (en ? "faint line: V with correct gradient" : 'trazo tenue: la V con el gradiente correcto'), color: 'color-mix(in srgb, var(--viz-1) 35%, transparent)', kind: 'line' as const },
         ]
       : []),
   ];
@@ -225,26 +226,27 @@ function Inner() {
     const hTex = texSci(h);
     const p64 =
       noise64 < data.bugRel / 10
-        ? 'En float64 el suelo de la V queda muy por debajo y el fallo salta a la vista.'
-        : `En float64, con $h = ${hTex}$ estás en una rama de la V donde un gradiente correcto ya da ${sci(noise64, 1)}: ni siquiera float64 lo distingue. Vuelve a $h \\approx 10^{-5}$.`;
+        ? (en ? "In float64 the bottom of the V is far below, making the bug obvious." : 'En float64 el suelo de la V queda muy por debajo y el fallo salta a la vista.')
+        : (en ? `In float64, with $h = ${hTex}$ you are on a branch of the V where a correct gradient already gives ${sci(noise64, 1)}: even float64 cannot distinguish it. Return to $h \\approx 10^{-5}$.` : `En float64, con $h = ${hTex}$ estás en una rama de la V donde un gradiente correcto ya da ${sci(noise64, 1)}: ni siquiera float64 lo distingue. Vuelve a $h \\approx 10^{-5}$.`);
     const p32 =
       noise32 > data.bugRel / 10
-        ? `En float32, con $h = ${hTex}$, un gradiente correcto ya da un error de ${sci(noise32, 1)}: el fallo no se distingue del ruido.`
-        : `En float32, con $h = ${hTex}$ (cerca del fondo de su V), un gradiente correcto daría ${sci(noise32, 1)} y el fallo asoma, pero solo en una ventana estrecha de $h$ que no conoces de antemano. Por eso se comprueba en float64.`;
-    callout = { tone: 'warn', text: `El gradiente analítico tiene un fallo de tamaño relativo ${sci(data.bugRel, 1)}. ${p64} ${p32}` };
+        ? (en ? `In float32, with $h = ${hTex}$, a correct gradient already gives error ${sci(noise32, 1)}: the bug cannot be distinguished from noise.` : `En float32, con $h = ${hTex}$, un gradiente correcto ya da un error de ${sci(noise32, 1)}: el fallo no se distingue del ruido.`)
+        : (en ? `In float32, with $h = ${hTex}$ (near the bottom of its V), a correct gradient would give ${sci(noise32, 1)} and the bug appears, but only in a narrow window of $h$ that is not known in advance. That is why we check in float64.` : `En float32, con $h = ${hTex}$ (cerca del fondo de su V), un gradiente correcto daría ${sci(noise32, 1)} y el fallo asoma, pero solo en una ventana estrecha de $h$ que no conoces de antemano. Por eso se comprueba en float64.`);
+    callout = { tone: 'warn', text: (en ? `The analytic gradient has a bug of relative size ${sci(data.bugRel, 1)}. ${p64} ${p32}` : `El gradiente analítico tiene un fallo de tamaño relativo ${sci(data.bugRel, 1)}. ${p64} ${p32}`) };
   }
   else if (fk === 'quad' && method === 'c')
-    callout = { tone: 'info', text: 'Para una cuadrática la tercera derivada es nula: la diferencia centrada no tiene error de truncamiento y la rama derecha de la V desaparece. Solo queda el redondeo.' };
+    callout = { tone: 'info', text: (en ? "For a quadratic the third derivative is zero: the centered difference has no truncation error, so the right branch of the V disappears. Only roundoff remains." : 'Para una cuadrática la tercera derivada es nula: la diferencia centrada no tiene error de truncamiento y la rama derecha de la V desaparece. Solo queda el redondeo.') };
   else if (h < data.m64[0] / 30)
-    callout = { tone: 'info', text: 'Zona de redondeo: $f(\\vb{x} + h\\vb{v})$ y $f(\\vb{x} - h\\vb{v})$ coinciden en casi todas sus cifras y la resta las cancela. Bajar $h$ empeora el resultado.' };
+    callout = { tone: 'info', text: (en ? "Roundoff region: $f(\\vb{x} + h\\vb{v})$ and $f(\\vb{x} - h\\vb{v})$ agree in nearly all digits, which subtraction cancels. Reducing $h$ worsens the result." : 'Zona de redondeo: $f(\\vb{x} + h\\vb{v})$ y $f(\\vb{x} - h\\vb{v})$ coinciden en casi todas sus cifras y la resta las cancela. Bajar $h$ empeora el resultado.') };
   else if (h > data.m64[0] * 30)
-    callout = { tone: 'info', text: `Zona de truncamiento: el error es el término de Taylor despreciado, ${method === 'c' ? 'que cae como $h^2$ (una década de $h$, dos de error)' : 'que cae como $h$'}.` };
-  else callout = { tone: 'good', text: 'Cerca del fondo de la V en float64: el truncamiento y el redondeo están equilibrados.' };
+    callout = { tone: 'info', text: (en ? `Truncation region: the error is the neglected Taylor term, ${method === 'c' ? (en ? "which falls as $h^2$ (one decade in $h$, two in error)" : 'que cae como $h^2$ (una década de $h$, dos de error)') : (en ? "which falls as $h$" : 'que cae como $h$')}.` : `Zona de truncamiento: el error es el término de Taylor despreciado, ${method === 'c' ? (en ? "which falls as $h^2$ (one decade in $h$, two in error)" : 'que cae como $h^2$ (una década de $h$, dos de error)') : (en ? "which falls as $h$" : 'que cae como $h$')}.`) };
+  else callout = { tone: 'good', text: (en ? "Near the bottom of the float64 V: truncation and roundoff are balanced." : 'Cerca del fondo de la V en float64: el truncamiento y el redondeo están equilibrados.') };
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Mueve $h$ con el deslizador o pulsando sobre el gráfico. Cambia de función, de fórmula y activa el gradiente defectuoso."
+      hint={en ? "Move $h$ using the slider or by clicking the chart. Change the function and formula, and enable the faulty gradient." : "Mueve $h$ con el deslizador o pulsando sobre el gráfico. Cambia de función, de fórmula y activa el gradiente defectuoso."}
       onReset={() => {
         setFk('logdet');
         setMethod('c');
@@ -254,29 +256,29 @@ function Inner() {
       }}
       controls={
         <>
-          <Select label="Función" value={fk} onChange={setFk} options={(Object.keys(FUNCS) as FnKey[]).map((k) => ({ value: k, label: FUNCS[k].label }))} />
+          <Select label={en ? "Function" : "Función"} value={fk} onChange={setFk} options={(Object.keys(FUNCS) as FnKey[]).map((k) => ({ value: k, label: en ? ({ logdet: "log det X (3×3)", mlp: "tanh layer + λ‖W‖²", quad: "quadratic xᵀAx" } as Record<FnKey,string>)[k] : FUNCS[k].label }))} />
           <Segmented
-            label="Diferencia"
+            label={en ? "Difference" : "Diferencia"}
             value={method}
             onChange={setMethod}
             options={[
-              { value: 'c', label: 'Centrada' },
-              { value: 'f', label: 'Hacia delante' },
+              { value: 'c', label: (en ? "Centered" : 'Centrada') },
+              { value: 'f', label: (en ? "Forward" : 'Hacia delante') },
             ]}
           />
-          <Slider label="Paso $h$" value={logH} min={-14} max={0} step={0.1} onChange={setLogH} format={() => `h = ${sci(h, 1)}`} />
+          <Slider label={en ? "Step $h$" : "Paso $h$"} value={logH} min={-14} max={0} step={0.1} onChange={setLogH} format={() => `h = ${sci(h, 1)}`} />
           <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: '6px 24px' }}>
-            <Toggle label="Modelo teórico" checked={theory} onChange={setTheory} />
-            <Toggle label="Gradiente con un fallo sutil" checked={bug} onChange={setBug} />
+            <Toggle label={en ? "Theoretical model" : "Modelo teórico"} checked={theory} onChange={setTheory} />
+            <Toggle label={en ? "Gradient with a subtle bug" : "Gradiente con un fallo sutil"} checked={bug} onChange={setBug} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="error relativo float64" value={sci(e64, 1)} color={C64} emphasis />
-          <Readout label="error relativo float32" value={sci(e32, 1)} color={C32} emphasis />
-          <Readout label="mejor $h$ observado (64 / 32)" value={`${sci(data.m64[0], 0)} / ${sci(data.m32[0], 0)}`} />
-          <Readout label="$h^\star$ teórico (64 / 32)" value={Number.isFinite(data.hs64) ? `${sci(data.hs64, 0)} / ${sci(data.hs32, 0)}` : 'sin truncamiento'} />
+          <Readout label={en ? "float64 relative error" : "error relativo float64"} value={sci(e64, 1)} color={C64} emphasis />
+          <Readout label={en ? "float32 relative error" : "error relativo float32"} value={sci(e32, 1)} color={C32} emphasis />
+          <Readout label={en ? "best observed $h$ (64 / 32)" : "mejor $h$ observado (64 / 32)"} value={`${sci(data.m64[0], 0)} / ${sci(data.m32[0], 0)}`} />
+          <Readout label={en ? "theoretical $h^\\star$ (64 / 32)" : "$h^\star$ teórico (64 / 32)"} value={Number.isFinite(data.hs64) ? `${sci(data.hs64, 0)} / ${sci(data.hs32, 0)}` : (en ? "no truncation" : 'sin truncamiento')} />
         </>
       }
     >
@@ -289,7 +291,7 @@ function Inner() {
           <Tex>{method === 'c' ? String.raw`\dfrac{f(\mat{X} + h\mat{V}) - f(\mat{X} - h\mat{V})}{2h} \approx \inner{\grad f}{\mat{V}}` : String.raw`\dfrac{f(\mat{X} + h\mat{V}) - f(\mat{X})}{h} \approx \inner{\grad f}{\mat{V}}`}</Tex>
           {bug && (
             <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', marginTop: 4 }}>
-              Fallo: <Tex>{F.bugTex}</Tex>
+              {en ? "Bug: " : "Fallo: "}<Tex>{en ? F.bugTex.replace(' en lugar de ', ' instead of ').replace('olvida el término ', 'omits the term ').replace(' con ', ' with ').replace(' casi simétrica', ' nearly symmetric') : F.bugTex}</Tex>
             </div>
           )}
         </div>
@@ -307,16 +309,16 @@ function Inner() {
           ]}
           notes={notes}
           onPickX={(x) => setLogH(Math.round(Math.log10(x) * 10) / 10)}
-          xLabel="paso h"
-          yLabel="error relativo"
-          ariaLabel="Error relativo de la diferencia finita frente al paso h"
+          xLabel={en ? "step h" : "paso h"}
+          yLabel={en ? "relative error" : "error relativo"}
+          ariaLabel={en ? "Finite-difference relative error versus step h" : "Error relativo de la diferencia finita frente al paso h"}
         />
         <Legend items={legend} />
         <Callout tone={callout.tone}>
           <RichText text={callout.text} />
         </Callout>
         <div style={{ fontSize: '0.78rem', color: 'var(--ink-3)' }}>
-          Cálculo real en tu navegador para {nf(EXPS.length, 0)} valores de <Tex>h</Tex>: float64 nativo y float32 emulado redondeando cada operación con <code>Math.fround</code>.
+          {en ? "Actual calculation in your browser for " : "Cálculo real en tu navegador para "}{nf(EXPS.length, 0)} {en ? "values of " : "valores de "}<Tex>h</Tex>{en ? ": native float64 and float32 emulated by rounding each operation with " : ": float64 nativo y float32 emulado redondeando cada operación con "}<code>Math.fround</code>.
         </div>
       </div>
     </Widget>

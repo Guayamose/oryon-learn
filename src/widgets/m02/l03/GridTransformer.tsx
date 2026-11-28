@@ -69,7 +69,8 @@ const PRESETS: Record<Exclude<Preset, 'custom'>, { label: string; m: Mat2 }> = {
  * Un vector de prueba x muestra que T(x) = x₁T(e₁) + x₂T(e₂): las mismas coordenadas, leídas en la cuadrícula deformada.
  * Si las columnas se alinean, todo el plano colapsa sobre una recta y aparece el núcleo.
  */
-export default function GridTransformer() {
+export default function GridTransformer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [A, setA] = useState<Mat2>(INITIAL);
   const [preset, setPreset] = useState<Preset>('inicial');
   const [view, setView] = useState<'antes' | 'despues'>('despues');
@@ -146,7 +147,8 @@ export default function GridTransformer() {
 
   return (
     <Widget
-      hint="Arrastra las puntas de $T(\vb{e}_1)$ y $T(\vb{e}_2)$, o el vector $\vb{x}$. Prueba a alinear las dos columnas."
+      locale={locale}
+      hint={en ? "Drag the tips of $T(\\vb{e}_1)$ and $T(\\vb{e}_2)$, or vector $\\vb{x}$. Try aligning the two columns." : "Arrastra las puntas de $T(\\vb{e}_1)$ y $T(\\vb{e}_2)$, o el vector $\\vb{x}$. Prueba a alinear las dos columnas."}
       onReset={() => {
         setInstant(false);
         setA(INITIAL);
@@ -162,7 +164,7 @@ export default function GridTransformer() {
         <>
           <div>
             <span style={{ display: 'block', marginBottom: '0.35rem', color: 'var(--ink-2)', fontWeight: 560 }}>
-              <RichText text="Matriz $\mat{A} = [\,T(\vb{e}_1)\;\; T(\vb{e}_2)\,]$" />
+              <RichText text={en ? "Matrix $\\mat{A} = [\\,T(\\vb{e}_1)\\;\\; T(\\vb{e}_2)\\,]$" : "Matriz $\\mat{A} = [\\,T(\\vb{e}_1)\\;\\; T(\\vb{e}_2)\\,]$"} />
             </span>
             <MatrixInput
               value={A}
@@ -175,7 +177,7 @@ export default function GridTransformer() {
             />
           </div>
           <Select
-            label="Ejemplos"
+            label={en ? "Examples" : "Ejemplos"}
             value={preset}
             onChange={(p) => {
               if (p === 'custom') return;
@@ -187,52 +189,52 @@ export default function GridTransformer() {
               if (p === 'alineadas') setX(X0);
             }}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as Preset, label: 'Personalizada' }] : []),
-              ...(Object.keys(PRESETS) as Exclude<Preset, 'custom'>[]).map((k) => ({ value: k as Preset, label: PRESETS[k].label })),
+              ...(preset === 'custom' ? [{ value: 'custom' as Preset, label: en ? 'Custom' : 'Personalizada' }] : []),
+              ...(Object.keys(PRESETS) as Exclude<Preset, 'custom'>[]).map((k) => ({ value: k as Preset, label: en ? ({ inicial: 'Initial matrix', identidad: 'Identity', escalado: 'Scaling (2, 0.5)', rotacion: 'Rotation by 30°', cizalla: 'Shear', reflexion: 'Reflection across diagonal', proyeccion: 'Projection onto x axis', alineadas: 'Aligned columns' } as const)[k] : PRESETS[k].label })),
             ]}
           />
           <Segmented
-            label="Plano"
+            label={en ? "Plane" : "Plano"}
             value={view}
             onChange={(v) => {
               setInstant(false);
               setView(v);
             }}
             options={[
-              { value: 'antes', label: 'Antes' },
-              { value: 'despues', label: 'Después de $T$' },
+              { value: 'antes', label: (en ? 'Before' : 'Antes') },
+              { value: 'despues', label: (en ? 'After $T$' : 'Después de $T$') },
             ]}
           />
-          <Toggle label="Letra F" checked={showF} onChange={setShowF} color="var(--viz-7)" />
-          <Toggle label="Círculo unidad" checked={showCircle} onChange={setShowCircle} color="var(--ink-2)" />
-          <Toggle label="Vectores $\vb{x}$ y $T(\vb{x})$" checked={showProbe} onChange={setShowProbe} color={ROLE.w} />
-          <Toggle label="Cuadrado unidad" checked={showSquare} onChange={setShowSquare} color="var(--viz-4)" />
+          <Toggle label={en ? "Letter F" : "Letra F"} checked={showF} onChange={setShowF} color="var(--viz-7)" />
+          <Toggle label={en ? "Unit circle" : "Círculo unidad"} checked={showCircle} onChange={setShowCircle} color="var(--ink-2)" />
+          <Toggle label={en ? "Vectors $\\vb{x}$ and $T(\\vb{x})$" : "Vectores $\\vb{x}$ y $T(\\vb{x})$"} checked={showProbe} onChange={setShowProbe} color={ROLE.w} />
+          <Toggle label={en ? "Unit square" : "Cuadrado unidad"} checked={showSquare} onChange={setShowSquare} color="var(--viz-4)" />
         </>
       }
       readouts={
         <>
           {showProbe && <Readout label="$\vb{x}$" value={pair(x)} color={XCOL} />}
           {showProbe && <Readout label="$T(\vb{x}) = \mat{A}\vb{x}$" value={pair(Ax)} color={ROLE.w} />}
-          <Readout label="$\det \mat{A}$ (área con signo)" value={fmt(d, 2)} emphasis color={showSquare ? 'var(--viz-4)' : undefined} />
+          <Readout label={en ? "$\\det \\mat{A}$ (signed area)" : "$\\det \\mat{A}$ (área con signo)"} value={fmt(d, 2)} emphasis color={showSquare ? 'var(--viz-4)' : undefined} />
           {singular ? (
             <Callout tone="warn">
               <RichText
                 text={
                   kernel
-                    ? 'Columnas alineadas: todo el plano cae sobre una recta. La recta roja discontinua (el núcleo) va entera a $\\vb{0}$, así que $T$ ya no se puede deshacer.'
-                    : 'La matriz nula: todo el plano va a $\\vb{0}$.'
+                    ? (en ? 'Aligned columns: the whole plane maps to a line. The dashed red line (the null space) maps entirely to $\\vb{0}$, so $T$ can no longer be undone.' : 'Columnas alineadas: todo el plano cae sobre una recta. La recta roja discontinua (el núcleo) va entera a $\\vb{0}$, así que $T$ ya no se puede deshacer.')
+                    : (en ? 'The zero matrix: the whole plane maps to $\\vb{0}$.' : 'La matriz nula: todo el plano va a $\\vb{0}$.')
                 }
               />
             </Callout>
           ) : d < 0 ? (
             <Callout tone="info">
-              <RichText text="$\det \mat{A} < 0$: la F sale reflejada (cambia la orientación)." />
+              <RichText text={en ? "$\\det \\mat{A} < 0$: the F is reflected (orientation reverses)." : "$\\det \\mat{A} < 0$: la F sale reflejada (cambia la orientación)."} />
             </Callout>
           ) : null}
         </>
       }
     >
-      <Plot x={narrow ? [-2.6, 3.2] : [-4.5, 4.5]} y={narrow ? [-2, 3.2] : [-2.9, 3.4]} ariaLabel="Plano deformado por la aplicación lineal T">
+      <Plot x={narrow ? [-2.6, 3.2] : [-4.5, 4.5]} y={narrow ? [-2, 3.2] : [-2.9, 3.4]} ariaLabel={en ? "Plane deformed by the linear map T" : "Plano deformado por la aplicación lineal T"}>
         <LinearGrid matrix={M} color="var(--viz-1)" opacity={theme === 'dark' ? 0.5 : 0.3} />
         {showProbe && view === 'despues' && <Segment from={[0, 0]} to={p1} color={ROLE.e1} width={7} opacity={0.22} />}
         {showSquare && <Polygon points={square} fill="var(--viz-4)" fillOpacity={0.28} stroke="var(--viz-4)" width={1.5} />}
@@ -274,7 +276,7 @@ export default function GridTransformer() {
               r={6}
               label="T(\vb{e}_1)"
               labelOffset={off1}
-              name="imagen de e1 (primera columna)"
+              name={en ? "image of e1 (first column)" : "imagen de e1 (primera columna)"}
             />
             <Draggable
               value={col(A, 1)}
@@ -285,7 +287,7 @@ export default function GridTransformer() {
               r={6}
               label="T(\vb{e}_2)"
               labelOffset={off2}
-              name="imagen de e2 (segunda columna)"
+              name={en ? "image of e2 (second column)" : "imagen de e2 (segunda columna)"}
             />
           </>
         ) : (
@@ -313,8 +315,8 @@ export default function GridTransformer() {
           <RichText
             text={
               view === 'despues'
-                ? 'Las mismas coordenadas $(x_1, x_2)$, leídas ahora sobre la cuadrícula deformada: cada columna, subrayada con el color de su flecha.'
-                : 'Coordenadas de $\\vb{x}$ en la base canónica.'
+                ? (en ? 'The same coordinates $(x_1, x_2)$, now read on the transformed grid: each column is underlined in its arrow color.' : 'Las mismas coordenadas $(x_1, x_2)$, leídas ahora sobre la cuadrícula deformada: cada columna, subrayada con el color de su flecha.')
+                : (en ? 'Coordinates of $\\vb{x}$ in the standard basis.' : 'Coordenadas de $\\vb{x}$ en la base canónica.')
             }
           />
         </div>

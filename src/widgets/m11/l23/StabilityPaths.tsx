@@ -15,7 +15,8 @@ const C_TRUE = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-5)', 
 const SUB = ['₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
 const name = (j: number) => `x${String(j + 1).split('').map((c) => SUB[+c - 1] ?? '₀').join('')}`;
 
-export default function StabilityPaths() {
+export default function StabilityPaths({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [rho, setRho] = useState<'0' | '0.6' | '0.9'>('0.6');
@@ -111,6 +112,12 @@ export default function StabilityPaths() {
   });
 
   const status = (() => {
+    if (english && res) {
+      if (fullFP > 0 && stableFP === 0 && stableTP === TRUE_IDX.length) return { tone: 'good' as const, text: `Lasso with all data and minimum lambda selects ${fullSel.length} features, ${fullFP} noise. The stable set has ${stable.length}: all five true and no false features. Under these assumptions the bound on expected false positives is ${num(bound, 2)}: a guarantee, not a prediction.` };
+      if (stableFP > 0) return { tone: 'warn' as const, text: `At threshold ${num(thr, 2)}, ${stableFP} noise features enter. Raise the threshold: the bound falls as 1/(2πthr − 1), and noise curves, rarely above 0.8 except at very small lambda, stay out.` };
+      if (stableTP < TRUE_IDX.length) return { tone: 'info' as const, text: `${TRUE_IDX.length - stableTP} true feature(s) are lost: their coefficient is small relative to noise or they share selection with highly correlated neighbors, neither reaching the threshold. Lower the threshold or inspect the missing feature’s path.` };
+      return { tone: 'info' as const, text: `Stable set: ${stable.length} features, ${stableTP} true and ${stableFP} false.` };
+    }
     if (!res) return null;
     if (fullFP > 0 && stableFP === 0 && stableTP === TRUE_IDX.length)
       return { tone: 'good' as const, text: `El lasso con todos los datos y $\\lambda_{\\min}$ elige ${fullSel.length} variables, ${fullFP} de ruido. El conjunto estable tiene ${stable.length}: las 5 reales y ninguna falsa. La cota dice que, con estas hipótesis, el número esperado de falsos positivos es como mucho ${num(bound, 2)}: una garantía, no una predicción.` };
@@ -125,13 +132,13 @@ export default function StabilityPaths() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint={String.raw`Arrastra la línea horizontal (o usa el deslizador) para cambiar $\pi_{\text{thr}}$ y mueve $\lambda_{\min}$. Después sube la correlación $\rho$ y el ruido $\sigma$: ¿quién se pierde?`}
+      hint={english ? String.raw`Drag the horizontal line (or use the slider) to change $\pi_{\text{thr}}$ and move $\lambda_{\min}$. Then increase correlation $\rho$ and noise $\sigma$: which features are lost?` : String.raw`Arrastra la línea horizontal (o usa el deslizador) para cambiar $\pi_{\text{thr}}$ y mueve $\lambda_{\min}$. Después sube la correlación $\rho$ y el ruido $\sigma$: ¿quién se pierde?`}
       controls={
         <>
-          <Slider label={String.raw`Umbral $\pi_{\text{thr}}$`} value={thr} min={0.55} max={1} step={0.01} onChange={setThr} format={(v) => num(v, 2)} />
-          <Slider label={String.raw`Extremo de $\Lambda$: $\lambda_{\min}/\lambda_{\max}$`} value={lIdx} min={2} max={grid.length ? grid.length - 1 : 23} step={1} onChange={setLIdx} format={(v) => (grid.length ? num(grid[v], 3) : '…')} />
+          <Slider label={english ? String.raw`Threshold $\pi_{\text{thr}}$` : String.raw`Umbral $\pi_{\text{thr}}$`} value={thr} min={0.55} max={1} step={0.01} onChange={setThr} format={(v) => num(v, 2)} />
+          <Slider label={english ? String.raw`End of $\Lambda$: $\lambda_{\min}/\lambda_{\max}$` : String.raw`Extremo de $\Lambda$: $\lambda_{\min}/\lambda_{\max}$`} value={lIdx} min={2} max={grid.length ? grid.length - 1 : 23} step={1} onChange={setLIdx} format={(v) => (grid.length ? num(grid[v], 3) : '…')} />
           <Segmented
-            label={String.raw`Correlación $\rho$ entre vecinas`}
+            label={english ? String.raw`Correlation $\rho$ between neighbors` : String.raw`Correlación $\rho$ entre vecinas`}
             value={rho}
             onChange={setRho}
             options={[
@@ -140,16 +147,16 @@ export default function StabilityPaths() {
               { value: '0.9', label: '0.9' },
             ]}
           />
-          <Slider label={String.raw`Ruido $\sigma$`} value={sigma} min={0.5} max={3} step={0.25} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros datos</Button>
+          <Slider label={english ? String.raw`Noise $\sigma$` : String.raw`Ruido $\sigma$`} value={sigma} min={0.5} max={3} step={0.25} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'Other data' : 'Otros datos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={String.raw`Variables seleccionadas por submuestra en $\Lambda$, $q_\Lambda$`} value={res ? num(qL, 1) : '…'} />
-          <Readout label={String.raw`Cota $q_\Lambda^2/((2\pi_{\text{thr}} - 1)\,p)$ de falsos positivos esperados`} value={res ? num(bound, 2) : '…'} emphasis />
-          <Readout label="Conjunto estable (reales / falsas)" value={res ? `${stable.length} (${stableTP} / ${stableFP})` : '…'} color="var(--viz-1)" />
-          <Readout label={String.raw`Lasso con todos los datos y $\lambda_{\min}$ (reales / falsas)`} value={res ? `${fullSel.length} (${fullTP} / ${fullFP})` : '…'} color="var(--viz-8)" />
+          <Readout label={english ? String.raw`Features selected per subsample in $\Lambda$, $q_\Lambda$` : String.raw`Variables seleccionadas por submuestra en $\Lambda$, $q_\Lambda$`} value={res ? num(qL, 1) : '…'} />
+          <Readout label={english ? String.raw`Bound $q_\Lambda^2/((2\pi_{\text{thr}} - 1)\,p)$ on expected false positives` : String.raw`Cota $q_\Lambda^2/((2\pi_{\text{thr}} - 1)\,p)$ de falsos positivos esperados`} value={res ? num(bound, 2) : '…'} emphasis />
+          <Readout label={english ? "Stable set (true / false)" : "Conjunto estable (reales / falsas)"} value={res ? `${stable.length} (${stableTP} / ${stableFP})` : '…'} color="var(--viz-1)" />
+          <Readout label={english ? String.raw`Lasso with all data and $\lambda_{\min}$ (true / false)` : String.raw`Lasso con todos los datos y $\lambda_{\min}$ (reales / falsas)`} value={res ? `${fullSel.length} (${fullTP} / ${fullFP})` : '…'} color="var(--viz-8)" />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -159,7 +166,7 @@ export default function StabilityPaths() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Frecuencia de selección de cada variable en $B = ${B}$ submuestras de $n/2 = ${N / 2}$ ejemplos, frente a $\\lambda/\\lambda_{\\max}$ ($p = ${P}$, 5 variables reales)${busy ? ' · calculando…' : ''}`} />
+        <RichText text={english ? `Selection frequency of each feature across $B = ${B}$ subsamples of $n/2 = ${N / 2}$ examples versus λ/λmax ($p = ${P}$, 5 true features)${busy ? " · calculating…" : ""}` : `Frecuencia de selección de cada variable en $B = ${B}$ submuestras de $n/2 = ${N / 2}$ ejemplos, frente a $\\lambda/\\lambda_{\\max}$ ($p = ${P}$, 5 variables reales)${busy ? ' · calculando…' : ''}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, opacity: busy ? 0.55 : 1, transition: 'opacity 120ms' }}>
         <Frame
@@ -170,8 +177,8 @@ export default function StabilityPaths() {
           sy={sy}
           xTicks={[1, 0.5, 0.2, 0.1, 0.05].map((v) => ({ v, label: String(v) }))}
           yTicks={linearTicks(0, 1, 5, (v) => num(v, 1))}
-          xLabel="λ / λmáx (más variables hacia la derecha)"
-          ariaLabel="Frecuencia de selección de cada variable frente a lambda, con umbral"
+          xLabel={english ? "λ / λmax (more features to the right)" : "λ / λmáx (más variables hacia la derecha)"}
+          ariaLabel={english ? "Selection frequency of each feature versus lambda, with threshold" : "Frecuencia de selección de cada variable frente a lambda, con umbral"}
           svgRef={(el) => {
             svgEl.current = el;
           }}
@@ -205,7 +212,7 @@ export default function StabilityPaths() {
               ))}
               <line x1={xLo} x2={xLo} y1={mg.t} y2={H - mg.b} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="4 3" />
               <SvgText x={xLo + 4} y={H - mg.b - 6} size={10.5} weight={500}>
-                λ<tspan baselineShift="sub" fontSize="8">mín</tspan>
+                λ<tspan baselineShift="sub" fontSize="8">{english ? 'min' : 'mín'}</tspan>
               </SvgText>
               <line x1={mg.l} x2={w - mg.r} y1={sy(thr)} y2={sy(thr)} stroke="var(--viz-8)" strokeWidth={2} />
               <circle cx={w - mg.r - 10} cy={sy(thr)} r={6} fill="var(--viz-8)" stroke="var(--viz-surface)" strokeWidth={1.5} />
@@ -227,10 +234,10 @@ export default function StabilityPaths() {
       </div>
       <Legend
         items={[
-          ...TRUE_IDX.map((j, t) => ({ label: `variable real ${name(j)}`, color: C_TRUE[t], kind: 'line' as const })),
-          { label: '55 variables de ruido', color: 'var(--ink-3)', kind: 'line' },
-          { label: 'umbral', color: 'var(--viz-8)', kind: 'line' },
-          { label: 'entra en el conjunto estable', color: 'var(--ink-2)', kind: 'dot' },
+          ...TRUE_IDX.map((j, t) => ({ label: english ? `true feature ${name(j)}` : `variable real ${name(j)}`, color: C_TRUE[t], kind: 'line' as const })),
+          { label: english ? '55 noise features' : '55 variables de ruido', color: 'var(--ink-3)', kind: 'line' },
+          { label: english ? 'threshold' : 'umbral', color: 'var(--viz-8)', kind: 'line' },
+          { label: english ? 'enters stable set' : 'entra en el conjunto estable', color: 'var(--ink-2)', kind: 'dot' },
         ]}
       />
     </Widget>

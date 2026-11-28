@@ -1,8 +1,12 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, rng, num } from '@/widgets/kit';
 
 /** Distribución de la brecha para pérdidas Bernoulli independientes por hipótesis. */
-export default function GapHistogram() {
+export default function GapHistogram({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
   const [n, setN] = useState(40);
   const [m, setM] = useState(10);
   const result = useMemo(() => {
@@ -25,9 +29,9 @@ export default function GapHistogram() {
     return { fixed: hist(fixed), selected: hist(selected), fixedMean: mean(fixed), selectedMean: mean(selected) };
   }, [n, m]);
   const ymax = Math.min(1, Math.max(0.1, Math.ceil(Math.max(...result.fixed.map(p => p[1]), ...result.selected.map(p => p[1])) * 11) / 10));
-  return <Widget onReset={() => { setN(40); setM(10); }} hint="Aumenta el número de hipótesis y luego el tamaño de la muestra. Cada curva escalonada resume 800 repeticiones deterministas."
-    controls={<><Slider label="Muestra n" min={10} max={200} step={10} value={n} onChange={setN} /><Slider label="Hipótesis candidatas" min={1} max={50} step={1} value={m} onChange={setM} /></>}
-    readouts={<><Readout label="Brecha media, hipótesis fija" value={num(result.fixedMean, 3)} /><Readout label="Brecha media, ERM" value={num(result.selectedMean, 3)} emphasis /></>}>
-    <LineChart height={260} series={[{name:'fija',points:result.fixed,color:'var(--viz-1)'},{name:'elegida por ERM',points:result.selected,color:'var(--viz-8)'}]} x={{label:'riesgo menos error de entrenamiento',domain:[-0.5,0.5]}} y={{label:'frecuencia por intervalo',domain:[0,ymax]}} />
+  return <Widget locale={locale} onReset={() => { setN(40); setM(10); }} hint={tr("Aumenta el número de hipótesis y luego el tamaño de la muestra. Cada curva escalonada resume 800 repeticiones deterministas.", "Increase the number of hypotheses and then the sample size. Each step curve summarizes 800 deterministic repetitions.")}
+    controls={<><Slider label={tr("Muestra n", "Sample n")} min={10} max={200} step={10} value={n} onChange={setN} /><Slider label={tr("Hipótesis candidatas", "Candidate hypotheses")} min={1} max={50} step={1} value={m} onChange={setM} /></>}
+    readouts={<><Readout label={tr("Brecha media, hipótesis fija", "Mean gap, fixed hypothesis")} value={num(result.fixedMean, 3)} /><Readout label={tr("Brecha media, ERM", "Mean gap, ERM")} value={num(result.selectedMean, 3)} emphasis /></>}>
+    <LineChart height={260} series={[{name:tr("fija", "fixed"),points:result.fixed,color:'var(--viz-1)'},{name:tr("elegida por ERM", "chosen by ERM"),points:result.selected,color:'var(--viz-8)'}]} x={{label:tr("riesgo menos error de entrenamiento", "risk minus training error"),domain:[-0.5,0.5]}} y={{label:tr("frecuencia por intervalo", "frequency per bin"),domain:[0,ymax]}} />
   </Widget>;
 }

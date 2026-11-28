@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Upload, Trash2, Flame, Target, Clock, CheckCircle2 } from 'lucide-react';
 import { exportProgress, useHydrated, useProgress } from '@/lib/progress/store';
 import type { GraphData } from '@/lib/graph-types';
+import { localizedPath, type Locale } from '@/lib/i18n';
 import styles from './progress.module.css';
 
 const DAY = 86400000;
 const dayKey = (iso: string) => iso.slice(0, 10);
 
 /** Panel de progreso: resumen, actividad, avance por etapa y módulo, y copia de seguridad del progreso. */
-export default function ProgressDashboard() {
+export default function ProgressDashboard({ locale = 'es' }: { locale?: Locale }) {
   const hydrated = useHydrated();
   const { lessons, exercises, last } = useProgress();
   const [data, setData] = useState<GraphData | null>(null);
@@ -16,10 +17,10 @@ export default function ProgressDashboard() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    fetch('/graph.json')
+    fetch(localizedPath('/graph.json', locale))
       .then((r) => r.json())
       .then(setData);
-  }, []);
+  }, [locale]);
 
   const stats = useMemo(() => {
     if (!data) return null;
@@ -43,7 +44,9 @@ export default function ProgressDashboard() {
     return { all, done, started, minutesDone, minutesTotal, ex, days, streak };
   }, [data, lessons, exercises]);
 
-  if (!data || !stats || !hydrated) return <div className={styles.loading}>Cargando tu progreso…</div>;
+  if (!data || !stats || !hydrated) return <div className={styles.loading}>{locale === 'en' ? 'Loading your progress…' : 'Cargando tu progreso…'}</div>;
+
+  const lastLesson = data.lessons.find((lesson) => lesson.id === last?.lessonId);
 
   const onExport = () => {
     const blob = new Blob([exportProgress()], { type: 'application/json' });
@@ -56,15 +59,17 @@ export default function ProgressDashboard() {
   const onImport = async (f: File) => {
     try {
       useProgress.getState().importState(await f.text());
-      setMsg('Progreso importado correctamente.');
+      setMsg(locale === 'en' ? 'Progress imported successfully.' : 'Progreso importado correctamente.');
     } catch (e) {
-      setMsg(`No se pudo importar: ${(e as Error).message}`);
+      setMsg(locale === 'en' ? 'Could not import this progress file. Check that it is a valid Oryon Learn backup.' : `No se pudo importar: ${(e as Error).message}`);
     }
   };
   const onReset = () => {
-    if (confirm('¿Borrar todo tu progreso en este navegador? Exporta antes una copia si la quieres conservar.')) {
+    if (confirm(locale === 'en'
+      ? 'Delete all your progress in this browser? Export a copy first if you want to keep it.'
+      : '¿Borrar todo tu progreso en este navegador? Exporta antes una copia si la quieres conservar.')) {
       useProgress.getState().reset();
-      setMsg('Progreso borrado.');
+      setMsg(locale === 'en' ? 'Progress deleted.' : 'Progreso borrado.');
     }
   };
 
@@ -84,34 +89,34 @@ export default function ProgressDashboard() {
     <div className={styles.dash}>
       <section className={styles.tiles}>
         <div className={styles.tile}>
-          <span className={styles.tileLabel}><CheckCircle2 size={15} aria-hidden="true" /> Lecciones dominadas</span>
+          <span className={styles.tileLabel}><CheckCircle2 size={15} aria-hidden="true" /> {locale === 'en' ? 'Lessons mastered' : 'Lecciones dominadas'}</span>
           <span className={styles.tileValue}>{stats.done.length}</span>
-          <span className={styles.tileSub}>de {stats.all.length} · {pct(stats.done.length, stats.all.length)}%</span>
+          <span className={styles.tileSub}>{locale === 'en' ? 'of' : 'de'} {stats.all.length} · {pct(stats.done.length, stats.all.length)}%</span>
         </div>
         <div className={styles.tile}>
-          <span className={styles.tileLabel}><Clock size={15} aria-hidden="true" /> Horas de estudio completadas</span>
+          <span className={styles.tileLabel}><Clock size={15} aria-hidden="true" /> {locale === 'en' ? 'Study hours completed' : 'Horas de estudio completadas'}</span>
           <span className={styles.tileValue}>{Math.round(stats.minutesDone / 60)}</span>
-          <span className={styles.tileSub}>de {Math.round(stats.minutesTotal / 60)} h estimadas</span>
+          <span className={styles.tileSub}>{locale === 'en' ? 'of' : 'de'} {Math.round(stats.minutesTotal / 60)} h {locale === 'en' ? 'estimated' : 'estimadas'}</span>
         </div>
         <div className={styles.tile}>
-          <span className={styles.tileLabel}><Target size={15} aria-hidden="true" /> Ejercicios resueltos</span>
+          <span className={styles.tileLabel}><Target size={15} aria-hidden="true" /> {locale === 'en' ? 'Exercises solved' : 'Ejercicios resueltos'}</span>
           <span className={styles.tileValue}>{stats.ex.filter((e) => e.correct).length}</span>
-          <span className={styles.tileSub}>{stats.ex.length} intentados</span>
+          <span className={styles.tileSub}>{stats.ex.length} {locale === 'en' ? 'attempted' : 'intentados'}</span>
         </div>
         <div className={styles.tile}>
-          <span className={styles.tileLabel}><Flame size={15} aria-hidden="true" /> Racha</span>
+          <span className={styles.tileLabel}><Flame size={15} aria-hidden="true" /> {locale === 'en' ? 'Streak' : 'Racha'}</span>
           <span className={styles.tileValue}>{stats.streak}</span>
-          <span className={styles.tileSub}>{stats.streak === 1 ? 'día seguido' : 'días seguidos'}</span>
+          <span className={styles.tileSub}>{locale === 'en' ? (stats.streak === 1 ? 'day in a row' : 'days in a row') : (stats.streak === 1 ? 'día seguido' : 'días seguidos')}</span>
         </div>
       </section>
 
       <section className={styles.card}>
-        <h2>Actividad</h2>
-        <div className={styles.heat} role="img" aria-label="Actividad diaria de las últimas 26 semanas">
+        <h2>{locale === 'en' ? 'Activity' : 'Actividad'}</h2>
+        <div className={styles.heat} role="img" aria-label={locale === 'en' ? 'Daily activity over the past 26 weeks' : 'Actividad diaria de las últimas 26 semanas'}>
           {cells.map((c) => (
             <span
               key={c.key}
-              title={`${c.key}: ${c.n} acciones`}
+              title={`${c.key}: ${c.n} ${locale === 'en' ? 'actions' : 'acciones'}`}
               data-future={c.future || undefined}
               style={{ background: c.n ? `color-mix(in srgb, var(--seq-500) ${25 + (75 * c.n) / maxN}%, var(--surface-2))` : undefined }}
             />
@@ -119,13 +124,13 @@ export default function ProgressDashboard() {
         </div>
         {last && (
           <p className={styles.muted}>
-            Última lección: <a href={last.url}>{last.title}</a>
+            {locale === 'en' ? 'Last lesson' : 'Última lección'}: <a href={lastLesson?.url ?? localizedPath(last.url, locale)}>{lastLesson?.title ?? last.title}</a>
           </p>
         )}
       </section>
 
       <section className={styles.card}>
-        <h2>Por etapa y módulo</h2>
+        <h2>{locale === 'en' ? 'By stage and module' : 'Por etapa y módulo'}</h2>
         <div className={styles.blocks}>
           {data.stages.map((st, i) => {
             const mods = st.items.map((id) => data.modules.find((m) => m.id === id)!).filter(Boolean);
@@ -148,7 +153,7 @@ export default function ProgressDashboard() {
                         <a href={m.url}>
                           <span className={styles.code}>{m.code}</span>
                           <span className={styles.modTitle}>{m.title}</span>
-                          <span className={styles.bar} aria-label={`${md} de ${m.lessons.length}`}>
+                          <span className={styles.bar} aria-label={`${md} ${locale === 'en' ? 'of' : 'de'} ${m.lessons.length}`}>
                             <span className={styles.barStarted} style={{ width: `${pct(ms, m.lessons.length)}%` }} />
                             <span className={styles.barDone} style={{ width: `${pct(md, m.lessons.length)}%` }} />
                           </span>
@@ -167,20 +172,22 @@ export default function ProgressDashboard() {
       </section>
 
       <section className={styles.card}>
-        <h2>Copia de seguridad</h2>
+        <h2>{locale === 'en' ? 'Back up your progress' : 'Copia de seguridad'}</h2>
         <p className={styles.muted}>
-          El progreso se guarda solo en este navegador. Exporta una copia para conservarla o para llevarla a otro equipo.
+          {locale === 'en'
+            ? 'Your progress is stored in this browser. Export a copy to keep it or move it to another computer.'
+            : 'El progreso se guarda solo en este navegador. Exporta una copia para conservarla o para llevarla a otro equipo.'}
         </p>
         <div className={styles.actions}>
           <button className="btn" type="button" onClick={onExport}>
-            <Download size={15} aria-hidden="true" /> Exportar
+            <Download size={15} aria-hidden="true" /> {locale === 'en' ? 'Export' : 'Exportar'}
           </button>
           <button className="btn" type="button" onClick={() => fileRef.current?.click()}>
-            <Upload size={15} aria-hidden="true" /> Importar
+            <Upload size={15} aria-hidden="true" /> {locale === 'en' ? 'Import' : 'Importar'}
           </button>
           <input ref={fileRef} type="file" accept="application/json" hidden onChange={(e) => e.target.files?.[0] && onImport(e.target.files[0])} />
           <button className="btn btn-ghost" type="button" onClick={onReset}>
-            <Trash2 size={15} aria-hidden="true" /> Borrar progreso
+            <Trash2 size={15} aria-hidden="true" /> {locale === 'en' ? 'Delete progress' : 'Borrar progreso'}
           </button>
         </div>
         {msg && <p className={styles.msg} role="status">{msg}</p>}

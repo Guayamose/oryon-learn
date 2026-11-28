@@ -71,7 +71,8 @@ const PRESETS: Record<string, { label: string; A: Mat2 }> = {
 
 const warp = (pts: Vec2[], E: Mat2): Vec2[] => pts.map((p) => mv(E, p));
 
-export default function MatrixExponentialFlow() {
+export default function MatrixExponentialFlow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [A, setA] = useState<Mat2>(PRESETS.spiral.A);
   const [preset, setPreset] = useState('spiral');
@@ -133,13 +134,14 @@ export default function MatrixExponentialFlow() {
 
   const status =
     Math.abs(tau) < 1e-9
-      ? { tone: 'info' as const, text: '$\\tr\\mat{A} = 0$: el flujo conserva el área aunque deforme la figura (gira, o la corta y desliza, o la estira en una dirección y la comprime en la otra).' }
+      ? { tone: 'info' as const, text: (en ? '$\\tr\\mat{A} = 0$: the flow preserves area while deforming the figure (rotation, shear, or stretching in one direction and compression in the other).' : '$\\tr\\mat{A} = 0$: el flujo conserva el área aunque deforme la figura (gira, o la corta y desliza, o la estira en una dirección y la comprime en la otra).') }
       : tau > 0
-        ? { tone: 'warn' as const, text: '$\\tr\\mat{A} > 0$: el flujo dilata el área, a ritmo constante en escala logarítmica.' }
-        : { tone: 'good' as const, text: '$\\tr\\mat{A} < 0$: el flujo contrae el área, a ritmo constante en escala logarítmica.' };
+        ? { tone: 'warn' as const, text: (en ? '$\\tr\\mat{A} > 0$: the flow expands area at a constant rate on a logarithmic scale.' : '$\\tr\\mat{A} > 0$: el flujo dilata el área, a ritmo constante en escala logarítmica.') }
+        : { tone: 'good' as const, text: (en ? '$\\tr\\mat{A} < 0$: the flow contracts area at a constant rate on a logarithmic scale.' : '$\\tr\\mat{A} < 0$: el flujo contrae el área, a ritmo constante en escala logarítmica.') };
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPreset('spiral');
         setA(PRESETS.spiral.A);
@@ -147,20 +149,20 @@ export default function MatrixExponentialFlow() {
         setPlaying(false);
         setGrid(true);
       }}
-      hint="Mueve $t$ o pulsa reproducir. Cambia $\mat{A}$ y compara el área de la figura con $e^{t\,\tr\mat{A}}$: coinciden siempre."
+      hint={en ? "Move $t$ or press play. Change $\\mat{A}$ and compare the figure’s area with $e^{t\\,\\tr\\mat{A}}$: they always agree." : "Mueve $t$ o pulsa reproducir. Cambia $\\mat{A}$ y compara el área de la figura con $e^{t\\,\\tr\\mat{A}}$: coinciden siempre."}
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={en ? "Examples" : "Ejemplos"}
             value={preset}
-            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label }))}
+            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? ({ rot: 'Rotation: skew-symmetric A', shear: 'Shear: nilpotent Jordan block', saddle: 'Saddle: diag(1, −1)', scale: 'Scaling: diag(0.5, 0.25)', spiral: 'Outward spiral', jordan: 'Stable Jordan: λ = −0.4' } as Record<string, string>)[k] : v.label }))}
             onChange={(k) => {
               setPreset(k);
               setA(PRESETS[k].A);
               setPlaying(false);
             }}
           />
-          <ControlGroup title="Entradas de A">
+          <ControlGroup title={en ? "Entries of A" : "Entradas de A"}>
             <ClientOnly minHeight={64}>
               <MatrixInput
                 value={A}
@@ -176,19 +178,19 @@ export default function MatrixExponentialFlow() {
               />
             </ClientOnly>
           </ControlGroup>
-          <Slider label="Tiempo $t$" value={t} min={0} max={TMAX} step={0.01} onChange={(v) => setT(v)} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Time $t$" : "Tiempo $t$"} value={t} min={0} max={TMAX} step={0.01} onChange={(v) => setT(v)} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={play}>
-              {playing ? 'Pausar' : 'Reproducir'}
+              {playing ? (en ? 'Pause' : 'Pausar') : (en ? 'Play' : 'Reproducir')}
             </Button>
           </div>
-          <Toggle label="Rejilla transportada" checked={grid} onChange={setGrid} />
+          <Toggle label={en ? "Transported grid" : "Rejilla transportada"} checked={grid} onChange={setGrid} />
         </>
       }
       readouts={
         <>
           <Readout label="$\tr\mat{A}$" value={num(tau, 2)} />
-          <Readout label="Área actual / inicial (medida)" value={num(measured, 4)} emphasis />
+          <Readout label={en ? "Current / initial area (measured)" : "Área actual / inicial (medida)"} value={num(measured, 4)} emphasis />
           <Readout label="$e^{t\,\tr\mat{A}}$" value={num(predicted, 4)} />
           <Readout label="$\det e^{t\mat{A}}$" value={num(detE, 4)} />
           <Callout tone={status.tone}>
@@ -199,7 +201,7 @@ export default function MatrixExponentialFlow() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.05fr) minmax(0, 0.95fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-3.6, 3.6]} y={[-3.6, 3.6]} height={narrow ? 320 : 400} grid={false} ticks={false} ariaLabel="Una letra F transportada por la exponencial de la matriz">
+          <Plot x={[-3.6, 3.6]} y={[-3.6, 3.6]} height={narrow ? 320 : 400} grid={false} ticks={false} ariaLabel={en ? "Letter F transported by the matrix exponential" : "Una letra F transportada por la exponencial de la matriz"}>
             {grid && <TransformedGrid matrix={E} step={1} extent={8} color="var(--viz-1)" opacity={0.25} width={1} highlightAxes />}
             <Curve points={SHAPE} closed color="var(--ink-3)" width={1.25} dashed opacity={0.8} />
             {trails.map((tr, i) => (
@@ -210,26 +212,26 @@ export default function MatrixExponentialFlow() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text="Área relativa según $t$ (escala logarítmica)" />
+            <RichText text={en ? "Relative area versus $t$ (logarithmic scale)" : "Área relativa según $t$ (escala logarítmica)"} />
           </div>
           <LineChart
             height={narrow ? 220 : 260}
             marker={t}
             series={[
-              { name: 'área medida del polígono', points: series.pts, color: ROLE.u },
+              { name: en ? 'measured polygon area' : 'área medida del polígono', points: series.pts, color: ROLE.u },
               { name: '$e^{t\\,\\tr\\mat{A}}$ (Liouville)', points: series.th, color: 'var(--ink-2)', dashed: true },
             ]}
             x={{ label: 't', domain: [0, TMAX] }}
-            y={{ label: 'área(t) / área(0)', log: true, domain: [yLo, yHi] }}
+            y={{ label: en ? 'area(t) / area(0)' : 'área(t) / área(0)', log: true, domain: [yLo, yHi] }}
           />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.25rem', alignItems: 'center' }}>
         <Legend
           items={[
-            { label: 'figura en el instante $t$', color: ROLE.u, kind: 'area' },
-            { label: 'figura inicial', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'trayectorias de cuatro vértices', color: ROLE.w, kind: 'line' },
+            { label: en ? 'figure at time $t$' : 'figura en el instante $t$', color: ROLE.u, kind: 'area' },
+            { label: en ? 'initial figure' : 'figura inicial', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'paths of four vertices' : 'trayectorias de cuatro vértices', color: ROLE.w, kind: 'line' },
           ]}
         />
         <LiveTex tex={tex} />

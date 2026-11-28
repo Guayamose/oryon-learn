@@ -49,10 +49,10 @@ const NO = VIZ(8);
 const UNK = 'var(--ink-3)';
 const color = (a: Answer) => (a === 'sí' ? YES : a === 'no' ? NO : a === 'inconsistente' ? VIZ(7) : UNK);
 
-function Pill({ a }: { a: Answer }) {
+function Pill({ a, en = false }: { a: Answer; en?: boolean }) {
   return (
     <span style={{ display: 'inline-block', minWidth: 74, textAlign: 'center', padding: '1px 8px', borderRadius: 999, font: '600 12px var(--font-sans)', color: a === 'desconocido' ? 'var(--ink-2)' : 'var(--viz-surface)', background: a === 'desconocido' ? 'var(--viz-grid)' : color(a) }}>
-      {a}
+      {en ? ({ 'sí': 'yes', no: 'no', desconocido: 'unknown', inconsistente: 'inconsistent' } as Record<Answer, string>)[a] : a}
     </span>
   );
 }
@@ -60,7 +60,9 @@ function Pill({ a }: { a: Answer }) {
 const qText = (q: Query) => (q.kind === 'role' ? `${q.role}(${q.ind}, ${q.target})` : `${show(q.concept!)}(${q.ind})`);
 const atomsOf = (label: string[] | undefined) => (label ?? []).filter((k) => /^(¬?[A-Z]|[∀∃])/.test(k)).join(', ') || 'nada';
 
-export default function OpenClosedWorld() {
+export default function OpenClosedWorld({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const questionsEn = ['Is ana an employee?', 'Does ana have any critical permission?', 'Is beto an administrator?', 'Are all of beto’s permissions for reading?', 'Is dani an employee?', 'Is carla an intern?', 'Does carla have the borrarProd permission?'];
   const [extras, setExtras] = useState<Record<XKey, boolean>>({ carlaPerm: false, carlaBecaria: false, betoExterno: false, auditorAxiom: false });
   const [sel, setSel] = useState(2);
   const [ref, width] = useWidth<HTMLDivElement>(640, 280);
@@ -79,10 +81,10 @@ export default function OpenClosedWorld() {
     // restricciones de integridad en mundo cerrado: los axiomas con ¬ o ∀ no generan hechos, se comprueban
     const violations: string[] = [];
     for (const a of INDS) {
-      if (M.types[a].has('Externo') && M.types[a].has('Empleado')) violations.push(`${a} es Externo y Empleado`);
-      if (M.types[a].has('Becario') && !cwaHolds(M, a, parseConcept('∀tienePermiso.¬Critico'))) violations.push(`${a} es Becario con un permiso crítico`);
-      if (extras.auditorAxiom && M.types[a].has('Auditor') && !cwaHolds(M, a, parseConcept('∀tienePermiso.Lectura'))) violations.push(`${a} es Auditor con un permiso que no es de lectura`);
-      if (M.types[a].has('Admin') && !cwaHolds(M, a, parseConcept('∃tienePermiso.Critico'))) violations.push(`${a} es Admin sin ningún permiso crítico registrado`);
+      if (M.types[a].has('Externo') && M.types[a].has('Empleado')) violations.push(en ? `${a} is both Externo and Empleado` : `${a} es Externo y Empleado`);
+      if (M.types[a].has('Becario') && !cwaHolds(M, a, parseConcept('∀tienePermiso.¬Critico'))) violations.push(en ? `${a} is Becario with a critical permission` : `${a} es Becario con un permiso crítico`);
+      if (extras.auditorAxiom && M.types[a].has('Auditor') && !cwaHolds(M, a, parseConcept('∀tienePermiso.Lectura'))) violations.push(en ? `${a} is Auditor with a permission that is not for reading` : `${a} es Auditor con un permiso que no es de lectura`);
+      if (M.types[a].has('Admin') && !cwaHolds(M, a, parseConcept('∃tienePermiso.Critico'))) violations.push(en ? `${a} is Admin with no recorded critical permission` : `${a} es Admin sin ningún permiso crítico registrado`);
     }
     const rows = QUERIES.map(({ text, q }) => {
       const cwa: Answer = q.kind === 'role' ? (M.roles.some(([r, a, b]) => r === q.role && a === q.ind && b === q.target) ? 'sí' : 'no') : cwaHolds(M, q.ind, q.concept!) ? 'sí' : 'no';
@@ -90,13 +92,20 @@ export default function OpenClosedWorld() {
       return { text, q, cwa, owa };
     });
     return { rows, violations, tboxLines, A };
-  }, [extras]);
+  }, [extras, en]);
 
   const diff = data.rows.filter((r) => r.cwa !== r.owa.answer).length;
   const inconsistent = data.rows[0].owa.answer === 'inconsistente';
   const row = data.rows[sel];
 
   const explainCWA = (() => {
+    if (en) {
+      if (row.q.kind === 'role') return row.cwa === 'sí' ? 'The tuple is in the tienePermiso table.' : 'The tuple is not in the tienePermiso table: what is absent is false.';
+      const c = row.q.concept!;
+      if (c.k === 'all') return row.cwa === 'sí' ? `Every recorded permission of ${row.q.ind} meets the condition (there are no others: the table is complete).` : `A recorded permission of ${row.q.ind} does not meet it.`;
+      if (c.k === 'some') return row.cwa === 'sí' ? 'A row witnesses it.' : `No tienePermiso row for ${row.q.ind} witnesses it.`;
+      return row.cwa === 'sí' ? `${row.q.ind} has that type in the fact base closed under the rules.` : `Neither the facts nor the rules give that type to ${row.q.ind}: the answer is no.`;
+    }
     if (row.q.kind === 'role') return row.cwa === 'sí' ? 'La tupla está en la tabla tienePermiso.' : 'La tupla no está en la tabla tienePermiso: lo que no consta es falso.';
     const c = row.q.concept!;
     if (c.k === 'all') return row.cwa === 'sí' ? `Todos los permisos registrados de ${row.q.ind} cumplen la condición (no hay otros: la tabla es completa).` : `Algún permiso registrado de ${row.q.ind} no la cumple.`;
@@ -105,6 +114,13 @@ export default function OpenClosedWorld() {
   })();
   const explainOWA = (() => {
     const o = row.owa;
+    if (en) {
+      if (o.answer === 'inconsistente') return 'The base has no model: in classical logic, anything follows from a contradiction.';
+      if (o.answer === 'sí') return 'Every model of the base satisfies it, so adding its negation leaves no models.';
+      if (o.answer === 'no') return `No model satisfies it: adding ${qText(row.q)} makes the base inconsistent.`;
+      const atomsEn = (label: string[] | undefined) => { const s = atomsOf(label); return s === 'nada' ? 'nothing' : s; };
+      return `There are models of both kinds. In one, ${row.q.ind} is {${atomsEn(o.withQ?.[row.q.ind])}}; in another, {${atomsEn(o.withoutQ?.[row.q.ind])}}.`;
+    }
     if (o.answer === 'inconsistente') return 'La base no tiene ningún modelo: en lógica clásica, de una contradicción se sigue cualquier cosa.';
     if (o.answer === 'sí') return `Todos los modelos de la base lo cumplen. Por eso añadir la negación da una base sin modelos.`;
     if (o.answer === 'no') return `Ningún modelo lo cumple: al añadir ${qText(row.q)} la base se vuelve inconsistente.`;
@@ -115,30 +131,31 @@ export default function OpenClosedWorld() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setExtras({ carlaPerm: false, carlaBecaria: false, betoExterno: false, auditorAxiom: false });
         setSel(2);
       }}
-      hint="Pulsa una pregunta para ver por qué cada semántica responde lo que responde. Añade hechos o el axioma y mira qué respuestas cambian."
+      hint={en ? 'Select a question to see why each semantics answers as it does. Add facts or the axiom and see which answers change.' : 'Pulsa una pregunta para ver por qué cada semántica responde lo que responde. Añade hechos o el axioma y mira qué respuestas cambian.'}
       controls={
-        <ControlGroup title="Añadir a la base">
+        <ControlGroup title={en ? 'Add to the base' : 'Añadir a la base'}>
           {(Object.keys(EXTRAS) as XKey[]).map((k) => (
-            <Toggle key={k} label={EXTRAS[k].label} checked={extras[k]} onChange={(v) => setExtras((e) => ({ ...e, [k]: v }))} />
+            <Toggle key={k} label={en && k === 'auditorAxiom' ? `axiom: ${EXTRA_AXIOM}` : EXTRAS[k].label} checked={extras[k]} onChange={(v) => setExtras((e) => ({ ...e, [k]: v }))} />
           ))}
         </ControlGroup>
       }
       readouts={
         <>
-          <Readout label="Preguntas con respuesta distinta" value={`${diff} de ${data.rows.length}`} emphasis={diff > 0} />
+          <Readout label={en ? 'Questions with different answers' : 'Preguntas con respuesta distinta'} value={`${diff} ${en ? 'of' : 'de'} ${data.rows.length}`} emphasis={diff > 0} />
           {inconsistent ? (
-            <Callout tone="warn">Mundo abierto: la base es inconsistente (no tiene modelos).</Callout>
+            <Callout tone="warn">{en ? 'Open world: the base is inconsistent (it has no models).' : 'Mundo abierto: la base es inconsistente (no tiene modelos).'}</Callout>
           ) : (
-            <Readout label="Mundo abierto" value="base consistente" />
+            <Readout label={en ? 'Open world' : 'Mundo abierto'} value={en ? 'consistent base' : 'base consistente'} />
           )}
           {data.violations.length > 0 ? (
-            <Callout tone="warn">Mundo cerrado, restricciones violadas: {data.violations.join('; ')}.</Callout>
+            <Callout tone="warn">{en ? 'Closed world, violated constraints' : 'Mundo cerrado, restricciones violadas'}: {data.violations.join('; ')}.</Callout>
           ) : (
-            <Readout label="Mundo cerrado" value="sin violaciones" />
+            <Readout label={en ? 'Closed world' : 'Mundo cerrado'} value={en ? 'no violations' : 'sin violaciones'} />
           )}
         </>
       }
@@ -154,20 +171,20 @@ export default function OpenClosedWorld() {
             ))}
           </div>
           <div style={{ background: 'var(--viz-grid)', borderRadius: 6, padding: '6px 9px', minWidth: 0 }}>
-            <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>Hechos (ABox)</div>
+            <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>{en ? 'Facts (ABox)' : 'Hechos (ABox)'}</div>
             <div style={mono}>
               {data.A.concepts.map(([a, c]) => `${show(c)}(${a})`).join(' · ')} · {data.A.roles.map(([r, a, b]) => `${r}(${a}, ${b})`).join(' · ')}
             </div>
           </div>
         </div>
-        <div role="table" aria-label="Respuestas en mundo cerrado y en mundo abierto" style={{ display: 'grid', gap: 2, minWidth: 0 }}>
+        <div role="table" aria-label={en ? 'Closed-world and open-world answers' : 'Respuestas en mundo cerrado y en mundo abierto'} style={{ display: 'grid', gap: 2, minWidth: 0 }}>
           <div role="row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 84px 84px', gap: 6, font: '600 12px var(--font-sans)', color: 'var(--ink-2)', padding: '0 6px' }}>
-            <span role="columnheader">Pregunta</span>
+            <span role="columnheader">{en ? 'Question' : 'Pregunta'}</span>
             <span role="columnheader" style={{ textAlign: 'center' }}>
-              Cerrado
+              {en ? 'Closed' : 'Cerrado'}
             </span>
             <span role="columnheader" style={{ textAlign: 'center' }}>
-              Abierto
+              {en ? 'Open' : 'Abierto'}
             </span>
           </div>
           {data.rows.map((r, i) => (
@@ -180,33 +197,33 @@ export default function OpenClosedWorld() {
               style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 84px 84px', gap: 6, alignItems: 'center', textAlign: 'left', padding: '5px 6px', borderRadius: 6, borderWidth: 0, borderStyle: 'none', cursor: 'pointer', background: i === sel ? 'var(--viz-grid)' : 'transparent', boxShadow: i === sel ? `inset 3px 0 0 ${VIZ(1)}` : 'none', color: 'var(--ink)', minWidth: 0 }}
             >
               <span role="cell" style={{ minWidth: 0 }}>
-                <span style={{ font: '13px var(--font-sans)' }}>{r.text}</span>
+                <span style={{ font: '13px var(--font-sans)' }}>{en ? questionsEn[i] : r.text}</span>
                 <span style={{ display: 'block', font: '11px var(--font-mono)', color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{qText(r.q)}</span>
               </span>
               <span role="cell" style={{ textAlign: 'center' }}>
-                <Pill a={r.cwa} />
+                <Pill a={r.cwa} en={en} />
               </span>
               <span role="cell" style={{ textAlign: 'center' }}>
-                <Pill a={r.owa.answer} />
+                <Pill a={r.owa.answer} en={en} />
               </span>
             </button>
           ))}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 10, marginTop: 10, font: '12.5px/1.5 var(--font-sans)', color: 'var(--ink-2)' }}>
           <div style={{ minWidth: 0 }}>
-            <b style={{ color: 'var(--ink)' }}>Mundo cerrado (Datalog).</b> {explainCWA}
+            <b style={{ color: 'var(--ink)' }}>{en ? 'Closed world (Datalog).' : 'Mundo cerrado (Datalog).'}</b> {explainCWA}
           </div>
           <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-            <b style={{ color: 'var(--ink)' }}>Mundo abierto (lógica descriptiva).</b> {explainOWA}
+            <b style={{ color: 'var(--ink)' }}>{en ? 'Open world (description logic).' : 'Mundo abierto (lógica descriptiva).'}</b> {explainOWA}
           </div>
         </div>
         <div style={{ marginTop: 8 }}>
           <Legend
             items={[
-              { label: 'sí', color: YES, kind: 'dot' },
+              { label: en ? 'yes' : 'sí', color: YES, kind: 'dot' },
               { label: 'no', color: NO, kind: 'dot' },
-              { label: 'desconocido', color: UNK, kind: 'dot' },
-              { label: 'inconsistente', color: VIZ(7), kind: 'dot' },
+              { label: en ? 'unknown' : 'desconocido', color: UNK, kind: 'dot' },
+              { label: en ? 'inconsistent' : 'inconsistente', color: VIZ(7), kind: 'dot' },
             ]}
           />
         </div>

@@ -1,0 +1,750 @@
+---
+lesson: m12-l05
+status: completa
+summary: "Density level-set clusters, DBSCAN, OPTICS and HDBSCAN, including variable-density hierarchies and stability."
+objectives:
+  - "Define core, boundary and noise points and density reachability in DBSCAN."
+  - "Relate DBSCAN to density level sets and single linkage."
+  - "Choose eps and minPts using k-distance plots and recognize when no eps works."
+  - "Construct the HDBSCAN hierarchy and select clusters by excess of mass."
+  - "Implement DBSCAN and validate against scikit-learn."
+---
+
+import LevelSetTree from '@/widgets/m12/l05/LevelSetTree';
+import DbscanExplorer from '@/widgets/m12/l05/DbscanExplorer';
+import KDistanceKnee from '@/widgets/m12/l05/KDistanceKnee';
+import ReachabilityPlot from '@/widgets/m12/l05/ReachabilityPlot';
+import MutualReachability from '@/widgets/m12/l05/MutualReachability';
+import HdbscanCondensedTree from '@/widgets/m12/l05/HdbscanCondensedTree';
+
+## Motivation: arbitrary shapes, explicit noise and no $k$
+
+You have the positions of thousands of satellite-detected fires and want to locate hotspots. Or a LiDAR point cloud from a driving scene and want to separate cars, pedestrians and streetlights. Or a store's customers described by a few variables. All three share the same issue: you do not know how many groups exist, groups are not balls (a road is a line, a facade a plane), and some points belong to no group and should simply be left out.
+
+<Ref to="m12-l02">k-means</Ref> fails at all three. It requires choosing $k$, divides space into Voronoi cells, and assigns every point a cluster, including noise that also pulls centroids. <Ref to="m12-l03">Hierarchical clustering</Ref> does not require $k$ and single linkage follows elongated shapes, but a handful of intermediate points chains them (you saw eight points suffice to merge two clouds), and it cannot say “this is noise” either.
+
+This lesson takes another approach. A cluster is a connected region where points are dense, separated from other regions by sparse zones. This definition gives arbitrary shapes for free (a connected region can be a moon), defines noise (what lies in no dense region), and removes $k$ as a parameter (the number of regions is a result). The price is that density must be measured, and measuring it well with few points is the problem of <Ref to="m12.kernel-density-estimation">density estimation</Ref> and <Ref to="m12.knn-density-estimation">$k$-neighbor estimation</Ref> from the previous lesson.
+
+The lesson proceeds as follows. First Hartigan's ideal definition with known density: clusters are connected components of level sets and form a tree. Then DBSCAN, that definition at a single level with density estimated by counting neighbors in a ball. Next, how to choose its two parameters and why sometimes none is good. Then OPTICS, ordering points to summarize all levels together, and HDBSCAN, building the full tree and selecting clusters by stability. It ends with costs, spatial indices and high dimension, where all this breaks down.
+
+## Clusters as connected components of $\{f \ge \lambda\}$
+
+Suppose for a moment you know the density $f$ generating the data. A group should be a region where $f$ is high. But how high? Hartigan (1975) answered without choosing: all levels at once.
+
+<Definition title="High-density clusters and the cluster tree">
+Let $f : \R^d \to [0, \infty)$ be a continuous density. For each $\lambda > 0$, the level set is $L(\lambda) = \{x \in \R^d : f(x) \ge \lambda\}$. <Concept id="m12.density-level-set-clustering">High-density clusters at level $\lambda$</Concept> are path-connected components of $L(\lambda)$ (<Ref to="m01.paths-connectivity">paths and connectivity</Ref>). The **cluster tree** is the family of all clusters at all levels, ordered by inclusion.
+</Definition>
+
+That it is a tree rather than an arbitrary graph is proved in two lines.
+
+<Theorem title="High-density clusters form a tree" label="Proposition">
+If $C$ is a cluster at level $\lambda$ and $C'$ a cluster at level $\lambda' \ge \lambda$, then $C' \subseteq C$ or $C' \cap C = \emptyset$.
+</Theorem>
+
+<Proof>
+Since $\lambda' \ge \lambda$, $L(\lambda') \subseteq L(\lambda)$. Set $C'$ is connected and contained in $L(\lambda)$, so lies in a single connected component of $L(\lambda)$. If that component is $C$, then $C' \subseteq C$; if another, $C'$ is disjoint from $C$ because components are disjoint.
+</Proof>
+
+Picture it: raise $\lambda$ from zero and inspect what remains above the level. At first everything is connected. As it rises, a low-density valley between two modes is crossed and the component splits in two. As the level keeps rising both shrink to their mode peaks and disappear. Tree leaves are modes, and each internal node is a place where two groups separate.
+
+<Figure title="Raising the water level" interactive caption="A known density (a mixture of four Gaussians, in one dimension and in the plane) and a level $\lambda$ you control. What remains above the level is colored by component; on the right, the cluster tree with the same palette. Raise $\lambda$ from the start: two nearby modes separate at a high level and a wide low mode separates sooner, much lower. Note the red readout: no single level gives more than 3 components, although the tree has 4 leaves (in one dimension and in the plane). To see every mode as a separate cluster each must be viewed at its own level, which DBSCAN cannot do and HDBSCAN can.">
+  <LevelSetTree client:visible locale="en" />
+</Figure>
+
+That red readout organizes the rest of the lesson. A flat clustering, a partition recovering all four modes, must use different levels on different branches: inspect the narrow high mode at a high level and the wide low mode at a low one. One density threshold is insufficient.
+
+### From known density to a sample
+
+With data you have only points. The previous lesson's $k$-neighbor estimator gives a density at each point: the smallest ball centered at $x$ containing $k$ points (counting $x$ itself if it is in the sample) has radius $r_k(x)$, and since it encloses mass $k/n$ in volume $V_d\,r_k(x)^d$, with $V_d$ the unit-ball volume in $\R^d$,
+
+$$\hat f_k(x) = \frac{k}{n\,V_d\,r_k(x)^d}.$$
+
+Other normalizations (for example $k - 1$ in the numerator) change one constant and nothing that follows. Throughout the lesson $r_k$ is called **core distance** $c_k(x)$, counting the point itself as first neighbor, so $c_1(x) = 0$. This is scikit-learn's convention.
+
+A sample clustering at level $\lambda$ would then keep points with $\hat f_k \ge \lambda$ and join those that are “connected.” We still need to define connectivity with only isolated points. The simplest answer is to connect those within radius $\varepsilon$ and take connected components of the resulting graph. That is almost word for word DBSCAN.
+
+A historical note with consequences. Hartigan (1981) proved single linkage is consistent in one dimension for recovering these clusters, but ceases to be in dimension $d \ge 2$ (via reduction to continuum percolation). Chaudhuri and Dasgupta (2010, “Rates of convergence for the cluster tree”) propose **robust single linkage**: for each radius $r$, the graph whose vertices are points with $r_k(x_i) \le r$ and whose edges join pairs with $\norm{x_i - x_j} \le \alpha r$. Single linkage is the case $\alpha = 1$, $k = 2$, and Wishart (1969) had proposed $\alpha = 1$ with larger $k$. For $\sqrt 2 \le \alpha \le 2$ and $k$ of order $d \log n$ they prove the estimated tree converges to Hartigan's with explicit rates. Remember $\alpha = 1$: for each $r$ that graph is exactly what HDBSCAN constructs with mutual reachability distance, as shown below.
+
+## DBSCAN: definitions and algorithm
+
+Ester, Kriegel, Sander and Xu (1996) formulated the idea with two parameters, radius $\varepsilon$ and integer $\text{minPts}$. Let $P = \{x_1, \dots, x_n\}$ be the dataset with distance $d$ and let $N_\varepsilon(p) = \{q \in P : d(p, q) \le \varepsilon\}$ be $p$'s neighborhood, including $p$.
+
+<Definition title="DBSCAN: core, boundary, noise and density reachability">
+A point $p$ is **core** if $\abs{N_\varepsilon(p)} \ge \text{minPts}$. Point $q$ is **directly density-reachable** from $p$ if $p$ is core and $q \in N_\varepsilon(p)$. It is **density-reachable** from $p$ if a chain $p = p_1, \dots, p_m = q$ exists in which each $p_{i+1}$ is directly reachable from $p_i$ (in particular, $p_1, \dots, p_{m-1}$ are core). Two points are **density-connected** if some $o$ exists from which both are reachable.
+
+A <Concept id="m12.dbscan">DBSCAN cluster</Concept> is a nonempty set $C$, with at least one core point, satisfying two conditions: **maximality** (if $p \in C$ and $q$ is density-reachable from $p$, then $q \in C$) and **connectivity** (every pair in $C$ is density-connected). A **boundary point** is a non-core point of a cluster. **Noise** is the set of points in no cluster.
+</Definition>
+
+(A core point is required because otherwise every isolated point would be a singleton cluster.) The definition is deliberately asymmetric. Reachability originates only at core points: a boundary point is reachable but cannot serve as a bridge, so a thin chain of points does not join two dense regions, the desired improvement over single linkage.
+
+The algorithm is the breadth-first traversal suggested by the definition. Scan points; if one is unassigned and core, start a new cluster with it and enqueue its neighbors; pop from the queue, assign unassigned neighbors to the cluster, and only core points expand again. When the queue empties the cluster is complete. Each point is visited once and makes one neighborhood query, so cost is $n$ range queries plus linear work; query cost is the last section's subject. Try it before reading on.
+
+<Figure title="Core, boundary and noise" interactive caption="Two moons with uniform noise and a dataset with two groups of very different densities (one dense next to the edge of a diffuse one). Move $\varepsilon$ and $\text{minPts}$: disks are core points, rings boundary and crosses noise. Hover over a point to see its ball. Right: an $\varepsilon$ sweep with current $\text{minPts}$: red, fraction of true-group points declared noise; blue, fraction of the second group placed in the first group's cluster; aquamarine, $\varepsilon$ values giving at most 15% noise, at most 5% mixing and two large clusters. Moons have a window for every $\text{minPts}$ from 2 to 15. Different densities have none for any $\text{minPts}$ from 2 to 15: $\varepsilon$ values that stop declaring the diffuse group noise have already merged it with the dense one.">
+  <DbscanExplorer client:visible locale="en" />
+</Figure>
+
+Keep what the two figures show. With $\varepsilon$ too small, almost everything is noise and clusters fragment. With $\varepsilon$ too large, everything is one cluster. For moons there is a middle interval producing what you expect. With different densities there is not. The cause is not the algorithm: $\varepsilon$ performs two jobs, defining “dense” (how many neighbors in that ball) and “connected” (how far apart two points can join). A diffuse group needs large $\varepsilon$ to be dense; an adjacent dense group becomes connected at that $\varepsilon$.
+
+### What exactly is a DBSCAN cluster?
+
+One result captures why the definition is well formed: core points split into graph-connected components and boundary points hang from them.
+
+<Theorem title="Structure of DBSCAN clusters">
+Let $K$ be the set of core points and $G_K$ the graph on $K$ joining $p$ and $q$ when $d(p, q) \le \varepsilon$. Then:
+
+(a) DBSCAN clusters are exactly the sets $C_j = K_j \cup B_j$, where $K_1, \dots, K_m$ are connected components of $G_K$ and $B_j$ is the set of all non-core points within distance $\le \varepsilon$ of some point in $K_j$.
+
+(b) Each non-core point $q$ with a core within distance $\le \varepsilon$ belongs to every cluster $C_j$ whose $K_j$ touches it, and no others; the algorithm, giving each point one label, assigns it to the first that reaches it. Core points and noise do not depend on data order; boundary points do.
+</Theorem>
+
+<Proof>
+Let $p$ be a core point and $R(p)$ the set of density-reachable points from $p$. A chain $p = p_1, \dots, p_m = q$ has all points except the last in $K$, and each $p_{i+1}$ is within $\le \varepsilon$ of $p_i$. Thus $p_1, \dots, p_{m-1}$ form a path in $G_K$, and $q$ is in $p$'s component $K_p$ if core, or a non-core point within $\le \varepsilon$ of $K_p$ otherwise. Conversely every such point is reachable by a chain. Hence $R(p) = K_p \cup B(p)$, where $B(p)$ consists of non-core points within $\le \varepsilon$ of $K_p$.
+
+$R(p)$ is a cluster: maximal because if $q \in R(p)$ and $r$ is reachable from $q$, then $q$ is core (if $r \ne q$) and the chain from $q$ to $r$ concatenates with that from $p$ to $q$; and connected because all its points are reachable from $p$.
+
+Every cluster $C$ has this form. Take core $p \in C$. By maximality, $R(p) \subseteq C$. For $q \in C$, connectivity provides an $o$ from which $p$ and $q$ are reachable. If $o \ne p$, $o$ is core and $p$ is core reachable from $o$; since the relation between cores is symmetric ($d$ is symmetric and both are core), $p$ reaches $o$, and by concatenation $q$. Thus $q \in R(p)$ and $C = R(p)$. This proves (a); (b) follows from $R(p) = K_p \cup B(p)$ and the fact $K_p$ depends only on $G_K$, itself determined only by data and $(\varepsilon, \text{minPts})$.
+</Proof>
+
+Two consequences. First, practically, DBSCAN is deterministic except for boundary points, assigned to the first cluster reaching them in traversal order (exercise 3). Second, conceptually, and most important from here: DBSCAN cores with $\text{minPts} = k$ are exactly sample points whose core distance satisfies $c_k \le \varepsilon$, meaning $\hat f_k \ge \lambda_\varepsilon$, where
+
+$$\lambda_\varepsilon = \frac{k}{n\,V_d\,\varepsilon^d}.$$
+
+Indeed, $\abs{N_\varepsilon(p)} \ge k$ means at least $k$ points (counting $p$) lie within $\le \varepsilon$, meaning the $k$th neighbor is within $\le \varepsilon$. Together with the theorem this gives the desired interpretation: DBSCAN clusters without boundary points (the variant DBSCAN\*, from Campello and colleagues) are connected components of the radius-$\varepsilon$ graph on points in level set $\{\hat f_k \ge \lambda_\varepsilon\}$. One level, and one $\varepsilon$ serving simultaneously as connection scale and density level: $\lambda_\varepsilon \propto \varepsilon^{-d}$.
+
+### DBSCAN with $\text{minPts} = 2$ is single linkage
+
+The smallest parameter case matches what you already know.
+
+<Theorem title="DBSCAN with minPts = 2 and single linkage">
+With $\text{minPts} = 2$ there are no boundary points, DBSCAN clusters are connected components with at least two points of graph $G_\varepsilon$ (edges $d_{ij} \le \varepsilon$), and singleton-component points are noise. By the <Ref to="m12.single-linkage-mst">single-linkage and minimum-spanning-tree theorem</Ref>, these are clusters of the single-linkage hierarchy cut at height $\varepsilon$, discarding singletons.
+</Theorem>
+
+Exercise 1 provides the proof step by step. The idea: with $\text{minPts} = 2$, a point is core if and only if it has another point within $\le \varepsilon$; a non-core point has no neighbor and therefore cannot lie in a core point's neighborhood, so there are no boundary points. Raise $\text{minPts}$ and pay with noise: points lacking sufficient density stop connecting, and sparse bridges break.
+## Choosing $\varepsilon$ and $\text{minPts}$
+
+Ester and colleagues proposed a graphical heuristic in the original paper. Fix $\text{minPts}$, calculate each point's $k$-distance (distance to the $k$th neighbor, counted without the point itself in the paper; here we count it, so our $\text{minPts}$ of $k$ corresponds to $k - 1$ there), sort and plot them. Reasoning: points with small $k$-distance are in dense regions, those with large $k$-distance are noise, and the sharp change, or elbow, separates them. The elbow value is the $\varepsilon$ at which nearly all cluster points are core and nearly all noise is not. The paper uses $\text{minPts} = 4$ for planar data.
+
+Behind this is the previous section's identity: a point's $k$-distance is the smallest $\varepsilon$ at which it is core. The sorted curve is therefore the distribution of points by the density level at which they enter the level set. When all clusters have the same density, group points have similar values and the elbow is clear. Otherwise, the curve has a step for each density.
+
+<Figure title="The elbow of the k-distance plot" interactive caption="The sorted $k$-distance plot linked to DBSCAN output. Drag the horizontal line (or use the slider) and inspect clustering. With three equal clouds there is a clear elbow and the expected result. Switch to different densities and enable 'color by group': dense-group points form the low segment, diffuse points the middle and uniform noise the high segment. The curve then has different segments by group and no $\varepsilon$ leaves both groups as clusters.">
+  <KDistanceKnee client:visible locale="en" />
+</Figure>
+
+The plot does not solve the underlying problem, and knowing why matters. The elbow isolates noise from the rest, but clustering is asked something else: how many density levels exist. The plot shows the steps; DBSCAN can stand on only one.
+
+### Scale, metric and $\text{minPts}$
+
+$\varepsilon$ has units. If one variable is in meters and another in millimeters, the ball is a sphere in a space that is not yours. Standardize (or choose an already meaningful metric, such as Gower's from <Ref to="m12-l01">lesson 1</Ref> for mixed data) before seeking $\varepsilon$. For $\text{minPts}$, a common starting value is order $2d$ with $d$ dimension, raised when noise is heavy or the sample large. Larger $\text{minPts}$ smooths density estimation (each point estimates it with more neighbors) and requires thicker clusters; a small value such as 2 turns DBSCAN back into single linkage.
+
+## OPTICS: one ordering summarizing every $\varepsilon$
+
+If the problem is the value of $\varepsilon$, why not run DBSCAN with all values at once? Ankerst, Breunig, Kriegel and Sander (1999) achieved this with an ordering of points.
+
+<Definition title="OPTICS core distance, reachability and ordering">
+Fix maximum radius $\varepsilon_{\max}$ (possibly $\infty$) and $\text{minPts}$. The **core distance** of $p$ is $c(p) = c_{\text{minPts}}(p)$ if $\abs{N_{\varepsilon_{\max}}(p)} \ge \text{minPts}$, and $\infty$ otherwise. **Reachability distance** of $q$ from $p$ is $r(q \leftarrow p) = \max\{c(p),\, d(p, q)\}$. The <Concept id="m12.optics">OPTICS ordering</Concept> is constructed as follows: start at any point $o_1$ with reachability $\infty$; each step visits unvisited point $q$ with smallest reachability $R(q) = \min_{p \text{ visitado}} r(q \leftarrow p)$ and records that value. The **reachability plot** shows $R(o_1), R(o_2), \dots$ in visit order.
+</Definition>
+
+Since reachability of $q$ from $p$ is at least $c(p)$, entering a dense region from outside costs high reachability (the jump) and, once inside, points are visited at low reachability, on the order of their core distance. A dense cluster is a valley; the denser, the deeper. Between valleys is a pass, whose height is the $\varepsilon$ at which they merge. Watch the traversal.
+
+<Figure title="The reachability plot" interactive caption="Three clouds with very different densities (standard deviations 0.2, 0.5 and 0.3) and uniform noise. Slide 'visited points' to follow OPTICS order in the plane: an entire cloud is traversed before jumping to another, and each jump is a plot peak. Drag the ε′ line on the plot (or slider): bars below it form a cluster, and the green readout checks live that the cut agrees with DBSCAN run separately at that ε′ and the same $\text{minPts}$ on core points. A low cut reveals mostly the dense cloud; raising it reveals others; at a high cut everything merges.">
+  <ReachabilityPlot client:visible locale="en" />
+</Figure>
+
+The figure's green readout is a result, not a coincidence.
+
+<Theorem title="A reachability-plot cut is DBSCAN" label="Proposition">
+Let $\varepsilon' \le \varepsilon_{\max}$. Traverse the OPTICS ordering: if $R(o_i) > \varepsilon'$ and $c(o_i) \le \varepsilon'$, start a new cluster with $o_i$; if $R(o_i) > \varepsilon'$ and $c(o_i) > \varepsilon'$, $o_i$ is noise; if $R(o_i) \le \varepsilon'$, add $o_i$ to the current cluster. The resulting clusters agree with DBSCAN$(\varepsilon', \text{minPts})$ on core points. Only boundary points may receive different labels.
+</Theorem>
+
+<Proof>
+Sketch. Let $p$ be a core point for $\varepsilon'$ ($c(p) \le \varepsilon'$) just visited. All its unvisited neighbors in $N_{\varepsilon'}(p)$ receive $R \le \max\{c(p), \varepsilon'\} = \varepsilon'$. While any unvisited point has $R \le \varepsilon'$, the next visited is one of them, because the smallest $R$ is selected. Traversal therefore leaves a cluster only when no unvisited point is density-reachable (at radius $\varepsilon'$) from visited points, meaning its connected core component plus boundaries is complete. The next point has $R > \varepsilon'$ and, if core, starts a new cluster: it is core of another component. A point with $R > \varepsilon'$ that is not core cannot join anything already visited: noise in extraction (or a boundary of a cluster visited later, the only possible discrepancy).
+</Proof>
+
+This provides what was requested: one computation, of the same cost order as DBSCAN (plus a priority queue), gives every DBSCAN with $\varepsilon' \le \varepsilon_{\max}$. But the underlying problem remains. A horizontal cut is still one level. To extract clusters at different levels, the paper proposes the $\xi$ method, searching for sharp rises and falls (relative slope greater than $\xi$) to delimit valleys; scikit-learn uses it with `cluster_method="xi"`, and its result depends strongly on $\xi$ and `min_cluster_size`. OPTICS ordering is not a tree and has another detail: order depends on start and tie-breaking, and reachability is asymmetric (only the source point's core distance counts). HDBSCAN reconstructs that information as a hierarchy with a symmetric distance and selects clusters by an explicit criterion.
+
+## HDBSCAN: the complete density hierarchy
+
+HDBSCAN (Campello, Moulavi and Sander, 2013) does what the Hartigan section requested: build the sample's cluster tree and select a flat clustering from it. It has four pieces: a new distance, its minimum spanning tree, the single-linkage hierarchy and a selection criterion.
+
+### Mutual reachability distance
+
+<Definition title="Mutual reachability distance">
+With fixed $k$ and core distances $c_k$, the <Concept id="m12.hdbscan">mutual reachability distance</Concept> between distinct points $a$ and $b$ is
+$$d_k(a, b) = \max\{\,c_k(a),\; c_k(b),\; d(a, b)\,\},$$
+and $d_k(a, a) = 0$. Always $d_k \ge d$, with $d_1 = d$ because $c_1 = 0$.
+</Definition>
+
+This applies each point's own scale: two sparse points, even if close in absolute value, remain at least as far apart as each needs to find $k$ neighbors. Two dense points retain their actual distance. This is the same single linkage from <Ref to="m12-l03">lesson 3</Ref>, but a sparse-point bridge is no longer cheap. The figure shows the bridge example.
+
+<Figure title="Mutual reachability slows chaining" interactive caption="Two Gaussian clouds joined by eight points. With $k = 1$ mutual reachability is ordinary distance and single linkage joins clouds far below their real separation (gray dashed line). Raise $k$: circles of radius $c_k$ grow more on the bridge (sparse magenta points) than within clouds, and the path joining clouds (red, on the minimum spanning tree) becomes more expensive. Right, merge height grows with $k$, but so does the full cloud's height: their ratio matters.">
+  <MutualReachability client:visible locale="en" />
+</Figure>
+
+With this distance the single-linkage hierarchy has an exact DBSCAN interpretation justifying the design.
+
+<Theorem title="The mutual-reachability hierarchy contains every DBSCAN*">
+Fix $k = \text{minPts}$ and $\varepsilon \ge 0$, and let $H_\varepsilon$ be the graph over all points with edges $\{a, b\}$ such that $d_k(a, b) \le \varepsilon$. Points with $c_k > \varepsilon$ are isolated vertices, and connected components of $H_\varepsilon$ formed by points with $c_k \le \varepsilon$ are exactly DBSCAN\*$(\varepsilon, k)$ clusters (connected cores, without boundaries). Thus the single-linkage hierarchy of $d_k$ cut at height $\varepsilon$ gives DBSCAN\* clustering at that $\varepsilon$, for every $\varepsilon$ at once.
+</Theorem>
+
+<Proof>
+If $c_k(a) > \varepsilon$, every edge $\{a, b\}$ has $d_k(a, b) \ge c_k(a) > \varepsilon$, so $a$ is isolated. If $c_k(a), c_k(b) \le \varepsilon$, then $d_k(a, b) \le \varepsilon$ is equivalent to $d(a, b) \le \varepsilon$. Thus the part of $H_\varepsilon$ on points with $c_k \le \varepsilon$ (cores, by equivalence between being core and having $c_k \le \varepsilon$ in the previous section) is graph $G_K$ of the structure theorem. The final claim is the <Ref to="m12.single-linkage-mst">single-linkage theorem</Ref> applied to $d_k$: cuts of the single-linkage hierarchy are connected components of threshold graphs.
+</Proof>
+
+Graph $H_\varepsilon$ is also Chaudhuri and Dasgupta's robust-single-linkage graph with $\alpha = 1$ and radius $r = \varepsilon$: vertices with $c_k \le \varepsilon$ and edges with $d \le \varepsilon$. HDBSCAN is that case.
+
+In terms of the first figure's tree, this is the gain. For fixed $k$, dendrogram height $\varepsilon$ for $d_k$ corresponds to level $\lambda_\varepsilon \propto \varepsilon^{-d}$ of the $\hat f_k$ level set. HDBSCAN uses not $\lambda_\varepsilon$ but $\lambda = 1/\varepsilon$, inverse height, which also increases with density. Since one is an increasing function of the other, the tree is the same: the same splits in the same order. But this choice is not innocuous. Stability in the next section is an area measured on the $\lambda$ axis, and a nonlinear rescaling stretches some branches more than others, so the selection criterion can change its answer: $1/\varepsilon$ is Campello and colleagues' convention, not the only possible one. The construction is already familiar: the <Ref to="m12.single-linkage-mst">minimum spanning tree</Ref> of distance $d_k$ (Prim, $\bigO(n^2)$ on the dense matrix without needing to store it) and a union-find hierarchy, the <Ref to="m12.dendrogram">dendrogram</Ref>.
+
+### The condensed tree
+
+The single-linkage dendrogram has $n - 1$ merges, almost all trivial: a lone point attaches to a cluster. HDBSCAN traverses it from root to leaves and keeps only significant splits, using parameter `min_cluster_size` $= m_c$.
+
+<Definition title="Condensed tree">
+Traverse the hierarchy from the root, with $\lambda = 1/h$ for each merge of height $h$. At each split of a node into children of sizes $s_1$ and $s_2$ there are three cases. If $s_1 \ge m_c$ and $s_2 \ge m_c$, it is a **real split**: the current cluster dies and two new clusters are born with $\lambda_{\text{nac}} = \lambda$. If only one has $s \ge m_c$, the cluster remains the same and points of the small child **leave** it at that $\lambda$. If both are smaller than $m_c$, all their points leave at that $\lambda$ and the cluster disappears. The result is the **condensed tree**: nodes are clusters with a birth $\lambda$, and each point leaves a cluster at a particular $\lambda$, $\lambda_p$.
+</Definition>
+
+Think of a cluster branch as a ribbon whose width is the number of points remaining in it. As $\lambda$ rises the ribbon narrows whenever a few points peel off for insufficient density, and ends when it splits into two wide ribbons or runs out of points. The figure at the section's end draws this.
+
+### Stability and excess of mass
+
+We still need to decide which condensed-tree clusters to retain. For each node $C$, naturally measure how long it lives: how many points and for what $\lambda$ interval.
+
+<Definition title="Stability">
+The **stability** of a condensed-tree node $C$ with $\lambda_{\text{nac}}(C)$ is
+$$S(C) = \sum_{p \in C} \bigl(\lambda_p - \lambda_{\text{nac}}(C)\bigr),$$
+where $\lambda_p$ is the level at which point $p$ leaves $C$ (by falling out or because $C$ splits, in which case it is the split's $\lambda$).
+</Definition>
+
+Stability is an area. Let $n_C(\lambda)$ be the number of points still in $C$ at level $\lambda$, the branch width. Each point contributes $\int_{\lambda_{\text{nac}}}^{\lambda_p} d\lambda = \lambda_p - \lambda_{\text{nac}}$, so $S(C) = \int_{\lambda_{\text{nac}}}^{\lambda_{\text{fin}}} n_C(\lambda)\,d\lambda$, the branch area drawn with width proportional to $n_C$ (the layer-cake integral trick with counting measure). In the continuous case with density $f$ and region $C$, it is Müller and Sawitzki's **excess of mass**, $E(C) = \int_C (f(x) - \lambda_{\text{nac}}(C))\,dx = \int_{\lambda_{\text{nac}}}^{\infty} \text{vol}\bigl(C \cap \{f \ge \lambda\}\bigr)\,d\lambda$. This names the criterion. The correspondence is exact when the vertical axis is density level; with $\lambda = 1/\varepsilon$, stability is the sample analogue on that scale, hence the previous paragraph's warning.
+
+<Theorem title="Excess-of-mass (EOM) selection" label="Proposition">
+Among all sets of condensed-tree nodes with no ancestor–descendant pair (and excluding the root), the stability sum is maximized by a bottom-up traversal: for each node $C$, $B(C) = S(C)$ if it is a leaf, and $B(C) = \max\{S(C),\, \sum_{C' \text{ hijo}} B(C')\}$ otherwise; select $C$ if $S(C) \ge \sum B(C')$, otherwise what its children select.
+</Theorem>
+
+<Proof>
+Induct on subtree height. At a leaf, the only nonempty admissible set is $\{C\}$, worth $S(C)$. At an internal node, an admissible subtree set is either $\{C\}$ or a union of admissible sets from child subtrees, which do not interfere. The best value in the second case is the sum of the children's best values, $\sum B(C')$ by induction; the first is worth $S(C)$. Take the maximum, computed by the traversal.
+</Proof>
+
+The root is excluded for a specific reason: it is born with $\lambda_{\text{nac}} = 0$ and contains all points, and if selectable, “everything is one cluster” would be admissible for every dataset. Scikit-learn excludes it by default and permits it with `allow_single_cluster=True`. The alternative `cluster_selection_method="leaf"` selects every condensed-tree leaf: the finest partition, highly sensitive to `min_cluster_size`.
+
+<Figure title="Condensed tree and stability" interactive caption="HDBSCAN step by step on 185 points (a dense group, a group with two touching subgroups, a diffuse one and 20 noise points). Right: the condensed tree, height $\lambda = 1/d$ and width proportional to points present, so each branch's area is its stability. Below, each node's stability versus the sum of its children's best. At initial values, excess of mass chooses four clusters and leaves five. Raise min_cluster_size to 30: EOM merges the two touching subgroups into one cluster, while leaves still give four. Lower to 5: both criteria gain a cluster, but leaves leave 54 points as noise and EOM 32. Return to min_cluster_size = 10 and move min_samples, smoothing density instead of fixing minimum size: at 1 a fifth cluster of 18 points appears, and at 15 the two subgroups merge again into one of 72 without changing minimum size.">
+  <HdbscanCondensedTree client:visible locale="en" />
+</Figure>
+
+What happens with min_cluster_size = 30 deserves explanation: the criterion does not stop seeing the two subgroups. With min_samples = 5, the two-subgroup group is branch 2 in the figure (72 points), splitting at $\lambda = 2.55$ into branches of 34 and 31 points at both min_cluster_size values. With $m_c = 10$, those branches live until $\lambda = 5.46$ and $\lambda = 7.59$, their stabilities sum to $70.1 + 103.3 = 173.4$ and beat the parent's $90.5$. With $m_c = 30$, the 31-point branch dies at $\lambda = 2.64$, almost immediately: once it loses two points, every later split leaves two pieces below 30, and by the condensed-tree definition all its points leave at once. Its stability falls to $2.6$, its sister's to $33.8$, their sum ($36.4$) no longer reaches $90.5$ and the parent wins. A cluster near $m_c$ in size has a short branch by construction, so min_cluster_size does more than decide which splits count: it also penalizes clusters barely above it.
+
+### `min_samples` and `min_cluster_size` are not the same
+
+The original paper uses one parameter for two roles; implementations separate them, and confusing them is HDBSCAN's most common mistake. `min_samples` is $k$ in core distance $c_k$: it smooths density estimation and decides which points are noise (a point with large $c_k$ lies at low scale and falls out early). `min_cluster_size` is $m_c$ in the condensed tree: it decides which splits count as clusters. In scikit-learn, `min_samples` defaults to `min_cluster_size`, which defaults to 5. Usually set `min_cluster_size` to the smallest cluster of interest and lower `min_samples` if there is too much noise.
+
+## Lab: from scratch and with libraries
+
+Everything runs in the browser. First DBSCAN from scratch, with a KD-tree for neighborhoods and breadth-first expansion from the definition.
+
+```python run title="DBSCAN from scratch, validated against scikit-learn"
+import numpy as np
+from collections import deque
+from scipy.spatial import cKDTree
+from sklearn.cluster import DBSCAN
+from sklearn.datasets import make_moons
+from sklearn.metrics import adjusted_rand_score
+
+def dbscan(X, eps, min_samples):
+    """DBSCAN por expansión. Devuelve etiquetas (-1 = ruido) y la máscara de puntos núcleo."""
+    n = len(X)
+    vecinos = cKDTree(X).query_ball_point(X, r=eps)     # N_eps(p) = {q : d(p, q) <= eps}, incluye a p
+    es_nucleo = np.array([len(v) >= min_samples for v in vecinos])
+    etiquetas = np.full(n, -1)
+    c = 0
+    for i in range(n):
+        if etiquetas[i] != -1 or not es_nucleo[i]:
+            continue                                     # ya asignado, o no puede iniciar un cluster
+        etiquetas[i] = c
+        cola = deque([i])
+        while cola:
+            p = cola.popleft()                           # p es núcleo: todos sus vecinos son alcanzables
+            for q in vecinos[p]:
+                if etiquetas[q] == -1:
+                    etiquetas[q] = c
+                    if es_nucleo[q]:
+                        cola.append(q)                   # solo los núcleos siguen expandiendo
+        c += 1
+    return etiquetas, es_nucleo
+
+rng = np.random.default_rng(0)
+X, y_lunas = make_moons(n_samples=400, noise=0.06, random_state=0)
+X = np.vstack([X, rng.uniform([-1.5, -1.0], [2.5, 1.5], size=(20, 2))])      # 20 puntos de ruido uniforme
+verdad_lunas = np.concatenate([y_lunas, -np.ones(20, dtype=int)])
+eps, m = 0.15, 5
+
+etq, nucleo = dbscan(X, eps, m)
+ref = DBSCAN(eps=eps, min_samples=m).fit(X)
+print("n =", len(X), "| clusters:", etq.max() + 1, "| núcleo:", int(nucleo.sum()), "| frontera:", int(((etq >= 0) & ~nucleo).sum()), "| ruido:", int((etq == -1).sum()))
+print("scikit-learn: clusters", ref.labels_.max() + 1, "| ruido", int((ref.labels_ == -1).sum()))
+print("ARI en los puntos núcleo:", adjusted_rand_score(etq[nucleo], ref.labels_[nucleo]))
+print("mismo conjunto de ruido:", np.array_equal(etq == -1, ref.labels_ == -1))
+print("etiquetas idénticas también en la frontera:", np.array_equal(etq, ref.labels_))
+```
+
+
+It matches scikit-learn on cores and noise (the two things the structure theorem says are order-independent). Here it also agrees on boundaries because no boundary point touches two clusters. To see ambiguity we must construct it: a non-core point at distance $0.9$ from a core in each of two groups.
+
+```python run title="A boundary point with two owners"
+# El 1.8 está a 0.9 de un núcleo de cada grupo y no es núcleo (su vecindario tiene solo 3 puntos)
+Xb = np.array([[0.0], [0.3], [0.6], [0.9], [1.8], [2.7], [3.0], [3.3], [3.6]])
+for nombre, orden in [("orden original", np.arange(9)), ("orden inverso", np.arange(9)[::-1])]:
+    e, nu = dbscan(Xb[orden], eps=1.0, min_samples=4)
+    inv = np.argsort(orden)                                  # de vuelta al orden original
+    print(f"{nombre:15s} etiquetas: {e[inv]}   núcleo: {nu[inv].astype(int)}")
+```
+
+
+Core points have the same labels in both traversals (up to cluster naming, determined by which is numbered first), and the middle point joins the group visited first. Now cost. Neighborhoods are expensive: a distance matrix costs $\bigO(n^2)$ time and memory; a spatial index such as the <Ref to="m11.kd-tree-ball-tree">KD-tree</Ref> grows much more slowly in low dimension.
+
+```python run title="Neighborhoods: KD-tree versus distance matrix"
+import time
+from scipy.spatial.distance import cdist
+
+def vecinos_arbol(P, eps):
+    return cKDTree(P).query_ball_point(P, r=eps)
+
+def vecinos_matriz(P, eps):
+    D = cdist(P, P)
+    return [np.flatnonzero(f <= eps) for f in D]
+
+def mejor_tiempo(f, *args, rep=3):
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(*args); ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+res = {}
+for n in (1000, 2000, 4000):
+    P = np.random.default_rng(1).uniform(0, 1, size=(n, 2))
+    eps = np.sqrt(10 / (np.pi * n))                          # unos 10 vecinos por bola en cualquier n
+    res[n] = (mejor_tiempo(vecinos_arbol, P, eps), mejor_tiempo(vecinos_matriz, P, eps))
+    print(f"n = {n:5d}   con KD-tree: {1e3 * res[n][0]:7.1f} ms   con matriz de distancias: {1e3 * res[n][1]:7.1f} ms   (la matriz ocupa {8 * n * n / 2**20:5.1f} MB)")
+print(f"de n = 1000 a n = 4000 (x4): el tiempo se multiplica por {res[4000][0] / res[1000][0]:.1f} con KD-tree y por {res[4000][1] / res[1000][1]:.1f} con la matriz (lineal sería x4; cuadrático, x16)")
+```
+
+
+Exact times depend on machine and vary between runs; the trend persists. With KD-tree, multiplying $n$ by 4 multiplies time by 4 or less (at $n = 1000$ fixed call cost still matters). With the matrix, the factor is clearly above 4 and approaches quadratic 16 as $n$ grows, because at these sizes the row loop, linear, still matters. Memory is unambiguous: the matrix occupies $8n^2$ bytes, 122 MB at $n = 4000$, and at $n = 10^5$ would be $8 \cdot 10^{10}$ bytes, about 75 GB. Now the underlying problem's data: two nearby dense groups and a diffuse one, with noise. Sweep the $(\text{minPts}, \varepsilon)$ grid and count pairs recovering all three groups.
+
+```python run title="Different densities: the DBSCAN window and HDBSCAN"
+from sklearn.cluster import HDBSCAN
+
+def densidades(seed):
+    """Dos grupos densos (sigma 0.15) a 0.9 de distancia y uno difuso (sigma 0.8), más 20 puntos de ruido uniforme."""
+    g = np.random.default_rng(seed)
+    A1 = g.normal([-1.2, 0.0], 0.15, size=(50, 2))
+    A2 = g.normal([-0.3, 0.0], 0.15, size=(50, 2))
+    B = g.normal([2.8, 0.3], 0.8, size=(80, 2))
+    R = g.uniform([-3.0, -2.5], [5.0, 2.5], size=(20, 2))
+    return np.vstack([A1, A2, B, R]), np.repeat([0, 1, 2, -1], [50, 50, 80, 20])
+
+def separa_los_tres(e, verdad):
+    """¿Recupera los tres grupos? Cada uno tiene al menos el 80 % de sus puntos en un mismo cluster y los tres clusters son distintos."""
+    dueños = []
+    for g in (0, 1, 2):
+        mis = e[verdad == g]
+        if (mis >= 0).sum() == 0:
+            return False
+        c = np.bincount(mis[mis >= 0]).argmax()
+        if (mis == c).mean() < 0.8:
+            return False
+        dueños.append(c)
+    return len(set(dueños)) == 3
+
+Y, verdad = densidades(7)
+buenos = []
+for m in (2, 3, 4, 5, 6, 8, 10, 12, 15):
+    for eps in np.arange(0.05, 1.3, 0.02):
+        if separa_los_tres(DBSCAN(eps=eps, min_samples=m).fit_predict(Y), verdad):
+            buenos.append((m, round(float(eps), 2)))
+print(f"pares (minPts, eps) de la rejilla (9 x 63 = 567) que recuperan los tres grupos con DBSCAN: {len(buenos)}")
+for m in sorted({b[0] for b in buenos}):
+    es = [b[1] for b in buenos if b[0] == m]
+    print(f"   minPts = {m:2d}: eps de {min(es):.2f} a {max(es):.2f}")
+
+print("minPts = 8: eps, clusters, ruido, fracción del grupo difuso que es ruido, ¿los dos densos separados?")
+for eps in (0.2, 0.35, 0.5, 0.8):
+    e = DBSCAN(eps=eps, min_samples=8).fit_predict(Y)
+    sep = len(set(np.bincount(e[verdad == g][e[verdad == g] >= 0]).argmax() if (e[verdad == g] >= 0).any() else -9 for g in (0, 1))) == 2
+    print(f"  {eps:.2f}   {e.max() + 1}   {int((e == -1).sum()):3d}   {(e[verdad == 2] == -1).mean():.2f}   {sep}")
+
+for mcs in (10, 20):
+    h = HDBSCAN(min_cluster_size=mcs, copy=True).fit(Y)
+    print(f"HDBSCAN con min_cluster_size = {mcs}: recupera los tres grupos: {separa_los_tres(h.labels_, verdad)}, clusters = {h.labels_.max() + 1}, ruido = {(h.labels_ == -1).sum()}")
+```
+
+
+The $\text{minPts} = 8$ table tells the lesson's story. At $\varepsilon = 0.20$ there are three clusters, but 90% of the diffuse group is noise. At $\varepsilon = 0.35$ there are still three clusters and 64% of the diffuse group remains noise. At $0.50$ the diffuse group exists (only 24% of its points are noise) but the two dense groups are one. Of 567 grid pairs only two recover all three groups, both with the same $\varepsilon$ and $\text{minPts}$ of 2 or 3, nearly single linkage. HDBSCAN needs no $\varepsilon$ and recovers them with two very different `min_cluster_size` values.
+
+Now OPTICS, also from scratch and on the same data.
+
+```python run title="OPTICS from scratch and its equivalence to DBSCAN"
+from scipy.spatial.distance import pdist, squareform
+from scipy.sparse.csgraph import minimum_spanning_tree
+from sklearn.cluster import OPTICS, cluster_optics_dbscan
+
+def optics(X, min_samples):
+    """OPTICS con eps_max = infinito: cada paso visita el punto no visitado de menor alcanzabilidad."""
+    D = squareform(pdist(X))
+    n = len(X)
+    nucleo = np.sort(D, axis=1)[:, min_samples - 1]          # distancia al min_samples-ésimo vecino, contando el propio punto
+    alcanz = np.full(n, np.inf)
+    visitado = np.zeros(n, dtype=bool)
+    orden, r_orden = [], []
+    for _ in range(n):
+        p = int(np.argmin(np.where(visitado, np.inf, alcanz)))
+        visitado[p] = True
+        orden.append(p)
+        r_orden.append(alcanz[p])
+        nueva = np.maximum(nucleo[p], D[p])                  # alcanzabilidad de cada punto desde p
+        alcanz = np.where(visitado, alcanz, np.minimum(alcanz, nueva))
+    return np.array(orden), np.array(r_orden), nucleo
+
+k = 5
+orden, r, nucleo = optics(Y, k)
+ref = OPTICS(min_samples=k).fit(Y)
+print("mismo orden que scikit-learn:", np.array_equal(orden, ref.ordering_))
+print("misma alcanzabilidad (máx. diferencia):", np.max(np.abs(r[1:] - ref.reachability_[ref.ordering_][1:])))
+
+# Cortar el gráfico con eps' reproduce DBSCAN(eps', k) en los puntos núcleo
+for eps2 in (0.2, 0.39, 0.6):
+    e_opt = cluster_optics_dbscan(reachability=ref.reachability_, core_distances=ref.core_distances_, ordering=ref.ordering_, eps=eps2)
+    e_db, es_nucleo = dbscan(Y, eps2, k)
+    print(f"eps' = {eps2}: ARI entre el corte y DBSCAN en los núcleos = {adjusted_rand_score(e_opt[es_nucleo], e_db[es_nucleo]):.3f}   (núcleos: {int(es_nucleo.sum())} de {len(Y)})")
+```
+
+
+The ordering and reachabilities match scikit-learn, and each cut matches DBSCAN on cores, as the proposition states. Now HDBSCAN step by step: the previous section's six pieces, each in a few lines, and the result versus `sklearn.cluster.HDBSCAN`.
+
+```python run title="HDBSCAN step by step"
+def hdbscan_desde_cero(X, min_samples=5, min_cluster_size=5, seleccion="eom"):
+    n = len(X)
+    D = squareform(pdist(X))
+    # 1) distancia núcleo (el propio punto cuenta como el primer vecino) y alcanzabilidad mutua
+    nucleo = np.sort(D, axis=1)[:, min_samples - 1]
+    W = np.maximum(D, np.maximum(nucleo[:, None], nucleo[None, :]))
+    np.fill_diagonal(W, 0)
+    # 2) árbol de expansión mínimo (Prim, O(n^2)); a igual peso se conserva el orden de inserción
+    en_arbol = np.zeros(n, dtype=bool); mejor = np.full(n, np.inf); origen = np.zeros(n, dtype=int)
+    actual, aristas = 0, []
+    en_arbol[0] = True
+    for _ in range(n - 1):
+        mejora = ~en_arbol & (W[actual] < mejor)
+        mejor[mejora] = W[actual][mejora]; origen[mejora] = actual
+        nuevo = int(np.argmin(np.where(en_arbol, np.inf, mejor)))
+        aristas.append((mejor[nuevo], origen[nuevo], nuevo)); en_arbol[nuevo] = True; actual = nuevo
+    aristas.sort(key=lambda e: e[0])
+    # 3) jerarquía de enlace simple con union-find: la fusión s crea el nodo n + s
+    padre = list(range(2 * n - 1)); tam = [1] * n + [0] * (n - 1)
+    def raiz(x):
+        while padre[x] != x:
+            padre[x] = padre[padre[x]]; x = padre[x]
+        return x
+    hijos, altura = {}, {}
+    for s, (w, u, v) in enumerate(aristas):
+        a, b = raiz(u), raiz(v)
+        padre[a] = padre[b] = n + s
+        hijos[n + s], altura[n + s], tam[n + s] = (a, b), w, tam[a] + tam[b]
+    def hojas(x):
+        pila, out = [x], []
+        while pila:
+            y = pila.pop()
+            if y < n: out.append(y)
+            else: pila.extend(hijos[y])
+        return out
+    # 4) condensación: un nodo se divide solo si los dos trozos tienen al menos min_cluster_size puntos
+    nodos = [dict(nace=0.0, cae=[], parte=0, fin=0.0, hijos=[])]
+    def recorre(x, c):
+        a, b = hijos[x]; lam = 1.0 / altura[x]
+        if tam[a] >= min_cluster_size and tam[b] >= min_cluster_size:
+            nodos[c]["fin"], nodos[c]["parte"] = lam, tam[x]
+            for y in (a, b):
+                nodos.append(dict(nace=lam, cae=[], parte=0, fin=lam, hijos=[]))
+                nodos[c]["hijos"].append(len(nodos) - 1)
+                recorre(y, len(nodos) - 1)
+        elif tam[a] < min_cluster_size and tam[b] < min_cluster_size:
+            nodos[c]["fin"] = lam; nodos[c]["cae"].append((lam, hojas(a) + hojas(b)))
+        else:
+            chico, grande = (a, b) if tam[a] < min_cluster_size else (b, a)
+            nodos[c]["cae"].append((lam, hojas(chico))); recorre(grande, c)
+    recorre(2 * n - 2, 0)
+    # 5) estabilidad S(C) = suma sobre los puntos de C de (lambda de salida - lambda de nacimiento)
+    for nd in nodos:
+        nd["S"] = sum(len(p) * (lam - nd["nace"]) for lam, p in nd["cae"]) + nd["parte"] * (nd["fin"] - nd["nace"])
+    # 6) selección de abajo arriba (un hijo siempre tiene índice mayor que su padre)
+    m = len(nodos); mejor_sub = [0.0] * m; se_queda = [False] * m
+    for i in range(m - 1, -1, -1):
+        suma = sum(mejor_sub[k] for k in nodos[i]["hijos"])
+        if seleccion == "hojas":
+            se_queda[i] = not nodos[i]["hijos"] and i != 0
+            mejor_sub[i] = nodos[i]["S"] if not nodos[i]["hijos"] else suma
+        elif not nodos[i]["hijos"]:
+            se_queda[i] = i != 0
+            mejor_sub[i] = nodos[i]["S"] if se_queda[i] else 0.0
+        elif i != 0 and nodos[i]["S"] >= suma:
+            se_queda[i] = True; mejor_sub[i] = nodos[i]["S"]
+        else:
+            mejor_sub[i] = suma                       # la raíz no se elige nunca
+    elegidos = []
+    def baja(i, cubierto):
+        if se_queda[i] and not cubierto:
+            elegidos.append(i); cubierto = True
+        for k in nodos[i]["hijos"]: baja(k, cubierto)
+    baja(0, False)
+    def puntos(i):
+        out = [p for _, ps in nodos[i]["cae"] for p in ps]
+        for k in nodos[i]["hijos"]: out += puntos(k)
+        return out
+    etiquetas = np.full(n, -1)
+    for e, i in enumerate(elegidos):
+        etiquetas[puntos(i)] = e
+    return etiquetas, nodos, elegidos, np.array([a[0] for a in aristas])
+
+etq_h, nodos, elegidos, pesos = hdbscan_desde_cero(Y, min_samples=5, min_cluster_size=20)
+print("nodo  padre  puntos  lambda_nace -> lambda_fin     S(C)   elegido")
+for i, nd in enumerate(nodos):
+    padre_i = next((j for j, o in enumerate(nodos) if i in o["hijos"]), -1)
+    tam_i = nd["parte"] + sum(len(p) for _, p in nd["cae"])
+    print(f"{i:3d}  {padre_i:5d}  {tam_i:6d}  {nd['nace']:10.2f} -> {nd['fin']:6.2f}   {nd['S']:7.2f}   {'sí' if i in elegidos else ''}")
+
+ref_h = HDBSCAN(min_cluster_size=20, min_samples=5, copy=True).fit(Y)
+print("ARI frente a scikit-learn:", round(adjusted_rand_score(etq_h, ref_h.labels_), 4), "| clusters:", etq_h.max() + 1, "(propio),", ref_h.labels_.max() + 1, "(scikit-learn) | ruido:", int((etq_h == -1).sum()), "y", int((ref_h.labels_ == -1).sum()))
+print("aristas del MST con peso repetido (empates):", len(pesos) - len(np.unique(pesos)), "de", len(pesos))
+```
+
+
+The table writes this dataset's condensed tree as rows, just as the figure draws its own: the root splits into a diffuse node (4) and a node with both dense groups (1); that in turn splits into the two dense groups (2 and 3). Node 1's stability (both dense groups together) is far below the sum of its children's, so EOM separates them; the root does not compete. The last line explains why exact agreement with scikit-learn cannot generally be demanded: mutual reachability has ties by construction (all points joining a large-core-distance point at the same weight $c_k$), and tie-breaking order can change tree shape and which pieces reach `min_cluster_size`. Here agreement is complete.
+
+Next examine mutual reachability's effect on the bridge, using the same construction as the <Ref to="m12-l03">hierarchical clustering lesson</Ref> (another sample, so values differ from the figure).
+
+```python run title="The bridge and mutual reachability"
+from scipy.cluster.hierarchy import linkage, cophenet
+from scipy.spatial.distance import cdist, pdist, squareform
+
+g = np.random.default_rng(0)
+izq = g.normal([-3.3, 0.0], 0.42, size=(18, 2))
+der = g.normal([3.3, 0.3], 0.42, size=(18, 2))
+t = np.arange(8)
+puente = np.column_stack([-2.3 + 0.657 * t + 0.05 * g.normal(size=8), 0.05 + 0.05 * t + 0.08 * g.normal(size=8)])
+P = np.vstack([izq, der, puente])
+D = squareform(pdist(P))
+print("menor distancia entre las dos nubes, sin el puente:", round(float(cdist(izq, der).min()), 2))
+print("   k   unión de las nubes   mayor nube completa   cociente")
+for k in (1, 3, 5, 8, 10):
+    nuc = np.sort(D, axis=1)[:, k - 1]
+    W = np.maximum(D, np.maximum(nuc[:, None], nuc[None, :]))
+    np.fill_diagonal(W, 0)
+    C = squareform(cophenet(linkage(squareform(W, checks=False), "single")))
+    union = C[:18, 18:36].min()                         # primera altura a la que algún punto de una nube se conecta con la otra
+    completa = max(C[:18, :18].max(), C[18:36, 18:36].max())
+    print(f"{k:4d}   {union:17.2f}   {completa:19.2f}   {union / completa:8.2f}")
+```
+
+
+With $k = 1$ this is single linkage: clouds join at $0.78$, one seventh of actual separation $5.51$. With $k = 8$ they join at $2.03$ and with $k = 10$ at $2.25$. Mutual reachability does not eliminate chaining; it makes it more expensive. Inside clouds core distance also rises (the third column goes from $0.56$ to $1.23$), so look at the ratio: with $k = 1$ the join is $1.39$ times the height at which a cloud completes, and with $k = 8$ it is $1.98$, a clear dendrogram gap. It does not rise monotonically. With $k = 3$ it falls to $1.25$: each bridge point still has its two chain neighbors within $0.78$, so its $c_3$ stays at most $0.78$ and the join does not move, while the cloud completes higher. With $k = 10$ it is $1.83$: with 18 points per cloud, $c_{10}$ forces each cloud point to cover more than half the cloud and full-cloud height grows nearly as much as bridge height. Thus $k$ is not raised without limit: it must be small relative to cluster sizes.
+
+And comparison with the standard implementation, including the difference between the two selection criteria.
+
+```python run title="With libraries: DBSCAN, HDBSCAN and both selection criteria"
+import warnings
+warnings.filterwarnings("ignore")
+
+def resumen(nombre, modelo, Z, verdad):
+    e = modelo.fit_predict(Z)
+    print(f"{nombre:42s} ARI = {adjusted_rand_score(verdad, e):.3f}   clusters = {e.max() + 1:2d}   ruido = {(e == -1).sum():3d}")
+    return e
+
+print("Dos lunas con ruido uniforme (420 puntos)")
+resumen("DBSCAN(eps=0.15, min_samples=5)", DBSCAN(eps=0.15, min_samples=5), X, verdad_lunas)
+resumen("HDBSCAN(min_cluster_size=15)", HDBSCAN(min_cluster_size=15, copy=True), X, verdad_lunas)
+print("Dos densos cercanos y uno difuso (200 puntos)")
+resumen("DBSCAN(eps=0.35, min_samples=5)", DBSCAN(eps=0.35, min_samples=5), Y, verdad)
+resumen("HDBSCAN(min_cluster_size=15)", HDBSCAN(min_cluster_size=15, copy=True), Y, verdad)
+
+print("Los dos criterios de selección de HDBSCAN sobre las lunas, al bajar min_cluster_size")
+for mcs in (30, 10, 5):
+    for sel in ("eom", "leaf"):
+        e = HDBSCAN(min_cluster_size=mcs, cluster_selection_method=sel, copy=True).fit_predict(X)
+        print(f"  min_cluster_size = {mcs:2d}  {sel:4s}  clusters = {e.max() + 1:2d}   ruido = {(e == -1).sum():3d}   ARI = {adjusted_rand_score(verdad_lunas, e):.3f}")
+```
+
+
+On moons, which have one density, DBSCAN with a good $\varepsilon$ and HDBSCAN perform similarly (ARI $0.970$ and $0.961$). On different-density data, DBSCAN with $\varepsilon = 0.35$ produces six clusters and ARI $0.678$, HDBSCAN three and $0.844$. The lower part is the warning: with `leaf`, lowering `min_cluster_size` to 10 and 5 fragments moons into 11 and 29 pieces (with 213 and 154 noise points), whereas excess of mass keeps two. Leaves are sensitive to everything; EOM much less so.
+
+## Complexity, spatial indices and high dimension
+
+DBSCAN costs $n$ range queries. With a spatial index (KD-tree or ball tree, from the <Ref to="m11.kd-tree-ball-tree">nearest-neighbor lesson</Ref>), each query costs order $\log n$ plus result size in low dimension, and $\bigO(n \log n)$ total in practice. But the original paper claimed $\bigO(n \log n)$ generally, and Gan and Tao (SIGMOD 2015) showed that claim was wrong: the algorithm is $\bigO(n^2)$ in the worst case, and in dimension $d \ge 3$ solving DBSCAN exactly requires $\Omega(n^{4/3})$ unless open computational-geometry problems are solved (Gunawan's algorithm does achieve $\bigO(n \log n)$ in the plane). Schubert and colleagues (2017) respond that criticism should address assumptions about spatial-index performance (such as R-trees), not DBSCAN, and that with efficient indices and reasonable parameters original DBSCAN is competitive: in their experiments Gan and Tao's approximate methods offer no practical advantage with well-chosen parameters. No matrix need be stored: memory is linear in $n$ plus neighborhoods.
+
+HDBSCAN has two expensive steps: core distances (a $k$-neighbor search per point, which is indexed) and the minimum spanning tree of $d_k$. With a dense matrix, Prim takes $\bigO(n^2)$ time; McInnes and Healy (2017) propose a dual-tree Borůvka algorithm accelerating it in low dimension. Condensation and selection are linear in node count.
+
+### High dimension
+
+All this uses distances, and in high dimension distances concentrate (<Ref to="m12-l01">lesson 1</Ref>). To see the effect on density clustering, consider two Gaussian clouds with the same identity covariance six standard deviations apart in increasing dimension. One threshold on the first coordinate separates them with Bayes error $\Phi(-3) \approx 0.13\,\%$ in any dimension. DBSCAN needs $\varepsilon$ greater than the 5-distance of almost all points (so they are core) and less than the height at which the two groups merge.
+
+```python run title="The eps window closes as dimension rises"
+import numpy as np
+from scipy.cluster.hierarchy import linkage
+from scipy.spatial.distance import pdist, squareform
+from scipy.stats import norm
+
+print("error de Bayes con las nubes a 6 desviaciones típicas:", round(float(norm.cdf(-3)), 5))
+print("  d   c_5 mediana   c_5: desv./media   eps mínimo (95 % núcleos)   eps de unión de los grupos   cociente")
+for d in (2, 10, 50, 200, 1000):
+    g = np.random.default_rng(0)
+    centro2 = np.zeros(d); centro2[0] = 6.0                  # dos nubes N(0, I) con los centros a 6 desviaciones típicas
+    Z = np.vstack([g.normal(0, 1, size=(150, d)), g.normal(0, 1, size=(150, d)) + centro2])
+    D = squareform(pdist(Z))
+    c5 = np.sort(D, axis=1)[:, 4]                            # 5-distancia contando el propio punto
+    eps_min = np.quantile(c5, 0.95)
+    eps_union = linkage(squareform(D, checks=False), "single")[-1, 2]
+    print(f"{d:4d}   {np.median(c5):10.2f}   {c5.std() / c5.mean():16.3f}   {eps_min:24.2f}   {eps_union:25.2f}   {eps_union / eps_min:8.2f}")
+```
+
+
+The ratio is relative window width: in $d = 2$ the group merges at an $\varepsilon$ more than twice what is needed for cores, and from $d = 10$ the ratio is between $0.99$ and $1.02$: the window does not exist or spans 2% of $\varepsilon$. The reason is visible in column three: relative dispersion of $k$-distance falls from $0.62$ to $0.011$, all points become core at once, and distance to the other group cannot be distinguished from within-group distance. The data remain highly separable (for a linear classifier), but not by distances. In practice first reduce dimension (<Ref to="m12-l10">PCA</Ref>, <Ref to="m12-l18">UMAP</Ref>) and apply HDBSCAN to the embedding, knowing that the result consists of clusters in the embedding.
+
+## Common mistakes
+
+<Warning title="Setting eps without scaling variables">
+$\varepsilon$ is a distance meaningful only in specified units. With one variable in thousands and another in units, the ball is a degenerate ellipse and the second variable does not count. Standardize, or use a metric designed for your data, then inspect the $k$-distance plot.
+</Warning>
+
+<Warning title="Applying DBSCAN in high dimension">
+With distance concentration, $\varepsilon$ separates everything or nothing: either no point is core or all are and everything merges. Check relative $k$-distance dispersion; if only a small percentage, no good $\varepsilon$ exists. Reduce dimension first.
+</Warning>
+
+<Warning title="Confusing min_samples and min_cluster_size">
+In HDBSCAN, `min_samples` is $k$ in core distance (smooths density and marks noise) and `min_cluster_size` is the minimum split size to be a cluster. Increasing the first makes isolated points expensive; increasing the second merges small clusters into their parent. They are not interchangeable and default to the same value in scikit-learn.
+</Warning>
+
+<Warning title="Treating the noise label as a calibrated anomaly detector">
+$-1$ means “not in any dense region for these parameters.” It changes with $\varepsilon$ or `min_samples`, has no comparable score across runs, and a legitimate small cluster may also be noise. Anomaly detection requires dedicated methods (<Ref to="m12-l19">anomaly detection lesson</Ref>).
+</Warning>
+
+<Warning title="Expecting DBSCAN to give one unique answer">
+Boundary points depend on data order, cluster count depends on $\varepsilon$ and $\text{minPts}$, and with different densities no good pair may exist. If reproducibility matters, order data or fix the seed; if different densities matter, use HDBSCAN.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="dbscan-minpts2" title="DBSCAN with minPts = 2 is single linkage" difficulty={3} statement="With $\text{minPts} = 2$, DBSCAN$(\varepsilon, 2)$ clusters are connected components with at least two points of graph $G_\varepsilon$ (edges $d_{ij} \le \varepsilon$), singleton-component points are noise, and there are no boundary points. Therefore these are the clusters of the single-linkage hierarchy cut at height $\varepsilon$, excluding singletons." setup="Use this lesson's DBSCAN definition (with neighborhood $N_\varepsilon(p)$ including $p$) and the previous lesson's single-linkage theorem: single-linkage clusters immediately after the last merge at height $\le \varepsilon$ are connected components of $G_\varepsilon$." steps={[
+  { prompt: String.raw`Which points are core with $\text{minPts} = 2$?`, options: [String.raw`Those with at least one other point within $\le \varepsilon$: $\abs{N_\varepsilon(p)} \ge 2$ includes $p$ and another.`, String.raw`Those with at least two other points within $\le \varepsilon$.`, "All points, because a neighborhood always has at least one element."], answer: 0, optionNotes: [String.raw`Correct: the neighborhood includes $p$ itself, so two elements means a neighbor distinct from $p$.`, String.raw`That would be $\text{minPts} = 3$: the point itself counts as one of $\text{minPts}$.`, "A one-element neighborhood (only the point itself) does not reach 2."] },
+  { prompt: "Can boundary points exist?", options: [String.raw`Yes: points within $\le \varepsilon$ of a core without other neighbors.`, String.raw`No: if $q$ is in $N_\varepsilon(p)$ with $p$ core, then $q$ has $p$ as a distinct neighbor, so $q$ is also core.`, String.raw`Yes, but only if $\varepsilon$ exceeds the greatest distance between points.`], answer: 1, optionNotes: ["That point would have $p$ as a neighbor: it would no longer lack neighbors.", String.raw`Correct: $d(p, q) \le \varepsilon$ is symmetric. A non-core point has no neighbors and cannot lie in anyone's neighborhood.`, String.raw`With $\varepsilon$ greater than all distances, all points are core and there are no boundaries either.`] },
+  { prompt: String.raw`With this, what are DBSCAN$(\varepsilon, 2)$ clusters?`, options: [String.raw`By the structure theorem, components of $G_K$ ($K$ = cores). Edges of $G_\varepsilon$ only join core points (both endpoints have a neighbor), and isolated vertices of $G_\varepsilon$ are not core. Thus $G_K$ is $G_\varepsilon$ without its isolated vertices.`, String.raw`Components of $G_\varepsilon$ including isolated points, which are singleton clusters.`, String.raw`Minimum spanning trees of $G_\varepsilon$ cut at $\varepsilon$.`], answer: 0, optionNotes: [String.raw`Correct: with no boundaries, each cluster is a component of $G_\varepsilon$ with at least two points.`, "An isolated point is not core and belongs to no cluster: it is noise.", "The minimum spanning tree computes them but is not the definition: clusters are connected components."] },
+  { prompt: "How do you conclude?", options: ["Because DBSCAN and single linkage use the same traversal algorithm.", String.raw`By the single-linkage theorem, connected components of $G_\varepsilon$ are hierarchy clusters immediately after the last merge at height $\le \varepsilon$; removing singletons, which are noise, gives equivalence.`, "Because both minimize a sum of within-cluster distances."], answer: 1, optionNotes: ["They do not use the same algorithm; their results agree.", "Correct.", "Neither is an optimization problem: both are connectivity definitions."] }
+]} conclusion="With $\text{minPts} = 2$, being core is equivalent to not being isolated in $G_\varepsilon$, there are no boundaries, and clusters are components with at least two points, which by the single-linkage theorem are those of the hierarchy cut at height $\varepsilon$. Raising $\text{minPts}$ adds a density condition and with it the ability to break bridges." />
+
+<NumericExercise id="mreach-numerico" title="Mutual reachability of two points" difficulty={1} question="Two points $a$ and $b$ have core distances $c_k(a) = 0.5$ and $c_k(b) = 1.2$ and distance $d(a, b) = 0.8$. What is their mutual reachability distance $d_k(a, b)$?" answer={1.2} rtol={0.01} hints={["It is the maximum of three numbers."]} solution="$d_k(a, b) = \max\{c_k(a), c_k(b), d(a, b)\} = \max\{0.5, 1.2, 0.8\} = 1.2$. Point $b$ is sparser than its distance to $a$ suggests: it must reach $1.2$ to find its $k$ neighbors, the scale at which it is considered connected to anyone." commonMistakes={{ "0.8": "This is Euclidean distance $d(a, b)$, which governs only when greater than both core distances; not here.", "1.7": "This is the sum $0.5 + 1.2$, but the definition takes the maximum, not the sum.", "0.5": "This is $c_k(a)$, the smallest of the three; the definition asks for the largest." }} />
+
+<Quiz id="frontera-orden" title="Why a boundary point can change clusters" difficulty={2} question="In DBSCAN, why can a boundary point's assignment depend on point-processing order?" options={["A boundary point can lie in core neighborhoods of two different clusters, and the algorithm assigns it to the first reaching it without later reassignment.", "Core points are chosen randomly and their selection changes the core graph.", String.raw`Neighborhood $N_\varepsilon$ is computed with a spatial index whose result depends on insertion order.`, String.raw`The ambiguity concerns $\text{minPts}$: with $\text{minPts}$ other than 2 there is no unique core set.`]} answer={0} optionNotes={["Correct: cores and their components do not depend on order (structure theorem). A non-core point touching two components belongs to both by definition, and the single-label algorithm keeps it in the first.", String.raw`Cores are not chosen: every point with $\abs{N_\varepsilon} \ge \text{minPts}$ is core, depending only on data.`, "The range-query result is an exact set, independent of order; the index changes only cost.", String.raw`The core set is determined by $(\varepsilon, \text{minPts})$ for any $\text{minPts}$.`]} explanation="Only boundaries reachable from two or more clusters depend on order. DBSCAN* declares them noise and is therefore order-independent." />
+
+<NumericExercise id="estabilidad-numerica" title="Stability of a condensed-tree node" difficulty={2} question="A condensed-tree cluster is born at $\lambda = 2$ with 10 points. Three points leave at $\lambda = 4$ and two at $\lambda = 5$; the remaining five stay until the cluster splits into two large clusters at $\lambda = 8$. What is its stability $S(C)$?" answer={42} rtol={0.005} hints={[String.raw`Each point contributes $\lambda_p - \lambda_{\text{nac}}$; those remaining until the split leave at $\lambda = 8$.`, String.raw`Check as area under step function $n_C(\lambda)$ between $\lambda = 2$ and $\lambda = 8$.`]} solution="$S = 3 (4 - 2) + 2 (5 - 2) + 5 (8 - 2) = 6 + 6 + 30 = 42$. As area: $n_C = 10$ between $2$ and $4$ (area $20$), $n_C = 7$ between $4$ and $5$ (area $7$), and $n_C = 5$ between $5$ and $8$ (area $15$): $20 + 7 + 15 = 42$." commonMistakes={{ "62": String.raw`You used $\lambda_p$ rather than $\lambda_p - \lambda_{\text{nac}}$: $3 \cdot 4 + 2 \cdot 5 + 5 \cdot 8 = 62$. Subtract birth level.`, "12": String.raw`You counted only points peeling off on the way ($6 + 6$) and forgot the five reaching the split: they also leave the cluster at $\lambda = 8$.` }} />
+
+<NumericExercise id="lambda-equivalente" title="From eps to density level" difficulty={2} question="You have $n = 1000$ points in the plane ($d = 2$) and run DBSCAN with $\text{minPts} = 10$ and $\varepsilon = 0.1$. With the $k$-neighbor estimator $\hat f_k = k/(n V_d r_k^d)$, what density level $\lambda_\varepsilon$ corresponds to that radius? Give three decimal places." answer={0.318} rtol={0.01} hints={[String.raw`A point is core if and only if $\hat f_k \ge \lambda_\varepsilon$, where $\lambda_\varepsilon$ is the value of $\hat f_k$ when $r_k = \varepsilon$.`, String.raw`The unit-ball volume in $\R^2$ is $\pi$.`]} solution="$\lambda_\varepsilon = \dfrac{k}{n V_d \varepsilon^d} = \dfrac{10}{1000 \cdot \pi \cdot 0.1^2} = \dfrac{10}{31.416} = 0.3183$. A point is core exactly when estimated density (a probability density integrating to 1) reaches $0.318$ per unit area, meaning roughly $n \lambda_\varepsilon \approx 318$ points per unit area around it: the $10$ points in a ball of area $\pi \cdot 0.01$." commonMistakes={{ "1": String.raw`You forgot factor $\pi$ in circle area: $10/(1000 \cdot 0.01) = 1$. The estimator divides mass $k/n$ by ball volume, $\pi \varepsilon^2$ in the plane.`, "318": String.raw`You forgot to divide by $n$: $10/(\pi \cdot 0.01) = 318.3$. Ball mass is $k/n$, not $k$.` }} />
+
+<CodeExercise id="dbscan-codigo" title="Implement DBSCAN" difficulty={3} prompt="Implement `dbscan(X, eps, min_samples)`, taking `X` (an array of shape `(n, d)`) and returning an integer label array of length `n`, with `-1` for noise and `0, 1, ...` for clusters. A point is core if its radius-`eps` neighborhood (with `d <= eps`, including the point itself) has at least `min_samples` points. Traverse points in order and expand each cluster breadth-first from cores. Tests compare with scikit-learn on core points and noise." starter={`import numpy as np
+from scipy.spatial import cKDTree
+
+def dbscan(X, eps, min_samples):
+    """Devuelve las etiquetas de DBSCAN (-1 = ruido)."""
+    X = np.asarray(X, dtype=float)
+    n = len(X)
+    etiquetas = np.full(n, -1)
+    # tu código: vecindarios con cKDTree, núcleos y expansión en anchura
+    return etiquetas`} tests={`import numpy as np
+from sklearn.cluster import DBSCAN
+from sklearn.datasets import make_moons
+from sklearn.metrics import adjusted_rand_score
+
+def _datos(seed=0):
+    X, _ = make_moons(n_samples=300, noise=0.07, random_state=seed)
+    R = np.random.default_rng(seed).uniform([-1.5, -1.0], [2.5, 1.5], size=(20, 2))
+    return np.vstack([X, R])
+
+def test_nucleos_y_ruido_como_scikit_learn():
+    "Mismo ruido y mismos clusters en los núcleos que scikit-learn"
+    X = _datos()
+    ref = DBSCAN(eps=0.15, min_samples=5).fit(X)
+    mia = dbscan(X, 0.15, 5)
+    nucleo = np.zeros(len(X), dtype=bool)
+    nucleo[ref.core_sample_indices_] = True
+    assert np.array_equal(mia == -1, ref.labels_ == -1), "el conjunto de ruido no coincide"
+    assert adjusted_rand_score(mia[nucleo], ref.labels_[nucleo]) == 1.0, "los clusters de los núcleos no coinciden"
+
+def test_varios_parametros():
+    "Coincide para varios valores de eps y min_samples"
+    X = _datos(3)
+    for eps, m in [(0.1, 4), (0.2, 8), (0.3, 3)]:
+        ref = DBSCAN(eps=eps, min_samples=m).fit(X)
+        mia = dbscan(X, eps, m)
+        nucleo = np.zeros(len(X), dtype=bool)
+        nucleo[ref.core_sample_indices_] = True
+        assert np.array_equal(mia == -1, ref.labels_ == -1), f"ruido distinto con eps={eps}, min_samples={m}"
+        assert adjusted_rand_score(mia[nucleo], ref.labels_[nucleo]) == 1.0, f"núcleos distintos con eps={eps}, min_samples={m}"
+
+def test_todo_ruido():
+    "Con eps muy pequeño, todo es ruido"
+    X = _datos()
+    assert (dbscan(X, 1e-6, 5) == -1).all()
+
+def test_un_solo_cluster():
+    "Con eps muy grande, un cluster y ningún ruido"
+    X = _datos()
+    e = dbscan(X, 100.0, 5)
+    assert (e == 0).all()
+
+def test_etiquetas_consecutivas():
+    "Las etiquetas de los clusters son 0, 1, ... sin huecos"
+    X = _datos()
+    e = dbscan(X, 0.15, 5)
+    assert set(np.unique(e[e >= 0])) == set(range(e.max() + 1))
+`} solution={`import numpy as np
+from collections import deque
+from scipy.spatial import cKDTree
+
+def dbscan(X, eps, min_samples):
+    X = np.asarray(X, dtype=float)
+    n = len(X)
+    vecinos = cKDTree(X).query_ball_point(X, r=eps)
+    es_nucleo = np.array([len(v) >= min_samples for v in vecinos])
+    etiquetas = np.full(n, -1)
+    c = 0
+    for i in range(n):
+        if etiquetas[i] != -1 or not es_nucleo[i]:
+            continue
+        etiquetas[i] = c
+        cola = deque([i])
+        while cola:
+            p = cola.popleft()
+            for q in vecinos[p]:
+                if etiquetas[q] == -1:
+                    etiquetas[q] = c
+                    if es_nucleo[q]:
+                        cola.append(q)
+        c += 1
+    return etiquetas`} hints={[String.raw`With cKDTree(X).query_ball_point(X, r=eps), obtain for each point the list of indices at distance $\le$ eps, including itself.`, "A non-core point already labeled (because a core reached it) is not reassigned or expanded.", "Only core points enter the queue."]} />
+
+<Quiz id="elegir-algoritmo" title="DBSCAN, HDBSCAN or Gaussian mixture" difficulty={3} question="Which method best fits each scenario? (A) Order maps with very dense urban and much sparser rural regions, and a desire to separate nearby urban zones. (B) Two customer groups overlapping in their tails with elliptical shapes, where membership probabilities are wanted. (C) Sensor traces with a continuous band of points and pockets of isolated noise, at a single density." options={["(A) HDBSCAN, (B) Gaussian mixture, (C) DBSCAN.", "(A) DBSCAN, (B) HDBSCAN, (C) Gaussian mixture.", "(A) Gaussian mixture, (B) DBSCAN, (C) HDBSCAN.", "(A) DBSCAN, (B) Gaussian mixture, (C) HDBSCAN."]} answer={0} optionNotes={["Correct. (A) has variable densities and nearby dense clusters: HDBSCAN's case. (B) is a mixture model with overlap, elliptical shape and soft responsibilities (lesson 8). (C) has one density and noise: good DBSCAN works, with simplicity and speed.", "DBSCAN with variable densities has the problem motivating this lesson. HDBSCAN produces a hard partition, not mixture-model membership probabilities.", "A Gaussian mixture assumes ellipsoidal clusters and assigns all points: it suits neither disparate densities and arbitrary shapes nor explicit noise.", "DBSCAN in (A) would fail on differing densities; HDBSCAN also works in (C) but does not solve (B)'s probabilistic overlap."]} explanation="Choice reduces to three questions: one density or several? Hard partition with noise or probabilities? Ellipsoidal or arbitrary shapes? The last two distinguish mixture from density methods; the first DBSCAN from HDBSCAN." />
+
+<NumericExercise id="eom-numerico" title="What excess of mass selects" difficulty={3} question="In a condensed tree, node $P$ has $S(P) = 10$ and two children. Child $A$ is a leaf with $S(A) = 6$. Child $B$ has $S(B) = 3$ and splits into two leaves with stabilities $2$ and $2.5$. Under excess-of-mass selection (assuming $P$ is not the root), what is the sum of stabilities of selected clusters inside $P$'s subtree?" answer={10.5} rtol={0.005} hints={["Solve bottom-up: first $B$ versus its two leaves, then $P$ versus the best of $A$ and $B$.", "Always compare the node's $S$ with the sum of its children's best values, not their own $S$ values."]} solution="At $B$: $S(B) = 3 < 2 + 2.5 = 4.5$, so descendants win and $B$'s best value is $4.5$. At $P$: $S(P) = 10 < 6 + 4.5 = 10.5$, so descendants win again. Select $A$ and $B$'s two leaves, totaling $6 + 2 + 2.5 = 10.5$." commonMistakes={{ "10": "You compared $S(P) = 10$ with $6 + S(B) = 9$, using $B$'s own stability rather than its subtree's best value ($4.5$). Update $B$ before deciding at $P$.", "9": "This is $6 + S(B)$: the sum before solving $B$'s subtree.", "13.5": "You added $A$, $B$ and both $B$ leaves ($6 + 3 + 2 + 2.5$). $B$ and its leaves are ancestor and descendants: a point cannot belong to two selected clusters, so they are never selected together." }} />
+
+<Quiz id="min-samples-contra-mcs" title="What each HDBSCAN parameter changes" difficulty={2} question="You obtain 40 small clusters and much noise with default HDBSCAN parameters on 50,000 points. You want fewer clusters of at least 200 points each. What do you change first?" options={["Raise `min_cluster_size` to 200: it decides which tree splits count as clusters.", "Raise `min_samples` to 200: then every cluster has at least 200 points.", "Raise `cluster_selection_epsilon` to 200.", "Switch to `leaf`, which discards small clusters."]} answer={0} optionNotes={["Correct. With `min_cluster_size = 200`, only splits in which both pieces have at least 200 points create clusters. Small pieces are treated as points peeling off, not clusters.", "`min_samples` is $k$ in core distance: it smooths density and increases noise ($k$ of 200 makes almost nothing dense), but does not impose a minimum cluster size.", "`cluster_selection_epsilon` is a distance (in your data's units) that merges clusters separating below it: a different parameter, and 200 need not make sense.", "`leaf` selects leaves: it gives more clusters, not fewer."]} explanation="Two parameters, two effects: min_cluster_size decides what counts as a cluster; min_samples what counts as dense." />
+
+<Quiz id="alta-dimension-ejercicio" title="DBSCAN in 300 dimensions" difficulty={3} question="You have 300-dimensional embeddings and the 5-distance plot is nearly horizontal: every point has 5-distance between $0.98$ and $1.02$ times the median. Trying several $\varepsilon$ values yields one cluster or all noise. What is the best explanation and response?" options={[String.raw`This is distance concentration: cores go from none to all in a tiny $\varepsilon$ range. Reduce dimension (PCA, UMAP) and apply HDBSCAN to the embedding, first checking that $k$-distance is dispersed there.`, String.raw`There is too much noise: raise $\text{minPts}$ until it disappears.`, String.raw`$\varepsilon$ must be in standard-deviation units: standardizing all 300 axes fixes the problem.`, "DBSCAN does not support more than 100 dimensions; use k-means."]} answer={0} optionNotes={["Correct: distances do not discriminate in high dimension and it is more reliable to work on a representation where they do. Switching to cosine distance is insufficient: on normalized vectors it is an increasing function of Euclidean distance and concentrates too.", String.raw`Raising $\text{minPts}$ does not fix concentration: $k$-distance remains nearly constant.`, "Standardization helps when variable scales differ, but with almost equal 5-distances the problem is concentration, not units.", "There is no dimension limit: the issue is distance usefulness, and k-means suffers the same problem."]} explanation="When relative dispersion of k-distance is a small percentage, no radius separates dense from sparse regions." />
+
+## Summary
+
+<KeyIdea>A cluster is a connected component of a density level set, and clusters at all levels form a tree. DBSCAN takes one level, with one $\varepsilon$ serving as level and connection scale, so fails when groups have different densities. OPTICS summarizes every DBSCAN in one ordering; HDBSCAN reconstructs the tree with single linkage on mutual reachability and selects clusters by stability, each branch's area.</KeyIdea>
+
+- High-density clusters (Hartigan) are connected components of $\{f \ge \lambda\}$; they form a tree. No single level recovers every mode if heights differ.
+- DBSCAN with $(\varepsilon, \text{minPts})$: cores split into components of a radius-$\varepsilon$ graph and boundaries hang from them. Cores and noise are deterministic; boundary assignment depends on order. With $\text{minPts} = 2$ it is single linkage cut at $\varepsilon$.
+- With $\text{minPts} = k$, cores are points with $c_k \le \varepsilon$, meaning $\hat f_k \ge \lambda_\varepsilon = k/(n V_d \varepsilon^d)$.
+- The $k$-distance plot gives an $\varepsilon$ with one density; with several it has a step for each and no $\varepsilon$ recovers them all.
+- OPTICS orders points by reachability; a valley is a cluster, and a horizontal cut is DBSCAN (identical on cores).
+- HDBSCAN: core distance, mutual reachability $\max\{c_k(a), c_k(b), d(a, b)\}$, MST, single linkage (containing all DBSCAN\*), condensation with `min_cluster_size`, stability $S(C)$ (branch area) and bottom-up excess-of-mass selection.
+- `min_samples` smooths density and defines noise; `min_cluster_size` decides which splits are clusters. EOM is far more stable than leaves.
+- Cost: DBSCAN is $n$ range queries ($\bigO(n \log n)$ in practice in low dimension, $\bigO(n^2)$ worst case); HDBSCAN adds an MST. In high dimension distances concentrate and the $\varepsilon$ window closes: reduce dimension first.
+

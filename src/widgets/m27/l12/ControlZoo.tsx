@@ -99,7 +99,8 @@ export function zooExperiment(kind:Kind,hidden:number,moments:Moments=zooSampleM
 const OPTIONS:[Kind,string][]=[['confounder','Confusor'],['mediator','Mediador'],['collider','Colisionador'],['instrument','Instrumento'],['precision','Predictor de precisión'],['proxy','Proxy de confusor'],['descendant','Descendiente del resultado'],['mbias','Colisionador previo: M-bias']];
 
 /** Compara sesgo y varianza al incluir ocho controles causales distintos. */
-export default function ControlZoo() {
+export default function ControlZoo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind,setKind]=useState<Kind>('confounder'),[adjust,setAdjust]=useState(false),[hidden,setHidden]=useState(0);
   const [ref,width]=useWidth<HTMLDivElement>(650,260);
   const moments=useMemo(zooSampleMoments,[]);
@@ -116,23 +117,23 @@ export default function ControlZoo() {
   const sx=(v:number)=>left+(v-lo)/(hi-lo)*(right-left),sy=(v:number)=>bottom-v/ymax*(bottom-top);
   const path=(h:number[])=>h.map((v,i)=>(i?'L':'M')+r2(sx(lo+(i+.5)*(hi-lo)/bins))+' '+r2(sy(v))).join(' ');
   const paragraph={color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'.6rem 0'};
-  return <Widget layout="bottom" hint="Elige un control y compara las dos regresiones sobre las mismas muestras."
+  return <Widget locale={locale} layout="bottom" hint={en ? "Choose a control and compare both regressions on the same samples." : "Elige un control y compara las dos regresiones sobre las mismas muestras."}
     onReset={()=>{setKind('confounder');setAdjust(false);setHidden(0);}}
     controls={<>
-      <Select label="Papel de Z" value={kind} onChange={setKind} options={OPTIONS.map(([value,label])=>({value,label}))} />
-      <Toggle label="Ajustar por Z" checked={adjust} onChange={setAdjust} />
-      {kind==='instrument' && <Slider label="Fuerza del confusor oculto B" min={0} max={1} step={.1} value={hidden} onChange={setHidden} />}
+      <Select label={en ? "Role of Z" : "Papel de Z"} value={kind} onChange={setKind} options={OPTIONS.map(([value,label])=>({value,label:en ? ({confounder:'Confounder',mediator:'Mediator',collider:'Collider',instrument:'Instrument',precision:'Precision predictor',proxy:'Confounder proxy',descendant:'Outcome descendant',mbias:'Pretreatment collider: M-bias'} as Record<Kind,string>)[value] : label}))} />
+      <Toggle label={en ? "Adjust for Z" : "Ajustar por Z"} checked={adjust} onChange={setAdjust} />
+      {kind==='instrument' && <Slider label={en ? "Strength of hidden confounder B" : "Fuerza del confusor oculto B"} min={0} max={1} step={.1} value={hidden} onChange={setHidden} />}
     </>}
     readouts={<>
-      <Readout label="Efecto total verdadero" value={num(spec.truth,3)} />
-      <Readout label="Media del estimador elegido" value={num(average,3)} />
-      <Readout label="Sesgo Monte Carlo" value={num(average-spec.truth,3)} emphasis />
-      <Readout label="Varianza entre réplicas" value={num(variance,4)} />
-      <Readout label="Coeficiente poblacional" value={num(selectedPopulation,3)} />
+      <Readout label={en ? "True total effect" : "Efecto total verdadero"} value={num(spec.truth,3)} />
+      <Readout label={en ? "Mean of selected estimator" : "Media del estimador elegido"} value={num(average,3)} />
+      <Readout label={en ? "Monte Carlo bias" : "Sesgo Monte Carlo"} value={num(average-spec.truth,3)} emphasis />
+      <Readout label={en ? "Variance across replications" : "Varianza entre réplicas"} value={num(variance,4)} />
+      <Readout label={en ? "Population coefficient" : "Coeficiente poblacional"} value={num(selectedPopulation,3)} />
     </>}>
-    <p style={paragraph}>Cada curva agrupa {REPS} regresiones sobre muestras independientes de tamaño {N}. Ambas regresiones usan las mismas muestras; la línea discontinua marca el efecto total verdadero. La curva elegida se resalta con mayor grosor.</p>
+    <p style={paragraph}>{en ? <>Each curve groups {REPS} regressions on independent samples of size {N}. Both regressions use the same samples; the dashed line marks the true total effect. The chosen curve is drawn thicker.</> : <>Cada curva agrupa {REPS} regresiones sobre muestras independientes de tamaño {N}. Ambas regresiones usan las mismas muestras; la línea discontinua marca el efecto total verdadero. La curva elegida se resalta con mayor grosor.</>}</p>
     <div ref={ref} style={{width:'100%',minWidth:0}}>
-      <svg width="100%" height="224" viewBox={'0 0 '+width+' 224'} role="img" aria-label="Distribución de pendientes con y sin ajuste por el control">
+      <svg width="100%" height="224" viewBox={'0 0 '+width+' 224'} role="img" aria-label={en ? "Distribution of slopes with and without control adjustment" : "Distribución de pendientes con y sin ajuste por el control"}>
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--line)" />
         <line x1={left} x2={left} y1={top} y2={bottom} stroke="var(--line)" />
         <line x1={r2(sx(spec.truth))} x2={r2(sx(spec.truth))} y1={top} y2={bottom} stroke="var(--ink-2)" strokeDasharray="5 4" />
@@ -141,12 +142,12 @@ export default function ControlZoo() {
         <text x={left-4} y={top+4} textAnchor="end" fontSize="10" fill="var(--ink-2)">{num(ymax,2)}</text>
         <text x={left-4} y={bottom} textAnchor="end" fontSize="10" fill="var(--ink-2)">0</text>
         {[lo,(lo+hi)/2,hi].map((v,i)=><text key={i} x={r2(sx(v))} y={bottom+16} textAnchor="middle" fontSize="10" fill="var(--ink-2)">{num(v,1)}</text>)}
-        <text x={r2((left+right)/2)} y="222" textAnchor="middle" fontSize="11" fill="var(--ink-2)">Pendiente estimada de X</text>
+        <text x={r2((left+right)/2)} y="222" textAnchor="middle" fontSize="11" fill="var(--ink-2)">{en ? "Estimated slope of X" : "Pendiente estimada de X"}</text>
       </svg>
     </div>
-    <Legend items={[{label:'Sin ajustar',color:'var(--viz-1)'},{label:'Ajustando por Z',color:'var(--viz-2)'}]} />
-    <p style={paragraph}><strong>Modelo seleccionado:</strong> {spec.formula} {spec.explanation}</p>
-    <p style={paragraph}>A, B, Eₓ, Eᵧ y E𝓏 son normales estándar mutuamente independientes en cada unidad y réplica. Las regresiones incluyen constante. La semilla es {SEED}; solo se modifica la ecuación indicada por el escenario. El coeficiente poblacional se calcula con covarianzas del modelo, mientras que la media y la varianza proceden de las réplicas finitas.</p>
-    <p style={paragraph}>El sesgo aquí se mide respecto del efecto total, que cambia de 1 a 1,04 en el escenario del mediador. Las diferencias entre varianzas son resultados de esta simulación, no garantías para todas las muestras. El grafo y el estimando deciden si un control es válido; un proxy imperfecto o un instrumento no sustituyen automáticamente al confusor.</p>
+    <Legend items={[{label:(en ? 'Unadjusted' : 'Sin ajustar'),color:'var(--viz-1)'},{label:(en ? 'Adjusting for Z' : 'Ajustando por Z'),color:'var(--viz-2)'}]} />
+    <p style={paragraph}><strong>{en ? "Selected model:" : "Modelo seleccionado:"}</strong> {spec.formula} {en ? ({confounder:'Z is an observed common cause. Adjusting blocks the backdoor path.',mediator:'Z mediates part of the effect. Adjusting estimates the direct effect here, not the total effect.',collider:'Z is a collider of X and Y. Conditioning opens a spurious association.',instrument:'Z affects X but not Y directly. It does not by itself introduce bias; if B confounds, controlling Z can amplify that bias.',precision:'Z predicts Y and is independent of X. It can improve precision without removing confounding.',proxy:'Z measures hidden confounder A with noise. It can reduce but not fully block bias.',descendant:'Z descends from the outcome: adjusting uses later information and introduces bias.',mbias:'A and B are independent. Z is a pretreatment collider that opens X←A→Z←B→Y.'} as Record<Kind,string>)[kind] : spec.explanation}</p>
+    <p style={paragraph}>{en ? <>A, B, Eₓ, Eᵧ and E𝓏 are mutually independent standard normals for each unit and replication. Regressions include an intercept. The seed is {SEED}; only the equation indicated by the scenario changes. The population coefficient uses model covariances, while the mean and variance come from finite replications.</> : <>A, B, Eₓ, Eᵧ y E𝓏 son normales estándar mutuamente independientes en cada unidad y réplica. Las regresiones incluyen constante. La semilla es {SEED}; solo se modifica la ecuación indicada por el escenario. El coeficiente poblacional se calcula con covarianzas del modelo, mientras que la media y la varianza proceden de las réplicas finitas.</>}</p>
+    <p style={paragraph}>{en ? "Bias here is measured against the total effect, which changes from 1 to 1.04 in the mediator scenario. Variance differences are results of this simulation, not guarantees for all samples. The graph and estimand determine whether a control is valid; an imperfect proxy or an instrument does not automatically replace the confounder." : "El sesgo aquí se mide respecto del efecto total, que cambia de 1 a 1,04 en el escenario del mediador. Las diferencias entre varianzas son resultados de esta simulación, no garantías para todas las muestras. El grafo y el estimando deciden si un control es válido; un proxy imperfecto o un instrumento no sustituyen automáticamente al confusor."}</p>
   </Widget>;
 }

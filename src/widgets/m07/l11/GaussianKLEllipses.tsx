@@ -31,7 +31,7 @@ const unit = (u: Vec2): Vec2 => {
   return [u[0] / s, u[1] / s];
 };
 
-function Handles({ g, onChange, color, name }: { g: G2; onChange: (g: G2) => void; color: string; name: string }) {
+function Handles({ g, onChange, color, name, en }: { g: G2; onChange: (g: G2) => void; color: string; name: string; en: boolean }) {
   const e1 = unit(g.u);
   const e2: Vec2 = [-e1[1], e1[0]];
   const tip1: Vec2 = [g.m[0] + g.u[0], g.m[1] + g.u[1]];
@@ -42,7 +42,7 @@ function Handles({ g, onChange, color, name }: { g: G2; onChange: (g: G2) => voi
         value={g.m}
         color={color}
         r={8}
-        name={`media de ${name}`}
+        name={`${en ? 'mean of' : 'media de'} ${name}`}
         snap={0.05}
         constrain={(v) => [clamp(v[0], -LIM, LIM), clamp(v[1], -LIM, LIM)]}
         onChange={(v) => onChange({ ...g, m: v })}
@@ -51,7 +51,7 @@ function Handles({ g, onChange, color, name }: { g: G2; onChange: (g: G2) => voi
         value={tip1}
         color={color}
         r={5.5}
-        name={`semieje mayor de ${name}`}
+        name={`${en ? 'major semiaxis of' : 'semieje mayor de'} ${name}`}
         constrain={(v) => {
           const u: Vec2 = [v[0] - g.m[0], v[1] - g.m[1]];
           const l = Math.hypot(u[0], u[1]) || 1e-9;
@@ -64,7 +64,7 @@ function Handles({ g, onChange, color, name }: { g: G2; onChange: (g: G2) => voi
         value={tip2}
         color={color}
         r={5.5}
-        name={`semieje menor de ${name}`}
+        name={`${en ? 'minor semiaxis of' : 'semieje menor de'} ${name}`}
         constrain={(v) => {
           const s = clamp((v[0] - g.m[0]) * e2[0] + (v[1] - g.m[1]) * e2[1], 0.22, 3);
           return [g.m[0] + s * e2[0], g.m[1] + s * e2[1]];
@@ -88,7 +88,7 @@ const X0 = 92;
 const X1 = 262;
 const VX = 326;
 
-function BarsPanel({ a, b }: { a: KL2; b: KL2 }) {
+function BarsPanel({ a, b, en }: { a: KL2; b: KL2; en: boolean }) {
   const vals = [a.trace, a.logdet, a.maha, a.total, b.trace, b.logdet, b.maha, b.total];
   const lo = Math.min(0, ...vals);
   const hi = Math.max(0, ...vals);
@@ -97,9 +97,9 @@ function BarsPanel({ a, b }: { a: KL2; b: KL2 }) {
   const zero = X0 + -lo * sc;
   const rows = (d: KL2, y0: number, title: string, color: string) => {
     const items: { name: string; v: number; col: string }[] = [
-      { name: 'traza', v: d.trace, col: COL_T },
+      { name: en ? 'trace' : 'traza', v: d.trace, col: COL_T },
       { name: 'log-det', v: d.logdet, col: COL_L },
-      { name: 'medias', v: d.maha, col: COL_M },
+      { name: en ? 'means' : 'medias', v: d.maha, col: COL_M },
     ];
     return (
       <g>
@@ -141,7 +141,7 @@ function BarsPanel({ a, b }: { a: KL2; b: KL2 }) {
     );
   };
   return (
-    <svg viewBox={`0 0 ${BW} ${BH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Descomposición de las dos divergencias de Kullback-Leibler en términos de traza, log-determinante y medias">
+    <svg viewBox={`0 0 ${BW} ${BH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Decomposition of both Kullback-Leibler divergences into trace, log determinant and mean terms" : "Descomposición de las dos divergencias de Kullback-Leibler en términos de traza, log-determinante y medias"}>
       <line x1={px(zero)} x2={px(zero)} y1={4} y2={BH - 4} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" />
       {rows(a, 18, 'D(p ‖ q), nats', COL_P)}
       {rows(b, 150, 'D(q ‖ p), nats', COL_Q)}
@@ -149,7 +149,8 @@ function BarsPanel({ a, b }: { a: KL2; b: KL2 }) {
   );
 }
 
-export default function GaussianKLEllipses() {
+export default function GaussianKLEllipses({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [p, setP] = useState<G2>(PRESETS[0].p);
   const [q, setQ] = useState<G2>(PRESETS[0].q);
@@ -182,20 +183,20 @@ export default function GaussianKLEllipses() {
   const ratio = B.total / Math.max(A.total, 1e-9);
   const note =
     A.total < 0.02 && B.total < 0.02
-      ? { tone: 'good' as const, text: 'Las dos gaussianas casi coinciden: ambas divergencias son casi nulas. $D = 0$ solo si $p = q$.' }
+      ? { tone: 'good' as const, text: en ? 'The Gaussians nearly coincide: both divergences are nearly zero. $D = 0$ only if $p = q$.' : 'Las dos gaussianas casi coinciden: ambas divergencias son casi nulas. $D = 0$ solo si $p = q$.' }
       : A.maha > 0.55 * A.total && A.total > 0.1 && Math.abs(A.trace + A.logdet) < 0.5 * A.total
-        ? { tone: 'info' as const, text: 'Domina el término de **medias**. Con la misma covarianza, $D(p\\|q) = D(q\\|p) = \\tfrac12\\,\\Delta\\mu\\T\\mat{\\Sigma}\\inv\\Delta\\mu$: la asimetría desaparece.' }
+        ? { tone: 'info' as const, text: en ? 'The **means** term dominates. With equal covariance, $D(p\\|q) = D(q\\|p) = \\tfrac12\\,\\Delta\\mu\\T\\mat{\\Sigma}\\inv\\Delta\\mu$: asymmetry disappears.' : 'Domina el término de **medias**. Con la misma covarianza, $D(p\\|q) = D(q\\|p) = \\tfrac12\\,\\Delta\\mu\\T\\mat{\\Sigma}\\inv\\Delta\\mu$: la asimetría desaparece.' }
         : ratio > 2.5
-          ? { tone: 'warn' as const, text: `$D(q\\|p)$ es ${num(ratio, 1)} veces mayor que $D(p\\|q)$. Una $p$ concentrada cabe dentro de una $q$ ancha sin mucho coste, pero una $q$ ancha dentro de una $p$ estrecha pone masa donde $p$ casi no tiene.` }
+          ? { tone: 'warn' as const, text: en ? `$D(q\\|p)$ is ${num(ratio, 1)} times $D(p\\|q)$. A concentrated $p$ fits within a broad $q$ cheaply, but a broad $q$ inside narrow $p$ puts mass where $p$ has almost none.` : `$D(q\\|p)$ es ${num(ratio, 1)} veces mayor que $D(p\\|q)$. Una $p$ concentrada cabe dentro de una $q$ ancha sin mucho coste, pero una $q$ ancha dentro de una $p$ estrecha pone masa donde $p$ casi no tiene.` }
           : ratio < 0.4
-            ? { tone: 'warn' as const, text: `Ahora $D(p\\|q)$ es ${num(1 / ratio, 1)} veces mayor que $D(q\\|p)$: $p$ pone masa donde $q$ apenas tiene.` }
-            : { tone: 'info' as const, text: 'Las dos direcciones cuestan parecido. Estrecha una elipse dentro de la otra y compáralas.' };
+            ? { tone: 'warn' as const, text: en ? `Now $D(p\\|q)$ is ${num(1 / ratio, 1)} times $D(q\\|p)$: $p$ puts mass where $q$ has almost none.` : `Ahora $D(p\\|q)$ es ${num(1 / ratio, 1)} veces mayor que $D(q\\|p)$: $p$ pone masa donde $q$ apenas tiene.` }
+            : { tone: 'info' as const, text: en ? 'Both directions cost about the same. Narrow one ellipse inside the other and compare.' : 'Las dos direcciones cuestan parecido. Estrecha una elipse dentro de la otra y compáralas.' };
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra la media (círculo grande) y las puntas de los semiejes (círculos pequeños) de cada elipse. Las elipses marcan 1 y 2 desviaciones. La leyenda da los términos de $D(p\|q)$; en $D(q\|p)$ se intercambian $p$ y $q$."
+      hint={en ? "Drag each ellipse's mean (large circle) and semiaxis tips (small circles). Ellipses show 1 and 2 deviations. The legend gives terms of $D(p\\|q)$; $D(q\\|p)$ swaps $p$ and $q$." : "Arrastra la media (círculo grande) y las puntas de los semiejes (círculos pequeños) de cada elipse. Las elipses marcan 1 y 2 desviaciones. La leyenda da los términos de $D(p\\|q)$; en $D(q\\|p)$ se intercambian $p$ y $q$."}
       controls={
         <>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
@@ -208,21 +209,21 @@ export default function GaussianKLEllipses() {
                   setLockQ(false);
                 }}
               >
-                {s.label}
+                {en ? ({inside:'narrow p inside q', outside:'wide p, narrow q', means:'separated means', cross:'crossed ellipses'} as Record<string,string>)[s.id] : s.label}
               </Button>
             ))}
           </div>
-          <Toggle label="Fijar $q = \mathcal{N}(\mathbf{0}, \mathbf{I})$ (como el prior de un VAE)" checked={lockQ} onChange={setLockQ} color={COL_Q} />
-          <Toggle label="Muestras de $p$ (estimador Monte Carlo)" checked={samples} onChange={setSamples} color={COL_P} />
-          {samples && <Slider label="Número de muestras" value={nSamp} min={20} max={400} step={10} onChange={setNSamp} format={(v) => `${v}`} />}
+          <Toggle label={en ? "Fix $q = \\mathcal{N}(\\mathbf{0}, \\mathbf{I})$ (as a VAE prior)" : "Fijar $q = \\mathcal{N}(\\mathbf{0}, \\mathbf{I})$ (como el prior de un VAE)"} checked={lockQ} onChange={setLockQ} color={COL_Q} />
+          <Toggle label={en ? "Samples from $p$ (Monte Carlo estimator)" : "Muestras de $p$ (estimador Monte Carlo)"} checked={samples} onChange={setSamples} color={COL_P} />
+          {samples && <Slider label={en ? "Number of samples" : "Número de muestras"} value={nSamp} min={20} max={400} step={10} onChange={setNSamp} format={(v) => `${v}`} />}
         </>
       }
       readouts={
         <>
           <Readout label="$D(p\,\|\,q)$" value={`${num(A.total, 3)} nats`} color={COL_P} emphasis />
           <Readout label="$D(q\,\|\,p)$" value={`${num(B.total, 3)} nats`} color={COL_Q} emphasis />
-          <Readout label="En bits, $D(p\,\|\,q)$" value={`${num(A.total / Math.LN2, 3)} bits`} />
-          {samples && <Readout label={`Media de $\\ln p/q$ (${nSamp} muestras)`} value={`${num(mc, 3)} nats`} />}
+          <Readout label={en ? "In bits, $D(p\\,\\|\\,q)$" : "En bits, $D(p\\,\\|\\,q)$"} value={`${num(A.total / Math.LN2, 3)} bits`} />
+          {samples && <Readout label={en ? `Mean of $\\ln p/q$ (${nSamp} samples)` : `Media de $\\ln p/q$ (${nSamp} muestras)`} value={`${num(mc, 3)} nats`} />}
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -231,7 +232,7 @@ export default function GaussianKLEllipses() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 0.75fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-LIM - 0.2, LIM + 0.2]} y={[-LIM - 0.2, LIM + 0.2]} height={narrow ? 320 : 410} grid="major" xStep={1} yStep={1} margin={{ left: 30, bottom: 28, top: 8, right: 10 }} ariaLabel="Elipses de covarianza de las gaussianas p y q">
+          <Plot x={[-LIM - 0.2, LIM + 0.2]} y={[-LIM - 0.2, LIM + 0.2]} height={narrow ? 320 : 410} grid="major" xStep={1} yStep={1} margin={{ left: 30, bottom: 28, top: 8, right: 10 }} ariaLabel={en ? "Covariance ellipses of Gaussians p and q" : "Elipses de covarianza de las gaussianas p y q"}>
             <Polygon points={ellipse(qEff, 2)} fill={COL_Q} fillOpacity={0.08} width={1} />
             <Curve points={ellipse(qEff, 1)} color={COL_Q} width={2.5} />
             <Polygon points={ellipse(p, 2)} fill={COL_P} fillOpacity={0.08} width={1} />
@@ -239,12 +240,12 @@ export default function GaussianKLEllipses() {
             {samples && <Samples pts={pts} lr={lr} />}
             <Segment from={p.m} to={[p.m[0] + p.u[0], p.m[1] + p.u[1]]} color={COL_P} width={1.25} dashed />
             <Segment from={qEff.m} to={[qEff.m[0] + qEff.u[0], qEff.m[1] + qEff.u[1]]} color={COL_Q} width={1.25} dashed />
-            {!lockQ && <Handles g={q} onChange={setQ} color={COL_Q} name="q" />}
-            <Handles g={p} onChange={setP} color={COL_P} name="p" />
+            {!lockQ && <Handles g={q} onChange={setQ} color={COL_Q} name="q" en={en} />}
+            <Handles g={p} onChange={setP} color={COL_P} name="p" en={en} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <BarsPanel a={A} b={B} />
+          <BarsPanel a={A} b={B} en={en} />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
@@ -252,9 +253,9 @@ export default function GaussianKLEllipses() {
           items={[
             { label: '$p$', color: COL_P, kind: 'line' },
             { label: '$q$', color: COL_Q, kind: 'line' },
-            { label: 'traza: $\\tfrac12(\\mathrm{tr}(\\mat{\\Sigma}_q^{-1}\\mat{\\Sigma}_p) - 2)$', color: COL_T, kind: 'area' },
+            { label: en ? 'trace: $\\tfrac12(\\mathrm{tr}(\\mat{\\Sigma}_q^{-1}\\mat{\\Sigma}_p) - 2)$' : 'traza: $\\tfrac12(\\mathrm{tr}(\\mat{\\Sigma}_q^{-1}\\mat{\\Sigma}_p) - 2)$', color: COL_T, kind: 'area' },
             { label: 'log-det: $\\tfrac12\\ln(\\det\\mat{\\Sigma}_q/\\det\\mat{\\Sigma}_p)$', color: COL_L, kind: 'area' },
-            { label: 'medias (Mahalanobis)', color: COL_M, kind: 'area' },
+            { label: en ? 'means (Mahalanobis)' : 'medias (Mahalanobis)', color: COL_M, kind: 'area' },
           ]}
         />
       </div>

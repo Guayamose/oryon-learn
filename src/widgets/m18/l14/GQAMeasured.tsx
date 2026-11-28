@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Readout, BarChart, num } from '@/widgets/kit';
 
@@ -9,12 +10,15 @@ const runs = [
 ];
 
 /** Una medición de ajuste corto; no compara modelos de igual capacidad. */
-export default function GQAMeasured() {
+export default function GQAMeasured({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [index,setIndex]=useState(2);
   const run=runs[index];
-  return <Widget hint="Elige el número de grupos. Es una sola ventana y una semilla; cada modelo tiene distinto número de parámetros." onReset={() => setIndex(2)}
-    controls={<Slider label="Configuración de grupos" value={index} min={0} max={2} step={1} onChange={setIndex} format={v=>String(runs[v].groups)} />}
-    readouts={<><Readout label="Grupos KV" value={String(run.groups)} /><Readout label="Parámetros" value={String(run.parameters)} /><Readout label="Cambio de pérdida" value={num(run.after-run.before,4)} /></>}>
-    <BarChart data={[{label:'Antes',value:run.before},{label:'Después',value:run.after}]} y={{label:'Pérdida de validación'}} height={250} />
+  return <Widget locale={locale} hint={tr("Elige el número de grupos. Es una sola ventana y una semilla; cada modelo tiene distinto número de parámetros.", "Choose the number of groups. This is one window and one seed; each model has a different parameter count.")} onReset={() => setIndex(2)}
+    controls={<Slider label={tr("Configuración de grupos", "Group configuration")} value={index} min={0} max={2} step={1} onChange={setIndex} format={v=>String(runs[v].groups)} />}
+    readouts={<><Readout label={tr("Grupos KV", "KV groups")} value={String(run.groups)} /><Readout label={tr("Parámetros", "Parameters")} value={String(run.parameters)} /><Readout label={tr("Cambio de pérdida", "Change in loss")} value={num(run.after-run.before,4)} /></>}>
+    <BarChart data={[{label:tr("Antes", "Before"),value:run.before},{label:tr("Después", "After"),value:run.after}]} y={{label:tr("Pérdida de validación", "Validation loss")}} height={250} />
   </Widget>;
 }

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Readout, Select, Slider, Toggle, Callout, num } from '@/widgets/kit';
 import { jaccard, ngramSet, words } from './lib';
@@ -62,7 +63,16 @@ const PAIRS: Pair[] = [
   },
 ];
 
-export default function NgramOverlap() {
+export default function NgramOverlap({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const labels: Record<string, [string, string]> = {
+    corta: ['Short identical text', 'Leakage: two CVE entries share a nine-word description. Exact matching and Jaccard detect the duplicate. A 13-gram filter needs at least thirteen words.'],
+    mayus: ['Capitalization and final period', 'Leakage: capitalization and a final period are the only changes. The unnormalized exact match fails, while 14 identical consecutive words are enough for a 13-gram match.'],
+    prefijo: ['Added prefix', 'Leakage: the catalogue places the two reports under different entries, but the only textual change is the prefix. Eleven words overlap. Jaccard detects the overlap while the 13-gram and exact-match checks miss it.'],
+    larga: ['Long text with an added suffix', 'Leakage: the second report fixes the first and repeats 18 consecutive words. This is the case the 13-gram filter is designed to catch.'],
+    hermana: ['Related vulnerability', 'Ambiguous: two distinct issues have the same underlying cause. Familiarity with one can make the other easy to recognize. Decide how to treat this case before checking results.'],
+    formula: ['Shared NVD wording', 'False positive: two different weaknesses happen to use the same stock phrase. A filter with n = 13 drops an otherwise valid evaluation example.'],
+  };
   const [key, setKey] = useState('corta');
   const [n, setN] = useState(13);
   const [normalize, setNormalize] = useState(true);
@@ -101,7 +111,7 @@ export default function NgramOverlap() {
     };
   }, [pair, n, normalize]);
 
-  const flag = (hit: boolean) => (hit ? 'detecta' : 'no detecta');
+  const flag = (hit: boolean) => (hit ? (en ? "detected" : "detecta") : (en ? "undetected" : "no detecta"));
   const Side = ({ who, toks, on }: { who: Pair['a']; toks: string[]; on: boolean[] }) => (
     <div style={{ minWidth: 0, border: '1px solid var(--line)', borderRadius: 8, padding: '0.6rem 0.7rem', background: 'var(--surface)' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', justifyContent: 'space-between', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 6 }}>
@@ -129,7 +139,7 @@ export default function NgramOverlap() {
 
   return (
     <Widget
-      hint="Elige una pareja, cambia $n$ y quita la normalización. ¿Qué filtro ve cada caso?"
+      hint={en ? "Choose a pair, change $n$, and try toggling normalization. Check which filters flag each case." : "Elige una pareja, cambia $n$ y quita la normalización. ¿Qué filtro ve cada caso?"}
       onReset={() => {
         setKey('corta');
         setN(13);
@@ -137,38 +147,38 @@ export default function NgramOverlap() {
       }}
       controls={
         <>
-          <Select label="Pareja real del catálogo" value={key} onChange={setKey} options={PAIRS.map((p) => ({ value: p.key, label: p.title }))} />
-          <Slider label="Longitud del n-grama $n$" value={n} min={2} max={20} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Toggle label="Normalizar (minúsculas y solo palabras)" checked={normalize} onChange={setNormalize} />
+          <Select label={en ? "Pair from the catalogue" : "Pareja real del catálogo"} value={key} onChange={setKey} options={PAIRS.map((p) => ({ value: p.key, label: en ? labels[p.key][0] : p.title }))} />
+          <Slider label={en ? "n-gram length $n$" : "Longitud del n-grama $n$"} value={n} min={2} max={20} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Toggle label={en ? "Normalize (lowercase and words only)" : "Normalizar (minúsculas y solo palabras)"} checked={normalize} onChange={setNormalize} />
         </>
       }
       readouts={
         <>
-          <Readout label="Palabras" value={`${m.ta.length} y ${m.tb.length}`} />
-          <Readout label="Coincidencia más larga" value={`${m.longest} palabras`} />
-          <Readout label={`${n}-gramas compartidos`} value={String(m.shared)} color="var(--viz-2)" />
-          <Readout label="Jaccard de 5-shingles" value={num(m.jac, 2)} />
-          <Readout label="Coincidencia exacta" value={flag(m.exact)} emphasis={m.exact} />
-          <Readout label={`Filtro de ${n}-gramas`} value={flag(m.shared > 0)} emphasis={m.shared > 0} />
+          <Readout label={en ? "Words" : "Palabras"} value={(en ? `${m.ta.length} and ${m.tb.length}` : `${m.ta.length} y ${m.tb.length}`)} />
+          <Readout label={en ? "Longest match" : "Coincidencia más larga"} value={(en ? `${m.longest} words` : `${m.longest} palabras`)} />
+          <Readout label={(en ? `Shared ${n}-grams` : `${n}-gramas compartidos`)} value={String(m.shared)} color="var(--viz-2)" />
+          <Readout label={en ? "5-shingle Jaccard" : "Jaccard de 5-shingles"} value={num(m.jac, 2)} />
+          <Readout label={en ? "Exact match" : "Coincidencia exacta"} value={flag(m.exact)} emphasis={m.exact} />
+          <Readout label={(en ? `${n}-gram filter` : `Filtro de ${n}-gramas`)} value={flag(m.shared > 0)} emphasis={m.shared > 0} />
           <Readout label="Jaccard ≥ 0.5" value={flag(m.jac >= 0.5)} emphasis={m.jac >= 0.5} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.6rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4 }}>Candidato de entrenamiento</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4 }}>{en ? "Training candidate" : "Candidato de entrenamiento"}</div>
           <Side who={pair.a} toks={m.ta} on={m.onA} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4 }}>Aviso de evaluación</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4 }}>{en ? "Evaluation report" : "Aviso de evaluación"}</div>
           <Side who={pair.b} toks={m.tb} on={m.onB} />
         </div>
       </div>
       <div style={{ marginTop: '0.6rem' }}>
-        <Callout tone={pair.key === 'formula' ? 'warn' : pair.key === 'hermana' ? 'info' : 'good'}>{pair.verdict}</Callout>
+        <Callout tone={pair.key === 'formula' ? 'warn' : pair.key === 'hermana' ? 'info' : 'good'}>{en ? labels[pair.key][1] : pair.verdict}</Callout>
         {m.short && (
           <p style={{ margin: '0.4rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            Un texto tiene menos de {n} palabras: no contiene ningún {n}-grama y este filtro no puede verlo, sea cual sea la otra cadena.
+            {en ? <>One text has fewer than {n} words. This filter needs at least one {n}-gram from each text to detect a match.</> : <>Un texto tiene menos de {n} palabras: no contiene ningún {n}-grama y este filtro no puede verlo, sea cual sea la otra cadena.</>}
           </p>
         )}
       </div>

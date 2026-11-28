@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, Slider, Toggle, Button, Readout, Legend, RichText, ROLE, rng, type Vec2 } from '@/widgets/kit';
 import { Phi, phi, EdgeTicks, tPdf, tCdf, lgamma, gammaSample, panelTitle, cols, useNarrow, num } from './lib';
@@ -15,7 +17,8 @@ const FLOOR = 1e-6;
 
 const gammaPdf = (w: number, a: number, b: number) => (w <= 0 ? 0 : Math.exp(a * Math.log(b) + (a - 1) * Math.log(w) - b * w - lgamma(a)));
 
-export default function ScaleMixtureBuilder() {
+export default function ScaleMixtureBuilder({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [nu, setNu] = useState(3);
   const [K, setK] = useState(12);
@@ -92,7 +95,7 @@ export default function ScaleMixtureBuilder() {
   const H = narrow ? 250 : 320;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setNu(3);
@@ -100,30 +103,30 @@ export default function ScaleMixtureBuilder() {
         setLogY(false);
         setSeed(3);
       }}
-      hint="Sube $K$ y mira cómo el promedio (magenta) se pega a la $t$ (discontinua). Activa el eje logarítmico para ver las colas, y baja $\nu$: las gaussianas más anchas (precisiones $w$ pequeñas) son las que sostienen la cola."
+      hint={en ? "Raise $K$ and see the average (magenta) approach the $t$ (dashed). Turn on the log axis to see tails and lower $\\nu$: the widest Gaussians (small precisions $w$) sustain the tail." : "Sube $K$ y mira cómo el promedio (magenta) se pega a la $t$ (discontinua). Activa el eje logarítmico para ver las colas, y baja $\\nu$: las gaussianas más anchas (precisiones $w$ pequeñas) son las que sostienen la cola."}
       controls={
         <>
-          <Slider label="Grados de libertad $\nu$" value={nu} min={1} max={30} step={0.5} onChange={setNu} />
-          <Slider label="Gaussianas en la mezcla $K$" value={Math.log10(K)} min={0} max={Math.log10(KMAX)} step={0.02} onChange={(v) => setK(Math.max(1, Math.round(Math.pow(10, v))))} format={() => String(K)} />
-          <Toggle label="Eje logarítmico (colas)" checked={logY} onChange={setLogY} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevas precisiones</Button>
+          <Slider label={en ? "Degrees of freedom $\\nu$" : "Grados de libertad $\\nu$"} value={nu} min={1} max={30} step={0.5} onChange={setNu} />
+          <Slider label={en ? "Gaussians in the mixture $K$" : "Gaussianas en la mezcla $K$"} value={Math.log10(K)} min={0} max={Math.log10(KMAX)} step={0.02} onChange={(v) => setK(Math.max(1, Math.round(Math.pow(10, v))))} format={() => String(K)} />
+          <Toggle label={en ? "Logarithmic axis (tails)" : "Eje logarítmico (colas)"} checked={logY} onChange={setLogY} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New precisions" : "Nuevas precisiones"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Distancia $L^1$ en $[-6, 6]$ entre la mezcla y la $t$" value={num(l1, 4)} color={ROLE.w} emphasis />
-          <Readout label="$\Pr(\abs{X} > 4)$: mezcla / $t_\nu$ / normal" value={`${num(100 * tail.mix, 3)} % / ${num(100 * tail.t, 3)} % / ${num(100 * tail.n, 4)} %`} />
-          <Readout label="Varianza de la $t$, $\nu/(\nu - 2)$" value={Number.isFinite(varT) ? num(varT, 3) : '∞'} />
-          <Readout label="Curtosis en exceso, $6/(\nu - 4)$" value={Number.isFinite(kurtT) ? num(kurtT, 3) : '∞'} />
+          <Readout label={en ? "$L^1$ distance on $[-6, 6]$ between the mixture and $t$" : "Distancia $L^1$ en $[-6, 6]$ entre la mezcla y la $t$"} value={num(l1, 4)} color={ROLE.w} emphasis />
+          <Readout label={en ? "$\\Pr(\\abs{X} > 4)$: mixture / $t_\\nu$ / normal" : "$\\Pr(\\abs{X} > 4)$: mezcla / $t_\\nu$ / normal"} value={`${num(100 * tail.mix, 3)} % / ${num(100 * tail.t, 3)} % / ${num(100 * tail.n, 4)} %`} />
+          <Readout label={en ? "Variance of $t$, $\\nu/(\\nu - 2)$" : "Varianza de la $t$, $\\nu/(\\nu - 2)$"} value={Number.isFinite(varT) ? num(varT, 3) : '∞'} />
+          <Readout label={en ? "Excess kurtosis, $6/(\\nu - 4)$" : "Curtosis en exceso, $6/(\\nu - 4)$"} value={Number.isFinite(kurtT) ? num(kurtT, 3) : '∞'} />
         </>
       }
     >
       <div style={cols(narrow, 'minmax(0, 1.55fr) minmax(0, 1fr)')}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={logY ? '$\\log_{10}$ de la densidad: las colas a la vista' : 'Densidades: cada curva fina es $\\mathrm{N}(0, 1/w_k)$'} />
+            <RichText text={logY ? (en ? "$\\log_{10}$ density: tails in view" : '$\\log_{10}$ de la densidad: las colas a la vista') : (en ? "Densities: each thin curve is $\\mathrm{N}(0, 1/w_k)$" : 'Densidades: cada curva fina es $\\mathrm{N}(0, 1/w_k)$')} />
           </div>
-          <Plot x={[-6, 6]} y={yDom} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={2} yStep={logY ? 1 : 0.1} ariaLabel="Gaussianas de varianza aleatoria, su promedio y la densidad t">
+          <Plot x={[-6, 6]} y={yDom} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={2} yStep={logY ? 1 : 0.1} ariaLabel={en ? "Gaussians with random variance, their average and t density" : "Gaussianas de varianza aleatoria, su promedio y la densidad t"}>
             <EdgeTicks xTicks={[-4, -2, 0, 2, 4]} fmt={(v) => num(v, 0)} />
             <EdgeTicks yTicks={yTicksL} fmt={(v) => (logY ? `1e${num(v, 0)}` : num(v, 1))} />
             {thin.map((pts, i) => (
@@ -136,9 +139,9 @@ export default function ScaleMixtureBuilder() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Las precisiones $w_k$ salen de una Gamma$(\nu/2, \nu/2)$" />
+            <RichText text={en ? "Precisions $w_k$ come from Gamma$(\\nu/2, \\nu/2)$" : "Las precisiones $w_k$ salen de una Gamma$(\\nu/2, \\nu/2)$"} />
           </div>
-          <Plot x={[0, 3]} y={[-0.3, 2.2]} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={1} yStep={0.5} ariaLabel="Densidad gamma de la precisión y precisiones sorteadas">
+          <Plot x={[0, 3]} y={[-0.3, 2.2]} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={1} yStep={0.5} ariaLabel={en ? "Gamma density of precision and sampled precisions" : "Densidad gamma de la precisión y precisiones sorteadas"}>
             <EdgeTicks xTicks={[0.5, 1, 1.5, 2, 2.5]} yTicks={[1, 2]} fmt={(v) => num(v, 1)} />
             <Curve points={gamma} color={ROLE.e1} width={2.5} />
             {Array.from({ length: shown }, (_, i) => {
@@ -151,11 +154,11 @@ export default function ScaleMixtureBuilder() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'gaussianas $\\mathrm{N}(0, 1/w_k)$', color: ROLE.u, kind: 'line' },
-            { label: 'promedio de las $K$', color: ROLE.w, kind: 'line' },
-            { label: 'densidad $t_\\nu$ exacta', color: ROLE.truth, kind: 'dash' },
+            { label: (en ? "Gaussians $\\mathrm{N}(0, 1/w_k)$" : 'gaussianas $\\mathrm{N}(0, 1/w_k)$'), color: ROLE.u, kind: 'line' },
+            { label: (en ? "average of the $K$" : 'promedio de las $K$'), color: ROLE.w, kind: 'line' },
+            { label: (en ? "exact $t_\\nu$ density" : 'densidad $t_\\nu$ exacta'), color: ROLE.truth, kind: 'dash' },
             { label: '$\\mathrm{N}(0, 1)$', color: ROLE.e2, kind: 'dash' },
-            { label: 'densidad de $W$ y precisiones sorteadas', color: ROLE.e1, kind: 'line' },
+            { label: (en ? "density of $W$ and sampled precisions" : 'densidad de $W$ y precisiones sorteadas'), color: ROLE.e1, kind: 'line' },
           ]}
         />
       </div>

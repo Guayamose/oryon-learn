@@ -74,7 +74,8 @@ function cycleFromMin(c: number[]): number[] {
   return [...c.slice(m), ...c.slice(0, m)];
 }
 
-export default function ContractionCobweb() {
+export default function ContractionCobweb({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('cos');
   const P = PRESETS[key];
   const [x0, setX0] = useState(P.x0);
@@ -132,39 +133,40 @@ export default function ContractionCobweb() {
   const status = (() => {
     switch (key) {
       case 'cos':
-        return { tone: 'good' as const, text: `$|g'(x^*)| = \\sin x^* = ${sci(q)}$: cada paso multiplica el error por ese factor y la telaraña gira en espiral porque $g' < 0$.` };
+        return { tone: 'good' as const, text: en ? `$|g'(x^*)| = \\sin x^* = ${sci(q)}$: each step multiplies error by this factor, and the cobweb spirals because $g' < 0$.` : `$|g'(x^*)| = \\sin x^* = ${sci(q)}$: cada paso multiplica el error por ese factor y la telaraña gira en espiral porque $g' < 0$.` };
       case 'log28':
-        return { tone: 'good' as const, text: `$g'(x^*) = 2 - r = −0.8$: converge, pero despacio y en zigzag. El cociente de errores tiende a $0.8$.` };
+        return { tone: 'good' as const, text: en ? `$g'(x^*) = 2 - r = −0.8$: convergence is slow and zigzagging. The error ratio tends to $0.8$.` : `$g'(x^*) = 2 - r = −0.8$: converge, pero despacio y en zigzag. El cociente de errores tiende a $0.8$.` };
       case 'log35':
         return {
           tone: 'warn' as const,
           text:
             cycle > 1
-              ? `$|g'(x^*)| = 1.5 > 1$: el punto fijo repele. La órbita cae en el ciclo $${cycleFromMin(orbit.slice(orbit.length - cycle)).map((x) => x.toFixed(3)).join(' \\to ')}$: $g$ no es contractiva cerca de $x^*$.`
-              : `$|g'(x^*)| = 1.5 > 1$: el punto fijo repele y la órbita se aleja de él: $g$ no es contractiva cerca de $x^*$.`,
+              ? (en ? `$|g'(x^*)| = 1.5 > 1$: the fixed point repels. The orbit enters cycle $${cycleFromMin(orbit.slice(orbit.length - cycle)).map((x) => x.toFixed(3)).join(' \\to ')}$: $g$ is not contractive near $x^*$.` : `$|g'(x^*)| = 1.5 > 1$: el punto fijo repele. La órbita cae en el ciclo $${cycleFromMin(orbit.slice(orbit.length - cycle)).map((x) => x.toFixed(3)).join(' \\to ')}$: $g$ no es contractiva cerca de $x^*$.`)
+              : (en ? `$|g'(x^*)| = 1.5 > 1$: the fixed point repels and the orbit moves away: $g$ is not contractive near $x^*$.` : `$|g'(x^*)| = 1.5 > 1$: el punto fijo repele y la órbita se aleja de él: $g$ no es contractiva cerca de $x^*$.`),
         };
       case 'log39':
-        return { tone: 'warn' as const, text: `$|g'(x^*)| = 1.9$ y la órbita no se estabiliza ni en un ciclo: es caótica. Cambia $x_0$ en la tercera cifra y compara.` };
+        return { tone: 'warn' as const, text: en ? `$|g'(x^*)| = 1.9$ and the orbit does not settle even into a cycle: it is chaotic. Change the third digit of $x_0$ and compare.` : `$|g'(x^*)| = 1.9$ y la órbita no se estabiliza ni en un ciclo: es caótica. Cambia $x_0$ en la tercera cifra y compara.` };
       default:
-        return { tone: 'good' as const, text: `$g'(\\sqrt 2) = 0$: la convergencia es cuadrática y las cifras correctas se duplican en cada paso. $e_k/e_{k-1}^2 \\to g''(x^*)/2 = 1/(2\\sqrt 2) \\approx 0.354$.` };
+        return { tone: 'good' as const, text: en ? `$g'(\\sqrt 2) = 0$: convergence is quadratic and correct digits double each step. $e_k/e_{k-1}^2 \\to g''(x^*)/2 = 1/(2\\sqrt 2) \\approx 0.354$.` : `$g'(\\sqrt 2) = 0$: la convergencia es cuadrática y las cifras correctas se duplican en cada paso. $e_k/e_{k-1}^2 \\to g''(x^*)/2 = 1/(2\\sqrt 2) \\approx 0.354$.` };
     }
   })();
 
   const [a, b] = P.dom;
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setX0(P.x0);
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Elige $g$, arrastra $x_0$ por el eje y reproduce la telaraña. Compara la pendiente del error con $\log|g'(x^*)|$."
+      hint={en ? 'Choose $g$, drag $x_0$ along the axis and play the cobweb. Compare error slope with $\\log|g\'(x^*)|$.' : 'Elige $g$, arrastra $x_0$ por el eje y reproduce la telaraña. Compara la pendiente del error con $\\log|g\'(x^*)|$.'}
       controls={
         <>
           <Select
-            label="Función g"
+            label={en ? 'Function g' : 'Función g'}
             value={key}
-            options={(Object.keys(PRESETS) as Key[]).map((kk) => ({ value: kk, label: PRESETS[kk].label }))}
+            options={(Object.keys(PRESETS) as Key[]).map((kk) => ({ value: kk, label: en ? PRESETS[kk].label.replace('Logística', 'Logistic').replace('caos', 'chaos').replace('Newton para', 'Newton for') : PRESETS[kk].label }))}
             onChange={(kk) => {
               setKey(kk);
               setX0(PRESETS[kk].x0);
@@ -172,7 +174,7 @@ export default function ContractionCobweb() {
               stepper.setStep(K);
             }}
           />
-          <Player stepper={stepper} label={(st) => `k = ${st}`} />
+          <Player locale={locale} stepper={stepper} label={(st) => `k = ${st}`} />
         </>
       }
       readouts={
@@ -181,8 +183,8 @@ export default function ContractionCobweb() {
           <Readout label="$e_k = |x_k - x^*|$" value={sci(errs[k])} emphasis />
           <Readout label={`$e_k / e_{k-1}$${atK(k1)}`} value={Number.isFinite(ratio) ? sci(ratio) : '·'} />
           {key === 'newton' && <Readout label={`$e_k / e_{k-1}^2$${atK(k2)}`} value={Number.isFinite(ratio2) ? sci(ratio2) : '·'} />}
-          <Readout label="$x^*$ y $|g'(x^*)|$" value={`${sci(P.xs)},  ${sci(q)}`} />
-          {cycle > 1 && <Readout label="Periodo del ciclo final" value={String(cycle)} />}
+          <Readout label={en ? '$x^*$ and $|g\'(x^*)|$' : '$x^*$ y $|g\'(x^*)|$'} value={`${sci(P.xs)},  ${sci(q)}`} />
+          {cycle > 1 && <Readout label={en ? 'Final cycle period' : 'Periodo del ciclo final'} value={String(cycle)} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -191,7 +193,7 @@ export default function ContractionCobweb() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[a, b]} y={[a, b]} height={narrow ? 320 : 360} grid="major" ticks margin={{ left: 30, bottom: 6 }} ariaLabel="Diagrama de telaraña de la iteración de punto fijo">
+          <Plot x={[a, b]} y={[a, b]} height={narrow ? 320 : 360} grid="major" ticks margin={{ left: 30, bottom: 6 }} ariaLabel={en ? 'Cobweb diagram of fixed-point iteration' : 'Diagrama de telaraña de la iteración de punto fijo'}>
             <Segment from={[a, a]} to={[b, b]} color="var(--ink-3)" width={1.25} />
             <FunctionGraph f={P.g} domain={[a, b]} color={C_G} width={2.5} />
             <Curve points={web} color={C_W} width={1.6} opacity={0.9} />
@@ -214,7 +216,7 @@ export default function ContractionCobweb() {
               r={7}
               label="x_0"
               labelOffset={[8, -22]}
-              name="punto inicial x0"
+              name={en ? 'initial point x0' : 'punto inicial x0'}
             />
           </Plot>
           <div style={{ marginTop: '0.4rem' }}>
@@ -222,7 +224,7 @@ export default function ContractionCobweb() {
               items={[
                 { label: `$y = ${P.tex}$`, color: C_G, kind: 'line' },
                 { label: '$y = x$', color: 'var(--ink-3)', kind: 'line' },
-                { label: 'telaraña: $x_k \\to g(x_k)$', color: C_W, kind: 'line' },
+                { label: en ? 'cobweb: $x_k \\to g(x_k)$' : 'telaraña: $x_k \\to g(x_k)$', color: C_W, kind: 'line' },
               ]}
             />
           </div>
@@ -238,7 +240,7 @@ export default function ContractionCobweb() {
               { name: 'error |xₖ − x*|', points: errPts, color: C_W },
               ...(pred.length > 1 ? [{ name: "e₀ |g'(x*)|ᵏ", points: pred, color: 'var(--ink-2)', dashed: true }] : []),
             ]}
-            x={{ label: 'iteración k', domain: [0, K] }}
+            x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
             y={{ label: 'error', log: true, domain: [floor, 10] }}
           />
           </ClientOnly>

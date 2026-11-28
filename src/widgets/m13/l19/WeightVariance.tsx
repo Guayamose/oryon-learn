@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Region, Segment, Segmented, Slider, Readout, Callout, RichText, Legend, LineChart, num, pct, r2, useNarrow, useWidth } from '@/widgets/kit';
 import { normals, normCdf, normPdf } from './lib';
@@ -23,7 +24,8 @@ const zFor = (n: number) => {
   return pool.get(n)!;
 };
 
-function Strip({ ests, truth, color }: { ests: number[]; truth: number; color: string }) {
+function Strip({ ests, truth, color, locale }: { ests: number[]; truth: number; color: string; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useWidth<HTMLDivElement>(560);
   const H = 116;
   const L = 12;
@@ -35,7 +37,7 @@ function Strip({ ests, truth, color }: { ests: number[]; truth: number; color: s
   const out = ests.filter((v) => v > XMAX).length;
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Las 200 estimaciones del riesgo en destino">
+      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "The 200 target risk estimates" : "Las 200 estimaciones del riesgo en destino"}>
         {[0, 0.5, 1, 1.5, 2].map((t) => (
           <g key={t}>
             <line x1={sx(t)} x2={sx(t)} y1={14} y2={H - 22} stroke="var(--viz-grid)" />
@@ -50,14 +52,15 @@ function Strip({ ests, truth, color }: { ests: number[]; truth: number; color: s
         <line x1={sx(mean - sd)} x2={sx(mean + sd)} y1={86} y2={86} stroke="var(--ink-2)" strokeWidth={2} />
         <circle cx={sx(mean)} cy={86} r={4.5} fill="var(--surface)" stroke="var(--ink-2)" strokeWidth={2} />
         {out > 0 && (
-          <text x={width - Rr} y={11} fontSize={11} textAnchor="end" fill="var(--viz-8)">{`${out} por encima de 2`}</text>
+          <text x={width - Rr} y={11} fontSize={11} textAnchor="end" fill="var(--viz-8)">{(en ? `${out} above 2` : `${out} por encima de 2`)}</text>
         )}
       </svg>
     </div>
   );
 }
 
-export default function WeightVariance() {
+export default function WeightVariance({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mu, setMu] = useState(1.5);
   const [n, setN] = useState(1000);
@@ -132,7 +135,7 @@ export default function WeightVariance() {
   const stemH = (share: number) => 0.6 * Math.sqrt(share);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setMu(1.5);
@@ -140,35 +143,35 @@ export default function WeightVariance() {
         setEst('iw');
         setLogTau(1);
       }}
-      hint="Sube μ y mira cómo unos pocos puntos acaparan el peso. Después recorta los pesos y compara sesgo y dispersión."
+      hint={en ? "Raise μ to see how a few points dominate the weights. Then clip the weights and compare bias and spread." : "Sube μ y mira cómo unos pocos puntos acaparan el peso. Después recorta los pesos y compara sesgo y dispersión."}
       controls={
         <>
-          <Slider label="Desplazamiento del destino $\mu$" value={mu} min={0} max={3} step={0.05} onChange={setMu} format={(v) => num(v, 2)} />
-          <Segmented label="Tamaño de la muestra de origen" value={String(n)} options={NS.map((v) => ({ value: String(v), label: `n = ${v}` }))} onChange={(v) => setN(Number(v))} />
+          <Slider label={en ? "Target shift $\\mu$" : "Desplazamiento del destino $\\mu$"} value={mu} min={0} max={3} step={0.05} onChange={setMu} format={(v) => num(v, 2)} />
+          <Segmented label={en ? "Source sample size" : "Tamaño de la muestra de origen"} value={String(n)} options={NS.map((v) => ({ value: String(v), label: `n = ${v}` }))} onChange={(v) => setN(Number(v))} />
           <Segmented
-            label="Estimador de $R_T$"
+            label={en ? "Estimator of $R_T$" : "Estimador de $R_T$"}
             value={est}
             options={[
-              { value: 'iw', label: 'Ponderado' },
-              { value: 'clip', label: 'Recortado' },
-              { value: 'sn', label: 'Autonormalizado' },
+              { value: 'iw', label: (en ? "Weighted" : 'Ponderado') },
+              { value: 'clip', label: (en ? "Clipped" : 'Recortado') },
+              { value: 'sn', label: (en ? "Self-normalized" : 'Autonormalizado') },
             ]}
             onChange={(v) => setEst(v as Est)}
           />
-          {est === 'clip' && <Slider label="Umbral de recorte $\tau$" value={logTau} min={0} max={3} step={0.05} onChange={setLogTau} format={(v) => num(10 ** v, v < 1 ? 2 : 0)} />}
+          {est === 'clip' && <Slider label={en ? "Clipping threshold $\\tau$" : "Umbral de recorte $\\tau$"} value={logTau} min={0} max={3} step={0.05} onChange={setLogTau} format={(v) => num(10 ** v, v < 1 ? 2 : 0)} />}
         </>
       }
       readouts={
         <>
           <Readout label="$\mathbb{E}_S[w^2] = e^{\mu^2}$" value={num(Math.exp(mu * mu), mu > 2 ? 0 : 2)} />
-          <Readout label="$n e^{-\mu^2}$ (predicción)" value={num(n * Math.exp(-mu * mu), 1)} />
-          <Readout label="$n_{\text{eff}}$ de Kish (muestra 1)" value={num(sim.neff0, 1)} emphasis />
-          <Readout label="Peso del punto más pesado" value={pct(sim.top0)} />
-          <Readout label="Media ± desviación de las 200 estimaciones" value={`${num(sim.mean, 3)} ± ${num(sim.sd, 3)}`} color={color} emphasis />
-          <Readout label="Sesgo y RMSE" value={`${num(sim.mean - truth, 3)} y ${num(sim.rmse, 3)}`} />
+          <Readout label={en ? "$n e^{-\\mu^2}$ (prediction)" : "$n e^{-\\mu^2}$ (predicción)"} value={num(n * Math.exp(-mu * mu), 1)} />
+          <Readout label={en ? "Kish $n_{\\text{eff}}$ (sample 1)" : "$n_{\\text{eff}}$ de Kish (muestra 1)"} value={num(sim.neff0, 1)} emphasis />
+          <Readout label={en ? "Largest normalized weight" : "Peso del punto más pesado"} value={pct(sim.top0)} />
+          <Readout label={en ? "Mean ± standard deviation of 200 estimates" : "Media ± desviación de las 200 estimaciones"} value={`${num(sim.mean, 3)} ± ${num(sim.sd, 3)}`} color={color} emphasis />
+          <Readout label={en ? "Bias and RMSE" : "Sesgo y RMSE"} value={`${num(sim.mean - truth, 3)} ${en ? 'and' : 'y'} ${num(sim.rmse, 3)}`} />
           {mu >= 2 && est === 'iw' && (
             <Callout tone="warn">
-              <RichText text="La mayoría de estimaciones quedan por debajo de $R_T$ y unas pocas muy por encima: el estimador es insesgado, pero su media la sostienen sucesos raros." />
+              <RichText text={en ? "Most estimates fall below $R_T$ and a few lie far above it. Rare events raise the expectation to the true value." : "La mayoría de estimaciones quedan por debajo de $R_T$ y unas pocas muy por encima: el estimador es insesgado, pero su media la sostienen sucesos raros."} />
             </Callout>
           )}
         </>
@@ -176,7 +179,7 @@ export default function WeightVariance() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-3.5, 6.5]} y={[0, yTop]} equal={false} height={narrow ? 220 : 250} grid={false} ticks xStep={1} yStep={0.2} ariaLabel="Densidades de origen y destino y pesos de la primera muestra">
+          <Plot x={[-3.5, 6.5]} y={[0, yTop]} equal={false} height={narrow ? 220 : 250} grid={false} ticks xStep={1} yStep={0.2} ariaLabel={en ? "Source and target densities and first-sample weights" : "Densidades de origen y destino y pesos de la primera muestra"}>
             <Region f={() => yTop} a={1} b={6.5} color="var(--viz-8)" opacity={0.07} />
             <FunctionGraph f={(x) => normPdf(x)} color="var(--viz-1)" width={2} />
             <FunctionGraph f={(x) => normPdf(x, mu)} color="var(--viz-2)" width={2} />
@@ -187,10 +190,10 @@ export default function WeightVariance() {
           <div style={{ marginTop: '1.1rem' }}>
           <Legend
             items={[
-              { label: 'origen $N(0, 1)$', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'destino $N(\\mu, 1)$', color: 'var(--viz-2)', kind: 'line' },
-              { label: 'tallo de altura $0.6\\sqrt{w_i / \\sum_j w_j}$', color: 'var(--viz-5)', kind: 'line' },
-              { label: 'el clasificador falla si $x > 1$', color: 'var(--viz-8)', kind: 'area' },
+              { label: (en ? "source $N(0, 1)$" : 'origen $N(0, 1)$'), color: 'var(--viz-1)', kind: 'line' },
+              { label: (en ? "target $N(\\mu, 1)$" : 'destino $N(\\mu, 1)$'), color: 'var(--viz-2)', kind: 'line' },
+              { label: (en ? "stem height $0.6\\sqrt{w_i / \\sum_j w_j}$" : 'tallo de altura $0.6\\sqrt{w_i / \\sum_j w_j}$'), color: 'var(--viz-5)', kind: 'line' },
+              { label: (en ? "classification errors occur for $x > 1$" : 'el clasificador falla si $x > 1$'), color: 'var(--viz-8)', kind: 'area' },
             ]}
           />
           </div>
@@ -201,8 +204,8 @@ export default function WeightVariance() {
             endDots={false}
             marker={mu}
             series={[
-              { name: 'predicción e^(−μ²)', points: theo, color: 'var(--ink-2)', dashed: true },
-              { name: 'Kish (mediana de 40)', points: chart, color: 'var(--viz-5)' },
+              { name: (en ? "prediction e^(−μ²)" : 'predicción e^(−μ²)'), points: theo, color: 'var(--ink-2)', dashed: true },
+              { name: (en ? "Kish (median of 40)" : 'Kish (mediana de 40)'), points: chart, color: 'var(--viz-5)' },
             ]}
             x={{ label: 'μ', domain: [0, 3] }}
             y={{ label: 'n_eff / n', log: true, domain: [1e-4, 1] }}
@@ -210,9 +213,9 @@ export default function WeightVariance() {
         </div>
       </div>
       <div style={{ marginTop: '0.4rem', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-        <RichText text="Las 200 estimaciones de $R_T$ (puntos), su media ± una desviación (barra) y el valor verdadero (línea)" />
+        <RichText text={en ? "The 200 estimates of $R_T$ (dots), their mean ± one standard deviation (bar), and the true value (line)" : "Las 200 estimaciones de $R_T$ (puntos), su media ± una desviación (barra) y el valor verdadero (línea)"} />
       </div>
-      <Strip ests={sim.ests} truth={truth} color={color} />
+      <Strip ests={sim.ests} truth={truth} color={color} locale={locale} />
     </Widget>
   );
 }

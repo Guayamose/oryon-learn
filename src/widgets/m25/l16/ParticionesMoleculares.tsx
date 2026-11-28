@@ -8,25 +8,26 @@ const RESULTS = {
 };
 
 /** Muestra los resultados de la celda local de auditoría, no un benchmark GNN. */
-export default function ParticionesMoleculares() {
+export default function ParticionesMoleculares({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [split, setSplit] = useState<Split>('aleatoria');
   const data = RESULTS[split];
-  return <Widget
-    hint="Cambia la partición y compara el solapamiento con el AUC."
+  return <Widget locale={locale}
+    hint={en?"Change the split and compare overlap with AUC.":"Cambia la partición y compara el solapamiento con el AUC."}
     onReset={() => setSplit('aleatoria')}
-    controls={<Segmented label="Partición" value={split} onChange={setSplit} options={[
-      { value: 'aleatoria', label: 'Aleatoria' }, { value: 'andamio', label: 'Andamiaje OGB' },
+    controls={<Segmented label={en?"Split":"Partición"} value={split} onChange={setSplit} options={[
+      { value: 'aleatoria', label: en ? 'Random' : 'Aleatoria' }, { value: 'andamio', label: en ? 'OGB scaffold' : 'Andamiaje OGB' },
     ]} />}
-    readouts={<><Readout label="AUC en test" value={num(data.auc, 4)} /><Readout label="Andamios en train y test" value={String(data.shared)} /><Readout label="Vecino Tanimoto ≥ 0.9 en muestra de 200" value={String(data.similar)} /><Readout label="Par más cercano: filas test / train" value={data.pair} /><Readout label="Tanimoto de ese par" value={num(data.similarity, 4)} /></>}
+    readouts={<><Readout label={en?"Test AUC":"AUC en test"} value={num(data.auc, 4)} /><Readout label={en?"Scaffolds in train and test":"Andamios en train y test"} value={String(data.shared)} /><Readout label={en?"Tanimoto ≥ 0.9 neighbor in sample of 200":"Vecino Tanimoto ≥ 0.9 en muestra de 200"} value={String(data.similar)} /><Readout label={en?"Closest pair: test / train rows":"Par más cercano: filas test / train"} value={data.pair} /><Readout label={en?"Tanimoto of that pair":"Tanimoto de ese par"} value={num(data.similarity, 4)} /></>}
   >
     <div style={{ padding: '1rem 0.5rem', color: 'var(--ink)' }}>
-      <div style={{ fontSize: 'var(--text-sm)', marginBottom: '0.5rem' }}>AUC de regresión logística, una ejecución</div>
+      <div style={{ fontSize: 'var(--text-sm)', marginBottom: '0.5rem' }}>{en?"Logistic regression AUC, one run":"AUC de regresión logística, una ejecución"}</div>
       <div style={{ width: '100%', height: 24, background: 'var(--surface-3)', borderRadius: 4, overflow: 'hidden' }}>
         <div style={{ width: `${data.auc * 100}%`, height: '100%', background: 'var(--viz-1)' }} />
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--text-sm)', marginTop: '0.35rem' }}><span>0</span><span>1</span></div>
       <p style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
-        {data.train} moléculas de entrenamiento y {data.test} de test analizables. Siete moléculas no se pudieron analizar con esta versión de RDKit y se excluyeron. La similitud se mide con huellas finitas, no prueba identidad.
+        {data.train} {en?'parseable training molecules and':'moléculas de entrenamiento y'} {data.test} {en?'test molecules. Seven molecules could not be parsed by this RDKit version and were excluded. Similarity uses finite fingerprints and does not prove identity.':'de test analizables. Siete moléculas no se pudieron analizar con esta versión de RDKit y se excluyeron. La similitud se mide con huellas finitas, no prueba identidad.'}
       </p>
     </div>
   </Widget>;

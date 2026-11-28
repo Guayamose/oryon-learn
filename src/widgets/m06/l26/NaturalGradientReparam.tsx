@@ -64,7 +64,8 @@ function PanelTitle({ text }: { text: string }) {
   );
 }
 
-export default function NaturalGradientReparam() {
+export default function NaturalGradientReparam({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [start, setStart] = useState<Vec2>(START);
   const [etaGd, setEtaGd] = useState(0.05);
   const [etaNg, setEtaNg] = useState(0.05);
@@ -111,7 +112,7 @@ export default function NaturalGradientReparam() {
   const panel = (log: boolean) => {
     const toY = (s: number) => (log ? Math.log(s) : s);
     return (
-      <Plot x={MU} y={log ? LOGS : SIG} equal={false} height={plotH} grid={false} ticks={false} axes={false} margin={{ left: 30, bottom: 22, top: 6, right: 8 }} ariaLabel={log ? 'Trayectorias en coordenadas (μ, log σ)' : 'Trayectorias en coordenadas (μ, σ)'}>
+      <Plot x={MU} y={log ? LOGS : SIG} equal={false} height={plotH} grid={false} ticks={false} axes={false} margin={{ left: 30, bottom: 22, top: 6, right: 8 }} ariaLabel={log ? (en ? "Trajectories in (μ, log σ) coordinates" : 'Trayectorias en coordenadas (μ, log σ)') : (en ? "Trajectories in (μ, σ) coordinates" : 'Trayectorias en coordenadas (μ, σ)')}>
         {mounted && (
           <>
             <Contours f={(x, y) => gaussLoss(x, log ? Math.exp(y) : y)} levels={LEVELS} color="var(--viz-grid)" width={1} resolution={90} />
@@ -134,9 +135,9 @@ export default function NaturalGradientReparam() {
             })}
             <PointMark at={[0, 0]} color="var(--ink)" r={4} hollow />
             {log ? (
-              <Draggable value={[start[0], Math.log(start[1])]} onChange={(q) => setStart([q[0], Math.exp(q[1])])} color="var(--ink-2)" r={6.5} name="punto de partida (log σ)" constrain={(q) => [Math.max(-2.9, Math.min(2.9, q[0])), Math.max(Math.log(0.25), Math.min(Math.log(3.1), q[1]))]} />
+              <Draggable value={[start[0], Math.log(start[1])]} onChange={(q) => setStart([q[0], Math.exp(q[1])])} color="var(--ink-2)" r={6.5} name={en ? "starting point (log σ)" : "punto de partida (log σ)"} constrain={(q) => [Math.max(-2.9, Math.min(2.9, q[0])), Math.max(Math.log(0.25), Math.min(Math.log(3.1), q[1]))]} />
             ) : (
-              <Draggable value={start} onChange={(q) => setStart(q)} color="var(--ink-2)" r={6.5} name="punto de partida" constrain={(q) => [Math.max(-2.9, Math.min(2.9, q[0])), Math.max(0.25, Math.min(3.1, q[1]))]} />
+              <Draggable value={start} onChange={(q) => setStart(q)} color="var(--ink-2)" r={6.5} name={en ? "starting point" : "punto de partida"} constrain={(q) => [Math.max(-2.9, Math.min(2.9, q[0])), Math.max(0.25, Math.min(3.1, q[1]))]} />
             )}
           </>
         )}
@@ -146,6 +147,7 @@ export default function NaturalGradientReparam() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setStart(START);
@@ -155,35 +157,35 @@ export default function NaturalGradientReparam() {
         stepper.setPlaying(false);
         stepper.setStep(K0);
       }}
-      hint="Arrastra el punto de partida en cualquiera de los dos planos. Baja la tasa del natural: sus dos trayectorias se funden en una."
+      hint={en ? "Drag the starting point in either plane. Lower the natural-gradient rate: its two trajectories merge." : "Arrastra el punto de partida en cualquiera de los dos planos. Baja la tasa del natural: sus dos trayectorias se funden en una."}
       controls={
         <>
-          <Slider label="Tasa del gradiente $\eta$" value={etaGd} min={0.005} max={0.12} step={0.005} onChange={setEtaGd} format={(v) => num(v, 3)} color="var(--viz-2)" />
-          <Slider label="Tasa del natural $\eta$" value={etaNg} min={0.005} max={0.4} step={0.005} onChange={setEtaNg} format={(v) => num(v, 3)} color="var(--viz-1)" />
+          <Slider label={en ? "Gradient rate $\\eta$" : "Tasa del gradiente $\eta$"} value={etaGd} min={0.005} max={0.12} step={0.005} onChange={setEtaGd} format={(v) => num(v, 3)} color="var(--viz-2)" />
+          <Slider label={en ? "Natural-gradient rate $\\eta$" : "Tasa del natural $\eta$"} value={etaNg} min={0.005} max={0.4} step={0.005} onChange={setEtaNg} format={(v) => num(v, 3)} color="var(--viz-1)" />
           <Segmented
-            label="Mostrar"
+            label={en ? "Show" : "Mostrar"}
             value={show}
             options={[
-              { value: 'all', label: 'Todas' },
-              { value: 'gd', label: 'Gradiente' },
+              { value: 'all', label: (en ? "All" : 'Todas') },
+              { value: 'gd', label: (en ? "Gradient" : 'Gradiente') },
               { value: 'ng', label: 'Natural' },
             ]}
             onChange={setShow}
           />
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
-            <Player stepper={stepper} label={(s) => `paso ${s}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `${en ? "step" : "paso"} ${s}`} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="KL máxima en el camino entre los dos ordinarios" value={mounted ? fmtKL(klGd) : '…'} color="var(--viz-2)" />
-          <Readout label="KL máxima en el camino entre los dos naturales" value={mounted ? fmtKL(klNg) : '…'} color="var(--viz-1)" emphasis />
-          <Readout label="Pérdida: ordinario en $\sigma$ / en $\log\sigma$" value={mounted ? `${num(gaussLoss(a[0], a[1]), 3)} / ${num(gaussLoss(b[0], b[1]), 3)}` : '…'} />
-          <Readout label="Pérdida: natural en $\sigma$ / en $\log\sigma$" value={mounted ? `${num(gaussLoss(c[0], c[1]), 3)} / ${num(gaussLoss(d[0], d[1]), 3)}` : '…'} />
+          <Readout label={en ? "Maximum KL along the two ordinary paths" : "KL máxima en el camino entre los dos ordinarios"} value={mounted ? fmtKL(klGd) : '…'} color="var(--viz-2)" />
+          <Readout label={en ? "Maximum KL along the two natural paths" : "KL máxima en el camino entre los dos naturales"} value={mounted ? fmtKL(klNg) : '…'} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Loss: ordinary in $\\sigma$ / in $\\log\\sigma$" : "Pérdida: ordinario en $\sigma$ / en $\log\sigma$"} value={mounted ? `${num(gaussLoss(a[0], a[1]), 3)} / ${num(gaussLoss(b[0], b[1]), 3)}` : '…'} />
+          <Readout label={en ? "Loss: natural in $\\sigma$ / in $\\log\\sigma$" : "Pérdida: natural en $\sigma$ / en $\log\sigma$"} value={mounted ? `${num(gaussLoss(c[0], c[1]), 3)} / ${num(gaussLoss(d[0], d[1]), 3)}` : '…'} />
           {broke && (
             <Callout tone="warn">
-              <RichText text="El gradiente ordinario en $(\mu, \sigma)$ ha dado un paso a $\sigma \le 0$ o ha divergido: con $\sigma$ pequeño su gradiente crece como $1/\sigma^3$. Baja su tasa." />
+              <RichText text={en ? "The ordinary gradient in $(\\mu, \\sigma)$ stepped to $\\sigma \\le 0$ or diverged: for small $\\sigma$ its gradient grows as $1/\\sigma^3$. Lower its rate." : "El gradiente ordinario en $(\mu, \sigma)$ ha dado un paso a $\sigma \le 0$ o ha divergido: con $\sigma$ pequeño su gradiente crece como $1/\sigma^3$. Baja su tasa."} />
             </Callout>
           )}
         </>
@@ -191,17 +193,17 @@ export default function NaturalGradientReparam() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Coordenadas $(\mu, \sigma)$" />
+          <PanelTitle text={en ? "Coordinates $(\\mu, \\sigma)$" : "Coordenadas $(\mu, \sigma)$"} />
           {panel(false)}
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Coordenadas $(\mu, \log\sigma)$ (eje vertical logarítmico)" />
+          <PanelTitle text={en ? "Coordinates $(\\mu, \\log\\sigma)$ (logarithmic vertical axis)" : "Coordenadas $(\mu, \log\sigma)$ (eje vertical logarítmico)"} />
           {panel(true)}
         </div>
       </div>
       <div style={{ marginTop: '0.5rem' }}>
-        <PanelTitle text={`Las cuatro gaussianas en el paso ${k} y el objetivo $\\mathcal{N}(0, 1)$`} />
-        <Plot x={[-5, 5]} y={[0, yTop]} equal={false} height={narrow ? 120 : 130} grid={false} ticks={false} axes={false} margin={{ left: 8, bottom: 6, top: 4, right: 8 }} ariaLabel="Densidades en el paso actual">
+        <PanelTitle text={`${en ? "The four Gaussians at step" : "Las cuatro gaussianas en el paso"} ${k} ${en ? "and the target" : "y el objetivo"} $\\mathcal{N}(0, 1)$`} />
+        <Plot x={[-5, 5]} y={[0, yTop]} equal={false} height={narrow ? 120 : 130} grid={false} ticks={false} axes={false} margin={{ left: 8, bottom: 6, top: 4, right: 8 }} ariaLabel={en ? "Densities at the current step" : "Densidades en el paso actual"}>
           {mounted && (
             <>
               <FunctionGraph f={(x) => pdf(x, 0, 1)} color="var(--ink-3)" width={1.5} dashed />
@@ -214,7 +216,7 @@ export default function NaturalGradientReparam() {
         </Plot>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
-        <Legend items={[...RUNS.map((r) => ({ label: NAMES[r], color: COLORS[r], kind: (r === 'ngLog' ? 'dash' : 'line') as 'dash' | 'line' })), { label: 'óptimo $\\mathcal{N}(0, 1)$', color: 'var(--ink)', kind: 'dot' as const }]} />
+        <Legend items={[...RUNS.map((r) => ({ label: en ? NAMES[r].replace("gradiente en", "gradient in").replace("natural en", "natural in") : NAMES[r], color: COLORS[r], kind: (r === 'ngLog' ? 'dash' : 'line') as 'dash' | 'line' })), { label: (en ? "optimum $\\mathcal{N}(0, 1)$" : 'óptimo $\\mathcal{N}(0, 1)$'), color: 'var(--ink)', kind: 'dot' as const }]} />
       </div>
     </Widget>
   );

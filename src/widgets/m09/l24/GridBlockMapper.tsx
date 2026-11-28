@@ -14,7 +14,9 @@ import { occupancy, CC89 } from './lib';
 
 const BLOCK_COLORS = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-7)', 'var(--viz-5)', 'var(--viz-4)', 'var(--viz-6)', 'var(--viz-8)'];
 
-export default function GridBlockMapper() {
+export default function GridBlockMapper({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const limiter = (value: string) => english ? ({ warps: 'warps', bloques: 'blocks', registros: 'registers', 'memoria compartida': 'shared memory' } as Record<string, string>)[value] ?? value : value;
   const [W, setW] = useState(21);
   const [H, setH] = useState(13);
   const [bx, setBx] = useState(8);
@@ -71,40 +73,41 @@ export default function GridBlockMapper() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pincha un píxel para ver qué hilo lo procesa. Prueba bloques de 32 × 1 y de 8 × 8 y colorea por warp: ¿qué píxeles comparten warp?"
+      hint={english ? 'Click a pixel to see which thread processes it. Try 32 × 1 and 8 × 8 blocks and color by warp: which pixels share a warp?' : 'Pincha un píxel para ver qué hilo lo procesa. Prueba bloques de 32 × 1 y de 8 × 8 y colorea por warp: ¿qué píxeles comparten warp?'}
       controls={
         <>
-          <Slider label="Ancho de la imagen" value={W} min={4} max={48} step={1} onChange={(v) => setW(Math.round(v))} format={(v) => `${Math.round(v)} px`} />
-          <Slider label="Alto de la imagen" value={H} min={4} max={32} step={1} onChange={(v) => setH(Math.round(v))} format={(v) => `${Math.round(v)} px`} />
+          <Slider label={english ? 'Image width' : 'Ancho de la imagen'} value={W} min={4} max={48} step={1} onChange={(v) => setW(Math.round(v))} format={(v) => `${Math.round(v)} px`} />
+          <Slider label={english ? 'Image height' : 'Alto de la imagen'} value={H} min={4} max={32} step={1} onChange={(v) => setH(Math.round(v))} format={(v) => `${Math.round(v)} px`} />
           <Segmented label="blockDim.x" value={String(bx)} options={[4, 8, 16, 32].map((v) => ({ value: String(v), label: String(v) }))} onChange={(v) => setBx(Number(v))} />
           <Segmented label="blockDim.y" value={String(by)} options={[1, 2, 4, 8, 16].map((v) => ({ value: String(v), label: String(v) }))} onChange={(v) => setBy(Number(v))} />
           <Segmented
-            label="Colorear por"
+            label={english ? 'Color by' : 'Colorear por'}
             value={colorBy}
             options={[
-              { value: 'block', label: 'Bloque' },
-              { value: 'warp', label: 'Warp dentro del bloque' },
+              { value: 'block', label: english ? 'Block' : 'Bloque' },
+              { value: 'warp', label: english ? 'Warp within block' : 'Warp dentro del bloque' },
             ]}
             onChange={setColorBy}
           />
-          <Slider label="Registros por hilo (para la ocupación)" value={regs} min={16} max={128} step={8} onChange={(v) => setRegs(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+          <Slider label={english ? 'Registers per thread (for occupancy)' : 'Registros por hilo (para la ocupación)'} value={regs} min={16} max={128} step={8} onChange={(v) => setRegs(Math.round(v))} format={(v) => `${Math.round(v)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="gridDim" value={`(${gx}, ${gy})  ·  ${gx * gy} bloques`} />
-          <Readout label="Hilos lanzados" value={`${launched} para ${W * H} píxeles`} />
-          <Readout label="Hilos fuera de la imagen" value={`${wasted} (${pct(wasted / launched, 0)})`} color={wasted ? 'var(--viz-8)' : undefined} />
-          <Readout label={threads % 32 ? `Warps por bloque (el último con ${threads % 32} de 32 hilos)` : 'Warps por bloque'} value={`${occ.warpsPerBlock}`} />
-          <Readout label="Bloques por SM (CC 8.9)" value={`${occ.blocks}`} />
-          <Readout label={`Ocupación (${occ.warps} de ${CC89.maxWarpsPerSM} warps)`} value={pct(occ.occupancy, 0)} emphasis />
-          <Readout label="Lo limita" value={occ.limiter} />
+          <Readout label="gridDim" value={`(${gx}, ${gy})  ·  ${gx * gy} ${english ? 'blocks' : 'bloques'}`} />
+          <Readout label={english ? 'Threads launched' : 'Hilos lanzados'} value={`${launched} ${english ? 'for' : 'para'} ${W * H} ${english ? 'pixels' : 'píxeles'}`} />
+          <Readout label={english ? 'Threads outside the image' : 'Hilos fuera de la imagen'} value={`${wasted} (${pct(wasted / launched, 0)})`} color={wasted ? 'var(--viz-8)' : undefined} />
+          <Readout label={threads % 32 ? (english ? `Warps per block (last has ${threads % 32} of 32 threads)` : `Warps por bloque (el último con ${threads % 32} de 32 hilos)`) : (english ? 'Warps per block' : 'Warps por bloque')} value={`${occ.warpsPerBlock}`} />
+          <Readout label={english ? 'Blocks per SM (CC 8.9)' : 'Bloques por SM (CC 8.9)'} value={`${occ.blocks}`} />
+          <Readout label={english ? `Occupancy (${occ.warps} of ${CC89.maxWarpsPerSM} warps)` : `Ocupación (${occ.warps} de ${CC89.maxWarpsPerSM} warps)`} value={pct(occ.occupancy, 0)} emphasis />
+          <Readout label={english ? 'Limited by' : 'Lo limita'} value={limiter(occ.limiter)} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label="Píxeles de la imagen coloreados por el bloque o el warp que los procesa" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label={english ? 'Image pixels colored by the block or warp processing them' : 'Píxeles de la imagen coloreados por el bloque o el warp que los procesa'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {Array.from({ length: rows }, (_, r) =>
             Array.from({ length: cols }, (_, c) => {
               const inside = c < W && r < H;
@@ -149,9 +152,9 @@ export default function GridBlockMapper() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'imagen', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'frontera de bloque', color: 'var(--ink)', kind: 'line' },
-            { label: 'hilo fuera de la imagen (no hace nada)', color: 'var(--viz-8)', kind: 'dash' },
+            { label: english ? 'image' : 'imagen', color: 'var(--viz-1)', kind: 'line' },
+            { label: english ? 'block boundary' : 'frontera de bloque', color: 'var(--ink)', kind: 'line' },
+            { label: english ? 'thread outside image (does nothing)' : 'hilo fuera de la imagen (no hace nada)', color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
       </div>
@@ -159,10 +162,13 @@ export default function GridBlockMapper() {
         <>
           <LiveTex
             tex={String.raw`(\text{col}, \text{fila}) = (${sbx}\cdot${bx} + ${stx},\ ${sby}\cdot${by} + ${sty}) = (${sc}, ${sr})`}
-            caption={`blockIdx = (${sbx}, ${sby}), threadIdx = (${stx}, ${sty}); dentro del bloque es el hilo ${lin}: warp ${swarp}, carril ${slane}.`}
+            caption={english ? `blockIdx = (${sbx}, ${sby}), threadIdx = (${stx}, ${sty}); within the block it is thread ${lin}: warp ${swarp}, lane ${slane}.` : `blockIdx = (${sbx}, ${sby}), threadIdx = (${stx}, ${sty}); dentro del bloque es el hilo ${lin}: warp ${swarp}, carril ${slane}.`}
           />
           <Callout tone={outside ? 'warn' : 'info'}>
-            {outside
+            {english ? outside
+              ? 'This thread exists because the grid must cover the image with whole blocks, but it lies outside: the check if (col < W && fila < H) prevents it writing outside the array.'
+              : 'Consecutive lanes of a warp run through threadIdx.x, that is, consecutive columns in one row: if the image is stored by rows, their accesses are contiguous.'
+            : outside
               ? `Este hilo existe porque la rejilla tiene que cubrir la imagen con bloques enteros, pero cae fuera: la comprobación if (col < W && fila < H) evita que escriba fuera del array.`
               : `Los carriles consecutivos de un warp recorren threadIdx.x, es decir, columnas consecutivas de una misma fila: si la imagen está guardada por filas, sus accesos son contiguos.`}
           </Callout>

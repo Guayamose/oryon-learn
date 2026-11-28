@@ -1,0 +1,1002 @@
+---
+lesson: m09-l20
+status: completa
+title: "Vectorization in depth: SIMD, memory traffic, recurrences and the BLAS stack"
+summary: "Explore why vectorized code is fast and when it stops being so from the hardware perspective. Building on NumPy's memory model from m00, study SIMD instructions and barriers to their use, memory traffic from expression temporaries, vectorization of seemingly sequential recurrences, and the high-performance GEMM anatomy and BLAS and LAPACK stack beneath NumPy and SciPy."
+objectives:
+  - "Explain SIMD, how many elements AVX2 processes per instruction and what prevents loop vectorization."
+  - "Predict array-expression cost with the roofline model by counting temporary bytes, and reduce it using out=, in-place operations or fusion."
+  - "Vectorize linear recurrences with lfilter, cumulative products or associative scans and compare their stability."
+  - "Describe the loops, packing and microkernel of a Goto-style GEMM and measure performance against peak."
+  - "Choose the appropriate scipy.linalg routine for matrix structure and control BLAS threads."
+---
+
+import SimdLanes from '@/widgets/m09/l20/SimdLanes';
+import TemporariesCounter from '@/widgets/m09/l20/TemporariesCounter';
+import RecurrenceScan from '@/widgets/m09/l20/RecurrenceScan';
+import GotoGemm from '@/widgets/m09/l20/GotoGemm';
+
+## Motivation: the same calculation at very different speeds
+
+You have four arrays of prices and weights and want $a_i b_i + c_i d_i$ for each $i$, then an exponentially weighted moving average (EWMA) of a price series. In a Python loop, every element goes through the interpreter: decoding bytecode, looking up objects, checking types, creating a new `float`. With NumPy, one compiled loop traverses memory. The first cell measures both in your browser.
+
+```python run title="The same calculation, three speeds"
+import time
+import numpy as np
+from scipy.signal import lfilter
+
+def mejor(f, rep=3):
+    """Mejor de rep ejecuciones, en segundos: el mínimo es el estimador menos ruidoso."""
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter()
+        f()
+        ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+rng = np.random.default_rng(0)
+n = 200_000
+a, b, c, d = (rng.random(n) for _ in range(4))
+la, lb, lc, ld = (v.tolist() for v in (a, b, c, d))
+
+t_bucle = mejor(lambda: [la[i] * lb[i] + lc[i] * ld[i] for i in range(n)], rep=2)
+t_numpy = mejor(lambda: a * b + c * d, rep=10)
+print(f"a*b + c*d con n = {n}: bucle {t_bucle * 1e3:.0f} ms, NumPy {t_numpy * 1e3:.2f} ms "
+      f"({t_bucle / t_numpy:.0f} veces más rápido)")
+
+precio = 100 * np.exp(np.cumsum(0.01 * rng.standard_normal(n)))   # paseo aleatorio geométrico
+
+def ewma_bucle(x, alfa):
+    y = np.empty_like(x)
+    y[0] = x[0]
+    for t in range(1, len(x)):
+        y[t] = (1 - alfa) * y[t - 1] + alfa * x[t]
+    return y
+
+def ewma_lfilter(x, alfa):
+    # y_t - (1 - alfa) y_{t-1} = alfa x_t, con y_0 = x_0 metido como estado inicial
+    y, _ = lfilter([alfa], [1.0, -(1 - alfa)], x[1:], zi=[(1 - alfa) * x[0]])
+    return np.concatenate([x[:1], y])
+
+alfa = 0.05
+t_rec = mejor(lambda: ewma_bucle(precio, alfa), rep=2)
+t_lf = mejor(lambda: ewma_lfilter(precio, alfa), rep=10)
+dif = np.max(np.abs(ewma_bucle(precio, alfa) - ewma_lfilter(precio, alfa)))
+print(f"EWMA con n = {n}: bucle {t_rec * 1e3:.0f} ms, lfilter {t_lf * 1e3:.2f} ms "
+      f"({t_rec / t_lf:.0f} veces), diferencia máxima {dif:.1e}")
+```
+
+In our runs, NumPy computes the expression around 50 times faster than the list comprehension, and `lfilter` computes EWMA around 100 times faster than the loop with exactly zero difference, because it performs the same operations in the same order. Neither fast version uses multiple cores or SIMD instructions here: the entire gain comes from moving the loop out of the interpreter.
+
+That is the story you already know from NumPy <Ref to="m00.vectorization">vectorization</Ref>. This lesson begins where it ends, because “vectorized” does not mean “optimal”, and there are three common ways to waste machine capacity even without Python loops:
+
+- **Expressions with temporaries.** `a*b + c*d` traverses memory three times and creates two intermediate arrays. For large arrays time is governed by bytes moved, not operations, and a fused version moves almost half.
+- **Recurrences written as loops.** $y_t = a_t y_{t-1} + x_t$ looks inherently sequential, and the algebraic shortcut that “vectorizes” it overflows float64 after a few thousand steps. Formulations exist that do not overflow and are the same ones used to train linear sequence models in parallel.
+- **Vectorized formulas losing precision.** The Gram-matrix trick for distances turns a calculation into a very fast matrix product and simultaneously catastrophic subtraction.
+
+Underneath are two layers to understand: **SIMD** instructions, which perform eight operations in one, and the **BLAS and LAPACK** stack, what actually executes `A @ B` or `np.linalg.solve`. We finish by opening up a high-performance GEMM to see why it approaches CPU peak when almost nothing else does.
+
+Cells `python run` run in Pyodide in your browser: one thread and NumPy compiled for WebAssembly without SIMD dispatch. Hardware-dependent measurements (multithreaded BLAS, AVX2, DRAM bandwidth) are in the stack section's local lab on the course laptop: an Intel Core i9-14900HX with 8 performance (P) and 16 efficiency (E) cores, 32 threads, 36 MiB L3 and dual-channel DDR5-5600.
+
+## Review: ndarray as a memory access pattern
+
+A NumPy array is a memory block plus a recipe for reading it: the <Ref to="m00.ndarray-memory-model">ndarray memory model</Ref>. Element $(i, j)$ of a 2D array is at address
+
+$$
+\text{base} + i\, s_0 + j\, s_1,
+$$
+
+where $(s_0, s_1)$ are <Ref to="m00.strides">strides</Ref> in bytes. A view changes the recipe, not the data (<Ref to="m00.views-vs-copies">views versus copies</Ref>), and <Ref to="m00.broadcasting-rules">broadcasting</Ref> is a stride of 0: the same datum read many times. In m00 this concerned semantics (do I modify the original?). Here we read it as an **access pattern**, because memory moves in 64-byte lines rather than elements (<Ref to="m09.cache-locality">cache lines and locality</Ref>):
+
+- **Stride equal to element size** (contiguous): each fetched line carries 8 useful float64s, the prefetcher predicts the next and the loop can load whole registers at once. This is the case everything is designed for.
+- **Large stride** (`x[:, ::2]`, `x.T` traversed by rows, a column of a C array): each line provides one or a few useful elements, and in the limit 64 bytes are fetched to use 8. This is the previous lesson's <Ref to="m09.memory-layout">memory layout</Ref>.
+- **Stride 0** (broadcasting): the value stays in a register. Adding a scalar or row to a matrix costs no extra bandwidth.
+- **Advanced indexing** (`x[[0, 2]]`, Boolean masks): this is a copy made with indirect accesses rather than a view. It costs one read pass plus one write pass, and the result is contiguous.
+
+```python run title="Views and strides as access patterns"
+import numpy as np
+
+x = np.arange(12.0).reshape(3, 4)
+vistas = {
+    "x": x,
+    "x.T": x.T,
+    "x[:, ::2]": x[:, ::2],
+    "broadcast de x[0] a 3x4": np.broadcast_to(x[0], (3, 4)),
+    "x[[0, 2]] (indexado avanzado)": x[[0, 2]],
+}
+for nombre, v in vistas.items():
+    print(f"{nombre:30s} forma {str(v.shape):7s} strides {str(v.strides):9s} "
+          f"C-contiguo {str(v.flags['C_CONTIGUOUS']):5s} comparte memoria {np.shares_memory(v, x)}")
+
+# mismo número de elementos sumados, distinto número de líneas de caché tocadas
+z = np.random.default_rng(1).random(8 * 2**20)            # 64 MiB
+m = z.size // 8
+t_cont = t_paso = float("inf")
+for _ in range(15):                  # rondas intercaladas: el ruido afecta a las dos por igual
+    t_cont = min(t_cont, mejor(lambda: z[:m].sum(), rep=1))
+    t_paso = min(t_paso, mejor(lambda: z[::8].sum(), rep=1))
+print(f"\nsuma de {m} float64: contiguos {t_cont * 1e3:.2f} ms, con paso 8 (uno por línea) "
+      f"{t_paso * 1e3:.2f} ms: {t_paso / t_cont:.1f} veces más lento")
+```
+
+The table shows the recipes: `x.T` swaps strides, `x[:, ::2]` doubles the second, broadcast has stride 0 in the first dimension, and only advanced indexing does not share memory. Summing $2^{20}$ float64s at stride 8 is several times slower than summing as many contiguous float64s (2 to 8 times in our runs depending on machine load). It pays twice: touches 8 times more cache lines and the strided loop cannot load whole registers.
+
+## SIMD: one instruction, eight lanes
+
+A modern core does not add one number at a time. It has wide registers and units operating on all their elements at once.
+
+<Definition title="SIMD vectorization">
+A **SIMD** (*single instruction, multiple data*) instruction applies the same operation to $W$ **lanes** of a vector register. On x86-64 with AVX2 there are 16 `ymm` 256-bit registers, or $W = 8$ float32s or $W = 4$ float64s per register. <Concept id="m09.simd-vectorization">SIMD vectorization</Concept> rewrites a loop so each iteration processes $W$ consecutive elements with vector instructions; the compiler does it when it can prove the result does not change, or the programmer manually with *intrinsics*.
+</Definition>
+
+The x86 family has widened registers over time: SSE (128 bits, 1999), AVX (256 bits, 2011), AVX2 (256-bit integers and FMA, 2013), and AVX-512 (512 bits). The i9-14900HX is a hybrid Raptor Lake processor and **does not have AVX-512**: its E-cores do not implement it and Intel also disabled it on P-cores. That is why NumPy in the local lab reports `found: ['X86_V3']`: x86-64-v3, grouping AVX, AVX2 and FMA, rather than v4, which is AVX-512.
+
+The key instruction is **FMA** (*fused multiply-add*): it computes $a \cdot b + c$ with one rounding in one step. A P-core of this CPU has two 256-bit FMA units, so every cycle it can perform
+
+$$
+2 \text{ unidades} \times 8 \text{ carriles} \times 2 \text{ flops} = 32 \text{ flops en float32} \quad (16 \text{ en float64}).
+$$
+
+E-cores execute each 256-bit instruction split into two 128-bit halves, with half the peak per cycle. That factor of 8 (or 16 counting both units) over scalar addition separates a well-compiled loop from one that is not, and explains why float32 delivers twice float64's performance when compute-bound.
+
+### What prevents vectorization
+
+The compiler vectorizes only if the $W$ iterations it will merge do not influence one another. There are five usual obstacles.
+
+1. **Dependencies between iterations.** If iteration $i$ needs what $i - 1$ wrote, lanes cannot work simultaneously. The proposition below makes this precise.
+2. **Branches.** An `if` in the loop cannot “jump” in one lane but not another. The solution, *if-conversion*, computes both branches in all lanes and selects with a **mask**. It works but discards some work.
+3. **Aliasing.** If `y` and `x` can overlap in memory, writing an `y` block can change the next `x` block. C promises this does not happen with `restrict`; NumPy checks at runtime and, if overlap exists, works on a copy.
+4. **Floating-point reductions.** Vectorizing `s += x[i]` requires adding in a different order, and floating-point addition is not associative. A compiler does not do it without explicit permission (`-ffast-math`); NumPy deliberately reorders because its sum is <Ref to="m09.pairwise-summation">pairwise summation</Ref> with blocks of 128 elements and 8 accumulators, which is also more accurate.
+5. **Noncontiguous or indirect accesses.** *Gather* instructions load lanes from arbitrary addresses, but are much slower than a contiguous load.
+
+Alignment, a major concern fifteen years ago, matters less: on current x86 cores an unaligned load costs the same as an aligned one unless it crosses a cache line. Contiguity is what matters.
+
+<Theorem label="Proposition" title="Dependency distance and vector width">
+Let loop `for i in range(n - d): a[i + d] = f(a[i], b[i])` have $d \ge 1$, and let its vector version have width $W$, which at each step **reads** $W$ consecutive elements of `a` and `b`, applies $f$ in $W$ lanes and then **writes** $W$ results. For every $f$ and every input, both versions give the same result if $W \le d$. If $W > d$, some inputs make them differ.
+</Theorem>
+
+<Proof>
+The vector step covering iterations $i_0, \dots, i_0 + W - 1$ reads $a_{i_0}, \dots, a_{i_0 + W - 1}$. In the scalar version, iteration $i$ reads $a_i$ after iteration $i - d$ may have written it. If $W \le d$, every iteration $i - d$ with $i$ in the block satisfies $i - d \le i_0 + W - 1 - d < i_0$: it belongs to an earlier step that already wrote. Thus each lane reads exactly the value the scalar version would read, and induction over steps makes everything match. If $W > d$, iteration $i_0 + d$ is in the same block as $i_0$: the vector version reads old $a_{i_0 + d}$ and scalar reads what $f(a_{i_0}, b_{i_0})$ just wrote. Take $f(u, v) = u + v$, all initial $a_i$ equal to $\alpha$, all $b_i$ equal to $\beta \neq 0$, $i_0 = 0$ and $n > 2d$: scalar writes $a_{2d} = \alpha + 2\beta$ and vector $\alpha + \beta$.
+</Proof>
+
+In particular, a first-order recurrence, $d = 1$, allows no width above 1 as written. It must be reformulated, the subject of the recurrence section.
+
+<Figure title="SIMD lanes" interactive caption="Each cell is an array element, in rows of 8 (32 bytes of float32). Play execution instruction by instruction. In the initial state, with a branch and $n = 21$, observe three things: the two complete vector iterations, the 5-element remainder going to a scalar loop, and square roots computed and discarded (crossed out) in lanes where the condition is false. Set the remainder to “Masked”, change $n$ to 24 and raise the threshold. Finally choose “Dependency”: the loop no longer vectorizes.">
+  <SimdLanes locale="en" client:visible />
+</Figure>
+
+The interactive's model counts loop-body iterations, and ratio $n / (\text{iteraciones})$ is ideal speedup: at most $8$ with 8 lanes, less with a remainder. With a branch, each vector iteration computes square roots in all 8 lanes even though only those satisfying $x > t$ use them: “utilization” falls with the fraction of true conditions. The scalar version wastes no square roots, but pays on each `if` the risk of branch prediction failure, frequent with random data. The next two cells check the proposition and if-conversion in NumPy.
+
+```python run title="Dependencies: when a loop permits lanes"
+import numpy as np
+
+def escalar(a, b, d):
+    """a[i + d] = a[i] + b[i], un elemento detrás de otro."""
+    a = a.copy()
+    for i in range(len(a) - d):
+        a[i + d] = a[i] + b[i]
+    return a
+
+def vectorial(a, b, d, W):
+    """El mismo bucle con registros de W carriles: carga W valores, suma y guarda W."""
+    a = a.copy()
+    for i0 in range(0, len(a) - d, W):
+        i1 = min(i0 + W, len(a) - d)
+        a[i0 + d:i1 + d] = a[i0:i1] + b[i0:i1]   # se lee el bloque entero antes de escribir
+    return a
+
+a0, b0 = np.ones(40), np.arange(1.0, 41.0)
+print("distancia d   W = 4    W = 8")
+for d in (1, 2, 4, 6, 8, 16):
+    ok = [np.array_equal(vectorial(a0, b0, d, W), escalar(a0, b0, d)) for W in (4, 8)]
+    print(f"{d:11d}   {str(ok[0]):6s}   {str(ok[1]):6s}")
+
+v = np.ones(8)
+v[1:] += v[:-1]                 # parece la recurrencia v[i] += v[i-1] ...
+print("\nv[1:] += v[:-1] ->", v)
+print("np.cumsum        ->", np.cumsum(np.ones(8)))
+```
+
+The table confirms the proposition: block execution matches scalar exactly when $W \le d$. The last two lines show NumPy aliasing. `v[1:] += v[:-1]` looks like recurrence $v_i \mathrel{+}= v_{i-1}$, but NumPy detects overlapping input and output, reads everything before writing (vector semantics with infinite $W$), and gives $[1, 2, 2, \dots]$. The actual recurrence is `np.cumsum`, that is, `np.add.accumulate`, a C loop that does not vectorize by lanes.
+
+```python run title="Branches: np.where computes both"
+import numpy as np
+
+x = np.random.default_rng(2).standard_normal(10**6)
+with np.errstate(invalid="ignore"):
+    rama_si = np.sqrt(x)                                       # np.where necesita la rama entera
+    y = np.where(x > 0, rama_si, 0.0)
+print(f"sqrt se calculó en los {x.size} elementos: {np.isnan(rama_si).sum()} NaN que np.where descartó")
+
+y1 = np.where(x > 0, np.sqrt(np.abs(x)), 0.0)                 # las dos ramas, sin avisos
+y2 = np.sqrt(x, out=np.zeros_like(x), where=x > 0)            # máscara: solo donde x > 0
+print("mismo resultado:", np.array_equal(y1, y2))
+t1 = mejor(lambda: np.where(x > 0, np.sqrt(np.abs(x)), 0.0), rep=10)
+t2 = mejor(lambda: np.sqrt(x, out=np.zeros_like(x), where=x > 0), rep=10)
+t3 = mejor(lambda: np.sqrt(np.maximum(x, 0.0)), rep=10)       # sin rama: sqrt(max(x, 0))
+print(f"np.where {t1 * 1e3:.2f} ms, where= {t2 * 1e3:.2f} ms, sqrt(maximum(x, 0)) {t3 * 1e3:.2f} ms")
+```
+
+`np.where(cond, A, B)` is if-conversion: it needs both full arrays `A` and `B`, so it computes the square root even where $x \le 0$ and produces NaNs from the discarded branch. With your machine's NumPy those NaNs trigger an invalid-value `RuntimeWarning`; Pyodide does not deliver the warning because WebAssembly has no floating-point exception flags. The branch is paid for as work. `np.sqrt(x, where=...)` computes only masked elements, and `np.sqrt(np.maximum(x, 0))` removes the branch by transforming data. All three variants take similar time: in such a traversal memory passes, not square roots, dominate.
+
+## Memory traffic of an array expression
+
+A NumPy expression is evaluated operation by operation. `a*b + c*d` is literally:
+
+```python
+t1 = np.multiply(a, b)   # lee a y b, escribe t1
+t2 = np.multiply(c, d)   # lee c y d, escribe t2
+y = np.add(t1, t2)       # lee t1 y t2, escribe y
+```
+
+Each ufunc (<Ref to="m00.ufuncs-reductions">ufuncs and reductions</Ref>) is a full memory traversal, and each intermediate result is a new array of the same size. With $n = 10^8$ float64s, each occupies 800 MB: no cache retains it between passes.
+
+<Definition title="Memory traffic of an expression">
+Let an elementwise expression over arrays of $n$ elements of $s$ bytes, with $v$ distinct variables, be evaluated as $P$ ufuncs where pass $p$ reads $r_p$ array operands and writes one. Its **traffic** in the one-read and one-write-per-access model is
+
+$$
+Q_{\text{temporales}} = s\, n \sum_{p=1}^{P} (r_p + 1), \qquad Q_{\text{fusionada}} = s\, n\, (v + 1),
+$$
+
+where the **fused** version traverses memory once: it reads each variable and writes the result, keeping intermediates in registers. <Concept id="m09.array-expression-traffic">Array-expression memory traffic</Concept> is the difference between them.
+</Definition>
+
+For `a*b + c*d`: $P = 3$ passes, each with $r_p = 2$, and $v = 4$, so $Q = 9sn$ versus $5sn$. With a chain of $k$ binary operations over $k + 1$ distinct variables, the ratio is $3k/(k + 2)$, tending to 3. With a chain over one variable and scalars, such as `((x + 1) * 2 - 3) / 4`, it is $2k / 2 = k$: the fewer variables and more operations, the greater fusion's benefit.
+
+Does traffic matter? It depends on <Ref to="m09.arithmetic-intensity">arithmetic intensity</Ref>. `a*b + c*d` performs 3 flops per element: with temporaries that is $3/72 \approx 0.04$ flops per byte and fused $3/40 = 0.075$. The <Ref to="m09.roofline-model">roofline model</Ref> says attainable performance is $\min(\pi, I \beta)$, with $\pi$ compute peak and $\beta$ bandwidth. This machine's balance point $\pi/\beta$ is a few flops per byte (measured in the local lab), so the expression lies tens of times below it: time is $Q/\beta$ and **operations are free**. Move half the bytes and take half the time.
+
+There are three levers, which should not be confused.
+
+- **`out=` and in-place operations** (`np.multiply(a, b, out=t1)`, `t1 += t2`): they make the **same passes**, so modeled traffic does not change. They avoid requesting new memory. The operating system supplies a hundreds-of-MB temporary in new pages, and the first write to each page causes a page fault and zeroing. Reusing buffers saves that cost, fragmentation and peak memory.
+- **Fusion**: one pass. `numexpr` evaluates the expression in cache-fitting blocks and with multiple threads; Numba, covered in <Ref to="m09-l22">the compiled extensions lesson</Ref>, compiles the fused loop; `torch.compile` does the same with PyTorch graphs (<Ref to="m00.operator-fusion">operator fusion</Ref>). Manually, without compiling, you can **fuse by blocks**: evaluate the expression in chunks of a few hundred KiB so each chunk's temporaries stay in L2.
+- **Smaller types**: if float32 suffices, each pass moves half the bytes and a memory-bound kernel takes half the time. This is the cheapest common error to fix.
+
+<Figure title="Temporaries counter" interactive caption="Enter an array expression. Above, the tree NumPy evaluates: each operation with an array operand is a pass creating a temporary ($t_1, t_2, \dots$, in magenta). Below, bytes moved by NumPy, the out= version (same bytes, zero new memory), and fused version, and time predicted by the model with chosen bandwidth. Try `2*a + 3*b` (constants do not touch memory), `(a - m)/s` and `sqrt(a*a + b*b)` (how many times does the fused version read variable a?). Lower $n$ until everything fits in L3: the DRAM model stops applying.">
+  <TemporariesCounter locale="en" client:visible />
+</Figure>
+
+The interactive defaults to 25 GB/s, roughly the bandwidth **one** core achieves traversing large arrays: `dot` with one thread in the local lab reads 20 to 30 GB/s. Notice the *write-allocate* switch: when writing a line not in cache, the processor normally reads it first to modify it, so each write costs an extra read. Large copies use non-temporal stores that bypass this, so the one-read and one-write-per-access model, used in the definition and previous lesson's STREAM kernels, is a useful convention rather than a law. The **ratio** between strategies is almost always preserved.
+
+```python run title="Expression traffic: temporaries, out= and blocks"
+import numpy as np
+
+n = 4 * 10**6                       # 32 MB por array float64
+rng = np.random.default_rng(3)
+a, b, c, d = (rng.random(n) for _ in range(4))
+t1, t2, r = np.empty(n), np.empty(n), np.empty(n)
+B = 2**14                           # bloque de 128 KiB: cabe en L2
+buf = np.empty(B)
+
+def ingenua():
+    return a * b + c * d            # dos temporales y un resultado nuevos
+
+def con_out():
+    np.multiply(a, b, out=t1)
+    np.multiply(c, d, out=t2)
+    return np.add(t1, t2, out=t1)   # mismas pasadas, sin pedir memoria
+
+def por_bloques():
+    for i in range(0, n, B):
+        s = slice(i, i + B)
+        m = min(B, n - i)
+        np.multiply(a[s], b[s], out=r[s])
+        np.multiply(c[s], d[s], out=buf[:m])
+        np.add(r[s], buf[:m], out=r[s])   # buf y r[s] siguen en caché
+    return r
+
+# ¿memoria o cómputo? El mismo trabajo sobre arrays de 128 KiB, que no salen de la caché
+mc = 2**14
+sa, sb, sc, sd = (v[:mc].copy() for v in (a, b, c, d))
+o1, o2 = np.empty(mc), np.empty(mc)
+def en_cache():
+    for _ in range(n // mc):
+        np.multiply(sa, sb, out=o1)
+        np.multiply(sc, sd, out=o2)
+        np.add(o1, o2, out=o1)
+
+a32, b32, c32, d32 = (v.astype(np.float32) for v in (a, b, c, d))
+def ingenua_f32():
+    return a32 * b32 + c32 * d32
+
+ref = ingenua()
+assert np.allclose(con_out(), ref) and np.allclose(por_bloques(), ref)
+tiempos = {}
+for _ in range(6):                  # rondas intercaladas: el ruido afecta a todas por igual
+    for f in (ingenua, con_out, por_bloques, en_cache, ingenua_f32):
+        tiempos[f.__name__] = min(tiempos.get(f.__name__, 1e9), mejor(f, rep=1))
+bytes_modelo = {"ingenua": 9 * 8 * n, "con_out": 9 * 8 * n, "por_bloques": 5 * 8 * n}
+for k, Q in bytes_modelo.items():
+    print(f"{k:12s} {tiempos[k] * 1e3:6.1f} ms   bytes según el modelo {Q / 1e6:5.0f} MB   "
+          f"{Q / tiempos[k] / 1e9:5.2f} GB/s efectivos")
+print(f"\nmismas operaciones con los datos en caché: {tiempos['en_cache'] * 1e3:.1f} ms "
+      f"({tiempos['en_cache'] / tiempos['con_out']:.0%} del tiempo de con_out)")
+print(f"float32: {tiempos['ingenua_f32'] * 1e3:.1f} ms; float64/float32 = "
+      f"{tiempos['ingenua'] / tiempos['ingenua_f32']:.2f}")
+print("SIMD de este NumPy:", np.show_config(mode="dicts").get("SIMD Extensions", "ninguna"))
+```
+
+In Pyodide figures change considerably across runs and the pattern differs from the model. The `out=` version barely beats naive: WebAssembly reuses its own heap and there are no new OS pages to pay for. The blocked version gains much less than the 1.8 byte ratio. The cache line explains why: the same work with all data in L2 costs a substantial part of `con_out` time (between a third and half in our runs). If time is the sum of compute and a memory part proportional to bytes, removing 4 of every 9 bytes shortens only the latter, as observed. This NumPy has no SIMD (last line) and traverses each array with a scalar WebAssembly loop: its compute roof is so low that the expression is no longer clearly memory-bound, and removing bytes helps little. This is roofline working: the byte model predicts time only for a kernel well below its balance point. In the local AVX2 lab the same expression is memory-bound and the model works.
+
+## Linear recurrences: vectorizing what looks sequential
+
+The exponentially weighted moving average of a price series,
+
+$$
+y_0 = x_0, \qquad y_t = (1 - \alpha)\, y_{t-1} + \alpha\, x_t,
+$$
+
+is time-series <Ref to="m26.simple-exponential-smoothing">simple exponential smoothing</Ref>, and a case of the **first-order linear recurrence**
+
+$$
+y_t = a_t\, y_{t-1} + x_t,
+$$
+
+with $a_t = 1 - \alpha$ and $\tilde x_t = \alpha x_t$ (and $\tilde x_0 = x_0$). IIR filters, AR models, and state updates of linear RNNs and state-space models have this form. Dependency distance is 1, so the previous proposition prohibits vectorizing the loop as written. <Concept id="m09.linear-recurrence-vectorization">Vectorizing linear recurrences</Concept> computes the same sequence without a Python loop or lost accuracy, and there are four paths.
+
+**1. A compiled linear filter.** `scipy.signal.lfilter(b, a, x)` applies an IIR filter with a C loop. With constant coefficients it is exactly the recurrence: same operations in the same order, which is why the first cell had difference 0 from the loop. It parallelizes nothing but removes the interpreter. It works only if coefficients $a_t$ are constant.
+
+**2. Cumulative products.** Unrolling the recurrence, with $P_t = \prod_{s=1}^{t} a_s$,
+
+$$
+y_t = \sum_{s=0}^{t} \Big(\prod_{r=s+1}^{t} a_r\Big) \tilde x_s = P_t \sum_{s=0}^{t} \frac{\tilde x_s}{P_s},
+$$
+
+which are an `cumprod` and an `cumsum`: two vectorized passes. The problem is $1/P_s$. With constant $a_t = a < 1$, $P_s = a^s$ and $1/P_s = a^{-s}$ grows exponentially: it overflows the largest float64 ($1.8 \times 10^{308}$, with logarithm $709.78$) as soon as
+
+$$
+s \,\abs{\ln a} > 709.78, \qquad \text{es decir,} \qquad s > \frac{709.78}{\abs{\ln a}}.
+$$
+
+For $\alpha = 0.5$ this is about 1024 steps; for $\alpha = 0.01$, about 70,600. Before overflow there is already a subtler problem: the sum accumulates terms of very different magnitudes.
+
+**3. The same trick on a logarithmic scale.** With $L_t = \ln P_t = \sum_{s=1}^{t} \ln a_s$ and, if $\tilde x_s > 0$,
+
+$$
+y_t = \exp\Big(L_t + \operatorname{LSE}_{s \le t}\big(\ln \tilde x_s - L_s\big)\Big),
+$$
+
+where $\operatorname{LSE}$ is cumulative log-sum-exp (`np.logaddexp.accumulate`). Nothing overflows now, but the exponent sums two enormous numbers of opposite sign, $L_t \approx -t\abs{\ln a}$ and $\operatorname{LSE}$, approximately $-L_t$, to yield a small result of size $\ln y_t$. This is <Ref to="m09.catastrophic-cancellation">catastrophic cancellation</Ref> in the exponent: each term has absolute error around $u\abs{L_t}$, with $u = 2^{-53}$ unit roundoff, and absolute error $\delta$ in the exponent is relative error $e^{\delta} - 1 \approx \delta$ in $y_t$. Thus
+
+$$
+\frac{\abs{\hat y_t - y_t}}{y_t} \approx u\, \abs{L_t} \approx u\, t\, \abs{\ln a},
+$$
+
+an error **growing linearly with $t$** (with a larger constant as $a$ approaches 1, because other rounding errors matter more). With $10^6$ points and $\alpha = 0.5$ it is $u \cdot 6.9 \times 10^5 \approx 8 \times 10^{-11}$: five orders of magnitude worse than the recurrence. This is the same issue as the <Ref to="m17.log-space-linear-recurrence">log-space linear recurrence</Ref> in gated RNNs.
+
+**4. An associative scan.** The idea is structural rather than algebraic. Each recurrence step is affine function $y \mapsto a_t y + x_t$, represented by pair $(a_t, x_t)$. Applying $(a_1, x_1)$ first and $(a_2, x_2)$ afterward gives $y \mapsto a_2(a_1 y + x_1) + x_2$, that is, the pair
+
+$$
+(a_1, x_1) \circ (a_2, x_2) = (a_2 a_1,\; a_2 x_1 + x_2).
+$$
+
+<Theorem title="The linear recurrence is a scan">
+Operation $\circ$ on $\R^2$ is associative and has identity $(1, 0)$. If $(A_t, X_t) = (a_0, x_0) \circ (a_1, x_1) \circ \cdots \circ (a_t, x_t)$, the solution of $y_t = a_t y_{t-1} + x_t$ with $y_{-1} = 0$ is $y_t = X_t$. Consequently all $y_t$ are obtained with a <Ref to="m08.parallel-prefix-scan">parallel scan</Ref> of depth $\lceil \log_2 n \rceil$.
+</Theorem>
+
+<Proof>
+Associativity is that of function composition: pair $(a_i, x_i)$ represents affine map $g_i(y) = a_i y + x_i$, and $(a_1, x_1) \circ (a_2, x_2)$ represents $y \mapsto g_2(g_1(y))$, “first $g_1$, then $g_2$”. Function composition is associative. It can also be checked by hand: both groupings of three pairs give $(a_3 a_2 a_1,\; a_3 a_2 x_1 + a_3 x_2 + x_3)$. Pair $(1, 0)$ is identity. By induction, $(A_t, X_t)$ is the map “perform steps $0, \dots, t$”, and evaluated at $y_{-1} = 0$ gives $A_t \cdot 0 + X_t = X_t = y_t$. Any associative operator admits m08's <Ref to="m08.scan-associative-operators">associative-operator scan</Ref> algorithms with the stated depth.
+</Proof>
+
+The easiest scan to vectorize is **Hillis–Steele**: at level $\ell = 1, 2, \dots$, each position $t \ge k = 2^{\ell - 1}$ combines with $t - k$, all at once:
+
+$$
+X_t \leftarrow A_t X_{t-k} + X_t, \qquad A_t \leftarrow A_t A_{t-k}.
+$$
+
+After level $\ell$, position $t$ summarizes steps $\max(0, t - 2^\ell + 1), \dots, t$, so after $\lceil\log_2 n\rceil$ levels everything is final. Each level is **one** vectorized operation over shifted slices. The price is work: level $\ell$ performs $n - 2^{\ell-1}$ combinations, $n \lceil \log_2 n\rceil - (2^{\lceil \log_2 n \rceil} - 1)$ in total, versus the recurrence's $n - 1$. **Blelloch** scan, with an up-sweep and down-sweep over a tree, performs only $2(n - 1)$ combinations at depth $2\log_2 n$; it is used on GPU, where total work matters.
+
+For EWMA with constant $a_t = a$, everything is simpler: after level $\ell$, $A_t = a^{2^\ell}$ for every $t \ge 2^\ell$, a scalar.
+
+<Theorem title="Inverse by doubling">
+Let $\mat{S} \in \R^{n \times n}$ be the shift ($(\mat{S}\vb{x})_t = x_{t-1}$, $(\mat{S}\vb{x})_0 = 0$) and $m$ such that $2^m \ge n$. Then
+
+$$
+(\mat{I} - a\mat{S})^{-1} = \prod_{j=0}^{m-1}\big(\mat{I} + a^{2^j}\mat{S}^{2^j}\big).
+$$
+</Theorem>
+
+The recurrence in matrix form is $(\mat{I} - a\mat{S})\vb{y} = \tilde{\vb{x}}$, so the theorem gives an algorithm: apply the $m$ factors to $\tilde{\vb{x}}$, each with one instruction, `y[k:] += a**k * y[:-k]` for $k = 1, 2, 4, \dots$ After factor $j$, the weight of $\tilde x_{t-i}$ in $y_t$ is $a^i$ for every $i < 2^{j+1}$. Since $a^{2^j}$ becomes tiny quickly, one can stop when nothing changes in float64: with $a = 0.5$ 6 passes suffice for $a^{2^j} < 10^{-17}$, and with $a = 0.9999$, 19 (if the series has at least $2^{18}$ points). You reconstruct the proof (a one-line telescoping product) in a guided exercise. The key is that **only powers $a^k \le 1$ appear**: nothing can overflow, and rounding errors are those of a bounded-weight sum.
+
+<Figure title="A recurrence as a scan" interactive caption="Above, Hillis–Steele scan on pairs $(a_t, x_t)$: advance level by level and watch each diagonal arrow combine two summaries and how, after level $\ell$, the first $2^\ell$ outputs are final (aquamarine). Depth falls from $n - 1$ chained steps to $\log_2 n$ levels. Below, computed live in float64 with constant $a_t = a$ and positive prices: relative difference between trick $y_t = e^{L_t}\sum_s x_s e^{-L_s}$ and the recurrence grows with $t$, following prediction $u\abs{L_t}$, until $e^{-L_t}$ overflows (vertical line). The scan remains at rounding level. Lower $a$ toward 0.5 and watch overflow approach.">
+  <RecurrenceScan locale="en" client:visible />
+</Figure>
+
+The next cell compares the four methods on the first cell's price-series EWMA.
+
+```python run title="Four ways to compute an EWMA"
+import numpy as np
+
+def ewma_cumprod(x, alfa):
+    """y_t = a^t [x_0 + sum_s alfa x_s / a^s]: productos acumulados sin proteger."""
+    a = 1 - alfa
+    xt = alfa * x
+    xt[0] = x[0]
+    P = a ** np.arange(len(x))
+    with np.errstate(all="ignore"):
+        return P * np.cumsum(xt / P)
+
+def ewma_log(x, alfa):
+    """El mismo truco en escala logarítmica, con logaddexp.accumulate (x > 0)."""
+    a = 1 - alfa
+    xt = alfa * x
+    xt[0] = x[0]
+    L = np.arange(len(x)) * np.log(a)                         # log a^t
+    return np.exp(L + np.logaddexp.accumulate(np.log(xt) - L))
+
+def ewma_duplicando(x, alfa, tol=1e-17):
+    """Scan por duplicación: tras la pasada j, y_t acumula los pesos a^k con k < 2^(j+1)."""
+    a = 1 - alfa
+    y = alfa * x
+    y[0] = x[0]
+    k, w = 1, a                                               # w = a^k
+    while k < len(y) and w > tol:
+        y[k:] += w * y[:-k]                                   # el lado derecho se evalúa antes
+        k, w = 2 * k, w * w
+    return y
+
+n = 200_000
+x = precio[:n]
+print(f"{'alfa':>6s} {'método':>12s} {'error relativo máx.':>20s} {'primer no finito':>17s} {'tiempo':>9s}")
+for alfa in (1e-4, 0.01, 0.1, 0.5):
+    ref = ewma_bucle(x, alfa) if alfa == 0.01 else ewma_lfilter(x, alfa)
+    for nombre, f in (("lfilter", ewma_lfilter), ("cumprod", ewma_cumprod),
+                      ("log", ewma_log), ("duplicando", ewma_duplicando)):
+        t = mejor(lambda: f(x, alfa), rep=3)
+        y = f(x, alfa)
+        malos = np.flatnonzero(~np.isfinite(y))
+        err = np.max(np.abs(y - ref) / ref) if malos.size == 0 else np.nan
+        print(f"{alfa:6g} {nombre:>12s} {err:20.1e} {(malos[0] if malos.size else '-'):>17} {t * 1e3:7.1f} ms")
+```
+
+Results match the analysis. `lfilter` matches the recurrence to the last bit. Cumulative products work with $\alpha = 10^{-4}$ because $a^{-t} = 0.9999^{-200000} \approx 5 \times 10^{8}$ does not overflow, but give nonfinite values from $t = 70299$, $6688$ and $1018$ for $\alpha = 0.01$, $0.1$ and $0.5$: a few steps before $709.78/\abs{\ln a}$ (70 625, 6 737 and 1 024), because prices are around 100 and the cumulative sum exceeds $1.8 \times 10^{308}$ somewhat before $a^{-t}$. The log version never overflows, but its error grows with $\abs{L_t}$, which at the series end is $2 \times 10^5 \abs{\ln a}$: $1.8 \times 10^{-12}$, $1.1 \times 10^{-11}$ and $3.9 \times 10^{-11}$, versus $u\abs{L_t} \approx 2 \times 10^{-13}$, $2 \times 10^{-12}$ and $1.5 \times 10^{-11}$. Doubling scan remains at $10^{-15}$ except with $\alpha = 10^{-4}$, where weights are close to 1 and its 18 passes accumulate rounding to $2.4 \times 10^{-13}$, and in Pyodide it is faster than cumulative products and the log trick.
+
+With variable coefficients, as in gated linear RNNs, `lfilter` no longer works and scan is the tool. The cell uses gates $a_t = \sigma(z_t) \in (0, 1)$ with $z_t \sim \Normal(2, 1)$.
+
+```python run title="An associative scan with variable coefficients"
+import numpy as np
+
+def scan_afin(A, X):
+    """Hillis-Steele sobre pares (a, x): devuelve los y_t de y_t = a_t y_{t-1} + x_t con y_{-1} = 0."""
+    A, X = A.astype(float), X.astype(float)
+    k, pasadas = 1, 0
+    while k < len(X):
+        X[k:] = A[k:] * X[:-k] + X[k:]      # (A_izq, X_izq) ∘ (A, X) = (A·A_izq, A·X_izq + X)
+        A[k:] = A[k:] * A[:-k]
+        k, pasadas = 2 * k, pasadas + 1
+    return X, pasadas
+
+def recurrencia(A, X):
+    y, out = 0.0, np.empty(len(X))
+    for t in range(len(X)):
+        y = A[t] * y + X[t]
+        out[t] = y
+    return out
+
+rng = np.random.default_rng(4)
+T = 50_000
+A = 1 / (1 + np.exp(-rng.normal(2.0, 1.0, T)))      # puertas en (0, 1), como en una RNN lineal
+X = rng.standard_normal(T)
+y_ref = recurrencia(A, X)
+y_scan, pasadas = scan_afin(A, X)
+print(f"T = {T}: {pasadas} pasadas, error máximo del scan {np.max(np.abs(y_scan - y_ref)):.1e}")
+print(f"tiempo: recurrencia {mejor(lambda: recurrencia(A, X), 1) * 1e3:.0f} ms, "
+      f"scan {mejor(lambda: scan_afin(A, X), 3) * 1e3:.1f} ms")
+
+# el truco logarítmico con a_t variables: y_t = e^{L_t} sum_s x_s e^{-L_s}, L_t = sum log a_s
+L = np.cumsum(np.log(A))
+with np.errstate(all="ignore"):
+    y_log = np.exp(L) * np.cumsum(X * np.exp(-L))
+malos = np.flatnonzero(~np.isfinite(y_log))
+print(f"truco logarítmico: L_t baja hasta {L[-1]:.0f}; primer valor no finito en t = {malos[0]}, "
+      f"donde L_t = {L[malos[0]]:.1f}")
+bien = np.arange(malos[0])
+err = np.abs(y_log[bien] - y_ref[bien]) / np.maximum(np.abs(y_ref[bien]), 1e-300)
+print(f"antes de romperse, error relativo mediano {np.median(err[:100]):.1e} en t < 100 "
+      f"y {np.median(err[-100:]):.1e} justo antes")
+```
+
+The scan needs 16 passes for $T = 50000$ and matches the recurrence to $3 \times 10^{-15}$. Even with extra work $n\log_2 n$, in Pyodide it is clearly faster than the loop (1.7 to 3 times in our runs), because each pass is vectorized. The log trick breaks at $t = 3864$, just when $L_t$ crosses $-709.7$: $e^{-L_t}$ overflows. Before breaking, error rises from $5 \times 10^{-16}$ at the start to $4.6 \times 10^{-14}$ at the end, order $u\abs{L_t} \approx 7.9 \times 10^{-14}$ predicted by the analysis.
+
+<Connection>
+This mechanism trains linear sequence models in parallel. [Martin and Cundy (2018)](https://arxiv.org/abs/1709.04057) showed that RNNs with only linear sequential dependencies parallelize over sequence length with a scan, sped training and inference of several architectures up to 9 times, and trained an LSTM variant with a million-step dependency. Selective SSMs such as Mamba use a hardware-adapted associative scan: see <Ref to="m18.linear-recurrence-associative-scan">linear recurrence as associative scan</Ref> in transformers and sequence architectures.
+</Connection>
+
+## Vectorizing without losing accuracy: pairwise distances
+
+To calculate distances between $n$ points $\vb{x}_i$ and $m$ points $\vb{y}_j$ in $\R^d$, the direct broadcasting form, `((X[:, None] - Y[None]) ** 2).sum(-1)`, creates a temporary of $n \times m \times d$ elements. The fast form uses
+
+$$
+\norm{\vb{x} - \vb{y}}^2 = \norm{\vb{x}}^2 + \norm{\vb{y}}^2 - 2\,\vb{x}\T\vb{y},
+$$
+
+with which the whole matrix is two norm vectors plus a matrix product, $-2\mat{X}\mat{Y}\T$: a GEMM, the fastest operation in the stack, as you will soon see. This is what scikit-learn and almost all implementations of $k$ neighbors or $k$-means do.
+
+The price is subtraction. If $\vb{x}$ and $\vb{y}$ are close to each other but far from the origin, $\norm{\vb{x}}^2 + \norm{\vb{y}}^2$ and $2\vb{x}\T\vb{y}$ are two nearly equal large numbers. Each is computed with error around $u(\norm{\vb{x}}^2 + \norm{\vb{y}}^2)$ (plus a factor of order $d$ in the worst case), and subtraction retains that entire error:
+
+$$
+\frac{\abs{\widehat{d^2} - d^2}}{d^2} \lesssim c\, u\, \frac{\norm{\vb{x}}^2 + \norm{\vb{y}}^2}{\norm{\vb{x} - \vb{y}}^2}.
+$$
+
+When the ratio exceeds $1/u$, the result is noise and may be negative: square root returns NaN. The `sklearn.metrics.pairwise.euclidean_distances` documentation warns that the formula may suffer catastrophic cancellation and is therefore not the most accurate way to compute it.
+
+```python run title="Pairwise distances and cancellation"
+import numpy as np
+from scipy.spatial.distance import cdist
+
+def dist2_gram(X, Y):
+    """||x||^2 + ||y||^2 - 2 x·y: un GEMM y dos sumas."""
+    return (X * X).sum(1)[:, None] + (Y * Y).sum(1)[None, :] - 2 * X @ Y.T
+
+rng = np.random.default_rng(5)
+print(f"{'desplazamiento':>14s} {'negativas':>9s} {'mínimo':>10s} {'error rel. mediano':>19s} {'centrado':>9s}")
+for off in (0.0, 1e2, 1e4, 1e6):
+    X = rng.standard_normal((300, 3)) + off
+    Y = X[:200] + 1e-3 * rng.standard_normal((200, 3))      # vecinos muy cercanos
+    D = dist2_gram(X, Y)
+    ref = cdist(X, Y, "sqeuclidean")                          # diferencias directas
+    i = np.arange(200)
+    rel = np.abs(D[i, i] - ref[i, i]) / ref[i, i]
+    mu = X.mean(0)
+    Dc = dist2_gram(X - mu, Y - mu)
+    relc = np.abs(Dc[i, i] - ref[i, i]) / ref[i, i]
+    print(f"{off:14g} {np.sum(D < 0):9d} {D.min():10.1e} {np.median(rel):19.1e} {np.median(relc):9.1e}")
+```
+
+With points near the origin, the Gram formula has relative error $10^{-10}$ on these very small distances ($d^2 \approx 3 \times 10^{-6}$ versus $\norm{\vb{x}}^2 \approx 3$): the bound's ratio is about $2 \times 10^6$ and multiplying by $u$ gives $2 \times 10^{-10}$. Each 100-fold offset multiplies the ratio and error by $10^4$: $10^{-6}$ with $100$, $2 \times 10^{-2}$ with $10^4$ and pure noise with $10^6$, including 19 negative distances. Centering brings error back to $10^{-10}$ in every case.
+
+Corrections, from cheapest to most expensive:
+
+- **Clip at 0** (`np.maximum(D, 0)`) avoids NaNs but does not fix small values, still noise. scikit-learn always does this and also zeros the diagonal when $\mat{X}$ is $\mat{Y}$.
+- **Center** data by subtracting the mean before GEMM. Distances do not change and norms become of order data dispersion. It is free and, as the last column shows, restores almost all accuracy.
+- **Accumulate in higher precision**: scikit-learn computes in float64 blocks for float32 data because in float32 the problem appears at much smaller offsets.
+- **Recompute directly** distances below a relative threshold with explicit differences, or use `scipy.spatial.distance.cdist`, which always works with differences.
+
+## Anatomy of a high-performance GEMM
+
+Matrix multiplication $\mat{C} \mathrel{+}= \mat{A}\mat{B}$ (GEMM, *general matrix multiply*) with $\mat{A} \in \R^{m \times k}$ and $\mat{B} \in \R^{k \times n}$ performs $2mnk$ flops on $mk + kn + 2mn$ data. With $m = n = k = N$, ideal intensity is on the order of $N$ flops per datum: unlike everything above, it **can** be compute-bound. Achieving that depends on reusing each datum many times while near compute units, and the previous lesson showed the principle with <Ref to="m09.loop-tiling">tiling</Ref>. Real libraries apply it to every hierarchy level at once.
+
+<Definition title="Anatomy of a Goto-style GEMM">
+The algorithm of [Goto and van de Geijn (2008)](https://doi.org/10.1145/1356052.1356053), reformulated by BLIS as five loops around a microkernel, is:
+
+```
+for jc in 0, nc, 2nc, ...            # bucle 5: columnas de B y C
+  for pc in 0, kc, 2kc, ...          # bucle 4: rebanada de la dimensión k
+    B~ = empaquetar B[pc:pc+kc, jc:jc+nc]        # kc x nc, vive en L3
+    for ic in 0, mc, 2mc, ...        # bucle 3: filas de A y C
+      A~ = empaquetar A[ic:ic+mc, pc:pc+kc]      # mc x kc, vive en L2
+      for jr in 0, nr, 2nr, ...      # bucle 2: microtira de B~ (kc x nr), vive en L1
+        for ir in 0, mr, 2mr, ...    # bucle 1: microtira de A~ (mr x kc)
+          micronúcleo: C[ir:ir+mr, jr:jr+nr] += A~[ir, :] B~[:, jr]   # mr x nr en registros
+```
+
+The <Concept id="m09.gemm-anatomy">anatomy of a high-performance GEMM</Concept> consists of choosing $n_c, k_c, m_c$ so each packed block fits its cache level and $m_r \times n_r$ so the $\mat{C}$ tile fits in registers.
+</Definition>
+
+Each piece addresses a specific problem.
+
+- **The microkernel** keeps an $m_r \times n_r$ tile of $\mat{C}$ in registers for $k_c$ steps. At each $p$ step it loads a column of $\tilde{\mat{A}}$ ($m_r$ numbers, broadcast individually to a register) and a row of $\tilde{\mat{B}}$ ($n_r$ numbers, $n_r/W$ registers), and performs $m_r n_r / W$ FMA instructions: a rank-1 update. Data are reused $n_r$ and $m_r$ times without leaving registers.
+- **Why $6 \times 16$ in float32 with AVX2.** Accumulators occupy $m_r n_r / W$ registers, the row of $\tilde{\mat{B}}$ another $n_r / W$, and broadcast of $\tilde{\mat{A}}$ at least one, with only 16 available. An FMA also takes around 4 cycles to produce its result and two issue per cycle, so at least $4 \times 2 = 8$ **independent** FMAs must be in flight to keep units busy (Little's law: concurrency = latency × throughput). This is the analytic criterion of [Low et al. (2016)](https://doi.org/10.1145/2925987): $m_r n_r / W \ge$ latency × units. BLIS kernels for Haswell, the generation introducing AVX2 and FMA, are exactly $6 \times 16$ in float32 and $6 \times 8$ in float64.
+- **Packing** copies blocks into contiguous buffers in exactly the order the microkernel reads them. It costs one data pass but turns strided accesses to a large matrix into contiguous, aligned traversals without associativity conflicts or TLB misses, amortized by subsequent reuse.
+- **$k_c$** sets how long each $\mat{C}$ tile stays in registers: the larger it is, the more loading and storing $\mat{C}$ is amortized. Its limit is fitting the $\tilde{\mat{B}}$ micro-panel, $k_c \times n_r$, into L1 along with circulating data. **$m_c$** makes $\tilde{\mat{A}}$ fit L2 and **$n_c$** makes $\tilde{\mat{B}}$ fit L3. Goto's central observation was that the $\mat{A}$ block should live in L2, not L1, which is too small.
+
+<Theorem label="Proposition" title="Goto algorithm main-memory traffic">
+If packed blocks reside in their caches as described, the algorithm reads each element of $\mat{B}$ from main memory once, each element of $\mat{A}$ $\lceil n / n_c \rceil$ times, and reads and writes each element of $\mat{C}$ $\lceil k / k_c \rceil$ times.
+</Theorem>
+
+<Proof>
+$\mat{B}$ is read only during packing, and each block $(p_c, j_c)$ is packed once because the two outer loops visit each pair once. $\mat{A}$ is packed inside loop 3, executed for each pair $(j_c, p_c)$: block $(i_c, p_c)$ of $\mat{A}$ is packed once per $j_c$, or $\lceil n/n_c \rceil$ times. Each $\mat{C}$ tile is loaded into registers and stored once per corresponding microkernel execution, occurring once per $p_c$: $\lceil k/k_c \rceil$ times. Everything else is read from packed buffers, assumed cached.
+</Proof>
+
+The “Goto in miniature” cell below implements the five loops with packing and counts reads: they match the proposition. With $N = 4096$ in float32 and the interactive's block rules, $\mat{C}$ is reread 11 times, yet intensity is about 85 flops per byte, far above balance: GEMM is compute-bound, the desired result.
+
+<Figure title="High-performance GEMM loops" interactive caption="$\mat{B}$ above, $\mat{A}$ on the left and $\mat{C}$ lower right, to scale. Choose a loop to advance and play it: loop 4 shows each $k$ slice packing a new $\tilde{\mat{B}}$ panel (aquamarine, L3) and $\mat{C}$ darkening as it receives another contribution, meaning another read and write; loop 3 shows $\tilde{\mat{A}}$ blocks (orange, L2); loops 2 and 1 show the L1 micro-panel (purple) and register tile (magenta). Below is the microkernel with its registers. Shrink L1 or L2 and see $k_c$ and $m_c$ fall and rereads of $\mat{C}$ rise.">
+  <GotoGemm locale="en" client:visible />
+</Figure>
+
+The interactive's size rules are an explicit simplified model: the $\tilde{\mat{B}}$ micro-panel occupies half L1, $\tilde{\mat{A}}$ half L2 and $\tilde{\mat{B}}$ half L3. With 48 KiB L1, 2 MiB L2 and 36 MiB L3 in float32 this gives $k_c = 384$, $m_c = 678$ and $n_c = 12288$. Real libraries tune more finely (associativity, TLB, L3 sharing between cores and loop 3 or 5 distributed among threads), but this is the structure, and Low et al.'s analytic model reproduces sizes formerly found by blind search using rules like these.
+
+```python run title="Goto in miniature: five loops with packing"
+import numpy as np
+
+def gemm_goto(A, B, mc, kc, nc, mr, nr):
+    """C = A B con los bucles de Goto y BLIS. Cuenta las lecturas de A, B y C en 'memoria principal'."""
+    m, k = A.shape
+    n = B.shape[1]
+    C = np.zeros((m, n))
+    lect = {"A": 0, "B": 0, "C": 0}
+    for jc in range(0, n, nc):                          # bucle 5: panel de columnas de B y C
+        for pc in range(0, k, kc):                      # bucle 4: rebanada de k
+            Bp = B[pc:pc + kc, jc:jc + nc].copy()       # empaquetar B~ (kc x nc): vive en L3
+            lect["B"] += Bp.size
+            for ic in range(0, m, mc):                  # bucle 3: bloque de filas de A
+                Ap = A[ic:ic + mc, pc:pc + kc].copy()   # empaquetar A~ (mc x kc): vive en L2
+                lect["A"] += Ap.size
+                for jr in range(0, Bp.shape[1], nr):    # bucle 2: microtira de B~ (kc x nr): L1
+                    for ir in range(0, Ap.shape[0], mr):    # bucle 1: microtira de A~ (mr x kc)
+                        c = C[ic + ir:ic + ir + mr, jc + jr:jc + jr + nr]
+                        lect["C"] += c.size
+                        acc = c.copy()                  # la tesela de C, en registros
+                        a, bb = Ap[ir:ir + mr], Bp[:, jr:jr + nr]
+                        for p in range(a.shape[1]):     # micronúcleo: kc actualizaciones de rango 1
+                            acc += np.outer(a[:, p], bb[p])
+                        C[ic + ir:ic + ir + mr, jc + jr:jc + jr + nr] = acc
+    return C, lect
+
+rng = np.random.default_rng(6)
+m = n = k = 96
+A, B = rng.standard_normal((m, k)), rng.standard_normal((k, n))
+mc, kc, nc, mr, nr = 24, 32, 48, 6, 8
+C, lect = gemm_goto(A, B, mc, kc, nc, mr, nr)
+print("error frente a A @ B:", np.max(np.abs(C - A @ B)))
+cd = lambda p, q: -(-p // q)
+pred = {"A": m * k * cd(n, nc), "B": k * n, "C": m * n * cd(k, kc)}
+for M in "ABC":
+    print(f"{M}: {lect[M]} lecturas = {lect[M] / (A.size if M == 'A' else B.size if M == 'B' else C.size):.0f} "
+          f"por elemento (modelo: {pred[M]})")
+```
+
+[BLIS (Van Zee and van de Geijn, 2015)](https://doi.org/10.1145/2764454) went further: it wrote the five loops and packing in portable C, leaving the microkernel as the only architecture-specific assembly piece. Porting a complete level-3 BLAS to a new processor thus reduces to writing dozens of assembly lines and choosing five numbers.
+
+## The stack: BLAS, LAPACK and what lies beneath NumPy
+
+When you write `A @ B` or `np.linalg.solve(A, b)`, NumPy does not multiply or factor anything itself: it calls a BLAS or LAPACK library.
+
+<Definition title="BLAS, LAPACK and the SciPy stack">
+**BLAS** (*Basic Linear Algebra Subprograms*) is a standard interface in three levels: level 1, vector–vector (`dot`, `axpy`: $\bigO(n)$ flops on $\bigO(n)$ data); level 2, matrix–vector (`gemv`, `trsv`: $\bigO(n^2)$ on $\bigO(n^2)$); and level 3, matrix–matrix (`gemm`, `trsm`, `syrk`: $\bigO(n^3)$ on $\bigO(n^2)$). **LAPACK** implements factorizations (LU, Cholesky, QR, eigenvalues, SVD) over BLAS using blocked algorithms sending almost all work to level 3. The <Concept id="m09.blas-lapack-stack">SciPy BLAS and LAPACK stack</Concept> is the chain of NumPy and SciPy, their LAPACK wrappers and a concrete BLAS implementation: OpenBLAS (successor to GotoBLAS2), Intel MKL, BLIS or Apple Accelerate.
+</Definition>
+
+The division into levels is by arithmetic intensity. In float64:
+
+| Level | Operation | Flops | Bytes (each datum once) | Intensity |
+|---|---|---|---|---|
+| 1 | `dot` de longitud $n$ | $2n$ | $16n$ | $1/8$ |
+| 2 | `gemv` $n \times n$ | $2n^2$ | $8n^2$ | $1/4$ |
+| 3 | `gemm` $n \times n$ | $2n^3$ | $24n^2$ | $n/12$ |
+
+Levels 1 and 2 remain in the roofline's memory region **at any size**: multiplying threads helps only while one core cannot saturate bandwidth alone. Only level 3 has enough intensity to approach peak, so LAPACK is written to send it almost all work: blocked LU (`getrf`) performs almost all $2n^3/3$ flops (<Ref to="m09.flop-count">flop count</Ref>) in calls to `gemm` and `trsm`.
+
+The local lab inspects the installed stack, measures all three levels with one and all threads, compares strategies for `a*b + c*d` and solve routines. It measures the minimum of interleaved repetitions, as in m00's <Ref to="m00.benchmarking-methodology">benchmarking methodology</Ref>: the laptop is shared and exact numbers change between runs, so focus on ratios. At the end of the second part it plots all three levels on a roofline with roofs measured in the cell. `numexpr` does not come with NumPy: if installed (`pip install numexpr`), the cell measures it; otherwise Numba, studied in lesson 22, represents fusion.
+
+```python run runtime=local title="Inside the BLAS and LAPACK stack"
+import time
+import numpy as np
+import scipy
+import scipy.linalg as sla
+import matplotlib.pyplot as plt
+from threadpoolctl import threadpool_info, threadpool_limits
+
+def mejor(f, rep=5):
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter()
+        f()
+        ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+def carrera(fs, rondas=5):
+    """Mínimo de cada función en rondas intercaladas: el ruido de la máquina afecta a todas por igual."""
+    T = {k: float("inf") for k in fs}
+    for _ in range(rondas):
+        for k, f in fs.items():
+            T[k] = min(T[k], mejor(f, 1))
+    return T
+
+rng = np.random.default_rng(0)
+
+# 1. Qué hay debajo de NumPy y SciPy
+cfg = np.show_config(mode="dicts")
+print(f"NumPy {np.__version__}, SciPy {scipy.__version__}")
+print("BLAS de NumPy:", cfg["Build Dependencies"]["blas"]["name"], "| SIMD:", cfg["SIMD Extensions"])
+for lib in threadpool_info():
+    print(f"  {lib['user_api']}: {lib['internal_api']} {lib['version']}, núcleos {lib.get('architecture')}, "
+          f"{lib['num_threads']} hilos, {lib['filepath'].split('site-packages')[-1]}")
+H = threadpool_info()[0]["num_threads"]
+
+# 2. Los niveles de BLAS en GFLOP/s, con 1 hilo y con todos
+casos = [
+    ("dot    n = 10^7", lambda: (rng.random(10**7), rng.random(10**7)), 2 * 10**7, 16 * 10**7),
+    ("gemv   n = 4096", lambda: (rng.random((4096, 4096)), rng.random(4096)), 2 * 4096**2, 8 * 4096**2),
+    ("gemm   n = 256", lambda: (rng.random((256, 256)), rng.random((256, 256))), 2 * 256**3, 3 * 8 * 256**2),
+    ("gemm   n = 1024", lambda: (rng.random((1024, 1024)), rng.random((1024, 1024))), 2 * 1024**3, 3 * 8 * 1024**2),
+    ("gemm   n = 4096", lambda: (rng.random((4096, 4096)), rng.random((4096, 4096))), 2 * 4096**3, 3 * 8 * 4096**2),
+]
+print("\nfloat64            I (flop/B)   GFLOP/s 1 hilo   GFLOP/s todos   GB/s todos")
+puntos = []
+for nombre, prep, flops, byts in casos:
+    X, Y = prep()
+    g = []
+    for h in (1, H):
+        with threadpool_limits(h, user_api="blas"):
+            X @ Y
+            g.append(flops / mejor(lambda: X @ Y, 3) / 1e9)
+    print(f"{nombre:18s} {flops / byts:10.2f} {g[0]:16.1f} {g[1]:15.1f} {g[1] * byts / flops:12.1f}")
+    puntos.append((nombre, flops / byts, g[1], g[1] * byts / flops))
+X32 = rng.random((4096, 4096), dtype=np.float32)
+for h in (1, H):
+    with threadpool_limits(h, user_api="blas"):
+        X32 @ X32
+        print(f"sgemm  n = 4096 float32, {h:2d} hilos: {2 * 4096**3 / mejor(lambda: X32 @ X32, 3) / 1e9:.1f} GFLOP/s")
+del X, Y, X32
+
+# El roofline con techos medidos aquí: beta = mayor ancho de banda implícito de dot y gemv, pi = mayor gemm
+beta = max(p[3] for p in puntos[:2])
+pi_ = max(p[2] for p in puntos[2:])
+I = np.logspace(-1.5, 3, 200)
+plt.loglog(I, np.minimum(pi_, beta * I), color="gray", label=f"techo medido: min({pi_:.0f}, {beta:.0f}·I)")
+for nombre, i_, g, _ in puntos:
+    plt.loglog(i_, g, "o", label=nombre)
+plt.xlabel("intensidad aritmética (flop/byte)")
+plt.ylabel("GFLOP/s con todos los hilos")
+plt.legend(fontsize=8)
+plt.show()
+print(f"punto de equilibrio medido: {pi_ / beta:.1f} flop/byte")
+
+# 3. a*b + c*d con n = 2·10^7: temporales, out=, bloques y fusión compilada
+n = 2 * 10**7
+a, b, c, d = (rng.random(n) for _ in range(4))
+t1, t2, r = np.empty(n), np.empty(n), np.empty(n)
+B = 2**15
+buf = np.empty(B)
+def por_bloques():
+    for i in range(0, n, B):
+        s = slice(i, i + B)
+        m = min(B, n - i)
+        np.multiply(a[s], b[s], out=r[s])
+        np.multiply(c[s], d[s], out=buf[:m])
+        np.add(r[s], buf[:m], out=r[s])
+fs = {
+    "ingenua": lambda: a * b + c * d,
+    "con out=": lambda: (np.multiply(a, b, out=t1), np.multiply(c, d, out=t2), np.add(t1, t2, out=t1)),
+    "por bloques": por_bloques,
+    "una pasada (multiply, out=)": lambda: np.multiply(a, b, out=r),
+    "una pasada (a * b, nuevo)": lambda: a * b,
+}
+try:
+    import numba
+    @numba.njit
+    def fusionada(a, b, c, d, r):
+        for i in range(a.size):
+            r[i] = a[i] * b[i] + c[i] * d[i]
+    fusionada(a, b, c, d, r)
+    fs["fusionada (Numba)"] = lambda: fusionada(a, b, c, d, r)
+except ImportError:
+    print("Numba no está instalado: se omite la versión compilada")
+try:
+    import numexpr as ne
+    fs["numexpr"] = lambda: ne.evaluate("a * b + c * d", out=r)
+except ImportError:
+    print("numexpr no está instalado (pip install numexpr): se omite")
+a32, b32, c32, d32 = (v.astype(np.float32) for v in (a, b, c, d))
+fs["ingenua float32"] = lambda: a32 * b32 + c32 * d32
+T = carrera(fs, 7)
+print(f"\na*b + c*d, n = 2·10^7 (modelo: 9n·8 B = {72 * n / 1e9:.2f} GB con temporales, 5n·8 B = {40 * n / 1e9:.2f} GB fusionada)")
+for k, t in T.items():
+    print(f"  {k:28s} {t * 1e3:7.1f} ms")
+del a, b, c, d, t1, t2, r, a32, b32, c32, d32
+
+# 4. numpy.linalg frente a scipy.linalg en un sistema SPD
+n = 3000
+M = rng.standard_normal((n, n))
+A = M @ M.T + n * np.eye(n)
+bv = rng.standard_normal(n)
+del M
+fs = {
+    "np.linalg.solve": lambda: np.linalg.solve(A, bv),
+    "sla.solve (assume_a=None)": lambda: sla.solve(A, bv),
+    "sla.solve gen (LU)": lambda: sla.solve(A, bv, assume_a="gen"),
+    "sla.solve pos (Cholesky)": lambda: sla.solve(A, bv, assume_a="pos"),
+}
+print(f"\nSistema SPD n = {n}, ms:")
+for h in (1, H):
+    with threadpool_limits(h, user_api="blas"):
+        T = carrera(fs, 3)
+    print(f"  {h:2d} hilos: " + ", ".join(f"{k} {v * 1e3:.0f}" for k, v in T.items()))
+
+# los costes O(n^2) pesan en sistemas pequeños: muchos 8x8 y una tridiagonal
+As = rng.standard_normal((2000, 8, 8)) + 8 * np.eye(8)
+bs = rng.standard_normal((2000, 8))
+T = carrera({
+    "bucle sla.solve": lambda: [sla.solve(As[i], bs[i]) for i in range(2000)],
+    "bucle, gen y check_finite=False": lambda: [sla.solve(As[i], bs[i], assume_a="gen", check_finite=False) for i in range(2000)],
+    "np.linalg.solve por lotes": lambda: np.linalg.solve(As, bs[..., None]),
+}, 3)
+print("\n2000 sistemas 8x8, ms: " + ", ".join(f"{k} {v * 1e3:.1f}" for k, v in T.items()))
+nb = 4000
+diag, sub = 4 + rng.random(nb), -np.ones(nb - 1)
+Tm = np.diag(diag) + np.diag(sub, 1) + np.diag(sub, -1)
+ab = np.zeros((3, nb))
+ab[0, 1:], ab[1], ab[2, :-1] = sub, diag, sub
+rhs = rng.standard_normal(nb)
+T = carrera({"solve denso": lambda: sla.solve(Tm, rhs, assume_a="gen"),
+             "solve_banded": lambda: sla.solve_banded((1, 1), ab, rhs)}, 3)
+print(f"tridiagonal n = {nb}: denso {T['solve denso'] * 1e3:.1f} ms, solve_banded {T['solve_banded'] * 1e3:.3f} ms, "
+      f"misma solución: {np.allclose(sla.solve_banded((1, 1), ab, rhs), np.linalg.solve(Tm, rhs))}")
+del Tm
+```
+
+Numbers change between runs because the laptop is shared, but the pattern is stable in all runs we performed.
+
+- **The stack.** NumPy and SciPy each bring their own OpenBLAS copy, of different versions, in `numpy.libs` and `scipy.libs`: two libraries that can perform differently with the same routine. Both start 24 threads, one per physical core, and use Haswell compute kernels: OpenBLAS has no Raptor Lake microkernels and chooses those of the first AVX2 and FMA generation, all this CPU offers. NumPy confirms `X86_V3` and no AVX-512.
+- **BLAS levels.** `dot` and `gemv` do not exceed about 20 GFLOP/s even with all threads, and the last column says why: that is 45 to 75 GB/s read, around the DRAM roof (dual-channel DDR5-5600, 89.6 GB/s theoretical). With all threads `dot` and `gemv` gain 2 to 3.5 times over one thread and stop at the memory roof. A 1024 `gemm` gains 3.5 to 7 times, limited not by memory (needing only a few GB/s, last column) but by sharing cores with other machine processes. On the same cores, `gemm` performs 5 to 20 times better than `gemv`. On the roofline, `dot` and `gemv` fall on or just below the diagonal memory roof, `gemm` below the horizontal roof (by construction their best) and far right, and measured balance is a few flops per byte: any kernel below it, such as `a*b + c*d` with $0.04$ to $0.075$, is memory-bound.
+- **Against peak.** A P-core at 5.8 GHz, its maximum turbo frequency, peaks at $16 \times 5.8 = 92.8$ GFLOP/s in float64 and $185.6$ in float32. With one thread, 256 float64 `gemm` reaches 40 to 60 GFLOP/s in our runs and 4096 `sgemm` 30 to 100: between one third and somewhat over half a core's theoretical peak. The gap is not from the algorithm: sustained AVX2 load lowers frequency below 5.8 GHz, Windows can move the thread to an E-core with half the peak, and the rest of the machine was busy. Goto and van de Geijn show near-peak performance on diverse architectures when the core works in isolation.
+- **The expression.** Naive takes 1.4 to 2.5 times as long as `out=`: the byte model says both move the same, and the difference is the cost of new temporaries (compare the two “one pass” lines). Numba fusion is 1.5 to 1.9 times faster than `out=`, around the 1.8 predicted by ratio $9sn / 5sn$, with the blocked version between. In float32, naive takes about half the time.
+- **The routines.** With one thread, `assume_a="pos"` (Cholesky) takes half to two thirds of SciPy LU time, consistent with $n^3/3$ versus $2n^3/3$ flops; `np.linalg.solve` performs the same LU with the other OpenBLAS copy, so time need not match. With `assume_a=None`, SciPy detects structure and approaches Cholesky. All-thread figures are noisier. For 2000 systems of $8 \times 8$, NumPy's batched version is 40 to 80 times faster than a loop of calls, while removing structure detection and `check_finite` changes the loop little (sometimes 30% shorter, sometimes below noise): cost lies in 2000 Python calls, not checks. `solve_banded` solves the tridiagonal more than a thousand times faster than dense `solve`: $\bigO(n)$ versus $\bigO(n^3)$.
+
+### BLAS threads and oversubscription
+
+OpenBLAS and MKL launch one thread per physical core by default: 24 in the lab, versus 32 logical threads. They are controlled in two ways:
+
+- **Environment variables, before importing NumPy**: `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` or `OMP_NUM_THREADS`. After import they no longer take effect.
+- **At runtime, with `threadpoolctl`**: `with threadpool_limits(1, user_api="blas"): ...` limits all loaded BLAS libraries, and `threadpool_info()` lists them.
+
+**Oversubscription** arises when combining your own parallelism with multithreaded BLAS: an `multiprocessing.Pool` of 8 processes where each performs matrix products with 24 threads puts 192 threads competing for 32 logical cores. Context switches, caches interfering with one another and threads waiting at barriers can make the whole thing slower than one process. The rule: if parallelizing outside (processes, `joblib`, a server with multiple requests), limit BLAS to $\lfloor \text{núcleos} / \text{trabajadores} \rfloor$ threads inside each worker. CPU parallelism and its laws are the subject of <Ref to="m09.threads-processes-gil">threads, processes and the GIL</Ref>.
+
+### scipy.linalg versus numpy.linalg
+
+`numpy.linalg` covers the basics with a batched interface (operating on matrix stacks). `scipy.linalg` wraps much more of LAPACK and lets you choose the cost:
+
+| Need | Routine | Cost |
+|---|---|---|
+| General system | `solve(A, b, assume_a="gen")` (LU, `gesv`) | $2n^3/3$ |
+| Symmetric positive definite | `solve(A, b, assume_a="pos")` (Cholesky, `posv`) | $n^3/3$ |
+| Triangular | `solve_triangular(T, b, lower=...)` (`trtrs`) | $n^2$ |
+| Banded or tridiagonal | `solve_banded((l, u), ab, b)` (`gbsv`) | $\bigO(n(l + u)^2)$ |
+| Same matrix, many $b$ | `lu_factor` and `lu_solve`, or `cho_factor` and `cho_solve` | factor once |
+| Many small matrices | `np.linalg.solve` with a stack `(lote, n, n)` | a C loop |
+
+In SciPy 1.18, `assume_a=None` (the default) inspects the matrix to select the routine, costing a pass $\bigO(n^2)$; if you know the structure, state it. Three more options remove $\bigO(n^2)$ costs noticeable on small matrices: `overwrite_a=True` lets LAPACK factor your array rather than copy it, `check_finite=False` skips checking for NaNs and infinities (if present, the result may be garbage or the process may hang), and for the low-level version `scipy.linalg.get_blas_funcs` and `get_lapack_funcs` return the appropriate precision routine without intermediate layers. You saw banded systems with the <Ref to="m09.banded-tridiagonal-solvers">Thomas algorithm</Ref>: `solve_banded` is its LAPACK version.
+
+## Common mistakes
+
+<Warning title="Assuming np.vectorize vectorizes">
+`np.vectorize(f)` applies `f` elementwise with a Python loop and adds broadcasting. NumPy documentation describes it as a convenience interface essentially implemented as a for loop. It does not use SIMD or avoid the interpreter and is often slower than a list comprehension. Vectorization rewrites `f` with ufuncs, `np.where`, reductions and linear algebra, or compiles it.
+</Warning>
+
+<Warning title="Chaining dozens of ufuncs over huge arrays">
+Each ufunc is a full memory pass and a new temporary. A long expression on arrays that do not fit in cache takes the time of its bytes, not flops. Count passes, reuse buffers with `out=`, evaluate in L2-fitting blocks or fuse with numexpr, Numba or `torch.compile`.
+</Warning>
+
+<Warning title="Using the cumulative-product trick on long recurrences">
+$P_t \sum_s \tilde x_s / P_s$ overflows once $t\abs{\ln a}$ exceeds 709, and on a log scale avoids overflow but makes relative error of order $u\abs{L_t}$, growing with $t$. Use `lfilter` for constant coefficients or a scan multiplying only by powers $\le 1$; if the trick is needed, apply it in short blocks and propagate state between blocks.
+</Warning>
+
+<Warning title="Oversubscribing cores">
+Your own multiprocessing or multithreading plus BLAS using all cores by default multiplies threads. Limit BLAS within each worker with `threadpoolctl` or environment variables before importing NumPy.
+</Warning>
+
+<Warning title="Using float64 by default when float32 suffices">
+NumPy creates float64 unless asked otherwise. In a memory-bound kernel float32 moves half the bytes and takes half the time; in a compute-bound one each register holds twice as many lanes. Before changing, check accuracy suffices (relative error $10^{-7}$ in prices or network weights often suffices; for an ill-conditioned matrix or long sum, perhaps not).
+</Warning>
+
+## Connections
+
+<Connection>
+**m00, tools.** There the ndarray, broadcasting and `einsum` are studied as semantics; here their hardware consequences were measured: strides as access patterns, ufuncs as memory passes and `@` as a BLAS call.
+</Connection>
+
+<Connection>
+**m18, transformers and sequence models.** SSMs and linear RNNs are trained in parallel with this lesson's associative scan of pairs $(a, x)$, in Mamba's hardware-adapted version (<Ref to="m18.selective-ssm">selective SSM</Ref>).
+</Connection>
+
+<Connection>
+**m26, time series.** Exponential moving averages, linear filters and ARMA models are linear recurrences vectorized with `lfilter` or a scan.
+</Connection>
+
+<Connection>
+**m21, training at scale.** GPU kernels for large models repeat this lesson's ideas: tiling by memory level as in Goto GEMM and fusion of elementwise operations to avoid temporary traffic (<Ref to="m21.fused-elementwise-kernel">fused elementwise kernel</Ref>).
+</Connection>
+
+## Exercises
+
+<NumericExercise id="bytes-temporales" title="The bytes in two temporaries" difficulty={1} question="Arrays $a$, $b$, $c$ and $d$ are float64 with $10^8$ elements and NumPy evaluates `a*b + c*d` as three ufuncs with two temporaries. Counting each read and write of an element once, how many GB does the whole evaluation move?" answer={7.2} rtol={1e-3} hints={["Write the three passes: what does each read and write?", "Each pass reads two arrays and writes one: 3n accesses per pass, of 8 bytes each."]} solution="The passes are $t_1 = ab$ (reads 2, writes 1), $t_2 = cd$ (reads 2, writes 1), and $y = t_1 + t_2$ (reads 2, writes 1): $9n$ accesses of 8 bytes, $9 \times 10^8 \times 8 = 7.2 \times 10^9$ bytes. A fused kernel reads $a, b, c, d$ once and writes $y$ once: $5n \times 8 = 4$ GB. Since the expression is memory-bound, fusion can be up to $7.2/4 = 1.8$ times faster." commonMistakes={{ "4": "That is the fused kernel, which reads each variable once and writes once. With temporaries there are three passes.", "4.8": "You counted only reads: $6n$ elements. Each pass also writes an array.", "9.6": "You added a preceding read for each write (write-allocate). That is more realistic, but the question asks you to count each access once.", "0.9": String.raw`You counted elements ($9 \times 10^8$), not bytes: each float64 occupies 8.` }} />
+
+<NumericExercise id="registros-microkernel" title="Microkernel registers" difficulty={1} question="A $6 \times 16$ float32 GEMM microkernel with AVX2 keeps the whole $\mat{C}$ tile in 256-bit ymm registers. How many registers do the accumulators occupy?" answer={12} hints={["How many float32 values fit in a 256-bit register?"]} solution="A 256-bit ymm register holds $256/32 = 8$ float32 values. The tile has $6 \times 16 = 96$ elements, so it occupies $96/8 = 12$ registers: two per row. Of the 16 AVX2 registers, 4 remain, of which the $\tilde{\mat{B}}$ row uses 2 and the $\tilde{\mat{A}}$ broadcast uses 1." commonMistakes={{ "96": "That is the number of elements; each register holds 8.", "24": "You assumed 4 elements per register, as with float64.", "16": "16 is the total number of AVX2 ymm registers, not the number occupied by accumulators." }} />
+
+<NumericExercise id="mr-maximo" title="The largest microkernel that fits" difficulty={2} question="You design an $m_r \times 16$ float32 microkernel with AVX2: the tile accumulators, the row of 16 $\tilde{\mat{B}}$ elements and a register to broadcast the $\tilde{\mat{A}}$ element must fit in the 16 ymm registers. What is the largest possible $m_r$?" answer={6} hints={["Each tile row takes 16/8 registers.", "Form the inequality accumulators + B row + A broadcast ≤ 16."]} solution="Each tile row takes $16/8 = 2$ registers, so the accumulators take $2m_r$; the $\tilde{\mat{B}}$ row takes another 2 and the broadcast 1: $2m_r + 3 \le 16$, giving $m_r \le 6.5$ and $m_r = 6$. With $m_r = 6$ there are 12 independent FMAs per step, above the $4 \times 2 = 8$ needed to keep both FMA units busy with latency 4. That is why the BLIS kernels for Haswell are $6 \times 16$." commonMistakes={{ "8": String.raw`With $m_r = 8$ the accumulators already occupy 16 registers and there is no room to load $\tilde{\mat{B}}$ or broadcast $\tilde{\mat{A}}$.`, "7": String.raw`$2 \times 7 + 3 = 17 > 16$: you forgot one register.`, "4": String.raw`It fits, but it is not the largest: $2 \times 6 + 3 = 15 \le 16$.` }} />
+
+<NumericExercise id="desborde-cumprod" title="When the shortcut overflows" difficulty={2} question="The cumulative-product trick with constant $a_t = 0.9$ contains $0.9^{-t}$. What is the smallest $t$ for which $0.9^{-t}$ is no longer representable in float64, whose largest finite value is $1.797 \times 10^{308}$?" answer={6737} rtol={1e-4} hints={[String.raw`Take logarithms: $t\,\abs{\ln 0.9} > \ln(1.797\times 10^{308})$.`, String.raw`$\ln(1.797 \times 10^{308}) \approx 709.78$ and $\abs{\ln 0.9} \approx 0.10536$.`]} solution="We need $t\,\abs{\ln 0.9} > 709.78$, that is, $t > 709.78 / 0.10536 = 6736.7$: the smallest integer is $t = 6737$. Checked in float64: $0.9^{-6736} \approx 1.67 \times 10^{308}$ and $0.9^{-6737}$ is infinite. With prices of order 100 in the numerator, the cumulative sum overflows a few steps earlier, as in the cell (6688 with $\alpha = 0.1$)." commonMistakes={{ "6736": String.raw`$0.9^{-6736} \approx 1.67 \times 10^{308}$ is still finite. Round up.`, "710": String.raw`You forgot to divide by $\abs{\ln 0.9}$: the exponent grows by $0.105$ per step, not 1.`, "1024": String.raw`That is the limit for $a = 0.5$, where $\abs{\ln a} = \ln 2$.` }} />
+
+<NumericExercise id="trabajo-hillis-steele" title="The cost of a scan" difficulty={2} question="How many $\circ$ combinations does the Hillis–Steele scan perform in total on $n = 1000$ pairs?" answer={8977} rtol={1e-6} hints={[String.raw`There are $\lceil \log_2 1000 \rceil = 10$ levels.`, String.raw`At level $\ell$, positions $t \ge 2^{\ell-1}$ are combined: $n - 2^{\ell-1}$ combinations.`]} solution="With $m = 10$ levels, the total is $\sum_{\ell=1}^{10}(1000 - 2^{\ell-1}) = 10000 - (2^{10} - 1) = 8977$, almost 9 times the $999$ of the recurrence. The Blelloch scan would do $2 \times 999 = 1998$. On a CPU with one thread, the extra work may erase the gain; in Pyodide the scan wins because each level is a single compiled operation, and on a GPU depth is what matters." commonMistakes={{ "999": "Those are the combinations in the sequential recurrence.", "10000": String.raw`You assumed $n$ combinations per level; at level $\ell$ the first $2^{\ell-1}$ positions are not combined.`, "1998": "That is the work of the Blelloch scan, $2(n - 1)$." }} />
+
+<Quiz id="carriles-legales" title="Which loops allow 8 lanes?" difficulty={2} question="Which of these loops over float32 can a compiler vectorize with AVX2 (8 lanes) while guaranteeing the same bit-for-bit result as the scalar version? Arrays do not overlap except when the same array is indexed." options={["`y[i] = x[i] * x[i] + 1`", "`a[i + 8] = 0.5 * a[i] + b[i]`", "`a[i + 3] = a[i] + b[i]`", "`s += x[i]` (a sum in a float scalar)", "`y[i] = x[i] if x[i] > 0 else 0.1 * x[i]`"]} answer={[0, 1, 4]} optionNotes={["Yes: no dependencies, no branches, contiguous accesses. This is the ideal case.", String.raw`Yes: the dependency has distance $d = 8 \ge W = 8$, so each block of 8 only reads values written in earlier blocks.`, "Not with 8 lanes: the dependency has distance 3 < 8, and the block would read values of $a$ that the scalar version would already have overwritten. With 3 lanes or fewer it would work.", "Not without permission to reassociate: summing in 8 accumulators changes the order of additions and, in floating point, the result. Compilers only do this with -ffast-math or similar; NumPy does so deliberately (pairwise summation).", "Yes: both branches are computed in the 8 lanes and a mask selects the result (if-conversion). Neither branch has side effects, so the result is identical."]} explanation="What matters is whether merging 8 iterations changes what each reads: dependencies shorter than the width and floating-point reductions do; branches without side effects do not." />
+
+<Quiz id="gemv-sin-pico" title="All cores and far from peak" difficulty={2} question="In the lab, `gemv` with $n = 4096$ in float64 and all threads stays well below `gemm` with the same cores and library. What is the main reason?" options={["OpenBLAS does not parallelize gemv and uses only one thread.", String.raw`Each matrix element is used in only one FMA: 2 flops per 8 bytes, 0.25 flops per byte. Its ceiling is $0.25\,\beta$, far below peak no matter how many cores are added.`, "The vectors do not fit in registers and FMA instructions cannot be used.", "The matrix (128 MiB) does not fit in L3; with $n = 1000$, which does fit, gemv would catch up with gemm."]} answer={1} optionNotes={["It does parallelize it: in the lab gemv improves several times going from 1 thread to all, because one core does not saturate DRAM. What it cannot do is exceed the memory ceiling.", "Correct: it is level-2 BLAS. Its intensity does not depend on $n$, so it is in the roofline's memory-bound region at every size, and more threads help only until bandwidth is saturated. gemm, with intensity $n/12$, can reach the compute ceiling.", "gemv uses vector FMAs without trouble; the compute units are idle waiting for memory, not the other way around.", "With the matrix in L3 the ceiling rises (L3 bandwidth exceeds DRAM bandwidth), but intensity is still 0.25: gemv remains memory-bound and far from gemm, which reuses each datum on the order of $n$ times."]} explanation="Arithmetic intensity, not the number of cores, sets a kernel's ceiling: BLAS 1 and 2 have constant intensity and BLAS 3 has intensity proportional to $n$." />
+
+<Quiz id="distancias-negativas" title="Negative squared distances" difficulty={2} question="You compute squared distances between map points in projected coordinates in meters (values of order $10^6$) using $\norm{\vb{x}}^2 + \norm{\vb{y}}^2 - 2\mat{X}\mat{Y}\T$, in float64, and small negative values appear. What happens and what fixes it best?" options={["Cancellation: the two terms are about $10^{12}$ and their difference is small, so each one's rounding error, of order $10^{-4}$, remains intact. Subtracting the mean of the points before the product fixes it almost for free.", "Multithreaded GEMM sums in a different order each run; with one BLAS thread the negatives disappear.", "It is enough to clip with np.maximum(D, 0): negatives are the only symptom.", "Switch to float32 and clip at 0, since GEMM is twice as fast and the error is the same."]} answer={0} optionNotes={[String.raw`Correct. The bound $u(\norm{\vb{x}}^2 + \norm{\vb{y}}^2)/d^2$ depends on distance from the origin, which is not intrinsic: centering does not change any distance and reduces the norms to the scale of the points' spread.`, String.raw`The order of additions changes the last bits, but each term's error is of order $u \cdot 10^{12}$ in any order. Cancellation still occurs with one thread.`, "Clipping avoids taking the square root of a negative, but small positive distances are equally wrong: relative error is of order 1 in all of them.", String.raw`In float32, $u$ is about $6 \times 10^{-8}$ instead of $10^{-16}$: the error grows by a factor of roughly $5 \times 10^8$. scikit-learn does just the opposite, accumulating in float64 by blocks.`]} explanation="The Gram formula is fast because it is a GEMM and fragile because it subtracts: center, accumulate at higher precision or recompute small distances." />
+
+<ProofExercise id="duplicacion" title="The inverse by doubling" difficulty={3} statement="If $\mat{S}$ is the $n \times n$ shift and $2^m \ge n$, then $(\mat{I} - a\mat{S})^{-1} = \prod_{j=0}^{m-1}(\mat{I} + a^{2^j}\mat{S}^{2^j})$ for every $a \in \R$." setup="$\mat{S}$ has ones on the subdiagonal and zeros elsewhere: $(\mat{S}\vb{x})_t = x_{t-1}$ and $(\mat{S}\vb{x})_0 = 0$." steps={[
+  { prompt: String.raw`Which property of $\mat{S}$ will complete the argument?`, options: [String.raw`It is nilpotent: $\mat{S}^k$ shifts $k$ positions, so $\mat{S}^k = \mat{0}$ for $k \ge n$.`, String.raw`It is orthogonal, so $\mat{S}^{-1} = \mat{S}\T$.`, String.raw`It is diagonalizable and its eigenvalues are $a$.`], answer: 0, optionNotes: ["Correct: shifting $n$ or more positions moves all data out of the vector.", String.raw`It is not orthogonal: it loses the last element, $\mat{S}\T\mat{S} \ne \mat{I}$, and is in fact singular.`, String.raw`Its only eigenvalue is 0 (it is triangular with zero diagonal), and it is not diagonalizable except for $n = 1$. Moreover $a$ is a scalar unrelated to $\mat{S}$.`] },
+  { prompt: String.raw`With $\mat{Z} = a\mat{S}$, what is $(\mat{I} - \mat{Z})(\mat{I} + \mat{Z})$?`, options: [String.raw`$\mat{I} - \mat{Z}^2$`, String.raw`$\mat{I} + \mat{Z}^2$`, String.raw`$\mat{I}$, because they are inverses.`], answer: 0, optionNotes: [String.raw`Correct: the cross terms $\mat{Z} - \mat{Z}$ cancel, just as $(1 - z)(1 + z) = 1 - z^2$.`, String.raw`The quadratic term has a negative sign: $-\mat{Z}\cdot\mat{Z}$.`, String.raw`Only if $\mat{Z}^2 = \mat{0}$, which is not generally true.`] },
+  { prompt: String.raw`By induction on $m$, what is $(\mat{I} - a\mat{S})\prod_{j=0}^{m-1}(\mat{I} + a^{2^j}\mat{S}^{2^j})$?`, options: [String.raw`$\mat{I} - a^{2^m}\mat{S}^{2^m}$: each factor turns $\mat{I} - \mat{Z}$ into $\mat{I} - \mat{Z}^2$ with $\mat{Z} = a^{2^j}\mat{S}^{2^j}$.`, String.raw`$\mat{I} - a^{m}\mat{S}^{m}$`, String.raw`$\mat{I} - a^{2m}\mat{S}^{2m}$`], answer: 0, optionNotes: [String.raw`Correct. All factors are polynomials in $\mat{S}$, so they commute and product order does not matter. It telescopes: the exponents double at each factor.`, String.raw`The exponent does not increase one by one: each factor squares it, and after $m$ factors the exponent is $2^m$.`, String.raw`That would add 2 to the exponent at each step; the previous step multiplies it by 2.`] },
+  { prompt: "How do you conclude?", options: [String.raw`Since $2^m \ge n$, $\mat{S}^{2^m} = \mat{0}$ and multiplying by $\mat{I} - a\mat{S}$ gives $\mat{I}$. This matrix is triangular with ones on the diagonal, hence invertible, and the product is its inverse.`, String.raw`We also need $\abs{a} < 1$ for the infinite product to converge.`, String.raw`It is true only if $a^{2^m}$ is less than the unit roundoff.`], answer: 0, optionNotes: [String.raw`Correct: a one-sided inverse suffices because the matrices are square.`, String.raw`The product is finite ($m$ factors) and the identity is exact for any $a$, thanks to nilpotence. The condition $\abs{a} < 1$ only helps stop earlier in floating point.`, String.raw`The identity is exact. Stopping when $a^{2^j}$ is negligible is a numerical optimization, not part of the theorem.`] }
+]} conclusion="Therefore, $\vb{y} = (\mat{I} - a\mat{S})^{-1}\tilde{\vb{x}}$ is computed in $\lceil\log_2 n\rceil$ passes `y[k:] += a**k * y[:-k]`, and only powers of $a$ appear, never of $1/a$." />
+
+<CodeExercise id="ewma-sin-bucles" title="A loop-free EWMA that does not break" difficulty={3} prompt="Implement `ewma(x, alpha)` with $y_0 = x_0$ and $y_t = (1 - \alpha)\,y_{t-1} + \alpha\,x_t$, without Python loops over elements (a loop of a few dozen vectorized passes is allowed) and without `lfilter`. It must match the sequential recurrence with relative error below $10^{-12}$ on series of $10^6$ prices for $\alpha$ between $10^{-4}$ and $0.5$. The starter code uses the cumulative-product trick: run the tests and see why it fails." starter={`import numpy as np
+
+def ewma(x, alpha):
+    """y_0 = x_0, y_t = (1 - alpha) y_{t-1} + alpha x_t."""
+    x = np.asarray(x, dtype=float)
+    a = 1 - alpha
+    xt = alpha * x
+    xt[0] = x[0]
+    P = a ** np.arange(len(x))      # a^t
+    return P * np.cumsum(xt / P)    # y_t = a^t * sum_s xt_s / a^s`} tests={`import inspect
+import sys
+import time
+import numpy as np
+from scipy.signal import lfilter
+
+def _ref(x, alpha):
+    y, _ = lfilter([alpha], [1.0, -(1 - alpha)], x[1:], zi=[(1 - alpha) * x[0]])
+    return np.concatenate([x[:1], y])
+
+_rng = np.random.default_rng(11)
+_x = 100 * np.exp(np.cumsum(0.01 * _rng.standard_normal(10**6)))
+
+def test_pequena():
+    "Coincide con la recurrencia en una serie corta"
+    y = np.asarray(ewma(np.array([1.0, 2.0, 4.0, 3.0, 5.0]), 0.5))
+    esperado = np.array([1.0, 1.5, 2.75, 2.875, 3.9375])
+    assert y.shape == esperado.shape and np.allclose(y, esperado, rtol=0, atol=1e-14), f"esperaba {esperado}, obtuve {y}"
+
+def test_precision():
+    "Error relativo menor que 1e-12 con 10^6 puntos y alpha de 1e-4 a 0.5"
+    for alpha in (1e-4, 1e-3, 0.01, 0.1, 0.5):
+        y = np.asarray(ewma(_x.copy(), alpha))
+        assert y.shape == _x.shape, f"alpha = {alpha}: forma {y.shape}, esperaba {_x.shape}"
+        malos = np.flatnonzero(~np.isfinite(y))
+        assert malos.size == 0, f"alpha = {alpha}: valores no finitos desde t = {malos[0]}"
+        r = _ref(_x, alpha)
+        err = np.max(np.abs(y - r) / r)
+        assert err < 1e-12, f"alpha = {alpha}: error relativo {err:.1e}"
+
+def test_tiempo():
+    "Menos de 0.5 s para 10^6 puntos con alpha = 1e-4"
+    t0 = time.perf_counter()
+    ewma(_x.copy(), 1e-4)
+    t = time.perf_counter() - t0
+    assert t < 0.5, f"tardó {t:.2f} s"
+
+def test_sin_bucles():
+    "Sin bucles de Python sobre los elementos ni lfilter"
+    assert "lfilter" not in inspect.getsource(ewma), "construye tu propio scan: sin scipy.signal.lfilter"
+    cuenta = [0]
+    class _Demasiadas(Exception):
+        pass
+    def traza(frame, evento, arg):
+        if evento == "line":
+            cuenta[0] += 1
+            if cuenta[0] > 20000:
+                raise _Demasiadas
+        return traza
+    sys.settrace(traza)
+    try:
+        ewma(_x[:100000].copy(), 0.01)
+    except _Demasiadas:
+        pass
+    finally:
+        sys.settrace(None)
+    assert cuenta[0] <= 20000, "más de 20000 líneas de Python para 10^5 puntos: hay un bucle sobre los elementos"
+`} solution={`import numpy as np
+
+def ewma(x, alpha, tol=1e-17):
+    x = np.asarray(x, dtype=float)
+    a = 1 - alpha
+    y = alpha * x
+    y[0] = x[0]
+    k, w = 1, a                    # w = a^k
+    while k < len(y) and w > tol:  # pasada j: suma los pesos a^k con k < 2^(j+1)
+        y[k:] += w * y[:-k]        # el lado derecho se evalúa antes de escribir
+        k, w = 2 * k, w * w
+    return y`} hints={[String.raw`The trick fails because it forms $a^{-t}$, which overflows. Find a formulation in which only powers $a^k \le 1$ appear.`, String.raw`$y = (\mat{I} - a\mat{S})^{-1}\tilde{\vb{x}}$ with $\mat{S}$ the shift. What product of factors $(\mat{I} + a^{2^j}\mat{S}^{2^j})$ gives that inverse?`, "Each factor is a single vectorized operation: `y[k:] += a**k * y[:-k]` with k = 1, 2, 4, ... You can stop when a^k no longer changes anything in float64."]} />
+
+## Summary
+
+<KeyIdea>Good vectorization means moving few bytes and filling the lanes: an array expression costs as much as its memory passes, a recurrence is parallelized as a scan of pairs $(a, x)$ without ever dividing by small powers, and only BLAS level 3, thanks to packing by cache level and a register microkernel, has enough intensity to approach the peak.</KeyIdea>
+
+- An AVX2 register has 8 float32 lanes or 4 float64 lanes, and an FMA performs $a b + c$ with one rounding. A loop vectorizes if it has no dependencies shorter than the width, branches that cannot become masks, aliasing or scattered accesses.
+- Each ufunc is one memory pass: `a*b + c*d` moves $9sn$ bytes with temporaries and $5sn$ fused. `out=` does not reduce traffic but avoids allocating new memory; fusion and float32 do reduce it.
+- $y_t = a_t y_{t-1} + x_t$ is a scan of the associative operation $(a_1, x_1) \circ (a_2, x_2) = (a_2 a_1, a_2 x_1 + x_2)$, with depth $\log_2 n$. The cumulative-product shortcut overflows around $t \approx 709.78/\abs{\ln a}$ and in log scale loses $u\abs{L_t}$ of precision.
+- $\norm{\vb{x}}^2 + \norm{\vb{y}}^2 - 2\vb{x}\T\vb{y}$ is fast and suffers cancellation: center the data, clip at 0 or recompute small distances.
+- A Goto-style GEMM packs $\tilde{\mat{B}}$ for L3, $\tilde{\mat{A}}$ for L2, traverses L1 microstrips and keeps an $6 \times 16$ tile of $\mat{C}$ in 12 registers.
+- BLAS 1 and 2 are memory-bound at every size and BLAS 3 is not. Control threads with `threadpoolctl` and choose the `scipy.linalg` routine according to matrix structure.

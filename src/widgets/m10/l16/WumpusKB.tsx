@@ -64,7 +64,8 @@ function ask(visited: string[]): Ask {
 
 const fmtCell = (k: string) => `(${k})`;
 
-export default function WumpusKB() {
+export default function WumpusKB({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [visited, setVisited] = useState<string[]>(START);
   const [dead, setDead] = useState<string | null>(null);
   const [reveal, setReveal] = useState(false);
@@ -79,19 +80,19 @@ export default function WumpusKB() {
   const tellLines = (k: string) => {
     const c = k.split(',').map(Number) as Cell;
     const p = percept(c);
-    return [`TELL: ${p.breeze ? '' : '¬'}Brisa${fmtCell(k)}, ${p.stench ? '' : '¬'}Hedor${fmtCell(k)}`];
+    return [`TELL: ${p.breeze ? '' : '¬'}${en ? 'Breeze' : 'Brisa'}${fmtCell(k)}, ${p.stench ? '' : '¬'}${en ? 'Stench' : 'Hedor'}${fmtCell(k)}`];
   };
 
   const move = (k: string) => {
     if (dead || visited.includes(k) || !reachable.has(k)) return;
     if (PITS.has(k) || k === WUMPUS) {
       setDead(k);
-      setLog((l) => [...l, `Entra en ${fmtCell(k)} sin que la KB lo garantizase: ${PITS.has(k) ? 'cae en un pozo' : 'se lo come el wumpus'}.`].slice(-5));
+      setLog((l) => [...l, en ? `Enters ${fmtCell(k)} without a KB guarantee: ${PITS.has(k) ? 'falls into a pit' : 'is eaten by the wumpus'}.` : `Entra en ${fmtCell(k)} sin que la KB lo garantizase: ${PITS.has(k) ? 'cae en un pozo' : 'se lo come el wumpus'}.`].slice(-5));
       return;
     }
     const wasSafe = safe.includes(k);
     setVisited((v) => [...v, k]);
-    setLog((l) => [...l, `${wasSafe ? 'ASK: ' + fmtCell(k) + ' es segura (consecuencia) → avanza' : 'Arriesga en ' + fmtCell(k) + ' (no era consecuencia de la KB)'}`, ...tellLines(k)].slice(-5));
+    setLog((l) => [...l, en ? (wasSafe ? `ASK: ${fmtCell(k)} is safe (entailed) → advance` : `Risks ${fmtCell(k)} (not entailed by the KB)`) : `${wasSafe ? 'ASK: ' + fmtCell(k) + ' es segura (consecuencia) → avanza' : 'Arriesga en ' + fmtCell(k) + ' (no era consecuencia de la KB)'}`, ...tellLines(k)].slice(-5));
   };
 
   const agentStep = () => {
@@ -131,24 +132,25 @@ export default function WumpusKB() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa una casilla de la frontera para mover al agente, o deja que elija una casilla demostrablemente segura."
+      hint={en ? 'Select a frontier cell to move the agent, or let it choose a provably safe cell.' : 'Pulsa una casilla de la frontera para mover al agente, o deja que elija una casilla demostrablemente segura.'}
       controls={
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', alignItems: 'center' }}>
           <Button onClick={agentStep} variant="primary" disabled={!safe.length || !!dead}>
-            Paso del agente lógico
+            {en ? 'Logical agent step' : 'Paso del agente lógico'}
           </Button>
-          <Toggle label="Mostrar el mundo real" checked={reveal} onChange={setReveal} />
+          <Toggle label={en ? 'Show the real world' : 'Mostrar el mundo real'} checked={reveal} onChange={setReveal} />
         </div>
       }
       readouts={
         <>
-          <Readout label="Modelos de la KB" value={`${A.models}`} emphasis />
-          <Readout label="Seguras demostradas (frontera)" value={safe.length ? safe.map(fmtCell).join(' ') : 'ninguna'} color={VIZ(3)} />
+          <Readout label={en ? 'KB models' : 'Modelos de la KB'} value={`${A.models}`} emphasis />
+          <Readout label={en ? 'Proven safe (frontier)' : 'Seguras demostradas (frontera)'} value={safe.length ? safe.map(fmtCell).join(' ') : (en ? 'none' : 'ninguna')} color={VIZ(3)} />
           <Readout
-            label="Peligros demostrados"
-            value={[...[...A.pitSure].map((k) => `pozo ${fmtCell(k)}`), ...[...A.wumpusSure].map((k) => `wumpus ${fmtCell(k)}`)].join(', ') || 'ninguno'}
+            label={en ? 'Proven dangers' : 'Peligros demostrados'}
+            value={[...[...A.pitSure].map((k) => `${en ? 'pit' : 'pozo'} ${fmtCell(k)}`), ...[...A.wumpusSure].map((k) => `wumpus ${fmtCell(k)}`)].join(', ') || (en ? 'none' : 'ninguno')}
             color={VIZ(8)}
           />
         </>
@@ -156,7 +158,7 @@ export default function WumpusKB() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
         <div ref={ref} style={{ minWidth: 0 }}>
-          <svg width={size} height={size} viewBox={`0 0 ${r2(size)} ${r2(size)}`} role="img" aria-label="Cuadrícula del mundo de wumpus" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={size} height={size} viewBox={`0 0 ${r2(size)} ${r2(size)}`} role="img" aria-label={en ? 'Wumpus world grid' : 'Cuadrícula del mundo de wumpus'} style={{ display: 'block', maxWidth: '100%' }}>
             {ALL.map((c) => {
               const k = key(c);
               const [x, y] = pos(c);
@@ -179,19 +181,19 @@ export default function WumpusKB() {
               }
               const truth = reveal && (PITS.has(k) || k === WUMPUS || k === GOLD);
               return (
-                <g key={k} onClick={() => move(k)} style={{ cursor: clickable ? 'pointer' : 'default' }}>
+                <g key={k} onClick={() => move(k)} role={clickable ? 'button' : undefined} tabIndex={clickable ? 0 : undefined} aria-label={clickable ? (en ? `Move to cell ${k}` : `Ir a la casilla ${k}`) : undefined} onKeyDown={(e) => { if (clickable && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); move(k); } }} style={{ cursor: clickable ? 'pointer' : 'default' }}>
                   <rect x={r2(x + 1)} y={r2(y + 1)} width={r2(cs - 2)} height={r2(cs - 2)} rx={6} fill={fill[st]} stroke={clickable ? 'var(--ink-2)' : 'var(--viz-grid)'} strokeWidth={clickable ? 1.6 : 1} strokeDasharray={clickable ? '4 3' : undefined} />
                   <text x={r2(x + 6)} y={r2(y + 14)} fontSize={font - 1} fill="var(--ink-3)" fontFamily="var(--font-sans)">
                     {k}
                   </text>
                   {marks.map((m, i) => (
                     <text key={m} x={r2(x + cs / 2)} y={r2(y + cs / 2 + (i - (marks.length - 1) / 2) * (font + 3) + 4)} textAnchor="middle" fontSize={font} fontWeight={st === 'pozo' || st === 'wumpus' || st === 'segura' ? 700 : 500} fill="var(--ink)" fontFamily="var(--font-sans)">
-                      {m}
+                      {en ? ({ brisa: 'breeze', hedor: 'stench', nada: 'nothing', segura: 'safe', pozo: 'pit', '¿pozo?': 'pit?', '¿wumpus?': 'wumpus?' } as Record<string, string>)[m] ?? m : m}
                     </text>
                   ))}
                   {truth && (
                     <text x={r2(x + cs - 6)} y={r2(y + cs - 7)} textAnchor="end" fontSize={font - 1} fill={k === GOLD ? 'var(--viz-4)' : 'var(--viz-8)'} fontWeight={700} fontFamily="var(--font-sans)">
-                      {k === GOLD ? 'oro' : k === WUMPUS ? 'W' : 'P'}
+                      {k === GOLD ? (en ? 'gold' : 'oro') : k === WUMPUS ? 'W' : 'P'}
                     </text>
                   )}
                   {k === agent && <circle cx={r2(x + cs - 14)} cy={r2(y + 14)} r={6} fill={dead ? 'var(--viz-8)' : 'var(--viz-1)'} />}
@@ -202,32 +204,32 @@ export default function WumpusKB() {
           <div style={{ marginTop: 6 }}>
             <Legend
               items={[
-                { label: 'visitada', color: VIZ(1), kind: 'area' },
-                { label: 'segura por consecuencia', color: VIZ(3), kind: 'area' },
-                { label: 'pozo demostrado', color: VIZ(8), kind: 'area' },
-                { label: 'wumpus demostrado', color: VIZ(5), kind: 'area' },
-                { label: 'frontera sin decidir', color: VIZ(2), kind: 'area' },
+                { label: en ? 'visited' : 'visitada', color: VIZ(1), kind: 'area' },
+                { label: en ? 'entailed safe' : 'segura por consecuencia', color: VIZ(3), kind: 'area' },
+                { label: en ? 'proven pit' : 'pozo demostrado', color: VIZ(8), kind: 'area' },
+                { label: en ? 'proven wumpus' : 'wumpus demostrado', color: VIZ(5), kind: 'area' },
+                { label: en ? 'undecided frontier' : 'frontera sin decidir', color: VIZ(2), kind: 'area' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: 8 }}>
           {dead ? (
-            <Callout tone="warn">El agente ha entrado en {fmtCell(dead)}, que la KB no garantizaba como segura. Restablece y avanza solo por casillas seguras.</Callout>
+            <Callout tone="warn">{en ? `The agent entered ${fmtCell(dead)}, which the KB did not guarantee was safe. Reset and move only through safe cells.` : `El agente ha entrado en ${fmtCell(dead)}, que la KB no garantizaba como segura. Restablece y avanza solo por casillas seguras.`}</Callout>
           ) : safe.length ? (
             <Callout tone="good">
-              La KB implica que {safe.map(fmtCell).join(', ')} {safe.length > 1 ? 'son seguras' : 'es segura'}: {A.models === 1 ? 'en el único modelo que queda' : `en los ${A.models} modelos que quedan`} no hay pozo ni wumpus allí.
+              {en ? `The KB entails that ${safe.map(fmtCell).join(', ')} ${safe.length > 1 ? 'are' : 'is'} safe: ${A.models === 1 ? 'in the only remaining model' : `in all ${A.models} remaining models`} there is no pit or wumpus there.` : `La KB implica que ${safe.map(fmtCell).join(', ')} ${safe.length > 1 ? 'son seguras' : 'es segura'}: ${A.models === 1 ? 'en el único modelo que queda' : `en los ${A.models} modelos que quedan`} no hay pozo ni wumpus allí.`}
             </Callout>
           ) : (
-            <Callout tone="info">Ninguna casilla de la frontera es consecuencia segura de la KB. Un agente puramente lógico se queda bloqueado: para seguir hay que arriesgar, y elegir bien exige probabilidades.</Callout>
+            <Callout tone="info">{en ? 'No frontier cell is entailed safe by the KB. A purely logical agent is stuck: continuing requires risk, and choosing well requires probabilities.' : 'Ninguna casilla de la frontera es consecuencia segura de la KB. Un agente puramente lógico se queda bloqueado: para seguir hay que arriesgar, y elegir bien exige probabilidades.'}</Callout>
           )}
           <div style={{ font: `${narrow ? 11.5 : 12.5}px var(--font-sans)`, color: 'var(--ink-2)', display: 'grid', gap: 3 }}>
-            <div style={{ fontWeight: 600 }}>Lo que sabe la KB</div>
-            <div>Reglas: Brisa(c) ⟺ ∃v (Vecina(v, c) ∧ Pozo(v)); Hedor(c) ⟺ ∃v (Vecina(v, c) ∧ Wumpus(v)); exactamente un wumpus.</div>
+            <div style={{ fontWeight: 600 }}>{en ? 'What the KB knows' : 'Lo que sabe la KB'}</div>
+            <div>{en ? 'Rules: Breeze(c) ⟺ ∃v (Neighbor(v, c) ∧ Pit(v)); Stench(c) ⟺ ∃v (Neighbor(v, c) ∧ Wumpus(v)); exactly one wumpus.' : 'Reglas: Brisa(c) ⟺ ∃v (Vecina(v, c) ∧ Pozo(v)); Hedor(c) ⟺ ∃v (Vecina(v, c) ∧ Wumpus(v)); exactamente un wumpus.'}</div>
             <div>
-              Percepciones: {visited.map((k) => {
+              {en ? 'Percepts: ' : 'Percepciones: '}{visited.map((k) => {
                 const p = percept(k.split(',').map(Number) as Cell);
-                return `${fmtCell(k)} ${p.breeze ? 'B' : '¬B'}${p.stench ? ' H' : ' ¬H'}`;
+                return `${fmtCell(k)} ${p.breeze ? 'B' : '¬B'}${p.stench ? (en ? ' S' : ' H') : (en ? ' ¬S' : ' ¬H')}`;
               }).join('; ')}.
             </div>
             {log.length > 0 && (

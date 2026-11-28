@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Segmented, Toggle, Readout, Legend, num, r2 } from '@/widgets/kit';
 import { DATA, type Method } from './data';
@@ -13,6 +14,7 @@ const X = (x: number) => r2(left + (right - left) * (x - X0) / (X1 - X0));
 const Y = (y: number) => r2(bottom - (bottom - top) * (Math.log10(y - ENTROPY) - LY0) / (LY1 - LY0));
 const COLOR: Record<Method, string> = { envolvente: 'var(--viz-4)', perfiles: 'var(--viz-3)', parametrico: 'var(--viz-1)' };
 const NAME: Record<Method, string> = { envolvente: 'Envolvente', perfiles: 'Perfiles isoFLOP', parametrico: 'Superficie paramétrica' };
+const NAME_EN: Record<Method, string> = { envolvente: 'Envelope', perfiles: 'IsoFLOP profiles', parametrico: 'Parametric surface' };
 const TOL = 0.005;
 const SUP: Record<number, string> = { 10: '¹⁰', 11: '¹¹', 12: '¹²', 13: '¹³' };
 const budgetLabel = (b: number) => { const e = Math.floor(Math.log10(b) + 1e-9); return num(b / 10 ** e, 0) + '·10' + SUP[e]; };
@@ -22,7 +24,9 @@ const area = (lo: number[], hi: number[]) =>
   DATA.x.map((x, i) => (i ? 'L' : 'M') + X(x) + ',' + Y(hi[i])).join(' ') + ' ' +
   DATA.x.slice().reverse().map((x, j) => 'L' + X(x) + ',' + Y(lo[lo.length - 1 - j])).join(' ') + ' Z';
 
-export default function ExtrapolationCheck() {
+export default function ExtrapolationCheck({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const names = en ? NAME_EN : NAME;
   const [method, setMethod] = useState<Method>('parametrico');
   const [cut, setCut] = useState<Cut>('5');
   const [others, setOthers] = useState(true);
@@ -38,27 +42,27 @@ export default function ExtrapolationCheck() {
     return [budgetLabel(b), (e >= 0 ? '+' : '') + num(e, 4)] as const;
   });
   return <Widget
-    hint="Elige el enfoque y cuántos presupuestos entran en el ajuste. Con cinco tienes la predicción registrada; con tres o cuatro, los presupuestos que sobran hacen de validación hacia adelante."
+    hint={en ? "Choose the approach and the number of budgets in the fit. Five budgets give the preregistered prediction. With three or four, the remaining budgets provide forward validation." : "Elige el enfoque y cuántos presupuestos entran en el ajuste. Con cinco tienes la predicción registrada; con tres o cuatro, los presupuestos que sobran hacen de validación hacia adelante."}
     onReset={() => { setMethod('parametrico'); setCut('5'); setOthers(true); }}
     controls={<>
-      <Segmented label="Enfoque" value={method} onChange={setMethod} options={[
-        { value: 'envolvente', label: 'Envolvente' }, { value: 'perfiles', label: 'Perfiles' }, { value: 'parametrico', label: 'Superficie' }
+      <Segmented label={en ? "Approach" : "Enfoque"} value={method} onChange={setMethod} options={[
+        { value: 'envolvente', label: en ? 'Envelope' : 'Envolvente' }, { value: 'perfiles', label: (en ? "Profiles" : "Perfiles") }, { value: 'parametrico', label: (en ? "Surface" : "Superficie") }
       ]} />
-      <Segmented label="Presupuestos en el ajuste" value={cut} onChange={setCut} options={[
-        { value: '3', label: '3' }, { value: '4', label: '4' }, { value: '5', label: '5 (registro)' }
+      <Segmented label={en ? "Budgets in the fit" : "Presupuestos en el ajuste"} value={cut} onChange={setCut} options={[
+        { value: '3', label: '3' }, { value: '4', label: '4' }, { value: '5', label: (en ? "5 (preregistered)" : "5 (registro)") }
       ]} />
-      <Toggle label="Mostrar los otros enfoques" checked={others} onChange={setOthers} />
+      <Toggle label={en ? "Show the other approaches" : "Mostrar los otros enfoques"} checked={others} onChange={setOthers} />
     </>}
     readouts={<>
-      <Readout label={k === 5 ? 'Predicción registrada' : 'Predicción con ' + k + ' presupuestos'} value={num(pred, 4)} color={COLOR[method]} emphasis />
-      <Readout label="Intervalo predictivo 5 a 95" value={num(lo, 4) + ' a ' + num(hi, 4)} />
-      <Readout label="Observada (media de 3 semillas)" value={num(y, 4)} color="var(--viz-2)" />
+      <Readout label={k === 5 ? (en ? "Preregistered prediction" : "Predicción registrada") : (en ? "Prediction using " : "Predicción con ") + k + (en ? " budgets" : " presupuestos")} value={num(pred, 4)} color={COLOR[method]} emphasis />
+      <Readout label={en ? "Predictive interval, 5th to 95th percentile" : "Intervalo predictivo 5 a 95"} value={num(lo, 4) + (en ? " to " : " a ") + num(hi, 4)} />
+      <Readout label={en ? "Observed (mean of 3 seeds)" : "Observada (media de 3 semillas)"} value={num(y, 4)} color="var(--viz-2)" />
       <Readout label="Error Ŷ − Y" value={(err >= 0 ? '+' : '') + num(err, 4)} />
-      <Readout label={'Criterio |Y − Ŷ| ≤ ' + TOL} value={Math.abs(err) <= TOL ? 'cumple' : 'no cumple'} />
-      <Readout label="Y dentro del intervalo" value={lo <= y && y <= hi ? 'sí' : 'no'} />
-      {devErrors.map(([label, value]) => <Readout key={label} label={'Error en el perfil reservado de ' + label} value={value} />)}
+      <Readout label={(en ? "Criterion |Y − Ŷ| ≤ " : "Criterio |Y − Ŷ| ≤ ") + TOL} value={Math.abs(err) <= TOL ? (en ? "meets" : "cumple") : (en ? "misses" : "no cumple")} />
+      <Readout label={en ? "Y within the interval" : "Y dentro del intervalo"} value={lo <= y && y <= hi ? (en ? "yes" : "sí") : (en ? "no" : "no")} />
+      {devErrors.map(([label, value]) => <Readout key={label} label={(en ? "Error on held-out profile at " : "Error en el perfil reservado de ") + label} value={value} />)}
     </>}>
-    <svg viewBox={'0 0 ' + W + ' ' + H} width="100%" role="img" aria-label="Pérdida frente a presupuesto: datos de desarrollo, predicción extrapolada con bandas y ejecución reservada" style={{ display: 'block', maxWidth: 680, margin: '0 auto' }}>
+    <svg viewBox={'0 0 ' + W + ' ' + H} width="100%" role="img" aria-label={en ? "Loss versus compute showing development data, extrapolated prediction with bands, and the held-out run" : "Pérdida frente a presupuesto: datos de desarrollo, predicción extrapolada con bandas y ejecución reservada"} style={{ display: 'block', maxWidth: 680, margin: '0 auto' }}>
       <defs><clipPath id="p14l07-plot"><rect x={left} y={top} width={right - left} height={bottom - top} /></clipPath></defs>
       {[2.3, 2.32, 2.34, 2.37, 2.4, 2.45].map(v => <g key={v}>
         <line x1={left} y1={Y(v)} x2={right} y2={Y(v)} stroke="var(--grid)" />
@@ -78,7 +82,7 @@ export default function ExtrapolationCheck() {
         <path d={line(band.mid)} fill="none" stroke={COLOR[method]} strokeWidth="2.2" />
       </g>
       <line x1={X(boundary)} y1={top} x2={X(boundary)} y2={bottom} stroke="var(--ink-3)" strokeDasharray="3 3" />
-      <text x={X(boundary) + 4} y={top + 10} fill="var(--ink-3)" fontSize="10">fin del ajuste</text>
+      <text x={X(boundary) + 4} y={top + 10} fill="var(--ink-3)" fontSize="10">{en ? "end of fit" : "fin del ajuste"}</text>
       {DATA.dev.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.l)} r="1.8" fill="var(--ink-3)" opacity="0.55" />)}
       {DATA.vert.map((p, i) => i < k
         ? <circle key={i} cx={X(p.x)} cy={Y(p.l)} r="3.6" fill="var(--ink)" />
@@ -91,15 +95,15 @@ export default function ExtrapolationCheck() {
         </g>;
       })}
       <circle cx={X(DATA.obs.x)} cy={Y(y)} r="5" fill="var(--viz-2)" stroke="var(--surface)" strokeWidth="1.5" />
-      <text x={(left + right) / 2} y={H - 6} textAnchor="middle" fill="var(--ink-2)" fontSize="12">Presupuesto C en FLOPs (escala logarítmica)</text>
-      <text x={8} y={13} fill="var(--ink-2)" fontSize="12">Pérdida en nats (escala logarítmica de L − 2.2497)</text>
+      <text x={(left + right) / 2} y={H - 6} textAnchor="middle" fill="var(--ink-2)" fontSize="12">{en ? "Compute budget C in FLOPs (log scale)" : "Presupuesto C en FLOPs (escala logarítmica)"}</text>
+      <text x={8} y={13} fill="var(--ink-2)" fontSize="12">{en ? "Loss in nats (log scale of L − 2.2497)" : "Pérdida en nats (escala logarítmica de L − 2.2497)"}</text>
     </svg>
     <Legend items={[
-      { label: NAME[method] + ': mediana del bootstrap', color: COLOR[method] },
-      { label: 'Banda de la media (oscura) y predictiva (clara), 5 a 95', color: COLOR[method], kind: 'area' },
-      ...(others ? (Object.keys(COLOR) as Method[]).filter(m => m !== method).map(m => ({ label: NAME[m], color: COLOR[m], kind: 'dash' as const })) : []),
-      { label: 'Mínimo de cada perfil (relleno: en el ajuste; hueco: reservado)', color: 'var(--ink)', kind: 'dot' },
-      { label: 'Ejecución reservada a 8·10¹² FLOPs', color: 'var(--viz-2)', kind: 'dot' },
+      { label: names[method] + (en ? ": bootstrap median" : ": mediana del bootstrap"), color: COLOR[method] },
+      { label: (en ? "Mean band (dark) and prediction band (light), 5th–95th percentiles" : "Banda de la media (oscura) y predictiva (clara), 5 a 95"), color: COLOR[method], kind: 'area' },
+      ...(others ? (Object.keys(COLOR) as Method[]).filter(m => m !== method).map(m => ({ label: names[m], color: COLOR[m], kind: 'dash' as const })) : []),
+      { label: (en ? "Profile minimum (filled: fitted; hollow: held out)" : "Mínimo de cada perfil (relleno: en el ajuste; hueco: reservado)"), color: 'var(--ink)', kind: 'dot' },
+      { label: (en ? "Held-out run at 8·10¹² FLOPs" : "Ejecución reservada a 8·10¹² FLOPs"), color: 'var(--viz-2)', kind: 'dot' },
     ]} />
   </Widget>;
 }

@@ -32,7 +32,8 @@ const OK = VIZ(3);
 const CUR = VIZ(2);
 const VAL = VIZ(1);
 
-export default function WmcCircuit() {
+export default function WmcCircuit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fk, setFk] = useState<'red' | 'puente'>('red');
   const F = FORMULAS.find((f) => f.key === fk)!;
   const [mode, setMode] = useState<Mode>('ddnnf');
@@ -102,6 +103,15 @@ export default function WmcCircuit() {
 
   const status = (() => {
     const err = Math.abs(rootVal - exact) > 1e-9;
+    if (en) {
+      if (!err) {
+        if (mode === 'ddnnf' && !smooth && weights === 'count') return null;
+        return { tone: 'good' as const, text: 'The root matches the sum over models.' };
+      }
+      if (!has('det')) return { tone: 'warn' as const, text: `Without determinism: a model satisfying several proofs is summed once for each. The root gives ${num(rootVal, 4)} and the exact value is ${num(exact, 4)}.` };
+      if (!has('desc')) return { tone: 'warn' as const, text: `Without decomposability: AND multiplies factors sharing variables as if independent. The root gives ${num(rootVal, 4)} versus ${num(exact, 4)}.` };
+      return { tone: 'warn' as const, text: String.raw`Unsmooth circuit: some OR children (or the root) lack variables, and when weights do not sum to 1 their factors $w(v) + w(\bar v)$ are lost. Enable “Smooth”.` };
+    }
     if (!err) {
       if (mode === 'ddnnf' && !smooth && weights === 'count') return null;
       return { tone: 'good' as const, text: 'La raíz coincide con la suma sobre los modelos.' };
@@ -113,37 +123,38 @@ export default function WmcCircuit() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce la evaluación de abajo arriba. Cambia a «DNF de demostraciones» o «CNF de cortes» para romper una propiedad, y a «contar modelos» para ver por qué hace falta suavizar."
+      hint={en ? 'Play the bottom-up evaluation. Switch to “proof DNF” or “cut CNF” to break a property, and to “count models” to see why smoothing is needed.' : 'Reproduce la evaluación de abajo arriba. Cambia a «DNF de demostraciones» o «CNF de cortes» para romper una propiedad, y a «contar modelos» para ver por qué hace falta suavizar.'}
       controls={
         <>
-            <Segmented label="Fórmula" value={fk} onChange={changeFormula} options={FORMULAS.map((f) => ({ value: f.key as 'red' | 'puente', label: f.label }))} />
+            <Segmented label={en ? 'Formula' : 'Fórmula'} value={fk} onChange={changeFormula} options={FORMULAS.map((f) => ({ value: f.key as 'red' | 'puente', label: en ? (f.key === 'red' ? 'Three-machine network' : 'Bridge (s to t)') : f.label }))} />
             <Segmented
-              label="Circuito"
+              label={en ? 'Circuit' : 'Circuito'}
               value={mode}
               onChange={setMode}
               options={[
-                { value: 'ddnnf', label: 'd-DNNF compilado' },
-                { value: 'dnf', label: 'DNF de demostraciones' },
-                { value: 'cnf', label: 'CNF de cortes' },
+                { value: 'ddnnf', label: en ? 'compiled d-DNNF' : 'd-DNNF compilado' },
+                { value: 'dnf', label: en ? 'proof DNF' : 'DNF de demostraciones' },
+                { value: 'cnf', label: en ? 'cut CNF' : 'CNF de cortes' },
               ]}
             />
             <Segmented
-              label="Pesos"
+              label={en ? 'Weights' : 'Pesos'}
               value={weights}
               onChange={setWeights}
               options={[
-                { value: 'prob', label: 'probabilidades' },
-                { value: 'count', label: 'contar modelos (1 y 1)' },
+                { value: 'prob', label: en ? 'probabilities' : 'probabilidades' },
+                { value: 'count', label: en ? 'count models (1 and 1)' : 'contar modelos (1 y 1)' },
               ]}
             />
-            <Toggle label="Suavizar (añadir $v \vee \bar v$ donde falte $v$)" checked={smooth} onChange={setSmooth} />
+            <Toggle label={en ? String.raw`Smooth (add $v \vee \bar v$ where $v$ is missing)` : String.raw`Suavizar (añadir $v \vee \bar v$ donde falte $v$)`} checked={smooth} onChange={setSmooth} />
             <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
-              <Player stepper={stepper} label={(s) => (s === 0 ? 'hojas' : s >= internal.length ? 'raíz evaluada' : `nodo ${s} de ${internal.length}`)} />
+              <Player locale={locale} stepper={stepper} label={(s) => (s === 0 ? (en ? 'leaves' : 'hojas') : s >= internal.length ? (en ? 'root evaluated' : 'raíz evaluada') : `${en ? 'node' : 'nodo'} ${s} ${en ? 'of' : 'de'} ${internal.length}`)} />
             </div>
             <Segmented
-              label="Hecho"
+              label={en ? 'Fact' : 'Hecho'}
               value={String(sel)}
               onChange={(v) => setSel(Number(v))}
               options={F.short.map((s, j) => ({ value: String(j), label: s }))}
@@ -159,26 +170,26 @@ export default function WmcCircuit() {
               disabled={weights === 'count'}
             />
             <Segmented
-              label="Evidencia sobre este hecho"
+              label={en ? 'Evidence about this fact' : 'Evidencia sobre este hecho'}
               value={ev[sel]}
               onChange={(v) => setEv(ev.map((e, j) => (j === sel ? v : e)))}
               options={[
-                { value: 'libre', label: 'libre' },
-                { value: '1', label: 'cierto' },
-                { value: '0', label: 'falso' },
+                { value: 'libre', label: en ? 'free' : 'libre' },
+                { value: '1', label: en ? 'true' : 'cierto' },
+                { value: '0', label: en ? 'false' : 'falso' },
               ]}
             />
         </>
       }
       readouts={
         <>
-          <Readout label="Raíz del circuito" value={num(rootVal, 5)} color={VAL} emphasis />
-          <Readout label="WMC exacto (enumeración)" value={num(exact, 5)} />
+          <Readout label={en ? 'Circuit root' : 'Raíz del circuito'} value={num(rootVal, 5)} color={VAL} emphasis />
+          <Readout label={en ? 'Exact WMC (enumeration)' : 'WMC exacto (enumeración)'} value={num(exact, 5)} />
           {weights === 'prob' && anyEv && <Readout label="$P(q \mid e) = \mathrm{WMC}(q \wedge e) / \mathrm{WMC}(e)$" value={num(exact / evMass, 4)} />}
-          <Readout label="Descomponible" value={has('desc') ? 'sí' : 'no'} color={has('desc') ? OK : BAD} />
-          <Readout label="Determinista" value={has('det') ? 'sí' : 'no'} color={has('det') ? OK : BAD} />
-          <Readout label="Suave" value={has('suave') && rootCovers ? 'sí' : 'no'} color={has('suave') && rootCovers ? OK : 'var(--ink-2)'} />
-          <Readout label="Nodos" value={String(reach.length)} />
+          <Readout label={en ? 'Decomposable' : 'Descomponible'} value={has('desc') ? (en ? 'yes' : 'sí') : 'no'} color={has('desc') ? OK : BAD} />
+          <Readout label={en ? 'Deterministic' : 'Determinista'} value={has('det') ? (en ? 'yes' : 'sí') : 'no'} color={has('det') ? OK : BAD} />
+          <Readout label={en ? 'Smooth' : 'Suave'} value={has('suave') && rootCovers ? (en ? 'yes' : 'sí') : 'no'} color={has('suave') && rootCovers ? OK : 'var(--ink-2)'} />
+          <Readout label={en ? 'Nodes' : 'Nodos'} value={String(reach.length)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -192,7 +203,7 @@ export default function WmcCircuit() {
         <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-2)', textAlign: 'center', marginTop: -4 }}>
           {F.short.map((s, j) => `${s} = ${F.names[j]}`).join(' · ')}
         </div>
-        <svg viewBox={`0 0 ${r2(W)} ${r2(Hh)}`} width="100%" height={Hh} role="img" aria-label="Circuito NNF con los valores de cada nodo">
+        <svg viewBox={`0 0 ${r2(W)} ${r2(Hh)}`} width="100%" height={Hh} role="img" aria-label={en ? 'NNF circuit with each node value' : 'Circuito NNF con los valores de cada nodo'}>
           {lay.edges.map((e, i) => {
             const a = pos.get(e.from)!;
             const b = pos.get(e.to)!;
@@ -239,7 +250,7 @@ export default function WmcCircuit() {
           })}
         </svg>
         <div style={{ minHeight: 22, font: '12.5px var(--font-mono)', color: current >= 0 ? CUR : 'var(--ink-2)', overflowWrap: 'anywhere' }}>
-          {current >= 0 ? opText(current) : stepper.step === 0 ? 'Las hojas valen su peso: w(x) o w(¬x).' : `Raíz = ${num(rootVal, 5)}`}
+          {current >= 0 ? opText(current) : stepper.step === 0 ? (en ? 'Leaves have their weight: w(x) or w(¬x).' : 'Las hojas valen su peso: w(x) o w(¬x).') : `${en ? 'Root' : 'Raíz'} = ${num(rootVal, 5)}`}
         </div>
       </div>
     </Widget>

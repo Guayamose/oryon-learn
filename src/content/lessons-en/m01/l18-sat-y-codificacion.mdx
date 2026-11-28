@@ -1,0 +1,1227 @@
+---
+lesson: m01-l18
+status: completa
+summary: "SAT as a problem and modeling language: certificates, linear-size Tseitin conversion to CNF, encodings of practical problems (coloring, Sudoku, bounded-horizon planning), cardinality constraints, the polynomial cases 2-SAT and Horn-SAT, and bounded verification of programs and circuits. This bridges to the SAT and SMT solvers of m10."
+objectives:
+  - "Explain SAT, its certificates, and the relation between validity and unsatisfiability."
+  - "Apply the Tseitin transformation and prove that it preserves satisfiability with linear size."
+  - "Encode combinatorial problems in CNF with efficient cardinality constraints."
+  - "Solve 2-SAT with an implication graph and Horn-SAT with unit propagation."
+  - "Formulate circuit equivalence and bounded program verification as SAT instances."
+---
+
+import TseitinVisualizer from '@/widgets/m01/l18/TseitinVisualizer';
+import SudokuToCnf from '@/widgets/m01/l18/SudokuToCnf';
+import SequentialCounter from '@/widgets/m01/l18/SequentialCounter';
+import ImplicationGraph2Sat from '@/widgets/m01/l18/ImplicationGraph2Sat';
+import MiterEquivalence from '@/widgets/m01/l18/MiterEquivalence';
+
+## Motivation: one solver, many problems
+
+A SAT solver does one thing: it receives a list of clauses over Boolean variables and returns an assignment satisfying them all, or reports that none exists. This seems modest. But that one question, well formulated, answers many others:
+
+- **Planning.** Is there a sequence of at most 20 actions taking a robotic warehouse from its initial state to its goal? Use a variable for every fact and action at every time, and clauses saying what each action requires and changes.
+- **Hardware verification.** After optimizing a multiplier, does it still compute the same result as the original for all $2^{128}$ possible inputs? Ask whether an input exists on which they differ.
+- **Finding software bugs.** Can this loop, executed at most 50 times, overflow an index? Tools such as CBMC translate C programs into formulas and ask the solver for an execution violating the assertion.
+- **Package dependencies.** Choosing compatible versions of hundreds of packages means satisfying constraints such as “if I install A 2.1, I need B ≥ 1.4 and not C.” DNF and zypper's dependency resolver, libsolv, is a SAT solver.
+- **Mathematics.** In 2016 Heule, Kullmann, and Marek used a solver to prove that the integers from 1 to 7825 cannot be colored in two colors without a monochromatic Pythagorean triple, while those up to 7824 can. The unsatisfiability certificate occupied about 200 TB ([Heule, Kullmann and Marek, 2016](https://arxiv.org/abs/1605.00723)).
+
+There are direct connections to what you will build later. Formal verification of ReLU neural networks is formulated as SAT, SMT, or integer programming (covered in m30), and language-model agents increasingly delegate to an exact solver when an answer must be correct and checkable, such as an <Ref to="m23.executable-verifier">executable verifier</Ref>.
+
+In every case the human work is **modeling**: choose variables with precise meanings and write constraints as clauses so every solution corresponds to an answer and every answer to a solution. This lesson covers exactly that: what the problem is, how to convert any formula or circuit to CNF without size explosion, how to encode combinatorial problems and cardinality constraints, which cases are solvable in linear time, and how SAT verifies hardware and software. The next lesson, <Ref to="m01-l19">resolution and DPLL</Ref>, opens the solver's box.
+
+## The SAT problem
+
+Recall <Ref to="m01.cnf-dnf">conjunctive normal form</Ref> from lesson 1: a **literal** is a variable $x$ or its negation $\lnot x$; a **clause** is a disjunction of literals, treated as a set; a **CNF** is a conjunction of clauses, treated as a set of clauses. An assignment $\alpha: \{x_1, \dots, x_n\} \to \{0, 1\}$ satisfies a clause if it makes at least one literal true, and satisfies the CNF if it satisfies every clause.
+
+<Definition title="The SAT problem">
+The <Concept id="m01.sat-problem">SAT problem</Concept> (satisfiability) is: given a formula $F$ in CNF, decide whether an assignment $\alpha$ satisfies it. If one exists, $F$ is **satisfiable** and $\alpha$ is a **model** of $F$; otherwise $F$ is **unsatisfiable**. The search version also asks for a model when one exists.
+</Definition>
+
+Three observations establish the setting.
+
+**A model is a cheap certificate.** Checking that $\alpha$ satisfies $F$ costs $\bigO(\abs{F})$, where $\abs{F}$ is the total number of literal occurrences: scan each clause until a true literal is found. Finding a model can be hard; verifying one is not. Thus a solver reporting “satisfiable” need not be trusted: it gives the assignment and you check it.
+
+**No short unsatisfiability certificates are known.** To convince you there is no model, the solver cannot show an assignment. It can give a proof (a <Ref to="m01.resolution">resolution</Ref> refutation, covered next lesson, or its industrial version, <Ref to="m10.unsat-proofs-drat">DRAT proofs</Ref>), but no proof system is known in which every unsatisfiable formula has a polynomial-size proof: existence of one is equivalent to $\text{NP} = \text{coNP}$ (Cook and Reckhow, 1979). The 200 TB Pythagorean certificate is not anomalous: in the worst case that is to be expected.
+
+**Validity and consequence reduce to unsatisfiability.** By lesson 1, $\varphi$ is <Ref to="m01.tautology-satisfiability">valid</Ref> if and only if $\lnot\varphi$ is unsatisfiable, and $\Gamma \models \varphi$ if and only if $\Gamma \cup \{\lnot\varphi\}$ is unsatisfiable. Thus a SAT solver is also a prover: negate a claim and ask for a model; if none exists, it is proved.
+
+### The DIMACS format
+
+Solvers read the same text format, DIMACS CNF. Variables are integers $1, \dots, n$; literal $x_i$ is written `i` and $\lnot x_i$, `-i`; each clause is a line ending in `0`; header `p cnf n m` declares $n$ variables and $m$ clauses, and lines starting with `c` are comments.
+
+```text
+c (p ∨ ¬q) ∧ (q ∨ r) ∧ (¬p ∨ ¬r) ∧ (q ∨ ¬r)
+p cnf 3 4
+1 -2 0
+2 3 0
+-1 -3 0
+2 -3 0
+```
+
+A solver responds `s SATISFIABLE` followed by `v 1 2 -3 0` (model $p = q = 1$, $r = 0$), or `s UNSATISFIABLE`. The simplicity is deliberate: anything you want solved must reach this form, and the rest of the lesson covers how to get there correctly.
+
+### The hard and the easy
+
+<Theorem title="Cook–Levin (statement)">
+SAT is NP-complete: it is in NP (by the certificate above) and every NP problem reduces to it in polynomial time. The same holds for 3-SAT, restricted to clauses of at most three literals.
+</Theorem>
+
+The proof of the <Ref to="m08.cook-levin">Cook–Levin theorem</Ref> and the theory of <Ref to="m08.np-completeness">NP-completeness</Ref> are in m08. Two practical consequences matter here. First, no polynomial-time algorithm is expected for SAT in general, and the best known worst-case algorithms for 3-SAT remain exponential (on the order of $1.3^n$). Second, more surprisingly, modern solvers (CDCL, covered in <Ref to="m10.conflict-analysis-1uip">conflict analysis</Ref>) routinely solve industrial instances with hundreds of thousands of variables. Worst cases exist, but structured problems rarely are worst cases. Below are two islands without this difficulty: 2-SAT and Horn-SAT are decided in linear time.
+
+## Tseitin transformation: CNF without explosion
+
+Almost nothing arrives in CNF. A circuit, a specification, a program condition: all are arbitrary formulas. Lesson 1's conversion using De Morgan's laws and distributivity produces an **equivalent** CNF, but there you proved $(x_1 \land y_1) \lor \cdots \lor (x_n \land y_n)$ has no equivalent CNF with fewer than $2^n$ clauses. Parity $x_1 \oplus \cdots \oplus x_n$ is worse: every equivalent CNF needs its $2^{n-1}$ clauses of $n$ literals, one for each even-parity assignment it must exclude (any clause with fewer than $n$ literals would also exclude odd-parity assignments).
+
+The way out is to give up equivalence and retain what SAT needs. G. S. Tseitin's idea (1968) is to give **each subformula a name**: a new variable $g$ per binary connective, with a few clauses forcing $g$ to equal the subformula.
+
+For an AND gate, $g \leftrightarrow (a \land b)$ decomposes into two implications, each already nearly in CNF:
+
+$$
+g \to (a \land b) \;\equiv\; (\lnot g \lor a) \land (\lnot g \lor b), \qquad (a \land b) \to g \;\equiv\; (\lnot a \lor \lnot b \lor g).
+$$
+
+The other connectives follow similarly:
+
+| Gate | Clauses for $g \to \text{def}$ | Clauses for $\text{def} \to g$ |
+|---|---|---|
+| $g \leftrightarrow (a \land b)$ | $(\lnot g \lor a)$, $(\lnot g \lor b)$ | $(g \lor \lnot a \lor \lnot b)$ |
+| $g \leftrightarrow (a \lor b)$ | $(\lnot g \lor a \lor b)$ | $(g \lor \lnot a)$, $(g \lor \lnot b)$ |
+| $g \leftrightarrow (a \oplus b)$ | $(\lnot g \lor a \lor b)$, $(\lnot g \lor \lnot a \lor \lnot b)$ | $(g \lor \lnot a \lor b)$, $(g \lor a \lor \lnot b)$ |
+| $g \leftrightarrow (a \to b)$ | $(\lnot g \lor \lnot a \lor b)$ | $(g \lor a)$, $(g \lor \lnot b)$ |
+
+Negation needs no variable: $\lnot a$ is already a literal, so a negated subformula is represented by its gate's negated literal. Finally add the unit clause containing the root variable, requiring the entire formula to be true.
+
+<Figure title="Tseitin gate by gate" interactive caption="Choose a formula or write your own. Above is its circuit: leaves are variables, each circle a gate, and a small circle at an input indicates negation. Play it: each gate receives its variable $g_k$ and defining clauses, in its color. Check the readouts: full Tseitin CNF has exactly as many models as $\varphi$; enable Plaisted–Greenbaum in the ‘mixed connectives’ example and the model count grows even though the formula remains equisatisfiable. Below, choose a family and raise $n$: distribution grows as a line on a logarithmic scale (exponential), Tseitin as an almost flat curve (linear). With the shared subformula, notice $a \land b$ receives one variable.">
+  <TseitinVisualizer client:visible locale="en" />
+</Figure>
+
+<Definition title="Tseitin transformation">
+Let $\varphi$ be a formula with connectives $\lnot, \land, \lor, \oplus, \to, \leftrightarrow$. For each binary subformula $\psi = \psi_1 \circ \psi_2$ of $\varphi$ introduce a fresh variable $g_\psi$, and define each subformula's literal: $\ell_x = x$ for a variable, $\ell_{\lnot\psi} = \lnot \ell_\psi$ and $\ell_\psi = g_\psi$ for binary ones. The <Concept id="m01.tseitin-transformation">Tseitin transformation</Concept> of $\varphi$ is the CNF
+
+$$
+\mathcal{T}(\varphi) = \bigwedge_{\psi = \psi_1 \circ \psi_2} \operatorname{def}\big(g_\psi \leftrightarrow (\ell_{\psi_1} \circ \ell_{\psi_2})\big) \;\land\; (\ell_\varphi),
+$$
+
+where $\operatorname{def}$ are the clauses in the table. Identical subformulas share a variable.
+</Definition>
+
+<Theorem title="Tseitin is equisatisfiable and linear">
+Let $\varphi$ be a formula with $s$ binary connectives. Then:
+
+1. Every assignment $\alpha$ of variables of $\varphi$ extends in **exactly one way** to an assignment $\hat\alpha$ satisfying the defining clauses, and in it $\hat\alpha(\ell_\psi) = \alpha(\psi)$ for every subformula $\psi$.
+2. Consequently, $\alpha \models \varphi$ if and only if $\hat\alpha \models \mathcal{T}(\varphi)$, and the models of $\mathcal{T}(\varphi)$ are exactly the extensions $\hat\alpha$ of models of $\varphi$. In particular, $\varphi$ and $\mathcal{T}(\varphi)$ are **equisatisfiable** and have the same number of models.
+3. $\mathcal{T}(\varphi)$ has at most $4s + 1$ clauses, each with at most 3 literals, and at most $s$ fresh variables (exactly $s$ if no subformula repeats). It is constructed in time $\bigO(\abs{\varphi})$.
+</Theorem>
+
+<Proof>
+(1) Use <Ref to="m01.structural-induction">structural induction</Ref> on subformulas, leaves to root. For a variable, $\ell_x = x$ and there is no choice. For $\lnot\psi$, $\ell_{\lnot\psi} = \lnot\ell_\psi$ equals $1 - \alpha(\psi) = \alpha(\lnot\psi)$ by hypothesis. For $\psi = \psi_1 \circ \psi_2$, the defining clauses are equivalent to $g_\psi \leftrightarrow (\ell_{\psi_1} \circ \ell_{\psi_2})$; since $\ell_{\psi_1}$ and $\ell_{\psi_2}$ already have forced values $\alpha(\psi_1)$ and $\alpha(\psi_2)$, the only choice of $g_\psi$ satisfying them is $\alpha(\psi_1) \circ \alpha(\psi_2) = \alpha(\psi)$. Identical subformulas have the same forced value, so sharing the variable causes no conflict.
+
+(2) Any model $\beta$ of $\mathcal{T}(\varphi)$ satisfies the definitions, so by (1) it equals the extension $\hat\alpha$ of its restriction $\alpha = \beta|_{\text{vars}(\varphi)}$, and the root clause says $\hat\alpha(\ell_\varphi) = \alpha(\varphi) = 1$. Conversely, if $\alpha \models \varphi$, extension $\hat\alpha$ satisfies the definitions and $\hat\alpha(\ell_\varphi) = 1$. Correspondence $\alpha \mapsto \hat\alpha$ is a bijection between models.
+
+(3) Each binary connective contributes at most 4 clauses of at most 3 literals (the table), and the root contributes one; negations contribute nothing. A traversal of the tree of $\varphi$ with a dictionary to detect repeated subformulas constructs everything in linear time.
+</Proof>
+
+<Warning title="Equisatisfiable is not equivalent">
+$\mathcal{T}(\varphi)$ has more variables than $\varphi$, so asking whether they are equivalent over the same assignments does not even make sense. What is preserved is the answer to “is there a model?” and, by projection, the models themselves. What is not: negating $\mathcal{T}(\varphi)$ gives nothing like $\lnot\varphi$ (for that, transform $\lnot\varphi$ from the start), and using $\mathcal{T}(\varphi)$ as a premise in reasoning that depends on equivalence (for example, simplifying another formula with it) can give a false result.
+</Warning>
+
+Three consequences used daily:
+
+- **SAT reduces to 3-SAT in linear time.** Every clause of $\mathcal{T}(\varphi)$ has at most 3 literals. This is the <Ref to="m08.sat-to-3sat">reduction of SAT to 3-SAT</Ref>.
+- **Circuits translate directly.** A <Ref to="m01.boolean-circuit">Boolean circuit</Ref> is a DAG of gates: one variable per gate yields a CNF linear in circuit size, which may be exponentially smaller than the equivalent formula tree. Hardware verifiers do this, usually over AND-inverter graphs (AIGs) with shared substructures.
+- **Model count is preserved.** By (2), counting models of $\mathcal{T}(\varphi)$ means counting those of $\varphi$. This underlies model counters used in probabilistic inference.
+
+### Plaisted–Greenbaum: half the clauses
+
+If a subformula occurs only under an even number of negations (positive polarity), half $g_\psi \to \operatorname{def}$ suffices: the solver may set $g_\psi = 0$ when the subformula is true, but that never helps satisfy the root because $\varphi$ is monotone increasing in that subformula. With negative polarity the other half suffices, and with both (under $\oplus$ or $\leftrightarrow$) both are required. This is Plaisted and Greenbaum's encoding (1986). It remains equisatisfiable with fewer clauses, but no longer preserves model count: in the figure, “mixed connectives” goes from 5 models to 7. In practice, the saving in clauses is sometimes offset by worse propagation, and many solvers prefer the full version.
+
+## Encoding problems
+
+Encoding a problem in SAT always has three steps: choose variables and their meanings, write each constraint as clauses, and decode the model. <Concept id="m01.sat-encoding">Encoding problems in SAT</Concept> is an art with rules: correctness is proved (each model is a solution and each solution yields a model), and efficiency depends on how much **unit propagation** deduces from clauses. Every solver repeatedly applies this inference rule between decisions: if all literals of a clause are false except one, the last must be true; if all are false, there is a conflict. The next lesson studies it in depth; here it suffices to know it is cheap and chains.
+
+### Graph coloring
+
+To decide whether a graph $G = (V, E)$ admits a <Ref to="m01.graph-coloring">coloring</Ref> with $k$ colors, use a variable $x_{v,c}$ per (vertex, color) pair, meaning “$v$ has color $c$,” and two families:
+
+$$
+\underbrace{(x_{v,1} \lor \cdots \lor x_{v,k})}_{\text{cada vértice tiene algún color}} \quad \forall v \in V, \qquad \underbrace{(\lnot x_{u,c} \lor \lnot x_{v,c})}_{\text{extremos de distinto color}} \quad \forall \{u, v\} \in E,\ \forall c.
+$$
+
+There are $\abs{V} + k\abs{E}$ clauses. Notice what is **not** needed: saying each vertex has at most one color. If a model gives a vertex several colors, keeping any one still satisfies edge clauses, because removing a color cannot create a conflict. Adding that family is not an error, but is redundant. The Petersen graph, for example, gives an unsatisfiable CNF with 2 colors (it has odd cycles) and a satisfiable one with 3.
+
+### N queens and Sudoku
+
+To place $N$ nonattacking queens, $x_{r,c}$ says “there is a queen in row $r$ and column $c$.” Each row has at least one queen (one $N$-literal clause), and each row, column, and diagonal has at most one (one binary clause per pair of squares). Counting, a diagonal of length $\ell$ contributes $\binom{\ell}{2}$ pairs, and the staircase identity gives $\sum_{\ell=1}^{N-1}\binom{\ell}{2} = \binom{N}{3}$, so the total is
+
+$$
+N + 2N\binom{N}{2} + 2\Big(2\binom{N}{3} + \binom{N}{2}\Big), \qquad \text{que para } N = 8 \text{ son } 8 + 448 + 280 = 736 \text{ cláusulas.}
+$$
+
+Sudoku $9\times 9$ uses $x_{r,c,v}$, “cell $(r, c)$ contains $v$”: $9^3 = 729$ variables. There are several candidate families: each cell has at least and at most one value; every row, column, and block contains each value at least and at most once; and clues as unit clauses. Are they all needed? No.
+
+<Theorem title="The minimal Sudoku encoding suffices">
+The clauses “each cell has at least one value” and “each value appears at most once in every row, column, and block” imply the rest: in every model, each cell has exactly one value and every row, column, and block contains each value exactly once.
+</Theorem>
+
+<Proof>
+Fix a row and count in two ways the number $P$ of (cell, value) pairs in that row with $x_{r,c,v} = 1$. By cells: each of the 9 cells has at least one value, so $P \ge 9$. By values: each of the 9 values appears at most once in the row, so $P \le 9$. Thus $P = 9$, and since each cell contributes at least 1 and the total is 9, each contributes exactly 1. By the same equality, each value contributes exactly 1: it appears. This is the <Ref to="m01.pigeonhole-principle">pigeonhole principle</Ref> in both directions. The same argument works for columns and blocks.
+</Proof>
+
+The minimal encoding has $81 + 3 \cdot 81 \cdot 36 = 8829$ clauses and the extended encoding, with redundant families, $11\,988$. Yet the extended version is often better for the solver: the clause “5 is in some cell of row 3” becomes unit as soon as the other cells are ruled out, directly propagating the rule enthusiasts call “hidden single.” In the minimal version this deduction needs the theorem's counting argument, which unit propagation cannot perform. General lesson: **redundant clauses do not change the solution set, but can greatly change what the solver deduces without search**.
+
+<Figure title="From Sudoku and N queens to CNF" interactive caption="Select a cell: cells sharing clauses are highlighted and the table breaks down how many clauses in each family mention its variables. Change clues with the keyboard and click ‘Solve’ (Resolver): the module's DPLL returns a solution and checks uniqueness by adding a clause forbidding it. Try the 4×4 ‘many solutions’ and ‘contradictory’ examples. Enable extended encoding and compare counts. For N queens, count solutions with and without symmetry breaking: for $N = 8$ they go from 92 to 46.">
+  <SudokuToCnf client:visible locale="en" />
+</Figure>
+
+### Bounded-horizon planning
+
+The same pattern works for problems with time. A planning problem has facts (the box is in room 2, the arm is free) and actions with preconditions and effects. Fix horizon $T$ and create variables $h_{f,t}$, “fact $f$ is true at time $t$,” and $a_{o,t}$, “action $o$ is executed at step $t$.” Clauses state: the initial state (units at $t = 0$), goal (units at $t = T$), each action implies its preconditions at $t$ ($\lnot a_{o,t} \lor h_{f,t}$) and effects at $t + 1$ ($\lnot a_{o,t} \lor h_{f,t+1}$ for additions, $\lnot a_{o,t} \lor \lnot h_{f,t+1}$ for deletions), at most one action per step, and **frame axioms**: if a fact changes between $t$ and $t + 1$, an action changing it was executed. For a fact becoming true, $h_{f,t} \lor \lnot h_{f,t+1} \lor \bigvee_{o \text{ lo añade}} a_{o,t}$, and for one becoming false, $\lnot h_{f,t} \lor h_{f,t+1} \lor \bigvee_{o \text{ lo borra}} a_{o,t}$. A model is a plan of at most $T$ actions (steps without action change nothing); if no model exists, no plan that short exists and one tries $T + 1$. This is SATPLAN's idea (Kautz and Selman, 1992), revisited in <Ref to="m10.planning-as-satisfiability">planning as satisfiability</Ref>. Forgetting frame axioms is the classic error: without them facts appear and disappear between steps and the solver finds impossible plans.
+
+### Breaking symmetries
+
+An encoding is **symmetric** if some permutation of variables maps models to models. In coloring, permuting the $k$ colors is such a symmetry: every coloring has $k!$ copies. If the instance is satisfiable this matters little, but if unsatisfiable the solver may have to refute each copy separately, multiplying worst-case search by $k!$. The remedy is to add clauses removing copies without eliminating every copy of any solution:
+
+- In coloring, if $K$ is a clique, fix its colors: the first vertex of $K$ takes color 1, the second 2, and so on. Without a known clique, a weaker rule works: vertex $i$ (in a fixed order) may only use colors $1, \dots, i$. This is correct because, renaming colors by first occurrence, vertex $i$ uses at most color number $i$.
+- In N queens, use left–right reflection: require the first-row queen in the left half (or center column, if $N$ is odd). With even $N$, no solution is its own reflection, so the solution count is exactly halved.
+- In the pigeonhole problem $\text{PHP}^{n+1}_n$ (put $n + 1$ pigeons in $n$ holes), holes are interchangeable: pigeon $i$ may only go into holes $1, \dots, i$.
+
+The effect can be enormous. Pigeonhole is the extreme example: Haken proved in 1985 that every resolution refutation of $\text{PHP}^{n+1}_n$ has size exponential in $n$ (a <Ref to="m01.proof-complexity">proof complexity</Ref> result), so no resolution-based solver can do well. With the symmetry breaking above, however, unit propagation refutes it without a single decision: pigeon 1 goes to hole 1, 2 to 2, and $n + 1$ has nowhere to go. You will measure this below.
+
+## Cardinality constraints
+
+“At least one,” “at most one,” and “exactly one” constraints appear in almost every encoding, and the general version, “at most $k$ of these $n$ variables,” in planning (at most $k$ machines at once), configuration, and optimization. Writing them well can determine whether a CNF fits in memory.
+
+**At least one** is one clause: $(x_1 \lor \cdots \lor x_n)$. **Pairwise at most one** consists of $\binom{n}{2}$ clauses $(\lnot x_i \lor \lnot x_j)$: quadratic, with no fresh variables and the best possible propagation (as soon as one $x_i$ is true, all others become false). For **at most $k$**, the direct generalization forbids each subset of $k + 1$ true variables, with $\binom{n}{k+1}$ clauses: with $n = 100$ and $k = 5$ that is $1.2 \times 10^{9}$.
+
+<Definition title="Sinz sequential counter">
+The sequential counter (Sinz, 2005) encodes “at most $k$ of $x_1, \dots, x_n$” (with $1 \le k < n$) using auxiliary variables $s_{i,j}$ with $1 \le i \le n - 1$ and $1 \le j \le k$, intended to mean “at least $j$ of $x_1, \dots, x_i$ are true.” The clauses are:
+
+$$
+\begin{aligned}
+&(\lnot x_1 \lor s_{1,1}), \qquad (\lnot s_{1,j}) \ \text{ para } 1 < j \le k,\\
+&\text{para } 1 < i < n: \quad (\lnot x_i \lor s_{i,1}),\quad (\lnot s_{i-1,1} \lor s_{i,1}),\quad (\lnot x_i \lor \lnot s_{i-1,k}),\\
+&\qquad\qquad\qquad (\lnot x_i \lor \lnot s_{i-1,j-1} \lor s_{i,j}),\quad (\lnot s_{i-1,j} \lor s_{i,j}) \ \text{ para } 1 < j \le k,\\
+&(\lnot x_n \lor \lnot s_{n-1,k}).
+\end{aligned}
+$$
+
+There are $2nk + n - 3k - 1$ clauses with $(n - 1)k$ auxiliary variables. This is one of the <Concept id="m01.cardinality-encoding">cardinality constraint encodings</Concept>.
+</Definition>
+
+The clauses read as a unary adder circuit advancing left to right: the counter retains what it had (carry), rises one step when $x_i$ is true (addition), and the cutoff clause forbids $x_i$ being true when $k$ were already true earlier.
+
+<Figure title="The sequential counter" interactive caption="Click the $x_i$ to turn them on. Each row of the register is a counter step: $s_{i,j}$ lights when at least $j$ of $x_1, \dots, x_i$ are true, and lit arrows are clauses just used by unit propagation: horizontal for carry, diagonal (and from $x_i$) for addition. Initially $k$ are already true, and the remaining $x$ variables are gray: propagation forces them to 0. Turn on one extra true variable: the cutoff clause fails exactly at the variable making $k + 1$. Compare the counter's $2nk + n - 3k - 1$ clauses with the $\binom{n}{k+1}$ of the encoding without auxiliaries.">
+  <SequentialCounter client:visible locale="en" />
+</Figure>
+
+<Theorem title="Correctness of the sequential counter">
+An assignment of $x_1, \dots, x_n$ extends to a model of the counter clauses if and only if it has at most $k$ true variables. Moreover, unit propagation is complete for the constraint: as soon as $k$ variables $x_i$ are true, it deduces all others are false.
+</Theorem>
+
+<Proof>
+Write $c_i = \abs{\{t \le i : x_t = 1\}}$. If $c_n \le k$, extension $s_{i,j} = [c_i \ge j]$ satisfies every clause: carry because $c_i \ge c_{i-1}$; addition because $x_i = 1$ and $c_{i-1} \ge j - 1$ give $c_i \ge j$; units $\lnot s_{1,j}$ because $c_1 \le 1$; and cutoff because $x_i = 1$ and $c_{i-1} \ge k$ would give $c_i \ge k + 1$. Conversely, in any model induction on $i$ proves $s_{i,j} \ge [c_i \ge j]$ (addition and carry clauses push each step upward). If $c_n \ge k + 1$, let $i$ be the position of true variable number $k + 1$: then $c_{i-1} = k$, hence $s_{i-1,k} = 1$ and $x_i = 1$, and the cutoff clause of $i$ is false. For the second part, let $p_1 < \cdots < p_k$ be positions of true variables. Forward, $x_{p_j}$ and $s_{p_j-1,j-1}$ force $s_{p_j,j}$ by addition, and carry copies it rightward; thus $s_{t-1,k} = 1$ for every $t > p_k$, and cutoff at $t$ leaves $\lnot x_t$ unit. Backward, cutoff at $p_k$ gives $\lnot s_{p_k-1,k}$, carry read backwards ($\lnot s_{i,j} \Rightarrow \lnot s_{i-1,j}$) takes it leftward, and at each $p_j$ addition read backwards ($x_{p_j} = 1$ and $s_{p_j,j+1} = 0$) gives $\lnot s_{p_j-1,j}$: in total $s_{i,j} = 0$ for every $i < p_j$. If $p_{j-1} < t < p_j$ (with $p_0 = 0$), then $s_{t-1,j-1} = 1$ and $s_{t,j} = 0$, and the addition clause at $(t, j)$, or $(\lnot x_t \lor s_{t,1})$ if $j = 1$, leaves $\lnot x_t$ unit.
+</Proof>
+
+The table summarizes cost for “at most one” ($k = 1$), where the counter has $3n - 4$ clauses with $n - 1$ auxiliaries:
+
+| $n$ | pairwise, $\binom{n}{2}$ | counter, $3n - 4$ |
+|---:|---:|---:|
+| 5 | 10 | 11 |
+| 10 | 45 | 26 |
+| 100 | 4950 | 296 |
+| 1000 | 499 500 | 2996 |
+
+Below $n = 6$ pairwise encoding wins, and in practice it is used up to $n \approx 10$: binary clauses are cheapest to propagate. Many other encodings trade off clauses, variables, and propagation strength differently (commander, product, binary with $\lceil \log_2 n\rceil$ auxiliaries, totalizers, sorting networks), and libraries provide them all. “At least $k$” is “at most $n - k$” of the negations, and “exactly $k$” is the conjunction of both.
+
+## Tractable cases: 2-SAT and Horn-SAT
+
+### 2-SAT and the implication graph
+
+If every clause has at most two literals, clause $(a \lor b)$ states exactly two implications: $\lnot a \to b$ and $\lnot b \to a$. This turns the problem into a graph problem.
+
+<Definition title="Implication graph">
+For a 2-CNF $F$ over $x_1, \dots, x_n$, the **implication graph** $G_F$ has the $2n$ literals as vertices and, for each clause $(a \lor b)$, edges $\lnot a \to b$ and $\lnot b \to a$ (a unit clause $(a)$ is treated as $(a \lor a)$ and gives $\lnot a \to a$). Deciding satisfiability of $F$ with this graph is <Concept id="m01.two-sat">2-SAT</Concept>.
+</Definition>
+
+The graph has a symmetry governing everything: edge $u \to v$ exists if and only if edge $\lnot v \to \lnot u$ exists (both come from the same clause). Therefore there is a path $u \rightsquigarrow v$ if and only if there is a path $\lnot v \rightsquigarrow \lnot u$. Every edge is an implication satisfied by every model: if $u$ is true in a model, $v$ is too, and by induction on length the same holds for paths.
+
+<Theorem title="Aspvall, Plass, and Tarjan (1979)">
+A 2-CNF $F$ is unsatisfiable if and only if some variable $x$ has $x$ and $\lnot x$ in the same <Ref to="m01.paths-connectivity">strongly connected component</Ref> of $G_F$. Otherwise let $\tau$ be a topological order of the condensation (a DAG); the assignment making $x$ true if and only if the component of $x$ comes after that of $\lnot x$ in $\tau$ is a model. Everything is computed in time $\bigO(n + m)$.
+</Theorem>
+
+<Proof>
+If $x$ and $\lnot x$ share a component, paths $x \rightsquigarrow \lnot x$ and $\lnot x \rightsquigarrow x$ exist. In a model with $x = 1$, the first path forces $\lnot x = 1$; with $x = 0$, $\lnot x = 1$ and the second forces $x = 1$. There is no model.
+
+Now suppose no variable shares a component with its negation. The <Ref to="m01.dag">condensation</Ref> is a DAG and has a topological order; write $\tau(\ell)$ for the position of the component of literal $\ell$. If $u \to v$ is an edge, $\tau(u) \le \tau(v)$ (equal if in the same component). Assignment $\ell = 1 \iff \tau(\ell) > \tau(\lnot\ell)$ is well-defined because $\tau(x) \ne \tau(\lnot x)$, and gives opposite values to $x$ and $\lnot x$. It remains to show no edge $u \to v$ has $u = 1$ and $v = 0$, equivalent to all clauses being satisfied. Otherwise $\tau(u) > \tau(\lnot u)$ and $\tau(v) < \tau(\lnot v)$. The symmetric edge $\lnot v \to \lnot u$ gives $\tau(\lnot v) \le \tau(\lnot u)$, and chaining,
+
+$$
+\tau(\lnot u) < \tau(u) \le \tau(v) < \tau(\lnot v) \le \tau(\lnot u),
+$$
+
+a contradiction. Tarjan's algorithm computes components in $\bigO(n + m)$ and numbers them in reverse topological order, so no separate step is needed for $\tau$.
+</Proof>
+
+<Figure title="The 2-SAT implication graph" interactive caption="Each literal $x_i$ is antipodal to $\lnot x_i$, so symmetry $u \to v \iff \lnot v \to \lnot u$ appears as central symmetry with arrows reversed. Strongly connected components with more than one literal are filled with color. Hover over a clause to see its two edges and remove it with ✕. In ‘short contradiction’, inspect the highlighted cycle; remove one clause and see the component split and an assignment appear. Enable condensation view: components align topologically and every true literal lies to the right of its negation.">
+  <ImplicationGraph2Sat client:visible locale="en" />
+</Figure>
+
+Why does this work with two literals but not three? Resolving two binary clauses, $(a \lor b)$ and $(\lnot b \lor c)$, gives another binary clause $(a \lor c)$: it composes implications $\lnot a \to b \to c$. There are $\bigO(n^2)$ possible binary clauses, so resolution closure is polynomial, and the graph computes it implicitly. With three-literal clauses, a resolvent of two can have four literals, and that growth opens the door to NP-completeness. The boundary is fine: maximizing the number of satisfied clauses of a 2-CNF (MAX-2-SAT) is already NP-hard.
+
+### Horn-SAT and the least model
+
+<Definition title="Horn formulas">
+A clause is **Horn** if it has at most one positive literal, and a CNF is Horn if all its clauses are. There are three types: **facts** $(p)$, **rules** $(\lnot p_1 \lor \cdots \lor \lnot p_m \lor q)$, read $p_1 \land \cdots \land p_m \to q$, and **constraints** $(\lnot p_1 \lor \cdots \lor \lnot p_m)$, read “cannot all be true at once.” Deciding satisfiability is <Concept id="m01.horn-sat">Horn-SAT</Concept>.
+</Definition>
+
+Horn formulas are the logic of rules: Datalog, Prolog without negation, permission systems (“if you are an editor, you may publish”), and type inference. They are decided by the simplest imaginable algorithm: **unit propagation** from all false. Start every variable at 0; while a rule or fact has all premises at 1 and its conclusion at 0, set the conclusion to 1. If a constraint ever has all its premises at 1, the formula is unsatisfiable; if the process stops without that, the result is a model.
+
+<Theorem title="Horn-SAT by unit propagation">
+Unit propagation decides Horn-SAT. If the formula is satisfiable, the set $M$ of variables set to 1 is its **least model**: $M$ is a model and is contained in the set of true variables of every other model. With counters for pending premises, the algorithm runs in time $\bigO(\abs{F})$ (Dowling and Gallier, 1984).
+</Theorem>
+
+The proof is the lesson's last guided exercise. The key idea is that every variable the algorithm sets to 1 is **forced**: true in every model, by induction on the order in which it is added. This gives both correctness of “unsatisfiable” and minimality. The least model is unique and is the intersection of all models, something absent for general formulas: $(p \lor q)$ has two minimal models, $\{p\}$ and $\{q\}$. This same structure, extended to arithmetic, gives <Ref to="m10.constrained-horn-clauses">constrained Horn clauses</Ref> used to verify programs today.
+
+<Note>
+2-SAT and Horn-SAT are not isolated islands. Schaefer's dichotomy theorem (1978) classifies all satisfaction problems with Boolean constraints of a fixed type: they are polynomial exactly in six cases (2-SAT, Horn, dual Horn, XOR-SAT, solved by Gaussian elimination over $\mathbb{F}_2$, and the trivial cases satisfied by all zeros or all ones), and NP-complete in all others. There is no middle ground.
+</Note>
+
+## Bounded verification
+
+### Circuit equivalence with a miter
+
+You have two circuits $f$ and $g$ with the same inputs $\vb{x}$ and outputs $f_1, \dots, f_m$ and $g_1, \dots, g_m$: the original and one produced by a synthesis tool, manual optimization, or compiler. Do they compute the same thing? With $\abs{\vb{x}} = 128$ one cannot test all $2^{128}$ inputs. The standard construction is the **miter**: join corresponding outputs with XOR and combine them with OR,
+
+$$
+M(\vb{x}) = \bigvee_{i=1}^{m} \big(f_i(\vb{x}) \oplus g_i(\vb{x})\big),
+$$
+
+and ask whether $\mathcal{T}(M)$ is satisfiable. If so, the model contains a concrete input on which the circuits differ: a counterexample that can be simulated and debugged. Otherwise they are equivalent, and the solver's refutation is the proof. This is the practical version of the question from the <Ref to="m01.bdd">BDD lesson</Ref>; BDDs are canonical but may grow exponentially (multipliers are the typical case), and industry combines both techniques.
+
+<Figure title="Are these two circuits equivalent?" interactive caption="Above is a reference 2-bit adder; below, an ‘optimized’ one with different structure (NAND and XNOR for sum, majority for carry). Corresponding outputs are compared by XOR and combined in the miter's OR. Click ‘Search with SAT’ (Buscar con SAT): the solver returns an input distinguishing them and the figure simulates it with each wire's value. The initial bug appears in only 1 of 16 inputs: a small random test probably misses it. Try ‘Majority: OR for XOR’: it looks like a bug but is not, and SAT proves it. What about both modifications together? Click optimized gates to change their type and invent your own bugs.">
+  <MiterEquivalence client:visible locale="en" />
+</Figure>
+
+The modification “Majority: OR for XOR” illustrates something common in circuit optimization: in carry $c_2 = a_1 b_1 \lor c_1 (a_1 \lor b_1)$, $a_1 \lor b_1$ can be replaced by $a_1 \oplus b_1$ without changing the function because the case where they differ ($a_1 = b_1 = 1$) is already covered by the first term. Then the two terms are mutually exclusive, so the final OR can be replaced by XOR. Alone, the second change is a bug; together with the first, it is not. Reasoning by hand is fragile; the miter decides it.
+
+### Unrolling a system: BMC
+
+A system evolving over time (a sequential circuit, a program with a loop, a protocol) is described by a state-variable vector $\vb{s}$, initial predicate $I(\vb{s})$, transition relation $T(\vb{s}, \vb{s}')$, and safety property $P(\vb{s})$ that should always hold. <Concept id="m01.bounded-model-checking">Bounded model checking</Concept> (BMC; Biere, Cimatti, Clarke, and Zhu, 1999) copies state variables $k + 1$ times and asks about the formula
+
+$$
+\operatorname{BMC}_k = I(\vb{s}_0) \land \bigwedge_{t=0}^{k-1} T(\vb{s}_t, \vb{s}_{t+1}) \land \bigvee_{t=0}^{k} \lnot P(\vb{s}_t).
+$$
+
+It is satisfiable if and only if an execution of at most $k$ steps violates the property, and the model is that execution step by step. In a program, integer variables are represented as bit vectors (32 Boolean variables per `int`), each operation as a circuit (adder, comparator), and the loop is unrolled $k$ times. This is how CBMC and related tools work.
+
+An example you will implement: `x = 0; repetir: x = x + 3` with 4-bit `x` (arithmetic modulo 16) and property $x \ne 7$. With $k \le 12$, $\operatorname{BMC}_k$ is unsatisfiable. With $k = 13$, the solver returns trace $0, 3, 6, 9, 12, 15, 2, 5, 8, 11, 14, 1, 4, 7$. The bug existed all along, but at 13 steps.
+
+<Warning title="BMC without a bug is not a proof">
+Unsatisfiability of $\operatorname{BMC}_k$ only guarantees no bug in executions of at most $k$ steps. The preceding example has no bug through $k = 12$ and has one at 13. To conclude the property always holds, $k$ must reach the system's **completeness threshold** (for example its diameter: the maximum shortest distance between reachable states), which is rarely known and may be astronomical, or the argument must be closed with induction.
+</Warning>
+
+### k-induction: the bridge to invariants
+
+The usual way to go from “no bug through $k$” to “no bug ever” is induction. A property $P$ is an <Ref to="m01.loop-invariant">inductive invariant</Ref> if it holds initially and is preserved at every step. Both conditions are SAT questions:
+
+$$
+\text{base: } I(\vb{s}) \land \lnot P(\vb{s}) \ \text{ insatisfacible}, \qquad \text{paso: } P(\vb{s}) \land T(\vb{s}, \vb{s}') \land \lnot P(\vb{s}') \ \text{ insatisfacible}.
+$$
+
+The step is checked from **any** state satisfying $P$, not just reachable states. Thus a true property need not be inductive: in `x = 0; repetir: x = x + 2`, property $x \ne 15$ is true (x is always even), but the step fails on unreachable state $x = 13$, which satisfies $P$ and goes to 15. This is exactly the problem of <Ref to="m01.induction-strengthening">strengthening the induction hypothesis</Ref>: strengthening to “x is even” makes the property inductive.
+
+**k-induction** (Sheeran, Singh, and Stålmarck, 2000) generalizes the step: if $P$ holds in $k$ consecutive states linked by $T$, it holds in the next. The base is $\operatorname{BMC}_{k-1}$. In the example, the step fails for $k \le 7$ (with odd chain $1, 3, \dots, 13, 15$ as an induction counterexample) and holds for $k = 8$: eight consecutive odd numbers traverse all odd numbers modulo 16, including 15. Thus $x \ne 15$ is 8-inductive, proved without inventing an invariant. Requiring path states to be distinct makes k-induction complete for finite systems, though the needed $k$ can be enormous; current methods such as IC3 (Bradley, 2011) incrementally construct the strengthened invariant with a SAT solver.
+
+## Implementation from scratch
+
+Start with infrastructure: a class `CNF` with variables numbered as in DIMACS, reading and writing that format, a certificate checker, and a function `solve` delegating to sympy's DPLL (`satisfiable` with `algorithm="dpll2"`). Passing CNF already encoded as integers avoids sympy rebuilding a symbolic expression with thousands of clauses.
+
+```python run title="CNF, DIMACS, and certificates"
+from sympy import Symbol
+from sympy.logic.inference import satisfiable
+from sympy.assumptions.cnf import EncodedCNF
+
+class CNF:
+    """CNF con variables 1..n (convenio DIMACS): un literal es +v o -v."""
+    def __init__(self):
+        self.n = 0
+        self.clauses = []
+        self.names = {}
+
+    def new_var(self, name=None):
+        self.n += 1
+        if name is not None:
+            self.names[self.n] = name
+        return self.n
+
+    def add(self, clause):
+        self.clauses.append(list(clause))
+
+    def to_dimacs(self):
+        lines = [f"p cnf {self.n} {len(self.clauses)}"]
+        lines += [" ".join(map(str, c)) + " 0" for c in self.clauses]
+        return "\n".join(lines) + "\n"
+
+    @classmethod
+    def from_dimacs(cls, text):
+        f, lits = cls(), []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line[0] in "c%":
+                continue
+            if line.startswith("p"):
+                f.n = int(line.split()[2])
+                continue
+            for tok in line.split():
+                if tok == "0":
+                    f.add(lits)
+                    lits = []
+                else:
+                    lits.append(int(tok))
+        return f
+
+    def __repr__(self):
+        return f"CNF({self.n} variables, {len(self.clauses)} cláusulas)"
+
+def satisfies(clauses, model):
+    """model: conjunto de literales verdaderos. Mira cada literal una vez: tiempo lineal."""
+    return all(any(l in model for l in c) for c in clauses)
+
+def solve(cnf):
+    """DPLL de sympy (dpll2). Devuelve el modelo como conjunto de literales, o None si es insatisfacible."""
+    enc = EncodedCNF([set(c) for c in cnf.clauses], {Symbol(f"v{i}"): i for i in range(1, cnf.n + 1)})
+    m = satisfiable(enc, algorithm="dpll2")
+    if m is False:
+        return None
+    return {i if m.get(Symbol(f"v{i}"), False) else -i for i in range(1, cnf.n + 1)}
+
+texto = """c (p ∨ ¬q) ∧ (q ∨ r) ∧ (¬p ∨ ¬r) ∧ (q ∨ ¬r)
+p cnf 3 4
+1 -2 0
+2 3 0
+-1 -3 0
+2 -3 0
+"""
+F = CNF.from_dimacs(texto)
+print(F, "  ida y vuelta idéntica:", F.to_dimacs() == texto.split("\n", 1)[1])
+m = solve(F)
+print("modelo:", sorted(m, key=abs), "  ¿certificado válido?", satisfies(F.clauses, m))
+print("un certificado falso:", satisfies(F.clauses, {1, -2, 3}))
+
+# validez = insatisfacibilidad de la negación: ((p → q) ∧ (q → r)) → (p → r)
+G = CNF()
+p, q, r = G.new_var("p"), G.new_var("q"), G.new_var("r")
+for c in ([-p, q], [-q, r], [p], [-r]):      # la negación del condicional, ya en CNF
+    G.add(c)
+print("¿la negación del silogismo tiene modelo?", solve(G))
+```
+
+Hypothetical syllogism is valid because its negation has no model. Now Tseitin on a tuple syntax tree with shared subformulas, and two checks: model count is preserved (by brute force on small instances), and size grows linearly compared with distribution of `to_cnf`.
+
+```python run title="Tseitin transformation"
+from itertools import product
+from sympy import symbols, Xor
+from sympy.logic.boolalg import to_cnf
+
+# cláusulas de definición g ↔ (a op b): tres para AND, OR y →; cuatro para XOR e IFF
+GATE = {
+    "and": lambda g, a, b: [[-g, a], [-g, b], [g, -a, -b]],
+    "or":  lambda g, a, b: [[-g, a, b], [g, -a], [g, -b]],
+    "xor": lambda g, a, b: [[-g, a, b], [-g, -a, -b], [g, -a, b], [g, a, -b]],
+    "iff": lambda g, a, b: [[-g, -a, b], [-g, a, -b], [g, a, b], [g, -a, -b]],
+    "imp": lambda g, a, b: [[-g, -a, b], [g, a], [g, -b]],
+}
+
+def tseitin(f):
+    """f: árbol ('var', nombre) | ('not', f) | (op, f, g). Devuelve (cnf, {nombre: variable})."""
+    cnf, inputs, memo = CNF(), {}, {}
+    def lit(e):
+        if e[0] == "var":
+            if e[1] not in inputs:
+                inputs[e[1]] = cnf.new_var(e[1])
+            return inputs[e[1]]
+        if e[0] == "not":
+            return -lit(e[1])                    # la negación no crea variable
+        a, b = lit(e[1]), lit(e[2])
+        if (e[0], a, b) not in memo:             # subfórmulas idénticas comparten puerta
+            g = memo[(e[0], a, b)] = cnf.new_var()
+            for c in GATE[e[0]](g, a, b):
+                cnf.add(c)
+        return memo[(e[0], a, b)]
+    cnf.add([lit(f)])                            # la raíz tiene que ser verdadera
+    return cnf, inputs
+
+def evaluate(e, env):
+    if e[0] == "var":
+        return env[e[1]]
+    if e[0] == "not":
+        return not evaluate(e[1], env)
+    a, b = evaluate(e[1], env), evaluate(e[2], env)
+    return {"and": a and b, "or": a or b, "xor": a != b, "iff": a == b, "imp": (not a) or b}[e[0]]
+
+def count_models(cnf):
+    """Fuerza bruta sobre las 2^n valoraciones: solo para comprobar en pequeño."""
+    return sum(all(any((l > 0) == bits[abs(l) - 1] for l in c) for c in cnf.clauses)
+               for bits in product([False, True], repeat=cnf.n))
+
+V = lambda s: ("var", s)
+ab = ("and", V("a"), V("b"))
+ejemplos = {
+    "multiplexor": ("or", ("and", V("s"), V("a")), ("and", ("not", V("s")), V("b"))),
+    "mezcla": ("or", ("not", ("imp", V("p"), V("q"))), ("iff", V("q"), V("r"))),
+    "compartida": ("or", ab, ("and", ("not", ab), V("c"))),
+    "insatisfacible": ("and", ("and", ("or", V("a"), V("b")), ("not", V("a"))), ("not", V("b"))),
+}
+for nombre, f in ejemplos.items():
+    cnf, inputs = tseitin(f)
+    names = list(inputs)
+    modelos_f = sum(evaluate(f, dict(zip(names, bits))) for bits in product([False, True], repeat=len(names)))
+    print(f"{nombre:15s} {cnf.n - len(inputs)} puertas, {len(cnf.clauses):2d} cláusulas;"
+          f" modelos de φ: {modelos_f}, modelos de la CNF: {count_models(cnf)}")
+
+print("\n  n   to_cnf   Tseitin      (paridad x1 ⊕ ... ⊕ xn)")
+for n in (2, 4, 6, 8, 10):
+    dist = len(to_cnf(Xor(*symbols(f"x1:{n + 1}"))).args)
+    f = V("x1")
+    for i in range(2, n + 1):
+        f = ("xor", f, V(f"x{i}"))
+    print(f"{n:3d} {dist:8d} {len(tseitin(f)[0].clauses):9d}")
+```
+
+In “shared,” subformula $a \land b$ appears twice and receives one variable: three gates instead of four. The `to_cnf` column is $2^{n-1}$, parity's lower bound, and Tseitin's is $4(n - 1) + 1$.
+
+The text's encodings, with “at most one” by pairs and sequential counter (case $k = 1$; the general case is an exercise).
+
+```python run title="Coloring, N queens, Sudoku, and cardinality"
+import time
+from itertools import combinations
+
+def at_least_one(cnf, xs):
+    cnf.add(xs)
+
+def at_most_one_pairs(cnf, xs):
+    """C(n, 2) cláusulas binarias, sin variables nuevas."""
+    for a, b in combinations(xs, 2):
+        cnf.add([-a, -b])
+
+def at_most_one_seq(cnf, xs):
+    """Contador secuencial con k = 1: 3n − 4 cláusulas y n − 1 auxiliares."""
+    n = len(xs)
+    if n <= 1:
+        return
+    s = [cnf.new_var() for _ in range(n - 1)]      # s[i]: «alguna de x_1..x_{i+1} es verdadera»
+    cnf.add([-xs[0], s[0]])
+    for i in range(1, n - 1):
+        cnf.add([-xs[i], s[i]])
+        cnf.add([-s[i - 1], s[i]])
+        cnf.add([-xs[i], -s[i - 1]])
+    cnf.add([-xs[n - 1], -s[n - 2]])
+
+def coloring(n_vertices, edges, k, break_symmetry=False):
+    cnf = CNF()
+    x = [[cnf.new_var() for _ in range(k)] for _ in range(n_vertices)]
+    for v in range(n_vertices):
+        at_least_one(cnf, x[v])                     # «a lo sumo un color» sobra
+    for u, v in edges:
+        for c in range(k):
+            cnf.add([-x[u][c], -x[v][c]])
+    if break_symmetry:                              # el vértice i solo usa los colores 0..i
+        for v in range(n_vertices):
+            for c in range(v + 1, k):
+                cnf.add([-x[v][c]])
+    return cnf, x
+
+petersen = [(i, (i + 1) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)] + [(5 + i, 5 + (i + 2) % 5) for i in range(5)]
+for k in (2, 3):
+    cnf, x = coloring(10, petersen, k)
+    m = solve(cnf)
+    if m is None:
+        print(f"Petersen con {k} colores: {cnf} -> insatisfacible")
+    else:
+        col = [min(c for c in range(k) if x[v][c] in m) for v in range(10)]   # si hay varios, vale cualquiera
+        print(f"Petersen con {k} colores: {cnf} -> {col}, válida: {all(col[u] != col[v] for u, v in petersen)}")
+
+def queens(N):
+    cnf = CNF()
+    x = [[cnf.new_var() for _ in range(N)] for _ in range(N)]
+    for r in range(N):
+        at_least_one(cnf, x[r])
+        at_most_one_pairs(cnf, x[r])
+    for c in range(N):
+        at_most_one_pairs(cnf, [x[r][c] for r in range(N)])
+    for d in range(-(N - 1), N):
+        at_most_one_pairs(cnf, [x[r][r - d] for r in range(N) if 0 <= r - d < N])
+    for s in range(2 * N - 1):
+        at_most_one_pairs(cnf, [x[r][s - r] for r in range(N) if 0 <= s - r < N])
+    return cnf, x
+
+cnf, x = queens(8)
+m = solve(cnf)
+print("\n8 reinas:", cnf, " columna de cada fila:", [next(c for c in range(8) if x[r][c] in m) for r in range(8)])
+
+def sudoku(grid, extended=False):
+    """grid: 81 caracteres con '.' en las vacías. Codificación mínima o extendida."""
+    cnf = CNF()
+    x = [[[cnf.new_var() for _ in range(9)] for _ in range(9)] for _ in range(9)]
+    groups = [[(r, c) for c in range(9)] for r in range(9)] + [[(r, c) for r in range(9)] for c in range(9)]
+    groups += [[(3 * (b // 3) + i // 3, 3 * (b % 3) + i % 3) for i in range(9)] for b in range(9)]
+    for r in range(9):
+        for c in range(9):
+            at_least_one(cnf, x[r][c])
+            if extended:
+                at_most_one_pairs(cnf, x[r][c])
+    for g in groups:
+        for v in range(9):
+            at_most_one_pairs(cnf, [x[r][c][v] for r, c in g])
+            if extended:
+                at_least_one(cnf, [x[r][c][v] for r, c in g])
+    for i, ch in enumerate(grid):
+        if ch != ".":
+            cnf.add([x[i // 9][i % 9][int(ch) - 1]])
+    return cnf, x
+
+grid = "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79"
+for ext in (False, True):
+    cnf, x = sudoku(grid, ext)
+    t0 = time.perf_counter()
+    m = solve(cnf)
+    sol = "".join(str(1 + next(v for v in range(9) if x[r][c][v] in m)) for r in range(9) for c in range(9))
+    print(f"Sudoku {'extendido' if ext else 'mínimo   '}: {cnf}, {time.perf_counter() - t0:.2f} s; primera fila {sol[:9]}")
+
+print("\n    n   pares C(n,2)   contador 3n−4")
+for n in (5, 10, 50, 100, 1000):
+    a, b = CNF(), CNF()
+    at_most_one_pairs(a, [a.new_var() for _ in range(n)])
+    at_most_one_seq(b, [b.new_var() for _ in range(n)])
+    print(f"{n:5d} {len(a.clauses):13d} {len(b.clauses):12d}   (+{b.n - n} auxiliares)")
+```
+
+The counts match the text: 736 clauses for 8 queens and 8829 plus 30 clues for minimal Sudoku. This Sudoku is solved almost entirely by propagation with both encodings.
+
+For 2-SAT first use networkx (components, condensation, and topological order already implemented); the iterative linear from-scratch version is an exercise. Horn-SAT is written in full, with pending-premise counters.
+
+```python run title="2-SAT and Horn-SAT"
+import random
+import networkx as nx
+from itertools import product
+
+def two_sat_nx(n, clauses):
+    """2-SAT con networkx: grafo de implicaciones, condensación y orden topológico."""
+    G = nx.DiGraph()
+    G.add_nodes_from([l for v in range(1, n + 1) for l in (v, -v)])
+    for a, b in clauses:
+        G.add_edge(-a, b)
+        G.add_edge(-b, a)
+    C = nx.condensation(G)                  # DAG de componentes; mapping: literal -> componente
+    comp = C.graph["mapping"]
+    if any(comp[v] == comp[-v] for v in range(1, n + 1)):
+        return None
+    rank = {c: i for i, c in enumerate(nx.topological_sort(C))}
+    return {v: rank[comp[v]] > rank[comp[-v]] for v in range(1, n + 1)}   # verdadera si va después
+
+def brute(n, clauses):
+    return any(all((a > 0) == bits[abs(a) - 1] or (b > 0) == bits[abs(b) - 1] for a, b in clauses)
+               for bits in product([False, True], repeat=n))
+
+rng = random.Random(0)
+errores = 0
+for _ in range(300):
+    n = rng.randint(2, 9)
+    cl = [tuple(rng.choice([-1, 1]) * rng.randint(1, n) for _ in range(2)) for _ in range(rng.randint(1, 3 * n))]
+    m = two_sat_nx(n, cl)
+    errores += (m is not None) != brute(n, cl)
+    errores += m is not None and not all(m[abs(a)] == (a > 0) or m[abs(b)] == (b > 0) for a, b in cl)
+print("2-SAT frente a fuerza bruta en 300 instancias: errores =", errores)
+
+# 2-SAT aleatorio con m = c·n cláusulas: el umbral está en c = 1
+n = 400
+for c in (0.6, 0.9, 1.0, 1.1, 1.4):
+    sat = sum(two_sat_nx(n, [tuple(rng.choice([-1, 1]) * rng.randint(1, n) for _ in range(2)) for _ in range(int(c * n))]) is not None
+              for _ in range(20))
+    print(f"m/n = {c:.1f}: satisfacibles {sat:2d}/20")
+
+def horn_sat(n, clauses):
+    """Propagación unitaria con contadores (Dowling y Gallier), tiempo lineal.
+    Devuelve el modelo mínimo (conjunto de variables verdaderas) o None."""
+    pending = [sum(1 for l in c if l < 0) for c in clauses]   # premisas todavía no satisfechas
+    occurs = {}                                               # variable -> cláusulas donde es premisa
+    for i, c in enumerate(clauses):
+        for l in c:
+            if l < 0:
+                occurs.setdefault(-l, []).append(i)
+    true, queue = set(), [i for i, k in enumerate(pending) if k == 0]
+    while queue:
+        i = queue.pop()
+        head = [l for l in clauses[i] if l > 0]
+        if not head:
+            return None                                       # restricción con todas sus premisas ciertas
+        if head[0] in true:
+            continue
+        true.add(head[0])
+        for j in occurs.get(head[0], []):
+            pending[j] -= 1
+            if pending[j] == 0:
+                queue.append(j)
+    return true
+
+# un sistema de permisos: hechos, reglas y una restricción
+nombres = ["admin", "editor", "lector", "borrar", "publicar", "leer", "auditado"]
+v = {s: i + 1 for i, s in enumerate(nombres)}
+reglas = [[v["editor"]], [-v["admin"], v["editor"]], [-v["editor"], v["lector"]], [-v["editor"], v["publicar"]],
+          [-v["admin"], v["borrar"]], [-v["lector"], v["leer"]], [-v["borrar"], v["auditado"]],
+          [-v["publicar"], -v["borrar"]]]        # nadie puede publicar y borrar a la vez
+print("\nmodelo mínimo:", sorted(nombres[i - 1] for i in horn_sat(len(nombres), reglas)))
+print("con el hecho «admin»:", horn_sat(len(nombres), reglas + [[v["admin"]]]))
+
+fallos = 0
+for _ in range(300):
+    n = rng.randint(2, 8)
+    cl = []
+    for _ in range(rng.randint(1, 12)):
+        body = rng.sample(range(1, n + 1), rng.randint(0, min(3, n)))
+        head = [h for h in [rng.randint(1, n)] if h not in body] if rng.random() < 0.8 else []
+        cl.append([-b for b in body] + head)
+    mm = horn_sat(n, cl)
+    modelos = [{i + 1 for i in range(n) if bits[i]} for bits in product([False, True], repeat=n)
+               if all(any((l > 0) == bits[abs(l) - 1] for l in c) for c in cl)]
+    fallos += (mm is None) != (not modelos) or (mm is not None and (mm not in modelos or not all(mm <= M for M in modelos)))
+print("modelo mínimo frente a fuerza bruta en 300 fórmulas de Horn: fallos =", fallos)
+```
+
+The random 2-SAT threshold at $m/n = 1$ is a theorem (Chvátal and Reed, 1992; Goerdt, 1996), and with $n = 400$ the transition is already clear; the 3-SAT transition around $m/n \approx 4.27$ is harder and is the next lesson's topic. In the permission system, the least model is exactly what follows from the rules, and the “admin” fact makes the policy inconsistent: an administrator is an editor and can therefore publish, and can also delete.
+
+Now the miter. Construct CNF gate by gate with a subclass of `CNF` and compare a ripple-carry adder with a Kogge–Stone parallel-prefix adder, the structure processors use so carry need not traverse every bit.
+
+```python run title="Adder equivalence with a miter"
+import time
+
+class Circuit(CNF):
+    """CNF construida puerta a puerta: cada puerta crea su variable y sus cláusulas de Tseitin."""
+    def gate(self, op, a, b):
+        g = self.new_var()
+        for c in GATE[op](g, a, b):
+            self.add(c)
+        return g
+    def AND(self, a, b): return self.gate("and", a, b)
+    def OR(self, a, b): return self.gate("or", a, b)
+    def XOR(self, a, b): return self.gate("xor", a, b)
+    def OR_all(self, xs):
+        z = self.new_var()
+        self.add([-z] + xs)
+        for x in xs:
+            self.add([z, -x])
+        return z
+
+def ripple_carry(C, a, b):
+    s, c = [], None
+    for i in range(len(a)):
+        p = C.XOR(a[i], b[i])
+        if c is None:
+            s.append(p)
+            c = C.AND(a[i], b[i])
+        else:
+            s.append(C.XOR(p, c))
+            c = C.OR(C.AND(a[i], b[i]), C.AND(p, c))
+    return s + [c]
+
+def kogge_stone(C, a, b, bug=None):
+    """Prefijos paralelos: (G, P) de bloques cada vez más largos en log2(n) niveles."""
+    n = len(a)
+    p = [C.XOR(a[i], b[i]) for i in range(n)]
+    G, P = [C.AND(a[i], b[i]) for i in range(n)], p[:]
+    d = 1
+    while d < n:
+        G2, P2 = G[:], P[:]
+        for i in range(d, n):
+            G2[i] = C.OR(G[i], C.AND(P[i], G[i - d]))
+            P2[i] = C.OR(P[i], P[i - d]) if bug == (d, i) else C.AND(P[i], P[i - d])   # el fallo
+        G, P, d = G2, P2, 2 * d
+    return [p[0]] + [C.XOR(p[i], G[i - 1]) for i in range(1, n)] + [G[n - 1]]
+
+def miter(n, bug=None):
+    C = Circuit()
+    a = [C.new_var(f"a{i}") for i in range(n)]
+    b = [C.new_var(f"b{i}") for i in range(n)]
+    out1, out2 = ripple_carry(C, a, b), kogge_stone(C, a, b, bug)
+    C.add([C.OR_all([C.XOR(u, v) for u, v in zip(out1, out2)])])   # «alguna salida difiere»
+    return C, a, b
+
+def ks_int(A, B, n, bug=None):
+    """El mismo Kogge-Stone simulado con enteros, para comprobar el contraejemplo por otra vía."""
+    p = [(A >> i ^ B >> i) & 1 for i in range(n)]
+    G, P, d = [(A >> i & B >> i) & 1 for i in range(n)], p[:], 1
+    while d < n:
+        G2, P2 = G[:], P[:]
+        for i in range(d, n):
+            G2[i] = G[i] | (P[i] & G[i - d])
+            P2[i] = (P[i] | P[i - d]) if bug == (d, i) else (P[i] & P[i - d])
+        G, P, d = G2, P2, 2 * d
+    bits = [p[0]] + [p[i] ^ G[i - 1] for i in range(1, n)] + [G[n - 1]]
+    return sum(bit << i for i, bit in enumerate(bits))
+
+n = 5
+for bug in (None, (1, 2)):
+    C, a, b = miter(n, bug)
+    t0 = time.perf_counter()
+    m = solve(C)
+    t = time.perf_counter() - t0
+    if m is None:
+        print(f"sin fallo: {C} -> insatisfacible en {t:.2f} s: equivalentes para las {4 ** n} entradas")
+    else:
+        A = sum(1 << i for i, x in enumerate(a) if x in m)
+        B = sum(1 << i for i, x in enumerate(b) if x in m)
+        print(f"fallo {bug}: {C} -> contraejemplo a = {A}, b = {B} en {t:.2f} s")
+        print(f"   simulación: {A} + {B} = {A + B}, el sumador defectuoso da {ks_int(A, B, n, bug)}")
+        malas = sum(ks_int(x, y, n, bug) != x + y for x in range(2 ** n) for y in range(2 ** n))
+        print(f"   entradas que lo delatan: {malas} de {4 ** n}")
+```
+
+Sympy's DPLL, without industrial solver heuristics, already takes a fraction of a second for 5 bits, and time grows quickly with bit count. Below, PySAT solves the same 64-bit miter in a couple of seconds, even in the browser.
+
+Finally, BMC and k-induction on the text's two programs, with 4-bit `x`. Adding a constant uses a ripple-carry adder in which the constant removes half the gates.
+
+```python run title="Bounded verification and k-induction"
+BITS = 4
+
+def add_const(C, x, k):
+    """x + k módulo 2^BITS con k constante."""
+    out, carry = [], None
+    for i in range(BITS):
+        if (k >> i) & 1:
+            out.append(-x[i] if carry is None else -C.XOR(x[i], carry))
+            carry = x[i] if carry is None else C.OR(x[i], carry)
+        else:
+            out.append(x[i] if carry is None else C.XOR(x[i], carry))
+            carry = None if carry is None else C.AND(x[i], carry)
+    return out
+
+def equals_const(C, x, k):
+    lits = [x[i] if (k >> i) & 1 else -x[i] for i in range(BITS)]
+    g = lits[0]
+    for l in lits[1:]:
+        g = C.AND(g, l)
+    return g
+
+def unroll(C, x0, k, step):
+    xs = [x0]
+    for _ in range(k):
+        xs.append(add_const(C, xs[-1], step))
+    return xs
+
+def decode(m, xs):
+    return [sum(1 << i for i in range(BITS) if x[i] in m) for x in xs]
+
+def bmc(k, step, bad, init=0):
+    """¿Hay una ejecución de como mucho k pasos desde x = init que llegue a x = bad?"""
+    C = Circuit()
+    x0 = [C.new_var() for _ in range(BITS)]
+    for i in range(BITS):
+        C.add([x0[i] if (init >> i) & 1 else -x0[i]])
+    xs = unroll(C, x0, k, step)
+    C.add([C.OR_all([equals_const(C, x, bad) for x in xs])])
+    m = solve(C)
+    return None if m is None else decode(m, xs)
+
+# x = 0; repetir: x = x + 3 (mod 16).  Propiedad: x != 7
+for k in (4, 8, 12, 13):
+    traza = bmc(k, 3, 7)
+    print(f"BMC con k = {k:2d}:", "sin contraejemplo" if traza is None else f"contraejemplo {traza}")
+
+def k_induction_step(k, step, bad):
+    """Paso inductivo: k estados buenos consecutivos seguidos de uno malo, desde un estado cualquiera."""
+    C = Circuit()
+    xs = unroll(C, [C.new_var() for _ in range(BITS)], k, step)
+    for x in xs[:-1]:
+        C.add([-equals_const(C, x, bad)])
+    C.add([equals_const(C, xs[-1], bad)])
+    m = solve(C)
+    return None if m is None else decode(m, xs)
+
+# x = 0; repetir: x = x + 2.  Propiedad: x != 15 (cierta: x siempre es par)
+print()
+for k in range(1, 9):
+    cti = k_induction_step(k, 2, 15)
+    base = bmc(k - 1, 2, 15)
+    print(f"k = {k}: base {'falla' if base else 'ok'};",
+          "paso inductivo ok: demostrada" if cti is None else f"contraejemplo a la inducción {cti}")
+```
+
+Notice every induction counterexample starts at an odd value: states satisfying the property but unreachable. k-induction rules them out by lengthening the window; strengthening (“x is even”) rules them out at once with $k = 1$.
+
+## The professional version: PySAT
+
+[PySAT](https://pysathq.github.io/) (Ignatiev, Morgado, and Marques-Silva) provides Python access to industrial CDCL solvers (CaDiCaL, Glucose, MiniSat, and others) and implemented cardinality encodings. It also runs in the browser compiled to WebAssembly, so the following cells are as executable as the previous ones. First, the same miters at scale, and “at most $k$” encodings of `pysat.card` versus the sequential-counter formula.
+
+```python run title="PySAT: 64-bit miters and cardinality encodings"
+import time
+from pysat.solvers import Solver
+from pysat.card import CardEnc, EncType
+
+def run(clauses, name="cadical153", budget=None):
+    with Solver(name=name, bootstrap_with=clauses) as s:
+        t0 = time.perf_counter()
+        if budget is None:
+            r = s.solve()
+        else:
+            s.conf_budget(budget)
+            r = s.solve_limited()
+        return r, time.perf_counter() - t0, s.accum_stats(), s.get_model() if r else None
+
+for n in (8, 16, 32, 64):
+    C, a, b = miter(n)
+    r, t, st, _ = run(C.clauses)
+    C2, a2, b2 = miter(n, bug=(2, n // 2 + 1))
+    r2, t2, st2, model = run(C2.clauses)
+    A = sum(1 << i for i, x in enumerate(a2) if model[x - 1] > 0)
+    B = sum(1 << i for i, x in enumerate(b2) if model[x - 1] > 0)
+    print(f"{n:2d} bits: {C.n:5d} variables, {len(C.clauses):6d} cláusulas; equivalentes: {not r} "
+          f"({st['conflicts']} conflictos, {t:.2f} s); con fallo: a + b = {A + B}, sumador {ks_int(A, B, n, (2, n // 2 + 1))}")
+
+print("\n«a lo sumo k» con n = 100: cláusulas según la codificación")
+n, lits = 100, list(range(1, 101))
+for k in (1, 5, 20):
+    row = []
+    for nombre, enc in [("pares", EncType.pairwise), ("contador", EncType.seqcounter), ("totalizador", EncType.totalizer),
+                        ("red de cardinalidad", EncType.cardnetwrk)]:
+        if enc == EncType.pairwise and k > 1:
+            continue
+        f = CardEnc.atmost(lits=lits, bound=k, top_id=n, encoding=enc)
+        row.append(f"{nombre} {len(f.clauses)}")
+    print(f"k = {k:2d}: " + ", ".join(row) + f"   (fórmula del contador: {2 * n * k + n - 3 * k - 1})")
+```
+
+The 64-bit miter, with 1665 variables and almost 5000 clauses, is proved unsatisfiable with a few thousand conflicts, and the faulty-adder miter returns a concrete miscomputed sum checkable by hand. For $k = 1$, PySAT's `seqcounter` encoding has exactly the formula's $3n - 4$ clauses; for larger $k$, PySAT implements a counter variant with somewhat fewer clauses than Sinz's. Cardinality networks grow as $\bigO(n \log^2 k)$ rather than $\bigO(nk)$, so eventually win as $k$ grows (with $n = 100$ and $k = 20$ they already match the counter); the totalizer builds the full unary counter and its size does not depend on $k$.
+
+Now symmetry breaking. Measure conflicts rather than time because it is deterministic and machine-independent; use a conflict budget to avoid waiting indefinitely.
+
+```python run title="PySAT: the effect of symmetry breaking"
+def php(p, h, sym=False):
+    """p palomas en h huecos: cada paloma en algún hueco, cada hueco con a lo sumo una paloma."""
+    v = lambda i, j: i * h + j + 1
+    cl = [[v(i, j) for j in range(h)] for i in range(p)]
+    for j in range(h):
+        for a_, b_ in combinations(range(p), 2):
+            cl.append([-v(a_, j), -v(b_, j)])
+    if sym:                                     # los huecos son intercambiables: la paloma i usa los huecos 0..i
+        cl += [[-v(i, j)] for i in range(p) for j in range(i + 1, h)]
+    return cl
+
+print("palomar PHP(n+1, n): conflictos hasta demostrar la insatisfacibilidad")
+for nh in (5, 6, 7, 8):
+    r0, _, s0, _ = run(php(nh + 1, nh), budget=100_000)
+    r1, _, s1, _ = run(php(nh + 1, nh, sym=True), budget=100_000)
+    estado = "insatisfacible" if r0 is False else "sin respuesta"
+    print(f"n = {nh}: sin romper la simetría {s0['conflicts']:6d} conflictos ({estado});"
+          f"  rompiéndola {s1['conflicts']} conflicto y {s1['decisions']} decisiones")
+
+def mycielski(k):
+    """Grafo de Mycielski M_k: sin triángulos y con número cromático k."""
+    n, E = 2, [(0, 1)]
+    for _ in range(k - 2):
+        E = E + [(a_, n + b_) for a_, b_ in E] + [(b_, n + a_) for a_, b_ in E] + [(n + i, 2 * n) for i in range(n)]
+        n = 2 * n + 1
+    return n, E
+
+nv, E = mycielski(5)
+for sym in (False, True):
+    cnf, _ = coloring(nv, E, 4, break_symmetry=sym)
+    r, t, st, _ = run(cnf.clauses, budget=500_000)
+    print(f"Mycielski M5 ({nv} vértices, χ = 5) con 4 colores, simetría {'rota' if sym else 'intacta'}: "
+          f"{'insatisfacible' if r is False else 'sin respuesta'} tras {st['conflicts']} conflictos")
+```
+
+With symmetry intact, pigeonhole conflicts multiply six- or sevenfold for each extra hole, the exponential growth predicted by Haken's theorem; breaking symmetry lets unit propagation reach a contradiction without decisions (the only conflict is the final one). In the triangle-free Mycielski graph (so no large clique can be fixed), the weak rule “vertex $i$ uses at most $i$ colors” already reduces conflicts by an order of magnitude.
+
+| Tool | Purpose |
+|---|---|
+| `pysat.solvers.Solver` | CDCL solvers (CaDiCaL, Glucose, MiniSat...), with incremental solving and assumptions |
+| `pysat.card`, `pysat.pb` | cardinality and pseudo-Boolean constraint encodings |
+| `pysat.formula.CNF` | DIMACS reading and writing |
+| CaDiCaL, Kissat (command line) | competition reference solvers over DIMACS files |
+| z3, cvc5 | SMT: SAT plus theories (arithmetic, bit vectors, arrays); covered in <Ref to="m10.smt-theories">SMT theories</Ref> |
+| OR-Tools CP-SAT | constraint programming and optimization over a SAT core |
+
+## Common mistakes
+
+<Warning title="Using Tseitin CNF where equivalence is required">
+$\mathcal{T}(\varphi)$ is equisatisfiable with $\varphi$, not equivalent. It can ask “is there a model?” and obtain one. It cannot be negated, conjoined with another formula mentioning its auxiliary variables, or used to simplify another expression. To check consequence $\Gamma \models \psi$, transform all of $\Gamma \land \lnot\psi$, not $\Gamma$ and $\psi$ separately.
+</Warning>
+
+<Warning title="Forgetting ‘at least one’ or ‘at most one’">
+“Exactly one value per cell” has two families. Without “at least one,” the solver leaves cells empty; without “at most one,” it fills cells with two values and decoding chooses one arbitrarily. Before removing a family as redundant, prove it is (as in minimal Sudoku or coloring), and always check the decoded model against the original problem, not the CNF.
+</Warning>
+
+<Warning title="Not breaking symmetries">
+An encoding with $k!$ copies of each solution forces the solver to refute each copy when the instance is unsatisfiable. Fix what can be fixed (a clique's colors, the position of an object among identical ones) or use lex-leader predicates. But do so carefully: incorrect symmetry breaking removes solutions and turns a satisfiable instance unsatisfiable without warning.
+</Warning>
+
+<Warning title="Reading BMC as a proof">
+“No counterexample with $k = 50$” means exactly that. The bug may lie at step 51. A complete guarantee needs $k$ above the completeness threshold, or a k-induction or inductive-invariant argument.
+</Warning>
+
+<Warning title="Mixing DIMACS indices">
+DIMACS variables start at 1 because 0 ends clauses and the sign indicates negation. A literal `0` or a variable numbered from 0 produces a file the solver reads without complaint but that does not mean what you think. In PySAT, `get_model()` returns a list where variable $v$ is at position $v - 1$.
+</Warning>
+
+## Exercises
+
+<Quiz id="tseitin-equisat" title="What Tseitin preserves" difficulty={1} question="Why does the Tseitin transformation preserve satisfiability but not logical equivalence?" options={[String.raw`Because it introduces fresh variables: its models assign more variables, and what is preserved is that each model of $\varphi$ extends to one of $\mathcal{T}(\varphi)$ and each restricted model of $\mathcal{T}(\varphi)$ is a model of $\varphi$.`, String.raw`Because defining clauses say only $g \to \text{def}$, never the converse.`, "Because removing negations changes the truth value of some subformulas.", String.raw`Because the root unit clause always makes $\mathcal{T}(\varphi)$ stronger than $\varphi$ over the original variables.`]} answer={0} optionNotes={[String.raw`Correct. Equivalence compares values on the same assignments, and $\mathcal{T}(\varphi)$ does not even have the same variables. Projected onto the originals, its models are exactly the models of $\varphi$.`, "That describes Plaisted–Greenbaum, not full Tseitin, which includes both directions. Yet neither variant is equivalent: the underlying reason is fresh variables.", String.raw`Negations are not removed: they are absorbed into the literal's sign, and $\ell_{\lnot\psi} = \lnot\ell_\psi$ equals $\lnot\psi$.`, String.raw`Projected onto original variables, models of $\mathcal{T}(\varphi)$ are exactly those of $\varphi$: neither stronger nor weaker.`]} explanation="Equisatisfiable means both formulas are either satisfiable or unsatisfiable. Tseitin provides more: a bijection between models. But it does not give equivalence, because the formulas live over different variable sets." />
+
+<NumericExercise id="amo-pares-10" title="At most one, pairwise" difficulty={1} question="How many binary clauses does pairwise ‘at most one’ encoding over 10 variables need?" answer={45} hints={["One clause per pair of variables that cannot both be true."]} solution="One clause $(\lnot x_i \lor \lnot x_j)$ for each pair $i < j$: $\binom{10}{2} = 45$. The sequential counter would use $3 \cdot 10 - 4 = 26$ clauses and 9 auxiliary variables." commonMistakes={{ "90": "You counted ordered pairs: $(i, j)$ and $(j, i)$ give the same clause.", "100": "That is $n^2$; unordered pairs of distinct elements number $n(n-1)/2$.", "26": "That is the sequential-counter count ($3n - 4$), not pairwise." }} />
+
+<NumericExercise id="sinz-10-3" title="Counter size" difficulty={1} question="How many clauses does the Sinz sequential counter for ‘at most 3 of 10 variables’ have?" answer={60} hints={["The formula is $2nk + n - 3k - 1$."]} solution="$2 \cdot 10 \cdot 3 + 10 - 9 - 1 = 60$ clauses, with $(n - 1)k = 27$ auxiliary variables. Without auxiliaries it needs $\binom{10}{4} = 210$ four-literal clauses." commonMistakes={{ "210": "That is the encoding without auxiliaries, one clause for each 4-variable subset.", "27": "That is the number of auxiliary variables, $(n - 1)k$.", "120": "You computed $4nk$; the formula is $2nk + n - 3k - 1$." }} />
+
+<NumericExercise id="reinas-diagonales" title="Board diagonals" difficulty={2} question="In the 8-queens encoding, how many binary clauses do ‘at most one queen per diagonal’ constraints contribute in total across both directions?" answer={280} hints={[String.raw`A diagonal of length $\ell$ contributes $\binom{\ell}{2}$ clauses. In one direction diagonals have lengths $1, 2, \dots, 8, \dots, 2, 1$.`, String.raw`$\sum_{\ell=1}^{N-1}\binom{\ell}{2} = \binom{N}{3}$.`]} solution="In one direction the lengths are $1, \dots, 7$ twice and $8$ once: $2\binom{8}{3} + \binom{8}{2} = 112 + 28 = 140$. Both directions give $280$. With rows ($8 + 224$) and columns ($224$), the total is $736$." commonMistakes={{ "140": "That is one diagonal direction; there are two.", "736": "That is the total encoding, including rows and columns.", "224": String.raw`That is the column count, $8\binom{8}{2}$.` }} />
+
+<NumericExercise id="tseitin-paridad" title="Tseitin of a parity" difficulty={2} question="How many clauses does full Tseitin transformation of $x_1 \oplus x_2 \oplus \cdots \oplus x_{10}$, left-associated, produce including the root clause?" answer={37} hints={["There are 9 binary XOR gates.", "Each XOR contributes 4 clauses."]} solution="Nine XOR gates, four clauses each, plus the root unit clause: $4 \cdot 9 + 1 = 37$. The shortest equivalent CNF has $2^9 = 512$ clauses of 10 literals." commonMistakes={{ "40": "There are 9 binary XORs, not 10: with $n$ variables, $n - 1$ connectives.", "36": "The root unit clause is missing.", "512": "That is the equivalent CNF by distribution, $2^{n-1}$." }} />
+
+<Quiz id="sudoku-minimo" title="Redundant families" difficulty={2} question="In the Sudoku encoding, start with ‘each cell has at least one value’ and ‘each value appears at most once in every row, column, and block.’ What happens if we also remove ‘each cell has at least one value’ and add ‘each cell has at most one value’ instead?" options={["Nothing: both encodings have the same solutions.", "The CNF is satisfied by the assignment making only the clues true, which is not a solved Sudoku: some ‘at least’ family is needed.", "The CNF becomes unsatisfiable.", "Solutions change only if clues contradict one another."]} answer={1} optionNotes={["No: the counting argument needs a lower bound. Without any ‘at least’ clause, nothing forces values to be placed.", String.raw`Correct. All remaining clauses have form $(\lnot \cdot \lor \lnot \cdot)$ and are satisfied by the assignment setting only clues to 1. The solver would return an almost empty board.`, "On the contrary: removing the only positive family makes it easier to satisfy.", "With or without clues, the assignment setting only clues to 1 satisfies all negative clauses if clues are compatible."]} explanation="Each ‘at most’ family gives an upper bound and each ‘at least’ family a lower bound. The minimal Sudoku theorem uses one of each: the lower bound by cells and upper bound by groups. Removing all lower bounds leaves a trivially satisfiable CNF." />
+
+<Quiz id="bmc-lectura" title="What BMC without a counterexample says" difficulty={2} question="A team runs BMC on an elevator controller with $k = 40$ and gets ‘unsatisfiable’ for the property ‘the door never opens while moving.’ What may they claim?" options={["The property holds in every execution.", "No execution of at most 40 steps from the initial state violates it.", "The property is an inductive invariant.", "The property is 40-inductive."]} answer={1} optionNotes={["Only if 40 exceeds the system's completeness threshold (e.g. its diameter), which has not been checked. The bug might be at step 41.", String.raw`Correct: exactly what unsatisfiability of $\operatorname{BMC}_{40}$ says.`, "Inductiveness concerns every state satisfying the property, reachable or not; BMC explores only those reachable from the start.", "That also requires checking the k-induction step from arbitrary states; BMC is only the base case."]} explanation="BMC finds shallow bugs very effectively, but a negative result guarantees only a bounded claim. To turn it into a proof, combine it with the k-induction step or an invariant." />
+
+<Quiz id="dos-sat-asignacion" title="Reading the condensation" difficulty={2} question="In the implication graph of a satisfiable 2-CNF, the component of $\lnot x_3$ precedes that of $x_3$ in the condensation's topological order. What value does the Aspvall, Plass, and Tarjan algorithm assign $x_3$, and why?" options={[String.raw`$x_3 = 1$: the rule makes the later-component literal true, so no edge (all go forward or stay within a component) goes from true to false.`, "$x_3 = 0$: the earlier literal is true.", "Either value: condensation does not determine $x_3$.", String.raw`$x_3 = 1$ only if there is a path from $\lnot x_3$ to $x_3$.`]} answer={0} optionNotes={["Correct. The rule is ‘true if later.’ Making late literals true prevents an implication from going true-to-false because edges always go forward.", "Exactly backwards. If early literals were true, their forward implications would force later literals, some of which would be false.", "The rule is deterministic: with the order fixed, $x_3$ is determined. Another topological order might give another model, but all are valid.", String.raw`Whether or not a path exists, the rule sets $x_3 = 1$. If one exists, $x_3 = 1$ is also required: $\lnot x_3 \to \cdots \to x_3$ says $\lnot x_3$ implies $x_3$.`]} explanation="The theorem's proof shows that with ‘true if later than its negation,’ no edge goes from a true literal to a false one, exactly meaning all clauses hold." />
+
+<ProofExercise id="tseitin-prueba" title="Tseitin: equisatisfiable and linear" difficulty={2} statement="For every formula $\varphi$ with $s$ binary connectives, $\mathcal{T}(\varphi)$ is satisfiable if and only if $\varphi$ is, and has at most $4s + 1$ clauses." setup="Let $D$ be the set of defining clauses, so $\mathcal{T}(\varphi) = D \land (\ell_\varphi)$." steps={[
+  { prompt: "Which auxiliary claim should be proved first?", options: [String.raw`In every assignment satisfying $D$, the literal $\ell_\psi$ of each subformula equals $\psi$ under the original variables' values.`, String.raw`$D$ is equivalent to $\varphi$.`, String.raw`$D$ is a tautology.`], answer: 0, optionNotes: [String.raw`Correct. This is key: definitions leave no freedom to gate variables.`, String.raw`$D$ says nothing about whether $\varphi$ is true: all its clauses are also satisfied when $\varphi$ is false. The root clause requires truth.`, String.raw`It is not: $D$ forbids, for example, $g = 1$ with $a = 0$ at an AND gate. But it is satisfiable for every assignment of original variables.`] },
+  { prompt: "How do you prove that claim?", options: [String.raw`By structural induction on $\psi$: variables are immediate; for $\lnot\psi$, $\ell_{\lnot\psi} = \lnot\ell_\psi$; for $\psi_1 \circ \psi_2$, defining clauses are equivalent to $g_\psi \leftrightarrow (\ell_{\psi_1} \circ \ell_{\psi_2})$ and induction gives values of $\ell_{\psi_i}$.`, String.raw`By induction on the number of variables in $\varphi$.`, String.raw`By checking each gate's truth table.`], answer: 0, optionNotes: ["Correct. Each step uses only the gate table and its inputs' already fixed values.", "The number of variables does not grow in the recursion: the subformula does. Induction must follow tree structure.", "Tables justify an isolated gate, but induction is needed to chain gates whose inputs are themselves gates."] },
+  { prompt: String.raw`With that claim, how do you conclude equisatisfiability?`, options: [String.raw`If $\alpha \models \varphi$, extend $\alpha$ by giving each $g_\psi$ the value of $\psi$: it satisfies $D$ and $\ell_\varphi = 1$. If $\beta \models \mathcal{T}(\varphi)$, the claim says $\ell_\varphi$ equals $\varphi$ under the restriction of $\beta$, and the root clause says it is 1.`, String.raw`Since $D$ is satisfiable, $\mathcal{T}(\varphi)$ is too.`, String.raw`The first direction suffices: if $\varphi$ is satisfiable, so is $\mathcal{T}(\varphi)$.`], answer: 0, optionNotes: ["Correct: both directions, and the bijection between models as well.", String.raw`$D$ is always satisfiable, even when $\varphi$ is not. What matters is $D$ together with the root clause.`, String.raw`The other direction makes the transformation useful: if the solver finds a model of $\mathcal{T}(\varphi)$, it must give a model of $\varphi$. Without it a trivially satisfiable CNF would suffice.`] },
+  { prompt: "And the size bound?", options: [String.raw`Each binary connective contributes at most 4 clauses (XOR and IFF; AND, OR, and $\to$ contribute 3), negations contribute none, and the root one: $\le 4s + 1$.`, String.raw`Each subformula contributes 3 clauses, including negations: $3\abs{\varphi}$.`, String.raw`Worst-case size is $\bigO(2^s)$ as with distribution, but linear in practice.`], answer: 0, optionNotes: [String.raw`Correct. Each clause has at most 3 literals, so total literal count is linear in $\abs{\varphi}$.`, "Negations create no variable or clauses: they are absorbed into the literal sign.", "There is no exponential worst case: bound $4s + 1$ holds for every formula."] }
+]} conclusion="Therefore $\mathcal{T}(\varphi)$ is equisatisfiable with $\varphi$, its models correspond one-to-one with those of $\varphi$, and its size is linear: at most $4s + 1$ clauses of at most 3 literals." />
+
+<ProofExercise id="horn-minimo" title="Horn-SAT and the least model" difficulty={3} statement="Let $F$ be a Horn CNF. Unit propagation from all false (set to 1 the conclusion of each rule or fact whose premises are already 1 until nothing changes) decides whether $F$ is satisfiable, and if so, set $M$ of variables set to 1 is a model contained in every model of $F$." setup="Number variables in the order the algorithm sets them to 1: $p_1, p_2, \dots, p_r$." steps={[
+  { prompt: "Which invariant do you prove first?", options: [String.raw`Each $p_t$ is true in every model of $F$, by induction on $t$.`, String.raw`Each $p_t$ is false in some model of $F$.`, String.raw`The set $\{p_1, \dots, p_t\}$ is a model for every $t$.`], answer: 0, optionNotes: [String.raw`Correct. If $p_t$ was added by rule $q_1 \land \cdots \land q_m \to p_t$, its premises are among $p_1, \dots, p_{t-1}$ and, by hypothesis, true in every model $N$; since $N$ satisfies the rule, $p_t \in N$. A fact is the case $m = 0$.`, String.raw`The opposite happens: every added variable is forced in every model.`, String.raw`Intermediate sets are not generally models: while a rule with true premises and false conclusion remains, it is violated. Only the final set is a model (if no conflict occurs).`] },
+  { prompt: "If the algorithm finds a constraint with all premises at 1, why can you conclude $F$ is unsatisfiable?", options: [String.raw`Those premises are some $p_t$, true in every model by the invariant, so no model satisfies the constraint.`, String.raw`The algorithm made a wrong decision and cannot undo it.`, String.raw`Horn constraints are always unsatisfiable.`], answer: 0, optionNotes: ["Correct. The algorithm never decides: it only deduces, so its conflict is definitive.", "Propagation from all false makes no decisions: each assignment is forced. There is nothing to undo, so no backtracking is needed.", String.raw`Constraint $(\lnot p \lor \lnot q)$ is satisfied with $p = 0$: it is a problem only if $p$ and $q$ are forced to 1.`] },
+  { prompt: String.raw`If it ends without conflict, why is $M = \{p_1, \dots, p_r\}$ a model?`, options: [String.raw`Every rule or fact with all premises in $M$ has its conclusion in $M$ (otherwise the algorithm would not have stopped); the others have a false premise. Every constraint has a premise outside $M$ (otherwise there would be a conflict).`, String.raw`Because $M$ contains every variable appearing in conclusions.`, String.raw`Because every Horn formula without constraints is satisfiable.`], answer: 0, optionNotes: ["Correct: the stopping condition is exactly that no clause is falsified by $M$.", String.raw`Not necessarily: if a rule has a premise never derived, its conclusion can remain outside $M$ and the rule is still satisfied.`, String.raw`True (all true is a model), but it does not say $M$ in particular is one, and constraints may exist here.`] },
+  { prompt: "And minimality?", options: [String.raw`It is the first step's invariant: every element of $M$ is true in every model, so $M \subseteq N$ for every model $N$. Since $M$ is a model, it is least and equals the intersection of all models.`, String.raw`Because the algorithm sets variables to 1 in increasing order.`, String.raw`Because $M$ has the fewest possible elements among models, although it might not be contained in all of them.`], answer: 0, optionNotes: [String.raw`Correct. This fails outside Horn: $(p \lor q)$ has two incomparable minimal models.`, "Variable numbering order is irrelevant; what matters is that each is forced.", String.raw`It is stronger: $M$ is contained in every model, not merely of minimum cardinality. Being least by inclusion makes $M$ unique.`] }
+]} conclusion="Therefore unit propagation decides Horn-SAT and, when the formula is satisfiable, constructs its least model, the intersection of all models. With pending-premise counters, each clause is visited a constant number of times per literal: linear time." />
+
+
+<CodeExercise id="contador-secuencial" title="At most k with a sequential counter" difficulty={3} prompt="Implement `at_most_k_seq(n, k)`, returning `(clauses, nvars)`: the Sinz sequential counter clauses (lists of DIMACS integers) for ‘at most `k` of $x_1, \dots, x_n$’, with original variables numbered 1 through `n` and auxiliary $s_{i,j}$ starting at `n + 1`, and the total variable count. For $1 \le k < n$ it must have exactly $2nk + n - 3k - 1$ clauses. If `k >= n` no clauses are needed, and if `k == 0`, negate them all. Tests enumerate, for $n \le 8$, that assignments to $x$ extending to a model are exactly those with at most `k` true variables." starter={`def at_most_k_seq(n, k):
+    """Cláusulas del contador secuencial de Sinz para «a lo sumo k de x_1..x_n».
+    Variables originales 1..n; auxiliares s_{i,j} desde n + 1. Devuelve (cláusulas, número total de variables)."""
+    clauses = []
+    # tu código: s_{i,j} significa «al menos j verdaderas entre x_1..x_i»
+    return clauses, n`} tests={`from itertools import product
+
+def _sat(clauses, fixed):
+    """DPLL mínimo con propagación unitaria; fixed: dict variable -> bool."""
+    asg = dict(fixed)
+    def value(l):
+        v = asg.get(abs(l))
+        return None if v is None else (v if l > 0 else not v)
+    def rec():
+        added = []
+        changed = True
+        while changed:
+            changed = False
+            for c in clauses:
+                vals = [value(l) for l in c]
+                if True in vals:
+                    continue
+                free = [l for l, v in zip(c, vals) if v is None]
+                if not free or len(free) == 1:
+                    if not free:
+                        for x in added:
+                            del asg[x]
+                        return False
+                    asg[abs(free[0])] = free[0] > 0
+                    added.append(abs(free[0]))
+                    changed = True
+        v = next((abs(l) for c in clauses for l in c if abs(l) not in asg), None)
+        if v is None:
+            return True
+        for b in (True, False):
+            asg[v] = b
+            if rec():
+                return True
+            del asg[v]
+        for x in added:
+            del asg[x]
+        return False
+    return rec()
+
+def _check(n, k):
+    cl, nv = at_most_k_seq(n, k)
+    for c in cl:
+        assert all(1 <= abs(l) <= nv for l in c), f"n={n}, k={k}: literal fuera de 1..{nv} en {c}"
+    for bits in product([False, True], repeat=n):
+        ok = _sat(cl, {i + 1: b for i, b in enumerate(bits)})
+        want = sum(bits) <= k
+        assert ok == want, f"n={n}, k={k}: con {sum(bits)} verdaderas ({bits}) la CNF {'es' if ok else 'no es'} satisfacible"
+
+def test_tamano():
+    "Tiene 2nk + n − 3k − 1 cláusulas y (n − 1)k variables auxiliares"
+    for n, k in [(5, 1), (8, 2), (10, 3), (20, 4)]:
+        cl, nv = at_most_k_seq(n, k)
+        assert len(cl) == 2 * n * k + n - 3 * k - 1, f"n={n}, k={k}: {len(cl)} cláusulas, esperaba {2 * n * k + n - 3 * k - 1}"
+        assert nv == n + (n - 1) * k, f"n={n}, k={k}: {nv} variables, esperaba {n + (n - 1) * k}"
+
+def test_k1():
+    "k = 1: exactamente las valoraciones con a lo sumo una verdadera"
+    for n in range(2, 9):
+        _check(n, 1)
+
+def test_k_general():
+    "Proyección exacta para n ≤ 6 y todo k, y para n = 8 con k = 2 y k = 3"
+    for n in range(3, 7):
+        for k in range(1, n):
+            _check(n, k)
+    for k in (2, 3):
+        _check(8, k)
+`} solution={`def at_most_k_seq(n, k):
+    """Cláusulas del contador secuencial de Sinz para «a lo sumo k de x_1..x_n».
+    Variables originales 1..n; auxiliares s_{i,j} desde n + 1. Devuelve (cláusulas, número total de variables)."""
+    if k >= n:
+        return [], n
+    if k == 0:
+        return [[-i] for i in range(1, n + 1)], n
+    s = lambda i, j: n + (i - 1) * k + j          # i = 1..n-1, j = 1..k
+    cl = [[-1, s(1, 1)]] + [[-s(1, j)] for j in range(2, k + 1)]
+    for i in range(2, n):
+        cl.append([-i, s(i, 1)])
+        cl.append([-s(i - 1, 1), s(i, 1)])
+        for j in range(2, k + 1):
+            cl.append([-i, -s(i - 1, j - 1), s(i, j)])
+            cl.append([-s(i - 1, j), s(i, j)])
+        cl.append([-i, -s(i - 1, k)])
+    cl.append([-n, -s(n - 1, k)])
+    return cl, n + (n - 1) * k`} hints={[String.raw`Number $s_{i,j}$ as $n + (i - 1)k + j$ with $1 \le i \le n - 1$ and $1 \le j \le k$.`, String.raw`The first column is special: $(\lnot x_1 \lor s_{1,1})$ and $(\lnot s_{1,j})$ for $j > 1$. The last has only cutoff clause $(\lnot x_n \lor \lnot s_{n-1,k})$.`, String.raw`For $1 < i < n$: addition and carry at each step (addition at step 1 is $\lnot x_i \lor s_{i,1}$) and cutoff $(\lnot x_i \lor \lnot s_{i-1,k})$. Count: there should be $2k + 1$ clauses per intermediate column.`]} />
+
+<CodeExercise id="dos-sat-scc" title="A linear 2-SAT solver" difficulty={3} prompt="Implement `two_sat(n, clauses)` for a 2-CNF over $x_1, \dots, x_n$, given as a list of pairs `(a, b)` of DIMACS literals (a unit clause arrives as `(a, a)`). Return `('SAT', modelo)` with Boolean `modelo[v]` for `v = 1..n`, or `('UNSAT', v)` with a variable `v` such that $x_v$ and $\lnot x_v$ lie in the same strongly connected component of the implication graph. Compute components using **iterative** Tarjan or Kosaraju: tests include a chain of 5000 implications, which would exhaust a recursive stack. Do not use networkx." starter={`def two_sat(n, clauses):
+    """clauses: pares (a, b) de literales DIMACS sobre x_1..x_n.
+    Devuelve ('SAT', modelo) con modelo[v] in {True, False} para v = 1..n,
+    o ('UNSAT', v) con x_v y ¬x_v en la misma componente fuertemente conexa."""
+    # 1. grafo de implicaciones: (a ∨ b) da ¬a → b y ¬b → a
+    # 2. componentes fuertemente conexas (iterativo: hay instancias de miles de literales)
+    # 3. conflicto o asignación según el orden topológico
+    return ("SAT", {v: False for v in range(1, n + 1)})`} tests={`import random
+from itertools import product
+
+def _sat_ok(clauses, model):
+    return all(model[abs(a)] == (a > 0) or model[abs(b)] == (b > 0) for a, b in clauses)
+
+def _brute(n, clauses):
+    return any(all((a > 0) == bits[abs(a) - 1] or (b > 0) == bits[abs(b) - 1] for a, b in clauses)
+               for bits in product([False, True], repeat=n))
+
+def _same_scc(n, clauses, v):
+    adj = {}
+    for a, b in clauses:
+        adj.setdefault(-a, []).append(b)
+        adj.setdefault(-b, []).append(a)
+    def reach(s, t):
+        seen, st = {s}, [s]
+        while st:
+            u = st.pop()
+            if u == t:
+                return True
+            for w in adj.get(u, []):
+                if w not in seen:
+                    seen.add(w)
+                    st.append(w)
+        return False
+    return reach(v, -v) and reach(-v, v)
+
+def test_pequenos():
+    "Casos a mano: satisfacible, contradicción y cláusulas unitarias (a ∨ a)"
+    r = two_sat(2, [(1, 2), (-1, 2), (1, -2)])
+    assert r[0] == "SAT" and r[1] == {1: True, 2: True}, f"esperaba x1 = x2 = verdadero, obtuve {r}"
+    cl = [(1, 2), (1, -2), (-1, 3), (-1, -3)]
+    r = two_sat(3, cl)
+    assert r[0] == "UNSAT" and r[1] in (1, 2, 3), f"esperaba ('UNSAT', v) con v en 1..3, obtuve {r}"
+    assert _same_scc(3, cl, r[1]), f"x{r[1]} y ¬x{r[1]} no están en la misma componente"
+    r = two_sat(1, [(-1, -1)])
+    assert r == ("SAT", {1: False}), f"(¬x1 ∨ ¬x1) obliga a x1 = falso; obtuve {r}"
+
+def test_aleatorios():
+    "Coincide con la fuerza bruta en 400 instancias aleatorias; los modelos se comprueban"
+    rng = random.Random(1)
+    for _ in range(400):
+        n = rng.randint(1, 8)
+        cl = [(rng.choice([-1, 1]) * rng.randint(1, n), rng.choice([-1, 1]) * rng.randint(1, n)) for _ in range(rng.randint(1, 3 * n))]
+        r = two_sat(n, cl)
+        assert r[0] == ("SAT" if _brute(n, cl) else "UNSAT"), f"{cl}: respuesta {r[0]} incorrecta"
+        if r[0] == "SAT":
+            assert set(r[1]) == set(range(1, n + 1)), f"el modelo debe asignar x1..x{n}"
+            assert _sat_ok(cl, r[1]), f"{cl}: el modelo {r[1]} no satisface la fórmula"
+        else:
+            assert _same_scc(n, cl, r[1]), f"{cl}: x{r[1]} y ¬x{r[1]} no están en la misma componente"
+
+def test_grandes():
+    "Miles de cláusulas: una cadena de 5000 implicaciones y una instancia aleatoria grande"
+    n = 5000
+    chain = [(-i, i + 1) for i in range(1, n)]
+    r = two_sat(n, chain + [(1, 1)])
+    assert r[0] == "SAT" and all(r[1].values()), "x1 obliga a todas las demás"
+    r = two_sat(n, chain + [(1, 1), (-n, -n)])
+    assert r[0] == "UNSAT", "x1 y ¬x5000 son incompatibles con la cadena"
+    assert _same_scc(n, chain + [(1, 1), (-n, -n)], r[1]), "el literal devuelto no está en un ciclo con su negación"
+    rng = random.Random(7)
+    n = 3000
+    cl = [(rng.choice([-1, 1]) * rng.randint(1, n), rng.choice([-1, 1]) * rng.randint(1, n)) for _ in range(2400)]
+    r = two_sat(n, cl)
+    assert r[0] == "SAT" and _sat_ok(cl, r[1]), "instancia aleatoria con m/n = 0.8 (satisfacible): modelo incorrecto"
+`} solution={`def two_sat(n, clauses):
+    """clauses: pares (a, b) de literales DIMACS sobre x_1..x_n.
+    Devuelve ('SAT', modelo) con modelo[v] in {True, False} para v = 1..n,
+    o ('UNSAT', v) con x_v y ¬x_v en la misma componente fuertemente conexa."""
+    node = lambda l: 2 * (l - 1) if l > 0 else 2 * (-l - 1) + 1
+    N = 2 * n
+    adj = [[] for _ in range(N)]
+    for a, b in clauses:
+        adj[node(-a)].append(node(b))
+        adj[node(-b)].append(node(a))
+    index, low, comp = [-1] * N, [0] * N, [-1] * N
+    on, stack, counter, nc = [False] * N, [], 0, 0
+    for s in range(N):
+        if index[s] != -1:
+            continue
+        work = [(s, 0)]
+        index[s] = low[s] = counter
+        counter += 1
+        stack.append(s)
+        on[s] = True
+        while work:
+            v, i = work[-1]
+            if i < len(adj[v]):
+                work[-1] = (v, i + 1)
+                w = adj[v][i]
+                if index[w] == -1:
+                    index[w] = low[w] = counter
+                    counter += 1
+                    stack.append(w)
+                    on[w] = True
+                    work.append((w, 0))
+                elif on[w]:
+                    low[v] = min(low[v], index[w])
+            else:
+                work.pop()
+                if work:
+                    u = work[-1][0]
+                    low[u] = min(low[u], low[v])
+                if low[v] == index[v]:
+                    while True:
+                        w = stack.pop()
+                        on[w] = False
+                        comp[w] = nc
+                        if w == v:
+                            break
+                    nc += 1
+    model = {}
+    for v in range(1, n + 1):
+        cp, cn = comp[node(v)], comp[node(-v)]
+        if cp == cn:
+            return ("UNSAT", v)
+        model[v] = cp < cn          # Tarjan numera las componentes en orden topológico inverso
+    return ("SAT", model)`} hints={[String.raw`Encode literal $x_v$ as node $2(v - 1)$ and $\lnot x_v$ as $2(v - 1) + 1$.`, "Iterative Tarjan: use a work stack of (vertex, next neighbor to explore) pairs. On closing a vertex, propagate its ‘low’ value to its parent on the stack.", String.raw`Tarjan closes sink components first, so numbering is reverse topological order: $x_v$ is true if its component has a smaller number than that of $\lnot x_v$.`]} />
+
+## Summary
+
+<KeyIdea>SAT is a universal modeling language: Tseitin converts any formula or circuit to linear-size CNF without losing or gaining models, and the art is choosing variables and clause families that propagate well in the solver.</KeyIdea>
+
+- SAT asks whether a CNF has a model. A model is a certificate checked in linear time; unsatisfiability requires a generally long proof. Validity and consequence reduce to unsatisfiability. SAT and 3-SAT are NP-complete (Cook–Levin).
+- Tseitin gives each gate a variable defined by 3 or 4 clauses: the resulting CNF is equisatisfiable (not equivalent), preserves model count, and has at most $4s + 1$ clauses of 3 literals. Plaisted–Greenbaum uses only the needed polarity.
+- Encoding means choosing meaningful variables and writing each constraint as clauses. Some families are redundant (at most one color, at most one value per cell) and can be proved unnecessary, but redundant clauses can greatly improve propagation. Breaking symmetries is essential on unsatisfiable instances.
+- Pairwise “at most one” costs $\binom{n}{2}$ clauses; Sinz's sequential counter expresses “at most $k$” with $2nk + n - 3k - 1$ clauses, $(n - 1)k$ auxiliaries, and complete propagation.
+- 2-SAT is decided in linear time using strongly connected components of the implication graph; Horn-SAT uses unit propagation, which also constructs the least model.
+- A miter turns circuit equivalence into a SAT question whose model is an input distinguishing the circuits. BMC unrolls a system $k$ steps and finds bugs up to that depth without proving anything beyond it; k-induction, analogous to inductive invariants, closes the proof.

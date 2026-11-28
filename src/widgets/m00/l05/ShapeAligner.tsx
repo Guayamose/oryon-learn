@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { Widget, Select, Toggle, Readout, Callout, RichText } from '@/widgets/kit';
 import { parseShape, padLeft, broadcastPair, broadcastMany, numpyError, broadcastStrides, cStrides, shapeStr, prod, fmtInt, type Shape } from './lib';
@@ -22,16 +23,16 @@ const BAD = 'var(--viz-8)';
 
 type PresetKey = 'doc' | 'tabla' | 'canal-mal' | 'canal-bien' | 'perdida' | 'escalar' | 'vacio' | 'tres-mal' | 'tres-bien' | 'custom';
 
-const PRESETS: Record<Exclude<PresetKey, 'custom'>, { label: string; shapes: string[] }> = {
-  tabla: { label: 'Columna más fila', shapes: ['(3, 1)', '(4,)'] },
-  doc: { label: 'El ejemplo de la documentación', shapes: ['(8, 1, 6, 1)', '(7, 1, 5)'] },
-  'canal-mal': { label: 'Media por canal, sin keepdims', shapes: ['(2, 3, 4, 5)', '(3,)'] },
-  'canal-bien': { label: 'Media por canal, con keepdims', shapes: ['(2, 3, 4, 5)', '(1, 3, 1, 1)'] },
-  perdida: { label: 'Predicción (n, 1) menos objetivo (n,)', shapes: ['(5, 1)', '(5,)'] },
-  escalar: { label: 'Un escalar', shapes: ['()', '(3, 4)'] },
-  vacio: { label: 'Un eje de tamaño 0', shapes: ['(0, 1)', '(1, 4)'] },
-  'tres-bien': { label: 'Tres operandos compatibles', shapes: ['(2, 1, 1)', '(3, 1)', '(4,)'] },
-  'tres-mal': { label: 'Tres operandos: error intermedio', shapes: ['(3, 1)', '(1, 4)', '(5,)'] },
+const PRESETS: Record<Exclude<PresetKey, 'custom'>, { label: string; labelEn: string; shapes: string[] }> = {
+  tabla: { label: 'Columna más fila', labelEn: 'Column plus row', shapes: ['(3, 1)', '(4,)'] },
+  doc: { label: 'El ejemplo de la documentación', labelEn: 'Documentation example', shapes: ['(8, 1, 6, 1)', '(7, 1, 5)'] },
+  'canal-mal': { label: 'Media por canal, sin keepdims', labelEn: 'Channel mean without keepdims', shapes: ['(2, 3, 4, 5)', '(3,)'] },
+  'canal-bien': { label: 'Media por canal, con keepdims', labelEn: 'Channel mean with keepdims', shapes: ['(2, 3, 4, 5)', '(1, 3, 1, 1)'] },
+  perdida: { label: 'Predicción (n, 1) menos objetivo (n,)', labelEn: 'Prediction (n, 1) minus target (n,)', shapes: ['(5, 1)', '(5,)'] },
+  escalar: { label: 'Un escalar', labelEn: 'A scalar', shapes: ['()', '(3, 4)'] },
+  vacio: { label: 'Un eje de tamaño 0', labelEn: 'A size-0 axis', shapes: ['(0, 1)', '(1, 4)'] },
+  'tres-bien': { label: 'Tres operandos compatibles', labelEn: 'Three compatible operands', shapes: ['(2, 1, 1)', '(3, 1)', '(4,)'] },
+  'tres-mal': { label: 'Tres operandos: error intermedio', labelEn: 'Three operands: intermediate error', shapes: ['(3, 1)', '(1, 4)', '(5,)'] },
 };
 const INITIAL: Exclude<PresetKey, 'custom'> = 'tabla';
 
@@ -40,7 +41,7 @@ const listaY = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -
 
 const mono: CSSProperties = { fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' };
 
-function ShapeField({ label, color, value, onChange, valid }: { label: string; color: string; value: string; onChange: (v: string) => void; valid: boolean }) {
+function ShapeField({ label, color, value, onChange, valid, locale }: { label: string; color: string; value: string; onChange: (v: string) => void; valid: boolean; locale: Locale }) {
   return (
     <label style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', alignItems: 'center', gap: '0.5rem' }}>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--ink-2)' }}>
@@ -53,7 +54,7 @@ function ShapeField({ label, color, value, onChange, valid }: { label: string; c
         spellCheck={false}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        aria-label={`forma de ${label}`}
+        aria-label={`${locale === 'en' ? 'shape of' : 'forma de'} ${label}`}
         aria-invalid={!valid}
         style={{
           ...mono,
@@ -101,9 +102,11 @@ function DimBox({ children, color, kind, title }: { children: ReactNode; color: 
   );
 }
 
-export default function ShapeAligner() {
+export default function ShapeAligner({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [texts, setTexts] = useState<string[]>([...PRESETS[INITIAL].shapes, '(4,)'].slice(0, 3));
   const [three, setThree] = useState(false);
+  const list = en ? (items: string[]) => new Intl.ListFormat('en').format(items) : listaY;
   const [preset, setPreset] = useState<PresetKey>(INITIAL);
   const [showStrides, setShowStrides] = useState(true);
   const [hover, setHover] = useState<[number, number] | null>(null);
@@ -189,7 +192,7 @@ export default function ShapeAligner() {
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 }}>
           <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: color }} />
-          <span style={mono}>{op === 'res' ? 'resultado' : OP[op].name}</span>
+          <span style={mono}>{op === 'res' ? (en ? "result" : "resultado") : OP[op].name}</span>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cShow}, minmax(0, 1fr))`, gap: 2, maxWidth: cShow * 34 }} role={op === 'res' ? 'grid' : undefined}>
           {rows.map((i) =>
@@ -204,7 +207,7 @@ export default function ShapeAligner() {
                     onPointerEnter={() => setHover([i, j])}
                     onFocus={() => setHover([i, j])}
                     onClick={() => setHover([i, j])}
-                    aria-label={`celda ${i}, ${j} del resultado`}
+                    aria-label={en ? `Result cell ${i}, ${j}` : `celda ${i}, ${j} del resultado`}
                     style={{
                       ...mono,
                       minWidth: 0,
@@ -267,12 +270,12 @@ export default function ShapeAligner() {
       const own = full.slice(full.length - s.length);
       return `${o.name}[${own.join(', ')}]`;
     });
-    return `resultado[${idx([i, j])}] = ${parts.join(' + ')}`;
+    return `${en ? 'result' : 'resultado'}[${idx([i, j])}] = ${parts.join(' + ')}`;
   })();
 
   return (
-    <Widget
-      hint="Escribe formas (por ejemplo «8, 1, 6, 1») o elige un ejemplo. Pasa el puntero por una celda del resultado para ver de dónde lee cada operando."
+    <Widget locale={locale}
+      hint={en ? "Enter shapes such as 8, 1, 6, 1 or choose an example. Hover over a result cell to see the source cell in each operand." : "Escribe formas (por ejemplo «8, 1, 6, 1») o elige un ejemplo. Pasa el puntero por una celda del resultado para ver de dónde lee cada operando."}
       onReset={() => {
         setTexts([...PRESETS[INITIAL].shapes, '(4,)']);
         setThree(false);
@@ -283,21 +286,21 @@ export default function ShapeAligner() {
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={en ? "Examples" : "Ejemplos"}
             value={preset}
             onChange={(k) => applyPreset(k)}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: 'Personalizado' }] : []),
-              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((k) => ({ value: k as PresetKey, label: PRESETS[k].label })),
+              ...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: (en ? "Custom" : "Personalizado") }] : []),
+              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((k) => ({ value: k as PresetKey, label: en ? PRESETS[k].labelEn : PRESETS[k].label })),
             ]}
           />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {OP.slice(0, active).map((o, i) => (
-              <ShapeField key={o.name} label={o.name} color={o.color} value={texts[i]} onChange={(v) => setText(i, v)} valid={parsed[i] !== null} />
+              <ShapeField key={o.name} locale={locale} label={o.name} color={o.color} value={texts[i]} onChange={(v) => setText(i, v)} valid={parsed[i] !== null} />
             ))}
           </div>
           <Toggle
-            label="Tercer operando"
+            label={en ? "Third operand" : "Tercer operando"}
             checked={three}
             onChange={(v) => {
               setThree(v);
@@ -306,27 +309,27 @@ export default function ShapeAligner() {
             }}
             color={OP[2].color}
           />
-          <Toggle label="Strides (float64, en bytes)" checked={showStrides} onChange={setShowStrides} color="var(--ink-2)" />
+          <Toggle label={en ? "Strides (float64, in bytes)" : "Strides (float64, en bytes)"} checked={showStrides} onChange={setShowStrides} color="var(--ink-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Forma del resultado" value={!allValid ? 'forma no válida' : res ? shapeStr(res) : 'error'} emphasis color={res ? RES : BAD} />
-          {res && <Readout label="Elementos del resultado" value={fmtInt(resSize)} />}
+          <Readout label={en ? "Result shape" : "Forma del resultado"} value={!allValid ? (en ? "invalid shape" : "forma no válida") : res ? shapeStr(res) : 'error'} emphasis color={res ? RES : BAD} />
+          {res && <Readout label={en ? "Result elements" : "Elementos del resultado"} value={fmtInt(resSize)} />}
           {res && (
             <Readout
-              label={`Elementos guardados en ${listaY(OP.slice(0, active).map((o) => o.name))}`}
-              value={listaY(sizes.map(fmtInt))}
+              label={`${en ? 'Elements stored in' : 'Elementos guardados en'} ${list(OP.slice(0, active).map((o) => o.name))}`}
+              value={list(sizes.map(fmtInt))}
             />
           )}
           {silent && (
             <Callout tone="warn">
-              <RichText text={`Sin error, pero los dos operandos tienen ${sizes[0]} elementos y el resultado ${resSize}. Si querías restar elemento a elemento, esto es un fallo silencioso.`} />
+              <RichText text={(en ? `The operation runs with ${sizes[0]} elements in each operand and ${resSize} in the result. If you intended elementwise subtraction, this is a silent error.` : `Sin error, pero los dos operandos tienen ${sizes[0]} elementos y el resultado ${resSize}. Si querías restar elemento a elemento, esto es un fallo silencioso.`)} />
             </Callout>
           )}
           {ok && res && res.includes(0) && (
             <Callout tone="info">
-              <RichText text="Un eje de tamaño 0 se combina con uno de tamaño 1 y da 0: el tamaño resultante no es el máximo, es «el que no vale 1»." />
+              <RichText text={en ? "A size-0 axis broadcasts with a size-1 axis to produce size 0. The resulting size comes from the axis whose size differs from 1." : "Un eje de tamaño 0 se combina con uno de tamaño 1 y da 0: el tamaño resultante no es el máximo, es «el que no vale 1»."} />
             </Callout>
           )}
         </>
@@ -334,11 +337,11 @@ export default function ShapeAligner() {
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', padding: '0.25rem 0.25rem 0.5rem' }}>
         {/* tabla de alineación */}
-        <div role="table" aria-label="Formas alineadas por la derecha" style={{ display: 'grid', gridTemplateColumns: colTemplate, gap: '6px 6px', alignItems: 'center' }}>
+        <div role="table" aria-label={en ? "Right-aligned shapes" : "Formas alineadas por la derecha"} style={{ display: 'grid', gridTemplateColumns: colTemplate, gap: '6px 6px', alignItems: 'center' }}>
           <div />
           {Array.from({ length: n }, (_, k) => (
             <div key={`h${k}`} style={{ ...mono, fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>
-              eje {k - n}
+              {en ? 'axis' : 'eje'} {k - n}
             </div>
           ))}
           {OP.slice(0, active).map((o, op) => (
@@ -346,7 +349,7 @@ export default function ShapeAligner() {
               {padded[op].map((v, k) => {
                 const kind = parsed[op] === null ? 'pad' : cellKind(op, k);
                 return (
-                  <DimBox key={k} color={o.color} kind={kind} title={kind === 'pad' ? 'eje añadido por la izquierda' : kind === 'stretch' ? 'eje de tamaño 1 que se estira' : undefined}>
+                  <DimBox key={k} color={o.color} kind={kind} title={kind === 'pad' ? (en ? "axis padded on the left" : "eje añadido por la izquierda") : kind === 'stretch' ? (en ? "size-1 axis that broadcasts" : "eje de tamaño 1 que se estira") : undefined}>
                     {parsed[op] === null ? '?' : v}
                   </DimBox>
                 );
@@ -379,7 +382,7 @@ export default function ShapeAligner() {
         {showStrides && allValid && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: -2 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-              {res ? 'Strides (bytes) de cada operando visto con la forma del resultado, np.broadcast_to:' : 'Strides (bytes) de cada operando, contiguo en orden C:'}
+              {res ? (en ? "Strides (bytes) for each operand as viewed in the result shape with np.broadcast_to:" : "Strides (bytes) de cada operando visto con la forma del resultado, np.broadcast_to:") : (en ? "Strides (bytes) for each operand, C-contiguous:" : "Strides (bytes) de cada operando, contiguo en orden C:")}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: colTemplate, gap: '6px 6px', alignItems: 'center' }}>
               {OP.slice(0, active).map((o, op) => {
@@ -414,7 +417,7 @@ export default function ShapeAligner() {
         {/* resultado o error */}
         {!allValid ? (
           <Callout tone="warn">
-            <RichText text="Escribe cada forma como enteros no negativos separados por comas o espacios, por ejemplo 8, 1, 6, 1 o () para un escalar." />
+            <RichText text={en ? "Enter each shape as nonnegative integers separated by commas or spaces, for example 8, 1, 6, 1. Use () for a scalar." : "Escribe cada forma como enteros no negativos separados por comas o espacios, por ejemplo 8, 1, 6, 1 o () para un escalar."} />
           </Callout>
         ) : err ? (
           <div style={{ ...mono, fontSize: 'var(--text-xs)', lineHeight: 1.5, padding: '0.55rem 0.7rem', borderRadius: 'var(--r-md)', border: `1px solid color-mix(in srgb, ${BAD} 50%, transparent)`, background: `color-mix(in srgb, ${BAD} 8%, transparent)`, color: 'var(--ink)', overflowWrap: 'anywhere' }}>
@@ -422,7 +425,7 @@ export default function ShapeAligner() {
             {err}
             {active === 3 && !broadcastPair(shapes[0], shapes[1]).ok ? null : active === 3 ? (
               <div style={{ color: 'var(--ink-2)', marginTop: 4, fontFamily: 'var(--font-sans)' }}>
-                {`NumPy calcula primero a + b, de forma ${shapeStr(broadcastPair(shapes[0], shapes[1]).shape as number[])}, y es ese resultado intermedio el que choca con c.`}
+                {(en ? `NumPy first computes a + b with shape ${shapeStr(broadcastPair(shapes[0], shapes[1]).shape as number[])}, then finds that intermediate result incompatible with c.` : `NumPy calcula primero a + b, de forma ${shapeStr(broadcastPair(shapes[0], shapes[1]).shape as number[])}, y es ese resultado intermedio el que choca con c.`)}
               </div>
             ) : null}
           </div>
@@ -432,8 +435,8 @@ export default function ShapeAligner() {
         {res && res.length >= 1 && resSize > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-              {res.length > 2 ? `Corte [${'0, '.repeat(res.length - 2)}:, :] de los dos últimos ejes` : res.length === 2 ? 'Los dos ejes' : 'El único eje'}
-              {R > RMAX || Ccols > CMAX ? ` (se muestran ${rShow} × ${cShow} celdas)` : ''}. Discontinuas: celdas que no existen en memoria, se leen de la celda sólida de su fila o columna.
+              {res.length > 2 ? (en ? `Slice [${'0, '.repeat(res.length - 2)}:, :] of the last two axes` : `Corte [${'0, '.repeat(res.length - 2)}:, :] de los dos últimos ejes`) : res.length === 2 ? (en ? "Both axes" : "Los dos ejes") : (en ? "The only axis" : "El único eje")}
+              {R > RMAX || Ccols > CMAX ? (en ? ` (showing ${rShow} × ${cShow} cells)` : ` (se muestran ${rShow} × ${cShow} celdas)`) : ''}. {en ? 'Dashed cells refer to the solid cell in their row or column and occupy no separate memory.' : 'Discontinuas: celdas que no existen en memoria, se leen de la celda sólida de su fila o columna.'}
             </div>
             <div onPointerLeave={() => setHover(null)} style={{ display: 'grid', gridTemplateColumns: `repeat(${active + 1}, minmax(0, 1fr))`, gap: 10, alignItems: 'start' }}>
               {OP.slice(0, active).map((_, op) => (
@@ -442,7 +445,7 @@ export default function ShapeAligner() {
               {grid('res')}
             </div>
             <div style={{ ...mono, fontSize: 'var(--text-xs)', minHeight: '1.4em', color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>
-              {hoverText ?? 'Valores: A aporta las unidades, B las decenas' + (active === 3 ? ' y C las centenas.' : '.')}
+              {hoverText ?? (en ? "Values: A contributes units, B contributes tens" : "Valores: A aporta las unidades, B las decenas") + (active === 3 ? (en ? " and C contributes hundreds." : " y C las centenas.") : '.')}
             </div>
           </div>
         )}

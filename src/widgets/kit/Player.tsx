@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Play, Pause, SkipBack, SkipForward, StepBack, StepForward } from 'lucide-react';
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from './locale';
 import styles from './kit.module.css';
 
 /**
@@ -37,7 +39,8 @@ export function useStepper(total: number, { interval = 600, loop = false, autopl
 export type Stepper = ReturnType<typeof useStepper>;
 
 /** Controles de reproducción para un useStepper. */
-export function Player({ stepper, label }: { stepper: Stepper; label?: (step: number) => string }) {
+export function Player({ stepper, label, locale: localeOverride }: { stepper: Stepper; label?: (step: number) => string; locale?: Locale }) {
+  const locale = useWidgetLocale(localeOverride);
   const { step, setStep, playing, setPlaying, speed, setSpeed, total } = stepper;
   const atEnd = step >= total - 1;
   return (
@@ -49,20 +52,20 @@ export function Player({ stepper, label }: { stepper: Stepper; label?: (step: nu
           if (atEnd) setStep(0);
           setPlaying(!playing);
         }}
-        aria-label={playing ? 'Pausar' : 'Reproducir'}
+        aria-label={locale === 'en' ? (playing ? 'Pause' : 'Play') : (playing ? 'Pausar' : 'Reproducir')}
       >
         {playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
       </button>
-      <button type="button" className={styles.iconBtn} onClick={() => setStep(0)} disabled={step === 0} aria-label="Al principio">
+      <button type="button" className={styles.iconBtn} onClick={() => setStep(0)} disabled={step === 0} aria-label={locale === 'en' ? 'Go to start' : 'Al principio'}>
         <SkipBack size={14} />
       </button>
-      <button type="button" className={styles.iconBtn} onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0} aria-label="Paso anterior">
+      <button type="button" className={styles.iconBtn} onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0} aria-label={locale === 'en' ? 'Previous step' : 'Paso anterior'}>
         <StepBack size={14} />
       </button>
-      <button type="button" className={styles.iconBtn} onClick={() => setStep(Math.min(total - 1, step + 1))} disabled={atEnd} aria-label="Paso siguiente">
+      <button type="button" className={styles.iconBtn} onClick={() => setStep(Math.min(total - 1, step + 1))} disabled={atEnd} aria-label={locale === 'en' ? 'Next step' : 'Paso siguiente'}>
         <StepForward size={14} />
       </button>
-      <button type="button" className={styles.iconBtn} onClick={() => setStep(total - 1)} disabled={atEnd} aria-label="Al final">
+      <button type="button" className={styles.iconBtn} onClick={() => setStep(total - 1)} disabled={atEnd} aria-label={locale === 'en' ? 'Go to end' : 'Al final'}>
         <SkipForward size={14} />
       </button>
       <input
@@ -76,9 +79,9 @@ export function Player({ stepper, label }: { stepper: Stepper; label?: (step: nu
           setPlaying(false);
           setStep(Number(e.target.value));
         }}
-        aria-label="Línea de tiempo"
+        aria-label={locale === 'en' ? 'Timeline' : 'Línea de tiempo'}
       />
-      <button type="button" className={styles.iconBtn} onClick={() => setSpeed(speed >= 4 ? 0.5 : speed * 2)} aria-label="Velocidad" title="Velocidad" style={{ width: 'auto', padding: '0 0.45rem', fontSize: '0.72rem', fontWeight: 650 }}>
+      <button type="button" className={styles.iconBtn} onClick={() => setSpeed(speed >= 4 ? 0.5 : speed * 2)} aria-label={locale === 'en' ? 'Speed' : 'Velocidad'} title={locale === 'en' ? 'Speed' : 'Velocidad'} style={{ width: 'auto', padding: '0 0.45rem', fontSize: '0.72rem', fontWeight: 650 }}>
         {speed}×
       </button>
       <span className={styles.stepLabel}>{label ? label(step) : `${step + 1} / ${total}`}</span>

@@ -75,7 +75,9 @@ const INIT_SEL = (() => {
 const INIT = { ds: 'moons' as DsKey, mode: 'kmeans' as Mode, k: 2, sel: INIT_SEL };
 const NAMES: Record<DsKey, string> = { blobs: 'tres nubes', moons: 'lunas', rings: 'anillos' };
 
-export default function SilhouetteKnife() {
+export default function SilhouetteKnife({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const dataName = (key: DsKey) => en ? ({ blobs: 'three clouds', moons: 'moons', rings: 'rings' })[key] : NAMES[key];
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [ds, setDs] = useState<DsKey>(INIT.ds);
@@ -168,25 +170,25 @@ export default function SilhouetteKnife() {
   const msg =
     ds === 'blobs'
       ? mode === 'truth' || k === 3
-        ? `En las tres nubes la silhouette media es máxima con $k = 3$: ${num(c.km[3].sil.mean, 3)} con k-means y ${num(sTruth, 3)} con la partición verdadera, frente a ${num(c.km[2].sil.mean, 3)} con $k = 2$ y ${num(c.km[4].sil.mean, 3)} con $k = 4$. Aquí el índice y la verdad coinciden porque los grupos son compactos y convexos.`
-        : `Con $k = ${k}$ la silhouette media es ${num(sMean, 3)}, menos que los ${num(c.km[3].sil.mean, 3)} de $k = 3$: partir una nube compacta en dos trozos (o fundir dos nubes) deja puntos que se parecen más a los del cluster vecino, y esos puntos tienen $s$ pequeña.`
+        ? (en ? `For the three clouds, mean silhouette peaks at $k = 3$: ${num(c.km[3].sil.mean, 3)} with k-means and ${num(sTruth, 3)} with ground truth, versus ${num(c.km[2].sil.mean, 3)} with $k = 2$ and ${num(c.km[4].sil.mean, 3)} with $k = 4$. The index and ground truth agree because groups are compact and convex.` : `En las tres nubes la silhouette media es máxima con $k = 3$: ${num(c.km[3].sil.mean, 3)} con k-means y ${num(sTruth, 3)} con la partición verdadera, frente a ${num(c.km[2].sil.mean, 3)} con $k = 2$ y ${num(c.km[4].sil.mean, 3)} con $k = 4$. Aquí el índice y la verdad coinciden porque los grupos son compactos y convexos.`)
+        : (en ? `With $k = ${k}$ mean silhouette is ${num(sMean, 3)}, below the ${num(c.km[3].sil.mean, 3)} at $k = 3$: splitting a compact cloud (or merging two) leaves points more similar to the neighboring cluster, with small $s$.` : `Con $k = ${k}$ la silhouette media es ${num(sMean, 3)}, menos que los ${num(c.km[3].sil.mean, 3)} de $k = 3$: partir una nube compacta en dos trozos (o fundir dos nubes) deja puntos que se parecen más a los del cluster vecino, y esos puntos tienen $s$ pequeña.`)
       : mode === 'truth'
-        ? `La partición verdadera de las ${NAMES[ds]} puntúa solo ${num(sTruth, 3)}: dentro de una luna o un anillo hay puntos muy lejanos entre sí (a(i) grande), y la otra forma pasa cerca (b(i) pequeño). Compara con los ${num(c.km[2].sil.mean, 3)} de k-means con $k = 2$, que parte los datos mal.`
-        : `k-means con $k = ${k}$ puntúa ${num(sMean, 3)} y su ARI con la verdad es ${num(part.ari, 2)}; la partición verdadera puntúa ${num(sTruth, 3)}. ${sMean > sTruth ? 'El índice prefiere la partición equivocada, porque premia clusters compactos y convexos.' : 'Aquí el índice no se equivoca.'}`;
+        ? (en ? `The ground-truth partition of the ${dataName(ds)} scores only ${num(sTruth, 3)}: points within a moon or ring can be far apart (large a(i)), while the other shape comes close (small b(i)). Compare with ${num(c.km[2].sil.mean, 3)} de k-means with $k = 2$, which partitions the data incorrectly.` : `La partición verdadera de las ${dataName(ds)} puntúa solo ${num(sTruth, 3)}: dentro de una luna o un anillo hay puntos muy lejanos entre sí (a(i) grande), y la otra forma pasa cerca (b(i) pequeño). Compara con los ${num(c.km[2].sil.mean, 3)} de k-means con $k = 2$, que parte los datos mal.`)
+        : (en ? `k-means with $k = ${k}$ scores ${num(sMean, 3)} and its ARI against ground truth is ${num(part.ari, 2)}; la partición verdadera scores ${num(sTruth, 3)}. ${sMean > sTruth ? (en ? 'The index prefers the wrong partition because it rewards compact convex clusters.' : 'El índice prefiere la partición equivocada, porque premia clusters compactos y convexos.') : (en ? 'Here the index is not wrong.' : 'Aquí el índice no se equivoca.')}` : `k-means con $k = ${k}$ puntúa ${num(sMean, 3)} y su ARI con la verdad es ${num(part.ari, 2)}; la partición verdadera puntúa ${num(sTruth, 3)}. ${sMean > sTruth ? (en ? 'The index prefers the wrong partition because it rewards compact convex clusters.' : 'El índice prefiere la partición equivocada, porque premia clusters compactos y convexos.') : (en ? 'Here the index is not wrong.' : 'Aquí el índice no se equivoca.')}`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Hay un punto fijado, la punta de una luna: cambia a «verdad» y mira qué pasa con su $s$. Pasa el ratón (o toca) por otro punto para ver su $a(i)$ y su $b(i)$; púlsalo para fijarlo."
+      hint={en ? "A point at the tip of a moon is pinned: switch to “ground truth” and see what happens to its $s$. Hover or tap another point to inspect $a(i)$ and $b(i)$; click to pin it." : "Hay un punto fijado, la punta de una luna: cambia a «verdad» y mira qué pasa con su $s$. Pasa el ratón (o toca) por otro punto para ver su $a(i)$ y su $b(i)$; púlsalo para fijarlo."}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={ds}
             options={[
-              { value: 'blobs', label: 'tres nubes' },
-              { value: 'moons', label: 'lunas' },
-              { value: 'rings', label: 'anillos' },
+              { value: 'blobs', label: (en ? 'three clouds' : 'tres nubes') },
+              { value: 'moons', label: (en ? 'moons' : 'lunas') },
+              { value: 'rings', label: (en ? 'rings' : 'anillos') },
             ]}
             onChange={(v) => {
               setDs(v as DsKey);
@@ -197,26 +199,26 @@ export default function SilhouetteKnife() {
             }}
           />
           <Segmented
-            label="Partición"
+            label={en ? "Partition" : "Partición"}
             value={mode}
             options={[
               { value: 'kmeans', label: 'k-means' },
-              { value: 'truth', label: 'verdad' },
+              { value: 'truth', label: (en ? 'ground truth' : 'verdad') },
             ]}
             onChange={(v) => setMode(v as Mode)}
           />
-          <Slider label="Número de clusters $k$ de k-means" value={k} min={2} max={8} step={1} onChange={setK} format={(v) => String(v)} disabled={mode === 'truth'} color="var(--viz-1)" />
+          <Slider label={en ? "Number of k-means clusters $k$" : "Número de clusters $k$ de k-means"} value={k} min={2} max={8} step={1} onChange={setK} format={(v) => String(v)} disabled={mode === 'truth'} color="var(--viz-1)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Silhouette media $\bar s$" value={num(sMean, 3)} color="var(--viz-1)" emphasis />
-          <Readout label="$\bar s$ de la verdad" value={num(sTruth, 3)} color="var(--ink-2)" />
-          <Readout label="ARI con la verdad" value={num(part.ari, 3)} />
-          <Readout label="Davies-Bouldin (menor es mejor)" value={num(part.db, 2)} />
-          <Readout label="Calinski-Harabasz (mayor es mejor)" value={num(part.ch, 0)} />
+          <Readout label={en ? "Mean silhouette $\\bar s$" : "Silhouette media $\\bar s$"} value={num(sMean, 3)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "$\\bar s$ of ground truth" : "$\\bar s$ de la verdad"} value={num(sTruth, 3)} color="var(--ink-2)" />
+          <Readout label={en ? "ARI against ground truth" : "ARI con la verdad"} value={num(part.ari, 3)} />
+          <Readout label={en ? "Davies-Bouldin (lower is better)" : "Davies-Bouldin (menor es mejor)"} value={num(part.db, 2)} />
+          <Readout label={en ? "Calinski-Harabasz (higher is better)" : "Calinski-Harabasz (mayor es mejor)"} value={num(part.ch, 0)} />
           {si ? (
-            <Readout label={`punto ${act! + 1}: $a$, $b$, $s$`} value={`${num(si.a, 2)}, ${num(si.b, 2)}, ${num(si.s, 2)}`} color="var(--viz-5)" />
+            <Readout label={`${en ? "point" : "punto"} ${act! + 1}: $a$, $b$, $s$`} value={`${num(si.a, 2)}, ${num(si.b, 2)}, ${num(si.s, 2)}`} color="var(--viz-5)" />
           ) : null}
           <Callout tone={ds === 'blobs' || sMean <= sTruth ? 'info' : 'warn'}>
             <RichText text={msg} />
@@ -227,14 +229,14 @@ export default function SilhouetteKnife() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${W1}fr) minmax(0, ${W2}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={mode === 'truth' ? `Partición verdadera (${NAMES[ds]})` : `k-means con $k = ${k}$ (${NAMES[ds]})`} />
+            <RichText text={mode === 'truth' ? `${en ? "Ground-truth partition" : "Partición verdadera"} (${dataName(ds)})` : `k-means ${en ? "with" : "con"} $k = ${k}$ (${dataName(ds)})`} />
           </div>
           <svg
             viewBox={`0 0 ${W1} ${H1}`}
             width={W1}
             height={H1}
             role="img"
-            aria-label="Dispersión de los puntos coloreados por cluster"
+            aria-label={en ? "Scatterplot of points colored by cluster" : "Dispersión de los puntos coloreados por cluster"}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation', cursor: 'crosshair' }}
             onPointerMove={onMove}
             onPointerLeave={() => setHov(null)}
@@ -274,9 +276,9 @@ export default function SilhouetteKnife() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Diagrama de silhouette: una barra por punto, por cluster" />
+            <RichText text={en ? "Silhouette plot: one bar per point, grouped by cluster" : "Diagrama de silhouette: una barra por punto, por cluster"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label="Diagrama de silhouette" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label={en ? "Silhouette plot" : "Diagrama de silhouette"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {[-0.5, 0, 0.5, 1].map((v) => (
                 <g key={v}>
@@ -320,9 +322,9 @@ export default function SilhouetteKnife() {
             ))}
           </svg>
           <div style={panelTitle}>
-            <RichText text="Silhouette media de k-means frente a $k$" />
+            <RichText text={en ? "Mean k-means silhouette versus $k$" : "Silhouette media de k-means frente a $k$"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H3}`} width={W2} height={H3} role="img" aria-label="Silhouette media frente al número de clusters" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H3}`} width={W2} height={H3} role="img" aria-label={en ? "Mean silhouette versus number of clusters" : "Silhouette media frente al número de clusters"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(0, 0.8, 4).map((t) => (
                 <g key={t.v}>
@@ -341,7 +343,7 @@ export default function SilhouetteKnife() {
             </g>
             <line x1={cm.l} x2={W2 - cm.r} y1={cy(sTruth)} y2={cy(sTruth)} stroke="var(--ink-2)" strokeWidth={1.5} strokeDasharray="5 3" />
             <SvgText x={W2 - cm.r - 2} y={cy(sTruth) - 5} anchor="end" color="var(--ink-2)">
-              {`verdad ${num(sTruth, 2)}`}
+              {`${en ? "truth" : "verdad"} ${num(sTruth, 2)}`}
             </SvgText>
             <polyline points={curve.map(([kv, s]) => `${cx(kv)},${cy(s)}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
             {curve.map(([kv, s]) => (
@@ -352,9 +354,9 @@ export default function SilhouetteKnife() {
       </div>
       <Legend
         items={[
-          { label: 'distancias a su propio cluster ($a$)', color: 'var(--ink-2)', kind: 'line' },
-          { label: 'distancias al cluster vecino ($b$)', color: 'var(--viz-5)', kind: 'dash' },
-          { label: 'silhouette de la partición verdadera (abajo)', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'distances to own cluster ($a$)' : 'distancias a su propio cluster ($a$)'), color: 'var(--ink-2)', kind: 'line' },
+          { label: (en ? 'distances to neighboring cluster ($b$)' : 'distancias al cluster vecino ($b$)'), color: 'var(--viz-5)', kind: 'dash' },
+          { label: (en ? 'ground-truth partition silhouette (below)' : 'silhouette de la partición verdadera (abajo)'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

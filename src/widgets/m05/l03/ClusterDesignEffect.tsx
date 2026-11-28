@@ -128,7 +128,8 @@ function simulate(y: Float64Array, k: number, m: number, seed: number) {
   return { cl, srs, seCl: Math.sqrt(varOf(cl)), seSrs: Math.sqrt(varOf(srs)) };
 }
 
-export default function ClusterDesignEffect() {
+export default function ClusterDesignEffect({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rho, setRho] = useState(0.15);
   const [k, setK] = useState(12);
@@ -192,35 +193,35 @@ export default function ClusterDesignEffect() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube $\rho$ con $k = 12$ y $m = 10$ y mira cómo $n_{\text{ef}}$ se desploma. Después deja $n = k\cdot m = 120$ fijo cambiando el reparto: pocos equipos con muchas personas, o muchos equipos con pocas."
+      hint={en ? 'Increase $\\rho$ with $k = 12$ and $m = 10$ and watch $n_{\\text{ef}}$ collapse. Then keep $n = k\\cdot m = 120$ fixed while changing allocation: few large teams or many small teams.' : 'Sube $\\rho$ con $k = 12$ y $m = 10$ y mira cómo $n_{\\text{ef}}$ se desploma. Después deja $n = k\\cdot m = 120$ fijo cambiando el reparto: pocos equipos con muchas personas, o muchos equipos con pocas.'}
       controls={
         <>
-          <Slider label="Correlación intraclase $\rho$" value={rho} min={0} max={0.6} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-1)" />
-          <Slider label="Equipos muestreados $k$ (de 60)" value={k} min={2} max={K} step={1} onChange={setK} format={(v) => String(v)} />
-          <Slider label="Personas por equipo $m$ (de 20)" value={m} min={1} max={M} step={1} onChange={setM} format={(v) => String(v)} />
-          <Slider label="Coste relativo $c_1/c_2$ (equipo frente a persona)" value={cost} min={1} max={60} step={1} onChange={setCost} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Slider label={en ? 'Intraclass correlation $\\rho$' : 'Correlación intraclase $\\rho$'} value={rho} min={0} max={0.6} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? 'Teams sampled $k$ (of 60)' : 'Equipos muestreados $k$ (de 60)'} value={k} min={2} max={K} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? 'People per team $m$ (of 20)' : 'Personas por equipo $m$ (de 20)'} value={m} min={1} max={M} step={1} onChange={setM} format={(v) => String(v)} />
+          <Slider label={en ? 'Relative cost $c_1/c_2$ (team versus person)' : 'Coste relativo $c_1/c_2$ (equipo frente a persona)'} value={cost} min={1} max={60} step={1} onChange={setCost} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Personas encuestadas $n = k\,m$" value={String(n)} />
-          <Readout label="Efecto de diseño: exacto y $1 + (m-1)\rho$" value={`${num(th.deff, 2)} y ${num(deffNom, 2)}`} color={C_CL} emphasis />
-          <Readout label="Tamaño efectivo $n/\text{deff}$: exacto y aproximado" value={`${sig(nEff, 3)} y ${sig(n / deffNom, 3)}`} color={C_CL} emphasis />
-          <Readout label="Error típico MAS y conglomerados (teoría)" value={`${sig(Math.sqrt(th.vSrs))} y ${sig(Math.sqrt(th.vCl))}`} />
-          <Readout label="Error típico simulado MAS y conglomerados" value={`${sig(sim.seSrs)} y ${sig(sim.seCl)}`} />
-          <Readout label="$m$ óptimo para ese coste: $\sqrt{(c_1/c_2)(1-\rho)/\rho}$" value={rho > 0 ? num(mOpt, 1) : '≥ 20'} />
+          <Readout label={en ? 'People surveyed $n = k\\,m$' : 'Personas encuestadas $n = k\\,m$'} value={String(n)} />
+          <Readout label={en ? 'Design effect: exact and $1 + (m-1)\\rho$' : 'Efecto de diseño: exacto y $1 + (m-1)\\rho$'} value={`${num(th.deff, 2)} ${en ? 'and' : 'y'} ${num(deffNom, 2)}`} color={C_CL} emphasis />
+          <Readout label={en ? 'Effective size $n/\\text{deff}$: exact and approximate' : 'Tamaño efectivo $n/\\text{deff}$: exacto y aproximado'} value={`${sig(nEff, 3)} ${en ? 'and' : 'y'} ${sig(n / deffNom, 3)}`} color={C_CL} emphasis />
+          <Readout label={en ? 'SRS and cluster standard error (theory)' : 'Error típico MAS y conglomerados (teoría)'} value={`${sig(Math.sqrt(th.vSrs))} ${en ? 'and' : 'y'} ${sig(Math.sqrt(th.vCl))}`} />
+          <Readout label={en ? 'Simulated SRS and cluster standard error' : 'Error típico simulado MAS y conglomerados'} value={`${sig(sim.seSrs)} ${en ? 'and' : 'y'} ${sig(sim.seCl)}`} />
+          <Readout label={en ? 'Optimal $m$ at this cost: $\\sqrt{(c_1/c_2)(1-\\rho)/\\rho}$' : '$m$ óptimo para ese coste: $\\sqrt{(c_1/c_2)(1-\\rho)/\\rho}$'} value={rho > 0 ? num(mOpt, 1) : '≥ 20'} />
           <Callout tone={th.deff > 1.8 ? 'warn' : 'info'}>
             <RichText
               text={
                 th.deff > 1.8
-                  ? `Cada ${num(th.deff, 1)} personas encuestadas valen como una. Usar $\\sigma/\\sqrt{n}$ daría un error típico ${num(Math.sqrt(th.deff), 2)} veces demasiado pequeño y un intervalo del 95 % que cubriría mucho menos.`
+                  ? (en ? `Every ${num(th.deff, 1)} respondents are worth one. Using $\\sigma/\\sqrt{n}$ would make standard error ${num(Math.sqrt(th.deff), 2)} times too small and a 95 % interval cover much less.` : `Cada ${num(th.deff, 1)} personas encuestadas valen como una. Usar $\\sigma/\\sqrt{n}$ daría un error típico ${num(Math.sqrt(th.deff), 2)} veces demasiado pequeño y un intervalo del 95 % que cubriría mucho menos.`)
                   : rho < 0.02
-                    ? 'Con $\\rho \\approx 0$ los equipos no se parecen más entre sí que dos personas cualesquiera: encuestar por conglomerados no cuesta precisión.'
-                    : 'Efecto de diseño moderado: las personas del mismo equipo repiten algo de información, pero todavía no mucho.'
+                    ? (en ? 'With $\\rho \\approx 0$, team members are no more alike than arbitrary people: cluster sampling costs no precision.' : 'Con $\\rho \\approx 0$ los equipos no se parecen más entre sí que dos personas cualesquiera: encuestar por conglomerados no cuesta precisión.')
+                    : (en ? 'Moderate design effect: people on the same team repeat some information, but not much yet.' : 'Efecto de diseño moderado: las personas del mismo equipo repiten algo de información, pero todavía no mucho.')
               }
             />
           </Callout>
@@ -230,10 +231,10 @@ export default function ClusterDesignEffect() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`60 equipos de 20 personas, coloreadas por su valor. Muestra: ${k} equipos, ${m} personas en cada uno`} />
+            <RichText text={en ? `60 teams of 20 people, colored by value. Sample: ${k} teams, ${m} people each` : `60 equipos de 20 personas, coloreadas por su valor. Muestra: ${k} equipos, ${m} personas en cada uno`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label="Mapa de equipos y personas muestreadas" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label={en ? 'Map of sampled teams and people' : 'Mapa de equipos y personas muestreadas'} style={{ display: 'block', maxWidth: '100%' }}>
               {Array.from({ length: K }, (_, c) => {
                 const x0 = (c % GC) * cw;
                 const y0 = Math.floor(c / GC) * cw + 2;
@@ -273,10 +274,10 @@ export default function ClusterDesignEffect() {
             </svg>
           </div>
           <div style={panelTitle}>
-            <RichText text="Cuánta información real hay: $n_{\text{ef}} = n/(1 + (m-1)\rho)$ frente a $\rho$, para distintos $m$ y el mismo $n$ (el punto es tu diseño)" />
+            <RichText text={en ? 'Actual information: $n_{\\text{ef}} = n/(1 + (m-1)\\rho)$ versus $\\rho$, for different $m$ and the same $n$ (point: your design)' : 'Cuánta información real hay: $n_{\\text{ef}} = n/(1 + (m-1)\\rho)$ frente a $\\rho$, para distintos $m$ y el mismo $n$ (el punto es tu diseño)'} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(0, 0.6, 6)} yTicks={linearTicks(0, n, 4)} xLabel="correlación intraclase ρ" ariaLabel="Tamaño muestral efectivo frente a la correlación intraclase">
+            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(0, 0.6, 6)} yTicks={linearTicks(0, n, 4)} xLabel={en ? 'intraclass correlation ρ' : 'correlación intraclase ρ'} ariaLabel={en ? 'Effective sample size versus intraclass correlation' : 'Tamaño muestral efectivo frente a la correlación intraclase'}>
               {refMs.map((mm) => (
                 <path key={mm} d={curve(mm)} fill="none" stroke="var(--ink-3)" strokeWidth={1.2} opacity={0.7} />
               ))}
@@ -288,17 +289,17 @@ export default function ClusterDesignEffect() {
                 </SvgText>
               ))}
               <SvgText x={wC - mC.r - 3} y={mC.t + 12} anchor="end" size={10.5} color="var(--ink-2)">
-                {`techo: n = ${n} (ρ = 0)`}
+                {`${en ? 'ceiling' : 'techo'}: n = ${n} (ρ = 0)`}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distribución de la media estimada en 2000 muestras del mismo tamaño $n$" />
+            <RichText text={en ? 'Distribution of estimated mean in 2000 samples of equal size $n$' : 'Distribución de la media estimada en 2000 muestras del mismo tamaño $n$'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel="estimación de la media poblacional" ariaLabel="Distribución del estimador con MAS y con conglomerados">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={en ? 'estimated population mean' : 'estimación de la media poblacional'} ariaLabel={en ? 'Estimator distribution with SRS and clusters' : 'Distribución del estimador con MAS y con conglomerados'}>
               <path d={pS.area} fill={C_SRS} opacity={0.14} />
               <path d={pS.line} fill="none" stroke={C_SRS} strokeWidth={2} />
               <path d={pC.area} fill={C_CL} opacity={0.2} />
@@ -308,14 +309,14 @@ export default function ClusterDesignEffect() {
           </div>
           <Legend
             items={[
-              { label: 'MAS de $n$ personas', color: C_SRS, kind: 'line' },
-              { label: `${k} equipos × ${m} personas`, color: C_CL, kind: 'line' },
-              { label: 'media poblacional', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'SRS of $n$ people' : 'MAS de $n$ personas', color: C_SRS, kind: 'line' },
+              { label: en ? `${k} teams × ${m} people` : `${k} equipos × ${m} personas`, color: C_CL, kind: 'line' },
+              { label: en ? 'population mean' : 'media poblacional', color: 'var(--ink)', kind: 'line' },
             ]}
           />
           <div style={{ marginTop: '0.5rem', fontSize: '0.82rem', color: 'var(--ink-2)', lineHeight: 1.5 }}>
             <RichText
-              text={`Varianza entre medias de equipo $S_1^2 = ${num(th.s1, 4)}$ y varianza dentro de equipo $S_2^2 = ${num(th.s2w, 4)}$. El diseño paga $S_1^2/k$ por el primer escalón y solo $S_2^2/(km)$ por el segundo: añadir personas a un equipo ya incluido no reduce el primer término. Si el efecto de diseño exacto se separa de $1 + (m-1)\\rho$ es porque se muestrea una fracción apreciable de los equipos ($k/K = ${num(k / K, 2)}$): la aproximación supone $k/K \\approx 0$.`}
+              text={en ? `Variance between team means $S_1^2 = ${num(th.s1, 4)}$ and within-team variance $S_2^2 = ${num(th.s2w, 4)}$. The design pays $S_1^2/k$ for the first stage and only $S_2^2/(km)$ for the second: adding people to an included team does not reduce the first term. The exact design effect differs from $1 + (m-1)\\rho$ because a substantial fraction of teams is sampled ($k/K = ${num(k / K, 2)}$): the approximation assumes $k/K \\approx 0$.` : `Varianza entre medias de equipo $S_1^2 = ${num(th.s1, 4)}$ y varianza dentro de equipo $S_2^2 = ${num(th.s2w, 4)}$. El diseño paga $S_1^2/k$ por el primer escalón y solo $S_2^2/(km)$ por el segundo: añadir personas a un equipo ya incluido no reduce el primer término. Si el efecto de diseño exacto se separa de $1 + (m-1)\\rho$ es porque se muestrea una fracción apreciable de los equipos ($k/K = ${num(k / K, 2)}$): la aproximación supone $k/K \\approx 0$.`}
             />
           </div>
         </div>

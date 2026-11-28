@@ -76,7 +76,8 @@ function Landscape({ region, iso, isoLevels, regionLevel, balls, children }: { r
   );
 }
 
-export default function InformationRadius() {
+export default function InformationRadius({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rows, setRows] = useState<number[][]>(ROWS0);
   const [n, setN] = useState(4);
@@ -128,19 +129,20 @@ export default function InformationRadius() {
   const note = atOpt
     ? {
         tone: 'good' as const,
-        text: `Radio mínimo: $\\max_x D = C = ${num(C, 4)}$ bits. Las curvas de las filas usadas ($p^* > 0$) pasan a la vez por $q^*$${unusedAtOpt.length ? `; $q^*$ queda dentro de la curva de $x_${unusedAtOpt[0] + 1}$, que no se usa` : ''}, y $q^*$ cae dentro de la envolvente de las usadas.`,
+        text: en ? `Minimum radius: $\\max_x D = C = ${num(C, 4)}$ bits. The contours of the used rows ($p^* > 0$) pass through $q^*$${unusedAtOpt.length ? `; $q^*$ lies within the contour of $x_${unusedAtOpt[0] + 1}$, which is not used` : ''}, and $q^*$ lies inside the convex hull of the used rows.` : `Radio mínimo: $\\max_x D = C = ${num(C, 4)}$ bits. Las curvas de las filas usadas ($p^* > 0$) pasan a la vez por $q^*$${unusedAtOpt.length ? `; $q^*$ queda dentro de la curva de $x_${unusedAtOpt[0] + 1}$, que no se usa` : ''}, y $q^*$ cae dentro de la envolvente de las usadas.`,
       }
-    : { tone: 'info' as const, text: `Manda la fila $x_${jmax + 1}$: su curva pasa por $q$. Acerca $q$ a ella y bajará, pero las otras subirán. El mínimo del máximo es $C = ${num(C, 3)}$.` };
+    : { tone: 'info' as const, text: en ? `The limiting row is $x_${jmax + 1}$: its contour passes through $q$. Move $q$ closer to it and it will decrease, but the others will increase. The minimum of the maximum is $C = ${num(C, 3)}$.` : `Manda la fila $x_${jmax + 1}$: su curva pasa por $q$. Acerca $q$ a ella y bajará, pero las otras subirán. El mínimo del máximo es $C = ${num(C, 3)}$.` };
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={reset}
-      hint="Arrastra $q$ (magenta) para bajar el radio $\max_x D$; mueve también las filas. Pulsa «Llevar $q$ al centro» para ver el mínimo."
+      hint={en ? "Drag $q$ (magenta) to reduce the radius $\\max_x D$; move the rows too. Select “Move q to center” to see the minimum." : "Arrastra $q$ (magenta) para bajar el radio $\\max_x D$; mueve también las filas. Pulsa «Llevar $q$ al centro» para ver el mínimo."}
       controls={
         <>
           <Segmented
-            label="Número de entradas"
+            label={en ? "Number of inputs" : "Número de entradas"}
             value={String(n)}
             onChange={(v) => setN(Number(v))}
             options={[
@@ -149,20 +151,20 @@ export default function InformationRadius() {
               { value: '4', label: '4' },
             ]}
           />
-          <Toggle label="Envolvente de las filas usadas" checked={showHull} onChange={setShowHull} />
+          <Toggle label={en ? "Convex hull of the used rows" : "Envolvente de las filas usadas"} checked={showHull} onChange={setShowHull} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setQ(opt.q.map((v) => (v < 1e-9 ? 0 : v)))} variant="primary">
-              Llevar q al centro
+              {en ? "Move q to center" : "Llevar q al centro"}
             </Button>
-            <Button onClick={() => setQ([1 / 3, 1 / 3, 1 / 3])}>q uniforme</Button>
+            <Button onClick={() => setQ([1 / 3, 1 / 3, 1 / 3])}>{en ? "Uniform q" : "q uniforme"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Radio $\max_x D(W_x\,\|\,q)$" value={`${num(fq, 4)} bits`} emphasis color="var(--viz-5)" />
-          <Readout label="Capacidad $C$ (radio mínimo)" value={`${num(C, 4)} bits`} emphasis />
-          <Readout label="Exceso sobre $C$" value={`${num(Math.max(0, fq - C), 4)} bits`} />
+          <Readout label={en ? "Radius $\\max_x D(W_x\\,\\|\\,q)$" : "Radio $\\max_x D(W_x\\,\\|\\,q)$"} value={`${num(fq, 4)} bits`} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Capacity $C$ (minimum radius)" : "Capacidad $C$ (radio mínimo)"} value={`${num(C, 4)} bits`} emphasis />
+          <Readout label={en ? "Excess over $C$" : "Exceso sobre $C$"} value={`${num(Math.max(0, fq - C), 4)} bits`} />
           {Wn.map((_, i) => (
             <Readout key={i} label={`$D(W_{x_${i + 1}}\\,\\|\\,q)$, $p^*_${i + 1} = ${num(opt.p[i], 3)}$`} value={`${num(Ds[i], 3)} bits`} color={COLS[i]} />
           ))}
@@ -172,7 +174,7 @@ export default function InformationRadius() {
         </>
       }
     >
-      <Plot x={[-0.08, 1.08]} y={[-0.08, 0.95]} height={540} grid={false} axes={false} ticks={false} ariaLabel="Símplex de salidas con las filas del canal, el punto q y las curvas de igual divergencia" margin={{ left: 2, right: 2, top: 2, bottom: 2 }}>
+      <Plot x={[-0.08, 1.08]} y={[-0.08, 0.95]} height={540} grid={false} axes={false} ticks={false} ariaLabel={en ? "Output simplex with channel rows, point q and equal-divergence curves" : "Símplex de salidas con las filas del canal, el punto q y las curvas de igual divergencia"} margin={{ left: 2, right: 2, top: 2, bottom: 2 }}>
         <Landscape region={region} iso={fmax} isoLevels={isoLevels} regionLevel={regionLevel} balls={balls}>
           {showHull && hullPts.length >= 3 && <Polygon points={hullPts} fill="var(--ink)" fillOpacity={0.08} stroke="var(--ink-2)" width={1.25} />}
           {showHull && hullPts.length === 2 && <Curve points={hullPts} color="var(--ink-2)" width={1.75} />}
@@ -185,28 +187,28 @@ export default function InformationRadius() {
               r={used[i] ? 8 : 5.5}
               label={`x_${i + 1}`}
               labelOffset={[10, -16]}
-              name={`fila de la entrada x${i + 1}`}
+              name={en ? `input row x${i + 1}` : `fila de la entrada x${i + 1}`}
               constrain={constrainSimplex}
             />
           ))}
           <PointMark at={qStarXY} color="var(--ink)" r={7.5} hollow />
-          <Draggable value={qXY} onChange={(pt) => setQ(toDist(pt))} color="var(--viz-5)" r={7} label="q" labelOffset={[10, 8]} name="distribución de salida q" constrain={constrainSimplex} />
+          <Draggable value={qXY} onChange={(pt) => setQ(toDist(pt))} color="var(--viz-5)" r={7} label="q" labelOffset={[10, 8]} name={en ? "output distribution q" : "distribución de salida q"} constrain={constrainSimplex} />
         </Landscape>
       </Plot>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.9rem', flexWrap: 'wrap', margin: '0.45rem 0 0 0.25rem', font: '400 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 20, height: 0, borderTop: '2.4px solid var(--viz-2)' }} aria-hidden="true" />
-          <RichText text="$D(W_x\,\|\,q') = r$ de cada fila" />
+          <RichText text={en ? "$D(W_x\\,\\|\\,q') = r$ for each row" : "$D(W_x\\,\\|\\,q') = r$ de cada fila"} />
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 20, height: 12, background: 'color-mix(in srgb, var(--viz-5) 22%, transparent)', border: '1px solid var(--viz-5)' }} aria-hidden="true" />
-          <RichText text="zona $\{q' : \max_x D \le r\}$" />
+          <RichText text={en ? "region $\\{q' : \\max_x D \\le r\\}$" : "zona $\\{q' : \\max_x D \\le r\\}$"} />
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 11, height: 11, borderRadius: '50%', border: '2px solid var(--ink)' }} aria-hidden="true" />
-          <RichText text="$q^*$ (el centro)" />
+          <RichText text={en ? "$q^*$ (the center)" : "$q^*$ (el centro)"} />
         </span>
-        <RichText text="Fila grande = entrada usada ($p^* > 0$)" />
+        <RichText text={en ? "Large row = input used ($p^* > 0$)" : "Fila grande = entrada usada ($p^* > 0$)"} />
       </div>
     </Widget>
   );

@@ -22,7 +22,8 @@ const LN10 = Math.log(10);
 
 const lossAt = (t: number) => lossVal(wStar(10 ** t));
 
-export default function HypergradientRidge() {
+export default function HypergradientRidge({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [t, setT] = useState(T0);
   const [running, setRunning] = useState(false);
   const [hist, setHist] = useState<number[]>([]);
@@ -100,13 +101,14 @@ export default function HypergradientRidge() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setT(T0);
         setRunning(false);
         setHist([]);
       }}
-      hint="Mueve $\log_{10}\lambda$ o pulsa «Descenso en log λ». En el óptimo, el camino $\vb{w}^*(\lambda)$ es tangente a una curva de nivel de la validación."
+      hint={en ? "Move $\\log_{10}\\lambda$ or press “Descent in log λ”. At the optimum, the path $\\vb{w}^*(\\lambda)$ is tangent to a validation contour." : "Mueve $\\log_{10}\\lambda$ o pulsa «Descenso en log λ». En el óptimo, el camino $\\vb{w}^*(\\lambda)$ es tangente a una curva de nivel de la validación."}
       controls={
         <>
           <Slider
@@ -123,10 +125,10 @@ export default function HypergradientRidge() {
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setRunning((r) => !r)}>
-              {running ? 'Parar' : 'Descenso en log λ'}
+              {running ? (en ? 'Stop' : 'Parar') : (en ? 'Descent in log λ' : 'Descenso en log λ')}
             </Button>
             <Button onClick={stepOnce} disabled={running}>
-              Un paso
+              {en ? 'One step' : 'Un paso'}
             </Button>
           </div>
         </>
@@ -134,16 +136,16 @@ export default function HypergradientRidge() {
       readouts={
         <>
           <Readout label="$\vb{w}^*(\lambda)$" value={`(${num(w[0], 3)}, ${num(w[1], 3)})`} />
-          <Readout label="$d\vb{w}^*/d\lambda$ implícita" value={`(${num(dw[0], 4)}, ${num(dw[1], 4)})`} />
-          <Readout label="$d\vb{w}^*/d\lambda$ por diferencias finitas" value={`(${num(dwFD[0], 4)}, ${num(dwFD[1], 4)})`} />
+          <Readout label={en ? "Implicit $d\\vb{w}^*/d\\lambda$" : "$d\\vb{w}^*/d\\lambda$ implícita"} value={`(${num(dw[0], 4)}, ${num(dw[1], 4)})`} />
+          <Readout label={en ? "$d\\vb{w}^*/d\\lambda$ by finite differences" : "$d\\vb{w}^*/d\\lambda$ por diferencias finitas"} value={`(${num(dwFD[0], 4)}, ${num(dwFD[1], 4)})`} />
           <Readout label="$L_{\text{val}}(\vb{w}^*(\lambda))$" value={num(L, 4)} />
-          <Readout label="Hipergradiente $dL_{\text{val}}/d\lambda$ (adjunto)" value={num(g, 5)} emphasis />
-          <Readout label="Por diferencias finitas" value={num(gFD, 5)} />
-          <Readout label="Diferencia relativa" value={sci(Math.abs(g - gFD) / Math.max(1e-12, Math.abs(g)), 1)} />
-          <Readout label="Ángulo entre $\nabla L_{\text{val}}$ y el camino" value={`${num(ang, 1)}°`} emphasis={atOpt} />
+          <Readout label={en ? "Hypergradient $dL_{\\text{val}}/d\\lambda$ (adjoint)" : "Hipergradiente $dL_{\\text{val}}/d\\lambda$ (adjunto)"} value={num(g, 5)} emphasis />
+          <Readout label={en ? "By finite differences" : "Por diferencias finitas"} value={num(gFD, 5)} />
+          <Readout label={en ? "Relative difference" : "Diferencia relativa"} value={sci(Math.abs(g - gFD) / Math.max(1e-12, Math.abs(g)), 1)} />
+          <Readout label={en ? "Angle between $\\nabla L_{\\text{val}}$ and the path" : "Ángulo entre $\\nabla L_{\\text{val}}$ y el camino"} value={`${num(ang, 1)}°`} emphasis={atOpt} />
           {atOpt && (
             <Callout tone="good">
-              <RichText text="Ángulo de $90°$: $\nabla L_{\text{val}} \perp d\vb{w}^*/d\lambda$, el hipergradiente se anula y $\lambda$ es óptimo." />
+              <RichText text={en ? "Angle $90°$: $\\nabla L_{\\text{val}} \\perp d\\vb{w}^*/d\\lambda$, the hypergradient vanishes and $\\lambda$ is optimal." : "Ángulo de $90°$: $\\nabla L_{\\text{val}} \\perp d\\vb{w}^*/d\\lambda$, el hipergradiente se anula y $\\lambda$ es óptimo."} />
             </Callout>
           )}
         </>
@@ -152,9 +154,9 @@ export default function HypergradientRidge() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.05fr) minmax(0, 0.95fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Plano de los pesos $(w_1, w_2)$" />
+            <RichText text={en ? "Weight plane $(w_1, w_2)$" : "Plano de los pesos $(w_1, w_2)$"} />
           </div>
-          <Plot x={[-0.3, 2.3]} y={[-1.2, 1.1]} height={H} grid="major" xStep={0.5} yStep={0.5} ticks={!narrow} ariaLabel="Camino de ridge y curvas de nivel de validación">
+          <Plot x={[-0.3, 2.3]} y={[-1.2, 1.1]} height={H} grid="major" xStep={0.5} yStep={0.5} ticks={!narrow} ariaLabel={en ? "Ridge path and validation contours" : "Camino de ridge y curvas de nivel de validación"}>
             <Contours f={fVal} levels={levels} color="var(--ink-3)" width={1} resolution={110} />
             <Contours f={fVal} levels={current} color={ROLE.w} width={1.6} resolution={110} />
             <Curve points={path} color={ROLE.u} width={2.5} />
@@ -168,16 +170,16 @@ export default function HypergradientRidge() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Pérdida de validación frente a $\log_{10}\lambda$" />
+            <RichText text={en ? "Validation loss versus $\\log_{10}\\lambda$" : "Pérdida de validación frente a $\\log_{10}\\lambda$"} />
           </div>
           <LineChart
             height={H - 10}
             marker={t}
             endDots={false}
             series={[
-              { name: 'pérdida de validación', points: curvePts, color: ROLE.u },
-              { name: 'tangente (hipergradiente)', points: tangent, color: ROLE.e1, dashed: true },
-              ...(hist.length ? [{ name: 'pasos de descenso', points: [...hist, t].map((h) => [h, lossAt(h)] as [number, number]), color: ROLE.w }] : []),
+              { name: en ? 'validation loss' : 'pérdida de validación', points: curvePts, color: ROLE.u },
+              { name: en ? 'tangent (hypergradient)' : 'tangente (hipergradiente)', points: tangent, color: ROLE.e1, dashed: true },
+              ...(hist.length ? [{ name: en ? 'descent steps' : 'pasos de descenso', points: [...hist, t].map((h) => [h, lossAt(h)] as [number, number]), color: ROLE.w }] : []),
             ]}
             x={{ label: 'log₁₀ λ', domain: [TMIN, TMAX] }}
             y={{ label: 'L val', domain: [0.6, 1.4] }}
@@ -187,10 +189,10 @@ export default function HypergradientRidge() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'camino $\\vb{w}^*(\\lambda)$', color: ROLE.u, kind: 'line' },
-            { label: 'velocidad $\\partial\\vb{w}^*/\\partial\\log_{10}\\lambda$ (×0.5)', color: ROLE.e1, kind: 'arrow' },
-            { label: '$-\\nabla L_{\\text{val}}$ y curva de nivel actual', color: ROLE.w, kind: 'arrow' },
-            { label: 'mínimo de la validación', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'path $\\vb{w}^*(\\lambda)$' : 'camino $\\vb{w}^*(\\lambda)$', color: ROLE.u, kind: 'line' },
+            { label: en ? 'velocity $\\partial\\vb{w}^*/\\partial\\log_{10}\\lambda$ (×0.5)' : 'velocidad $\\partial\\vb{w}^*/\\partial\\log_{10}\\lambda$ (×0.5)', color: ROLE.e1, kind: 'arrow' },
+            { label: en ? '$-\\nabla L_{\\text{val}}$ and current contour' : '$-\\nabla L_{\\text{val}}$ y curva de nivel actual', color: ROLE.w, kind: 'arrow' },
+            { label: en ? 'validation minimum' : 'mínimo de la validación', color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>

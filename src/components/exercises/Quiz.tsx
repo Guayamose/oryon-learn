@@ -3,6 +3,7 @@ import { RotateCcw } from 'lucide-react';
 import { RichText } from '@/components/math/Tex';
 import { ExerciseShell, Feedback, Hints, useExerciseRecord, exerciseStyles as s } from './shared';
 import { quizOptionOrder } from './quizOrder';
+import type { Locale } from '@/lib/i18n';
 
 export interface QuizProps {
   id: string;
@@ -17,13 +18,15 @@ export interface QuizProps {
   hints?: string[];
   title?: string;
   difficulty?: 1 | 2 | 3;
+  locale?: Locale;
 }
 
 const LETTERS = 'ABCDEFGH';
 
-export default function Quiz({ id, question, options, answer, explanation, optionNotes, hints, title, difficulty }: QuizProps) {
+export default function Quiz({ id, question, options, answer, explanation, optionNotes, hints, title, difficulty, locale = 'es' }: QuizProps) {
   const correctSet = new Set(Array.isArray(answer) ? answer : [answer]);
-  const order = quizOptionOrder(id, question, options, [...(optionNotes ?? []), explanation ?? '', ...(hints ?? [])]);
+  // English translations can contain references to option positions that the Spanish detector does not recognise.
+  const order = locale === 'en' ? options.map((_, i) => i) : quizOptionOrder(id, question, options, [...(optionNotes ?? []), explanation ?? '', ...(hints ?? [])]);
   const multi = correctSet.size > 1;
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [checked, setChecked] = useState<null | boolean>(null);
@@ -57,9 +60,9 @@ export default function Quiz({ id, question, options, answer, explanation, optio
   const revealAll = checked === true || fails >= 2;
 
   return (
-    <ExerciseShell kind="quiz" id={id} title={title} difficulty={difficulty} solved={solved}>
+    <ExerciseShell kind="quiz" id={id} title={title} difficulty={difficulty} solved={solved} locale={locale}>
       <RichText text={question} as="div" className={s.prompt} />
-      {multi && <p className={s.stepPrompt}>Puede haber varias respuestas correctas.</p>}
+      {multi && <p className={s.stepPrompt}>{locale === 'en' ? 'More than one answer may be correct.' : 'Puede haber varias respuestas correctas.'}</p>}
       <ul className={`${s.options} ${multi ? s.multi : ''}`} role={multi ? 'group' : 'radiogroup'}>
         {order.map((i, displayIndex) => {
           const opt = options[i];
@@ -91,20 +94,20 @@ export default function Quiz({ id, question, options, answer, explanation, optio
       </ul>
       <div className={s.actions}>
         <button type="button" className={s.check} onClick={check} disabled={selected.size === 0 || checked !== null}>
-          Comprobar
+          {locale === 'en' ? 'Check' : 'Comprobar'}
         </button>
         {checked === false && (
           <button type="button" className={s.secondary} onClick={reset}>
-            <RotateCcw size={14} aria-hidden="true" /> Intentar de nuevo
+            <RotateCcw size={14} aria-hidden="true" /> {locale === 'en' ? 'Try again' : 'Intentar de nuevo'}
           </button>
         )}
       </div>
-      <Feedback state={checked === null ? null : checked ? 'correct' : 'wrong'}>
+      <Feedback locale={locale} state={checked === null ? null : checked ? 'correct' : 'wrong'}>
         {checked && explanation && <RichText text={explanation} as="div" />}
         {checked === false && fails >= 2 && explanation && <RichText text={explanation} as="div" />}
-        {checked === false && fails < 2 && !hints?.length && 'Revisa tu razonamiento e inténtalo otra vez.'}
+        {checked === false && fails < 2 && !hints?.length && (locale === 'en' ? 'Review your reasoning and try again.' : 'Revisa tu razonamiento e inténtalo otra vez.')}
       </Feedback>
-      {checked !== true && <Hints hints={hints} />}
+      {checked !== true && <Hints hints={hints} locale={locale} />}
     </ExerciseShell>
   );
 }

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Button, Readout, Callout, RichText, Legend, Player, useStepper, useWidth } from '@/widgets/kit';
 import { components, edgeGeom, hierholzerSnaps, r2, type Edge, type Pt } from './lib';
 
@@ -72,7 +73,9 @@ const GW = 260;
 const GH = 300;
 const GP: Pt[] = [[130, 42], [130, 258], [68, 150], [192, 150]];
 
-export default function Konigsberg() {
+export default function Konigsberg({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const noteText = (s: string) => !en ? s : s.replace('Recorrido completo:', 'Complete walk:').replace('Recorrido ', 'Walk ').replace('cruza a', 'crosses to').replace('Se sale de', 'Start from').replace('Atascado en', 'Stuck at').replace('no le quedan puentes libres', 'no unused bridges remain there').replace('Pero quedan puentes sin cruzar', 'But uncrossed bridges remain').replace('está en el recorrido y aún tiene puentes libres: se sale de nuevo desde ahí', 'is on the walk and still has unused bridges: start again there').replace('De vuelta en', 'Back at').replace('el ciclo nuevo se empalma en el recorrido, que ya usa', 'the new cycle is spliced into the walk, which now uses').replace('puentes.', 'bridges.');
   const [on, setOn] = useState<boolean[]>(HISTORIC);
   const [ref, width] = useWidth<HTMLDivElement>(720);
   const wide = width >= 640;
@@ -131,7 +134,7 @@ export default function Konigsberg() {
           {NAMES[v]}
         </text>
         <text x={at[0]} y={r2(at[1] + 17 * fs)} textAnchor="middle" style={{ font: `600 ${r2(11.5 * fs)}px var(--font-sans)`, fill: isOdd ? 'var(--viz-8)' : 'var(--ink-2)' }}>
-          {`grado ${deg[v]}${isOdd && fs < 1.2 ? ' · impar' : ''}`}
+          {`${en ? 'degree' : 'grado'} ${deg[v]}${isOdd && fs < 1.2 ? (en ? ' · odd' : ' · impar') : ''}`}
         </text>
       </g>
     );
@@ -152,7 +155,7 @@ export default function Konigsberg() {
         tabIndex={0}
         role="button"
         aria-pressed={isOn}
-        aria-label={`${isOn ? 'quitar' : 'poner'} puente entre ${name(sl.u)} y ${name(sl.v)}`}
+        aria-label={en ? `${isOn ? 'remove' : 'add'} bridge between ${name(sl.u)} and ${name(sl.v)}` : `${isOn ? 'quitar' : 'poner'} puente entre ${name(sl.u)} y ${name(sl.v)}`}
         onKeyDown={(ev) => {
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
@@ -191,14 +194,14 @@ export default function Konigsberg() {
   });
 
   const map = (
-    <svg viewBox={`0 0 ${MW} ${MH}`} width="100%" style={{ display: 'block', overflow: 'hidden', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Mapa esquemático de Königsberg con el río Pregel, la isla y los puentes">
+    <svg viewBox={`0 0 ${MW} ${MH}`} width="100%" style={{ display: 'block', overflow: 'hidden', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label={en ? 'Schematic map of Königsberg with the Pregel river, island and bridges' : 'Mapa esquemático de Königsberg con el río Pregel, la isla y los puentes'}>
       {river}
       {landLabel(0, [300, 52])}
       {landLabel(1, [300, 302])}
       {landLabel(2, [300, 186])}
       {landLabel(3, [535, 186])}
       <text x={10} y={150} style={{ font: `italic ${r2(11 * fs)}px var(--font-sans)`, fill: 'var(--ink-3)' }}>
-        río Pregel
+        {en ? 'Pregel river' : 'río Pregel'}
       </text>
       {bridges}
     </svg>
@@ -213,7 +216,7 @@ export default function Konigsberg() {
     return c;
   });
   const graph = (
-    <svg viewBox={`0 0 ${GW} ${GH}`} width="100%" style={{ display: 'block', maxWidth: 300, margin: '0 auto', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Multigrafo de Euler: un vértice por zona y una arista por puente">
+    <svg viewBox={`0 0 ${GW} ${GH}`} width="100%" style={{ display: 'block', maxWidth: 300, margin: '0 auto', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label={en ? 'Euler multigraph: one vertex per area and one edge per bridge' : 'Multigrafo de Euler: un vértice por zona y una arista por puente'}>
       {edges.map(([u, v], e) => {
         const k = pairCount.get(`${Math.min(u, v)}-${Math.max(u, v)}`)!;
         const off = (pairIdx[e] - (k - 1) / 2) * 30;
@@ -245,7 +248,7 @@ export default function Konigsberg() {
             {NAMES[v]}
           </text>
           <text x={r2(p[0] + (v === 2 ? -6 : v === 3 ? 6 : 22))} y={r2(p[1] + (v < 2 ? 5 : 34))} textAnchor={v === 2 ? 'end' : 'start'} style={{ font: '600 11px var(--font-sans)', fill: deg[v] % 2 ? 'var(--viz-8)' : 'var(--ink-2)' }}>
-            {`grado ${deg[v]}`}
+            {`${en ? 'degree' : 'grado'} ${deg[v]}`}
           </text>
         </g>
       ))}
@@ -265,6 +268,13 @@ export default function Konigsberg() {
   );
 
   const verdict = (() => {
+    if (en) {
+      if (!edges.length) return { tone: 'info' as const, text: 'There are no bridges. Select gaps marked + to add them.' };
+      if (!connected) return { tone: 'warn' as const, text: 'The bridges do not connect all areas they touch: no walk can cross them all.' };
+      if (odd.length === 0) return { tone: 'good' as const, text: 'Every area has even degree: an Eulerian **circuit** returns to its starting point.' };
+      if (odd.length === 2) return { tone: 'good' as const, text: `Exactly two areas have odd degree, ${name(odd[0])} and ${name(odd[1])}: an Eulerian **trail** starts at one and ends at the other.` };
+      return { tone: 'warn' as const, text: `${odd.length} areas have odd degree (${odd.map(name).join(', ')}): impossible. Each intermediate visit uses two bridges, so only the start and end can be odd.` };
+    }
     if (!edges.length) return { tone: 'info' as const, text: 'No hay puentes. Pulsa los huecos marcados con + para ponerlos.' };
     if (!connected) return { tone: 'warn' as const, text: 'Los puentes no conectan todas las zonas que tocan: ningún paseo puede cruzarlos todos.' };
     if (odd.length === 0) return { tone: 'good' as const, text: 'Todas las zonas tienen grado par: hay un **circuito** euleriano, que vuelve al punto de partida.' };
@@ -274,12 +284,13 @@ export default function Konigsberg() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setOn(HISTORIC);
         stepper.reset();
       }}
-      hint="Pulsa un puente para quitarlo y un hueco (+) para poner uno nuevo. Cuando el paseo es posible, reproduce el algoritmo de Hierholzer."
+      hint={en ? 'Select a bridge to remove it, or a gap (+) to add one. When a walk exists, play Hierholzer’s algorithm.' : 'Pulsa un puente para quitarlo y un hueco (+) para poner uno nuevo. Cuando el paseo es posible, reproduce el algoritmo de Hierholzer.'}
       controls={
         <>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -289,7 +300,7 @@ export default function Konigsberg() {
                 stepper.reset();
               }}
             >
-              Los 7 puentes de 1736
+              {en ? 'The seven bridges of 1736' : 'Los 7 puentes de 1736'}
             </Button>
             <Button
               onClick={() => {
@@ -297,17 +308,17 @@ export default function Konigsberg() {
                 stepper.reset();
               }}
             >
-              Añadir un puente A-B
+              {en ? 'Add an A-B bridge' : 'Añadir un puente A-B'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Grados (A, B, C, D)" value={deg.join(', ')} />
-          <Readout label="Zonas de grado impar" value={odd.length ? `${odd.length}: ${odd.map(name).join(', ')}` : '0'} emphasis />
-          <Readout label="Puentes" value={String(edges.length)} />
-          {isolated.length > 0 && edges.length > 0 && <Readout label="Zonas sin puentes" value={isolated.map(name).join(', ')} />}
+          <Readout label={en ? 'Degrees (A, B, C, D)' : 'Grados (A, B, C, D)'} value={deg.join(', ')} />
+          <Readout label={en ? 'Odd-degree areas' : 'Zonas de grado impar'} value={odd.length ? `${odd.length}: ${odd.map(name).join(', ')}` : '0'} emphasis />
+          <Readout label={en ? 'Bridges' : 'Puentes'} value={String(edges.length)} />
+          {isolated.length > 0 && edges.length > 0 && <Readout label={en ? 'Areas without bridges' : 'Zonas sin puentes'} value={isolated.map(name).join(', ')} />}
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -321,15 +332,15 @@ export default function Konigsberg() {
         </div>
         <div style={{ marginTop: '0.6rem', minHeight: 30 }}>
           {possible ? (
-            <Player stepper={stepper} label={(k) => `paso ${k + 1} / ${snaps.length}`} />
+            <Player locale={locale} stepper={stepper} label={(k) => `${en ? 'step' : 'paso'} ${k + 1} / ${snaps.length}`} />
           ) : (
-            <div style={{ font: '0.86rem var(--font-sans)', color: 'var(--ink-3)' }}>El algoritmo de Hierholzer se activa cuando hay 0 o 2 zonas impares y los puentes forman un todo conexo.</div>
+            <div style={{ font: '0.86rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'Hierholzer’s algorithm activates when there are 0 or 2 odd areas and the bridges form a connected whole.' : 'El algoritmo de Hierholzer se activa cuando hay 0 o 2 zonas impares y los puentes forman un todo conexo.'}</div>
           )}
         </div>
         {s && (
           <div style={{ marginTop: '0.4rem', minHeight: 64 }}>
             <div style={{ font: '0.88rem var(--font-sans)', color: 'var(--ink)', marginBottom: '0.2rem' }}>
-              <RichText text={s.note} />
+              <RichText text={noteText(s.note)} />
             </div>
             {seq}
           </div>
@@ -337,14 +348,14 @@ export default function Konigsberg() {
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: 'puente aún sin cruzar', color: 'var(--ink-2)', kind: 'line' },
-              { label: 'primer recorrido', color: TOUR[0], kind: 'line' },
-              { label: 'ciclos empalmados después', color: TOUR[1], kind: 'line' },
-              { label: 'grado impar', color: 'var(--viz-8)', kind: 'dot' },
+              { label: en ? 'bridge not yet crossed' : 'puente aún sin cruzar', color: 'var(--ink-2)', kind: 'line' },
+              { label: en ? 'first walk' : 'primer recorrido', color: TOUR[0], kind: 'line' },
+              { label: en ? 'cycles spliced later' : 'ciclos empalmados después', color: TOUR[1], kind: 'line' },
+              { label: en ? 'odd degree' : 'grado impar', color: 'var(--viz-8)', kind: 'dot' },
             ]}
           />
         </div>
-        <div style={{ marginTop: '0.25rem', font: '0.78rem var(--font-sans)', color: 'var(--ink-3)' }}>{FULL.join(' · ')}</div>
+        <div style={{ marginTop: '0.25rem', font: '0.78rem var(--font-sans)', color: 'var(--ink-3)' }}>{(en ? ['A (north bank)', 'B (south bank)', 'C (Kneiphof island)', 'D (eastern area)'] : FULL).join(' · ')}</div>
       </div>
     </Widget>
   );

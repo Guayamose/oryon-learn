@@ -16,7 +16,8 @@ const DEG = POLY.degree;
 const INIT_LOG = -3;
 const INIT_I = 14;
 
-export default function LooLeverage() {
+export default function LooLeverage({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logLam, setLogLam] = useState(INIT_LOG);
   const [sel, setSel] = useState(INIT_I);
   const narrow = useNarrow();
@@ -81,8 +82,8 @@ export default function LooLeverage() {
   };
 
   const msg = (() => {
-    if (h > 0.9) return { tone: 'warn' as const, text: `$h_{ii} = ${num(h, 3)}$: el ajuste casi pasa por el punto ($e_i$ pequeño), pero sin él la curva se va lejos. Dividir por $1 - h_{ii} = ${num(1 - h, 3)}$ recupera ese error.` };
-    if (Math.abs(eFormula) > 2 * Math.abs(e) + 1e-9) return { tone: 'info' as const, text: `El residuo dejando fuera el punto es ${num(Math.abs(eFormula / e), 1)} veces el del ajuste completo: el punto tira de la curva hacia sí.` };
+    if (h > 0.9) return { tone: 'warn' as const, text: en ? `$h_{ii} = ${num(h, 3)}$: the fit nearly passes through the point (small $e_i$), but without it the curve moves far away. Dividing by $1 - h_{ii} = ${num(1 - h, 3)}$ recovers that error.` : `$h_{ii} = ${num(h, 3)}$: el ajuste casi pasa por el punto ($e_i$ pequeño), pero sin él la curva se va lejos. Dividir por $1 - h_{ii} = ${num(1 - h, 3)}$ recupera ese error.` };
+    if (Math.abs(eFormula) > 2 * Math.abs(e) + 1e-9) return { tone: 'info' as const, text: en ? `The leave-one-out residual is ${num(Math.abs(eFormula / e), 1)} times the full-fit residual: the point pulls the curve toward itself.` : `El residuo dejando fuera el punto es ${num(Math.abs(eFormula / e), 1)} veces el del ajuste completo: el punto tira de la curva hacia sí.` };
     return null;
   })();
 
@@ -90,21 +91,21 @@ export default function LooLeverage() {
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa cerca de un punto para dejarlo fuera y mueve $\lambda$. Compara las dos últimas lecturas: la fórmula y el reajuste coinciden."
+      hint={en ? "Click near a point to leave it out and move $\\lambda$. Compare the last two readings: the formula and refit agree." : "Pulsa cerca de un punto para dejarlo fuera y mueve $\\lambda$. Compara las dos últimas lecturas: la fórmula y el reajuste coinciden."}
       controls={
         <>
           <Slider label="$\log_{10}\lambda$" value={logLam} min={-10} max={1} step={0.05} onChange={setLogLam} format={(v) => `${num(v, 2)} (λ = ${fmtLam(10 ** v)})`} />
-          <Slider label="Punto que se deja fuera, $i$" value={sel + 1} min={1} max={n} step={1} onChange={(v) => setSel(Math.round(v) - 1)} format={(v) => `${Math.round(v)} (x = ${num(xs[Math.round(v) - 1], 3)})`} />
+          <Slider label={en ? "Point left out, $i$" : "Punto que se deja fuera, $i$"} value={sel + 1} min={1} max={n} step={1} onChange={(v) => setSel(Math.round(v) - 1)} format={(v) => `${Math.round(v)} (x = ${num(xs[Math.round(v) - 1], 3)})`} />
         </>
       }
       readouts={
         <>
           <Readout label="$\mathrm{df}(\lambda)$" value={num(fit.df, 2)} />
-          <Readout label="Influencia $h_{ii}$" value={num(h, 3)} emphasis />
-          <Readout label="Residuo del ajuste completo $e_i$" value={num(e, 3)} color={ROLE.model} />
-          <Readout label="Fórmula $e_i / (1 - h_{ii})$" value={num(eFormula, 4)} color="var(--viz-5)" />
-          <Readout label="Reentrenando sin el punto" value={num(eRefit, 4)} color="var(--viz-5)" />
-          <Readout label="LOOCV (media de los 15)" value={num(fit.cv, 3)} />
+          <Readout label={en ? "Leverage $h_{ii}$" : "Influencia $h_{ii}$"} value={num(h, 3)} emphasis />
+          <Readout label={en ? "Full-fit residual $e_i$" : "Residuo del ajuste completo $e_i$"} value={num(e, 3)} color={ROLE.model} />
+          <Readout label={en ? "Formula $e_i / (1 - h_{ii})$" : "Fórmula $e_i / (1 - h_{ii})$"} value={num(eFormula, 4)} color="var(--viz-5)" />
+          <Readout label={en ? "Refitting without the point" : "Reentrenando sin el punto"} value={num(eRefit, 4)} color="var(--viz-5)" />
+          <Readout label={en ? "LOOCV (mean of all 15)" : "LOOCV (media de los 15)"} value={num(fit.cv, 3)} />
           <Readout label="GCV" value={num(fit.gcv, 3)} />
           {msg && (
             <Callout tone={msg.tone}>
@@ -114,8 +115,8 @@ export default function LooLeverage() {
         </>
       }
     >
-      <PanelTitle text={`Ridge de grado 15 con $\\lambda = 10^{${num(logLam, 2).replace('−', '-')}}$: ajuste completo y sin el punto ${sel + 1}`} />
-      <Plot x={[-0.04, 1.04]} y={yDom} equal={false} height={narrow ? 240 : 290} grid="major" xStep={0.25} yStep={1} ticks={!narrow} onClick={pick} ariaLabel="Ajuste de ridge con y sin el punto elegido">
+      <PanelTitle text={`${en ? 'Degree-15 ridge with' : 'Ridge de grado 15 con'} $\\lambda = 10^{${num(logLam, 2).replace('−', '-')}}$: ${en ? 'full fit and without point' : 'ajuste completo y sin el punto'} ${sel + 1}`}  />
+      <Plot x={[-0.04, 1.04]} y={yDom} equal={false} height={narrow ? 240 : 290} grid="major" xStep={0.25} yStep={1} ticks={!narrow} onClick={pick} ariaLabel={en ? "Ridge fit with and without the selected point" : "Ajuste de ridge con y sin el punto elegido"}>
         <FunctionGraph f={(x) => Math.sin(2 * Math.PI * x)} color="var(--ink-2)" width={1.25} dashed opacity={0.7} />
         <FunctionGraph f={fFull} color={ROLE.model} width={2.25} domain={[0, 1]} />
         <FunctionGraph f={loo.pred} color="var(--viz-5)" width={2} dashed domain={[0, 1]} />
@@ -125,8 +126,8 @@ export default function LooLeverage() {
           <PointMark key={i} at={[x, ys[i]]} color={ROLE.data} r={i === sel ? 7 : 4.5} hollow={i === sel} />
         ))}
       </Plot>
-      <PanelTitle text="Influencias $h_{ii}$ (diagonal de la matriz sombrero) y su media $(1 + \mathrm{df})/n$" />
-      <Plot x={[narrow ? -0.15 : -0.1, 1.04]} y={[-0.06, 1.08]} equal={false} height={narrow ? 120 : 140} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 8 }} onClick={pick} ariaLabel="Diagonal de la matriz sombrero en cada punto">
+      <PanelTitle text={en ? "Leverages $h_{ii}$ (hat-matrix diagonal) and their mean $(1 + \\mathrm{df})/n$" : "Influencias $h_{ii}$ (diagonal de la matriz sombrero) y su media $(1 + \\mathrm{df})/n$"} />
+      <Plot x={[narrow ? -0.15 : -0.1, 1.04]} y={[-0.06, 1.08]} equal={false} height={narrow ? 120 : 140} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 8 }} onClick={pick} ariaLabel={en ? "Hat-matrix diagonal at each point" : "Diagonal de la matriz sombrero en cada punto"}>
         {[0, 0.5, 1].map((t) => (
           <g key={t}>
             <Segment from={[-0.04, t]} to={[1.04, t]} color="var(--viz-grid)" width={1} />
@@ -140,14 +141,14 @@ export default function LooLeverage() {
         ))}
         <Segment from={[-0.04, meanH]} to={[1.04, meanH]} color="var(--ink-2)" width={1.5} dashed />
         <PlotText at={[0.5, meanH]} offset={[0, -9]}>
-          {`media ${num(meanH, 3)}`}
+          {`${en ? 'mean' : 'media'} ${num(meanH, 3)}`}
         </PlotText>
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'ajuste con los 15 puntos y su residuo $e_i$', color: ROLE.model, kind: 'line' },
-            { label: 'ajuste sin el punto $i$ y su residuo', color: 'var(--viz-5)', kind: 'dash' },
+            { label: en ? 'fit with all 15 points and residual $e_i$' : 'ajuste con los 15 puntos y su residuo $e_i$', color: ROLE.model, kind: 'line' },
+            { label: en ? 'fit without point $i$ and its residual' : 'ajuste sin el punto $i$ y su residuo', color: 'var(--viz-5)', kind: 'dash' },
             { label: '$\\sin(2\\pi x)$', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />

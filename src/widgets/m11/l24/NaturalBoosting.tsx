@@ -155,7 +155,8 @@ function gbdtConst(tr: { x: Float64Array; y: Float64Array }, va: { x: Float64Arr
 
 const argmin = (a: number[]) => a.reduce((b, v, i) => (v < a[b] ? i : b), 0);
 
-export default function NaturalBoosting() {
+export default function NaturalBoosting({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [mode, setMode] = useState<'natural' | 'ordinario'>('natural');
@@ -196,7 +197,7 @@ export default function NaturalBoosting() {
   const tt = run ? run.test[m] : { nll: NaN, crps: NaN, cov: NaN };
   const truthNll = 0.2516; // NLL esperada de la distribución verdadera: ∫ log σ(x) dx + ½ log(2πe) (celda de la lección)
 
-  const msg = !runs
+  const msg = english ? (!runs ? 'Calculating…' : mode === 'natural' ? `At its best validation stage (${bestN + 1}), natural gradient gives NLL ${num(runs.natural.test[bestN].nll, 3)} versus ${num(runs.ordinario.test[bestO].nll, 3)} for ordinary gradient and ${num(runs.gb.nll, 3)} for GBDT with constant σ. Move past that stage: the band narrows where trees have memorized noise and test NLL rises.` : `With ordinary gradient, the μ tree fits (y − μ)/σ²: examples with small σ (on the left) weigh much more than those on the right. Its best validation stage (${bestO + 1}) gives NLL ${num(runs.ordinario.test[bestO].nll, 3)}, versus ${num(runs.natural.test[bestN].nll, 3)} for natural gradient. Compare the bands at x > 0.8.`) : !runs
     ? 'Calculando…'
     : mode === 'natural'
       ? `En su mejor etapa de validación (${bestN + 1}), el gradiente natural da NLL ${num(runs.natural.test[bestN].nll, 3)} frente a ${num(runs.ordinario.test[bestO].nll, 3)} del ordinario y ${num(runs.gb.nll, 3)} del GBDT con $\\sigma$ constante. Avanza más allá: la banda se estrecha donde los árboles ya han memorizado el ruido y la NLL de prueba sube.`
@@ -209,19 +210,19 @@ export default function NaturalBoosting() {
         setMode('natural');
         setStage(-1);
       }}
-      hint="Cambia entre gradiente natural y ordinario y recorre las etapas con el deslizador. La línea de puntos vertical abajo marca la mejor etapa en validación."
+      hint={english ? "Switch between natural and ordinary gradient and move through stages with the slider. The vertical dotted line below marks the best validation stage." : "Cambia entre gradiente natural y ordinario y recorre las etapas con el deslizador. La línea de puntos vertical abajo marca la mejor etapa en validación."}
       controls={
         <>
-          <Segmented label="Gradiente" value={mode} onChange={(v) => setMode(v)} options={[{ value: 'natural', label: 'natural' }, { value: 'ordinario', label: 'ordinario' }]} />
-          <Slider label="Etapa de boosting m" value={m + 1} min={1} max={M} step={1} onChange={(v) => setStage(v - 1)} format={(v) => String(Math.round(v))} />
+          <Segmented label={english ? "Gradient" : "Gradiente"} value={mode} onChange={(v) => setMode(v)} options={[{ value: 'natural', label: 'natural' }, { value: 'ordinario', label: english ? 'ordinary' : 'ordinario' }]} />
+          <Slider label={english ? "Boosting stage m" : "Etapa de boosting m"} value={m + 1} min={1} max={M} step={1} onChange={(v) => setStage(v - 1)} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <Readout label="NLL de prueba" value={num(tt.nll, 3)} color={mode === 'natural' ? 'var(--viz-1)' : 'var(--viz-2)'} emphasis />
-          <Readout label="CRPS de prueba" value={num(tt.crps, 3)} />
-          <Readout label="Cobertura del intervalo del 90 %" value={pct(tt.cov, 1)} />
-          <Readout label="GBDT con σ constante: NLL, CRPS" value={runs ? `${num(runs.gb.nll, 3)}, ${num(runs.gb.crps, 3)}` : '…'} color="var(--ink-2)" />
+          <Readout label={english ? "Test NLL" : "NLL de prueba"} value={num(tt.nll, 3)} color={mode === 'natural' ? 'var(--viz-1)' : 'var(--viz-2)'} emphasis />
+          <Readout label={english ? "Test CRPS" : "CRPS de prueba"} value={num(tt.crps, 3)} />
+          <Readout label={english ? "90% interval coverage" : "Cobertura del intervalo del 90 %"} value={pct(tt.cov, 1)} />
+          <Readout label={english ? "GBDT with constant σ: NLL, CRPS" : "GBDT con σ constante: NLL, CRPS"} value={runs ? `${num(runs.gb.nll, 3)}, ${num(runs.gb.crps, 3)}` : '…'} color="var(--ink-2)" />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -230,9 +231,9 @@ export default function NaturalBoosting() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Predicción de NGBoost en la etapa ${m + 1}: media e intervalo central del 90 %`} />
+          <RichText text={english ? `NGBoost prediction at stage ${m + 1}: mean and central 90% interval` : `Predicción de NGBoost en la etapa ${m + 1}: media e intervalo central del 90 %`} />
         </div>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-3, 5, 4)} xLabel="x" yLabel="y" ariaLabel="Datos de entrenamiento, distribución verdadera y predicción de NGBoost">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-3, 5, 4)} xLabel="x" yLabel="y" ariaLabel={english ? "Training data, true distribution and NGBoost prediction" : "Datos de entrenamiento, distribución verdadera y predicción de NGBoost"}>
           {Array.from(data.tr.x).map((x, i) => (
             <circle key={i} cx={sx(x)} cy={sy(data.tr.y[i])} r={1.8} fill="var(--ink-3)" opacity={0.55} />
           ))}
@@ -243,9 +244,9 @@ export default function NaturalBoosting() {
           {snap && <path d={pathOf(gx.map((x, i) => [sx(x), sy(snap[i])]))} fill="none" stroke={mode === 'natural' ? 'var(--viz-1)' : 'var(--viz-2)'} strokeWidth={2.2} />}
         </Frame>
         <div style={panelTitle}>
-          <RichText text="NLL media de prueba frente a la etapa (la distribución verdadera tiene NLL esperada 0.252)" />
+          <RichText text={english ? "Mean test NLL versus stage (the true distribution has expected NLL 0.252)" : "NLL media de prueba frente a la etapa (la distribución verdadera tiene NLL esperada 0.252)"} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx2} sy={sy2} xTicks={linearTicks(0, M, 4).filter((t) => t.v >= 1)} yTicks={linearTicks(nLo, nHi, 5)} xLabel="etapa" ariaLabel="NLL de prueba frente a la etapa">
+        <Frame width={W} height={H2} m={mg} sx={sx2} sy={sy2} xTicks={linearTicks(0, M, 4).filter((t) => t.v >= 1)} yTicks={linearTicks(nLo, nHi, 5)} xLabel={english ? "stage" : "etapa"} ariaLabel={english ? "Test NLL versus stage" : "NLL de prueba frente a la etapa"}>
           {runs && (
             <>
               <line x1={mg.l} x2={W - mg.r} y1={sy2(runs.gb.nll)} y2={sy2(runs.gb.nll)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="5 3" />
@@ -255,7 +256,7 @@ export default function NaturalBoosting() {
               <line x1={sx2(best + 1)} x2={sx2(best + 1)} y1={mg.t} y2={H2 - mg.b} stroke="var(--ink-3)" strokeDasharray="2 3" />
               <circle cx={sx2(m + 1)} cy={sy2(Math.min(nHi, Math.max(nLo, tt.nll)))} r={4.5} fill="var(--viz-surface)" stroke={mode === 'natural' ? 'var(--viz-1)' : 'var(--viz-2)'} strokeWidth={2} />
               <SvgText x={W - mg.r - 4} y={sy2(runs.gb.nll) - 5} anchor="end" size={10}>
-                GBDT + σ constante
+                {english ? 'GBDT + constant σ' : 'GBDT + σ constante'}
               </SvgText>
             </>
           )}
@@ -263,9 +264,9 @@ export default function NaturalBoosting() {
       </div>
       <Legend
         items={[
-          { label: 'gradiente natural', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'gradiente ordinario', color: 'var(--viz-2)', kind: 'line' },
-          { label: 'verdad: media y percentiles 5 y 95', color: 'var(--ink-2)', kind: 'dash' },
+          { label: english ? 'natural gradient' : 'gradiente natural', color: 'var(--viz-1)', kind: 'line' },
+          { label: english ? 'ordinary gradient' : 'gradiente ordinario', color: 'var(--viz-2)', kind: 'line' },
+          { label: english ? 'truth: mean and 5th and 95th percentiles' : 'verdad: media y percentiles 5 y 95', color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

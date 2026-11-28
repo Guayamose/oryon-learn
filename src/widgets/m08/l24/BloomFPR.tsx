@@ -31,7 +31,8 @@ const pow10 = (v: number) => {
 
 const fmtP = (p: number) => (p === 0 ? '0' : p < 0.001 ? p.toExponential(1).replace('-', '−') : `${num(100 * p, p < 0.01 ? 2 : 1)} %`);
 
-export default function BloomFPR() {
+export default function BloomFPR({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [m, setM] = useState(256);
   const [n, setN] = useState(32);
   const [k, setK] = useState(3);
@@ -73,6 +74,13 @@ export default function BloomFPR() {
   const kBestInt = measured.reduce((b, p) => (p[1] < measured[b - 1][1] ? p[0] : b), 1);
 
   const message = (() => {
+    if (en) {
+      if (nEff === 0) return 'With no inserted keys, all bits are 0 and no query returns positive.';
+      if (mode === 'run' && meas > 1.5 * theo) return `With consecutive positions, a key's $k$ positions are not independent: if the first falls in a region marked by another key, the others almost certainly do too. The measured rate is ${num(meas / Math.max(theo, 1e-9), 1)} times the theoretical rate.`;
+      if (k > kStar * 1.6) return `Too many hashes: each key sets ${k} bits and the array saturates (${num((100 * ones) / m, 0)}% ones). Above $k^* \\approx ${num(kStar, 1)}$, each extra hash worsens the rate.`;
+      if (k < kStar / 1.6) return `Too few hashes: ${num((100 * (m - ones)) / m, 0)}% of the array remains 0, but a query checks only ${k} bit(s). Increase $k$ toward $k^* = (m/n)\\ln 2 \\approx ${num(kStar, 1)}$.`;
+      return `Near the optimum: at $k^* = (m/n)\\ln 2 \\approx ${num(kStar, 1)}$, exactly half the bits would be 1 (here ${num((100 * ones) / m, 0)}%) and the rate would be $2^{-k^*}$. Try neighboring integers and compare measured rates.`;
+    }
     if (nEff === 0) return 'Sin claves insertadas, todos los bits están a 0 y ninguna consulta da positivo.';
     if (mode === 'run' && meas > 1.5 * theo)
       return `Con posiciones consecutivas, las $k$ posiciones de una clave no son independientes: si la primera cae en una zona marcada por otra clave, las siguientes casi seguro también. La tasa medida es ${num(meas / Math.max(theo, 1e-9), 1)} veces la teórica.`;
@@ -113,8 +121,9 @@ export default function BloomFPR() {
   const qcs = Math.max(10, Math.min(18, Math.floor((W - 8) / 24)));
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Pulsa una consulta de la fila inferior para ver sus k posiciones. Busca con el deslizador de k el mínimo de la curva."
+      hint={en ? 'Click a query in the lower row to see its k positions. Use the k slider to find the curve minimum.' : 'Pulsa una consulta de la fila inferior para ver sus k posiciones. Busca con el deslizador de k el mínimo de la curva.'}
       onReset={() => {
         setM(256);
         setN(32);
@@ -124,23 +133,23 @@ export default function BloomFPR() {
       }}
       controls={
         <>
-          <ControlGroup title="Tamaño">
+          <ControlGroup title={en ? 'Size' : 'Tamaño'}>
             <Slider label="Bits $m$" value={m} min={64} max={512} step={32} onChange={(v) => { setM(v); setQ(null); }} format={(v) => String(v)} />
-            <Slider label="Claves insertadas $n$" value={nEff} min={0} max={Math.floor(m / 2)} step={1} onChange={(v) => { setN(v); setQ(null); }} format={(v) => String(v)} />
+            <Slider label={en ? 'Inserted keys $n$' : 'Claves insertadas $n$'} value={nEff} min={0} max={Math.floor(m / 2)} step={1} onChange={(v) => { setN(v); setQ(null); }} format={(v) => String(v)} />
           </ControlGroup>
           <ControlGroup title="Hashes">
-            <Slider label="Número de hashes $k$" value={k} min={1} max={KMAX} step={1} onChange={(v) => { setK(v); setQ(null); }} format={(v) => String(v)} color="var(--viz-1)" />
-            <Segmented label="Cómo se eligen las posiciones" value={mode} onChange={(v) => { setMode(v); setQ(null); }} options={MODES} />
+            <Slider label={en ? 'Number of hashes $k$' : 'Número de hashes $k$'} value={k} min={1} max={KMAX} step={1} onChange={(v) => { setK(v); setQ(null); }} format={(v) => String(v)} color="var(--viz-1)" />
+            <Segmented label={en ? 'How positions are chosen' : 'Cómo se eligen las posiciones'} value={mode} onChange={(v) => { setMode(v); setQ(null); }} options={MODES.map((x) => ({ ...x, label: en ? ({ indep: 'Independent', double: 'Double', run: 'Consecutive' } as Record<BloomMode, string>)[x.value] : x.label }))} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Falsos positivos medidos (20 000 consultas)" value={fmtP(meas)} emphasis />
-          <Readout label="Teoría $(1 - e^{-kn/m})^k$" value={fmtP(theo)} />
-          <Readout label="Bits a 1: medido / $1 - e^{-kn/m}$" value={`${num(ones / m, 3)} / ${num(1 - Math.exp((-k * nEff) / m), 3)}`} />
-          <Readout label="Óptimo $k^* = (m/n)\ln 2$" value={nEff > 0 ? `${num(kStar, 2)} (mejor entero medido: ${kBestInt})` : '∞'} />
-          <Readout label="Tasa mínima $2^{-k^*}$ y bits por clave" value={nEff > 0 ? `${fmtP(fprMin)} con ${num(m / nEff, 1)} bits/clave` : '0'} />
+          <Readout label={en ? 'Measured false positives (20,000 queries)' : 'Falsos positivos medidos (20 000 consultas)'} value={fmtP(meas)} emphasis />
+          <Readout label={en ? 'Theory $(1 - e^{-kn/m})^k$' : 'Teoría $(1 - e^{-kn/m})^k$'} value={fmtP(theo)} />
+          <Readout label={en ? 'Bits set: measured / $1 - e^{-kn/m}$' : 'Bits a 1: medido / $1 - e^{-kn/m}$'} value={`${num(ones / m, 3)} / ${num(1 - Math.exp((-k * nEff) / m), 3)}`} />
+          <Readout label={en ? 'Optimum $k^* = (m/n)\\ln 2$' : 'Óptimo $k^* = (m/n)\\ln 2$'} value={nEff > 0 ? `${num(kStar, 2)} (${en ? 'best measured integer' : 'mejor entero medido'}: ${kBestInt})` : '∞'} />
+          <Readout label={en ? 'Minimum rate $2^{-k^*}$ and bits per key' : 'Tasa mínima $2^{-k^*}$ y bits por clave'} value={nEff > 0 ? `${fmtP(fprMin)} ${en ? 'with' : 'con'} ${num(m / nEff, 1)} ${en ? 'bits/key' : 'bits/clave'}` : '0'} />
           <Callout tone={mode === 'run' && meas > 1.5 * theo ? 'warn' : Math.abs(k - kStar) <= Math.max(1, kStar * 0.3) ? 'good' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -150,20 +159,20 @@ export default function BloomFPR() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.75rem 1rem', alignItems: 'start', minWidth: 0 }}>
         <div ref={wrapRef} style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}>
-            <RichText text={`El array: $m = ${m}$ bits, $n = ${nEff}$ claves, $k = ${k}$ (${ones} bits a 1)`} />
+            <RichText text={en ? `The array: $m = ${m}$ bits, $n = ${nEff}$ keys, $k = ${k}$ (${ones} bits set)` : `El array: $m = ${m}$ bits, $n = ${nEff}$ claves, $k = ${k}$ (${ones} bits a 1)`} />
           </div>
-          <svg width={W} height={H} role="img" aria-label="Array de bits del filtro de Bloom con las posiciones de la consulta seleccionada" style={{ display: 'block', background: 'var(--surface-2)', borderRadius: 6 }}>
+          <svg width={W} height={H} role="img" aria-label={en ? 'Bloom filter bit array with positions of the selected query' : 'Array de bits del filtro de Bloom con las posiciones de la consulta seleccionada'} style={{ display: 'block', background: 'var(--surface-2)', borderRadius: 6 }}>
             {cells}
           </svg>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0.6rem 0.1rem 0.25rem' }}>
-            {`${NQ} consultas de claves que no están: ${fpShown} falso${fpShown === 1 ? '' : 's'} positivo${fpShown === 1 ? '' : 's'}`}
+            {en ? `${NQ} queries for absent keys: ${fpShown} false positive(s)` : `${NQ} consultas de claves que no están: ${fpShown} falso${fpShown === 1 ? '' : 's'} positivo${fpShown === 1 ? '' : 's'}`}
           </div>
-          <div role="group" aria-label="Consultas de claves ausentes" style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+          <div role="group" aria-label={en ? 'Queries for absent keys' : 'Consultas de claves ausentes'} style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
             {queries.map((x, i) => (
               <button
                 key={i}
                 type="button"
-                aria-label={`consulta ${i + 1}: ${x.fp ? 'falso positivo' : 'negativo correcto'}`}
+                aria-label={en ? `query ${i + 1}: ${x.fp ? 'false positive' : 'correct negative'}` : `consulta ${i + 1}: ${x.fp ? 'falso positivo' : 'negativo correcto'}`}
                 aria-pressed={i === sel}
                 onClick={() => setQ(i)}
                 style={{
@@ -182,7 +191,7 @@ export default function BloomFPR() {
             {cur && (
               <RichText
                 text={
-                  cur.fp
+                  en ? (cur.fp ? `Query ${sel + 1}: all ${k} positions are 1 (red outline), although the key was never inserted. **False positive.**` : `Query ${sel + 1}: ${cur.pos.filter((p) => bits[p] === 0).length} of its ${k} positions are 0 (green outline). The filter answers “absent” and is certainly correct.`) : cur.fp
                     ? `Consulta ${sel + 1}: sus ${k} posiciones están a 1 (contorno rojo), aunque la clave nunca se insertó. **Falso positivo.**`
                     : `Consulta ${sel + 1}: ${cur.pos.filter((p) => bits[p] === 0).length} de sus ${k} posiciones están a 0 (contorno verde). El filtro responde «no está» y acierta seguro.`
                 }
@@ -192,17 +201,17 @@ export default function BloomFPR() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}>
-            <RichText text={`Tasa de falsos positivos frente a $k$ (escala log)`} />
+            <RichText text={en ? 'False-positive rate versus $k$ (log scale)' : 'Tasa de falsos positivos frente a $k$ (escala log)'} />
           </div>
           <LineChart
             height={Math.max(240, Math.min(320, H + 120))}
-            x={{ label: 'k (número de hashes)', domain: [1, KMAX], ticks: 7 }}
-            y={{ label: 'falsos positivos', log: true, domain: [floor, 1], format: pow10 }}
+            x={{ label: en ? 'k (number of hashes)' : 'k (número de hashes)', domain: [1, KMAX], ticks: 7 }}
+            y={{ label: en ? 'false positives' : 'falsos positivos', log: true, domain: [floor, 1], format: pow10 }}
             marker={k}
             endDots={false}
             series={[
-              { name: 'medida', points: measPts, color: 'var(--viz-1)' },
-              { name: 'teoría (1 − e^(−kn/m))^k', points: fine.map(([a, b]) => [a, Math.max(b, floor)] as [number, number]), color: 'var(--ink-2)', dashed: true },
+              { name: en ? 'measured' : 'medida', points: measPts, color: 'var(--viz-1)' },
+              { name: en ? 'theory (1 − e^(−kn/m))^k' : 'teoría (1 − e^(−kn/m))^k', points: fine.map(([a, b]) => [a, Math.max(b, floor)] as [number, number]), color: 'var(--ink-2)', dashed: true },
               ...(nEff > 0 && kStar <= KMAX
                 ? [{ name: 'k* = (m/n) ln 2', points: [[r2(kStar), floor], [r2(kStar), 1]] as [number, number][], color: 'var(--viz-5)', dashed: true }]
                 : []),
@@ -211,9 +220,9 @@ export default function BloomFPR() {
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'bit a 1', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'posición a 0 de la consulta', color: 'var(--viz-3)', kind: 'line' },
-                { label: 'posición a 1 de la consulta', color: 'var(--viz-8)', kind: 'line' },
+                { label: en ? 'bit set to 1' : 'bit a 1', color: 'var(--viz-1)', kind: 'area' },
+                { label: en ? 'query position at 0' : 'posición a 0 de la consulta', color: 'var(--viz-3)', kind: 'line' },
+                { label: en ? 'query position at 1' : 'posición a 1 de la consulta', color: 'var(--viz-8)', kind: 'line' },
               ]}
             />
           </div>

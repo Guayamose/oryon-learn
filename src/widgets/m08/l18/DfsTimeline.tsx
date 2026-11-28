@@ -23,7 +23,8 @@ const txt = { fontFamily: 'var(--font-sans)', fontSize: 10, fill: 'var(--ink-3)'
 
 type Order = 'asc' | 'desc';
 
-export default function DfsTimeline() {
+export default function DfsTimeline({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [pi, setPi] = useState(0);
   const base = DFS_PRESETS[pi];
   const [edges, setEdges] = useState<Edge[]>(base.edges);
@@ -34,7 +35,7 @@ export default function DfsTimeline() {
   const [wrapRef, W] = useWidth<HTMLDivElement>(560, 280);
 
   const n = base.n;
-  const run = useMemo(() => dfsSteps(n, edges, base.labels, order), [n, edges, base.labels, order]);
+  const run = useMemo(() => dfsSteps(n, edges, base.labels, order, locale), [n, edges, base.labels, order, locale]);
   const st = useStepper(run.steps.length, { interval: 900, startAtEnd: true });
   const toEnd = () => {
     st.setPlaying(false);
@@ -106,7 +107,7 @@ export default function DfsTimeline() {
   const tlH = tlTop + n * rowH + 22;
   const gH = W < 420 ? 236 : 262;
 
-  const status: 'info' | 'good' | 'warn' = s.edge && s.kinds[`${s.edge[0]}>${s.edge[1]}`] === 'back' ? 'warn' : s.msg.startsWith('Fin') ? 'good' : 'info';
+  const status: 'info' | 'good' | 'warn' = s.edge && s.kinds[`${s.edge[0]}>${s.edge[1]}`] === 'back' ? 'warn' : (s.msg.startsWith('Fin') || s.msg.startsWith('Done')) ? 'good' : 'info';
   const finished = st.step >= run.steps.length - 1;
   const hasBack = counts.back > 0;
 
@@ -116,21 +117,21 @@ export default function DfsTimeline() {
         loadPreset(DFS_PRESETS[0], 0);
         setOrder('asc');
       }}
-      hint="Pulsa ▶ o avanza paso a paso. Pulsa una barra del cronograma para ver qué intervalos contiene. Para editar: clic en un vértice y luego en otro alterna la arista; arrastra para mover."
+      hint={en?"Press ▶ or step forward. Click a timeline bar to see which intervals it contains. To edit, click two vertices to toggle an edge; drag to move.":"Pulsa ▶ o avanza paso a paso. Pulsa una barra del cronograma para ver qué intervalos contiene. Para editar: clic en un vértice y luego en otro alterna la arista; arrastra para mover."}
       controls={
         <>
           <Segmented<string>
-            label="Grafo"
+            label={en?"Graph":"Grafo"}
             value={String(pi)}
-            options={DFS_PRESETS.map((p, i) => ({ value: String(i), label: p.label }))}
+            options={DFS_PRESETS.map((p, i) => ({ value: String(i), label: en ? ["Four types", "Acyclic", "Four components"][i] : p.label }))}
             onChange={(v) => loadPreset(DFS_PRESETS[Number(v)], Number(v))}
           />
           <Segmented<Order>
-            label="Orden de los vecinos"
+            label={en?"Neighbor order":"Orden de los vecinos"}
             value={order}
             options={[
-              { value: 'asc', label: 'Alfabético' },
-              { value: 'desc', label: 'Inverso' },
+              { value: 'asc', label: (en?"Alphabetical":"Alfabético") },
+              { value: 'desc', label: (en?"Reverse":"Inverso") },
             ]}
             onChange={(v) => {
               setOrder(v);
@@ -143,31 +144,31 @@ export default function DfsTimeline() {
               setPick(null);
               toEnd();
             }}
-            title="Quita todas las aristas para dibujar las tuyas"
+            title={en?"Remove all edges to draw your own":"Quita todas las aristas para dibujar las tuyas"}
           >
-            Vaciar aristas
+            {en ? "Clear edges" : "Vaciar aristas"}
           </Button>
           <Legend
             items={[
-              { label: 'árbol (T)', color: KCOL.tree, kind: 'line' },
-              { label: 'retroceso (R)', color: KCOL.back, kind: 'line' },
-              { label: 'avance (A)', color: KCOL.forward, kind: 'line' },
-              { label: 'cruzada (C)', color: KCOL.cross, kind: 'line' },
+              { label: (en?"tree (T)":"árbol (T)"), color: KCOL.tree, kind: 'line' },
+              { label: (en?"back (R)":"retroceso (R)"), color: KCOL.back, kind: 'line' },
+              { label: (en?"forward (A)":"avance (A)"), color: KCOL.forward, kind: 'line' },
+              { label: (en?"cross (C)":"cruzada (C)"), color: KCOL.cross, kind: 'line' },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Reloj" value={String(s.clock)} emphasis />
-          <Readout label="Vértices abiertos (pila)" value={s.stack.length ? s.stack.map((v) => L[v]).join(' › ') : '·'} />
-          <Readout label="Árbol, retroceso, avance, cruzada" value={`${counts.tree}, ${counts.back}, ${counts.forward}, ${counts.cross}`} />
-          <Readout label="Aristas examinadas" value={`${examined} de ${new Set(edges.map(([a, b]) => `${a}>${b}`)).size}`} />
-{finished && <Readout label="Ciclo dirigido" value={hasBack ? 'sí (hay R)' : 'no (sin R)'} emphasis color={hasBack ? 'var(--viz-8)' : 'var(--viz-3)'} />}
+          <Readout label={en?"Clock":"Reloj"} value={String(s.clock)} emphasis />
+          <Readout label={en?"Open vertices (stack)":"Vértices abiertos (pila)"} value={s.stack.length ? s.stack.map((v) => L[v]).join(' › ') : '·'} />
+          <Readout label={en?"Tree, back, forward, cross":"Árbol, retroceso, avance, cruzada"} value={`${counts.tree}, ${counts.back}, ${counts.forward}, ${counts.cross}`} />
+          <Readout label={en?"Edges examined":"Aristas examinadas"} value={`${examined} ${en ? "of" : "de"} ${new Set(edges.map(([a, b]) => `${a}>${b}`)).size}`} />
+{finished && <Readout label={en?"Directed cycle":"Ciclo dirigido"} value={hasBack ? (en?"yes (has R)":"sí (hay R)") : (en?"no (no R)":"no (sin R)")} emphasis color={hasBack ? 'var(--viz-8)' : 'var(--viz-3)'} />}
           {focus !== null && s.d[focus] > 0 && (
             <Readout
-              label={`Intervalo de ${L[focus]}`}
-              value={`[${s.d[focus]}, ${s.f[focus] || '·'}]: naranja = contenidos, azul = lo contienen`}
+              label={`${en ? "Interval of" : "Intervalo de"} ${L[focus]}`}
+              value={en ? `[${s.d[focus]}, ${s.f[focus] || "·"}]: orange = contained, blue = containing` : `[${s.d[focus]}, ${s.f[focus] || "·"}]: naranja = contenidos, azul = lo contienen`}
             />
           )}
           <Callout tone={status}>
@@ -178,6 +179,7 @@ export default function DfsTimeline() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <GraphCanvas
+          locale={locale}
           W={W}
           H={gH}
           pos={pos}
@@ -186,11 +188,11 @@ export default function DfsTimeline() {
           pick={pick}
           onNodeClick={clickNode}
           onMove={(v, px_, py_) => setPos((p) => p.map((q, i) => (i === v ? [px_, py_] : q)))}
-          ariaLabel="Grafo dirigido y estado de la búsqueda en profundidad"
+          ariaLabel={en?"Directed graph and depth-first search state":"Grafo dirigido y estado de la búsqueda en profundidad"}
         />
-        <svg width={W} height={tlH} role="img" aria-label="Cronograma de intervalos de descubrimiento y finalización" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={tlH} role="img" aria-label={en?"Timeline of discovery and finish intervals":"Cronograma de intervalos de descubrimiento y finalización"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={8} y={12} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            {W < 440 ? 'Intervalos [d, f] por vértice' : 'Intervalos [d, f]: un vértice abierto crece hasta el reloj actual'}
+            {W < 440 ? (en?"Intervals [d, f] by vertex":"Intervalos [d, f] por vértice") : (en?"Intervals [d, f]: an open vertex grows to the current clock":"Intervalos [d, f]: un vértice abierto crece hasta el reloj actual")}
           </text>
           {Array.from({ length: 2 * n }, (_, i) => i + 1).map((t) => {
             const show = unit >= 13 || t % 2 === 0;
@@ -213,7 +215,7 @@ export default function DfsTimeline() {
             const r = rel(v);
             const col = r === 'self' ? RELCOL.self : r === 'desc' ? RELCOL.desc : r === 'anc' ? RELCOL.anc : r === 'disj' ? 'var(--ink-3)' : v === s.cur ? 'var(--viz-5)' : 'var(--viz-1)';
             return (
-              <g key={`r${v}`} onClick={() => setFocus(focus === v ? null : v)} style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={`Intervalo de ${label}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFocus(focus === v ? null : v); } }}>
+              <g key={`r${v}`} onClick={() => setFocus(focus === v ? null : v)} style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={`${en ? "Interval of" : "Intervalo de"} ${label}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFocus(focus === v ? null : v); } }}>
                 <rect x={0} y={y - rowH / 2} width={W} height={rowH} fill="transparent" />
                 <text x={10} y={px(y + 4)} style={{ ...txt, fontSize: 11.5, fontWeight: focus === v ? 800 : 700, fill: focus === v ? 'var(--viz-5)' : 'var(--ink)' }}>
                   {label}
@@ -233,7 +235,7 @@ export default function DfsTimeline() {
         </svg>
       </div>
       <div style={{ padding: '4px 4px 0' }}>
-        <Player stepper={st} label={(i) => `paso ${i} de ${run.steps.length - 1}`} />
+        <Player stepper={st} label={(i) => `${en ? "step" : "paso"} ${i} ${en ? "of" : "de"} ${run.steps.length - 1}`} />
       </div>
     </Widget>
   );

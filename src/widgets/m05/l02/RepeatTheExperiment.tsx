@@ -54,7 +54,10 @@ const STAT_TEX: Record<StatKey, string> = {
   p95: '\\hat q_{0.95}',
 };
 
-export default function RepeatTheExperiment() {
+export default function RepeatTheExperiment({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const popEnglish: Record<PopKey, string> = { normal: 'Normal', exp: 'Exponential', pareto: 'Pareto (α = 1.5)', bimodal: 'Bimodal' };
+  const statEnglish: Record<StatKey, string> = { mean: 'Mean', median: 'Median', max: 'Maximum', var: 'Sample variance', p95: '95th percentile' };
   const narrow = useNarrow();
   const [pk, setPk] = useState<PopKey>('normal');
   const [sk, setSk] = useState<StatKey>('mean');
@@ -210,42 +213,42 @@ export default function RepeatTheExperiment() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cambia el estadístico y la población, pulsa reproducir y observa cómo se rellena el histograma. Luego sube $n$: abajo, la dispersión simulada de cada estadístico frente a $n$."
+      hint={en ? 'Change the statistic and population, press play and watch the histogram fill. Then increase $n$: below is simulated dispersion versus $n$.' : 'Cambia el estadístico y la población, pulsa reproducir y observa cómo se rellena el histograma. Luego sube $n$: abajo, la dispersión simulada de cada estadístico frente a $n$.'}
       controls={
         <>
-          <Select label="Población" value={pk} options={POP_OPTIONS} onChange={(v) => setPk(v)} />
-          <Select label="Estadístico" value={sk} options={STAT_OPTIONS} onChange={(v) => setSk(v)} />
-          <Slider label="Tamaño de muestra $n$" value={ni} min={0} max={NLIST.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={() => String(n)} />
+          <Select label={en ? 'Population' : 'Población'} value={pk} options={en ? POP_OPTIONS.map(({ value }) => ({ value, label: popEnglish[value] })) : POP_OPTIONS} onChange={(v) => setPk(v)} />
+          <Select label={en ? 'Statistic' : 'Estadístico'} value={sk} options={en ? STAT_OPTIONS.map(({ value }) => ({ value, label: statEnglish[value] })) : STAT_OPTIONS} onChange={(v) => setSk(v)} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño de muestra $n$'} value={ni} min={0} max={NLIST.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={() => String(n)} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={play}>
-              {playing ? 'Pausa' : B >= R ? 'Repetir' : 'Reproducir'}
+              {playing ? (en ? 'Pause' : 'Pausa') : B >= R ? (en ? 'Replay' : 'Repetir') : (en ? 'Play' : 'Reproducir')}
             </Button>
             <Button onClick={() => { setPlaying(false); setB((b) => Math.min(R, b + 1)); }}>+1</Button>
-            <Button onClick={() => { setPlaying(false); setB(R); }}>Todas ({R})</Button>
-            <Button onClick={() => { setPlaying(false); setB(0); }}>Vaciar</Button>
+            <Button onClick={() => { setPlaying(false); setB(R); }}>{en ? 'All' : 'Todas'} ({R})</Button>
+            <Button onClick={() => { setPlaying(false); setB(0); }}>{en ? 'Clear' : 'Vaciar'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Réplicas $B$" value={String(B)} />
-          <Readout label={`Media de las réplicas de $${STAT_TEX[sk]}$`} value={B ? num(meanSim, 3) : 'n/d'} />
-          <Readout label="Valor poblacional $\theta$" value={target === null ? 'sin objetivo' : num(target, 3)} />
-          <Readout label="SE simulado (± error Monte Carlo)" value={B > 3 ? `${num(sdSim, 3)} ± ${num(mcErr, 3)}` : 'n/d'} emphasis />
-          <Readout label="SE teórico" value={seT === null ? (pop.sd === Infinity && (sk === 'mean' || sk === 'var') ? 'no existe' : 'sin fórmula') : num(seT, 3)} />
+          <Readout label={en ? 'Replicates $B$' : 'Réplicas $B$'} value={String(B)} />
+          <Readout label={en ? `Mean of $${STAT_TEX[sk]}$ replicates` : `Media de las réplicas de $${STAT_TEX[sk]}$`} value={B ? num(meanSim, 3) : en ? 'n/a' : 'n/d'} />
+          <Readout label={en ? 'Population value $\\theta$' : 'Valor poblacional $\\theta$'} value={target === null ? (en ? 'no target' : 'sin objetivo') : num(target, 3)} />
+          <Readout label={en ? 'Simulated SE (± Monte Carlo error)' : 'SE simulado (± error Monte Carlo)'} value={B > 3 ? `${num(sdSim, 3)} ± ${num(mcErr, 3)}` : en ? 'n/a' : 'n/d'} emphasis />
+          <Readout label={en ? 'Theoretical SE' : 'SE teórico'} value={seT === null ? (pop.sd === Infinity && (sk === 'mean' || sk === 'var') ? (en ? 'does not exist' : 'no existe') : (en ? 'no formula' : 'sin fórmula')) : num(seT, 3)} />
         </>
       }
     >
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Réplica ${B}: una muestra de ${nD} datos y su $${STAT_TEX[sk]}$`} />
+            <RichText text={en ? `Replicate ${B}: ${nD} observations and their $${STAT_TEX[sk]}$` : `Réplica ${B}: una muestra de ${nD} datos y su $${STAT_TEX[sk]}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(d0, d1, 6)} yTicks={[]} xLabel="valor de la variable" ariaLabel="Densidad de la población y última muestra">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(d0, d1, 6)} yTicks={[]} xLabel={en ? 'variable value' : 'valor de la variable'} ariaLabel={en ? 'Population density and last sample' : 'Densidad de la población y última muestra'}>
               <path d={areaPath(gxs, gys, 0, sxA, syA)} fill="var(--viz-1)" fillOpacity={0.14} />
               <path d={linePath(gxs, gys, sxA, syA)} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
               {B > 0 &&
@@ -266,20 +269,20 @@ export default function RepeatTheExperiment() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: `población ${pop.label.toLowerCase()}`, color: 'var(--viz-1)', kind: 'line' },
-                { label: 'estadístico de esta muestra', color: 'var(--viz-2)', kind: 'line' },
-                ...(target !== null ? [{ label: 'valor poblacional $\\theta$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+                { label: en ? `${popEnglish[pk]} population` : `población ${pop.label.toLowerCase()}`, color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'statistic for this sample' : 'estadístico de esta muestra', color: 'var(--viz-2)', kind: 'line' },
+                ...(target !== null ? [{ label: en ? 'population value $\\theta$' : 'valor poblacional $\\theta$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
               ]}
             />
-            {sampleOut > 0 && <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: '0.2rem' }}>{sampleOut} puntos de esta muestra quedan fuera del eje (cola larga).</div>}
+            {sampleOut > 0 && <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: '0.2rem' }}>{sampleOut} {en ? 'sample points fall outside the axis (long tail).' : 'puntos de esta muestra quedan fuera del eje (cola larga).'}</div>}
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución muestral de $${STAT_TEX[sk]}$ tras ${B} réplicas`} />
+            <RichText text={en ? `Sampling distribution of $${STAT_TEX[sk]}$ after ${B} replicates` : `Distribución muestral de $${STAT_TEX[sk]}$ tras ${B} réplicas`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(dom[0], dom[1], 6)} yTicks={linearTicks(0, yMaxB, 3)} xLabel={`valor del estadístico (${STAT_LABEL[sk].toLowerCase()})`} yLabel="densidad" ariaLabel="Histograma de la distribución muestral">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(dom[0], dom[1], 6)} yTicks={linearTicks(0, yMaxB, 3)} xLabel={en ? `statistic value (${statEnglish[sk].toLowerCase()})` : `valor del estadístico (${STAT_LABEL[sk].toLowerCase()})`} yLabel={en ? 'density' : 'densidad'} ariaLabel={en ? 'Histogram of the sampling distribution' : 'Histograma de la distribución muestral'}>
               {Array.from(hist, (c, i) => {
                 const hgt = c / (Math.max(B, 1) * bw);
                 return <rect key={i} x={sxB(dom[0] + i * bw)} y={syB(hgt)} width={Math.max(0.5, sxB(dom[0] + (i + 1) * bw) - sxB(dom[0] + i * bw) - 0.8)} height={Math.max(0, syB(0) - syB(hgt))} fill="var(--viz-2)" fillOpacity={0.55} />;
@@ -292,20 +295,20 @@ export default function RepeatTheExperiment() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'histograma de las réplicas', color: 'var(--viz-2)', kind: 'area' },
-                ...(ty ? [{ label: '$\\Normal(\\theta, \\mathrm{SE}^2)$ teórica', color: 'var(--ink)', kind: 'dash' as const }] : []),
+                { label: en ? 'histogram of replicates' : 'histograma de las réplicas', color: 'var(--viz-2)', kind: 'area' },
+                ...(ty ? [{ label: en ? 'theoretical $\\Normal(\\theta, \\mathrm{SE}^2)$' : '$\\Normal(\\theta, \\mathrm{SE}^2)$ teórica', color: 'var(--ink)', kind: 'dash' as const }] : []),
               ]}
             />
-            {outside > 0 && <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: '0.2rem' }}>{outside} réplicas quedan fuera del eje.</div>}
+            {outside > 0 && <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: '0.2rem' }}>{outside} {en ? 'replicates fall outside the axis.' : 'réplicas quedan fuera del eje.'}</div>}
           </div>
         </div>
       </div>
       <div style={{ marginTop: '0.6rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Desviación típica simulada de $${STAT_TEX[sk]}$ frente a $n$ (${RS} réplicas por punto), en doble escala logarítmica`} />
+          <RichText text={en ? `Simulated standard deviation of $${STAT_TEX[sk]}$ versus $n$ (${RS} replicates per point), on a log-log scale` : `Desviación típica simulada de $${STAT_TEX[sk]}$ frente a $n$ (${RS} réplicas por punto), en doble escala logarítmica`} />
         </div>
         <div ref={refC} style={{ minWidth: 0 }}>
-          <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={logTicks(Math.log10(4), Math.log10(650))} yTicks={logTicks(yLo, yHi)} xLabel="tamaño de muestra n" yLabel="desviación típica del estadístico" ariaLabel="Desviación típica simulada frente a n">
+          <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={logTicks(Math.log10(4), Math.log10(650))} yTicks={logTicks(yLo, yHi)} xLabel={en ? 'sample size n' : 'tamaño de muestra n'} yLabel={en ? 'statistic standard deviation' : 'desviación típica del estadístico'} ariaLabel={en ? 'Simulated standard deviation versus n' : 'Desviación típica simulada frente a n'}>
             <path d={linePath(refLine, refY, sxC, syC)} fill="none" stroke="var(--ink-3)" strokeWidth={1.4} strokeDasharray="2 4" />
             {theoryLy.some((v) => Number.isFinite(v)) && <path d={linePath(theoryLn, theoryLy, sxC, syC)} fill="none" stroke="var(--ink)" strokeWidth={2} strokeDasharray="6 4" />}
             <path d={linePath(lx, ly, sxC, syC)} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
@@ -314,17 +317,17 @@ export default function RepeatTheExperiment() {
             ))}
             <circle cx={sxC(Math.log10(nD))} cy={syC(Math.log10(Math.max(sdHere, 1e-9)))} r={7} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
             <SvgText x={sxC(lx[lx.length - 1]) - 4} y={syC(refY[1]) + 20} anchor="end" color="var(--ink-3)" size={10.5} weight={500}>
-              pendiente −1/2
+              {en ? 'slope −1/2' : 'pendiente −1/2'}
             </SvgText>
           </Frame>
         </div>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'simulación', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'esta configuración', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'SE teórico', color: 'var(--ink)', kind: 'dash' },
-              { label: 'pendiente −1/2 (referencia)', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'simulation' : 'simulación', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'this configuration' : 'esta configuración', color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? 'theoretical SE' : 'SE teórico', color: 'var(--ink)', kind: 'dash' },
+              { label: en ? 'slope −1/2 (reference)' : 'pendiente −1/2 (referencia)', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
         </div>

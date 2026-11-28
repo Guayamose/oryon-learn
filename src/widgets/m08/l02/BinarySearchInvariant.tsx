@@ -51,7 +51,9 @@ const sameVariant = (p: BsVariant, q: BsVariant) => p.mid === q.mid && p.cond ==
 const idxText = (i: number) => (i < 0 ? '−∞' : i >= N ? '+∞' : String(A[i]));
 const minus = (s: string) => s.replace(/-/g, '−');
 
-export default function BinarySearchInvariant() {
+export default function BinarySearchInvariant({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const verdictEn: Record<Verdict, string> = { ok: 'returns the correct index', wrong: 'returns an incorrect index', loop: 'does not terminate (state repeats)', oob: 'reads outside the array' };
   const [x, setX] = useState(8);
   const [kind, setKind] = useState<BsKind>('lower');
   const [v, setV] = useState<BsVariant>(CORRECT);
@@ -130,7 +132,7 @@ export default function BinarySearchInvariant() {
 
   const cmpSym = kind === 'lower' ? '<' : '≤';
   const nonCmp = kind === 'lower' ? '≥' : '>';
-  const invText = kind === 'lower' ? 'lo ≤ hi y a[lo−1] < x ≤ a[hi]' : 'lo ≤ hi y a[lo−1] ≤ x < a[hi]';
+  const invText = kind === 'lower' ? (en ? 'lo ≤ hi and a[lo−1] < x ≤ a[hi]' : 'lo ≤ hi y a[lo−1] < x ≤ a[hi]') : (en ? 'lo ≤ hi and a[lo−1] ≤ x < a[hi]' : 'lo ≤ hi y a[lo−1] ≤ x < a[hi]');
   const lt = (idx: number) => idxText(idx);
   const invNumbers = kind === 'lower'
     ? `a[${st.lo - 1}] = ${lt(st.lo - 1)} < ${x} ≤ a[${st.hi}] = ${lt(st.hi)}`
@@ -139,13 +141,13 @@ export default function BinarySearchInvariant() {
   let stepText = '';
   if (stp) {
     const asg = stp.goRight ? (v.right === 'mid1' ? `lo = ${stp.mid} + 1 = ${stp.mid + 1}` : `lo = ${stp.mid}`) : v.left === 'mid' ? `hi = ${stp.mid}` : `hi = ${stp.mid} − 1 = ${stp.mid - 1}`;
-    stepText = `mid = ${stp.mid}, a[${stp.mid}] = ${stp.value} ${stp.goRight ? cmpSym : nonCmp} ${x}, luego ${asg}`;
+    stepText = `mid = ${stp.mid}, a[${stp.mid}] = ${stp.value} ${stp.goRight ? cmpSym : nonCmp} ${x}, ${en ? 'then' : 'luego'} ${asg}`;
   }
   let endText = '';
   if (isLast) {
-    if (run.end === 'oob') endText = `Lee a[${run.badMid}], fuera del array: el programa falla.`;
-    else if (run.end === 'loop' || run.end === 'cap') endText = `El estado (lo, hi) = (${st.lo}, ${st.hi}) se repite: el bucle no termina.`;
-    else endText = `El bucle termina con lo = ${st.lo}. ${run.result === expected ? `Es ${kind === 'lower' ? 'lower_bound' : 'upper_bound'}(${x}) = ${expected}.` : `Pero ${kind === 'lower' ? 'lower_bound' : 'upper_bound'}(${x}) = ${expected}.`}`;
+    if (run.end === 'oob') endText = en ? `Reads a[${run.badMid}] outside the array: the program fails.` : `Lee a[${run.badMid}], fuera del array: el programa falla.`;
+    else if (run.end === 'loop' || run.end === 'cap') endText = en ? `State (lo, hi) = (${st.lo}, ${st.hi}) repeats: the loop does not terminate.` : `El estado (lo, hi) = (${st.lo}, ${st.hi}) se repite: el bucle no termina.`;
+    else endText = en ? `The loop ends with lo = ${st.lo}. ${run.result === expected ? 'It is' : 'But'} ${kind === 'lower' ? 'lower_bound' : 'upper_bound'}(${x}) = ${expected}.` : `El bucle termina con lo = ${st.lo}. ${run.result === expected ? `Es ${kind === 'lower' ? 'lower_bound' : 'upper_bound'}(${x}) = ${expected}.` : `Pero ${kind === 'lower' ? 'lower_bound' : 'upper_bound'}(${x}) = ${expected}.`}`;
   }
   const maxIter = Math.floor(Math.log2(N)) + 1;
 
@@ -156,14 +158,14 @@ export default function BinarySearchInvariant() {
   return (
     <Widget
       layout="side"
-      ariaLabel="Búsqueda binaria con invariante"
-      hint="Arrastra las flechas lo y hi para cambiar el estado inicial, y elige otras variantes del bucle: la tira de abajo dice qué valores de $x$ rompen cada una."
+      ariaLabel={en ? "Binary search with an invariant" : "Búsqueda binaria con invariante"}
+      hint={en ? "Drag the lo and hi arrows to change the initial state, and choose other loop variants: the strip below shows which $x$ values break each one." : "Arrastra las flechas lo y hi para cambiar el estado inicial, y elige otras variantes del bucle: la tira de abajo dice qué valores de $x$ rompen cada una."}
       onReset={reset}
       controls={
         <>
-          <Slider label="Valor buscado $x$" value={x} min={0} max={X_MAX} step={1} onChange={setX} format={(q) => String(q)} />
+          <Slider label={en ? "Search value $x$" : "Valor buscado $x$"} value={x} min={0} max={X_MAX} step={1} onChange={setX} format={(q) => String(q)} />
           <Segmented
-            label="Búsqueda"
+            label={en ? "Search" : "Búsqueda"}
             value={kind}
             onChange={(q) => setKind(q as BsKind)}
             options={[
@@ -171,17 +173,17 @@ export default function BinarySearchInvariant() {
               { value: 'upper', label: 'upper_bound' },
             ]}
           />
-          <ControlGroup title="Variantes del bucle">
-            <Segmented label="Punto medio" value={v.mid} onChange={(q) => setV({ ...v, mid: q as BsVariant['mid'] })} options={[{ value: 'floor', label: 'suelo' }, { value: 'ceil', label: 'techo' }]} />
-            <Segmented label="Mientras" value={v.cond} onChange={(q) => setV({ ...v, cond: q as BsVariant['cond'] })} options={[{ value: 'lt', label: '`lo < hi`' }, { value: 'le', label: '`lo <= hi`' }]} />
-            <Segmented label="Si va a la derecha" value={v.right} onChange={(q) => setV({ ...v, right: q as BsVariant['right'] })} options={[{ value: 'mid1', label: '`lo = mid + 1`' }, { value: 'mid', label: '`lo = mid`' }]} />
-            <Segmented label="Si no" value={v.left} onChange={(q) => setV({ ...v, left: q as BsVariant['left'] })} options={[{ value: 'mid', label: '`hi = mid`' }, { value: 'midm1', label: '`hi = mid - 1`' }]} />
+          <ControlGroup title={en ? "Loop variants" : "Variantes del bucle"}>
+            <Segmented label={en ? "Midpoint" : "Punto medio"} value={v.mid} onChange={(q) => setV({ ...v, mid: q as BsVariant['mid'] })} options={[{ value: 'floor', label: en ? 'floor' : 'suelo' }, { value: 'ceil', label: en ? 'ceiling' : 'techo' }]} />
+            <Segmented label={en ? "While" : "Mientras"} value={v.cond} onChange={(q) => setV({ ...v, cond: q as BsVariant['cond'] })} options={[{ value: 'lt', label: '`lo < hi`' }, { value: 'le', label: '`lo <= hi`' }]} />
+            <Segmented label={en ? "If moving right" : "Si va a la derecha"} value={v.right} onChange={(q) => setV({ ...v, right: q as BsVariant['right'] })} options={[{ value: 'mid1', label: '`lo = mid + 1`' }, { value: 'mid', label: '`lo = mid`' }]} />
+            <Segmented label={en ? "Otherwise" : "Si no"} value={v.left} onChange={(q) => setV({ ...v, left: q as BsVariant['left'] })} options={[{ value: 'mid', label: '`hi = mid`' }, { value: 'midm1', label: '`hi = mid - 1`' }]} />
           </ControlGroup>
-          <ControlGroup title="Variantes famosas">
+          <ControlGroup title={en ? "Famous variants" : "Variantes famosas"}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-              {PRESETS.map((p) => (
+              {PRESETS.map((p, i) => (
                 <Button key={p.label} variant={sameVariant(p.v, v) ? 'primary' : 'default'} onClick={() => setV(p.v)}>
-                  {p.label}
+                  {en ? ['Correct', 'Infinite loop', 'Skips the answer', 'Ceiling midpoint', 'Condition ≤'][i] : p.label}
                 </Button>
               ))}
             </div>
@@ -190,11 +192,11 @@ export default function BinarySearchInvariant() {
       }
       readouts={
         <>
-          <Readout label="Estado" value={`lo = ${st.lo}, hi = ${st.hi}`} emphasis />
-          <Readout label="Iteraciones" value={`${run.steps.length} (máximo ${maxIter})`} />
-          <Readout label="Devuelve" value={run.end === 'done' ? String(run.result) : run.end === 'oob' ? 'error' : 'no termina'} color={VERDICT_COLOR[verdict]} />
-          <Readout label="Esperado" value={String(expected)} />
-          <Readout label="Valores de $x$ que fallan" value={`${nBad} de ${X_MAX + 1}`} color={nBad ? COL_BAD : COL_OK} />
+          <Readout label={en ? "State" : "Estado"} value={`lo = ${st.lo}, hi = ${st.hi}`} emphasis />
+          <Readout label={en ? "Iterations" : "Iteraciones"} value={`${run.steps.length} (${en ? 'maximum' : 'máximo'} ${maxIter})`} />
+          <Readout label={en ? "Returns" : "Devuelve"} value={run.end === 'done' ? String(run.result) : run.end === 'oob' ? 'error' : (en ? 'does not terminate' : 'no termina')} color={VERDICT_COLOR[verdict]} />
+          <Readout label={en ? "Expected" : "Esperado"} value={String(expected)} />
+          <Readout label={en ? "Failing $x$ values" : "Valores de $x$ que fallan"} value={`${nBad} ${en ? 'of' : 'de'} ${X_MAX + 1}`} color={nBad ? COL_BAD : COL_OK} />
         </>
       }
     >
@@ -209,7 +211,7 @@ export default function BinarySearchInvariant() {
           onPointerUp={() => setDrag(null)}
           onPointerCancel={() => setDrag(null)}
           role="img"
-          aria-label={`Array ordenado con lo = ${st.lo} y hi = ${st.hi}`}
+          aria-label={en ? `Sorted array with lo = ${st.lo} and hi = ${st.hi}` : `Array ordenado con lo = ${st.lo} y hi = ${st.hi}`}
         >
           {/* celdas */}
           {Array.from({ length: cols }, (_, c) => c - 1).map((i) => {
@@ -253,7 +255,7 @@ export default function BinarySearchInvariant() {
             );
           })}
           <text x={pad} y={11} fontSize={10.5} fill="var(--ink-3)">
-            {kind === 'lower' ? 'verde: a[lo−1] < x y x ≤ a[hi]' : 'verde: a[lo−1] ≤ x y x < a[hi]'}
+            {kind === 'lower' ? (en ? 'green: a[lo−1] < x and x ≤ a[hi]' : 'verde: a[lo−1] < x y x ≤ a[hi]') : (en ? 'green: a[lo−1] ≤ x and x < a[hi]' : 'verde: a[lo−1] ≤ x y x < a[hi]')}
           </text>
 
           {/* hi: arriba */}
@@ -322,7 +324,7 @@ export default function BinarySearchInvariant() {
           }}
         >
           <div style={{ fontWeight: 650, color: inv.ok ? 'var(--success-ink)' : 'var(--danger-ink)' }}>
-            {inv.ok ? 'Invariante: ' : 'Invariante violado: '}
+            {inv.ok ? (en ? 'Invariant: ' : 'Invariante: ') : (en ? 'Invariant violated: ' : 'Invariante violado: ')}
             <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{invText}</span>
           </div>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{minus(invNumbers)}</div>
@@ -335,7 +337,7 @@ export default function BinarySearchInvariant() {
         {/* tira de veredictos */}
         <div style={{ marginTop: '0.7rem' }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4 }}>
-            <RichText text={`Veredicto de esta variante para cada $x$ (toca uno para probarlo): ${nBad === 0 ? 'correcta con todos' : `${nBad} de ${X_MAX + 1} fallan`}`} />
+            <RichText text={en ? `Verdict of this variant for each $x$ (select one to try it): ${nBad === 0 ? 'correct for all' : `${nBad} of ${X_MAX + 1} fail`}` : `Veredicto de esta variante para cada $x$ (toca uno para probarlo): ${nBad === 0 ? 'correcta con todos' : `${nBad} de ${X_MAX + 1} fallan`}`} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: `repeat(${X_MAX + 1}, minmax(0, 1fr))`, gap: 2 }}>
             {verdicts.map((q, xx) => (
@@ -343,8 +345,8 @@ export default function BinarySearchInvariant() {
                 key={xx}
                 type="button"
                 onClick={() => setX(xx)}
-                aria-label={`x = ${xx}: ${VERDICT_TEXT[q]}`}
-                title={`x = ${xx}: ${VERDICT_TEXT[q]}`}
+                aria-label={`x = ${xx}: ${en ? verdictEn[q] : VERDICT_TEXT[q]}`}
+                title={`x = ${xx}: ${en ? verdictEn[q] : VERDICT_TEXT[q]}`}
                 style={{
                   minWidth: 0,
                   height: 24,
@@ -372,10 +374,10 @@ export default function BinarySearchInvariant() {
           </div>
           <Legend
             items={[
-              { label: 'correcto', color: COL_OK, kind: 'dot' },
-              { label: 'índice erróneo', color: COL_BAD, kind: 'dot' },
-              { label: 'bucle infinito', color: COL_LOOP, kind: 'dot' },
-              { label: 'fuera del array', color: COL_OOB, kind: 'dot' },
+              { label: en ? 'correct' : 'correcto', color: COL_OK, kind: 'dot' },
+              { label: en ? 'wrong index' : 'índice erróneo', color: COL_BAD, kind: 'dot' },
+              { label: en ? 'infinite loop' : 'bucle infinito', color: COL_LOOP, kind: 'dot' },
+              { label: en ? 'outside array' : 'fuera del array', color: COL_OOB, kind: 'dot' },
             ]}
           />
         </div>

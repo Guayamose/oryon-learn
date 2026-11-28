@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, Player, useStepper, useThemeTokens } from '@/widgets/kit';
 import { svd, layer, tails, pattern, paintGray, paintDiverging, cssToRgb, nf, pct, useMounted, useElementWidth, type Pattern, type Svd } from './lib';
@@ -13,6 +14,12 @@ import { svd, layer, tails, pattern, paintGray, paintDiverging, cssToRgb, nf, pc
 
 const N = 128;
 const TOTAL = 48;
+const ENGLISH_IMAGES: { value: Pattern; label: string }[] = [
+  { value: 'scene', label: 'Landscape' },
+  { value: 'disk', label: 'Disk' },
+  { value: 'diag', label: 'Diagonal stripes' },
+];
+
 const IMAGES: { value: Pattern; label: string }[] = [
   { value: 'scene', label: 'Paisaje' },
   { value: 'disk', label: 'Disco' },
@@ -20,9 +27,9 @@ const IMAGES: { value: Pattern; label: string }[] = [
 ];
 
 /** Interactivo de m02-l17: la imagen como suma de capas de rango uno, animada. */
-export default function LayerByLayer() {
+export default function LayerByLayer({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
 }
 
 type Cols = { neg: [number, number, number]; mid: [number, number, number]; pos: [number, number, number] };
@@ -42,7 +49,8 @@ function Canvas({ data, w, h, mode, cols, style, label }: { data: Float64Array; 
   return <canvas ref={ref} role="img" aria-label={label} style={{ display: 'block', ...style }} />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: Locale }) {
+  const en = locale === 'en';
   const [img, setImg] = useState<Pattern>('scene');
   const stepper = useStepper(TOTAL, { interval: 700 });
   const k = stepper.step + 1;
@@ -86,7 +94,7 @@ function Inner() {
             stepper.setPlaying(false);
             stepper.setStep(r);
           }}
-          aria-label={`Ir a la capa ${r + 1}`}
+          aria-label={(en ? `Go to layer ${r + 1}` : `Ir a la capa ${r + 1}`)}
           aria-pressed={r === k - 1}
           style={{
             padding: 2,
@@ -97,7 +105,7 @@ function Inner() {
             minWidth: 0,
           }}
         >
-          <Canvas data={layers[r]} w={N} h={N} mode="div" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 3 }} label={`Capa ${r + 1}`} />
+          <Canvas data={layers[r]} w={N} h={N} mode="div" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 3 }} label={(en ? `Layer ${r + 1}` : `Capa ${r + 1}`)} />
           <span style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', marginTop: 2 }}>{r + 1}</span>
         </button>
       ))}
@@ -116,35 +124,35 @@ function Inner() {
   );
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Pulsa reproducir o avanza paso a paso. Pulsa una miniatura para saltar a esa capa."
+      hint={en ? "Press play or advance one step at a time. Select a thumbnail to jump to that layer." : "Pulsa reproducir o avanza paso a paso. Pulsa una miniatura para saltar a esa capa."}
       onReset={() => {
         stepper.reset();
         setImg('scene');
       }}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `capa ${s + 1} de ${TOTAL}`} />
-          <Segmented label="Imagen" value={img} options={IMAGES} onChange={(v) => setImg(v)} />
+          <Player locale={locale} stepper={stepper} label={(s) => (en ? `layer ${s + 1} of ${TOTAL}` : `capa ${s + 1} de ${TOTAL}`)} />
+          <Segmented label={en ? "Image" : "Imagen"} value={img} options={en ? ENGLISH_IMAGES : IMAGES} onChange={(v) => setImg(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\sigma_k$ de la capa añadida" value={nf(d.s[k - 1], 3)} emphasis />
-          <Readout label="energía de esta capa $\sigma_k^2 / \sum_i \sigma_i^2$" value={pct(share)} />
-          <Readout label="energía acumulada en $\mat{A}_k$" value={pct(energy)} />
-          <Readout label="error relativo $\norm{\mat{A} - \mat{A}_k}_F / \norm{\mat{A}}_F$" value={pct(relF)} emphasis />
+          <Readout label={en ? "$\\sigma_k$ of the layer added" : "$\\sigma_k$ de la capa añadida"} value={nf(d.s[k - 1], 3)} emphasis />
+          <Readout label={en ? "energy of this layer $\\sigma_k^2 / \\sum_i \\sigma_i^2$" : "energía de esta capa $\\sigma_k^2 / \\sum_i \\sigma_i^2$"} value={pct(share)} />
+          <Readout label={en ? "cumulative energy in $\\mat{A}_k$" : "energía acumulada en $\\mat{A}_k$"} value={pct(energy)} />
+          <Readout label={en ? "relative error $\\norm{\\mat{A} - \\mat{A}_k}_F / \\norm{\\mat{A}}_F$" : "error relativo $\\norm{\\mat{A} - \\mat{A}_k}_F / \\norm{\\mat{A}}_F$"} value={pct(relF)} emphasis />
           <Callout tone="info">
             <RichText
               text={
                 k > nrank
-                  ? `Esta imagen tiene rango numérico ${nrank}: desde la capa ${nrank + 1} los $\\sigma_k$ son cero (salvo redondeo) y $\\mat{A}_k = \\mat{A}$.`
+                  ? (en ? `This image has numerical rank ${nrank}. From layer ${nrank + 1} onwards, the $\\sigma_k$ are zero up to rounding, so $\\mat{A}_k = \\mat{A}$.` : `Esta imagen tiene rango numérico ${nrank}: desde la capa ${nrank + 1} los $\\sigma_k$ son cero (salvo redondeo) y $\\mat{A}_k = \\mat{A}$.`)
                   : k === 1
                   ? 'La primera capa no cambia de signo: como la imagen no tiene entradas negativas, $\\vb{u}_1$ y $\\vb{v}_1$ se pueden tomar con todas sus entradas positivas, y recogen el brillo medio de filas y columnas.'
                   : k <= 8
-                    ? `Las primeras capas añaden estructura a gran escala${img === 'scene' ? ': horizonte, casa, sol' : ''}. Cada una es un perfil vertical por uno horizontal, por eso todo lo que dibujan son bandas y cruces alineadas con los ejes.`
-                    : 'Las capas tardías oscilan rápido y apenas pesan: son textura fina y ruido. Compara las dos filas de miniaturas.'
+                    ? (en ? `The first layers add coarse structure${img === "scene" ? " such as the horizon, house and sun" : ""}. Each one multiplies a vertical by a horizontal profile, so they draw axis-aligned bands and crossings.` : `Las primeras capas añaden estructura a gran escala${img === 'scene' ? ': horizonte, casa, sol' : ''}. Cada una es un perfil vertical por uno horizontal, por eso todo lo que dibujan son bandas y cruces alineadas con los ejes.`)
+                    : (en ? "The later layers oscillate rapidly and have little weight, capturing fine texture and noise. Compare the two thumbnail rows." : 'Las capas tardías oscilan rápido y apenas pesan: son textura fina y ruido. Compara las dos filas de miniaturas.')
               }
             />
           </Callout>
@@ -154,34 +162,34 @@ function Inner() {
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1.08fr) auto minmax(0, 1fr)', alignItems: 'end', gap: narrow ? 4 : 8, maxWidth: 680, margin: '0 auto' }}>
           <div style={{ minWidth: 0 }}>
-            <Canvas data={partial[k - 1]} w={N} h={N} mode="gray" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 5, border: '1px solid var(--line)' }} label={`Suma de las ${k - 1} primeras capas`} />
+            <Canvas data={partial[k - 1]} w={N} h={N} mode="gray" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 5, border: '1px solid var(--line)' }} label={(en ? `Sum of the first ${k - 1} layers` : `Suma de las ${k - 1} primeras capas`)} />
             {cap(k === 1 ? '$\\mat{A}_0 = \\mat{0}$' : `$\\mat{A}_{${k - 1}}$`)}
           </div>
           {op('+')}
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'grid', gridTemplateColumns: `${strip}px minmax(0, 1fr)`, gridTemplateRows: `${strip}px auto`, gap: 3 }}>
               <div />
-              <Canvas data={vRow} w={N} h={1} mode="div" cols={cols} style={{ width: '100%', height: strip, borderRadius: 2 }} label={`Perfil horizontal v${k}`} />
+              <Canvas data={vRow} w={N} h={1} mode="div" cols={cols} style={{ width: '100%', height: strip, borderRadius: 2 }} label={(en ? `Horizontal profile v${k}` : `Perfil horizontal v${k}`)} />
               <div style={{ position: 'relative', minHeight: 0 }}>
-                <Canvas data={uCol} w={1} h={N} mode="div" cols={cols} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', borderRadius: 2 }} label={`Perfil vertical u${k}`} />
+                <Canvas data={uCol} w={1} h={N} mode="div" cols={cols} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', borderRadius: 2 }} label={(en ? `Vertical profile u${k}` : `Perfil vertical u${k}`)} />
               </div>
-              <Canvas data={layers[k - 1]} w={N} h={N} mode="div" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 5, border: '1px solid var(--line)' }} label={`Capa ${k}`} />
+              <Canvas data={layers[k - 1]} w={N} h={N} mode="div" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 5, border: '1px solid var(--line)' }} label={(en ? `Layer ${k}` : `Capa ${k}`)} />
             </div>
             {cap(`$\\sigma_{${k}}\\vb{u}_{${k}}\\vb{v}_{${k}}\\T$`)}
           </div>
           {op('=')}
           <div style={{ minWidth: 0 }}>
-            <Canvas data={partial[k]} w={N} h={N} mode="gray" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 5, border: '1px solid var(--line)' }} label={`Suma de las ${k} primeras capas`} />
+            <Canvas data={partial[k]} w={N} h={N} mode="gray" cols={cols} style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 5, border: '1px solid var(--line)' }} label={(en ? `Sum of the first ${k} layers` : `Suma de las ${k} primeras capas`)} />
             {cap(`$\\mat{A}_{${k}}$`)}
           </div>
         </div>
         <div style={{ fontSize: '0.76rem', color: 'var(--ink-3)', textAlign: 'center', margin: '8px 0 14px', fontFamily: 'var(--font-sans)' }}>
           Cada capa y cada perfil se dibujan con su propia escala: rojo positivo, azul negativo.
         </div>
-        <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0 0 6px', fontFamily: 'var(--font-sans)' }}>Capas 1 a 8: estructura global</div>
+        <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0 0 6px', fontFamily: 'var(--font-sans)' }}>{en ? 'Layers 1–8: coarse structure' : 'Capas 1 a 8: estructura global'}</div>
         {thumbs(0)}
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '12px 0 6px', fontFamily: 'var(--font-sans)' }}>
-          {nrank <= 40 ? `Capas 41 a 48: nulas (esta imagen tiene rango numérico ${nrank})` : 'Capas 41 a 48: textura y ruido'}
+          {nrank <= 40 ? (en ? `Layers 41–48: zero (this image has numerical rank ${nrank})` : `Capas 41 a 48: nulas (esta imagen tiene rango numérico ${nrank})`) : (en ? "Layers 41–48: texture and noise" : 'Capas 41 a 48: textura y ruido')}
         </div>
         {thumbs(40)}
       </div>

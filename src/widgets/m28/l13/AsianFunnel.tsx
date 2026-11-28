@@ -1,8 +1,10 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Segmented, Readout, Legend, num, type Vec2 } from '@/widgets/kit';
 import { geoPrice, rng, stats } from './math';
 type Method='raw'|'control'|'antithetic';
-export default function AsianFunnel(){
+export default function AsianFunnel({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
  const [method,setMethod]=useState<Method>('control');
  const data=useMemo(()=>{
   const g=rng(281301),n=32,dt=1/n,S=100,K=100,r=.03,sigma=.25,disc=Math.exp(-r),M=geoPrice(S,K,r,sigma,1,n);
@@ -14,9 +16,9 @@ export default function AsianFunnel(){
   const all=[...upper,...lower].map(p=>p[1]),lo=Math.min(...all),hi=Math.max(...all),pad=Math.max(.2,(hi-lo)*.15),last=stats(xs);
   return {curve,lower,upper,lo:lo-pad,hi:hi+pad,last,beta,factor:stats(raws).variance/last.variance};
  },[method]);
- return <Widget layout="bottom" hint="N cuenta unidades independientes: cada unidad antitética consume dos trayectorias. El control estima β en 1024 trayectorias piloto separadas; la banda es normal aproximada, no simultánea." onReset={()=>setMethod('control')}
-  controls={<Segmented label="Estimador" value={method} onChange={setMethod} options={[{value:'raw',label:'Simple'},{value:'control',label:'Control'},{value:'antithetic',label:'Antitético'}]}/>} readouts={<><Readout label="Precio con 8192 unidades" value={num(data.last.mean,4)}/><Readout label="Error estándar" value={num(data.last.se,4)}/><Readout label="β piloto" value={num(data.beta,3)}/>{method==='control'&&<Readout label="Reducción de varianza por unidad" value={num(data.factor,1)}/>}</>}>
-  <Legend items={[{label:'Estimación',color:'var(--viz-1)',kind:'line'},{label:'IC 95 % puntual',color:'var(--viz-1)',kind:'area'}]}/>
-  <Plot x={[1.8,4.1]} y={[data.lo,data.hi]} margin={{left:48,bottom:26,right:14,top:10}} equal={false} height={270} xLabel="log₁₀ N" yLabel="Precio" ariaLabel="Convergencia del estimador de la asiática"><Polygon points={[...data.upper,...data.lower.slice().reverse()]} fill="var(--viz-1)" fillOpacity={.16}/><Curve points={data.curve} color="var(--viz-1)" width={2}/></Plot>
+ return <Widget locale={locale} layout="bottom" hint={en ? "N counts independent units, with two paths per antithetic unit. The control variate estimates β on 1,024 separate pilot paths. The band uses a pointwise normal approximation." : "N cuenta unidades independientes: cada unidad antitética consume dos trayectorias. El control estima β en 1024 trayectorias piloto separadas; la banda es normal aproximada, no simultánea."} onReset={()=>setMethod('control')}
+  controls={<Segmented label={en ? "Estimator" : "Estimador"} value={method} onChange={setMethod} options={[{value:'raw',label:(en ? "Plain" : "Simple")},{value:'control',label:(en ? "Control variate" : "Control")},{value:'antithetic',label:(en ? "Antithetic" : "Antitético")}]}/>} readouts={<><Readout label={en ? "Price with 8,192 units" : "Precio con 8192 unidades"} value={num(data.last.mean,4)}/><Readout label={en ? "Standard error" : "Error estándar"} value={num(data.last.se,4)}/><Readout label={en ? "Pilot β" : "β piloto"} value={num(data.beta,3)}/>{method==='control'&&<Readout label={en ? "Variance reduction per unit" : "Reducción de varianza por unidad"} value={num(data.factor,1)}/>}</>}>
+  <Legend items={[{label:(en ? "Estimate" : "Estimación"),color:'var(--viz-1)',kind:'line'},{label:(en ? "Pointwise 95% CI" : "IC 95 % puntual"),color:'var(--viz-1)',kind:'area'}]}/>
+  <Plot x={[1.8,4.1]} y={[data.lo,data.hi]} margin={{left:48,bottom:26,right:14,top:10}} equal={false} height={270} xLabel="log₁₀ N" yLabel={en ? "Price" : "Precio"} ariaLabel={en ? "Convergence of the Asian option estimator" : "Convergencia del estimador de la asiática"}><Polygon points={[...data.upper,...data.lower.slice().reverse()]} fill="var(--viz-1)" fillOpacity={.16}/><Curve points={data.curve} color="var(--viz-1)" width={2}/></Plot>
  </Widget>;
 }

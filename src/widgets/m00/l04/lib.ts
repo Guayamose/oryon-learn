@@ -242,6 +242,7 @@ export interface Round {
   writeable: boolean;
   cat: Category;
   why: string;
+  whyEn: string;
 }
 
 // Salida de np.shares_memory, .shape, .strides, .flags y del puntero de datos para cada expresión (NumPy 2.5).
@@ -258,6 +259,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'básico',
     why: 'Un slice básico solo cambia metadatos: el paso 2 en las filas duplica su stride ($48 \\to 96$) y empezar en la columna 1 suma $8$ bytes al offset.',
+    whyEn: "A basic slice changes only metadata. Row step 2 doubles the row stride ($48 \\to 96$), and starting at column 1 adds $8$ bytes to the offset.",
   },
   {
     expr: 'a[[0, 2]]',
@@ -270,6 +272,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'avanzado',
     why: 'Indexar con una lista es indexado avanzado y siempre copia, aunque aquí las filas 0 y 2 estén equiespaciadas y `a[::2]` diera lo mismo como vista. NumPy decide por la sintaxis, no por los valores.',
+    whyEn: "Indexing with a list uses advanced indexing, which copies. Although rows 0 and 2 are evenly spaced and `a[::2]` would produce the same values as a view, NumPy decides from the indexing syntax.",
   },
   {
     expr: 'a[:, ::-1]',
@@ -283,6 +286,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'básico',
     why: 'Invertir es un stride negativo: el offset apunta al último elemento de la fila 0 (byte $40$) y cada paso en la columna retrocede $8$ bytes.',
+    whyEn: "Reversal uses a negative stride. The offset points at the last element of row 0 (byte $40$), and each column step moves back $8$ bytes.",
   },
   {
     expr: 'a[a > 15]',
@@ -295,6 +299,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'avanzado',
     why: 'Una máscara booleana selecciona un conjunto arbitrario de posiciones, que en general no es una progresión aritmética: no hay strides que lo describan, así que siempre copia (aunque aquí, por casualidad, sea un bloque contiguo).',
+    whyEn: "A Boolean mask can select arbitrary positions that cannot generally be described by strides. Boolean indexing always copies, even when this particular selection forms one contiguous block.",
   },
   {
     expr: 'np.broadcast_to(a[0], (3, 6))',
@@ -308,6 +313,7 @@ export const ROUNDS: Round[] = [
     writeable: false,
     cat: 'broadcast',
     why: 'Repetir una fila tres veces no copia nada: el eje nuevo tiene stride $0$, así que avanzar en él no avanza en memoria. Por eso la vista es de solo lectura: escribir en un elemento cambiaría los tres que comparten byte.',
+    whyEn: "Repeating a row three times uses a new axis with stride $0$. Moving along it leaves the memory address fixed. The view is read-only because a write would change all three positions that share the same bytes.",
   },
   {
     expr: 'a.astype(np.float64)',
@@ -320,6 +326,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'astype',
     why: '`astype` copia por defecto aunque el dtype sea el mismo (`copy=True`). Con `astype(np.float64, copy=False)` devolvería el propio `a`.',
+    whyEn: "`astype` copies by default even if the dtype is unchanged (`copy=True`). `astype(np.float64, copy=False)` would return `a` itself.",
   },
   {
     expr: 'np.ravel(a.T)',
@@ -332,6 +339,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'reshape',
     why: 'Recorrer `a.T` en orden lógico visita las posiciones $0, 6, 12, 18, 1, \\dots$: saltos de $48$ bytes y luego un retroceso. Un solo stride no describe esa secuencia, así que aplanar tiene que copiar.',
+    whyEn: "Traversing `a.T` in logical order visits $0, 6, 12, 18, 1, \\dots$. These are $48$-byte jumps followed by a step back. No single stride represents the sequence, so flattening copies.",
   },
   {
     expr: 'a.T.reshape(3, 2, 4)',
@@ -345,6 +353,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'reshape',
     why: 'Sorpresa: el reshape tras transponer no copia. Solo parte el eje 0 de `a.T` (tamaño 6, stride 8) en $(3, 2)$ con strides $(16, 8)$ y deja intacto el eje de stride 48. Partir un eje siempre es posible; lo que puede fallar es fusionar.',
+    whyEn: "The reshape after transposing returns a view. It splits axis 0 of `a.T` (size 6, stride 8) into $(3, 2)$ with strides $(16, 8)$ and leaves the stride-48 axis intact. Splitting an axis always works. Merging may fail.",
   },
   {
     expr: 'a[:, [2]]',
@@ -357,6 +366,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'avanzado',
     why: 'Con `a[:, 2]` tendrías una vista de stride $48$; con `[2]` es indexado avanzado y copia. Fíjate en los strides del resultado, $(8, 32)$: el eje de tamaño 1 puede tener cualquier stride y el array sigue siendo contiguo en los dos órdenes.',
+    whyEn: "`a[:, 2]` would give a view with stride $48$. The `[2]` list triggers advanced indexing and copies. The result's strides are $(8, 32)$. A size-1 axis can take any stride without affecting contiguity in either order.",
   },
   {
     expr: 'a[:, 1:4].reshape(-1)',
@@ -369,6 +379,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'reshape',
     why: 'El recorte tiene forma $(4, 3)$ y strides $(48, 8)$. Fusionar los dos ejes exigiría $48 = 3 \\cdot 8$, y no se cumple: entre fila y fila hay un hueco de 3 elementos. Copia.',
+    whyEn: "The slice has shape $(4, 3)$ and strides $(48, 8)$. Merging the axes would require $48 = 3 \\cdot 8$. The three-element gap between rows forces a copy.",
   },
   {
     expr: 'a[:, 1:4].reshape(2, 2, 3)',
@@ -382,6 +393,7 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'reshape',
     why: 'Mismo recorte, otro destino: ahora el reshape solo parte el eje de las filas ($4 \\to 2 \\times 2$, strides $96$ y $48$) y no fusiona nada con el eje de las columnas. Es una vista.',
+    whyEn: "This reshape splits the row axis ($4 \\to 2 \\times 2$, with strides $96$ and $48$) and leaves the column axis separate, so the result is a view.",
   },
   {
     expr: 'a[::2].T.reshape(-1)',
@@ -394,8 +406,17 @@ export const ROUNDS: Round[] = [
     writeable: true,
     cat: 'reshape',
     why: '`a[::2]` es una vista $(2, 6)$ de strides $(96, 8)$ y `.T` otra de strides $(8, 96)$. Aplanarla exigiría $8 = 2 \\cdot 96$: copia. Ojo: el resultado tiene `OWNDATA = False` (es una vista de la copia temporal), pero no comparte memoria con `a`.',
+    whyEn: "`a[::2]` is a $(2, 6)$ view with strides $(96, 8)$, and `.T` gives strides $(8, 96)$. Flattening would require $8 = 2 \\cdot 96$, so it copies. `OWNDATA = False` indicates that the result views the temporary copy. It shares no memory with `a`.",
   },
 ];
+
+export const CAT_LABEL_EN: Record<Category, string> = {
+  básico: 'basic slicing',
+  avanzado: 'advanced indexing',
+  reshape: 'reshape and ravel',
+  astype: 'astype',
+  broadcast: 'broadcasting',
+};
 
 export const CAT_LABEL: Record<Category, string> = {
   básico: 'slicing básico',

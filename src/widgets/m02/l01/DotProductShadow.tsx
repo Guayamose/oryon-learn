@@ -37,7 +37,8 @@ type Mode = "ba" | "ab";
  * sobre la recta del otro y la sombra con signo. El signo cambia al cruzar los 90 grados y el valor es máximo con
  * vectores alineados; con vectores unitarios el producto es el coseno (similitud coseno).
  */
-export default function DotProductShadow() {
+export default function DotProductShadow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState<Vec2>(A0);
   const [b, setB] = useState<Vec2>(B0);
   const [mode, setMode] = useState<Mode>("ba");
@@ -177,6 +178,14 @@ export default function DotProductShadow() {
           : "Opuestos: el producto alcanza su mínimo, $-\\norm{\\vb{a}}\\norm{\\vb{b}}$.",
     };
 
+
+  if (en) {
+    if (Math.abs(deg - 90) < 0.75)
+      status = { tone: 'info', text: `Orthogonal: the shadow is zero and $\\vb{a}\\cdot\\vb{b} ${Math.abs(d) < 1e-9 ? '=' : '\\approx'} 0$.` };
+    else if (deg < 0.75 || deg > 179.25)
+      status = { tone: 'info', text: deg < 90 ? 'Aligned: the product reaches its maximum, $\\norm{\\vb{a}}\\norm{\\vb{b}}$.' : 'Opposite: the product reaches its minimum, $-\\norm{\\vb{a}}\\norm{\\vb{b}}$.' };
+  }
+
   const sym =
     mode === "ba"
       ? "\\norm{\\vb{a}}\\,(\\norm{\\vb{b}}\\cos\\theta)"
@@ -191,21 +200,22 @@ export default function DotProductShadow() {
 
   return (
     <Widget
-      hint="Arrastra las puntas de $\vb{a}$ y $\vb{b}$. Gira $\vb{b}$ alrededor del origen y vigila el signo al cruzar la frontera de 90°."
+      locale={locale}
+      hint={en ? "Drag the tips of $\\vb{a}$ and $\\vb{b}$. Rotate $\\vb{b}$ around the origin and watch the sign as it crosses the 90° boundary." : "Arrastra las puntas de $\\vb{a}$ y $\\vb{b}$. Gira $\\vb{b}$ alrededor del origen y vigila el signo al cruzar la frontera de 90°."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Sombra"
+            label={en ? "Shadow" : "Sombra"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: "ba", label: "$\\vb{b}$ sobre $\\vb{a}$" },
-              { value: "ab", label: "$\\vb{a}$ sobre $\\vb{b}$" },
+              { value: "ba", label: (en ? "$\\vb{b}$ onto $\\vb{a}$" : "$\\vb{b}$ sobre $\\vb{a}$") },
+              { value: "ab", label: (en ? "$\\vb{a}$ onto $\\vb{b}$" : "$\\vb{a}$ sobre $\\vb{b}$") },
             ]}
           />
           <Toggle
-            label="Vectores unitarios"
+            label={en ? "Unit vectors" : "Vectores unitarios"}
             checked={unit}
             onChange={setUnit}
           />
@@ -224,15 +234,15 @@ export default function DotProductShadow() {
             value={`${numU(nA, 3)}, ${numU(nB, 3)}`}
           />
           <Readout
-            label="Ángulo $\theta$"
+            label={en ? "Angle $\\theta$" : "Ángulo $\\theta$"}
             value={`${((theta * 180) / Math.PI).toFixed(1)}°`}
           />
           <Readout label="$\cos\theta$" value={numU(cos, 3)} />
           <Readout
             label={
               mode === "ba"
-                ? "Sombra de $\\vb{b}$ sobre $\\vb{a}$"
-                : "Sombra de $\\vb{a}$ sobre $\\vb{b}$"
+                ? (en ? "Shadow of $\\vb{b}$ onto $\\vb{a}$" : "Sombra de $\\vb{b}$ sobre $\\vb{a}$")
+                : (en ? "Shadow of $\\vb{a}$ onto $\\vb{b}$" : "Sombra de $\\vb{a}$ sobre $\\vb{b}$")
             }
             value={numU(shadow, 3)}
           />
@@ -258,17 +268,17 @@ export default function DotProductShadow() {
               kind: "arrow",
             },
             {
-              label: "sombra (proyección con signo)",
+              label: (en ? "shadow (signed projection)" : "sombra (proyección con signo)"),
               color: C.result,
               kind: "line",
             },
             {
-              label: "frontera $\\vb{a}\\cdot\\vb{b} = 0$",
+              label: (en ? "boundary $\\vb{a}\\cdot\\vb{b} = 0$" : "frontera $\\vb{a}\\cdot\\vb{b} = 0$"),
               color: "var(--ink-3)",
               kind: "line",
             },
             {
-              label: mode === "ba" ? "recta de $\\vb{a}$" : "recta de $\\vb{b}$",
+              label: mode === "ba" ? (en ? "line through $\\vb{a}$" : "recta de $\\vb{a}$") : (en ? "line through $\\vb{b}$" : "recta de $\\vb{b}$"),
               color: "var(--ink-3)",
               kind: "dash",
             },
@@ -280,7 +290,7 @@ export default function DotProductShadow() {
         x={view.x}
         y={view.y}
         grid="major"
-        ariaLabel="Dos vectores, la proyección de uno sobre el otro y su producto escalar"
+        ariaLabel={en ? "Two vectors, the projection of one onto the other and their dot product" : "Dos vectores, la proyección de uno sobre el otro y su producto escalar"}
       >
         {unit && (
           <Parametric
@@ -378,7 +388,7 @@ export default function DotProductShadow() {
         />
       </Plot>
       </div>
-      <CosineStrip nA={nA} nB={nB} signed={signed} />
+      <CosineStrip locale={locale} nA={nA} nB={nB} signed={signed} />
       <div style={{ overflowX: "auto" }}>
         <LiveTex
           tex={`\\begin{aligned} \\vb{a}\\cdot\\vb{b} &= ${alg} ${rel} ${num(d, dg)} \\\\ &= ${sym} = ${geo} \\approx ${num(d, dg)} \\end{aligned}`}
@@ -390,10 +400,12 @@ export default function DotProductShadow() {
 
 /** a·b en función del ángulo entre los vectores (con sus longitudes fijas): una cosinusoide con el punto actual. */
 function CosineStrip({
+  locale,
   nA,
   nB,
   signed,
 }: {
+  locale: 'es' | 'en';
   nA: number;
   nB: number;
   signed: number;
@@ -429,7 +441,7 @@ function CosineStrip({
     <div ref={ref} style={{ marginTop: 10 }}>
       <RichText
         as="div"
-        text="$\vb{a}\cdot\vb{b}$ en función del ángulo de $\vb{a}$ a $\vb{b}$, con las longitudes fijas"
+        text={locale === 'en' ? "$\\vb{a}\\cdot\\vb{b}$ as a function of the angle from $\\vb{a}$ to $\\vb{b}$, with fixed lengths" : "$\\vb{a}\\cdot\\vb{b}$ en función del ángulo de $\\vb{a}$ a $\\vb{b}$, con las longitudes fijas"}
       />
       <svg
         width={w}
@@ -437,7 +449,7 @@ function CosineStrip({
         viewBox={`0 0 ${w} ${H}`}
         style={{ display: "block", width: "100%", height: "auto" }}
         role="img"
-        aria-label="Producto escalar frente al ángulo"
+        aria-label={locale === "en" ? "Dot product versus angle" : "Producto escalar frente al ángulo"}
       >
         <path d={pos.join("")} fill={C.result} opacity={0.12} />
         {[-180, -90, 0, 90, 180].map((t) => (

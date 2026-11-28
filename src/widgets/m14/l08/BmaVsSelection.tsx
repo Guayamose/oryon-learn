@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, PointMark, Slider, Select, Toggle, Button, Readout, Callout, Legend, RichText, num, pct, r2, useNarrow, useWidth } from '@/widgets/kit';
 import { TRUTHS, DEGREES, PRIOR_SD, makePolyData, analyzePoly, mixtureAt, type Truth, type BmaAnalysis } from './lib';
@@ -31,7 +33,8 @@ interface RepResult {
   maxW: number;
 }
 
-export default function BmaVsSelection() {
+export default function BmaVsSelection({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [truth, setTruth] = useState<Truth>(INIT.truth);
   const [n, setN] = useState(INIT.n);
   const [sigma, setSigma] = useState(INIT.sigma);
@@ -97,7 +100,7 @@ export default function BmaVsSelection() {
   const bw = (W - left - 10) / DEGREES.length;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={() => {
         setTruth(INIT.truth);
         setN(INIT.n);
@@ -108,51 +111,51 @@ export default function BmaVsSelection() {
         setShowStk(false);
         setRep(null);
       }}
-      hint="Elige la función verdadera, el número de datos y el ruido. Con «Otro conjunto» generas datos nuevos. Las bandas son la media ± 1.96 desviaciones de cada predictiva; «Repetir 100 veces» promedia las métricas sobre 100 conjuntos."
+      hint={en ? "Choose the true function, number of data points and noise. “Another dataset” generates new data. Bands show mean ± 1.96 standard deviations of each predictive distribution; “Repeat 100 times” averages metrics over 100 datasets." : "Elige la función verdadera, el número de datos y el ruido. Con «Otro conjunto» generas datos nuevos. Las bandas son la media ± 1.96 desviaciones de cada predictiva; «Repetir 100 veces» promedia las métricas sobre 100 conjuntos."}
       controls={
         <>
-          <Select label="Función que genera los datos" value={truth} onChange={(v) => { setTruth(v as Truth); setRep(null); }} options={(Object.keys(TRUTHS) as Truth[]).map((k) => ({ value: k, label: TRUTHS[k].label }))} />
-          <Slider label="Datos, $n$" value={n} min={6} max={200} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Ruido (conocido), $\sigma$" value={sigma} min={0.1} max={0.5} step={0.05} onChange={setSigma} />
-          <Button onClick={() => setSeed(seed + 1)}>Otro conjunto de datos</Button>
-          <Toggle label="Mejor modelo (máxima evidencia)" checked={showBest} onChange={setShowBest} color={C_BEST} />
-          <Toggle label="Promedio bayesiano (BMA)" checked={showBma} onChange={setShowBma} color={C_BMA} />
+          <Select label={en ? "Data-generating function" : "Función que genera los datos"} value={truth} onChange={(v) => { setTruth(v as Truth); setRep(null); }} options={(Object.keys(TRUTHS) as Truth[]).map((k) => ({ value: k, label: en ? {quad:'Quadratic, degree 2: 0.2 + 0.9x − 1.8x²',quart:'Quartic, degree 4: 1.5x⁴ − 1.6x² + 0.3x',tanh:'Smooth step tanh(6x): no degree',sin:'Sine wave sin(5x): no degree'}[k] : TRUTHS[k].label }))} />
+          <Slider label={en ? "Data, $n$" : "Datos, $n$"} value={n} min={6} max={200} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Noise (known), $\\sigma$" : "Ruido (conocido), $\\sigma$"} value={sigma} min={0.1} max={0.5} step={0.05} onChange={setSigma} />
+          <Button onClick={() => setSeed(seed + 1)}>{en?'Another dataset':'Otro conjunto de datos'}</Button>
+          <Toggle label={en ? "Best model (maximum evidence)" : "Mejor modelo (máxima evidencia)"} checked={showBest} onChange={setShowBest} color={C_BEST} />
+          <Toggle label={en ? "Bayesian model average (BMA)" : "Promedio bayesiano (BMA)"} checked={showBma} onChange={setShowBma} color={C_BMA} />
           <Toggle label="Stacking (LOO)" checked={showStk} onChange={setShowStk} color={C_STK} />
         </>
       }
       readouts={
         <>
-          <Readout label="Semilla del conjunto" value={String(seed)} />
-          <Readout label="Modelo de mayor evidencia" value={`grado ${DEGREES[an.best]}: ${pct(maxW, 0)}`} color={C_BEST} emphasis />
-          <Readout label="Log densidad predictiva (prueba): mejor" value={num(an.lpd.best, 3)} color={C_BEST} />
-          <Readout label="Log densidad predictiva: BMA" value={num(an.lpd.bma, 3)} color={C_BMA} emphasis />
-          <Readout label="Log densidad predictiva: stacking" value={num(an.lpd.stack, 3)} color={C_STK} />
-          <Readout label="Cobertura de ±1.96 sd: mejor / BMA" value={`${pct(an.cover.best, 0)} / ${pct(an.cover.bma, 0)}`} />
+          <Readout label={en ? "Dataset seed" : "Semilla del conjunto"} value={String(seed)} />
+          <Readout label={en ? "Highest-evidence model" : "Modelo de mayor evidencia"} value={`${en?'degree':'grado'} ${DEGREES[an.best]}: ${pct(maxW, 0)}`} color={C_BEST} emphasis />
+          <Readout label={en ? "Predictive log density (test): best" : "Log densidad predictiva (prueba): mejor"} value={num(an.lpd.best, 3)} color={C_BEST} />
+          <Readout label={en ? "Predictive log density: BMA" : "Log densidad predictiva: BMA"} value={num(an.lpd.bma, 3)} color={C_BMA} emphasis />
+          <Readout label={en ? "Predictive log density: stacking" : "Log densidad predictiva: stacking"} value={num(an.lpd.stack, 3)} color={C_STK} />
+          <Readout label={en ? "Coverage of ±1.96 sd: best / BMA" : "Cobertura de ±1.96 sd: mejor / BMA"} value={`${pct(an.cover.best, 0)} / ${pct(an.cover.bma, 0)}`} />
           <Callout tone={outside && maxW > 0.9 ? 'warn' : 'info'}>
             <RichText
               text={
                 outside && maxW > 0.9
-                  ? `La función verdadera no está en ningún grado y el BMA ya asigna el ${pct(maxW, 0)} a uno solo. La cobertura medida para esta muestra es ${pct(an.cover.bma, 0)}; concentrarse en un modelo no demuestra que sea correcto.`
+                  ? (en ? `The true function is not in any degree and BMA already assigns ${pct(maxW, 0)} to one alone. Coverage measured for this sample is ${pct(an.cover.bma, 0)}; concentration on one model does not prove it is correct.` : `La función verdadera no está en ningún grado y el BMA ya asigna el ${pct(maxW, 0)} a uno solo. La cobertura medida para esta muestra es ${pct(an.cover.bma, 0)}; concentrarse en un modelo no demuestra que sea correcto.`)
                   : maxW < 0.6
-                    ? `La evidencia está repartida (el mejor tiene el ${pct(maxW, 0)}): elegir uno tira la incertidumbre entre modelos, el promedio la conserva.`
-                    : 'La evidencia favorece a un modelo, pero los demás aún pueden afectar a la predictiva promediada.'
+                    ? (en ? `Evidence is spread out (the best has ${pct(maxW, 0)}): choosing one discards uncertainty between models, while averaging retains it.` : `La evidencia está repartida (el mejor tiene el ${pct(maxW, 0)}): elegir uno tira la incertidumbre entre modelos, el promedio la conserva.`)
+                    : (en ? 'Evidence favors one model, but the others may still affect the averaged prediction.' : 'La evidencia favorece a un modelo, pero los demás aún pueden afectar a la predictiva promediada.')
               }
             />
           </Callout>
           {rep && rep.key === key ? (
             <Callout tone="good">
               <RichText
-                text={`Media de 100 conjuntos con estos ajustes y 150 observaciones de prueba por conjunto: log densidad predictiva mejor ${num(rep.best, 3)}, BMA ${num(rep.bma, 3)}, stacking ${num(rep.stack, 3)}. El BMA supera al mejor en el ${pct(rep.winBma, 0)} de los conjuntos; la cobertura media es ${pct(rep.coverBest, 0)} (mejor) y ${pct(rep.coverBma, 0)} (BMA); el modelo dominante pesa de media ${pct(rep.maxW, 0)}.`}
+                text={en ? `Mean over 100 datasets with these settings and 150 test observations per dataset: predictive log density best ${num(rep.best, 3)}, BMA ${num(rep.bma, 3)}, stacking ${num(rep.stack, 3)}. BMA beats the best on ${pct(rep.winBma, 0)} of datasets; mean coverage is ${pct(rep.coverBest, 0)} (best) and ${pct(rep.coverBma, 0)} (BMA); the dominant model has mean weight ${pct(rep.maxW, 0)}.` : `Media de 100 conjuntos con estos ajustes y 150 observaciones de prueba por conjunto: log densidad predictiva mejor ${num(rep.best, 3)}, BMA ${num(rep.bma, 3)}, stacking ${num(rep.stack, 3)}. El BMA supera al mejor en el ${pct(rep.winBma, 0)} de los conjuntos; la cobertura media es ${pct(rep.coverBest, 0)} (mejor) y ${pct(rep.coverBma, 0)} (BMA); el modelo dominante pesa de media ${pct(rep.maxW, 0)}.`}
               />
             </Callout>
           ) : (
-            <Button onClick={runRep}>Repetir 100 veces</Button>
+            <Button onClick={runRep}>{en?'Repeat 100 times':'Repetir 100 veces'}</Button>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <Plot x={XR} y={[-2.2, 2.2]} equal={false} height={narrow ? 260 : 340} grid="major" xStep={0.5} yStep={1} xLabel="x" yLabel="y" ariaLabel="Datos, función verdadera y predictivas del mejor modelo, del promedio bayesiano y del stacking">
+        <Plot x={XR} y={[-2.2, 2.2]} equal={false} height={narrow ? 260 : 340} grid="major" xStep={0.5} yStep={1} xLabel="x" yLabel="y" ariaLabel={en ? "Data, true function and predictions of best model, Bayesian average and stacking" : "Datos, función verdadera y predictivas del mejor modelo, del promedio bayesiano y del stacking"}>
           {showBest && <Polygon points={grid.best.poly} fill={C_BEST} fillOpacity={0.14} />}
           {showBma && <Polygon points={grid.bma.poly} fill={C_BMA} fillOpacity={0.16} />}
           {showStk && <Polygon points={grid.stack.poly} fill={C_STK} fillOpacity={0.14} />}
@@ -166,17 +169,17 @@ export default function BmaVsSelection() {
         </Plot>
         <Legend
           items={[
-            { label: 'datos', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'función verdadera', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'mejor modelo ± 1.96 sd', color: C_BEST, kind: 'line' },
+            { label: (en ? "data" : "datos"), color: 'var(--viz-1)', kind: 'dot' },
+            { label: (en ? "true function" : "función verdadera"), color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "best model ± 1.96 sd" : "mejor modelo ± 1.96 sd"), color: C_BEST, kind: 'line' },
             { label: 'BMA ± 1.96 sd', color: C_BMA, kind: 'line' },
             { label: 'stacking ± 1.96 sd', color: C_STK, kind: 'line' },
           ]}
         />
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-          <RichText text={`Peso de cada grado: probabilidad posterior (prior uniforme, prior de pesos $N(0, ${PRIOR_SD}^2)$) y stacking`} />
+          <RichText text={en ? `Weight of each degree: posterior probability (uniform model prior, weight prior $N(0, ${PRIOR_SD}^2)$) and stacking` : `Peso de cada grado: probabilidad posterior (prior uniforme, prior de pesos $N(0, ${PRIOR_SD}^2)$) y stacking`} />
         </div>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Probabilidades posteriores y pesos de stacking por grado">
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Posterior probabilities and stacking weights by degree" : "Probabilidades posteriores y pesos de stacking por grado"}>
           <line x1={left} y1={72} x2={W - 6} y2={72} stroke="var(--line-strong)" />
           {[0, 0.5, 1].map((v) => (
             <text key={v} x={left - 6} y={r2(72 - v * 60 + 3.5)} textAnchor="end" fontSize={10} style={{ ...nodeFont, fill: 'var(--ink-3)', fontWeight: 500 }}>
@@ -192,7 +195,7 @@ export default function BmaVsSelection() {
                 <rect x={r2(x0 + bw * 0.14)} y={r2(72 - h1)} width={r2(bw * 0.34)} height={r2(Math.max(h1, 0.5))} fill={C_BMA} opacity={0.9} />
                 <rect x={r2(x0 + bw * 0.5)} y={r2(72 - h2)} width={r2(bw * 0.34)} height={r2(Math.max(h2, 0.5))} fill={C_STK} opacity={0.9} />
                 <text x={r2(x0 + bw / 2)} y={86} textAnchor="middle" fontSize={11} style={{ ...nodeFont, fill: k === an.best ? 'var(--ink)' : 'var(--ink-2)' }}>
-                  {`grado ${d}`}
+                  {`${en?'degree':'grado'} ${d}`}
                 </text>
               </g>
             );
@@ -200,8 +203,8 @@ export default function BmaVsSelection() {
         </svg>
         <Legend
           items={[
-            { label: 'probabilidad posterior (BMA)', color: C_BMA, kind: 'area' },
-            { label: 'peso de stacking', color: C_STK, kind: 'area' },
+            { label: (en ? "posterior probability (BMA)" : "probabilidad posterior (BMA)"), color: C_BMA, kind: 'area' },
+            { label: (en ? "stacking weight" : "peso de stacking"), color: C_STK, kind: 'area' },
           ]}
         />
       </div>

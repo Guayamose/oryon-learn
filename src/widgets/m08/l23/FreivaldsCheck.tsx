@@ -54,7 +54,7 @@ function Bracket({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function MatView({ M, err, onCell }: { M: Mat; err?: Record<string, number>; onCell?: (i: number, j: number) => void }) {
+function MatView({ M, err, onCell, en = false }: { M: Mat; err?: Record<string, number>; onCell?: (i: number, j: number) => void; en?: boolean }) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: `repeat(${N}, 34px)`, gap: 2 }}>
       {M.map((row, i) =>
@@ -69,7 +69,7 @@ function MatView({ M, err, onCell }: { M: Mat; err?: Record<string, number>; onC
           });
           const txt = String(x).replace('-', '−');
           return onCell ? (
-            <button key={`${i}-${j}`} type="button" style={st} onClick={() => onCell(i, j)} aria-label={`entrada ${i + 1},${j + 1} de C: ${x}`}>
+            <button key={`${i}-${j}`} type="button" style={st} onClick={() => onCell(i, j)} aria-label={en ? `entry ${i + 1},${j + 1} of C: ${x}` : `entrada ${i + 1},${j + 1} de C: ${x}`}>
               {txt}
             </button>
           ) : (
@@ -83,7 +83,7 @@ function MatView({ M, err, onCell }: { M: Mat; err?: Record<string, number>; onC
   );
 }
 
-function VecView({ v, mark, onCell }: { v: number[]; mark?: boolean[]; onCell?: (i: number) => void }) {
+function VecView({ v, mark, onCell, en = false }: { v: number[]; mark?: boolean[]; onCell?: (i: number) => void; en?: boolean }) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '34px', gap: 2 }}>
       {v.map((x, i) => {
@@ -96,7 +96,7 @@ function VecView({ v, mark, onCell }: { v: number[]; mark?: boolean[]; onCell?: 
         });
         const txt = String(x).replace('-', '−');
         return onCell ? (
-          <button key={i} type="button" style={st} onClick={() => onCell(i)} aria-label={`componente ${i + 1} de r`}>
+          <button key={i} type="button" style={st} onClick={() => onCell(i)} aria-label={en ? `component ${i + 1} of r` : `componente ${i + 1} de r`}>
             {txt}
           </button>
         ) : (
@@ -111,7 +111,8 @@ function VecView({ v, mark, onCell }: { v: number[]; mark?: boolean[]; onCell?: 
 
 const Op = ({ children }: { children: ReactNode }) => <div style={{ alignSelf: 'center', paddingTop: 22, color: 'var(--ink-2)', fontSize: 16 }}>{children}</div>;
 
-export default function FreivaldsCheck() {
+export default function FreivaldsCheck({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const { A, B } = useMemo(makeAB, []);
   const AB = useMemo(() => mul(A, B), [A, B]);
   const [preset, setPreset] = useState<ErrPreset>('one');
@@ -189,6 +190,7 @@ export default function FreivaldsCheck() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPreset('one');
         setE(ERR_PRESETS.one.E);
@@ -196,10 +198,10 @@ export default function FreivaldsCheck() {
         setR([1, 1, 0, 0]);
         setStreak([]);
       }}
-      hint="Haz clic en una entrada de $\mat{C}$ para estropearla (+1, −1, nada) y en las de $\vb{r}$ para cambiarlas, o sortea $\vb{r}$. La rejilla muestra qué vectores ven el error."
+      hint={en ? 'Click an entry of $\\mat{C}$ to alter it (+1, −1, unchanged), and entries of $\\vb{r}$ to change them, or draw $\\vb{r}$. The grid shows which vectors detect the error.' : 'Haz clic en una entrada de $\\mat{C}$ para estropearla (+1, −1, nada) y en las de $\\vb{r}$ para cambiarlas, o sortea $\\vb{r}$. La rejilla muestra qué vectores ven el error.'}
       controls={
         <>
-          <ControlGroup title="Errores en C">
+          <ControlGroup title={en ? 'Errors in C' : 'Errores en C'}>
             <Segmented
               value={preset}
               onChange={(v) => {
@@ -207,12 +209,12 @@ export default function FreivaldsCheck() {
                 setE(ERR_PRESETS[v].E);
                 setStreak([]);
               }}
-              options={(Object.keys(ERR_PRESETS) as ErrPreset[]).map((key) => ({ value: key, label: ERR_PRESETS[key].label }))}
+              options={(Object.keys(ERR_PRESETS) as ErrPreset[]).map((key) => ({ value: key, label: en ? ({ one: 'One error', cancel: 'Two that cancel', row: 'Entire row', none: 'No error' } as Record<ErrPreset, string>)[key] : ERR_PRESETS[key].label }))}
             />
           </ControlGroup>
-          <ControlGroup title="Vector aleatorio">
+          <ControlGroup title={en ? 'Random vector' : 'Vector aleatorio'}>
             <Segmented
-              label="Entradas de $\vb{r}$"
+              label={en ? 'Entries of $\\vb{r}$' : 'Entradas de $\\vb{r}$'}
               value={q}
               onChange={(v) => {
                 setQ(v);
@@ -226,10 +228,10 @@ export default function FreivaldsCheck() {
             />
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button variant="primary" onClick={drawOnce}>
-                Sortear r
+                {en ? 'Draw r' : 'Sortear r'}
               </Button>
               <Button onClick={untilDetect} disabled={!hasErr}>
-                Hasta detectar
+                {en ? 'Until detected' : 'Hasta detectar'}
               </Button>
             </div>
           </ControlGroup>
@@ -237,12 +239,12 @@ export default function FreivaldsCheck() {
       }
       readouts={
         <>
-          <Readout label="$\vb{r}$ que detectan" value={`${grp(all.cnt)} / ${grp(all.total)} (${fx(100 * (all.cnt / all.total), 0)} %)`} emphasis />
-          <Readout label="No detectar, un intento" value={`${fx(miss, 3)} (≤ ${q === '2' ? '1/2' : '1/10'})`} />
-          {k > 1 && hasErr && <Readout label={`No detectar, ${k} intentos`} value={sciTex(miss ** k, 2)} tex />}
+          <Readout label={en ? '$\\vb{r}$ that detect' : '$\\vb{r}$ que detectan'} value={`${grp(all.cnt)} / ${grp(all.total)} (${fx(100 * (all.cnt / all.total), 0)} %)`} emphasis />
+          <Readout label={en ? 'Miss, one attempt' : 'No detectar, un intento'} value={`${fx(miss, 3)} (≤ ${q === '2' ? '1/2' : '1/10'})`} />
+          {k > 1 && hasErr && <Readout label={en ? `Miss, ${k} attempts` : `No detectar, ${k} intentos`} value={sciTex(miss ** k, 2)} tex />}
           {streak.length > 0 && (
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center', fontSize: 12, color: 'var(--ink-2)' }}>
-              <span>Intentos:</span>
+              <span>{en ? 'Attempts:' : 'Intentos:'}</span>
               {streak.map((d, i) => (
                 <span key={i} style={{ width: 18, height: 18, borderRadius: 9, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: 'var(--surface)', background: d ? C_OK : 'var(--ink-3)' }}>
                   {d ? '✓' : '·'}
@@ -251,7 +253,7 @@ export default function FreivaldsCheck() {
             </div>
           )}
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? (!hasErr ? 'With no errors, $\\mat{A}(\\mat{B}\\vb{r}) = \\mat{C}\\vb{r}$ for every $\\vb{r}$: Freivalds never gives a false positive.' : detects ? 'Detected: $\\mat{A}(\\mat{B}\\vb{r}) \\ne \\mat{C}\\vb{r}$, so certainly $\\mat{C} \\ne \\mat{A}\\mat{B}$.' : 'This $\\vb{r}$ does not detect the error: both columns agree even though $\\mat{C} \\ne \\mat{A}\\mat{B}$. Try another.') : status.text} />
           </Callout>
         </>
       }
@@ -264,13 +266,13 @@ export default function FreivaldsCheck() {
           <Bracket label="$\mat{B}$">
             <MatView M={B} />
           </Bracket>
-          <Bracket label="$\mat{C}$ afirmado (clic)">
-            <MatView M={C} err={E} onCell={clickC} />
+          <Bracket label={en ? 'Claimed $\\mat{C}$ (click)' : '$\\mat{C}$ afirmado (clic)'}>
+            <MatView M={C} err={E} onCell={clickC} en={en} />
           </Bracket>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 0.45rem', justifyContent: 'center', marginTop: '0.8rem' }}>
           <Bracket label="$\vb{r}$">
-            <VecView v={r} onCell={(i) => { setR(r.map((x, j) => (j === i ? (x + 1) % qq : x))); }} />
+            <VecView v={r} en={en} onCell={(i) => { setR(r.map((x, j) => (j === i ? (x + 1) % qq : x))); }} />
           </Bracket>
           <Op>→</Op>
           <Bracket label="$\mat{B}\vb{r}$">
@@ -288,7 +290,7 @@ export default function FreivaldsCheck() {
         {q === '2' && (
           <div style={{ marginTop: '0.9rem' }}>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.1rem' }}>
-              <RichText text="Los 16 vectores $\vb{r} \in \{0,1\}^4$: en color, los que detectan el error" />
+              <RichText text={en ? 'The 16 vectors $\\vb{r} \\in \\{0,1\\}^4$: colored vectors detect the error' : 'Los 16 vectores $\\vb{r} \\in \\{0,1\\}^4$: en color, los que detectan el error'} />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, minmax(0, 1fr))', gap: 4, maxWidth: 420 }}>
               {all.det.map((d, idx) => {
@@ -321,7 +323,7 @@ export default function FreivaldsCheck() {
           </div>
         )}
         <div style={{ marginTop: '0.9rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
-          <RichText text="Coste de una prueba: $3n^2$ productos frente a los $n^3$ de recalcular $\mat{A}\mat{B}$. Con $n = 4096$, $5.0\times 10^{7}$ frente a $6.9\times 10^{10}$." />
+          <RichText text={en ? 'Cost of one test: $3n^2$ products versus $n^3$ to recompute $\\mat{A}\\mat{B}$. With $n = 4096$, $5.0\\times 10^{7}$ versus $6.9\\times 10^{10}$.' : 'Coste de una prueba: $3n^2$ productos frente a los $n^3$ de recalcular $\\mat{A}\\mat{B}$. Con $n = 4096$, $5.0\\times 10^{7}$ frente a $6.9\\times 10^{10}$.'} />
         </div>
       </div>
     </Widget>

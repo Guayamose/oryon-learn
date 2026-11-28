@@ -78,7 +78,8 @@ function useDepthTween(target: Map<number, number>, dur = 420): Map<number, numb
 
 const INITIAL_N = 11;
 
-export default function RotationPlayground() {
+export default function RotationPlayground({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('cadena');
   const [n, setN] = useState(INITIAL_N);
   const [seed, setSeed] = useState(7);
@@ -174,13 +175,13 @@ export default function RotationPlayground() {
 
   const reached = h === hMin;
   const msg = (() => {
-    if (!st.last) return 'Haz clic en un nodo para rotar su arista con el padre: el nodo sube y el padre baja al lado contrario. Observa que ningún nodo se mueve en horizontal.';
+    if (!st.last) return en ? 'Click a node to rotate its edge with its parent: the node rises and the parent moves down to the opposite side. Notice that no node moves horizontally.' : 'Haz clic en un nodo para rotar su arista con el padre: el nodo sube y el padre baja al lado contrario. Observa que ningún nodo se mueve en horizontal.';
     const l = st.last;
     const x = findNode(tree, l.x);
     const p = findNode(tree, l.parent);
     if (!x || !p) return '';
-    const mid = l.mid === null ? 'un subárbol vacío' : `el subárbol de raíz ${l.mid}`;
-    return `Rotación a la ${l.dir === 'right' ? 'derecha' : 'izquierda'}: ${x.key} sube y ${p.key} baja a su ${l.dir === 'right' ? 'derecha' : 'izquierda'}. ${mid[0].toUpperCase()}${mid.slice(1)} (en naranja) ha pasado de colgar de ${x.key} a colgar de ${p.key}; es lo único que cambia de padre.`;
+    const mid = l.mid === null ? (en ? 'an empty subtree' : 'un subárbol vacío') : (en ? `the subtree rooted at ${l.mid}` : `el subárbol de raíz ${l.mid}`);
+    return en ? `Rotation to the ${l.dir}: ${x.key} rises and ${p.key} moves down to its ${l.dir}. ${mid[0].toUpperCase()}${mid.slice(1)} (in orange) moved from ${x.key} to ${p.key}; it is the only subtree that changes parent.` : `Rotación a la ${l.dir === 'right' ? 'derecha' : 'izquierda'}: ${x.key} sube y ${p.key} baja a su ${l.dir === 'right' ? 'derecha' : 'izquierda'}. ${mid[0].toUpperCase()}${mid.slice(1)} (en naranja) ha pasado de colgar de ${x.key} a colgar de ${p.key}; es lo único que cambia de padre.`;
   })();
 
   const busy = auto.length > 0;
@@ -188,30 +189,31 @@ export default function RotationPlayground() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPreset('cadena');
         setN(INITIAL_N);
         setSeed(7);
         reload('cadena', INITIAL_N, 7);
       }}
-      hint="Haz clic en un nodo para subirlo sobre su padre. Intenta bajar la altura de la cadena a la mínima con las menos rotaciones posibles, y compara con «Equilibrar» (Day, Stout y Warren)."
+      hint={en ? "Click a node to raise it above its parent. Try to bring the chain down to minimum height with as few rotations as possible, and compare with “Balance” (Day, Stout and Warren)." : "Haz clic en un nodo para subirlo sobre su padre. Intenta bajar la altura de la cadena a la mínima con las menos rotaciones posibles, y compara con «Equilibrar» (Day, Stout y Warren)."}
       controls={
         <>
           <Segmented<Preset>
-            label="Árbol de partida"
+            label={en ? "Starting tree" : "Árbol de partida"}
             value={preset}
             onChange={(p) => {
               setPreset(p);
               reload(p, n, seed);
             }}
             options={[
-              { value: 'cadena', label: 'Cadena' },
-              { value: 'aleatorio', label: 'Azar' },
-              { value: 'perfecto', label: 'Perfecto' },
+              { value: 'cadena', label: en ? 'Chain' : 'Cadena' },
+              { value: 'aleatorio', label: en ? 'Random' : 'Azar' },
+              { value: 'perfecto', label: en ? 'Perfect' : 'Perfecto' },
             ]}
           />
           <Slider
-            label="Número de claves"
+            label={en ? "Number of keys" : "Número de claves"}
             value={n}
             min={5}
             max={15}
@@ -231,32 +233,32 @@ export default function RotationPlayground() {
                 reload('aleatorio', n, s);
               }}
             >
-              Otro orden de inserción
+              {en ? 'Another insertion order' : 'Otro orden de inserción'}
             </Button>
           )}
-          <Toggle label="Mostrar factores de equilibrio" checked={showBf} onChange={setShowBf} color="var(--viz-2)" />
+          <Toggle label={en ? "Show balance factors" : "Mostrar factores de equilibrio"} checked={showBf} onChange={setShowBf} color="var(--viz-2)" />
           <Button variant="primary" onClick={() => setAuto(dswSequence(tree))} disabled={busy || dsw === 0}>
-            Equilibrar (Day, Stout, Warren)
+            {en ? 'Balance (Day, Stout, Warren)' : 'Equilibrar (Day, Stout, Warren)'}
           </Button>
           <Button onClick={busy ? () => setAuto([]) : undo} disabled={!st.hist.length && !busy}>
-            {busy ? 'Parar' : 'Deshacer'}
+            {busy ? (en ? 'Stop' : 'Parar') : (en ? 'Undo' : 'Deshacer')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Altura $h$ (aristas)" value={String(h)} color="var(--viz-1)" emphasis />
-          <Readout label="Altura mínima posible" value={String(hMin)} />
-          <Readout label="Rotaciones hechas" value={String(st.rots)} color="var(--viz-2)" />
-          <Readout label="Day, Stout, Warren desde el árbol inicial" value={`${dswFromStart} rotaciones`} />
-          <Readout label="AVL insertando 1..n en orden" value={`${avl.rotations} rotaciones`} />
-          <Readout label="Nodos que violan el equilibrio AVL" value={String(violations)} color={violations ? 'var(--viz-8)' : undefined} />
-          <Readout label="Orden simétrico" value={orderOk ? 'intacto' : 'ROTO'} />
+          <Readout label={en ? "Height $h$ (edges)" : "Altura $h$ (aristas)"} value={String(h)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Minimum possible height" : "Altura mínima posible"} value={String(hMin)} />
+          <Readout label={en ? "Rotations performed" : "Rotaciones hechas"} value={String(st.rots)} color="var(--viz-2)" />
+          <Readout label={en ? "Day, Stout, Warren from the initial tree" : "Day, Stout, Warren desde el árbol inicial"} value={`${dswFromStart} ${en ? 'rotations' : 'rotaciones'}`} />
+          <Readout label={en ? "AVL inserting 1..n in order" : "AVL insertando 1..n en orden"} value={`${avl.rotations} ${en ? 'rotations' : 'rotaciones'}`} />
+          <Readout label={en ? "Nodes violating AVL balance" : "Nodos que violan el equilibrio AVL"} value={String(violations)} color={violations ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "In-order traversal" : "Orden simétrico"} value={orderOk ? (en ? 'intact' : 'intacto') : (en ? 'BROKEN' : 'ROTO')} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Árbol binario de búsqueda cuyos nodos solo se mueven en vertical al rotar" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Binary search tree whose nodes move only vertically during rotations" : "Árbol binario de búsqueda cuyos nodos solo se mueven en vertical al rotar"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* guías verticales hacia el orden simétrico */}
           {nodes.map((x) => {
             const cx = colX(lay.get(x.id)?.rank ?? 0);
@@ -295,7 +297,7 @@ export default function RotationPlayground() {
                 onClick={() => !busy && rotate(x.id)}
                 style={{ cursor: isRoot || busy ? 'default' : 'pointer' }}
                 role="button"
-                aria-label={isRoot ? `Nodo ${x.key}, la raíz` : `Rotar el nodo ${x.key} sobre su padre`}
+                aria-label={isRoot ? (en ? `Node ${x.key}, the root` : `Nodo ${x.key}, la raíz`) : (en ? `Rotate node ${x.key} above its parent` : `Rotar el nodo ${x.key} sobre su padre`)}
               >
                 <circle
                   cx={cx}
@@ -318,7 +320,7 @@ export default function RotationPlayground() {
           })}
           {/* orden simétrico */}
           <text x={m.l} y={px(stripTop - 4)} style={{ font: '600 0.72rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Orden simétrico (nunca cambia)
+            {en ? 'In-order traversal (never changes)' : 'Orden simétrico (nunca cambia)'}
           </text>
           {order.map((k, i) => {
             const cw = plotW / Math.max(nn, 1);
@@ -335,14 +337,14 @@ export default function RotationPlayground() {
         </svg>
         <Legend
           items={[
-            { label: 'nodo que acaba de subir', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'subárbol que cambia de padre', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'factor de equilibrio fuera de $\\{-1, 0, 1\\}$', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'node that just rose' : 'nodo que acaba de subir', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'subtree that changes parent' : 'subárbol que cambia de padre', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'balance factor outside $\\{-1, 0, 1\\}$' : 'factor de equilibrio fuera de $\\{-1, 0, 1\\}$', color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.45rem', minHeight: '3.1em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={msg} />
-          {reached && nn > 2 && <span style={{ color: 'var(--ink-3)' }}>{` Altura mínima alcanzada (${hMin}) con ${st.rots} rotaciones.`}</span>}
+          {reached && nn > 2 && <span style={{ color: 'var(--ink-3)' }}>{en ? ` Minimum height reached (${hMin}) with ${st.rots} rotations.` : ` Altura mínima alcanzada (${hMin}) con ${st.rots} rotaciones.`}</span>}
         </div>
       </div>
     </Widget>

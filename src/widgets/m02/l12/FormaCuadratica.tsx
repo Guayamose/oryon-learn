@@ -39,12 +39,13 @@ const LEVELS = [...LEVELS_POS.map((l) => -l).reverse(), ...LEVELS_POS];
  * Interactivo de m02-l12: curvas de nivel de xᵀAx, ejes principales dados por los autovectores, semiejes 1/√λ y
  * transición elipse → canal → hipérbola al cambiar el signo de un autovalor.
  */
-export default function FormaCuadratica() {
+export default function FormaCuadratica({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState(DEF.a);
   const [b, setB] = useState(DEF.b);
   const [c, setC] = useState(DEF.c);
@@ -94,34 +95,35 @@ function Inner() {
   };
 
   const shapeText: Record<string, string> = {
-    'definida positiva': 'Definida positiva: todas las curvas de nivel positivas son elipses y no hay niveles negativos.',
-    'definida negativa': 'Definida negativa: elipses en los niveles negativos.',
-    'semidefinida positiva': 'Semidefinida: un autovalor es cero. Las curvas de nivel son pares de rectas paralelas a la recta nula (un canal).',
-    'semidefinida negativa': 'Semidefinida negativa: canal invertido, rectas paralelas a la recta nula.',
-    indefinida: 'Indefinida: hipérbolas, con niveles positivos y negativos separados por dos rectas donde $q = 0$.',
-    nula: 'La forma es idénticamente cero.',
+    'definida positiva': (en ? 'Positive definite: all positive level curves are ellipses, and there are no negative levels.' : 'Definida positiva: todas las curvas de nivel positivas son elipses y no hay niveles negativos.'),
+    'definida negativa': (en ? 'Negative definite: ellipses at negative levels.' : 'Definida negativa: elipses en los niveles negativos.'),
+    'semidefinida positiva': (en ? 'Semidefinite: one eigenvalue is zero. Level curves are pairs of lines parallel to the null line (a channel).' : 'Semidefinida: un autovalor es cero. Las curvas de nivel son pares de rectas paralelas a la recta nula (un canal).'),
+    'semidefinida negativa': (en ? 'Negative semidefinite: inverted channel, lines parallel to the null line.' : 'Semidefinida negativa: canal invertido, rectas paralelas a la recta nula.'),
+    indefinida: (en ? 'Indefinite: hyperbolas, with positive and negative levels separated by two lines where $q = 0$.' : 'Indefinida: hipérbolas, con niveles positivos y negativos separados por dos rectas donde $q = 0$.'),
+    nula: (en ? 'The form is identically zero.' : 'La forma es idénticamente cero.'),
   };
 
   return (
     <Widget
-      hint="Mueve $a$, $b$ y $c$ o usa los ejemplos. Lleva $c$ hacia abajo despacio: un autovalor cruza el cero y la elipse se abre."
+      locale={locale}
+      hint={en ? "Move $a$, $b$, and $c$ or use the examples. Slowly lower $c$: an eigenvalue crosses zero and the ellipse opens." : "Mueve $a$, $b$ y $c$ o usa los ejemplos. Lleva $c$ hacia abajo despacio: un autovalor cruza el cero y la elipse se abre."}
       onReset={() => {
         preset(DEF.a, DEF.b, DEF.c);
         setEigenView(false);
       }}
       controls={
         <>
-          <ControlGroup title="Entradas de la matriz simétrica">
+          <ControlGroup title={en ? "Entries of the symmetric matrix" : "Entradas de la matriz simétrica"}>
             <Slider label="$a$" value={a} min={-3} max={3} step={0.05} onChange={setA} />
             <Slider label="$b$" value={b} min={-3} max={3} step={0.05} onChange={setB} />
             <Slider label="$c$" value={c} min={-3} max={3} step={0.05} onChange={setC} />
           </ControlGroup>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <Button onClick={() => preset(DEF.a, DEF.b, DEF.c)}>Cuenco</Button>
-            <Button onClick={() => preset(1, 1, 1)}>Canal</Button>
-            <Button onClick={() => preset(0.5, 1.5, -0.5)}>Silla</Button>
+            <Button onClick={() => preset(DEF.a, DEF.b, DEF.c)}>{en ? "Bowl" : "Cuenco"}</Button>
+            <Button onClick={() => preset(1, 1, 1)}>{en ? "Channel" : "Canal"}</Button>
+            <Button onClick={() => preset(0.5, 1.5, -0.5)}>{en ? "Saddle" : "Silla"}</Button>
           </div>
-          <Toggle label="Girar a los ejes propios" checked={eigenView} onChange={setEigenView} />
+          <Toggle label={en ? "Rotate to the eigenaxes" : "Girar a los ejes propios"} checked={eigenView} onChange={setEigenView} />
         </>
       }
       readouts={
@@ -130,8 +132,8 @@ function Inner() {
           <LiveTex tex={`\\phantom{q} = ${tx(e.l1)}\\,y_1^2 ${e.l2 < 0 ? '-' : '+'} ${tx(Math.abs(e.l2))}\\,y_2^2`} />
           <Readout label="$\lambda_1$" value={fmt(e.l1, 3)} color="var(--viz-2)" />
           <Readout label="$\lambda_2$" value={fmt(e.l2, 3)} color="var(--viz-3)" />
-          <Readout label="Semiejes $1/\sqrt{\abs{\lambda_i}}$" value={`${Number.isFinite(s1) ? fmt(s1, 2) : '∞'}, ${Number.isFinite(s2) ? fmt(s2, 2) : '∞'}`} />
-          <Readout label="Inercia $(n_+, n_-, n_0)$" value={`(${inr.pos}, ${inr.neg}, ${inr.zero})`} emphasis />
+          <Readout label={en ? "Semiaxes $1/\\sqrt{\\abs{\\lambda_i}}$" : "Semiejes $1/\\sqrt{\\abs{\\lambda_i}}$"} value={`${Number.isFinite(s1) ? fmt(s1, 2) : '∞'}, ${Number.isFinite(s2) ? fmt(s2, 2) : '∞'}`} />
+          <Readout label={en ? "Inertia $(n_+, n_-, n_0)$" : "Inercia $(n_+, n_-, n_0)$"} value={`(${inr.pos}, ${inr.neg}, ${inr.zero})`} emphasis />
           <Callout tone={inr.kind === 'indefinida' ? 'warn' : inr.zero > 0 ? 'info' : 'good'}>
             <RichText text={shapeText[inr.kind]} />
           </Callout>
@@ -145,12 +147,12 @@ function Inner() {
               { label: '$q > 0$', color: 'var(--div-pos)', kind: 'line' },
               { label: '$q < 0$', color: 'var(--div-neg)', kind: 'line' },
               { label: '$q = 0$', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'eje de $\\lambda_1$', color: 'var(--viz-2)', kind: 'arrow' },
-              { label: 'eje de $\\lambda_2$', color: 'var(--viz-3)', kind: 'arrow' },
+              { label: (en ? 'axis of $\\lambda_1$' : 'eje de $\\lambda_1$'), color: 'var(--viz-2)', kind: 'arrow' },
+              { label: (en ? 'axis of $\\lambda_2$' : 'eje de $\\lambda_2$'), color: 'var(--viz-3)', kind: 'arrow' },
             ]}
           />
         </div>
-        <Plot x={[-ext, ext]} y={[-ext, ext]} height={narrow ? 340 : 430} xStep={1} yStep={1} ticks={!narrow} grid="major" ariaLabel="Curvas de nivel de la forma cuadrática">
+        <Plot x={[-ext, ext]} y={[-ext, ext]} height={narrow ? 340 : 430} xStep={1} yStep={1} ticks={!narrow} grid="major" ariaLabel={en ? "Level curves of the quadratic form" : "Curvas de nivel de la forma cuadrática"}>
           <HeatmapImage f={f} color={heat} resolution={narrow ? 90 : 130} opacity={0.75} />
           <Contours f={f} levels={LEVELS} color={levelColor} width={1.1} resolution={110} />
           <Contours f={f} levels={[-1, 1]} color={levelColor} width={2.6} resolution={140} />

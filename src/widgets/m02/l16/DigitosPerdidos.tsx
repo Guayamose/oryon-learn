@@ -96,7 +96,8 @@ function computeRuns(family: Family, method: Method): Run[] {
 }
 
 /** Interactivo de m02-l16: dígitos correctos frente a log₁₀ κ en float64 y float32, con LU o ecuaciones normales. */
-export default function DigitosPerdidos() {
+export default function DigitosPerdidos({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [family, setFamily] = useState<Family>('hilbert');
   const [method, setMethod] = useState<Method>('lu');
   const [sel, setSel] = useState(8);
@@ -112,9 +113,9 @@ export default function DigitosPerdidos() {
   const xMax = isH ? 21 : 17.5;
 
   const legend: LegendItem[] = [
-    { label: 'float64 (doble)', color: C64, kind: 'dot' },
-    { label: 'float32 (simple)', color: C32, kind: 'dot' },
-    { label: `predicción $-\\log_{10} u - ${slope === 2 ? '2' : ''}\\log_{10}\\kappa$`, color: 'var(--ink-3)', kind: 'dash' },
+    { label: (en ? 'float64 (double)' : 'float64 (doble)'), color: C64, kind: 'dot' },
+    { label: (en ? 'float32 (single)' : 'float32 (simple)'), color: C32, kind: 'dot' },
+    { label: (en ? `prediction $-\\log_{10} u - ${slope === 2 ? '2' : ''}\\log_{10}\\kappa$` : `predicción $-\\log_{10} u - ${slope === 2 ? '2' : ''}\\log_{10}\\kappa$`), color: 'var(--ink-3)', kind: 'dash' },
   ];
 
   const changeFamily = (f: Family) => {
@@ -124,8 +125,9 @@ export default function DigitosPerdidos() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Elige la familia de matrices y el método, y mueve el deslizador para ver la solución calculada con sus cifras correctas resaltadas."
+      hint={en ? "Choose the matrix family and method, then move the slider to see the computed solution with correct digits highlighted." : "Elige la familia de matrices y el método, y mueve el deslizador para ver la solución calculada con sus cifras correctas resaltadas."}
       onReset={() => {
         setFamily('hilbert');
         setMethod('lu');
@@ -135,10 +137,10 @@ export default function DigitosPerdidos() {
       }}
       controls={
         <>
-          <Segmented label="Matrices" value={family} onChange={changeFamily} options={[{ value: 'hilbert', label: 'Hilbert $\\mat{H}_n$' }, { value: 'random', label: 'Aleatorias con $\\kappa$ fijado' }]} />
-          <Segmented label="Método" value={method} onChange={setMethod} options={[{ value: 'lu', label: 'LU con pivoteo' }, { value: 'normal', label: 'Ecuaciones normales' }]} />
+          <Segmented label="Matrices" value={family} onChange={changeFamily} options={[{ value: 'hilbert', label: 'Hilbert $\\mat{H}_n$' }, { value: 'random', label: (en ? 'Random with fixed $\\kappa$' : 'Aleatorias con $\\kappa$ fijado') }]} />
+          <Segmented label={en ? "Method" : "Método"} value={method} onChange={setMethod} options={[{ value: 'lu', label: (en ? 'LU with pivoting' : 'LU con pivoteo') }, { value: 'normal', label: (en ? 'Normal equations' : 'Ecuaciones normales') }]} />
           {isH ? (
-            <Slider label="Tamaño $n$" value={sel} min={2} max={14} step={1} onChange={setSel} format={(v) => String(v)} />
+            <Slider label={en ? "Size $n$" : "Tamaño $n$"} value={sel} min={2} max={14} step={1} onChange={setSel} format={(v) => String(v)} />
           ) : (
             <Slider label="$\log_{10}\kappa(\mat{A})$" value={sel} min={0} max={17} step={0.5} onChange={setSel} format={(v) => v.toFixed(1)} />
           )}
@@ -151,16 +153,16 @@ export default function DigitosPerdidos() {
       readouts={
         <>
           <Readout label={isH ? `$\\kappa_2(\\mat{H}_{${selRun.key}})$` : '$\\kappa_2(\\mat{A})$'} value={sci(selRun.kappa, 2)} emphasis />
-          <Readout label="float64: predichos / obtenidos" value={`${nf(pred64, 1)} / ${selRun.d64 >= DMAX ? '≥ 16' : nf(selRun.d64, 1)}`} color={C64} />
-          <Readout label="float32: predichos / obtenidos" value={`${nf(pred32, 1)} / ${selRun.d32 >= DMAX ? '≥ 16' : nf(selRun.d32, 1)}`} color={C32} />
+          <Readout label={en ? "float64: predicted / obtained" : "float64: predichos / obtenidos"} value={`${nf(pred64, 1)} / ${selRun.d64 >= DMAX ? '≥ 16' : nf(selRun.d64, 1)}`} color={C64} />
+          <Readout label={en ? "float32: predicted / obtained" : "float32: predichos / obtenidos"} value={`${nf(pred32, 1)} / ${selRun.d32 >= DMAX ? '≥ 16' : nf(selRun.d32, 1)}`} color={C32} />
           <Callout tone={selRun.d64 < 1 ? 'warn' : 'info'}>
             <RichText
               text={
                 selRun.d64 < 1
-                  ? 'Ni una cifra correcta en doble precisión: $\\kappa \\cdot u \\gtrsim 1$ y el error relativo es del orden de la propia solución. El algoritmo no ha fallado: el problema, a esta precisión, no tiene respuesta fiable.'
+                  ? (en ? 'Not one correct digit in double precision: $\\kappa \\cdot u \\gtrsim 1$ and relative error is of the order of the solution itself. The algorithm has not failed: at this precision the problem has no reliable answer.' : 'Ni una cifra correcta en doble precisión: $\\kappa \\cdot u \\gtrsim 1$ y el error relativo es del orden de la propia solución. El algoritmo no ha fallado: el problema, a esta precisión, no tiene respuesta fiable.')
                   : method === 'normal'
-                    ? 'Formar $\\mat{A}\\T\\mat{A}$ eleva al cuadrado el número de condición: se pierden $2\\log_{10}\\kappa$ cifras, el doble que con LU.'
-                    : 'Regla práctica: se pierden unas $\\log_{10}\\kappa$ cifras de las $\\approx 16$ de float64 o de las $\\approx 7$ de float32. La teoría es una cota: los puntos quedan en la recta o algo por encima.'
+                    ? (en ? 'Forming $\\mat{A}\\T\\mat{A}$ squares the condition number: $2\\log_{10}\\kappa$ digits are lost, twice as many as with LU.' : 'Formar $\\mat{A}\\T\\mat{A}$ eleva al cuadrado el número de condición: se pierden $2\\log_{10}\\kappa$ cifras, el doble que con LU.')
+                    : (en ? 'Rule of thumb: about $\\log_{10}\\kappa$ digits are lost from the $\\approx 16$ of float64 or $\\approx 7$ of float32. Theory gives a bound: points lie on or slightly above the line.' : 'Regla práctica: se pierden unas $\\log_{10}\\kappa$ cifras de las $\\approx 16$ de float64 o de las $\\approx 7$ de float32. La teoría es una cota: los puntos quedan en la recta o algo por encima.')
               }
             />
           </Callout>
@@ -171,7 +173,7 @@ export default function DigitosPerdidos() {
         <div style={{ padding: '0 2px 6px' }}>
           <Legend items={legend} />
         </div>
-        <Plot x={[-0.4, xMax]} y={[0, 17]} equal={false} height={300} grid="major" xStep={2} yStep={2} xLabel="log₁₀ κ(A)" yLabel="dígitos correctos" margin={{ left: 40, bottom: 36, top: 8, right: 10 }} ariaLabel="Dígitos correctos frente al logaritmo del número de condición">
+        <Plot x={[-0.4, xMax]} y={[0, 17]} equal={false} height={300} grid="major" xStep={2} yStep={2} xLabel="log₁₀ κ(A)" yLabel={en ? "correct digits" : "dígitos correctos"} margin={{ left: 40, bottom: 36, top: 8, right: 10 }} ariaLabel={en ? "Correct digits versus log condition number" : "Dígitos correctos frente al logaritmo del número de condición"}>
           {show64 && <Segment from={[0, D64]} to={[D64 / slope, 0]} color={C64} width={1.3} dashed opacity={0.8} />}
           {show32 && <Segment from={[0, D32]} to={[D32 / slope, 0]} color={C32} width={1.3} dashed opacity={0.8} />}
           {runs.map((r) => (
@@ -185,7 +187,7 @@ export default function DigitosPerdidos() {
         </Plot>
         <div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-            <RichText text={`Solución calculada (la exacta es $(1, 1, \\dots, 1)$; en negrita, las cifras correctas)${selRun.x64.length > 6 ? '. Primeras 6 componentes' : ''}:`} />
+            <RichText text={(en ? `Computed solution (exact is $(1, 1, \\dots, 1)$; correct digits are bold)${selRun.x64.length > 6 ? '. First 6 components' : ''}:` : `Solución calculada (la exacta es $(1, 1, \\dots, 1)$; en negrita, las cifras correctas)${selRun.x64.length > 6 ? '. Primeras 6 componentes' : ''}:`)} />
           </div>
           {show64 && <DigitRow label="float64" color={C64} x={selRun.x64} sig={16} />}
           {show32 && <DigitRow label="float32" color={C32} x={selRun.x32} sig={8} />}

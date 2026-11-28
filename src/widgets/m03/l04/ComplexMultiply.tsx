@@ -67,7 +67,8 @@ function Arc({ r, a0, a1, color, width = 2 }: { r: number; a0: number; a1: numbe
   return <Parametric f={(t) => [r * Math.cos(t), r * Math.sin(t)]} t={[lo, hi]} color={color} width={width} samples={60} />;
 }
 
-export default function ComplexMultiply() {
+export default function ComplexMultiply({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('prod');
   const [z, setZ] = useState<Vec2>(Z0);
   const [w, setW] = useState<Vec2>(W0);
@@ -94,6 +95,7 @@ export default function ComplexMultiply() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setMode('prod');
         setZ(Z0);
@@ -101,32 +103,32 @@ export default function ComplexMultiply() {
         setZp(ZP0);
         setN(12);
       }}
-      hint={mode === 'prod' ? 'Arrastra $z$ y $w$. Lleva $w$ hasta $i$ (el punto $(0, 1)$) y mira qué le pasa a $zw$.' : 'Arrastra $z$ dentro y fuera del círculo unidad y sube el número de términos.'}
+      hint={mode === 'prod' ? (en ? 'Drag $z$ and $w$. Move $w$ to $i$ (point $(0, 1)$) and see what happens to $zw$.' : 'Arrastra $z$ y $w$. Lleva $w$ hasta $i$ (el punto $(0, 1)$) y mira qué le pasa a $zw$.') : (en ? 'Drag $z$ inside and outside the unit circle and increase the number of terms.' : 'Arrastra $z$ dentro y fuera del círculo unidad y sube el número de términos.')}
       controls={
         <>
           <Segmented
-            label="Qué mirar"
+            label={en ? 'View' : 'Qué mirar'}
             value={mode}
             options={[
-              { value: 'prod', label: 'Producto zw' },
-              { value: 'pow', label: 'Potencias zᵏ' },
+              { value: 'prod', label: en ? 'Product zw' : 'Producto zw' },
+              { value: 'pow', label: en ? 'Powers zᵏ' : 'Potencias zᵏ' },
             ]}
             onChange={(v) => setMode(v as Mode)}
           />
-          {mode === 'pow' && <Slider label="Términos $N$" value={N} min={1} max={40} step={1} onChange={setN} format={(v) => String(v)} />}
+          {mode === 'pow' && <Slider label={en ? 'Terms $N$' : 'Términos $N$'} value={N} min={1} max={40} step={1} onChange={setN} format={(v) => String(v)} />}
         </>
       }
       readouts={
         mode === 'prod' ? (
           <>
             <LiveTex tex={`\\begin{aligned} zw &= (${cxTex(z)})(${cxTex(w)}) \\\\ &= ${cxTex(zw)} \\end{aligned}`} />
-            <Readout label="$z$ (módulo ∠ argumento)" value={polar(z)} color={ZC} />
+            <Readout label={en ? '$z$ (modulus ∠ argument)' : '$z$ (módulo ∠ argumento)'} value={polar(z)} color={ZC} />
             <Readout label="$w$" value={polar(w)} color={WC} />
             <Readout label="$zw$" value={polar(zw)} color={PC} emphasis />
             <Readout label="$|z|\,|w|$" value={num(mod(z) * mod(w), 2)} />
             <Readout label="$\arg z + \arg w$" value={`${num(sumArg, 1)}°`} />
             <Callout tone="info">
-              <RichText text="El triángulo $(0, 1, z)$ y el triángulo $(0, w, zw)$ son semejantes: multiplicar por $w$ gira el primero $\arg w$ y lo escala por $|w|$." />
+              <RichText text={en ? 'Triangles $(0, 1, z)$ and $(0, w, zw)$ are similar: multiplying by $w$ rotates the first by $\\arg w$ and scales it by $|w|$.' : 'El triángulo $(0, 1, z)$ y el triángulo $(0, w, zw)$ son semejantes: multiplicar por $w$ gira el primero $\\arg w$ y lo escala por $|w|$.'} />
             </Callout>
           </>
         ) : (
@@ -140,8 +142,8 @@ export default function ComplexMultiply() {
               <RichText
                 text={
                   inside
-                    ? '$|z| < 1$: la espiral de potencias se cierra hacia 0 y las sumas parciales llegan a $1/(1 - z)$. El conjunto de convergencia de $\\sum z^k$ es el disco unidad.'
-                    : '$|z| \\ge 1$: las potencias no tienden a 0 y la serie diverge, aunque $1/(1 - z)$ siga existiendo (salvo en $z = 1$).'
+                    ? (en ? '$|z| < 1$: the power spiral closes toward 0 and partial sums reach $1/(1 - z)$. The convergence set of $\\sum z^k$ is the unit disk.' : '$|z| < 1$: la espiral de potencias se cierra hacia 0 y las sumas parciales llegan a $1/(1 - z)$. El conjunto de convergencia de $\\sum z^k$ es el disco unidad.')
+                    : (en ? '$|z| \\ge 1$: powers do not tend to 0 and the series diverges, even though $1/(1 - z)$ still exists (except at $z = 1$).' : '$|z| \\ge 1$: las potencias no tienden a 0 y la serie diverge, aunque $1/(1 - z)$ siga existiendo (salvo en $z = 1$).')
                 }
               />
             </Callout>
@@ -149,7 +151,7 @@ export default function ComplexMultiply() {
         )
       }
     >
-      <Plot x={X} y={Y} height={420} grid="major" xStep={1} yStep={1} ariaLabel={mode === 'prod' ? 'Producto de dos números complejos' : 'Potencias de z y sumas de la serie geométrica'}>
+      <Plot x={X} y={Y} height={420} grid="major" xStep={1} yStep={1} ariaLabel={mode === 'prod' ? (en ? 'Product of two complex numbers' : 'Producto de dos números complejos') : (en ? 'Powers of z and geometric-series sums' : 'Potencias de z y sumas de la serie geométrica')}>
         <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.25} dashed />
         <PlotText at={[X[1], 0]} anchor="end" offset={[-6, -10]}>
           Re
@@ -168,8 +170,8 @@ export default function ComplexMultiply() {
             <Arrow to={zw as Vec2} color={PC} width={2.5} label="zw" labelOffset={along(zw, 18)} />
             <Arrow to={z} color={ZC} width={2} headSize={8} />
             <Arrow to={w} color={WC} width={2} headSize={8} />
-            <Draggable value={z} onChange={(p) => setZ(clamp(p))} constrain={clamp} color={ZC} r={7} label="z" labelOffset={along(z)} name="número z" />
-            <Draggable value={w} onChange={(p) => setW(clamp(p))} constrain={clamp} color={WC} r={7} label="w" labelOffset={along(w)} name="número w" />
+            <Draggable value={z} onChange={(p) => setZ(clamp(p))} constrain={clamp} color={ZC} r={7} label="z" labelOffset={along(z)} name={en ? 'number z' : 'número z'} />
+            <Draggable value={w} onChange={(p) => setW(clamp(p))} constrain={clamp} color={WC} r={7} label="w" labelOffset={along(w)} name={en ? 'number w' : 'número w'} />
           </>
         ) : (
           <>
@@ -180,7 +182,7 @@ export default function ComplexMultiply() {
             <Curve points={sums as Vec2[]} color={SC} width={2} />
             <PointMark at={SN as Vec2} color={SC} r={4.5} />
             {d2 > 1e-6 && <Cross at={lim as Vec2} color={PC} />}
-            <Draggable value={zp} onChange={(p) => setZp(clamp(p))} constrain={clamp} color={ZC} r={7} label="z" labelOffset={along(zp)} name="número z" />
+            <Draggable value={zp} onChange={(p) => setZp(clamp(p))} constrain={clamp} color={ZC} r={7} label="z" labelOffset={along(zp)} name={en ? 'number z' : 'número z'} />
           </>
         )}
       </Plot>
@@ -189,16 +191,16 @@ export default function ComplexMultiply() {
           items={
             mode === 'prod'
               ? [
-                  { label: '$z$ y su ángulo', color: ZC, kind: 'line' },
-                  { label: '$w$ y su ángulo', color: WC, kind: 'line' },
-                  { label: '$zw$: ángulos sumados', color: PC, kind: 'line' },
-                  { label: 'círculo unidad', color: 'var(--ink-3)', kind: 'dash' },
+                  { label: en ? '$z$ and its angle' : '$z$ y su ángulo', color: ZC, kind: 'line' },
+                  { label: en ? '$w$ and its angle' : '$w$ y su ángulo', color: WC, kind: 'line' },
+                  { label: en ? '$zw$: angles added' : '$zw$: ángulos sumados', color: PC, kind: 'line' },
+                  { label: en ? 'unit circle' : 'círculo unidad', color: 'var(--ink-3)', kind: 'dash' },
                 ]
               : [
-                  { label: 'potencias $z^k$', color: ZC, kind: 'dot' },
-                  { label: 'sumas parciales $S_N$', color: SC, kind: 'line' },
-                  { label: 'límite $1/(1 - z)$', color: PC, kind: 'dot' },
-                  { label: 'círculo unidad', color: 'var(--ink-3)', kind: 'dash' },
+                  { label: en ? 'powers $z^k$' : 'potencias $z^k$', color: ZC, kind: 'dot' },
+                  { label: en ? 'partial sums $S_N$' : 'sumas parciales $S_N$', color: SC, kind: 'line' },
+                  { label: en ? 'limit $1/(1 - z)$' : 'límite $1/(1 - z)$', color: PC, kind: 'dot' },
+                  { label: en ? 'unit circle' : 'círculo unidad', color: 'var(--ink-3)', kind: 'dash' },
                 ]
           }
         />

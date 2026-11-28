@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import {
@@ -82,7 +84,9 @@ const LO = -3;
 const HI = 3;
 const BINS = 60;
 
-export default function SemicircleEmergence() {
+export default function SemicircleEmergence({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const LAW_LABEL_EN: Record<EntryLaw, string> = { gauss: "Gaussian", rad: "Rademacher", unif: "uniform", heavy: "heavy-tailed" };
   const narrow = useNarrow();
   const [si, setSi] = useState(4); // N = 100
   const [law, setLaw] = useState<EntryLaw>('gauss');
@@ -126,53 +130,53 @@ export default function SemicircleEmergence() {
 
   const status = (() => {
     if (!ready) return null;
-    if (scaling === 'n') return { tone: 'warn' as const, text: `Con $1/N$ el espectro se desploma en el 0: su anchura es $4/\\sqrt{N} = ${fix(4 / Math.sqrt(N), 2)}$. Los autovalores son de orden $\\sqrt{N}$ antes de normalizar, no de orden $N$.` };
-    if (scaling === 'none') return { tone: 'warn' as const, text: `Sin normalizar, el espectro ocupa $[-2\\sqrt{N}, 2\\sqrt{N}] \\approx [-${fix(2 * Math.sqrt(N), 1)}, ${fix(2 * Math.sqrt(N), 1)}]$ y no converge a nada.` };
-    if (law === 'heavy') return { tone: 'warn' as const, text: 'Con varianza infinita falla la hipótesis del teorema: unos pocos autovalores enormes escapan y el resto no dibuja un semicírculo. Sube $N$: el mayor crece sin límite.' };
-    if (N >= 100) return { tone: 'good' as const, text: `Solo importa la varianza de las entradas: con entradas ${LAW_LABEL[law]} el histograma se pega al semicírculo y los cocientes momento/Catalan rondan 1.` };
+    if (scaling === 'n') return { tone: 'warn' as const, text: en ? `With $1/N$ the spectrum collapses to 0: its width is $4/\\sqrt{N} = ${fix(4 / Math.sqrt(N), 2)}$. Eigenvalues are order $\\sqrt{N}$ before normalization, not order $N$.` : `Con $1/N$ el espectro se desploma en el 0: su anchura es $4/\\sqrt{N} = ${fix(4 / Math.sqrt(N), 2)}$. Los autovalores son de orden $\\sqrt{N}$ antes de normalizar, no de orden $N$.` };
+    if (scaling === 'none') return { tone: 'warn' as const, text: en ? `Without normalization the spectrum occupies $[-2\\sqrt{N}, 2\\sqrt{N}] \\approx [-${fix(2 * Math.sqrt(N), 1)}, ${fix(2 * Math.sqrt(N), 1)}]$ and does not converge.` : `Sin normalizar, el espectro ocupa $[-2\\sqrt{N}, 2\\sqrt{N}] \\approx [-${fix(2 * Math.sqrt(N), 1)}, ${fix(2 * Math.sqrt(N), 1)}]$ y no converge a nada.` };
+    if (law === 'heavy') return { tone: 'warn' as const, text: (en ? "With infinite variance the theorem's assumption fails: a few huge eigenvalues escape and the rest do not form a semicircle. Raise $N$: the largest grows without bound." : 'Con varianza infinita falla la hipótesis del teorema: unos pocos autovalores enormes escapan y el resto no dibuja un semicírculo. Sube $N$: el mayor crece sin límite.') };
+    if (N >= 100) return { tone: 'good' as const, text: en ? `Only entry variance matters: with ${LAW_LABEL_EN[law]} entries the histogram approaches the semicircle and moment/Catalan ratios approach 1.` : `Solo importa la varianza de las entradas: con entradas ${LAW_LABEL[law]} el histograma se pega al semicírculo y los cocientes momento/Catalan rondan 1.` };
     return null;
   })();
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Sube $N$ y cambia la ley de las entradas: gaussiana, Rademacher y uniforme dan el mismo límite. Después prueba las colas pesadas y las normalizaciones equivocadas."
+      hint={en ? "Raise $N$ and change the entry distribution: Gaussian, Rademacher and uniform give the same limit. Then try heavy tails and incorrect normalizations." : "Sube $N$ y cambia la ley de las entradas: gaussiana, Rademacher y uniforme dan el mismo límite. Después prueba las colas pesadas y las normalizaciones equivocadas."}
       controls={
         <>
-          <Slider label="Tamaño $N$" value={si} min={0} max={SIZES.length - 1} step={1} onChange={setSi} format={() => String(N)} />
+          <Slider label={en ? "Size $N$" : "Tamaño $N$"} value={si} min={0} max={SIZES.length - 1} step={1} onChange={setSi} format={() => String(N)} />
           <Segmented
-            label="Entradas"
+            label={en ? "Entries" : "Entradas"}
             value={law}
             options={[
-              { value: 'gauss', label: 'Gaussiana' },
+              { value: 'gauss', label: (en ? "Gaussian" : 'Gaussiana') },
               { value: 'rad', label: 'Rademacher' },
-              { value: 'unif', label: 'Uniforme' },
-              { value: 'heavy', label: 'Colas pesadas' },
+              { value: 'unif', label: (en ? "Uniform" : 'Uniforme') },
+              { value: 'heavy', label: (en ? "Heavy tails" : 'Colas pesadas') },
             ]}
             onChange={setLaw}
           />
           <Segmented
-            label="Normalización"
+            label={en ? "Normalization" : "Normalización"}
             value={scaling}
             options={[
               { value: 'sqrt', label: '1/√N' },
               { value: 'n', label: '1/N' },
-              { value: 'none', label: 'ninguna' },
+              { value: 'none', label: (en ? "none" : 'ninguna') },
             ]}
             onChange={setScaling}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New sample" : "Otra muestra"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Matrices promediadas" value={ready ? `${ready.reps} de ${N}×${N}` : 'calculando…'} />
-          <Readout label="Mayor $\abs{\lambda}$ (media por matriz); límite 2" value={ready ? sig(ready.lmax, 4) : '…'} emphasis color="var(--viz-1)" />
-          <Readout label="$\tfrac1N\tr\mat{W}^2$; límite $C_1 = 1$" value={ready ? sig(ready.mom[0], 4) : '…'} />
-          <Readout label="$\tfrac1N\tr\mat{W}^4$; límite $C_2 = 2$" value={ready ? sig(ready.mom[1], 4) : '…'} />
-          <Readout label="$\tfrac1N\tr\mat{W}^6$; límite $C_3 = 5$" value={ready ? sig(ready.mom[2], 4) : '…'} />
-          <Readout label="Fuera del eje $[-3, 3]$" value={ready ? `${fix(100 * outside, 1)} %` : '…'} />
+          <Readout label={en ? "Matrices averaged" : "Matrices promediadas"} value={ready ? `${ready.reps} ${en ? "of" : "de"} ${N}×${N}` : (en ? "calculating…" : 'calculando…')} />
+          <Readout label={en ? "Largest $\\abs{\\lambda}$ (mean per matrix); limit 2" : "Mayor $\\abs{\\lambda}$ (media por matriz); límite 2"} value={ready ? sig(ready.lmax, 4) : '…'} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "$\\tfrac1N\\tr\\mat{W}^2$; limit $C_1 = 1$" : "$\\tfrac1N\\tr\\mat{W}^2$; límite $C_1 = 1$"} value={ready ? sig(ready.mom[0], 4) : '…'} />
+          <Readout label={en ? "$\\tfrac1N\\tr\\mat{W}^4$; limit $C_2 = 2$" : "$\\tfrac1N\\tr\\mat{W}^4$; límite $C_2 = 2$"} value={ready ? sig(ready.mom[1], 4) : '…'} />
+          <Readout label={en ? "$\\tfrac1N\\tr\\mat{W}^6$; limit $C_3 = 5$" : "$\\tfrac1N\\tr\\mat{W}^6$; límite $C_3 = 5$"} value={ready ? sig(ready.mom[2], 4) : '…'} />
+          <Readout label={en ? "Outside axis $[-3, 3]$" : "Fuera del eje $[-3, 3]$"} value={ready ? `${fix(100 * outside, 1)} %` : '…'} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -184,10 +188,10 @@ export default function SemicircleEmergence() {
       <div style={twoCols(narrow, 1.7)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Autovalores de $\\mat{W}$ (${N}×${N}, entradas ${LAW_LABEL[law]})`} />
+            <RichText text={en ? `Eigenvalues of $\\mat{W}$ (${N}×${N}, ${LAW_LABEL_EN[law]} entries)` : `Autovalores de $\\mat{W}$ (${N}×${N}, entradas ${LAW_LABEL[law]})`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(LO, HI, 6)} yTicks={linearTicks(0, yMax, 3)} xLabel="autovalor" ariaLabel="Histograma de autovalores frente al semicírculo">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(LO, HI, 6)} yTicks={linearTicks(0, yMax, 3)} xLabel={en ? "eigenvalue" : "autovalor"} ariaLabel={en ? "Eigenvalue histogram versus the semicircle" : "Histograma de autovalores frente al semicírculo"}>
               {hist &&
                 hist.dens.map((dv, k) => {
                   const x0 = sxA(LO + k * hist.w);
@@ -197,29 +201,25 @@ export default function SemicircleEmergence() {
                 })}
               <path d={linePath(XS, SC, sxA, syA)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
               {!ready && (
-                <SvgText x={(mA.l + wA - mA.r) / 2} y={hA / 2} anchor="middle" color="var(--ink-3)">
-                  calculando autovalores…
-                </SvgText>
+                <SvgText x={(mA.l + wA - mA.r) / 2} y={hA / 2} anchor="middle" color="var(--ink-3)">{en ? "calculating eigenvalues…" : "\n                  calculando autovalores…\n                "}</SvgText>
               )}
               {hist && hist.dens.some((dv) => dv > yMax) && (
-                <SvgText x={sxA(0) + 6} y={mA.t + 12} color="var(--viz-1)">
-                  la barra sigue hacia arriba
-                </SvgText>
+                <SvgText x={sxA(0) + 6} y={mA.t + 12} color="var(--viz-1)">{en ? "bar continues upward" : "\n                  la barra sigue hacia arriba\n                "}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'histograma de autovalores (densidad)', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'semicírculo $\\sqrt{4 - x^2}/2\\pi$', color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "eigenvalue histogram (density)" : 'histograma de autovalores (densidad)'), color: 'var(--viz-1)', kind: 'area' },
+                { label: (en ? "semicircle $\\sqrt{4 - x^2}/2\\pi$" : 'semicírculo $\\sqrt{4 - x^2}/2\\pi$'), color: 'var(--ink-2)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Momento $\tfrac1N\tr\mat{W}^{2k}$ dividido por Catalan $C_k$" />
+            <RichText text={en ? "Moment $\\tfrac1N\\tr\\mat{W}^{2k}$ divided by Catalan $C_k$" : "Momento $\\tfrac1N\\tr\\mat{W}^{2k}$ dividido por Catalan $C_k$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
             <Frame
@@ -230,8 +230,8 @@ export default function SemicircleEmergence() {
               sy={syB}
               xTicks={[1, 2, 3, 4].map((k) => ({ v: k, label: `k = ${k}` }))}
               yTicks={linearTicks(0, 2, 4)}
-              xLabel="momento de orden 2k"
-              ariaLabel="Cociente entre los momentos pares empíricos y los números de Catalan"
+              xLabel={en ? "moment of order 2k" : "momento de orden 2k"}
+              ariaLabel={en ? "Ratio of empirical even moments to Catalan numbers" : "Cociente entre los momentos pares empíricos y los números de Catalan"}
             >
               <line x1={mB.l} x2={wB - mB.r} y1={syB(1)} y2={syB(1)} stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 4" />
               {ratios.map((rt, k) => {
@@ -253,7 +253,7 @@ export default function SemicircleEmergence() {
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={[{ label: 'cociente 1: el momento coincide con $C_k$', color: 'var(--ink-2)', kind: 'dash' }]} />
+            <Legend items={[{ label: (en ? "ratio 1: moment equals $C_k$" : 'cociente 1: el momento coincide con $C_k$'), color: 'var(--ink-2)', kind: 'dash' }]} />
           </div>
         </div>
       </div>

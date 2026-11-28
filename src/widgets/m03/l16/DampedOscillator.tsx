@@ -60,7 +60,8 @@ function roots(c: number, k: number): Roots {
   return { kind: 'real', re1: Math.max(r1, r2), im1: 0, re2: Math.min(r1, r2), im2: 0 };
 }
 
-export default function DampedOscillator() {
+export default function DampedOscillator({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [c, setC] = useState(0.8);
   const [k, setK] = useState(4);
@@ -148,7 +149,7 @@ export default function DampedOscillator() {
     return { a, b };
   }, [k]);
 
-  const regime = r.kind === 'complex' ? 'subamortiguado' : r.kind === 'double' ? 'crítico' : 'sobreamortiguado';
+  const regime = r.kind === 'complex' ? (en ? 'underdamped' : 'subamortiguado') : r.kind === 'double' ? (en ? 'critical' : 'crítico') : (en ? 'overdamped' : 'sobreamortiguado');
   const tone = r.kind === 'complex' ? ('info' as const) : r.kind === 'double' ? ('good' as const) : ('warn' as const);
   const rootTex =
     r.kind === 'complex'
@@ -183,6 +184,7 @@ export default function DampedOscillator() {
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={() => {
         setC(0.8);
@@ -194,46 +196,46 @@ export default function DampedOscillator() {
         stepper.setPlaying(false);
         stepper.setStep(FRAMES);
       }}
-      hint="Mueve $c$ y mira las raíces llegar al eje real. Con «Crítico» llegas a $c = 2\sqrt{k}$ y las raíces se funden. En modo forzado, busca la resonancia."
+      hint={en ? "Move $c$ and watch the roots reach the real axis. “Critical” sets $c = 2\\sqrt{k}$ where the roots merge. In forced mode, look for resonance." : "Mueve $c$ y mira las raíces llegar al eje real. Con «Crítico» llegas a $c = 2\\sqrt{k}$ y las raíces se funden. En modo forzado, busca la resonancia."}
       controls={
         <>
-          <Slider label="Amortiguamiento $c$" value={c} min={0} max={6} step={0.02} onChange={setC} format={(v) => num(v, 2)} color={ROLE.e1} />
-          <Slider label="Rigidez $k$" value={k} min={0.5} max={9} step={0.1} onChange={setK} format={(v) => num(v, 1)} color={ROLE.u} />
-          <Button onClick={() => setC(2 * Math.sqrt(k))}>Crítico: c = 2√k</Button>
-          <Slider label="Posición inicial $x(0)$" value={x0} min={-1.5} max={1.5} step={0.05} onChange={setX0} format={(v) => num(v, 2)} />
-          <Slider label="Velocidad inicial $x'(0)$" value={v0} min={-3} max={3} step={0.1} onChange={setV0} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Damping $c$" : "Amortiguamiento $c$"} value={c} min={0} max={6} step={0.02} onChange={setC} format={(v) => num(v, 2)} color={ROLE.e1} />
+          <Slider label={en ? "Stiffness $k$" : "Rigidez $k$"} value={k} min={0.5} max={9} step={0.1} onChange={setK} format={(v) => num(v, 1)} color={ROLE.u} />
+          <Button onClick={() => setC(2 * Math.sqrt(k))}>{en ? 'Critical: c = 2√k' : 'Crítico: c = 2√k'}</Button>
+          <Slider label={en ? "Initial position $x(0)$" : "Posición inicial $x(0)$"} value={x0} min={-1.5} max={1.5} step={0.05} onChange={setX0} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Initial velocity $x'(0)$" : "Velocidad inicial $x'(0)$"} value={v0} min={-3} max={3} step={0.1} onChange={setV0} format={(v) => num(v, 1)} />
           <Segmented
-            label="Fuerza externa"
+            label={en ? "External force" : "Fuerza externa"}
             value={mode}
             options={[
-              { value: 'free' as const, label: 'libre' },
-              { value: 'forced' as const, label: 'forzado' },
+              { value: 'free' as const, label: en ? 'free' : 'libre' },
+              { value: 'forced' as const, label: en ? 'forced' : 'forzado' },
             ]}
             onChange={setMode}
           />
-          {forced && <Slider label="Frecuencia $\omega$ de $F\cos\omega t$" value={omega} min={0.2} max={4} step={0.02} onChange={setOmega} format={(v) => num(v, 2)} color={ROLE.e2} />}
-          <Player stepper={stepper} label={(s) => `t = ${num((T * s) / FRAMES, 1)}`} />
+          {forced && <Slider label={en ? "Frequency $\\omega$ of $F\\cos\\omega t$" : "Frecuencia $\\omega$ de $F\\cos\\omega t$"} value={omega} min={0.2} max={4} step={0.02} onChange={setOmega} format={(v) => num(v, 2)} color={ROLE.e2} />}
+          <Player locale={locale} stepper={stepper} label={(s) => `t = ${num((T * s) / FRAMES, 1)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Régimen" value={regime} emphasis />
-          <Readout label="Discriminante $c^2 - 4k$" value={num(disc, 2)} />
+          <Readout label={en ? "Regime" : "Régimen"} value={regime} emphasis />
+          <Readout label={en ? "Discriminant $c^2 - 4k$" : "Discriminante $c^2 - 4k$"} value={num(disc, 2)} />
           <LiveTex tex={rootTex} />
-          <Readout label="Razón de amortiguamiento $\zeta = c/(2\sqrt{k})$" value={num(zeta, 2)} />
-          <Readout label="Tasa de decaimiento $-\max\operatorname{Re}\lambda$" value={num(decay, 3)} />
-          {r.kind === 'complex' && <Readout label="Frecuencia $\omega_d$" value={num(wd, 3)} />}
-          {forced && <Readout label="Amplitud estacionaria $A(\omega)$" value={num(Ass, 3)} />}
-          {forced && <Readout label="Resonancia en $\omega_r$" value={wRes === null ? 'no hay pico' : `${num(wRes, 2)}, pico ${num(F0 / (c * Math.sqrt(Math.max(k - (c * c) / 4, 1e-9))), 2)}`} />}
+          <Readout label={en ? "Damping ratio $\\zeta = c/(2\\sqrt{k})$" : "Razón de amortiguamiento $\\zeta = c/(2\\sqrt{k})$"} value={num(zeta, 2)} />
+          <Readout label={en ? "Decay rate $-\\max\\operatorname{Re}\\lambda$" : "Tasa de decaimiento $-\\max\\operatorname{Re}\\lambda$"} value={num(decay, 3)} />
+          {r.kind === 'complex' && <Readout label={en ? "Frequency $\\omega_d$" : "Frecuencia $\\omega_d$"} value={num(wd, 3)} />}
+          {forced && <Readout label={en ? "Steady-state amplitude $A(\\omega)$" : "Amplitud estacionaria $A(\\omega)$"} value={num(Ass, 3)} />}
+          {forced && <Readout label={en ? "Resonance at $\\omega_r$" : "Resonancia en $\\omega_r$"} value={wRes === null ? (en ? 'no peak' : 'no hay pico') : `${num(wRes, 2)}, ${en ? 'peak' : 'pico'} ${num(F0 / (c * Math.sqrt(Math.max(k - (c * c) / 4, 1e-9))), 2)}`} />}
           <Callout tone={tone}>
-            <RichText text={note} />
+            <RichText text={en ? (r.kind === 'complex' ? '**Complex conjugate roots**: oscillation has frequency $\\omega_d = \\sqrt{k - c^2/4}$ and the envelope decays as $e^{-ct/2}$.' : r.kind === 'double' ? '**Double root** ($c = 2\\sqrt{k}$): $x = (A + Bt)e^{\\lambda t}$. This is the fastest decay without oscillation.' : '**Two negative real roots**: no oscillation (at most one zero crossing), and the slow root $\\lambda_1$ dominates; increasing $c$ makes it slower.') : note} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gap: '0.6rem', minWidth: 0 }}>
         <div ref={stripRef} style={{ minWidth: 0 }}>
-          <svg width={sw} height={64} viewBox={`0 0 ${sw} 64`} role="img" aria-label="Masa unida a un muelle y a un amortiguador" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={sw} height={64} viewBox={`0 0 ${sw} 64`} role="img" aria-label={en ? "Mass attached to a spring and damper" : "Masa unida a un muelle y a un amortiguador"} style={{ display: 'block', maxWidth: '100%' }}>
             <line x1={wall} y1={6} x2={wall} y2={58} stroke="var(--ink-2)" strokeWidth={3} strokeLinecap="round" />
             <polyline points={springPts.join(' ')} fill="none" stroke="var(--ink-2)" strokeWidth={1.8} strokeLinejoin="round" />
             <rect x={wall} y={40} width={44} height={12} rx={2} fill="none" stroke={ROLE.e1} strokeWidth={1.8} />
@@ -246,7 +248,7 @@ export default function DampedOscillator() {
             </text>
           </svg>
         </div>
-        <Plot x={[0, T]} y={[-ym, ym]} equal={false} aspect={narrow ? 0.62 : 0.36} grid={false} xLabel="t" yLabel="x" margin={{ left: 32, bottom: 26, top: 8, right: 12 }} ariaLabel="Posición en función del tiempo">
+        <Plot x={[0, T]} y={[-ym, ym]} equal={false} aspect={narrow ? 0.62 : 0.36} grid={false} xLabel="t" yLabel="x" margin={{ left: 32, bottom: 26, top: 8, right: 12 }} ariaLabel={en ? "Position versus time" : "Posición en función del tiempo"}>
           {env.length > 0 && <Curve points={env} color="var(--ink-3)" width={1.5} dashed />}
           {envN.length > 0 && <Curve points={envN} color="var(--ink-3)" width={1.5} dashed />}
           {forced && c > 0 && <InfiniteLine point={[0, Ass]} direction={[1, 0]} color={ROLE.e2} width={1.5} dashed />}
@@ -257,7 +259,7 @@ export default function DampedOscillator() {
         </Plot>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
           <div style={{ minWidth: 0 }}>
-            <Plot x={[-ym, ym]} y={[-vm, vm]} equal={false} aspect={narrow ? 0.8 : 0.9} grid={false} xLabel="x" yLabel="x'" margin={{ left: 32, bottom: 26, top: 8, right: 12 }} ariaLabel="Plano de fases">
+            <Plot x={[-ym, ym]} y={[-vm, vm]} equal={false} aspect={narrow ? 0.8 : 0.9} grid={false} xLabel="x" yLabel="x'" margin={{ left: 32, bottom: 26, top: 8, right: 12 }} ariaLabel={en ? "Phase plane" : "Plano de fases"}>
               <Curve points={phaseAll} color={ROLE.u} width={1.4} opacity={0.3} />
               <Curve points={phaseNow} color={ROLE.u} width={2.6} />
               <PointMark at={[xNow, vNow]} color={ROLE.w} r={5.5} />
@@ -267,14 +269,14 @@ export default function DampedOscillator() {
               <RichText
                 text={
                   forced
-                    ? "Plano de fases $(x, x')$: con la fuerza y $c > 0$, la trayectoria acaba en la elipse del régimen estacionario, no en el origen."
-                    : "Plano de fases $(x, x')$: espiral hacia el origen si hay raíces complejas, entrada sin giros si son reales."
+                    ? en ? "Phase plane $(x, x')$: with forcing and $c > 0$, the trajectory ends on the steady-state ellipse, not at the origin." : "Plano de fases $(x, x')$: con la fuerza y $c > 0$, la trayectoria acaba en la elipse del régimen estacionario, no en el origen."
+                    : en ? "Phase plane $(x, x')$: a spiral toward the origin for complex roots, approach without rotations for real roots." : "Plano de fases $(x, x')$: espiral hacia el origen si hay raíces complejas, entrada sin giros si son reales."
                 }
               />
             </p>
           </div>
           <div style={{ minWidth: 0 }}>
-            <Plot x={[-6.4, 1]} y={[-3.7, 3.7]} equal={false} aspect={narrow ? 0.8 : 0.9} grid={false} xLabel="Re λ" yLabel="Im λ" margin={{ left: 32, bottom: 26, top: 8, right: 12 }} ariaLabel="Raíces del polinomio característico en el plano complejo">
+            <Plot x={[-6.4, 1]} y={[-3.7, 3.7]} equal={false} aspect={narrow ? 0.8 : 0.9} grid={false} xLabel="Re λ" yLabel="Im λ" margin={{ left: 32, bottom: 26, top: 8, right: 12 }} ariaLabel={en ? "Characteristic polynomial roots in the complex plane" : "Raíces del polinomio característico en el plano complejo"}>
               <Polygon
                 points={[
                   [-6.4, -3.7],
@@ -294,21 +296,21 @@ export default function DampedOscillator() {
                 c = 2√k
               </PlotText>
               <PlotText at={[-6.3, 3.3]} anchor="start" style={{ fontSize: 11 }}>
-                semiplano estable
+                {en ? 'stable half-plane' : 'semiplano estable'}
               </PlotText>
             </Plot>
             <p style={{ margin: '0.3rem 0 0', fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', lineHeight: 1.4 }}>
-              <RichText text="Raíces de $\lambda^2 + c\lambda + k$. La curva discontinua es su recorrido al variar $c$ con $k$ fija; el círculo, el punto crítico." />
+              <RichText text={en ? "Roots of $\\lambda^2 + c\\lambda + k$. The dashed curve traces them as $c$ varies with fixed $k$; the circle marks the critical point." : "Raíces de $\\lambda^2 + c\\lambda + k$. La curva discontinua es su recorrido al variar $c$ con $k$ fija; el círculo, el punto crítico."} />
             </p>
           </div>
         </div>
         <Legend
           items={[
             { label: '$x(t)$ (RK4)', color: ROLE.u, kind: 'line' },
-            { label: 'instante actual', color: ROLE.w, kind: 'dot' },
-            ...(env.length ? [{ label: 'envolvente $\\pm A e^{-ct/2}$', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
-            ...(forced && c > 0 ? [{ label: 'amplitud estacionaria $\\pm A(\\omega)$', color: ROLE.e2, kind: 'dash' as const }] : []),
-            { label: 'amortiguador', color: ROLE.e1, kind: 'line' },
+            { label: en ? 'current time' : 'instante actual', color: ROLE.w, kind: 'dot' },
+            ...(env.length ? [{ label: en ? 'envelope $\\pm A e^{-ct/2}$' : 'envolvente $\\pm A e^{-ct/2}$', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+            ...(forced && c > 0 ? [{ label: en ? 'steady-state amplitude $\\pm A(\\omega)$' : 'amplitud estacionaria $\\pm A(\\omega)$', color: ROLE.e2, kind: 'dash' as const }] : []),
+            { label: en ? 'damper' : 'amortiguador', color: ROLE.e1, kind: 'line' },
           ]}
         />
       </div>

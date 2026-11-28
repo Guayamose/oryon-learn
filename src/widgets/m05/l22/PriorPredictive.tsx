@@ -19,7 +19,8 @@ const C_BAR = 'var(--viz-1)';
 const C_EXT = 'var(--viz-8)';
 const C_CURVE = 'var(--viz-2)';
 
-export default function PriorPredictive() {
+export default function PriorPredictive({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [logS, setLogS] = useState(1);
   const [d, setD] = useState<'1' | '5' | '20'>('5');
@@ -84,21 +85,26 @@ export default function PriorPredictive() {
       : stats.ext > 0.15
         ? `Todavía un ${pctf(stats.ext, 0)} de probabilidades extremas: plausible solo si de verdad esperas predictores muy potentes.`
         : `Prior débilmente informativo: solo un ${pctf(stats.ext, 1)} de probabilidades extremas y un ${pctf(stats.mid, 0)} entre 0.1 y 0.9. Descarta efectos absurdos sin imponer un valor concreto.`;
+  const msgEn = stats.ext > 0.5
+    ? `With $\\beta_j \\sim \\Normal(0, ${f2(sEff, 2)}^2)$, ${pctf(stats.ext, 0)} of simulated individuals have probability below 1% or above 99%. Before seeing any data, this “vague” prior already says the outcome is almost deterministic: it is highly informative on the relevant scale.`
+    : stats.ext > 0.15 ? `There are still ${pctf(stats.ext, 0)} extreme probabilities: plausible only if you really expect very powerful predictors.`
+      : `Weakly informative prior: only ${pctf(stats.ext, 1)} extreme probabilities and ${pctf(stats.mid, 0)} between 0.1 and 0.9. It rules out absurd effects without imposing a specific value.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setLogS(1);
         setD('5');
         setScaled('fija');
       }}
-      hint="Baja la escala $s$ del prior y observa cómo el histograma pasa de una U con la masa en los bordes a una campana. Después sube $d$ y prueba a dividir la escala por $\sqrt{d}$."
+      hint={en ? 'Lower the prior scale $s$ and watch the histogram change from a U with mass at the edges to a bell. Then increase $d$ and try dividing the scale by $\\sqrt{d}$.' : 'Baja la escala $s$ del prior y observa cómo el histograma pasa de una U con la masa en los bordes a una campana. Después sube $d$ y prueba a dividir la escala por $\\sqrt{d}$.'}
       controls={
         <>
-          <Slider label="Escala del prior de cada coeficiente, $s$" value={logS} min={-1} max={1.3} step={0.02} onChange={setLogS} format={(v) => sci(10 ** v, 2)} />
+          <Slider label={en ? 'Prior scale for each coefficient, $s$' : 'Escala del prior de cada coeficiente, $s$'} value={logS} min={-1} max={1.3} step={0.02} onChange={setLogS} format={(v) => sci(10 ** v, 2)} />
           <Segmented
-            label="Número de predictores $d$"
+            label={en ? 'Number of predictors $d$' : 'Número de predictores $d$'}
             value={d}
             options={[
               { value: '1', label: '1' },
@@ -108,7 +114,7 @@ export default function PriorPredictive() {
             onChange={setD}
           />
           <Segmented
-            label="Escala usada"
+            label={en ? 'Scale used' : 'Escala usada'}
             value={scaled}
             options={[
               { value: 'fija', label: '$s$' },
@@ -120,11 +126,11 @@ export default function PriorPredictive() {
       }
       readouts={
         <>
-          <Readout label="Desviación típica de $\eta = \vb{x}\T\vb{\beta}$" value={f2(sEff * Math.sqrt(dn), 2)} />
-          <Readout label="Fracción con $p < 0.01$ o $p > 0.99$" value={pctf(stats.ext, 1)} color={C_EXT} emphasis={stats.ext > 0.3} />
-          <Readout label="Fracción con $0.1 < p < 0.9$" value={pctf(stats.mid, 1)} />
+          <Readout label={en ? 'Standard deviation of $\\eta = \\vb{x}\\T\\vb{\\beta}$' : 'Desviación típica de $\\eta = \\vb{x}\\T\\vb{\\beta}$'} value={f2(sEff * Math.sqrt(dn), 2)} />
+          <Readout label={en ? 'Fraction with $p < 0.01$ or $p > 0.99$' : 'Fracción con $p < 0.01$ o $p > 0.99$'} value={pctf(stats.ext, 1)} color={C_EXT} emphasis={stats.ext > 0.3} />
+          <Readout label={en ? 'Fraction with $0.1 < p < 0.9$' : 'Fracción con $0.1 < p < 0.9$'} value={pctf(stats.mid, 1)} />
           <Callout tone={stats.ext > 0.3 ? 'warn' : stats.ext > 0.15 ? 'info' : 'good'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -132,9 +138,9 @@ export default function PriorPredictive() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }} ref={refA}>
           <div style={panelTitle}>
-            <RichText text={`Probabilidad implicada $p = \\sigma(\\vb{x}\\T\\vb{\\beta})$ en ${N} simulaciones del prior`} />
+            <RichText text={en ? `Implied probability $p = \\sigma(\\vb{x}\\T\\vb{\\beta})$ in ${N} prior simulations` : `Probabilidad implicada $p = \\sigma(\\vb{x}\\T\\vb{\\beta})$ en ${N} simulaciones del prior`} />
           </div>
-          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, ymax, 4)} xLabel="p" ariaLabel="Histograma de las probabilidades implicadas por el prior">
+          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, ymax, 4)} xLabel="p" ariaLabel={en ? 'Histogram of probabilities implied by the prior' : 'Histograma de las probabilidades implicadas por el prior'}>
             {dens.map((v, k) => {
               const edge = k === 0 || k === BINS - 1;
               const x0 = sxA(k / BINS);
@@ -157,9 +163,9 @@ export default function PriorPredictive() {
         </div>
         <div style={{ minWidth: 0 }} ref={refB}>
           <div style={panelTitle}>
-            <RichText text={`${NCURVES} curvas $p(x_1) = \\sigma(\\beta_1 x_1)$ simuladas del prior`} />
+            <RichText text={en ? `${NCURVES} curves $p(x_1) = \\sigma(\\beta_1 x_1)$ simulated from the prior` : `${NCURVES} curvas $p(x_1) = \\sigma(\\beta_1 x_1)$ simuladas del prior`} />
           </div>
-          <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(0, 1, 4)} xLabel="x₁ (estandarizada)" ariaLabel="Curvas logísticas simuladas desde el prior">
+          <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(0, 1, 4)} xLabel={en ? 'x₁ (standardized)' : 'x₁ (estandarizada)'} ariaLabel={en ? 'Logistic curves simulated from the prior' : 'Curvas logísticas simuladas desde el prior'}>
             {Array.from(base.slopes, (z, i) => (
               <path key={i} d={linePath(xs, Float64Array.from(xs, (x) => sigmoid(sEff * z * x)), sxB, syB)} fill="none" stroke={C_CURVE} strokeWidth={1.4} strokeOpacity={0.6} />
             ))}
@@ -169,9 +175,9 @@ export default function PriorPredictive() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'histograma de $p$ (densidad)', color: C_BAR, kind: 'area' },
-            { label: 'casillas extremas, $p < 0.025$ o $p > 0.975$', color: C_EXT, kind: 'area' },
-            { label: 'densidad uniforme como referencia', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'histogram of $p$ (density)' : 'histograma de $p$ (densidad)', color: C_BAR, kind: 'area' },
+            { label: en ? 'extreme bins, $p < 0.025$ or $p > 0.975$' : 'casillas extremas, $p < 0.025$ o $p > 0.975$', color: C_EXT, kind: 'area' },
+            { label: en ? 'uniform density for reference' : 'densidad uniforme como referencia', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

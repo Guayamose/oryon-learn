@@ -45,7 +45,9 @@ function statsOf(y: ArrayLike<number>): [number, number, number, number] {
 }
 const IDX: Record<Stat, number> = { media: 0, varianza: 1, ceros: 2, max: 3 };
 
-export default function PosteriorPredictiveCheck() {
+export default function PosteriorPredictiveCheck({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const labelsEn: Record<Stat, string> = { media: 'mean', varianza: 'variance', ceros: 'zero proportion', max: 'maximum' };
   const narrow = useNarrow();
   const [pi, setPi] = useState(0.3);
   const [seed, setSeed] = useState(1);
@@ -133,43 +135,49 @@ export default function PosteriorPredictiveCheck() {
       : pB < 0.025 || pB > 0.975
         ? `El valor observado ${DE[stat]} (${f2(tObs, 2)}) está ${pB < 0.025 ? 'por encima' : 'por debajo'} de casi todas las réplicas: $p_B = ${f2(pB, 3)}$. Los datos tienen algo que la Poisson no puede generar.`
         : `Con este estadístico los datos son compatibles con el modelo ($p_B = ${f2(pB, 2)}$). ${pi > 0.1 ? 'Prueba con otro: el exceso de ceros está ahí.' : 'Con $\\pi$ pequeño el modelo es casi correcto.'}`;
+  const msgEn = stat === 'media'
+    ? `The observed mean (${f2(obs[0], 2)}) falls in the center of the replications, $p_B = ${f2(pB, 2)}$, regardless of $\\pi$. The model fits $\\lambda$ specifically to reproduce the mean: this statistic cannot reveal the problem.`
+    : pB < 0.025 || pB > 0.975
+      ? `The observed ${labelsEn[stat]} (${f2(tObs, 2)}) is ${pB < 0.025 ? 'above' : 'below'} almost all replications: $p_B = ${f2(pB, 3)}$. The data contain something the Poisson model cannot generate.`
+      : `For this statistic the data are compatible with the model ($p_B = ${f2(pB, 2)}$). ${pi > 0.1 ? 'Try another: the excess zeros are there.' : 'With small $\\pi$ the model is almost correct.'}`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setPi(0.3);
         setSeed(1);
         setStat('ceros');
       }}
-      hint="Elige el estadístico de discrepancia y compara su valor observado (línea) con su distribución en las réplicas. Lleva $\pi$ a 0 para ver cómo se comportan los $p_B$ cuando el modelo es correcto."
+      hint={en ? 'Choose the discrepancy statistic and compare its observed value (line) with its distribution across replications. Set $\\pi$ to 0 to see how $p_B$ behaves when the model is correct.' : 'Elige el estadístico de discrepancia y compara su valor observado (línea) con su distribución en las réplicas. Lleva $\\pi$ a 0 para ver cómo se comportan los $p_B$ cuando el modelo es correcto.'}
       controls={
         <>
           <Segmented
-            label="Estadístico $T(y)$"
+            label={en ? 'Statistic $T(y)$' : 'Estadístico $T(y)$'}
             value={stat}
             options={[
-              { value: 'media', label: 'media' },
-              { value: 'varianza', label: 'varianza' },
-              { value: 'ceros', label: 'ceros' },
-              { value: 'max', label: 'máximo' },
+              { value: 'media', label: en ? 'mean' : 'media' },
+              { value: 'varianza', label: en ? 'variance' : 'varianza' },
+              { value: 'ceros', label: en ? 'zeros' : 'ceros' },
+              { value: 'max', label: en ? 'maximum' : 'máximo' },
             ]}
             onChange={setStat}
           />
-          <Slider label="Fracción de ceros estructurales $\pi$" value={pi} min={0} max={0.5} step={0.01} onChange={setPi} format={(v) => f2(v, 2)} />
+          <Slider label={en ? 'Fraction of structural zeros $\\pi$' : 'Fracción de ceros estructurales $\\pi$'} value={pi} min={0} max={0.5} step={0.01} onChange={setPi} format={(v) => f2(v, 2)} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Media posterior de $\lambda$" value={f2(sim.lamMean, 3)} />
-          <Readout label={`${cap(LABEL[stat])} ${OBS[stat]} | mediana en las réplicas`} value={`${f2(tObs, 3)} | ${f2(Array.from(tRep).sort((a, b) => a - b)[REPS / 2], 3)}`} />
+          <Readout label={en ? 'Posterior mean of $\\lambda$' : 'Media posterior de $\\lambda$'} value={f2(sim.lamMean, 3)} />
+          <Readout label={en ? `Observed ${labelsEn[stat]} | median across replications` : `${cap(LABEL[stat])} ${OBS[stat]} | mediana en las réplicas`} value={`${f2(tObs, 3)} | ${f2(Array.from(tRep).sort((a, b) => a - b)[REPS / 2], 3)}`} />
           <Readout label="$p_B = \Pr(T(y^{\text{rep}}) \ge T(y) \given y)$" value={f2(pB, 3)} emphasis color={C_TAIL} />
-          <Readout label="$p_B$ de media | varianza | ceros | máximo" value={pAll.map((v) => f2(v, 2)).join(' | ')} />
+          <Readout label={en ? '$p_B$ for mean | variance | zeros | maximum' : '$p_B$ de media | varianza | ceros | máximo'} value={pAll.map((v) => f2(v, 2)).join(' | ')} />
           <Callout tone={tone}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -177,9 +185,9 @@ export default function PosteriorPredictiveCheck() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }} ref={refA}>
           <div style={panelTitle}>
-            <RichText text={`Frecuencias observadas ($n = ${NOBS}$) y banda del 90 % de las réplicas`} />
+            <RichText text={en ? `Observed frequencies ($n = ${NOBS}$) and 90% band of replications` : `Frecuencias observadas ($n = ${NOBS}$) y banda del 90 % de las réplicas`} />
           </div>
-          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={Array.from({ length: KMAX + 1 }, (_, k) => ({ v: k, label: k === KMAX ? `${KMAX}+` : narrow && k % 2 ? '' : String(k) }))} yTicks={linearTicks(0, fmax, 4)} xLabel="recuento y" ariaLabel="Frecuencias observadas frente a la banda predictiva posterior">
+          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={Array.from({ length: KMAX + 1 }, (_, k) => ({ v: k, label: k === KMAX ? `${KMAX}+` : narrow && k % 2 ? '' : String(k) }))} yTicks={linearTicks(0, fmax, 4)} xLabel={en ? 'count y' : 'recuento y'} ariaLabel={en ? 'Observed frequencies versus posterior predictive band' : 'Frecuencias observadas frente a la banda predictiva posterior'}>
             {Array.from(obsFreq, (f, k) => (
               <rect key={`o${k}`} x={sxA(k) - bw * 0.36} y={syA(f)} width={bw * 0.72} height={Math.max(0, syA(0) - syA(f))} fill={C_OBS} fillOpacity={0.55} />
             ))}
@@ -193,9 +201,9 @@ export default function PosteriorPredictiveCheck() {
         </div>
         <div style={{ minWidth: 0 }} ref={refB}>
           <div style={panelTitle}>
-            <RichText text={`${cap(LABEL[stat])} en ${REPS} réplicas frente al valor observado`} />
+            <RichText text={en ? `${cap(labelsEn[stat])} in ${REPS} replications versus observed value` : `${cap(LABEL[stat])} en ${REPS} réplicas frente al valor observado`} />
           </div>
-          <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={`T(y) = ${LABEL[stat]}`} ariaLabel="Distribución predictiva posterior del estadístico de discrepancia">
+          <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={`T(y) = ${en ? labelsEn[stat] : LABEL[stat]}`} ariaLabel={en ? 'Posterior predictive distribution of the discrepancy statistic' : 'Distribución predictiva posterior del estadístico de discrepancia'}>
             {Array.from(counts, (c, k) => {
               const xc = binX(k);
               const x0 = sxB(xc - step / 2);
@@ -216,9 +224,9 @@ export default function PosteriorPredictiveCheck() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'datos observados', color: C_OBS, kind: 'area' },
-            { label: 'réplicas: mediana y banda del 5 % al 95 %', color: C_REP, kind: 'line' },
-            { label: `réplicas con $T(y^{\\text{rep}}) \\ge T(y)$`, color: C_TAIL, kind: 'area' },
+            { label: en ? 'observed data' : 'datos observados', color: C_OBS, kind: 'area' },
+            { label: en ? 'replications: median and 5%–95% band' : 'réplicas: mediana y banda del 5 % al 95 %', color: C_REP, kind: 'line' },
+            { label: en ? 'replications with $T(y^{\\text{rep}}) \\ge T(y)$' : 'réplicas con $T(y^{\\text{rep}}) \\ge T(y)$', color: C_TAIL, kind: 'area' },
           ]}
         />
       </div>

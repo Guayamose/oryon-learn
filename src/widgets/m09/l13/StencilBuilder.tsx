@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, Label, Select, Segmented, Button, LiveTex, Readout, Callout, RichText, useNarrow } from '@/widgets/kit';
 import LogLog, { LLLegend, sci } from './LogLog';
@@ -42,7 +43,8 @@ function plainNum(v: number) {
 }
 const sNode = (s: number) => (s === 0 ? 'x' : `x${s > 0 ? '+' : '-'}${Math.abs(s) === 1 ? '' : texNum(Math.abs(s))}h`);
 
-export default function StencilBuilder() {
+export default function StencilBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [preset, setPreset] = useState<PresetKey>('cen3');
   const [s, setS] = useState<number[]>(PRESETS.cen3.s);
@@ -119,18 +121,18 @@ export default function StencilBuilder() {
     info && Number.isFinite(info.order)
       ? `\\text{error} \\approx ${texNum(info.constant)}\\,h^{${info.order}}\\,f^{(${info.leadDeriv})}(x)`
       : info
-        ? '\\text{exacta para todos los polinomios probados}'
+        ? (locale === 'en' ? '\\text{exact for all tested polynomials}' : '\\text{exacta para todos los polinomios probados}')
         : '';
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => choose('cen3')}
-      hint="Arrastra los nodos sobre la recta (en unidades de $h$). Los pesos, el orden y el error se recalculan mientras los mueves."
+      hint={tr("Arrastra los nodos sobre la recta (en unidades de $h$). Los pesos, el orden y el error se recalculan mientras los mueves.", "Drag the nodes along the line (in units of $h$). Weights, order and error update as you move them.")}
       controls={
         <>
-          <Select label="Plantilla de partida" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
+          <Select label={tr("Plantilla de partida", "Starting stencil")} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: locale === 'en' ? ({ cen3: 'Three symmetric nodes, f′', fwd: 'Forward, f′', one3: 'One-sided, 3 nodes, f′', c4: 'Centered, 4 nodes, f′', irr: 'Irregular nodes, f′', sec: 'Second derivative, 3 nodes', third: 'Third derivative, 4 nodes' })[k] : PRESETS[k].label }))} onChange={choose} />
           <Segmented
-            label="Derivada"
+            label={tr("Derivada", "Derivative")}
             value={String(m) as '1' | '2' | '3'}
             options={[
               { value: '1', label: "$f'$" },
@@ -141,10 +143,10 @@ export default function StencilBuilder() {
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={addNode} disabled={s.length >= MAXN}>
-              Añadir nodo
+              {tr("Añadir nodo", "Add node")}
             </Button>
             <Button onClick={removeNode} disabled={s.length <= 1}>
-              {sel !== null ? 'Quitar el elegido' : 'Quitar el último'}
+              {sel !== null ? tr("Quitar el elegido", "Remove selected") : tr("Quitar el último", "Remove last")}
             </Button>
           </div>
         </>
@@ -152,23 +154,23 @@ export default function StencilBuilder() {
       readouts={
         info ? (
           <>
-            <Readout label="Nodos" value={String(s.length)} />
-            <Readout label="Orden de precisión $p$" value={Number.isFinite(info.order) ? String(info.order) : 'exacta'} emphasis />
-            <Readout label="Constante del error $C$" value={plainNum(info.constant)} />
-            <Readout label="Amplificación del redondeo $\sum_j \abs{w_j}$" value={plainNum(info.amp)} />
-            {curve && Number.isFinite(curve.hStar) && <Readout label="Paso óptimo (modelo)" value={sci(curve.hStar)} />}
-            {curve && Number.isFinite(curve.hStar) && <Readout label="Error mínimo (modelo)" value={sci(curve.eStar)} />}
-            {curve && <Readout label="Mejor h medido" value={mounted ? sci(curve.best[0]) : '…'} />}
-            {curve && <Readout label="Mejor error medido" value={mounted ? sci(curve.best[1]) : '…'} />}
+            <Readout label={tr("Nodos", "Nodes")} value={String(s.length)} />
+            <Readout label={tr("Orden de precisión $p$", "Accuracy order $p$")} value={Number.isFinite(info.order) ? String(info.order) : tr("exacta", "exact")} emphasis />
+            <Readout label={tr("Constante del error $C$", "Error constant $C$")} value={plainNum(info.constant)} />
+            <Readout label={tr("Amplificación del redondeo $\\sum_j \\abs{w_j}$", "Rounding amplification $\\sum_j \\abs{w_j}$")} value={plainNum(info.amp)} />
+            {curve && Number.isFinite(curve.hStar) && <Readout label={tr("Paso óptimo (modelo)", "Optimal step (model)")} value={sci(curve.hStar)} />}
+            {curve && Number.isFinite(curve.hStar) && <Readout label={tr("Error mínimo (modelo)", "Minimum error (model)")} value={sci(curve.eStar)} />}
+            {curve && <Readout label={tr("Mejor h medido", "Best measured h")} value={mounted ? sci(curve.best[0]) : '…'} />}
+            {curve && <Readout label={tr("Mejor error medido", "Best measured error")} value={mounted ? sci(curve.best[1]) : '…'} />}
           </>
         ) : (
           <Callout tone="warn">
-            <RichText text={`Con ${s.length} nodo${s.length === 1 ? '' : 's'} no se puede aproximar $f^{(${m})}$: hacen falta al menos ${m + 1} nodos distintos.`} />
+            <RichText text={locale === 'en' ? `With ${s.length} node${s.length === 1 ? '' : 's'} one cannot approximate $f^{(${m})}$: at least ${m + 1} distinct nodes are needed.` : `Con ${s.length} nodo${s.length === 1 ? '' : 's'} no se puede aproximar $f^{(${m})}$: hacen falta al menos ${m + 1} nodos distintos.`} />
           </Callout>
         )
       }
     >
-      <Plot x={[-SMAX - 0.6, SMAX + 0.6]} y={[-1.55, 1.45]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} ariaLabel="Nodos de la plantilla sobre la recta y sus pesos">
+      <Plot x={[-SMAX - 0.6, SMAX + 0.6]} y={[-1.55, 1.45]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} ariaLabel={tr("Nodos de la plantilla sobre la recta y sus pesos", "Stencil nodes on the line and their weights")}>
         <Segment from={[-SMAX - 0.3, 0]} to={[SMAX + 0.3, 0]} color="var(--viz-axis)" width={1.25} />
         {[-4, -3, -2, -1, 0, 1, 2, 3, 4].map((k) => (
           <g key={k}>
@@ -193,7 +195,7 @@ export default function StencilBuilder() {
             value={[v, 0]}
             r={narrow ? 6 : 7}
             color={sel === i ? 'var(--accent)' : 'var(--ink-2)'}
-            name={`nodo ${i + 1}`}
+            name={`${tr('nodo', 'node')} ${i + 1}`}
             onDragStart={() => setSel(i)}
             constrain={(p) => [Math.max(-SMAX, Math.min(SMAX, Math.round(p[0] * 4) / 4)), 0]}
             onChange={(p) => {
@@ -215,21 +217,21 @@ export default function StencilBuilder() {
         <>
           <LLLegend
             items={[
-              { label: `error medido de f${PRIME[m]}(0.6), f = e^(sin x)`, color: 'var(--viz-5)' },
-              { label: 'modelo truncamiento + redondeo', color: 'var(--ink-3)', kind: 'dash' },
+              { label: `${tr('error medido de', 'measured error of')} f${PRIME[m]}(0.6), f = e^(sin x)`, color: 'var(--viz-5)' },
+              { label: tr("modelo truncamiento + redondeo", "truncation + rounding model"), color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
           <LogLog
-            x={{ domain: [1e-8, 1], label: 'paso h' }}
-            y={{ domain: [1e-17, 10], label: 'error relativo' }}
+            x={{ domain: [1e-8, 1], label: tr("paso h", "step h") }}
+            y={{ domain: [1e-17, 10], label: tr("error relativo", "relative error") }}
             series={[
-              { name: 'modelo', points: curve.model, color: 'var(--ink-3)', kind: 'dash', width: 1.5 },
-              { name: 'medido', points: curve.pts, color: 'var(--viz-5)', width: 2 },
+              { name: tr("modelo", "model"), points: curve.model, color: 'var(--ink-3)', kind: 'dash', width: 1.5 },
+              { name: tr("medido", "measured"), points: curve.pts, color: 'var(--viz-5)', width: 2 },
             ]}
             marks={Number.isFinite(curve.best[1]) ? [{ at: curve.best, color: 'var(--viz-5)', hollow: true }] : []}
             height={narrow ? 200 : 230}
             xStep={narrow ? 2 : 1}
-            ariaLabel="Error relativo de la fórmula construida frente al paso h"
+            ariaLabel={tr("Error relativo de la fórmula construida frente al paso h", "Relative error of the constructed formula versus step h")}
           />
         </>
       )}

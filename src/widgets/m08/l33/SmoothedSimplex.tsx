@@ -18,7 +18,7 @@ const REPS = 24;
 const SIGMAS = Array.from({ length: 15 }, (_, i) => 10 ** (-5 + (4.5 * i) / 14));
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 10.5, fill: 'var(--viz-text)', fontVariantNumeric: 'tabular-nums' as const };
 
-function CubePanel({ lp, x0, y0, s, color, title }: { lp: LP; x0: number; y0: number; s: number; color: string; title: string }) {
+function CubePanel({ lp, x0, y0, s, color, title, en }: { lp: LP; x0: number; y0: number; s: number; color: string; title: string; en: boolean }) {
   const verts = cubeVertices3(lp);
   const run = dantzig(lp, 100, true);
   // cada coordenada se divide por su máximo sobre los vértices del poliedro dibujado (5^i sin ruido)
@@ -60,13 +60,14 @@ function CubePanel({ lp, x0, y0, s, color, title }: { lp: LP; x0: number; y0: nu
         </g>
       ))}
       <text x={r2(x0)} y={r2(y0 + s * 1.2)} textAnchor="middle" style={{ ...txt, fill: color, fontWeight: 600 }}>
-        {run.pivots} pivotes
+        {run.pivots} {en ? 'pivots' : 'pivotes'}
       </text>
     </g>
   );
 }
 
-export default function SmoothedSimplex() {
+export default function SmoothedSimplex({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logSigma, setLogSigma] = useState(-1);
   const [noNoise, setNoNoise] = useState(false);
   const [n, setN] = useState(8);
@@ -122,10 +123,10 @@ export default function SmoothedSimplex() {
     .join(' ')} Z`;
 
   const status = (() => {
-    if (sigma === 0) return { tone: 'warn' as const, text: `Sin ruido, la regla de Dantzig recorre los $2^n - 1 = ${worst}$ pivotes del cubo de Klee-Minty de dimensión ${n}: cada dimensión más duplica el trabajo.` };
+    if (sigma === 0) return { tone: 'warn' as const, text: en ? `Without noise, Dantzig’s rule traverses the $2^n - 1 = ${worst}$ pivots of the ${n}-dimensional Klee–Minty cube: each additional dimension doubles the work.` : `Sin ruido, la regla de Dantzig recorre los $2^n - 1 = ${worst}$ pivotes del cubo de Klee-Minty de dimensión ${n}: cada dimensión más duplica el trabajo.` };
     const ratio = worst / here.mean;
-    if (ratio > 3) return { tone: 'good' as const, text: `Con $\\sigma = ${num(sigma, sigma < 0.01 ? 4 : 3)}$ la media baja a ${num(here.mean, 1)} pivotes en dimensión ${n}, ${num(ratio, 0)} veces menos que el peor caso. La curva azul crece despacio con $n$: el camino exponencial es un equilibrio frágil.` };
-    return { tone: 'info' as const, text: `Con $\\sigma = ${num(sigma, 5)}$ el ruido todavía es demasiado pequeño para romper la estructura en dimensión ${n}: ${num(here.mean, 1)} pivotes de media. Sube $\\sigma$ o baja $n$.` };
+    if (ratio > 3) return { tone: 'good' as const, text: en ? `With $\\sigma = ${num(sigma, sigma < 0.01 ? 4 : 3)}$ the mean drops to ${num(here.mean, 1)} pivots in dimension ${n}, ${num(ratio, 0)} times less than the worst case. The blue curve grows slowly with $n$: the exponential path is a fragile balance.` : `Con $\\sigma = ${num(sigma, sigma < 0.01 ? 4 : 3)}$ la media baja a ${num(here.mean, 1)} pivotes en dimensión ${n}, ${num(ratio, 0)} veces menos que el peor caso. La curva azul crece despacio con $n$: el camino exponencial es un equilibrio frágil.` };
+    return { tone: 'info' as const, text: en ? `With $\\sigma = ${num(sigma, 5)}$ the noise is still too small to break the structure in dimension ${n}: ${num(here.mean, 1)} pivots on average. Increase $\\sigma$ or lower $n$.` : `Con $\\sigma = ${num(sigma, 5)}$ el ruido todavía es demasiado pequeño para romper la estructura en dimensión ${n}: ${num(here.mean, 1)} pivotes de media. Sube $\\sigma$ o baja $n$.` };
   })();
 
   return (
@@ -136,21 +137,21 @@ export default function SmoothedSimplex() {
         setN(8);
         setSeed(1);
       }}
-      hint="Compara los dos cubos: los números son el orden en que el símplex visita los vértices. Después mueve $\sigma$ y mira cómo cambian las curvas de abajo."
+      hint={en ? "Compare the two cubes: the numbers show the order in which simplex visits vertices. Then adjust $\\sigma$ and watch the curves below change." : "Compara los dos cubos: los números son el orden en que el símplex visita los vértices. Después mueve $\\sigma$ y mira cómo cambian las curvas de abajo."}
       controls={
         <>
-          <Slider label="Ruido $\log_{10}\sigma$" value={logSigma} min={-5} max={-0.5} step={0.25} onChange={setLogSigma} format={(v) => `σ = ${num(10 ** v, v < -2 ? 5 : 3)}`} disabled={noNoise} color={C_SM} />
-          <Toggle label="Sin ruido ($\sigma = 0$)" checked={noNoise} onChange={setNoNoise} color={C_KM} />
-          <Slider label="Dimensión $n$ (gráficas)" value={n} min={2} max={10} step={1} onChange={setN} format={(v) => String(v)} />
-          <Button onClick={() => setSeed(seed + 1)}>Otro sorteo del ruido</Button>
+          <Slider label={en ? "Noise $\\log_{10}\\sigma$" : "Ruido $\\log_{10}\\sigma$"} value={logSigma} min={-5} max={-0.5} step={0.25} onChange={setLogSigma} format={(v) => `σ = ${num(10 ** v, v < -2 ? 5 : 3)}`} disabled={noNoise} color={C_SM} />
+          <Toggle label={en ? "No noise ($\\sigma = 0$)" : "Sin ruido ($\\sigma = 0$)"} checked={noNoise} onChange={setNoNoise} color={C_KM} />
+          <Slider label={en ? "Dimension $n$ (charts)" : "Dimensión $n$ (gráficas)"} value={n} min={2} max={10} step={1} onChange={setN} format={(v) => String(v)} />
+          <Button onClick={() => setSeed(seed + 1)}>{en ? 'Resample noise' : 'Otro sorteo del ruido'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Peor caso $2^n - 1$" value={String(worst)} color={C_KM} />
-          <Readout label={`Media con ruido (${here.count} sorteos)`} value={num(here.mean, 1)} color={C_SM} emphasis />
-          <Readout label="Rango con ruido" value={sigma === 0 ? 'sin sorteo' : `${here.min} a ${here.max}`} />
-          <Readout label="Reducción" value={sigma === 0 ? '1×' : `${num(worst / here.mean, 1)}×`} />
+          <Readout label={en ? "Worst case $2^n - 1$" : "Peor caso $2^n - 1$"} value={String(worst)} color={C_KM} />
+          <Readout label={en ? `Mean with noise (${here.count} samples)` : `Media con ruido (${here.count} sorteos)`} value={num(here.mean, 1)} color={C_SM} emphasis />
+          <Readout label={en ? "Range with noise" : "Rango con ruido"} value={sigma === 0 ? (en ? 'no sampling' : 'sin sorteo') : `${here.min} ${en ? 'to' : 'a'} ${here.max}`} />
+          <Readout label={en ? "Reduction" : "Reducción"} value={sigma === 0 ? '1×' : `${num(worst / here.mean, 1)}×`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -158,13 +159,13 @@ export default function SmoothedSimplex() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Camino del símplex en el cubo de Klee-Minty con y sin ruido, y pivotes frente a la dimensión y al ruido" style={{ display: 'block', maxWidth: '100%' }}>
-          <CubePanel lp={lp3} x0={r2(W * 0.27)} y0={r2(cubeS * 1.5 + 8)} s={cubeS} color={C_KM} title="Klee-Minty, n = 3" />
-          <CubePanel lp={lp3s} x0={r2(W * 0.73)} y0={r2(cubeS * 1.5 + 8)} s={cubeS} color={C_SM} title={sigma === 0 ? 'mismo cubo (σ = 0)' : `con ruido σ = ${num(sigma, sigma < 0.01 ? 4 : 3)}`} />
+        <svg width={W} height={H} role="img" aria-label={en ? "Simplex path on the Klee–Minty cube with and without noise, and pivots versus dimension and noise" : "Camino del símplex en el cubo de Klee-Minty con y sin ruido, y pivotes frente a la dimensión y al ruido"} style={{ display: 'block', maxWidth: '100%' }}>
+          <CubePanel lp={lp3} x0={r2(W * 0.27)} y0={r2(cubeS * 1.5 + 8)} s={cubeS} color={C_KM} title="Klee-Minty, n = 3" en={en} />
+          <CubePanel lp={lp3s} x0={r2(W * 0.73)} y0={r2(cubeS * 1.5 + 8)} s={cubeS} color={C_SM} title={sigma === 0 ? (en ? 'same cube (σ = 0)' : 'mismo cubo (σ = 0)') : `${en ? 'with noise' : 'con ruido'} σ = ${num(sigma, sigma < 0.01 ? 4 : 3)}`} en={en} />
 
           {/* ---- pivotes frente a n ---- */}
           <text x={left2} y={top2 - 8} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            Pivotes frente a la dimensión n
+            {en ? 'Pivots versus dimension n' : 'Pivotes frente a la dimensión n'}
           </text>
           {axis(left2, top2)}
           {ns.map((k) => (
@@ -184,7 +185,7 @@ export default function SmoothedSimplex() {
 
           {/* ---- pivotes frente a σ ---- */}
           <text x={left3} y={top3 - 8} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            Pivotes frente a σ (n = {n})
+            {en ? 'Pivots versus σ' : 'Pivotes frente a σ'} (n = {n})
           </text>
           {axis(left3, top3)}
           {[-5, -4, -3, -2, -1].map((e) => (
@@ -205,9 +206,9 @@ export default function SmoothedSimplex() {
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: 'sin ruido: $2^n - 1$ pivotes', color: C_KM, kind: 'line' },
-              { label: 'con ruido: media de 24 sorteos (sin los no acotados)', color: C_SM, kind: 'line' },
-              { label: 'rango (mínimo a máximo)', color: C_SM, kind: 'area' },
+              { label: en ? 'no noise: $2^n - 1$ pivots' : 'sin ruido: $2^n - 1$ pivotes', color: C_KM, kind: 'line' },
+              { label: en ? 'with noise: mean of 24 samples (excluding unbounded)' : 'con ruido: media de 24 sorteos (sin los no acotados)', color: C_SM, kind: 'line' },
+              { label: en ? 'range (minimum to maximum)' : 'rango (mínimo a máximo)', color: C_SM, kind: 'area' },
             ]}
           />
         </div>

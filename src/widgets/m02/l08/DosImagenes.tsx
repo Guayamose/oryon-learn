@@ -22,6 +22,8 @@ import {
 import { Scene3D, Arrow3D, Label3D } from '@/widgets/kit/Scene3D';
 import { add3, sub3, scale3, norm3, unit3, dot3, fitLine, texCol, useElementWidth, chipStyle } from './lib';
 import { Seg3D, Poly3D, PlanePatch, RightAngle3D, Dot3D, WheelZoomWithModifier, OrbitTarget } from './lib3d';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Dos imágenes de la regresión.
@@ -61,7 +63,9 @@ const E3: Vec3[] = [
   [0, 0, 1],
 ];
 
-export default function DosImagenes() {
+export default function DosImagenes({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const th = useThemeTokens();
   const [pts, setPts] = useState<Vec2[]>(PTS0);
   const [active, setActive] = useState<number | null>(null);
@@ -120,15 +124,16 @@ export default function DosImagenes() {
   return (
     <Widget
       layout="bottom"
-      hint="Arrastra los tres puntos de la izquierda, en vertical y en horizontal. Gira la escena de la derecha arrastrando el fondo."
+      locale={locale}
+      hint={english ? 'Drag the three points on the left vertically and horizontally. Rotate the scene on the right by dragging the background.' : 'Arrastra los tres puntos de la izquierda, en vertical y en horizontal. Gira la escena de la derecha arrastrando el fondo.'}
       onReset={reset}
       controls={
         <>
-          <Toggle label="Descomponer $\vb{p} = \hat C\,\vb{1} + \hat D\,\vb{t}$" checked={showDecomp} onChange={setShowDecomp} />
-          <Toggle label="Ir de $\vb{p}$ a $\vb{b}$ por los ejes: $e_1, e_2, e_3$" checked={showLegs} onChange={setShowLegs} />
+          <Toggle label={english ? 'Decompose $\\vb{p} = \\hat C\\,\\vb{1} + \\hat D\\,\\vb{t}$' : 'Descomponer $\\vb{p} = \\hat C\\,\\vb{1} + \\hat D\\,\\vb{t}$'} checked={showDecomp} onChange={setShowDecomp} />
+          <Toggle label={english ? 'Go from $\\vb{p}$ to $\\vb{b}$ along the axes: $e_1, e_2, e_3$' : 'Ir de $\\vb{p}$ a $\\vb{b}$ por los ejes: $e_1, e_2, e_3$'} checked={showLegs} onChange={setShowLegs} />
           <div>
             <button type="button" style={chipStyle} onClick={() => setPts(EXAMPLE)}>
-              Ejemplo del texto
+              {english ? 'Example from the text' : 'Ejemplo del texto'}
             </button>
           </div>
         </>
@@ -154,7 +159,7 @@ export default function DosImagenes() {
           {!fit && (
             <div style={{ flexBasis: '100%' }}>
               <Callout tone="warn">
-                <RichText text="Las tres $t_i$ coinciden: $\vb{t}$ es paralelo a $\vb{1}$, $\col(\mat{A})$ es una recta y hay infinitas rectas óptimas." />
+                <RichText text={english ? 'All three $t_i$ coincide: $\\vb{t}$ is parallel to $\\vb{1}$, $\\col(\\mat{A})$ is a line, and there are infinitely many optimal lines.' : 'Las tres $t_i$ coinciden: $\\vb{t}$ es paralelo a $\\vb{1}$, $\\col(\\mat{A})$ es una recta y hay infinitas rectas óptimas.'} />
               </Callout>
             </div>
           )}
@@ -164,20 +169,20 @@ export default function DosImagenes() {
       <div style={{ padding: '2px 4px 8px' }}>
         <Legend
           items={[
-            { label: 'datos: $\\vb{b} = (y_1, y_2, y_3)$', color: ROLE.data, kind: 'dot' },
-            { label: 'ajuste: $\\vb{p} = \\mat{A}\\hat{\\vb{x}}$', color: ROLE.w, kind: 'line' },
-            { label: 'residuos: $\\vb{e} = \\vb{b} - \\vb{p}$', color: ROLE.v, kind: 'line' },
-            { label: 'columna $\\vb{1}$', color: ROLE.e1, kind: 'arrow' },
-            { label: 'columna $\\vb{t}$', color: ROLE.e2, kind: 'arrow' },
+            { label: english ? 'data: $\\vb{b} = (y_1, y_2, y_3)$' : 'datos: $\\vb{b} = (y_1, y_2, y_3)$', color: ROLE.data, kind: 'dot' },
+            { label: english ? 'fit: $\\vb{p} = \\mat{A}\\hat{\\vb{x}}$' : 'ajuste: $\\vb{p} = \\mat{A}\\hat{\\vb{x}}$', color: ROLE.w, kind: 'line' },
+            { label: english ? 'residuals: $\\vb{e} = \\vb{b} - \\vb{p}$' : 'residuos: $\\vb{e} = \\vb{b} - \\vb{p}$', color: ROLE.v, kind: 'line' },
+            { label: english ? 'column $\\vb{1}$' : 'columna $\\vb{1}$', color: ROLE.e1, kind: 'arrow' },
+            { label: english ? 'column $\\vb{t}$' : 'columna $\\vb{t}$', color: ROLE.e2, kind: 'arrow' },
           ]}
         />
       </div>
       <div ref={wrapRef} style={{ display: 'grid', gridTemplateColumns: twoCols ? 'minmax(0, 1fr) minmax(0, 1.08fr)' : 'minmax(0, 1fr)', gap: twoCols ? 14 : 10, alignItems: 'start' }}>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, margin: '0 0 4px 6px' }}>
-            <RichText text="Espacio de los datos: tres puntos y una recta" />
+            <RichText text={english ? 'Data space: three points and a line' : 'Espacio de los datos: tres puntos y una recta'} />
           </div>
-          <Plot x={[-0.4, 4.4]} y={[-0.35, 4.0]} xLabel="t" yLabel="y" ariaLabel="Tres puntos, la recta de mínimos cuadrados y los residuos">
+          <Plot x={[-0.4, 4.4]} y={[-0.35, 4.0]} xLabel="t" yLabel="y" ariaLabel={english ? 'Three points, the least-squares line, and residuals' : 'Tres puntos, la recta de mínimos cuadrados y los residuos'}>
             {fit && <InfiniteLine point={[0, fit.C]} direction={[1, fit.D]} color={ROLE.w} width={2.25} />}
             {fit &&
               pts.map(([t, y], i) => (
@@ -199,16 +204,16 @@ export default function DosImagenes() {
                 snap={0.05}
                 label={`(t_${i + 1}, y_${i + 1})`}
                 labelOffset={[0, resid[i] >= 0 ? (pt[1] > 3.55 ? 22 : -22) : pt[1] < 0.4 ? -22 : 22]}
-                name={`punto ${i + 1}`}
+                name={`${english ? 'point' : 'punto'} ${i + 1}`}
               />
             ))}
           </Plot>
         </div>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, margin: '0 0 4px 6px' }}>
-            <RichText text="El mismo problema en $\R^3$: un eje por observación" />
+            <RichText text={english ? 'The same problem in $\\R^3$: one axis per observation' : 'El mismo problema en $\\R^3$: un eje por observación'} />
           </div>
-          <Scene3D key={twoCols ? 'w' : 'n'} height={twoCols ? 400 : 360} extent={4} grid={false} axes={false} camera={cam.position} ariaLabel="El vector b, el plano generado por 1 y t, la proyección p y el error e en R3">
+          <Scene3D key={twoCols ? 'w' : 'n'} height={twoCols ? 400 : 360} extent={4} grid={false} axes={false} camera={cam.position} ariaLabel={english ? 'Vector b, the plane spanned by 1 and t, projection p, and error e in R3' : 'El vector b, el plano generado por 1 y t, la proyección p y el error e en R3'}>
             <WheelZoomWithModifier />
             <OrbitTarget target={cam.target} />
             {/* ejes positivos: uno por observación */}

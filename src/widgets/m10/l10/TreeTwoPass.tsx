@@ -77,7 +77,37 @@ function describe(e: TwoPassEvent | undefined, phase: 1 | 2): string {
   }
 }
 
-export default function TreeTwoPass() {
+function describeEn(e: TwoPassEvent | undefined, phase: 1 | 2): string {
+  if (!e) return '';
+  switch (e.kind) {
+    case 'revise': {
+      const head = `Pass 1. Revise $${tex(e.i)}$ against $${tex(e.j)}$, which appears later in the order: `;
+      return e.removed.length
+        ? `${head}the values ${e.removed.join(', ')} of $${tex(e.i)}$ have no support in $D(${tex(e.j)})$ and are removed.`
+        : `${head}all its values have support; nothing is pruned.`;
+    }
+    case 'wipe':
+      return `El dominio of $${tex(e.i)}$ is empty: the problem has no solution.`;
+    case 'try':
+      return e.ok
+        ? `Pass 2. $${tex(e.x)} = ${e.v}$ is compatible with all already assigned neighbors.`
+        : `Pass 2. $${tex(e.x)} = ${e.v}$ conflicts with $${tex(e.blocker!)}$, already assigned: try the next value.`;
+    case 'assign':
+      return `Assign $${tex(e.x)} = ${e.v}$.`;
+    case 'deadend':
+      return `**Callejón sin salida**: ningún valor of $${tex(e.x)}$ is compatible with the assignments. Backtrack.`;
+    case 'back':
+      return `Backtrack to $${tex(e.x)}$ to try its next value.`;
+    case 'solved':
+      return phase === 2 ? 'All variables assigned: solution found.' : '';
+    case 'unsat':
+      return 'No solution.';
+  }
+}
+
+export default function TreeTwoPass({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [mode, setMode] = useState<Mode>('tree');
   const [ord, setOrd] = useState<Ord>('root');
   const [ref, width] = useWidth<HTMLDivElement>(640, 280);
@@ -206,67 +236,67 @@ export default function TreeTwoPass() {
   const finished = step === events.length - 1;
   const verdict =
     mode === 'tree' && ord === 'root'
-      ? 'Árbol con el orden desde la raíz: anchura 1, el teorema garantiza cero callejones sin salida.'
+      ? tr("Árbol con el orden desde la raíz: anchura 1, el teorema garantiza cero callejones sin salida.", "Tree with root-first order: width 1, the theorem guarantees zero dead ends.")
       : ord === 'leaves'
-        ? 'Orden desde las hojas: cada padre tiene dos vecinos anteriores (anchura 2) y la consistencia de arco ya no basta.'
-        : 'La arista roja cierra un ciclo: $X_6$ tiene ahora dos vecinos anteriores, $X_3$ y $X_4$ (anchura 2), y la consistencia direccional ya no basta.';
+        ? tr("Orden desde las hojas: cada padre tiene dos vecinos anteriores (anchura 2) y la consistencia de arco ya no basta.", "Leaf-first order: each parent has two earlier neighbors (width 2), so arc consistency no longer suffices.")
+        : tr("La arista roja cierra un ciclo: $X_6$ tiene ahora dos vecinos anteriores, $X_3$ y $X_4$ (anchura 2), y la consistencia direccional ya no basta.", "The red edge closes a cycle: $X_6$ now has two earlier neighbors, $X_3$ and $X_4$ (width 2), so directional consistency no longer suffices.");
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setMode('tree');
         setOrd('root');
       }}
-      hint="Reproduce las dos pasadas. Después cambia el orden o añade la arista que cierra un ciclo y vuelve a reproducir."
+      hint={tr("Reproduce las dos pasadas. Después cambia el orden o añade la arista que cierra un ciclo y vuelve a reproducir.", "Play both passes. Then change the order or add the edge closing a cycle and play again.")}
       controls={
         <>
           <Segmented<Mode>
-            label="Grafo"
+            label={tr("Grafo", "Graph")}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'tree', label: 'Árbol' },
-              { value: 'cycle', label: 'Árbol + arista X₄ > X₆' },
+              { value: 'tree', label: tr("Árbol", "Tree") },
+              { value: 'cycle', label: tr("Árbol + arista X₄ > X₆", "Tree + edge X₄ > X₆") },
             ]}
           />
           <Segmented<Ord>
-            label="Orden de las variables"
+            label={tr("Orden de las variables", "Variable order")}
             value={ord}
             onChange={setOrd}
             options={[
-              { value: 'root', label: 'Desde la raíz' },
-              { value: 'leaves', label: 'Desde las hojas' },
+              { value: 'root', label: tr("Desde la raíz", "Root first") },
+              { value: 'leaves', label: tr("Desde las hojas", "Leaves first") },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Anchura del orden" value={String(res.width)} />
-          <Readout label="Valores podados en la pasada 1" value={String(res.pruned)} />
-          <Readout label="Callejones sin salida hasta este paso" value={`${view.deadEnds} (de ${res.deadEnds} en total)`} emphasis />
-          <Readout label="Comprobaciones de restricciones en la pasada 2" value={String(res.checks)} />
+          <Readout label={tr("Anchura del orden", "Order width")} value={String(res.width)} />
+          <Readout label={tr("Valores podados en la pasada 1", "Values pruned in pass 1")} value={String(res.pruned)} />
+          <Readout label={tr("Callejones sin salida hasta este paso", "Dead ends up to this step")} value={(locale === 'en' ? `${view.deadEnds} (of ${res.deadEnds} total)` : `${view.deadEnds} (de ${res.deadEnds} en total)`)} emphasis />
+          <Readout label={tr("Comprobaciones de restricciones en la pasada 2", "Constraint checks in pass 2")} value={String(res.checks)} />
           <Callout tone={finished ? (res.deadEnds === 0 ? 'good' : 'warn') : cur?.kind === 'deadend' ? 'warn' : 'info'}>
-            <RichText text={finished && last?.kind === 'solved' ? `${verdict} Solución con ${res.deadEnds} callejones sin salida.` : describe(cur, view.phase)} />
+            <RichText text={finished && last?.kind === 'solved' ? (locale === 'en' ? `${verdict} Solution with ${res.deadEnds} dead ends.` : `${verdict} Solución con ${res.deadEnds} callejones sin salida.`) : locale === 'en' ? describeEn(cur, view.phase) : describe(cur, view.phase)} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Árbol de restricciones con los dominios de cada variable">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={tr("Árbol de restricciones con los dominios de cada variable", "Constraint tree with each variable’s domain")}>
           {edgeEls}
           {nodeEls}
         </svg>
-        <Player stepper={st} label={(k) => `paso ${k + 1} / ${events.length}${view.phase === 1 ? ' · pasada 1' : ' · pasada 2'}`} />
+        <Player locale={locale} stepper={st} label={(k) => (locale === 'en' ? `step ${k + 1} / ${events.length}${view.phase === 1 ? ' · pass 1' : ' · pass 2'}` : `paso ${k + 1} / ${events.length}${view.phase === 1 ? ' · pasada 1' : ' · pasada 2'}`)} />
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: 'valor podado por la consistencia direccional', color: VIZ(8), kind: 'area' },
-              { label: 'valor asignado', color: 'var(--accent)', kind: 'area' },
-              { label: 'restricción que cierra el ciclo', color: VIZ(8), kind: 'dash' },
-              { label: 'etiqueta de una arista: a es la variable de arriba y b la de abajo', color: 'var(--ink-2)', kind: 'line' },
-              { label: 'el número pequeño junto a cada variable es su posición en el orden', color: 'var(--ink-3)', kind: 'dot' },
+              { label: tr("valor podado por la consistencia direccional", "value pruned by directional consistency"), color: VIZ(8), kind: 'area' },
+              { label: tr("valor asignado", "assigned value"), color: 'var(--accent)', kind: 'area' },
+              { label: tr("restricción que cierra el ciclo", "constraint closing the cycle"), color: VIZ(8), kind: 'dash' },
+              { label: tr("etiqueta de una arista: a es la variable de arriba y b la de abajo", "edge label: a is the upper variable and b the lower"), color: 'var(--ink-2)', kind: 'line' },
+              { label: tr("el número pequeño junto a cada variable es su posición en el orden", "the small number beside each variable is its position in the order"), color: 'var(--ink-3)', kind: 'dot' },
             ]}
           />
         </div>

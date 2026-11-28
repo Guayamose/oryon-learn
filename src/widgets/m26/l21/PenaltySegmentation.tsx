@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, Plot, Curve, Segment, PointMark, rng, num, usePlot, r2 } from '@/widgets/kit';
 
@@ -93,7 +95,8 @@ function pelt(cost: number[][], beta: number): { changes: number[]; objective: n
 }
 
 /** Compara el compromiso entre ajuste y número de cambios de una serie reproducible. */
-export default function PenaltySegmentation() {
+export default function PenaltySegmentation({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [beta, setBeta] = useState(14);
   const [seed, setSeed] = useState(1);
   const model = useMemo(() => analyse(sample(seed)), [seed]);
@@ -111,33 +114,33 @@ export default function PenaltySegmentation() {
   const low = Math.min(-3.5, ...model.samples) - 0.3;
   const high = Math.max(3.5, ...model.samples) + 0.3;
   const cLow = Math.min(...model.curve) - 8, cHigh = Math.max(...model.curve) + 8;
-  return <Widget layout="bottom" hint="Mueve la penalización y compara el ajuste con el número de cambios. Cambia la semilla para comprobar la variabilidad de la muestra."
+  return <Widget locale={locale} layout="bottom" hint={tr("Mueve la penalización y compara el ajuste con el número de cambios. Cambia la semilla para comprobar la variabilidad de la muestra.")}
     onReset={() => { setBeta(14); setSeed(1); }}
-    controls={<><Slider label="Penalización por cambio β" value={beta} min={2} max={45} step={1} onChange={setBeta} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={5} step={1} onChange={setSeed} /></>}
-    readouts={<><Readout label="Cambios seleccionados" value={String(selected.changes.length)} emphasis />
-      <Readout label="Posiciones de corte" value={selected.changes.length ? selected.changes.join(', ') : 'Ninguna'} />
-      <Readout label="Coste + β × cambios" value={num(selected.objective, 1)} />
-      <Readout label="BIC: cambios" value={String(bic)} />
-      <Readout label="Penalización BIC por cambio" value={num(bicPenalty, 2)} /></>}>
-    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Muestra gaussiana de {N} observaciones: se generó con cambios reales tras las observaciones 24, 48 y 72.</p>
-    <Legend items={[{ label: 'Observaciones', color: 'var(--viz-1)', kind: 'line' }, { label: 'Media ajustada', color: 'var(--viz-2)', kind: 'line' }, { label: 'Corte seleccionado', color: 'var(--viz-3)', kind: 'line' }]} />
-    <Plot x={[0, N]} y={[low - 0.12 * (high - low), high]} height={210} equal={false} axes={false} ticks={false} grid={false} ariaLabel="Serie observada y segmentación seleccionada">
+    controls={<><Slider label={tr("Penalización por cambio β")} value={beta} min={2} max={45} step={1} onChange={setBeta} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={5} step={1} onChange={setSeed} /></>}
+    readouts={<><Readout label={tr("Cambios seleccionados")} value={String(selected.changes.length)} emphasis />
+      <Readout label={tr("Posiciones de corte")} value={selected.changes.length ? selected.changes.join(', ') : tr("Ninguna")} />
+      <Readout label={tr("Coste + β × cambios")} value={num(selected.objective, 1)} />
+      <Readout label={tr("BIC: cambios")} value={String(bic)} />
+      <Readout label={tr("Penalización BIC por cambio")} value={num(bicPenalty, 2)} /></>}>
+    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Muestra gaussiana de")}{" "}{N} {""}{tr("observaciones: se generó con cambios reales tras las observaciones 24, 48 y 72.")}{""}</p>
+    <Legend items={[{ label: tr("Observaciones"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Media ajustada"), color: 'var(--viz-2)', kind: 'line' }, { label: tr("Corte seleccionado"), color: 'var(--viz-3)', kind: 'line' }]} />
+    <Plot x={[0, N]} y={[low - 0.12 * (high - low), high]} height={210} equal={false} axes={false} ticks={false} grid={false} ariaLabel={tr("Serie observada y segmentación seleccionada")}>
       <Curve points={model.samples.map((y, i) => [i + 1, y])} color="var(--viz-1)" width={1.4} />
       {segments.map((s) => <Segment key={`m${s.start}`} from={[s.start, s.mean]} to={[s.end, s.mean]} color="var(--viz-2)" width={3} />)}
       {selected.changes.map((x) => <Segment key={`c${x}`} from={[x, low]} to={[x, high]} color="var(--viz-3)" width={1.5} dashed />)}
       <ChartLabels ticks={[0, 24, 48, 72, 96]} bottom={low} top={high} />
     </Plot>
-    <p style={{ margin: '0.55rem 0 0.3rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Coste mínimo sin penalización para cada número de cambios. El punto destacado minimiza BIC.</p>
-    <Legend items={[{ label: 'Coste óptimo', color: 'var(--viz-1)', kind: 'line' }, { label: 'BIC', color: 'var(--viz-2)', kind: 'dot' }, { label: 'Selección actual', color: 'var(--viz-3)', kind: 'dot' }]} />
-    <Plot x={[0, MAX_CHANGES]} y={[cLow - 0.12 * (cHigh - cLow), cHigh]} height={190} equal={false} axes={false} ticks={false} grid={false} ariaLabel="Coste óptimo frente al número de cambios">
+    <p style={{ margin: '0.55rem 0 0.3rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Coste mínimo sin penalización para cada número de cambios. El punto destacado minimiza BIC.")}{""}</p>
+    <Legend items={[{ label: tr("Coste óptimo"), color: 'var(--viz-1)', kind: 'line' }, { label: 'BIC', color: 'var(--viz-2)', kind: 'dot' }, { label: tr("Selección actual"), color: 'var(--viz-3)', kind: 'dot' }]} />
+    <Plot x={[0, MAX_CHANGES]} y={[cLow - 0.12 * (cHigh - cLow), cHigh]} height={190} equal={false} axes={false} ticks={false} grid={false} ariaLabel={tr("Coste óptimo frente al número de cambios")}>
       <Curve points={model.curve.map((y, k) => [k, y])} color="var(--viz-1)" width={2} />
       {model.curve.map((y, k) => <PointMark key={k} at={[k, y]} color="var(--viz-1)" r={2.5} />)}
       <PointMark at={[bic, model.curve[bic]]} color="var(--viz-2)" r={6} hollow />
       <PointMark at={[selected.changes.length, model.curve[selected.changes.length]]} color="var(--viz-3)" r={4} />
       <ChartLabels ticks={[0, 3, 6, 9, 11]} bottom={cLow} top={cHigh} />
     </Plot>
-    <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>En cada segmento, C=n log(2πv)+SSE/v, con v=max(SSE/n, {num(VAR_FLOOR, 2)}). Se ajustan media y varianza y se exigen al menos {MIN_LENGTH} observaciones. PELT minimiza ΣC+βK; la curva inferior se calcula mediante programación dinámica exacta para cada K.</p>
-    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Aquí BIC significa ΣC+(2(K+1)+K) log N: dos parámetros por segmento y un parámetro discreto por cambio. Es un criterio aproximado de selección, no una garantía de recuperar los cambios reales. Con esta definición equivale a usar β=3 log N, salvo una constante.</p>
+    <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("En cada segmento, C=n log(2πv)+SSE/v, con v=max(SSE/n,")}{" "}{num(VAR_FLOOR, 2)}{""}{tr("). Se ajustan media y varianza y se exigen al menos")}{" "}{MIN_LENGTH} {""}{tr("observaciones. PELT minimiza ΣC+βK; la curva inferior se calcula mediante programación dinámica exacta para cada K.")}{""}</p>
+    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Aquí BIC significa ΣC+(2(K+1)+K) log N: dos parámetros por segmento y un parámetro discreto por cambio. Es un criterio aproximado de selección, no una garantía de recuperar los cambios reales. Con esta definición equivale a usar β=3 log N, salvo una constante.")}{""}</p>
   </Widget>;
 }

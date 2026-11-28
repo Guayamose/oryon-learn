@@ -39,7 +39,8 @@ const CAM_WIDE: { position: Vec3; target: Vec3 } = { position: [5.6, -5.9, 4.9],
 const CAM_NARROW: { position: Vec3; target: Vec3 } = { position: [6.5, -6.9, 5.6], target: [0.7, 0.4, 1.25] };
 
 /** Producto vectorial u × v como normal con longitud igual al área, y producto mixto como volumen con signo. */
-export default function CrossProduct3D() {
+export default function CrossProduct3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [vs, setVs] = useState<[Vec3, Vec3, Vec3]>([U0, V0, W0]);
   const [sel, setSel] = useState(0);
@@ -82,31 +83,32 @@ export default function CrossProduct3D() {
   if (parallel)
     status = (
       <Callout tone="warn">
-        <RichText text="$\vb{u}$ y $\vb{v}$ son paralelos: no generan paralelogramo y $\vb{u}\times\vb{v} = \vb{0}$." />
+        <RichText text={en ? "$\\vb{u}$ and $\\vb{v}$ are parallel: they generate no parallelogram and $\\vb{u}\\times\\vb{v} = \\vb{0}$." : "$\\vb{u}$ y $\\vb{v}$ son paralelos: no generan paralelogramo y $\\vb{u}\\times\\vb{v} = \\vb{0}$."} />
       </Callout>
     );
   else if (showW && Math.abs(triple) < 1e-6)
     status = (
       <Callout tone="warn">
-        <RichText text="$\vb{w}$ está en el plano de $\vb{u}$ y $\vb{v}$: el paralelepípedo es plano y $\det[\vb{u}\;\vb{v}\;\vb{w}] = 0$." />
+        <RichText text={en ? "$\\vb{w}$ lies in the plane of $\\vb{u}$ and $\\vb{v}$: the parallelepiped is flat and $\\det[\\vb{u}\\;\\vb{v}\\;\\vb{w}] = 0$." : "$\\vb{w}$ está en el plano de $\\vb{u}$ y $\\vb{v}$: el paralelepípedo es plano y $\\det[\\vb{u}\\;\\vb{v}\\;\\vb{w}] = 0$."} />
       </Callout>
     );
   else if (showW && triple < 0)
     status = (
       <Callout tone="info">
-        <RichText text="$\vb{w}$ y $\vb{u}\times\vb{v}$ quedan a lados opuestos del plano: la terna $(\vb{u}, \vb{v}, \vb{w})$ es levógira y el producto mixto es negativo." />
+        <RichText text={en ? "$\\vb{w}$ and $\\vb{u}\\times\\vb{v}$ are on opposite sides of the plane: $(\\vb{u}, \\vb{v}, \\vb{w})$ is left-handed and the scalar triple product is negative." : "$\\vb{w}$ y $\\vb{u}\\times\\vb{v}$ quedan a lados opuestos del plano: la terna $(\\vb{u}, \\vb{v}, \\vb{w})$ es levógira y el producto mixto es negativo."} />
       </Callout>
     );
 
   return (
     <Widget
-      hint="Arrastra las puntas de los vectores o usa los deslizadores. Gira la escena arrastrando el fondo; Ctrl + rueda la acerca."
+      locale={locale}
+      hint={en ? "Drag the vector tips or use the sliders. Rotate the scene by dragging the background; Ctrl + wheel zooms." : "Arrastra las puntas de los vectores o usa los deslizadores. Gira la escena arrastrando el fondo; Ctrl + rueda la acerca."}
       onReset={reset}
       controls={
         <>
           <ControlGroup>
             <Segmented
-              label="Vector que se edita"
+              label={en ? "Vector to edit" : "Vector que se edita"}
               value={String(sv)}
               onChange={(x) => setSel(Number(x))}
               options={NAMES.slice(0, showW ? 3 : 2).map((n, i) => ({ value: String(i), label: `$\\textcolor{${t.viz[VIZ_IDX[i]]}}{${n}}$` }))}
@@ -115,18 +117,18 @@ export default function CrossProduct3D() {
               <Slider key={ax} label={`$${ax}$`} value={vs[sv][j]} min={-EXT} max={EXT} step={0.05} color={CSS_COL[sv]} format={(x) => num(x, 2)} onChange={(val) => setV(sv, vs[sv].map((cc, jj) => (jj === j ? val : cc)) as Vec3)} />
             ))}
           </ControlGroup>
-          <Toggle label="Giro de $\vb{u}$ a $\vb{v}$" checked={showArc} onChange={setShowArc} color="var(--ink-2)" />
-          <Toggle label="Tercer vector $\vb{w}$" checked={showW} onChange={setShowW} color={ROLE.e3} />
+          <Toggle label={en ? "Turn from $\\vb{u}$ to $\\vb{v}$" : "Giro de $\\vb{u}$ a $\\vb{v}$"} checked={showArc} onChange={setShowArc} color="var(--ink-2)" />
+          <Toggle label={en ? "Third vector $\\vb{w}$" : "Tercer vector $\\vb{w}$"} checked={showW} onChange={setShowW} color={ROLE.e3} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button type="button" style={chipStyle} onClick={() => setVs([v, u, w])}>
-              Intercambiar u y v
+              {en ? "Swap u and v" : "Intercambiar u y v"}
             </button>
             <button type="button" style={chipStyle} onClick={() => setVs([u, scale3(u, -0.7).map((x) => Number(x.toFixed(3))) as Vec3, w])}>
-              v paralelo a u
+              {en ? "v parallel to u" : "v paralelo a u"}
             </button>
             {showW && (
               <button type="button" style={chipStyle} onClick={() => setVs([u, v, add3(scale3(u, 0.4), scale3(v, 0.6)).map((x) => Number(x.toFixed(3))) as Vec3])}>
-                w en el plano
+                {en ? "w in the plane" : "w en el plano"}
               </button>
             )}
           </div>
@@ -136,11 +138,11 @@ export default function CrossProduct3D() {
         <>
           <Readout label="$\vb{u}\times\vb{v}$" value={tuple(c, 2)} color={ROLE.w} />
           <Readout label="$\norm{\vb{u}\times\vb{v}}$" value={num(nc, 3)} emphasis />
-          <Readout label="Área $\norm{\vb{u}}\norm{\vb{v}}\sin\theta$" value={num(area, 3)} />
-          <Readout label="Producto escalar con $\vb{u}$ y con $\vb{v}$" value={`${num(dot3(u, c), 3)}, ${num(dot3(v, c), 3)}`} />
+          <Readout label={en ? "Area $\\norm{\\vb{u}}\\norm{\\vb{v}}\\sin\\theta$" : "Área $\\norm{\\vb{u}}\\norm{\\vb{v}}\\sin\\theta$"} value={num(area, 3)} />
+          <Readout label={en ? "Dot product with $\\vb{u}$ and $\\vb{v}$" : "Producto escalar con $\\vb{u}$ y con $\\vb{v}$"} value={`${num(dot3(u, c), 3)}, ${num(dot3(v, c), 3)}`} />
           {showW && <Readout label="$\vb{w}\cdot(\vb{u}\times\vb{v})$" value={signedNum(triple, 3)} emphasis color={color} />}
           {showW && <Readout label="$\det[\vb{u}\;\vb{v}\;\vb{w}]$" value={signedNum(det, 3)} />}
-          {showW && !parallel && <Readout label="Área × altura $h$" value={`${num(nc, 2)} × ${num(Math.abs(hSigned), 2)}`} />}
+          {showW && !parallel && <Readout label={en ? "Area × height $h$" : "Área × altura $h$"} value={`${num(nc, 2)} × ${num(Math.abs(hSigned), 2)}`} />}
           {status}
         </>
       }
@@ -148,14 +150,14 @@ export default function CrossProduct3D() {
       <div style={{ padding: '0 2px 6px' }}>
         <Legend
           items={[
-            { label: 'paralelogramo de $\\vb{u}, \\vb{v}$', color: 'var(--viz-4)', kind: 'area' },
+            { label: en ? 'parallelogram of $\\vb{u}, \\vb{v}$' : 'paralelogramo de $\\vb{u}, \\vb{v}$', color: 'var(--viz-4)', kind: 'area' },
             { label: '$\\vb{u}\\times\\vb{v}$', color: ROLE.w, kind: 'arrow' },
-            ...(showW ? [{ label: 'paralelepípedo, signo de $\\det$', color: triple >= 0 ? SIGN.pos : SIGN.neg, kind: 'area' as const }] : []),
+            ...(showW ? [{ label: en ? 'parallelepiped, sign of $\\det$' : 'paralelepípedo, signo de $\\det$', color: triple >= 0 ? SIGN.pos : SIGN.neg, kind: 'area' as const }] : []),
           ]}
         />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 380 : 430} extent={3} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel="Vectores u y v, su producto vectorial y el paralelepípedo con w">
+        <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 380 : 430} extent={3} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel={en ? "Vectors u and v, their cross product and the parallelepiped with w" : "Vectores u y v, su producto vectorial y el paralelepípedo con w"}>
           <WheelZoomWithModifier />
           <OrbitTarget target={narrow ? CAM_NARROW.target : CAM_WIDE.target} />
           {!parallel && <Parallelogram3D a={u} b={v} color={t.viz[3]} opacity={0.28} edgeOpacity={0.9} />}

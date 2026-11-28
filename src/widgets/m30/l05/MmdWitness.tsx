@@ -6,7 +6,8 @@ const P: Vec2[] = Array.from({length:16},()=>[r2(random.normal(0,.5)),r2(random.
 const Q: Vec2[] = Array.from({length:16},()=>[r2(random.normal(0,.5)),r2(random.normal(0,.5))]);
 
 /** Testigo empírico y distribución por permutación del estadístico MMD insesgado. */
-export default function MmdWitness(){
+export default function MmdWitness({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+ const en = locale === 'en';
   const [shift,setShift]=useState<Vec2>([1.1,.6]);
   const [sigma,setSigma]=useState(.8);
   const t=useThemeTokens();
@@ -33,15 +34,15 @@ export default function MmdWitness(){
     const counts=Array(12).fill(0);for(const v of result.vals) counts[Math.min(11,Math.floor((v-lo)/(hi-lo)*12))]++;
     return {points:counts.map((v,i)=>[r2(lo+(i+.5)*(hi-lo)/12),v] as [number,number]), domain:[lo,hi] as [number,number]};
   },[result]);
-  return <Widget layout="bottom" hint="Arrastra el centro de Q y cambia el ancho. La región roja indica más masa de P, la azul más masa de Q." onReset={()=>{setShift([1.1,.6]);setSigma(.8);}} controls={<Slider label="Ancho del kernel" min={.2} max={4} step={.1} value={sigma} onChange={setSigma}/>} readouts={<><Readout label="MMD² insesgado" value={num(result.observed,3)}/><Readout label="p por 99 permutaciones" value={num(result.p,2)}/></>}>
+  return <Widget locale={locale} layout="bottom" hint={en ? "Drag the center of Q and change bandwidth. Red indicates more P mass, blue more Q mass." : "Arrastra el centro de Q y cambia el ancho. La región roja indica más masa de P, la azul más masa de Q."} onReset={()=>{setShift([1.1,.6]);setSigma(.8);}} controls={<Slider label={en ? "Kernel bandwidth" : "Ancho del kernel"} min={.2} max={4} step={.1} value={sigma} onChange={setSigma}/>} readouts={<><Readout label={en ? "Unbiased MMD²" : "MMD² insesgado"} value={num(result.observed,3)}/><Readout label={en ? "p from 99 permutations" : "p por 99 permutaciones"} value={num(result.p,2)}/></>}>
     <Legend items={[{label:'P',color:'var(--viz-1)',kind:'dot'},{label:'Q',color:'var(--viz-8)',kind:'dot'}]}/>
-    <div style={{maxWidth:480,margin:'0 auto'}}><Plot x={[-3,3]} y={[-3,3]} ariaLabel="Dos muestras y su función testigo">
+    <div style={{maxWidth:480,margin:'0 auto'}}><Plot x={[-3,3]} y={[-3,3]} ariaLabel={en ? "Two samples and their witness function" : "Dos muestras y su función testigo"}>
       <HeatmapImage f={witness} color={color} resolution={55} opacity={.25}/>
       {P.map((p,i)=><PointMark key={'p'+i} at={p} color="var(--viz-1)" r={4}/>)}
       {result.q.map((p,i)=><PointMark key={'q'+i} at={p} color="var(--viz-8)" r={4}/>)}
-      <Draggable name="Centro de Q" value={shift} onChange={setShift} constrain={p=>[Math.max(-2,Math.min(2,p[0])),Math.max(-2,Math.min(2,p[1]))]} color="var(--viz-8)" r={8}/>
+      <Draggable name={en ? "Center of Q" : "Centro de Q"} value={shift} onChange={setShift} constrain={p=>[Math.max(-2,Math.min(2,p[0])),Math.max(-2,Math.min(2,p[1]))]} color="var(--viz-8)" r={8}/>
     </Plot></div>
-    <LineChart series={[{name:'Frecuencia por intervalo',points:bins.points,color:'var(--viz-1)'}]} marker={r2(result.observed)} x={{label:'MMD²',domain:bins.domain}} y={{label:'Frecuencia'}} height={180}/>
-    <p>La línea vertical marca el valor observado. La distribución conserva los tamaños de muestra y recalcula el mismo estadístico; el estimador insesgado puede ser negativo.</p>
+    <LineChart series={[{name:(en ? 'Frequency per interval' : 'Frecuencia por intervalo'),points:bins.points,color:'var(--viz-1)'}]} marker={r2(result.observed)} x={{label:'MMD²',domain:bins.domain}} y={{label:(en ? 'Frequency' : 'Frecuencia')}} height={180}/>
+    <p>{en ? "The vertical line marks the observed value. The distribution preserves sample sizes and recalculates the same statistic; the unbiased estimator may be negative." : "La línea vertical marca el valor observado. La distribución conserva los tamaños de muestra y recalcula el mismo estadístico; el estimador insesgado puede ser negativo."}</p>
   </Widget>;
 }

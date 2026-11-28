@@ -51,16 +51,17 @@ function path(avoid:boolean){
   return {frames,target};
 }
 /** Un brazo espacial de siete ejes se mueve con proyección de tarea secundaria y corrección de pose. */
-export default function NullSpace3D(){
+export default function NullSpace3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [step,setStep]=useState(20),[avoid,setAvoid]=useState(false), theme=useThemeTokens();
   const data=useMemo(()=>path(avoid),[avoid]), s=data.frames[step], elbow=s.points[4];
   const drift=Math.hypot(...sub(s.p,data.target.p)), separation=Math.hypot(...sub(elbow,obstacle));
   const relative=mul(data.target.R,transpose(s.R));
   const angular=Math.acos(Math.max(-1,Math.min(1,(relative[0][0]+relative[1][1]+relative[2][2]-1)/2)));
-  return <Widget hint="Desplaza el recorrido nulo y activa la separación del obstáculo. La corrección mantiene la pose aproximadamente; vigila la deriva." onReset={()=>{setStep(20);setAvoid(false)}}
-    controls={<><Slider label="Paso" value={step} min={0} max={45} step={1} onChange={setStep}/><Toggle label="Alejar codo del obstáculo" checked={avoid} onChange={setAvoid}/></>}
-    readouts={<><Readout label="Deriva de posición" value={num(drift,4)}/><Readout label="Deriva angular (rad)" value={num(angular,4)}/><Readout label="Distancia del codo" value={num(separation,3)}/></>}>
-    <Legend items={[{label:'Brazo de 7 ejes',color:'var(--viz-1)',kind:'line'},{label:'Recorrido del codo',color:'var(--viz-3)',kind:'line'},{label:'Objetivo de mano',color:'var(--viz-5)',kind:'dot'},{label:'Obstáculo',color:'var(--viz-8)',kind:'dot'}]}/>
-    <Scene3D height={360} extent={1} camera={[3,-4,3]} ariaLabel="Brazo espacial de siete articulaciones con pose final fijada"><Curve3D points={data.frames.slice(0,step+1).map(frame=>frame.points[4])} color={theme.viz[2]} width={2}/><Curve3D points={s.points} color={theme.viz[0]} width={3}/><Points3D points={s.points} color={theme.viz[0]} size={0.065}/><Points3D points={[data.target.p]} color={theme.viz[4]} size={0.1}/><Points3D points={[obstacle]} color={theme.viz[7]} size={0.13}/></Scene3D>
+  return <Widget hint={english ? 'Move along the null-space path and enable obstacle separation. Correction approximately maintains the pose; watch the drift.' : 'Desplaza el recorrido nulo y activa la separación del obstáculo. La corrección mantiene la pose aproximadamente; vigila la deriva.'} onReset={()=>{setStep(20);setAvoid(false)}}
+    controls={<><Slider label={english ? 'Step' : 'Paso'} value={step} min={0} max={45} step={1} onChange={setStep}/><Toggle label={english ? 'Move elbow away from obstacle' : 'Alejar codo del obstáculo'} checked={avoid} onChange={setAvoid}/></>}
+    readouts={<><Readout label={english ? 'Position drift' : 'Deriva de posición'} value={num(drift,4)}/><Readout label={english ? 'Angular drift (rad)' : 'Deriva angular (rad)'} value={num(angular,4)}/><Readout label={english ? 'Elbow distance' : 'Distancia del codo'} value={num(separation,3)}/></>}>
+    <Legend items={[{label:(english ? 'Seven-axis arm' : 'Brazo de 7 ejes'),color:'var(--viz-1)',kind:'line'},{label:(english ? 'Elbow path' : 'Recorrido del codo'),color:'var(--viz-3)',kind:'line'},{label:(english ? 'Hand target' : 'Objetivo de mano'),color:'var(--viz-5)',kind:'dot'},{label:(english ? 'Obstacle' : 'Obstáculo'),color:'var(--viz-8)',kind:'dot'}]}/>
+    <Scene3D height={360} extent={1} camera={[3,-4,3]} ariaLabel={english ? 'Spatial seven-joint arm with fixed final pose' : 'Brazo espacial de siete articulaciones con pose final fijada'}><Curve3D points={data.frames.slice(0,step+1).map(frame=>frame.points[4])} color={theme.viz[2]} width={2}/><Curve3D points={s.points} color={theme.viz[0]} width={3}/><Points3D points={s.points} color={theme.viz[0]} size={0.065}/><Points3D points={[data.target.p]} color={theme.viz[4]} size={0.1}/><Points3D points={[obstacle]} color={theme.viz[7]} size={0.13}/></Scene3D>
   </Widget>;
 }

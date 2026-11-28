@@ -70,7 +70,9 @@ const SCEN: Record<Scenario, { label: string; target: TargetId; dt: number; T: n
 const COL_FFT = 'var(--viz-5)';
 const T_VIEW = 40;
 
-export default function FFTInversion() {
+export default function FFTInversion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const labelsEn: Record<string, string> = {"Exponencial":"Exponential","Uniforme":"Uniform","Rizado de Gibbs":"Gibbs ringing","Suavizado gaussiano":"Gaussian smoothing","Bien elegida":"Well chosen"};
   const [scen, setScen] = useState<Scenario | ''>('gibbs');
   const [target, setTarget] = useState<TargetId>(SCEN.gibbs.target);
   const [dt, setDt] = useState(SCEN.gibbs.dt);
@@ -118,39 +120,40 @@ export default function FFTInversion() {
 
   const clampedWindow = L / 2 < tg.view[1];
   let status: { tone: 'good' | 'warn' | 'info'; text: string } | null = null;
-  if (minF < -0.02 && eps < 0.05) status = { tone: 'warn', text: 'Hay masa negativa: es el rizado de Gibbs del corte en $T$. Una densidad no puede ser negativa; el rizado es un artefacto, no un dato.' };
-  else if (clampedWindow) status = { tone: 'warn', text: 'La ventana $[-L/2, L/2]$ es más corta que el rango dibujado: las colas que caen fuera vuelven por el otro lado (aliasing) y levantan la densidad dentro de la ventana.' };
-  else if (l1 < 0.02) status = { tone: 'good', text: 'Paso y corte bien elegidos: la malla reproduce la densidad con un error pequeño.' };
+  if (minF < -0.02 && eps < 0.05) status = { tone: 'warn', text: tr("Hay masa negativa: es el rizado de Gibbs del corte en $T$. Una densidad no puede ser negativa; el rizado es un artefacto, no un dato.", "There is negative mass: this is Gibbs ringing from the cutoff at $T$. A density cannot be negative; the ringing is an artifact, not data.") };
+  else if (clampedWindow) status = { tone: 'warn', text: tr("La ventana $[-L/2, L/2]$ es más corta que el rango dibujado: las colas que caen fuera vuelven por el otro lado (aliasing) y levantan la densidad dentro de la ventana.", "The window $[-L/2, L/2]$ is shorter than the plotted range: tails outside it wrap around (aliasing) and raise the density inside the window.") };
+  else if (l1 < 0.02) status = { tone: 'good', text: tr("Paso y corte bien elegidos: la malla reproduce la densidad con un error pequeño.", "Spacing and cutoff are well chosen: the grid reproduces the density with small error.") };
 
   const reset = () => pick('gibbs');
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Elige un escenario y luego toca el paso $\Delta t$, el corte $T$ y la suavización $\varepsilon$. Las líneas verticales finas marcan los bordes $\pm L/2$ de la ventana donde la malla es fiable."
+      hint={tr("Elige un escenario y luego toca el paso $\\Delta t$, el corte $T$ y la suavización $\\varepsilon$. Las líneas verticales finas marcan los bordes $\\pm L/2$ de la ventana donde la malla es fiable.", "Choose a scenario, then adjust spacing $\\Delta t$, cutoff $T$ and smoothing $\\varepsilon$. Thin vertical lines mark the $\\pm L/2$ edges of the reliable grid window.")}
       controls={
         <>
-          <Segmented<Scenario> label="Escenarios" value={(scen || '') as Scenario} onChange={pick} options={(Object.keys(SCEN) as Scenario[]).map((k) => ({ value: k, label: SCEN[k].label }))} />
+          <Segmented<Scenario> label={tr("Escenarios", "Scenarios")} value={(scen || '') as Scenario} onChange={pick} options={(Object.keys(SCEN) as Scenario[]).map((k) => ({ value: k, label: tr(SCEN[k].label, labelsEn[SCEN[k].label] ?? SCEN[k].label) }))} />
           <Segmented<TargetId>
-            label="Ley a recuperar"
+            label={tr("Ley a recuperar", "Law to recover")}
             value={target}
             onChange={manual<TargetId>(setTarget)}
-            options={(Object.keys(TARGETS) as TargetId[]).map((k) => ({ value: k, label: TARGETS[k].plain }))}
+            options={(Object.keys(TARGETS) as TargetId[]).map((k) => ({ value: k, label: tr(TARGETS[k].plain, labelsEn[TARGETS[k].plain] ?? TARGETS[k].plain) }))}
           />
-          <Slider label="Paso $\Delta t$ de la malla en $t$" value={dt} min={0.1} max={2} step={0.05} onChange={manual<number>(setDt)} />
-          <Slider label="Corte $T$ (se descarta $\abs{t} > T$)" value={T} min={3} max={60} step={1} onChange={manual<number>(setT)} format={(v) => v.toFixed(0)} />
-          <Slider label="Suavización $\varepsilon$ (factor $e^{-\varepsilon^2 t^2/2}$)" value={eps} min={0} max={0.5} step={0.01} onChange={manual<number>(setEps)} color="var(--viz-3)" />
+          <Slider label={tr("Paso $\\Delta t$ de la malla en $t$", "Grid spacing $\\Delta t$ in $t$")} value={dt} min={0.1} max={2} step={0.05} onChange={manual<number>(setDt)} />
+          <Slider label={tr("Corte $T$ (se descarta $\\abs{t} > T$)", "Cutoff $T$ (discard $\\abs{t} > T$)")} value={T} min={3} max={60} step={1} onChange={manual<number>(setT)} format={(v) => v.toFixed(0)} />
+          <Slider label={tr("Suavización $\\varepsilon$ (factor $e^{-\\varepsilon^2 t^2/2}$)", "Smoothing $\\varepsilon$ (factor $e^{-\\varepsilon^2 t^2/2}$)")} value={eps} min={0} max={0.5} step={0.01} onChange={manual<number>(setEps)} color="var(--viz-3)" />
         </>
       }
       readouts={
         <>
-          <Readout label="error $\int \abs{\hat f - f}\dd x$ en la vista" value={num(l1, 3)} emphasis color={COL_FFT} />
-          <Readout label="ventana $L = 2\pi/\Delta t$" value={num(L, 2)} />
-          <Readout label="resolución en $x$, $\pi/T$" value={num(Math.PI / T, 3)} />
-          <Readout label="términos de la suma, $2T/\Delta t$" value={String(2 * K + 1)} />
-          <Readout label="$\abs{\varphi(T)}$, lo que se descarta" value={sci(phiT, 1)} />
-          <Readout label="mínimo de $\hat f$" value={num(minF, 3)} />
+          <Readout label={tr("error $\\int \\abs{\\hat f - f}\\dd x$ en la vista", "error $\\int \\abs{\\hat f - f}\\dd x$ in view")} value={num(l1, 3)} emphasis color={COL_FFT} />
+          <Readout label={tr("ventana $L = 2\\pi/\\Delta t$", "window $L = 2\\pi/\\Delta t$")} value={num(L, 2)} />
+          <Readout label={tr("resolución en $x$, $\\pi/T$", "resolution in $x$, $\\pi/T$")} value={num(Math.PI / T, 3)} />
+          <Readout label={tr("términos de la suma, $2T/\\Delta t$", "terms in the sum, $2T/\\Delta t$")} value={String(2 * K + 1)} />
+          <Readout label={tr("$\\abs{\\varphi(T)}$, lo que se descarta", "$\\abs{\\varphi(T)}$, what is discarded")} value={sci(phiT, 1)} />
+          <Readout label={tr("mínimo de $\\hat f$", "minimum of $\\hat f$")} value={num(minF, 3)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -162,9 +165,9 @@ export default function FFTInversion() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.5fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: 2 }}>
-            <RichText text="Densidad exacta frente a $\hat f(x) = \frac{\Delta t}{2\pi}\sum_{\abs{t_k} \le T}\varphi(t_k)\,e^{-it_k x}$" />
+            <RichText text={tr("Densidad exacta frente a $\\hat f(x) = \\frac{\\Delta t}{2\\pi}\\sum_{\\abs{t_k} \\le T}\\varphi(t_k)\\,e^{-it_k x}$", "Exact density versus $\\hat f(x) = \\frac{\\Delta t}{2\\pi}\\sum_{\\abs{t_k} \\le T}\\varphi(t_k)\\,e^{-it_k x}$")} />
           </div>
-          <Plot x={tg.view} y={tg.y} equal={false} height={narrow ? 250 : 320} grid={false} axes={false} margin={{ bottom: 26, right: 14, left: 12 }} ariaLabel="Densidad exacta y densidad reconstruida con la malla">
+          <Plot x={tg.view} y={tg.y} equal={false} height={narrow ? 250 : 320} grid={false} axes={false} margin={{ bottom: 26, right: 14, left: 12 }} ariaLabel={tr("Densidad exacta y densidad reconstruida con la malla", "Exact density and density reconstructed on the grid")}>
             <Segment from={[tg.view[0], 0]} to={[tg.view[1], 0]} color="var(--ink-3)" width={1} />
             {[-L / 2, L / 2].filter((v) => v > tg.view[0] && v < tg.view[1]).map((v) => (
               <Segment key={v} from={[v, tg.y[0]]} to={[v, tg.y[1]]} color="var(--viz-8)" width={1.2} dashed />
@@ -175,17 +178,17 @@ export default function FFTInversion() {
           </Plot>
           <Legend
             items={[
-              { label: 'densidad exacta $f$', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'reconstrucción $\\hat f$ con la malla', color: COL_FFT, kind: 'line' },
-              { label: 'borde $\\pm L/2$ de la ventana', color: 'var(--viz-8)', kind: 'dash' },
+              { label: tr("densidad exacta $f$", "exact density $f$"), color: 'var(--ink-2)', kind: 'dash' },
+              { label: tr("reconstrucción $\\hat f$ con la malla", "grid reconstruction $\\hat f$"), color: COL_FFT, kind: 'line' },
+              { label: tr("borde $\\pm L/2$ de la ventana", "window edge $\\pm L/2$"), color: 'var(--viz-8)', kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: 2 }}>
-            <RichText text="Lo que conservas de $\abs{\varphi(t)}$" />
+            <RichText text={tr("Lo que conservas de $\\abs{\\varphi(t)}$", "What remains of $\\abs{\\varphi(t)}$")} />
           </div>
-          <Plot x={[0, T_VIEW]} y={[-0.06, 1.1]} equal={false} height={narrow ? 200 : 320} grid={false} axes={false} margin={{ bottom: 26, right: 14, left: 12 }} ariaLabel="Módulo de la función característica y zona descartada">
+          <Plot x={[0, T_VIEW]} y={[-0.06, 1.1]} equal={false} height={narrow ? 200 : 320} grid={false} axes={false} margin={{ bottom: 26, right: 14, left: 12 }} ariaLabel={tr("Módulo de la función característica y zona descartada", "Characteristic-function modulus and discarded region")}>
             {T < T_VIEW && <PlotRect x0={T} x1={T_VIEW} y0={-0.06} y1={1.1} fill="var(--viz-8)" opacity={0.1} />}
             <Segment from={[0, 0]} to={[T_VIEW, 0]} color="var(--ink-3)" width={1} />
             <AxisTicks xs={[0, 10, 20, 30, 40].map((v) => [v, String(v)] as [number, string])} />
@@ -194,7 +197,7 @@ export default function FFTInversion() {
             {T < T_VIEW && <Segment from={[T, -0.06]} to={[T, 1.1]} color="var(--viz-8)" width={1.4} dashed />}
           </Plot>
           <div style={{ font: '500 0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 2 }}>
-            <RichText text="Gris: $\abs{\varphi}$. Aguamarina: tras multiplicar por $e^{-\varepsilon^2 t^2/2}$. Rojo: la parte que se descarta. Si $\abs{\varphi}$ no ha caído a casi cero en $T$, el corte deja huella." />
+            <RichText text={tr("Gris: $\\abs{\\varphi}$. Aguamarina: tras multiplicar por $e^{-\\varepsilon^2 t^2/2}$. Rojo: la parte que se descarta. Si $\\abs{\\varphi}$ no ha caído a casi cero en $T$, el corte deja huella.", "Gray: $\\abs{\\varphi}$. Aqua: after multiplication by $e^{-\\varepsilon^2 t^2/2}$. Red: discarded region. If $\\abs{\\varphi}$ has not fallen nearly to zero at $T$, the cutoff leaves a trace.")} />
           </div>
         </div>
       </div>

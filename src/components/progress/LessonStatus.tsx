@@ -1,12 +1,15 @@
 import { Check } from 'lucide-react';
 import { useHydrated, useProgress } from '@/lib/progress/store';
+import type { Locale } from '@/lib/i18n';
 
 /** Indicador de estado de una lección en listados: completada, empezada o pendiente. */
-export default function LessonStatus({ lessonId }: { lessonId: string }) {
+export default function LessonStatus({ lessonId, locale = 'es' }: { lessonId: string; locale?: Locale }) {
   const hydrated = useHydrated();
   const p = useProgress((s) => s.lessons[lessonId]);
   const state = !hydrated ? 'none' : p?.completedAt ? 'done' : p?.visitedAt ? 'started' : 'none';
-  const label = state === 'done' ? 'Completada' : state === 'started' ? 'Empezada' : 'Pendiente';
+  const label = locale === 'en'
+    ? (state === 'done' ? 'Completed' : state === 'started' ? 'Started' : 'Not started')
+    : (state === 'done' ? 'Completada' : state === 'started' ? 'Empezada' : 'Pendiente');
   return (
     <span
       title={label}

@@ -20,7 +20,8 @@ const S_OTHERS = [2, 10, 50, 200];
 const nOf = (u: number) => Math.round(10 ** u - 1);
 const sOf = (v: number) => Math.round(10 ** v * 10) / 10;
 
-export default function PriorStrength() {
+export default function PriorStrength({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [m0, setM0] = useState(0.9);
   const [vS, setVS] = useState(1);
   const [uN, setUN] = useState(1.32);
@@ -74,36 +75,44 @@ export default function PriorStrength() {
         : wp > 0.1
           ? { tone: 'good' as const, text: `Los datos pesan el ${pctf(1 - wp, 0)}: con $n = ${n} > s$ ya mandan los datos, pero el prior aún aparta la media posterior (${f2(mean, 3)}) de $\\hat p$ en ${f2(Math.abs(mean - phat), 3)}.` }
           : { tone: 'good' as const, text: `Los datos pesan el ${pctf(1 - wp, 0)}: con $n = ${n}$, diez veces o más que $s$, el prior ya es un detalle y la media posterior (${f2(mean, 3)}) está pegada a $\\hat p$.` };
+  const statusEn = Math.abs(n - s) <= Math.max(1, 0.12 * s)
+    ? `With $n \\approx s$, prior and data have almost equal weight (${pctf(wp, 0)} versus ${pctf(1 - wp, 0)}): the posterior mean is halfway between them.`
+    : wp > 0.5
+      ? `The prior weighs ${pctf(wp, 0)}: ${s} pseudo-observations outweigh ${n} real observations, and the posterior mean (${f2(mean, 3)}) remains closer to $m_0$ than to $\\hat p$.`
+      : wp > 0.1
+        ? `The data weigh ${pctf(1 - wp, 0)}: with $n = ${n} > s$ they now dominate, but the prior still moves the posterior mean (${f2(mean, 3)}) away from $\\hat p$ by ${f2(Math.abs(mean - phat), 3)}.`
+        : `The data weigh ${pctf(1 - wp, 0)}: with $n = ${n}$, at least ten times $s$, the prior has little effect and the posterior mean (${f2(mean, 3)}) is close to $\\hat p$.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube la fuerza $s$ sin cambiar la media del prior: la curva magenta se pega a $m_0$ durante más tiempo. La línea vertical punteada marca $n = s$, donde el prior pesa exactamente el 50 %."
+      hint={en ? 'Increase the strength $s$ without changing the prior mean: the magenta curve stays close to $m_0$ longer. The vertical dotted line marks $n = s$, where the prior weight is exactly 50%.' : 'Sube la fuerza $s$ sin cambiar la media del prior: la curva magenta se pega a $m_0$ durante más tiempo. La línea vertical punteada marca $n = s$, donde el prior pesa exactamente el 50 %.'}
       controls={
         <>
-          <Slider label="Media del prior $m_0 = \alpha/(\alpha+\beta)$" value={m0} min={0.05} max={0.95} step={0.05} color={C_PRIOR} onChange={setM0} format={(v) => f2(v, 2)} />
-          <Slider label="Fuerza del prior $s = \alpha + \beta$ (pseudo-observaciones)" value={vS} min={0.3} max={2.7} step={0.02} color={C_PRIOR} onChange={setVS} format={(v) => String(sOf(v))} />
-          <Slider label="Observaciones reales $n$" value={uN} min={0} max={3} step={0.02} color={C_DATA} onChange={setUN} format={(v) => String(nOf(v))} />
-          <Slider label="Proporción observada $\hat p = x/n$" value={phat} min={0} max={1} step={0.05} color={C_DATA} onChange={setPhat} format={(v) => f2(v, 2)} />
+          <Slider label={en ? 'Prior mean $m_0 = \\alpha/(\\alpha+\\beta)$' : 'Media del prior $m_0 = \\alpha/(\\alpha+\\beta)$'} value={m0} min={0.05} max={0.95} step={0.05} color={C_PRIOR} onChange={setM0} format={(v) => f2(v, 2)} />
+          <Slider label={en ? 'Prior strength $s = \\alpha + \\beta$ (pseudo-observations)' : 'Fuerza del prior $s = \\alpha + \\beta$ (pseudo-observaciones)'} value={vS} min={0.3} max={2.7} step={0.02} color={C_PRIOR} onChange={setVS} format={(v) => String(sOf(v))} />
+          <Slider label={en ? 'Real observations $n$' : 'Observaciones reales $n$'} value={uN} min={0} max={3} step={0.02} color={C_DATA} onChange={setUN} format={(v) => String(nOf(v))} />
+          <Slider label={en ? 'Observed proportion $\\hat p = x/n$' : 'Proporción observada $\\hat p = x/n$'} value={phat} min={0} max={1} step={0.05} color={C_DATA} onChange={setPhat} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
         <>
-          <ReadRow label="Media posterior $= w\,m_0 + (1-w)\,\hat p$" value={`${f2(mean, 3)} = ${f2(wp, 3)}·${f2(m0, 2)} + ${f2(1 - wp, 3)}·${f2(phat, 2)}`} color={C_POST} emphasis />
-          <ReadRow label="Posterior" value={`Beta(${f2(a, 1)}, ${f2(b, 1)}) · desviación típica ${f2(sd, 3)}`} />
-          <ReadRow label="Intervalo de colas iguales 95 %" value={ivl(lo, hi)} />
+          <ReadRow label={en ? 'Posterior mean $= w\\,m_0 + (1-w)\\,\\hat p$' : 'Media posterior $= w\\,m_0 + (1-w)\\,\\hat p$'} value={`${f2(mean, 3)} = ${f2(wp, 3)}·${f2(m0, 2)} + ${f2(1 - wp, 3)}·${f2(phat, 2)}`} color={C_POST} emphasis />
+          <ReadRow label="Posterior" value={`Beta(${f2(a, 1)}, ${f2(b, 1)}) · ${en ? 'standard deviation' : 'desviación típica'} ${f2(sd, 3)}`} />
+          <ReadRow label={en ? '95% equal-tailed interval' : 'Intervalo de colas iguales 95 %'} value={ivl(lo, hi)} />
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="La media posterior es una combinación convexa: un punto entre $m_0$ y $\hat p$ cuya posición la fija el peso $w = s/(s+n)$" />
+        <RichText text={en ? 'The posterior mean is a convex combination: a point between $m_0$ and $\\hat p$ positioned by the weight $w = s/(s+n)$' : 'La media posterior es una combinación convexa: un punto entre $m_0$ y $\\hat p$ cuya posición la fija el peso $w = s/(s+n)$'} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${w} ${h1}`} width={w} height={h1} role="img" aria-label="Segmento entre la media del prior y la proporción observada con la media posterior y la barra de pesos" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${w} ${h1}`} width={w} height={h1} role="img" aria-label={en ? 'Line between the prior mean and observed proportion with the posterior mean and weight bar' : 'Segmento entre la media del prior y la proporción observada con la media posterior y la barra de pesos'} style={{ display: 'block', maxWidth: '100%' }}>
           <line x1={sx1(0)} x2={sx1(1)} y1={yLine} y2={yLine} stroke="var(--viz-axis)" strokeWidth={1.25} />
           {[0, 0.25, 0.5, 0.75, 1].map((v) => (
             <g key={v}>
@@ -117,21 +126,21 @@ export default function PriorStrength() {
           <circle cx={sx1(mean)} cy={yLine} r={8} fill={C_POST} stroke="var(--viz-surface)" strokeWidth={2} />
           <SvgText x={sx1(m0)} y={yLine - 14} anchor={m0 <= phat ? 'end' : 'start'} color={C_PRIOR}>{`m₀ = ${f2(m0, 2)}`}</SvgText>
           <SvgText x={sx1(phat)} y={yLine - 14} anchor={m0 <= phat ? 'start' : 'end'} color={C_DATA}>{`p̂ = ${f2(phat, 2)}`}</SvgText>
-          <SvgText x={sx1(mean)} y={yLine + 33} anchor="middle" color={C_POST}>{`media posterior ${f2(mean, 3)}`}</SvgText>
+          <SvgText x={sx1(mean)} y={yLine + 33} anchor="middle" color={C_POST}>{`${en ? 'posterior mean' : 'media posterior'} ${f2(mean, 3)}`}</SvgText>
           <rect x={sx1(0)} y={yBar} width={sx1(1) - sx1(0)} height={14} rx={3} fill="var(--viz-grid)" />
           <rect x={sx1(0)} y={yBar} width={Math.max(0, (sx1(1) - sx1(0)) * wp)} height={14} rx={3} fill={C_PRIOR} opacity={0.85} />
           <rect x={sx1(wp)} y={yBar} width={Math.max(0, (sx1(1) - sx1(0)) * (1 - wp))} height={14} rx={3} fill={C_DATA} opacity={0.85} />
           <text x={sx1(0) + 6} y={yBar + 10.5} style={{ fontSize: 10.5, fontWeight: 600, fill: 'var(--ink-inverse)', fontFamily: 'var(--font-sans)' }}>{`prior ${pctf(wp, 0)}`}</text>
-          <text x={sx1(1) - 6} y={yBar + 10.5} textAnchor="end" style={{ fontSize: 10.5, fontWeight: 600, fill: 'var(--ink-inverse)', fontFamily: 'var(--font-sans)' }}>{`datos ${pctf(1 - wp, 0)}`}</text>
+          <text x={sx1(1) - 6} y={yBar + 10.5} textAnchor="end" style={{ fontSize: 10.5, fontWeight: 600, fill: 'var(--ink-inverse)', fontFamily: 'var(--font-sans)' }}>{`${en ? 'data' : 'datos'} ${pctf(1 - wp, 0)}`}</text>
         </svg>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.2rem' }}>
-        <RichText text="Media posterior frente al número de observaciones $n$ (eje de $\log(n+1)$), con $\hat p$ constante" />
+        <RichText text={en ? 'Posterior mean versus number of observations $n$ ($\\log(n+1)$ axis), with constant $\\hat p$' : 'Media posterior frente al número de observaciones $n$ (eje de $\\log(n+1)$), con $\\hat p$ constante'} />
       </div>
-      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={xt2} yTicks={yt2} xLabel="n observaciones" ariaLabel="Media posterior frente al número de observaciones para varias fuerzas del prior" overlay={
+      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={xt2} yTicks={yt2} xLabel={en ? 'n observations' : 'n observaciones'} ariaLabel={en ? 'Posterior mean versus number of observations for several prior strengths' : 'Media posterior frente al número de observaciones para varias fuerzas del prior'} overlay={
         <g>
-          <SvgText x={w - m2.r - 2} y={sy2(m0) - 5} anchor="end" color={C_PRIOR}>media del prior</SvgText>
-          <SvgText x={w - m2.r - 2} y={sy2(phat) - 5} anchor="end" color={C_DATA}>proporción observada</SvgText>
+          <SvgText x={w - m2.r - 2} y={sy2(m0) - 5} anchor="end" color={C_PRIOR}>{en ? 'prior mean' : 'media del prior'}</SvgText>
+          <SvgText x={w - m2.r - 2} y={sy2(phat) - 5} anchor="end" color={C_DATA}>{en ? 'observed proportion' : 'proporción observada'}</SvgText>
         </g>
       }>
         <line x1={m2.l} x2={w - m2.r} y1={sy2(m0)} y2={sy2(m0)} stroke={C_PRIOR} strokeWidth={1.2} strokeDasharray="3 3" />
@@ -147,9 +156,9 @@ export default function PriorStrength() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: `fuerza elegida $s = ${s}$`, color: C_POST, kind: 'line' },
-            { label: 'otras fuerzas ($s$ = 2, 10, 50, 200)', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'punteada vertical: $n = s$ (peso 50 %)', color: C_POST, kind: 'dash' },
+            { label: en ? `chosen strength $s = ${s}$` : `fuerza elegida $s = ${s}$`, color: C_POST, kind: 'line' },
+            { label: en ? 'other strengths ($s$ = 2, 10, 50, 200)' : 'otras fuerzas ($s$ = 2, 10, 50, 200)', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'vertical dotted line: $n = s$ (50% weight)' : 'punteada vertical: $n = s$ (peso 50 %)', color: C_POST, kind: 'dash' },
           ]}
         />
       </div>

@@ -59,7 +59,8 @@ const cell = (u: Vec2, v: Vec2): Vec2[] => [
  * de B, donde la matriz es P⁻¹AP. Al alinear b₁ y b₂ con las direcciones que A solo estira, P⁻¹AP se vuelve diagonal;
  * la traza y el determinante no cambian nunca.
  */
-export default function ChangeOfBasisLens() {
+export default function ChangeOfBasisLens({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('sim');
   const [A, setA] = useState<Mat2>(PRESETS.sim.m);
   const [b1, setB1] = useState<Vec2>(B1);
@@ -126,6 +127,22 @@ export default function ChangeOfBasisLens() {
   else if (dirs.length === 0) status = { tone: 'info', text: 'Esta $\\mat{A}$ gira: no deja ninguna dirección real fija, y ninguna base real la vuelve diagonal.' };
   else status = { tone: 'info', text: 'Busca las direcciones que $\\mat{A}$ solo estira y alinea con ellas $\\vb{b}_1$ y $\\vb{b}_2$.' };
 
+
+  if (en) {
+    if (!valid) status = { tone: 'warn', text: '$\\vb{b}_1$ and $\\vb{b}_2$ are aligned: they do not form a basis and $\\mat{P}$ is not invertible.' };
+    else if (diagonal)
+      status = { tone: 'good', text: `Diagonal: in this basis $\\mat{A}$ only stretches each axis, by $${fmt(At![0][0], 2).replace('−', '-')}$ and $${fmt(At![1][1], 2).replace('−', '-')}$. You found its eigenvectors.` };
+    else if (triangular) {
+      const first = Math.abs(At![1][0]) < 1e-6;
+      const which = first ? '$\\vb{b}_1$' : '$\\vb{b}_2$';
+      const other = first ? '$\\vb{b}_2$' : '$\\vb{b}_1$';
+      status = dirs.length === 1
+        ? { tone: 'good', text: `Triangular: ${which} maps to a multiple of itself, and is the only direction $\\mat{A}$ only stretches. This $\\mat{A}$ cannot be taken further.` }
+        : { tone: 'info', text: `Triangular: ${which} is already only stretched. Align ${other} with the other direction too, and the matrix becomes diagonal.` };
+    } else if (dirs.length === 0) status = { tone: 'info', text: 'This $\\mat{A}$ rotates: it fixes no real direction, and no real basis diagonalizes it.' };
+    else status = { tone: 'info', text: 'Find the directions that $\\mat{A}$ only stretches and align $\\vb{b}_1$ and $\\vb{b}_2$ with them.' };
+  }
+
   const header = (tex: string, sub: string) => (
     <div style={{ padding: '0 0.25rem 0.35rem', display: 'flex', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
       <span style={{ fontWeight: 650, color: 'var(--ink)' }}>
@@ -139,8 +156,9 @@ export default function ChangeOfBasisLens() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra $\vb{b}_1$ y $\vb{b}_2$ en el primer panel (base canónica). Cuando una flecha discontinua cae sobre la recta de su vector, ese vector solo se estira."
+      hint={en ? "Drag $\\vb{b}_1$ and $\\vb{b}_2$ in the first panel (standard basis). When a dashed arrow lands on its vector's line, that vector is only stretched." : "Arrastra $\\vb{b}_1$ y $\\vb{b}_2$ en el primer panel (base canónica). Cuando una flecha discontinua cae sobre la recta de su vector, ese vector solo se estira."}
       onReset={() => {
         setPreset('sim');
         setA(PRESETS.sim.m);
@@ -151,7 +169,7 @@ export default function ChangeOfBasisLens() {
       controls={
         <>
           <Select
-            label="Aplicación $\mat{A}$"
+            label={en ? "Map $\\mat{A}$" : "Aplicación $\\mat{A}$"}
             value={preset}
             onChange={(k) => {
               if (k === 'custom') return;
@@ -159,13 +177,13 @@ export default function ChangeOfBasisLens() {
               setA(PRESETS[k].m);
             }}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: 'Personalizada' }] : []),
-              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((k) => ({ value: k as PresetKey, label: PRESETS[k].label })),
+              ...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: en ? 'Custom' : 'Personalizada' }] : []),
+              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((k) => ({ value: k as PresetKey, label: en ? ({ sim: 'Symmetric', obl: 'Oblique directions', cizalla: 'Shear', giro: 'Rotation with scaling' } as const)[k] : PRESETS[k].label })),
             ]}
           />
           <div>
             <span style={{ display: 'block', marginBottom: '0.3rem', color: 'var(--ink-2)', fontWeight: 560 }}>
-              <RichText text="Matriz $\mat{A}$ en la base canónica" />
+              <RichText text={en ? "Matrix $\\mat{A}$ in the standard basis" : "Matriz $\\mat{A}$ en la base canónica"} />
             </span>
             <MatrixInput
               value={A}
@@ -180,17 +198,17 @@ export default function ChangeOfBasisLens() {
             />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-            <Toggle label="Direcciones que $\mat{A}$ solo estira" checked={showEig} onChange={setShowEig} color="var(--ink-2)" />
+            <Toggle label={en ? "Directions that $\\mat{A}$ only stretches" : "Direcciones que $\\mat{A}$ solo estira"} checked={showEig} onChange={setShowEig} color="var(--ink-2)" />
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="$\tr \mat{A}$" value={fmt(tr2(A), 3)} />
-          <Readout label="$\tr(\mat{P}\inv\mat{A}\mat{P})$" value={At ? fmt(tr2(At), 3) : 'n/d'} emphasis />
+          <Readout label="$\tr(\mat{P}\inv\mat{A}\mat{P})$" value={At ? fmt(tr2(At), 3) : (en ? 'n/a' : 'n/d')} emphasis />
           <Readout label="$\det \mat{A}$" value={fmt(det2(A), 3)} />
-          <Readout label="$\det(\mat{P}\inv\mat{A}\mat{P})$" value={At ? fmt(det2(At), 3) : 'n/d'} emphasis />
-          <Readout label="Fuera de la diagonal" value={At ? fmt(off, 3) : 'n/d'} />
+          <Readout label="$\det(\mat{P}\inv\mat{A}\mat{P})$" value={At ? fmt(det2(At), 3) : (en ? 'n/a' : 'n/d')} emphasis />
+          <Readout label={en ? "Off the diagonal" : "Fuera de la diagonal"} value={At ? fmt(off, 3) : (en ? 'n/a' : 'n/d')} />
           <div style={{ flexBasis: '100%' }}>
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -201,8 +219,8 @@ export default function ChangeOfBasisLens() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem 1.25rem' }}>
         <div style={{ minWidth: 0 }}>
-          {header('Base canónica', 'matriz $\\mat{A}$')}
-          <Plot x={[-3.2, 3.2]} y={[-2.7, 2.9]} ariaLabel="La aplicación en la base canónica, con la base B y sus imágenes">
+          {header((en ? 'Standard basis' : 'Base canónica'), (en ? 'matrix $\\mat{A}$' : 'matriz $\\mat{A}$'))}
+          <Plot x={[-3.2, 3.2]} y={[-2.7, 2.9]} ariaLabel={en ? "The map in the standard basis, with basis B and its images" : "La aplicación en la base canónica, con la base B y sus imágenes"}>
             {valid && <LinearGrid matrix={P} color="var(--viz-1)" opacity={gridOpacity} />}
             {showEig && dirs.map((d, i) => <InfiniteLine key={i} point={[0, 0]} direction={[Math.cos(d.angle), Math.sin(d.angle)]} color="var(--ink-2)" width={1.5} dashed />)}
             <Polygon points={cell(b1, b2)} fill="var(--ink-3)" fillOpacity={0.08} stroke="var(--ink-3)" width={1} />
@@ -220,7 +238,7 @@ export default function ChangeOfBasisLens() {
               r={6}
               label="\vb{b}_1"
               labelOffset={offB[0]}
-              name="primer vector de la base B"
+              name={en ? "first vector of basis B" : "primer vector de la base B"}
             />
             <Draggable
               value={b2}
@@ -231,7 +249,7 @@ export default function ChangeOfBasisLens() {
               r={6}
               label="\vb{b}_2"
               labelOffset={offB[1]}
-              name="segundo vector de la base B"
+              name={en ? "second vector of basis B" : "segundo vector de la base B"}
             />
           </Plot>
           <div style={{ textAlign: 'center', padding: '0.45rem 0 0', overflowX: 'auto', overflowY: 'hidden' }}>
@@ -239,8 +257,8 @@ export default function ChangeOfBasisLens() {
           </div>
         </div>
         <div style={{ minWidth: 0, opacity: valid ? 1 : 0.35, transition: 'opacity var(--dur-2) var(--ease-out)' }}>
-          {header('Coordenadas en la base $\\mathcal{B}$', 'matriz $\\mat{P}\\inv\\mat{A}\\mat{P}$')}
-          <Plot x={[-3.2, 3.2]} y={[-2.7, 2.9]} ariaLabel="La misma aplicación leída en coordenadas de la base B">
+          {header((en ? 'Coordinates in basis $\\mathcal{B}$' : 'Coordenadas en la base $\\mathcal{B}$'), (en ? 'matrix $\\mat{P}\\inv\\mat{A}\\mat{P}$' : 'matriz $\\mat{P}\\inv\\mat{A}\\mat{P}$'))}
+          <Plot x={[-3.2, 3.2]} y={[-2.7, 2.9]} ariaLabel={en ? "The same map in basis B coordinates" : "La misma aplicación leída en coordenadas de la base B"}>
             {At && (
               <>
                 <LinearGrid matrix={[[1, 0], [0, 1]]} color="var(--viz-1)" opacity={gridOpacity} />
@@ -259,7 +277,7 @@ export default function ChangeOfBasisLens() {
             )}
           </Plot>
           <div style={{ textAlign: 'center', padding: '0.45rem 0 0', overflowX: 'auto', overflowY: 'hidden' }}>
-            <Tex>{At ? `\\displaystyle \\mat{P}\\inv\\mat{A}\\mat{P} = ${texM(At)}` : `\\mat{P}\\inv \\text{ no existe}`}</Tex>
+            <Tex>{At ? `\\displaystyle \\mat{P}\\inv\\mat{A}\\mat{P} = ${texM(At)}` : (en ? `\\mat{P}\\inv \\text{ does not exist}` : `\\mat{P}\\inv \\text{ no existe}`)}</Tex>
           </div>
         </div>
       </div>

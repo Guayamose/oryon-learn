@@ -5,7 +5,8 @@ const random=rng(38);
 const normal=Array.from({length:200},()=>r2(random.normal()));
 const outNormal=Array.from({length:200},()=>r2(random.normal()));
 /** Una familia sintética que muestra dependencia de FPR95 del dominio OOD. */
-export default function Fpr95(){
+export default function Fpr95({locale='es'}:{locale?:'es'|'en'}){
+ const en=locale==='en';
  const [method,setMethod]=useState<Method>('a');const [domain,setDomain]=useState<Domain>('near');
  const result=useMemo(()=>{
   const inside=normal.map(x=>x+2);
@@ -20,9 +21,9 @@ export default function Fpr95(){
   const roc=thresholds.map(t=>[outside.filter(x=>x>=t).length/outside.length,inside.filter(x=>x>=t).length/inside.length] as [number,number]);
   return {threshold,tpr,fpr,histIn:hist(inside),histOut:hist(outside),roc};
  },[method,domain]);
- return <Widget layout="bottom" hint="Cambia método y dominio. Las puntuaciones son un modelo sintético fijado, no resultados de un benchmark." onReset={()=>{setMethod('a');setDomain('near');}} controls={<><Segmented label="Método" value={method} onChange={setMethod} options={[{value:'a',label:'A'},{value:'b',label:'B'}]}/><Segmented label="OOD" value={domain} onChange={setDomain} options={[{value:'near',label:'Cercano'},{value:'far',label:'Lejano'}]}/></>} readouts={<><Readout label="Umbral" value={num(result.threshold,2)}/><Readout label="TPR ID" value={num(result.tpr,3)}/><Readout label="FPR OOD" value={num(result.fpr,3)}/></>}>
- <LineChart series={[{name:'En distribución',points:result.histIn,color:'var(--viz-1)'},{name:'OOD',points:result.histOut,color:'var(--viz-8)'}]} marker={result.threshold} x={{label:'Puntuación, mayor significa ID',domain:[-4,6]}} y={{label:'Fracción por intervalo',domain:[0,.3]}} height={220}/>
+ return <Widget layout="bottom" hint={en?"Change method and domain. The scores are a fixed synthetic model, not benchmark results.":"Cambia método y dominio. Las puntuaciones son un modelo sintético fijado, no resultados de un benchmark."} onReset={()=>{setMethod('a');setDomain('near');}} controls={<><Segmented label={en?"Method":"Método"} value={method} onChange={setMethod} options={[{value:'a',label:'A'},{value:'b',label:'B'}]}/><Segmented label="OOD" value={domain} onChange={setDomain} options={[{value:'near',label:en?'Near':'Cercano'},{value:'far',label:en?'Far':'Lejano'}]}/></>} readouts={<><Readout label={en?"Threshold":"Umbral"} value={num(result.threshold,2)}/><Readout label="TPR ID" value={num(result.tpr,3)}/><Readout label="FPR OOD" value={num(result.fpr,3)}/></>}>
+ <LineChart series={[{name:en?'In distribution':'En distribución',points:result.histIn,color:'var(--viz-1)'},{name:'OOD',points:result.histOut,color:'var(--viz-8)'}]} marker={result.threshold} x={{label:en?'Score, higher means ID':'Puntuación, mayor significa ID',domain:[-4,6]}} y={{label:en?'Fraction per bin':'Fracción por intervalo',domain:[0,.3]}} height={220}/>
  <LineChart series={[{name:'ROC',points:result.roc,color:'var(--viz-1)'}]} x={{label:'FPR OOD',domain:[0,1]}} y={{label:'TPR ID',domain:[0,1]}} height={220}/>
- <p>Cada curva procede de 200 valores normales simulados con semilla fija. El umbral retiene al menos 95 % de ID en esta muestra; empates pueden elevar la retención.</p>
+ <p>{en?"Each curve comes from 200 simulated normal values with a fixed seed. The threshold retains at least 95% of ID in this sample; ties may increase retention.":"Cada curva procede de 200 valores normales simulados con semilla fija. El umbral retiene al menos 95 % de ID en esta muestra; empates pueden elevar la retención."}</p>
  </Widget>;
 }

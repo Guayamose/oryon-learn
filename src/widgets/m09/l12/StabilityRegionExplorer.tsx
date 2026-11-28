@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Contours, Draggable, Segment, Slider, Select, Segmented, Readout, Callout, RichText, LineChart, useNarrow, num, type Series } from '@/widgets/kit';
 import { STAB, stabR, cabs, cmul, type Cx, type StabKey, PlotText, sci } from './lib';
@@ -51,7 +52,9 @@ function hMax(key: StabKey, lam: Cx): number {
 
 const fmtH = (h: number) => (h === Infinity ? 'cualquier h' : h === 0 ? 'ninguno' : sci(h, 3));
 
-export default function StabilityRegionExplorer() {
+export default function StabilityRegionExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const methodName = (name: string) => locale === 'en' ? name.replace('explícito', 'explicit').replace('implícito', 'implicit').replace('Trapecio', 'Trapezoid').replace('orden', 'order') : name;
   const narrow = useNarrow();
   const [preset, setPreset] = useState<PresetKey>('decay');
   const [lam, setLam] = useState<Cx>(PRESETS.decay.lam);
@@ -73,14 +76,14 @@ export default function StabilityRegionExplorer() {
   const series = useMemo(() => {
     const clip = (v: number) => Math.min(1e8, Math.max(1e-16, v));
     const out: Series[] = rows.map(({ m, abs }) => ({
-      name: m.short,
+      name: methodName(m.short),
       color: m.color,
       points: Array.from({ length: N + 1 }, (_, n) => [n, clip(abs ** n)] as [number, number]),
     }));
     const ex = Math.exp(z[0]);
-    out.push({ name: 'exacta', color: 'var(--ink-2)', dashed: true, points: Array.from({ length: N + 1 }, (_, n) => [n, clip(ex ** n)] as [number, number]) });
+    out.push({ name: tr('exacta', 'exact'), color: 'var(--ink-2)', dashed: true, points: Array.from({ length: N + 1 }, (_, n) => [n, clip(ex ** n)] as [number, number]) });
     return out;
-  }, [z[0], z[1]]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [z[0], z[1], locale]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (k: PresetKey) => {
     setPreset(k);
@@ -92,17 +95,17 @@ export default function StabilityRegionExplorer() {
   const lamTex = lam[1] === 0 ? num(lam[0], 1) : `${num(lam[0], 1)} ${lam[1] < 0 ? '−' : '+'} ${num(Math.abs(lam[1]), 1)}i`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         choose('decay');
         setShade('euler');
       }}
-      hint="Arrastra $z = h\lambda$ o mueve $h$: con $\lambda$ fijo, cambiar $h$ desliza $z$ por la semirrecta discontinua. Fuera de la región sombreada, $\abs{y_n}$ crece aunque la solución exacta decaiga."
+      hint={tr("Arrastra $z = h\\lambda$ o mueve $h$: con $\\lambda$ fijo, cambiar $h$ desliza $z$ por la semirrecta discontinua. Fuera de la región sombreada, $\\abs{y_n}$ crece aunque la solución exacta decaiga.", "Drag $z = h\\lambda$ or move $h$: with fixed $\\lambda$, changing $h$ moves $z$ along the dashed ray. Outside the shaded region, $\\abs{y_n}$ grows even if the exact solution decays.")}
       controls={
         <>
-          <Select label="Ecuación de prueba" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
-          <Slider label="Paso $h$" value={logh} min={-5} max={0} step={0.01} onChange={setLogh} format={(v) => sci(10 ** v, 3)} />
-          <Segmented label="Región sombreada" value={shade} options={STAB.map((m) => ({ value: m.key, label: m.short }))} onChange={setShade} />
+          <Select label={tr("Ecuación de prueba", "Test equation")} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: locale === 'en' ? ({ decay: PRESETS.decay.label, osc: "oscillator y' = 10i y", stiff: 'stiff: λ = −10⁴, h = 0.005' })[k] : PRESETS[k].label }))} onChange={choose} />
+          <Slider label={tr("Paso $h$", "Step $h$")} value={logh} min={-5} max={0} step={0.01} onChange={setLogh} format={(v) => sci(10 ** v, 3)} />
+          <Segmented label={tr("Región sombreada", "Shaded region")} value={shade} options={STAB.map((m) => ({ value: m.key, label: methodName(m.short) }))} onChange={setShade} />
         </>
       }
       readouts={
@@ -110,29 +113,29 @@ export default function StabilityRegionExplorer() {
           <Readout label="$\lambda$" value={lamTex} />
           <Readout label="$z = h\lambda$" value={`${num(z[0], 3)} ${z[1] < 0 ? '−' : '+'} ${num(Math.abs(z[1]), 3)}i`} />
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.2fr)', gap: '0.15rem 0.5rem', font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>
-            <span>método</span>
+            <span>{tr("método", "method")}</span>
             <span>|R(z)|</span>
-            <span>h máximo</span>
+            <span>{tr("h máximo", "maximum h")}</span>
             {rows.map(({ m, abs, hmax }) => (
-              <Row key={m.key} color={m.color} label={m.short} abs={abs} hmax={hmax} emphasis={m.key === shade} />
+              <Row locale={locale} key={m.key} color={m.color} label={methodName(m.short)} abs={abs} hmax={hmax} emphasis={m.key === shade} />
             ))}
           </div>
           <Callout tone={sel.abs <= 1 + 1e-12 ? 'good' : 'warn'}>
             <RichText
               text={
-                sel.abs <= 1 + 1e-12
+                locale === 'en' ? (sel.abs <= 1 + 1e-12 ? `${methodName(sel.m.label)}: $\\abs{R(z)} = ${num(sel.abs, 4)} \\le 1$, iterates do not grow${sel.R[0] < 0 && Math.abs(sel.R[1]) < 1e-12 ? ' (and change sign each step because $R(z) < 0$)' : ''}.` : `${methodName(sel.m.label)}: $\\abs{R(z)} = ${sci(sel.abs, 3)} > 1$, iterates grow as $\\abs{R}^n$.`) : sel.abs <= 1 + 1e-12
                   ? `${sel.m.label}: $\\abs{R(z)} = ${num(sel.abs, 4)} \\le 1$, los iterados no crecen${sel.R[0] < 0 && Math.abs(sel.R[1]) < 1e-12 ? ' (y cambian de signo en cada paso, porque $R(z) < 0$)' : ''}.`
                   : `${sel.m.label}: $\\abs{R(z)} = ${sci(sel.abs, 3)} > 1$, los iterados crecen como $\\abs{R}^n$.`
               }
             />
           </Callout>
           <Callout tone="info">
-            <RichText text={PRESETS[preset].note} />
+            <RichText text={locale === 'en' ? ({ decay: 'The exact solution decays as $e^{-1000t}$: at $t = 0.01$ it is already $4.5\\cdot 10^{-5}$. Raise $h$ above $0.002$.', osc: 'The exact solution rotates without growing or decaying: $\\abs{e^{nz}} = 1$. Which method reproduces it without inventing growth or damping?', stiff: 'With $z = -50$ explicit methods blow up. Compare implicit Euler with trapezoid: both are stable but damp differently.' })[preset] : PRESETS[preset].note} />
           </Callout>
         </>
       }
     >
-      <Plot x={X} y={Y} height={narrow ? 300 : 360} grid xStep={1} yStep={1} ticks={!narrow} ariaLabel="Regiones de estabilidad en el plano complejo z = h lambda">
+      <Plot x={X} y={Y} height={narrow ? 300 : 360} grid xStep={1} yStep={1} ticks={!narrow} ariaLabel={tr("Regiones de estabilidad en el plano complejo z = h lambda", "Stability regions in the complex z = h lambda plane")}>
         <g opacity={0.2}>
           <Contours f={NEG_ABS[shade]} levels={LEVEL} color="none" width={0} resolution={narrow ? 110 : 150} fillRamp={() => sel.m.color} />
         </g>
@@ -142,7 +145,7 @@ export default function StabilityRegionExplorer() {
         {/* semirrecta de λ: los z = hλ que recorre el deslizador */}
         <Segment from={[0, 0]} to={[(lam[0] / (cabs(lam) || 1)) * 20, (lam[1] / (cabs(lam) || 1)) * 20]} color="var(--ink-3)" width={1.2} dashed />
         <PlotText at={[X[0] + 0.15, Y[1] - 0.35]} anchor="start" color="var(--ink-2)">
-          {narrow ? '' : 'plano z = hλ'}
+          {narrow ? '' : tr("plano z = hλ", "z = hλ plane")}
         </PlotText>
         <Draggable
           value={zc}
@@ -154,11 +157,11 @@ export default function StabilityRegionExplorer() {
           r={7}
           label="z"
           labelOffset={[10, -22]}
-          name="punto z = h lambda"
+          name={tr("punto z = h lambda", "point z = h lambda")}
         />
         {outside && (
           <PlotText at={zc} offset={[0, 22]} color="var(--viz-5)">
-            {`z fuera de la vista (${num(z[0], 1)})`}
+            {`${tr('z fuera de la vista', 'z outside view')} (${num(z[0], 1)})`}
           </PlotText>
         )}
       </Plot>
@@ -166,7 +169,7 @@ export default function StabilityRegionExplorer() {
         <LineChart
           height={narrow ? 220 : 240}
           series={series}
-          x={{ label: 'paso n', domain: [0, N] }}
+          x={{ label: tr("paso n", "step n"), domain: [0, N] }}
           y={{ label: '|y_n|  (y_0 = 1)', log: true, domain: [1e-16, 1e8] }}
         />
       </div>
@@ -174,7 +177,7 @@ export default function StabilityRegionExplorer() {
   );
 }
 
-function Row({ color, label, abs, hmax, emphasis }: { color: string; label: string; abs: number; hmax: number; emphasis: boolean }) {
+function Row({ color, label, abs, hmax, emphasis, locale }: { color: string; label: string; abs: number; hmax: number; emphasis: boolean; locale: Locale }) {
   const stable = abs <= 1 + 1e-12;
   return (
     <>
@@ -183,7 +186,7 @@ function Row({ color, label, abs, hmax, emphasis }: { color: string; label: stri
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
       </span>
       <span style={{ color: stable ? 'var(--ink-2)' : 'var(--viz-8)' }}>{abs > 1e6 ? sci(abs, 2) : num(abs, 4)}</span>
-      <span>{fmtH(hmax)}</span>
+      <span>{locale === 'en' ? (hmax === Infinity ? 'any h' : hmax === 0 ? 'none' : fmtH(hmax)) : fmtH(hmax)}</span>
     </>
   );
 }

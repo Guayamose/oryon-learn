@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Button, Readout, Callout, Legend, RichText, Plot, Curve, FunctionGraph, LineChart, usePlot, rng } from '@/widgets/kit';
 import { num, pearson, pctAuto, r2, scoreOf, theoryCorr, useNarrow, type Score } from './lib';
@@ -34,7 +36,9 @@ function Points({ a, b, sel, showAll, narrow }: { a: number[]; b: number[]; sel:
   );
 }
 
-export default function BerksonSelection() {
+export default function BerksonSelection({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const modeLabel = (v: Score) => en ? ({sum:'sum A + B',max:'best of the two',min:'both high (minimum)',a:'only A'} as Record<Score,string>)[v] : modeName(v);
   const [seed, setSeed] = useState(7);
   const [mode, setMode] = useState<Score>('sum');
   const [f, setF] = useState(0.2);
@@ -116,15 +120,15 @@ export default function BerksonSelection() {
   const strong = Math.abs(rTh) > 0.12;
   const status =
     f > 0.95
-      ? { tone: 'info' as const, text: 'Casi no hay selección: se queda toda la población y $r$ es el de la muestra completa, cercano a 0.' }
+      ? { tone: 'info' as const, text: en?'There is almost no selection: nearly the whole population remains and $r$ is the full-sample value, near 0.':'Casi no hay selección: se queda toda la población y $r$ es el de la muestra completa, cercano a 0.' }
       : strong
-        ? { tone: 'warn' as const, text: `Entre los seleccionados, $r = ${num(rSel, 2)}$ (teoría ${num(rTh, 2)}), pero en toda la población $r = ${num(rAll, 2)}$. $A$ y $B$ son independientes: la dependencia la crea seleccionar por un efecto común de los dos.` }
-        : { tone: 'good' as const, text: `Con esta regla la región seleccionada es un «producto» de una condición sobre $A$ y otra sobre $B$, y la independencia sobrevive: $r = ${num(rSel, 2)}$ (teoría 0, el resto es ruido de muestreo).` };
+        ? { tone: 'warn' as const, text: en?`Among selected, $r = ${num(rSel, 2)}$ (theory ${num(rTh, 2)}), but in the full population $r = ${num(rAll, 2)}$. $A$ and $B$ are independent: selection on their common effect creates dependence.`:`Entre los seleccionados, $r = ${num(rSel, 2)}$ (teoría ${num(rTh, 2)}), pero en toda la población $r = ${num(rAll, 2)}$. $A$ y $B$ son independientes: la dependencia la crea seleccionar por un efecto común de los dos.` }
+        : { tone: 'good' as const, text: en?`Under this rule the selected region is a product of one condition on $A$ and another on $B$, so independence survives: $r = ${num(rSel, 2)}$ (theory 0; the remainder is sampling noise).`:`Con esta regla la región seleccionada es un «producto» de una condición sobre $A$ y otra sobre $B$, y la independencia sobrevive: $r = ${num(rSel, 2)}$ (teoría 0, el resto es ruido de muestreo).` };
 
   const plotH = narrow ? 300 : 380;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setSeed(7);
@@ -132,23 +136,23 @@ export default function BerksonSelection() {
         setF(0.2);
         setShowAll(true);
       }}
-      hint="Selecciona al 20 % con mayor $A + B$ y mira la recta magenta. Cambia la regla: ¿cuáles crean dependencia y cuáles no? Baja la fracción hasta el 3 %."
+      hint={en?'Select the top 20% by $A + B$ and inspect the magenta line. Change the rule: which create dependence? Lower the fraction to 3%.':'Selecciona al 20 % con mayor $A + B$ y mira la recta magenta. Cambia la regla: ¿cuáles crean dependencia y cuáles no? Baja la fracción hasta el 3 %.'}
       controls={
         <>
-          <Segmented label="Se selecciona por" value={mode} onChange={setMode} options={MODES.map((m) => ({ value: m.value, label: m.label }))} />
-          <Slider label="Fracción seleccionada $f$" value={f} min={0.03} max={1} step={0.01} onChange={setF} format={(v) => pctAuto(v)} color="var(--viz-5)" />
-          <Toggle label="Mostrar a los no seleccionados" checked={showAll} onChange={setShowAll} />
+          <Segmented label={en?'Select by':'Se selecciona por'} value={mode} onChange={setMode} options={MODES.map((m) => ({ value: m.value, label: en?modeLabel(m.value):m.label }))} />
+          <Slider label={en?'Selected fraction $f$':'Fracción seleccionada $f$'} value={f} min={0.03} max={1} step={0.01} onChange={setF} format={(v) => pctAuto(v)} color="var(--viz-5)" />
+          <Toggle label={en?'Show unselected candidates':'Mostrar a los no seleccionados'} checked={showAll} onChange={setShowAll} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en?'New sample':'Nueva muestra'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Seleccionados / total" value={`${sel.k} / ${N}`} />
-          <Readout label="$r$ en toda la población" value={num(rAll, 3)} />
-          <Readout label="$r$ entre los seleccionados" value={num(rSel, 3)} emphasis />
-          <Readout label="$r$ teórico exacto" value={num(rTh, 3)} />
+          <Readout label={en?'Selected / total':'Seleccionados / total'} value={`${sel.k} / ${N}`} />
+          <Readout label={en?'$r$ in full population':'$r$ en toda la población'} value={num(rAll, 3)} />
+          <Readout label={en?'$r$ among selected':'$r$ entre los seleccionados'} value={num(rSel, 3)} emphasis />
+          <Readout label={en?'Exact theoretical $r$':'$r$ teórico exacto'} value={num(rTh, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -157,7 +161,7 @@ export default function BerksonSelection() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: '0.9rem 1.25rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-R, R]} y={[-R, R]} height={plotH} grid="major" xStep={1} yStep={1} xLabel="rasgo A" yLabel="rasgo B" margin={{ left: 22, bottom: 24 }} ariaLabel="Nube de puntos de dos rasgos independientes y selección de los mejores">
+          <Plot x={[-R, R]} y={[-R, R]} height={plotH} grid="major" xStep={1} yStep={1} xLabel={en?'trait A':'rasgo A'} yLabel={en?'trait B':'rasgo B'} margin={{ left: 22, bottom: 24 }} ariaLabel={en?'Scatter plot of independent traits and selection of top candidates':'Nube de puntos de dos rasgos independientes y selección de los mejores'}>
             <Points a={a} b={b} sel={sel.flags} showAll={showAll} narrow={narrow} />
             {boundary && <Curve points={boundary} color="var(--ink-2)" width={1.5} dashed />}
             <FunctionGraph f={(x) => lAll.m * x + lAll.c} color="var(--ink-2)" width={1.5} dashed />
@@ -166,31 +170,31 @@ export default function BerksonSelection() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'seleccionados', color: 'var(--viz-5)', kind: 'dot' },
-                { label: 'no seleccionados', color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'regresión de $B$ sobre $A$ (seleccionados)', color: 'var(--viz-5)', kind: 'line' },
-                { label: 'regresión (población) y frontera', color: 'var(--ink-2)', kind: 'dash' },
+                { label: en?'selected':'seleccionados', color: 'var(--viz-5)', kind: 'dot' },
+                { label: en?'not selected':'no seleccionados', color: 'var(--viz-1)', kind: 'dot' },
+                { label: en?'regression of $B$ on $A$ (selected)':'regresión de $B$ sobre $A$ (seleccionados)', color: 'var(--viz-5)', kind: 'line' },
+                { label: en?'regression (population) and boundary':'regresión (población) y frontera', color: 'var(--ink-2)', kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.1rem' }}>
-            <RichText text="Correlación teórica entre los seleccionados según $f$" />
+            <RichText text={en?'Theoretical correlation among selected by $f$':'Correlación teórica entre los seleccionados según $f$'} />
           </div>
           <LineChart
             height={narrow ? 230 : 280}
             marker={Math.min(1, sel.k / N)}
             endDots={false}
             series={[
-              ...curves.filter((c) => c.mode !== mode).map((c) => ({ name: modeName(c.mode), points: c.pts, color: MODES.find((m) => m.value === c.mode)!.color, dashed: true })),
-              ...curves.filter((c) => c.mode === mode).map((c) => ({ name: `${modeName(c.mode)} (la elegida)`, points: c.pts, color: MODES.find((m) => m.value === c.mode)!.color })),
+              ...curves.filter((c) => c.mode !== mode).map((c) => ({ name: modeLabel(c.mode), points: c.pts, color: MODES.find((m) => m.value === c.mode)!.color, dashed: true })),
+              ...curves.filter((c) => c.mode === mode).map((c) => ({ name: `${modeLabel(c.mode)} ${en?'(selected)':'(la elegida)'}`, points: c.pts, color: MODES.find((m) => m.value === c.mode)!.color })),
             ]}
-            x={{ label: 'fracción seleccionada f', domain: [0, 1] }}
-            y={{ label: 'correlación entre los seleccionados', domain: [-1, 0.1] }}
+            x={{ label: en?'selected fraction f':'fracción seleccionada f', domain: [0, 1] }}
+            y={{ label: en?'correlation among selected':'correlación entre los seleccionados', domain: [-1, 0.1] }}
           />
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginTop: '0.3rem' }}>
-            <RichText text="Cuanto más selectiva es la regla $A + B$ o «mejor de los dos», más negativa es la correlación; con «solo $A$» o «ambos altos» queda en 0." />
+            <RichText text={en?'The more selective the $A + B$ or best-of-two rule, the more negative the correlation; with only $A$ or both high it stays at 0.':'Cuanto más selectiva es la regla $A + B$ o «mejor de los dos», más negativa es la correlación; con «solo $A$» o «ambos altos» queda en 0.'} />
           </div>
         </div>
       </div>

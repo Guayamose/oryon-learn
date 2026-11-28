@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Widget, Select, Segmented, Readout, Callout, RichText, Button, useNarrow } from '@/widgets/kit';
 import { CodeView, Pill } from './lib';
 import data from './ub-data.json';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 3 de m09-l21: galería de comportamiento indefinido.
@@ -117,19 +118,55 @@ const CASES: Record<CaseKey, CaseInfo> = {
 };
 const KEYS = Object.keys(CASES) as CaseKey[];
 
-function salidaTexto(s: Salida) {
-  if (s.colgado) return 'no termina (cortado a los 2 s)';
-  return s.stdout || '(sin salida)';
+const EN: Record<CaseKey, Pick<CaseInfo, 'label' | 'short' | 'options' | 'notes' | 'why' | 'fix'>> = {
+  desbordamiento: {
+    label: 'Signed overflow', short: 'Overflow',
+    options: ['Prints n = 31, as with -O0.', 'Prints n = 32.', 'Never terminates.', 'Aborts with an overflow error.'],
+    notes: [
+      'Only if the optimizer respected the machine’s overflow behavior. Signed int overflow is not wraparound: it is undefined behavior, and the compiler reasons as if it never happens.',
+      'i takes 1, 2, 4, ..., 2³⁰: 31 iterations. Counting 2³¹ gives 32, but it does not fit in an int.',
+      'Correct. If i > 0 and overflow never occurs, i *= 2 stays positive, so gcc removes the always-true condition and the loop becomes infinite.',
+      'Neither the hardware nor the language checks overflow in a normal binary. UBSan (or -ftrapv) detects it.',
+    ],
+    why: 'The standard declares signed int overflow undefined. The optimizer uses that promise: if $i > 0$ and there is no overflow, $2i > 0$, so $i > 0$ is a loop invariant. With -O0 the machine instead wraps to $-2^{31}$.',
+    fix: 'Use an unsigned type (arithmetic modulo $2^{32}$ by definition) or check before operating: `if (i > INT_MAX / 2) break;`.',
+  },
+  fuera_de_rango: {
+    label: 'Out-of-bounds read', short: 'Out of bounds',
+    options: ['Prints 0, as with -O0: 42 is not in the table.', 'Prints 1: it claims 42 is in the table.', 'Segmentation fault reading tabla[4].', 'Prints a different value each run.'],
+    notes: ['That is what -O0 does, translating the loop directly and reading beyond the table. -O2 does not.', 'Correct. Reading tabla[4] is undefined, so the compiler assumes the loop never reaches i = 4: an earlier iteration must return true. The whole function reduces to return true.', 'tabla[4] is in the program’s own data section, not a forbidden page: hardware does not object.', 'The binary is deterministic: the compiled function no longer reads the table.'],
+    why: 'A correct program does not read `tabla[4]`, so the optimizer assumes the loop exits earlier through `return true`. For that to hold for every `v`, it always returns `true`. An out-of-bounds read invalidates reasoning about the entire program.',
+    fix: 'Use `i < 4`, or avoid hard-coding the size: `for (int t : tabla)` or `std::ranges::find`. In debugging, `std::span` and `.at(i)` check bounds.',
+  },
+  uso_tras_liberar: {
+    label: 'Use after free', short: 'Use after free',
+    options: ['primero = 10, v[0] = 1, as with -O0.', 'primero = 10, v[0] = 10.', 'Segmentation fault writing through primero.', 'primero = 1, v[0] = 1.'],
+    notes: ['Correct, and dangerous: the program “works” at any optimization level. The write goes to a block already reclaimed by the allocator, so v[0] does not change and nothing fails until the block is reused.', 'That would happen if the reference still pointed to v’s data. But push_back moved the elements to a new block and primero stayed in the old one.', 'The freed block remains on a heap page of your process: hardware sees nothing unusual. Such bugs survive for years.', 'primero was read after writing 10 to the same location: the write happened, but in freed memory.'],
+    why: '`v` had capacity 3. Adding the fourth element makes `push_back` allocate a larger block, move elements and free the old one: all element references, pointers and iterators dangle. Writing via `primero` writes into allocator memory. Neither -O0 nor -O2 reveals it; ASan does, with the freeing stack.',
+    fix: 'Take the reference after resizing, save an index instead, or reserve capacity first (`v.reserve(4)`) if the element count is known.',
+  },
+  aliasing: {
+    label: 'Strict aliasing', short: 'Aliasing',
+    options: ['Prints f = 0, as with -O0: float 0.0 overwrites the int bits.', 'Prints f = 1.', 'Does not compile: int* cannot be converted to float*.', 'Prints a different indeterminate value each run.'],
+    notes: ['That describes memory but not the compiler model: under strict aliasing, float* and int* do not point to the same object, so writing through x cannot change *i.', 'Correct. gcc assumes *x = 0.0f does not affect *i and returns the constant 1 it just stored without rereading memory.', 'reinterpret_cast compiles: accessing an int through float*, not converting the pointer, is undefined.', 'The binary is deterministic: it either rereads memory (0) or uses the constant (1). At -O2 it does the latter.'],
+    why: 'Strict aliasing permits accessing an object only through its own type (or `char`, `unsigned char`, `std::byte`). The compiler avoids rereading memory: after `*x = 0.0f`, `*i` remains 1. No gcc sanitizer detects it: ASan and UBSan print 0 without a report.',
+    fix: 'To view float bits as an integer use `std::bit_cast<std::uint32_t>(x)` (C++20) or `std::memcpy`. For legacy code using these tricks, compile with `-fno-strict-aliasing`.',
+  },
+};
+
+function salidaTexto(s: Salida, locale: Locale) {
+  if (s.colgado) return locale === 'en' ? 'does not terminate (stopped at 2 s)' : 'no termina (cortado a los 2 s)';
+  return s.stdout || (locale === 'en' ? '(no output)' : '(sin salida)');
 }
 
-function OutCard({ title, s, color, children }: { title: string; s?: Salida; color: string; children?: ReactNode }) {
+function OutCard({ title, s, color, children, locale }: { title: string; s?: Salida; color: string; children?: ReactNode; locale: Locale }) {
   return (
     <div style={{ border: `1px solid ${color}`, borderRadius: 'var(--r-md)', padding: '0.45rem 0.6rem', minWidth: 0, background: `color-mix(in srgb, ${color} 6%, transparent)` }}>
       <div style={{ font: '600 0.74rem var(--font-sans)', color, marginBottom: '0.2rem' }}>{title}</div>
       {s && (
         <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--ink)', overflowWrap: 'anywhere' }}>
-          {salidaTexto(s)}
-          {s.exit !== 0 && !s.colgado && <span style={{ color: 'var(--ink-3)' }}>{`  (código de salida ${s.exit})`}</span>}
+          {salidaTexto(s, locale)}
+          {s.exit !== 0 && !s.colgado && <span style={{ color: 'var(--ink-3)' }}>{locale === 'en' ? `  (exit code ${s.exit})` : `  (código de salida ${s.exit})`}</span>}
         </div>
       )}
       {children}
@@ -137,11 +174,12 @@ function OutCard({ title, s, color, children }: { title: string; s?: Salida; col
   );
 }
 
-export default function UBGallery() {
+export default function UBGallery({ locale = 'es' }: { locale?: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [key, setKey] = useState<CaseKey>('desbordamiento');
   const [picks, setPicks] = useState<Partial<Record<CaseKey, number>>>({});
-  const c = CASES[key];
+  const c = locale === 'en' ? { ...CASES[key], ...EN[key] } : CASES[key];
   const g = G[key];
   const pick = picks[key];
   const revealed = pick !== undefined;
@@ -151,24 +189,24 @@ export default function UBGallery() {
   const code = g.codigo.replace(/\n$/, '').split('\n');
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setPicks({});
         setKey('desbordamiento');
       }}
-      hint="Lee el programa y la salida con -O0. Predice qué hace el binario con -O2 y después mira la salida real y el informe de los sanitizers."
+      hint={t('Lee el programa y la salida con -O0. Predice qué hace el binario con -O2 y después mira la salida real y el informe de los sanitizers.', 'Read the program and its -O0 output. Predict what the -O2 binary does, then inspect its actual output and sanitizer report.')}
       controls={
         narrow ? (
-          <Select label="Caso" value={key} options={KEYS.map((k) => ({ value: k, label: CASES[k].label }))} onChange={setKey} />
+          <Select label={t('Caso', 'Case')} value={key} options={KEYS.map((k) => ({ value: k, label: locale === 'en' ? EN[k].label : CASES[k].label }))} onChange={setKey} />
         ) : (
-          <Segmented label="Caso" value={key} options={KEYS.map((k) => ({ value: k, label: CASES[k].short }))} onChange={setKey} />
+          <Segmented label={t('Caso', 'Case')} value={key} options={KEYS.map((k) => ({ value: k, label: locale === 'en' ? EN[k].short : CASES[k].short }))} onChange={setKey} />
         )
       }
       readouts={
         <>
-          <Readout label="Predicciones acertadas" value={`${aciertos} de ${hechos}`} />
-          <Readout label="Avisos de g++ -Wall -Wextra (con -O0 y con -O2)" value={o0.avisos.length + o2.avisos.length === 0 ? 'ninguno' : String(o0.avisos.length + o2.avisos.length)} />
+          <Readout label={t('Predicciones acertadas', 'Correct predictions')} value={`${aciertos} ${t('de', 'of')} ${hechos}`} />
+          <Readout label={t('Avisos de g++ -Wall -Wextra (con -O0 y con -O2)', 'g++ -Wall -Wextra warnings (with -O0 and -O2)')} value={o0.avisos.length + o2.avisos.length === 0 ? t('ninguno', 'none') : String(o0.avisos.length + o2.avisos.length)} />
         </>
       }
     >
@@ -176,16 +214,16 @@ export default function UBGallery() {
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.3rem', flexWrap: 'wrap' }}>
             <span style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>{c.label}</span>
-            {revealed && <Pill color="var(--status-critical)">{`UB en la línea ${c.ubLine + 1}`}</Pill>}
+            {revealed && <Pill color="var(--status-critical)">{t(`UB en la línea ${c.ubLine + 1}`, `UB on line ${c.ubLine + 1}`)}</Pill>}
           </div>
           <CodeView lines={code} marked={revealed ? [c.ubLine] : []} />
           <div style={{ marginTop: '0.6rem' }}>
-            <OutCard title="g++ -O0" s={o0} color="var(--viz-3)" />
+            <OutCard locale={locale} title="g++ -O0" s={o0} color="var(--viz-3)" />
           </div>
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.6rem', alignContent: 'start' }}>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink)' }}>¿Qué hace el mismo programa compilado con -O2?</div>
-          <div role="radiogroup" aria-label="Predicción" style={{ display: 'grid', gap: '0.35rem' }}>
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink)' }}>{t('¿Qué hace el mismo programa compilado con -O2?', 'What does the same program do when compiled with -O2?')}</div>
+          <div role="radiogroup" aria-label={t('Predicción', 'Prediction')} style={{ display: 'grid', gap: '0.35rem' }}>
             {c.options.map((op, i) => {
               const chosen = pick === i;
               const correct = i === c.answer;
@@ -220,20 +258,20 @@ export default function UBGallery() {
           </div>
           {revealed ? (
             <>
-              <OutCard title="g++ -O2: lo que hizo de verdad" s={o2} color="var(--viz-2)" />
-              <OutCard title="g++ -O1 -g -fsanitize=address,undefined" s={san} color="var(--viz-5)">
+              <OutCard locale={locale} title={t('g++ -O2: lo que hizo de verdad', 'g++ -O2: actual behavior')} s={o2} color="var(--viz-2)" />
+              <OutCard locale={locale} title="g++ -O1 -g -fsanitize=address,undefined" s={san} color="var(--viz-5)">
                 {san.informe.length > 0 ? (
                   <div style={{ marginTop: '0.3rem', fontFamily: 'var(--font-mono)', fontSize: '0.66rem', lineHeight: 1.45, color: 'var(--danger-ink)', overflowX: 'auto', whiteSpace: 'pre' }}>
                     {san.informe.join('\n')}
                   </div>
                 ) : (
-                  <div style={{ marginTop: '0.25rem', font: '0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>Ningún informe: ni ASan ni UBSan comprueban el aliasing estricto.</div>
+                  <div style={{ marginTop: '0.25rem', font: '0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>{t('Ningún informe: ni ASan ni UBSan comprueban el aliasing estricto.', 'No report: neither ASan nor UBSan checks strict aliasing.')}</div>
                 )}
               </OutCard>
             </>
           ) : (
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setPicks((p) => ({ ...p, [key]: -1 }))}>Mostrar sin predecir</Button>
+              <Button onClick={() => setPicks((p) => ({ ...p, [key]: -1 }))}>{t('Mostrar sin predecir', 'Show without predicting')}</Button>
             </div>
           )}
         </div>
@@ -241,10 +279,10 @@ export default function UBGallery() {
       {revealed && (
         <div style={{ marginTop: '0.75rem', display: 'grid', gap: '0.5rem' }}>
           <Callout tone="warn">
-            <RichText text={`**Por qué.** ${c.why}`} />
+            <RichText text={`${t('**Por qué.**', '**Why.**')} ${c.why}`} />
           </Callout>
           <Callout tone="good">
-            <RichText text={`**Cómo se arregla.** ${c.fix}`} />
+            <RichText text={`${t('**Cómo se arregla.**', '**How to fix it.**')} ${c.fix}`} />
           </Callout>
         </div>
       )}

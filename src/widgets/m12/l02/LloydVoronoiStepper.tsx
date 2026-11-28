@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, PointMark, Polygon, Segment, usePlot, Segmented, Button, Readout, Callout, RichText, Legend, Player, useStepper, rng } from '@/widgets/kit';
 import { useWidth, num, clamp, r2, Frame, SvgText, scaleOf, logScaleOf, panelTitle, CL } from './lib';
@@ -60,7 +61,8 @@ function Cloud({ X, n, z, moved }: { X: ArrayLike<number>; n: number; z: Int32Ar
   return <g>{out}</g>;
 }
 
-function Chart({ J, step, jstar }: { J: (number | null)[]; step: number; jstar: number }) {
+function Chart({ J, step, jstar, locale }: { J: (number | null)[]; step: number; jstar: number; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(560, 240);
   const H = 150;
   const mg = { l: 44, r: 12, t: 10, b: 30 };
@@ -85,7 +87,7 @@ function Chart({ J, step, jstar }: { J: (number | null)[]; step: number; jstar: 
   const path = pts.map((p, i) => `${i ? 'L' : 'M'}${sx(p.s)},${sy(p.v)}`).join(' ');
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel="medio paso (1 asignar, 2 actualizar, 3 asignar, ...)" yLabel="inercia J (escala log.)" ariaLabel="Inercia en cada medio paso de Lloyd">
+      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "half-step (1 assign, 2 update, 3 assign, …)" : "medio paso (1 asignar, 2 actualizar, 3 asignar, ...)"} yLabel={en ? "inertia J (log scale)" : "inercia J (escala log.)"} ariaLabel={en ? "Inertia at each Lloyd half-step" : "Inercia en cada medio paso de Lloyd"}>
         <line x1={mg.l} x2={W - mg.r} y1={sy(jstar)} y2={sy(jstar)} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
         <SvgText x={W - mg.r - 4} y={sy(jstar) - 5} anchor="end" size={10.5}>
           mejor conocida
@@ -99,7 +101,8 @@ function Chart({ J, step, jstar }: { J: (number | null)[]; step: number; jstar: 
   );
 }
 
-export default function LloydVoronoiStepper() {
+export default function LloydVoronoiStepper({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('same');
   const [c0, setC0] = useState<P2[]>(PRESETS.same);
   const [extra, setExtra] = useState<P2[]>([]);
@@ -160,54 +163,54 @@ export default function LloydVoronoiStepper() {
   };
 
   const t = Math.ceil(step / 2);
-  const phaseLabel = step === 0 ? 'estado inicial' : f.final ? 'asignar: nada cambia, fin' : f.phase === 'assign' ? 'asignar a la celda' : 'actualizar a la media';
+  const phaseLabel = step === 0 ? (en ? "initial state" : 'estado inicial') : f.final ? (en ? "assignment unchanged, finished" : 'asignar: nada cambia, fin') : f.phase === 'assign' ? (en ? "assign to cell" : 'asignar a la celda') : (en ? "update to the mean" : 'actualizar a la media');
   const ratio = f.J !== null ? f.J / jstar : null;
   const fin = !!f.final;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setExtra([]);
         reset('same', PRESETS.same);
       }}
-      hint="En el estado inicial puedes arrastrar los tres centroides. Haz clic en el fondo para añadir puntos. Reproduce o avanza medio paso con las flechas."
+      hint={en ? "Drag the three centroids in the initial state. Click the background to add points. Press play or use the arrows to move one half-step at a time." : "En el estado inicial puedes arrastrar los tres centroides. Haz clic en el fondo para añadir puntos. Reproduce o avanza medio paso con las flechas."}
       controls={
         <>
           <Segmented
-            label="Centroides iniciales"
+            label={en ? "Initial centroids" : "Centroides iniciales"}
             value={preset}
             onChange={choose}
             options={[
-              { value: 'spread', label: 'Repartidos' },
-              { value: 'same', label: 'Dos en un grupo' },
-              { value: 'corner', label: 'Desde un rincón' },
-              { value: 'random', label: 'Al azar' },
+              { value: 'spread', label: (en ? "Spread out" : 'Repartidos') },
+              { value: 'same', label: (en ? "Two in one cluster" : 'Dos en un grupo') },
+              { value: 'corner', label: (en ? "From one corner" : 'Desde un rincón') },
+              { value: 'random', label: (en ? "Random" : 'Al azar') },
             ]}
           />
           <Button onClick={() => { setExtra([]); st.reset(); }} disabled={extra.length === 0}>
-            Quitar los puntos añadidos ({extra.length})
+            {en ? 'Remove added points' : 'Quitar los puntos añadidos'} ({extra.length})
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración" value={String(t)} />
-          <Readout label="Paso" value={phaseLabel} />
-          <Readout label="Inercia $J$" value={f.J === null ? 'n/d' : num(f.J, 1)} emphasis color="var(--viz-1)" />
-          <Readout label="$J^\star$ (mejor de 30 siembras k-means++)" value={num(jstar, 1)} />
-          <Readout label="Puntos que cambian de grupo" value={step === 0 ? 'n/d' : String(moved.size)} />
+          <Readout label={en ? "Iteration" : "Iteración"} value={String(t)} />
+          <Readout label={en ? "Step" : "Paso"} value={phaseLabel} />
+          <Readout label={en ? "Inertia $J$" : "Inercia $J$"} value={f.J === null ? (en ? "n/a" : 'n/d') : num(f.J, 1)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "$J^\\star$ (best of 30 k-means++ initializations)" : "$J^\\star$ (mejor de 30 siembras k-means++)"} value={num(jstar, 1)} />
+          <Readout label={en ? "Points that change cluster" : "Puntos que cambian de grupo"} value={step === 0 ? (en ? "n/a" : 'n/d') : String(moved.size)} />
           <Callout tone={fin ? (ratio! < 1.01 ? 'good' : 'warn') : 'info'}>
             <RichText
               text={
                 step === 0
-                  ? 'Solo hay centroides. Cada celda es el conjunto de puntos del plano más cerca de su centroide.'
+                  ? (en ? "Only the centroids are shown. Each cell contains points closer to its centroid than any other." : 'Solo hay centroides. Cada celda es el conjunto de puntos del plano más cerca de su centroide.')
                   : fin
                     ? ratio! < 1.01
-                      ? `Punto fijo: la asignación ya no cambia. $J$ coincide con la mejor conocida.`
-                      : `Punto fijo, pero $J$ es ${num(ratio!, 2)} veces la mejor conocida: un óptimo local. El algoritmo no puede salir por sí solo.`
+                      ? (en ? `Fixed point. Assignments no longer change and $J$ matches the best known value.` : `Punto fijo: la asignación ya no cambia. $J$ coincide con la mejor conocida.`)
+                      : (en ? `Fixed point, but $J$ is ${num(ratio!, 2)} times the best known value. The algorithm is at a local optimum it cannot leave on its own.` : `Punto fijo, pero $J$ es ${num(ratio!, 2)} veces la mejor conocida: un óptimo local. El algoritmo no puede salir por sí solo.`)
                     : f.phase === 'assign'
-                      ? `Cada punto pasa a la celda de su centroide más cercano: $J$ baja a ${num(f.J!, 1)} con los centroides quietos.`
-                      : `Cada centroide salta a la media de sus puntos: $J$ baja a ${num(f.J!, 1)}. Los puntos con borde grueso quedan en una celda que ya no es la suya.`
+                      ? (en ? `Assign each point to the nearest centroid. With centroids fixed, $J$ falls to ${num(f.J!, 1)}.` : `Cada punto pasa a la celda de su centroide más cercano: $J$ baja a ${num(f.J!, 1)} con los centroides quietos.`)
+                      : (en ? `Move each centroid to the mean of its points. $J$ falls to ${num(f.J!, 1)}. Thick outlines mark points now outside the cell to which they are assigned.` : `Cada centroide salta a la media de sus puntos: $J$ baja a ${num(f.J!, 1)}. Los puntos con borde grueso quedan en una celda que ya no es la suya.`)
               }
             />
           </Callout>
@@ -215,33 +218,33 @@ export default function LloydVoronoiStepper() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Puntos, centroides y celdas de Voronoi" />
+        <RichText text={en ? "Points, centroids and Voronoi cells" : "Puntos, centroides y celdas de Voronoi"} />
       </div>
       <Plot x={[BOX[0], BOX[1]]} y={[BOX[2], BOX[3]]} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} onClick={(p) => {
           setExtra((e) => [...e, [clamp(p[0], BOX[0] + 0.2, BOX[1] - 0.2), clamp(p[1], BOX[2] + 0.2, BOX[3] - 0.2)] as P2]);
           st.reset();
-        }} ariaLabel="Puntos coloreados por grupo, centroides y celdas de Voronoi">
+        }} ariaLabel={en ? "Points colored by cluster, centroids and Voronoi cells" : "Puntos coloreados por grupo, centroides y celdas de Voronoi"}>
         {cells.map((poly, c) => (
           <Polygon key={c} points={poly} fill={CL(c)} fillOpacity={0.1} stroke={CL(c)} width={1.2} />
         ))}
         {step > 0 && f.phase === 'update' && prevF && cents.map((c, i) => <Segment key={i} from={[prevF.C[2 * i], prevF.C[2 * i + 1]]} to={c} color={CL(i)} width={2} dashed />)}
         <Cloud X={data.X} n={data.n} z={f.z} moved={moved} />
         {step === 0
-          ? cents.map((c, i) => <Draggable key={i} value={c} onChange={(v) => onDrag(i, v)} color={CL(i)} r={8} name={`Centroide ${i + 1}`} snap={0.1} />)
+          ? cents.map((c, i) => <Draggable key={i} value={c} onChange={(v) => onDrag(i, v)} color={CL(i)} r={8} name={(en ? `Centroid ${i + 1}` : `Centroide ${i + 1}`)} snap={0.1} />)
           : cents.map((c, i) => <PointMark key={i} at={c} color={CL(i)} r={8} />)}
       </Plot>
       <div style={{ margin: '0.45rem 0' }}>
-        <Player stepper={st} label={(s) => (s === 0 ? 'inicio' : `iteración ${Math.ceil(s / 2)}, ${trace[s].phase === 'assign' ? 'asignar' : 'actualizar'}`)} />
+        <Player locale={locale} stepper={st} label={(s) => (s === 0 ? (en ? "start" : 'inicio') : (en ? `iteration ${Math.ceil(s / 2)}, ${trace[s].phase === "assign" ? "assign" : "update"}` : `iteración ${Math.ceil(s / 2)}, ${trace[s].phase === 'assign' ? 'asignar' : 'actualizar'}`))} />
       </div>
       <div style={panelTitle}>
-        <RichText text="Inercia $J$ tras cada medio paso (azul: asignar; verde: actualizar)" />
+        <RichText text={en ? "Inertia $J$ after each half-step. Blue shows assignment and green shows update." : "Inercia $J$ tras cada medio paso (azul: asignar; verde: actualizar)"} />
       </div>
-      <Chart J={trace.map((x) => x.J)} step={step} jstar={jstar} />
+      <Chart locale={locale} J={trace.map((x) => x.J)} step={step} jstar={jstar} />
       <Legend
         items={[
-          { label: 'tras asignar', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'tras actualizar', color: 'var(--viz-3)', kind: 'dot' },
-          { label: 'mejor conocida $J^\\star$', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "after assignment" : 'tras asignar'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "after update" : 'tras actualizar'), color: 'var(--viz-3)', kind: 'dot' },
+          { label: (en ? "best known $J^\\star$" : 'mejor conocida $J^\\star$'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

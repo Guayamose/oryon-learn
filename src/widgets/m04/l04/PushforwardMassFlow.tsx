@@ -1,3 +1,12 @@
+import type { Locale } from '@/lib/i18n';
+const LABEL_EN: Record<string, string> = {
+  "X(ω) = ω: ley uniforme": "X(ω) = ω: uniform law",
+  "X(ω) ≈ ω²: masa hacia el 0": "X(ω) ≈ ω²: mass toward 0",
+  "Con una meseta: átomo": "With a plateau: atom",
+  "Tienda: dos ramas": "Tent: two branches",
+  "Escalón: dos átomos": "Step: two atoms"
+};
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, PointMark, Polygon, Curve, Slider, Select, Toggle, Readout, Legend, RichText, clamp, type Vec2 } from '@/widgets/kit';
 import { PlotText, panelTitle, useNarrow, fx } from './lib';
@@ -26,7 +35,8 @@ const PRESETS: Record<string, { label: string; ys: number[]; joined: boolean }> 
   step: { label: 'Escalón: dos átomos', ys: [0.2, 0.2, 0.2, 0.2, 0.8, 0.8, 0.8, 0.8], joined: false },
 };
 
-export default function PushforwardMassFlow() {
+export default function PushforwardMassFlow({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [preset, setPreset] = useState('plateau');
   const [ys, setYs] = useState<number[]>(PRESETS.plateau.ys);
   const [joined, setJoined] = useState(true);
@@ -103,36 +113,36 @@ export default function PushforwardMassFlow() {
   const flowIds = Array.from({ length: narrow ? 20 : 32 }, (_, i) => (i + 0.5) / (narrow ? 20 : 32));
   const margin = { left: 34, right: 10, top: 10, bottom: 10 };
 
-  const atomsText = law.atoms.length ? law.atoms.map((a) => `${fx(a.y, 2)} (${fx(a.mass, 2)})`).join(',  ') : 'ninguno';
+  const atomsText = law.atoms.length ? law.atoms.map((a) => `${fx(a.y, 2)} (${fx(a.mass, 2)})`).join(',  ') : (en ? "none" : 'ninguno');
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => load('plateau')}
-      hint="Arrastra los extremos de los cuatro tramos (solo en vertical). Aplana un tramo para crear un átomo; con «Unir» las juntas se mueven a la vez. La sonda lee la densidad en $y^*$."
+      hint={en ? "Drag the endpoints of the four segments vertically. Flatten a segment to create an atom; Join moves adjacent endpoints together. The probe reads the density at $y^*$." : "Arrastra los extremos de los cuatro tramos (solo en vertical). Aplana un tramo para crear un átomo; con «Unir» las juntas se mueven a la vez. La sonda lee la densidad en $y^*$."}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label })), ...(preset === 'custom' ? [{ value: 'custom', label: 'Tu función' }] : [])]} onChange={(k) => k !== 'custom' && load(k)} />
-          <Slider label="Sonda $y^*$" value={probe} min={0.01} max={0.99} step={0.01} onChange={setProbe} />
-          <Toggle label="Unir las juntas (X continua)" checked={joined} onChange={setJoined} />
-          <Toggle label="Mostrar el flujo de masa" checked={flow} onChange={setFlow} />
+          <Select label={en ? "Example" : "Ejemplo"} value={preset} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? (LABEL_EN[v.label] ?? v.label) : v.label })), ...(preset === 'custom' ? [{ value: 'custom', label: (en ? "Your function" : 'Tu función') }] : [])]} onChange={(k) => k !== 'custom' && load(k)} />
+          <Slider label={en ? "Probe $y^*$" : "Sonda $y^*$"} value={probe} min={0.01} max={0.99} step={0.01} onChange={setProbe} />
+          <Toggle label={en ? "Join endpoints (continuous X)" : "Unir las juntas (X continua)"} checked={joined} onChange={setJoined} />
+          <Toggle label={en ? "Show the mass flow" : "Mostrar el flujo de masa"} checked={flow} onChange={setFlow} />
         </>
       }
       readouts={
         <>
-          <Readout label="Átomos: posición (masa)" value={atomsText} />
-          <Readout label="Masa con densidad" value={fx(law.acMass, 2)} />
-          <Readout label="Preimágenes de $y^*$" value={probeAtom ? `todo un tramo (átomo de masa ${fx(probeAtom.mass, 2)})` : pre.length ? pre.map((q) => fx(q.w, 3)).join(',  ') : 'ninguna'} />
-          <Readout label="Densidad $\sum 1/\abs{X'(\omega)}$ en $y^*$" value={probeAtom ? '∞ (átomo)' : pre.length ? pre.map((q) => `1/${fx(Math.abs(q.slope), 2)}`).join(' + ') + ` = ${fx(law.dens(probe), 3)}` : '0'} emphasis />
+          <Readout label={en ? "Atoms: position (mass)" : "Átomos: posición (masa)"} value={atomsText} />
+          <Readout label={en ? "Mass with a density" : "Masa con densidad"} value={fx(law.acMass, 2)} />
+          <Readout label={en ? "Preimages of $y^*$" : "Preimágenes de $y^*$"} value={probeAtom ? en ? `whole segment (atom of mass ${fx(probeAtom.mass, 2)})` : `todo un tramo (átomo de masa ${fx(probeAtom.mass, 2)})` : pre.length ? pre.map((q) => fx(q.w, 3)).join(',  ') : (en ? "none" : 'ninguna')} />
+          <Readout label={en ? "Density $\\sum 1/\\abs{X'(\\omega)}$ at $y^*$" : "Densidad $\\sum 1/\\abs{X'(\\omega)}$ en $y^*$"} value={probeAtom ? (en ? "∞ (atom)" : '∞ (átomo)') : pre.length ? pre.map((q) => `1/${fx(Math.abs(q.slope), 2)}`).join(' + ') + ` = ${fx(law.dens(probe), 3)}` : '0'} emphasis />
           <Readout label="$\Pr(X \le y^*)$" value={fx(law.cdf(probe), 3)} />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="A la izquierda, $X(\omega)$ sobre $\Omega = [0, 1]$ con masa uniforme. A la derecha, su ley: la masa de cada origen, apilada" />
+          <RichText text={en ? "Left: $X(\\omega)$ on $\\Omega = [0, 1]$ with uniform mass. Right: its law, with mass stacked by origin" : "A la izquierda, $X(\\omega)$ sobre $\\Omega = [0, 1]$ con masa uniforme. A la derecha, su ley: la masa de cada origen, apilada"} />
         </div>
-        <Plot x={[0, HX0 + HW + 0.06]} y={[-0.16, 1.05]} equal={false} height={narrow ? 300 : 360} grid={false} ticks={false} margin={margin} ariaLabel="Función X de Omega en R y su ley">
+        <Plot x={[0, HX0 + HW + 0.06]} y={[-0.16, 1.05]} equal={false} height={narrow ? 300 : 360} grid={false} ticks={false} margin={margin} ariaLabel={en ? "Function X from Omega to R and its law" : "Función X de Omega en R y su ley"}>
           {/* rejilla y etiquetas del plano de la gráfica */}
           {[0.25, 0.5, 0.75, 1].map((t) => (
             <g key={t}>
@@ -146,7 +156,7 @@ export default function PushforwardMassFlow() {
           <PlotText at={[1, 0]} offset={[22, 14]} anchor="start" style={{ fontWeight: 400, fontSize: 11 }}>ω</PlotText>
           {/* eje de llegada de la ley */}
           <Segment from={[HX0, 0]} to={[HX0, 1]} color="var(--ink-3)" width={1.5} />
-          <PlotText at={[HX0 + HW / 2, 1.03]} style={{ fontWeight: 400, fontSize: 11 }}>ley de X</PlotText>
+          <PlotText at={[HX0 + HW / 2, 1.03]} style={{ fontWeight: 400, fontSize: 11 }}>{en ? "law of X" : "ley de X"}</PlotText>
           {/* Ω con sus cuatro tramos, coloreados por origen */}
           {COLORS.map((c, p) => (
             <Segment key={p} from={[p * W + 0.004, -0.115]} to={[(p + 1) * W - 0.004, -0.115]} color={c} width={7} />
@@ -185,7 +195,7 @@ export default function PushforwardMassFlow() {
             <g key={i}>
               <Segment from={[HX0, a.y]} to={[HX0 + HW, a.y]} color="var(--ink)" width={1.5} dashed />
               <PointMark at={[HX0, a.y]} color="var(--ink)" r={5.5} />
-              <PlotText at={[HX0 + HW + 0.005, a.y]} anchor="end" offset={[0, -10]} style={{ fontWeight: 600, fontSize: 11 }}>{`átomo ${fx(a.mass, 2)}`}</PlotText>
+              <PlotText at={[HX0 + HW + 0.005, a.y]} anchor="end" offset={[0, -10]} style={{ fontWeight: 600, fontSize: 11 }}>{`${en ? "atom" : "átomo"} ${fx(a.mass, 2)}`}</PlotText>
             </g>
           ))}
           {/* sonda y* */}
@@ -203,7 +213,7 @@ export default function PushforwardMassFlow() {
                 constrain={(pt) => [(p + e) * W, pt[1]]}
                 color={COLORS[p]}
                 r={5.5}
-                name={`${e === 0 ? 'inicio' : 'fin'} del tramo ${p + 1}`}
+                name={en ? `${e === 0 ? 'start' : 'end'} of segment ${p + 1}` : `${e === 0 ? 'inicio' : 'fin'} del tramo ${p + 1}`}
               />
             )),
           )}
@@ -212,11 +222,11 @@ export default function PushforwardMassFlow() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'tramo 1', color: COLORS[0], kind: 'line' },
-            { label: 'tramo 2', color: COLORS[1], kind: 'line' },
-            { label: 'tramo 3', color: COLORS[2], kind: 'line' },
-            { label: 'tramo 4', color: COLORS[3], kind: 'line' },
-            { label: 'preimágenes de $y^*$', color: 'var(--ink)', kind: 'dot' },
+            { label: en ? 'segment 1' : 'tramo 1', color: COLORS[0], kind: 'line' },
+            { label: en ? 'segment 2' : 'tramo 2', color: COLORS[1], kind: 'line' },
+            { label: en ? 'segment 3' : 'tramo 3', color: COLORS[2], kind: 'line' },
+            { label: en ? 'segment 4' : 'tramo 4', color: COLORS[3], kind: 'line' },
+            { label: (en ? "preimages of $y^*$" : 'preimágenes de $y^*$'), color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Widget, Segmented, Toggle, Readout, Callout, RichText, Player, useStepper, Legend, useWidth, r2 } from '@/widgets/kit';
 import { CodeView } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 1 de m09-l21: pila, montón y RAII.
@@ -211,7 +212,8 @@ const ROW = 30;
 const HEAD = 22;
 const CELL = 32;
 
-export default function StackHeapRAII() {
+export default function StackHeapRAII({ locale = 'es' }: { locale?: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const [move, setMove] = useState<'move' | 'copy'>('move');
   const [spare, setSpare] = useState(false);
   const states = useMemo(() => simulate(move === 'move', spare), [move, spare]);
@@ -223,7 +225,25 @@ export default function StackHeapRAII() {
   }, []);
   const step = Math.min(stepper.step, states.length - 1);
   const s = states[step];
-  const lines = codeLines(move === 'move', spare);
+  const lines = codeLines(move === 'move', spare).map(line => locale === 'en' ? line
+    .replace('capacidad de sobra', 'spare capacity').replace('capacidad justa', 'exact capacity')
+    .replace('no copia el buffer', 'does not copy the buffer').replace('// copia', '// copy')
+    .replace('destructor de p', 'p destructor').replace('destructores de b y de a', 'b and a destructors') : line);
+  const englishText = [
+    'Enter `ejemplo()`: its stack frame is allocated. Its variables do not yet exist.',
+    'Call `crea(3)`: its frame is pushed with `n` and `v`. An empty `std::vector` has three stack words (pointer, size and capacity) and no heap bytes.',
+    `\`reserve\` requests a heap block for ${spare ? 6 : 3} \`double\` values (${(spare ? 6 : 3) * 8} bytes). The vector stores its address; the unnamed block belongs to \`v\`.`,
+    'Three `push_back` calls fill the block. They fit without another allocation because capacity was already reserved.',
+    '`return v` does not copy data: `a` takes the pointer and `v` becomes empty (gcc normally constructs `v` directly in `a` via NRVO, without even moving). Three words are copied, not three elements.',
+    '`crea` returns: its frame is popped and `v`’s destructor frees nothing because it owns no block. The block survives its creating function because it now belongs to `a`.',
+    '`r` is another name for `a[0]`: internally, the address of the block’s first cell. It owns nothing.',
+    move === 'move' ? '`std::move(a)` makes `a` eligible to be moved from: `b` takes its block and `a` becomes empty. `r` still points to the same cell, now `b[0]`, and remains valid.' : 'Copying allocates a new block for `b` with exact capacity for three elements and copies the three `double` values. `a` keeps its block and `r` still points to `a[0]`.',
+    spare && move === 'move' ? `There is room (capacity 6): \`push_back\` writes 4 into the free cell. Nothing moves and \`r\` stays valid.` : move === 'move' ? '`b` is full: `push_back` allocates a block twice as large, moves the three elements, adds 4 and **frees the old block**. `r` pointed inside it and is now dangling; the language gives no warning.' : '`b` is full: `push_back` allocates a block twice as large, moves the three elements, adds 4 and frees its old block. `r` points to `a`’s untouched block and remains valid.',
+    s.ub ? '`r = 10.0` writes to a block already returned to the allocator: **undefined behavior**. Normally nothing visibly fails and `b[0]` does not change. This is use-after-free, detected by ASan.' : `\`r = 10.0\` changes ${move === 'move' ? 'b' : 'a'}[0] through the reference. This is valid: the block is still alive.`,
+    '`std::make_unique<double[]>(2)` allocates two zeroed `double` values with `p` as sole owner. `unique_ptr` can move but cannot be copied: ownership is exclusive.',
+    'At the closing brace, `p` leaves scope and its destructor calls `delete[]`. This is RAII: release is tied to object lifetime, including exceptions.',
+    '`ejemplo` returns: `b` and then `a` are destroyed in reverse construction order, and each vector frees its block. `r` disappears without action: it owned nothing. Every allocation is freed exactly once without a handwritten `delete`.',
+  ];
   const [ref, width] = useWidth<HTMLDivElement>(680);
   const wide = width >= 540;
 
@@ -302,7 +322,7 @@ export default function StackHeapRAII() {
               double&amp;
             </text>
             <text x={px + 54} y={ry + 21} fontSize={dang ? 9 : 11} textAnchor="end" fill={col} fontFamily={dang ? 'var(--font-sans)' : 'var(--font-mono)'} fontWeight={dang ? 700 : 400}>
-              {dang ? 'colgante' : '•'}
+              {dang ? t('colgante', 'dangling') : '•'}
             </text>
           </g>,
         );
@@ -350,10 +370,10 @@ export default function StackHeapRAII() {
     return !!r && r.kind === 'ref' && s.blocks.find((b) => b.id === r.block)!.freed;
   })();
 
-  const label = (k: number) => `línea ${states[k].line + 1}`;
+  const label = (k: number) => `${t('línea', 'line')} ${states[k].line + 1}`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setMove('move');
@@ -361,13 +381,13 @@ export default function StackHeapRAII() {
         stepper.setPlaying(false);
         stepper.setStep(DANGLE);
       }}
-      hint="Avanza línea a línea. Las flechas azules son los punteros de los vectores; la aguamarina, la referencia r. Cambia mover por copiar o da capacidad de sobra y mira si r sobrevive."
+      hint={t('Avanza línea a línea. Las flechas azules son los punteros de los vectores; la aguamarina, la referencia r. Cambia mover por copiar o da capacidad de sobra y mira si r sobrevive.', 'Advance line by line. Blue arrows are vector pointers; aqua is reference r. Switch move to copy or reserve spare capacity and see whether r survives.')}
       controls={
         <>
           <Player stepper={stepper} label={label} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.25rem', alignItems: 'center' }}>
             <Segmented
-              label="Línea 11"
+              label={t('Línea 11', 'Line 11')}
               value={move}
               onChange={setMove}
               options={[
@@ -375,17 +395,17 @@ export default function StackHeapRAII() {
                 { value: 'copy', label: 'b = a' },
               ]}
             />
-            <Toggle label="crea reserva capacidad de sobra" checked={spare} onChange={setSpare} />
+            <Toggle label={t('crea reserva capacidad de sobra', 'crea reserves spare capacity')} checked={spare} onChange={setSpare} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Bloques vivos en el montón" value={`${live.length} (${live.reduce((t, b) => t + 8 * b.cap, 0)} bytes)`} />
-          <Readout label="Elementos copiados" value={String(s.copies)} />
-          <Readout label="Elementos movidos al realojar" value={String(s.moves)} />
-          <Readout label="Liberaciones hechas por destructores" value={String(s.frees)} />
-          <Readout label="Referencias colgantes" value={dangling ? '1: r' : '0'} emphasis={dangling} />
+          <Readout label={t('Bloques vivos en el montón', 'Live heap blocks')} value={`${live.length} (${live.reduce((t, b) => t + 8 * b.cap, 0)} bytes)`} />
+          <Readout label={t('Elementos copiados', 'Elements copied')} value={String(s.copies)} />
+          <Readout label={t('Elementos movidos al realojar', 'Elements moved on reallocation')} value={String(s.moves)} />
+          <Readout label={t('Liberaciones hechas por destructores', 'Releases by destructors')} value={String(s.frees)} />
+          <Readout label={t('Referencias colgantes', 'Dangling references')} value={dangling ? '1: r' : '0'} emphasis={dangling} />
         </>
       }
     >
@@ -394,17 +414,17 @@ export default function StackHeapRAII() {
         <div style={{ minWidth: 0 }}>
           {s.ub || dangling ? (
             <Callout tone="warn">
-              <RichText text={s.text} />
+              <RichText text={locale === 'en' ? englishText[step] : s.text} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text={s.text} />
+              <RichText text={locale === 'en' ? englishText[step] : s.text} />
             </Callout>
           )}
         </div>
       </div>
       <div ref={ref} style={{ marginTop: '0.75rem', minWidth: 0 }}>
-        <svg viewBox={`0 0 ${VW} ${VH}`} width="100%" role="img" aria-label="Marcos de pila, bloques del montón y punteros" style={{ display: 'block' }}>
+        <svg viewBox={`0 0 ${VW} ${VH}`} width="100%" role="img" aria-label={t('Marcos de pila, bloques del montón y punteros', 'Stack frames, heap blocks and pointers')} style={{ display: 'block' }}>
           <defs>
             {['viz-1', 'viz-3', 'viz-5', 'status-critical'].map((c) => (
               <marker key={c} id={`sh-arrow-${c}`} viewBox="0 0 10 10" refX={9} refY={5} markerWidth={7} markerHeight={7} orient="auto-start-reverse">
@@ -413,21 +433,21 @@ export default function StackHeapRAII() {
             ))}
           </defs>
           <text x={stackX} y={16} fontSize={12} fontWeight={700} fill="var(--ink-2)" fontFamily="var(--font-sans)">
-            Pila
+            {t('Pila', 'Stack')}
           </text>
           <text x={wide ? heapX : VW - 10} y={heapY0 - 14} textAnchor={wide ? 'start' : 'end'} fontSize={12} fontWeight={700} fill="var(--ink-2)" fontFamily="var(--font-sans)">
-            Montón
+            {t('Montón', 'Heap')}
           </text>
           {s.frames.length === 0 && (
             <text x={stackX + 12} y={50} fontSize={11.5} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-              (vacía: ejemplo() ha terminado)
+              {t('(vacía: ejemplo() ha terminado)', '(empty: ejemplo() has returned)')}
             </text>
           )}
           {s.frames.map((fr, fi) => (
             <g key={fr.fn}>
               <rect x={stackX} y={frameY[fi]} width={stackW} height={HEAD + fr.slots.length * ROW + 6} rx={6} fill="var(--surface-2)" stroke="var(--line-strong)" />
               <text x={stackX + 10} y={frameY[fi] + 15} fontSize={11} fontWeight={700} fill="var(--ink-2)" fontFamily="var(--font-mono)">
-                {`marco de ${fr.fn}`}
+                {t(`marco de ${fr.fn}`, `${fr.fn} frame`)}
               </text>
             </g>
           ))}
@@ -454,7 +474,7 @@ export default function StackHeapRAII() {
                   </g>
                 ))}
                 <text x={p.x + b.cap * CELL + 6} y={p.y + 17} fontSize={10.5} fill={b.freed ? 'var(--ink-3)' : 'var(--ink-2)'} fontFamily="var(--font-sans)" fontStyle={b.freed ? 'italic' : undefined}>
-                  {`bloque ${b.id}: ${b.freed ? 'liberado' : `de ${b.owner}`}`}
+                  {t(`bloque ${b.id}: ${b.freed ? 'liberado' : `de ${b.owner}`}`, `block ${b.id}: ${b.freed ? 'freed' : `owned by ${b.owner}`}`)}
                 </text>
               </g>
             );
@@ -466,10 +486,10 @@ export default function StackHeapRAII() {
         </svg>
         <Legend
           items={[
-            { label: 'puntero de un vector', color: 'var(--viz-1)', kind: 'arrow' },
-            { label: 'referencia r', color: 'var(--viz-3)', kind: 'dash' },
+            { label: t('puntero de un vector', 'vector pointer'), color: 'var(--viz-1)', kind: 'arrow' },
+            { label: t('referencia r', 'reference r'), color: 'var(--viz-3)', kind: 'dash' },
             { label: 'unique_ptr', color: 'var(--viz-5)', kind: 'arrow' },
-            { label: 'referencia colgante', color: 'var(--status-critical)', kind: 'arrow' },
+            { label: t('referencia colgante', 'dangling reference'), color: 'var(--status-critical)', kind: 'arrow' },
           ]}
         />
       </div>

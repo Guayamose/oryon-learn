@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Toggle, Button, Readout, Callout, RichText, Legend, Player, useStepper, ControlGroup } from '@/widgets/kit';
 import { run, stats, UNIT, r2, num, useWidth, type Op, type Device, type AllocState } from './lib';
@@ -41,7 +42,8 @@ function slotColors(s: AllocState, order: string[]): Record<string, string> {
   return out;
 }
 
-export default function CachingAllocatorBlocks() {
+export default function CachingAllocatorBlocks({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [mode, setMode] = useState<'guided' | 'free'>('guided');
   const [limitOn, setLimitOn] = useState(true);
   const [expandable, setExpandable] = useState(false);
@@ -82,15 +84,28 @@ export default function CachingAllocatorBlocks() {
   });
 
   const guided = SCEN[stepper.step];
+  const guidedTextEn = [
+    'The cache is empty: `memory_allocated()` and `memory_reserved()` are 0. The grey area on the right is occupied by the CUDA context and other processes.',
+    'Nothing is cached: the allocator calls `cudaMalloc` and obtains a 2 GiB segment.',
+    'Another `cudaMalloc`: a second segment of 3 GiB.',
+    'The block for `x` returns to the **cache**, not the driver: `allocated` falls to 2 GiB, `reserved` stays at 5 GiB and nvidia-smi does not change.',
+    'Best fit: the free 3 GiB block works. It is **split** into 1.5 + 1.5 without calling the slow `cudaMalloc`.',
+    '`b` occupies the rest of segment 2.',
+    'A 1.5 GiB gap remains in segment 2. Free in cache: 1.5 GiB; free for `cudaMalloc` within the 6 GiB limit: 1 GiB.',
+    'There are 2.5 GiB free in total, but no 2 GiB block in the cache and only 1 GiB for `cudaMalloc`. The allocator releases whole free segments (there are none) and retries: **OutOfMemoryError due to fragmentation**.',
+    '`empty_cache()` returns only **whole** free segments. Segment 2 contains `b`: nothing is returned.',
+    'Now all of segment 2 is free in cache: 3 contiguous GiB.',
+    'The free 3 GiB block works: it is split into 2 + 1. The same allocation that failed before now fits without `cudaMalloc`.',
+  ];
   const last = state.last;
   const event = (() => {
     if (!last) return null;
     if (last.how === 'oom') return null;
-    if (last.how === 'reuse') return `Reutiliza un bloque de la caché (${last.detail}): sin cudaMalloc.`;
-    if (last.how === 'malloc') return expandable && last.detail ? 'expandable_segments: mapea páginas nuevas al final del segmento.' : 'cudaMalloc de un segmento nuevo.';
-    if (last.how === 'malloc-after-release') return `Libera ${last.detail} segmento(s) vacíos de la caché, reintenta cudaMalloc y entra.`;
-    if (last.how === 'freed') return 'El bloque vuelve a la caché del asignador.';
-    if (last.how === 'released') return last.detail === '0' ? 'empty_cache(): no había segmentos enteros libres.' : `empty_cache(): devuelve ${last.detail} segmento(s) al driver.`;
+    if (last.how === 'reuse') return locale === 'en' ? `Reuses a cached block (${last.detail?.replace('segmento', 'segment')}): no cudaMalloc.` : `Reutiliza un bloque de la caché (${last.detail}): sin cudaMalloc.`;
+    if (last.how === 'malloc') return expandable && last.detail ? tr("expandable_segments: mapea páginas nuevas al final del segmento.", "expandable_segments: maps new pages at the end of the segment.") : tr("cudaMalloc de un segmento nuevo.", "cudaMalloc of a new segment.");
+    if (last.how === 'malloc-after-release') return locale === 'en' ? `Releases ${last.detail} empty cached segment(s), retries cudaMalloc and succeeds.` : `Libera ${last.detail} segmento(s) vacíos de la caché, reintenta cudaMalloc y entra.`;
+    if (last.how === 'freed') return tr("El bloque vuelve a la caché del asignador.", "The block returns to the allocator cache.");
+    if (last.how === 'released') return last.detail === '0' ? tr("empty_cache(): no había segmentos enteros libres.", "empty_cache(): there were no whole free segments.") : (locale === 'en' ? `empty_cache(): returns ${last.detail} segment(s) to the driver.` : `empty_cache(): devuelve ${last.detail} segmento(s) al driver.`);
     return null;
   })();
   const oomText = state.oom
@@ -106,7 +121,7 @@ export default function CachingAllocatorBlocks() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setMode('guided');
         setLimitOn(true);
@@ -116,23 +131,23 @@ export default function CachingAllocatorBlocks() {
         stepper.setPlaying(false);
         stepper.setStep(START);
       }}
-      hint="Vuelve al paso 0 y avanza paso a paso. Después pasa a modo libre: reserva, libera con «del» y prueba empty_cache()."
+      hint={tr("Vuelve al paso 0 y avanza paso a paso. Después pasa a modo libre: reserva, libera con «del» y prueba empty_cache().", "Return to step 0 and advance one step at a time. Then switch to free mode: allocate, free with “del” and try empty_cache().")}
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={tr("Modo", "Mode")}
             value={mode}
             options={[
-              { value: 'guided', label: 'Recorrido guiado' },
-              { value: 'free', label: 'Libre' },
+              { value: 'guided', label: tr("Recorrido guiado", "Guided walkthrough") },
+              { value: 'free', label: tr("Libre", "Free") },
             ]}
             onChange={(m) => setMode(m)}
           />
           {mode === 'guided' ? (
-            <Player stepper={stepper} label={(k) => `paso ${k} de ${SCEN.length - 1}`} />
+            <Player stepper={stepper} label={(k) => `${tr('paso', 'step')} ${k} ${tr('de', 'of')} ${SCEN.length - 1}`} />
           ) : (
-            <ControlGroup title="Operaciones">
-              <Segmented label="Tamaño (GiB)" value={size} options={SIZES.map((v) => ({ value: String(v), label: String(v) }))} onChange={setSize} />
+            <ControlGroup title={tr("Operaciones", "Operations")}>
+              <Segmented label={tr("Tamaño (GiB)", "Size (GiB)")} value={size} options={SIZES.map((v) => ({ value: String(v), label: String(v) }))} onChange={setSize} />
               <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                 <Button variant="primary" onClick={alloc} disabled={live.length >= 8}>
                   torch.empty(…)
@@ -141,23 +156,23 @@ export default function CachingAllocatorBlocks() {
               </div>
             </ControlGroup>
           )}
-          <Toggle label="Límite del proceso de 6 GiB" checked={limitOn} onChange={setLimitOn} />
-          <Toggle label="`expandable_segments` (solo Linux)" checked={expandable} onChange={setExpandable} />
+          <Toggle label={tr("Límite del proceso de 6 GiB", "6 GiB process limit")} checked={limitOn} onChange={setLimitOn} />
+          <Toggle label={tr("`expandable_segments` (solo Linux)", "`expandable_segments` (Linux only)")} checked={expandable} onChange={setExpandable} />
         </>
       }
       readouts={
         <>
           <Readout label="memory_allocated()" value={`${num(st.allocated * UNIT, 2)} GiB`} emphasis />
           <Readout label="memory_reserved()" value={`${num(st.reserved * UNIT, 2)} GiB`} />
-          <Readout label="nvidia-smi (este proceso + otros)" value={`${num(st.smi * UNIT, 2)} GiB`} />
-          <Readout label="Libre en la caché" value={`${num(st.cachedFree * UNIT, 2)} GiB`} />
-          <Readout label="Mayor bloque libre en caché" value={`${num(st.largestFree * UNIT, 2)} GiB`} />
-          <Readout label="Libre para cudaMalloc" value={`${num(st.driverFree * UNIT, 2)} GiB`} />
+          <Readout label={tr("nvidia-smi (este proceso + otros)", "nvidia-smi (this process + others)")} value={`${num(st.smi * UNIT, 2)} GiB`} />
+          <Readout label={tr("Libre en la caché", "Free in cache")} value={`${num(st.cachedFree * UNIT, 2)} GiB`} />
+          <Readout label={tr("Mayor bloque libre en caché", "Largest free cached block")} value={`${num(st.largestFree * UNIT, 2)} GiB`} />
+          <Readout label={tr("Libre para cudaMalloc", "Free for cudaMalloc")} value={`${num(st.driverFree * UNIT, 2)} GiB`} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Franja de memoria de la GPU con segmentos, bloques ocupados y bloques libres en caché">
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={tr("Franja de memoria de la GPU con segmentos, bloques ocupados y bloques libres en caché", "GPU memory strip showing segments, allocated blocks and free cached blocks")}>
           <defs>
             <pattern id="l16-cache" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="6" height="6" fill="var(--surface-2)" />
@@ -165,14 +180,14 @@ export default function CachingAllocatorBlocks() {
             </pattern>
           </defs>
           <text x={PL} y={14} fontSize={12} fontWeight={600} fill="var(--ink-2)">
-            Memoria de la GPU (8 GiB)
+            {tr("Memoria de la GPU (8 GiB)", "GPU memory (8 GiB)")}
           </text>
           <rect x={X(0)} y={SY} width={r2(iw)} height={SH} rx={4} fill="var(--surface)" stroke="var(--line-strong)" />
           {/* otros procesos a la derecha */}
           <rect x={X(TOTAL - OTHERS)} y={SY} width={r2(X(TOTAL) - X(TOTAL - OTHERS))} height={SH} fill="var(--ink-3)" fillOpacity={0.3} />
           {X(TOTAL) - X(TOTAL - OTHERS) > 40 && (
             <text x={r2((X(TOTAL - OTHERS) + X(TOTAL)) / 2)} y={SY + SH / 2 + 4} textAnchor="middle" fontSize={10} fill="var(--ink-2)">
-              otros
+              {tr("otros", "others")}
             </text>
           )}
           {segs.map(({ g, x0 }) => (
@@ -185,7 +200,7 @@ export default function CachingAllocatorBlocks() {
                     <rect x={bx} y={SY + 10} width={r2(Math.max(1, bw))} height={SH - 20} fill={b.owner ? colors[b.owner] : 'url(#l16-cache)'} fillOpacity={b.owner ? 0.85 : 1} stroke="var(--viz-surface)" strokeWidth={1.5} />
                     {bw > 30 && (
                       <text x={r2(bx + bw / 2)} y={SY + SH / 2 + 4} textAnchor="middle" fontSize={11} fontWeight={600} fill={b.owner ? 'var(--ink-inverse)' : 'var(--ink-2)'} fontFamily="var(--font-mono)" style={{ pointerEvents: 'none' }}>
-                        {b.owner ? `${b.owner} ${num(b.size * UNIT, b.size % 4 === 0 ? 0 : b.size % 2 === 0 ? 1 : 2)}` : bw > 68 ? `libre ${num(b.size * UNIT, b.size % 4 === 0 ? 0 : b.size % 2 === 0 ? 1 : 2)}` : 'libre'}
+                        {b.owner ? `${b.owner} ${num(b.size * UNIT, b.size % 4 === 0 ? 0 : b.size % 2 === 0 ? 1 : 2)}` : bw > 68 ? `${tr('libre', 'free')} ${num(b.size * UNIT, b.size % 4 === 0 ? 0 : b.size % 2 === 0 ? 1 : 2)}` : tr("libre", "free")}
                       </text>
                     )}
                   </g>
@@ -202,7 +217,7 @@ export default function CachingAllocatorBlocks() {
             <g>
               <line x1={X(LIMIT)} x2={X(LIMIT)} y1={SY - 6} y2={SY + SH + 4} stroke="var(--viz-8)" strokeWidth={2} strokeDasharray="5 3" />
               <text x={X(LIMIT)} y={SY + SH + 30} textAnchor="middle" fontSize={10.5} fontWeight={600} fill="var(--viz-8)">
-                límite 6 GiB
+                {tr("límite 6 GiB", "6 GiB limit")}
               </text>
             </g>
           )}
@@ -218,22 +233,22 @@ export default function CachingAllocatorBlocks() {
         </svg>
         <Legend
           items={[
-            { label: 'bloque de un tensor', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'libre en la caché del asignador', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'segmento (un cudaMalloc)', color: 'var(--ink)', kind: 'line' },
-            { label: 'contexto CUDA y otros procesos', color: 'var(--ink-3)', kind: 'area' },
+            { label: tr("bloque de un tensor", "tensor block"), color: 'var(--viz-1)', kind: 'area' },
+            { label: tr("libre en la caché del asignador", "free in allocator cache"), color: 'var(--ink-3)', kind: 'dash' },
+            { label: tr("segmento (un cudaMalloc)", "segment (one cudaMalloc)"), color: 'var(--ink)', kind: 'line' },
+            { label: tr("contexto CUDA y otros procesos", "CUDA context and other processes"), color: 'var(--ink-3)', kind: 'area' },
           ]}
         />
         {mode === 'guided' ? (
           <div style={{ marginTop: '0.5rem', display: 'grid', gap: '0.4rem' }}>
-            <pre style={{ margin: 0, padding: '0.45rem 0.6rem', background: 'var(--surface-2)', borderRadius: 6, fontSize: '0.76rem', overflowX: 'auto', fontFamily: 'var(--font-mono)', color: 'var(--ink)' }}>{guided.code}</pre>
+            <pre style={{ margin: 0, padding: '0.45rem 0.6rem', background: 'var(--surface-2)', borderRadius: 6, fontSize: '0.76rem', overflowX: 'auto', fontFamily: 'var(--font-mono)', color: 'var(--ink)' }}>{locale === 'en' && stepper.step === 0 ? '# freshly started process' : guided.code}</pre>
             <Callout tone={state.oom ? 'warn' : stepper.step === SCEN.length - 1 ? 'good' : 'info'}>
-              <RichText text={stepper.step === 7 && !state.oom ? 'Con `expandable_segments:True` el asignador devuelve las páginas del hueco y mapea otras al final del segmento: la misma reserva entra. En Windows esta opción no existe: PyTorch avisa y la ignora.' : guided.text} />
+              <RichText text={stepper.step === 7 && !state.oom ? tr("Con `expandable_segments:True` el asignador devuelve las páginas del hueco y mapea otras al final del segmento: la misma reserva entra. En Windows esta opción no existe: PyTorch avisa y la ignora.", "With `expandable_segments:True` the allocator returns the pages in the gap and maps others at the end of the segment: the same allocation fits. On Windows this option does not exist: PyTorch warns and ignores it.") : locale === 'en' ? guidedTextEn[stepper.step] : guided.text} />
             </Callout>
           </div>
         ) : (
           <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--ink-3)' }}>{live.length ? 'Tensores vivos (pulsa para hacer del):' : 'Sin tensores vivos.'}</span>
+            <span style={{ fontSize: '0.78rem', color: 'var(--ink-3)' }}>{live.length ? tr("Tensores vivos (pulsa para hacer del):", "Live tensors (click to del):") : tr("Sin tensores vivos.", "No live tensors.")}</span>
             {live.map((n) => (
               <Button key={n} onClick={() => setUserOps((o) => [...o, { kind: 'free', name: n }])} title={`del ${n}`}>
                 <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 2, background: colors[n], marginRight: 5 }} />

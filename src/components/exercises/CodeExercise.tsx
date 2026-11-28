@@ -8,6 +8,7 @@ import { getSession, LabUnavailableError, warmupPyodide } from '@/lib/runtime/se
 import { runCellsBefore } from '@/lib/runtime/cell-registry';
 import { useRuntime } from '@/lib/runtime/store';
 import type { RunEvent, Runtime, TestResult } from '@/lib/runtime/types';
+import type { Locale } from '@/lib/i18n';
 import { ExerciseShell, Feedback, Hints, Solution, useExerciseRecord, exerciseStyles as s } from './shared';
 
 export interface CodeExerciseProps {
@@ -23,10 +24,13 @@ export interface CodeExerciseProps {
   runtime?: Runtime;
   title?: string;
   difficulty?: 1 | 2 | 3;
+  locale?: Locale;
 }
 
 export default function CodeExercise(props: CodeExerciseProps) {
-  const { id, prompt, starter, tests, solution, hints, title, difficulty } = props;
+  const { id, prompt, starter, tests, solution, hints, title, difficulty, locale = 'es' } = props;
+  const draftError = locale === 'en' ? 'Could not save the draft. Copy your text before closing the page.' : 'No se ha podido guardar el borrador. Copia el texto antes de cerrar la página.';
+  const conflictError = locale === 'en' ? 'Another tab changed this exercise. Your text was saved as a backup.' : 'Otra pestaña ha cambiado este ejercicio. Tu texto se ha guardado como copia de seguridad.';
   const runtime: Runtime = props.runtime === 'local' ? 'local' : 'pyodide';
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -79,14 +83,14 @@ export default function CodeExercise(props: CodeExerciseProps) {
         }
         if (conflicted || changedElsewhere) {
           conflicted = true;
-          setNotice('Otra pestaña ha cambiado este ejercicio. Tu texto se ha guardado como copia de seguridad.');
+          setNotice(conflictError);
           return;
         }
         localStorage.setItem(key, doc);
         lastSaved = doc;
-        setNotice((previous) => previous === 'No se ha podido guardar el borrador. Copia el texto antes de cerrar la página.' ? null : previous);
+        setNotice((previous) => previous === draftError ? null : previous);
       } catch {
-        setNotice('No se ha podido guardar el borrador. Copia el texto antes de cerrar la página.');
+        setNotice(draftError);
       }
     };
     persistDraft.current = (doc) => {
@@ -100,10 +104,10 @@ export default function CodeExercise(props: CodeExerciseProps) {
         localStorage.setItem(conflictKey, code.current);
         setConflictDrafts((previous) => [...previous.filter((draft) => draft.key !== conflictKey), { key: conflictKey, text: code.current }]);
         conflicted = true;
-        setNotice('Otra pestaña ha cambiado este ejercicio. Tu texto se ha guardado como copia de seguridad.');
+        setNotice(conflictError);
       } catch {
         conflicted = true;
-        setNotice('No se ha podido guardar el borrador. Copia el texto antes de cerrar la página.');
+        setNotice(draftError);
       }
     };
     window.addEventListener('storage', onExternalChange);
@@ -124,14 +128,14 @@ export default function CodeExercise(props: CodeExerciseProps) {
       window.removeEventListener('storage', onExternalChange);
       v.destroy();
     };
-  }, [id, starter, runtime]);
+  }, [id, starter, runtime, draftError, conflictError]);
 
   const recoverLegacy = () => {
     if (!view.current || legacyDraft === null || hasDraft) return;
     try {
       if (localStorage.getItem(storageKey.current) !== null) {
         setHasDraft(true);
-        setNotice('Este ejercicio ya tiene un borrador guardado. Recarga la página para verlo.');
+        setNotice(locale === 'en' ? 'This exercise already has a saved draft. Reload the page to see it.' : 'Este ejercicio ya tiene un borrador guardado. Recarga la página para verlo.');
         return;
       }
     } catch {
@@ -150,7 +154,7 @@ export default function CodeExercise(props: CodeExerciseProps) {
     try {
       session = getSession(runtime);
     } catch (e) {
-      if (e instanceof LabUnavailableError) setNotice(e.message);
+      if (e instanceof LabUnavailableError) setNotice(locale === 'en' ? 'The local lab is not connected. Start it with npm run lab.' : e.message);
       return;
     }
     setRunning(true);
@@ -159,10 +163,10 @@ export default function CodeExercise(props: CodeExerciseProps) {
     // las celdas de la lección anteriores al ejercicio preparan el contexto (datos, imports)
     try {
       if (!await runCellsBefore(host.current, runtime)) {
-        setRunning(false); setNotice('Una celda anterior ha fallado. Revísala antes de ejecutar el ejercicio.'); return;
+        setRunning(false); setNotice(locale === 'en' ? 'An earlier cell failed. Check it before running the exercise.' : 'Una celda anterior ha fallado. Revísala antes de ejecutar el ejercicio.'); return;
       }
     } catch (error) {
-      setRunning(false); setNotice(error instanceof Error ? error.message : 'No se han podido preparar las celdas anteriores.'); return;
+      setRunning(false); setNotice(error instanceof Error ? error.message : locale === 'en' ? 'Could not prepare the earlier cells.' : 'No se han podido preparar las celdas anteriores.'); return;
     }
     const outcome = await session.run({ code: code.current, tests, onEvent: (e) => setEvents((p) => [...p, e]) });
     setRunning(false);
@@ -180,39 +184,39 @@ export default function CodeExercise(props: CodeExerciseProps) {
   const loading = running && runtime === 'pyodide' && py.state === 'loading';
 
   return (
-    <ExerciseShell kind="code" id={id} title={title} difficulty={difficulty} solved={solved}>
+    <ExerciseShell kind="code" id={id} title={title} difficulty={difficulty} solved={solved} locale={locale}>
       <RichText text={prompt} as="div" className={s.prompt} />
       <div className={s.codeBox}>
-        <div ref={host}>{!mounted && <pre className={s.fallback}>{starter}</pre>}</div>
-        <OutputView events={events} />
+        <div ref={host}>{!mounted && <pre className={s.fallback}><code>{starter.replace(/\r\n?/g, '\n')}</code></pre>}</div>
+        <OutputView events={events} locale={locale} />
       </div>
       {legacyDraft !== null && (
         <details className={s.hints}>
-          <summary>Ver borrador guardado anteriormente</summary>
-          <p>Este borrador se guardó sin identificar la lección y podría pertenecer a otro ejercicio. Comprueba su contenido antes de recuperarlo.</p>
+          <summary>{locale === 'en' ? 'View previously saved draft' : 'Ver borrador guardado anteriormente'}</summary>
+          <p>{locale === 'en' ? 'This draft was saved without a lesson identifier and may belong to another exercise. Check its contents before restoring it.' : 'Este borrador se guardó sin identificar la lección y podría pertenecer a otro ejercicio. Comprueba su contenido antes de recuperarlo.'}</p>
           <pre style={{ maxHeight: '16rem', overflow: 'auto', whiteSpace: 'pre-wrap' }}>{legacyDraft}</pre>
           <button type="button" className={s.secondary} onClick={recoverLegacy} disabled={!mounted || hasDraft}>
-            Recuperar en este ejercicio
+            {locale === 'en' ? 'Restore in this exercise' : 'Recuperar en este ejercicio'}
           </button>
-          {hasDraft && <p>Este ejercicio ya tiene un borrador propio. El anterior sigue disponible arriba para consultarlo.</p>}
+          {hasDraft && <p>{locale === 'en' ? 'This exercise already has its own draft. The previous draft remains available above.' : 'Este ejercicio ya tiene un borrador propio. El anterior sigue disponible arriba para consultarlo.'}</p>}
         </details>
       )}
       {conflictDrafts.length > 0 && (
         <details className={s.hints}>
-          <summary>Ver copias de seguridad</summary>
-          <p>Estas copias conservan versiones guardadas del ejercicio. Si otra pestaña lo modificó, recarga para retomar el borrador principal y copia el contenido que necesites.</p>
+          <summary>{locale === 'en' ? 'View backups' : 'Ver copias de seguridad'}</summary>
+          <p>{locale === 'en' ? 'These backups contain saved versions of the exercise. If another tab changed it, reload to resume the main draft and copy any content you need.' : 'Estas copias conservan versiones guardadas del ejercicio. Si otra pestaña lo modificó, recarga para retomar el borrador principal y copia el contenido que necesites.'}</p>
           {conflictDrafts.map((draft) => <pre key={draft.key} style={{ maxHeight: '16rem', overflow: 'auto', whiteSpace: 'pre-wrap' }}>{draft.text}</pre>)}
         </details>
       )}
       <div className={s.actions}>
         <button type="button" className={s.check} onClick={submit} disabled={running}>
           {running ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Play size={14} fill="currentColor" aria-hidden="true" />}
-          {running ? (loading ? 'Cargando Python…' : 'Comprobando…') : 'Ejecutar tests'}
+          {locale === 'en' ? (running ? (loading ? 'Loading Python…' : 'Checking…') : 'Run tests') : (running ? (loading ? 'Cargando Python…' : 'Comprobando…') : 'Ejecutar tests')}
         </button>
         <button type="button" className={s.secondary} onClick={() => view.current && setDoc(view.current, starter)}>
-          <Undo2 size={14} aria-hidden="true" /> Restaurar
+          <Undo2 size={14} aria-hidden="true" /> {locale === 'en' ? 'Restore' : 'Restaurar'}
         </button>
-        <span className={s.preview}>Mayús+Intro para ejecutar</span>
+        <span className={s.preview}>{locale === 'en' ? 'Shift+Enter to run' : 'Mayús+Intro para ejecutar'}</span>
       </div>
       {notice && <p className={s.preview}>{notice}</p>}
       {results && (
@@ -228,12 +232,12 @@ export default function CodeExercise(props: CodeExerciseProps) {
           ))}
         </ul>
       )}
-      <Feedback state={passed === null ? null : passed ? 'correct' : 'wrong'}>
-        {passed ? 'Todos los tests pasan.' : results?.length ? `${results.filter((r) => r.ok).length} de ${results.length} tests pasan.` : 'El código no se ha ejecutado correctamente.'}
+      <Feedback locale={locale} state={passed === null ? null : passed ? 'correct' : 'wrong'}>
+        {locale === 'en' ? (passed ? 'All tests pass.' : results?.length ? `${results.filter((r) => r.ok).length} of ${results.length} tests pass.` : 'The code did not run successfully.') : (passed ? 'Todos los tests pasan.' : results?.length ? `${results.filter((r) => r.ok).length} de ${results.length} tests pasan.` : 'El código no se ha ejecutado correctamente.')}
       </Feedback>
-      {!passed && <Hints hints={hints} />}
+      {!passed && <Hints hints={hints} locale={locale} />}
       {solution && (passed || attempts >= 2) && (
-        <Solution label={passed ? 'Comparar con la solución de referencia' : 'Ver solución'}>
+        <Solution locale={locale} label={locale === 'en' ? (passed ? 'Compare with the reference solution' : 'Show solution') : (passed ? 'Comparar con la solución de referencia' : 'Ver solución')}>
           <pre style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: '0.8rem', whiteSpace: 'pre-wrap' }}>{solution}</pre>
         </Solution>
       )}

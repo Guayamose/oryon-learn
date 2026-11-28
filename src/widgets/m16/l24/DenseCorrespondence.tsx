@@ -8,7 +8,8 @@ type Run = { model: 'sin_registros' | 'con_registros'; example_pair: {
 export type PetData = { short: boolean; runs: Run[] };
 const dot = (a: number[], b: number[]) => Math.max(-1, Math.min(1, a.reduce((sum, v, i) => sum + v * b[i], 0)));
 
-export default function DenseCorrespondence() {
+export default function DenseCorrespondence({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const data = defaultData as PetData;
   const [model, setModel] = useState<Run['model']>('sin_registros');
   const [row, setRow] = useState(4), [column, setColumn] = useState(3), [direction, setDirection] = useState<'01' | '10'>('01');
@@ -31,21 +32,21 @@ export default function DenseCorrespondence() {
     setColumn(Math.max(0, Math.min(size - 1, Math.floor(local.x))));
     setRow(Math.max(0, Math.min(size - 1, Math.floor(local.y))));
   };
-  return <Widget layout="bottom" ariaLabel="Correspondencia entre parches" onReset={reset}
-    hint="Elige el parche de origen y observa el mapa completo de similitudes y su máximo."
+  return <Widget layout="bottom" ariaLabel={en?"Patch correspondence":"Correspondencia entre parches"} onReset={reset}
+    hint={en?"Choose the source patch and inspect the full similarity map and its maximum.":"Elige el parche de origen y observa el mapa completo de similitudes y su máximo."}
     controls={<><Segmented<Run['model']> label="DINOv2-S/14" value={model} onChange={setModel}
-      options={[{ value: 'sin_registros', label: 'Sin registros' }, { value: 'con_registros', label: 'Con registros' }]} />
-      <Segmented<'01' | '10'> label="Dirección" value={direction} onChange={setDirection}
-        options={[{ value: '01', label: 'Imagen 1 a 2' }, { value: '10', label: 'Imagen 2 a 1' }]} />
-      <Slider label="Fila de origen desde cero" min={0} max={size - 1} step={1} value={safeRow} onChange={setRow} />
-      <Slider label="Columna de origen desde cero" min={0} max={size - 1} step={1} value={safeColumn} onChange={setColumn} /></>}
-    readouts={<><Readout label="Origen" value={`${safeRow}, ${safeColumn}`} />
-      <Readout label="Máximo en destino" value={`${Math.floor(best / size)}, ${best % size}`} />
-      <Readout label="Coseno máximo" value={num(values[best], 4)} /></>}>
+      options={[{ value: 'sin_registros', label: (en?"Without registers":"Sin registros") }, { value: 'con_registros', label: (en?"With registers":"Con registros") }]} />
+      <Segmented<'01' | '10'> label={en?"Direction":"Dirección"} value={direction} onChange={setDirection}
+        options={[{ value: '01', label: (en?"Image 1 to 2":"Imagen 1 a 2") }, { value: '10', label: (en?"Image 2 to 1":"Imagen 2 a 1") }]} />
+      <Slider label={en?"Zero-based source row":"Fila de origen desde cero"} min={0} max={size - 1} step={1} value={safeRow} onChange={setRow} />
+      <Slider label={en?"Zero-based source column":"Columna de origen desde cero"} min={0} max={size - 1} step={1} value={safeColumn} onChange={setColumn} /></>}
+    readouts={<><Readout label={en?"Source":"Origen"} value={`${safeRow}, ${safeColumn}`} />
+      <Readout label={en?"Maximum in target":"Máximo en destino"} value={`${Math.floor(best / size)}, ${best % size}`} />
+      <Readout label={en?"Maximum cosine":"Coseno máximo"} value={num(values[best], 4)} /></>}>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
       {[a, b].map((index, panel) => <div key={index}>
-        <p>{panel === 0 ? 'Origen' : 'Destino'}: {pair.items[index].source}</p>
-        <svg viewBox={`0 0 ${size} ${size}`} role="img" aria-label={panel === 0 ? 'Imagen de origen con parche elegido' : 'Mapa de similitud de la imagen de destino'}
+        <p>{panel === 0 ? (en?"Source":"Origen") : (en?"Target":"Destino")}: {pair.items[index].source}</p>
+        <svg viewBox={`0 0 ${size} ${size}`} role="img" aria-label={panel === 0 ? (en?"Source image with selected patch":"Imagen de origen con parche elegido") : (en?"Target image similarity map":"Mapa de similitud de la imagen de destino")}
           onPointerDown={panel === 0 ? select : undefined} style={{ display: 'block', width: '100%', cursor: panel === 0 ? 'crosshair' : 'default' }}>
           <image href={pair.items[index].image} width={size} height={size} />
           {panel === 1 && values.map((value, i) => <rect key={i} x={i % size} y={Math.floor(i / size)} width="1" height="1"
@@ -55,6 +56,6 @@ export default function DenseCorrespondence() {
         </svg>
       </div>)}
     </div>
-    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>Producto escalar de vectores L2 normalizados; el mapa usa opacidad creciente para cosenos de −1 a 1. El máximo siempre elige un parche, aunque no exista correspondencia válida. {data.short ? 'Datos de una ejecución corta.' : 'Datos del laboratorio.'} Imágenes Oxford-IIIT Pet, Parkhi y colaboradores, CC BY-SA 4.0.</p>
+    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{en ? <>Dot product of L2-normalized vectors; the map uses increasing opacity for cosines from −1 to 1. The maximum always selects a patch, even without a valid correspondence. {data.short ? "Data from a short run." : "Lab data."} Oxford-IIIT Pet images, Parkhi and colleagues, CC BY-SA 4.0.</> : <>Producto escalar de vectores L2 normalizados; el mapa usa opacidad creciente para cosenos de −1 a 1. El máximo siempre elige un parche, aunque no exista correspondencia válida. {data.short ? 'Datos de una ejecución corta.' : 'Datos del laboratorio.'} Imágenes Oxford-IIIT Pet, Parkhi y colaboradores, CC BY-SA 4.0.</>}</p>
   </Widget>;
 }

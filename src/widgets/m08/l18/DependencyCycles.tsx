@@ -60,7 +60,8 @@ const GREEN = 'var(--viz-3)';
 
 const cycleText = (cyc: number[]) => [...cyc, cyc[0]].map((v) => NAMES[v]).join(' → ');
 
-export default function DependencyCycles() {
+export default function DependencyCycles({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [pi, setPi] = useState(1);
   const [edges, setEdges] = useState<Edge[]>(PRESETS[1].edges);
   const [pos, setPos] = useState<[number, number][]>(POS);
@@ -121,7 +122,7 @@ export default function DependencyCycles() {
       color: certificate ? RED : sameComp ? RED : 'var(--ink-3)',
       width: certificate ? 3 : sameComp ? 2 : 1.6,
       opacity: certificate ? 1 : sameComp ? 0.55 : 0.9,
-      label: breaker ? 'basta' : undefined,
+      label: breaker ? (en ? 'enough' : 'basta') : undefined,
       labelColor: 'var(--viz-2)',
     };
   });
@@ -146,36 +147,36 @@ export default function DependencyCycles() {
         setLevels(false);
         setPick(null);
       }}
-      hint="La arista u→v significa «u debe estar listo antes que v». Clic en dos módulos añade o quita la arista; clic en una arista la quita; arrastra para recolocar. Prueba a romper el ciclo con la arista marcada «basta»."
+      hint={en?"Edge u→v means “u must be ready before v”. Click two modules to add or remove an edge; click an edge to remove it; drag to reposition. Try breaking the cycle with the edge marked “enough”.":"La arista u→v significa «u debe estar listo antes que v». Clic en dos módulos añade o quita la arista; clic en una arista la quita; arrastra para recolocar. Prueba a romper el ciclo con la arista marcada «basta»."}
       controls={
         <>
           <Segmented<string>
-            label="Proyecto"
+            label={en?"Project":"Proyecto"}
             value={String(pi)}
-            options={PRESETS.map((p, i) => ({ value: String(i), label: p.label }))}
+            options={PRESETS.map((p, i) => ({ value: String(i), label: en ? ["Acyclic", "One cycle", "Two cycles"][i] : p.label }))}
             onChange={(v) => {
               setPi(Number(v));
               setEdges(PRESETS[Number(v)].edges);
               setPick(null);
             }}
           />
-          <Toggle label="Disposición por niveles" checked={levels} onChange={setLevels} color="var(--viz-1)" />
+          <Toggle label={en?"Layered layout":"Disposición por niveles"} checked={levels} onChange={setLevels} color="var(--viz-1)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Estado" value={dag ? 'acíclico' : 'con ciclos'} emphasis color={dag ? GREEN : RED} />
-          {!dag && <Readout label="Componentes con ciclos" value={String(info.cyc.length)} />}
-          <Readout label="Kahn coloca" value={`${info.k.order.length} de ${N}`} />
+          <Readout label={en?"State":"Estado"} value={dag ? (en?"acyclic":"acíclico") : (en?"cyclic":"con ciclos")} emphasis color={dag ? GREEN : RED} />
+          {!dag && <Readout label={en?"Components with cycles":"Componentes con ciclos"} value={String(info.cyc.length)} />}
+          <Readout label={en?"Kahn places":"Kahn coloca"} value={`${info.k.order.length} ${en ? "of" : "de"} ${N}`} />
           {dag ? (
-            <Readout label="Olas en paralelo" value={String(info.k.layers.length)} />
+            <Readout label={en?"Parallel waves":"Olas en paralelo"} value={String(info.k.layers.length)} />
           ) : (
-            <Readout label="Bloqueados" value={`${info.k.rest.length} de ${N}`} />
+            <Readout label={en?"Blocked":"Bloqueados"} value={`${info.k.rest.length} ${en ? "of" : "de"} ${N}`} />
           )}
           {!dag && (
             <Readout
-              label="Una arista basta"
-              value={info.breakers.length ? info.breakers.map(([a, b]) => `${NAMES[a]} → ${NAMES[b]}`).join(', ') : 'ninguna sola'}
+              label={en?"One edge suffices":"Una arista basta"}
+              value={info.breakers.length ? info.breakers.map(([a, b]) => `${NAMES[a]} → ${NAMES[b]}`).join(', ') : (en?"no single edge":"ninguna sola")}
               color={info.breakers.length ? 'var(--viz-2)' : RED}
             />
           )}
@@ -183,8 +184,8 @@ export default function DependencyCycles() {
             <RichText
               text={
                 dag
-                  ? `Orden válido: ${info.k.order.map((v) => NAMES[v]).join(', ')}.`
-                  : info.certificates.map((c) => `Ciclo mínimo de {${c.members.map((v) => NAMES[v]).join(', ')}}: ${cycleText(c.cycle)}.`).join(' ')
+                  ? `${en ? "Valid order" : "Orden válido"}: ${info.k.order.map((v) => NAMES[v]).join(', ')}.`
+                  : info.certificates.map((c) => `${en ? "Shortest cycle of" : "Ciclo mínimo de"} {${c.members.map((v) => NAMES[v]).join(', ')}}: ${cycleText(c.cycle)}.`).join(' ')
               }
             />
           </Callout>
@@ -193,6 +194,7 @@ export default function DependencyCycles() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <GraphCanvas
+          locale={locale}
           W={W}
           H={H}
           pos={shown}
@@ -205,7 +207,7 @@ export default function DependencyCycles() {
             setPi(-1);
           }}
           onMove={levels ? undefined : (v, x, y) => setPos((p) => p.map((q, i) => (i === v ? [x, y] : q)))}
-          ariaLabel="Grafo de dependencias entre módulos"
+          ariaLabel={en?"Module dependency graph":"Grafo de dependencias entre módulos"}
         />
       </div>
     </Widget>

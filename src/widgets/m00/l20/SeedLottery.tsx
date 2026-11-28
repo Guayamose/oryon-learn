@@ -22,7 +22,7 @@ const RULE_COLORS: Record<Rule, string> = { bestVsOne: 'var(--viz-8)', best: 'va
 /** referencia teórica de «mejor de k frente a 1» con métodos idénticos */
 const REF_POINTS: [number, number][] = Array.from({ length: KMAX }, (_, i) => [i + 1, (i + 1) / (i + 2)]);
 
-function ExperimentPlot({ A, B, rule }: { A: number[]; B: number[]; rule: Rule }) {
+function ExperimentPlot({ A, B, rule, english }: { A: number[]; B: number[]; rule: Rule; english: boolean }) {
   const [ref, w] = useWidth<HTMLDivElement>(560);
   const h = 150;
   const m = { l: w < 480 ? 84 : 92, r: 22, t: 14, b: 28 };
@@ -40,7 +40,7 @@ function ExperimentPlot({ A, B, rule }: { A: number[]; B: number[]; rule: Rule }
   const ticks = w < 480 ? [72, 80, 88] : [72, 76, 80, 84, 88, 92];
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={w} height={h} role="img" aria-label="Precisión de cada semilla de los dos métodos" style={{ display: 'block' }}>
+      <svg width={w} height={h} role="img" aria-label={english ? 'Accuracy for each seed of both methods' : 'Precisión de cada semilla de los dos métodos'} style={{ display: 'block' }}>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={sx(t)} x2={sx(t)} y1={m.t} y2={h - m.b} stroke="var(--viz-grid)" />
@@ -52,7 +52,7 @@ function ExperimentPlot({ A, B, rule }: { A: number[]; B: number[]; rule: Rule }
           const s = stat(arr);
           const y = rowY[which];
           const c = which === 0 ? CA : CB;
-          const label = which === 0 ? (rule === 'bestVsOne' ? 'A: 1 ejecución' : `A: ${k} semillas`) : `B: ${k} semillas`;
+          const label = which === 0 ? (rule === 'bestVsOne' ? (english ? 'A: 1 run' : 'A: 1 ejecución') : `A: ${k} ${english ? 'seeds' : 'semillas'}`) : `B: ${k} ${english ? 'seeds' : 'semillas'}`;
           const bestIdx = arr.indexOf(s.best);
           return (
             <g key={which}>
@@ -78,7 +78,9 @@ function ExperimentPlot({ A, B, rule }: { A: number[]; B: number[]; rule: Rule }
   );
 }
 
-export default function SeedLottery() {
+export default function SeedLottery({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const ruleNames: Record<Rule, [string, string]> = { bestVsOne: ['Best of k versus one rival run', 'best of k vs one'], best: ['Best seed of each', 'best seed'], mean: ['Mean of k', 'mean'], ci: ['Mean with 95% CI', 'mean with 95% CI'] };
   const [k, setK] = useState(5);
   const [delta, setDelta] = useState(0);
   const [rule, setRule] = useState<Rule>('bestVsOne');
@@ -94,14 +96,20 @@ export default function SeedLottery() {
 
   const verdict =
     v.winner === 1
-      ? `Gana B por ${num(v.repB - v.repA, 1)} puntos`
+      ? (english ? `B wins by ${num(v.repB - v.repA, 1)} points` : `Gana B por ${num(v.repB - v.repA, 1)} puntos`)
       : v.winner === -1
-        ? `Gana A por ${num(v.repA - v.repB, 1)} puntos`
+        ? (english ? `A wins by ${num(v.repA - v.repB, 1)} points` : `Gana A por ${num(v.repA - v.repB, 1)} puntos`)
         : rule === 'ci' && k < 2
-          ? 'Con una semilla no hay intervalo'
-          : 'Sin ganador: el intervalo contiene el 0';
+          ? (english ? 'One seed cannot produce an interval' : 'Con una semilla no hay intervalo')
+          : (english ? 'No winner: the interval contains 0' : 'Sin ganador: el intervalo contiene el 0');
 
   const status = (() => {
+    if (english) {
+      if (Math.abs(delta) < 1e-9 && cur !== undefined && cur > 0.1) return { tone: 'warn' as const, text: `Both methods have **identical** distributions, yet this rule declares B the winner in ${Math.round(cur * 100)}% of experiments.` };
+      if (Math.abs(delta) < 1e-9) return { tone: 'good' as const, text: `With the interval, B “wins” by chance in only ${num((cur ?? 0) * 100, 1)}% of experiments: half the nominal 5%, because only one direction counts.` };
+      if (delta > 0 && rule === 'ci' && cur !== undefined && cur < 0.5) return { tone: 'info' as const, text: `B is truly better, but with ${k} seeds the interval detects it in only ${Math.round(cur * 100)}% of cases: more seeds are needed.` };
+      return null;
+    }
     if (Math.abs(delta) < 1e-9 && cur !== undefined && cur > 0.1)
       return { tone: 'warn' as const, text: `Los dos métodos son **idénticos** en distribución, y esta regla declara ganador a B en el ${Math.round(cur * 100)} % de los experimentos.` };
     if (Math.abs(delta) < 1e-9) return { tone: 'good' as const, text: `Con el intervalo, B solo «gana» por azar en el ${num((cur ?? 0) * 100, 1)} % de los experimentos: la mitad del 5 % nominal, porque solo cuenta un sentido.` };
@@ -121,24 +129,24 @@ export default function SeedLottery() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Elige la regla y pulsa «Otro experimento». Abajo, la frecuencia con que cada regla da por ganador a B: con $\delta = 0$, todo ganador es falso."
+      hint={english ? String.raw`Choose a rule and press “Another experiment”. Below is how often each rule declares B the winner: with $\delta = 0$, every winner is false.` : String.raw`Elige la regla y pulsa «Otro experimento». Abajo, la frecuencia con que cada regla da por ganador a B: con $\delta = 0$, todo ganador es falso.`}
       controls={
         <>
-          <Segmented label="Cómo se reporta" value={rule} options={RULES.map((r) => ({ value: r.value, label: r.label }))} onChange={setRule} />
-          <Slider label="Semillas por método $k$" value={k} min={1} max={KMAX} step={1} onChange={(x) => setK(Math.round(x))} format={(x) => String(Math.round(x))} />
-          <Slider label="Mejora real de B, $\delta$ (en $\sigma$ = 2 puntos)" value={delta} min={-1} max={1} step={0.1} onChange={setDelta} format={(x) => `${num(x, 1)} σ`} color={CB} />
+          <Segmented label={english ? 'Reporting rule' : 'Cómo se reporta'} value={rule} options={RULES.map((r) => ({ value: r.value, label: english ? ruleNames[r.value][0] : r.label }))} onChange={setRule} />
+          <Slider label={english ? 'Seeds per method $k$' : 'Semillas por método $k$'} value={k} min={1} max={KMAX} step={1} onChange={(x) => setK(Math.round(x))} format={(x) => String(Math.round(x))} />
+          <Slider label={english ? String.raw`Actual improvement of B, $\delta$ (in $\sigma$ = 2 points)` : String.raw`Mejora real de B, $\delta$ (en $\sigma$ = 2 puntos)`} value={delta} min={-1} max={1} step={0.1} onChange={setDelta} format={(x) => `${num(x, 1)} σ`} color={CB} />
           <Button variant="primary" onClick={() => setExpId((e) => e + 1)}>
-            Otro experimento
+            {english ? 'Another experiment' : 'Otro experimento'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Reportado de A" value={`${num(v.repA, 1)} %`} color={CA} />
-          <Readout label="Reportado de B" value={`${num(v.repB, 1)} %`} color={CB} />
-          {rule === 'ci' && v.lo !== undefined && <Readout label="IC 95 % de B − A" value={`[${num(v.lo, 1)}, ${num(v.hi!, 1)}] puntos`} />}
-          <Readout label="Veredicto de este experimento" value={verdict} emphasis />
-          <Readout label={`B declarado ganador en ${REPS} experimentos`} value={cur === undefined ? 'requiere k ≥ 2' : `${num(cur * 100, 1)} %`} emphasis={Math.abs(delta) < 1e-9 && (cur ?? 0) > 0.1} />
+          <Readout label={english ? 'Reported for A' : 'Reportado de A'} value={`${num(v.repA, 1)} %`} color={CA} />
+          <Readout label={english ? 'Reported for B' : 'Reportado de B'} value={`${num(v.repB, 1)} %`} color={CB} />
+          {rule === 'ci' && v.lo !== undefined && <Readout label={english ? '95% CI for B − A' : 'IC 95 % de B − A'} value={`[${num(v.lo, 1)}, ${num(v.hi!, 1)}] ${english ? 'points' : 'puntos'}`} />}
+          <Readout label={english ? 'Verdict for this experiment' : 'Veredicto de este experimento'} value={verdict} emphasis />
+          <Readout label={english ? `B declared winner in ${REPS} experiments` : `B declarado ganador en ${REPS} experimentos`} value={cur === undefined ? (english ? 'requires k ≥ 2' : 'requiere k ≥ 2') : `${num(cur * 100, 1)} %`} emphasis={Math.abs(delta) < 1e-9 && (cur ?? 0) > 0.1} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -148,12 +156,12 @@ export default function SeedLottery() {
       }
     >
       <div style={{ font: '600 0.8rem/1.3 var(--font-sans)', color: 'var(--ink-2)' }}>
-        <RichText text={`Un experimento: precisión de cada semilla (verdad: A $\\sim \\mathcal{N}(80, 2^2)$, B con $\\delta = ${num(delta * SIGMA, 1)}$ puntos más)`} />
+        <RichText text={english ? `One experiment: accuracy per seed (ground truth: A $\\sim \\mathcal{N}(80, 2^2)$, B with $\\delta = ${num(delta * SIGMA, 1)}$ more points)` : `Un experimento: precisión de cada semilla (verdad: A $\\sim \\mathcal{N}(80, 2^2)$, B con $\\delta = ${num(delta * SIGMA, 1)}$ puntos más)`} />
       </div>
-      <ExperimentPlot A={A} B={B} rule={rule} />
+      <ExperimentPlot A={A} B={B} rule={rule} english={english} />
       <div style={{ marginTop: '0.6rem', borderTop: '1px solid var(--line)', paddingTop: '0.5rem' }}>
         <div style={{ font: '600 0.8rem/1.3 var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>
-          <RichText text={`Frecuencia con que se declara ganador a B, según $k$ (${REPS} experimentos por punto)`} />
+          <RichText text={english ? `Frequency of declaring B the winner by $k$ (${REPS} experiments per point)` : `Frecuencia con que se declara ganador a B, según $k$ (${REPS} experimentos por punto)`} />
         </div>
         <LineChart
           height={narrow ? 230 : 250}
@@ -161,10 +169,10 @@ export default function SeedLottery() {
           endDots={false}
           series={[
             ...(Math.abs(deltaD) < 1e-9 ? [{ name: 'k/(k+1)', points: REF_POINTS, color: 'var(--ink-3)' }] : []),
-            ...RULES.map((r) => ({ name: r.short, points: rates[r.value], color: RULE_COLORS[r.value], dashed: r.value === 'bestVsOne' })),
+            ...RULES.map((r) => ({ name: english ? ruleNames[r.value][1] : r.short, points: rates[r.value], color: RULE_COLORS[r.value], dashed: r.value === 'bestVsOne' })),
           ]}
-          x={{ label: 'semillas por método k', domain: [1, KMAX] }}
-          y={{ label: 'P(B declarado ganador)', domain: [0, 1] }}
+          x={{ label: english ? 'seeds per method k' : 'semillas por método k', domain: [1, KMAX] }}
+          y={{ label: english ? 'P(B declared winner)' : 'P(B declarado ganador)', domain: [0, 1] }}
         />
       </div>
     </Widget>

@@ -41,7 +41,8 @@ function tilt(r: number[], beta: number) {
   return { pi, er, kl, et, value: beta * lz };
 }
 
-export default function KlTiltedPolicy() {
+export default function KlTiltedPolicy({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [r, setR] = useState<number[]>(R0);
   const [lb, setLb] = useState(LB0);
   const [showTrue, setShowTrue] = useState(true);
@@ -103,9 +104,9 @@ export default function KlTiltedPolicy() {
   const trapMass = cur.pi[TRAP];
   const note = (() => {
     if (trapMass > 0.5)
-      return { tone: 'warn' as const, text: `Con $\\beta = ${num(beta, 2)}$ la política pone ${num(100 * trapMass, 0)} % de la masa en la trampa J: la recompensa media sube, pero la calidad real se hunde. Es la sobreoptimización.` };
-    if (cur.kl < 0.02) return { tone: 'info' as const, text: 'Con $\\beta$ grande la penalización manda: $\\pi^\\ast \\approx \\pi_{\\text{ref}}$ y la KL es casi nula.' };
-    return { tone: 'info' as const, text: `$\\pi^\\ast$ reparte la masa de $\\pi_{\\text{ref}}$ con pesos $e^{r/\\beta}$. Comprueba en las lecturas que $\\E[r] - \\beta\\,\\KL = \\beta\\log Z$.` };
+      return { tone: 'warn' as const, text: en ? `With $\\beta = ${num(beta, 2)}$ the policy puts ${num(100 * trapMass, 0)} % of the mass on trap J: mean reward rises but true quality collapses. This is overoptimization.` : `Con $\\beta = ${num(beta, 2)}$ la política pone ${num(100 * trapMass, 0)} % de la masa en la trampa J: la recompensa media sube, pero la calidad real se hunde. Es la sobreoptimización.` };
+    if (cur.kl < 0.02) return { tone: 'info' as const, text: (en ? 'With large $\\beta$ the penalty dominates: $\\pi^\\ast \\approx \\pi_{\\text{ref}}$ and KL is nearly zero.' : 'Con $\\beta$ grande la penalización manda: $\\pi^\\ast \\approx \\pi_{\\text{ref}}$ y la KL es casi nula.') };
+    return { tone: 'info' as const, text: en ? `$\\pi^\\ast$ redistributes the mass of $\\pi_{\\text{ref}}$ with weights $e^{r/\\beta}$. Check the readouts that $\\E[r] - \\beta\\,\\KL = \\beta\\log Z$.` : `$\\pi^\\ast$ reparte la masa de $\\pi_{\\text{ref}}$ con pesos $e^{r/\\beta}$. Comprueba en las lecturas que $\\E[r] - \\beta\\,\\KL = \\beta\\log Z$.` };
   })();
 
   const curPt: [number, number] = [cur.kl, cur.er];
@@ -121,11 +122,11 @@ export default function KlTiltedPolicy() {
         setLb(LB0);
         setShowTrue(true);
       }}
-      hint="Desliza $\beta$ y arrastra los puntos naranjas para cambiar la recompensa de cada respuesta. La J es una trampa."
+      hint={en ? "Move $\\beta$ and drag the orange points to change each response’s reward. J is a trap." : "Desliza $\\beta$ y arrastra los puntos naranjas para cambiar la recompensa de cada respuesta. La J es una trampa."}
       controls={
         <>
-          <Slider label="Temperatura $\beta$ (escala log)" value={lb} min={-1.4} max={1.3} step={0.01} onChange={setLb} color={C_PI} format={(v) => num(10 ** v, v < -0.5 ? 3 : 2)} />
-          <Toggle label="Mostrar la calidad real" checked={showTrue} onChange={setShowTrue} color={C_TRUE} />
+          <Slider label={en ? "Temperature $\\beta$ (log scale)" : "Temperatura $\\beta$ (escala log)"} value={lb} min={-1.4} max={1.3} step={0.01} onChange={setLb} color={C_PI} format={(v) => num(10 ** v, v < -0.5 ? 3 : 2)} />
+          <Toggle label={en ? "Show true quality" : "Mostrar la calidad real"} checked={showTrue} onChange={setShowTrue} color={C_TRUE} />
         </>
       }
       readouts={
@@ -135,7 +136,7 @@ export default function KlTiltedPolicy() {
           <Readout label="$\E[r] - \beta\,\KL$" value={num(cur.er - beta * cur.kl, 4)} />
           <Readout label="$\beta \log Z$" value={num(cur.value, 4)} />
           <Readout label="$\pi^\ast(\text{J})$" value={prob(trapMass, 3)} />
-          {showTrue && <Readout label="Calidad real media" value={num(cur.et, 3)} color={C_TRUE} />}
+          {showTrue && <Readout label={en ? "Mean true quality" : "Calidad real media"} value={num(cur.et, 3)} color={C_TRUE} />}
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -144,14 +145,14 @@ export default function KlTiltedPolicy() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Probabilidad de cada respuesta ($\pi_{\text{ref}}$ y $\pi^\ast$) y, debajo, su recompensa $r$" />
+          <RichText text={en ? "Probability of each response ($\\pi_{\\text{ref}}$ and $\\pi^\\ast$) and, below, its reward $r$" : "Probabilidad de cada respuesta ($\\pi_{\\text{ref}}$ y $\\pi^\\ast$) y, debajo, su recompensa $r$"} />
         </div>
         <svg
           ref={svgRef}
           width={width}
           height={total}
           role="img"
-          aria-label="Barras de la política de referencia y de la óptima, y recompensas editables"
+          aria-label={en ? "Reference and optimal policy bars and editable rewards" : "Barras de la política de referencia y de la óptima, y recompensas editables"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none' }}
           onPointerMove={onMove}
           onPointerUp={onUp}
@@ -207,7 +208,7 @@ export default function KlTiltedPolicy() {
                   style={{ cursor: 'ns-resize' }}
                   tabIndex={0}
                   role="slider"
-                  aria-label={`recompensa de la respuesta ${lab}`}
+                  aria-label={`${en ? "reward of response" : "recompensa de la respuesta"} ${lab}`}
                   aria-valuenow={r[i]}
                   aria-valuemin={RMIN}
                   aria-valuemax={RMAX}
@@ -219,9 +220,9 @@ export default function KlTiltedPolicy() {
           })}
         </svg>
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-          <RichText text="Frontera recompensa-KL que recorre $\pi^\ast$ al variar $\beta$; la recta tiene pendiente $\beta$" />
+          <RichText text={en ? "Reward–KL frontier traced by $\\pi^\\ast$ as $\\beta$ changes; the line has slope $\\beta$" : "Frontera recompensa-KL que recorre $\\pi^\\ast$ al variar $\\beta$; la recta tiene pendiente $\\beta$"} />
         </div>
-        <Plot x={[0, klMax]} y={[rLo, rHi]} equal={false} height={narrow ? 200 : 230} grid="major" xStep={1} yStep={1} xLabel="KL (nats)" yLabel="recompensa" margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel="Recompensa esperada frente a KL a lo largo de la familia de políticas óptimas">
+        <Plot x={[0, klMax]} y={[rLo, rHi]} equal={false} height={narrow ? 200 : 230} grid="major" xStep={1} yStep={1} xLabel="KL (nats)" yLabel={en ? "reward" : "recompensa"} margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? "Expected reward versus KL across the optimal policy family" : "Recompensa esperada frente a KL a lo largo de la familia de políticas óptimas"}>
           <Curve points={front.map((f) => [f.kl, f.er] as [number, number])} color={C_PI} width={2.5} />
           {showTrue && <Curve points={front.map((f) => [f.kl, f.et] as [number, number])} color={C_TRUE} width={2} dashed />}
           <Segment from={tan0} to={tan1} color="var(--ink-2)" width={1.25} dashed />
@@ -231,9 +232,9 @@ export default function KlTiltedPolicy() {
         <Legend
           items={[
             { label: '$\\pi_{\\text{ref}}$', color: C_REF, kind: 'area' },
-            { label: '$\\pi^\\ast \\propto \\pi_{\\text{ref}}\\,e^{r/\\beta}$ y su recompensa', color: C_PI, kind: 'area' },
-            { label: 'recompensa (arrastrable)', color: C_R, kind: 'dot' },
-            ...(showTrue ? [{ label: 'calidad real', color: C_TRUE, kind: 'dash' as const }] : []),
+            { label: (en ? '$\\pi^\\ast \\propto \\pi_{\\text{ref}}\\,e^{r/\\beta}$ and its reward' : '$\\pi^\\ast \\propto \\pi_{\\text{ref}}\\,e^{r/\\beta}$ y su recompensa'), color: C_PI, kind: 'area' },
+            { label: (en ? 'reward (draggable)' : 'recompensa (arrastrable)'), color: C_R, kind: 'dot' },
+            ...(showTrue ? [{ label: (en ? 'true quality' : 'calidad real'), color: C_TRUE, kind: 'dash' as const }] : []),
           ]}
         />
       </div>

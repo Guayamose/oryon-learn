@@ -19,7 +19,8 @@ const txt = { fontFamily: 'var(--font-sans)', fontSize: 10.5, fill: 'var(--ink-3
 type Order = 'asc' | 'desc';
 type View = 'grafo' | 'condensacion';
 
-export default function TarjanScc() {
+export default function TarjanScc({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [pi, setPi] = useState(0);
   const base = TARJAN_PRESETS[pi];
   const [edges, setEdges] = useState<Edge[]>(base.edges);
@@ -31,7 +32,7 @@ export default function TarjanScc() {
 
   const n = base.n;
   const L = base.labels;
-  const run = useMemo(() => tarjanSteps(n, edges, L, order), [n, edges, L, order]);
+  const run = useMemo(() => tarjanSteps(n, edges, L, order, locale), [n, edges, L, order, locale]);
   const st = useStepper(run.steps.length, { interval: 900, startAtEnd: true });
   const toEnd = () => {
     st.setPlaying(false);
@@ -142,21 +143,21 @@ export default function TarjanScc() {
         loadPreset(TARJAN_PRESETS[0], 0);
         setOrder('asc');
       }}
-      hint="Cada vértice muestra índice/low. Un low menor que el índice (en naranja) significa que se puede volver a algo más antiguo de la pila. Al llegar al final, pulsa «Condensación». Clic en dos vértices alterna una arista; arrastra para mover."
+      hint={en?"Each vertex shows index/low. A low below its index (orange) means it can return to something older on the stack. At the end select “Condensation”. Click two vertices to toggle an edge; drag to move.":"Cada vértice muestra índice/low. Un low menor que el índice (en naranja) significa que se puede volver a algo más antiguo de la pila. Al llegar al final, pulsa «Condensación». Clic en dos vértices alterna una arista; arrastra para mover."}
       controls={
         <>
           <Segmented<string>
-            label="Grafo"
+            label={en?"Graph":"Grafo"}
             value={String(pi)}
-            options={TARJAN_PRESETS.map((p, i) => ({ value: String(i), label: p.label }))}
+            options={TARJAN_PRESETS.map((p, i) => ({ value: String(i), label: en ? ["Four components", "Two rings and a bridge", "Acyclic"][i] : p.label }))}
             onChange={(v) => loadPreset(TARJAN_PRESETS[Number(v)], Number(v))}
           />
           <Segmented<Order>
-            label="Orden de los vecinos"
+            label={en?"Neighbor order":"Orden de los vecinos"}
             value={order}
             options={[
-              { value: 'asc', label: 'Alfabético' },
-              { value: 'desc', label: 'Inverso' },
+              { value: 'asc', label: (en?"Alphabetical":"Alfabético") },
+              { value: 'desc', label: (en?"Reverse":"Inverso") },
             ]}
             onChange={(v) => {
               setOrder(v);
@@ -166,11 +167,11 @@ export default function TarjanScc() {
           />
           {finished && (
             <Segmented<View>
-              label="Vista"
+              label={en?"View":"Vista"}
               value={view}
               options={[
-                { value: 'grafo', label: 'Grafo' },
-                { value: 'condensacion', label: 'Condensación' },
+                { value: 'grafo', label: (en?"Graph":"Grafo") },
+                { value: 'condensacion', label: (en?"Condensation":"Condensación") },
               ]}
               onChange={setView}
             />
@@ -182,30 +183,30 @@ export default function TarjanScc() {
               setView('grafo');
               toEnd();
             }}
-            title="Quita todas las aristas para dibujar las tuyas"
+            title={en?"Remove all edges to draw your own":"Quita todas las aristas para dibujar las tuyas"}
           >
-            Vaciar aristas
+            {en ? "Clear edges" : "Vaciar aristas"}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Componentes cerradas" value={`${compsDone} de ${finished ? run.ncomp : '?'}`} emphasis />
-          <Readout label="Vértice actual" value={s.cur >= 0 ? `${L[s.cur]}: índice ${s.idx[s.cur]}, low ${s.low[s.cur]}` : '·'} />
-          <Readout label="Pila (fondo a cima)" value={s.stack.length ? s.stack.map((v) => L[v]).join(' ') : 'vacía'} />
-          {showCond && <Readout label="Orden topológico de la condensación" value={topo.map(condLabel).join(' → ')} emphasis color="var(--viz-3)" />}
+          <Readout label={en?"Closed components":"Componentes cerradas"} value={`${compsDone} ${en ? "of" : "de"} ${finished ? run.ncomp : "?"}`} emphasis />
+          <Readout label={en?"Current vertex":"Vértice actual"} value={s.cur >= 0 ? `${L[s.cur]}: ${en ? "index" : "índice"} ${s.idx[s.cur]}, low ${s.low[s.cur]}` : '·'} />
+          <Readout label={en?"Stack (bottom to top)":"Pila (fondo a cima)"} value={s.stack.length ? s.stack.map((v) => L[v]).join(' ') : (en?"empty":"vacía")} />
+          {showCond && <Readout label={en?"Topological order of condensation":"Orden topológico de la condensación"} value={topo.map(condLabel).join(' → ')} emphasis color="var(--viz-3)" />}
           <Callout tone={s.tone === 'pop' ? 'good' : s.tone === 'low' ? 'warn' : 'info'}>
-            <RichText text={showCond ? 'Cada componente es un solo vértice. El grafo contraído no tiene ciclos: los números de la extracción, leídos de mayor a menor, dan un orden topológico (primero las fuentes).' : s.msg} />
+            <RichText text={showCond ? (en?"Each component becomes one vertex. The contracted graph has no cycles: extraction numbers read high to low give a topological order (sources first).":"Cada componente es un solo vértice. El grafo contraído no tiene ciclos: los números de la extracción, leídos de mayor a menor, dan un orden topológico (primero las fuentes).") : s.msg} />
           </Callout>
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         {showCond ? (
-          <GraphCanvas W={W} H={gH + sH} pos={cpos} nodes={cnodes} edges={cedges} ariaLabel="Grafo de condensación" />
+          <GraphCanvas locale={locale} W={W} H={gH + sH} pos={cpos} nodes={cnodes} edges={cedges} ariaLabel={en?"Condensation graph":"Grafo de condensación"} />
         ) : (
           <>
-            <GraphCanvas
+            <GraphCanvas locale={locale}
               W={W}
               H={gH}
               pos={pos}
@@ -214,21 +215,21 @@ export default function TarjanScc() {
               pick={pick}
               onNodeClick={clickNode}
               onMove={(v, x, y) => setPos((p) => p.map((q, i) => (i === v ? [x, y] : q)))}
-              ariaLabel="Grafo dirigido y estado del algoritmo de Tarjan"
+              ariaLabel={en?"Directed graph and Tarjan algorithm state":"Grafo dirigido y estado del algoritmo de Tarjan"}
             />
-            <svg width={W} height={sH} role="img" aria-label="Pila de Tarjan y componentes extraídas" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg width={W} height={sH} role="img" aria-label={en?"Tarjan stack and extracted components":"Pila de Tarjan y componentes extraídas"} style={{ display: 'block', maxWidth: '100%' }}>
               <text x={10} y={14} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-                Pila de Tarjan (fondo a la izquierda, cima a la derecha)
+                {en ? "Tarjan stack (bottom left, top right)" : "Pila de Tarjan (fondo a la izquierda, cima a la derecha)"}
               </text>
               {s.stack.length === 0 && !(finished && run.ncomp > 0) && (
                 <text x={10} y={stackY + 20} style={txt}>
-                  vacía
+                  {en ? "empty" : "vacía"}
                 </text>
               )}
               {finished && run.ncomp > 0 && s.stack.length === 0 && (
                 <>
                   <text x={10} y={stackY + 8} style={{ ...txt, fontWeight: 600 }}>
-                    Pila vacía. Componentes, en orden de cierre:
+                    {en ? "Empty stack. Components in closing order:" : "Pila vacía. Componentes, en orden de cierre:"}
                   </text>
                   {compLines.map((line, li) => (
                     <text key={`cl${li}`} x={10} y={stackY + 26 + li * 16} style={{ ...txt, fontSize: 11.5, fontWeight: 700 }}>
@@ -257,7 +258,7 @@ export default function TarjanScc() {
               })}
               {s.popped.length > 0 && (
                 <text x={10} y={sH - 6} style={{ ...txt, fontSize: 11, fontWeight: 700, fill: PAL[(s.ncomp - 1) % PAL.length] }}>
-                  Se desapila la componente #{s.ncomp}: {'{'}
+                  {en ? "Pop component #" : "Se desapila la componente #"}{s.ncomp}: {'{'}
                   {s.popped.map((v) => L[v]).join(', ')}
                   {'}'}
                 </text>
@@ -267,7 +268,7 @@ export default function TarjanScc() {
         )}
       </div>
       <div style={{ padding: '4px 4px 0' }}>
-        <Player stepper={st} label={(i) => `paso ${i} de ${run.steps.length - 1}`} />
+        <Player stepper={st} label={(i) => `${en ? "step" : "paso"} ${i} ${en ? "of" : "de"} ${run.steps.length - 1}`} />
       </div>
     </Widget>
   );

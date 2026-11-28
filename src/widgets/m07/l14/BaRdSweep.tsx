@@ -33,7 +33,8 @@ const MX0 = 62;
 const MY0 = 52;
 const CS = 50;
 
-export default function BaRdSweep() {
+export default function BaRdSweep({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('recta');
   const [p, setP] = useState<number[]>(PRESETS.recta.p);
@@ -59,7 +60,7 @@ export default function BaRdSweep() {
   const lineB: Vec2 = [xb, c0 - beta * xb];
 
   const qSeries = [0, 1, 2, 3].map((j) => ({ name: `x̂${j + 1}`, color: COLS[j], points: sweep.map((r, i) => [BETAS[i], r.q[j]] as [number, number]) }));
-  const itSeries = [{ name: 'iteraciones', color: 'var(--ink-2)', points: sweep.map((r, i) => [BETAS[i], r.it] as [number, number]) }];
+  const itSeries = [{ name: en ? 'iterations' : 'iteraciones', color: 'var(--ink-2)', points: sweep.map((r, i) => [BETAS[i], r.it] as [number, number]) }];
 
   const choose = (kk: Key) => {
     setKey(kk);
@@ -80,12 +81,12 @@ export default function BaRdSweep() {
 
   const note =
     cur.R < 1e-4
-      ? { tone: 'info' as const, text: `Con $\\beta$ tan pequeño la distorsión apenas pesa: todo se reproduce con el símbolo que minimiza $\\E[d]$ y la tasa es 0 ($D = D_{\\max} = ${num(Dmax, 3)}$).` }
+      ? { tone: 'info' as const, text: en ? `With $\\beta$ this small distortion barely weighs: everything is reproduced by the symbol minimizing $\\E[d]$ and rate is 0 ($D = D_{\\max} = ${num(Dmax, 3)}$).` : `Con $\\beta$ tan pequeño la distorsión apenas pesa: todo se reproduce con el símbolo que minimiza $\\E[d]$ y la tasa es 0 ($D = D_{\\max} = ${num(Dmax, 3)}$).` }
       : cur.it >= MAXIT
-        ? { tone: 'warn' as const, text: `Blahut-Arimoto no ha cerrado la brecha en ${MAXIT} iteraciones: cerca de un desdoblamiento la convergencia se vuelve muy lenta.` }
+        ? { tone: 'warn' as const, text: en ? `Blahut-Arimoto did not close the gap in ${MAXIT} iterations: near a split convergence becomes very slow.` : `Blahut-Arimoto no ha cerrado la brecha en ${MAXIT} iteraciones: cerca de un desdoblamiento la convergencia se vuelve muy lenta.` }
         : active < 4
-          ? { tone: 'info' as const, text: `Se usan ${active} de los 4 símbolos de reproducción. Sube $\\beta$ y observa cuándo se desdobla uno: en la gráfica de $q(\\hat x)$, una curva que despega de cero.` }
-          : { tone: 'good' as const, text: `Los 4 símbolos se usan y el canal se acerca a la identidad: con $\\beta \\to \\infty$, $D \\to 0$ y $R \\to H(X) = ${num(Hp, 3)}$ bits.` };
+          ? { tone: 'info' as const, text: en ? `${active} of 4 reproduction symbols are used. Increase $\\beta$ and watch one split: a curve leaves zero in the $q(\\hat x)$ plot.` : `Se usan ${active} de los 4 símbolos de reproducción. Sube $\\beta$ y observa cuándo se desdobla uno: en la gráfica de $q(\\hat x)$, una curva que despega de cero.` }
+          : { tone: 'good' as const, text: en ? `All 4 symbols are used and the channel approaches identity: as $\\beta \\to \\infty$, $D \\to 0$ and $R \\to H(X) = ${num(Hp, 3)}$ bits.` : `Los 4 símbolos se usan y el canal se acerca a la identidad: con $\\beta \\to \\infty$, $D \\to 0$ y $R \\to H(X) = ${num(Hp, 3)}$ bits.` };
 
   // mapa del canal Q(x̂ | x)
   const cell = (x: number, j: number) => {
@@ -104,21 +105,21 @@ export default function BaRdSweep() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Pulsa ▶ para recorrer $\beta$ de menor a mayor, o muévelo con el control. Edita la matriz de distorsión o la fuente y la curva se recalcula."
+      hint={en ? String.raw`Press ▶ to sweep $\beta$ from low to high, or move it with the control. Edit the distortion matrix or source and the curve recalculates.` : String.raw`Pulsa ▶ para recorrer $\beta$ de menor a mayor, o muévelo con el control. Edita la matriz de distorsión o la fuente y la curva se recalcula.`}
       controls={
         <>
-          <Select label="Fuente y distorsión" value={key} options={(Object.keys(PRESETS) as Key[]).map((kk) => ({ value: kk, label: PRESETS[kk].label }))} onChange={choose} />
-          <Slider label="Multiplicador $\beta$ (escala logarítmica)" value={k} min={0} max={NB - 1} step={1} onChange={(v) => stepper.setStep(Math.round(v))} format={() => num(beta, beta < 1 ? 3 : 2)} color="var(--viz-5)" />
+          <Select label={en ? 'Source and distortion' : 'Fuente y distorsión'} value={key} options={(Object.keys(PRESETS) as Key[]).map((kk) => ({ value: kk, label: en ? ({recta:'Line, quadratic', grupos:'Two groups', hamming:'Hamming, uniform', hammingNU:'Hamming, biased'} as const)[kk] : PRESETS[kk].label }))} onChange={choose} />
+          <Slider label={en ? String.raw`Multiplier $\beta$ (logarithmic scale)` : String.raw`Multiplicador $\beta$ (escala logarítmica)`} value={k} min={0} max={NB - 1} step={1} onChange={(v) => stepper.setStep(Math.round(v))} format={() => num(beta, beta < 1 ? 3 : 2)} color="var(--viz-5)" />
         </>
       }
       readouts={
         <>
           <Readout label="$\beta$" value={num(beta, beta < 1 ? 3 : 2)} color="var(--viz-5)" />
-          <Readout label="Distorsión $D_\beta = \E[d(X, \hat X)]$" value={num(cur.D, 4)} />
-          <Readout label="Tasa $R(D_\beta) = I(X; \hat X)$" value={`${num(cur.R, 4)} bits`} emphasis color="var(--viz-1)" />
-          <Readout label="Cota inferior de Blahut" value={`${num(cur.L, 4)} bits`} />
-          <Readout label="Iteraciones hasta brecha $< 10^{-7}$" value={cur.it >= MAXIT ? `más de ${MAXIT}` : `${cur.it}`} emphasis />
-          <Readout label="Símbolos de reproducción usados" value={`${active} de 4`} />
+          <Readout label={en ? String.raw`Distortion $D_\beta = \E[d(X, \hat X)]$` : String.raw`Distorsión $D_\beta = \E[d(X, \hat X)]$`} value={num(cur.D, 4)} />
+          <Readout label={en ? String.raw`Rate $R(D_\beta) = I(X; \hat X)$` : String.raw`Tasa $R(D_\beta) = I(X; \hat X)$`} value={`${num(cur.R, 4)} bits`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'Blahut lower bound' : 'Cota inferior de Blahut'} value={`${num(cur.L, 4)} bits`} />
+          <Readout label={en ? 'Iterations to gap $< 10^{-7}$' : 'Iteraciones hasta brecha $< 10^{-7}$'} value={cur.it >= MAXIT ? `${en ? 'over' : 'más de'} ${MAXIT}` : `${cur.it}`} emphasis />
+          <Readout label={en ? 'Reproduction symbols used' : 'Símbolos de reproducción usados'} value={en ? `${active} of 4` : `${active} de 4`} />
           <Readout label="$H(X)$, $D_{\max}$" value={`${num(Hp, 3)} bits, ${num(Dmax, 3)}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
@@ -129,25 +130,25 @@ export default function BaRdSweep() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-            <RichText text="La curva $R(D)$ y la recta de apoyo de pendiente $-\beta$" />
+            <RichText text={en ? String.raw`The $R(D)$ curve and supporting line of slope $-\beta$` : String.raw`La curva $R(D)$ y la recta de apoyo de pendiente $-\beta$`} />
           </div>
-          <Plot x={[0, xTop]} y={[0, yTop]} equal={false} height={narrow ? 230 : 260} grid="major" margin={{ left: 40, bottom: 34, top: 8, right: 10 }} xLabel="D" yLabel="bits" ariaLabel="Curva tasa-distorsión trazada por Blahut-Arimoto con la recta de apoyo del multiplicador actual">
+          <Plot x={[0, xTop]} y={[0, yTop]} equal={false} height={narrow ? 230 : 260} grid="major" margin={{ left: 40, bottom: 34, top: 8, right: 10 }} xLabel="D" yLabel="bits" ariaLabel={en ? 'Rate-distortion curve traced by Blahut-Arimoto with current multiplier supporting line' : 'Curva tasa-distorsión trazada por Blahut-Arimoto con la recta de apoyo del multiplicador actual'}>
             <Segment from={lineA} to={lineB} color="var(--viz-5)" width={1.5} dashed />
             <Curve points={curve} color="var(--viz-1)" width={3} />
             <PointMark at={[cur.D, cur.R]} color="var(--viz-5)" r={6.5} />
             <Label at={[Math.min(cur.D, xTop * 0.7), Math.min(cur.R, yTop * 0.85)]} tex={`R + ${num(beta, 2)}\\,D = ${num(c0, 2)}`} offset={[10, -26]} color="var(--viz-5)" size={12} />
           </Plot>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem', textAlign: 'center' }}>
-            <RichText text="Iteraciones hasta converger, según $\beta$" />
+            <RichText text={en ? String.raw`Iterations to convergence versus $\beta$` : String.raw`Iteraciones hasta converger, según $\beta$`} />
           </div>
           <LineChart series={itSeries} x={{ domain: [BETAS[0], BETAS[NB - 1]], log: true, label: 'β' }} y={{ domain: [1, MAXIT * 1.2], log: true }} height={narrow ? 140 : 150} marker={beta} endDots={false} hover={false} />
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.5rem' }}>
           <div>
             <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-              <RichText text="Canal de prueba $Q(\hat x \mid x)$ y su marginal $q(\hat x)$" />
+              <RichText text={en ? String.raw`Test channel $Q(\hat x \mid x)$ and its marginal $q(\hat x)$` : String.raw`Canal de prueba $Q(\hat x \mid x)$ y su marginal $q(\hat x)$`} />
             </div>
-            <svg viewBox={`0 0 ${MW} ${MH}`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label="Mapa de calor del canal de prueba, con filas para la fuente y columnas para la reproducción">
+            <svg viewBox={`0 0 ${MW} ${MH}`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label={en ? 'Test-channel heatmap with source rows and reproduction columns' : 'Mapa de calor del canal de prueba, con filas para la fuente y columnas para la reproducción'}>
               {[0, 1, 2, 3].map((j) => (
                 <g key={j}>
                   <rect x={MX0 + j * CS + 4} y={px(MY0 - 8 - 30 * cur.q[j])} width={CS - 11} height={px(Math.max(1, 30 * cur.q[j]))} fill={COLS[j]} rx={2} />
@@ -171,7 +172,7 @@ export default function BaRdSweep() {
           </div>
           <div>
             <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-              <RichText text="Marginal $q(\hat x)$ frente a $\beta$: los desdoblamientos" />
+              <RichText text={en ? String.raw`Marginal $q(\hat x)$ versus $\beta$: splits` : String.raw`Marginal $q(\hat x)$ frente a $\beta$: los desdoblamientos`} />
             </div>
             <LineChart series={qSeries} x={{ domain: [BETAS[0], BETAS[NB - 1]], log: true, label: 'β' }} y={{ domain: [0, 1] }} height={narrow ? 170 : 180} marker={beta} endDots={false} hover={false} />
           </div>
@@ -179,19 +180,19 @@ export default function BaRdSweep() {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1.4fr)', gap: '0.75rem', marginTop: '0.6rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0, overflowX: 'auto' }}>
-          <div style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0', letterSpacing: '0.04em' }}>FUENTE p(x), SE NORMALIZA AL EDITAR</div>
+          <div style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0', letterSpacing: '0.04em' }}>{en ? 'SOURCE p(x), NORMALIZED ON EDIT' : 'FUENTE p(x), SE NORMALIZA AL EDITAR'}</div>
           <MatrixInput value={[p]} onChange={changeP} step={0.05} min={0.01} max={1} digits={2} name="p" />
         </div>
         <div style={{ minWidth: 0, overflowX: 'auto' }}>
-          <div style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0', letterSpacing: '0.04em' }}>DISTORSIÓN d(x, x̂): FILA x, COLUMNA x̂</div>
+          <div style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0', letterSpacing: '0.04em' }}>{en ? 'DISTORTION d(x, x̂): ROW x, COLUMN x̂' : 'DISTORSIÓN d(x, x̂): FILA x, COLUMNA x̂'}</div>
           <MatrixInput value={d} onChange={changeD} step={0.25} min={0} max={25} digits={2} name="d" />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: '$R(D)$ trazada barriendo $\\beta$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'recta $R + \\beta D = $ mínimo del lagrangiano', color: 'var(--viz-5)', kind: 'dash' },
+            { label: en ? '$R(D)$ traced by sweeping $\\beta$' : '$R(D)$ trazada barriendo $\\beta$', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'line $R + \\beta D = $ Lagrangian minimum' : 'recta $R + \\beta D = $ mínimo del lagrangiano', color: 'var(--viz-5)', kind: 'dash' },
           ]}
         />
       </div>

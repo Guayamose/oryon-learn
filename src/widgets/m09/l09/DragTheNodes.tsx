@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Segment, PointMark, Draggable, Slider, Button, Readout, Callout, RichText, Legend, useNarrow, clamp, type Vec2 } from '@/widgets/kit';
 import { chebRoots, nodalAbs, PlotText, sci, texSci } from './lib';
@@ -51,7 +52,8 @@ function bumps(xs: number[]) {
   return out;
 }
 
-export default function DragTheNodes() {
+export default function DragTheNodes({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [m, setM] = useState(7);
   const [xs, setXs] = useState<number[]>(() => equi(7));
   const [reveal, setReveal] = useState(false);
@@ -79,7 +81,7 @@ export default function DragTheNodes() {
   };
 
   const ratioOpt = maxW / opt;
-  const status =
+  const status = locale === 'en' ? (ratioOpt < 1.01 ? { tone: 'good' as const, text: `All lobes have height $2^{1-m} = ${texSci(opt, 3)}$: the smallest possible maximum.` } : ratioOpt < 1.25 ? { tone: 'good' as const, text: `Within ${Math.round((ratioOpt - 1) * 100)}% of optimum. Notice the lobes have almost the same height.` } : maxW / minW > 3 ? { tone: 'info' as const, text: `The tallest lobe is ${maxW / minW > 100 ? sci(maxW / minW, 2) : (maxW / minW).toFixed(1)} times the shortest. Lower the maximum by moving a node toward the red one.` } : null) :
     ratioOpt < 1.01
       ? { tone: 'good' as const, text: `Todas las jorobas miden lo mismo, $2^{1-m} = ${texSci(opt, 3)}$: es el mínimo posible.` }
       : ratioOpt < 1.25
@@ -89,34 +91,34 @@ export default function DragTheNodes() {
           : null;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         changeM(7);
         setReveal(false);
       }}
-      hint="Arrastra los nodos por el eje (o usa las flechas del teclado) intentando bajar la joroba más alta. Cuando creas que has llegado al mínimo, revela los nodos de Chebyshev."
+      hint={tr("Arrastra los nodos por el eje (o usa las flechas del teclado) intentando bajar la joroba más alta. Cuando creas que has llegado al mínimo, revela los nodos de Chebyshev.", "Drag nodes along the axis (or use arrow keys) to lower the tallest lobe. When you think you have reached the minimum, reveal the Chebyshev nodes.")}
       controls={
         <>
-          <Slider label="Número de nodos $m$" value={m} min={3} max={10} step={1} onChange={(v) => changeM(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={tr("Número de nodos $m$", "Number of nodes $m$")} value={m} min={3} max={10} step={1} onChange={(v) => changeM(Math.round(v))} format={(v) => String(Math.round(v))} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setReveal((r) => !r)}>
-              {reveal ? 'Ocultar Chebyshev' : 'Revelar Chebyshev'}
+              {reveal ? tr("Ocultar Chebyshev", "Hide Chebyshev") : tr("Revelar Chebyshev", "Reveal Chebyshev")}
             </Button>
             <Button onClick={() => setNodes(cheb.slice())} disabled={!reveal}>
-              Colocar en Chebyshev
+              {tr("Colocar en Chebyshev", "Place at Chebyshev nodes")}
             </Button>
-            <Button onClick={() => setNodes(equi(m))}>Equiespaciados</Button>
+            <Button onClick={() => setNodes(equi(m))}>{tr("Equiespaciados", "Equally spaced")}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="$\max_{[-1,1]} |\omega(x)|$" value={sci(maxW, 3)} emphasis />
-          <Readout label="Con equiespaciados" value={sci(equiMax, 3)} />
-          <Readout label="Tu mejor marca" value={best === null ? 'mueve algún nodo' : sci(best, 3)} />
-          <Readout label="Joroba más alta / más baja" value={maxW / minW > 1e4 ? sci(maxW / minW, 2) : (maxW / minW).toFixed(2)} />
-          {reveal && <Readout label="Óptimo $2^{1-m}$ (raíces de $T_m$)" value={sci(opt, 3)} color="var(--viz-3)" emphasis />}
-          {reveal && <Readout label="Tu máximo / óptimo" value={ratioOpt.toFixed(3)} />}
+          <Readout label={tr("Con equiespaciados", "With equally spaced nodes")} value={sci(equiMax, 3)} />
+          <Readout label={tr("Tu mejor marca", "Your best result")} value={best === null ? tr("mueve algún nodo", "move a node") : sci(best, 3)} />
+          <Readout label={tr("Joroba más alta / más baja", "Tallest / shortest lobe")} value={maxW / minW > 1e4 ? sci(maxW / minW, 2) : (maxW / minW).toFixed(2)} />
+          {reveal && <Readout label={tr("Óptimo $2^{1-m}$ (raíces de $T_m$)", "Optimum $2^{1-m}$ (roots of $T_m$)")} value={sci(opt, 3)} color="var(--viz-3)" emphasis />}
+          {reveal && <Readout label={tr("Tu máximo / óptimo", "Your maximum / optimum")} value={ratioOpt.toFixed(3)} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -125,7 +127,7 @@ export default function DragTheNodes() {
         </>
       }
     >
-      <Plot x={[-1.08, 1.08]} y={[-0.16 * yTop, yTop]} equal={false} height={narrow ? 250 : 320} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 10, bottom: 8 }} ariaLabel="Valor absoluto del polinomio nodal con nodos arrastrables">
+      <Plot x={[-1.08, 1.08]} y={[-0.16 * yTop, yTop]} equal={false} height={narrow ? 250 : 320} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 10, bottom: 8 }} ariaLabel={tr("Valor absoluto del polinomio nodal con nodos arrastrables", "Absolute value of the nodal polynomial with draggable nodes")}>
         <Segment from={[-1.08, 0]} to={[1.08, 0]} color="var(--viz-axis)" width={1.25} />
         {[-1, -0.5, 0, 0.5, 1].map((v) => (
           <g key={v}>
@@ -168,7 +170,7 @@ export default function DragTheNodes() {
             snap={0.01}
             color="var(--viz-1)"
             r={6.5}
-            name={`nodo ${j + 1}`}
+            name={`${tr('nodo', 'node')} ${j + 1}`}
           />
         ))}
       </Plot>
@@ -176,8 +178,8 @@ export default function DragTheNodes() {
         <Legend
           items={[
             { label: '$|\\omega(x)| = \\prod_j |x - x_j|$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'joroba más alta', color: 'var(--viz-8)', kind: 'dot' },
-            ...(reveal ? [{ label: 'raíces de $T_m$ y nivel $2^{1-m}$', color: 'var(--viz-3)', kind: 'dash' as const }] : []),
+            { label: tr("joroba más alta", "tallest lobe"), color: 'var(--viz-8)', kind: 'dot' },
+            ...(reveal ? [{ label: tr("raíces de $T_m$ y nivel $2^{1-m}$", "roots of $T_m$ and level $2^{1-m}$"), color: 'var(--viz-3)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

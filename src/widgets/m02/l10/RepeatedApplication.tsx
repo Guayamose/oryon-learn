@@ -22,6 +22,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { mv, unit, num, tn, px, useNarrow } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 4 de m02-l10: aplicar A una y otra vez.
@@ -78,7 +80,9 @@ function NumberedDots({ pts, upto }: { pts: Vec2[]; upto: number }) {
   );
 }
 
-export default function RepeatedApplication() {
+export default function RepeatedApplication({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [r, setR] = useState(0.8);
   const [x0, setX0] = useState<Vec2>(unit([-0.35, 1]));
   const stepper = useStepper(K + 1, { interval: 420, startAtEnd: true });
@@ -125,16 +129,17 @@ export default function RepeatedApplication() {
   const tex = `\\mat{A} = \\begin{bmatrix} ${tn(A[0][0])} & ${tn(A[0][1])} \\\\ ${tn(A[1][0])} & ${tn(A[1][1])} \\end{bmatrix}`;
   const status =
     absr >= 0.995
-      ? { tone: 'warn' as const, text: '$|\\lambda_2| = |\\lambda_1|$: ninguna dirección domina y los iterados no convergen.' }
+      ? { tone: 'warn' as const, text: english ? '$|\\lambda_2| = |\\lambda_1|$: no direction dominates and the iterates do not converge.' : '$|\\lambda_2| = |\\lambda_1|$: ninguna dirección domina y los iterados no convergen.' }
       : Math.abs(c1) < 1e-3
-        ? { tone: 'warn' as const, text: '$\\vb{x}_0$ está sobre la recta de $\\vb{v}_2$: sin componente en $\\vb{v}_1$ no hay nada que amplificar.' }
+        ? { tone: 'warn' as const, text: english ? '$\\vb{x}_0$ is on the line of $\\vb{v}_2$: without a component along $\\vb{v}_1$ there is nothing to amplify.' : '$\\vb{x}_0$ está sobre la recta de $\\vb{v}_2$: sin componente en $\\vb{v}_1$ no hay nada que amplificar.' }
         : r < 0
-          ? { tone: 'info' as const, text: '$\\lambda_2 < 0$: la componente en $\\vb{v}_2$ cambia de signo en cada paso y los iterados saltan de un lado a otro de $\\vb{v}_1$.' }
+          ? { tone: 'info' as const, text: english ? '$\\lambda_2 < 0$: the component along $\\vb{v}_2$ changes sign at each step and iterates jump across $\\vb{v}_1$.' : '$\\lambda_2 < 0$: la componente en $\\vb{v}_2$ cambia de signo en cada paso y los iterados saltan de un lado a otro de $\\vb{v}_1$.' }
           : null;
 
   const R = 1.55;
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={() => {
         setR(0.8);
@@ -142,7 +147,7 @@ export default function RepeatedApplication() {
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Pulsa reproducir. Arrastra $\vb{x}_0$ y cambia $\lambda_2/\lambda_1$: la pendiente de la gráfica es $\log|\lambda_2/\lambda_1|$."
+      hint={english ? 'Press play. Drag $\\vb{x}_0$ and change $\\lambda_2/\\lambda_1$: the graph slope is $\\log|\\lambda_2/\\lambda_1|$.' : 'Pulsa reproducir. Arrastra $\\vb{x}_0$ y cambia $\\lambda_2/\\lambda_1$: la pendiente de la gráfica es $\\log|\\lambda_2/\\lambda_1|$.'}
       controls={
         <>
           <Slider label="$\lambda_2 / \lambda_1$" value={r} min={-1} max={1} step={0.01} onChange={(v) => setR(v)} format={(v) => num(v, 2)} color={C2} />
@@ -152,11 +157,11 @@ export default function RepeatedApplication() {
       }
       readouts={
         <>
-          <Readout label="Iteración $k$" value={String(k)} />
-          <Readout label="Ángulo de $\vb{x}_k$ a la recta de $\vb{v}_1$" value={`${num((Math.asin(Math.min(1, errs[k])) * 180) / Math.PI, 2)}°`} emphasis />
+          <Readout label={english ? 'Iteration $k$' : 'Iteración $k$'} value={String(k)} />
+          <Readout label={english ? 'Angle from $\\vb{x}_k$ to the line of $\\vb{v}_1$' : 'Ángulo de $\\vb{x}_k$ a la recta de $\\vb{v}_1$'} value={`${num((Math.asin(Math.min(1, errs[k])) * 180) / Math.PI, 2)}°`} emphasis />
           <Readout label="$|\lambda_2/\lambda_1|^k$" value={absr ** k < 1e-3 && absr ** k > 0 ? (absr ** k).toExponential(1).replace('-', '−') : num(absr ** k, 3)} />
-          <Readout label="$\|\mat{A}\vb{x}_k\|$ (tiende a $|\lambda_1| = 1$)" value={num(iters.norms[Math.min(k, K - 1)], 4)} />
-          <Readout label="Pasos para un error $10^{-6}$" value={needed === null ? (absr === 0 ? '1' : '∞') : `≈ ${needed}`} />
+          <Readout label={english ? '$\\|\\mat{A}\\vb{x}_k\\|$ (tends to $|\\lambda_1| = 1$)' : '$\\|\\mat{A}\\vb{x}_k\\|$ (tiende a $|\\lambda_1| = 1$)'} value={num(iters.norms[Math.min(k, K - 1)], 4)} />
+          <Readout label={english ? 'Steps for error $10^{-6}$' : 'Pasos para un error $10^{-6}$'} value={needed === null ? (absr === 0 ? '1' : '∞') : `≈ ${needed}`} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -167,7 +172,7 @@ export default function RepeatedApplication() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.9fr) minmax(0, 1.1fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-        <Plot x={[-R, R]} y={[-R, R]} ticks={false} grid={false} ariaLabel="Iterados normalizados en el círculo unidad">
+        <Plot x={[-R, R]} y={[-R, R]} ticks={false} grid={false} ariaLabel={english ? 'Normalized iterates on the unit circle' : 'Iterados normalizados en el círculo unidad'}>
           <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.25} />
           <InfiniteLine point={[0, 0]} direction={V1} color={C1} width={2.25} opacity={0.55} />
           <InfiniteLine point={[0, 0]} direction={V2} color={C2} width={2.25} opacity={0.55} dashed />
@@ -185,7 +190,7 @@ export default function RepeatedApplication() {
             r={6.5}
             label="\vb{x}_0"
             labelOffset={x0[0] >= 0 ? [10, 4] : [-30, 4]}
-            name="vector inicial x0"
+            name={english ? 'initial vector x0' : 'vector inicial x0'}
           />
         </Plot>
         </div>
@@ -194,20 +199,20 @@ export default function RepeatedApplication() {
             height={narrow ? 210 : 250}
             marker={k}
             series={[
-              { name: 'sen ∠(xₖ, v₁) medido', points: errPts, color: IT },
-              { name: 'predicción |c₂/c₁| sen∠(v₁,v₂) |r|ᵏ', points: theory, color: 'var(--ink-2)', dashed: true },
+              { name: english ? 'measured sin ∠(xₖ, v₁)' : 'sen ∠(xₖ, v₁) medido', points: errPts, color: IT },
+              { name: english ? 'prediction |c₂/c₁| sin∠(v₁,v₂) |r|ᵏ' : 'predicción |c₂/c₁| sen∠(v₁,v₂) |r|ᵏ', points: theory, color: 'var(--ink-2)', dashed: true },
             ]}
-            x={{ label: 'iteración k', domain: [0, K] }}
-            y={{ label: 'sen ∠(xₖ, v₁)', log: true, domain: [floor, 2] }}
+            x={{ label: english ? 'iteration k' : 'iteración k', domain: [0, K] }}
+            y={{ label: english ? 'sin ∠(xₖ, v₁)' : 'sen ∠(xₖ, v₁)', log: true, domain: [floor, 2] }}
           />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'recta de $\\vb{v}_1$, $\\lambda_1 = 1$', color: C1, kind: 'line' },
-            { label: `recta de $\\vb{v}_2$, $\\lambda_2 = ${tn(r)}$`, color: C2, kind: 'dash' },
-            { label: 'iterados $\\vb{x}_k$', color: IT, kind: 'dot' },
+            { label: english ? 'line of $\\vb{v}_1$, $\\lambda_1 = 1$' : 'recta de $\\vb{v}_1$, $\\lambda_1 = 1$', color: C1, kind: 'line' },
+            { label: `${english ? 'line of' : 'recta de'} $\\vb{v}_2$, $\\lambda_2 = ${tn(r)}$`, color: C2, kind: 'dash' },
+            { label: english ? 'iterates $\\vb{x}_k$' : 'iterados $\\vb{x}_k$', color: IT, kind: 'dot' },
           ]}
         />
       </div>

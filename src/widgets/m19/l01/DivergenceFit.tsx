@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Slider, Segmented, Readout, Legend, Player, useStepper, num } from '@/widgets/kit';
 
@@ -92,7 +94,9 @@ function trajectory(objective: Objective, initialMean: number): State[] {
 }
 
 /** Compara el ajuste de una gaussiana a una mezcla bimodal por cuatro objetivos. */
-export default function DivergenceFit() {
+export default function DivergenceFit({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [objective, setObjective] = useState<Objective>('forward');
   const [initialMean, setInitialMean] = useState(1.8);
   const stepper = useStepper(121, { interval: 90, startAtEnd: true });
@@ -101,43 +105,42 @@ export default function DivergenceFit() {
   const sigma = Math.exp(current.logSigma);
   const resetTrace = () => { stepper.setPlaying(false); stepper.setStep(0); };
   return (
-    <Widget
-      hint="Cambia la divergencia y reproduce el descenso. Varía la media inicial para explorar mínimos locales."
+    <Widget locale={locale}
+      hint={tr("Cambia la divergencia y reproduce el descenso. Varía la media inicial para explorar mínimos locales.")}
       layout="bottom"
       onReset={() => { setObjective('forward'); setInitialMean(1.8); stepper.setPlaying(false); stepper.setStep(120); }}
       controls={
         <>
-          <Segmented label="Objetivo" value={objective} onChange={(v) => { setObjective(v); resetTrace(); }} options={[
-            { value: 'forward', label: 'KL directa' },
-            { value: 'reverse', label: 'KL inversa' },
+          <Segmented label={tr("Objetivo")} value={objective} onChange={(v) => { setObjective(v); resetTrace(); }} options={[
+            { value: 'forward', label: tr("KL directa") },
+            { value: 'reverse', label: tr("KL inversa") },
             { value: 'js', label: 'JS' },
             { value: 'w1', label: 'W₁' },
           ]} />
-          <Slider label="Media inicial de q" min={-3} max={3} step={0.1} value={initialMean} onChange={(v) => { setInitialMean(v); resetTrace(); }} />
+          <Slider label={tr("Media inicial de q")} min={-3} max={3} step={0.1} value={initialMean} onChange={(v) => { setInitialMean(v); resetTrace(); }} />
         </>
       }
       readouts={
         <>
-          <Readout label="Media de q" value={num(current.mean, 2)} />
-          <Readout label="Desviación de q" value={num(sigma, 2)} />
-          <Readout label="Objetivo aproximado" value={num(current.loss, 3)} emphasis />
+          <Readout label={tr("Media de q")} value={num(current.mean, 2)} />
+          <Readout label={tr("Desviación de q")} value={num(sigma, 2)} />
+          <Readout label={tr("Objetivo aproximado")} value={num(current.loss, 3)} emphasis />
         </>
       }
     >
       <Legend items={[
-        { label: 'Datos p', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'Gaussiana q', color: 'var(--viz-2)', kind: 'line' },
+        { label: tr("Datos p"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("Gaussiana q"), color: 'var(--viz-2)', kind: 'line' },
       ]} />
-      <Plot x={[-7, 7]} y={[0, 0.85]} equal={false} height={260} xLabel="x" yLabel="densidad" ariaLabel="Densidad bimodal de los datos y gaussiana ajustada">
+      <Plot x={[-7, 7]} y={[0, 0.85]} equal={false} height={260} xLabel="x" yLabel={tr("densidad")} ariaLabel={tr("Densidad bimodal de los datos y gaussiana ajustada")}>
         <FunctionGraph f={target} color="var(--viz-1)" width={2.5} />
         <FunctionGraph f={(x) => gaussian(x, current.mean, sigma)} color="var(--viz-2)" width={2.5} />
       </Plot>
       <div style={{ marginTop: '0.9rem' }}>
-        <Player stepper={stepper} label={(step) => `Paso ${step} / 120`} />
+        <Player locale={locale} stepper={stepper} label={(step) => `${en ? "Step " : "Paso "}${step} / 120`} />
       </div>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0 0' }}>
-        p es una mezcla equiprobable de gaussianas con medias −3 y 3 y desviación 0.55. El descenso usa cuadratura numérica: su resultado depende de la inicialización y no certifica un óptimo global.
-      </p>
+        {"\n        "}{tr("p es una mezcla equiprobable de gaussianas con medias −3 y 3 y desviación 0.55. El descenso usa cuadratura numérica: su resultado depende de la inicialización y no certifica un óptimo global.")}{"\n      "}</p>
     </Widget>
   );
 }

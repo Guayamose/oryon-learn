@@ -25,7 +25,8 @@ const T0_RANGE: Record<ModelKey, [number, number]> = {
   exponential: [0.1, 6],
 };
 
-export default function TrinityGeometry() {
+export default function TrinityGeometry({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mk, setMk] = useState<ModelKey>('poisson');
   const [n, setN] = useState(10);
@@ -156,41 +157,41 @@ export default function TrinityGeometry() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra sobre la gráfica (o usa el deslizador) para mover $\theta_0$. Sube $n$ y mira cómo las tres alturas se igualan."
+      hint={en ? "Drag on the graph (or use the slider) to move $\\theta_0$. Increase $n$ and watch the three heights converge." : "Arrastra sobre la gráfica (o usa el deslizador) para mover $\\theta_0$. Sube $n$ y mira cómo las tres alturas se igualan."}
       controls={
         <>
           <Select
-            label="Modelo"
+            label={en ? "Model" : "Modelo"}
             value={mk}
-            options={(Object.keys(MODELS) as ModelKey[]).map((k) => ({ value: k, label: MODELS[k].label }))}
+            options={(Object.keys(MODELS) as ModelKey[]).map((k) => ({ value: k, label: en && k === 'exponential' ? 'Exponential' : MODELS[k].label }))}
             onChange={(k) => {
               setMk(k);
               setMle(MODELS[k].mle0);
               setT0(MODELS[k].theta00);
             }}
           />
-          <Slider label="Tamaño muestral $n$" value={n} min={1} max={100} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label={`EMV observado $\\hat{${M.sym}}$`} value={mle} min={M.mleLo} max={M.mleHi} step={0.01} onChange={setMle} format={(v) => f2(v, 2)} color={C_LR} />
-          <Slider label={`Valor nulo $${M.sym}_0$`} value={t0} min={t0Range[0]} max={t0Range[1]} step={0.01} onChange={setT0} format={(v) => f2(v, 2)} />
-          <Toggle label={M.g ? `Parametrizar por $${M.symLog}$` : 'Sin reparametrización (la normal ya es cuadrática)'} checked={useLog} onChange={setLogScale} disabled={!M.g} color={C_W} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={n} min={1} max={100} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? `Observed MLE $\\hat{${M.sym}}$` : `EMV observado $\\hat{${M.sym}}$`} value={mle} min={M.mleLo} max={M.mleHi} step={0.01} onChange={setMle} format={(v) => f2(v, 2)} color={C_LR} />
+          <Slider label={en ? `Null value $${M.sym}_0$` : `Valor nulo $${M.sym}_0$`} value={t0} min={t0Range[0]} max={t0Range[1]} step={0.01} onChange={setT0} format={(v) => f2(v, 2)} />
+          <Toggle label={M.g ? (en ? `Parameterize by $${M.symLog}$` : `Parametrizar por $${M.symLog}$`) : (en ? 'No reparameterization (the normal is already quadratic)' : 'Sin reparametrización (la normal ya es cuadrática)')} checked={useLog} onChange={setLogScale} disabled={!M.g} color={C_W} />
         </>
       }
       readouts={
         <>
-          <Readout label="Razón de verosimilitudes" value={`${f2(st.lr, 3)}`} color={C_LR} emphasis />
+          <Readout label={en ? "Likelihood ratio" : "Razón de verosimilitudes"} value={`${f2(st.lr, 3)}`} color={C_LR} emphasis />
           <Readout label="Wald" value={`${f2(st.wald, 3)}`} color={C_W} emphasis />
           <Readout label="Score" value={`${f2(st.score, 3)}`} color={C_S} emphasis />
-          <Readout label="Información $n I(\hat\theta)$ | $n I(\theta_0)$" value={`${f2(n * M.info(mle), 2)} | ${f2(n * M.info(t0), 2)}`} />
+          <Readout label={en ? "Information $n I(\\hat\\theta)$ | $n I(\\theta_0)$" : "Información $n I(\\hat\\theta)$ | $n I(\\theta_0)$"} value={`${f2(n * M.info(mle), 2)} | ${f2(n * M.info(t0), 2)}`} />
           <Callout tone={disagree ? 'warn' : spread < 0.05 * Math.max(1, st.lr) ? 'good' : 'info'}>
             <RichText
               text={
                 mk === 'normal'
-                  ? 'La log-verosimilitud es exactamente una parábola: las tres medidas coinciden para cualquier $n$.'
+                  ? (en ? 'The log-likelihood is exactly a parabola: all three measures agree for any $n$.' : 'La log-verosimilitud es exactamente una parábola: las tres medidas coinciden para cualquier $n$.')
                   : disagree
-                    ? 'Al 5 % los tres tests no se ponen de acuerdo: depende de cuál elijas. Sube $n$ o acerca $\\theta_0$.'
+                    ? (en ? 'At 5% the three tests disagree: the result depends on your choice. Increase $n$ or move $\\theta_0$ closer.' : 'Al 5 % los tres tests no se ponen de acuerdo: depende de cuál elijas. Sube $n$ o acerca $\\theta_0$.')
                     : spread < 0.05 * Math.max(1, st.lr)
-                      ? 'Las tres alturas casi coinciden: la curva es casi cuadrática en esta zona.'
-                      : 'Mismo veredicto, distintos valores: la curva no es una parábola.'
+                      ? (en ? 'The three heights nearly agree: the curve is nearly quadratic here.' : 'Las tres alturas casi coinciden: la curva es casi cuadrática en esta zona.')
+                      : (en ? 'Same verdict, different values: the curve is not a parabola.' : 'Mismo veredicto, distintos valores: la curva no es una parábola.')
               }
             />
           </Callout>
@@ -198,7 +199,7 @@ export default function TrinityGeometry() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Log-verosimilitud relativa $\\ell - \\ell_{\\max}$ frente a $${symX}$, con $n = ${n}$: cada estadístico es el doble de una altura`} />
+        <RichText text={en ? `Relative log-likelihood $\\ell - \\ell_{\\max}$ versus $${symX}$, with $n = ${n}$: each statistic is twice a height` : `Log-verosimilitud relativa $\\ell - \\ell_{\\max}$ frente a $${symX}$, con $n = ${n}$: cada estadístico es el doble de una altura`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -210,7 +211,7 @@ export default function TrinityGeometry() {
           xTicks={linearTicks(win[0], win[1], narrow ? 4 : 7)}
           yTicks={linearTicks(yBot, yTop, 5)}
           xLabel={useLog ? (M.sym === 'p' ? 'logit p' : 'log λ') : M.sym === '\\mu' ? 'μ' : M.sym === 'p' ? 'p' : 'λ'}
-          ariaLabel="Log-verosimilitud relativa con las parábolas de Wald y score y las tres alturas que definen los estadísticos"
+          ariaLabel={en ? "Relative log-likelihood with Wald and score parabolas and the three heights defining the statistics" : "Log-verosimilitud relativa con las parábolas de Wald y score y las tres alturas que definen los estadísticos"}
           svgProps={{
             style: { display: 'block', maxWidth: '100%', touchAction: 'pan-y', cursor: 'ew-resize' },
             onPointerDown: (e: React.PointerEvent<SVGSVGElement>) => {
@@ -227,7 +228,7 @@ export default function TrinityGeometry() {
           overlay={
             <g>
               <SvgText x={w - m.r - 4} y={sy(-CRIT / 2) + 13} anchor="end" color="var(--ink-2)" size={10.5} weight={500}>
-                −1.92: frontera del 5 % (RV)
+                {en ? '−1.92: 5% boundary (LR)' : '−1.92: frontera del 5 % (RV)'}
               </SvgText>
             </g>
           }
@@ -261,7 +262,7 @@ export default function TrinityGeometry() {
           <circle cx={sx(xHat)} cy={sy(0)} r={5} fill={C_LR} stroke="var(--viz-surface)" strokeWidth={1.5} />
           <circle cx={sx(x0)} cy={sy(r0)} r={7} fill="var(--ink)" stroke="var(--viz-surface)" strokeWidth={2} />
           <SvgText x={sx(xHat)} y={sy(0) - 9} anchor="middle" color={C_LR}>
-            EMV
+            {en ? 'MLE' : 'EMV'}
           </SvgText>
           <SvgText x={sx(x0) + (x0 < xHat ? -10 : 10)} y={sy(r0) + 16} anchor={x0 < xHat ? 'end' : 'start'} color="var(--ink)">
             θ₀
@@ -271,17 +272,17 @@ export default function TrinityGeometry() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'log-verosimilitud; altura = RV/2', color: C_LR, kind: 'line' },
-            { label: 'parábola de Wald (curvatura en el EMV); altura = W/2', color: C_W, kind: 'dash' },
-            { label: 'parábola score (pendiente y curvatura en θ₀); altura = S/2', color: C_S, kind: 'dash' },
+            { label: en ? 'log-likelihood; height = LR/2' : 'log-verosimilitud; altura = RV/2', color: C_LR, kind: 'line' },
+            { label: en ? 'Wald parabola (curvature at MLE); height = W/2' : 'parábola de Wald (curvatura en el EMV); altura = W/2', color: C_W, kind: 'dash' },
+            { label: en ? 'score parabola (slope and curvature at θ₀); height = S/2' : 'parábola score (pendiente y curvatura en θ₀); altura = S/2', color: C_S, kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.4rem', minWidth: 0 }}>
         <div style={{ ...panelTitle, marginBottom: '0.15rem' }}>
-          <RichText text="Los tres estadísticos frente al valor crítico $\chi^2_{1;\,0.95} = 3.84$ (raya vertical)" />
+          <RichText text={en ? "The three statistics against critical value $\\chi^2_{1;\\,0.95} = 3.84$ (vertical line)" : "Los tres estadísticos frente al valor crítico $\\chi^2_{1;\\,0.95} = 3.84$ (raya vertical)"} />
         </div>
-        {bar('Razón de ver.', st.lr, C_LR, pv.lr)}
+        {bar(en ? 'Likelihood ratio' : 'Razón de ver.', st.lr, C_LR, pv.lr)}
         {bar('Wald', st.wald, C_W, pv.wald)}
         {bar('Score', st.score, C_S, pv.score)}
       </div>

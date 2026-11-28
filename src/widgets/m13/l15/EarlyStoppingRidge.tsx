@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -54,7 +56,10 @@ const loss = (x: number, y: number) => {
   return 0.5 * (MU[0] * a * a + MU[1] * b * b);
 };
 
-export default function EarlyStoppingRidge() {
+export default function EarlyStoppingRidge({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [logt, setLogt] = useState(1.5);
   const [eta, setEta] = useState(0.5);
   const narrow = useNarrow();
@@ -93,29 +98,29 @@ export default function EarlyStoppingRidge() {
   const overshoot = eta * MU[0] > 1;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setLogt(1.5);
         setEta(0.5);
       }}
-      hint="Mueve $t$ y compara los dos puntos y las dos curvas de filtro. Después sube $\eta$ por encima de 1."
+      hint={tr("Mueve $t$ y compara los dos puntos y las dos curvas de filtro. Después sube $\\eta$ por encima de 1.", "Move $t$ and compare both points and the two filter curves. Then increase $\\eta$ above 1.")}
       controls={
         <>
-          <Slider label="Iteraciones $t$ (escala log.)" value={logt} min={0} max={4} step={0.02} onChange={setLogt} format={() => String(t)} />
-          <Slider label="Paso $\eta$ (con $\mu_1 = 1$)" value={eta} min={0.05} max={1.95} step={0.05} onChange={setEta} format={(v) => num(v, 2)} />
+          <Slider label={tr("Iteraciones $t$ (escala log.)", "Iterations $t$ (log scale)")} value={logt} min={0} max={4} step={0.02} onChange={setLogt} format={() => String(t)} />
+          <Slider label={tr("Paso $\\eta$ (con $\\mu_1 = 1$)", "Step $\\eta$ (with $\\mu_1 = 1$)")} value={eta} min={0.05} max={1.95} step={0.05} onChange={setEta} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
           <Readout label="$\lambda = 1/(\eta t)$" value={lam < 0.01 ? lam.toExponential(2).replace('-', '−') : num(lam, 3)} />
-          <Readout label="Filtro en $\mu_1 = 1$: GD / ridge" value={`${num(gGD(MU[0], eta, t), 3)} / ${num(gR(MU[0], lam), 3)}`} />
-          <Readout label="Filtro en $\mu_2 = 0.02$: GD / ridge" value={`${num(gGD(MU[1], eta, t), 3)} / ${num(gR(MU[1], lam), 3)}`} />
-          <Readout label="$\|\vb{w}_t - \vb{w}_\lambda\|$ (con $\|\hat{\vb{w}}_{\mathrm{MC}}\| = 2$)" value={num(gap, 3)} emphasis />
-          <Readout label="$\max_\mu$ filtro GD / filtro ridge" value={num(maxRatio, 3)} />
+          <Readout label={tr("Filtro en $\\mu_1 = 1$: GD / ridge", "Filter at $\\mu_1 = 1$: GD / ridge")} value={`${num(gGD(MU[0], eta, t), 3)} / ${num(gR(MU[0], lam), 3)}`} />
+          <Readout label={tr("Filtro en $\\mu_2 = 0.02$: GD / ridge", "Filter at $\\mu_2 = 0.02$: GD / ridge")} value={`${num(gGD(MU[1], eta, t), 3)} / ${num(gR(MU[1], lam), 3)}`} />
+          <Readout label={tr("$\\|\\vb{w}_t - \\vb{w}_\\lambda\\|$ (con $\\|\\hat{\\vb{w}}_{\\mathrm{MC}}\\| = 2$)", "$\\|\\vb{w}_t - \\vb{w}_\\lambda\\|$ (with $\\|\\hat{\\vb{w}}_{\\mathrm{MC}}\\| = 2$)")} value={num(gap, 3)} emphasis />
+          <Readout label={tr("$\\max_\\mu$ filtro GD / filtro ridge", "$\\max_\\mu$ GD filter / ridge filter")} value={num(maxRatio, 3)} />
           {overshoot && (
             <Callout tone="warn">
-              <RichText text="Con $\eta\mu_1 > 1$ el factor $1 - \eta\mu_1$ es negativo: en esa dirección GD oscila alrededor de la solución y su filtro pasa de 1. Ridge nunca lo hace." />
+              <RichText text={tr("Con $\\eta\\mu_1 > 1$ el factor $1 - \\eta\\mu_1$ es negativo: en esa dirección GD oscila alrededor de la solución y su filtro pasa de 1. Ridge nunca lo hace.", "With $\\eta\\mu_1 > 1$ the factor $1 - \\eta\\mu_1$ is negative: in that direction GD oscillates around the solution and its filter exceeds 1. Ridge never does.")} />
             </Callout>
           )}
         </>
@@ -132,12 +137,12 @@ export default function EarlyStoppingRidge() {
               { name: `ridge: $\\mu/(\\mu + \\lambda)$`, points: filters.rd, color: C_RIDGE },
               { name: `flujo: $1 - e^{-\\eta\\mu t}$`, points: filters.gf, color: C_GF, dashed: true },
             ]}
-            x={{ label: 'autovalor μ de Σ̂', log: true, domain: [1e-3, 1] }}
-            y={{ label: 'filtro', domain: [0, eta * MU[0] > 1 ? 1.6 : 1.05] }}
+            x={{ label: tr("autovalor μ de Σ̂", "eigenvalue μ of Σ̂"), log: true, domain: [1e-3, 1] }}
+            y={{ label: tr("filtro", "filter"), domain: [0, eta * MU[0] > 1 ? 1.6 : 1.05] }}
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-0.4, 2.2]} y={[-0.4, 1.8]} ariaLabel="Caminos de GD y de ridge en el plano de pesos">
+          <Plot x={[-0.4, 2.2]} y={[-0.4, 1.8]} ariaLabel={tr("Caminos de GD y de ridge en el plano de pesos", "GD and ridge paths in the weight plane")}>
             <Contours f={loss} levels={[0.002, 0.008, 0.02, 0.05, 0.12, 0.3, 0.6]} color="var(--ink-3)" width={0.8} />
             <InfiniteLine point={WLS} direction={V2v} color="var(--ink-3)" width={0.8} dashed opacity={0.5} />
             <Curve points={paths.rd} color={C_RIDGE} width={2.25} />
@@ -151,9 +156,9 @@ export default function EarlyStoppingRidge() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'camino de GD y $\\vb{w}_t$', color: C_GD, kind: 'dash' },
-            { label: 'camino de ridge y $\\vb{w}_{\\lambda}$, $\\lambda = 1/(\\eta t)$', color: C_RIDGE, kind: 'line' },
-            { label: 'curvas de nivel de $\\hat{R}$', color: 'var(--ink-3)', kind: 'line' },
+            { label: tr("camino de GD y $\\vb{w}_t$", "GD path and $\\vb{w}_t$"), color: C_GD, kind: 'dash' },
+            { label: tr("camino de ridge y $\\vb{w}_{\\lambda}$, $\\lambda = 1/(\\eta t)$", "ridge path and $\\vb{w}_{\\lambda}$, $\\lambda = 1/(\\eta t)$"), color: C_RIDGE, kind: 'line' },
+            { label: tr("curvas de nivel de $\\hat{R}$", "level curves of $\\hat{R}$"), color: 'var(--ink-3)', kind: 'line' },
           ]}
         />
       </div>

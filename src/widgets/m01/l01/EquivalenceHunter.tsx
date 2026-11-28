@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Select, Button, Readout, Callout, RichText, ControlGroup, Tex } from '@/widgets/kit';
 import { P, parse, tex, show, evalF, varsOf, valuations, getAt, setAt, eq, fmtVal, needParens, RULES, TEXSYM, texVar, C_TRUE, C_FALSE, C_BAD, MATH_FONT, type F, type Rule } from './lib';
@@ -53,7 +55,8 @@ function firstDiff(f: F, g: F): Record<string, boolean> | null {
   return valuations(vs).find((v) => evalF(f, v) !== evalF(g, v)) ?? null;
 }
 
-export default function EquivalenceHunter() {
+export default function EquivalenceHunter({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [ch, setCh] = useState<ChKey>('negimp');
   const [hist, setHist] = useState<Step[]>(() => initialHistory('negimp'));
   const [sel, setSel] = useState('');
@@ -129,7 +132,7 @@ export default function EquivalenceHunter() {
         key={path}
         role="button"
         tabIndex={0}
-        aria-label={`Seleccionar ${show(f)}`}
+        aria-label={`${en ? 'Select' : 'Seleccionar'} ${show(f)}`}
         aria-pressed={active}
         onClick={(e) => {
           e.stopPropagation();
@@ -173,14 +176,14 @@ export default function EquivalenceHunter() {
   const thStyle = { padding: '0.25rem 0.45rem', fontWeight: 600, color: 'var(--ink-2)', borderBottom: '1px solid var(--line-strong)', textAlign: 'center' as const };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Toca una subfórmula de $\psi$ y aplica una regla. Las filas rojas son valoraciones en las que $\varphi$ y $\psi$ ya no coinciden."
+      hint={tr("Toca una subfórmula de $\\psi$ y aplica una regla. Las filas rojas son valoraciones en las que $\\varphi$ y $\\psi$ ya no coinciden.")}
       controls={
         <>
-          <Select label="Reto" value={ch} options={(Object.keys(CH) as ChKey[]).map((k) => ({ value: k, label: CH[k].label }))} onChange={choose} />
+          <Select label={tr("Reto")} value={ch} options={(Object.keys(CH) as ChKey[]).map((k) => ({ value: k, label: tr(CH[k].label) }))} onChange={choose} />
           {ch === 'free' && (
-            <ControlGroup title="Fórmula de partida $\varphi$">
+            <ControlGroup title={tr("Fórmula de partida $\\varphi$")}>
               <input
                 value={freeSrc}
                 onChange={(e) => {
@@ -193,17 +196,17 @@ export default function EquivalenceHunter() {
                   }
                 }}
                 spellCheck={false}
-                aria-label="Fórmula de partida"
+                aria-label={tr("Fórmula de partida")}
                 style={{ width: '100%', boxSizing: 'border-box', font: `1rem ${MATH_FONT}`, padding: '0.35rem 0.5rem', borderRadius: 7, border: '1.5px solid var(--line-strong)', background: 'var(--surface)', color: 'var(--ink)' }}
               />
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>Hasta 5 variables. Admite ~ &amp; | -&gt;.</span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>{""}{tr("Hasta 5 variables. Admite ~ & | ->.")}{""}</span>
             </ControlGroup>
           )}
-          <ControlGroup title="Reglas aplicables">
+          <ControlGroup title={tr("Reglas aplicables")}>
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', overflowX: 'auto', overflowY: 'hidden' }}>
-              <RichText text={`a la subfórmula $${tex(selF)}$`} />
+              <RichText text={`${en ? 'to subformula' : 'a la subfórmula'} $${tex(selF)}$`} />
             </div>
-            {applicable.length === 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>Ninguna regla encaja con esta subfórmula: selecciona otra.</span>}
+            {applicable.length === 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>{""}{tr("Ninguna regla encaja con esta subfórmula: selecciona otra.")}{""}</span>}
             <div style={{ display: 'grid', gap: '0.3rem' }}>
               {applicable.map((r) => (
                 <button
@@ -212,7 +215,7 @@ export default function EquivalenceHunter() {
                   onClick={() => apply(r)}
                   style={{ textAlign: 'left', display: 'grid', gap: '0.1rem', padding: '0.35rem 0.5rem', borderRadius: 7, border: '1px solid var(--line-strong)', background: 'var(--surface-2)', color: 'var(--ink)', cursor: 'pointer', minWidth: 0 }}
                 >
-                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 650 }}>{r.name}</span>
+                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 650 }}>{tr(r.name)}</span>
                   <span style={{ fontSize: '0.78rem', color: 'var(--ink-2)', overflowX: 'auto', overflowY: 'hidden' }}>
                     <Tex>{r.tex}</Tex>
                   </span>
@@ -222,26 +225,25 @@ export default function EquivalenceHunter() {
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={undo} disabled={hist.length <= 1}>
-              Deshacer
-            </Button>
+              {""}{tr("Deshacer")}{"\n            "}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos" value={`${hist.length - 1}${badSteps.length ? ` (${badSteps.length} sin ser ley)` : ''}`} />
-          <Readout label="Filas en que difieren" value={allRowsDiff === null ? 'demasiadas variables' : `${allRowsDiff} de ${2 ** vars.length}`} emphasis={!equivalent} />
-          <Readout label="¿$\varphi \equiv \psi$?" value={equivalent ? 'sí' : 'no'} color={equivalent ? C_TRUE : C_BAD} />
-          {!equivalent && diffRows[0] && <Readout label="Contraejemplo" value={fmtVal(vars, diffRows[0])} />}
+          <Readout label={tr("Pasos")} value={`${hist.length - 1}${badSteps.length ? ` (${badSteps.length} ${en ? 'not laws' : 'sin ser ley'})` : ''}`} />
+          <Readout label={tr("Filas en que difieren")} value={allRowsDiff === null ? tr("demasiadas variables") : `${allRowsDiff} ${en ? 'of' : 'de'} ${2 ** vars.length}`} emphasis={!equivalent} />
+          <Readout label={tr("¿$\\varphi \\equiv \\psi$?")} value={equivalent ? 'sí' : 'no'} color={equivalent ? C_TRUE : C_BAD} />
+          {!equivalent && diffRows[0] && <Readout label={tr("Contraejemplo")} value={fmtVal(vars, diffRows[0])} />}
           {reached && (
             <Callout tone={badSteps.length ? 'warn' : 'good'}>
-              <RichText text={badSteps.length ? 'Has llegado a la forma pedida, pero algún paso no era una ley: la cadena no demuestra nada.' : `Objetivo alcanzado en ${hist.length - 1} pasos, todos leyes: es una demostración de $\\varphi \\equiv \\psi$.`} />
+              <RichText text={badSteps.length ? tr("Has llegado a la forma pedida, pero algún paso no era una ley: la cadena no demuestra nada.") : en ? `Target reached in ${hist.length - 1} steps, all laws: this proves $\\varphi \\equiv \\psi$.` : `Objetivo alcanzado en ${hist.length - 1} pasos, todos leyes: es una demostración de $\\varphi \\equiv \\psi$.`} />
             </Callout>
           )}
           {!reached && hist[hist.length - 1].witness && (
             <Callout tone="warn">
               <RichText
-                text={`«${hist[hist.length - 1].rule!.name}» no es una ley: con ${fmtVal(varsOf(hist[hist.length - 2].f, psi), hist[hist.length - 1].witness!)} la fórmula valía ${evalF(hist[hist.length - 2].f, hist[hist.length - 1].witness!) ? 1 : 0} antes del paso y ${evalF(psi, hist[hist.length - 1].witness!) ? 1 : 0} después.`}
+                text={`«${tr(hist[hist.length - 1].rule!.name)}» ${en ? 'is not a law: with' : 'no es una ley: con'} ${fmtVal(varsOf(hist[hist.length - 2].f, psi), hist[hist.length - 1].witness!)} ${en ? 'the formula was' : 'la fórmula valía'} ${evalF(hist[hist.length - 2].f, hist[hist.length - 1].witness!) ? 1 : 0} ${en ? 'before the step and' : 'antes del paso y'} ${evalF(psi, hist[hist.length - 1].witness!) ? 1 : 0} ${en ? 'afterward' : 'después'}.`}
               />
             </Callout>
           )}
@@ -249,7 +251,7 @@ export default function EquivalenceHunter() {
       }
     >
       <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginBottom: '0.5rem' }}>
-        <RichText text={C.intro} />
+        <RichText text={tr(C.intro)} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '0.35rem 0.6rem', alignItems: 'baseline', marginBottom: '0.6rem' }}>
         <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-3)' }}>
@@ -266,7 +268,7 @@ export default function EquivalenceHunter() {
         </span>
         {C.goal && (
           <>
-            <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-3)' }}>objetivo</span>
+            <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-3)' }}>{""}{tr("objetivo")}{""}</span>
             <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
               <Tex>{tex(C.goal)}</Tex>
               {reached && <span style={{ marginLeft: 8, color: 'var(--success-ink)', fontWeight: 700 }}>✓</span>}
@@ -291,7 +293,7 @@ export default function EquivalenceHunter() {
                 <th style={thStyle}>
                   <Tex>{'\\psi'}</Tex>
                 </th>
-                <th style={{ ...thStyle, width: 24 }} aria-label="¿Difieren?" />
+                <th style={{ ...thStyle, width: 24 }} aria-label={tr("¿Difieren?")} />
               </tr>
             </thead>
             <tbody>
@@ -316,18 +318,18 @@ export default function EquivalenceHunter() {
           </table>
         </div>
       ) : (
-        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-3)' }}>Con más de 5 variables la tabla no cabe: mira las lecturas.</div>
+        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-3)' }}>{""}{tr("Con más de 5 variables la tabla no cabe: mira las lecturas.")}{""}</div>
       )}
 
       <div style={{ marginTop: '0.7rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
-        <div style={{ fontWeight: 650, marginBottom: '0.2rem' }}>Cadena de reescrituras</div>
+        <div style={{ fontWeight: 650, marginBottom: '0.2rem' }}>{""}{tr("Cadena de reescrituras")}{""}</div>
         <ol style={{ margin: 0, paddingLeft: '1.3rem', display: 'grid', gap: '0.15rem' }}>
           {hist.map((s, i) => (
             <li key={i} style={{ color: s.witness ? C_BAD : 'var(--ink-2)' }}>
               <span style={{ fontSize: '0.95rem' }}>
                 <Tex>{tex(s.f)}</Tex>
               </span>
-              <span style={{ marginLeft: 6, fontSize: 'var(--text-xs)' }}>{s.rule ? `(${s.rule.name}${s.witness ? ': no es ley' : ''})` : '(partida)'}</span>
+              <span style={{ marginLeft: 6, fontSize: 'var(--text-xs)' }}>{s.rule ? `(${tr(s.rule.name)}${s.witness ? (en ? ': not a law' : ': no es ley') : ''})` : tr("(partida)")}</span>
             </li>
           ))}
         </ol>

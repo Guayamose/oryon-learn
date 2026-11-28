@@ -33,14 +33,15 @@ const INSTANCES: Record<InstKey, { label: string; make: () => { n: number; F: Cl
 
 const levelColor = (lvl: number) => (lvl === 0 ? 'var(--ink-3)' : VIZ([1, 3, 2, 7, 4, 6, 5][(lvl - 1) % 7]));
 
-export default function CdclReplay() {
+export default function CdclReplay({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [inst, setInst] = useState<InstKey>('php43');
   const [vsids, setVsids] = useState(true);
   const [restarts, setRestarts] = useState(false);
   const narrow = useNarrow();
 
   const { n, F } = useMemo(() => INSTANCES[inst].make(), [inst]);
-  const events = useMemo(() => cdclReplay(n, F, { vsids, restarts, lubyUnit: 2 }), [n, F, vsids, restarts]);
+  const events = useMemo(() => cdclReplay(n, F, { vsids, restarts, lubyUnit: 2, locale }), [n, F, vsids, restarts, locale]);
   const stepper = useStepper(events.length, { interval: 700 });
   // el estado inicial ya enseña algo: el primer aprendizaje, con su salto
   const firstLearn = Math.max(0, events.findIndex((e) => e.kind === 'learn'));
@@ -84,30 +85,31 @@ export default function CdclReplay() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce paso a paso. Cambia la instancia, quita VSIDS o activa los reinicios y compara los totales."
+      hint={en ? 'Replay step by step. Change the instance, disable VSIDS or enable restarts and compare totals.' : 'Reproduce paso a paso. Cambia la instancia, quita VSIDS o activa los reinicios y compara los totales.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `${s + 1} / ${events.length}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${s + 1} / ${events.length}`} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', alignItems: 'center' }}>
             <Select
-              label="Instancia"
+              label={en ? 'Instance' : 'Instancia'}
               value={inst}
-              options={(Object.keys(INSTANCES) as InstKey[]).map((k) => ({ value: k, label: INSTANCES[k].label }))}
+              options={(Object.keys(INSTANCES) as InstKey[]).map((k) => ({ value: k, label: en ? ({ php43: 'Pigeonhole 4 into 3', php54: 'Pigeonhole 5 into 4', rand: 'Random 3-SAT (14 vars)' } as const)[k] : INSTANCES[k].label }))}
               onChange={(k) => {
                 setInst(k);
               }}
             />
             <Toggle
-              label="VSIDS (si no, orden fijo $x_1, x_2, \dots$)"
+              label={en ? String.raw`VSIDS (otherwise fixed order $x_1, x_2, \dots$)` : String.raw`VSIDS (si no, orden fijo $x_1, x_2, \dots$)`}
               checked={vsids}
               onChange={(b) => {
                 setVsids(b);
               }}
             />
             <Toggle
-              label="Reinicios de Luby (unidad: 2 conflictos)"
+              label={en ? 'Luby restarts (unit: 2 conflicts)' : 'Reinicios de Luby (unidad: 2 conflictos)'}
               checked={restarts}
               onChange={(b) => {
                 setRestarts(b);
@@ -118,11 +120,11 @@ export default function CdclReplay() {
       }
       readouts={
         <>
-          <Readout label="Conflictos · decisiones" value={`${ev.conflicts} · ${ev.decisions}`} emphasis />
-          <Readout label="Propagaciones · reinicios" value={`${ev.props} · ${ev.restarts}`} />
+          <Readout label={en ? 'Conflicts · decisions' : 'Conflictos · decisiones'} value={`${ev.conflicts} · ${ev.decisions}`} emphasis />
+          <Readout label={en ? 'Propagations · restarts' : 'Propagaciones · reinicios'} value={`${ev.props} · ${ev.restarts}`} />
           <Readout
-            label="Al terminar"
-            value={`${last.kind === 'unsat' ? 'insatisfacible' : last.kind === 'sat' ? 'modelo' : 'sin acabar'}: ${last.conflicts} conflictos, ${last.decisions} decisiones`}
+            label={en ? 'At completion' : 'Al terminar'}
+            value={en ? `${last.kind === 'unsat' ? 'unsatisfiable' : last.kind === 'sat' ? 'model' : 'unfinished'}: ${last.conflicts} conflicts, ${last.decisions} decisions` : `${last.kind === 'unsat' ? 'insatisfacible' : last.kind === 'sat' ? 'modelo' : 'sin acabar'}: ${last.conflicts} conflictos, ${last.decisions} decisiones`}
             color={VIZ(1)}
           />
         </>
@@ -132,15 +134,15 @@ export default function CdclReplay() {
         <Callout tone={tone}>{ev.text}</Callout>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>Trail, por niveles de decisión</div>
+            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? 'Trail by decision level' : 'Trail, por niveles de decisión'}</div>
             <div style={{ display: 'grid', gap: 4 }}>
-              {levels.length === 0 && <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>vacío</div>}
+              {levels.length === 0 && <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'empty' : 'vacío'}</div>}
               {levels.map((row, lvl) => (
                 <div key={lvl} style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', minWidth: 0 }}>
-                  <span style={{ width: 52, font: '600 11.5px var(--font-sans)', color: levelColor(lvl) }}>nivel {lvl}</span>
-                  {row.length === 0 && <span style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)' }}>vacío</span>}
+                  <span style={{ width: 52, font: '600 11.5px var(--font-sans)', color: levelColor(lvl) }}>{en ? 'level' : 'nivel'} {lvl}</span>
+                  {row.length === 0 && <span style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'empty' : 'vacío'}</span>}
                   {row.map((t, i) => (
-                    <span key={i} style={chip(t.lit, lvl, t.decision)} title={t.decision ? 'decisión' : 'propagado'}>
+                    <span key={i} style={chip(t.lit, lvl, t.decision)} title={t.decision ? (en ? 'decision' : 'decisión') : (en ? 'propagated' : 'propagado')}>
                       {litName(t.lit)}
                     </span>
                   ))}
@@ -149,27 +151,27 @@ export default function CdclReplay() {
             </div>
             {ev.focus && (
               <div style={{ marginTop: 8, font: '12.5px var(--font-sans)', color: 'var(--ink-2)' }}>
-                <span style={{ fontWeight: 600, color: focusColor }}>{ev.focusKind === 'conflict' ? 'En conflicto: ' : 'Aprendida: '}</span>
+                <span style={{ fontWeight: 600, color: focusColor }}>{ev.focusKind === 'conflict' ? (en ? 'Conflict: ' : 'En conflicto: ') : (en ? 'Learned: ' : 'Aprendida: ')}</span>
                 <span style={{ fontFamily: 'var(--font-mono)' }}>({clauseText(ev.focus)})</span>
               </div>
             )}
             <div style={{ marginTop: 8 }}>
-              <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>Cláusulas aprendidas ({ev.learnt.length})</div>
+              <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>{en ? 'Learned clauses' : 'Cláusulas aprendidas'} ({ev.learnt.length})</div>
               <div style={{ display: 'grid', gap: 2, maxHeight: 132, overflowY: 'auto' }}>
-                {ev.learnt.length === 0 && <span style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)' }}>ninguna todavía</span>}
+                {ev.learnt.length === 0 && <span style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'none yet' : 'ninguna todavía'}</span>}
                 {ev.learnt
                   .map((x, i) => ({ ...x, i }))
                   .reverse()
                   .map((x) => (
                     <div key={x.i} style={{ font: `${narrow ? 11 : 11.5}px var(--font-mono)`, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>
-                      <span style={{ color: VIZ(5), fontWeight: 600 }}>A{x.i + 1}</span> ({clauseText(x.clause)}) <span style={{ color: 'var(--ink-3)' }}>LBD {x.lbd}, salto {x.from}→{x.jump}</span>
+                      <span style={{ color: VIZ(5), fontWeight: 600 }}>A{x.i + 1}</span> ({clauseText(x.clause)}) <span style={{ color: 'var(--ink-3)' }}>LBD {x.lbd}, {en ? 'jump' : 'salto'} {x.from}→{x.jump}</span>
                     </div>
                   ))}
               </div>
             </div>
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{vsids ? 'Actividad VSIDS por variable' : 'Sin VSIDS: orden fijo'}</div>
+            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{vsids ? (en ? 'VSIDS activity by variable' : 'Actividad VSIDS por variable') : (en ? 'Without VSIDS: fixed order' : 'Sin VSIDS: orden fijo')}</div>
             <div style={{ display: 'grid', gap: 2 }}>
               {Array.from({ length: n }, (_, i) => i + 1).map((v) => {
                 const a = ev.activity[v];
@@ -196,9 +198,9 @@ export default function CdclReplay() {
             <div style={{ marginTop: 6 }}>
               <Legend
                 items={[
-                  { label: 'siguiente variable que decidiría', color: VIZ(2), kind: 'area' },
-                  { label: 'libre', color: VIZ(1), kind: 'area' },
-                  { label: 'asignada (color de su nivel)', color: 'var(--ink-3)', kind: 'area' },
+                  { label: en ? 'next variable to decide' : 'siguiente variable que decidiría', color: VIZ(2), kind: 'area' },
+                  { label: en ? 'unassigned' : 'libre', color: VIZ(1), kind: 'area' },
+                  { label: en ? 'assigned (level color)' : 'asignada (color de su nivel)', color: 'var(--ink-3)', kind: 'area' },
                 ]}
               />
             </div>

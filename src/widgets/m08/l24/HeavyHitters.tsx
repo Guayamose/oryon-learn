@@ -18,7 +18,8 @@ const MODES: { value: HHMode; label: string }[] = [
   { value: 'ss', label: 'Space-Saving' },
 ];
 
-export default function HeavyHitters() {
+export default function HeavyHitters({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [k, setK] = useState(3);
   const [mode, setMode] = useState<HHMode>('mg');
   const stepper = useStepper(LEN + 1, { interval: 700, startAtEnd: true });
@@ -45,6 +46,14 @@ export default function HeavyHitters() {
   const missing = mustHave.filter((L) => !estOf(L));
 
   const eventText = (() => {
+    if (en) {
+      if (st.event === 'start') return 'Empty stream. Press play or advance step by step.';
+      const x = `“${st.item}”`;
+      if (st.event === 'inc') return `${x} arrives with an existing counter: increment it.`;
+      if (st.event === 'new') return `${x} arrives and a counter is free: assign it with count 1.`;
+      if (st.event === 'dec') return `${x} arrives without a counter and there is no room: subtract 1 from all ${k} counters and discard ${x}. ${k + 1} occurrences have been “erased” at once${st.dropped.length ? ` and ${st.dropped.map((d) => `“${d}”`).join(', ')} become free` : ''}.`;
+      return `${x} arrives without a counter and the table is full: it replaces “${st.dropped[0]}”, the smallest count, and inherits that count plus 1. It may overestimate ${x} by up to ${estOf(st.item)?.err ?? 0}.`;
+    }
     if (st.event === 'start') return 'Stream vacío. Pulsa reproducir o avanza paso a paso.';
     const x = `«${st.item}»`;
     if (st.event === 'inc') return `Llega ${x}, que ya tiene contador: se incrementa.`;
@@ -84,8 +93,9 @@ export default function HeavyHitters() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Avanza paso a paso y mira qué ocurre cuando llega una letra sin contador. Cambia k y el algoritmo."
+      hint={en ? 'Step through and see what happens when a letter without a counter arrives. Change k and the algorithm.' : 'Avanza paso a paso y mira qué ocurre cuando llega una letra sin contador. Cambia k y el algoritmo.'}
       onReset={() => {
         setK(3);
         setMode('mg');
@@ -94,25 +104,25 @@ export default function HeavyHitters() {
       }}
       controls={
         <>
-          <ControlGroup title="Resumen">
-            <Segmented label="Algoritmo" value={mode} onChange={setMode} options={MODES} />
-            <Slider label="Contadores $k$" value={k} min={1} max={6} step={1} onChange={setK} format={(v) => String(v)} />
+          <ControlGroup title={en ? 'Summary' : 'Resumen'}>
+            <Segmented label={en ? 'Algorithm' : 'Algoritmo'} value={mode} onChange={setMode} options={MODES} />
+            <Slider label={en ? 'Counters $k$' : 'Contadores $k$'} value={k} min={1} max={6} step={1} onChange={setK} format={(v) => String(v)} />
           </ControlGroup>
           <ControlGroup title="Stream">
-            <Player stepper={stepper} label={(s) => `n = ${s}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `n = ${s}`} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Elementos procesados $n$" value={String(t)} />
-          <Readout label={mode === 'mg' ? 'Pasos de decremento $D$' : 'Cuenta mínima (cota del exceso)'} value={String(errBound)} emphasis />
-          <Readout label={`Umbral $${thrTex}$`} value={num(thr, 2)} />
-          <Readout label={`Letras con $f > ${thrTex}$`} value={mustHave.length ? mustHave.join(', ') : 'ninguna'} />
+          <Readout label={en ? 'Items processed $n$' : 'Elementos procesados $n$'} value={String(t)} />
+          <Readout label={mode === 'mg' ? (en ? 'Decrement steps $D$' : 'Pasos de decremento $D$') : (en ? 'Minimum count (overestimate bound)' : 'Cuenta mínima (cota del exceso)')} value={String(errBound)} emphasis />
+          <Readout label={`${en ? 'Threshold' : 'Umbral'} $${thrTex}$`} value={num(thr, 2)} />
+          <Readout label={`${en ? 'Letters with' : 'Letras con'} $f > ${thrTex}$`} value={mustHave.length ? mustHave.join(', ') : (en ? 'none' : 'ninguna')} />
           <Callout tone={missing.length ? 'warn' : 'good'}>
             <RichText
               text={
-                missing.length
+                en ? (missing.length ? `Missing ${missing.join(', ')}: this should not happen.` : mode === 'mg' ? 'Every letter with $f > n/(k+1)$ has a counter. Each estimate satisfies $f - D \\le \\hat f \\le f$ and $D \\le n/(k+1)$.' : 'Every letter with $f > n/k$ has a counter. Each estimate satisfies $f \\le \\hat f \\le f + \\varepsilon_x$, with $\\varepsilon_x \\le$ minimum count $\\le n/k$.') : missing.length
                   ? `Falta ${missing.join(', ')}: no debería ocurrir.`
                   : mode === 'mg'
                     ? `Toda letra con $f > n/(k+1)$ tiene contador. Cada estimación cumple $f - D \\le \\hat f \\le f$ y $D \\le n/(k+1)$.`
@@ -124,7 +134,7 @@ export default function HeavyHitters() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>El stream (la letra actual, en magenta)</div>
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>{en ? 'The stream (current letter in magenta)' : 'El stream (la letra actual, en magenta)'}</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>{STREAM.map(chip)}</div>
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink)', padding: '0.5rem 0.1rem', minHeight: '3.2em' }}>
           <RichText text={eventText} />
@@ -132,7 +142,7 @@ export default function HeavyHitters() {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '0.75rem 1.25rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>{`Los ${k} contadores`}</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>{en ? `The ${k} counters` : `Los ${k} contadores`}</div>
           {Array.from({ length: k }, (_, j) => {
             const c = st.counters[j];
             const fresh = c && c.item === st.item && st.event !== 'dec';
@@ -149,7 +159,7 @@ export default function HeavyHitters() {
           })}
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>Frecuencia real (gris) y estimación (azul) de cada letra</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>{en ? 'True frequency (gray) and estimate (blue) for each letter' : 'Frecuencia real (gris) y estimación (azul) de cada letra'}</div>
           {LETTERS.map((L) => {
             const c = estOf(L);
             const est = c ? c.count : 0;
@@ -169,10 +179,10 @@ export default function HeavyHitters() {
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'frecuencia real', color: 'var(--ink-3)', kind: 'line' },
-                { label: 'estimación', color: 'var(--viz-1)', kind: 'line' },
-                { label: `umbral $${thrTex}$`, color: 'var(--viz-2)', kind: 'dash' },
-                ...(mode === 'ss' ? [{ label: 'exceso heredado', color: 'var(--viz-8)', kind: 'area' as const }] : []),
+                { label: en ? 'true frequency' : 'frecuencia real', color: 'var(--ink-3)', kind: 'line' },
+                { label: en ? 'estimate' : 'estimación', color: 'var(--viz-1)', kind: 'line' },
+                { label: `${en ? 'threshold' : 'umbral'} $${thrTex}$`, color: 'var(--viz-2)', kind: 'dash' },
+                ...(mode === 'ss' ? [{ label: en ? 'inherited excess' : 'exceso heredado', color: 'var(--viz-8)', kind: 'area' as const }] : []),
               ]}
             />
           </div>

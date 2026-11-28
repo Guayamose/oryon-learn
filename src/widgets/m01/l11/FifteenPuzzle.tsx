@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Readout, Button, Callout, RichText, ControlGroup, Legend, useWidth, r2, rng } from '@/widgets/kit';
 import { type Board15, SOLVED15, LOYD15, tileInversions, blankRowFromBottom, sign16, blankDistance, neighbors, useReducedMotion } from './lib';
 
@@ -21,7 +22,8 @@ interface Rec {
 const HISTORY = 24;
 const rec = (b: Board15, kind: Rec['kind']): Rec => ({ kind, inv: tileInversions(b), row: blankRowFromBottom(b) });
 
-export default function FifteenPuzzle() {
+export default function FifteenPuzzle({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [board, setBoard] = useState<Board15>(LOYD15);
   const [moves, setMoves] = useState(0);
   const [hist, setHist] = useState<Rec[]>([rec(LOYD15, 'start')]);
@@ -128,49 +130,50 @@ export default function FifteenPuzzle() {
   const parityColor = (x: number) => (x % 2 === 0 ? 'var(--viz-3)' : 'var(--viz-2)');
 
   const status = (() => {
-    if (solved) return { tone: 'good' as const, text: '¡Resuelto! La suma es impar, como en la solución.' };
+    if (solved) return { tone: 'good' as const, text: en ? 'Solved! The sum is odd, as in the solution.' : '¡Resuelto! La suma es impar, como en la solución.' };
     if (!solvableClass)
       return {
         tone: 'warn' as const,
-        text: 'Inversiones + fila del hueco es **par**. En la solución es impar (0 + 1) y ningún movimiento cambia su paridad: desde aquí la solución es inalcanzable.',
+        text: en ? 'Inversions + blank row is **even**. In the solution it is odd (0 + 1), and no move changes its parity: the solution is unreachable from here.' : 'Inversiones + fila del hueco es **par**. En la solución es impar (0 + 1) y ningún movimiento cambia su paridad: desde aquí la solución es inalcanzable.',
       };
-    return { tone: 'info' as const, text: 'Inversiones + fila del hueco es **impar**, como en la solución: esta configuración sí se puede resolver.' };
+    return { tone: 'info' as const, text: en ? 'Inversions + blank row is **odd**, as in the solution: this configuration can be solved.' : 'Inversiones + fila del hueco es **impar**, como en la solución: esta configuración sí se puede resolver.' };
   })();
 
   const kindLabel: Record<Rec['kind'], string> = { h: '↔', v: '↕', x: '✕', start: '·' };
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset(LOYD15)}
-      hint="Pulsa una ficha junto al hueco (o usa las flechas del teclado con el tablero seleccionado). Intenta poner el 14 antes que el 15."
+      hint={en ? 'Select a tile next to the blank (or focus the board and use the arrow keys). Try to place 14 before 15.' : 'Pulsa una ficha junto al hueco (o usa las flechas del teclado con el tablero seleccionado). Intenta poner el 14 antes que el 15.'}
       controls={
         <>
-          <ControlGroup title="Configuración">
+          <ControlGroup title={en ? 'Configuration' : 'Configuración'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <Button onClick={() => reset(LOYD15)}>Loyd (14 y 15 cambiados)</Button>
-              <Button onClick={() => reset(SOLVED15)}>Resuelta</Button>
-              <Button onClick={shuffle}>Mezclar 200 movimientos</Button>
+              <Button onClick={() => reset(LOYD15)}>{en ? 'Loyd (14 and 15 swapped)' : 'Loyd (14 y 15 cambiados)'}</Button>
+              <Button onClick={() => reset(SOLVED15)}>{en ? 'Solved' : 'Resuelta'}</Button>
+              <Button onClick={shuffle}>{en ? 'Shuffle 200 moves' : 'Mezclar 200 movimientos'}</Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Trampa">
+          <ControlGroup title={en ? 'Cheat' : 'Trampa'}>
             <Button variant={swapMode ? 'primary' : 'default'} onClick={() => { setSwapMode(!swapMode); setPicked(null); }}>
-              {swapMode ? 'Elige dos fichas…' : 'Intercambiar dos fichas a mano'}
+              {swapMode ? (en ? 'Choose two tiles…' : 'Elige dos fichas…') : en ? 'Swap two tiles by hand' : 'Intercambiar dos fichas a mano'}
             </Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Movimientos legales" value={String(moves)} />
-          <Readout label="Inversiones (15 fichas)" value={`${inv}, ${inv % 2 === 0 ? 'par' : 'impar'}`} color={parityColor(inv)} />
-          <Readout label="Fila del hueco (desde abajo)" value={`${row}, ${row % 2 === 0 ? 'par' : 'impar'}`} color={parityColor(row)} />
-          <Readout label="Suma (invariante)" value={`${sum} ≡ ${sum % 2} mód 2`} emphasis color={parityColor(sum)} />
+          <Readout label={en ? 'Legal moves' : 'Movimientos legales'} value={String(moves)} />
+          <Readout label={en ? 'Inversions (15 tiles)' : 'Inversiones (15 fichas)'} value={`${inv}, ${inv % 2 === 0 ? (en ? 'even' : 'par') : en ? 'odd' : 'impar'}`} color={parityColor(inv)} />
+          <Readout label={en ? 'Blank row (from bottom)' : 'Fila del hueco (desde abajo)'} value={`${row}, ${row % 2 === 0 ? (en ? 'even' : 'par') : en ? 'odd' : 'impar'}`} color={parityColor(row)} />
+          <Readout label={en ? 'Sum (invariant)' : 'Suma (invariante)'} value={`${sum} ≡ ${sum % 2} ${en ? 'mod' : 'mód'} 2`} emphasis color={parityColor(sum)} />
           <Readout
-            label="Otra forma: $\operatorname{sgn}(\pi_{16})\cdot(-1)^{d}$"
+            label={en ? 'Another form: $\\operatorname{sgn}(\\pi_{16})\\cdot(-1)^{d}$' : 'Otra forma: $\\operatorname{sgn}(\\pi_{16})\\cdot(-1)^{d}$'}
             value={`${s16 > 0 ? '+1' : '-1'} \\cdot (-1)^{${dist}} = ${s16 * (dist % 2 === 0 ? 1 : -1) > 0 ? '+1' : '-1'}`}
             tex
           />
-          {illegal > 0 && <Readout label="Intercambios ilegales" value={String(illegal)} />}
+          {illegal > 0 && <Readout label={en ? 'Illegal swaps' : 'Intercambios ilegales'} value={String(illegal)} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -180,7 +183,7 @@ export default function FifteenPuzzle() {
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
         <div
           role="grid"
-          aria-label="Tablero del puzle del 15"
+          aria-label={en ? '15-puzzle board' : 'Tablero del puzle del 15'}
           tabIndex={0}
           onKeyDown={onKey}
           style={{ position: 'relative', width: S, height: S, maxWidth: '100%', borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--line-strong)', outlineOffset: 3 }}
@@ -201,7 +204,7 @@ export default function FifteenPuzzle() {
                   key={v}
                   type="button"
                   onClick={() => clickTile(k)}
-                  aria-label={`ficha ${v}${movable ? ', se puede mover' : ''}`}
+                  aria-label={`${en ? 'tile' : 'ficha'} ${v}${movable ? (en ? ', movable' : ', se puede mover') : ''}`}
                   style={{
                     position: 'absolute',
                     left: 0,
@@ -227,18 +230,18 @@ export default function FifteenPuzzle() {
         </div>
         {/* registro de paridades */}
         <div style={{ width: '100%', maxWidth: 400, marginTop: '0.75rem', minWidth: 0 }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>Registro de paridades (últimos movimientos, el más reciente a la derecha)</div>
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{en ? 'Parity history (recent moves, newest on the right)' : 'Registro de paridades (últimos movimientos, el más reciente a la derecha)'}</div>
           <div style={{ display: 'grid', gridTemplateColumns: `5.6rem repeat(${HISTORY}, minmax(0, 1fr))`, gap: 2, alignItems: 'center' }}>
             {(['kind', 'inv', 'row', 'sum'] as const).map((rowKey) => (
-              <Row key={rowKey} rowKey={rowKey} hist={hist} parityColor={parityColor} kindLabel={kindLabel} />
+              <Row key={rowKey} rowKey={rowKey} hist={hist} parityColor={parityColor} kindLabel={kindLabel} locale={locale} />
             ))}
           </div>
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'par', color: 'var(--viz-3)', kind: 'area' },
-                { label: 'impar', color: 'var(--viz-2)', kind: 'area' },
-                { label: '↔ horizontal, ↕ vertical, ✕ trampa, · inicio o mezcla', color: 'var(--ink-3)', kind: 'dot' },
+                { label: en ? 'even' : 'par', color: 'var(--viz-3)', kind: 'area' },
+                { label: en ? 'odd' : 'impar', color: 'var(--viz-2)', kind: 'area' },
+                { label: en ? '↔ horizontal, ↕ vertical, ✕ cheat, · start or shuffle' : '↔ horizontal, ↕ vertical, ✕ trampa, · inicio o mezcla', color: 'var(--ink-3)', kind: 'dot' },
               ]}
             />
           </div>
@@ -253,13 +256,15 @@ function Row({
   hist,
   parityColor,
   kindLabel,
+  locale,
 }: {
   rowKey: 'kind' | 'inv' | 'row' | 'sum';
   hist: Rec[];
   parityColor: (x: number) => string;
   kindLabel: Record<Rec['kind'], string>;
+  locale: Locale;
 }) {
-  const labels = { kind: 'movimiento', inv: 'inversiones', row: 'fila hueco', sum: 'suma' };
+  const labels = locale === 'en' ? { kind: 'move', inv: 'inversions', row: 'blank row', sum: 'sum' } : { kind: 'movimiento', inv: 'inversiones', row: 'fila hueco', sum: 'suma' };
   const cells = Array.from({ length: HISTORY }, (_, i) => hist[hist.length - HISTORY + i] ?? null);
   return (
     <>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, LiveTex, Button, Player, useStepper, Legend, r2, useWidth } from '@/widgets/kit';
 import { pair, tri, gcd, unpairB, unpairFloat, pairB, groupDigits } from './lib';
@@ -26,7 +28,8 @@ const PRESETS: { label: string; n: string }[] = [
  * Interactivo 4 de m01-l03: el emparejamiento de Cantor π(x, y) = (x+y)(x+y+1)/2 + y recorrido por diagonales, su
  * inversa con raíz entera exacta (y el fallo de la versión con coma flotante) y la enumeración de ℚ⁺.
  */
-export default function PairingZigzag() {
+export default function PairingZigzag({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [mode, setMode] = useState<Mode>('pairs');
   const [text, setText] = useState('32');
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
@@ -110,8 +113,8 @@ export default function PairingZigzag() {
   const fracSel = selXY && mode === 'frac' ? { p: selXY[0] + 1, q: selXY[1] + 1 } : null;
 
   return (
-    <Widget
-      hint="Toca una celda para ver su número, o escribe un número para encontrar su celda."
+    <Widget locale={locale}
+      hint={tr("Toca una celda para ver su número, o escribe un número para encontrar su celda.")}
       onReset={() => {
         setMode('pairs');
         setText('32');
@@ -121,19 +124,19 @@ export default function PairingZigzag() {
       controls={
         <>
           <Segmented
-            label="Celdas"
+            label={tr("Celdas")}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'pairs', label: 'Pares $(x, y)$' },
-              { value: 'frac', label: 'Fracciones' },
+              { value: 'pairs', label: tr("Pares $(x, y)$") },
+              { value: 'frac', label: tr("Fracciones") },
             ]}
           />
           <label style={{ display: 'grid', gap: 4 }}>
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600 }}>
-              <RichText text="Número $n$ (hasta 60 cifras)" />
+              <RichText text={tr("Número $n$ (hasta 60 cifras)")} />
             </span>
-            <input type="text" inputMode="numeric" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} aria-label="Número n" aria-invalid={nBig === null} style={inputStyle} />
+            <input type="text" inputMode="numeric" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} aria-label={tr("Número n")} aria-invalid={nBig === null} style={inputStyle} />
           </label>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
             {PRESETS.map((p) => (
@@ -148,32 +151,32 @@ export default function PairingZigzag() {
         inv && fl ? (
           <>
             <LiveTex tex={tex} />
-            <Readout label="diagonal $w = x + y$" value={big(inv.w)} />
-            <Readout label="$(x, y)$ con raíz entera" value={`(${big(inv.x)}, ${big(inv.y)})`} emphasis />
-            <Readout label="$(x, y)$ con sqrt en coma flotante" value={`(${big(fl.x)}, ${big(fl.y)})`} color={flOk ? undefined : C_BAD} />
+            <Readout label={tr("diagonal $w = x + y$")} value={big(inv.w)} />
+            <Readout label={tr("$(x, y)$ con raíz entera")} value={`(${big(inv.x)}, ${big(inv.y)})`} emphasis />
+            <Readout label={tr("$(x, y)$ con sqrt en coma flotante")} value={`(${big(fl.x)}, ${big(fl.y)})`} color={flOk ? undefined : C_BAD} />
             <Callout tone={flOk ? 'info' : 'warn'}>
               <RichText
                 text={
                   flOk
                     ? fracSel
                       ? fracRank.has(`${selXY![0]},${selXY![1]}`)
-                        ? `La celda es la fracción $${fracSel.p}/${fracSel.q}$, el racional positivo número ${fracRank.get(`${selXY![0]},${selXY![1]}`)} de la lista (contando desde 0).`
-                        : `$${fracSel.p}/${fracSel.q} = ${fracSel.p / gcd(fracSel.p, fracSel.q)}/${fracSel.q / gcd(fracSel.p, fracSel.q)}$ ya apareció antes: la enumeración se la salta.`
-                      : `Las dos inversas coinciden. $T_w = w(w+1)/2$ cuenta las celdas de las diagonales anteriores, e $y$ es la posición dentro de la diagonal $w$.`
-                    : `La coma flotante falla: $8n + 1$ no cabe exactamente en 53 bits, el redondeo de $\\sqrt{8n + 1}$ cae al otro lado de un entero y sale la diagonal $w = ${big(fl.w)}$ en vez de $${big(inv.w)}$. ${flRoundTrip ? '' : 'El resultado ni siquiera es un par de naturales que vuelva a dar $n$.'}`
+                        ? (en ? `The cell is fraction $${fracSel.p}/${fracSel.q}$, positive rational number ${fracRank.get(`${selXY![0]},${selXY![1]}`)} in the list (counting from 0).` : `La celda es la fracción $${fracSel.p}/${fracSel.q}$, el racional positivo número ${fracRank.get(`${selXY![0]},${selXY![1]}`)} de la lista (contando desde 0).`)
+                        : `$${fracSel.p}/${fracSel.q} = ${fracSel.p / gcd(fracSel.p, fracSel.q)}/${fracSel.q / gcd(fracSel.p, fracSel.q)}$ ${en ? 'appeared earlier, so the enumeration skips it' : 'ya apareció antes: la enumeración se la salta'}.`
+                      : (en ? 'Both inverses agree. $T_w = w(w+1)/2$ counts cells on previous diagonals, and $y$ is the position within diagonal $w$.' : 'Las dos inversas coinciden. $T_w = w(w+1)/2$ cuenta las celdas de las diagonales anteriores, e $y$ es la posición dentro de la diagonal $w$.')
+                    : en ? `Floating point fails: $8n + 1$ does not fit exactly in 53 bits, rounding $\\sqrt{8n + 1}$ across an integer and yielding diagonal $w = ${big(fl.w)}$ instead of $${big(inv.w)}$. ${flRoundTrip ? '' : tr("El resultado ni siquiera es un par de naturales que vuelva a dar $n$.")}` : `La coma flotante falla: $8n + 1$ no cabe exactamente en 53 bits, el redondeo de $\\sqrt{8n + 1}$ cae al otro lado de un entero y sale la diagonal $w = ${big(fl.w)}$ en vez de $${big(inv.w)}$. ${flRoundTrip ? '' : tr("El resultado ni siquiera es un par de naturales que vuelva a dar $n$.")}`
                 }
               />
             </Callout>
           </>
         ) : (
           <Callout tone="warn">
-            <RichText text="Escribe un número natural de hasta 60 cifras (solo dígitos)." />
+            <RichText text={tr("Escribe un número natural de hasta 60 cifras (solo dígitos).")} />
           </Callout>
         )
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: r2(width), margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label="Recorrido de Cantor por las diagonales de N × N">
+        <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: r2(width), margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label={tr("Recorrido de Cantor por las diagonales de N × N")}>
           <defs>
             <marker id="pz-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto" markerUnits="userSpaceOnUse">
               <path d="M0,0 L10,5 L0,10 z" fill={C_PATH} />
@@ -262,12 +265,12 @@ export default function PairingZigzag() {
           </text>
         </svg>
         <div style={{ display: 'grid', gap: '0.45rem', marginTop: '0.5rem', minWidth: 0 }}>
-          <Player stepper={stepper} label={(s) => (s >= total ? 'completo' : `${s} celdas`)} />
+          <Player locale={locale} stepper={stepper} label={(s) => (s >= total ? tr("completo") : `${s} ${en ? "cells" : "celdas"}`)} />
           <Legend
             items={[
-              { label: 'recorrido por diagonales', color: C_PATH, kind: 'line' },
-              { label: 'salto a la diagonal siguiente', color: C_PATH, kind: 'dash' },
-              { label: 'celda elegida y su diagonal', color: C_SEL, kind: 'area' },
+              { label: tr("recorrido por diagonales"), color: C_PATH, kind: 'line' },
+              { label: tr("salto a la diagonal siguiente"), color: C_PATH, kind: 'dash' },
+              { label: tr("celda elegida y su diagonal"), color: C_SEL, kind: 'area' },
             ]}
           />
         </div>

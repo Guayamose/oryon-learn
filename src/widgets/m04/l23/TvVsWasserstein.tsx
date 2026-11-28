@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, Frame, SvgText, linePath, areaPath, linearTicks, scaleOf, fx, p2, panelTitle, normCdf, normPdf, simpson } from './lib';
@@ -56,7 +58,8 @@ function grads(shape: Shape, w: number, theta: number) {
   return { tv: (s * normPdf(d / (2 * w))) / w, js: (jsGauss(theta + h, w) - jsGauss(theta - h, w)) / (2 * h), w1: s };
 }
 
-export default function TvVsWasserstein() {
+export default function TvVsWasserstein({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [theta, setTheta] = useState(2);
   const [shape, setShape] = useState<Shape>('box');
   const [w, setW] = useState(0.3);
@@ -168,32 +171,32 @@ export default function TvVsWasserstein() {
   const disjoint = shape === 'box' ? Math.abs(theta) >= w : false;
   const status = (() => {
     if (training) return null;
-    if (stuck) return { tone: 'warn' as const, text: `Gradiente ${shape === 'gauss' ? 'prácticamente ' : ''}nulo: con ${loss === 'tv' ? 'TV' : 'JS'} el modelo no se mueve de $\\theta = ${fx(theta, 2)}$. La pérdida no sabe hacia dónde están los datos.` };
-    if (steps > 0 && Math.abs(theta) < 0.01) return { tone: 'good' as const, text: `El modelo ha llegado a los datos en ${steps} pasos.` };
-    if (disjoint) return { tone: 'warn' as const, text: 'Soportes disjuntos: TV = JS = 1 y KL = ∞ para cualquier $\\theta$ así de lejos. Solo $W_1$ distingue «lejos» de «muy lejos».' };
-    if (shape === 'gauss' && Math.abs(theta) > 4 * w) return { tone: 'info' as const, text: 'Con gaussianas el gradiente de TV y JS no es exactamente cero, pero decae como $e^{-\\theta^2/(8\\sigma^2)}$: en la práctica, igual de inútil.' };
+    if (stuck) return { tone: 'warn' as const, text: en ? `${shape === 'gauss' ? 'Practically zero' : 'Zero'} gradient: with ${loss === 'tv' ? 'TV' : 'JS'} the model does not move from $\\theta = ${fx(theta, 2)}$. The loss cannot tell which direction the data lie in.` : `Gradiente ${shape === 'gauss' ? 'prácticamente ' : ''}nulo: con ${loss === 'tv' ? 'TV' : 'JS'} el modelo no se mueve de $\\theta = ${fx(theta, 2)}$. La pérdida no sabe hacia dónde están los datos.` };
+    if (steps > 0 && Math.abs(theta) < 0.01) return { tone: 'good' as const, text: en ? `The model reached the data in ${steps} steps.` : `El modelo ha llegado a los datos en ${steps} pasos.` };
+    if (disjoint) return { tone: 'warn' as const, text: (en ? "Disjoint supports: TV = JS = 1 and KL = ∞ for any $\\theta$ this far away. Only $W_1$ distinguishes “far” from “very far”." : 'Soportes disjuntos: TV = JS = 1 y KL = ∞ para cualquier $\\theta$ así de lejos. Solo $W_1$ distingue «lejos» de «muy lejos».') };
+    if (shape === 'gauss' && Math.abs(theta) > 4 * w) return { tone: 'info' as const, text: (en ? "With Gaussians the TV and JS gradient is not exactly zero but decays as $e^{-\\theta^2/(8\\sigma^2)}$: in practice it is just as unhelpful." : 'Con gaussianas el gradiente de TV y JS no es exactamente cero, pero decae como $e^{-\\theta^2/(8\\sigma^2)}$: en la práctica, igual de inútil.') };
     return null;
   })();
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={reset}
-      hint="Desliza $\theta$ y estrecha las distribuciones. Pulsa «Entrenar» con cada pérdida: el paso es $\eta = 0.15$ y se reduce a la mitad cada vez que $\theta$ cambia de signo."
+      hint={en ? "Move $\\theta$ and narrow the distributions. Press “Train” for each loss: the step is $\\eta = 0.15$ and halves each time $\\theta$ changes sign." : "Desliza $\\theta$ y estrecha las distribuciones. Pulsa «Entrenar» con cada pérdida: el paso es $\\eta = 0.15$ y se reduce a la mitad cada vez que $\\theta$ cambia de signo."}
       controls={
         <>
-          <Slider label="Posición del modelo $\theta$" value={theta} min={-TH} max={TH} step={0.01} onChange={(v) => { setTraining(false); setStuck(false); setSteps(0); setTheta(v); }} format={(v) => fx(v, 2)} color={C_Q} />
+          <Slider label={en ? "Model position $\\theta$" : "Posición del modelo $\\theta$"} value={theta} min={-TH} max={TH} step={0.01} onChange={(v) => { setTraining(false); setStuck(false); setSteps(0); setTheta(v); }} format={(v) => fx(v, 2)} color={C_Q} />
           <Segmented
-            label="Forma"
+            label={en ? "Shape" : "Forma"}
             value={shape}
             options={[
-              { value: 'box', label: 'caja' },
-              { value: 'gauss', label: 'gaussiana' },
+              { value: 'box', label: (en ? "box" : 'caja') },
+              { value: 'gauss', label: (en ? "Gaussian" : 'gaussiana') },
             ]}
             onChange={(v) => { setTraining(false); setShape(v); }}
           />
-          <Slider label={shape === 'box' ? 'Anchura $w$ de la caja' : 'Desviación típica $\\sigma$'} value={w} min={0.05} max={1.5} step={0.01} onChange={(v) => { setTraining(false); setW(v); }} format={(v) => fx(v, 2)} />
+          <Slider label={shape === 'box' ? (en ? "Box width $w$" : 'Anchura $w$ de la caja') : (en ? "Standard deviation $\\sigma$" : 'Desviación típica $\\sigma$')} value={w} min={0.05} max={1.5} step={0.01} onChange={(v) => { setTraining(false); setW(v); }} format={(v) => fx(v, 2)} />
           <Segmented
-            label="Pérdida para entrenar"
+            label={en ? "Training loss" : "Pérdida para entrenar"}
             value={loss}
             options={[
               { value: 'w1', label: '$W_1$' },
@@ -203,23 +206,19 @@ export default function TvVsWasserstein() {
             onChange={(v) => { setTraining(false); setStuck(false); setLoss(v); }}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={startTrain} disabled={training}>
-              Entrenar
-            </Button>
-            <Button onClick={() => setTraining(false)} disabled={!training}>
-              Parar
-            </Button>
+            <Button variant="primary" onClick={startTrain} disabled={training}>{en ? "Train" : "\n              Entrenar\n            "}</Button>
+            <Button onClick={() => setTraining(false)} disabled={!training}>{en ? "Stop" : "\n              Parar\n            "}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="$\mathrm{TV}(P, Q_\theta)$" value={fx(m.tv, 3)} color={C_TV} />
-          <Readout label="$\mathrm{JS}(P, Q_\theta)$ en bits" value={fx(m.js, 3)} color={C_JS} />
+          <Readout label={en ? "$\\mathrm{JS}(P, Q_\\theta)$ in bits" : "$\\mathrm{JS}(P, Q_\\theta)$ en bits"} value={fx(m.js, 3)} color={C_JS} />
           <Readout label="$\KL(Q_\theta \,\|\, P)$" value={Number.isFinite(m.kl) ? fx(m.kl, 2) : '∞'} />
           <Readout label="$W_1(P, Q_\theta)$" value={fx(m.w1, 3)} color={C_W} emphasis />
-          <Readout label="$\partial/\partial\theta$ de TV, JS, $W_1$" value={`${fx(g.tv, 2)}, ${fx(g.js, 2)}, ${fx(g.w1, 0)}`} />
-          {steps > 0 && <Readout label="Pasos de entrenamiento" value={String(steps)} />}
+          <Readout label={en ? "$\\partial/\\partial\\theta$ of TV, JS, $W_1$" : "$\\partial/\\partial\\theta$ de TV, JS, $W_1$"} value={`${fx(g.tv, 2)}, ${fx(g.js, 2)}, ${fx(g.w1, 0)}`} />
+          {steps > 0 && <Readout label={en ? "Training steps" : "Pasos de entrenamiento"} value={String(steps)} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -230,9 +229,9 @@ export default function TvVsWasserstein() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Datos $P$ y modelo $Q_\theta$ (la zona gris es el solapamiento $\min(p, q)$, cuya masa es $1 - \mathrm{TV}$)" />
+          <RichText text={en ? "Data $P$ and model $Q_\\theta$ (gray is the overlap $\\min(p, q)$, with mass $1 - \\mathrm{TV}$)" : "Datos $P$ y modelo $Q_\\theta$ (la zona gris es el solapamiento $\\min(p, q)$, cuya masa es $1 - \\mathrm{TV}$)"} />
         </div>
-        <Frame width={W} height={H1} m={m1} sx={sx1} sy={sy1} xTicks={xT} yTicks={[]} ariaLabel="Densidades de los datos y del modelo trasladado"
+        <Frame width={W} height={H1} m={m1} sx={sx1} sy={sy1} xTicks={xT} yTicks={[]} ariaLabel={en ? "Densities of the data and translated model" : "Densidades de los datos y del modelo trasladado"}
           overlay={
             Math.abs(theta) > 0.12 ? (
               <SvgText x={Math.min(W - 70, Math.max(m1.l + 50, sx1(theta / 2)))} y={arrowY - 7} anchor="middle" color={C_W}>
@@ -254,7 +253,7 @@ export default function TvVsWasserstein() {
           )}
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-          <RichText text="Las tres distancias en función de $\theta$, con su tangente en el $\theta$ actual" />
+          <RichText text={en ? "Three distances versus $\\theta$, with their tangent at the current $\\theta$" : "Las tres distancias en función de $\\theta$, con su tangente en el $\\theta$ actual"} />
         </div>
         <Frame
           width={W}
@@ -264,8 +263,8 @@ export default function TvVsWasserstein() {
           sy={sy2}
           xTicks={xT}
           yTicks={linearTicks(0, 3, 3)}
-          xLabel="θ (posición del modelo)"
-          ariaLabel="Variación total, Jensen-Shannon y Wasserstein en función de la traslación"
+          xLabel={en ? "θ (model position)" : "θ (posición del modelo)"}
+          ariaLabel={en ? "Total variation, Jensen–Shannon and Wasserstein versus translation" : "Variación total, Jensen-Shannon y Wasserstein en función de la traslación"}
           overlay={
             <g>
               <SvgText x={sx2(-2.6)} y={sy2(2.6) - 6} color={C_W}>
@@ -294,10 +293,10 @@ export default function TvVsWasserstein() {
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: 'datos $P$', color: C_P, kind: 'area' },
-              { label: 'modelo $Q_\\theta$', color: C_Q, kind: 'area' },
+              { label: (en ? "data $P$" : 'datos $P$'), color: C_P, kind: 'area' },
+              { label: (en ? "model $Q_\\theta$" : 'modelo $Q_\\theta$'), color: C_Q, kind: 'area' },
               { label: '$W_1$', color: C_W, kind: 'line' },
-              { label: shape === 'box' ? 'TV (coincide con JS en bits)' : 'TV', color: C_TV, kind: shape === 'box' ? 'dash' : 'line' },
+              { label: shape === 'box' ? (en ? "TV (equals JS in bits)" : 'TV (coincide con JS en bits)') : 'TV', color: C_TV, kind: shape === 'box' ? 'dash' : 'line' },
               { label: 'JS', color: C_JS, kind: 'line' },
             ]}
           />

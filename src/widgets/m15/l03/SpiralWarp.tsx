@@ -43,7 +43,9 @@ for (let k = -4; k <= 4; k++) {
   lines.push(horizontal, vertical);
 }
 
-export default function SpiralWarp() {
+export default function SpiralWarp({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const stageNames = en ? ['Input', 'Affine 1', 'ReLU 1', 'Affine 2', 'ReLU 2', 'Affine 3', 'ReLU 3'] : names;
   const [stage, setStage] = useState<Stage>('0');
   const narrow = useNarrow();
   const index = Number(stage);
@@ -63,19 +65,19 @@ export default function SpiralWarp() {
   const d = a * a + b * b;
   return (
     <Widget
-      hint="Avanza por las etapas. En las capas de 16 neuronas solo se dibujan las dos primeras coordenadas; en la última se ven las dos completas."
+      hint={en ? 'Advance through the stages. In layers of 16 neurons only the first two coordinates are drawn; in the last layer both are shown in full.' : 'Avanza por las etapas. En las capas de 16 neuronas solo se dibujan las dos primeras coordenadas; en la última se ven las dos completas.'}
       onReset={() => setStage('0')}
-      controls={<Segmented label="Etapa" value={stage} onChange={setStage} options={names.map((label, i) => ({ label, value: String(i) as Stage }))} />}
-      readouts={<><Readout label="Representación" value={names[index]} /><Readout label="Dimensiones completas" value={index === 0 || index >= 5 ? '2' : '16'} /><Readout label="Ejemplos de entrenamiento" value="120" /></>}
+      controls={<Segmented label={en ? 'Stage' : 'Etapa'} value={stage} onChange={setStage} options={stageNames.map((label, i) => ({ label, value: String(i) as Stage }))} />}
+      readouts={<><Readout label={en ? 'Representation' : 'Representación'} value={stageNames[index]} /><Readout label={en ? 'Full dimensions' : 'Dimensiones completas'} value={index === 0 || index >= 5 ? '2' : '16'} /><Readout label={en ? 'Training examples' : 'Ejemplos de entrenamiento'} value="120" /></>}
     >
-      <Plot x={plot.x} y={plot.y} equal={false} height={narrow ? 290 : 390} grid={false} ariaLabel="Dos espirales y rejilla transformadas por la red entrenada">
+      <Plot x={plot.x} y={plot.y} equal={false} height={narrow ? 290 : 390} grid={false} ariaLabel={en ? 'Two spirals and grid transformed by the trained network' : 'Dos espirales y rejilla transformadas por la red entrenada'}>
         {plot.grid.map((line, i) => <Curve key={i} points={line} color="var(--ink-3)" opacity={0.35} width={1} />)}
         {index === 6 && d > 1e-12 && <InfiniteLine point={[-c * a / d, -c * b / d]} direction={[-b, a]} color="var(--ink-2)" width={2} />}
         {plot.points.map(({ x, label }, i) => <PointMark key={i} at={x} color={label ? 'var(--viz-2)' : 'var(--viz-1)'} r={3} />)}
       </Plot>
-      <Legend items={[{ label: 'Espiral 0', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Espiral 1', color: 'var(--viz-2)', kind: 'dot' }, ...(index === 6 ? [{ label: 'Frontera de salida', color: 'var(--ink-2)', kind: 'line' as const }] : [])]} />
+      <Legend items={[{ label: en ? 'Spiral 0' : 'Espiral 0', color: 'var(--viz-1)', kind: 'dot' }, { label: en ? 'Spiral 1' : 'Espiral 1', color: 'var(--viz-2)', kind: 'dot' }, ...(index === 6 ? [{ label: en ? 'Output boundary' : 'Frontera de salida', color: 'var(--ink-2)', kind: 'line' as const }] : [])]} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Pesos obtenidos en la ejecución reproducible de la celda de entrenamiento de esta lección. Cada etapa aplica la transformación real a las mismas espirales y a la rejilla; las escalas de los ejes se ajustan a cada vista. Las proyecciones de 16 dimensiones ocultan información. La recta aparece solo cuando la última representación tiene dos dimensiones y representa el umbral del logit.
+        {en ? 'Weights obtained in the reproducible run of this lesson’s training cell. Each stage applies the actual transformation to the same spirals and grid; axis scales adjust to each view. Projections of 16 dimensions hide information. The line appears only when the last representation has two dimensions and represents the logit threshold.' : 'Pesos obtenidos en la ejecución reproducible de la celda de entrenamiento de esta lección. Cada etapa aplica la transformación real a las mismas espirales y a la rejilla; las escalas de los ejes se ajustan a cada vista. Las proyecciones de 16 dimensiones ocultan información. La recta aparece solo cuando la última representación tiene dos dimensiones y representa el umbral del logit.'}
       </p>
     </Widget>
   );

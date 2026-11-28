@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Player, useStepper, Readout, Callout, RichText, Select, Slider, Segmented, ControlGroup, Tex, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { parseExpr, buildTrace, runTrace, evalOut, defTex, tanTex, type Trace, type TraceNode } from './lib';
@@ -25,7 +26,9 @@ const SUB: Record<string, string> = { '-': '₋', '0': '₀', '1': '₁', '2': '
 const vsub = (j: number) => 'v' + String(j).split('').map((c) => SUB[c]).join('');
 const OPLAB: Record<string, string> = { '+': '+', '-': '−', '*': '×', '/': '÷', pow: '^', neg: '−', ln: 'ln', exp: 'exp', sin: 'sin', cos: 'cos', tanh: 'tanh', sqrt: '√' };
 
-export default function WengertTape() {
+export default function WengertTape({ locale = 'es' }: { locale?: Locale }) {
+  const loc = (es: string, en: string) => locale === 'en' ? en : es;
+  const errText = (s: string) => locale === 'en' ? s.replace('se esperaba', 'expected').replace('en la posición', 'at position').replace('la expresión termina antes de tiempo', 'expression ends prematurely').replace('no es una variable (x1, x2) ni una función conocida', 'is not a variable (x1, x2) or known function').replace('carácter inesperado', 'unexpected character').replace('escribe una expresión en x1 y x2', 'enter an expression in x1 and x2').replace('sobra', 'unexpected trailing').replace('al final', 'at the end').replace('el exponente debe ser una constante (escribe exp(b*ln(a)) para a^b)', 'the exponent must be constant (write exp(b*ln(a)) for a^b)').replace('la traza tiene más de 16 operaciones: usa una expresión más corta', 'trace has more than 16 operations: use a shorter expression') : s;
   const narrow = useNarrow();
   const [preset, setPreset] = useState('baydin');
   const [text, setText] = useState(PRESETS[0].expr);
@@ -75,17 +78,17 @@ export default function WengertTape() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Avanza paso a paso: cada instrucción calcula su valor y, a la vez, su tangente con la regla de la derivada de esa sola operación. Cambia la dirección y vuelve a reproducir: los valores no cambian, las tangentes sí."
+      hint={loc("Avanza paso a paso: cada instrucción calcula su valor y, a la vez, su tangente con la regla de la derivada de esa sola operación. Cambia la dirección y vuelve a reproducir: los valores no cambian, las tangentes sí.", "Advance step by step: each instruction computes its value and tangent using the derivative rule for that operation alone. Change direction and replay: values stay the same, tangents change.")}
       controls={
         <>
-          <ControlGroup title="Función">
+          <ControlGroup title={loc("Función", "Function")}>
             <Select
-              label="Ejemplo"
+              label={loc("Ejemplo", "Example")}
               value={preset}
-              options={PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+              options={PRESETS.map((p) => ({ value: p.value, label: locale === 'en' ? ({ baydin: 'Baydin et al.', shared: 'Shared subexpression', norm: 'Norm', tanh: 'tanh neuron', quot: 'Quotient' } as Record<string, string>)[p.value] : p.label }))}
               onChange={(v) => {
                 setPreset(v);
                 setText(PRESETS.find((p) => p.value === v)!.expr);
@@ -97,7 +100,7 @@ export default function WengertTape() {
               <input
                 value={text}
                 spellCheck={false}
-                aria-label="Expresión de f en x1 y x2"
+                aria-label={loc("Expresión de f en x1 y x2", "Expression for f in x1 and x2")}
                 onChange={(e) => {
                   setText(e.target.value);
                   st.setStep(0);
@@ -116,11 +119,11 @@ export default function WengertTape() {
               />
             </label>
           </ControlGroup>
-          <ControlGroup title="Punto y dirección">
+          <ControlGroup title={loc("Punto y dirección", "Point and direction")}>
             <Slider label="$x_1$" value={x1} min={0.25} max={4} step={0.25} onChange={setX1} />
             <Slider label="$x_2$" value={x2} min={-4} max={6} step={0.25} onChange={setX2} />
             <Segmented
-              label="Semilla $(\dot x_1, \dot x_2)$"
+              label={loc("Semilla $(\\dot x_1, \\dot x_2)$", "Seed $(\\dot x_1, \\dot x_2)$")}
               value={dir}
               options={[
                 { value: 'e1', label: '$(1, 0)$' },
@@ -130,37 +133,38 @@ export default function WengertTape() {
               onChange={setDir}
             />
           </ControlGroup>
-          <Player stepper={st} label={(s) => (s === 0 ? 'entradas' : `v${s} de ${inter.length}`)} />
+          <Player stepper={st} label={(s) => (s === 0 ? loc("entradas", "inputs") : `v${s} ${loc('de', 'of')} ${inter.length}`)} />
         </>
       }
       readouts={
         <>
           <Readout label="$y = f(x_1, x_2)$" value={finished ? num(yv, 6) : '…'} />
-          <Readout label="$\dot y = \nabla f \cdot \dot{\vb{x}}$ (modo forward)" value={finished ? num(yd, 10) : '…'} color={TAN} emphasis={finished} />
-          <Readout label="Diferencias centradas, $h = 10^{-5}$" value={num(fd, 10)} />
-          <Readout label="Diferencia entre las dos" value={finished && Number.isFinite(yd - fd) ? (Math.abs(yd - fd) === 0 ? '0' : Math.abs(yd - fd).toExponential(1).replace('-', '−')) : '…'} />
+          <Readout label={loc("$\\dot y = \\nabla f \\cdot \\dot{\\vb{x}}$ (modo forward)", "$\\dot y = \\nabla f \\cdot \\dot{\\vb{x}}$ (forward mode)")} value={finished ? num(yd, 10) : '…'} color={TAN} emphasis={finished} />
+          <Readout label={loc("Diferencias centradas, $h = 10^{-5}$", "Central differences, $h = 10^{-5}$")} value={num(fd, 10)} />
+          <Readout label={loc("Diferencia entre las dos", "Difference between the two")} value={finished && Number.isFinite(yd - fd) ? (Math.abs(yd - fd) === 0 ? '0' : Math.abs(yd - fd).toExponential(1).replace('-', '−')) : '…'} />
           {parsed.err && (
             <Callout tone="warn">
-              <RichText text={`No se puede leer la expresión: ${parsed.err}. Se muestra la última válida.`} />
+              <RichText text={locale === 'en' ? `Cannot parse expression: ${errText(parsed.err)}. Showing the last valid one.` : `No se puede leer la expresión: ${parsed.err}. Se muestra la última válida.`} />
             </Callout>
           )}
           {!parsed.err && finished && (
             <Callout tone="good">
               <RichText
-                text={`Una sola pasada ha dado $f$ y la derivada direccional en la dirección $(${num(dx1, 3)}, ${num(dx2, 3)})$. Para el gradiente completo hace falta otra pasada con la otra semilla.`}
+                text={(locale === 'en' ? `One pass produced $f$ and its directional derivative along $(${num(dx1, 3)}, ${num(dx2, 3)})$. The full gradient needs another pass with the other seed.` : `Una sola pasada ha dado $f$ y la derivada direccional en la dirección $(${num(dx1, 3)}, ${num(dx2, 3)})$. Para el gradiente completo hace falta otra pasada con la otra semilla.`)}
               />
             </Callout>
           )}
         </>
       }
     >
-      <TraceGraph tr={tr} ev={ev} done={done} current={current} narrow={narrow} />
-      <TraceTable tr={tr} ev={ev} done={done} current={current} narrow={narrow} />
+      <TraceGraph locale={locale} tr={tr} ev={ev} done={done} current={current} narrow={narrow} />
+      <TraceTable locale={locale} tr={tr} ev={ev} done={done} current={current} narrow={narrow} />
     </Widget>
   );
 }
 
-function TraceGraph({ tr, ev, done, current, narrow }: { tr: Trace; ev: ReturnType<typeof runTrace>; done: (n: TraceNode) => boolean; current: number | null; narrow: boolean }) {
+function TraceGraph({ tr, ev, done, current, narrow, locale }: { tr: Trace; ev: ReturnType<typeof runTrace>; done: (n: TraceNode) => boolean; current: number | null; narrow: boolean; locale: Locale }) {
+  const loc = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(640, 280);
   const maxD = Math.max(...tr.nodes.map((n) => n.depth));
   const cols = new Map<number, TraceNode[]>();
@@ -183,7 +187,7 @@ function TraceGraph({ tr, ev, done, current, narrow }: { tr: Trace; ev: ReturnTy
   const curArgs = new Set(curNode ? curNode.args.filter((a) => a.kind === 'v').map((a) => (a as { j: number }).j) : []);
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={width} height={height} role="img" aria-label="Grafo de la traza de evaluación" style={{ display: 'block' }}>
+      <svg width={width} height={height} role="img" aria-label={loc("Grafo de la traza de evaluación", "Evaluation trace graph")} style={{ display: 'block' }}>
         {tr.nodes.flatMap((n) =>
           n.args
             .filter((a) => a.kind === 'v')
@@ -241,7 +245,8 @@ function TraceGraph({ tr, ev, done, current, narrow }: { tr: Trace; ev: ReturnTy
 
 const fmt = (x: number) => num(x, Math.abs(x) >= 100 ? 1 : 3);
 
-function TraceTable({ tr, ev, done, current, narrow }: { tr: Trace; ev: ReturnType<typeof runTrace>; done: (n: TraceNode) => boolean; current: number | null; narrow: boolean }) {
+function TraceTable({ tr, ev, done, current, narrow, locale }: { tr: Trace; ev: ReturnType<typeof runTrace>; done: (n: TraceNode) => boolean; current: number | null; narrow: boolean; locale: Locale }) {
+  const loc = (es: string, en: string) => locale === 'en' ? en : es;
   const cell: CSSProperties = { padding: narrow ? '0.2rem 0.3rem' : '0.25rem 0.5rem', borderBottom: '1px solid var(--line)', whiteSpace: 'nowrap', verticalAlign: 'middle' };
   const head: CSSProperties = { ...cell, font: '600 0.74rem var(--font-sans)', color: 'var(--ink-2)', textAlign: 'left', borderBottom: '1px solid var(--line-strong)' };
   return (
@@ -250,9 +255,9 @@ function TraceTable({ tr, ev, done, current, narrow }: { tr: Trace; ev: ReturnTy
         <thead>
           <tr>
             <th style={head}>Variable</th>
-            <th style={head}>Valor primal</th>
+            <th style={head}>{loc("Valor primal", "Primal value")}</th>
             <th style={{ ...head, textAlign: 'right' }} />
-            <th style={{ ...head, color: TAN }}>Tangente</th>
+            <th style={{ ...head, color: TAN }}>{loc("Tangente", "Tangent")}</th>
             <th style={{ ...head, color: TAN, textAlign: 'right' }} />
           </tr>
         </thead>
@@ -279,7 +284,7 @@ function TraceTable({ tr, ev, done, current, narrow }: { tr: Trace; ev: ReturnTy
           <tr>
             <td style={{ ...cell, borderBottom: 'none' }} colSpan={5}>
               <span style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>
-                {Number.isNaN(tr.out) ? 'La expresión es constante: su tangente es 0.' : `Salida: y = ${vsub(tr.out)}, ẏ = ${vsub(tr.out).replace('v', 'v̇')}.`}
+                {Number.isNaN(tr.out) ? loc("La expresión es constante: su tangente es 0.", "The expression is constant: its tangent is 0.") : `${loc('Salida', 'Output')}: y = ${vsub(tr.out)}, ẏ = ${vsub(tr.out).replace('v', 'v̇')}.`}
               </span>
             </td>
           </tr>

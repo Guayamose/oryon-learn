@@ -23,7 +23,18 @@ const IMAX = 2048;
 const PMIN = 1;
 const PMAX = 1e5;
 
-export default function Rtx4060Roofline() {
+export default function Rtx4060Roofline({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const displayName = (name: string) => english ? ({
+    'suma de vectores': 'vector addition',
+    'softmax en cinco kernels': 'softmax in five kernels',
+    'softmax fusionada a mano': 'hand-fused softmax',
+    suma: 'addition',
+    ingenuo: 'naive',
+    'registros 4×4': 'registers 4×4',
+    'registros 8×8': 'registers 8×8',
+    'softmax fusionada': 'fused softmax',
+  } as Record<string, string>)[name] ?? name : name;
   const [level, setLevel] = useState<Level>('global');
   const [on, setOn] = useState<Record<Prec, boolean>>({ fp64: true, fp32: true, tf32: false, fp16: true, bf16: false });
   const [sel, setSel] = useState('mm_tiles T = 16');
@@ -63,8 +74,17 @@ export default function Rtx4060Roofline() {
     setSel('mm_tiles T = 16');
   };
 
-  const msg =
-    level === 'global'
+  const msg = english
+    ? level === 'global'
+      ? selK.group === 'mm'
+        ? `If each matrix crosses global memory once, any float32 matmul with n = 2048 performs n/6 = ${num(Ik(selK), 0)} flops per byte: far to the right of the ridge point. According to this roofline, all your matmuls should reach the peak, yet ${displayName(selK.name)} reaches ${num((100 * selK.gflops) / selCeil, 0)}% of its ceiling. Global memory is not the bottleneck: switch to “Shared memory”.`
+        : selK.group === 'blas'
+          ? `The cuBLAS points define compute ceilings: they are the best performance measured at each precision, not the manufacturer's peak. At 16 bits the data are half the size and intensity rises to n/3 = ${num(R.kernels.find((k) => k.prec === 'fp16')?.Ig ?? 0, 0)} flops per byte.`
+          : `${displayName(selK.name)} performs ${num(Ik(selK), 3)} flops per byte of global memory and reaches ${num((100 * selK.gflops) / selCeil, 0)}% of its ceiling: memory is the limit, and only moving fewer bytes speeds it up.`
+      : selK.group === 'mm'
+        ? `Relative to what each FMA needs from L1 or shared memory, ${displayName(selK.name)} performs ${num(Ik(selK), 2)} flops per byte. ${selK.wide ? 'It reads operands in contiguous aligned groups of 16 bytes, and its ceiling is that of those reads' : 'It reads operands 4 bytes at a time, and its ceiling is that of those reads (dashed line)'}: ${fmtFlops(selCeil)}, of which it reaches ${num((100 * selK.gflops) / selCeil, 0)}%. Register tiling moves the point to the right: that is why it is the most effective change.`
+        : `${displayName(selK.name)}: ${num(Ik(selK), 3)} flops per byte at this level too.`
+    : level === 'global'
       ? selK.group === 'mm'
         ? `Si cada matriz cruza la memoria global una vez, cualquier matmul en float32 con n = 2048 hace n/6 = ${num(Ik(selK), 0)} flops por byte: muy a la derecha del punto de equilibrio. Según este roofline, todos tus matmul deberían ir al pico y, sin embargo, ${selK.name} se queda en el ${num((100 * selK.gflops) / selCeil, 0)} % de su techo. Lo que lo frena no es la memoria global: cambia a «Memoria compartida».`
         : selK.group === 'blas'
@@ -76,40 +96,41 @@ export default function Rtx4060Roofline() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pincha en un punto (o elígelo en la lista) y cambia el nivel de memoria. Activa y desactiva los techos de cada precisión."
+      hint={english ? 'Click a point (or choose it from the list) and change the memory level. Toggle the ceilings for each precision.' : 'Pincha en un punto (o elígelo en la lista) y cambia el nivel de memoria. Activa y desactiva los techos de cada precisión.'}
       controls={
         <>
           <Segmented
-            label="Intensidad respecto a"
+            label={english ? 'Intensity relative to' : 'Intensidad respecto a'}
             value={level}
             options={[
-              { value: 'global', label: 'Memoria global' },
-              { value: 'shared', label: 'Memoria compartida' },
+              { value: 'global', label: english ? 'Global memory' : 'Memoria global' },
+              { value: 'shared', label: english ? 'Shared memory' : 'Memoria compartida' },
             ]}
             onChange={setLevel}
           />
-          <ControlGroup title="Techos de cómputo (cuBLAS, medidos)">
+          <ControlGroup title={english ? 'Compute ceilings (cuBLAS, measured)' : 'Techos de cómputo (cuBLAS, medidos)'}>
             {(Object.keys(PREC_LABEL) as Prec[]).map((p) => (
               <Toggle key={p} label={`${PREC_LABEL[p]}: ${fmtFlops(R.peaks[p])}`} checked={on[p]} onChange={(v) => setOn((o) => ({ ...o, [p]: v }))} />
             ))}
           </ControlGroup>
-          <Select label="Kernel" value={selK.name} options={kernels.map((k) => ({ value: k.name, label: k.name }))} onChange={setSel} />
+          <Select label="Kernel" value={selK.name} options={kernels.map((k) => ({ value: k.name, label: displayName(k.name) }))} onChange={setSel} />
         </>
       }
       readouts={
         <>
-          <Readout label={level === 'global' ? 'Ancho de banda global (suma de vectores)' : `Memoria compartida para ${selK.name}`} value={`${num(BwFor(selK), 0)} GB/s`} color="var(--viz-1)" />
-          <Readout label={`Punto de equilibrio en ${PREC_LABEL[precOf(selK)]}`} value={`${num(ridge, ridge < 10 ? 2 : 0)} flops/B`} />
-          <Readout label={`Intensidad de ${selK.name}`} value={`${num(Ik(selK), Ik(selK) < 1 ? 3 : 1)} flops/B`} emphasis />
-          <Readout label="Medido" value={fmtFlops(selK.gflops)} />
-          <Readout label="Techo en esa intensidad" value={fmtFlops(selCeil)} />
-          <Readout label="Fracción del techo" value={`${num((100 * selK.gflops) / selCeil, 0)} %`} color={GROUP_COLOR[selK.group]} />
+          <Readout label={level === 'global' ? (english ? 'Global bandwidth (vector addition)' : 'Ancho de banda global (suma de vectores)') : (english ? `Shared memory for ${displayName(selK.name)}` : `Memoria compartida para ${selK.name}`)} value={`${num(BwFor(selK), 0)} GB/s`} color="var(--viz-1)" />
+          <Readout label={english ? `Ridge point at ${PREC_LABEL[precOf(selK)]}` : `Punto de equilibrio en ${PREC_LABEL[precOf(selK)]}`} value={`${num(ridge, ridge < 10 ? 2 : 0)} flops/B`} />
+          <Readout label={english ? `Intensity of ${displayName(selK.name)}` : `Intensidad de ${selK.name}`} value={`${num(Ik(selK), Ik(selK) < 1 ? 3 : 1)} flops/B`} emphasis />
+          <Readout label={english ? 'Measured' : 'Medido'} value={fmtFlops(selK.gflops)} />
+          <Readout label={english ? 'Ceiling at this intensity' : 'Techo en esa intensidad'} value={fmtFlops(selCeil)} />
+          <Readout label={english ? 'Fraction of ceiling' : 'Fracción del techo'} value={`${num((100 * selK.gflops) / selCeil, 0)} %`} color={GROUP_COLOR[selK.group]} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Roofline de la RTX 4060 con los techos medidos y los kernels de la lección" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={english ? 'RTX 4060 roofline with measured ceilings and lesson kernels' : 'Roofline de la RTX 4060 con los techos medidos y los kernels de la lección'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {xTicks.map((I) => (
             <g key={`x${I}`}>
               <line x1={X(I)} x2={X(I)} y1={m.t} y2={H - m.b} stroke="var(--viz-grid)" />
@@ -123,7 +144,7 @@ export default function Rtx4060Roofline() {
             </g>
           ))}
           <text x={r2((m.l + w - m.r) / 2)} y={H - 6} textAnchor="middle" fontSize={11} fill="var(--viz-text)">
-            {level === 'global' ? 'flops por byte de memoria global' : 'flops por byte entregado desde L1 o memoria compartida'}
+            {level === 'global' ? (english ? 'flops per byte of global memory' : 'flops por byte de memoria global') : (english ? 'flops per byte delivered from L1 or shared memory' : 'flops por byte entregado desde L1 o memoria compartida')}
           </text>
           <text transform={`translate(12, ${r2((m.t + H - m.b) / 2)}) rotate(-90)`} textAnchor="middle" fontSize={11} fill="var(--viz-text)">GFLOP/s (1 T = 1000)</text>
           <line {...memLine} stroke="var(--viz-1)" strokeWidth={3} />
@@ -149,7 +170,7 @@ export default function Rtx4060Roofline() {
                 <circle cx={cx} cy={cy} r={isSel ? 7 : 5} fill={GROUP_COLOR[k.group]} stroke="var(--surface)" strokeWidth={1.5} />
                 {(isSel || (!narrow && k.label)) && (
                   <text x={cx + (k.left ? -9 : 9)} y={cy + 4} textAnchor={k.left ? 'end' : 'start'} fontSize={isSel ? 11.5 : 10} fontWeight={isSel ? 700 : 500} fill="var(--ink)" pointerEvents="none">
-                    {k.short}
+                    {displayName(k.short)}
                   </text>
                 )}
               </g>
@@ -160,10 +181,10 @@ export default function Rtx4060Roofline() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: level === 'global' ? 'techo de memoria global' : 'compartida, lecturas de 16 bytes', color: 'var(--viz-1)', kind: 'line' },
-            ...(level === 'shared' ? [{ label: 'compartida, lecturas de 4 bytes', color: 'var(--viz-1)', kind: 'dash' as const }] : []),
-            ...(level === 'global' ? [{ label: 'memoria (suma de vectores)', color: GROUP_COLOR.mem, kind: 'dot' as const }] : []),
-            { label: 'matmul propios', color: GROUP_COLOR.mm, kind: 'dot' },
+            { label: level === 'global' ? (english ? 'global memory ceiling' : 'techo de memoria global') : (english ? 'shared, 16-byte reads' : 'compartida, lecturas de 16 bytes'), color: 'var(--viz-1)', kind: 'line' },
+            ...(level === 'shared' ? [{ label: english ? 'shared, 4-byte reads' : 'compartida, lecturas de 4 bytes', color: 'var(--viz-1)', kind: 'dash' as const }] : []),
+            ...(level === 'global' ? [{ label: english ? 'memory (vector addition)' : 'memoria (suma de vectores)', color: GROUP_COLOR.mem, kind: 'dot' as const }] : []),
+            { label: english ? 'custom matmuls' : 'matmul propios', color: GROUP_COLOR.mm, kind: 'dot' },
             ...(level === 'global' ? [{ label: 'cuBLAS', color: GROUP_COLOR.blas, kind: 'dot' as const }, { label: 'softmax', color: GROUP_COLOR.soft, kind: 'dot' as const }] : []),
           ]}
         />

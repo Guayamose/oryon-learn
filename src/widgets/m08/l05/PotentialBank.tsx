@@ -29,7 +29,8 @@ function niceTicks(max: number): number[] {
   return out;
 }
 
-export default function PotentialBank() {
+export default function PotentialBank({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<'mul' | 'add'>('mul');
   const [g, setG] = useState(2);
   const [k, setK] = useState(4);
@@ -90,10 +91,10 @@ export default function PotentialBank() {
   const waste = cur ? 1 - cur.n / cur.cap : 0;
 
   const status = (() => {
-    if (!cur) return { tone: 'info' as const, text: 'El array está vacío y tiene capacidad 0. Pulsa ▶ o avanza: cada append escribe un elemento y, si no hay sitio, copia todo a un array mayor.' };
+    if (!cur) return { tone: 'info' as const, text: en ? 'The array is empty with capacity 0. Press ▶ or step forward: each append writes an element and, if there is no space, copies everything to a larger array.' : 'El array está vacío y tiene capacidad 0. Pulsa ▶ o avanza: cada append escribe un elemento y, si no hay sitio, copia todo a un array mayor.' };
     if (cur.grew && cur.copied > 0)
-      return { tone: 'warn' as const, text: `El append ${cur.n} encontró el array lleno: copió ${cur.copied} elementos y la capacidad pasó de ${cur.capBefore} a ${cur.cap}. Coste real ${cur.cost}; ${mode === 'mul' ? `el potencial bajó de ${num(prevPhi, 1)} a ${num(cur.phi, 1)}, así que el coste amortizado fue ${num(amort, 2)}.` : 'las ampliaciones llegan cada k appends y cada una copia más que la anterior.'}` };
-    return { tone: 'good' as const, text: `El append ${cur.n} cuesta ${cur.cost}. ${mode === 'mul' ? `Φ sube ${num(cur.phi - prevPhi, 2)} (la «cuota» ahorrada para la próxima copia) y el coste amortizado es ${num(amort, 2)}.` : 'Es barato, pero la media acumulada no deja de subir.'}` };
+      return { tone: 'warn' as const, text: en ? `Append ${cur.n} found a full array: it copied ${cur.copied} elements and capacity grew from ${cur.capBefore} to ${cur.cap}. Actual cost ${cur.cost}; ${mode === 'mul' ? `potential fell from ${num(prevPhi, 1)} to ${num(cur.phi, 1)}, so amortized cost was ${num(amort, 2)}.` : 'expansions occur every k appends and each copies more than the last.'}` : `El append ${cur.n} encontró el array lleno: copió ${cur.copied} elementos y la capacidad pasó de ${cur.capBefore} a ${cur.cap}. Coste real ${cur.cost}; ${mode === 'mul' ? `el potencial bajó de ${num(prevPhi, 1)} a ${num(cur.phi, 1)}, así que el coste amortizado fue ${num(amort, 2)}.` : 'las ampliaciones llegan cada k appends y cada una copia más que la anterior.'}` };
+    return { tone: 'good' as const, text: en ? `Append ${cur.n} costs ${cur.cost}. ${mode === 'mul' ? `Φ rises by ${num(cur.phi - prevPhi, 2)} (the credit saved for the next copy), and amortized cost is ${num(amort, 2)}.` : 'It is cheap, but the cumulative average keeps rising.'}` : `El append ${cur.n} cuesta ${cur.cost}. ${mode === 'mul' ? `Φ sube ${num(cur.phi - prevPhi, 2)} (la «cuota» ahorrada para la próxima copia) y el coste amortizado es ${num(amort, 2)}.` : 'Es barato, pero la media acumulada no deja de subir.'}` };
   })();
 
   const reset = () => {
@@ -109,25 +110,25 @@ export default function PotentialBank() {
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa ▶ y mira cómo Φ se llena entre picos y se vacía al pagar la copia. Baja g hacia 1.1: gastas menos memoria, pero la cuota sube. Pasa a «Sumar +k» y la media escapa."
+      hint={en ? "Press ▶ and watch Φ fill between spikes and empty when it pays for copying. Lower g toward 1.1: memory use falls but the charge rises. Switch to “Add +k” and the average grows without bound." : "Pulsa ▶ y mira cómo Φ se llena entre picos y se vacía al pagar la copia. Baja g hacia 1.1: gastas menos memoria, pero la cuota sube. Pasa a «Sumar +k» y la media escapa."}
       controls={
         <>
           <Segmented
-            label="Política de crecimiento"
+            label={en ? "Growth policy" : "Política de crecimiento"}
             value={mode}
             options={[
-              { value: 'mul', label: 'Multiplicar ×g' },
-              { value: 'add', label: 'Sumar +k' },
+              { value: 'mul', label: en ? 'Multiply ×g' : 'Multiplicar ×g' },
+              { value: 'add', label: en ? 'Add +k' : 'Sumar +k' },
             ]}
             onChange={(v) => setMode(v)}
           />
           {mode === 'mul' ? (
-            <Slider label="Factor $g$" value={g} min={1.1} max={4} step={0.05} onChange={setG} format={(v) => num(v, 2)} color={C_COPY} />
+            <Slider label={en ? "Factor $g$" : "Factor $g$"} value={g} min={1.1} max={4} step={0.05} onChange={setG} format={(v) => num(v, 2)} color={C_COPY} />
           ) : (
-            <Slider label="Incremento $k$" value={k} min={1} max={16} step={1} onChange={setK} format={(v) => String(v)} color={C_COPY} />
+            <Slider label={en ? "Increment $k$" : "Incremento $k$"} value={k} min={1} max={16} step={1} onChange={setK} format={(v) => String(v)} color={C_COPY} />
           )}
           <Slider
-            label="Operaciones $N$"
+            label={en ? "Operations $N$" : "Operaciones $N$"}
             value={N}
             min={10}
             max={300}
@@ -138,18 +139,18 @@ export default function PotentialBank() {
             }}
             format={(v) => String(v)}
           />
-          <Toggle label="Escala logarítmica del coste" checked={log} onChange={setLog} />
+          <Toggle label={en ? "Logarithmic cost scale" : "Escala logarítmica del coste"} checked={log} onChange={setLog} />
         </>
       }
       readouts={
         <>
-          <Readout label="Coste real $c_i$" value={cur ? String(cur.cost) : '·'} color={C_REAL} />
-          <Readout label="Coste amortizado" value={mode === 'mul' ? (cur ? num(amort, 2) : '·') : 'sin cota'} color={C_AMORT} emphasis />
-          <Readout label="Cota $(2g-1)/(g-1)$" value={bound === null ? '∞' : num(bound, 2)} />
-          <Readout label="Potencial $\Phi$" value={mode === 'mul' ? (cur ? num(cur.phi, 1) : '0') : 'n/d'} color={C_PHI} />
-          <Readout label="Total $T(n)$ y media $T/n$" value={cur ? `${cur.total} · ${num(cur.total / cur.n, 2)}` : '·'} />
-          <Readout label="Tamaño y capacidad" value={cur ? `${cur.n} de ${cur.cap}` : '0 de 0'} />
-          <Readout label="Memoria ociosa" value={cur ? `${num(100 * waste, 0)} %` : '·'} />
+          <Readout label={en ? "Actual cost $c_i$" : "Coste real $c_i$"} value={cur ? String(cur.cost) : '·'} color={C_REAL} />
+          <Readout label={en ? "Amortized cost" : "Coste amortizado"} value={mode === 'mul' ? (cur ? num(amort, 2) : '·') : (en ? 'unbounded' : 'sin cota')} color={C_AMORT} emphasis />
+          <Readout label={en ? "Bound $(2g-1)/(g-1)$" : "Cota $(2g-1)/(g-1)$"} value={bound === null ? '∞' : num(bound, 2)} />
+          <Readout label={en ? "Potential $\\Phi$" : "Potencial $\\Phi$"} value={mode === 'mul' ? (cur ? num(cur.phi, 1) : '0') : (en ? 'n/a' : 'n/d')} color={C_PHI} />
+          <Readout label={en ? "Total $T(n)$ and mean $T/n$" : "Total $T(n)$ y media $T/n$"} value={cur ? `${cur.total} · ${num(cur.total / cur.n, 2)}` : '·'} />
+          <Readout label={en ? "Size and capacity" : "Tamaño y capacidad"} value={cur ? `${cur.n} ${en ? 'of' : 'de'} ${cur.cap}` : (en ? '0 of 0' : '0 de 0')} />
+          <Readout label={en ? "Unused memory" : "Memoria ociosa"} value={cur ? `${num(100 * waste, 0)} %` : '·'} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -157,10 +158,10 @@ export default function PotentialBank() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Coste real, coste amortizado y potencial de una secuencia de append" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Actual cost, amortized cost and potential of an append sequence" : "Coste real, coste amortizado y potencial de una secuencia de append"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* ---- tira del array ---- */}
           <text x={mL} y={yStrip + 9} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            El array ahora ({numNow} de {capNow})
+            {en ? 'Array now' : 'El array ahora'} ({numNow} {en ? 'of' : 'de'} {capNow})
           </text>
           <g transform={`translate(${mL} ${yStrip + 16})`}>
             <rect x={0} y={0} width={px(stripW)} height={18} rx={3} fill="var(--surface-3)" opacity={0.55} />
@@ -176,7 +177,7 @@ export default function PotentialBank() {
 
           {/* ---- panel A: coste real ---- */}
           <text x={mL} y={yA - 8} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            Coste de cada append {log ? '(escala log)' : ''}
+            {en ? 'Cost of each append' : 'Coste de cada append'} {log ? (en ? '(log scale)' : '(escala log)') : ''}
           </text>
           {costTicks.map((v) => (
             <g key={`ca${v}`}>
@@ -207,7 +208,7 @@ export default function PotentialBank() {
             <g>
               <line x1={mL} x2={W - mR} y1={px(yCost(bound))} y2={px(yCost(bound))} stroke={C_AMORT} strokeWidth={2} strokeDasharray="6 4" />
               <text x={W - mR - 2} y={px(yCost(bound) - 5)} textAnchor="end" style={{ ...txt, fill: 'var(--ink)', fontWeight: 600, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3.5, strokeLinejoin: 'round' }}>
-                coste amortizado ≤ {num(bound, 2)}
+                {en ? 'amortized cost' : 'coste amortizado'} ≤ {num(bound, 2)}
               </text>
             </g>
           )}
@@ -227,7 +228,7 @@ export default function PotentialBank() {
 
           {/* ---- panel B: potencial o media ---- */}
           <text x={mL} y={yB - 10} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            {mode === 'mul' ? 'Potencial Φ: monedas guardadas para la próxima copia' : 'Coste medio acumulado T(i)/i: no se estabiliza'}
+            {mode === 'mul' ? (en ? 'Potential Φ: coins saved for the next copy' : 'Potencial Φ: monedas guardadas para la próxima copia') : (en ? 'Cumulative mean cost T(i)/i: does not stabilize' : 'Coste medio acumulado T(i)/i: no se estabiliza')}
           </text>
           {(mode === 'mul' ? phiTicks : meanTicks).map((v) => (
             <g key={`cb${v}`}>
@@ -272,15 +273,15 @@ export default function PotentialBank() {
           ))}
         </svg>
         <div style={{ margin: '0.1rem 0 0.35rem 0.25rem' }}>
-          <Player stepper={stepper} label={(q) => (q === 0 ? 'Vacío' : `Append ${q} de ${N}`)} />
+          <Player stepper={stepper} label={(q) => (q === 0 ? (en ? 'Empty' : 'Vacío') : `Append ${q} ${en ? 'of' : 'de'} ${N}`)} />
         </div>
         <div style={{ margin: '0 0 0 0.25rem' }}>
           <Legend
             items={[
-              { label: 'coste real (naranja: copia)', color: C_REAL, kind: 'area' },
-              ...(mode === 'mul' ? [{ label: 'cota amortizada', color: C_AMORT, kind: 'dash' as const }] : []),
-              { label: 'media acumulada', color: 'var(--ink)', kind: 'line' },
-              ...(mode === 'mul' ? [{ label: 'potencial Φ', color: C_PHI, kind: 'area' as const }] : []),
+              { label: en ? 'actual cost (orange: copy)' : 'coste real (naranja: copia)', color: C_REAL, kind: 'area' },
+              ...(mode === 'mul' ? [{ label: en ? 'amortized bound' : 'cota amortizada', color: C_AMORT, kind: 'dash' as const }] : []),
+              { label: en ? 'cumulative mean' : 'media acumulada', color: 'var(--ink)', kind: 'line' },
+              ...(mode === 'mul' ? [{ label: en ? 'potential Φ' : 'potencial Φ', color: C_PHI, kind: 'area' as const }] : []),
             ]}
           />
         </div>

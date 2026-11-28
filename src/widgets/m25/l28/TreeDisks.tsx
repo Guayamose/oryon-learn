@@ -20,7 +20,7 @@ function distortion(points:Vec2[],nodes:Node[],metric:(a:Vec2,b:Vec2)=>number){
 }
 
 /** Incrustación radial explícita de un árbol y distorsión de todos sus pares. */
-export default function TreeDisks(){
+export default function TreeDisks({locale='es'}:{locale?:'es'|'en'}) { const en=locale==='en';
   const [branch,setBranch]=useState(2),[depth,setDepth]=useState(3),[scale,setScale]=useState(1.2),[shift,setShift]=useState<Vec2>([0,0]);
   const dragging=useRef(false);
   const narrow=useNarrow();
@@ -56,14 +56,14 @@ export default function TreeDisks(){
     const r=Math.hypot(x,y),factor=r>58.5?58.5/r:1;
     setShift([x*factor/90,-y*factor/90]);
   };
-  return <Widget hint="Aumenta profundidad y ramificación; arrastra el centro del disco hiperbólico mediante una isometría." onReset={()=>{setBranch(2);setDepth(3);setScale(1.2);setShift([0,0]);}}
-    controls={<><Slider label="Ramificación" min={2} max={3} step={1} value={branch} onChange={setBranch}/><Slider label="Profundidad" min={1} max={4} step={1} value={depth} onChange={setDepth}/>
-      <Slider label="Escala hiperbólica" min={0.4} max={2} step={0.1} value={scale} onChange={setScale}/><Slider label="Traslación horizontal" min={-0.65} max={0.65} step={0.05} value={shift[0]} onChange={x=>setShift([x,shift[1]])}/><Slider label="Traslación vertical" min={-0.65} max={0.65} step={0.05} value={shift[1]} onChange={y=>setShift([shift[0],y])}/></>}
-    readouts={<><Readout label="Nodos" value={String(nodes.length)}/><Readout label="Distorsión euclídea" value={num(eDist,2)}/><Readout label="Distorsión hiperbólica" value={num(hDist,2)}/></>}>
-    <svg viewBox={narrow?'0 0 250 500':'0 0 500 260'} style={{display:'block',width:'100%',touchAction:'none'}} role="img" aria-label="Árbol radial en el plano y en el disco hiperbólico"
+  return <Widget locale={locale} hint={en?"Increase depth and branching; drag the hyperbolic disk center via an isometry.":"Aumenta profundidad y ramificación; arrastra el centro del disco hiperbólico mediante una isometría."} onReset={()=>{setBranch(2);setDepth(3);setScale(1.2);setShift([0,0]);}}
+    controls={<><Slider label={en?"Branching":"Ramificación"} min={2} max={3} step={1} value={branch} onChange={setBranch}/><Slider label={en?"Depth":"Profundidad"} min={1} max={4} step={1} value={depth} onChange={setDepth}/>
+      <Slider label={en?"Hyperbolic scale":"Escala hiperbólica"} min={0.4} max={2} step={0.1} value={scale} onChange={setScale}/><Slider label={en?"Horizontal translation":"Traslación horizontal"} min={-0.65} max={0.65} step={0.05} value={shift[0]} onChange={x=>setShift([x,shift[1]])}/><Slider label={en?"Vertical translation":"Traslación vertical"} min={-0.65} max={0.65} step={0.05} value={shift[1]} onChange={y=>setShift([shift[0],y])}/></>}
+    readouts={<><Readout label={en?"Nodes":"Nodos"} value={String(nodes.length)}/><Readout label={en?"Euclidean distortion":"Distorsión euclídea"} value={num(eDist,2)}/><Readout label={en?"Hyperbolic distortion":"Distorsión hiperbólica"} value={num(hDist,2)}/></>}>
+    <svg viewBox={narrow?'0 0 250 500':'0 0 500 260'} style={{display:'block',width:'100%',touchAction:'none'}} role="img" aria-label={en?"Radial tree in the plane and hyperbolic disk":"Árbol radial en el plano y en el disco hiperbólico"}
       onPointerDown={event=>{const box=event.currentTarget.getBoundingClientRect();const x=(event.clientX-box.left)*(narrow?250:500)/box.width;const y=(event.clientY-box.top)*(narrow?500:260)/box.height;if(Math.hypot(x-(narrow?125:375),y-(narrow?370:130))<=90){dragging.current=true;event.currentTarget.setPointerCapture(event.pointerId);move(event);}}}
       onPointerMove={event=>{if(dragging.current)move(event);}} onPointerUp={()=>{dragging.current=false;}} onPointerCancel={()=>{dragging.current=false;}}>
-      <text x="125" y="22" textAnchor="middle" fill="var(--ink)">Plano euclídeo</text><text x={narrow?125:375} y={narrow?262:22} textAnchor="middle" fill="var(--ink)">Disco hiperbólico</text>
+      <text x="125" y="22" textAnchor="middle" fill="var(--ink)">{en?"Euclidean plane":"Plano euclídeo"}</text><text x={narrow?125:375} y={narrow?262:22} textAnchor="middle" fill="var(--ink)">{en?"Hyperbolic disk":"Disco hiperbólico"}</text>
       {draw(euclid,125,130)}{draw(hyper,narrow?125:375,narrow?370:130)}
     </svg>
   </Widget>;

@@ -37,7 +37,8 @@ function worst(n: number) {
   return { lap, kt, nml: bernLogShtarkov(n) * LOG2E };
 }
 
-export default function RegretBernoulli() {
+export default function RegretBernoulli({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ln, setLn] = useState(Math.log2(40));
   const [kf, setKf] = useState(0.25);
   const [asym, setAsym] = useState(true);
@@ -98,9 +99,9 @@ export default function RegretBernoulli() {
 
   const note =
     k === 0 || k === n
-      ? { tone: 'warn' as const, text: `Secuencia constante: Laplace paga $\\log_2(n+1) = ${num(here.lap, 2)}$ bits, más del doble que en el centro. KT paga ${num(here.kt - logC, 2)} bits más que NML y NML lo mismo que en cualquier otra secuencia.` }
+      ? { tone: 'warn' as const, text: en ? `Constant sequence: Laplace pays $\\log_2(n+1) = ${num(here.lap, 2)}$ bits, more than twice the center. KT pays ${num(here.kt - logC, 2)} bits more than NML, and NML the same as for any other sequence.` : `Secuencia constante: Laplace paga $\\log_2(n+1) = ${num(here.lap, 2)}$ bits, más del doble que en el centro. KT paga ${num(here.kt - logC, 2)} bits más que NML y NML lo mismo que en cualquier otra secuencia.` }
       : Math.abs(k - n / 2) <= n * 0.1
-        ? { tone: 'info' as const, text: `Cerca de $k = n/2$ las dos mezclas pagan menos que NML: KT, ${num(logC - here.kt, 2)} bits menos. Pero el regret minimax es el del peor caso, no el de una secuencia.` }
+        ? { tone: 'info' as const, text: en ? `Near $k = n/2$ both mixtures pay less than NML: KT pays ${num(logC - here.kt, 2)} fewer bits. But minimax regret is the worst case, not one sequence.` : `Cerca de $k = n/2$ las dos mezclas pagan menos que NML: KT, ${num(logC - here.kt, 2)} bits menos. Pero el regret minimax es el del peor caso, no el de una secuencia.` }
         : null;
 
   return (
@@ -110,21 +111,21 @@ export default function RegretBernoulli() {
         setKf(0.25);
         setAsym(true);
       }}
-      hint="Mueve $n$ y elige la proporción de unos. Fíjate en los extremos $k = 0$ y $k = n$: ahí se decide el regret minimax."
+      hint={en ? "Move $n$ and choose the proportion of ones. Notice the extremes $k = 0$ and $k = n$: they determine minimax regret." : "Mueve $n$ y elige la proporción de unos. Fíjate en los extremos $k = 0$ y $k = n$: ahí se decide el regret minimax."}
       controls={
         <>
-          <Slider label="Longitud $n$" value={ln} min={Math.log2(N_LO)} max={Math.log2(1024)} step={0.01} onChange={setLn} format={() => String(n)} />
-          <Slider label="Unos $k$" value={kf} min={0} max={1} step={0.001} onChange={setKf} format={() => `${k} de ${n}`} color="var(--viz-1)" />
-          <Toggle label="Referencia asintótica" checked={asym} onChange={setAsym} color="var(--ink-2)" />
+          <Slider label={en ? "Length $n$" : "Longitud $n$"} value={ln} min={Math.log2(N_LO)} max={Math.log2(1024)} step={0.01} onChange={setLn} format={() => String(n)} />
+          <Slider label={en ? "Ones $k$" : "Unos $k$"} value={kf} min={0} max={1} step={0.001} onChange={setKf} format={() => `${k} ${en ? 'of' : 'de'} ${n}`} color="var(--viz-1)" />
+          <Toggle label={en ? "Asymptotic reference" : "Referencia asintótica"} checked={asym} onChange={setAsym} color="var(--ink-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Laplace en esta $k$" value={num(here.lap, 3)} color={C_LAPLACE} />
-          <Readout label="KT en esta $k$" value={num(here.kt, 3)} color={C_KT} />
+          <Readout label={en ? "Laplace at this $k$" : "Laplace en esta $k$"} value={num(here.lap, 3)} color={C_LAPLACE} />
+          <Readout label={en ? "KT at this $k$" : "KT en esta $k$"} value={num(here.kt, 3)} color={C_KT} />
           <Readout label="NML, $\log_2 C_n$" value={num(logC, 3)} color={C_NML} emphasis />
-          <Readout label="Peor caso de Laplace" value={num(wNow.lap, 3)} color={C_LAPLACE} />
-          <Readout label="Peor caso de KT" value={num(wNow.kt, 3)} color={C_KT} />
+          <Readout label={en ? "Laplace worst case" : "Peor caso de Laplace"} value={num(wNow.lap, 3)} color={C_LAPLACE} />
+          <Readout label={en ? "KT worst case" : "Peor caso de KT"} value={num(wNow.kt, 3)} color={C_KT} />
           <Readout label="$\tfrac12\log_2(\pi n/2)$" value={num(asymNow, 3)} color="var(--ink-2)" />
           {note && (
             <Callout tone={note.tone}>
@@ -135,7 +136,7 @@ export default function RegretBernoulli() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Regret de Laplace, KT y NML según el número de unos y su peor caso según la longitud" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? "Laplace, KT and NML regret versus number of ones and worst case versus length" : "Regret de Laplace, KT y NML según el número de unos y su peor caso según la longitud"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* ---------- panel A ---------- */}
           {niceTicks(0, yMaxA, 4).map((t) => (
             <g key={t}>
@@ -151,7 +152,7 @@ export default function RegretBernoulli() {
             </text>
           ))}
           <text x={w - m.r} y={topA + hA + 31} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            {`número de unos k en la secuencia (n = ${n})`}
+            {en ? `number of ones k in sequence (n = ${n})` : `número de unos k en la secuencia (n = ${n})`}
           </text>
           <text x={m.l + 12} y={topA + 12} style={{ ...txt, fontStyle: 'italic', ...halo }}>
             regret (bits)
@@ -175,7 +176,7 @@ export default function RegretBernoulli() {
 
           {/* ---------- panel B ---------- */}
           <text x={m.l - 36} y={topB - 16} style={title}>
-            Peor caso según la longitud
+            {en ? 'Worst case versus length' : 'Peor caso según la longitud'}
           </text>
           {niceTicks(0, yMaxB, 4).map((t) => (
             <g key={t}>
@@ -191,7 +192,7 @@ export default function RegretBernoulli() {
             </text>
           ))}
           <text x={w - m.r} y={H - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            n (escala logarítmica)
+            {en ? 'n (logarithmic scale)' : 'n (escala logarítmica)'}
           </text>
           {asym && <path d={asymPath} fill="none" stroke="var(--ink-2)" strokeWidth={1.25} strokeDasharray="5 4" />}
           <path d={pathB('lap')} fill="none" stroke={C_LAPLACE} strokeWidth={2.25} />
@@ -199,10 +200,10 @@ export default function RegretBernoulli() {
           <path d={pathB('nml')} fill="none" stroke={C_NML} strokeWidth={2.25} />
           <line x1={XB(n)} x2={XB(n)} y1={topB} y2={topB + hB} stroke="var(--ink-3)" strokeWidth={1.25} strokeDasharray="2 3" />
           <text x={XB(labelAt.n)} y={px(YB(labelAt.lap) - 10)} textAnchor="end" style={{ ...txt, fill: C_LAPLACE, fontWeight: 600, ...halo }}>
-            pendiente 1
+            {en ? 'slope 1' : 'pendiente 1'}
           </text>
           <text x={XB(labelAt.n)} y={px(YB(labelAt.nml) + 18)} textAnchor="start" style={{ ...txt, fill: C_NML, fontWeight: 600, ...halo }}>
-            pendiente ½
+            {en ? 'slope ½' : 'pendiente ½'}
           </text>
           <line x1={m.l} x2={w - m.r} y1={topB + hB} y2={topB + hB} stroke="var(--viz-axis)" strokeWidth={1.25} />
         </svg>

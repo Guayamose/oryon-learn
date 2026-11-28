@@ -18,9 +18,19 @@ const NETS: Record<NetKey, Net> = { layers: DINIC_NET, bip: BIPARTITE_NET };
 
 const C_DEAD = 'var(--ink-3)';
 
-function message(fr: DinicFrame, net: Net): { tone: 'info' | 'good' | 'warn'; text: string } {
+function message(fr: DinicFrame, net: Net, en: boolean): { tone: 'info' | 'good' | 'warn'; text: string } {
   const nm = (v: number) => net.names[v];
   const pth = fr.path.length ? [nm(fr.path[0].from), ...fr.path.map((a) => nm(a.to))].join('→') : '';
+  if (en) {
+    switch (fr.kind) {
+      case 'start': return {tone:'info',text:'Zero flow. Each phase begins with BFS from $s$ on residual arcs: a vertex’s level is its distance from $s$.'};
+      case 'bfs': return {tone:'info',text:`Phase ${fr.phase}: BFS gives $d(s, t) = ${fr.level[net.t]}$. The level graph keeps only arcs rising exactly one level; the others (faint) cannot lie on a shortest path.`};
+      case 'augment': return {tone:'good',text:`DFS follows pointers and finds ${pth}, with bottleneck $\\delta = ${fr.delta}$. At least one arc saturates and leaves the level graph.`};
+      case 'retreat': return {tone:'warn',text:`Dead end at ${nm(fr.vertex)}: no useful arc rises from it. It is discarded for the phase and its predecessor’s pointer advances, so it is not explored again.`};
+      case 'blocked': return {tone:'info',text:`Blocking flow: every $s$–$t$ path in the level graph has a saturated arc. The new residual has no path of length ${fr.dists[fr.dists.length - 1]}, so the next phase is longer.`};
+      case 'done': return {tone:'good',text:`BFS can no longer reach $t$: flow is maximum, $\\abs{f} = ${fr.flow}$, after ${fr.dists.length} phases. Leveled vertices (shaded) form side $S$ of a minimum cut.`};
+    }
+  }
   switch (fr.kind) {
     case 'start':
       return { tone: 'info', text: 'Flujo nulo. Cada fase empieza con un BFS desde $s$ por los arcos residuales: el nivel de un vértice es su distancia a $s$.' };
@@ -46,7 +56,8 @@ function message(fr: DinicFrame, net: Net): { tone: 'info' | 'good' | 'warn'; te
   }
 }
 
-export default function DinicLevels() {
+export default function DinicLevels({locale='es'}:{locale?:'es'|'en'}) {
+  const en=locale==='en';
   const [netKey, setNetKey] = useState<NetKey>('layers');
   const [showPtr, setShowPtr] = useState(true);
   const [onlyLevel, setOnlyLevel] = useState(false);
@@ -81,7 +92,7 @@ export default function DinicLevels() {
   const maxD = Math.max(...frames[frames.length - 1].dists, 1);
   const colW = Math.min(64, (W - 120) / Math.max(maxPhases, 1));
 
-  const msg = message(fr, net);
+  const msg = message(fr, net, en);
 
   return (
     <Widget
@@ -91,32 +102,32 @@ export default function DinicLevels() {
         setOnlyLevel(false);
         stepper.reset();
       }}
-      hint="Avanza paso a paso. Mira los niveles al empezar cada fase y la tira de abajo: la distancia de s a t nunca se repite."
+      hint={en ? "Advance step by step. Watch levels at each phase and the strip below: the distance from s to t never repeats." : "Avanza paso a paso. Mira los niveles al empezar cada fase y la tira de abajo: la distancia de s a t nunca se repite."}
       controls={
         <>
           <Segmented<NetKey>
-            label="Red"
+            label={en ? "Network" : "Red"}
             value={netKey}
             options={[
-              { value: 'layers', label: 'En capas' },
-              { value: 'bip', label: 'Bipartita unitaria' },
+              { value: 'layers', label: en ? "Layered" : "En capas" },
+              { value: 'bip', label: en ? "Unit-capacity bipartite" : "Bipartita unitaria" },
             ]}
             onChange={(k) => {
               setNetKey(k);
               stepper.reset();
             }}
           />
-          <Toggle label="Punteros de arista actual" checked={showPtr} onChange={setShowPtr} />
-          <Toggle label="Ocultar arcos fuera del grafo de niveles" checked={onlyLevel} onChange={setOnlyLevel} />
+          <Toggle label={en ? "Current-arc pointers" : "Punteros de arista actual"} checked={showPtr} onChange={setShowPtr} />
+          <Toggle label={en ? "Hide arcs outside the level graph" : "Ocultar arcos fuera del grafo de niveles"} checked={onlyLevel} onChange={setOnlyLevel} />
         </>
       }
       readouts={
         <>
-          <Readout label="Fase" value={fr.phase ? String(fr.phase) : '·'} />
-          <Readout label="Distancia $d(s, t)$ de la fase" value={inPhase ? String(fr.dists[fr.dists.length - 1]) : '·'} emphasis />
-          <Readout label="Valor del flujo $\abs{f}$" value={String(fr.flow)} emphasis />
-          <Readout label="Aumentos en la fase" value={inPhase ? String(fr.augs[fr.augs.length - 1]) : '·'} />
-          <Readout label="Avances de puntero (total)" value={String(fr.scans)} />
+          <Readout label={en ? "Phase" : "Fase"} value={fr.phase ? String(fr.phase) : '·'} />
+          <Readout label={en ? "Phase distance $d(s, t)$" : "Distancia $d(s, t)$ de la fase"} value={inPhase ? String(fr.dists[fr.dists.length - 1]) : '·'} emphasis />
+          <Readout label={en ? "Flow value $\\abs{f}$" : "Valor del flujo $\\abs{f}$"} value={String(fr.flow)} emphasis />
+          <Readout label={en ? "Augmentations in phase" : "Aumentos en la fase"} value={inPhase ? String(fr.augs[fr.augs.length - 1]) : '·'} />
+          <Readout label={en ? "Pointer advances (total)" : "Avances de puntero (total)"} value={String(fr.scans)} />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -124,8 +135,8 @@ export default function DinicLevels() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <Player stepper={stepper} label={(k) => `paso ${k + 1} de ${frames.length}`} />
-        <svg width={W} height={H} role="img" aria-label="Grafo residual con los niveles de Dinic y distancia por fase" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+        <Player stepper={stepper} label={(k) => `${en?'step':'paso'} ${k + 1} ${en?'of':'de'} ${frames.length}`} />
+        <svg width={W} height={H} role="img" aria-label={en ? "Residual graph with Dinic levels and distance by phase" : "Grafo residual con los niveles de Dinic y distancia por fase"} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
           {finalS &&
             P.map((p, i) => (finalS[i] ? <circle key={`S${i}`} cx={p[0]} cy={p[1]} r={R + 10} fill="var(--viz-1)" opacity={0.13} /> : null))}
           {/* arcos residuales */}
@@ -197,7 +208,7 @@ export default function DinicLevels() {
           {/* tira: distancia s-t por fase */}
           <line x1={0} x2={W} y1={stripY - 8} y2={stripY - 8} stroke="var(--line)" />
           <text x={4} y={stripY + 8} style={{ ...txt, fontSize: 10.5, fontWeight: 600 }}>
-            d(s, t) por fase
+            {en ? 'd(s, t) by phase' : 'd(s, t) por fase'}
           </text>
           {Array.from({ length: maxPhases }, (_, k) => {
             const known = k < fr.dists.length;
@@ -214,7 +225,7 @@ export default function DinicLevels() {
                   </text>
                 )}
                 <text x={px(x0 + colW / 2)} y={stripY + stripH - 3} textAnchor="middle" style={{ ...txt, fontSize: 10, fill: 'var(--ink-3)' }}>
-                  {`fase ${k + 1}`}
+                  {`${en ? 'phase' : 'fase'} ${k + 1}`}
                 </text>
               </g>
             );
@@ -222,10 +233,10 @@ export default function DinicLevels() {
         </svg>
         <Legend
           items={[
-            { label: 'arco residual directo', color: C_FWD, kind: 'arrow' },
-            { label: 'arco inverso', color: C_BACK, kind: 'arrow' },
-            { label: 'camino del DFS', color: C_PATH, kind: 'line' },
-            { label: 'nivel ℓ (distancia BFS)', color: 'var(--viz-7)', kind: 'dot' },
+            { label: en ? "forward residual arc" : "arco residual directo", color: C_FWD, kind: 'arrow' },
+            { label: en ? "reverse arc" : "arco inverso", color: C_BACK, kind: 'arrow' },
+            { label: en ? "DFS path" : "camino del DFS", color: C_PATH, kind: 'line' },
+            { label: en ? "level ℓ (BFS distance)" : "nivel ℓ (distancia BFS)", color: 'var(--viz-7)', kind: 'dot' },
           ]}
         />
       </div>

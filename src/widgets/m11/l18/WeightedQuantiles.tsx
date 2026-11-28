@@ -90,7 +90,8 @@ function candidates(q: number, weighted: boolean) {
 
 type Show = 'both' | 'plain' | 'weighted';
 
-export default function WeightedQuantiles() {
+export default function WeightedQuantiles({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(640, 260);
   const [q, setQ] = useState(8);
@@ -149,8 +150,8 @@ export default function WeightedQuantiles() {
 
   const msg =
     gW >= gS
-      ? `Con ${q - 1} cortes como mucho, los ponderados recuperan el ${num((100 * gW) / EXACT.best, 0)} % de la mejor ganancia exacta y los simples el ${num((100 * gS) / EXACT.best, 0)} %: los simples gastan sus cortes en $x < 1.5$, donde $p \\approx 0$ y no hay nada que corregir.`
-      : `Aquí los simples aciertan más (${num((100 * gS) / EXACT.best, 0)} % frente a ${num((100 * gW) / EXACT.best, 0)} %): con pocos candidatos, que uno caiga cerca del corte bueno es también cuestión de suerte.`;
+      ? (en ? `With at most ${q - 1} splits, weighted candidates recover ${num((100 * gW) / EXACT.best, 0)}% of the best exact gain and plain ones ${num((100 * gS) / EXACT.best, 0)}%: plain candidates spend splits at $x < 1.5$, where $p \\approx 0$ and there is nothing to correct.` : `Con ${q - 1} cortes como mucho, los ponderados recuperan el ${num((100 * gW) / EXACT.best, 0)} % de la mejor ganancia exacta y los simples el ${num((100 * gS) / EXACT.best, 0)} %: los simples gastan sus cortes en $x < 1.5$, donde $p \\approx 0$ y no hay nada que corregir.`)
+      : (en ? `Here plain candidates do better (${num((100 * gS) / EXACT.best, 0)}% versus ${num((100 * gW) / EXACT.best, 0)}%): with few candidates, placing one near the good split also depends on luck.` : `Aquí los simples aciertan más (${num((100 * gS) / EXACT.best, 0)} % frente a ${num((100 * gW) / EXACT.best, 0)} %): con pocos candidatos, que uno caiga cerca del corte bueno es también cuestión de suerte.`);
 
   return (
     <Widget
@@ -159,28 +160,28 @@ export default function WeightedQuantiles() {
         setQ(8);
         setShow('both');
       }}
-      hint="Cambia el número de trozos $q$ (unos $1/\epsilon$ candidatos) y compara dónde caen los cortes simples y los ponderados por $h$."
+      hint={en ? "Change the number of pieces $q$ (about $1/\\epsilon$ candidates) and compare plain and $h$-weighted splits." : "Cambia el número de trozos $q$ (unos $1/\\epsilon$ candidatos) y compara dónde caen los cortes simples y los ponderados por $h$."}
       controls={
         <>
-          <Slider label="Trozos $q \approx 1/\epsilon$" value={q} min={2} max={32} step={1} onChange={setQ} format={(v) => String(v)} />
+          <Slider label={en ? "Pieces $q \\approx 1/\\epsilon$" : "Trozos $q \\approx 1/\\epsilon$"} value={q} min={2} max={32} step={1} onChange={setQ} format={(v) => String(v)} />
           <Segmented
-            label="Candidatos"
+            label={en ? "Candidates" : "Candidatos"}
             value={show}
             onChange={setShow}
             options={[
-              { value: 'both', label: 'Ambos' },
-              { value: 'plain', label: 'Simples' },
-              { value: 'weighted', label: 'Ponderados por $h$' },
+              { value: 'both', label: en ? "Both" : "Ambos" },
+              { value: 'plain', label: en ? "Plain" : "Simples" },
+              { value: 'weighted', label: en ? "Weighted by $h$" : "Ponderados por $h$" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Mejor corte exacto" value={`x < ${num(EXACT.at, 2)}, ganancia ${num(EXACT.best, 3)}`} color="var(--ink-2)" />
-          <Readout label="Mejor entre los simples" value={`${num(gS, 3)}  (${num((100 * gS) / EXACT.best, 0)} %)`} color="var(--viz-3)" />
-          <Readout label="Mejor entre los ponderados" value={`${num(gW, 3)}  (${num((100 * gW) / EXACT.best, 0)} %)`} color="var(--viz-5)" emphasis />
-          <Readout label="Cortes con 0.1 < p < 0.9" value={`simples ${inBand(cs)} de ${cs.length}; ponderados ${inBand(cw)} de ${cw.length}`} />
+          <Readout label={en ? "Best exact split" : "Mejor corte exacto"} value={`x < ${num(EXACT.at, 2)}, ${en ? 'gain' : 'ganancia'} ${num(EXACT.best, 3)}`} color="var(--ink-2)" />
+          <Readout label={en ? "Best plain candidate" : "Mejor entre los simples"} value={`${num(gS, 3)}  (${num((100 * gS) / EXACT.best, 0)} %)`} color="var(--viz-3)" />
+          <Readout label={en ? "Best weighted candidate" : "Mejor entre los ponderados"} value={`${num(gW, 3)}  (${num((100 * gW) / EXACT.best, 0)} %)`} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Splits with 0.1 < p < 0.9" : "Cortes con 0.1 < p < 0.9"} value={`${en ? 'plain' : 'simples'} ${inBand(cs)} ${en ? 'of' : 'de'} ${cs.length}; ${en ? 'weighted' : 'ponderados'} ${inBand(cw)} ${en ? 'of' : 'de'} ${cw.length}`} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -189,9 +190,9 @@ export default function WeightedQuantiles() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Reparto de las muestras y de la hessiana $h_i = p_i(1-p_i)$, con la probabilidad actual $p(x)$" />
+          <RichText text={en ? "Distribution of samples and Hessian $h_i = p_i(1-p_i)$, with current probability $p(x)$" : "Reparto de las muestras y de la hessiana $h_i = p_i(1-p_i)$, con la probabilidad actual $p(x)$"} />
         </div>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, XMAX, 6)} yTicks={linearTicks(0, yTop, 4)} xLabel="x" ariaLabel="Histogramas de muestras y de hessiana con los candidatos">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, XMAX, 6)} yTicks={linearTicks(0, yTop, 4)} xLabel="x" ariaLabel={en ? "Sample and Hessian histograms with candidates" : "Histogramas de muestras y de hessiana con los candidatos"}>
           {hist.cnt.map((v, b) => (
             <rect key={`c${b}`} x={sx(b * bw) + 0.5} y={sy(v)} width={Math.max(0, sx(bw) - sx(0) - 1)} height={Math.max(0, sy(0) - sy(v))} fill="var(--viz-1)" opacity={0.28} />
           ))}
@@ -204,9 +205,9 @@ export default function WeightedQuantiles() {
           {showW && cw.filter((c) => c <= XMAX).map((c, i) => <line key={`w${i}`} x1={sx(c)} x2={sx(c)} y1={(mg.t + H1 - mg.b) / 2} y2={H1 - mg.b} stroke="var(--viz-5)" strokeWidth={2} />)}
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="Funciones de rango: fracción de muestras y fracción de hessiana con $x < z$; cada corte cae donde cruzan un múltiplo de $1/q$" />
+          <RichText text={en ? "Rank functions: fraction of samples and Hessian with $x < z$; each split occurs where they cross a multiple of $1/q$" : "Funciones de rango: fracción de muestras y fracción de hessiana con $x < z$; cada corte cae donde cruzan un múltiplo de $1/q$"} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={syR} xTicks={linearTicks(0, XMAX, 6)} yTicks={linearTicks(0, 1, 4)} xLabel="z" ariaLabel="Funciones de rango simple y ponderada">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={syR} xTicks={linearTicks(0, XMAX, 6)} yTicks={linearTicks(0, 1, 4)} xLabel="z" ariaLabel={en ? "Plain and weighted rank functions" : "Funciones de rango simple y ponderada"}>
           {Array.from({ length: q - 1 }, (_, j) => (
             <line key={j} x1={sx(0)} x2={sx(XMAX)} y1={syR((j + 1) / q)} y2={syR((j + 1) / q)} stroke="var(--viz-grid)" strokeDasharray="2 3" />
           ))}
@@ -217,12 +218,12 @@ export default function WeightedQuantiles() {
         </Frame>
         <Legend
           items={[
-            { label: 'fracción de muestras', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'fracción de hessiana', color: 'var(--viz-7)', kind: 'area' },
-            { label: '$p(x)$ del modelo actual (de 0 a 1 en el alto del panel)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'corte exacto', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'candidatos simples', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'candidatos ponderados por $h$', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? "fraction of samples" : "fracción de muestras", color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? "fraction of Hessian" : "fracción de hessiana", color: 'var(--viz-7)', kind: 'area' },
+            { label: en ? "$p(x)$ of current model (0 to 1 over panel height)" : "$p(x)$ del modelo actual (de 0 a 1 en el alto del panel)", color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? "exact split" : "corte exacto", color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? "plain candidates" : "candidatos simples", color: 'var(--viz-3)', kind: 'line' },
+            { label: en ? "$h$-weighted candidates" : "candidatos ponderados por $h$", color: 'var(--viz-5)', kind: 'line' },
           ]}
         />
       </div>

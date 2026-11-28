@@ -87,7 +87,9 @@ function compute(m: Method): Res {
 const ramp = (u: number) => `color-mix(in srgb, var(--viz-5) ${Math.round(u * 100)}%, var(--viz-1))`;
 type Metric = 'trust' | 'cont' | 'keep';
 
-export default function EmbeddingQuality() {
+export default function EmbeddingQuality({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const methodName = (name: string) => en ? name.replace('Hoja real (referencia)', 'True sheet (reference)').replace('Hoja real', 'True sheet').replace('gaussiano', 'Gaussian') : name;
   const [sel, setSel] = useState<Method>('pca');
   const [K, setK] = useState(10);
   const [pt, setPt] = useState(300);
@@ -139,14 +141,14 @@ export default function EmbeddingQuality() {
 
   const nm = METHODS.find((m) => m.id === sel) as (typeof METHODS)[number];
   const msg = !cur
-    ? 'Calculando las incrustaciones en tu navegador...'
+    ? (en ? 'Computing embeddings in your browser...' : 'Calculando las incrustaciones en tu navegador...')
     : sel === 'ref'
-      ? 'La hoja real es el techo: las vecindades de 3 dimensiones son las de la hoja, y las tres medidas valen casi 1 para $K$ pequeños.'
+      ? (en ? 'The true sheet is the ceiling: 3D neighborhoods are those of the sheet, and all three metrics are near 1 for small $K$.' : 'La hoja real es el techo: las vecindades de 3 dimensiones son las de la hoja, y las tres medidas valen casi 1 para $K$ pequeños.')
       : cur.q.trust[k0] < cur.q.cont[k0] - 0.03
-        ? 'Aquí $T < C$: la incrustación crea vecinos falsos (puntos lejanos en el espacio que aparecen juntos) más de lo que rompe vecindades. Es lo que hace un aplastamiento: capas distintas se solapan.'
+        ? (en ? 'Here $T < C$: the embedding creates more false neighbors (distant points appearing together) than broken neighborhoods. Flattening causes this when layers overlap.' : 'Aquí $T < C$: la incrustación crea vecinos falsos (puntos lejanos en el espacio que aparecen juntos) más de lo que rompe vecindades. Es lo que hace un aplastamiento: capas distintas se solapan.')
         : cur.q.keep[k0] > 0.85
-          ? 'Las vecindades se conservan: la mayoría de los $K$ vecinos de cada punto lo siguen siendo en la incrustación.'
-          : 'Muchos de los $K$ vecinos de cada punto dejan de serlo en la incrustación; compara las tres medidas para ver si es por vecinos falsos o por vecindades rotas.';
+          ? (en ? 'Neighborhoods are preserved: most of each point’s $K$ neighbors remain neighbors in the embedding.' : 'Las vecindades se conservan: la mayoría de los $K$ vecinos de cada punto lo siguen siendo en la incrustación.')
+          : (en ? 'Many of each point’s $K$ neighbors cease to be neighbors in the embedding; compare the three metrics to distinguish false neighbors from broken neighborhoods.' : 'Muchos de los $K$ vecinos de cada punto dejan de serlo en la incrustación; compara las tres medidas para ver si es por vecinos falsos o por vecindades rotas.');
 
   return (
     <Widget
@@ -156,19 +158,19 @@ export default function EmbeddingQuality() {
         setPt(300);
         setMetric('trust');
       }}
-      hint="Elige una incrustación (botones de arriba), mueve $K$ y mira las curvas. En el dibujo, el punto magenta, sus $K$ vecinos reales (aros) y los falsos vecinos (rojo)."
+      hint={en ? "Choose an embedding (buttons above), adjust $K$ and inspect the curves. The plot shows the magenta point, its true $K$ neighbors (rings), and false neighbors (red)." : "Elige una incrustación (botones de arriba), mueve $K$ y mira las curvas. En el dibujo, el punto magenta, sus $K$ vecinos reales (aros) y los falsos vecinos (rojo)."}
       controls={
         <>
-          <Slider label="Tamaño de la vecindad $K$" value={K} min={1} max={KMAX} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="Punto cuya vecindad se dibuja" value={pt} min={0} max={roll.X.length - 1} step={1} onChange={setPt} format={(v) => String(v)} color="var(--viz-5)" />
+          <Slider label={en ? "Neighborhood size $K$" : "Tamaño de la vecindad $K$"} value={K} min={1} max={KMAX} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
+          <Slider label={en ? "Point whose neighborhood is shown" : "Punto cuya vecindad se dibuja"} value={pt} min={0} max={roll.X.length - 1} step={1} onChange={setPt} format={(v) => String(v)} color="var(--viz-5)" />
           <Segmented
-            label="Medida en la curva"
+            label={en ? "Curve metric" : "Medida en la curva"}
             value={metric}
             onChange={setMetric}
             options={[
               { value: 'trust', label: 'T(K)' },
               { value: 'cont', label: 'C(K)' },
-              { value: 'keep', label: 'Vecinos' },
+              { value: 'keep', label: (en ? 'Neighbors' : 'Vecinos') },
             ]}
           />
         </>
@@ -176,10 +178,10 @@ export default function EmbeddingQuality() {
       readouts={
         <>
           <Readout label={`Trustworthiness $T(${K})$`} value={cur ? num(cur.q.trust[k0], 3) : '...'} emphasis />
-          <Readout label={`Continuidad $C(${K})$`} value={cur ? num(cur.q.cont[k0], 3) : '...'} />
-          <Readout label={`Fracción de ${K} vecinos conservados`} value={cur ? num(cur.q.keep[k0], 3) : '...'} />
-          <Readout label="Correlación de distancias con la hoja real" value={cur ? num(cur.corrS, 3) : '...'} />
-          <Readout label={`Vecinos falsos del punto ${pt}`} value={cur ? `${intr} de ${K}` : '...'} />
+          <Readout label={`${en ? "Continuity" : "Continuidad"} $C(${K})$`} value={cur ? num(cur.q.cont[k0], 3) : '...'} />
+          <Readout label={`${en ? "Fraction of" : "Fracción de"} ${K} ${en ? "neighbors preserved" : "vecinos conservados"}`} value={cur ? num(cur.q.keep[k0], 3) : '...'} />
+          <Readout label={en ? "Distance correlation with the true sheet" : "Correlación de distancias con la hoja real"} value={cur ? num(cur.corrS, 3) : '...'} />
+          <Readout label={`${en ? "False neighbors of point" : "Vecinos falsos del punto"} ${pt}`} value={cur ? `${intr} ${en ? "of" : "de"} ${K}` : '...'} />
           <Callout tone={cur && cur.q.keep[k0] > 0.85 ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -187,7 +189,7 @@ export default function EmbeddingQuality() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <div role="group" aria-label="Incrustación" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(5.6rem, 1fr))', gap: '0.4rem', marginBottom: '0.7rem' }}>
+        <div role="group" aria-label={en ? "Embedding" : "Incrustación"} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(5.6rem, 1fr))', gap: '0.4rem', marginBottom: '0.7rem' }}>
           {METHODS.map((m) => {
             const r = has(m.id) ? (RES.get(m.id) as Res) : null;
             const f = r ? fitBox(r.Z, 100, 52, 5) : null;
@@ -215,16 +217,16 @@ export default function EmbeddingQuality() {
                 <svg viewBox="0 0 100 52" width="100%" height={52} aria-hidden="true" style={{ display: 'block' }}>
                   {r && f && r.Z.map((p, i) => <circle key={i} cx={f.sx(p[0])} cy={f.sy(p[1])} r={1.3} fill={ramp(roll.S[i][0] / ROLL_LENGTH)} />)}
                 </svg>
-                {m.short}
+                {methodName(m.short)}
               </button>
             );
           })}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.8rem', alignItems: 'start' }}>
           <div style={{ minWidth: 0 }}>
-            <div style={panel}>{`${nm.name}: vecindad del punto ${pt} (K = ${K})`}</div>
+            <div style={panel}>{`${methodName(nm.name)}: ${en ? "neighborhood of point" : "vecindad del punto"} ${pt} (K = ${K})`}</div>
             <div ref={bRef} style={{ minWidth: 0 }}>
-              <svg viewBox={`0 0 ${bW} ${H}`} width={bW} height={H} role="img" aria-label="Incrustación seleccionada con la vecindad de un punto" style={{ display: 'block', maxWidth: '100%' }}>
+              <svg viewBox={`0 0 ${bW} ${H}`} width={bW} height={H} role="img" aria-label={en ? "Selected embedding with a point’s neighborhood" : "Incrustación seleccionada con la vecindad de un punto"} style={{ display: 'block', maxWidth: '100%' }}>
                 {cur && fb && sets && (
                   <>
                     {cur.Z.map((p, i) => (
@@ -252,15 +254,15 @@ export default function EmbeddingQuality() {
             </div>
             <Legend
               items={[
-                { label: 'punto elegido', color: 'var(--viz-5)', kind: 'dot' },
-                { label: 'sus K vecinos reales en R³ (aro)', color: 'var(--ink)', kind: 'dot' },
-                { label: 'vecino falso: cerca en la incrustación, lejos en R³', color: 'var(--viz-8)', kind: 'dot' },
+                { label: (en ? 'selected point' : 'punto elegido'), color: 'var(--viz-5)', kind: 'dot' },
+                { label: (en ? 'its true K neighbors in R³ (ring)' : 'sus K vecinos reales en R³ (aro)'), color: 'var(--ink)', kind: 'dot' },
+                { label: (en ? 'false neighbor: close in embedding, far in R³' : 'vecino falso: cerca en la incrustación, lejos en R³'), color: 'var(--viz-8)', kind: 'dot' },
               ]}
             />
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={panel}>{metric === 'trust' ? 'Trustworthiness T(K) de cada incrustación' : metric === 'cont' ? 'Continuidad C(K) de cada incrustación' : 'Fracción de K vecinos conservados'}</div>
-            <ChartFrame c={cQ} xTicks={[1, 10, 20, 30, 40, 50, 60]} xLabel="K" ariaLabel="Medidas de calidad frente al tamaño de la vecindad">
+            <ChartFrame c={cQ} xTicks={[1, 10, 20, 30, 40, 50, 60]} xLabel="K" ariaLabel={en ? "Quality metrics versus neighborhood size" : "Medidas de calidad frente al tamaño de la vecindad"}>
               {METHODS.map((m) => {
                 const r = has(m.id) ? (RES.get(m.id) as Res) : null;
                 if (!r) return null;
@@ -269,7 +271,7 @@ export default function EmbeddingQuality() {
               })}
               <line x1={cQ.sx(K)} x2={cQ.sx(K)} y1={cQ.sy(yDom[0])} y2={cQ.sy(yDom[1])} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
             </ChartFrame>
-            <Legend items={METHODS.map((m) => ({ label: m.short, color: m.color, kind: m.id === 'ref' ? ('dash' as const) : ('line' as const) }))} />
+            <Legend items={METHODS.map((m) => ({ label: methodName(m.short), color: m.color, kind: m.id === 'ref' ? ('dash' as const) : ('line' as const) }))} />
           </div>
         </div>
         {ready < METHODS.length && (

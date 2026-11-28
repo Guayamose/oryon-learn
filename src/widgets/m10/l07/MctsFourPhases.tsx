@@ -75,7 +75,7 @@ function xpos(m: MCTS<TTT>, k: number, W: number): number {
   return (lo + hi) / 2;
 }
 
-function MiniBoard({ b, rollout, size, startP }: { b: number[]; rollout: number[]; size: number; startP: 1 | 2 }) {
+function MiniBoard({ b, rollout, size, startP, en }: { b: number[]; rollout: number[]; size: number; startP: 1 | 2; en: boolean }) {
   const cell = size / 3;
   const order = new Map<number, { k: number; who: number }>();
   let p = startP;
@@ -84,7 +84,7 @@ function MiniBoard({ b, rollout, size, startP }: { b: number[]; rollout: number[
     p = p === 1 ? 2 : 1;
   });
   return (
-    <svg width={size} height={size} role="img" aria-label="Tablero de la simulación">
+    <svg width={size} height={size} role="img" aria-label={en ? "Rollout board" : "Tablero de la simulación"}>
       {[1, 2].map((i) => (
         <g key={i}>
           <line x1={r2(i * cell)} y1={2} x2={r2(i * cell)} y2={size - 2} stroke="var(--viz-grid)" strokeWidth={1.5} />
@@ -110,7 +110,8 @@ function MiniBoard({ b, rollout, size, startP }: { b: number[]; rollout: number[
   );
 }
 
-export default function MctsFourPhases() {
+export default function MctsFourPhases({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const mounted = useMounted();
   const narrow = useNarrow();
   const [ref, width] = useWidth<HTMLDivElement>(640, 260);
@@ -203,7 +204,7 @@ export default function MctsFourPhases() {
     const fullyExpanded = m.untried[parent].length === 0 && !(phase === 0 && tr.expanded >= 0 && m.parent[tr.expanded] === parent);
 
     content = (
-      <svg width={Wd} height={H} role="img" aria-label="Árbol de búsqueda de MCTS">
+      <svg width={Wd} height={H} role="img" aria-label={en ? "MCTS search tree" : "Árbol de búsqueda de MCTS"}>
         {nodes.filter((k) => k !== 0).map((k) => {
           const p = m.parent[k];
           const hot = onPath.has(k) && phase !== 1 ? true : phase >= 1 && k === tr.expanded;
@@ -251,7 +252,7 @@ export default function MctsFourPhases() {
                 </>
               )}
               {d === 0 && (
-                <text x={r2(X(k) + 22)} y={r2(levelY[0] + 4)} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>{`raíz: N = ${n}`}</text>
+                <text x={r2(X(k) + 22)} y={r2(levelY[0] + 4)} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>{`${en ? 'root' : 'raíz'}: N = ${n}`}</text>
               )}
               {deltas.has(k) && d <= 2 && (
                 <text x={r2(X(k) - R[d] - 3)} y={r2(levelY[d] - R[d] - 2)} textAnchor="end" style={{ font: '700 10px var(--font-sans)', fill: VIZ(5) }}>
@@ -262,7 +263,7 @@ export default function MctsFourPhases() {
           );
         })}
         <text x={4} y={r2(H - 4)} style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-2)' }}>
-          {deeper > 0 ? `${deeper} nodos más a profundidad 4 o más (no dibujados)` : ''}
+          {deeper > 0 ? en ? `${deeper} more nodes at depth 4 or greater (not drawn)` : `${deeper} nodos más a profundidad 4 o más (no dibujados)` : ''}
         </text>
       </svg>
     );
@@ -270,9 +271,9 @@ export default function MctsFourPhases() {
     breakdown = (
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>
-          <RichText text={`Desglose UCT de la decisión en ${parent === 0 ? 'la raíz (juega O)' : `el nodo ${m.move[parent]} (juega ${m.depth[parent] % 2 === 0 ? 'O' : 'X'})`}: tramo intenso $Q = W/N$, tenue $c\\sqrt{\\ln N_{\\text{padre}}/N}$`} />
+          <RichText text={en ? `UCT decision breakdown at ${parent === 0 ? 'the root (O to play)' : `node ${m.move[parent]} (${m.depth[parent] % 2 === 0 ? 'O' : 'X'} to play)`}: dark segment $Q = W/N$, light segment $c\\sqrt{\\ln N_{\\text{parent}}/N}$` : `Desglose UCT de la decisión en ${parent === 0 ? 'la raíz (juega O)' : `el nodo ${m.move[parent]} (juega ${m.depth[parent] % 2 === 0 ? 'O' : 'X'})`}: tramo intenso $Q = W/N$, tenue $c\\sqrt{\\ln N_{\\text{padre}}/N}$`} />
         </div>
-        {rows.length === 0 && <div style={{ font: '400 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>Este nodo aún no tiene hijos visitados.</div>}
+        {rows.length === 0 && <div style={{ font: '400 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'This node has no visited children yet.' : 'Este nodo aún no tiene hijos visitados.'}</div>}
         {rows.map((r) => {
           const col = moverOf(r.k) === 'O' ? COL_O : COL_X;
           const isSel = r.k === sel;
@@ -291,7 +292,7 @@ export default function MctsFourPhases() {
         })}
         {rows.length > 0 && (
           <div style={{ font: '400 0.72rem var(--font-sans)', color: 'var(--ink-2)', marginTop: 4 }}>
-            {fullyExpanded ? '◀: el hijo que UCT elegiría ahora.' : 'Quedan jugadas sin probar en este nodo: la próxima vez que se llegue aquí se expande una de ellas, sin mirar UCT.'}
+            {fullyExpanded ? (en ? '◀: the child UCT would choose now.' : '◀: el hijo que UCT elegiría ahora.') : (en ? 'This node has untried moves: next time it is reached, one is expanded without consulting UCT.' : 'Quedan jugadas sin probar en este nodo: la próxima vez que se llegue aquí se expande una de ellas, sin mirar UCT.')}
           </div>
         )}
       </div>
@@ -307,12 +308,17 @@ export default function MctsFourPhases() {
       }
       const w = tttWinner(b);
       const lastMover = m.depth[tr.path[tr.path.length - 1]] % 2 === 1 ? 'O' : 'X';
-      const res = w ? `gana ${SYM[w]}` : 'tablas';
-      return `${leafTerm !== null ? 'El nodo es terminal: no hace falta simular. ' : ''}Resultado: ${res}. Recompensa para ${lastMover} (quien hizo la última jugada del camino): ${num(tr.reward, 1)}.`;
+      const res = w ? `${en ? 'wins' : 'gana'} ${SYM[w]}` : (en ? 'draw' : 'tablas');
+      return en ? `${leafTerm !== null ? 'The node is terminal: no rollout needed. ' : ''}Result: ${res}. Reward for ${lastMover} (who made the last move on the path): ${num(tr.reward, 1)}.` : `${leafTerm !== null ? 'El nodo es terminal: no hace falta simular. ' : ''}Resultado: ${res}. Recompensa para ${lastMover} (quien hizo la última jugada del camino): ${num(tr.reward, 1)}.`;
     })();
 
-    const phaseText = [
-      `Se baja desde la raíz eligiendo en cada nodo completamente expandido el hijo de mayor UCT, hasta un nodo con jugadas sin probar (o terminal). Camino: ${tr.path.slice(1).filter((k) => !hidden.has(k)).map((k) => `${m.depth[k] % 2 === 1 ? 'O' : 'X'}${m.move[k]}`).join(' → ') || 'solo la raíz'}.`,
+    const phaseText = en ? [
+      `Descend from the root, choosing the highest UCT child at each fully expanded node, until a node with untried moves or a terminal node. Path: ${tr.path.slice(1).filter((k) => !hidden.has(k)).map((k) => `${m.depth[k] % 2 === 1 ? 'O' : 'X'}${m.move[k]}`).join(' → ') || 'root only'}.`,
+      tr.expanded >= 0 ? `Add a new child to the tree (magenta ring): move ${m.depth[tr.expanded] % 2 === 1 ? 'O' : 'X'}${m.move[tr.expanded]}, chosen randomly from the untried moves.` : 'The path reached a terminal node: there is nothing to expand.',
+      `Play randomly from the new node to the end (small numbers show simulated move order). ${rolloutText}`,
+      'Add 1 to N for each node on the path and the reward to W, switching perspective at each level: r for the player who moved to the node, 1 − r for the opponent.',
+    ][phase] : [
+      `Se baja desde la raíz eligiendo en cada nodo completamente expandido el hijo de mayor UCT, hasta un nodo con jugadas sin probar (o terminal). Camino: ${tr.path.slice(1).filter((k) => !hidden.has(k)).map((k) => `${m.depth[k] % 2 === 1 ? 'O' : 'X'}${m.move[k]}`).join(' → ') || (en ? "root only" : 'solo la raíz')}.`,
       tr.expanded >= 0 ? `Se añade al árbol un hijo nuevo (anillo magenta): la jugada ${m.depth[tr.expanded] % 2 === 1 ? 'O' : 'X'}${m.move[tr.expanded]}, elegida al azar entre las no probadas.` : 'El camino ha llegado a un nodo terminal: no hay nada que expandir.',
       `Desde el nodo nuevo se juega al azar hasta el final (números pequeños: orden de las jugadas simuladas). ${rolloutText}`,
       'Se suma 1 a N en cada nodo del camino y la recompensa a W, cambiando de perspectiva en cada nivel: r para quien movió hasta el nodo, 1 − r para su rival.',
@@ -322,12 +328,12 @@ export default function MctsFourPhases() {
     const most = rootKids.reduce((a, b) => (N(b) > N(a) ? b : a), rootKids[0]);
     readouts = (
       <>
-        <Readout label="Iteración" value={String(it + 1)} emphasis />
-        <Readout label="Nodos en el árbol" value={num(m.size - hidden.size, 0)} />
-        <Readout label="Profundidad máxima" value={String(m.maxDepth)} />
-        {most !== undefined && <Readout label="Más visitada de O" value={`${m.move[most]} (${minimax[m.move[most]] === 0.5 ? 'empata' : minimax[m.move[most]] === 1 ? 'gana' : 'pierde'})`} />}
+        <Readout label={en ? "Iteration" : "Iteración"} value={String(it + 1)} emphasis />
+        <Readout label={en ? "Nodes in tree" : "Nodos en el árbol"} value={num(m.size - hidden.size, 0)} />
+        <Readout label={en ? "Maximum depth" : "Profundidad máxima"} value={String(m.maxDepth)} />
+        {most !== undefined && <Readout label={en ? "Most visited O move" : "Más visitada de O"} value={`${m.move[most]} (${minimax[m.move[most]] === 0.5 ? (en ? "draws" : 'empata') : minimax[m.move[most]] === 1 ? (en ? "wins" : 'gana') : (en ? "loses" : 'pierde')})`} />}
         <Callout tone="info">
-          <RichText text={`**${PHASES[phase]}.** ${phaseText}`} />
+          <RichText text={`**${(en ? ['Selection','Expansion','Simulation','Backpropagation'][phase] : PHASES[phase])}.** ${phaseText}`} />
         </Callout>
       </>
     );
@@ -336,44 +342,44 @@ export default function MctsFourPhases() {
   return (
     <Widget
       onReset={reset}
-      hint="Avanza fase a fase o reproduce. Pulsa un nodo para ver su desglose UCT. Salta +100 o +1000 iteraciones para ver qué jugada acaba siendo la más visitada."
+      hint={en ? "Step through phases or play. Select a node to inspect its UCT breakdown. Skip +100 or +1000 iterations to see which move becomes most visited." : "Avanza fase a fase o reproduce. Pulsa un nodo para ver su desglose UCT. Salta +100 o +1000 iteraciones para ver qué jugada acaba siendo la más visitada."}
       controls={
         <>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={prev} disabled={it === 0 && phase === 0}>
-              ◀ Fase
+              {en ? '◀ Phase' : '◀ Fase'}
             </Button>
             <Button variant="primary" onClick={() => setPlaying(!playing)}>
-              {playing ? 'Pausa' : 'Reproducir'}
+              {playing ? (en ? "Pause" : 'Pausa') : (en ? "Play" : 'Reproducir')}
             </Button>
-            <Button onClick={next}>Fase ▶</Button>
+            <Button onClick={next}>{en ? 'Phase ▶' : 'Fase ▶'}</Button>
           </div>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={() => jump(10)}>+10</Button>
             <Button onClick={() => jump(100)}>+100</Button>
             <Button onClick={() => jump(1000)}>+1000</Button>
           </div>
-          <Segmented label="Semilla" value={seed} onChange={(v) => setSeed(v)} options={[{ value: '1', label: '1' }, { value: '2', label: '2' }]} />
+          <Segmented label={en ? "Seed" : "Semilla"} value={seed} onChange={(v) => setSeed(v)} options={[{ value: '1', label: '1' }, { value: '2', label: '2' }]} />
         </>
       }
-      readouts={readouts ?? <Readout label="Estado" value="calculando…" />}
+      readouts={readouts ?? <Readout label={en ? "Status" : "Estado"} value={en ? "calculating…" : "calculando…"} />}
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         {content ?? <div style={{ height: H }} />}
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'auto minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start', marginTop: '0.4rem' }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{phase === 2 || phase === 3 ? 'Simulación de esta iteración' : 'Tablero en el nodo alcanzado'}</div>
-            {view && <MiniBoard b={view.leafBoard} rollout={phase >= 2 ? view.tr.rollout : []} size={narrow ? 108 : 120} startP={view.leafP} />}
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{phase === 2 || phase === 3 ? (en ? "Rollout for this iteration" : 'Simulación de esta iteración') : (en ? "Board at reached node" : 'Tablero en el nodo alcanzado')}</div>
+            {view && <MiniBoard en={en} b={view.leafBoard} rollout={phase >= 2 ? view.tr.rollout : []} size={narrow ? 108 : 120} startP={view.leafP} />}
           </div>
           {breakdown}
         </div>
         <div style={{ marginTop: '0.5rem' }}>
           <Legend
             items={[
-              { label: 'jugada de O (nivel 1, 3)', color: COL_O, kind: 'dot' },
-              { label: 'jugada de X (nivel 2)', color: COL_X, kind: 'dot' },
-              { label: 'camino de esta iteración', color: 'var(--accent)', kind: 'line' },
-              { label: 'nodo expandido', color: VIZ(5), kind: 'dot' },
+              { label: (en ? "O move (levels 1, 3)" : 'jugada de O (nivel 1, 3)'), color: COL_O, kind: 'dot' },
+              { label: (en ? "X move (level 2)" : 'jugada de X (nivel 2)'), color: COL_X, kind: 'dot' },
+              { label: (en ? "path for this iteration" : 'camino de esta iteración'), color: 'var(--accent)', kind: 'line' },
+              { label: (en ? "expanded node" : 'nodo expandido'), color: VIZ(5), kind: 'dot' },
             ]}
           />
         </div>

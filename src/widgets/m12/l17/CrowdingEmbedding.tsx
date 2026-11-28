@@ -44,7 +44,8 @@ function metrics(Y: Float64Array) {
   return { knn: neighborPreservation(D2, DY, N, 10), sep };
 }
 
-function Panel({ title, nu, pw, ph }: { title: string; nu: number; pw: number; ph: number }) {
+function Panel({ title, nu, pw, ph, locale }: { title: string; nu: number; pw: number; ph: number; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const run = useTsneRun(`${nu}`, mk(nu), ITERS, CACHE);
   const m = useMemo(() => (run.done && run.Y ? metrics(run.Y) : null), [run.done, run.Y]);
   const dom = run.Y ? autoDomain(run.Y, N, pw, ph) : { cx: 0, cy: 0, half: 1 };
@@ -55,14 +56,15 @@ function Panel({ title, nu, pw, ph }: { title: string; nu: number; pw: number; p
       <EmbeddingPlot Y={Y} n={N} w={pw} h={ph} colors={COLORS} r={2.3} dom={dom} ariaLabel={title} style={{ opacity: run.done ? 1 : 0.6 }} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0 0.9rem', fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0.25rem 0 0 0.25rem', fontVariantNumeric: 'tabular-nums' }}>
         <span>KL {run.kl != null ? num(run.kl, 3) : '...'}</span>
-        <span>10 vecinos conservados {m ? num(m.knn, 3) : '...'}</span>
-        <span>separación {m ? num(m.sep, 2) : '...'}</span>
+        <span>{en ? "10 neighbors preserved" : "10 vecinos conservados"} {m ? num(m.knn, 3) : '...'}</span>
+        <span>{en ? "separation" : "separación"} {m ? num(m.sep, 2) : '...'}</span>
       </div>
     </div>
   );
 }
 
-export default function CrowdingEmbedding() {
+export default function CrowdingEmbedding({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [nu, setNu] = useState(1);
   const W = Math.max(260, w);
@@ -72,16 +74,16 @@ export default function CrowdingEmbedding() {
   return (
     <Widget
       onReset={() => setNu(1)}
-      hint="Mismos datos, mismas $P$ y misma inicialización: solo cambia el núcleo de salida. Con $\nu < 1$ las colas son aún más pesadas que en t-SNE."
-      controls={<Segmented label="Grados de libertad $\nu$ (derecha)" value={String(nu)} options={NUS.map((v) => ({ value: String(v), label: String(v) }))} onChange={(v) => setNu(Number(v))} />}
-      readouts={<Readout label="Datos" value="8 grupos de 50 puntos en dimensión 10" />}
+      hint={en ? "Same data, $P$, and initialization: only the output kernel changes. With $\\nu < 1$ tails are even heavier than in t-SNE." : "Mismos datos, mismas $P$ y misma inicialización: solo cambia el núcleo de salida. Con $\\nu < 1$ las colas son aún más pesadas que en t-SNE."}
+      controls={<Segmented label={en ? "Degrees of freedom $\\nu$ (right)" : "Grados de libertad $\\nu$ (derecha)"} value={String(nu)} options={NUS.map((v) => ({ value: String(v), label: String(v) }))} onChange={(v) => setNu(Number(v))} />}
+      readouts={<Readout label={en ? "Data" : "Datos"} value={en ? "8 groups of 50 points in 10 dimensions" : "8 grupos de 50 puntos en dimensión 10"} />}
       layout="bottom"
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: stacked ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12 }}>
-        <Panel title="Núcleo gaussiano (SNE simétrico)" nu={GAUSS_NU} pw={pw} ph={ph} />
-        <Panel title={`Núcleo de Student con $\\nu = ${nu}$`} nu={nu} pw={pw} ph={ph} />
+        <Panel title={en ? "Gaussian kernel (symmetric SNE)" : "Núcleo gaussiano (SNE simétrico)"} nu={GAUSS_NU} pw={pw} ph={ph} locale={locale} />
+        <Panel title={`${en ? "Student kernel with" : "Núcleo de Student con"} $\\nu = ${nu}$`} nu={nu} pw={pw} ph={ph} locale={locale} />
       </div>
-      <Legend items={Array.from({ length: 8 }, (_, g) => ({ label: `grupo ${g + 1}`, color: GROUP_COLORS[g], kind: 'dot' as const }))} />
+      <Legend items={Array.from({ length: 8 }, (_, g) => ({ label: `${en ? "group" : "grupo"} ${g + 1}`, color: GROUP_COLORS[g], kind: 'dot' as const }))} />
     </Widget>
   );
 }

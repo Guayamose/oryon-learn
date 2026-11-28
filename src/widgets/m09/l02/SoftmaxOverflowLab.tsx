@@ -18,6 +18,7 @@ const PRESETS: Record<Preset, { label: string; z: number[]; T: number; fmt: Fmt;
   huge: { label: 'logits enormes', z: [1000, 999, 990, 0, -1000], T: 1, fmt: 'f32', y: 3 },
   neg: { label: 'todos muy negativos', z: [-1000, -1001, -1002, -1003, -1010], T: 1, fmt: 'f32', y: 0 },
 };
+const EN_PRESETS: Record<Preset, string> = { f16: 'float16 with moderate logits', cold: 'low temperature in float32', huge: 'huge logits', neg: 'all very negative' };
 const K = 5;
 const LOG1001 = Math.log(1001);
 const toSlider = (z: number) => (Math.sign(z) * Math.log1p(Math.abs(z))) / LOG1001;
@@ -72,7 +73,7 @@ function softmaxAll(z: number[], T: number, fmt: Fmt, y: number) {
 
 const bad = (x: number) => !Number.isFinite(x);
 
-function Bars({ z, res, y, narrow }: { z: number[]; res: ReturnType<typeof softmaxAll>; y: number; narrow: boolean }) {
+function Bars({ z, res, y, narrow, english }: { z: number[]; res: ReturnType<typeof softmaxAll>; y: number; narrow: boolean; english: boolean }) {
   const [ref, width] = useWidth<HTMLDivElement>(560, 260);
   const H = 230;
   const top = 26;
@@ -84,7 +85,7 @@ function Bars({ z, res, y, narrow }: { z: number[]; res: ReturnType<typeof softm
   const sy = (p: number) => top + plotH * (1 - p);
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <svg viewBox={`0 0 ${r2(width)} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label="Probabilidades del softmax ingenuo y estable por clase">
+      <svg viewBox={`0 0 ${r2(width)} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label={english ? 'Naive and stable softmax probabilities by class' : 'Probabilidades del softmax ingenuo y estable por clase'}>
         <defs>
           <pattern id="sm-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <line x1="0" y1="0" x2="0" y2="6" stroke={C_NAIVE} strokeWidth="2" />
@@ -130,7 +131,8 @@ function Bars({ z, res, y, narrow }: { z: number[]; res: ReturnType<typeof softm
   );
 }
 
-export default function SoftmaxOverflowLab() {
+export default function SoftmaxOverflowLab({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [preset, setPreset] = useState<Preset>('f16');
   const [z, setZ] = useState<number[]>(PRESETS.f16.z);
   const [logT, setLogT] = useState(0);
@@ -154,6 +156,12 @@ export default function SoftmaxOverflowLab() {
   const maxErrStable = Math.max(...res.pS.map((p, i) => Math.abs(p - res.pR[i])));
 
   const status = (() => {
+    if (english) {
+      if (naiveBroken && res.m > thr) return { tone: 'warn' as const, text: `$\\max_i z_i/T = ${sig(res.m, 4)} > \\ln(\\text{max}) = ${sig(thr, 4)}$: $e^{z_i/T}$ overflows to $\\infty$ in ${FMT_LABEL[fmt]} and $\\infty/\\infty$ = NaN. Subtracting the maximum makes the largest exponential $e^0 = 1$.` };
+      if (naiveBroken) return { tone: 'warn' as const, text: 'Every $e^{z_i/T}$ rounds to 0 and $0/0$ = NaN. Subtracting the maximum makes at least one term exactly 1.' };
+      if (!Number.isFinite(res.ceTwoStep)) return { tone: 'info' as const, text: `$p_y$ is so small it rounds to 0 in ${FMT_LABEL[fmt]} and $-\\log p_y = \\infty$, although softmax is correct. log_softmax never forms $p_y$: it gives ${sig(res.ceLogSoftmax, 5)}.` };
+      return null;
+    }
     if (naiveBroken && res.m > thr)
       return { tone: 'warn' as const, text: `$\\max_i z_i/T = ${sig(res.m, 4)} > \\ln(\\text{máx}) = ${sig(thr, 4)}$: $e^{z_i/T}$ desborda a $\\infty$ en ${FMT_LABEL[fmt]} e $\\infty/\\infty$ = NaN. Restando el máximo, el mayor exponente es $e^0 = 1$.` };
     if (naiveBroken)
@@ -168,14 +176,15 @@ export default function SoftmaxOverflowLab() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => load('f16')}
-      hint="Mueve los logits hacia ±1000, baja la temperatura o cambia el formato. La raya horizontal sobre cada barra azul es la referencia en float64; la columna resaltada es la clase objetivo de la entropía cruzada."
+      hint={english ? 'Move logits toward ±1000, lower the temperature or change format. The horizontal mark on each blue bar is the float64 reference; the highlighted column is the cross-entropy target class.' : 'Mueve los logits hacia ±1000, baja la temperatura o cambia el formato. La raya horizontal sobre cada barra azul es la referencia en float64; la columna resaltada es la clase objetivo de la entropía cruzada.'}
       controls={
         <>
-          <Select<Preset> label="Ejemplo" value={preset} options={(Object.keys(PRESETS) as Preset[]).map((p) => ({ value: p, label: PRESETS[p].label }))} onChange={load} />
-          <Segmented<Fmt> label="Formato" value={fmt} options={(['f32', 'f16', 'bf16'] as Fmt[]).map((f) => ({ value: f, label: FMT_LABEL[f] }))} onChange={setFmt} />
-          <Slider label="Temperatura $T$" value={logT} min={-3} max={1} step={0.01} onChange={setLogT} format={(v) => sig(10 ** v, 3)} />
-          <Segmented<string> label="Clase objetivo $y$" value={String(y)} options={[0, 1, 2, 3, 4].map((i) => ({ value: String(i), label: String(i + 1) }))} onChange={(v) => setY(Number(v))} />
+          <Select<Preset> label={english ? 'Example' : 'Ejemplo'} value={preset} options={(Object.keys(PRESETS) as Preset[]).map((p) => ({ value: p, label: english ? EN_PRESETS[p] : PRESETS[p].label }))} onChange={load} />
+          <Segmented<Fmt> label={english ? 'Format' : 'Formato'} value={fmt} options={(['f32', 'f16', 'bf16'] as Fmt[]).map((f) => ({ value: f, label: FMT_LABEL[f] }))} onChange={setFmt} />
+          <Slider label={english ? 'Temperature $T$' : 'Temperatura $T$'} value={logT} min={-3} max={1} step={0.01} onChange={setLogT} format={(v) => sig(10 ** v, 3)} />
+          <Segmented<string> label={english ? 'Target class $y$' : 'Clase objetivo $y$'} value={String(y)} options={[0, 1, 2, 3, 4].map((i) => ({ value: String(i), label: String(i + 1) }))} onChange={(v) => setY(Number(v))} />
           <ControlGroup title="Logits">
             <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.25rem 0.75rem' }}>
               {z.map((zi, i) => (
@@ -197,13 +206,13 @@ export default function SoftmaxOverflowLab() {
       readouts={
         <>
           <Readout label="$\max_i z_i / T$" value={sig(res.m, 5)} emphasis={res.m > thr} />
-          <Readout label={`Umbral de desbordamiento de exp en ${FMT_LABEL[fmt]}`} value={sig(thr, 4)} />
-          <Readout label="$\sum_i e^{z_i/T}$ (ingenuo)" value={sci(res.sN, 3)} color={C_NAIVE} />
-          <Readout label="Máx. |error| del estable frente a float64" value={mounted ? sci(maxErrStable, 1) : '…'} color={C_STABLE} />
-          <Readout label="CE con $-\log$ del softmax ingenuo" value={fmtCE(res.ceNaive)} color={C_NAIVE} />
-          <Readout label="CE con $-\log$ del softmax estable" value={fmtCE(res.ceTwoStep)} />
-          <Readout label="CE con log_softmax" value={fmtCE(res.ceLogSoftmax)} color={C_STABLE} emphasis />
-          <Readout label="CE de referencia (float64)" value={sig(res.ceRef, 6)} />
+          <Readout label={english ? `exp overflow threshold in ${FMT_LABEL[fmt]}` : `Umbral de desbordamiento de exp en ${FMT_LABEL[fmt]}`} value={sig(thr, 4)} />
+          <Readout label={english ? '$\\sum_i e^{z_i/T}$ (naive)' : '$\\sum_i e^{z_i/T}$ (ingenuo)'} value={sci(res.sN, 3)} color={C_NAIVE} />
+          <Readout label={english ? 'Max |error| of stable versus float64' : 'Máx. |error| del estable frente a float64'} value={mounted ? sci(maxErrStable, 1) : '…'} color={C_STABLE} />
+          <Readout label={english ? 'CE with $-\\log$ of naive softmax' : 'CE con $-\\log$ del softmax ingenuo'} value={fmtCE(res.ceNaive)} color={C_NAIVE} />
+          <Readout label={english ? 'CE with $-\\log$ of stable softmax' : 'CE con $-\\log$ del softmax estable'} value={fmtCE(res.ceTwoStep)} />
+          <Readout label={english ? 'CE with log_softmax' : 'CE con log_softmax'} value={fmtCE(res.ceLogSoftmax)} color={C_STABLE} emphasis />
+          <Readout label={english ? 'Reference CE (float64)' : 'CE de referencia (float64)'} value={sig(res.ceRef, 6)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -212,12 +221,12 @@ export default function SoftmaxOverflowLab() {
         </>
       }
     >
-      <Bars z={z} res={res} y={y} narrow={narrow} />
+      <Bars z={z} res={res} y={y} narrow={narrow} english={english} />
       <Legend
         items={[
-          { label: 'softmax ingenuo $e^{z_i/T}/\\sum_j e^{z_j/T}$ (rayado: NaN)', color: C_NAIVE, kind: 'area' },
-          { label: 'restando el máximo', color: C_STABLE, kind: 'area' },
-          { label: 'referencia en float64', color: 'var(--ink)', kind: 'line' },
+          { label: english ? 'naive softmax $e^{z_i/T}/\\sum_j e^{z_j/T}$ (hatched: NaN)' : 'softmax ingenuo $e^{z_i/T}/\\sum_j e^{z_j/T}$ (rayado: NaN)', color: C_NAIVE, kind: 'area' },
+          { label: english ? 'subtracting the maximum' : 'restando el máximo', color: C_STABLE, kind: 'area' },
+          { label: english ? 'float64 reference' : 'referencia en float64', color: 'var(--ink)', kind: 'line' },
         ]}
       />
     </Widget>

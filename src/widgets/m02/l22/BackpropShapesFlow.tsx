@@ -80,7 +80,7 @@ const texOf = (id: NodeId | GradId) => (id.startsWith('g') ? (id === 'gL' ? '\\p
 const FWD = 'var(--viz-1)';
 const BWD = 'var(--viz-5)';
 
-function Chip({ id, d, state }: { id: NodeId | GradId; d: Dims; state: 'hidden' | 'idle' | 'on' | 'active' }) {
+function Chip({ id, d, state, english }: { id: NodeId | GradId; d: Dims; state: 'hidden' | 'idle' | 'on' | 'active'; english: boolean }) {
   const grad = id.startsWith('g');
   const color = grad ? BWD : id === 'W1' || id === 'W2' || id === 'b1' || id === 'b2' ? 'var(--viz-2)' : id === 'Y' ? 'var(--ink-3)' : FWD;
   if (state === 'hidden')
@@ -102,7 +102,7 @@ function Chip({ id, d, state }: { id: NodeId | GradId; d: Dims; state: 'hidden' 
       <div style={{ fontSize: 'var(--text-sm)', lineHeight: 1.25, overflow: 'hidden' }}>
         <Tex>{id === 'gL' ? '1' : texOf(id)}</Tex>
       </div>
-      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{id === 'gL' ? '∂L/∂L' : shapeOf(id, d).replace(/ × /g, '×')}</div>
+      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{id === 'gL' ? '∂L/∂L' : shapeOf(id, d).replace(/ × /g, '×').replace('escalar', english ? 'scalar' : 'escalar')}</div>
     </div>
   );
 }
@@ -124,7 +124,7 @@ function OpRow({ label, fwdOn, bwdOn }: { label: string; fwdOn: boolean; bwdOn: 
 }
 
 /** Esquema a escala (raíz cuadrada) de un producto (r×k)(k×c) = r×c con la dimensión interior resaltada. */
-function MatmulSketch({ r, k, c, a, b, out }: { r: number; k: number; c: number; a: string; b: string; out: string }) {
+function MatmulSketch({ r, k, c, a, b, out, english }: { r: number; k: number; c: number; a: string; b: string; out: string; english: boolean }) {
   const mx = Math.max(r, k, c);
   const px = (x: number) => r2(10 + 62 * Math.sqrt(x / mx));
   const [ra, ka, ca] = [px(r), px(k), px(c)];
@@ -148,7 +148,7 @@ function MatmulSketch({ r, k, c, a, b, out }: { r: number; k: number; c: number;
     </g>
   );
   return (
-    <svg viewBox={`0 0 ${r2(W)} ${r2(H + 4)}`} width={r2(W)} height={r2(H + 4)} style={{ maxWidth: '100%', height: 'auto', display: 'block', margin: '0 auto' }} role="img" aria-label={`Producto de matrices de ${r}×${k} por ${k}×${c}`}>
+    <svg viewBox={`0 0 ${r2(W)} ${r2(H + 4)}`} width={r2(W)} height={r2(H + 4)} style={{ maxWidth: '100%', height: 'auto', display: 'block', margin: '0 auto' }} role="img" aria-label={english ? `Matrix product of ${r}×${k} by ${k}×${c}` : `Producto de matrices de ${r}×${k} por ${k}×${c}`}>
       {rect(x1, ka, ra, a, `${r}×${k}`, 'var(--ink-3)', false, true)}
       <text x={r2(x1 + ka + 12)} y={r2(top + ra / 2 + 4)} textAnchor="middle" fontSize={13} fill="var(--ink-2)">
         ·
@@ -162,7 +162,23 @@ function MatmulSketch({ r, k, c, a, b, out }: { r: number; k: number; c: number;
   );
 }
 
-export default function BackpropShapesFlow() {
+export default function BackpropShapesFlow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const notes = [
+    'All node shapes are fixed by $B$, $D$, $H$ and $K$. Press play.',
+    String.raw`Bias $\vb{b}_1$, shape $(H)$, is broadcast to the $B$ rows.`,
+    String.raw`Elementwise: shape is unchanged. Backward only needs the mask $\ind[\mat{Z}_1 > 0]$.`,
+    'Second linear layer: logits, one row per example.',
+    String.raw`Rowwise softmax and mean cross-entropy: a scalar. Save $\mat{P} = \softmax(\mat{Z}_2)$.`,
+    String.raw`The fused softmax cross-entropy VJP: no $K\times K$ Jacobians.`,
+    'Linear layer, weight gradient: transposed input times output gradient. Index $B$ is contracted: sum over the batch.',
+    'Forward broadcasting becomes a sum over the batch in backward.',
+    'Linear layer, input gradient: contract index $K$.',
+    'Diagonal Jacobian: the VJP is an elementwise product with the mask.',
+    String.raw`The same rule as the second layer, now with $\mat{X}$.`,
+    'Another sum over the batch.',
+    String.raw`Needed only if $\mat{X}$ comes from an earlier layer. It is omitted in the first layer.`,
+  ];
   const [d, setD] = useState<Dims>({ B: 32, D: 64, H: 128, K: 10 });
   const [withGX, setWithGX] = useState(false);
   const steps = withGX ? STEPS : STEPS.slice(0, -1);
@@ -202,7 +218,7 @@ export default function BackpropShapesFlow() {
   return (
     <Widget
       layout="bottom"
-      hint="Reproduce paso a paso y cambia $B$, $D$, $H$ y $K$: cada gradiente sale con la forma de su variable."
+      hint={english ? 'Play step by step and change $B$, $D$, $H$ and $K$: every gradient has its variable’s shape.' : 'Reproduce paso a paso y cambia $B$, $D$, $H$ y $K$: cada gradiente sale con la forma de su variable.'}
       onReset={() => {
         setD({ B: 32, D: 64, H: 128, K: 10 });
         setWithGX(false);
@@ -211,106 +227,106 @@ export default function BackpropShapesFlow() {
       }}
       controls={
         <>
-          <ControlGroup title="Dimensiones">
-            <Slider label="$B$ (lote)" value={d.B} min={1} max={256} step={1} onChange={set('B')} />
-            <Slider label="$D$ (entrada)" value={d.D} min={2} max={784} step={1} onChange={set('D')} />
-            <Slider label="$H$ (oculta)" value={d.H} min={2} max={512} step={1} onChange={set('H')} />
-            <Slider label="$K$ (clases)" value={d.K} min={2} max={100} step={1} onChange={set('K')} />
+          <ControlGroup title={english ? 'Dimensions' : 'Dimensiones'}>
+            <Slider label={english ? '$B$ (batch)' : '$B$ (lote)'} value={d.B} min={1} max={256} step={1} onChange={set('B')} />
+            <Slider label={english ? '$D$ (input)' : '$D$ (entrada)'} value={d.D} min={2} max={784} step={1} onChange={set('D')} />
+            <Slider label={english ? '$H$ (hidden)' : '$H$ (oculta)'} value={d.H} min={2} max={512} step={1} onChange={set('H')} />
+            <Slider label={english ? '$K$ (classes)' : '$K$ (clases)'} value={d.K} min={2} max={100} step={1} onChange={set('K')} />
           </ControlGroup>
-          <ControlGroup title="Opciones">
-            <Toggle label="Calcular también $\grad_{\mat{X}} L$" checked={withGX} onChange={(v) => { setWithGX(v); }} />
+          <ControlGroup title={english ? 'Options' : 'Opciones'}>
+            <Toggle label={english ? String.raw`Also compute $\grad_{\mat{X}} L$` : String.raw`Calcular también $\grad_{\mat{X}} L$`} checked={withGX} onChange={(v) => { setWithGX(v); }} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Parámetros" value={intFmt(params)} />
-          <Readout label="Guardado para el backward: $\mat{X}$, máscara, $\mat{A}_1$, $\mat{P}$" value={`${fmtCount(stored)} valores`} />
-          <Readout label="FLOP de los productos, forward" value={fmtCount(fwdFlops)} />
-          <Readout label="FLOP de los productos, backward" value={`${fmtCount(bwdFlops)} (${(bwdFlops / fwdFlops).toFixed(2)} ×)`} emphasis />
+          <Readout label={english ? 'Parameters' : 'Parámetros'} value={intFmt(params)} />
+          <Readout label={english ? String.raw`Saved for backward: $\mat{X}$, mask, $\mat{A}_1$, $\mat{P}$` : String.raw`Guardado para el backward: $\mat{X}$, máscara, $\mat{A}_1$, $\mat{P}$`} value={`${fmtCount(stored)} ${english ? 'values' : 'valores'}`} />
+          <Readout label={english ? 'Product FLOPs, forward' : 'FLOP de los productos, forward'} value={fmtCount(fwdFlops)} />
+          <Readout label={english ? 'Product FLOPs, backward' : 'FLOP de los productos, backward'} value={`${fmtCount(bwdFlops)} (${(bwdFlops / fwdFlops).toFixed(2)} ×)`} emphasis />
         </>
       }
     >
       <div style={{ padding: '0 0.25rem' }}>
         <div style={{ display: 'grid', gridTemplateColumns: cols, gap: '0.3rem 0.5rem', alignItems: 'center' }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>parámetros</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>{english ? 'parameters' : 'parámetros'}</div>
           <div style={{ fontSize: 'var(--text-xs)', color: FWD, textAlign: 'center', fontWeight: 600 }}>forward ↓</div>
           <div style={{ fontSize: 'var(--text-xs)', color: BWD, textAlign: 'center', fontWeight: 600 }}>backward ↑</div>
 
           {cell(null, 'x0')}
-          {cell(<Chip id="X" d={d} state={state('X')} />, 'x1')}
-          {cell(<Chip id="gX" d={d} state={withGX ? state('gX') : 'hidden'} />, 'x2')}
+          {cell(<Chip english={english} id="X" d={d} state={state('X')} />, 'x1')}
+          {cell(<Chip english={english} id="gX" d={d} state={withGX ? state('gX') : 'hidden'} />, 'x2')}
 
           {cell(
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 4 }}>
-              <Chip id="W1" d={d} state={state('W1')} />
-              <Chip id="b1" d={d} state={state('b1')} />
-              <Chip id="gW1" d={d} state={state('gW1')} />
-              <Chip id="gb1" d={d} state={state('gb1')} />
+              <Chip english={english} id="W1" d={d} state={state('W1')} />
+              <Chip english={english} id="b1" d={d} state={state('b1')} />
+              <Chip english={english} id="gW1" d={d} state={state('gW1')} />
+              <Chip english={english} id="gb1" d={d} state={state('gb1')} />
             </div>,
             'o1p',
           )}
           <OpRow label="$\cdot\,\mat{W}_1 + \vb{b}_1$" {...opOn(1, [10, 12])} />
 
           {cell(null, 'z1')}
-          {cell(<Chip id="Z1" d={d} state={state('Z1')} />, 'z1c')}
-          {cell(<Chip id="gZ1" d={d} state={state('gZ1')} />, 'z1g')}
+          {cell(<Chip english={english} id="Z1" d={d} state={state('Z1')} />, 'z1c')}
+          {cell(<Chip english={english} id="gZ1" d={d} state={state('gZ1')} />, 'z1g')}
 
-          {cell(<div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>guarda la máscara</div>, 'o2p')}
+          {cell(<div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>{english ? 'save the mask' : 'guarda la máscara'}</div>, 'o2p')}
           <OpRow label="$\relu$" {...opOn(2, [9])} />
 
           {cell(null, 'a1')}
-          {cell(<Chip id="A1" d={d} state={state('A1')} />, 'a1c')}
-          {cell(<Chip id="gA1" d={d} state={state('gA1')} />, 'a1g')}
+          {cell(<Chip english={english} id="A1" d={d} state={state('A1')} />, 'a1c')}
+          {cell(<Chip english={english} id="gA1" d={d} state={state('gA1')} />, 'a1g')}
 
           {cell(
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 4 }}>
-              <Chip id="W2" d={d} state={state('W2')} />
-              <Chip id="b2" d={d} state={state('b2')} />
-              <Chip id="gW2" d={d} state={state('gW2')} />
-              <Chip id="gb2" d={d} state={state('gb2')} />
+              <Chip english={english} id="W2" d={d} state={state('W2')} />
+              <Chip english={english} id="b2" d={d} state={state('b2')} />
+              <Chip english={english} id="gW2" d={d} state={state('gW2')} />
+              <Chip english={english} id="gb2" d={d} state={state('gb2')} />
             </div>,
             'o3p',
           )}
           <OpRow label="$\cdot\,\mat{W}_2 + \vb{b}_2$" {...opOn(3, [6])} />
 
           {cell(null, 'z2')}
-          {cell(<Chip id="Z2" d={d} state={state('Z2')} />, 'z2c')}
-          {cell(<Chip id="gZ2" d={d} state={state('gZ2')} />, 'z2g')}
+          {cell(<Chip english={english} id="Z2" d={d} state={state('Z2')} />, 'z2c')}
+          {cell(<Chip english={english} id="gZ2" d={d} state={state('gZ2')} />, 'z2g')}
 
-          {cell(<Chip id="Y" d={d} state={state('Y')} />, 'o4p')}
-          <OpRow label="softmax + entropía cruzada" {...opOn(4, [5])} />
+          {cell(<Chip english={english} id="Y" d={d} state={state('Y')} />, 'o4p')}
+          <OpRow label={english ? 'softmax + cross-entropy' : 'softmax + entropía cruzada'} {...opOn(4, [5])} />
 
           {cell(null, 'l')}
-          {cell(<Chip id="L" d={d} state={state('L')} />, 'lc')}
-          {cell(<Chip id="gL" d={d} state={state('gL')} />, 'lg')}
+          {cell(<Chip english={english} id="L" d={d} state={state('L')} />, 'lc')}
+          {cell(<Chip english={english} id="gL" d={d} state={state('gL')} />, 'lg')}
         </div>
 
         <div style={{ marginTop: '0.8rem', borderTop: '1px solid var(--line)', paddingTop: '0.6rem', minHeight: 170 }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: step.phase === 'backward' ? BWD : step.phase === 'forward' ? FWD : 'var(--ink-3)' }}>{step.phase}</span>
+            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: step.phase === 'backward' ? BWD : step.phase === 'forward' ? FWD : 'var(--ink-3)' }}>{english && step.phase === 'inicio' ? 'start' : step.phase}</span>
             <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', minWidth: 0 }}>
-              <RichText text={step.note} />
+              <RichText text={english ? notes[si] : step.note} />
             </span>
           </div>
           <div style={{ textAlign: 'center', margin: '0.5rem 0', overflowX: 'auto', overflowY: 'hidden' }}>
             <Tex display>{step.tex}</Tex>
           </div>
-          {mm && <MatmulSketch {...mm} />}
+          {mm && <MatmulSketch {...mm} english={english} />}
           {chk && (
             <div style={{ textAlign: 'center', fontSize: 'var(--text-sm)', marginTop: '0.35rem', color: 'var(--ink-2)' }}>
-              <span style={{ fontFamily: 'var(--font-mono)' }}>{chk.got}</span> <RichText text={`= forma de $${chk.of}$`} />{' '}
+              <span style={{ fontFamily: 'var(--font-mono)' }}>{chk.got}</span> <RichText text={`= ${english ? 'shape of' : 'forma de'} $${chk.of}$`} />{' '}
               <span style={{ color: chk.got === chk.want ? 'var(--success-ink)' : 'var(--danger-ink, var(--viz-8))', fontWeight: 700 }}>{chk.got === chk.want ? '✓' : '✗'}</span>
             </div>
           )}
         </div>
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => (k === 0 ? 'inicio' : k <= 4 ? `forward ${k}/4` : `backward ${k - 4}/${steps.length - 5}`)} />
+          <Player stepper={stepper} label={(k) => (k === 0 ? (english ? 'start' : 'inicio') : k <= 4 ? `forward ${k}/4` : `backward ${k - 4}/${steps.length - 5}`)} />
         </div>
         {si === steps.length - 1 && (
           <div style={{ marginTop: '0.5rem' }}>
             <Callout tone="good">
-              <RichText text={`Todos los gradientes tienen la forma de su variable. El backward ha costado ${(bwdFlops / fwdFlops).toFixed(2)} veces el forward en productos de matrices${withGX ? ': con $\\grad_{\\mat{X}} L$, exactamente el doble.' : '.'}`} />
+              <RichText text={english ? `Every gradient has its variable’s shape. Backward matrix products cost ${(bwdFlops / fwdFlops).toFixed(2)} times forward${withGX ? ': with $\\grad_{\\mat{X}} L$, exactly twice.' : '.'}` : `Todos los gradientes tienen la forma de su variable. El backward ha costado ${(bwdFlops / fwdFlops).toFixed(2)} veces el forward en productos de matrices${withGX ? ': con $\\grad_{\\mat{X}} L$, exactamente el doble.' : '.'}`} />
             </Callout>
           </div>
         )}

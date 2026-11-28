@@ -1,0 +1,1077 @@
+---
+lesson: m12-l23
+status: completa
+summary: "Without safeguards, learning without negatives can collapse all representations to a constant. Explore complete and dimensional collapse and how predictors, stop-gradient and moving averages help BYOL and SimSiam. Study Barlow Twins and VICReg for redundancy reduction, DeepCluster and SwAV for clustering, and effective rank as a label-free diagnostic."
+objectives:
+  - "Distinguish complete from dimensional collapse and detect each in the representation spectrum."
+  - "Explain predictors, stop-gradient and exponential moving averages in BYOL and SimSiam."
+  - "Derive the Barlow Twins and VICReg losses and identify the failure mode each term addresses."
+  - "Implement Sinkhorn–Knopp for balanced assignments as in SwAV."
+  - "Compute effective rank with RankMe and use it to select models without labels."
+---
+
+import CollapseLab from '@/widgets/m12/l23/CollapseLab';
+import BarlowCorrelation from '@/widgets/m12/l23/BarlowCorrelation';
+import VicregTerms from '@/widgets/m12/l23/VicregTerms';
+import SinkhornBalance from '@/widgets/m12/l23/SinkhornBalance';
+import EffectiveRankDial from '@/widgets/m12/l23/EffectiveRankDial';
+
+## Motivation: negatives are expensive and biased
+
+In the previous lesson you learned <Ref to="m12.multi-view-contrastive">multi-view contrastive learning</Ref>: two augmented views of the same image should end up close, while views of different images should be far apart. The decomposition into <Ref to="m12.alignment-uniformity">alignment and uniformity</Ref> clarified what each half of the loss does: alignment brings positive pairs together and uniformity, driven by negatives, prevents everything from gathering at one point. Negatives have three costs:
+
+- **Compute and memory.** The <Ref to="m12.infonce-mi-bound">InfoNCE mutual-information bound</Ref> saturates at $\log N$, requiring many candidates per anchor: huge batches or a <Ref to="m12.momentum-encoder-queue">momentum-encoder queue</Ref>.
+- **Bias.** Negatives come from the unlabeled dataset itself, and some share the anchor’s class: they are <Ref to="m12.hard-false-negatives">false negatives</Ref> pushed away by the loss even though they should be close. With 10 balanced classes around 10% of negatives are false, and that fraction does not decrease when $N$ increases.
+- **Fine-tuning temperature and batch size**, which interact with the previous two points.
+
+This lesson asks whether we can discard the repulsive half and keep only alignment. Phrased this way, the answer is no: alignment loss is minimized by a constant representation. But between 2020 and 2021 four families of methods appeared that learn without negatives and without collapse, each with a different mechanism:
+
+| Family | Examples | What prevents collapse |
+|---|---|---|
+| Asymmetric | BYOL, SimSiam | a predictor on one branch and stop-gradient on the other |
+| Redundancy reduction | Barlow Twins, VICReg | an explicit term on representation covariance |
+| Clustering | DeepCluster, SwAV | prototype assignments required to distribute equally |
+| Self-distillation | DINO | centering and sharpening outputs of a moving-average teacher |
+
+The cost of negatives is visible in batch size. Without negatives, SimSiam gives ImageNet linear accuracy of 66.1% with batches of 64, 68.1% with 256, and 64.0% with 4096 (100 epochs; [Chen and He, 2021](https://arxiv.org/abs/2011.10566), table 2): it works equally well with small batches. BYOL describes similar robustness: performance remains stable between 256 and 4096, while SimCLR degrades quickly as batch size decreases ([Grill et al., 2020](https://arxiv.org/abs/2006.07733), figure 3a). Self-distillation is developed in the vision module (<Ref to="m16.dino-self-distillation">DINO</Ref>); here we study the first three families and a tool common to all: measuring collapse without labels.
+
+## Complete and dimensional collapse
+
+Let $f_\theta: \mathcal{X} \to \R^d$ be an encoder and $\vb{z} = f_\theta(\vb{x})$ the representation of data point $\vb{x}$ drawn from the data distribution. Everything that follows centers on its covariance matrix
+
+$$
+\mat{\Sigma}_z = \Cov\big(f_\theta(\vb{x})\big) \in \R^{d \times d}, \qquad \lambda_1 \ge \lambda_2 \ge \dots \ge \lambda_d \ge 0 \text{ sus autovalores}.
+$$
+
+<Definition title="Representation collapse">
+<Concept id="m12.representation-collapse">Representation collapse</Concept> occurs when the encoder wastes the capacity of its output space. Two degrees are distinguished:
+
+- **Complete collapse:** $f_\theta(\vb{x}) = \vb{c}$ for almost every $\vb{x}$, with $\vb{c}$ constant. This is equivalent to $\mat{\Sigma}_z = \mat{0}$.
+- **Dimensional collapse:** representations live in an affine subspace of dimension $r < d$, meaning $\rank \mat{\Sigma}_z = r < d$. In practice, with numerical noise, dimensional collapse means the spectrum has a step: $\lambda_{r+1}/\lambda_1$ is several orders of magnitude smaller than $\lambda_r/\lambda_1$.
+</Definition>
+
+Complete collapse is the failure motivating negatives. If you only require the two views to match,
+
+$$
+\Loss_{\text{inv}}(\theta) = \E_{\vb{x},\, t_1,\, t_2}\big\|f_\theta(t_1(\vb{x})) - f_\theta(t_2(\vb{x}))\big\|^2 \;\ge\; 0,
+$$
+
+and any constant $f_\theta$ attains the global minimum $0$. This is an available solution: in a network with biases, setting the last-layer weights to zero suffices. Existence of that minimum does not imply every optimization reaches it. Cosine similarity behaves similarly: for nonzero outputs, loss $-\cos(\vb{z}_1, \vb{z}_2) \ge -1$ reaches $-1$ as soon as all outputs point in the same direction.
+
+Dimensional collapse is subtler and much more common. The representation is not constant, loss can look reasonable, and linear probing exceeds chance, but part of the space is dead: several components repeat the same feature or a few directions concentrate all variance. This is the typical failure of methods that do avoid complete collapse.
+
+### Spectral diagnosis
+
+Both failures are visible in the spectrum of $\mat{\Sigma}_z$, estimated using a few thousand unlabeled representations:
+
+1. Calculate $\mat{Z} \in \R^{n \times d}$ from $n$ data representations, center columns, and find singular values $\sigma_k$ (or covariance eigenvalues $\lambda_k = \sigma_k^2/(n-1)$).
+2. Plot $\log \lambda_k$ against $k$, sorted descending. Complete collapse gives all $\lambda_k$ close to zero on an absolute scale; dimensional collapse gives a step after which the curve falls several orders of magnitude.
+
+This is the same reading as PCA’s <Ref to="m12.explained-variance">explained variance</Ref>, applied to network output. [Jing et al. (2022)](https://arxiv.org/abs/2110.09348) used it to show dimensional collapse is not exclusive to methods without negatives: in SimCLR with a two-layer projector and 128-dimensional output, trained 100 epochs on ImageNet, several embedding covariance singular values fall to zero. They identify two mechanisms in linear models. One is **strong augmentation**: in directions where augmentation variance exceeds data variance, weight-matrix singular values vanish. The other is **implicit regularization** of deep linear networks: layers align and small singular values grow more slowly than large ones, even with mild augmentation. Their proposal, DirectCLR, removes the projector and applies InfoNCE directly to the first $d_0$ representation components: on ImageNet (ResNet-50, 100 epochs), it obtains 62.7% linear accuracy versus 61.1% for SimCLR with a linear projector, 51.5% without a projector, and 66.5% with the usual two-layer projector.
+
+SimSiam proposes an even cheaper complete-collapse diagnostic: the standard deviation of each component of $\vb{z}/\norm{\vb{z}}$. If components were independent zero-mean Gaussians, each would have standard deviation near $1/\sqrt{d}$; if all outputs point the same way, it falls to zero. This diagnostic misses dimensional collapse; the spectrum does not.
+
+<Warning title="The loss gives no warning">
+In every method in this lesson, collapse **reduces** invariance loss. A loss curve falling smoothly almost to zero can be a training run that destroyed the representation: in SimSiam without stop-gradient, loss reaches its $-1$ minimum almost immediately and linear accuracy remains 0.1%. Monitor the spectrum (or its summary, effective rank at the end of the lesson) and normalized-output standard deviation, not just loss.
+</Warning>
+
+## Asymmetric methods: BYOL and SimSiam
+
+### BYOL: pursuing a slowly moving target
+
+<Definition title="BYOL (Grill et al., 2020)">
+BYOL (*Bootstrap Your Own Latent*) uses two networks. The **online network**, with parameters $\theta$, consists of an encoder $f_\theta$, a projector $g_\theta$, and a **predictor** $q_\theta$. The **target network**, with parameters $\xi$, has the same architecture without a predictor. For two views $\vb{v}, \vb{v}'$ of one image, with $\vb{z}_\theta = g_\theta(f_\theta(\vb{v}))$ and $\vb{z}'_\xi = g_\xi(f_\xi(\vb{v}'))$, the loss is squared error between normalized vectors:
+
+$$
+\Loss_{\theta, \xi} = \Big\|\frac{q_\theta(\vb{z}_\theta)}{\norm{q_\theta(\vb{z}_\theta)}} - \frac{\vb{z}'_\xi}{\norm{\vb{z}'_\xi}}\Big\|^2 = 2 - 2\cos\big(q_\theta(\vb{z}_\theta), \vb{z}'_\xi\big),
+$$
+
+symmetrized by swapping views. Only $\theta$ receives gradients; after each step the target network is updated with an exponential moving average
+
+$$
+\xi \leftarrow \tau\,\xi + (1 - \tau)\,\theta,
+$$
+
+with $\tau$ rising from $\tau_{\text{base}} = 0.996$ to $1$ on a cosine schedule throughout training.
+</Definition>
+
+The update of $\xi$ is the <Ref to="m19.ema-weights">exponential-moving-average weights</Ref> update used to stabilize generative models, and the idea of averaging iterates comes from <Ref to="m06.iterate-averaging">iterate averaging</Ref> in optimization. In BYOL, however, the average is not used for evaluation: it is the **target** pursued by the online network. With ResNet-50, BYOL reaches 74.3% ImageNet linear accuracy, and 79.6% with a wider ResNet.
+
+The paper’s ablations (table 5a, 300 epochs, $\tau_{\text{base}} = 0.99$ as reference) isolate the target’s role:
+
+| Target network | Linear accuracy |
+|---|---|
+| Fixed and random ($\tau = 1$) | 18.8 % |
+| Moving average, $\tau_{\text{base}} = 0.999$ | 69.8 % |
+| Moving average, $\tau_{\text{base}} = 0.99$ | 72.5 % |
+| Moving average, $\tau_{\text{base}} = 0.9$ | 68.4 % |
+| Instantaneous copy of the online network ($\tau = 0$) | 0.3 % |
+
+Two observations. Pursuing a fixed random network already teaches something (18.8%, when a random encoder gives 1.4% according to the paper): random-network representations contain information, and predicting them from another view forces its extraction. And if the target moves too quickly ($\tau = 0$), training collapses in that configuration.
+
+### SimSiam: without a moving average
+
+<Definition title="Asymmetric Siamese networks and SimSiam (Chen and He, 2021)">
+An <Concept id="m12.asymmetric-siamese">asymmetric Siamese network</Concept> processes both views with the same encoder but treats branches differently: one has a predictor and receives gradients, while the other has no predictor and is used as a fixed target (stop-gradient), or is a moving-average copy. SimSiam is the minimal case: a single encoder $f$ (including projector), a predictor $h$, no moving average. With $\vb{p}_i = h(f(\vb{x}_i))$, $\vb{z}_i = f(\vb{x}_i)$, and $\mathcal{D}(\vb{p}, \vb{z}) = -\frac{\vb{p}}{\norm{\vb{p}}} \cdot \frac{\vb{z}}{\norm{\vb{z}}}$,
+
+$$
+\Loss = \tfrac12\,\mathcal{D}\big(\vb{p}_1, \operatorname{sg}(\vb{z}_2)\big) + \tfrac12\,\mathcal{D}\big(\vb{p}_2, \operatorname{sg}(\vb{z}_1)\big),
+$$
+
+where $\operatorname{sg}$ (stop-gradient) treats its argument as constant during backpropagation.
+</Definition>
+
+SimSiam’s ablations (ImageNet, 100 epochs, linear accuracy; reference 67.7%) are the central experiment of this family:
+
+- **Without stop-gradient:** 0.1%, chance on ImageNet. Loss reaches its minimum $-1$ immediately and normalized-output standard deviation falls to zero: complete collapse.
+- **Without predictor:** 0.1%. Complete collapse again.
+- **Fixed random predictor:** 1.5%. There is no collapse here: loss stays high and training does not converge.
+- **Predictor with constant learning rate** (without the rest’s decay): 68.1%, slightly **better** than reference.
+
+With 800 epochs and batches of 256, SimSiam reaches 71.3%; the same table’s BYOL reimplementation, with batches of 4096 and moving average, reaches 74.3%. The authors conclude the momentum encoder can improve accuracy but is not necessary to avoid collapse. Their paper’s note on BYOL version 3 confirms this from the other side: BYOL without moving average reaches 66.9% in 300 epochs if the predictor learning rate is multiplied by 10. Why that rate matters so much has a precise explanation in the next section’s model.
+
+Why does stop-gradient work? Chen and He propose reading SimSiam as an EM-like algorithm. Consider loss with an auxiliary variable $\eta_{\vb{x}}$ per image,
+
+$$
+\Loss(\theta, \eta) = \E_{\vb{x}, t}\big\|f_\theta(t(\vb{x})) - \eta_{\vb{x}}\big\|^2,
+$$
+
+and minimize by blocks: with $\eta$ fixed, take a step in $\theta$ (so no gradient flows to the target); with $\theta$ fixed, the optimum is $\eta_{\vb{x}} = \E_t[f_\theta(t(\vb{x}))]$, the mean representation over augmentations. SimSiam approximates that expectation with a single augmentation $\eta_{\vb{x}} \approx f_\theta(t'(\vb{x}))$, and predictor $h$ partially compensates for that approximation: it learns to predict the expectation from one view. The hypothesis explains both pieces’ roles, though it does not prove why iteration avoids the constant solution. That requires analyzing dynamics.
+
+## Dynamics without negative pairs in a linear model
+
+[Tian, Chen and Ganguli (2021)](https://arxiv.org/abs/2102.06810) study the simplest possible version and obtain closed-form dynamics. Data $\vb{x} \in \R^n$ with $\E[\vb{x}\vb{x}\T] = \mat{X}$; two views $\vb{x}_1 = \vb{x} + \vb{e}_1$, $\vb{x}_2 = \vb{x} + \vb{e}_2$ with independent augmentation noise $\E[\vb{e}\vb{e}\T] = \mat{X}'$. Linear online network $\mat{W} \in \R^{d \times n}$, linear predictor $\mat{W}_p \in \R^{d \times d}$, and target network $\mat{W}_a$. The loss, with stop-gradient on the target branch, is
+
+$$
+J(\mat{W}, \mat{W}_p) = \tfrac12\,\E\big\|\mat{W}_p \mat{W}\vb{x}_1 - \operatorname{sg}(\mat{W}_a \vb{x}_2)\big\|^2.
+$$
+
+Its expected gradients follow in a few lines:
+
+<Derivation steps={[
+  { tex: String.raw`\vb{r} = \mat{W}_p\mat{W}\vb{x}_1 - \mat{W}_a\vb{x}_2`, note: "Prediction residual." },
+  { tex: String.raw`J = \tfrac12\E\|\vb{r}\|^2`, note: "Expected loss." },
+  { tex: String.raw`\pd{J}{\mat{W}_p} = \E[\vb{r}\,(\mat{W}\vb{x}_1)\T]`, note: "Chain rule for the predictor." },
+  { tex: String.raw`\pd{J}{\mat{W}} = \mat{W}_p\T\,\E[\vb{r}\,\vb{x}_1\T]`, note: String.raw`The target $\mat{W}_a\vb{x}_2$ is constant due to stop-gradient.` },
+  { tex: String.raw`\E[\vb{x}_1\vb{x}_1\T] = \mat{X} + \mat{X}'`, note: "A view’s covariance includes noise." },
+  { tex: String.raw`\E[\vb{x}_2\vb{x}_1\T] = \mat{X}`, note: "The two views’ noises are independent of each other and of the data." },
+  { tex: String.raw`\mat{G} := \E[\vb{r}\,\vb{x}_1\T]`, note: "Abbreviate the expectation appearing in both gradients." },
+  { tex: String.raw`\mat{G} = \mat{W}_p\mat{W}(\mat{X} + \mat{X}') - \mat{W}_a\mat{X}`, note: "Substitute both expectations." },
+  { tex: String.raw`\dot{\mat{W}}_p = -\alpha_p\mat{G}\mat{W}\T - \eta\,\mat{W}_p`, note: String.raw`Predictor gradient flow, with relative rate $\alpha_p$ and weight decay $\eta$.` },
+  { tex: String.raw`\dot{\mat{W}} = -\mat{W}_p\T\mat{G} - \eta\,\mat{W}`, note: "Encoder flow with the same weight decay." },
+  { tex: String.raw`\dot{\mat{W}}_a = \beta\,(\mat{W} - \mat{W}_a)`, note: String.raw`The moving average in continuous time; without it (SimSiam), $\mat{W}_a = \mat{W}$.` },
+]} />
+
+This is Tian et al.’s lemma 1. With these equations, the two collapsing ablations can be proved in a few lines.
+
+<Theorem title="Without stop-gradient or predictor, the representation vanishes">
+Let $\mat{X}' = \sigma^2\mat{I}$ with $\sigma^2 > 0$, $\mat{X} \succeq 0$, and $\eta \ge 0$.
+
+1. **Without stop-gradient**, with $\mat{W}_a = \mat{W}$ and scalar predictor $\mat{W}_p = p\,\mat{I}$ (with any $p$, fixed or variable), gradient flow satisfies $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$, so $\mat{W}(t) \to \mat{0}$ exponentially.
+2. **Without predictor** ($\mat{W}_p = \mat{I}$), with stop-gradient and target proportional to the network, $\mat{W}_a = \tau\mat{W}$ with $\tau \le 1$, also $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$.
+</Theorem>
+
+<Proof>
+(1) Without stop-gradient, loss is a function of $\mat{W}$ through both branches: $J = \tfrac12\E\|p\mat{W}\vb{x}_1 - \mat{W}\vb{x}_2\|^2$. Write $p\mat{W}\vb{x}_1 - \mat{W}\vb{x}_2 = (p-1)\mat{W}\vb{x} + p\mat{W}\vb{e}_1 - \mat{W}\vb{e}_2$; the three terms are uncorrelated, so
+
+$$
+J = \tfrac12\Big[(p-1)^2\tr(\mat{W}\mat{X}\mat{W}\T) + \sigma^2(1 + p^2)\tr(\mat{W}\mat{W}\T)\Big], \qquad \grad_{\mat{W}} J = \mat{W}\big[(p-1)^2\mat{X} + \sigma^2(1+p^2)\mat{I}\big].
+$$
+
+With $\dot{\mat{W}} = -\grad_{\mat{W}}J - \eta\mat{W}$, $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 = 2\tr(\mat{W}\T\dot{\mat{W}}) = -2(p-1)^2\tr(\mat{W}\mat{X}\mat{W}\T) - 2[\sigma^2(1+p^2) + \eta]\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$, because $\tr(\mat{W}\mat{X}\mat{W}\T) \ge 0$ and $1 + p^2 \ge 1$. By Grönwall, $\norm{\mat{W}(t)}_F \le e^{-\sigma^2 t}\norm{\mat{W}(0)}_F$.
+
+(2) With $\mat{W}_p = \mat{I}$ and $\mat{W}_a = \tau\mat{W}$, the equation for $\dot{\mat{W}}$ in the derivation gives $\dot{\mat{W}} = -\mat{W}\big[(1 - \tau)\mat{X} + (\sigma^2 + \eta)\mat{I}\big]$, and the same calculation gives $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 = -2(1-\tau)\tr(\mat{W}\mat{X}\mat{W}\T) - 2(\sigma^2 + \eta)\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$.
+</Proof>
+
+The first part is the simplest case of Tian et al.’s theorem 2, which extends it to general predictors under a condition on their eigenvalues. In this model, without stop-gradient the target-branch gradient contributes to dynamics leading to the trivial solution; without a predictor, the online network pursues a copy of itself with added noise and a constant output minimizes loss. These observations do not prove every nonlinear network collapses under every optimizer.
+
+### The predictor saves the representation, direction by direction
+
+With a predictor, the analysis requires more structure. Tian et al. assume $\mat{X} = \mat{I}$, $\mat{X}' = \sigma^2\mat{I}$, $\mat{W}_a = \tau\mat{W}$, and symmetric $\mat{W}_p$ commuting with $\mat{F} = \mat{W}\mat{W}\T$. Then both matrices are diagonalized in the same basis and the system separates into scalar equations for eigenvalues $p_j$ of $\mat{W}_p$ and $s_j$ of $\mat{F}$:
+
+$$
+\dot p_j = \alpha_p\,s_j\big[\tau - (1+\sigma^2)p_j\big] - \eta\,p_j, \qquad \dot s_j = 2p_j\,s_j\big[\tau - (1+\sigma^2)p_j\big] - 2\eta\,s_j.
+$$
+
+To see dimensional collapse, let each direction have its own variance. If $\mat{X} = \diag(x_1, \dots, x_n)$ and $\mat{W}$, $\mat{W}_p$ are diagonal in that basis (with $d = n$), the derivation above gives, for each direction with variance $x$, weight $w$, and predictor eigenvalue $p$:
+
+$$
+\dot p = \alpha_p\,w^2\big[\tau x - (x + \sigma^2)p\big] - \eta\,p, \qquad \dot w = w\Big(p\big[\tau x - (x + \sigma^2)p\big] - \eta\Big).
+$$
+
+With $x = 1$ and $s = w^2$ these are Tian et al.’s equations. Three consequences, checked below on the full model without assuming anything diagonal:
+
+**A conservation law.** Combining the two equations, $\frac{\dd}{\dd t}\big(p^2 - \alpha_p w^2\big) = -2\eta\big(p^2 - \alpha_p w^2\big)$. With weight decay, the difference is forgotten exponentially and dynamics end on curve $w^2 = p^2/\alpha_p$; without weight decay, the initial condition is never forgotten. On that curve, $\dot p = p\big(p[\tau x - (x+\sigma^2)p] - \eta\big)$.
+
+**A weight-decay threshold.** Function $p\,[\tau x - (x+\sigma^2)p]$ reaches its maximum $\tau^2x^2/(4(x+\sigma^2))$ at $p = \tau x/(2(x+\sigma^2))$. If
+
+$$
+\eta > \eta^*(x) = \frac{\tau^2 x^2}{4(x + \sigma^2)},
+$$
+
+then $\dot p < 0$ for every $p > 0$ and the direction turns off. If $\eta < \eta^*$, there are two nonzero fixed points, roots $p_- < p_+$ of $(x+\sigma^2)p^2 - \tau x\,p + \eta = 0$: $p_+$ is stable, $p_-$ unstable and separates the **collapse basin** ($p < p_-$, ending at $p = 0$) from the useful solution’s basin. With $x = 1$ this is Tian et al.’s condition $\eta \le \tau^2/(4(1+\sigma^2))$. Directions with little signal relative to augmentation (small ratio $x/(x+\sigma^2)$) have low thresholds and large collapse basins: they die first. This is how dimensional collapse appears.
+
+**The predictor sets amplitude.** At the fixed point, representation standard deviation in that direction is $\sqrt{x}\,\abs{w} = \sqrt{x}\,p_+/\sqrt{\alpha_p}$. A faster predictor (larger $\alpha_p$) shrinks the collapse basin but also the amplitude. And when $\eta \to 0$ and $\tau = 1$, $p_+ \to x/(x+\sigma^2)$: the predictor learns to attenuate each direction according to its signal-to-noise ratio, like a Wiener filter.
+
+What about the moving average? At steady state $\mat{W}_a = \mat{W}$ and $\tau = 1$, so it does not change fixed points. Tian et al. describe it as an automatic curriculum: initially $\tau$ is small and target $p_j$ is too, and $\tau$ grows as the network learns; without it, with a symmetric predictor, they found stable training only with $\alpha_p > 1$. In real SimSiam the predictor is neither symmetric nor linear and its rate tuning serves as that curriculum.
+
+<Figure title="Collapse lab" interactive caption="Linear Siamese network with six directions of variances 2, 1.5, 1, 0.7, 0.45, and 0.3 and isotropic augmentation variance σ², trained for 4000 gradient-descent steps with exact expected gradients. Start without a predictor: loss drops almost to zero as all six standard deviations sink. Activate the predictor (SimSiam or BYOL recipe) and see how many directions survive. Then raise weight decay to 0.1 and 0.2, and try α_p = 10. This is the same model and initialization as the next cell.">
+  <CollapseLab client:visible locale="en" />
+</Figure>
+
+### Lab: dynamics in NumPy
+
+The first cell implements the full model without assuming diagonal structure: matrices $6 \times 6$, exact expected gradients, step $0.05$, 4000 steps, moving average $\mat{W}_a \leftarrow 0.99\,\mat{W}_a + 0.01\,\mat{W}$, and deterministic pseudorandom initialization (the same as the interactive). Try all five recipes: BYOL, SimSiam, and three ablations.
+
+```python run title="Collapse dynamics in the linear model"
+import numpy as np
+
+XV = np.array([2.0, 1.5, 1.0, 0.7, 0.45, 0.3])   # varianzas de los datos en su base propia: X = diag(XV)
+n = d = len(XV)
+
+def hash_init(r, c, off, amp=0.25):
+    """Inicialización pseudoaleatoria determinista (la misma que usa el interactivo)."""
+    i, j = np.meshgrid(np.arange(1, r + 1), np.arange(1, c + 1), indexing="ij")
+    v = np.sin(12.9898 * i + 78.233 * j + off) * 43758.5453
+    return amp * (v - np.floor(v) - 0.5)
+
+def run(pred=True, sg=True, ema=True, eta=0.01, ap=1.0, s2=0.5, steps=4000, lr=0.05, m=0.99):
+    """Descenso por gradiente sobre J = 1/2 E||Wp W x1 - Wa x2||^2 con los gradientes esperados exactos.
+    Devuelve las desviaciones típicas de la representación en sus direcciones principales, la pérdida y W."""
+    X, XX = np.diag(XV), np.diag(XV + s2)          # E[x2 x1^T] = X,  E[x1 x1^T] = X + sigma^2 I
+    W = hash_init(d, n, 0.0)
+    Wp = hash_init(d, d, 3.7) if pred else np.eye(d)
+    Wa = W.copy()
+    for t in range(steps):
+        tgt = Wa if ema else W
+        R = Wp @ W @ XX - tgt @ X                  # E[r x1^T]
+        gW = Wp.T @ R
+        if not sg and not ema:                     # el gradiente también fluye por la rama objetivo
+            gW -= Wp @ W @ X - W @ XX
+        gWp = R @ W.T
+        W = W - lr * (gW + eta * W)
+        if pred:
+            Wp = Wp - lr * (ap * gWp + eta * Wp)
+        if ema:
+            Wa = m * Wa + (1 - m) * W
+    tgt = Wa if ema else W
+    WpW = Wp @ W
+    loss = 0.5 * np.trace(WpW @ XX @ WpW.T - 2 * tgt @ X @ WpW.T + tgt @ XX @ tgt.T)
+    sd = np.sqrt(np.clip(np.linalg.eigvalsh(W @ X @ W.T)[::-1], 0, None))
+    return sd, loss, W
+
+recetas = {
+    "BYOL (predictor y EMA)":      dict(),
+    "SimSiam (predictor sin EMA)": dict(ema=False),
+    "BYOL sin predictor":          dict(pred=False),
+    "SimSiam sin predictor":       dict(pred=False, ema=False),
+    "SimSiam sin stop-gradient":   dict(ema=False, sg=False),
+}
+print("desviaciones típicas finales de la representación y pérdida final")
+for nombre, kw in recetas.items():
+    sd, loss, _ = run(**kw)
+    print(f"{nombre:28s} {np.array2string(sd, precision=4, suppress_small=True)}  pérdida {loss:.4f}")
+```
+
+The two predictor recipes end practically at the same place (standard deviations 1.1244 and 1.1245 in the first direction): in this model the moving average does not change the destination. All three ablations collapse completely, all with loss $0.0000$, while working recipes end with loss near 0.9: lower loss corresponds to the worst representation. Also notice the sixth direction, variance 0.3: it dies even with a predictor. The second cell explains why by comparing the simulation with theoretical fixed points.
+
+```python run title="Weight-decay threshold and predictor rate"
+s2 = 0.5
+umbral = XV**2 / (4 * (XV + s2))                   # eta* de cada dirección, con tau = 1
+print("umbral de weight decay eta* por dirección:", np.array2string(umbral, precision=4))
+
+def teoria(eta, ap):
+    """Desviación típica en el punto fijo estable, sqrt(x) p+ / sqrt(alpha_p), o 0 si eta > eta*."""
+    disc = XV**2 - 4 * eta * (XV + s2)
+    p = np.where(disc >= 0, (XV + np.sqrt(np.clip(disc, 0, None))) / (2 * (XV + s2)), 0.0)
+    return np.sqrt(XV) * p / np.sqrt(ap)
+
+print("\nweight decay (alpha_p = 1): direcciones vivas, simulación y punto fijo teórico")
+for eta in [0.0, 0.01, 0.05, 0.1, 0.2]:
+    sd = run(eta=eta)[0]
+    print(f"  eta = {eta:4.2f}: {int((sd > 1e-2).sum())} vivas  sim {np.array2string(sd, precision=3, suppress_small=True)}"
+          f"  teoría {np.array2string(teoria(eta, 1.0), precision=3)}")
+
+print("\ntasa relativa del predictor (eta = 0.01)")
+for ap in [0.3, 3.0, 10.0]:
+    sd = run(ap=ap)[0]
+    print(f"  alpha_p = {ap:4.1f}: {int((sd > 1e-2).sum())} vivas  sim {np.array2string(sd, precision=3, suppress_small=True)}"
+          f"  teoría {np.array2string(teoria(0.01, ap), precision=3)}")
+```
+
+Theory matches each surviving direction to a thousandth: with $\eta = 0.01$ it predicts 1.124, 0.91, 0.657, and 0.476 for the first four, while simulation gives 1.124, 0.911, 0.656, and 0.476, although matrix $\mat{W}$ began without any diagonal structure. What fixed-point theory does not decide is **which** destination each direction reaches; the collapse basin governs that:
+
+- The sixth direction ($x = 0.3$, $\eta^* = 0.0281$) has a stable fixed point with $\eta = 0.01$, but initialization leaves it in the collapse basin and it dies. With $\alpha_p = 10$ the basin shrinks and it survives, with amplitude 0.061 predicted by theory (0.059). In exchange, all amplitudes are divided by $\sqrt{10}$.
+- With $\eta = 0.05$ the fifth direction dies, which has $\eta^* = 0.0533$: it is below threshold but so close that its collapse basin is huge. With $\eta = 0.1$ the fourth also dies, whose threshold (0.1021) barely exceeds $\eta$.
+- With $\eta = 0.2$ theory still has two directions with stable fixed points ($\eta^* = 0.4$ and $0.2812$), but simulation collapses entirely: weight decay enlarges collapse basins and both lie inside. The threshold is necessary, not sufficient.
+
+This is SimSiam’s predictor ablation and the BYOL v3 note in miniature: predictor rate and weight decay jointly decide how many dimensions survive.
+
+## Redundancy reduction: Barlow Twins
+
+Asymmetric methods avoid collapse through training dynamics; no loss forbids it. The second family forbids it in the objective itself. The idea comes from neuroscientist Horace Barlow (1961): a good sensory code should **reduce redundancy**, transforming highly correlated signals into independent components.
+
+<Definition title="Barlow Twins (Zbontar et al., 2021)">
+Let $\mat{Z}^A, \mat{Z}^B \in \R^{B \times d}$ be representations of two views of a batch of $B$ images, centered by columns (across the batch). The **cross-correlation** matrix between views is
+
+$$
+C_{ij} = \frac{\sum_b z^A_{b,i}\, z^B_{b,j}}{\sqrt{\sum_b (z^A_{b,i})^2}\,\sqrt{\sum_b (z^B_{b,j})^2}} \in [-1, 1],
+$$
+
+and Barlow Twins’ <Concept id="m12.redundancy-reduction">redundancy reduction</Concept> loss is
+
+$$
+\Loss_{\text{BT}} = \underbrace{\sum_i (1 - C_{ii})^2}_{\text{invarianza}} + \lambda \underbrace{\sum_i \sum_{j \neq i} C_{ij}^2}_{\text{redundancia}}.
+$$
+</Definition>
+
+The invariance term asks each component to have the same value in the two views after standardization; redundancy asks distinct components to be uncorrelated. With $\lambda > 0$, loss is exactly zero when $\mat{C} = \mat{I}$: the two views give the same standardized representation and its components are decorrelated, meaning the representation is **whitened** in the sense of <Ref to="m04.gaussian-whitening">Gaussian whitening</Ref>. That equality requires nonconstant columns and, since they are centered in a batch of $B$ samples, at least $B \ge d + 1$; it is not always attainable. An exercise asks you to prove equivalence when correlations are defined.
+
+Why does this prevent collapse? Complete collapse is excluded because $C_{ij}$ divides by standard deviations: a constant component has undefined correlation and in practice (with $\varepsilon$ in the denominator) gives $C_{ii} \approx 0$ and pays the entire invariance penalty. Dimensional collapse, however, is compatible with the invariance term: if every component copies the same invariant feature, all $C_{ii}$ are near 1. The redundancy term prevents it because those copies have $C_{ij} \approx \pm 1$.
+
+The paper’s numbers: a three-layer projector of 8192 units, $\lambda = 5 \cdot 10^{-3}$, batches of 2048, and 1000 epochs give 73.2% ImageNet linear accuracy (91.0% top-5). Ablations (table 5, 300-epoch reference at 71.4%) separate the two terms:
+
+| Variant | Linear accuracy |
+|---|---|
+| Full Barlow Twins | 71.4 % |
+| Invariance only (diagonal) | 57.3 % |
+| Redundancy only (off diagonal) | 0.1 % |
+| Normalize across features instead of the batch | 69.8 % |
+
+Without the redundancy term, accuracy remains 57.3%, above chance, but that number alone does not determine representation rank; repeated features illustrate possible dimensional collapse. Without the invariance term, accuracy is chance in this ablation. The paper also notes it works with batches as small as 256, without predictor, stop-gradient, or moving average, and unlike SimCLR and BYOL continues improving as projector dimension increases under the studied conditions.
+
+<Figure title="The cross-correlation matrix" interactive caption="Linear encoder from R^10 to R^d trained with Barlow Twins on toy data with exactly 4 invariant directions between views (content), 4 view-specific directions (style), and isotropic noise. With λ = 0.05 and d = 4, the diagonal rises nearly to 1 and the rest fades. Set λ = 0: the diagonal remains high, but all components correlate and one eigenvalue dominates a view’s spectrum. Then choose d = 6: there are not six invariant directions, and with large λ two components end with low diagonal values.">
+  <BarlowCorrelation client:visible locale="en" />
+</Figure>
+
+The interactive shows something the summary “the diagonal tends to 1” hides: the diagonal can approach 1 in only as many components as the data have invariant directions. With $d = 6$ and four invariant directions, loss must choose between repeating content (paying redundancy) and using each view’s style (paying invariance), with $\lambda$ deciding the tradeoff. The diagonal ceiling is not exactly 1 either: isotropic data noise makes even content directions differ somewhat between views.
+
+## VICReg: variance, invariance, and covariance
+
+Barlow Twins combines invariance and decorrelation in one matrix and couples them through normalization. [Bardes, Ponce and LeCun (2022)](https://arxiv.org/abs/2105.04906) separate the three requirements into three terms.
+
+<Definition title="VICReg (Bardes, Ponce y LeCun, 2022)">
+Let $\mat{Z}, \mat{Z}' \in \R^{n \times d}$ be representations of two views of a batch of $n$ images, with columns $\vb{z}^j \in \R^n$ (component $j$ across the batch). <Concept id="m12.vicreg">VICReg</Concept> minimizes
+
+$$
+\ell(\mat{Z}, \mat{Z}') = \lambda\, s(\mat{Z}, \mat{Z}') + \mu\,\big[v(\mat{Z}) + v(\mat{Z}')\big] + \nu\,\big[c(\mat{Z}) + c(\mat{Z}')\big],
+$$
+
+with
+
+$$
+s(\mat{Z}, \mat{Z}') = \frac1n\sum_{i=1}^n \norm{\vb{z}_i - \vb{z}'_i}^2, \qquad v(\mat{Z}) = \frac1d\sum_{j=1}^d \max\Big(0,\; \gamma - \sqrt{\Var(\vb{z}^j) + \varepsilon}\Big), \qquad c(\mat{Z}) = \frac1d\sum_{i \neq j} \big[\mat{C}(\mat{Z})\big]_{ij}^2,
+$$
+
+where $\Var(\vb{z}^j)$ is sample variance of component $j$ **across the batch** and $\mat{C}(\mat{Z}) = \frac{1}{n-1}\sum_i (\vb{z}_i - \bar{\vb{z}})(\vb{z}_i - \bar{\vb{z}})\T$ is covariance. In the paper, $\gamma = 1$, $\varepsilon = 10^{-4}$, $\lambda = \mu = 25$, and $\nu = 1$.
+</Definition>
+
+Each term has a unique role:
+
+- **Invariance** $s$: both views must give the same representation. Alone, it collapses.
+- **Variance** $v$: a hinge requiring standard deviation at least $\gamma$ in every component. It excludes complete collapse but allows all components to be identical.
+- **Covariance** $c$: drives covariances between distinct components to zero. It excludes dimensional collapse by repetition.
+
+The hinge acts on **standard deviation**, not variance, for a gradient reason. For column $\vb{z}^j \in \R^n$, $\grad \Var(\vb{z}^j) = 2(\vb{z}^j - \bar z^j\vb{1})/(n-1)$, whose norm $2\operatorname{sd}(\vb{z}^j)/\sqrt{n-1}$ vanishes exactly when the component collapses; in contrast, $\grad \operatorname{sd}(\vb{z}^j) = (\vb{z}^j - \bar z^j\vb{1})/\big((n-1)\operatorname{sd}(\vb{z}^j)\big)$ has norm $1/\sqrt{n-1}$ at any scale. As the authors note, with variance in the hinge, gradient dies precisely as the component approaches its mean and representations collapse; with standard deviation, the hinge keeps pushing equally hard even when the component is nearly dead. $\varepsilon$ avoids division by zero at exact collapse, at the cost of weakening the push when standard deviation drops below $\sqrt\varepsilon = 0.01$.
+
+VICReg reaches 73.2% ImageNet linear accuracy (91.1% top-5), matching Barlow Twins, without normalizing representations or sharing branch architecture. Without the variance term it collapses in the paper’s ablation. Table 4 adds the variance term to asymmetric methods: BYOL rises from 69.3% to 70.2%, SimSiam from 67.9% to 68.1%. SimSiam without BatchNorm, retaining predictor and stop-gradient, obtains 35.1% without additional regularization; the table distinguishes that configuration from others that collapse.
+
+<Figure title="Each VICReg term prevents a failure" interactive caption="Linear encoder from R^10 to R^4 trained for 600 Adam steps with VICReg on toy data (five groups in 4 content directions, plus view-specific style). In this four-dimensional toy covariance needs a larger weight than the paper’s ν = 1: start at λ = μ = ν = 25. Turn off variance: complete collapse. Re-enable it and disable covariance: each component has standard deviation 1, but all repeat the same direction. Disable invariance: rank is full, but view pairs remain far apart and groups mix. Finally, return to ν = 1 with all enabled.">
+  <VicregTerms client:visible locale="en" />
+</Figure>
+
+The caption’s final step merits explanation. The paper’s weights are tuned for 8192-dimensional outputs and deep encoders. In a four-dimensional toy, with $\nu = 1$ invariance weighs so heavily that loss benefits from repeating directions and paying some covariance, and effective rank falls below 4: **partial** dimensional collapse with all terms active. VICReg weights are not universal; their relation to dimension and augmentation strength is tuned, and effective rank at the lesson’s end enables doing so without labels.
+
+## Clustering methods: DeepCluster and SwAV
+
+The third family changes the question. Instead of directly comparing representations of two views, it assigns each representation to a group and asks both views to fall in the same group.
+
+<Definition title="Clustering-based self-supervised learning">
+In <Concept id="m12.clustering-based-ssl">clustering-based self-supervised learning</Concept>, supervision consists of assignments of representations to $K$ groups or prototypes, computed by the algorithm itself, and the network learns to predict them. The trivial solution (all images in one group, or a constant network) is avoided by requiring assignments to spread among groups.
+</Definition>
+
+**DeepCluster** ([Caron et al., 2018](https://arxiv.org/abs/1807.05520)) alternates two steps each epoch: cluster features of the entire dataset using the <Ref to="m12.kmeans-objective">k-means objective</Ref> (after reducing to 256 dimensions by PCA, whitening, and normalization), and train the network to classify images by those pseudo-labels. The best number of ImageNet groups was $k = 10\,000$, not the 1000 classes. The paper identifies two trivial solutions and remedies them:
+
+- **Empty groups.** If a group has no points, replace its centroid with a nonempty group’s centroid plus a small perturbation, and split that group’s points between them.
+- **Trivial parameterization.** If almost all images fall into few groups, the network can always predict the same thing. The remedy is to sample images uniformly over pseudo-labels, equivalent to weighting each image’s loss inversely by group size.
+
+With AlexNet, DeepCluster achieved 36.1% linear accuracy on ImageNet’s conv5 layer, versus 32.8% for the best previous method. Its limitation is needing full passes over the dataset for k-means.
+
+**SwAV** ([Caron et al., 2020](https://arxiv.org/abs/2006.09882)) clusters online within each batch. It maintains $K$ learnable **prototypes** $\vb{c}_1, \dots, \vb{c}_K$ (unit vectors, columns of $\mat{C}$) and, for each view with normalized representation $\vb{z}$, calculates a **code** $\vb{q}$, a distribution over prototypes. Loss is **swapped prediction**: view $t$ predicts the code of view $s$ and vice versa,
+
+$$
+L(\vb{z}_t, \vb{z}_s) = \ell(\vb{z}_t, \vb{q}_s) + \ell(\vb{z}_s, \vb{q}_t), \qquad \ell(\vb{z}_t, \vb{q}_s) = -\sum_k q_s^{(k)} \log \frac{\exp(\vb{z}_t\T\vb{c}_k/\tau)}{\sum_{k'}\exp(\vb{z}_t\T\vb{c}_{k'}/\tau)}.
+$$
+
+Codes receive no gradient (another stop-gradient). If calculated with per-image softmax, the trivial solution would send everything to one prototype. SwAV calculates them for the whole batch by solving an optimal transport problem with an **equipartition** constraint: with $\mat{Z} \in \R^{d \times B}$ the batch representations in columns,
+
+$$
+\max_{\mat{Q} \in \mathcal{Q}}\; \tr\big(\mat{Q}\T\mat{C}\T\mat{Z}\big) + \varepsilon\,H(\mat{Q}), \qquad \mathcal{Q} = \Big\{\mat{Q} \in \R_+^{K \times B} : \mat{Q}\vb{1}_B = \tfrac1K\vb{1}_K,\; \mat{Q}\T\vb{1}_K = \tfrac1B\vb{1}_B\Big\},
+$$
+
+with $H(\mat{Q}) = -\sum_{kb} Q_{kb}\log Q_{kb}$. Each prototype receives exactly $1/K$ of batch mass. The paper’s values are $K = 3000$, $\tau = 0.1$, $\varepsilon = 0.05$, and three Sinkhorn iterations; continuous codes are used (rounding to the dominant prototype worked worse) and, for small batches, a queue of about 3840 recent representations supplies enough samples per prototype. With *multi-crop* (two 224-pixel views and six 96-pixel views), it reaches 75.3% ImageNet linear accuracy with ResNet-50. In the 400-epoch ablation configuration, multi-crop raises SwAV from 70.1% to 74.1%, and an improved DeepCluster version (DeepCluster-v2) performs similarly: 70.2% and 74.3%.
+
+### Equipartition with Sinkhorn–Knopp
+
+The code problem has a closed-form solution apart from two vectors. With multipliers $\alpha_k$ for rows and $\beta_b$ for columns, the Lagrangian stationarity condition at $Q_{kb} > 0$ is
+
+$$
+S_{kb} - \varepsilon\,(\log Q_{kb} + 1) - \alpha_k - \beta_b = 0 \quad\Longrightarrow\quad Q_{kb} = u_k\, e^{S_{kb}/\varepsilon}\, v_b,
+$$
+
+with $\mat{S} = \mat{C}\T\mat{Z}$, $u_k = e^{-\alpha_k/\varepsilon - 1/2}$, and $v_b = e^{-\beta_b/\varepsilon - 1/2}$. The objective is strictly concave (because of entropy) on a compact convex set, so the optimum is unique, and positive because the derivative of $-Q\log Q$ diverges at $0$. Finding $\vb{u}$ and $\vb{v}$ means rescaling rows and columns of positive matrix $e^{\mat{S}/\varepsilon}$ until it has the required marginals. The **Sinkhorn–Knopp algorithm** alternates the two rescalings:
+
+$$
+\mat{Q} \leftarrow \diag\big(\tfrac{1}{K}\,/\,\mat{Q}\vb{1}_B\big)\,\mat{Q}, \qquad \mat{Q} \leftarrow \mat{Q}\,\diag\big(\tfrac1B\,/\,\mat{Q}\T\vb{1}_K\big).
+$$
+
+Sinkhorn proved (1964 for doubly stochastic matrices, 1967 for arbitrary marginals) that every positive-entry matrix admits diagonal scaling to the required marginals, unique up to a factor, and alternation converges to it; [Cuturi (2013)](https://arxiv.org/abs/1306.0895) made it a standard tool for regularized optimal transport, since each iteration is two matrix-vector products. Convergence slows as $\varepsilon$ decreases, and in double precision $e^{S/\varepsilon}$ overflows if $S/\varepsilon$ exceeds about 709; robust implementations therefore work with $\log\mat{Q}$ and log-sum-exp.
+
+What does equipartition achieve against collapse? If all batch representations were equal, all columns of $\mat{S}$ would be equal and balanced codes uniform: $\vb{q} = \frac1K\vb{1}$. Cross-entropy $\ell$ would be at least $\log K$. If model and data permit splitting the batch into groups with nearly deterministic codes predictable across views, such a solution can have lower loss. Equipartition rules out assigning all mass to one prototype, but does not itself eliminate the collapsed uniform-code solution or guarantee optimization avoids it.
+
+<Figure title="Sinkhorn distributes prototypes" interactive caption="Twenty-four unit representations concentrated around prototype c1, and four prototypes. At step 0 (per-sample softmax, no equipartition), almost all mass falls on c1; dashed bar outlines retain that state. Play iterations: odd steps rescale rows (each prototype to mass 1/K), even steps columns (each sample to 1/B). Observe which samples move to c3, the opposite prototype. Then lower ε to 0.01 and raise it to 1: compare code sharpness and how many steps error takes to fall.">
+  <SinkhornBalance client:visible locale="en" />
+</Figure>
+
+Notice the final assignment with a concentrated batch: Sinkhorn sends to c3 (at 180°) the samples closest to it, even though they are within 60° of c1. The assignment does not respect local geometry; it respects the constraint. That tension is the training signal: to lower loss, the network must separate representations so balanced assignment is natural too.
+
+### Lab: Sinkhorn in NumPy
+
+The cell implements Sinkhorn–Knopp in the log domain on a nearly collapsed batch (256 unit representations in $\R^{16}$ around one direction, 10 random prototypes), checks marginals, solution form $\diag(\vb{u})\,e^{\mat{S}/\varepsilon}\diag(\vb{v})$, and the effect of $\varepsilon$, and shows why the direct version fails with small $\varepsilon$.
+
+```python run title="Sinkhorn–Knopp, equipartition, and stability"
+import numpy as np
+
+def logsumexp(A, axis):
+    m = A.max(axis=axis, keepdims=True)
+    return m + np.log(np.exp(A - m).sum(axis=axis, keepdims=True))
+
+def sinkhorn_log(S, eps, n_iter):
+    """S: puntuaciones K x B. Devuelve Q (K x B) con filas que suman 1/K y columnas 1/B, en el dominio logarítmico."""
+    K, B = S.shape
+    L = S / eps
+    for _ in range(n_iter):
+        L = L - logsumexp(L, axis=1) - np.log(K)    # cada prototipo recibe masa 1/K
+        L = L - logsumexp(L, axis=0) - np.log(B)    # cada muestra reparte masa 1/B
+    return np.exp(L)
+
+def sinkhorn_directo(S, eps, n_iter):
+    """La versión directa: exp(S/eps) y reescalados. Desborda si S/eps es grande."""
+    K, B = S.shape
+    Q = np.exp(S / eps)
+    Q /= Q.sum()
+    for _ in range(n_iter):
+        Q /= Q.sum(axis=1, keepdims=True) * K
+        Q /= Q.sum(axis=0, keepdims=True) * B
+    return Q
+
+# un lote casi colapsado: 256 representaciones unitarias alrededor de una misma dirección, 10 prototipos
+rng = np.random.default_rng(0)
+B, K, dim = 256, 10, 16
+mu = rng.normal(size=dim)
+Z = mu / np.linalg.norm(mu) + 0.1 * rng.normal(size=(B, dim))
+Z /= np.linalg.norm(Z, axis=1, keepdims=True)
+C = rng.normal(size=(dim, K))
+C /= np.linalg.norm(C, axis=0, keepdims=True)
+S = C.T @ Z.T                                       # K x B, cosenos
+
+eps = 0.05
+P = np.exp(S / eps - logsumexp(S / eps, axis=0))     # softmax por muestra: sin equipartición
+print("sin Sinkhorn, muestras por prototipo (máximo del código):", np.bincount(P.argmax(0), minlength=K))
+for it in [1, 3, 10, 100]:
+    Q = sinkhorn_log(S, eps, it)
+    err_f = np.abs(Q.sum(1) * K - 1).max()
+    err_c = np.abs(Q.sum(0) * B - 1).max()
+    print(f"{it:3d} iteraciones: {np.bincount(Q.argmax(0), minlength=K)}  error filas {err_f:.1e}  columnas {err_c:.1e}")
+
+# la solución tiene la forma diag(u) exp(S/eps) diag(v): log Q - S/eps = a_k + b_b, de rango <= 2 una vez centrada
+R = np.log(sinkhorn_log(S, eps, 100)) - S / eps
+print("valores singulares de log Q - S/eps (centrado):", np.array2string(np.linalg.svd(R - R.mean(), compute_uv=False)[:3], precision=3))
+
+for e in [0.02, 0.05, 0.2, 1.0]:
+    Q = sinkhorn_log(S, e, 3) * B                      # columnas: códigos que suman 1
+    H = -(Q * np.log(Q + 1e-300)).sum(0).mean()
+    print(f"eps = {e:4.2f}: entropía media del código {H:.3f} nats (máx {np.log(K):.3f}),"
+          f" error de filas tras 3 iteraciones {np.abs(Q.sum(1) / B * K - 1).max():.1e}")
+
+with np.errstate(over="ignore", invalid="ignore"):
+    Qd = sinkhorn_directo(S, 1e-4, 3)
+print("eps = 1e-4: ¿NaN en la versión directa?", bool(np.isnan(Qd).any()),
+      "| ¿en el dominio logarítmico?", bool(np.isnan(sinkhorn_log(S, 1e-4, 3)).any()))
+```
+
+Without equipartition, four prototypes take 255 of 256 samples (88, 115, 24, and 28) and the other six share one. One iteration already redistributes; after three, row error is $1.4 \cdot 10^{-2}$, and after 100 it is at rounding level. Residual $\log\mat{Q} - \mat{S}/\varepsilon$ has exactly two nonzero singular values, as form $u_k e^{S_{kb}/\varepsilon} v_b$ requires. The $\varepsilon$ table shows the tradeoff: with $\varepsilon = 0.02$ codes are sharp (0.670 nats) but three iterations leave error 0.27; with $\varepsilon = 1$ allocation is exact immediately, but codes are nearly uniform (2.299 of 2.303 nats) and teach nothing. SwAV’s $\varepsilon = 0.05$ lies in the useful region. With $\varepsilon = 10^{-4}$, the direct version gives NaN and the log version does not.
+
+DINO self-distillation solves the same problem without optimal transport: the teacher (a moving average of the student, as in BYOL) **centers** its outputs by subtracting a moving average, preventing one dimension from dominating, and **sharpens** them with low temperature, preventing uniform output. The effects balance; details are in <Ref to="m16.dino-self-distillation">the DINO lesson</Ref>.
+
+## Effective rank and RankMe
+
+So far you have diagnosed collapse by looking at entire spectra. To compare dozens of runs, one number is useful, and algebraic rank does not suffice: with numerical noise, a representation matrix almost always has full rank.
+
+<Definition title="Effective rank (Roy and Vetterli, 2007)">
+Let $\mat{Z} \in \R^{n \times d}$ have singular values $\sigma_1 \ge \dots \ge \sigma_{\min(n,d)} \ge 0$, not all zero. With $p_k = \sigma_k / \sum_j \sigma_j$, <Concept id="m12.effective-rank">effective rank</Concept> is
+
+$$
+\operatorname{erank}(\mat{Z}) = \exp\Big(-\sum_k p_k \log p_k\Big) = e^{H(p)},
+$$
+
+the exponential of the <Ref to="m07.shannon-entropy">Shannon entropy</Ref> of distribution $p$ (with $0\log 0 = 0$).
+</Definition>
+
+Its properties follow from those of entropy:
+
+- $1 \le \operatorname{erank}(\mat{Z}) \le \rank(\mat{Z})$: entropy of a distribution over $r$ atoms lies between $0$ and $\log r$. The upper bound holds if and only if the $r$ nonzero singular values are equal; the lower if and only if $\rank \mat{Z} = 1$.
+- It is scale-invariant: $\operatorname{erank}(c\mat{Z}) = \operatorname{erank}(\mat{Z})$ for $c \neq 0$.
+- It is continuous in $\mat{Z} \neq \mat{0}$, unlike rank: a singular value of $10^{-9}$ barely changes $p$ and barely changes effective rank, while numerical rank counts it fully or not depending on an arbitrary threshold. At the zero matrix, normalization by the singular-value sum is undefined.
+
+<Figure title="Effective rank" interactive caption="Six draggable singular values. Start with two dominant values and a small tail: numerical rank is 4 and effective rank just over 2. Enable rounding noise (nothing below 10⁻⁴): numerical rank jumps to 6 and effective rank barely moves. Equalize several bars and check when it matches rank; lower all but one.">
+  <EffectiveRankDial client:visible locale="en" />
+</Figure>
+
+[Garrido et al. (2023)](https://arxiv.org/abs/2210.02885) propose embedding effective rank as a label-free model-selection criterion called **RankMe**: $\operatorname{RankMe}(\mat{Z}) = \exp(-\sum_k p_k \log p_k)$ with $p_k = \sigma_k(\mat{Z})/\norm{\sigma(\mat{Z})}_1 + \varepsilon$. Their main results:
+
+$\varepsilon$ in this formula stabilizes the logarithm: with that literal addition the $p_k$ do not sum to exactly one. Exact entropy identity and the bounds above refer to normalized proportions without that shift; with small $\varepsilon$ the score approximates them. An exactly zero matrix must be handled separately.
+
+- In the studied runs (VICReg and variants, SimCLR, DINO), the authors observe low rank accompanying low performance on the tasks considered. This is an empirical regularity in those experiments, not a proven necessity for every task. High rank does not guarantee good performance either.
+- Choosing hyperparameters (SimCLR temperature, VICReg weights, learning rate, weight decay) by maximum RankMe is on average within half a point of an oracle choosing with ImageNet labels.
+- They compute RankMe on embeddings (projector output) from the source dataset with 25,600 samples; with 10,000 they already have over 95% of final rank in VICReg and SimCLR. They use it to predict representation quality (encoder output) on other tasks.
+- They warn to compare only runs of the **same method**: rank is not the sole factor and is not comparable across methods. There are exceptions within a method (on StanfordCars, the best VICReg does not have the highest rank).
+
+The next cell applies RankMe to representations from the linear model and shows two subtleties. RankMe uses singular values of $\mat{Z}$ **without centering**: if all representations are the same constant $\vb{c}$, $\mat{Z} = \vb{1}\vb{c}\T$ plus noise has a dominant singular value and RankMe is 1; centering first would leave only isotropic noise, giving maximum rank. And because it is scale-invariant, RankMe cannot see collapse **toward zero**: also inspect norm.
+
+```python run title="RankMe on the linear model"
+def rankme(Z, eps=1e-7):
+    """RankMe: exp de la entropía de p_k = sigma_k / sum_j sigma_j (+ eps), con los valores singulares de Z sin centrar."""
+    s = np.linalg.svd(Z, compute_uv=False)
+    p = s / s.sum() + eps
+    return float(np.exp(-(p * np.log(p)).sum()))
+
+rng = np.random.default_rng(1)
+x = rng.normal(size=(2000, n)) * np.sqrt(XV)        # 2000 datos con covarianza diag(XV)
+for nombre, kw in [("alpha_p = 10 (6 vivas)", dict(ap=10.0)), ("BYOL, eta = 0.01 (5 vivas)", dict()),
+                   ("BYOL, eta = 0.1 (3 vivas)", dict(eta=0.1)), ("sin predictor (colapso)", dict(pred=False))]:
+    Z = x @ run(**kw)[2].T                          # representaciones z = W x
+    print(f"{nombre:28s} RankMe {rankme(Z):.3f}   norma media de z {np.linalg.norm(Z, axis=1).mean():.2e}")
+
+c = rng.normal(size=d)
+Zc = c + 1e-6 * rng.normal(size=(2000, d))           # colapso a una constante, con ruido de redondeo
+print(f"\nconstante + ruido 1e-6: RankMe sin centrar {rankme(Zc):.3f}, centrando {rankme(Zc - Zc.mean(0)):.3f}")
+```
+
+RankMe orders the three living representations like their surviving directions: 5.172, 4.517, and 2.889 for 6, 5, and 3 directions. It does not reach the direction count because amplitudes differ, which is what it should measure. The collapsed representation without predictor gives 1.490, low but not 1: its mean norm is $5.85 \cdot 10^{-5}$ and what remains still has shape. A serious diagnostic panel shows RankMe alongside representation scale (or normalized-output standard deviation). And the noisy constant gives 1.000 uncentered and 5.997 centered, the maximum possible with $d = 6$: centering would turn the worst collapse into the best score.
+
+## Lab: miniature BYOL, SimSiam, and VICReg
+
+This standalone lab repeats the previous lesson’s encoder, augmentations, NT-Xent, and probe protocol. It downloads Fashion-MNIST the first time and uses CUDA if available. Full runs below train 30 epochs per configuration and can take a long time on CPU. To check the flow first, set environment variable `ORYON_SHORT_RUN=1` before starting the local process: only 2048 training images, 256 test images, and one epoch are used. This is a functional check, not a performance comparison. Test data are reserved for each configuration’s final evaluation, and the probe selects regularization using a training split. RankMe is calculated on uncentered projector outputs alongside their norm: high rank alone does not certify absence of collapse.
+
+```python run runtime=local title="Data, encoder, and probe from the previous lesson"
+import math
+import time
+import os
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+from torchvision.datasets import FashionMNIST
+
+torch.set_num_threads(1)
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+FashionMNIST.mirrors = ["https://raw.githubusercontent.com/zalandoresearch/fashion-mnist/master/data/fashion/"]
+root = Path.home() / ".cache" / "atlas-data"
+tr, te = FashionMNIST(root, train=True, download=True), FashionMNIST(root, train=False, download=True)
+Xtr, ytr = tr.data.float().div(255).unsqueeze(1).to(dev), tr.targets.to(dev)   # 60000 x 1 x 28 x 28
+Xte, yte = te.data.float().div(255).unsqueeze(1).to(dev), te.targets.to(dev)   # 10000 x 1 x 28 x 28
+SHORT_RUN = os.environ.get('ORYON_SHORT_RUN') == '1'
+if SHORT_RUN:
+    Xtr, ytr, Xte, yte = Xtr[:2048], ytr[:2048], Xte[:256], yte[:256]
+    print('Prueba corta: 2048 imágenes de entrenamiento, 256 de test, una época')
+
+
+def make_encoder(seed):
+    """Codificador convolucional pequeño: 28x28 -> 512 características."""
+    torch.manual_seed(seed)
+    def block(i, o):
+        return nn.Sequential(nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU())
+    return nn.Sequential(block(1, 32), nn.MaxPool2d(2), block(32, 64), nn.MaxPool2d(2),
+                         block(64, 128), nn.AdaptiveAvgPool2d(2), nn.Flatten()).to(dev)
+
+
+def make_head(d_out=128):
+    """Cabeza de proyección: MLP de una capa oculta, 512 -> 512 -> d_out."""
+    return nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, d_out)).to(dev)
+
+
+def augment(x, crop=True, flip=True, jitter=True, scale=(0.3, 1.0)):
+    """Una vista aleatoria de cada imagen del lote: recorte con cambio de tamaño y volteo (geométricos) y
+    contraste, gamma y brillo (fotométricos). Todo en la GPU y con parámetros distintos por imagen."""
+    n = len(x)
+    u = lambda lo, hi: torch.empty(n, device=x.device).uniform_(lo, hi)
+    if crop or flip:
+        area = u(*scale) if crop else torch.ones(n, device=x.device)
+        ratio = torch.exp(u(math.log(3 / 4), math.log(4 / 3))) if crop else torch.ones(n, device=x.device)
+        sx, sy = (area * ratio).sqrt().clamp(max=1), (area / ratio).sqrt().clamp(max=1)
+        sign = torch.where(torch.rand(n, device=x.device) < 0.5, -1.0, 1.0) if flip else torch.ones(n, device=x.device)
+        theta = torch.zeros(n, 2, 3, device=x.device)
+        theta[:, 0, 0], theta[:, 1, 1] = sx * sign, sy
+        theta[:, 0, 2], theta[:, 1, 2] = (2 * torch.rand(n, device=x.device) - 1) * (1 - sx), (2 * torch.rand(n, device=x.device) - 1) * (1 - sy)
+        x = F.grid_sample(x, F.affine_grid(theta, list(x.shape), align_corners=False), mode="bilinear", padding_mode="zeros", align_corners=False)
+    if jitter:
+        a, g, b = u(0.5, 1.5), torch.exp(u(math.log(0.6), math.log(1.6))), u(-0.15, 0.15)
+        x = (a.view(-1, 1, 1, 1) * x.clamp(min=0) ** g.view(-1, 1, 1, 1) + b.view(-1, 1, 1, 1)).clamp(0, 1)
+    return x
+
+
+def nt_xent(z, tau):
+    """NT-Xent de SimCLR. z: (2N, d); z[i] y z[i + N] son las dos vistas del ejemplo i."""
+    z = F.normalize(z, dim=1)
+    n2 = z.shape[0]
+    sim = z @ z.T / tau
+    sim = sim.masked_fill(torch.eye(n2, dtype=torch.bool, device=z.device), float("-inf"))   # fuera la autosimilitud
+    target = torch.cat([torch.arange(n2 // 2, n2), torch.arange(0, n2 // 2)]).to(z.device)   # el positivo de i es i +- N
+    return F.cross_entropy(sim, target)
+
+
+def nt_xent_naive(z, tau):
+    """La definición con dos bucles, en float64, para comprobar la versión vectorizada."""
+    z = F.normalize(z.double(), dim=1)
+    n2, total = len(z), 0.0
+    for i in range(n2):
+        j = (i + n2 // 2) % n2
+        den = sum(math.exp(float(z[i] @ z[k]) / tau) for k in range(n2) if k != i)
+        total += -math.log(math.exp(float(z[i] @ z[j]) / tau) / den)
+    return total / n2
+
+
+zt = torch.randn(12, 16, device=dev)
+print(f"vectorizada {nt_xent(zt, 0.3).item():.6f}   bucles {nt_xent_naive(zt, 0.3):.6f}")
+
+
+@torch.no_grad()
+def features(enc, X, bs=5000):
+    enc.eval()
+    return torch.cat([enc(X[i:i + bs]) for i in range(0, len(X), bs)])
+
+
+def train_simclr(seed=0, epochs=30, bs=512, tau=0.2, lr=2e-3, proj=True, aug=None, loss_fn=nt_xent, log_every=0):
+    """Preentrena un SimCLR en miniatura. Devuelve el codificador, la cabeza (o None) y la pérdida media por época."""
+    aug = aug or {}
+    enc, head = make_encoder(seed), (make_head() if proj else nn.Identity().to(dev))
+    params = [*enc.parameters(), *head.parameters()]
+    opt = torch.optim.Adam(params, lr=lr, weight_decay=1e-6)
+    steps = epochs * (len(Xtr) // bs)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps, pct_start=0.1)
+    g = torch.Generator(device=dev).manual_seed(seed)
+    hist = []
+    for ep in range(1, epochs + 1):
+        enc.train(); head.train()
+        tot = 0.0
+        for idx in torch.randperm(len(Xtr), device=dev, generator=g).split(bs)[: len(Xtr) // bs]:
+            x = Xtr[idx]
+            z = head(enc(torch.cat([augment(x, **aug), augment(x, **aug)])))
+            loss = loss_fn(z, tau)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step(); sched.step()
+            tot += loss.item()
+        hist.append(tot / (len(Xtr) // bs))
+        if log_every and ep % log_every == 0:
+            print(f"  época {ep:3d}  pérdida {hist[-1]:.4f}")
+    return enc, head, hist
+
+def standardize(Ztr, Zte):
+    mu, sd = Ztr.mean(0), Ztr.std(0) + 1e-6
+    return (Ztr - mu) / sd, (Zte - mu) / sd
+
+
+def fit_logreg(Z, y, wd, iters=100):
+    """Regresión softmax con decaimiento de pesos, ajustada con L-BFGS."""
+    W = torch.zeros(Z.shape[1], 10, device=dev, requires_grad=True)
+    b = torch.zeros(10, device=dev, requires_grad=True)
+    opt = torch.optim.LBFGS([W, b], lr=1.0, max_iter=iters, line_search_fn="strong_wolfe")
+    def closure():
+        opt.zero_grad()
+        loss = F.cross_entropy(Z @ W + b, y) + wd * (W ** 2).sum()
+        loss.backward()
+        return loss
+    opt.step(closure)
+    return W.detach(), b.detach()
+
+
+def accuracy(Z, y, W, b):
+    return ((Z @ W + b).argmax(1) == y).float().mean().item()
+
+
+def linear_probe(Ztr, ytr_, Zte, yte_, wds=(1e-4, 1e-3, 1e-2, 1e-1), seed=0):
+    """Sonda lineal: el decaimiento se elige con una validación sacada del entrenamiento; el test se mira al final."""
+    perm = torch.randperm(len(Ztr), generator=torch.Generator().manual_seed(seed)).to(dev)
+    nv = max(len(Ztr) // 5, 1)
+    va, fi = perm[:nv], perm[nv:]
+    Zfit, Zval = standardize(Ztr[fi], Ztr[va])
+    val = {wd: accuracy(Zval, ytr_[va], *fit_logreg(Zfit, ytr_[fi], wd)) for wd in wds}
+    best = max(val, key=val.get)
+    Ztr, Zte = standardize(Ztr, Zte)
+    return accuracy(Zte, yte_, *fit_logreg(Ztr, ytr_, best))
+
+
+def knn_eval(train_z, train_y, test_z, k=20, tau=0.07):
+    """k-NN coseno con votos ponderados por exp(s / tau), como en la lección anterior."""
+    mu = train_z.mean(0)
+    A, B = F.normalize(train_z - mu, dim=1), F.normalize(test_z - mu, dim=1)
+    preds = []
+    for i in range(0, len(B), 2000):
+        s, idx = (B[i:i + 2000] @ A.T).topk(k, dim=1)
+        votes = torch.zeros(len(s), 10, device=dev).scatter_add_(1, train_y[idx], (s / tau).exp())
+        preds.append(votes.argmax(1))
+    return (torch.cat(preds) == yte).float().mean().item()
+
+
+@torch.no_grad()
+def align_uniform(f, n=5000, t=2.0, seed=0):
+    """Alineamiento y uniformidad de Wang e Isola. f lleva un lote de imágenes a vectores (se normalizan aquí)."""
+    torch.manual_seed(seed)
+    x = Xte[:n]
+    a, b = F.normalize(f(augment(x)), dim=1), F.normalize(f(augment(x)), dim=1)
+    align = (a - b).pow(2).sum(1).mean().item()                               # E ||f(x) - f(y)||^2 sobre pares positivos
+    uniform = torch.log(torch.exp(-t * torch.pdist(a).pow(2)).mean()).item()  # log E exp(-t ||f(x) - f(y)||^2) sobre pares distintos
+    return align, uniform
+
+
+def evaluate(enc, head=None, full=True, wds=(1e-4, 1e-3, 1e-2, 1e-1)):
+    """Sonda y k-NN sobre h (salida del codificador) y, con cabeza, sobre z = g(h); alineamiento y uniformidad de h y de z."""
+    out = {}
+    Htr, Hte = features(enc, Xtr), features(enc, Xte)
+    out["probe_h"] = linear_probe(Htr, ytr, Hte, yte, wds=wds)
+    out["knn_h"] = knn_eval(Htr, ytr, Hte)
+    enc.eval()
+    out["au_h"] = align_uniform(lambda x: enc(x))
+    if head is not None and not isinstance(head, nn.Identity):
+        head.eval()
+        with torch.no_grad():
+            Ztr, Zte = head(Htr), head(Hte)
+        if full:
+            out["probe_z"] = linear_probe(Ztr, ytr, Zte, yte, wds=wds)
+        out["knn_z"] = knn_eval(Ztr, ytr, Zte)
+        out["au_z"] = align_uniform(lambda x: head(enc(x)))
+    return out
+
+```
+
+Each method receives two independent augmentations per image. BYOL uses a target copy updated by moving average; SimSiam shares the encoder and stops target gradients; VICReg uses explicit invariance, variance, and covariance terms. The no-stop-gradient ablation is symmetric and shows whether collapse appears with this architecture and budget. Decay and learning rate for each configuration remain explicit; one run does not prove a general law.
+
+```python run runtime=local title="BYOL, SimSiam, and VICReg: implementations and ablations"
+import copy
+
+def cosine_loss(p, z):
+    return 2 - 2 * (F.normalize(p, dim=1) * F.normalize(z, dim=1)).sum(dim=1).mean()
+
+def vicreg_loss(a, b, inv_weight=25.0, var_weight=25.0, cov_weight=1.0):
+    n, d = a.shape
+    inv = (a - b).square().sum(dim=1).mean()
+    def penalties(z):
+        z = z - z.mean(dim=0)
+        std = torch.sqrt(z.var(dim=0, unbiased=True) + 1e-4)
+        variance = F.relu(1 - std).mean()
+        cov = z.T @ z / (n - 1)
+        off = cov - torch.diag_embed(torch.diagonal(cov))
+        return variance, off.square().sum() / d
+    va, ca = penalties(a)
+    vb, cb = penalties(b)
+    return inv_weight * inv + var_weight * (va + vb) + cov_weight * (ca + cb)
+
+def effective_rank(z):
+    s = torch.linalg.svdvals(z)
+    if s.sum().item() == 0:
+        return 0.0
+    p = s / s.sum()
+    p = p[p > 0]
+    return torch.exp(-(p * p.log()).sum()).item()
+
+def train_no_neg(method, seed=0, epochs=30, bs=512, lr=2e-3,
+                 momentum=0.99, predictor=True, stop=True):
+    torch.manual_seed(seed)
+    enc, head = make_encoder(seed), make_head()
+    pred = nn.Sequential(
+        nn.Linear(128, 512), nn.ReLU(), nn.Linear(512, 128)).to(dev)
+    if method == "vicreg" or not predictor:
+        pred = nn.Identity().to(dev)
+    target_enc = copy.deepcopy(enc) if method == "byol" else None
+    target_head = copy.deepcopy(head) if method == "byol" else None
+    if target_enc is not None:
+        for p in list(target_enc.parameters()) + list(target_head.parameters()):
+            p.requires_grad_(False)
+    params = list(enc.parameters()) + list(head.parameters()) + list(pred.parameters())
+    opt = torch.optim.Adam(params, lr=lr, weight_decay=1e-6)
+    steps_epoch = len(Xtr) // bs
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * steps_epoch, pct_start=0.1)
+    gen = torch.Generator(device=dev).manual_seed(seed)
+    history = []
+    for ep in range(epochs):
+        enc.train(); head.train(); pred.train()
+        total = 0.0
+        for idx in torch.randperm(len(Xtr), device=dev, generator=gen)[:steps_epoch * bs].split(bs):
+            x = Xtr[idx]
+            v1, v2 = augment(x), augment(x)
+            z1, z2 = head(enc(v1)), head(enc(v2))
+            if method == "vicreg":
+                loss = vicreg_loss(z1, z2)
+            else:
+                p1, p2 = pred(z1), pred(z2)
+                if method == "byol":
+                    target_enc.train(); target_head.train()
+                    with torch.no_grad():
+                        t1, t2 = target_head(target_enc(v1)), target_head(target_enc(v2))
+                else:
+                    t1, t2 = (z1.detach(), z2.detach()) if stop else (z1, z2)
+                loss = (cosine_loss(p1, t2) + cosine_loss(p2, t1)) / 2
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step(); sched.step()
+            if target_enc is not None:
+                with torch.no_grad():
+                    online = list(enc.parameters()) + list(head.parameters())
+                    target = list(target_enc.parameters()) + list(target_head.parameters())
+                    for a, b in zip(target, online):
+                        a.mul_(momentum).add_(b, alpha=1 - momentum)
+            total += loss.item()
+        head.eval(); enc.eval()
+        with torch.no_grad():
+            Z = head(features(enc, Xtr[:2048], bs=512))
+            history.append((total / steps_epoch, effective_rank(Z),
+                            Z.norm(dim=1).mean().item()))
+        print(f"{method}, época {ep + 1}: pérdida {history[-1][0]:.4f}, RankMe {history[-1][1]:.2f}, norma {history[-1][2]:.4f}")
+    return enc, head, history
+
+print("Comprobación de VICReg: una representación constante incumple el término de varianza.")
+z = torch.ones(8, 128, device=dev)
+print("pérdida con todas las salidas iguales:", float(vicreg_loss(z, z)))
+
+configs = [
+    ("BYOL", "byol", {}),
+    ("BYOL sin predictor", "byol", {"predictor": False}),
+    ("BYOL sin media móvil", "byol", {"momentum": 0.0}),
+    ("SimSiam", "simsiam", {}),
+    ("SimSiam sin stop-gradient", "simsiam", {"stop": False}),
+    ("SimSiam sin predictor", "simsiam", {"predictor": False}),
+    ("VICReg", "vicreg", {}),
+]
+resultados = {}
+for name, method, kwargs in configs:
+    encoder, projector, history = train_no_neg(method, epochs=1 if SHORT_RUN else 30, **kwargs)
+    metric = evaluate(encoder, projector, full=False)
+    resultados[name] = (metric["probe_h"], history[-1])
+    print(name, "sonda lineal de h", round(metric["probe_h"], 4),
+          "pérdida, RankMe y norma final", history[-1])
+
+enc_sc, head_sc, hist_sc = train_simclr(seed=0, epochs=1 if SHORT_RUN else 30, bs=512, tau=0.2)
+metric_sc = evaluate(enc_sc, head_sc, full=False)
+with torch.no_grad():
+    head_sc.eval()
+    z_sc = head_sc(features(enc_sc, Xtr[:2048], bs=512))
+resultados["SimCLR"] = (metric_sc["probe_h"],
+                        (hist_sc[-1], effective_rank(z_sc), z_sc.norm(dim=1).mean().item()))
+for name, (probe, stats) in resultados.items():
+    print(f"{name:28s} sonda {probe:.4f} pérdida {stats[0]:.4f} RankMe {stats[1]:.2f} norma {stats[2]:.4f}")
+```
+
+Interpret ablations alongside their spectrum and norm, not loss alone. BYOL’s target uses batch statistics in training, so this single-GPU comparison is a teaching implementation, not a reproduction of the papers’ distributed protocol. To compare another architecture or seed, retrain all rows and retain the same evaluation set.
+
+
+## Comparison and practical recipes
+
+| Method | What prevents complete collapse | What prevents dimensional collapse | Sensitive hyperparameters | ImageNet, ResNet-50, linear |
+|---|---|---|---|---|
+| SimCLR (with negatives) | InfoNCE uniformity | uniformity, partly | temperature, batch size | (lesson 22 reference) |
+| BYOL | predictor + stop-gradient (dynamics) | nothing explicit: predictor rate, weight decay | $\tau_{\text{base}}$, predictor rate | 74.3 % |
+| SimSiam | predictor + stop-gradient (dynamics) | nothing explicit | predictor rate (without decay) | 71.3 % (800 epochs) |
+| Barlow Twins | batch normalization + invariance | redundancy term | $\lambda$, projector dimension | 73.2 % |
+| VICReg | variance term | covariance term | $\lambda, \mu, \nu$ | 73.2 % |
+| SwAV | equipartition and swapped prediction, without a general guarantee | distributed use of $K$ prototypes, without a full-rank guarantee | $\varepsilon$, $K$, queue for small batches | 75.3 % (multi-crop) |
+
+The last column’s numbers come from the cited papers with different budgets (epochs, batch size, multi-crop), so they do not rank methods: they show that when well tuned, all reach roughly the same level. Practical recipes from the lesson:
+
+1. **Monitor collapse without labels from the first experiment:** embedding RankMe, standard deviation of $\vb{z}/\norm{\vb{z}}$, and mean norm every epoch. Falling loss proves nothing.
+2. **In asymmetric methods, the predictor matters.** If collapse occurs, try raising its learning rate or not decaying it, and lowering weight decay; the linear model shows both determine how many dimensions survive.
+3. **In methods with an explicit regularizer, tune weights with RankMe** within the same method. Published weights assume particular dimension and architecture.
+4. **The projector is part of the method.** Barlow Twins improves with very wide projectors and DirectCLR shows the projector protects representations from dimensional collapse; always evaluate the representation before the projector.
+5. **Adding VICReg’s variance term** to another method is a cheap safety net against complete collapse.
+
+## Common mistakes
+
+<Warning title="Monitoring only loss">
+Collapse reduces invariance loss: SimSiam without stop-gradient reaches its $-1$ minimum almost immediately, and in the collapse lab loss of all three ablations ends at $0.0000$, below working recipes. Record RankMe, representation scale, and normalized-output standard deviation.
+</Warning>
+
+<Warning title="VICReg standard deviation on the wrong axis">
+VICReg variance is that of **each component across the batch**: `z.var(dim=0)` with `z` of shape `(n, d)`. Calculating across each sample’s components (`dim=1`) measures something else: a representation fully collapsed to a constant vector with different components, such as $(1, -1, 1, -1, \dots)$, has standard deviation about 1 across components and satisfies the hinge. Check the axis with artificial collapse: with $\gamma > \sqrt{\varepsilon}$, variance loss is $\gamma - \sqrt{\varepsilon}$ per component.
+</Warning>
+
+<Warning title="BatchNorm hiding collapse">
+A <Ref to="m15.batch-normalization">batch normalization</Ref> at the end of the projector standardizes each component across the batch: when input variance is large relative to $\varepsilon$, output standard deviation approaches 1 and can hide dimensional collapse. An exactly constant input instead produces zero centered output. It also introduces dependence between batch samples, an indirect route for comparing examples. [Richemond et al. (2020)](https://arxiv.org/abs/2010.10241) studied BYOL’s dependence on batch statistics by replacing them with group normalization and weight standardization: 73.9% versus 74.3%. In small experiments, measure the spectrum before the final normalization and also train a variant without it.
+</Warning>
+
+<Warning title="Ignoring interaction between weight decay, predictor rate, and collapse">
+In the linear model, with $\eta = 0.01$ five directions survive, with $\eta = 0.1$ three, and with $\eta = 0.2$ none; with $\alpha_p = 10$ all six survive but with amplitudes divided by $\sqrt{10}$. Similar effects appear in real networks: SimSiam improves without decaying predictor rate and BYOL without moving average only works when that rate is multiplied by 10. If weight decay or the rate schedule changes, recheck rank.
+</Warning>
+
+## Exercises
+
+<Quiz id="ema-objetivo" title="The moving-average target" difficulty={2} question="What role does the moving-average target network play in BYOL, and what happens in SimSiam, which lacks it?" options={[
+  "It acts as implicit negatives: because it differs from the online network, loss pushes representations of different images apart. SimSiam needs large batches to compensate.",
+  "It prevents collapse in BYOL; SimSiam replaces it by normalizing outputs before cosine.",
+  "It supplies a slowly changing target that receives no gradient. SimSiam empirically shows it can learn without a moving average using a predictor and stop-gradient in its configuration.",
+  "It is the network evaluated at the end, like moving-average weights in generative models; SimSiam evaluates the online network and therefore performs worse.",
+]} answer={2} optionNotes={[
+  "In BYOL no term separates representations of different images: loss only compares two views of one image. SimSiam works with batches of 64 (66.1%).",
+  "Normalization is also in BYOL and does not itself prevent collapse: SimSiam without stop-gradient normalizes identically and collapses in the cited ablation. Predictor and stop-gradient affect dynamics but do not guarantee success for every configuration.",
+  "Correct. Without moving average, SimSiam reaches 71.3% in 800 epochs, and BYOL v3 without it reaches 66.9% in 300 by raising predictor rate. In the linear model, BYOL and SimSiam end at the same fixed point: moving average changes the path, not the destination.",
+  String.raw`BYOL retains the online encoder $f_\theta$ at the end, not the target. The moving average is the target pursued during training, not the evaluated network.`,
+]} />
+
+<Quiz id="eje-varianza" title="The variance axis" difficulty={2} question="You implement the VICReg hinge as `F.relu(1 - torch.sqrt(z.var(dim=1) + 1e-4)).mean()`, with `z` of shape `(n, d)` (one row per image). What happens?" options={[
+  "The hinge measures dispersion across each image’s components. A network always returning the same vector satisfies it if its components differ: complete collapse is no longer penalized.",
+  "Nothing: total matrix variance is the same by rows and columns.",
+  "Training diverges because each row’s variance has no gradient with respect to weights.",
+  "Dimensional collapse is penalized instead of complete collapse because variance is now measured across dimensions.",
+]} answer={0} optionNotes={[
+  String.raw`Correct. Variance must be measured per component across the batch ('dim=0'): it vanishes when all images give the same output. Test a constant output: variance loss must equal $\gamma - \sqrt{\varepsilon}$ per component.`,
+  "The hinge uses one variance per component, not total variance; row and column variances differ. With constant output, column variances are 0 and row variances need not be.",
+  "It has a gradient: it is a differentiable function of `z`. The problem is meaning, not numerics.",
+  "Dispersion across components of one sample says nothing about whether components are correlated across the batch; the covariance term handles that.",
+]} />
+
+<Quiz id="batchnorm-oculta" title="A perfect variance" difficulty={2} question="In a small experiment, the projector ends in a `BatchNorm1d` without affine parameters. Each embedding component has standard deviation 1 in every epoch and loss falls. What can you conclude?" options={[
+  "There is no collapse: all components have variance.",
+  "There is complete collapse because BatchNorm forces variance 1 even for constant input.",
+  "The representation is whitened because BatchNorm decorrelates components.",
+  "Nothing about dimensional collapse: BatchNorm fixes each component’s variance by construction, but all can be correlated. Inspect the spectrum or RankMe before and after that layer.",
+]} answer={3} optionNotes={[
+  "Unit variance is imposed by the layer, not learning. Components can all copy the same feature.",
+  String.raw`With constant input, BatchNorm gives $0/\sqrt{\varepsilon} = 0$ in each component, not variance 1. Unit variance neither proves nor rules out collapse.`,
+  "BatchNorm standardizes components separately: it does not alter correlations between them. Whitening requires acting on the full covariance.",
+  "Correct. This is the lesson’s common mistake: in small experiments, final normalization makes variance diagnosis ineffective.",
+]} />
+
+<Quiz id="alfa-predictor" title="A faster predictor" difficulty={3} question="In the linear model with predictor, moving average, and $\eta = 0.01$, you raise relative predictor rate from $\alpha_p = 1$ to $\alpha_p = 10$. Based on the lesson, what do you expect?" options={[
+  "More live directions, all with greater amplitude, because the predictor reaches its fixed point sooner.",
+  "Fewer live directions because a fast predictor learns to be zero sooner.",
+  String.raw`An extra direction may survive because the collapse basin shrinks, but each amplitude is divided by $\sqrt{10}$ because at the fixed point $w^2 = p_+^2/\alpha_p$.`,
+  String.raw`The same directions with the same amplitudes because $\alpha_p$ does not appear in the fixed-point equation for $p_\pm$.`,
+]} answer={2} optionNotes={[
+  String.raw`The first half is true, the second is not: on curve $w^2 = p^2/\alpha_p$ with fixed $p$, amplitude falls as $\alpha_p$ rises.`,
+  String.raw`The reverse: simulation saves the sixth direction with $\alpha_p = 10$. A fast predictor reaches window $p_- < p < p_+$ before the direction dies.`,
+  String.raw`Correct. The cell shows 6 live directions with amplitudes 0.357, 0.289, ... versus 5 with 1.124, 0.911, ... for $\alpha_p = 1$.`,
+  String.raw`Values $p_\pm$ do not depend on $\alpha_p$, but representation amplitude $\sqrt{x}\,p_+/\sqrt{\alpha_p}$ and collapse-basin size do.`,
+]} />
+
+<Quiz id="sinkhorn-eps" title="Lowering regularization" difficulty={2} question="In SwAV you lower $\varepsilon$ from 0.05 to 0.005 and keep three Sinkhorn iterations. What happens?" options={[
+  "Codes become almost uniform and stop teaching.",
+  String.raw`Codes become sharper, but Sinkhorn converges more slowly: after three iterations marginals remain far from balance, and the direct version with $e^{S/\varepsilon}$ can overflow.`,
+  String.raw`Nothing: the transport optimum does not depend on $\varepsilon$.`,
+  String.raw`Codes become sharper and equipartition is exact because $\varepsilon \to 0$ is the unregularized transport problem.`,
+]} answer={1} optionNotes={[
+  String.raw`That happens when **raising** $\varepsilon$: at $\varepsilon = 1$ the cell gives 2.299 nats out of 2.303 possible.`,
+  String.raw`Correct. In the cell, with $\varepsilon = 0.02$ row error after three iterations is 0.27 versus 0.014 at 0.05; with $\varepsilon = 10^{-4}$ the direct version gives NaN.`,
+  String.raw`The term $\varepsilon H(\mat{Q})$ is part of the objective: the optimum changes with $\varepsilon$, from hard assignment ($\varepsilon \to 0$) to uniform ($\varepsilon \to \infty$).`,
+  "The limit is unregularized transport, but Sinkhorn approaches it increasingly slowly. With fixed iterations the marginals are not satisfied.",
+]} />
+
+<Quiz id="rankme-uso" title="What RankMe does and does not say" difficulty={2} question="Which statements about RankMe are correct? (There may be several.)" options={[
+  "High RankMe guarantees a good linear probe.",
+  "It helps choose without labels among runs of the same method with different hyperparameters.",
+  "Embeddings should be centered before calculation because the mean provides no information.",
+  "Being scale-invariant, it does not by itself detect a representation shrinking toward zero; accompany it with the norm.",
+]} answer={[1, 3]} optionNotes={[
+  "Garrido et al. find high-rank models are not always best; the observation is empirical, not a universal guarantee.",
+  "Correct. This is its main use: in their experiments RankMe selection averages within half a point of the label oracle.",
+  "The reverse: uncentered collapse to a constant gives RankMe 1; centering leaves only rounding noise and gives the maximum (5.997 of 6 in the cell).",
+  String.raw`Correct. In the cell, the representation without a predictor has mean norm $5.85 \cdot 10^{-5}$ yet RankMe 1.490.`,
+]} />
+
+<NumericExercise id="rango-efectivo-3100" title="Effective rank of a truncated spectrum" difficulty={1} question="A representation matrix has singular values $(3, 1, 0, 0)$. What is its effective rank $\exp(H(p))$, with $p_k = \sigma_k / \sum_j \sigma_j$ and natural logarithm?" answer={1.7547653506033232} rtol={1e-3} hints={[String.raw`Zero values do not contribute to entropy: $0 \log 0 = 0$.`, String.raw`$p = (3/4, 1/4)$.`]} solution="With $p = (0.75, 0.25)$, $H = -0.75\ln 0.75 - 0.25\ln 0.25 = 0.2158 + 0.3466 = 0.5623$ nats and $e^{H} = 1.755$. It lies between 1 and rank (2), far from 2 because the two nonzero values are very unequal." />
+
+<NumericExercise id="umbral-direccion" title="Threshold for a direction" difficulty={2} question="In the linear model with predictor, $\tau = 1$ and augmentation variance $\sigma^2 = 0.3$, one data direction has variance $x = 0.8$. What is the critical weight decay $\eta$ above which nonzero fixed points in that direction disappear?" answer={0.14545454545454548} rtol={1e-3} hints={[String.raw`On the curve $w^2 = p^2/\alpha_p$, the direction grows if and only if $p\,[\tau x - (x+\sigma^2)p] > \eta$.`, String.raw`Maximize $p\,[\tau x - (x + \sigma^2)p]$ over $p$.`]} solution="The maximum of $p\,[x - (x+\sigma^2)p]$ occurs at $p = x/(2(x+\sigma^2))$ and equals $x^2/(4(x+\sigma^2)) = 0.64/4.4 = 0.1455$. Above that value there are no nonzero real roots. At the critical value the roots coincide: the equilibrium is semistable in scalar dynamics, not an attractor stable on both sides. Below it a stable branch exists, but existence does not guarantee reaching it: the collapse basin matters." />
+
+<NumericExercise id="amplitud-punto-fijo" title="Amplitude left by the predictor" difficulty={3} question="Same setting with $x = 2$, $\sigma^2 = 0.5$, $\tau = 1$, $\eta = 0.04$ and $\alpha_p = 4$. If the direction reaches the stable fixed point, what is representation standard deviation there, $\sqrt{x}\,\abs{w}$?" answer={0.5511708697745937} rtol={2e-3} hints={[String.raw`The stable fixed point is the larger root $p_+$ of $(x+\sigma^2)p^2 - \tau x p + \eta = 0$.`, String.raw`At the fixed point, $w^2 = p_+^2/\alpha_p$.`]} solution="$p_+ = \big(2 + \sqrt{4 - 4 \cdot 0.04 \cdot 2.5}\big)/5 = (2 + \sqrt{3.6})/5 = 0.7795$. With $w^2 = p_+^2/4$, $\abs{w} = 0.3897$ and the standard deviation is $\sqrt 2 \cdot 0.3897 = 0.5512$." />
+
+<ProofExercise id="invarianza-trivial" title="Invariance alone collapses; variance prevents it" difficulty={2} statement="(a) Every constant encoder globally minimizes $\Loss_{\text{inv}}(\theta) = \E\|f_\theta(t_1(\vb{x})) - f_\theta(t_2(\vb{x}))\|^2$. (b) In VICReg with $\mu > 0$ and $\gamma > \sqrt{\varepsilon}$, a constant encoder has loss $2\mu(\gamma - \sqrt\varepsilon) > 0$ on any batch, whereas an invariant encoder with standard deviation at least $\gamma$ in every component and zero covariances has loss 0. If one exists, no constant encoder is a global minimum." setup="Let $f_\theta \equiv \vb{c}$ in (a) and (b). In (b), $\mat{Z}$ and $\mat{Z}'$ are representations of the two views of a batch of $n \ge 2$ images." steps={[
+  { prompt: String.raw`What is $\Loss_{\text{inv}}$ for $f_\theta \equiv \vb{c}$, and why is it a global minimum?`, options: [String.raw`It depends on the augmentation distribution: if strong, loss is positive.`, String.raw`It is $\norm{\vb{c}}^2$, minimal only if $\vb{c} = \vb{0}$.`, String.raw`It is 0, because $f_\theta(t_1(\vb{x})) - f_\theta(t_2(\vb{x})) = \vb{c} - \vb{c} = \vb{0}$ for all $\vb{x}, t_1, t_2$; and $\Loss_{\text{inv}} \ge 0$ because it is the expectation of a squared norm.`], answer: 2, optionNotes: ["A constant encoder ignores input, including augmentations: the difference is zero regardless of augmentation.", String.raw`This confuses loss with output norm: two equal outputs are subtracted, not the output and zero.`, "Correct."] },
+  { prompt: "Are constant encoders the only minimizers?", options: ["Yes: any nonconstant encoder varies between views.", String.raw`No: any $f_\theta$ with $f_\theta(t_1(\vb{x})) = f_\theta(t_2(\vb{x}))$ almost surely also gives 0. Loss cannot distinguish a useful invariant encoder from a constant one, and the constant one is easiest to reach.`, "No, but the other minimizers are saddle points avoided by gradient descent."], answer: 1, optionNotes: ["An encoder can vary greatly across images and not across views of one image: exactly what is desired.", "Correct. That is why another term is needed.", "There is no such result: all minimizers have loss 0 and are global minima."] },
+  { prompt: String.raw`For $f_\theta \equiv \vb{c}$, what is $v(\mat{Z})$ on a batch?`, options: [String.raw`$\gamma - \sqrt{\varepsilon}$: every component has variance 0, so $\max(0, \gamma - \sqrt{0 + \varepsilon}) = \gamma - \sqrt\varepsilon$ in each, and the mean over $d$ components is the same.`, String.raw`0, because the hinge acts only when variance is negative.`, String.raw`$\gamma^2$, because the hinge compares with target variance.`], answer: 0, optionNotes: [String.raw`Correct. The same holds for $v(\mat{Z}')$.`, String.raw`The hinge acts when standard deviation is below $\gamma$, and here it is at $\sqrt\varepsilon$.`, "The hinge compares standard deviations, not variances, and the penalty is linear, not quadratic."] },
+  { prompt: "How does (b) follow?", options: ["The covariance term already excludes constants, so variance is redundant.", String.raw`$s = 0$ and $c = 0$ also for the constant, so its loss is 0 and ties the invariant encoder.`, String.raw`For the constant encoder, $s = 0$, $c = 0$ and $v + v' = 2(\gamma - \sqrt\varepsilon)$, so $\ell = 2\mu(\gamma - \sqrt\varepsilon) > 0$. The invariant encoder with deviations $\ge \gamma$ and zero covariances has $s = v = c = 0$, and $\ell = 0 < 2\mu(\gamma - \sqrt\varepsilon)$.`], answer: 2, optionNotes: ["A constant encoder’s covariance is the zero matrix, so $c = 0$: the covariance term does not penalize it.", "This overlooks the variance term, precisely the one that does not vanish.", "Correct."] },
+]} conclusion="Therefore invariance alone admits complete collapse as a global minimum, and the variance term makes it strictly worse than any sufficiently dispersed invariant encoder. The variance term does not exclude dimensional collapse: covariance handles that." />
+
+<ProofExercise id="barlow-cero" title="When Barlow Twins loss is zero" difficulty={3} statement="Let $\mat{Z}^A, \mat{Z}^B \in \R^{B \times d}$ be column-centered with every column nonzero, and $\lambda > 0$. Then $\Loss_{\text{BT}} = 0$ if and only if $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$ and $\tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^A = \mat{I}$, where $\hat{\mat{Z}}$ is $\mat{Z}$ with each column divided by its standard deviation." setup="Write $\hat{\vb{z}}^A_i, \hat{\vb{z}}^B_j \in \R^B$ for standardized columns with norm $\sqrt B$. Then $C_{ij} = \tfrac1B\inner{\hat{\vb{z}}^A_i}{\hat{\vb{z}}^B_j}$." steps={[
+  { prompt: String.raw`If $\Loss_{\text{BT}} = 0$, what follows about $\mat{C}$?`, options: [String.raw`That $\tr \mat{C} = d$, and nothing else.`, String.raw`That $\mat{C} = \mat{I}$: both terms are sums of squares with weights $1$ and $\lambda > 0$, so all their summands are 0.`, String.raw`That $\mat{C}$ is orthogonal.`], answer: 1, optionNotes: [String.raw`The trace uses only the diagonal. The redundancy term, with $\lambda > 0$, also vanishes and requires $C_{ij} = 0$ off the diagonal.`, "Correct.", String.raw`An orthogonal matrix can have diagonal entries other than 1; here every summand vanishes separately.`] },
+  { prompt: String.raw`What does $C_{ii} = 1$ imply?`, options: [String.raw`That column $i$ in both views has the same variance.`, String.raw`That they are proportional with any constant, including negative.`, String.raw`$C_{ii}$ is the cosine between $\hat{\vb{z}}^A_i$ and $\hat{\vb{z}}^B_i$, two vectors of equal norm $\sqrt B$; by Cauchy–Schwarz it equals 1 if and only if they are equal.`], answer: 2, optionNotes: [String.raw`Correlation does not depend on scale: two columns with equal variance can have zero correlation.`, String.raw`A negative constant gives $C_{ii} = -1$, and $(1 - (-1))^2 = 4$.`, String.raw`Correct. Thus $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$, column by column.`] },
+  { prompt: String.raw`With $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$, what does $C_{ij} = 0$ imply for $i \neq j$?`, options: [String.raw`$C_{ij} = \tfrac1B\inner{\hat{\vb{z}}^A_i}{\hat{\vb{z}}^A_j}$ is the sample correlation between components $i$ and $j$ of one view. It is 0 off-diagonal and 1 on it, so $\tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^A = \mat{I}$.`, "Nothing about one view alone: it only relates different views.", "That components are independent."], answer: 0, optionNotes: [String.raw`Correct: once views are equal, cross-correlation is within-view correlation.`, String.raw`Since $\hat{\mat{Z}}^B = \hat{\mat{Z}}^A$, cross-correlation **is** a view’s correlation with itself.`, "Zero correlation is not independence: only second-order moments vanish."] },
+  { prompt: "And the converse?", options: [String.raw`It is also necessary that $\lambda$ be small.`, String.raw`If $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$ and $\tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^A = \mat{I}$, then $\mat{C} = \tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^B = \mat{I}$ and both terms are 0.`, String.raw`It does not hold: with $\lambda > 0$ the minimum of $\Loss_{\text{BT}}$ is positive.`], answer: 1, optionNotes: [String.raw`If $\mat{C} = \mat{I}$, the redundancy term is 0 for any $\lambda$.`, "Correct.", String.raw`Both terms are nonnegative and vanish with $\mat{C} = \mat{I}$, so the minimum is 0.`] },
+]} conclusion="Therefore Barlow Twins reaches its minimum exactly when both views give the same standardized representation and it is whitened. Whether such a representation with $d$ nontrivial components exists depends on the data having at least $d$ augmentation-invariant directions: if not, as in the interactive with $d = 6$, the attainable minimum is positive." />
+
+<CodeExercise id="sinkhorn-swav" title="Stable Sinkhorn for SwAV" difficulty={3} prompt="Implement `sinkhorn(scores, eps, n_iter)`. `scores` is a matrix `(B, K)` of scores (one row per sample, one column per prototype). Return `P` of shape `(B, K)`, proportional to $\exp(\text{scores}/\varepsilon)$ up to row and column rescaling, so each row sums to 1 (each sample’s code) and, after enough iterations, each column sums to $B/K$ (all prototypes receive equal mass). Each iteration rescales columns first to $B/K$ and rows next to 1, so rows are exact. Work in the log domain: tests use scores around 1000 with $\varepsilon = 0.01$." starter={`import numpy as np
+
+def sinkhorn(scores, eps, n_iter):
+    """Asignaciones (B, K): filas que suman 1 y columnas que suman B/K."""
+    P = np.exp(scores / eps)
+    return P / P.sum(axis=1, keepdims=True)   # solo normaliza las filas`} tests={`import numpy as np
+
+def _ref(scores, eps, n_iter):
+    L = scores / eps
+    B, K = L.shape
+    def lse(A, axis):
+        m = A.max(axis=axis, keepdims=True)
+        return m + np.log(np.exp(A - m).sum(axis=axis, keepdims=True))
+    for _ in range(n_iter):
+        L = L - lse(L, 0) + np.log(B / K)
+        L = L - lse(L, 1)
+    return np.exp(L)
+
+def test_marginales():
+    "Filas que suman 1 y columnas que suman B/K"
+    rng = np.random.default_rng(0)
+    S = rng.normal(size=(32, 4)) + np.array([3.0, 0.0, 0.0, 0.0])
+    P = sinkhorn(S, 0.1, 300)
+    assert P.shape == (32, 4), f"forma {P.shape}, esperaba (32, 4)"
+    assert np.allclose(P.sum(1), 1, atol=1e-9), f"las filas suman {P.sum(1)[:4]}..."
+    assert np.allclose(P.sum(0), 8, atol=1e-6), f"las columnas suman {P.sum(0)}, esperaba 8 cada una"
+
+def test_estable():
+    "Sin desbordes con puntuaciones grandes y eps pequeño"
+    rng = np.random.default_rng(1)
+    S = 1000 * rng.normal(size=(16, 5))
+    P = sinkhorn(S, 0.01, 50)
+    assert np.all(np.isfinite(P)), "hay NaN o infinitos: trabaja con logaritmos y log-sum-exp"
+    assert np.allclose(P.sum(1), 1, atol=1e-9), "las filas no suman 1"
+
+def test_iteraciones():
+    "Coincide con el orden pedido tras pocas iteraciones"
+    rng = np.random.default_rng(2)
+    S = rng.normal(size=(12, 3))
+    for it in (1, 3):
+        P = sinkhorn(S, 0.2, it)
+        assert np.allclose(P, _ref(S, 0.2, it), atol=1e-10), f"con n_iter = {it} el resultado no coincide: columnas primero, filas después"
+`} solution={`import numpy as np
+
+def sinkhorn(scores, eps, n_iter):
+    B, K = scores.shape
+    def lse(A, axis):
+        m = A.max(axis=axis, keepdims=True)
+        return m + np.log(np.exp(A - m).sum(axis=axis, keepdims=True))
+    L = scores / eps
+    for _ in range(n_iter):
+        L = L - lse(L, 0) + np.log(B / K)   # columnas a B/K
+        L = L - lse(L, 1)                   # filas a 1
+    return np.exp(L)`} hints={[String.raw`Store $L = \log P$ and rescale by subtraction: dividing a row by its sum subtracts that row’s log-sum-exp from $L$.`, String.raw`To make a column sum to $B/K$, subtract its log-sum-exp and add $\log(B/K)$.`, "Subtract the maximum before exponentiating within log-sum-exp."]} />
+
+## Summary
+
+<KeyIdea>Without negatives, invariance alone is minimized by a constant representation. Negative-free methods avoid this in three ways: asymmetry (predictor and stop-gradient) whose dynamics leave directions with sufficient signal alive, an explicit term on representation covariance (Barlow Twins, VICReg), or prototype assignments forced to spread (SwAV). None completely prevents dimensional collapse, which loss misses but effective rank reveals.</KeyIdea>
+
+- **Complete and dimensional collapse.** The former gives $\mat{\Sigma}_z = \mat{0}$; the latter a spectrum with a step. Both are diagnosed from representation spectra, and loss falls in both.
+- **BYOL and SimSiam.** In the studied linear model and its assumptions, removing stop-gradient or the predictor leads to collapse. With a predictor, each direction has weight-decay threshold $\tau^2x^2/(4(x+\sigma^2))$ and a collapse basin that predictor rate can shrink. SimSiam empirically shows moving average is unnecessary in its configuration.
+- **Barlow Twins** drives cross-view correlation to identity: invariance on the diagonal and decorrelation off it. **VICReg** separates variance (a hinge on standard deviation across the batch), invariance, and covariance; each term prevents a failure.
+- **DeepCluster and SwAV** learn to predict group assignments. Equipartition, solved with Sinkhorn–Knopp in the log domain, makes collapse a high-loss solution.
+- **RankMe**, effective rank $e^{H(p)}$ of uncentered embeddings, selects hyperparameters without labels within one method; it is scale-invariant, so accompany it with representation norm.

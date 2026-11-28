@@ -50,7 +50,8 @@ function Coins({ list, color }: { list: number[]; color: string }) {
   );
 }
 
-export default function CoinGreedy() {
+export default function CoinGreedy({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [coins, setCoins] = useState<number[]>(PRESETS.s134.coins);
   const [preset, setPreset] = useState('s134');
   const [x, setX] = useState(6);
@@ -93,24 +94,25 @@ export default function CoinGreedy() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         choose('s134');
         setNewCoin(7);
       }}
-      hint="Elige un sistema de monedas (o construye el tuyo) y un importe. Los importes en rojo son aquellos en los que el voraz usa más monedas de las necesarias. Haz clic en la tira para elegir importe."
+      hint={en ? "Choose a coin system (or build your own) and an amount. Red amounts are those where greedy uses more coins than necessary. Click the strip to choose an amount." : "Elige un sistema de monedas (o construye el tuyo) y un importe. Los importes en rojo son aquellos en los que el voraz usa más monedas de las necesarias. Haz clic en la tira para elegir importe."}
       controls={
         <>
           <Select
-            label="Sistema de monedas"
+            label={en ? "Coin system" : "Sistema de monedas"}
             value={preset}
             onChange={choose}
-            options={[...(preset === 'custom' ? [{ value: 'custom', label: 'Personalizado' }] : []), ...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: p.label }))]}
+            options={[...(preset === 'custom' ? [{ value: 'custom', label: en ? 'Custom' : 'Personalizado' }] : []), ...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: en ? p.label.replace('céntimos de euro hasta 20', 'euro cents up to 20').replace('centavos de dólar', 'US cents') : p.label }))]}
           />
-          <Slider label="Importe" value={x} min={1} max={N} step={1} onChange={setX} format={(v) => String(v)} color="var(--viz-4)" />
+          <Slider label={en ? "Amount" : "Importe"} value={x} min={1} max={N} step={1} onChange={setX} format={(v) => String(v)} color="var(--viz-4)" />
           <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
             <input
               type="number"
-              aria-label="Valor de la moneda nueva"
+              aria-label={en ? "New coin value" : "Valor de la moneda nueva"}
               min={2}
               max={MAXC}
               value={newCoin}
@@ -121,7 +123,7 @@ export default function CoinGreedy() {
               style={{ width: '4em', padding: '0.25rem 0.4rem', borderRadius: 6, border: '1px solid var(--viz-axis)', background: 'var(--surface)', color: 'var(--ink)', font: '0.85rem var(--font-sans)' }}
             />
             <Button onClick={addCoin} disabled={coins.includes(newCoin) || coins.length >= 8}>
-              Añadir moneda
+              {en ? 'Add coin' : 'Añadir moneda'}
             </Button>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', alignItems: 'center' }}>
@@ -131,7 +133,7 @@ export default function CoinGreedy() {
                 type="button"
                 onClick={() => removeCoin(c)}
                 disabled={c === 1}
-                title={c === 1 ? 'La moneda de 1 siempre está (si no, hay importes imposibles)' : `Quitar la moneda de ${c}`}
+                title={c === 1 ? (en ? 'The 1 coin is always present (otherwise some amounts are impossible)' : 'La moneda de 1 siempre está (si no, hay importes imposibles)') : (en ? `Remove coin ${c}` : `Quitar la moneda de ${c}`)}
                 style={{ padding: '0.1rem 0.55rem', borderRadius: 999, border: '1.5px solid var(--viz-axis)', background: 'var(--surface)', color: 'var(--ink)', font: '600 0.8rem var(--font-sans)', cursor: c === 1 ? 'default' : 'pointer' }}
               >
                 {c}
@@ -143,20 +145,20 @@ export default function CoinGreedy() {
       }
       readouts={
         <>
-          <Readout label="Monedas del voraz" value={String(gList.length)} color={VIZ(1)} emphasis />
-          <Readout label="Monedas del óptimo" value={String(oList.length)} color={VIZ(3)} />
-          <Readout label="Menor contraejemplo" value={first === null ? 'ninguno hasta 60' : String(first)} color={first === null ? VIZ(6) : VIZ(8)} />
-          <Readout label="Cota de Kozen y Zaks" value={bound ?? 'necesita 3 monedas'} />
+          <Readout label={en ? "Greedy coins" : "Monedas del voraz"} value={String(gList.length)} color={VIZ(1)} emphasis />
+          <Readout label={en ? "Optimal coins" : "Monedas del óptimo"} value={String(oList.length)} color={VIZ(3)} />
+          <Readout label={en ? "Smallest counterexample" : "Menor contraejemplo"} value={first === null ? (en ? 'none through 60' : 'ninguno hasta 60') : String(first)} color={first === null ? VIZ(6) : VIZ(8)} />
+          <Readout label={en ? "Kozen–Zaks bound" : "Cota de Kozen y Zaks"} value={bound ?? (en ? 'requires 3 coins' : 'necesita 3 monedas')} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.1rem 0 0.2rem' }}>{`Voraz para ${x}: ${gList.length} monedas`}</div>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.1rem 0 0.2rem' }}>{en ? `Greedy for ${x}: ${gList.length} coins` : `Voraz para ${x}: ${gList.length} monedas`}</div>
         <Coins list={gList} color={VIZ(1)} />
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.45rem 0 0.2rem' }}>{`Óptimo para ${x}: ${oList.length} monedas`}</div>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.45rem 0 0.2rem' }}>{en ? `Optimal for ${x}: ${oList.length} coins` : `Óptimo para ${x}: ${oList.length} monedas`}</div>
         <Coins list={oList} color={VIZ(3)} />
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.2rem' }}>Importes 1 a 60: ¿acierta el voraz?</div>
-        <svg width={w} height={Hsvg} role="group" aria-label="Importes del 1 al 60, en rojo aquellos en los que el voraz no es óptimo" style={{ display: 'block', maxWidth: '100%' }}>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.2rem' }}>{en ? 'Amounts 1 to 60: is greedy optimal?' : 'Importes 1 a 60: ¿acierta el voraz?'}</div>
+        <svg width={w} height={Hsvg} role="group" aria-label={en ? "Amounts from 1 to 60, with red marking those where greedy is not optimal" : "Importes del 1 al 60, en rojo aquellos en los que el voraz no es óptimo"} style={{ display: 'block', maxWidth: '100%' }}>
           {Array.from({ length: N }, (_, i) => i + 1).map((v) => {
             const r = Math.floor((v - 1) / cols);
             const c = (v - 1) % cols;
@@ -164,7 +166,7 @@ export default function CoinGreedy() {
             const bad = extra > 0;
             const sel = v === x;
             return (
-              <g key={v} onClick={() => setX(v)} style={{ cursor: 'pointer' }} role="button" aria-label={`Importe ${v}: ${bad ? `el voraz usa ${extra} monedas de más` : 'el voraz es óptimo'}`}>
+              <g key={v} onClick={() => setX(v)} style={{ cursor: 'pointer' }} role="button" aria-label={en ? `Amount ${v}: ${bad ? `greedy uses ${extra} extra coins` : 'greedy is optimal'}` : `Importe ${v}: ${bad ? `el voraz usa ${extra} monedas de más` : 'el voraz es óptimo'}`}>
                 <rect
                   x={px(2 + c * cell + 1)}
                   y={px(2 + r * (cell + 5))}
@@ -184,9 +186,9 @@ export default function CoinGreedy() {
         </svg>
         <Legend
           items={[
-            { label: 'el voraz es óptimo', color: VIZ(3), kind: 'area' },
-            { label: 'el voraz usa monedas de más (más intenso: 2 o más)', color: VIZ(8), kind: 'area' },
-            { label: 'borde grueso: menor contraejemplo', color: VIZ(8), kind: 'line' },
+            { label: en ? 'greedy is optimal' : 'el voraz es óptimo', color: VIZ(3), kind: 'area' },
+            { label: en ? 'greedy uses extra coins (darker: 2 or more)' : 'el voraz usa monedas de más (más intenso: 2 o más)', color: VIZ(8), kind: 'area' },
+            { label: en ? 'thick border: smallest counterexample' : 'borde grueso: menor contraejemplo', color: VIZ(8), kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.35rem', minHeight: '2.8em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
@@ -194,9 +196,9 @@ export default function CoinGreedy() {
             text={
               first === null
                 ? n >= 3
-                  ? `Con este sistema el voraz es óptimo para todos los importes hasta 60. Como un menor contraejemplo, si existiera, sería menor que ${sorted[n - 2] + sorted[n - 1]}, es un sistema canónico: el voraz paga siempre con el mínimo de monedas.`
-                  : 'Con la moneda de 1 y una más, el voraz siempre es óptimo. Añade una tercera moneda y busca un sistema que lo rompa.'
-                : `El importe ${first} es el menor en el que el voraz falla: paga ${greedyCounts[first]} monedas (${coinGreedy(sorted, first).join(' + ')}) donde bastan ${dp.min[first]} (${coinOptimal(dp.last, first).join(' + ')}). Un solo importe malo basta para que el voraz sea incorrecto.`
+                  ? (en ? `Greedy is optimal for all amounts through 60 in this system. Since the smallest counterexample, if one existed, would be below ${sorted[n - 2] + sorted[n - 1]}, this is a canonical system: greedy always uses the fewest coins.` : `Con este sistema el voraz es óptimo para todos los importes hasta 60. Como un menor contraejemplo, si existiera, sería menor que ${sorted[n - 2] + sorted[n - 1]}, es un sistema canónico: el voraz paga siempre con el mínimo de monedas.`)
+                  : (en ? 'With a 1 coin and one other denomination, greedy is always optimal. Add a third coin and look for a system where it fails.' : 'Con la moneda de 1 y una más, el voraz siempre es óptimo. Añade una tercera moneda y busca un sistema que lo rompa.')
+                : (en ? `Amount ${first} is the smallest where greedy fails: it pays ${greedyCounts[first]} coins (${coinGreedy(sorted, first).join(' + ')}) where ${dp.min[first]} suffice (${coinOptimal(dp.last, first).join(' + ')}). One bad amount is enough to disprove greedy optimality.` : `El importe ${first} es el menor en el que el voraz falla: paga ${greedyCounts[first]} monedas (${coinGreedy(sorted, first).join(' + ')}) donde bastan ${dp.min[first]} (${coinOptimal(dp.last, first).join(' + ')}). Un solo importe malo basta para que el voraz sea incorrecto.`)
             }
           />
         </div>

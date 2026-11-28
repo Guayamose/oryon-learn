@@ -63,7 +63,9 @@ function Dots({ X, n, color, hollow }: { X: Float64Array; n: number; color: stri
   return <g>{out}</g>;
 }
 
-export default function CovarianceTypesBic() {
+export default function CovarianceTypesBic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const covName = (t: CovType) => en ? ({ full: 'full', tied: 'tied', diag: 'diagonal', spherical: 'spherical' })[t] : COV_TYPES.find((c) => c.value === t)!.short;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [key, setKey] = useState<SelKey>('tilted');
@@ -121,24 +123,32 @@ export default function CovarianceTypesBic() {
   };
 
   const bt = best.all;
-  const critName = CRITS.find((c) => c.value === crit)!.label;
+  const critName = en && crit === 'train' ? 'training ℓ' : en && crit === 'valid' ? 'validation ℓ' : CRITS.find((c) => c.value === crit)!.label;
   let msg: string;
   if (crit === 'train') {
     const full = fits[type].map((f) => f.llTrain);
     const mono = full.every((v, i) => i === 0 || v >= full[i - 1] - 1e-6);
-    msg = `La verosimilitud de entrenamiento ${mono ? 'no baja nunca al subir K' : 'sube casi siempre con K'} para el tipo ${COV_TYPES.find((c) => c.value === type)!.short}: premia la flexibilidad, no la calidad. Su máximo está en $K = ${best.per[type].K}$ y no sirve para elegir.`;
+    msg = `La verosimilitud de entrenamiento ${mono ? 'no baja nunca al subir K' : 'sube casi siempre con K'} para el tipo ${covName(type)}: premia la flexibilidad, no la calidad. Su máximo está en $K = ${best.per[type].K}$ y no sirve para elegir.`;
   } else {
-    msg = `${critName} elige ${COV_TYPES.find((c) => c.value === bt.t)!.short} con $K = ${bt.K}$.${data.trueK ? ` La verdad tiene $K = ${data.trueK}$.` : ' Los datos no son una mezcla gaussiana: ninguna K es «la correcta» y el criterio usa varias componentes para aproximar cada luna.'}`;
+    msg = `${critName} elige ${covName(bt.t)} con $K = ${bt.K}$.${data.trueK ? ` La verdad tiene $K = ${data.trueK}$.` : ' Los datos no son una mezcla gaussiana: ninguna K es «la correcta» y el criterio usa varias componentes para aproximar cada luna.'}`;
+  }
+
+  if (en) {
+    if (crit === 'train') {
+      const values = fits[type].map((f) => f.llTrain);
+      const mono = values.every((v, i) => i === 0 || v >= values[i - 1] - 1e-6);
+      msg = 'Training likelihood ' + (mono ? 'never decreases as K grows' : 'almost always rises with K') + ' for the ' + covName(type) + ' type: it rewards flexibility rather than quality. Its maximum is at K = ' + best.per[type].K + ' and cannot select the model.';
+    } else msg = critName + ' selects ' + covName(bt.t) + ' with K = ' + bt.K + '. ' + (data.trueK ? 'Ground truth has K = ' + data.trueK + '.' : 'The data are not a Gaussian mixture: no K is the correct one, and the criterion uses multiple components to approximate each moon.');
   }
 
   return (
     <Widget
       onReset={reset}
-      hint="Cambia de conjunto de datos y de criterio. Con «ℓ entrenamiento» las curvas suben con K (si alguna baja, EM se quedó en un óptimo local); con BIC, AIC y la validación aparece un mínimo (o un máximo) en un K concreto. Marca la validación para ver los 150 puntos reservados."
+      hint={en ? "Change dataset and criterion. With “training ℓ”, curves rise with K (a decrease means EM found a local optimum); BIC, AIC and validation show a minimum or maximum at a particular K. Show validation to see the 150 held-out points." : "Cambia de conjunto de datos y de criterio. Con «ℓ entrenamiento» las curvas suben con K (si alguna baja, EM se quedó en un óptimo local); con BIC, AIC y la validación aparece un mínimo (o un máximo) en un K concreto. Marca la validación para ver los 150 puntos reservados."}
       controls={
         <>
           <Segmented<SelKey>
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={key}
             onChange={(v) => {
               setKey(v);
@@ -146,25 +156,25 @@ export default function CovarianceTypesBic() {
               setType(v === 'spheres' ? 'spherical' : 'full');
             }}
             options={[
-              { value: 'tilted', label: 'Elipses giradas' },
-              { value: 'spheres', label: 'Cuatro esferas' },
-              { value: 'moons', label: 'Dos lunas' },
+              { value: 'tilted', label: (en ? 'Rotated ellipses' : 'Elipses giradas') },
+              { value: 'spheres', label: (en ? 'Four spheres' : 'Cuatro esferas') },
+              { value: 'moons', label: (en ? 'Two moons' : 'Dos lunas') },
             ]}
           />
-          <Segmented<CovType> label="Tipo de covarianza" value={type} onChange={setType} options={COV_TYPES.map((c) => ({ value: c.value, label: c.label }))} />
-          <Slider label="Componentes $K$" value={K} min={1} max={8} step={1} onChange={setK} format={(v) => String(v)} color={TCOL[type]} />
-          <Segmented<Crit> label="Criterio" value={crit} onChange={setCrit} options={CRITS} />
-          <Segmented<string> label="Puntos de validación" value={showValid ? 'si' : 'no'} onChange={(v) => setShowValid(v === 'si')} options={[{ value: 'no', label: 'Ocultos' }, { value: 'si', label: 'Visibles' }]} />
+          <Segmented<CovType> label={en ? "Covariance type" : "Tipo de covarianza"} value={type} onChange={setType} options={COV_TYPES.map((c) => ({ value: c.value, label: en ? covName(c.value) : c.label }))} />
+          <Slider label={en ? "Components $K$" : "Componentes $K$"} value={K} min={1} max={8} step={1} onChange={setK} format={(v) => String(v)} color={TCOL[type]} />
+          <Segmented<Crit> label={en ? "Criterion" : "Criterio"} value={crit} onChange={setCrit} options={en ? CRITS.map((c) => ({ ...c, label: c.value === 'train' ? 'training ℓ' : c.value === 'valid' ? 'validation ℓ' : c.label })) : CRITS} />
+          <Segmented<string> label={en ? "Validation points" : "Puntos de validación"} value={showValid ? 'si' : 'no'} onChange={(v) => setShowValid(v === 'si')} options={[{ value: 'no', label: (en ? 'Hidden' : 'Ocultos') }, { value: 'si', label: (en ? 'Visible' : 'Visibles') }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Parámetros libres" value={String(cur.p)} />
-          <Readout label="BIC (menor es mejor)" value={num(cur.bic, 1)} emphasis={crit === 'bic'} />
-          <Readout label="AIC (menor es mejor)" value={num(cur.aic, 1)} emphasis={crit === 'aic'} />
-          <Readout label="ℓ de entrenamiento por punto" value={num(cur.llTrain / data.nTrain, 3)} emphasis={crit === 'train'} />
-          <Readout label="ℓ de validación por punto" value={num(cur.llValid, 3)} emphasis={crit === 'valid'} />
-          <Readout label={`Mejor por ${critName}`} value={`${COV_TYPES.find((c) => c.value === bt.t)!.short}, K = ${bt.K}`} color={TCOL[bt.t]} />
+          <Readout label={en ? "Free parameters" : "Parámetros libres"} value={String(cur.p)} />
+          <Readout label={en ? "BIC (lower is better)" : "BIC (menor es mejor)"} value={num(cur.bic, 1)} emphasis={crit === 'bic'} />
+          <Readout label={en ? "AIC (lower is better)" : "AIC (menor es mejor)"} value={num(cur.aic, 1)} emphasis={crit === 'aic'} />
+          <Readout label={en ? "Training ℓ per point" : "ℓ de entrenamiento por punto"} value={num(cur.llTrain / data.nTrain, 3)} emphasis={crit === 'train'} />
+          <Readout label={en ? "Validation ℓ per point" : "ℓ de validación por punto"} value={num(cur.llValid, 3)} emphasis={crit === 'valid'} />
+          <Readout label={`${en ? "Best by" : "Mejor por"} ${critName}`} value={`${covName(bt.t)}, K = ${bt.K}`} color={TCOL[bt.t]} />
           <Callout tone={crit === 'train' ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -173,9 +183,9 @@ export default function CovarianceTypesBic() {
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.5rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Ajuste con tipo ${COV_TYPES.find((c) => c.value === type)!.short} y $K = ${K}$: elipses de radio 2 sobre los ${data.nTrain} puntos de entrenamiento`} />
+          <RichText text={`${en ? "Fit with" : "Ajuste con tipo"} ${covName(type)} ${en ? "and" : "y"} $K = ${K}$: ${en ? "radius-2 ellipses over" : "elipses de radio 2 sobre los"} ${data.nTrain} ${en ? "training points" : "puntos de entrenamiento"}`} />
         </div>
-        <Plot x={bx} y={by} height={narrow ? 230 : 280} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel="Datos y elipses del modelo ajustado">
+        <Plot x={bx} y={by} height={narrow ? 230 : 280} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel={en ? "Data and fitted-model ellipses" : "Datos y elipses del modelo ajustado"}>
           {cur.g.mu.map((m, k) => (
             <Polygon key={k} points={ellipse(m, cur.g.cov[k], 2)} fill={TCOL[type]} fillOpacity={0.12} stroke={TCOL[type]} width={1.8} />
           ))}
@@ -186,9 +196,9 @@ export default function CovarianceTypesBic() {
           ))}
         </Plot>
         <div style={panelTitle}>
-          <RichText text={`${critName} frente a $K$ para los cuatro tipos (${lowerBetter(crit) ? 'menor es mejor' : 'mayor es mejor'}; cada ★ marca el mejor $K$ de su tipo)`} />
+          <RichText text={`${critName} ${en ? "versus" : "frente a"} $K$ ${en ? "for all four types" : "para los cuatro tipos"} (${lowerBetter(crit) ? (en ? 'lower is better' : 'menor es mejor') : (en ? 'higher is better' : 'mayor es mejor')}; ${en ? "each ★ marks the best" : "cada ★ marca el mejor"} $K$ ${en ? "of its type" : "de su tipo"})`} />
         </div>
-        <Chart width={w} height={narrow ? 200 : 220} x={{ domain: [0.6, 8.4], ticks: KS.map((v) => ({ v, label: String(v) })), label: 'número de componentes K' }} y={{ domain: yDom, ticks: yTicks }} margin={{ left: 50 }} ariaLabel="Criterio de selección frente al número de componentes">
+        <Chart width={w} height={narrow ? 200 : 220} x={{ domain: [0.6, 8.4], ticks: KS.map((v) => ({ v, label: String(v) })), label: (en ? 'number of components K' : 'número de componentes K') }} y={{ domain: yDom, ticks: yTicks }} margin={{ left: 50 }} ariaLabel={en ? "Selection criterion versus number of components" : "Criterio de selección frente al número de componentes"}>
           {(c) => (
             <g>
               {COV_TYPES.map(({ value: t }) => {
@@ -210,7 +220,7 @@ export default function CovarianceTypesBic() {
               <circle cx={c.sx(K)} cy={c.sy(scoreOf(cur, crit))} r={6} fill={TCOL[type]} stroke="var(--viz-surface)" strokeWidth={2} />
               {data.trueK && (
                 <SvgText x={c.sx(data.trueK)} y={c.y1 + 11} anchor="middle" size={10.5}>
-                  K de la verdad
+                  {en ? "ground-truth K" : "K de la verdad"}
                 </SvgText>
               )}
             </g>
@@ -219,9 +229,9 @@ export default function CovarianceTypesBic() {
       </div>
       <Legend
         items={[
-          ...COV_TYPES.map((c) => ({ label: c.label, color: TCOL[c.value], kind: 'line' as const })),
-          { label: 'datos de entrenamiento', color: 'var(--ink-2)', kind: 'dot' },
-          { label: 'datos de validación', color: 'var(--viz-8)', kind: 'dot' },
+          ...COV_TYPES.map((c) => ({ label: en ? covName(c.value) : c.label, color: TCOL[c.value], kind: 'line' as const })),
+          { label: (en ? 'training data' : 'datos de entrenamiento'), color: 'var(--ink-2)', kind: 'dot' },
+          { label: (en ? 'validation data' : 'datos de validación'), color: 'var(--viz-8)', kind: 'dot' },
         ]}
       />
     </Widget>

@@ -62,7 +62,8 @@ function gdPath(g: (p: Vec2) => Vec2, p0: Vec2, eta: number, K: number): Vec2[] 
   return out;
 }
 
-export default function GdEuler() {
+export default function GdEuler({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('quad');
   const [etaQ, setEtaQ] = useState(0.15);
   const [etaV, setEtaV] = useState(0.25);
@@ -106,8 +107,8 @@ export default function GdEuler() {
       const gd: [number, number][] = path.map((p, i) => [i, Math.max(1e-16, fQuad(p))]);
       const fl: [number, number][] = Array.from({ length: K + 1 }, (_, i) => [i, Math.max(1e-16, fQuad(flowAt(i * etaQ)))]);
       return [
-        { name: 'descenso por gradiente', points: gd.slice(0, k + 1), color: ROLE.u },
-        { name: 'flujo en t = kη', points: fl.slice(0, k + 1), color: 'var(--ink-2)', dashed: true },
+        { name: en ? 'gradient descent' : 'descenso por gradiente', points: gd.slice(0, k + 1), color: ROLE.u },
+        { name: en ? 'flow at t = kη' : 'flujo en t = kη', points: fl.slice(0, k + 1), color: 'var(--ink-2)', dashed: true },
       ];
     }
     const gd: [number, number][] = path.map((p, i) => [i, Math.max(1e-12, fVal(p))]);
@@ -145,6 +146,7 @@ export default function GdEuler() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setMode('quad');
         setEtaQ(0.15);
@@ -152,11 +154,11 @@ export default function GdEuler() {
         stepper.setStep(40);
         stepper.setPlaying(false);
       }}
-      hint={quad ? 'Sube $\\eta$ despacio y cruza $\\eta = 0.1$ y $\\eta = 0.2$. Reproduce para ver los pasos uno a uno.' : 'Compara $\\eta = 0.15$ con $\\eta = 0.25$: mira la gráfica de $\\lambda_{\\max}$ frente a $2/\\eta$.'}
+      hint={quad ? (en ? 'Increase $\\eta$ slowly past $0.1$ and $0.2$. Play to see each step.' : 'Sube $\\eta$ despacio y cruza $\\eta = 0.1$ y $\\eta = 0.2$. Reproduce para ver los pasos uno a uno.') : (en ? 'Compare $\\eta = 0.15$ and $\\eta = 0.25$: inspect $\\lambda_{\\max}$ versus $2/\\eta$.' : 'Compara $\\eta = 0.15$ con $\\eta = 0.25$: mira la gráfica de $\\lambda_{\\max}$ frente a $2/\\eta$.')}
       controls={
         <>
           <Segmented
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -164,27 +166,27 @@ export default function GdEuler() {
               stepper.setStep(m === 'quad' ? 40 : 1500);
             }}
             options={[
-              { value: 'quad', label: 'Cuadrática' },
-              { value: 'valley', label: 'Valle no cuadrático' },
+              { value: 'quad', label: en ? 'Quadratic' : 'Cuadrática' },
+              { value: 'valley', label: en ? 'Nonquadratic valley' : 'Valle no cuadrático' },
             ]}
           />
           {quad ? (
-            <Slider label="Paso $\eta$" value={etaQ} min={0.01} max={0.26} step={0.0025} onChange={setEtaQ} format={(v) => num(v, 4)} color={ROLE.u} />
+            <Slider label={en ? "Step $\\eta$" : "Paso $\\eta$"} value={etaQ} min={0.01} max={0.26} step={0.0025} onChange={setEtaQ} format={(v) => num(v, 4)} color={ROLE.u} />
           ) : (
-            <Slider label="Paso $\eta$" value={etaV} min={0.02} max={0.4} step={0.005} onChange={setEtaV} format={(v) => num(v, 3)} color={ROLE.u} />
+            <Slider label={en ? "Step $\\eta$" : "Paso $\\eta$"} value={etaV} min={0.02} max={0.4} step={0.005} onChange={setEtaV} format={(v) => num(v, 3)} color={ROLE.u} />
           )}
-          <Player stepper={stepper} label={(s) => `k = ${Math.min(s, K)}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `k = ${Math.min(s, K)}`} />
         </>
       }
       readouts={
         quad ? (
           <>
-            <Readout label="$\eta\,\lambda_{\max}$ (límite: 2)" value={num(eta * LAM[1], 3)} emphasis />
-            <Readout label="Factor $\abs{1 - \eta\lambda_1}$ en $x$" value={num(f1, 3)} color={ROLE.e1} />
-            <Readout label="Factor $\abs{1 - \eta\lambda_2}$ en $y$" value={num(f2, 3)} color={ROLE.e2} />
+            <Readout label={en ? "$\\eta\\,\\lambda_{\\max}$ (limit: 2)" : "$\\eta\\,\\lambda_{\\max}$ (límite: 2)"} value={num(eta * LAM[1], 3)} emphasis />
+            <Readout label={en ? "Factor $\\abs{1 - \\eta\\lambda_1}$ in $x$" : "Factor $\\abs{1 - \\eta\\lambda_1}$ en $x$"} value={num(f1, 3)} color={ROLE.e1} />
+            <Readout label={en ? "Factor $\\abs{1 - \\eta\\lambda_2}$ in $y$" : "Factor $\\abs{1 - \\eta\\lambda_2}$ en $y$"} value={num(f2, 3)} color={ROLE.e2} />
             <Readout label={`$f(\\vb{x}_{${k}})$`} value={diverged && k >= path.length - 1 ? 'diverge' : fQuad(cur).toExponential(2).replace('-', '−')} />
             <Callout tone={status.tone}>
-              <RichText text={status.text} />
+              <RichText text={en ? (!quad ? (sharpVal(cur) * eta > 2 ? `Now $\\eta\\,\\lambda_{\\max} = ${num(eta * sharpVal(cur))} > 2$: this step would be unstable in the local quadratic and the $y$ oscillation grows. But the oscillation itself pushes $x$ into flatter regions.` : `Now $\\eta\\,\\lambda_{\\max} = ${num(eta * sharpVal(cur))} < 2$: the step is locally stable.`) : eta * LAM[1] < 1 ? `$\\eta\\lambda_{\\max} = ${num(eta * LAM[1])} < 1$: both factors are positive and less than 1. Iterates descend without oscillating and follow the flow.` : eta * LAM[1] < 2 - 1e-9 ? `$1 < \\eta\\lambda_{\\max} = ${num(eta * LAM[1])} < 2$: along $\\lambda_{\\max}$ the factor $1 - \\eta\\lambda_{\\max}$ is negative. Iterates jump across the valley, but converge.` : eta * LAM[1] <= 2 + 1e-9 ? '$\\eta\\lambda_{\\max} = 2$: the factor is $-1$ and the $y$ component bounces forever at the same amplitude.' : `$\\eta\\lambda_{\\max} = ${num(eta * LAM[1])} > 2$: the factor $\\abs{1 - \\eta\\lambda_{\\max}} = ${num(f2)} > 1$ and iterates diverge while oscillating along $\\lambda_{\\max}$, although continuous flow converges for any time.`) : status.text} />
             </Callout>
           </>
         ) : (
@@ -193,7 +195,7 @@ export default function GdEuler() {
             <Readout label={`$\\lambda_{\\max}(\\mat{H}(\\vb{x}_{${k}}))$`} value={num(sharpVal(cur), 2)} color={ROLE.w} emphasis />
             <Readout label={`$f(\\vb{x}_{${k}})$`} value={num(fVal(cur), 4)} />
             <Callout tone={status.tone}>
-              <RichText text={status.text} />
+              <RichText text={en ? (!quad ? (sharpVal(cur) * eta > 2 ? `Now $\\eta\\,\\lambda_{\\max} = ${num(eta * sharpVal(cur))} > 2$: this step would be unstable in the local quadratic and the $y$ oscillation grows. But the oscillation itself pushes $x$ into flatter regions.` : `Now $\\eta\\,\\lambda_{\\max} = ${num(eta * sharpVal(cur))} < 2$: the step is locally stable.`) : eta * LAM[1] < 1 ? `$\\eta\\lambda_{\\max} = ${num(eta * LAM[1])} < 1$: both factors are positive and less than 1. Iterates descend without oscillating and follow the flow.` : eta * LAM[1] < 2 - 1e-9 ? `$1 < \\eta\\lambda_{\\max} = ${num(eta * LAM[1])} < 2$: along $\\lambda_{\\max}$ the factor $1 - \\eta\\lambda_{\\max}$ is negative. Iterates jump across the valley, but converge.` : eta * LAM[1] <= 2 + 1e-9 ? '$\\eta\\lambda_{\\max} = 2$: the factor is $-1$ and the $y$ component bounces forever at the same amplitude.' : `$\\eta\\lambda_{\\max} = ${num(eta * LAM[1])} > 2$: the factor $\\abs{1 - \\eta\\lambda_{\\max}} = ${num(f2)} > 1$ and iterates diverge while oscillating along $\\lambda_{\\max}$, although continuous flow converges for any time.`) : status.text} />
             </Callout>
           </>
         )
@@ -201,7 +203,7 @@ export default function GdEuler() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow || !quad ? 'minmax(0, 1fr)' : 'minmax(0, 1.6fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={xd} y={yd} height={narrow ? 250 : 330} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Curvas de nivel, flujo de gradiente e iterados del descenso por gradiente">
+          <Plot x={xd} y={yd} height={narrow ? 250 : 330} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Contours, gradient flow and gradient-descent iterates" : "Curvas de nivel, flujo de gradiente e iterados del descenso por gradiente"}>
             <g opacity={0.5}>
               <Contours f={quad ? fQuadXY : fValXY} levels={quad ? levelsQ : levelsV} color="var(--ink-3)" width={1} />
             </g>
@@ -214,16 +216,16 @@ export default function GdEuler() {
             {!quad && <PointMark at={[3, 0]} color="var(--ink)" r={4} hollow />}
             {!quad && (
               <PlotText at={[3, 0]} anchor="start" offset={[8, 16]} style={{ fontSize: 11 }}>
-                mínimo (λmax = 10)
+                {en ? 'minimum (λmax = 10)' : 'mínimo (λmax = 10)'}
               </PlotText>
             )}
           </Plot>
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'flujo de gradiente', color: 'var(--ink-2)', kind: 'line' },
-                ...(quad ? [{ label: 'flujo en $t = k\\eta$', color: 'var(--ink-2)', kind: 'dot' as const }] : []),
-                { label: 'descenso por gradiente', color: ROLE.u, kind: 'dot' },
+                { label: en ? 'gradient flow' : 'flujo de gradiente', color: 'var(--ink-2)', kind: 'line' },
+                ...(quad ? [{ label: en ? 'flow at $t = k\\eta$' : 'flujo en $t = k\\eta$', color: 'var(--ink-2)', kind: 'dot' as const }] : []),
+                { label: en ? 'gradient descent' : 'descenso por gradiente', color: ROLE.u, kind: 'dot' },
               ]}
             />
           </div>
@@ -231,9 +233,9 @@ export default function GdEuler() {
         {quad && (
           <div style={{ minWidth: 0 }}>
             <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>
-              <RichText text="Factor por paso $\abs{1 - \eta\lambda}$ según $\eta$" />
+              <RichText text={en ? "Factor per step $\\abs{1 - \\eta\\lambda}$ versus $\\eta$" : "Factor por paso $\\abs{1 - \\eta\\lambda}$ según $\\eta$"} />
             </div>
-            <Plot x={[0, 0.26]} y={[0, 1.7]} equal={false} height={narrow ? 190 : 230} grid="major" xStep={0.05} yStep={0.5} margin={{ left: 28, bottom: 22, top: 8, right: 10 }} ariaLabel="Factor de contracción por dirección en función del paso">
+            <Plot x={[0, 0.26]} y={[0, 1.7]} equal={false} height={narrow ? 190 : 230} grid="major" xStep={0.05} yStep={0.5} margin={{ left: 28, bottom: 22, top: 8, right: 10 }} ariaLabel={en ? "Contraction factor by direction versus step size" : "Factor de contracción por dirección en función del paso"}>
               <Segment from={[0, 1]} to={[0.26, 1]} color="var(--ink-3)" width={1} dashed />
               <FunctionGraph f={(e) => Math.abs(1 - e * LAM[0])} color={ROLE.e1} width={2} />
               <FunctionGraph f={(e) => Math.abs(1 - e * LAM[1])} color={ROLE.e2} width={2} />
@@ -258,16 +260,16 @@ export default function GdEuler() {
         {sharpSeries && (
           <div style={{ minWidth: 0 }}>
             <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.2rem' }}>
-              <RichText text="Curvatura máxima a lo largo de la trayectoria frente a $2/\eta$" />
+              <RichText text={en ? "Maximum curvature along the trajectory versus $2/\\eta$" : "Curvatura máxima a lo largo de la trayectoria frente a $2/\\eta$"} />
             </div>
-            <LineChart series={sharpSeries} x={{ label: 'iteración k', domain: [0, K] }} y={{ domain: [0, 14] }} height={170} />
+            <LineChart series={sharpSeries} x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }} y={{ domain: [0, 14] }} height={170} />
           </div>
         )}
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.2rem' }}>
-            <RichText text={quad ? 'Valor de $f$ (escala logarítmica)' : 'Pérdida $f(\\vb{x}_k)$ (escala logarítmica)'} />
+            <RichText text={quad ? (en ? 'Value of $f$ (logarithmic scale)' : 'Valor de $f$ (escala logarítmica)') : (en ? 'Loss $f(\\vb{x}_k)$ (logarithmic scale)' : 'Pérdida $f(\\vb{x}_k)$ (escala logarítmica)')} />
           </div>
-          <LineChart series={lossSeries} x={{ label: 'iteración k', domain: [0, K] }} y={{ log: true }} height={170} />
+          <LineChart series={lossSeries} x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }} y={{ log: true }} height={170} />
         </div>
       </div>
     </Widget>

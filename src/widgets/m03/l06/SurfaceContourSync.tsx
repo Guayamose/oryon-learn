@@ -40,12 +40,13 @@ const OPTS: { value: Key; label: string }[] = [
   { value: 'logi', label: 'Logística' },
 ];
 
-export default function SurfaceContourSync() {
+export default function SurfaceContourSync({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('quad');
   const L = LANDSCAPES.find((l) => l.key === key)!;
   const [p, setP] = useState<Vec2>(L.p0);
@@ -153,19 +154,20 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setP(L.p0);
         setShowSlices(true);
         setShowLevel(true);
       }}
-      hint="Arrastra el punto $\vb{p}$ en el mapa de contornos; gira la superficie arrastrándola. Donde se apiñan los contornos, $\grad f$ se alarga."
+      hint={en ? 'Drag point $\\vb{p}$ on the contour map; rotate the surface by dragging it. Where contours crowd together, $\\grad f$ lengthens.' : 'Arrastra el punto $\\vb{p}$ en el mapa de contornos; gira la superficie arrastrándola. Donde se apiñan los contornos, $\\grad f$ se alarga.'}
       controls={
         <>
-          <Segmented label="Función" options={OPTS} value={key} onChange={choose} />
-          <ControlGroup title="Mostrar">
-            <Toggle label="Cortes y tangentes" checked={showSlices} onChange={setShowSlices} />
-            <Toggle label="Curva de nivel de $\vb{p}$" checked={showLevel} onChange={setShowLevel} />
+          <Segmented label={en ? 'Function' : 'Función'} options={en ? OPTS.map((o) => ({ ...o, label: o.label.replace('Cuadrática', 'Quadratic').replace('Logística', 'Logistic') })) : OPTS} value={key} onChange={choose} />
+          <ControlGroup title={en ? 'Show' : 'Mostrar'}>
+            <Toggle label={en ? 'Slices and tangents' : 'Cortes y tangentes'} checked={showSlices} onChange={setShowSlices} />
+            <Toggle label={en ? 'Level curve through $\\vb{p}$' : 'Curva de nivel de $\\vb{p}$'} checked={showLevel} onChange={setShowLevel} />
           </ControlGroup>
         </>
       }
@@ -174,19 +176,19 @@ function Inner() {
           <LiveTex tex={L.tex} />
           <Readout label="$\vb{p}$" value={`(${num(p[0], 2)}, ${num(p[1], 2)})`} />
           <Readout label="$f(\vb{p})$" value={num(fp, 3)} />
-          <Readout label="$\partial f/\partial x$ (pendiente naranja)" value={num(g[0], 3)} color={ROLE.e1} />
-          <Readout label="$\partial f/\partial y$ (pendiente aguamarina)" value={num(g[1], 3)} color={ROLE.e2} />
+          <Readout label={en ? '$\\partial f/\\partial x$ (orange slope)' : '$\\partial f/\\partial x$ (pendiente naranja)'} value={num(g[0], 3)} color={ROLE.e1} />
+          <Readout label={en ? '$\\partial f/\\partial y$ (aqua slope)' : '$\\partial f/\\partial y$ (pendiente aguamarina)'} value={num(g[1], 3)} color={ROLE.e2} />
           <Readout label="$\norm{\grad f(\vb{p})}$" value={num(gn, 3)} emphasis />
-          {measuredAngle !== null && <Readout label="Ángulo medido entre $\grad f$ y la curva de nivel" value={`${num(measuredAngle, 1)}°`} />}
+          {measuredAngle !== null && <Readout label={en ? 'Measured angle between $\\grad f$ and level curve' : 'Ángulo medido entre $\\grad f$ y la curva de nivel'} value={`${num(measuredAngle, 1)}°`} />}
           {measured !== null && predicted !== null && (
             <>
-              <Readout label="Distancia al siguiente contorno, medida" value={num(measured, 3)} />
-              <Readout label="Predicción $\Delta c/\norm{\grad f}$" value={num(predicted, 3)} />
+              <Readout label={en ? 'Measured distance to next contour' : 'Distancia al siguiente contorno, medida'} value={num(measured, 3)} />
+              <Readout label={en ? 'Prediction $\\Delta c/\\norm{\\grad f}$' : 'Predicción $\\Delta c/\\norm{\\grad f}$'} value={num(predicted, 3)} />
             </>
           )}
           {gn < 1e-3 && (
             <Callout tone="info">
-              <RichText text="Gradiente nulo: estás en un punto crítico. La curva de nivel degenera y no hay dirección de ascenso." />
+              <RichText text={en ? 'Zero gradient: you are at a critical point. The level curve degenerates and there is no ascent direction.' : 'Gradiente nulo: estás en un punto crítico. La curva de nivel degenera y no hay dirección de ascenso.'} />
             </Callout>
           )}
         </>
@@ -194,7 +196,7 @@ function Inner() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Scene3D height={narrow ? 320 : 380} extent={2} camera={cam} axes={false} ariaLabel="Superficie z = f(x, y) con los cortes por el punto p">
+          <Scene3D height={narrow ? 320 : 380} extent={2} camera={cam} axes={false} ariaLabel={en ? 'Surface z = f(x, y) with slices through p' : 'Superficie z = f(x, y) con los cortes por el punto p'}>
             <Surface f={fScene} x={[-2, 2]} y={[-2, 2]} resolution={84} opacity={0.82} />
             {showSlices && (
               <>
@@ -214,15 +216,15 @@ function Inner() {
           <div style={{ padding: '6px 2px 0' }}>
             <Legend
               items={[
-                { label: 'corte $y = p_2$ y su tangente', color: ROLE.e1, kind: 'line' },
-                { label: 'corte $x = p_1$ y su tangente', color: ROLE.e2, kind: 'line' },
-                { label: 'curva de nivel de $\\vb{p}$', color: 'var(--accent)', kind: 'line' },
+                { label: en ? 'slice $y = p_2$ and tangent' : 'corte $y = p_2$ y su tangente', color: ROLE.e1, kind: 'line' },
+                { label: en ? 'slice $x = p_1$ and tangent' : 'corte $x = p_1$ y su tangente', color: ROLE.e2, kind: 'line' },
+                { label: en ? 'level curve through $\\vb{p}$' : 'curva de nivel de $\\vb{p}$', color: 'var(--accent)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={L.x} y={L.y} height={plotH} grid={false} ticks={!narrow} ariaLabel="Mapa de contornos con el gradiente en p">
+          <Plot x={L.x} y={L.y} height={plotH} grid={false} ticks={!narrow} ariaLabel={en ? 'Contour map with gradient at p' : 'Mapa de contornos con el gradiente en p'}>
             <Contours f={f} levels={levels} color="var(--ink-3)" width={0.9} resolution={140} />
             {showSlices && (
               <>
@@ -242,11 +244,11 @@ function Inner() {
               </>
             )}
             {gn > 1e-6 && <Arrow from={p} to={arrowTip} color={ROLE.u} width={2.8} label="\grad f" labelOffset={g[0] >= 0 ? [8, -16] : [-38, -16]} />}
-            <Draggable value={p} onChange={(q) => setP(inside(q))} color="var(--ink)" r={7} label="\vb{p}" labelOffset={[-22, 14]} name="punto p" />
+            <Draggable value={p} onChange={(q) => setP(inside(q))} color="var(--ink)" r={7} label="\vb{p}" labelOffset={[-22, 14]} name={en ? 'point p' : 'punto p'} />
           </Plot>
           <div style={{ padding: '6px 2px 0', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
             <RichText
-              text={`Contornos cada $\\Delta c = ${tn(L.dc, L.dc < 1 ? 1 : 0)}$. Flecha: $${tn(L.arrow, L.arrow < 0.1 ? 3 : 2)}\\,\\grad f$, suma de sus componentes naranja y aguamarina.`}
+              text={en ? `Contours every $\\Delta c = ${tn(L.dc, L.dc < 1 ? 1 : 0)}$. Arrow: $${tn(L.arrow, L.arrow < 0.1 ? 3 : 2)}\\,\\grad f$, sum of orange and aqua components.` : `Contornos cada $\\Delta c = ${tn(L.dc, L.dc < 1 ? 1 : 0)}$. Flecha: $${tn(L.arrow, L.arrow < 0.1 ? 3 : 2)}\\,\\grad f$, suma de sus componentes naranja y aguamarina.`}
             />
           </div>
         </div>

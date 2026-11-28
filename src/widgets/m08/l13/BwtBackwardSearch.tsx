@@ -46,7 +46,8 @@ function framesFor(steps: BackStep[], n: number, m: number): Frame[] {
   return out;
 }
 
-export default function BwtBackwardSearch() {
+export default function BwtBackwardSearch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('abra');
   const [rawT, setRawT] = useState(PRESETS.abra.t);
   const [rawP, setRawP] = useState(PRESETS.abra.p);
@@ -132,17 +133,17 @@ export default function BwtBackwardSearch() {
 
   const found = fr.sp < fr.ep;
   const msg = (() => {
-    if (fr.kind === 'start') return `Patrón vacío: el intervalo es $[sp, ep) = [0, ${n})$, todas las filas. Lo único que guarda el índice es la columna $L$ (la BWT), la tabla $C$ y una muestra del array de sufijos. Vamos a leer «${P}» de derecha a izquierda.`;
+    if (fr.kind === 'start') return en ? `Empty pattern: the interval is $[sp, ep) = [0, ${n})$, all rows. The index stores only column $L$ (the BWT), table $C$ and a sample of the suffix array. We will read «${P}» from right to left.` : `Patrón vacío: el intervalo es $[sp, ep) = [0, ${n})$, todas las filas. Lo único que guarda el índice es la columna $L$ (la BWT), la tabla $C$ y una muestra del array de sufijos. Vamos a leer «${P}» de derecha a izquierda.`;
     if (fr.kind === 'count' && st) {
       const suf = P.slice(st.i + 1);
-      return `Las filas $[${st.sp}, ${st.ep})$ empiezan por «${suf || 'ε'}». Para anteponer «${st.c}», miramos en $L$ qué filas del intervalo van precedidas de «${st.c}» (en el texto, $L$ es el carácter anterior a cada sufijo). Contamos: $\\mathrm{rank}_{\\texttt{${st.c}}}(L, ${st.sp}) = ${st.rsp}$ apariciones por encima de $sp$ y $\\mathrm{rank}_{\\texttt{${st.c}}}(L, ${st.ep}) = ${st.rep}$ por encima de $ep$.`;
+      return en ? `Rows $[${st.sp}, ${st.ep})$ begin with «${suf || 'ε'}». To prepend «${st.c}», look in $L$ for interval rows preceded by «${st.c}» (in the text, $L$ is the character before each suffix). Count: $\\mathrm{rank}_{\\texttt{${st.c}}}(L, ${st.sp}) = ${st.rsp}$ occurrences above $sp$ and $\\mathrm{rank}_{\\texttt{${st.c}}}(L, ${st.ep}) = ${st.rep}$ above $ep$.` : `Las filas $[${st.sp}, ${st.ep})$ empiezan por «${suf || 'ε'}». Para anteponer «${st.c}», miramos en $L$ qué filas del intervalo van precedidas de «${st.c}» (en el texto, $L$ es el carácter anterior a cada sufijo). Contamos: $\\mathrm{rank}_{\\texttt{${st.c}}}(L, ${st.sp}) = ${st.rsp}$ apariciones por encima de $sp$ y $\\mathrm{rank}_{\\texttt{${st.c}}}(L, ${st.ep}) = ${st.rep}$ por encima de $ep$.`;
     }
     if (fr.kind === 'jump' && st) {
-      if (st.nsp >= st.nep) return `Ninguna fila del intervalo va precedida de «${st.c}»: $sp = ep = ${st.nsp}$ y el patrón no aparece. Se ha sabido sin leer el texto, con dos consultas de rank.`;
-      return `La $k$-ésima «${st.c}» de $L$ es la $k$-ésima «${st.c}» de $F$ (función LF). Las filas que sobreviven saltan a $[C[\\texttt{${st.c}}] + ${st.rsp}, C[\\texttt{${st.c}}] + ${st.rep}) = [${st.nsp}, ${st.nep})$: las que empiezan por «${P.slice(st.i)}».`;
+      if (st.nsp >= st.nep) return en ? `No interval row is preceded by «${st.c}»: $sp = ep = ${st.nsp}$ and the pattern is absent. This was determined without reading the text, using two rank queries.` : `Ninguna fila del intervalo va precedida de «${st.c}»: $sp = ep = ${st.nsp}$ y el patrón no aparece. Se ha sabido sin leer el texto, con dos consultas de rank.`;
+      return en ? `The $k$th «${st.c}» in $L$ is the $k$th «${st.c}» in $F$ (LF mapping). Surviving rows jump to $[C[\\texttt{${st.c}}] + ${st.rsp}, C[\\texttt{${st.c}}] + ${st.rep}) = [${st.nsp}, ${st.nep})$: those beginning with «${P.slice(st.i)}».` : `La $k$-ésima «${st.c}» de $L$ es la $k$-ésima «${st.c}» de $F$ (función LF). Las filas que sobreviven saltan a $[C[\\texttt{${st.c}}] + ${st.rsp}, C[\\texttt{${st.c}}] + ${st.rep}) = [${st.nsp}, ${st.nep})$: las que empiezan por «${P.slice(st.i)}».`;
     }
-    if (!found) return `«${P}» no aparece en el texto: el intervalo se vació. Coste: dos consultas de rank por carácter procesado, sin tocar el texto.`;
-    return `«${P}» aparece ${fr.ep - fr.sp} ${fr.ep - fr.sp === 1 ? 'vez' : 'veces'}: es el tamaño del intervalo $[${fr.sp}, ${fr.ep})$. Para saber dónde, cada fila camina con LF (un carácter hacia atrás en el texto por paso) hasta una fila con el SA muestreado y suma los pasos.`;
+    if (!found) return en ? `«${P}» does not appear in the text: the interval became empty. Cost: two rank queries per processed character, without touching the text.` : `«${P}» no aparece en el texto: el intervalo se vació. Coste: dos consultas de rank por carácter procesado, sin tocar el texto.`;
+    return en ? `«${P}» appears ${fr.ep - fr.sp} ${fr.ep - fr.sp === 1 ? 'time' : 'times'}: this is the size of interval $[${fr.sp}, ${fr.ep})$. To locate each occurrence, follow LF (one character backward in the text per step) until reaching a sampled SA row and add the steps.` : `«${P}» aparece ${fr.ep - fr.sp} ${fr.ep - fr.sp === 1 ? 'vez' : 'veces'}: es el tamaño del intervalo $[${fr.sp}, ${fr.ep})$. Para saber dónde, cada fila camina con LF (un carácter hacia atrás en el texto por paso) hasta una fila con el SA muestreado y suma los pasos.`;
   })();
 
   const tex = (() => {
@@ -155,6 +156,7 @@ export default function BwtBackwardSearch() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         choose('abra');
@@ -162,17 +164,17 @@ export default function BwtBackwardSearch() {
         setS('4');
         stepper.setStep(START);
       }}
-      hint="Reproduce la búsqueda paso a paso. Activa «Ocultar lo que no se guarda»: la búsqueda solo necesita la columna L y la tabla C."
+      hint={en ? "Play the search step by step. Turn on “Hide what is not stored”: the search needs only column L and table C." : "Reproduce la búsqueda paso a paso. Activa «Ocultar lo que no se guarda»: la búsqueda solo necesita la columna L y la tabla C."}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={Object.keys(PRESETS).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
-          <ControlGroup title="Texto y patrón">
+          <Select label={en ? "Example" : "Ejemplo"} value={preset} options={Object.keys(PRESETS).map((k) => ({ value: k, label: en ? PRESETS[k].label.replace('(no aparece)', '(absent)').replace('Texto y patrón propios', 'Your text and pattern') : PRESETS[k].label }))} onChange={choose} />
+          <ControlGroup title={en ? "Text and pattern" : "Texto y patrón"}>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr)', gap: '0.4rem' }}>
               <input
                 type="text"
                 value={rawT}
                 spellCheck={false}
-                aria-label="Texto indexado"
+                aria-label={en ? "Indexed text" : "Texto indexado"}
                 onChange={(e) => {
                   setRawT(clean(e.target.value, MAXT));
                   setPreset('custom');
@@ -184,7 +186,7 @@ export default function BwtBackwardSearch() {
                 type="text"
                 value={rawP}
                 spellCheck={false}
-                aria-label="Patrón buscado"
+                aria-label={en ? "Search pattern" : "Patrón buscado"}
                 onChange={(e) => {
                   setRawP(clean(e.target.value, MAXP));
                   setPreset('custom');
@@ -194,24 +196,24 @@ export default function BwtBackwardSearch() {
               />
             </div>
           </ControlGroup>
-          <Toggle label="Ocultar lo que no se guarda" checked={hide} onChange={setHide} />
-          <Segmented label="Muestreo del SA: una posición de cada" value={s} options={(['1', '2', '4', '8'] as const).map((v) => ({ value: v, label: v }))} onChange={setS} />
+          <Toggle label={en ? "Hide what is not stored" : "Ocultar lo que no se guarda"} checked={hide} onChange={setHide} />
+          <Segmented label={en ? "SA sampling: one position per" : "Muestreo del SA: una posición de cada"} value={s} options={(['1', '2', '4', '8'] as const).map((v) => ({ value: v, label: v }))} onChange={setS} />
         </>
       }
       readouts={
         <>
-          <Readout label="Intervalo $[sp, ep)$" value={`[${fr.sp}, ${fr.ep})`} color="var(--viz-3)" emphasis />
-          <Readout label="Apariciones $ep - sp$" value={String(Math.max(0, fr.ep - fr.sp))} />
-          <Readout label="Consultas de rank" value={String(2 * fr.done)} />
-          <Readout label="Caracteres del texto leídos" value="0" />
-          {fr.kind === 'end' && found && <Readout label="Posiciones (pasos LF)" value={located.map((o) => `${o.pos} (${o.steps})`).join(',  ')} color="var(--viz-7)" />}
+          <Readout label={en ? "Interval $[sp, ep)$" : "Intervalo $[sp, ep)$"} value={`[${fr.sp}, ${fr.ep})`} color="var(--viz-3)" emphasis />
+          <Readout label={en ? "Occurrences $ep - sp$" : "Apariciones $ep - sp$"} value={String(Math.max(0, fr.ep - fr.sp))} />
+          <Readout label={en ? "Rank queries" : "Consultas de rank"} value={String(2 * fr.done)} />
+          <Readout label={en ? "Text characters read" : "Caracteres del texto leídos"} value="0" />
+          {fr.kind === 'end' && found && <Readout label={en ? "Positions (LF steps)" : "Posiciones (pasos LF)"} value={located.map((o) => `${o.pos} (${o.steps})`).join(',  ')} color="var(--viz-7)" />}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         {/* el patrón, con la parte ya procesada */}
-        <div style={{ font: `500 ${narrow ? 0.95 : 1.05}rem var(--font-mono)`, marginBottom: '0.25rem', letterSpacing: '0.08em' }} aria-label="Patrón">
-          <span style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', letterSpacing: 0, marginRight: '0.5rem' }}>Patrón</span>
+        <div style={{ font: `500 ${narrow ? 0.95 : 1.05}rem var(--font-mono)`, marginBottom: '0.25rem', letterSpacing: '0.08em' }} aria-label={en ? "Pattern" : "Patrón"}>
+          <span style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', letterSpacing: 0, marginRight: '0.5rem' }}>{en ? 'Pattern' : 'Patrón'}</span>
           {Array.from(P).map((ch, k) => {
             const processed = k >= P.length - fr.done;
             const current = st && k === st.i;
@@ -231,7 +233,7 @@ export default function BwtBackwardSearch() {
             );
           })}
         </div>
-        <svg width={totalW} height={H} role="img" aria-label="Matriz de rotaciones ordenadas con las columnas F y L, y la función LF de las filas que sobreviven" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={totalW} height={H} role="img" aria-label={en ? "Sorted rotation matrix with F and L columns and LF mapping for surviving rows" : "Matriz de rotaciones ordenadas con las columnas F y L, y la función LF de las filas que sobreviven"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* cabeceras */}
           <g style={{ font: `600 ${narrow ? 9.5 : 11}px var(--font-sans)`, fill: 'var(--ink-2)' }}>
             <text x={px(xR + colR / 2)} y={top - 10} textAnchor="middle">
@@ -295,7 +297,7 @@ export default function BwtBackwardSearch() {
                 ))}
                 {hide && r === Math.floor(n / 2) && (
                   <text x={px(xMid + ((n - 2) * cw) / 2)} y={px(y + rowH / 2)} textAnchor="middle" dominantBaseline="central" style={{ font: `italic 400 ${fs - 1}px var(--font-sans)`, fill: 'var(--ink-3)' }}>
-                    {nMid > 0 ? 'no se guarda' : ''}
+                    {nMid > 0 ? (en ? 'not stored' : 'no se guarda') : ''}
                   </text>
                 )}
                 <rect x={px(xL + 0.5)} y={px(y + 1)} width={px(cw - 1)} height={rowH - 2} rx={3} fill={Lfill} stroke={isC && inOld ? 'var(--viz-2)' : 'none'} strokeWidth={1.4} />
@@ -334,7 +336,7 @@ export default function BwtBackwardSearch() {
         {/* tabla C */}
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.25rem 0.35rem', marginTop: '0.35rem', font: '400 0.8rem var(--font-sans)' }}>
           <span style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginRight: '0.25rem' }}>
-            <RichText text="Tabla $C$ (caracteres menores que $c$):" />
+            <RichText text={en ? "$C$ table (characters less than $c$):" : "Tabla $C$ (caracteres menores que $c$):"} />
           </span>
           {alpha.map((ch) => {
             const cur = c === ch && showCount;
@@ -350,13 +352,13 @@ export default function BwtBackwardSearch() {
         <LiveTex tex={tex} />
         <Legend
           items={[
-            { label: 'intervalo [sp, ep)', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'c en L (las del intervalo, marcadas)', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'fila con SA muestreado', color: 'var(--viz-7)', kind: 'dot' },
+            { label: en ? 'interval [sp, ep)' : 'intervalo [sp, ep)', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'c in L (interval entries marked)' : 'c en L (las del intervalo, marcadas)', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'row with sampled SA' : 'fila con SA muestreado', color: 'var(--viz-7)', kind: 'dot' },
           ]}
         />
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => `paso ${k + 1} / ${frames.length}`} />
+          <Player locale={locale} stepper={stepper} label={(k) => `${en ? 'step' : 'paso'} ${k + 1} / ${frames.length}`} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '4.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={msg} />

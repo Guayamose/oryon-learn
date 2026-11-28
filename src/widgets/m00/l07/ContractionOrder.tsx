@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Slider, Segmented, ControlGroup, Readout, Callout, RichText } from '@/widgets/kit';
 import { enumerateTrees, npEinsumPath, pathToTree, prod, r2, fmtBig, fmtInt, useElementWidth, type Dims, type TreeNode } from './lib';
@@ -27,7 +29,7 @@ const DEFAULT_QKV = { t: 8, d: 3, e: 3 }; // T = 4096, d = e = 64
 
 const QKV_LABEL: Record<string, string> = { '(QK)V': '(QKᵀ)V', 'Q(KV)': 'Q(KᵀV)', '(QV)K': '(Q⊗V)·K' };
 
-function TreeDiagram({ root, W, dims, limit }: { root: TreeNode; W: number; dims: Dims; limit: number }) {
+function TreeDiagram({ root, W, dims, limit, locale }: { root: TreeNode; W: number; dims: Dims; limit: number; locale: Locale }) {
   const nLeaves = root.leaves.length;
   const height = (n: TreeNode): number => (n.children ? 1 + Math.max(height(n.children[0]), height(n.children[1])) : 0);
   const H = height(root);
@@ -57,7 +59,7 @@ function TreeDiagram({ root, W, dims, limit }: { root: TreeNode; W: number; dims
   };
   place(root);
   return (
-    <svg width={W} height={r2(svgH)} role="img" aria-label="Árbol de contracción" style={{ display: 'block', overflow: 'visible' }}>
+    <svg width={W} height={r2(svgH)} role="img" aria-label={locale === 'en' ? 'Contraction tree' : 'Árbol de contracción'} style={{ display: 'block', overflow: 'visible' }}>
       {edges.map(([a, b], k) => (
         <line key={k} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--line-strong)" strokeWidth={1.4} />
       ))}
@@ -90,7 +92,8 @@ function TreeDiagram({ root, W, dims, limit }: { root: TreeNode; W: number; dims
   );
 }
 
-export default function ContractionOrder() {
+export default function ContractionOrder({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [mode, setMode] = useState<Mode>('chain');
   const [chain, setChain] = useState<number[]>(DEFAULT_CHAIN);
   const [qkv, setQkv] = useState(DEFAULT_QKV);
@@ -135,7 +138,7 @@ export default function ContractionOrder() {
   const barMax = Math.max(40, W - labelW - valueW - 12);
   const barW = (c: number) => r2(Math.max(3, ((Math.log10(c) - lo) / (hi - lo)) * barMax));
 
-  const rows: { key: string; label: string; cost: number; tree?: (typeof trees)[number] }[] = [...trees.map((t) => ({ key: t.key, label: labelOf(t.key), cost: t.mults, tree: t })), { key: 'naive', label: 'bucle único', cost: naive }];
+  const rows: { key: string; label: string; cost: number; tree?: (typeof trees)[number] }[] = [...trees.map((t) => ({ key: t.key, label: labelOf(t.key), cost: t.mults, tree: t })), { key: 'naive', label: tr("bucle único"), cost: naive }];
 
   const rowH = 30;
   const barsSvgH = rows.length * rowH + 4;
@@ -164,9 +167,9 @@ export default function ContractionOrder() {
     );
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Mueve las dimensiones y pulsa una barra para ver su árbol. Busca dimensiones en las que el greedy de `einsum_path` no coincida con el óptimo."
+      hint={tr("Mueve las dimensiones y pulsa una barra para ver su árbol. Busca dimensiones en las que el greedy de `einsum_path` no coincida con el óptimo.")}
       onReset={() => {
         setChain(DEFAULT_CHAIN);
         setQkv(DEFAULT_QKV);
@@ -174,7 +177,7 @@ export default function ContractionOrder() {
       }}
       controls={
         <>
-          <ControlGroup title="Red de tensores">
+          <ControlGroup title={tr("Red de tensores")}>
             <Segmented
               value={mode}
               onChange={(m) => {
@@ -182,42 +185,42 @@ export default function ContractionOrder() {
                 setSel(null);
               }}
               options={[
-                { value: 'chain', label: 'Cadena ABCD' },
+                { value: 'chain', label: tr("Cadena ABCD") },
                 { value: 'qkv', label: '$QK^{\\mathsf T}V$' },
               ]}
             />
           </ControlGroup>
           {mode === 'chain' ? (
-            <ControlGroup title="Dimensiones">
+            <ControlGroup title={tr("Dimensiones")}>
               {['i', 'j', 'k', 'l', 'm'].map((c, k) => (
-                <Slider key={c} label={`$d_${k}$ (índice ${c})`} value={chain[k]} min={0} max={CHAIN_VALUES.length - 1} step={1} onChange={(v) => setChainAt(k, v)} format={(v) => String(CHAIN_VALUES[v])} />
+                <Slider key={c} label={`$d_${k}$ (${en ? "index" : "índice"} ${c})`} value={chain[k]} min={0} max={CHAIN_VALUES.length - 1} step={1} onChange={(v) => setChainAt(k, v)} format={(v) => String(CHAIN_VALUES[v])} />
               ))}
             </ControlGroup>
           ) : (
-            <ControlGroup title="Dimensiones">
-              <Slider label="$T = S$ (longitud)" value={qkv.t} min={0} max={T_VALUES.length - 1} step={1} onChange={(v) => (setQkv({ ...qkv, t: v }), setSel(null))} format={(v) => String(T_VALUES[v])} />
-              <Slider label="$d_k$ (índice d)" value={qkv.d} min={0} max={D_VALUES.length - 1} step={1} onChange={(v) => (setQkv({ ...qkv, d: v }), setSel(null))} format={(v) => String(D_VALUES[v])} />
-              <Slider label="$d_v$ (índice e)" value={qkv.e} min={0} max={D_VALUES.length - 1} step={1} onChange={(v) => (setQkv({ ...qkv, e: v }), setSel(null))} format={(v) => String(D_VALUES[v])} />
+            <ControlGroup title={tr("Dimensiones")}>
+              <Slider label={tr("$T = S$ (longitud)")} value={qkv.t} min={0} max={T_VALUES.length - 1} step={1} onChange={(v) => (setQkv({ ...qkv, t: v }), setSel(null))} format={(v) => String(T_VALUES[v])} />
+              <Slider label={tr("$d_k$ (índice d)")} value={qkv.d} min={0} max={D_VALUES.length - 1} step={1} onChange={(v) => (setQkv({ ...qkv, d: v }), setSel(null))} format={(v) => String(D_VALUES[v])} />
+              <Slider label={tr("$d_v$ (índice e)")} value={qkv.e} min={0} max={D_VALUES.length - 1} step={1} onChange={(v) => (setQkv({ ...qkv, e: v }), setSel(null))} format={(v) => String(D_VALUES[v])} />
             </ControlGroup>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label={`Orden ${labelOf(selected.key)}`} value={`${fmtBig(selected.mults)} mult.`} color={SEL} emphasis />
-          <Readout label="Frente al óptimo" value={ratio(selected.mults, best.mults)} />
-          <Readout label="Mayor intermedio" value={`${fmtBig(selected.maxInter)} elem.`} />
-          <Readout label="Límite de einsum_path" value={`${fmtBig(limit)} elem.`} />
+          <Readout label={`${en ? "Order" : "Orden"} ${labelOf(selected.key)}`} value={`${fmtBig(selected.mults)} mult.`} color={SEL} emphasis />
+          <Readout label={tr("Frente al óptimo")} value={ratio(selected.mults, best.mults)} />
+          <Readout label={tr("Mayor intermedio")} value={`${fmtBig(selected.maxInter)} elem.`} />
+          <Readout label={tr("Límite de einsum_path")} value={`${fmtBig(limit)} elem.`} />
           <Readout label="einsum_path greedy" value={gTree ? `${labelOf(gKey)}, ${ratio(gTree.mults, best.mults)}` : labelOf(gKey)} color={GREEDY} />
           <Readout label="einsum_path optimal" value={oTree ? `${labelOf(oKey)}, ${ratio(oTree.mults, best.mults)}` : labelOf(oKey)} color={OPT} />
           {greedyWorse && (
             <Callout tone="warn">
-              <RichText text={`El greedy (lo que hace \`optimize=True\`) elige ${labelOf(gKey)}: ${gTree ? ratio(gTree.mults, best.mults) : ''} más caro que ${labelOf(best.key)}. Busca en cada paso la pareja que más elementos elimina, sin mirar el futuro.`} />
+              <RichText text={`${en ? 'Greedy (used by `optimize=True`) chooses' : 'El greedy (lo que hace `optimize=True`) elige'} ${labelOf(gKey)}: ${gTree ? ratio(gTree.mults, best.mults) : ''} ${en ? 'more costly than' : 'más caro que'} ${labelOf(best.key)}. ${en ? 'At each step it chooses the pair that removes the most elements, without looking ahead.' : 'Busca en cada paso la pareja que más elementos elimina, sin mirar el futuro.'}`} />
             </Callout>
           )}
           {optimalWorse && (
             <Callout tone="warn">
-              <RichText text={`\`optimize='optimal'\` tampoco llega a ${labelOf(best.key)}: su intermedio supera el límite de memoria por defecto (el mayor operando o la salida). Con \`optimize=('optimal', 10**9)\` sí lo encontraría.`} />
+              <RichText text={en ? `\`optimize='optimal'\` also misses ${labelOf(best.key)}: its intermediate exceeds the default memory limit (the largest operand or output). With \`optimize=('optimal', 10**9)\` it would find it.` : `\`optimize='optimal'\` tampoco llega a ${labelOf(best.key)}: su intermedio supera el límite de memoria por defecto (el mayor operando o la salida). Con \`optimize=('optimal', 10**9)\` sí lo encontraría.`} />
             </Callout>
           )}
         </>
@@ -228,13 +231,13 @@ export default function ContractionOrder() {
         <div style={{ fontFamily: mono, fontSize: small ? '0.68rem' : '0.75rem', textAlign: 'center', color: 'var(--ink-3)', marginBottom: '0.4rem' }}>{shapeLegend}</div>
 
         <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.2rem 0 0' }}>
-          Árbol de {labelOf(selected.key)}
-          {selected.key === best.key && <span style={{ color: 'var(--ink)' }}> · óptimo</span>}
+          {""}{tr("Árbol de")}{" "}{labelOf(selected.key)}
+          {selected.key === best.key && <span style={{ color: 'var(--ink)' }}> {""}{tr("· óptimo")}{""}</span>}
         </div>
-        <TreeDiagram root={selected.root} W={W} dims={dims} limit={limit} />
+        <TreeDiagram locale={locale} root={selected.root} W={W} dims={dims} limit={limit} />
 
-        <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.3rem 0 0.2rem' }}>Multiplicaciones de cada orden (escala logarítmica)</div>
-        <svg width={W} height={barsSvgH} role="img" aria-label="Coste de cada orden de contracción" style={{ display: 'block', overflow: 'visible' }}>
+        <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.3rem 0 0.2rem' }}>{""}{tr("Multiplicaciones de cada orden (escala logarítmica)")}{""}</div>
+        <svg width={W} height={barsSvgH} role="img" aria-label={tr("Coste de cada orden de contracción")} style={{ display: 'block', overflow: 'visible' }}>
           {rows.map((r, k) => {
             const y = k * rowH + 2;
             const isSel = r.key === selected.key;
@@ -253,7 +256,7 @@ export default function ContractionOrder() {
                 <rect x={labelW} y={r2(y + 6)} width={barW(r.cost)} height={rowH - 15} rx={3} fill={color} opacity={r.key === 'naive' ? 0.45 : 1} />
                 {over && (
                   <text x={r2(labelW + barW(r.cost) - 4)} y={r2(y + rowH / 2 + 1)} textAnchor="end" fontSize={9.5} fontWeight={700} fill="var(--viz-surface)">
-                    {small ? '>lím.' : 'excede el límite'}
+                    {small ? tr(">lím.") : tr("excede el límite")}
                   </text>
                 )}
                 <text x={r2(W - 4)} y={r2(y + rowH / 2 + 2)} textAnchor="end" fontSize={small ? 10 : 11} fontFamily={mono} fill="var(--ink-2)">
@@ -270,8 +273,8 @@ export default function ContractionOrder() {
         </svg>
         <div style={{ fontSize: '0.7rem', color: 'var(--ink-3)', textAlign: 'center', marginTop: '0.3rem' }}>
           {mode === 'chain'
-            ? 'No se muestran los otros 10 de los 15 órdenes posibles: todos incluyen algún producto exterior, como contraer A con C.'
-            : `Sin softmax. «Bucle único» es optimize=False: ${fmtInt(terms.length - 1)} productos en cada una de las ${fmtBig(prod(Object.values(dims)))} iteraciones.`}
+            ? tr("No se muestran los otros 10 de los 15 órdenes posibles: todos incluyen algún producto exterior, como contraer A con C.")
+            : en ? `Without softmax. “Single loop” is optimize=False: ${fmtInt(terms.length - 1)} products in each of ${fmtBig(prod(Object.values(dims)))} iterations.` : `Sin softmax. «Bucle único» es optimize=False: ${fmtInt(terms.length - 1)} productos en cada una de las ${fmtBig(prod(Object.values(dims)))} iteraciones.`}
         </div>
       </div>
     </Widget>

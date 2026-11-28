@@ -25,7 +25,8 @@ function makeJobs(p: Preset, m: number, seed: number): number[] {
 
 const num = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2));
 
-export default function ListSchedulingLPT() {
+export default function ListSchedulingLPT({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('graham');
   const [m, setM] = useState(4);
   const [seed, setSeed] = useState(1);
@@ -106,67 +107,68 @@ export default function ListSchedulingLPT() {
   const minLoad = Math.min(...cur.loads);
   const explain = (() => {
     if (!done)
-      return `Paso ${s} de ${n}. ${nextJob !== null ? `Llega un trabajo de tamaño ${nextJob}: va a la máquina menos cargada (carga ${num(minLoad)}).` : ''} ${order === 'lpt' ? 'Los trabajos se atienden de mayor a menor (LPT).' : 'Los trabajos se atienden en el orden de llegada.'}`;
+      return en ? `Step ${s} of ${n}. ${nextJob !== null ? `A job of size ${nextJob} arrives: assign it to the least-loaded machine (load ${num(minLoad)}).` : ''} ${order === 'lpt' ? 'Jobs are processed in descending size (LPT).' : 'Jobs are processed in arrival order.'}` : `Paso ${s} de ${n}. ${nextJob !== null ? `Llega un trabajo de tamaño ${nextJob}: va a la máquina menos cargada (carga ${num(minLoad)}).` : ''} ${order === 'lpt' ? 'Los trabajos se atienden de mayor a menor (LPT).' : 'Los trabajos se atienden en el orden de llegada.'}`;
     const p = jobs[full.critical];
     const S = full.start[full.critical];
     const rhs = (total - p) / m;
-    return `Makespan ${num(full.makespan)}, óptimo ${num(opt)}: cociente $${(full.makespan / opt).toFixed(3)}$, con cota $${bound.toFixed(3)}$. El trabajo que termina el último (en naranja, tamaño ${p}) empezó en $S = ${num(S)}$, y hasta ese instante todas las máquinas estaban ocupadas, así que $S \\le (\\sum p - ${p})/m = ${num(rhs)}$. Entonces $C_{\\max} = S + p \\le \\sum p / m + (1 - 1/m)\\,p \\le \\mathrm{OPT} + (1 - 1/m)\\,p$.`;
+    return en ? `Makespan ${num(full.makespan)}, optimum ${num(opt)}: ratio $${(full.makespan / opt).toFixed(3)}$, with bound $${bound.toFixed(3)}$. The job finishing last (orange, size ${p}) started at $S = ${num(S)}$, and until then all machines were busy, so $S \\le (\\sum p - ${p})/m = ${num(rhs)}$. Then $C_{\\max} = S + p \\le \\sum p / m + (1 - 1/m)\\,p \\le \\mathrm{OPT} + (1 - 1/m)\\,p$.` : `Makespan ${num(full.makespan)}, óptimo ${num(opt)}: cociente $${(full.makespan / opt).toFixed(3)}$, con cota $${bound.toFixed(3)}$. El trabajo que termina el último (en naranja, tamaño ${p}) empezó en $S = ${num(S)}$, y hasta ese instante todas las máquinas estaban ocupadas, así que $S \\le (\\sum p - ${p})/m = ${num(rhs)}$. Entonces $C_{\\max} = S + p \\le \\sum p / m + (1 - 1/m)\\,p \\le \\mathrm{OPT} + (1 - 1/m)\\,p$.`;
   })();
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce el reparto y cambia el orden. «Dura para la lista» hace que la lista pierda casi 2; «Dura para LPT», que LPT pierda casi 4/3."
+      hint={en ? "Play the schedule and change its order. “Hard for list” makes list scheduling approach a ratio of 2; “Hard for LPT” makes LPT approach 4/3." : "Reproduce el reparto y cambia el orden. «Dura para la lista» hace que la lista pierda casi 2; «Dura para LPT», que LPT pierda casi 4/3."}
       controls={
         <>
           <Segmented<Preset>
-            label="Instancia"
+            label={en ? "Instance" : "Instancia"}
             value={preset}
             onChange={(p) => load(p)}
             options={[
-              { value: 'graham', label: 'Dura para la lista' },
-              { value: 'lpt', label: 'Dura para LPT' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'graham', label: en ? 'Hard for list' : 'Dura para la lista' },
+              { value: 'lpt', label: en ? 'Hard for LPT' : 'Dura para LPT' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          <Slider label="Máquinas $m$" value={m} min={2} max={6} step={1} onChange={(v) => load(preset, v)} format={(v) => String(v)} />
+          <Slider label={en ? "Machines $m$" : "Máquinas $m$"} value={m} min={2} max={6} step={1} onChange={(v) => load(preset, v)} format={(v) => String(v)} />
           <Segmented<Order>
-            label="Orden"
+            label={en ? "Order" : "Orden"}
             value={order}
             onChange={(o) => {
               setOrder(o);
               toEnd();
             }}
             options={[
-              { value: 'llegada', label: 'De llegada (lista)' },
-              { value: 'lpt', label: 'De mayor a menor (LPT)' },
+              { value: 'llegada', label: en ? 'Arrival (list)' : 'De llegada (lista)' },
+              { value: 'lpt', label: en ? 'Descending size (LPT)' : 'De mayor a menor (LPT)' },
             ]}
           />
-          {preset === 'azar' && <Button onClick={() => load('azar', m, seed + 1)}>Otra instancia</Button>}
+          {preset === 'azar' && <Button onClick={() => load('azar', m, seed + 1)}>{en ? 'Another instance' : 'Otra instancia'}</Button>}
         </>
       }
       readouts={
         <>
           <Readout label="Makespan" value={num(cur.makespan)} emphasis color={VIZ(1)} />
-          <Readout label="Óptimo" value={num(opt)} color={VIZ(3)} />
-          <Readout label="Cota inferior $\max(\sum p/m,\ p_{\max})$" value={num(lb)} />
-          <Readout label="Cociente final" value={(full.makespan / opt).toFixed(3)} />
-          <Readout label={order === 'lpt' ? 'Garantía $4/3 - 1/(3m)$' : 'Garantía $2 - 1/m$'} value={bound.toFixed(3)} />
+          <Readout label={en ? "Optimum" : "Óptimo"} value={num(opt)} color={VIZ(3)} />
+          <Readout label={en ? "Lower bound $\\max(\\sum p/m,\\ p_{\\max})$" : "Cota inferior $\\max(\\sum p/m,\\ p_{\\max})$"} value={num(lb)} />
+          <Readout label={en ? "Final ratio" : "Cociente final"} value={(full.makespan / opt).toFixed(3)} />
+          <Readout label={order === 'lpt' ? (en ? 'Guarantee $4/3 - 1/(3m)$' : 'Garantía $4/3 - 1/(3m)$') : (en ? 'Guarantee $2 - 1/m$' : 'Garantía $2 - 1/m$')} value={bound.toFixed(3)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Diagrama de Gantt del reparto de trabajos entre máquinas" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Gantt chart of jobs assigned to machines" : "Diagrama de Gantt del reparto de trabajos entre máquinas"} style={{ display: 'block', maxWidth: '100%' }}>
           {rows}
           {rects}
           <line x1={sx(lb)} x2={sx(lb)} y1={mt - 6} y2={mt + m * rowH} stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 3" />
           <line x1={sx(opt)} x2={sx(opt)} y1={mt - 6} y2={mt + m * rowH} stroke={VIZ(3)} strokeWidth={2.2} />
           <text x={sx(lb)} y={mt - 9} textAnchor={sx(lb) > sx(opt) ? 'start' : 'end'} style={{ font: '600 10px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            {sx(lb) > sx(opt) ? ` cota ${num(lb)}` : `cota ${num(lb)} `}
+            {sx(lb) > sx(opt) ? ` ${en ? 'bound' : 'cota'} ${num(lb)}` : `${en ? 'bound' : 'cota'} ${num(lb)} `}
           </text>
           {opt !== lb && (
             <text x={sx(opt)} y={mt - 9} textAnchor={sx(opt) >= sx(lb) ? 'start' : 'end'} style={{ font: '600 10px var(--font-sans)', fill: VIZ(3) }}>
-              {sx(opt) >= sx(lb) ? ` óptimo ${num(opt)}` : `óptimo ${num(opt)} `}
+              {sx(opt) >= sx(lb) ? ` ${en ? 'optimum' : 'óptimo'} ${num(opt)}` : `${en ? 'optimum' : 'óptimo'} ${num(opt)} `}
             </text>
           )}
           <line x1={sx(cur.makespan)} x2={sx(cur.makespan)} y1={mt + m * rowH} y2={mt + m * rowH + 7} stroke={VIZ(1)} strokeWidth={2} />
@@ -176,14 +178,14 @@ export default function ListSchedulingLPT() {
         </svg>
         <Legend
           items={[
-            { label: 'trabajo (el número es su tamaño)', color: VIZ(1), kind: 'dot' },
-            { label: 'trabajo que termina el último', color: VIZ(2), kind: 'dot' },
-            { label: 'cota inferior', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'óptimo', color: VIZ(3), kind: 'line' },
+            { label: en ? 'job (number is its size)' : 'trabajo (el número es su tamaño)', color: VIZ(1), kind: 'dot' },
+            { label: en ? 'job finishing last' : 'trabajo que termina el último', color: VIZ(2), kind: 'dot' },
+            { label: en ? 'lower bound' : 'cota inferior', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'optimum' : 'óptimo', color: VIZ(3), kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }}>
-          <Player stepper={stepper} label={(q) => (q === 0 ? 'inicio' : q === n ? 'fin' : `trabajo ${q}`)} />
+          <Player locale={locale} stepper={stepper} label={(q) => (q === 0 ? (en ? 'start' : 'inicio') : q === n ? (en ? 'end' : 'fin') : `${en ? 'job' : 'trabajo'} ${q}`)} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '6.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={explain} />

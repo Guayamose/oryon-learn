@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Callout, Legend, MatrixInput, Player, Readout, Select, Widget, num, pct, r2, useNarrow, useStepper } from '@/widgets/kit';
 
@@ -25,7 +27,9 @@ function classes(p: number[][]) {
 }
 
 /** Matriz de pesos editable, clases comunicantes y flujo exacto de una ley finita. */
-export default function MarkovBuilder() {
+export default function MarkovBuilder({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [weights, setWeights] = useState<number[][]>(() => INITIAL.map((row) => [...row]));
   const [start, setStart] = useState('0');
   const stepper = useStepper(21, { interval: 700 });
@@ -46,27 +50,27 @@ export default function MarkovBuilder() {
   const reset = () => { setWeights(INITIAL.map((row) => [...row])); setStart('0'); stepper.reset(); };
   const colorOf = (i: number) => COLORS[groups.findIndex((group) => group.members.includes(i))] ?? 'var(--ink-3)';
 
-  return <Widget layout="bottom" onReset={reset} hint="Edita los pesos o abre la salida de B hacia C. Reproduce los pasos y compara clases cerradas con masa que sale." controls={<>
+  return <Widget locale={locale} layout="bottom" onReset={reset} hint={tr("Edita los pesos o abre la salida de B hacia C. Reproduce los pasos y compara clases cerradas con masa que sale.")} controls={<>
     <div style={{ gridColumn: '1 / -1', minWidth: 0, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 16rem), 1fr))', gap: '1rem' }}>
       <div style={{ minWidth: 0 }}>
-        <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: '0.4rem' }}>Pesos de aristas: fila de origen, columna de destino</div>
-        <MatrixInput value={weights} onChange={update} min={0} max={9} step={0.1} digits={1} name="Pesos de transición" />
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Orden de filas y columnas: A, B, C, D. Un peso cero elimina la arista.</p>
+        <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: '0.4rem' }}>{""}{tr("Pesos de aristas: fila de origen, columna de destino")}{""}</div>
+        <MatrixInput value={weights} onChange={update} min={0} max={9} step={0.1} digits={1} name={tr("Pesos de transición")} />
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Orden de filas y columnas: A, B, C, D. Un peso cero elimina la arista.")}{""}</p>
       </div>
       <div style={{ minWidth: 0 }}>
-        <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: '0.4rem' }}>Matriz P tras normalizar cada fila</div>
-        {p ? <MatrixInput value={p} digits={2} name="Probabilidades de transición" /> : <Callout tone="warn">La matriz no está definida hasta que cada fila tenga algún peso positivo.</Callout>}
+        <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: '0.4rem' }}>{""}{tr("Matriz P tras normalizar cada fila")}{""}</div>
+        {p ? <MatrixInput value={p} digits={2} name={tr("Probabilidades de transición")} /> : <Callout tone="warn">{""}{tr("La matriz no está definida hasta que cada fila tenga algún peso positivo.")}{""}</Callout>}
       </div>
     </div>
-    <Select label="Estado inicial" value={start} options={NAMES.map((name, i) => ({ value: String(i), label: name }))} onChange={(v) => { setStart(v); stepper.reset(); }} />
-    <Button onClick={() => { const next = weights.map((row) => [...row]); next[1][2] = next[1][2] > 0 ? 0 : 1; update(next); }}>{weights[1][2] > 0 ? 'Cortar salida B → C' : 'Abrir salida B → C'}</Button>
-    {p && <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><Player stepper={stepper} label={(n) => `paso ${n}`} /></div>}
+    <Select label={tr("Estado inicial")} value={start} options={NAMES.map((name, i) => ({ value: String(i), label: name }))} onChange={(v) => { setStart(v); stepper.reset(); }} />
+    <Button onClick={() => { const next = weights.map((row) => [...row]); next[1][2] = next[1][2] > 0 ? 0 : 1; update(next); }}>{weights[1][2] > 0 ? tr("Cortar salida B → C") : tr("Abrir salida B → C")}</Button>
+    {p && <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><Player locale={locale} stepper={stepper} label={(n) => `${en ? "step " : "paso "}${n}`} /></div>}
   </>} readouts={p ? <>
-    {groups.map((group, index) => <Readout key={index} color={COLORS[index]} label={`Clase {${group.members.map((i) => NAMES[i]).join(', ')}}`} value={group.closed ? 'cerrada, recurrente' : 'abierta, transitoria'} />)}
-    <Readout label="Masa total" value={num(mu.reduce((a, b) => a + b, 0), 4)} />
-  </> : <Readout label="Filas sin salida" value={emptyRows.map((i) => NAMES[i]).join(', ')} />}>
+    {groups.map((group, index) => <Readout key={index} color={COLORS[index]} label={`${en ? "Class {" : "Clase {"}${group.members.map((i) => NAMES[i]).join(', ')}}`} value={group.closed ? tr("cerrada, recurrente") : tr("abierta, transitoria")} />)}
+    <Readout label={tr("Masa total")} value={num(mu.reduce((a, b) => a + b, 0), 4)} />
+  </> : <Readout label={tr("Filas sin salida")} value={emptyRows.map((i) => NAMES[i]).join(', ')} />}>
     {p ? <>
-      <svg viewBox="0 0 525 345" role="img" aria-label={`Cadena de cuatro estados, ley en el paso ${stepper.step}`} style={{ display: 'block', width: '100%', height: narrow ? 280 : 'auto' }} preserveAspectRatio="xMidYMid meet">
+      <svg viewBox="0 0 525 345" role="img" aria-label={`${en ? "Four-state chain, distribution at step " : "Cadena de cuatro estados, ley en el paso "}${stepper.step}`} style={{ display: 'block', width: '100%', height: narrow ? 280 : 'auto' }} preserveAspectRatio="xMidYMid meet">
         {p.flatMap((row, i) => row.map((prob, j) => {
           if (prob === 0) return null;
           const [ax, ay] = POS[i];
@@ -93,10 +97,10 @@ export default function MarkovBuilder() {
         </g>)}
       </svg>
       <Legend items={[
-        { label: 'Color del contorno: clase comunicante', color: 'var(--viz-1)', kind: 'dot' },
-        { label: 'Grosor de flecha: masa que sale en el siguiente paso', color: 'var(--viz-5)', kind: 'line' },
+        { label: tr("Color del contorno: clase comunicante"), color: 'var(--viz-1)', kind: 'dot' },
+        { label: tr("Grosor de flecha: masa que sale en el siguiente paso"), color: 'var(--viz-5)', kind: 'line' },
       ]} />
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El área interior de cada nodo representa su probabilidad actual. Las flechas tenues indican transiciones posibles con flujo cero.</p>
-    </> : <Callout tone="warn">Añade un peso positivo a cada fila vacía: {emptyRows.map((i) => NAMES[i]).join(', ')}. No se inventa una transición para esas filas.</Callout>}
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El área interior de cada nodo representa su probabilidad actual. Las flechas tenues indican transiciones posibles con flujo cero.")}{""}</p>
+    </> : <Callout tone="warn">{""}{tr("Añade un peso positivo a cada fila vacía:")}{" "}{emptyRows.map((i) => NAMES[i]).join(', ')}{""}{tr(". No se inventa una transición para esas filas.")}{""}</Callout>}
   </Widget>;
 }

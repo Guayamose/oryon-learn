@@ -19,7 +19,10 @@ const NAMES: Record<ChainMethod, string> = { gd: 'Descenso por gradiente', nag: 
 const SHORT: Record<ChainMethod, string> = { gd: 'GD', nag: 'Nesterov', hb: 'Bola pesada', best: 'Gradiente conjugado' };
 const COLORS: Record<ChainMethod, string> = { gd: COL.gd, nag: COL.nag, hb: COL.hb, best: COL.best };
 
-export default function ChainLowerBound() {
+export default function ChainLowerBound({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names: Record<ChainMethod, string> = en ? { gd: 'Gradient descent', nag: 'Nesterov', hb: 'Heavy ball (Polyak)', best: 'Conjugate gradient (minimum f with k coordinates)' } : NAMES;
+  const short: Record<ChainMethod, string> = en ? { gd: 'GD', nag: 'Nesterov', hb: 'Heavy ball', best: 'Conjugate gradient' } : SHORT;
   const [kind, setKind] = useState<Kind>('sc');
   const [method, setMethod] = useState<ChainMethod>('nag');
   const [logK, setLogK] = useState(1.4);
@@ -59,14 +62,14 @@ export default function ChainLowerBound() {
   const yLow = kind === 'sc' ? 1e-9 : 1e-3;
   const inDom = (pts: [number, number][]) => pts.filter(([, v]) => v > yLow * 0.9 && v < yTop * 3 && Number.isFinite(v));
   const series = [
-    ...methods.map((m) => ({ name: SHORT[m], color: COLORS[m], points: inDom(range.map((j) => [j, metric(runs[m][j])] as [number, number])) })),
+    ...methods.map((m) => ({ name: short[m], color: COLORS[m], points: inDom(range.map((j) => [j, metric(runs[m][j])] as [number, number])) })),
     ...(kind === 'sc'
       ? [
-          { name: 'suelo (nadie lo cruza)', color: 'var(--ink)', points: inDom(range.map((j) => [j, floorAt(j)] as [number, number])), dashed: true },
+          { name: en ? 'floor (no method crosses it)' : 'suelo (nadie lo cruza)', color: 'var(--ink)', points: inDom(range.map((j) => [j, floorAt(j)] as [number, number])), dashed: true },
           { name: 'q²ᵏ', color: 'var(--ink-3)', points: inDom(range.map((j) => [j, q ** (2 * j)] as [number, number])), dashed: true },
         ]
       : [
-          { name: 'cota 2LR²/(k+1)²', color: 'var(--ink-3)', points: inDom(range.map((j) => [j, upperNag(j)] as [number, number])), dashed: true },
+          { name: en ? 'bound 2LR²/(k+1)²' : 'cota 2LR²/(k+1)²', color: 'var(--ink-3)', points: inDom(range.map((j) => [j, upperNag(j)] as [number, number])), dashed: true },
         ]),
   ];
 
@@ -94,6 +97,16 @@ export default function ChainLowerBound() {
   const floor = floorAt(k);
   const ratio = floor > 0 ? measured / floor : Infinity;
 
+  const statusEn =
+    k === 0
+      ? { tone: 'info' as const, text: 'At $\\vb{x}_0 = \\vb{0}$ only the first gradient coordinate is nonzero: any method’s first step can move only $x_1$.' }
+      : kind === 'convex' && cur === 'best' && ratio < 1.0001
+        ? { tone: 'good' as const, text: 'This is the best value possible with $k$ coordinates, achieved by conjugate gradient: no first-order method improves on it.' }
+        : kind === 'sc' && ratio < 1.001
+          ? { tone: 'good' as const, text: 'This method is close to the floor: its error is almost entirely the part of $\\vb{x}^\\star$ outside the support. No first-order method can go below it.' }
+          : kind === 'sc' && cur === 'best'
+            ? { tone: 'info' as const, text: 'Conjugate gradient minimizes $f$ with $k$ coordinates, not distance: for $\\|\\vb{x}_k - \\vb{x}^\\star\\|^2$ it remains somewhat above the floor, and heavy ball beats it.' }
+            : { tone: 'info' as const, text: `Each step reveals one more coordinate. After $k = ${k}$ steps, coordinates $i > ${k}$ remain zero for any first-order method.` };
   const status =
     k === 0
       ? { tone: 'info' as const, text: 'En $\\vb{x}_0 = \\vb{0}$ el gradiente solo tiene la primera coordenada no nula: el primer paso de cualquier método solo puede mover $x_1$.' }
@@ -107,6 +120,7 @@ export default function ChainLowerBound() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setKind('sc');
         setMethod('nag');
@@ -115,60 +129,60 @@ export default function ChainLowerBound() {
         stepper.setPlaying(false);
         stepper.setStep(10);
       }}
-      hint="Reproduce y fíjate en la zona sombreada: a la derecha de la línea vertical, ningún método ha tocado todavía esas coordenadas. Cambia de método y de tipo de función."
+      hint={en ? "Play and inspect the shaded region: to the right of the vertical line no method has touched those coordinates yet. Change the method and function type." : "Reproduce y fíjate en la zona sombreada: a la derecha de la línea vertical, ningún método ha tocado todavía esas coordenadas. Cambia de método y de tipo de función."}
       controls={
         <>
           <Segmented<Kind>
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'sc', label: 'Fuertemente convexa' },
-              { value: 'convex', label: 'Convexa' },
+              { value: 'sc', label: en ? 'Strongly convex' : 'Fuertemente convexa' },
+              { value: 'convex', label: en ? 'Convex' : 'Convexa' },
             ]}
           />
           <Segmented<ChainMethod>
-            label="Método en las barras"
+            label={en ? "Method shown in bars" : "Método en las barras"}
             value={cur}
             onChange={setMethod}
-            options={methods.map((mm) => ({ value: mm, label: mm === 'best' ? 'Grad. conjugado' : mm === 'gd' ? 'GD' : mm === 'nag' ? 'Nesterov' : 'Bola pesada' }))}
+            options={methods.map((mm) => ({ value: mm, label: mm === 'best' ? (en ? 'Conjugate gradient' : 'Grad. conjugado') : mm === 'gd' ? 'GD' : mm === 'nag' ? 'Nesterov' : (en ? 'Heavy ball' : 'Bola pesada') }))}
           />
-          {kind === 'convex' && <Slider label="Horizonte $k_0$ (dimensión $n = 2k_0 + 1$)" value={K0} min={4} max={23} step={1} onChange={(v) => setK0(v)} format={(v) => num(v, 0)} />}
+          {kind === 'convex' && <Slider label={en ? "Horizon $k_0$ (dimension $n = 2k_0 + 1$)" : "Horizonte $k_0$ (dimensión $n = 2k_0 + 1$)"} value={K0} min={4} max={23} step={1} onChange={(v) => setK0(v)} format={(v) => num(v, 0)} />}
           {kind === 'sc' && <Slider label="$\kappa = L/\mu$" value={logK} min={0.6} max={2.3} step={0.01} onChange={setLogK} format={(v) => num(Math.pow(10, v), 0)} />}
-          <Player stepper={stepper} label={(s) => `k = ${s}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `k = ${s}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $k$ y coordenadas alcanzables" value={`${k} de ${n}`} />
+          <Readout label={en ? "Iteration $k$ and reachable coordinates" : "Iteración $k$ y coordenadas alcanzables"} value={`${k} ${en ? 'of' : 'de'} ${n}`} />
           {kind === 'sc' ? (
             <>
-              <Readout label={`$\\|\\vb{x}_k - \\vb{x}^\\star\\|^2 / \\|\\vb{x}_0 - \\vb{x}^\\star\\|^2$ (${NAMES[cur].split(' (')[0]})`} value={sci(measured)} color={COLORS[cur]} emphasis />
-              <Readout label="Suelo: lo que queda fuera del soporte" value={sci(floor)} emphasis />
+              <Readout label={`$\\|\\vb{x}_k - \\vb{x}^\\star\\|^2 / \\|\\vb{x}_0 - \\vb{x}^\\star\\|^2$ (${names[cur].split(' (')[0]})`} value={sci(measured)} color={COLORS[cur]} emphasis />
+              <Readout label={en ? "Floor: what remains outside the support" : "Suelo: lo que queda fuera del soporte"} value={sci(floor)} emphasis />
               <Readout label="$q^{2k}$ con $q = (\sqrt\kappa - 1)/(\sqrt\kappa + 1)$" value={sci(q ** (2 * k))} />
             </>
           ) : (
             <>
-              <Readout label={`$f(\\vb{x}_k) - f^\\star$ (${NAMES[cur].split(' (')[0]})`} value={sci(measured)} color={COLORS[cur]} emphasis />
-              <Readout label="Mejor posible: $\frac{L}{8}\big(\frac{1}{k+1} - \frac{1}{n+1}\big)$" value={sci(floor)} emphasis />
-              <Readout label="En $k = k_0$, cota $3LR^2/(32(k_0+1)^2)$" value={sci(lowerBound(K))} />
-              <Readout label="En $k = k_0$, mejor posible" value={sci(floorAt(K))} />
+              <Readout label={`$f(\\vb{x}_k) - f^\\star$ (${names[cur].split(' (')[0]})`} value={sci(measured)} color={COLORS[cur]} emphasis />
+              <Readout label={en ? "Best possible: $\\frac{L}{8}\\big(\\frac{1}{k+1} - \\frac{1}{n+1}\\big)$" : "Mejor posible: $\\frac{L}{8}\\big(\\frac{1}{k+1} - \\frac{1}{n+1}\\big)$"} value={sci(floor)} emphasis />
+              <Readout label={en ? "At $k = k_0$, bound $3LR^2/(32(k_0+1)^2)$" : "En $k = k_0$, cota $3LR^2/(32(k_0+1)^2)$"} value={sci(lowerBound(K))} />
+              <Readout label={en ? "At $k = k_0$, best possible" : "En $k = k_0$, mejor posible"} value={sci(floorAt(K))} />
             </>
           )}
-          <Readout label="Cociente error medido / suelo" value={Number.isFinite(ratio) ? num(ratio, 2) : '∞'} />
-          <Callout tone={status.tone}>
-            <RichText text={status.text} />
+          <Readout label={en ? "Measured error / floor" : "Cociente error medido / suelo"} value={Number.isFinite(ratio) ? num(ratio, 2) : '∞'} />
+          <Callout tone={(en ? statusEn : status).tone}>
+            <RichText text={(en ? statusEn : status).text} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Coordenadas de la solución y del iterado actual sobre la cuadrática en cadena" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? "Coordinates of the solution and current iterate for the quadratic chain" : "Coordenadas de la solución y del iterado actual sobre la cuadrática en cadena"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* zona aún no alcanzable */}
           <rect x={px(sxi(k))} y={m.t} width={px(W - m.r - sxi(k))} height={ih} fill="var(--viz-8)" opacity={0.09} />
           <line x1={px(sxi(k))} x2={px(sxi(k))} y1={m.t} y2={m.t + ih} stroke="var(--viz-8)" strokeWidth={1.5} strokeDasharray="5 4" />
           <text x={px(Math.min(W - m.r - 4, sxi(k) + 6))} y={m.t + 11} fontSize={11} fontWeight={600} fill="var(--viz-8)" style={{ fontFamily: 'var(--font-sans)' }}>
-            {k < n - 8 ? 'sin tocar por ningún método' : ''}
+            {k < n - 8 ? (en ? 'untouched by any method' : 'sin tocar por ningún método') : ''}
           </text>
           {/* eje y */}
           {yTicks.map((t) => (
@@ -199,9 +213,9 @@ export default function ChainLowerBound() {
         <div style={{ margin: '0.15rem 0 0.5rem' }}>
           <Legend
             items={[
-              { label: 'solución $\\vb{x}^\\star$, coordenada $i$', color: 'var(--ink-3)', kind: 'area' },
-              { label: `iterado $\\vb{x}_k$ (${NAMES[cur].split(' (')[0]})`, color: COLORS[cur], kind: 'area' },
-              { label: 'coordenadas fuera del soporte', color: 'var(--viz-8)', kind: 'area' },
+              { label: en ? 'solution $\\vb{x}^\\star$, coordinate $i$' : 'solución $\\vb{x}^\\star$, coordenada $i$', color: 'var(--ink-3)', kind: 'area' },
+              { label: `${en ? 'iterate' : 'iterado'} $\\vb{x}_k$ (${names[cur].split(' (')[0]})`, color: COLORS[cur], kind: 'area' },
+              { label: en ? 'coordinates outside the support' : 'coordenadas fuera del soporte', color: 'var(--viz-8)', kind: 'area' },
             ]}
           />
         </div>
@@ -209,7 +223,7 @@ export default function ChainLowerBound() {
           height={narrow ? 230 : 260}
           marker={k}
           series={series}
-          x={{ label: 'iteración k', domain: [0, K] }}
+          x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
           y={{ label: kind === 'sc' ? '‖xₖ − x*‖² / ‖x₀ − x*‖² (log)' : 'f(xₖ) − f* (log)', log: true, domain: [yLow, yTop * 1.5] }}
         />
       </div>

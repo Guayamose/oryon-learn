@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Polygon, Segment, Contours, PointMark, Draggable, Slider, ControlGroup, Readout, Callout, RichText, useNarrow, clamp, type Vec2 } from '@/widgets/kit';
 import { PlotText } from './lib';
@@ -19,7 +20,8 @@ const CORNERS: { key: 'f00' | 'f10' | 'f01' | 'f11'; at: Vec2; color: string; te
 const DEF = { f00: 0.1, f10: 0.9, f01: 0.6, f11: 0.2 };
 
 
-export default function BilinearCell() {
+export default function BilinearCell({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [v, setV] = useState(DEF);
   const [p, setP] = useState<Vec2>([0.3, 0.65]);
   const narrow = useNarrow();
@@ -45,35 +47,35 @@ export default function BilinearCell() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setV(DEF);
         setP([0.3, 0.65]);
       }}
-      hint="Arrastra $P$ por la celda: cada esquina pesa el área del rectángulo opuesto, del mismo color. Las bandas del fondo se intensifican cuanto mayor es el valor; cambia las esquinas y mira sus curvas de nivel."
+      hint={tr("Arrastra $P$ por la celda: cada esquina pesa el área del rectángulo opuesto, del mismo color. Las bandas del fondo se intensifican cuanto mayor es el valor; cambia las esquinas y mira sus curvas de nivel.", "Drag $P$ through the cell: each corner is weighted by the area of its opposite rectangle, in the same color. Background bands intensify as the value grows; change corner values and observe their contours.")}
       controls={
-        <ControlGroup title="Valores en las esquinas">
+        <ControlGroup title={tr("Valores en las esquinas", "Corner values")}>
           {CORNERS.map((co) => (
-            <Slider key={co.key} label={`$${co.tex}$ en $(${co.at[0]}, ${co.at[1]})$`} value={v[co.key]} min={0} max={1} step={0.05} onChange={(nv) => setV((s) => ({ ...s, [co.key]: nv }))} color={co.color} />
+            <Slider key={co.key} label={`$${co.tex}$ ${tr('en', 'at')} $(${co.at[0]}, ${co.at[1]})$`} value={v[co.key]} min={0} max={1} step={0.05} onChange={(nv) => setV((s) => ({ ...s, [co.key]: nv }))} color={co.color} />
           ))}
         </ControlGroup>
       }
       readouts={
         <>
           {CORNERS.map((co) => (
-            <Readout key={`w${co.key}`} label={`Peso de $${co.tex}$ (área opuesta)`} value={w[co.key].toFixed(3)} color={co.color} />
+            <Readout key={`w${co.key}`} label={`${tr('Peso de', 'Weight of')} $${co.tex}$ (${tr('área opuesta', 'opposite area')})`} value={w[co.key].toFixed(3)} color={co.color} />
           ))}
-          <Readout label="$f(P)$: suma de peso por valor" value={val.toFixed(3)} emphasis />
-          <Readout label="Coeficiente del término cruzado $d\,xy$" value={d.toFixed(2).replace('-', '−')} emphasis />
-          <Readout label="Sobre la diagonal, $f(t, t)$ en $t = 0.5$" value={diag(0.5).toFixed(3)} />
-          <Readout label="Media de $f_{00}$ y $f_{11}$ (lo que daría una función lineal)" value={((v.f00 + v.f11) / 2).toFixed(3)} />
+          <Readout label={tr("$f(P)$: suma de peso por valor", "$f(P)$: sum of weight times value")} value={val.toFixed(3)} emphasis />
+          <Readout label={tr("Coeficiente del término cruzado $d\\,xy$", "Cross-term coefficient $d\\,xy$")} value={d.toFixed(2).replace('-', '−')} emphasis />
+          <Readout label={tr("Sobre la diagonal, $f(t, t)$ en $t = 0.5$", "On the diagonal, $f(t, t)$ at $t = 0.5$")} value={diag(0.5).toFixed(3)} />
+          <Readout label={tr("Media de $f_{00}$ y $f_{11}$ (lo que daría una función lineal)", "Mean of $f_{00}$ and $f_{11}$ (what a linear function gives)")} value={((v.f00 + v.f11) / 2).toFixed(3)} />
           <Callout tone={Math.abs(d) < 1e-9 ? 'good' : 'info'}>
-            <RichText text={Math.abs(d) < 1e-9 ? 'Con $d = 0$ el interpolante es lineal: sus curvas de nivel son rectas paralelas.' : 'Con $d \\neq 0$ el interpolante no es lineal: es lineal en cada dirección de los ejes, pero las curvas de nivel son hipérbolas.'} />
+            <RichText text={Math.abs(d) < 1e-9 ? tr("Con $d = 0$ el interpolante es lineal: sus curvas de nivel son rectas paralelas.", "With $d = 0$ the interpolant is linear: its contours are parallel lines.") : tr('Con $d \\neq 0$ el interpolante no es lineal: es lineal en cada dirección de los ejes, pero las curvas de nivel son hipérbolas.', 'With $d \\neq 0$ the interpolant is not linear: it is linear along each axis, but its contours are hyperbolas.')} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.14, 1.14]} y={[-0.12, 1.12]} height={narrow ? 340 : 520} grid={false} axes={false} ticks={false} ariaLabel="Celda unidad con un punto arrastrable y las áreas que dan los pesos bilineales">
+      <Plot x={[-0.14, 1.14]} y={[-0.12, 1.12]} height={narrow ? 340 : 520} grid={false} axes={false} ticks={false} ariaLabel={tr("Celda unidad con un punto arrastrable y las áreas que dan los pesos bilineales", "Unit cell with draggable point and areas giving bilinear weights")}>
         <Contours f={f} levels={levels} color="var(--ink-3)" width={0.8} resolution={90} fillRamp={(_l, i) => `color-mix(in srgb, var(--ink-3) ${8 + 7 * i}%, transparent)`} />
         {/* recorta lo que el contorno dibuje fuera de la celda */}
         <Polygon points={[[-9, -9], [10, -9], [10, 0], [-9, 0]]} fill="var(--viz-surface)" fillOpacity={1} width={0} stroke="none" />
@@ -93,7 +95,7 @@ export default function BilinearCell() {
             </PlotText>
           </g>
         ))}
-        <Draggable value={p} onChange={(q) => setP([clamp(q[0], 0, 1), clamp(q[1], 0, 1)])} constrain={(q) => [clamp(q[0], 0, 1), clamp(q[1], 0, 1)]} snap={0.01} color="var(--ink)" r={7} label="P" labelOffset={[10, -22]} name="punto P" />
+        <Draggable value={p} onChange={(q) => setP([clamp(q[0], 0, 1), clamp(q[1], 0, 1)])} constrain={(q) => [clamp(q[0], 0, 1), clamp(q[1], 0, 1)]} snap={0.01} color="var(--ink)" r={7} label="P" labelOffset={[10, -22]} name={tr("punto P", "point P")} />
       </Plot>
     </Widget>
   );

@@ -18,6 +18,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { C, num, lpNorm, lpSphere, lpArgmax, dualExp, pFromU, uFromP, fmtP, fixU, r9v, chipStyle, chipActive, useElementWidth } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   La norma dual como recta de apoyo.
@@ -37,7 +39,9 @@ const PRESETS: { label: string; p: number }[] = [
   { label: 'p = ∞', p: Infinity },
 ];
 
-export default function DualNormSupport() {
+export default function DualNormSupport({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [u, setU] = useState(uFromP(1));
   const [y, setY] = useState<Vec2>(Y0);
   const [x, setX] = useState<Vec2>(X0);
@@ -97,18 +101,19 @@ export default function DualNormSupport() {
   };
 
   let explain: string;
-  if (Math.abs(p - 1) < 1e-9) explain = 'Con $p = 1$ la bola es un rombo y el contacto es un vértice $\\pm\\vb{e}_k$: $\\norm{\\vb{y}}_* = \\max_i \\abs{y_i} = \\norm{\\vb{y}}_\\infty$.';
-  else if (!Number.isFinite(p)) explain = 'Con $p = \\infty$ la bola es un cuadrado y el contacto es la esquina $\\sgn(\\vb{y})$: $\\norm{\\vb{y}}_* = \\sum_i \\abs{y_i} = \\norm{\\vb{y}}_1$.';
-  else if (Math.abs(p - 2) < 1e-9) explain = 'Con $p = 2$ el contacto es $\\vb{y}/\\norm{\\vb{y}}_2$ y $\\norm{\\vb{y}}_* = \\norm{\\vb{y}}_2$: la norma euclídea es su propia dual.';
-  else explain = `Con $p = ${num(p, 2)}$ el contacto es $x_i \\propto \\sgn(y_i)\\abs{y_i}^{q-1}$ y $\\norm{\\vb{y}}_* = \\norm{\\vb{y}}_q$ con $q = ${num(q, 2)}$.`;
+  if (Math.abs(p - 1) < 1e-9) explain = english ? 'With $p = 1$ the ball is a diamond and contact is a vertex $\\pm\\vb{e}_k$: $\\norm{\\vb{y}}_* = \\max_i \\abs{y_i} = \\norm{\\vb{y}}_\\infty$.' : 'Con $p = 1$ la bola es un rombo y el contacto es un vértice $\\pm\\vb{e}_k$: $\\norm{\\vb{y}}_* = \\max_i \\abs{y_i} = \\norm{\\vb{y}}_\\infty$.';
+  else if (!Number.isFinite(p)) explain = english ? 'With $p = \\infty$ the ball is a square and contact is the corner $\\sgn(\\vb{y})$: $\\norm{\\vb{y}}_* = \\sum_i \\abs{y_i} = \\norm{\\vb{y}}_1$.' : 'Con $p = \\infty$ la bola es un cuadrado y el contacto es la esquina $\\sgn(\\vb{y})$: $\\norm{\\vb{y}}_* = \\sum_i \\abs{y_i} = \\norm{\\vb{y}}_1$.';
+  else if (Math.abs(p - 2) < 1e-9) explain = english ? 'With $p = 2$ contact is $\\vb{y}/\\norm{\\vb{y}}_2$ and $\\norm{\\vb{y}}_* = \\norm{\\vb{y}}_2$: the Euclidean norm is its own dual.' : 'Con $p = 2$ el contacto es $\\vb{y}/\\norm{\\vb{y}}_2$ y $\\norm{\\vb{y}}_* = \\norm{\\vb{y}}_2$: la norma euclídea es su propia dual.';
+  else explain = english ? `With $p = ${num(p, 2)}$ contact is $x_i \\propto \\sgn(y_i)\\abs{y_i}^{q-1}$ and $\\norm{\\vb{y}}_* = \\norm{\\vb{y}}_q$ with $q = ${num(q, 2)}$.` : `Con $p = ${num(p, 2)}$ el contacto es $x_i \\propto \\sgn(y_i)\\abs{y_i}^{q-1}$ y $\\norm{\\vb{y}}_* = \\norm{\\vb{y}}_q$ con $q = ${num(q, 2)}$.`;
 
   return (
     <Widget
-      hint="Arrastra $\vb{y}$ y cambia $p$. La recta magenta es la última recta perpendicular a $\vb{y}$ que toca la bola."
+      locale={locale}
+      hint={english ? 'Drag $\\vb{y}$ and change $p$. The magenta line is the last line perpendicular to $\\vb{y}$ that touches the ball.' : 'Arrastra $\\vb{y}$ y cambia $p$. La recta magenta es la última recta perpendicular a $\\vb{y}$ que toca la bola.'}
       onReset={reset}
       controls={
         <>
-          <Slider label="Exponente $p$" value={u} min={1} max={2} step={0.0025} onChange={setU} format={() => fmtP(p)} color={C.ball} />
+          <Slider label={english ? 'Exponent $p$' : 'Exponente $p$'} value={u} min={1} max={2} step={0.0025} onChange={setU} format={() => fmtP(p)} color={C.ball} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {PRESETS.map((pr) => {
               const active = Number.isFinite(pr.p) ? Math.abs(p - pr.p) < 1e-6 : !Number.isFinite(p);
@@ -119,16 +124,16 @@ export default function DualNormSupport() {
               );
             })}
           </div>
-          <Toggle label="Bola dual que pasa por $\vb{y}$" checked={showDual} onChange={setShowDual} color={C.y} />
-          <Toggle label="Comprobar Hölder con un $\vb{x}$" checked={showX} onChange={setShowX} color={C.x} />
+          <Toggle label={english ? 'Dual ball through $\\vb{y}$' : 'Bola dual que pasa por $\\vb{y}$'} checked={showDual} onChange={setShowDual} color={C.y} />
+          <Toggle label={english ? 'Check Hölder with a $\\vb{x}$' : 'Comprobar Hölder con un $\\vb{x}$'} checked={showX} onChange={setShowX} color={C.x} />
         </>
       }
       readouts={
         <>
-          <Readout label="Exponente dual $q$" value={fmtP(q)} />
-          <Readout label="$\norm{\vb{y}}_q$ (fórmula)" value={fixU(dualVal, 3)} color={C.result} emphasis />
-          <Readout label="$\max\, \vb{y}\T\vb{x}$ en la bola (numérico)" value={fixU(numMax, 3)} />
-          <Readout label="Maximizador $\vb{x}^*$" value={edge ? 'un lado entero' : `(${fixU(xs[0], 2)}, ${fixU(xs[1], 2)})`} />
+          <Readout label={english ? 'Dual exponent $q$' : 'Exponente dual $q$'} value={fmtP(q)} />
+          <Readout label={english ? '$\\norm{\\vb{y}}_q$ (formula)' : '$\\norm{\\vb{y}}_q$ (fórmula)'} value={fixU(dualVal, 3)} color={C.result} emphasis />
+          <Readout label={english ? '$\\max\\, \\vb{y}\\T\\vb{x}$ on the ball (numerical)' : '$\\max\\, \\vb{y}\\T\\vb{x}$ en la bola (numérico)'} value={fixU(numMax, 3)} />
+          <Readout label={english ? 'Maximizer $\\vb{x}^*$' : 'Maximizador $\\vb{x}^*$'} value={edge ? (english ? 'an entire side' : 'un lado entero') : `(${fixU(xs[0], 2)}, ${fixU(xs[1], 2)})`} />
           {showX && (
             <>
               <Readout label="$\vb{y}\T\vb{x}$" value={fixU(yx, 3)} color={C.x} />
@@ -144,17 +149,17 @@ export default function DualNormSupport() {
       <div style={{ padding: '0 2px 8px' }}>
         <Legend
           items={[
-            { label: `bola unidad de $\\ell_{${Number.isFinite(p) ? num(p, 2) : '\\infty'}}$`, color: C.ball, kind: 'area' },
+            { label: `${english ? 'unit ball of' : 'bola unidad de'} $\\ell_{${Number.isFinite(p) ? num(p, 2) : '\\infty'}}$`, color: C.ball, kind: 'area' },
             { label: '$\\vb{y}$', color: C.y, kind: 'arrow' },
-            { label: 'recta de apoyo $\\vb{y}\\T\\vb{x} = \\norm{\\vb{y}}_*$', color: C.result, kind: 'line' },
-            { label: 'la opuesta, $\\vb{y}\\T\\vb{x} = -\\norm{\\vb{y}}_*$', color: 'var(--ink-3)', kind: 'dash' as const },
-            ...(showDual ? [{ label: `bola de $\\ell_{${Number.isFinite(q) ? num(q, 2) : '\\infty'}}$ que pasa por $\\vb{y}$`, color: C.y, kind: 'dash' as const }] : []),
-            ...(showX ? [{ label: '$\\vb{x}$ de prueba', color: C.x, kind: 'arrow' as const }] : []),
+            { label: english ? 'support line $\\vb{y}\\T\\vb{x} = \\norm{\\vb{y}}_*$' : 'recta de apoyo $\\vb{y}\\T\\vb{x} = \\norm{\\vb{y}}_*$', color: C.result, kind: 'line' },
+            { label: english ? 'opposite line, $\\vb{y}\\T\\vb{x} = -\\norm{\\vb{y}}_*$' : 'la opuesta, $\\vb{y}\\T\\vb{x} = -\\norm{\\vb{y}}_*$', color: 'var(--ink-3)', kind: 'dash' as const },
+            ...(showDual ? [{ label: `${english ? 'ball of' : 'bola de'} $\\ell_{${Number.isFinite(q) ? num(q, 2) : '\\infty'}}$ ${english ? 'through' : 'que pasa por'} $\\vb{y}$`, color: C.y, kind: 'dash' as const }] : []),
+            ...(showX ? [{ label: english ? 'test $\\vb{x}$' : '$\\vb{x}$ de prueba', color: C.x, kind: 'arrow' as const }] : []),
           ]}
         />
       </div>
       <div ref={plotRef}>
-      <Plot x={[-2.4, 2.4]} y={[-1.7, 1.7]} grid="major" xStep={1} yStep={1} ariaLabel="Bola unidad de l p, el vector y y la recta de apoyo perpendicular a y">
+      <Plot x={[-2.4, 2.4]} y={[-1.7, 1.7]} grid="major" xStep={1} yStep={1} ariaLabel={english ? 'Unit l p ball, vector y, and support line perpendicular to y' : 'Bola unidad de l p, el vector y y la recta de apoyo perpendicular a y'}>
         <Polygon points={ball} fill={C.ball} fillOpacity={0.13} stroke={C.ball} width={2} />
         {showDual && ny > 1e-9 && <Curve points={lpSphere(q, dualVal)} color={C.y} width={1.5} dashed opacity={0.85} />}
         {ny > 1e-9 && (
@@ -167,7 +172,7 @@ export default function DualNormSupport() {
         {edge && <Segment from={edge[0]} to={edge[1]} color={C.result} width={6} opacity={0.6} />}
         {ny > 1e-9 && <Segment from={[0, 0]} to={xs} color={C.result} width={1.25} dashed />}
         {ny > 1e-9 && <PointMark at={xs} r={6} color={C.result} label="\vb{x}^*" labelOffset={xsLabelOff} />}
-        {showX && <DraggableVector value={x} onChange={setX} color={C.x} label="\vb{x}" snap={0.05} name="vector x de prueba" />}
+        {showX && <DraggableVector value={x} onChange={setX} color={C.x} label="\vb{x}" snap={0.05} name={english ? 'test vector x' : 'vector x de prueba'} />}
         <DraggableVector value={y} onChange={setY} color={C.y} label="\vb{y}" snap={0.05} name="vector y" />
       </Plot>
       </div>

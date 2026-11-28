@@ -41,7 +41,8 @@ function stat(theta: number) {
   return s;
 }
 
-export default function BarnesHut() {
+export default function BarnesHut({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [theta, setTheta] = useState(0.5);
   const [sel, setSel] = useState(40);
@@ -87,22 +88,22 @@ export default function BarnesHut() {
         setTheta(0.5);
         setSel(40);
       }}
-      hint="Pulsa un punto. Las cajas son las celdas del cuadrárbol que sustituyen a todos sus puntos por su centro de masa; los puntos sueltos que se suman uno a uno se ven en naranja."
-      controls={<Slider label="Umbral $\theta$ (0 = exacto)" value={theta} min={0} max={1.5} step={0.05} onChange={setTheta} format={(v) => num(v, 2)} />}
+      hint={en ? "Click a point. Boxes are quadtree cells replacing their points by their center of mass; points summed individually are orange." : "Pulsa un punto. Las cajas son las celdas del cuadrárbol que sustituyen a todos sus puntos por su centro de masa; los puntos sueltos que se suman uno a uno se ven en naranja."}
+      controls={<Slider label={en ? "Threshold $\\theta$ (0 = exact)" : "Umbral $\\theta$ (0 = exacto)"} value={theta} min={0} max={1.5} step={0.05} onChange={setTheta} format={(v) => num(v, 2)} />}
       readouts={
         <>
-          <Readout label="Interacciones del punto elegido" value={`${q.count} de ${N - 1}`} emphasis />
-          <Readout label="Error relativo de su fuerza repulsiva" value={pct(errSel, 2)} />
-          <Readout label="Interacciones medias (250 puntos)" value={num(all.cnt, 1)} />
-          <Readout label="Error relativo medio" value={pct(all.err, 2)} />
+          <Readout label={en ? "Interactions for selected point" : "Interacciones del punto elegido"} value={`${q.count} ${en ? "of" : "de"} ${N - 1}`} emphasis />
+          <Readout label={en ? "Relative error of its repulsive force" : "Error relativo de su fuerza repulsiva"} value={pct(errSel, 2)} />
+          <Readout label={en ? "Mean interactions (250 points)" : "Interacciones medias (250 puntos)"} value={num(all.cnt, 1)} />
+          <Readout label={en ? "Mean relative error" : "Error relativo medio"} value={pct(all.err, 2)} />
         </>
       }
       layout="bottom"
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: two ? `${pw}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: 12 }}>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Celdas usadas para el punto elegido" />
-          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label="Cuadrárbol de Barnes-Hut sobre la incrustación de 250 dígitos" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "Cells used for the selected point" : "Celdas usadas para el punto elegido"} />
+          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label={en ? "Barnes–Hut quadtree on the 250-digit embedding" : "Cuadrárbol de Barnes-Hut sobre la incrustación de 250 dígitos"} style={{ display: 'block', maxWidth: '100%' }}>
             <rect x={0.5} y={0.5} width={pw - 1} height={ph - 1} fill="none" stroke="var(--viz-grid)" />
             {q.cells.map((c, i) =>
               c.kids !== null || c.n > 1 ? (
@@ -117,8 +118,8 @@ export default function BarnesHut() {
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Interacciones por punto frente a $\theta$" />
-          <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label="Interacciones medias por punto según theta" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "Interactions per point versus $\\theta$" : "Interacciones por punto frente a $\\theta$"} />
+          <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label={en ? "Mean interactions per point versus theta" : "Interacciones medias por punto según theta"} style={{ display: 'block', maxWidth: '100%' }}>
             {[0, 100, 200].map((v) => (
               <g key={v}>
                 <line x1={mL} x2={cw - 8} y1={cy1(v)} y2={cy1(v)} stroke="var(--viz-grid)" />
@@ -131,8 +132,8 @@ export default function BarnesHut() {
             <path d={path((c) => cy1(c.cnt))} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
             <circle cx={cx(theta)} cy={cy1(all.cnt)} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.4} />
           </svg>
-          <PanelTitle text="Error relativo medio de la fuerza repulsiva frente a $\theta$" />
-          <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label="Error medio según theta" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "Mean relative repulsive-force error versus $\\theta$" : "Error relativo medio de la fuerza repulsiva frente a $\\theta$"} />
+          <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label={en ? "Mean error versus theta" : "Error medio según theta"} style={{ display: 'block', maxWidth: '100%' }}>
             {eT.map((t) => (
               <g key={t.v}>
                 <line x1={mL} x2={cw - 8} y1={cy2(t.v)} y2={cy2(t.v)} stroke="var(--viz-grid)" />
@@ -149,8 +150,8 @@ export default function BarnesHut() {
       </div>
       <Legend
         items={[
-          { label: 'celda resumida por su centro de masa', color: 'var(--viz-5)', kind: 'area' },
-          { label: 'punto sumado individualmente', color: 'var(--viz-2)', kind: 'dot' },
+          { label: (en ? 'cell summarized by its center of mass' : 'celda resumida por su centro de masa'), color: 'var(--viz-5)', kind: 'area' },
+          { label: (en ? 'point summed individually' : 'punto sumado individualmente'), color: 'var(--viz-2)', kind: 'dot' },
         ]}
       />
     </Widget>

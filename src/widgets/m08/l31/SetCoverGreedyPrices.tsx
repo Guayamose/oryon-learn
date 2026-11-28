@@ -20,7 +20,8 @@ function build(p: Preset, k: number, seed: number): SCInstance {
   return sensorInstance(5, false);
 }
 
-export default function SetCoverGreedyPrices() {
+export default function SetCoverGreedyPrices({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('sensores');
   const [k, setK] = useState(4);
   const [seed, setSeed] = useState(1);
@@ -160,54 +161,55 @@ export default function SetCoverGreedyPrices() {
 
   const explain = (() => {
     if (s === 0)
-      return `Nada está cubierto. Junto a cada conjunto aparece su coste por elemento nuevo (coste dividido por los elementos que aún no cubre). El voraz elige el menor: ${nextSet ? `el conjunto ${nextSet.label}, con ${num(f.ratio[f.next as number])}` : ''}. Su coste se repartirá a partes iguales entre los elementos que cubra por primera vez: ese reparto es el precio de cada elemento.`;
+      return en ? `Nothing is covered. Each set shows its cost per newly covered element (cost divided by elements not yet covered). Greedy chooses the lowest: ${nextSet ? `set ${nextSet.label}, with ${num(f.ratio[f.next as number])}` : ''}. Its cost is shared equally among elements it covers for the first time: that share is each element’s price.` : `Nada está cubierto. Junto a cada conjunto aparece su coste por elemento nuevo (coste dividido por los elementos que aún no cubre). El voraz elige el menor: ${nextSet ? `el conjunto ${nextSet.label}, con ${num(f.ratio[f.next as number])}` : ''}. Su coste se repartirá a partes iguales entre los elementos que cubra por primera vez: ese reparto es el precio de cada elemento.`;
     if (f.next === null)
-      return `Todo cubierto con ${f.chosen.length} conjuntos y coste ${num(f.cost)}, que es exactamente la suma de los $${n}$ precios. El óptimo cuesta ${num(opt.cost)} (conjuntos ${opt.sets.map((i) => inst.sets[i].label).join(', ')}, con «Mostrar óptimo»). El cociente es ${(f.cost / opt.cost).toFixed(2)}, por debajo de $H_{${n}} = ${Hn.toFixed(2)}$. ${preset === 'mala' ? 'Esta familia hace que el voraz prefiera los bloques a las dos filas: con $k$ bloques paga $k$ frente a un óptimo de 2.' : ''}`;
+      return en ? `All covered with ${f.chosen.length} sets at cost ${num(f.cost)}, exactly the sum of the $${n}$ prices. The optimum costs ${num(opt.cost)} (sets ${opt.sets.map((i) => inst.sets[i].label).join(', ')}, with “Show optimum”). The ratio is ${(f.cost / opt.cost).toFixed(2)}, below $H_{${n}} = ${Hn.toFixed(2)}$. ${preset === 'mala' ? 'This family makes greedy prefer blocks to the two rows: with $k$ blocks it pays $k$ versus an optimum of 2.' : ''}` : `Todo cubierto con ${f.chosen.length} conjuntos y coste ${num(f.cost)}, que es exactamente la suma de los $${n}$ precios. El óptimo cuesta ${num(opt.cost)} (conjuntos ${opt.sets.map((i) => inst.sets[i].label).join(', ')}, con «Mostrar óptimo»). El cociente es ${(f.cost / opt.cost).toFixed(2)}, por debajo de $H_{${n}} = ${Hn.toFixed(2)}$. ${preset === 'mala' ? 'Esta familia hace que el voraz prefiera los bloques a las dos filas: con $k$ bloques paga $k$ frente a un óptimo de 2.' : ''}`;
     const pr = f.prices[f.prices.length - 1];
-    return `Paso ${s}: se eligió ${justPicked?.label} (coste ${num(justPicked?.cost ?? 0)}) y cubrió ${f.fresh.length} elementos nuevos, a precio ${num(pr)} cada uno (anillo negro). Quedan ${n - f.order.length} sin cubrir, y el óptimo los cubre todos por como mucho ${num(opt.cost)}, así que algún conjunto cuesta como mucho ${num(opt.cost / (n - f.order.length))} por elemento: el siguiente precio no puede pasar de ahí. El voraz elige ${nextSet?.label} con ${num(f.ratio[f.next as number])}.`;
+    return en ? `Step ${s}: chose ${justPicked?.label} (cost ${num(justPicked?.cost ?? 0)}) and covered ${f.fresh.length} new elements at price ${num(pr)} each (black ring). There are ${n - f.order.length} uncovered, and the optimum covers them all for at most ${num(opt.cost)}, so some set costs at most ${num(opt.cost / (n - f.order.length))} per element: the next price cannot exceed that. Greedy chooses ${nextSet?.label} at ${num(f.ratio[f.next as number])}.` : `Paso ${s}: se eligió ${justPicked?.label} (coste ${num(justPicked?.cost ?? 0)}) y cubrió ${f.fresh.length} elementos nuevos, a precio ${num(pr)} cada uno (anillo negro). Quedan ${n - f.order.length} sin cubrir, y el óptimo los cubre todos por como mucho ${num(opt.cost)}, así que algún conjunto cuesta como mucho ${num(opt.cost / (n - f.order.length))} por elemento: el siguiente precio no puede pasar de ahí. El voraz elige ${nextSet?.label} con ${num(f.ratio[f.next as number])}.`;
   })();
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Avanza paso a paso. Cada barra de abajo es el precio de un elemento y la línea discontinua es la cota que usa la demostración. Prueba «Instancia mala» y sube $k$."
+      hint={en ? "Advance step by step. Each bar below is an element’s price and the dashed line is the bound used in the proof. Try “Bad instance” and increase $k$." : "Avanza paso a paso. Cada barra de abajo es el precio de un elemento y la línea discontinua es la cota que usa la demostración. Prueba «Instancia mala» y sube $k$."}
       controls={
         <>
           <Segmented<Preset>
-            label="Instancia"
+            label={en ? "Instance" : "Instancia"}
             value={preset}
             onChange={(p) => load(p, k, p === 'azar' ? seed + 1 : seed)}
             options={[
-              { value: 'sensores', label: 'Sensores' },
-              { value: 'costes', label: 'Con costes' },
-              { value: 'mala', label: 'Instancia mala' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'sensores', label: en ? 'Sensors' : 'Sensores' },
+              { value: 'costes', label: en ? 'With costs' : 'Con costes' },
+              { value: 'mala', label: en ? 'Bad instance' : 'Instancia mala' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          {preset === 'mala' && <Slider label="Bloques $k$" value={k} min={2} max={5} step={1} onChange={(v) => load('mala', v)} format={(v) => String(v)} />}
-          {preset === 'azar' && <Button onClick={() => load('azar', k, seed + 1)}>Otra instancia</Button>}
-          <Toggle label="Mostrar óptimo" checked={showOpt} onChange={setShowOpt} color="var(--ink-2)" />
+          {preset === 'mala' && <Slider label={en ? "Blocks $k$" : "Bloques $k$"} value={k} min={2} max={5} step={1} onChange={(v) => load('mala', v)} format={(v) => String(v)} />}
+          {preset === 'azar' && <Button onClick={() => load('azar', k, seed + 1)}>{en ? 'Another instance' : 'Otra instancia'}</Button>}
+          <Toggle label={en ? "Show optimum" : "Mostrar óptimo"} checked={showOpt} onChange={setShowOpt} color="var(--ink-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Coste del voraz" value={num(f.cost)} emphasis color={VIZ(1)} />
-          <Readout label="Óptimo" value={num(opt.cost)} color={VIZ(3)} />
-          <Readout label="Cociente final" value={(last.cost / opt.cost).toFixed(2)} />
-          <Readout label="$H_n$ con $n$ elementos" value={`${Hn.toFixed(2)} (n = ${n})`} />
-          <Readout label="Mayor precio / cota" value={f.prices.length ? maxRatio.toFixed(2) : '·'} color={maxRatio > 1 + 1e-9 ? VIZ(8) : undefined} />
+          <Readout label={en ? "Greedy cost" : "Coste del voraz"} value={num(f.cost)} emphasis color={VIZ(1)} />
+          <Readout label={en ? "Optimum" : "Óptimo"} value={num(opt.cost)} color={VIZ(3)} />
+          <Readout label={en ? "Final ratio" : "Cociente final"} value={(last.cost / opt.cost).toFixed(2)} />
+          <Readout label={en ? "$H_n$ for $n$ elements" : "$H_n$ con $n$ elementos"} value={`${Hn.toFixed(2)} (n = ${n})`} />
+          <Readout label={en ? "Maximum price / bound" : "Mayor precio / cota"} value={f.prices.length ? maxRatio.toFixed(2) : '·'} color={maxRatio > 1 + 1e-9 ? VIZ(8) : undefined} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Universo de puntos y conjuntos candidatos, con los elegidos por el voraz coloreados" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Universe of points and candidate sets, with greedy-selected sets colored" : "Universo de puntos y conjuntos candidatos, con los elegidos por el voraz coloreados"} style={{ display: 'block', maxWidth: '100%' }}>
           {shapes}
           {dots}
           {tags}
         </svg>
-        <svg width={W} height={bh} role="img" aria-label="Precio de cada elemento en el orden de cobertura y cota OPT dividido por los elementos restantes" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+        <svg width={W} height={bh} role="img" aria-label={en ? "Price of each element in coverage order and OPT divided by remaining elements" : "Precio de cada elemento en el orden de cobertura y cota OPT dividido por los elementos restantes"} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
           <text x={ml} y={11} style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            precio de cada elemento, en el orden en que se cubre
+            {en ? 'price of each element, in order of coverage' : 'precio de cada elemento, en el orden en que se cubre'}
           </text>
           <line x1={ml} x2={W - mr} y1={mt + ph} y2={mt + ph} stroke="var(--ink-3)" strokeWidth={1} />
           <line x1={ml} x2={ml} y1={mt} y2={mt + ph} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -215,19 +217,19 @@ export default function SetCoverGreedyPrices() {
           <text x={ml - 5} y={yv(opt.cost)} textAnchor="end" dominantBaseline="central" style={{ font: '10px var(--font-sans)', fill: 'var(--ink-3)' }}>{num(opt.cost)}</text>
           {bars}
           <polyline points={boundPts} fill="none" stroke="var(--ink)" strokeWidth={1.6} strokeDasharray="5 3" />
-          <text x={ml} y={bh - 6} style={{ font: '10px var(--font-sans)', fill: 'var(--ink-3)' }}>1.º</text>
-          <text x={W - mr} y={bh - 6} textAnchor="end" style={{ font: '10px var(--font-sans)', fill: 'var(--ink-3)' }}>{n}.º elemento cubierto</text>
+          <text x={ml} y={bh - 6} style={{ font: '10px var(--font-sans)', fill: 'var(--ink-3)' }}>{en ? '1st' : '1.º'}</text>
+          <text x={W - mr} y={bh - 6} textAnchor="end" style={{ font: '10px var(--font-sans)', fill: 'var(--ink-3)' }}>{en ? `covered element ${n}` : `${n}.º elemento cubierto`}</text>
         </svg>
         <Legend
           items={[
-            { label: 'conjunto elegido (un color por paso)', color: VIZ(1), kind: 'line' },
-            { label: 'próxima elección', color: 'var(--ink)', kind: 'dash' },
-            { label: 'cota $\\mathrm{OPT}/(n - k + 1)$', color: 'var(--ink)', kind: 'dash' },
-            { label: unit ? 'etiqueta: letra y 1 / nuevos' : 'etiqueta: letra y coste / nuevos', color: 'var(--ink-3)', kind: 'dot' },
+            { label: en ? 'chosen set (one color per step)' : 'conjunto elegido (un color por paso)', color: VIZ(1), kind: 'line' },
+            { label: en ? 'next choice' : 'próxima elección', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'bound $\\mathrm{OPT}/(n - k + 1)$' : 'cota $\\mathrm{OPT}/(n - k + 1)$', color: 'var(--ink)', kind: 'dash' },
+            { label: unit ? (en ? 'label: letter and 1 / new' : 'etiqueta: letra y 1 / nuevos') : (en ? 'label: letter and cost / new' : 'etiqueta: letra y coste / nuevos'), color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }}>
-          <Player stepper={stepper} label={(q) => (q === 0 ? 'inicio' : q === frames.length - 1 ? 'fin' : `paso ${q}`)} />
+          <Player locale={locale} stepper={stepper} label={(q) => (q === 0 ? (en ? 'start' : 'inicio') : q === frames.length - 1 ? (en ? 'end' : 'fin') : `${en ? 'step' : 'paso'} ${q}`)} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '6.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={explain} />

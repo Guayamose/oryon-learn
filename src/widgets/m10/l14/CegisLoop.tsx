@@ -51,7 +51,8 @@ const PRESETS: [string, number, number][] = [
   ['(−2³¹, 1)', -2147483648, 1],
 ];
 
-export default function CegisLoop() {
+export default function CegisLoop({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [sk, setSk] = useState<SketchKey>('corto');
   const [start, setStart] = useState<Start>('0,0');
@@ -76,18 +77,18 @@ export default function CegisLoop() {
 
   let text: string;
   let tone: 'info' | 'good' | 'warn';
-  const enEj = examples.length === 1 ? 'en el único ejemplo' : `en los ${examples.length} ejemplos`;
+  const enEj = examples.length === 1 ? (en ? 'on the single example' : 'en el único ejemplo') : (en ? `on all ${examples.length} examples` : `en los ${examples.length} ejemplos`);
   if (st.cand === null) {
     tone = 'warn';
-    text = `Vuelta ${i + 1}: el solver de síntesis responde unsat. Ningún programa del sketch acierta ${enEj}, así que ninguno es correcto: el sketch es irrealizable en 32 bits.`;
+    text = en ? `Round ${i + 1}: the synthesis solver returns unsat. No program in the sketch works ${enEj}, so none is correct: the sketch is unrealizable in 32 bits.` : `Vuelta ${i + 1}: el solver de síntesis responde unsat. Ningún programa del sketch acierta ${enEj}, así que ninguno es correcto: el sketch es irrealizable en 32 bits.`;
   } else if (st.cex === null) {
     tone = 'good';
-    text = `Vuelta ${i + 1}: el verificador no encuentra contraejemplo. El candidato es correcto para las 2⁶⁴ entradas, aunque solo se ha probado ${enEj}.`;
+    text = en ? `Round ${i + 1}: the verifier finds no counterexample. The candidate is correct for all 2⁶⁴ inputs, although it was tested ${enEj}.` : `Vuelta ${i + 1}: el verificador no encuentra contraejemplo. El candidato es correcto para las 2⁶⁴ entradas, aunque solo se ha probado ${enEj}.`;
   } else {
     tone = 'info';
     const [x, y] = st.cex;
     const got = runSketch(sk, st.cand, x, y);
-    text = `Vuelta ${i + 1}: el candidato acierta ${enEj}, pero el verificador encuentra x = ${fmtI(x)}, y = ${fmtI(y)}: devuelve ${fmtI(got)} en lugar de ${fmtI(max32(x, y))}. El contraejemplo pasa a ser un ejemplo más.`;
+    text = en ? `Round ${i + 1}: the candidate works ${enEj}, but the verifier finds x = ${fmtI(x)}, y = ${fmtI(y)}: it returns ${fmtI(got)} instead of ${fmtI(max32(x, y))}. The counterexample becomes another example.` : `Vuelta ${i + 1}: el candidato acierta ${enEj}, pero el verificador encuentra x = ${fmtI(x)}, y = ${fmtI(y)}: devuelve ${fmtI(got)} en lugar de ${fmtI(max32(x, y))}. El contraejemplo pasa a ser un ejemplo más.`;
   }
 
   const candOut = st.cand ? runSketch(sk, st.cand, tx | 0, ty | 0) : null;
@@ -111,18 +112,19 @@ export default function CegisLoop() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce las vueltas. Cambia de sketch y de ejemplo inicial, y prueba el candidato de cada vuelta con tus propias entradas."
+      hint={en ? 'Replay the rounds. Change the sketch and initial example, then try each candidate with your own inputs.' : 'Reproduce las vueltas. Cambia de sketch y de ejemplo inicial, y prueba el candidato de cada vuelta con tus propias entradas.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `vuelta ${Math.min(s, trace.length - 1) + 1} / ${trace.length}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'round' : 'vuelta'} ${Math.min(s, trace.length - 1) + 1} / ${trace.length}`} />
           <Segmented
             label="Sketch"
             value={sk}
             options={[
-              { value: 'corto', label: 'corto (3 huecos)' },
-              { value: 'completo', label: 'completo (5 huecos)' },
+              { value: 'corto', label: en ? 'short (3 holes)' : 'corto (3 huecos)' },
+              { value: 'completo', label: en ? 'complete (5 holes)' : 'completo (5 huecos)' },
             ]}
             onChange={(v) => {
               setSk(v);
@@ -130,7 +132,7 @@ export default function CegisLoop() {
             }}
           />
           <Select
-            label="Ejemplo inicial (x, y)"
+            label={en ? 'Initial example (x, y)' : 'Ejemplo inicial (x, y)'}
             value={start}
             options={STARTS.map((s) => ({ value: s, label: `(${s.split(',').map((t) => fmtI(Number(t))).join(', ')})` }))}
             onChange={(v) => {
@@ -142,9 +144,9 @@ export default function CegisLoop() {
       }
       readouts={
         <>
-          <Readout label="Ejemplos" value={`${examples.length}`} emphasis />
-          <Readout label="Candidatos compatibles con los ejemplos" value={`${cons.consistent} de ${cons.total}`} color={HOLE} />
-          <Readout label="Resultado del bucle" value={finalOk ? `programa correcto en ${trace.length} vueltas` : `sketch irrealizable (${trace.length} vueltas)`} />
+          <Readout label={en ? 'Examples' : 'Ejemplos'} value={`${examples.length}`} emphasis />
+          <Readout label={en ? 'Candidates consistent with examples' : 'Candidatos compatibles con los ejemplos'} value={`${cons.consistent} ${en ? 'of' : 'de'} ${cons.total}`} color={HOLE} />
+          <Readout label={en ? 'Loop result' : 'Resultado del bucle'} value={finalOk ? (en ? `correct program in ${trace.length} rounds` : `programa correcto en ${trace.length} vueltas`) : (en ? `unrealizable sketch (${trace.length} rounds)` : `sketch irrealizable (${trace.length} vueltas)`)} />
         </>
       }
     >
@@ -153,17 +155,17 @@ export default function CegisLoop() {
           <span style={{ color: 'var(--ink-3)' }}>sketch: </span>
           {programText(sk, null)}
           <br />
-          <span style={{ color: 'var(--ink-3)' }}>candidato: </span>
-          {st.cand ? programText(sk, st.cand) : <span style={{ color: CEX }}>ninguno</span>}
+          <span style={{ color: 'var(--ink-3)' }}>{en ? 'candidate: ' : 'candidato: '}</span>
+          {st.cand ? programText(sk, st.cand) : <span style={{ color: CEX }}>{en ? 'none' : 'ninguno'}</span>}
         </div>
         <Callout tone={tone}>{text}</Callout>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12, minWidth: 0 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>Ejemplos que ve el sintetizador</div>
+            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>{en ? 'Examples seen by the synthesizer' : 'Ejemplos que ve el sintetizador'}</div>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '1px 8px', font: '12px var(--font-mono)', color: 'var(--ink-2)' }}>
               <span style={{ color: 'var(--ink-3)' }}>x</span>
               <span style={{ color: 'var(--ink-3)' }}>y</span>
-              <span style={{ color: 'var(--ink-3)' }}>máx(x, y)</span>
+              <span style={{ color: 'var(--ink-3)' }}>{en ? 'max(x, y)' : 'máx(x, y)'}</span>
               {examples.map(([x, y], k) => (
                 <span key={k} style={{ display: 'contents' }}>
                   <span style={{ overflowWrap: 'anywhere' }}>{fmtI(x)}</span>
@@ -175,13 +177,13 @@ export default function CegisLoop() {
                 <span style={{ display: 'contents', color: CEX, fontWeight: 600 }}>
                   <span style={{ overflowWrap: 'anywhere' }}>{fmtI(st.cex[0])}</span>
                   <span style={{ overflowWrap: 'anywhere' }}>{fmtI(st.cex[1])}</span>
-                  <span>← contraejemplo</span>
+                  <span>← {en ? 'counterexample' : 'contraejemplo'}</span>
                 </span>
               )}
             </div>
           </div>
           <div style={{ minWidth: 0, display: 'grid', gap: 6, alignContent: 'start' }}>
-            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)' }}>Prueba el candidato con tus entradas</div>
+            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'Try the candidate with your inputs' : 'Prueba el candidato con tus entradas'}</div>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
               {numInput(tx, setTx, 'x')}
               {numInput(ty, setTy, 'y')}
@@ -201,11 +203,11 @@ export default function CegisLoop() {
             </div>
             <div style={{ font: '12.5px var(--font-mono)', color: 'var(--ink-2)' }}>
               {candOut === null ? (
-                'no hay candidato en esta vuelta'
+                en ? 'no candidate in this round' : 'no hay candidato en esta vuelta'
               ) : (
                 <>
-                  candidato: {fmtI(candOut)} · máx: {fmtI(want)}{' '}
-                  <span style={{ color: candOut === want ? OK : CEX, fontWeight: 700 }}>{candOut === want ? 'acierta' : 'falla'}</span>
+                  {en ? 'candidate' : 'candidato'}: {fmtI(candOut)} · {en ? 'max' : 'máx'}: {fmtI(want)}{' '}
+                  <span style={{ color: candOut === want ? OK : CEX, fontWeight: 700 }}>{candOut === want ? (en ? 'correct' : 'acierta') : (en ? 'incorrect' : 'falla')}</span>
                 </>
               )}
             </div>

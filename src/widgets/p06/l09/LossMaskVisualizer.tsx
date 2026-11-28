@@ -60,7 +60,8 @@ function counts(j: number, policy: Policy): boolean {
   return true;
 }
 
-export default function LossMaskVisualizer() {
+export default function LossMaskVisualizer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [docMask, setDocMask] = useState(true);
   const [reset, setReset] = useState(true);
   const [policy, setPolicy] = useState<Policy>('asistente');
@@ -101,30 +102,30 @@ export default function LossMaskVisualizer() {
   return (
     <Widget
       layout="bottom"
-      hint="Pulsa una fila de la matriz o un token para elegir la consulta. Desactiva la máscara de documento y mira las celdas rojas; cambia la política de pérdida y mira qué tokens pasan a ser objetivo."
+      hint={english ? 'Select a matrix row or token to choose the query. Disable the document mask and inspect the red cells; change the loss policy to see which tokens become targets.' : 'Pulsa una fila de la matriz o un token para elegir la consulta. Desactiva la máscara de documento y mira las celdas rojas; cambia la política de pérdida y mira qué tokens pasan a ser objetivo.'}
       onReset={() => { setDocMask(true); setReset(true); setPolicy('asistente'); setQ(DEFAULT_QUERY); }}
       controls={<>
-        <Toggle label="Máscara de documento" checked={docMask} onChange={setDocMask} />
-        <Toggle label="Reiniciar posiciones" checked={reset} onChange={setReset} />
-        <Segmented label="Objetivos de la pérdida" value={policy} onChange={setPolicy} options={[
-          { value: 'asistente', label: 'Asistente y cierre' },
-          { value: 'sin-cierre', label: 'Asistente sin cierre' },
-          { value: 'todo', label: 'Todos los tokens' },
+        <Toggle label={english ? 'Document mask' : 'Máscara de documento'} checked={docMask} onChange={setDocMask} />
+        <Toggle label={english ? 'Reset positions' : 'Reiniciar posiciones'} checked={reset} onChange={setReset} />
+        <Segmented label={english ? 'Loss targets' : 'Objetivos de la pérdida'} value={policy} onChange={setPolicy} options={[
+          { value: 'asistente', label: english ? 'Assistant and closing token' : 'Asistente y cierre' },
+          { value: 'sin-cierre', label: english ? 'Assistant without closing token' : 'Asistente sin cierre' },
+          { value: 'todo', label: english ? 'All tokens' : 'Todos los tokens' },
         ]} />
       </>}
       readouts={<>
-        <Readout label="Objetivos en la pérdida" value={`${stats.n} de ${T - 1} posiciones`} emphasis />
-        <Readout label="Objetivos fuera del asistente" value={String(stats.userTargets)} color={stats.userTargets ? 'var(--viz-8)' : undefined} />
-        <Readout label="Cierres ⟨end⟩ supervisados" value={`${stats.stops} de 4`} color={stats.stops ? undefined : 'var(--viz-8)'} />
-        <Readout label="Pares que cruzan conversaciones" value={String(stats.leaks)} color={stats.leaks ? 'var(--viz-8)' : undefined} />
-        <Readout label={`Consulta ${q}: «${TOKENS[q].text}»`} value={`${reset ? 'posición' : 'posición sin reiniciar'} ${pos(q)}, ve ${visible.filter(Boolean).length} claves`} />
-        <Readout label="Predice" value={next < 0 ? 'nada (fin de fila)' : `«${TOKENS[next].text}»: ${stats.targets[next] ? 'cuenta' : 'ignorado (-100)'}`} />
+        <Readout label={english ? 'Loss targets' : 'Objetivos en la pérdida'} value={english ? `${stats.n} of ${T - 1} positions` : `${stats.n} de ${T - 1} posiciones`} emphasis />
+        <Readout label={english ? 'Targets outside the assistant' : 'Objetivos fuera del asistente'} value={String(stats.userTargets)} color={stats.userTargets ? 'var(--viz-8)' : undefined} />
+        <Readout label={english ? 'Supervised ⟨end⟩ tokens' : 'Cierres ⟨end⟩ supervisados'} value={english ? `${stats.stops} of 4` : `${stats.stops} de 4`} color={stats.stops ? undefined : 'var(--viz-8)'} />
+        <Readout label={english ? 'Pairs crossing conversations' : 'Pares que cruzan conversaciones'} value={String(stats.leaks)} color={stats.leaks ? 'var(--viz-8)' : undefined} />
+        <Readout label={`${english ? 'Query' : 'Consulta'} ${q}: «${TOKENS[q].text}»`} value={english ? `${reset ? 'position' : 'position without reset'} ${pos(q)}, sees ${visible.filter(Boolean).length} keys` : `${reset ? 'posición' : 'posición sin reiniciar'} ${pos(q)}, ve ${visible.filter(Boolean).length} claves`} />
+        <Readout label={english ? 'Predicts' : 'Predice'} value={next < 0 ? (english ? 'nothing (end of row)' : 'nada (fin de fila)') : `«${TOKENS[next].text}»: ${stats.targets[next] ? (english ? 'counts' : 'cuenta') : (english ? 'ignored (-100)' : 'ignorado (-100)')}`} />
       </>}
     >
       <div ref={ref} style={{ minWidth: 0, width: '100%' }}>
-        <svg width={width} height={height} role="img" aria-label="Bandas de rol y de pérdida sobre la matriz de atención de la secuencia empaquetada" style={{ display: 'block', maxWidth: '100%' }}>
-          <text x={0} y={r2(cell * 0.8)} fontSize={9} fill="var(--viz-text)">rol</text>
-          <text x={0} y={r2(cell * 1.8 + 4)} fontSize={9} fill="var(--viz-text)">pérdida</text>
+        <svg width={width} height={height} role="img" aria-label={english ? 'Role and loss bands above the attention matrix of the packed sequence' : 'Bandas de rol y de pérdida sobre la matriz de atención de la secuencia empaquetada'} style={{ display: 'block', maxWidth: '100%' }}>
+          <text x={0} y={r2(cell * 0.8)} fontSize={9} fill="var(--viz-text)">{english ? 'role' : 'rol'}</text>
+          <text x={0} y={r2(cell * 1.8 + 4)} fontSize={9} fill="var(--viz-text)">{english ? 'loss' : 'pérdida'}</text>
           {TOKENS.map((t, j) => (
             <g key={`b${j}`}>
               <rect x={x(j) + 0.5} y={0.5} width={cell - 1} height={cell - 1} rx={1.5} fill={ROLE_COLOR[t.role]}
@@ -149,21 +150,21 @@ export default function LossMaskVisualizer() {
           <rect x={left} y={y(q)} width={cell * T} height={cell} fill="none" stroke="var(--ink)" strokeWidth={1.5} />
         </svg>
         <div style={{ fontSize: '0.75rem', color: 'var(--ink-3)', margin: '0.25rem 0 0.35rem' }}>
-          Matriz: cada fila es una consulta y cada columna una clave, por su índice en la fila empaquetada. Los ⟨pad⟩ de borde discontinuo son relleno: no son objetivo y solo se atienden entre sí.
+          {english ? 'Matrix: each row is a query and each column is a key, indexed within the packed row. Dashed ⟨pad⟩ tokens are padding: they are not targets and only attend to each other.' : 'Matriz: cada fila es una consulta y cada columna una clave, por su índice en la fila empaquetada. Los ⟨pad⟩ de borde discontinuo son relleno: no son objetivo y solo se atienden entre sí.'}
         </div>
         <Legend items={[
-          { label: 'usuario', color: 'var(--viz-2)', kind: 'area' },
-          { label: 'asistente', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'sistema', color: 'var(--viz-7)', kind: 'area' },
-          { label: 'plantilla', color: 'var(--ink-3)', kind: 'area' },
-          { label: 'objetivo que cuenta', color: 'var(--viz-6)', kind: 'area' },
-          { label: 'atención en la conversación', color: 'var(--viz-3)', kind: 'area' },
-          { label: 'atención a otra conversación', color: 'var(--viz-8)', kind: 'area' },
+          { label: english ? 'user' : 'usuario', color: 'var(--viz-2)', kind: 'area' },
+          { label: english ? 'assistant' : 'asistente', color: 'var(--viz-1)', kind: 'area' },
+          { label: english ? 'system' : 'sistema', color: 'var(--viz-7)', kind: 'area' },
+          { label: english ? 'template' : 'plantilla', color: 'var(--ink-3)', kind: 'area' },
+          { label: english ? 'counted target' : 'objetivo que cuenta', color: 'var(--viz-6)', kind: 'area' },
+          { label: english ? 'attention within conversation' : 'atención en la conversación', color: 'var(--viz-3)', kind: 'area' },
+          { label: english ? 'attention to another conversation' : 'atención a otra conversación', color: 'var(--viz-8)', kind: 'area' },
         ]} />
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginTop: '0.5rem' }}>
           {TOKENS.map((t, i) => (
             <button type="button" key={i} onClick={() => setQ(i)} aria-pressed={i === q}
-              title={`posición ${pos(i)}, conversación ${t.doc || 'relleno'}`}
+              title={english ? `position ${pos(i)}, conversation ${t.doc || 'padding'}` : `posición ${pos(i)}, conversación ${t.doc || 'relleno'}`}
               style={{
                 font: 'inherit', fontSize: '0.78rem', lineHeight: 1.2, color: 'var(--ink)', cursor: 'pointer',
                 padding: '0.15rem 0.35rem', borderRadius: '0.3rem', minWidth: 0,

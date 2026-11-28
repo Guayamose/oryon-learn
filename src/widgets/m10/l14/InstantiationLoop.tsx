@@ -27,12 +27,13 @@ function chainOrder(cl: QClass[]): number[] {
   return out;
 }
 
-export default function InstantiationLoop() {
+export default function InstantiationLoop({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [sc, setSc] = useState<Scenario>('abierta');
   const [mode, setMode] = useState<Mode>('ematch');
   const [pat, setPat] = useState<PatternKey>('len');
-  const states = useMemo(() => (mode === 'ematch' ? ematchTrace(sc, pat) : mbqiTrace(sc)), [sc, mode, pat]);
+  const states = useMemo(() => (mode === 'ematch' ? ematchTrace(sc, pat, locale) : mbqiTrace(sc, locale)), [sc, mode, pat, locale]);
   const stepper = useStepper(states.length, { interval: 900 });
   // Estado inicial: tres rondas del bucle con {len(x)} en la lista abierta, para que la cadena creciente se vea sin pulsar nada.
   useEffect(() => stepper.setStep(3), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -53,7 +54,7 @@ export default function InstantiationLoop() {
   };
 
   const tone = st.verdict === 'unsat' || st.verdict === 'sat' ? 'good' : st.verdict === 'bucle' || st.verdict === 'unknown' ? 'warn' : 'info';
-  const verdictText = { sigue: 'en curso', unsat: 'unsat', sat: 'sat', unknown: 'unknown (saturado)', bucle: 'unknown (bucle)' }[st.verdict];
+  const verdictText = (en ? { sigue: 'in progress', unsat: 'unsat', sat: 'sat', unknown: 'unknown (saturated)', bucle: 'unknown (loop)' } : { sigue: 'en curso', unsat: 'unsat', sat: 'sat', unknown: 'unknown (saturado)', bucle: 'unknown (bucle)' })[st.verdict];
 
   const chip = (color: string, strong: boolean): CSSProperties => ({
     font: `${strong ? 700 : 500} 11.5px var(--font-mono)`,
@@ -67,23 +68,24 @@ export default function InstantiationLoop() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Elige consulta, patrón y modo; reproduce las rondas. Compara el patrón {len(x)} con los demás en la lista abierta y después pasa a MBQI."
+      hint={en ? 'Choose a query, pattern and mode; replay the rounds. Compare {len(x)} with other patterns on the open list, then switch to MBQI.' : 'Elige consulta, patrón y modo; reproduce las rondas. Compara el patrón {len(x)} con los demás en la lista abierta y después pasa a MBQI.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `ronda ${states[Math.min(s, states.length - 1)].round}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'round' : 'ronda'} ${states[Math.min(s, states.length - 1)].round}`} />
           <Segmented
-            label="Consulta"
+            label={en ? 'Query' : 'Consulta'}
             value={sc}
             options={[
-              { value: 'abierta', label: 'lista abierta: len(b) > 5' },
-              { value: 'cerrada', label: 'lista de dos celdas: ¿len(a) = 2?' },
+              { value: 'abierta', label: en ? 'open list: len(b) > 5' : 'lista abierta: len(b) > 5' },
+              { value: 'cerrada', label: en ? 'two-cell list: len(a) = 2?' : 'lista de dos celdas: ¿len(a) = 2?' },
             ]}
             onChange={change(setSc)}
           />
           <Segmented
-            label="Instanciación"
+            label={en ? 'Instantiation' : 'Instanciación'}
             value={mode}
             options={[
               { value: 'ematch', label: 'E-matching' },
@@ -93,7 +95,7 @@ export default function InstantiationLoop() {
           />
           {mode === 'ematch' && (
             <Segmented
-              label="Patrón"
+              label={en ? 'Pattern' : 'Patrón'}
               value={pat}
               options={(Object.keys(PATTERN_TEX) as PatternKey[]).map((k) => ({ value: k, label: `$${PATTERN_TEX[k]}$` }))}
               onChange={change(setPat)}
@@ -103,9 +105,9 @@ export default function InstantiationLoop() {
       }
       readouts={
         <>
-          <Readout label="Instancias" value={`${instTotal}`} emphasis color={INST} />
-          <Readout label="Términos len(·)" value={`${lenTerms}`} />
-          <Readout label="Respuesta" value={verdictText} />
+          <Readout label={en ? 'Instances' : 'Instancias'} value={`${instTotal}`} emphasis color={INST} />
+          <Readout label={en ? 'len(·) terms' : 'Términos len(·)'} value={`${lenTerms}`} />
+          <Readout label={en ? 'Result' : 'Respuesta'} value={verdictText} />
         </>
       }
     >
@@ -140,7 +142,7 @@ export default function InstantiationLoop() {
                   <span style={{ font: `600 ${narrow ? 12 : 13}px var(--font-mono)`, color: c.isNil ? 'var(--ink-2)' : 'var(--ink)' }}>{c.label}</span>
                   {mode === 'mbqi' && mrow && <span style={{ font: '11.5px var(--font-mono)', color: 'var(--ink-2)' }}>len = {mrow.len ?? '?'}</span>}
                   <span style={{ font: '11px var(--font-sans)', color: instanced ? INST : failing ? FAIL : 'var(--ink-3)' }}>
-                    {c.isNil ? (st.skipped.includes(ci) ? 'x := nil, descartada' : 'guarda falsa') : c.inst !== null ? `instancia, ronda ${c.inst}` : isNew ? 'se instancia' : failing ? 'falla' : 'sin instanciar'}
+                    {c.isNil ? (st.skipped.includes(ci) ? (en ? 'x := nil, skipped' : 'x := nil, descartada') : (en ? 'false guard' : 'guarda falsa')) : c.inst !== null ? `${en ? 'instance, round' : 'instancia, ronda'} ${c.inst}` : isNew ? (en ? 'instantiating' : 'se instancia') : failing ? (en ? 'fails' : 'falla') : (en ? 'not instantiated' : 'sin instanciar')}
                   </span>
                 </div>
                 {arrow && <span style={{ font: '12px var(--font-mono)', color: 'var(--ink-3)' }}>{c.nextGen !== null && c.nextGen > 0 ? '→' : '→'}</span>}
@@ -151,14 +153,14 @@ export default function InstantiationLoop() {
         </div>
         <Legend
           items={[
-            { label: 'término de la consulta', color: GEN(0), kind: 'area' },
-            { label: 'término creado por una instancia (color por ronda)', color: GEN(1), kind: 'area' },
-            { label: 'clase ya instanciada', color: INST, kind: 'area' },
-            ...(mode === 'mbqi' ? [{ label: 'el axioma falla aquí en el modelo candidato', color: FAIL, kind: 'area' as const }] : []),
+            { label: en ? 'query term' : 'término de la consulta', color: GEN(0), kind: 'area' },
+            { label: en ? 'term created by an instance (color by round)' : 'término creado por una instancia (color por ronda)', color: GEN(1), kind: 'area' },
+            { label: en ? 'already instantiated class' : 'clase ya instanciada', color: INST, kind: 'area' },
+            ...(mode === 'mbqi' ? [{ label: en ? 'axiom fails here in candidate model' : 'el axioma falla aquí en el modelo candidato', color: FAIL, kind: 'area' as const }] : []),
           ]}
         />
         <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>
-          Cada caja es una clase de términos iguales (por ejemplo, next(next(a)) y nil son la misma); la flecha es next. {mode === 'mbqi' ? 'En MBQI, los valores que nada fija toman un valor por defecto: len el menor entero que cumple la consulta y next(c), si no aparece en ningún término, nil.' : 'Una instancia x := c añade los términos len(c), next(c) y len(next(c)).'}
+          {en ? 'Each box is a class of equal terms (for example, next(next(a)) and nil are the same); the arrow is next. ' : 'Cada caja es una clase de términos iguales (por ejemplo, next(next(a)) y nil son la misma); la flecha es next. '}{mode === 'mbqi' ? (en ? 'In MBQI, unconstrained values take defaults: len is the smallest integer satisfying the query and next(c) is nil if absent from every term.' : 'En MBQI, los valores que nada fija toman un valor por defecto: len el menor entero que cumple la consulta y next(c), si no aparece en ningún término, nil.') : (en ? 'Instance x := c adds terms len(c), next(c) and len(next(c)).' : 'Una instancia x := c añade los términos len(c), next(c) y len(next(c)).')}
         </div>
       </div>
     </Widget>

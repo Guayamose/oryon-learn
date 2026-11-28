@@ -47,6 +47,52 @@ const PRESETS: Record<string, Preset> = {
   error: { label: 'Error de forma', spec: 'ij,jk->ik', shapes: ['2, 3', '4, 2'], note: 'Corrige la forma de $B$ para que la $j$ mida lo mismo en los dos operandos.' },
   implicit: { label: 'Modo implícito (sin flecha)', spec: 'ba', shapes: ['2, 3'], note: 'Sin flecha, la salida son las letras que aparecen una vez **en orden alfabético**: ba se lee como ba->ab, una traspuesta. Una fuente clásica de sorpresas; escribe siempre la flecha.' },
 };
+const PRESETS_EN: Record<string, {label: string; note: string}> = {
+  "matmul": {
+    "label": "Matrix multiplication",
+    "note": "$R_{ik} = \\sum_j A_{ij}B_{jk}$: $j$ appears in both operands and not in the output, so it is summed. Each output cell is the dot product of a row of $A$ and a column of $B$."
+  },
+  "trace": {
+    "label": "Trace",
+    "note": "A letter repeated within one operand traverses its diagonal; since it is absent from the output, it is summed: $\\sum_i A_{ii} = \\tr A$."
+  },
+  "diag": {
+    "label": "Diagonal",
+    "note": "As in the trace, but $i$ survives: the output is the diagonal vector, with no sum."
+  },
+  "outer": {
+    "label": "Outer product",
+    "note": "There are no shared letters or sums: each output cell is a single product $a_i b_j$. It is $\\vb{a}\\vb{b}\\T = \\vb{a}\\otimes\\vb{b}$, a rank-one matrix."
+  },
+  "transpose": {
+    "label": "Transpose",
+    "note": "No sum: only axes are reordered. Any axis permutation can be written this way, for example bthd->bhtd."
+  },
+  "colsum": {
+    "label": "Column sum",
+    "note": "The $i$ disappears from the output: it is summed. Equivalent to A.sum(axis=0)."
+  },
+  "bilinear": {
+    "label": "Bilinear form",
+    "note": "Three operands and scalar output: $\\vb{x}\\T\\mat{A}\\vb{y} = \\sum_{i,j} x_i A_{ij} y_j$. Each iteration multiplies three numbers."
+  },
+  "bmm": {
+    "label": "Batch multiplication",
+    "note": "The $b$ appears everywhere: it survives and batches do not mix. Each $b$ has an independent matrix multiplication (torch.bmm)."
+  },
+  "attn": {
+    "label": "Attention scores",
+    "note": "Batch $b$ and head $h$ survive, $q$ and $k$ traverse tokens, and $d$ is summed: it is $\\mat{Q}\\mat{K}\\T$ for every batch and head at once, without manually transposing."
+  },
+  "error": {
+    "label": "Shape error",
+    "note": "Correct the shape of $B$ so $j$ has the same size in both operands."
+  },
+  "implicit": {
+    "label": "Implicit mode (no arrow)",
+    "note": "Without an arrow, output letters appear once **in alphabetical order**: ba is read as ba->ab, a transpose. This often causes surprises; always write the arrow."
+  }
+};
 type PresetKey = keyof typeof PRESETS;
 
 const FREE = 'var(--viz-1)';
@@ -63,12 +109,13 @@ function makeData(shape: number[], k: number): number[] {
   return Array.from({ length: prod(shape) }, () => r.int(-2, 3));
 }
 
-export default function EinsumVisualizer() {
+export default function EinsumVisualizer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('attn');
   const [spec, setSpec] = useState(PRESETS.attn.spec);
   const [shapeText, setShapeText] = useState<string[]>(PRESETS.attn.shapes);
@@ -77,7 +124,7 @@ function Inner() {
   const nOps = Math.min(4, Math.max(1, spec.replace(/\s+/g, '').split('->')[0].split(',').length));
   const texts = Array.from({ length: nOps }, (_, k) => shapeText[k] ?? '2, 2');
   const shapes = texts.map(parseShape);
-  const parsed = useMemo(() => parseEinsum(spec, shapes), [spec, JSON.stringify(shapes)]);
+  const parsed = useMemo(() => parseEinsum(spec, shapes, locale), [spec, JSON.stringify(shapes), locale]);
 
   const applyPreset = (k: PresetKey) => {
     setPreset(k);
@@ -97,10 +144,10 @@ function Inner() {
 
   const controls = (
     <>
-      <Select label="Ejemplo" value={preset} options={Object.entries(PRESETS).map(([value, v]) => ({ value: value as PresetKey, label: v.label }))} onChange={applyPreset} />
+      <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={Object.entries(PRESETS).map(([value, v]) => ({ value: value as PresetKey, label: en ? PRESETS_EN[value].label : v.label }))} onChange={applyPreset} />
       <div>
         <label style={labelStyle} htmlFor="einsum-spec">
-          Cadena einsum
+          {en ? 'Einsum specification' : 'Cadena einsum'}
         </label>
         <input
           id="einsum-spec"
@@ -117,7 +164,7 @@ function Inner() {
       {texts.map((t, k) => (
         <div key={k}>
           <label style={labelStyle} htmlFor={`einsum-shape-${k}`}>
-            Forma de {operandName(k)}
+            {en ? 'Shape of' : 'Forma de'} {operandName(k)}
           </label>
           <input
             id={`einsum-shape-${k}`}
@@ -139,35 +186,36 @@ function Inner() {
 
   const readouts = p ? (
     <>
-      <Readout label="forma de la salida" value={shapeStr(p.free.map((c) => p.sizes[c]))} emphasis />
-      <Readout label="índices que sobreviven" value={p.free.length ? p.free.join(' ') : 'ninguno (escalar)'} color={FREE} />
-      <Readout label="índices que se suman" value={p.summed.length ? p.summed.join(' ') : 'ninguno'} color={SUM} />
-      <Readout label="iteraciones del bucle" value={intFmt(totalSteps)} />
-      <Readout label="multiplicaciones escalares" value={intFmt(totalSteps * (p.inputs.length - 1))} />
+      <Readout label={en ? 'output shape' : 'forma de la salida'} value={shapeStr(p.free.map((c) => p.sizes[c]))} emphasis />
+      <Readout label={en ? 'surviving indices' : 'índices que sobreviven'} value={p.free.length ? p.free.join(' ') : (en ? 'none (scalar)' : 'ninguno (escalar)')} color={FREE} />
+      <Readout label={en ? 'summed indices' : 'índices que se suman'} value={p.summed.length ? p.summed.join(' ') : (en ? 'none' : 'ninguno')} color={SUM} />
+      <Readout label={en ? 'loop iterations' : 'iteraciones del bucle'} value={intFmt(totalSteps)} />
+      <Readout label={en ? 'scalar multiplications' : 'multiplicaciones escalares'} value={intFmt(totalSteps * (p.inputs.length - 1))} />
     </>
   ) : null;
 
   return (
     <Widget
+      locale={locale}
       controls={controls}
       readouts={readouts}
       onReset={() => {
         stepper.reset();
         applyPreset('attn');
       }}
-      hint="Elige un ejemplo o escribe tu cadena y tus formas. Reproduce el bucle o pulsa una celda de la salida $R$ para saltar a ella."
+      hint={en ? 'Choose an example or enter a specification and shapes. Play the loop or click a cell of output $R$ to jump to it.' : 'Elige un ejemplo o escribe tu cadena y tus formas. Reproduce el bucle o pulsa una celda de la salida $R$ para saltar a ella.'}
     >
       <div ref={ref} style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
         {!parsed.ok && (
           <Callout tone="warn">
-            <RichText text={`**No es válido.** ${parsed.error}`} />
+            <RichText text={`${en ? '**Invalid.**' : '**No es válido.**'} ${parsed.error}`} />
           </Callout>
         )}
-        {p && <Body p={p} shapes={shp} data={data} width={width} stepper={stepper} drawable={drawable} animate={animate} note={spec === PRESETS[preset].spec ? PRESETS[preset].note : null} />}
-        {!p && <IndexTable spec={spec} shapes={shapes} />}
+        {p && <Body locale={locale} p={p} shapes={shp} data={data} width={width} stepper={stepper} drawable={drawable} animate={animate} note={spec === PRESETS[preset].spec ? (en ? PRESETS_EN[preset].note : PRESETS[preset].note) : null} />}
+        {!p && <IndexTable locale={locale} spec={spec} shapes={shapes} />}
         {!p && PRESETS[preset].spec === spec && preset === 'error' && (
           <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>
-            <RichText text={PRESETS.error.note} />
+            <RichText text={en ? PRESETS_EN.error.note : PRESETS.error.note} />
           </div>
         )}
       </div>
@@ -176,7 +224,8 @@ function Inner() {
 }
 
 /** Tabla letra × operando con el tamaño que cada operando asigna a cada letra (para explicar los errores). */
-function IndexTable({ spec, shapes }: { spec: string; shapes: (number[] | null)[] }) {
+function IndexTable({ spec, shapes, locale }: { spec: string; shapes: (number[] | null)[]; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const lhs = spec.replace(/\s+/g, '').split('->')[0];
   const terms = lhs.split(',');
   if (terms.length !== shapes.length || terms.some((t, k) => !/^[a-zA-Z]*$/.test(t) || !shapes[k] || shapes[k]!.length !== t.length)) return null;
@@ -186,11 +235,11 @@ function IndexTable({ spec, shapes }: { spec: string; shapes: (number[] | null)[
   const cellStyle = { padding: '4px 10px', borderBottom: '1px solid var(--line)', textAlign: 'center' as const, fontFamily: 'var(--font-mono)' };
   return (
     <div style={{ overflowX: 'auto' }}>
-      <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 4 }}>Tamaño que cada operando da a cada letra:</div>
+      <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? 'Size each operand assigns to each letter:' : 'Tamaño que cada operando da a cada letra:'}</div>
       <table style={{ borderCollapse: 'collapse', fontSize: '0.84rem' }}>
         <thead>
           <tr>
-            <th style={{ ...cellStyle, fontFamily: 'var(--font-sans)', color: 'var(--ink-2)', fontWeight: 600 }}>letra</th>
+            <th style={{ ...cellStyle, fontFamily: 'var(--font-sans)', color: 'var(--ink-2)', fontWeight: 600 }}>{en ? 'letter' : 'letra'}</th>
             {terms.map((t, k) => (
               <th key={k} style={{ ...cellStyle, fontWeight: 700 }}>
                 {operandName(k)} <span style={{ fontWeight: 400, color: 'var(--ink-2)' }}>{t}</span>
@@ -219,7 +268,7 @@ function IndexTable({ spec, shapes }: { spec: string; shapes: (number[] | null)[
                       background: bad && v.length ? 'color-mix(in oklab, var(--status-critical) 10%, transparent)' : undefined,
                     }}
                   >
-                    {v.length === 0 ? '·' : v.join(' y ')}
+                    {v.length === 0 ? '·' : v.join(en ? ' and ' : ' y ')}
                   </td>
                 ))}
               </tr>
@@ -232,6 +281,7 @@ function IndexTable({ spec, shapes }: { spec: string; shapes: (number[] | null)[
 }
 
 function Body({
+  locale,
   p,
   shapes,
   data,
@@ -241,6 +291,7 @@ function Body({
   animate,
   note,
 }: {
+  locale: 'es' | 'en';
   p: EinsumOk;
   shapes: number[][];
   data: number[][];
@@ -250,6 +301,7 @@ function Body({
   animate: boolean;
   note: string | null;
 }) {
+  const en = locale === 'en';
   const loopShape = p.loop.map((c) => p.sizes[c]);
   const outShape = p.free.map((c) => p.sizes[c]);
   const nFree = p.free.length;
@@ -314,8 +366,8 @@ function Body({
     if (flat < outFlat)
       return { fill: mix(OUT, 10), stroke: mix(OUT, 45), text: signed(outFinal[flat]), title: `R = ${signed(outFinal[flat])}` };
     if (flat === outFlat)
-      return { fill: mix(OUT, 26), stroke: OUT, strokeWidth: 2, text: signed(partial), bold: true, title: `acumulado: ${signed(partial)}` };
-    return { fill: 'transparent', stroke: 'var(--line)', dashed: true, text: '·', textColor: 'var(--ink-3)', title: 'pendiente: pulsa para saltar aquí' };
+      return { fill: mix(OUT, 26), stroke: OUT, strokeWidth: 2, text: signed(partial), bold: true, title: `${en ? 'accumulated' : 'acumulado'}: ${signed(partial)}` };
+    return { fill: 'transparent', stroke: 'var(--line)', dashed: true, text: '·', textColor: 'var(--ink-3)', title: en ? 'pending: click to jump here' : 'pendiente: pulsa para saltar aquí' };
   };
 
   const idxStr = (term: string, as: Record<string, number>) => `[${term.split('').map((c) => as[c]).join(',')}]`;
@@ -342,7 +394,7 @@ function Body({
     );
     if (r < Math.min(S, maxShow) - 1) eqTerms.push(<span key={`p${r}`}> + </span>);
   }
-  if (S > maxShow) eqTerms.push(<span key="more" style={{ color: 'var(--ink-3)' }}> + … ({S - maxShow} más)</span>);
+  if (S > maxShow) eqTerms.push(<span key="more" style={{ color: 'var(--ink-3)' }}> + … ({S - maxShow} {en ? 'more' : 'más'})</span>);
 
   const indent = (d: number) => (width < 420 ? ' ' : '  ').repeat(d);
 
@@ -350,9 +402,9 @@ function Body({
     <>
       <Legend
         items={[
-          { label: 'índice que sobrevive (bucle exterior)', color: FREE, kind: 'dot' },
-          { label: 'índice que se suma (bucle interior)', color: SUM, kind: 'dot' },
-          { label: 'celda de la salida en construcción', color: OUT, kind: 'area' },
+          { label: en ? 'surviving index (outer loop)' : 'índice que sobrevive (bucle exterior)', color: FREE, kind: 'dot' },
+          { label: en ? 'summed index (inner loop)' : 'índice que se suma (bucle interior)', color: SUM, kind: 'dot' },
+          { label: en ? 'output cell being built' : 'celda de la salida en construcción', color: OUT, kind: 'area' },
         ]}
       />
       {/* fichas de índices */}
@@ -377,10 +429,10 @@ function Body({
             >
               <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '0.92rem' }}>{c}</span>
               <span style={{ color: 'var(--ink-2)' }}>
-                {animate ? `= ${assign[c]} ` : ''}de {p.sizes[c]}
+                {animate ? `= ${assign[c]} ` : ''}{en ? 'of' : 'de'} {p.sizes[c]}
               </span>
               <span style={{ color: 'var(--ink-3)' }}>
-                {isFree ? 'sobrevive' : 'se suma'} · en {inOps.join(', ')}
+                {isFree ? (en ? 'survives' : 'sobrevive') : (en ? 'summed' : 'se suma')} · {en ? 'in' : 'en'} {inOps.join(', ')}
                 {isFree ? ', R' : ''}
               </span>
             </div>
@@ -440,7 +492,7 @@ function Body({
                       <b style={{ color: 'var(--ink)' }}>{operandName(k)}</b> <span style={{ fontFamily: 'var(--font-mono)' }}>{term || '·'}</span> {shapeStr(shapes[k])}
                     </span>
                   }
-                  ariaLabel={`Operando ${operandName(k)} de forma ${shapeStr(shapes[k])}`}
+                  ariaLabel={en ? `Operand ${operandName(k)} with shape ${shapeStr(shapes[k])}` : `Operando ${operandName(k)} de forma ${shapeStr(shapes[k])}`}
                 />
                 <span style={{ color: 'var(--ink-3)', fontSize: '1.1rem' }}>{k < p.inputs.length - 1 ? '×' : '→'}</span>
               </div>
@@ -463,14 +515,14 @@ function Body({
                   <b style={{ color: 'var(--ink)' }}>R</b> <span style={{ fontFamily: 'var(--font-mono)' }}>{p.output || '·'}</span> {shapeStr(outShape)}
                 </span>
               }
-              ariaLabel={`Salida R de forma ${shapeStr(outShape)}`}
+              ariaLabel={en ? `Output R with shape ${shapeStr(outShape)}` : `Salida R de forma ${shapeStr(outShape)}`}
             />
           </div>
           {animate && (
             <div style={{ fontSize: '0.84rem', lineHeight: 1.7, color: 'var(--ink)', fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>
               <span style={{ fontWeight: 700 }}>R{idxStr(p.output, assign)}</span> = {eqTerms}{' '}
               <span style={{ color: 'var(--ink-2)' }}>
-                → {rCur === S - 1 ? '' : 'por ahora '}
+                → {rCur === S - 1 ? '' : (en ? 'so far ' : 'por ahora ')}
                 <b style={{ color: 'var(--ink)' }}>{signed(partial)}</b>
               </span>
             </div>
@@ -478,17 +530,18 @@ function Body({
           {animate && (
             <Player
               stepper={stepper}
+              locale={locale}
               label={(s) => {
                 const o = Math.floor(s / S);
-                return `celda ${o + 1}/${prod(outShape)} · término ${(s % S) + 1}/${S}`;
+                return `${en ? 'cell' : 'celda'} ${o + 1}/${prod(outShape)} · ${en ? 'term' : 'término'} ${(s % S) + 1}/${S}`;
               }}
             />
           )}
-          {!animate && <Callout tone="info">El bucle tiene demasiadas iteraciones para animarlo paso a paso; el análisis de índices sigue siendo válido.</Callout>}
+          {!animate && <Callout tone="info">{en ? 'The loop has too many iterations to animate step by step; the index analysis remains valid.' : 'El bucle tiene demasiadas iteraciones para animarlo paso a paso; el análisis de índices sigue siendo válido.'}</Callout>}
         </>
       ) : (
         <Callout tone="info">
-          <RichText text={`Formas demasiado grandes para dibujar celda a celda (máximo ${MAX_DIM} por eje y ${MAX_ELEMS} elementos por tensor). El análisis de índices y el recuento de operaciones siguen siendo válidos.`} />
+          <RichText text={en ? `Shapes are too large to draw cell by cell (maximum ${MAX_DIM} per axis and ${MAX_ELEMS} elements per tensor). The index analysis and operation count remain valid.` : `Formas demasiado grandes para dibujar celda a celda (máximo ${MAX_DIM} por eje y ${MAX_ELEMS} elementos por tensor). El análisis de índices y el recuento de operaciones siguen siendo válidos.`} />
         </Callout>
       )}
       {note && (

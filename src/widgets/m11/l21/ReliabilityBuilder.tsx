@@ -45,7 +45,8 @@ const HIST = 20;
 
 const paramsOf = (k: Kind, g: number, d: number) => (k === 'cal' ? { gamma: 1, delta: 0 } : k === 'shift' ? { gamma: 1, delta: d } : { gamma: g, delta: 0 });
 
-export default function ReliabilityBuilder() {
+export default function ReliabilityBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [kind, setKind] = useState<Kind>('over');
   const [gOver, setGOver] = useState(2.5);
@@ -172,47 +173,47 @@ export default function ReliabilityBuilder() {
   return (
     <Widget
       onReset={reset}
-      hint="Elige la distorsión y mueve el número de bins y el tamaño de muestra. Compara el ECE de la muestra con el error verdadero del modelo, y pon el modelo calibrado para ver cuánto ECE sale sin que haya nada que medir."
+      hint={english ? "Choose the distortion and vary the number of bins and sample size. Compare sample ECE with the model’s true error, then select the calibrated model to see the ECE that appears even when there is no error to measure." : "Elige la distorsión y mueve el número de bins y el tamaño de muestra. Compara el ECE de la muestra con el error verdadero del modelo, y pon el modelo calibrado para ver cuánto ECE sale sin que haya nada que medir."}
       controls={
         <>
-          <Segmented label="Modelo" options={KINDS} value={kind} onChange={setKind} />
-          {kind === 'over' && <Slider label="$\gamma$ (pendiente en log-odds)" value={gOver} min={1} max={4} step={0.1} onChange={setGOver} format={(v) => num(v, 1)} />}
-          {kind === 'under' && <Slider label="$\gamma$ (pendiente en log-odds)" value={gUnder} min={0.15} max={1} step={0.05} onChange={setGUnder} format={(v) => num(v, 2)} />}
-          {kind === 'shift' && <Slider label="$\delta$ (desplazamiento en log-odds)" value={delta} min={-2} max={2} step={0.1} onChange={setDelta} format={(v) => num(v, 1)} />}
-          <Slider label="Número de bins $B$" value={B} min={2} max={BMAX} step={1} onChange={setB} format={(v) => String(v)} />
+          <Segmented label={english ? "Model" : "Modelo"} options={english ? KINDS.map((item, i) => ({ ...item, label: ['Calibrated', 'Overconfident', 'Underconfident', 'Shifted'][i] })) : KINDS} value={kind} onChange={setKind} />
+          {kind === 'over' && <Slider label={english ? "$\\gamma$ (log-odds slope)" : "$\\gamma$ (pendiente en log-odds)"} value={gOver} min={1} max={4} step={0.1} onChange={setGOver} format={(v) => num(v, 1)} />}
+          {kind === 'under' && <Slider label={english ? "$\\gamma$ (log-odds slope)" : "$\\gamma$ (pendiente en log-odds)"} value={gUnder} min={0.15} max={1} step={0.05} onChange={setGUnder} format={(v) => num(v, 2)} />}
+          {kind === 'shift' && <Slider label={english ? "$\\delta$ (log-odds shift)" : "$\\delta$ (desplazamiento en log-odds)"} value={delta} min={-2} max={2} step={0.1} onChange={setDelta} format={(v) => num(v, 1)} />}
+          <Slider label={english ? "Number of bins $B$" : "Número de bins $B$"} value={B} min={2} max={BMAX} step={1} onChange={setB} format={(v) => String(v)} />
           <Segmented
             label="Bins"
             options={[
-              { value: 'uniform', label: 'Uniformes' },
-              { value: 'quantile', label: 'Por cuantiles' },
+              { value: 'uniform', label: english ? 'Uniform' : 'Uniformes' },
+              { value: 'quantile', label: english ? 'By quantile' : 'Por cuantiles' },
             ]}
             value={strategy}
             onChange={setStrategy}
           />
-          <Slider label="Tamaño de muestra $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={setNIdx} format={(v) => NS[v].toLocaleString('es-ES')} />
+          <Slider label={english ? "Sample size $n$" : "Tamaño de muestra $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={setNIdx} format={(v) => NS[v].toLocaleString(english ? 'en-US' : 'es-ES')} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'Another sample' : 'Otra muestra'}</Button>
           </div>
-          <Toggle label="Bandas de consistencia" checked={bands} onChange={setBands} />
+          <Toggle label={english ? "Consistency bands" : "Bandas de consistencia"} checked={bands} onChange={setBands} />
         </>
       }
       readouts={
         <>
-          <Readout label="ECE de la muestra" value={num(est.ece, 3)} color={C_MODEL} emphasis />
-          <Readout label="IC bootstrap del 90 %" value={`[${num(ci[0], 3)}, ${num(ci[1], 3)}]`} />
-          <Readout label="ECE en población con estos bins" value={num(popBinned, 3)} />
-          <Readout label="Error de calibración verdadero" value={num(pop.ce1, 3)} color={C_TRUTH} emphasis />
-          <Readout label="MCE de la muestra" value={num(est.mce, 3)} />
-          <Readout label="$\mathrm{CE}_2$ de la muestra" value={num(est.ce2, 3)} />
-          <Readout label="$\mathrm{CE}_2$ corregido" value={num(est.ce2db, 3)} />
-          <Readout label="$\mathrm{CE}_2$ verdadero" value={num(Math.sqrt(pop.ce2), 3)} color={C_TRUTH} />
-          {empty > 0 && <Readout label="Bins vacíos" value={String(empty)} />}
+          <Readout label={english ? "Sample ECE" : "ECE de la muestra"} value={num(est.ece, 3)} color={C_MODEL} emphasis />
+          <Readout label={english ? "90% bootstrap CI" : "IC bootstrap del 90 %"} value={`[${num(ci[0], 3)}, ${num(ci[1], 3)}]`} />
+          <Readout label={english ? "Population ECE with these bins" : "ECE en población con estos bins"} value={num(popBinned, 3)} />
+          <Readout label={english ? "True calibration error" : "Error de calibración verdadero"} value={num(pop.ce1, 3)} color={C_TRUTH} emphasis />
+          <Readout label={english ? "Sample MCE" : "MCE de la muestra"} value={num(est.mce, 3)} />
+          <Readout label={english ? "Sample $\\mathrm{CE}_2$" : "$\\mathrm{CE}_2$ de la muestra"} value={num(est.ce2, 3)} />
+          <Readout label={english ? "Corrected $\\mathrm{CE}_2$" : "$\\mathrm{CE}_2$ corregido"} value={num(est.ce2db, 3)} />
+          <Readout label={english ? "True $\\mathrm{CE}_2$" : "$\\mathrm{CE}_2$ verdadero"} value={num(Math.sqrt(pop.ce2), 3)} color={C_TRUTH} />
+          {empty > 0 && <Readout label={english ? "Empty bins" : "Bins vacíos"} value={String(empty)} />}
         </>
       }
     >
-      <div style={panelTitle}>Diagrama de fiabilidad</div>
+      <div style={panelTitle}>{english ? 'Reliability diagram' : 'Diagrama de fiabilidad'}</div>
       <div style={{ maxWidth: 460, margin: '0 auto' }}>
-        <Plot x={[-0.09, 1.06]} y={[-0.09, 1.02]} equal grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel="Diagrama de fiabilidad: frecuencia observada frente a confianza media por bin">
+        <Plot x={[-0.09, 1.06]} y={[-0.09, 1.02]} equal grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={english ? "Reliability diagram: observed frequency versus mean confidence per bin" : "Diagrama de fiabilidad: frecuencia observada frente a confianza media por bin"}>
           {[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => (
             <g key={v}>
               <Segment from={[v, 0]} to={[v, 1]} color="var(--viz-grid)" width={1} />
@@ -243,7 +244,7 @@ export default function ReliabilityBuilder() {
             <PointMark key={`p${k}`} at={[s.conf, s.freq]} color={C_MODEL} r={r2size(s.n, maxN)} />
           ))}
         </Plot>
-        <Plot x={[-0.09, 1.06]} y={[0, hmax * 1.05]} equal={false} height={54} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 2, bottom: 2 }} ariaLabel="Histograma de confianzas">
+        <Plot x={[-0.09, 1.06]} y={[0, hmax * 1.05]} equal={false} height={54} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 2, bottom: 2 }} ariaLabel={english ? "Confidence histogram" : "Histograma de confianzas"}>
           {hist.map((c, k) => (c ? <RectXY key={k} x0={k / HIST + 0.002} x1={(k + 1) / HIST - 0.002} y0={0} y1={c} fill={C_MODEL} opacity={0.45} /> : null))}
           <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-axis)" width={1} />
         </Plot>
@@ -251,16 +252,16 @@ export default function ReliabilityBuilder() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'bin: (confianza media, frecuencia)', color: C_MODEL, kind: 'dot' },
-            { label: 'diagonal: calibración perfecta', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'hueco hasta la diagonal', color: C_GAP, kind: 'line' },
-            ...(kind !== 'cal' ? [{ label: 'curva verdadera del modelo', color: C_TRUTH, kind: 'dash' as const }] : []),
-            ...(bands ? [{ label: 'banda de consistencia (90 %)', color: 'var(--ink-3)', kind: 'area' as const }] : []),
+            { label: english ? 'bin: (mean confidence, frequency)' : 'bin: (confianza media, frecuencia)', color: C_MODEL, kind: 'dot' },
+            { label: english ? 'diagonal: perfect calibration' : 'diagonal: calibración perfecta', color: 'var(--ink-3)', kind: 'line' },
+            { label: english ? 'gap to diagonal' : 'hueco hasta la diagonal', color: C_GAP, kind: 'line' },
+            ...(kind !== 'cal' ? [{ label: english ? 'true model curve' : 'curva verdadera del modelo', color: C_TRUTH, kind: 'dash' as const }] : []),
+            ...(bands ? [{ label: english ? 'consistency band (90%)' : 'banda de consistencia (90 %)', color: 'var(--ink-3)', kind: 'area' as const }] : []),
           ]}
         />
       </div>
-      <div style={panelTitle}>ECE de esta muestra según el número de bins</div>
-      <Plot x={[-3.5, BMAX + 1]} y={[-yMaxE * 0.14, yMaxE]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 6, top: 6, bottom: 4 }} ariaLabel="ECE frente al número de bins">
+      <div style={panelTitle}>{english ? 'Sample ECE versus number of bins' : 'ECE de esta muestra según el número de bins'}</div>
+      <Plot x={[-3.5, BMAX + 1]} y={[-yMaxE * 0.14, yMaxE]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 6, top: 6, bottom: 4 }} ariaLabel={english ? "ECE versus number of bins" : "ECE frente al número de bins"}>
         {[1, 10, 20, 30, 40, 50].map((b) => (
           <g key={b}>
             <Segment from={[b, 0]} to={[b, yMaxE]} color="var(--viz-grid)" width={1} />
@@ -288,10 +289,10 @@ export default function ReliabilityBuilder() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            ...(kind !== 'cal' ? [{ label: 'ECE de la muestra, modelo elegido', color: C_MODEL, kind: 'line' as const }] : []),
-            { label: 'ECE de la muestra, modelo calibrado (verdad: 0)', color: 'var(--viz-6)', kind: 'line' },
-            { label: 'ECE en población con $B$ bins', color: C_TRUTH, kind: 'line' },
-            { label: 'error verdadero', color: C_TRUTH, kind: 'dash' },
+            ...(kind !== 'cal' ? [{ label: english ? 'sample ECE, chosen model' : 'ECE de la muestra, modelo elegido', color: C_MODEL, kind: 'line' as const }] : []),
+            { label: english ? 'sample ECE, calibrated model (truth: 0)' : 'ECE de la muestra, modelo calibrado (verdad: 0)', color: 'var(--viz-6)', kind: 'line' },
+            { label: english ? 'population ECE with $B$ bins' : 'ECE en población con $B$ bins', color: C_TRUTH, kind: 'line' },
+            { label: english ? 'true error' : 'error verdadero', color: C_TRUTH, kind: 'dash' },
           ]}
         />
       </div>

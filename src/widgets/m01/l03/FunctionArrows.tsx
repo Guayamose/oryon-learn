@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useRef, useState, type PointerEvent } from 'react';
 import { Widget, Segmented, Slider, Select, Button, Readout, Callout, RichText, Tex, ControlGroup, Legend, r2, useWidth } from '@/widgets/kit';
 import { X_NAMES, Y_NAMES, Z_NAMES, analyze, compose, countAll, countInj, countSurj, allFunctions } from './lib';
@@ -50,7 +52,9 @@ interface Drag {
  * testigos visibles, construye inversas laterales cuando existen y comprueba por fuerza bruta qué propiedades de
  * g ∘ f se transmiten a f y a g.
  */
-export default function FunctionArrows() {
+export default function FunctionArrows({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+  const claimTex = (text: string) => en ? text.replaceAll('inyectiva', 'injective').replaceAll('sobreyectiva', 'surjective').replaceAll('biyectivas', 'bijective').replaceAll('biyectiva', 'bijective') : text;
   const [mode, setMode] = useState<Mode>('single');
   const [nx, setNx] = useState(4);
   const [ny, setNy] = useState(4);
@@ -171,11 +175,11 @@ export default function FunctionArrows() {
 
   const listNames = (xs: number[], col: number) => xs.map((i) => names[col][i]).join(', ');
   const fWitness = fi.collisions.length
-    ? `$f(${fi.collisions[0][1].map((x) => X_NAMES[x]).join(') = f(')}) = ${Y_NAMES[fi.collisions[0][0]]}$: no es inyectiva.`
-    : 'Imágenes distintas para elementos distintos: es inyectiva.';
+    ? `$f(${fi.collisions[0][1].map((x) => X_NAMES[x]).join(') = f(')}) = ${Y_NAMES[fi.collisions[0][0]]}$: ${en ? 'not injective' : 'no es inyectiva'}.`
+    : tr("Imágenes distintas para elementos distintos: es inyectiva.");
   const fWitness2 = fi.missing.length
-    ? `${listNames(fi.missing, 1)} ${fi.missing.length === 1 ? 'no tiene' : 'no tienen'} preimagen: no es sobreyectiva.`
-    : 'Todo elemento de $Y$ recibe al menos una flecha: es sobreyectiva.';
+    ? `${listNames(fi.missing, 1)} ${fi.missing.length === 1 ? tr("no tiene") : tr("no tienen")} ${en ? 'preimage: not surjective' : 'preimagen: no es sobreyectiva'}.`
+    : tr("Todo elemento de $Y$ recibe al menos una flecha: es sobreyectiva.");
 
   const runSearch = () => {
     const spec = CLAIMS[claim];
@@ -195,7 +199,7 @@ export default function FunctionArrows() {
   };
   const [hyp, concl] = CLAIMS[claim].test([fi.inj, fi.surj], [gi.inj, gi.surj], [gfi.inj, gfi.surj]);
 
-  const yes = (b: boolean) => (b ? 'sí' : 'no');
+  const yes = (b: boolean) => (b ? (en ? 'yes' : 'sí') : 'no');
 
   const node = (col: number, i: number, cyv: number, opts: { miss?: boolean; drag?: 'f' | 'g'; cxv?: number } = {}) => {
     const x = opts.cxv ?? cx[col];
@@ -222,8 +226,8 @@ export default function FunctionArrows() {
   ];
 
   return (
-    <Widget
-      hint="Arrastra desde un elemento hasta su nueva imagen (o tócalo para pasar a la siguiente)."
+    <Widget locale={locale}
+      hint={tr("Arrastra desde un elemento hasta su nueva imagen (o tócalo para pasar a la siguiente).")}
       onReset={() => {
         setMode('single');
         setNx(4);
@@ -238,7 +242,7 @@ export default function FunctionArrows() {
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={tr("Modo")}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -256,31 +260,31 @@ export default function FunctionArrows() {
               }
             }}
             options={[
-              { value: 'single', label: 'Una función' },
-              { value: 'compose', label: 'Composición' },
+              { value: 'single', label: tr("Una función") },
+              { value: 'compose', label: tr("Composición") },
             ]}
           />
-          <ControlGroup title="Tamaños">
+          <ControlGroup title={tr("Tamaños")}>
             <Slider label="$|X|$" value={nx} min={1} max={compo ? 4 : 5} step={1} onChange={(v) => { setNx(v); setSearch(null); }} color={C_X} />
             <Slider label="$|Y|$" value={ny} min={1} max={compo ? 4 : 5} step={1} onChange={(v) => { setNy(v); setSearch(null); }} color={C_Y} />
             {compo && <Slider label="$|Z|$" value={nz} min={1} max={4} step={1} onChange={(v) => { setNz(v); setSearch(null); }} color={C_Z} />}
           </ControlGroup>
           {!compo && (
             <Segmented
-              label="Inversa"
+              label={tr("Inversa")}
               value={inv}
               onChange={setInv}
               options={[
-                { value: 'none', label: 'Ninguna' },
-                { value: 'left', label: 'Izquierda' },
-                { value: 'right', label: 'Derecha' },
+                { value: 'none', label: tr("Ninguna") },
+                { value: 'left', label: tr("Izquierda") },
+                { value: 'right', label: tr("Derecha") },
               ]}
             />
           )}
           {compo && (
             <>
-              <Select label="Afirmación" value={claim} onChange={(c) => { setClaim(c); setSearch(null); }} options={(Object.keys(CLAIMS) as Claim[]).map((k) => ({ value: k, label: CLAIMS[k].label }))} />
-              <Button onClick={runSearch} variant="primary">Buscar contraejemplo</Button>
+              <Select label={tr("Afirmación")} value={claim} onChange={(c) => { setClaim(c); setSearch(null); }} options={(Object.keys(CLAIMS) as Claim[]).map((k) => ({ value: k, label: tr(CLAIMS[k].label) }))} />
+              <Button onClick={runSearch} variant="primary">{""}{tr("Buscar contraejemplo")}{""}</Button>
             </>
           )}
         </>
@@ -288,22 +292,22 @@ export default function FunctionArrows() {
       readouts={
         !compo ? (
           <>
-            <Readout label="¿Inyectiva?" value={yes(fi.inj)} color={fi.inj ? undefined : C_BAD} />
-            <Readout label="¿Sobreyectiva?" value={yes(fi.surj)} color={fi.surj ? undefined : C_MISS} />
-            <Readout label="¿Biyectiva?" value={yes(fi.inj && fi.surj)} emphasis />
-            <Readout label={`Funciones $X \\to Y$`} value={`${countAll(nx, ny)}`} />
-            <Readout label="de ellas, inyectivas" value={`${countInj(nx, ny)}`} />
-            <Readout label="de ellas, sobreyectivas" value={`${countSurj(nx, ny)}`} />
+            <Readout label={tr("¿Inyectiva?")} value={yes(fi.inj)} color={fi.inj ? undefined : C_BAD} />
+            <Readout label={tr("¿Sobreyectiva?")} value={yes(fi.surj)} color={fi.surj ? undefined : C_MISS} />
+            <Readout label={tr("¿Biyectiva?")} value={yes(fi.inj && fi.surj)} emphasis />
+            <Readout label={`${en ? 'Functions' : 'Funciones'} $X \\to Y$`} value={`${countAll(nx, ny)}`} />
+            <Readout label={tr("de ellas, inyectivas")} value={`${countInj(nx, ny)}`} />
+            <Readout label={tr("de ellas, sobreyectivas")} value={`${countSurj(nx, ny)}`} />
             <Callout tone={fi.inj && fi.surj ? 'good' : 'info'}>
-              <RichText text={`${fWitness} ${fWitness2}${nx > ny ? ' Con $|X| > |Y|$ ninguna función es inyectiva: es el principio del palomar.' : ''}${nx < ny ? ' Con $|X| < |Y|$ ninguna es sobreyectiva.' : ''}`} />
+              <RichText text={`${fWitness} ${fWitness2}${nx > ny ? (en ? ' With $|X| > |Y|$ no function is injective: the pigeonhole principle.' : ' Con $|X| > |Y|$ ninguna función es inyectiva: es el principio del palomar.') : ''}${nx < ny ? (en ? ' With $|X| < |Y|$ none is surjective.' : ' Con $|X| < |Y|$ ninguna es sobreyectiva.') : ''}`} />
             </Callout>
             {inv === 'left' && (
               <Callout tone={fi.inj ? 'good' : 'warn'}>
                 <RichText
                   text={
                     fi.inj
-                      ? `$g \\circ f = \\mathrm{id}_X$: $g$ deshace cada flecha. ${fi.surj ? 'Como $f$ es biyectiva, $g$ es única.' : `Los elementos sin preimagen pueden ir a cualquier sitio (flechas tenues): hay $|X|^{${ny - fi.image.length}} = ${nLeft}$ inversas por la izquierda.`}`
-                      : `No hay inversa por la izquierda: $g(${Y_NAMES[fi.collisions[0][0]]})$ tendría que valer a la vez ${fi.collisions[0][1].map((x) => `$${X_NAMES[x]}$`).join(' y ')}.`
+                      ? `$g \\circ f = \\mathrm{id}_X$: ${en ? '$g$ undoes every arrow.' : '$g$ deshace cada flecha.'} ${fi.surj ? (en ? 'Since $f$ is bijective, $g$ is unique.' : 'Como $f$ es biyectiva, $g$ es única.') : en ? `Elements without preimages may go anywhere (faint arrows): there are $|X|^{${ny - fi.image.length}} = ${nLeft}$ left inverses.` : `Los elementos sin preimagen pueden ir a cualquier sitio (flechas tenues): hay $|X|^{${ny - fi.image.length}} = ${nLeft}$ inversas por la izquierda.`}`
+                      : `${en ? 'No left inverse:' : 'No hay inversa por la izquierda:'} $g(${Y_NAMES[fi.collisions[0][0]]})$ ${en ? 'would have to equal both' : 'tendría que valer a la vez'} ${fi.collisions[0][1].map((x) => `$${X_NAMES[x]}$`).join(en ? ' and ' : ' y ')}.`
                   }
                 />
               </Callout>
@@ -313,8 +317,8 @@ export default function FunctionArrows() {
                 <RichText
                   text={
                     fi.surj
-                      ? `$f \\circ h = \\mathrm{id}_Y$: $h$ elige una preimagen de cada elemento de $Y$. ${nRight === 1 ? 'Solo hay una forma de elegir: la inversa es única.' : `Hay $\\prod_y |f^{-1}(\\{y\\})| = ${nRight}$ formas de elegir.`}`
-                      : `No hay inversa por la derecha: $f(h(${Y_NAMES[fi.missing[0]]})) = ${Y_NAMES[fi.missing[0]]}$ es imposible, porque nada va a $${Y_NAMES[fi.missing[0]]}$.`
+                      ? `$f \\circ h = \\mathrm{id}_Y$: ${en ? '$h$ chooses a preimage for every element of $Y$.' : '$h$ elige una preimagen de cada elemento de $Y$.'} ${nRight === 1 ? (en ? 'Only one choice exists: the inverse is unique.' : 'Solo hay una forma de elegir: la inversa es única.') : en ? `There are $\\prod_y |f^{-1}(\\{y\\})| = ${nRight}$ choices.` : `Hay $\\prod_y |f^{-1}(\\{y\\})| = ${nRight}$ formas de elegir.`}`
+                      : `${en ? 'No right inverse:' : 'No hay inversa por la derecha:'} $f(h(${Y_NAMES[fi.missing[0]]})) = ${Y_NAMES[fi.missing[0]]}$ ${en ? 'is impossible because nothing maps to' : 'es imposible, porque nada va a'} $${Y_NAMES[fi.missing[0]]}$.`
                   }
                 />
               </Callout>
@@ -324,8 +328,8 @@ export default function FunctionArrows() {
           <>
             <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) minmax(0, 1fr)', gap: '0.2rem 0.6rem', fontSize: 'var(--text-sm)', alignItems: 'center' }}>
               <span />
-              <span style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>inyectiva</span>
-              <span style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>sobreyectiva</span>
+              <span style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>{""}{tr("inyectiva")}{""}</span>
+              <span style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>{""}{tr("sobreyectiva")}{""}</span>
               {[
                 ['f', fi],
                 ['g', gi],
@@ -339,19 +343,19 @@ export default function FunctionArrows() {
                 ];
               })}
             </div>
-            <Readout label="Hipótesis · conclusión aquí" value={`${yes(hyp)} · ${yes(concl)}`} emphasis />
+            <Readout label={tr("Hipótesis · conclusión aquí")} value={`${yes(hyp)} · ${yes(concl)}`} emphasis />
             <Callout tone={hyp && !concl ? 'warn' : search?.startsWith('none') ? 'good' : 'info'}>
               <RichText
                 text={
                   hyp && !concl
-                    ? `Este ejemplo es un contraejemplo de $${CLAIMS[claim].tex}$.${search?.startsWith('found') ? ` Encontrado entre las ${search.split(':')[1]} parejas $(f, g)$ posibles.` : ''}`
+                    ? `${en ? 'This example is a counterexample to' : 'Este ejemplo es un contraejemplo de'} $${claimTex(CLAIMS[claim].tex)}$.${search?.startsWith('found') ? (en ? ` Found among the ${search.split(':')[1]} possible pairs $(f, g)$.` : ` Encontrado entre las ${search.split(':')[1]} parejas $(f, g)$ posibles.`) : ''}`
                     : search?.startsWith('none')
                       ? CLAIMS[claim].holds
-                        ? `Ninguna de las ${search.split(':')[1]} parejas $(f, g)$ con estos tamaños es un contraejemplo. No es casualidad: es un teorema (demostración en el texto).`
-                        : `Ninguna de las ${search.split(':')[1]} parejas con estos tamaños es un contraejemplo, pero la afirmación es falsa en general: ${CLAIMS[claim].hintSizes}.`
+                        ? (en ? `None of the ${search.split(':')[1]} pairs $(f, g)$ at these sizes is a counterexample. This is a theorem (proof in the text).` : `Ninguna de las ${search.split(':')[1]} parejas $(f, g)$ con estos tamaños es un contraejemplo. No es casualidad: es un teorema (demostración en el texto).`)
+                        : (en ? `None of the ${search.split(':')[1]} pairs at these sizes is a counterexample, but the claim is false in general: ${tr(CLAIMS[claim].hintSizes)}.` : `Ninguna de las ${search.split(':')[1]} parejas con estos tamaños es un contraejemplo, pero la afirmación es falsa en general: ${tr(CLAIMS[claim].hintSizes)}.`)
                       : hyp
-                        ? 'Aquí se cumplen la hipótesis y la conclusión. Busca un contraejemplo o modifica las flechas.'
-                        : 'La hipótesis no se cumple en este ejemplo, así que no dice nada. Busca un contraejemplo o modifica las flechas.'
+                        ? tr("Aquí se cumplen la hipótesis y la conclusión. Busca un contraejemplo o modifica las flechas.")
+                        : tr("La hipótesis no se cumple en este ejemplo, así que no dice nada. Busca un contraejemplo o modifica las flechas.")
                 }
               />
             </Callout>
@@ -367,7 +371,7 @@ export default function FunctionArrows() {
           viewBox={`0 0 ${w} ${height}`}
           style={{ display: 'block', touchAction: drag ? 'none' : 'pan-y' }}
           role="img"
-          aria-label="Funciones entre conjuntos finitos dibujadas como flechas"
+          aria-label={tr("Funciones entre conjuntos finitos dibujadas como flechas")}
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={() => setDrag(null)}
@@ -441,9 +445,9 @@ export default function FunctionArrows() {
         <div style={{ padding: '0.35rem 0.25rem 0' }}>
           <Legend
             items={[
-              { label: 'flecha de dos elementos que chocan', color: C_BAD, kind: 'arrow' },
-              { label: 'elemento sin preimagen', color: C_MISS, kind: 'dash' },
-              ...(!compo && inv !== 'none' ? [{ label: inv === 'left' ? 'inversa por la izquierda $g$' : 'inversa por la derecha $h$', color: C_INV, kind: 'dash' as const }] : []),
+              { label: tr("flecha de dos elementos que chocan"), color: C_BAD, kind: 'arrow' },
+              { label: tr("elemento sin preimagen"), color: C_MISS, kind: 'dash' },
+              ...(!compo && inv !== 'none' ? [{ label: inv === 'left' ? tr("inversa por la izquierda $g$") : tr("inversa por la derecha $h$"), color: C_INV, kind: 'dash' as const }] : []),
               ...(compo ? [{ label: '$g \\circ f$', color: C_COMP, kind: 'arrow' as const }] : []),
             ]}
           />
@@ -451,7 +455,7 @@ export default function FunctionArrows() {
         {!compo && (
           <div style={{ marginTop: '0.7rem', padding: '0.55rem 0.7rem', borderTop: '1px solid var(--line)', minWidth: 0 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, marginBottom: '0.35rem' }}>
-              <RichText text="Fibras $f^{-1}(\{y\})$: la preimagen de cada punto de $Y$. Las no vacías reparten $X$." />
+              <RichText text={tr("Fibras $f^{-1}(\\{y\\})$: la preimagen de cada punto de $Y$. Las no vacías reparten $X$.")} />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: `repeat(${small ? Math.min(ny, 2) : Math.min(ny, 3)}, minmax(0, 1fr))`, gap: '0.35rem', minWidth: 0 }}>
               {Array.from({ length: ny }, (_, y) => {
@@ -478,7 +482,7 @@ export default function FunctionArrows() {
               })}
             </div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '0.35rem' }}>
-              <RichText text="Inyectiva: ninguna fibra tiene dos elementos. Sobreyectiva: ninguna es vacía. Inversas por la derecha: el producto de los tamaños de las fibras." />
+              <RichText text={tr("Inyectiva: ninguna fibra tiene dos elementos. Sobreyectiva: ninguna es vacía. Inversas por la derecha: el producto de los tamaños de las fibras.")} />
             </div>
           </div>
         )}

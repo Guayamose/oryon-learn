@@ -23,7 +23,8 @@ const GRID = Array.from({ length: 51 }, (_, i) => (10 * i) / 50);
 const DEFAULTS = { nIdx: 3, sigma: 1.5, x0: 9 };
 const g = (x: number, het: boolean) => (het ? 0.2 + 0.16 * x : 1);
 
-export default function ConfidenceVsPrediction() {
+export default function ConfidenceVsPrediction({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [nIdx, setNIdx] = useState(DEFAULTS.nIdx);
   const [sigma, setSigma] = useState(DEFAULTS.sigma);
@@ -94,7 +95,7 @@ export default function ConfidenceVsPrediction() {
   const sigAt = sigma * g(x0, het);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setNIdx(DEFAULTS.nIdx);
@@ -105,30 +106,30 @@ export default function ConfidenceVsPrediction() {
         setX0(DEFAULTS.x0);
         setSeed(0);
       }}
-      hint="Aumenta $n$: la banda de confianza (naranja) se colapsa sobre la recta; la de predicción (azul) tiende a $\pm 1.96\,\sigma$, no a cero. Activa la heterocedasticidad y mira la tira inferior: la cobertura real de la banda de predicción deja de ser 95 %."
+      hint={en ? 'Increase $n$: the confidence band (orange) collapses onto the line; the prediction band (blue) approaches $\\pm 1.96\\,\\sigma$, not zero. Enable heteroscedasticity and see actual prediction-band coverage depart from 95 % below.' : 'Aumenta $n$: la banda de confianza (naranja) se colapsa sobre la recta; la de predicción (azul) tiende a $\\pm 1.96\\,\\sigma$, no a cero. Activa la heterocedasticidad y mira la tira inferior: la cobertura real de la banda de predicción deja de ser 95 %.'}
       controls={
         <>
-          <Slider label="Tamaño de la muestra $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.5} max={3} step={0.1} onChange={setSigma} format={(v) => v.toFixed(1)} />
-          <Slider label="Punto de lectura $x_0$" value={x0} min={0} max={10} step={0.1} onChange={setX0} format={(v) => f2(v, 1)} />
-          <Toggle label="Ruido heterocedástico $\sigma(x) = \sigma\,(0.2 + 0.16\,x)$" checked={het} onChange={setHet} />
-          <Toggle label="Banda de confianza para la media" checked={showCI} onChange={setShowCI} color={C_CI} />
-          <Toggle label="Banda simultánea de Working y Hotelling" checked={showSim} onChange={setShowSim} color={C_SIM} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño de la muestra $n$'} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? 'Noise $\\sigma$' : 'Ruido $\\sigma$'} value={sigma} min={0.5} max={3} step={0.1} onChange={setSigma} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Reading point $x_0$' : 'Punto de lectura $x_0$'} value={x0} min={0} max={10} step={0.1} onChange={setX0} format={(v) => f2(v, 1)} />
+          <Toggle label={en ? 'Heteroscedastic noise $\\sigma(x) = \\sigma\\,(0.2 + 0.16\\,x)$' : 'Ruido heterocedástico $\\sigma(x) = \\sigma\\,(0.2 + 0.16\\,x)$'} checked={het} onChange={setHet} />
+          <Toggle label={en ? 'Confidence band for the mean' : 'Banda de confianza para la media'} checked={showCI} onChange={setShowCI} color={C_CI} />
+          <Toggle label={en ? 'Working–Hotelling simultaneous band' : 'Banda simultánea de Working y Hotelling'} checked={showSim} onChange={setShowSim} color={C_SIM} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Semianchura en $x_0 = ${f2(x0, 1)}$: confianza | predicción`} value={`${f2(ciW, 2)} | ${f2(piW, 2)}`} />
-          <Readout label="Límite de la predicción con $n \to \infty$: $1.96\,\sigma(x_0)$" value={f2(1.96 * sigAt, 2)} />
-          <Readout label="Estimación $s$ | verdad $\sigma$ (promedio en $x$)" value={`${f2(d.s, 2)} | ${f2(sigma * Math.sqrt(het ? 1.213 : 1), 2)}`} />
-          <Readout label="Cobertura real de la banda de predicción: media | mínima" value={`${pctf(meanCover, 1)} | ${pctf(minCover, 1)}`} emphasis={minCover < 0.9} />
+          <Readout label={en ? `Half-width at $x_0 = ${f2(x0, 1)}$: confidence | prediction` : `Semianchura en $x_0 = ${f2(x0, 1)}$: confianza | predicción`} value={`${f2(ciW, 2)} | ${f2(piW, 2)}`} />
+          <Readout label={en ? 'Prediction limit as $n \\to \\infty$: $1.96\\,\\sigma(x_0)$' : 'Límite de la predicción con $n \\to \\infty$: $1.96\\,\\sigma(x_0)$'} value={f2(1.96 * sigAt, 2)} />
+          <Readout label={en ? 'Estimate $s$ | true $\\sigma$ (averaged over $x$)' : 'Estimación $s$ | verdad $\\sigma$ (promedio en $x$)'} value={`${f2(d.s, 2)} | ${f2(sigma * Math.sqrt(het ? 1.213 : 1), 2)}`} />
+          <Readout label={en ? 'Actual prediction-band coverage: mean | minimum' : 'Cobertura real de la banda de predicción: media | mínima'} value={`${pctf(meanCover, 1)} | ${pctf(minCover, 1)}`} emphasis={minCover < 0.9} />
           <Callout tone={minCover < 0.9 ? 'warn' : 'info'}>
             <RichText
               text={
                 minCover < 0.9
-                  ? `La banda de predicción asume **un solo** $\\sigma$ para todo $x$. Con la varianza creciente, en $x = ${f2(xMin, 1)}$ cubre solo el ${pctf(minCover, 1)} de las observaciones nuevas, mientras que cerca de $x = 0$ cubre casi el 100 %: el 95 % es, a lo sumo, cierto *en promedio* y falso en cada punto.`
-                  : `Con ruido homocedástico la cobertura de una observación nueva es casi 95 % en todo $x$ (varía un poco con la muestra y se acerca a 95 % al crecer $n$). La banda de confianza cubre la media verdadera punto a punto; la simultánea, más ancha, cubre toda la recta verdadera a la vez con probabilidad 95 %.`
+                  ? (en ? `The prediction band assumes **one** $\\sigma$ for all $x$. With increasing variance, at $x = ${f2(xMin, 1)}$ it covers only ${pctf(minCover, 1)} of new observations, while near $x = 0$ it covers almost 100 %: 95 % holds at most *on average*, not at each point.` : `La banda de predicción asume **un solo** $\\sigma$ para todo $x$. Con la varianza creciente, en $x = ${f2(xMin, 1)}$ cubre solo el ${pctf(minCover, 1)} de las observaciones nuevas, mientras que cerca de $x = 0$ cubre casi el 100 %: el 95 % es, a lo sumo, cierto *en promedio* y falso en cada punto.`)
+                  : (en ? 'With homoscedastic noise, coverage for a new observation is nearly 95 % at every $x$ (slightly sample-dependent and approaching 95 % as $n$ grows). The confidence band covers the true mean pointwise; the wider simultaneous band covers the whole true line with probability 95 %.' : `Con ruido homocedástico la cobertura de una observación nueva es casi 95 % en todo $x$ (varía un poco con la muestra y se acerca a 95 % al crecer $n$). La banda de confianza cubre la media verdadera punto a punto; la simultánea, más ancha, cubre toda la recta verdadera a la vez con probabilidad 95 %.`)
               }
             />
           </Callout>
@@ -137,10 +138,10 @@ export default function ConfidenceVsPrediction() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Ajuste con $n = ${n}$ puntos: bandas al 95 % (verdad: $y = ${B0} + ${B1}\\,x$)`} />
+          <RichText text={en ? `Fit with $n = ${n}$ points: 95 % bands (truth: $y = ${B0} + ${B1}\\,x$)` : `Ajuste con $n = ${n}$ puntos: bandas al 95 % (verdad: $y = ${B0} + ${B1}\\,x$)`} />
         </div>
         <div ref={refA} style={{ minWidth: 0 }}>
-          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={linearTicks(Y_LO, Y_HI, 6)} xLabel="x" ariaLabel="Datos, recta ajustada, banda de confianza y banda de predicción">
+          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={linearTicks(Y_LO, Y_HI, 6)} xLabel="x" ariaLabel={en ? 'Data, fitted line, confidence band and prediction band' : 'Datos, recta ajustada, banda de confianza y banda de predicción'}>
             <path d={bandPath(GRID, lo(d.pi), hi(d.pi), sxA, syA)} fill={C_PI} fillOpacity={0.12} stroke="none" />
             <path d={linePath(GRID, lo(d.pi), sxA, syA)} fill="none" stroke={C_PI} strokeWidth={1.6} />
             <path d={linePath(GRID, hi(d.pi), sxA, syA)} fill="none" stroke={C_PI} strokeWidth={1.6} />
@@ -171,9 +172,9 @@ export default function ConfidenceVsPrediction() {
           </Frame>
         </div>
         <div style={panelTitle}>
-          <RichText text="Cobertura real (%) de la banda de predicción para una observación **nueva** en cada $x$" />
+          <RichText text={en ? 'Actual coverage (%) of prediction band for a **new** observation at each $x$' : 'Cobertura real (%) de la banda de predicción para una observación **nueva** en cada $x$'} />
         </div>
-        <Frame width={wA} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={yTicksC} ariaLabel="Cobertura exacta de la banda de predicción en función de x">
+        <Frame width={wA} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={yTicksC} ariaLabel={en ? 'Exact prediction-band coverage versus x' : 'Cobertura exacta de la banda de predicción en función de x'}>
           <line x1={mC.l} x2={wA - mC.r} y1={syC(0.95)} y2={syC(0.95)} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
           <path d={linePath(GRID, d.cover, sxC, syC)} fill="none" stroke={C_PI} strokeWidth={2.4} />
           <line x1={sxC(x0)} x2={sxC(x0)} y1={mC.t} y2={hC - mC.b} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
@@ -182,11 +183,11 @@ export default function ConfidenceVsPrediction() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'predicción $\\hat y \\pm t\\,s\\sqrt{1 + h}$', color: C_PI, kind: 'area' },
-              { label: 'confianza $\\hat y \\pm t\\,s\\sqrt{h}$', color: C_CI, kind: 'area' },
-              { label: 'simultánea (Working y Hotelling)', color: C_SIM, kind: 'dash' },
-              { label: 'recta ajustada', color: 'var(--ink)', kind: 'line' },
-              { label: 'recta y $\\pm 1.96\\,\\sigma(x)$ verdaderas', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'prediction $\\hat y \\pm t\\,s\\sqrt{1 + h}$' : 'predicción $\\hat y \\pm t\\,s\\sqrt{1 + h}$', color: C_PI, kind: 'area' },
+              { label: en ? 'confidence $\\hat y \\pm t\\,s\\sqrt{h}$' : 'confianza $\\hat y \\pm t\\,s\\sqrt{h}$', color: C_CI, kind: 'area' },
+              { label: en ? 'simultaneous (Working and Hotelling)' : 'simultánea (Working y Hotelling)', color: C_SIM, kind: 'dash' },
+              { label: en ? 'fitted line' : 'recta ajustada', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'true line and $\\pm 1.96\\,\\sigma(x)$' : 'recta y $\\pm 1.96\\,\\sigma(x)$ verdaderas', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
         </div>

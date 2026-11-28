@@ -14,7 +14,8 @@ function add(values: number[]): number {
   return max + Math.log(finite.reduce((sum, x) => sum + Math.exp(x - max), 0));
 }
 
-export default function CtcAlignmentLattice() {
+export default function CtcAlignmentLattice({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [target, setTarget] = useState('aa'), [steps, setSteps] = useState(4), [shown, setShown] = useState(4);
   const model = useMemo(() => {
     const ext = [0];
@@ -39,23 +40,23 @@ export default function CtcAlignmentLattice() {
     return { ext, alpha, logProb, count, sum };
   }, [target, steps]);
   const visible = Math.min(shown, steps);
-  return <Widget layout="bottom" ariaLabel="Alineamientos CTC y forward" onReset={() => { setTarget('aa'); setSteps(4); setShown(4); }}
-    hint="Edita el objetivo con a y b, cambia T y comprueba las rutas válidas."
+  return <Widget layout="bottom" ariaLabel={en?"CTC alignments and forward algorithm":"Alineamientos CTC y forward"} onReset={() => { setTarget('aa'); setSteps(4); setShown(4); }}
+    hint={en?"Edit the target with a and b, change T and inspect valid paths.":"Edita el objetivo con a y b, cambia T y comprueba las rutas válidas."}
     controls={<>
-      <label style={{ display: 'grid', gap: 4, color: 'var(--ink)', fontSize: 'var(--text-sm)' }}>Objetivo (hasta cuatro letras a o b)
-        <input aria-label="Objetivo CTC con letras a y b" value={target} maxLength={4} onChange={event => setTarget(event.target.value.toLowerCase().replace(/[^ab]/g, '').slice(0, 4))} className={styles.input} />
+      <label style={{ display: 'grid', gap: 4, color: 'var(--ink)', fontSize: 'var(--text-sm)' }}>{en ? "Target (up to four a or b letters)" : "Objetivo (hasta cuatro letras a o b)"}
+        <input aria-label={en?"CTC target using letters a and b":"Objetivo CTC con letras a y b"} value={target} maxLength={4} onChange={event => setTarget(event.target.value.toLowerCase().replace(/[^ab]/g, '').slice(0, 4))} className={styles.input} />
       </label>
-      <Slider label="Pasos T" min={1} max={7} step={1} value={steps} onChange={setSteps} />
-      <Slider label="Columnas visibles" min={1} max={7} step={1} value={shown} onChange={setShown} />
+      <Slider label={en?"Steps T":"Pasos T"} min={1} max={7} step={1} value={steps} onChange={setSteps} />
+      <Slider label={en?"Visible columns":"Columnas visibles"} min={1} max={7} step={1} value={shown} onChange={setShown} />
     </>}
-    readouts={<><Readout label="Caminos que colapsan al objetivo" value={num(model.count, 0)} /><Readout label="Probabilidad por forward" value={num(Number.isFinite(model.logProb) ? Math.exp(model.logProb) : 0, 6)} /><Readout label="Suma por enumeración" value={num(model.sum, 6)} /></>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Distribución explícita e idéntica en cada paso: blanco 0,40; a 0,35; b 0,25. Las celdas contienen log α: masa de prefijos que termina en cada posición de la secuencia extendida. «·» es blanco; ∞ negativo indica estado inalcanzable.</p>
-    <div style={{overflowX:'auto'}}><svg viewBox={`0 0 ${67 + visible * 46} ${44 + model.ext.length * 30}`} role="img" aria-label="Rejilla forward de CTC" style={{display:'block',width:'100%',minWidth:67 + visible * 46,maxWidth:Math.min(650,1.5 * (67 + visible * 46)),height:'auto'}}>
+    readouts={<><Readout label={en?"Paths collapsing to target":"Caminos que colapsan al objetivo"} value={num(model.count, 0)} /><Readout label={en?"Forward probability":"Probabilidad por forward"} value={num(Number.isFinite(model.logProb) ? Math.exp(model.logProb) : 0, 6)} /><Readout label={en?"Sum by enumeration":"Suma por enumeración"} value={num(model.sum, 6)} /></>}>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en ? <>Explicit distribution, identical at every step: blank 0.40; a 0.35; b 0.25. Cells contain log α: mass of prefixes ending at each position of the extended sequence. “·” is blank; negative infinity indicates an unreachable state.</> : <>Distribución explícita e idéntica en cada paso: blanco 0,40; a 0,35; b 0,25. Las celdas contienen log α: masa de prefijos que termina en cada posición de la secuencia extendida. «·» es blanco; ∞ negativo indica estado inalcanzable.</>}</p>
+    <div style={{overflowX:'auto'}}><svg viewBox={`0 0 ${67 + visible * 46} ${44 + model.ext.length * 30}`} role="img" aria-label={en?"CTC forward lattice":"Rejilla forward de CTC"} style={{display:'block',width:'100%',minWidth:67 + visible * 46,maxWidth:Math.min(650,1.5 * (67 + visible * 46)),height:'auto'}}>
       {Array.from({ length: visible }, (_, t) => <text key={t} x={r2(90 + t * 46)} y="18" fill="var(--ink-2)" fontSize="11" textAnchor="middle">{t + 1}</text>)}
       {model.ext.map((symbol, s) => <g key={s}><text x="17" y={40 + 30 * s} fill="var(--ink)" fontSize="12">{SYMBOLS[symbol]}</text>
         {Array.from({ length: visible }, (_, t) => <g key={t}><rect x={67 + t * 46} y={24 + 30 * s} width="44" height="26" fill={Number.isFinite(model.alpha[t][s]) ? 'var(--viz-1)' : 'var(--surface-2)'} stroke="var(--line)" /><text x={89 + t * 46} y={41 + 30 * s} textAnchor="middle" fontSize="10" fill={Number.isFinite(model.alpha[t][s]) ? 'var(--surface)' : 'var(--ink-2)'}>{Number.isFinite(model.alpha[t][s]) ? num(model.alpha[t][s], 1) : '−∞'}</text></g>)}
       </g>)}
     </svg></div>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>Permanecer y avanzar un estado están permitidos; saltar dos solo para un símbolo no blanco distinto del símbolo dos estados atrás. CTC primero fusiona repeticiones consecutivas y después elimina blancos: a·a produce aa, pero aa produce a. La enumeración usa exactamente la misma distribución, no un modelo entrenado.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{en ? <>Staying and advancing one state are allowed; skipping two is allowed only for a nonblank symbol different from the symbol two states back. CTC first merges consecutive repetitions and then removes blanks: a·a yields aa, but aa yields a. Enumeration uses exactly the same distribution, not a trained model.</> : <>Permanecer y avanzar un estado están permitidos; saltar dos solo para un símbolo no blanco distinto del símbolo dos estados atrás. CTC primero fusiona repeticiones consecutivas y después elimina blancos: a·a produce aa, pero aa produce a. La enumeración usa exactamente la misma distribución, no un modelo entrenado.</>}</p>
   </Widget>;
 }

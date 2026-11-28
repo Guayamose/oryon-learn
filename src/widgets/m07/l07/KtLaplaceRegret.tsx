@@ -28,7 +28,8 @@ function yTicks(top: number): number[] {
   return t;
 }
 
-export default function KtLaplaceRegret() {
+export default function KtLaplaceRegret({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const clipId = 'ktl' + useId().replace(/:/g, '');
   const [theta, setTheta] = useState(0.03);
   const [n, setN] = useState(500);
@@ -134,45 +135,45 @@ export default function KtLaplaceRegret() {
 
   const note = (() => {
     if (mode === 'alt')
-      return { tone: 'warn' as const, text: 'La secuencia $0101\\ldots$ es perfectamente predecible, pero el regret se mide frente a la clase de modelos iid, y entre esos el mejor es $\\theta = 1/2$: 1 bit por símbolo. KT lo logra casi sin pérdida; un modelo con contexto del símbolo anterior costaría casi 0. El regret depende de la clase con que se compara.' };
+      return { tone: 'warn' as const, text: en ? 'The sequence $0101\\ldots$ is perfectly predictable, but regret is measured against iid models, whose best choice is $\\theta = 1/2$: 1 bit per symbol. KT achieves this with almost no loss; a model using the previous symbol would cost nearly 0. Regret depends on the comparison class.' : 'La secuencia $0101\\ldots$ es perfectamente predecible, pero el regret se mide frente a la clase de modelos iid, y entre esos el mejor es $\\theta = 1/2$: 1 bit por símbolo. KT lo logra casi sin pérdida; un modelo con contexto del símbolo anterior costaría casi 0. El regret depende de la clase con que se compara.' };
     if (thEff < 0.06 || thEff > 0.94)
-      return { tone: 'info' as const, text: `Cerca del extremo, Laplace regala masa a lo que casi nunca ocurre y paga ${num(regLP, 1)} bits de más (en la secuencia de ceros llegaría a $\\log_2(n+1) = ${num(log2(n + 1), 1)}$). KT paga ${num(regKT, 1)} y nunca pasa de $\\tfrac12\\log_2 n + 1 = ${num(half + 1, 1)}$.` };
+      return { tone: 'info' as const, text: en ? `Near the edge, Laplace assigns mass to an almost impossible event and pays ${num(regLP, 1)} extra bits (on all zeros it reaches $\\log_2(n+1) = ${num(log2(n + 1), 1)}$). KT pays ${num(regKT, 1)} and never exceeds $\\tfrac12\\log_2 n + 1 = ${num(half + 1, 1)}$.` : `Cerca del extremo, Laplace regala masa a lo que casi nunca ocurre y paga ${num(regLP, 1)} bits de más (en la secuencia de ceros llegaría a $\\log_2(n+1) = ${num(log2(n + 1), 1)}$). KT paga ${num(regKT, 1)} y nunca pasa de $\\tfrac12\\log_2 n + 1 = ${num(half + 1, 1)}$.` };
     if (Math.abs(thEff - 0.5) < 0.12)
-      return { tone: 'info' as const, text: `En el centro Laplace gana: paga ${num(regLP, 1)} bits y KT ${num(regKT, 1)}. En $\\theta = 1/2$ la diferencia tiende a $\\log_2(\\pi/2) = 0.65$ bits: es la prima que KT paga por estar acotado en los extremos.` };
-    return { tone: 'info' as const, text: `Los dos crecen como $\\tfrac12\\log_2 n$ (aquí $\\tfrac12\\log_2 n = ${num(half, 1)}$): es el precio de estimar un parámetro. Acerca $\\theta$ a 0 y verás separarse a Laplace.` };
+      return { tone: 'info' as const, text: en ? `At the center Laplace wins: it pays ${num(regLP, 1)} bits and KT ${num(regKT, 1)}. At $\\theta = 1/2$ the gap tends to $\\log_2(\\pi/2) = 0.65$ bits: KT's premium for boundedness at the edges.` : `En el centro Laplace gana: paga ${num(regLP, 1)} bits y KT ${num(regKT, 1)}. En $\\theta = 1/2$ la diferencia tiende a $\\log_2(\\pi/2) = 0.65$ bits: es la prima que KT paga por estar acotado en los extremos.` };
+    return { tone: 'info' as const, text: en ? `Both grow as $\\tfrac12\\log_2 n$ (here $\\tfrac12\\log_2 n = ${num(half, 1)}$): the cost of estimating a parameter. Move $\\theta$ toward 0 to see Laplace separate.` : `Los dos crecen como $\\tfrac12\\log_2 n$ (aquí $\\tfrac12\\log_2 n = ${num(half, 1)}$): es el precio de estimar un parámetro. Acerca $\\theta$ a 0 y verás separarse a Laplace.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Mueve $\theta$ hacia $1/2$ y mira cómo Laplace pasa a ganar; elige «Ceros» y compara con las cotas. La línea vertical de abajo marca tu $\theta$."
+      hint={en ? 'Move $\\theta$ toward $1/2$ and see Laplace take the lead; choose Zeros and compare with the bounds. The lower vertical line marks your $\\theta$.' : 'Mueve $\\theta$ hacia $1/2$ y mira cómo Laplace pasa a ganar; elige «Ceros» y compara con las cotas. La línea vertical de abajo marca tu $\\theta$.'}
       controls={
         <>
           <Segmented
-            label="Secuencia"
+            label={en ? 'Sequence' : 'Secuencia'}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'bern', label: 'Azar' },
-              { value: 'zeros', label: 'Ceros' },
+              { value: 'bern', label: en ? 'Random' : 'Azar' },
+              { value: 'zeros', label: en ? 'Zeros' : 'Ceros' },
               { value: 'alt', label: '0101…' },
             ]}
           />
-          <Slider label="Sesgo $\theta$" value={theta} min={0} max={1} step={0.01} onChange={setTheta} disabled={mode !== 'bern'} format={(v) => num(v, 2)} />
-          <Slider label="Longitud $n$" value={n} min={20} max={NMAX} step={10} onChange={setN} format={(v) => String(Math.round(v))} />
-          <Toggle label="Cotas teóricas" checked={theory} onChange={setTheory} />
+          <Slider label={en ? 'Bias $\\theta$' : 'Sesgo $\\theta$'} value={theta} min={0} max={1} step={0.01} onChange={setTheta} disabled={mode !== 'bern'} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Length $n$' : 'Longitud $n$'} value={n} min={20} max={NMAX} step={10} onChange={setN} format={(v) => String(Math.round(v))} />
+          <Toggle label={en ? 'Theoretical bounds' : 'Cotas teóricas'} checked={theory} onChange={setTheory} />
           <Button onClick={() => setSeed(seed + 1)} disabled={mode !== 'bern'}>
-            Nueva secuencia
+            {en ? 'New sequence' : 'Nueva secuencia'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Unos en los $n = ${n}$ símbolos`} value={String(ones)} />
-          <Readout label="Bits con KT" value={num(path.kt0[n], 1)} color="var(--viz-1)" />
-          <Readout label="Bits con Laplace" value={num(path.lp0[n], 1)} color="var(--viz-2)" />
-          <Readout label="Bits con $\theta$ conocido" value={num(path.known[n], 1)} />
-          <Readout label="Mejor $\theta$ en retrospectiva, $n\,h_2(k/n)$" value={num(path.ml[n], 1)} />
+          <Readout label={en ? `Ones among $n = ${n}$ symbols` : `Unos en los $n = ${n}$ símbolos`} value={String(ones)} />
+          <Readout label={en ? 'Bits with KT' : 'Bits con KT'} value={num(path.kt0[n], 1)} color="var(--viz-1)" />
+          <Readout label={en ? 'Bits with Laplace' : 'Bits con Laplace'} value={num(path.lp0[n], 1)} color="var(--viz-2)" />
+          <Readout label={en ? 'Bits with known $\\theta$' : 'Bits con $\\theta$ conocido'} value={num(path.known[n], 1)} />
+          <Readout label={en ? 'Best hindsight $\\theta$, $n\\,h_2(k/n)$' : 'Mejor $\\theta$ en retrospectiva, $n\\,h_2(k/n)$'} value={num(path.ml[n], 1)} />
           <Readout label="Regret KT" value={num(regKT, 2)} color="var(--viz-1)" emphasis />
           <Readout label="Regret Laplace" value={num(regLP, 2)} color="var(--viz-2)" emphasis />
           <Readout label="$\tfrac12\log_2 n$" value={num(half, 2)} />
@@ -184,9 +185,9 @@ export default function KtLaplaceRegret() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="Regret de una secuencia: bits gastados de más frente al mejor $\theta$ en retrospectiva" />
+          <RichText text={en ? 'Sequence regret: extra bits relative to the best hindsight $\\theta$' : 'Regret de una secuencia: bits gastados de más frente al mejor $\\theta$ en retrospectiva'} />
         </div>
-        <svg width={w} height={HA} role="img" aria-label="Regret acumulado de los códigos KT y Laplace en función del tiempo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HA} role="img" aria-label={en ? 'Cumulative regret of KT and Laplace codes over time' : 'Regret acumulado de los códigos KT y Laplace en función del tiempo'} style={{ display: 'block', maxWidth: '100%' }}>
           {yTicks(topA).map((v) => (
             <g key={v}>
               <line x1={ml} x2={w - mr} y1={YA(v)} y2={YA(v)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -204,7 +205,7 @@ export default function KtLaplaceRegret() {
             </g>
           ))}
           <text x={w - mr} y={HA - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            t (escala logarítmica)
+            {en ? 't (log scale)' : 't (escala logarítmica)'}
           </text>
           <clipPath id={clipId}>
             <rect x={ml} y={mt} width={w - ml - mr} height={HA - mt - mb} />
@@ -226,7 +227,7 @@ export default function KtLaplaceRegret() {
             { label: 'Laplace', color: 'var(--viz-2)', kind: 'line' },
             ...(theory
               ? [
-                  { label: 'cota de KT: $\\tfrac12\\log_2 t + 1$', color: 'var(--ink-2)', kind: 'dash' as const },
+                  { label: en ? 'KT bound: $\\tfrac12\\log_2 t + 1$' : 'cota de KT: $\\tfrac12\\log_2 t + 1$', color: 'var(--ink-2)', kind: 'dash' as const },
                   { label: '$\\log_2(t+1)$', color: 'var(--ink-3)', kind: 'dash' as const },
                 ]
               : []),
@@ -234,9 +235,9 @@ export default function KtLaplaceRegret() {
         />
 
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.9rem 0 0.1rem 0.25rem' }}>
-          <RichText text={`Regret esperado en el horizonte $n = ${n}$, según el sesgo verdadero $\\theta$`} />
+          <RichText text={en ? `Expected regret at horizon $n = ${n}$ versus true bias $\\theta$` : `Regret esperado en el horizonte $n = ${n}$, según el sesgo verdadero $\\theta$`} />
         </div>
-        <svg width={w} height={HB} role="img" aria-label="Regret esperado de KT y Laplace en función de theta" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HB} role="img" aria-label={en ? 'Expected regret of KT and Laplace versus theta' : 'Regret esperado de KT y Laplace en función de theta'} style={{ display: 'block', maxWidth: '100%' }}>
           {yTicks(topB).map((v) => (
             <g key={v}>
               <line x1={ml} x2={w - mr} y1={YB(v)} y2={YB(v)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -251,7 +252,7 @@ export default function KtLaplaceRegret() {
             </text>
           ))}
           <text x={w - mr} y={HB - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            sesgo verdadero θ
+            {en ? 'true bias θ' : 'sesgo verdadero θ'}
           </text>
           {theory && <line x1={ml} x2={w - mr} y1={YB(half + 1)} y2={YB(half + 1)} stroke="var(--ink-2)" strokeWidth={1.75} strokeDasharray="7 5" />}
           {theory && (

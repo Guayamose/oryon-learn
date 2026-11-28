@@ -64,7 +64,8 @@ const CURVES = T_GRID.map((t) => {
   return { t, s: a.s, bound: a.bound, ari: a.ari };
 });
 
-export default function BlockAffinityPerturbation() {
+export default function BlockAffinityPerturbation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const stepper = useStepper(STEPS, { interval: 160 });
@@ -108,19 +109,19 @@ export default function BlockAffinityPerturbation() {
 
   const msg =
     t === 0
-      ? 'Caso ideal: $L_{\\mathrm{sym}}$ es diagonal por bloques, $\\lambda_1 = \\lambda_2 = \\lambda_3 = 0$ y cada fila normalizada cae exactamente en uno de los tres vértices.'
+      ? (en ? 'Ideal case: $L_{\\mathrm{sym}}$ is block diagonal, $\\lambda_1 = \\lambda_2 = \\lambda_3 = 0$, and each normalized row falls exactly on one of the three vertices.' : 'Caso ideal: $L_{\\mathrm{sym}}$ es diagonal por bloques, $\\lambda_1 = \\lambda_2 = \\lambda_3 = 0$ y cada fila normalizada cae exactamente en uno de los tres vértices.')
       : r.ari > 0.99
-        ? `El subespacio apenas gira, $\\|\\sin\\Theta\\|_F = ${num(r.s, 3)}$, y las filas forman tres nubes alrededor de los vértices: la partición es perfecta.${r.bound >= 1 ? ' La cota de Davis-Kahan ya es mayor que 1: es una garantía de peor caso, muy pesimista aquí.' : ''}`
-        : `El hueco $\\lambda_4 - \\lambda_3$ se ha cerrado (${num(r.gapT, 3)}): el subespacio de los tres primeros autovectores gira hacia direcciones de ruido, las nubes se mezclan y el ARI cae a ${num(r.ari, 2)}.`;
+        ? (en ? `The subspace barely rotates, $\\|\\sin\\Theta\\|_F = ${num(r.s, 3)}$, and rows form three clouds around the vertices: the partition is perfect.${r.bound >= 1 ? (en ? ' The Davis–Kahan bound already exceeds 1: it is a worst-case guarantee, very pessimistic here.' : ' La cota de Davis-Kahan ya es mayor que 1: es una garantía de peor caso, muy pesimista aquí.') : ''}` : `El subespacio apenas gira, $\\|\\sin\\Theta\\|_F = ${num(r.s, 3)}$, y las filas forman tres nubes alrededor de los vértices: la partición es perfecta.${r.bound >= 1 ? (en ? ' The Davis–Kahan bound already exceeds 1: it is a worst-case guarantee, very pessimistic here.' : ' La cota de Davis-Kahan ya es mayor que 1: es una garantía de peor caso, muy pesimista aquí.') : ''}`)
+        : (en ? `The gap $\\lambda_4 - \\lambda_3$ has closed (${num(r.gapT, 3)}): the leading-three-eigenvector subspace rotates toward noise directions, clouds mix, and ARI falls to ${num(r.ari, 2)}.` : `El hueco $\\lambda_4 - \\lambda_3$ se ha cerrado (${num(r.gapT, 3)}): el subespacio de los tres primeros autovectores gira hacia direcciones de ruido, las nubes se mezclan y el ARI cae a ${num(r.ari, 2)}.`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Mueve la mezcla $t$ o pulsa reproducir. La afinidad pierde los bloques, las filas normalizadas se dispersan alrededor de los vértices y las curvas comparan el giro real con la cota."
+      hint={en ? "Adjust mixture $t$ or press play. Affinity loses its blocks, normalized rows scatter around vertices, and curves compare actual rotation with the bound." : "Mueve la mezcla $t$ o pulsa reproducir. La afinidad pierde los bloques, las filas normalizadas se dispersan alrededor de los vértices y las curvas comparan el giro real con la cota."}
       controls={
         <>
           <Slider
-            label="Mezcla de ruido $t$ en $W = (1 - t)\,W_0 + t\,E$"
+            label={en ? "Noise mixture $t$ en $W = (1 - t)\\,W_0 + t\\,E$" : "Mezcla de ruido $t$ en $W = (1 - t)\\,W_0 + t\\,E$"}
             value={t}
             min={0}
             max={1}
@@ -137,11 +138,11 @@ export default function BlockAffinityPerturbation() {
       }
       readouts={
         <>
-          <Readout label="Hueco de $L_{\mathrm{sym}}(t)$: $\lambda_4 - \lambda_3$" value={num(r.gapT, 3)} />
-          <Readout label="$\|\Delta\|_{\mathrm{op}}$, perturbación de $L_{\mathrm{sym}}$" value={num(r.op, 3)} />
-          <Readout label="$\|\sin\Theta\|_F$ real (máximo $\sqrt{3} \approx 1.73$)" value={num(r.s, 3)} color="var(--viz-1)" emphasis />
-          <Readout label="Cota de Davis-Kahan" value={num(r.bound, 3)} color="var(--viz-8)" />
-          <Readout label="ARI de NJW" value={num(r.ari, 3)} color="var(--viz-3)" />
+          <Readout label={en ? "Gap of $L_{\\mathrm{sym}}(t)$: $\\lambda_4 - \\lambda_3$" : "Hueco de $L_{\\mathrm{sym}}(t)$: $\\lambda_4 - \\lambda_3$"} value={num(r.gapT, 3)} />
+          <Readout label={en ? "$\\|\\Delta\\|_{\\mathrm{op}}$, perturbation of $L_{\\mathrm{sym}}$" : "$\\|\\Delta\\|_{\\mathrm{op}}$, perturbación de $L_{\\mathrm{sym}}$"} value={num(r.op, 3)} />
+          <Readout label={en ? "$\\|\\sin\\Theta\\|_F$ actual (maximum $\\sqrt{3} \\approx 1.73$)" : "$\\|\\sin\\Theta\\|_F$ real (máximo $\\sqrt{3} \\approx 1.73$)"} value={num(r.s, 3)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Davis–Kahan bound" : "Cota de Davis-Kahan"} value={num(r.bound, 3)} color="var(--viz-8)" />
+          <Readout label={en ? "NJW ARI" : "ARI de NJW"} value={num(r.ari, 3)} color="var(--viz-3)" />
           <Callout tone={r.ari > 0.99 ? 'info' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -152,9 +153,9 @@ export default function BlockAffinityPerturbation() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap, alignItems: 'start', justifyItems: narrow ? 'center' : 'stretch' }}>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text={`Afinidad $W$ (${n} × ${n}, nodos ordenados por bloque)`} />
+              <RichText text={(en ? `Affinity $W$ (${n} × ${n}, nodes ordered by block)` : `Afinidad $W$ (${n} × ${n}, nodos ordenados por bloque)`)} />
             </div>
-            <svg viewBox={`0 0 ${side} ${side}`} width={side} height={side} role="img" aria-label="Mapa de calor de la matriz de afinidad" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${side} ${side}`} width={side} height={side} role="img" aria-label={en ? "Affinity matrix heat map" : "Mapa de calor de la matriz de afinidad"} style={{ display: 'block', maxWidth: '100%' }}>
               {Array.from({ length: n * n }, (_, idx) => {
                 const i = Math.floor(idx / n);
                 const j = idx % n;
@@ -174,9 +175,9 @@ export default function BlockAffinityPerturbation() {
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text="Filas normalizadas de $[u_1\ u_2\ u_3]$, alineadas y proyectadas; color: bloque verdadero" />
+              <RichText text={en ? "Normalized rows of $[u_1\\ u_2\\ u_3]$, aligned and projected; color: true block" : "Filas normalizadas de $[u_1\\ u_2\\ u_3]$, alineadas y proyectadas; color: bloque verdadero"} />
             </div>
-            <svg viewBox={`0 0 ${side} ${side}`} width={side} height={side} role="img" aria-label="Filas normalizadas de los autovectores" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${side} ${side}`} width={side} height={side} role="img" aria-label={en ? "Normalized rows of eigenvectors" : "Filas normalizadas de los autovectores"} style={{ display: 'block', maxWidth: '100%' }}>
               <rect x={0.5} y={0.5} width={side - 1} height={side - 1} fill="none" stroke="var(--viz-grid)" />
               <polygon points={ideal.map((p) => `${ex(p[0])},${ey(p[1])}`).join(' ')} fill="none" stroke="var(--viz-axis)" strokeDasharray="4 4" />
               {r.xy.map((p, i) => (
@@ -194,9 +195,9 @@ export default function BlockAffinityPerturbation() {
           </div>
         </div>
         <div style={panelTitle}>
-          <RichText text="Giro del subespacio $\|\sin\Theta\|_F$ (azul), cota de Davis-Kahan (rojo, recortada en 2) y ARI (verde) frente a $t$" />
+          <RichText text={en ? "Subspace rotation $\\|\\sin\\Theta\\|_F$ (blue), Davis–Kahan bound (red, clipped at 2) and ARI (green) versus $t$" : "Giro del subespacio $\\|\\sin\\Theta\\|_F$ (azul), cota de Davis-Kahan (rojo, recortada en 2) y ARI (verde) frente a $t$"} />
         </div>
-        <svg viewBox={`0 0 ${Wf} ${Hc}`} width={Wf} height={Hc} role="img" aria-label="Curvas de giro, cota y ARI frente a la mezcla de ruido" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${Wf} ${Hc}`} width={Wf} height={Hc} role="img" aria-label={en ? "Rotation, bound and ARI curves versus noise mixture" : "Curvas de giro, cota y ARI frente a la mezcla de ruido"} style={{ display: 'block', maxWidth: '100%' }}>
           <g aria-hidden="true">
             {linearTicks(0, yTop, 4).map((tk, i) => (
               <g key={i}>
@@ -226,10 +227,10 @@ export default function BlockAffinityPerturbation() {
       </div>
       <Legend
         items={[
-          { label: '$\\|\\sin\\Theta\\|_F$ real', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'cota $2\\min(\\sqrt{3}\\|\\Delta\\|_{\\mathrm{op}}, \\|\\Delta\\|_F)/(\\lambda_4 - \\lambda_3)$', color: 'var(--viz-8)', kind: 'dash' },
-          { label: 'ARI de NJW', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'vértice ideal $e_g$ de cada bloque', color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? 'actual $\\|\\sin\\Theta\\|_F$' : '$\\|\\sin\\Theta\\|_F$ real'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? 'bound $2\\min(\\sqrt{3}\\|\\Delta\\|_{\\mathrm{op}}, \\|\\Delta\\|_F)/(\\lambda_4 - \\lambda_3)$' : 'cota $2\\min(\\sqrt{3}\\|\\Delta\\|_{\\mathrm{op}}, \\|\\Delta\\|_F)/(\\lambda_4 - \\lambda_3)$'), color: 'var(--viz-8)', kind: 'dash' },
+          { label: (en ? 'NJW ARI' : 'ARI de NJW'), color: 'var(--viz-3)', kind: 'line' },
+          { label: (en ? 'ideal vertex $e_g$ of each block' : 'vértice ideal $e_g$ de cada bloque'), color: 'var(--ink-3)', kind: 'dot' },
         ]}
       />
     </Widget>

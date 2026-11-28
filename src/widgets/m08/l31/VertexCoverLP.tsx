@@ -36,7 +36,8 @@ function build(p: Preset, kn: number, seed: number): VCGraph {
 const fmtV = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
 const halfSym = (x2: number) => (x2 === 0 ? '0' : x2 === 1 ? '½' : '1');
 
-export default function VertexCoverLP() {
+export default function VertexCoverLP({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('mezcla');
   const [kn, setKn] = useState(7);
   const [seed, setSeed] = useState(4);
@@ -144,7 +145,7 @@ export default function VertexCoverLP() {
         }}
         role={edit ? 'button' : undefined}
         tabIndex={edit ? 0 : undefined}
-        aria-label={edit ? `Vértice ${NAMES[i]}: elegir para añadir o quitar una arista` : undefined}
+        aria-label={edit ? (en ? `Vertex ${NAMES[i]}: select to add or remove an edge` : `Vértice ${NAMES[i]}: elegir para añadir o quitar una arista`) : undefined}
         onKeyDown={(e) => {
           if (edit && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
@@ -177,7 +178,7 @@ export default function VertexCoverLP() {
   const bars: Array<{ label: string; v: number; color: string; show: boolean; dashed?: boolean }> = [
     { label: 'LP*', v: sol.lp, color: VIZ(1), show: s >= 1 },
     { label: 'OPT', v: sol.opt, color: VIZ(3), show: s >= 3 },
-    { label: 'redondeo', v: costS, color: VIZ(2), show: s >= 2 },
+    { label: en ? 'rounding' : 'redondeo', v: costS, color: VIZ(2), show: s >= 2 },
     { label: '2 · LP*', v: 2 * sol.lp, color: 'var(--ink-3)', show: s >= 2, dashed: true },
   ];
   const vmax = Math.max(...bars.map((b) => b.v), 1);
@@ -187,28 +188,29 @@ export default function VertexCoverLP() {
   const BH = bars.length * rowH + 8;
 
   const explain = (() => {
-    if (edit) return 'Modo edición: pulsa un vértice y después otro para añadir o quitar esa arista. Las cantidades se recalculan al instante.';
-    if (s === 0) return `Un grafo de ${g.n} vértices y ${g.edges.length} aristas${weighted ? ', con pesos' : ''}. Se quiere el recubrimiento por vértices de ${weighted ? 'peso' : 'tamaño'} mínimo: una variable $x_v \\in \\{0, 1\\}$ por vértice y la restricción $x_u + x_v \\ge 1$ en cada arista. Pulsa «paso siguiente» para relajar $x_v \\in \\{0, 1\\}$ a $0 \\le x_v \\le 1$.`;
+    if (edit) return en ? 'Edit mode: select two vertices to add or remove their edge. Values update immediately.' : 'Modo edición: pulsa un vértice y después otro para añadir o quitar esa arista. Las cantidades se recalculan al instante.';
+    if (s === 0) return en ? `A graph with ${g.n} vertices and ${g.edges.length} edges${weighted ? ', with weights' : ''}. Find the minimum-${weighted ? 'weight' : 'size'} vertex cover: one variable $x_v \\in \\{0, 1\\}$ per vertex and constraint $x_u + x_v \\ge 1$ per edge. Select “next step” to relax $x_v \\in \\{0, 1\\}$ to $0 \\le x_v \\le 1$.` : `Un grafo de ${g.n} vértices y ${g.edges.length} aristas${weighted ? ', con pesos' : ''}. Se quiere el recubrimiento por vértices de ${weighted ? 'peso' : 'tamaño'} mínimo: una variable $x_v \\in \\{0, 1\\}$ por vértice y la restricción $x_u + x_v \\ge 1$ en cada arista. Pulsa «paso siguiente» para relajar $x_v \\in \\{0, 1\\}$ a $0 \\le x_v \\le 1$.`;
     if (s === 1)
-      return `Óptimo de la relajación: $\\mathrm{LP}^* = ${fmtV(sol.lp)}$. Todo vértice del poliedro vale $0$, $\\tfrac12$ o $1$ (la intensidad del color es $x_v$). ${sol.integral ? 'Aquí la solución es entera: la relajación no pierde nada.' : `Hay ${sol.halves} vértices a $\\tfrac12$.`} Las aristas en trazo grueso son las ajustadas ($x_u + x_v = 1$).`;
+      return en ? `Relaxation optimum: $\\mathrm{LP}^* = ${fmtV(sol.lp)}$. Every polytope vertex is $0$, $\\tfrac12$ or $1$ (color intensity is $x_v$). ${sol.integral ? 'Here the solution is integral: the relaxation loses nothing.' : `There are ${sol.halves} vertices at $\\tfrac12$.`} Thick edges are tight ($x_u + x_v = 1$).` : `Óptimo de la relajación: $\\mathrm{LP}^* = ${fmtV(sol.lp)}$. Todo vértice del poliedro vale $0$, $\\tfrac12$ o $1$ (la intensidad del color es $x_v$). ${sol.integral ? 'Aquí la solución es entera: la relajación no pierde nada.' : `Hay ${sol.halves} vértices a $\\tfrac12$.`} Las aristas en trazo grueso son las ajustadas ($x_u + x_v = 1$).`;
     if (s === 2) {
       if (thr === 'one')
-        return `Umbral equivocado: solo pasan a 1 los vértices con $x_v = 1$. ${uncovered.length ? `Quedan **${uncovered.length} aristas sin cubrir** (en rojo): dos vértices a $\\tfrac12$ no suman 1 una vez redondeados a 0.` : 'En este grafo no falla ninguna arista, pero en cuanto haya dos vértices a $\\tfrac12$ unidos, sí.'}`;
-      return `Redondeo: $S = \\{v : x_v \\ge \\tfrac12\\}$. Cada arista tenía $x_u + x_v \\ge 1$, así que uno de sus extremos vale al menos $\\tfrac12$ y entra: $S$ es un recubrimiento. Su coste es ${fmtV(costS)}, y como $1 \\le 2 x_v$ en $S$, nunca supera $2\\,\\mathrm{LP}^* = ${fmtV(2 * sol.lp)}$.`;
+        return en ? `Wrong threshold: only vertices with $x_v = 1$ are rounded to 1. ${uncovered.length ? `**${uncovered.length} edges remain uncovered** (red): two vertices at $\\tfrac12$ no longer sum to 1 after rounding to 0.` : 'No edge fails in this graph, but an edge joining two vertices at $\\tfrac12$ would fail.'}` : `Umbral equivocado: solo pasan a 1 los vértices con $x_v = 1$. ${uncovered.length ? `Quedan **${uncovered.length} aristas sin cubrir** (en rojo): dos vértices a $\\tfrac12$ no suman 1 una vez redondeados a 0.` : 'En este grafo no falla ninguna arista, pero en cuanto haya dos vértices a $\\tfrac12$ unidos, sí.'}`;
+      return en ? `Rounding: $S = \\{v : x_v \\ge \\tfrac12\\}$. Every edge had $x_u + x_v \\ge 1$, so an endpoint is at least $\\tfrac12$ and is included: $S$ is a cover. Its cost is ${fmtV(costS)}; since $1 \\le 2 x_v$ in $S$, it never exceeds $2\\,\\mathrm{LP}^* = ${fmtV(2 * sol.lp)}$.` : `Redondeo: $S = \\{v : x_v \\ge \\tfrac12\\}$. Cada arista tenía $x_u + x_v \\ge 1$, así que uno de sus extremos vale al menos $\\tfrac12$ y entra: $S$ es un recubrimiento. Su coste es ${fmtV(costS)}, y como $1 \\le 2 x_v$ en $S$, nunca supera $2\\,\\mathrm{LP}^* = ${fmtV(2 * sol.lp)}$.`;
     }
     if (thr === 'one' && uncovered.length > 0)
-      return `El óptimo entero (trazo discontinuo aguamarina) cuesta $\\mathrm{OPT} = ${fmtV(sol.opt)}$. El «redondeo» con umbral 1 cuesta ${fmtV(costS)}, que parece mejor que el óptimo, pero no es un recubrimiento: deja ${uncovered.length} aristas sin cubrir. Una cota de coste solo vale para soluciones factibles.`;
-    return `El óptimo entero (trazo discontinuo aguamarina) cuesta $\\mathrm{OPT} = ${fmtV(sol.opt)}$. La cadena $\\mathrm{LP}^* \\le \\mathrm{OPT} \\le \\text{redondeo} \\le 2\\,\\mathrm{LP}^*$ se cumple: ${fmtV(sol.lp)} $\\le$ ${fmtV(sol.opt)} $\\le$ ${fmtV(costS)} $\\le$ ${fmtV(2 * sol.lp)}. La brecha $\\mathrm{OPT}/\\mathrm{LP}^*$ es ${(sol.opt / sol.lp).toFixed(3)}: ningún análisis basado solo en $\\mathrm{LP}^*$ puede garantizar menos que eso.`;
+      return en ? `The integer optimum (dashed aquamarine) costs $\\mathrm{OPT} = ${fmtV(sol.opt)}$. “Rounding” at threshold 1 costs ${fmtV(costS)}, apparently better than the optimum, but is not a cover: ${uncovered.length} edges remain uncovered. A cost bound applies only to feasible solutions.` : `El óptimo entero (trazo discontinuo aguamarina) cuesta $\\mathrm{OPT} = ${fmtV(sol.opt)}$. El «redondeo» con umbral 1 cuesta ${fmtV(costS)}, que parece mejor que el óptimo, pero no es un recubrimiento: deja ${uncovered.length} aristas sin cubrir. Una cota de coste solo vale para soluciones factibles.`;
+    return en ? `The integer optimum (dashed aquamarine) costs $\\mathrm{OPT} = ${fmtV(sol.opt)}$. The chain $\\mathrm{LP}^* \\le \\mathrm{OPT} \\le \\text{rounding} \\le 2\\,\\mathrm{LP}^*$ holds: ${fmtV(sol.lp)} $\\le$ ${fmtV(sol.opt)} $\\le$ ${fmtV(costS)} $\\le$ ${fmtV(2 * sol.lp)}. The gap $\\mathrm{OPT}/\\mathrm{LP}^*$ is ${(sol.opt / sol.lp).toFixed(3)}: no analysis based only on $\\mathrm{LP}^*$ can guarantee less.` : `El óptimo entero (trazo discontinuo aguamarina) cuesta $\\mathrm{OPT} = ${fmtV(sol.opt)}$. La cadena $\\mathrm{LP}^* \\le \\mathrm{OPT} \\le \\text{redondeo} \\le 2\\,\\mathrm{LP}^*$ se cumple: ${fmtV(sol.lp)} $\\le$ ${fmtV(sol.opt)} $\\le$ ${fmtV(costS)} $\\le$ ${fmtV(2 * sol.lp)}. La brecha $\\mathrm{OPT}/\\mathrm{LP}^*$ es ${(sol.opt / sol.lp).toFixed(3)}: ningún análisis basado solo en $\\mathrm{LP}^*$ puede garantizar menos que eso.`;
   })();
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Avanza por los cuatro pasos. Cambia de grafo, pulsa «Umbral = 1» para ver cómo falla un redondeo sin comprobar, o edita las aristas."
+      hint={en ? "Advance through the four steps. Change graph, select “Threshold = 1” to see an unchecked rounding fail, or edit edges." : "Avanza por los cuatro pasos. Cambia de grafo, pulsa «Umbral = 1» para ver cómo falla un redondeo sin comprobar, o edita las aristas."}
       controls={
         <>
           <Segmented<Preset>
-            label="Grafo"
+            label={en ? "Graph" : "Grafo"}
             value={preset}
             onChange={(p) => {
               setEdit(false);
@@ -216,54 +218,54 @@ export default function VertexCoverLP() {
               if (p === 'azar') setSeed(seed + 1);
             }}
             options={[
-              { value: 'mezcla', label: 'Mezcla' },
-              { value: 'triangulo', label: 'Triángulo' },
-              { value: 'pentagono', label: 'Pentágono' },
-              { value: 'bipartito', label: 'Bipartito' },
-              { value: 'completo', label: 'Completo' },
-              { value: 'ponderado', label: 'Ponderado' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'mezcla', label: en ? 'Mixed' : 'Mezcla' },
+              { value: 'triangulo', label: en ? 'Triangle' : 'Triángulo' },
+              { value: 'pentagono', label: en ? 'Pentagon' : 'Pentágono' },
+              { value: 'bipartito', label: en ? 'Bipartite' : 'Bipartito' },
+              { value: 'completo', label: en ? 'Complete' : 'Completo' },
+              { value: 'ponderado', label: en ? 'Weighted' : 'Ponderado' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          {preset === 'completo' && <Slider label="Vértices $n$ de $K_n$" value={kn} min={3} max={10} step={1} onChange={(k) => { setKn(k); load('completo', k); }} format={(v) => String(v)} />}
+          {preset === 'completo' && <Slider label={en ? "Vertices $n$ of $K_n$" : "Vértices $n$ de $K_n$"} value={kn} min={3} max={10} step={1} onChange={(k) => { setKn(k); load('completo', k); }} format={(v) => String(v)} />}
           <Segmented<Thr>
-            label="Redondeo"
+            label={en ? "Rounding" : "Redondeo"}
             value={thr}
             onChange={setThr}
             options={[
-              { value: 'half', label: 'Umbral ½' },
-              { value: 'one', label: 'Umbral = 1' },
+              { value: 'half', label: en ? 'Threshold ½' : 'Umbral ½' },
+              { value: 'one', label: en ? 'Threshold = 1' : 'Umbral = 1' },
             ]}
           />
-          <Toggle label="Editar aristas" checked={edit} onChange={(v) => { setEdit(v); setSel(null); }} color={VIZ(5)} />
+          <Toggle label={en ? "Edit edges" : "Editar aristas"} checked={edit} onChange={(v) => { setEdit(v); setSel(null); }} color={VIZ(5)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Óptimo fraccionario $\mathrm{LP}^*$" value={fmtV(sol.lp)} tex color={VIZ(1)} emphasis />
-          <Readout label="Redondeo" value={`${fmtV(costS)}${uncovered.length && s >= 2 ? ' (no factible)' : ''}`} color={uncovered.length && s >= 2 ? VIZ(8) : VIZ(2)} />
-          <Readout label="Óptimo entero" value={fmtV(sol.opt)} color={VIZ(3)} />
-          <Readout label="Redondeo / $\mathrm{LP}^*$" value={(costS / sol.lp).toFixed(2)} tex />
-          <Readout label="Brecha $\mathrm{OPT} / \mathrm{LP}^*$" value={(sol.opt / sol.lp).toFixed(3)} tex />
-          <Readout label="Aristas sin cubrir" value={s >= 2 ? String(uncovered.length) : '·'} color={uncovered.length && s >= 2 ? VIZ(8) : undefined} />
+          <Readout label={en ? "Fractional optimum $\\mathrm{LP}^*$" : "Óptimo fraccionario $\\mathrm{LP}^*$"} value={fmtV(sol.lp)} tex color={VIZ(1)} emphasis />
+          <Readout label={en ? "Rounding" : "Redondeo"} value={`${fmtV(costS)}${uncovered.length && s >= 2 ? (en ? ' (infeasible)' : ' (no factible)') : ''}`} color={uncovered.length && s >= 2 ? VIZ(8) : VIZ(2)} />
+          <Readout label={en ? "Integer optimum" : "Óptimo entero"} value={fmtV(sol.opt)} color={VIZ(3)} />
+          <Readout label={en ? "Rounding / $\\mathrm{LP}^*$" : "Redondeo / $\\mathrm{LP}^*$"} value={(costS / sol.lp).toFixed(2)} tex />
+          <Readout label={en ? "Gap $\\mathrm{OPT} / \\mathrm{LP}^*$" : "Brecha $\\mathrm{OPT} / \\mathrm{LP}^*$"} value={(sol.opt / sol.lp).toFixed(3)} tex />
+          <Readout label={en ? "Uncovered edges" : "Aristas sin cubrir"} value={s >= 2 ? String(uncovered.length) : '·'} color={uncovered.length && s >= 2 ? VIZ(8) : undefined} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Grafo con la solución fraccionaria de la relajación lineal y su redondeo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Graph with the fractional linear-relaxation solution and its rounding" : "Grafo con la solución fraccionaria de la relajación lineal y su redondeo"} style={{ display: 'block', maxWidth: '100%' }}>
           {edges}
           {labels}
           {verts}
         </svg>
         <Legend
           items={[
-            { label: s >= 2 ? 'número = $x_v$; relleno = vértice incluido' : 'intensidad de azul = $x_v$ (0, ½, 1)', color: VIZ(1), kind: 'dot' },
-            { label: 'en el redondeo', color: VIZ(2), kind: 'line' },
-            { label: 'en el óptimo entero', color: VIZ(3), kind: 'dash' },
-            { label: 'arista sin cubrir', color: VIZ(8), kind: 'dash' },
+            { label: s >= 2 ? (en ? 'number = $x_v$; fill = vertex included' : 'número = $x_v$; relleno = vértice incluido') : (en ? 'blue intensity = $x_v$ (0, ½, 1)' : 'intensidad de azul = $x_v$ (0, ½, 1)'), color: VIZ(1), kind: 'dot' },
+            { label: en ? 'in rounding' : 'en el redondeo', color: VIZ(2), kind: 'line' },
+            { label: en ? 'in integer optimum' : 'en el óptimo entero', color: VIZ(3), kind: 'dash' },
+            { label: en ? 'uncovered edge' : 'arista sin cubrir', color: VIZ(8), kind: 'dash' },
           ]}
         />
-        <svg width={W} height={BH} role="img" aria-label="Comparación de LP*, óptimo entero, redondeo y dos veces LP*" style={{ display: 'block', maxWidth: '100%', marginTop: 8 }}>
+        <svg width={W} height={BH} role="img" aria-label={en ? "Comparison of LP*, integer optimum, rounding and twice LP*" : "Comparación de LP*, óptimo entero, redondeo y dos veces LP*"} style={{ display: 'block', maxWidth: '100%', marginTop: 8 }}>
           {bars.map((b, i) => {
             const y = 4 + i * rowH;
             const len = px((b.v / vmax) * bw);
@@ -282,7 +284,7 @@ export default function VertexCoverLP() {
         </svg>
         {!edit && (
           <div style={{ marginTop: '0.45rem' }}>
-            <Player stepper={stepper} label={(k) => LABELS[k]} />
+            <Player locale={locale} stepper={stepper} label={(k) => en ? ['graph', 'fractional optimum', 'rounding', 'integer optimum'][k] : LABELS[k]} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '6.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">

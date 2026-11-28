@@ -58,7 +58,9 @@ function gdPath(M: Sym2, p0: Vec2): Vec2[] {
 
 const KIND_LABEL: Record<Kind, string> = { min: 'mínimo global', saddle: 'silla estricta', max: 'máximo local', degenerate: 'degenerado' };
 
-export default function BenignFactorization() {
+export default function BenignFactorization({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const kindLabel: Record<Kind, string> = en ? { min: 'global minimum', saddle: 'strict saddle', max: 'local maximum', degenerate: 'degenerate' } : KIND_LABEL;
   const narrow = useNarrow();
   const t = useThemeTokens();
   const [l1, setL1] = useState(1.2);
@@ -120,6 +122,18 @@ export default function BenignFactorization() {
 
   let msg: string;
   let tone: 'info' | 'good' | 'warn' = 'good';
+  if (en) {
+  if (lam1 <= 0) {
+    msg = 'With $\\lambda_1 \\le 0$, $f(\\vb{u}) = \\norm{\\vb{u}}^4 - 2\\vb{u}\\T\\mat{M}\\vb{u} + \\norm{\\mat{M}}_F^2$ is convex: the only critical point is the origin, a global minimum.';
+    tone = 'info';
+  } else if (circleOfMinima) {
+    msg = 'Con $\\lambda_1 = \\lambda_2$ the minima form a whole circle (not isolated), and the origin is a maximum. They are all global.';
+    tone = 'info';
+  } else {
+    msg = `${starts.length === atGlobal ? 'All' : `${atGlobal} of ${starts.length}`} trajectories end at a global minimum. ${saddle ? `The saddles $\\pm\\sqrt{\\lambda_2}\\,\\vb{v}_2$ have curvature $4(\\lambda_2 - \\lambda_1) = ${num(4 * (lam2 - lam1), 2)}$ along $\\vb{v}_1$: they are reached only from their stable manifold, the ray joining them to the origin.` : 'Con $\\lambda_2 \\le 0$ there are no saddles away from the origin.'}`;
+    tone = starts.length === atGlobal ? 'good' : 'warn';
+  }
+  } else {
   if (lam1 <= 0) {
     msg = 'Con $\\lambda_1 \\le 0$, $f(\\vb{u}) = \\norm{\\vb{u}}^4 - 2\\vb{u}\\T\\mat{M}\\vb{u} + \\norm{\\mat{M}}_F^2$ es convexa: el único punto crítico es el origen, mínimo global.';
     tone = 'info';
@@ -130,37 +144,39 @@ export default function BenignFactorization() {
     msg = `${starts.length === atGlobal ? 'Todas' : `${atGlobal} de ${starts.length}`} las trayectorias acaban en un mínimo global. ${saddle ? `Las sillas $\\pm\\sqrt{\\lambda_2}\\,\\vb{v}_2$ tienen curvatura $4(\\lambda_2 - \\lambda_1) = ${num(4 * (lam2 - lam1), 2)}$ a lo largo de $\\vb{v}_1$: solo se llega a ellas desde su variedad estable, la semirrecta que las une con el origen.` : 'Con $\\lambda_2 \\le 0$ no hay sillas fuera del origen.'}`;
     tone = starts.length === atGlobal ? 'good' : 'warn';
   }
+  }
 
   const legend = [
-    { label: 'mínimo global', color: C_MIN, kind: 'dot' as const },
-    { label: 'silla estricta', color: C_SAD, kind: 'dot' as const },
-    { label: 'máximo local', color: C_MAX, kind: 'dot' as const },
-    { label: 'trayectoria de GD', color: C_RUN, kind: 'line' as const },
+    { label: en ? 'global minimum' : 'mínimo global', color: C_MIN, kind: 'dot' as const },
+    { label: en ? 'strict saddle' : 'silla estricta', color: C_SAD, kind: 'dot' as const },
+    { label: en ? 'local maximum' : 'máximo local', color: C_MAX, kind: 'dot' as const },
+    { label: en ? 'GD trajectory' : 'trayectoria de GD', color: C_RUN, kind: 'line' as const },
   ];
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Haz clic en las curvas de nivel para lanzar GD desde ese punto, o lanza 20 al azar. Cambia los autovalores de M: ¿aparece algún mínimo que no sea global?"
+      hint={en ? "Click the contours to start GD from that point, or launch 20 random starts. Change the eigenvalues of M: does a nonglobal minimum appear?" : "Haz clic en las curvas de nivel para lanzar GD desde ese punto, o lanza 20 al azar. Cambia los autovalores de M: ¿aparece algún mínimo que no sea global?"}
       controls={
         <>
-          <Slider label="Autovalor λ₁ de M" value={l1} min={-0.5} max={1.6} step={0.05} onChange={setL1} format={(v) => num(v, 2)} />
-          <Slider label="Autovalor λ₂ de M" value={l2} min={-1} max={1.6} step={0.05} onChange={setL2} format={(v) => num(v, 2)} />
-          <Slider label="Ángulo θ del autovector principal" value={th} min={0} max={3.14} step={0.02} onChange={setTh} format={(v) => `${num((v * 180) / Math.PI, 0)}°`} />
+          <Slider label={en ? "Eigenvalue λ₁ of M" : "Autovalor λ₁ de M"} value={l1} min={-0.5} max={1.6} step={0.05} onChange={setL1} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Eigenvalue λ₂ of M" : "Autovalor λ₂ de M"} value={l2} min={-1} max={1.6} step={0.05} onChange={setL2} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Angle θ of the principal eigenvector" : "Ángulo θ del autovector principal"} value={th} min={0} max={3.14} step={0.02} onChange={setTh} format={(v) => `${num((v * 180) / Math.PI, 0)}°`} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={() => launch(20)}>Lanzar 20 al azar</Button>
-            <Button onClick={() => setStarts([])}>Quitar trayectorias</Button>
+            <Button variant="primary" onClick={() => launch(20)}>{en ? 'Launch 20 random starts' : 'Lanzar 20 al azar'}</Button>
+            <Button onClick={() => setStarts([])}>{en ? 'Clear trajectories' : 'Quitar trayectorias'}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <LiveTex tex={String.raw`\mat{M} = \begin{bmatrix} ${num(M.a, 2)} & ${num(M.b, 2)} \\ ${num(M.b, 2)} & ${num(M.c, 2)} \end{bmatrix}`} />
-          <Readout label="mín. autovalor del hessiano en el origen" value={num(origin.hmin, 2)} color={cssOf(origin.kind)} />
-          {saddle && <Readout label="ídem en la silla ±√λ₂ v₂" value={num(saddle.hmin, 2)} color={C_SAD} />}
-          {minPt && <Readout label="ídem en el mínimo ±√λ₁ v₁" value={num(minPt.hmin, 2)} color={C_MIN} />}
-          <Readout label="trayectorias en un mínimo global" value={`${atGlobal} / ${starts.length}`} emphasis />
+          <Readout label={en ? "min. Hessian eigenvalue at the origin" : "mín. autovalor del hessiano en el origen"} value={num(origin.hmin, 2)} color={cssOf(origin.kind)} />
+          {saddle && <Readout label={en ? "same at saddle ±√λ₂ v₂" : "ídem en la silla ±√λ₂ v₂"} value={num(saddle.hmin, 2)} color={C_SAD} />}
+          {minPt && <Readout label={en ? "same at minimum ±√λ₁ v₁" : "ídem en el mínimo ±√λ₁ v₁"} value={num(minPt.hmin, 2)} color={C_MIN} />}
+          <Readout label={en ? "trajectories at a global minimum" : "trayectorias en un mínimo global"} value={`${atGlobal} / ${starts.length}`} emphasis />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -170,7 +186,7 @@ export default function BenignFactorization() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <ClientOnly minHeight={narrow ? 290 : 360}>
-            <Scene3D height={narrow ? 290 : 360} camera={[6.2, -7.4, 5.6]} extent={3} axisLabels={false} ariaLabel="Superficie de la pérdida de factorización con sus puntos críticos y trayectorias de GD">
+            <Scene3D height={narrow ? 290 : 360} camera={[6.2, -7.4, 5.6]} extent={3} axisLabels={false} ariaLabel={en ? "Factorization loss surface with critical points and GD trajectories" : "Superficie de la pérdida de factorización con sus puntos críticos y trayectorias de GD"}>
               <Surface f={surf} x={[-3, 3]} y={[-3, 3]} resolution={70} />
               {circleOfMinima && <Curve3D points={Array.from({ length: 97 }, (_, i) => world([Math.sqrt(lam1) * Math.cos((i * Math.PI) / 48), Math.sqrt(lam1) * Math.sin((i * Math.PI) / 48)], 0.05))} color={t.viz[2]} width={4} />}
               {crits.map((c, i) => (
@@ -183,7 +199,7 @@ export default function BenignFactorization() {
           </ClientOnly>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-W, W]} y={[-W, W]} height={narrow ? 280 : 340} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} onClick={(p) => setStarts((s) => [...s, [clamp(p[0], -W, W), clamp(p[1], -W, W)] as Vec2].slice(-MAX_RUNS))} ariaLabel="Curvas de nivel de la pérdida de factorización; haz clic para lanzar GD">
+          <Plot x={[-W, W]} y={[-W, W]} height={narrow ? 280 : 340} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} onClick={(p) => setStarts((s) => [...s, [clamp(p[0], -W, W), clamp(p[1], -W, W)] as Vec2].slice(-MAX_RUNS))} ariaLabel={en ? "Factorization loss contours; click to start GD" : "Curvas de nivel de la pérdida de factorización; haz clic para lanzar GD"}>
             <Contours f={(x, y) => factF(M, x, y)} levels={levels} color="var(--ink-3)" width={1} resolution={100} />
             {circleOfMinima && <Curve points={Array.from({ length: 97 }, (_, i) => [Math.sqrt(lam1) * Math.cos((i * Math.PI) / 48), Math.sqrt(lam1) * Math.sin((i * Math.PI) / 48)] as Vec2)} color={C_MIN} width={3} />}
             {paths.map((p, i) => (
@@ -202,7 +218,7 @@ export default function BenignFactorization() {
         <Legend items={legend} />
       </div>
       <div style={{ font: '400 0.78rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.2rem 0.25rem 0' }}>
-        <RichText text={`Puntos críticos: ${crits.map((c) => KIND_LABEL[c.kind]).filter((v, i, a) => a.indexOf(v) === i).join(', ')}. En 3D, la altura es $\\log(1 + f - f^\\star)$ normalizada.`} />
+        <RichText text={`${en ? 'Critical points' : 'Puntos críticos'}: ${crits.map((c) => kindLabel[c.kind]).filter((v, i, a) => a.indexOf(v) === i).join(', ')}. ${en ? 'In 3D, height is normalized' : 'En 3D, la altura es'} $\\log(1 + f - f^\\star)$${en ? '' : ' normalizada'}.`} />
       </div>
     </Widget>
   );

@@ -17,7 +17,9 @@ function overlap(h: string[], r: string[], n: number): [number, number, number] 
 }
 
 /** Calcula coincidencias recortadas de una sola pareja con reglas de tokenización explícitas. */
-export default function BleuPlayground() {
+export default function BleuPlayground({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [hyp, setHyp] = useState('el gato está en la alfombra');
   const [ref, setRef] = useState('el gato está sobre la alfombra');
   const words = (s: string) => s.trim() ? s.trim().split(/\s+/) : [];
@@ -41,20 +43,20 @@ export default function BleuPlayground() {
     const cr = cc.reduce((s, [m, , total]) => s + (total ? m / total : 0), 0) / 6;
     return cp + cr > 0 ? 5 * cp * cr / (4 * cp + cr) : 0;
   }));
-  return <Widget layout="bottom" hint="Edita las frases y observa qué cambia al repetir palabras o parafrasear."
+  return <Widget locale={locale} layout="bottom" hint={tr("Edita las frases y observa qué cambia al repetir palabras o parafrasear.", "Edit the sentences and observe what changes when words are repeated or paraphrased.")}
     onReset={() => { setHyp('el gato está en la alfombra'); setRef('el gato está sobre la alfombra'); }}
     controls={<div style={{ display: 'grid', gap: '0.6rem' }}>
-      <label>Hipótesis <input style={{ width: '100%', minWidth: 0 }} value={hyp} onChange={e => setHyp(e.target.value)} /></label>
-      <label>Referencias, una por línea <textarea style={{ width: '100%', minWidth: 0 }} value={ref} onChange={e => setRef(e.target.value)} /></label>
+      <label>{tr("Hipótesis ", "Hypothesis ")}<input style={{ width: '100%', minWidth: 0 }} value={hyp} onChange={e => setHyp(e.target.value)} /></label>
+      <label>{tr("Referencias, una por línea ", "References, one per line ")}<textarea style={{ width: '100%', minWidth: 0 }} value={ref} onChange={e => setRef(e.target.value)} /></label>
     </div>}
-    readouts={<><Readout label="Penalización por brevedad" value={num(bp, 3)} /><Readout label="BLEU-4 sin suavizado" value={num(100 * bleu, 2)} /><Readout label="chrF-6, β=2" value={num(100 * chrf, 2)} /></>}
+    readouts={<><Readout label={tr("Penalización por brevedad", "Brevity penalty")} value={num(bp, 3)} /><Readout label={tr("BLEU-4 sin suavizado", "BLEU-4 without smoothing")} value={num(100 * bleu, 2)} /><Readout label="chrF-6, β=2" value={num(100 * chrf, 2)} /></>}
   >
     <div style={{ padding: '0.8rem', display: 'grid', gap: '0.6rem' }}>
       {counts.map(([m, total], i) => <div key={i}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', color: 'var(--ink)' }}><span>Orden {i + 1}</span><span>{m} / {total} = {num(p[i], 3)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', color: 'var(--ink)' }}><span>{tr("Orden ", "Order ")}{i + 1}</span><span>{m} / {total} = {num(p[i], 3)}</span></div>
         <div style={{ background: 'var(--surface-3)', height: '12px', borderRadius: '4px' }}><div style={{ width: `${100 * p[i]}%`, background: 'var(--viz-1)', height: '100%', borderRadius: '4px' }} /></div>
       </div>)}
-      <p style={{ color: 'var(--ink-2)' }}>Palabras separadas por espacios, con mayúsculas y puntuación intactas. BLEU recorta contra el máximo de cada n-grama en las referencias. chrF omite espacios, promedia seis órdenes y elige la mejor referencia. Es un cálculo didáctico, no una firma sacreBLEU.</p>
+      <p style={{ color: 'var(--ink-2)' }}>{tr("Palabras separadas por espacios, con mayúsculas y puntuación intactas. BLEU recorta contra el máximo de cada n-grama en las referencias. chrF omite espacios, promedia seis órdenes y elige la mejor referencia. Es un cálculo didáctico, no una firma sacreBLEU.", "Words are separated by spaces, preserving case and punctuation. BLEU clips against each n-gram’s maximum across references. chrF omits spaces, averages six orders and selects the best reference. This is a teaching calculation, not a sacreBLEU signature.")}</p>
     </div>
   </Widget>;
 }

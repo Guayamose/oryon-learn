@@ -81,7 +81,8 @@ function SpecBars({ amp0, t }: { amp0: number[]; t: number }) {
   );
 }
 
-export default function HeatDiffusion() {
+export default function HeatDiffusion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [u0, setU0] = useState<number[]>(() => heatPreset(DEFAULT_PRESET));
   const [preset, setPreset] = useState<HeatPresetKey | 'custom'>(DEFAULT_PRESET);
   const [t, setT] = useState(0.2);
@@ -183,44 +184,45 @@ export default function HeatDiffusion() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pinta con el ratón o el dedo sobre la gráfica superior para dibujar la temperatura inicial. Después sube $t$ o pulsa reproducir. Arrastra la sonda amarilla."
+      hint={en ? "Draw the initial temperature on the top graph with mouse or finger. Then increase $t$ or press play. Drag the yellow probe." : "Pinta con el ratón o el dedo sobre la gráfica superior para dibujar la temperatura inicial. Después sube $t$ o pulsa reproducir. Arrastra la sonda amarilla."}
       controls={
         <>
           <Select
-            label="Perfil inicial"
+            label={en ? "Initial profile" : "Perfil inicial"}
             value={preset === 'custom' ? 'steps' : preset}
-            options={HEAT_PRESETS}
+            options={en ? HEAT_PRESETS.map((v) => ({ ...v, label: ({ steps: 'Two steps', spikes: 'Narrow and wide peaks', comb: 'Comb (high frequency)', noise: 'Smooth noise', delta: 'Almost a delta' } as const)[v.value] })) : HEAT_PRESETS}
             onChange={(k) => {
               setPreset(k);
               setU0(heatPreset(k));
             }}
           />
-          <Slider label="Tiempo $t$" value={t} min={0} max={1.5} step={0.005} onChange={(v) => { setT(v); setPlaying(false); }} format={(v) => num(v, 3)} color={ROLE.u} />
+          <Slider label={en ? "Time $t$" : "Tiempo $t$"} value={t} min={0} max={1.5} step={0.005} onChange={(v) => { setT(v); setPlaying(false); }} format={(v) => num(v, 3)} color={ROLE.u} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setPlaying((p) => !p)}>
-              {playing ? 'Pausa' : 'Reproducir'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Play' : 'Reproducir')}
             </Button>
             <Button onClick={() => { setU0(new Array(HN).fill(0)); setPreset('custom'); }}>Vaciar lienzo</Button>
           </div>
-          <Toggle label="Convolución con la gaussiana" checked={showConv} onChange={setShowConv} color={ROLE.model} />
-          <Toggle label="Sonda y su núcleo gaussiano" checked={showKernel} onChange={setShowKernel} color="var(--viz-4)" />
-          <Toggle label="Partículas brownianas (modelo de difusión)" checked={showSwarm} onChange={setShowSwarm} color={ROLE.w} />
+          <Toggle label={en ? "Convolution with the Gaussian" : "Convolución con la gaussiana"} checked={showConv} onChange={setShowConv} color={ROLE.model} />
+          <Toggle label={en ? "Probe and its Gaussian kernel" : "Sonda y su núcleo gaussiano"} checked={showKernel} onChange={setShowKernel} color="var(--viz-4)" />
+          <Toggle label={en ? "Brownian particles (diffusion model)" : "Partículas brownianas (modelo de difusión)"} checked={showSwarm} onChange={setShowSwarm} color={ROLE.w} />
         </>
       }
       readouts={
         <>
-          <Readout label={'Ancho del núcleo $\\sqrt{2t}$'} value={num(Math.sqrt(2 * t), 3)} />
-          <Readout label={'Calor total $\\int u\\,\\dd x$ (se conserva)'} value={num(mass(uF), 4)} />
-          <Readout label={'Máximo de $u$'} value={num(Math.max(...uF), 3)} />
-          <Readout label={'Energía $\\int u^2\\,\\dd x$ (decrece)'} value={num(energy(uF), 4)} />
-          <Readout label={'Sonda: $u(x_0, t)$ por Fourier'} value={num(uProbe, 4)} color="var(--viz-4)" />
-          <Readout label={'Sonda: media ponderada de $u_0$'} value={num(avg, 4)} color="var(--viz-4)" />
-          <Readout label={'$\\max\\lvert$ Fourier $-$ convolución$\\rvert$'} value={diff === null ? 'apagada' : sci(diff, 1)} emphasis />
+          <Readout label={(en ? 'Kernel width $\\sqrt{2t}$' : 'Ancho del núcleo $\\sqrt{2t}$')} value={num(Math.sqrt(2 * t), 3)} />
+          <Readout label={(en ? 'Total heat $\\int u\\,\\dd x$ (conserved)' : 'Calor total $\\int u\\,\\dd x$ (se conserva)')} value={num(mass(uF), 4)} />
+          <Readout label={(en ? 'Maximum of $u$' : 'Máximo de $u$')} value={num(Math.max(...uF), 3)} />
+          <Readout label={(en ? 'Energy $\\int u^2\\,\\dd x$ (decreases)' : 'Energía $\\int u^2\\,\\dd x$ (decrece)')} value={num(energy(uF), 4)} />
+          <Readout label={(en ? 'Probe: $u(x_0, t)$ by Fourier' : 'Sonda: $u(x_0, t)$ por Fourier')} value={num(uProbe, 4)} color="var(--viz-4)" />
+          <Readout label={(en ? 'Probe: weighted average of $u_0$' : 'Sonda: media ponderada de $u_0$')} value={num(avg, 4)} color="var(--viz-4)" />
+          <Readout label={(en ? '$\\max\\lvert$ Fourier $-$ convolution$\\rvert$' : '$\\max\\lvert$ Fourier $-$ convolución$\\rvert$')} value={diff === null ? (en ? 'off' : 'apagada') : sci(diff, 1)} emphasis />
         </>
       }
     >
-      <Plot x={[-HL, HL]} y={[-0.08, yTop]} equal={false} height={250} xStep={2} yStep={0.5} xLabel="x" yLabel="temperatura u" margin={{ left: 44, bottom: 34, right: 12, top: 10 }} ariaLabel="Perfil de temperatura que se difunde">
+      <Plot x={[-HL, HL]} y={[-0.08, yTop]} equal={false} height={250} xStep={2} yStep={0.5} xLabel="x" yLabel={en ? "temperature u" : "temperatura u"} margin={{ left: 44, bottom: 34, right: 12, top: 10 }} ariaLabel={en ? "Diffusing temperature profile" : "Perfil de temperatura que se difunde"}>
         {hist &&
           hist.map((b, i) => <HistBar key={i} c={b.c} v={b.v} w={(2 * HL) / BINS} />)}
         {showKernel && kernelPts.length > 0 && <Polygon points={kernelPts} fill="var(--viz-4)" fillOpacity={0.28} stroke="var(--viz-4)" width={1.4} />}
@@ -228,10 +230,10 @@ export default function HeatDiffusion() {
         <Curve points={pts(uF)} color={ROLE.u} width={3} />
         {uC && <Curve points={pts(uC)} color={ROLE.model} width={2} dashed />}
         <PaintLayer onPaint={paint} />
-        {showKernel && <Draggable value={[x0p, uProbe]} onChange={(p) => setProbe(clamp(p[0], -HL + 0.5, HL - 0.5))} constrain={(p) => [p[0], p[1]]} color="var(--viz-4)" r={6} name="Sonda x0" />}
+        {showKernel && <Draggable value={[x0p, uProbe]} onChange={(p) => setProbe(clamp(p[0], -HL + 0.5, HL - 0.5))} constrain={(p) => [p[0], p[1]]} color="var(--viz-4)" r={6} name={en ? "Probe x0" : "Sonda x0"} />}
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
-        <Plot x={[0, kOf(MMAX) + 0.3]} y={[0, 1.15]} equal={false} height={130} xStep={2} yStep={0.5} xLabel="número de onda k" yLabel="amplitud" margin={{ left: 44, bottom: 34, right: 12, top: 6 }} ariaLabel="Espectro de Fourier del perfil">
+        <Plot x={[0, kOf(MMAX) + 0.3]} y={[0, 1.15]} equal={false} height={130} xStep={2} yStep={0.5} xLabel={en ? "wavenumber k" : "número de onda k"} yLabel={en ? "amplitude" : "amplitud"} margin={{ left: 44, bottom: 34, right: 12, top: 6 }} ariaLabel={en ? "Fourier spectrum of the profile" : "Espectro de Fourier del perfil"}>
           <SpecBars amp0={amp0} t={t} />
           <FunctionGraph f={(k) => Math.exp(-k * k * t)} domain={[0, kOf(MMAX) + 0.3]} color={ROLE.truth} width={1.6} dashed />
         </Plot>
@@ -239,12 +241,12 @@ export default function HeatDiffusion() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: '$u_0$ (perfil inicial)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: '$u(\\cdot, t)$ por Fourier', color: ROLE.u, kind: 'line' },
-            { label: '$G_t * u_0$ (convolución)', color: ROLE.model, kind: 'dash' },
-            { label: 'núcleo en la sonda (escala libre)', color: 'var(--viz-4)', kind: 'area' },
-            { label: 'partículas brownianas', color: ROLE.w, kind: 'area' },
-            { label: 'barras: $|\\hat u(k)|$ inicial (claro) y actual; curva: $e^{-k^2 t}$', color: ROLE.truth, kind: 'dash' },
+            { label: en ? '$u_0$ (initial profile)' : '$u_0$ (perfil inicial)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? '$u(\\cdot, t)$ by Fourier' : '$u(\\cdot, t)$ por Fourier', color: ROLE.u, kind: 'line' },
+            { label: en ? '$G_t * u_0$ (convolution)' : '$G_t * u_0$ (convolución)', color: ROLE.model, kind: 'dash' },
+            { label: en ? 'kernel at probe (arbitrary scale)' : 'núcleo en la sonda (escala libre)', color: 'var(--viz-4)', kind: 'area' },
+            { label: en ? 'Brownian particles' : 'partículas brownianas', color: ROLE.w, kind: 'area' },
+            { label: en ? 'bars: initial $|\\hat u(k)|$ (light) and current; curve: $e^{-k^2 t}$' : 'barras: $|\\hat u(k)|$ inicial (claro) y actual; curva: $e^{-k^2 t}$', color: ROLE.truth, kind: 'dash' },
           ]}
         />
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { Widget, Slider, Readout, Callout, RichText, Legend, useThemeTokens } from '@/widgets/kit';
@@ -59,7 +60,8 @@ function PointCloud({ pos, color, size, opacity = 1 }: { pos: Float32Array; colo
   );
 }
 
-export default function TwoNNScale() {
+export default function TwoNNScale({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const tok = useThemeTokens();
@@ -132,29 +134,29 @@ export default function TwoNNScale() {
 
   const msg =
     fit.dim > 2.5
-      ? `A esta escala el vecino más próximo está más cerca que el espesor del ruido ($\\sigma = ${num(sigma, 2)}$): la nube parece un volumen y TwoNN da ${num(fit.dim, 2)}.`
+      ? (en ? `At this scale the nearest neighbor lies closer than the noise thickness ($\\sigma = ${num(sigma, 2)}$), so the cloud looks like a volume and TwoNN gives ${num(fit.dim, 2)}.` : `A esta escala el vecino más próximo está más cerca que el espesor del ruido ($\\sigma = ${num(sigma, 2)}$): la nube parece un volumen y TwoNN da ${num(fit.dim, 2)}.`)
       : fit.meanR2 > 6.3
-        ? `El segundo vecino está a ${num(fit.meanR2, 1)}, más que la separación entre vueltas ($2\\pi \\approx 6.3$): ya no se ve una lámina, y la estimación se desvía de 2.`
-        : `A esta escala la nube se ve como una lámina curvada: TwoNN da ${num(fit.dim, 2)}, cerca de 2.`;
+        ? (en ? `The second-neighbor distance ${num(fit.meanR2, 1)} exceeds the gap between turns ($2\\pi \\approx 6.3$). The cloud no longer resembles a sheet at this scale, and the estimate departs from 2.` : `El segundo vecino está a ${num(fit.meanR2, 1)}, más que la separación entre vueltas ($2\\pi \\approx 6.3$): ya no se ve una lámina, y la estimación se desvía de 2.`)
+        : (en ? `At this scale the cloud looks like a curved sheet. TwoNN gives ${num(fit.dim, 2)}, close to 2.` : `A esta escala la nube se ve como una lámina curvada: TwoNN da ${num(fit.dim, 2)}, cerca de 2.`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Con ruido, mira primero los muchos puntos (escala fina) y ve reduciendo el submuestreo. Después sube el radio $R$ hasta pasar la separación entre vueltas."
+      hint={en ? "With noise enabled, start with many points at a fine scale and retain progressively fewer. Then increase $R$ beyond the gap between turns." : "Con ruido, mira primero los muchos puntos (escala fina) y ve reduciendo el submuestreo. Después sube el radio $R$ hasta pasar la separación entre vueltas."}
       controls={
         <>
-          <Slider label="Ruido $\sigma$" value={sigma} min={0} max={1.5} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Slider label="Puntos que se conservan (TwoNN)" value={li} min={0} max={LEVELS.length - 1} step={1} onChange={setLi} format={(i) => String(LEVELS[i])} color="var(--viz-1)" />
-          <Slider label="Radio de vecindad $R$ (Levina-Bickel)" value={ri} min={0} max={R_GRID.length - 1} step={1} onChange={setRi} format={(i) => String(R_GRID[i])} color="var(--viz-8)" />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0} max={1.5} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Retained points (TwoNN)" : "Puntos que se conservan (TwoNN)"} value={li} min={0} max={LEVELS.length - 1} step={1} onChange={setLi} format={(i) => String(LEVELS[i])} color="var(--viz-1)" />
+          <Slider label={en ? "Neighborhood radius $R$ (Levina–Bickel)" : "Radio de vecindad $R$ (Levina-Bickel)"} value={ri} min={0} max={R_GRID.length - 1} step={1} onChange={setRi} format={(i) => String(R_GRID[i])} color="var(--viz-8)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Escala TwoNN: distancia media al 2.º vecino" value={num(fit.meanR2, 2)} />
-          <Readout label="Dimensión TwoNN (regresión)" value={num(fit.dim, 2)} emphasis color="var(--viz-1)" />
-          <Readout label="Dimensión TwoNN (máx. verosimilitud)" value={num(fit.mle, 2)} />
-          <Readout label="Levina-Bickel con radio $R$" value={Number.isFinite(lbNow.dim) ? num(lbNow.dim, 2) : 'pocos vecinos'} emphasis color="var(--viz-8)" />
-          <Readout label="Vecinos medios dentro de $R$" value={num(lbNow.count, 0)} />
+          <Readout label={en ? "TwoNN scale: mean distance to second neighbor" : "Escala TwoNN: distancia media al 2.º vecino"} value={num(fit.meanR2, 2)} />
+          <Readout label={en ? "TwoNN dimension (regression)" : "Dimensión TwoNN (regresión)"} value={num(fit.dim, 2)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "TwoNN dimension (maximum likelihood)" : "Dimensión TwoNN (máx. verosimilitud)"} value={num(fit.mle, 2)} />
+          <Readout label={en ? "Levina–Bickel with radius $R$" : "Levina-Bickel con radio $R$"} value={Number.isFinite(lbNow.dim) ? num(lbNow.dim, 2) : (en ? "too few neighbors" : 'pocos vecinos')} emphasis color="var(--viz-8)" />
+          <Readout label={en ? "Mean neighbors within $R$" : "Vecinos medios dentro de $R$"} value={num(lbNow.count, 0)} />
           <Callout tone={fit.dim > 2.5 ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -162,9 +164,9 @@ export default function TwoNNScale() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Swiss roll con ruido (gira la escena arrastrando). Azul: puntos que conserva TwoNN. Rojo: vecinos del punto marcado dentro del radio $R$" />
+        <RichText text={en ? "Noisy Swiss roll. Drag to rotate. Blue marks points retained by TwoNN. Red marks neighbors of the selected point within radius $R$." : "Swiss roll con ruido (gira la escena arrastrando). Azul: puntos que conserva TwoNN. Rojo: vecinos del punto marcado dentro del radio $R$"} />
       </div>
-      <Scene3D height={narrow ? 280 : 340} camera={narrow ? [17, -56, 17] : [15, -46, 15]} extent={14} grid={false} axes={false} ariaLabel="Nube de puntos del Swiss roll">
+      <Scene3D height={narrow ? 280 : 340} camera={narrow ? [17, -56, 17] : [15, -46, 15]} extent={14} grid={false} axes={false} ariaLabel={en ? "Swiss roll point cloud" : "Nube de puntos del Swiss roll"}>
         <PointCloud pos={clouds.rest} color={tok.ink3} size={0.4} opacity={0.4} />
         <PointCloud pos={clouds.kept} color={tok.viz[0]} size={LEVELS[li] > 600 ? 0.55 : LEVELS[li] > 100 ? 0.8 : 1.1} />
         <PointCloud pos={clouds.ball} color={tok.viz[7]} size={0.9} />
@@ -172,16 +174,16 @@ export default function TwoNNScale() {
       </Scene3D>
       <Legend
         items={[
-          { label: 'puntos conservados', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'vecinos dentro de $R$', color: 'var(--viz-8)', kind: 'dot' },
-          { label: 'puntos descartados', color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? "retained points" : 'puntos conservados'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "neighbors within $R$" : 'vecinos dentro de $R$'), color: 'var(--viz-8)', kind: 'dot' },
+          { label: (en ? "discarded points" : 'puntos descartados'), color: 'var(--ink-3)', kind: 'dot' },
         ]}
       />
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text={`Ajuste de TwoNN con ${LEVELS[li]} puntos: $-\\log(1 - F)$ frente a $\\log\\mu$, con $\\mu = r_2/r_1$`} />
+        <RichText text={(en ? `TwoNN fit with ${LEVELS[li]} points: $-\\log(1 - F)$ versus $\\log\\mu$, with $\\mu = r_2/r_1$` : `Ajuste de TwoNN con ${LEVELS[li]} puntos: $-\\log(1 - F)$ frente a $\\log\\mu$, con $\\mu = r_2/r_1$`)} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, xm, 5)} yTicks={linearTicks(0, ym, 4)} xLabel="log μ" ariaLabel="Ajuste de la ley de Pareto de TwoNN">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, xm, 5)} yTicks={linearTicks(0, ym, 4)} xLabel="log μ" ariaLabel={en ? "Pareto fit for TwoNN" : "Ajuste de la ley de Pareto de TwoNN"}>
           {[2, 3].map((d0) => (
             <g key={d0}>
               <line x1={sx(0)} y1={sy(0)} x2={sx(Math.min(xm, ym / d0))} y2={sy(d0 * Math.min(xm, ym / d0))} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="3 3" />
@@ -193,7 +195,7 @@ export default function TwoNNScale() {
                 size={10.5}
                 color="var(--ink-3)"
               >
-                {`pendiente ${d0}`}
+                {(en ? `slope ${d0}` : `pendiente ${d0}`)}
               </SvgText>
             </g>
           ))}
@@ -202,18 +204,18 @@ export default function TwoNNScale() {
           ))}
           <line x1={sx(0)} y1={sy(0)} x2={sx(Math.min(xm, ym / fit.dim))} y2={sy(fit.dim * Math.min(xm, ym / fit.dim))} stroke="var(--viz-5)" strokeWidth={2.2} />
           <SvgText x={mg.l + 8} y={mg.t + 14} color="var(--viz-5)">
-            {`pendiente ajustada = ${num(fit.dim, 2)}`}
+            {(en ? `fitted slope = ${num(fit.dim, 2)}` : `pendiente ajustada = ${num(fit.dim, 2)}`)}
           </SvgText>
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="Dimensión estimada frente a la escala (escala logarítmica, en las unidades de la nube)" />
+        <RichText text={en ? "Estimated dimension versus scale on a logarithmic axis in the point cloud’s units" : "Dimensión estimada frente a la escala (escala logarítmica, en las unidades de la nube)"} />
       </div>
-      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={[1, 2, 5, 10, 20].map((v) => ({ v, label: String(v) }))} yTicks={[1, 1.5, 2, 2.5, 3, 3.5].map((v) => ({ v, label: String(v) }))} xLabel={narrow ? 'escala (unidades de la nube)' : 'escala: distancia al 2.º vecino (TwoNN) o radio R (Levina-Bickel)'} ariaLabel="Dimensión intrínseca estimada frente a la escala">
+      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={[1, 2, 5, 10, 20].map((v) => ({ v, label: String(v) }))} yTicks={[1, 1.5, 2, 2.5, 3, 3.5].map((v) => ({ v, label: String(v) }))} xLabel={narrow ? (en ? "scale (point cloud units)" : 'escala (unidades de la nube)') : (en ? "scale: second-neighbor distance (TwoNN) or radius R (Levina–Bickel)" : 'escala: distancia al 2.º vecino (TwoNN) o radio R (Levina-Bickel)')} ariaLabel={en ? "Estimated intrinsic dimension versus scale" : "Dimensión intrínseca estimada frente a la escala"}>
         <line x1={mg2.l} x2={W - mg2.r} y1={sy2(2)} y2={sy2(2)} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
         <line x1={sx2(2 * Math.PI)} x2={sx2(2 * Math.PI)} y1={mg2.t} y2={H2 - mg2.b} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
         <SvgText x={sx2(2 * Math.PI) - 4} y={mg2.t + 11} anchor="end" size={10.5} color="var(--ink-2)">
-          {narrow ? 'vueltas' : 'separación entre vueltas'}
+          {narrow ? (en ? "turns" : 'vueltas') : (en ? "gap between turns" : 'separación entre vueltas')}
         </SvgText>
         <path d={lbPath} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} strokeDasharray="5 3" />
         <path d={twPath} fill="none" stroke="var(--viz-1)" strokeWidth={2.2} />
@@ -224,9 +226,9 @@ export default function TwoNNScale() {
       </Frame>
       <Legend
         items={[
-          { label: 'TwoNN (submuestreo)', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'Levina-Bickel (radio)', color: 'var(--viz-8)', kind: 'dash' },
-          { label: 'dimensión 2 de la lámina', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "TwoNN (subsampling)" : 'TwoNN (submuestreo)'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? "Levina–Bickel (radius)" : 'Levina-Bickel (radio)'), color: 'var(--viz-8)', kind: 'dash' },
+          { label: (en ? "sheet dimension 2" : 'dimensión 2 de la lámina'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

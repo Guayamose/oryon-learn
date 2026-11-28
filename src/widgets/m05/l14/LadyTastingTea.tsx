@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, f2, pctf, rng, partialShuffle, hyperPmf, noncentralHyper, binom, frac, thousands } from './lib';
@@ -38,7 +40,8 @@ function Cup({ fill, ring, size = 40 }: { fill: string; ring: string; size?: num
   );
 }
 
-export default function LadyTastingTea() {
+export default function LadyTastingTea({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [nIdx, setNIdx] = useState(1);
   const [round, setRound] = useState(1);
@@ -169,39 +172,47 @@ export default function LadyTastingTea() {
   const message = !revealed
     ? nMarked < n
       ? `Marca las ${n} tazas que creas con la leche primero (te faltan ${n - nMarked}). Como no puedes catar, estás adivinando: justo la situación que describe la hipótesis nula.`
-      : 'Elección completa. Pulsa «Revelar»: el reparto verdadero lo decidió el azar del experimentador, no tú.'
+      : (en ? "Selection complete. Press “Reveal”: the true assignment was decided randomly by the experimenter, not you." : 'Elección completa. Pulsa «Revelar»: el reparto verdadero lo decidió el azar del experimentador, no tú.')
     : hits >= kc
       ? `¡${hits} de ${n}! Cola $P(K \\ge ${hits}) = ${frac(Math.round(tail[hits] * total), total)} = ${f2(pObs, 4)} \\le 0.05$: se rechaza «adivina».`
       : `${hits} de ${n} (${2 * hits} tazas bien de ${N}): $P(K \\ge ${hits}) = ${f2(pObs, 3)}$. Esto lo consigue un adivinador con probabilidad ${pctf(pObs, 1)}: no es evidencia.`;
 
+  const messageEn = !revealed
+    ? nMarked < n
+      ? `Mark the ${n} cups you think had milk first (${n - nMarked} left). Because you cannot taste them, you are guessing: precisely the null hypothesis.`
+      : 'Selection complete. Press “Reveal”: the true assignment was randomized by the experimenter, not you.'
+    : hits >= kc
+      ? `${hits} of ${n}! Tail $P(K \\ge ${hits}) = ${frac(Math.round(tail[hits] * total), total)} = ${f2(pObs, 4)} \\le 0.05$: reject guessing.`
+      : `${hits} of ${n} (${2 * hits} correct cups out of ${N}): $P(K \\ge ${hits}) = ${f2(pObs, 3)}$. A guesser achieves this with probability ${pctf(pObs, 1)}: it is not evidence.`;
+
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Marca tazas y revela: eres un adivinador. Luego sube $\psi$ (la ventaja real de la catadora) y pulsa «Cata con ventaja». Cambia el número de tazas y busca cuántos errores se toleran."
+      hint={en ? "Mark cups and reveal: you are guessing. Then raise $\\psi$ (the taster's real advantage) and press “Taste with advantage”. Change the number of cups and find how many errors are tolerated." : "Marca tazas y revela: eres un adivinador. Luego sube $\\psi$ (la ventaja real de la catadora) y pulsa «Cata con ventaja». Cambia el número de tazas y busca cuántos errores se toleran."}
       controls={
         <>
-          <Segmented label="Número de tazas $N$" value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => changeN(Number(v))} />
-          <Slider label="Ventaja real $\psi$ (razón de odds)" value={logPsi} min={0} max={Math.log(200)} step={0.05} onChange={(v) => { setLogPsi(v < 0.02 ? 0 : v); setSim(null); }} format={(v) => (v < 0.02 ? '1 (azar)' : f2(Math.exp(v), Math.exp(v) < 10 ? 1 : 0))} color={C_ALT} />
+          <Segmented label={en ? "Number of cups $N$" : "Número de tazas $N$"} value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => changeN(Number(v))} />
+          <Slider label={en ? "True advantage $\\psi$ (odds ratio)" : "Ventaja real $\\psi$ (razón de odds)"} value={logPsi} min={0} max={Math.log(200)} step={0.05} onChange={(v) => { setLogPsi(v < 0.02 ? 0 : v); setSim(null); }} format={(v) => (v < 0.02 ? (en ? "1 (chance)" : '1 (azar)') : f2(Math.exp(v), Math.exp(v) < 10 ? 1 : 0))} color={C_ALT} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button variant="primary" onClick={() => setRevealed(true)} disabled={revealed || nMarked !== n}>Revelar</Button>
-            <Button onClick={newRound}>Nueva ronda</Button>
-            <Button onClick={taster} disabled={logPsi < 0.02} title="La catadora responde con la ventaja elegida">Cata con ventaja</Button>
-            <Button onClick={simulate}>Simular 2000 rondas</Button>
+            <Button variant="primary" onClick={() => setRevealed(true)} disabled={revealed || nMarked !== n}>{en ? "Reveal" : "Revelar"}</Button>
+            <Button onClick={newRound}>{en ? "New round" : "Nueva ronda"}</Button>
+            <Button onClick={taster} disabled={logPsi < 0.02} title={en ? "The taster responds with the chosen advantage" : "La catadora responde con la ventaja elegida"}>{en ? "Taste with advantage" : "Cata con ventaja"}</Button>
+            <Button onClick={simulate}>{en ? "Simulate 2000 rounds" : "Simular 2000 rondas"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label={`Maneras de elegir ${n} de ${N} tazas`} value={thousands(total)} />
-          <Readout label="Probabilidad de acertarlo todo adivinando" value={`1/${thousands(total)} = ${f2(1 / total, total > 1000 ? 5 : 4)}`} />
-          <Readout label="Tu resultado $k$ (leche primero bien marcadas)" value={revealed ? `${hits} de ${n}  (${2 * hits} tazas bien)` : 'n/d'} color={C_M} />
-          <Readout label="Valor p $P(K \ge k)$" value={revealed ? f2(pObs, 4) : 'n/d'} emphasis color={C_REJ} />
-          <Readout label="Región de rechazo al 5 %" value={kc > n ? 'ninguna (no se puede)' : `k \\ge ${kc} \\;(${f2(tail[kc], 4)})`} tex={kc <= n} />
-          <Readout label="Errores tolerados" value={kc > n ? 'n/d' : errTol === 0 ? 'ninguno: solo el acierto perfecto' : `${errTol} par${errTol > 1 ? 'es' : ''} de tazas intercambiadas`} />
-          <Readout label={`Potencia con $\\psi = ${f2(psi, psi < 10 ? 1 : 0)}$`} value={pctf(power, 1)} color={C_ALT} />
+          <Readout label={`${en ? "Ways to choose" : "Maneras de elegir"} ${n} ${en ? "of" : "de"} ${N} ${en ? "cups" : "tazas"}`} value={thousands(total)} />
+          <Readout label={en ? "Probability of guessing everything correctly" : "Probabilidad de acertarlo todo adivinando"} value={`1/${thousands(total)} = ${f2(1 / total, total > 1000 ? 5 : 4)}`} />
+          <Readout label={en ? "Your result $k$ (milk-first cups correctly marked)" : "Tu resultado $k$ (leche primero bien marcadas)"} value={revealed ? `${hits} ${en ? "of" : "de"} ${n}  (${2 * hits} ${en ? "cups correct" : "tazas bien"})` : (en ? "n/a" : 'n/d')} color={C_M} />
+          <Readout label={en ? "P-value $P(K \\ge k)$" : "Valor p $P(K \\ge k)$"} value={revealed ? f2(pObs, 4) : (en ? "n/a" : 'n/d')} emphasis color={C_REJ} />
+          <Readout label={en ? "5% rejection region" : "Región de rechazo al 5 %"} value={kc > n ? (en ? "none (not possible)" : 'ninguna (no se puede)') : `k \\ge ${kc} \\;(${f2(tail[kc], 4)})`} tex={kc <= n} />
+          <Readout label={en ? "Errors tolerated" : "Errores tolerados"} value={kc > n ? (en ? "n/a" : 'n/d') : errTol === 0 ? (en ? "none: only a perfect result" : 'ninguno: solo el acierto perfecto') : en ? `${errTol} swapped cup pair${errTol > 1 ? 's' : ''}` : `${errTol} par${errTol > 1 ? 'es' : ''} de tazas intercambiadas`} />
+          <Readout label={`${en ? "Power with" : "Potencia con"} $\\psi = ${f2(psi, psi < 10 ? 1 : 0)}$`} value={pctf(power, 1)} color={C_ALT} />
           <Callout tone={revealed && hits >= kc ? 'good' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
@@ -209,7 +220,7 @@ export default function LadyTastingTea() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Ronda ${round}: ${N} tazas en fila. Marca las ${n} que creas con la leche primero (${nMarked}/${n})`} />
+            <RichText text={en ? `Round ${round}: ${N} cups in a row. Mark the ${n} you think had milk first (${nMarked}/${n})` : `Ronda ${round}: ${N} tazas en fila. Marca las ${n} que creas con la leche primero (${nMarked}/${n})`} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: `repeat(${narrow ? Math.min(4, N / 2) : Math.min(N / 2, 8)}, minmax(0, 1fr))`, gap: '0.45rem', padding: '0.2rem 0.2rem 0.4rem' }}>
             {marks.map((mk, i) => {
@@ -223,27 +234,27 @@ export default function LadyTastingTea() {
                   type="button"
                   onClick={() => toggle(i)}
                   aria-pressed={mk}
-                  aria-label={`Taza ${i + 1}: ${mk ? 'marcada como leche primero' : 'marcada como té primero'}${revealed ? (t ? '; en realidad leche primero' : '; en realidad té primero') : ''}`}
+                  aria-label={en ? `Cup ${i + 1}: ${mk ? 'marked milk first' : 'marked tea first'}${revealed ? (t ? '; actually milk first' : '; actually tea first') : ''}` : `Taza ${i + 1}: ${mk ? 'marcada como leche primero' : 'marcada como té primero'}${revealed ? (t ? '; en realidad leche primero' : '; en realidad té primero') : ''}`}
                   style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '0.3rem 0.1rem', border: `1.5px solid ${mk && !revealed ? C_M : 'var(--viz-grid)'}`, borderRadius: 10, background: 'var(--viz-surface)', cursor: revealed ? 'default' : 'pointer', minWidth: 0, font: 'inherit', color: 'var(--ink)' }}
                 >
                   <Cup fill={fill} ring={ring} size={narrow ? 30 : 36} />
                   <span style={{ fontSize: '0.68rem', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>{i + 1}</span>
-                  <span style={{ fontSize: '0.68rem', fontWeight: 600, fontFamily: 'var(--font-sans)', color: mk ? C_M : C_T }}>{mk ? 'leche' : 'té'}</span>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 600, fontFamily: 'var(--font-sans)', color: mk ? C_M : C_T }}>{mk ? (en ? "milk" : 'leche') : (en ? "tea" : 'té')}</span>
                   <span style={{ fontSize: '0.78rem', fontWeight: 700, height: '1rem', color: ok ? 'var(--viz-6)' : 'var(--viz-8)' }}>{revealed ? (ok ? '✓' : '✗') : ''}</span>
                 </button>
               );
             })}
           </div>
           <div style={{ marginTop: '0.2rem' }}>
-            <Legend items={[{ label: 'leche primero (real, tras revelar)', color: C_M, kind: 'dot' }, { label: 'té primero (real)', color: C_T, kind: 'dot' }, { label: 'tu marca (etiqueta bajo la taza)', color: 'var(--ink-3)', kind: 'dot' }]} />
+            <Legend items={[{ label: (en ? "milk first (true, after reveal)" : 'leche primero (real, tras revelar)'), color: C_M, kind: 'dot' }, { label: (en ? "tea first (true)" : 'té primero (real)'), color: C_T, kind: 'dot' }, { label: (en ? "your choice (label below the cup)" : 'tu marca (etiqueta bajo la taza)'), color: 'var(--ink-3)', kind: 'dot' }]} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Aciertos $K$ de «leche primero» al adivinar (hipergeométrica, $N = ${N}$)`} />
+            <RichText text={en ? `Correct milk-first guesses $K$ (hypergeometric, $N = ${N}$)` : `Aciertos $K$ de «leche primero» al adivinar (hipergeométrica, $N = ${N}$)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={yTicks} xLabel="k = tazas «leche primero» bien marcadas" ariaLabel="Distribución hipergeométrica del número de aciertos al adivinar, con la región de rechazo al 5 por ciento">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "k = correctly marked milk-first cups" : "k = tazas «leche primero» bien marcadas"} ariaLabel={en ? "Hypergeometric distribution of correct guesses, with 5 percent rejection region" : "Distribución hipergeométrica del número de aciertos al adivinar, con la región de rechazo al 5 por ciento"}>
               {p0.map((p, k) => (
                 <g key={k}>
                   <rect x={sxB(k) - barW / 2} y={syB(p)} width={barW} height={Math.max(0, syB(0) - syB(p))} fill={k >= kc ? C_REJ : C_M} fillOpacity={k >= kc ? 0.85 : 0.5} />
@@ -267,10 +278,10 @@ export default function LadyTastingTea() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'adivinando (nula)', color: C_M, kind: 'area' },
-                { label: 'región de rechazo (cola ≤ 5 %)', color: C_REJ, kind: 'area' },
-                ...(psi > 1.02 ? [{ label: 'con ventaja $\\psi$', color: C_ALT, kind: 'dot' as const }] : []),
-                ...(simOk ? [{ label: '2000 rondas simuladas', color: 'var(--ink)', kind: 'line' as const }] : []),
+                { label: (en ? "guessing (null)" : 'adivinando (nula)'), color: C_M, kind: 'area' },
+                { label: (en ? "rejection region (tail ≤ 5%)" : 'región de rechazo (cola ≤ 5 %)'), color: C_REJ, kind: 'area' },
+                ...(psi > 1.02 ? [{ label: (en ? "with advantage $\\psi$" : 'con ventaja $\\psi$'), color: C_ALT, kind: 'dot' as const }] : []),
+                ...(simOk ? [{ label: (en ? "2000 simulated rounds" : '2000 rondas simuladas'), color: 'var(--ink)', kind: 'line' as const }] : []),
               ]}
             />
           </div>

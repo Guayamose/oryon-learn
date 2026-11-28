@@ -111,7 +111,8 @@ const R_MAX = 600;
 const SCHEDULE = [1, 2, 3, 5, 8, 12, 18, 25, 40, 60, 100, 150, 250, 400, 600];
 const N_CURVES = 40;
 
-export default function ScoreDistribution() {
+export default function ScoreDistribution({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [model, setModel] = useState<ModelKey>('poisson');
   const [th0, setTh0] = useState(3);
@@ -230,36 +231,36 @@ export default function ScoreDistribution() {
   const ci = (a: number, b: number) => `${f2(a, 3)} | ${f2(b, 3)}`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cada curva fina es el score de una muestra distinta. Con el $\theta$ verdadero cruzan el cero repartidas con dispersión $\sqrt{nI(\theta_0)}$; evalúa en otro $\theta$ con el deslizador y el centro se desplaza. Pulsa reproducir para ver cómo se acumulan."
+      hint={en ? 'Each thin curve is the score of a different sample. At true $\\theta$ they cross zero with spread $\\sqrt{nI(\\theta_0)}$; evaluate another $\\theta$ with the slider and the center moves. Press play to see them accumulate.' : 'Cada curva fina es el score de una muestra distinta. Con el $\\theta$ verdadero cruzan el cero repartidas con dispersión $\\sqrt{nI(\\theta_0)}$; evalúa en otro $\\theta$ con el deslizador y el centro se desplaza. Pulsa reproducir para ver cómo se acumulan.'}
       controls={
         <>
-          <Segmented label="Modelo" value={model} options={[{ value: 'poisson', label: 'Poisson' }, { value: 'expo', label: 'Exponencial' }, { value: 'bern', label: 'Bernoulli' }]} onChange={changeModel} />
-          <Slider label={`Parámetro verdadero $\\theta_0$ (${M.sym})`} value={th0} min={M.min} max={M.max} step={M.step} onChange={setTh0} format={M.fmt} color="var(--ink-2)" />
-          <Slider label="Tamaño muestral $n$" value={n} min={5} max={100} step={5} onChange={setN} format={(x) => String(x)} />
-          <Slider label="Evaluar en $\theta_0 + \delta/\sqrt{nI}$, $\delta$ =" value={delta} min={-3} max={3} step={0.1} onChange={setDelta} format={(x) => f2(x, 1)} color="var(--viz-2)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de {R_MAX}</Button>
-          <Player stepper={stepper} label={(s) => `${SCHEDULE[s]} muestras`} />
+          <Segmented label={en ? 'Model' : 'Modelo'} value={model} options={[{ value: 'poisson', label: 'Poisson' }, { value: 'expo', label: en ? 'Exponential' : 'Exponencial' }, { value: 'bern', label: 'Bernoulli' }]} onChange={changeModel} />
+          <Slider label={`${en ? 'True parameter' : 'Parámetro verdadero'} $\\theta_0$ (${M.sym})`} value={th0} min={M.min} max={M.max} step={M.step} onChange={setTh0} format={M.fmt} color="var(--ink-2)" />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={n} min={5} max={100} step={5} onChange={setN} format={(x) => String(x)} />
+          <Slider label={en ? 'Evaluate at $\\theta_0 + \\delta/\\sqrt{nI}$, $\\delta$ =' : 'Evaluar en $\\theta_0 + \\delta/\\sqrt{nI}$, $\\delta$ ='} value={delta} min={-3} max={3} step={0.1} onChange={setDelta} format={(x) => f2(x, 1)} color="var(--viz-2)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another batch of' : 'Otra tanda de'} {R_MAX}</Button>
+          <Player locale={locale} stepper={stepper} label={(s) => `${SCHEDULE[s]} ${en ? 'samples' : 'muestras'}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Muestras acumuladas" value={String(m)} />
-          <Readout label="Media del score en $\theta$ evaluado (simulada | teórica), en unidades de $\sqrt{nI}$" value={ci(mean, muTh)} emphasis color="var(--viz-2)" />
-          <Readout label="Varianza del score en $\theta$ evaluado (simulada | teórica), ídem" value={Number.isFinite(vr) ? ci(vr, vTh) : 'n/d | ' + f2(vTh, 3)} />
-          <Readout label={`En $\\theta_0$: $\\operatorname{Var}(s)$ simulada | media de $-\\ell''$ | $nI(\\theta_0)$`} value={`${Number.isFinite(identity.varS) ? f2(identity.varS, 2) : 'n/d'} | ${f2(identity.J, 2)} | ${f2(nI, 2)}`} color="var(--viz-1)" />
+          <Readout label={en ? 'Accumulated samples' : 'Muestras acumuladas'} value={String(m)} />
+          <Readout label={en ? 'Score mean at evaluated $\\theta$ (simulated | theoretical), in $\\sqrt{nI}$ units' : 'Media del score en $\\theta$ evaluado (simulada | teórica), en unidades de $\\sqrt{nI}$'} value={ci(mean, muTh)} emphasis color="var(--viz-2)" />
+          <Readout label={en ? 'Score variance at evaluated $\\theta$ (simulated | theoretical), same units' : 'Varianza del score en $\\theta$ evaluado (simulada | teórica), ídem'} value={Number.isFinite(vr) ? ci(vr, vTh) : (en ? 'n/a | ' : 'n/d | ') + f2(vTh, 3)} />
+          <Readout label={en ? `At $\\theta_0$: simulated $\\operatorname{Var}(s)$ | mean of $-\\ell''$ | $nI(\\theta_0)$` : `En $\\theta_0$: $\\operatorname{Var}(s)$ simulada | media de $-\\ell''$ | $nI(\\theta_0)$`} value={`${Number.isFinite(identity.varS) ? f2(identity.varS, 2) : en ? 'n/a' : 'n/d'} | ${f2(identity.J, 2)} | ${f2(nI, 2)}`} color="var(--viz-1)" />
         </>
       }
     >
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Score $s(\\theta)/\\sqrt{nI(\\theta_0)}$ de las primeras ${Math.min(m, N_CURVES)} muestras`} />
+            <RichText text={en ? `Score $s(\\theta)/\\sqrt{nI(\\theta_0)}$ of the first ${Math.min(m, N_CURVES)} samples` : `Score $s(\\theta)/\\sqrt{nI(\\theta_0)}$ de las primeras ${Math.min(m, N_CURVES)} muestras`} />
           </div>
           <div ref={refL} style={{ minWidth: 0 }}>
-            <Frame width={wL} height={hL} m={mL} sx={sxL} sy={syL} xTicks={linearTicks(tLo, tHi, 5)} yTicks={linearTicks(-YR, YR, 7)} xLabel={`θ (${M.sym})`} ariaLabel="Curvas score de muestras simuladas">
+            <Frame width={wL} height={hL} m={mL} sx={sxL} sy={syL} xTicks={linearTicks(tLo, tHi, 5)} yTicks={linearTicks(-YR, YR, 7)} xLabel={`θ (${M.sym})`} ariaLabel={en ? 'Score curves of simulated samples' : 'Curvas score de muestras simuladas'}>
               <path d={`${linePath(grid, bandHi, sxL, syL)}L${[...grid].reverse().map((t, i) => `${sxL(t)},${syL(bandLo[NG - i])}`).join('L')}Z`} fill="var(--viz-1)" fillOpacity={0.09} stroke="none" />
               <line x1={mL.l} x2={wL - mL.r} y1={syL(0)} y2={syL(0)} stroke="var(--ink-3)" strokeWidth={1} />
               {curves.map((c, i) => (
@@ -274,7 +275,7 @@ export default function ScoreDistribution() {
               </SvgText>
               {Math.abs(delta) > 0.15 && (
                 <SvgText x={sxL(thEval) + (delta > 0 ? 5 : -5)} y={mL.t + 24} anchor={delta > 0 ? 'start' : 'end'} color="var(--viz-2)" size={10.5}>
-                  θ evaluado
+                  {en ? 'evaluated θ' : 'θ evaluado'}
                 </SvgText>
               )}
             </Frame>
@@ -282,10 +283,10 @@ export default function ScoreDistribution() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Histograma de $s(\\theta)$ en el $\\theta$ evaluado (${m} muestras)`} />
+            <RichText text={en ? `Histogram of $s(\\theta)$ at evaluated $\\theta$ (${m} samples)` : `Histograma de $s(\\theta)$ en el $\\theta$ evaluado (${m} muestras)`} />
           </div>
           <div ref={refR} style={{ minWidth: 0 }}>
-            <Frame width={wR} height={hR} m={mR} sx={sxR} sy={syR} xTicks={linearTicks(-XR, XR, 6)} yTicks={[]} xLabel="score / √(n·I(θ₀))" ariaLabel="Histograma del score en el punto evaluado">
+            <Frame width={wR} height={hR} m={mR} sx={sxR} sy={syR} xTicks={linearTicks(-XR, XR, 6)} yTicks={[]} xLabel="score / √(n·I(θ₀))" ariaLabel={en ? 'Score histogram at evaluated point' : 'Histograma del score en el punto evaluado'}>
               <path d={stepPath(hist.dens, -XR, hist.bw, sxR, syR)} fill="none" stroke="var(--viz-1)" strokeWidth={2} strokeLinejoin="round" />
               <path d={linePath(curveX, curveY, sxR, syR)} fill="none" stroke="var(--ink-2)" strokeWidth={2} strokeDasharray="6 4" />
               <line x1={sxR(0)} x2={sxR(0)} y1={mR.t} y2={hR - mR.b} stroke="var(--ink)" strokeWidth={1.2} />
@@ -297,9 +298,9 @@ export default function ScoreDistribution() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'score de una muestra', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'media empírica', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'media y normal teóricas', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? 'sample score' : 'score de una muestra', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'empirical mean' : 'media empírica', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'theoretical mean and normal' : 'media y normal teóricas', color: 'var(--ink-2)', kind: 'line' },
           ]}
         />
       </div>

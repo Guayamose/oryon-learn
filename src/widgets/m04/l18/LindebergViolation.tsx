@@ -118,7 +118,9 @@ const ksTo = (F: Float64Array, ref: number[]) => {
 
 const X_TICKS: Tick[] = [-4, -3, -2, -1, 0, 1, 2, 3, 4].map((v) => ({ v, label: v < 0 ? `−${-v}` : String(v) }));
 
-export default function LindebergViolation() {
+export default function LindebergViolation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Uniforme":"Uniform","Exponencial centrada":"Centered exponential"};
   const narrow = useNarrow();
   const [shape, setShape] = useState<Shape>('rad');
   const [q0, setQ0] = useState(0.7);
@@ -168,34 +170,35 @@ export default function LindebergViolation() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube $q$ con $m$ grande: la densidad no se acerca a la normal, sino a la ley límite naranja, que conserva la forma del dominante. Activa el reparto igual y la normal vuelve."
+      hint={tr("Sube $q$ con $m$ grande: la densidad no se acerca a la normal, sino a la ley límite naranja, que conserva la forma del dominante. Activa el reparto igual y la normal vuelve.", "Increase $q$ with large $m$: the density approaches the orange limiting law, retaining the dominant term's shape, rather than a normal. Enable equal allocation and the normal returns.")}
       controls={
         <>
-          <Select label="Forma del término dominante" value={shape} options={SHAPES} onChange={(v) => setShape(v)} />
-          <Slider label="$q$: fracción de varianza del dominante" value={q0} min={0} max={0.95} step={0.01} onChange={setQ0} disabled={equal} format={() => num(q, equal ? 3 : 2)} />
-          <Slider label="$m$: número de sumandos pequeños" value={lm} min={0} max={3} step={0.02} onChange={setLm} format={() => String(m)} />
-          <Slider label="$\varepsilon$ de Lindeberg" value={eps} min={0.05} max={1} step={0.01} onChange={setEps} format={(v) => num(v, 2)} />
-          <Toggle label="Todos con la misma varianza ($q = 1/(m+1)$)" checked={equal} onChange={setEqual} />
+          <Select label={tr("Forma del término dominante", "Dominant term shape")} value={shape} options={SHAPES.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={(v) => setShape(v)} />
+          <Slider label={tr("$q$: fracción de varianza del dominante", "$q$: variance fraction of dominant term")} value={q0} min={0} max={0.95} step={0.01} onChange={setQ0} disabled={equal} format={() => num(q, equal ? 3 : 2)} />
+          <Slider label={tr("$m$: número de sumandos pequeños", "$m$: number of small summands")} value={lm} min={0} max={3} step={0.02} onChange={setLm} format={() => String(m)} />
+          <Slider label={tr("$\\varepsilon$ de Lindeberg", "Lindeberg $\\varepsilon$")} value={eps} min={0.05} max={1} step={0.01} onChange={setEps} format={(v) => num(v, 2)} />
+          <Toggle label={tr("Todos con la misma varianza ($q = 1/(m+1)$)", "All with equal variance ($q = 1/(m+1)$)")} checked={equal} onChange={setEqual} />
         </>
       }
       readouts={
         <>
-          <Readout label="Razón de Feller $\max_k \sigma_k^2/s_n^2$" value={num(fellerOf(q, m), equal ? 3 : 2)} />
+          <Readout label={tr("Razón de Feller $\\max_k \\sigma_k^2/s_n^2$", "Feller ratio $\\max_k \\sigma_k^2/s_n^2$")} value={num(fellerOf(q, m), equal ? 3 : 2)} />
           <Readout label="Lindeberg $L_n(\varepsilon)$" value={num(L, 3)} emphasis />
-          <Readout label="Distancia de Kolmogorov a $\Normal(0, 1)$" value={num(dNormal, 4)} emphasis />
-          <Readout label="Distancia a la ley límite (naranja)" value={num(dLimit, 4)} />
+          <Readout label={tr("Distancia de Kolmogorov a $\\Normal(0, 1)$", "Kolmogorov distance to $\\Normal(0, 1)$")} value={num(dNormal, 4)} emphasis />
+          <Readout label={tr("Distancia a la ley límite (naranja)", "Distance to limiting law (orange)")} value={num(dLimit, 4)} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Densidad de $S = \\sqrt{q}\\,Z_D + \\sqrt{(1-q)/m}\\,(U_1 + \\dots + U_m)$ con $m = ${m}$`} />
+            <RichText text={(locale === 'en' ? `Density of $S = \\sqrt{q}\\,Z_D + \\sqrt{(1-q)/m}\\,(U_1 + \\dots + U_m)$ with $m = ${m}$` : `Densidad de $S = \\sqrt{q}\\,Z_D + \\sqrt{(1-q)/m}\\,(U_1 + \\dots + U_m)$ con $m = ${m}$`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={linearTicks(0, yMax, 4)} xLabel="s" yLabel="densidad" ariaLabel="Densidad de una suma con un término dominante">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={linearTicks(0, yMax, 4)} xLabel="s" yLabel={tr("densidad", "density")} ariaLabel={tr("Densidad de una suma con un término dominante", "Density of a sum with a dominant term")}>
               <path d={areaPath(XS, total.f, 0, sxA, syA)} fill="var(--viz-1)" fillOpacity={0.18} stroke="none" />
               <path d={linePath(XS, NORM_D, sxA, syA)} fill="none" stroke="var(--ink)" strokeWidth={2} strokeDasharray="6 4" />
               <path d={linePath(XS, limit.f, sxA, syA)} fill="none" stroke="var(--viz-2)" strokeWidth={2} />
@@ -205,25 +208,25 @@ export default function LindebergViolation() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'ley exacta de $S$', color: 'var(--viz-1)', kind: 'line' },
+                { label: tr("ley exacta de $S$", "exact law of $S$"), color: 'var(--viz-1)', kind: 'line' },
                 { label: '$\\Normal(0, 1)$', color: 'var(--ink)', kind: 'dash' },
-                { label: 'límite $m \\to \\infty$', color: 'var(--viz-2)', kind: 'line' },
+                { label: tr("límite $m \\to \\infty$", "limit $m \\to \\infty$"), color: 'var(--viz-2)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Condición de Lindeberg y razón de Feller frente a $m$`} />
+            <RichText text={tr("Condición de Lindeberg y razón de Feller frente a $m$", "Lindeberg condition and Feller ratio versus $m$")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 1, 2, 3].map((v) => ({ v, label: String(10 ** v) }))} yTicks={[-3, -2, -1, 0].map((v) => ({ v, label: v === 0 ? '1' : v === -1 ? '0.1' : v === -2 ? '0.01' : '0.001' }))} xLabel="m (escala logarítmica)" ariaLabel="Condición de Lindeberg frente al número de sumandos">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 1, 2, 3].map((v) => ({ v, label: String(10 ** v) }))} yTicks={[-3, -2, -1, 0].map((v) => ({ v, label: v === 0 ? '1' : v === -1 ? '0.1' : v === -2 ? '0.01' : '0.001' }))} xLabel={tr("m (escala logarítmica)", "m (logarithmic scale)")} ariaLabel={tr("Condición de Lindeberg frente al número de sumandos", "Lindeberg condition versus number of summands")}>
               <path d={linePath(lms, feller, sxB, syB)} fill="none" stroke="var(--viz-3)" strokeWidth={1.8} strokeDasharray="5 4" />
               <path d={linePath(lms, lindCurve, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} strokeLinejoin="round" />
               <line x1={sxB(lm)} x2={sxB(lm)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.25} strokeOpacity={0.7} />
               <circle cx={sxB(lm)} cy={syB(Math.log10(Math.max(1e-3, L)))} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={mB.l + 8} y={hB - mB.b - 8} color="var(--ink-2)">
-                {equal ? 'tiende a 0: se cumple Lindeberg' : lindeberg(shape, q0, 1000, eps) < 1e-3 ? 'llega a 0 con este ε (baja ε)' : 'no tiende a 0: Lindeberg falla'}
+                {equal ? tr("tiende a 0: se cumple Lindeberg", "tends to 0: Lindeberg holds") : lindeberg(shape, q0, 1000, eps) < 1e-3 ? tr("llega a 0 con este ε (baja ε)", "reaches 0 for this ε (lower ε)") : tr("no tiende a 0: Lindeberg falla", "does not tend to 0: Lindeberg fails")}
               </SvgText>
             </Frame>
           </div>
@@ -231,7 +234,7 @@ export default function LindebergViolation() {
             <Legend
               items={[
                 { label: '$L_n(\\varepsilon)$', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'razón de Feller', color: 'var(--viz-3)', kind: 'dash' },
+                { label: tr("razón de Feller", "Feller ratio"), color: 'var(--viz-3)', kind: 'dash' },
               ]}
             />
           </div>

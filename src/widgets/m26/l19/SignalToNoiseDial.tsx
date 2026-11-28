@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, LineChart, Readout, Slider, Widget, num, rng, type Series } from '@/widgets/kit';
 
@@ -54,7 +56,8 @@ function kalman(observations: number[], q: number): Result {
   return { filtered, smoothed, logLikelihood, gain };
 }
 
-export default function SignalToNoiseDial() {
+export default function SignalToNoiseDial({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [logQ, setLogQ] = useState(-1.3);
   const [seed, setSeed] = useState(INITIAL_SEED);
   const data = useMemo(() => sample(seed), [seed]);
@@ -67,36 +70,36 @@ export default function SignalToNoiseDial() {
     return { grid, best: grid.reduce((a, b) => b.value > a.value ? b : a) };
   }, [data]);
   const plot: Series[] = [
-    { name: 'Observaciones', color: 'var(--ink-3)', points: data.observations.map((v, i) => [i, v]) },
-    { name: 'Estado simulado', color: 'var(--viz-3)', dashed: true, points: data.state.map((v, i) => [i, v]) },
-    { name: 'Filtro', color: 'var(--viz-1)', points: result.filtered.map((v, i) => [i, v]) },
-    { name: 'Suavizador', color: 'var(--viz-2)', points: result.smoothed.map((v, i) => [i, v]) },
+    { name: tr("Observaciones"), color: 'var(--ink-3)', points: data.observations.map((v, i) => [i, v]) },
+    { name: tr("Estado simulado"), color: 'var(--viz-3)', dashed: true, points: data.state.map((v, i) => [i, v]) },
+    { name: tr("Filtro"), color: 'var(--viz-1)', points: result.filtered.map((v, i) => [i, v]) },
+    { name: tr("Suavizador"), color: 'var(--viz-2)', points: result.smoothed.map((v, i) => [i, v]) },
   ];
   const likelihoodSeries: Series[] = [{
-    name: 'Log-verosimilitud',
+    name: tr("Log-verosimilitud"),
     color: 'var(--viz-4)',
     points: likelihood.grid.map((item) => [item.logQ, item.value]),
   }];
-  return <Widget
-    hint="Compara filtro y suavizador al variar q; después busca la máxima verosimilitud en la misma muestra."
+  return <Widget locale={locale}
+    hint={tr("Compara filtro y suavizador al variar q; después busca la máxima verosimilitud en la misma muestra.")}
     onReset={() => { setLogQ(-1.3); setSeed(INITIAL_SEED); }}
     controls={<>
-      <Slider label="log₁₀(q), con q = varianza de estado / varianza de observación" value={logQ} min={-4} max={2} step={0.1} onChange={setLogQ} format={(v) => num(v, 1)} />
-      <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+      <Slider label={tr("log₁₀(q), con q = varianza de estado / varianza de observación")} value={logQ} min={-4} max={2} step={0.1} onChange={setLogQ} format={(v) => num(v, 1)} />
+      <Button onClick={() => setSeed((s) => s + 1)}>{""}{tr("Nueva muestra")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Razón q seleccionada" value={num(10 ** logQ, 4)} />
-      <Readout label="Ganancia estacionaria" value={num(result.gain, 3)} emphasis />
-      <Readout label="Log-verosimilitud seleccionada" value={num(result.logLikelihood, 2)} />
-      <Readout label="Máximo en la rejilla: q" value={num(10 ** likelihood.best.logQ, 4)} />
+      <Readout label={tr("Razón q seleccionada")} value={num(10 ** logQ, 4)} />
+      <Readout label={tr("Ganancia estacionaria")} value={num(result.gain, 3)} emphasis />
+      <Readout label={tr("Log-verosimilitud seleccionada")} value={num(result.logLikelihood, 2)} />
+      <Readout label={tr("Máximo en la rejilla: q")} value={num(10 ** likelihood.best.logQ, 4)} />
     </>}>
     <div style={{ minWidth: 0 }}>
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La misma muestra de {N} observaciones permanece fija al cambiar q. El estado verdadero solo se conoce porque esta serie se simula.</p>
-      <LineChart series={plot} x={{ label: 'instante' }} height={245} hover={false} endDots={false} />
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Log-verosimilitud en la rejilla, con varianza de observación fijada en 1.</p>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La misma muestra de")}{" "}{N} {""}{tr("observaciones permanece fija al cambiar q. El estado verdadero solo se conoce porque esta serie se simula.")}{""}</p>
+      <LineChart series={plot} x={{ label: tr("instante") }} height={245} hover={false} endDots={false} />
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Log-verosimilitud en la rejilla, con varianza de observación fijada en 1.")}{""}</p>
       <LineChart series={likelihoodSeries} x={{ label: 'log₁₀(q)' }} marker={logQ} height={190} hover={false} endDots={false} />
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Modelo generador: estado inicial 0, incrementos normales independientes de varianza {TRUE_Q} y ruido de observación normal independiente de varianza 1. El filtro usa media inicial 0 y varianza inicial {PRIOR_VARIANCE}; es un prior propio amplio, no una inicialización difusa exacta.</p>
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El filtro de cada fecha usa solo datos hasta esa fecha; el suavizador también usa observaciones posteriores. Para q muy pequeño, el suavizador se acerca a un nivel casi constante, condicionado por el prior; para q grande, ambos siguen más de cerca las observaciones. El máximo se busca solo en la rejilla mostrada.</p>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Modelo generador: estado inicial 0, incrementos normales independientes de varianza")}{" "}{TRUE_Q} {""}{tr("y ruido de observación normal independiente de varianza 1. El filtro usa media inicial 0 y varianza inicial")}{" "}{PRIOR_VARIANCE}{""}{tr("; es un prior propio amplio, no una inicialización difusa exacta.")}{""}</p>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El filtro de cada fecha usa solo datos hasta esa fecha; el suavizador también usa observaciones posteriores. Para q muy pequeño, el suavizador se acerca a un nivel casi constante, condicionado por el prior; para q grande, ambos siguen más de cerca las observaciones. El máximo se busca solo en la rejilla mostrada.")}{""}</p>
     </div>
   </Widget>;
 }

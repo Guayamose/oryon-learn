@@ -44,7 +44,8 @@ function simpleCycles(edges: DEdge[]): number[][] {
   return out;
 }
 
-export default function DifferenceGraph() {
+export default function DifferenceGraph({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [edges, setEdges] = useState<DEdge[]>(INIT);
   const [sel, setSel] = useState(1);
   const [ref, width] = useWidth<HTMLDivElement>(520, 280);
@@ -93,18 +94,19 @@ export default function DifferenceGraph() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setEdges(INIT);
         setSel(1);
       }}
-      hint="Elige una restricción (o pulsa su peso en el grafo) y mueve su constante c. Busca el valor exacto en el que aparece el conflicto."
+      hint={en ? 'Choose a constraint (or click its graph weight) and change its constant c. Find the exact value at which conflict appears.' : 'Elige una restricción (o pulsa su peso en el grafo) y mueve su constante c. Busca el valor exacto en el que aparece el conflicto.'}
       controls={
         <>
-          <Select label="Restricción" value={String(sel)} options={edges.map((e, k) => ({ value: String(k), label: `r${k + 1}: ${consText(e)}` }))} onChange={(v) => setSel(Number(v))} />
-          <Slider label={`Constante c de r${sel + 1}`} value={edges[sel].c} min={-6} max={6} step={1} onChange={(v) => setWeight(Math.round(v))} format={(v) => minus(Math.round(v))} color={VIZ(1)} />
+          <Select label={en ? 'Constraint' : 'Restricción'} value={String(sel)} options={edges.map((e, k) => ({ value: String(k), label: `r${k + 1}: ${consText(e)}` }))} onChange={(v) => setSel(Number(v))} />
+          <Slider label={`${en ? 'Constant' : 'Constante'} c ${en ? 'of' : 'de'} r${sel + 1}`} value={edges[sel].c} min={-6} max={6} step={1} onChange={(v) => setWeight(Math.round(v))} format={(v) => minus(Math.round(v))} color={VIZ(1)} />
           <div style={{ font: '12.5px var(--font-sans)', color: 'var(--ink-2)' }}>
-            {consText(edges[sel])} es la arista {edges[sel].y} → {edges[sel].x} de peso {minus(edges[sel].c)}: «{edges[sel].x} no supera a {edges[sel].y} en más de {minus(edges[sel].c)}».
+            {en ? `${consText(edges[sel])} is edge ${edges[sel].y} → ${edges[sel].x} with weight ${minus(edges[sel].c)}: “${edges[sel].x} does not exceed ${edges[sel].y} by more than ${minus(edges[sel].c)}”.` : `${consText(edges[sel])} es la arista ${edges[sel].y} → ${edges[sel].x} de peso ${minus(edges[sel].c)}: «${edges[sel].x} no supera a ${edges[sel].y} en más de ${minus(edges[sel].c)}».`}
           </div>
         </>
       }
@@ -114,19 +116,19 @@ export default function DifferenceGraph() {
             {res.ok ? (
               <>
                 <div>
-                  <b style={{ color: VIZ(3) }}>Modelo</b> (distancias desde la fuente virtual): {NODES.map((v) => `${v} = ${minus(res.dist[v])}`).join(', ')}
+                  <b style={{ color: VIZ(3) }}>{en ? 'Model' : 'Modelo'}</b> ({en ? 'distances from the virtual source' : 'distancias desde la fuente virtual'}): {NODES.map((v) => `${v} = ${minus(res.dist[v])}`).join(', ')}
                 </div>
                 <div>
-                  <b>El mismo modelo trasladado</b> (x₁ = 0): {NODES.map((v) => `${v} = ${minus(res.dist[v] - shift)}`).join(', ')}
+                  <b>{en ? 'The same shifted model' : 'El mismo modelo trasladado'}</b> (x₁ = 0): {NODES.map((v) => `${v} = ${minus(res.dist[v] - shift)}`).join(', ')}
                 </div>
               </>
             ) : (
               <div>
-                <b style={{ color: VIZ(8) }}>Ciclo negativo encontrado:</b> {cycleText(res.cycle)}, peso {minus(res.cycle.reduce((a, k) => a + edges[k].c, 0))}
+                <b style={{ color: VIZ(8) }}>{en ? 'Negative cycle found:' : 'Ciclo negativo encontrado:'}</b> {cycleText(res.cycle)}, {en ? 'weight' : 'peso'} {minus(res.cycle.reduce((a, k) => a + edges[k].c, 0))}
               </div>
             )}
             <div>
-              <b>Pesos de los ciclos simples:</b>{' '}
+              <b>{en ? 'Simple-cycle weights:' : 'Pesos de los ciclos simples:'}</b>{' '}
               {cycles.map((c, i) => (
                 <span key={i}>
                   <span style={{ whiteSpace: 'nowrap', color: c.w < 0 ? VIZ(8) : undefined, fontWeight: c.w < 0 ? 700 : undefined }}>
@@ -140,15 +142,15 @@ export default function DifferenceGraph() {
           <div style={{ flex: '1 1 100%', minWidth: 0 }}>
           <Callout tone={res.ok ? 'good' : 'warn'}>
             {res.ok
-              ? `Satisfacible: ningún ciclo pesa menos que 0, y con x = d(x) se cumplen las ${edges.length} restricciones, porque d(x) ≤ d(y) + c en cada arista.`
-              : `Insatisfacible. Sumando las restricciones del ciclo, las variables se cancelan y queda 0 ≤ ${minus(res.cycle.reduce((a, k) => a + edges[k].c, 0))}. Cláusula de conflicto: ${res.cycle.map((k) => `¬(${consText(edges[k])})`).join(' ∨ ')}.`}
+              ? (en ? `Satisfiable: no cycle weighs less than 0, and x = d(x) satisfies all ${edges.length} constraints because d(x) ≤ d(y) + c on every edge.` : `Satisfacible: ningún ciclo pesa menos que 0, y con x = d(x) se cumplen las ${edges.length} restricciones, porque d(x) ≤ d(y) + c en cada arista.`)
+              : (en ? `Unsatisfiable. Adding the cycle constraints cancels variables, leaving 0 ≤ ${minus(res.cycle.reduce((a, k) => a + edges[k].c, 0))}. Conflict clause: ${res.cycle.map((k) => `¬(${consText(edges[k])})`).join(' ∨ ')}.` : `Insatisfacible. Sumando las restricciones del ciclo, las variables se cancelan y queda 0 ≤ ${minus(res.cycle.reduce((a, k) => a + edges[k].c, 0))}. Cláusula de conflicto: ${res.cycle.map((k) => `¬(${consText(edges[k])})`).join(' ∨ ')}.`)}
           </Callout>
           </div>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Grafo de restricciones de diferencia" style={{ display: 'block' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Difference-constraint graph' : 'Grafo de restricciones de diferencia'} style={{ display: 'block' }}>
           <defs>
             {[
               ['dg-a', 'var(--ink-3)'],
@@ -166,7 +168,7 @@ export default function DifferenceGraph() {
             const isSel = k === sel;
             const col = red ? VIZ(8) : isSel ? VIZ(1) : 'var(--ink-3)';
             return (
-              <g key={k} style={{ cursor: 'pointer' }} onClick={() => setSel(k)}>
+              <g key={k} role="button" tabIndex={0} aria-label={`${en ? 'Select constraint' : 'Seleccionar restricción'} r${k + 1}: ${consText(e)}`} aria-pressed={isSel} style={{ cursor: 'pointer' }} onClick={() => setSel(k)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSel(k); } }}>
                 <path d={g.d} fill="none" stroke={col} strokeWidth={red || isSel ? 2.6 : 1.5} markerEnd={`url(#${red ? 'dg-r' : isSel ? 'dg-s' : 'dg-a'})`} />
                 <rect x={r2(g.mx - 15)} y={r2(g.my - 10)} width={30} height={20} rx={5} fill="var(--viz-surface)" stroke={col} strokeWidth={isSel ? 2 : 1} />
                 <text x={g.mx} y={r2(g.my + 4.5)} textAnchor="middle" style={{ font: `700 ${narrow ? 12 : 13}px var(--font-sans)`, fill: red ? VIZ(8) : 'var(--ink)' }}>
@@ -194,9 +196,9 @@ export default function DifferenceGraph() {
         </svg>
         <Legend
           items={[
-            { label: 'restricción seleccionada', color: VIZ(1), kind: 'arrow' },
-            { label: 'ciclo negativo (explicación)', color: VIZ(8), kind: 'arrow' },
-            { label: 'd(x): distancia desde la fuente virtual', color: VIZ(3), kind: 'dot' },
+            { label: en ? 'selected constraint' : 'restricción seleccionada', color: VIZ(1), kind: 'arrow' },
+            { label: en ? 'negative cycle (explanation)' : 'ciclo negativo (explicación)', color: VIZ(8), kind: 'arrow' },
+            { label: en ? 'd(x): distance from virtual source' : 'd(x): distancia desde la fuente virtual', color: VIZ(3), kind: 'dot' },
           ]}
         />
       </div>

@@ -23,7 +23,8 @@ const DEFAULTS = { bi: 1, sb: 8, se: 4, design: 'crd' as Design };
 const COLOR: Record<Design, string> = { crd: COL.ctrl, rbd: COL.alt, sys: COL.bad };
 const NAME: Record<Design, string> = { crd: 'completamente aleatorizado', rbd: 'por bloques', sys: 'sistemático (racks nuevos al tratamiento)' };
 
-export default function BlockingVariance() {
+export default function BlockingVariance({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [bi, setBi] = useState(DEFAULTS.bi);
   const [sb, setSb] = useState(DEFAULTS.sb);
@@ -120,7 +121,11 @@ export default function BlockingVariance() {
   const syB = scaleOf(0, sim.ymax, hB - mB.b, mB.t);
 
   const biasSys = sS.m - TAU;
-  const verdict =
+  const verdict = en
+    ? sb < 2
+      ? 'With nearly equal rack performance there is nothing to block: both randomized designs agree. Increase $\\sigma_b$.'
+      : `Both randomized designs are centered at $\\tau = 5$, but complete randomization carries between-rack variation (standard deviation ${f2(sC.s, 2)}) and blocking does not (${f2(sR.s, 2)}). The systematic design is also precise but biased by ${f2(biasSys, 2)}: precision without validity.`
+    :
     sb < 2
       ? 'Con rendimientos casi iguales entre racks no hay nada que bloquear: los dos diseños aleatorizados coinciden. Sube $\\sigma_b$.'
       : `Los dos diseños aleatorizados están centrados en $\\tau = 5$, pero el sorteo completo arrastra la variación entre racks (desv. típica ${f2(sC.s, 2)}) y el bloqueado no (${f2(sR.s, 2)}). El sistemático también es preciso, pero ${biasSys > 0 ? 'se equivoca de sitio' : 'queda descentrado'} en ${f2(biasSys, 2)}: precisión sin validez.`;
@@ -135,32 +140,32 @@ export default function BlockingVariance() {
         setDesign(DEFAULTS.design);
         setDraw(0);
       }}
-      hint="Sube $\sigma_b$ (la desigualdad entre racks): la curva azul (sorteo completo) se ensancha, la aguamarina (bloques) no cambia de anchura y la roja (racks nuevos al tratamiento) se despega del valor verdadero. Cambia el diseño dibujado arriba y pulsa «Otra repetición»."
+      hint={en ? 'Increase $\\sigma_b$ (rack inequality): the blue curve (complete randomization) widens, aquamarine (blocks) keeps its width, and red (new racks treated) moves away from truth. Change the design shown above and press “Another repetition”.' : 'Sube $\\sigma_b$ (la desigualdad entre racks): la curva azul (sorteo completo) se ensancha, la aguamarina (bloques) no cambia de anchura y la roja (racks nuevos al tratamiento) se despega del valor verdadero. Cambia el diseño dibujado arriba y pulsa «Otra repetición».'}
       controls={
         <>
           <Segmented<Design>
-            label="Diseño dibujado arriba"
+            label={en ? 'Design shown above' : 'Diseño dibujado arriba'}
             value={design}
             onChange={setDesign}
             options={[
-              { value: 'crd', label: 'Aleatorio completo' },
-              { value: 'rbd', label: 'Por bloques' },
-              { value: 'sys', label: 'Sistemático' },
+              { value: 'crd', label: en ? 'Completely randomized' : 'Aleatorio completo' },
+              { value: 'rbd', label: en ? 'Blocked' : 'Por bloques' },
+              { value: 'sys', label: en ? 'Systematic' : 'Sistemático' },
             ]}
           />
-          <Slider label="Desigualdad entre racks $\sigma_b$" value={sb} min={0} max={15} step={0.5} onChange={setSb} format={(v) => v.toFixed(1)} />
-          <Slider label="Ruido de cada servidor $\sigma_e$" value={se} min={1} max={10} step={0.5} onChange={setSe} format={(v) => v.toFixed(1)} />
-          <Slider label="Número de racks $b$ (4 servidores cada uno)" value={bi} min={0} max={BS.length - 1} step={1} onChange={(v) => setBi(Math.round(v))} format={(v) => `${BS[Math.round(v)]} (n = ${4 * BS[Math.round(v)]})`} />
-          <Button onClick={() => setDraw((k) => k + 1)}>Otra repetición</Button>
+          <Slider label={en ? 'Between-rack inequality $\\sigma_b$' : 'Desigualdad entre racks $\\sigma_b$'} value={sb} min={0} max={15} step={0.5} onChange={setSb} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Noise per server $\\sigma_e$' : 'Ruido de cada servidor $\\sigma_e$'} value={se} min={1} max={10} step={0.5} onChange={setSe} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Number of racks $b$ (4 servers each)' : 'Número de racks $b$ (4 servidores cada uno)'} value={bi} min={0} max={BS.length - 1} step={1} onChange={(v) => setBi(Math.round(v))} format={(v) => `${BS[Math.round(v)]} (n = ${4 * BS[Math.round(v)]})`} />
+          <Button onClick={() => setDraw((k) => k + 1)}>{en ? 'Another repetition' : 'Otra repetición'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Aleatorio completo: media | desv. típica (teoría)" value={`${f2(sC.m, 2)} | ${f2(sC.s, 2)} (${f2(sdTheory.crd, 2)})`} color={COL.ctrl} />
-          <Readout label="Por bloques: media | desv. típica (teoría)" value={`${f2(sR.m, 2)} | ${f2(sR.s, 2)} (${f2(sdTheory.rbd, 2)})`} color={COL.alt} />
-          <Readout label="Sistemático: media | desv. típica" value={`${f2(sS.m, 2)} | ${f2(sS.s, 2)}`} color={COL.bad} emphasis={Math.abs(biasSys) > 1} />
-          <Readout label="Varianza CRD / bloques: simulada (teoría)" value={`${f2(vr, 2)} (${f2(vrTheory, 2)})`} />
-          <Readout label="Ahorro: bloques con $n$ equivale a CRD con" value={`${Math.round(n * vrTheory)} servidores`} />
+          <Readout label={en ? 'Complete randomization: mean | SD (theory)' : 'Aleatorio completo: media | desv. típica (teoría)'} value={`${f2(sC.m, 2)} | ${f2(sC.s, 2)} (${f2(sdTheory.crd, 2)})`} color={COL.ctrl} />
+          <Readout label={en ? 'Blocked: mean | SD (theory)' : 'Por bloques: media | desv. típica (teoría)'} value={`${f2(sR.m, 2)} | ${f2(sR.s, 2)} (${f2(sdTheory.rbd, 2)})`} color={COL.alt} />
+          <Readout label={en ? 'Systematic: mean | SD' : 'Sistemático: media | desv. típica'} value={`${f2(sS.m, 2)} | ${f2(sS.s, 2)}`} color={COL.bad} emphasis={Math.abs(biasSys) > 1} />
+          <Readout label={en ? 'CRD / blocked variance: simulated (theory)' : 'Varianza CRD / bloques: simulada (teoría)'} value={`${f2(vr, 2)} (${f2(vrTheory, 2)})`} />
+          <Readout label={en ? 'Savings: blocking with $n$ equals CRD with' : 'Ahorro: bloques con $n$ equivale a CRD con'} value={`${Math.round(n * vrTheory)} ${en ? 'servers' : 'servidores'}`} />
           <Callout tone={sb < 2 ? 'info' : Math.abs(biasSys) > 1 ? 'warn' : 'good'}>
             <RichText text={verdict} />
           </Callout>
@@ -169,7 +174,7 @@ export default function BlockingVariance() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Una repetición del diseño ${NAME[design]}: cada punto es un servidor, agrupados por rack`} />
+          <RichText text={en ? `One repetition of the ${design === 'crd' ? 'completely randomized' : design === 'rbd' ? 'blocked' : 'systematic'} design: each point is a server, grouped by rack` : `Una repetición del diseño ${NAME[design]}: cada punto es un servidor, agrupados por rack`} />
         </div>
         <div ref={refA} style={{ minWidth: 0 }}>
           <Frame
@@ -180,8 +185,8 @@ export default function BlockingVariance() {
             sy={syA}
             xTicks={[]}
             yTicks={linearTicks(100 - L, 100 + L, 5)}
-            yLabel="rendimiento (miles de peticiones/s)"
-            ariaLabel="Servidores agrupados por rack, con los tratados en naranja y los de control en azul"
+            yLabel={en ? 'throughput (thousands of requests/s)' : 'rendimiento (miles de peticiones/s)'}
+            ariaLabel={en ? 'Servers grouped by rack, treated in orange and controls in blue' : 'Servidores agrupados por rack, con los tratados en naranja y los de control en azul'}
           >
             {rackOrder.map((j, p) => {
               const ys = [0, 1, 2, 3].map((s) => 100 + sb * base.zb[rep * b + j] + se * base.ze[rep * n + 4 * j + s] + (flagsSel[rep * n + 4 * j + s] ? TAU : 0));
@@ -201,14 +206,14 @@ export default function BlockingVariance() {
               );
             })}
             <SvgText x={mA.l + 6} y={mA.t + 12} size={10.5}>
-              {design === 'sys' ? 'racks ordenados de menor a mayor rendimiento base' : 'racks en su orden físico'}
+              {en ? (design === 'sys' ? 'racks ordered by baseline throughput' : 'racks in physical order') : (design === 'sys' ? 'racks ordenados de menor a mayor rendimiento base' : 'racks en su orden físico')}
             </SvgText>
           </Frame>
         </div>
         <div style={panelTitle}>
-          <RichText text={`Efecto estimado $\\hat\\tau = \\bar y_{\\text{trat}} - \\bar y_{\\text{ctrl}}$ en ${REPS} experimentos repetidos (verdad: $\\tau = ${TAU}$)`} />
+          <RichText text={en ? `Estimated effect $\\hat\\tau = \\bar y_{\\text{trat}} - \\bar y_{\\text{ctrl}}$ in ${REPS} repeated experiments (truth: $\\tau = ${TAU}$)` : `Efecto estimado $\\hat\\tau = \\bar y_{\\text{trat}} - \\bar y_{\\text{ctrl}}$ en ${REPS} experimentos repetidos (verdad: $\\tau = ${TAU}$)`} />
         </div>
-        <Frame width={wA} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(sim.lo, sim.hi, narrow ? 5 : 9)} yTicks={[]} xLabel="efecto estimado" ariaLabel="Distribuciones del efecto estimado en tres diseños de asignación">
+        <Frame width={wA} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(sim.lo, sim.hi, narrow ? 5 : 9)} yTicks={[]} xLabel={en ? 'estimated effect' : 'efecto estimado'} ariaLabel={en ? 'Estimated effect distributions across three assignment designs' : 'Distribuciones del efecto estimado en tres diseños de asignación'}>
           {sim.dens.map((q) => {
             const a = stepArea(q.centers, q.heights, q.w, sxB, syB);
             const sel = q.d === design;
@@ -221,18 +226,18 @@ export default function BlockingVariance() {
           })}
           <line x1={sxB(TAU)} x2={sxB(TAU)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.6} strokeDasharray="5 3" />
           <SvgText x={sxB(TAU) + 5} y={mB.t + 11} size={10.5} color="var(--ink)">
-            verdad
+            {en ? 'truth' : 'verdad'}
           </SvgText>
         </Frame>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'tratado (+τ)', color: COL.trt, kind: 'dot' },
+              { label: en ? 'treated (+τ)' : 'tratado (+τ)', color: COL.trt, kind: 'dot' },
               { label: 'control', color: COL.ctrl, kind: 'dot' },
-              { label: 'nivel base del rack', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'aleatorio completo', color: COL.ctrl, kind: 'area' },
-              { label: 'por bloques', color: COL.alt, kind: 'area' },
-              { label: 'sistemático', color: COL.bad, kind: 'area' },
+              { label: en ? 'rack baseline' : 'nivel base del rack', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? 'completely randomized' : 'aleatorio completo', color: COL.ctrl, kind: 'area' },
+              { label: en ? 'blocked' : 'por bloques', color: COL.alt, kind: 'area' },
+              { label: en ? 'systematic' : 'sistemático', color: COL.bad, kind: 'area' },
             ]}
           />
         </div>

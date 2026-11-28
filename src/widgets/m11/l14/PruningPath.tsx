@@ -21,7 +21,8 @@ import { Partition } from './ui';
 type SeedKey = '1' | '2' | '3';
 const SEEDS: Record<SeedKey, number> = { '1': 21, '2': 22, '3': 23 };
 
-export default function PruningPath() {
+export default function PruningPath({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [seed, setSeed] = useState<SeedKey>('1');
@@ -79,22 +80,22 @@ export default function PruningPath() {
 
   const msg =
     k === 0
-      ? `Mientras $\\alpha < \\alpha_1 = ${num(seq[1]?.alpha ?? 0, 4)}$ gana el árbol completo: ${cur.leaves} hojas, error de entrenamiento ${pct(cur.train, 0)} y error verdadero ${pct(cur.risk, 1)}. Sube $\\alpha$.`
+      ? (en ? `While $\\alpha < \\alpha_1 = ${num(seq[1]?.alpha ?? 0, 4)}$ the full tree wins: ${cur.leaves} leaves, training error ${pct(cur.train, 0)} and true error ${pct(cur.risk, 1)}. Increase $\\alpha$.` : `Mientras $\\alpha < \\alpha_1 = ${num(seq[1]?.alpha ?? 0, 4)}$ gana el árbol completo: ${cur.leaves} hojas, error de entrenamiento ${pct(cur.train, 0)} y error verdadero ${pct(cur.risk, 1)}. Sube $\\alpha$.`)
       : k === kBest
-        ? `Este subárbol, con ${cur.leaves} hojas, tiene el menor error verdadero de la secuencia (${pct(cur.risk, 1)}; el de Bayes es 10 %). La validación cruzada intenta encontrarlo sin conocer $\\eta$.`
+        ? (en ? `This subtree, with ${cur.leaves} leaves, has the sequence’s lowest true error (${pct(cur.risk, 1)}; Bayes error is 10%). Cross-validation tries to find it without knowing $\\eta$.` : `Este subárbol, con ${cur.leaves} hojas, tiene el menor error verdadero de la secuencia (${pct(cur.risk, 1)}; el de Bayes es 10 %). La validación cruzada intenta encontrarlo sin conocer $\\eta$.`)
         : k === seq.length - 1
-          ? 'Con $\\alpha$ grande solo queda la raíz: se ha podado también la estructura real.'
-          : `El subárbol óptimo cambia solo en los $\\alpha_k$: entre dos de ellos la recta más baja es la misma. El mínimo del error verdadero está en el subárbol ${kBest} (${seq[kBest].leaves} hojas, ${pct(seq[kBest].risk, 1)}).`;
+          ? (en ? 'With large $\\alpha$ only the root remains: the real structure has also been pruned.' : 'Con $\\alpha$ grande solo queda la raíz: se ha podado también la estructura real.')
+          : (en ? `The optimal subtree changes only at $\\alpha_k$: between two values the lowest line is the same. Minimum true error is at subtree ${kBest} (${seq[kBest].leaves} leaves, ${pct(seq[kBest].risk, 1)}).` : `El subárbol óptimo cambia solo en los $\\alpha_k$: entre dos de ellos la recta más baja es la misma. El mínimo del error verdadero está en el subárbol ${kBest} (${seq[kBest].leaves} hojas, ${pct(seq[kBest].risk, 1)}).`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Mueve $\alpha$. Arriba a la derecha, cada recta es el coste de un subárbol de la secuencia; la más baja manda."
+      hint={en ? "Move $\\alpha$. At top right, each line is the cost of one subtree in the sequence; the lowest wins." : "Mueve $\\alpha$. Arriba a la derecha, cada recta es el coste de un subárbol de la secuencia; la más baja manda."}
       controls={
         <>
-          <Slider label="Penalización $\alpha$" value={u} min={0} max={1} step={0.005} onChange={setU} format={() => num(alpha, 4)} />
+          <Slider label={en ? "Penalty $\\alpha$" : "Penalización $\\alpha$"} value={u} min={0} max={1} step={0.005} onChange={setU} format={() => num(alpha, 4)} />
           <Segmented
-            label="Muestra de entrenamiento"
+            label={en ? "Training sample" : "Muestra de entrenamiento"}
             value={seed}
             onChange={setSeed}
             options={[
@@ -107,13 +108,13 @@ export default function PruningPath() {
       }
       readouts={
         <>
-          <Readout label="Subárbol $T_k$" value={`k = ${k} de ${seq.length - 1}`} />
-          <Readout label="Óptimo desde $\alpha_k$" value={num(cur.alpha, 4)} />
-          <Readout label="Hojas $|\tilde T|$" value={String(cur.leaves)} emphasis />
+          <Readout label={en ? "Subtree $T_k$" : "Subárbol $T_k$"} value={`k = ${k} ${en ? 'of' : 'de'} ${seq.length - 1}`} />
+          <Readout label={en ? "Optimal from $\\alpha_k$" : "Óptimo desde $\\alpha_k$"} value={num(cur.alpha, 4)} />
+          <Readout label={en ? "Leaves $|\\tilde T|$" : "Hojas $|\\tilde T|$"} value={String(cur.leaves)} emphasis />
           <Readout label="$R(T)$ / $R_\alpha(T)$" value={`${num(cur.R, 3)} / ${num(cur.R + alpha * cur.leaves, 3)}`} />
-          <Readout label="Error de entrenamiento" value={pct(cur.train, 1)} color="var(--ink-2)" />
-          <Readout label="Error verdadero (exacto)" value={pct(cur.risk, 1)} color="var(--viz-5)" />
-          {cur.next >= 0 && <Readout label="Próximo eslabón débil: $g(t)$" value={num(seq[k + 1].alpha, 4)} color="var(--viz-8)" />}
+          <Readout label={en ? "Training error" : "Error de entrenamiento"} value={pct(cur.train, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "True error (exact)" : "Error verdadero (exacto)"} value={pct(cur.risk, 1)} color="var(--viz-5)" />
+          {cur.next >= 0 && <Readout label={en ? "Next weakest link: $g(t)$" : "Próximo eslabón débil: $g(t)$"} value={num(seq[k + 1].alpha, 4)} color="var(--viz-8)" />}
           <Callout tone={k === kBest ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -122,16 +123,16 @@ export default function PruningPath() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: twoCol ? `${P}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: 16, alignItems: 'start', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Partición del subárbol óptimo para este α</div>
-          <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} role="img" aria-label="Partición del subárbol podado" style={{ display: 'block', maxWidth: '100%', border: '1px solid var(--viz-grid)', borderRadius: 6 }}>
+          <div style={panelTitle}>{en ? "Partition of the optimal subtree for this α" : "Partición del subárbol óptimo para este α"}</div>
+          <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} role="img" aria-label={en ? "Pruned subtree partition" : "Partición del subárbol podado"} style={{ display: 'block', maxWidth: '100%', border: '1px solid var(--viz-grid)', borderRadius: 6 }}>
             <Partition nodes={nodes} pts={pts} W={P} H={P} cut={cur.cut} weak={cur.next} pointR={narrow ? 3 : 3.3} />
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Coste $R(T_k) + \alpha|\tilde T_k|$ de cada subárbol: una recta de pendiente $|\tilde T_k|$" />
+            <RichText text={en ? "Cost $R(T_k) + \\alpha|\\tilde T_k|$ of each subtree: a line with slope $|\\tilde T_k|$" : "Coste $R(T_k) + \\alpha|\\tilde T_k|$ de cada subárbol: una recta de pendiente $|\\tilde T_k|$"} />
           </div>
-          <svg viewBox={`0 0 ${RW} ${H1}`} width={RW} height={H1} role="img" aria-label="Rectas de coste de los subárboles" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${RW} ${H1}`} width={RW} height={H1} role="img" aria-label={en ? "Subtree cost lines" : "Rectas de coste de los subárboles"} style={{ display: 'block', maxWidth: '100%' }}>
             <defs>
               <clipPath id="m11l14-prune-clip">
                 <rect x={m.l} y={m.t} width={r2(RW - m.l - m.r)} height={r2(H1 - m.t - m.b)} />
@@ -161,8 +162,8 @@ export default function PruningPath() {
               </SvgText>
             ))}
           </svg>
-          <div style={{ ...panelTitle, marginTop: 6 }}>Error de entrenamiento y error verdadero del subárbol óptimo</div>
-          <svg viewBox={`0 0 ${RW} ${H2}`} width={RW} height={H2} role="img" aria-label="Errores frente a alfa" style={{ display: 'block', maxWidth: '100%' }}>
+          <div style={{ ...panelTitle, marginTop: 6 }}>{en ? "Training and true error of the optimal subtree" : "Error de entrenamiento y error verdadero del subárbol óptimo"}</div>
+          <svg viewBox={`0 0 ${RW} ${H2}`} width={RW} height={H2} role="img" aria-label={en ? "Errors versus alpha" : "Errores frente a alfa"} style={{ display: 'block', maxWidth: '100%' }}>
             {[0, 0.1, 0.2, 0.3, 0.4].filter((v) => v <= eMax).map((v) => (
               <g key={v}>
                 <line x1={m.l} x2={RW - m.r} y1={ey(v)} y2={ey(v)} stroke="var(--viz-grid)" />
@@ -184,11 +185,11 @@ export default function PruningPath() {
           </svg>
           <Legend
             items={[
-              { label: 'subárbol óptimo y su recta', color: 'var(--accent)', kind: 'line' },
-              { label: 'envolvente inferior', color: 'var(--ink)', kind: 'line' },
-              { label: 'error verdadero', color: 'var(--viz-5)', kind: 'line' },
-              { label: 'entrenamiento', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'próximo eslabón débil', color: 'var(--viz-8)', kind: 'dash' },
+              { label: en ? "optimal subtree and its line" : "subárbol óptimo y su recta", color: 'var(--accent)', kind: 'line' },
+              { label: en ? "lower envelope" : "envolvente inferior", color: 'var(--ink)', kind: 'line' },
+              { label: en ? "true error" : "error verdadero", color: 'var(--viz-5)', kind: 'line' },
+              { label: en ? "training" : "entrenamiento", color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? "next weakest link" : "próximo eslabón débil", color: 'var(--viz-8)', kind: 'dash' },
             ]}
           />
         </div>

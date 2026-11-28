@@ -65,7 +65,8 @@ function lineEnds(a: P, b: P): [P, P] {
   ];
 }
 
-export default function CutProperty() {
+export default function CutProperty({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [n, setN] = useState(N0);
   const [seed, setSeed] = useState(SEED0);
   const [mode, setMode] = useState<Mode>('line');
@@ -178,6 +179,14 @@ export default function CutProperty() {
 
   // ---------- texto ----------
   let explain: string;
+  if (en) {
+    if (!valid) explain = 'The cut must leave at least one vertex on each side. Move the line or mark vertices of both colors.';
+    else if (view === 'cut') { explain = `The cut leaves ${sizeS} vertices on one side and ${g.n - sizeS} on the other. It is crossed by ${cross.length} edges (amber); the lightest, weight ${num(g.edges[light].w)} (green), belongs to the minimum tree.`; explain += cross.length === 1 ? ' It is the only crossing edge and is required to connect both sides in any tree.' : ' Click another amber edge to see the cost of using it instead of the green one.'; }
+    else if (cross.length === 1) explain = 'Only one edge crosses the cut, so there is no replacement: every spanning tree must use it.';
+    else if (!forced) explain = 'The green edge is a graph bridge: without it there is no spanning tree, so it cannot be forbidden.';
+    else { const forcedTxt = leaving === rivalId ? 'the thick red edge (the one selected from the cut)' : 'the thick amber edge'; const leavingTxt = leaving === rivalId ? 'that same edge' : `the thick red edge (${num(g.edges[leaving].w)})`; explain = `Without the green edge (dashed) and requiring ${forcedTxt}, the best tree weighs ${num(Wf)}: ${num(Wf - Wstar)} more than the minimum tree (${num(Wstar)}). Adding the green edge closes the red cycle, which crosses the cut at ${leavingTxt}. Replacing that edge with green yields ${num(Wswap)}, less than ${num(Wf)}: the tree without green cannot be best.`; }
+  } else {
+
   if (!valid) explain = 'El corte debe dejar al menos un vértice a cada lado. Mueve la recta o marca vértices de los dos colores.';
   else if (view === 'cut') {
     explain = `El corte deja ${sizeS} vértices a un lado y ${g.n - sizeS} al otro. Lo cruzan ${cross.length} aristas (ámbar) y la más ligera, de peso ${num(g.edges[light].w)} (verde), está en el árbol mínimo.`;
@@ -190,42 +199,45 @@ export default function CutProperty() {
     explain = `Sin la verde (discontinua) y obligando a usar ${forcedTxt}, el mejor árbol pesa ${num(Wf)}: ${num(Wf - Wstar)} más que el árbol mínimo (${num(Wstar)}). Si le devuelves la verde se cierra el ciclo rojo, que cruza el corte por ${leavingTxt}. Cambiar esa por la verde deja ${num(Wswap)}, menos que ${num(Wf)}: el árbol sin la verde nunca es el mejor.`;
   }
 
+
+  }
+
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra los dos extremos de la recta para mover el corte, o pasa a «Vértices» y haz clic en los puntos. Cambia a «Intercambio» para ver por qué la arista verde no se puede sustituir."
+      hint={en?"Drag both line endpoints to move the cut, or switch to “Vertices” and click points. Switch to “Exchange” to see why the green edge cannot be replaced.":"Arrastra los dos extremos de la recta para mover el corte, o pasa a «Vértices» y haz clic en los puntos. Cambia a «Intercambio» para ver por qué la arista verde no se puede sustituir."}
       controls={
         <>
           <Segmented<Mode>
-            label="Dibujar el corte"
+            label={en?"Draw the cut":"Dibujar el corte"}
             value={mode}
             onChange={changeMode}
             options={[
-              { value: 'line', label: 'Recta' },
-              { value: 'set', label: 'Vértices' },
+              { value: 'line', label: (en?"Line":"Recta") },
+              { value: 'set', label: (en?"Vertices":"Vértices") },
             ]}
           />
           <Segmented<View>
-            label="Qué mostrar"
+            label={en?"What to show":"Qué mostrar"}
             value={view}
             onChange={setView}
             options={[
-              { value: 'cut', label: 'Corte' },
-              { value: 'swap', label: 'Intercambio' },
+              { value: 'cut', label: (en?"Cut":"Corte") },
+              { value: 'swap', label: (en?"Exchange":"Intercambio") },
             ]}
           />
-          <Button onClick={newGraph}>Otro grafo</Button>
+          <Button onClick={newGraph}>{en?"Another graph":"Otro grafo"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Vértices a cada lado" value={`${sizeS} y ${g.n - sizeS}`} />
-          <Readout label="Aristas que cruzan" value={String(cross.length)} color={VIZ(4)} />
-          <Readout label="Arista ligera" value={light >= 0 ? num(g.edges[light].w) : 'n/d'} color={VIZ(6)} emphasis />
-          <Readout label="¿En el árbol mínimo?" value={light >= 0 ? (lightInTree ? 'sí' : 'no') : 'n/d'} />
-          <Readout label="Árbol mínimo" value={num(Wstar)} />
-          <Readout label="Mejor árbol con la elegida y sin la ligera" value={view === 'swap' && forced ? num(Wf) : forced ? `${num(Wf)} (+${num(Wf - Wstar)})` : 'n/d'} color={VIZ(8)} />
+          <Readout label={en?"Vertices on each side":"Vértices a cada lado"} value={`${sizeS} ${en ? "and" : "y"} ${g.n - sizeS}`} />
+          <Readout label={en?"Crossing edges":"Aristas que cruzan"} value={String(cross.length)} color={VIZ(4)} />
+          <Readout label={en?"Lightest edge":"Arista ligera"} value={light >= 0 ? num(g.edges[light].w) : (en?"n/a":"n/d")} color={VIZ(6)} emphasis />
+          <Readout label={en?"In the minimum tree?":"¿En el árbol mínimo?"} value={light >= 0 ? (lightInTree ? (en?"yes":"sí") : 'no') : (en?"n/a":"n/d")} />
+          <Readout label={en?"Minimum tree":"Árbol mínimo"} value={num(Wstar)} />
+          <Readout label={en?"Best tree with chosen edge and without lightest":"Mejor árbol con la elegida y sin la ligera"} value={view === 'swap' && forced ? num(Wf) : forced ? `${num(Wf)} (+${num(Wf - Wstar)})` : (en?"n/a":"n/d")} color={VIZ(8)} />
         </>
       }
     >
@@ -235,7 +247,7 @@ export default function CutProperty() {
           width={W}
           height={H}
           role="img"
-          aria-label="Grafo con un corte y las aristas que lo cruzan"
+          aria-label={en?"Graph with a cut and its crossing edges":"Grafo con un corte y las aristas que lo cruzan"}
           style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 8, border: '1px solid var(--viz-grid)', touchAction: drag !== null ? 'none' : 'auto' }}
           onPointerMove={(e) => {
             if (drag === null) return;
@@ -318,7 +330,7 @@ export default function CutProperty() {
           ))}
           {mode === 'line' &&
             ([p1, p2] as P[]).map((p, i) => (
-              <g key={`h${i}`} role="slider" aria-label={`Extremo ${i + 1} de la recta`} tabIndex={0} style={{ cursor: 'grab', outline: 'none' }}
+              <g key={`h${i}`} role="slider" aria-label={en ? `Line endpoint ${i + 1}` : `Extremo ${i + 1} de la recta`} tabIndex={0} style={{ cursor: 'grab', outline: 'none' }}
                 onPointerDown={(e) => {
                   svgRef.current?.setPointerCapture(e.pointerId);
                   setDrag(i as 0 | 1);
@@ -344,17 +356,17 @@ export default function CutProperty() {
           items={
             view === 'cut'
               ? [
-                  { label: 'lado $S$', color: VIZ(1), kind: 'dot' },
-                  { label: 'lado $V \\setminus S$', color: VIZ(7), kind: 'dot' },
-                  { label: 'arista que cruza el corte', color: VIZ(4), kind: 'line' },
-                  { label: 'la más ligera del corte', color: VIZ(6), kind: 'line' },
-                  { label: 'resto del árbol mínimo', color: 'var(--ink-3)', kind: 'line' },
+                  { label: (en?"side $S$":"lado $S$"), color: VIZ(1), kind: 'dot' },
+                  { label: (en?"side $V \\setminus S$":"lado $V \\setminus S$"), color: VIZ(7), kind: 'dot' },
+                  { label: (en?"edge crossing the cut":"arista que cruza el corte"), color: VIZ(4), kind: 'line' },
+                  { label: (en?"lightest crossing edge":"la más ligera del corte"), color: VIZ(6), kind: 'line' },
+                  { label: (en?"rest of minimum tree":"resto del árbol mínimo"), color: 'var(--ink-3)', kind: 'line' },
                 ]
               : [
-                  { label: 'mejor árbol con la elegida y sin la ligera', color: 'var(--ink-2)', kind: 'line' },
-                  { label: 'arista elegida del corte', color: VIZ(4), kind: 'line' },
-                  { label: 'ciclo al devolver la ligera', color: VIZ(8), kind: 'line' },
-                  { label: 'la ligera, prohibida y luego devuelta', color: VIZ(6), kind: 'dash' },
+                  { label: (en?"best tree with chosen edge and without lightest":"mejor árbol con la elegida y sin la ligera"), color: 'var(--ink-2)', kind: 'line' },
+                  { label: (en?"chosen crossing edge":"arista elegida del corte"), color: VIZ(4), kind: 'line' },
+                  { label: (en?"cycle after restoring lightest":"ciclo al devolver la ligera"), color: VIZ(8), kind: 'line' },
+                  { label: (en?"lightest, forbidden then restored":"la ligera, prohibida y luego devuelta"), color: VIZ(6), kind: 'dash' },
                 ]
           }
         />

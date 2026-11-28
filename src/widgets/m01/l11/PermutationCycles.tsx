@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Readout, Button, Callout, RichText, ControlGroup, Legend, useWidth, r2, rng } from '@/widgets/kit';
 import { type Perm, cycles, cycleIndex, cycleTex, cycleType, inversions, inverse, order, randomPerm, identity, CYCLE_COLORS, useReducedMotion } from './lib';
 
@@ -26,7 +27,8 @@ interface Edit {
   cAfter: number;
 }
 
-export default function PermutationCycles() {
+export default function PermutationCycles({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [p, setP] = useState<Perm>(INITIAL);
   const [k, setK] = useState(0); // pasos aplicados (fichas en σ^k)
   const [sel, setSel] = useState<number | null>(null);
@@ -83,7 +85,7 @@ export default function PermutationCycles() {
   const redirect = (i: number, j: number) => {
     setSel(null);
     if (p[i] === j) {
-      setNote(`La flecha de ${i + 1} ya apuntaba a ${j + 1}: nada cambia.`);
+      setNote(en ? `The arrow from ${i + 1} already pointed to ${j + 1}: nothing changes.` : `La flecha de ${i + 1} ya apuntaba a ${j + 1}: nada cambia.`);
       setEdit(null);
       return;
     }
@@ -188,7 +190,7 @@ export default function PermutationCycles() {
   const signTex = `(-1)^{${n} - ${c}} = (-1)^{${inv}} = ${sgn > 0 ? '+1' : '-1'}`;
   const typeStr = `(${cycleType(p).join(', ')})`;
   const lens = [...new Set(cs.map((x) => x.length))].sort((a, b) => b - a);
-  const orderTex = `\\operatorname{mcm}(${lens.join(', ')}) = ${ord}`;
+  const orderTex = `\\operatorname{${en ? 'lcm' : 'mcm'}}(${lens.join(', ')}) = ${ord}`;
 
   const editText = (() => {
     if (note) return { tone: 'info' as const, text: note };
@@ -196,7 +198,7 @@ export default function PermutationCycles() {
     const { i, j, k: kk, merged, cBefore, cAfter } = edit;
     return {
       tone: 'good' as const,
-      text:
+      text: en ? `You redirected ${i + 1} to ${j + 1}. Since ${kk + 1} pointed to ${j + 1}, it now points where ${i + 1} used to: the change is $\\sigma \\leftarrow \\sigma\\circ(${i + 1}\\;${kk + 1})$. ${merged ? `${i + 1} and ${kk + 1} were in different cycles: they **merged** (${cBefore} → ${cAfter} cycles).` : `${i + 1} and ${kk + 1} were in the same cycle: it **split** in two (${cBefore} → ${cAfter} cycles).`} The sign changed.` :
         `Has llevado ${i + 1} a ${j + 1}. Como ${kk + 1} iba a ${j + 1}, ahora va a donde iba ${i + 1}: el cambio es $\\sigma \\leftarrow \\sigma\\circ(${i + 1}\\;${kk + 1})$. ` +
         (merged
           ? `${i + 1} y ${kk + 1} estaban en ciclos distintos: se han **fundido** (${cBefore} → ${cAfter} ciclos).`
@@ -209,12 +211,13 @@ export default function PermutationCycles() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => resetAll(INITIAL)}
-      hint="Arrastra desde un elemento hasta otro para redirigir su flecha (o pulsa el origen y luego el destino). «Aplicar σ» mueve cada ficha por su flecha."
+      hint={en ? 'Drag from one element to another to redirect its arrow (or select source and destination). “Apply σ” moves each token along its arrow.' : 'Arrastra desde un elemento hasta otro para redirigir su flecha (o pulsa el origen y luego el destino). «Aplicar σ» mueve cada ficha por su flecha.'}
       controls={
         <>
           <Segmented
-            label="Número de elementos $n$"
+            label={en ? 'Number of elements $n$' : 'Número de elementos $n$'}
             options={N_OPTIONS.map((v) => ({ value: v, label: v }))}
             value={String(n) as (typeof N_OPTIONS)[number]}
             onChange={(v) => {
@@ -224,27 +227,27 @@ export default function PermutationCycles() {
               resetAll(randomPerm(m, g.uniform));
             }}
           />
-          <ControlGroup title="Mover las fichas">
+          <ControlGroup title={en ? 'Move tokens' : 'Mover las fichas'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button variant="primary" onClick={() => setK((x) => x + 1)}>
-                Aplicar σ
+                {en ? 'Apply σ' : 'Aplicar σ'}
               </Button>
               <Button onClick={() => setK(0)} disabled={k === 0}>
-                Volver a k = 0
+                {en ? 'Return to k = 0' : 'Volver a k = 0'}
               </Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Cambiar la permutación">
+          <ControlGroup title={en ? 'Change permutation' : 'Cambiar la permutación'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button
                 onClick={() => {
                   setP(inverse(p));
                   setK(0);
                   setEdit(null);
-                  setNote('Has invertido σ: todas las flechas cambian de sentido. Los ciclos, el tipo, el orden y el signo no cambian.');
+                  setNote(en ? 'You inverted σ: every arrow changes direction. The cycles, type, order and sign remain unchanged.' : 'Has invertido σ: todas las flechas cambian de sentido. Los ciclos, el tipo, el orden y el signo no cambian.');
                 }}
               >
-                Invertir
+                {en ? 'Invert' : 'Invertir'}
               </Button>
               <Button
                 onClick={() => {
@@ -253,24 +256,24 @@ export default function PermutationCycles() {
                   resetAll(randomPerm(n, g.uniform));
                 }}
               >
-                Aleatoria
+                {en ? 'Random' : 'Aleatoria'}
               </Button>
-              <Button onClick={() => resetAll(identity(n))}>Identidad</Button>
+              <Button onClick={() => resetAll(identity(n))}>{en ? 'Identity' : 'Identidad'}</Button>
             </div>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="$\sigma$ en ciclos" value={cycleTex(p)} tex emphasis />
-          <Readout label="Tipo de ciclos" value={typeStr} />
-          <Readout label="Signo" value={signTex} tex />
-          <Readout label="Orden de $\sigma$" value={orderTex} tex />
-          <Readout label="Fichas en su sitio tras $k$ pasos" value={`k = ${k}:  ${home} de ${n}`} emphasis={k > 0 && home === n} />
-          <Readout label="Transposiciones aplicadas" value={String(edits)} />
+          <Readout label={en ? '$\\sigma$ in cycles' : '$\\sigma$ en ciclos'} value={cycleTex(p)} tex emphasis />
+          <Readout label={en ? 'Cycle type' : 'Tipo de ciclos'} value={typeStr} />
+          <Readout label={en ? 'Sign' : 'Signo'} value={signTex} tex />
+          <Readout label={en ? 'Order of $\\sigma$' : 'Orden de $\\sigma$'} value={orderTex} tex />
+          <Readout label={en ? 'Tokens home after $k$ steps' : 'Fichas en su sitio tras $k$ pasos'} value={`k = ${k}:  ${home} ${en ? 'of' : 'de'} ${n}`} emphasis={k > 0 && home === n} />
+          <Readout label={en ? 'Transpositions applied' : 'Transposiciones aplicadas'} value={String(edits)} />
           {k > 0 && home === n && (
             <Callout tone="good">
-              <RichText text={`$\\sigma^{${k}} = \\operatorname{id}$: todas las fichas han vuelto, porque ${k} es múltiplo de cada longitud de ciclo.`} />
+              <RichText text={en ? `$\\sigma^{${k}} = \\operatorname{id}$: all tokens have returned, because ${k} is a multiple of every cycle length.` : `$\\sigma^{${k}} = \\operatorname{id}$: todas las fichas han vuelto, porque ${k} es múltiplo de cada longitud de ciclo.`} />
             </Callout>
           )}
           {editText && !(k > 0 && home === n) && (
@@ -288,7 +291,7 @@ export default function PermutationCycles() {
           height={H}
           viewBox={`0 0 ${W} ${H}`}
           role="img"
-          aria-label={`Permutación de ${n} elementos dibujada como flechas: ${cycleTex(p, true).replace(/\\,/g, ' ')}`}
+          aria-label={`${en ? 'Permutation' : 'Permutación'} ${en ? 'of' : 'de'} ${n} ${en ? 'elements drawn as arrows' : 'elementos dibujada como flechas'}: ${cycleTex(p, true).replace(/\\,/g, ' ')}`}
           style={{ maxWidth: '100%', height: 'auto', touchAction: 'none', userSelect: 'none' }}
           onPointerMove={onMove}
           onPointerUp={onUp}
@@ -385,9 +388,9 @@ export default function PermutationCycles() {
         <div style={{ marginTop: '0.4rem', alignSelf: 'stretch' }}>
           <Legend
             items={[
-              { label: 'flecha $i \\to \\sigma(i)$, color por ciclo', color: CYCLE_COLORS[0], kind: 'arrow' },
-              { label: 'punto fijo', color: 'var(--ink-3)', kind: 'dot' },
-              { label: 'ficha $t$, en la casilla $\\sigma^k(t)$', color: CYCLE_COLORS[1], kind: 'dot' },
+              { label: en ? 'arrow $i \\to \\sigma(i)$, color by cycle' : 'flecha $i \\to \\sigma(i)$, color por ciclo', color: CYCLE_COLORS[0], kind: 'arrow' },
+              { label: en ? 'fixed point' : 'punto fijo', color: 'var(--ink-3)', kind: 'dot' },
+              { label: en ? 'token $t$, at position $\\sigma^k(t)$' : 'ficha $t$, en la casilla $\\sigma^k(t)$', color: CYCLE_COLORS[1], kind: 'dot' },
             ]}
           />
         </div>

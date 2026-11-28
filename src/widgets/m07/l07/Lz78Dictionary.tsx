@@ -39,7 +39,8 @@ function layoutTrie(child: [Int32Array, Int32Array], count: number) {
   return { xs, depth, leaves: Math.max(leaf, 1) };
 }
 
-export default function Lz78Dictionary() {
+export default function Lz78Dictionary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [source, setSource] = useState<Source>('markov');
   const [a, setA] = useState(0.9);
   const [seed, setSeed] = useState(4);
@@ -190,20 +191,20 @@ export default function Lz78Dictionary() {
   };
 
   const note = (() => {
-    if (source === 'ejercicio') return { tone: 'info' as const, text: 'La cadena del ejercicio se parte en 6 frases: A, B, AA, BA, BAA, BAB. Cada una es una frase anterior más un símbolo, y eso es todo lo que el codificador emite: pares (índice, símbolo).' };
-    if (source === 'periodic') return { tone: 'info' as const, text: `La fuente periódica tiene tasa de entropía 0, pero LZ78 aún paga ${num(lzRate, 2)} bits por símbolo con $n = ${n}$: las frases crecen solo como $\\sqrt{n}$ y cada una cuesta un puntero. Converge, pero a paso de caracol.` };
-    if (a < 0.53) return { tone: 'warn' as const, text: `Con $a \\approx 1/2$ la fuente es ruido: la entropía es 1 bit por símbolo y LZ78 gasta ${num(lzRate, 2)}. Un compresor universal no puede ganar donde no hay estructura, y paga su aprendizaje.` };
-    return { tone: 'info' as const, text: `Con $n = ${n}$, LZ78 gasta ${num(lzRate, 2)} bits por símbolo frente a la entropía ${num(Hrate, 3)}: ${num(lzRate - Hrate, 2)} de sobra. El KT de orden 1, que supone que la fuente es de Markov, gasta ${num(ktRate, 3)}, prácticamente la entropía. LZ78 no supone nada, y por eso aprende más despacio.` };
+    if (source === 'ejercicio') return { tone: 'info' as const, text: en ? 'The exercise string splits into 6 phrases: A, B, AA, BA, BAA, BAB. Each is a previous phrase plus one symbol; the encoder emits only (index, symbol) pairs.' : 'La cadena del ejercicio se parte en 6 frases: A, B, AA, BA, BAA, BAB. Cada una es una frase anterior más un símbolo, y eso es todo lo que el codificador emite: pares (índice, símbolo).' };
+    if (source === 'periodic') return { tone: 'info' as const, text: en ? `The periodic source has entropy rate 0, but LZ78 still pays ${num(lzRate, 2)} bits per symbol at $n = ${n}$: phrases grow only as $\\sqrt{n}$ and each costs a pointer. Convergence is very slow.` : `La fuente periódica tiene tasa de entropía 0, pero LZ78 aún paga ${num(lzRate, 2)} bits por símbolo con $n = ${n}$: las frases crecen solo como $\\sqrt{n}$ y cada una cuesta un puntero. Converge, pero a paso de caracol.` };
+    if (a < 0.53) return { tone: 'warn' as const, text: en ? `With $a \\approx 1/2$ the source is noise: entropy is 1 bit per symbol and LZ78 uses ${num(lzRate, 2)}. A universal compressor cannot gain without structure and pays for learning.` : `Con $a \\approx 1/2$ la fuente es ruido: la entropía es 1 bit por símbolo y LZ78 gasta ${num(lzRate, 2)}. Un compresor universal no puede ganar donde no hay estructura, y paga su aprendizaje.` };
+    return { tone: 'info' as const, text: en ? `At $n = ${n}$, LZ78 uses ${num(lzRate, 2)} bits per symbol versus entropy ${num(Hrate, 3)}: ${num(lzRate - Hrate, 2)} extra. Order-1 KT assumes a Markov source and uses ${num(ktRate, 3)}, nearly entropy. LZ78 assumes nothing and therefore learns more slowly.` : `Con $n = ${n}$, LZ78 gasta ${num(lzRate, 2)} bits por símbolo frente a la entropía ${num(Hrate, 3)}: ${num(lzRate - Hrate, 2)} de sobra. El KT de orden 1, que supone que la fuente es de Markov, gasta ${num(ktRate, 3)}, prácticamente la entropía. LZ78 no supone nada, y por eso aprende más despacio.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Avanza frase a frase con el reproductor; después baja la persistencia $a$ hacia $1/2$ (ruido) o súbela (más estructura) y compara las curvas."
+      hint={en ? 'Step phrase by phrase with the player; then lower persistence $a$ toward $1/2$ (noise) or raise it (more structure), and compare curves.' : 'Avanza frase a frase con el reproductor; después baja la persistencia $a$ hacia $1/2$ (ruido) o súbela (más estructura) y compara las curvas.'}
       controls={
         <>
           <Segmented
-            label="Fuente"
+            label={en ? 'Source' : 'Fuente'}
             value={source}
             onChange={(s) => {
               setSource(s);
@@ -212,26 +213,26 @@ export default function Lz78Dictionary() {
             }}
             options={[
               { value: 'markov', label: 'Markov' },
-              { value: 'periodic', label: 'Periódica' },
-              { value: 'ejercicio', label: 'Ejercicio' },
+              { value: 'periodic', label: en ? 'Periodic' : 'Periódica' },
+              { value: 'ejercicio', label: en ? 'Exercise' : 'Ejercicio' },
             ]}
           />
-          <Slider label="Persistencia $a$" value={a} min={0.5} max={0.99} step={0.01} onChange={setA} disabled={source !== 'markov'} format={(v) => num(v, 2)} />
-          <Slider label="Longitud $n = 2^e$" value={e} min={7} max={15} step={1} onChange={setE} format={(v) => `2^${Math.round(v)} = ${2 ** Math.round(v)}`} disabled={source === 'ejercicio'} />
+          <Slider label={en ? 'Persistence $a$' : 'Persistencia $a$'} value={a} min={0.5} max={0.99} step={0.01} onChange={setA} disabled={source !== 'markov'} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Length $n = 2^e$' : 'Longitud $n = 2^e$'} value={e} min={7} max={15} step={1} onChange={setE} format={(v) => `2^${Math.round(v)} = ${2 ** Math.round(v)}`} disabled={source === 'ejercicio'} />
           <Button onClick={() => setSeed(seed + 1)} disabled={source !== 'markov'}>
-            Nueva muestra
+            {en ? 'New sample' : 'Nueva muestra'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Frases de los ${Lshow} primeros`} value={String(lzHead.c)} />
-          <Readout label="Entropía de la fuente" value={source === 'ejercicio' ? 'n/d' : num(Hrate, 3)} emphasis />
-          <Readout label={`Frases $c(n)$, $n = ${source === 'ejercicio' ? '-' : n}$`} value={atN ? String(atN.c) : 'n/d'} />
-          <Readout label="LZ78 (bits por símbolo)" value={atN ? num(lzRate, 3) : 'n/d'} color="var(--viz-1)" emphasis />
-          <Readout label="$c\log_2 c\,/\,n$" value={atN ? num(cLogc, 3) : 'n/d'} />
-          <Readout label="Modelo verdadero (aritmético)" value={curves && source === 'markov' ? num(trRate, 3) : 'n/d'} color="var(--viz-3)" />
-          <Readout label="KT de orden 1 (aprende)" value={curves ? num(ktRate, 3) : 'n/d'} color="var(--viz-5)" />
+          <Readout label={en ? `Phrases in first ${Lshow}` : `Frases de los ${Lshow} primeros`} value={String(lzHead.c)} />
+          <Readout label={en ? 'Source entropy' : 'Entropía de la fuente'} value={source === 'ejercicio' ? (en ? 'n/a' : 'n/d') : num(Hrate, 3)} emphasis />
+          <Readout label={`${en ? 'Phrases' : 'Frases'} $c(n)$, $n = ${source === 'ejercicio' ? '-' : n}$`} value={atN ? String(atN.c) : (en ? 'n/a' : 'n/d')} />
+          <Readout label={en ? 'LZ78 (bits per symbol)' : 'LZ78 (bits por símbolo)'} value={atN ? num(lzRate, 3) : (en ? 'n/a' : 'n/d')} color="var(--viz-1)" emphasis />
+          <Readout label="$c\log_2 c\,/\,n$" value={atN ? num(cLogc, 3) : (en ? 'n/a' : 'n/d')} />
+          <Readout label={en ? 'True model (arithmetic)' : 'Modelo verdadero (aritmético)'} value={curves && source === 'markov' ? num(trRate, 3) : (en ? 'n/a' : 'n/d')} color="var(--viz-3)" />
+          <Readout label={en ? 'Order-1 KT (learns)' : 'KT de orden 1 (aprende)'} value={curves ? num(ktRate, 3) : (en ? 'n/a' : 'n/d')} color="var(--viz-5)" />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -239,11 +240,11 @@ export default function Lz78Dictionary() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <Player stepper={stepper} label={(s) => `${Math.min(s, lzHead.c)} / ${lzHead.c} frases`} />
+        <Player locale={locale} stepper={stepper} label={(s) => `${Math.min(s, lzHead.c)} / ${lzHead.c} ${en ? 'phrases' : 'frases'}`} />
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-          <RichText text="Análisis en frases: cada frase es la más larga ya conocida más un símbolo nuevo" />
+          <RichText text={en ? 'Phrase parsing: each phrase is the longest known one plus a new symbol' : 'Análisis en frases: cada frase es la más larga ya conocida más un símbolo nuevo'} />
         </div>
-        <svg width={w} height={HS} role="img" aria-label="Secuencia dividida en frases de LZ78" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HS} role="img" aria-label={en ? 'Sequence split into LZ78 phrases' : 'Secuencia dividida en frases de LZ78'} style={{ display: 'block', maxWidth: '100%' }}>
           {layoutSeq.items.map(({ g, x, line }) => {
             const y = line * lineH + 16;
             const shown = !g.pending && g.idx <= step;
@@ -270,13 +271,13 @@ export default function Lz78Dictionary() {
           })}
         </svg>
         <div style={{ font: '500 0.76rem var(--font-mono)', color: 'var(--ink-2)', margin: '0.15rem 0.25rem 0.6rem', lineHeight: 1.5, overflowWrap: 'anywhere' }}>
-          {step === 0 ? 'salida: (vacía)' : 'salida: ' + Array.from({ length: step }, (_, i) => `(${lzHead.parent[i + 1]}, ${LETTER[lzHead.sym[i + 1]]})`).join(' ')}
+          {step === 0 ? (en ? 'output: (empty)' : 'salida: (vacía)') : (en ? 'output: ' : 'salida: ') + Array.from({ length: step }, (_, i) => `(${lzHead.parent[i + 1]}, ${LETTER[lzHead.sym[i + 1]]})`).join(' ')}
         </div>
 
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="El diccionario como árbol: el nodo $i$ es la frase $i$, y la arista dice qué símbolo añade" />
+          <RichText text={en ? 'Dictionary as a tree: node $i$ is phrase $i$, and each edge shows its added symbol' : 'El diccionario como árbol: el nodo $i$ es la frase $i$, y la arista dice qué símbolo añade'} />
         </div>
-        <svg width={w} height={HT} role="img" aria-label="Árbol del diccionario de LZ78" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HT} role="img" aria-label={en ? 'LZ78 dictionary tree' : 'Árbol del diccionario de LZ78'} style={{ display: 'block', maxWidth: '100%' }}>
           {Array.from({ length: step }, (_, k) => k + 1).map((i) => {
             const p = lzHead.parent[i];
             const s = lzHead.sym[i];
@@ -308,10 +309,10 @@ export default function Lz78Dictionary() {
         </svg>
 
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.7rem 0 0.1rem 0.25rem' }}>
-          <RichText text="Bits por símbolo según $n$ (escala logarítmica): ¿cuánto tarda en llegar a la entropía?" />
+          <RichText text={en ? 'Bits per symbol versus $n$ (log scale): how long until entropy is reached?' : 'Bits por símbolo según $n$ (escala logarítmica): ¿cuánto tarda en llegar a la entropía?'} />
         </div>
         {curves ? (
-          <svg width={w} height={HC} role="img" aria-label="Bits por símbolo de LZ78 y de los códigos aritméticos en función de la longitud" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={w} height={HC} role="img" aria-label={en ? 'Bits per symbol for LZ78 and arithmetic codes versus length' : 'Bits por símbolo de LZ78 y de los códigos aritméticos en función de la longitud'} style={{ display: 'block', maxWidth: '100%' }}>
             {yTickVals.map((v) => (
               <g key={v}>
                 <line x1={ml} x2={w - mr} y1={YC(v)} y2={YC(v)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -329,11 +330,11 @@ export default function Lz78Dictionary() {
               </g>
             ))}
             <text x={w - mr} y={HC - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-              longitud n
+              {en ? 'length n' : 'longitud n'}
             </text>
             <line x1={ml} x2={w - mr} y1={YC(Hrate)} y2={YC(Hrate)} stroke="var(--ink)" strokeWidth={2} strokeDasharray="7 5" />
             <text x={w - mr - 4} y={YC(Hrate) - 6} textAnchor="end" style={{ ...txt, fill: 'var(--ink)', fontWeight: 600, ...halo }}>
-              {source === 'periodic' ? 'entropía 0' : `entropía ${num(Hrate, 3)}`}
+              {source === 'periodic' ? (en ? 'entropy 0' : 'entropía 0') : `${en ? 'entropy' : 'entropía'} ${num(Hrate, 3)}`}
             </text>
             {source === 'markov' && <path d={pathC('tr')} fill="none" stroke="var(--viz-3)" strokeWidth={2} opacity={0.9} strokeLinejoin="round" />}
             <path d={pathC('kt')} fill="none" stroke="var(--viz-5)" strokeWidth={2.2} strokeLinejoin="round" />
@@ -343,14 +344,14 @@ export default function Lz78Dictionary() {
             <circle cx={XC(n)} cy={YC(ktRate)} r={4} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={1.5} />
           </svg>
         ) : (
-          <div style={{ font: '500 0.85rem var(--font-sans)', color: 'var(--ink-3)', padding: '1.2rem 0.5rem' }}>Con la cadena del ejercicio solo hay 12 símbolos: elige otra fuente para ver la convergencia.</div>
+          <div style={{ font: '500 0.85rem var(--font-sans)', color: 'var(--ink-3)', padding: '1.2rem 0.5rem' }}>{en ? 'The exercise string has only 12 symbols: choose another source to see convergence.' : 'Con la cadena del ejercicio solo hay 12 símbolos: elige otra fuente para ver la convergencia.'}</div>
         )}
         <Legend
           items={[
-            { label: 'LZ78 (código formal)', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'KT de orden 1', color: 'var(--viz-5)', kind: 'line' },
-            ...(source === 'markov' ? [{ label: 'modelo verdadero', color: 'var(--viz-3)', kind: 'line' as const }] : []),
-            { label: 'tasa de entropía', color: 'var(--ink)', kind: 'dash' as const },
+            { label: en ? 'LZ78 (formal code)' : 'LZ78 (código formal)', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'order-1 KT' : 'KT de orden 1', color: 'var(--viz-5)', kind: 'line' },
+            ...(source === 'markov' ? [{ label: en ? 'true model' : 'modelo verdadero', color: 'var(--viz-3)', kind: 'line' as const }] : []),
+            { label: en ? 'entropy rate' : 'tasa de entropía', color: 'var(--ink)', kind: 'dash' as const },
           ]}
         />
       </div>

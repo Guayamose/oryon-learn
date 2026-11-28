@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useEffect, useMemo, useState } from 'react';
 import { Histogram, LineChart, Select, Slider, Widget, num, rng, type Series } from '@/widgets/kit';
 
@@ -57,7 +59,9 @@ function simulate(key: FunctionKey, mu: number, sigma: number, n: number) {
   return { path, score, pathStats: stats(path), scoreStats: stats(score) };
 }
 
-export default function ReparamVarianceRace() {
+export default function ReparamVarianceRace({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [key, setKey] = useState<FunctionKey>('square');
   const [mu, setMu] = useState(0.8);
   const [sigma, setSigma] = useState(0.7);
@@ -68,8 +72,8 @@ export default function ReparamVarianceRace() {
   const moments = exact(key, mu, sigma);
   const sim = useMemo(() => simulate(key, mu, sigma, n), [key, mu, sigma, n]);
   const series: Series[] = [
-    { name: 'REINFORCE sin baseline', color: 'var(--viz-2)', points: SAMPLE_COUNTS.map((k): [number, number] => [k, moments.score / k]) },
-    ...(moments.path > 0 ? [{ name: 'Reparametrización', color: 'var(--viz-1)', points: SAMPLE_COUNTS.map((k): [number, number] => [k, moments.path / k]) }] : []),
+    { name: tr("REINFORCE sin baseline"), color: 'var(--viz-2)', points: SAMPLE_COUNTS.map((k): [number, number] => [k, moments.score / k]) },
+    ...(moments.path > 0 ? [{ name: tr("Reparametrización"), color: 'var(--viz-1)', points: SAMPLE_COUNTS.map((k): [number, number] => [k, moments.path / k]) }] : []),
   ];
   const positive = series.flatMap((s) => s.points.map((p) => p[1])).filter((v) => v > 0);
   const yMin = Math.max(1e-12, Math.min(...positive) / 2);
@@ -81,45 +85,43 @@ export default function ReparamVarianceRace() {
   const domain: [number, number] = [lo - margin, hi + margin];
 
   return (
-    <Widget
-      hint="Compara las varianzas para distintas funciones y N. Prueba seno con media 0 y desviación 2: la ventaja no es universal."
+    <Widget locale={locale}
+      hint={tr("Compara las varianzas para distintas funciones y N. Prueba seno con media 0 y desviación 2: la ventaja no es universal.")}
       onReset={() => { setKey('square'); setMu(0.8); setSigma(0.7); setIndex(4); }}
       controls={<>
-        <Select label="Función f(z)" value={key} onChange={setKey} options={[
+        <Select label={tr("Función f(z)")} value={key} onChange={setKey} options={[
           { value: 'linear', label: 'z' }, { value: 'square', label: 'z²' },
-          { value: 'sine', label: 'sen(z)' }, { value: 'constant', label: '1' },
+          { value: 'sine', label: tr("sen(z)") }, { value: 'constant', label: '1' },
         ]} />
-        <Slider label="Media μ" value={mu} min={-2} max={2} step={0.1} onChange={setMu} />
-        <Slider label="Desviación σ" value={sigma} min={0.25} max={2} step={0.05} onChange={setSigma} />
-        <Slider label="Muestras por estimación N" value={index} min={0} max={8} step={1} onChange={setIndex} format={(i) => String(SAMPLE_COUNTS[i])} />
+        <Slider label={tr("Media μ")} value={mu} min={-2} max={2} step={0.1} onChange={setMu} />
+        <Slider label={tr("Desviación σ")} value={sigma} min={0.25} max={2} step={0.05} onChange={setSigma} />
+        <Slider label={tr("Muestras por estimación N")} value={index} min={0} max={8} step={1} onChange={setIndex} format={(i) => String(SAMPLE_COUNTS[i])} />
       </>}
       readouts={<div style={{ display: 'grid', gap: '0.5rem', color: 'var(--ink)', fontSize: 'var(--text-sm)', minWidth: 0 }}>
-        <div><span style={{ color: 'var(--ink-2)' }}>Gradiente exacto</span><br /><strong>{num(moments.gradient, 4)}</strong></div>
-        <div><span style={{ color: 'var(--ink-2)' }}>Varianza exacta: reparametrización</span><br /><strong>{num(moments.path / n, 6)}</strong></div>
-        <div><span style={{ color: 'var(--ink-2)' }}>Varianza exacta: REINFORCE</span><br /><strong>{num(moments.score / n, 6)}</strong></div>
+        <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Gradiente exacto")}{""}</span><br /><strong>{num(moments.gradient, 4)}</strong></div>
+        <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Varianza exacta: reparametrización")}{""}</span><br /><strong>{num(moments.path / n, 6)}</strong></div>
+        <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Varianza exacta: REINFORCE")}{""}</span><br /><strong>{num(moments.score / n, 6)}</strong></div>
       </div>}
     >
       <div style={{ padding: '0.25rem', minWidth: 0 }}>
         <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          Para Z = μ + σε y ε normal estándar, comparamos <span style={{ whiteSpace: 'nowrap' }}>f′(Z)</span> con <span style={{ whiteSpace: 'nowrap' }}>f(Z)ε/σ</span>. Cada estimación promedia N muestras independientes; REINFORCE no usa baseline.
-        </p>
-        <div style={{ fontWeight: 650, fontSize: 'var(--text-sm)', color: 'var(--ink)' }}>Varianza exacta del promedio</div>
-        <LineChart series={series} x={{ label: 'Muestras N', domain: [1, 256], log: true }} y={{ label: 'Varianza', domain: [yMin, yMax], log: true }} height={230} marker={n} endDots={false} />
-        {moments.path === 0 && <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.1rem 0 0.5rem' }}>La única curva es REINFORCE. La varianza de reparametrización es exactamente cero y no aparece en el eje logarítmico.</p>}
-        <div style={{ fontWeight: 650, fontSize: 'var(--text-sm)', color: 'var(--ink)', margin: '0.6rem 0 0.35rem' }}>Distribución de {REPETITIONS} estimaciones simuladas</div>
+          {"\n          "}{tr("Para Z = μ + σε y ε normal estándar, comparamos")}{" "}<span style={{ whiteSpace: 'nowrap' }}>f′(Z)</span> {" "}{tr("con")}{" "}<span style={{ whiteSpace: 'nowrap' }}>f(Z)ε/σ</span>{""}{tr(". Cada estimación promedia N muestras independientes; REINFORCE no usa baseline.")}{"\n        "}</p>
+        <div style={{ fontWeight: 650, fontSize: 'var(--text-sm)', color: 'var(--ink)' }}>{""}{tr("Varianza exacta del promedio")}{""}</div>
+        <LineChart series={series} x={{ label: tr("Muestras N"), domain: [1, 256], log: true }} y={{ label: tr("Varianza"), domain: [yMin, yMax], log: true }} height={230} marker={n} endDots={false} />
+        {moments.path === 0 && <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.1rem 0 0.5rem' }}>{""}{tr("La única curva es REINFORCE. La varianza de reparametrización es exactamente cero y no aparece en el eje logarítmico.")}{""}</p>}
+        <div style={{ fontWeight: 650, fontSize: 'var(--text-sm)', color: 'var(--ink)', margin: '0.6rem 0 0.35rem' }}>{""}{tr("Distribución de")}{" "}{REPETITIONS} {" "}{tr("estimaciones simuladas")}{""}</div>
         {mounted ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))', gap: '0.5rem' }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>Reparametrización: media {num(sim.pathStats.mean, 3)}, varianza muestral {num(sim.pathStats.variance, 4)}</div>
-            <Histogram values={sim.path} bins={20} domain={domain} color="var(--viz-1)" x={{ label: 'Gradiente estimado' }} height={180} />
+            <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{""}{tr("Reparametrización: media")}{" "}{num(sim.pathStats.mean, 3)}{""}{tr(", varianza muestral")}{" "}{num(sim.pathStats.variance, 4)}</div>
+            <Histogram values={sim.path} bins={20} domain={domain} color="var(--viz-1)" x={{ label: tr("Gradiente estimado") }} height={180} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>REINFORCE: media {num(sim.scoreStats.mean, 3)}, varianza muestral {num(sim.scoreStats.variance, 4)}</div>
-            <Histogram values={sim.score} bins={20} domain={domain} color="var(--viz-2)" x={{ label: 'Gradiente estimado' }} height={180} />
+            <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{""}{tr("REINFORCE: media")}{" "}{num(sim.scoreStats.mean, 3)}{""}{tr(", varianza muestral")}{" "}{num(sim.scoreStats.variance, 4)}</div>
+            <Histogram values={sim.score} bins={20} domain={domain} color="var(--viz-2)" x={{ label: tr("Gradiente estimado") }} height={180} />
           </div>
-        </div> : <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>Preparando las simulaciones reproducibles…</p>}
+        </div> : <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{""}{tr("Preparando las simulaciones reproducibles…")}{""}</p>}
         <p style={{ margin: '0.35rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
-          Las curvas se calculan con momentos gaussianos exactos y varianza dividida por N. Los histogramas son una simulación reproducible con semilla 427: cada par de estimaciones comparte los mismos ε, pero sus N muestras son independientes. Sus varianzas muestrales fluctúan. Se deriva respecto de μ manteniendo σ fija; una baseline apropiada puede reducir la varianza de REINFORCE.
-        </p>
+          {"\n          "}{tr("Las curvas se calculan con momentos gaussianos exactos y varianza dividida por N. Los histogramas son una simulación reproducible con semilla 427: cada par de estimaciones comparte los mismos ε, pero sus N muestras son independientes. Sus varianzas muestrales fluctúan. Se deriva respecto de μ manteniendo σ fija; una baseline apropiada puede reducir la varianza de REINFORCE.")}{"\n        "}</p>
       </div>
     </Widget>
   );

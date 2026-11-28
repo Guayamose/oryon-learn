@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Boxes, Lightbulb, Search, CornerDownLeft } from 'lucide-react';
+import { BookOpen, Boxes, Lightbulb, Search, CornerDownLeft, X } from 'lucide-react';
+import type { Locale } from '@/lib/i18n';
 import type { SearchItem } from '@/lib/search-types';
 import styles from './SearchPalette.module.css';
 
@@ -10,7 +11,7 @@ const norm = (s: string) =>
     .toLowerCase();
 
 const KIND_ICON = { module: Boxes, lesson: BookOpen, concept: Lightbulb };
-const KIND_LABEL = { module: 'Módulo', lesson: 'Lección', concept: 'Concepto' };
+const KIND_LABEL = { es: { module: 'Módulo', lesson: 'Lección', concept: 'Concepto' }, en: { module: 'Module', lesson: 'Lesson', concept: 'Concept' } };
 const KIND_WEIGHT = { module: 30, lesson: 20, concept: 10 };
 
 interface Indexed extends SearchItem {
@@ -30,20 +31,29 @@ function score(item: Indexed, terms: string[]): number {
 }
 
 /** Paleta de búsqueda global (Ctrl+K): módulos, lecciones y conceptos del temario. */
-export default function SearchPalette() {
+export default function SearchPalette({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<Indexed[] | null>(null);
+  const [error, setError] = useState(false);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
   const load = useCallback(async () => {
     if (items) return;
-    const res = await fetch('/search-index.json');
-    const data: SearchItem[] = await res.json();
-    setItems(data.map((d) => ({ ...d, t: norm(d.title), x: norm(`${d.subtitle} ${d.extra}`) })));
-  }, [items]);
+    setError(false);
+    try {
+      const res = await fetch(en ? '/en/search-index.json' : '/search-index.json');
+      if (!res.ok) throw new Error(`Search index: ${res.status}`);
+      const data: SearchItem[] = await res.json();
+      setItems(data.map((d) => ({ ...d, t: norm(d.title), x: norm(`${d.subtitle} ${d.extra}`) })));
+    } catch {
+      setError(true);
+    }
+  }, [en, items]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -60,6 +70,8 @@ export default function SearchPalette() {
     };
     window.addEventListener('keydown', onKey);
     document.addEventListener('click', onClick);
+    const trigger = document.querySelector<HTMLButtonElement>('[data-open-search]');
+    if (trigger) trigger.disabled = false;
     return () => {
       window.removeEventListener('keydown', onKey);
       document.removeEventListener('click', onClick);
@@ -67,14 +79,13 @@ export default function SearchPalette() {
   }, [open]);
 
   useEffect(() => {
-    if (open) {
-      load();
-      setTimeout(() => inputRef.current?.focus(), 10);
-    } else {
-      setQuery('');
-      setActive(0);
-    }
-  }, [open, load]);
+    if (!open) { setQuery(''); setActive(0); return; }
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => { window.clearTimeout(timer); previous?.focus(); };
+  }, [open]);
+
+  useEffect(() => { if (open && !items) void load(); }, [open, items, load]);
 
   const results = useMemo(() => {
     if (!items) return [];
@@ -103,36 +114,48 @@ export default function SearchPalette() {
 
   return (
     <div className={styles.backdrop} onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
-      <div className={styles.panel} role="dialog" aria-modal="true" aria-label="Buscar en Oryon Learn">
+      <div ref={panelRef} className={styles.panel} role="dialog" aria-modal="true" aria-label={en ? 'Search Oryon Learn' : 'Buscar en Oryon Learn'}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }
+          if (e.key === 'Tab') {
+            const focusable = [...(panelRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled])') ?? [])];
+            if (!focusable.length) return;
+            const first = focusable[0], last = focusable[focusable.length - 1];
+            if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+          }
+        }}>
         <div className={styles.inputRow}>
           <Search size={18} strokeWidth={2} aria-hidden="true" />
           <input
             ref={inputRef}
             className={styles.input}
-            placeholder="Busca un módulo, una lección o un concepto (SVD, backprop, Itô…)"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-label={en ? 'Search modules, lessons and concepts' : 'Buscar módulos, lecciones y conceptos'}
+            placeholder={en ? 'Search modules, lessons or concepts (SVD, backprop, Itô…)' : 'Busca un módulo, una lección o un concepto (SVD, backprop, Itô…)'}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') {
+              if (e.key === 'ArrowDown' && results.length) {
                 e.preventDefault();
                 setActive((a) => Math.min(a + 1, results.length - 1));
-              } else if (e.key === 'ArrowUp') {
+              } else if (e.key === 'ArrowUp' && results.length) {
                 e.preventDefault();
                 setActive((a) => Math.max(a - 1, 0));
               } else if (e.key === 'Enter') {
                 go(results[active]);
-              } else if (e.key === 'Escape') {
-                setOpen(false);
               }
             }}
             aria-controls="search-results"
             aria-activedescendant={results[active] ? `sr-${active}` : undefined}
           />
-          <kbd>Esc</kbd>
+          <button className={styles.close} type="button" aria-label={en ? 'Close search' : 'Cerrar búsqueda'} onClick={() => setOpen(false)}><X size={18} aria-hidden="true" /></button>
         </div>
-        <ul id="search-results" ref={listRef} className={styles.list} role="listbox">
-          {!items && <li className={styles.empty}>Cargando índice…</li>}
-          {items && results.length === 0 && <li className={styles.empty}>Sin resultados para «{query}».</li>}
+        {!items && <div className={styles.empty} role="status">{error ? <>{en ? 'Could not load the search index.' : 'No se pudo cargar el índice de búsqueda.'} <button type="button" onClick={() => { inputRef.current?.focus(); void load(); }}>{en ? 'Try again' : 'Reintentar'}</button></> : en ? 'Loading index…' : 'Cargando índice…'}</div>}
+        {items && results.length === 0 && <p className={styles.empty} role="status">{en ? `No results for “${query}”.` : `Sin resultados para «${query}».`}</p>}
+        <ul id="search-results" ref={listRef} className={styles.list} role="listbox" aria-label={en ? 'Search results' : 'Resultados de búsqueda'}>
           {results.map((r, i) => {
             const Icon = KIND_ICON[r.kind];
             return (
@@ -153,7 +176,7 @@ export default function SearchPalette() {
                   <span className={styles.title}>{r.title}</span>
                   <span className={styles.subtitle}>{r.subtitle}</span>
                 </span>
-                <span className={styles.kind}>{KIND_LABEL[r.kind]}</span>
+                <span className={styles.kind}>{KIND_LABEL[locale][r.kind]}</span>
                 {i === active && <CornerDownLeft size={14} className={styles.enter} aria-hidden="true" />}
               </li>
             );

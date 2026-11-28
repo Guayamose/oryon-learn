@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useRef, useState, type PointerEvent as RPointerEvent, type KeyboardEvent as RKeyboardEvent, type ReactElement } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, linePath, f2, pctf, pfmt, mannWhitney, welchP, rocCurve, median } from './lib';
@@ -28,7 +30,8 @@ const PRESETS: Record<Preset, { x: number[]; y: number[]; text: string }> = {
 
 type Drag = { row: 'x' | 'y'; idx: number } | null;
 
-export default function MannWhitneyAuc() {
+export default function MannWhitneyAuc({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState<Preset>('sep');
   const [xs, setXs] = useState<number[]>(PRESETS.sep.x);
@@ -173,45 +176,54 @@ export default function MannWhitneyAuc() {
   else if (Math.abs(medX - medY) < 0.31 && Math.abs(mw.auc - 0.5) > 0.15) msg = `Medianas ${f2(medX, 1)} y ${f2(medY, 1)} (casi iguales) y sin embargo $U/(mn) = ${f2(mw.auc, 2)}$: Mann-Whitney no compara medianas, compara quién suele ser mayor.`;
   else msg = `Si eliges al azar un $x$ y un $y$, $x$ es mayor en el ${pctf(mw.auc, 0)} de los pares${mw.ties ? ' (los empates cuentan la mitad)' : ''}. El tamaño del azul en la matriz es exactamente esa fracción.`;
 
+  let msgEn: string;
+  if (pMW < 0.05 && pT >= 0.05) msgEn = `Ranks detect the difference (p = ${pfmt(pMW)}) but Welch's $t$ does not (p = ${pfmt(pT)}): extremes inflate variance and $t$ loses power.`;
+  else if (pT < 0.05 && pMW >= 0.05)
+    msgEn = Math.abs(medX - medY) < 0.31
+      ? `Conversely, Welch's $t$ rejects (p = ${pfmt(pT)}) but ranks do not (p = ${pfmt(pMW)}). With nearly equal medians, $U/(mn) = ${f2(mw.auc, 2)}$ is far from $1/2$, but there are too few observations.`
+      : `Conversely, Welch's $t$ rejects (p = ${pfmt(pT)}) but ranks do not (p = ${pfmt(pMW)}). Means separate more than ranks: a few distant values strongly affect means but only one rank position each.`;
+  else if (Math.abs(medX - medY) < 0.31 && Math.abs(mw.auc - 0.5) > 0.15) msgEn = `Medians ${f2(medX, 1)} and ${f2(medY, 1)} are nearly equal, yet $U/(mn) = ${f2(mw.auc, 2)}$: Mann–Whitney compares which observation is usually greater, not medians.`;
+  else msgEn = `Choosing random $x$ and $y$, $x$ is greater in ${pctf(mw.auc, 0)} of pairs${mw.ties ? ' (ties count half)' : ''}. The blue area in the matrix is exactly that fraction.`;
+
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         load('sep');
         setThr(6);
       }}
-      hint="Arrastra cualquier punto (o selecciónalo y usa las flechas). Prueba «Un valor atípico» y lleva el punto naranja extremo de un lado a otro: mientras no cambie su orden, $U$ no se mueve, pero el $t$ sí."
+      hint={en ? "Drag any point (or select it and use arrow keys). Try “An outlier” and move the extreme orange point: while its order stays the same, $U$ does not change, but $t$ does." : "Arrastra cualquier punto (o selecciónalo y usa las flechas). Prueba «Un valor atípico» y lleva el punto naranja extremo de un lado a otro: mientras no cambie su orden, $U$ no se mueve, pero el $t$ sí."}
       controls={
         <>
           <Segmented
-            label="Datos de partida"
+            label={en ? "Starting data" : "Datos de partida"}
             value={preset}
-            options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: PRESETS[k].text }))}
+            options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: en ? ({ sep: "X shifted right of Y", mismo: "Same distributions", atipico: "An outlier in Y", medianas: "Equal medians, different shapes" } as Record<Preset, string>)[k] : PRESETS[k].text }))}
             onChange={(v) => load(v as Preset)}
           />
-          <Slider label="Umbral $c$ (punto de la curva ROC)" value={thr} min={0} max={AXMAX} step={0.1} onChange={setThr} format={(v) => f2(v, 1)} />
+          <Slider label={en ? "Threshold $c$ (point on ROC curve)" : "Umbral $c$ (punto de la curva ROC)"} value={thr} min={0} max={AXMAX} step={0.1} onChange={setThr} format={(v) => f2(v, 1)} />
         </>
       }
       readouts={
         <>
-          <Readout label={`$U$ (pares con $x > y$, empate = ½) de $mn = ${m * n}$`} value={f2(mw.U, 1)} emphasis color={C_X} />
-          <Readout label="$U/(mn)$ = área bajo la ROC = AUC" value={f2(mw.auc, 3)} emphasis />
-          <Readout label="Suma de rangos de $X$" value={f2(mw.W, 1)} />
-          <Readout label={`$p$ de Mann-Whitney (${mw.method})`} value={pfmt(pMW)} emphasis color="var(--viz-5)" />
-          <Readout label="$p$ del $t$ de Welch" value={pfmt(pT)} />
-          <Readout label="Medianas $X$ | $Y$" value={`${f2(medX, 2)} | ${f2(medY, 2)}`} />
+          <Readout label={`$U$ (${en ? "pairs with" : "pares con"} $x > y$, ${en ? "tie" : "empate"} = ½) ${en ? "of" : "de"} $mn = ${m * n}$`} value={f2(mw.U, 1)} emphasis color={C_X} />
+          <Readout label={en ? "$U/(mn)$ = area under ROC = AUC" : "$U/(mn)$ = área bajo la ROC = AUC"} value={f2(mw.auc, 3)} emphasis />
+          <Readout label={en ? "Sum of $X$ ranks" : "Suma de rangos de $X$"} value={f2(mw.W, 1)} />
+          <Readout label={`Mann–Whitney $p$ (${en && mw.method === 'exacto' ? 'exact' : mw.method})`} value={pfmt(pMW)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Welch $t$ p-value" : "$p$ del $t$ de Welch"} value={pfmt(pT)} />
+          <Readout label={en ? "Medians $X$ | $Y$" : "Medianas $X$ | $Y$"} value={`${f2(medX, 2)} | ${f2(medY, 2)}`} />
           <Callout tone="info">
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Dos muestras sobre un eje (arrastra los puntos)" />
+          <RichText text={en ? "Two samples on an axis (drag the points)" : "Dos muestras sobre un eje (arrastra los puntos)"} />
         </div>
         <div ref={refS} style={{ minWidth: 0 }}>
-          <Frame width={wS} height={hS} m={mS} sx={sxS} sy={() => 0} xTicks={linearTicks(0, AXMAX, 8)} yTicks={[]} ariaLabel="Dos muestras de puntos sobre un eje, una azul y otra naranja, que se pueden arrastrar" svgProps={svgProps}>
+          <Frame width={wS} height={hS} m={mS} sx={sxS} sy={() => 0} xTicks={linearTicks(0, AXMAX, 8)} yTicks={[]} ariaLabel={en ? "Two draggable samples on an axis, one blue and one orange" : "Dos muestras de puntos sobre un eje, una azul y otra naranja, que se pueden arrastrar"} svgProps={svgProps}>
             <line x1={sxS(0)} x2={sxS(AXMAX)} y1={yAxis} y2={yAxis} stroke="var(--viz-axis)" strokeWidth={1.5} />
             <line x1={sxS(thr)} x2={sxS(thr)} y1={mS.t} y2={hS - mS.b} stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 3" />
             <SvgText x={sxS(thr) + (sxS(thr) > wS - 80 ? -5 : 5)} y={mS.t + 10} anchor={sxS(thr) > wS - 80 ? 'end' : 'start'} color="var(--ink-2)" size={10.5}>
@@ -236,35 +248,31 @@ export default function MannWhitneyAuc() {
       <div style={{ ...twoCols(narrow, 1), marginTop: '0.5rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Las $${m} \\times ${n}$ comparaciones por pares, con $X$ e $Y$ ordenadas`} />
+            <RichText text={`${en ? "The" : "Las"} $${m} \\times ${n}$ ${en ? "pairwise comparisons, with $X$ and $Y$ sorted" : "comparaciones por pares, con $X$ e $Y$ ordenadas"}`} />
           </div>
           <div ref={refM} style={{ minWidth: 0, overflowX: 'hidden' }}>
-            <svg viewBox={`0 0 ${wMat} ${hMat}`} width={wMat} height={hMat} role="img" aria-label="Matriz de comparaciones por pares entre las dos muestras" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${wMat} ${hMat}`} width={wMat} height={hMat} role="img" aria-label={en ? "Pairwise-comparison matrix between the two samples" : "Matriz de comparaciones por pares entre las dos muestras"} style={{ display: 'block', maxWidth: '100%' }}>
               {cells}
-              <SvgText x={mM.l + (cell * n) / 2} y={13} anchor="middle" color={C_Y} size={10.5}>
-                Y creciente
-              </SvgText>
-              <text transform={`translate(11, ${mM.t + (cell * m) / 2}) rotate(-90)`} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fontWeight: 600, fill: C_X }}>
-                X creciente
-              </text>
+              <SvgText x={mM.l + (cell * n) / 2} y={13} anchor="middle" color={C_Y} size={10.5}>{en ? "Y increasing" : "\n                Y creciente\n              "}</SvgText>
+              <text transform={`translate(11, ${mM.t + (cell * m) / 2}) rotate(-90)`} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fontWeight: 600, fill: C_X }}>{en ? "X increasing" : "\n                X creciente\n              "}</text>
             </svg>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$x > y$ (suma 1)', color: C_X, kind: 'area' },
-                { label: '$x < y$ (suma 0)', color: C_Y, kind: 'area' },
-                { label: 'empate (suma ½)', color: C_TIE, kind: 'area' },
+                { label: (en ? "$x > y$ (adds 1)" : '$x > y$ (suma 1)'), color: C_X, kind: 'area' },
+                { label: (en ? "$x < y$ (adds 0)" : '$x < y$ (suma 0)'), color: C_Y, kind: 'area' },
+                { label: (en ? "tie (adds ½)" : 'empate (suma ½)'), color: C_TIE, kind: 'area' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Curva ROC con $X$ como positivos (TPR: tasa de verdaderos positivos; FPR: de falsos positivos); su área es $U/(mn)$" />
+            <RichText text={en ? "ROC curve with $X$ as positives (TPR: true positive rate; FPR: false positive rate); its area is $U/(mn)$" : "Curva ROC con $X$ como positivos (TPR: tasa de verdaderos positivos; FPR: de falsos positivos); su área es $U/(mn)$"} />
           </div>
           <div ref={refR} style={{ minWidth: 0 }}>
-            <Frame width={sR} height={hR} m={mR} sx={sxR} sy={syR} xTicks={pct} yTicks={pct} xLabel="FPR = fracción de Y ≥ c" yLabel="TPR = fracción de X ≥ c" ariaLabel="Curva ROC de la clasificación de las dos muestras, con el punto correspondiente al umbral elegido">
+            <Frame width={sR} height={hR} m={mR} sx={sxR} sy={syR} xTicks={pct} yTicks={pct} xLabel={en ? "FPR = fraction of Y ≥ c" : "FPR = fracción de Y ≥ c"} yLabel={en ? "TPR = fraction of X ≥ c" : "TPR = fracción de X ≥ c"} ariaLabel={en ? "ROC curve for classifying the two samples, with the chosen threshold marked" : "Curva ROC de la clasificación de las dos muestras, con el punto correspondiente al umbral elegido"}>
               <path d={rocArea} fill={C_X} fillOpacity={0.18} />
               <line x1={sxR(0)} x2={sxR(1)} y1={syR(0)} y2={syR(1)} stroke="var(--ink-2)" strokeDasharray="4 3" />
               <path d={rocLine} fill="none" stroke={C_X} strokeWidth={2.4} strokeLinejoin="round" />
@@ -281,8 +289,8 @@ export default function MannWhitneyAuc() {
             <Legend
               items={[
                 { label: 'ROC', color: C_X, kind: 'line' },
-                { label: `umbral $c$: TPR ${f2(tpr, 2)}, FPR ${f2(fpr, 2)}`, color: 'var(--viz-5)', kind: 'dot' },
-                { label: 'azar', color: 'var(--ink-2)', kind: 'dash' },
+                { label: `${en ? "threshold" : "umbral"} $c$: TPR ${f2(tpr, 2)}, FPR ${f2(fpr, 2)}`, color: 'var(--viz-5)', kind: 'dot' },
+                { label: (en ? "chance" : 'azar'), color: 'var(--ink-2)', kind: 'dash' },
               ]}
             />
           </div>

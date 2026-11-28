@@ -67,7 +67,8 @@ function Dots({ x1, x2, miss, showHidden }: { x1: number[]; x2: number[]; miss: 
 
 const cell = { fontVariantNumeric: 'tabular-nums' as const, textAlign: 'right' as const, padding: '0.12rem 0.3rem' };
 
-export default function MissingDataEM() {
+export default function MissingDataEM({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mech, setMech] = useState<Mech>('mar');
   const [p, setP] = useState(0.4);
   const [seed, setSeed] = useState(7);
@@ -85,9 +86,9 @@ export default function MissingDataEM() {
   }, [S, miss]);
 
   const rows: { name: string; g: Gauss2; color: string }[] = [
-    { name: 'Muestra completa', g: est.full, color: 'var(--ink-2)' },
-    { name: 'Casos completos', g: est.cc, color: 'var(--viz-2)' },
-    { name: 'Imputar la media', g: est.meanImp, color: 'var(--viz-7)' },
+    { name: (en ? 'Complete sample' : 'Muestra completa'), g: est.full, color: 'var(--ink-2)' },
+    { name: (en ? 'Complete cases' : 'Casos completos'), g: est.cc, color: 'var(--viz-2)' },
+    { name: (en ? 'Mean imputation' : 'Imputar la media'), g: est.meanImp, color: 'var(--viz-7)' },
     { name: 'EM', g: est.em, color: 'var(--viz-1)' },
   ];
   const errEm = Math.abs(est.em.m2 - est.full.m2);
@@ -95,10 +96,10 @@ export default function MissingDataEM() {
 
   const msg =
     mech === 'mcar'
-      ? 'MCAR: los casos completos son una submuestra al azar. Casos completos y EM aciertan en media; EM usa además la información de $x_1$ de las filas incompletas.'
+      ? (en ? 'MCAR: complete cases are a random subsample. Complete cases and EM are correct on average; EM additionally uses $x_1$ from incomplete rows.' : 'MCAR: los casos completos son una submuestra al azar. Casos completos y EM aciertan en media; EM usa además la información de $x_1$ de las filas incompletas.')
       : mech === 'mar'
-        ? `MAR: falta $x_2$ sobre todo cuando $x_1$ es grande. Los casos completos subestiman $\\mu_2$ (error ${num(errCc, 3)}); EM la recupera (error ${num(errEm, 3)}) porque modela $x_2 \\mid x_1$ con las filas completas.`
-        : `MNAR: falta $x_2$ sobre todo cuando $x_2$ es grande, y $x_1$ no lo explica todo. EM reduce el sesgo de $\\mu_2$ (${num(errCc, 3)} a ${num(errEm, 3)}) pero no lo elimina: ningún método que ignore el mecanismo puede.`;
+        ? (en ? `MAR: $x_2$ is missing mostly when $x_1$ is large. Complete cases underestimate $\\mu_2$ (error ${num(errCc, 3)}); EM recovers it (error ${num(errEm, 3)}) because it models $x_2 \\mid x_1$ using complete rows.` : `MAR: falta $x_2$ sobre todo cuando $x_1$ es grande. Los casos completos subestiman $\\mu_2$ (error ${num(errCc, 3)}); EM la recupera (error ${num(errEm, 3)}) porque modela $x_2 \\mid x_1$ con las filas completas.`)
+        : (en ? `MNAR: $x_2$ is missing mostly when $x_2$ is large, and $x_1$ does not explain everything. EM reduces bias in $\\mu_2$ (${num(errCc, 3)} to ${num(errEm, 3)}) but does not remove it: no method ignoring the mechanism can.` : `MNAR: falta $x_2$ sobre todo cuando $x_2$ es grande, y $x_1$ no lo explica todo. EM reduce el sesgo de $\\mu_2$ (${num(errCc, 3)} a ${num(errEm, 3)}) pero no lo elimina: ningún método que ignore el mecanismo puede.`);
 
   return (
     <Widget
@@ -108,11 +109,11 @@ export default function MissingDataEM() {
         setSeed(7);
         setShowHidden(true);
       }}
-      hint="Cambia el mecanismo y la proporción. Los círculos huecos son los valores de x₂ que el análisis no ve; las marcas inferiores, el x₁ de esas filas."
+      hint={en ? "Change the mechanism and proportion. Hollow circles are x₂ values hidden from the analysis; lower marks show x₁ for those rows." : "Cambia el mecanismo y la proporción. Los círculos huecos son los valores de x₂ que el análisis no ve; las marcas inferiores, el x₁ de esas filas."}
       controls={
         <>
           <Segmented
-            label="Mecanismo de pérdida de $x_2$"
+            label={en ? "Missingness mechanism for $x_2$" : "Mecanismo de pérdida de $x_2$"}
             value={mech}
             onChange={setMech}
             options={[
@@ -121,15 +122,15 @@ export default function MissingDataEM() {
               { value: 'mnar', label: 'MNAR' },
             ]}
           />
-          <Slider label="Proporción de $x_2$ faltante" value={p} min={0.1} max={0.7} step={0.01} onChange={setP} format={(v) => pct(v, 0)} />
-          <Toggle label="Mostrar los valores ocultos" checked={showHidden} onChange={setShowHidden} />
-          <Button onClick={() => setSeed(seed + 1)}>Otra muestra</Button>
+          <Slider label={en ? "Proportion of missing $x_2$" : "Proporción de $x_2$ faltante"} value={p} min={0.1} max={0.7} step={0.01} onChange={setP} format={(v) => pct(v, 0)} />
+          <Toggle label={en ? "Show hidden values" : "Mostrar los valores ocultos"} checked={showHidden} onChange={setShowHidden} />
+          <Button onClick={() => setSeed(seed + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Filas con $x_2$ faltante" value={`${Math.round(est.frac * N)} de ${N} (${pct(est.frac, 0)})`} />
-          <Readout label="Iteraciones de EM" value={String(est.it)} />
+          <Readout label={en ? "Rows with missing $x_2$" : "Filas con $x_2$ faltante"} value={`${Math.round(est.frac * N)} ${en ? "of" : "de"} ${N} (${pct(est.frac, 0)})`} />
+          <Readout label={en ? "EM iterations" : "Iteraciones de EM"} value={String(est.it)} />
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.25fr) repeat(3, minmax(0, 0.8fr))', fontSize: '0.78rem', fontFamily: 'var(--font-sans)', margin: '0.3rem 0', minWidth: 0 }}>
             <span />
             <span style={cell}>
@@ -157,7 +158,7 @@ export default function MissingDataEM() {
       }
     >
       <div style={{ maxWidth: 460, margin: '0 auto' }}>
-      <Plot x={DOM} y={DOM} equal height={460} margin={{ left: 30, bottom: 28, top: 6, right: 6 }} xLabel="x₁" yLabel="x₂" ariaLabel="Datos bivariantes con x2 faltante y elipses de las estimaciones">
+      <Plot x={DOM} y={DOM} equal height={460} margin={{ left: 30, bottom: 28, top: 6, right: 6 }} xLabel="x₁" yLabel="x₂" ariaLabel={en ? "Bivariate data with missing x2 and ellipses of the estimates" : "Datos bivariantes con x2 faltante y elipses de las estimaciones"}>
         <Dots x1={S.x1} x2={S.x2} miss={miss} showHidden={showHidden} />
         <Curve points={ellipse(TRUTH)} color="var(--ink-3)" width={1.2} dashed />
         <Curve points={ellipse(est.full)} color="var(--ink-2)" width={1.6} />
@@ -170,13 +171,13 @@ export default function MissingDataEM() {
       </div>
       <Legend
         items={[
-          { label: 'filas completas', color: 'var(--viz-1)', kind: 'dot' },
-          { label: '$x_1$ de las filas incompletas', color: 'var(--viz-5)' },
-          { label: 'elipse $2\\sigma$: muestra completa', color: 'var(--ink-2)' },
-          { label: 'casos completos', color: 'var(--viz-2)' },
-          { label: 'imputar la media', color: 'var(--viz-7)', kind: 'dash' },
+          { label: (en ? 'complete rows' : 'filas completas'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? '$x_1$ of incomplete rows' : '$x_1$ de las filas incompletas'), color: 'var(--viz-5)' },
+          { label: (en ? '$2\\sigma$ ellipse: complete sample' : 'elipse $2\\sigma$: muestra completa'), color: 'var(--ink-2)' },
+          { label: (en ? 'complete cases' : 'casos completos'), color: 'var(--viz-2)' },
+          { label: (en ? 'mean imputation' : 'imputar la media'), color: 'var(--viz-7)', kind: 'dash' },
           { label: 'EM', color: 'var(--viz-1)' },
-          { label: 'modelo real', color: 'var(--ink-3)', kind: 'dash' },
+          { label: (en ? 'true model' : 'modelo real'), color: 'var(--ink-3)', kind: 'dash' },
         ]}
       />
     </Widget>

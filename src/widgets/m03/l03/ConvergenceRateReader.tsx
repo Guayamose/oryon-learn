@@ -40,7 +40,16 @@ function build(): Seq[] {
 
 type Scale = 'lin' | 'semilog' | 'loglog';
 
-export default function ConvergenceRateReader() {
+export default function ConvergenceRateReader({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const verdictsEn: Record<Key, string> = {
+    inv: '$e_{k+1}/e_k = k/(k+1) \\to 1$: **sublinear**. In semilog it flattens; in log-log it is a line of slope $-1$.',
+    inv2: 'The ratio also tends to 1: **sublinear**, though faster than $1/k$. In log-log, a line of slope $-2$.',
+    g09: 'Constant ratio $0.9$: **Q-linear at rate 0.9**. Semilog slope $\\log_{10} 0.9 \\approx -0.046$: one digit every 22 steps.',
+    g05: 'Constant ratio $0.5$: **Q-linear at rate 0.5**, one bit per step. Semilog slope $\\log_{10} 0.5 \\approx -0.301$.',
+    newton: '$e_{k+1}/e_k \\to 0$ and $e_{k+1}/e_k^2 \\to 1/(2\\sqrt 2) \\approx 0.354$: **quadratic**. Correct digits double each step.',
+    cos: 'The ratio tends to $|\\cos\' x^*| = \\sin x^* \\approx 0.674$: **Q-linear at rate 0.674**, the iteration derivative at the fixed point.',
+  };
   const seqs = useMemo(build, []);
   const [scale, setScale] = useState<Scale>('semilog');
   const [shown, setShown] = useState<Record<Key, boolean>>({ inv: true, inv2: true, g09: true, g05: true, newton: true, cos: true });
@@ -105,30 +114,31 @@ export default function ConvergenceRateReader() {
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={reset}
-      hint="Cambia de escala y busca qué curvas se vuelven rectas. Elige una sucesión y mueve $k$: las lecturas son las cantidades de las definiciones."
+      hint={en ? 'Change scale and find which curves become straight. Choose a sequence and move $k$: the readouts are the quantities in the definitions.' : 'Cambia de escala y busca qué curvas se vuelven rectas. Elige una sucesión y mueve $k$: las lecturas son las cantidades de las definiciones.'}
       controls={
         <>
           <Segmented
-            label="Escala"
+            label={en ? 'Scale' : 'Escala'}
             value={scale}
             onChange={setScale}
             options={[
-              { value: 'lin', label: 'Lineal' },
+              { value: 'lin', label: en ? 'Linear' : 'Lineal' },
               { value: 'semilog', label: 'Semilog' },
               { value: 'loglog', label: 'Log-log' },
             ]}
           />
-          <ControlGroup title="Sucesiones">
+          <ControlGroup title={en ? 'Sequences' : 'Sucesiones'}>
             <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.15rem 0.6rem' }}>
               {seqs.map((s) => (
-                <Toggle key={s.key} label={s.label} checked={shown[s.key]} color={s.color} onChange={(v) => setShown({ ...shown, [s.key]: v })} />
+                <Toggle key={s.key} label={en ? s.label.replace('Newton para', 'Newton for').replace('Punto fijo de', 'Fixed point of') : s.label} checked={shown[s.key]} color={s.color} onChange={(v) => setShown({ ...shown, [s.key]: v })} />
               ))}
             </div>
           </ControlGroup>
           <Select
-            label="Analizar"
+            label={en ? 'Analyze' : 'Analizar'}
             value={focus}
             onChange={(v) => {
               setFocus(v);
@@ -136,20 +146,20 @@ export default function ConvergenceRateReader() {
             }}
             options={seqs.map((s) => ({ value: s.key, label: s.name }))}
           />
-          <Slider label="Paso $k$" value={kk} min={kMin} max={kMax} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} color={f.color} />
+          <Slider label={en ? 'Step $k$' : 'Paso $k$'} value={kk} min={kMin} max={kMax} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} color={f.color} />
         </>
       }
       readouts={
         <>
           <Readout label="$e_k$" value={sciTex(ek, 3)} tex color={f.color} emphasis />
-          <Readout label="Cifras correctas en $k$ y $k+1$" value={`${fx(-Math.log10(ek), 2)} → ${fx(-Math.log10(ek1), 2)}`} />
-          <Readout label="$e_{k+1}/e_k$ (tasa lineal)" value={sciTex(ratio, 3)} tex />
-          <Readout label="$e_{k+1}/e_k^2$ (constante cuadrática)" value={sciTex(quad, 3)} tex />
-          <Readout label="Orden estimado $q_k$" value={Number.isFinite(order) ? fx(order, 3) : 'sin dato'} />
-          <Readout label="Pendiente local: semilog / log-log" value={`${fx(slopeSemi, 3)} / ${Number.isFinite(slopeLog) ? fx(slopeLog, 2) : 'sin dato'}`} />
-          <Readout label="Primer $k$ con $e_k \le 10^{-10}$" value={need >= 0 ? String(need) : `más de ${K}`} />
+          <Readout label={en ? 'Correct digits at $k$ and $k+1$' : 'Cifras correctas en $k$ y $k+1$'} value={`${fx(-Math.log10(ek), 2)} → ${fx(-Math.log10(ek1), 2)}`} />
+          <Readout label={en ? '$e_{k+1}/e_k$ (linear rate)' : '$e_{k+1}/e_k$ (tasa lineal)'} value={sciTex(ratio, 3)} tex />
+          <Readout label={en ? '$e_{k+1}/e_k^2$ (quadratic constant)' : '$e_{k+1}/e_k^2$ (constante cuadrática)'} value={sciTex(quad, 3)} tex />
+          <Readout label={en ? 'Estimated order $q_k$' : 'Orden estimado $q_k$'} value={Number.isFinite(order) ? fx(order, 3) : (en ? 'unavailable' : 'sin dato')} />
+          <Readout label={en ? 'Local slope: semilog / log-log' : 'Pendiente local: semilog / log-log'} value={`${fx(slopeSemi, 3)} / ${Number.isFinite(slopeLog) ? fx(slopeLog, 2) : (en ? 'unavailable' : 'sin dato')}`} />
+          <Readout label={en ? 'First $k$ with $e_k \\le 10^{-10}$' : 'Primer $k$ con $e_k \\le 10^{-10}$'} value={need >= 0 ? String(need) : `${en ? 'more than' : 'más de'} ${K}`} />
           <Callout tone="info">
-            <RichText text={f.verdict} />
+            <RichText text={en ? verdictsEn[f.key] : f.verdict} />
           </Callout>
         </>
       }
@@ -158,7 +168,7 @@ export default function ConvergenceRateReader() {
         height={narrow ? 270 : 360}
         marker={scale === 'loglog' && kk === 0 ? undefined : kk}
         series={series}
-        x={{ label: scale === 'loglog' ? 'iteración k (escala log)' : 'iteración k', domain: scale === 'loglog' ? [1, K] : [0, K], log: scale === 'loglog' }}
+        x={{ label: scale === 'loglog' ? (en ? 'iteration k (log scale)' : 'iteración k (escala log)') : (en ? 'iteration k' : 'iteración k'), domain: scale === 'loglog' ? [1, K] : [0, K], log: scale === 'loglog' }}
         y={{ label: 'error eₖ', domain: scale === 'lin' ? [0, 1.05] : [FLOOR, 2], log: scale !== 'lin' }}
       />
     </Widget>

@@ -2,9 +2,9 @@ import { useMemo, useState } from 'react';
 import { Legend, Readout, Segmented, Widget, num, r2 } from '@/widgets/kit';
 import { metaArena, type MetaBase, type MetaEffect } from './MetaEngine';
 
-function Panel({name,grid,truth,values,mse,minY,maxY,effect}: {
+function Panel({name,grid,truth,values,mse,minY,maxY,effect,english}: {
   name:string; grid:number[]; truth:number[]; values:number[]; mse:number;
-  minY:number; maxY:number; effect:MetaEffect;
+  minY:number; maxY:number; effect:MetaEffect; english:boolean;
 }) {
   const sx=(x:number)=>42+(x+1)*129;
   const sy=(y:number)=>145-(y-minY)/(maxY-minY)*125;
@@ -16,9 +16,9 @@ function Panel({name,grid,truth,values,mse,minY,maxY,effect}: {
   });
   return <div style={{minWidth:0}}>
     <div style={{display:'flex',justifyContent:'space-between',gap:'.5rem',fontSize:'var(--text-sm)',color:'var(--ink)'}}>
-      <strong>{name}-learner</strong><span>ECM: {num(mse,3)}</span>
+      <strong>{name}-learner</strong><span>{english ? 'MSE' : 'ECM'}: {num(mse,3)}</span>
     </div>
-    <svg viewBox="0 0 320 172" width="100%" role="img" aria-label={`${name}-learner: efecto estimado frente al efecto verdadero, error cuadrático medio ${num(mse,3)}`}>
+    <svg viewBox="0 0 320 172" width="100%" role="img" aria-label={english ? `${name}-learner: estimated versus true effect, mean squared error ${num(mse,3)}` : `${name}-learner: efecto estimado frente al efecto verdadero, error cuadrático medio ${num(mse,3)}`}>
       {[0,.5,1].map(f=>{
         const v=minY+(maxY-minY)*f;
         return <g key={f}>
@@ -34,7 +34,8 @@ function Panel({name,grid,truth,values,mse,minY,maxY,effect}: {
   </div>;
 }
 
-export default function MetaLearnerArena() {
+export default function MetaLearnerArena({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [n,setN]=useState('400');
   const [p,setP]=useState('0.5');
   const [effect,setEffect]=useState<MetaEffect>('linear');
@@ -46,28 +47,28 @@ export default function MetaLearnerArena() {
   const textStyle={color:'var(--ink-2)',fontSize:'var(--text-sm)',lineHeight:1.5};
   const reset=()=>{setN('400');setP('0.5');setEffect('linear');setBase('complex');};
   return <Widget layout="bottom" onReset={reset}
-    hint="Cambia la heterogeneidad, la respuesta base y el equilibrio para comparar los cinco ajustes."
+    hint={english ? "Change heterogeneity, baseline response and balance to compare the five fits." : "Cambia la heterogeneidad, la respuesta base y el equilibrio para comparar los cinco ajustes."}
     controls={<div style={{display:'grid',gridColumn:'1 / -1',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',gap:'0.8rem 1rem'}}>
-      <Segmented label="Efecto verdadero" value={effect} onChange={setEffect} options={[
-        {value:'constant',label:'Constante'},{value:'linear',label:'Lineal'},{value:'step',label:'Escalón'}]} />
-      <Segmented label="Respuesta base" value={base} onChange={setBase} options={[
-        {value:'simple',label:'Simple'},{value:'complex',label:'Sinuosa'}]} />
-      <Segmented label="Tratamiento aleatorizado" value={p} onChange={setP} options={[
+      <Segmented label={english ? "True effect" : "Efecto verdadero"} value={effect} onChange={setEffect} options={[
+        {value:'constant',label:english ? 'Constant' : 'Constante'},{value:'linear',label:english ? 'Linear' : 'Lineal'},{value:'step',label:english ? 'Step' : 'Escalón'}]} />
+      <Segmented label={english ? "Baseline response" : "Respuesta base"} value={base} onChange={setBase} options={[
+        {value:'simple',label:'Simple'},{value:'complex',label:english ? 'Wavy' : 'Sinuosa'}]} />
+      <Segmented label={english ? "Randomized treatment" : "Tratamiento aleatorizado"} value={p} onChange={setP} options={[
         {value:'0.2',label:'20 %'},{value:'0.5',label:'50 %'}]} />
-      <Segmented label="Tamaño muestral" value={n} onChange={setN} options={['160','400','1000'].map(value=>({value,label:value}))} />
+      <Segmented label={english ? "Sample size" : "Tamaño muestral"} value={n} onChange={setN} options={['160','400','1000'].map(value=>({value,label:value}))} />
     </div>}
     readouts={<>
-      <Readout label="Tratados" value={`${arena.nTreated}`} />
-      <Readout label="Controles" value={`${arena.nControl}`} />
-      <Readout label="Penalización λ" value={num(arena.lambda,2)} />
-      <Readout label="Semilla" value="2727" />
+      <Readout label={english ? "Treated" : "Tratados"} value={`${arena.nTreated}`} />
+      <Readout label={english ? "Controls" : "Controles"} value={`${arena.nControl}`} />
+      <Readout label={english ? "Penalty λ" : "Penalización λ"} value={num(arena.lambda,2)} />
+      <Readout label={english ? "Seed" : "Semilla"} value="2727" />
     </>}>
-    <p style={textStyle}>Simulamos X uniforme en [−1,1], tratamiento aleatorio con probabilidad p y resultado Y = m₀(X) + T·τ(X) + ε, con ε normal de desviación 0,65. La respuesta base es 0,5X, con o sin sen(3πX). Usamos la misma semilla en todos los escenarios.</p>
-    <Legend items={[{label:'CATE verdadero',color:'var(--viz-text)',kind:'dash'}, {label:'CATE estimado',color:'var(--viz-1)',kind:'line'}]} />
+    <p style={textStyle}>{english ? "Simulate X uniform on [−1,1], random treatment with probability p, and Y = m₀(X) + T·τ(X) + ε, with normal ε of standard deviation 0.65. Baseline response is 0.5X, with or without sin(3πX). The same seed is used in all scenarios." : <> Simulamos X uniforme en [−1,1], tratamiento aleatorio con probabilidad p y resultado Y = m₀(X) + T·τ(X) + ε, con ε normal de desviación 0,65. La respuesta base es 0,5X, con o sin sen(3πX). Usamos la misma semilla en todos los escenarios.</>}</p>
+    <Legend items={[{label:english ? 'True CATE' : 'CATE verdadero',color:'var(--viz-text)',kind:'dash'}, {label:english ? 'Estimated CATE' : 'CATE estimado',color:'var(--viz-1)',kind:'line'}]} />
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',gap:'1rem'}}>
-      {arena.curves.map(c=><Panel key={c.name} name={c.name} grid={arena.grid} truth={arena.truth} values={c.values} mse={c.mse} minY={minY} maxY={maxY} effect={effect} />)}
+      {arena.curves.map(c=><Panel english={english} key={c.name} name={c.name} grid={arena.grid} truth={arena.truth} values={c.values} mse={c.mse} minY={minY} maxY={maxY} effect={effect} />)}
     </div>
-    <p style={textStyle}>Los cinco usan una base común de funciones radiales y regresión penalizada. En S se penalizan las interacciones con T, incluido su intercepto; T ajusta cada brazo por separado. X combina pseudoefectos con pesos p y 1−p. R y DR usan modelos auxiliares ajustados fuera de pliegue; la propensión p es conocida por el diseño.</p>
-    <p style={textStyle}>El ECM promedia el error frente al CATE verdadero en 101 puntos de una rejilla, sin emplear resultados de entrenamiento para evaluarlo. Esta verdad se conoce solo porque simulamos el mecanismo. El escalón puede quedar suavizado por la base elegida; ninguna de estas comparaciones convierte un método en ganador universal.</p>
+    <p style={textStyle}>{english ? "All five use a common radial basis and penalized regression. S penalizes interactions with T, including its intercept; T fits each arm separately. X combines pseudo-effects with weights p and 1−p. R and DR use out-of-fold nuisance models; propensity p is known by design." : <> Los cinco usan una base común de funciones radiales y regresión penalizada. En S se penalizan las interacciones con T, incluido su intercepto; T ajusta cada brazo por separado. X combina pseudoefectos con pesos p y 1−p. R y DR usan modelos auxiliares ajustados fuera de pliegue; la propensión p es conocida por el diseño.</>}</p>
+    <p style={textStyle}>{english ? "MSE averages error against true CATE at 101 grid points without using training outcomes for evaluation. Truth is known only because the mechanism is simulated. The chosen basis may smooth the step; none of these comparisons makes one method a universal winner." : <> El ECM promedia el error frente al CATE verdadero en 101 puntos de una rejilla, sin emplear resultados de entrenamiento para evaluarlo. Esta verdad se conoce solo porque simulamos el mecanismo. El escalón puede quedar suavizado por la base elegida; ninguna de estas comparaciones convierte un método en ganador universal.</>}</p>
   </Widget>;
 }

@@ -56,7 +56,9 @@ const REGIME: Record<Regime, { tone: 'info' | 'good' | 'warn'; title: string; te
   },
 };
 
-export default function GpuTraceReader() {
+export default function GpuTraceReader({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const translateBlock = (s: string) => english ? s.replace('elementwise fusionado', 'fused elementwise').replace('copia H2D del lote', 'batch H2D copy').replace('optimizador fusionado', 'fused optimizer').replace('optimizador (foreach)', 'optimizer (foreach)').replace(/lote (\d+) \(trabajador (\d+)\)/, 'batch $1 (worker $2)').replace(/carga del lote (\d+) en el hilo principal/, 'load batch $1 on main thread').replace(/espera del lote (\d+)/, 'wait for batch $1').replace(/Python y (\d+) lanzamientos \(paso (\d+)\)/, 'Python and $1 launches (step $2)') : s;
   const [cfg, setCfg] = useState<TraceCfg>(BASE);
   const [gaps, setGaps] = useState(true);
   const [sel, setSel] = useState<Block | null>(null);
@@ -106,6 +108,13 @@ export default function GpuTraceReader() {
         : regime === 'sync'
           ? [fmtMs(r.syncMs)]
           : [pct(r.gpuBusy, 0)];
+  const englishStatus: Record<Regime, { title: string; text: string }> = {
+    data: { title: 'Data-bound', text: cfg.workers === 0 ? `The main thread loads each batch (${statusArgs[0]}) before launching the step (${statusArgs[1]}), leaving the GPU idle. Use parallel DataLoader workers or cheaper loading.` : `A batch arrives every ${statusArgs[0]} while a step takes ${statusArgs[1]}; GPU gaps coincide with waiting. Use more workers, faster loading or decoding, or caching.` },
+    overhead: { title: 'Overhead-bound', text: `CPU Python and kernel launches take ${statusArgs[0]} per step; GPU execution takes only ${statusArgs[1]}. Use fewer larger kernels, larger batches, torch.compile fusion, a fused optimizer, or CUDA graphs.` },
+    sync: { title: 'Serialized by synchronization', text: `Each .item() makes the CPU wait ${statusArgs[0]} per step for the GPU queue to empty, preventing overlap. Accumulate on the GPU and read every N steps.` },
+    compute: { title: 'Compute-bound', text: `The GPU is busy ${statusArgs[0]} of the time, mostly on matrix multiplication. Reduce FLOPs or make them cheaper with TF32 or mixed precision.` },
+    memory: { title: 'Bandwidth-bound', text: `The GPU is busy ${statusArgs[0]} of the time, but almost half is spent on elementwise memory traffic. Fuse operations with torch.compile or move fewer bytes using lower precision.` },
+  };
 
   return (
     <Widget
@@ -115,46 +124,46 @@ export default function GpuTraceReader() {
         setGaps(true);
         setSel(null);
       }}
-      hint="Busca los huecos de la fila de la GPU y su causa en las filas de encima. Aplica un remedio cada vez: el cuello de botella se desplaza."
+      hint={english ? 'Find gaps in the GPU row and their causes above. Apply one remedy at a time: the bottleneck moves.' : 'Busca los huecos de la fila de la GPU y su causa en las filas de encima. Aplica un remedio cada vez: el cuello de botella se desplaza.'}
       controls={
         <>
           <Segmented
-            label="Trabajadores del DataLoader"
+            label={english ? 'DataLoader workers' : 'Trabajadores del DataLoader'}
             value={String(cfg.workers) as '0' | '1' | '2' | '4'}
             options={['0', '1', '2', '4'].map((v) => ({ value: v as '0' | '1' | '2' | '4', label: v }))}
             onChange={(v) => set({ workers: Number(v) as TraceCfg['workers'] })}
           />
           <Segmented
-            label="Tamaño del lote"
+            label={english ? 'Batch size' : 'Tamaño del lote'}
             value={String(cfg.batch) as '32' | '128' | '512'}
             options={['32', '128', '512'].map((v) => ({ value: v as '32' | '128' | '512', label: v }))}
             onChange={(v) => set({ batch: Number(v) as TraceCfg['batch'] })}
           />
-          <Toggle label="perdida.item() en cada paso" checked={cfg.item} onChange={(v) => set({ item: v })} color="var(--viz-8)" />
-          <Toggle label="Compilar (fusionar kernels)" checked={cfg.compiled} onChange={(v) => set({ compiled: v })} color="var(--viz-3)" />
-          <Toggle label="Resaltar huecos de la GPU" checked={gaps} onChange={setGaps} color="var(--viz-8)" />
+          <Toggle label={english ? 'perdida.item() each step' : 'perdida.item() en cada paso'} checked={cfg.item} onChange={(v) => set({ item: v })} color="var(--viz-8)" />
+          <Toggle label={english ? 'Compile (fuse kernels)' : 'Compilar (fusionar kernels)'} checked={cfg.compiled} onChange={(v) => set({ compiled: v })} color="var(--viz-3)" />
+          <Toggle label={english ? 'Highlight GPU gaps' : 'Resaltar huecos de la GPU'} checked={gaps} onChange={setGaps} color="var(--viz-8)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Tiempo por paso" value={fmtMs(r.stepMs)} emphasis />
-          <Readout label="Ejemplos por segundo" value={`${num(r.throughput / 1000, 1)} mil`} />
-          <Readout label="Aceleración frente al punto de partida" value={`×${num(r.throughput / base.throughput, 2)}`} emphasis />
-          <Readout label="GPU ocupada" value={pct(r.gpuBusy, 0)} />
-          <Readout label="CPU: Python y lanzamientos por paso" value={fmtMs(r.launchMs)} />
-          <Readout label="GPU: suma de kernels por paso" value={fmtMs(r.gpuMs)} />
-          <Readout label="Un lote cada" value={`${fmtMs(r.dataPeriod)}${cfg.workers === 0 ? ' (en el hilo principal)' : ''}`} />
-          <Readout label="Espera en .item() por paso" value={cfg.item ? fmtMs(r.syncMs) : 'sin sincronizar'} />
-          <Readout label="Kernels por paso (mediana)" value={`${r.kernels} (${num(r.kernelMedianUs, 1)} µs)`} />
-          {sel && <Readout label={`Seleccionado: ${sel.label}`} value={fmtMs(sel.t1 - sel.t0)} />}
+          <Readout label={english ? 'Time per step' : 'Tiempo por paso'} value={fmtMs(r.stepMs)} emphasis />
+          <Readout label={english ? 'Examples per second' : 'Ejemplos por segundo'} value={`${num(r.throughput / 1000, 1)} ${english ? 'thousand' : 'mil'}`} />
+          <Readout label={english ? 'Speedup over starting point' : 'Aceleración frente al punto de partida'} value={`×${num(r.throughput / base.throughput, 2)}`} emphasis />
+          <Readout label={english ? 'GPU busy' : 'GPU ocupada'} value={pct(r.gpuBusy, 0)} />
+          <Readout label={english ? 'CPU: Python and launches per step' : 'CPU: Python y lanzamientos por paso'} value={fmtMs(r.launchMs)} />
+          <Readout label={english ? 'GPU: total kernel time per step' : 'GPU: suma de kernels por paso'} value={fmtMs(r.gpuMs)} />
+          <Readout label={english ? 'One batch every' : 'Un lote cada'} value={`${fmtMs(r.dataPeriod)}${cfg.workers === 0 ? (english ? ' (on main thread)' : ' (en el hilo principal)') : ''}`} />
+          <Readout label={english ? '.item() wait per step' : 'Espera en .item() por paso'} value={cfg.item ? fmtMs(r.syncMs) : (english ? 'no synchronization' : 'sin sincronizar')} />
+          <Readout label={english ? 'Kernels per step (median)' : 'Kernels por paso (mediana)'} value={`${r.kernels} (${num(r.kernelMedianUs, 1)} µs)`} />
+          {sel && <Readout label={`${english ? 'Selected' : 'Seleccionado'}: ${translateBlock(sel.label)}`} value={fmtMs(sel.t1 - sel.t0)} />}
           <Callout tone={status.tone}>
-            <strong>{status.title}.</strong> <RichText text={status.text(statusArgs)} />
+            <strong>{english ? englishStatus[regime].title : status.title}.</strong> <RichText text={english ? englishStatus[regime].text : status.text(statusArgs)} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Traza simplificada de ocho pasos de entrenamiento" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={english ? 'Simplified trace of eight training steps' : 'Traza simplificada de ocho pasos de entrenamiento'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           <defs>
             <pattern id={`hatch-${pid}`} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="5" height="5" fill="var(--surface-2)" />
@@ -174,7 +183,7 @@ export default function GpuTraceReader() {
           {r.stepMarks.map((t, i) =>
             stepW > 34 && i < r.stepMarks.length ? (
               <text key={`s${i}`} x={px(sx(t) + 3)} y={px(ys['GPU (stream 7)'] + rowH('GPU') + 11)} fontSize={9.5} fill="var(--ink-3)">
-                {`paso ${i + 1}`}
+                {`${english ? 'step' : 'paso'} ${i + 1}`}
               </text>
             ) : null,
           )}
@@ -212,7 +221,7 @@ export default function GpuTraceReader() {
                 style={{ cursor: 'pointer' }}
                 onClick={() => setSel(b)}
               >
-                <title>{`${b.label}: ${fmtMs(b.t1 - b.t0)}`}</title>
+                <title>{`${translateBlock(b.label)}: ${fmtMs(b.t1 - b.t0)}`}</title>
               </rect>
             );
           })}
@@ -225,20 +234,20 @@ export default function GpuTraceReader() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'carga de un lote', color: KIND_COLOR.load, kind: 'area' },
-            { label: 'espera del lote', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'Python y lanzamientos', color: KIND_COLOR.launch, kind: 'area' },
-            { label: '.item() (sincroniza)', color: KIND_COLOR.sync, kind: 'dash' },
-            ...(gaps ? [{ label: 'hueco de la GPU', color: 'color-mix(in srgb, var(--viz-8) 30%, transparent)', kind: 'area' as const }] : []),
-            { label: 'copia H2D', color: KIND_COLOR.copy, kind: 'area' },
+            { label: english ? 'batch loading' : 'carga de un lote', color: KIND_COLOR.load, kind: 'area' },
+            { label: english ? 'batch wait' : 'espera del lote', color: 'var(--ink-3)', kind: 'area' },
+            { label: english ? 'Python and launches' : 'Python y lanzamientos', color: KIND_COLOR.launch, kind: 'area' },
+            { label: english ? '.item() (synchronizes)' : '.item() (sincroniza)', color: KIND_COLOR.sync, kind: 'dash' },
+            ...(gaps ? [{ label: english ? 'GPU gap' : 'hueco de la GPU', color: 'color-mix(in srgb, var(--viz-8) 30%, transparent)', kind: 'area' as const }] : []),
+            { label: english ? 'H2D copy' : 'copia H2D', color: KIND_COLOR.copy, kind: 'area' },
             { label: 'matmul', color: KIND_COLOR.mm, kind: 'area' },
             { label: 'elementwise', color: KIND_COLOR.ew, kind: 'area' },
-            { label: 'optimizador', color: KIND_COLOR.opt, kind: 'area' },
+            { label: english ? 'optimizer' : 'optimizador', color: KIND_COLOR.opt, kind: 'area' },
           ]}
         />
       </div>
       <p style={{ margin: '0.3rem 0 0', font: '400 0.78rem/1.4 var(--font-sans)', color: 'var(--ink-3)' }}>
-        {`Modelo: cada trabajador tarda ${num(LOAD_PER_SAMPLE * 1000, 0)} µs por ejemplo; cada kernel cuesta a la CPU ${cfg.compiled ? '12' : '25'} µs de despacho y lanzamiento; la GPU ejecuta la cola en orden. Se muestran ocho pasos en régimen estacionario.`}
+        {english ? `Model: each worker takes ${num(LOAD_PER_SAMPLE * 1000, 0)} µs per example; each kernel costs the CPU ${cfg.compiled ? '12' : '25'} µs to dispatch and launch; the GPU executes the queue in order. Eight steady-state steps are shown.` : `Modelo: cada trabajador tarda ${num(LOAD_PER_SAMPLE * 1000, 0)} µs por ejemplo; cada kernel cuesta a la CPU ${cfg.compiled ? '12' : '25'} µs de despacho y lanzamiento; la GPU ejecuta la cola en orden. Se muestran ocho pasos en régimen estacionario.`}
       </p>
     </Widget>
   );

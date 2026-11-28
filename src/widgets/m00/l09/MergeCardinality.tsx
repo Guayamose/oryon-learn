@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Select, Button, Toggle, ControlGroup, Readout, Callout, RichText } from '@/widgets/kit';
 import { mergePairs, validateMerge, duplicated, compareLabels, r2, mono, tint, useElementWidth, type How, type Validate } from './lib';
 
@@ -28,7 +29,8 @@ const PRESETS: Record<string, { label: string; l: string[]; r: string[] }> = {
  * resultado: una clave con m filas a la izquierda y n a la derecha produce m·n filas. Una clave duplicada por error en
  * la tabla de configuraciones multiplica ejecuciones en silencio; validate="many_to_one" lo detecta antes.
  */
-export default function MergeCardinality() {
+export default function MergeCardinality({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [lk, setLk] = useState<string[]>(L0);
   const [rk, setRk] = useState<string[]>(R0);
   const [preset, setPreset] = useState('dup');
@@ -130,12 +132,12 @@ export default function MergeCardinality() {
     const hl = hp?.[0] === i;
     const unmatched = nn(k) === 0;
     nodes.push(cell(`lr${i}`, 0, top + i * pitch, wRun, `r${i}`, { dim: unmatched, stroke: hl ? 'var(--ink)' : undefined, sw: hl ? 2 : 1 }));
-    nodes.push(cell(`lk${i}`, xLk, top + i * pitch, wKey, k, { fill: C_L, bold: true, color: C_L, stroke: hl ? 'var(--ink)' : badL && lDup.includes(k) ? C_ERR : undefined, sw: hl || (badL && lDup.includes(k)) ? 2 : 1, onClick: () => edit('l', (a) => a.map((x, j) => (j === i ? KEYS[(KEYS.indexOf(x) + 1) % KEYS.length] : x))), title: 'Pulsa para cambiar la clave' }));
+    nodes.push(cell(`lk${i}`, xLk, top + i * pitch, wKey, k, { fill: C_L, bold: true, color: C_L, stroke: hl ? 'var(--ink)' : badL && lDup.includes(k) ? C_ERR : undefined, sw: hl || (badL && lDup.includes(k)) ? 2 : 1, onClick: () => edit('l', (a) => a.map((x, j) => (j === i ? KEYS[(KEYS.indexOf(x) + 1) % KEYS.length] : x))), title: en ? 'Click to change the key' : 'Pulsa para cambiar la clave' }));
   });
   rk.forEach((k, j) => {
     const hl = hp?.[1] === j;
     const isDup = rDup.includes(k);
-    nodes.push(cell(`rk${j}`, xRk, top + j * pitch, wKey, k, { fill: C_R, bold: true, color: C_R, stroke: hl ? 'var(--ink)' : badR && isDup ? C_ERR : undefined, sw: hl || (badR && isDup) ? 2 : 1, onClick: () => edit('r', (a) => a.map((x, i) => (i === j ? KEYS[(KEYS.indexOf(x) + 1) % KEYS.length] : x))), title: 'Pulsa para cambiar la clave' }));
+    nodes.push(cell(`rk${j}`, xRk, top + j * pitch, wKey, k, { fill: C_R, bold: true, color: C_R, stroke: hl ? 'var(--ink)' : badR && isDup ? C_ERR : undefined, sw: hl || (badR && isDup) ? 2 : 1, onClick: () => edit('r', (a) => a.map((x, i) => (i === j ? KEYS[(KEYS.indexOf(x) + 1) % KEYS.length] : x))), title: en ? 'Click to change the key' : 'Pulsa para cambiar la clave' }));
     nodes.push(cell(`rl${j}`, xRk + wKey + 4, top + j * pitch, wLr, LR[j], { dim: m(k) === 0, stroke: hl ? 'var(--ink)' : undefined, sw: hl ? 2 : 1 }));
   });
 
@@ -157,7 +159,7 @@ export default function MergeCardinality() {
       {error}
     </div>
   ) : (
-    <svg width={W} height={r2(H2)} role="img" aria-label="Tabla resultado de la unión" style={{ display: 'block', overflow: 'visible' }}>
+    <svg width={W} height={r2(H2)} role="img" aria-label={en ? 'Merge result table' : 'Tabla resultado de la unión'} style={{ display: 'block', overflow: 'visible' }}>
       {(() => {
         const out: ReactNode[] = [];
         let x = tx0 + 22;
@@ -201,7 +203,7 @@ export default function MergeCardinality() {
         if (pairs.length > MAXSHOW)
           out.push(
             <text key="more" x={r2(W / 2)} y={r2(24 + MAXSHOW * 24 + 14)} textAnchor="middle" fontFamily={mono} fontSize={11} fill="var(--ink-3)">
-              {`… ${pairs.length - MAXSHOW} filas más`}
+              {`… ${pairs.length - MAXSHOW} ${en ? 'more rows' : 'filas más'}`}
             </text>,
           );
         return out;
@@ -218,8 +220,9 @@ export default function MergeCardinality() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Pulsa una clave para cambiarla, añade o quita filas y elige la unión. Pasa el puntero por una fila del resultado para ver de qué pareja sale."
+      hint={en ? 'Click a key to change it, add or remove rows and choose the merge. Hover over a result row to see its source pair.' : 'Pulsa una clave para cambiarla, añade o quita filas y elige la unión. Pasa el puntero por una fila del resultado para ver de qué pareja sale.'}
       onReset={() => {
         setLk(L0);
         setRk(R0);
@@ -231,9 +234,9 @@ export default function MergeCardinality() {
       }}
       controls={
         <>
-          <ControlGroup title="Tablas">
+          <ControlGroup title={en ? 'Tables' : 'Tablas'}>
             <Select
-              label="Ejemplo"
+              label={en ? 'Example' : 'Ejemplo'}
               value={preset}
               onChange={(p) => {
                 if (p === 'custom') return;
@@ -242,16 +245,16 @@ export default function MergeCardinality() {
                 setRk(PRESETS[p].r);
                 setHover(-1);
               }}
-              options={[...(preset === 'custom' ? [{ value: 'custom', label: 'Personalizado' }] : []), ...Object.keys(PRESETS).map((k) => ({ value: k, label: PRESETS[k].label }))]}
+              options={[...(preset === 'custom' ? [{ value: 'custom', label: en ? 'Custom' : 'Personalizado' }] : []), ...Object.keys(PRESETS).map((k) => ({ value: k, label: en ? ({ dup: 'B repeated in R', clean: 'R without duplicates', m2m: 'Many to many' } as Record<string, string>)[k] ?? PRESETS[k].label : PRESETS[k].label }))]}
             />
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.35rem' }}>
-              <Button onClick={() => edit('l', (a) => [...a, 'A'])} disabled={lk.length >= MAXROWS}>+ fila en L</Button>
-              <Button onClick={() => edit('r', (a) => [...a, 'A'])} disabled={rk.length >= MAXROWS}>+ fila en R</Button>
-              <Button onClick={() => edit('l', (a) => a.slice(0, -1))} disabled={lk.length <= 1}>− fila en L</Button>
-              <Button onClick={() => edit('r', (a) => a.slice(0, -1))} disabled={rk.length <= 1}>− fila en R</Button>
+              <Button onClick={() => edit('l', (a) => [...a, 'A'])} disabled={lk.length >= MAXROWS}>{en ? '+ row in L' : '+ fila en L'}</Button>
+              <Button onClick={() => edit('r', (a) => [...a, 'A'])} disabled={rk.length >= MAXROWS}>{en ? '+ row in R' : '+ fila en R'}</Button>
+              <Button onClick={() => edit('l', (a) => a.slice(0, -1))} disabled={lk.length <= 1}>{en ? '− row in L' : '− fila en L'}</Button>
+              <Button onClick={() => edit('r', (a) => a.slice(0, -1))} disabled={rk.length <= 1}>{en ? '− row in R' : '− fila en R'}</Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Unión">
+          <ControlGroup title={en ? 'Merge' : 'Unión'}>
             <Segmented
               value={how}
               onChange={(h) => {
@@ -270,7 +273,7 @@ export default function MergeCardinality() {
               value={validate}
               onChange={(v) => setValidate(v)}
               options={[
-                { value: 'none' as Validate, label: 'sin validar' },
+                { value: 'none' as Validate, label: en ? 'no validation' : 'sin validar' },
                 { value: 'one_to_one' as Validate, label: 'one_to_one (1:1)' },
                 { value: 'one_to_many' as Validate, label: 'one_to_many (1:m)' },
                 { value: 'many_to_one' as Validate, label: 'many_to_one (m:1)' },
@@ -283,12 +286,12 @@ export default function MergeCardinality() {
       }
       readouts={
         <>
-          <Readout label="Filas de L, de R" value={`${lk.length}, ${rk.length}`} />
-          <Readout label="Filas del resultado" value={error ? 'error' : String(pairs.length)} color={C_BOTH} emphasis />
-          <Readout label="Filas por clave" value={error ? '−' : formula} />
+          <Readout label={en ? 'Rows in L, in R' : 'Filas de L, de R'} value={`${lk.length}, ${rk.length}`} />
+          <Readout label={en ? 'Result rows' : 'Filas del resultado'} value={error ? 'error' : String(pairs.length)} color={C_BOTH} emphasis />
+          <Readout label={en ? 'Rows per key' : 'Filas por clave'} value={error ? '−' : formula} />
           {error ? (
             <Callout tone="good">
-              <RichText text={`\`validate="${validate}"\` ha parado la unión antes de producir nada: ${[
+              <RichText text={en ? `\`validate="${validate}"\` stopped the merge before producing output: ${[badL && lDup.length ? `duplicate keys ${lDup.join(', ')} in L` : '', badR && rDup.length ? `duplicate keys ${rDup.join(', ')} in R` : ''].filter(Boolean).join(' and ')}.` : `\`validate="${validate}"\` ha parado la unión antes de producir nada: ${[
                 badL && lDup.length ? `${lDup.length > 1 ? 'las claves' : 'la clave'} ${lDup.join(', ')} ${lDup.length > 1 ? 'están repetidas' : 'está repetida'} en L` : '',
                 badR && rDup.length ? `${rDup.length > 1 ? 'las claves' : 'la clave'} ${rDup.join(', ')} ${rDup.length > 1 ? 'están repetidas' : 'está repetida'} en R` : '',
               ]
@@ -297,11 +300,11 @@ export default function MergeCardinality() {
             </Callout>
           ) : (how === 'inner' || how === 'left') && repeated > 0 ? (
             <Callout tone="warn">
-              <RichText text={`${pairs.length} filas a partir de ${lk.length} ejecuciones: ${repeated} ${repeated === 1 ? 'fila repetida' : 'filas repetidas'}${lost ? ` y ${lost} ${lost === 1 ? 'ejecución descartada' : 'ejecuciones descartadas'} por no tener pareja en R` : ''}. ${rDup.length ? `${rDup.length > 1 ? 'Las claves' : 'La clave'} ${rDup.join(', ')} ${rDup.length > 1 ? 'están repetidas' : 'está repetida'} en R, así que cada ejecución con esa clave sale tantas veces como aparece allí, y cualquier media posterior la pondera de más.` : ''} Prueba \`validate="many_to_one"\`.`} />
+              <RichText text={en ? `${pairs.length} rows from ${lk.length} runs: ${repeated} repeated ${repeated === 1 ? 'row' : 'rows'}${lost ? ` and ${lost} discarded ${lost === 1 ? 'run' : 'runs'} without a match in R` : ''}. ${rDup.length ? `Keys ${rDup.join(', ')} are repeated in R, so each matching run appears as many times as the key and any later mean overweights it.` : ''} Try \`validate="many_to_one"\`.` : `${pairs.length} filas a partir de ${lk.length} ejecuciones: ${repeated} ${repeated === 1 ? 'fila repetida' : 'filas repetidas'}${lost ? ` y ${lost} ${lost === 1 ? 'ejecución descartada' : 'ejecuciones descartadas'} por no tener pareja en R` : ''}. ${rDup.length ? `${rDup.length > 1 ? 'Las claves' : 'La clave'} ${rDup.join(', ')} ${rDup.length > 1 ? 'están repetidas' : 'está repetida'} en R, así que cada ejecución con esa clave sale tantas veces como aparece allí, y cualquier media posterior la pondera de más.` : ''} Prueba \`validate="many_to_one"\`.`} />
             </Callout>
           ) : how === 'left' && extra === 0 && rDup.length === 0 ? (
             <Callout tone="good">
-              <RichText text="Con las claves de R únicas, una unión left conserva exactamente las filas de L: es lo que garantiza `many_to_one`." />
+              <RichText text={en ? 'With unique R keys, a left merge preserves exactly the rows of L: this is what `many_to_one` guarantees.' : 'Con las claves de R únicas, una unión left conserva exactamente las filas de L: es lo que garantiza `many_to_one`.'} />
             </Callout>
           ) : null}
         </>
@@ -312,7 +315,7 @@ export default function MergeCardinality() {
           <span style={{ color: 'var(--ink-3)' }}>&gt;&gt;&gt; </span>
           {code}
         </div>
-        <svg width={W} height={r2(H1)} role="img" aria-label="Emparejamientos de la unión por la clave cfg" style={{ display: 'block', overflow: 'visible' }}>
+        <svg width={W} height={r2(H1)} role="img" aria-label={en ? 'Merge matches by cfg key' : 'Emparejamientos de la unión por la clave cfg'} style={{ display: 'block', overflow: 'visible' }}>
           <g transform={`translate(${ox}, 0)`}>{nodes}</g>
         </svg>
         <div style={{ marginTop: '0.6rem', borderTop: '1px solid var(--line)', paddingTop: '0.5rem' }}>{table}</div>

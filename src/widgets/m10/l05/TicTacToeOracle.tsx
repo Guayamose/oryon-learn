@@ -27,7 +27,8 @@ interface CellInfo {
   ab: number;
 }
 
-export default function TicTacToeOracle() {
+export default function TicTacToeOracle({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [board, setBoard] = useState<number[]>(EMPTY);
   const [mode, setMode] = useState<'play' | 'edit'>('play');
   const [human, setHuman] = useState<1 | 2>(1);
@@ -127,6 +128,14 @@ export default function TicTacToeOracle() {
   const best = info.root?.v;
 
   const status = (() => {
+    if (en) {
+      if (!legal) return { tone: 'warn' as const, text: 'Illegal position: X starts, so there must be as many Xs as Os or one more X.' };
+      if (w) return { tone: w === human || mode === 'edit' ? ('good' as const) : ('warn' as const), text: `${SYM[w]} wins.` };
+      if (full) return { tone: 'info' as const, text: 'Draw: board full with no three in a row.' };
+      if (!info.root) return null;
+      const who = SYM[p]; const v = info.root.v;
+      return { tone: 'info' as const, text: `${who} to move. ${v > 0 ? `${who} has a forced win.` : v < 0 ? `${who} loses against perfect play.` : 'With perfect play by both, the game is drawn.'}` };
+    }
     if (!legal) return { tone: 'warn' as const, text: 'Posición ilegal: X empieza, así que debe haber tantas X como O, o una X más.' };
     if (w) return { tone: w === human || mode === 'edit' ? ('good' as const) : ('warn' as const), text: `Gana ${SYM[w]}.` };
     if (full) return { tone: 'info' as const, text: 'Tablas: tablero lleno sin tres en raya.' };
@@ -140,22 +149,23 @@ export default function TicTacToeOracle() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Juega contra minimax o pasa a «Colocar fichas» para montar cualquier posición. Cada casilla libre muestra su valor para quien juega."
+      hint={en ? 'Play against minimax or switch to “Place marks” to set up a position. Each empty cell shows its value for the player to move.' : 'Juega contra minimax o pasa a «Colocar fichas» para montar cualquier posición. Cada casilla libre muestra su valor para quien juega.'}
       controls={
         <>
           <Segmented<'play' | 'edit'>
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             onChange={(m) => setMode(m)}
             options={[
-              { value: 'play', label: 'Partida' },
-              { value: 'edit', label: 'Colocar fichas' },
+              { value: 'play', label: en ? 'Game' : 'Partida' },
+              { value: 'edit', label: en ? 'Place marks' : 'Colocar fichas' },
             ]}
           />
           {mode === 'play' && (
             <Segmented<'1' | '2'>
-              label="Tú juegas con"
+              label={en ? 'You play as' : 'Tú juegas con'}
               value={String(human) as '1' | '2'}
               onChange={(v) => {
                 setHuman(Number(v) as 1 | 2);
@@ -163,14 +173,14 @@ export default function TicTacToeOracle() {
                 setHist([]);
               }}
               options={[
-                { value: '1', label: 'X (empiezas)' },
+                { value: '1', label: en ? 'X (you start)' : 'X (empiezas)' },
                 { value: '2', label: 'O' },
               ]}
             />
           )}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={undo} disabled={!hist.length}>
-              Deshacer
+              {en ? 'Undo' : 'Deshacer'}
             </Button>
             <Button
               onClick={() => {
@@ -178,17 +188,17 @@ export default function TicTacToeOracle() {
                 setHist([]);
               }}
             >
-              Tablero vacío
+              {en ? 'Empty board' : 'Tablero vacío'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          {info.root && <Readout label={`Valor para ${SYM[p]} (al turno)`} value={sv(best!)} emphasis />}
-          {info.root && <Readout label="Nodos de minimax desde aquí" value={grp(info.root.mm)} />}
-          {info.root && <Readout label="Nodos de alfa-beta desde aquí" value={grp(info.root.ab)} />}
-          {info.root && <Readout label="Cociente" value={`${(info.root.mm / info.root.ab).toFixed(1)} veces menos`} />}
+          {info.root && <Readout label={en ? `Value for ${SYM[p]} (to move)` : `Valor para ${SYM[p]} (al turno)`} value={sv(best!)} emphasis />}
+          {info.root && <Readout label={en ? 'Minimax nodes from here' : 'Nodos de minimax desde aquí'} value={grp(info.root.mm)} />}
+          {info.root && <Readout label={en ? 'Alpha-beta nodes from here' : 'Nodos de alfa-beta desde aquí'} value={grp(info.root.ab)} />}
+          {info.root && <Readout label={en ? 'Ratio' : 'Cociente'} value={`${(info.root.mm / info.root.ab).toFixed(1)} ${en ? 'times fewer' : 'veces menos'}`} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -208,7 +218,7 @@ export default function TicTacToeOracle() {
                 key={i}
                 type="button"
                 onClick={() => click(i)}
-                aria-label={c ? `casilla ${i}: ${SYM[c]}` : ci ? `casilla ${i}: valor ${sv(ci.v)}` : `casilla ${i} vacía`}
+                aria-label={en ? (c ? `cell ${i}: ${SYM[c]}` : ci ? `cell ${i}: value ${sv(ci.v)}` : `cell ${i} empty`) : (c ? `casilla ${i}: ${SYM[c]}` : ci ? `casilla ${i}: valor ${sv(ci.v)}` : `casilla ${i} vacía`)}
                 style={{
                   width: size,
                   height: size,
@@ -241,10 +251,10 @@ export default function TicTacToeOracle() {
         <div style={{ marginTop: '0.6rem', width: '100%' }}>
           <Legend
             items={[
-              { label: '+1: gana quien juega', color: COLV.win, kind: 'area' },
-              { label: '0: tablas', color: COLV.draw, kind: 'area' },
-              { label: '−1: pierde', color: COLV.loss, kind: 'area' },
-              { label: 'mm / αβ: nodos sin poda / con alfa-beta', color: 'var(--ink-2)', kind: 'dot' },
+              { label: en ? '+1: player to move wins' : '+1: gana quien juega', color: COLV.win, kind: 'area' },
+              { label: en ? '0: draw' : '0: tablas', color: COLV.draw, kind: 'area' },
+              { label: en ? '−1: loses' : '−1: pierde', color: COLV.loss, kind: 'area' },
+              { label: en ? 'mm / αβ: nodes without pruning / with alpha-beta' : 'mm / αβ: nodos sin poda / con alfa-beta', color: 'var(--ink-2)', kind: 'dot' },
             ]}
           />
         </div>

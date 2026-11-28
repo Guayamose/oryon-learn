@@ -57,7 +57,8 @@ const meanOf = (d: Float64Array) => {
 const soft = (y: number, lam: number) => Math.sign(y) * Math.max(Math.abs(y) - lam / 2, 0);
 const ridge = (y: number, lam: number) => y / (1 + lam);
 
-export default function MapRegularization() {
+export default function MapRegularization({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [fam, setFam] = useState<Fam>('laplace');
   const [lam, setLam] = useState(2);
   const [y, setY] = useState(0.8);
@@ -109,35 +110,41 @@ export default function MapRegularization() {
       : fam === 'gauss'
         ? { tone: 'info' as const, text: `Con prior gaussiano el MAP y la media posterior coinciden (${f2(map, 3)}): es el estimador ridge $\\hat\\theta = y/(1+\\lambda)$, que encoge $y$ por el factor $1/(1+\\lambda) = ${f2(1 / (1 + lam), 2)}$.` }
         : { tone: 'good' as const, text: `Fuera de la zona muerta, el MAP lasso resta $\\lambda/2 = ${f2(lam / 2, 2)}$ al dato (${f2(map, 3)}); la media posterior (${f2(mean, 3)}) queda algo por encima y encoge menos: del lado del dato, el posterior es una normal centrada en el MAP con la cola cortada en 0, y ese corte sube la media.` };
+  const statusEn = fam === 'laplace' && Math.abs(y) <= lam / 2
+    ? `The MAP is exactly 0 (because $\\abs{y} \\le \\lambda/2$), but the posterior mean is ${f2(mean, 3)} and the posterior assigns only ${pctf(nearZero, 0)} probability to $\\abs{\\theta} < 0.1$: the posterior does not believe $\\theta$ is 0.`
+    : fam === 'gauss'
+      ? `With a Gaussian prior, the MAP and posterior mean coincide (${f2(map, 3)}): this is the ridge estimator $\\hat\\theta = y/(1+\\lambda)$, which shrinks $y$ by the factor $1/(1+\\lambda) = ${f2(1 / (1 + lam), 2)}$.`
+      : `Outside the dead zone, the lasso MAP subtracts $\\lambda/2 = ${f2(lam / 2, 2)}$ from the observation (${f2(map, 3)}); the posterior mean (${f2(mean, 3)}) is somewhat higher and shrinks less: on the data side, the posterior is a normal centered at the MAP with its tail cut off at 0, and that truncation raises the mean.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Con el prior de Laplace, lleva el dato $y$ hacia 0: el MAP se queda clavado en 0 mientras $\abs{y} \le \lambda/2$, pero la media posterior (verde) no. Cambia al prior gaussiano: el MAP encoge, nunca anula."
+      hint={en ? 'With the Laplace prior, move the observation $y$ toward 0: the MAP stays at 0 while $\\abs{y} \\le \\lambda/2$, but the posterior mean (green) does not. Switch to the Gaussian prior: the MAP shrinks but never becomes zero.' : 'Con el prior de Laplace, lleva el dato $y$ hacia 0: el MAP se queda clavado en 0 mientras $\\abs{y} \\le \\lambda/2$, pero la media posterior (verde) no. Cambia al prior gaussiano: el MAP encoge, nunca anula.'}
       controls={
         <>
-          <Segmented<Fam> label="Prior sobre $\theta$" value={fam} options={[{ value: 'gauss', label: 'Gaussiano (ridge)' }, { value: 'laplace', label: 'Laplace (lasso)' }]} onChange={setFam} />
-          <Slider label="Penalización equivalente $\lambda$" value={lam} min={0.2} max={6} step={0.1} color={C_PRIOR} onChange={setLam} format={(v) => f2(v, 1)} />
-          <Slider label="Dato observado $y$" value={y} min={-4} max={4} step={0.05} color={C_LIK} onChange={setY} format={(v) => f2(v, 2)} />
+          <Segmented<Fam> label={en ? 'Prior on $\\theta$' : 'Prior sobre $\\theta$'} value={fam} options={[{ value: 'gauss', label: en ? 'Gaussian (ridge)' : 'Gaussiano (ridge)' }, { value: 'laplace', label: 'Laplace (lasso)' }]} onChange={setFam} />
+          <Slider label={en ? 'Equivalent penalty $\\lambda$' : 'Penalización equivalente $\\lambda$'} value={lam} min={0.2} max={6} step={0.1} color={C_PRIOR} onChange={setLam} format={(v) => f2(v, 1)} />
+          <Slider label={en ? 'Observed value $y$' : 'Dato observado $y$'} value={y} min={-4} max={4} step={0.05} color={C_LIK} onChange={setY} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
         <>
-          <ReadRow label={fam === 'gauss' ? 'Prior $\\mathcal{N}(0, \\tau^2)$ con $\\tau^2 = \\sigma^2/\\lambda$' : 'Prior Laplace de escala $b = 2\\sigma^2/\\lambda$'} value={fam === 'gauss' ? `τ = ${f2(scale, 3)}` : `b = ${f2(scale, 3)}`} color={C_PRIOR} />
-          <ReadRow label="MAP (moda del posterior) · EMV" value={`${f2(map, 3)} · ${f2(y, 3)}`} color={C_POST} emphasis />
-          <ReadRow label="Media posterior · $\Pr(\abs{\theta} < 0.1 \mid y)$" value={`${f2(mean, 3)} · ${pctf(nearZero, 1)}`} color={C_MEAN} />
+          <ReadRow label={fam === 'gauss' ? (en ? 'Prior $\\mathcal{N}(0, \\tau^2)$ with $\\tau^2 = \\sigma^2/\\lambda$' : 'Prior $\\mathcal{N}(0, \\tau^2)$ con $\\tau^2 = \\sigma^2/\\lambda$') : (en ? 'Laplace prior with scale $b = 2\\sigma^2/\\lambda$' : 'Prior Laplace de escala $b = 2\\sigma^2/\\lambda$')} value={fam === 'gauss' ? `τ = ${f2(scale, 3)}` : `b = ${f2(scale, 3)}`} color={C_PRIOR} />
+          <ReadRow label={en ? 'MAP (posterior mode) · MLE' : 'MAP (moda del posterior) · EMV'} value={`${f2(map, 3)} · ${f2(y, 3)}`} color={C_POST} emphasis />
+          <ReadRow label={en ? 'Posterior mean · $\\Pr(\\abs{\\theta} < 0.1 \\mid y)$' : 'Media posterior · $\\Pr(\\abs{\\theta} < 0.1 \\mid y)$'} value={`${f2(mean, 3)} · ${pctf(nearZero, 1)}`} color={C_MEAN} />
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Prior, verosimilitud y posterior de $\theta$ para un solo dato $y = \theta + \varepsilon$" />
+        <RichText text={en ? 'Prior, likelihood and posterior of $\\theta$ for one observation $y = \\theta + \\varepsilon$' : 'Prior, verosimilitud y posterior de $\\theta$ para un solo dato $y = \\theta + \\varepsilon$'} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={w} height={h1} m={m1} sx={sx} sy={sy} xTicks={xt} yTicks={[]} xLabel="θ" ariaLabel="Prior, verosimilitud y posterior de theta con el MAP y la media posterior"
+        <Frame width={w} height={h1} m={m1} sx={sx} sy={sy} xTicks={xt} yTicks={[]} xLabel="θ" ariaLabel={en ? 'Prior, likelihood and posterior of theta with the MAP and posterior mean' : 'Prior, verosimilitud y posterior de theta con el MAP y la media posterior'}
           overlay={
             <g>
               <SvgText x={sx(map)} y={m1.t + 9} anchor={map > 3 ? 'end' : 'middle'} color={C_POST}>{`MAP ${f2(map, 2)}`}</SvgText>
@@ -154,9 +161,9 @@ export default function MapRegularization() {
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.3rem' }}>
-        <RichText text="Estimador de $\theta$ en función del dato $y$ (con el $\lambda$ elegido)" />
+        <RichText text={en ? 'Estimator of $\\theta$ as a function of the observation $y$ (with the chosen $\\lambda$)' : 'Estimador de $\\theta$ en función del dato $y$ (con el $\\lambda$ elegido)'} />
       </div>
-      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={t2} yTicks={t2} xLabel="dato y" ariaLabel="Estimador frente al dato: EMV, ridge, lasso y media posterior bajo prior de Laplace">
+      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={t2} yTicks={t2} xLabel={en ? 'observation y' : 'dato y'} ariaLabel={en ? 'Estimator versus observation: MLE, ridge, lasso and posterior mean under a Laplace prior' : 'Estimador frente al dato: EMV, ridge, lasso y media posterior bajo prior de Laplace'}>
         <line x1={sx2(-4)} x2={sx2(4)} y1={sy2(-4)} y2={sy2(4)} stroke={C_MLE} strokeWidth={1.4} strokeDasharray="4 4" />
         <path d={linePath(ys, ys.map((v) => ridge(v, lam)), sx2, sy2)} fill="none" stroke={C_PRIOR} strokeWidth={fam === 'gauss' ? 2.8 : 1.6} opacity={fam === 'gauss' ? 1 : 0.55} />
         <path d={linePath(ys, ys.map((v) => soft(v, lam)), sx2, sy2)} fill="none" stroke={C_LASSO} strokeWidth={fam === 'laplace' ? 2.8 : 1.6} opacity={fam === 'laplace' ? 1 : 0.55} />
@@ -167,10 +174,10 @@ export default function MapRegularization() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'EMV (identidad)', color: C_MLE, kind: 'dash' },
-            { label: 'MAP gaussiano = ridge', color: C_PRIOR, kind: 'line' },
-            { label: 'MAP Laplace = lasso (umbral blando)', color: C_LASSO, kind: 'line' },
-            { label: 'media posterior con Laplace', color: C_MEAN, kind: 'line' },
+            { label: en ? 'MLE (identity)' : 'EMV (identidad)', color: C_MLE, kind: 'dash' },
+            { label: en ? 'Gaussian MAP = ridge' : 'MAP gaussiano = ridge', color: C_PRIOR, kind: 'line' },
+            { label: en ? 'Laplace MAP = lasso (soft threshold)' : 'MAP Laplace = lasso (umbral blando)', color: C_LASSO, kind: 'line' },
+            { label: en ? 'posterior mean with Laplace' : 'media posterior con Laplace', color: C_MEAN, kind: 'line' },
           ]}
         />
       </div>

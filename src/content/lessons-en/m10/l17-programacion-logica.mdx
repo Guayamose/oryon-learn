@@ -1,0 +1,1443 @@
+---
+lesson: m10-l17
+status: completa
+summary: "Restricting logic to Horn clauses turns inference into computation. Study forward chaining as a fixed point (Datalog with seminaive evaluation and stratified negation), backward chaining by SLD resolution (Prolog), and stable-model semantics of Answer Set Programming, with direct applications to static program analysis such as the taint analysis underlying CodeQL."
+objectives:
+  - "Characterize the least model of a Horn program as the least fixed point of T_P."
+  - "Implement a seminaive Datalog engine with stratified negation."
+  - "Write program analyses (taint and points-to) as Datalog rules."
+  - "Implement SLD resolution and explain Prolog behavior, including cut."
+  - "Model combinatorial problems in ASP and compute stable models with clingo."
+---
+
+import TpFixpoint from '@/widgets/m10/l17/TpFixpoint';
+import SldTree from '@/widgets/m10/l17/SldTree';
+import StableModelChecker from '@/widgets/m10/l17/StableModelChecker';
+import TaintDatalog from '@/widgets/m10/l17/TaintDatalog';
+
+## Motivation: when inference is the program
+
+In the previous lesson you saw that <Ref to="m10.first-order-resolution">first-order resolution</Ref> is complete but expensive: a prover saturates clause sets that grow uncontrollably and, since first-order logic is only semidecidable, never knows whether it is close or will never finish. This lesson studies what happens when some expressive power is traded for inference behaving like a program. There is one restriction: **each clause has exactly one positive literal**. Reasoning then becomes computation rather than blind search, and three families of systems used in production emerge.
+
+- **Static program analysis.** CodeQL, GitHub's code-analysis engine, compiles its QL query language to Datalog and evaluates it on a database extracted from code; its authors describe scaling to programs of millions of lines (Avgustinov, de Moor, Peyton Jones and Schäfer, 2016). Doop expresses Java pointer analysis in about 180 Datalog rules and, with exactly the same logical definition and thus precision, is over 15 times faster than Paddle, the BDD-based reference system, on one-call-sensitive analysis of DaCapo benchmarks (Bravenboer and Smaragdakis, 2009). Soufflé compiles Datalog to parallel C++, and its authors report pointer analysis of the OpenJDK 7 library (1.4 million variables, 350,000 objects, 160,000 methods) in under a minute (Jordan, Scholz and Subotić, 2016).
+- **Prolog.** Colmerauer and Roussel created it in Marseille in 1972, in contact with Kowalski, who published in 1974 the procedural reading of Horn clauses on which it rests: “to prove $A$, prove $B_1, \dots, B_n$”. It remains a natural language for parsers, type systems and backtracking search.
+- **Answer Set Programming.** Adding negation with Gelfond and Lifschitz's stable-model semantics (1988) produces a declarative language for NP-complete combinatorial problems (configuration, planning, scheduling), solved using the same CDCL machinery as <Ref to="m10.conflict-analysis-1uip">modern SAT solvers</Ref>.
+
+The route goes from semantics to code. First, why Horn clauses have a **least model** and why that model is an operator $T_P$'s **least fixed point**; this gives forward chaining. Next backward chaining, the SLD resolution run by Prolog, with two traps (left recursion and cut). Then negation: as finite failure, closed world and Clark completion. You will build a seminaive Datalog engine with stratified negation and use it for taint and pointer analyses. Finally, stable models, the generate–define–test pattern, and how clingo solves them. Normal cells run in the browser; those marked local need `pip install clingo ortools`, and the quoted measurements come from running clingo 5.8.2 and OR-Tools 9.15.
+
+## Definite programs: Horn's sweet spot
+
+In discrete mathematics you solved <Ref to="m01.horn-sat">Horn-SAT</Ref> in linear time: with clauses of form $p \leftarrow q_1 \wedge \dots \wedge q_n$, mark as true what must be true and check that no constraint $\leftarrow q_1 \wedge \dots \wedge q_n$ has its whole body marked. No guessing is needed. Logic programming is that idea in first order.
+
+<Definition title="Definite program">
+A **definite clause** is a universally quantified formula
+
+$$
+A \leftarrow B_1 \wedge \dots \wedge B_n, \qquad n \ge 0,
+$$
+
+where $A$ (the **head**) and $B_i$ (the **body**) are first-order atoms. Prolog writes it `a :- b1, ..., bn.`; if $n = 0$ it is a **fact**, `a.`. A **definite program** $P$ is a finite set of definite clauses. A **query** (or goal clause) is $\leftarrow C_1 \wedge \dots \wedge C_m$: asking whether $\exists\,(C_1 \wedge \dots \wedge C_m)$ follows from $P$ is equivalent to refuting $P \cup \{\neg\exists(C_1 \wedge \dots \wedge C_m)\}$.
+</Definition>
+
+As clauses these are exactly Horn clauses with one positive literal: $A \vee \neg B_1 \vee \dots \vee \neg B_n$. Their semantics can be studied using only <Ref to="m10.herbrand-theorem">Herbrand interpretations</Ref>: the **Herbrand universe** $U_P$ is the ground terms constructible from constants and function symbols of $P$; the **Herbrand base** $B_P$, all ground atoms with predicates from $P$ and arguments in $U_P$; and a Herbrand interpretation is simply a subset $I \subseteq B_P$, the atoms it declares true. $I$ models $P$ if it satisfies every ground instance of every clause: whenever the body is in $I$, so is the head.
+
+<Theorem title="Intersection of models">
+If $\{I_j\}_{j \in J}$ is a nonempty family of Herbrand models of a definite program $P$, then $\bigcap_j I_j$ also models $P$.
+</Theorem>
+
+<Proof>
+Let $A \leftarrow B_1, \dots, B_n$ be a ground instance of a clause of $P$ with all $B_i$ in $\bigcap_j I_j$. Then each $B_i$ is in every $I_j$ and, since $I_j$ is a model, $A \in I_j$ for every $j$. Hence $A \in \bigcap_j I_j$.
+</Proof>
+
+All of $B_P$ is always a model (all heads are true), so the family of Herbrand models is nonempty and its intersection is the least of them.
+
+<Definition title="Least Herbrand model">
+The **least Herbrand model** of $P$ is $M_P = \bigcap \{ I \subseteq B_P : I \text{ es modelo de } P \}$. Together with the syntactic class of definite programs this gives the notion of a <Concept id="m10.definite-programs-least-model">definite program and its least Herbrand model</Concept>.
+</Definition>
+
+<Theorem title="van Emden and Kowalski (1976)">
+For every definite program $P$ and ground atom $A \in B_P$: $\ P \models A \iff A \in M_P$.
+</Theorem>
+
+<Proof>
+($\Rightarrow$) If $P \models A$, $A$ is true in every model of $P$; in particular every Herbrand model, and therefore their intersection. ($\Leftarrow$) Suppose $A \in M_P$ and let $\mathcal{I}$ be any model of $P$, not necessarily Herbrand. Define $I_H = \{ B \in B_P : \mathcal{I} \models B \}$. It is a Herbrand model of $P$: if a ground instance $A' \leftarrow B_1, \dots, B_n$ has its $B_i$ in $I_H$, they are true in $\mathcal{I}$, and since $\mathcal{I}$ satisfies the universal clause it satisfies that instance too, so $A'$ is true in $\mathcal{I}$ and in $I_H$. Therefore $M_P \subseteq I_H$, $A \in I_H$ and $\mathcal{I} \models A$. Since $\mathcal{I}$ was arbitrary, $P \models A$.
+</Proof>
+
+The least model is therefore **everything the program says and nothing more**: the declarative semantics of a definite program is a unique set of facts. Notice what ensures existence: with a non-Horn clause such as $p \vee q$, models $\{p\}$ and $\{q\}$ are both minimal and their intersection, $\varnothing$, is not a model. The single positive literal guarantees a least one.
+
+What does deciding $A \in M_P$ cost? It depends on function symbols. With them, definite programs compute any computable function (Tärnlund, 1977), and $P \models A$ is only semidecidable, as in general first order. Without function symbols, $U_P$ are the program constants and $B_P$ is finite: that is **Datalog**. Its complexity is well characterized (Dantsin, Eiter, Gottlob and Voronkov, 2001): with fixed program and varying data (data complexity, relevant when the program is an analysis and the data your code), deciding $A \in M_P$ is P-complete; if the program also varies it is EXPTIME-complete, because a relation of arity $k$ over $c$ constants can have $c^k$ tuples. This is the sweet spot: expressive enough for recursion (transitive closures, reachability, flow analysis) with polynomial evaluation in the data.
+
+## Forward chaining: the T_P operator
+
+The most direct way to calculate $M_P$ is Horn-SAT's: start empty and fire rules until nothing new appears. The operator taking one step is central to the theory.
+
+<Definition title="Immediate consequence operator">
+For definite program $P$ and Herbrand interpretation $I \subseteq B_P$,
+
+$$
+T_P(I) = \{ A \in B_P : \text{existe una instancia cerrada } A \leftarrow B_1, \dots, B_n \text{ de una cláusula de } P \text{ con } \{B_1, \dots, B_n\} \subseteq I \}.
+$$
+
+The ascending powers are $T_P \uparrow 0 = \varnothing$, $T_P \uparrow (k+1) = T_P(T_P \uparrow k)$ and $T_P \uparrow \omega = \bigcup_{k} T_P \uparrow k$.
+</Definition>
+
+Herbrand interpretations ordered by inclusion form a complete lattice $(2^{B_P}, \subseteq)$: a <Ref to="m01.partial-order">partial order</Ref> in which any family has a supremum (union) and infimum (intersection). Two observations connect $T_P$ to models. First, directly from the definitions: **$I$ models $P$ if and only if $T_P(I) \subseteq I$**, because both say every head with body in $I$ is in $I$. Second, $T_P$ is monotone: if $I \subseteq J$, every body in $I$ is in $J$. The <Ref to="m01.least-fixed-point">least fixed-point theorem</Ref> does the rest.
+
+<Theorem title="Fixed-point semantics (van Emden and Kowalski, 1976)">
+For every definite program $P$,
+
+$$
+M_P = \operatorname{lfp}(T_P) = T_P \uparrow \omega,
+$$
+
+where $\operatorname{lfp}(T_P)$ is the least fixed point of $T_P$. If $P$ is a Datalog program, sequence $T_P \uparrow k$ stabilizes in at most $\abs{B_P}$ productive steps.
+</Theorem>
+
+The proof has three pieces: monotonicity, characterization of models as pre-fixed points, and taking the limit. You will reconstruct it step by step in the guided exercise. The last statement is arithmetic: each productive application adds at least one atom from a finite set. The theorem gives two readings of one object: $M_P$ as **what is true** (intersection of models) and **what is computed** (iterate $T_P$ from empty). Data-driven inference iterating $T_P$ is <Concept id="m10.forward-chaining">forward chaining</Concept>.
+
+The canonical example is a graph's <Ref to="m01.transitive-closure">transitive closure</Ref>. Relation `edge` is the data (input tables, the **EDB**) and `path` is the derived relation (the **IDB**):
+
+```text
+path(X, Y) :- edge(X, Y).
+path(X, Z) :- path(X, Y), edge(Y, Z).
+```
+
+Applying $T_P$ from empty first produces paths of length 1 (the base rule copies `edge`), then those up to length 2, and on application $k$ those up to length $k$. Each application evaluates the recursive body as a **join** of two relations on shared variable `Y`, followed by projection onto `(X, Z)`. This motivates the figure's second half: **naive** evaluation recalculates all earlier joins on every application even though only joins using a newly derived fact can produce new facts.
+
+<Figure title="The fixed point of $T_P$" interactive caption="Each step applies $T_P$ to the transitive-closure program. In the graph, new path facts appear as arcs; in the $\mathrm{path}(X, Y)$ matrix, each cell shows the application deriving it. With the linear rule that number is shortest path length. Switch to the nonlinear rule $\mathrm{path}(X,Y), \mathrm{path}(Y,Z)$: how many applications now, and how many joins per application? Compare naive and seminaive evaluation: framed cells are the delta, all seminaive combines; the lower plot shows joins per application in both modes.">
+  <TpFixpoint client:visible locale="en" />
+</Figure>
+
+Counting joins requires fixing what is counted. Here a join is a pair of tuples matching in the recursive body (one tuple of `path` with one of `edge`, or two of `path`, sharing `Y`'s value); the base rule has no join. Both evaluations also perform the final application confirming nothing new appears. The cell calculates the same as the figure for its three graphs.
+
+```python run title="T_P from scratch: naive versus seminaive"
+from collections import defaultdict
+
+# Grafos de la figura del punto fijo (mismo orden de nodos que el interactivo)
+GRAFOS = {
+    "cadena": [(i, i + 1) for i in range(7)],
+    "ciclo": [(0, 1), (1, 2), (2, 3), (3, 0), (3, 4), (4, 5), (5, 6), (6, 7)],
+    "árbol": [(0, 1), (0, 2), (1, 3), (1, 4), (2, 5), (2, 6), (5, 7)],
+}
+
+def tp_path(edge, path, regla):
+    """Una aplicación de T_P al programa path :- edge ; path :- (cuerpo recursivo).
+    Devuelve el nuevo conjunto path y el número de joins del cuerpo recursivo."""
+    nuevo = set(edge)                                   # regla base: path(X,Y) :- edge(X,Y)
+    joins = 0
+    segunda = edge if regla == "lineal" else path       # path(X,Y), edge(Y,Z)  o  path(X,Y), path(Y,Z)
+    sal = defaultdict(list)                             # índice hash por la columna del join (Y)
+    for (y, z) in segunda:
+        sal[y].append(z)
+    for (x, y) in path:
+        for z in sal[y]:
+            joins += 1
+            nuevo.add((x, z))
+    return nuevo, joins
+
+def ingenua(edge, regla):
+    path, nuevos, joins = set(), [], 0
+    while True:
+        siguiente, j = tp_path(edge, path, regla)
+        joins += j
+        if siguiente == path:                           # la última aplicación solo confirma
+            return path, nuevos, joins
+        nuevos.append(len(siguiente - path))
+        path = siguiente
+
+def seminaive(edge, regla):
+    path = set(edge)                                    # primera aplicación: solo la regla base
+    delta, nuevos, joins = set(edge), [len(edge)], 0
+    sal_e = defaultdict(list)
+    for (y, z) in edge:
+        sal_e[y].append(z)
+    while delta:
+        candidatos = set()
+        if regla == "lineal":                           # Δpath ⋈ edge
+            for (x, y) in delta:
+                for z in sal_e[y]:
+                    joins += 1
+                    candidatos.add((x, z))
+        else:                                           # Δpath ⋈ path  ∪  (path − Δpath) ⋈ Δpath
+            sal_p, sal_d = defaultdict(list), defaultdict(list)
+            for (y, z) in path:
+                sal_p[y].append(z)
+            for (y, z) in delta:
+                sal_d[y].append(z)
+            for (x, y) in delta:
+                for z in sal_p[y]:
+                    joins += 1
+                    candidatos.add((x, z))
+            for (x, y) in path - delta:                 # el par (Δ, Δ) ya está en el primer término
+                for z in sal_d[y]:
+                    joins += 1
+                    candidatos.add((x, z))
+        delta = candidatos - path
+        path |= delta
+        if delta:
+            nuevos.append(len(delta))
+    return path, nuevos, joins
+
+print(f"{'grafo':8s} {'regla':9s} {'|path|':>6s} {'aplic.':>6s} {'joins ingenua':>14s} {'joins seminaive':>16s}  nuevos por aplicación")
+for nombre, E in GRAFOS.items():
+    for regla in ("lineal", "no lineal"):
+        p1, n1, j1 = ingenua(set(E), regla)
+        p2, n2, j2 = seminaive(set(E), regla)
+        assert p1 == p2 and n1 == n2                    # mismo punto fijo, mismas iteraciones
+        print(f"{nombre:8s} {regla:9s} {len(p1):6d} {len(n1):6d} {j1:14d} {j2:16d}  {n1}")
+```
+
+Three things from the table. **Both evaluations reach the same fixed point in the same number of applications**: `assert` checks it, and the Datalog section's theorem guarantees it. **Seminaive makes far fewer joins**: on the cyclic graph, 35 versus 184 with the linear rule; on the chain, 21 versus 112. With the linear rule, seminaive uses each `path` fact exactly once as a join's left endpoint, so its 21 joins on the 8-node chain are the 28 paths minus the 7 ending at the last node, which has no outgoing edge. **The nonlinear rule reduces applications and increases work**: on the chain it goes from 7 productive applications to 4 because each concatenates two paths and maximum length doubles, but seminaive makes 56 joins instead of 21, because one long path can be obtained by splitting at many intermediate points. In the tree, where the longest path has length 3, both rules need 3 applications. For more work, the nonlinear rule needs logarithmically many applications in longest path length, interesting when each application is distributed across many processors.
+
+## Backward chaining: SLD resolution and Prolog
+
+Forward chaining calculates all of $M_P$. If you only want to know whether a path from 0 to 7 exists, deriving the cyclic graph's 38 facts is wasteful, and with function symbols $M_P$ is infinite and cannot be calculated completely. The alternative starts from the question: to prove `path(0, 7)`, find a clause with a matching head and turn it into questions from its body. This is Kowalski's procedural reading, executed by Prolog.
+
+<Definition title="SLD resolution">
+Let $G = \leftarrow A_1, \dots, A_m$ be a query and $P$ a definite program. A **computation rule** chooses an atom $A_i$ of $G$. If $H \leftarrow B_1, \dots, B_k$ is a clause of $P$ renamed with fresh variables and $\theta$ is a <Ref to="m10.unification">most general unifier</Ref> of $A_i$ and $H$, the **resolvent** is
+
+$$
+G' = \leftarrow (A_1, \dots, A_{i-1}, B_1, \dots, B_k, A_{i+1}, \dots, A_m)\,\theta.
+$$
+
+An **SLD derivation** is a sequence of such steps; an **SLD refutation** is a finite derivation ending in empty query $\square$, and its **computed answer** is composition $\theta_1\theta_2\cdots\theta_r$ restricted to variables of $G$. The **SLD tree** of $G$ for a computation rule has $G$ at the root and, as each node's children, one resolvent per clause whose head unifies with the selected atom. Branches end in success ($\square$), failure (no head unifies), or do not end.
+</Definition>
+
+The name means *Selective Linear Definite*: **linear** resolution (each step uses the previous query), with the program's **definite** clauses and a **selection** rule. This is <Concept id="m10.backward-chaining-sld">goal-directed inference, or backward chaining, by SLD resolution</Concept>. Unlike the previous lesson's general resolution, there is no factoring or resolution between derived clauses: search is a tree, not saturation.
+
+<Theorem title="SLD soundness and completeness (Clark, 1979; Hill, 1974; Apt and van Emden, 1982)">
+Let $P$ be a definite program, $G = \leftarrow Q$ a query and $R$ any computation rule.
+
+1. **Soundness.** If $\theta$ is a computed answer, $P \models \forall(Q\theta)$.
+2. **Strong completeness.** If $P \models \forall(Q\sigma)$, an SLD refutation exists with rule $R$ whose computed answer $\theta$ is more general than $\sigma$: there is a substitution $\gamma$ with $Q\sigma = Q\theta\gamma$.
+</Theorem>
+
+The key word is **any**: the computation rule does not affect which answers exist (*computation-rule independence*), only the tree's shape, which can change from finite to infinite. The theorem does not guarantee that a particular search strategy finds successful branches. Prolog fixes two things: the computation rule always selects the **leftmost** atom, and the tree is traversed <Ref to="m10.depth-first-search">depth-first</Ref>, trying clauses in written order and backtracking on failure. Depth-first uses memory proportional to a branch rather than the whole tree, but makes Prolog **incomplete**: if an infinite branch is left of a successful one, Prolog descends forever.
+
+<Figure title="SLD trees" interactive caption="The query's SLD tree with Prolog's computation rule. A branch is marked infinite (⋯) when its selected atom repeats for the third time, up to renaming, that of an ancestor with fewer following goals: in these programs the same steps then repeat forever. Numbers show Prolog's node visitation order; replay to see backtracking. Click a node for its goal list and the clause used to reach it (each variable's subscript is the step where its clause was renamed). With ancestors, switch to left recursion: the left branch does not terminate and answers on the right are never reached. With the base case first, Prolog gives answers and then still gets lost. On maximum, compare green and red cut for query max(5, 2, 2).">
+  <SldTree client:visible locale="en" />
+</Figure>
+
+### Clause order and left recursion
+
+In the figure, the ancestor program with rule `anc(X, Y) :- par(X, Z), anc(Z, Y)` (right recursion) gives a finite tree with three answers. With `anc(X, Y) :- anc(X, Z), par(Z, Y)` (left recursion), the SLD tree still contains all three, because completeness does not depend on order; but the first atom of each resolvent is again `anc(ana, _)` with a fresh variable, and the leftmost branch is infinite. If the recursive rule comes first, Prolog gives no answers. If second, it gives three and then, searching for a fourth, enters the same infinite branch: the query does not terminate despite no more answers. Declaratively the three programs are equivalent; they share $M_P$. Procedurally they do not.
+
+There are two remedies. The classic one is rewriting: right recursion or accumulators, as in the parser. The systematic one is **tabling** (SLG, Chen and Warren, 1996, implemented in XSB and now SWI-Prolog): Prolog remembers ongoing calls and their answers, consumes table answers instead of reentering the same call, and thereby terminates on every Datalog program. Fundamentally it is query-directed forward evaluation, the same idea seen with magic sets.
+
+### Cut
+
+Cut `!` is a predicate that always succeeds and, when executed, **discards all choice points created since the predicate containing it was called**: alternative clauses of that predicate and pending alternatives of goals to its left in the body. In the tree it prunes siblings to the right of all nodes between call and cut.
+
+```text
+max(X, Y, X) :- X >= Y, !.        % corte verde: la segunda cláusula comprueba X < Y
+max(X, Y, Y) :- X < Y.
+
+max(X, Y, X) :- X >= Y, !.        % corte rojo: la segunda cláusula confía en el corte
+max(X, Y, Y).
+```
+
+A cut is **green** if removing it does not change answers, only avoids useless work; it is **red** if answers depend on it. The red version looks equivalent and saves one comparison, but `max(5, 2, 2)` succeeds: the first clause's head does not unify (the third argument would have to be 5), so the cut never executes, and the second clause read alone says the maximum of any pair is the second. The program is correct only when called with a free third argument. This loses the declarative reading: a clause's meaning depends on which other clauses were tried first and how it was called.
+
+### A minimal Prolog interpreter
+
+The interpreter has three parts. The first represents terms (variables as bindable objects, compounds as tuples), unifies with a **trail** of bound variables to undo on backtracking, and parses a subset of Prolog syntax with operator precedence. Unification is the previous lesson's without the occurs check, as in Prolog: `X = f(X)` creates a cyclic term rather than failing, an efficiency choice the ISO standard leaves undefined.
+
+```python run title="Minimal Prolog (1): terms, trail-based unification and parser"
+import re
+from collections import defaultdict
+
+class Var:
+    __slots__ = ("nombre", "ref")
+    def __init__(self, nombre="_"):
+        self.nombre, self.ref = nombre, None
+    def __repr__(self):
+        return self.nombre
+
+def deref(t):
+    while isinstance(t, Var) and t.ref is not None:
+        t = t.ref
+    return t
+
+# compuestos: tuplas (functor, arg1, ..., argn); átomos: str; números: int; listas: ('.', H, T) y '[]'
+def lista(xs, cola="[]"):
+    for x in reversed(xs):
+        cola = (".", x, cola)
+    return cola
+
+def mostrar(t):
+    t = deref(t)
+    if isinstance(t, tuple):
+        if t[0] == ".":
+            xs = []
+            while isinstance(t, tuple) and t[0] == ".":
+                xs.append(mostrar(t[1])); t = deref(t[2])
+            return "[" + ", ".join(xs) + ("" if t == "[]" else "|" + mostrar(t)) + "]"
+        if len(t) == 3 and t[0] in OPS:
+            sep = ", " if t[0] == "," else f" {t[0]} "
+            return mostrar(t[1]) + sep + mostrar(t[2])
+        return f"{t[0]}(" + ", ".join(mostrar(a) for a in t[1:]) + ")"
+    return str(t)
+
+def unificar(a, b, trail):
+    pila = [(a, b)]
+    while pila:
+        a, b = pila.pop()
+        a, b = deref(a), deref(b)
+        if a is b:
+            continue
+        if isinstance(a, Var):
+            a.ref = b; trail.append(a)          # sin comprobación de ocurrencia, como Prolog
+        elif isinstance(b, Var):
+            b.ref = a; trail.append(b)
+        elif isinstance(a, tuple) and isinstance(b, tuple):
+            if len(a) != len(b) or a[0] != b[0]:
+                return False
+            pila.extend(zip(a[1:], b[1:]))
+        elif a != b:
+            return False
+    return True
+
+def deshacer(trail, marca):
+    while len(trail) > marca:
+        trail.pop().ref = None
+
+def renombrar(t, m):
+    t = deref(t)
+    if isinstance(t, Var):
+        if t not in m:
+            m[t] = Var(t.nombre)
+        return m[t]
+    if isinstance(t, tuple):
+        return (t[0],) + tuple(renombrar(a, m) for a in t[1:])
+    return t
+
+OPS = {":-": (1200, "xfx"), ",": (1000, "xfy"),
+       "=": (700, "xfx"), "\\=": (700, "xfx"), "is": (700, "xfx"), "<": (700, "xfx"), ">": (700, "xfx"),
+       "=<": (700, "xfx"), ">=": (700, "xfx"), "=:=": (700, "xfx"), "=\\=": (700, "xfx"),
+       "+": (500, "yfx"), "-": (500, "yfx"), "*": (400, "yfx"), "//": (400, "yfx"), "mod": (400, "yfx")}
+TOKP = re.compile(r"\s*(%[^\n]*|\d+|[A-Z_][A-Za-z0-9_]*|[a-z][A-Za-z0-9_]*|:-|=:=|=\\=|\\=|=<|>=|//|[-+*=<>!()\[\],|.])")
+
+def leer(texto):
+    toks, pos = [], 0
+    while pos < len(texto):
+        m = TOKP.match(texto, pos)
+        if not m:
+            if texto[pos:].strip() == "":
+                break
+            raise SyntaxError(texto[pos:pos + 20])
+        pos = m.end()
+        if not m.group(1).startswith("%"):
+            toks.append(m.group(1))
+    i = 0
+    def termino(maxp, vs):                    # precedencia de operadores
+        nonlocal i
+        izq, prec_izq = primario(vs), 0
+        while i < len(toks) and toks[i] in OPS:
+            op = toks[i]; p, tipo = OPS[op]
+            if p > maxp or (tipo == "xfx" and prec_izq >= p) or (tipo == "yfx" and prec_izq > p):
+                break
+            i += 1
+            der = termino(p if tipo == "xfy" else p - 1, vs)
+            izq, prec_izq = (op, izq, der), p
+        return izq
+    def primario(vs):
+        nonlocal i
+        t = toks[i]; i += 1
+        if t == "(":
+            x = termino(1200, vs); i += 1; return x
+        if t == "[":
+            if toks[i] == "]":
+                i += 1; return "[]"
+            xs = [termino(999, vs)]
+            while toks[i] == ",":
+                i += 1; xs.append(termino(999, vs))
+            cola = "[]"
+            if toks[i] == "|":
+                i += 1; cola = termino(999, vs)
+            i += 1
+            return lista(xs, cola)
+        if t.isdigit():
+            return int(t)
+        if t[0].isupper() or t[0] == "_":
+            return Var("_") if t == "_" else vs.setdefault(t, Var(t))
+        if i < len(toks) and toks[i] == "(":
+            i += 1
+            args = [termino(999, vs)]
+            while toks[i] == ",":
+                i += 1; args.append(termino(999, vs))
+            i += 1
+            return (t,) + tuple(args)
+        return t
+    clausulas = []
+    while i < len(toks):
+        vs = {}
+        c = termino(1200, vs)
+        assert toks[i] == ".", f"esperaba un punto en {toks[i]}"
+        i += 1
+        clausulas.append((c, vs))
+    return clausulas
+
+def conjuncion(t):
+    t = deref(t)
+    return conjuncion(t[1]) + conjuncion(t[2]) if isinstance(t, tuple) and t[0] == "," else [t]
+
+class Programa:
+    def __init__(self, texto):
+        self.db = defaultdict(list)
+        for c, _ in leer(texto):
+            cab, cuerpo = (c[1], conjuncion(c[2])) if isinstance(c, tuple) and c[0] == ":-" else (c, [])
+            clave = (cab[0], len(cab) - 1) if isinstance(cab, tuple) else (cab, 0)
+            self.db[clave].append((cab, cuerpo))
+
+print(mostrar(leer("anc(X, Y) :- par(X, Z), anc(Z, Y).")[0][0]))
+print(mostrar(leer("q([1, 2|T], N - 1 * 2).")[0][0]))
+```
+
+The second part is the engine. Instead of Python recursion, which would limit derivation length to the interpreter's recursion limit (1000 frames by default), it uses an explicit stack of **choice points**, each storing the goal, remaining clauses to try and trail mark. Backtracking pops the last, undoes the trail to its mark and tries the next clause. Cut fits naturally: each clause-body goal carries as a **barrier** the stack height at call time, and executing `!` truncates the stack to that height.
+
+```python run title="Minimal Prolog (2): SLD resolution with backtracking and cut"
+class LimiteExcedido(Exception):
+    pass
+
+def evaluar(t):
+    t = deref(t)
+    if isinstance(t, int):
+        return t
+    if isinstance(t, tuple) and len(t) == 3 and t[0] in ARIT:
+        return ARIT[t[0]](evaluar(t[1]), evaluar(t[2]))   # dividir por cero lanza una excepción, como en Prolog
+    raise TypeError(f"no es aritmética: {mostrar(t)}")
+
+ARIT = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b,
+        "//": lambda a, b: a // b, "mod": lambda a, b: a % b}
+COMPARA = {"<": lambda a, b: a < b, ">": lambda a, b: a > b, "=<": lambda a, b: a <= b,
+           ">=": lambda a, b: a >= b, "=:=": lambda a, b: a == b, "=\\=": lambda a, b: a != b}
+
+def resolver(prog, consulta, max_pasos=200_000, max_prof=5_000, stats=None):
+    """Regla de cómputo de Prolog (el objetivo de más a la izquierda) y búsqueda en profundidad.
+    Generador: produce una vez por respuesta. Objetivos: lista enlazada ((término, barrera), resto, longitud)."""
+    trail, elecciones = [], []   # punto de elección: (objetivo, resto, cláusulas, siguiente, marca, barrera)
+    objetivos = None
+    for g in reversed(consulta):
+        objetivos = ((g, 0), objetivos, 1 + (objetivos[2] if objetivos else 0))
+    pasos = 0
+
+    def probar(objetivo, resto, clausulas, k, barrera):
+        while k < len(clausulas):
+            marca = len(trail)
+            cab, cuerpo = clausulas[k]
+            m = {}
+            if unificar(renombrar(cab, m), objetivo, trail):
+                if k + 1 < len(clausulas):           # quedan alternativas: punto de elección
+                    elecciones.append((objetivo, resto, clausulas, k + 1, marca, barrera))
+                nuevo = resto
+                for b in reversed(cuerpo):           # el cuerpo va delante del resto (pila de objetivos)
+                    nuevo = ((renombrar(b, m), barrera), nuevo, 1 + (nuevo[2] if nuevo else 0))
+                return nuevo, True
+            deshacer(trail, marca)
+            k += 1
+        return None, False
+
+    def retroceder():
+        while elecciones:
+            objetivo, resto, clausulas, k, marca, barrera = elecciones.pop()
+            deshacer(trail, marca)
+            nuevo, ok = probar(objetivo, resto, clausulas, k, barrera)
+            if ok:
+                return nuevo, True
+        return None, False
+
+    ok = True
+    while True:
+        if not ok:
+            objetivos, ok = retroceder()
+            if not ok:
+                return
+        if objetivos is None:                        # consulta vacía: una respuesta
+            yield True
+            ok = False                               # y se retrocede para buscar la siguiente
+            continue
+        pasos += 1
+        if stats is not None:
+            stats["pasos"] = pasos
+        if pasos > max_pasos:
+            raise LimiteExcedido(f"más de {max_pasos} pasos")
+        (g, corte), resto, _ = objetivos
+        g = deref(g)
+        nombre = g[0] if isinstance(g, tuple) else g
+        aridad = len(g) - 1 if isinstance(g, tuple) else 0
+        if g == "true":
+            objetivos = resto
+        elif g == "fail":
+            ok = False
+        elif g == "!":
+            del elecciones[corte:]                   # el corte: fuera los puntos de elección desde la llamada
+            objetivos = resto
+        elif nombre == "=" and aridad == 2:
+            marca = len(trail)
+            ok = unificar(g[1], g[2], trail)
+            if not ok:
+                deshacer(trail, marca)
+            objetivos = resto
+        elif nombre == "\\=" and aridad == 2:
+            marca = len(trail)
+            ok = not unificar(g[1], g[2], trail)
+            deshacer(trail, marca)
+            objetivos = resto
+        elif nombre == "is" and aridad == 2:
+            ok = unificar(g[1], evaluar(g[2]), trail)
+            objetivos = resto
+        elif nombre in COMPARA and aridad == 2:
+            ok = COMPARA[nombre](evaluar(g[1]), evaluar(g[2]))
+            objetivos = resto
+        elif nombre == "number" and aridad == 1:
+            ok = isinstance(deref(g[1]), int)
+            objetivos = resto
+        else:                                        # predicado del programa: un paso SLD
+            clausulas = prog.db.get((nombre, aridad), [])
+            objetivos, ok = probar(g, resto, clausulas, 0, len(elecciones))
+            if ok and objetivos is not None and objetivos[2] > max_prof:
+                raise LimiteExcedido(f"más de {max_prof} objetivos pendientes")
+
+def consultar(prog, texto, maximo=10, **kw):
+    [(q, vs)] = leer(texto if texto.strip().endswith(".") else texto + ".")
+    salida = []
+    for _ in resolver(prog, conjuncion(q), **kw):
+        salida.append({k: mostrar(v) for k, v in vs.items() if not k.startswith("_")})
+        if len(salida) >= maximo:
+            break
+    return salida
+
+print(consultar(Programa("p(1). p(2). q(2)."), "p(X), q(X)"))
+```
+
+Now the figure's programs and two classics. `append` shows **reversibility**: the same relation concatenates lists or splits them depending on which arguments are free. N queens uses `select/3` to generate and incremental diagonal checks to prune, the <Ref to="m10.backtracking-search">constraint satisfaction</Ref> lesson's backtracking pattern written in four clauses.
+
+```python run title="Minimal Prolog (3): append, left recursion, cuts and n queens"
+P = Programa("""
+append([], L, L).
+append([H|T], L, [H|R]) :- append(T, L, R).
+
+par(ana, bea).  par(bea, carlos).  par(carlos, dora).
+anc(X, Y) :- par(X, Y).
+anc(X, Y) :- par(X, Z), anc(Z, Y).
+anc_izq(X, Y) :- anc_izq(X, Z), par(Z, Y).
+anc_izq(X, Y) :- par(X, Y).
+
+max_verde(X, Y, X) :- X >= Y, !.
+max_verde(X, Y, Y) :- X < Y.
+max_rojo(X, Y, X) :- X >= Y, !.
+max_rojo(X, Y, Y).
+""")
+
+print("append(X, Y, [1, 2, 3]):")
+for r in consultar(P, "append(X, Y, [1, 2, 3])"):
+    print("  ", r)
+print("anc(ana, Q):", [r["Q"] for r in consultar(P, "anc(ana, Q)")])
+try:
+    consultar(P, "anc_izq(ana, Q)", max_pasos=20_000)
+except LimiteExcedido as e:
+    print("anc_izq(ana, Q):", e, "sin producir ninguna respuesta")
+print("max_verde(5, 2, M):", consultar(P, "max_verde(5, 2, M)"), "  max_rojo(5, 2, M):", consultar(P, "max_rojo(5, 2, M)"))
+print("max_verde(5, 2, 2):", bool(consultar(P, "max_verde(5, 2, 2)")), "  max_rojo(5, 2, 2):", bool(consultar(P, "max_rojo(5, 2, 2)")))
+
+REINAS = Programa("""
+queens(N, Qs) :- range(1, N, Ns), place(Ns, [], Qs).
+place([], Qs, Qs).
+place(Unplaced, Safe, Qs) :- select(Q, Unplaced, R), safe(Q, 1, Safe), place(R, [Q|Safe], Qs).
+safe(_, _, []).
+safe(Q, D, [Q1|Qs]) :- Q =\\= Q1 + D, Q =\\= Q1 - D, D1 is D + 1, safe(Q, D1, Qs).
+select(X, [X|T], T).
+select(X, [H|T], [H|R]) :- select(X, T, R).
+range(N, N, [N]) :- !.
+range(M, N, [M|Ns]) :- M < N, M1 is M + 1, range(M1, N, Ns).
+""")
+for n in (4, 6):
+    st = {}
+    sols = consultar(REINAS, f"queens({n}, Qs)", maximo=1000, stats=st)
+    print(f"{n} reinas: {len(sols)} soluciones, {st['pasos']} pasos; la primera: {sols[0]['Qs']}")
+st = {}
+print("8 reinas, primera solución:", consultar(REINAS, "queens(8, Qs)", maximo=1, stats=st)[0]["Qs"], f"({st['pasos']} pasos)")
+```
+
+Output confirms the tree. `append(X, Y, [1, 2, 3])` gives four partitions. `anc(ana, Q)` gives `bea`, `carlos` and `dora`; the left-recursive version accumulates over 5000 pending goals without one answer (the limit only makes the cell terminate). With red cut, `max_rojo(5, 2, 2)` succeeds and `max_verde(5, 2, 2)` does not. Six queens have 4 solutions, all found in 3662 resolution steps (counting built-ins such as `is`); the first 8-queens solution takes 4335 steps. Notice the cut in `range/3`: green with respect to answers, but without it, on requesting more answers Prolog would try the second clause with `M = N` and fail at `M < N` after a useless step.
+
+### Difference lists and a parser
+
+A **difference list** represents a sequence as a pair of lists `S0` and `S` where `S` is a suffix of `S0`: the sequence is what `S0` has before `S`. Predicate `expr(V, S0, S)` reads “between `S0` and `S` is an expression worth `V`”, and concatenating fragments costs nothing: one fragment's `S1` is the next one's `S0`. This is exactly what Prolog's DCG notation generates: it writes `expr(V) --> term(T), expr_rest(T, V).` and adds two hidden arguments when compiling.
+
+The natural subtraction grammar, `expr --> expr, [minus], term`, is left-recursive and, as seen, does not terminate. Standard rewriting uses an accumulator (`expr_rest`) that also gives correct associativity: $10 - 4 - 3 = 3$, not $9$.
+
+```python run title="An expression parser with difference lists"
+EXPR = Programa("""
+expr(V, S0, S) :- term(T, S0, S1), expr_rest(T, V, S1, S).
+expr_rest(Acc, V, [plus|S0], S) :- term(T, S0, S1), A1 is Acc + T, expr_rest(A1, V, S1, S).
+expr_rest(Acc, V, [minus|S0], S) :- term(T, S0, S1), A1 is Acc - T, expr_rest(A1, V, S1, S).
+expr_rest(V, V, S, S).
+term(V, S0, S) :- factor(F, S0, S1), term_rest(F, V, S1, S).
+term_rest(Acc, V, [times|S0], S) :- factor(F, S0, S1), A1 is Acc * F, term_rest(A1, V, S1, S).
+term_rest(V, V, S, S).
+factor(V, [N|S], S) :- number(N), V = N.
+factor(V, [lp|S0], S) :- expr(V, S0, [rp|S]).
+
+expr_izq(V, S0, S) :- expr_izq(A, S0, [minus|S1]), term(T, S1, S), V is A - T.
+expr_izq(V, S0, S) :- term(V, S0, S).
+""")
+for frase in ["[2, times, lp, 3, plus, 4, rp, minus, 5]", "[10, minus, 4, minus, 3]", "[2, plus, times, 3]"]:
+    r = consultar(EXPR, f"expr(V, {frase}, [])")
+    print(f"{frase:42s} ->", r[0]["V"] if r else "no es una expresión")
+# con S libre, la lista de diferencias devuelve qué prefijos de la entrada son expresiones
+print("prefijos de [1, plus, 2, times, 3]:", [(r["V"], r["S"]) for r in consultar(EXPR, "expr(V, [1, plus, 2, times, 3], S)")])
+try:
+    consultar(EXPR, "expr_izq(V, [10, minus, 4, minus, 3], [])", max_pasos=20_000)
+except LimiteExcedido as e:
+    print("versión recursiva por la izquierda:", e)
+```
+
+The parser evaluates $2 \cdot (3 + 4) - 5 = 9$ and $10 - 4 - 3 = 3$, and rejects `2 + * 3`. The query with free `S` shows the purpose of the difference: it returns the three prefixes that are expressions (`1 + 2 * 3` with value 7, `1 + 2` with value 3 and `1`), each with its unconsumed remainder. The left-recursive version again accumulates goals endlessly.
+
+## Negation as failure, closed world and Clark completion
+
+Definite clauses cannot say something is false: all of $B_P$ is always a model, so no negative literal follows from a definite program. But in a database, if the table has no flight from Madrid to Ulaanbaatar, the answer is confidently “no”. This convention has two formulations.
+
+<Definition title="Negation as failure">
+The **closed-world assumption** (Reiter, 1978) adds to $P$ literal $\neg A$ for each ground atom $A$ with $P \not\models A$. **Negation as failure** is its operational version: literal `not A` succeeds if the SLD tree of `A` is finite and has no successful branches (**finite failure**), and fails if `A` succeeds. Programs with `not` in bodies are **normal**, and SLD resolution extended with this rule is SLDNF. Together these form <Concept id="m10.negation-as-failure">negation as failure and the closed-world assumption</Concept>.
+</Definition>
+
+Two consequences are immediate. First, **nonmonotonicity**: with `vuela(X) :- ave(X), not pinguino(X)` and fact `ave(tux)` one derives `vuela(tux)`; adding `pinguino(tux)` removes that conclusion. In classical logic, adding premises never removes conclusions. Second, `not A` only makes sense with `A` ground: `not par(X, dora)` with free `X` asks whether *no* `X` exists, not which `X` fail the relation, and Prolog answers the first question. This is **floundering**, avoided by the **safety** condition your Datalog engine imposes: every variable in a negative literal must occur in a positive literal of the same body, binding it before negation.
+
+What does a normal program mean declaratively? Clark's first answer (1978): a program enumerates reasons something is true, and negation as failure assumes **there are no more reasons**. **Clark completion** $\operatorname{comp}(P)$ turns each predicate's implications into an equivalence. For a propositional program,
+
+$$
+p \leftarrow \text{cuerpo}_1, \quad \dots, \quad p \leftarrow \text{cuerpo}_r \qquad\leadsto\qquad p \leftrightarrow \text{cuerpo}_1 \vee \dots \vee \text{cuerpo}_r,
+$$
+
+with `not` read as $\neg$ and $p \leftrightarrow \bot$ if $p$ heads no rule; in first order, arguments are equated to fresh variables and body-local variables existentially quantified, and Clark's equality axioms (distinct terms differ) are added. Clark proved SLDNF **sound** with respect to $\operatorname{comp}(P)$: if `not A` succeeds, $\operatorname{comp}(P) \models \neg A$. Definite programs also have finite-failure completeness (Jaffar, Lassez and Lloyd, 1983): if $\operatorname{comp}(P) \models \neg A$, the SLD tree of $A$ with a fair computation rule is finite and unsuccessful.
+
+Completion has two defects addressed by the ASP section. It can be **inconsistent**: `p :- not p` gives $p \leftrightarrow \neg p$, which has no models. And it is **too permissive with positive cycles**: `p :- q. q :- p.` gives $p \leftrightarrow q$, $q \leftrightarrow p$, with two models, $\varnothing$ and $\{p, q\}$. The second says $p$ and $q$ are true because they justify one another, which no programmer intended; the least model $\varnothing$ is the correct reading.
+
+## Datalog: bottom-up evaluation, stratification and magic sets
+
+**Datalog** is logic programming without function symbols, with two database conventions: predicates are split into **extensional** (EDB, input tables appearing in no head) and **intensional** (IDB, rule-defined), and every rule is **safe**. It is always evaluated bottom-up, like $T_P$, but without applying the operator blindly.
+
+<Definition title="Seminaive evaluation">
+Let $R_k$ be the value of an IDB relation after iteration $k$ and $\Delta R_k = R_k \setminus R_{k-1}$ that iteration's new facts. For a rule whose body contains recursive IDB atoms $R^{(1)}, \dots, R^{(m)}$, **seminaive** evaluation at iteration $k + 1$ calculates only body instantiations using **at least one delta fact**:
+
+$$
+\bigcup_{i=1}^{m} \ \text{cuerpo}\big[R^{(1)}_k, \dots, R^{(i-1)}_k,\ \Delta R^{(i)}_k,\ R^{(i+1)}_{k-1}, \dots, R^{(m)}_{k-1}\big],
+$$
+
+and adds to $R$ what was absent. This bottom-up evaluation is <Concept id="m10.datalog-seminaive">Datalog with seminaive evaluation</Concept> (Bancilhon, 1986; Balbin and Ramamohanarao, 1987).
+</Definition>
+
+For `path`'s linear rule there is only one recursive atom and the formula is $\Delta\mathrm{path}_k \bowtie \mathrm{edge}$. For the nonlinear rule there are two: term $i = 1$ is $\Delta\mathrm{path}_k \bowtie \mathrm{path}_{k-1}$ and $i = 2$ is $\mathrm{path}_k \bowtie \Delta\mathrm{path}_k$, so each (delta, delta) pair is combined once, in the second. The opening cell uses the symmetric convention $\Delta \bowtie \mathrm{path} \,\cup\, (\mathrm{path} \setminus \Delta) \bowtie \Delta$, which also combines it once.
+
+<Theorem title="Seminaive computes the same as naive evaluation">
+For every Datalog program without negation, both evaluations produce the same sequence of interpretations $T_P \uparrow k$, and therefore the same fixed point in the same number of iterations.
+</Theorem>
+
+<Proof>
+By induction on $k$: suppose both evaluations coincide through iteration $k$, with $R_k = T_P \uparrow k$. Every fact seminaive adds at iteration $k+1$ is also added by naive evaluation, since it comes from a rule instance with body in $R_k$ (versions $\Delta R_k$ and $R_{k-1}$ are contained in $R_k$). Conversely, let $A \in T_P \uparrow (k+1) \setminus T_P \uparrow k$ be derived by an instance with body in $R_k$. If no recursive body atom were in $\Delta R_k$, all would be in $R_{k-1}$ (EDBs do not change) and $A$ would already be in $T_P \uparrow k$. Let $i$ be the **last** recursive position whose fact is in $\Delta R_k$. Positions before $i$ have facts in $R_k$, position $i$ in $\Delta R_k$ and later positions in $R_k \setminus \Delta R_k = R_{k-1}$: exactly the versions in term $i$, which produces $A$.
+</Proof>
+
+The savings are exactly what the figure measured: naive iteration $k + 1$ rediscovers all derivations from the preceding $k$. With linear rules, seminaive performs each derivation once.
+
+Each term is a sequence of **hash joins**. The engine evaluates the body left to right maintaining partial substitutions; for the next atom it builds a <Ref to="m08.hash-table-chaining">hash table</Ref> of the relation indexed by columns whose variables are already bound, and for each substitution traverses only its key's list. Choosing atom order and indexes is the query optimizer's job; the Doop paper devotes much of its optimization section to reordering variables and adding intermediate relations so seminaive deltas bind every indexed column of large relations.
+
+### Stratified negation
+
+With negation, $T_P$ stops being monotone: adding facts can make `not` false and remove consequences. Datalog's solution requires never negating something still being computed.
+
+<Definition title="Stratification">
+A normal program's **dependency graph** has one node per IDB predicate and edge $p \to q$ if $q$ appears in the body of a rule with head $p$, marked **negative** if under `not`. The program is **stratifiable** if no graph cycle contains a negative edge. A **stratification** assigns each predicate a stratum $s(p)$ with $s(p) \ge s(q)$ if $p \to q$ is positive and $s(p) > s(q)$ if negative; evaluating strata in increasing order, each to its fixed point, is <Concept id="m10.stratified-negation">stratified negation</Concept>.
+</Definition>
+
+Stratification is calculated from the graph's <Ref to="m08.strongly-connected-components">strongly connected components</Ref>: the program is stratifiable if and only if no negative edge connects two predicates in the same component, and a <Ref to="m08.topological-sort">topological order</Ref> of the component graph gives a valid evaluation order. Within a stratum all negations refer to lower, already complete strata, and evaluation is monotone again. Apt, Blair and Walker (1988) proved the result independent of the chosen stratification and a minimal model of the program; Przymusinski (1988) characterized it as its **perfect model**.
+
+What if it is not stratifiable? The classic example is games: `win(X) :- move(X, Y), not win(Y)` (“I win from X if I can move to a losing position for the opponent”). `win` depends negatively on itself. Evaluating rule by rule from facts derived so far would make the result order-dependent, as the second part of the cell below shows.
+
+### Magic sets on one page
+
+Bottom-up evaluation computes all $M_P$ even when the query is `path(0, Y)`. **Magic sets** (Bancilhon, Maier, Sagiv and Ullman, 1986; Beeri and Ramakrishnan, 1991) rewrite the program so bottom-up evaluation touches only what top-down evaluation would. For the right-recursive rule and a query with first argument bound, add predicate `m_path` collecting values with which `path` would be called, and filter each rule with it:
+
+```text
+m_path(0).                                        % la consulta: path se llama con X = 0
+m_path(Y) :- m_path(X), edge(X, Y).               % la regla recursiva llama a path con Y
+path(X, Y) :- m_path(X), edge(X, Y).
+path(X, Z) :- m_path(X), edge(X, Y), path(Y, Z).
+```
+
+The rewritten program has the same answers to the query and generally a much smaller least model. This is the information Prolog propagates with calls, calculated with bottom-up evaluation's efficiency and termination; the previous section's tabling arrives from the other side.
+
+### A seminaive Datalog engine
+
+The engine has three parts: a rule parser checking safety, stratification using Tarjan's algorithm, and seminaive evaluation by strata with hash joins. Each tuple matching a partial substitution from the body's second literal onward counts as a join, the same count as the first cell for transitive closure.
+
+```python run title="A seminaive Datalog engine with stratified negation"
+import re
+from collections import defaultdict
+
+TOK = re.compile(r"\s*(:-|not\b|[A-Za-z_][A-Za-z0-9_]*|\d+|[(),.])")
+
+def _tokens(txt):
+    txt = re.sub(r"%[^\n]*", "", txt)
+    pos, out = 0, []
+    while pos < len(txt):
+        m = TOK.match(txt, pos)
+        if not m:
+            if txt[pos:].strip() == "":
+                break
+            raise SyntaxError(f"no entiendo: {txt[pos:pos + 20]!r}")
+        out.append(m.group(1))
+        pos = m.end()
+    return out
+
+def es_var(t):
+    return isinstance(t, str) and (t[0].isupper() or t[0] == "_")
+
+def parse(txt):
+    """Lista de reglas (cabeza, cuerpo); cuerpo = [(positivo, (pred, args))]."""
+    tk, i, reglas = _tokens(txt), 0, []
+    def atomo():
+        nonlocal i
+        pred = tk[i]; i += 1
+        args = []
+        if i < len(tk) and tk[i] == "(":
+            i += 1
+            while tk[i] != ")":
+                a = tk[i]; i += 1
+                args.append(int(a) if a.isdigit() else a)
+                if tk[i] == ",":
+                    i += 1
+            i += 1
+        return (pred, tuple(args))
+    while i < len(tk):
+        cab = atomo()
+        cuerpo = []
+        if tk[i] == ":-":
+            i += 1
+            while True:
+                pos = True
+                if tk[i] == "not":
+                    pos = False; i += 1
+                cuerpo.append((pos, atomo()))
+                if tk[i] == ",":
+                    i += 1; continue
+                break
+        assert tk[i] == ".", f"falta el punto tras {cab}"
+        i += 1
+        # seguridad: las variables de la cabeza y de los literales negativos, ligadas por uno positivo
+        ligadas = {a for p, (_, args) in cuerpo if p for a in args if es_var(a)}
+        libres = {a for a in cab[1] if es_var(a)} | {a for p, (_, args) in cuerpo if not p for a in args if es_var(a)}
+        if libres - ligadas:
+            raise ValueError(f"regla insegura {cab}: variables {sorted(libres - ligadas)} sin ligar")
+        reglas.append((cab, cuerpo))
+    return reglas
+
+def estratos(reglas):
+    """Componentes fuertemente conexas (Tarjan) del grafo de dependencias, dependencias primero."""
+    preds = {c[0] for c, _ in reglas}
+    aristas = defaultdict(set)
+    for (cp, _), cuerpo in reglas:
+        for pos, (q, _) in cuerpo:
+            if q in preds:
+                aristas[cp].add((q, pos))
+    indice, bajo, pila, en_pila, comps, cont = {}, {}, [], set(), [], [0]
+    def tarjan(v):
+        indice[v] = bajo[v] = cont[0]; cont[0] += 1
+        pila.append(v); en_pila.add(v)
+        for w, _ in aristas[v]:
+            if w not in indice:
+                tarjan(w); bajo[v] = min(bajo[v], bajo[w])
+            elif w in en_pila:
+                bajo[v] = min(bajo[v], indice[w])
+        if bajo[v] == indice[v]:
+            comp = set()
+            while True:
+                w = pila.pop(); en_pila.discard(w); comp.add(w)
+                if w == v:
+                    break
+            comps.append(comp)
+    for p in sorted(preds):
+        if p not in indice:
+            tarjan(p)
+    for comp in comps:                      # Tarjan emite las componentes en orden topológico inverso
+        for p in comp:
+            for q, pos in aristas[p]:
+                if not pos and q in comp:
+                    raise ValueError(f"no estratificable: {p} depende negativamente de {q} dentro de un ciclo {sorted(comp)}")
+    return comps
+
+class Motor:
+    def __init__(self, reglas, edb):
+        self.reglas = reglas
+        self.rel = defaultdict(set, {k: set(v) for k, v in edb.items()})
+        self.joins = 0                      # tuplas que encajan en un join (literal k > 0)
+        self.iteraciones = []               # hechos nuevos por iteración, estrato tras estrato
+
+    def _cuerpo(self, cuerpo, fuentes):
+        sustituciones = [{}]
+        for k, (pos, (pred, args)) in enumerate(cuerpo):
+            if not pos:                     # negación: su estrato ya está completo
+                rel = self.rel[pred]
+                sustituciones = [s for s in sustituciones if tuple(s.get(a, a) for a in args) not in rel]
+                continue
+            if not sustituciones:
+                return []
+            ligadas = [j for j, a in enumerate(args) if not es_var(a) or a in sustituciones[0]]
+            idx = defaultdict(list)         # join hash: índice por las columnas ya ligadas
+            for t in fuentes[k]:
+                idx[tuple(t[j] for j in ligadas)].append(t)
+            nuevas = []
+            for s in sustituciones:
+                for t in idx.get(tuple(s.get(args[j], args[j]) for j in ligadas), ()):
+                    s2, ok = dict(s), True
+                    for a, v in zip(args, t):
+                        if es_var(a) and s2.setdefault(a, v) != v:
+                            ok = False; break
+                    if ok:
+                        if k > 0:
+                            self.joins += 1
+                        nuevas.append(s2)
+            sustituciones = nuevas
+        return sustituciones
+
+    def _disparar(self, regla, fuentes):
+        (hp, hargs), cuerpo = regla
+        return {tuple(s.get(a, a) for a in hargs) for s in self._cuerpo(cuerpo, fuentes)}
+
+    def ejecutar(self, seminaive=True):
+        for comp in estratos(self.reglas):
+            reglas = [r for r in self.reglas if r[0][0] in comp]
+            delta = defaultdict(set)        # primera iteración del estrato: relaciones completas
+            for r in reglas:
+                delta[r[0][0]] |= self._disparar(r, [self.rel[a[0]] for _, a in r[1]]) - self.rel[r[0][0]]
+            for p, d in delta.items():
+                self.rel[p] |= d
+            self.iteraciones.append(sum(map(len, delta.values())))
+            while any(delta.values()):
+                nuevo = defaultdict(set)
+                for r in reglas:
+                    if not seminaive:
+                        nuevo[r[0][0]] |= self._disparar(r, [self.rel[a[0]] for _, a in r[1]])
+                        continue
+                    rec = [k for k, (pos, a) in enumerate(r[1]) if pos and a[0] in comp]
+                    for k in rec:           # un literal recursivo desde el delta; el resto, completos
+                        fuentes = [delta[a[0]] if j == k else self.rel[a[0]] for j, (_, a) in enumerate(r[1])]
+                        nuevo[r[0][0]] |= self._disparar(r, fuentes)
+                delta = defaultdict(set, {p: s - self.rel[p] for p, s in nuevo.items()})
+                for p, d in delta.items():
+                    self.rel[p] |= d
+                if any(delta.values()):
+                    self.iteraciones.append(sum(map(len, delta.values())))
+        return self.rel
+
+E = {(0, 1), (1, 2), (2, 3), (3, 0), (3, 4), (4, 5), (5, 6), (6, 7)}     # el grafo con ciclo de la figura
+TC = parse("""
+path(X, Y) :- edge(X, Y).
+path(X, Z) :- path(X, Y), edge(Y, Z).
+""")
+for modo in (False, True):
+    m = Motor(TC, {"edge": E})
+    m.ejecutar(seminaive=modo)
+    print("seminaive" if modo else "ingenua  ", "|path| =", len(m.rel["path"]), " joins =", m.joins, " nuevos por iteración:", m.iteraciones)
+```
+
+The general engine reproduces the first cell's cyclic-graph numbers (38 facts; 184 naive joins and 35 seminaive). For simplicity it uses full version $R_k$ in all non-delta positions instead of $R_{k-1}$ on the right: with nonlinear rules it counts (delta, delta) pairs twice, without affecting the result because relations are sets.
+
+```python run title="Stratification and magic sets with the engine"
+import random, time
+
+# 0) Negación estratificada sobre un predicado IDB: alcanzable se calcula entero antes de negarlo.
+ALC = parse("""
+alcanzable(X) :- origen(X).
+alcanzable(Y) :- alcanzable(X), arista(X, Y).
+aislado(X) :- nodo(X), not alcanzable(X).
+""")
+print("estratos, en orden de evaluación:", [sorted(c) for c in estratos(ALC)])
+m = Motor(ALC, {"origen": {("a",)}, "arista": {("a", "b"), ("b", "c"), ("d", "e")},
+                "nodo": {(x,) for x in "abcde"}})
+print("aislados:", sorted(x for (x,) in m.ejecutar()["aislado"]))
+
+# 1) Un programa no estratificable: el motor lo rechaza.
+JUEGO = parse("win(X) :- move(X, Y), not win(Y).")
+try:
+    estratos(JUEGO)
+except ValueError as e:
+    print("rechazado:", e)
+
+# ¿Qué pasaría si lo evaluáramos igualmente, nodo a nodo y en algún orden?
+def evaluar_en_orden(moves, orden):
+    win = set()
+    for x in orden:                         # cada nodo, una vez, mirando lo derivado hasta ahora
+        if any(y not in win for (a, y) in moves if a == x):
+            win.add(x)
+    return win
+MOVES = {("a", "b"), ("b", "a"), ("b", "c")}
+print("orden a, b, c:", sorted(evaluar_en_orden(MOVES, "abc")))
+print("orden b, a, c:", sorted(evaluar_en_orden(MOVES, "bac")))
+
+# 2) Magic sets: la consulta path(0, Y) en un grafo con una componente pequeña y otra grande.
+rnd = random.Random(7)
+edges = {(i, i + 1) for i in range(0, 9)}                         # componente de la consulta: 0..9
+grandes = list(range(100, 260))
+edges |= {(rnd.choice(grandes), rnd.choice(grandes)) for _ in range(320)}
+TC_R = parse("""
+path(X, Y) :- edge(X, Y).
+path(X, Z) :- edge(X, Y), path(Y, Z).
+""")
+MAGIA = parse("""
+m_path(Y) :- m_path(X), edge(X, Y).
+path(X, Y) :- m_path(X), edge(X, Y).
+path(X, Z) :- m_path(X), edge(X, Y), path(Y, Z).
+""")
+for nombre, prog, edb in [("completo", TC_R, {"edge": edges}),
+                          ("magic sets", MAGIA, {"edge": edges, "m_path": {(0,)}})]:
+    t0 = time.perf_counter()
+    m = Motor(prog, edb)
+    rel = m.ejecutar()
+    resp = sorted(y for (x, y) in rel["path"] if x == 0)
+    print(f"{nombre:10s}: |path| = {len(rel['path']):6d}  joins = {m.joins:7d}  respuestas a path(0, Y): {len(resp)}"
+          f"  ({time.perf_counter() - t0:.2f} s)")
+```
+
+In the first program, Tarjan returns the `alcanzable` component first and `aislado` second, so `alcanzable` is complete when `not` is evaluated, and isolated nodes are `d` and `e`, unreachable from `a`. The engine rejects the game, because `win` depends negatively on itself within its component. Correctly: evaluation in order a, b, c says `a` and `b` win; order b, a, c gives only `b`. The latter is correct (from `c` there are no moves, so whoever is at `c` loses; from `b` one can move to `c`, so `b` wins; from `a` one can only move to `b`, winning for the opponent). ASP gives order-independent semantics obtaining it. Magic sets answer `path(0, Y)` with the same 9 answers deriving 45 `path` facts and making 144 joins, versus 16,813 facts and 33,523 joins for complete evaluation, which computes the large component's closure even though the query never reaches it.
+
+## Datalog for program analysis
+
+Static analysis reasons about all executions of a program at once. Almost all classic analyses are fundamentally relation closures: which definitions reach a use, which objects a variable may point to, which inputs reach which calls. Datalog expresses them directly. The pattern is always the same: an **extractor** traverses code and dumps facts (assignments, calls, fields) into EDB relations; rules define the analysis; seminaive evaluation computes it; and queries over IDB relations are findings.
+
+### Andersen's points-to analysis
+
+Andersen's analysis (1994) calculates, for each variable, the set of memory **allocation sites** (`new`) it may point to, ignoring statement order (flow-insensitive) and where each function was called from (context-insensitive). Four statement types suffice for the core of an object language:
+
+| Statement | EDB fact | Rule |
+|---|---|---|
+| `v = new C()` at site `o` | `alloc(v, o)` | `pt(V, O) :- alloc(V, O).` |
+| `v = w` | `assign(v, w)` | `pt(V, O) :- assign(V, W), pt(W, O).` |
+| `v.f = w` | `store(v, f, w)` | `hpt(O, F, P) :- store(V, F, W), pt(V, O), pt(W, P).` |
+| `v = w.f` | `load(v, w, f)` | `pt(V, P) :- load(V, W, F), pt(W, O), hpt(O, F, P).` |
+
+`pt` (points-to) says which objects a variable points to, and `hpt` which objects field `f` of an object points to. The two are mutually recursive, making Datalog natural: writing the same analysis by hand with worklists requires manually managing what to reprocess when a set grows, exactly what seminaive does. The first two rules in the Doop paper are literally the table's first two rows, with `VarPointsTo` instead of `pt`.
+
+```python run title="Andersen points-to with the engine"
+# 1: a = new Conexion()      (objeto o1)
+# 2: b = new Consulta()      (objeto o2)
+# 3: c = a
+# 4: c.q = b                 (escritura de campo)
+# 5: d = a.q                 (lectura de campo)
+# 6: e = new Consulta()      (objeto o3)
+# 7: if (...) c = e
+# 8: f = c.q
+EDB_PT = {
+    "alloc":  {("a", "o1"), ("b", "o2"), ("e", "o3")},
+    "assign": {("c", "a"), ("c", "e")},            # assign(Destino, Origen)
+    "store":  {("c", "q", "b")},                   # store(Base, Campo, Origen):  Base.Campo = Origen
+    "load":   {("d", "a", "q"), ("f", "c", "q")},  # load(Destino, Base, Campo):  Destino = Base.Campo
+}
+ANDERSEN = parse("""
+pt(V, O)     :- alloc(V, O).
+pt(V, O)     :- assign(V, W), pt(W, O).
+hpt(O, F, P) :- store(V, F, W), pt(V, O), pt(W, P).
+pt(V, P)     :- load(V, W, F), pt(W, O), hpt(O, F, P).
+""")
+m = Motor(ANDERSEN, EDB_PT)
+rel = m.ejecutar()
+pts = defaultdict(set)
+for v, o in rel["pt"]:
+    pts[v].add(o)
+for v in sorted(pts):
+    print(f"pt({v}) = {sorted(pts[v])}")
+print("campos del montón:", sorted(rel["hpt"]))
+print("iteraciones con hechos nuevos:", len(m.iteraciones), "  joins:", m.joins)
+```
+
+The result has flow insensitivity's benefit and drawback. Benefit: `pt(d) = [o2]`, because the analysis discovers `c` and `a` are **aliases** (both point to `o1`) and the write through `c` on line 4 is visible to the read through `a` on line 5. Drawback: `hpt` contains `(o3, q, o2)` because the analysis believes `c` may already point to `o3` on line 4, although `c = e` occurs only on line 7. This is imprecision, not unsoundness: the analysis overapproximates (everything that may happen is in the result, plus some that cannot). Doop's flow- or context-sensitive analyses refine exactly this by adding arguments to relations: call context or receiver object, represented in the paper with its variable-tuple extension.
+
+### Taint: from inputs to queries
+
+**Taint analysis** finds injections: client-controlled data (a **source**, such as an HTTP parameter) reaches a dangerous operation (a **sink**, such as the string passed to `db.execute`) without cleaning. In between may be **sanitizers**, functions making data safe **for a specific sink class**: `escape_html` neutralizes HTML but not SQL quotes, and `int()` leaves something that cannot contain code in either. With a data-flow graph `flow(V, W)` (“V's value reaches W”), the analysis fits in three rules:
+
+```text
+taint(S, S, K) :- source(S), kind(K).
+taint(S, W, K) :- taint(S, V, K), flow(V, W), not sanitizes(W, K).
+alert(S, T, K) :- taint(S, T, K), sink(T, K).
+```
+
+`taint(S, W, K)` says node `W` carries data from source `S` not cleaned for class `K`. Negation is stratified (`sanitizes` is EDB), and storing the source in the fact permits reporting the full path. The figure's graph is a toy web application with three handlers; the next cell evaluates it with the engine.
+
+<Figure title="Taint with rules" interactive caption="The data-flow graph of a web application with three handlers. Bars beneath each box show whether the value is tainted for SQL (orange) or HTML (magenta); alerted sinks are red. Replay iterations to watch taint propagate. Click an intermediate node to change what it sanitizes and a sink to configure it: why does the comment sanitizer not prevent its query alert? What happens if you escape HTML in term?">
+  <TaintDatalog client:visible locale="en" />
+</Figure>
+
+```python run title="Taint analysis with the engine"
+# buscar:    q = req.args["q"]; term = q.strip()
+#            sql1 = "... LIKE '" + term + "'" + cfg ; db.execute(sql1)      html1 = "<h1>" + term ; render(html1)
+# perfil:    uid = req.args["id"]; n = int(uid); sql2 = "... id=" + str(n); db.execute(sql2)
+# comentar:  txt = req.form["texto"]; c2 = escape_html(txt); sql3 = "INSERT ... '" + c2 + "'"
+#            db.execute(sql3); render(c2)
+EDB_TAINT = {
+    "source": {("q",), ("uid",), ("txt",)},
+    "kind": {("sql",), ("html",)},
+    "flow": {("q", "term"), ("term", "sql1"), ("cfg", "sql1"), ("sql1", "exec1"),
+             ("term", "html1"), ("html1", "render1"),
+             ("uid", "n"), ("n", "sql2"), ("sql2", "exec2"),
+             ("txt", "c2"), ("c2", "sql3"), ("sql3", "exec3"), ("c2", "render3")},
+    "sink": {("exec1", "sql"), ("exec2", "sql"), ("exec3", "sql"),
+             ("render1", "html"), ("render3", "html")},
+    "sanitizes": {("n", "sql"), ("n", "html"), ("c2", "html")},   # int() limpia para los dos; escape_html, solo HTML
+}
+TAINT = parse("""
+taint(S, S, K) :- source(S), kind(K).
+taint(S, W, K) :- taint(S, V, K), flow(V, W), not sanitizes(W, K).
+alert(S, T, K) :- taint(S, T, K), sink(T, K).
+""")
+
+def hallazgos(edb):
+    m = Motor(TAINT, edb)
+    rel = m.ejecutar()
+    return sorted(rel["alert"]), len(rel["taint"]), m.iteraciones
+
+alertas, n_taint, its = hallazgos(EDB_TAINT)
+print("hechos taint:", n_taint, "  nuevos por iteración (taint, y al final alert):", its)
+for a in alertas:
+    print("  ALERTA", a)
+
+arreglo = {k: set(v) for k, v in EDB_TAINT.items()}
+arreglo["sink"].discard(("exec3", "sql"))       # consulta parametrizada: el texto ya no es código SQL
+print("\ncon la consulta de comentar parametrizada:", hallazgos(arreglo)[0])
+
+mal = {k: set(v) for k, v in EDB_TAINT.items()}
+mal["sanitizes"].add(("term", "html"))          # escapar HTML en term no arregla la inyección SQL
+print("escapando HTML en term:                  ", hallazgos(mal)[0])
+```
+
+There are 20 `taint` facts in 4 iterations with new facts (6 from sources, one per source and class, then 3, 6 and 5) and three alerts. Two are expected in `buscar`: parameter `q` reaches both query and HTML uncleaned. The third is instructive: in `comentar`, `escape_html` cleans text for the HTML sink, but not SQL, and the analysis detects this because sanitizers carry their class. Modeling the sanitizer without a class, merely “clean”, would remove that injection from the report: a false negative. `perfil` has no alert because `int()` cuts both paths, and `settings.TABLA`, which also reaches `sql1`, is not a source. The correct fix for `comentar` is a **parameterized query**, not another sanitizer: data travels as a parameter and is never interpreted as SQL, so `exec3` stops being a sink. Escaping HTML in `term`, by contrast, only removes `buscar`'s HTML alert and leaves SQL.
+
+### CodeQL, Doop and Soufflé
+
+Real systems use the same pattern at scale. In **CodeQL**, an extractor builds a relational database with the program's syntax tree, control flow and data flow; queries use QL, a logic language with classes and methods compiled to Datalog (Avgustinov and colleagues, 2016), and data-flow libraries offer the taint pattern with sources, sinks and sanitizers (barriers in recent terminology) defined by the query author as predicates. **Doop** expresses complete Java pointer analysis, including call-graph construction mutually recursive with points-to, in under 2500 lines of Datalog (about 180 rules); its advantage over Paddle comes not from a different algorithm (both compute exactly the same relation) but explicit indexed relations instead of BDDs, and rule optimization around seminaive deltas. **Soufflé** takes the idea further: it specializes the seminaive evaluator for each program and generates parallel C++, and is used in Java security analysis at Oracle Labs.
+
+Datalog does not solve analysis design: memory abstraction, degree of context sensitivity, or library and reflection models. But it separates that declarative design from efficient execution by the engine.
+
+## Answer Set Programming
+
+Return to the unstratifiable game. The question is which atom sets reasonably represent “what the program says” when cycles contain negation. Gelfond and Lifschitz answer with a consistency test: guess a set $M$; use it to decide every `not`; if what is then derived is exactly $M$, the assumption supports itself.
+
+<Definition title="Stable model (Gelfond and Lifschitz, 1988)">
+Let $P$ be a ground normal program (without variables or already instantiated) and $M$ a set of atoms. The **reduct** $P^M$ is obtained from $P$:
+
+1. deleting every rule with a literal `not b` such that $b \in M$, and
+2. deleting negative literals from the remaining rules.
+
+$P^M$ is a definite program with least model $M_{P^M}$. $M$ is a **stable model** (or *answer set*) of $P$ if $M = M_{P^M}$. An **integrity constraint** `:- cuerpo.` eliminates stable models where the body is true. The programming paradigm describing problems so their solutions are stable models is <Concept id="m10.answer-set-programming">Answer Set Programming and its stable-model semantics</Concept>.
+</Definition>
+
+The three negation-section examples become:
+
+- `p :- not q. q :- not p.` has **two** stable models. With $M = \{p\}$, the second rule is deleted (it has `not p` and $p \in M$), the first becomes `p.` and the least model is $\{p\}$. Symmetrically, $\{q\}$. But $\{p, q\}$ deletes both rules and its reduct derives $\varnothing$, and $\varnothing$ retains both as facts and derives $\{p, q\}$.
+- `p :- not p.` has **none**: with $M = \varnothing$ the reduct is `p.`, deriving $\{p\}$; with $M = \{p\}$ the rule is deleted and $\varnothing$ derived.
+- `p :- q. q :- p.` has **one**, $\varnothing$: the reduct is the program itself and its least model is empty, so $\{p, q\}$ is not stable even though it models the completion. Stable models require every atom to have a justification not depending on itself.
+
+<Figure title="Is it a stable model?" interactive caption="Edit the program or choose an example and click atoms to form candidate $M$. The interface strikes through rules deleted by the reduct, removes not from the rest, calculates the reduct's least model by forward chaining and compares it to $M$. The readings distinguish three notions: classical model, Clark-completion model and stable model. Find all stable models of each example: some programs have zero, one or several. In the positive loop, which candidate models the completion without being stable?">
+  <StableModelChecker client:visible locale="en" />
+</Figure>
+
+Four properties organize the picture; the first two can be proved in three lines.
+
+<Theorem title="Properties of stable models">
+Let $P$ be a ground normal program.
+
+1. Every stable model of $P$ models $P$ (read classically, with `not` as $\neg$) and is minimal among them (Gelfond and Lifschitz, 1988).
+2. Every stable model is **supported**: it models $\operatorname{comp}(P)$.
+3. If $P$ is stratified, it has exactly one stable model, its perfect model (Gelfond and Lifschitz, 1988).
+4. If $P$ is **tight** (its positive dependency graph between atoms has no cycles), its stable models are exactly the models of $\operatorname{comp}(P)$ (Fages, 1994).
+</Theorem>
+
+<Proof>
+We prove it is a model and part 2. Let $M = M_{P^M}$. If a rule of $P$ has a body true in $M$, no `not b` has $b \in M$, so the rule is in $P^M$ with its positive literals in $M = M_{P^M}$; since $M_{P^M}$ models $P^M$, the head is in $M$. Thus $M$ is a model. For support, if $a \in M = M_{P^M}$, fixed-point semantics derives $a$ at some application of $T_{P^M}$ with a rule of $P^M$ whose positive body is in $M$; the original rule was not deleted, so its `not b` have $b \notin M$ and its full body is true in $M$. That is completion condition $a \leftrightarrow \bigvee \text{cuerpos}$.
+</Proof>
+
+Part 3 says ASP **extends** Datalog with stratified negation: on programs Datalog accepts, it gives the same answer. The earlier game, rejected by Datalog, has one stable model $\{\mathrm{win}(b)\}$, the correct answer; the cell checks it. Part 4 explains the difference between completion and stable models: it appears only with positive cycles such as `p :- q. q :- p.`, so clingo needs more than completion.
+
+The price is complexity: deciding whether a ground normal program has any stable model is NP-complete (Marek and Truszczyński, 1991), and disjunctions in heads raise it to $\Sigma_2^P$ (Eiter and Gottlob, 1995). ASP is therefore a language for search problems, reflected in its programming style.
+
+### Generate, define, test
+
+Writing two rules `p :- not q. q :- not p.` for every possible choice would be tedious. ASP languages have syntactic sugar:
+
+- **Choice rules.** `{ a; b; c }.` allows any subset of `{a, b, c}` to be true; `1 { color(X, C) : col(C) } 1 :- node(X).` requires exactly one color per node. They translate to normal rules with auxiliary atoms.
+- **Integrity constraints.** `:- cuerpo.` equals `f :- cuerpo, not f.` with fresh `f`: the only way to avoid `f`'s paradox is for the body to be false.
+- **Aggregates and optimization.** `#count`, `#sum` in bodies and constraints, and `#minimize { coste, X : ... }` to retain optimal stable models.
+
+With these, an ASP program almost always follows the **generate, define, test** pattern described by Lifschitz (2002) for planning: one part generates candidates with choice rules, one defines auxiliary concepts with normal rules (including recursion: reachability, closures, induction over time), and one checks integrity constraints. Definition distinguishes ASP from SAT and CP-SAT: defining “X is reachable from Y” in SAT requires manually encoding transitive closure with auxiliary order variables; in ASP it is the two `path` rules, and stable-model semantics prevents unjustified reachability.
+
+Before clingo, the core from scratch: reduct, least model, brute-force stable-model enumeration and, for comparison, completion-model enumeration.
+
+```python run title="Stable models from scratch"
+import itertools, re
+
+ATOMO = r"[a-z]\w*(?:\([^()]*\))?"
+
+def leer_asp(texto):
+    """Programa normal cerrado: reglas «h :- b1, not b2.», hechos «h.» y restricciones «:- b1, not b2.»
+    Cada regla es (cabeza o None, positivos, negativos)."""
+    reglas = []
+    for r in re.split(r"\.(?=\s|$)", re.sub(r"%[^\n]*", "", texto)):
+        r = r.strip()
+        if not r:
+            continue
+        cab, _, cuerpo = r.partition(":-")
+        pos, neg = set(), set()
+        for lit in re.findall(r"(not\s+)?(" + ATOMO + ")", cuerpo):
+            (neg if lit[0] else pos).add(lit[1])
+        reglas.append((cab.strip() or None, frozenset(pos), frozenset(neg)))
+    return reglas
+
+def atomos(P):
+    return sorted({a for h, p, n in P for a in ([h] if h else []) + list(p) + list(n)})
+
+def reducto(P, M):
+    """Gelfond-Lifschitz: borra las reglas con algún «not b» y b en M; quita los «not» del resto."""
+    return [(h, p) for h, p, n in P if not (n & M)]
+
+def modelo_minimo(definido):
+    """Encadenamiento hacia delante; None si el cuerpo de una restricción se hace verdadero."""
+    M, cambio = set(), True
+    while cambio:
+        cambio = False
+        for h, p in definido:
+            if p <= M:
+                if h is None:
+                    return None
+                if h not in M:
+                    M.add(h); cambio = True
+    return M
+
+def es_estable(P, M):
+    return modelo_minimo(reducto(P, M)) == set(M)
+
+def modelos_estables(P):
+    A = atomos(P)
+    return [set(c) for k in range(len(A) + 1) for c in itertools.combinations(A, k) if es_estable(P, set(c))]
+
+def modelos_completado(P):
+    """Modelos soportados: M satisface las reglas y cada átomo de M tiene una regla con el cuerpo verdadero."""
+    A, sal = atomos(P), []
+    for k in range(len(A) + 1):
+        for c in itertools.combinations(A, k):
+            M = set(c)
+            cierto = lambda p, n: p <= M and not (n & M)
+            if all(not cierto(p, n) or (h is not None and h in M) for h, p, n in P) and \
+               all(any(h == a and cierto(p, n) for h, p, n in P) for a in M):
+                sal.append(M)
+    return sal
+
+EJEMPLOS = {
+    "p :- not q.  q :- not p.": "p :- not q.\nq :- not p.",
+    "p :- not p.": "p :- not p.",
+    "p :- q.  q :- p.": "p :- q.\nq :- p.",
+    "p :- not q. q :- not p. :- p.": "p :- not q.\nq :- not p.\n:- p.",
+    "juego a<->b, b->c": "win(a) :- not win(b).\nwin(b) :- not win(a).\nwin(b) :- not win(c).",
+}
+for nombre, txt in EJEMPLOS.items():
+    P = leer_asp(txt)
+    print(f"{nombre:32s} estables: {[sorted(m) for m in modelos_estables(P)]}   completado: {[sorted(m) for m in modelos_completado(P)]}")
+
+# Tres colores para un triángulo: generar con bucles pares de negación, comprobar con restricciones
+tri = []
+for v in "xyz":
+    for c in "rgb":
+        otros = [o for o in "rgb" if o != c]
+        tri.append(f"{c}({v}) :- not {otros[0]}({v}), not {otros[1]}({v}).")
+for (u, v) in [("x", "y"), ("y", "z"), ("x", "z")]:
+    for c in "rgb":
+        tri.append(f":- {c}({u}), {c}({v}).")
+P = leer_asp("\n".join(tri))
+est = modelos_estables(P)
+print(f"\ntriángulo: {len(atomos(P))} átomos, {len(P)} reglas, {len(est)} modelos estables; uno: {sorted(est[0])}")
+```
+
+Stable models match hand calculations, and the only difference from completion is where Fages' theorem predicts: the positive loop `p :- q. q :- p.` is not tight, and completion also admits $\{p, q\}$. The game has the unique stable model $\{\mathrm{win}(b)\}$. The triangle has 6 stable models, the $3! = 6$ proper colorings: three-negation loops per vertex generate exactly one color per vertex (with two atoms false, the third is forced; with one true, the other two lose their rule), and nine constraints reject colorings with a monochromatic edge. Enumerating $2^9 = 512$ candidates is possible here; with a hundred vertices it would not be, which is what clingo is for.
+
+## How clingo solves
+
+clingo (Potassco, University of Potsdam) is two chained programs (Gebser, Kaminski, Kaufmann and Schaub, 2012).
+
+**Grounding.** gringo substitutes constants for variables and produces a ground program. It does not generate every possible instance, $\abs{\text{constantes}}^{\text{variables}}$ per rule, only those whose positive body can become true: it computes an overapproximation of derivable atoms bottom-up with seminaive evaluation and uses their values to instantiate. This is your Datalog engine treating negation conservatively. Ground-program size is ASP's typical bottleneck: a rule with four variables over a thousand constants can yield $10^{12}$ instances, and reformulating to reduce variables per rule is the most profitable optimization.
+
+**Solving.** clasp (Gebser, Kaufmann, Neumann and Schaub, 2007) is a CDCL solver like the <Ref to="m10.conflict-analysis-1uip">CDCL lesson</Ref>, operating on **nogoods** (literal sets that cannot all be true together) rather than clauses. Initial nogoods encode Clark completion of the ground program, with an auxiliary atom per rule body, so unit propagation propagates both “the body is true, so is the head” and “the atom is true, so is some supporting body”. By Fages' theorem that suffices for tight programs. Positive cycles require excluding **unfounded sets**: a set $U$ of atoms is unfounded with respect to an assignment if none has a rule supporting it from outside $U$. Lin and Zhao (2004) proved $M$ stable if and only if it models the completion and **loop formulas** of every loop; for `p :- q. q :- p.`, loop $\{p, q\}$'s formula is $p \vee q \rightarrow \bot$ because no rule supplies external support, eliminating $\{p, q\}$. As there can be exponentially many loops, clasp does not add them in advance: it detects unfounded sets during propagation and learns their nogoods on the fly, along with conflict nogoods from 1-UIP analysis. Optimization with `#minimize` uses branch and bound (each model adds a constraint improving its cost) or unsatisfiable-core-guided strategies.
+
+### ASP with clingo
+
+The three models follow generate, define, test. The first colors the Petersen graph, which needs three colors, and counts all colorings; the second solves a Sudoku and asks for up to two solutions to check uniqueness.
+
+```python run runtime=local title="Coloring and Sudoku with clingo"
+import clingo
+
+def resolver_asp(programa, modelos=0, opciones=()):
+    """Devuelve (modelos como listas de símbolos, estadísticas, coste del último modelo)."""
+    ctl = clingo.Control([str(modelos), *opciones])
+    ctl.add("base", [], programa)
+    ctl.ground([("base", [])])
+    sal, coste = [], None
+    with ctl.solve(yield_=True) as h:
+        for m in h:
+            sal.append(sorted(str(s) for s in m.symbols(shown=True)))
+            coste = m.cost
+    st = ctl.statistics
+    resumen = {k: int(st["solving"]["solvers"][k]) for k in ("choices", "conflicts")}
+    resumen["átomos"] = int(st["problem"]["lp"]["atoms"])
+    resumen["reglas"] = int(st["problem"]["lp"]["rules"])
+    return sal, resumen, coste
+
+# 1) Coloreado del grafo de Petersen
+PETERSEN = [(i, (i + 1) % 5) for i in range(5)] + [(i, i + 5) for i in range(5)] + \
+           [(5 + i, 5 + (i + 2) % 5) for i in range(5)]
+COLOR = "\n".join(f"edge({u},{v})." for u, v in PETERSEN) + """
+node(X) :- edge(X, _).  node(Y) :- edge(_, Y).        % definir
+col(r; g; b).
+1 { color(X, C) : col(C) } 1 :- node(X).              % generar: un color por vértice
+:- edge(X, Y), color(X, C), color(Y, C).               % comprobar: extremos de color distinto
+#show color/2.
+"""
+mods, st, _ = resolver_asp(COLOR)
+print(f"Petersen, 3 colores: {len(mods)} coloraciones   {st}")
+mods2, st2, _ = resolver_asp(COLOR.replace("col(r; g; b).", "col(r; g)."))
+print(f"Petersen, 2 colores: {len(mods2)} coloraciones   {st2}")
+
+# 2) Sudoku
+PISTAS = ["53..7....", "6..195...", ".98....6.", "8...6...3", "4..8.3..1",
+          "7...2...6", ".6....28.", "...419..5", "....8..79"]
+SUDOKU = "\n".join(f"pista({f},{c},{int(ch)})." for f, fila in enumerate(PISTAS, 1)
+                   for c, ch in enumerate(fila, 1) if ch != ".") + """
+n(1..9).
+1 { v(F, C, N) : n(N) } 1 :- n(F), n(C).                          % generar
+v(F, C, N) :- pista(F, C, N).
+bloque(F, C, ((F - 1) / 3) * 3 + (C - 1) / 3) :- n(F), n(C).      % definir
+:- v(F, C1, N), v(F, C2, N), C1 < C2.                             % comprobar: filas
+:- v(F1, C, N), v(F2, C, N), F1 < F2.                             % columnas
+:- v(F1, C1, N), v(F2, C2, N), bloque(F1, C1, B), bloque(F2, C2, B), (F1, C1) < (F2, C2).
+#show v/3.
+"""
+mods, st, _ = resolver_asp(SUDOKU, modelos=2)
+rejilla = {}
+for s in mods[0]:
+    f, c, n = map(int, s[2:-1].split(","))
+    rejilla[f, c] = n
+print(f"\nsudoku: {len(mods)} solución(es) de las 2 pedidas   {st}")
+for f in range(1, 10):
+    print("  " + " ".join(str(rejilla[f, c]) for c in range(1, 10)))
+```
+
+The Petersen graph has 120 proper three-colorings, matching its chromatic polynomial evaluated at 3, and none with two because it contains cycles of length 5. The Sudoku has a unique solution, and statistics show 0 decisions and 0 conflicts: propagation of the ground program's nogoods (1173 atoms, 4737 rules) suffices, as constraint propagation solved easy Sudokus in the CSP lesson.
+
+The third model is a deployment problem with security constraints: assign nine services to six servers across two zones, putting internet-exposed services in the DMZ, sensitive-data services outside it, service pairs that cannot share a machine (separation of duties and blast radius), and each server's CPU capacity, minimizing the cost of servers used. Then the same model in CP-SAT.
+
+```python run runtime=local title="Services and servers: clingo with #minimize versus CP-SAT"
+import clingo, time
+from ortools.sat.python import cp_model
+
+# Servicios: (nombre, CPU, expuesto a internet, maneja datos sensibles)
+SERVICIOS = [("web", 4, True, False), ("api", 3, True, False), ("auth", 2, False, True),
+             ("pagos", 3, False, True), ("bd", 5, False, True), ("cola", 2, False, False),
+             ("informes", 3, False, True), ("cache", 2, False, False), ("logs", 2, False, False)]
+# Servidores: (nombre, capacidad de CPU, zona, coste)
+SERVIDORES = [("s1", 8, "dmz", 3), ("s2", 8, "dmz", 3), ("s3", 10, "interna", 4),
+              ("s4", 10, "interna", 4), ("s5", 6, "interna", 2), ("s6", 12, "interna", 5)]
+SEPARAR = [("auth", "pagos"), ("bd", "web"), ("bd", "api"), ("pagos", "informes")]
+
+hechos = "\n".join(
+    [f"servicio({s}, {c})." for s, c, _, _ in SERVICIOS]
+    + [f"expuesto({s})." for s, _, e, _ in SERVICIOS if e]
+    + [f"sensible({s})." for s, _, _, d in SERVICIOS if d]
+    + [f"servidor({m}, {cap}, {z}, {coste})." for m, cap, z, coste in SERVIDORES]
+    + [f"separar({a}, {b})." for a, b in SEPARAR])
+REGLAS = """
+1 { en(S, M) : servidor(M, _, _, _) } 1 :- servicio(S, _).        % generar
+usado(M) :- en(_, M).                                               % definir
+:- expuesto(S), en(S, M), servidor(M, _, Z, _), Z != dmz.           % comprobar: lo expuesto, en la DMZ
+:- sensible(S), en(S, M), servidor(M, _, dmz, _).                   % lo sensible, nunca en la DMZ
+:- separar(A, B), en(A, M), en(B, M).                               % separación
+:- servidor(M, Cap, _, _), #sum { C, S : en(S, M), servicio(S, C) } > Cap.   % capacidad
+#minimize { Coste, M : usado(M), servidor(M, _, _, Coste) }.        % optimizar
+#show en/2.
+"""
+t0 = time.perf_counter()
+ctl = clingo.Control(["0", "--opt-mode=opt"])
+ctl.add("base", [], hechos + REGLAS)
+ctl.ground([("base", [])])
+mejor, costes = None, []
+with ctl.solve(yield_=True) as h:
+    for m in h:
+        mejor = sorted(str(s) for s in m.symbols(shown=True))
+        costes.append(m.cost[0])
+t_asp = time.perf_counter() - t0
+print("clingo: costes de los modelos encontrados, en orden:", costes)
+print("  óptimo demostrado:", int(ctl.statistics["summary"]["exhausted"]) == 1,
+      "  asignación:", ", ".join(s[3:-1] for s in mejor))
+
+# El mismo modelo en CP-SAT: una variable booleana x[s, m] por cada átomo en(S, M)
+t0 = time.perf_counter()
+mod = cp_model.CpModel()
+x = {(s, m): mod.NewBoolVar(f"{s}@{m}") for s, *_ in SERVICIOS for m, *_ in SERVIDORES}
+u = {m: mod.NewBoolVar(f"usado_{m}") for m, *_ in SERVIDORES}
+for s, c, exp, sens in SERVICIOS:
+    mod.AddExactlyOne(x[s, m] for m, *_ in SERVIDORES)
+    for m, cap, z, _ in SERVIDORES:
+        if (exp and z != "dmz") or (sens and z == "dmz"):
+            mod.Add(x[s, m] == 0)
+for m, cap, z, coste in SERVIDORES:
+    mod.Add(sum(c * x[s, m] for s, c, *_ in SERVICIOS) <= cap * u[m])
+    for a, b in SEPARAR:
+        mod.AddBoolOr([x[a, m].Not(), x[b, m].Not()])
+mod.Minimize(sum(coste * u[m] for m, _, _, coste in SERVIDORES))
+solver = cp_model.CpSolver()
+solver.parameters.num_workers = 1
+estado = solver.Solve(mod)
+t_cp = time.perf_counter() - t0
+asig = sorted(f"{s},{m}" for (s, m), v in x.items() if solver.Value(v))
+print("CP-SAT:", solver.StatusName(estado), " coste:", int(solver.ObjectiveValue()), "  asignación:", ", ".join(asig))
+print(f"tiempo de pared (orientativo, varía con la máquina): clingo {t_asp * 1000:.0f} ms, CP-SAT {t_cp * 1000:.0f} ms")
+```
+
+clingo finds models of cost 13, 12 and 11 and proves 11 optimal; CP-SAT reaches the same optimum with another assignment (several cost 11). Check manually: internal services total 19 CPU units, so inside needs two servers totaling at least 19, and the cheapest pair is s3 and s4 (cost 8; s5 and s6 total only 18); outside, `web` and `api` fit on one DMZ server (cost 3). The models are almost line-by-line translations, and both answer in milliseconds at this size. Differences appear as size grows. CP-SAT natively reasons with integers, linear sums and linear relaxation, favoring arithmetic-dominated problems (capacity, time, cost). ASP's strength is definition: recursion, defaults and negation as failure with precise semantics, which require manual encoding in CP-SAT; its weakness is grounding, which can explode on large numeric domains.
+
+## Common mistakes
+
+<Warning title="Writing left recursion in Prolog">
+`anc(X, Y) :- anc(X, Z), par(Z, Y).` is logically impeccable and has the same least model as the right-recursive version, but Prolog always selects the leftmost atom and enters an infinite branch: if the recursive rule comes first it gives no answers; if after the base case, it gives answers but does not terminate. Rewrite using right recursion or accumulators, or use tabling (`:- table anc/2.` in SWI-Prolog and XSB). The same applies to DCG grammars with rules such as `expr --> expr, [minus], term`.
+</Warning>
+
+<Warning title="Using cut so the program loses its declarative reading">
+A red cut makes a clause correct only if earlier clauses were tried and failed in a particular way. `max(X, Y, Y).` as the second clause “trusts” the first clause's cut to protect it, and `max(5, 2, 2)` succeeds because the first head does not even unify. If a cut is needed for efficiency, make it green: each clause must be true read alone. If a conditional is needed, `( Cond -> Then ; Else )` makes explicit what the cut hides.
+</Warning>
+
+<Warning title="Using unstratified negation in Datalog">
+With `win(X) :- move(X, Y), not win(Y)`, an evaluation deciding `not` on the fly depends on rule firing order, as the game cell shows. Datalog engines (Soufflé, Doop's, CodeQL's) reject these programs at compilation. If the problem truly needs them, the suitable semantics is stable models (ASP) or well-founded semantics, not a particular evaluation order.
+</Warning>
+
+<Warning title="Confusing Datalog and Prolog's closed world with description logics' open world">
+In Datalog and Prolog, what is not derived is false: without fact `sanitizes(term, sql)`, `term` is not clean. In <Ref to="m10.description-logics">description logics</Ref> and OWL, what is not derived is **unknown**: not knowing a service is encrypted does not imply it is not. Translating an ontology to rules or querying a knowledge graph under closed-world assumptions changes answers, and in security that change is dangerous when absence of a fact is read as “no risk”.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="tp-punto-fijo" title="T_P and the least model" difficulty={3} statement="For every definite program $P$, operator $T_P$ is monotone on lattice $(2^{B_P}, \subseteq)$ and its least fixed point is the least Herbrand model: $\operatorname{lfp}(T_P) = T_P\uparrow\omega = M_P$." setup="Recall: $T_P(I)$ contains heads of ground instances of clauses of $P$ whose body is in $I$, and $M_P$ is the intersection of all Herbrand models of $P$." steps={[
+  { prompt: String.raw`Why is $T_P$ monotone?`, options: [String.raw`If $I \subseteq J$ and instance $A \leftarrow B_1, \dots, B_n$ has $\{B_i\} \subseteq I$, then $\{B_i\} \subseteq J$ too, so $A \in T_P(J)$: $T_P(I) \subseteq T_P(J)$.`, String.raw`Because $T_P(I) \supseteq I$ for every $I$: applying $T_P$ only adds atoms.`, String.raw`Because $B_P$ is finite and every increasing sequence stabilizes.`], answer: 0, optionNotes: [String.raw`Correct. This is the only property used: bodies are conjunctions of positive atoms, and a condition holding in $I$ holds in every superset.`, String.raw`False: with $P = \{p.,\ q \leftarrow r.\}$ and $I = \{r\}$, $T_P(I) = \{p, q\} \not\supseteq I$. $T_P$ is not inflationary; sequence $T_P\uparrow k$ increases by monotonicity, not this.`, String.raw`With function symbols $B_P$ is infinite, and monotonicity has nothing to do with finiteness: it is a property of every pair $I \subseteq J$.`] },
+  { prompt: String.raw`How are models of $P$ related to $T_P$?`, options: [String.raw`$I$ models $P$ if and only if $T_P(I) \subseteq I$: both conditions say every head of an instance with body in $I$ is in $I$.`, String.raw`$I$ models $P$ if and only if $T_P(I) = I$.`, String.raw`$I$ models $P$ if and only if $I \subseteq T_P(I)$.`], answer: 0, optionNotes: [String.raw`Correct: models are pre-fixed points. By Knaster–Tarski, a monotone operator's least fixed point is the intersection of its pre-fixed points, namely $M_P$.`, String.raw`Too strong: with $P = \{p.,\ q \leftarrow r.\}$, $B_P = \{p, q, r\}$ is a model, but $T_P(B_P) = \{p, q\} \neq B_P$. Fixed points are supported models.`, String.raw`The condition is reversed. $I = \varnothing$ always satisfies $\varnothing \subseteq T_P(\varnothing)$ and is not a model of $P = \{p.\}$.`] },
+  { prompt: String.raw`Let $I_\omega = T_P\uparrow\omega = \bigcup_k T_P\uparrow k$. Why is $T_P(I_\omega) = I_\omega$?`, options: [String.raw`If $A \in T_P(I_\omega)$, its body is finite and each $B_i$ lies in some $T_P\uparrow k_i$; since the sequence increases, all lie in $T_P\uparrow k$ with $k = \max k_i$, so $A \in T_P\uparrow(k+1) \subseteq I_\omega$. The other inclusion follows by monotonicity.`, String.raw`Because increasing sequence $T_P\uparrow k$ has a last element.`, String.raw`Because $T_P$ commutes with intersections.`], answer: 0, optionNotes: [String.raw`Correct: this is continuity of $T_P$, which depends on finite bodies. For $\supseteq$: $T_P\uparrow(k+1) = T_P(T_P\uparrow k) \subseteq T_P(I_\omega)$ for every $k$.`, String.raw`Only if $B_P$ is finite (Datalog). With function symbols, for example $\mathrm{nat}(0)$ and $\mathrm{nat}(s(X)) \leftarrow \mathrm{nat}(X)$, the sequence grows forever and reaches the fixed point only at the limit.`, String.raw`What is needed is good behavior on unions of increasing chains (continuity), not intersections. In fact $T_P\downarrow\omega$ need not be a fixed point.`] },
+  { prompt: String.raw`How do you conclude $I_\omega = M_P$?`, options: [String.raw`$I_\omega$ is a fixed point and therefore a model, so $M_P \subseteq I_\omega$. And if $J$ is a model, induction gives $T_P\uparrow k \subseteq J$ (from $T_P\uparrow k \subseteq J$ follows $T_P\uparrow(k+1) \subseteq T_P(J) \subseteq J$), so $I_\omega \subseteq J$ for every model and $I_\omega \subseteq M_P$.`, String.raw`$I_\omega$ is a fixed point and so is $M_P$, and a monotone operator has a unique fixed point.`, String.raw`$I_\omega$ contains every fact of $P$, and $M_P$ consists of the facts of $P$.`], answer: 0, optionNotes: [String.raw`Correct. Both inclusions yield $I_\omega = M_P$, and since every fixed point is a model, $I_\omega$ is contained in all of them: it is least.`, String.raw`A monotone operator can have many fixed points: with $P = \{p \leftarrow p\}$, both $\varnothing$ and $\{p\}$ are fixed points. The theorem identifies the least.`, String.raw`$M_P$ contains everything derivable, not just facts: with $\mathrm{path}$ it contains paths of any length.`] }
+]} conclusion="Therefore $T_P$ is monotone and $\operatorname{lfp}(T_P) = T_P\uparrow\omega = M_P$: the declarative meaning of a definite program (what is true in all its models) coincides with what forward chaining computes from empty." />
+
+<NumericExercise id="cadena-lineal" title="T_P applications with the linear rule" difficulty={2} question="The graph is a chain of 64 nodes, $0 \to 1 \to \dots \to 63$. With program $\mathrm{path}(X, Y) \leftarrow \mathrm{edge}(X, Y)$ and $\mathrm{path}(X, Z) \leftarrow \mathrm{path}(X, Y), \mathrm{edge}(Y, Z)$, naive evaluation applies $T_P$ from $\mathrm{path} = \varnothing$. How many applications of $T_P$ produce at least one new fact?" answer={63} hints={["After the first application path contains paths of length 1. What about after the k-th?", "What is the chain's longest path?"]} solution="By induction, after application $k$ path contains exactly paths of lengths $1$ through $k$: the linear rule extends each known path by one edge. The longest path, from 0 to 63, has 63 edges, so application 63 is the last productive one and 64 only confirms the fixed point. Finally there are $64 \cdot 63 / 2 = 2016$ path facts." commonMistakes={{ "64": "That count includes the last application, which produces nothing and only confirms the fixed point.", "62": "The first application is already productive: it derives the 63 length-1 paths with the base rule.", "2016": "That is the number of path facts at the fixed point, not applications." }} />
+
+<NumericExercise id="cadena-no-lineal" title="T_P applications with the nonlinear rule" difficulty={2} question="The same 64-node chain, but with nonlinear recursive rule $\mathrm{path}(X, Z) \leftarrow \mathrm{path}(X, Y), \mathrm{path}(Y, Z)$. How many applications of $T_P$ produce at least one new fact?" answer={7} hints={["The rule concatenates two known paths. If maximum length after application k is L, what is it after k + 1?", String.raw`You need the smallest $k$ with $2^{k-1} \ge 63$.`]} solution="After the first application the maximum length is 1, and each application concatenates two known paths, so after application $k$ all paths up to length $2^{k-1}$ (and none longer) are present. We need $2^{k-1} \ge 63$, i.e. $k = 7$ ($2^6 = 64$). Application 8 confirms the fixed point. Each application costs more: naive evaluation makes 90,210 joins total versus 83,328 for the linear rule, and seminaive 41,664 versus 1953." commonMistakes={{ "6": String.raw`After 6 applications maximum length is $2^5 = 32 < 63$: the first application only gives length 1, not 2.`, "8": "That count includes the final application, which produces no new facts.", "63": "That is the linear-rule count; the nonlinear rule doubles length at each application.", "32": String.raw`That is not the number of applications but maximum length after 6, $2^5$.` }} />
+
+<NumericExercise id="joins-seminaive" title="Seminaive joins" difficulty={3} question="In the same 64-node chain with linear rule $\mathrm{path}(X,Y), \mathrm{edge}(Y,Z)$, seminaive evaluation combines only the path delta with edge on each application. Counting one join per matching tuple pair (and none for the base rule), how many joins are made total, including the final application producing nothing?" answer={1953} hints={["Each path fact appears in the delta exactly once.", "How many edges match a path(X, Y) fact? It depends on whether any edge leaves Y."]} solution="Each of the 2016 path facts enters the delta exactly once and then matches edges leaving its endpoint $Y$: one if $Y \le 62$ and none if $Y = 63$. There are $Y$ paths ending at $Y$ (one per smaller origin), so the total is $\sum_{Y=1}^{62} Y = 62 \cdot 63 / 2 = 1953 = 2016 - 63$. With the linear rule seminaive performs each derivation once; naive evaluation repeats all prior joins on each application, reaching 83,328." commonMistakes={{ "2016": "The 63 paths ending at node 63 match no edge: none leaves it.", "83328": "That is the naive evaluation total, which recombines all path on each application.", "3906": String.raw`You forgot to divide by 2: $1 + 2 + \dots + 62 = 62 \cdot 63 / 2$.` }} />
+
+<Quiz id="estratificable" title="Is it stratifiable?" difficulty={2} question="Consider the program: `alcanzable(X) :- origen(X).` / `alcanzable(Y) :- alcanzable(X), arista(X, Y).` / `aislado(X) :- nodo(X), not alcanzable(X).` / `riesgo(X) :- aislado(X), not parcheado(X).` / `parcheado(X) :- actualizado(X), not riesgo(X).`, where `origen`, `arista`, `nodo` and `actualizado` are EDB. What is the correct diagnosis?" options={["It is stratifiable: alcanzable in stratum 0, aislado in 1, and riesgo and parcheado in 2.", "It is not stratifiable: riesgo and parcheado form a cycle with negative edges.", "It is not stratifiable because alcanzable is recursive and aislado negates it.", "It is stratifiable because all negations occur at the end of the body."]} answer={1} optionNotes={["Riesgo and parcheado share a strongly connected component (each depends on the other), and both edges between them are negative, so neither can have a strictly higher stratum than the other.", "Correct. The graph has edges riesgo → parcheado and parcheado → riesgo, both negative: a cycle with negation. alcanzable and aislado are perfectly stratifiable (alcanzable in one stratum, aislado above it).", "The recursion of alcanzable is positive and aislado is not in its cycle: aislado → alcanzable is negative but there is no return path. Put aislado in a higher stratum.", "Literal position in the body does not matter for stratification (only safety and join efficiency). Dependency graph cycles matter."]} explanation="The test is structural: calculate strongly connected components of the predicate dependency graph and check no negative edge connects predicates in the same component. This pattern (two concepts defined by mutually negating each other) is precisely what stable-model semantics turns into a choice." />
+
+<Quiz id="modelos-estables-pq" title="Stable models of two small programs" difficulty={2} question="What are the stable models of $P_1$: `p :- not q.` `q :- not p.` and $P_2$: `p :- not p.`?" options={[String.raw`$P_1$: $\{p\}$ and $\{q\}$; $P_2$: none.`, String.raw`$P_1$: $\{p\}$, $\{q\}$ and $\{p, q\}$; $P_2$: none.`, String.raw`$P_1$: $\{p\}$ and $\{q\}$; $P_2$: $\{p\}$.`, String.raw`$P_1$: $\varnothing$; $P_2$: $\varnothing$.`]} answer={0} optionNotes={[String.raw`Correct. With $M = \{p\}$ the reduct of $P_1$ is $\{p.\}$ (the $q$ rule is deleted because it contains not p), with least model $\{p\}$. In $P_2$, $M = \varnothing$ leaves fact p, deriving $\{p\} \neq \varnothing$, and $M = \{p\}$ deletes the rule and derives $\varnothing \neq \{p\}$.`, String.raw`$\{p, q\}$ is a classical model of $P_1$, but its reduct deletes both rules and has least model $\varnothing$: $p$ and $q$ would lack justification. Stable models are minimal, and $\{p, q\}$ is not.`, String.raw`$\{p\}$ satisfies the rule of $P_2$ classically, but its reduct with respect to $\{p\}$ deletes the only rule, so $p$ is not derived: $p$ is assumed without reason. It is a classical model, not stable.`, String.raw`With $M = \varnothing$, the nots hold and the reduct of $P_1$ derives $\{p, q\}$; that of $P_2$ derives $\{p\}$. Empty is stable for neither.`]} explanation="An even negation loop is a choice (generating two worlds); an odd loop with no exit is a contradiction (none). ASP integrity constraints use the latter: `:- c.` is equivalent to `f :- c, not f.`." />
+
+<Quiz id="completado-bucle" title="Completion, stable models and clingo" difficulty={3} question="For program `p :- q.` `q :- p.` `r :- not p.`, what is true?" options={[String.raw`Completion has two models, $\{r\}$ and $\{p, q\}$, and the only stable model is $\{r\}$; clasp discards $\{p, q\}$ because $\{p, q\}$ is an unfounded set.`, String.raw`Completion and stable models coincide: $\{r\}$ and $\{p, q\}$, because the program has no negation in cycles.`, String.raw`It has no stable models because $r$ depends negatively on $p$.`, String.raw`The only stable model is $\{p, q, r\}$, the greatest completion model.`]} answer={0} optionNotes={[String.raw`Correct. Completion $p \leftrightarrow q$, $q \leftrightarrow p$, $r \leftrightarrow \neg p$ has models $\{r\}$ and $\{p, q\}$. With $M = \{p, q\}$ the reduct deletes the $r$ rule and derives $\varnothing$: it is not stable. The program is not tight (there is a positive cycle $p \to q \to p$), so Fages does not apply.`, String.raw`Fages' theorem requires no **positive** cycles, and here $p$ and $q$ support each other. The absence of negation in the cycle is what makes $\{p, q\}$ unfounded.`, String.raw`It is stratifiable ($p$ and $q$ in stratum 0, $r$ in 1), and every stratified program has exactly one stable model.`, String.raw`It does not even model completion: $r \leftrightarrow \neg p$ with $p$ true requires $r$ false. Stable models are minimal, not maximal.`]} explanation="Lin and Zhao's loop formulas complete the completion: for loop $\{p, q\}$, with no external support, the formula is $p \vee q \to \bot$. clasp detects these unfounded sets during propagation and learns the corresponding nogood." />
+
+<Quiz id="prolog-orden" title="What does Prolog do?" difficulty={2} question="With facts `par(ana, bea). par(bea, carlos).` and rules, in this order, `anc(X, Y) :- par(X, Y).` and `anc(X, Y) :- anc(X, Z), par(Z, Y).`, you request every answer to `anc(ana, Q)`. What happens?" options={["Prolog gives Q = bea and Q = carlos and terminates.", "Prolog gives Q = bea and Q = carlos and does not terminate when searching for a third answer.", "Prolog gives no answer: it enters an infinite loop first.", "Prolog gives Q = bea, then loops without giving Q = carlos."]} answer={1} optionNotes={["Both answers are correct and Prolog finds them, but the second clause repeatedly calls anc(ana, Z) with a fresh variable: the SLD tree has an infinite branch to the right of the answers.", "Correct. The first clause gives bea; the second calls anc(ana, Z), whose first clause gives Z = bea, then par(bea, Y) gives carlos. Requesting more, Prolog returns to that inner call's second clause, repeating the pattern one level deeper indefinitely.", "That would happen if the recursive rule were first: the infinite branch would be left of every answer. Here the base case is first.", "The second answer appears on the first pass through the recursive rule before recursion becomes infinite: the inner anc(ana, Z) call tries the base case first."]} explanation="SLD completeness guarantees answers are in the tree, not that depth-first search terminates. With left recursion the tree always has an infinite branch; clause order only decides whether answers are before or after it." />
+
+<Quiz id="taint-clase" title="Class-specific sanitizers" difficulty={2} question="In the lesson's taint analysis, replace the rule with `taint(S, W, K) :- taint(S, V, K), flow(V, W), not limpio(W).`, with `limpio(n)` and `limpio(c2)` (a classless sanitizer). What changes in the findings?" options={["The SQL alert for comentar disappears: a false negative, because escape_html does not protect the query.", "Nothing changes: escape_html cleans c2 in both cases.", "A new alert appears in perfil because int() no longer has a class.", "All alerts disappear because negation is no longer stratified."]} answer={0} optionNotes={["Correct. With limpio(c2), taint from txt stops at c2 for all classes, and the INSERT query receiving text escaped only for HTML disappears. This is exactly the injection the analysis should find.", "In the original rule, sanitizes(c2, html) only blocks class html; sql taint continues to exec3. Removing the class changes that.", "int() still blocks everything at n: with limpio(n), taint never passes n for any class, as before. perfil still has no alerts.", "limpio is EDB, so negation remains stratified. The two buscar alerts remain."]} explanation="A sanitizer only makes sense relative to a sink type. CodeQL and serious taint analyzers model barriers by configuration (vulnerability class), and a modeling error here has no visible error: it produces silence." />
+
+<CodeExercise id="seminaive-path" title="Seminaive transitive closure" difficulty={3} prompt="Implement `seminaive_path(edges)` for program `path(X, Y) :- edge(X, Y).` and `path(X, Z) :- path(X, Y), edge(Y, Z).` Return `(path, joins)`: the fixed-point set of pairs and number of joins, counting one for each matching pair (delta fact, edge) on variable `Y`, including the last iteration that produces nothing. Use a hash index of edges by origin. Tests compare naive evaluation (`ingenua_path`, already written) on random graphs and require exactly one join per path fact whose endpoint has outgoing edges." starter={`from collections import defaultdict
+
+def ingenua_path(edges):
+    """Evaluación ingenua (referencia). Devuelve (path, joins)."""
+    path, joins = set(), 0
+    while True:
+        nuevo = set(edges)
+        for (x, y) in path:
+            for (a, z) in edges:
+                if a == y:
+                    joins += 1
+                    nuevo.add((x, z))
+        if nuevo == path:
+            return path, joins
+        path = nuevo
+
+def seminaive_path(edges):
+    """Devuelve (path, joins) combinando en cada iteración solo el delta con edge."""
+    edges = set(edges)
+    path = set(edges)
+    delta = set(edges)
+    joins = 0
+    # tu código: índice de las aristas por su origen y bucle mientras el delta no esté vacío
+    return path, joins`} tests={`import random
+from collections import Counter
+
+def test_cadena():
+    "Cadena de 10 nodos: 45 caminos y 36 joins"
+    E = {(i, i + 1) for i in range(9)}
+    p, j = seminaive_path(E)
+    assert p == {(a, b) for a in range(10) for b in range(a + 1, 10)}, "el punto fijo no es la clausura transitiva"
+    assert j == 36, f"esperaba 36 joins (un join por cada camino que no acaba en el nodo 9), obtuve {j}"
+
+def test_ciclo():
+    "Grafo con ciclo: termina y coincide con la ingenua"
+    E = {(0, 1), (1, 2), (2, 3), (3, 0), (3, 4), (4, 5), (5, 6), (6, 7)}
+    p, j = seminaive_path(E)
+    q, jn = ingenua_path(E)
+    assert p == q, "no coincide con la evaluación ingenua"
+    assert j == 35, f"esperaba 35 joins en el grafo con ciclo, obtuve {j}"
+    assert j < jn
+
+def test_aleatorios():
+    "Coincide con la ingenua y hace un join por hecho y arista de salida en 30 grafos"
+    rnd = random.Random(3)
+    for _ in range(30):
+        n = rnd.randint(2, 12)
+        E = {(rnd.randrange(n), rnd.randrange(n)) for _ in range(rnd.randint(1, 2 * n))}
+        p, j = seminaive_path(E)
+        q, _ = ingenua_path(E)
+        assert p == q, f"no coincide con la ingenua en {sorted(E)}"
+        grado = Counter(a for a, _ in E)
+        assert j == sum(grado[y] for (_, y) in p), f"joins = {j}; esperaba {sum(grado[y] for (_, y) in p)} en {sorted(E)}"
+`} solution={`from collections import defaultdict
+
+def ingenua_path(edges):
+    path, joins = set(), 0
+    while True:
+        nuevo = set(edges)
+        for (x, y) in path:
+            for (a, z) in edges:
+                if a == y:
+                    joins += 1
+                    nuevo.add((x, z))
+        if nuevo == path:
+            return path, joins
+        path = nuevo
+
+def seminaive_path(edges):
+    edges = set(edges)
+    sal = defaultdict(list)
+    for (y, z) in edges:
+        sal[y].append(z)
+    path = set(edges)
+    delta = set(edges)
+    joins = 0
+    while delta:
+        candidatos = set()
+        for (x, y) in delta:
+            for z in sal[y]:
+                joins += 1
+                candidatos.add((x, z))
+        delta = candidatos - path
+        path |= delta
+    return path, joins`} hints={["Build `sal[y]` once with destinations of edges leaving y.", "At each iteration traverse only the delta; candidates already in path do not enter the next delta.", "Every path fact enters the delta exactly once, so joins are the sum of endpoint outdegrees."]} />
+
+## Summary
+
+<KeyIdea>With one positive literal per clause, a logic program has a unique meaning, its least model, and that meaning can be computed: forward, as the least fixed point of $T_P$ (Datalog with seminaive evaluation), or backward by SLD resolution (Prolog). Negation breaks uniqueness, and stratification or stable models recover meaningful semantics.</KeyIdea>
+
+- A definite program has a least Herbrand model $M_P$, exactly what follows from it (van Emden and Kowalski), coinciding with $\operatorname{lfp}(T_P) = T_P\uparrow\omega$. Without function symbols (Datalog), $M_P$ is finite and computed in polynomial time in the data.
+- SLD resolution is sound and complete for any computation rule, but Prolog traverses depth-first and is incomplete: left recursion creates infinite branches. Cut prunes the tree; if red, the program can no longer be read clause by clause.
+- Negation as failure implements the closed world and is nonmonotone. Clark completion gives a declarative reading but accepts circular justification.
+- Seminaive evaluation combines only deltas and computes the same fixed point with far fewer joins; stratified negation evaluates by strata (strongly connected components in topological order), and magic sets direct bottom-up evaluation toward the query.
+- Points-to, data flow and taint are relation closures: a few Datalog rules, and systems like CodeQL, Doop and Soufflé run them on millions of lines.
+- A stable model is a set $M$ that is the least model of its reduct $P^M$. ASP programs with generate, define and test, and clingo solves by grounding with seminaive evaluation and searching with CDCL over completion nogoods plus those of unfounded sets.

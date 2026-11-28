@@ -16,7 +16,9 @@ type View = 'self' | 'cum';
 
 const MODE_LABEL: Record<ProfMode, string> = { real: 'Verdad', cprofile: 'cProfile', pyspy: 'py-spy' };
 
-export default function FlameGraphExplorer() {
+export default function FlameGraphExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const modeLabel = english ? { real: 'Ground truth', cprofile: 'cProfile', pyspy: 'py-spy' } : MODE_LABEL;
   const [mode, setMode] = useState<ProfMode>('cprofile');
   const [view, setView] = useState<View>('self');
   const [h, setH] = useState(0.8);
@@ -71,6 +73,11 @@ export default function FlameGraphExplorer() {
   const kmeansCalls = useMemo(() => truth.nodes.filter((n) => n.id.startsWith('r.1')).reduce((a, n) => a + n.calls, 0), [truth]);
 
   const insight = (() => {
+    if (english) {
+      if (mode === 'cprofile') return { tone: 'warn' as const, text: `With cProfile, \`kmeans_lento\` appears to take ${pct(frac(kmeans, 'cum'), 0)} of the program; in reality it takes ${pct(fracTrue(kmeansTrue, 'cum'), 0)}. Each of its ${thousands(kmeansCalls)} calls per run incurs overhead $h$, and the program takes ${fmtMs(fl.wall)} instead of ${fmtMs(fl.wallReal)}.` };
+      if (mode === 'pyspy') return { tone: 'info' as const, text: `${num(fl.samples, 0)} samples: each fraction has typical error up to $\\sqrt{p(1-p)/N} \\le ${num(50 / Math.sqrt(fl.samples), 1)}$ points. Without \`--native\`, time in C functions is attributed to their caller.` };
+      return { tone: 'good' as const, text: `Ground truth: ${pct(fracTrue(byId('r.0', truth), 'cum'), 0)} of the time is in \`preparar\`, NumPy generating and standardizing data; pure-Python k-means takes only ${pct(fracTrue(kmeansTrue, 'cum'), 0)}.` };
+    }
     if (mode === 'cprofile')
       return {
         tone: 'warn' as const,
@@ -98,38 +105,38 @@ export default function FlameGraphExplorer() {
         setZoomId('r');
         setSelId('r.1.0.1.0.0');
       }}
-      hint="Pulsa un marco para seleccionarlo y hacer zoom (pulsa la base para volver). Compara los tres perfiladores con la misma vista."
+      hint={english ? 'Select a frame to zoom in (select the base to return). Compare the three profilers in the same view.' : 'Pulsa un marco para seleccionarlo y hacer zoom (pulsa la base para volver). Compara los tres perfiladores con la misma vista.'}
       controls={
         <>
-          <Segmented label="Perfilador" value={mode} options={(['real', 'cprofile', 'pyspy'] as ProfMode[]).map((m) => ({ value: m, label: MODE_LABEL[m] }))} onChange={setMode} />
+          <Segmented label={english ? 'Profiler' : 'Perfilador'} value={mode} options={(['real', 'cprofile', 'pyspy'] as ProfMode[]).map((m) => ({ value: m, label: modeLabel[m] }))} onChange={setMode} />
           <Segmented
-            label="Ordenar la tabla por"
+            label={english ? 'Sort table by' : 'Ordenar la tabla por'}
             value={view}
             options={[
-              { value: 'self', label: 'tiempo propio' },
-              { value: 'cum', label: 'acumulado' },
+              { value: 'self', label: english ? 'self time' : 'tiempo propio' },
+              { value: 'cum', label: english ? 'cumulative' : 'acumulado' },
             ]}
             onChange={setView}
           />
-          {mode === 'cprofile' && <Slider label="Sobrecarga $h$" value={h} min={0.1} max={3} step={0.05} onChange={setH} format={(v) => `${num(v, 2)} µs`} color="var(--viz-8)" />}
+          {mode === 'cprofile' && <Slider label={english ? 'Overhead $h$' : 'Sobrecarga $h$'} value={h} min={0.1} max={3} step={0.05} onChange={setH} format={(v) => `${num(v, 2)} µs`} color="var(--viz-8)" />}
           {mode === 'pyspy' && (
             <>
-              <Slider label="Duración del muestreo" value={secs} min={1} max={60} step={1} onChange={setSecs} format={(v) => `${v} s`} />
-              <Segmented label="Frecuencia (--rate)" value={rate} options={['10', '100', '1000'].map((v) => ({ value: v as '10' | '100' | '1000', label: `${v} Hz` }))} onChange={setRate} />
-              <Toggle label="--native (ver marcos de C)" checked={native} onChange={setNative} color="var(--viz-2)" />
-              <Button onClick={() => setSeed((s) => s + 1)}>Otra ejecución</Button>
+              <Slider label={english ? 'Sampling duration' : 'Duración del muestreo'} value={secs} min={1} max={60} step={1} onChange={setSecs} format={(v) => `${v} s`} />
+              <Segmented label={english ? 'Frequency (--rate)' : 'Frecuencia (--rate)'} value={rate} options={['10', '100', '1000'].map((v) => ({ value: v as '10' | '100' | '1000', label: `${v} Hz` }))} onChange={setRate} />
+              <Toggle label={english ? '--native (show C frames)' : '--native (ver marcos de C)'} checked={native} onChange={setNative} color="var(--viz-2)" />
+              <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'Another run' : 'Otra ejecución'}</Button>
             </>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Marco seleccionado" value={sel.name} emphasis />
-          <Readout label="Llamadas por ejecución" value={mode === 'pyspy' ? 'py-spy no las cuenta' : num(sel.calls, 0)} />
-          <Readout label={`Tiempo ${view === 'self' ? 'propio' : 'acumulado'} según ${MODE_LABEL[mode]}`} value={`${pct(frac(sel, view))}${mode === 'pyspy' ? ` ± ${num(100 * se, 1)}` : ''}`} />
-          <Readout label={`Tiempo ${view === 'self' ? 'propio' : 'acumulado'} real`} value={pct(fracTrue(selTrue, view))} />
-          {mode === 'cprofile' && <Readout label="Inflación del tiempo propio" value={`×${num(inflation(sel), 2)}`} />}
-          <Readout label="Duración de una ejecución" value={mode === 'cprofile' ? `${fmtMs(fl.wall)} (×${num(fl.wall / fl.wallReal, 2)})` : fmtMs(fl.wallReal)} />
+          <Readout label={english ? 'Selected frame' : 'Marco seleccionado'} value={sel.name} emphasis />
+          <Readout label={english ? 'Calls per run' : 'Llamadas por ejecución'} value={mode === 'pyspy' ? (english ? 'py-spy does not count calls' : 'py-spy no las cuenta') : num(sel.calls, 0)} />
+          <Readout label={english ? `${view === 'self' ? 'Self' : 'Cumulative'} time according to ${modeLabel[mode]}` : `Tiempo ${view === 'self' ? 'propio' : 'acumulado'} según ${modeLabel[mode]}`} value={`${pct(frac(sel, view))}${mode === 'pyspy' ? ` ± ${num(100 * se, 1)}` : ''}`} />
+          <Readout label={english ? `Actual ${view === 'self' ? 'self' : 'cumulative'} time` : `Tiempo ${view === 'self' ? 'propio' : 'acumulado'} real`} value={pct(fracTrue(selTrue, view))} />
+          {mode === 'cprofile' && <Readout label={english ? 'Self-time inflation' : 'Inflación del tiempo propio'} value={`×${num(inflation(sel), 2)}`} />}
+          <Readout label={english ? 'Duration of one run' : 'Duración de una ejecución'} value={mode === 'cprofile' ? `${fmtMs(fl.wall)} (×${num(fl.wall / fl.wallReal, 2)})` : fmtMs(fl.wallReal)} />
           <Callout tone={insight.tone}>
             <RichText text={insight.text} />
           </Callout>
@@ -137,7 +144,7 @@ export default function FlameGraphExplorer() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Flame graph del script según ${MODE_LABEL[mode]}`} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={english ? `Script flame graph according to ${modeLabel[mode]}` : `Flame graph del script según ${modeLabel[mode]}`} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {fl.nodes.map((n) => {
             const anc = isAncestor(n, zoom) && n !== zoom;
             const inZoom = isAncestor(zoom, n);
@@ -166,7 +173,7 @@ export default function FlameGraphExplorer() {
                   setZoomId(n.id === zoom.id ? (n.parent?.id ?? 'r') : n.id);
                 }}
               >
-                <title>{`${n.name}: propio ${pct(frac(n, 'self'))}, acumulado ${pct(frac(n, 'cum'))}`}</title>
+                <title>{english ? `${n.name}: self ${pct(frac(n, 'self'))}, cumulative ${pct(frac(n, 'cum'))}` : `${n.name}: propio ${pct(frac(n, 'self'))}, acumulado ${pct(frac(n, 'cum'))}`}</title>
                 <rect x={x} y={yy} width={w} height={rowH - 2} rx={2} fill={c} opacity={anc ? 0.35 : view === 'self' ? 0.32 : 0.8} stroke={isSel ? 'var(--ink)' : 'var(--viz-surface)'} strokeWidth={isSel ? 1.6 : 1} />
                 {view === 'self' && !anc && selfW > 0.5 && <rect x={selfX} y={yy} width={selfW} height={rowH - 2} fill={c} opacity={0.95} pointerEvents="none" />}
                 {text && (
@@ -182,16 +189,16 @@ export default function FlameGraphExplorer() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'función de Python', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'función de C (NumPy, builtins)', color: 'var(--viz-2)', kind: 'area' },
-            ...(mode === 'cprofile' ? [{ label: 'tiempo propio inflado más de ×1.8', color: 'var(--viz-8)', kind: 'area' as const }] : []),
+            { label: english ? 'Python function' : 'función de Python', color: 'var(--viz-1)', kind: 'area' },
+            { label: english ? 'C function (NumPy, builtins)' : 'función de C (NumPy, builtins)', color: 'var(--viz-2)', kind: 'area' },
+            ...(mode === 'cprofile' ? [{ label: english ? 'self time inflated over ×1.8' : 'tiempo propio inflado más de ×1.8', color: 'var(--viz-8)', kind: 'area' as const }] : []),
           ]}
         />
       </div>
       <div style={{ marginTop: '0.5rem', display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '0.15rem 0.6rem', font: '400 0.8rem/1.35 var(--font-sans)', color: 'var(--ink-2)' }}>
-        <div style={{ fontWeight: 600 }}>{view === 'self' ? 'Top por tiempo propio (tottime)' : 'Top por acumulado (cumtime)'}</div>
-        <div style={{ fontWeight: 600 }}>{MODE_LABEL[mode]}</div>
-        <div style={{ fontWeight: 600 }}>verdad</div>
+        <div style={{ fontWeight: 600 }}>{english ? (view === 'self' ? 'Top by self time (tottime)' : 'Top by cumulative time (cumtime)') : (view === 'self' ? 'Top por tiempo propio (tottime)' : 'Top por acumulado (cumtime)')}</div>
+        <div style={{ fontWeight: 600 }}>{modeLabel[mode]}</div>
+        <div style={{ fontWeight: 600 }}>{english ? 'ground truth' : 'verdad'}</div>
         {ranking.map((n) => {
           const t = byId(n.id, truth);
           const fm = frac(n, view);

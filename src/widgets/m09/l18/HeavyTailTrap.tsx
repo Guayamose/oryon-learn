@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, LineChart, Button, useNarrow, pct, fmtCount } from '@/widgets/kit';
 import { paretoSampler, Z95 } from './lib';
@@ -17,7 +18,8 @@ const RCOV = 400;
 const C_MEAN = 'var(--viz-1)';
 const C_BAD = 'var(--viz-8)';
 
-export default function HeavyTailTrap() {
+export default function HeavyTailTrap({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [alpha, setAlpha] = useState(1.5);
   const [seed, setSeed] = useState(26);
@@ -84,29 +86,29 @@ export default function HeavyTailTrap() {
   const inside = Math.abs(run.mean - mu) <= Z95 * run.se;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setAlpha(1.5);
         setSeed(26);
       }}
-      hint="Con α = 1.5, mira cómo la media se queda por debajo de la real durante mucho tiempo y salta de golpe. Cambia de semilla varias veces. Después sube α por encima de 2."
+      hint={tr("Con α = 1.5, mira cómo la media se queda por debajo de la real durante mucho tiempo y salta de golpe. Cambia de semilla varias veces. Después sube α por encima de 2.", "With α = 1.5, see how the mean remains below the true mean for a long time and jumps suddenly. Change the seed several times. Then raise α above 2.")}
       controls={
         <>
-          <Slider label="Índice de cola $\alpha$" value={alpha} min={1.1} max={3} step={0.05} onChange={setAlpha} format={(v) => v.toFixed(2)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra semilla ({seed})</Button>
+          <Slider label={tr("Índice de cola $\\alpha$", "Tail index $\\alpha$")} value={alpha} min={1.1} max={3} step={0.05} onChange={setAlpha} format={(v) => v.toFixed(2)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr('Otra semilla', 'Another seed')} ({seed})</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media real α/(α − 1)" value={mu.toFixed(3)} />
-          <Readout label="Varianza" value={finiteVar ? ((alpha / ((alpha - 1) ** 2 * (alpha - 2))).toFixed(3)) : '∞'} color={finiteVar ? undefined : C_BAD} />
-          <Readout label={`Media con N = ${fmtCount(NMAX)}`} value={`${run.mean.toFixed(3)} ± ${(Z95 * run.se).toFixed(3)}`} emphasis color={inside ? C_MEAN : C_BAD} />
-          <Readout label={`Peso en la suma de la mayor muestra (${fmtCount(Math.round(run.max))}, en n = ${fmtCount(run.iMax)})`} value={pct(run.share, 1)} />
-          <Readout label={`Cobertura real del IC al 95 % (${RCOV} réplicas, N = ${fmtCount(NCOV)})`} value={pct(coverage, 1)} color={coverage < 0.9 ? C_BAD : undefined} />
+          <Readout label={tr("Media real α/(α − 1)", "True mean α/(α − 1)")} value={mu.toFixed(3)} />
+          <Readout label={tr("Varianza", "Variance")} value={finiteVar ? ((alpha / ((alpha - 1) ** 2 * (alpha - 2))).toFixed(3)) : '∞'} color={finiteVar ? undefined : C_BAD} />
+          <Readout label={`${tr('Media con', 'Mean with')} N = ${fmtCount(NMAX)}`} value={`${run.mean.toFixed(3)} ± ${(Z95 * run.se).toFixed(3)}`} emphasis color={inside ? C_MEAN : C_BAD} />
+          <Readout label={`${tr('Peso en la suma de la mayor muestra', 'Share of the sum from the largest sample')} (${fmtCount(Math.round(run.max))}, ${tr('en', 'at')} n = ${fmtCount(run.iMax)})`} value={pct(run.share, 1)} />
+          <Readout label={`${tr('Cobertura real del IC al 95 %', 'Actual 95% CI coverage')} (${RCOV} ${tr('réplicas', 'replicates')}, N = ${fmtCount(NCOV)})`} value={pct(coverage, 1)} color={coverage < 0.9 ? C_BAD : undefined} />
           <Callout tone={finiteVar ? 'good' : 'warn'}>
             <RichText
               text={
-                finiteVar
+                locale === 'en' ? (finiteVar ? 'With $\\alpha > 2$ the variance is finite: the CLT applies and coverage approaches 95% as $N$ grows.' : `With $\\alpha \\le 2$ the variance is infinite: the estimated standard error is random and often too small. Right before its largest sample, this run had mean ${run.meanBeforeJump.toFixed(2)} and standard error ${Number.isFinite(run.seAtJump) ? run.seAtJump.toFixed(3) : '·'}.`) : finiteVar
                   ? 'Con $\\alpha > 2$ la varianza es finita: el TCL se aplica y la cobertura se acerca al 95 % al crecer $N$.'
                   : `Con $\\alpha \\le 2$ la varianza es infinita: el error estándar estimado es una cantidad aleatoria que suele quedarse corta. Justo antes de su mayor muestra, esta trayectoria tenía media ${run.meanBeforeJump.toFixed(2)} y error estándar ${Number.isFinite(run.seAtJump) ? run.seAtJump.toFixed(3) : '·'}.`
               }
@@ -118,11 +120,11 @@ export default function HeavyTailTrap() {
       <LineChart
         height={narrow ? 260 : 320}
         series={[
-          { name: 'Media acumulada ± 1.96 SE', points: run.pts.map(([n, v]) => [n, clip(v)] as [number, number]), band: run.band.map(([n, a, b]) => [n, clip(a), clip(b)] as [number, number, number]), color: C_MEAN },
-          { name: 'Media real', points: [[10, mu], [NMAX, mu]], color: 'var(--ink-2)', dashed: true },
+          { name: tr("Media acumulada ± 1.96 SE", "Running mean ± 1.96 SE"), points: run.pts.map(([n, v]) => [n, clip(v)] as [number, number]), band: run.band.map(([n, a, b]) => [n, clip(a), clip(b)] as [number, number, number]), color: C_MEAN },
+          { name: tr("Media real", "True mean"), points: [[10, mu], [NMAX, mu]], color: 'var(--ink-2)', dashed: true },
         ]}
-        x={{ label: 'muestras N', log: true, domain: [10, NMAX] }}
-        y={{ label: 'media muestral', domain: [lo, hi] }}
+        x={{ label: tr("muestras N", "samples N"), log: true, domain: [10, NMAX] }}
+        y={{ label: tr("media muestral", "sample mean"), domain: [lo, hi] }}
       />
     </Widget>
   );

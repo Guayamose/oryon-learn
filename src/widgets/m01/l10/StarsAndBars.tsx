@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Segmented, Readout, Player, Callout, RichText, ControlGroup, useStepper, useWidth, r2 } from '@/widgets/kit';
 import { binom, partsFromSymbols, symbolsFromParts, barPositions, rankParts, unrankParts, int } from './lib';
 
@@ -28,7 +29,8 @@ function evenParts(m: number, k: number): number[] {
   return Array.from({ length: k }, (_, i) => base + (i < m % k ? 1 : 0));
 }
 
-export default function StarsAndBars() {
+export default function StarsAndBars({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(7);
   const [k, setK] = useState(4);
   const [mode, setMode] = useState<Mode>('nonneg');
@@ -143,13 +145,14 @@ export default function StarsAndBars() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra las barras (o enfócalas y usa las flechas). Cada colocación es una solución distinta; reproduce el contador para verlas todas."
+      hint={en ? 'Drag the bars (or focus them and use the arrow keys). Each placement is a distinct solution; play the counter to see them all.' : 'Arrastra las barras (o enfócalas y usa las flechas). Cada colocación es una solución distinta; reproduce el contador para verlas todas.'}
       controls={
         <>
           <Slider
-            label="Estrellas $n$"
+            label={en ? 'Stars $n$' : 'Estrellas $n$'}
             value={n}
             min={1}
             max={12}
@@ -160,7 +163,7 @@ export default function StarsAndBars() {
             }}
           />
           <Segmented
-            label="Cajas $k$"
+            label={en ? 'Boxes $k$' : 'Cajas $k$'}
             options={K_OPTS.map((v) => ({ value: v, label: v }))}
             value={String(k) as (typeof K_OPTS)[number]}
             onChange={(v) => {
@@ -169,7 +172,7 @@ export default function StarsAndBars() {
             }}
           />
           <Segmented
-            label="Restricción"
+            label={en ? 'Constraint' : 'Restricción'}
             options={[
               { value: 'nonneg', label: '$x_i \\ge 0$' },
               { value: 'pos', label: '$x_i \\ge 1$' },
@@ -180,44 +183,44 @@ export default function StarsAndBars() {
               changeShape(n, k, v as Mode);
             }}
           />
-          <ControlGroup title="Recorrer todas las configuraciones">
-            <Player stepper={stepper} label={(s) => (total ? `${int(Math.min(s, total - 1) + 1)} de ${int(total)}` : 'ninguna')} />
+          <ControlGroup title={en ? 'Traverse all configurations' : 'Recorrer todas las configuraciones'}>
+            <Player locale={locale} stepper={stepper} label={(s) => (total ? `${int(Math.min(s, total - 1) + 1)} ${en ? 'of' : 'de'} ${int(total)}` : en ? 'none' : 'ninguna')} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
           <Readout
-            label="Solución"
+            label={en ? 'Solution' : 'Solución'}
             tex
-            value={feasible ? `${parts.join(' + ')} = ${n}` : String.raw`\text{ninguna}`}
+            value={feasible ? `${parts.join(' + ')} = ${n}` : en ? String.raw`\text{none}` : String.raw`\text{ninguna}`}
             emphasis
           />
           {feasible && (
             <Readout
-              label="Barras en"
+              label={en ? 'Bars at' : 'Barras en'}
               tex
               value={String.raw`\{${barPositions(sym).join(', ')}\} \subseteq \{1, \dots, ${L}\}`}
             />
           )}
           <Readout
-            label={mode === 'pos' ? String.raw`Configuraciones, $\binom{n-1}{k-1}$` : String.raw`Configuraciones, $\binom{n+k-1}{k-1}$`}
+            label={mode === 'pos' ? String.raw`${en ? 'Configurations' : 'Configuraciones'}, $\binom{n-1}{k-1}$` : String.raw`${en ? 'Configurations' : 'Configuraciones'}, $\binom{n+k-1}{k-1}$`}
             tex
             value={mode === 'pos' ? String.raw`\binom{${n - 1}}{${k - 1}} = ${int(total)}` : String.raw`\binom{${L}}{${k - 1}} = ${int(total)}`}
           />
           {!feasible && (
             <Callout tone="warn">
-              <RichText text={`Con $x_i \\ge 1$ hacen falta al menos $k = ${k}$ estrellas: no hay soluciones con $n = ${n}$.`} />
+              <RichText text={en ? `With $x_i \\ge 1$ at least $k = ${k}$ stars are needed: there are no solutions with $n = ${n}$.` : `Con $x_i \\ge 1$ hacen falta al menos $k = ${k}$ estrellas: no hay soluciones con $n = ${n}$.`} />
             </Callout>
           )}
           {feasible && mode === 'nonneg' && empties > 0 && (
             <Callout tone="info">
-              <RichText text={`Dos barras juntas, o una en un extremo, dejan una caja vacía: ${empties === 1 ? 'hay una variable nula' : `hay ${empties} variables nulas`}.`} />
+              <RichText text={en ? `Two adjacent bars, or one at an edge, leave an empty box: ${empties === 1 ? 'one variable is zero' : `${empties} variables are zero`}.` : `Dos barras juntas, o una en un extremo, dejan una caja vacía: ${empties === 1 ? 'hay una variable nula' : `hay ${empties} variables nulas`}.`} />
             </Callout>
           )}
           {feasible && mode === 'pos' && (
             <Callout tone="info">
-              <RichText text={`Cada caja tiene ya una estrella reservada (hueca, con borde discontinuo). Solo se reparten $n - k = ${free}$: es el problema $y_i = x_i - 1 \\ge 0$.`} />
+              <RichText text={en ? `Each box already has a reserved star (hollow, with a dashed outline). Only $n - k = ${free}$ remain to distribute: this is the problem $y_i = x_i - 1 \\ge 0$.` : `Cada caja tiene ya una estrella reservada (hueca, con borde discontinuo). Solo se reparten $n - k = ${free}$: es el problema $y_i = x_i - 1 \\ge 0$.`} />
             </Callout>
           )}
         </>
@@ -230,14 +233,14 @@ export default function StarsAndBars() {
           height={H}
           viewBox={`0 0 ${width} ${H}`}
           role="img"
-          aria-label={`Estrellas y barras: ${n} estrellas en ${k} cajas`}
+          aria-label={en ? `Stars and bars: ${n} stars in ${k} boxes` : `Estrellas y barras: ${n} estrellas en ${k} cajas`}
           style={{ display: 'block', maxWidth: '100%', touchAction: drag !== null ? 'none' : 'pan-y' }}
           onPointerMove={onMove}
           onPointerUp={() => setDrag(null)}
           onPointerCancel={() => setDrag(null)}
         >
           <text x={pad} y={14} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            estrellas y barras
+            {en ? 'stars and bars' : 'estrellas y barras'}
           </text>
           {feasible &&
             items.map((it, d) => {
@@ -250,7 +253,7 @@ export default function StarsAndBars() {
                     key={`b${d}`}
                     tabIndex={0}
                     role="slider"
-                    aria-label={`barra ${b + 1}`}
+                    aria-label={`${en ? 'bar' : 'barra'} ${b + 1}`}
                     aria-valuenow={it.sym + 1}
                     aria-valuemin={1}
                     aria-valuemax={L}
@@ -286,7 +289,7 @@ export default function StarsAndBars() {
           {feasible && (
             <g>
               <text x={pad} y={yBits - 26} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-                {mode === 'pos' ? 'posiciones libres (1 = barra)' : 'posiciones (1 = barra)'}
+                {en ? (mode === 'pos' ? 'free positions (1 = bar)' : 'positions (1 = bar)') : mode === 'pos' ? 'posiciones libres (1 = barra)' : 'posiciones (1 = barra)'}
               </text>
               {items.map((it, d) =>
                 it.kind === 'fixed' ? null : (

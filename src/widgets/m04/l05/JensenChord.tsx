@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Segment, PointMark, Draggable, Select, Segmented, Readout, Legend, RichText, clamp, type Vec2 } from '@/widgets/kit';
 import { PlotText, Rect, panelTitle, useNarrow, fx, sigmoid } from './lib';
@@ -58,7 +60,8 @@ function hull(pts: Vec2[]): Vec2[] {
   return [...lower.slice(0, -1), ...upper.slice(0, -1)];
 }
 
-export default function JensenChord() {
+export default function JensenChord({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [fk, setFk] = useState<FKey>('exp');
   const [k, setK] = useState(3);
   const [xs, setXs] = useState<number[]>(positions('exp'));
@@ -99,10 +102,10 @@ export default function JensenChord() {
   });
   const barW = (phi.view.x[1] - phi.view.x[0]) * 0.035;
   const margin = { left: 34, right: 12, top: 10, bottom: 24 };
-  const verdict = Math.abs(gap) < 1e-3 ? 'brecha nula' : gap > 0 ? 'E φ(X) > φ(E X)' : 'E φ(X) < φ(E X)';
+  const verdict = Math.abs(gap) < 1e-3 ? (en ? "zero gap" : 'brecha nula') : gap > 0 ? 'E φ(X) > φ(E X)' : 'E φ(X) < φ(E X)';
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setFk('exp');
@@ -110,11 +113,11 @@ export default function JensenChord() {
         setXs(positions('exp'));
         setWs(normalize(W0, 3));
       }}
-      hint="Arrastra los puntos de la gráfica para mover los valores de $X$, y las asas de las barras para cambiar sus pesos. Cambia $\varphi$: ¿qué pasa con la brecha si es cóncava? ¿Y con la sigmoide?"
+      hint={en ? "Drag points on the graph to move values of $X$, and drag bar handles to change their weights. Change $\\varphi$: what happens to the gap if it is concave? What about the sigmoid?" : "Arrastra los puntos de la gráfica para mover los valores de $X$, y las asas de las barras para cambiar sus pesos. Cambia $\\varphi$: ¿qué pasa con la brecha si es cóncava? ¿Y con la sigmoide?"}
       controls={
         <>
-          <Select label="Función $\varphi$" value={fk} options={(Object.keys(PHIS) as FKey[]).map((key) => ({ value: key, label: PHIS[key].label }))} onChange={pick} />
-          <Segmented label="Valores posibles de $X$" value={String(k)} onChange={(v) => setCount(Number(v))} options={['2', '3', '4', '5'].map((v) => ({ value: v, label: v }))} />
+          <Select label={en ? "Function $\\varphi$" : "Función $\\varphi$"} value={fk} options={(Object.keys(PHIS) as FKey[]).map((key) => ({ value: key, label: en ? ({ sq: 'x² (convex)', exp: 'eˣ (convex)', abs: '|x| (convex, with kink)', log: 'log x (concave)', sqrt: '√x (concave)', sig: 'sigmoid (neither)' } as Record<FKey, string>)[key] : PHIS[key].label }))} onChange={pick} />
+          <Segmented label={en ? "Possible values of $X$" : "Valores posibles de $X$"} value={String(k)} onChange={(v) => setCount(Number(v))} options={['2', '3', '4', '5'].map((v) => ({ value: v, label: v }))} />
         </>
       }
       readouts={
@@ -122,17 +125,17 @@ export default function JensenChord() {
           <Readout label="$\E[X]$" value={fx(m, 3)} />
           <Readout label={String.raw`$\varphi(\E[X])$`} value={fx(Fm, 3)} color="var(--ink)" />
           <Readout label={String.raw`$\E[\varphi(X)]$`} value={fx(EF, 3)} color="var(--viz-5)" />
-          <Readout label={String.raw`Brecha $\E[\varphi(X)] - \varphi(\E[X])$`} value={fx(gap, 4)} emphasis />
-          <Readout label="Signo" value={verdict} />
-          {fk === 'sq' && <Readout label={String.raw`$\Var(X)$ (coincide con la brecha)`} value={fx(variance, 4)} />}
+          <Readout label={en ? String.raw`Gap $\E[\varphi(X)] - \varphi(\E[X])$` : String.raw`Brecha $\E[\varphi(X)] - \varphi(\E[X])$`} value={fx(gap, 4)} emphasis />
+          <Readout label={en ? "Sign" : "Signo"} value={verdict} />
+          {fk === 'sq' && <Readout label={en ? String.raw`$\Var(X)$ (equal to the gap)` : String.raw`$\Var(X)$ (coincide con la brecha)`} value={fx(variance, 4)} />}
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Gráfica de $\\varphi$ (${phi.kind}); los puntos son los valores de $X$, de tamaño proporcional a su peso`} />
+          <RichText text={en ? `Graph of $\\varphi$ (${({convexa: "convex", "cóncava": "concave", "convexa si x < 0, cóncava si x > 0": "convex if x < 0, concave if x > 0"} as Record<string, string>)[phi.kind]}); points are values of $X$, sized in proportion to their weights` : `Gráfica de $\\varphi$ (${phi.kind}); los puntos son los valores de $X$, de tamaño proporcional a su peso`} />
         </div>
-        <Plot x={phi.view.x} y={phi.view.y} equal={false} height={narrow ? 280 : 330} grid="major" margin={margin} ariaLabel="Gráfica de la función y promedio ponderado de sus puntos">
+        <Plot x={phi.view.x} y={phi.view.y} equal={false} height={narrow ? 280 : 330} grid="major" margin={margin} ariaLabel={en ? "Function graph and weighted average of its points" : "Gráfica de la función y promedio ponderado de sus puntos"}>
           {H.length >= 3 && <Polygon points={H} fill="var(--viz-5)" fillOpacity={0.14} stroke="var(--viz-5)" width={1.25} />}
           {H.length === 2 && <Segment from={H[0]} to={H[1]} color="var(--viz-5)" width={1.5} />}
           <Curve points={curve} color="var(--viz-1)" width={2.5} />
@@ -141,15 +144,15 @@ export default function JensenChord() {
           <PointMark at={[m, Fm]} color="var(--ink)" r={5} />
           <PointMark at={[m, EF]} color="var(--viz-5)" r={6.5} />
           {idx.map((i) => (
-            <Draggable key={i} value={[xs[i], f(xs[i])]} onChange={(p) => setX(i, p[0])} constrain={(p) => { const x = clamp(p[0], phi.dom[0], phi.dom[1]); return [x, f(x)]; }} color={COLORS[i]} r={4 + 9 * ws[i]} name={`valor ${i + 1} de X, peso ${fx(ws[i], 2)}`} />
+            <Draggable key={i} value={[xs[i], f(xs[i])]} onChange={(p) => setX(i, p[0])} constrain={(p) => { const x = clamp(p[0], phi.dom[0], phi.dom[1]); return [x, f(x)]; }} color={COLORS[i]} r={4 + 9 * ws[i]} name={en ? `value ${i + 1} of X, weight ${fx(ws[i], 2)}` : `valor ${i + 1} de X, peso ${fx(ws[i], 2)}`} />
           ))}
         </Plot>
       </div>
       <div style={{ minWidth: 0, marginTop: '0.2rem' }}>
         <div style={panelTitle}>
-          <RichText text="Pesos $p_i = \Pr(X = x_i)$ (suman 1: al subir uno, los demás se reparten el resto)" />
+          <RichText text={en ? "Weights $p_i = \\Pr(X = x_i)$ (sum to 1: increasing one shares the remainder among the others)" : "Pesos $p_i = \\Pr(X = x_i)$ (suman 1: al subir uno, los demás se reparten el resto)"} />
         </div>
-        <Plot x={phi.view.x} y={[0, 1.08]} equal={false} height={narrow ? 120 : 130} grid={false} margin={{ left: 34, right: 12, top: 6, bottom: 8 }} ticks={false} ariaLabel="Pesos de cada valor">
+        <Plot x={phi.view.x} y={[0, 1.08]} equal={false} height={narrow ? 120 : 130} grid={false} margin={{ left: 34, right: 12, top: 6, bottom: 8 }} ticks={false} ariaLabel={en ? "Weights of each value" : "Pesos de cada valor"}>
           <Segment from={[phi.view.x[0], 0]} to={[phi.view.x[1], 0]} color="var(--ink-3)" width={1} />
           {idx.map((i) => (
             <g key={i}>
@@ -158,17 +161,17 @@ export default function JensenChord() {
             </g>
           ))}
           {idx.map((i) => (
-            <Draggable key={`w${i}`} value={[xs[i], ws[i]]} onChange={(p) => setW(i, p[1])} constrain={(p) => [xs[i], clamp(p[1], 0.03, 0.94)]} color={COLORS[i]} r={5} name={`peso del valor ${i + 1}`} />
+            <Draggable key={`w${i}`} value={[xs[i], ws[i]]} onChange={(p) => setW(i, p[1])} constrain={(p) => [xs[i], clamp(p[1], 0.03, 0.94)]} color={COLORS[i]} r={5} name={en ? `weight of value ${i + 1}` : `peso del valor ${i + 1}`} />
           ))}
         </Plot>
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'gráfica de $\\varphi$', color: 'var(--viz-1)', kind: 'line' },
+            { label: (en ? "graph of $\\varphi$" : 'gráfica de $\\varphi$'), color: 'var(--viz-1)', kind: 'line' },
             { label: '$(\\E[X], \\varphi(\\E[X]))$', color: 'var(--ink)', kind: 'dot' },
             { label: '$(\\E[X], \\E[\\varphi(X)])$', color: 'var(--viz-5)', kind: 'dot' },
-            { label: 'envolvente convexa de los puntos', color: 'var(--viz-5)', kind: 'area' },
+            { label: (en ? "convex hull of the points" : 'envolvente convexa de los puntos'), color: 'var(--viz-5)', kind: 'area' },
           ]}
         />
       </div>

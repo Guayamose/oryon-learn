@@ -70,7 +70,8 @@ function cuts(m: Model): [number, number, number, number][] {
   return out;
 }
 
-export default function AdaBoostRounds() {
+export default function AdaBoostRounds({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(680, 260);
   const tokens = useThemeTokens();
   const [kind, setKind] = useState<Kind2D>('circle');
@@ -179,42 +180,42 @@ export default function AdaBoostRounds() {
 
   let msg: string;
   if (!finiteA) {
-    msg = `Ronda ${t + 1}: este árbol clasifica bien los ${N} puntos, $\\varepsilon_t = 0$ y $\\alpha_t = \\infty$. Su voto anula a todos los anteriores y AdaBoost se detiene: un aprendiz demasiado fuerte no deja nada que corregir.`;
+    msg = (en ? `Round ${t + 1}: this tree classifies all ${N} points correctly, $\\varepsilon_t = 0$ and $\\alpha_t = \\infty$. Its vote overrides previous ones and AdaBoost stops: a learner that is too strong leaves nothing to correct.` : `Ronda ${t + 1}: este árbol clasifica bien los ${N} puntos, $\\varepsilon_t = 0$ y $\\alpha_t = \\infty$. Su voto anula a todos los anteriores y AdaBoost se detiene: un aprendiz demasiado fuerte no deja nada que corregir.`);
   } else if (phase === 0) {
     msg =
       t === 0
-        ? `Ronda 1: todos los puntos pesan $1/${N}$. El aprendiz se ajusta con esos pesos y falla en los puntos rodeados, que suman $\\varepsilon_1 = ${rd.eps.toFixed(3)}$. Avanza un paso para reponderar.`
-        : `Ronda ${t + 1}: con los pesos actuales, el mejor aprendiz falla en los puntos rodeados, que suman $\\varepsilon_{${t + 1}} = ${rd.eps.toFixed(3)}$; su voto será $\\alpha_{${t + 1}} = ${rd.alpha.toFixed(3)}$.`;
+        ? (en ? `Round 1: all points weigh $1/${N}$. The learner fits with those weights and misses the ringed points, totaling $\\varepsilon_1 = ${rd.eps.toFixed(3)}$. Advance one step to reweight.` : `Ronda 1: todos los puntos pesan $1/${N}$. El aprendiz se ajusta con esos pesos y falla en los puntos rodeados, que suman $\\varepsilon_1 = ${rd.eps.toFixed(3)}$. Avanza un paso para reponderar.`)
+        : (en ? `Round ${t + 1}: with current weights, the best learner misses the ringed points, totaling $\\varepsilon_{${t + 1}} = ${rd.eps.toFixed(3)}$; its vote will be $\\alpha_{${t + 1}} = ${rd.alpha.toFixed(3)}$.` : `Ronda ${t + 1}: con los pesos actuales, el mejor aprendiz falla en los puntos rodeados, que suman $\\varepsilon_{${t + 1}} = ${rd.eps.toFixed(3)}$; su voto será $\\alpha_{${t + 1}} = ${rd.alpha.toFixed(3)}$.`);
   } else {
-    msg = `Reponderar: los fallos se multiplican por $e^{\\alpha} = ${Math.exp(rd.alpha).toFixed(2)}$ y los aciertos por $e^{-\\alpha} = ${Math.exp(-rd.alpha).toFixed(2)}$; tras normalizar, los fallos de $h_{${t + 1}}$ pesan exactamente ${pct(rd.missFrac ?? 0.5, 1)}. El siguiente aprendiz no puede repetir este.`;
+    msg = (en ? `Reweight: errors are multiplied by $e^{\\alpha} = ${Math.exp(rd.alpha).toFixed(2)}$ and correct points by $e^{-\\alpha} = ${Math.exp(-rd.alpha).toFixed(2)}$; after normalization $h_{${t + 1}}$ errors weigh exactly ${pct(rd.missFrac ?? 0.5, 1)}. The next learner cannot repeat this one.` : `Reponderar: los fallos se multiplican por $e^{\\alpha} = ${Math.exp(rd.alpha).toFixed(2)}$ y los aciertos por $e^{-\\alpha} = ${Math.exp(-rd.alpha).toFixed(2)}$; tras normalizar, los fallos de $h_{${t + 1}}$ pesan exactamente ${pct(rd.missFrac ?? 0.5, 1)}. El siguiente aprendiz no puede repetir este.`);
   }
   if (kind === 'xor' && learner === 'stump' && t >= 15)
-    msg = `Con tocones, el XOR no tiene aprendiz débil útil: $\\gamma_t = ${gamma.toFixed(3)}$ y la cota apenas baja. El error de entrenamiento cae memorizando los ${N} puntos, pero el verdadero se queda en ${pct(shown.testErr, 0)}: una suma de funciones de $x_1$ y de $x_2$ no puede representar $\\operatorname{sign}(x_1x_2)$.`;
+    msg = (en ? `With stumps XOR has no useful weak learner: $\\gamma_t = ${gamma.toFixed(3)}$ and the bound barely falls. Training error falls by memorizing ${N} points, but true error remains ${pct(shown.testErr, 0)}: a sum of functions of $x_1$ and $x_2$ cannot represent $\\operatorname{sign}(x_1x_2)$.` : `Con tocones, el XOR no tiene aprendiz débil útil: $\\gamma_t = ${gamma.toFixed(3)}$ y la cota apenas baja. El error de entrenamiento cae memorizando los ${N} puntos, pero el verdadero se queda en ${pct(shown.testErr, 0)}: una suma de funciones de $x_1$ y de $x_2$ no puede representar $\\operatorname{sign}(x_1x_2)$.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Reproduce o avanza paso a paso: cada ronda tiene dos pasos (ajustar y reponderar). El área de cada punto es su peso. Cambia el problema y el aprendiz base."
+      hint={en ? "Play or step through: each round has two steps (fit and reweight). Each point’s area is its weight. Change the problem and base learner." : "Reproduce o avanza paso a paso: cada ronda tiene dos pasos (ajustar y reponderar). El área de cada punto es su peso. Cambia el problema y el aprendiz base."}
       controls={
         <>
-          <Segmented label="Problema" value={kind} onChange={(v) => { setKind(v); restart(); }} options={KINDS} />
-          <Segmented label="Aprendiz base" value={learner} onChange={(v) => { setLearner(v); restart(); }} options={LEARNERS} />
+          <Segmented label={en ? "Problem" : "Problema"} value={kind} onChange={(v) => { setKind(v); restart(); }} options={en ? KINDS.map(x => ({ ...x, label: x.value === 'circle' ? 'Circle' : x.label })) : KINDS} />
+          <Segmented label={en ? "Base learner" : "Aprendiz base"} value={learner} onChange={(v) => { setLearner(v); restart(); }} options={en ? LEARNERS.map(x => ({ ...x, label: x.value === 'stump' ? 'Stump' : 'Depth-2 tree' })) : LEARNERS} />
           <div style={{ minWidth: 0, flex: '1 1 260px' }}>
-            <Player stepper={stepper} label={(k) => `ronda ${Math.floor(Math.min(k, 2 * R - 1) / 2) + 1}, ${k % 2 ? 'reponderar' : 'ajustar'}`} />
+            <Player stepper={stepper} label={(k) => `${en ? 'round' : 'ronda'} ${Math.floor(Math.min(k, 2 * R - 1) / 2) + 1}, ${k % 2 ? (en ? 'reweight' : 'reponderar') : (en ? 'fit' : 'ajustar')}`} />
           </div>
-          <Button onClick={() => { setSeed((v) => v + 1); restart(); }}>Otros datos</Button>
+          <Button onClick={() => { setSeed((v) => v + 1); restart(); }}>{en ? 'Other data' : 'Otros datos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Ronda $t$" value={`${t + 1} de ${R}`} />
-          <Readout label="Error ponderado $\varepsilon_t$" value={rd.eps.toFixed(3)} color="var(--viz-3)" />
-          <Readout label="Ventaja $\gamma_t = 1/2 - \varepsilon_t$" value={gamma.toFixed(3)} />
-          <Readout label="Voto $\alpha_t$" value={sn(rd.alpha, 3)} emphasis />
-          <Readout label="Error de entrenamiento del voto" value={done ? pct(shown.trainErr, 1) : '−'} color="var(--viz-7)" />
-          <Readout label="Cota $\prod_t 2\sqrt{\varepsilon_t(1-\varepsilon_t)}$" value={done ? shown.bound.toFixed(3) : '1'} color="var(--ink-2)" />
-          <Readout label="Error verdadero del voto" value={done ? pct(shown.testErr, 1) : '−'} color="var(--viz-8)" />
+          <Readout label={en ? "Round $t$" : "Ronda $t$"} value={`${t + 1} ${en ? 'of' : 'de'} ${R}`} />
+          <Readout label={en ? "Weighted error $\\varepsilon_t$" : "Error ponderado $\\varepsilon_t$"} value={rd.eps.toFixed(3)} color="var(--viz-3)" />
+          <Readout label={en ? "Edge $\\gamma_t = 1/2 - \\varepsilon_t$" : "Ventaja $\\gamma_t = 1/2 - \\varepsilon_t$"} value={gamma.toFixed(3)} />
+          <Readout label={en ? "Vote $\\alpha_t$" : "Voto $\\alpha_t$"} value={sn(rd.alpha, 3)} emphasis />
+          <Readout label={en ? "Training error of the vote" : "Error de entrenamiento del voto"} value={done ? pct(shown.trainErr, 1) : '−'} color="var(--viz-7)" />
+          <Readout label={en ? "Bound $\\prod_t 2\\sqrt{\\varepsilon_t(1-\\varepsilon_t)}$" : "Cota $\\prod_t 2\\sqrt{\\varepsilon_t(1-\\varepsilon_t)}$"} value={done ? shown.bound.toFixed(3) : '1'} color="var(--ink-2)" />
+          <Readout label={en ? "True error of the vote" : "Error verdadero del voto"} value={done ? pct(shown.testErr, 1) : '−'} color="var(--viz-8)" />
           <Callout tone={!finiteA ? 'warn' : phase ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -224,11 +225,11 @@ export default function AdaBoostRounds() {
       <div ref={ref} style={{ minWidth: 0, display: 'grid', gridTemplateColumns: wide ? `${P}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: 18 }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={phase ? `Pesos $D_{${t + 2}}$ tras reponderar; fondo: voto de ${done} aprendices` : `Pesos $D_{${t + 1}}$ y corte de $h_{${t + 1}}$; fondo: voto de ${done} aprendices`} />
+            <RichText text={phase ? (en ? `Weights $D_{${t + 2}}$ after reweighting; background: vote of ${done} learners` : `Pesos $D_{${t + 2}}$ tras reponderar; fondo: voto de ${done} aprendices`) : (en ? `Weights $D_{${t + 1}}$ and $h_{${t + 1}}$ split; background: vote of ${done} learners` : `Pesos $D_{${t + 1}}$ y corte de $h_{${t + 1}}$; fondo: voto de ${done} aprendices`)} />
           </div>
           <div style={{ position: 'relative', width: P, height: P, maxWidth: '100%' }}>
             <canvas ref={canvasRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: P, height: P, imageRendering: 'pixelated', borderRadius: 6 }} />
-            <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ position: 'absolute', inset: 0 }} role="img" aria-label="Puntos con área proporcional a su peso, corte del aprendiz actual y voto acumulado">
+            <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ position: 'absolute', inset: 0 }} role="img" aria-label={en ? "Points sized by weight, current learner split and cumulative vote" : "Puntos con área proporcional a su peso, corte del aprendiz actual y voto acumulado"}>
               <path d={truePath} fill="none" stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 4" opacity={0.7} />
               {Array.from(data.y).map((c, i) => {
                 const rr = Math.min(16, Math.max(1.6, 4.2 * Math.sqrt(N * D[i])));
@@ -261,18 +262,18 @@ export default function AdaBoostRounds() {
           </div>
           <Legend
             items={[
-              { label: 'clase +1', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'clase −1', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'corte de $h_t$ (rodeados: sus fallos)', color: 'var(--viz-5)', kind: 'line' },
-              { label: 'frontera verdadera', color: 'var(--ink)', kind: 'dash' },
+              { label: en ? "class +1" : "clase +1", color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? "class −1" : "clase −1", color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? "$h_t$ split (ringed: its errors)" : "corte de $h_t$ (rodeados: sus fallos)", color: 'var(--viz-5)', kind: 'line' },
+              { label: en ? "true boundary" : "frontera verdadera", color: 'var(--ink)', kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Errores, cotas y $\varepsilon_t$ frente a la ronda" />
+            <RichText text={en ? "Errors, bounds and $\\varepsilon_t$ versus round" : "Errores, cotas y $\\varepsilon_t$ frente a la ronda"} />
           </div>
-          <Frame width={CW} height={H2} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel="ronda t" ariaLabel="Error de entrenamiento, error verdadero, cota y error ponderado frente a la ronda">
+          <Frame width={CW} height={H2} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "round t" : "ronda t"} ariaLabel={en ? "Training error, true error, bound and weighted error versus round" : "Error de entrenamiento, error verdadero, cota y error ponderado frente a la ronda"}>
             <line x1={sx(0)} x2={sx(TMAX)} y1={sy(0.5)} y2={sy(0.5)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
             {done > 0 && (
               <>
@@ -295,8 +296,8 @@ export default function AdaBoostRounds() {
           </Frame>
           <Legend
             items={[
-              { label: 'error de entrenamiento', color: 'var(--viz-7)', kind: 'line' },
-              { label: 'error verdadero', color: 'var(--viz-8)', kind: 'line' },
+              { label: en ? "training error" : "error de entrenamiento", color: 'var(--viz-7)', kind: 'line' },
+              { label: en ? "true error" : "error verdadero", color: 'var(--viz-8)', kind: 'line' },
               { label: '$\\prod 2\\sqrt{\\varepsilon(1-\\varepsilon)}$', color: 'var(--ink-2)', kind: 'dash' },
               { label: '$e^{-2\\sum\\gamma^2}$', color: 'var(--ink-3)', kind: 'dash' },
               { label: '$\\varepsilon_t$', color: 'var(--viz-3)', kind: 'line' },

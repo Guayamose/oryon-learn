@@ -119,12 +119,13 @@ function EllipseOf({ m, color, dashed, fill = true }: { m: Abc; color: string; d
 }
 
 /** Interactivo de m02-l13: el cono semidefinido 2x2, sus elipses y el orden de Löwner. */
-export default function PsdCone3D() {
+export default function PsdCone3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Cone /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Cone locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Cone() {
+function Cone({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [wrapRef, w] = useElementWidth<HTMLDivElement>();
   const narrow = w < 600;
@@ -186,33 +187,34 @@ function Cone() {
     if (cmp === 'ab') {
       const ok = eD.l2 >= -1e-9;
       return ok
-        ? { tone: 'good' as const, text: `$\\mat{A} - \\mat{B}$ tiene $\\lambda_{\\min} = ${tnc(eD.l2)} \\ge 0$: $\\mat{A} \\succeq \\mat{B}$, y la elipse de $\\mat{B}$ cabe en la de $\\mat{A}$.` }
-        : { tone: 'warn' as const, text: `$\\lambda_{\\min}(\\mat{A} - \\mat{B}) = ${tnc(eD.l2)} < 0$: **no** es $\\mat{A} \\succeq \\mat{B}$. La elipse de $\\mat{B}$ se sale por algún lado.${eD.l1 > 1e-9 ? ' Tampoco es $\\mat{B} \\succeq \\mat{A}$, porque $\\mat{A} - \\mat{B}$ es indefinida: **no son comparables**.' : ' En cambio, $\\mat{B} \\succeq \\mat{A}$.'}` };
+        ? { tone: 'good' as const, text: (en ? `$\\mat{A} - \\mat{B}$ has $\\lambda_{\\min} = ${tnc(eD.l2)} \\ge 0$: $\\mat{A} \\succeq \\mat{B}$, and the ellipse of $\\mat{B}$ fits inside that of $\\mat{A}$.` : `$\\mat{A} - \\mat{B}$ tiene $\\lambda_{\\min} = ${tnc(eD.l2)} \\ge 0$: $\\mat{A} \\succeq \\mat{B}$, y la elipse de $\\mat{B}$ cabe en la de $\\mat{A}$.`) }
+        : { tone: 'warn' as const, text: (en ? `$\\lambda_{\\min}(\\mat{A} - \\mat{B}) = ${tnc(eD.l2)} < 0$: $\\mat{A} \\succeq \\mat{B}$ does **not** hold. The ellipse of $\\mat{B}$ extends outside. ${eD.l1 > 1e-9 ? 'Nor does $\\mat{B} \\succeq \\mat{A}$ hold, because $\\mat{A} - \\mat{B}$ is indefinite: they are **incomparable**.' : 'Instead, $\\mat{B} \\succeq \\mat{A}$.'}` : `$\\lambda_{\\min}(\\mat{A} - \\mat{B}) = ${tnc(eD.l2)} < 0$: **no** es $\\mat{A} \\succeq \\mat{B}$. La elipse de $\\mat{B}$ se sale por algún lado.${eD.l1 > 1e-9 ? ' Tampoco es $\\mat{B} \\succeq \\mat{A}$, porque $\\mat{A} - \\mat{B}$ es indefinida: **no son comparables**.' : ' En cambio, $\\mat{B} \\succeq \\mat{A}$.'}`) };
     }
     if (cmp === 'sq') {
       const ok1 = eD.l2 >= -1e-9;
       const ok2 = eD2.l2 >= -1e-9;
       return {
         tone: ok1 && !ok2 ? ('warn' as const) : ('info' as const),
-        text: `$\\lambda_{\\min}(\\mat{A} - \\mat{B}) = ${tnc(eD.l2)}$ y $\\lambda_{\\min}(\\mat{A}^2 - \\mat{B}^2) = ${tnc(eD2.l2)}$.${ok1 && !ok2 ? ' Aunque $\\mat{A} \\succeq \\mat{B}$, la elipse de $\\mat{B}^2$ asoma fuera de la de $\\mat{A}^2$: elevar al cuadrado **no** respeta el orden.' : ''}`,
+        text: (en ? `$\\lambda_{\\min}(\\mat{A} - \\mat{B}) = ${tnc(eD.l2)}$ and $\\lambda_{\\min}(\\mat{A}^2 - \\mat{B}^2) = ${tnc(eD2.l2)}$.${ok1 && !ok2 ? ' Although $\\mat{A} \\succeq \\mat{B}$, the ellipse of $\\mat{B}^2$ extends outside that of $\\mat{A}^2$: squaring does **not** preserve the order.' : ''}` : `$\\lambda_{\\min}(\\mat{A} - \\mat{B}) = ${tnc(eD.l2)}$ y $\\lambda_{\\min}(\\mat{A}^2 - \\mat{B}^2) = ${tnc(eD2.l2)}$.${ok1 && !ok2 ? ' Aunque $\\mat{A} \\succeq \\mat{B}$, la elipse de $\\mat{B}^2$ asoma fuera de la de $\\mat{A}^2$: elevar al cuadrado **no** respeta el orden.' : ''}`),
       };
     }
-    if (where === 'in') return { tone: 'good' as const, text: `Interior del cono: definida positiva. Semiejes $\\sqrt{\\lambda_1} = ${tnc(Math.sqrt(eA.l1))}$ y $\\sqrt{\\lambda_2} = ${tnc(Math.sqrt(eA.l2))}$.` };
-    if (where === 'edge') return { tone: 'info' as const, text: 'Frontera del cono: $\\lambda_2 = 0$, rango 1. La elipse se aplana en un segmento: una gaussiana con esta covarianza vive en una recta.' };
-    return { tone: 'warn' as const, text: `Fuera del cono: $\\lambda_2 = ${tnc(eA.l2)} < 0$. No hay elipse (ni gaussiana) con esta matriz; en las rectas discontinuas la forma se anula.` };
+    if (where === 'in') return { tone: 'good' as const, text: (en ? `Inside the cone: positive definite. Semiaxes $\\sqrt{\\lambda_1} = ${tnc(Math.sqrt(eA.l1))}$ and $\\sqrt{\\lambda_2} = ${tnc(Math.sqrt(eA.l2))}$.` : `Interior del cono: definida positiva. Semiejes $\\sqrt{\\lambda_1} = ${tnc(Math.sqrt(eA.l1))}$ y $\\sqrt{\\lambda_2} = ${tnc(Math.sqrt(eA.l2))}$.`) };
+    if (where === 'edge') return { tone: 'info' as const, text: (en ? 'Cone boundary: $\\lambda_2 = 0$, rank 1. The ellipse flattens to a segment: a Gaussian with this covariance lives on a line.' : 'Frontera del cono: $\\lambda_2 = 0$, rango 1. La elipse se aplana en un segmento: una gaussiana con esta covarianza vive en una recta.') };
+    return { tone: 'warn' as const, text: (en ? `Outside the cone: $\\lambda_2 = ${tnc(eA.l2)} < 0$. There is no ellipse (or Gaussian) for this matrix; the form vanishes on the dashed lines.` : `Fuera del cono: $\\lambda_2 = ${tnc(eA.l2)} < 0$. No hay elipse (ni gaussiana) con esta matriz; en las rectas discontinuas la forma se anula.`) };
   })();
 
   const legend = [
-    { label: 'cono $\\mathbb{S}^2_+$', color: 'var(--viz-1)', kind: 'area' as const },
-    { label: cmp === 'sq' ? 'elipse de $\\mat{A}^2$' : 'elipse de $\\mat{A}$', color: colA, kind: 'line' as const },
-    ...(cmp !== 'none' ? [{ label: cmp === 'sq' ? 'elipse de $\\mat{B}^2$' : '$\\mat{B}$ y su cono $\\mat{B} + \\mathbb{S}^2_+$', color: colB, kind: 'line' as const }] : []),
+    { label: (en ? 'cone $\\mathbb{S}^2_+$' : 'cono $\\mathbb{S}^2_+$'), color: 'var(--viz-1)', kind: 'area' as const },
+    { label: cmp === 'sq' ? (en ? 'ellipse of $\\mat{A}^2$' : 'elipse de $\\mat{A}^2$') : (en ? 'ellipse of $\\mat{A}$' : 'elipse de $\\mat{A}$'), color: colA, kind: 'line' as const },
+    ...(cmp !== 'none' ? [{ label: cmp === 'sq' ? (en ? 'ellipse of $\\mat{B}^2$' : 'elipse de $\\mat{B}^2$') : (en ? '$\\mat{B}$ and its cone $\\mat{B} + \\mathbb{S}^2_+$' : '$\\mat{B}$ y su cono $\\mat{B} + \\mathbb{S}^2_+$'), color: colB, kind: 'line' as const }] : []),
   ];
 
   const cam: Vec3 = narrow ? [6.2, -7.0, 4.9] : [6.0, -6.9, 4.6];
 
   return (
     <Widget
-      hint="Mueve $a$, $b$ y $c$: el punto se mueve en el cono y la elipse cambia. Prueba los ejemplos de comparación."
+      locale={locale}
+      hint={en ? "Move $a$, $b$, and $c$: the point moves in the cone and the ellipse changes. Try the comparison examples." : "Mueve $a$, $b$ y $c$: el punto se mueve en el cono y la elipse cambia. Prueba los ejemplos de comparación."}
       onReset={() => {
         setA(PRESETS[0].A);
         setB(PRESETS[0].B);
@@ -223,7 +225,7 @@ function Cone() {
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={en ? "Examples" : "Ejemplos"}
             value={preset}
             onChange={(v) => {
               setPreset(v);
@@ -235,21 +237,21 @@ function Cone() {
                 setEdit('A');
               }
             }}
-            options={[...PRESETS.map((p) => ({ value: p.name, label: p.name })), ...(preset === CUSTOM ? [{ value: CUSTOM, label: CUSTOM }] : [])]}
+            options={[...PRESETS.map((p, i) => ({ value: p.name, label: en ? ['Inside the cone', 'On the boundary (rank 1)', 'Outside (indefinite)', 'A ⪰ B', 'A and B incomparable', 'A ⪰ B but not A² ⪰ B²'][i] : p.name })), ...(preset === CUSTOM ? [{ value: CUSTOM, label: en ? "Custom" : CUSTOM }] : [])]}
           />
           <Segmented
-            label="Comparar"
+            label={en ? "Compare" : "Comparar"}
             value={cmp}
             onChange={setCmp}
             options={[
               { value: 'none', label: 'No' },
-              { value: 'ab', label: '$\\mat{A}$ con $\\mat{B}$' },
-              { value: 'sq', label: 'Cuadrados' },
+              { value: 'ab', label: (en ? '$\\mat{A}$ with $\\mat{B}$' : '$\\mat{A}$ con $\\mat{B}$') },
+              { value: 'sq', label: (en ? 'Squares' : 'Cuadrados') },
             ]}
           />
           {cmp !== 'none' && (
             <Segmented
-              label="Editas"
+              label={en ? "Editing" : "Editas"}
               value={edit}
               onChange={setEdit}
               options={[
@@ -266,9 +268,9 @@ function Cone() {
       readouts={
         <>
           <LiveTex tex={`\\mat{A} = \\begin{bmatrix} ${tnc(A[0])} & ${tnc(A[1])} \\\\ ${tnc(A[1])} & ${tnc(A[2])} \\end{bmatrix}${cmp !== 'none' ? `,\\ \\mat{B} = \\begin{bmatrix} ${tnc(B[0])} & ${tnc(B[1])} \\\\ ${tnc(B[1])} & ${tnc(B[2])} \\end{bmatrix}` : ''}`} />
-          <Readout label="$\lambda_1, \lambda_2$ de $\mat{A}$" value={`${fmt(eA.l1, 2)}, ${fmt(eA.l2, 2)}`} />
-          <Readout label="Altura y distancia al eje" value={`${fmt(pA[2], 2)}, ${fmt(rA, 2)}`} />
-          <Readout label="$\lambda_2$ = altura − distancia" value={fmt(pA[2] - rA, 2)} emphasis={pA[2] - rA < -1e-9} />
+          <Readout label={en ? "$\\lambda_1, \\lambda_2$ of $\\mat{A}$" : "$\\lambda_1, \\lambda_2$ de $\\mat{A}$"} value={`${fmt(eA.l1, 2)}, ${fmt(eA.l2, 2)}`} />
+          <Readout label={en ? "Height and distance from axis" : "Altura y distancia al eje"} value={`${fmt(pA[2], 2)}, ${fmt(rA, 2)}`} />
+          <Readout label={en ? "$\\lambda_2$ = height − distance" : "$\\lambda_2$ = altura − distancia"} value={fmt(pA[2] - rA, 2)} emphasis={pA[2] - rA < -1e-9} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -280,7 +282,7 @@ function Cone() {
       </div>
       <div ref={wrapRef} style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: 'var(--s-3)', alignItems: 'center' }}>
         <div>
-          <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 320 : 360} extent={2} camera={cam} axisLabels={false} ariaLabel="Cono de matrices simétricas 2x2 semidefinidas positivas">
+          <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 320 : 360} extent={2} camera={cam} axisLabels={false} ariaLabel={en ? "Cone of positive semidefinite symmetric 2x2 matrices" : "Cono de matrices simétricas 2x2 semidefinidas positivas"}>
             <OrbitTarget target={[0, 0, 1.0]} />
             <ConeMesh apex={[0, 0, 0]} color={t.viz[0]} opacity={0.16} />
             {cmp === 'ab' && <ConeMesh apex={pB} color={t.viz[1]} opacity={0.1} wire />}
@@ -306,7 +308,7 @@ function Cone() {
           </Scene3D>
         </div>
         <div>
-          <Plot x={[-ext, ext]} y={[-ext, ext]} height={narrow ? 300 : 340} ticks={false} ariaLabel="Elipse asociada a la matriz">
+          <Plot x={[-ext, ext]} y={[-ext, ext]} height={narrow ? 300 : 340} ticks={false} ariaLabel={en ? "Ellipse associated with the matrix" : "Elipse asociada a la matriz"}>
             {cmp === 'sq' ? (
               <>
                 <EllipseOf m={A2} color={colA} />
@@ -321,7 +323,7 @@ function Cone() {
             )}
           </Plot>
           <div style={{ textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginTop: 4 }}>
-            <RichText text={cmp === 'sq' ? 'Elipses de $\\mat{A}^2$ y $\\mat{B}^2$, es decir, $\\{\\mat{A}\\vb{u}\\}$ y $\\{\\mat{B}\\vb{u}\\}$ con $\\norm{\\vb{u}} \\le 1$' : 'Elipse $\\{\\mat{A}^{1/2}\\vb{u} : \\norm{\\vb{u}} \\le 1\\} = \\{\\vb{x} : \\vb{x}\\T\\mat{A}\\inv\\vb{x} \\le 1\\}$'} />
+            <RichText text={cmp === 'sq' ? (en ? 'Ellipses of $\\mat{A}^2$ and $\\mat{B}^2$, that is, $\\{\\mat{A}\\vb{u}\\}$ and $\\{\\mat{B}\\vb{u}\\}$ with $\\norm{\\vb{u}} \\le 1$' : 'Elipses de $\\mat{A}^2$ y $\\mat{B}^2$, es decir, $\\{\\mat{A}\\vb{u}\\}$ y $\\{\\mat{B}\\vb{u}\\}$ con $\\norm{\\vb{u}} \\le 1$') : (en ? 'Ellipse $\\{\\mat{A}^{1/2}\\vb{u} : \\norm{\\vb{u}} \\le 1\\} = \\{\\vb{x} : \\vb{x}\\T\\mat{A}\\inv\\vb{x} \\le 1\\}$' : 'Elipse $\\{\\mat{A}^{1/2}\\vb{u} : \\norm{\\vb{u}} \\le 1\\} = \\{\\vb{x} : \\vb{x}\\T\\mat{A}\\inv\\vb{x} \\le 1\\}$')} />
           </div>
         </div>
       </div>

@@ -32,7 +32,8 @@ function relErr(x: number[]) {
   return Math.max(...x.map((v) => Math.abs(v - 1)));
 }
 
-export default function GaussianEliminationStepper() {
+export default function GaussianEliminationStepper({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const mounted = useMounted();
   const narrow = useNarrow();
   const [B, setB] = useState<Mat>(BASE);
@@ -69,12 +70,19 @@ export default function GaussianEliminationStepper() {
   };
 
   const label = (s: number) => {
-    if (s === 0) return 'matriz inicial';
-    if (s >= total - 1) return 'sustitución regresiva';
-    return `columna ${s} eliminada`;
+    if (s === 0) return english ? 'initial matrix' : 'matriz inicial';
+    if (s >= total - 1) return english ? 'back substitution' : 'sustitución regresiva';
+    return english ? `column ${s} eliminated` : `columna ${s} eliminada`;
   };
 
   const stepText = (() => {
+    if (english) {
+      if (step === 0) return 'Matrix $[\\mat{A} \\mid \\vb{b}]$ before starting.';
+      if (showSolution) return res.zeroPivot ? 'A pivot was exactly 0: elimination without pivoting stops.' : 'Back substitution with $\\hat{\\mat{U}}$ and the transformed right-hand side.';
+      const piv = snap.M[k - 1][k - 1];
+      const swap = snap.swappedFrom >= 0 ? `; original row ${snap.swappedFrom + 1} moves up` : '';
+      return `Column ${k}: pivot $${texSci(piv, 2)}$${swap}.`;
+    }
     if (step === 0) return 'Matriz $[\\mat{A} \\mid \\vb{b}]$ antes de empezar.';
     if (showSolution) return res.zeroPivot ? 'Un pivote ha salido exactamente 0: la eliminación sin pivoteo se detiene.' : 'Sustitución regresiva con $\\hat{\\mat{U}}$ y el lado derecho transformado.';
     const piv = snap.M[k - 1][k - 1];
@@ -108,16 +116,17 @@ export default function GaussianEliminationStepper() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={reset}
-      hint="Avanza paso a paso o mira el estado final. Baja ε sin pivoteo y observa los multiplicadores; luego activa el pivoteo."
+      hint={english ? 'Step through or inspect the final state. Lower ε without pivoting and observe the multipliers; then enable pivoting.' : 'Avanza paso a paso o mira el estado final. Baja ε sin pivoteo y observa los multiplicadores; luego activa el pivoteo.'}
       controls={
         <>
-          <Player stepper={stepper} label={label} />
-          <Slider label="Pivote $a_{11} = \varepsilon$" value={logEps} min={-18} max={0} step={0.5} onChange={setLogEps} format={(v) => sci(10 ** v, 2)} />
+          <Player locale={locale} stepper={stepper} label={label} />
+          <Slider label={english ? 'Pivot $a_{11} = \\varepsilon$' : 'Pivote $a_{11} = \\varepsilon$'} value={logEps} min={-18} max={0} step={0.5} onChange={setLogEps} format={(v) => sci(10 ** v, 2)} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.25rem', alignItems: 'center' }}>
-            <Toggle label="Pivoteo parcial" checked={pivot} onChange={setPivot} />
+            <Toggle label={english ? 'Partial pivoting' : 'Pivoteo parcial'} checked={pivot} onChange={setPivot} />
             <Segmented
-              label="Aritmética"
+              label={english ? 'Arithmetic' : 'Aritmética'}
               value={prec}
               onChange={setPrec}
               options={[
@@ -130,15 +139,15 @@ export default function GaussianEliminationStepper() {
       }
       readouts={
         <>
-          <Readout label="Mayor multiplicador $\max\abs{l_{ij}}$" value={sci(res.maxL, 2)} emphasis={res.maxL > 1} />
-          <Readout label="Factor de crecimiento $\rho$" value={sci(res.rho, 2)} emphasis={res.rho > 100} />
-          <Readout label="Información perdida $\max\abs{\hat{\mat{L}}\hat{\mat{U}} - \mat{P}\mat{A}}$" value={res.zeroPivot ? 'no aplica' : sci(res.resid, 2)} />
-          <Readout label="Error de $\hat{\vb{x}}$: $\max_i\abs{\hat x_i - 1}$" value={sci(err, 2)} emphasis />
-          <Readout label={pivot ? 'El mismo error sin pivoteo' : 'El mismo error con pivoteo'} value={sci(errOther, 2)} />
+          <Readout label={english ? 'Largest multiplier $\\max\\abs{l_{ij}}$' : 'Mayor multiplicador $\\max\\abs{l_{ij}}$'} value={sci(res.maxL, 2)} emphasis={res.maxL > 1} />
+          <Readout label={english ? 'Growth factor $\\rho$' : 'Factor de crecimiento $\\rho$'} value={sci(res.rho, 2)} emphasis={res.rho > 100} />
+          <Readout label={english ? 'Information lost $\\max\\abs{\\hat{\\mat{L}}\\hat{\\mat{U}} - \\mat{P}\\mat{A}}$' : 'Información perdida $\\max\\abs{\\hat{\\mat{L}}\\hat{\\mat{U}} - \\mat{P}\\mat{A}}$'} value={res.zeroPivot ? (english ? 'not applicable' : 'no aplica') : sci(res.resid, 2)} />
+          <Readout label={english ? 'Error in $\\hat{\\vb{x}}$: $\\max_i\\abs{\\hat x_i - 1}$' : 'Error de $\\hat{\\vb{x}}$: $\\max_i\\abs{\\hat x_i - 1}$'} value={sci(err, 2)} emphasis />
+          <Readout label={pivot ? (english ? 'Same error without pivoting' : 'El mismo error sin pivoteo') : (english ? 'Same error with pivoting' : 'El mismo error con pivoteo')} value={sci(errOther, 2)} />
           {!pivot && err > 1e-6 && (
             <Callout tone="warn">
               <RichText
-                text={`${err >= 0.1 || !Number.isFinite(err) ? 'No queda ninguna cifra correcta' : `Solo quedan unas ${Math.floor(-Math.log10(err))} cifras correctas`}, y no es culpa del problema: con pivoteo el error es ${sci(errOther, 1)}.`}
+                text={english ? `${err >= 0.1 || !Number.isFinite(err) ? 'No correct digits remain' : `Only about ${Math.floor(-Math.log10(err))} correct digits remain`}, and the problem is not to blame: with pivoting the error is ${sci(errOther, 1)}.` : `${err >= 0.1 || !Number.isFinite(err) ? 'No queda ninguna cifra correcta' : `Solo quedan unas ${Math.floor(-Math.log10(err))} cifras correctas`}, y no es culpa del problema: con pivoteo el error es ${sci(errOther, 1)}.`}
               />
             </Callout>
           )}
@@ -150,7 +159,7 @@ export default function GaussianEliminationStepper() {
       </div>
       <div
         role="table"
-        aria-label="Matriz in situ durante la eliminación"
+        aria-label={english ? 'In-place matrix during elimination' : 'Matriz in situ durante la eliminación'}
         style={{ display: 'grid', gridTemplateColumns: `1.6rem repeat(${N}, minmax(0, 1fr)) 0.4rem minmax(0, 1fr)`, gap: '0.22rem', alignItems: 'stretch' }}
       >
         <span />
@@ -163,7 +172,7 @@ export default function GaussianEliminationStepper() {
         <span style={{ textAlign: 'center', fontSize: '0.72rem', color: 'var(--ink-3)' }}>b</span>
         {snap.M.map((row, i) => (
           <div key={i} role="row" style={{ display: 'contents' }}>
-            <span title="fila original" style={{ fontSize: '0.72rem', color: 'var(--ink-3)', alignSelf: 'center', textAlign: 'right' }}>
+            <span title={english ? 'original row' : 'fila original'} style={{ fontSize: '0.72rem', color: 'var(--ink-3)', alignSelf: 'center', textAlign: 'right' }}>
               {`f${snap.perm[i] + 1}`}
             </span>
             {row.map((v, j) => (
@@ -203,15 +212,15 @@ export default function GaussianEliminationStepper() {
       <div style={{ marginTop: '0.45rem' }}>
         <Legend
           items={[
-            { label: 'multiplicadores $l_{ij}$ (se guardan donde había ceros)', color: ROLE.e1, kind: 'area' },
-            { label: 'filas terminadas de $\\hat{\\mat{U}}$', color: ROLE.u, kind: 'area' },
-            { label: 'entradas que han crecido más de $10^3\\max\\abs{a_{ij}}$', color: 'var(--viz-8)', kind: 'dot' },
+            { label: english ? 'multipliers $l_{ij}$ (stored where zeros were)' : 'multiplicadores $l_{ij}$ (se guardan donde había ceros)', color: ROLE.e1, kind: 'area' },
+            { label: english ? 'completed rows of $\\hat{\\mat{U}}$' : 'filas terminadas de $\\hat{\\mat{U}}$', color: ROLE.u, kind: 'area' },
+            { label: english ? 'entries grown beyond $10^3\\max\\abs{a_{ij}}$' : 'entradas que han crecido más de $10^3\\max\\abs{a_{ij}}$', color: 'var(--viz-8)', kind: 'dot' },
           ]}
         />
       </div>
       {mounted && (
         <details style={{ marginTop: '0.4rem' }}>
-          <summary style={{ cursor: 'pointer', font: '500 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>Editar las entradas de A (a₁₁ la fija el deslizador ε)</summary>
+          <summary style={{ cursor: 'pointer', font: '500 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>{english ? 'Edit entries of A (a₁₁ is set by the ε slider)' : 'Editar las entradas de A (a₁₁ la fija el deslizador ε)'}</summary>
           <div style={{ marginTop: '0.4rem', overflowX: 'auto', maxWidth: '100%' }}>
             <MatrixInput
               value={A}

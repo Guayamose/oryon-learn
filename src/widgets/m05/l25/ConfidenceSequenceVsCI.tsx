@@ -45,7 +45,8 @@ function plugInLambdas(x: Uint8Array, off: number) {
 
 const tAt = (s: number) => Math.round(T0 * (T / T0) ** (s / (STEPS - 1)));
 
-export default function ConfidenceSequenceVsCI() {
+export default function ConfidenceSequenceVsCI({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mu, setMu] = useState(DEFAULTS.mu);
   const [mix, setMix] = useState(DEFAULTS.mix);
@@ -193,7 +194,11 @@ export default function ConfidenceSequenceVsCI() {
     return out;
   }, [shown, mu, tNow]);
 
-  const verdict = failShown
+  const verdict = en
+    ? failShown
+      ? { tone: 'warn' as const, text: `**The fixed interval failed in this sequence** (first at $t = ${cover.wald[0]}$): an analyst stopping there would make a false “95 %” confidence claim. Among 200 sequences, ${pctf(fW, 0)} fail by $t = ${tNow}$; confidence sequences fail ${pctf(fM, 1)} and ${pctf(fB, 1)}.` }
+      : { tone: 'info' as const, text: `In this sequence the fixed interval has not excluded $\\mu$, but it has done so in ${pctf(fW, 0)} of 200 sequences by $t = ${tNow}$. Confidence sequences: ${pctf(fM, 1)} (Hoeffding mixture) and ${pctf(fB, 1)} (betting).` }
+    : failShown
     ? { tone: 'warn' as const, text: `**El intervalo fijo ha fallado en esta secuencia** (por primera vez en $t = ${cover.wald[0]}$): un analista que parase ahí afirmaría con un «95 %» de confianza algo falso. Sobre 200 secuencias, ${pctf(fW, 0)} fallan en algún instante hasta $t = ${tNow}$; las secuencias de confianza, ${pctf(fM, 1)} y ${pctf(fB, 1)}.` }
     : { tone: 'info' as const, text: `En esta secuencia el intervalo fijo aún no ha excluido $\\mu$, pero en ${pctf(fW, 0)} de las 200 lo ha hecho en algún instante hasta $t = ${tNow}$. Las secuencias de confianza: ${pctf(fM, 1)} (Hoeffding con mezcla) y ${pctf(fB, 1)} (apuestas).` };
 
@@ -207,22 +212,22 @@ export default function ConfidenceSequenceVsCI() {
         setSeed(0);
         stepper.setStep(STEPS - 1);
       }}
-      hint="Reproduce la llegada de los datos y fíjate en las marcas rojas del eje: son los instantes en que el intervalo fijo deja fuera a $\mu$. Baja $\mu$ a 0.05: la secuencia por apuestas se adapta a la varianza pequeña y la de Hoeffding no."
+      hint={en ? 'Play the arriving data and watch red axis marks: times when the fixed interval excludes $\\mu$. Lower $\\mu$ to 0.05: the betting sequence adapts to small variance while Hoeffding does not.' : 'Reproduce la llegada de los datos y fíjate en las marcas rojas del eje: son los instantes en que el intervalo fijo deja fuera a $\\mu$. Baja $\\mu$ a 0.05: la secuencia por apuestas se adapta a la varianza pequeña y la de Hoeffding no.'}
       controls={
         <>
-          <Slider label="Media verdadera $\mu$ (Bernoulli)" value={mu} min={0.05} max={0.95} step={0.01} onChange={setMu} format={(v) => v.toFixed(2)} />
-          <Toggle label="Secuencia de Hoeffding con mezcla" checked={mix} onChange={setMix} color={COL.cs} />
-          <Toggle label="Secuencia por apuestas" checked={bet} onChange={setBet} color={COL.bet} />
+          <Slider label={en ? 'True mean $\\mu$ (Bernoulli)' : 'Media verdadera $\\mu$ (Bernoulli)'} value={mu} min={0.05} max={0.95} step={0.01} onChange={setMu} format={(v) => v.toFixed(2)} />
+          <Toggle label={en ? 'Hoeffding mixture sequence' : 'Secuencia de Hoeffding con mezcla'} checked={mix} onChange={setMix} color={COL.cs} />
+          <Toggle label={en ? 'Betting sequence' : 'Secuencia por apuestas'} checked={bet} onChange={setBet} color={COL.bet} />
           <Player stepper={stepper} label={() => `t = ${tNow}`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras 200 secuencias</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another 200 sequences' : 'Otras 200 secuencias'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Media muestral en t = ${tNow}`} value={f2(xbar, 3)} />
-          <Readout label="Anchura: IC fijo | Hoeffding-mezcla | apuestas" value={`${f2(wW, 3)} | ${f2(wM, 3)} | ${f2(wB, 3)}`} />
-          <Readout label={`Excluyen $\\mu$ en algún $t \\le ${tNow}$ (de 200): IC fijo`} value={pctf(fW, 1)} emphasis />
-          <Readout label="Ídem: Hoeffding-mezcla | apuestas" value={`${pctf(fM, 1)} | ${pctf(fB, 1)}`} />
+          <Readout label={en ? `Sample mean at t = ${tNow}` : `Media muestral en t = ${tNow}`} value={f2(xbar, 3)} />
+          <Readout label={en ? 'Width: fixed CI | Hoeffding mixture | betting' : 'Anchura: IC fijo | Hoeffding-mezcla | apuestas'} value={`${f2(wW, 3)} | ${f2(wM, 3)} | ${f2(wB, 3)}`} />
+          <Readout label={en ? `Exclude $\\mu$ at some $t \\le ${tNow}$ (of 200): fixed CI` : `Excluyen $\\mu$ en algún $t \\le ${tNow}$ (de 200): IC fijo`} value={pctf(fW, 1)} emphasis />
+          <Readout label={en ? 'Same: Hoeffding mixture | betting' : 'Ídem: Hoeffding-mezcla | apuestas'} value={`${pctf(fM, 1)} | ${pctf(fB, 1)}`} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -230,7 +235,7 @@ export default function ConfidenceSequenceVsCI() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Intervalos para la media de una Bernoulli a medida que llegan los datos (se mira desde $t = 20$)" />
+        <RichText text={en ? 'Intervals for a Bernoulli mean as data arrive (observed from $t = 20$)' : 'Intervalos para la media de una Bernoulli a medida que llegan los datos (se mira desde $t = 20$)'} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -241,8 +246,8 @@ export default function ConfidenceSequenceVsCI() {
           sy={sy}
           xTicks={logTicks(T0, T, !narrow)}
           yTicks={linearTicks(y0, y1, 6)}
-          xLabel="número de observaciones t (escala logarítmica)"
-          ariaLabel="Intervalo fijo recalculado, secuencias de confianza y media verdadera en función del número de observaciones"
+          xLabel={en ? 'number of observations t (log scale)' : 'número de observaciones t (escala logarítmica)'}
+          ariaLabel={en ? 'Recalculated fixed interval, confidence sequences and true mean by observation count' : 'Intervalo fijo recalculado, secuencias de confianza y media verdadera en función del número de observaciones'}
           overlay={
             <SvgText x={w - m.r - 4} y={sy(mu) - 6} anchor="end" color="var(--ink)" size={10.5}>
               {`μ = ${f2(mu, 2)}`}
@@ -276,11 +281,11 @@ export default function ConfidenceSequenceVsCI() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'media muestral', color: COL.path, kind: 'line' },
-            { label: 'IC fijo al 95 % recalculado', color: COL.fixed, kind: 'area' },
-            ...(mix ? [{ label: 'secuencia de Hoeffding con mezcla', color: COL.cs, kind: 'dash' as const }] : []),
-            ...(bet ? [{ label: 'secuencia por apuestas', color: COL.bet, kind: 'line' as const }] : []),
-            { label: 'el IC fijo excluye a μ', color: COL.bad, kind: 'line' },
+            { label: en ? 'sample mean' : 'media muestral', color: COL.path, kind: 'line' },
+            { label: en ? 'recalculated fixed 95 % CI' : 'IC fijo al 95 % recalculado', color: COL.fixed, kind: 'area' },
+            ...(mix ? [{ label: en ? 'Hoeffding mixture sequence' : 'secuencia de Hoeffding con mezcla', color: COL.cs, kind: 'dash' as const }] : []),
+            ...(bet ? [{ label: en ? 'betting sequence' : 'secuencia por apuestas', color: COL.bet, kind: 'line' as const }] : []),
+            { label: en ? 'fixed CI excludes μ' : 'el IC fijo excluye a μ', color: COL.bad, kind: 'line' },
           ]}
         />
       </div>

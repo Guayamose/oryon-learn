@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Legend, Callout, RichText, Player, useStepper, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { REF } from './lib';
@@ -52,7 +53,8 @@ function events(H: number, layout: Layout, burst: number, total: number): Ev[] {
   return out;
 }
 
-export default function FalseSharing() {
+export default function FalseSharing({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [layout, setLayout] = useState<Layout>('packed');
   const [H, setH] = useState(4);
   const [burst, setBurst] = useState(1);
@@ -96,27 +98,27 @@ export default function FalseSharing() {
   const fs = REF.falseSharing;
   const maxSlow = Math.max(...fs.atomic.map(([, s]) => s), ...fs.normal.map(([, s]) => s), 1);
   const SERIES = [
-    { key: 'normal' as const, label: 'incremento normal', color: 'var(--viz-2)' },
-    { key: 'atomic' as const, label: 'incremento atómico', color: 'var(--viz-8)' },
+    { key: 'normal' as const, label: tr("incremento normal", "ordinary increment"), color: 'var(--viz-2)' },
+    { key: 'atomic' as const, label: tr("incremento atómico", "atomic increment"), color: 'var(--viz-8)' },
   ];
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setLayout('packed');
         setH(4);
         setBurst(1);
         stepper.reset();
       }}
-      hint="Reproduce la animación y compara «Juntos» con «Con relleno». Alarga las ráfagas: ¿cuántas transferencias por escritura quedan?"
+      hint={tr("Reproduce la animación y compara «Juntos» con «Con relleno». Alarga las ráfagas: ¿cuántas transferencias por escritura quedan?", "Play the animation and compare “Packed” with “Padded”. Lengthen the bursts: how many transfers per write remain?")}
       controls={
         <>
           <Segmented
-            label="Disposición de los contadores"
+            label={tr("Disposición de los contadores", "Counter layout")}
             value={layout}
             options={[
-              { value: 'packed', label: 'Juntos (8 B)' },
-              { value: 'padded', label: 'Con relleno (64 B)' },
+              { value: 'packed', label: tr("Juntos (8 B)", "Packed (8 B)") },
+              { value: 'padded', label: tr("Con relleno (64 B)", "Padded (64 B)") },
             ]}
             onChange={(v) => {
               setLayout(v);
@@ -124,7 +126,7 @@ export default function FalseSharing() {
             }}
           />
           <Segmented
-            label="Hilos"
+            label={tr("Hilos", "Threads")}
             value={String(H)}
             options={[2, 3, 4].map((h) => ({ value: String(h), label: String(h) }))}
             onChange={(v) => {
@@ -133,7 +135,7 @@ export default function FalseSharing() {
             }}
           />
           <Segmented
-            label="Escrituras seguidas de cada hilo b"
+            label={tr("Escrituras seguidas de cada hilo b", "Consecutive writes per thread b")}
             value={String(burst)}
             options={[1, 2, 4, 8].map((b) => ({ value: String(b), label: String(b) }))}
             onChange={(v) => {
@@ -145,15 +147,15 @@ export default function FalseSharing() {
       }
       readouts={
         <>
-          <Readout label="Escrituras" value={`${k + 1}`} />
-          <Readout label="Cargas desde memoria" value={`${ev.loads}`} />
-          <Readout label="Transferencias entre cachés" value={`${ev.transfers}`} emphasis color={ev.transfers ? 'var(--viz-8)' : undefined} />
-          <Readout label={`Transferencias por escritura (${TOTAL} escrituras)`} value={num(final.transfers / TOTAL, 2)} />
+          <Readout label={tr("Escrituras", "Writes")} value={`${k + 1}`} />
+          <Readout label={tr("Cargas desde memoria", "Memory loads")} value={`${ev.loads}`} />
+          <Readout label={tr("Transferencias entre cachés", "Transfers between caches")} value={`${ev.transfers}`} emphasis color={ev.transfers ? 'var(--viz-8)' : undefined} />
+          <Readout label={`${tr('Transferencias por escritura', 'Transfers per write')} (${TOTAL} ${tr('escrituras', 'writes')})`} value={num(final.transfers / TOTAL, 2)} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={svgH} viewBox={`0 0 ${w} ${svgH}`} role="img" aria-label="Núcleos con sus cachés y la línea de memoria de los contadores" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={svgH} viewBox={`0 0 ${w} ${svgH}`} role="img" aria-label={tr("Núcleos con sus cachés y la línea de memoria de los contadores", "Cores with their caches and the counters’ memory line")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           <defs>
             <marker id="fs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M0,0 L10,5 L0,10 z" fill="var(--viz-8)" />
@@ -165,7 +167,7 @@ export default function FalseSharing() {
             return (
               <g key={t}>
                 <rect x={coreX(t)} y={coreY} width={coreW} height={coreH} rx={8} fill="var(--surface)" stroke={TC[t]} strokeWidth={active ? 3 : 1.4} />
-                <text x={r2(coreX(t) + 8)} y={coreY + 16} fontSize={tight ? 10.5 : 11.5} fontWeight={650} fill={TC[t]}>{`núcleo ${t}`}</text>
+                <text x={r2(coreX(t) + 8)} y={coreY + 16} fontSize={tight ? 10.5 : 11.5} fontWeight={650} fill={TC[t]}>{`${tr('núcleo', 'core')} ${t}`}</text>
                 <text x={tight ? r2(coreX(t) + 8) : r2(coreX(t) + coreW - 8)} y={tight ? coreY + 31 : coreY + 16} fontSize={tight ? 10 : 11} textAnchor={tight ? 'start' : 'end'} fill="var(--ink-2)" fontFamily="var(--font-mono)">{`c${t}=${ev.counters[t]}`}</text>
                 {!tight && <text x={r2(coreX(t) + 8)} y={coreY + 33} fontSize={10} fill="var(--viz-text)">L1</text>}
                 {myLines.map((L) => {
@@ -201,27 +203,27 @@ export default function FalseSharing() {
           {ev.fromMem && (
             <line x1={r2(memLineX(ev.line) + lineW / 2)} y1={memY - 4} x2={r2(coreX(ev.writer) + coreW / 2)} y2={coreY + coreH + 4} stroke="var(--ink-3)" strokeWidth={1.5} strokeDasharray="4 3" />
           )}
-          <text x={0} y={memY - 10} fontSize={10.5} fill="var(--viz-text)">{layout === 'packed' ? 'memoria: una línea de 64 B con los contadores' : 'memoria: una línea por contador'}</text>
+          <text x={0} y={memY - 10} fontSize={10.5} fill="var(--viz-text)">{layout === 'packed' ? tr("memoria: una línea de 64 B con los contadores", "memory: one 64 B line with the counters") : tr("memoria: una línea por contador", "memory: one line per counter")}</text>
           {Array.from({ length: nLines }, (_, L) => lineBox(memLineX(L), memY, L, 'mem', `m${L}`))}
         </svg>
         <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.2rem 0 0.4rem' }}>
-          {ev.from !== null ? `Escritura ${k + 1}: el núcleo ${ev.writer} pide la línea, que estaba modificada en el núcleo ${ev.from}; viaja de una caché a otra y la copia del núcleo ${ev.from} queda invalidada.` : ev.fromMem ? `Escritura ${k + 1}: el núcleo ${ev.writer} trae la línea de memoria por primera vez.` : `Escritura ${k + 1}: el núcleo ${ev.writer} ya tiene la línea en M y escribe sin tráfico.`}
+          {locale === 'en' ? (ev.from !== null ? `Write ${k + 1}: core ${ev.writer} requests the line, modified in core ${ev.from}; it moves between caches and core ${ev.from}’s copy is invalidated.` : ev.fromMem ? `Write ${k + 1}: core ${ev.writer} fetches the line from memory for the first time.` : `Write ${k + 1}: core ${ev.writer} already has the line in M and writes without traffic.`) : ev.from !== null ? `Escritura ${k + 1}: el núcleo ${ev.writer} pide la línea, que estaba modificada en el núcleo ${ev.from}; viaja de una caché a otra y la copia del núcleo ${ev.from} queda invalidada.` : ev.fromMem ? `Escritura ${k + 1}: el núcleo ${ev.writer} trae la línea de memoria por primera vez.` : `Escritura ${k + 1}: el núcleo ${ev.writer} ya tiene la línea en M y escribe sin tráfico.`}
         </div>
       </div>
-      <Player stepper={stepper} label={(s) => `escritura ${Math.min(s + 1, TOTAL)} / ${TOTAL}`} />
+      <Player stepper={stepper} label={(s) => `${tr('escritura', 'write')} ${Math.min(s + 1, TOTAL)} / ${TOTAL}`} />
       <Legend
         items={[
-          { label: 'M: copia modificada, única', color: 'var(--ink)', kind: 'area' },
-          { label: 'I: copia invalidada', color: 'var(--viz-8)', kind: 'dash' },
-          { label: 'transferencia entre cachés', color: 'var(--viz-8)', kind: 'arrow' },
+          { label: tr("M: copia modificada, única", "M: modified, unique copy"), color: 'var(--ink)', kind: 'area' },
+          { label: tr("I: copia invalidada", "I: invalidated copy"), color: 'var(--viz-8)', kind: 'dash' },
+          { label: tr("transferencia entre cachés", "transfer between caches"), color: 'var(--viz-8)', kind: 'arrow' },
         ]}
       />
-      <div style={{ marginTop: '0.5rem', font: '650 0.82rem var(--font-sans)', color: 'var(--ink-2)' }}>Medido en el laboratorio: tiempo con los contadores juntos / separados 64 B</div>
+      <div style={{ marginTop: '0.5rem', font: '650 0.82rem var(--font-sans)', color: 'var(--ink-2)' }}>{tr("Medido en el laboratorio: tiempo con los contadores juntos / separados 64 B", "Measured in the lab: time with counters packed / separated by 64 B")}</div>
       <Legend items={SERIES.map((s) => ({ label: s.label, color: s.color, kind: 'area' as const }))} />
       <div style={{ display: 'grid', gap: 6, marginTop: 4, marginBottom: 10 }}>
         {fs.normal.map(([h], i) => (
           <div key={h} style={{ display: 'grid', gridTemplateColumns: '4.6rem minmax(0, 1fr)', alignItems: 'center', gap: 6, font: '0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>
-            <span>{`${h} ${h === 1 ? 'hilo' : 'hilos'}`}</span>
+            <span>{`${h} ${h === 1 ? tr('hilo', 'thread') : tr('hilos', 'threads')}`}</span>
             <div style={{ display: 'grid', gap: 2, minWidth: 0 }}>
               {SERIES.map((sr) => {
                 const s = fs[sr.key][i][1];
@@ -239,7 +241,7 @@ export default function FalseSharing() {
       <Callout tone={layout === 'packed' ? 'warn' : 'good'}>
         <RichText
           text={
-            layout === 'packed'
+            locale === 'en' ? (layout === 'packed' ? `The threads share no data, but they do share a cache line: ${final.transfers} of ${TOTAL} writes force it to move between caches. With atomic increments each write requires exclusive ownership, as in the animation with bursts of 1; with ordinary increments the write buffer groups several per trip, like longer bursts, reducing the measured effect.` : `Each counter has its own line: after ${final.loads} initial loads, no write generates traffic between caches.`) : layout === 'packed'
               ? `Los hilos no comparten ningún dato, pero sí la línea: ${final.transfers} de ${TOTAL} escrituras obligan a moverla de una caché a otra. Con incrementos atómicos cada escritura necesita la línea en exclusiva, como en la animación con ráfagas de 1; con incrementos normales el buffer de escrituras agrupa varias por viaje, como las ráfagas largas, y el efecto medido es menor.`
               : `Cada contador vive en su línea: tras ${final.loads} cargas iniciales, ninguna escritura genera tráfico entre cachés.`
           }

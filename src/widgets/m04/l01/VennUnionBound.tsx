@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Slider, Select, Readout, Legend, Callout, RichText, usePlot, ROLE, clamp, num, r2, useWidth, useNarrow, type Vec2 } from '@/widgets/kit';
 import { vennRegions, bonferroni3, radiusFor, fp, type Disc } from './lib';
@@ -33,6 +35,7 @@ const ORDER = ['genérico', 'disjuntos', 'nido', 'iguales', 'triple'];
 const clampCenter = (c: Vec2, r: number): Vec2 => [clamp(c[0], r, 1 - r), clamp(c[1], r, 1 - r)];
 
 function Discs({ discs, hidden }: { discs: Disc[]; hidden?: boolean }) {
+  const en = useWidgetLocale() === 'en';
   const { sx, sy, unit } = usePlot();
   return (
     <g>
@@ -42,18 +45,19 @@ function Discs({ discs, hidden }: { discs: Disc[]; hidden?: boolean }) {
           <circle key={k} cx={r2(sx(d.x))} cy={r2(sy(d.y))} r={r2(d.r * unit)} fill={COLS[k]} fillOpacity={0.3} stroke={COLS[k]} strokeWidth={2} />
         ))}
       <text x={r2(sx(1) - 6)} y={r2(sy(0) - 8)} textAnchor="end" fontSize={12} fill="var(--viz-text)">
-        Ω, área 1
+        {en?'Ω, area 1':'Ω, área 1'}
       </text>
     </g>
   );
 }
 
 function BoundLadder({ b }: { b: ReturnType<typeof bonferroni3> }) {
+  const en = useWidgetLocale() === 'en';
   const [ref, W] = useWidth<HTMLDivElement>(420, 240);
   const rows = [
-    { name: 'S₁ (cota de la unión)', v: b.S1, color: C_S1, kind: 'sup' },
-    { name: 'S₁ − S₂ (Bonferroni inferior)', v: b.S1 - b.S2, color: C_S12, kind: 'inf' },
-    { name: 'S₁ − S₂ + S₃ (exacta)', v: b.S1 - b.S2 + b.S3, color: ROLE.w, kind: 'ex' },
+    { name: en?'S₁ (union bound)':'S₁ (cota de la unión)', v: b.S1, color: C_S1, kind: 'sup' },
+    { name: en?'S₁ − S₂ (Bonferroni lower)':'S₁ − S₂ (Bonferroni inferior)', v: b.S1 - b.S2, color: C_S12, kind: 'inf' },
+    { name: en?'S₁ − S₂ + S₃ (exact)':'S₁ − S₂ + S₃ (exacta)', v: b.S1 - b.S2 + b.S3, color: ROLE.w, kind: 'ex' },
   ];
   const xmax = Math.max(1.05, b.S1 * 1.04);
   const m = { l: 10, r: 10 };
@@ -63,7 +67,7 @@ function BoundLadder({ b }: { b: ReturnType<typeof bonferroni3> }) {
   const H = top + rows.length * rh + 8;
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', overflow: 'visible' }} role="img" aria-label="Cotas de Bonferroni de orden 1, 2 y 3 frente a la probabilidad exacta de la unión">
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', overflow: 'visible' }} role="img" aria-label={en?'Bonferroni bounds of order 1, 2 and 3 versus exact union probability':'Cotas de Bonferroni de orden 1, 2 y 3 frente a la probabilidad exacta de la unión'}>
         <line x1={X(1)} x2={X(1)} y1={6} y2={H - 4} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 4" />
         <text x={X(1) + 4} y={14} fontSize={11} fill="var(--viz-text)">
           1
@@ -90,7 +94,8 @@ function BoundLadder({ b }: { b: ReturnType<typeof bonferroni3> }) {
   );
 }
 
-export default function VennUnionBound() {
+export default function VennUnionBound({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [p, setP] = useState<[number, number, number]>([...CONFIGS.genérico.cfg.p]);
   const [c, setC] = useState<[Vec2, Vec2, Vec2]>([...CONFIGS.genérico.cfg.c]);
   const [preset, setPreset] = useState('genérico');
@@ -125,51 +130,51 @@ export default function VennUnionBound() {
     setPreset(key);
   };
 
-  const options = ORDER.map((k) => ({ value: k, label: CONFIGS[k].label }));
+  const options = ORDER.map((k) => ({ value: k, label: en?({genérico:'Three moderate overlaps',disjuntos:'Almost disjoint',nido:'Nested (C ⊂ B ⊂ A)',iguales:'Almost equal (vacuous bound)',triple:'Large, triple overlap'} as Record<string,string>)[k]:CONFIGS[k].label }));
   const status =
     b.S1 > 1
-      ? { tone: 'warn' as const, text: `$S_1 = ${num(b.S1, 3)} > 1$: la cota de la unión es cierta pero **vacía**, porque ya sabíamos que $\\Pr \\le 1$.` }
+      ? { tone: 'warn' as const, text: en?`$S_1 = ${num(b.S1, 3)} > 1$: the union bound is true but **vacuous**, since we already knew $\\Pr \\le 1$.`:`$S_1 = ${num(b.S1, 3)} > 1$: la cota de la unión es cierta pero **vacía**, porque ya sabíamos que $\\Pr \\le 1$.` }
       : gap < 0.015 * Math.max(b.union, 1e-9) + 0.002
-        ? { tone: 'good' as const, text: 'La cota de la unión es casi exacta: los sucesos apenas se solapan.' }
+        ? { tone: 'good' as const, text: en?'The union bound is nearly exact: events hardly overlap.':'La cota de la unión es casi exacta: los sucesos apenas se solapan.' }
         : null;
 
   const regionChips: { k: string; v: number; mask: number }[] = [
-    { k: 'solo A', v: regions[1], mask: 1 },
-    { k: 'solo B', v: regions[2], mask: 2 },
-    { k: 'solo C', v: regions[4], mask: 4 },
-    { k: 'A∩B sin C', v: regions[3], mask: 3 },
-    { k: 'A∩C sin B', v: regions[5], mask: 5 },
-    { k: 'B∩C sin A', v: regions[6], mask: 6 },
+    { k: en?'only A':'solo A', v: regions[1], mask: 1 },
+    { k: en?'only B':'solo B', v: regions[2], mask: 2 },
+    { k: en?'only C':'solo C', v: regions[4], mask: 4 },
+    { k: en?'A∩B without C':'A∩B sin C', v: regions[3], mask: 3 },
+    { k: en?'A∩C without B':'A∩C sin B', v: regions[5], mask: 5 },
+    { k: en?'B∩C without A':'B∩C sin A', v: regions[6], mask: 6 },
     { k: 'A∩B∩C', v: regions[7], mask: 7 },
   ];
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="side"
       onReset={() => {
         choose('genérico');
         setShowRegions(false);
       }}
-      hint="Arrastra los centros y cambia las áreas. La raya magenta es $\Pr(A \cup B \cup C)$: ninguna cota de orden bajo la sobrepasa por el lado equivocado."
+      hint={en?'Drag centers and change areas. The magenta line is $\\Pr(A \\cup B \\cup C)$: no low-order bound crosses it on the wrong side.':'Arrastra los centros y cambia las áreas. La raya magenta es $\\Pr(A \\cup B \\cup C)$: ninguna cota de orden bajo la sobrepasa por el lado equivocado.'}
       controls={
         <>
-          <Select label="Configuración" value={preset} options={preset === 'custom' ? [{ value: 'custom', label: 'Ajustada a mano' }, ...options] : options} onChange={choose} />
+          <Select label={en?'Configuration':'Configuración'} value={preset} options={preset === 'custom' ? [{ value: 'custom', label: en?'Adjusted manually':'Ajustada a mano' }, ...options] : options} onChange={choose} />
           {[0, 1, 2].map((k) => (
             <Slider key={k} label={`$\\Pr(${NAMES[k]})$`} value={p[k]} min={0.02} max={0.7} step={0.01} color={COLS[k]} onChange={(v) => setPk(k, v)} format={(v) => num(v, 2)} />
           ))}
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: '0.85rem', color: 'var(--ink-2)' }}>
-            <input type="checkbox" checked={showRegions} onChange={(e) => setShowRegions(e.target.checked)} /> Ver probabilidad de cada región
+            <input type="checkbox" checked={showRegions} onChange={(e) => setShowRegions(e.target.checked)} /> {en?'Show each region’s probability':'Ver probabilidad de cada región'}
           </label>
         </>
       }
       readouts={
         <>
-          <Readout label="$\Pr(A \cup B \cup C)$ exacta" value={fp(b.union)} emphasis color={ROLE.w} />
-          <Readout label="$S_1 = \sum \Pr(A_i)$, cota de la unión" value={fp(b.S1)} color={C_S1} />
-          <Readout label="Error de la cota, $S_1 - \Pr(\cup)$" value={fp(gap)} />
-          <Readout label="$S_2 = \sum_{i<j} \Pr(A_i \cap A_j)$, su techo" value={fp(b.S2)} />
+          <Readout label={en?'Exact $\\Pr(A \\cup B \\cup C)$':'$\\Pr(A \\cup B \\cup C)$ exacta'} value={fp(b.union)} emphasis color={ROLE.w} />
+          <Readout label={en?'$S_1 = \\sum \\Pr(A_i)$, union bound':'$S_1 = \\sum \\Pr(A_i)$, cota de la unión'} value={fp(b.S1)} color={C_S1} />
+          <Readout label={en?'Bound error, $S_1 - \\Pr(\\cup)$':'Error de la cota, $S_1 - \\Pr(\\cup)$'} value={fp(gap)} />
+          <Readout label={en?'$S_2 = \\sum_{i<j} \\Pr(A_i \\cap A_j)$, its ceiling':'$S_2 = \\sum_{i<j} \\Pr(A_i \\cap A_j)$, su techo'} value={fp(b.S2)} />
           <Readout label="$S_3 = \Pr(A \cap B \cap C)$" value={fp(b.S3)} />
-          <Readout label="$S_1 - S_2$, cota inferior" value={fp(b.S1 - b.S2)} color={C_S12} />
+          <Readout label={en?'$S_1 - S_2$, lower bound':'$S_1 - S_2$, cota inferior'} value={fp(b.S1 - b.S2)} color={C_S12} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -179,7 +184,7 @@ export default function VennUnionBound() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={[-0.03, 1.03]} y={[-0.03, 1.03]} height={narrow ? 300 : 360} grid={false} axes={false} ticks={false} ariaLabel="Tres sucesos como discos dentro del cuadrado unidad">
+        <Plot x={[-0.03, 1.03]} y={[-0.03, 1.03]} height={narrow ? 300 : 360} grid={false} axes={false} ticks={false} ariaLabel={en?'Three events as disks inside the unit square':'Tres sucesos como discos dentro del cuadrado unidad'}>
           <Discs discs={discs} />
           {[0, 1, 2].map((k) => (
             <Draggable
@@ -190,7 +195,7 @@ export default function VennUnionBound() {
               r={6.5}
               label={NAMES[k]}
               labelOffset={[10, -22]}
-              name={`centro de ${NAMES[k]}`}
+              name={`${en?'center of':'centro de'} ${NAMES[k]}`}
             />
           ))}
         </Plot>

@@ -1,0 +1,912 @@
+---
+lesson: m06-l17
+status: completa
+summary: "Explore methods that move constraints into the objective: quadratic penalties, ill-conditioning, multipliers, dual decomposition and ADMM."
+objectives:
+  - "Explain the ill-conditioning of quadratic penalties as ρ approaches infinity."
+  - "Derive the method of multipliers as dual ascent on the augmented Lagrangian."
+  - "Implement dual ascent and dual decomposition for separable problems."
+  - "Derive ADMM for lasso, distributed consensus and box-constrained regression, stopping on primal and dual residuals."
+  - "Tune ρ and recognize slow convergence."
+---
+
+import PenaltyConditioning from '@/widgets/m06/l17/PenaltyConditioning';
+import AdmmTwoBlocks from '@/widgets/m06/l17/AdmmTwoBlocks';
+import ConsensusNetwork from '@/widgets/m06/l17/ConsensusNetwork';
+
+## Motivation: when the solver does not fit on one machine
+
+The methods in earlier lessons assume the entire problem is in one place: a parameter vector, an objective and a gradient computed in one go. Many real problems do not look like that.
+
+- **Distributed data.** A bank wants to fit a risk model using data from eight subsidiaries which, by law, cannot leave their countries. Each can compute on its own data, but nobody has the complete loss function.
+- **Huge structured problems.** A lasso with ten million features, MRI reconstruction or power allocation in an electricity grid has one easy term (a norm or a box) and one difficult term (data fitting or physics), coupled together. Each piece can be solved in one line separately; together they cannot.
+- **General-purpose solvers.** OSQP, a quadratic programming solver included with CVXPY and used in embedded model predictive controllers, solves problems with thousands of constraints in milliseconds without a single interior-point step.
+
+The three situations have the same form: an objective decomposed into simple pieces, plus **constraints coupling** them. This lesson builds the family of methods that handles constraints by moving them into the objective. There are two ways, and the useful one combines both:
+
+1. **Penalize** constraint violation with a term $\frac{\rho}{2}\norm{h(\vb{x})}^2$. This is simple, but forces $\rho$ to infinity and makes the problem intractable through ill-conditioning.
+2. **Price** the constraint with a <Ref to="m06.lagrangian">Lagrange multiplier</Ref> and adjust it by ascent on the <Ref to="m06.lagrange-dual-function">dual function</Ref>. If the objective is separable, the problem breaks into independent pieces that can be solved in parallel, but the method is fragile.
+3. **Both at once**: the augmented Lagrangian. From it come the method of multipliers and ADMM, which splits a large problem into two blocks solved in turn and powers OSQP, SCS and much of distributed and federated learning.
+
+Throughout the lesson, the model problem is
+
+$$
+\min_{\vb{x} \in \R^n} \; f(\vb{x}) \quad \text{subject to} \quad \mat{A}\vb{x} = \vb{b}, \qquad \mat{A} \in \R^{m\times n},
+$$
+
+with $f$ convex unless stated otherwise. Inequality constraints are handled similarly (using $\max(0, \cdot)$ or slack variables); barriers that keep them strictly inside are the topic of the <Ref to="m06.barrier-method">interior-point lesson</Ref>.
+
+## Penalties: charging for violations
+
+The most direct idea is to forget the constraint and charge for violating it.
+
+<Definition title="Quadratic penalty">
+Given the problem $\min f(\vb{x})$ subject to $h(\vb{x}) = \vb{0}$, with $h: \R^n \to \R^m$, the **penalized problem** with parameter $\rho > 0$ is
+
+$$
+\min_{\vb{x}} \; Q_\rho(\vb{x}) = f(\vb{x}) + \frac{\rho}{2}\norm{h(\vb{x})}_2^2 .
+$$
+
+The <Concept id="m06.penalty-method">penalty method</Concept> solves a sequence of penalized problems with $\rho_0 < \rho_1 < \cdots \to \infty$, using each solution $\vb{x}_{\rho_k}$ as the starting point for the next. For inequalities $f_i(\vb{x}) \le 0$ use $\frac{\rho}{2}\sum_i \max(0, f_i(\vb{x}))^2$, which remains differentiable.
+</Definition>
+
+A one-dimensional example shows everything. Minimize $\frac12(x - 3)^2$ subject to $x = 1$. Clearly the optimum is $x^\star = 1$, and the <Ref to="m06.kkt-conditions">KKT</Ref> condition $(x^\star - 3) + \nu^\star = 0$ gives multiplier $\nu^\star = 2$. The penalized problem is $\frac12(x - 3)^2 + \frac{\rho}{2}(x - 1)^2$, a parabola whose minimum follows by differentiation:
+
+$$
+(x - 3) + \rho(x - 1) = 0 \quad\Longrightarrow\quad x_\rho = \frac{3 + \rho}{1 + \rho} = 1 + \frac{2}{1 + \rho}.
+$$
+
+With $\rho = 9$ the error is $0.2$; with $\rho = 99$, $0.02$. An error of $2\cdot 10^{-6}$ requires $\rho \approx 10^6$. Notice the error's numerator: it is $\nu^\star = 2$. This is no coincidence.
+
+### What a penalty guarantees
+
+<Theorem title="Quadratic penalty with affine constraints">
+Let $f$ be convex, $h(\vb{x}) = \mat{A}\vb{x} - \vb{b}$, and suppose the problem has a solution $\vb{x}^\star$, optimal value $p^\star$, and <Ref to="m06.strong-duality">strong duality</Ref> with an optimal multiplier $\vb{\nu}^\star$. If $\vb{x}_\rho$ minimizes $Q_\rho$, then
+
+1. $f(\vb{x}_\rho) \le p^\star$: the penalized point is “too good” because it is infeasible.
+2. $\norm{\mat{A}\vb{x}_\rho - \vb{b}}_2 \le 2\norm{\vb{\nu}^\star}_2/\rho$: infeasibility decays as $1/\rho$, and generally no faster.
+3. If $f$ is differentiable, $\vb{\nu}_\rho = \rho(\mat{A}\vb{x}_\rho - \vb{b})$ is a dual point with $p^\star - g(\vb{\nu}_\rho) \le 2\norm{\vb{\nu}^\star}^2/\rho$: the penalty estimates the multiplier for free.
+</Theorem>
+
+<Proof>
+Write $\vb{h}_\rho = \mat{A}\vb{x}_\rho - \vb{b}$. Since $\vb{x}^\star$ is feasible, $Q_\rho(\vb{x}_\rho) \le Q_\rho(\vb{x}^\star) = p^\star$, that is, $f(\vb{x}_\rho) + \frac{\rho}{2}\norm{\vb{h}_\rho}^2 \le p^\star$, giving (1). By strong duality, $p^\star = g(\vb{\nu}^\star) \le L(\vb{x}_\rho, \vb{\nu}^\star) = f(\vb{x}_\rho) + \vb{\nu}^{\star\T}\vb{h}_\rho$, so $f(\vb{x}_\rho) \ge p^\star - \norm{\vb{\nu}^\star}\norm{\vb{h}_\rho}$ by Cauchy–Schwarz. Combining the inequalities,
+
+$$
+p^\star - \norm{\vb{\nu}^\star}\norm{\vb{h}_\rho} + \frac{\rho}{2}\norm{\vb{h}_\rho}^2 \le p^\star \quad\Longrightarrow\quad \norm{\vb{h}_\rho} \le \frac{2\norm{\vb{\nu}^\star}}{\rho}.
+$$
+
+For (3), the optimality condition for $\vb{x}_\rho$ is $\grad f(\vb{x}_\rho) + \mat{A}\T(\rho\vb{h}_\rho) = \vb{0}$, saying precisely that $\vb{x}_\rho$ minimizes the convex Lagrangian $L(\cdot, \vb{\nu}_\rho)$. Thus $g(\vb{\nu}_\rho) = f(\vb{x}_\rho) + \rho\norm{\vb{h}_\rho}^2 \ge f(\vb{x}_\rho) \ge p^\star - \norm{\vb{\nu}^\star}\norm{\vb{h}_\rho} \ge p^\star - 2\norm{\vb{\nu}^\star}^2/\rho$.
+</Proof>
+
+Point (2) is the heart of the problem. At the penalty optimum, the gradient of $f$ must be balanced by something, and all it has is $\rho\mat{A}\T\vb{h}_\rho$. That “something” must resemble $\mat{A}\T\vb{\nu}^\star$, so $\vb{h}_\rho \approx \vb{\nu}^\star/\rho$: the constraint holds exactly only if $\vb{\nu}^\star = \vb{0}$, when it was unnecessary. To achieve infeasibility $\eps$, $\rho$ must be on the order of $\norm{\vb{\nu}^\star}/\eps$.
+
+### The price: ill-conditioning
+
+Increasing $\rho$ has a cost. The penalized problem's Hessian is
+
+$$
+\hess Q_\rho(\vb{x}) = \hess f(\vb{x}) + \rho\,\mat{A}\T\mat{A}.
+$$
+
+If $m < n$, the term $\rho\mat{A}\T\mat{A}$ acts only on the row space of $\mat{A}$ and leaves its null space intact. By the Courant–Fischer minimax principle applied to the null space of $\mat{A}$ (of dimension at least $n - m$), at least $n - m$ eigenvalues of $\hess Q_\rho$ lie below $\lambda_{\max}(\hess f)$, while the largest exceeds $\rho\norm{\mat{A}}_2^2$. Therefore
+
+$$
+\kappa(\hess Q_\rho) \;\ge\; \frac{\rho\,\norm{\mat{A}}_2^2}{\lambda_{\max}(\hess f)} \;\xrightarrow[\rho \to \infty]{}\; \infty .
+$$
+
+The <Ref to="m06.condition-number-of-function">condition number</Ref> grows linearly with $\rho$, as does the iteration count of any first-order method: gradient descent takes on the order of $\kappa\log(1/\eps)$ steps (see <Ref to="m06.gd-on-quadratics">GD dynamics on a quadratic</Ref>). Together, achieving infeasibility $\eps$ with a penalty and gradient descent costs on the order of $(1/\eps)\log(1/\eps)$ iterations. Geometrically, contours become a narrow valley around the constraint, and the method bounces between its walls while creeping along the bottom.
+
+<Figure title="The cost of penalizing" interactive caption="We minimize $\frac12(\vb{x} - \vb{c})\T\mat{Q}(\vb{x} - \vb{c})$ with $\mat{Q} = \diag(1, 3)$ subject to the line $x_1 + x_2 = 1$. Increase $\rho$: the minimizer $\vb{x}_\rho$ moves along the dashed segment from $\vb{c}$ to $\vb{x}^\star$ (straight because $\vb{x}_\rho = \vb{c} - \rho h(\vb{x}_\rho)\,\mat{Q}\inv\vb{a}$), but never reaches it, and contours flatten against the line. The log-log plot shows the cost: $\kappa$ and GD iterations grow as $\rho$, infeasibility decreases as $1/\rho$. Also watch $\rho\,h(\vb{x}_\rho)$: it approaches multiplier $\nu^\star = 1.875$. Then switch to augmented Lagrangian and play: with fixed $\rho$, the contour center slides to $\vb{x}^\star$ and $\kappa$ stays unchanged.">
+  <PenaltyConditioning client:visible locale="en" />
+</Figure>
+
+In the figure, with $\rho = 10^4$ infeasibility is $1.9\cdot 10^{-4}$ and the condition number is $10^4$: gradient descent with step $1/L$ takes over one hundred thousand steps to converge to $10^{-6}$. For a two-variable problem. Newton's iteration count barely suffers, since Newton is invariant to linear rescaling, but its linear system at each step is just as ill-conditioned, limiting attainable floating-point accuracy (as the sphere lab shows).
+
+### Exact penalties
+
+Is there a penalty that does not need $\rho \to \infty$? Yes, if we give up smoothness.
+
+<Theorem title="The ℓ1 penalty is exact">
+Under the previous theorem's hypotheses, if $\rho > \norm{\vb{\nu}^\star}_\infty$, the minimizers of
+
+$$
+f(\vb{x}) + \rho\norm{\mat{A}\vb{x} - \vb{b}}_1
+$$
+
+are exactly the solutions of the constrained problem.
+</Theorem>
+
+<Proof>
+For every $\vb{x}$, Hölder's inequality gives $\vb{\nu}^{\star\T}(\mat{A}\vb{x} - \vb{b}) \le \norm{\vb{\nu}^\star}_\infty\norm{\mat{A}\vb{x} - \vb{b}}_1$, strictly less than $\rho\norm{\mat{A}\vb{x} - \vb{b}}_1$ if $\mat{A}\vb{x} \neq \vb{b}$. Hence $f(\vb{x}) + \rho\norm{\mat{A}\vb{x} - \vb{b}}_1 \ge f(\vb{x}) + \vb{\nu}^{\star\T}(\mat{A}\vb{x} - \vb{b}) = L(\vb{x}, \vb{\nu}^\star) \ge g(\vb{\nu}^\star) = p^\star$, with the first inequality strict at infeasible points. At feasible points, the penalty equals $f(\vb{x}) \ge p^\star$, with equality at solutions. Thus the penalty minimum is $p^\star$ and is attained only at original solutions.
+</Proof>
+
+The cost is nondifferentiability: $\norm{\cdot}_1$ has a corner exactly on the feasible set, and nonsmooth methods such as the <Ref to="m06.subgradient-method">subgradient method</Ref> are slow. Moreover, a bound on $\norm{\vb{\nu}^\star}_\infty$ is needed in advance. Exact penalties are mainly used as merit functions to decide whether another method's step is acceptable (for example in SQP), rather than as a method themselves.
+
+## Dual ascent and dual decomposition: setting prices
+
+The other route comes from duality. The model problem's Lagrangian is $L(\vb{x}, \vb{\nu}) = f(\vb{x}) + \vb{\nu}\T(\mat{A}\vb{x} - \vb{b})$ and its dual function, $g(\vb{\nu}) = \inf_{\vb{x}} L(\vb{x}, \vb{\nu})$, is concave. Under strong duality, maximizing $g$ gives $\vb{\nu}^\star$, and then $\vb{x}^\star$ is recovered by minimizing $L(\cdot, \vb{\nu}^\star)$ (if that minimizer is unique). **Dual ascent** maximizes $g$ by gradient ascent:
+
+$$
+\begin{aligned}
+\vb{x}^{k+1} &= \argmin_{\vb{x}}\; L(\vb{x}, \vb{\nu}^k), \\
+\vb{\nu}^{k+1} &= \vb{\nu}^k + \alpha_k(\mat{A}\vb{x}^{k+1} - \vb{b}).
+\end{aligned}
+$$
+
+The second line is a gradient step because, when $g$ is differentiable, $\grad g(\vb{\nu}) = \mat{A}\tilde{\vb{x}} - \vb{b}$, the constraint residual at the Lagrangian minimizer $\tilde{\vb{x}}$. You will prove it in the exercises; it takes one line. The economic interpretation is immediate: $\vb{\nu}$ are prices, the $\vb{x}$ step is what each agent does at those prices, and the $\vb{\nu}$ step raises prices for over-demanded resources and lowers them for excess resources.
+
+When does it work? If $f$ is $\mu$-strongly convex, $g(\vb{\nu}) = -\vb{b}\T\vb{\nu} - f^*(-\mat{A}\T\vb{\nu})$ in terms of the <Ref to="m06.convex-conjugate">conjugate</Ref>, and $f^*$ has a $(1/\mu)$-Lipschitz gradient. Then $\grad g$ is $(\norm{\mat{A}}_2^2/\mu)$-Lipschitz and dual ascent with $\alpha \le \mu/\norm{\mat{A}}_2^2$ converges like any gradient descent. If $f$ is not strictly convex, everything breaks: with $f(x) = x$ and constraint $x = 1$, the Lagrangian $x + \nu(x - 1)$ is unbounded below except at $\nu = -1$, and the $\vb{x}$ step is undefined.
+
+### Dual decomposition
+
+What makes dual ascent interesting is not its mediocre speed but its structure. Suppose the objective is **separable**, $f(\vb{x}) = \sum_{i=1}^N f_i(\vb{x}_i)$ with $\vb{x} = (\vb{x}_1, \dots, \vb{x}_N)$, and constraints couple blocks: $\mat{A}\vb{x} = \sum_i \mat{A}_i\vb{x}_i = \vb{b}$. Then the Lagrangian also separates,
+
+$$
+L(\vb{x}, \vb{\nu}) = \sum_{i=1}^N \Big( f_i(\vb{x}_i) + \vb{\nu}\T\mat{A}_i\vb{x}_i \Big) - \vb{\nu}\T\vb{b},
+$$
+
+and minimizing it over $\vb{x}$ means $N$ **independent** problems.
+
+<Definition title="Dual decomposition">
+<Concept id="m06.dual-decomposition">Dual decomposition</Concept> solves a problem with a separable objective and linear coupling constraints by alternating two phases:
+
+$$
+\begin{aligned}
+\vb{x}_i^{k+1} &= \argmin_{\vb{x}_i}\; f_i(\vb{x}_i) + \vb{\nu}^{k\T}\mat{A}_i\vb{x}_i, \qquad i = 1, \dots, N \quad \text{(in parallel)}, \\
+\vb{\nu}^{k+1} &= \vb{\nu}^k + \alpha_k\Big(\sum_{i=1}^N \mat{A}_i\vb{x}_i^{k+1} - \vb{b}\Big) \quad \text{(reunir y difundir)}.
+\end{aligned}
+$$
+
+Each agent needs only the price $\vb{\nu}^k$; the coordinator needs only the total $\sum_i \mat{A}_i\vb{x}_i$.
+</Definition>
+
+<Example title="Allocating a resource">
+A data center has $b$ GPU-hours to distribute among $N$ teams. Team $i$ has cost $f_i(x_i) = \frac{a_i}{2}x_i^2 - c_i x_i$ (it likes resources, with diminishing returns) and the constraint is $\sum_i x_i = b$. At price $\nu$, each team requests $x_i(\nu) = (c_i - \nu)/a_i$, knowing nothing about the others. The coordinator sums requests and raises the price if they exceed $b$: $\nu \leftarrow \nu + \alpha(\sum_i x_i(\nu) - b)$. Here $g$ is a concave quadratic of curvature $\sum_i 1/a_i$, so with $\alpha < 2/\sum_i(1/a_i)$ the price converges to the market-clearing price $\nu^\star = (\sum_i c_i/a_i - b)/\sum_i(1/a_i)$. This is Walrasian price theory turned into an algorithm, and is how congestion-control protocols allocate bandwidth (Kelly, 1998) or generators share power in a grid.
+</Example>
+
+The problem with dual decomposition is its assumptions: each $f_i$ must be strictly convex (or the $\vb{x}_i$ step is undefined), the step $\alpha$ must be small and well chosen, and convergence is slow. In the consensus lab you will see that with the safe step it remains 2.5% from optimum after 150 iterations, while ADMM reaches $10^{-10}$. The solution is to augment the Lagrangian.
+
+## The augmented Lagrangian and the method of multipliers
+
+<Definition title="Augmented Lagrangian">
+For $\min f(\vb{x})$ subject to $h(\vb{x}) = \vb{0}$, the <Concept id="m06.augmented-lagrangian">augmented Lagrangian</Concept> with parameter $\rho > 0$ is
+
+$$
+L_\rho(\vb{x}, \vb{\nu}) = f(\vb{x}) + \vb{\nu}\T h(\vb{x}) + \frac{\rho}{2}\norm{h(\vb{x})}_2^2 .
+$$
+
+The **method of multipliers** (Hestenes and Powell, 1969) iterates
+
+$$
+\begin{aligned}
+\vb{x}^{k+1} &= \argmin_{\vb{x}}\; L_\rho(\vb{x}, \vb{\nu}^k), \\
+\vb{\nu}^{k+1} &= \vb{\nu}^k + \rho\, h(\vb{x}^{k+1}).
+\end{aligned}
+$$
+</Definition>
+
+It is the usual Lagrangian plus a quadratic penalty, and also the ordinary Lagrangian of the equivalent problem $\min f(\vb{x}) + \frac{\rho}{2}\norm{h(\vb{x})}^2$ subject to $h(\vb{x}) = \vb{0}$, which has the same solutions because the added term vanishes at feasible points. Two details distinguish it from the earlier methods.
+
+**The multiplier step is exactly $\rho$.** This is not arbitrary. The optimality condition for $\vb{x}^{k+1}$ is
+
+$$
+\grad f(\vb{x}^{k+1}) + \mat{J}_h(\vb{x}^{k+1})\T\big(\vb{\nu}^k + \rho\,h(\vb{x}^{k+1})\big) = \vb{0},
+$$
+
+and the parenthesized expression is $\vb{\nu}^{k+1}$. Thus the pair $(\vb{x}^{k+1}, \vb{\nu}^{k+1})$ satisfies the KKT stationarity condition $\grad f + \mat{J}_h\T\vb{\nu} = \vb{0}$ **exactly** at every iteration. Only feasibility remains, and the loop corrects it.
+
+**We no longer need $\rho \to \infty$.** In the example $\frac12(x - 3)^2$ with $x = 1$, the $x$ step gives $(x - 3) + \nu^k + \rho(x - 1) = 0$, so $x^{k+1} - 1 = (2 - \nu^k)/(1 + \rho)$, and the multiplier step gives
+
+$$
+\nu^{k+1} - 2 = (\nu^k - 2) + \rho(x^{k+1} - 1) = \frac{\nu^k - 2}{1 + \rho}.
+$$
+
+The multiplier error is divided by $1 + \rho$ at each iteration. With $\rho = 9$ and $\nu^0 = 0$, the first iteration agrees with the penalty ($x^1 - 1 = 0.2$), but the second gives $0.02$, the third $0.002$, and at the fifth the error is $2\cdot 10^{-5}$. The pure penalty would need $\rho \approx 10^5$ for the same result, and in higher dimensions that means a condition number roughly ten thousand times worse than with $\rho = 9$ (recall $\kappa$ grows as $\rho$). In the figure above, “augmented Lagrangian” mode does the same in two dimensions: the contraction factor is $1/(1 + \rho\,\vb{a}\T\mat{Q}\inv\vb{a})$ and the condition number is that of the penalty at the same moderate $\rho$.
+
+### Why it works: proximal point on the dual
+
+The deeper reason is that the method of multipliers is a known algorithm applied to the dual function.
+
+<Theorem title="The method of multipliers is proximal point on the dual">
+Let $f$ be convex and $h(\vb{x}) = \mat{A}\vb{x} - \vb{b}$, and suppose the minimum of $L_\rho(\cdot, \vb{\nu}^k)$ is attained at $\vb{x}^{k+1}$. Then $\vb{\nu}^{k+1} = \vb{\nu}^k + \rho(\mat{A}\vb{x}^{k+1} - \vb{b})$ is the unique maximizer of
+
+$$
+g(\vb{\nu}) - \frac{1}{2\rho}\norm{\vb{\nu} - \vb{\nu}^k}_2^2,
+$$
+
+that is, $\vb{\nu}^{k+1} = \operatorname{prox}_{-\rho g}(\vb{\nu}^k)$, a step of the <Ref to="m06.proximal-operator">proximal operator</Ref> of $-g$.
+</Theorem>
+
+<Proof>
+The function $\vb{\nu} \mapsto g(\vb{\nu}) - \frac{1}{2\rho}\norm{\vb{\nu} - \vb{\nu}^k}^2$ is strongly concave, so has at most one maximizer, and $\vb{\nu}^+$ is one if and only if $(\vb{\nu}^+ - \vb{\nu}^k)/\rho$ is a supergradient of $g$ at $\vb{\nu}^+$. Set $\vb{\nu}^+ = \vb{\nu}^k + \rho(\mat{A}\vb{x}^{k+1} - \vb{b})$, so $(\vb{\nu}^+ - \vb{\nu}^k)/\rho = \mat{A}\vb{x}^{k+1} - \vb{b}$. The optimality condition for $\vb{x}^{k+1}$ for $L_\rho(\cdot, \vb{\nu}^k)$ is $\vb{0} \in \partial f(\vb{x}^{k+1}) + \mat{A}\T\vb{\nu}^+$, saying $\vb{x}^{k+1}$ minimizes the convex Lagrangian $L(\cdot, \vb{\nu}^+)$. Therefore $g(\vb{\nu}^+) = L(\vb{x}^{k+1}, \vb{\nu}^+)$ and, for every $\vb{\nu}$,
+
+$$
+g(\vb{\nu}) \le L(\vb{x}^{k+1}, \vb{\nu}) = L(\vb{x}^{k+1}, \vb{\nu}^+) + (\vb{\nu} - \vb{\nu}^+)\T(\mat{A}\vb{x}^{k+1} - \vb{b}) = g(\vb{\nu}^+) + (\mat{A}\vb{x}^{k+1} - \vb{b})\T(\vb{\nu} - \vb{\nu}^+),
+$$
+
+which is precisely the supergradient inequality.
+</Proof>
+
+The proximal point algorithm converges for **any** fixed $\rho > 0$, requiring neither differentiability nor strict convexity: if a maximizer $\vb{\nu}^\star$ of $g$ exists, $g(\vb{\nu}^\star) - g(\vb{\nu}^k) \le \norm{\vb{\nu}^0 - \vb{\nu}^\star}^2/(2\rho k)$ (Güler, 1991), and convergence is linear when $-g$ is strongly convex, as in the example. A larger $\rho$ accelerates convergence, but is not necessary for exactness. Proximal regularization also makes the $\vb{x}$ step well defined where dual ascent failed: with $f(x) = x$ and $x = 1$, the augmented Lagrangian $x + \nu(x - 1) + \frac{\rho}{2}(x - 1)^2$ is a parabola with a minimum for any $\nu$.
+
+<Note>
+**Without convexity.** For nonconvex equality-constrained problems, the method still works locally. If $\vb{x}^\star$ satisfies the <Ref to="m06.constrained-second-order-conditions">second-order sufficient conditions</Ref> with linearly independent constraint gradients, a $\bar\rho$ exists such that, for $\rho \ge \bar\rho$, $\vb{x}^\star$ is a strict local minimizer of $L_\rho(\cdot, \vb{\nu}^\star)$ (Nocedal and Wright, theorem 17.5): the term $\frac{\rho}{2}\norm{h}^2$ supplies the curvature missing from the Lagrangian in directions normal to the constraint. A sufficiently large but finite $\rho$ is needed. Nonlinear solvers such as LANCELOT and ALGENCAN are built on this idea.
+</Note>
+
+## ADMM: splitting the problem into two blocks
+
+The method of multipliers solves the conditioning problem but destroys separability: $\frac{\rho}{2}\norm{\sum_i \mat{A}_i\vb{x}_i - \vb{b}}^2$ mixes all the blocks, so the $\vb{x}$ step can no longer be distributed. ADMM recovers the best of both with a simple idea: minimize the augmented Lagrangian **by blocks in a single pass**, rather than exactly.
+
+Consider the problem in two-block form
+
+$$
+\min_{\vb{x}, \vb{z}}\; f(\vb{x}) + g(\vb{z}) \quad \text{subject to} \quad \mat{A}\vb{x} + \mat{B}\vb{z} = \vb{c},
+$$
+
+with $f$ and $g$ convex, closed and proper (they may take $+\infty$, so constraints can be indicators). Its augmented Lagrangian is
+
+$$
+L_\rho(\vb{x}, \vb{z}, \vb{\nu}) = f(\vb{x}) + g(\vb{z}) + \vb{\nu}\T(\mat{A}\vb{x} + \mat{B}\vb{z} - \vb{c}) + \frac{\rho}{2}\norm{\mat{A}\vb{x} + \mat{B}\vb{z} - \vb{c}}_2^2 .
+$$
+
+<Definition title="ADMM">
+The <Concept id="m06.admm">alternating direction method of multipliers (ADMM)</Concept> iterates
+
+$$
+\begin{aligned}
+\vb{x}^{k+1} &= \argmin_{\vb{x}}\; L_\rho(\vb{x}, \vb{z}^k, \vb{\nu}^k), \\
+\vb{z}^{k+1} &= \argmin_{\vb{z}}\; L_\rho(\vb{x}^{k+1}, \vb{z}, \vb{\nu}^k), \\
+\vb{\nu}^{k+1} &= \vb{\nu}^k + \rho\,(\mat{A}\vb{x}^{k+1} + \mat{B}\vb{z}^{k+1} - \vb{c}).
+\end{aligned}
+$$
+
+With the **scaled multiplier** $\vb{u} = \vb{\nu}/\rho$ and residual $\vb{r} = \mat{A}\vb{x} + \mat{B}\vb{z} - \vb{c}$, the same iterations take the **scaled form**
+
+$$
+\begin{aligned}
+\vb{x}^{k+1} &= \argmin_{\vb{x}}\; f(\vb{x}) + \frac{\rho}{2}\norm{\mat{A}\vb{x} + \mat{B}\vb{z}^k - \vb{c} + \vb{u}^k}_2^2, \\
+\vb{z}^{k+1} &= \argmin_{\vb{z}}\; g(\vb{z}) + \frac{\rho}{2}\norm{\mat{A}\vb{x}^{k+1} + \mat{B}\vb{z} - \vb{c} + \vb{u}^k}_2^2, \\
+\vb{u}^{k+1} &= \vb{u}^k + \mat{A}\vb{x}^{k+1} + \mat{B}\vb{z}^{k+1} - \vb{c}.
+\end{aligned}
+$$
+</Definition>
+
+The scaled form comes from completing the square: $\vb{\nu}\T\vb{r} + \frac{\rho}{2}\norm{\vb{r}}^2 = \frac{\rho}{2}\norm{\vb{r} + \vb{u}}^2 - \frac{\rho}{2}\norm{\vb{u}}^2$, and the last term depends on neither $\vb{x}$ nor $\vb{z}$. You will reconstruct this step by step in an exercise. Notice $\vb{u}^k = \vb{u}^0 + \sum_{j \le k}\vb{r}^j$: the scaled multiplier is the **cumulative sum of residuals**, like a PID controller's integral term.
+
+The most important case is $\mat{A} = \mat{I}$, $\mat{B} = -\mat{I}$, $\vb{c} = \vb{0}$: the constraint $\vb{x} = \vb{z}$ just says the two copies agree. Each step is then a proximal operator,
+
+$$
+\vb{x}^{k+1} = \operatorname{prox}_{f/\rho}(\vb{z}^k - \vb{u}^k), \qquad \vb{z}^{k+1} = \operatorname{prox}_{g/\rho}(\vb{x}^{k+1} + \vb{u}^k), \qquad \vb{u}^{k+1} = \vb{u}^k + \vb{x}^{k+1} - \vb{z}^{k+1},
+$$
+
+and ADMM works for any $f + g$ where each term has a cheap proximal, **even when their sum does not**. This is the same situation as <Ref to="m06.proximal-gradient-method">proximal gradient</Ref>, with two differences: ADMM requires neither function to be differentiable, and treats $f$ by its proximal rather than its gradient, allowing large steps when $f$ is ill-conditioned but its proximal is a linear system factored once.
+
+<Figure title="ADMM in two blocks" interactive caption="We minimize a quadratic $f$ (blue contours, unconstrained minimum at $\vb{p}$) plus $g$, the indicator of the box $[-1, 1]^2$ or the norm $\lambda\norm{\vb{z}}_1$. Advance one substep at a time: the $\vb{x}$ step pulls from $\vb{z}^k - \vb{u}^k$ toward the minimum of $f$; the $\vb{z}$ step projects (or shrinks) $\vb{x}^{k+1} + \vb{u}^k$; the $\vb{u}$ step accumulates disagreement $\vb{x} - \vb{z}$. Top right are the primal and dual residuals at each iteration. With $\rho = 0.1$ the primal dominates: $\vb{x}$ and $\vb{z}$ take time to agree. Increase $\rho$ to 10 and watch the roles reverse. The bottom plot matters in practice: iterations to $10^{-6}$ form a U in $\rho$, flattened by adaptive tuning.">
+  <AdmmTwoBlocks client:visible locale="en" />
+</Figure>
+
+### Douglas–Rachford, the close relative
+
+With constraint $\vb{x} = \vb{z}$, ADMM is a classical algorithm in disguise. Define $\vb{w}^k = \vb{z}^k + \vb{u}^k$. Since $\vb{z}^k = \operatorname{prox}_{g/\rho}(\vb{x}^k + \vb{u}^{k-1})$ and $\vb{u}^k = \vb{u}^{k-1} + \vb{x}^k - \vb{z}^k$, we get $\vb{x}^k + \vb{u}^{k-1} = \vb{w}^k$, that is, $\vb{z}^k = \operatorname{prox}_{g/\rho}(\vb{w}^k)$ and $\vb{u}^k = \vb{w}^k - \vb{z}^k$. Substituting into the iterations,
+
+$$
+\vb{w}^{k+1} = \vb{w}^k + \operatorname{prox}_{f/\rho}\big(2\operatorname{prox}_{g/\rho}(\vb{w}^k) - \vb{w}^k\big) - \operatorname{prox}_{g/\rho}(\vb{w}^k),
+$$
+
+which is **Douglas–Rachford** (1956, devised for heat equations) applied to $g + f$. For the general problem with $\mat{A}$ and $\mat{B}$, Gabay (1983) proved that ADMM is Douglas–Rachford applied to the dual. This connection enables analysis of ADMM using monotone operator theory and is the thread of Ryu and Yin's book in the sources: almost all splitting methods (proximal gradient, Douglas–Rachford, ADMM, Chambolle–Pock) are fixed-point iterations of averaged operators.
+
+<MarginNote label="History">ADMM was proposed by Glowinski and Marrocco (1975) and Gabay and Mercier (1976) for nonlinear partial differential equations. It spent thirty years almost forgotten outside numerical analysis until the survey by Boyd and coauthors (2011) made it a standard tool for distributed optimization and large-scale statistics.</MarginNote>
+
+## Canonical examples
+
+### Lasso
+
+Lasso, $\min \frac12\norm{\mat{A}\vb{x} - \vb{b}}_2^2 + \lambda\norm{\vb{x}}_1$, splits into $f(\vb{x}) = \frac12\norm{\mat{A}\vb{x} - \vb{b}}^2$ and $g(\vb{z}) = \lambda\norm{\vb{z}}_1$ with $\vb{x} = \vb{z}$. The two proximals are:
+
+$$
+\begin{aligned}
+\vb{x}^{k+1} &= (\mat{A}\T\mat{A} + \rho\mat{I})\inv\big(\mat{A}\T\vb{b} + \rho(\vb{z}^k - \vb{u}^k)\big), \\
+\vb{z}^{k+1} &= S_{\lambda/\rho}(\vb{x}^{k+1} + \vb{u}^k), \\
+\vb{u}^{k+1} &= \vb{u}^k + \vb{x}^{k+1} - \vb{z}^{k+1},
+\end{aligned}
+$$
+
+where $S_t$ is <Ref to="m06.soft-thresholding">soft thresholding</Ref>. The $\vb{x}$ step is a linear system with **the same matrix at every iteration**, symmetric positive definite. Factor it once by <Ref to="m02.cholesky-decomposition">Cholesky</Ref>, $\mat{A}\T\mat{A} + \rho\mat{I} = \mat{L}\mat{L}\T$, at cost $\bigO(n^3)$, and each iteration becomes two <Ref to="m09.triangular-solve">triangular solves</Ref> costing $\bigO(n^2)$. If features greatly outnumber examples ($n \gg m$), the Woodbury identity,
+
+$$
+(\mat{A}\T\mat{A} + \rho\mat{I})\inv = \frac{1}{\rho}\mat{I} - \frac{1}{\rho^2}\mat{A}\T\Big(\mat{I}_m + \frac{1}{\rho}\mat{A}\mat{A}\T\Big)\inv\mat{A},
+$$
+
+reduces the factorization to an $m \times m$ matrix. This is ADMM's structural advantage over ISTA and <Ref to="m06.fista">FISTA</Ref>: all second-order information in $f$ enters the $\vb{x}$ step and is paid for only once.
+
+### Consensus
+
+To minimize $\sum_{i=1}^N f_i(\vb{x})$ when each $f_i$ lives on a different machine, give each node its own copy $\vb{x}_i$ and require all copies to agree with a global variable:
+
+$$
+\min_{\vb{x}_1, \dots, \vb{x}_N, \vb{z}}\; \sum_{i=1}^N f_i(\vb{x}_i) \quad \text{subject to} \quad \vb{x}_i - \vb{z} = \vb{0}, \quad i = 1, \dots, N.
+$$
+
+The $\vb{x}$ block contains all copies and the $\vb{z}$ block is the global variable. ADMM gives
+
+$$
+\begin{aligned}
+\vb{x}_i^{k+1} &= \argmin_{\vb{x}_i}\; f_i(\vb{x}_i) + \frac{\rho}{2}\norm{\vb{x}_i - \vb{z}^k + \vb{u}_i^k}^2 \qquad \text{(in parallel, at each node)}, \\
+\vb{z}^{k+1} &= \frac{1}{N}\sum_{i=1}^N\big(\vb{x}_i^{k+1} + \vb{u}_i^k\big) \qquad \text{(una reducción, como un all-reduce)}, \\
+\vb{u}_i^{k+1} &= \vb{u}_i^k + \vb{x}_i^{k+1} - \vb{z}^{k+1}.
+\end{aligned}
+$$
+
+Each node solves its local problem with a quadratic pull toward current consensus, corrected by its own multiplier; data never leave the node, only parameter vectors travel. The mean of $\vb{u}_i$ vanishes after the first iteration, so $\vb{z}^{k+1}$ is simply the mean of $\vb{x}_i^{k+1}$. If a regularizer $g(\vb{z})$ is added, the $\vb{z}$ step becomes a proximal of that mean.
+
+<Figure title="Distributed consensus" interactive caption="Eight nodes fit a linear regression $y \approx \vb{w}\T\vb{a}$ with $\vb{w} \in \R^2$. Each node's features mostly point in one direction (the segment inside each circle in the diagram), so by itself each node barely determines $\vb{w}$ in the perpendicular direction: its near-optimal solutions form an elongated valley (faint lines). Consensus is the intersection of all valleys. Play from $k = 0$ and watch estimates $\vb{x}_i^k$ converge to $\vb{z}^k$; each diagram spoke's thickness is that node's disagreement. Turn nodes off by clicking them, change $\rho$ or add bias to node 1 and compare $\vb{w}^\star$ with the truth.">
+  <ConsensusNetwork client:visible locale="en" />
+</Figure>
+
+The figure shows two lessons independent of the example. First, information from one node may be nearly useless alone and decisive together, and ADMM combines it without moving data. Second, less comfortably, ADMM **faithfully** solves the global problem, so if one node has biased data, consensus inherits that bias, weighted by how informative that node is in each direction. Making consensus robust requires changing the problem (robust losses, medians, anomaly detection), not the algorithm.
+
+<Connection><Ref to="m30.federated-averaging">Federated learning</Ref> distributes training across devices that do not share data. FedAvg is consensus with local SGD steps; FedProx explicitly adds the quadratic pull $\frac{\rho}{2}\norm{\vb{x}_i - \vb{z}}^2$, and FedADMM also adds this section's multipliers, so nodes with very different data do not stray from the global model.</Connection>
+
+### Box-constrained least squares
+
+For $\min \frac12\norm{\mat{A}\vb{x} - \vb{b}}^2$ subject to $\underline{\vb{x}} \le \vb{x} \le \overline{\vb{x}}$, take $g$ as the box indicator. The $\vb{x}$ step is the same linear system as lasso, and the $\vb{z}$ step is a <Ref to="m06.projection-onto-convex-set">projection</Ref>, which for a box clips coordinate by coordinate: $\vb{z}^{k+1} = \min(\max(\vb{x}^{k+1} + \vb{u}^k, \underline{\vb{x}}), \overline{\vb{x}})$. This is “Box” mode in the two-block figure. The pattern is general: any convex set with cheap projection (balls, simplices, the semidefinite cone via eigendecomposition) can be incorporated into ADMM without changing the rest.
+
+### Resource allocation with ADMM
+
+The data center example also has an ADMM version, the **exchange problem**: $\min \sum_i f_i(\vb{x}_i)$ subject to $\sum_i \vb{x}_i = \vb{0}$ (what one gives up another receives). With a little algebra (Boyd and coauthors, section 7.3), ADMM becomes $\vb{x}_i^{k+1} = \argmin f_i(\vb{x}_i) + \frac{\rho}{2}\norm{\vb{x}_i - \vb{x}_i^k + \bar{\vb{x}}^k + \vb{u}^k}^2$ and $\vb{u}^{k+1} = \vb{u}^k + \bar{\vb{x}}^{k+1}$, with $\bar{\vb{x}}$ the mean request. This is dual decomposition with two changes: the price is $\rho\vb{u}$, and each agent adds a pull preventing a sudden reaction to the price. This pull removes the need for strict convexity and step-size fragility.
+
+## Convergence, residuals and tuning ρ
+
+<Theorem title="ADMM convergence">
+Suppose $f$ and $g$ are convex, closed and proper, and the unaugmented Lagrangian $L_0$ has a saddle point $(\vb{x}^\star, \vb{z}^\star, \vb{\nu}^\star)$. Then, for any $\rho > 0$, ADMM iterations satisfy:
+
+1. $\vb{r}^k \to \vb{0}$: iterates become feasible.
+2. $f(\vb{x}^k) + g(\vb{z}^k) \to p^\star$.
+3. $\vb{\nu}^k \to \vb{\nu}^\star$, an optimal multiplier.
+</Theorem>
+
+<Proof collapsed>
+Proof sketch from appendix A of Boyd and coauthors. Let $V^k = \frac{1}{\rho}\norm{\vb{\nu}^k - \vb{\nu}^\star}^2 + \rho\norm{\mat{B}(\vb{z}^k - \vb{z}^\star)}^2$. Combine three inequalities (the saddle-point inequality $p^\star - p^{k+1} \le \vb{\nu}^{\star\T}\vb{r}^{k+1}$; the one from the optimality conditions of the $\vb{x}$ and $\vb{z}$ steps; and monotonicity of the subdifferential of $g$ between consecutive iterations) to obtain
+
+$$
+V^{k+1} \le V^k - \rho\norm{\vb{r}^{k+1}}^2 - \rho\norm{\mat{B}(\vb{z}^{k+1} - \vb{z}^k)}^2 .
+$$
+
+$V$ is a Lyapunov function: it does not increase and, summing the inequality, $\sum_k \big(\norm{\vb{r}^{k+1}}^2 + \norm{\mat{B}(\vb{z}^{k+1} - \vb{z}^k)}^2\big) \le V^0/\rho < \infty$. Thus $\vb{r}^k \to \vb{0}$ and $\mat{B}(\vb{z}^{k+1} - \vb{z}^k) \to \vb{0}$, and bounds on $p^{k+1} - p^\star$ in terms of those two terms give (2). Boundedness of $V$ bounds $\vb{\nu}^k$, and a limit-point argument gives (3).
+</Proof>
+
+The theorem is generous in assumptions (no differentiability, strict convexity or large $\rho$ needed) and modest in conclusions: it does not guarantee that $\vb{x}^k$ and $\vb{z}^k$ converge, only the residual, value and multiplier (under additional assumptions, such as strictly convex $f$, the primal iterates also converge). For speed, averaged errors decay as $\bigO(1/k)$ generally (He and Yuan, 2012), and convergence is linear if one function is strongly convex and smooth and the matrices have full rank (Deng and Yin, 2016).
+
+### Primal and dual residuals
+
+The two-block problem has three optimality conditions: primal feasibility, $\mat{A}\vb{x}^\star + \mat{B}\vb{z}^\star = \vb{c}$, and two dual feasibility conditions, $\vb{0} \in \partial f(\vb{x}^\star) + \mat{A}\T\vb{\nu}^\star$ and $\vb{0} \in \partial g(\vb{z}^\star) + \mat{B}\T\vb{\nu}^\star$. Which does ADMM satisfy each iteration?
+
+- The $\vb{z}$ step gives $\vb{0} \in \partial g(\vb{z}^{k+1}) + \mat{B}\T\vb{\nu}^k + \rho\mat{B}\T\vb{r}^{k+1} = \partial g(\vb{z}^{k+1}) + \mat{B}\T\vb{\nu}^{k+1}$: the dual condition for $g$ **always** holds exactly.
+- The $\vb{x}$ step gives $\vb{0} \in \partial f(\vb{x}^{k+1}) + \mat{A}\T\big(\vb{\nu}^k + \rho(\mat{A}\vb{x}^{k+1} + \mat{B}\vb{z}^k - \vb{c})\big)$. Adding and subtracting $\rho\mat{A}\T\mat{B}\vb{z}^{k+1}$,
+
+$$
+\vb{s}^{k+1} := \rho\mat{A}\T\mat{B}(\vb{z}^{k+1} - \vb{z}^k) \;\in\; \partial f(\vb{x}^{k+1}) + \mat{A}\T\vb{\nu}^{k+1}.
+$$
+
+Thus two residuals remain to monitor: the **primal residual** $\vb{r}^{k+1}$ and the **dual residual** $\vb{s}^{k+1}$, measuring the failure of $f$'s dual condition. For lasso and consensus, with $\mat{A} = \mat{I}$ and $\mat{B} = -\mat{I}$, the dual is simply $\rho$ times the movement of $\vb{z}$. The standard stopping criterion (Boyd and coauthors, section 3.3) compares them with tolerances combining absolute and relative parts:
+
+$$
+\norm{\vb{r}^k}_2 \le \eps^{\text{pri}} = \sqrt{p}\,\eps^{\text{abs}} + \eps^{\text{rel}}\max\{\norm{\mat{A}\vb{x}^k}, \norm{\mat{B}\vb{z}^k}, \norm{\vb{c}}\}, \qquad \norm{\vb{s}^k}_2 \le \eps^{\text{dual}} = \sqrt{n}\,\eps^{\text{abs}} + \eps^{\text{rel}}\norm{\mat{A}\T\vb{\nu}^k},
+$$
+
+where $p$ is the number of constraints and $n$ the dimension of $\vb{x}$. Typical values: $\eps^{\text{abs}} = 10^{-4}$ or $10^{-6}$ and $\eps^{\text{rel}} = 10^{-3}$ or $10^{-4}$, depending on accuracy required. In scaled form, $\mat{A}\T\vb{\nu}^k = \rho\mat{A}\T\vb{u}^k$.
+
+### The role of ρ and adaptive tuning
+
+In ADMM, $\rho$ no longer determines whether the method converges, but determines how fast; its effect appears in the residuals. Large $\rho$ heavily penalizes disagreement: $\vb{x}$ and $\vb{z}$ quickly stick together (small primal residual), but each step moves them little and the dual residual, containing a factor $\rho$, dominates. Small $\rho$ does the opposite: each block pursues its objective almost ignoring the other. In the two-block figure you saw a U, with a minimum near $\rho \approx 1$, the scale of $f$'s curvature (its eigenvalues are $0.63$ and $1.97$). For a quadratic, the rule of thumb is to choose $\rho$ on the order of the geometric mean of the extreme eigenvalues of the curvature entering the $\vb{x}$ step.
+
+When that scale is unknown, adapt it during iteration with **residual balancing** (He, Yang and Wang, 2000):
+
+$$
+\rho^{k+1} = \begin{cases} \tau\rho^k & \text{if } \norm{\vb{r}^k} > \mu\norm{\vb{s}^k}, \\ \rho^k/\tau & \text{if } \norm{\vb{s}^k} > \mu\norm{\vb{r}^k}, \\ \rho^k & \text{otherwise,} \end{cases}
+$$
+
+with typical values $\mu = 10$ and $\tau = 2$. Two easily forgotten details: changing $\rho$ requires rescaling the scaled multiplier ($\vb{u} \leftarrow \vb{u}/\tau$ if $\rho$ is multiplied by $\tau$), because $\vb{\nu} = \rho\vb{u}$ is conserved; and if the $\vb{x}$ step uses a cached factorization, it must be refactored. Solvers therefore change $\rho$ only a few times. OSQP also compares residuals **normalized** by their scales (the same ones in the tolerances), not absolute residuals, because poorly scaled data make absolute comparisons misleading, as the lab shows.
+
+Another standard improvement is **over-relaxation**: replace $\mat{A}\vb{x}^{k+1}$ by $\alpha\mat{A}\vb{x}^{k+1} - (1 - \alpha)(\mat{B}\vb{z}^k - \vb{c})$ in the $\vb{z}$ and $\vb{u}$ steps, with $\alpha \in [1.5, 1.8]$ (Boyd and coauthors, section 3.4.3). It costs the same per iteration and often appreciably reduces iteration count; OSQP defaults to $\alpha = 1.6$.
+
+<Warning title="More than two blocks">
+The direct extension of ADMM to three blocks ($\vb{x}_1$, then $\vb{x}_2$, then $\vb{x}_3$, then the multiplier) **can diverge** even when all three functions are convex: Chen, He, Ye and Yuan (2016) constructed a linear three-block example diverging for any $\rho$. Safe alternatives include grouping into two blocks (as consensus does: all $\vb{x}_i$ form one block because they decouple from one another), adding proximal terms or using variants with Gauss–Seidel correction or random order.
+</Warning>
+
+## ADMM as a solver engine: OSQP and SCS
+
+OSQP solves quadratic programs in the form
+
+$$
+\min_{\vb{x}}\; \frac12\vb{x}\T\mat{P}\vb{x} + \vb{q}\T\vb{x} \quad \text{subject to} \quad \vb{l} \le \mat{A}\vb{x} \le \vb{u}.
+$$
+
+(Here $\vb{l}$ and $\vb{u}$ are bounds, using OSQP's notation, not the scaled multiplier.) The splitting is this lesson's: a variable $\vb{z} = \mat{A}\vb{x}$ carrying constraints as the indicator of the box $[\vb{l}, \vb{u}]$, and a copy of $\vb{x}$ carrying the quadratic. The $\vb{z}$ step clips coordinate by coordinate. The $\vb{x}$ step solves a linear system with the quasi-definite matrix
+
+$$
+\begin{bmatrix} \mat{P} + \sigma\mat{I} & \mat{A}\T \\ \mat{A} & -\rho\inv\mat{I} \end{bmatrix},
+$$
+
+which is factored once with a sparse $\mat{L}\mat{D}\mat{L}\T$ and reused at every iteration (refactored only when adaptive tuning changes $\rho$). Add data prescaling (Ruiz equilibration) so $\rho$ makes sense for all constraints at once, over-relaxation with $\alpha = 1.6$, infeasibility detection from differences between iterates, and final polishing that, once the active set is identified, solves an equality system for a high-accuracy solution. This is the full recipe for industrial ADMM, explaining why it runs on microcontrollers, where each iteration is a few triangular solves.
+
+SCS (O'Donoghue and coauthors, 2016) does the same for conic programs: it writes primal and dual optimality conditions as a linear system plus a cone (the “homogeneous self-dual embedding”) and applies ADMM to that form. Each iteration solves with a fixed matrix and projects onto the cone (an eigendecomposition for the semidefinite cone). It thus solves enormous SOCPs and SDPs to moderate accuracy, and also detects infeasibility or unboundedness.
+
+<Connection>Constrained reinforcement learning (<Ref to="m22.constrained-mdp">constrained MDPs</Ref>) trains policies maximizing reward subject to an expected-cost budget. Lagrangian methods (such as PPO-Lagrangian) are pure dual ascent: the multiplier rises when the policy overspends, and they inherit its oscillations; variants with a proximal or PID term on the multiplier are, at heart, augmented Lagrangians. Image reconstruction with <Ref to="m29.total-variation-regularization">total variation</Ref> and <Ref to="m29.data-assimilation-problem">data assimilation</Ref> use ADMM with “plug-and-play”: the $\vb{z}$ step is replaced by a trained denoiser.</Connection>
+
+## Implementation from scratch
+
+### Augmented Lagrangian on a sphere
+
+Start with a nonconvex problem with a nonlinear equality constraint: minimize the indefinite quadratic $f(\vb{x}) = \frac12\vb{x}\T\mat{B}\vb{x} + \vb{g}\T\vb{x}$ on the sphere $\norm{\vb{x}}_2 = 1$, with $h(\vb{x}) = \norm{\vb{x}}^2 - 1$. This is the <Ref to="m06.trust-region-method">trust-region</Ref> subproblem when the solution lies on the boundary, and has a reference solution: KKT gives $(\mat{B} + 2\nu\mat{I})\vb{x} = -\vb{g}$ with $\norm{\vb{x}} = 1$ and $\mat{B} + 2\nu^\star\mat{I}$ semidefinite, a one-variable equation in $\nu$. The inner solver is damped Newton (with Hessian eigenvalues replaced by their absolute values so the direction always descends).
+
+```python run title="Increasing penalty versus multipliers"
+import numpy as np
+from scipy.optimize import brentq
+
+rng = np.random.default_rng(1)
+n = 10
+Qr, _ = np.linalg.qr(rng.normal(size=(n, n)))
+evals = np.linspace(-2, 3, n)                       # B indefinida
+Bm = Qr @ np.diag(evals) @ Qr.T
+g = rng.normal(size=n)
+f = lambda x: 0.5 * x @ Bm @ x + g @ x
+
+# referencia: (B + 2 nu I) x = -g con ||x|| = 1 y nu > -lambda_min / 2 (ecuación secular)
+c = Qr.T @ g
+nu_star = brentq(lambda nu: np.sum((c / (evals + 2 * nu)) ** 2) - 1, -evals[0] / 2 + 1e-9, 100)
+x_star = -Qr @ (c / (evals + 2 * nu_star))
+print(f"nu* = {nu_star:.10f}   ||x*|| = {np.linalg.norm(x_star):.12f}   f* = {f(x_star):.10f}")
+
+def newton_inner(x, nu, rho, tol=1e-12, max_iter=100):
+    """min_x f(x) + nu h(x) + rho/2 h(x)^2 con h(x) = ||x||^2 - 1, por Newton amortiguado."""
+    def F(x):
+        h = x @ x - 1
+        return f(x) + nu * h + 0.5 * rho * h * h
+    for its in range(1, max_iter + 1):
+        h = x @ x - 1
+        grad = Bm @ x + g + 2 * (nu + rho * h) * x
+        if np.linalg.norm(grad) <= tol * max(1.0, rho):
+            break
+        H = Bm + 2 * (nu + rho * h) * np.eye(n) + 4 * rho * np.outer(x, x)
+        w, V = np.linalg.eigh(H)
+        d = -V @ ((V.T @ grad) / np.maximum(np.abs(w), 1e-8))   # siempre de descenso
+        t = 1.0
+        if w[0] <= 0 or np.linalg.norm(grad) > 1e-4:            # lejos: Armijo; cerca: Newton puro
+            while F(x + t * d) > F(x) + 1e-4 * t * grad @ d and t > 1e-10:
+                t *= 0.5
+        x = x + t * d
+    h = x @ x - 1
+    H = Bm + 2 * (nu + rho * h) * np.eye(n) + 4 * rho * np.outer(x, x)
+    return x, its, np.linalg.cond(H)
+
+x0 = np.ones(n) / np.sqrt(n)
+print("\nPENALIZACIÓN CRECIENTE (cada problema parte de la solución del anterior)")
+x, total = x0.copy(), 0
+for rho in [1e1, 1e2, 1e3, 1e4, 1e6, 1e8, 1e10]:
+    x, its, kappa = newton_inner(x, 0.0, rho)
+    total += its
+    print(f"  rho = {rho:7.0e}  Newton: {its:3d} (total {total:3d})  |h| = {abs(x @ x - 1):.1e}  "
+          f"||x - x*|| = {np.linalg.norm(x - x_star):.1e}  rho*h = {rho * (x @ x - 1):.8f}  kappa = {kappa:.1e}")
+
+print("\nMÉTODO DE MULTIPLICADORES con rho = 10 fijo")
+x, nu, total = x0.copy(), 0.0, 0
+for k in range(15):
+    x, its, kappa = newton_inner(x, nu, 10.0)
+    total += its
+    h = x @ x - 1
+    nu += 10.0 * h
+    print(f"  k = {k:2d}  Newton: {its:3d} (total {total:3d})  |h| = {abs(h):.1e}  "
+          f"||x - x*|| = {np.linalg.norm(x - x_star):.1e}  nu = {nu:.10f}  kappa = {kappa:.1e}")
+    if abs(h) < 1e-12:
+        break
+```
+
+The two columns to compare are accuracy and $\kappa$. The penalty needs $\rho = 10^{10}$ to bring infeasibility to $10^{-10}$, with Hessian condition number $4\cdot 10^{10}$, and even so the error in $\vb{x}$ remains $3.5\cdot 10^{-9}$. Penalty bias at that $\rho$ is on the order of $10^{-10}$ (the column falls by a factor of 10 for each factor of 10 in $\rho$ up to $10^8$), so the actual error is roughly forty times larger than expected. Conditioning is responsible, through the stopping criterion. The gradient contains $2\rho h\,\vb{x}$, and $h = \norm{\vb{x}}^2 - 1 \approx 10^{-10}$ comes from subtraction with cancellation whose absolute error is on the order of $\eps_{\text{mach}} \approx 10^{-16}$; multiplied by $\rho$, it leaves gradient noise of order $10^{-6}$. Hence the inner tolerance must grow with $\rho$ (in the cell, $10^{-12}\rho$), and with a minimum eigenvalue around 1, a gradient of that size no longer guarantees small error in flat directions: Newton stops after two steps, far from theoretical bias. (If forced to take thirty steps, it does reach the theoretical bias, $8\cdot 10^{-11}$, but the gradient can no longer certify it.) The same noise spoils the multiplier estimate: `rho*h` stops improving from $\rho = 10^6$, and at $10^8$ even worsens because the inner tolerance, $10^{-4}$, is already loose. The method of multipliers reaches $4\cdot 10^{-14}$ with $\rho = 10$ and $\kappa = 44$ at every iteration, and error is divided by about 23 on each pass (linear convergence, as in the one-dimensional example). Also notice the penalty's `rho*h` column: while rounding does not interfere, it approaches $\nu^\star$ as $1/\rho$, as predicted by the theorem. Total Newton steps are similar for both methods because Newton is insensitive to conditioning in exact arithmetic; with a first-order inner solver requiring on the order of $\kappa$ iterations, the penalty would be impractical.
+
+### ADMM for lasso with cached factorization
+
+```python run title="ADMM for lasso from scratch"
+import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+
+def soft(v, k):
+    return np.sign(v) * np.maximum(np.abs(v) - k, 0.0)
+
+def admm_lasso(A, b, lam, rho=1.0, abstol=1e-6, reltol=1e-4, max_iter=5000, adapt=False):
+    """min 1/2 ||Ax - b||^2 + lam ||z||_1  s.a.  x - z = 0, en forma escalada."""
+    m, n = A.shape
+    Atb = A.T @ b
+    def factor(rho):
+        if m >= n:                                          # A^T A + rho I, n x n
+            F = cho_factor(A.T @ A + rho * np.eye(n))
+            return lambda q: cho_solve(F, q)
+        F = cho_factor(np.eye(m) + (A @ A.T) / rho)         # Woodbury: solo m x m
+        return lambda q: q / rho - A.T @ cho_solve(F, A @ q) / rho**2
+    solve = factor(rho)
+    x = z = u = np.zeros(n)
+    hist = []
+    for k in range(1, max_iter + 1):
+        x = solve(Atb + rho * (z - u))                      # dos sustituciones triangulares
+        z_old = z
+        z = soft(x + u, lam / rho)
+        u = u + x - z
+        r = np.linalg.norm(x - z)
+        s = rho * np.linalg.norm(z - z_old)
+        eps_pri = np.sqrt(n) * abstol + reltol * max(np.linalg.norm(x), np.linalg.norm(z))
+        eps_dual = np.sqrt(n) * abstol + reltol * rho * np.linalg.norm(u)
+        hist.append((r, s, eps_pri, eps_dual, rho))
+        if r <= eps_pri and s <= eps_dual:
+            break
+        if adapt:                                           # balance de residuos normalizados
+            rp, sd = r / eps_pri, s / eps_dual
+            if rp > 10 * sd or sd > 10 * rp:
+                tau = 2.0 if rp > 10 * sd else 0.5
+                rho, u = rho * tau, u / tau                 # nu = rho u se conserva
+                solve = factor(rho)                         # hay que refactorizar
+    return z, np.array(hist)
+
+def lasso_obj(A, b, lam, x):
+    return 0.5 * np.sum((A @ x - b) ** 2) + lam * np.sum(np.abs(x))
+
+def fista(A, b, lam, iters):
+    L = np.linalg.norm(A, 2) ** 2
+    x = y = np.zeros(A.shape[1]); t = 1.0
+    for _ in range(iters):
+        x_new = soft(y - A.T @ (A @ y - b) / L, lam / L)
+        t_new = (1 + np.sqrt(1 + 4 * t * t)) / 2
+        y = x_new + (t - 1) / t_new * (x_new - x)
+        x, t = x_new, t_new
+    return x
+
+rng = np.random.default_rng(0)
+m, n = 300, 100
+A = rng.normal(size=(m, n)) / np.sqrt(m)
+x_true = np.zeros(n); x_true[rng.choice(n, 8, replace=False)] = rng.normal(0, 3, 8)
+b = A @ x_true + 0.05 * rng.normal(size=m)
+lam = 0.1 * np.max(np.abs(A.T @ b))
+
+z, hist = admm_lasso(A, b, lam, rho=1.0)
+x_ref = fista(A, b, lam, 5000)
+f_ref = lasso_obj(A, b, lam, x_ref)
+print(f"ADMM, m = {m} > n = {n}: {len(hist)} iteraciones")
+print(f"  gap relativo frente a FISTA (5000 it.): {(lasso_obj(A, b, lam, z) - f_ref) / f_ref:.1e}")
+print("  soporte ADMM: ", np.flatnonzero(z))
+print("  soporte FISTA:", np.flatnonzero(np.abs(x_ref) > 1e-8))
+r, s, ep, ed, _ = hist[-1]
+print(f"  al parar: r = {r:.1e} <= {ep:.1e},  s = {s:.1e} <= {ed:.1e}")
+
+# n > m: el paso x usa Woodbury (sistema 80 x 80 en lugar de 400 x 400)
+A2 = rng.normal(size=(80, 400)) / np.sqrt(80)
+x2 = np.zeros(400); x2[:6] = [3, -2, 2.5, -3, 1.5, 2]
+b2 = A2 @ x2 + 0.02 * rng.normal(size=80)
+z2, hist2 = admm_lasso(A2, b2, 0.1 * np.max(np.abs(A2.T @ b2)), rho=1.0)
+print(f"\nADMM, m = 80 < n = 400: {len(hist2)} iteraciones, coeficientes no nulos: {np.flatnonzero(z2)}")
+```
+
+ADMM's solution support matches FISTA run for 5000 iterations, and the objective value matches to one part in $10^9$ in 19 iterations. (The support not matching `x_true` exactly is a property of lasso, not the algorithm: at this $\lambda$, the smallest true coefficient is below the threshold.) With $n \gg m$, the Woodbury identity avoids factoring a $400 \times 400$ matrix, and ADMM recovers exactly the six coefficients that generated the data.
+
+### ρ, scale and accuracy
+
+Now for what makes ADMM struggle in practice: the choice of $\rho$, data scale and high accuracy.
+
+```python run title="Sensitivity to ρ and scale"
+import numpy as np
+import matplotlib.pyplot as plt
+
+print(f"{'rho':>8} {'iteraciones':>12} {'datos x100':>12}")
+for rho in [0.01, 0.1, 1.0, 10.0, 100.0]:
+    it1 = len(admm_lasso(A, b, lam, rho=rho, max_iter=2000)[1])
+    it2 = len(admm_lasso(100 * A, 100 * b, 1e4 * lam, rho=rho, max_iter=2000)[1])
+    print(f"{rho:8.2f} {it1:12d} {it2:12d}")
+print("\nrho adaptativo (balance de residuos normalizados):")
+for rho in [0.01, 1.0, 100.0]:
+    it1 = len(admm_lasso(A, b, lam, rho=rho, adapt=True)[1])
+    it2 = len(admm_lasso(100 * A, 100 * b, 1e4 * lam, rho=rho, adapt=True)[1])
+    print(f"  desde rho = {rho:6.2f}: {it1:4d} iteraciones   datos x100: {it2:4d}")
+
+# precisión moderada frente a alta en un problema mal condicionado (kappa(A) = 100)
+rng = np.random.default_rng(1)
+U, _ = np.linalg.qr(rng.normal(size=(300, 100))); V, _ = np.linalg.qr(rng.normal(size=(100, 100)))
+Ac = U @ np.diag(np.logspace(0, -2, 100)) @ V.T
+bc = Ac @ x_true + 0.01 * rng.normal(size=300)
+lc = 0.05 * np.max(np.abs(Ac.T @ bc))
+z_ref, _ = admm_lasso(Ac, bc, lc, rho=0.1, abstol=1e-13, reltol=1e-13, max_iter=5000)
+fc = lasso_obj(Ac, bc, lc, z_ref)
+
+def trayectoria(rho, K):
+    F = cho_factor(Ac.T @ Ac + rho * np.eye(100))
+    x = z = u = np.zeros(100); gaps = []
+    for _ in range(K):
+        x = cho_solve(F, Ac.T @ bc + rho * (z - u)); z = soft(x + u, lc / rho); u = u + x - z
+        gaps.append(max((lasso_obj(Ac, bc, lc, z) - fc) / fc, 1e-16))
+    return np.array(gaps)
+
+for rho in [0.01, 0.1, 1.0]:
+    gaps = trayectoria(rho, 800)
+    hitos = [int(np.argmax(gaps < t)) + 1 if (gaps < t).any() else None for t in [1e-2, 1e-4, 1e-6, 1e-8]]
+    print(f"rho = {rho:5.2f}: iteraciones hasta gap 1e-2, 1e-4, 1e-6, 1e-8 = {hitos}")
+    plt.semilogy(gaps, label=f"ρ = {rho}")
+plt.xlabel("iteración"); plt.ylabel("gap relativo del objetivo"); plt.legend(); plt.show()
+```
+
+The table tells three stories. With well-scaled data there is a clear U around $\rho = 1$, and being wrong by two orders of magnitude costs 55 to 66 times more iterations. Multiplying data by 100 does not change the solution (the entire objective is multiplied by $10^4$), but shifts the good $\rho$ to $10^4$: with any “reasonable” $\rho$ the method does not finish (2000 is the table's iteration cap). Adaptive tuning fixes this only if it compares residuals **normalized** by their tolerances; with absolute comparison, it remains stuck for over a thousand iterations on rescaled data (check by changing `rp, sd` to `r, s`).
+
+The final part shows the accuracy pattern. With well-chosen $\rho$ for this problem ($0.1$), ADMM reaches $10^{-8}$ in about 50 iterations. With $\rho = 0.01$ it reaches $10^{-2}$ in 26, but needs 79 for $10^{-4}$, 188 for $10^{-6}$ and 326 for $10^{-8}$: each pair of digits costs more than the last. With $\rho = 1$, which was good in the previous problem, it takes 137 iterations just to reach $10^{-2}$, because here $f$'s curvature is much lower (eigenvalues of $\mat{A}\T\mat{A}$ fall to $10^{-4}$) and good $\rho$ falls with it. This is typical of ADMM: a few dozen iterations give a useful solution, and the last digits are costly. In machine learning moderate accuracy usually suffices; otherwise ADMM finds the active set and a second-order method finishes, as in OSQP polishing.
+
+### Consensus for logistic regression in eight blocks
+
+Now for distributed data: regularized logistic regression with 800 examples split across 8 nodes with different distributions. Each local step is a small logistic regression with a quadratic pull, solved using a few Newton iterations starting from the previous solution.
+
+```python run title="Consensus ADMM"
+import numpy as np
+from scipy.special import expit
+
+rng = np.random.default_rng(0)
+N, mi, d = 8, 100, 20
+w_true = rng.normal(size=d)
+bloques = []
+for i in range(N):
+    Ai = rng.normal(size=(mi, d)) + 0.5 * i / N            # cada nodo ve datos desplazados
+    yi = np.where(rng.random(mi) < expit(Ai @ w_true), 1.0, -1.0)
+    bloques.append((Ai, yi))
+gamma = 1.0                                                # (gamma/2)||w||^2 repartido entre los nodos
+
+def newton_local(Ai, yi, v, rho, x, lin=None, tol=1e-10):
+    """argmin_x sum log(1 + exp(-y a^T x)) + gamma/(2N) ||x||^2 + rho/2 ||x - v||^2 (+ lin^T x)."""
+    for _ in range(50):
+        p = expit(-yi * (Ai @ x))
+        grad = -Ai.T @ (yi * p) + (gamma / N) * x + rho * (x - v)
+        if lin is not None:
+            grad = grad + lin
+        if np.linalg.norm(grad) < tol:
+            break
+        H = (Ai.T * (p * (1 - p))) @ Ai + (gamma / N + rho) * np.eye(len(x))
+        x = x - np.linalg.solve(H, grad)
+    return x
+
+# referencia centralizada (lo que haría quien tuviera todos los datos)
+A_all = np.vstack([B[0] for B in bloques]); y_all = np.concatenate([B[1] for B in bloques])
+w_star = np.zeros(d)
+for _ in range(30):
+    p = expit(-y_all * (A_all @ w_star))
+    H = (A_all.T * (p * (1 - p))) @ A_all + gamma * np.eye(d)
+    w_star -= np.linalg.solve(H, -A_all.T @ (y_all * p) + gamma * w_star)
+
+def admm_consenso(rho, iters):
+    X = np.zeros((N, d)); U = np.zeros((N, d)); z = np.zeros(d); hist = []
+    for k in range(iters):
+        for i, (Ai, yi) in enumerate(bloques):             # en un clúster, en paralelo
+            X[i] = newton_local(Ai, yi, z - U[i], rho, X[i])
+        z_old = z
+        z = (X + U).mean(axis=0)                           # all-reduce
+        U += X - z
+        hist.append((np.linalg.norm(X - z), rho * np.sqrt(N) * np.linalg.norm(z - z_old),
+                     np.linalg.norm(z - w_star) / np.linalg.norm(w_star)))
+    return z, np.array(hist)
+
+z, h_admm = admm_consenso(rho=5.0, iters=150)
+for k in [10, 30, 60, 150]:
+    r, s, e = h_admm[k - 1]
+    print(f"k = {k:3d}   r = {r:.1e}   s = {s:.1e}   error relativo frente al centralizado = {e:.1e}")
+for rho in [0.5, 50.0]:
+    _, h = admm_consenso(rho, 60)
+    print(f"rho = {rho:4.1f}: error relativo tras 60 iteraciones = {h[-1, 2]:.1e}")
+```
+
+With $\rho = 5$, consensus agrees with the centralized solution to ten digits after 150 communication rounds, and no node has revealed its data. With $\rho = 0.5$ or $\rho = 50$, after 60 rounds error is three to four orders of magnitude worse than with $\rho = 5$: the same U as before.
+
+For comparison, dual decomposition of the same problem. Without the quadratic term, each node minimizes $f_i(\vb{x}_i) + \vb{\nu}_i\T\vb{x}_i$, and multipliers ascend along the dual gradient projected onto $\sum_i\vb{\nu}_i = \vb{0}$ (the condition for the infimum over $\vb{z}$ to be finite). Each $f_i$ is $\mu$-strongly convex with $\mu = \gamma/N$, so the safe step is $\alpha = \mu$.
+
+```python run title="Dual decomposition of the same problem"
+import numpy as np
+
+def ascenso_dual(alpha, iters):
+    Nu = np.zeros((N, d)); X = np.zeros((N, d)); hist = []
+    for k in range(iters):
+        for i, (Ai, yi) in enumerate(bloques):
+            X[i] = newton_local(Ai, yi, np.zeros(d), 0.0, X[i], lin=Nu[i])
+        xbar = X.mean(axis=0)
+        if not np.all(np.isfinite(X)) or np.abs(X).max() > 1e6:
+            hist.append(np.inf); break
+        Nu += alpha * (X - xbar)                            # conserva sum(nu_i) = 0
+        hist.append(np.linalg.norm(xbar - w_star) / np.linalg.norm(w_star))
+    return np.array(hist)
+
+mu = gamma / N
+for fac in [1, 4, 8, 12]:
+    h = ascenso_dual(fac * mu, 150)
+    if np.isfinite(h[-1]):
+        print(f"alpha = {fac:2d} mu:  " + ", ".join(f"k={k}: {h[k - 1]:.1e}" for k in [10, 60, 150]))
+    else:
+        print(f"alpha = {fac:2d} mu:  diverge en la iteración {len(h)}")
+print(f"ADMM, rho = 5:   k=10: {h_admm[9, 2]:.1e}, k=60: {h_admm[59, 2]:.1e}, k=150: {h_admm[149, 2]:.1e}")
+```
+
+Dual ascent with the safe step remains 2.5% from the solution after 150 rounds. Larger steps improve it (with $8\mu$ it reaches $2\cdot 10^{-4}$), but $12\mu$ diverges within a few iterations: the best step is at the edge of divergence, and that edge is not known in advance. ADMM, at the same cost per round and without tuning, is six orders of magnitude ahead of the best dual ascent and eight ahead of the safe one. The difference is $\frac{\rho}{2}\norm{\vb{x}_i - \vb{z} + \vb{u}_i}^2$: it prevents each node from overreacting to prices.
+
+## Using libraries
+
+In practice, ADMM is rarely hand-coded for standard problems: formulate the problem in a modeling language and pass it to a solver using ADMM internally. Checking lasso with scikit-learn ties things together (beware its scale: it minimizes $\frac{1}{2m}\norm{\mat{A}\vb{x} - \vb{b}}^2 + \alpha\norm{\vb{x}}_1$, so $\alpha = \lambda/m$).
+
+```python run title="Checking with scikit-learn"
+import numpy as np
+from sklearn.linear_model import Lasso
+
+m_, n_ = A.shape
+sk = Lasso(alpha=lam / m_, fit_intercept=False, tol=1e-12, max_iter=100000).fit(A, b)
+z_admm, _ = admm_lasso(A, b, lam, rho=1.0, abstol=1e-10, reltol=1e-10)
+print("max |ADMM - scikit-learn| =", np.max(np.abs(z_admm - sk.coef_)))
+print("objetivos:", lasso_obj(A, b, lam, z_admm), lasso_obj(A, b, lam, sk.coef_))
+```
+
+Outside the browser, the same lasso is solved with CVXPY, which translates the problem into OSQP standard form (quadratic program) or SCS form (conic program). The relevant parameters are exactly those of this lesson:
+
+```python
+import cvxpy as cp
+import osqp, scipy.sparse as sp
+
+x = cp.Variable(n)
+prob = cp.Problem(cp.Minimize(0.5 * cp.sum_squares(A @ x - b) + lam * cp.norm1(x)))
+prob.solve(solver=cp.OSQP, eps_abs=1e-6, eps_rel=1e-6, polish=True)   # ADMM + pulido final
+prob.solve(solver=cp.SCS, eps=1e-6)                                    # ADMM sobre el embebido homogéneo
+
+# OSQP directamente: min 1/2 x'Px + q'x  s.a.  l <= Ax <= u
+# (P, q, Acons, l, u son los datos de tu programa cuadrático)
+solver = osqp.OSQP()
+solver.setup(P=sp.csc_matrix(P), q=q, A=sp.csc_matrix(Acons), l=l, u=u,
+             rho=0.1, adaptive_rho=True, alpha=1.6, eps_abs=1e-5, eps_rel=1e-5,
+             scaling=10, warm_start=True)
+res = solver.solve()
+print(res.info.iter, res.info.status, res.info.rho_estimate)
+```
+
+`adaptive_rho` is normalized residual balancing, `alpha` over-relaxation, `scaling` the Ruiz equilibration passes and `polish` the final high-accuracy phase. For problems solved repeatedly with similar data (model predictive control, portfolio backtesting), `warm_start` reuses the previous solution and multiplier, and this is where ADMM shines: a few iterations per problem.
+
+## Common mistakes
+
+<Warning title="Choosing ρ without scaling data">
+$\rho$ has units: it compares the size of $\vb{r}$ to $\vb{s}$, and if one block is in meters and another in kilometers, no single $\rho$ works for both. Before tuning $\rho$, scale variables and constraints (for example with Ruiz equilibration or column normalization), and if using adaptive $\rho$, compare residuals normalized by their tolerances.
+</Warning>
+
+<Warning title="Stopping on the primal residual alone">
+With large $\rho$, $\vb{x}$ and $\vb{z}$ agree from the first iterations and $\norm{\vb{r}}$ is tiny even if the point is far from optimal: disagreement is small, but both agree on something wrong. The dual residual $\vb{s}$ measures whether $f$'s optimality condition holds. Require both.
+</Warning>
+
+<Warning title="Expecting high accuracy from ADMM">
+ADMM converges quickly to moderate accuracy ($10^{-3}$ or $10^{-4}$ relative) and slowly thereafter, with mediocre linear rate or $\bigO(1/k)$. If you need $10^{-10}$, use ADMM to get close and finish with Newton or active-set polishing, or use an interior-point method directly.
+</Warning>
+
+<Warning title="Treating a penalty as exact">
+With $\frac{\rho}{2}\norm{h}^2$, the constraint is always violated by an amount on the order of $\norm{\vb{\nu}^\star}/\rho$. If the constraint is physical (mass balance, a budget), the result is wrong even when the optimizer reports convergence. Use the augmented Lagrangian, which at the same cost per iteration satisfies it exactly in the limit.
+</Warning>
+
+<Warning title="Extending ADMM beyond two blocks without modifications">
+The direct version with three or more blocks can diverge even on convex linear problems. Group into two blocks or use a variant with guarantees.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="penalizacion-x2" title="The penalized minimizer" difficulty={1} question="To minimize $x^2$ subject to $x = 1$, use the penalty $x^2 + \frac{\rho}{2}(x - 1)^2$ with $\rho = 18$. What is the minimizer of the penalized problem?" answer={0.9} rtol={1e-6} hints={[String.raw`Differentiate and set to zero: $2x + \rho(x - 1) = 0$.`]} solution="The derivative is $2x + \rho(x - 1) = 0$, so $x_\rho = \rho/(2 + \rho) = 18/20 = 0.9$. Infeasibility is $0.1 = \abs{\nu^\star}/(2 + \rho)$ with $\nu^\star = -2$ (from $2x^\star + \nu^\star = 0$), and $\rho\,h(x_\rho) = 18 \cdot (-0.1) = -1.8$ already resembles $\nu^\star$. An error of $10^{-6}$ would require $\rho \approx 2\cdot 10^6$." commonMistakes={{ "1": String.raw`That is the constrained optimum. A quadratic penalty never reaches it at finite $\rho$, because $\nu^\star \neq 0$.`, "0.9473684211": String.raw`You differentiated $x^2$ as $x$. Its derivative is $2x$, giving $\rho/(2 + \rho)$, not $\rho/(1 + \rho)$.`, "0.1": String.raw`That is infeasibility $1 - x_\rho$, not the minimizer.` }} />
+
+<NumericExercise id="multiplicadores-tres-pasos" title="Three steps of the method of multipliers" difficulty={2} question="Apply the method of multipliers to $\min \frac12(x - 3)^2$ subject to $x = 1$, with $\rho = 4$ and $\nu^0 = 0$. What is $\abs{x^3 - 1}$, the infeasibility after the third minimization?" answer={0.016} rtol={1e-6} hints={[String.raw`The $x$ step solves $(x - 3) + \nu^k + \rho(x - 1) = 0$, so $x^{k+1} - 1 = (2 - \nu^k)/(1 + \rho)$.`, String.raw`Multiplier error is divided by $1 + \rho = 5$ each iteration.`]} solution="With $\rho = 4$: $x^1 - 1 = (2 - 0)/5 = 0.4$ and $\nu^1 = 0 + 4 \cdot 0.4 = 1.6$. Then $x^2 - 1 = (2 - 1.6)/5 = 0.08$ and $\nu^2 = 1.6 + 4 \cdot 0.08 = 1.92$. Finally $x^3 - 1 = (2 - 1.92)/5 = 0.016$. Each iteration divides the error by $1 + \rho = 5$. Pure penalty would need $\rho \approx 124$ to reach the same infeasibility, because its error is $2/(1 + \rho)$." commonMistakes={{ "0.4": "That is infeasibility after the first minimization, which coincides with the pure penalty.", "0.08": "That is after the second. One more iteration remains.", "0.0032": String.raw`You took one iteration too many: $0.016/5 = 0.0032$ is $\abs{x^4 - 1}$.` }} />
+
+<NumericExercise id="condicion-penalizada" title="Condition number of a penalty" difficulty={2} question="Let $f(\vb{x}) = \frac12(x_1^2 + 4x_2^2)$ with constraint $x_1 + x_2 = 1$ and penalty $\frac{\rho}{2}(x_1 + x_2 - 1)^2$ with $\rho = 100$. What is the penalized Hessian's condition number?" answer={81.37064706406343} rtol={2e-3} hints={[String.raw`The Hessian is $\diag(1, 4) + \rho\,\vb{a}\vb{a}\T$ with $\vb{a} = (1, 1)$.`, String.raw`For a symmetric $2\times 2$ matrix, eigenvalues are $t \pm \sqrt{d^2 + c^2}$, with $t$ the diagonal mean, $d$ the half-difference and $c$ the off-diagonal term.`]} solution="The Hessian is $\begin{bmatrix} 101 & 100 \\ 100 & 104 \end{bmatrix}$. Its diagonal mean is $102.5$, half-difference $1.5$ and cross term $100$, so its eigenvalues are $102.5 \pm \sqrt{1.5^2 + 100^2} = 102.5 \pm 100.011$: $202.511$ and $2.489$. The condition number is $202.511/2.489 \approx 81.37$, versus $4$ without the penalty. The small eigenvalue lies below the curvature of $f$ along the line, $(1 + 4)/2 = 2.5$, and therefore below $\lambda_{\max}(\hess f) = 4$; the large one grows as $2\rho$." commonMistakes={{ "4": "That is the condition number of $f$ without the penalty.", "202.5112494": "That is the largest eigenvalue. Divide by the smallest.", "50": String.raw`That is the text's lower bound, $\rho\norm{\vb{a}}^2/\lambda_{\max}(\hess f) = 200/4$. The actual value is larger: the small eigenvalue ($2.49$) is below $4$ and the large one ($202.5$) above $2\rho$.` }} />
+
+<Quiz id="por-que-rho-finito" title="Why is finite ρ enough?" difficulty={2} question="The method of multipliers converges to the exact solution with fixed $\rho$, whereas quadratic penalty needs $\rho \to \infty$. Why?" options={[String.raw`Because the $\frac{\rho}{2}\norm{h}^2$ term of the augmented Lagrangian is larger than the penalty term.`, String.raw`Because $\vb{\nu}\T h(\vb{x})$ absorbs the force needed to balance $\grad f$ at the optimum: with $\vb{\nu} = \vb{\nu}^\star$, $\vb{x}^\star$ is already stationary for $L_\rho$ and the penalty only needs to supply curvature, not force.`, String.raw`Because the augmented Lagrangian is strongly convex for every $\rho > 0$.`, String.raw`Because the multiplier step implicitly increases $\rho$ each iteration.`]} answer={1} optionNotes={[String.raw`It is the same term with the same $\rho$. The difference is the linear term.`, String.raw`Correct. In the penalty, $\grad f(\vb{x}^\star) = -\mat{J}_h\T\vb{\nu}^\star \neq \vb{0}$ can only be balanced by $\rho\,\mat{J}_h\T h$, requiring $h \approx \vb{\nu}^\star/\rho \neq \vb{0}$. In the augmented Lagrangian, $\grad_{\vb{x}} L_\rho(\vb{x}^\star, \vb{\nu}^\star) = \grad f + \mat{J}_h\T\vb{\nu}^\star + \rho\mat{J}_h\T h(\vb{x}^\star) = \vb{0}$ because $h(\vb{x}^\star) = \vb{0}$. The $\vb{\nu}$ loop is a proximal point on the dual, converging for any $\rho > 0$.`, String.raw`False generally: if $f$ is linear and $\mat{A}$ lacks full column rank, $L_\rho$ is convex but not strongly convex. In nonconvex problems it is not even convex. This is not the reason.`, String.raw`$\rho$ does not change. The update is to $\vb{\nu}$, a different object: shifting the center rather than stiffening the penalty.`]} explanation="The penalty tries to enforce the constraint by punishment; the augmented Lagrangian learns the right price and uses the penalty only for stability. Thus its conditioning does not degrade." />
+
+<Quiz id="diagnostico-residuos" title="Reading residuals" difficulty={2} question="You run ADMM and after 200 iterations the primal residual is $10^{-7}$ and the dual is $10^{-1}$, barely changing between iterations. What do you do?" options={["Stop: the primal residual is below any reasonable tolerance.", String.raw`Lower $\rho$: it is too high, $\vb{x}$ and $\vb{z}$ agree but creep along.`, String.raw`Raise $\rho$ to force even more agreement between $\vb{x}$ and $\vb{z}$.`, "Switch to the unscaled form, which is more stable."]} answer={1} optionNotes={[String.raw`The usual mistake: with large $\rho$, $\vb{x}$ and $\vb{z}$ agree almost immediately even far from optimum. Dual residual $10^{-1}$ says $f$'s optimality condition is far from satisfied.`, String.raw`Correct. $\norm{\vb{s}} \gg \norm{\vb{r}}$ signals excessive $\rho$. Residual balancing would do $\rho \leftarrow \rho/2$ (and $\vb{u} \leftarrow 2\vb{u}$) until balanced.`, String.raw`That worsens the imbalance: the dual residual contains a factor $\rho$ and each step moves $\vb{z}$ even less.`, String.raw`Scaled and unscaled forms are the same algorithm with another variable, $\vb{u} = \vb{\nu}/\rho$; they produce exactly the same iterates.`]} explanation="Each residual measures a different optimality condition. If one is much larger than the other, $\\rho$ is unbalanced: large if the dual dominates, small if the primal does." />
+
+<Quiz id="hechos-admm" title="What ADMM does and does not guarantee" difficulty={3} question="Apply ADMM to $\min f(\vb{x}) + g(\vb{z})$ subject to $\vb{x} - \vb{z} = \vb{0}$, with $f, g$ convex, closed and proper, and a saddle point of $L_0$. Which statements are true?" options={[String.raw`At each iteration, $\vb{z}^{k+1}$ exactly satisfies the dual optimality condition for $g$: $\vb{0} \in \partial g(\vb{z}^{k+1}) - \vb{\nu}^{k+1}$.`, String.raw`It converges for any $\rho > 0$.`, String.raw`The iterates $\vb{x}^k$ always converge to a solution.`, String.raw`With $\vb{w}^k = \vb{z}^k + \vb{u}^k$, the iteration is Douglas–Rachford.`, "If $f$ is split into two terms and ADMM uses three blocks in natural order, convergence remains guaranteed."]} answer={[0, 1, 3]} optionNotes={[String.raw`True: the $\vb{z}$ step optimality condition, with $\mat{B} = -\mat{I}$, is $\vb{0} \in \partial g(\vb{z}^{k+1}) - \vb{\nu}^k - \rho\vb{r}^{k+1} = \partial g(\vb{z}^{k+1}) - \vb{\nu}^{k+1}$. Thus only $f$'s dual residual needs monitoring.`, String.raw`True: the convergence theorem imposes no conditions on $\rho$. $\rho$ affects speed, not convergence.`, "False generally: the theorem guarantees convergence of the residual, objective value and multiplier. Primal convergence needs additional assumptions, such as strict convexity.", String.raw`True: this is the calculation in the Douglas–Rachford section, with $\vb{z}^k = \operatorname{prox}_{g/\rho}(\vb{w}^k)$ and $\vb{u}^k = \vb{w}^k - \vb{z}^k$.`, "False: the direct extension to three blocks may diverge (Chen, He, Ye and Yuan, 2016). Group the two terms into a single block."]} explanation="ADMM is generous in assumptions (convexity and a saddle point) and modest in conclusions (residuals, value and multiplier)." />
+
+<ProofExercise id="ascenso-dual-gradiente" title="Dual ascent is gradient ascent" difficulty={2} statement="Let $g(\vb{\nu}) = \inf_{\vb{x}} L(\vb{x}, \vb{\nu})$ with $L(\vb{x}, \vb{\nu}) = f(\vb{x}) + \vb{\nu}\T(\mat{A}\vb{x} - \vb{b})$, and let $\tilde{\vb{x}}$ minimize $L(\cdot, \vb{\nu})$. If $g$ is differentiable at $\vb{\nu}$, then $\grad g(\vb{\nu}) = \mat{A}\tilde{\vb{x}} - \vb{b}$, and dual ascent is gradient ascent on $g$." setup="Fix $\vb{\nu}$ and a minimizer $\tilde{\vb{x}}$, so $g(\vb{\nu}) = L(\tilde{\vb{x}}, \vb{\nu})$." steps={[
+  { prompt: String.raw`What bound do you obtain for $g(\vb{\nu}')$ at another point $\vb{\nu}'$?`, options: [String.raw`$g(\vb{\nu}') \le L(\tilde{\vb{x}}, \vb{\nu}')$, because $g(\vb{\nu}')$ is an infimum over all $\vb{x}$ and $\tilde{\vb{x}}$ is one of them.`, String.raw`$g(\vb{\nu}') \ge L(\tilde{\vb{x}}, \vb{\nu}')$, because $\tilde{\vb{x}}$ is the minimizer.`, String.raw`$g(\vb{\nu}') = L(\tilde{\vb{x}}, \vb{\nu}')$, because the minimizer does not depend on $\vb{\nu}$.`], answer: 0, optionNotes: ["Correct. This is the only property of the infimum needed.", String.raw`$\tilde{\vb{x}}$ minimizes $L(\cdot, \vb{\nu})$, not $L(\cdot, \vb{\nu}')$. At $\vb{\nu}'$, the minimizer differs and the value may be smaller.`, String.raw`The minimizer generally does depend on $\vb{\nu}$: that is what the $\vb{x}$ step of dual ascent does.`] },
+  { prompt: String.raw`Expand $L(\tilde{\vb{x}}, \vb{\nu}')$. What inequality results?`, options: [String.raw`$g(\vb{\nu}') \le g(\vb{\nu}) + (\mat{A}\tilde{\vb{x}} - \vb{b})\T(\vb{\nu}' - \vb{\nu})$ for every $\vb{\nu}'$.`, String.raw`$g(\vb{\nu}') \ge g(\vb{\nu}) + (\mat{A}\tilde{\vb{x}} - \vb{b})\T(\vb{\nu}' - \vb{\nu})$ for every $\vb{\nu}'$.`, String.raw`$g(\vb{\nu}') \le g(\vb{\nu}) + \grad f(\tilde{\vb{x}})\T(\vb{\nu}' - \vb{\nu})$.`], answer: 0, optionNotes: [String.raw`Correct: $L(\tilde{\vb{x}}, \vb{\nu}') = L(\tilde{\vb{x}}, \vb{\nu}) + (\vb{\nu}' - \vb{\nu})\T(\mat{A}\tilde{\vb{x}} - \vb{b})$, because $L$ is affine in $\vb{\nu}$. Thus $\mat{A}\tilde{\vb{x}} - \vb{b}$ is a supergradient of concave $g$.`, String.raw`The direction is reversed: the previous inequality is $\le$, and $g$ is concave, so linear approximations lie above it.`, String.raw`$\grad f(\tilde{\vb{x}})$ lives in $\vb{x}$ space, not $\vb{\nu}$ space; it does not even have the right dimension.`] },
+  { prompt: String.raw`How do you conclude that $\grad g(\vb{\nu}) = \mat{A}\tilde{\vb{x}} - \vb{b}$?`, options: [String.raw`A concave function differentiable at $\vb{\nu}$ has a unique supergradient there, its gradient; and $\mat{A}\tilde{\vb{x}} - \vb{b}$ is a supergradient.`, String.raw`Differentiate $L(\tilde{\vb{x}}, \vb{\nu})$ with respect to $\vb{\nu}$ treating $\tilde{\vb{x}}$ as constant; this is always the gradient of $g$.`, String.raw`Apply the chain rule to $g(\vb{\nu}) = L(\tilde{\vb{x}}(\vb{\nu}), \vb{\nu})$; the $\tilde{\vb{x}}'(\vb{\nu})$ term vanishes.`], answer: 0, optionNotes: [String.raw`Correct. If $\vb{p}$ is a supergradient and $g$ is differentiable, take $\vb{\nu}' = \vb{\nu} + t\vb{d}$ with $t \to 0^\pm$ to obtain $\grad g\T\vb{d} = \vb{p}\T\vb{d}$ for every $\vb{d}$.`, "This gives the right result, but “always” is false: if $g$ is not differentiable (several minimizers with different residuals), each yields a different supergradient and none is the gradient. Uniqueness of the supergradient justifies the step.", String.raw`This requires $\tilde{\vb{x}}(\vb{\nu})$ to be differentiable, which is not assumed (if $f$ is merely convex it may not be). The supergradient argument does not need it.`] },
+  { prompt: String.raw`What then is the update $\vb{\nu}^{k+1} = \vb{\nu}^k + \alpha(\mat{A}\vb{x}^{k+1} - \vb{b})$?`, options: [String.raw`A gradient ascent step on $g$ with step size $\alpha$: the dual gradient is the constraint residual.`, String.raw`A Newton step on $g$.`, String.raw`A subgradient step on $f$.`], answer: 0, optionNotes: ["Correct. If $g$ is not differentiable, it is a supergradient step on $g$, with the corresponding slowness.", "There is no curvature of $g$ involved: it is a first-order step.", String.raw`The method acts on dual variable $\vb{\nu}$, not on $\vb{x}$.`] }
+]} conclusion="Therefore $\grad g(\vb{\nu}) = \mat{A}\tilde{\vb{x}} - \vb{b}$ and dual ascent is gradient ascent on the dual function. Primal feasibility is the dual optimality condition: $g$ is maximal where the residual vanishes." />
+
+<ProofExercise id="admm-forma-escalada" title="ADMM in scaled form" difficulty={2} statement="For $\min f(\vb{x}) + g(\vb{z})$ subject to $\vb{x} - \vb{z} = \vb{0}$, ADMM iterations with scaled multiplier $\vb{u} = \vb{\nu}/\rho$ are $\vb{x}^{k+1} = \operatorname{prox}_{f/\rho}(\vb{z}^k - \vb{u}^k)$, $\vb{z}^{k+1} = \operatorname{prox}_{g/\rho}(\vb{x}^{k+1} + \vb{u}^k)$ and $\vb{u}^{k+1} = \vb{u}^k + \vb{x}^{k+1} - \vb{z}^{k+1}$." setup="Start from $L_\rho(\vb{x}, \vb{z}, \vb{\nu}) = f(\vb{x}) + g(\vb{z}) + \vb{\nu}\T(\vb{x} - \vb{z}) + \frac{\rho}{2}\norm{\vb{x} - \vb{z}}^2$ and write $\vb{r} = \vb{x} - \vb{z}$." steps={[
+  { prompt: String.raw`How do you rewrite $\vb{\nu}\T\vb{r} + \frac{\rho}{2}\norm{\vb{r}}^2$?`, options: [String.raw`Complete the square: $\frac{\rho}{2}\norm{\vb{r} + \vb{u}}^2 - \frac{\rho}{2}\norm{\vb{u}}^2$ with $\vb{u} = \vb{\nu}/\rho$.`, String.raw`As $\frac{\rho}{2}\norm{\vb{r} + \vb{\nu}}^2$.`, String.raw`As $\frac{\rho}{2}\norm{\vb{r}}^2$, since $\vb{\nu}\T\vb{r}$ vanishes at the optimum.`], answer: 0, optionNotes: [String.raw`Correct: $\frac{\rho}{2}\norm{\vb{r} + \vb{u}}^2 = \frac{\rho}{2}\norm{\vb{r}}^2 + \rho\vb{u}\T\vb{r} + \frac{\rho}{2}\norm{\vb{u}}^2$ and $\rho\vb{u} = \vb{\nu}$.`, String.raw`Scaling is missing: $\frac{\rho}{2}\norm{\vb{r} + \vb{\nu}}^2$ produces cross term $\rho\vb{\nu}\T\vb{r}$, not $\vb{\nu}\T\vb{r}$. This is why we divide by $\rho$.`, String.raw`The fact that $\vb{r}^\star = \vb{0}$ at the optimum does not allow removing the term in intermediate iterations, where $\vb{r} \neq \vb{0}$; without it the method would be a pure penalty.`] },
+  { prompt: String.raw`What problem does the $\vb{x}$ step solve?`, options: [String.raw`$\argmin_{\vb{x}} f(\vb{x}) + \frac{\rho}{2}\norm{\vb{x} - \vb{z}^k + \vb{u}^k}^2$, which is $\operatorname{prox}_{f/\rho}(\vb{z}^k - \vb{u}^k)$.`, String.raw`$\argmin_{\vb{x}} f(\vb{x}) + \frac{\rho}{2}\norm{\vb{x} - \vb{z}^k}^2 - \frac{\rho}{2}\norm{\vb{u}^k}^2$.`, String.raw`$\argmin_{\vb{x}} f(\vb{x}) + \frac{\rho}{2}\norm{\vb{x} - \vb{z}^k - \vb{u}^k}^2$.`], answer: 0, optionNotes: [String.raw`Correct: $g(\vb{z}^k)$ and $-\frac{\rho}{2}\norm{\vb{u}^k}^2$ do not depend on $\vb{x}$, and $\vb{x} - \vb{z}^k + \vb{u}^k = \vb{x} - (\vb{z}^k - \vb{u}^k)$.`, String.raw`$\vb{u}^k$ was lost inside the norm: $-\frac{\rho}{2}\norm{\vb{u}}^2$ is constant, but $\vb{u}$ also appears in $\norm{\vb{r} + \vb{u}}^2$.`, String.raw`Wrong sign: $\vb{r} + \vb{u} = \vb{x} - \vb{z}^k + \vb{u}^k$, so the proximal center is $\vb{z}^k - \vb{u}^k$, not $\vb{z}^k + \vb{u}^k$.`] },
+  { prompt: String.raw`And the $\vb{z}$ step?`, options: [String.raw`$\argmin_{\vb{z}} g(\vb{z}) + \frac{\rho}{2}\norm{\vb{x}^{k+1} - \vb{z} + \vb{u}^k}^2 = \operatorname{prox}_{g/\rho}(\vb{x}^{k+1} + \vb{u}^k)$.`, String.raw`$\operatorname{prox}_{g/\rho}(\vb{x}^{k+1} - \vb{u}^k)$.`, String.raw`$\operatorname{prox}_{g/\rho}(\vb{x}^k + \vb{u}^k)$.`], answer: 0, optionNotes: [String.raw`Correct: $\norm{\vb{x}^{k+1} - \vb{z} + \vb{u}^k} = \norm{\vb{z} - (\vb{x}^{k+1} + \vb{u}^k)}$.`, String.raw`The sign of $\vb{u}$ changes relative to the $\vb{x}$ step because $\vb{z}$ enters $\vb{r}$ with a minus sign, but $\vb{u}$ still adds to $\vb{x}^{k+1}$.`, String.raw`ADMM is Gauss–Seidel-like: the $\vb{z}$ step uses the newly computed $\vb{x}^{k+1}$, not the previous one.`] },
+  { prompt: String.raw`What does the multiplier update $\vb{\nu}^{k+1} = \vb{\nu}^k + \rho(\vb{x}^{k+1} - \vb{z}^{k+1})$ become?`, options: [String.raw`Divide by $\rho$: $\vb{u}^{k+1} = \vb{u}^k + \vb{x}^{k+1} - \vb{z}^{k+1}$.`, String.raw`$\vb{u}^{k+1} = \vb{u}^k + \rho(\vb{x}^{k+1} - \vb{z}^{k+1})$.`, String.raw`$\vb{u}^{k+1} = \vb{u}^k + (\vb{x}^{k+1} - \vb{z}^{k+1})/\rho$.`], answer: 0, optionNotes: ["Correct. The scaled multiplier is the cumulative sum of residuals.", String.raw`That is the update of $\vb{\nu}$, not $\vb{u} = \vb{\nu}/\rho$.`, String.raw`You divided twice: $\vb{\nu}^{k+1}/\rho = \vb{\nu}^k/\rho + (\vb{x}^{k+1} - \vb{z}^{k+1})$.`] }
+]} conclusion="The three updates are two proximals and a sum of residuals. The scaled form is the same algorithm: only the variable used for the multiplier changes." />
+
+<CodeExercise id="admm-lasso" title="ADMM for lasso with a stopping criterion" difficulty={3} prompt="Implement `admm_lasso(A, b, lam, rho, abstol=1e-6, reltol=1e-4, max_iter=5000)` in scaled form for $\min \frac12\norm{\mat{A}\vb{x} - \vb{b}}^2 + \lambda\norm{\vb{z}}_1$ subject to $\vb{x} = \vb{z}$. Factor $\mat{A}\T\mat{A} + \rho\mat{I}$ once (Cholesky) and reuse it. At each iteration compute $r = \norm{\vb{x} - \vb{z}}$, $s = \rho\norm{\vb{z} - \vb{z}_{\text{ant}}}$, $\eps^{\text{pri}} = \sqrt{n}\,\eps^{\text{abs}} + \eps^{\text{rel}}\max(\norm{\vb{x}}, \norm{\vb{z}})$ and $\eps^{\text{dual}} = \sqrt{n}\,\eps^{\text{abs}} + \eps^{\text{rel}}\norm{\rho\vb{u}}$, save the row `(r, s, eps_pri, eps_dual)` in the history and stop as soon as $r \le \eps^{\text{pri}}$ and $s \le \eps^{\text{dual}}$. Return `(z, hist)` with `hist` as a NumPy array of shape `(iteraciones, 4)`." starter={`import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+
+def admm_lasso(A, b, lam, rho, abstol=1e-6, reltol=1e-4, max_iter=5000):
+    m, n = A.shape
+    x = np.zeros(n)
+    z = np.zeros(n)
+    u = np.zeros(n)
+    hist = []
+    # tu código: factoriza una vez, itera x, z, u, calcula residuos y tolerancias, para
+    return z, np.array(hist)`} tests={`import numpy as np
+
+def _kkt(A, b, lam, z):
+    g = A.T @ (b - A @ z)
+    nz = np.abs(z) > 1e-9
+    e1 = np.max(np.abs(g[nz] - lam * np.sign(z[nz]))) if nz.any() else 0.0
+    e2 = np.max(np.abs(g[~nz]) - lam) if (~nz).any() else -1.0
+    return e1, e2
+
+def test_identidad():
+    "Con A = I la solución es el umbral suave de b"
+    b = np.array([3.0, -0.5, 1.2, -2.0, 0.1])
+    z, hist = admm_lasso(np.eye(5), b, 1.0, 1.0, abstol=1e-10, reltol=1e-10)
+    esperado = np.sign(b) * np.maximum(np.abs(b) - 1.0, 0)
+    assert np.allclose(z, esperado, atol=1e-6), f"esperaba {esperado}, obtuve {z}"
+
+def test_kkt():
+    "Cumple las condiciones de optimalidad del lasso en un problema aleatorio"
+    rng = np.random.default_rng(3)
+    A = rng.normal(size=(60, 30)) / np.sqrt(60)
+    x0 = np.zeros(30); x0[:4] = [2.0, -3.0, 1.5, 2.5]
+    b = A @ x0 + 0.05 * rng.normal(size=60)
+    lam = 0.2 * np.max(np.abs(A.T @ b))
+    z, hist = admm_lasso(A, b, lam, 1.0, abstol=1e-10, reltol=1e-10)
+    e1, e2 = _kkt(A, b, lam, z)
+    assert e1 < 1e-5, f"en las coordenadas no nulas, |A^T(b - Az) - lam sign(z)| = {e1:.1e}"
+    assert e2 < 1e-5, f"en las nulas, |A^T(b - Az)| supera lam en {e2:.1e}"
+    assert np.count_nonzero(np.abs(z) > 1e-9) < 30, "la solución debería ser esparsa"
+
+def test_parada():
+    "El historial tiene 4 columnas y la última fila cumple el criterio de parada"
+    rng = np.random.default_rng(4)
+    A = rng.normal(size=(80, 20)); b = rng.normal(size=80)
+    lam = 0.3 * np.max(np.abs(A.T @ b))
+    z, hist = admm_lasso(A, b, lam, 10.0)
+    hist = np.asarray(hist)
+    assert hist.ndim == 2 and hist.shape[1] == 4, f"hist debe tener forma (k, 4), tiene {hist.shape}"
+    r, s, ep, ed = hist[-1]
+    assert r <= ep and s <= ed, f"al parar debe cumplirse r <= eps_pri y s <= eps_dual: {hist[-1]}"
+    assert len(hist) < 5000, "no debería agotar max_iter en un problema tan sencillo"
+    previas = hist[:-1]
+    assert not np.any((previas[:, 0] <= previas[:, 2]) & (previas[:, 1] <= previas[:, 3])), "debe parar en la primera iteración que cumple el criterio"
+
+def test_residuo_dual():
+    "Usa los dos residuos: con rho grande no basta con el primal"
+    rng = np.random.default_rng(5)
+    A = rng.normal(size=(50, 10)); b = rng.normal(size=50)
+    lam = 0.1 * np.max(np.abs(A.T @ b))
+    z, hist = admm_lasso(A, b, lam, 1e4, abstol=1e-8, reltol=1e-8)
+    e1, e2 = _kkt(A, b, lam, z)
+    assert max(e1, e2) < 1e-3 * lam, f"con rho = 1e4 ha parado lejos del óptimo (error KKT {max(e1, e2):.1e}): ¿usas el residuo dual?"
+`} solution={`import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+
+def admm_lasso(A, b, lam, rho, abstol=1e-6, reltol=1e-4, max_iter=5000):
+    m, n = A.shape
+    F = cho_factor(A.T @ A + rho * np.eye(n))
+    Atb = A.T @ b
+    x = np.zeros(n)
+    z = np.zeros(n)
+    u = np.zeros(n)
+    hist = []
+    for k in range(max_iter):
+        x = cho_solve(F, Atb + rho * (z - u))
+        z_old = z
+        v = x + u
+        z = np.sign(v) * np.maximum(np.abs(v) - lam / rho, 0.0)
+        u = u + x - z
+        r = np.linalg.norm(x - z)
+        s = rho * np.linalg.norm(z - z_old)
+        eps_pri = np.sqrt(n) * abstol + reltol * max(np.linalg.norm(x), np.linalg.norm(z))
+        eps_dual = np.sqrt(n) * abstol + reltol * np.linalg.norm(rho * u)
+        hist.append((r, s, eps_pri, eps_dual))
+        if r <= eps_pri and s <= eps_dual:
+            break
+    return z, np.array(hist)`} hints={["The x step is `cho_solve(F, A.T @ b + rho * (z - u))`, with `F = cho_factor(A.T @ A + rho * np.eye(n))` computed once outside the loop.", "The z step is soft thresholding of `x + u` with threshold `lam / rho`.", "Save `z` before updating it: the dual residual needs the difference between the new and previous values."]} />
+
+## Summary
+
+<KeyIdea>A penalty punishes violation and needs $\rho \to \infty$, with conditioning growing as $\rho$; the augmented Lagrangian learns the constraint price using a multiplier and converges with finite $\rho$; ADMM minimizes that Lagrangian by blocks, so each piece is solved with its own proximal, separately and in parallel.</KeyIdea>
+
+- Quadratic penalty leaves infeasibility on the order of $\norm{\vb{\nu}^\star}/\rho$ and a Hessian with $\kappa \gtrsim \rho\norm{\mat{A}}^2/\lambda_{\max}(\hess f)$. The $\ell_1$ penalty is exact for $\rho > \norm{\vb{\nu}^\star}_\infty$ but nonsmooth.
+- Dual ascent is gradient ascent on $g$, whose gradient is the constraint residual. A separable objective decomposes into independent problems (dual decomposition), but requires strict convexity and small steps.
+- The method of multipliers, $\vb{x}^{k+1} = \argmin L_\rho(\cdot, \vb{\nu}^k)$ and $\vb{\nu}^{k+1} = \vb{\nu}^k + \rho h(\vb{x}^{k+1})$, is proximal point on the dual: it converges for any $\rho > 0$ and satisfies KKT stationarity each iteration.
+- ADMM alternates an $\vb{x}$ step, a $\vb{z}$ step and a multiplier step. In scaled form these are two proximals and a residual sum; with $\vb{x} = \vb{z}$ it is Douglas–Rachford. It converges with convex $f$, $g$ and any $\rho$, and stops when primal and dual residuals fall below their tolerances.
+- $\rho$ decides speed: iteration count forms a U, flattened by normalized residual balancing and well-scaled data. ADMM is fast to moderate accuracy and slow afterward; it cannot naively be extended to three blocks.
+- Lasso, consensus, box constraints and resource allocation follow the same pattern, and OSQP and SCS are ADMM with cached factorization, scaling, over-relaxation, adaptive $\rho$ and polishing.

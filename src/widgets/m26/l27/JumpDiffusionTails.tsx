@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, Plot, Curve, usePlot, rng, num, r2 } from '@/widgets/kit';
 
@@ -69,7 +71,8 @@ function Axis({ min, max, bottom, top, ticks }: { min: number; max: number; bott
 }
 
 /** Compara retornos de Merton con una normal de la misma media y varianza. */
-export default function JumpDiffusionTails() {
+export default function JumpDiffusionTails({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [intensity, setIntensity] = useState(0.7);
   const [jumpSd, setJumpSd] = useState(0.4);
   const [seed, setSeed] = useState(1);
@@ -100,36 +103,36 @@ export default function JumpDiffusionTails() {
   const qqLow = Math.min(...qq.flat()) - 0.1, qqHigh = Math.max(...qq.flat()) + 0.1;
   const pathValues = sample.selected.map((p) => p[1]);
   const pathLow = Math.min(0, ...pathValues) - 0.15, pathHigh = Math.max(0, ...pathValues) + 0.15;
-  return <Widget layout="bottom" hint="Cambia los saltos y compara con la normal."
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia los saltos y compara con la normal.")}
     onReset={() => { setIntensity(0.7); setJumpSd(0.4); setSeed(1); }}
-    controls={<><Slider label="Intensidad λ por unidad de tiempo" value={intensity} min={0} max={4} step={0.1} onChange={setIntensity} format={(x) => num(x, 1)} />
-      <Slider label="Desviación de cada salto" value={jumpSd} min={0.05} max={0.8} step={0.05} onChange={setJumpSd} format={(x) => num(x, 2)} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={5} step={1} onChange={setSeed} /></>}
-    readouts={<><Readout label="Exceso de curtosis teórico" value={num(kurtosis, 3)} emphasis />
-      <Readout label="Exceso de curtosis muestral" value={num(sampleExcess, 3)} />
-      <Readout label="Varianza teórica del retorno" value={num(variance, 4)} />
-      <Readout label="Saltos de la trayectoria elegida" value={String(sample.selectedJumps)} />
-      <Readout label="Fuera del histograma" value={String(outside)} /></>}>
-    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Retorno logarítmico acumulado de la trayectoria con más saltos entre las primeras 30 réplicas: se selecciona para hacer visibles los saltos, no como ejemplo típico.</p>
-    <Legend items={[{ label: 'Retorno logarítmico', color: 'var(--viz-1)', kind: 'line' }]} />
-    <Plot x={[0, 1]} y={[pathLow - .2 * (pathHigh - pathLow), pathHigh]} height={165} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Trayectoria seleccionada de retorno con saltos">
+    controls={<><Slider label={tr("Intensidad λ por unidad de tiempo")} value={intensity} min={0} max={4} step={0.1} onChange={setIntensity} format={(x) => num(x, 1)} />
+      <Slider label={tr("Desviación de cada salto")} value={jumpSd} min={0.05} max={0.8} step={0.05} onChange={setJumpSd} format={(x) => num(x, 2)} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={5} step={1} onChange={setSeed} /></>}
+    readouts={<><Readout label={tr("Exceso de curtosis teórico")} value={num(kurtosis, 3)} emphasis />
+      <Readout label={tr("Exceso de curtosis muestral")} value={num(sampleExcess, 3)} />
+      <Readout label={tr("Varianza teórica del retorno")} value={num(variance, 4)} />
+      <Readout label={tr("Saltos de la trayectoria elegida")} value={String(sample.selectedJumps)} />
+      <Readout label={tr("Fuera del histograma")} value={String(outside)} /></>}>
+    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Retorno logarítmico acumulado de la trayectoria con más saltos entre las primeras 30 réplicas: se selecciona para hacer visibles los saltos, no como ejemplo típico.")}{""}</p>
+    <Legend items={[{ label: tr("Retorno logarítmico"), color: 'var(--viz-1)', kind: 'line' }]} />
+    <Plot x={[0, 1]} y={[pathLow - .2 * (pathHigh - pathLow), pathHigh]} height={165} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Trayectoria seleccionada de retorno con saltos")}>
       <Curve points={sample.selected} color="var(--viz-1)" width={1.8} />
       <Axis min={0} max={1} bottom={pathLow} top={pathHigh} ticks={[0, 0.5, 1]} />
     </Plot>
-    <p style={{ margin: '0.5rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Histograma de {REPLICAS} retornos finales frente a la densidad normal con la misma media y varianza teóricas.</p>
-    <Legend items={[{ label: 'Merton simulado', color: 'var(--viz-1)', kind: 'area' }, { label: 'Normal comparable', color: 'var(--viz-2)', kind: 'line' }]} />
-    <Plot x={[min, max]} y={[-.2 * maxDensity, maxDensity]} height={180} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Histograma de retornos y referencia normal">
+    <p style={{ margin: '0.5rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Histograma de")}{" "}{REPLICAS} {""}{tr("retornos finales frente a la densidad normal con la misma media y varianza teóricas.")}{""}</p>
+    <Legend items={[{ label: tr("Merton simulado"), color: 'var(--viz-1)', kind: 'area' }, { label: tr("Normal comparable"), color: 'var(--viz-2)', kind: 'line' }]} />
+    <Plot x={[min, max]} y={[-.2 * maxDensity, maxDensity]} height={180} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Histograma de retornos y referencia normal")}>
       <HistogramBars bins={heights} min={min} width={width} /><Curve points={gaussian} color="var(--viz-2)" width={2} />
       <Axis min={min} max={max} bottom={0} top={maxDensity} ticks={[min, mean, max]} />
     </Plot>
-    <p style={{ margin: '0.5rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>QQ: eje horizontal, cuantiles de la normal; eje vertical, cuantiles empíricos de los retornos. La diagonal indica coincidencia de cuantiles.</p>
-    <Legend items={[{ label: 'Cuantiles empíricos', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Igualdad', color: 'var(--viz-2)', kind: 'line' }]} />
-    <Plot x={[qqLow, qqHigh]} y={[qqLow - .2 * (qqHigh - qqLow), qqHigh]} height={190} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Cuantiles empíricos frente a los de la normal">
+    <p style={{ margin: '0.5rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("QQ: eje horizontal, cuantiles de la normal; eje vertical, cuantiles empíricos de los retornos. La diagonal indica coincidencia de cuantiles.")}{""}</p>
+    <Legend items={[{ label: tr("Cuantiles empíricos"), color: 'var(--viz-1)', kind: 'dot' }, { label: tr("Igualdad"), color: 'var(--viz-2)', kind: 'line' }]} />
+    <Plot x={[qqLow, qqHigh]} y={[qqLow - .2 * (qqHigh - qqLow), qqHigh]} height={190} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Cuantiles empíricos frente a los de la normal")}>
       <Curve points={[[qqLow, qqLow], [qqHigh, qqHigh]]} color="var(--viz-2)" width={1.5} />
       <QuantilePoints points={qq} />
       <Axis min={qqLow} max={qqHigh} bottom={qqLow} top={qqHigh} ticks={[qqLow, (qqLow + qqHigh) / 2, qqHigh]} />
     </Plot>
-    <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Modelo a T=1: R=−σ²/2+σB₁+ΣJ, σ=0,2, N~Poisson(λ) y J~N(0,s²), independientes. Los saltos se agrupan en 80 intervalos, con recuentos Poisson exactos; su hora dentro del intervalo no se dibuja. El histograma divide por {REPLICAS} y el ancho de bin, incluidos en el denominador los valores fuera de escala.</p>
-    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El exceso teórico de curtosis es 3λs⁴/(σ²+λs²)². Es cero cuando λ=0 y no crece siempre con λ: para s&gt;0 alcanza su máximo en λ=σ²/s² y luego disminuye. La curtosis muestral es sensible a observaciones extremas y puede fluctuar; el QQ y el histograma no prueban un comportamiento en todas las colas.</p>
+    <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Modelo a T=1: R=−σ²/2+σB₁+ΣJ, σ=0,2, N~Poisson(λ) y J~N(0,s²), independientes. Los saltos se agrupan en 80 intervalos, con recuentos Poisson exactos; su hora dentro del intervalo no se dibuja. El histograma divide por")}{" "}{REPLICAS} {""}{tr("y el ancho de bin, incluidos en el denominador los valores fuera de escala.")}{""}</p>
+    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El exceso teórico de curtosis es 3λs⁴/(σ²+λs²)². Es cero cuando λ=0 y no crece siempre con λ: para s>0 alcanza su máximo en λ=σ²/s² y luego disminuye. La curtosis muestral es sensible a observaciones extremas y puede fluctuar; el QQ y el histograma no prueban un comportamiento en todas las colas.")}{""}</p>
   </Widget>;
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Widget, Segmented, Select, Readout, Callout, RichText, Player, useStepper, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { REF, SIGNATURES, INPUTS, type SigKey, type InputKey } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 3 de m09-l22: ¿copia o vista en la frontera?
@@ -14,7 +15,8 @@ import { REF, SIGNATURES, INPUTS, type SigKey, type InputKey } from './lib';
 
 const CELL_MAX = 34;
 
-export default function BoundaryCopyOrView() {
+export default function BoundaryCopyOrView({ locale = 'es' }: { locale?: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const [sig, setSig] = useState<SigKey>('array_t_c');
   const [inp, setInp] = useState<InputKey>('f64_t');
   const narrow = useNarrow();
@@ -47,13 +49,13 @@ export default function BoundaryCopyOrView() {
   const colorCpp = outcome === 'vista' ? 'var(--viz-1)' : 'var(--viz-2)';
 
   const checks = [
-    { label: `tipo ${I.dtype}${S.needs.dtype ? ' (pide float64)' : ''}`, ok: !S.needs.dtype || dtypeOk || sig === 'vector' },
-    { label: `contigüidad ${I.cContig ? 'C' : I.fContig ? 'Fortran' : 'ninguna'}${S.needs.contig ? ' (pide C)' : ''}`, ok: !S.needs.contig || contigOk },
+    { label: t(`tipo ${I.dtype}${S.needs.dtype ? ' (pide float64)' : ''}`, `type ${I.dtype}${S.needs.dtype ? ' (requires float64)' : ''}`), ok: !S.needs.dtype || dtypeOk || sig === 'vector' },
+    { label: t(`contigüidad ${I.cContig ? 'C' : I.fContig ? 'Fortran' : 'ninguna'}${S.needs.contig ? ' (pide C)' : ''}`, `contiguity ${I.cContig ? 'C' : I.fContig ? 'Fortran' : 'none'}${S.needs.contig ? ' (requires C)' : ''}`), ok: !S.needs.contig || contigOk },
   ];
   if (sig === 'array_t_noconvert')
-    checks.push({ label: inp === 'torch_f64' ? 'objeto: tensor, no ndarray' : 'objeto: ndarray de NumPy', ok: inp !== 'torch_f64' });
+    checks.push({ label: inp === 'torch_f64' ? t('objeto: tensor, no ndarray', 'object: tensor, not ndarray') : t('objeto: ndarray de NumPy', 'object: NumPy ndarray'), ok: inp !== 'torch_f64' });
   if (sig === 'vector')
-    checks.push({ label: inp === 'torch_f64' ? 'tensor: no es secuencia convertible' : 'secuencia: copia elemento a elemento', ok: inp !== 'torch_f64' });
+    checks.push({ label: inp === 'torch_f64' ? t('tensor: no es secuencia convertible', 'tensor: not a convertible sequence') : t('secuencia: copia elemento a elemento', 'sequence: element-by-element copy'), ok: inp !== 'torch_f64' });
 
   const result =
     outcome === 'vista'
@@ -69,24 +71,35 @@ export default function BoundaryCopyOrView() {
     setInp('f64_t');
     stepper.setStep(3);
   };
+  const resultEn = outcome === 'vista' ? `View: C++ receives the pointer to the same ${I.itemsize * 12}-byte buffer and traverses it with strides ${I.strides}. Nothing is copied.` : outcome === 'copia' ? sig === 'vector' ? 'Element-by-element copy: pybind11 treats the row as a sequence, requests each item as a Python object, converts it to double and stores it in a new std::vector.' : `Copy: the converter creates a new contiguous float64 array and copies (and converts) the ${nPassed} elements. C++ works on that copy.` : `Error: the signature does not accept this input and ${S.lib} raises TypeError (incompatible function arguments) instead of silently converting.`;
+  const notesEn: Record<SigKey, string> = {
+    vector: 'Always copies element by element through Python objects: the most expensive signature.',
+    array_t: 'Accepts any stride: C++ must traverse the buffer using a.strides() or a.unchecked(), not assume contiguity.',
+    array_t_c: 'The usual kernel signature: guarantees a contiguous float64 buffer, copying if needed.',
+    array_t_sin_forcecast: 'Without forcecast, only NumPy-safe conversions are allowed (float32 and int64 to float64); a lossy conversion fails.',
+    array_t_noconvert: 'noconvert() forbids conversion: the type must be exactly float64 or the call fails. A hidden copy cannot occur.',
+    ndarray_c: 'nanobind accepts NumPy, PyTorch, JAX or CuPy through DLPack or the buffer protocol; unmet constraints cause conversion (a copy).',
+    ndarray_c_noconvert: 'To require zero copies: if input is not already contiguous CPU float64, raise TypeError.',
+    ndarray_strides: 'Without a contiguity constraint nanobind passes the view unchanged: C++ must use a.stride(i).',
+  };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Elige una firma de C++ y una entrada; reproduce la llamada paso a paso. Fíjate en si el −1 que escribe C++ aparece en el array de Python."
+      hint={t('Elige una firma de C++ y una entrada; reproduce la llamada paso a paso. Fíjate en si el −1 que escribe C++ aparece en el array de Python.', 'Choose a C++ signature and input; replay the call step by step. Check whether the −1 written by C++ appears in the Python array.')}
       controls={
         <>
-          <Select label="Firma en C++" value={sig} options={SIGNATURES.map((s) => ({ value: s.key, label: s.short }))} onChange={(v) => { setSig(v); stepper.setStep(0); stepper.setPlaying(true); }} />
-          <Segmented label="Entrada" value={inp} options={INPUTS.map((x) => ({ value: x.key, label: x.short }))} onChange={(v) => { setInp(v); stepper.setStep(0); stepper.setPlaying(true); }} />
-          <Player stepper={stepper} label={(s) => ['1. Llamada', '2. Conversor', '3. Resultado', '4. C++ escribe −1'][s]} />
+          <Select label={t('Firma en C++', 'C++ signature')} value={sig} options={SIGNATURES.map((s) => ({ value: s.key, label: locale === 'en' ? s.short.replace('sin c_contig', 'without c_contig') : s.short }))} onChange={(v) => { setSig(v); stepper.setStep(0); stepper.setPlaying(true); }} />
+          <Segmented label={t('Entrada', 'Input')} value={inp} options={INPUTS.map((x) => ({ value: x.key, label: x.short }))} onChange={(v) => { setInp(v); stepper.setStep(0); stepper.setPlaying(true); }} />
+          <Player stepper={stepper} label={(s) => (locale === 'en' ? ['1. Call', '2. Converter', '3. Result', '4. C++ writes −1'] : ['1. Llamada', '2. Conversor', '3. Resultado', '4. C++ escribe −1'])[s]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Resultado medido" value={outcome} emphasis color={outcome === 'vista' ? 'var(--viz-3)' : outcome === 'copia' ? 'var(--viz-2)' : 'var(--viz-8)'} />
-          <Readout label="Bytes copiados en este ejemplo" value={outcome === 'copia' ? `${nPassed * 8} B` : '0 B'} />
-          <Readout label="Con 10⁶ elementos" value={outcome === 'copia' ? `${num(8, 0)} MB por llamada` : outcome === 'vista' ? '0 B' : 'no llega a C++'} />
-          <Readout label="¿Ve Python el −1?" value={outcome === 'vista' ? 'sí' : 'no'} />
+          <Readout label={t('Resultado medido', 'Measured result')} value={locale === 'en' ? ({vista:'view', copia:'copy', error:'error'} as const)[outcome] : outcome} emphasis color={outcome === 'vista' ? 'var(--viz-3)' : outcome === 'copia' ? 'var(--viz-2)' : 'var(--viz-8)'} />
+          <Readout label={t('Bytes copiados en este ejemplo', 'Bytes copied in this example')} value={outcome === 'copia' ? `${nPassed * 8} B` : '0 B'} />
+          <Readout label={t('Con 10⁶ elementos', 'With 10⁶ elements')} value={outcome === 'copia' ? `${num(8, 0)} MB ${t('por llamada', 'per call')}` : outcome === 'vista' ? '0 B' : t('no llega a C++', 'does not reach C++')} />
+          <Readout label={t('¿Ve Python el −1?', 'Does Python see −1?')} value={outcome === 'vista' ? t('sí', 'yes') : 'no'} />
         </>
       }
     >
@@ -94,10 +107,10 @@ export default function BoundaryCopyOrView() {
         <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink)', background: 'var(--surface-2, var(--accent-softer))', borderRadius: 6, padding: '6px 8px', marginBottom: 6, overflowWrap: 'anywhere' }}>
           {S.code}
         </div>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="El array de Python, su buffer en memoria y lo que recibe la función de C++" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={t('El array de Python, su buffer en memoria y lo que recibe la función de C++', 'The Python array, its memory buffer and what the C++ function receives')} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           <text x={8} y={14} fontSize={12} fontWeight={700} fill="var(--ink)">
-            Python: {I.label}
-            {sig === 'vector' ? ' (se pasa x[0], su primera fila)' : ''}
+            Python: {locale === 'en' ? I.label.replace('traspuesta, una vista', 'transpose, a view').replace('columnas alternas', 'alternate columns') : I.label}
+            {sig === 'vector' ? t(' (se pasa x[0], su primera fila)', ' (passes x[0], its first row)') : ''}
           </text>
           {I.rows.map((row, i) =>
             row.map((cell, j) => {
@@ -111,9 +124,9 @@ export default function BoundaryCopyOrView() {
               );
             }),
           )}
-          <text x={8 + gridCols * gc + 10} y={yPyGrid + 12} fontSize={11} fill="var(--ink-2)">{`forma ${I.shape}, strides ${I.strides}`}</text>
-          <text x={8 + gridCols * gc + 10} y={yPyGrid + 28} fontSize={11} fill="var(--ink-2)">{`${I.dtype}, ${I.itemsize} B por elemento`}</text>
-          <text x={8} y={yBuf - 8} fontSize={11} fill="var(--ink-2)">buffer en memoria (orden real de los bytes)</text>
+          <text x={8 + gridCols * gc + 10} y={yPyGrid + 12} fontSize={11} fill="var(--ink-2)">{`${t('forma', 'shape')} ${I.shape}, strides ${locale === 'en' ? I.strides.replace('en bytes', 'in bytes') : I.strides}`}</text>
+          <text x={8 + gridCols * gc + 10} y={yPyGrid + 28} fontSize={11} fill="var(--ink-2)">{`${I.dtype}, ${I.itemsize} B ${t('por elemento', 'per element')}`}</text>
+          <text x={8} y={yBuf - 8} fontSize={11} fill="var(--ink-2)">{t('buffer en memoria (orden real de los bytes)', 'memory buffer (actual byte order)')}</text>
           {Array.from({ length: 12 }, (_, k) => {
             const used = passed.includes(k);
             return (
@@ -131,13 +144,13 @@ export default function BoundaryCopyOrView() {
               </text>
             ))}
           <text x={8} y={step >= 2 && outcome === 'error' ? yCpp - 8 : yCpp + 40} fontSize={12} fill="var(--ink)">
-            <tspan fontWeight={700}>{step >= 2 && outcome !== 'error' ? '↑ C++ recibe' : 'C++ recibe'}</tspan>
+            <tspan fontWeight={700}>{step >= 2 && outcome !== 'error' ? t('↑ C++ recibe', '↑ C++ receives') : t('C++ recibe', 'C++ receives')}</tspan>
             {step < 2
               ? ': …'
               : outcome === 'vista'
-                ? ': el mismo buffer (una vista)'
+                ? t(': el mismo buffer (una vista)', ': the same buffer (a view)')
                 : outcome === 'copia'
-                  ? `: una copia, ${nPassed} float64 contiguos${sig === 'vector' && !narrow ? ' (std::vector)' : ''}`
+                  ? t(`: una copia, ${nPassed} float64 contiguos${sig === 'vector' && !narrow ? ' (std::vector)' : ''}`, `: a copy, ${nPassed} contiguous float64 values${sig === 'vector' && !narrow ? ' (std::vector)' : ''}`)
                   : ''}
           </text>
           {step >= 2 && outcome === 'error' && (
@@ -153,7 +166,7 @@ export default function BoundaryCopyOrView() {
           {step >= 2 && outcome === 'vista' && (
             <g>
               <line x1={r2(bufX(passed[0]) + unit / 2)} x2={r2(bufX(passed[0]) + unit / 2)} y1={yCpp - 2} y2={yBuf + 24} stroke={colorCpp} strokeWidth={2} markerEnd="url(#flecha)" />
-              <text x={r2(bufX(passed[0]) + unit / 2 + 6)} y={r2((yCpp + yBuf + 22) / 2 + 4)} fontSize={11} fill="var(--ink-2)">{step >= 3 ? 'mismo puntero: el −1 está en el buffer de Python' : 'mismo puntero'}</text>
+              <text x={r2(bufX(passed[0]) + unit / 2 + 6)} y={r2((yCpp + yBuf + 22) / 2 + 4)} fontSize={11} fill="var(--ink-2)">{step >= 3 ? t('mismo puntero: el −1 está en el buffer de Python', 'same pointer: −1 is in the Python buffer') : t('mismo puntero', 'same pointer')}</text>
             </g>
           )}
           {step >= 2 && outcome === 'copia' && (
@@ -174,7 +187,7 @@ export default function BoundaryCopyOrView() {
           </defs>
         </svg>
         <Callout tone={outcome === 'vista' ? 'good' : outcome === 'copia' ? 'warn' : 'info'}>
-          <RichText text={`${result} ${outcome === 'copia' ? 'Si la función escribe su resultado en el argumento, Python no lo verá: el error es silencioso.' : ''} ${S.note}`} />
+          <RichText text={`${locale === 'en' ? resultEn : result} ${outcome === 'copia' ? t('Si la función escribe su resultado en el argumento, Python no lo verá: el error es silencioso.', 'If the function writes its result to the argument, Python will not see it: the error is silent.') : ''} ${locale === 'en' ? notesEn[sig] : S.note}`} />
         </Callout>
       </div>
     </Widget>

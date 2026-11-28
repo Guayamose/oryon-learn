@@ -53,7 +53,9 @@ function Chip({ label, on, color, onClick }: { label: string; on: boolean; color
   );
 }
 
-export default function StableModelChecker() {
+export default function StableModelChecker({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetsEn: Record<string, string> = { dos: PRESETS.dos.label, paradoja: PRESETS.paradoja.label, bucle: 'Positive loop', juego: 'Game: win(X) :- move(X, Y), not win(Y)', restriccion: 'Choose and discard with a constraint', colores: 'Two colors for two connected vertices', estrat: 'Stratified' };
   const [preset, setPreset] = useState('dos');
   const [text, setText] = useState(PRESETS.dos.text);
   const [cand, setCand] = useState<Set<string>>(new Set(PRESETS.dos.cand));
@@ -91,31 +93,39 @@ export default function StableModelChecker() {
   else if (unfounded.length) verdict = `No: ${unfounded.join(', ')} ${unfounded.length > 1 ? 'están' : 'está'} en M pero el reducto no ${unfounded.length > 1 ? 'los' : 'lo'} deriva: M supone algo que no se justifica.`;
   else verdict = `No: el reducto deriva ${extra.join(', ')}, que no está en M.`;
 
+  if (en) {
+    if (stable) verdict = `Yes: the least model of the reduct is exactly M. ${M.size ? 'Each atom in M has a justification that does not depend on itself.' : 'The empty set is stable.'}`;
+    else if (lm.violated.length) verdict = `No: the reduct derives the body of constraint ${ruleText(rules[lm.violated[0]], true)}`;
+    else if (unfounded.length && extra.length) verdict = `No: the reduct does not derive ${unfounded.join(', ')} and instead derives ${extra.join(', ')}.`;
+    else if (unfounded.length) verdict = `No: ${unfounded.join(', ')} ${unfounded.length > 1 ? 'are' : 'is'} in M but not derived by the reduct: M assumes something unjustified.`;
+    else verdict = `No: the reduct derives ${extra.join(', ')}, which is not in M.`;
+  }
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => load('dos')}
-      hint="Pulsa los átomos para formar el candidato M. Edita el programa: reglas «h :- b, not c.», hechos «h.» y restricciones «:- b.»"
+      hint={en ? 'Select atoms to form candidate M. Edit the program: rules “h :- b, not c.”, facts “h.” and constraints “:- b.”' : 'Pulsa los átomos para formar el candidato M. Edita el programa: reglas «h :- b, not c.», hechos «h.» y restricciones «:- b.»'}
       controls={
         <>
-          <Select label="Programa de ejemplo" value={preset} options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label }))} onChange={load} />
+          <Select label={en ? 'Example program' : 'Programa de ejemplo'} value={preset} options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? presetsEn[k] : v.label }))} onChange={load} />
           <Button
             onClick={() => setAll(allStable(rules))}
             variant="primary"
           >
-            Todos los modelos estables
+            {en ? 'All stable models' : 'Todos los modelos estables'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="¿Modelo clásico de las reglas?" value={classical ? 'sí' : 'no'} />
-          <Readout label="¿Modelo del completado de Clark?" value={supported ? 'sí' : 'no'} />
-          <Readout label="¿Modelo estable?" value={stable ? 'sí' : 'no'} color={stable ? OK : BAD} emphasis />
+          <Readout label={en ? 'Classical model of the rules?' : '¿Modelo clásico de las reglas?'} value={classical ? (en ? 'yes' : 'sí') : 'no'} />
+          <Readout label={en ? 'Model of Clark completion?' : '¿Modelo del completado de Clark?'} value={supported ? (en ? 'yes' : 'sí') : 'no'} />
+          <Readout label={en ? 'Stable model?' : '¿Modelo estable?'} value={stable ? (en ? 'yes' : 'sí') : 'no'} color={stable ? OK : BAD} emphasis />
           {all !== undefined && (
             <div style={{ display: 'grid', gap: 4, minWidth: 0 }}>
               <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)' }}>
-                {all === null ? 'Demasiados átomos para la fuerza bruta (más de 14).' : `${all.length} modelo${all.length === 1 ? '' : 's'} estable${all.length === 1 ? '' : 's'}${all.length ? ' (pulsa para probarlo):' : ': ninguno.'}`}
+                {en ? (all === null ? 'Too many atoms for brute force (more than 14).' : `${all.length} stable model${all.length === 1 ? '' : 's'}${all.length ? ' (select to try):' : ': none.'}`) : (all === null ? 'Demasiados átomos para la fuerza bruta (más de 14).' : `${all.length} modelo${all.length === 1 ? '' : 's'} estable${all.length === 1 ? '' : 's'}${all.length ? ' (pulsa para probarlo):' : ': ninguno.'}`)}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                 {all?.map((m, i) => (
@@ -136,12 +146,12 @@ export default function StableModelChecker() {
           }}
           spellCheck={false}
           rows={Math.min(7, Math.max(3, text.split('\n').length))}
-          aria-label="Programa normal"
+          aria-label={en ? 'Normal program' : 'Programa normal'}
           style={{ fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.5, padding: '6px 9px', borderRadius: 6, borderWidth: 0, borderStyle: 'none', boxShadow: `inset 0 0 0 1px ${parsed.error ? BAD : 'var(--viz-grid)'}`, backgroundColor: 'var(--viz-surface)', color: 'var(--ink)', resize: 'vertical', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
         />
-        {parsed.error && <Callout tone="warn">{parsed.error}</Callout>}
+        {parsed.error && <Callout tone="warn">{en ? 'Could not parse the program; check its syntax.' : parsed.error}</Callout>}
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>1. Candidato M (pulsa para añadir o quitar)</div>
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? '1. Candidate M (select to add or remove)' : '1. Candidato M (pulsa para añadir o quitar)'}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {atoms.map((a) => (
               <Chip key={a} label={a} on={M.has(a)} color={CAND} onClick={() => toggle(a)} />
@@ -150,7 +160,7 @@ export default function StableModelChecker() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>
-            2. Reducto P<sup>M</sup>: se borra cada regla con un «not b» y b ∈ M; en las demás se quitan los «not»
+            {en ? '2. Reduct P' : '2. Reducto P'}<sup>M</sup>{en ? ': remove every rule with “not b” and b ∈ M; remove “not” from the others' : ': se borra cada regla con un «not b» y b ∈ M; en las demás se quitan los «not»'}
           </div>
           <div style={{ display: 'grid', gap: 2, font: '12.5px/1.5 var(--font-mono)', background: 'var(--viz-grid)', borderRadius: 6, padding: '6px 9px', minWidth: 0, overflowWrap: 'anywhere' }}>
             {rules.map((r, i) => (
@@ -160,16 +170,16 @@ export default function StableModelChecker() {
                 {keep[i] ? (
                   <span style={{ color: lm.violated.includes(i) ? BAD : 'var(--ink)', fontWeight: 600 }}>{ruleText(r, true)}</span>
                 ) : (
-                  <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: 12 }}>borrada: not {r.neg.find((a) => M.has(a))} con {r.neg.find((a) => M.has(a))} ∈ M</span>
+                  <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: 12 }}>{en ? 'removed' : 'borrada'}: not {r.neg.find((a) => M.has(a))} {en ? 'with' : 'con'} {r.neg.find((a) => M.has(a))} ∈ M</span>
                 )}
               </div>
             ))}
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>3. Modelo mínimo del reducto (encadenamiento hacia delante), en orden de derivación</div>
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? '3. Least model of the reduct (forward chaining), in derivation order' : '3. Modelo mínimo del reducto (encadenamiento hacia delante), en orden de derivación'}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-            {lm.order.length ? lm.order.map((a) => <Chip key={a} label={a} on color={LM} />) : <span style={{ font: '12.5px var(--font-mono)', color: 'var(--ink-3)' }}>∅ (no se deriva nada)</span>}
+            {lm.order.length ? lm.order.map((a) => <Chip key={a} label={a} on color={LM} />) : <span style={{ font: '12.5px var(--font-mono)', color: 'var(--ink-3)' }}>∅ ({en ? 'nothing derived' : 'no se deriva nada'})</span>}
           </div>
         </div>
         <Callout tone={stable ? 'good' : 'warn'}>{verdict}</Callout>

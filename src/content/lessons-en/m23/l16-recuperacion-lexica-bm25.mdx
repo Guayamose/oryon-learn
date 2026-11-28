@@ -1,0 +1,414 @@
+---
+lesson: m23-l16
+status: completa
+summary: "Build an inverted index, derive BM25 from probability ranking and probabilistic relevance, study frequency saturation and length normalization, and implement ranking metrics using relevance judgments."
+objectives:
+  - "Build an inverted index and evaluate queries by accumulating term scores with a top-k heap."
+  - "Derive BM25 IDF from the Robertson and Spärck Jones weight without relevance judgments."
+  - "Explain k1 and b in frequency saturation and length normalization and tune them on a custom corpus."
+  - "Implement precision and recall at k, MRR, MAP, and nDCG from relevance judgments and calculate query intervals."
+  - "Evaluate BM25 on a BEIR dataset and compare with published values."
+---
+
+import Saturation from '@/widgets/m23/l16/Saturation';
+import IndexWalk from '@/widgets/m23/l16/IndexWalk';
+import RankingPlayground from '@/widgets/m23/l16/RankingPlayground';
+
+## Finding evidence
+
+A system answering with external documents cannot cite a passage it has not retrieved. An error identifier, formula, or exact protein name illustrates queries where literal matching matters. Lexical search does not itself understand synonyms, but lets us inspect why a document was retrieved and offers a baseline worth measuring before replacing it.
+
+Repeating a word should not increase its contribution indefinitely: ten occurrences usually add less evidence than the first. At the same time, an occurrence in a long document may be less specific than in a short one.
+
+<Figure title="How much is a repeated word worth?" interactive caption="Adjust k1 and b. Compare lengths half, equal to, and twice the mean. The dashed line is linear TF; all curves assume IDF one.">
+  <Saturation client:visible locale="en" />
+</Figure>
+
+With $b=0$ the length difference disappears. With $b>0$, at equal frequency the long document scores lower. The limit of BM25 curves is $k_1+1$: repetition does not provide unlimited evidence. The figure represents this lesson’s formula, not experimental data.
+
+## From text to candidates
+
+An <Concept id="m23.inverted-index">inverted index</Concept> associates each term with a list of document-frequency pairs, its *postings*. Build it by applying the same <Ref to="m17.word-character-tokenization">tokenization</Ref> and normalization to documents and queries: otherwise a visible match may disappear. The index is a <Ref to="m08.hash-table-chaining">term table</Ref> whose entries point to lists; it can also store positions for phrases and metadata.
+
+<Figure title="Build and query the index" interactive caption="Step through the ten documents and then the terms “sol” and “mar”. Compare postings visits with document-term pairs from a full scan.">
+  <IndexWalk client:visible locale="en" />
+</Figure>
+
+The figure scores by summing frequencies so you can follow each accumulation. A real index can store frequencies and compute BM25 at query time. Process each query term and add its contribution in a per-document accumulator. Then traverse candidates with a <Ref to="m08.binary-heap">min-heap</Ref> of size $k$: replace the minimum if the next candidate exceeds it. With $C$ candidates, selection costs $O(C\log k)$ and requires $O(k)$ additional space beyond accumulators. Ties need a stable criterion.
+
+The counters compare distinct operations: postings visits versus document-term pairs examined by a naive scan. They are not timings. A very common term may have a list almost as long as the corpus; the index does not guarantee identical speedup for every query.
+
+The starting point is the <Ref to="m17.bag-of-words">bag of words</Ref>: it omits order and represents each document by frequencies. In <Ref to="m17.tf-idf">TF-IDF</Ref>, the weight of a frequent document term combines with higher IDF for rare terms. Cosine similarity divides the inner product by query and document norms, measuring direction and removing global vector scale. BM25 uses different normalization and saturation; it is not TF-IDF cosine.
+
+## From probability to weight
+
+The <Concept id="m23.probability-ranking-principle">probability ranking principle</Concept> proposes ordering by relevance probability for a query when decisions have equal cost and the criterion favors placing relevant items earlier. It does not claim BM25 computes calibrated probabilities. For example, under additive utility weighting earlier positions more, swapping two misordered documents improves expected utility if the higher-probability document moves up.
+
+Let $Y$ be binary relevance, $x_t$ presence of term $t$, $p_t=\Pr(x_t=1\given Y=1)$, and $u_t=\Pr(x_t=1\given Y=0)$. Assuming <Ref to="m04.conditional-independence">conditional independence</Ref> of presences given $Y$ and probabilities strictly between zero and one, <Ref to="m04.bayes-theorem">Bayes’ theorem</Ref> turns posterior probabilities into a sum of log ratios:
+
+$$
+\log\frac{\Pr(Y=1\given\vb{x})}{\Pr(Y=0\given\vb{x})}
+=\log\frac{\Pr(Y=1)}{\Pr(Y=0)}
++\sum_t\left[x_t\log\frac{p_t}{u_t}
++(1-x_t)\log\frac{1-p_t}{1-u_t}\right].
+$$
+
+Taking the all-terms-absent case as reference, its sum is constant across documents. The additional contribution of each presence is
+
+$$
+w_t=\log\frac{p_t(1-u_t)}{u_t(1-p_t)}.
+$$
+
+If there are $N$ documents, $n_t$ contain the term, $R$ are relevant, and $r_t$ relevant documents contain it, smoothing by half a document per cell gives
+
+$$
+\hat p_t=\frac{r_t+0.5}{R+1},\qquad
+\hat u_t=\frac{n_t-r_t+0.5}{N-R+1}.
+$$
+
+Estimated odds among relevant documents are $(r_t+0.5)/(R-r_t+0.5)$ and among nonrelevant documents $(n_t-r_t+0.5)/(N-n_t-R+r_t+0.5)$. Their ratio gives the Robertson and Spärck Jones weight:
+
+$$
+w_t=\log\frac{(r_t+0.5)(N-n_t-R+r_t+0.5)}
+{(R-r_t+0.5)(n_t-r_t+0.5)}.
+$$
+
+Without known judgments, $R=r_t=0$, leaving $\log((N-n_t+0.5)/(n_t+0.5))$. This IDF can be negative for terms present in more than half the collection. Many implementations modify it, for example using $\log(1+(N-n_t+0.5)/(n_t+0.5))$, which is positive. The variant matters for reproducibility. The framework and approximations are developed by [Robertson and Zaragoza](https://doi.org/10.1561/1500000019); frequency saturation and length are practical extensions, not exact consequences of binary independence.
+
+## BM25 and its parameters
+
+The <Concept id="m23.bm25">BM25</Concept> score for a query with distinct terms, without additional query-frequency weighting, is
+
+$$
+s(d,q)=\sum_{t\in q}\operatorname{IDF}(t)
+\frac{f_{td}(k_1+1)}
+{f_{td}+k_1(1-b+b|d|/\overline{|d|})}.
+$$
+
+Here $f_{td}$ is document frequency, $|d|$ its token length, and $\overline{|d|}$ the corpus mean. We use $k_1>0$ and $0\le b\le1$. For $f=0$ contribution is zero. At fixed length, the derivative with respect to $f$ is positive and decreases with $f$ when IDF is positive; the limit is $\operatorname{IDF}(t)(k_1+1)$. A larger $k_1$ delays saturation. Parameter $b$ interpolates between no length correction and full relative-length correction. Negative IDF reverses the interpretation of a “reward”: another reason to declare the variant.
+
+To see this algebraically, write $K=k_1(1-b+b|d|/\overline{|d|})$. With $K>0$, the frequency-factor derivative with respect to $f$ is $(k_1+1)K/(f+K)^2$: positive and decreasing. Half the limit is reached at $f=K$, so $K$ gives a concrete saturation scale. Increasing $b$ for a longer-than-average document increases $K$ and reduces its fixed-frequency score. For a shorter document the opposite occurs; at average length it is unchanged.
+
+The figure’s corpus has ten documents, mean length 2.2, and five documents contain “sol”; five also contain “mar”. With this lesson’s positive IDF, each term weighs $\log 2$. For $k_1=1.2$ and $b=0.75$, document D10 (“sol sol mar”) gets approximately 0.8646 for “sol” and 0.6034 for “mar”, totaling 1.4680. D3 (“sol mar”) gets 0.7199 for each term, totaling 1.4398. D10 wins by repeating “sol” despite being longer. Both scores follow from the formula, and the next cell computes ordering without rounding.
+
+<Warning>
+BM25 does not establish whether a passage is true or relevant to the reader’s intent. Exact matching misses synonyms, spelling variants, and order-dependent relationships. Normalizing accents, punctuation, or stop words is an index decision and must be applied identically to queries and documents.
+</Warning>
+
+## Judgments and per-query metrics
+
+A set of <Concept id="m23.relevance-judgments">relevance judgments</Concept> (*qrels*) assigns binary or graded labels to query-document pairs. Because judging the whole collection may be infeasible, candidates from several systems form a *pool* and that subset is judged. An unjudged document is not necessarily irrelevant: treating it as zero is a convention that may favor systems represented in the pool.
+
+<Concept id="m23.ranking-metrics">Ranking metrics</Concept> answer different questions. Let $r_i$ be relevance at position $i$, $I_i=\ind[r_i>0]$, and $R_q$ the total number of judged relevant documents for the query.
+
+$$
+P@k=\frac{\sum_{i=1}^k I_i}{k},\quad
+R@k=\frac{\sum_{i=1}^k I_i}{R_q},\quad
+RR=\frac{1}{\min\{i:I_i=1\}}.
+$$
+
+If no relevant document appears, $RR=0$. Average precision $AP$ sums $P@i$ at each relevant position and divides by $R_q$; MAP averages AP over queries. Dividing by all judged relevant documents, including unretrieved ones, penalizes omissions. Discounted cumulative gain uses gain function $g$ and rewards high grades near the top:
+
+$$
+DCG@k=\sum_{i=1}^k\frac{g(r_i)}{\log_2(i+1)},\qquad
+nDCG@k=\frac{DCG@k}{IDCG@k}.
+$$
+
+$IDCG$ orders judgments by descending gain, not just retrieved documents. Here we use $g(r)=r$ unless stated otherwise; $2^r-1$ is also used. If no relevant documents are judged, recall and nDCG have no informative denominator: state whether the query is excluded or assigned zero. Rankings must not repeat documents.
+
+For example, with grades $(3,0,2,0,1)$ at depth five there are three relevant documents: $P@5=3/5$ and $R@5=1$. The first relevant document is at position one, so $RR=1$ even if the other two fall much lower. Average precision distinguishes their positions: $(1+2/3+3/5)/3$. With linear gain, nDCG also distinguishes grade 3 from grade 1. An aggregate metric can hide improvement coming only from easy queries; retain individual metrics to inspect wins and losses.
+
+<Figure title="Five documents, five metrics" interactive caption="Select a position and use Up or Down. Vary k: MRR depends only on the first relevant document, while nDCG distinguishes grades and positions.">
+  <RankingPlayground client:visible locale="en" />
+</Figure>
+
+MRR averages $RR$ over queries. The figure shows $RR$ for one query, so it equals its MRR. Its AP uses the full ranking, while P, recall, and nDCG use the selected cutoff.
+
+## Lab: sparse index and metrics
+
+This artificial corpus checks arithmetic and traversal, not domain quality. Python indices start at zero. We build a sparse document-term matrix, its transpose to query postings, and the positive IDF above. Tuning queries are separated from the final query: with so few queries selection is illustrative and does not reliably estimate generalization.
+
+```python run title="Index and BM25 from scratch"
+import re, heapq
+import numpy as np
+from scipy.sparse import csr_matrix
+
+docs = ["sol luna sol", "luna mar", "sol mar", "estrella sol",
+        "mar ola", "luna estrella", "sol ola", "estrella mar",
+        "ola luna", "sol sol mar"]
+def tokenize(s):
+    return re.findall(r"\w+", s.lower())
+tokens = [tokenize(d) for d in docs]
+vocab = {t: j for j, t in enumerate(sorted(set(sum(tokens, []))))}
+rows, cols, vals = [], [], []
+for i, doc in enumerate(tokens):
+    for t in set(doc):
+        rows.append(i); cols.append(vocab[t]); vals.append(doc.count(t))
+X = csr_matrix((vals, (rows, cols)), shape=(len(docs), len(vocab)))
+post = X.tocsc()
+lengths = np.asarray(X.sum(axis=1)).ravel()
+df = np.asarray((X > 0).sum(axis=0)).ravel()
+idf = np.log1p((len(docs) - df + 0.5) / (df + 0.5))
+
+def scores(query, k1=1.2, b=0.75):
+    acc = {}
+    for t in set(tokenize(query)):
+        if t not in vocab: continue
+        j = vocab[t]
+        for p in range(post.indptr[j], post.indptr[j + 1]):
+            i, f = int(post.indices[p]), float(post.data[p])
+            v = idf[j] * f * (k1 + 1) / (f + k1 * (1-b+b*lengths[i]/lengths.mean()))
+            acc[i] = acc.get(i, 0.0) + v
+    return acc
+
+def topk(acc, k):
+    # El desempate favorece al índice menor.
+    h = []
+    for i, s in acc.items():
+        item = (s, -i)
+        if len(h) < k: heapq.heappush(h, item)
+        elif item > h[0]: heapq.heapreplace(h, item)
+    return [-i for s, i in sorted(h, reverse=True)]
+
+print("vocabulario:", vocab)
+print("top 3 sol mar:", topk(scores("sol mar"), 3))
+print("D10 sol, mar, total; D3 total:", scores("sol")[9], scores("mar")[9], scores("sol mar")[9], scores("sol mar")[2])
+assert topk({0: 1., 1: 2., 2: 2.}, 2) == [1, 2]
+```
+
+```python run title="Metrics, manual cases, and tuning"
+import math
+
+def metrics(ranking, qrels, k):
+    assert len(set(ranking)) == len(ranking)
+    rel = sum(v > 0 for v in qrels.values())
+    hits = 0
+    ap_sum = 0.
+    rr = 0.
+    for i, d in enumerate(ranking, 1):
+        if qrels.get(d, 0) > 0:
+            hits += 1
+            ap_sum += hits / i
+            if rr == 0: rr = 1 / i
+    h = sum(qrels.get(d, 0) > 0 for d in ranking[:k])
+    gain = lambda xs: sum(v / math.log2(i + 2) for i, v in enumerate(xs[:k]))
+    ideal = gain(sorted(qrels.values(), reverse=True))
+    return {"p": h / k, "recall": h / rel if rel else 0.,
+            "rr": rr, "ap": ap_sum / rel if rel else 0.,
+            "ndcg": gain([qrels.get(d, 0) for d in ranking]) / ideal if ideal else 0.}
+
+qrels = {0: 3, 1: 0, 2: 2, 3: 0, 4: 1}
+m = metrics([0, 1, 2, 3, 4], qrels, 5)
+print("ejemplo:", m)
+assert abs(m["ndcg"] - 0.9212478445981336) < 1e-12
+assert abs(m["ap"] - (1 + 2/3 + 3/5)/3) < 1e-12
+
+train = [("sol", {0: 1, 2: 1, 9: 1}), ("luna", {1: 1, 5: 1, 8: 1})]
+test = ("mar ola", {4: 1, 9: 1})
+grid = [(a, b) for a in (0.5, 1.2, 2.0) for b in (0., 0.75, 1.)]
+def mean_ndcg(pairs, a, b):
+    return np.mean([metrics(topk(scores(q, a, b), len(docs)), rel, 3)["ndcg"] for q, rel in pairs])
+best = max(grid, key=lambda p: (mean_ndcg(train, *p), -p[0], -p[1]))
+print("par elegido:", best, "ajuste:", round(mean_ndcg(train, *best), 4),
+      "consulta retenida:", round(mean_ndcg([test], *best), 4))
+```
+
+ID tie-breaking is part of the protocol. The index returns only documents sharing a term; filling positions with zero-scoring documents is another choice to fix before comparison. The example treats unjudged documents as zero and assigns zero when none are judged relevant.
+
+The grid picks the best pair using two tuning queries. Its result is not an unbiased estimate: the held-out query only shows that the function supports separate evaluation. In a real study, reserve test queries before designing the grid and fix metric, tokenization, and tie-breaking. A query split can still share documents between tuning and test; state whether that is the intended use.
+
+To measure costs, the next control compares sparse accumulation with a full matrix scan. The corpus is too small for a performance conclusion: constants, implementation, and environment determine the winner. Do not treat these timings as universal algorithm properties.
+
+```python run title="Compare sparse traversal and full scan"
+import time
+def dense_scores(query, k1=1.2, b=0.75):
+    values = np.zeros(len(docs))
+    dense = X.toarray()
+    for t in set(tokenize(query)):
+        if t not in vocab: continue
+        j = vocab[t]
+        f = dense[:, j]
+        values += idf[j] * f * (k1+1) / (f+k1*(1-b+b*lengths/lengths.mean()))
+    return values
+query = "sol mar"
+sp = scores(query)
+de = dense_scores(query)
+assert np.allclose([sp.get(i, 0.) for i in range(len(docs))], de)
+for name, fn in [("postings y montículo", lambda: topk(scores(query), 3)),
+                 ("denso y ordenación", lambda: np.argsort(-dense_scores(query))[:3])]:
+    start = time.perf_counter()
+    for _ in range(100):
+        fn()
+    print(name, "segundos para 100 consultas:", time.perf_counter()-start)
+```
+
+## Comparing while preserving queries
+
+For two systems, calculate $d_q=m_q(A)-m_q(B)$ on the same queries and average. <Ref to="m23.paired-system-comparison">Paired comparison</Ref> preserves that some queries are hard for both. A paired bootstrap resamples complete queries with replacement, calculates each sample mean, and takes percentiles; it does not resample documents as though they were independent queries. An interval describes variation under that query sampling, not incomplete judgments or test leakage.
+
+BEIR collects heterogeneous tasks and domains for evaluating retrieval without in-domain tuning. In table 2 of the [original BEIR paper](https://arxiv.org/abs/2104.08663), BM25 obtains nDCG@10 of 0.665 on SciFact. This is a published result for its configuration, not a measurement from our lab. Tokenization, corpus version, parameters, and evaluation convention can change the figure. Comparing a custom variant with it helps detect discrepancies but does not prove reproduction when protocols differ.
+
+## Local lab: BEIR SciFact
+
+The cell downloads the official SciFact file and uses [rank_bm25](https://github.com/dorianbrown/rank_bm25) in a temporary folder. It requires connectivity and local Python with NumPy and requests; it installs a specific library version in that folder without changing the environment. It evaluates all test-split queries with judgments. Both variants use the same tokens, parameters, library IDF, and tie-breaking: the comparison checks implementation, not two independent systems. The library uses RSJ IDF with negative values replaced by a fraction of mean IDF; this differs from the small cell’s positive IDF and the paper’s analyzer. Therefore do not expect to reproduce 0.665 exactly.
+
+```python run runtime=local title="SciFact: implementation and library"
+import sys, subprocess, tempfile, zipfile, json, csv, re, math
+from pathlib import Path
+from collections import defaultdict, Counter
+import numpy as np
+import requests
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--no-deps",
+                    "--target", str(tmp / "packages"), "rank_bm25==0.2.2"], check=True)
+    sys.path.insert(0, str(tmp / "packages"))
+    from rank_bm25 import BM25Okapi
+    url = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip"
+    response = requests.get(url, timeout=90)
+    response.raise_for_status()
+    archive = tmp / "scifact.zip"
+    archive.write_bytes(response.content)
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(tmp)
+    root = tmp / "scifact"
+    def jsonlines(path):
+        with path.open(encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+    corpus = jsonlines(root / "corpus.jsonl")
+    queries = {x["_id"]: x["text"] for x in jsonlines(root / "queries.jsonl")}
+    qrels = defaultdict(dict)
+    with (root / "qrels" / "test.tsv").open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            qrels[row["query-id"]][row["corpus-id"]] = int(row["score"])
+    ids = [x["_id"] for x in corpus]
+    def words(s):
+        return re.findall(r"\w+", s.lower())
+    tokens = [words(x.get("title", "") + " " + x["text"]) for x in corpus]
+    model = BM25Okapi(tokens, k1=1.2, b=0.75)
+    no_length = BM25Okapi(tokens, k1=1.2, b=0.0)
+    postings = defaultdict(list)
+    for i, ts in enumerate(tokens):
+        for term, freq in Counter(ts).items():
+            postings[term].append((i, freq))
+    lengths = np.array([len(ts) for ts in tokens])
+    def own_scores(query):
+        out = np.zeros(len(ids))
+        for term in set(words(query)):
+            for i, f in postings.get(term, []):
+                out[i] += model.idf[term] * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * lengths[i] / model.avgdl))
+        return out
+    def order(scores):
+        return sorted(range(len(ids)), key=lambda i: (-scores[i], ids[i]))[:10]
+    def ndcg(indices, rel):
+        def dcg(rs):
+            return sum(r / math.log2(i+2) for i, r in enumerate(rs[:10]))
+        ideal = dcg(sorted(rel.values(), reverse=True))
+        return dcg([rel.get(ids[i], 0) for i in indices]) / ideal if ideal else 0.
+    ours, library, baseline = [], [], []
+    for qid, rel in qrels.items():
+        q = queries[qid]
+        a = own_scores(q)
+        b = model.get_scores(list(set(words(q))))
+        assert np.allclose(a, b, rtol=1e-10, atol=1e-10)
+        ours.append(ndcg(order(a), rel))
+        library.append(ndcg(order(b), rel))
+        baseline.append(ndcg(order(no_length.get_scores(list(set(words(q))))), rel))
+    ours, library, baseline = np.array(ours), np.array(library), np.array(baseline)
+    rng = np.random.default_rng(0)
+    indices = rng.integers(0, len(ours), (2000, len(ours)))
+    interval = np.quantile(ours[indices].mean(axis=1), [0.025, 0.975])
+    diff_interval = np.quantile((ours-baseline)[indices].mean(axis=1), [0.025, 0.975])
+    print("documentos y consultas:", len(ids), len(ours))
+    print("nDCG@10 propia y librería:", ours.mean(), library.mean())
+    print("IC bootstrap por consulta:", interval)
+    print("sin normalización, nDCG@10:", baseline.mean())
+    print("diferencia pareada frente a b=0 e IC:", (ours-baseline).mean(), diff_interval)
+    print("referencia BEIR publicada, protocolo diferente: 0.665")
+```
+
+Distinguish uncertainty from reproducibility: equivalent implementations should give the same scores apart from numerical error. The paired b=0.75 versus b=0 comparison uses the same queries and resamples differences; the mean interval describes the query sample. Neither extrapolates to other domains or measures preprocessing changes. Since test was examined, this comparison is descriptive, not validated parameter selection.
+
+## Exercises
+
+<ProofExercise id="rsj" title="From binary presence to IDF" difficulty={2} statement="Derive the RSJ weight under conditional independence and show the form without judgments." setup="For one term, p is presence probability among relevant documents and u among nonrelevant documents. All probabilities are strictly interior." steps={[
+  {prompt: "What does a present term contribute relative to an absent one in the log likelihood ratio?", options: ["log(p/u) minus log((1-p)/(1-u)).", "The sum of both log ratios.", "The difference p-u."], answer: 0, optionNotes: ["Correct: subtract the absence contribution common to all documents.", "The absence contribution is subtracted when moving from absence to presence.", "The probability difference is not the log odds ratio."]},
+  {prompt: "What happens when R and r are zero in the smoothed estimator?", options: ["The 0.5 factors cancel, leaving log((N-n+0.5)/(n+0.5)).", "The weight is always zero.", "It leaves log(n/N)."], answer: 0, optionNotes: ["Correct: substitute into all four cells.", "Collection frequencies still inform the weight.", "It has different sign and smoothing."]}
+]} conclusion="The weight follows from conditional odds; the form without judgments is an IDF that can be negative." />
+
+<NumericExercise id="ndcg-cinco" title="Position discount" difficulty={2} question="With linear gains, calculate nDCG@5 for relevance grades (3, 0, 2, 0, 1) and ideal (3, 2, 1, 0, 0)." answer={0.9212478445981336} rtol={0.0001} hints={["Calculate DCG and IDCG with discount 1/log2(i+1)."]} solution="DCG = 3 + 2/log2(4) + 1/log2(6) = 4.3868528; IDCG = 3 + 2/log2(3) + 1/log2(4) = 4.7618595. The ratio is 0.9212478." />
+
+<Quiz id="longitud" title="The effect of b" question="With positive IDF, fixed frequency, and document length above average, what happens as b rises from 0 to 1?" options={["The contribution decreases.", "The contribution increases.", "It does not change because frequency is fixed.", "It necessarily becomes zero."]} answer={0} optionNotes={["The denominator grows as b increases.", "Relative length exceeds one, so the denominator grows.", "Frequency is fixed but normalization changes.", "The denominator remains finite and contribution positive."]} explanation="For a long document, the factor 1-b+b|d|/mean length increases with b." />
+
+<CodeExercise id="ndcg" title="Linear or exponential gain" difficulty={2} prompt="Implement ndcg_at_k(ranking, qrels, k, exponential=False). The ranking contains unique identifiers and qrels is a dictionary of nonnegative grades. Treat unjudged documents as zero and return zero if the ideal is zero." starter={`def ndcg_at_k(ranking, qrels, k, exponential=False):
+    pass`} tests={`import math
+
+def test_ideal_y_vacio():
+    "El ideal vale uno y una consulta sin relevancia vale cero"
+    assert abs(ndcg_at_k(["a", "b"], {"a": 2, "b": 1}, 2) - 1) < 1e-10
+    assert ndcg_at_k(["x"], {}, 1) == 0
+
+def test_relevante_omitido():
+    "El ideal incluye documentos relevantes no recuperados"
+    assert abs(ndcg_at_k(["b"], {"a": 3, "b": 1}, 1) - 1/3) < 1e-10
+
+def test_ganancias():
+    "Comprueba ambas ganancias con una referencia explícita"
+    r = ["a", "b", "c"]
+    q = {"a": 1, "b": 3, "c": 0}
+    discount = math.log2(3)
+    for exp in (False, True):
+        low, high = (1, 7) if exp else (1, 3)
+        expected = (low + high/discount)/(high + low/discount)
+        assert abs(ndcg_at_k(r, q, 2, exp) - expected) < 1e-10
+
+def test_referencia_sklearn():
+    "Coincide con scikit-learn sin empates"
+    from sklearn.metrics import ndcg_score
+    q = {"a": 1, "b": 3, "c": 2}
+    for exp in (False, True):
+        gains = [2**q[x]-1 if exp else q[x] for x in ("a", "b", "c")]
+        expected = ndcg_score([gains], [[3, 2, 1]], k=2)
+        assert abs(ndcg_at_k(["a", "b", "c"], q, 2, exp) - expected) < 1e-10`} solution={`import math
+
+def ndcg_at_k(ranking, qrels, k, exponential=False):
+    def gain(r):
+        return 2**r - 1 if exponential else r
+    def dcg(rs):
+        return sum(gain(r)/math.log2(i+2) for i, r in enumerate(rs[:k]))
+    ideal = dcg(sorted(qrels.values(), reverse=True))
+    return dcg([qrels.get(d, 0) for d in ranking])/ideal if ideal else 0.0`} hints={["The ideal uses all judgments, including documents absent from the ranking.", "Apply the same gain transformation to DCG and IDCG."]} />
+
+<CodeExercise id="postings-topk" title="Accumulation and heap" difficulty={2} prompt="Implement retrieve(postings, terms, k). Postings maps each term to (integer document, contribution) pairs; sum once per distinct term and return up to k documents ordered by descending score, with the smaller identifier first in ties. Assume positive k." starter={`def retrieve(postings, terms, k):
+    pass`} tests={`def test_suma_y_empate():
+    "Acumula y resuelve empates por ID"
+    p = {"a": [(1, 1.), (2, 2.)], "b": [(1, 1.), (3, 3.)]}
+    assert retrieve(p, ["a", "b"], 2) == [3, 1]
+
+def test_repetido_y_ausente():
+    "Términos repetidos y ausentes"
+    p = {"a": [(4, 2.), (5, 1.)]}
+    assert retrieve(p, ["a", "a", "z"], 4) == [4, 5]
+    assert retrieve(p, ["z"], 2) == []
+
+def test_monticulo():
+    "La selección coincide con ordenar el cálculo denso"
+    p = {"a": [(i, float(i % 7)) for i in range(100)]}
+    expected = sorted(range(100), key=lambda i: (-float(i % 7), i))[:8]
+    assert retrieve(p, ["a"], 8) == expected`} solution={`import heapq
+def retrieve(postings, terms, k):
+    acc = {}
+    for term in set(terms):
+        for doc, score in postings.get(term, []):
+            acc[doc] = acc.get(doc, 0.) + score
+    heap = []
+    for doc, score in acc.items():
+        item = (score, -doc)
+        if len(heap) < k:
+            heapq.heappush(heap, item)
+        elif item > heap[0]:
+            heapq.heapreplace(heap, item)
+    return [-doc for score, doc in sorted(heap, reverse=True)]`} hints={["Use a dictionary to accumulate and a min-heap to retain k candidates.", "A key (score, -document) makes the larger identifier lose a tie."]} />
+
+<KeyIdea>A reliable retriever combines an explicit representation and index with per-query evaluation: BM25 controls saturation and length, and no average replaces examination of judgments and paired differences.</KeyIdea>

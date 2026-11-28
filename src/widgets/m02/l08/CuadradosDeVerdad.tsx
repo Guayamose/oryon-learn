@@ -20,6 +20,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { fitLine, fitLineL1, sse, useElementWidth, animate01, chipStyle } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Cuadrados de verdad.
@@ -48,7 +50,9 @@ const DR: [number, number] = [-0.6, 1.2];
 const clampC = (c: number) => Math.max(CR[0], Math.min(CR[1], c));
 const clampD = (d: number) => Math.max(DR[0], Math.min(DR[1], d));
 
-export default function CuadradosDeVerdad() {
+export default function CuadradosDeVerdad({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [pts, setPts] = useState<Vec2[]>(PTS0);
   const [C, setC] = useState(C0);
   const [D, setD] = useState(D0);
@@ -118,60 +122,61 @@ export default function CuadradosDeVerdad() {
   const plotH = twoCols ? Math.round((colW - 16) * ((YD[1] - YD[0]) / (XD[1] - XD[0])) + 16) : 300;
 
   const legendItems = [
-    { label: 'datos $(t_i, y_i)$', color: ROLE.data, kind: 'dot' as const },
-    { label: 'tu recta $y = C + Dt$', color: 'var(--ink)', kind: 'line' as const },
-    { label: 'cuadrados $r_i^2$', color: ROLE.v, kind: 'area' as const },
-    ...(showOpt ? [{ label: 'recta de mínimos cuadrados', color: ROLE.w, kind: 'dash' as const }] : []),
-    ...(showL1 ? [{ label: 'recta de mínima $\\sum_i \\abs{r_i}$', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
+    { label: english ? 'data $(t_i, y_i)$' : 'datos $(t_i, y_i)$', color: ROLE.data, kind: 'dot' as const },
+    { label: english ? 'your line $y = C + Dt$' : 'tu recta $y = C + Dt$', color: 'var(--ink)', kind: 'line' as const },
+    { label: english ? 'squares $r_i^2$' : 'cuadrados $r_i^2$', color: ROLE.v, kind: 'area' as const },
+    ...(showOpt ? [{ label: english ? 'least-squares line' : 'recta de mínimos cuadrados', color: ROLE.w, kind: 'dash' as const }] : []),
+    ...(showL1 ? [{ label: english ? 'minimum $\\sum_i \\abs{r_i}$ line' : 'recta de mínima $\\sum_i \\abs{r_i}$', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
   ];
 
   return (
     <Widget
       layout="bottom"
-      hint="Ajusta $C$ y $D$ con los deslizadores o arrastrando el punto del panel derecho; arrastra también los datos. Después pulsa «Ir al óptimo»."
+      locale={locale}
+      hint={english ? 'Adjust $C$ and $D$ with the sliders or by dragging the point in the right panel; drag the data too. Then click “Go to optimum”.' : 'Ajusta $C$ y $D$ con los deslizadores o arrastrando el punto del panel derecho; arrastra también los datos. Después pulsa «Ir al óptimo».'}
       onReset={reset}
       controls={
         <>
-          <Slider label="Ordenada en el origen $C$" value={C} min={CR[0]} max={CR[1]} step={0.01} onChange={(v) => { stop(); setC(v); }} format={(v) => fmt(v, 2)} />
-          <Slider label="Pendiente $D$" value={D} min={DR[0]} max={DR[1]} step={0.005} onChange={(v) => { stop(); setD(v); }} format={(v) => fmt(v, 3)} />
+          <Slider label={english ? 'Intercept $C$' : 'Ordenada en el origen $C$'} value={C} min={CR[0]} max={CR[1]} step={0.01} onChange={(v) => { stop(); setC(v); }} format={(v) => fmt(v, 2)} />
+          <Slider label={english ? 'Slope $D$' : 'Pendiente $D$'} value={D} min={DR[0]} max={DR[1]} step={0.005} onChange={(v) => { stop(); setD(v); }} format={(v) => fmt(v, 3)} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <Button variant="primary" onClick={goOpt} disabled={!opt || nearMin}>
-              Ir al óptimo
+              {english ? 'Go to optimum' : 'Ir al óptimo'}
             </Button>
             <button type="button" style={chipStyle} onClick={outlier}>
-              Crear un atípico
+              {english ? 'Create an outlier' : 'Crear un atípico'}
             </button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <Toggle label="Ver la recta óptima" checked={showOpt} onChange={(v) => { setShowOpt(v); if (v) setRevealed(true); }} />
-            <Toggle label="Comparar con la recta $\ell_1$" checked={showL1} onChange={setShowL1} />
+            <Toggle label={english ? 'Show the optimal line' : 'Ver la recta óptima'} checked={showOpt} onChange={(v) => { setShowOpt(v); if (v) setRevealed(true); }} />
+            <Toggle label={english ? 'Compare with the $\\ell_1$ line' : 'Comparar con la recta $\\ell_1$'} checked={showL1} onChange={setShowL1} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Área total $\sum_i r_i^2$" value={fmt(area, 3)} emphasis color={ROLE.v} />
-          <Readout label="Mínimo posible" value={revealed && opt ? fmt(fMin, 3) : '?'} />
+          <Readout label={english ? 'Total area $\\sum_i r_i^2$' : 'Área total $\\sum_i r_i^2$'} value={fmt(area, 3)} emphasis color={ROLE.v} />
+          <Readout label={english ? 'Minimum possible' : 'Mínimo posible'} value={revealed && opt ? fmt(fMin, 3) : '?'} />
           <Readout label="$\sum_i r_i$" value={fmt(sumR, 3)} />
           <Readout label="$\sum_i t_i r_i$" value={fmt(sumTR, 3)} />
-          <Readout label="Cuadrado mayor" value={`${fmt(100 * share, 0)} % del área`} />
-          {l1 && <Readout label="Recta $\ell_1$" value={`C = ${fmt(l1.C, 2)}, D = ${fmt(l1.D, 3)}`} />}
+          <Readout label={english ? 'Largest square' : 'Cuadrado mayor'} value={`${fmt(100 * share, 0)} % ${english ? 'of the area' : 'del área'}`} />
+          {l1 && <Readout label={english ? '$\\ell_1$ line' : 'Recta $\\ell_1$'} value={`C = ${fmt(l1.C, 2)}, D = ${fmt(l1.D, 3)}`} />}
           <div style={{ flexBasis: '100%' }}>
             {!opt ? (
               <Callout tone="warn">
-                <RichText text="Todos los puntos tienen la misma $t$: las dos columnas de $\mat{A}$ son paralelas y la recta óptima no es única." />
+                <RichText text={english ? 'All points have the same $t$: the two columns of $\\mat{A}$ are parallel and the optimal line is not unique.' : 'Todos los puntos tienen la misma $t$: las dos columnas de $\\mat{A}$ son paralelas y la recta óptima no es única.'} />
               </Callout>
             ) : nearMin ? (
               <Callout tone="good">
-                <RichText text="Mínimo. A la vez $\sum_i r_i = 0$ y $\sum_i t_i r_i = 0$: son las dos ecuaciones normales $\mat{A}\T\vb{r} = \vb{0}$ escritas componente a componente." />
+                <RichText text={english ? 'Minimum. Both $\\sum_i r_i = 0$ and $\\sum_i t_i r_i = 0$: these are the normal equations $\\mat{A}\\T\\vb{r} = \\vb{0}$ written component by component.' : 'Mínimo. A la vez $\\sum_i r_i = 0$ y $\\sum_i t_i r_i = 0$: son las dos ecuaciones normales $\\mat{A}\\T\\vb{r} = \\vb{0}$ escritas componente a componente.'} />
               </Callout>
             ) : share > 0.6 ? (
               <Callout tone="warn">
-                <RichText text={`Un solo cuadrado es el ${fmt(100 * share, 0)} % del área: al elevar al cuadrado, un residuo grande pesa desproporcionadamente y arrastra la recta hacia él.`} />
+                <RichText text={english ? `One square accounts for ${fmt(100 * share, 0)} % of the area: squaring gives a large residual disproportionate weight and pulls the line toward it.` : `Un solo cuadrado es el ${fmt(100 * share, 0)} % del área: al elevar al cuadrado, un residuo grande pesa desproporcionadamente y arrastra la recta hacia él.`} />
               </Callout>
             ) : (
               <Callout tone="info">
-                <RichText text="Si las dos sumas $\sum_i r_i$ y $\sum_i t_i r_i$ no son cero, la recta todavía se puede mejorar: son, salvo el factor $-2$, las dos componentes del gradiente del área." />
+                <RichText text={english ? 'If the sums $\\sum_i r_i$ and $\\sum_i t_i r_i$ are not zero, the line can still be improved: apart from the factor $-2$, they are the two components of the area gradient.' : 'Si las dos sumas $\\sum_i r_i$ y $\\sum_i t_i r_i$ no son cero, la recta todavía se puede mejorar: son, salvo el factor $-2$, las dos componentes del gradiente del área.'} />
               </Callout>
             )}
           </div>
@@ -184,9 +189,9 @@ export default function CuadradosDeVerdad() {
       <div ref={wrapRef} style={{ display: 'grid', gridTemplateColumns: twoCols ? 'minmax(0, 1.45fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: twoCols ? 14 : 10, alignItems: 'start' }}>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, margin: '0 0 4px 6px' }}>
-            <RichText text="Los datos y la recta: plano $(t, y)$" />
+            <RichText text={english ? 'The data and the line: $(t, y)$ plane' : 'Los datos y la recta: plano $(t, y)$'} />
           </div>
-          <Plot x={XD} y={YD} xLabel="t" yLabel="y" ariaLabel="Datos, recta y cuadrados de los residuos">
+          <Plot x={XD} y={YD} xLabel="t" yLabel="y" ariaLabel={english ? 'Data, line, and residual squares' : 'Datos, recta y cuadrados de los residuos'}>
             {pts.map((_, i) => (
               <Polygon key={`sq${i}`} points={squareOf(i)} fill="var(--viz-8)" fillOpacity={0.13} stroke="var(--viz-8)" width={1} />
             ))}
@@ -204,16 +209,16 @@ export default function CuadradosDeVerdad() {
                 color={ROLE.data}
                 r={6}
                 snap={0.05}
-                name={`dato ${i + 1}`}
+                name={`${english ? 'data point' : 'dato'} ${i + 1}`}
               />
             ))}
           </Plot>
         </div>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, margin: '0 0 4px 6px' }}>
-            <RichText text="Los parámetros: plano $(C, D)$ y curvas de nivel del área" />
+            <RichText text={english ? 'The parameters: $(C, D)$ plane and area contours' : 'Los parámetros: plano $(C, D)$ y curvas de nivel del área'} />
           </div>
-          <Plot x={CR} y={DR} equal={false} height={plotH} xLabel="C" yLabel="D" ariaLabel="Curvas de nivel de la suma de cuadrados en el plano de parámetros">
+          <Plot x={CR} y={DR} equal={false} height={plotH} xLabel="C" yLabel="D" ariaLabel={english ? 'Sum-of-squares contours in parameter space' : 'Curvas de nivel de la suma de cuadrados en el plano de parámetros'}>
             {opt && <Contours f={f} levels={levels} color={(_, i) => `color-mix(in srgb, var(--viz-8) ${Math.max(18, 70 - i * 4)}%, var(--viz-grid))`} width={1.1} />}
             {revealed && opt && <PointMark at={[opt.C, opt.D]} color={ROLE.w} r={5} label="(\hat C, \hat D)" labelOffset={[26, -14]} />}
             {showL1 && l1 && <PointMark at={[l1.C, l1.D]} color="var(--viz-7)" r={4.5} hollow />}
@@ -228,7 +233,7 @@ export default function CuadradosDeVerdad() {
               r={6.5}
               label="(C, D)"
               labelOffset={[-30, -14]}
-              name="parámetros C y D"
+              name={english ? 'parameters C and D' : 'parámetros C y D'}
             />
           </Plot>
         </div>

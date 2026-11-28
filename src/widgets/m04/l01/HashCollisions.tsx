@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, RichText, LineChart, ROLE, rng, num, useNarrow } from '@/widgets/kit';
 import { fcount, fp, firstCollision, geomGrid, lnNoCollision, pCollisionApprox, pCollisionCurve, pCollisionExact, pCollisionUnion } from './lib';
@@ -25,7 +27,8 @@ const pow10 = (v: number) => {
   return '10' + String(e).split('').map((ch) => SUP[Number(ch)]).join('');
 };
 
-export default function HashCollisions() {
+export default function HashCollisions({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [b, setB] = useState(20);
   const [r, setR] = useState(0); // log2(n / √N)
   const [norm, setNorm] = useState<'n' | 'ratio'>('n');
@@ -83,10 +86,10 @@ export default function HashCollisions() {
 
   const xv = (m: number) => (norm === 'ratio' ? m / rootN : m);
   const series = [
-    { name: 'exacta', points: grid.map((m, i) => [xv(m), exact[i]] as [number, number]), color: C_EXACT },
-    { name: 'aproximación $1 - e^{-n^2/2N}$', points: grid.map((m) => [xv(m), pCollisionApprox(m, N)] as [number, number]), color: C_APPROX, dashed: true },
-    { name: 'cota de la unión $n(n-1)/2N$', points: grid.map((m) => [xv(m), pCollisionUnion(m, N)] as [number, number]), color: C_UNION, dashed: true },
-    ...(sorted.length > 0 ? [{ name: `simulación (${sorted.length} pruebas)`, points: grid.map((m) => [xv(m), ecdf(m)] as [number, number]), color: C_EMP }] : []),
+    { name: en?'exact':'exacta', points: grid.map((m, i) => [xv(m), exact[i]] as [number, number]), color: C_EXACT },
+    { name: en?'approximation $1 - e^{-n^2/2N}$':'aproximación $1 - e^{-n^2/2N}$', points: grid.map((m) => [xv(m), pCollisionApprox(m, N)] as [number, number]), color: C_APPROX, dashed: true },
+    { name: en?'union bound $n(n-1)/2N$':'cota de la unión $n(n-1)/2N$', points: grid.map((m) => [xv(m), pCollisionUnion(m, N)] as [number, number]), color: C_UNION, dashed: true },
+    ...(sorted.length > 0 ? [{ name: `${en?'simulation':'simulación'} (${sorted.length} ${en?'trials':'pruebas'})`, points: grid.map((m) => [xv(m), ecdf(m)] as [number, number]), color: C_EMP }] : []),
   ];
 
   const pe = pCollisionExact(n, N);
@@ -100,15 +103,15 @@ export default function HashCollisions() {
 
   const status =
     pu >= 1
-      ? { tone: 'warn' as const, text: 'La cota de la unión ya vale 1: es cierta pero no informa.' }
+      ? { tone: 'warn' as const, text: en?'The union bound is already 1: true but uninformative.':'La cota de la unión ya vale 1: es cierta pero no informa.' }
       : qe > 0 && (qa / qe > 1.5 || qa / qe < 1 / 1.5)
-        ? { tone: 'warn' as const, text: 'Aquí $n^3$ ya no es pequeño frente a $N^2$, que es lo que exige la aproximación: la probabilidad de **no** colisionar que da difiere de la exacta en un factor mayor que 1.5. Usa la fórmula exacta.' }
+        ? { tone: 'warn' as const, text: en?'Here $n^3$ is no longer small relative to $N^2$, as the approximation requires: its **no**-collision probability differs from exact by a factor above 1.5. Use the exact formula.':'Aquí $n^3$ ya no es pequeño frente a $N^2$, que es lo que exige la aproximación: la probabilidad de **no** colisionar que da difiere de la exacta en un factor mayor que 1.5. Usa la fórmula exacta.' }
         : null;
 
   const ticksFmt = norm === 'ratio' ? (v: number) => String(Number(v.toPrecision(2))) : pow10;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="side"
       onReset={() => {
         setB(20);
@@ -116,26 +119,26 @@ export default function HashCollisions() {
         setNorm('n');
         setTarget(200);
       }}
-      hint="La simulación se hace en tu navegador. Cambia $b$ con el eje $n$ y luego con el eje $n/\sqrt{N}$: ¿qué ocurre con las curvas?"
+      hint={en?'The simulation runs in your browser. Change $b$ with the $n$ axis and then $n/\\sqrt{N}$: what happens to the curves?':'La simulación se hace en tu navegador. Cambia $b$ con el eje $n$ y luego con el eje $n/\\sqrt{N}$: ¿qué ocurre con las curvas?'}
       controls={
         <>
-          <Slider label="Bits del hash $b$" value={b} min={8} max={32} step={1} onChange={(v) => { setB(v); setTarget(200); }} format={(v) => `${v} (N = ${fcount(2 ** v)})`} color={C_EXACT} />
-          <Slider label="Elementos insertados $n$" value={rc} min={-(b / 2 - 1)} max={3.5} step={0.05} onChange={setR} format={() => fcount(n)} color={C_APPROX} />
-          <Segmented label="Eje horizontal" value={norm} onChange={setNorm} options={[{ value: 'n', label: '$n$' }, { value: 'ratio', label: '$n/\\sqrt{N}$' }]} />
-          <Button onClick={() => setTarget((t) => Math.min(1000, t + 200))} disabled={target >= 1000 || times.length < target} title="Añade 200 pruebas más a la estimación">
-            {times.length < target ? `Simulando ${times.length}/${target}` : 'Añadir 200 pruebas'}
+          <Slider label={en?'Hash bits $b$':'Bits del hash $b$'} value={b} min={8} max={32} step={1} onChange={(v) => { setB(v); setTarget(200); }} format={(v) => `${v} (N = ${fcount(2 ** v)})`} color={C_EXACT} />
+          <Slider label={en?'Inserted elements $n$':'Elementos insertados $n$'} value={rc} min={-(b / 2 - 1)} max={3.5} step={0.05} onChange={setR} format={() => fcount(n)} color={C_APPROX} />
+          <Segmented label={en?'Horizontal axis':'Eje horizontal'} value={norm} onChange={setNorm} options={[{ value: 'n', label: '$n$' }, { value: 'ratio', label: '$n/\\sqrt{N}$' }]} />
+          <Button onClick={() => setTarget((t) => Math.min(1000, t + 200))} disabled={target >= 1000 || times.length < target} title={en?'Add 200 more trials to the estimate':'Añade 200 pruebas más a la estimación'}>
+            {times.length < target ? `${en?'Simulating':'Simulando'} ${times.length}/${target}` : (en?'Add 200 trials':'Añadir 200 pruebas')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\Pr(\text{colisión})$ exacta" value={fp(pe)} emphasis color={C_EXACT} />
-          <Readout label="Aproximación $1 - e^{-n^2/2N}$" value={fp(pa)} color={C_APPROX} />
-          <Readout label="Cota de la unión" value={fp(pu)} color={C_UNION} />
-          <Readout label={`Simulada (${sorted.length} pruebas)`} value={sorted.length ? `${fp(pemp)} ± ${num(se, 3)}` : 'simulando…'} color={C_EMP} />
-          <Readout label="$N = 2^b$ y $\sqrt{N}$" value={`${fcount(N)} y ${fcount(rootN)}`} />
+          <Readout label={en?'Exact $\\Pr(\\text{collision})$':'$\\Pr(\\text{colisión})$ exacta'} value={fp(pe)} emphasis color={C_EXACT} />
+          <Readout label={en?'Approximation $1 - e^{-n^2/2N}$':'Aproximación $1 - e^{-n^2/2N}$'} value={fp(pa)} color={C_APPROX} />
+          <Readout label={en?'Union bound':'Cota de la unión'} value={fp(pu)} color={C_UNION} />
+          <Readout label={`${en?'Simulated':'Simulada'} (${sorted.length} ${en?'trials':'pruebas'})`} value={sorted.length ? `${fp(pemp)} ± ${num(se, 3)}` : (en?'simulating…':'simulando…')} color={C_EMP} />
+          <Readout label={en?'$N = 2^b$ and $\\sqrt{N}$':'$N = 2^b$ y $\\sqrt{N}$'} value={`${fcount(N)} ${en?'and':'y'} ${fcount(rootN)}`} />
           <Readout label="$n/N$" value={`${num((100 * n) / N, n / N < 1e-3 ? 4 : 2)} %`} />
-          <Readout label="$n$ para $50\,\%$ de colisión" value={`${fcount(n50)} ≈ 1.18 √N`} />
+          <Readout label={en?'$n$ for $50\\,\\%$ collision':'$n$ para $50\\,\\%$ de colisión'} value={`${fcount(n50)} ≈ 1.18 √N`} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -149,8 +152,8 @@ export default function HashCollisions() {
         series={series}
         marker={xv(n)}
         endDots={false}
-        x={{ label: norm === 'ratio' ? 'n / √N' : 'n elementos insertados', log: true, domain: [xv(grid[0]), xv(grid[grid.length - 1])], format: ticksFmt }}
-        y={{ label: 'probabilidad de colisión', domain: [0, 1], format: (v) => num(v, 1) }}
+        x={{ label: norm === 'ratio' ? 'n / √N' : (en?'n inserted elements':'n elementos insertados'), log: true, domain: [xv(grid[0]), xv(grid[grid.length - 1])], format: ticksFmt }}
+        y={{ label: en?'collision probability':'probabilidad de colisión', domain: [0, 1], format: (v) => num(v, 1) }}
       />
     </Widget>
   );

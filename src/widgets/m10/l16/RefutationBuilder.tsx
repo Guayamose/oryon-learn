@@ -28,7 +28,7 @@ const PRESETS: Record<Key, { label: string; ax: string[]; neg: string[] }> = {
 
 const NL = String.fromCharCode(10);
 const ORIGIN_COLOR = (o: Origin) => (o.kind === 'axioma' ? VIZ(1) : o.kind === 'conjetura negada' ? VIZ(2) : o.kind === 'factor' ? VIZ(7) : VIZ(3));
-const sigmaText = (m: [string, Term][]) => (m.length ? `{${m.map(([v, t]) => `${v} ↦ ${show(t)}`).join(', ')}}` : '{ } (ya eran iguales)');
+const sigmaText = (m: [string, Term][], en = false) => (m.length ? `{${m.map(([v, t]) => `${v} ↦ ${show(t)}`).join(', ')}}` : en ? '{ } (already equal)' : '{ } (ya eran iguales)');
 
 function factorInfo(C: Clause) {
   const out: { i: number; j: number; mgu: [string, Term][]; result: Clause }[] = [];
@@ -55,7 +55,9 @@ interface TNode {
   kids: TNode[];
 }
 
-export default function RefutationBuilder() {
+export default function RefutationBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetsEn: Record<Key, string> = { acceso: 'Access control', curiosidad: 'Curiosity and the cat (AIMA)', factor: 'Factorization required', renombrar: 'Renaming required' };
   const [key, setKey] = useState<Key>('acceso');
   const [entries, setEntries] = useState<Entry[]>(() => initial('acceso'));
   const [sel, setSel] = useState<number[]>([7, 3]);
@@ -101,17 +103,17 @@ export default function RefutationBuilder() {
   const nBase = entries.filter((e) => e.origin.kind === 'axioma' || e.origin.kind === 'conjetura negada').length;
 
   const emptyIdx = entries.findIndex((e) => e.C.length === 0);
-  const pairs = sel.length === 2 || (sel.length === 1 && self) ? resolventsInfo(entries[sel[0]].C, entries[sel.length === 2 ? sel[1] : sel[0]].C, false, renameOn) : [];
+  const pairs = sel.length === 2 || (sel.length === 1 && self) ? resolventsInfo(entries[sel[0]].C, entries[sel.length === 2 ? sel[1] : sel[0]].C, false, renameOn, locale) : [];
   const facts = sel.length === 1 ? factorInfo(entries[sel[0]].C) : [];
 
   const addEntry = (C: Clause, origin: Origin) => {
     const k = clauseKey(C);
     const dup = entries.findIndex((e) => clauseKey(e.C) === k);
     if (dup >= 0) {
-      setNote(`Esa resolvente ya está en la lista: es la cláusula ${dup + 1} (salvo nombres de variables).`);
+      setNote(en ? `That resolvent is already in the list: it is clause ${dup + 1} (up to variable names).` : `Esa resolvente ya está en la lista: es la cláusula ${dup + 1} (salvo nombres de variables).`);
       return;
     }
-    if (isTautology(C)) setNote('La resolvente es una tautología: es válida, pero no sirve para nada en una refutación.');
+    if (isTautology(C)) setNote(en ? 'The resolvent is a tautology: it is valid, but does not help in a refutation.' : 'La resolvente es una tautología: es válida, pero no sirve para nada en una refutación.');
     else setNote(null);
     setEntries((es) => [...es, { C, origin }]);
     setSel([]);
@@ -131,7 +133,7 @@ export default function RefutationBuilder() {
       { pick: 'peso', selection: false, maxGenerated: 4000 },
     );
     if (run.result !== 'refutación') {
-      setNote(`El demostrador no encuentra refutación (${run.result}). Si has editado la base, puede que la conjetura no sea consecuencia.`);
+      setNote(en ? `The prover found no refutation (${run.result === 'presupuesto agotado' ? 'budget exhausted' : 'saturated'}). If you edited the knowledge base, the conjecture may not follow.` : `El demostrador no encuentra refutación (${run.result}). Si has editado la base, puede que la conjetura no sea consecuencia.`);
       return;
     }
     const map = new Map<number, number>();
@@ -156,7 +158,7 @@ export default function RefutationBuilder() {
     }
     setEntries(out);
     setSel([]);
-    setNote(`El demostrador encontró esta refutación tras generar ${run.stats.generadas} cláusulas.`);
+    setNote(en ? `The prover found this refutation after generating ${run.stats.generadas} clauses.` : `El demostrador encontró esta refutación tras generar ${run.stats.generadas} cláusulas.`);
   };
 
   // árbol de la refutación (los nodos compartidos se repiten, como en un árbol de prueba)
@@ -195,7 +197,7 @@ export default function RefutationBuilder() {
     const Y = (n: TNode) => r2(H - 16 - (tree.depth - n.depth) * dy);
     const R = Math.min(13, dx * 0.42);
     return (
-      <svg width={W} height={H} viewBox={`0 0 ${r2(W)} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Árbol de la refutación">
+      <svg width={W} height={H} viewBox={`0 0 ${r2(W)} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Refutation tree' : 'Árbol de la refutación'}>
         {nodes.flatMap((n, a) => n.kids.map((k, b) => <line key={`${a}-${b}`} x1={X(n)} y1={Y(n)} x2={X(k)} y2={Y(k)} stroke="var(--ink-3)" strokeWidth={1.2} />))}
         {nodes.map((n, a) => {
           const e = entries[n.id];
@@ -215,24 +217,25 @@ export default function RefutationBuilder() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa dos cláusulas y elige qué par de literales resolver. Con una sola seleccionada puedes factorizarla o resolverla consigo misma."
+      hint={en ? 'Select two clauses and choose which pair of literals to resolve. With one selected you can factor it or resolve it with itself.' : 'Pulsa dos cláusulas y elige qué par de literales resolver. Con una sola seleccionada puedes factorizarla o resolverla consigo misma.'}
       controls={
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', alignItems: 'center' }}>
-          <Select label="Base de conocimiento" value={key} options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={load} />
-          <Toggle label="Resolver consigo misma" checked={self} onChange={setSelf} />
-          <Toggle label="Renombrar variables" checked={renameOn} onChange={setRenameOn} />
-          <Button onClick={() => setEntries((es) => (es.length > nBase ? es.slice(0, -1) : es))}>Deshacer</Button>
-          <Button onClick={auto}>Que lo haga el demostrador</Button>
-          <Toggle label="Editar la base" checked={editing} onChange={setEditing} />
+          <Select label={en ? 'Knowledge base' : 'Base de conocimiento'} value={key} options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: en ? presetsEn[k] : PRESETS[k].label }))} onChange={load} />
+          <Toggle label={en ? 'Resolve with itself' : 'Resolver consigo misma'} checked={self} onChange={setSelf} />
+          <Toggle label={en ? 'Rename variables' : 'Renombrar variables'} checked={renameOn} onChange={setRenameOn} />
+          <Button onClick={() => setEntries((es) => (es.length > nBase ? es.slice(0, -1) : es))}>{en ? 'Undo' : 'Deshacer'}</Button>
+          <Button onClick={auto}>{en ? 'Let the prover do it' : 'Que lo haga el demostrador'}</Button>
+          <Toggle label={en ? 'Edit the base' : 'Editar la base'} checked={editing} onChange={setEditing} />
         </div>
       }
       readouts={
         <>
-          <Readout label="Pasos derivados" value={`${steps}`} emphasis />
-          <Readout label="Cláusulas" value={`${entries.length}`} />
-          <Readout label="Estado" value={emptyIdx >= 0 ? 'cláusula vacía: refutada' : 'sin refutar todavía'} color={emptyIdx >= 0 ? VIZ(8) : undefined} />
+          <Readout label={en ? 'Derived steps' : 'Pasos derivados'} value={`${steps}`} emphasis />
+          <Readout label={en ? 'Clauses' : 'Cláusulas'} value={`${entries.length}`} />
+          <Readout label={en ? 'Status' : 'Estado'} value={emptyIdx >= 0 ? (en ? 'empty clause: refuted' : 'cláusula vacía: refutada') : (en ? 'not yet refuted' : 'sin refutar todavía')} color={emptyIdx >= 0 ? VIZ(8) : undefined} />
         </>
       }
     >
@@ -241,8 +244,8 @@ export default function RefutationBuilder() {
           <div style={{ display: 'grid', gap: 6 }}>
             <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.6fr) minmax(0, 1fr)', gap: 8 }}>
               {[
-                ['Axiomas, una cláusula por línea (~ es ¬, | es ∨; variables en mayúscula)', axTxt, setAxTxt, 7],
-                ['Conjetura negada', negTxt, setNegTxt, 2],
+                [en ? 'Axioms, one clause per line (~ is ¬, | is ∨; uppercase variables)' : 'Axiomas, una cláusula por línea (~ es ¬, | es ∨; variables en mayúscula)', axTxt, setAxTxt, 7],
+                [en ? 'Negated conjecture' : 'Conjetura negada', negTxt, setNegTxt, 2],
               ].map(([label, val, set, rows]) => (
                 <label key={label as string} style={{ display: 'grid', gap: 2, minWidth: 0, font: '12px var(--font-sans)', color: 'var(--ink-2)' }}>
                   {label as string}
@@ -257,8 +260,8 @@ export default function RefutationBuilder() {
               ))}
             </div>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              <Button variant="primary" onClick={applyEdit}>Usar esta base</Button>
-              {editErr && <span style={{ font: '12.5px var(--font-sans)', color: VIZ(8) }}>No se puede leer: {editErr}</span>}
+              <Button variant="primary" onClick={applyEdit}>{en ? 'Use this base' : 'Usar esta base'}</Button>
+              {editErr && <span style={{ font: '12.5px var(--font-sans)', color: VIZ(8) }}>{en ? 'Could not parse the base; check its syntax and include a negated conjecture.' : `No se puede leer: ${editErr}`}</span>}
             </div>
           </div>
         )}
@@ -290,7 +293,7 @@ export default function RefutationBuilder() {
                 <span style={{ color: ORIGIN_COLOR(o), fontWeight: 700 }}>{i + 1}</span>
                 <span style={{ overflowWrap: 'anywhere' }}>{showClause(e.C)}</span>
                 <span style={{ font: `${fs - 1.5}px var(--font-sans)`, color: 'var(--ink-3)', whiteSpace: narrow ? 'normal' : 'nowrap' }}>
-                  {o.kind === 'resolución' ? `de ${o.parents[0] + 1} y ${o.parents[1] + 1}` : o.kind === 'factor' ? `factor de ${o.parents[0] + 1}` : o.kind}
+                  {o.kind === 'resolución' ? `${en ? 'from' : 'de'} ${o.parents[0] + 1} ${en ? 'and' : 'y'} ${o.parents[1] + 1}` : o.kind === 'factor' ? `factor ${en ? 'of' : 'de'} ${o.parents[0] + 1}` : en ? (o.kind === 'axioma' ? 'axiom' : 'negated conjecture') : o.kind}
                 </span>
               </button>
             );
@@ -298,27 +301,27 @@ export default function RefutationBuilder() {
         </div>
         <Legend
           items={[
-            { label: 'axioma', color: VIZ(1), kind: 'dot' },
-            { label: 'conjetura negada', color: VIZ(2), kind: 'dot' },
-            { label: 'resolvente', color: VIZ(3), kind: 'dot' },
+            { label: en ? 'axiom' : 'axioma', color: VIZ(1), kind: 'dot' },
+            { label: en ? 'negated conjecture' : 'conjetura negada', color: VIZ(2), kind: 'dot' },
+            { label: en ? 'resolvent' : 'resolvente', color: VIZ(3), kind: 'dot' },
             { label: 'factor', color: VIZ(7), kind: 'dot' },
           ]}
         />
         {note && <Callout tone="info">{note}</Callout>}
-        {sel.length === 0 && emptyIdx < 0 && <Callout tone="info">Empieza por la conjetura negada: es la que tiene que acabar en la cláusula vacía.</Callout>}
+        {sel.length === 0 && emptyIdx < 0 && <Callout tone="info">{en ? 'Start with the negated conjecture: it must ultimately lead to the empty clause.' : 'Empieza por la conjetura negada: es la que tiene que acabar en la cláusula vacía.'}</Callout>}
         {(sel.length === 2 || (sel.length === 1 && self)) && (
           <div style={{ display: 'grid', gap: 4 }}>
             <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)' }}>
-              Resolver {sel[0] + 1} con {sel.length === 2 ? sel[1] + 1 : 'una copia de sí misma'} {renameOn ? '(las variables de la segunda llevan una prima):' : '(sin renombrar: las dos cláusulas comparten los nombres de variable):'}
+              {en ? `Resolve ${sel[0] + 1} with ${sel.length === 2 ? sel[1] + 1 : 'a copy of itself'} ${renameOn ? '(variables of the second have a prime):' : '(without renaming: both clauses share variable names):'}` : `Resolver ${sel[0] + 1} con ${sel.length === 2 ? sel[1] + 1 : 'una copia de sí misma'} ${renameOn ? '(las variables de la segunda llevan una prima):' : '(sin renombrar: las dos cláusulas comparten los nombres de variable):'}`}
             </div>
             {pairs.length === 0 && (
-              <Callout tone="warn">No hay ningún par de literales con el mismo predicado y signos opuestos: estas dos cláusulas no tienen resolvente.</Callout>
+              <Callout tone="warn">{en ? 'No pair of literals has the same predicate and opposite signs: these two clauses have no resolvent.' : 'No hay ningún par de literales con el mismo predicado y signos opuestos: estas dos cláusulas no tienen resolvente.'}</Callout>
             )}
             {pairs.map((p, k) => {
               const A = entries[sel[0]].C;
               const B0 = entries[sel.length === 2 ? sel[1] : sel[0]].C;
               const B = renameOn ? renameClause(B0, "'") : B0;
-              const pair = `${showLit(A[p.i])} con ${showLit(B[p.j])}`;
+              const pair = `${showLit(A[p.i])} ${en ? 'with' : 'con'} ${showLit(B[p.j])}`;
               return p.result ? (
                 <button
                   key={k}
@@ -326,11 +329,11 @@ export default function RefutationBuilder() {
                   onClick={() => addEntry(p.result!, { kind: 'resolución', parents: [sel[0], sel.length === 2 ? sel[1] : sel[0]], mgu: p.mgu!, lits: [showLit(A[p.i]), showLit(B[p.j])] })}
                   style={{ textAlign: 'left', padding: '4px 8px', borderRadius: 6, border: `1px solid ${VIZ(3)}`, background: 'color-mix(in srgb, var(--viz-3) 10%, var(--viz-surface))', color: 'var(--ink)', cursor: 'pointer', font: `${fs}px var(--font-sans)`, overflowWrap: 'anywhere' }}
                 >
-                  {pair}: σ = <span style={{ fontFamily: 'var(--font-mono)' }}>{sigmaText(p.mgu!)}</span> → <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{showClause(p.result)}</span>
+                  {pair}: σ = <span style={{ fontFamily: 'var(--font-mono)' }}>{sigmaText(p.mgu!, en)}</span> → <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{showClause(p.result)}</span>
                 </button>
               ) : (
                 <div key={k} style={{ padding: '4px 8px', borderRadius: 6, border: `1px dashed ${VIZ(8)}`, font: `${fs}px var(--font-sans)`, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>
-                  {pair}: no se unifican. {p.reason}
+                  {pair}: {en ? 'do not unify.' : 'no se unifican.'} {p.reason}
                 </div>
               );
             })}
@@ -339,7 +342,7 @@ export default function RefutationBuilder() {
         {sel.length === 1 && !self && (
           <div style={{ display: 'grid', gap: 4 }}>
             {facts.length === 0 ? (
-              <div style={{ font: `${fs}px var(--font-sans)`, color: 'var(--ink-3)' }}>Elige otra cláusula para resolver. La {sel[0] + 1} no tiene dos literales del mismo signo que se unifiquen, así que no tiene factores.</div>
+              <div style={{ font: `${fs}px var(--font-sans)`, color: 'var(--ink-3)' }}>{en ? `Choose another clause to resolve. Clause ${sel[0] + 1} has no two unifiable literals of the same sign, so it has no factors.` : `Elige otra cláusula para resolver. La ${sel[0] + 1} no tiene dos literales del mismo signo que se unifiquen, así que no tiene factores.`}</div>
             ) : (
               facts.map((f, k) => (
                 <button
@@ -348,7 +351,7 @@ export default function RefutationBuilder() {
                   onClick={() => addEntry(f.result, { kind: 'factor', parents: [sel[0]], mgu: f.mgu, lits: [showLit(entries[sel[0]].C[f.i]), showLit(entries[sel[0]].C[f.j])] })}
                   style={{ textAlign: 'left', padding: '4px 8px', borderRadius: 6, border: `1px solid ${VIZ(7)}`, background: 'color-mix(in srgb, var(--viz-7) 10%, var(--viz-surface))', color: 'var(--ink)', cursor: 'pointer', font: `${fs}px var(--font-sans)`, overflowWrap: 'anywhere' }}
                 >
-                  Factorizar {sel[0] + 1}: unificar {showLit(entries[sel[0]].C[f.i])} y {showLit(entries[sel[0]].C[f.j])} con σ = <span style={{ fontFamily: 'var(--font-mono)' }}>{sigmaText(f.mgu)}</span> → <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{showClause(f.result)}</span>
+                  {en ? 'Factor' : 'Factorizar'} {sel[0] + 1}: {en ? 'unify' : 'unificar'} {showLit(entries[sel[0]].C[f.i])} {en ? 'and' : 'y'} {showLit(entries[sel[0]].C[f.j])} {en ? 'with' : 'con'} σ = <span style={{ fontFamily: 'var(--font-mono)' }}>{sigmaText(f.mgu, en)}</span> → <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{showClause(f.result)}</span>
                 </button>
               ))
             )}
@@ -356,13 +359,13 @@ export default function RefutationBuilder() {
         )}
         {tree && (
           <div style={{ display: 'grid', gap: 6 }}>
-            <Callout tone="good">Cláusula vacía: la base con la conjetura negada es insatisfacible, así que la conjetura es consecuencia lógica de la base. Este es el árbol de la refutación (las hojas son axiomas o la conjetura negada).</Callout>
+            <Callout tone="good">{en ? 'Empty clause: the base with the negated conjecture is unsatisfiable, so the conjecture follows logically from the base. This is the refutation tree (leaves are axioms or the negated conjecture).' : 'Cláusula vacía: la base con la conjetura negada es insatisfacible, así que la conjetura es consecuencia lógica de la base. Este es el árbol de la refutación (las hojas son axiomas o la conjetura negada).'}</Callout>
             {renderTree()}
             <div style={{ display: 'grid', gap: 2, font: `${fs - 0.5}px var(--font-sans)`, color: 'var(--ink-2)' }}>
               {entries.map((e, i) =>
                 e.origin.kind === 'resolución' || e.origin.kind === 'factor' ? (
                   <div key={i} style={{ overflowWrap: 'anywhere' }}>
-                    <b>{i + 1}</b> = {e.origin.kind === 'factor' ? `factor de ${e.origin.parents[0] + 1}` : `${e.origin.parents[0] + 1} ⊗ ${e.origin.parents[1] + 1}`} sobre {e.origin.lits[0]} / {e.origin.lits[1]}, σ = <span style={{ fontFamily: 'var(--font-mono)' }}>{sigmaText(e.origin.mgu)}</span>
+                    <b>{i + 1}</b> = {e.origin.kind === 'factor' ? `factor ${en ? 'of' : 'de'} ${e.origin.parents[0] + 1}` : `${e.origin.parents[0] + 1} ⊗ ${e.origin.parents[1] + 1}`} {en ? 'on' : 'sobre'} {e.origin.lits[0]} / {e.origin.lits[1]}, σ = <span style={{ fontFamily: 'var(--font-mono)' }}>{sigmaText(e.origin.mgu, en)}</span>
                   </div>
                 ) : null,
               )}

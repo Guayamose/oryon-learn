@@ -4,6 +4,7 @@
   el asa 1 gira y estira el eje principal, el asa 2 estira el otro.
 */
 import { Draggable, clamp, type Vec2 } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 
 export interface EllParams {
   theta: number;
@@ -28,6 +29,7 @@ export function EllipseHandles({
   rmax?: number;
   name: string;
 }) {
+  const en = useWidgetLocale() === 'en';
   const u: Vec2 = [Math.cos(p.theta), Math.sin(p.theta)];
   const w: Vec2 = [-u[1], u[0]];
   const h1: Vec2 = [center[0] + p.r1 * u[0], center[1] + p.r1 * u[1]];
@@ -38,7 +40,7 @@ export function EllipseHandles({
         value={h1}
         color={color}
         r={6.5}
-        name={`${name}: eje 1 (gira y estira)`}
+        name={`${name}: ${en ? 'axis 1 (rotate and stretch)' : 'eje 1 (gira y estira)'}`}
         onChange={(q) => {
           const dx = q[0] - center[0];
           const dy = q[1] - center[1];
@@ -49,7 +51,7 @@ export function EllipseHandles({
         value={h2}
         color={color}
         r={5}
-        name={`${name}: eje 2 (estira)`}
+        name={`${name}: ${en ? 'axis 2 (stretch)' : 'eje 2 (estira)'}`}
         onChange={(q) => {
           const d = (q[0] - center[0]) * w[0] + (q[1] - center[1]) * w[1];
           onChange({ ...p, r2: clamp(Math.abs(d), rmin, rmax) });

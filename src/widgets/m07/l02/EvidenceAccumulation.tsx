@@ -39,7 +39,8 @@ function niceTicks(lo: number, hi: number): number[] {
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function EvidenceAccumulation() {
+export default function EvidenceAccumulation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState(0.5);
   const [b, setB] = useState(0.9);
   const [source, setSource] = useState<Source>('p');
@@ -187,25 +188,25 @@ export default function EvidenceAccumulation() {
   const slopeMeas = stats.meanEnd / nn;
 
   const note = (() => {
-    if (dpq < 0.005 && dqp < 0.005) return { tone: 'warn' as const, text: '$p$ y $q$ casi coinciden: la divergencia es casi 0 y la evidencia apenas crece. Haría falta una muestra enorme para distinguirlas.' };
+    if (dpq < 0.005 && dqp < 0.005) return { tone: 'warn' as const, text: en ? '$p$ and $q$ almost match: divergence is nearly 0 and evidence barely grows. A huge sample would be needed to distinguish them.' : '$p$ y $q$ casi coinciden: la divergencia es casi 0 y la evidencia apenas crece. Haría falta una muestra enorme para distinguirlas.' };
     if (Math.abs(dpq - dqp) / Math.max(dpq, dqp) > 0.2)
       return {
         tone: 'info' as const,
-        text: `Los datos son de $${source}$: la evidencia crece a ${num(Math.abs(mu), 3)} bits por muestra. Si fueran de $${source === 'p' ? 'q' : 'p'}$, a ${num(source === 'p' ? dqp : dpq, 3)}: la velocidad depende de qué hipótesis sea la verdadera.`,
+        text: en ? `Data come from $${source}$: evidence grows at ${num(Math.abs(mu), 3)} bits per sample. From $${source === 'p' ? 'q' : 'p'}$ it would grow at ${num(source === 'p' ? dqp : dpq, 3)}: the rate depends on which hypothesis is true.` : `Los datos son de $${source}$: la evidencia crece a ${num(Math.abs(mu), 3)} bits por muestra. Si fueran de $${source === 'p' ? 'q' : 'p'}$, a ${num(source === 'p' ? dqp : dpq, 3)}: la velocidad depende de qué hipótesis sea la verdadera.`,
       };
-    return { tone: 'info' as const, text: `Con estos parámetros $\\KL(p\\,\\|\\,q)$ y $\\KL(q\\,\\|\\,p)$ son casi iguales (simetría de la Bernoulli alrededor de 1/2). Cambia $q$ a 0.95 y mira cómo se separan.` };
+    return { tone: 'info' as const, text: en ? `With these parameters $\\KL(p\\,\\|\\,q)$ and $\\KL(q\\,\\|\\,p)$ are almost equal (Bernoulli symmetry around 1/2). Change $q$ to 0.95 and see them separate.` : `Con estos parámetros $\\KL(p\\,\\|\\,q)$ y $\\KL(q\\,\\|\\,p)$ son casi iguales (simetría de la Bernoulli alrededor de 1/2). Cambia $q$ a 0.95 y mira cómo se separan.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Cambia $p$ y $q$, elige de cuál vienen los datos y pulsa «Reproducir». Intercambia los papeles y compara la pendiente."
+      hint={en ? 'Change $p$ and $q$, choose the data source and press Play. Swap their roles and compare the slopes.' : 'Cambia $p$ y $q$, elige de cuál vienen los datos y pulsa «Reproducir». Intercambia los papeles y compara la pendiente.'}
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? PRESETS[k].label.replace(' y ', ' and ').replace('simétrica', 'symmetric') : PRESETS[k].label }))}
             onChange={(k) => {
               setPreset(k);
               setA(PRESETS[k].a);
@@ -215,7 +216,7 @@ export default function EvidenceAccumulation() {
           <Slider label="$p(1)$" value={a} min={0.05} max={0.95} step={0.01} onChange={setA} color="var(--viz-1)" />
           <Slider label="$q(1)$" value={b} min={0.05} max={0.95} step={0.01} onChange={setB} color="var(--viz-2)" />
           <Segmented
-            label="Los datos vienen de"
+            label={en ? 'Data come from' : 'Los datos vienen de'}
             value={source}
             onChange={setSource}
             options={[
@@ -223,21 +224,21 @@ export default function EvidenceAccumulation() {
               { value: 'q', label: '$q$' },
             ]}
           />
-          <Slider label="Muestras $n$" value={n} min={10} max={NMAX} step={1} onChange={(v) => { setN(v); setShown(v); setPlaying(false); }} format={(v) => String(Math.round(v))} />
-          <Slider label="Umbral $A$ (bits)" value={A} min={2} max={16} step={1} onChange={setThr} format={(v) => String(Math.round(v))} />
-          <Toggle label="Banda $\mu n \pm 2\sigma\sqrt{n}$" checked={band} onChange={setBand} />
+          <Slider label={en ? 'Samples $n$' : 'Muestras $n$'} value={n} min={10} max={NMAX} step={1} onChange={(v) => { setN(v); setShown(v); setPlaying(false); }} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Threshold $A$ (bits)' : 'Umbral $A$ (bits)'} value={A} min={2} max={16} step={1} onChange={setThr} format={(v) => String(Math.round(v))} />
+          <Toggle label={en ? 'Band $\\mu n \\pm 2\\sigma\\sqrt{n}$' : 'Banda $\\mu n \\pm 2\\sigma\\sqrt{n}$'} checked={band} onChange={setBand} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={play} disabled={playing}>
-              Reproducir
+              {en ? 'Play' : 'Reproducir'}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New samples' : 'Nuevas muestras'}</Button>
             <Button
               onClick={() => {
                 setA(b);
                 setB(a);
               }}
             >
-              Intercambiar p y q
+              {en ? 'Swap p and q' : 'Intercambiar p y q'}
             </Button>
           </div>
         </>
@@ -246,10 +247,10 @@ export default function EvidenceAccumulation() {
         <>
           <Readout label="$\KL(p\,\|\,q)$" value={`${num(dpq, 3)} bits`} />
           <Readout label="$\KL(q\,\|\,p)$" value={`${num(dqp, 3)} bits`} />
-          <Readout label={source === 'p' ? 'Pendiente teórica $\\KL(p\\,\\|\\,q)$' : 'Pendiente teórica $-\\KL(q\\,\\|\\,p)$'} value={signed(mu, 3)} emphasis />
-          <Readout label={`Pendiente medida $\\bar S_n/n$ (n = ${nn})`} value={signed(slopeMeas, 3)} />
-          <Readout label="Decididas (cruzan $\pm A$)" value={`${nDecided} de ${M}${wrong ? `, ${wrong} mal` : ''}`} />
-          <Readout label="$n$ medio hasta decidir" value={`${Number.isNaN(stats.meanT) ? 'n/d' : num(stats.meanT, 1)} (A/D ≈ ${Number.isFinite(predicted) ? num(predicted, 1) : '∞'})`} />
+          <Readout label={source === 'p' ? (en ? 'Theoretical slope $\\KL(p\\,\\|\\,q)$' : 'Pendiente teórica $\\KL(p\\,\\|\\,q)$') : (en ? 'Theoretical slope $-\\KL(q\\,\\|\\,p)$' : 'Pendiente teórica $-\\KL(q\\,\\|\\,p)$')} value={signed(mu, 3)} emphasis />
+          <Readout label={`${en ? 'Measured slope' : 'Pendiente medida'} $\\bar S_n/n$ (n = ${nn})`} value={signed(slopeMeas, 3)} />
+          <Readout label={en ? 'Decided (cross $\\pm A$)' : 'Decididas (cruzan $\\pm A$)'} value={en ? `${nDecided} of ${M}${wrong ? `, ${wrong} wrong` : ''}` : `${nDecided} de ${M}${wrong ? `, ${wrong} mal` : ''}`} />
+          <Readout label={en ? 'Mean $n$ to decide' : '$n$ medio hasta decidir'} value={`${Number.isNaN(stats.meanT) ? (en ? 'n/a' : 'n/d') : num(stats.meanT, 1)} (A/D ≈ ${Number.isFinite(predicted) ? num(predicted, 1) : '∞'})`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -258,9 +259,9 @@ export default function EvidenceAccumulation() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="Evidencia acumulada $S_n = \sum_{i \le n} \log_2 \frac{p(x_i)}{q(x_i)}$ en 30 secuencias, en bits" />
+          <RichText text={en ? 'Accumulated evidence $S_n = \\sum_{i \\le n} \\log_2 \\frac{p(x_i)}{q(x_i)}$ over 30 sequences, in bits' : 'Evidencia acumulada $S_n = \\sum_{i \\le n} \\log_2 \\frac{p(x_i)}{q(x_i)}$ en 30 secuencias, en bits'} />
         </div>
-        <svg width={w} height={H} role="img" aria-label="Trayectorias de la evidencia acumulada a favor de p frente a q" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? 'Accumulated evidence paths for p versus q' : 'Trayectorias de la evidencia acumulada a favor de p frente a q'} style={{ display: 'block', maxWidth: '100%' }}>
           {niceTicks(lo, hi).map((v) => (
             <g key={v}>
               <line x1={m.l} x2={w - m.r} y1={Y(v)} y2={Y(v)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -275,7 +276,7 @@ export default function EvidenceAccumulation() {
             </text>
           ))}
           <text x={w - m.r} y={H - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            muestras n
+            {en ? 'samples n' : 'muestras n'}
           </text>
           {band && <polygon points={bandPts} fill={colSrc} opacity={0.1} />}
           {/* umbrales */}
@@ -288,7 +289,7 @@ export default function EvidenceAccumulation() {
                 textAnchor="end"
                 style={{ ...txt, fill: 'var(--ink-2)', fontWeight: 600, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3, strokeLinejoin: 'round' }}
               >
-                {v > 0 ? `decidir p (+${A})` : `decidir q (−${A})`}
+                {v > 0 ? `${en ? 'decide' : 'decidir'} p (+${A})` : `${en ? 'decide' : 'decidir'} q (−${A})`}
               </text>
             </g>
           ))}
@@ -309,10 +310,10 @@ export default function EvidenceAccumulation() {
         </svg>
         <Legend
           items={[
-            { label: '30 secuencias', color: colSrc, kind: 'line' },
-            { label: 'media de las 30', color: 'var(--ink)', kind: 'line' },
-            { label: 'pendiente teórica', color: 'var(--ink)', kind: 'dash' },
-            { label: 'primer cruce del umbral', color: colSrc, kind: 'dot' },
+            { label: en ? '30 sequences' : '30 secuencias', color: colSrc, kind: 'line' },
+            { label: en ? 'mean of 30' : 'media de las 30', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'theoretical slope' : 'pendiente teórica', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'first threshold crossing' : 'primer cruce del umbral', color: colSrc, kind: 'dot' },
           ]}
         />
       </div>

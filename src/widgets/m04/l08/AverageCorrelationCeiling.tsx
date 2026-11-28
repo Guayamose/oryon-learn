@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -48,7 +50,8 @@ function simulate(seed: number) {
   return { Z, S };
 }
 
-export default function AverageCorrelationCeiling() {
+export default function AverageCorrelationCeiling({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [rho, setRho] = useState(0.1);
   const [logn, setLogn] = useState(6); // n = 2^(logn)
@@ -98,8 +101,8 @@ export default function AverageCorrelationCeiling() {
   const vth = th(n);
   const neff = n / (1 + (n - 1) * rho);
   const status = (() => {
-    if (rho < 0.005) return { tone: 'good' as const, text: 'Sin correlación: la varianza cae como $1/n$ y las trayectorias convergen a $0$.' };
-    if (n >= 64 && vth < 1.5 * rho) return { tone: 'warn' as const, text: 'Ya estás pegado al techo $\\rho\\sigma^2$: añadir más datos correlacionados apenas ayuda. Las trayectorias se han estancado en niveles distintos.' };
+    if (rho < 0.005) return { tone: 'good' as const, text: (en ? "Without correlation, variance falls as $1/n$ and trajectories converge to $0$." : 'Sin correlación: la varianza cae como $1/n$ y las trayectorias convergen a $0$.') };
+    if (n >= 64 && vth < 1.5 * rho) return { tone: 'warn' as const, text: (en ? "You have reached the floor $\\rho\\sigma^2$: adding correlated data barely helps. Trajectories have settled at different levels." : 'Ya estás pegado al techo $\\rho\\sigma^2$: añadir más datos correlacionados apenas ayuda. Las trayectorias se han estancado en niveles distintos.') };
     return null;
   })();
 
@@ -111,29 +114,29 @@ export default function AverageCorrelationCeiling() {
   const LEFT = -0.2;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setRho(0.1);
         setLogn(6);
         setSeed(11);
       }}
-      hint="Sube $\rho$ desde $0$: la curva se dobla y se apoya en el techo $\rho$. A la derecha, las medias ya no se juntan en $0$."
+      hint={en ? "Increase $\\rho$ from $0$: the curve bends toward floor $\\rho$. On the right, means no longer meet at $0$." : "Sube $\\rho$ desde $0$: la curva se dobla y se apoya en el techo $\\rho$. A la derecha, las medias ya no se juntan en $0$."}
       controls={
         <>
-          <Slider label="Correlación por pares $\rho$" value={rho} min={0} max={0.99} step={0.01} onChange={setRho} color={ROLE.v} />
-          <Slider label="Número de datos $n$" value={logn} min={0} max={8} step={0.125} onChange={setLogn} format={() => String(n)} color={ROLE.u} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva simulación</Button>
+          <Slider label={en ? "Pairwise correlation $\\rho$" : "Correlación por pares $\\rho$"} value={rho} min={0} max={0.99} step={0.01} onChange={setRho} color={ROLE.v} />
+          <Slider label={en ? "Number of observations $n$" : "Número de datos $n$"} value={logn} min={0} max={8} step={0.125} onChange={setLogn} format={() => String(n)} color={ROLE.u} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New simulation" : "Nueva simulación"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\operatorname{Var}(\bar X)/\sigma^2$ exacta" value={num(vth, 4)} emphasis color={ROLE.u} />
-          <Readout label={`Simulación (${R} repeticiones)`} value={num(simAtN, 4)} color={ROLE.w} />
-          <Readout label="Si fuesen independientes, $1/n$" value={num(1 / n, 4)} />
-          <Readout label="Techo $\rho$ (cuando $n \to \infty$)" value={num(rho, 4)} color={ROLE.v} />
-          <Readout label="Tamaño efectivo $n_{\mathrm{ef}}$" value={num(neff, 2)} emphasis />
-          <Readout label="Máximo posible de $n_{\mathrm{ef}}$, $1/\rho$" value={rho < 0.005 ? '∞' : num(1 / rho, 1)} />
+          <Readout label={en ? "$\\operatorname{Var}(\\bar X)/\\sigma^2$ exact" : "$\\operatorname{Var}(\\bar X)/\\sigma^2$ exacta"} value={num(vth, 4)} emphasis color={ROLE.u} />
+          <Readout label={(en ? `Simulation (${R} repetitions)` : `Simulación (${R} repeticiones)`)} value={num(simAtN, 4)} color={ROLE.w} />
+          <Readout label={en ? "If independent, $1/n$" : "Si fuesen independientes, $1/n$"} value={num(1 / n, 4)} />
+          <Readout label={en ? "Floor $\\rho$ (as $n \\to \\infty$)" : "Techo $\\rho$ (cuando $n \\to \\infty$)"} value={num(rho, 4)} color={ROLE.v} />
+          <Readout label={en ? "Effective sample size $n_{\\mathrm{ef}}$" : "Tamaño efectivo $n_{\\mathrm{ef}}$"} value={num(neff, 2)} emphasis />
+          <Readout label={en ? "Maximum possible $n_{\\mathrm{ef}}$, $1/\\rho$" : "Máximo posible de $n_{\\mathrm{ef}}$, $1/\\rho$"} value={rho < 0.005 ? '∞' : num(1 / rho, 1)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -145,9 +148,9 @@ export default function AverageCorrelationCeiling() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Varianza de la media frente a $n$ (log-log, horizontal: $n$)" />
+            <RichText text={en ? "Variance of the mean versus $n$ (log–log, horizontal: $n$)" : "Varianza de la media frente a $n$ (log-log, horizontal: $n$)"} />
           </div>
-          <Plot x={[LEFT, LOGMAX + pad]} y={[yMin - 0.32, yMax]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Varianza de la media frente a n">
+          <Plot x={[LEFT, LOGMAX + pad]} y={[yMin - 0.32, yMax]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Variance of the mean versus n" : "Varianza de la media frente a n"}>
             {xTicks.map((k) => (
               <g key={k}>
                 <Segment from={[L10(k), yMin]} to={[L10(k), yMax - 0.02]} color="var(--viz-grid)" width={1} />
@@ -179,7 +182,7 @@ export default function AverageCorrelationCeiling() {
             </PlotText>
             {rho > 0.0035 && (
               <PlotText at={[0.12, L10(rho)]} anchor="start" offset={[0, -10]} style={{ fill: ROLE.v, fontSize: 11 }}>
-                {'techo ρσ²'}
+                {en ? 'floor ρσ²' : 'techo ρσ²'}
               </PlotText>
             )}
           </Plot>
@@ -187,18 +190,18 @@ export default function AverageCorrelationCeiling() {
             <Legend
               items={[
                 { label: '$\\rho + (1-\\rho)/n$', color: ROLE.u, kind: 'line' },
-                { label: 'simulación', color: ROLE.w, kind: 'dot' },
-                { label: '$1/n$ (independientes)', color: 'var(--ink-3)', kind: 'dash' },
-                { label: 'techo $\\rho$', color: ROLE.v, kind: 'dash' },
+                { label: (en ? "simulation" : 'simulación'), color: ROLE.w, kind: 'dot' },
+                { label: (en ? "$1/n$ (independent)" : '$1/n$ (independientes)'), color: 'var(--ink-3)', kind: 'dash' },
+                { label: (en ? "floor $\\rho$" : 'techo $\\rho$'), color: ROLE.v, kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Medias acumuladas $\\bar X_k$ de ${PATHS} repeticiones, con banda $\\pm 2$ desv. típ. (horizontal: $k$)`} />
+            <RichText text={(en ? `Running means $\\bar X_k$ from ${PATHS} repetitions, with band $\\pm 2$ standard deviations (horizontal: $k$)` : `Medias acumuladas $\\bar X_k$ de ${PATHS} repeticiones, con banda $\\pm 2$ desv. típ. (horizontal: $k$)`)} />
           </div>
-          <Plot x={[LEFT, LOGMAX + pad]} y={[-3.5, 3]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Trayectorias de la media móvil">
+          <Plot x={[LEFT, LOGMAX + pad]} y={[-3.5, 3]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Running mean trajectories" : "Trayectorias de la media móvil"}>
             {xTicks.map((k) => (
               <g key={k}>
                 <Segment from={[L10(k), -3]} to={[L10(k), 3]} color="var(--viz-grid)" width={1} />

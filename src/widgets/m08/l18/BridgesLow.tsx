@@ -18,7 +18,8 @@ const AP = 'var(--viz-5)';
 type Mode = 'editar' | 'probar';
 type Probe = { t: 'e' | 'v'; id: number } | null;
 
-export default function BridgesLow() {
+export default function BridgesLow({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [pi, setPi] = useState(0);
   const base = BRIDGE_PRESETS[pi];
   const [edges, setEdges] = useState<Edge[]>(base.edges);
@@ -30,7 +31,7 @@ export default function BridgesLow() {
 
   const n = base.n;
   const L = base.labels;
-  const run = useMemo(() => bridgeSteps(n, edges, L), [n, edges, L]);
+  const run = useMemo(() => bridgeSteps(n, edges, L, locale), [n, edges, L, locale]);
   const st = useStepper(run.steps.length, { interval: 900, startAtEnd: true });
   const toEnd = () => {
     st.setPlaying(false);
@@ -88,7 +89,7 @@ export default function BridgesLow() {
     const isBridge = s.bridges.includes(i);
     const cur = s.edge === i;
     let e: GEdge;
-    if (isBridge) e = { u, v, color: BRIDGE, width: 4, label: 'puente' };
+    if (isBridge) e = { u, v, color: BRIDGE, width: 4, label: (en?"bridge":"puente") };
     else if (k === 'tree') e = { u, v, color: TREE, width: cur ? 3.6 : 2.6 };
     else if (k === 'back') e = { u, v, color: BACK, width: cur ? 3.2 : 2, dash: '6 3' };
     else e = { u, v, color: 'var(--line-strong)', width: 1.5, dash: '4 3' };
@@ -114,6 +115,7 @@ export default function BridgesLow() {
       probeTone = cuts ? 'warn' : 'good';
     }
   }
+  if (en && probe) { const after = probe.t === 'e' ? countComps(n, edges, probe.id) : countComps(n, edges, -1, probe.id); if (probe.t === 'e') { const [a,b] = edges[probe.id], cuts = after > comps0; probeText = `Remove edge ${L[a]}-${L[b]}: components change from ${comps0} to ${after}. ${cuts ? 'It disconnects part of the graph: it is a bridge.' : 'Connectivity remains as before: it is not a bridge.'}`; } else { const isolated = edges.every(([u,v]) => u !== probe.id && v !== probe.id), cuts = after > comps0 - (isolated ? 1 : 0); probeText = `Remove vertex ${L[probe.id]} (and its edges): ${after} component(s) remain versus ${comps0}. ${cuts ? 'It separates graph parts: it is an articulation point.' : 'It separates nothing: it is not an articulation point.'}`; } }
   const nb = run.steps[run.steps.length - 1].bridges.length;
   const na = run.steps[run.steps.length - 1].isAp.filter(Boolean).length;
   const H = W < 420 ? 262 : 300;
@@ -124,21 +126,21 @@ export default function BridgesLow() {
         loadPreset(BRIDGE_PRESETS[0], 0);
         setMode('editar');
       }}
-      hint="Cada vértice muestra d/low; un low menor que d (naranja) indica que el subárbol tiene una vuelta hacia arriba. Pasa a «Probar quitando» y pulsa una arista o un vértice para comprobar a fuerza bruta lo que dice el low. En «Editar», clic en dos vértices alterna la arista."
+      hint={en?"Each vertex shows d/low; low below d (orange) indicates a return upward from the subtree. Choose “Test removal” and click an edge or vertex to check low by brute force. In “Edit”, clicking two vertices toggles an edge.":"Cada vértice muestra d/low; un low menor que d (naranja) indica que el subárbol tiene una vuelta hacia arriba. Pasa a «Probar quitando» y pulsa una arista o un vértice para comprobar a fuerza bruta lo que dice el low. En «Editar», clic en dos vértices alterna la arista."}
       controls={
         <>
           <Segmented<string>
-            label="Grafo"
+            label={en?"Graph":"Grafo"}
             value={String(pi)}
-            options={BRIDGE_PRESETS.map((p, i) => ({ value: String(i), label: p.label }))}
+            options={BRIDGE_PRESETS.map((p, i) => ({ value: String(i), label: en ? ["Two communities", "One ring", "A tree"][i] : p.label }))}
             onChange={(v) => loadPreset(BRIDGE_PRESETS[Number(v)], Number(v))}
           />
           <Segmented<Mode>
-            label="Clic en el grafo"
+            label={en?"Graph click":"Clic en el grafo"}
             value={mode}
             options={[
-              { value: 'editar', label: 'Editar aristas' },
-              { value: 'probar', label: 'Probar quitando' },
+              { value: 'editar', label: (en?"Edit edges":"Editar aristas") },
+              { value: 'probar', label: (en?"Test removal":"Probar quitando") },
             ]}
             onChange={(v) => {
               setMode(v);
@@ -146,24 +148,24 @@ export default function BridgesLow() {
               setProbe(null);
             }}
           />
-          <Button onClick={() => edit([])} title="Quita todas las aristas para dibujar las tuyas">
-            Vaciar aristas
+          <Button onClick={() => edit([])} title={en?"Remove all edges to draw your own":"Quita todas las aristas para dibujar las tuyas"}>
+            {en ? "Clear edges" : "Vaciar aristas"}
           </Button>
           <Legend
             items={[
-              { label: 'arista de árbol', color: TREE, kind: 'line' },
-              { label: 'retroceso', color: BACK, kind: 'dash' },
-              { label: 'puente', color: BRIDGE, kind: 'line' },
-              { label: 'punto de articulación', color: AP, kind: 'dot' },
+              { label: (en?"tree edge":"arista de árbol"), color: TREE, kind: 'line' },
+              { label: (en?"back edge":"retroceso"), color: BACK, kind: 'dash' },
+              { label: (en?"bridge":"puente"), color: BRIDGE, kind: 'line' },
+              { label: (en?"articulation point":"punto de articulación"), color: AP, kind: 'dot' },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Componentes conexas" value={String(comps0)} />
-          <Readout label="Puentes detectados" value={finished ? String(nb) : `${s.bridges.length} hasta ahora`} emphasis color={BRIDGE} />
-          <Readout label="Puntos de articulación" value={finished ? String(na) : `${s.isAp.filter(Boolean).length} hasta ahora`} emphasis color={AP} />
+          <Readout label={en?"Connected components":"Componentes conexas"} value={String(comps0)} />
+          <Readout label={en?"Bridges detected":"Puentes detectados"} value={finished ? String(nb) : `${s.bridges.length} ${en ? "so far" : "hasta ahora"}`} emphasis color={BRIDGE} />
+          <Readout label={en?"Articulation points":"Puntos de articulación"} value={finished ? String(na) : `${s.isAp.filter(Boolean).length} ${en ? "so far" : "hasta ahora"}`} emphasis color={AP} />
           <Callout tone={probe ? probeTone : s.tone === 'bridge' || s.tone === 'ap' ? 'warn' : 'info'}>
             <RichText text={probe ? probeText : s.msg} />
           </Callout>
@@ -172,6 +174,7 @@ export default function BridgesLow() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <GraphCanvas
+          locale={locale}
           W={W}
           H={H}
           pos={pos}
@@ -182,11 +185,11 @@ export default function BridgesLow() {
           onNodeClick={clickNode}
           onEdgeClick={mode === 'probar' ? clickEdge : undefined}
           onMove={(v, x, y) => setPos((p) => p.map((q, i) => (i === v ? [x, y] : q)))}
-          ariaLabel="Grafo no dirigido con puentes y puntos de articulación"
+          ariaLabel={en?"Undirected graph with bridges and articulation points":"Grafo no dirigido con puentes y puntos de articulación"}
         />
       </div>
       <div style={{ padding: '4px 4px 0' }}>
-        <Player stepper={st} label={(i) => `paso ${i} de ${run.steps.length - 1}`} />
+        <Player stepper={st} label={(i) => `${en ? "step" : "paso"} ${i} ${en ? "of" : "de"} ${run.steps.length - 1}`} />
       </div>
     </Widget>
   );

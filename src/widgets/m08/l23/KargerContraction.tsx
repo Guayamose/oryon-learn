@@ -44,7 +44,8 @@ function runBatch(g: GraphSpec, lambda: number, mark: number, runs: number, seed
   return { hist, runs: (prev?.runs ?? 0) + runs, min, mark: hit };
 }
 
-export default function KargerContraction() {
+export default function KargerContraction({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('clusters');
   const [seed, setSeed] = useState(3);
   const [showMark, setShowMark] = useState(true);
@@ -95,6 +96,12 @@ export default function KargerContraction() {
   const P = g.pos.map((p) => place(p, W, H, pad));
 
   const caption = (() => {
+    if (en) {
+      if (s === 0) return `Initial multigraph: ${g.n} vertices and ${g.edges.length} edges. At each step one edge is chosen uniformly and its endpoints are contracted.`;
+      if (picking) return `Step ${(s - 1) / 2 + 1} of ${trace.length}: choose one of the ${picking.mBefore} remaining edges, each with probability 1/${picking.mBefore}.`;
+      if (isFinal) return `Two supervertices remain. The ${finalCut} edges joining them form the cut returned by this run.`;
+      return `Contracted: ${g.n - nContracted} supervertices and ${liveEdges} edges remain; loops (dashed) are discarded.`;
+    }
     if (s === 0) return `Multigrafo inicial: ${g.n} vértices y ${g.edges.length} aristas. En cada paso se elige una arista uniforme y se contraen sus extremos.`;
     if (picking) {
       const i = (s - 1) / 2;
@@ -124,17 +131,18 @@ export default function KargerContraction() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         changePreset('clusters');
         setSeed(3);
         setShowMark(true);
       }}
-      hint="Reproduce una ejecución y mira si alguna arista del corte mínimo marcado (rojo) llega a contraerse. Después lanza miles de ejecuciones y compara la frecuencia con la cota."
+      hint={en ? 'Play one run and see whether any edge of the marked minimum cut (red) gets contracted. Then run thousands of trials and compare frequency with the bound.' : 'Reproduce una ejecución y mira si alguna arista del corte mínimo marcado (rojo) llega a contraerse. Después lanza miles de ejecuciones y compara la frecuencia con la cota.'}
       controls={
         <>
-          <Select label="Grafo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={changePreset} />
-          <Toggle label="Marcar un corte mínimo" checked={showMark} onChange={setShowMark} color={C_CUT} />
-          <ControlGroup title="Una ejecución">
+          <Select label={en ? 'Graph' : 'Grafo'} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ clusters: 'Two clusters (n = 10)', cycle: 'Cycle (n = 8)', random: 'Random (n = 9)' } as Record<PresetKey, string>)[k] : PRESETS[k].label }))} onChange={changePreset} />
+          <Toggle label={en ? 'Mark a minimum cut' : 'Marcar un corte mínimo'} checked={showMark} onChange={setShowMark} color={C_CUT} />
+          <ControlGroup title={en ? 'One run' : 'Una ejecución'}>
             <Button
               onClick={() => {
                 setSeed((x) => x + 1);
@@ -142,10 +150,10 @@ export default function KargerContraction() {
                 stepper.setPlaying(true);
               }}
             >
-              Otra ejecución
+              {en ? 'Another run' : 'Otra ejecución'}
             </Button>
           </ControlGroup>
-          <ControlGroup title="Muchas ejecuciones">
+          <ControlGroup title={en ? 'Many runs' : 'Muchas ejecuciones'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               {[1000, 10000].map((r) => (
                 <Button
@@ -165,16 +173,16 @@ export default function KargerContraction() {
       }
       readouts={
         <>
-          <Readout label="Corte mínimo $\lambda$ (fuerza bruta)" value={`${mc.value}  (${mc.count} ${mc.count === 1 ? 'corte' : 'cortes'})`} />
-          <Readout label="Corte marcado" value={markAlive ? 'intacto' : `contraído en el paso ${killStep + 1}`} emphasis={!markAlive} />
-          <Readout label="Ejecuciones" value={grp(batch.runs)} />
-          <Readout label="Encuentran un corte mínimo" value={`${fx(100 * (batch.min / batch.runs), 1)} %`} emphasis />
-          <Readout label="Encuentran el marcado" value={`${fx(100 * (batch.mark / batch.runs), 2)} %`} />
-          <Readout label="Cota $2/(n(n-1))$" value={`${fx(100 * bound, 2)} %`} />
-          <Readout label="Repeticiones para fallar < 1 %" value={grp(repsFor1pct)} />
+          <Readout label={en ? 'Minimum cut $\\lambda$ (brute force)' : 'Corte mínimo $\\lambda$ (fuerza bruta)'} value={`${mc.value}  (${mc.count} ${en ? (mc.count === 1 ? 'cut' : 'cuts') : (mc.count === 1 ? 'corte' : 'cortes')})`} />
+          <Readout label={en ? 'Marked cut' : 'Corte marcado'} value={markAlive ? (en ? 'intact' : 'intacto') : (en ? `contracted at step ${killStep + 1}` : `contraído en el paso ${killStep + 1}`)} emphasis={!markAlive} />
+          <Readout label={en ? 'Runs' : 'Ejecuciones'} value={grp(batch.runs)} />
+          <Readout label={en ? 'Find a minimum cut' : 'Encuentran un corte mínimo'} value={`${fx(100 * (batch.min / batch.runs), 1)} %`} emphasis />
+          <Readout label={en ? 'Find the marked cut' : 'Encuentran el marcado'} value={`${fx(100 * (batch.mark / batch.runs), 2)} %`} />
+          <Readout label={en ? 'Bound $2/(n(n-1))$' : 'Cota $2/(n(n-1))$'} value={`${fx(100 * bound, 2)} %`} />
+          <Readout label={en ? 'Repetitions for failure < 1%' : 'Repeticiones para fallar < 1 %'} value={grp(repsFor1pct)} />
           {isFinal && (
             <Callout tone={finalCut === mc.value ? 'good' : 'warn'}>
-              <RichText text={finalCut === mc.value ? `Esta ejecución ha encontrado un corte mínimo, de tamaño ${finalCut}.` : `Esta ejecución devuelve un corte de tamaño ${finalCut}, no mínimo: alguna contracción se comió una arista de cada corte mínimo.`} />
+              <RichText text={en ? (finalCut === mc.value ? `This run found a minimum cut of size ${finalCut}.` : `This run returns a cut of size ${finalCut}, not minimum: a contraction consumed an edge from every minimum cut.`) : (finalCut === mc.value ? `Esta ejecución ha encontrado un corte mínimo, de tamaño ${finalCut}.` : `Esta ejecución devuelve un corte de tamaño ${finalCut}, no mínimo: alguna contracción se comió una arista de cada corte mínimo.`)} />
             </Callout>
           )}
         </>
@@ -182,7 +190,7 @@ export default function KargerContraction() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ minHeight: '2.7em', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', padding: '0 0.15rem 0.2rem' }}>{caption}</div>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Multigrafo durante las contracciones de Karger" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Multigraph during Karger contractions' : 'Multigrafo durante las contracciones de Karger'} style={{ display: 'block', maxWidth: '100%' }}>
           <style>{`@keyframes k23grow { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } } @media (prefers-reduced-motion: reduce) { .k23grow { animation: none !important; } }`}</style>
           {/* manchas de los supervértices: el árbol de aristas contraídas, con opacidad de grupo uniforme */}
           {Array.from(new Set(group.filter((r, v) => color[v] >= 0)))
@@ -253,22 +261,22 @@ export default function KargerContraction() {
             return <circle key={v} cx={p[0]} cy={p[1]} r={onPick ? 7.5 : 6} fill="var(--surface)" stroke={onPick ? C_PICK : c} strokeWidth={onPick ? 3 : 2.2} />;
           })}
         </svg>
-        <Player stepper={stepper} label={(k) => (k === 0 ? 'inicio' : `contracción ${Math.ceil(k / 2)} / ${trace.length}`)} />
+        <Player locale={locale} stepper={stepper} label={(k) => en ? (k === 0 ? 'start' : `contraction ${Math.ceil(k / 2)} / ${trace.length}`) : (k === 0 ? 'inicio' : `contracción ${Math.ceil(k / 2)} / ${trace.length}`)} />
         <div style={{ margin: '0.3rem 0 0.1rem' }}>
           <Legend
             items={[
-              { label: 'arista elegida', color: C_PICK, kind: 'line' },
-              { label: 'corte mínimo marcado', color: C_CUT, kind: 'area' },
-              { label: 'lazo descartado', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'chosen edge' : 'arista elegida', color: C_PICK, kind: 'line' },
+              { label: en ? 'marked minimum cut' : 'corte mínimo marcado', color: C_CUT, kind: 'area' },
+              { label: en ? 'discarded loop' : 'lazo descartado', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
         </div>
       </div>
       <div ref={refH} style={{ minWidth: 0, marginTop: '0.6rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>
-          {`Frecuencia de cada tamaño de corte en ${grp(batch.runs)} ejecuciones`}
+          {en ? `Frequency of each cut size in ${grp(batch.runs)} runs` : `Frecuencia de cada tamaño de corte en ${grp(batch.runs)} ejecuciones`}
         </div>
-        <svg width={HW} height={HH} viewBox={`0 0 ${HW} ${HH}`} role="img" aria-label="Histograma de los cortes encontrados" style={{ display: 'block', maxWidth: '100%', overflow: 'visible' }}>
+        <svg width={HW} height={HH} viewBox={`0 0 ${HW} ${HH}`} role="img" aria-label={en ? 'Histogram of cuts found' : 'Histograma de los cortes encontrados'} style={{ display: 'block', maxWidth: '100%', overflow: 'visible' }}>
           {[0, 0.5, 1].map((t) => {
             const f = t * fMax * 1.12;
             return (
@@ -302,16 +310,16 @@ export default function KargerContraction() {
           <line x1={hl} x2={HW - 4} y1={yOf(bound)} y2={yOf(bound)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="5 4" />
           <line x1={hl} x2={HW - 4} y1={yOf(0)} y2={yOf(0)} stroke="var(--viz-axis)" strokeWidth={1.2} />
           <text x={r2(hl + (HW - hl) / 2)} y={HH + 4} textAnchor="middle" fontSize={11} fill="var(--viz-text)">
-            tamaño del corte devuelto
+            {en ? 'returned cut size' : 'tamaño del corte devuelto'}
           </text>
         </svg>
         <div style={{ marginTop: '0.55rem' }}>
           <Legend
             items={[
-              { label: 'un corte mínimo cualquiera', color: 'var(--viz-2)', kind: 'area' },
-              { label: 'el corte mínimo marcado', color: C_CUT, kind: 'area' },
-              { label: 'otros cortes', color: 'var(--viz-1)', kind: 'area' },
-              { label: 'cota $2/(n(n-1))$', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? 'any minimum cut' : 'un corte mínimo cualquiera', color: 'var(--viz-2)', kind: 'area' },
+              { label: en ? 'marked minimum cut' : 'el corte mínimo marcado', color: C_CUT, kind: 'area' },
+              { label: en ? 'other cuts' : 'otros cortes', color: 'var(--viz-1)', kind: 'area' },
+              { label: en ? 'bound $2/(n(n-1))$' : 'cota $2/(n(n-1))$', color: 'var(--ink-2)', kind: 'dash' },
             ]}
           />
         </div>

@@ -190,6 +190,51 @@ interface DNode {
 const isAff = (c: Curv) => c === 'constant' || c === 'affine';
 const flipCurv = (c: Curv): Curv => (c === 'convex' ? 'concave' : c === 'concave' ? 'convex' : c);
 const CURV_ES: Record<Curv, string> = { constant: 'constante', affine: 'afín', convex: 'convexa', concave: 'cóncava', unknown: 'sin curvatura DCP' };
+const CURV_EN: Record<Curv, string> = { constant: 'constant', affine: 'affine', convex: 'convex', concave: 'concave', unknown: 'no DCP curvature' };
+
+function detailEn(s: string): string {
+  const fixed: Record<string, string> = {
+    'variable con restricción x ≥ 0': 'variable with constraint x ≥ 0',
+    'variable de signo desconocido': 'variable of unknown sign',
+    'vector: cada componente se analiza por separado': 'vector: each component is analyzed separately',
+    'el opuesto intercambia convexa y cóncava y cambia el signo': 'negation exchanges convex and concave and reverses the sign',
+    'se suma una expresión convexa con una cóncava (la resta de dos convexas cuenta como convexa más cóncava): su curvatura no está decidida por las reglas.': 'A convex expression is added to a concave one (subtracting convex from convex counts as convex plus concave): the rules cannot determine its curvature.',
+    cociente: 'quotient', producto: 'product', potencia: 'power',
+    'dividir por una expresión que no es constante no es DCP: para 1/a con a > 0 existe el átomo inv_pos(a).': 'Division by a nonconstant expression is not DCP: use the atom inv_pos(a) for 1/a with a > 0.',
+    'cociente por una constante: conserva la curvatura si la constante es positiva': 'division by a constant preserves curvature if the constant is positive',
+    'producto de dos expresiones que no son constantes: aunque el resultado fuera convexo, DCP exige que un factor sea constante.': 'Product of two nonconstant expressions: even if the result is convex, DCP requires one factor to be constant.',
+    'producto por una constante: conserva la curvatura si la constante es positiva y la invierte si es negativa': 'multiplication by a constant preserves curvature if positive and reverses it if negative',
+    'el exponente debe ser una constante numérica.': 'the exponent must be a numeric constant.',
+    'el segundo argumento de power debe ser una constante numérica.': 'the second argument of power must be a numeric constant.',
+    'potencia de una constante': 'power of a constant',
+    'la expresión está incompleta': 'the expression is incomplete',
+    'norm admite un vector y, opcionalmente, el exponente': 'norm accepts a vector and optionally the exponent',
+    'quad_over_lin lleva dos argumentos: x y y': 'quad_over_lin takes two arguments: x and y',
+  };
+  if (fixed[s]) return fixed[s];
+  const atoms: Record<string, string> = {
+    abs: 'abs is convex; increasing if its argument is ≥ 0 and decreasing if ≤ 0', square: 'square is convex; increasing if its argument is ≥ 0 and decreasing if ≤ 0',
+    sum_squares: 'sum_squares is convex; increasing if its arguments are ≥ 0 and decreasing if ≤ 0', norm: 'norm is convex; increasing if its arguments are ≥ 0 and decreasing if ≤ 0',
+    pos: 'pos(a) = max(a, 0) is convex and increasing', sqrt: 'sqrt is concave and increasing', exp: 'exp is convex and increasing', log: 'log is concave and increasing',
+    inv_pos: 'inv_pos(a) = 1/a for a > 0 is convex and decreasing', max: 'max is convex and increasing in each argument', min: 'min is concave and increasing in each argument',
+    log_sum_exp: 'log_sum_exp is convex and increasing in each argument', entr: 'entr(a) = -a log a is concave with no global monotonicity',
+    quad_over_lin: 'quad_over_lin(a, b) = a²/b is jointly convex; in a it behaves like a square and it decreases in b', geo_mean: 'geo_mean is concave and increasing in each argument',
+  };
+  for (const [name, atom] of Object.entries(ATOMS)) {
+    if (s === atom.desc) return atoms[name];
+    if (s === `${atom.desc}; todos los argumentos son constantes`) return `${atoms[name]}; all arguments are constant`;
+  }
+  const words: Record<string, string> = { constante: 'constant', afín: 'affine', convexa: 'convex', convexo: 'convex', cóncava: 'concave', cóncavo: 'concave', 'sin curvatura DCP': 'no DCP curvature', creciente: 'increasing', decreciente: 'decreasing', 'sin monotonía': 'not monotonic' };
+  let m = s.match(/^(suma|resta): (.+) ([+−]) (.+)$/);
+  if (m) return `${m[1] === 'suma' ? 'sum' : 'difference'}: ${words[m[2]] ?? m[2]} ${m[3]} ${words[m[4]] ?? m[4]}`;
+  m = s.match(/^a\^(.+) con (.+)$/);
+  if (m) return `a^${m[1]} ${m[2].replace('con p par', 'with even p').replace('p par', 'even p').replace('p > 1 no par', 'p > 1 not even').replace('es cóncava y creciente', 'is concave and increasing').replace('es convexa y creciente', 'is convex and increasing').replace('es convexa y decreciente', 'is convex and decreasing').replace('es convexa; creciente si a ≥ 0 y decreciente si a ≤ 0', 'is convex; increasing if a ≥ 0 and decreasing if a ≤ 0').replace('impone', 'requires')}`;
+  m = s.match(/^(.+) es (convexa|cóncava) y (creciente|decreciente|sin monotonía) en este argumento, así que su argumento debe ser (afín|convexo|cóncavo); pero (.+) es (.+)\.$/);
+  if (m) return `${m[1]} is ${words[m[2]]} and ${words[m[3]]} in this argument, so it must be ${words[m[4]]}; but ${m[5]} is ${words[m[6]] ?? m[6]}.`;
+  m = s.match(/^la potencia es (convexa|cóncava) y (creciente|decreciente|sin monotonía) en su argumento, que debe ser (afín|convexo|cóncavo); pero (.+) es (.+)\.$/);
+  if (m) return `The power is ${words[m[1]]} and ${words[m[2]]} in its argument, which must be ${words[m[3]]}; but ${m[4]} is ${words[m[5]] ?? m[5]}.`;
+  return s.replace('carácter no reconocido:', 'unrecognized character:').replace('se esperaba', 'expected').replace(' y aparece ', ' but found ').replace(' al final de la expresión', ' at the end of the expression').replace('variable desconocida:', 'unknown variable:').replace('(usa x, y o z)', '(use x, y or z)').replace('símbolo inesperado:', 'unexpected symbol:').replace('sobra ', 'unexpected trailing ').replace('función desconocida:', 'unknown function:').replace(' necesita al menos un argumento', ' needs at least one argument');
+}
 
 type Mono = 'incr' | 'decr' | 'none';
 interface Atom {
@@ -535,6 +580,17 @@ const FIXES: Record<string, string> = {
   'log(exp(x))': 'Simplifica antes de modelar: log(exp(x)) = x, que es afín. DCP solo mira la estructura, no el álgebra.',
   'square(sqrt(x))': 'Simplifica antes de modelar: (√x)² = x para x ≥ 0.',
 };
+const FIXES_EN: Record<string, string> = {
+  'sqrt(1+x^2)': 'Write the root as a norm: sqrt(1 + x²) = ‖(1, x)‖₂, or norm([1, x]). The norm atom is convex with affine arguments.',
+  'sqrt(1+square(x))': 'Write the root as a norm: norm([1, x]).',
+  'sqrt(x^2+1)': 'Write the root as a norm: norm([x, 1]).',
+  'x^2/y': 'Use quad_over_lin(x, y), jointly convex in x and y for y > 0.',
+  '1/x': 'Use inv_pos(x), convex and decreasing for x > 0.',
+  'x*y': 'There is no convex rewrite: x·y is indefinite. If either factor were a constant (a Parameter), it would be affine.',
+  'sqrt(x*y)': 'Use the atom geo_mean(x, y) = √(xy), concave and increasing.',
+  'log(exp(x))': 'Simplify before modeling: log(exp(x)) = x, which is affine. DCP checks structure, not algebra.',
+  'square(sqrt(x))': 'Simplify before modeling: (√x)² = x for x ≥ 0.',
+};
 const normKey = (s: string) => s.replace(/\s+/g, '').replace(/\*\*/g, '^');
 
 /* ------------------------------------------------------------------ */
@@ -572,7 +628,7 @@ function Chip({ color, children }: { color: string; children: string }) {
   );
 }
 
-function Row({ n, depth }: { n: DNode; depth: number }) {
+function Row({ n, depth, en }: { n: DNode; depth: number; en: boolean }) {
   const bad = !!n.why;
   const rowStyle: CSSProperties = {
     marginLeft: depth * 16,
@@ -587,15 +643,15 @@ function Row({ n, depth }: { n: DNode; depth: number }) {
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.3rem 0.6rem' }}>
           <code style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--ink)', overflowWrap: 'anywhere', minWidth: 0 }}>{n.text}</code>
           <span style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-            <Chip color={CURV_COLOR[n.curv]}>{CURV_ES[n.curv]}</Chip>
-            <Chip color="var(--ink-3)">{signText(n.sign)}</Chip>
+            <Chip color={CURV_COLOR[n.curv]}>{en ? CURV_EN[n.curv] : CURV_ES[n.curv]}</Chip>
+            <Chip color="var(--ink-3)">{en && signText(n.sign) === 'signo ?' ? 'sign ?' : signText(n.sign)}</Chip>
           </span>
         </div>
-        {n.rule && <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: 2 }}>{n.rule}</div>}
-        {n.why && <div style={{ fontSize: '0.78rem', color: 'var(--danger-ink)', marginTop: 3, fontWeight: 600 }}>No cumple la regla: {n.why}</div>}
+        {n.rule && <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: 2 }}>{en ? detailEn(n.rule) : n.rule}</div>}
+        {n.why && <div style={{ fontSize: '0.78rem', color: 'var(--danger-ink)', marginTop: 3, fontWeight: 600 }}>{en ? 'Rule not satisfied: ' : 'No cumple la regla: '}{en ? detailEn(n.why) : n.why}</div>}
       </div>
       {n.children.map((c, i) => (
-        <Row key={i} n={c} depth={depth + 1} />
+        <Row key={i} n={c} depth={depth + 1} en={en} />
       ))}
     </>
   );
@@ -603,7 +659,8 @@ function Row({ n, depth }: { n: DNode; depth: number }) {
 
 const count = (n: DNode): number => 1 + n.children.reduce((s, c) => s + count(c), 0);
 
-export default function DcpChecker() {
+export default function DcpChecker({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [expr, setExpr] = useState('sqrt(1 + x^2)');
   const [nonneg, setNonneg] = useState<Record<string, boolean>>({ x: false, y: false, z: false });
   const [ex, setEx] = useState('sqrt(1 + x^2)');
@@ -625,9 +682,10 @@ export default function DcpChecker() {
     setNonneg({ x: !!item?.nn?.includes('x'), y: !!item?.nn?.includes('y'), z: false });
   };
 
-  const verdictDcp = result.ok ? (result.tree.curv === 'unknown' ? 'rechazada' : CURV_ES[result.tree.curv]) : '-';
+  const verdictDcp = result.ok ? (result.tree.curv === 'unknown' ? (en ? 'rejected' : 'rechazada') : (en ? CURV_EN[result.tree.curv] : CURV_ES[result.tree.curv])) : '-';
   const NUM_ES = { convex: 'convexa', concave: 'cóncava', affine: 'afín', neither: 'ni convexa ni cóncava', unsure: 'sin datos suficientes' } as const;
-  const fix = result.ok ? FIXES[normKey(expr)] : undefined;
+  const NUM_EN = { convex: 'convex', concave: 'concave', affine: 'affine', neither: 'neither convex nor concave', unsure: 'insufficient data' } as const;
+  const fix = result.ok ? (en ? FIXES_EN : FIXES)[normKey(expr)] : undefined;
 
   return (
     <Widget
@@ -635,11 +693,11 @@ export default function DcpChecker() {
       onReset={() => {
         pick('sqrt(1 + x^2)');
       }}
-      hint="Edita la expresión o elige un ejemplo. Variables: x, y, z. Átomos: abs, square, sqrt, exp, log, norm, sum_squares, quad_over_lin, inv_pos, max, min, log_sum_exp, geo_mean, entr."
+      hint={en ? 'Edit the expression or choose an example. Variables: x, y, z. Atoms: abs, square, sqrt, exp, log, norm, sum_squares, quad_over_lin, inv_pos, max, min, log_sum_exp, geo_mean, entr.' : 'Edita la expresión o elige un ejemplo. Variables: x, y, z. Átomos: abs, square, sqrt, exp, log, norm, sum_squares, quad_over_lin, inv_pos, max, min, log_sum_exp, geo_mean, entr.'}
       controls={
         <>
-          <Select label="Ejemplos" value={ex} options={EXAMPLES.map((e) => ({ value: e.expr, label: e.expr }))} onChange={pick} />
-          <ControlGroup title="Variables no negativas">
+          <Select label={en ? 'Examples' : 'Ejemplos'} value={ex} options={EXAMPLES.map((e) => ({ value: e.expr, label: e.expr }))} onChange={pick} />
+          <ControlGroup title={en ? 'Nonnegative variables' : 'Variables no negativas'}>
             {VARS.map((v) => (
               <Toggle key={v} label={`$${v} \\ge 0$`} checked={nonneg[v]} onChange={(c) => setNonneg((p) => ({ ...p, [v]: c }))} />
             ))}
@@ -648,16 +706,16 @@ export default function DcpChecker() {
       }
       readouts={
         <>
-          <Readout label="Veredicto DCP" value={verdictDcp} emphasis />
-          <Readout label="Signo inferido" value={result.ok ? signText(result.tree.sign) : '-'} />
-          <Readout label="Muestreo numérico" value={result.ok ? NUM_ES[result.numeric.verdict] : '-'} />
-          <Readout label="Nodos del árbol" value={result.ok ? String(count(result.tree)) : '-'} />
+          <Readout label={en ? 'DCP verdict' : 'Veredicto DCP'} value={verdictDcp} emphasis />
+          <Readout label={en ? 'Inferred sign' : 'Signo inferido'} value={result.ok ? (en && signText(result.tree.sign) === 'signo ?' ? 'sign ?' : signText(result.tree.sign)) : '-'} />
+          <Readout label={en ? 'Numerical sampling' : 'Muestreo numérico'} value={result.ok ? (en ? NUM_EN[result.numeric.verdict] : NUM_ES[result.numeric.verdict]) : '-'} />
+          <Readout label={en ? 'Tree nodes' : 'Nodos del árbol'} value={result.ok ? String(count(result.tree)) : '-'} />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', marginBottom: 4 }} htmlFor="dcp-expr">
-          Expresión
+          {en ? 'Expression' : 'Expresión'}
         </label>
         <input
           id="dcp-expr"
@@ -681,41 +739,41 @@ export default function DcpChecker() {
             fontSize: '0.95rem',
           }}
         />
-        {!result.ok && <div style={{ color: 'var(--danger-ink)', fontSize: '0.82rem', marginTop: 6 }}>No se puede leer la expresión: {result.msg}.</div>}
+        {!result.ok && <div style={{ color: 'var(--danger-ink)', fontSize: '0.82rem', marginTop: 6 }}>{en ? 'Cannot parse expression: ' : 'No se puede leer la expresión: '}{en ? detailEn(result.msg) : result.msg}.</div>}
         {result.ok && (
           <>
             <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <Row n={result.tree} depth={0} />
+              <Row n={result.tree} depth={0} en={en} />
             </div>
             <div style={{ marginTop: '0.6rem' }}>
               <Legend
                 items={[
-                  { label: 'constante', color: 'var(--ink-3)', kind: 'dot' },
-                  { label: 'afín', color: 'var(--viz-1)', kind: 'dot' },
-                  { label: 'convexa', color: 'var(--viz-3)', kind: 'dot' },
-                  { label: 'cóncava', color: 'var(--viz-2)', kind: 'dot' },
-                  { label: 'sin curvatura DCP', color: 'var(--viz-8)', kind: 'dot' },
+                  { label: en ? 'constant' : 'constante', color: 'var(--ink-3)', kind: 'dot' },
+                  { label: en ? 'affine' : 'afín', color: 'var(--viz-1)', kind: 'dot' },
+                  { label: en ? 'convex' : 'convexa', color: 'var(--viz-3)', kind: 'dot' },
+                  { label: en ? 'concave' : 'cóncava', color: 'var(--viz-2)', kind: 'dot' },
+                  { label: en ? 'no DCP curvature' : 'sin curvatura DCP', color: 'var(--viz-8)', kind: 'dot' },
                 ]}
               />
             </div>
             {result.tree.curv === 'unknown' && result.numeric.verdict !== 'neither' && result.numeric.verdict !== 'unsure' && (
               <Callout tone="warn">
-                <RichText text={`DCP la rechaza, pero el muestreo la encuentra **${NUM_ES[result.numeric.verdict]}** en ${result.numeric.used} pares de puntos: DCP es un conjunto de reglas suficientes, no una prueba de convexidad.`} />
+                <RichText text={en ? `DCP rejects it, but sampling finds it **${NUM_EN[result.numeric.verdict]}** across ${result.numeric.used} point pairs: DCP provides sufficient rules, not a convexity test.` : `DCP la rechaza, pero el muestreo la encuentra **${NUM_ES[result.numeric.verdict]}** en ${result.numeric.used} pares de puntos: DCP es un conjunto de reglas suficientes, no una prueba de convexidad.`} />
               </Callout>
             )}
             {result.tree.curv === 'unknown' && result.numeric.verdict === 'neither' && (
               <Callout tone="info">
-                <RichText text="DCP la rechaza y el muestreo confirma que no es ni convexa ni cóncava: aquí no hay reescritura posible, el problema no es convexo." />
+                <RichText text={en ? 'DCP rejects it and sampling confirms that it is neither convex nor concave: there is no rewrite here, as the problem is not convex.' : 'DCP la rechaza y el muestreo confirma que no es ni convexa ni cóncava: aquí no hay reescritura posible, el problema no es convexo.'} />
               </Callout>
             )}
             {result.tree.curv !== 'unknown' && (
               <Callout tone="good">
-                <RichText text={`Cumple DCP: es **${CURV_ES[result.tree.curv]}** por construcción y CVXPY la puede canonicalizar.`} />
+                <RichText text={en ? `DCP compliant: it is **${CURV_EN[result.tree.curv]}** by construction and CVXPY can canonicalize it.` : `Cumple DCP: es **${CURV_ES[result.tree.curv]}** por construcción y CVXPY la puede canonicalizar.`} />
               </Callout>
             )}
             {fix && (
               <Callout tone="info">
-                <RichText text={`**Cómo arreglarla.** ${fix}`} />
+                <RichText text={`${en ? '**How to fix it.**' : '**Cómo arreglarla.**'} ${fix}`} />
               </Callout>
             )}
           </>

@@ -67,7 +67,8 @@ function Table({ T, x, y, size, color, name }: { T: number[][]; x: number; y: nu
   );
 }
 
-export default function ChainRule() {
+export default function ChainRule({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState<Par>(PRESETS.base.p);
   const [q, setQ] = useState<Par>(PRESETS.base.q);
   const [preset, setPreset] = useState<PresetKey>('base');
@@ -97,27 +98,27 @@ export default function ChainRule() {
   const H = barY + (narrow ? 142 : 118);
 
   const parts = [
-    { v: tX, c: C_X, k: 'marginal de X' },
-    { v: t1, c: C_1, k: 'condicional, x = 1' },
-    { v: t2, c: C_2, k: 'condicional, x = 2' },
+    { v: tX, c: C_X, k: en ? 'X marginal' : 'marginal de X' },
+    { v: t1, c: C_1, k: en ? 'conditional, x = 1' : 'condicional, x = 1' },
+    { v: t2, c: C_2, k: en ? 'conditional, x = 2' : 'condicional, x = 2' },
   ];
   let acc = 0;
 
   const set = (who: 'p' | 'q', k: keyof Par) => (v: number) => (who === 'p' ? setP((o) => ({ ...o, [k]: v })) : setQ((o) => ({ ...o, [k]: v })));
 
   const status = (() => {
-    if (total < 0.003) return { tone: 'good' as const, text: 'Las dos conjuntas coinciden: los tres términos son 0.' };
+    if (total < 0.003) return { tone: 'good' as const, text: en ? 'The joint distributions match: all three terms are 0.' : 'Las dos conjuntas coinciden: los tres términos son 0.' };
     if (Math.abs(p.b1 - p.b2) < 0.005 && Math.abs(q.b1 - q.b2) < 0.005)
-      return { tone: 'info' as const, text: 'Con $\\beta_1 = \\beta_2$ en las dos, $X$ e $Y$ son independientes en $p$ y en $q$. Los condicionales ya no dependen de $x$ y la divergencia total es la de $X$ más la de $Y$.' };
-    if (dY < total - 0.005) return { tone: 'info' as const, text: 'Marginalizar sobre $Y$ pierde divergencia: $\\KL(p_Y\\,\\|\\,q_Y) < \\KL(p_{XY}\\,\\|\\,q_{XY})$.' };
-    return { tone: 'info' as const, text: 'La barra superior (regla de la cadena) y la inferior (suma celda a celda) miden lo mismo.' };
+      return { tone: 'info' as const, text: en ? 'With $\\beta_1 = \\beta_2$ in both, $X$ and $Y$ are independent under $p$ and $q$. Conditionals no longer depend on $x$, and total divergence is the sum for $X$ and $Y$.' : 'Con $\\beta_1 = \\beta_2$ en las dos, $X$ e $Y$ son independientes en $p$ y en $q$. Los condicionales ya no dependen de $x$ y la divergencia total es la de $X$ más la de $Y$.' };
+    if (dY < total - 0.005) return { tone: 'info' as const, text: en ? 'Marginalizing over $Y$ loses divergence: $\\KL(p_Y\\,\\|\\,q_Y) < \\KL(p_{XY}\\,\\|\\,q_{XY})$.' : 'Marginalizar sobre $Y$ pierde divergencia: $\\KL(p_Y\\,\\|\\,q_Y) < \\KL(p_{XY}\\,\\|\\,q_{XY})$.' };
+    return { tone: 'info' as const, text: en ? 'The upper bar (chain rule) and lower bar (cell-by-cell sum) measure the same quantity.' : 'La barra superior (regla de la cadena) y la inferior (suma celda a celda) miden lo mismo.' };
   })();
 
   const sliders = (who: 'p' | 'q') => {
     const P = who === 'p' ? p : q;
     const col = who === 'p' ? 'var(--viz-1)' : 'var(--viz-2)';
     return (
-      <ControlGroup title={who === 'p' ? 'Distribución p' : 'Distribución q'}>
+      <ControlGroup title={en ? `Distribution ${who}` : `Distribución ${who}`}>
         <Slider label={`$${who}(x{=}1)$`} value={P.a} min={0.02} max={0.98} step={0.01} onChange={set(who, 'a')} color={col} />
         <Slider label={`$${who}(y{=}1 \\mid x{=}1)$`} value={P.b1} min={0.02} max={0.98} step={0.01} onChange={set(who, 'b1')} color={col} />
         <Slider label={`$${who}(y{=}1 \\mid x{=}2)$`} value={P.b2} min={0.02} max={0.98} step={0.01} onChange={set(who, 'b2')} color={col} />
@@ -126,19 +127,19 @@ export default function ChainRule() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setP(PRESETS.base.p);
         setQ(PRESETS.base.q);
         setPreset('base');
       }}
-      hint="Mueve las probabilidades: $p(x, y) = p(x)\,p(y \mid x)$. La barra de arriba descompone la divergencia; la de abajo la suma celda a celda."
+      hint={en ? 'Move the probabilities: $p(x, y) = p(x)\\,p(y \\mid x)$. The upper bar decomposes divergence; the lower sums it cell by cell.' : 'Mueve las probabilidades: $p(x, y) = p(x)\\,p(y \\mid x)$. La barra de arriba descompone la divergencia; la de abajo la suma celda a celda.'}
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ base: 'Starting point', indep: 'Both independent (β₁ = β₂)', marg: 'Only X marginals differ', cond: 'Only conditionals differ' } as const)[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setPreset(k);
               setP(PRESETS[k].p);
@@ -153,8 +154,8 @@ export default function ChainRule() {
         <>
           <Readout label="$\KL(p_{XY}\,\|\,q_{XY})$" value={`${num(total, 4)} bits`} emphasis />
           <Readout label="$\KL(p_X\,\|\,q_X)$" value={`${num(tX, 4)} bits`} color={C_X} />
-          <Readout label="Promedio condicional" value={`${num(t1 + t2, 4)} bits`} color={C_1} />
-          <Readout label="$\KL(p_Y\,\|\,q_Y)$ (marginal de $Y$)" value={`${num(dY, 4)} bits`} />
+          <Readout label={en ? 'Conditional average' : 'Promedio condicional'} value={`${num(t1 + t2, 4)} bits`} color={C_1} />
+          <Readout label={en ? '$\\KL(p_Y\\,\\|\\,q_Y)$ ($Y$ marginal)' : '$\\KL(p_Y\\,\\|\\,q_Y)$ (marginal de $Y$)'} value={`${num(dY, 4)} bits`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -162,12 +163,12 @@ export default function ChainRule() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Tablas conjuntas de p y q y descomposición de la divergencia por la regla de la cadena" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? 'Joint tables of p and q and chain-rule decomposition of divergence' : 'Tablas conjuntas de p y q y descomposición de la divergencia por la regla de la cadena'} style={{ display: 'block', maxWidth: '100%' }}>
           <Table T={Pj} x={x0} y={yT} size={cell} color="var(--viz-1)" name="p(x, y)" />
           <Table T={Qj} x={x0 + tblW + gap} y={yT} size={cell} color="var(--viz-2)" name="q(x, y)" />
           {/* barra de la regla de la cadena */}
           <text x={barX} y={barY - 10} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            Regla de la cadena
+            {en ? 'Chain rule' : 'Regla de la cadena'}
           </text>
           <rect x={barX} y={barY} width={barW} height={26} rx={5} fill="var(--surface-sunken)" />
           {parts.map((s, i) => {
@@ -187,7 +188,7 @@ export default function ChainRule() {
           })}
           {/* barra de la suma directa */}
           <text x={barX} y={barY + 52} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            Suma celda a celda, Σ p(x, y) log₂ p(x, y)/q(x, y)
+            {en ? 'Cell-by-cell sum' : 'Suma celda a celda'}, Σ p(x, y) log₂ p(x, y)/q(x, y)
           </text>
           <rect x={barX} y={barY + 60} width={barW} height={26} rx={5} fill="var(--surface-sunken)" />
           <rect x={barX} y={barY + 60} width={px(Math.max(0, bx(total)))} height={26} rx={5} fill="var(--ink-2)" opacity={0.85} />
@@ -212,7 +213,7 @@ export default function ChainRule() {
           </g>
         </svg>
         <div style={{ font: '400 0.78rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0 0.25rem' }}>
-          <RichText text={Math.abs(total - sum) < 1e-9 ? 'Las dos barras coinciden: la diferencia es solo redondeo de coma flotante (menos de $10^{-9}$ bits).' : 'Las dos barras difieren: no debería ocurrir.'} />
+          <RichText text={Math.abs(total - sum) < 1e-9 ? (en ? 'The bars match: the difference is only floating-point rounding (less than $10^{-9}$ bits).' : 'Las dos barras coinciden: la diferencia es solo redondeo de coma flotante (menos de $10^{-9}$ bits).') : (en ? 'The bars differ: this should not happen.' : 'Las dos barras difieren: no debería ocurrir.')} />
         </div>
       </div>
     </Widget>

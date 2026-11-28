@@ -26,7 +26,8 @@ const THR = Array.from({ length: N - 1 }, (_, k) => (XS[k] + XS[k + 1]) / 2);
 type State = 'conf' | 'start';
 const margin0 = (s: State, x: number) => (s === 'conf' && x < 4 ? logit(0.05) : 0);
 
-export default function GainScanner() {
+export default function GainScanner({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(640, 260);
   const [st, setSt] = useState<State>('conf');
@@ -112,14 +113,14 @@ export default function GainScanner() {
   const curve1 = pathOf(THR.map((t, j) => [sx(t), syC(data.gain1[j] * scale1)] as [number, number]));
 
   const msg = (() => {
-    if (data.b2 < 0) return 'Ningún umbral deja al menos min_child_weight de hessiana a cada lado: el nodo no se puede partir.';
+    if (data.b2 < 0) return (en ? 'No threshold leaves at least min_child_weight Hessian on each side: the node cannot be split.' : 'Ningún umbral deja al menos min_child_weight de hessiana a cada lado: el nodo no se puede partir.');
     const t2 = THR[data.b2];
     const t1 = THR[data.b1];
     const same = Math.abs(t2 - t1) < 1e-9;
-    const head = !accepted ? `El mejor corte gana ${num(best, 3)}, menos que $\\gamma$: se descarta y el nodo queda como hoja. ` : '';
-    if (st === 'start' && same) return head + 'Con $p_i = 0.5$ todas las hessianas valen $0.25$: la ganancia de segundo orden es la de primer orden con otro denominador y eligen el mismo umbral.';
-    if (same) return head + `Los dos criterios eligen $x < ${num(t2, 2)}$.`;
-    return head + `Segundo orden: $x < ${num(t2, 2)}$. Primer orden: $x < ${num(t1, 2)}$. En $x < 4$ el modelo predice $p = 0.05$: tres unos allí son sorpresas grandes en escala logit aunque sus residuos en probabilidad sean modestos.`;
+    const head = !accepted ? (en ? `The best split gains ${num(best, 3)}, less than $\\gamma$: it is rejected and the node remains a leaf. ` : `El mejor corte gana ${num(best, 3)}, menos que $\\gamma$: se descarta y el nodo queda como hoja. `) : '';
+    if (st === 'start' && same) return head + (en ? 'With $p_i = 0.5$ all Hessians are $0.25$: second-order gain is first-order gain with a different denominator, and they choose the same threshold.' : 'Con $p_i = 0.5$ todas las hessianas valen $0.25$: la ganancia de segundo orden es la de primer orden con otro denominador y eligen el mismo umbral.');
+    if (same) return head + (en ? `Both criteria choose $x < ${num(t2, 2)}$.` : `Los dos criterios eligen $x < ${num(t2, 2)}$.`);
+    return head + (en ? `Second order: $x < ${num(t2, 2)}$. First order: $x < ${num(t1, 2)}$. At $x < 4$ the model predicts $p = 0.05$: three ones there are large surprises on the logit scale despite modest probability residuals.` : `Segundo orden: $x < ${num(t2, 2)}$. Primer orden: $x < ${num(t1, 2)}$. En $x < 4$ el modelo predice $p = 0.05$: tres unos allí son sorpresas grandes en escala logit aunque sus residuos en probabilidad sean modestos.`);
   })();
 
   return (
@@ -133,32 +134,32 @@ export default function GainScanner() {
         stepper.setPlaying(false);
         setStep(16);
       }}
-      hint="Reproduce el barrido o arrastra el paso. Compara los dos estados del modelo y mueve $\lambda$, $\gamma$ y min_child_weight."
+      hint={en ? "Play the sweep or drag the step. Compare the two model states and change $\\lambda$, $\\gamma$ and min_child_weight." : "Reproduce el barrido o arrastra el paso. Compara los dos estados del modelo y mueve $\\lambda$, $\\gamma$ y min_child_weight."}
       controls={
         <>
           <Segmented
-            label="Estado del modelo"
+            label={en ? "Model state" : "Estado del modelo"}
             value={st}
             onChange={setSt}
             options={[
-              { value: 'conf', label: 'Confiado en $x < 4$' },
-              { value: 'start', label: 'Inicio: $p = 0.5$' },
+              { value: 'conf', label: en ? 'Confident at $x < 4$' : 'Confiado en $x < 4$' },
+              { value: 'start', label: en ? 'Start: $p = 0.5$' : 'Inicio: $p = 0.5$' },
             ]}
           />
           <Slider label="$\lambda$" value={lam} min={0} max={3} step={0.05} onChange={setLam} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Slider label="$\gamma$ (escala del artículo)" value={gamma} min={0} max={3} step={0.01} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-8)" />
+          <Slider label={en ? "$\\gamma$ (paper scale)" : "$\\gamma$ (escala del artículo)"} value={gamma} min={0} max={3} step={0.01} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-8)" />
           <Slider label="min_child_weight" value={mcw} min={0} max={3} step={0.05} onChange={setMcw} format={(v) => num(v, 2)} />
-          <Player stepper={stepper} label={(s) => `umbral x < ${num(THR[Math.min(s, N - 2)], 3)}`} />
+          <Player stepper={stepper} label={(s) => `${en ? 'threshold' : 'umbral'} x < ${num(THR[Math.min(s, N - 2)], 3)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Izquierda: $G_L$, $H_L$" value={`${num(GLk, 3)},  ${num(HLk, 3)}`} />
-          <Readout label="Derecha: $G_R$, $H_R$" value={`${num(GRk, 3)},  ${num(HRk, 3)}`} />
-          <Readout label="Ganancia − γ en el cursor" value={data.valid[k] ? num(gk, 3) : 'no válido (min_child_weight)'} color="var(--viz-5)" emphasis />
-          <Readout label="Mejor corte de segundo orden" value={data.b2 >= 0 ? `x < ${num(THR[data.b2], 3)}` : 'ninguno'} color="var(--viz-5)" />
-          <Readout label="Mejor corte de primer orden" value={`x < ${num(THR[data.b1], 3)}`} color="var(--viz-3)" />
-          <Readout label="¿Se parte el nodo?" value={accepted ? 'sí' : 'no'} />
+          <Readout label={en ? "Left: $G_L$, $H_L$" : "Izquierda: $G_L$, $H_L$"} value={`${num(GLk, 3)},  ${num(HLk, 3)}`} />
+          <Readout label={en ? "Right: $G_R$, $H_R$" : "Derecha: $G_R$, $H_R$"} value={`${num(GRk, 3)},  ${num(HRk, 3)}`} />
+          <Readout label={en ? "Gain − γ at cursor" : "Ganancia − γ en el cursor"} value={data.valid[k] ? num(gk, 3) : (en ? 'invalid (min_child_weight)' : 'no válido (min_child_weight)')} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Best second-order split" : "Mejor corte de segundo orden"} value={data.b2 >= 0 ? `x < ${num(THR[data.b2], 3)}` : (en ? 'none' : 'ninguno')} color="var(--viz-5)" />
+          <Readout label={en ? "Best first-order split" : "Mejor corte de primer orden"} value={`x < ${num(THR[data.b1], 3)}`} color="var(--viz-3)" />
+          <Readout label={en ? "Split the node?" : "¿Se parte el nodo?"} value={accepted ? (en ? 'yes' : 'sí') : 'no'} />
           <Callout tone={accepted ? 'info' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -166,7 +167,7 @@ export default function GainScanner() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={Htot} m={mg} sx={sx} sy={syC} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={[]} grid={false} clip={false} xLabel="x" ariaLabel="Barrido de umbrales con la ganancia de segundo orden">
+        <Frame width={W} height={Htot} m={mg} sx={sx} sy={syC} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={[]} grid={false} clip={false} xLabel="x" ariaLabel={en ? "Threshold sweep with second-order gain" : "Barrido de umbrales con la ganancia de segundo orden"}>
           {/* banda A: datos y probabilidad actual */}
           <SvgText x={mg.l} y={bandA.top - 6} weight={600} size={11}>
             {narrow ? 'datos y p(x) actual' : 'datos (y = 1 arriba, y = 0 abajo) y probabilidad actual p(x)'}
@@ -231,15 +232,15 @@ export default function GainScanner() {
         </Frame>
         <Legend
           items={[
-            { label: 'ganancia de segundo orden (XGBoost)', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'primer orden, reescalada a la misma altura', color: 'var(--viz-3)', kind: 'dash' },
-            { label: 'umbral $\\gamma$', color: 'var(--viz-8)', kind: 'dash' },
-            { label: 'umbrales vetados por min_child_weight', color: 'var(--ink-3)', kind: 'area' },
+            { label: en ? 'second-order gain (XGBoost)' : 'ganancia de segundo orden (XGBoost)', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'first order, rescaled to same height' : 'primer orden, reescalada a la misma altura', color: 'var(--viz-3)', kind: 'dash' },
+            { label: en ? 'threshold $\\gamma$' : 'umbral $\\gamma$', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'thresholds rejected by min_child_weight' : 'umbrales vetados por min_child_weight', color: 'var(--ink-3)', kind: 'area' },
           ]}
         />
       </div>
       <div style={{ ...panelTitle, marginTop: 4, fontWeight: 400 }}>
-        <RichText text={`Cursor: $x < ${num(THR[k], 3)}$, a la izquierda ${k + 1} muestras.`} />
+        <RichText text={en ? `Cursor: $x < ${num(THR[k], 3)}$, ${k + 1} samples on the left.` : `Cursor: $x < ${num(THR[k], 3)}$, a la izquierda ${k + 1} muestras.`} />
       </div>
     </Widget>
   );

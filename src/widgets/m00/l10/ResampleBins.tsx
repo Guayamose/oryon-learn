@@ -40,7 +40,8 @@ const C_LEAK = 'var(--viz-8)';
 const binOf = (s: number, closed: Side) => (closed === 'left' ? Math.floor(s / BIN) : Math.ceil(s / BIN) - 1);
 const stampOf = (k: number, label: Side) => (label === 'left' ? k : k + 1) * BIN;
 
-export default function ResampleBins() {
+export default function ResampleBins({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [closed, setClosed] = useState<Side>('left');
   const [label, setLabel] = useState<Side>('left');
   const [sel, setSel] = useState<number>(4);
@@ -90,21 +91,21 @@ export default function ResampleBins() {
         setLabel('left');
         setSel(4);
       }}
-      hint="Cambia closed y label. Toca un tick para ver a qué barra va y con qué marca aparece."
+      hint={en ? 'Change closed and label. Select a tick to see its bar and timestamp.' : 'Cambia closed y label. Toca un tick para ver a qué barra va y con qué marca aparece.'}
       controls={
         <>
-          <ControlGroup title="Parámetros de resample">
-            <Segmented label="`closed`: qué borde pertenece al intervalo" value={closed} onChange={setClosed} options={[{ value: 'left', label: '`left`: [a, b)' }, { value: 'right', label: '`right`: (a, b]' }]} />
-            <Segmented label="`label`: qué borde da nombre a la barra" value={label} onChange={setLabel} options={[{ value: 'left', label: '`left`: a' }, { value: 'right', label: '`right`: b' }]} />
+          <ControlGroup title={en ? 'Resample parameters' : 'Parámetros de resample'}>
+            <Segmented label={en ? '`closed`: which edge belongs to the interval' : '`closed`: qué borde pertenece al intervalo'} value={closed} onChange={setClosed} options={[{ value: 'left', label: '`left`: [a, b)' }, { value: 'right', label: '`right`: (a, b]' }]} />
+            <Segmented label={en ? '`label`: which edge names the bar' : '`label`: qué borde da nombre a la barra'} value={label} onChange={setLabel} options={[{ value: 'left', label: '`left`: a' }, { value: 'right', label: '`right`: b' }]} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Ticks posteriores a la marca de su barra" value={`${futureTicks} de ${TICKS.length}`} color={futureTicks ? C_LEAK : undefined} emphasis />
-          <Readout label="Ticks justo en la marca" value={String(exactTicks)} />
+          <Readout label={en ? 'Ticks after their bar timestamp' : 'Ticks posteriores a la marca de su barra'} value={`${futureTicks} ${en ? 'of' : 'de'} ${TICKS.length}`} color={futureTicks ? C_LEAK : undefined} emphasis />
+          <Readout label={en ? 'Ticks exactly at the timestamp' : 'Ticks justo en la marca'} value={String(exactTicks)} />
           <Readout
-            label={`Tick de las ${hms(T0 + s0)}: intervalo → marca`}
+            label={en ? `Tick at ${hms(T0 + s0)}: interval → timestamp` : `Tick de las ${hms(T0 + s0)}: intervalo → marca`}
             value={`${closed === 'left' ? '[' : '('}${hms(T0 + kSel * BIN, false)}, ${hms(T0 + (kSel + 1) * BIN, false)}${closed === 'left' ? ')' : ']'} → ${hms(T0 + stampSel, false)}`}
             color={BAR_COLORS[kSel - K_MIN]}
           />
@@ -113,11 +114,11 @@ export default function ResampleBins() {
               text={
                 leak
                   ? closed === 'left'
-                    ? 'Con `label="left"` cada barra lleva la hora a la que **empieza**: la fila de las 09:00 contiene precios de hasta las 09:04:59. Si la unes con datos o decisiones fechados a las 09:00, usas cinco minutos de futuro.'
-                    : 'La peor combinación: la fila de las 09:00 es el intervalo (09:00, 09:05] y **todos** sus ticks, incluido el de las 09:05:00, son posteriores a su marca.'
+                    ? (en ? 'With `label="left"` each bar carries its **start** time: the 09:00 row contains prices through 09:04:59. Joining it to data or decisions at 09:00 uses five minutes of future data.' : 'Con `label="left"` cada barra lleva la hora a la que **empieza**: la fila de las 09:00 contiene precios de hasta las 09:04:59. Si la unes con datos o decisiones fechados a las 09:00, usas cinco minutos de futuro.')
+                    : (en ? 'The worst combination: the 09:00 row is interval (09:00, 09:05] and **all** its ticks, including 09:05:00, occur after its timestamp.' : 'La peor combinación: la fila de las 09:00 es el intervalo (09:00, 09:05] y **todos** sus ticks, incluido el de las 09:05:00, son posteriores a su marca.')
                   : closed === 'right'
-                    ? 'Causal, pero al límite: la barra de las 09:05 incluye el tick de las 09:05:00 exactas. Una decisión «a las 09:05» no puede haberlo procesado todavía.'
-                    : 'Cada barra lleva la hora a la que **termina** y solo contiene ticks anteriores: es la convención segura para unirla con señales y órdenes.'
+                    ? (en ? 'Causal but borderline: the 09:05 bar includes the tick at exactly 09:05:00. A decision “at 09:05” cannot have processed it yet.' : 'Causal, pero al límite: la barra de las 09:05 incluye el tick de las 09:05:00 exactas. Una decisión «a las 09:05» no puede haberlo procesado todavía.')
+                    : (en ? 'Each bar carries its **end** time and contains only earlier ticks: the safe convention for joining signals and orders.' : 'Cada barra lleva la hora a la que **termina** y solo contiene ticks anteriores: es la convención segura para unirla con señales y órdenes.')
               }
             />
           </Callout>
@@ -128,7 +129,7 @@ export default function ResampleBins() {
         <code style={{ fontSize: '0.9em', overflowWrap: 'anywhere' }}>{code}</code>
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block', touchAction: 'manipulation' }} role="img" aria-label="Ticks en una línea de tiempo agrupados en barras de cinco minutos">
+        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block', touchAction: 'manipulation' }} role="img" aria-label={en ? 'Ticks on a timeline grouped into five-minute bars' : 'Ticks en una línea de tiempo agrupados en barras de cinco minutos'}>
           {/* barras: fondos alternos y corchetes */}
           {Array.from({ length: K_MAX - K_MIN + 1 }, (_, i) => {
             const k = K_MIN + i;
@@ -199,13 +200,13 @@ export default function ResampleBins() {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: narrow ? '0.74rem' : '0.82rem', fontVariantNumeric: 'tabular-nums' }}>
           <thead>
             <tr style={{ color: 'var(--ink-2)', textAlign: 'right' }}>
-              <th style={{ textAlign: 'left', padding: '0.2rem 0.3rem' }}>marca</th>
+              <th style={{ textAlign: 'left', padding: '0.2rem 0.3rem' }}>{en ? 'timestamp' : 'marca'}</th>
               <th style={{ padding: '0.2rem 0.3rem' }}>n</th>
               <th style={{ padding: '0.2rem 0.3rem' }}>{narrow ? 'o' : 'open'}</th>
               <th style={{ padding: '0.2rem 0.3rem' }}>{narrow ? 'h' : 'high'}</th>
               <th style={{ padding: '0.2rem 0.3rem' }}>{narrow ? 'l' : 'low'}</th>
               <th style={{ padding: '0.2rem 0.3rem' }}>{narrow ? 'c' : 'close'}</th>
-              <th style={{ padding: '0.2rem 0.3rem' }}>{narrow ? 'fin' : 'completa a las'}</th>
+              <th style={{ padding: '0.2rem 0.3rem' }}>{en ? (narrow ? 'end' : 'complete at') : (narrow ? 'fin' : 'completa a las')}</th>
             </tr>
           </thead>
           <tbody>
@@ -221,7 +222,7 @@ export default function ResampleBins() {
                   <td style={{ padding: '0.2rem 0.3rem' }}>{num(b.c, 2)}</td>
                   <td style={{ padding: '0.2rem 0.3rem', color: late ? C_LEAK : 'var(--ink-2)', fontWeight: late ? 700 : 400 }}>
                     {hms(T0 + b.complete, false)}
-                    {late && !narrow ? ' (después)' : ''}
+                    {late && !narrow ? (en ? ' (later)' : ' (después)') : ''}
                   </td>
                 </tr>
               );
@@ -229,15 +230,15 @@ export default function ResampleBins() {
           </tbody>
         </table>
         {narrow && bars.some((b) => b.complete > b.stamp) && (
-          <div style={{ fontSize: '0.74rem', color: C_LEAK, padding: '0.2rem 0.3rem 0' }}>fin: instante en que la barra se completa; en rojo, si es posterior a su marca.</div>
+          <div style={{ fontSize: '0.74rem', color: C_LEAK, padding: '0.2rem 0.3rem 0' }}>{en ? 'end: when the bar completes; red if after its timestamp.' : 'fin: instante en que la barra se completa; en rojo, si es posterior a su marca.'}</div>
         )}
       </div>
       <div style={{ padding: '0.4rem 0.25rem 0' }}>
         <Legend
           items={[
-            { label: 'tick, del color de su barra', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'tick posterior a la marca de su barra', color: C_LEAK, kind: 'dot' },
-            { label: 'marca de tiempo de la barra', color: 'var(--ink-2)', kind: 'arrow' },
+            { label: en ? 'tick, colored by its bar' : 'tick, del color de su barra', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'tick after its bar timestamp' : 'tick posterior a la marca de su barra', color: C_LEAK, kind: 'dot' },
+            { label: en ? 'bar timestamp' : 'marca de tiempo de la barra', color: 'var(--ink-2)', kind: 'arrow' },
           ]}
         />
       </div>

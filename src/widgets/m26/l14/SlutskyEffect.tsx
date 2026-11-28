@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, Readout, Segment, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -29,7 +31,9 @@ function TickLabels({ xTicks, yTicks, xAt, bottom, digits = 2 }: { xTicks: numbe
   </g>;
 }
 
-export default function SlutskyEffect() {
+export default function SlutskyEffect({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [smooth, setSmooth] = useState(5);
   const [difference, setDifference] = useState(1);
   const [seed, setSeed] = useState(INITIAL_SEED);
@@ -52,43 +56,41 @@ export default function SlutskyEffect() {
   const maxPath = Math.max(1, ...original.slice(0, subset).map(Math.abs), ...filtered.slice(0, subset).map(Math.abs)) * 1.2;
   const originalPoints: Vec2[] = original.slice(0, subset).map((value, i) => [i + 1, value]);
   const filteredPoints: Vec2[] = filtered.slice(0, subset).map((value, i) => [i + 1, value]);
-  return <Widget layout="bottom" hint="Añade sumas y diferencias y compara el mismo ruido antes y después del filtro." onReset={() => { setSmooth(5); setDifference(1); setSeed(INITIAL_SEED); }} controls={<>
-    <Slider label="Sumas suavizadoras" value={smooth} min={0} max={8} step={1} onChange={setSmooth} />
-    <Slider label="Diferencias" value={difference} min={0} max={4} step={1} onChange={setDifference} />
-    <Button onClick={() => setSeed((old) => old + 1)}>Nuevas innovaciones</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Añade sumas y diferencias y compara el mismo ruido antes y después del filtro.")} onReset={() => { setSmooth(5); setDifference(1); setSeed(INITIAL_SEED); }} controls={<>
+    <Slider label={tr("Sumas suavizadoras")} value={smooth} min={0} max={8} step={1} onChange={setSmooth} />
+    <Slider label={tr("Diferencias")} value={difference} min={0} max={4} step={1} onChange={setDifference} />
+    <Button onClick={() => setSeed((old) => old + 1)}>{""}{tr("Nuevas innovaciones")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Coeficientes del filtro" value={String(a.length)} />
-    <Readout label="Frecuencia de máximo en la malla" value={num(peak[0], 3) + ' ciclos/muestra'} />
-    <Readout label="Ganancia máxima" value={num(peak[1], 3)} />
-    <Readout label="Varianza teórica de salida" value="1" />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Coeficientes del filtro")} value={String(a.length)} />
+    <Readout label={tr("Frecuencia de máximo en la malla")} value={num(peak[0], 3) + tr(" ciclos/muestra")} />
+    <Readout label={tr("Ganancia máxima")} value={num(peak[1], 3)} />
+    <Readout label={tr("Varianza teórica de salida")} value="1" />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 290px), 1fr))', gap: '0.8rem' }}>
       <div style={{ minWidth: 0 }}>
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Los primeros 120 valores</p>
-        <Plot x={[-20, 132]} y={[-maxPath * 1.4, maxPath]} height={230} axes={false} equal={false} grid="major" ariaLabel="Ruido original y ruido filtrado en el tiempo">
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Los primeros 120 valores")}{""}</p>
+        <Plot x={[-20, 132]} y={[-maxPath * 1.4, maxPath]} height={230} axes={false} equal={false} grid="major" ariaLabel={tr("Ruido original y ruido filtrado en el tiempo")}>
           <TickLabels xTicks={[20, 40, 60, 80, 100, 120]} yTicks={[-maxPath / 2, 0, maxPath / 2]} xAt={1} bottom={-maxPath * 1.26} digits={0} />
           <Curve points={originalPoints} color="var(--viz-1)" width={1.1} />
           <Curve points={filteredPoints} color="var(--viz-3)" width={2} />
         </Plot>
-        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Tiempo en muestras</div>
+        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo en muestras")}{""}</div>
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Ganancia espectral exacta</p>
-        <Plot x={[-0.1, 0.52]} y={[-0.2 * high, high]} height={230} axes={false} equal={false} grid="major" ariaLabel="Ganancia del filtro frente a frecuencia">
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Ganancia espectral exacta")}{""}</p>
+        <Plot x={[-0.1, 0.52]} y={[-0.2 * high, high]} height={230} axes={false} equal={false} grid="major" ariaLabel={tr("Ganancia del filtro frente a frecuencia")}>
           <TickLabels xTicks={[0, 0.1, 0.2, 0.3, 0.4, 0.5]} yTicks={[0, high / 2, 0.9 * high]} xAt={0} bottom={-0.14 * high} />
           <Segment from={[0, 1]} to={[0.5, 1]} color="var(--viz-1)" width={1.4} dashed />
           <Curve points={response} color="var(--viz-3)" width={2.2} />
         </Plot>
-        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Frecuencia en ciclos por muestra</div>
+        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Frecuencia en ciclos por muestra")}{""}</div>
       </div>
     </div>
-    <Legend items={[{ label: 'Ruido original / ganancia 1', color: 'var(--viz-1)', kind: 'line' }, { label: 'Salida / ganancia del filtro', color: 'var(--viz-3)', kind: 'line' }]} />
+    <Legend items={[{ label: tr("Ruido original / ganancia 1"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Salida / ganancia del filtro"), color: 'var(--viz-3)', kind: 'line' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      El ruido es normal independiente de varianza uno. El filtro finito es A(B)=c·[(1+B)/2]ˢ(1−B)ᵈ, con c elegido para que la suma de cuadrados de los coeficientes sea uno. Por eso la salida también tiene varianza teórica uno: el gráfico muestra cómo se redistribuye esa varianza en frecuencia. La curva es |A(e⁻ⁱω)|², con ω=2πf; no es una estimación tomada de la trayectoria.
-    </p>
+      {"\n      "}{tr("El ruido es normal independiente de varianza uno. El filtro finito es A(B)=c·[(1+B)/2]ˢ(1−B)ᵈ, con c elegido para que la suma de cuadrados de los coeficientes sea uno. Por eso la salida también tiene varianza teórica uno: el gráfico muestra cómo se redistribuye esa varianza en frecuencia. La curva es |A(e⁻ⁱω)|², con ω=2πf; no es una estimación tomada de la trayectoria.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      La frecuencia indicada es el máximo en una malla de 251 puntos; puede estar en un extremo. La misma secuencia se filtra en cada ajuste y se incluye historial anterior para evitar ceros iniciales. Las ondas son una consecuencia del filtro aplicado al ruido, no prueban que exista un oscilador externo.
-    </p>
+      {"\n      "}{tr("La frecuencia indicada es el máximo en una malla de 251 puntos; puede estar en un extremo. La misma secuencia se filtra en cada ajuste y se incluye historial anterior para evitar ceros iniciales. Las ondas son una consecuencia del filtro aplicado al ruido, no prueban que exista un oscilador externo.")}{"\n    "}</p>
   </Widget>;
 }

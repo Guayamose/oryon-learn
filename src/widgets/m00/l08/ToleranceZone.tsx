@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Segment, Region, Polygon, Draggable, Slider, Segmented, Select, Toggle, ControlGroup, Readout, Callout, RichText, Legend, usePlot, type Vec2 } from '@/widgets/kit';
 import { ZONE_CASES, accepts, sci, pow10, r2, useNarrow, PlotText, type ZoneCase } from './lib';
@@ -60,7 +62,7 @@ const LABEL_OFF: Record<string, { dx: number; dy: number; anchor: 'start' | 'end
 };
 
 /** Marcador de un caso: círculo (redondeo) o rombo (bug); relleno si se acepta, hueco si se rechaza. */
-function CaseMark({ c, ok, selected, onSelect, narrow }: { c: ZoneCase; ok: boolean; selected: boolean; onSelect: () => void; narrow: boolean }) {
+function CaseMark({ c, ok, selected, onSelect, narrow, locale }: { c: ZoneCase; ok: boolean; selected: boolean; onSelect: () => void; narrow: boolean; locale: Locale }) {
   const { sx, sy } = usePlot();
   const [x, y] = pos(c);
   const px = r2(sx(x));
@@ -70,8 +72,8 @@ function CaseMark({ c, ok, selected, onSelect, narrow }: { c: ZoneCase; ok: bool
   const r = selected ? 7.5 : 6;
   const lo = LABEL_OFF[c.id];
   return (
-    <g onClick={onSelect} style={{ cursor: 'pointer' }} role="button" aria-label={`${c.label}: ${ok ? 'aceptado' : 'rechazado'}`}>
-      <title>{c.label}</title>
+    <g onClick={onSelect} style={{ cursor: 'pointer' }} role="button" aria-label={`${locale === "en" ? (english[c.label] ?? c.label) : c.label}: ${locale === "en" ? (ok ? "accepted" : "rejected") : (ok ? "aceptado" : "rechazado")}`}>
+      <title>{locale === "en" ? (english[c.label] ?? c.label) : c.label}</title>
       <circle cx={px} cy={py} r={14} fill="transparent" />
       {wrong && <circle cx={px} cy={py} r={r + 5} fill="none" stroke="var(--status-warning)" strokeWidth={1.6} strokeDasharray="3 2.5" />}
       {c.kind === 'r' ? (
@@ -87,14 +89,14 @@ function CaseMark({ c, ok, selected, onSelect, narrow }: { c: ZoneCase; ok: bool
           dominantBaseline="middle"
           style={{ fill: selected ? 'var(--ink)' : 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontSize: 11, fontWeight: selected ? 700 : 550, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3, strokeLinejoin: 'round', pointerEvents: 'none' }}
         >
-          {c.short}
+          {locale === "en" ? (english[c.short] ?? c.short) : c.short}
         </text>
       )}
     </g>
   );
 }
 
-function CasesPlot({ cases, rtol, atol, sel, setSel, narrow }: { cases: ZoneCase[]; rtol: number; atol: number; sel: string; setSel: (s: string) => void; narrow: boolean }) {
+function CasesPlot({ cases, rtol, atol, sel, setSel, narrow, locale }: { cases: ZoneCase[]; rtol: number; atol: number; sel: string; setSel: (s: string) => void; narrow: boolean; locale: Locale }) {
   const thr = (x: number) => {
     const t = atol + rtol * 10 ** x;
     return t > 0 ? Math.min(YMAX + 1, Math.max(YMIN - 1, Math.log10(t))) : YMIN - 1;
@@ -103,7 +105,7 @@ function CasesPlot({ cases, rtol, atol, sel, setSel, narrow }: { cases: ZoneCase
   const xBreak = -12.1;
   const knee = atol > 0 && rtol > 0 ? Math.log10(atol / rtol) : null;
   return (
-    <Plot x={[XMIN, XMAX]} y={[YMIN, YMAX]} equal={false} height={narrow ? 340 : 430} grid={false} axes={false} ticks={false} margin={{ top: 6, bottom: 4, left: 4, right: 6 }} ariaLabel="Error frente a valor esperado, en escala logarítmica, con la región que acepta assert_allclose">
+    <Plot x={[XMIN, XMAX]} y={[YMIN, YMAX]} equal={false} height={narrow ? 340 : 430} grid={false} axes={false} ticks={false} margin={{ top: 6, bottom: 4, left: 4, right: 6 }} ariaLabel={locale === 'en' ? 'Error versus expected value on a logarithmic scale, with assert_allclose acceptance region' : 'Error frente a valor esperado, en escala logarítmica, con la región que acepta assert_allclose'}>
       {/* rejilla */}
       {[-25, -20, -15, -10, -5, 0].map((y) => (
         <g key={`gy${y}`}>
@@ -131,7 +133,7 @@ function CasesPlot({ cases, rtol, atol, sel, setSel, narrow }: { cases: ZoneCase
         ↑ error |a − d|
       </PlotText>
       <PlotText at={[XMAX, YMIN]} anchor="end" offset={[-2, -6]} style={{ fontSize: 11, fontWeight: 650, fill: 'var(--ink-2)' }}>
-        valor esperado |d| →
+        {locale === 'en' ? 'expected value |d| →' : 'valor esperado |d| →'}
       </PlotText>
       <Segment from={[xBreak, YBOT + 0.9]} to={[xBreak, YMAX]} color="var(--viz-axis)" width={1} dashed />
       <Segment from={[-13.8, YFLOOR + 0.55]} to={[XMAX, YFLOOR + 0.55]} color="var(--viz-axis)" width={1} dashed opacity={0.6} />
@@ -164,14 +166,14 @@ function CasesPlot({ cases, rtol, atol, sel, setSel, narrow }: { cases: ZoneCase
         </PlotText>
       )}
       {cases.map((c) => (
-        <CaseMark key={c.id} c={c} ok={accepts(c.d, c.e, rtol, atol)} selected={sel === c.id} onSelect={() => setSel(c.id)} narrow={narrow} />
+        <CaseMark locale={locale} key={c.id} c={c} ok={accepts(c.d, c.e, rtol, atol)} selected={sel === c.id} onSelect={() => setSel(c.id)} narrow={narrow} />
       ))}
     </Plot>
   );
 }
 
 /** Vista geométrica: banda (atol) más cono (rtol) en el plano (d, a − d) o en el plano (d, a). */
-function GeoPlot({ rtol, atol, straight, probe, setProbe, narrow }: { rtol: number; atol: number; straight: boolean; probe: Vec2; setProbe: (p: Vec2) => void; narrow: boolean }) {
+function GeoPlot({ rtol, atol, straight, probe, setProbe, narrow, locale }: { rtol: number; atol: number; straight: boolean; probe: Vec2; setProbe: (p: Vec2) => void; narrow: boolean; locale: Locale }) {
   const D = 10;
   const T = (d: number) => atol + rtol * Math.abs(d);
   const Y = straight ? Math.max(1.6 * T(D), 1e-300) : D;
@@ -184,7 +186,7 @@ function GeoPlot({ rtol, atol, straight, probe, setProbe, narrow }: { rtol: numb
   const cone: Vec2[] = straight ? [[-D, rtol * D], [0, 0], [D, rtol * D], [D, -rtol * D], [0, 0], [-D, -rtol * D]] : [[-D, -D + rtol * D], [0, 0], [D, D + rtol * D], [D, D - rtol * D], [0, 0], [-D, -D - rtol * D]];
   const yTicks = straight ? [-Y / 1.6, 0, Y / 1.6] : [-10, -5, 0, 5, 10];
   return (
-    <Plot x={[-D - (narrow ? 4.8 : 2.6), D + 0.4]} y={[-Y * 1.04, Y * 1.04]} equal={false} height={narrow ? 300 : 380} grid={false} axes={false} ticks={false} margin={{ top: 6, bottom: 6, left: 4, right: 6 }} ariaLabel="Región aceptada en el plano del valor esperado y el error">
+    <Plot x={[-D - (narrow ? 4.8 : 2.6), D + 0.4]} y={[-Y * 1.04, Y * 1.04]} equal={false} height={narrow ? 300 : 380} grid={false} axes={false} ticks={false} margin={{ top: 6, bottom: 6, left: 4, right: 6 }} ariaLabel={locale === 'en' ? 'Acceptance region in expected-value and error plane' : 'Región aceptada en el plano del valor esperado y el error'}>
       {[-10, -5, 0, 5, 10].map((x) => (
         <g key={`vx${x}`}>
           <Segment from={[x, -Y]} to={[x, Y]} color="var(--viz-grid)" width={1} />
@@ -214,13 +216,14 @@ function GeoPlot({ rtol, atol, straight, probe, setProbe, narrow }: { rtol: numb
         }}
         color={accepts(probe[0], straight ? probe[1] * Y : probe[1] - probe[0], rtol, atol) ? C_ROUND : C_BUG}
         r={7}
-        name="resultado de prueba"
+        name={locale === 'en' ? 'test result' : 'resultado de prueba'}
       />
     </Plot>
   );
 }
 
-export default function ToleranceZone() {
+export default function ToleranceZone({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const narrow = useNarrow();
   const [view, setView] = useState<View>('cases');
   const [dtype, setDtype] = useState<DType>('float32');
@@ -257,14 +260,14 @@ export default function ToleranceZone() {
     const roundRejected = cases.filter((c) => c.kind === 'r' && c.d !== 0 && !acc(c.id));
     const bugsIn = cases.filter((c) => c.kind === 'b' && acc(c.id));
     if (zeroRejected.length && atol === 0)
-      return { tone: 'warn' as const, text: 'Con $\\texttt{atol} = 0$, un resultado que debería valer 0 solo pasa si es exactamente 0: allí $\\texttt{rtol}\\cdot\\abs{d} = 0$. El redondeo de $\\sin\\pi$ no tiene arreglo sin tolerancia absoluta.' };
-    if (zeroRejected.length) return { tone: 'warn' as const, text: `$\\texttt{atol} = ${sci(atol).replace('·', '\\cdot ')}$ no cubre el redondeo de los valores que deberían ser 0. Ese redondeo es del orden de $u$ por la escala de los datos, no del resultado.` };
-    if (roundRejected.length) return { tone: 'warn' as const, text: `Falsa alarma: «${roundRejected[0].short}» es un cálculo correcto y se rechaza. La tolerancia es más estricta que el redondeo de ${dtype}.` };
+      return { tone: 'warn' as const, text: tr("Con $\\texttt{atol} = 0$, un resultado que debería valer 0 solo pasa si es exactamente 0: allí $\\texttt{rtol}\\cdot\\abs{d} = 0$. El redondeo de $\\sin\\pi$ no tiene arreglo sin tolerancia absoluta.") };
+    if (zeroRejected.length) return { tone: 'warn' as const, text: en ? `$\\texttt{atol} = ${sci(atol).replace('·', '\\cdot ')}$ does not cover rounding of values that should be 0. Rounding is on the order of $u$ times the data scale, not the result.` : `$\\texttt{atol} = ${sci(atol).replace('·', '\\cdot ')}$ no cubre el redondeo de los valores que deberían ser 0. Ese redondeo es del orden de $u$ por la escala de los datos, no del resultado.` };
+    if (roundRejected.length) return { tone: 'warn' as const, text: en ? `False alarm: “${tr(roundRejected[0].short)}” is a correct calculation and is rejected. Tolerance is stricter than ${dtype} rounding.` : `Falsa alarma: «${roundRejected[0].short}» es un cálculo correcto y se rechaza. La tolerancia es más estricta que el redondeo de ${dtype}.` };
     if (bugsIn.some((c) => c.id === 'pdf') && atol >= 9e-9)
-      return { tone: 'warn' as const, text: `La densidad sin $1/\\sqrt{2\\pi}$ se equivoca en un 151 % y pasa: su error, $9\\cdot 10^{-9}$, cabe en $\\texttt{atol}$. $\\texttt{atol}$ tiene las unidades de la magnitud: $10^{-8}$ no es «pequeño» para un número de tamaño $10^{-8}$.` };
-    if (bugsIn.length) return { tone: 'warn' as const, text: `Tolerancia demasiado laxa: el bug «${bugsIn[0].short}» (error relativo ${sci(Math.abs(bugsIn[0].e / bugsIn[0].d), 1)}) pasa el test.` };
-    return { tone: 'good' as const, text: 'Esta pareja acepta todo el redondeo y rechaza los cinco bugs.' };
-  }, [cases, rtol, atol, dtype]);
+      return { tone: 'warn' as const, text: en ? `Density without $1/\\sqrt{2\\pi}$ is wrong by 151% and passes: its error, $9\\cdot 10^{-9}$, fits within $\\texttt{atol}$. $\\texttt{atol}$ has the quantity's units: $10^{-8}$ is not “small” for a number of size $10^{-8}$.` : `La densidad sin $1/\\sqrt{2\\pi}$ se equivoca en un 151 % y pasa: su error, $9\\cdot 10^{-9}$, cabe en $\\texttt{atol}$. $\\texttt{atol}$ tiene las unidades de la magnitud: $10^{-8}$ no es «pequeño» para un número de tamaño $10^{-8}$.` };
+    if (bugsIn.length) return { tone: 'warn' as const, text: en ? `Tolerance is too loose: bug “${tr(bugsIn[0].short)}” (relative error ${sci(Math.abs(bugsIn[0].e / bugsIn[0].d), 1)}) passes the test.` : `Tolerancia demasiado laxa: el bug «${bugsIn[0].short}» (error relativo ${sci(Math.abs(bugsIn[0].e / bugsIn[0].d), 1)}) pasa el test.` };
+    return { tone: 'good' as const, text: tr("Esta pareja acepta todo el redondeo y rechaza los cinco bugs.") };
+  }, [cases, rtol, atol, dtype, locale]);
 
   const infeasible32 = dtype === 'float32' && view === 'cases';
 
@@ -275,7 +278,7 @@ export default function ToleranceZone() {
   const gOk = accepts(gd, ge, rtol, atol);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setView('cases');
         setDtype('float32');
@@ -285,7 +288,7 @@ export default function ToleranceZone() {
         setProbe([6, 0.7]);
         setProbePlane([6, 6.6]);
       }}
-      hint={view === 'cases' ? 'Mueve rtol y atol o elige una configuración. Pulsa un punto para ver su cálculo. Círculos: cálculos correctos; rombos: bugs.' : 'Arrastra el resultado de prueba. Sube rtol hasta 0.1 para ver el cono en el plano sin enderezar.'}
+      hint={view === 'cases' ? tr("Mueve rtol y atol o elige una configuración. Pulsa un punto para ver su cálculo. Círculos: cálculos correctos; rombos: bugs.") : tr("Arrastra el resultado de prueba. Sube rtol hasta 0.1 para ver el cono en el plano sin enderezar.")}
       controls={
         <>
           <Segmented
@@ -296,8 +299,8 @@ export default function ToleranceZone() {
               if (v === 'geo' && atol === 0) applyPreset('torch64');
             }}
             options={[
-              { value: 'cases', label: 'Casos reales' },
-              { value: 'geo', label: 'Geometría' },
+              { value: 'cases', label: tr("Casos reales") },
+              { value: 'geo', label: tr("Geometría") },
             ]}
           />
           {view === 'cases' && (
@@ -310,9 +313,9 @@ export default function ToleranceZone() {
               ]}
             />
           )}
-          {view === 'geo' && <Toggle label="Enderezar la diagonal (eje vertical: obtenido − esperado)" checked={straight} onChange={setStraight} />}
-          <ControlGroup title="Tolerancias">
-            <Select label="Configuración (rtol, atol)" value={preset} onChange={applyPreset} options={[...(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((k) => ({ value: k as PresetKey, label: PRESETS[k].label })), { value: 'custom' as PresetKey, label: 'A mano' }]} />
+          {view === 'geo' && <Toggle label={tr("Enderezar la diagonal (eje vertical: obtenido − esperado)")} checked={straight} onChange={setStraight} />}
+          <ControlGroup title={tr("Tolerancias")}>
+            <Select label={tr("Configuración (rtol, atol)")} value={preset} onChange={applyPreset} options={[...(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((k) => ({ value: k as PresetKey, label: tr(PRESETS[k].label) })), { value: 'custom' as PresetKey, label: tr("A mano") }]} />
             <Slider
               label="rtol"
               value={lr}
@@ -345,60 +348,60 @@ export default function ToleranceZone() {
       readouts={
         view === 'cases' ? (
           <>
-            <Readout label="Redondeo aceptado" value={`${okR} de ${nR}`} color={C_ROUND} emphasis={okR === nR} />
-            <Readout label="Bugs rechazados" value={`${rejB} de ${nB}`} color={C_BUG} emphasis={rejB === nB} />
+            <Readout label={tr("Redondeo aceptado")} value={`${okR} ${en ? "of" : "de"} ${nR}`} color={C_ROUND} emphasis={okR === nR} />
+            <Readout label={tr("Bugs rechazados")} value={`${rejB} ${en ? "of" : "de"} ${nB}`} color={C_BUG} emphasis={rejB === nB} />
             <Callout tone={status.tone}>
               <RichText text={status.text} />
             </Callout>
             <div style={{ borderTop: '1px solid var(--line)', paddingTop: '0.4rem', marginTop: '0.2rem' }}>
-              <div style={{ font: '600 0.8rem var(--font-sans)', color: cur.kind === 'r' ? C_ROUND : C_BUG, marginBottom: '0.25rem' }}>{cur.label}</div>
-              <Readout label="Esperado $d$" value={sci(cur.d, 6)} />
+              <div style={{ font: '600 0.8rem var(--font-sans)', color: cur.kind === 'r' ? C_ROUND : C_BUG, marginBottom: '0.25rem' }}>{tr(cur.label)}</div>
+              <Readout label={tr("Esperado $d$")} value={sci(cur.d, 6)} />
               <Readout label="$\abs{a - d}$" value={sci(Math.abs(cur.e), 2)} />
-              <Readout label="Error relativo" value={cur.d === 0 ? 'no definido' : sci(Math.abs(cur.e / cur.d), 2)} />
+              <Readout label={tr("Error relativo")} value={cur.d === 0 ? tr("no definido") : sci(Math.abs(cur.e / cur.d), 2)} />
               <Readout label="$\texttt{atol} + \texttt{rtol}\cdot\abs{d}$" value={sci(atol + rtol * Math.abs(cur.d), 2)} />
-              <Readout label="Veredicto" value={accepts(cur.d, cur.e, rtol, atol) ? 'pasa' : 'falla'} emphasis />
+              <Readout label={tr("Veredicto")} value={accepts(cur.d, cur.e, rtol, atol) ? tr("pasa") : tr("falla")} emphasis />
             </div>
             {infeasible32 && okR + rejB === nR + nB - 1 && (
               <Callout tone="info">
-                <RichText text="En float32 ninguna pareja acierta los trece: los ceros redondeados piden $\texttt{atol} \ge 7.2\cdot 10^{-7}$ y la densidad pide $\texttt{atol} < 9.2\cdot 10^{-9}$. Cada test necesita su propia escala." />
+                <RichText text={tr("En float32 ninguna pareja acierta los trece: los ceros redondeados piden $\\texttt{atol} \\ge 7.2\\cdot 10^{-7}$ y la densidad pide $\\texttt{atol} < 9.2\\cdot 10^{-9}$. Cada test necesita su propia escala.")} />
               </Callout>
             )}
           </>
         ) : (
           <>
-            <Readout label="Esperado $d$" value={sci(gd, 3)} />
-            <Readout label="Error $a - d$" value={sci(ge, 2)} />
-            <Readout label="Aporta atol" value={sci(atol, 2)} color={C_ZONE} />
-            <Readout label="Aporta $\texttt{rtol}\cdot\abs{d}$" value={sci(rtol * Math.abs(gd), 2)} color={C_CONE} />
-            <Readout label="Codo en $\abs{d} = \texttt{atol}/\texttt{rtol}$" value={atol === 0 ? '0 (solo cono)' : sci(atol / rtol, 2)} />
-            <Readout label="Veredicto" value={gOk ? 'pasa' : 'falla'} emphasis color={gOk ? C_ROUND : C_BUG} />
+            <Readout label={tr("Esperado $d$")} value={sci(gd, 3)} />
+            <Readout label={tr("Error $a - d$")} value={sci(ge, 2)} />
+            <Readout label={tr("Aporta atol")} value={sci(atol, 2)} color={C_ZONE} />
+            <Readout label={tr("Aporta $\\texttt{rtol}\\cdot\\abs{d}$")} value={sci(rtol * Math.abs(gd), 2)} color={C_CONE} />
+            <Readout label={tr("Codo en $\\abs{d} = \\texttt{atol}/\\texttt{rtol}$")} value={atol === 0 ? tr("0 (solo cono)") : sci(atol / rtol, 2)} />
+            <Readout label={tr("Veredicto")} value={gOk ? tr("pasa") : tr("falla")} emphasis color={gOk ? C_ROUND : C_BUG} />
           </>
         )
       }
     >
       {view === 'cases' ? (
         <>
-          <CasesPlot cases={cases} rtol={rtol} atol={atol} sel={sel} setSel={setSel} narrow={narrow} />
+          <CasesPlot locale={locale} cases={cases} rtol={rtol} atol={atol} sel={sel} setSel={setSel} narrow={narrow} />
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'cálculo correcto (redondeo)', color: C_ROUND, kind: 'dot' },
-                { label: 'cálculo con un bug', color: C_BUG, kind: 'dot' },
-                { label: 'región aceptada: $\\abs{a - d} \\le \\texttt{atol} + \\texttt{rtol}\\,\\abs{d}$', color: C_ZONE, kind: 'line' },
-                { label: 'anillo: el test se equivoca', color: 'var(--status-warning)', kind: 'dash' },
+                { label: tr("cálculo correcto (redondeo)"), color: C_ROUND, kind: 'dot' },
+                { label: tr("cálculo con un bug"), color: C_BUG, kind: 'dot' },
+                { label: tr("región aceptada: $\\abs{a - d} \\le \\texttt{atol} + \\texttt{rtol}\\,\\abs{d}$"), color: C_ZONE, kind: 'line' },
+                { label: tr("anillo: el test se equivoca"), color: 'var(--status-warning)', kind: 'dash' },
               ]}
             />
           </div>
         </>
       ) : (
         <>
-          <GeoPlot rtol={rtol} atol={atol} straight={straight} probe={straight ? probe : probePlane} setProbe={straight ? setProbe : setProbePlane} narrow={narrow} />
+          <GeoPlot locale={locale} rtol={rtol} atol={atol} straight={straight} probe={straight ? probe : probePlane} setProbe={straight ? setProbe : setProbePlane} narrow={narrow} />
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'banda $\\abs{a - d} \\le \\texttt{atol}$', color: C_ZONE, kind: 'line' },
-                { label: 'cono $\\abs{a - d} \\le \\texttt{rtol}\\,\\abs{d}$', color: C_CONE, kind: 'line' },
-                { label: 'frontera: la suma de las dos', color: 'var(--ink-2)', kind: 'line' },
+                { label: tr("banda $\\abs{a - d} \\le \\texttt{atol}$"), color: C_ZONE, kind: 'line' },
+                { label: tr("cono $\\abs{a - d} \\le \\texttt{rtol}\\,\\abs{d}$"), color: C_CONE, kind: 'line' },
+                { label: tr("frontera: la suma de las dos"), color: 'var(--ink-2)', kind: 'line' },
               ]}
             />
           </div>

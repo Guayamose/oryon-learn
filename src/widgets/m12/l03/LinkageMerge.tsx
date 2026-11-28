@@ -1,7 +1,8 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, Legend, Player, useStepper } from '@/widgets/kit';
 import { useNarrow, useWidth, num, scaleOf, linearTicks, fitScales, mergePath, SvgText, panelTitle, TXT, CLUSTER_COLORS, NEUTRAL } from './lib';
-import { euclid, linkage, layout, members, labelsAfter, METHOD_LABEL, methodName, type Method, type Merge } from './core';
+import { euclid, linkage, layout, members, labelsAfter, METHOD_LABEL, ENGLISH_METHOD_LABEL, methodName, type Method, type Merge } from './core';
 import { twoCloudsBridge, threeBlobs, triangle, type Dataset } from './data';
 
 /*
@@ -67,6 +68,14 @@ function witness(pts: Dataset['pts'], A: number[], B: number[], method: Method):
   return [c(A), c(B)];
 }
 
+const ENGLISH_WHAT: Record<Method, string> = {
+  single: 'the distance between the closest two points, one per cluster',
+  complete: 'the distance between the farthest two points, one per cluster',
+  average: 'the mean distance over all cross-cluster pairs',
+  ward: 'the increase in inertia (height is √(2·increase))',
+  centroid: 'the distance between the two cluster centroids',
+};
+
 const WHAT: Record<Method, string> = {
   single: 'la distancia entre los dos puntos más próximos (uno de cada cluster)',
   complete: 'la distancia entre los dos puntos más lejanos (uno de cada cluster)',
@@ -75,7 +84,10 @@ const WHAT: Record<Method, string> = {
   centroid: 'la distancia entre los centroides de los dos clusters',
 };
 
-export default function LinkageMerge() {
+export default function LinkageMerge({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const labels = en ? ENGLISH_METHOD_LABEL : METHOD_LABEL;
+  const criteria = en ? ENGLISH_WHAT : WHAT;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [ds, setDs] = useState<DsKey>('puente');
@@ -150,13 +162,13 @@ export default function LinkageMerge() {
 
   const inversion = !!(last && prev && last.h < prev.h - 1e-9);
   let msg = '';
-  if (!last) msg = 'Cada punto es un cluster. Pulsa reproducir o mueve la línea de tiempo: en cada paso se fusiona la pareja con menor valor del criterio.';
+  if (!last) msg = (en ? "Each point starts as a cluster. Press play or move the timeline. At each step, the pair with the lowest criterion value merges." : 'Cada punto es un cluster. Pulsa reproducir o mueve la línea de tiempo: en cada paso se fusiona la pareja con menor valor del criterio.');
   else if (inversion)
-    msg = `Inversión: esta fusión (altura ${num(last.h, 2)}) queda por debajo de la anterior (${num(prev!.h, 2)}). El enlace por centroides no es monótono, y el dendrograma tiene un brazo que baja.`;
+    msg = (en ? `Inversion. This merge at height ${num(last.h, 2)} lies below the preceding merge at ${num(prev!.h, 2)}. Centroid linkage is not monotone, so a branch in the dendrogram turns downward.` : `Inversión: esta fusión (altura ${num(last.h, 2)}) queda por debajo de la anterior (${num(prev!.h, 2)}). El enlace por centroides no es monótono, y el dendrograma tiene un brazo que baja.`);
   else
-    msg = `Paso ${step}: se unen clusters de ${mem[last.a].length} y ${mem[last.b].length} puntos a altura ${num(last.h, 2)}. El criterio mide ${WHAT[method]}.`;
+    msg = (en ? `Step ${step}. Clusters with ${mem[last.a].length} and ${mem[last.b].length} points merge at height ${num(last.h, 2)}. The criterion measures ${criteria[method]}.` : `Paso ${step}: se unen clusters de ${mem[last.a].length} y ${mem[last.b].length} puntos a altura ${num(last.h, 2)}. El criterio mide ${criteria[method]}.`);
   if (ds === 'puente' && mix >= 0 && step > mix)
-    msg += ` Las dos nubes ya se han mezclado: lo hicieron en el paso ${mix + 1} de ${n - 1}, a altura ${num(merges[mix].h, 2)} (sin el puente, la menor distancia entre ellas es ${num(gapReal, 2)}).`;
+    msg += (en ? ` The two blobs first mixed at step ${mix + 1} of ${n - 1}, at height ${num(merges[mix].h, 2)}. Without the bridge their minimum distance is ${num(gapReal, 2)}.` : ` Las dos nubes ya se han mezclado: lo hicieron en el paso ${mix + 1} de ${n - 1}, a altura ${num(merges[mix].h, 2)} (sin el puente, la menor distancia entre ellas es ${num(gapReal, 2)}).`);
 
   const reset = () => {
     setDs('puente');
@@ -165,45 +177,45 @@ export default function LinkageMerge() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Compara la altura a la que se mezclan las dos nubes con cada enlace, y mira si el dendrograma muestra dos grupos. Cambia de enlace sin mover la línea de tiempo."
+      hint={en ? "Compare the height at which the two blobs mix for each linkage. See whether the dendrogram shows two groups. Change linkage while keeping the same timeline position." : "Compara la altura a la que se mezclan las dos nubes con cada enlace, y mira si el dendrograma muestra dos grupos. Cambia de enlace sin mover la línea de tiempo."}
       controls={
         <>
           <Segmented<DsKey>
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={ds}
             onChange={setDs}
             options={[
-              { value: 'puente', label: 'Dos nubes y un puente' },
-              { value: 'tres', label: 'Tres nubes' },
-              { value: 'triangulo', label: 'Triángulo' },
+              { value: 'puente', label: (en ? "Two blobs and a bridge" : 'Dos nubes y un puente') },
+              { value: 'tres', label: (en ? "Three blobs" : 'Tres nubes') },
+              { value: 'triangulo', label: (en ? "Triangle" : 'Triángulo') },
             ]}
           />
-          <Segmented<Method> label="Enlace" value={method} onChange={setMethod} options={METHODS.map((m) => ({ value: m, label: METHOD_LABEL[m] }))} />
+          <Segmented<Method> label={en ? "Linkage" : "Enlace"} value={method} onChange={setMethod} options={METHODS.map((m) => ({ value: m, label: labels[m] }))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Fusiones hechas" value={`${step} de ${n - 1}`} />
-          <Readout label="Clusters que quedan" value={String(n - step)} emphasis />
-          <Readout label="Altura de la última fusión" value={last ? num(last.h, 3) : '0'} color="var(--viz-5)" />
-          <Readout label="Mayor cluster (puntos)" value={String(Math.max(...Array.from({ length: n }, (_, i) => state.labels.filter((l) => l === i).length)))} />
-          {ds === 'puente' && <Readout label="Altura a la que se mezclan las nubes" value={mix >= 0 ? num(merges[mix].h, 2) : '-'} emphasis />}
-          {ds === 'puente' && <Readout label="Menor distancia entre las nubes, sin puente" value={num(gapReal, 2)} />}
+          <Readout label={en ? "Merges completed" : "Fusiones hechas"} value={(en ? `${step} of ${n - 1}` : `${step} de ${n - 1}`)} />
+          <Readout label={en ? "Clusters remaining" : "Clusters que quedan"} value={String(n - step)} emphasis />
+          <Readout label={en ? "Last merge height" : "Altura de la última fusión"} value={last ? num(last.h, 3) : '0'} color="var(--viz-5)" />
+          <Readout label={en ? "Largest cluster (points)" : "Mayor cluster (puntos)"} value={String(Math.max(...Array.from({ length: n }, (_, i) => state.labels.filter((l) => l === i).length)))} />
+          {ds === 'puente' && <Readout label={en ? "Height where the blobs mix" : "Altura a la que se mezclan las nubes"} value={mix >= 0 ? num(merges[mix].h, 2) : '-'} emphasis />}
+          {ds === 'puente' && <Readout label={en ? "Minimum distance between blobs without the bridge" : "Menor distancia entre las nubes, sin puente"} value={num(gapReal, 2)} />}
           <Callout tone={inversion ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
         </>
       }
     >
-      <Player stepper={stepper} label={(s) => `${s} / ${n - 1} fusiones`} />
+      <Player locale={locale} stepper={stepper} label={(s) => (en ? `${s} / ${n - 1} merges` : `${s} / ${n - 1} fusiones`)} />
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap, marginTop: '0.4rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Datos con el enlace ${methodName(method)} tras ${step} fusiones`} />
+            <RichText text={(en ? `Data with ${methodName(method, locale)} linkage after ${step} merges` : `Datos con el enlace ${methodName(method, locale)} tras ${step} fusiones`)} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hsc}`} width={Wp} height={Hsc} role="img" aria-label="Diagrama de dispersión coloreado por cluster" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hsc}`} width={Wp} height={Hsc} role="img" aria-label={en ? "Scatter plot colored by cluster" : "Diagrama de dispersión coloreado por cluster"} style={{ display: 'block', maxWidth: '100%' }}>
             {wit && (
               <line x1={px(wit[0][0])} y1={py(wit[0][1])} x2={px(wit[1][0])} y2={py(wit[1][1])} stroke="var(--ink)" strokeWidth={2.4} strokeLinecap="round" strokeDasharray={method === 'single' || method === 'complete' ? undefined : '5 4'} />
             )}
@@ -229,16 +241,16 @@ export default function LinkageMerge() {
             )}
             {method === 'average' && wit && (
               <SvgText x={Wp - 8} y={Hsc - 8} anchor="end" size={10.5} color="var(--ink-3)">
-                segmento entre centroides (solo orienta)
+                {en ? 'segment between centroids (visual guide)' : 'segmento entre centroides (solo orienta)'}
               </SvgText>
             )}
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Dendrograma: la altura de cada U es el valor del criterio al fusionar" />
+            <RichText text={en ? "Dendrogram. The height of each U shows the criterion value at its merge." : "Dendrograma: la altura de cada U es el valor del criterio al fusionar"} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hs}`} width={Wp} height={Hs} role="img" aria-label="Dendrograma que crece con las fusiones" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hs}`} width={Wp} height={Hs} role="img" aria-label={en ? "Dendrogram growing as clusters merge" : "Dendrograma que crece con las fusiones"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {yTicks.map((t, i) => (
                 <g key={i}>
@@ -267,10 +279,10 @@ export default function LinkageMerge() {
       </div>
       <Legend
         items={[
-          { label: 'cluster (color heredado del mayor)', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'punto aún solo', color: 'var(--ink-3)', kind: 'dot' },
-          { label: 'última fusión', color: 'var(--ink)', kind: 'line' },
-          { label: 'altura de la última fusión', color: 'var(--viz-5)', kind: 'dash' },
+          { label: (en ? "cluster (inherits the larger cluster’s color)" : 'cluster (color heredado del mayor)'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "point still alone" : 'punto aún solo'), color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? "last merge" : 'última fusión'), color: 'var(--ink)', kind: 'line' },
+          { label: (en ? "last merge height" : 'altura de la última fusión'), color: 'var(--viz-5)', kind: 'dash' },
         ]}
       />
     </Widget>

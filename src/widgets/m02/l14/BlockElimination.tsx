@@ -68,7 +68,8 @@ function assemble(A: Mat, B: Mat, Cm: Mat, D: Mat): Mat {
 }
 const zeros = (r: number, c: number): Mat => Array.from({ length: r }, () => new Array(c).fill(0));
 
-function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular: boolean; S: Mat | null; piv: Mat } {
+function buildFrames(M: Mat, p: number, side: Side, locale: 'es' | 'en'): { frames: Frame[]; singular: boolean; S: Mat | null; piv: Mat } {
+  const en = locale === 'en';
   const q = N - p;
   const A = block(M, 0, p, 0, p);
   const B = block(M, 0, p, p, N);
@@ -81,11 +82,11 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
     zero: [],
     schur: null,
     focus: null,
-    title: 'Partición',
+    title: (en ? "Partition" : "Partición"),
     banner:
       side === 'A'
-        ? `Partimos $\\mat{M}$ en bloques con $\\mat{A}$ de $${p} \\times ${p}$ y $\\mat{D}$ de $${q} \\times ${q}$. Vamos a eliminar el bloque $\\mat{C}$ entero de una vez, igual que la eliminación gaussiana elimina un número, usando $\\mat{A}$ como pivote.`
-        : `Partimos $\\mat{M}$ en bloques con $\\mat{A}$ de $${p} \\times ${p}$ y $\\mat{D}$ de $${q} \\times ${q}$. Esta vez el pivote es $\\mat{D}$: eliminaremos el bloque $\\mat{B}$, de abajo arriba.`,
+        ? (en ? `We partition $\\mat{M}$ into blocks with $\\mat{A}$ of size $${p} \\times ${p}$ and $\\mat{D}$ of size $${q} \\times ${q}$. We eliminate the whole block $\\mat{C}$ at once, just as Gaussian elimination removes a number, using $\\mat{A}$ as the pivot.` : `Partimos $\\mat{M}$ en bloques con $\\mat{A}$ de $${p} \\times ${p}$ y $\\mat{D}$ de $${q} \\times ${q}$. Vamos a eliminar el bloque $\\mat{C}$ entero de una vez, igual que la eliminación gaussiana elimina un número, usando $\\mat{A}$ como pivote.`)
+        : (en ? `We partition $\\mat{M}$ into blocks with $\\mat{A}$ of size $${p} \\times ${p}$ and $\\mat{D}$ of size $${q} \\times ${q}$. This time the pivot is $\\mat{D}$: we eliminate block $\\mat{B}$ from bottom to top.` : `Partimos $\\mat{M}$ en bloques con $\\mat{A}$ de $${p} \\times ${p}$ y $\\mat{D}$ de $${q} \\times ${q}$. Esta vez el pivote es $\\mat{D}$: eliminaremos el bloque $\\mat{B}$, de abajo arriba.`),
     op: '\\mat{M} = \\begin{bmatrix} \\mat{A} & \\mat{B} \\\\ \\mat{C} & \\mat{D} \\end{bmatrix}',
     costDone: 0,
   });
@@ -97,8 +98,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
       zero: [],
       schur: null,
       focus: side,
-      title: `Factorizar ${side}`,
-      banner: `**El bloque pivote es singular**: $\\det ${pivName} = 0$, así que no existe $${pivName}^{-1}$ y la eliminación por bloques se detiene aquí, aunque $\\det\\mat{M} = ${fmtCell(det(M)).replace('−', '-')} \\neq 0$. Elige otro tamaño $p$, elimina con el otro bloque o permuta filas.`,
+      title: `${en ? "Factor" : "Factorizar"} ${side}`,
+      banner: (en ? `**The pivot block is singular**: $\\det ${pivName} = 0$, so $${pivName}^{-1}$ does not exist and block elimination stops here, even though $\\det\\mat{M} = ${fmtCell(det(M)).replace('−', '-')} \\neq 0$. Choose another size $p$, eliminate using the other block or swap rows.` : `**El bloque pivote es singular**: $\\det ${pivName} = 0$, así que no existe $${pivName}^{-1}$ y la eliminación por bloques se detiene aquí, aunque $\\det\\mat{M} = ${fmtCell(det(M)).replace('−', '-')} \\neq 0$. Elige otro tamaño $p$, elimina con el otro bloque o permuta filas.`),
       op: `\\det ${pivName} = 0`,
       costDone: 0,
     });
@@ -112,8 +113,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
       zero: [],
       schur: null,
       focus: 'A',
-      title: 'Factorizar A',
-      banner: `Se factoriza el pivote $\\mat{A}$ (LU, $\\tfrac{2}{3}p^3$ operaciones; Cholesky hace la mitad si es simétrica definida positiva) y con él se resuelve $\\mat{A}\\mat{X} = \\mat{B}$: $\\mat{X} = \\mat{A}^{-1}\\mat{B}$, ${q} sistemas a la vez ($2p^2q$). Nunca se forma $\\mat{A}^{-1}$ explícitamente.`,
+      title: (en ? "Factor A" : "Factorizar A"),
+      banner: (en ? `Factor the pivot $\\mat{A}$ (LU, $\\tfrac{2}{3}p^3$ operations; Cholesky takes half as many for a symmetric positive definite matrix) and use it to solve $\\mat{A}\\mat{X} = \\mat{B}$: $\\mat{X} = \\mat{A}^{-1}\\mat{B}$, ${q} systems at once ($2p^2q$). We never explicitly form $\\mat{A}^{-1}$.` : `Se factoriza el pivote $\\mat{A}$ (LU, $\\tfrac{2}{3}p^3$ operaciones; Cholesky hace la mitad si es simétrica definida positiva) y con él se resuelve $\\mat{A}\\mat{X} = \\mat{B}$: $\\mat{X} = \\mat{A}^{-1}\\mat{B}$, ${q} sistemas a la vez ($2p^2q$). Nunca se forma $\\mat{A}^{-1}$ explícitamente.`),
       op: '\\mat{X} = \\mat{A}^{-1}\\mat{B}',
       costDone: 2,
     });
@@ -122,8 +123,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
       zero: ['C'],
       schur: 'D',
       focus: null,
-      title: 'Eliminar C',
-      banner: `Restamos a la fila de bloques inferior $\\mat{C}\\mat{A}^{-1}$ veces la superior. $\\mat{C}$ desaparece y en la esquina queda el **complemento de Schur** $\\mat{S} = \\mat{D} - \\mat{C}\\mat{A}^{-1}\\mat{B}$ (el producto $\\mat{C}\\mat{X}$ cuesta $2pq^2$). Es exactamente lo que dejaría la eliminación gaussiana tras ${p} ${p === 1 ? 'columna' : 'columnas'}.`,
+      title: (en ? "Eliminate C" : "Eliminar C"),
+      banner: (en ? `Subtract $\\mat{C}\\mat{A}^{-1}$ times the upper block row from the lower one. $\\mat{C}$ disappears and the **Schur complement** $\\mat{S} = \\mat{D} - \\mat{C}\\mat{A}^{-1}\\mat{B}$ remains in the corner (the product $\\mat{C}\\mat{X}$ costs $2pq^2$). This is exactly what Gaussian elimination leaves after ${p} ${p === 1 ? 'column' : 'columns'}.` : `Restamos a la fila de bloques inferior $\\mat{C}\\mat{A}^{-1}$ veces la superior. $\\mat{C}$ desaparece y en la esquina queda el **complemento de Schur** $\\mat{S} = \\mat{D} - \\mat{C}\\mat{A}^{-1}\\mat{B}$ (el producto $\\mat{C}\\mat{X}$ cuesta $2pq^2$). Es exactamente lo que dejaría la eliminación gaussiana tras ${p} ${p === 1 ? 'columna' : 'columnas'}.`),
       op: '\\begin{bmatrix} \\mat{I} & \\mat{0} \\\\ -\\mat{C}\\mat{A}^{-1} & \\mat{I} \\end{bmatrix}\\mat{M} = \\begin{bmatrix} \\mat{A} & \\mat{B} \\\\ \\mat{0} & \\mat{S} \\end{bmatrix}',
       costDone: 3,
     });
@@ -132,8 +133,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
       zero: ['B', 'C'],
       schur: 'D',
       focus: null,
-      title: 'Eliminar B',
-      banner: 'Por la derecha, restamos a la columna de bloques derecha $\\mat{A}^{-1}\\mat{B}$ veces la izquierda (ya la tenemos: no cuesta nada nuevo). Queda una matriz diagonal por bloques, así que $\\det\\mat{M} = \\det\\mat{A}\\cdot\\det\\mat{S}$.',
+      title: (en ? "Eliminate B" : "Eliminar B"),
+      banner: (en ? 'On the right, subtract $\\mat{A}^{-1}\\mat{B}$ times the left block column from the right one (already computed: no extra cost). The result is block diagonal, so $\\det\\mat{M} = \\det\\mat{A}\\cdot\\det\\mat{S}$.' : 'Por la derecha, restamos a la columna de bloques derecha $\\mat{A}^{-1}\\mat{B}$ veces la izquierda (ya la tenemos: no cuesta nada nuevo). Queda una matriz diagonal por bloques, así que $\\det\\mat{M} = \\det\\mat{A}\\cdot\\det\\mat{S}$.'),
       op: '\\begin{bmatrix} \\mat{I} & \\mat{0} \\\\ -\\mat{C}\\mat{A}^{-1} & \\mat{I} \\end{bmatrix}\\mat{M}\\begin{bmatrix} \\mat{I} & -\\mat{A}^{-1}\\mat{B} \\\\ \\mat{0} & \\mat{I} \\end{bmatrix} = \\begin{bmatrix} \\mat{A} & \\mat{0} \\\\ \\mat{0} & \\mat{S} \\end{bmatrix}',
       costDone: 3,
     });
@@ -142,8 +143,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
       zero: ['B', 'C'],
       schur: 'D',
       focus: 'D',
-      title: 'Factorizar S',
-      banner: `Para resolver sistemas con $\\mat{M}$ falta factorizar $\\mat{S}$ ($\\tfrac{2}{3}q^3$). Suma los cuatro tramos: $\\tfrac{2}{3}p^3 + 2p^2q + 2pq^2 + \\tfrac{2}{3}q^3 = \\tfrac{2}{3}(p+q)^3$. Es el coste de LU sobre $\\mat{M}$, sea cual sea $p$: eliminar por bloques reorganiza las mismas operaciones en productos de matrices.`,
+      title: (en ? "Factor S" : "Factorizar S"),
+      banner: (en ? `To solve systems with $\\mat{M}$, factor $\\mat{S}$ ($\\tfrac{2}{3}q^3$). Add the four costs: $\\tfrac{2}{3}p^3 + 2p^2q + 2pq^2 + \\tfrac{2}{3}q^3 = \\tfrac{2}{3}(p+q)^3$. This is the cost of LU on $\\mat{M}$ for any $p$: block elimination reorganizes the same operations as matrix products.` : `Para resolver sistemas con $\\mat{M}$ falta factorizar $\\mat{S}$ ($\\tfrac{2}{3}q^3$). Suma los cuatro tramos: $\\tfrac{2}{3}p^3 + 2p^2q + 2pq^2 + \\tfrac{2}{3}q^3 = \\tfrac{2}{3}(p+q)^3$. Es el coste de LU sobre $\\mat{M}$, sea cual sea $p$: eliminar por bloques reorganiza las mismas operaciones en productos de matrices.`),
       op: '\\mat{M} = \\begin{bmatrix} \\mat{I} & \\mat{0} \\\\ \\mat{C}\\mat{A}^{-1} & \\mat{I} \\end{bmatrix}\\begin{bmatrix} \\mat{A} & \\mat{0} \\\\ \\mat{0} & \\mat{S} \\end{bmatrix}\\begin{bmatrix} \\mat{I} & \\mat{A}^{-1}\\mat{B} \\\\ \\mat{0} & \\mat{I} \\end{bmatrix}',
       costDone: 4,
     });
@@ -157,8 +158,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
     zero: [],
     schur: null,
     focus: 'D',
-    title: 'Factorizar D',
-    banner: `Se factoriza el pivote $\\mat{D}$ ($\\tfrac{2}{3}q^3$) y se resuelve $\\mat{D}\\mat{Y} = \\mat{C}$: $\\mat{Y} = \\mat{D}^{-1}\\mat{C}$ ($2q^2p$).`,
+    title: (en ? "Factor D" : "Factorizar D"),
+    banner: (en ? `Factor the pivot $\\mat{D}$ ($\\tfrac{2}{3}q^3$) and solve $\\mat{D}\\mat{Y} = \\mat{C}$: $\\mat{Y} = \\mat{D}^{-1}\\mat{C}$ ($2q^2p$).` : `Se factoriza el pivote $\\mat{D}$ ($\\tfrac{2}{3}q^3$) y se resuelve $\\mat{D}\\mat{Y} = \\mat{C}$: $\\mat{Y} = \\mat{D}^{-1}\\mat{C}$ ($2q^2p$).`),
     op: '\\mat{Y} = \\mat{D}^{-1}\\mat{C}',
     costDone: 2,
   });
@@ -167,8 +168,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
     zero: ['B'],
     schur: 'A',
     focus: null,
-    title: 'Eliminar B',
-    banner: 'Restamos a la fila de bloques superior $\\mat{B}\\mat{D}^{-1}$ veces la inferior. Ahora el complemento queda **arriba a la izquierda**: $\\mat{M}/\\mat{D} = \\mat{A} - \\mat{B}\\mat{D}^{-1}\\mat{C}$, una matriz distinta de $\\mat{D} - \\mat{C}\\mat{A}^{-1}\\mat{B}$ (y de otro tamaño si $p \\neq q$).',
+    title: (en ? "Eliminate B" : "Eliminar B"),
+    banner: (en ? 'Subtract $\\mat{B}\\mat{D}^{-1}$ times the lower block row from the upper one. The complement is now **upper left**: $\\mat{M}/\\mat{D} = \\mat{A} - \\mat{B}\\mat{D}^{-1}\\mat{C}$, a different matrix from $\\mat{D} - \\mat{C}\\mat{A}^{-1}\\mat{B}$ (and of a different size if $p \\neq q$).' : 'Restamos a la fila de bloques superior $\\mat{B}\\mat{D}^{-1}$ veces la inferior. Ahora el complemento queda **arriba a la izquierda**: $\\mat{M}/\\mat{D} = \\mat{A} - \\mat{B}\\mat{D}^{-1}\\mat{C}$, una matriz distinta de $\\mat{D} - \\mat{C}\\mat{A}^{-1}\\mat{B}$ (y de otro tamaño si $p \\neq q$).'),
     op: '\\begin{bmatrix} \\mat{I} & -\\mat{B}\\mat{D}^{-1} \\\\ \\mat{0} & \\mat{I} \\end{bmatrix}\\mat{M} = \\begin{bmatrix} \\mat{M}/\\mat{D} & \\mat{0} \\\\ \\mat{C} & \\mat{D} \\end{bmatrix}',
     costDone: 3,
   });
@@ -177,8 +178,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
     zero: ['B', 'C'],
     schur: 'A',
     focus: null,
-    title: 'Eliminar C',
-    banner: 'Por la derecha se elimina $\\mat{C}$ con $\\mat{D}^{-1}\\mat{C}$, ya calculado. Diagonal por bloques otra vez: $\\det\\mat{M} = \\det(\\mat{M}/\\mat{D})\\cdot\\det\\mat{D}$.',
+    title: (en ? "Eliminate C" : "Eliminar C"),
+    banner: (en ? 'On the right, eliminate $\\mat{C}$ using the already computed $\\mat{D}^{-1}\\mat{C}$. Again the matrix is block diagonal: $\\det\\mat{M} = \\det(\\mat{M}/\\mat{D})\\cdot\\det\\mat{D}$.' : 'Por la derecha se elimina $\\mat{C}$ con $\\mat{D}^{-1}\\mat{C}$, ya calculado. Diagonal por bloques otra vez: $\\det\\mat{M} = \\det(\\mat{M}/\\mat{D})\\cdot\\det\\mat{D}$.'),
     op: '\\begin{bmatrix} \\mat{I} & -\\mat{B}\\mat{D}^{-1} \\\\ \\mat{0} & \\mat{I} \\end{bmatrix}\\mat{M}\\begin{bmatrix} \\mat{I} & \\mat{0} \\\\ -\\mat{D}^{-1}\\mat{C} & \\mat{I} \\end{bmatrix} = \\begin{bmatrix} \\mat{M}/\\mat{D} & \\mat{0} \\\\ \\mat{0} & \\mat{D} \\end{bmatrix}',
     costDone: 3,
   });
@@ -187,8 +188,8 @@ function buildFrames(M: Mat, p: number, side: Side): { frames: Frame[]; singular
     zero: ['B', 'C'],
     schur: 'A',
     focus: 'A',
-    title: 'Factorizar M/D',
-    banner: 'Falta factorizar el complemento $\\mat{M}/\\mat{D}$ ($\\tfrac{2}{3}p^3$). El total vuelve a ser $\\tfrac{2}{3}n^3$: el orden de eliminación cambia qué se invierte, no cuánto se trabaja.',
+    title: (en ? "Factor M/D" : "Factorizar M/D"),
+    banner: (en ? 'The complement $\\mat{M}/\\mat{D}$ still needs factoring ($\\tfrac{2}{3}p^3$). The total is again $\\tfrac{2}{3}n^3$: elimination order changes what is inverted, not the work required.' : 'Falta factorizar el complemento $\\mat{M}/\\mat{D}$ ($\\tfrac{2}{3}p^3$). El total vuelve a ser $\\tfrac{2}{3}n^3$: el orden de eliminación cambia qué se invierte, no cuánto se trabaja.'),
     op: '\\mat{M} = \\begin{bmatrix} \\mat{I} & \\mat{B}\\mat{D}^{-1} \\\\ \\mat{0} & \\mat{I} \\end{bmatrix}\\begin{bmatrix} \\mat{M}/\\mat{D} & \\mat{0} \\\\ \\mat{0} & \\mat{D} \\end{bmatrix}\\begin{bmatrix} \\mat{I} & \\mat{0} \\\\ \\mat{D}^{-1}\\mat{C} & \\mat{I} \\end{bmatrix}',
     costDone: 4,
   });
@@ -243,14 +244,15 @@ function BlockMatrixView({ f, p, fs }: { f: Frame; p: number; fs: number }) {
 }
 
 /** Barra apilada con los cuatro tramos de coste (fracción de 2n³/3). */
-function CostBar({ p, side, done }: { p: number; side: Side; done: number }) {
+function CostBar({ p, side, done, locale }: { p: number; side: Side; done: number; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const q = N - p;
   const [a, bb] = side === 'A' ? [p, q] : [q, p];
   const parts = [
-    { v: (2 / 3) * a ** 3, label: `factorizar ${side}`, color: side === 'A' ? C.A : C.D, tex: '\\tfrac{2}{3}' + (side === 'A' ? 'p^3' : 'q^3') },
+    { v: (2 / 3) * a ** 3, label: `${en ? "factor" : "factorizar"} ${side}`, color: side === 'A' ? C.A : C.D, tex: '\\tfrac{2}{3}' + (side === 'A' ? 'p^3' : 'q^3') },
     { v: 2 * a * a * bb, label: side === 'A' ? 'A⁻¹B' : 'D⁻¹C', color: side === 'A' ? C.B : C.C, tex: side === 'A' ? '2p^2q' : '2q^2p' },
     { v: 2 * a * bb * bb, label: side === 'A' ? 'C·(A⁻¹B)' : 'B·(D⁻¹C)', color: side === 'A' ? C.C : C.B, tex: side === 'A' ? '2pq^2' : '2qp^2' },
-    { v: (2 / 3) * bb ** 3, label: side === 'A' ? 'factorizar S' : 'factorizar M/D', color: C.S, tex: '\\tfrac{2}{3}' + (side === 'A' ? 'q^3' : 'p^3') },
+    { v: (2 / 3) * bb ** 3, label: side === 'A' ? (en ? "factor S" : "factorizar S") : (en ? "factor M/D" : "factorizar M/D"), color: C.S, tex: '\\tfrac{2}{3}' + (side === 'A' ? 'q^3' : 'p^3') },
   ];
   const total = (2 / 3) * N ** 3;
   return (
@@ -285,7 +287,8 @@ function CostBar({ p, side, done }: { p: number; side: Side; done: number }) {
  * Eliminación por bloques animada sobre una matriz 6×6: complemento de Schur en la esquina, forma diagonal
  * por bloques, determinante por bloques y reparto del coste (que siempre suma 2n³/3).
  */
-export default function BlockElimination() {
+export default function BlockElimination({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetId>('spd');
   const [p, setP] = useState(3);
   const [side, setSide] = useState<Side>('A');
@@ -293,7 +296,7 @@ export default function BlockElimination() {
   const narrow = width < 560;
 
   const M = PRESETS[preset].M;
-  const { frames, singular, S, piv } = useMemo(() => buildFrames(M, p, side), [M, p, side]);
+  const { frames, singular, S, piv } = useMemo(() => buildFrames(M, p, side, locale), [M, p, side, locale]);
   const stepper = useStepper(frames.length, { interval: 1500 });
   const s = Math.min(stepper.step, frames.length - 1);
   const f = frames[s];
@@ -317,13 +320,14 @@ export default function BlockElimination() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa ▶ o avanza paso a paso. Cambia el tamaño $p$ del bloque $\mat{A}$ y el bloque con el que se elimina."
+      hint={en ? "Press ▶ or advance step by step. Change the size $p$ of block $\\mat{A}$ and the block used for elimination." : "Pulsa ▶ o avanza paso a paso. Cambia el tamaño $p$ del bloque $\\mat{A}$ y el bloque con el que se elimina."}
       controls={
         <>
           <Select
-            label="Matriz"
+            label={en ? "Matrix" : "Matriz"}
             value={preset}
             onChange={(v) => {
               setPreset(v);
@@ -334,10 +338,10 @@ export default function BlockElimination() {
               }
               restart();
             }}
-            options={(Object.keys(PRESETS) as PresetId[]).map((id) => ({ value: id, label: PRESETS[id].label }))}
+            options={(Object.keys(PRESETS) as PresetId[]).map((id) => ({ value: id, label: en ? (id === 'spd' ? 'Positive definite' : 'With singular pivot') : PRESETS[id].label }))}
           />
           <Slider
-            label="Bloque $\mat{A}$"
+            label={en ? "Block $\\mat{A}$" : "Bloque $\\mat{A}$"}
             value={p}
             min={1}
             max={5}
@@ -349,15 +353,15 @@ export default function BlockElimination() {
             format={(v) => `p = ${v}`}
           />
           <Segmented
-            label="Pivote"
+            label={en ? "Pivot" : "Pivote"}
             value={side}
             onChange={(v) => {
               setSide(v);
               restart();
             }}
             options={[
-              { value: 'A', label: 'Eliminar con A' },
-              { value: 'D', label: 'Eliminar con D' },
+              { value: 'A', label: (en ? "Eliminate with A" : "Eliminar con A") },
+              { value: 'D', label: (en ? "Eliminate with D" : "Eliminar con D") },
             ]}
           />
         </>
@@ -365,15 +369,15 @@ export default function BlockElimination() {
       readouts={
         <>
           <Readout label={`$\\det ${side === 'A' ? '\\mat{A}' : '\\mat{D}'}$`} value={fmtCell(detPiv, 3)} />
-          <Readout label={side === 'A' ? '$\\det \\mat{S}$, con $\\mat{S} = \\mat{M}/\\mat{A}$' : '$\\det(\\mat{M}/\\mat{D})$'} value={singular ? 'no existe' : fmtCell(detS, 3)} />
-          <Readout label="Producto de los dos" value={singular ? 'no existe' : fmtCell(detPiv * detS, 3)} emphasis />
-          <Readout label="$\det \mat{M}$ (directo)" value={fmtCell(detM, 3)} />
-          {preset === 'spd' && !singular && <Readout label="Menor autovalor del complemento" value={`${fmtCell(minEigS, 3)} > 0`} />}
+          <Readout label={side === 'A' ? (en ? '$\\det \\mat{S}$, with $\\mat{S} = \\mat{M}/\\mat{A}$' : '$\\det \\mat{S}$, con $\\mat{S} = \\mat{M}/\\mat{A}$') : '$\\det(\\mat{M}/\\mat{D})$'} value={singular ? (en ? "does not exist" : "no existe") : fmtCell(detS, 3)} />
+          <Readout label={en ? "Product of both" : "Producto de los dos"} value={singular ? (en ? "does not exist" : "no existe") : fmtCell(detPiv * detS, 3)} emphasis />
+          <Readout label={en ? "$\\det \\mat{M}$ (direct)" : "$\\det \\mat{M}$ (directo)"} value={fmtCell(detM, 3)} />
+          {preset === 'spd' && !singular && <Readout label={en ? "Smallest eigenvalue of the complement" : "Menor autovalor del complemento"} value={`${fmtCell(minEigS, 3)} > 0`} />}
         </>
       }
     >
       <div ref={wrapRef} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '2px 2px 4px' }}>
-        <Player stepper={stepper} label={(st) => frames[Math.min(st, frames.length - 1)].title} />
+        <Player locale={locale} stepper={stepper} label={(st) => frames[Math.min(st, frames.length - 1)].title} />
         <div style={{ minHeight: narrow ? '8.4em' : '4.8em', fontSize: 'var(--text-sm)', lineHeight: 1.55, color: 'var(--ink-2)' }}>
           <RichText text={f.banner} />
         </div>
@@ -385,17 +389,17 @@ export default function BlockElimination() {
         </div>
         {singular && s === frames.length - 1 && (
           <Callout tone="warn">
-            <RichText text={`Con $p = ${p}$ el bloque pivote es singular. Prueba ${side === 'A' ? '«Eliminar con D»' : '«Eliminar con A»'} o mueve $p$: la invertibilidad de $\\mat{M}$ no garantiza la de sus bloques.`} />
+            <RichText text={(en ? `With $p = ${p}$ the pivot block is singular. Try ${side === 'A' ? '“Eliminate with D”' : '“Eliminate with A”'} or change $p$: invertibility of $\\mat{M}$ does not guarantee invertibility of its blocks.` : `Con $p = ${p}$ el bloque pivote es singular. Prueba ${side === 'A' ? '«Eliminar con D»' : '«Eliminar con A»'} o mueve $p$: la invertibilidad de $\\mat{M}$ no garantiza la de sus bloques.`)} />
           </Callout>
         )}
-        {!singular && <CostBar p={p} side={side} done={f.costDone} />}
+        {!singular && <CostBar locale={locale} p={p} side={side} done={f.costDone} />}
         <Legend
           items={[
             { label: '$\\mat{A}$', color: C.A, kind: 'area' },
             { label: '$\\mat{B}$', color: C.B, kind: 'area' },
             { label: '$\\mat{C}$', color: C.C, kind: 'area' },
             { label: '$\\mat{D}$', color: C.D, kind: 'area' },
-            { label: 'complemento de Schur', color: C.S, kind: 'area' },
+            { label: (en ? "Schur complement" : "complemento de Schur"), color: C.S, kind: 'area' },
           ]}
         />
       </div>

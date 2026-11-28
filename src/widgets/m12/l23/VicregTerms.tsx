@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Toggle, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { makeToy, trainVicreg, covSpectrum, centroidAcc, effRank, num, pct, panelTitle, SvgText, GROUP_COLORS, useWidth, useNarrow, p2, TOY } from './lib';
@@ -17,7 +18,8 @@ const NU = ['1', '5', '25'] as const;
 const LAM = ['5', '25', '100'] as const;
 const AX = 5;
 
-export default function VicregTerms() {
+export default function VicregTerms({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const narrow = useNarrow();
@@ -72,14 +74,14 @@ export default function VicregTerms() {
   const maxBar = Math.max(1.5, ...sp.values) * 1.1;
 
   let verdict: { tone: 'good' | 'warn' | 'info'; text: string };
-  if (maxSd < 0.05) verdict = { tone: 'warn', text: 'Colapso completo: sin el término de varianza, la invarianza se minimiza con una representación constante.' };
-  else if (er < 1.6) verdict = { tone: 'warn', text: 'Colapso dimensional: cada componente tiene varianza 1, pero todas repiten la misma dirección.' };
-  else if (last.s > 2) verdict = { tone: 'info', text: 'Sin invarianza, la representación usa también el «estilo» propio de cada vista: los pares quedan lejos y los grupos se mezclan.' };
-  else if (er < 3.5) verdict = { tone: 'info', text: 'Colapso dimensional parcial: la covarianza pesa poco frente a la invarianza y algunas direcciones se repiten.' };
-  else verdict = { tone: 'good', text: 'Las cuatro direcciones de contenido sobreviven, decorrelacionadas y con los pares juntos.' };
+  if (maxSd < 0.05) verdict = { tone: 'warn', text: (en ? "Complete collapse: without the variance term, a constant representation minimizes the invariance term." : 'Colapso completo: sin el término de varianza, la invarianza se minimiza con una representación constante.') };
+  else if (er < 1.6) verdict = { tone: 'warn', text: (en ? "Dimensional collapse: each component has unit variance, but all repeat the same direction." : 'Colapso dimensional: cada componente tiene varianza 1, pero todas repiten la misma dirección.') };
+  else if (last.s > 2) verdict = { tone: 'info', text: (en ? "Without invariance, the representation also uses each view's style. Pairs lie far apart and groups mix." : 'Sin invarianza, la representación usa también el «estilo» propio de cada vista: los pares quedan lejos y los grupos se mezclan.') };
+  else if (er < 3.5) verdict = { tone: 'info', text: (en ? "Partial dimensional collapse: covariance has little weight relative to invariance, so some directions repeat." : 'Colapso dimensional parcial: la covarianza pesa poco frente a la invarianza y algunas direcciones se repiten.') };
+  else verdict = { tone: 'good', text: (en ? "All four content directions survive, with decorrelated directions and nearby pairs." : 'Las cuatro direcciones de contenido sobreviven, decorrelacionadas y con los pares juntos.') };
 
   const spectrum = (
-    <svg viewBox={`0 0 ${p2(specW)} ${p2(specH)}`} width={p2(specW)} height={p2(specH)} role="img" aria-label="Varianzas de la representación en sus direcciones principales" style={{ display: 'block', maxWidth: '100%' }}>
+    <svg viewBox={`0 0 ${p2(specW)} ${p2(specH)}`} width={p2(specW)} height={p2(specH)} role="img" aria-label={en ? "Representation variances along the principal directions" : "Varianzas de la representación en sus direcciones principales"} style={{ display: 'block', maxWidth: '100%' }}>
       <line x1={0} x2={p2(specW)} y1={p2(specH - 20)} y2={p2(specH - 20)} stroke="var(--viz-axis)" />
       <line x1={0} x2={p2(specW)} y1={p2(specH - 20 - (1 / maxBar) * (specH - 40))} y2={p2(specH - 20 - (1 / maxBar) * (specH - 40))} stroke="var(--ink-3)" strokeDasharray="4 3" />
       <SvgText x={specW - 2} y={specH - 20 - (1 / maxBar) * (specH - 40) - 4} anchor="end" size={10} color="var(--ink-3)">
@@ -101,18 +103,18 @@ export default function VicregTerms() {
     </svg>
   );
 
-  if (!mounted) return <div aria-label="Preparando el experimento de VICReg" />;
+  if (!mounted) return <div aria-label={en ? "Preparing the VICReg experiment" : "Preparando el experimento de VICReg"} />;
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Desactiva un término cada vez y mira qué se rompe. Los segmentos unen la vista 1 y la vista 2 de 40 ejemplos; los colores son los grupos, que el entrenamiento no ve."
+      hint={en ? "Turn off one term at a time and see what breaks. Line segments join the two views of 40 examples, and colors mark groups hidden during training." : "Desactiva un término cada vez y mira qué se rompe. Los segmentos unen la vista 1 y la vista 2 de 40 ejemplos; los colores son los grupos, que el entrenamiento no ve."}
       controls={
         <>
-          <Toggle label="Varianza $\mu\,[v(\mat{Z}) + v(\mat{Z}')]$, $\mu = 25$" checked={useV} onChange={setV} />
-          <Toggle label="Invarianza $\lambda\, s(\mat{Z}, \mat{Z}')$" checked={useI} onChange={setI} />
-          <Toggle label="Covarianza $\nu\,[c(\mat{Z}) + c(\mat{Z}')]$" checked={useC} onChange={setC} />
-          <Segmented label="Peso de la invarianza $\lambda$" value={lam} onChange={setLam} options={LAM.map((v) => ({ value: v, label: v }))} />
-          <Segmented label="Peso de la covarianza $\nu$" value={nu} onChange={setNu} options={NU.map((v) => ({ value: v, label: v }))} />
+          <Toggle label={en ? "Variance $\\mu\\,[v(\\mat{Z}) + v(\\mat{Z}')]$, $\\mu = 25$" : "Varianza $\\mu\\,[v(\\mat{Z}) + v(\\mat{Z}')]$, $\\mu = 25$"} checked={useV} onChange={setV} />
+          <Toggle label={en ? "Invariance $\\lambda\\, s(\\mat{Z}, \\mat{Z}')$" : "Invarianza $\\lambda\\, s(\\mat{Z}, \\mat{Z}')$"} checked={useI} onChange={setI} />
+          <Toggle label={en ? "Covariance $\\nu\\,[c(\\mat{Z}) + c(\\mat{Z}')]$" : "Covarianza $\\nu\\,[c(\\mat{Z}) + c(\\mat{Z}')]$"} checked={useC} onChange={setC} />
+          <Segmented label={en ? "Invariance weight $\\lambda$" : "Peso de la invarianza $\\lambda$"} value={lam} onChange={setLam} options={LAM.map((v) => ({ value: v, label: v }))} />
+          <Segmented label={en ? "Covariance weight $\\nu$" : "Peso de la covarianza $\\nu$"} value={nu} onChange={setNu} options={NU.map((v) => ({ value: v, label: v }))} />
         </>
       }
       readouts={
@@ -120,12 +122,12 @@ export default function VicregTerms() {
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
-          <Readout label="Invarianza $s(\mat{Z}, \mat{Z}')$" value={num(last.s, 3)} />
-          <Readout label="Varianza $v + v'$ (0 si toda desv. típica ≥ 1)" value={num(last.v, 3)} />
-          <Readout label="Covarianza $c + c'$" value={num(last.c, 3)} />
-          <Readout label="Desviación principal mínima / máxima" value={`${num(Math.min(...sds), 2)} / ${num(Math.max(...sds), 2)}`} />
-          <Readout label="Rango efectivo" value={maxSd < 0.05 ? 'sin sentido: todo ≈ 0' : `${num(er, 2)} de 4`} emphasis />
-          <Readout label="Acierto del centroide más cercano" value={pct(acc, 1)} />
+          <Readout label={en ? "Invariance $s(\\mat{Z}, \\mat{Z}')$" : "Invarianza $s(\\mat{Z}, \\mat{Z}')$"} value={num(last.s, 3)} />
+          <Readout label={en ? "Variance $v + v'$ (0 if all std. devs. ≥ 1)" : "Varianza $v + v'$ (0 si toda desv. típica ≥ 1)"} value={num(last.v, 3)} />
+          <Readout label={en ? "Covariance $c + c'$" : "Covarianza $c + c'$"} value={num(last.c, 3)} />
+          <Readout label={en ? "Min. / max. principal standard deviation" : "Desviación principal mínima / máxima"} value={`${num(Math.min(...sds), 2)} / ${num(Math.max(...sds), 2)}`} />
+          <Readout label={en ? "Effective rank" : "Rango efectivo"} value={maxSd < 0.05 ? (en ? "undefined: all ≈ 0" : 'sin sentido: todo ≈ 0') : (en ? `${num(er, 2)} of 4` : `${num(er, 2)} de 4`)} emphasis />
+          <Readout label={en ? "Nearest-centroid accuracy" : "Acierto del centroide más cercano"} value={pct(acc, 1)} />
         </>
       }
     >
@@ -133,9 +135,9 @@ export default function VicregTerms() {
         <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-start' }}>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text="Vista 1 en sus dos componentes principales" />
+              <RichText text={en ? "View 1 along its two principal components" : "Vista 1 en sus dos componentes principales"} />
             </div>
-            <svg viewBox={`0 0 ${p2(side)} ${p2(side)}`} width={p2(side)} height={p2(side)} role="img" aria-label="Nube de representaciones" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${p2(side)} ${p2(side)}`} width={p2(side)} height={p2(side)} role="img" aria-label={en ? "Representation scatter plot" : "Nube de representaciones"} style={{ display: 'block', maxWidth: '100%' }}>
               <rect x={0} y={0} width={p2(side)} height={p2(side)} fill="none" stroke="var(--viz-grid)" />
               <line x1={sx(-AX)} x2={sx(AX)} y1={sy(0)} y2={sy(0)} stroke="var(--viz-grid)" />
               <line x1={sx(0)} x2={sx(0)} y1={sy(-AX)} y2={sy(AX)} stroke="var(--viz-grid)" />
@@ -147,21 +149,21 @@ export default function VicregTerms() {
                 <circle key={i} cx={sx(clampAx(p[0]))} cy={sy(clampAx(p[1]))} r={2.6} fill={GROUP_COLORS[TOYDATA.labels[i]]} opacity={0.8} />
               ))}
               <SvgText x={side - 6} y={14} anchor="end" size={10} color="var(--ink-3)">
-                {`ejes ±${AX}; círculo: radio 1`}
+                {(en ? `axes ±${AX}, circle radius 1` : `ejes ±${AX}; círculo: radio 1`)}
               </SvgText>
             </svg>
           </div>
           <div style={{ minWidth: 0, flex: narrow ? '1 1 100%' : '1 1 0' }}>
             <div style={panelTitle}>
-              <RichText text="Espectro de la covarianza de la vista 1" />
+              <RichText text={en ? "Covariance spectrum of view 1" : "Espectro de la covarianza de la vista 1"} />
             </div>
             {spectrum}
           </div>
         </div>
         <Legend
           items={[
-            ...GROUP_COLORS.map((c, i) => ({ label: `grupo ${i + 1}`, color: c, kind: 'dot' as const })),
-            { label: 'par de vistas', color: 'var(--ink-3)', kind: 'line' as const },
+            ...GROUP_COLORS.map((c, i) => ({ label: (en ? `group ${i + 1}` : `grupo ${i + 1}`), color: c, kind: 'dot' as const })),
+            { label: (en ? "paired views" : 'par de vistas'), color: 'var(--ink-3)', kind: 'line' as const },
           ]}
         />
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Segmented, Select, Readout, Legend, Callout, RichText, useWidth, VIZ } from '@/widgets/kit';
 import { px, MAP_NODES, MAP_EDGES, propagate, type NodeId, type Mark } from './lib';
@@ -72,7 +73,11 @@ function clip(c: [number, number], t: [number, number], hw: number, hh: number, 
   return [c[0] + dx * k, c[1] + dy * k];
 }
 
-export default function ReductionDirection() {
+export default function ReductionDirection({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const nodeName = (id: NodeId) => locale === 'en' ? ({ NP: 'All NP', MATCH: 'Matching', FLOW: 'Max flow', TWOSAT: '2-SAT', SAT: 'SAT', THREESAT: '3-SAT', IS: 'Independent set', CLIQUE: 'Clique', VC: 'Vertex cover', COL: '3-coloring', HC: 'Hamiltonian', TSP: 'TSP', SSUM: 'Subset sum', PART: 'Partition' })[id] : MAP_NODES.find((n) => n.id === id)!.label;
+  const truthTag = (truth: string) => locale === 'en' ? ({ P: 'in P', NPC: 'NP-complete', class: 'the class' } as Record<string, string>)[truth] : TRUTH_TAG[truth];
+  const markLabel = (mark: Mark) => locale === 'en' ? ({ none: 'Unmarked', easy: 'Polynomial algorithm', hard: 'NP-hard' })[mark] : MARK_LABEL[mark];
   const [scenario, setScenario] = useState('threesat');
   const [marks, setMarks] = useState<Partial<Record<NodeId, Mark>>>(SCENARIOS.threesat.marks);
   const [sel, setSel] = useState<NodeId>('THREESAT');
@@ -96,8 +101,8 @@ export default function ReductionDirection() {
   const collapse = pHard.length > 0 || npcEasy.length > 0;
   const wrongFalse: { id: NodeId; why: string }[] = [];
   if (wrong) {
-    for (const id of bad.hard) if (!right.hard.has(id) && truthP(id)) wrongFalse.push({ id, why: `${label(id).label} sería NP-difícil, pero está en P` });
-    for (const id of bad.easy) if (!right.easy.has(id) && (truthNPC(id) || id === 'NP')) wrongFalse.push({ id, why: `${label(id).label} sería fácil, y eso probaría P = NP` });
+    for (const id of bad.hard) if (!right.hard.has(id) && truthP(id)) wrongFalse.push({ id, why: locale === 'en' ? `${nodeName(id)} would be NP-hard, but is in P` : `${nodeName(id)} sería NP-difícil, pero está en P` });
+    for (const id of bad.easy) if (!right.easy.has(id) && (truthNPC(id) || id === 'NP')) wrongFalse.push({ id, why: locale === 'en' ? `${nodeName(id)} would be easy, proving P = NP` : `${nodeName(id)} sería fácil, y eso probaría P = NP` });
   }
   const wrongSet = new Set(wrongFalse.map((w) => w.id));
 
@@ -163,7 +168,7 @@ export default function ReductionDirection() {
         key={n.id}
         role="button"
         tabIndex={0}
-        aria-label={`${n.label}, ${TRUTH_TAG[n.truth]}. Marca: ${MARK_LABEL[mk]}${isHard ? '. Difícil por consecuencia' : ''}${isEasy ? '. Fácil por consecuencia' : ''}`}
+        aria-label={`${nodeName(n.id)}, ${truthTag(n.truth)}. ${tr('Marca', 'Mark')}: ${markLabel(mk)}${isHard ? tr('. Difícil por consecuencia', '. Hard by consequence') : ''}${isEasy ? tr('. Fácil por consecuencia', '. Easy by consequence') : ''}`}
         style={{ cursor: 'pointer' }}
         onClick={() => onNode(n.id)}
         onKeyDown={(e) => {
@@ -186,10 +191,10 @@ export default function ReductionDirection() {
           strokeDasharray={onlyWrong ? '5 3' : undefined}
         />
         <text x={px(x)} y={px(y - 4)} textAnchor="middle" dominantBaseline="central" style={{ font: `700 ${n.label.length > 13 ? 11 : 12.5}px var(--font-sans)`, fill: 'var(--ink)', pointerEvents: 'none' }}>
-          {n.label}
+          {nodeName(n.id)}
         </text>
         <text x={px(x)} y={px(y + 10)} textAnchor="middle" dominantBaseline="central" style={{ font: '500 9.5px var(--font-sans)', fill: 'var(--ink-3)', pointerEvents: 'none' }}>
-          {mk !== 'none' ? `${mk === 'easy' ? 'polinómico (marca)' : 'NP-difícil (marca)'}` : TRUTH_TAG[n.truth]}
+          {mk !== 'none' ? `${mk === 'easy' ? tr("polinómico (marca)", "polynomial (mark)") : tr("NP-difícil (marca)", "NP-hard (mark)")}` : truthTag(n.truth)}
         </text>
         {wrongSet.has(n.id) && (
           <g pointerEvents="none">
@@ -213,9 +218,9 @@ export default function ReductionDirection() {
       <Callout tone="warn">
         <RichText
           text={
-            wrongFalse.length > 0
+            locale === 'en' ? (wrongFalse.length > 0 ? `**Backward reasoning produces false conclusions:** ${wrongFalse.map((w) => w.why).join('; ')}. Hardness follows arrows and easiness goes backward, never the reverse.` : 'With these marks backward reasoning does not contradict a known fact, but remains invalid: try “3-SAT is NP-hard” or “an algorithm for 2-SAT”.') : wrongFalse.length > 0
               ? `**Razonando al revés se concluyen falsedades:** ${wrongFalse.map((w) => w.why).join('; ')}. La dificultad se hereda hacia donde apuntan las flechas, y la facilidad hacia atrás, nunca al revés.`
-              : 'Con estas marcas el razonamiento al revés no llega a contradecir nada conocido, pero sigue siendo inválido: prueba con «3-SAT es NP-difícil» o con «un algoritmo para 2-SAT».'
+              : tr("Con estas marcas el razonamiento al revés no llega a contradecir nada conocido, pero sigue siendo inválido: prueba con «3-SAT es NP-difícil» o con «un algoritmo para 2-SAT».", "With these marks backward reasoning does not contradict a known fact, but remains invalid: try “3-SAT is NP-hard” or “an algorithm for 2-SAT”.")
           }
         />
       </Callout>
@@ -225,8 +230,8 @@ export default function ReductionDirection() {
       <Callout tone="good">
         <RichText
           text={
-            pHard.length > 0
-              ? `**Consecuencia: P = NP.** ${pHard.map((id) => label(id).label).join(', ')} está${pHard.length > 1 ? 'n' : ''} en P y se volvería NP-difícil: un algoritmo polinómico para ${pHard.length > 1 ? 'ellos' : 'él'} resolvería todo NP.`
+            locale === 'en' ? (pHard.length > 0 ? `**Consequence: P = NP.** ${pHard.map((id) => nodeName(id)).join(', ')} is in P and would become NP-hard: a polynomial algorithm would solve all NP.` : '**Consequence: P = NP.** A polynomial algorithm for an NP-complete problem solves all NP, because every NP problem reduces to it. All nodes become easy.') : pHard.length > 0
+              ? `**Consecuencia: P = NP.** ${pHard.map((id) => nodeName(id)).join(', ')} está${pHard.length > 1 ? 'n' : ''} en P y se volvería NP-difícil: un algoritmo polinómico para ${pHard.length > 1 ? 'ellos' : 'él'} resolvería todo NP.`
               : `**Consecuencia: P = NP.** Un problema NP-completo con algoritmo polinómico resuelve todo NP, porque todo problema de NP se reduce a él. Por eso todos los nodos se vuelven fáciles.`
           }
         />
@@ -235,45 +240,45 @@ export default function ReductionDirection() {
   } else if (nHard === 0 && nEasy === 0) {
     message = (
       <Callout tone="info">
-        <RichText text="Marca un problema como fácil o difícil para ver qué se sigue del resto." />
+        <RichText text={tr("Marca un problema como fácil o difícil para ver qué se sigue del resto.", "Mark a problem easy or hard to see what follows for the others.")} />
       </Callout>
     );
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Pulsa un problema para elegirlo y vuelve a pulsarlo para cambiar su marca (sin marca, algoritmo polinómico, NP-difícil). Activa «Al revés» para ver el error típico."
+      hint={tr("Pulsa un problema para elegirlo y vuelve a pulsarlo para cambiar su marca (sin marca, algoritmo polinómico, NP-difícil). Activa «Al revés» para ver el error típico.", "Click a problem to select it and click again to cycle its mark (unmarked, polynomial algorithm, NP-hard). Enable “Backward” to see the common error.")}
       controls={
         <>
-          <Select<string> label="Escenario" value={scenario} onChange={load} options={Object.entries(SCENARIOS).map(([v, s]) => ({ value: v, label: s.label }))} />
+          <Select<string> label={tr("Escenario", "Scenario")} value={scenario} onChange={load} options={Object.entries(SCENARIOS).map(([v, s]) => ({ value: v, label: locale === 'en' ? ({ threesat: '3-SAT is NP-hard (Cook–Levin and Karp)', twosat: 'A polynomial algorithm for 2-SAT (exists)', clique: 'Someone solves clique in polynomial time', flow: 'Someone proves max flow NP-hard', tsp: 'Hamiltonian cycle and TSP marked together' } as Record<string, string>)[v] : s.label }))} />
           <Segmented<Mark>
-            label={`Marca de «${label(sel).label}»`}
+            label={`${tr('Marca de', 'Mark for')} “${nodeName(sel)}”`}
             value={selMark}
             onChange={(m) => setMark(sel, m)}
             options={[
-              { value: 'none', label: 'Ninguna' },
-              { value: 'easy', label: 'Polinómico' },
-              ...(sel === 'NP' ? [] : [{ value: 'hard' as Mark, label: 'NP-difícil' }]),
+              { value: 'none', label: tr("Ninguna", "None") },
+              { value: 'easy', label: tr("Polinómico", "Polynomial") },
+              ...(sel === 'NP' ? [] : [{ value: 'hard' as Mark, label: tr("NP-difícil", "NP-hard") }]),
             ]}
           />
           <Segmented<string>
-            label="Sentido del razonamiento"
+            label={tr("Sentido del razonamiento", "Direction of reasoning")}
             value={wrong ? 'wrong' : 'right'}
             onChange={(v) => setWrong(v === 'wrong')}
             options={[
-              { value: 'right', label: 'Correcto' },
-              { value: 'wrong', label: 'Al revés' },
+              { value: 'right', label: tr("Correcto", "Correct") },
+              { value: 'wrong', label: tr("Al revés", "Backward") },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Problemas marcados" value={String(Object.values(marks).filter((m) => m && m !== 'none').length)} />
-          <Readout label={wrong ? 'Difíciles (al revés)' : 'Difíciles por consecuencia'} value={`${nHard} de ${MAP_NODES.length}`} color={VIZ(8)} emphasis />
-          <Readout label={wrong ? 'Fáciles (al revés)' : 'Fáciles por consecuencia'} value={`${nEasy} de ${MAP_NODES.length}`} color={VIZ(3)} emphasis />
-          <Readout label="Flecha $A \to B$" value="A se reduce a B" />
+          <Readout label={tr("Problemas marcados", "Marked problems")} value={String(Object.values(marks).filter((m) => m && m !== 'none').length)} />
+          <Readout label={wrong ? tr("Difíciles (al revés)", "Hard (backward)") : tr("Difíciles por consecuencia", "Hard by consequence")} value={`${nHard} ${tr('de', 'of')} ${MAP_NODES.length}`} color={VIZ(8)} emphasis />
+          <Readout label={wrong ? tr("Fáciles (al revés)", "Easy (backward)") : tr("Fáciles por consecuencia", "Easy by consequence")} value={`${nEasy} ${tr('de', 'of')} ${MAP_NODES.length}`} color={VIZ(3)} emphasis />
+          <Readout label={tr("Flecha $A \\to B$", "Arrow $A \\to B$")} value={tr("A se reduce a B", "A reduces to B")} />
         </>
       }
     >
@@ -283,7 +288,7 @@ export default function ReductionDirection() {
           width={px(Math.min(W, L.w * 1.25))}
           height={px(L.h * scale)}
           role="group"
-          aria-label="Mapa de problemas con reducciones polinómicas entre ellos"
+          aria-label={tr("Mapa de problemas con reducciones polinómicas entre ellos", "Map of problems with polynomial reductions between them")}
           style={{ display: 'block', maxWidth: '100%', margin: '0 auto' }}
         >
           {edges}
@@ -292,9 +297,9 @@ export default function ReductionDirection() {
         <div style={{ margin: '0.4rem 0.25rem' }}>{message}</div>
         <Legend
           items={[
-            { label: 'difícil por consecuencia (viaja con la flecha)', color: VIZ(8), kind: 'area' },
-            { label: 'fácil por consecuencia (viaja contra la flecha)', color: VIZ(3), kind: 'area' },
-            { label: 'conclusión inválida (razonamiento al revés)', color: VIZ(5), kind: 'area' },
+            { label: tr("difícil por consecuencia (viaja con la flecha)", "hard by consequence (travels with arrow)"), color: VIZ(8), kind: 'area' },
+            { label: tr("fácil por consecuencia (viaja contra la flecha)", "easy by consequence (travels against arrow)"), color: VIZ(3), kind: 'area' },
+            { label: tr("conclusión inválida (razonamiento al revés)", "invalid conclusion (backward reasoning)"), color: VIZ(5), kind: 'area' },
           ]}
         />
       </div>

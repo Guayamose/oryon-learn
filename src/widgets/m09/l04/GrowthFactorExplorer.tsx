@@ -35,7 +35,8 @@ const median = (v: number[]) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-export default function GrowthFactorExplorer() {
+export default function GrowthFactorExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [n, setN] = useState<Size>(32);
@@ -112,29 +113,30 @@ export default function GrowthFactorExplorer() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setN(32);
         setDist('normal');
       }}
-      hint="Cambia el tamaño n y la distribución de las entradas. Compara la nube de matrices aleatorias con el rombo de Wilkinson."
+      hint={english ? 'Change size n and the input distribution. Compare the random matrix cloud with the Wilkinson diamond.' : 'Cambia el tamaño n y la distribución de las entradas. Compara la nube de matrices aleatorias con el rombo de Wilkinson.'}
       controls={
         <>
-          <Slider label="Tamaño $n$" value={SIZES.indexOf(n)} min={0} max={SIZES.length - 1} step={1} onChange={(v) => setN(SIZES[Math.round(v)])} format={(v) => String(SIZES[Math.round(v)])} />
-          <Segmented label="Entradas" value={dist} onChange={setDist} options={(Object.keys(DIST_LABEL) as Dist[]).map((d) => ({ value: d, label: DIST_LABEL[d] }))} />
+          <Slider label={english ? 'Size $n$' : 'Tamaño $n$'} value={SIZES.indexOf(n)} min={0} max={SIZES.length - 1} step={1} onChange={(v) => setN(SIZES[Math.round(v)])} format={(v) => String(SIZES[Math.round(v)])} />
+          <Segmented label={english ? 'Entries' : 'Entradas'} value={dist} onChange={setDist} options={(Object.keys(DIST_LABEL) as Dist[]).map((d) => ({ value: d, label: english ? ({ normal: 'Gaussian', unif: 'uniform', signs: '±1 signs' } as Record<Dist, string>)[d] : DIST_LABEL[d] }))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Matrices calculadas" value={`${vals.length} de ${TARGET[n]}`} />
-          <Readout label="Mediana de $\rho$" value={Number.isFinite(med) ? num(med, 2) : '…'} emphasis />
-          <Readout label="Máximo observado" value={Number.isFinite(mx) ? num(mx, 2) : '…'} />
+          <Readout label={english ? 'Matrices calculated' : 'Matrices calculadas'} value={`${vals.length} ${english ? 'of' : 'de'} ${TARGET[n]}`} />
+          <Readout label={english ? 'Median $\\rho$' : 'Mediana de $\\rho$'} value={Number.isFinite(med) ? num(med, 2) : '…'} emphasis />
+          <Readout label={english ? 'Observed maximum' : 'Máximo observado'} value={Number.isFinite(mx) ? num(mx, 2) : '…'} />
           <Readout label="Wilkinson: $\rho = 2^{n-1}$" value={sci(wilk, 3)} emphasis />
-          <Readout label="Cifras en juego: $\log_{10}\rho$ típico frente a peor caso" value={Number.isFinite(med) ? `${num(Math.log10(med), 1)} frente a ${num(logW, 1)}` : '…'} />
+          <Readout label={english ? 'Digits at stake: typical versus worst-case $\\log_{10}\\rho$' : 'Cifras en juego: $\\log_{10}\\rho$ típico frente a peor caso'} value={Number.isFinite(med) ? `${num(Math.log10(med), 1)} ${english ? 'versus' : 'frente a'} ${num(logW, 1)}` : '…'} />
         </>
       }
     >
-      {title('Escala logarítmica completa: cada punto es una matriz aleatoria')}
-      <Plot x={[-0.6, xMaxLog]} y={[-0.55, 1.15]} equal={false} height={narrow ? 104 : 118} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 10, top: 4, bottom: 2 }} ariaLabel="Factores de crecimiento en escala logarítmica">
+      {title(english ? 'Full logarithmic scale: each point is a random matrix' : 'Escala logarítmica completa: cada punto es una matriz aleatoria')}
+      <Plot x={[-0.6, xMaxLog]} y={[-0.55, 1.15]} equal={false} height={narrow ? 104 : 118} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 10, top: 4, bottom: 2 }} ariaLabel={english ? 'Growth factors on a logarithmic scale' : 'Factores de crecimiento en escala logarítmica'}>
         <Segment from={[0, 0]} to={[xMaxLog, 0]} color="var(--viz-axis)" width={1} />
         {Array.from({ length: Math.floor(xMaxLog / decStep) + 1 }, (_, i) => i * decStep).map((e) => (
           <g key={e}>
@@ -169,8 +171,8 @@ export default function GrowthFactorExplorer() {
 
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          {title(`Ampliación: histograma de $\\rho$ para $n = ${n}$ (escala lineal)`)}
-          <Plot x={[1 - (hist.hi - 1) * 0.08, hist.hi]} y={[-0.16 * hist.top, hist.top * 1.08]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 8, top: 4, bottom: 2 }} ariaLabel="Histograma del factor de crecimiento">
+          {title(english ? `Zoom: histogram of $\\rho$ for $n = ${n}$ (linear scale)` : `Ampliación: histograma de $\\rho$ para $n = ${n}$ (escala lineal)`)}
+          <Plot x={[1 - (hist.hi - 1) * 0.08, hist.hi]} y={[-0.16 * hist.top, hist.top * 1.08]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 8, top: 4, bottom: 2 }} ariaLabel={english ? 'Growth factor histogram' : 'Histograma del factor de crecimiento'}>
             <Segment from={[1, 0]} to={[hist.hi, 0]} color="var(--viz-axis)" width={1} />
             {hist.bins.map((bn, i) =>
               bn.c > 0 ? (
@@ -195,12 +197,12 @@ export default function GrowthFactorExplorer() {
                 {num(t, hist.hi < 6 ? 1 : 0)}
               </PlotText>
             ))}
-            {!vals.length && <PlotText at={[(1 + hist.hi) / 2, hist.top / 2]}>calculando…</PlotText>}
+            {!vals.length && <PlotText at={[(1 + hist.hi) / 2, hist.top / 2]}>{english ? 'calculating…' : 'calculando…'}</PlotText>}
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          {title('Mediana y máximo observados frente a $n$, y la cota $2^{n-1}$')}
-          <Plot x={[1.6, 7.3]} y={[-0.35, 2.4]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 22, right: 8, top: 4, bottom: 2 }} ariaLabel="Factor de crecimiento frente al tamaño">
+          {title(english ? 'Observed median and maximum versus $n$, and the $2^{n-1}$ bound' : 'Mediana y máximo observados frente a $n$, y la cota $2^{n-1}$')}
+          <Plot x={[1.6, 7.3]} y={[-0.35, 2.4]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 22, right: 8, top: 4, bottom: 2 }} ariaLabel={english ? 'Growth factor versus size' : 'Factor de crecimiento frente al tamaño'}>
             {[0, 1, 2].map((e) => (
               <g key={e}>
                 <Segment from={[2, e]} to={[7, e]} color="var(--viz-grid)" width={1} />
@@ -238,9 +240,9 @@ export default function GrowthFactorExplorer() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'matrices aleatorias (mediana)', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'máximo observado', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'matriz de Wilkinson, $\\rho = 2^{n-1}$', color: 'var(--viz-8)', kind: 'dash' },
+            { label: english ? 'random matrices (median)' : 'matrices aleatorias (mediana)', color: 'var(--viz-1)', kind: 'dot' },
+            { label: english ? 'observed maximum' : 'máximo observado', color: 'var(--viz-2)', kind: 'line' },
+            { label: english ? 'Wilkinson matrix, $\\rho = 2^{n-1}$' : 'matriz de Wilkinson, $\\rho = 2^{n-1}$', color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
       </div>

@@ -65,7 +65,9 @@ function stats(h: number[]) {
   return { over: over / h.length, err: err / h.length, rat: rat / nr, maxo, errIn: errIn / nIn, errOut: errOut / nOut };
 }
 
-export default function LearnedHeuristic() {
+export default function LearnedHeuristic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const hName = (k: HKey) => en && k === 'red' ? 'Learned' : NOMBRE[k];
   const [hk, setHk] = useState<HKey>('red');
   const [marcar, setMarcar] = useState(true);
   const [li, setLi] = useState(3); // λ = 0.8
@@ -126,44 +128,45 @@ export default function LearnedHeuristic() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setHk('red');
         setMarcar(true);
         setLi(3);
         setNi(2);
       }}
-      hint="Cambia de heurística y busca los puntos por encima de la diagonal. Después mueve λ y N: ¿qué compras con cada uno?"
+      hint={en ? 'Change the heuristic and look for points above the diagonal. Then adjust λ and N: what does each buy you?' : 'Cambia de heurística y busca los puntos por encima de la diagonal. Después mueve λ y N: ¿qué compras con cada uno?'}
       controls={
         <>
-          <Segmented label="Heurística" value={hk} options={(['md', 'pdb', 'red'] as HKey[]).map((k) => ({ value: k, label: NOMBRE[k] }))} onChange={setHk} />
-          <Toggle label={`Huecos: estados a más de K = ${K} movimientos de la meta`} checked={marcar} onChange={setMarcar} />
-          <Slider label="Peso de g, $\lambda$" value={li} min={0} max={LAMS.length - 1} step={1} onChange={setLi} format={(v) => num(LAMS[v], 1)} color={VIZ(1)} />
-          <Slider label="Tamaño del lote, $N$" value={ni} min={0} max={NS.length - 1} step={1} onChange={setNi} format={(v) => fmtCount(NS[v])} color={VIZ(1)} />
+          <Segmented label={en ? 'Heuristic' : 'Heurística'} value={hk} options={(['md', 'pdb', 'red'] as HKey[]).map((k) => ({ value: k, label: hName(k) }))} onChange={setHk} />
+          <Toggle label={en ? `Hollow: states more than K = ${K} moves from the goal` : `Huecos: estados a más de K = ${K} movimientos de la meta`} checked={marcar} onChange={setMarcar} />
+          <Slider label={en ? String.raw`Weight of g, $\lambda$` : String.raw`Peso de g, $\lambda$`} value={li} min={0} max={LAMS.length - 1} step={1} onChange={setLi} format={(v) => num(LAMS[v], 1)} color={VIZ(1)} />
+          <Slider label={en ? 'Batch size, $N$' : 'Tamaño del lote, $N$'} value={ni} min={0} max={NS.length - 1} step={1} onChange={setNi} format={(v) => fmtCount(NS[v])} color={VIZ(1)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Sobreestiman en más de 0.5" value={pct(st.over, 1)} color={st.over > 0 ? VIZ(8) : undefined} emphasis={st.over > 0} />
-          <Readout label="$|h - h^*|$ medio" value={num(st.err, 2)} />
-          {hk === 'red' && <Readout label="Error medio dentro / fuera de la distribución" value={`${num(st.errIn, 2)} / ${num(st.errOut, 2)}`} />}
-          <Readout label="Mayor sobreestimación" value={num(Math.max(0, st.maxo), 2)} />
-          <Readout label={`BWAS: resueltas (de ${NSEL})`} value={`${celda.resueltas}`} />
-          <Readout label="Óptimas" value={`${celda.optimas} de ${celda.resueltas}`} />
-          <Readout label="Coste medio / $C^*$ (peor)" value={celda.ratio_medio == null ? 'ninguna resuelta' : `${num(celda.ratio_medio, 3)} (${num(celda.ratio_max ?? 0, 2)})`} />
-          <Readout label="Mediana de nodos generados" value={num(celda.gen_med, 1)} emphasis />
-          <Readout label="Mediana de iteraciones (lotes)" value={num(celda.iters_med, 1)} />
+          <Readout label={en ? 'Overestimate by more than 0.5' : 'Sobreestiman en más de 0.5'} value={pct(st.over, 1)} color={st.over > 0 ? VIZ(8) : undefined} emphasis={st.over > 0} />
+          <Readout label={en ? 'Mean $|h - h^*|$' : '$|h - h^*|$ medio'} value={num(st.err, 2)} />
+          {hk === 'red' && <Readout label={en ? 'Mean error inside / outside distribution' : 'Error medio dentro / fuera de la distribución'} value={`${num(st.errIn, 2)} / ${num(st.errOut, 2)}`} />}
+          <Readout label={en ? 'Maximum overestimate' : 'Mayor sobreestimación'} value={num(Math.max(0, st.maxo), 2)} />
+          <Readout label={en ? `BWAS: solved (of ${NSEL})` : `BWAS: resueltas (de ${NSEL})`} value={`${celda.resueltas}`} />
+          <Readout label={en ? 'Optimal' : 'Óptimas'} value={`${celda.optimas} ${en ? 'of' : 'de'} ${celda.resueltas}`} />
+          <Readout label={en ? 'Mean cost / $C^*$ (worst)' : 'Coste medio / $C^*$ (peor)'} value={celda.ratio_medio == null ? (en ? 'none solved' : 'ninguna resuelta') : `${num(celda.ratio_medio, 3)} (${num(celda.ratio_max ?? 0, 2)})`} />
+          <Readout label={en ? 'Median generated nodes' : 'Mediana de nodos generados'} value={num(celda.gen_med, 1)} emphasis />
+          <Readout label={en ? 'Median iterations (batches)' : 'Mediana de iteraciones (lotes)'} value={num(celda.iters_med, 1)} />
           <Callout tone="info">
-            <RichText text={`Referencia, A* con la PDB: ${BASE.optimas} de ${NSEL} óptimas con una mediana de ${num(BASE.gen_med, BASE.gen_med % 1 ? 1 : 0)} nodos generados.`} />
+            <RichText text={en ? `Reference, A* with PDB: ${BASE.optimas} of ${NSEL} optimal with a median of ${num(BASE.gen_med, BASE.gen_med % 1 ? 1 : 0)} generated nodes.` : `Referencia, A* con la PDB: ${BASE.optimas} de ${NSEL} óptimas con una mediana de ${num(BASE.gen_med, BASE.gen_med % 1 ? 1 : 0)} nodos generados.`} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-          {`${NOMBRE[hk]}: h(s) frente al coste óptimo h*(s), 300 estados`}
+          {en ? `${hName(hk)}: h(s) versus optimal cost h*(s), 300 states` : `${hName(hk)}: h(s) frente al coste óptimo h*(s), 300 estados`}
         </div>
-        <svg width={W} height={H1} viewBox={`0 0 ${W} ${H1}`} role="img" aria-label="Diagrama de dispersión de la heurística frente al coste óptimo" style={{ display: 'block' }}>
-          {eje(H1, x1, t1, (v) => String(v), y1, t1, (v) => String(v), 'coste óptimo h*(s)', 'h(s)')}
+        <svg width={W} height={H1} viewBox={`0 0 ${W} ${H1}`} role="img" aria-label={en ? 'Scatter plot of heuristic versus optimal cost' : 'Diagrama de dispersión de la heurística frente al coste óptimo'} style={{ display: 'block' }}>
+          {eje(H1, x1, t1, (v) => String(v), y1, t1, (v) => String(v), en ? 'optimal cost h*(s)' : 'coste óptimo h*(s)', 'h(s)')}
           <line x1={r2(x1(0))} y1={r2(y1(0))} x2={r2(x1(hmax))} y2={r2(y1(hmax))} stroke="var(--ink-2)" strokeWidth={1.5} strokeDasharray="6 4" />
           <text x={r2(x1(hmax * 0.97))} y={r2(y1(hmax * 0.97) + 16)} textAnchor="start" fontSize={10.5} fill="var(--viz-text)" style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
             h = h*
@@ -183,16 +186,16 @@ export default function LearnedHeuristic() {
                 stroke={c}
                 strokeWidth={1}
               >
-                <title>{`h* = ${HOPT[i]}, h = ${num(v, 2)}, ${KS[i]} movimientos aleatorios`}</title>
+                <title>{`h* = ${HOPT[i]}, h = ${num(v, 2)}, ${KS[i]} ${en ? 'random moves' : 'movimientos aleatorios'}`}</title>
               </circle>
             );
           })}
         </svg>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.25rem' }}>
-          {`BWAS con la red: ${NSEL} instancias, todas las combinaciones de λ y N (la seleccionada, grande)`}
+          {en ? `BWAS with the network: ${NSEL} instances, all λ and N combinations (selected one enlarged)` : `BWAS con la red: ${NSEL} instancias, todas las combinaciones de λ y N (la seleccionada, grande)`}
         </div>
-        <svg width={W} height={H2} viewBox={`0 0 ${W} ${H2}`} role="img" aria-label="Nodos generados frente a coste relativo de BWAS para cada combinación de lambda y N" style={{ display: 'block' }}>
-          {eje(H2, x2, x2t, pot, y2, y2.ticks(5).filter((v) => v >= 1), (v) => num(v, 2), 'mediana de nodos generados (escala log)', 'coste / C*')}
+        <svg width={W} height={H2} viewBox={`0 0 ${W} ${H2}`} role="img" aria-label={en ? 'Generated nodes versus relative BWAS cost for each lambda and N combination' : 'Nodos generados frente a coste relativo de BWAS para cada combinación de lambda y N'} style={{ display: 'block' }}>
+          {eje(H2, x2, x2t, pot, y2, y2.ticks(5).filter((v) => v >= 1), (v) => num(v, 2), en ? 'median generated nodes (log scale)' : 'mediana de nodos generados (escala log)', en ? 'cost / C*' : 'coste / C*')}
           {NS.map((N, j) => {
             const pts = LAMS.map((l) => REJ.find((c) => c.lam === l && c.N === N)!).filter((c) => c.ratio_medio != null);
             return <path key={N} d={pts.map((c, i) => `${i ? 'L' : 'M'}${r2(x2(c.gen_med))},${r2(y2(c.ratio_medio!))}`).join(' ')} fill="none" stroke={VIZ(j + 4)} strokeWidth={1.4} strokeOpacity={0.8} />;
@@ -210,12 +213,16 @@ export default function LearnedHeuristic() {
                 stroke={sel ? 'var(--ink-1)' : 'var(--viz-surface)'}
                 strokeWidth={sel ? 2 : 1}
                 style={{ cursor: 'pointer' }}
+                role="button"
+                tabIndex={0}
+                aria-label={`λ = ${c.lam}, N = ${c.N}`}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setLi(LAMS.indexOf(c.lam)); setNi(NS.indexOf(c.N)); } }}
                 onClick={() => {
                   setLi(LAMS.indexOf(c.lam));
                   setNi(NS.indexOf(c.N));
                 }}
               >
-                <title>{`λ = ${c.lam}, N = ${c.N}: coste/C* ${num(c.ratio_medio!, 3)}, ${fmtCount(Math.round(c.gen_med))} nodos`}</title>
+                <title>{`λ = ${c.lam}, N = ${c.N}: ${en ? 'cost' : 'coste'}/C* ${num(c.ratio_medio!, 3)}, ${fmtCount(Math.round(c.gen_med))} ${en ? 'nodes' : 'nodos'}`}</title>
               </circle>
             );
           })}
@@ -228,10 +235,10 @@ export default function LearnedHeuristic() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: `${NOMBRE[hk]}, $h \\le h^* + 0.5$`, color: COLOR[hk], kind: 'dot' },
-            { label: 'sobreestima: $h > h^* + 0.5$', color: VIZ(8), kind: 'dot' },
+            { label: `${hName(hk)}, $h \\le h^* + 0.5$`, color: COLOR[hk], kind: 'dot' },
+            { label: en ? 'overestimates: $h > h^* + 0.5$' : 'sobreestima: $h > h^* + 0.5$', color: VIZ(8), kind: 'dot' },
             ...NS.map((N, j) => ({ label: `N = ${fmtCount(N)}`, color: VIZ(j + 4), kind: 'line' as const })),
-            { label: 'A* con la PDB (óptimo)', color: 'var(--ink-2)', kind: 'dot' as const },
+            { label: en ? 'A* with PDB (optimal)' : 'A* con la PDB (óptimo)', color: 'var(--ink-2)', kind: 'dot' as const },
           ]}
         />
       </div>

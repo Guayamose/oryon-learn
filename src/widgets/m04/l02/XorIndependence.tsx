@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, Legend, RichText } from '@/widgets/kit';
 import { num, r2, svgHalo, svgText, useNarrow, useWidth } from './lib';
@@ -37,6 +39,7 @@ const OK = 'var(--success-ink)';
 const BAD = 'var(--danger-ink)';
 
 function PairPanel({ title, ra, rb, t, note }: { title: string; ra: string; rb: string; t: Table | null; note?: string }) {
+  const en = useWidgetLocale() === 'en';
   const W = 188;
   const H = 150;
   const x0 = 58;
@@ -54,12 +57,12 @@ function PairPanel({ title, ra, rb, t, note }: { title: string; ra: string; rb: 
           <RichText text={title} />
         </span>
         {t ? (
-          <span style={{ font: '700 0.74rem var(--font-sans)', color: indep ? OK : BAD }}>{indep ? '✓ independientes' : '✗ dependientes'}</span>
+          <span style={{ font: '700 0.74rem var(--font-sans)', color: indep ? OK : BAD }}>{indep ? (en?'✓ independent':'✓ independientes') : (en?'✗ dependent':'✗ dependientes')}</span>
         ) : (
-          <span style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>sin definir</span>
+          <span style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>{en?'undefined':'sin definir'}</span>
         )}
       </div>
-      <svg width="100%" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Tabla conjunta de ${ra} y ${rb}`} style={{ display: 'block', maxWidth: 240, margin: '0 auto' }}>
+      <svg width="100%" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${en?'Joint table of':'Tabla conjunta de'} ${ra} ${en?'and':'y'} ${rb}`} style={{ display: 'block', maxWidth: 240, margin: '0 auto' }}>
         {t && (
           <>
             {[0, 1].map((j) => (
@@ -101,7 +104,7 @@ function PairPanel({ title, ra, rb, t, note }: { title: string; ra: string; rb: 
               }),
             )}
             <text x={x0 + cw} y={y0 + 2 * ch + 18} textAnchor="middle" style={{ ...svgText, fontSize: 10.5, fill: indep ? OK : BAD, fontWeight: 600 }}>
-              {`desviación máxima ${num(d, 3)}`}
+              {`${en?'maximum deviation':'desviación máxima'} ${num(d, 3)}`}
             </text>
           </>
         )}
@@ -115,7 +118,8 @@ function PairPanel({ title, ra, rb, t, note }: { title: string; ra: string; rb: 
   );
 }
 
-export default function XorIndependence() {
+export default function XorIndependence({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [p, setP] = useState(0.5);
   const [q, setQ] = useState(0.5);
   const [zc, setZc] = useState<'none' | '0' | '1'>('none');
@@ -163,12 +167,12 @@ export default function XorIndependence() {
   const condDev = tXYz ? dev(tXYz) : 0;
 
   const status = (() => {
-    if (zi >= 0 && !tXYz) return { tone: 'warn' as const, text: `Con estas monedas $\\Pr(Z = ${zi}) = 0$: no se puede condicionar en un suceso imposible con la definición elemental.` };
-    if (tXYz && devs.xy < TOL && condDev >= TOL) return { tone: 'warn' as const, text: `$X$ e $Y$ son independientes, pero dado $Z = ${zi}$ no lo son (desviación ${num(condDev, 3)}): conocer $Z$ y $X$ determina $Y$. Condicionar en un efecto común crea dependencia.` };
-    if (pairwise && !mutual) return { tone: 'warn' as const, text: 'Los tres pares son independientes y, sin embargo, el trío no: $\\Pr(X{=}1, Y{=}1, Z{=}1) = 0$ mientras que el producto de marginales vale 0.125. Independencia par a par no implica independencia mutua.' };
-    if (pairwise && mutual) return { tone: 'good' as const, text: 'Aquí sí hay independencia mutua, pero de forma trivial: alguna variable es constante (probabilidad 0 o 1) y una constante es independiente de todo.' };
-    const bad = [devs.xy >= TOL && '$X, Y$', devs.xz >= TOL && '$X, Z$', devs.yz >= TOL && '$Y, Z$'].filter(Boolean).join(' y ');
-    return { tone: 'info' as const, text: `Ya se rompe la independencia par a par en: ${bad}. ($X$ e $Y$ lo son siempre: se eligen por separado.) $Z$ es independiente de $X$ solo si $Y$ es una moneda justa (o $X$ es constante), y de $Y$ solo si lo es $X$ (o $Y$ es constante).` };
+    if (zi >= 0 && !tXYz) return { tone: 'warn' as const, text: en?`For these coins $\\Pr(Z = ${zi}) = 0$: the elementary definition cannot condition on an impossible event.`:`Con estas monedas $\\Pr(Z = ${zi}) = 0$: no se puede condicionar en un suceso imposible con la definición elemental.` };
+    if (tXYz && devs.xy < TOL && condDev >= TOL) return { tone: 'warn' as const, text: en?`$X$ and $Y$ are independent but not given $Z = ${zi}$ (deviation ${num(condDev, 3)}): knowing $Z$ and $X$ determines $Y$. Conditioning on a common effect creates dependence.`:`$X$ e $Y$ son independientes, pero dado $Z = ${zi}$ no lo son (desviación ${num(condDev, 3)}): conocer $Z$ y $X$ determina $Y$. Condicionar en un efecto común crea dependencia.` };
+    if (pairwise && !mutual) return { tone: 'warn' as const, text: en?'All three pairs are independent, yet the triple is not: $\\Pr(X{=}1, Y{=}1, Z{=}1) = 0$ while the marginal product is 0.125. Pairwise independence does not imply mutual independence.':'Los tres pares son independientes y, sin embargo, el trío no: $\\Pr(X{=}1, Y{=}1, Z{=}1) = 0$ mientras que el producto de marginales vale 0.125. Independencia par a par no implica independencia mutua.' };
+    if (pairwise && mutual) return { tone: 'good' as const, text: en?'Here there is mutual independence, but trivially: some variable is constant (probability 0 or 1), and a constant is independent of everything.':'Aquí sí hay independencia mutua, pero de forma trivial: alguna variable es constante (probabilidad 0 o 1) y una constante es independiente de todo.' };
+    const bad = [devs.xy >= TOL && '$X, Y$', devs.xz >= TOL && '$X, Z$', devs.yz >= TOL && '$Y, Z$'].filter(Boolean).join(en?' and ':' y ');
+    return { tone: 'info' as const, text: en?`Pairwise independence already fails for: ${bad}. ($X$ and $Y$ are always independent: they are chosen separately.) $Z$ is independent of $X$ only if $Y$ is fair (or $X$ constant), and of $Y$ only if $X$ is fair (or $Y$ constant).`:`Ya se rompe la independencia par a par en: ${bad}. ($X$ e $Y$ lo son siempre: se eligen por separado.) $Z$ es independiente de $X$ solo si $Y$ es una moneda justa (o $X$ es constante), y de $Y$ solo si lo es $X$ (o $Y$ es constante).` };
   })();
 
   /* ------------------------- barras ------------------------- */
@@ -183,24 +187,24 @@ export default function XorIndependence() {
   const yTicks = (top > 0.6 ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.125, 0.25, 0.375]).filter((v) => v <= top);
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setP(0.5);
         setQ(0.5);
         setZc('none');
       }}
-      hint="Deja $p = q = 0.5$ y mira las ocho barras. Después mueve solo $p$: ¿qué par deja de ser independiente? Y condiciona en $Z$."
+      hint={en?'Leave $p = q = 0.5$ and inspect the eight bars. Move only $p$: which pair stops being independent? Then condition on $Z$.':'Deja $p = q = 0.5$ y mira las ocho barras. Después mueve solo $p$: ¿qué par deja de ser independiente? Y condiciona en $Z$.'}
       controls={
         <>
           <Slider label="$p = \Pr(X = 1)$" value={p} min={0} max={1} step={0.01} onChange={setP} format={(v) => num(v, 2)} color="var(--viz-2)" />
           <Slider label="$q = \Pr(Y = 1)$" value={q} min={0} max={1} step={0.01} onChange={setQ} format={(v) => num(v, 2)} color="var(--viz-3)" />
           <Segmented
-            label="Condicionar $X, Y$ en"
+            label={en?'Condition $X, Y$ on':'Condicionar $X, Y$ en'}
             value={zc}
             onChange={setZc}
             options={[
-              { value: 'none', label: 'nada' },
+              { value: 'none', label: en?'nothing':'nada' },
               { value: '0', label: '$Z = 0$' },
               { value: '1', label: '$Z = 1$' },
             ]}
@@ -210,11 +214,11 @@ export default function XorIndependence() {
       readouts={
         <>
           <Readout label="$\Pr(Z = 1)$" value={num(pzv[1], 3)} />
-          <Readout label="Desviación de $X, Y$" value={num(devs.xy, 3)} />
-          <Readout label="Desviación de $X, Z$" value={num(devs.xz, 3)} />
-          <Readout label="Desviación de $Y, Z$" value={num(devs.yz, 3)} />
-          <Readout label="Desviación del trío" value={num(devAll, 3)} emphasis />
-          <Readout label="Par a par / mutua" value={`${pairwise ? 'sí' : 'no'} / ${mutual ? 'sí' : 'no'}`} emphasis />
+          <Readout label={en?'Deviation of $X, Y$':'Desviación de $X, Y$'} value={num(devs.xy, 3)} />
+          <Readout label={en?'Deviation of $X, Z$':'Desviación de $X, Z$'} value={num(devs.xz, 3)} />
+          <Readout label={en?'Deviation of $Y, Z$':'Desviación de $Y, Z$'} value={num(devs.yz, 3)} />
+          <Readout label={en?'Triple deviation':'Desviación del trío'} value={num(devAll, 3)} emphasis />
+          <Readout label={en?'Pairwise / mutual':'Par a par / mutua'} value={`${pairwise ? (en?'yes':'sí') : 'no'} / ${mutual ? (en?'yes':'sí') : 'no'}`} emphasis />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -223,9 +227,9 @@ export default function XorIndependence() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.1rem' }}>
-          <RichText text="Independencia mutua: $\Pr(x, y, z) = \Pr(x)\Pr(y)\Pr(z)$ en las ocho celdas" />
+          <RichText text={en?'Mutual independence: $\\Pr(x, y, z) = \\Pr(x)\\Pr(y)\\Pr(z)$ in all eight cells':'Independencia mutua: $\\Pr(x, y, z) = \\Pr(x)\\Pr(y)\\Pr(z)$ en las ocho celdas'} />
         </div>
-        <svg width="100%" viewBox={`0 0 ${r2(W)} ${H}`} role="img" aria-label="Probabilidad conjunta de cada una de las ocho combinaciones frente al producto de marginales" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width="100%" viewBox={`0 0 ${r2(W)} ${H}`} role="img" aria-label={en?'Joint probability of each of eight combinations versus marginal product':'Probabilidad conjunta de cada una de las ocho combinaciones frente al producto de marginales'} style={{ display: 'block', maxWidth: '100%' }}>
           {yTicks.map((v) => (
             <g key={v}>
               <line x1={m.l} x2={r2(m.l + bw)} y1={r2(yy(v))} y2={r2(yy(v))} stroke={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} />
@@ -253,13 +257,13 @@ export default function XorIndependence() {
             );
           })}
           <text x={m.l} y={r2(yy(0) + 31)} style={{ ...svgText, fill: 'var(--ink-3)', fontSize: 10.5 }}>
-            valores de (x, y, z); recuerda que z = x xor y
+            {en?'values of (x, y, z); recall z = x xor y':'valores de (x, y, z); recuerda que z = x xor y'}
           </text>
         </svg>
         <Legend
           items={[
-            { label: '$\\Pr(x, y, z)$ real', color: 'var(--viz-1)', kind: 'area' },
-            { label: '$\\Pr(x)\\Pr(y)\\Pr(z)$ si fueran mutuamente independientes', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en?'actual $\\Pr(x, y, z)$':'$\\Pr(x, y, z)$ real', color: 'var(--viz-1)', kind: 'area' },
+            { label: en?'$\\Pr(x)\\Pr(y)\\Pr(z)$ if mutually independent':'$\\Pr(x)\\Pr(y)\\Pr(z)$ si fueran mutuamente independientes', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.6rem', marginTop: '0.7rem' }}>

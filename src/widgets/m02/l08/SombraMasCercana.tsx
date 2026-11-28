@@ -19,6 +19,8 @@ import {
 import { Scene3D, Arrow3D, Label3D } from '@/widgets/kit/Scene3D';
 import { add3, sub3, scale3, dot3, norm3, unit3, lerp3, projectOntoPlane, planeFrame, texCol, useElementWidth, animate01, chipStyle } from './lib';
 import { DragHandle, Dot3D, Seg3D, Poly3D, Circle3D, PlanePatch, GlassSphere, RightAngle3D, WheelZoomWithModifier, OrbitTarget, clipToSquare } from './lib3d';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   La sombra más cercana.
@@ -42,7 +44,9 @@ const CAM_WIDE: { position: Vec3; target: Vec3 } = { position: [5.5, -5.6, 4.0],
 const CAM_NARROW: { position: Vec3; target: Vec3 } = { position: [6.8, -7.0, 5.0], target: [0.55, 0.45, 1.05] };
 
 /** Muestra el plano C(A), b, su proyección p, el error y la esfera de radio ‖b − Ax‖ alrededor de b. */
-export default function SombraMasCercana() {
+export default function SombraMasCercana({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const t = useThemeTokens();
   const [sceneRef, sceneW] = useElementWidth<HTMLDivElement>();
   const narrow = sceneW < 520;
@@ -139,25 +143,25 @@ export default function SombraMasCercana() {
   if (!proj)
     status = (
       <Callout tone="warn">
-        <RichText text="Las columnas son (casi) paralelas: generan una recta, no un plano, y $\mat{A}\T\mat{A}$ es (casi) singular." />
+        <RichText text={english ? 'The columns are (nearly) parallel: they span a line rather than a plane, and $\\mat{A}\\T\\mat{A}$ is (nearly) singular.' : 'Las columnas son (casi) paralelas: generan una recta, no un plano, y $\\mat{A}\\T\\mat{A}$ es (casi) singular.'} />
       </Callout>
     );
   else if (d < 0.02)
     status = (
       <Callout tone="info">
-        <RichText text="$\vb{b}$ está en el plano: el sistema $\mat{A}\vb{x} = \vb{b}$ tiene solución exacta y la distancia mínima es $0$." />
+        <RichText text={english ? '$\\vb{b}$ is in the plane: $\\mat{A}\\vb{x} = \\vb{b}$ has an exact solution and minimum distance is $0$.' : '$\\vb{b}$ está en el plano: el sistema $\\mat{A}\\vb{x} = \\vb{b}$ tiene solución exacta y la distancia mínima es $0$.'} />
       </Callout>
     );
   else if (atMin)
     status = (
       <Callout tone="good">
-        <RichText text="Mínimo: la esfera solo toca el plano en $\vb{p}$. El error es perpendicular a las dos columnas, así que $\mat{A}\T(\vb{b} - \mat{A}\hat{\vb{x}}) = \vb{0}$." />
+        <RichText text={english ? 'Minimum: the sphere touches the plane only at $\\vb{p}$. The error is perpendicular to both columns, so $\\mat{A}\\T(\\vb{b} - \\mat{A}\\hat{\\vb{x}}) = \\vb{0}$.' : 'Mínimo: la esfera solo toca el plano en $\\vb{p}$. El error es perpendicular a las dos columnas, así que $\\mat{A}\\T(\\vb{b} - \\mat{A}\\hat{\\vb{x}}) = \\vb{0}$.'} />
       </Callout>
     );
   else
     status = (
       <Callout tone="info">
-        <RichText text="La esfera corta el plano en un círculo que pasa por $\mat{A}\vb{x}$: los puntos de dentro están más cerca de $\vb{b}$. El centro del círculo es siempre $\vb{p}$." />
+        <RichText text={english ? 'The sphere intersects the plane in a circle through $\\mat{A}\\vb{x}$: points inside are closer to $\\vb{b}$. The circle is always centered at $\\vb{p}$.' : 'La esfera corta el plano en un círculo que pasa por $\\mat{A}\\vb{x}$: los puntos de dentro están más cerca de $\\vb{b}$. El centro del círculo es siempre $\\vb{p}$.'} />
       </Callout>
     );
 
@@ -165,41 +169,42 @@ export default function SombraMasCercana() {
 
   return (
     <Widget
-      hint="Arrastra el punto $\mat{A}\vb{x}$ por el plano (o usa los deslizadores), la punta de $\vb{b}$ o las de las columnas. Gira la escena arrastrando el fondo; Ctrl + rueda acerca."
+      locale={locale}
+      hint={english ? 'Drag $\\mat{A}\\vb{x}$ across the plane (or use the sliders), the tip of $\\vb{b}$, or the column tips. Drag the background to rotate; Ctrl + wheel zooms.' : 'Arrastra el punto $\\mat{A}\\vb{x}$ por el plano (o usa los deslizadores), la punta de $\\vb{b}$ o las de las columnas. Gira la escena arrastrando el fondo; Ctrl + rueda acerca.'}
       onReset={reset}
       controls={
         <>
-          <ControlGroup title="Candidato">
+          <ControlGroup title={english ? 'Candidate' : 'Candidato'}>
             <Slider label="$x_1$" value={x[0]} min={-XMAX} max={XMAX} step={0.01} color={ROLE.e1} onChange={(v) => { stopAnim.current?.(); setX([v, x[1]]); }} format={(v) => fmt(v, 2)} />
             <Slider label="$x_2$" value={x[1]} min={-XMAX} max={XMAX} step={0.01} color={ROLE.e2} onChange={(v) => { stopAnim.current?.(); setX([x[0], v]); }} format={(v) => fmt(v, 2)} />
           </ControlGroup>
           <Button variant="primary" onClick={goToMin} disabled={!proj || atMin}>
-            Ir al mínimo
+            {english ? 'Go to minimum' : 'Ir al mínimo'}
           </Button>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button type="button" style={chipStyle} onClick={setBInPlane}>
-              b en el plano
+              {english ? 'b in the plane' : 'b en el plano'}
             </button>
             <button type="button" style={chipStyle} onClick={setBPerp}>
-              b perpendicular al plano
+              {english ? 'b perpendicular to the plane' : 'b perpendicular al plano'}
             </button>
           </div>
-          <Toggle label="Esfera de radio $\norm{\vb{b} - \mat{A}\vb{x}}$" checked={showSphere} onChange={setShowSphere} />
-          <Toggle label="Rejilla $x_1, x_2$ del plano" checked={showGrid} onChange={setShowGrid} />
+          <Toggle label={english ? 'Sphere of radius $\\norm{\\vb{b} - \\mat{A}\\vb{x}}$' : 'Esfera de radio $\\norm{\\vb{b} - \\mat{A}\\vb{x}}$'} checked={showSphere} onChange={setShowSphere} />
+          <Toggle label={english ? 'Plane grid $x_1, x_2$' : 'Rejilla $x_1, x_2$ del plano'} checked={showGrid} onChange={setShowGrid} />
         </>
       }
       readouts={
         <>
-          <Readout label="Radio $\norm{\vb{b} - \mat{A}\vb{x}}$" value={fmt(r, 3)} emphasis />
-          <Readout label="Mínimo $\norm{\vb{b} - \vb{p}}$" value={proj ? fmt(d, 3) : 'n/d'} color={ROLE.v} />
-          <Readout label="$\norm{\vb{p} - \mat{A}\vb{x}}$" value={proj ? fmt(s, 3) : 'n/d'} />
+          <Readout label={english ? 'Radius $\\norm{\\vb{b} - \\mat{A}\\vb{x}}$' : 'Radio $\\norm{\\vb{b} - \\mat{A}\\vb{x}}$'} value={fmt(r, 3)} emphasis />
+          <Readout label={english ? 'Minimum $\\norm{\\vb{b} - \\vb{p}}$' : 'Mínimo $\\norm{\\vb{b} - \\vb{p}}$'} value={proj ? fmt(d, 3) : (english ? 'n/a' : 'n/d')} color={ROLE.v} />
+          <Readout label="$\norm{\vb{p} - \mat{A}\vb{x}}$" value={proj ? fmt(s, 3) : (english ? 'n/a' : 'n/d')} />
           {proj && (
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-              <RichText text={`Pitágoras: $${fmt(r * r, 2).replace('−', '-')} = ${fmt(d * d, 2)} + ${fmt(s * s, 2)}$`} />
+              <RichText text={`${english ? 'Pythagoras' : 'Pitágoras'}: $${fmt(r * r, 2).replace('−', '-')} = ${fmt(d * d, 2)} + ${fmt(s * s, 2)}$`} />
             </div>
           )}
           <LiveTex tex={`\\mat{A}\\T(\\vb{b} - \\mat{A}\\vb{x}) = ${texCol(g, 2)}`} />
-          {proj && <Readout label="$\hat{\vb{x}}$ (el mínimo)" value={`(${fmt(proj.xh[0], 2)}, ${fmt(proj.xh[1], 2)})`} />}
+          {proj && <Readout label={english ? '$\\hat{\\vb{x}}$ (the minimum)' : '$\\hat{\\vb{x}}$ (el mínimo)'} value={`(${fmt(proj.xh[0], 2)}, ${fmt(proj.xh[1], 2)})`} />}
           {status}
         </>
       }
@@ -210,15 +215,15 @@ export default function SombraMasCercana() {
             { label: '$\\vb{b}$', color: ROLE.u, kind: 'arrow' },
             { label: '$\\vb{a}_1$', color: ROLE.e1, kind: 'arrow' },
             { label: '$\\vb{a}_2$', color: ROLE.e2, kind: 'arrow' },
-            { label: 'plano $\\col(\\mat{A})$', color: 'var(--ink-3)', kind: 'area' },
-            { label: '$\\vb{p}$, proyección de $\\vb{b}$', color: ROLE.w, kind: 'arrow' },
+            { label: english ? 'plane $\\col(\\mat{A})$' : 'plano $\\col(\\mat{A})$', color: 'var(--ink-3)', kind: 'area' },
+            { label: english ? '$\\vb{p}$, projection of $\\vb{b}$' : '$\\vb{p}$, proyección de $\\vb{b}$', color: ROLE.w, kind: 'arrow' },
             { label: 'error $\\vb{e} = \\vb{b} - \\vb{p}$', color: ROLE.v, kind: 'line' },
-            { label: 'candidato $\\mat{A}\\vb{x}$', color: 'var(--ink)', kind: 'dot' },
+            { label: english ? 'candidate $\\mat{A}\\vb{x}$' : 'candidato $\\mat{A}\\vb{x}$', color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 380 : 500} extent={3} grid={false} camera={cam.position} ariaLabel="Plano generado por dos columnas, el vector b, su proyección p y una esfera centrada en b">
+        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 380 : 500} extent={3} grid={false} camera={cam.position} ariaLabel={english ? 'Plane spanned by two columns, vector b, its projection p, and a sphere centered at b' : 'Plano generado por dos columnas, el vector b, su proyección p y una esfera centrada en b'}>
           <WheelZoomWithModifier />
           <OrbitTarget target={cam.target} />
           {proj && <PlanePatch center={[0, 0, 0]} u={frame.u} v={frame.v} hu={L} hv={L} color={planeColor} opacity={0.13} />}

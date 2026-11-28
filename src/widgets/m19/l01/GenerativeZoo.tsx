@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Legend, Plot, PointMark, Select, Slider, Widget, rng, type Vec2 } from '@/widgets/kit';
 
@@ -149,7 +151,9 @@ function trajectories(family: Family, steps: number): Vec2[][] {
   return frames;
 }
 
-export default function GenerativeZoo() {
+export default function GenerativeZoo({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [family, setFamily] = useState<Family>('ar');
   const [steps, setSteps] = useState(12);
   const [progress, setProgress] = useState(1);
@@ -160,51 +164,50 @@ export default function GenerativeZoo() {
   const configurable = ['ebm', 'score', 'diffusion', 'fm'].includes(family);
 
   return (
-    <Widget
-      hint="Elige una familia y compara lo que puedes calcular y la ruta de generación. Cambia los pasos de los métodos iterativos."
+    <Widget locale={locale}
+      hint={tr("Elige una familia y compara lo que puedes calcular y la ruta de generación. Cambia los pasos de los métodos iterativos.")}
       onReset={() => { setFamily('ar'); setSteps(12); setProgress(1); }}
       controls={<>
-        <Select label="Familia" value={family} onChange={setFamily} options={KEYS.map((value) => ({ value, label: FAMILIES[value].label }))} />
-        {configurable && <Slider label="Pasos del ejemplo" value={steps} min={8} max={40} step={1} onChange={setSteps} />}
-        <Slider label="Avance de la generación" value={progress} min={0} max={1} step={0.01} onChange={setProgress} format={() => `${frameIndex} / ${frames.length - 1}`} />
+        <Select label={tr("Familia")} value={family} onChange={setFamily} options={KEYS.map((value) => ({ value, label: tr(FAMILIES[value].label) }))} />
+        {configurable && <Slider label={tr("Pasos del ejemplo")} value={steps} min={8} max={40} step={1} onChange={setSteps} />}
+        <Slider label={tr("Avance de la generación")} value={progress} min={0} max={1} step={0.01} onChange={setProgress} format={() => `${frameIndex} / ${frames.length - 1}`} />
       </>}
       readouts={<div style={{ display: 'grid', gap: '0.5rem', minWidth: 0, overflowWrap: 'anywhere', fontSize: 'var(--text-sm)' }}>
-        <div><div style={{ color: 'var(--ink-2)' }}>Acceso habitual</div><strong>{selected.access}</strong></div>
-        <div><div style={{ color: 'var(--ink-2)' }}>Coste de la ruta ilustrada</div><strong>{selected.cost(steps)}</strong></div>
+        <div><div style={{ color: 'var(--ink-2)' }}>{""}{tr("Acceso habitual")}{""}</div><strong>{tr(selected.access)}</strong></div>
+        <div><div style={{ color: 'var(--ink-2)' }}>{""}{tr("Coste de la ruta ilustrada")}{""}</div><strong>{en ? tr(selected.cost(steps)).replace(" evaluaciones del gradiente de energía en esta cadena", " energy-gradient evaluations in this chain").replace(" evaluaciones de score en esta cadena", " score evaluations in this chain").replace(" evaluaciones del denoiser con un paso por evaluación", " denoiser evaluations, one step each").replace(" evaluaciones del campo con Euler", " Euler field evaluations") : selected.cost(steps)}</strong></div>
       </div>}
     >
       <div style={{ padding: '0.25rem', minWidth: 0 }}>
-        <div style={{ fontWeight: 650, color: 'var(--ink)', marginBottom: '0.3rem' }}>Acceso a densidad y coste del procedimiento</div>
-        <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginBottom: '0.4rem' }}>Columnas: evaluaciones o etapas secuenciales en estos ejemplos</div>
+        <div style={{ fontWeight: 650, color: 'var(--ink)', marginBottom: '0.3rem' }}>{""}{tr("Acceso a densidad y coste del procedimiento")}{""}</div>
+        <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginBottom: '0.4rem' }}>{""}{tr("Columnas: evaluaciones o etapas secuenciales en estos ejemplos")}{""}</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(5.1rem, 1.2fr) repeat(3, minmax(0, 1fr))', gap: '0.3rem', alignItems: 'start' }}>
-          <span style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>Acceso</span>
+          <span style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{""}{tr("Acceso")}{""}</span>
           {COSTS.map((cost) => <span key={cost} style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{cost === 'K' ? `K = ${steps}` : cost}</span>)}
           {ACCESS.map((access) => (
             <div key={access} style={{ display: 'contents' }}>
-              <span style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{access}</span>
+              <span style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{tr(access)}</span>
               {COSTS.map((cost) => <div key={cost} style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', minWidth: 0 }}>
                 {KEYS.filter((key) => FAMILIES[key].access === access && costColumn(key) === cost).map((key) => (
-                  <button key={key} type="button" aria-label={FAMILIES[key].label} aria-pressed={family === key} onClick={() => setFamily(key)} style={{
+                  <button key={key} type="button" aria-label={tr(FAMILIES[key].label)} aria-pressed={family === key} onClick={() => setFamily(key)} style={{
                     border: `1px solid ${family === key ? 'var(--accent)' : 'var(--line-strong)'}`,
                     background: family === key ? 'var(--accent)' : 'var(--surface)',
                     color: family === key ? 'var(--on-accent)' : 'var(--ink)', borderRadius: '0.4rem',
                     padding: '0.25rem 0.2rem', cursor: 'pointer', fontSize: 'var(--text-xs)', overflowWrap: 'anywhere',
-                  }}>{MAP_LABELS[key]}</button>
+                  }}>{tr(MAP_LABELS[key])}</button>
                 ))}
               </div>)}
             </div>
           ))}
         </div>
-        <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', margin: '0.8rem 0 0.3rem' }}><strong>Ruta:</strong> {selected.route}</p>
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0 0 0.6rem' }}>{selected.likelihood}</p>
-        <Legend items={[{ label: 'Referencia', color: 'var(--ink-3)', kind: 'dot' }, { label: 'Procedimiento ilustrativo', color: 'var(--viz-1)', kind: 'dot' }]} />
-        <Plot x={[-4, 4]} y={[-2.5, 2.5]} equal={false} height={220} ariaLabel="Mezcla de referencia de dos gaussianas en el plano">
+        <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', margin: '0.8rem 0 0.3rem' }}><strong>{""}{tr("Ruta:")}{""}</strong> {tr(selected.route)}</p>
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0 0 0.6rem' }}>{tr(selected.likelihood)}</p>
+        <Legend items={[{ label: tr("Referencia"), color: 'var(--ink-3)', kind: 'dot' }, { label: tr("Procedimiento ilustrativo"), color: 'var(--viz-1)', kind: 'dot' }]} />
+        <Plot x={[-4, 4]} y={[-2.5, 2.5]} equal={false} height={220} ariaLabel={tr("Mezcla de referencia de dos gaussianas en el plano")}>
           {points.map((point, i) => <PointMark key={`reference-${i}`} at={point} color="var(--ink-3)" r={1.8} />)}
           {frames[frameIndex].map((point, i) => <PointMark key={`sample-${i}`} at={point} color="var(--viz-1)" r={2.7} />)}
         </Plot>
         <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0 0' }}>
-          AR significa autorregresivo. La referencia es la mezcla equiprobable de gaussianas con centros (±2, 0) y desviación 0.45. Los puntos azules se calculan con procedimientos analíticos ilustrativos, no con redes entrenadas. En GAN el gráfico solo muestra dos de las tres coordenadas del ruido inicial. Las cadenas de Langevin son finitas; difusión y flow matching usan Euler, así que sus resultados son aproximados. Los recuentos describen estas rutas, no tiempos ni costes universales: una evaluación puede costar mucho más que otra.
-        </p>
+          {"\n          "}{tr("AR significa autorregresivo. La referencia es la mezcla equiprobable de gaussianas con centros (±2, 0) y desviación 0.45. Los puntos azules se calculan con procedimientos analíticos ilustrativos, no con redes entrenadas. En GAN el gráfico solo muestra dos de las tres coordenadas del ruido inicial. Las cadenas de Langevin son finitas; difusión y flow matching usan Euler, así que sus resultados son aproximados. Los recuentos describen estas rutas, no tiempos ni costes universales: una evaluación puede costar mucho más que otra.")}{"\n        "}</p>
       </div>
     </Widget>
   );

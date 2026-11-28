@@ -39,7 +39,8 @@ export function finiteSlopes(a:Box,b:Box,id:BoxId) {
   });
 }
 
-export default function IouBoxDrag() {
+export default function IouBoxDrag({locale='es'}:{locale?:'es'|'en'}) {
+  const en=locale==='en';
   const [a,setA]=useState<Box>(initialA), [b,setB]=useState<Box>(initialB);
   const [selected,setSelected]=useState<BoxId>('b');
   const [drag,setDrag]=useState<Drag|null>(null);
@@ -73,18 +74,18 @@ export default function IouBoxDrag() {
       : {...box,w:clamp(box.w+dx,8,100-box.x),h:clamp(box.h+dy,8,100-box.y)};
     (drag.id==='a'?setA:setB)(next);
   };
-  return <Widget layout="bottom" ariaLabel="Cajas e intersección sobre unión" onReset={reset}
-    hint="Arrastra una caja o su tirador; también puedes usar los controles con teclado."
+  return <Widget layout="bottom" ariaLabel={en?"Boxes and intersection over union":"Cajas e intersección sobre unión"} onReset={reset}
+    hint={en?"Drag a box or its handle; you can also use the keyboard controls.":"Arrastra una caja o su tirador; también puedes usar los controles con teclado."}
     controls={<>
-      <Segmented<BoxId> label="Caja seleccionada" value={selected} onChange={setSelected} options={[{value:'a',label:'Caja A'},{value:'b',label:'Caja B'}]}/>
-      {100-selectedBox.w>0 ? <Slider label="Posición horizontal x" value={selectedBox.x} min={0} max={100-selectedBox.w} step={.01} format={v=>num(v,2)} onChange={x=>setBox({...selectedBox,x})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Posición horizontal x: 0,00. La caja ocupa toda la anchura.</p>}
-      {100-selectedBox.h>0 ? <Slider label="Posición vertical y" value={selectedBox.y} min={0} max={100-selectedBox.h} step={.01} format={v=>num(v,2)} onChange={y=>setBox({...selectedBox,y})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Posición vertical y: 0,00. La caja ocupa toda la altura.</p>}
-      {100-selectedBox.x>8 ? <Slider label="Anchura" value={selectedBox.w} min={8} max={100-selectedBox.x} step={.01} format={v=>num(v,2)} onChange={w=>setBox({...selectedBox,w})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Anchura: 8,00. El borde deja una sola anchura posible.</p>}
-      {100-selectedBox.y>8 ? <Slider label="Altura" value={selectedBox.h} min={8} max={100-selectedBox.y} step={.01} format={v=>num(v,2)} onChange={height=>setBox({...selectedBox,h:height})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Altura: 8,00. El borde deja una sola altura posible.</p>}
+      <Segmented<BoxId> label={en?"Selected box":"Caja seleccionada"} value={selected} onChange={setSelected} options={[{value:'a',label:(en?"Box A":"Caja A")},{value:'b',label:(en?"Box B":"Caja B")}]}/>
+      {100-selectedBox.w>0 ? <Slider label={en?"Horizontal position x":"Posición horizontal x"} value={selectedBox.x} min={0} max={100-selectedBox.w} step={.01} format={v=>num(v,2)} onChange={x=>setBox({...selectedBox,x})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{en?"Horizontal position x: 0.00. The box spans the full width.":"Posición horizontal x: 0,00. La caja ocupa toda la anchura."}</p>}
+      {100-selectedBox.h>0 ? <Slider label={en?"Vertical position y":"Posición vertical y"} value={selectedBox.y} min={0} max={100-selectedBox.h} step={.01} format={v=>num(v,2)} onChange={y=>setBox({...selectedBox,y})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{en?"Vertical position y: 0.00. The box spans the full height.":"Posición vertical y: 0,00. La caja ocupa toda la altura."}</p>}
+      {100-selectedBox.x>8 ? <Slider label={en?"Width":"Anchura"} value={selectedBox.w} min={8} max={100-selectedBox.x} step={.01} format={v=>num(v,2)} onChange={w=>setBox({...selectedBox,w})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{en?"Width: 8.00. The boundary permits only one width.":"Anchura: 8,00. El borde deja una sola anchura posible."}</p>}
+      {100-selectedBox.y>8 ? <Slider label={en?"Height":"Altura"} value={selectedBox.h} min={8} max={100-selectedBox.y} step={.01} format={v=>num(v,2)} onChange={height=>setBox({...selectedBox,h:height})}/> : <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{en?"Height: 8.00. The boundary permits only one height.":"Altura: 8,00. El borde deja una sola altura posible."}</p>}
     </>}
     readouts={<><Readout label="IoU" value={num(scores.iou,4)} emphasis/><Readout label="GIoU" value={num(scores.giou,4)}/><Readout label="DIoU" value={num(scores.diou,4)}/></>}>
-    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Mueve ambas cajas y cambia su tamaño. La región sombreada es la intersección; el marco discontinuo es la caja envolvente mínima. Las coordenadas son continuas y el eje y crece hacia abajo.</p>
-    <svg viewBox="0 0 380 340" role="img" aria-label="Dos cajas arrastrables, intersección y envolvente"
+    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{en ? <>Move and resize both boxes. The shaded region is the intersection; the dashed outline is the smallest enclosing box. Coordinates are continuous and the y axis increases downward.</> : <>Mueve ambas cajas y cambia su tamaño. La región sombreada es la intersección; el marco discontinuo es la caja envolvente mínima. Las coordenadas son continuas y el eje y crece hacia abajo.</>}</p>
+    <svg viewBox="0 0 380 340" role="img" aria-label={en?"Two draggable boxes, intersection and enclosing box":"Dos cajas arrastrables, intersección y envolvente"}
       onPointerDown={start} onPointerMove={move} onPointerUp={()=>setDrag(null)} onPointerCancel={()=>setDrag(null)}
       style={{display:'block',width:'100%',height:'auto',maxWidth:520,margin:'0 auto',touchAction:'none'}}>
       <rect x={sx(0)} y={sy(0)} width="300" height="300" fill="var(--surface)" stroke="var(--line)"/>
@@ -95,9 +96,9 @@ export default function IouBoxDrag() {
       <text x={sx(0)} y="330" textAnchor="middle" fontSize="11" fill="var(--ink-2)">0</text><text x={sx(100)} y="330" textAnchor="middle" fontSize="11" fill="var(--ink-2)">100</text>
       <text x="32" y={sy(0)+4} textAnchor="end" fontSize="11" fill="var(--ink-2)">0</text><text x="32" y={sy(100)+4} textAnchor="end" fontSize="11" fill="var(--ink-2)">100</text>
     </svg>
-    <Legend items={[{label:'Caja A',color:'var(--viz-1)'},{label:'Caja B',color:'var(--viz-2)'},{label:'Envolvente',color:'var(--ink-2)',kind:'dash'}]}/>
-    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Para trasladar la caja {selected.toUpperCase()} sin cambiar su tamaño, estimamos ∂/∂x y ∂/∂y por diferencias centrales con h = {h}. Son derivadas de las puntuaciones, no de 1 − puntuación; el gradiente de la pérdida cambia de signo. El cálculo no aplica los límites del lienzo a las perturbaciones.</p>
-    <div style={{overflowX:'auto'}}><table style={{width:'100%',fontSize:'var(--text-sm)',textAlign:'left',borderCollapse:'collapse'}}><thead><tr><th>Métrica</th><th>∂/∂x aprox.</th><th>∂/∂y aprox.</th><th>Diagnóstico</th></tr></thead><tbody>{slopes.map(s=><tr key={s.metric}><td>{s.metric.toUpperCase()}</td><td>{num(s.dx,5)}</td><td>{num(s.dy,5)}</td><td>{s.gap>0.0001?'Pendientes laterales distintas':'Sin salto detectado'}</td></tr>)}</tbody></table></div>
-    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>El diagnóstico compara pendientes a ambos lados con tolerancia 0,0001; depende de h y no prueba diferenciabilidad. En contacto de bordes o cambios de mínimo y máximo pueden existir esquinas. Con cajas separadas IoU puede ser plana; GIoU y DIoU tampoco garantizan un gradiente no nulo para toda configuración. Con cajas idénticas aparecen esquinas aunque la diferencia central pueda dar cero.</p>
+    <Legend items={[{label:(en?"Box A":"Caja A"),color:'var(--viz-1)'},{label:(en?"Box B":"Caja B"),color:'var(--viz-2)'},{label:(en?"Enclosing box":"Envolvente"),color:'var(--ink-2)',kind:'dash'}]}/>
+    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{en ? <>To move box {selected.toUpperCase()} without changing its size, we estimate ∂/∂x and ∂/∂y using central differences with h = {h}. These are derivatives of the scores, not of 1 − score; the loss gradient changes sign. Canvas boundaries are not applied to the perturbations.</> : <>Para trasladar la caja {selected.toUpperCase()} sin cambiar su tamaño, estimamos ∂/∂x y ∂/∂y por diferencias centrales con h = {h}. Son derivadas de las puntuaciones, no de 1 − puntuación; el gradiente de la pérdida cambia de signo. El cálculo no aplica los límites del lienzo a las perturbaciones.</>}</p>
+    <div style={{overflowX:'auto'}}><table style={{width:'100%',fontSize:'var(--text-sm)',textAlign:'left',borderCollapse:'collapse'}}><thead><tr><th>{en?"Metric":"Métrica"}</th><th>{en?"∂/∂x approx.":"∂/∂x aprox."}</th><th>{en?"∂/∂y approx.":"∂/∂y aprox."}</th><th>{en?"Diagnostic":"Diagnóstico"}</th></tr></thead><tbody>{slopes.map(s=><tr key={s.metric}><td>{s.metric.toUpperCase()}</td><td>{num(s.dx,5)}</td><td>{num(s.dy,5)}</td><td>{s.gap>0.0001?(en?"Different one-sided slopes":"Pendientes laterales distintas"):(en?"No jump detected":"Sin salto detectado")}</td></tr>)}</tbody></table></div>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{en ? <>The diagnostic compares one-sided slopes with tolerance 0.0001; it depends on h and does not prove differentiability. Corners may occur at edge contact or changes of minimum and maximum. For separated boxes IoU may be flat; GIoU and DIoU do not guarantee a nonzero gradient for every configuration either. Identical boxes have corners even when the central difference can be zero.</> : <>El diagnóstico compara pendientes a ambos lados con tolerancia 0,0001; depende de h y no prueba diferenciabilidad. En contacto de bordes o cambios de mínimo y máximo pueden existir esquinas. Con cajas separadas IoU puede ser plana; GIoU y DIoU tampoco garantizan un gradiente no nulo para toda configuración. Con cajas idénticas aparecen esquinas aunque la diferencia central pueda dar cero.</>}</p>
   </Widget>;
 }

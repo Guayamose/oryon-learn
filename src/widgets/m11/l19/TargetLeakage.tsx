@@ -92,7 +92,8 @@ function encode(enc: Enc, K: number, a: number, D: ReturnType<typeof makeData>) 
   return { train, test };
 }
 
-export default function TargetLeakage() {
+export default function TargetLeakage({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(620, 260);
   const [enc, setEnc] = useState<Enc>('naive');
@@ -127,10 +128,10 @@ export default function TargetLeakage() {
   const pad = (hi - lo) * 0.04 + 1e-3;
   const sx = scaleOf(lo - pad, hi + pad, mg.l, W - mg.r);
   const rows = [
-    { label: 'entr., y = 1', y: 46, data: 'train', lab: 1 },
-    { label: 'entr., y = 0', y: 78, data: 'train', lab: 0 },
-    { label: 'prueba, y = 1', y: 128, data: 'test', lab: 1 },
-    { label: 'prueba, y = 0', y: 158, data: 'test', lab: 0 },
+    { label: en ? "train, y = 1" : "entr., y = 1", y: 46, data: 'train', lab: 1 },
+    { label: en ? "train, y = 0" : "entr., y = 0", y: 78, data: 'train', lab: 0 },
+    { label: en ? "test, y = 1" : "prueba, y = 1", y: 128, data: 'test', lab: 1 },
+    { label: en ? "test, y = 0" : "prueba, y = 0", y: 158, data: 'test', lab: 0 },
   ] as const;
   const jit = useMemo(() => {
     const r = rng(7);
@@ -142,15 +143,15 @@ export default function TargetLeakage() {
   const msg = (() => {
     if (enc === 'naive')
       return leak
-        ? `La TS de cada fila incluye su propia etiqueta, con un peso $1/(n_c + a) \\approx ${num(1 / (perLevel + a), 2)}$ en su media. Con ${filas} por nivel, las filas de entrenamiento con $y = 1$ quedan desplazadas a la derecha y en prueba no: el modelo da a una variable que es puro ruido el ${pct(res.share, 0)} de la ganancia.`
-        : `La TS de cada fila incluye su propia etiqueta, pero con ${filas} por nivel su peso en la media es solo $1/(n_c + a) \\approx ${num(1 / (perLevel + a), 3)}$: la fuga existe y apenas se nota. Sube $K$ y mira cómo crece.`;
+        ? (en ? `Each row’s TS includes its own label with weight $1/(n_c + a) \\approx ${num(1 / (perLevel + a), 2)}$ in the mean. With ${perLevel < 1.5 ? "one row" : `about ${num(perLevel, 0)} rows`} per level, training rows with $y = 1$ shift right but test rows do not: the model attributes ${pct(res.share, 0)} of gain to pure noise.` : `La TS de cada fila incluye su propia etiqueta, con un peso $1/(n_c + a) \\approx ${num(1 / (perLevel + a), 2)}$ en su media. Con ${filas} por nivel, las filas de entrenamiento con $y = 1$ quedan desplazadas a la derecha y en prueba no: el modelo da a una variable que es puro ruido el ${pct(res.share, 0)} de la ganancia.`)
+        : (en ? `Each row’s TS includes its label, but with ${perLevel < 1.5 ? "one row" : `about ${num(perLevel, 0)} rows`} per level its weight is only $1/(n_c + a) \\approx ${num(1 / (perLevel + a), 3)}$: leakage exists but is barely visible. Increase $K$ to see it grow.` : `La TS de cada fila incluye su propia etiqueta, pero con ${filas} por nivel su peso en la media es solo $1/(n_c + a) \\approx ${num(1 / (perLevel + a), 3)}$: la fuga existe y apenas se nota. Sube $K$ y mira cómo crece.`);
     if (enc === 'loo')
       return leak
-        ? 'Leave-one-out quita la propia etiqueta, pero la TS de un nivel frecuente vale menos cuando $y = 1$ que cuando $y = 0$: $(n_+ - y_k + ap)/(n - 1 + a)$. Dentro de cada nivel, el valor delata la etiqueta, y con 32 cubos el árbol puede separar los niveles uno a uno.'
-        : `Con ${filas} por nivel, leave-one-out fuga mucho menos: el árbol ya no puede aislar cada nivel y leer en él el desplazamiento de $1/(n_c - 1 + a)$. La categórica se lleva el ${pct(res.share, 0)} de la ganancia. Baja $K$ a 10 y verás la fuga.`;
+        ? (en ? 'Leave-one-out removes the row’s label, but TS for a frequent level is lower when $y = 1$ than when $y = 0$: $(n_+ - y_k + ap)/(n - 1 + a)$. Within each level the value reveals the label, and 32 bins let the tree separate levels one by one.' : 'Leave-one-out quita la propia etiqueta, pero la TS de un nivel frecuente vale menos cuando $y = 1$ que cuando $y = 0$: $(n_+ - y_k + ap)/(n - 1 + a)$. Dentro de cada nivel, el valor delata la etiqueta, y con 32 cubos el árbol puede separar los niveles uno a uno.')
+        : (en ? `With ${perLevel < 1.5 ? "one row" : `about ${num(perLevel, 0)} rows`} per level, leave-one-out leaks much less: the tree cannot isolate each level to read its $1/(n_c - 1 + a)$ shift. The categorical feature gets ${pct(res.share, 0)} of gain. Lower $K$ to 10 to see leakage.` : `Con ${filas} por nivel, leave-one-out fuga mucho menos: el árbol ya no puede aislar cada nivel y leer en él el desplazamiento de $1/(n_c - 1 + a)$. La categórica se lleva el ${pct(res.share, 0)} de la ganancia. Baja $K$ a 10 y verás la fuga.`);
     if (enc === 'cv')
-      return `Cross-fitting: la TS de cada fila se calcula con los otros cuatro pliegues y no ve su etiqueta. La categórica se queda con el ${pct(res.share, 0)} de la ganancia, lo que puede ganar cualquier variable de ruido, y la pérdida de prueba queda cerca de la de Bayes.`;
-    return `Ordenada: cada fila solo usa las etiquetas de las filas anteriores en una permutación aleatoria, así que no ve la suya (la propiedad P1 del artículo) y se usan todos los datos. La categórica se queda con el ${pct(res.share, 0)} de la ganancia.`;
+      return (en ? `Cross-fitting computes each row’s TS from the other four folds, without seeing its label. The categorical feature gets ${pct(res.share, 0)} of gain, as any noise feature might, and test loss stays near Bayes.` : `Cross-fitting: la TS de cada fila se calcula con los otros cuatro pliegues y no ve su etiqueta. La categórica se queda con el ${pct(res.share, 0)} de la ganancia, lo que puede ganar cualquier variable de ruido, y la pérdida de prueba queda cerca de la de Bayes.`);
+    return (en ? `Ordered encoding uses only labels of earlier rows in a random permutation, so it never sees its own label (the paper’s P1 property) and uses all data. The categorical feature gets ${pct(res.share, 0)} of gain.` : `Ordenada: cada fila solo usa las etiquetas de las filas anteriores en una permutación aleatoria, así que no ve la suya (la propiedad P1 del artículo) y se usan todos los datos. La categórica se queda con el ${pct(res.share, 0)} de la ganancia.`);
   })();
 
   const ser = (arr: number[]) => arr.map((v, i) => [i, v] as [number, number]);
@@ -162,30 +163,30 @@ export default function TargetLeakage() {
         setKIdx(3);
         setA(1);
       }}
-      hint="Cambia de codificación y mira la franja y las curvas. Prueba leave-one-out con K = 10 y con K = 1000."
+      hint={en ? "Change encoding and inspect the strip and curves. Try leave-one-out with K = 10 and K = 1000." : "Cambia de codificación y mira la franja y las curvas. Prueba leave-one-out con K = 10 y con K = 1000."}
       controls={
         <>
           <Segmented
-            label="Codificación de la categórica"
+            label={en ? "Categorical encoding" : "Codificación de la categórica"}
             value={enc}
             onChange={setEnc}
             options={[
-              { value: 'naive', label: 'Ingenua' },
+              { value: 'naive', label: en ? "Naive" : "Ingenua" },
               { value: 'loo', label: 'Leave-one-out' },
               { value: 'cv', label: 'Cross-fitting' },
-              { value: 'ordered', label: 'Ordenada' },
+              { value: 'ordered', label: en ? "Ordered" : "Ordenada" },
             ]}
           />
-          <Slider label="Niveles $K$ de la categórica" value={kIdx} min={0} max={KS.length - 1} step={1} onChange={(v) => setKIdx(Math.round(v))} format={(v) => String(KS[Math.round(v)])} color={C_TS} />
-          <Slider label="Peso del prior $a$" value={a} min={0} max={20} step={0.5} onChange={setA} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Categorical levels $K$" : "Niveles $K$ de la categórica"} value={kIdx} min={0} max={KS.length - 1} step={1} onChange={(v) => setKIdx(Math.round(v))} format={(v) => String(KS[Math.round(v)])} color={C_TS} />
+          <Slider label={en ? "Prior weight $a$" : "Peso del prior $a$"} value={a} min={0} max={20} step={0.5} onChange={setA} format={(v) => num(v, 1)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Parte de la ganancia que se lleva la categórica" value={pct(res.share, 1)} color={C_TS} emphasis />
-          <Readout label="Pérdida en entrenamiento" value={num(trL, 3)} color={C_TR} />
-          <Readout label="Pérdida en prueba" value={num(teL, 3)} color={C_TE} />
-          <Readout label="Pérdida de Bayes en prueba (el mínimo posible)" value={num(bayes, 3)} />
+          <Readout label={en ? "Share of gain attributed to the categorical feature" : "Parte de la ganancia que se lleva la categórica"} value={pct(res.share, 1)} color={C_TS} emphasis />
+          <Readout label={en ? "Training loss" : "Pérdida en entrenamiento"} value={num(trL, 3)} color={C_TR} />
+          <Readout label={en ? "Test loss" : "Pérdida en prueba"} value={num(teL, 3)} color={C_TE} />
+          <Readout label={en ? "Bayes test loss (minimum possible)" : "Pérdida de Bayes en prueba (el mínimo posible)"} value={num(bayes, 3)} />
           <Callout tone={leak ? 'warn' : 'good'}>
             <RichText text={msg} />
           </Callout>
@@ -195,7 +196,7 @@ export default function TargetLeakage() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.05fr) minmax(0, 0.95fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div ref={ref} style={{ minWidth: 0 }}>
           <div style={panelTitle}>Valor de la TS de 300 filas de cada conjunto, separadas por etiqueta</div>
-          <Frame width={W} height={H} m={mg} sx={sx} sy={(v) => v} xTicks={linearTicks(lo - pad, hi + pad, narrow ? 4 : 6, (v) => num(v, 2))} yTicks={[]} grid={false} xLabel="target statistic de la categórica" ariaLabel="Valores de la codificación por conjunto y etiqueta">
+          <Frame width={W} height={H} m={mg} sx={sx} sy={(v) => v} xTicks={linearTicks(lo - pad, hi + pad, narrow ? 4 : 6, (v) => num(v, 2))} yTicks={[]} grid={false} xLabel={en ? "categorical target statistic" : "target statistic de la categórica"} ariaLabel={en ? "Encoding values by dataset and label" : "Valores de la codificación por conjunto y etiqueta"}>
             {rows.map((row, ri) => {
               const src = row.data === 'train' ? res.train : res.test;
               const ys = row.data === 'train' ? D.tr.y : D.te.y;
@@ -227,19 +228,19 @@ export default function TargetLeakage() {
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Pérdida logística por ronda de boosting</div>
+          <div style={panelTitle}>{en ? 'Logistic loss by boosting round' : 'Pérdida logística por ronda de boosting'}</div>
           <LineChart
             height={narrow ? 210 : 230}
             series={[
-              { name: 'entrenamiento', points: ser(res.fit.trainLoss), color: C_TR },
-              { name: 'prueba', points: ser(res.fit.testLoss), color: C_TE },
-              { name: 'Bayes (prueba)', points: [[0, bayes], [ROUNDS, bayes]], color: 'var(--ink-3)', dashed: true },
+              { name: (en ? "training" : 'entrenamiento'), points: ser(res.fit.trainLoss), color: C_TR },
+              { name: (en ? "test" : 'prueba'), points: ser(res.fit.testLoss), color: C_TE },
+              { name: (en ? "Bayes (test)" : 'Bayes (prueba)'), points: [[0, bayes], [ROUNDS, bayes]], color: 'var(--ink-3)', dashed: true },
             ]}
-            x={{ label: 'ronda', domain: [0, ROUNDS] }}
-            y={{ label: 'pérdida logística', domain: [0, Math.max(0.8, Math.min(2, Math.max(...res.fit.testLoss) * 1.05))] }}
+            x={{ label: (en ? "round" : 'ronda'), domain: [0, ROUNDS] }}
+            y={{ label: (en ? "logistic loss" : 'pérdida logística'), domain: [0, Math.max(0.8, Math.min(2, Math.max(...res.fit.testLoss) * 1.05))] }}
           />
           <div style={{ ...panelTitle, fontWeight: 400, marginTop: 6 }}>
-            <RichText text={`Ganancia: $x$ ${pct(1 - res.share, 0)}, categórica ${pct(res.share, 0)}`} />
+            <RichText text={`${en ? 'Gain' : 'Ganancia'}: $x$ ${pct(1 - res.share, 0)}, ${en ? 'categorical' : 'categórica'} ${pct(res.share, 0)}`} />
           </div>
           <div style={{ display: 'flex', height: 12, borderRadius: 3, overflow: 'hidden', margin: '0 0.25rem' }} aria-hidden="true">
             <div style={{ width: `${(1 - res.share) * 100}%`, background: C_X }} />

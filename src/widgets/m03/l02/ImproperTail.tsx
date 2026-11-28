@@ -89,7 +89,8 @@ const caption = (t: string) => (
 
 type KKey = '1' | '2' | '3' | '4';
 
-export default function ImproperTail() {
+export default function ImproperTail({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<'powers' | 'moments'>('powers');
   const [p, setP] = useState(1.5);
   const [lr, setLr] = useState(1);
@@ -164,47 +165,47 @@ export default function ImproperTail() {
     const origStrips = logScale ? strips(gu, Math.log(eps), 0, 120, 6) : strips(g, eps, 1, 160, 6, true);
     const tailStrips = logScale ? strips(gu, 0, Math.log(R), 120, 6) : strips(g, 1, Math.min(R, XMAX + 0.2), 120, 6);
     const verdict = Math.abs(p - 1) < 1e-9
-      ? { tone: 'warn' as const, text: '$p = 1$: las dos áreas crecen como un logaritmo, $\\ln R$ y $\\ln(1/\\varepsilon)$, sin cota. Es la frontera exacta.' }
+      ? { tone: 'warn' as const, text: en ? '$p = 1$: both areas grow logarithmically, $\\ln R$ and $\\ln(1/\\varepsilon)$, without bound. This is the exact boundary.' : '$p = 1$: las dos áreas crecen como un logaritmo, $\\ln R$ y $\\ln(1/\\varepsilon)$, sin cota. Es la frontera exacta.' }
       : p > 1
-        ? { tone: 'info' as const, text: `$p > 1$: la cola converge a $1/(p - 1) = ${num(tailLim, 3)}$ y el origen diverge. Ningún $p$ hace finita $\\int_0^\\infty x^{-p}\\,\\mathrm{d}x$.` }
-        : { tone: 'info' as const, text: `$p < 1$: el origen converge a $1/(1 - p) = ${num(origLim, 3)}$ y la cola diverge. Ningún $p$ hace finita $\\int_0^\\infty x^{-p}\\,\\mathrm{d}x$.` };
+        ? { tone: 'info' as const, text: en ? `$p > 1$: the tail converges to $1/(p - 1) = ${num(tailLim, 3)}$ and the origin diverges. No $p$ makes $\\int_0^\\infty x^{-p}\\,\\mathrm{d}x$ finite.` : `$p > 1$: la cola converge a $1/(p - 1) = ${num(tailLim, 3)}$ y el origen diverge. Ningún $p$ hace finita $\\int_0^\\infty x^{-p}\\,\\mathrm{d}x$.` }
+        : { tone: 'info' as const, text: en ? `$p < 1$: the origin converges to $1/(1 - p) = ${num(origLim, 3)}$ and the tail diverges. No $p$ makes $\\int_0^\\infty x^{-p}\\,\\mathrm{d}x$ finite.` : `$p < 1$: el origen converge a $1/(1 - p) = ${num(origLim, 3)}$ y la cola diverge. Ningún $p$ hace finita $\\int_0^\\infty x^{-p}\\,\\mathrm{d}x$.` };
     stage = (
       <div style={{ display: 'grid', gridTemplateColumns: twoCols, gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          {caption(logScale ? 'En $u = \\ln x$, el área es la de $e^{(1-p)u}$' : 'El integrando $x^{-p}$ y las dos áreas')}
+          {caption(logScale ? (en ? 'In $u = \\ln x$, the area is that of $e^{(1-p)u}$' : 'En $u = \\ln x$, el área es la de $e^{(1-p)u}$') : (en ? 'Integrand $x^{-p}$ and both areas' : 'El integrando $x^{-p}$ y las dos áreas'))}
           {logScale ? (
-            <Plot x={[-UMAX, UMAX]} y={[-0.25, 4]} equal={false} height={plotH} grid="major" xStep={4} yStep={1} margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel="Integrando exp((1 − p)u) en la variable u = ln x">
+            <Plot x={[-UMAX, UMAX]} y={[-0.25, 4]} equal={false} height={plotH} grid="major" xStep={4} yStep={1} margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? 'Integrand exp((1 − p)u) in variable u = ln x' : 'Integrando exp((1 − p)u) en la variable u = ln x'}>
               <Rects rects={origStrips} fill={ROLE.e1} fillOpacity={0.35} />
               <Rects rects={tailStrips} fill={ROLE.e2} fillOpacity={0.35} />
               <Segment from={[-UMAX, 1]} to={[UMAX, 1]} color="var(--ink-3)" width={1} dashed />
               <FunctionGraph f={gu} domain={[-UMAX, UMAX]} color="var(--ink)" width={2} />
-              <PlotText at={[-UMAX, 1]} anchor="start" offset={[4, -10]} style={{ fontWeight: 400, fontSize: 11 }}>p = 1: la constante 1</PlotText>
+              <PlotText at={[-UMAX, 1]} anchor="start" offset={[4, -10]} style={{ fontWeight: 400, fontSize: 11 }}>{en ? 'p = 1: constant 1' : 'p = 1: la constante 1'}</PlotText>
             </Plot>
           ) : (
-            <Plot x={[-0.1, XMAX]} y={[-0.25, 4]} equal={false} height={plotH} grid="major" xStep={1} yStep={1} margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel="Integrando x elevado a −p">
+            <Plot x={[-0.1, XMAX]} y={[-0.25, 4]} equal={false} height={plotH} grid="major" xStep={1} yStep={1} margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? 'Integrand x to the power −p' : 'Integrando x elevado a −p'}>
               <Rects rects={origStrips} fill={ROLE.e1} fillOpacity={0.35} />
               <Rects rects={tailStrips} fill={ROLE.e2} fillOpacity={0.35} />
               <FunctionGraph f={g} domain={[0.01, XMAX]} color="var(--ink)" width={2} samples={500} />
               {R > XMAX && (
                 <PlotText at={[XMAX, 1.4]} anchor="end" offset={[-4, 0]} style={{ fontWeight: 400, fontSize: 11 }}>
-                  {`la cola sigue hasta ${supNum(fmtPow10(lr))} →`}
+                  {en ? `tail continues to ${supNum(fmtPow10(lr))} →` : `la cola sigue hasta ${supNum(fmtPow10(lr))} →`}
                 </PlotText>
               )}
             </Plot>
           )}
         </div>
         <div style={{ minWidth: 0 }}>
-          {caption('Área acumulada al alejar $R$ y $1/\\varepsilon$')}
+          {caption(en ? 'Accumulated area as $R$ and $1/\\varepsilon$ increase' : 'Área acumulada al alejar $R$ y $1/\\varepsilon$')}
           <LineChart
             height={chartH}
             series={[
-              { name: 'cola ∫₁ᴿ', points: powCurves.tail, color: ROLE.e2 },
-              { name: 'origen ∫ε¹', points: powCurves.orig, color: ROLE.e1 },
-              ...(tailLim < YCAP ? [{ name: 'límite cola', points: [[1, tailLim], [10 ** LOGMAX, tailLim]] as [number, number][], color: ROLE.e2, dashed: true }] : []),
-              ...(origLim < YCAP ? [{ name: 'límite origen', points: [[1, origLim], [10 ** LOGMAX, origLim]] as [number, number][], color: ROLE.e1, dashed: true }] : []),
+              { name: en ? 'tail ∫₁ᴿ' : 'cola ∫₁ᴿ', points: powCurves.tail, color: ROLE.e2 },
+              { name: en ? 'origin ∫ε¹' : 'origen ∫ε¹', points: powCurves.orig, color: ROLE.e1 },
+              ...(tailLim < YCAP ? [{ name: en ? 'tail limit' : 'límite cola', points: [[1, tailLim], [10 ** LOGMAX, tailLim]] as [number, number][], color: ROLE.e2, dashed: true }] : []),
+              ...(origLim < YCAP ? [{ name: en ? 'origin limit' : 'límite origen', points: [[1, origLim], [10 ** LOGMAX, origLim]] as [number, number][], color: ROLE.e1, dashed: true }] : []),
             ]}
-            x={{ label: 'R  o  1/ε', domain: [1, 10 ** LOGMAX], log: true }}
-            y={{ label: 'área', domain: [0, YCAP] }}
+            x={{ label: en ? 'R or 1/ε' : 'R  o  1/ε', domain: [1, 10 ** LOGMAX], log: true }}
+            y={{ label: en ? 'area' : 'área', domain: [0, YCAP] }}
             marker={R}
             endDots={false}
           />
@@ -213,10 +214,10 @@ export default function ImproperTail() {
     );
     controls = (
       <>
-        <Slider label="Exponente $p$" value={p} min={0.2} max={2.5} step={0.01} onChange={setP} format={(v) => num(v, 2)} color={ROLE.w} />
-        <Toggle label="Ver en $u = \ln x$" checked={logScale} onChange={setLogScale} />
-        <Slider label="Cola: hasta $R$" value={lr} min={0} max={LOGMAX} step={0.05} onChange={setLr} format={(v) => supNum(fmtPow10(v))} color={ROLE.e2} />
-        <Slider label="Origen: desde $\varepsilon$" value={le} min={0} max={LOGMAX} step={0.05} onChange={setLe} format={(v) => supNum(`1/${fmtPow10(v)}`)} color={ROLE.e1} />
+        <Slider label={en ? 'Exponent $p$' : 'Exponente $p$'} value={p} min={0.2} max={2.5} step={0.01} onChange={setP} format={(v) => num(v, 2)} color={ROLE.w} />
+        <Toggle label={en ? 'View in $u = \\ln x$' : 'Ver en $u = \\ln x$'} checked={logScale} onChange={setLogScale} />
+        <Slider label={en ? 'Tail: up to $R$' : 'Cola: hasta $R$'} value={lr} min={0} max={LOGMAX} step={0.05} onChange={setLr} format={(v) => supNum(fmtPow10(v))} color={ROLE.e2} />
+        <Slider label={en ? 'Origin: from $\\varepsilon$' : 'Origen: desde $\\varepsilon$'} value={le} min={0} max={LOGMAX} step={0.05} onChange={setLe} format={(v) => supNum(`1/${fmtPow10(v)}`)} color={ROLE.e1} />
       </>
     );
     readouts = (
@@ -224,7 +225,7 @@ export default function ImproperTail() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0 1.25rem' }}>
           <Readout label="$\int_1^R x^{-p}\,\mathrm{d}x$" value={fmtArea(I)} color={ROLE.e2} />
           <Readout label="$\int_\varepsilon^1 x^{-p}\,\mathrm{d}x$" value={fmtArea(J)} color={ROLE.e1} />
-          <Readout label="Límites: cola, origen" value={`${fmtArea(tailLim)},  ${fmtArea(origLim)}`} emphasis />
+          <Readout label={en ? 'Limits: tail, origin' : 'Límites: cola, origen'} value={`${fmtArea(tailLim)},  ${fmtArea(origLim)}`} emphasis />
         </div>
         <Callout tone={verdict.tone}>
           <RichText text={verdict.text} />
@@ -235,24 +236,24 @@ export default function ImproperTail() {
     stage = (
       <div style={{ display: 'grid', gridTemplateColumns: twoCols, gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          {caption(`Integrando $|x|^{${kk}}\\,p(x)$`)}
-          <Plot x={[-8, 8]} y={[-0.04 * fmax, fmax]} equal={false} height={plotH} grid="major" xStep={2} yStep={fmax / 4 > 0.3 ? 0.5 : 0.1} margin={{ left: 30, bottom: 20, top: 6, right: 8 }} ariaLabel="Integrando del momento para la t de Student y la normal">
+          {caption(`${en ? 'Integrand' : 'Integrando'} $|x|^{${kk}}\\,p(x)$`)}
+          <Plot x={[-8, 8]} y={[-0.04 * fmax, fmax]} equal={false} height={plotH} grid="major" xStep={2} yStep={fmax / 4 > 0.3 ? 0.5 : 0.1} margin={{ left: 30, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? 'Moment integrand for Student t and normal distributions' : 'Integrando del momento para la t de Student y la normal'}>
             <Rects rects={strips(integrand, -8, 8, 160, fmax)} fill={ROLE.u} fillOpacity={0.2} />
             <FunctionGraph f={integrandZ} domain={[-8, 8]} color="var(--ink-2)" width={1.5} dashed />
             <FunctionGraph f={integrand} domain={[-8, 8]} color={ROLE.u} width={2} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          {caption(`$\\int_{-R}^{R} |x|^{${kk}}\\,p(x)\\,\\mathrm{d}x$ al crecer $R$`)}
+          {caption(en ? `$\\int_{-R}^{R} |x|^{${kk}}\\,p(x)\\,\\mathrm{d}x$ as $R$ grows` : `$\\int_{-R}^{R} |x|^{${kk}}\\,p(x)\\,\\mathrm{d}x$ al crecer $R$`)}
           <LineChart
             height={chartH}
             series={[
               { name: isCauchy ? 'Cauchy' : `t, ν = ${num(nu, 2)}`, points: tables ? clip(tables.t) : [], color: ROLE.u },
               { name: 'normal', points: tables ? clip(tables.z) : [], color: 'var(--ink-2)', dashed: true },
-              ...(Number.isFinite(exact) && exact < yTopM ? [{ name: 'E|X|ᵏ de la t', points: [[1, exact], [10 ** LOGMAX, exact]] as [number, number][], color: ROLE.e2, dashed: true }] : []),
+              ...(Number.isFinite(exact) && exact < yTopM ? [{ name: en ? 't-distribution E|X|ᵏ' : 'E|X|ᵏ de la t', points: [[1, exact], [10 ** LOGMAX, exact]] as [number, number][], color: ROLE.e2, dashed: true }] : []),
             ]}
             x={{ label: 'R', domain: [1, 10 ** LOGMAX], log: true }}
-            y={{ label: 'integral truncada', domain: [0, yTopM] }}
+            y={{ label: en ? 'truncated integral' : 'integral truncada', domain: [0, yTopM] }}
             marker={RM}
             endDots={false}
           />
@@ -261,26 +262,26 @@ export default function ImproperTail() {
     );
     controls = (
       <>
-        <Slider label="Grados de libertad $\nu$" value={nu} min={0.5} max={6} step={0.05} onChange={setNu} format={(v) => (Math.abs(v - 1) < 1e-9 ? '1 (Cauchy)' : num(v, 2))} color={ROLE.u} />
-        <Slider label="Truncamiento $R$" value={lrM} min={0} max={LOGMAX} step={0.05} onChange={setLrM} format={(v) => supNum(fmtPow10(v))} color={ROLE.e2} />
-        <Segmented label="Momento $\E|X|^k$" value={k} options={[{ value: '1', label: 'k = 1' }, { value: '2', label: 'k = 2' }, { value: '3', label: 'k = 3' }, { value: '4', label: 'k = 4' }]} onChange={setK} />
+        <Slider label={en ? 'Degrees of freedom $\\nu$' : 'Grados de libertad $\\nu$'} value={nu} min={0.5} max={6} step={0.05} onChange={setNu} format={(v) => (Math.abs(v - 1) < 1e-9 ? '1 (Cauchy)' : num(v, 2))} color={ROLE.u} />
+        <Slider label={en ? 'Truncation $R$' : 'Truncamiento $R$'} value={lrM} min={0} max={LOGMAX} step={0.05} onChange={setLrM} format={(v) => supNum(fmtPow10(v))} color={ROLE.e2} />
+        <Segmented label={en ? 'Moment $\\E|X|^k$' : 'Momento $\\E|X|^k$'} value={k} options={[{ value: '1', label: 'k = 1' }, { value: '2', label: 'k = 2' }, { value: '3', label: 'k = 3' }, { value: '4', label: 'k = 4' }]} onChange={setK} />
       </>
     );
     readouts = (
       <>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0 1.25rem' }}>
-          <Readout label="Exponente de la cola $q = \nu + 1 - k$" value={num(tailExp, 2)} emphasis />
+          <Readout label={en ? 'Tail exponent $q = \\nu + 1 - k$' : 'Exponente de la cola $q = \\nu + 1 - k$'} value={num(tailExp, 2)} emphasis />
           <Readout label="$\int_{-R}^{R} |x|^k p(x)\,\mathrm{d}x$" value={fmtArea(MR)} color={ROLE.u} />
-          <Readout label="$\E|X|^k$ exacto" value={finite ? num(exact, 4) : '∞'} color={ROLE.e2} />
+          <Readout label={en ? 'Exact $\\E|X|^k$' : '$\\E|X|^k$ exacto'} value={finite ? num(exact, 4) : '∞'} color={ROLE.e2} />
         </div>
         <Callout tone={finite ? 'good' : 'warn'}>
           <RichText
             text={
               finite
-                ? `$|x|^${kk} p(x) \\sim C x^{-q}$ con $q = ${num(tailExp, 2)} > 1$: la cola es integrable y $\\E|X|^${kk}$ es finito. En la normal existen todos los momentos.`
+                ? (en ? `$|x|^${kk} p(x) \\sim C x^{-q}$ with $q = ${num(tailExp, 2)} > 1$: the tail is integrable and $\\E|X|^${kk}$ finite. All normal moments exist.` : `$|x|^${kk} p(x) \\sim C x^{-q}$ con $q = ${num(tailExp, 2)} > 1$: la cola es integrable y $\\E|X|^${kk}$ es finito. En la normal existen todos los momentos.`)
                 : isCauchy && kk === 1
-                  ? 'Cauchy: $|x|\\,p(x) \\sim 1/(\\pi x)$, una cola con $q = 1$. La integral truncada crece como $(2/\\pi)\\ln R$: la media no existe.'
-                  : `$q = ${num(tailExp, 2)} \\le 1$: la cola no es integrable y $\\E|X|^${kk} = \\infty$. Hace falta $\\nu > ${kk}$.`
+                  ? (en ? 'Cauchy: $|x|\\,p(x) \\sim 1/(\\pi x)$, a tail with $q = 1$. The truncated integral grows as $(2/\\pi)\\ln R$: the mean does not exist.' : 'Cauchy: $|x|\\,p(x) \\sim 1/(\\pi x)$, una cola con $q = 1$. La integral truncada crece como $(2/\\pi)\\ln R$: la media no existe.')
+                  : (en ? `$q = ${num(tailExp, 2)} \\le 1$: the tail is not integrable and $\\E|X|^${kk} = \\infty$. We need $\\nu > ${kk}$.` : `$q = ${num(tailExp, 2)} \\le 1$: la cola no es integrable y $\\E|X|^${kk} = \\infty$. Hace falta $\\nu > ${kk}$.`)
             }
           />
         </Callout>
@@ -290,17 +291,18 @@ export default function ImproperTail() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint={mode === 'powers' ? 'Cruza $p = 1$ y aleja $R$ y $\\varepsilon$: ¿qué curva se estabiliza? Activa $u = \\ln x$ para ver por qué.' : 'Lleva $\\nu$ hasta $k$ o por debajo y mira cómo la integral truncada deja de estabilizarse.'}
+      hint={mode === 'powers' ? (en ? 'Cross $p = 1$ and move $R$ and $\\varepsilon$ outward: which curve stabilizes? Enable $u = \\ln x$ to see why.' : 'Cruza $p = 1$ y aleja $R$ y $\\varepsilon$: ¿qué curva se estabiliza? Activa $u = \\ln x$ para ver por qué.') : (en ? 'Move $\\nu$ to $k$ or below and watch the truncated integral stop stabilizing.' : 'Lleva $\\nu$ hasta $k$ o por debajo y mira cómo la integral truncada deja de estabilizarse.')}
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             options={[
-              { value: 'powers', label: 'Potencias' },
-              { value: 'moments', label: 'Momentos' },
+              { value: 'powers', label: en ? 'Powers' : 'Potencias' },
+              { value: 'moments', label: en ? 'Moments' : 'Momentos' },
             ]}
             onChange={setMode}
           />
@@ -315,12 +317,12 @@ export default function ImproperTail() {
           items={
             mode === 'powers'
               ? [
-                  { label: 'área en el origen, $[\\varepsilon, 1]$', color: ROLE.e1, kind: 'area' },
-                  { label: 'área de la cola, $[1, R]$', color: ROLE.e2, kind: 'area' },
+                  { label: en ? 'area at the origin, $[\\varepsilon, 1]$' : 'área en el origen, $[\\varepsilon, 1]$', color: ROLE.e1, kind: 'area' },
+                  { label: en ? 'tail area, $[1, R]$' : 'área de la cola, $[1, R]$', color: ROLE.e2, kind: 'area' },
                 ]
               : [
-                  { label: 't de Student con $\\nu$ grados de libertad', color: ROLE.u, kind: 'line' },
-                  { label: 'normal estándar, como referencia', color: 'var(--ink-2)', kind: 'dash' },
+                  { label: en ? 'Student t with $\\nu$ degrees of freedom' : 't de Student con $\\nu$ grados de libertad', color: ROLE.u, kind: 'line' },
+                  { label: en ? 'standard normal, for reference' : 'normal estándar, como referencia', color: 'var(--ink-2)', kind: 'dash' },
                 ]
           }
         />

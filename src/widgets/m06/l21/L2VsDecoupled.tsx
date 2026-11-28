@@ -41,7 +41,8 @@ const WIN: [number, number] = [-0.45, 2.05];
 const PLAIN = 'var(--ink-3)';
 const DEF = { logC: 2, lam: 0.5, sigma: 0.5, logEta: Math.log10(0.02) };
 
-export default function L2VsDecoupled() {
+export default function L2VsDecoupled({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logC, setLogC] = useState(DEF.logC);
   const [lam, setLam] = useState(DEF.lam);
   const [sigma, setSigma] = useState(DEF.sigma);
@@ -100,13 +101,24 @@ export default function L2VsDecoupled() {
   const series =
     lam > 0
       ? [
-          { name: 'L2, coordenada 1', color: COL.l2, points: sub(runs.l2.rate, 0) },
-          { name: 'L2, coordenada 2', color: COL.l2, dashed: true, points: sub(runs.l2.rate, 1) },
-          { name: 'AdamW, las dos', color: COL.adamw, points: [[1, eta * lam], [T, eta * lam]] as [number, number][] },
+          { name: en ? 'L2, coordinate 1' : 'L2, coordenada 1', color: COL.l2, points: sub(runs.l2.rate, 0) },
+          { name: en ? 'L2, coordinate 2' : 'L2, coordenada 2', color: COL.l2, dashed: true, points: sub(runs.l2.rate, 1) },
+          { name: en ? 'AdamW, both' : 'AdamW, las dos', color: COL.adamw, points: [[1, eta * lam], [T, eta * lam]] as [number, number][] },
         ]
       : [];
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (lam === 0) status = { tone: 'info', text: 'With $\\lambda = 0$ all three variants are the same Adam. Increase $\\lambda$.' };
+  else if (c >= 20)
+    status = {
+      tone: 'warn',
+      text: `Coordinate 1 has gradients ${num(c, 0)} times larger. With L2, the preconditioner also divides $\\lambda\\theta_1$: its per-step decay is about ${num(ratio, 0)} times smaller than that of $\\theta_2$ and ends at $\\theta_1 \\approx ${num(runs.l2.tail[0], 3)}$, almost unregularized. AdamW decays both by $\\eta\\lambda$ per step.`,
+    };
+  else if (c <= 1.5)
+    status = { tone: 'info', text: 'With $c \\approx 1$ both coordinates have the same scale and L2 and AdamW differ only in strength. Increase $c$ and see which trajectory moves.' };
+  else status = { tone: 'info', text: 'Increase $c$: the endpoint of Adam with L2 moves toward $\\theta_1 = 1.5$ while AdamW’s does not move. AdamW inherits Adam’s invariance to rescaling each coordinate.' };
+  } else {
   if (lam === 0) status = { tone: 'info', text: 'Con $\\lambda = 0$ las tres variantes son el mismo Adam. Sube $\\lambda$.' };
   else if (c >= 20)
     status = {
@@ -116,31 +128,33 @@ export default function L2VsDecoupled() {
   else if (c <= 1.5)
     status = { tone: 'info', text: 'Con $c \\approx 1$ las dos coordenadas tienen la misma escala y L2 y AdamW solo se distinguen por la intensidad. Sube $c$ y mira qué trayectoria se mueve.' };
   else status = { tone: 'info', text: 'Sube $c$: el punto final de Adam con L2 se desplaza hacia $\\theta_1 = 1.5$ y el de AdamW no se mueve. AdamW hereda la invariancia de Adam al reescalado de cada coordenada.' };
+  }
 
   const plotH = narrow ? 300 : 380;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve $c$ (la escala del gradiente de $\theta_1$) y compara dónde terminan Adam con L2 y AdamW con el mismo $\lambda$. Reproduce para ver las trayectorias."
+      hint={en ? "Change $c$ (the gradient scale of $\\theta_1$) and compare where Adam with L2 and AdamW end with the same $\\lambda$. Play to see the trajectories." : "Mueve $c$ (la escala del gradiente de $\\theta_1$) y compara dónde terminan Adam con L2 y AdamW con el mismo $\\lambda$. Reproduce para ver las trayectorias."}
       controls={
         <>
-          <Slider label="Escala del gradiente de $\theta_1$, $c$" value={logC} min={0} max={3} step={0.01} onChange={setLogC} format={(v) => num(Math.pow(10, v), Math.pow(10, v) < 10 ? 2 : 0)} color={COL.l2} />
-          <Slider label="Coeficiente $\lambda$ (el mismo en las dos)" value={lam} min={0} max={1.5} step={0.01} onChange={setLam} format={(v) => num(v, 2)} />
-          <Slider label="Ruido del gradiente $\sigma$" value={sigma} min={0} max={1.5} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Slider label="Tasa $\eta$" value={logEta} min={-3} max={-1} step={0.01} onChange={setLogEta} format={(v) => fmtSig(Math.pow(10, v), 2)} />
-          <Toggle label="Adam sin regularizar" checked={showAdam} onChange={setShowAdam} color={PLAIN} />
-          <Player stepper={stepper} label={() => `paso ${k}`} />
+          <Slider label={en ? "Gradient scale of $\\theta_1$, $c$" : "Escala del gradiente de $\\theta_1$, $c$"} value={logC} min={0} max={3} step={0.01} onChange={setLogC} format={(v) => num(Math.pow(10, v), Math.pow(10, v) < 10 ? 2 : 0)} color={COL.l2} />
+          <Slider label={en ? "Coefficient $\\lambda$ (same for both)" : "Coeficiente $\\lambda$ (el mismo en las dos)"} value={lam} min={0} max={1.5} step={0.01} onChange={setLam} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Gradient noise $\\sigma$" : "Ruido del gradiente $\\sigma$"} value={sigma} min={0} max={1.5} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Rate $\\eta$" : "Tasa $\\eta$"} value={logEta} min={-3} max={-1} step={0.01} onChange={setLogEta} format={(v) => fmtSig(Math.pow(10, v), 2)} />
+          <Toggle label={en ? "Unregularized Adam" : "Adam sin regularizar"} checked={showAdam} onChange={setShowAdam} color={PLAIN} />
+          <Player locale={locale} stepper={stepper} label={() => `${en ? 'step' : 'paso'} ${k}`} />
         </>
       }
       readouts={
         <>
           <Readout label="Adam + L2, final" value={`(${num(runs.l2.tail[0], 3)}, ${num(runs.l2.tail[1], 3)})`} color={COL.l2} emphasis />
           <Readout label="AdamW, final" value={`(${num(runs.adamw.tail[0], 3)}, ${num(runs.adamw.tail[1], 3)})`} color={COL.adamw} emphasis />
-          <Readout label="Óptimo con L2" value={`(${num(ridge[0], 3)}, ${num(ridge[1], 3)})`} />
-          <Readout label="L2: decaimiento por paso" value={lam > 0 ? `${fmtSig(rateNow[0], 2)} y ${fmtSig(rateNow[1], 2)}` : '0'} />
-          <Readout label="AdamW: decaimiento, $\eta\lambda$" value={fmtSig(eta * lam, 2)} />
-          <Readout label="AdamW: cambio frente a $c = 1$" value={fmtSig(drift, 2)} />
+          <Readout label={en ? "Optimum with L2" : "Óptimo con L2"} value={`(${num(ridge[0], 3)}, ${num(ridge[1], 3)})`} />
+          <Readout label={en ? "L2: decay per step" : "L2: decaimiento por paso"} value={lam > 0 ? `${fmtSig(rateNow[0], 2)} ${en ? 'and' : 'y'} ${fmtSig(rateNow[1], 2)}` : '0'} />
+          <Readout label={en ? "AdamW: decay, $\\eta\\lambda$" : "AdamW: decaimiento, $\\eta\\lambda$"} value={fmtSig(eta * lam, 2)} />
+          <Readout label={en ? "AdamW: change versus $c = 1$" : "AdamW: cambio frente a $c = 1$"} value={fmtSig(drift, 2)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -148,7 +162,7 @@ export default function L2VsDecoupled() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={WIN} y={WIN} height={plotH} grid="major" xStep={0.5} yStep={0.5} ticks={!narrow} ariaLabel="Curvas de nivel del cuadrático y trayectorias de Adam, Adam con L2 y AdamW">
+        <Plot x={WIN} y={WIN} height={plotH} grid="major" xStep={0.5} yStep={0.5} ticks={!narrow} ariaLabel={en ? "Quadratic contours and trajectories of Adam, Adam with L2 and AdamW" : "Curvas de nivel del cuadrático y trayectorias de Adam, Adam con L2 y AdamW"}>
           <Contours f={f} levels={levels} color="var(--ink-3)" width={0.9} />
           {box < 2.05 && (
             <Polygon
@@ -178,11 +192,11 @@ export default function L2VsDecoupled() {
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              ...(showAdam ? [{ label: 'Adam sin regularizar', color: PLAIN, kind: 'line' as const }] : []),
+              ...(showAdam ? [{ label: en ? 'Unregularized Adam' : 'Adam sin regularizar', color: PLAIN, kind: 'line' as const }] : []),
               { label: 'Adam + L2 (torch.optim.Adam)', color: COL.l2, kind: 'line' },
               { label: 'AdamW', color: COL.adamw, kind: 'line' },
-              { label: '$\\theta^*$ y óptimo con L2 (huecos)', color: COL.truth, kind: 'dot' },
-              ...(box < 2.05 ? [{ label: 'caja $\\norm{\\theta}_\\infty \\le 1/\\lambda$', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+              { label: en ? '$\\theta^*$ and L2 optimum (hollow)' : '$\\theta^*$ y óptimo con L2 (huecos)', color: COL.truth, kind: 'dot' },
+              ...(box < 2.05 ? [{ label: en ? 'box $\\norm{\\theta}_\\infty \\le 1/\\lambda$' : 'caja $\\norm{\\theta}_\\infty \\le 1/\\lambda$', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
             ]}
           />
         </div>
@@ -190,9 +204,9 @@ export default function L2VsDecoupled() {
       {lam > 0 && (
         <div style={{ minWidth: 0, marginTop: '0.6rem' }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Decaimiento que recibe cada coordenada en cada paso (fracción del peso que se resta)" />
+            <RichText text={en ? "Decay received by each coordinate per step (fraction of weight subtracted)" : "Decaimiento que recibe cada coordenada en cada paso (fracción del peso que se resta)"} />
           </div>
-          <LineChart height={narrow ? 170 : 190} marker={k} series={series} x={{ label: 'paso', domain: [0, T] }} y={{ label: 'tasa por paso', log: true }} />
+          <LineChart height={narrow ? 170 : 190} marker={k} series={series} x={{ label: en ? 'step' : 'paso', domain: [0, T] }} y={{ label: en ? 'rate per step' : 'tasa por paso', log: true }} />
         </div>
       )}
     </Widget>

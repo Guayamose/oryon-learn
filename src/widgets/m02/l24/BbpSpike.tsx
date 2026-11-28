@@ -59,7 +59,8 @@ interface SweepPoint {
   ov: number;
 }
 
-export default function BbpSpike() {
+export default function BbpSpike({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [gamma, setGamma] = useState(0.4);
   const [theta, setTheta] = useState(1.2);
   const [seed, setSeed] = useState(11);
@@ -137,10 +138,10 @@ export default function BbpSpike() {
   const below = theta < thc;
   const near = Math.abs(theta - thc) < 0.08 * thc + 0.02;
   const status = near
-    ? { tone: 'warn' as const, text: 'Estás sobre el umbral $\\theta = \\sqrt{\\gamma}$: aquí el autovalor se pega al borde y el solapamiento empieza a crecer desde cero, con las fluctuaciones de tamaño finito (el teorema habla de $p \\to \\infty$).' }
+    ? { tone: 'warn' as const, text: (en ? 'You are at the threshold $\\theta = \\sqrt{\\gamma}$: the eigenvalue sticks to the edge and overlap starts growing from zero, with finite-size fluctuations (the theorem concerns $p \\to \\infty$).' : 'Estás sobre el umbral $\\theta = \\sqrt{\\gamma}$: aquí el autovalor se pega al borde y el solapamiento empieza a crecer desde cero, con las fluctuaciones de tamaño finito (el teorema habla de $p \\to \\infty$).') }
     : below
-      ? { tone: 'info' as const, text: 'Por debajo del umbral. El mayor autovalor no se separa del bulto y el autovector muestral es casi ortogonal al verdadero: con estos datos la señal es **indetectable**.' }
-      : { tone: 'good' as const, text: 'Por encima del umbral. El mayor autovalor sale del bulto y su autovector apunta parcialmente hacia $\\vb{v}$, pero **nunca del todo**: el solapamiento es menor que 1 para todo $\\theta$ finito y solo se acerca a 1 si $\\theta$ es grande frente a $\\gamma$.' };
+      ? { tone: 'info' as const, text: (en ? 'Below the threshold. The largest eigenvalue does not separate from the bulk and the sample eigenvector is nearly orthogonal to the true one: with these data the signal is **undetectable**.' : 'Por debajo del umbral. El mayor autovalor no se separa del bulto y el autovector muestral es casi ortogonal al verdadero: con estos datos la señal es **indetectable**.') }
+      : { tone: 'good' as const, text: (en ? 'Above the threshold. The largest eigenvalue leaves the bulk and its eigenvector partially points to $\\vb{v}$, but **never completely**: overlap is below 1 for finite $\\theta$ and approaches 1 only if $\\theta$ is large compared with $\\gamma$.' : 'Por encima del umbral. El mayor autovalor sale del bulto y su autovector apunta parcialmente hacia $\\vb{v}$, pero **nunca del todo**: el solapamiento es menor que 1 para todo $\\theta$ finito y solo se acerca a 1 si $\\theta$ es grande frente a $\\gamma$.') };
 
   const half = narrow ? 200 : 220;
 
@@ -149,9 +150,9 @@ export default function BbpSpike() {
       height={narrow ? 240 : 270}
       x={[0, xmax]}
       y={[0, ymax]}
-      xLabel="autovalor de la covarianza muestral"
-      yLabel="densidad"
-      ariaLabel="Histograma de los autovalores de la covarianza muestral con un pico, densidad de Marchenko-Pastur, mayor autovalor y límite teórico"
+      xLabel={en ? "sample covariance eigenvalue" : "autovalor de la covarianza muestral"}
+      yLabel={en ? "density" : "densidad"}
+      ariaLabel={en ? "Histogram of sample covariance eigenvalues with a spike, Marchenko–Pastur density, largest eigenvalue and theoretical limit" : "Histograma de los autovalores de la covarianza muestral con un pico, densidad de Marchenko-Pastur, mayor autovalor y límite teórico"}
     >
       {(s) => (
         <g>
@@ -163,7 +164,7 @@ export default function BbpSpike() {
           </text>
           {atom > 0 && (
             <text x={px(s.x0 + 6)} y={px(s.y1 + 12)} style={haloStyle}>
-              + átomo en 0 (masa {num(atom, 2)}, no dibujado)
+              {en ? "+ atom at 0 (mass " : "+ átomo en 0 (masa "}{num(atom, 2)}{en ? ", not shown)" : ", no dibujado)"}
             </text>
           )}
           {/* límite teórico del mayor autovalor */}
@@ -192,10 +193,10 @@ export default function BbpSpike() {
       x={th4}
       y={[0, lamTop]}
       xTicks={[0, 1, 2, 3, 4]}
-      xLabel="intensidad del pico θ"
-      yLabel="mayor autovalor"
+      xLabel={en ? "spike strength θ" : "intensidad del pico θ"}
+      yLabel={en ? "largest eigenvalue" : "mayor autovalor"}
       margin={{ left: 52 }}
-      ariaLabel="Mayor autovalor muestral frente a la intensidad del pico, con la curva teórica"
+      ariaLabel={en ? "Largest sample eigenvalue versus spike strength, with theoretical curve" : "Mayor autovalor muestral frente a la intensidad del pico, con la curva teórica"}
     >
       {(s) => (
         <g>
@@ -221,10 +222,10 @@ export default function BbpSpike() {
       y={[0, 1]}
       xTicks={[0, 1, 2, 3, 4]}
       yTicks={[0, 0.25, 0.5, 0.75, 1]}
-      xLabel="intensidad del pico θ"
-      yLabel="solapamiento cos²"
+      xLabel={en ? "spike strength θ" : "intensidad del pico θ"}
+      yLabel={en ? "overlap cos²" : "solapamiento cos²"}
       margin={{ left: 52 }}
-      ariaLabel="Solapamiento al cuadrado entre el autovector muestral y el verdadero frente a la intensidad del pico, con la curva teórica"
+      ariaLabel={en ? "Squared overlap between sample and true eigenvectors versus spike strength, with theoretical curve" : "Solapamiento al cuadrado entre el autovector muestral y el verdadero frente a la intensidad del pico, con la curva teórica"}
     >
       {(s) => (
         <g>
@@ -249,10 +250,10 @@ export default function BbpSpike() {
       y={[0, compMax * 1.1]}
       xTicks={[1, 30, 60, 90, 120]}
       yTicks={[0, Number((compMax / 2).toFixed(2)), Number(compMax.toFixed(2))]}
-      xLabel="índice de la variable"
+      xLabel={en ? "variable index" : "índice de la variable"}
       yLabel="v̂ᵢ²"
       margin={{ left: 54 }}
-      ariaLabel="Componentes al cuadrado del autovector muestral de mayor autovalor"
+      ariaLabel={en ? "Squared components of the sample eigenvector with largest eigenvalue" : "Componentes al cuadrado del autovector muestral de mayor autovalor"}
     >
       {(s) => (
         <g>
@@ -263,7 +264,7 @@ export default function BbpSpike() {
             return <rect key={i} x={px(x)} y={px(top)} width={px(w)} height={px(Math.max(0, s.y0 - top))} fill={i === 0 ? ACCENT : 'var(--viz-1)'} opacity={i === 0 ? 1 : 0.7} />;
           })}
           <text x={px(s.sx(1) + 12)} y={px(s.y1 + 11)} style={{ ...haloStyle, fill: 'var(--ink)' }}>
-            variable 1 (la del pico)
+            {en ? "variable 1 (spike)" : "variable 1 (la del pico)"}
           </text>
         </g>
       )}
@@ -273,31 +274,31 @@ export default function BbpSpike() {
   return (
     <Widget
       onReset={reset}
-      hint="Sube $\theta$ desde 0: mira cuándo el mayor autovalor sale del bulto y cuándo el autovector empieza a apuntar a la variable 1. Pulsa «Barrer $\theta$» para dibujar las curvas empíricas."
+      hint={en ? "Increase $\\theta$ from 0: observe when the largest eigenvalue leaves the bulk and when the eigenvector starts pointing to variable 1. Press “Sweep $\\theta$” to draw empirical curves." : "Sube $\\theta$ desde 0: mira cuándo el mayor autovalor sale del bulto y cuándo el autovector empieza a apuntar a la variable 1. Pulsa «Barrer $\\theta$» para dibujar las curvas empíricas."}
       controls={
         <>
-          <Slider label="Intensidad del pico $\theta$" value={theta} min={0} max={4} step={0.05} onChange={setTheta} format={(v) => num(v, 2)} color={ACCENT} />
-          <Slider label="Razón $\gamma = p/n$" value={gamma} min={0.1} max={1.5} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-3)" />
+          <Slider label={en ? "Spike strength $\\theta$" : "Intensidad del pico $\\theta$"} value={theta} min={0} max={4} step={0.05} onChange={setTheta} format={(v) => num(v, 2)} color={ACCENT} />
+          <Slider label={en ? "Ratio $\\gamma = p/n$" : "Razón $\\gamma = p/n$"} value={gamma} min={0.1} max={1.5} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-3)" />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={runSweep} disabled={progress !== null}>
-              {progress !== null ? `Barriendo ${Math.round(progress * 100)} %` : 'Barrer θ'}
+              {progress !== null ? `${en ? "Sweeping" : "Barriendo"} ${Math.round(progress * 100)} %` : (en ? 'Sweep θ' : 'Barrer θ')}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$p$ y $n$" value={`${P} y ${n}`} />
-          <Readout label="Umbral $\sqrt{\gamma}$" value={num(thc, 3)} emphasis />
-          <Readout label="Borde del bulto $\lambda_+$" value={num(hi, 3)} />
-          <Readout label="$\lambda_1$ de la muestra" value={num(smp.top, 3)} color={ACCENT} />
-          <Readout label="$\lambda_1$ límite teórico" value={num(limLam, 3)} />
-          <Readout label="Segundo autovalor" value={num(bulkTop, 3)} />
-          <Readout label="Solapamiento $\cos^2$" value={num(smp.overlap, 3)} />
-          <Readout label="$\cos^2$ límite teórico" value={num(limOv, 3)} />
-          <Readout label="Ángulo con $\vb{v}$" value={`${num(angle, 1)}°`} />
-          <Readout label="$\cos^2$ si fuera al azar" value={num(1 / P, 3)} />
+          <Readout label={en ? "$p$ and $n$" : "$p$ y $n$"} value={`${P} ${en ? "and" : "y"} ${n}`} />
+          <Readout label={en ? "Threshold $\\sqrt{\\gamma}$" : "Umbral $\\sqrt{\\gamma}$"} value={num(thc, 3)} emphasis />
+          <Readout label={en ? "Bulk edge $\\lambda_+$" : "Borde del bulto $\\lambda_+$"} value={num(hi, 3)} />
+          <Readout label={en ? "$\\lambda_1$ of the sample" : "$\\lambda_1$ de la muestra"} value={num(smp.top, 3)} color={ACCENT} />
+          <Readout label={en ? "$\\lambda_1$ theoretical limit" : "$\\lambda_1$ límite teórico"} value={num(limLam, 3)} />
+          <Readout label={en ? "Second eigenvalue" : "Segundo autovalor"} value={num(bulkTop, 3)} />
+          <Readout label={en ? "Overlap $\\cos^2$" : "Solapamiento $\\cos^2$"} value={num(smp.overlap, 3)} />
+          <Readout label={en ? "$\\cos^2$ theoretical limit" : "$\\cos^2$ límite teórico"} value={num(limOv, 3)} />
+          <Readout label={en ? "Angle to $\\vb{v}$" : "Ángulo con $\\vb{v}$"} value={`${num(angle, 1)}°`} />
+          <Readout label={en ? "$\\cos^2$ if random" : "$\\cos^2$ si fuera al azar"} value={num(1 / P, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -308,10 +309,10 @@ export default function BbpSpike() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'autovalores de $\\mat{S}$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'densidad de MP (el bulto, sin pico)', color: 'var(--ink)', kind: 'line' },
-            { label: '$\\lambda_1$ de esta muestra', color: ACCENT, kind: 'line' },
-            { label: 'límite teórico de $\\lambda_1$', color: 'var(--ink)', kind: 'dash' },
+            { label: (en ? 'eigenvalues of $\\mat{S}$' : 'autovalores de $\\mat{S}$'), color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? 'MP density (bulk without spike)' : 'densidad de MP (el bulto, sin pico)'), color: 'var(--ink)', kind: 'line' },
+            { label: (en ? '$\\lambda_1$ of this sample' : '$\\lambda_1$ de esta muestra'), color: ACCENT, kind: 'line' },
+            { label: (en ? 'theoretical limit of $\\lambda_1$' : 'límite teórico de $\\lambda_1$'), color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>
@@ -322,14 +323,14 @@ export default function BbpSpike() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'teoría ($p \\to \\infty$)', color: 'var(--ink)', kind: 'line' },
-            { label: `barrido empírico, $p = ${P}$ (media de ${SWEEP_REPS})`, color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'esta muestra', color: ACCENT, kind: 'dot' },
+            { label: (en ? 'theory ($p \\to \\infty$)' : 'teoría ($p \\to \\infty$)'), color: 'var(--ink)', kind: 'line' },
+            { label: `${en ? "empirical sweep" : "barrido empírico"}, $p = ${P}$ (${en ? "mean of" : "media de"} ${SWEEP_REPS})`, color: 'var(--viz-1)', kind: 'dot' },
+            { label: (en ? 'this sample' : 'esta muestra'), color: ACCENT, kind: 'dot' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.75rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Autovector muestral del mayor autovalor: $\hat{v}_i^2$ (suman 1)" />
+        <RichText text={en ? "Sample eigenvector of the largest eigenvalue: $\\hat{v}_i^2$ (sum to 1)" : "Autovector muestral del mayor autovalor: $\\hat{v}_i^2$ (suman 1)"} />
       </div>
       {chartC}
     </Widget>

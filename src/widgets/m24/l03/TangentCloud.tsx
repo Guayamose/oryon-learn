@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, ScatterPlot, rng, num, r2 } from '@/widgets/kit';
 
 /** Muestra la diferencia entre ruido en el álgebra de SE(2) y ruido en coordenadas. */
-export default function TangentCloud() {
+export default function TangentCloud({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [sigma,setSigma]=useState(0.5);
   const points=useMemo(()=>{
     const g=rng(21), out:{x:number;y:number;group:number}[]=[];
@@ -14,8 +15,8 @@ export default function TangentCloud() {
     }
     return out;
   },[sigma]);
-  return <Widget layout="bottom" hint="Aumenta la incertidumbre angular: el exponencial acopla giro y traslación. La nube cartesiana usa los mismos v y no transforma la traslación." onReset={()=>setSigma(0.5)}
-    controls={<Slider label="Desviación angular (rad)" value={sigma} min={0} max={1.5} step={0.05} onChange={setSigma}/>} readouts={<Readout label="Desviación angular" value={num(sigma,2)}/> }>
-    <ScatterPlot points={points} groups={['Exponencial SE(2)','Coordenadas directas']} x={{label:'x',domain:[-1,3]}} y={{label:'y',domain:[-3,3]}} height={300}/>
+  return <Widget layout="bottom" hint={english ? 'Increase angular uncertainty: the exponential couples rotation and translation. The Cartesian cloud uses the same v without transforming translation.' : 'Aumenta la incertidumbre angular: el exponencial acopla giro y traslación. La nube cartesiana usa los mismos v y no transforma la traslación.'} onReset={()=>setSigma(0.5)}
+    controls={<Slider label={english ? 'Angular deviation (rad)' : 'Desviación angular (rad)'} value={sigma} min={0} max={1.5} step={0.05} onChange={setSigma}/>} readouts={<Readout label={english ? 'Angular deviation' : 'Desviación angular'} value={num(sigma,2)}/> }>
+    <ScatterPlot points={points} groups={[(english ? 'SE(2) exponential' : 'Exponencial SE(2)'),(english ? 'Direct coordinates' : 'Coordenadas directas')]} x={{label:'x',domain:[-1,3]}} y={{label:'y',domain:[-3,3]}} height={300}/>
   </Widget>;
 }

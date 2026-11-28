@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Toggle, Readout, Legend, Callout, RichText, ControlGroup, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { REF, humanTime } from './lib';
@@ -35,7 +36,10 @@ const fmtNs = (ns: number) => (ns < 1e3 ? `${num(ns, ns < 10 ? 2 : ns < 100 ? 1 
 const TICKS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 const tickLabel = (e: number) => ['100 ps', '1 ns', '10 ns', '100 ns', '1 µs', '10 µs', '100 µs', '1 ms', '10 ms', '100 ms', '1 s'][e + 1];
 
-export default function LatencyLadder() {
+export default function LatencyLadder({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const rowLabel = (row: Row) => locale === 'en' ? ({ reg: 'Register (1 cycle)', L1: 'L1 cache', L2: 'L2 cache', L3: 'L3 cache', DRAM: 'Main memory (DRAM)', SSD: 'SSD: random 4 KiB read', DC: 'Network: data-center round trip', HDD: 'Hard disk: one seek', WAN: 'Network: California to the Netherlands and back' })[row.key] : row.label;
+  const humanLabel = (seconds: number) => locale === 'en' ? humanTime(seconds).replace(' días', ' days').replace(' años', ' years') : humanTime(seconds);
   const [ghz, setGhz] = useState(5);
   const [human, setHuman] = useState(true);
   const [mine, setMine] = useState({ ...REF.latency });
@@ -58,19 +62,19 @@ export default function LatencyLadder() {
   const l1 = mine.L1;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setGhz(5);
         setHuman(true);
         setMine({ ...REF.latency });
         setSel('DRAM');
       }}
-      hint="Pincha un nivel para ver su latencia en ciclos y a escala humana. Mueve los deslizadores para poner las latencias que mida tu laboratorio."
+      hint={tr("Pincha un nivel para ver su latencia en ciclos y a escala humana. Mueve los deslizadores para poner las latencias que mida tu laboratorio.", "Click a level to see its latency in cycles and on a human scale. Move the sliders to enter the latencies measured in your lab.")}
       controls={
         <>
-          <Slider label="Frecuencia del reloj" value={ghz} min={2.2} max={5.8} step={0.1} onChange={setGhz} format={(x) => `${num(x, 1)} GHz`} />
-          <Toggle label="Escala humana: 1 ciclo = 1 s" checked={human} onChange={setHuman} />
-          <ControlGroup title="Tus latencias medidas (ns)">
+          <Slider label={tr("Frecuencia del reloj", "Clock frequency")} value={ghz} min={2.2} max={5.8} step={0.1} onChange={setGhz} format={(x) => `${num(x, 1)} GHz`} />
+          <Toggle label={tr("Escala humana: 1 ciclo = 1 s", "Human scale: 1 cycle = 1 s")} checked={human} onChange={setHuman} />
+          <ControlGroup title={tr("Tus latencias medidas (ns)", "Your measured latencies (ns)")}>
             {(['L1', 'L2', 'L3', 'DRAM'] as const).map((k) => (
               <Slider
                 key={k}
@@ -89,16 +93,16 @@ export default function LatencyLadder() {
       }
       readouts={
         <>
-          <Readout label="Nivel" value={selRow.label} />
-          <Readout label="Latencia" value={fmtNs(v)} emphasis />
-          <Readout label={`Ciclos a ${num(ghz, 1)} GHz`} value={num(v * ghz, v * ghz < 10 ? 1 : 0)} />
-          <Readout label="Si un ciclo durara 1 s" value={humanTime(v * ghz)} />
-          <Readout label="Veces la latencia de L1" value={num(v / l1, v / l1 < 10 ? 1 : 0)} />
+          <Readout label={tr("Nivel", "Level")} value={rowLabel(selRow)} />
+          <Readout label={tr("Latencia", "Latency")} value={fmtNs(v)} emphasis />
+          <Readout label={`${tr('Ciclos a', 'Cycles at')} ${num(ghz, 1)} GHz`} value={num(v * ghz, v * ghz < 10 ? 1 : 0)} />
+          <Readout label={tr("Si un ciclo durara 1 s", "If a cycle lasted 1 s")} value={humanLabel(v * ghz)} />
+          <Readout label={tr("Veces la latencia de L1", "Times L1 latency")} value={num(v / l1, v / l1 < 10 ? 1 : 0)} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Escalera logarítmica de latencias de la jerarquía de memoria" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={tr("Escalera logarítmica de latencias de la jerarquía de memoria", "Logarithmic ladder of memory hierarchy latencies")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {TICKS.map((e) => (
             <g key={e}>
               <line x1={X(10 ** e)} x2={X(10 ** e)} y1={top - 6} y2={H - 6} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -115,7 +119,7 @@ export default function LatencyLadder() {
             const val = valueOf(r)!;
             const isSel = r.key === sel;
             const color = r.key === 'reg' ? 'var(--viz-2)' : r.measured ? 'var(--viz-1)' : 'var(--ink-3)';
-            const text = human ? humanTime(val * ghz) : fmtNs(val);
+            const text = human ? humanLabel(val * ghz) : fmtNs(val);
             const xv = X(val);
             const xEnd = r.measured && r.classic !== null ? Math.max(xv, X(r.classic) + 6) : xv;
             const textRight = xEnd < plotX1 - 70;
@@ -123,7 +127,7 @@ export default function LatencyLadder() {
               <g key={r.key} onClick={() => setSel(r.key)} style={{ cursor: 'pointer' }}>
                 <rect x={0} y={y0 + 1} width={w} height={rowH - 2} fill={isSel ? 'var(--accent-softer)' : 'transparent'} rx={4} />
                 <text x={stacked ? 6 : labelW} y={stacked ? y0 + 14 : yb + 4} textAnchor={stacked ? 'start' : 'end'} fontSize={12} fontWeight={isSel ? 700 : 500} fill="var(--ink)">
-                  {r.label}
+                  {rowLabel(r)}
                 </text>
                 <line x1={plotX0} x2={xv} y1={yb} y2={yb} stroke={color} strokeWidth={r.measured || r.key === 'reg' ? 7 : 4} strokeLinecap="round" opacity={r.measured || r.key === 'reg' ? 0.9 : 0.55} />
                 {r.measured && r.classic !== null && (
@@ -142,16 +146,16 @@ export default function LatencyLadder() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'medido con pointer chasing (ejecución de referencia o tus valores)', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'un ciclo de reloj', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'cifra clásica de Dean y Norvig (hacia 2012)', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'cifra clásica para ese nivel de caché', color: 'var(--ink-2)', kind: 'dot' },
+            { label: tr("medido con pointer chasing (ejecución de referencia o tus valores)", "measured with pointer chasing (reference run or your values)"), color: 'var(--viz-1)', kind: 'line' },
+            { label: tr("un ciclo de reloj", "one clock cycle"), color: 'var(--viz-2)', kind: 'line' },
+            { label: tr("cifra clásica de Dean y Norvig (hacia 2012)", "classic Dean and Norvig figure (circa 2012)"), color: 'var(--ink-3)', kind: 'line' },
+            { label: tr("cifra clásica para ese nivel de caché", "classic figure for that cache level"), color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>
       <Callout tone="info">
         <RichText
-          text={`Entre un acierto en L1 y un viaje a DRAM hay un factor ${num(mine.DRAM / mine.L1, 0)}: a escala humana, de ${humanTime(mine.L1 * ghz)} a ${humanTime(mine.DRAM * ghz)}. Una lectura aleatoria de SSD serían ${humanTime(150e3 * ghz)}.`}
+          text={locale === 'en' ? `From an L1 hit to a trip to DRAM is a factor of ${num(mine.DRAM / mine.L1, 0)}: on a human scale, from ${humanLabel(mine.L1 * ghz)} to ${humanLabel(mine.DRAM * ghz)}. A random SSD read would take ${humanLabel(150e3 * ghz)}.` : `Entre un acierto en L1 y un viaje a DRAM hay un factor ${num(mine.DRAM / mine.L1, 0)}: a escala humana, de ${humanLabel(mine.L1 * ghz)} a ${humanLabel(mine.DRAM * ghz)}. Una lectura aleatoria de SSD serían ${humanLabel(150e3 * ghz)}.`}
         />
       </Callout>
     </Widget>

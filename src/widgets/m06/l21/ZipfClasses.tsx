@@ -24,7 +24,9 @@ const ADAM_GRID = [-1, -0.5, 0, 0.25, 0.5, 0.75];
 /** media de los últimos pasos: el descenso por gradiente cerca de su tasa máxima oscila y un solo paso engaña */
 const tailMean = (a: number[], n = 10) => (a.length ? a.slice(-n).reduce((x, y) => x + y, 0) / Math.min(n, a.length) : NaN);
 
-export default function ZipfClasses() {
+export default function ZipfClasses({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const groupNames = en ? ['classes 1 to 3', '4 to 10', '11 to 30', '31 to 100'] : GROUP_NAME;
   const [s, setS] = useState(DEF.s);
   const [logGd, setLogGd] = useState(DEF.logGd);
   const [logAdam, setLogAdam] = useState(DEF.logAdam);
@@ -75,16 +77,16 @@ export default function ZipfClasses() {
     const a = best('adam', ADAM_GRID);
     setLogGd(g);
     setLogAdam(a);
-    setTuned(`Mejores tasas de la rejilla: GD $\\eta = ${fmtSig(Math.pow(10, g), 2)}$, Adam $\\eta = ${fmtSig(Math.pow(10, a), 2)}$ (criterio: pérdida total media de los 10 últimos pasos).`);
+    setTuned(`${en ? 'Best grid rates' : 'Mejores tasas de la rejilla'}: GD $\\eta = ${fmtSig(Math.pow(10, g), 2)}$, Adam $\\eta = ${fmtSig(Math.pow(10, a), 2)}$ (${en ? 'criterion: mean total loss over the last 10 steps' : 'criterio: pérdida total media de los 10 últimos pasos'}).`);
   };
 
   const series = (run: ZipfRun) => [
     ...run.groups.map((g, i) => ({
-      name: GROUP_NAME[i],
+      name: groupNames[i],
       color: GROUP_COL[i],
       points: g.map((v, t) => [t, Math.min(v, Y_MAX)] as [number, number]).filter(([, v]) => Number.isFinite(v)),
     })),
-    { name: 'log K (sin aprender)', color: 'var(--ink-3)', dashed: true, points: [[0, Math.log(K)], [T, Math.log(K)]] as [number, number][] },
+    { name: en ? 'log K (no learning)' : 'log K (sin aprender)', color: 'var(--ink-3)', dashed: true, points: [[0, Math.log(K)], [T, Math.log(K)]] as [number, number][] },
   ];
   const finalOf = (run: ZipfRun, i: number) => {
     return tailMean(run.groups[i]);
@@ -94,6 +96,16 @@ export default function ZipfClasses() {
   const rareGd = finalOf(gd, 3);
   const rareAdam = finalOf(adam, 3);
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (gd.diverged) status = { tone: 'warn', text: 'Gradient descent diverges at this rate: it is set by the curvature of frequent classes. Lower it or press “Tune η”.' };
+  else if (s < 0.3) status = { tone: 'info', text: 'With balanced classes both methods learn all groups together. Increase $s$ to introduce the Zipf tail.' };
+  else if (rareGd - rareAdam > 0.5)
+    status = {
+      tone: 'warn',
+      text: `The 70 rarest classes account for ${num(100 * mass[3], 1)} % of the data. Gradient descent leaves them at ${num(rareGd, 2)} nats${rareGd > Math.log(K) - 1 ? ' (almost no learning: starting from $\\log K = 4.61$)' : ''}, while Adam lowers them to ${num(rareAdam, 2)}. Their gradient is proportional to $\\pi_k$; Adam normalizes it coordinate by coordinate.`,
+    };
+  else status = { tone: 'info', text: 'With this configuration the difference for rare classes is small. Try $s \\ge 1.5$, or tune the rates for a fair comparison.' };
+  } else {
   if (gd.diverged) status = { tone: 'warn', text: 'El descenso por gradiente diverge con esta tasa: la fija la curvatura de las clases frecuentes. Bájala o pulsa «Afinar η».' };
   else if (s < 0.3) status = { tone: 'info', text: 'Con clases equilibradas los dos métodos aprenden todos los grupos a la vez. Sube $s$ para introducir la cola de Zipf.' };
   else if (rareGd - rareAdam > 0.5)
@@ -102,30 +114,32 @@ export default function ZipfClasses() {
       text: `Las 70 clases más raras reúnen el ${num(100 * mass[3], 1)} % de los datos. El descenso por gradiente las deja en ${num(rareGd, 2)} nats${rareGd > Math.log(K) - 1 ? ' (casi sin aprender: se parte de $\\log K = 4.61$)' : ''}, mientras Adam las baja a ${num(rareAdam, 2)}. Su gradiente es proporcional a $\\pi_k$; Adam lo normaliza coordenada a coordenada.`,
     };
   else status = { tone: 'info', text: 'Con esta configuración la diferencia en las clases raras es pequeña. Prueba $s \\ge 1.5$, o afina las tasas para comparar con justicia.' };
+  }
 
   const chartH = narrow ? 190 : 230;
-  const yAxis = { label: 'pérdida (nats)', domain: [0.5, Y_MAX] as [number, number] };
+  const yAxis = { label: en ? 'loss (nats)' : 'pérdida (nats)', domain: [0.5, Y_MAX] as [number, number] };
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube el exponente $s$ y compara los dos paneles. Pulsa «Afinar η» para que cada método use su mejor tasa: la comparación justa."
+      hint={en ? "Increase exponent $s$ and compare the panels. Press “Tune η” so each method uses its best rate." : "Sube el exponente $s$ y compara los dos paneles. Pulsa «Afinar η» para que cada método use su mejor tasa: la comparación justa."}
       controls={
         <>
-          <Slider label="Exponente de Zipf $s$" value={s} min={0} max={2} step={0.25} onChange={(v) => { setS(v); setTuned(null); }} format={(v) => num(v, 2)} />
-          <Slider label="Tasa de GD" value={logGd} min={0} max={3} step={0.05} onChange={(v) => { setLogGd(v); setTuned(null); }} format={(v) => fmtSig(Math.pow(10, v), 2)} color="var(--viz-1)" />
-          <Slider label="Tasa de Adam" value={logAdam} min={-2} max={0.75} step={0.05} onChange={(v) => { setLogAdam(v); setTuned(null); }} format={(v) => fmtSig(Math.pow(10, v), 2)} color="var(--viz-2)" />
-          <Button variant="primary" onClick={tune} disabled={busy} title="Busca la mejor tasa de cada método en una rejilla logarítmica">
-            {busy ? 'Afinando…' : 'Afinar η'}
+          <Slider label={en ? "Zipf exponent $s$" : "Exponente de Zipf $s$"} value={s} min={0} max={2} step={0.25} onChange={(v) => { setS(v); setTuned(null); }} format={(v) => num(v, 2)} />
+          <Slider label={en ? "GD rate" : "Tasa de GD"} value={logGd} min={0} max={3} step={0.05} onChange={(v) => { setLogGd(v); setTuned(null); }} format={(v) => fmtSig(Math.pow(10, v), 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Adam rate" : "Tasa de Adam"} value={logAdam} min={-2} max={0.75} step={0.05} onChange={(v) => { setLogAdam(v); setTuned(null); }} format={(v) => fmtSig(Math.pow(10, v), 2)} color="var(--viz-2)" />
+          <Button variant="primary" onClick={tune} disabled={busy} title={en ? "Find the best rate for each method on a logarithmic grid" : "Busca la mejor tasa de cada método en una rejilla logarítmica"}>
+            {busy ? (en ? 'Tuning…' : 'Afinando…') : (en ? 'Tune η' : 'Afinar η')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Masa por grupo (%)" value={mass.map((m) => num(100 * m, 1)).join(' · ')} />
+          <Readout label={en ? "Mass per group (%)" : "Masa por grupo (%)"} value={mass.map((m) => num(100 * m, 1)).join(' · ')} />
           {ZIPF_GROUPS.map((_, i) => (
-            <Readout key={i} label={`${GROUP_NAME[i][0].toUpperCase()}${GROUP_NAME[i].slice(1)}: GD / Adam`} value={`${num(finalOf(gd, i), 2)} / ${num(finalOf(adam, i), 2)}`} color={GROUP_COL[i]} />
+            <Readout key={i} label={`${groupNames[i][0].toUpperCase()}${groupNames[i].slice(1)}: GD / Adam`} value={`${num(finalOf(gd, i), 2)} / ${num(finalOf(adam, i), 2)}`} color={GROUP_COL[i]} />
           ))}
           <Readout label="Total: GD / Adam" value={`${num(totalOf(gd), 3)} / ${num(totalOf(adam), 3)}`} emphasis />
           {tuned && (
@@ -141,12 +155,12 @@ export default function ZipfClasses() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>Descenso por gradiente (lote completo)</div>
-          <LineChart height={chartH} series={series(gd)} x={{ label: 'paso', domain: [0, T] }} y={yAxis} endDots={false} />
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>{en ? 'Gradient descent (full batch)' : 'Descenso por gradiente (lote completo)'}</div>
+          <LineChart height={chartH} series={series(gd)} x={{ label: en ? 'step' : 'paso', domain: [0, T] }} y={yAxis} endDots={false} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>Adam (lote completo)</div>
-          <LineChart height={chartH} series={series(adam)} x={{ label: 'paso', domain: [0, T] }} y={yAxis} endDots={false} />
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>{en ? 'Adam (full batch)' : 'Adam (lote completo)'}</div>
+          <LineChart height={chartH} series={series(adam)} x={{ label: en ? 'step' : 'paso', domain: [0, T] }} y={yAxis} endDots={false} />
         </div>
       </div>
     </Widget>

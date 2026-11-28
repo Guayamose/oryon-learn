@@ -22,7 +22,8 @@ const PRESETS: Record<string, { t: string; p: string; label: string }> = {
 const MAXT = 12;
 const MAXP = 8;
 
-export default function SuffixTreeView() {
+export default function SuffixTreeView({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('mis');
   const [rawT, setRawT] = useState(PRESETS.mis.t);
   const [rawP, setRawP] = useState(PRESETS.mis.p);
@@ -178,19 +179,20 @@ export default function SuffixTreeView() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => choose('mis')}
-      hint="Escribe un patrón: su camino desde la raíz acaba en un nodo cuyas hojas son un intervalo del array de sufijos. Toca un valor de la fila lcp para ver a qué altura se separan esas dos hojas."
+      hint={en ? "Enter a pattern: its path from the root ends at a node whose leaves form an interval of the suffix array. Tap a value in the lcp row to see the depth at which the two leaves separate." : "Escribe un patrón: su camino desde la raíz acaba en un nodo cuyas hojas son un intervalo del array de sufijos. Toca un valor de la fila lcp para ver a qué altura se separan esas dos hojas."}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={Object.keys(PRESETS).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
-          <ControlGroup title="Texto y patrón">
+          <Select label={en ? "Example" : "Ejemplo"} value={preset} options={Object.keys(PRESETS).map((k) => ({ value: k, label: en && k === 'custom' ? 'Your text and pattern' : PRESETS[k].label }))} onChange={choose} />
+          <ControlGroup title={en ? "Text and pattern" : "Texto y patrón"}>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr)', gap: '0.4rem' }}>
               <input
                 type="text"
                 value={rawT}
                 spellCheck={false}
-                aria-label="Texto"
+                aria-label={en ? "Text" : "Texto"}
                 onChange={(e) => {
                   setRawT(e.target.value.replace(/\$/g, '').slice(0, MAXT));
                   setPreset('custom');
@@ -202,7 +204,7 @@ export default function SuffixTreeView() {
                 type="text"
                 value={rawP}
                 spellCheck={false}
-                aria-label="Patrón"
+                aria-label={en ? "Pattern" : "Patrón"}
                 onChange={(e) => {
                   setRawP(e.target.value.replace(/\$/g, '').slice(0, MAXP));
                   setPreset('custom');
@@ -215,16 +217,16 @@ export default function SuffixTreeView() {
       }
       readouts={
         <>
-          <Readout label="Hojas (sufijos)" value={String(n)} />
-          <Readout label="Nodos internos (como mucho $n - 1$)" value={String(internal)} />
-          <Readout label={`Intervalo de «${P || 'ε'}» en el SA`} value={loc ? `[${loc.lo}, ${loc.hi + 1})` : 'vacío'} color="var(--viz-3)" emphasis />
-          <Readout label="Apariciones" value={loc ? String(loc.hi - loc.lo + 1) : '0'} color="var(--viz-3)" />
-          {rSel !== null && lca && <Readout label={`lcp[${rSel}] = profundidad del ancestro común`} value={`${lcp[rSel]} = ${lca.depth}`} color="var(--viz-2)" />}
+          <Readout label={en ? "Leaves (suffixes)" : "Hojas (sufijos)"} value={String(n)} />
+          <Readout label={en ? "Internal nodes (at most $n - 1$)" : "Nodos internos (como mucho $n - 1$)"} value={String(internal)} />
+          <Readout label={en ? `Interval of “${P || 'ε'}” in the SA` : `Intervalo de «${P || 'ε'}» en el SA`} value={loc ? `[${loc.lo}, ${loc.hi + 1})` : (en ? 'empty' : 'vacío')} color="var(--viz-3)" emphasis />
+          <Readout label={en ? "Occurrences" : "Apariciones"} value={loc ? String(loc.hi - loc.lo + 1) : '0'} color="var(--viz-3)" />
+          {rSel !== null && lca && <Readout label={en ? `lcp[${rSel}] = depth of common ancestor` : `lcp[${rSel}] = profundidad del ancestro común`} value={`${lcp[rSel]} = ${lca.depth}`} color="var(--viz-2)" />}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={totalW} height={H} role="img" aria-label="Árbol de sufijos dibujado con la profundidad de cadena en vertical, con el array de sufijos y el LCP debajo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={totalW} height={H} role="img" aria-label={en ? "Suffix tree drawn with string depth vertically, with the suffix array and LCP below" : "Árbol de sufijos dibujado con la profundidad de cadena en vertical, con el array de sufijos y el LCP debajo"} style={{ display: 'block', maxWidth: '100%' }}>
           {depthMarks.map((d) => (
             <g key={`dm${d}`}>
               <line x1={left - 6} x2={totalW - right} y1={yD(d)} y2={yD(d)} stroke="var(--viz-grid)" strokeWidth={0.8} opacity={0.6} />
@@ -234,7 +236,7 @@ export default function SuffixTreeView() {
             </g>
           ))}
           <text x={2} y={top - 6} style={{ font: '600 9.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            prof.
+            {en ? 'depth' : 'prof.'}
           </text>
           {rSel !== null && lca && <line x1={left - 6} x2={totalW - right} y1={yD(lca.depth)} y2={yD(lca.depth)} stroke="var(--viz-2)" strokeWidth={1} strokeDasharray="5 4" opacity={0.8} />}
           {loc && loc.lo <= loc.hi && (
@@ -262,7 +264,7 @@ export default function SuffixTreeView() {
                   {sa[r]}
                 </text>
                 {r > 0 && (
-                  <g style={{ cursor: 'pointer' }} onClick={() => setPick(r)} onMouseEnter={() => setPick(r)} role="button" aria-label={`lcp entre las hojas ${r - 1} y ${r}`}>
+                  <g style={{ cursor: 'pointer' }} onClick={() => setPick(r)} onMouseEnter={() => setPick(r)} role="button" aria-label={en ? `lcp between leaves ${r - 1} and ${r}` : `lcp entre las hojas ${r - 1} y ${r}`}>
                     <rect x={px(xl - colW / 2 + 2)} y={px(rowsTop + 2 * rowH + 1)} width={px(colW - 4)} height={rowH - 2} rx={4} fill={sel ? 'color-mix(in srgb, var(--viz-2) 30%, transparent)' : 'transparent'} stroke={sel ? 'var(--viz-2)' : 'var(--viz-grid)'} />
                     <text x={xl} y={px(rowsTop + rowH * 2.5)} textAnchor="middle" dominantBaseline="central" style={{ fontFamily: 'var(--font-sans)', fontWeight: 700, fontSize: fs - 0.5, fill: 'var(--viz-2)', fontVariantNumeric: 'tabular-nums' }}>
                       {lcp[r]}
@@ -275,15 +277,15 @@ export default function SuffixTreeView() {
         </svg>
         <Legend
           items={[
-            { label: 'camino del patrón e intervalo del SA', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'ancestro común de dos hojas vecinas (lcp)', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'pattern path and SA interval' : 'camino del patrón e intervalo del SA', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'common ancestor of two neighboring leaves (lcp)' : 'ancestro común de dos hojas vecinas (lcp)', color: 'var(--viz-2)', kind: 'area' },
           ]}
         />
         <div style={{ marginTop: '0.45rem', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText
             text={
               loc
-                ? `El camino de «${P || 'ε'}» termina ${
+                ? en ? `The path for “${P || 'ε'}” ends ${P.length === 0 ? 'at the root' : P.length < loc.depth ? (loc.leaf ? 'halfway along a leaf edge' : `halfway along the edge to the node at depth ${loc.depth}`) : `at a node of depth ${loc.depth}`}; ${loc.hi === loc.lo ? 'its only leaf is row' : `its ${loc.hi - loc.lo + 1} leaves are rows`} $[${loc.lo}, ${loc.hi + 1})$ of the suffix array: ${loc.hi === loc.lo ? 'position' : 'positions'} ${sa.slice(loc.lo, loc.hi + 1).join(', ')}.` : `El camino de «${P || 'ε'}» termina ${
                     P.length === 0
                       ? 'en la raíz'
                       : P.length < loc.depth
@@ -292,13 +294,13 @@ export default function SuffixTreeView() {
                           : `a mitad de la arista que baja al nodo de profundidad ${loc.depth}`
                         : `en un nodo de profundidad ${loc.depth}`
                   }; ${loc.hi === loc.lo ? 'su única hoja es la fila' : `sus ${loc.hi - loc.lo + 1} hojas son las filas`} $[${loc.lo}, ${loc.hi + 1})$ del array de sufijos: ${loc.hi === loc.lo ? 'la posición' : 'las posiciones'} ${sa.slice(loc.lo, loc.hi + 1).join(', ')}.`
-                : `«${P}» no se puede deletrear desde la raíz: no aparece en el texto.`
+                : (en ? `“${P}” cannot be spelled from the root: it does not appear in the text.` : `«${P}» no se puede deletrear desde la raíz: no aparece en el texto.`)
             }
           />
           {rSel !== null && lca && (
             <>
               {' '}
-              <RichText text={`Las hojas ${rSel - 1} y ${rSel} se separan a profundidad ${lca.depth}: comparten «${t.slice(sa[rSel], sa[rSel] + lca.depth) || 'ε'}», y eso es $\\mathrm{lcp}[${rSel}] = ${lcp[rSel]}$.`} />
+              <RichText text={en ? `Leaves ${rSel - 1} and ${rSel} separate at depth ${lca.depth}: they share “${t.slice(sa[rSel], sa[rSel] + lca.depth) || 'ε'}”, so $\\mathrm{lcp}[${rSel}] = ${lcp[rSel]}$.` : `Las hojas ${rSel - 1} y ${rSel} se separan a profundidad ${lca.depth}: comparten «${t.slice(sa[rSel], sa[rSel] + lca.depth) || 'ε'}», y eso es $\\mathrm{lcp}[${rSel}] = ${lcp[rSel]}$.`} />
             </>
           )}
         </div>

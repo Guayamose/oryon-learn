@@ -45,7 +45,8 @@ function summarize(al: number, be: number): Summary {
   return { mean: al / (al + be), lo: sigmoid(gridQuantile(xs, f, 0.025)), hi: sigmoid(gridQuantile(xs, f, 0.975)), mapP, mapEta: al / (al + be) };
 }
 
-export default function JeffreysInvariance() {
+export default function JeffreysInvariance({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rule, setRule] = useState<Rule>('uniform');
   const [n, setN] = useState(10);
@@ -132,39 +133,45 @@ export default function JeffreysInvariance() {
       text: `Las dos analistas usan la regla «plano», y sus posteriores no coinciden: media ${f2(sA.mean, 3)} frente a ${f2(sB!.mean, 3)}. Plano en $p$ equivale a una densidad logística en $\\eta$; plano en $\\eta$, a $1/(p(1-p))$ en $p$, que amontona masa en los bordes.`,
     };
   })();
+  const msgEn = rule === 'jeffreys'
+    ? `Jeffreys applied in $p$ and Jeffreys applied in $\\eta$ are the same prior, $\\mathrm{Beta}(\\tfrac12, \\tfrac12)$: one posterior, drawn on two scales. The mean and interval agree; the MAP does not ($${f2(sA.mapP, 3)}$ in $p$ versus $${f2(sA.mapEta, 3)}$ in $\\eta$), because the mode of a density depends on the scale.`
+    : !properB
+      ? `With $k = ${kk}$ out of $n = ${n}$, a flat prior in $\\eta$ gives a posterior $\\propto p^{${kk - 1}}(1 - p)^{${n - kk - 1}}$, which is not integrable near $p = ${kk === 0 ? 0 : 1}$: **improper posterior**. There is no curve to draw for B.`
+      : `Both analysts use the “flat” rule, but their posteriors differ: means ${f2(sA.mean, 3)} versus ${f2(sB!.mean, 3)}. Flat in $p$ corresponds to a logistic density in $\\eta$; flat in $\\eta$ corresponds to $1/(p(1-p))$ in $p$, concentrating mass at the edges.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setRule('uniform');
         setN(10);
         setK(1);
       }}
-      hint="Compara las curvas naranja (regla aplicada en $p$) y aguamarina (regla aplicada en $\eta$) en los dos paneles. Cambia a Jeffreys y lleva $k$ a 0."
+      hint={en ? 'Compare the orange curve (rule applied in $p$) and teal curve (rule applied in $\\eta$) in both panels. Switch to Jeffreys and set $k$ to 0.' : 'Compara las curvas naranja (regla aplicada en $p$) y aguamarina (regla aplicada en $\\eta$) en los dos paneles. Cambia a Jeffreys y lleva $k$ a 0.'}
       controls={
         <>
           <Segmented
-            label="Regla para el prior"
+            label={en ? 'Prior rule' : 'Regla para el prior'}
             value={rule}
             options={[
-              { value: 'uniform', label: 'plano' },
+              { value: 'uniform', label: en ? 'flat' : 'plano' },
               { value: 'jeffreys', label: 'Jeffreys' },
             ]}
             onChange={setRule}
           />
-          <Slider label="Ensayos $n$" value={n} min={1} max={60} step={1} onChange={(v) => setN(v)} format={(v) => String(v)} />
-          <Slider label="Éxitos $k$" value={kk} min={0} max={n} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? 'Trials $n$' : 'Ensayos $n$'} value={n} min={1} max={60} step={1} onChange={(v) => setN(v)} format={(v) => String(v)} />
+          <Slider label={en ? 'Successes $k$' : 'Éxitos $k$'} value={kk} min={0} max={n} step={1} onChange={setK} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Posterior de A | de B" value={`Beta(${f2(postA[0], 1)}, ${f2(postA[1], 1)}) | ${properB ? `Beta(${f2(postB[0], 1)}, ${f2(postB[1], 1)})` : 'impropio'}`} />
-          <Readout label="Media posterior de $p$: A | B" value={`${f2(sA.mean, 3)} | ${sB ? f2(sB.mean, 3) : 'no existe'}`} emphasis={!!sB && Math.abs(sA.mean - sB.mean) > 0.005} />
-          <Readout label="Intervalo central al 95 %: A | B" value={`[${f2(sA.lo, 3)}, ${f2(sA.hi, 3)}] | ${sB ? `[${f2(sB.lo, 3)}, ${f2(sB.hi, 3)}]` : 'no existe'}`} />
-          <Readout label="MAP de A en la escala de $p$ | de $\eta$ (llevado a $p$)" value={`${f2(sA.mapP, 3)} | ${f2(sA.mapEta, 3)}`} />
+          <Readout label={en ? "A's posterior | B's posterior" : 'Posterior de A | de B'} value={`Beta(${f2(postA[0], 1)}, ${f2(postA[1], 1)}) | ${properB ? `Beta(${f2(postB[0], 1)}, ${f2(postB[1], 1)})` : en ? 'improper' : 'impropio'}`} />
+          <Readout label={en ? 'Posterior mean of $p$: A | B' : 'Media posterior de $p$: A | B'} value={`${f2(sA.mean, 3)} | ${sB ? f2(sB.mean, 3) : en ? 'does not exist' : 'no existe'}`} emphasis={!!sB && Math.abs(sA.mean - sB.mean) > 0.005} />
+          <Readout label={en ? '95% central interval: A | B' : 'Intervalo central al 95 %: A | B'} value={`[${f2(sA.lo, 3)}, ${f2(sA.hi, 3)}] | ${sB ? `[${f2(sB.lo, 3)}, ${f2(sB.hi, 3)}]` : en ? 'does not exist' : 'no existe'}`} />
+          <Readout label={en ? "A's MAP on the $p$ scale | on $\\eta$ (mapped to $p$)" : 'MAP de A en la escala de $p$ | de $\\eta$ (llevado a $p$)'} value={`${f2(sA.mapP, 3)} | ${f2(sA.mapEta, 3)}`} />
           <Callout tone={msg.tone}>
-            <RichText text={msg.text} />
+            <RichText text={en ? msgEn : msg.text} />
           </Callout>
         </>
       }
@@ -172,23 +179,23 @@ export default function JeffreysInvariance() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }} ref={refP}>
           <div style={panelTitle}>
-            <RichText text="Escala de la probabilidad $p \in (0, 1)$" />
+            <RichText text={en ? 'Probability scale $p \\in (0, 1)$' : 'Escala de la probabilidad $p \\in (0, 1)$'} />
           </div>
-          <Frame width={wP} height={H} m={m} sx={sxP} sy={syP} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, yMaxP, 4)} xLabel="p" ariaLabel="Priors y posteriores de las dos analistas en la escala de p">
+          <Frame width={wP} height={H} m={m} sx={sxP} sy={syP} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, yMaxP, 4)} xLabel="p" ariaLabel={en ? 'Priors and posteriors of both analysts on the p scale' : 'Priors y posteriores de las dos analistas en la escala de p'}>
             {draw(curves.ps, curves.priorAp, curves.priorBp, curves.postAp, curves.postBp, sxP, syP)}
             {mapMarkP}
             {aB === 0 && (
               <SvgText x={sxP(0.66)} y={syP(1.3) - 8} anchor="middle" size={10} color={C_B}>
-                prior de B: impropio, escala arbitraria
+                {en ? "B's prior: improper, arbitrary scale" : 'prior de B: impropio, escala arbitraria'}
               </SvgText>
             )}
           </Frame>
         </div>
         <div style={{ minWidth: 0 }} ref={refE}>
           <div style={panelTitle}>
-            <RichText text="Escala de los log-odds $\eta = \log\frac{p}{1-p}$" />
+            <RichText text={en ? 'Log-odds scale $\\eta = \\log\\frac{p}{1-p}$' : 'Escala de los log-odds $\\eta = \\log\\frac{p}{1-p}$'} />
           </div>
-          <Frame width={wE} height={H} m={m} sx={sxE} sy={syE} xTicks={linearTicks(-6, 6, 6)} yTicks={linearTicks(0, yMaxE, 4)} xLabel="η" ariaLabel="Priors y posteriores de las dos analistas en la escala de log-odds">
+          <Frame width={wE} height={H} m={m} sx={sxE} sy={syE} xTicks={linearTicks(-6, 6, 6)} yTicks={linearTicks(0, yMaxE, 4)} xLabel="η" ariaLabel={en ? 'Priors and posteriors of both analysts on the log-odds scale' : 'Priors y posteriores de las dos analistas en la escala de log-odds'}>
             {draw(curves.es, curves.priorAe, curves.priorBe, curves.postAe, curves.postBe, sxE, syE)}
             {mapMarkE}
           </Frame>
@@ -197,9 +204,9 @@ export default function JeffreysInvariance() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'A: regla aplicada en $p$ (prior punteado, posterior continuo)', color: C_A, kind: 'line' },
-            { label: 'B: regla aplicada en $\\eta$', color: C_B, kind: 'line' },
-            { label: 'MAP de A en cada escala', color: C_A, kind: 'dash' },
+            { label: en ? 'A: rule applied in $p$ (dashed prior, solid posterior)' : 'A: regla aplicada en $p$ (prior punteado, posterior continuo)', color: C_A, kind: 'line' },
+            { label: en ? 'B: rule applied in $\\eta$' : 'B: regla aplicada en $\\eta$', color: C_B, kind: 'line' },
+            { label: en ? "A's MAP on each scale" : 'MAP de A en cada escala', color: C_A, kind: 'dash' },
           ]}
         />
       </div>

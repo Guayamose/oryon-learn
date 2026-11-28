@@ -1,6 +1,8 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Select, Segmented, Button, Readout, Callout, RichText, Tex } from '@/widgets/kit';
 import s from './l22.module.css';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {
   type Tm,
   type Ty,
@@ -95,6 +97,7 @@ const NORM: Record<NormKey, { label: string; term: () => Tm; note: string }> = {
 /* ---------------- árbol ---------------- */
 
 interface ViewProps {
+  english: boolean;
   hover: string | null;
   setHover: (p: string | null) => void;
   selHole: number | null;
@@ -114,7 +117,7 @@ function TreeNode({ d, v }: { d: DNode; v: ViewProps }) {
         className={s.holeBtn}
         data-sel={v.selHole === d.holeId || undefined}
         onClick={() => v.onHole?.(d.holeId!)}
-        aria-label={`Hueco de tipo ${tyStr(d.ty)}`}
+        aria-label={`${v.english ? 'Hole of type' : 'Hueco de tipo'} ${tyStr(d.ty)}`}
       >
         <span className={s.holeQ}>?</span>
         <Tex>{tyTex(d.ty)}</Tex>
@@ -187,7 +190,7 @@ function TermView({ t, v, path = 'r' }: { t: Tm; v: ViewProps; path?: string }):
       return wrap(<span>{t.x}</span>);
     case 'hole':
       return wrap(
-        <button type="button" className={s.holeBtn} data-sel={v.selHole === t.id || undefined} onClick={() => v.onHole?.(t.id)} aria-label={`Hueco de tipo ${tyStr(t.ty)}`}>
+        <button type="button" className={s.holeBtn} data-sel={v.selHole === t.id || undefined} onClick={() => v.onHole?.(t.id)} aria-label={`${v.english ? 'Hole of type' : 'Hueco de tipo'} ${tyStr(t.ty)}`}>
           <span className={s.holeQ}>?</span>
           <span className={s.tyAnn}>{tyStr(t.ty)}</span>
         </button>,
@@ -268,7 +271,9 @@ function initBuild(k: BuildKey): { term: Tm; next: number } {
   return { term: Hole(0, parseTy(b.goal)), next: 1 };
 }
 
-export default function CurryHowardMirror() {
+export default function CurryHowardMirror({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [mode, setMode] = useState<'build' | 'norm'>('build');
   const [bk, setBk] = useState<BuildKey>('comp');
   const [hist, setHist] = useState<{ term: Tm; next: number }[]>(() => [initBuild('comp')]);
@@ -336,25 +341,44 @@ export default function CurryHowardMirror() {
     setNtrace(out);
   };
 
-  const v: ViewProps = { hover, setHover, selHole: selHole?.id ?? null, onHole: mode === 'build' ? setSel : undefined, redex };
+  const v: ViewProps = { english, hover, setHover, selHole: selHole?.id ?? null, onHole: mode === 'build' ? setSel : undefined, redex };
 
   const done = mode === 'build' && open.length === 0;
   const ctxTex = selHole ? selHole.ctx.map((b) => `${nameTex(b.x)} : ${tyTex(b.ty)}`).join(',\\ ') : '';
   const sizes = ntrace.map((t) => size(t));
+  const buildEn: Record<BuildKey, string> = { comp: 'Composition: (A → B) → (B → C) → A → C', k: 'A → B → A', swap: 'A ∧ B → B ∧ A', orswap: 'A ∨ B → B ∨ A', contra: 'Contrapositive: (A → B) → ¬B → ¬A', nnlem: '¬¬(A ∨ ¬A)', peirce: 'Peirce’s law: ((A → B) → A) → A' };
+  const normEn: Record<NormKey, { label: string; note: string }> = {
+    lemma: { label: 'A lemma used twice', note: 'Prove the lemma $A \\to C$ once and use it twice. Eliminating the cut copies the lemma proof at each use: the tree grows and two new detours appear before all disappear.' },
+    id: { label: 'A detour to prove A → A', note: 'Prove $(A \\to A) \\to A$ by assuming $f$ and apply it to a proof of $A \\to A$: two chained detours.' },
+    fstpair: { label: 'Build a pair to discard half', note: 'Introduce $\\land$ and immediately eliminate it: reduction keeps the half that is used.' },
+    orcase: { label: 'Cases on a newly constructed disjunction', note: 'If the true side of the disjunction is known, case analysis is unnecessary: reduction chooses the branch.' },
+    chain: { label: 'A detour that creates another', note: 'Contracting the first detour creates a new one, $(\\lambda x.\\,\\langle x, x\\rangle)\\,a$; contracting it creates another: $\\pi_2$ applied to a pair.' },
+  };
+  const redexEn: Record<string, string> = { app: '$\\to$I followed by $\\to$E (apply a λ)', fst: '$\\land$I followed by $\\land$E$_1$ (project a pair)', snd: '$\\land$I followed by $\\land$E$_2$ (project a pair)', case: '$\\lor$I followed by $\\lor$E (cases on inl or inr)' };
+  const moveEn = (label: string) => label
+    .replace('suponer ', 'assume ').replace(' como ', ' as ')
+    .replace('demostrar las dos partes', 'prove both parts')
+    .replace('demostrar el lado izquierdo', 'prove the left side').replace('demostrar el lado derecho', 'prove the right side')
+    .replace('usar ', 'use ').replace('aplicar ', 'apply ').replace('eliminar ', 'eliminate ')
+    .replace('un argumento', 'one argument').replace(' argumentos', ' arguments')
+    .replace('izquierda', 'left').replace('derecha', 'right')
+    .replace('casos sobre ', 'cases on ').replace('desde ', 'from ')
+    .replace(/^de (.*?) se sigue cualquier cosa$/, 'anything follows from $1');
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => (mode === 'build' ? resetBuild() : resetNorm())}
-      hint="Pasa el puntero por el árbol o por el término: se ilumina la misma pieza en los dos lados. Construye eligiendo reglas para el hueco seleccionado, o cambia a «Normalizar» y reduce."
+      hint={english ? 'Hover over the tree or term: the same piece lights up on both sides. Build by choosing rules for the selected hole, or switch to “Normalize” and reduce.' : 'Pasa el puntero por el árbol o por el término: se ilumina la misma pieza en los dos lados. Construye eligiendo reglas para el hueco seleccionado, o cambia a «Normalizar» y reduce.'}
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={english ? 'Mode' : 'Modo'}
             value={mode}
             options={[
-              { value: 'build', label: 'Construir' },
-              { value: 'norm', label: 'Normalizar' },
+              { value: 'build', label: english ? 'Build' : 'Construir' },
+              { value: 'norm', label: english ? 'Normalize' : 'Normalizar' },
             ]}
             onChange={(m) => {
               setMode(m);
@@ -364,9 +388,9 @@ export default function CurryHowardMirror() {
           {mode === 'build' ? (
             <>
               <Select
-                label="Teorema"
+                label={english ? 'Theorem' : 'Teorema'}
                 value={bk}
-                options={(Object.keys(BUILD) as BuildKey[]).map((k) => ({ value: k, label: BUILD[k].label }))}
+                options={(Object.keys(BUILD) as BuildKey[]).map((k) => ({ value: k, label: english ? buildEn[k] : BUILD[k].label }))}
                 onChange={(k) => {
                   setBk(k);
                   resetBuild(k);
@@ -383,16 +407,16 @@ export default function CurryHowardMirror() {
                   }}
                   disabled={hist.length <= 1}
                 >
-                  Deshacer
+                  {english ? 'Undo' : 'Deshacer'}
                 </Button>
               </div>
             </>
           ) : (
             <>
               <Select
-                label="Demostración con desvíos"
+                label={english ? 'Proof with detours' : 'Demostración con desvíos'}
                 value={nk}
-                options={(Object.keys(NORM) as NormKey[]).map((k) => ({ value: k, label: NORM[k].label }))}
+                options={(Object.keys(NORM) as NormKey[]).map((k) => ({ value: k, label: english ? normEn[k].label : NORM[k].label }))}
                 onChange={(k) => {
                   setNk(k);
                   resetNorm(k);
@@ -400,13 +424,13 @@ export default function CurryHowardMirror() {
               />
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <Button variant="primary" onClick={stepOnce} disabled={!redex}>
-                  Paso β
+                  {english ? 'β step' : 'Paso β'}
                 </Button>
                 <Button onClick={normalizeAll} disabled={!redex}>
-                  Hasta la forma normal
+                  {english ? 'To normal form' : 'Hasta la forma normal'}
                 </Button>
                 <Button onClick={() => ntrace.length > 1 && setNtrace(ntrace.slice(0, -1))} disabled={ntrace.length <= 1}>
-                  Deshacer
+                  {english ? 'Undo' : 'Deshacer'}
                 </Button>
               </div>
             </>
@@ -416,41 +440,41 @@ export default function CurryHowardMirror() {
       readouts={
         mode === 'build' ? (
           <>
-            <Readout label="Huecos abiertos" value={String(open.length)} emphasis />
-            <Readout label="Reglas usadas" value={String(size(term) - open.length)} />
-            {selHole && <Readout label="Hueco seleccionado" value={`${ctxTex ? ctxTex + ' ' : ''}\\vdash\\ ?\\,:\\,${tyTex(selHole.ty)}`} tex />}
+            <Readout label={english ? 'Open holes' : 'Huecos abiertos'} value={String(open.length)} emphasis />
+            <Readout label={english ? 'Rules used' : 'Reglas usadas'} value={String(size(term) - open.length)} />
+            {selHole && <Readout label={english ? 'Selected hole' : 'Hueco seleccionado'} value={`${ctxTex ? ctxTex + ' ' : ''}\\vdash\\ ?\\,:\\,${tyTex(selHole.ty)}`} tex />}
             {!done && (
               <Readout
-                label="¿Sigue siendo demostrable? (G4ip)"
-                value={allProvable ? 'sí, todos los huecos' : stillProvable ? 'este sí, otro hueco no' : 'no: callejón sin salida'}
+                label={english ? 'Still provable? (G4ip)' : '¿Sigue siendo demostrable? (G4ip)'}
+                value={allProvable ? (english ? 'yes, all holes' : 'sí, todos los huecos') : stillProvable ? (english ? 'this one is, another is not' : 'este sí, otro hueco no') : (english ? 'no: dead end' : 'no: callejón sin salida')}
                 color={allProvable ? 'var(--success-ink)' : 'var(--danger-ink)'}
               />
             )}
             {done && (
               <Callout tone="good">
-                <RichText text={`Prueba completa. El verificador de tipos acepta el término: $\\vdash t : ${tyTex(ty)}$. Árbol y programa son el mismo objeto.`} />
+                <RichText text={english ? `Proof complete. The type checker accepts the term: $\\vdash t : ${tyTex(ty)}$. Tree and program are the same object.` : `Prueba completa. El verificador de tipos acepta el término: $\\vdash t : ${tyTex(ty)}$. Árbol y programa son el mismo objeto.`} />
               </Callout>
             )}
             {!done && !rootProvable && (
               <Callout tone="warn">
-                <RichText text="Este enunciado no es demostrable en lógica intuicionista: G4ip lo decide y ninguna secuencia de reglas cierra todos los huecos. La lectura de arriba dice «no» desde el principio: prueba a construir y comprueba que ninguna regla la cambia." />
+                <RichText text={english ? 'This statement is not provable in intuitionistic logic: G4ip decides this and no sequence of rules closes every hole. The readout says “no” from the start: try building and see that no rule changes it.' : 'Este enunciado no es demostrable en lógica intuicionista: G4ip lo decide y ninguna secuencia de reglas cierra todos los huecos. La lectura de arriba dice «no» desde el principio: prueba a construir y comprueba que ninguna regla la cambia.'} />
               </Callout>
             )}
           </>
         ) : (
           <>
-            <Readout label="Pasos β dados" value={String(ntrace.length - 1)} emphasis />
-            <Readout label="Desvíos que quedan" value={String(countRedexes(term))} color={redex ? 'var(--viz-8)' : 'var(--success-ink)'} />
-            <Readout label="Tamaño del árbol (reglas)" value={sizes.join(' → ')} />
-            <Readout label="Altura" value={String(height(term))} />
+            <Readout label={english ? 'β steps taken' : 'Pasos β dados'} value={String(ntrace.length - 1)} emphasis />
+            <Readout label={english ? 'Detours remaining' : 'Desvíos que quedan'} value={String(countRedexes(term))} color={redex ? 'var(--viz-8)' : 'var(--success-ink)'} />
+            <Readout label={english ? 'Tree size (rules)' : 'Tamaño del árbol (reglas)'} value={sizes.join(' → ')} />
+            <Readout label={english ? 'Height' : 'Altura'} value={String(height(term))} />
             {redexKind && (
               <div>
-                <span className={s.label}>Próximo desvío</span>
-                <RichText text={REDEX_NAME[redexKind]} />
+                <span className={s.label}>{english ? 'Next detour' : 'Próximo desvío'}</span>
+                <RichText text={english ? redexEn[redexKind] : REDEX_NAME[redexKind]} />
               </div>
             )}
             <Callout tone={redex ? 'info' : 'good'}>
-              <RichText text={redex ? NORM[nk].note : `Forma normal: sin desvíos. La conclusión sigue siendo $${tyTex(ty)}$: reducir no cambia lo que se demuestra.`} />
+              <RichText text={redex ? (english ? normEn[nk].note : NORM[nk].note) : (english ? `Normal form: no detours. The conclusion remains $${tyTex(ty)}$: reduction does not change what is proved.` : `Forma normal: sin desvíos. La conclusión sigue siendo $${tyTex(ty)}$: reducir no cambia lo que se demuestra.`)} />
             </Callout>
           </>
         )
@@ -458,14 +482,14 @@ export default function CurryHowardMirror() {
     >
       <div className={s.cq} onMouseLeave={() => setHover(null)}>
         <div className={s.statement}>
-          <span className={s.label}>{mode === 'build' ? 'Enunciado (tipo)' : 'Lo que se demuestra (tipo del término)'}</span>
+          <span className={s.label}>{mode === 'build' ? (english ? 'Statement (type)' : 'Enunciado (tipo)') : (english ? 'What is proved (term type)' : 'Lo que se demuestra (tipo del término)')}</span>
           <Tex>{tyTex(rootGoal)}</Tex>
         </div>
         <div className={s.cols}>
           <div className={s.card}>
             <div className={s.cardTitle}>
-              <span>Deducción natural</span>
-              <span>{mode === 'build' ? 'pulsa un hueco para seleccionarlo' : 'en rojo, el desvío siguiente'}</span>
+              <span>{english ? 'Natural deduction' : 'Deducción natural'}</span>
+              <span>{mode === 'build' ? (english ? 'click a hole to select it' : 'pulsa un hueco para seleccionarlo') : (english ? 'next detour in red' : 'en rojo, el desvío siguiente')}</span>
             </div>
             <div className={s.treeScroll}>
               <div className={s.treeInner}>
@@ -476,31 +500,31 @@ export default function CurryHowardMirror() {
           <div className={s.card}>
             <div className={s.cardTitle}>
               <span>λ-término</span>
-              <span>{mode === 'build' ? 'el mismo objeto, escrito en línea' : 'subrayado, el redex'}</span>
+              <span>{mode === 'build' ? (english ? 'the same object, written inline' : 'el mismo objeto, escrito en línea') : (english ? 'redex underlined' : 'subrayado, el redex')}</span>
             </div>
             <div className={s.term}>
               <TermView t={term} v={v} />
             </div>
             <div className={s.termType}>
-              <RichText text={`tipo: $${tyTex(ty)}$`} />
+              <RichText text={`${english ? 'type' : 'tipo'}: $${tyTex(ty)}$`} />
             </div>
           </div>
         </div>
         {mode === 'build' && (
               <div className={s.movesBar}>
-                <span className={s.label}>{selHole ? <RichText text={`Reglas para el hueco $?: ${tyTex(selHole.ty)}$`} /> : 'Reglas'}</span>
+                <span className={s.label}>{selHole ? <RichText text={`${english ? 'Rules for hole' : 'Reglas para el hueco'} $?: ${tyTex(selHole.ty)}$`} /> : (english ? 'Rules' : 'Reglas')}</span>
                 <div className={s.moves}>
                   {done ? (
-                    <span className={s.empty}>No quedan huecos.</span>
+                    <span className={s.empty}>{english ? 'No holes remain.' : 'No quedan huecos.'}</span>
                   ) : moves.length ? (
                     moves.map((m, i) => (
                       <button key={i} type="button" className={s.chip} onClick={() => apply(i)}>
-                        <span className={s.chipRule}>{m.rule}</span>
-                        <RichText text={m.label} />
+                        <span className={s.chipRule}>{english && m.rule === 'hipótesis' ? 'hypothesis' : m.rule}</span>
+                        <RichText text={english ? moveEn(m.label) : m.label} />
                       </button>
                     ))
                   ) : (
-                    <span className={s.empty}>Ninguna regla encaja: este hueco no se puede cerrar desde aquí.</span>
+                    <span className={s.empty}>{english ? 'No rule fits: this hole cannot be closed from here.' : 'Ninguna regla encaja: este hueco no se puede cerrar desde aquí.'}</span>
                   )}
                 </div>
               </div>

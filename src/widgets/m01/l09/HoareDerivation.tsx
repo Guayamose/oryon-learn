@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Segmented, Button, Readout, Callout, RichText, Tex, ControlGroup } from '@/widgets/kit';
 import s from './l09.module.css';
 import {
@@ -195,7 +196,7 @@ function collect(n: TNode, open: TNode[], sides: Side[]) {
 type Disch = 'simp' | 'solver';
 
 /** Lectura del contraejemplo: la primera conjunción de la conclusión que es falsa, con sus dos lados. */
-function readCounterexample(f: BExpr, st: State): string | null {
+function readCounterexample(f: BExpr, st: State, en: boolean): string | null {
   if (f.k !== 'imp') return null;
   for (const c of conjuncts(f.b)) {
     const v = safeEvalB(c, st);
@@ -204,40 +205,41 @@ function readCounterexample(f: BExpr, st: State): string | null {
         try {
           const a = evalE(c.a, st);
           const b = evalE(c.b, st);
-          return `falla $${texB(c)}$: el lado izquierdo vale $${a}$ y el derecho $${b}$`;
+          return en ? `$${texB(c)}$ fails: the left side is $${a}$ and the right side is $${b}$` : `falla $${texB(c)}$: el lado izquierdo vale $${a}$ y el derecho $${b}$`;
         } catch (e) {
           if (!(e instanceof Undef)) throw e;
         }
       }
-      return `falla $${texB(c)}$`;
+      return en ? `$${texB(c)}$ fails` : `falla $${texB(c)}$`;
     }
   }
   return null;
 }
 
-function SideRow({ sd, res, how, onSimp, onSolve }: { sd: Side; res: Check; how?: Disch; onSimp: () => void; onSolve: () => void }) {
+function SideRow({ sd, res, how, onSimp, onSolve, locale }: { sd: Side; res: Check; how?: Disch; onSimp: () => void; onSolve: () => void; locale: Locale }) {
+  const en = locale === 'en';
   const simp = simpB(sd.f);
   const trivial = res.status === 'trivial';
   let chip: ReactNode;
-  if (trivial && how) chip = <span className={s.chip} data-tone="ok">descargada al simplificar</span>;
-  else if (how === 'simp') chip = <span className={s.chip} data-tone="open">queda algo: al resolvedor</span>;
+  if (trivial && how) chip = <span className={s.chip} data-tone="ok">{en ? 'discharged by simplification' : 'descargada al simplificar'}</span>;
+  else if (how === 'simp') chip = <span className={s.chip} data-tone="open">{en ? 'remaining: send to solver' : 'queda algo: al resolvedor'}</span>;
   else if (how === 'solver')
     chip =
       res.status === 'counter' ? (
         <span className={s.chip} data-tone="bad">
-          contraejemplo
+          {en ? 'counterexample' : 'contraejemplo'}
         </span>
       ) : (
         <span className={s.chip} data-tone="ok">
-          {trivial ? 'descargada al simplificar' : `sin contraejemplo en [−${res.D}, ${res.D}]^${res.vars.length}`}
+          {trivial ? (en ? 'discharged by simplification' : 'descargada al simplificar') : `${en ? 'no counterexample in' : 'sin contraejemplo en'} [−${res.D}, ${res.D}]^${res.vars.length}`}
         </span>
       );
-  else chip = <span className={s.chip}>pendiente</span>;
+  else chip = <span className={s.chip}>{en ? 'pending' : 'pendiente'}</span>;
   const shown = how === 'simp' && !trivial ? simp : sd.f;
   return (
     <div className={s.vc} data-status={how ? (res.status === 'counter' && how === 'solver' ? 'bad' : trivial || how === 'solver' ? 'ok' : undefined) : undefined}>
       <div className={s.vcHead}>
-        <span>{sd.label}</span>
+        <span>{en ? sd.label.replace('entrada', 'entry').replace('salida', 'exit').replace('cota', 'bound') : sd.label}</span>
         {chip}
       </div>
       <div className={s.vcBody}>
@@ -245,18 +247,18 @@ function SideRow({ sd, res, how, onSimp, onSolve }: { sd: Side; res: Check; how?
       </div>
       {how === 'solver' && res.status === 'counter' && res.cex && (
         <div className={s.cex}>
-          <RichText text={`Contraejemplo: $${stateTex(res.cex, res.vars)}$. ${readCounterexample(sd.f, res.cex) ?? ''}.`} />
+          <RichText text={`${en ? 'Counterexample' : 'Contraejemplo'}: $${stateTex(res.cex, res.vars)}$. ${readCounterexample(sd.f, res.cex, en) ?? ''}.`} />
         </div>
       )}
       {!(how === 'solver' || (how === 'simp' && trivial)) && (
         <div className={s.actions}>
           {how !== 'simp' && (
             <button type="button" className={s.smallBtn} onClick={onSimp}>
-              Simplificar
+              {en ? 'Simplify' : 'Simplificar'}
             </button>
           )}
           <button type="button" className={s.smallBtn} data-primary="" onClick={onSolve}>
-            Al resolvedor
+            {en ? 'Send to solver' : 'Al resolvedor'}
           </button>
         </div>
       )}
@@ -266,7 +268,10 @@ function SideRow({ sd, res, how, onSimp, onSolve }: { sd: Side; res: Check; how?
 
 const INITIAL = ['r', 'r1'];
 
-export default function HoareDerivation() {
+export default function HoareDerivation({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const trRule = (v: string) => !en ? v : v.replace('Asignación', 'Assignment').replace('consecuencia', 'consequence').replace('Secuencia', 'Sequence').replace('Condicional', 'Conditional').replace('Bucle total', 'Total loop').replace('Bucle', 'Loop');
+  const trNote = (v: string) => !en ? v : v.replace('demasiado fuerte, porque exige x > 0 y la última vuelta deja x = 0', 'too strong, because it requires x > 0 and the last iteration leaves x = 0').replace('demasiado fuerte', 'too strong').replace('demasiado débil', 'too weak').replace('basta para la parcial', 'sufficient for partial correctness').replace('correcto', 'correct');
   const [progId, setProgId] = useState('fact');
   const [invIdx, setInvIdx] = useState('0');
   const [custom, setCustom] = useState('');
@@ -346,7 +351,10 @@ export default function HoareDerivation() {
             return `Rechazada. La regla hacia delante afirmaría $\\{P\\}\\ ${texS(n.C)}\\ \\{P[e/x]\\}$ con $P[e/x] \\equiv ${texB(simpB(fwd))}$. Pero desde $${stateTex(res.cex, res.vars)}$, que cumple $P$, se llega a $${stateTex(after, res.vars)}$, donde $P[e/x]$ es falsa.`;
           })()
         : `Aquí la regla no se delata: la tripleta que produce no tiene contraejemplo en la caja probada (si la variable asignada no aparece en $P$, $P[e/x]$ es la propia $P$ y la tripleta es válida). Pero la regla es incorrecta en general: con $\\{x = 5\\}\\ x := x + 1$ llevaría a $\\{x + 1 = 5\\}$. Pruébala en una meta donde la variable asignada aparezca en la precondición.`;
-    setForward((f) => ({ ...f, [n.path]: msg }));
+    const translated = res.status === 'counter' && res.cex
+      ? (() => { const after: State = { ...res.cex }; n.C.k === 'assign' && n.C.xs.forEach((x, i) => (after[x] = evalE((n.C as Extract<Stmt, { k: 'assign' }>).es[i], res.cex!))); return `Rejected. The forward rule would claim $\\{P\\}\\ ${texS(n.C)}\\ \\{P[e/x]\\}$ with $P[e/x] \\equiv ${texB(simpB(fwd))}$. But from $${stateTex(res.cex!, res.vars)}$, which satisfies $P$, it reaches $${stateTex(after, res.vars)}$, where $P[e/x]$ is false.`; })()
+      : 'Here the rule is not exposed: its triple has no counterexample in the tested box (if the assigned variable does not appear in $P$, $P[e/x]$ is $P$ itself and the triple is valid). But the rule is incorrect in general: for $\\{x = 5\\}\\ x := x + 1$ it would give $\\{x + 1 = 5\\}$. Try it on a goal where the assigned variable occurs in the precondition.';
+    setForward((f) => ({ ...f, [n.path]: en ? translated : msg }));
   };
 
   const renderNode = (n: TNode): ReactNode => {
@@ -354,7 +362,7 @@ export default function HoareDerivation() {
     return (
       <div key={n.path} className={s.node} data-open={isOpen || undefined}>
         <div className={s.nodeHead}>
-          {n.rule ? <span className={s.rule}>{n.rule}</span> : <span className={s.chip} data-tone="open">meta abierta</span>}
+          {n.rule ? <span className={s.rule}>{trRule(n.rule)}</span> : <span className={s.chip} data-tone="open">{en ? 'open goal' : 'meta abierta'}</span>}
         </div>
         <div className={s.triple}>
           <Tex>{`\\{${texB(simpB(n.P))}\\}`}</Tex>
@@ -368,12 +376,12 @@ export default function HoareDerivation() {
         {isOpen && (
           <div className={s.actions}>
             <button type="button" className={s.smallBtn} data-primary="" onClick={() => setApplied((a) => new Set([...a, n.path]))}>
-              Aplicar {ruleName(n.C)}
-              {n.C.k === 'while' ? ' con el invariante elegido' : ''}
+              {en ? 'Apply' : 'Aplicar'} {trRule(ruleName(n.C))}
+              {n.C.k === 'while' ? (en ? ' with the chosen invariant' : ' con el invariante elegido') : ''}
             </button>
             {n.C.k === 'assign' && (
               <button type="button" className={s.smallBtn} data-warn="" onClick={() => tryForward(n)}>
-                Asignación hacia delante
+                {en ? 'Forward assignment' : 'Asignación hacia delante'}
               </button>
             )}
           </div>
@@ -389,6 +397,7 @@ export default function HoareDerivation() {
           <div className={s.side}>
             {n.side.map((sd) => (
               <SideRow
+                locale={locale}
                 key={sd.id}
                 sd={sd}
                 res={results[sd.id]}
@@ -405,19 +414,20 @@ export default function HoareDerivation() {
   };
 
   // las etiquetas no dicen cuál es el bueno: eso lo descubre el resolvedor
-  const invOptions = [...prog.invs.map((iv, i) => ({ value: String(i), label: `${'ABCD'[i]}: ${codeB(parseB(iv.src))}` })), { value: 'custom', label: 'Escribe el tuyo…' }];
+  const invOptions = [...prog.invs.map((iv, i) => ({ value: String(i), label: `${'ABCD'[i]}: ${codeB(parseB(iv.src))}` })), { value: 'custom', label: en ? 'Write your own…' : 'Escribe el tuyo…' }];
   const note = invIdx === 'custom' ? null : prog.invs[Number(invIdx)].note;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Aplica reglas a las metas abiertas y descarga las implicaciones. Cambia el invariante: uno erróneo deja una implicación con contraejemplo."
+      hint={en ? 'Apply rules to open goals and discharge the implications. Change the invariant: an incorrect one leaves an implication with a counterexample.' : 'Aplica reglas a las metas abiertas y descarga las implicaciones. Cambia el invariante: uno erróneo deja una implicación con contraejemplo.'}
       controls={
         <>
           <Select
-            label="Programa"
+            label={en ? 'Program' : 'Programa'}
             value={progId}
-            options={PROGS.map((p) => ({ value: p.id, label: p.label }))}
+            options={PROGS.map((p) => ({ value: p.id, label: en ? ({ fact: 'Factorial', div: 'Integer division', sum: 'Sum 1 + … + n' } as Record<string, string>)[p.id] ?? p.label : p.label }))}
             onChange={(id) => {
               setProgId(id);
               setInvIdx('0');
@@ -425,7 +435,7 @@ export default function HoareDerivation() {
             }}
           />
           <Select
-            label="Invariante del bucle"
+            label={en ? 'Loop invariant' : 'Invariante del bucle'}
             value={invIdx}
             options={invOptions}
             onChange={(v) => {
@@ -438,22 +448,22 @@ export default function HoareDerivation() {
               <input
                 className={s.textInput}
                 value={custom}
-                placeholder="p. ej. y * fact(x) = fact(n)"
+                placeholder={en ? 'e.g. y * fact(x) = fact(n)' : 'p. ej. y * fact(x) = fact(n)'}
                 spellCheck={false}
-                aria-label="Invariante propio"
+                aria-label={en ? 'Custom invariant' : 'Invariante propio'}
                 onChange={(e) => {
                   setCustom(e.target.value);
                   resetProof(true);
                 }}
               />
-              {customParsed?.err && <div className={s.error}>{customParsed.err}</div>}
+              {customParsed?.err && <div className={s.error}>{en ? customParsed.err.replace('carácter inesperado', 'unexpected character').replace('se esperaba', 'expected').replace('y aparece', 'but found').replace('el final', 'end of input').replace('una comparación', 'a comparison').replace('un número, una variable o', 'a number, a variable or') : customParsed.err}</div>}
             </div>
           )}
-          <ControlGroup title="Corrección">
+          <ControlGroup title={en ? 'Correctness' : 'Corrección'}>
             <Segmented
               value={mode}
               options={[
-                { value: 'partial', label: 'parcial' },
+                { value: 'partial', label: en ? 'partial' : 'parcial' },
                 { value: 'total', label: 'total' },
               ]}
               onChange={(m) => {
@@ -464,28 +474,28 @@ export default function HoareDerivation() {
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={applyAll} disabled={open.length === 0}>
-              Aplicar todas las reglas
+              {en ? 'Apply all rules' : 'Aplicar todas las reglas'}
             </Button>
             <Button variant="primary" onClick={solveAll} disabled={sides.length === 0}>
-              Todo al resolvedor
+              {en ? 'Send all to solver' : 'Todo al resolvedor'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Metas abiertas" value={String(open.length)} />
-          <Readout label="Implicaciones descargadas" value={`${solved.length - bad.length} de ${sides.length}`} />
-          <Readout label="Con contraejemplo" value={String(bad.length)} emphasis={bad.length > 0} />
-          {total && <Readout label="Variante" value={prog.variant.replace('-', '−')} />}
+          <Readout label={en ? 'Open goals' : 'Metas abiertas'} value={String(open.length)} />
+          <Readout label={en ? 'Implications discharged' : 'Implicaciones descargadas'} value={`${solved.length - bad.length} ${en ? 'of' : 'de'} ${sides.length}`} />
+          <Readout label={en ? 'With counterexample' : 'Con contraejemplo'} value={String(bad.length)} emphasis={bad.length > 0} />
+          {total && <Readout label={en ? 'Variant' : 'Variante'} value={prog.variant.replace('-', '−')} />}
           {complete && (
             <Callout tone="good">
-              <RichText text={`Derivación cerrada: ${total ? 'corrección total' : 'corrección parcial'} con el invariante elegido. Las implicaciones son fórmulas de primer orden sobre $\\Z$; aquí se han comprobado en una caja, y Z3 las demuestra en general.`} />
+              <RichText text={en ? `Derivation complete: ${total ? 'total correctness' : 'partial correctness'} with the chosen invariant. The implications are first-order formulas over $\\Z$; here they were checked in a box, and Z3 proves them in general.` : `Derivación cerrada: ${total ? 'corrección total' : 'corrección parcial'} con el invariante elegido. Las implicaciones son fórmulas de primer orden sobre $\\Z$; aquí se han comprobado en una caja, y Z3 las demuestra en general.`} />
             </Callout>
           )}
           {bad.length > 0 && (
             <Callout tone="warn">
-              <RichText text={`La derivación no se cierra: «${bad[0].label}» tiene un contraejemplo.${note ? ` Diagnóstico de este candidato: ${note}.` : ''} Con ese invariante, la regla del bucle no se puede usar.`} />
+              <RichText text={en ? `The derivation does not close: “${bad[0].label.replace('entrada', 'entry').replace('salida', 'exit').replace('cota', 'bound')}” has a counterexample.${note ? ` Diagnosis of this candidate: ${trNote(note)}.` : ''} The loop rule cannot be used with that invariant.` : `La derivación no se cierra: «${bad[0].label}» tiene un contraejemplo.${note ? ` Diagnóstico de este candidato: ${note}.` : ''} Con ese invariante, la regla del bucle no se puede usar.`} />
             </Callout>
           )}
         </>
@@ -493,14 +503,14 @@ export default function HoareDerivation() {
     >
       <div className={s.cq}>
         <div className={s.cardTitle}>
-          <span>Árbol de derivación</span>
+          <span>{en ? 'Derivation tree' : 'Árbol de derivación'}</span>
           <span>
-            <RichText text={`$I \\equiv ${texB(I)}$${total ? `, variante $${texE(base.V)}$` : ''}`} />
+            <RichText text={`$I \\equiv ${texB(I)}$${total ? `, ${en ? 'variant' : 'variante'} $${texE(base.V)}$` : ''}`} />
           </span>
         </div>
         <div className={s.tree}>{renderNode(tree)}</div>
         <p className={s.muted} style={{ marginTop: 'var(--s-2)' }}>
-          <RichText text={`La raíz está arriba y cada regla cuelga sus premisas debajo. $${varTex('v0')}$ es una variable fantasma: el valor de la variante al empezar una vuelta. Convenio de los verificadores: $n! = 1$ si $n \\le 0$.`} />
+          <RichText text={en ? `The root is at the top and each rule places its premises below. $${varTex('v0')}$ is a ghost variable: the variant’s value at the start of an iteration. Verifier convention: $n! = 1$ if $n \\le 0$.` : `La raíz está arriba y cada regla cuelga sus premisas debajo. $${varTex('v0')}$ es una variable fantasma: el valor de la variante al empezar una vuelta. Convenio de los verificadores: $n! = 1$ si $n \\le 0$.`} />
         </p>
       </div>
     </Widget>

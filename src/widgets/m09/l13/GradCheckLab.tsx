@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Callout, RichText, useWidth, useNarrow, r2, rng } from '@/widgets/kit';
 import { makeGCData, kinkTheta, gcGrad, gcNumGrad, GC_NAMES, type Bug, type Precision } from './lib';
@@ -24,7 +25,8 @@ const THRESH: Record<Precision, number> = { f64: 1e-6, f32: 1e-2 };
 const YMIN = 1e-16;
 const YMAX = 10;
 
-export default function GradCheckLab() {
+export default function GradCheckLab({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const data = useMemo(() => {
     const r = rng(11);
@@ -66,6 +68,17 @@ export default function GradCheckLab() {
 
   const verdict = (() => {
     const fails = nBad > 0;
+    if (locale === 'en') {
+      if (!mounted) return { tone: 'info' as const, text: 'Computing central differences…' };
+      if (prec === 'f32' && rel.some((v) => Number.isNaN(v))) return { tone: 'warn' as const, text: 'In float32, $\\theta_j \\pm h$ rounds to $\\theta_j$ in some components: the effective step is 0 and the quotient is NaN. A useful float32 $h$ is about $u_{32}^{1/3} \\approx 4\\times 10^{-3}$.' };
+      if (bug === 'none' && fails) return { tone: 'warn' as const, text: `False alarm: the gradient is correct but finite-difference error exceeds the threshold. ${prec === 'f32' ? 'In float32 rounding dominates at small steps.' : 'Check the step.'}` };
+      if (bug === 'none') return { tone: 'good' as const, text: 'Correct and accepted: all errors are well below the threshold.' };
+      if (bug === 'kink' && fails) return { tone: 'warn' as const, text: 'False alarm at the kink: a neuron preactivation is 0 in one example, and the central difference averages the two ReLU slopes. No $h$ fixes this: move the point.' };
+      if (bug === 'reg' && !fails) return { tone: 'warn' as const, text: 'Missed error: the gradient omits $\\lambda\\mat{W}$, but ' + (prec === 'f32' ? 'the float32 threshold must be loose enough that the error fits within the noise.' : 'with this threshold the error fits within the noise.') };
+      if (fails && noiseFails) return { tone: 'warn' as const, text: 'Rejected, but inconclusive: this $h$ and precision would also reject the correct gradient. Finite-difference noise exceeds the threshold; adjust $h$.' };
+      if (fails) return { tone: 'good' as const, text: `Error detected in ${nBad} component${nBad === 1 ? '' : 's'}.` };
+      return { tone: 'info' as const, text: 'The checker accepts this gradient.' };
+    }
     if (!mounted) return { tone: 'info' as const, text: 'Calculando las diferencias centradas…' };
     if (prec === 'f32' && rel.some((v) => Number.isNaN(v)))
       return { tone: 'warn' as const, text: 'En float32, $\\theta_j \\pm h$ redondea a $\\theta_j$ en algunas componentes: el paso efectivo es 0 y el cociente da NaN. El $h$ útil en float32 ronda $u_{32}^{1/3} \\approx 4\\times 10^{-3}$.' };
@@ -80,18 +93,18 @@ export default function GradCheckLab() {
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setBug('reg');
         setPrec('f64');
         setLogh(-6);
       }}
-      hint="Elige un fallo y una precisión y mueve el paso $h$. Las barras rojas superan el umbral de aceptación (línea discontinua)."
+      hint={tr("Elige un fallo y una precisión y mueve el paso $h$. Las barras rojas superan el umbral de aceptación (línea discontinua).", "Choose an error and precision and move step $h$. Red bars exceed the acceptance threshold (dashed line).")}
       controls={
         <>
-          <Segmented label="Gradiente analítico" value={bug} options={BUGS} onChange={setBug} />
+          <Segmented label={tr("Gradiente analítico", "Analytic gradient")} value={bug} options={BUGS.map((b) => ({ ...b, label: locale === 'en' ? ({ none: 'Correct', sign: 'Sign', factor2: 'Missing 2', reg: 'Without λW', kink: 'Kink' })[b.value] : b.label }))} onChange={setBug} />
           <Segmented
-            label="Precisión de la pérdida"
+            label={tr("Precisión de la pérdida", "Loss precision")}
             value={prec}
             options={[
               { value: 'f64', label: 'float64' },
@@ -99,29 +112,30 @@ export default function GradCheckLab() {
             ]}
             onChange={setPrec}
           />
-          <Slider label="Paso $h$" value={logh} min={-10} max={-1} step={0.25} onChange={setLogh} format={(v) => `10${sup(Math.round(v * 100) / 100)}`} />
+          <Slider label={tr("Paso $h$", "Step $h$")} value={logh} min={-10} max={-1} step={0.25} onChange={setLogh} format={(v) => `10${sup(Math.round(v * 100) / 100)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Máximo error relativo" value={mounted ? sci(maxRel) : '…'} emphasis />
-          <Readout label="Umbral de aceptación" value={sci(T)} />
-          <Readout label="Componentes por encima" value={mounted ? `${nBad} de ${ga.length}` : '…'} />
-          <Readout label="Peor componente" value={mounted ? GC_NAMES[worst] : '…'} />
-          <Readout label={mounted ? `Analítico (${GC_NAMES[worst]})` : 'Analítico'} value={mounted ? sci(ga[worst], 3) : '…'} />
-          <Readout label={mounted ? `Numérico (${GC_NAMES[worst]})` : 'Numérico'} value={mounted ? sci(gn[worst], 3) : '…'} />
+          <Readout label={tr("Máximo error relativo", "Maximum relative error")} value={mounted ? sci(maxRel) : '…'} emphasis />
+          <Readout label={tr("Umbral de aceptación", "Acceptance threshold")} value={sci(T)} />
+          <Readout label={tr("Componentes por encima", "Components above threshold")} value={mounted ? `${nBad} ${tr('de', 'of')} ${ga.length}` : '…'} />
+          <Readout label={tr("Peor componente", "Worst component")} value={mounted ? GC_NAMES[worst] : '…'} />
+          <Readout label={mounted ? `${tr('Analítico', 'Analytic')} (${GC_NAMES[worst]})` : tr("Analítico", "Analytic")} value={mounted ? sci(ga[worst], 3) : '…'} />
+          <Readout label={mounted ? `${tr('Numérico', 'Numeric')} (${GC_NAMES[worst]})` : tr("Numérico", "Numeric")} value={mounted ? sci(gn[worst], 3) : '…'} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
         </>
       }
     >
-      <Bars rel={rel} bad={bad} T={T} narrow={narrow} />
+      <Bars rel={rel} bad={bad} T={T} narrow={narrow} locale={locale} />
     </Widget>
   );
 }
 
-function Bars({ rel, bad, T, narrow }: { rel: number[]; bad: boolean[]; T: number; narrow: boolean }) {
+function Bars({ rel, bad, T, narrow, locale }: { rel: number[]; bad: boolean[]; T: number; narrow: boolean; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(520, 240);
   const height = narrow ? 240 : 290;
   const m = { top: 10, right: 10, bottom: 34, left: 42 };
@@ -133,7 +147,7 @@ function Bars({ rel, bad, T, narrow }: { rel: number[]; bad: boolean[]; T: numbe
   const yt = [-16, -12, -8, -4, 0];
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={width} height={height} role="img" aria-label="Error relativo de cada componente del gradiente frente al umbral" style={{ display: 'block' }}>
+      <svg width={width} height={height} role="img" aria-label={tr("Error relativo de cada componente del gradiente frente al umbral", "Relative error of each gradient component versus threshold")} style={{ display: 'block' }}>
         {yt.map((k) => (
           <g key={k}>
             <line x1={m.left} x2={m.left + iw} y1={py(10 ** k)} y2={py(10 ** k)} stroke="var(--viz-grid)" />
@@ -143,7 +157,7 @@ function Bars({ rel, bad, T, narrow }: { rel: number[]; bad: boolean[]; T: numbe
           </g>
         ))}
         <text x={11} y={m.top + ih / 2} textAnchor="middle" transform={`rotate(-90 11 ${r2(m.top + ih / 2)})`} style={{ font: '11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-          error relativo
+          {tr("error relativo", "relative error")}
         </text>
         {rel.map((v, i) => {
           const x = r2(m.left + i * bw + bw * 0.15);
@@ -166,11 +180,11 @@ function Bars({ rel, bad, T, narrow }: { rel: number[]; bad: boolean[]; T: numbe
         })}
         <line x1={m.left} x2={m.left + iw} y1={py(T)} y2={py(T)} stroke="var(--ink)" strokeWidth={1.5} strokeDasharray="6 4" />
         <text x={m.left + iw - 4} y={py(T) - 5} textAnchor="end" style={{ font: '11px var(--font-sans)', fill: 'var(--ink)', paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
-          umbral {sci(T)}
+          {tr('umbral', 'threshold')} {sci(T)}
         </text>
         <line x1={m.left} x2={m.left + iw} y1={m.top + ih} y2={m.top + ih} stroke="var(--viz-axis)" />
         <text x={m.left + iw / 2} y={height - 3} textAnchor="middle" style={{ font: '11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-          parámetro
+          {tr("parámetro", "parameter")}
         </text>
       </svg>
     </div>

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Plot, Draggable, Segment, PointMark, Select, Toggle, Button, Readout, Callout, RichText, Legend, rng, clamp, type Vec2 } from '@/widgets/kit';
 import { crossings, intersection, countFaces, girth, type Edge } from './lib';
 
@@ -204,7 +205,9 @@ const BAD = 'var(--viz-8)';
 const KUR = 'var(--viz-7)';
 const SIDE = ['var(--viz-2)', 'var(--viz-3)'];
 
-export default function PlanarityUntangle() {
+export default function PlanarityUntangle({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const graphName = (s: string) => en ? s.replace('Rejilla triangulada', 'Triangulated grid').replace('Cubo', 'Cube').replace('Octaedro', 'Octahedron').replace('menos una arista', 'minus one edge').replace('más una arista', 'plus one edge') : s;
   const [key, setKey] = useState<Key>('rejilla');
   const [seed, setSeed] = useState(1);
   const spec = SPECS[key];
@@ -234,7 +237,8 @@ export default function PlanarityUntangle() {
 
   return (
     <Widget
-      hint="Arrastra los vértices hasta que ninguna arista se corte. Las aristas rojas se cruzan con alguna otra."
+      locale={locale}
+      hint={en ? 'Drag the vertices until no edges cross. Red edges cross at least one other edge.' : 'Arrastra los vértices hasta que ninguna arista se corte. Las aristas rojas se cruzan con alguna otra.'}
       onReset={() => {
         setKey('rejilla');
         setSeed(1);
@@ -243,7 +247,7 @@ export default function PlanarityUntangle() {
       }}
       controls={
         <>
-          <Select label="Grafo" value={key} onChange={choose} options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: SPECS[k].label }))} />
+          <Select label={en ? 'Graph' : 'Grafo'} value={key} onChange={choose} options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: graphName(SPECS[k].label) }))} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button
               onClick={() => {
@@ -251,44 +255,44 @@ export default function PlanarityUntangle() {
                 setPos(scrambled(spec, seed + 1));
               }}
             >
-              Enredar
+              {en ? 'Tangle' : 'Enredar'}
             </Button>
-            <Button onClick={() => setPos(spec.best.map((p) => [...p] as Vec2))}>{spec.planar ? 'Ver un dibujo plano' : 'Ver el mínimo de cruces'}</Button>
+            <Button onClick={() => setPos(spec.best.map((p) => [...p] as Vec2))}>{spec.planar ? (en ? 'Show a planar drawing' : 'Ver un dibujo plano') : en ? 'Show minimum crossings' : 'Ver el mínimo de cruces'}</Button>
           </div>
-          {spec.kur && <Toggle label={key === 'k5' ? 'Resaltar el $K_5$' : 'Resaltar un $K_{3,3}$ (Kuratowski)'} checked={showKur} onChange={setShowKur} color={KUR} />}
+          {spec.kur && <Toggle label={key === 'k5' ? (en ? 'Highlight $K_5$' : 'Resaltar el $K_5$') : en ? 'Highlight a $K_{3,3}$ (Kuratowski)' : 'Resaltar un $K_{3,3}$ (Kuratowski)'} checked={showKur} onChange={setShowKur} color={KUR} />}
         </>
       }
       readouts={
         <>
-          <Readout label="Cruces en este dibujo" value={String(nCross)} emphasis color={nCross ? BAD : 'var(--viz-6)'} />
+          <Readout label={en ? 'Crossings in this drawing' : 'Cruces en este dibujo'} value={String(nCross)} emphasis color={nCross ? BAD : 'var(--viz-6)'} />
           <Readout label="$V$, $E$" value={`${V}, ${E}`} />
-          <Readout label="Cintura $g$ (ciclo más corto)" value={g === Infinity ? '∞' : String(g)} />
-          <Readout label={`Cota $E \\le ${boundTex}$`} value={exceeds ? `${E} > ${boundInt}` : `${E} ≤ ${boundInt}`} color={exceeds ? BAD : undefined} />
-          {F !== null && <Readout label="Caras $F$ del dibujo" value={String(F)} color="var(--viz-6)" />}
+          <Readout label={en ? 'Girth $g$ (shortest cycle)' : 'Cintura $g$ (ciclo más corto)'} value={g === Infinity ? '∞' : String(g)} />
+          <Readout label={`${en ? 'Bound' : 'Cota'} $E \\le ${boundTex}$`} value={exceeds ? `${E} > ${boundInt}` : `${E} ≤ ${boundInt}`} color={exceeds ? BAD : undefined} />
+          {F !== null && <Readout label={en ? 'Faces $F$ of the drawing' : 'Caras $F$ del dibujo'} value={String(F)} color="var(--viz-6)" />}
           {F !== null && <Readout label="$V - E + F$" value={String(V - E + F)} color="var(--viz-6)" />}
           {exceeds ? (
             <Callout tone="warn">
               <RichText
-                text={`$E = ${E} > ${boundInt}$: ningún dibujo puede quedar sin cruces, por mucho que muevas los vértices. ${spec.minCross ? `Lo mejor posible son ${spec.minCross} cruce${spec.minCross === 1 ? '' : 's'}.` : ''}`}
+                text={en ? `$E = ${E} > ${boundInt}$: no drawing can be crossing-free, however you move the vertices. ${spec.minCross ? `The minimum is ${spec.minCross} crossing${spec.minCross === 1 ? '' : 's'}.` : ''}` : `$E = ${E} > ${boundInt}$: ningún dibujo puede quedar sin cruces, por mucho que muevas los vértices. ${spec.minCross ? `Lo mejor posible son ${spec.minCross} cruce${spec.minCross === 1 ? '' : 's'}.` : ''}`}
               />
             </Callout>
           ) : nCross === 0 ? (
             <Callout tone="good">
-              <RichText text={`Sin cruces: es un dibujo plano y la fórmula de Euler se cumple, $${V} - ${E} + ${F} = 2$.`} />
+              <RichText text={en ? `No crossings: this is a planar drawing and Euler’s formula holds, $${V} - ${E} + ${F} = 2$.` : `Sin cruces: es un dibujo plano y la fórmula de Euler se cumple, $${V} - ${E} + ${F} = 2$.`} />
             </Callout>
           ) : spec.planar ? (
             <Callout tone="info">
-              <RichText text="La cota no lo descarta. Sigue desenredando: este grafo sí admite un dibujo plano." />
+              <RichText text={en ? 'The bound does not rule it out. Keep untangling: this graph does admit a planar drawing.' : 'La cota no lo descarta. Sigue desenredando: este grafo sí admite un dibujo plano.'} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="La cota se cumple y aun así no hay dibujo plano: contiene un $K_{3,3}$. La cota es necesaria, no suficiente; activa el resaltado." />
+              <RichText text={en ? 'The bound holds yet there is no planar drawing: it contains a $K_{3,3}$. The bound is necessary, not sufficient; enable highlighting.' : 'La cota se cumple y aun así no hay dibujo plano: contiene un $K_{3,3}$. La cota es necesaria, no suficiente; activa el resaltado.'} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-1.1, 1.1]} y={[-1.1, 1.1]} height={460} grid={false} axes={false} ticks={false} ariaLabel={`Dibujo del grafo ${spec.label}`}>
+      <Plot x={[-1.1, 1.1]} y={[-1.1, 1.1]} height={460} grid={false} axes={false} ticks={false} ariaLabel={`${en ? 'Drawing of graph' : 'Dibujo del grafo'} ${graphName(spec.label)}`}>
         {spec.edges.map(([a, b], e) => {
           const isK = kurEdges.has(`${Math.min(a, b)}-${Math.max(a, b)}`);
           const crossing = bad.has(e);
@@ -321,17 +325,17 @@ export default function PlanarityUntangle() {
               onChange={(q) => setPos((old) => old.map((o, i) => (i === v ? ([clamp(q[0], -1.05, 1.05), clamp(q[1], -1.05, 1.05)] as Vec2) : o)))}
               color={side >= 0 ? (key === 'k5' ? KUR : SIDE[side]) : subdiv ? 'var(--ink-3)' : 'var(--ink)'}
               r={side >= 0 ? 9 : subdiv ? 6 : 8}
-              name={`vértice ${v + 1}`}
+              name={`${en ? 'vertex' : 'vértice'} ${v + 1}`}
             />
           );
         })}
       </Plot>
       <Legend
         items={[
-          { label: 'arista sin cruces', color: 'var(--ink-2)', kind: 'line' },
-          { label: 'arista que se cruza', color: BAD, kind: 'line' },
-          ...(kurOn ? [{ label: key === 'k5' ? '$K_5$' : 'subdivisión de $K_{3,3}$ (bandos naranja y aguamarina)', color: KUR, kind: 'line' as const }] : []),
-          ...(kurOn && key === 'petersen' ? [{ label: 'vértice que subdivide una arista', color: 'var(--ink-3)', kind: 'dot' as const }] : []),
+          { label: en ? 'uncrossed edge' : 'arista sin cruces', color: 'var(--ink-2)', kind: 'line' },
+          { label: en ? 'crossed edge' : 'arista que se cruza', color: BAD, kind: 'line' },
+          ...(kurOn ? [{ label: key === 'k5' ? '$K_5$' : en ? 'subdivision of $K_{3,3}$ (orange and teal sides)' : 'subdivisión de $K_{3,3}$ (bandos naranja y aguamarina)', color: KUR, kind: 'line' as const }] : []),
+          ...(kurOn && key === 'petersen' ? [{ label: en ? 'vertex subdividing an edge' : 'vértice que subdivide una arista', color: 'var(--ink-3)', kind: 'dot' as const }] : []),
         ]}
       />
     </Widget>

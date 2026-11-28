@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { NODE_EN, EDGE_EN, demoEn } from './reductionTreeEn';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Toggle, Button, Readout, Legend, Callout, RichText, useWidth, useNarrow, VIZ } from '@/widgets/kit';
 import { NODES, EDGES, P_PROBLEMS, px, type TNode } from './lib';
@@ -25,11 +27,15 @@ const CHECKS = [
 ];
 const SHORT = ['pertenencia a NP', 'cálculo en tiempo polinómico', 'dirección «origen ⇒ destino»', 'dirección «destino ⇒ origen»'];
 
-export default function ReductionTree() {
+export default function ReductionTree({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const short = locale === 'en' ? ['NP membership', 'polynomial-time computation', '“source ⇒ target” direction', '“target ⇒ source” direction'] : SHORT;
+  const checksText = locale === 'en' ? ['The new problem is in NP (a certificate can be verified in polynomial time)', 'The function $f$ is computable in polynomial time', 'If $x$ is positive in the source, $f(x)$ is positive in the target', 'If $f(x)$ is positive in the target, $x$ is positive in the source'] : CHECKS;
+  const pLabel = (id: string, fallback: string) => locale === 'en' ? ({ p2sat: '2-SAT', pmatch: 'Bipartite matching', psp: 'Shortest paths', pmst: 'Minimum spanning tree', pflow: 'Maximum flow' } as Record<string, string>)[id] ?? fallback : fallback;
   const [sel, setSel] = useState('indep');
   const [added, setAdded] = useState<LNode[]>([]);
   const [counter, setCounter] = useState(1);
-  const [name, setName] = useState('Mi problema');
+  const [name, setName] = useState(tr('Mi problema', 'My problem'));
   const [origin, setOrigin] = useState('vc');
   const [checks, setChecks] = useState<boolean[]>([false, false, false, false]);
   const [wrapRef, W] = useWidth<HTMLDivElement>(700, 280);
@@ -39,11 +45,11 @@ export default function ReductionTree() {
   const usedP = P_PROBLEMS.filter((p) => added.some((a) => a.parent === p.id));
   const all: LNode[] = useMemo(
     () => [
-      ...(NODES as LNode[]),
-      ...usedP.map((p) => ({ id: p.id, label: p.label, name: `${p.label} (en P)`, parent: null, inP: true, def: 'Problema resoluble en tiempo polinómico.' }) as LNode),
+      ...(NODES as LNode[]).map((n) => locale === 'en' && NODE_EN[n.id] ? { ...n, label: NODE_EN[n.id][0], name: NODE_EN[n.id][1], def: NODE_EN[n.id][2] } : n),
+      ...usedP.map((p) => ({ id: p.id, label: pLabel(p.id, p.label), name: `${pLabel(p.id, p.label)} (${tr('en P', 'in P')})`, parent: null, inP: true, def: tr('Problema resoluble en tiempo polinómico.', 'Problem solvable in polynomial time.') }) as LNode),
       ...added,
     ],
-    [added],
+    [added, locale],
   );
   const byId = useMemo(() => new Map(all.map((n) => [n.id, n])), [all]);
 
@@ -78,8 +84,11 @@ export default function ReductionTree() {
 
   const node = byId.get(sel) ?? byId.get('sat')!;
   const parent = node.parent ? byId.get(node.parent) : undefined;
-  const edge = !node.added ? EDGES[node.id] : undefined;
-  const demo = edge?.demo?.();
+  const originalEdge = !node.added ? EDGES[node.id] : undefined;
+  const translatedEdge = locale === 'en' ? EDGE_EN[node.id] : undefined;
+  const edge = originalEdge && translatedEdge ? { ...originalEdge, idea: translatedEdge[0], map: translatedEdge[1], size: translatedEdge[2], where: translatedEdge[3] } : originalEdge;
+  const originalDemo = edge?.demo?.();
+  const demo = originalDemo && locale === 'en' ? demoEn(node.id, originalDemo) : originalDemo;
 
   // ---------- geometría del árbol ----------
   const rowH = narrow ? 25 : 27;
@@ -96,30 +105,30 @@ export default function ReductionTree() {
   const originNode = byId.get(origin);
   const originIsP = P_PROBLEMS.some((p) => p.id === origin);
   const originProved = originIsP ? false : proved(origin);
-  const missing = SHORT.filter((_, k) => !checks[k]);
+  const missing = short.filter((_, k) => !checks[k]);
   let vTone: 'info' | 'good' | 'warn' = 'info';
   let vText = '';
   if (originIsP) {
     vTone = 'warn';
-    vText = `Origen en P: aunque tu construcción fuera perfecta, probaría que tu problema es «al menos tan difícil como ${P_PROBLEMS.find((p) => p.id === origin)!.label}», que se resuelve en tiempo polinómico. No demuestra nada sobre NP-dificultad (salvo que P = NP).`;
+    vText = locale === 'en' ? `Source in P: even a perfect construction would prove that your problem is “at least as hard as ${pLabel(origin, P_PROBLEMS.find((p) => p.id === origin)!.label)}”, which is solvable in polynomial time. It says nothing about NP-hardness (unless P = NP).` : `Origen en P: aunque tu construcción fuera perfecta, probaría que tu problema es «al menos tan difícil como ${P_PROBLEMS.find((p) => p.id === origin)!.label}», que se resuelve en tiempo polinómico. No demuestra nada sobre NP-dificultad (salvo que P = NP).`;
   } else if (!originProved) {
     vTone = 'warn';
-    vText = 'El origen elegido aún no está probado NP-completo, así que la cadena no llega a SAT. Completa primero esa prueba.';
+    vText = tr('El origen elegido aún no está probado NP-completo, así que la cadena no llega a SAT. Completa primero esa prueba.', 'The chosen source has not yet been proven NP-complete, so the chain does not reach SAT. Complete that proof first.');
   } else if (checks[2] && !checks[3]) {
     vTone = 'warn';
-    vText = 'Solo has probado una dirección. El error clásico: «si la fórmula es satisfacible, hay solución» no basta; hace falta también el recíproco, que de una solución del destino se recupera una del origen.';
+    vText = tr('Solo has probado una dirección. El error clásico: «si la fórmula es satisfacible, hay solución» no basta; hace falta también el recíproco, que de una solución del destino se recupera una del origen.', 'You have proved only one direction. The classic mistake: “if the formula is satisfiable, there is a solution” is not enough; you also need the converse, recovering a source solution from a target solution.');
   } else if (missing.length) {
     vTone = 'info';
-    vText = `Te falta: ${missing.join('; ')}. Sin eso, la reducción queda como propuesta y el nodo se dibuja discontinuo.`;
+    vText = locale === 'en' ? `Still needed: ${missing.join('; ')}. Without this, the reduction remains a proposal and the node is drawn with a dashed outline.` : `Te falta: ${missing.join('; ')}. Sin eso, la reducción queda como propuesta y el nodo se dibuja discontinuo.`;
   } else {
     vTone = 'good';
-    vText = `Prueba completa desde un origen NP-completo: «${name.trim() || 'tu problema'}» es NP-completo. La cadena de reducciones polinómicas, compuesta, lo une con SAT.`;
+    vText = locale === 'en' ? `Complete proof from an NP-complete source: “${name.trim() || 'your problem'}” is NP-complete. The composed chain of polynomial reductions connects it to SAT.` : `Prueba completa desde un origen NP-completo: «${name.trim() || 'tu problema'}» es NP-completo. La cadena de reducciones polinómicas, compuesta, lo une con SAT.`;
   }
 
   const addNode = () => {
     const id = `u${counter}`;
-    const nm = (name.trim() || 'Mi problema').slice(0, 40);
-    setAdded([...added, { id, label: nm.length > 18 ? `${nm.slice(0, 17)}…` : nm, name: nm, parent: origin, added: true, checks: [...checks], def: 'Problema propuesto por ti.' }]);
+    const nm = (name.trim() || tr('Mi problema', 'My problem')).slice(0, 40);
+    setAdded([...added, { id, label: nm.length > 18 ? `${nm.slice(0, 17)}…` : nm, name: nm, parent: origin, added: true, checks: [...checks], def: tr('Problema propuesto por ti.', 'Problem proposed by you.') }]);
     setCounter(counter + 1);
     setSel(id);
     setChecks([false, false, false, false]);
@@ -134,7 +143,7 @@ export default function ReductionTree() {
     setSel('indep');
     setAdded([]);
     setCounter(1);
-    setName('Mi problema');
+    setName(tr('Mi problema', 'My problem'));
     setOrigin('vc');
     setChecks([false, false, false, false]);
   };
@@ -144,7 +153,7 @@ export default function ReductionTree() {
 
   const tree = (
     <div style={{ minWidth: 0 }}>
-      <svg width={treeW} height={H} role="group" aria-label="Árbol de reducciones: cada problema cuelga del problema desde el que se reduce" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg width={treeW} height={H} role="group" aria-label={tr("Árbol de reducciones: cada problema cuelga del problema desde el que se reduce", "Reduction tree: each problem branches from the problem reduced to it")} style={{ display: 'block', maxWidth: '100%' }}>
         {rows.map(({ depth, parentRow, n }, i) => {
           if (parentRow < 0) return null;
           const onChain = chain.includes(n.id) && chain.includes(n.parent as string);
@@ -174,7 +183,7 @@ export default function ReductionTree() {
               onClick={() => setSel(n.id)}
               role="button"
               tabIndex={0}
-              aria-label={`${n.name}${isSel ? ', seleccionado' : ''}`}
+              aria-label={`${n.name}${isSel ? tr(', seleccionado', ', selected') : ''}`}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -210,33 +219,33 @@ export default function ReductionTree() {
           <RichText text={node.name} />
         )}
       </div>
-      <p style={labStyle}>El problema</p>
+      <p style={labStyle}>{tr("El problema", "The problem")}</p>
       <div style={fieldStyle}>
         <RichText text={node.def} />
       </div>
       {edge && (
         <>
-          <p style={labStyle}>Idea de la reducción</p>
+          <p style={labStyle}>{tr("Idea de la reducción", "Reduction idea")}</p>
           <div style={fieldStyle}>
             <RichText text={edge.idea} />
           </div>
-          <p style={labStyle}>De solución a solución</p>
+          <p style={labStyle}>{tr("De solución a solución", "From solution to solution")}</p>
           <div style={fieldStyle}>
             <RichText text={edge.map} />
           </div>
-          <p style={labStyle}>Tamaño de la instancia</p>
+          <p style={labStyle}>{tr("Tamaño de la instancia", "Instance size")}</p>
           <div style={fieldStyle}>
             <RichText text={edge.size} />
           </div>
           {demo && (
             <>
-              <p style={labStyle}>Ejemplo calculado</p>
+              <p style={labStyle}>{tr("Ejemplo calculado", "Calculated example")}</p>
               <div style={{ ...fieldStyle, padding: '0.4rem 0.6rem', background: 'var(--accent-softer)', borderLeft: '3px solid var(--accent)', borderRadius: 4 }}>
                 <RichText text={demo} />
               </div>
             </>
           )}
-          <p style={labStyle}>Dónde</p>
+          <p style={labStyle}>{tr("Dónde", "Where")}</p>
           <div style={fieldStyle}>
             <RichText text={edge.where} />
           </div>
@@ -244,31 +253,31 @@ export default function ReductionTree() {
       )}
       {node.id === 'sat' && (
         <div style={fieldStyle}>
-          <RichText text="Raíz del árbol. Todo lo demás cuelga de aquí por una cadena de reducciones polinómicas; pulsa cualquier nodo para ver la arista que lo une con su padre." />
+          <RichText text={tr("Raíz del árbol. Todo lo demás cuelga de aquí por una cadena de reducciones polinómicas; pulsa cualquier nodo para ver la arista que lo une con su padre.", "Root of the tree. Everything else branches from here through a chain of polynomial reductions; select any node to see the edge connecting it to its parent.")} />
         </div>
       )}
       {node.added && (
         <div style={fieldStyle}>
-          <RichText text={`Propuesto por ti, con origen en **${parent?.name ?? '?'}**. ${node.checks!.every(Boolean) ? 'Prueba marcada como completa.' : `Pendiente: ${SHORT.filter((_, k) => !node.checks![k]).join('; ')}.`}`} />
+          <RichText text={locale === 'en' ? `Proposed by you, with source **${parent?.name ?? '?'}**. ${node.checks!.every(Boolean) ? 'Proof marked complete.' : `Pending: ${short.filter((_, k) => !node.checks![k]).join('; ')}.`}` : `Propuesto por ti, con origen en **${parent?.name ?? '?'}**. ${node.checks!.every(Boolean) ? 'Prueba marcada como completa.' : `Pendiente: ${short.filter((_, k) => !node.checks![k]).join('; ')}.`}`} />
         </div>
       )}
       {node.inP && (
         <div style={fieldStyle}>
-          <RichText text="Este problema está en P: reducirlo a un problema nuevo no prueba que el nuevo sea difícil." />
+          <RichText text={tr("Este problema está en P: reducirlo a un problema nuevo no prueba que el nuevo sea difícil.", "This problem is in P: reducing it to a new problem does not prove that the new problem is hard.")} />
         </div>
       )}
     </div>
   );
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa un problema para ver su reducción desde el padre. Abajo puedes proponer un problema nuevo: elige el origen y marca lo que has demostrado."
+      hint={tr("Pulsa un problema para ver su reducción desde el padre. Abajo puedes proponer un problema nuevo: elige el origen y marca lo que has demostrado.", "Select a problem to see its reduction from its parent. Below, propose a new problem: choose the source and mark what you have proved.")}
       controls={
         <>
           <label style={{ display: 'grid', gap: '0.2rem', alignSelf: 'start', alignContent: 'start', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-            Nombre de tu problema
+            {tr('Nombre de tu problema', 'Name your problem')}
             <input
               type="text"
               value={name}
@@ -278,25 +287,25 @@ export default function ReductionTree() {
             />
           </label>
           <Select<string>
-            label="Reduces desde (origen)"
+            label={tr("Reduces desde (origen)", "Reduce from (source)")}
             value={origin}
             onChange={setOrigin}
             options={[
               ...all.filter((n) => !n.inP).map((n) => ({ value: n.id, label: n.label })),
-              ...P_PROBLEMS.map((p) => ({ value: p.id, label: `${p.label} (en P)` })),
+              ...P_PROBLEMS.map((p) => ({ value: p.id, label: `${pLabel(p.id, p.label)} (${tr('en P', 'in P')})` })),
             ]}
           />
           <div style={{ display: 'grid', gap: '0.1rem' }}>
-            {CHECKS.map((c, k) => (
+            {checksText.map((c, k) => (
               <Toggle key={k} label={c.replace(/\$/g, '')} checked={checks[k]} onChange={(v) => setChecks(checks.map((x, q) => (q === k ? v : x)))} color={VIZ(3)} />
             ))}
           </div>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={addNode} disabled={added.length >= 4}>
-              Añadir al árbol
+              {tr('Añadir al árbol', 'Add to the tree')}
             </Button>
             <Button onClick={removeLast} disabled={!added.length}>
-              Quitar el último
+              {tr('Quitar el último', 'Remove last')}
             </Button>
           </div>
           <Callout tone={vTone}>
@@ -306,11 +315,11 @@ export default function ReductionTree() {
       }
       readouts={
         <>
-          <Readout label="Seleccionado" value={node.name} />
-          <Readout label="Pasos desde SAT" value={node.inP || chain[0] !== 'sat' ? 'no hay cadena' : `${chain.length - 1}`} emphasis />
-          <Readout label="Cadena" value={chain.map((id) => byId.get(id)!.label).join(' → ')} />
-          <Readout label="Estado" value={node.inP ? 'en P' : proved(node.id) ? 'NP-completo' : 'sin probar'} color={proved(node.id) ? VIZ(3) : VIZ(4)} />
-          <Readout label="Problemas en el árbol" value={`${NODES.length} + ${added.length} tuyos`} />
+          <Readout label={tr("Seleccionado", "Selected")} value={node.name} />
+          <Readout label={tr("Pasos desde SAT", "Steps from SAT")} value={node.inP || chain[0] !== 'sat' ? tr("no hay cadena", "no chain") : `${chain.length - 1}`} emphasis />
+          <Readout label={tr("Cadena", "Chain")} value={chain.map((id) => byId.get(id)!.label).join(' → ')} />
+          <Readout label={tr("Estado", "Status")} value={node.inP ? tr('en P', 'in P') : proved(node.id) ? tr("NP-completo", "NP-complete") : tr("sin probar", "unproven")} color={proved(node.id) ? VIZ(3) : VIZ(4)} />
+          <Readout label={tr("Problemas en el árbol", "Problems in the tree")} value={`${NODES.length} + ${added.length} ${tr('tuyos', 'of yours')}`} />
         </>
       }
     >
@@ -323,11 +332,11 @@ export default function ReductionTree() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'problema de Karp (1972)', color: VIZ(1), kind: 'dot' },
-            { label: 'añadido en la lección (cuadrado)', color: VIZ(7), kind: 'dot' },
-            { label: 'reducción desarrollada en la lección (relleno)', color: VIZ(1), kind: 'area' },
-            { label: 'cadena hasta el seleccionado', color: VIZ(1), kind: 'line' },
-            { label: 'tuyo sin probar', color: VIZ(4), kind: 'dash' },
+            { label: tr("problema de Karp (1972)", "Karp problem (1972)"), color: VIZ(1), kind: 'dot' },
+            { label: tr("añadido en la lección (cuadrado)", "added in the lesson (square)"), color: VIZ(7), kind: 'dot' },
+            { label: tr("reducción desarrollada en la lección (relleno)", "reduction developed in the lesson (filled)"), color: VIZ(1), kind: 'area' },
+            { label: tr("cadena hasta el seleccionado", "chain to selected problem"), color: VIZ(1), kind: 'line' },
+            { label: tr("tuyo sin probar", "your unproven problem"), color: VIZ(4), kind: 'dash' },
           ]}
         />
       </div>

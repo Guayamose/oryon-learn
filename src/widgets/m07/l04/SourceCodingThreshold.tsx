@@ -15,7 +15,8 @@ const P0 = 0.1;
 const FLOOR = 1e-9;
 const NR = 200;
 
-export default function SourceCodingThreshold() {
+export default function SourceCodingThreshold({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState(P0);
   const [R, setR] = useState(0.55);
   const [nSel, setNSel] = useState<string>('100');
@@ -55,29 +56,29 @@ export default function SourceCodingThreshold() {
   };
 
   const note = (() => {
-    if (R < H - 0.005) return { tone: 'warn' as const, text: `Con $R < H$ el código no tiene sitio para tantas secuencias probables: el error ${n >= 100 ? 'ya es casi 1' : 'sube hacia 1 al crecer $n$'} y ningún diseño lo evita (recíproco fuerte).` };
-    if (R <= H + 0.005) return { tone: 'info' as const, text: 'Justo en $R = H$ estás en el centro de la transición, donde el error no tiende ni a 0 ni a 1: depende del segundo orden, $\\sqrt{V/n}$.' };
-    return { tone: 'good' as const, text: `Con $R > H$ el error decae al crecer $n$: pasa de ${probText(curves[0][Math.round(R * NR)])} con $n = 10$ a ${probText(curves[NS.length - 1][Math.round(R * NR)])} con $n = 1000$.` };
+    if (R < H - 0.005) return { tone: 'warn' as const, text: en ? `With $R < H$ the code has too little room for the likely sequences: error ${n >= 100 ? 'is already almost 1' : 'approaches 1 as $n$ grows'} and no design avoids this (strong converse).` : `Con $R < H$ el código no tiene sitio para tantas secuencias probables: el error ${n >= 100 ? 'ya es casi 1' : 'sube hacia 1 al crecer $n$'} y ningún diseño lo evita (recíproco fuerte).` };
+    if (R <= H + 0.005) return { tone: 'info' as const, text: en ? 'At $R = H$ you are at the center of the transition, where error tends neither to 0 nor to 1: it depends on the second-order term, $\\sqrt{V/n}$.' : 'Justo en $R = H$ estás en el centro de la transición, donde el error no tiende ni a 0 ni a 1: depende del segundo orden, $\\sqrt{V/n}$.' };
+    return { tone: 'good' as const, text: en ? `With $R > H$, error decreases as $n$ grows: from ${probText(curves[0][Math.round(R * NR)])} at $n = 10$ to ${probText(curves[NS.length - 1][Math.round(R * NR)])} at $n = 1000$.` : `Con $R > H$ el error decae al crecer $n$: pasa de ${probText(curves[0][Math.round(R * NR)])} con $n = 10$ a ${probText(curves[NS.length - 1][Math.round(R * NR)])} con $n = 1000$.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra $R$ de un lado a otro de $H$ y cambia $n$. Después pasa a escala logarítmica para ver cuánto cae el error a la derecha."
+      hint={en ? 'Move $R$ across $H$ and change $n$. Then switch to logarithmic scale to see how error falls on the right.' : 'Arrastra $R$ de un lado a otro de $H$ y cambia $n$. Después pasa a escala logarítmica para ver cuánto cae el error a la derecha.'}
       controls={
         <>
-          <Slider label="Sesgo $p = \Pr(1)$" value={p} min={0.05} max={0.5} step={0.01} onChange={setP} color="var(--viz-1)" />
-          <Slider label="Tasa $R$ (bits por símbolo)" value={R} min={0} max={1} step={0.005} onChange={setR} color="var(--viz-5)" />
-          <Segmented label="Longitud de bloque $n$" value={nSel} onChange={setNSel} options={NS.map((v) => ({ value: String(v), label: String(v) }))} />
-          <Segmented label="Eje del error" value={logY} onChange={setLogY} options={[{ value: 'lin', label: 'lineal' }, { value: 'log', label: 'logarítmico' }]} />
+          <Slider label={en ? 'Bias $p = \\Pr(1)$' : 'Sesgo $p = \\Pr(1)$'} value={p} min={0.05} max={0.5} step={0.01} onChange={setP} color="var(--viz-1)" />
+          <Slider label={en ? 'Rate $R$ (bits per symbol)' : 'Tasa $R$ (bits por símbolo)'} value={R} min={0} max={1} step={0.005} onChange={setR} color="var(--viz-5)" />
+          <Segmented label={en ? 'Block length $n$' : 'Longitud de bloque $n$'} value={nSel} onChange={setNSel} options={NS.map((v) => ({ value: String(v), label: String(v) }))} />
+          <Segmented label={en ? 'Error axis' : 'Eje del error'} value={logY} onChange={setLogY} options={[{ value: 'lin', label: en ? 'linear' : 'lineal' }, { value: 'log', label: en ? 'logarithmic' : 'logarítmico' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Entropía $h_2(p)$" value={`${num(H, 3)} bits`} color="var(--ink-2)" />
-          <Readout label="Bits por bloque $nR$" value={`${num(n * R, 1)} de ${n}`} />
-          <Readout label="Error del mejor código" value={probText(peExact)} emphasis color="var(--viz-5)" />
-          <Readout label="Error indexando $A_\varepsilon$, $\varepsilon = R - H$" value={typ ? probText(peTyp) : 'no aplica'} />
+          <Readout label={en ? 'Entropy $h_2(p)$' : 'Entropía $h_2(p)$'} value={`${num(H, 3)} bits`} color="var(--ink-2)" />
+          <Readout label={en ? 'Bits per block $nR$' : 'Bits por bloque $nR$'} value={`${num(n * R, 1)} ${en ? 'of' : 'de'} ${n}`} />
+          <Readout label={en ? 'Best code error' : 'Error del mejor código'} value={probText(peExact)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? 'Error indexing $A_\\varepsilon$, $\\varepsilon = R - H$' : 'Error indexando $A_\\varepsilon$, $\\varepsilon = R - H$'} value={typ ? probText(peTyp) : (en ? 'not applicable' : 'no aplica')} />
           <Readout label="$R - H$" value={`${num(R - H, 3)} bits`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
@@ -87,9 +88,9 @@ export default function SourceCodingThreshold() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="Probabilidad de error del mejor código de bloque con $2^{nR}$ palabras" />
+          <RichText text={en ? 'Error probability of the best block code with $2^{nR}$ codewords' : 'Probabilidad de error del mejor código de bloque con $2^{nR}$ palabras'} />
         </div>
-        <svg width={w} height={Hh} role="img" aria-label="Probabilidad de error del mejor código frente a la tasa, para varias longitudes de bloque" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hh} role="img" aria-label={en ? 'Best code error probability versus rate for several block lengths' : 'Probabilidad de error del mejor código frente a la tasa, para varias longitudes de bloque'} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={m.l} y={m.t} width={Math.max(0, px(X(Math.min(1, H)) - m.l))} height={Hh - m.t - m.b} fill="var(--viz-8)" opacity={0.07} />
           <rect x={X(Math.min(1, H))} y={m.t} width={Math.max(0, px(w - m.r - X(Math.min(1, H))))} height={Hh - m.t - m.b} fill="var(--viz-3)" opacity={0.07} />
           {yTicks.map((v) => (
@@ -106,7 +107,7 @@ export default function SourceCodingThreshold() {
             </text>
           ))}
           <text x={w - m.r} y={Hh - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            tasa R (bits por símbolo)
+            {en ? 'rate R (bits per symbol)' : 'tasa R (bits por símbolo)'}
           </text>
           {/* abajo a la izquierda: zona vacía (las curvas están cerca de 1 a la izquierda de H) */}
           <text x={m.l + 6} y={Hh - m.b - 8} style={{ ...txt, fill: 'var(--viz-8)', fontWeight: 600, ...halo }}>
@@ -141,9 +142,9 @@ export default function SourceCodingThreshold() {
         </svg>
         <Legend
           items={[
-            { label: 'mejor código con bloque $n$ elegido', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'otras longitudes (más intensa = más larga)', color: 'color-mix(in srgb, var(--viz-1) 50%, transparent)', kind: 'line' },
-            { label: 'punto $(R, P_e)$', color: 'var(--viz-5)', kind: 'dot' },
+            { label: en ? 'best code for selected block $n$' : 'mejor código con bloque $n$ elegido', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'other lengths (darker = longer)' : 'otras longitudes (más intensa = más larga)', color: 'color-mix(in srgb, var(--viz-1) 50%, transparent)', kind: 'line' },
+            { label: en ? 'point $(R, P_e)$' : 'punto $(R, P_e)$', color: 'var(--viz-5)', kind: 'dot' },
           ]}
         />
       </div>

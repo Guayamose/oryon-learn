@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Button, Readout, Legend, RichText, Callout, Player, useStepper } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, num, sig, panelTitle, scaleOf, linearTicks, linePath, meanSd, simulateDoob, DOOB_N, DOOB_P, p2, type DoobKey } from './lib';
@@ -29,7 +31,8 @@ const NOTES: Record<DoobKey, string> = {
   mean: 'Para la media, cada $X_k$ desplaza $Z_k$ en $(X_k - 1/2)/n$: el rango condicional mide exactamente $c_k = 1/n$ en todos los pasos, y Azuma es Hoeffding.',
 };
 
-export default function DoobMartingaleReveal() {
+export default function DoobMartingaleReveal({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<DoobKey>('bins');
   const [seed, setSeed] = useState(1);
@@ -100,7 +103,7 @@ export default function DoobMartingaleReveal() {
       for (let j = 0; j < k; j++) counts[xp[j]]++;
       const last = k >= 1 ? xp[k - 1] : -1;
       return (
-        <svg viewBox={`0 0 ${wA} ${hS}`} width={wA} height={hS} role="img" aria-label="Cajas de la trayectoria destacada con las bolas reveladas" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${wA} ${hS}`} width={wA} height={hS} role="img" aria-label={en ? "Boxes of the highlighted path with revealed balls" : "Cajas de la trayectoria destacada con las bolas reveladas"} style={{ display: 'block', maxWidth: '100%' }}>
           {counts.map((cnt, j) => {
             const x = p2(mS.l + j * cw);
             const r = Math.max(1.6, Math.min(3.6, cw * 0.22));
@@ -114,7 +117,7 @@ export default function DoobMartingaleReveal() {
             );
           })}
           <SvgText x={mS.l} y={hS - 3} size={10.5}>
-            {`${k} de ${N} bolas reveladas · cajas vacías: ${counts.filter((v) => v === 0).length}`}
+            {`${k} ${en ? "of" : "de"} ${N} ${en ? "balls revealed · empty boxes" : "bolas reveladas · cajas vacías"}: ${counts.filter((v) => v === 0).length}`}
           </SvgText>
         </svg>
       );
@@ -124,7 +127,7 @@ export default function DoobMartingaleReveal() {
     for (let j = 0; j < k; j++) agg = key === 'max' ? Math.max(agg, xp[j]) : agg + xp[j];
     const marker = key === 'max' ? agg : k ? agg / k : NaN;
     return (
-      <svg viewBox={`0 0 ${wA} ${hS}`} width={wA} height={hS} role="img" aria-label="Valores revelados de la trayectoria destacada en el intervalo de 0 a 1" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg viewBox={`0 0 ${wA} ${hS}`} width={wA} height={hS} role="img" aria-label={en ? "Revealed values of the highlighted path on the interval from 0 to 1" : "Valores revelados de la trayectoria destacada en el intervalo de 0 a 1"} style={{ display: 'block', maxWidth: '100%' }}>
         <line x1={s(0)} x2={s(1)} y1={28} y2={28} stroke="var(--viz-axis)" strokeWidth={1.25} />
         {[0, 0.25, 0.5, 0.75, 1].map((t) => (
           <g key={t}>
@@ -139,7 +142,7 @@ export default function DoobMartingaleReveal() {
         ))}
         {k > 0 && <line x1={s(marker)} x2={s(marker)} y1={10} y2={36} stroke="var(--viz-2)" strokeWidth={2.2} />}
         <SvgText x={mS.l} y={hS - 3} size={10.5}>
-          {k === 0 ? 'Aún no se ha revelado nada' : `${k} de ${N} valores revelados · ${key === 'max' ? 'máximo' : 'media'} hasta ahora: ${num(marker, 3)}`}
+          {k === 0 ? (en ? "Nothing has been revealed yet" : 'Aún no se ha revelado nada') : `${k} ${en ? "of" : "de"} ${N} ${en ? "values revealed" : "valores revelados"} · ${key === 'max' ? (en ? 'maximum' : 'máximo') : (en ? 'mean' : 'media')} ${en ? "so far" : "hasta ahora"}: ${num(marker, 3)}`}
         </SvgText>
       </svg>
     );
@@ -154,43 +157,49 @@ export default function DoobMartingaleReveal() {
 
   const hlPath = sim.z[hl];
 
+  const notesEn: Record<DoobKey, string> = {
+    bins: 'Each ball enters an occupied or empty box: $Z_k$ has only two possible values, separated by $(1 - 1/n)^{n-k} \\le 1$. Initially the range is narrow because many balls remain to dilute each effect.',
+    max: 'The conditional range is $[\\E\\max(M_{k-1}, Y), 1]$: huge when the current maximum is low, almost zero once a high value appears. Azuma only sees $c_k = 1$ and its band exceeds the scale.',
+    mean: 'For the mean, each $X_k$ shifts $Z_k$ by $(X_k - 1/2)/n$: the conditional range has length exactly $c_k = 1/n$ at every step, and Azuma becomes Hoeffding.',
+  };
+
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa reproducir y mira cómo el abanico se abre paso a paso; el segmento naranja es lo único que Azuma sabe de cada paso. Cambia al máximo: los pasos posibles son grandes, los reales casi nulos."
+      hint={en ? "Press play and watch the fan open step by step; the orange segment is all Azuma knows about each step. Switch to the maximum: possible steps are large, actual steps almost zero." : "Pulsa reproducir y mira cómo el abanico se abre paso a paso; el segmento naranja es lo único que Azuma sabe de cada paso. Cambia al máximo: los pasos posibles son grandes, los reales casi nulos."}
       controls={
         <>
-          <Segmented label="Función f" value={key} options={MODES} onChange={setKey} />
-          <Player stepper={stepper} label={(s) => `k = ${s}`} />
-          <Button onClick={() => setHl((h) => (h + 1) % DOOB_P)}>Destacar otra trayectoria</Button>
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras {DOOB_P} trayectorias</Button>
+          <Segmented label={en ? "Function f" : "Función f"} value={key} options={en ? MODES.map((o) => ({ ...o, label: ({ bins: "Empty boxes", max: "Maximum", mean: "Mean" } as Record<DoobKey, string>)[o.value] })) : MODES} onChange={setKey} />
+          <Player locale={localeOverride} stepper={stepper} label={(s) => `k = ${s}`} />
+          <Button onClick={() => setHl((h) => (h + 1) % DOOB_P)}>{en ? "Highlight another path" : "Destacar otra trayectoria"}</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New" : "Otras"} {DOOB_P} {en ? "paths" : "trayectorias"}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="$\E f = Z_0$" value={sig(ef, 4)} />
-          <Readout label="$Z_k$ de la trayectoria destacada" value={sig(hlPath[k], 4)} color="var(--viz-5)" emphasis />
-          <Readout label="Dispersión real de $Z_k$ (100 trayectorias)" value={sig(sdK)} color="var(--viz-1)" />
-          <Readout label="Escala de Azuma $\tfrac12\sqrt{\sum_{j \le k} c_j^2}$" value={sig(Math.sqrt(k) * c / 2)} color="var(--viz-2)" />
-          <Readout label="Mayor rango condicional $B_k - A_k$ en el paso $k$" value={k ? `${sig(maxRange)} ≤ cₖ = ${sig(c)}` : '…'} />
-          <Readout label="Mayor salto real $\abs{D_k}$ en el paso $k$" value={k ? sig(maxJump) : '…'} />
+          <Readout label={en ? "$Z_k$ of the highlighted path" : "$Z_k$ de la trayectoria destacada"} value={sig(hlPath[k], 4)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Actual spread of $Z_k$ (100 paths)" : "Dispersión real de $Z_k$ (100 trayectorias)"} value={sig(sdK)} color="var(--viz-1)" />
+          <Readout label={en ? "Azuma scale $\\tfrac12\\sqrt{\\sum_{j \\le k} c_j^2}$" : "Escala de Azuma $\\tfrac12\\sqrt{\\sum_{j \\le k} c_j^2}$"} value={sig(Math.sqrt(k) * c / 2)} color="var(--viz-2)" />
+          <Readout label={en ? "Largest conditional range $B_k - A_k$ at step $k$" : "Mayor rango condicional $B_k - A_k$ en el paso $k$"} value={k ? `${sig(maxRange)} ≤ cₖ = ${sig(c)}` : '…'} />
+          <Readout label={en ? "Largest actual jump $\\abs{D_k}$ at step $k$" : "Mayor salto real $\\abs{D_k}$ en el paso $k$"} value={k ? sig(maxJump) : '…'} />
           <Callout tone="info">
-            <RichText text={NOTES[key]} />
+            <RichText text={en ? notesEn[key] : NOTES[key]} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={key === 'bins' ? `Lo revelado: ${N} bolas en ${N} cajas (trayectoria destacada)` : `Lo revelado: $X_1, \\dots, X_k$ uniformes en $[0, 1]$ (trayectoria destacada)`} />
+          <RichText text={key === 'bins' ? `${en ? "Revealed" : "Lo revelado"}: ${N} ${en ? "balls in" : "bolas en"} ${N} ${en ? "boxes (highlighted path)" : "cajas (trayectoria destacada)"}` : `${en ? "Revealed" : "Lo revelado"}: $X_1, \\dots, X_k$ ${en ? "uniform on" : "uniformes en"} $[0, 1]$ ${en ? "(highlighted path)" : "(trayectoria destacada)"}`} />
         </div>
         <div ref={refA} style={{ minWidth: 0 }}>
           {strip()}
           <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-            <RichText text="La martingala de Doob $Z_k = \E[f \mid X_1, \dots, X_k]$, de $\E f$ a $f$" />
+            <RichText text={en ? "Doob martingale $Z_k = \\E[f \\mid X_1, \\dots, X_k]$, from $\\E f$ to $f$" : "La martingala de Doob $Z_k = \\E[f \\mid X_1, \\dots, X_k]$, de $\\E f$ a $f$"} />
           </div>
-          <Frame width={wA} height={hA} m={mA} sx={sx} sy={sy} xTicks={linearTicks(0, N, narrow ? 3 : 6)} yTicks={linearTicks(yLo, yHi, 5)} xLabel="variables reveladas k" ariaLabel="Trayectorias de la martingala de Doob con la banda de Azuma">
+          <Frame width={wA} height={hA} m={mA} sx={sx} sy={sy} xTicks={linearTicks(0, N, narrow ? 3 : 6)} yTicks={linearTicks(yLo, yHi, 5)} xLabel={en ? "revealed variables k" : "variables reveladas k"} ariaLabel={en ? "Doob martingale paths with Azuma band" : "Trayectorias de la martingala de Doob con la banda de Azuma"}>
             <rect x={sx(N + 0.5)} y={mA.t} width={p2(sx(N + xHistW) - sx(N + 0.5))} height={hA - mA.t - mA.b} fill="var(--viz-surface)" />
             <line x1={sx(0)} x2={sx(N)} y1={sy(ef)} y2={sy(ef)} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="3 3" />
             {fitsAzuma && <path d={linePath(allK, allK.map((j) => ef + azuma(j)), sx, sy)} fill="none" stroke="var(--viz-2)" strokeWidth={1.8} strokeDasharray="6 4" />}
@@ -217,7 +226,7 @@ export default function DoobMartingaleReveal() {
             })}
             {!fitsAzuma && (
               <SvgText x={sx(N / 2)} y={hA - mA.b - 10} anchor="middle" color="var(--viz-2)">
-                {`banda de Azuma: ±${sig(azN)} en k = ${N}, fuera de escala`}
+                {`${en ? "Azuma band" : "banda de Azuma"}: ±${sig(azN)} ${en ? "at" : "en"} k = ${N}, ${en ? "off scale" : "fuera de escala"}`}
               </SvgText>
             )}
           </Frame>
@@ -225,11 +234,11 @@ export default function DoobMartingaleReveal() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'trayectorias de $Z_k$', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'trayectoria destacada', color: 'var(--viz-5)', kind: 'line' },
-              { label: 'rango condicional de $Z_k$: $Z_{k-1} + [A_k, B_k]$, longitud $\\le c_k$', color: 'var(--viz-2)', kind: 'line' },
-              { label: 'banda del 95 % de Azuma', color: 'var(--viz-2)', kind: 'dash' },
-              { label: 'histograma de $Z_k$ (a la derecha)', color: 'var(--viz-1)', kind: 'area' },
+              { label: (en ? "paths of $Z_k$" : 'trayectorias de $Z_k$'), color: 'var(--viz-1)', kind: 'line' },
+              { label: (en ? "highlighted path" : 'trayectoria destacada'), color: 'var(--viz-5)', kind: 'line' },
+              { label: (en ? "conditional range of $Z_k$: $Z_{k-1} + [A_k, B_k]$, length $\\le c_k$" : 'rango condicional de $Z_k$: $Z_{k-1} + [A_k, B_k]$, longitud $\\le c_k$'), color: 'var(--viz-2)', kind: 'line' },
+              { label: (en ? "Azuma 95% band" : 'banda del 95 % de Azuma'), color: 'var(--viz-2)', kind: 'dash' },
+              { label: (en ? "histogram of $Z_k$ (right)" : 'histograma de $Z_k$ (a la derecha)'), color: 'var(--viz-1)', kind: 'area' },
             ]}
           />
         </div>

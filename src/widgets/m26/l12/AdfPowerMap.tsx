@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Readout, Widget, num, pct, r2, rng } from '@/widgets/kit';
 
@@ -88,11 +90,13 @@ function wilson(successes: number, total: number): [number, number] {
   return [Math.max(0, center - half), Math.min(1, center + half)];
 }
 
-function MapPanel({ test, cells, selected, onSelect }: { test: Test; cells: Cell[]; selected: { n: number; phi: number; test: Test }; onSelect: (n: number, phi: number, test: Test) => void }) {
-  const title = test === 'df' ? 'Dickey-Fuller: rechazar raíz unitaria' : 'KPSS: rechazar estacionariedad de nivel';
+function MapPanel({ test, cells, selected, onSelect, locale = 'es' }: { test: Test; cells: Cell[]; selected: { n: number; phi: number; test: Test }; onSelect: (n: number, phi: number, test: Test) => void; locale?: Locale }) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
+  const title = test === 'df' ? tr("Dickey-Fuller: rechazar raíz unitaria") : tr("KPSS: rechazar estacionariedad de nivel");
   return <section style={{ minWidth: 0 }} aria-label={title}>
     <p style={{ color: 'var(--ink)', fontWeight: 600, fontSize: 'var(--text-sm)', margin: '0.3rem 0' }}>{title}</p>
-    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center', marginBottom: '0.25rem' }}>Número de observaciones n</div>
+    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center', marginBottom: '0.25rem' }}>{""}{tr("Número de observaciones n")}{""}</div>
     <div style={{ display: 'grid', gridTemplateColumns: '2.8rem repeat(4, minmax(0, 1fr))', gap: '3px', alignItems: 'stretch' }}>
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>φ</div>
       {SIZES.map((n) => <div key={n} style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>{n}</div>)}
@@ -113,35 +117,34 @@ function MapPanel({ test, cells, selected, onSelect }: { test: Test; cells: Cell
 }
 
 /** Compara rechazo DF y KPSS con simulación, calibración separada e incertidumbre. */
-export default function AdfPowerMap() {
+export default function AdfPowerMap({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [seed, setSeed] = useState(INITIAL_SEED);
   const [selected, setSelected] = useState<{ n: number; phi: number; test: Test }>({ n: 100, phi: 0.95, test: 'df' });
   const cells = useMemo(() => calculate(seed), [seed]);
   const cell = cells.find((item) => item.n === selected.n && item.phi === selected.phi)!;
   const count = cell[selected.test];
   const interval = wilson(count, REPLICATES);
-  return <Widget layout="bottom" hint="Elige una celda para comparar ambos contrastes y la incertidumbre de la tasa." onReset={() => { setSeed(INITIAL_SEED); setSelected({ n: 100, phi: 0.95, test: 'df' }); }} controls={<>
-    <Button onClick={() => setSeed((value) => value + 1)}>Repetir simulación</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Elige una celda para comparar ambos contrastes y la incertidumbre de la tasa.")} onReset={() => { setSeed(INITIAL_SEED); setSelected({ n: 100, phi: 0.95, test: 'df' }); }} controls={<>
+    <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Repetir simulación")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Celda elegida" value={`${selected.test === 'df' ? 'DF' : 'KPSS'} · φ ${num(cell.phi, 2)} · n ${cell.n}`} />
-    <Readout label="Rechazos / réplicas" value={`${count} / ${REPLICATES}`} />
-    <Readout label="Intervalo Wilson 95 %" value={`${pct(interval[0], 1)} a ${pct(interval[1], 1)}`} />
-    <Readout label="Crítico DF calibrado" value={num(cell.critical, 3)} />
-    <Readout label="Retardos Bartlett KPSS" value={String(cell.bandwidth)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Celda elegida")} value={`${selected.test === 'df' ? 'DF' : 'KPSS'} · φ ${num(cell.phi, 2)} · n ${cell.n}`} />
+    <Readout label={tr("Rechazos / réplicas")} value={`${count} / ${REPLICATES}`} />
+    <Readout label={tr("Intervalo Wilson 95 %")} value={`${pct(interval[0], 1)}${en ? " to " : " a "}${pct(interval[1], 1)}`} />
+    <Readout label={tr("Crítico DF calibrado")} value={num(cell.critical, 3)} />
+    <Readout label={tr("Retardos Bartlett KPSS")} value={String(cell.bandwidth)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 310px), 1fr))', gap: '1rem' }}>
-      <MapPanel test="df" cells={cells} selected={selected} onSelect={(n, phi, test) => setSelected({ n, phi, test })} />
-      <MapPanel test="kpss" cells={cells} selected={selected} onSelect={(n, phi, test) => setSelected({ n, phi, test })} />
+      <MapPanel locale={locale} test="df" cells={cells} selected={selected} onSelect={(n, phi, test) => setSelected({ n, phi, test })} />
+      <MapPanel locale={locale} test="kpss" cells={cells} selected={selected} onSelect={(n, phi, test) => setSelected({ n, phi, test })} />
     </div>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.7rem 0.4rem' }}>
-      Cada celda muestra la proporción de {REPLICATES} rechazos en trayectorias Xₜ = φXₜ₋₁ + εₜ, X₀ = 0, con εₜ normales independientes de varianza 1. En φ = 1 el nulo de raíz unitaria de DF es verdadero; con φ &lt; 1 el modelo tiene solución estacionaria, aunque estas trayectorias empiezan en cero y no en su distribución estacionaria.
-    </p>
+      {"\n      "}{tr("Cada celda muestra la proporción de")}{" "}{REPLICATES} {" "}{tr("rechazos en trayectorias Xₜ = φXₜ₋₁ + εₜ, X₀ = 0, con εₜ normales independientes de varianza 1. En φ = 1 el nulo de raíz unitaria de DF es verdadero; con φ < 1 el modelo tiene solución estacionaria, aunque estas trayectorias empiezan en cero y no en su distribución estacionaria.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      DF usa constante y cero retardos de diferencias: es un caso concreto de ADF. Para cada n el umbral inferior se calcula con {CALIBRATION} paseos independientes de la evaluación, usando el orden 60. KPSS elimina una media, estima la varianza de largo plazo con Bartlett y q = ⌊∛n⌋ retardos, y rechaza por encima del crítico asintótico 0.463 al 5 % de <a href="https://github.com/statsmodels/statsmodels/blob/main/statsmodels/tsa/stattools/_stattools.py#L3220-L3224" target="_blank" rel="noreferrer">statsmodels</a>. Sus tamaños finitos pueden diferir de 5 %, especialmente cerca de la unidad.
-    </p>
+      {"\n      "}{tr("DF usa constante y cero retardos de diferencias: es un caso concreto de ADF. Para cada n el umbral inferior se calcula con")}{" "}{CALIBRATION} {" "}{tr("paseos independientes de la evaluación, usando el orden 60. KPSS elimina una media, estima la varianza de largo plazo con Bartlett y q = ⌊∛n⌋ retardos, y rechaza por encima del crítico asintótico 0.463 al 5 % de")}{" "}<a href="https://github.com/statsmodels/statsmodels/blob/main/statsmodels/tsa/stattools/_stattools.py#L3220-L3224" target="_blank" rel="noreferrer">statsmodels</a>{""}{tr(". Sus tamaños finitos pueden diferir de 5 %, especialmente cerca de la unidad.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      El intervalo Wilson describe la incertidumbre de las réplicas de la celda; para DF está condicionado al umbral simulado y no incluye la incertidumbre de calibrarlo. Los mapas son tasas de rechazo, no probabilidades de que una hipótesis sea verdadera ni una garantía para otras tendencias, retardos, condiciones iniciales o innovaciones.
-    </p>
+      {"\n      "}{tr("El intervalo Wilson describe la incertidumbre de las réplicas de la celda; para DF está condicionado al umbral simulado y no incluye la incertidumbre de calibrarlo. Los mapas son tasas de rechazo, no probabilidades de que una hipótesis sea verdadera ni una garantía para otras tendencias, retardos, condiciones iniciales o innovaciones.")}{"\n    "}</p>
   </Widget>;
 }

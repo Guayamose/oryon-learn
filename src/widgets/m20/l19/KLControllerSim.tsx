@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Legend, Plot, Slider, Widget, num, usePlot } from '@/widgets/kit';
 import { controller } from './rolloutMath';
@@ -13,21 +15,23 @@ function Lines({ adaptive, fixed, metric, target }: { adaptive: Row[]; fixed: Ro
   </>;
 }
 
-export default function KLControllerSim() {
+export default function KLControllerSim({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [target, setTarget] = useState(.4), [horizon, setHorizon] = useState(200);
   const adaptive = useMemo(() => controller(target, horizon, true), [target, horizon]);
   const fixed = useMemo(() => controller(target, horizon, false), [target, horizon]);
   const klMax = Math.max(1, target * 1.1, ...adaptive.map(x => x.kl), ...fixed.map(x => x.kl));
   const betaMax = Math.max(1.2, ...adaptive.map(x => x.beta), ...fixed.map(x => x.beta)) * 1.05;
-  return <Widget layout="bottom" hint="Cambia el objetivo y el horizonte para comparar β fijo y adaptativo." onReset={() => { setTarget(.4); setHorizon(200); }}
-    controls={<><Slider label="KL objetivo" value={target} min={.1} max={.9} step={.05} onChange={setTarget} />
-      <Slider label="Horizonte" value={horizon} min={10} max={1000} step={10} onChange={setHorizon} /></>}
-    readouts={<><div><span>KL final adaptativa</span><br/><strong>{num(adaptive[80].kl, 3)}</strong></div><div><span>β final adaptativo</span><br/><strong>{num(adaptive[80].beta, 3)}</strong></div>
-      <div><span>KL final con β fijo</span><br/><strong>{num(fixed[80].kl, 3)}</strong></div><div><span>Recompensa final adaptativa</span><br/><strong>{num(adaptive[80].reward, 3)}</strong></div><div><span>Recompensa final con β fijo</span><br/><strong>{num(fixed[80].reward, 3)}</strong></div></>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La línea discontinua es el objetivo. Las trayectorias proceden de una dinámica explícita de juguete, no de una ejecución PPO.</p>
-    <Plot x={[0, 80]} y={[0, klMax]} equal={false} height={220} margin={{left: 36, bottom: 24}} xLabel="actualización" yLabel="KL simulada" ariaLabel="KL simulada con coeficiente fijo y adaptativo"><Lines adaptive={adaptive} fixed={fixed} metric="kl" target={target} /></Plot>
-    <Plot x={[0, 80]} y={[0, betaMax]} equal={false} height={200} margin={{left: 36, bottom: 24}} xLabel="actualización" yLabel="β" ariaLabel="Evolución simulada de beta"><Lines adaptive={adaptive} fixed={fixed} metric="beta" target={target} /></Plot>
-    <Legend items={[{ label: 'control adaptativo', color: 'var(--viz-1)' }, { label: 'β fijo', color: 'var(--viz-2)' }]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>En cada actualización, error = clip(KL/objetivo − 1, −0,2, 0,2); β se multiplica por 1 + error·min(10/horizonte, 1). La dinámica de la política se aproxima explícitamente por KL siguiente = KL + 0,25·(1,2/(1 + β) − KL). La recompensa simulada se define como R = log(1 + KL), creciente con KL: es otra elección del modelo didáctico, no una medición ni una fórmula de PPO. Ambos experimentos empiezan con β = 1 y KL = 0,2; el fijo no actualiza β. La respuesta puede oscilar o no alcanzar el objetivo en 80 pasos: esta simulación no demuestra estabilidad de PPO.</p>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia el objetivo y el horizonte para comparar β fijo y adaptativo.")} onReset={() => { setTarget(.4); setHorizon(200); }}
+    controls={<><Slider label={tr("KL objetivo")} value={target} min={.1} max={.9} step={.05} onChange={setTarget} />
+      <Slider label={tr("Horizonte")} value={horizon} min={10} max={1000} step={10} onChange={setHorizon} /></>}
+    readouts={<><div><span>{""}{tr("KL final adaptativa")}{""}</span><br/><strong>{num(adaptive[80].kl, 3)}</strong></div><div><span>{""}{tr("β final adaptativo")}{""}</span><br/><strong>{num(adaptive[80].beta, 3)}</strong></div>
+      <div><span>{""}{tr("KL final con β fijo")}{""}</span><br/><strong>{num(fixed[80].kl, 3)}</strong></div><div><span>{""}{tr("Recompensa final adaptativa")}{""}</span><br/><strong>{num(adaptive[80].reward, 3)}</strong></div><div><span>{""}{tr("Recompensa final con β fijo")}{""}</span><br/><strong>{num(fixed[80].reward, 3)}</strong></div></>}>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La línea discontinua es el objetivo. Las trayectorias proceden de una dinámica explícita de juguete, no de una ejecución PPO.")}{""}</p>
+    <Plot x={[0, 80]} y={[0, klMax]} equal={false} height={220} margin={{left: 36, bottom: 24}} xLabel={tr("actualización")} yLabel={tr("KL simulada")} ariaLabel={tr("KL simulada con coeficiente fijo y adaptativo")}><Lines adaptive={adaptive} fixed={fixed} metric="kl" target={target} /></Plot>
+    <Plot x={[0, 80]} y={[0, betaMax]} equal={false} height={200} margin={{left: 36, bottom: 24}} xLabel={tr("actualización")} yLabel="β" ariaLabel={tr("Evolución simulada de beta")}><Lines adaptive={adaptive} fixed={fixed} metric="beta" target={target} /></Plot>
+    <Legend items={[{ label: tr("control adaptativo"), color: 'var(--viz-1)' }, { label: tr("β fijo"), color: 'var(--viz-2)' }]} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{""}{tr("En cada actualización, error = clip(KL/objetivo − 1, −0,2, 0,2); β se multiplica por 1 + error·min(10/horizonte, 1). La dinámica de la política se aproxima explícitamente por KL siguiente = KL + 0,25·(1,2/(1 + β) − KL). La recompensa simulada se define como R = log(1 + KL), creciente con KL: es otra elección del modelo didáctico, no una medición ni una fórmula de PPO. Ambos experimentos empiezan con β = 1 y KL = 0,2; el fijo no actualiza β. La respuesta puede oscilar o no alcanzar el objetivo en 80 pasos: esta simulación no demuestra estabilidad de PPO.")}{""}</p>
   </Widget>;
 }

@@ -56,7 +56,8 @@ function filter(temp: number, k: number, p: number) {
   return { shown, retained, mass, entropy, outside };
 }
 
-export default function SamplingExplorer() {
+export default function SamplingExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [temp, setTemp] = useState(INITIAL.temp);
   const [k, setK] = useState(INITIAL.k);
   const [p, setP] = useState(INITIAL.p);
@@ -66,25 +67,25 @@ export default function SamplingExplorer() {
   return (
     <Widget
       layout="bottom"
-      hint="Cambia temperatura, top-k y top-p. La barra fina es la probabilidad tras la temperatura; la gruesa, la final tras truncar y renormalizar."
+      hint={english ? 'Change temperature, top-k, and top-p. The thin bar is probability after temperature; the thick one is the final probability after truncation and renormalization.' : 'Cambia temperatura, top-k y top-p. La barra fina es la probabilidad tras la temperatura; la gruesa, la final tras truncar y renormalizar.'}
       onReset={() => { setTemp(INITIAL.temp); setK(INITIAL.k); setP(INITIAL.p); }}
       controls={<>
-        <Segmented label="Temperatura" value={temp} onChange={setTemp} options={temps.map((t) => ({ value: t, label: t }))} />
-        <Segmented label="Top-k" value={k} onChange={setK} options={topKs.map((t) => ({ value: t, label: t === '0' ? 'sin límite' : t }))} />
-        <Segmented label="Top-p" value={p} onChange={setP} options={topPs.map((t) => ({ value: t, label: t === '1' ? '1 (sin núcleo)' : t }))} />
+        <Segmented label={english ? 'Temperature' : 'Temperatura'} value={temp} onChange={setTemp} options={temps.map((t) => ({ value: t, label: t }))} />
+        <Segmented label="Top-k" value={k} onChange={setK} options={topKs.map((t) => ({ value: t, label: t === '0' ? english ? 'unlimited' : 'sin límite' : t }))} />
+        <Segmented label="Top-p" value={p} onChange={setP} options={topPs.map((t) => ({ value: t, label: t === '1' ? english ? '1 (no nucleus)' : '1 (sin núcleo)' : t }))} />
       </>}
       readouts={<>
-        <Readout label="Tokens retenidos" value={String(r.retained)} emphasis />
-        <Readout label="Masa retenida antes de renormalizar" value={pct(r.mass, 1)} />
-        <Readout label="Entropía final" value={`${r.entropy.toFixed(2)} bits`} />
-        <Readout label="Probabilidad final fuera de las 8 barras" value={pct(r.outside, 1)} />
+        <Readout label={english ? 'Tokens retained' : 'Tokens retenidos'} value={String(r.retained)} emphasis />
+        <Readout label={english ? 'Mass retained before renormalization' : 'Masa retenida antes de renormalizar'} value={pct(r.mass, 1)} />
+        <Readout label={english ? 'Final entropy' : 'Entropía final'} value={`${r.entropy.toFixed(2)} bits`} />
+        <Readout label={english ? 'Final probability outside the 8 bars' : 'Probabilidad final fuera de las 8 barras'} value={pct(r.outside, 1)} />
       </>}
     >
       <div style={{ color: 'var(--ink)', minWidth: 0 }}>
-        <p style={{ margin: '0 0 0.5rem' }}><strong>{data.model}</strong> · contexto <code>{data.prompt}</code> · {data.all_logits.length} logits</p>
+        <p style={{ margin: '0 0 0.5rem' }}><strong>{data.model}</strong> · {english ? 'context' : 'contexto'} <code>{data.prompt}</code> · {data.all_logits.length} logits</p>
         <Legend items={[
-          { label: 'Tras la temperatura', color: 'var(--viz-3)', kind: 'area' },
-          { label: 'Final: tras top-k, top-p y renormalizar', color: 'var(--viz-1)', kind: 'area' },
+          { label: english ? 'After temperature' : 'Tras la temperatura', color: 'var(--viz-3)', kind: 'area' },
+          { label: english ? 'Final: after top-k, top-p, and renormalization' : 'Final: tras top-k, top-p y renormalizar', color: 'var(--viz-1)', kind: 'area' },
         ]} />
         <div style={{ display: 'grid', gap: '0.35rem', marginTop: '0.5rem' }}>
           {r.shown.map((row) => (
@@ -94,16 +95,16 @@ export default function SamplingExplorer() {
                 <div style={{ height: '0.3rem', width: `${(100 * row.tempered / scale).toFixed(2)}%`, background: 'var(--viz-3)', borderRadius: '0.15rem' }} />
                 <div style={{ height: '0.65rem', width: `${(100 * row.final / scale).toFixed(2)}%`, background: 'var(--viz-1)', borderRadius: '0.15rem' }} />
               </div>
-              <span style={{ fontVariantNumeric: 'tabular-nums', textAlign: 'right', color: row.final === 0 ? 'var(--ink-3)' : 'var(--ink)' }}>{row.final === 0 ? 'fuera' : pct(row.final, 1)}</span>
+              <span style={{ fontVariantNumeric: 'tabular-nums', textAlign: 'right', color: row.final === 0 ? 'var(--ink-3)' : 'var(--ink)' }}>{row.final === 0 ? english ? 'excluded' : 'fuera' : pct(row.final, 1)}</span>
             </div>
           ))}
         </div>
         <p style={{ fontSize: '0.84rem', lineHeight: 1.5, color: 'var(--ink-2)', margin: '0.6rem 0' }}>
-          Los ocho tokens de mayor logit (· marca un espacio inicial). Su orden no cambia con la temperatura; lo que cambia es cuánta masa reciben y si sobreviven al filtro.
+          {english ? 'The eight highest-logit tokens (· marks a leading space). Temperature does not change their order; it changes how much mass they receive and whether they survive filtering.' : 'Los ocho tokens de mayor logit (· marca un espacio inicial). Su orden no cambia con la temperatura; lo que cambia es cuánta masa reciben y si sobreviven al filtro.'}
         </p>
-        <p style={{ margin: '0.4rem 0 0.25rem' }}><strong>Muestra registrada</strong> · semilla {data.seed}, hasta {data.max_new_tokens} tokens nuevos</p>
+        <p style={{ margin: '0.4rem 0 0.25rem' }}><strong>{english ? 'Recorded sample' : 'Muestra registrada'}</strong> · {english ? 'seed' : 'semilla'} {data.seed}, {english ? 'up to' : 'hasta'} {data.max_new_tokens} {english ? 'new tokens' : 'tokens nuevos'}</p>
         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', borderLeft: '3px solid var(--viz-1)', paddingLeft: '0.7rem', margin: 0 }}>
-          {sample ?? 'No hay muestra registrada para esta combinación.'}
+          {sample ?? (english ? 'No sample recorded for this combination.' : 'No hay muestra registrada para esta combinación.')}
         </p>
       </div>
     </Widget>

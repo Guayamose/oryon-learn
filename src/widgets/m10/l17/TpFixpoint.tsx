@@ -16,7 +16,8 @@ const NEW = VIZ(5);
 const OLD = VIZ(1);
 const DELTA = VIZ(2);
 
-export default function TpFixpoint() {
+export default function TpFixpoint({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [g, setG] = useState<keyof typeof GRAPHS>('ciclo');
   const [rule, setRule] = useState<Rule>('lineal');
   const [mode, setMode] = useState<Mode>('seminaive');
@@ -100,27 +101,28 @@ export default function TpFixpoint() {
   const slot = (width - 40) / nb;
   const bw = Math.min(18, slot / 2.6);
 
-  const label = (k: number) => (k === 0 ? 'path vacío' : `aplicación ${k} de ${iters.length}`);
+  const label = (k: number) => (k === 0 ? (en ? 'empty path' : 'path vacío') : (en ? `application ${k} of ${iters.length}` : `aplicación ${k} de ${iters.length}`));
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Avanza paso a paso. Compara cuántos joins hace cada modo y en qué aplicación aparece cada hecho path(X, Y)."
+      hint={en ? 'Advance step by step. Compare how many joins each mode performs and in which application each path(X, Y) fact appears.' : 'Avanza paso a paso. Compara cuántos joins hace cada modo y en qué aplicación aparece cada hecho path(X, Y).'}
       controls={
         <>
-          <Player stepper={stepper} label={label} />
+          <Player locale={locale} stepper={stepper} label={label} />
           <Segmented
-            label="Grafo"
+            label={en ? 'Graph' : 'Grafo'}
             value={g}
-            options={Object.entries(GRAPHS).map(([k, v]) => ({ value: k, label: v.label }))}
+            options={Object.entries(GRAPHS).map(([k, v]) => ({ value: k, label: en ? ({ cadena: 'Chain', ciclo: 'Cycle and tail', arbol: 'Tree' } as Record<string, string>)[k] : v.label }))}
             onChange={(v) => {
               setG(v);
               stepper.reset();
             }}
           />
           <Segmented
-            label="Regla recursiva"
+            label={en ? 'Recursive rule' : 'Regla recursiva'}
             value={rule}
             options={[
               { value: 'lineal', label: 'path(X,Y), edge(Y,Z)' },
@@ -132,10 +134,10 @@ export default function TpFixpoint() {
             }}
           />
           <Segmented
-            label="Evaluación"
+            label={en ? 'Evaluation' : 'Evaluación'}
             value={mode}
             options={[
-              { value: 'ingenua', label: 'Ingenua' },
+              { value: 'ingenua', label: en ? 'Naive' : 'Ingenua' },
               { value: 'seminaive', label: 'Seminaive' },
             ]}
             onChange={setMode}
@@ -144,13 +146,19 @@ export default function TpFixpoint() {
       }
       readouts={
         <>
-          <Readout label="Hechos path" value={String(total)} />
-          <Readout label="Nuevos en esta aplicación" value={cur ? String(fresh.length) : 'sin aplicar'} color={NEW} emphasis />
-          <Readout label="Joins de esta aplicación" value={cur ? String(cur.joins) : 'sin aplicar'} />
-          <Readout label="De ellos, repiten un hecho conocido" value={cur ? String(cur.redundant) : 'sin aplicar'} />
-          <Readout label="Joins acumulados: ingenua · seminaive" value={`${cumNaive} · ${cumSemi}`} />
+          <Readout label={en ? 'Path facts' : 'Hechos path'} value={String(total)} />
+          <Readout label={en ? 'New in this application' : 'Nuevos en esta aplicación'} value={cur ? String(fresh.length) : (en ? 'not applied' : 'sin aplicar')} color={NEW} emphasis />
+          <Readout label={en ? 'Joins in this application' : 'Joins de esta aplicación'} value={cur ? String(cur.joins) : (en ? 'not applied' : 'sin aplicar')} />
+          <Readout label={en ? 'Of these, repeats of known facts' : 'De ellos, repiten un hecho conocido'} value={cur ? String(cur.redundant) : (en ? 'not applied' : 'sin aplicar')} />
+          <Readout label={en ? 'Cumulative joins: naive · seminaive' : 'Joins acumulados: ingenua · seminaive'} value={`${cumNaive} · ${cumSemi}`} />
           <Callout tone={atEnd ? 'good' : 'info'}>
-            {atEnd
+            {en ? (atEnd
+              ? `Fixed point: application ${iters.length} adds nothing. ${productive} productive applications; ${allNaive} naive joins and ${allSemi} seminaive joins in total.`
+              : s === 0
+                ? 'Start with empty path. The first application can only use the base rule: copy edge into path.'
+                : mode === 'ingenua'
+                  ? 'Naive evaluation recombines all of path with the recursive rule: joins that repeat known facts are wasted work and increase each application.'
+                  : 'Seminaive evaluation combines only the delta (outlined cells): each join uses at least one fact from the preceding application.') : atEnd
               ? `Punto fijo: la aplicación ${iters.length} no añade nada. ${productive} aplicaciones productivas; en total, ${allNaive} joins la ingenua y ${allSemi} la seminaive.`
               : s === 0
                 ? 'Empieza con path vacío. La primera aplicación solo puede usar la regla base: copia edge en path.'
@@ -163,7 +171,7 @@ export default function TpFixpoint() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
-          <svg width={panelW} height={gh} viewBox={`0 0 ${panelW} ${gh}`} role="img" aria-label="Grafo edge con los hechos path nuevos de la aplicación actual" style={{ display: 'block' }}>
+          <svg width={panelW} height={gh} viewBox={`0 0 ${panelW} ${gh}`} role="img" aria-label={en ? 'Edge graph with new path facts from the current application' : 'Grafo edge con los hechos path nuevos de la aplicación actual'} style={{ display: 'block' }}>
             <defs>
               <marker id="tp-e" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M0,0 L8,4 L0,8 z" style={{ fill: 'var(--ink-2)' }} />
@@ -194,7 +202,7 @@ export default function TpFixpoint() {
             })}
           </svg>
           <div style={{ minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-            <svg width={mw} height={mh} viewBox={`0 0 ${mw} ${mh}`} role="img" aria-label="Matriz de hechos path(X, Y) con la aplicación de T_P que derivó cada uno" style={{ display: 'block' }}>
+            <svg width={mw} height={mh} viewBox={`0 0 ${mw} ${mh}`} role="img" aria-label={en ? 'Matrix of path(X, Y) facts and the T_P application that derived each' : 'Matriz de hechos path(X, Y) con la aplicación de T_P que derivó cada uno'} style={{ display: 'block' }}>
               <text x={2} y={14} style={{ font: '10px var(--font-sans)', fill: 'var(--viz-text)' }}>
                 X \ Y
               </text>
@@ -243,9 +251,9 @@ export default function TpFixpoint() {
           </div>
         </div>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.2rem' }}>
-          <RichText text="Joins en cada aplicación de $T_P$ (gris: ingenua; naranja: seminaive)" />
+          <RichText text={en ? 'Joins in each application of $T_P$ (gray: naive; orange: seminaive)' : 'Joins en cada aplicación de $T_P$ (gris: ingenua; naranja: seminaive)'} />
         </div>
-        <svg width={width} height={bh + 22} viewBox={`0 0 ${width} ${bh + 22}`} role="img" aria-label="Joins por aplicación en evaluación ingenua y seminaive" style={{ display: 'block' }}>
+        <svg width={width} height={bh + 22} viewBox={`0 0 ${width} ${bh + 22}`} role="img" aria-label={en ? 'Joins per application in naive and seminaive evaluation' : 'Joins por aplicación en evaluación ingenua y seminaive'} style={{ display: 'block' }}>
           <line x1={30} x2={width - 4} y1={bh} y2={bh} style={{ stroke: 'var(--viz-axis)', strokeWidth: 1 }} />
           {Array.from({ length: nb }, (_, i) => {
             const cx = 34 + (i + 0.5) * slot;
@@ -278,9 +286,9 @@ export default function TpFixpoint() {
         <div style={{ marginTop: 4 }}>
           <Legend
             items={[
-              { label: 'hecho path nuevo en esta aplicación', color: NEW, kind: 'area' },
-              { label: 'hecho ya conocido (número: aplicación que lo derivó)', color: OLD, kind: 'area' },
-              { label: 'hecho del delta, lo único que combina la seminaive', color: DELTA, kind: 'line' },
+              { label: en ? 'new path fact in this application' : 'hecho path nuevo en esta aplicación', color: NEW, kind: 'area' },
+              { label: en ? 'known fact (number: application that derived it)' : 'hecho ya conocido (número: aplicación que lo derivó)', color: OLD, kind: 'area' },
+              { label: en ? 'delta fact, the only input combined by seminaive' : 'hecho del delta, lo único que combina la seminaive', color: DELTA, kind: 'line' },
             ]}
           />
         </div>

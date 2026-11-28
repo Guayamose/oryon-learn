@@ -41,7 +41,13 @@ const STORY: Record<UtKey, string> = {
   slater: '$\\min e^{-x}$ con $x^2/y \\le 0$, $y > 0$. Es convexo, pero solo $x = 0$ es factible: no hay punto estrictamente factible y la única recta posible, vertical, no cuenta.',
 };
 
-export default function DualityGeometryUt() {
+export default function DualityGeometryUt({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const storyEn: Record<UtKey, string> = {
+    convex: '$\\min x^2$ subject to $1 - x \\le 0$. $G$ is a parabola and $\\mathcal{A}$ is convex: the supporting line at $\\lambda^\\star = 2$ passes through $(0, p^\\star)$.',
+    wells: '$f_0(x) = x^2 - \\kappa\\,e^{-2x^2}$ subject to $1 - x \\le 0$. The well at $x = 0$ is infeasible, but $\\mathcal{A}$ is no longer convex and the dual “sees” it through its hull.',
+    slater: '$\\min e^{-x}$ subject to $x^2/y \\le 0$, $y > 0$. It is convex, but only $x = 0$ is feasible: there is no strictly feasible point and the only possible line, vertical, does not count.',
+  };
   const [key, setKey] = useState<UtKey>('convex');
   const [kappa, setKappa] = useState(3.5);
   const [lam, setLam] = useState(1);
@@ -76,38 +82,38 @@ export default function DualityGeometryUt() {
   const status =
     key === 'slater' ? (
       <Callout tone="warn">
-        <RichText text={`Convexo pero con gap: $d^\\star = 0 < p^\\star = 1$. Toda recta de pendiente finita pasa por debajo de $(0, 1)$ porque $\\mathcal{A}$ se acerca al origen. ${STORY.slater}`} />
+        <RichText text={en ? `Convex but with a gap: $d^\\star = 0 < p^\\star = 1$. Every finite-slope line passes below $(0, 1)$ because $\\mathcal{A}$ approaches the origin. ${storyEn.slater}` : `Convexo pero con gap: $d^\\star = 0 < p^\\star = 1$. Toda recta de pendiente finita pasa por debajo de $(0, 1)$ porque $\\mathcal{A}$ se acerca al origen. ${STORY.slater}`} />
       </Callout>
     ) : gap < 5e-3 ? (
       <Callout tone="good">
-        <RichText text={`Dualidad fuerte: la recta con $\\lambda^\\star = ${nf(m.lamStar, 2).replace('−', '-')}$ pasa por $(0, p^\\star)$ y $d^\\star = p^\\star$. ${STORY[key]}`} />
+        <RichText text={en ? `Strong duality: the line with $\\lambda^\\star = ${nf(m.lamStar, 2).replace('−', '-')}$ passes through $(0, p^\\star)$ and $d^\\star = p^\\star$. ${storyEn[key]}` : `Dualidad fuerte: la recta con $\\lambda^\\star = ${nf(m.lamStar, 2).replace('−', '-')}$ pasa por $(0, p^\\star)$ y $d^\\star = p^\\star$. ${STORY[key]}`} />
       </Callout>
     ) : (
       <Callout tone="warn">
-        <RichText text={`Gap $p^\\star - d^\\star = ${nf(gap, 2).replace('−', '-')}$: ninguna recta soporte pasa por $(0, p^\\star)$; la envolvente convexa de $\\mathcal{A}$ corta el eje $t$ más abajo. ${STORY[key]}`} />
+        <RichText text={en ? `Gap $p^\\star - d^\\star = ${nf(gap, 2).replace('−', '-')}$: no supporting line passes through $(0, p^\\star)$; the convex hull of $\\mathcal{A}$ intersects the $t$ axis lower down. ${storyEn[key]}` : `Gap $p^\\star - d^\\star = ${nf(gap, 2).replace('−', '-')}$: ninguna recta soporte pasa por $(0, p^\\star)$; la envolvente convexa de $\\mathcal{A}$ corta el eje $t$ más abajo. ${STORY[key]}`} />
       </Callout>
     );
 
   return (
     <Widget
       onReset={reset}
-      hint="Gira la recta con $\lambda$: su corte con el eje $t$ es $g(\lambda)$. Busca la recta más alta y compara con $p^\star$. Prueba «No convexo» y «Sin Slater»."
+      hint={en ? String.raw`Rotate the line with $\lambda$: its $t$-intercept is $g(\lambda)$. Find the highest line and compare with $p^\star$. Try “Nonconvex” and “Without Slater”.` : String.raw`Gira la recta con $\lambda$: su corte con el eje $t$ es $g(\lambda)$. Busca la recta más alta y compara con $p^\star$. Prueba «No convexo» y «Sin Slater».`}
       controls={
         <>
-          <Segmented label="Problema" value={key} options={PROBLEMS.map((p) => ({ value: p.value, label: p.label }))} onChange={choose} />
-          <Slider label="Recta de pendiente $-\lambda$" value={lam} min={0} max={m.lamMax} step={0.01} onChange={setLam} color="var(--viz-2)" />
+          <Segmented label={en ? 'Problem' : 'Problema'} value={key} options={PROBLEMS.map((p) => ({ value: p.value, label: en ? ({ convex: 'Convex', wells: 'Nonconvex', slater: 'Without Slater' } as Record<UtKey, string>)[p.value] : p.label }))} onChange={choose} />
+          <Slider label={en ? String.raw`Line with slope $-\lambda$` : String.raw`Recta de pendiente $-\lambda$`} value={lam} min={0} max={m.lamMax} step={0.01} onChange={setLam} color="var(--viz-2)" />
           <Button variant="primary" onClick={() => setLam(m.lamStar)} disabled={key === 'slater'}>
-            Mejor recta
+            {en ? 'Best line' : 'Mejor recta'}
           </Button>
-          {key === 'wells' && <Slider label="Profundidad del pozo $\kappa$" value={kappa} min={0} max={5} step={0.05} onChange={setKappa} />}
-          {key !== 'slater' && <Toggle label="Envolvente convexa de $\mathcal{A}$" checked={showHull} onChange={setShowHull} color="var(--viz-5)" />}
+          {key === 'wells' && <Slider label={en ? String.raw`Well depth $\kappa$` : String.raw`Profundidad del pozo $\kappa$`} value={kappa} min={0} max={5} step={0.05} onChange={setKappa} />}
+          {key !== 'slater' && <Toggle label={en ? String.raw`Convex hull of $\mathcal{A}$` : String.raw`Envolvente convexa de $\mathcal{A}$`} checked={showHull} onChange={setShowHull} color="var(--viz-5)" />}
         </>
       }
       readouts={
         <>
           <Readout label="$\lambda$" value={nf(lam, 2)} color="var(--viz-2)" />
-          <Readout label="$g(\lambda)$ (corte con el eje $t$)" value={nf(gv, 3)} color="var(--viz-2)" emphasis />
-          <Readout label="$p^\star$ (óptimo primal)" value={nf(m.pStar, 3)} color="var(--viz-1)" />
+          <Readout label={en ? String.raw`$g(\lambda)$ ($t$-intercept)` : String.raw`$g(\lambda)$ (corte con el eje $t$)`} value={nf(gv, 3)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? String.raw`$p^\star$ (primal optimum)` : String.raw`$p^\star$ (óptimo primal)`} value={nf(m.pStar, 3)} color="var(--viz-1)" />
           <Readout label="$d^\star = \max_\lambda g$" value={nf(m.dStar, 3)} color="var(--viz-3)" />
           <Readout label="gap $p^\star - d^\star$" value={nf(gap, 3)} color="var(--viz-5)" emphasis={gap > 5e-3} />
           {status}
@@ -123,12 +129,12 @@ export default function DualityGeometryUt() {
         xLabel="u = f₁(x)"
         yLabel="t = f₀(x)"
         margin={{ left: 34, bottom: 30, top: 10, right: 10 }}
-        ariaLabel="Conjunto G de pares (f1(x), f0(x)), su región A y la recta soporte de pendiente menos lambda"
+        ariaLabel={en ? 'Set G of pairs (f1(x), f0(x)), region A and supporting line of slope minus lambda' : 'Conjunto G de pares (f1(x), f0(x)), su región A y la recta soporte de pendiente menos lambda'}
       >
         <Polygon points={region} fill="var(--ink-3)" fillOpacity={0.13} />
         <Segment from={[0, tA]} to={[0, tB]} color="var(--ink-2)" width={1.5} />
-        <Label text="factible" at={[uA, tB]} offset={[8, 8]} color="var(--ink-3)" size={11} />
-        <Label text="infactible" at={[uB, tB]} offset={narrow ? [-62, 26] : [-64, 8]} color="var(--ink-3)" size={11} />
+        <Label text={en ? 'feasible' : 'factible'} at={[uA, tB]} offset={[8, 8]} color="var(--ink-3)" size={11} />
+        <Label text={en ? 'infeasible' : 'infactible'} at={[uB, tB]} offset={narrow ? [-62, 26] : [-64, 8]} color="var(--ink-3)" size={11} />
         {showHull && !m.quadrant && <Curve points={m.hull} color="var(--viz-5)" width={2} dashed />}
         {m.quadrant ? <PointMark at={[0, 1]} color="var(--ink)" r={5} /> : <Curve points={m.pts} color="var(--ink)" width={2.5} />}
         {m.quadrant && <PointMark at={[0, 0]} color="var(--ink-3)" r={4} hollow />}
@@ -148,15 +154,15 @@ export default function DualityGeometryUt() {
         <Legend
           items={[
             { label: '$G = \\{(f_1(x), f_0(x))\\}$', color: 'var(--ink)', kind: 'line' },
-            { label: 'recta soporte, pendiente $-\\lambda$', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'envolvente convexa de $\\mathcal{A}$', color: 'var(--viz-5)', kind: 'dash' },
+            { label: en ? 'supporting line, slope $-\\lambda$' : 'recta soporte, pendiente $-\\lambda$', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'convex hull of $\\mathcal{A}$' : 'envolvente convexa de $\\mathcal{A}$', color: 'var(--viz-5)', kind: 'dash' },
             { label: '$p^\\star$', color: 'var(--viz-1)', kind: 'dot' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <div style={{ fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0.25rem 0 0.1rem 0.25rem' }}>
-          <RichText text="La función dual $g(\lambda)$: cóncava y siempre por debajo de $p^\star$" />
+          <RichText text={en ? String.raw`The dual function $g(\lambda)$: concave and always below $p^\star$` : String.raw`La función dual $g(\lambda)$: cóncava y siempre por debajo de $p^\star$`} />
         </div>
         <Plot
           x={[0, m.lamMax]}
@@ -167,7 +173,7 @@ export default function DualityGeometryUt() {
           axes={false}
           ticks={false}
           margin={{ left: 10, bottom: 6, top: 6, right: 10 }}
-          ariaLabel="Función dual g de lambda frente al óptimo primal"
+          ariaLabel={en ? 'Dual function g of lambda versus the primal optimum' : 'Función dual g de lambda frente al óptimo primal'}
         >
           <Segment from={[0, m.pStar]} to={[m.lamMax, m.pStar]} color="var(--viz-1)" width={1.5} dashed />
           <Curve points={m.gCurve} color="var(--viz-2)" width={2.5} />

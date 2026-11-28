@@ -1,0 +1,982 @@
+---
+lesson: m09-l08
+status: completa
+summary: "Solve f(x) = 0 by bisection, fixed points, Newton and secant, measuring their convergence orders. Study how Brent combines robustness and speed, and use Newton and Broyden for systems. Build a robust solver to reuse with implicit methods and sampling."
+objectives:
+  - "Implement bisection, fixed-point iteration, Newton’s method, secant and a safeguarded Brent-style method."
+  - "Estimate convergence order from iterates and use it to check an implementation."
+  - "Prove quadratic convergence of Newton’s method near a simple root."
+  - "Solve nonlinear systems with Newton’s method using analytic or finite-difference Jacobians, and with Broyden’s method."
+  - "Choose stopping criteria that account for root conditioning."
+---
+
+import RootConditioning from '@/widgets/m09/l08/RootConditioning';
+import FixedPointCobweb from '@/widgets/m09/l08/FixedPointCobweb';
+import NewtonBasins from '@/widgets/m09/l08/NewtonBasins';
+import RootFinderRace from '@/widgets/m09/l08/RootFinderRace';
+import NewtonSystem2D from '@/widgets/m09/l08/NewtonSystem2D';
+
+## Motivation: equations without explicit solutions
+
+Almost any realistic model eventually needs a number defined only implicitly, such as a zero of a function you can evaluate but cannot invert:
+
+- **Implied volatility.** The market quotes an option at €2.31 and the <Ref to="m28.black-scholes-formula">Black–Scholes formula</Ref> gives price $C(\sigma)$ for each volatility $\sigma$. <Ref to="m28.implied-volatility">Implied volatility</Ref> solves $C(\sigma) - 2.31 = 0$, and an options desk recomputes it for every option in its book whenever the market moves.
+- **A circuit's operating point.** A diode in series with resistance $R$ and source $V_s$ obeys Shockley's equation $I_s\,(e^{V/V_T} - 1) = (V_s - V)/R$. Several diodes and transistors give a nonlinear system, which SPICE solves in each DC analysis.
+- **Kepler's equation.** A planet's position on its elliptical orbit of eccentricity $e$ at time $t$ comes from eccentric anomaly $E$, satisfying $M = E - e\sin E$ with $M$ proportional to time. Kepler posed it in 1609; it has no closed-form solution and fast methods remain a research topic.
+- **Every implicit integrator step.** Implicit Euler advances $\vb{y}_{n+1} = \vb{y}_n + h\,\vb{f}(t_{n+1}, \vb{y}_{n+1})$: the unknown appears on both sides. Each step requires solving a system $\vb{G}(\vb{y}) = \vb{0}$ as large as the problem, explaining the cost of implicit methods, essential for <Ref to="m09.stiffness-implicit-methods">stiff equations</Ref>.
+
+This dense review focuses on methods actually used. Every root finder must answer three questions: **what does it guarantee** (always find a root or only from nearby?), **how fast** (digits gained per evaluation?), and **when should it stop** (how do you know it is done?). Bisection best answers the first, Newton the second; the third depends more on root conditioning than method. Production methods such as Brent combine the first two. Finally you will build a robust safeguarded Newton solver, reused in implicit integrators and <Ref to="m09.inverse-transform-sampling">inverse transform sampling</Ref>, where each sample requires solving $F(x) = u$.
+
+## Bisection: a guarantee
+
+If $f$ is continuous on $[a, b]$ and $f(a)$ and $f(b)$ have opposite signs, the <Ref to="m03.intermediate-value-theorem">intermediate value theorem</Ref> guarantees at least one root inside. <Concept id="m09.bisection-method">Bisection</Concept> uses that guarantee without further assumptions: evaluate $f$ at midpoint $m$, keep the half with a sign change and repeat.
+
+<Theorem title="Bisection convergence">
+Let $f$ be continuous on $[a_0, b_0]$ with $f(a_0)\,f(b_0) < 0$. Bisection intervals $[a_k, b_k]$ all contain a root $x^*$ of $f$ and have length $b_k - a_k = (b_0 - a_0)/2^k$. Therefore an interval shorter than $\tau$ is guaranteed after
+$$
+k = \left\lceil \log_2 \frac{b_0 - a_0}{\tau} \right\rceil
+$$
+iterations, and the midpoint of $[a_k, b_k]$ is at most $(b_0 - a_0)/2^{k+1}$ from a root.
+</Theorem>
+
+The proof is one-line induction: the chosen half has a sign change, hence a root, and half the length. Notice what is absent: derivatives, smoothness and a nearby starting point. Also absent is $f$: iteration count is the same for $\cos x - x$ as for a fiendish function. This is both strength and limit. Each evaluation gains exactly one bit, $\log_{10} 2 \approx 0.301$ decimal digits. In <Ref to="m03.convergence-rates">convergence-order</Ref> terminology, bisection converges R-linearly at rate $1/2$: midpoint error need not decrease every step, but is bounded by half the interval length, which does halve each step.
+
+Three details separate textbook bisection from a floating-point implementation:
+
+1. **Compute the midpoint as $a + (b - a)/2$.** Formula $(a + b)/2$ overflows if $a$ and $b$ are large and same-signed (near $10^{308}$ their sum is already infinite), while $b - a$ does not, and $a + (b - a)/2$ never leaves $[a, b]$.
+2. **Compare signs rather than multiplying.** $f(a)\,f(m)$ can give $0$ through <Ref to="m09.special-values-subnormals">underflow</Ref> when both values are small, silently defeating test $f(a)f(m) < 0$.
+3. **Stop when $m$ equals an endpoint.** No floating-point number remains between $a$ and $b$ and continuing changes nothing. Without tolerance this happens after about fifty iterations on an interval like $[2, 3]$: its length reaches one <Ref to="m09.ulp">ulp</Ref>.
+
+```python run title="Bisection from scratch"
+import math
+
+def biseccion(f, a, b, xtol=0.0, maxiter=200):
+    """Bisección que registra los iterados. Devuelve (x, iterados)."""
+    fa, fb = f(a), f(b)
+    if fa == 0:
+        return a, [a]
+    if fb == 0:
+        return b, [b]
+    if (fa < 0) == (fb < 0):
+        raise ValueError("f(a) y f(b) deben tener signos opuestos")
+    xs = []
+    for _ in range(maxiter):
+        m = a + (b - a) / 2                  # nunca sale de [a, b]
+        if m == a or m == b or b - a <= xtol:
+            break                            # no queda ningún doble entre a y b, o ya basta
+        fm = f(m)
+        xs.append(m)
+        if fm == 0:
+            break
+        if (fm < 0) == (fa < 0):             # comparar signos, no multiplicar
+            a, fa = m, fm
+        else:
+            b = m
+    return xs[-1], xs
+
+f = lambda x: x**3 - 2 * x - 5               # la ecuación con la que Newton presentó su método
+x, xs = biseccion(f, 2.0, 3.0)
+print(f"raíz = {x!r}   iteraciones hasta agotar los dobles: {len(xs)}")
+x6, xs6 = biseccion(f, 2.0, 3.0, xtol=1e-6)
+print(f"con xtol = 1e-6: {len(xs6)} iteraciones; la fórmula da {math.ceil(math.log2(1 / 1e-6))}")
+print("ulp(2) =", math.ulp(2.0), "= 2^", int(math.log2(math.ulp(2.0))))
+
+# por qué no multiplicar los signos
+fa, fm = 1e-200, -1e-200
+print("\nf(a) * f(m) =", fa * fm, "  ¿< 0?", fa * fm < 0, "  comparando signos:", (fa < 0) != (fm < 0))
+```
+
+The loop without tolerance stops when the interval shrinks to the ulp of numbers near $[2, 3]$, namely $2^{-51}$. With `xtol = 1e-6` the count matches the formula. Multiplying two values of size $10^{-200}$ gives $-0$, which is not negative: bisection multiplying signs would silently choose the wrong half.
+
+### Conditioning of a root
+
+How far is refinement meaningful? Suppose instead of $f$ the computer evaluates $\tilde f = f + \delta$ with $\abs{\delta(x)} \le \varepsilon_f$ (rounding error evaluating $f$, or simulation noise). If $x^*$ is a simple root, $f(x^* + \Delta x) \approx f'(x^*)\,\Delta x$, so $\tilde f$ vanishes near $x^* + \Delta x$ with
+$$
+\abs{\Delta x} \approx \frac{\varepsilon_f}{\abs{f'(x^*)}}.
+$$
+The number $1/\abs{f'(x^*)}$ is the absolute <Ref to="m09.problem-conditioning">condition number</Ref> of the problem “root of $f$”, as in lesson 3: how far the answer moves per unit perturbation of the data, here the function itself. A root where $f$ crosses the axis almost horizontally is ill-conditioned.
+
+If the root has multiplicity $m$, meaning $f(x^*) = \cdots = f^{(m-1)}(x^*) = 0 \ne f^{(m)}(x^*)$, the first surviving Taylor term is $f^{(m)}(x^*)\,\Delta x^m/m!$ and
+$$
+\abs{\Delta x} \approx \left(\frac{m!\,\varepsilon_f}{\abs{f^{(m)}(x^*)}}\right)^{1/m}.
+$$
+The $m$-th root is devastating: perturbation $10^{-14}$ moves a seventh-order root by order $10^{-2}$. This is not an algorithm defect. The problem itself contains no more information on the root's location.
+
+<Figure title="A multiple root's noise cloud" interactive caption="Points are float64 values of $(x - 1)^m$ computed by Horner from expanded coefficients, as a program knowing only the polynomial does; the curve is exact. For $m = 1$ they agree. Increase $m$ and zoom in: a cloud of radius $\varepsilon_f^{1/m}$ appears where computed sign is random, and no method can locate the root inside it. Then move tolerance: the red band shows all $x$ accepted by a $|f(x)| \le \mathrm{tol}$ criterion.">
+  <RootConditioning locale="en" client:visible />
+</Figure>
+
+The figure computes this live; the cell repeats it with NumPy using the same IEEE doubles:
+
+```python run title="Measuring cloud radius"
+import numpy as np
+from math import comb
+
+for m in range(2, 9):
+    coef = [comb(m, k) * (-1)**k for k in range(m + 1)]     # (x - 1)^m desarrollado
+    R = 3 * (2 * m * 2.0**-53 * 2**m) ** (1 / m)             # una ventana holgada alrededor de 1
+    x = np.linspace(1 - R, 1 + R, 8001)
+    fx = np.zeros_like(x)
+    for c in coef:                                            # Horner
+        fx = fx * x + c
+    exacta = (x - 1) ** m
+    ruido = np.abs(fx - exacta).max()
+    malo = (np.sign(fx) != np.sign(exacta)) & (exacta != 0)
+    radio = np.abs(x[malo] - 1).max()
+    print(f"m = {m}:  ruido {ruido:.1e}   radio medido {radio:.2e}   ruido^(1/m) = {ruido ** (1 / m):.2e}   "
+          f"|f| <= 1e-10 acepta |x - 1| <= {1e-10 ** (1 / m):.3f}")
+```
+
+With $m = 7$ Horner noise near $x = 1$ is about $7\times 10^{-15}$, and the computed sign is wrong up to $0.0085$ from the root, of the order predicted by $\varepsilon_f^{1/7} \approx 0.0095$; other multiplicities agree similarly. The second reading matters for code: with $m = 7$, condition $\abs{f(x)} \le 10^{-10}$ holds throughout $\abs{x - 1} \le 10^{-10/7} \approx 0.037$. A tiny residual says nothing about distance to an ill-conditioned root. We revisit this under stopping criteria.
+
+## Fixed-point iteration
+
+Every equation $f(x) = 0$ can be rewritten as $x = g(x)$ in many ways, allowing <Concept id="m09.fixed-point-iteration">fixed-point iteration</Concept> $x_{k+1} = g(x_k)$. Kepler's equation is already written this way, $E = M + e\sin E$, and Newton is also a fixed-point iteration, with $g(x) = x - f(x)/f'(x)$. This theory explains the speed of almost every method in the lesson.
+
+The <Ref to="m03.banach-fixed-point">Banach fixed-point theorem</Ref> gives global convergence when $g$ is contractive on a closed interval mapped into itself. In practice that is rare, but a local result holds:
+
+<Theorem title="Local fixed-point convergence">
+Let $g$ be of class $C^1$ near fixed point $x^* = g(x^*)$ with $\abs{g'(x^*)} < 1$. Then there exists $\delta > 0$ such that for every $x_0 \in [x^* - \delta, x^* + \delta]$, iterates $x_{k+1} = g(x_k)$ remain in that interval and converge to $x^*$, with
+$$
+\lim_{k\to\infty} \frac{x_{k+1} - x^*}{x_k - x^*} = g'(x^*) \quad \text{(si } x_k \ne x^* \text{ para todo } k\text{)}.
+$$
+If additionally $g \in C^p$ with $g'(x^*) = \cdots = g^{(p-1)}(x^*) = 0$ and $g^{(p)}(x^*) \ne 0$, convergence has order $p$: $(x_{k+1} - x^*)/(x_k - x^*)^p \to g^{(p)}(x^*)/p!$.
+</Theorem>
+
+<Proof>
+By continuity of $g'$ there are $\delta > 0$ and $L < 1$ with $\abs{g'(x)} \le L$ on $I = [x^* - \delta, x^* + \delta]$. If $x_k \in I$, the <Ref to="m03.mean-value-theorem">mean value theorem</Ref> gives $\xi_k$ between $x_k$ and $x^*$ with
+$$
+x_{k+1} - x^* = g(x_k) - g(x^*) = g'(\xi_k)\,(x_k - x^*),
+$$
+hence $\abs{x_{k+1} - x^*} \le L\abs{x_k - x^*} \le L\delta$: $x_{k+1} \in I$ and, by induction, $\abs{x_k - x^*} \le L^k\delta \to 0$. Since $\xi_k \to x^*$ and $g'$ is continuous, ratio $g'(\xi_k)$ tends to $g'(x^*)$. For order $p$, use the <Ref to="m03.taylor-remainder">Taylor remainder</Ref> of order $p$ instead of the mean value theorem: $x_{k+1} - x^* = g^{(p)}(\eta_k)\,(x_k - x^*)^p/p!$ with $\eta_k$ between $x_k$ and $x^*$.
+</Proof>
+
+The sign of $g'(x^*)$ determines convergence shape: with $0 < g'(x^*) < 1$ error keeps its sign and iterates approach from one side; with $-1 < g'(x^*) < 0$ they switch sides each step. With $\abs{g'(x^*)} > 1$ the fixed point repels, however close the start. With $g'(x^*) = 0$ (and $g \in C^2$) convergence is at least quadratic.
+
+<Figure title="Cobweb diagram" interactive caption="$g(x) = 1 + s\,(x - 1) + c\,(x - 1)^2$ has fixed point $x^* = 1$ with $g'(x^*) = s$. The cobweb alternates between curve $y = g(x)$ and diagonal $y = x$; the gray region contains lines through the fixed point with slopes between $-1$ and $1$. Set $s$ to $0.5$, $-0.6$, $0$ and $1.15$ and compare staircase, spiral, plummeting error and escape. Then with $s = 0.5$, drag $x_0$ beyond $x \approx 2.67$: curvature creates a second, repelling fixed point, making convergence only local.">
+  <FixedPointCobweb locale="en" client:visible />
+</Figure>
+
+The right plot fingerprints each regime. With $s = 0.5$ log-scale error is a straight line of slope $\log_{10} 0.5$: one bit per iteration, like bisection. With $s = 0$ the curve plunges because each step squares error. Kepler's equation illustrates both sides: $g(E) = M + e\sin E$ satisfies $\abs{g'(E)} = e\abs{\cos E} \le e$, so it is contractive on the whole real line and iteration converges from any $E_0$ if $e < 1$. But rate $e\cos E^*$ may be very close to 1.
+
+```python run title="Kepler by fixed point: rate is g'(E*)"
+import math
+
+def punto_fijo(g, x0, tol=1e-14, maxiter=5000):
+    xs = [x0]
+    for _ in range(maxiter):
+        xs.append(g(xs[-1]))
+        if abs(xs[-1] - xs[-2]) <= tol * max(1.0, abs(xs[-1])):
+            break
+    return xs
+
+for M in (0.5, 0.01):
+    for e in (0.3, 0.9, 0.99):
+        xs = punto_fijo(lambda E: M + e * math.sin(E), M)
+        Ex = xs[-1]
+        errs = [abs(x - Ex) for x in xs[:-1]]
+        k = len(errs) // 2                   # un cociente en mitad del recorrido
+        print(f"M = {M}, e = {e}: {len(xs) - 1:4d} iteraciones   e_(k+1)/e_k = {errs[k + 1] / errs[k]:.4f}   "
+              f"g'(E*) = e cos E* = {e * math.cos(Ex):.4f}   E* = {Ex:.4f}")
+```
+
+The measured ratio matches $e\cos E^*$ to four digits in all six cases. Rate depends on more than eccentricity: with $M = 0.5$ and $e = 0.99$, root $E^*$ is far from 0, $\cos E^*$ is small and iteration fast; near perihelion ($M = 0.01$), $E^*$ is small, $\cos E^* \approx 1$, rate approaches $e$ and iteration count soars. Newton solves the same equation in a handful of steps in every case, but loses the global guarantee.
+
+## Measuring convergence order
+
+In calculus you defined convergence order: $x_k \to x^*$ has order $p \ge 1$ if $\abs{e_{k+1}} \le C\abs{e_k}^p$ for large $k$, with $e_k = x_k - x^*$ (and $C < 1$ if $p = 1$). For a numerical method order is more than theoretical curiosity: it is **the best check that an implementation is correct**. If Newton's error does not square at each step, code is wrong, usually the derivative.
+
+<Concept id="m09.empirical-order-verification">Empirical order verification</Concept> starts by taking logarithms in $\abs{e_{k+1}} \approx C\abs{e_k}^p$:
+$$
+\log\abs{e_{k+1}} \approx p\log\abs{e_k} + \log C.
+$$
+Points $(\log\abs{e_k}, \log\abs{e_{k+1}})$ lie on a line of slope $p$. Three consecutive errors eliminate $C$, giving estimator
+$$
+p_k = \frac{\log\left(\abs{e_{k+1}}/\abs{e_k}\right)}{\log\left(\abs{e_k}/\abs{e_{k-1}}\right)}.
+$$
+Three precautions make it reliable:
+
+- **Only in the asymptotic phase.** Far from the root order has not settled, and $p_k$ can be anything.
+- **Never at the rounding floor.** When $\abs{e_k}$ reaches $10^{-15}$ or $10^{-16}$, error is noise and ratios meaningless. In practice use errors between $10^{-1}$ or $10^{-2}$ and $10^{-13}$.
+- **If $x^*$ is unknown**, replace $\abs{e_k}$ by steps $d_k = \abs{x_{k+1} - x_k}$. For a superlinear method, $e_k = (x_k - x_{k+1}) + e_{k+1}$ with $e_{k+1} = o(e_k)$, so $d_k/\abs{e_k} \to 1$ and steps inherit the order.
+
+The same tool reappears with another variable: in <Ref to="m09.richardson-extrapolation">numerical integration</Ref>, differential-equation integrators and <Ref to="m09.finite-differences">finite differences</Ref>, error depends on step $h$ as $Ch^p$ and order is the slope of $\log(\text{error})$ versus $\log h$. An order-4 integrator with measured slope 1 has a coefficient error.
+
+```python run title="Newton, secant and their measured orders"
+import math
+
+def newton(f, df, x0, maxiter=50):
+    xs = [x0]
+    for _ in range(maxiter):
+        d = df(xs[-1])
+        if d == 0:
+            break
+        x = xs[-1] - f(xs[-1]) / d
+        xs.append(x)
+        if x == xs[-2]:
+            break
+    return xs
+
+def secante(f, x0, x1, maxiter=50):
+    xs = [x0, x1]
+    f0, f1 = f(x0), f(x1)
+    for _ in range(maxiter):
+        if f1 == f0:
+            break
+        x2 = x1 - f1 * (x1 - x0) / (f1 - f0)
+        xs.append(x2)
+        x0, f0, x1, f1 = x1, f1, x2, f(x2)
+        if x1 == x0:
+            break
+    return xs
+
+def orden_empirico(xs, raiz=None, ventana=(1e-13, 1e-2)):
+    """Estimadores p_k con tres errores consecutivos dentro de la ventana."""
+    if raiz is None:                         # sin raíz conocida: los pasos |x_{k+1} - x_k|
+        e = [abs(b - a) for a, b in zip(xs, xs[1:])]
+    else:
+        e = [abs(x - raiz) for x in xs]
+    lo, hi = ventana
+    return [math.log(e[k + 1] / e[k]) / math.log(e[k] / e[k - 1])
+            for k in range(1, len(e) - 1)
+            if e[k - 1] < hi and e[k + 1] > lo and e[k] != e[k - 1]]
+
+f = lambda x: math.cos(x) - x
+df = lambda x: -math.sin(x) - 1
+raiz, _ = biseccion(f, 0.0, 1.0)             # exacta hasta el último ulp
+ventana = (1e-13, 1e-1)
+
+xs_n = newton(f, df, 0.0)
+xs_s = secante(f, 0.0, 1.0)
+_, xs_b = biseccion(f, 0.0, 1.0)
+for nombre, xs in [("Newton", xs_n), ("secante", xs_s)]:
+    print(f"{nombre:8s} errores:", " ".join(f"{abs(x - raiz):.1e}" for x in xs[:10]))
+    print(f"{'':8s} p_k con la raíz:   {[round(p, 3) for p in orden_empirico(xs, raiz, ventana)]}")
+    print(f"{'':8s} p_k con los pasos: {[round(p, 3) for p in orden_empirico(xs, None, ventana)]}")
+print("bisección p_k (sin sentido):", [round(p, 2) for p in orden_empirico(xs_b, raiz, ventana)][:6])
+print("(1 + sqrt 5)/2 =", (1 + 5**0.5) / 2)
+
+# un error típico: la derivada mal programada
+df_mal = lambda x: -math.sin(x) - 0.5        # debía ser -sen x - 1
+xs_m = newton(f, df_mal, 0.0)
+print("\nNewton con la derivada mal: p_k =", [round(p, 3) for p in orden_empirico(xs_m, raiz, ventana)][:6])
+e_m = [abs(x - raiz) for x in xs_m]
+print("cocientes e_(k+1)/e_k:", [round(e_m[k + 1] / e_m[k], 3) for k in range(8, 12)],
+      "  tasa predicha |1 - f'(x*)/df_mal(x*)| =", round(abs(1 - df(raiz) / df_mal(raiz)), 3))
+```
+
+Newton gives $p_k = 2.0$ and secant, with few noisy estimates, oscillates around $1.618$, the golden ratio derived below. Bisection gives meaningless numbers because its error does not decrease regularly (interval length decreases at exact rate $1/2$). Step-based estimates closely resemble error-based ones, permitting order measurement without knowing the root. The last two lines explain this section: with an incorrectly coded derivative, Newton still converges, but at order 1 and the fixed-point theorem's predicted rate. A test checking only the final result would miss it; measuring order catches it.
+
+## Newton-Raphson
+
+### The idea and its error
+
+<Concept id="m09.newton-raphson">Newton–Raphson</Concept> replaces $f$ by its tangent at $x_k$ and takes the tangent's axis crossing as the next approximation:
+$$
+f(x_k) + f'(x_k)(x - x_k) = 0 \quad\Longrightarrow\quad x_{k+1} = x_k - \frac{f(x_k)}{f'(x_k)}.
+$$
+Newton described it in *De analysi* (written 1669, published 1711) with equation $x^3 - 2x - 5 = 0$, correcting a polynomial rather than iterating on $x$; Raphson published the iterative form in 1690, still only for polynomials, and Thomas Simpson formulated it in 1740 for general equations with derivatives.
+
+As a fixed point, $g(x) = x - f(x)/f'(x)$ satisfies $g'(x) = f(x)f''(x)/f'(x)^2$, vanishing at a simple root. If $f \in C^3$, then $g \in C^2$ and the previous theorem guarantees order at least 2. But $f \in C^2$ suffices, and the exact error equation is worth deriving because it contains the constant and explains the rest. With $e_k = x_k - x^*$:
+
+<Derivation steps={[
+  { tex: String.raw`0 = f(x_k) - f'(x_k)\,e_k + \tfrac12 f''(\xi_k)\,e_k^2`, note: String.raw`Taylor expansion of $f$ about $x_k$ evaluated at the root, where $f(x^*) = 0$ and $x^* - x_k = -e_k$, with Lagrange remainder: $\xi_k$ lies between $x_k$ and $x^*$.` },
+  { tex: String.raw`\frac{f(x_k)}{f'(x_k)} = e_k - \frac{f''(\xi_k)}{2f'(x_k)}\,e_k^2`, note: String.raw`Divide by $f'(x_k) \ne 0$ and rearrange.` },
+  { tex: String.raw`e_{k+1} = \frac{f''(\xi_k)}{2f'(x_k)}\,e_k^2`, note: "Subtract $x^*$ from the definition of $x_{k+1}$, giving $e_{k+1} = e_k - f(x_k)/f'(x_k)$, and substitute: linear terms cancel." },
+  { tex: String.raw`\lim_{k\to\infty}\frac{e_{k+1}}{e_k^2} = \frac{f''(x^*)}{2f'(x^*)}`, note: String.raw`If $x_k \to x^*$, then $\xi_k \to x^*$ too, and $f'$ and $f''$ are continuous.` }
+]} />
+
+<Theorem title="Quadratic convergence of Newton's method">
+Let $f \in C^2$ near simple root $x^*$ ($f(x^*) = 0 \ne f'(x^*)$). There exists $\delta > 0$ such that for every $x_0$ with $\abs{x_0 - x^*} \le \delta$, Newton iterates are well-defined, remain in $[x^* - \delta, x^* + \delta]$ and satisfy
+$$
+\abs{x_{k+1} - x^*} \le M\abs{x_k - x^*}^2, \qquad M = \frac{\max_{\abs{x - x^*}\le\delta}\abs{f''(x)}}{2\min_{\abs{x - x^*}\le\delta}\abs{f'(x)}},
+$$
+with $M\delta < 1$. In particular they converge with order 2 and $e_{k+1}/e_k^2 \to f''(x^*)/(2f'(x^*))$.
+</Theorem>
+
+The complete proof, choosing $\delta$ so the error equation can be iterated, is the first guided exercise. In numbers: if $\abs{e_k} \approx 10^{-3}$ and $M \approx 1$, then $\abs{e_{k+1}} \approx 10^{-6}$ and $\abs{e_{k+2}} \approx 10^{-12}$. **Correct digits double each step.** Constant $M$ has geometric meaning: high curvature (large $f''$) or a nearly horizontal tangent (small $f'$) spoils linear approximation.
+
+```python run title="Newton's error constant"
+import math
+
+f = lambda x: math.cos(x) - x
+df = lambda x: -math.sin(x) - 1
+d2f = lambda x: -math.cos(x)
+raiz = biseccion(f, 0.0, 1.0)[0]
+
+xs = newton(f, df, 1.0)
+for k in range(len(xs) - 1):
+    e, e1 = xs[k] - raiz, xs[k + 1] - raiz
+    if e1 == 0:
+        break
+    print(f"k = {k}:  e_k = {e: .3e}   e_(k+1) / e_k^2 = {e1 / e**2: .5f}")
+print(f"f''(x*) / (2 f'(x*)) = {d2f(raiz) / (2 * df(raiz)):.5f}")
+```
+
+Ratios $e_{k+1}/e_k^2$ settle at the predicted value once error is small, and the next iterate is already exact to machine precision.
+
+### Far from the root: divergence, cycles and basins
+
+The theorem is **local**: it says nothing about the size of $\delta$. Far from the root Newton can do anything, and three classic pathologies occur with harmless-looking functions:
+
+- **Divergence.** For $f(x) = \arctan x$ the step is $x_{k+1} = x_k - (1 + x_k^2)\arctan x_k$. If $\abs{x_0}$ exceeds $1.3917$ (the solution of $2x = (1 + x^2)\arctan x$), each tangent sends the iterate farther to the other side and $\abs{x_k} \to \infty$.
+- **Cycles.** With $f(x) = x^3 - 2x + 2$ and $x_0 = 0$ we obtain $x_1 = 0 - 2/(-2) = 1$ and $x_2 = 1 - 1/1 = 0$: a 2-cycle. This is not an isolated accident: since $g'(0) = f(0)f''(0)/f'(0)^2 = 0$, the cycle attracts a whole interval of starts.
+- **Nearly zero derivative.** If $f'(x_k) \approx 0$, step $f(x_k)/f'(x_k)$ is huge and the iterate shoots away. This happens for Kepler from $E_0 = M$ when $M$ is small and $e$ near 1, because $f'(E) = 1 - e\cos E \approx 1 - e$.
+
+The complex-plane picture is spectacular. Newton applies equally to complex polynomials, and coloring each starting point by the root it reaches reveals **basins of attraction**.
+
+<Figure title="Newton's fractal basins" interactive caption="Each pixel is a starting point $z_0$, colored by the root of $p$ reached by Newton (dimmer means more iterations). Click a point to see its orbit and how many of its 8 one-pixel neighbors reach another root; zoom ×4 there repeatedly. Far from the boundary everything is stable; at the boundary all basins coexist at every magnification. Try $z^3 - 2z + 2$: patches in the text color never converge. Restricted to the real axis, $z^3 - z$ is the one-variable Newton race.">
+  <NewtonBasins locale="en" client:visible />
+</Figure>
+
+The basin boundary is a fractal, the Julia set of rational map $N(z) = z - p(z)/p'(z)$, with a surprising property visible on zooming: **every boundary point of one basin also belongs to the boundary of all others**. This classical complex-dynamics theorem goes back to Fatou and Julia and is proved in Milnor's *Dynamics in One Complex Variable*: for a rational map, the boundary of any attracting fixed point's complete basin is the whole Julia set. Thus no boundary separates only two roots. Nearby, changing the starting point's last digit changes the answer:
+
+```python run title="Three starting points a thousandth apart"
+import numpy as np
+
+raices = np.roots([1, 0, 0, -1])                # z^3 - 1
+def destino(z, maxiter=64):
+    for k in range(1, maxiter + 1):
+        z = z - (z**3 - 1) / (3 * z**2)
+        d = np.abs(raices - z)
+        if d.min() < 1e-6:
+            return f"raíz {np.round(raices[d.argmin()], 4)} en {k} iteraciones"
+    return "no converge"
+
+z0 = -0.26 + 0.15j
+for dz in (0, 1e-3, 1e-3j):
+    print(f"z0 = {z0 + dz:.4f}: {destino(z0 + dz)}")
+```
+
+Three starting points separated by one thousandth reach three different roots, and the first needs 33 iterations: it is the point initially marked in the figure.
+
+One useful common case gives Newton a global guarantee:
+
+<Theorem title="Monotone Newton convergence">
+If $f \in C^2([x^*, b])$ with $f(x^*) = 0$, $f' > 0$ and $f'' \ge 0$ on $[x^*, b]$, then Newton from any $x_0 \in (x^*, b]$ yields a decreasing sequence converging to $x^*$.
+</Theorem>
+
+<Proof>
+Suppose $x_k \in (x^*, b]$. By convexity on $[x^*, x_k]$, the tangent at $x_k$ lies below the graph also at $x^*$: $0 = f(x^*) \ge f(x_k) + f'(x_k)(x^* - x_k)$. Rearranging gives $f(x_k)/f'(x_k) \le x_k - x^*$, that is $x_{k+1} \ge x^*$. Also $x_{k+1} = x_k - f(x_k)/f'(x_k) \le x_k$ because $f(x_k) \ge 0$ and $f'(x_k) > 0$. By induction all iterates lie in $[x^*, b]$ and form a decreasing, lower-bounded sequence that converges; limit $L$ satisfies $L = L - f(L)/f'(L)$, hence $f(L) = 0$ and $L = x^*$ since $f$ is strictly increasing.
+</Proof>
+
+For Kepler with $M \in [0, \pi]$, $f(E) = E - e\sin E - M$ is increasing and convex on $[0, \pi]$ (because $f''(E) = e\sin E \ge 0$) and $f(\pi) = \pi - M \ge 0$. Thus **Newton from $E_0 = \pi$ always converges**, without safeguards; for $M \in [\pi, 2\pi]$ the argument is symmetric, with concave $f$ and convergence from the left. The lab checks this.
+
+### Multiple roots
+
+If $x^*$ is a root of multiplicity $m \ge 2$, $f(x) = (x - x^*)^m h(x)$ with $h(x^*) \ne 0$, and Newton's iteration function is
+$$
+g(x) = x - \frac{(x - x^*)\,h(x)}{m\,h(x) + (x - x^*)\,h'(x)}, \qquad g'(x^*) = 1 - \frac{1}{m}.
+$$
+Convergence is **linear at rate $1 - 1/m$**: factor $1/2$ per step for a double root, $2/3$ for a triple root. Two classic fixes exist. If $m$ is known, **modified Newton** $x_{k+1} = x_k - m\,f(x_k)/f'(x_k)$ has $g'(x^*) = 0$ and recovers order 2. Otherwise apply Newton to $u = f/f'$, which has a simple root at $x^*$: $x_{k+1} = x_k - u(x_k)/u'(x_k)$ with $u' = 1 - f f''/f'^2$, at the cost of needing $f''$. Neither fixes conditioning: the multiple root still cannot be located better than $\varepsilon_f^{1/m}$.
+
+## Secant, inverse quadratic interpolation and Brent
+
+### Secant and the golden ratio
+
+If the derivative is unavailable or costs as much as $f$, replace it with the quotient of the last two values. This is the **secant method**:
+$$
+x_{k+1} = x_k - f(x_k)\,\frac{x_k - x_{k-1}}{f(x_k) - f(x_{k-1})}.
+$$
+An expansion analogous to Newton's, using the interpolating polynomial instead of Taylor's, gives $e_{k+1} \approx C\,e_k\,e_{k-1}$ with the same $C = f''(x^*)/(2f'(x^*))$. Assuming $\abs{e_{k+1}} \approx A\abs{e_k}^p$ gives $\abs{e_k} \approx A\abs{e_{k-1}}^p$ and, substituting,
+$$
+A\abs{e_k}^p \approx C\abs{e_k}\abs{e_{k-1}} \approx C\abs{e_k}\left(\abs{e_k}/A\right)^{1/p}
+\quad\Longrightarrow\quad p = 1 + \frac1p \quad\Longrightarrow\quad p = \frac{1 + \sqrt5}{2} \approx 1.618.
+$$
+Secant has lower order than Newton, but needs only **one new evaluation per iteration**. If evaluating $f'$ costs the same as $f$, two secant steps cost one Newton step and multiply digits by $1.618^2 \approx 2.618 > 2$. Ostrowski formalized this comparison with *efficiency index* $p^{1/w}$, where $w$ is evaluations per iteration: $\sqrt2 \approx 1.414$ for Newton and $1.618$ for secant.
+
+**Inverse quadratic interpolation** (IQI) goes further: fit a parabola to the last three points as function $x(y)$ rather than $y(x)$, and evaluate it at $y = 0$. No quadratic equation needs solving and there is always an answer. Its order is $\approx 1.839$, the real root of $p^3 = p^2 + p + 1$.
+
+### Brent: secant speed with bisection's guarantee
+
+Secant and IQI share Newton's problem: far from the root they can shoot away. **Brent's method** (1973), refining Dekker (1969), combines them with bisection for the best of each. Together these form <Concept id="m09.secant-and-brent">secant and Brent methods</Concept>. The algorithm maintains three points:
+
+- $b$, the best estimate (smallest $\abs{f}$);
+- $c$, such that $f(b)$ and $f(c)$ have opposite signs: $[b, c]$ always contains a root;
+- $a$, the previous estimate for interpolation.
+
+At each step calculate an IQI candidate (or secant with only two distinct points) and **accept it only inside the interval and when the step is less than half that from two iterations earlier**. Otherwise bisect. The second condition is key: without it, tiny interpolation steps could advance arbitrarily slowly without shrinking the interval (Dekker's defect). With it interpolation steps must decrease geometrically or yield to bisection, so the method cannot be catastrophically worse than bisection: [Brent's bound (1973, ch. 4)](https://en.wikipedia.org/wiki/Brent%27s_method) is at most order $N^2$ evaluations if bisection needs $N$. Typically, for a simple root of a smooth function, once the interval is small all steps interpolate and convergence is superlinear.
+
+<Figure title="Root-finder race" interactive caption="Four methods solve the same equation: bisection and Brent on $[a, b]$, secant from $a$ and $b$, Newton from movable $x_0$. Above, $f$ and the selected method's construction at the current step, with all four iterates below the axis. Below, correct digits versus $f$ evaluations: bisection is a straight line, Newton and secant curve upward faster. Compare functions: Newton escapes on arctan, cycles on the cycle example, and all crawl on the triple root, with Brent behind bisection. Switch the axis to iterations: who wins between Newton and secant now?">
+  <RootFinderRace locale="en" client:visible />
+</Figure>
+
+The race computes data live using the lesson cells' algorithms; Brent translates the `scipy.optimize.brentq` variant line by line and reproduces its iteration count (checked in the lab, whose first cell also reproduces these figures). For $x^3 - 2x - 5$ bisection needs 40 evaluations for 12 digits, Newton 10 (five iterations counting $f$ and $f'$), secant 8 and Brent 7. In iterations Newton wins: order 2 versus 1.618. Per evaluation, secant wins.
+
+The triple root is humbling. Newton and secant drop to order 1. Brent repeatedly accepts interpolation steps satisfying its conditions but making little progress at a multiple root, forcing bisection every few steps: it needs 121 evaluations versus bisection's 42. Indeed `scipy.optimize.brentq` with its default 100-iteration limit raises `RuntimeError` in $(x - 1)^3$ on $[0, 3]$.
+
+## When to stop
+
+A root finder needs a stopping criterion that neither triggers too soon (bad answer) nor fails to trigger (infinite loop). There are four ingredients; good code combines several:
+
+1. **Interval length.** If the method maintains a sign-changing interval, $\abs{b - c} \le 2\,\mathrm{tol}$ certifies a root between $b$ and $c$, within $\mathrm{tol}$ of its midpoint and $2\,\mathrm{tol}$ of either endpoint. This gives a guarantee, so Brent uses it.
+2. **Step size.** For a superlinear method, $\abs{x_{k+1} - x_k}$ excellently estimates $\abs{e_k}$ (as when measuring order with steps). For linear rate $L$, error is $\approx \abs{x_{k+1} - x_k}/(1 - L)$, potentially much larger than the step when $L$ is near 1.
+3. **Residual.** $\abs{f(x_k)} \le \mathrm{ftol}$ is meaningful only if you know the scale of $f$ and root conditioning: $\abs{e_k} \approx \abs{f(x_k)}/\abs{f'(x^*)}$ for a simple root and $\approx (m!\abs{f(x_k)}/\abs{f^{(m)}(x^*)})^{1/m}$ for a multiple one.
+4. **Maximum iteration count**, always, so a pathological case ends with an explicit error instead of hanging.
+
+Step or interval tolerance must **combine absolute and relative parts**: $\mathrm{tol} = \mathrm{xtol} + \mathrm{rtol}\,\abs{x}$. Relative alone fails for a zero root (criterion $\abs{\Delta x} \le \mathrm{rtol}\abs{x}$ never holds when $x \to 0$). Absolute alone fails for large roots: with $x^* \approx 10^{8}$ the ulp is already $1.5\times 10^{-8}$ and $\mathrm{xtol} = 10^{-12}$ is unattainable. $\mathrm{rtol}$ cannot fall below a few <Ref to="m09.machine-epsilon">machine epsilons</Ref>: `brentq` therefore requires $\mathrm{rtol} \ge 4u$ and raises `ValueError` if asked for less. Defaults `xtol=2e-12` and `rtol=4*eps` are precisely this combination.
+
+## Systems: Newton with a Jacobian
+
+### The method
+
+For $\vb{F}: \R^n \to \R^n$, the tangent becomes the linear approximation given by the <Ref to="m03.jacobian-matrix">Jacobian matrix</Ref> $\mat{J}(\vb{x}) = \partial\vb{F}/\partial\vb{x}$, and <Concept id="m09.newton-systems">Newton's method for systems</Concept> is
+$$
+\mat{J}(\vb{x}_k)\,\vb{s}_k = -\vb{F}(\vb{x}_k), \qquad \vb{x}_{k+1} = \vb{x}_k + \vb{s}_k.
+$$
+Each iteration solves a linear system: solve it, never invert $\mat{J}$. LU with <Ref to="m09.partial-pivoting">partial pivoting</Ref> costs $\tfrac23 n^3$ flops and is stable. For large sparse problems (PDE discretizations such as <Ref to="m29.nonlinear-fem-newton">nonlinear finite elements</Ref>) Krylov methods solve the system, giving inexact Newton.
+
+Local theory is the same as in one variable. Suppose $\vb{F}$ is differentiable near root $\vb{x}^*$, $\mat{J}$ is Lipschitz with constant $\gamma$ ($\norm{\mat{J}(\vb{x}) - \mat{J}(\vb{y})} \le \gamma\norm{\vb{x} - \vb{y}}$), and $\mat{J}(\vb{x}^*)$ is invertible. By formula $\vb{F}(\vb{x}_k) = \vb{F}(\vb{x}_k) - \vb{F}(\vb{x}^*) = \int_0^1 \mat{J}(\vb{x}^* + t\vb{e}_k)\,\vb{e}_k \dd t$,
+$$
+\vb{e}_{k+1} = \vb{e}_k - \mat{J}(\vb{x}_k)\inv\vb{F}(\vb{x}_k) = \mat{J}(\vb{x}_k)\inv \int_0^1 \big(\mat{J}(\vb{x}_k) - \mat{J}(\vb{x}^* + t\vb{e}_k)\big)\vb{e}_k \dd t,
+$$
+and since $\norm{\mat{J}(\vb{x}_k) - \mat{J}(\vb{x}^* + t\vb{e}_k)} \le \gamma(1 - t)\norm{\vb{e}_k}$, we obtain $\norm{\vb{e}_{k+1}} \le \tfrac{\gamma}{2}\norm{\mat{J}(\vb{x}_k)\inv}\norm{\vb{e}_k}^2$. Near $\vb{x}^*$, $\norm{\mat{J}(\vb{x}_k)\inv} \le 2\norm{\mat{J}(\vb{x}^*)\inv}$ by continuity, and convergence is quadratic with constant $\gamma\norm{\mat{J}(\vb{x}^*)\inv}$: a nearly singular Jacobian at the solution spoils it, analogous to $f'(x^*) \approx 0$.
+
+**Finite-difference Jacobian.** Without analytic $\mat{J}$, approximate column $j$ by $(\vb{F}(\vb{x} + h_j\vb{e}_j) - \vb{F}(\vb{x}))/h_j$, costing $n$ extra evaluations of $\vb{F}$ per iteration. Step choice matters: too large gives truncation error, too small cancellation. Standard choice $h_j = \sqrt{u}\,\max(1, \abs{x_j})$ with unit roundoff $u$ gives about 8 digits in $\mat{J}$, enough for superlinear Newton convergence; why $\sqrt u$ is covered in <Ref to="m09.optimal-step-size">optimal finite-difference step</Ref>, lesson 13.
+
+### Damping and line search
+
+Far from the root a full step can worsen things. The standard solution measures progress with merit function $\phi(\vb{x}) = \tfrac12\norm{\vb{F}(\vb{x})}^2$ and shortens the step until it decreases. It works because **Newton's direction is always a descent direction for $\phi$**:
+$$
+\grad\phi(\vb{x})\T\vb{s} = \vb{F}(\vb{x})\T\mat{J}(\vb{x})\,\vb{s} = -\vb{F}(\vb{x})\T\vb{F}(\vb{x}) = -\norm{\vb{F}(\vb{x})}^2 < 0.
+$$
+Thus for small $\lambda$, $\phi(\vb{x} + \lambda\vb{s}) < \phi(\vb{x})$. **Damped Newton** with backtracking tries $\lambda = 1, \tfrac12, \tfrac14, \dots$ and accepts the first satisfying Armijo condition $\norm{\vb{F}(\vb{x} + \lambda\vb{s})} \le (1 - \alpha\lambda)\norm{\vb{F}(\vb{x})}$, with $\alpha = 10^{-4}$, Kelley's choice. Near the root $\lambda = 1$ is accepted and quadratic convergence returns. This is the same idea as <Ref to="m06.damped-newton">damped Newton in optimization</Ref>, with $\phi$ instead of the objective.
+
+<Figure title="Newton, damped Newton and Broyden in the plane" interactive caption="Zeros of $\vb{F}$ are intersections A and B of circle $x^2 + y^2 = 4$ with curve $y = 1 - e^x$. On the dashed curve $\det\mat{J} = 0$. From the initial point near that curve, pure Newton takes a gigantic step and is lost; damped Newton shortens the step until $\|\vb{F}\|$ falls and reaches B. Drag $\vb{x}_0$ (or click the plane) and find points where each method reaches a different root. Readouts count $\vb{F}$ evaluations, including line search.">
+  <NewtonSystem2D locale="en" client:visible />
+</Figure>
+
+Line search does not fix everything. It can get stuck at a local minimum of $\norm{\vb{F}}$ that is not a root, where $\mat{J}$ is singular and $\grad\phi = \mat{J}\T\vb{F} = \vb{0}$ with $\vb{F} \ne \vb{0}$. Robust codes use **trust regions**: Powell's hybrid method, implemented by MINPACK in `hybrd` and called by `scipy.optimize.root(method='hybr')`, blends Newton's step with steepest descent of $\phi$ (the *dogleg* step) inside a region whose radius adapts to progress.
+
+## Broyden: quasi-Newton for equations
+
+Newton with a finite-difference Jacobian spends $n + 1$ evaluations per iteration, dominating cost when $n$ is in the hundreds. Broyden's idea (1965) generalizes secant: maintain approximation $\mat{B}_k \approx \mat{J}(\vb{x}_k)$ and update it each step using already available information, without extra evaluations.
+
+After step $\vb{s}_k = \vb{x}_{k+1} - \vb{x}_k$ we observe change $\vb{y}_k = \vb{F}(\vb{x}_{k+1}) - \vb{F}(\vb{x}_k)$. The true Jacobian satisfies $\vb{y}_k \approx \mat{J}\vb{s}_k$, motivating **secant equation** $\mat{B}_{k+1}\vb{s}_k = \vb{y}_k$. In one variable it determines $B_{k+1}$ and is exactly secant; in $n$ variables there are $n$ equations for $n^2$ unknowns. <Concept id="m09.broyden-method">Broyden's method</Concept> chooses, among all matrices satisfying the secant equation, the nearest to $\mat{B}_k$ in Frobenius norm:
+$$
+\mat{B}_{k+1} = \mat{B}_k + \frac{(\vb{y}_k - \mat{B}_k\vb{s}_k)\,\vb{s}_k\T}{\vb{s}_k\T\vb{s}_k}.
+$$
+Closeness follows in one line: if $\mat{B}$ satisfies $\mat{B}\vb{s}_k = \vb{y}_k$, then $\mat{B}_{k+1} - \mat{B}_k = (\mat{B} - \mat{B}_k)\,\vb{s}_k\vb{s}_k\T/(\vb{s}_k\T\vb{s}_k)$, and since $\vb{s}_k\vb{s}_k\T/(\vb{s}_k\T\vb{s}_k)$ is an orthogonal projector of spectral norm 1, $\norm{\mat{B}_{k+1} - \mat{B}_k}_F \le \norm{\mat{B} - \mat{B}_k}_F$. The rank-one correction leaves the action of $\mat{B}_k$ on directions orthogonal to $\vb{s}_k$ untouched, since the step gave no information about them.
+
+Nor must $\mat{B}_k$ be factored every step. By Sherman–Morrison its inverse $\mat{H}_k = \mat{B}_k\inv$ updates in $\bigO(n^2)$:
+$$
+\mat{H}_{k+1} = \mat{H}_k + \frac{(\vb{s}_k - \mat{H}_k\vb{y}_k)\,\vb{s}_k\T\mat{H}_k}{\vb{s}_k\T\mat{H}_k\vb{y}_k}.
+$$
+Speed is the price: Broyden converges locally **superlinearly** but not quadratically (Broyden, Dennis and Moré, 1973), because $\mat{B}_k$ need not converge to $\mat{J}(\vb{x}^*)$; it is accurate only in directions that matter. It inherits Newton's fragility far from a root, so production code globalizes it: MINPACK initially estimates the Jacobian by differences, updates it with Broyden's formula, and recomputes only if progress stalls. The same philosophy applied to the Hessian with symmetry gives optimization's <Ref to="m06.bfgs">BFGS</Ref> methods.
+
+## Lab 1: serious root finders
+
+### Brent, line by line
+
+Brent's `scipy.optimize.brentq` variant fits in forty lines. This translation keeps its names: `xcur` is the best estimate, `xblk` the opposite endpoint of the sign-changing interval, and `xpre` the previous iterate; `spre` is the step two iterations earlier against which the candidate is compared.
+
+```python run title="brentq's Brent variant from scratch"
+import math
+from scipy import optimize
+
+def brent(f, a, b, xtol=2e-12, rtol=4 * 2.220446049250313e-16, maxiter=500):
+    xpre, xcur = a, b
+    fpre, fcur = f(xpre), f(xcur)
+    nf, it = 2, 0
+    if fpre == 0: return xpre, it, nf
+    if fcur == 0: return xcur, it, nf
+    if (fpre < 0) == (fcur < 0):
+        raise ValueError("f(a) y f(b) deben tener signos opuestos")
+    xblk = fblk = spre = scur = 0.0
+    for it in range(1, maxiter + 1):
+        if fpre != 0 and fcur != 0 and (fpre < 0) != (fcur < 0):
+            xblk, fblk = xpre, fpre          # el cambio de signo está entre xcur y xpre
+            spre = scur = xcur - xpre
+        if abs(fblk) < abs(fcur):            # xcur debe ser el de menor |f|
+            xpre, xcur, xblk = xcur, xblk, xcur
+            fpre, fcur, fblk = fcur, fblk, fcur
+        delta = (xtol + rtol * abs(xcur)) / 2
+        sbis = (xblk - xcur) / 2
+        if fcur == 0 or abs(sbis) < delta:   # el intervalo ya mide menos de 2*delta
+            return xcur, it, nf
+        if abs(spre) > delta and abs(fcur) < abs(fpre):
+            if xpre == xblk:                 # secante
+                stry = -fcur * (xcur - xpre) / (fcur - fpre)
+            else:                            # interpolación cuadrática inversa
+                dpre = (fpre - fcur) / (xpre - xcur)
+                dblk = (fblk - fcur) / (xblk - xcur)
+                stry = -fcur * (fblk * dblk - fpre * dpre) / (dblk * dpre * (fblk - fpre))
+            if 2 * abs(stry) < min(abs(spre), 3 * abs(sbis) - delta):
+                spre, scur = scur, stry      # paso de interpolación aceptado
+            else:
+                spre = scur = sbis           # rechazado: bisección
+        else:
+            spre = scur = sbis
+        xpre, fpre = xcur, fcur
+        xcur += scur if abs(scur) > delta else (delta if sbis > 0 else -delta)
+        fcur = f(xcur)
+        nf += 1
+    raise RuntimeError(f"sin convergencia en {maxiter} iteraciones")
+
+pruebas = {
+    "x^3 - 2x - 5": (lambda x: x**3 - 2 * x - 5, 2.0, 3.0),
+    "cos x - x": (lambda x: math.cos(x) - x, 0.0, 1.0),
+    "Kepler e=0.9": (lambda E: E - 0.9 * math.sin(E) - 0.3, 0.0, math.pi),
+    "x^3 - 2x + 2": (lambda x: x**3 - 2 * x + 2, -3.0, 2.0),
+    "(x - 1)^3": (lambda x: (x - 1)**3, 0.0, 3.0),
+}
+print(f"{'función':14s} {'nuestro brent':>22s} {'scipy brentq':>22s}   bisección")
+for nombre, (f, a, b) in pruebas.items():
+    x, it, nf = brent(f, a, b)
+    try:
+        r = optimize.brentq(f, a, b, full_output=True)[1]
+        ref = f"{r.iterations:3d} it, {r.function_calls:3d} eval."
+    except RuntimeError as err:
+        ref = "RuntimeError"
+    _, xs = biseccion(f, a, b, xtol=2e-12)
+    print(f"{nombre:14s} {it:8d} it, {nf:3d} eval.   {ref:>22s}   {len(xs) + 2:3d} eval.")
+
+# la carrera de la figura: evaluaciones de f (f' cuenta como una) hasta 12 cifras correctas
+def brent_iterados(f, a, b):
+    xs = []
+    def g(x):
+        xs.append(x)
+        return f(x)
+    brent(g, a, b)
+    return xs[2:]                            # quita f(a) y f(b)
+
+def evals_12(xs, raiz, primera, por_iter):
+    for i, x in enumerate(xs):
+        if abs(x - raiz) / max(abs(raiz), 1) <= 1e-12:
+            return primera + por_iter * i
+    return None
+
+print("\nevaluaciones hasta 12 cifras:  bisección  Newton  secante  Brent")
+for nombre, (f, df, a, b, x0) in {
+        "x^3 - 2x - 5": (lambda x: x**3 - 2 * x - 5, lambda x: 3 * x**2 - 2, 2.0, 3.0, 2.5),
+        "(x - 1)^3": (lambda x: (x - 1)**3, lambda x: 3 * (x - 1)**2, 0.0, 3.0, 2.0)}.items():
+    raiz = biseccion(f, a, b)[0]
+    fila = [evals_12(biseccion(f, a, b)[1], raiz, 3, 1),
+            evals_12(newton(f, df, x0, maxiter=60), raiz, 0, 2),
+            evals_12(secante(f, a, b, maxiter=80), raiz, 1, 1),
+            evals_12(brent_iterados(f, a, b), raiz, 3, 1)]
+    print(f"{nombre:28s}" + "".join(f"{('no llega' if v is None else v):>9}" for v in fila))
+```
+
+Iterations and evaluations match SciPy exactly in the first four cases, confirming a faithful translation. For simple roots Brent needs 8 to 13 evaluations versus forty-something for bisection at the same tolerance. For the triple root it rises above one hundred and `brentq` exhausts its 100-iteration limit.
+
+### Kepler for a hundred thousand orbits at once
+
+A satellite catalog or exoplanet simulation solves Kepler's equation for millions of mean anomalies. In NumPy one iterates over the whole vector rather than looping over orbits, vectorizing the safeguard too. Each component keeps interval $[M - e, M + e]$ containing the root because $\abs{E - M} = e\abs{\sin E} \le e$; if its Newton step falls outside, it bisects.
+
+```python run title="Vectorized Kepler: pure versus safeguarded Newton"
+import numpy as np
+
+def kepler_newton(M, e, E0, tol=1e-12, maxiter=50):
+    E = E0.copy()
+    it = np.zeros(M.shape, int)
+    activo = np.ones(M.shape, bool)
+    for _ in range(maxiter):
+        dE = (E - e * np.sin(E) - M) / (1 - e * np.cos(E))
+        E = np.where(activo, E - dE, E)
+        it += activo
+        activo &= ~(np.abs(dE) <= tol * np.maximum(1, np.abs(E)))
+        if not activo.any():
+            break
+    return E, it
+
+def kepler_seguro(M, e, tol=1e-12, maxiter=100):
+    lo, hi = M - e, M + e                     # |E - M| = e |sen E| <= e
+    E = M.copy()
+    it = np.zeros(M.shape, int)
+    nbis = np.zeros(M.shape, int)
+    activo = np.ones(M.shape, bool)
+    for _ in range(maxiter):
+        f = E - e * np.sin(E) - M
+        lo = np.where(f < 0, E, lo)           # el intervalo se estrecha con el signo de f
+        hi = np.where(f > 0, E, hi)
+        En = E - f / (1 - e * np.cos(E))
+        fuera = (En < lo) | (En > hi)
+        En = np.where(fuera, 0.5 * (lo + hi), En)
+        paso = np.abs(En - E)
+        E = np.where(activo, En, E)
+        it += activo
+        nbis += activo & fuera
+        activo &= paso > tol * np.maximum(1, np.abs(E))
+        if not activo.any():
+            break
+    return E, it, nbis
+
+rng = np.random.default_rng(0)
+M = rng.uniform(0, 2 * np.pi, 50_000)
+for e in (0.9, 0.99):
+    E1, it1 = kepler_newton(M, e, M)
+    r1 = np.abs(E1 - e * np.sin(E1) - M)
+    malos = np.sum(~(r1 < 1e-10))
+    E2, it2, nb = kepler_seguro(M, e)
+    r2 = np.abs(E2 - e * np.sin(E2) - M)
+    E3, it3 = kepler_newton(M, e, np.full_like(M, np.pi))
+    r3 = np.abs(E3 - e * np.sin(E3) - M)
+    print(f"e = {e}")
+    print(f"  Newton desde E0 = M:   {malos} de {M.size} sin converger, residuo máximo {np.nanmax(r1):.1e}", end="")
+    if malos:
+        d = np.minimum(M, 2 * np.pi - M)[~(r1 < 1e-10)]
+        print(f", todas con M a menos de {d.max():.2f} de 0 o de 2 pi", end="")
+    print()
+    print(f"  salvaguardado:         residuo máximo {r2.max():.1e}, iteraciones media {it2.mean():.2f} "
+          f"y máximo {it2.max()}, {np.mean(nb > 0):.1%} de las órbitas bisecan alguna vez")
+    print(f"  Newton desde E0 = pi:  residuo máximo {r3.max():.1e}, iteraciones media {it3.mean():.2f} y máximo {it3.max()}")
+```
+
+With $e = 0.9$ Newton from $E_0 = M$ works for all orbits, but with $e = 0.99$ fails on 795 of 50 000, with residuals up to $10^{20}$: all have $M$ within $0.44$ of $0$ or $2\pi$, where $f'(M) = 1 - e\cos M$ is small and the first step shoots away. Safeguarded Newton converges on all, averaging 5.9 iterations and at most 21; half need at least one bisection. Starting point $E_0 = \pi$, guaranteed by monotone convergence, also works on all without a safeguard, with slightly less work: 5.25 iterations on average and at most 12. When a specific problem permits such analysis, a good starting point can beat a generic safeguard.
+
+### Implied volatility with a black-box formula
+
+For a root finder the pricing formula is an evaluable black box increasing in $\sigma$ (its derivative, *vega*, is positive). Brent needs nothing else. Newton also needs vega and meets its greatest enemy: for deep out-of-the-money options at low volatility, vega is practically zero.
+
+```python run title="Implied volatility: Brent, Newton and an ill-conditioned root"
+import math
+from scipy import optimize
+from scipy.special import ndtr
+
+def precio_call(S, K, T, r, sigma):
+    """Black-Scholes: para el buscador de raíces, una caja negra."""
+    d1 = (math.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * math.sqrt(T))
+    return S * ndtr(d1) - K * math.exp(-r * T) * ndtr(d1 - sigma * math.sqrt(T))
+
+def vega(S, K, T, r, sigma):
+    d1 = (math.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * math.sqrt(T))
+    return S * math.sqrt(T) * math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi)
+
+def newton_vol(g, S, K, T, r, s0, maxiter=50):
+    s = s0
+    for k in range(maxiter):
+        v = vega(S, K, T, r, s)
+        if v == 0:
+            return f"vega = 0 en sigma = {s:.3g}"
+        s_nuevo = s - g(s) / v
+        if not (s_nuevo > 0 and math.isfinite(s_nuevo)):
+            return f"sigma = {s_nuevo:.3g} tras {k + 1} pasos"
+        if abs(s_nuevo - s) < 1e-14:
+            return f"{s_nuevo:.6f} en {k + 1} pasos"
+        s = s_nuevo
+    return "sin convergencia"
+
+casos = [("en el dinero", 100, 100, 1.0, 0.03, 0.25),
+         ("muy fuera del dinero", 100, 150, 0.25, 0.03, 0.30)]
+for nombre, S, K, T, r, sig in casos:
+    C = precio_call(S, K, T, r, sig)
+    g = lambda s: precio_call(S, K, T, r, s) - C
+    x, res = optimize.brentq(g, 1e-4, 5.0, full_output=True)
+    print(f"{nombre}: precio {C:.6f}  brentq -> {x:.12f} con {res.function_calls} evaluaciones")
+    for s0 in (0.05, 0.2, 3.0):
+        print(f"    Newton desde sigma0 = {s0}: {newton_vol(g, S, K, T, r, s0)}")
+
+# muy dentro del dinero y a corto plazo: el precio casi no depende de sigma
+S, K, T, r = 100, 60, 0.1, 0.0
+for s in (0.05, 0.15, 0.25):
+    print(f"\nsigma = {s}: precio = {precio_call(S, K, T, r, s):.15f}   vega = {vega(S, K, T, r, s):.2e}", end="")
+print()
+```
+
+At the money Brent needs 7 evaluations and Newton converges from 0.05 and 0.2, but from $\sigma_0 = 3$ its first step sends $\sigma$ to $-2.92$. Deep out of the money, Newton from $\sigma_0 = 0.05$ meets tiny vega, jumps to $\sigma \approx 10^{52}$, where vega is exactly zero. Brent, which does not use vega, converges in both cases (20 evaluations in the second).
+
+The final case concerns conditioning. Deep in the money and near expiry, the call price equals intrinsic value $S - K = 40$ to the last digit printed for $\sigma = 0.05$ and $\sigma = 0.15$, with vegas $10^{-226}$ and $6\times 10^{-25}$; with $\sigma = 0.25$ price changes only in the eleventh decimal place. Condition number $1/\text{vega}$ is astronomical: implied volatility effectively does not exist; any solver returns some number satisfying $\abs{f} \approx 0$ without meaning. The practical answer is to calculate implied volatility from the out-of-the-money option (here the put at the same strike), whose price does depend on $\sigma$.
+
+## Lab 2: Newton and Broyden for systems
+
+The test problem is Bratu's equation, $-u'' = \lambda e^{u}$ on $(0, 1)$ with $u(0) = u(1) = 0$, a classical combustion model: generated heat grows exponentially with temperature and dissipates by conduction; the stationary solution balances both. With centered differences at $n$ interior points, $h = 1/(n + 1)$, equilibrium is the nonlinear system
+$$
+F_i(\vb{u}) = \frac{-u_{i-1} + 2u_i - u_{i+1}}{h^2} - \lambda e^{u_i} = 0, \qquad i = 1, \dots, n,
+$$
+with tridiagonal Jacobian $\mat{J} = \mat{A} - \lambda\diag(e^{\vb{u}})$. For $\lambda$ below critical value $\lambda^* \approx 3.51$ there are two solutions; Newton from $\vb{u} = \vb{0}$ finds the lower-temperature one.
+
+```python run title="Newton with finite-difference Jacobian, LU and damping; Broyden"
+import numpy as np
+from scipy.linalg import lu_factor, lu_solve
+from scipy import optimize
+
+class Contador:
+    """Envuelve F para contar sus evaluaciones."""
+    def __init__(self, F):
+        self.F, self.n = F, 0
+    def __call__(self, x):
+        self.n += 1
+        return self.F(x)
+
+def jacobiano_dif(F, x, Fx):
+    J = np.empty((Fx.size, x.size))
+    for j in range(x.size):
+        h = np.sqrt(np.finfo(float).eps) * max(1.0, abs(x[j]))
+        xh = x.copy()
+        xh[j] += h
+        J[:, j] = (F(xh) - Fx) / h
+    return J
+
+def newton_sistema(F, x0, J=None, tol=1e-10, maxiter=50, amortiguar=True, alfa=1e-4):
+    x = np.array(x0, dtype=float)
+    Fx = F(x)
+    hist = [np.linalg.norm(Fx)]
+    for _ in range(maxiter):
+        if hist[-1] <= tol:
+            break
+        Jx = J(x) if J is not None else jacobiano_dif(F, x, Fx)
+        s = lu_solve(lu_factor(Jx), -Fx)          # resolver, nunca invertir
+        lam = 1.0
+        while True:
+            xn = x + lam * s
+            Fn = F(xn)
+            if not amortiguar or np.linalg.norm(Fn) <= (1 - alfa * lam) * hist[-1] or lam < 1e-10:
+                break
+            lam /= 2                              # Armijo hacia atrás
+        x, Fx = xn, Fn
+        hist.append(np.linalg.norm(Fx))
+    return x, hist
+
+def broyden(F, x0, B0, tol=1e-10, maxiter=100):
+    x = np.array(x0, dtype=float)
+    Fx = F(x)
+    H = np.linalg.inv(B0)                         # una sola inversa, al principio
+    hist = [np.linalg.norm(Fx)]
+    for _ in range(maxiter):
+        if hist[-1] <= tol:
+            break
+        s = -H @ Fx
+        xn = x + s
+        Fn = F(xn)
+        y = Fn - Fx
+        Hy = H @ y
+        H += np.outer(s - Hy, s @ H) / (s @ Hy)   # Sherman-Morrison: O(n^2)
+        x, Fx = xn, Fn
+        hist.append(np.linalg.norm(Fx))
+    return x, hist
+
+def bratu(n, lam):
+    h = 1 / (n + 1)
+    def F(u):
+        up = np.concatenate([[0.0], u, [0.0]])
+        return (-up[:-2] + 2 * up[1:-1] - up[2:]) / h**2 - lam * np.exp(u)
+    def J(u):
+        return (np.diag(np.full(n, 2 / h**2)) - np.diag(np.full(n - 1, 1 / h**2), 1)
+                - np.diag(np.full(n - 1, 1 / h**2), -1) - lam * np.diag(np.exp(u)))
+    return F, J
+
+n = 40
+for lam in (1.0, 3.0, 3.5):
+    F, J = bratu(n, lam)
+    u0 = np.zeros(n)
+    print(f"lambda = {lam}")
+    Fc = Contador(F); u, h = newton_sistema(Fc, u0, J=J)
+    print(f"  Newton, J analítico:      {len(h) - 1:2d} it, {Fc.n:4d} eval. de F   max u = {u.max():.6f}   "
+          f"|F|: {' '.join(f'{v:.0e}' for v in h)}")
+    Fc = Contador(F); u, h = newton_sistema(Fc, u0)
+    print(f"  Newton, J por diferencias: {len(h) - 1:2d} it, {Fc.n:4d} eval. de F   max u = {u.max():.6f}")
+    Fc = Contador(F); B0 = jacobiano_dif(Fc, u0, Fc(u0)); u, h = broyden(Fc, u0, B0)
+    print(f"  Broyden, B0 por difer.:    {len(h) - 1:2d} it, {Fc.n:4d} eval. de F   max u = {u.max():.6f}")
+    Fc = Contador(F); sol = optimize.root(Fc, u0, method="hybr")
+    print(f"  scipy root (hybr):                {Fc.n:4d} eval. de F   max u = {sol.x.max():.6f}   éxito: {sol.success}")
+```
+
+All four variants reach the same solution; cost differs. With analytic Jacobian Newton needs 3 to 7 iterations and shows the quadratic signature: residual passes $10^{-2}$, $10^{-6}$ and $10^{-13}$, its exponent nearly doubling each step. Finite differences take the same iterations but $n + 1 = 41$ evaluations each. Broyden pays $n$ initial Jacobian evaluations once, then one per iteration: 4 to 10 iterations, more than Newton, but 46 to 52 evaluations versus 124 to 288 for finite-difference Newton. `root` with `hybr` behaves like trust-region Broyden, as MINPACK should: 51 to 59 evaluations, $n$ initial Jacobian evaluations plus 11 to 19. Notice $\lambda = 3.5$ near criticality: Newton needs more iterations because at turning point $\lambda^*$ the solution Jacobian becomes singular, and nearby the quadratic convergence constant proportional to $\norm{\mat{J}(\vb{x}^*)\inv}$ grows.
+
+The earlier planar system shows the other side: robustness.
+
+```python run title="Far from the root: pure, damped and Broyden"
+import numpy as np
+import warnings
+
+F2 = lambda v: np.array([v[0]**2 + v[1]**2 - 4, np.exp(v[0]) + v[1] - 1])
+J2 = lambda v: np.array([[2 * v[0], 2 * v[1]], [np.exp(v[0]), 1.0]])
+
+for x0 in [(1.0, 1.0), (0.5, 0.3), (-0.4, -0.5)]:
+    x0 = np.array(x0)
+    print(f"x0 = {x0},  det J(x0) = {np.linalg.det(J2(x0)):.3f}")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for nombre, (x, h) in [("puro", newton_sistema(F2, x0, J=J2, amortiguar=False)),
+                               ("amortiguado", newton_sistema(F2, x0, J=J2)),
+                               ("Broyden", broyden(F2, x0, J2(x0), maxiter=40))]:
+            print(f"   {nombre:12s} {len(h) - 1:2d} it   x = {np.round(x, 4)}   |F| = {h[-1]:.1e}")
+```
+
+From $(0.5, 0.3)$, where $\det\mat{J} \approx 0.01$, pure Newton takes a huge first step and never recovers; damped Newton reaches root $(1.0042, -1.7296)$ in a few iterations; Broyden without line search inherits Newton's fragility and ends at `nan`. This is why production code does not use bare methods.
+
+## The professional version
+
+| SciPy function | Method | Requires | When |
+|---|---|---|---|
+| `optimize.brentq(f, a, b)` | Brent (lesson variant) | sign-changing interval | default in one variable |
+| `optimize.bisect(f, a, b)` | bisection | interval | if $f$ is noisy or discontinuous |
+| `optimize.newton(f, x0, fprime=df)` | Newton | $f'$ and good $x_0$ | cheap derivative and reliable start |
+| `optimize.newton(f, x0)` | secant | good $x_0$ | no derivative or bracket |
+| `optimize.newton(f, x0, fprime, fprime2)` | Halley (order 3) | $f'$ and $f''$ | very cheap derivatives |
+| `optimize.root_scalar(f, method=...)` | all above | method-dependent | unified interface |
+| `optimize.root(F, x0, method="hybr")` | Powell hybrid (MINPACK) | only $\vb{F}$ | small and medium systems |
+| `optimize.root(F, x0, method="krylov")` | inexact Newton–Krylov | only $\vb{F}$ | large systems |
+
+`optimize.newton` also accepts a vector of starting points and iterates all components at once, like vectorized Kepler (without safeguarding). In PyTorch and JAX, when a root finder is part of a trained model, rather than backpropagating through iterations use the implicit function theorem, $\dd x^*/\dd\theta = -f_x\inv f_\theta$, covered in lesson 16 on <Ref to="m09.differentiating-iterative-solvers">differentiating iterative solvers</Ref>.
+
+```python run title="SciPy for scalar equations and systems"
+import math
+import numpy as np
+from scipy import optimize
+
+f = lambda x: x**3 - 2 * x - 5
+df = lambda x: 3 * x**2 - 2
+d2f = lambda x: 6 * x
+
+for metodo, kw in [("brentq", dict(bracket=[2, 3])), ("bisect", dict(bracket=[2, 3])),
+                   ("newton", dict(x0=2.5, fprime=df)), ("secant", dict(x0=2.0, x1=3.0)),
+                   ("halley", dict(x0=2.5, fprime=df, fprime2=d2f))]:
+    r = optimize.root_scalar(f, method=metodo, **kw)
+    print(f"{metodo:7s} x = {r.root:.15f}  iteraciones {r.iterations:2d}  evaluaciones {r.function_calls:2d}")
+
+# Kepler vectorizado con optimize.newton (sin salvaguarda)
+M = np.linspace(0.1, 6.0, 5)
+E = optimize.newton(lambda E: E - 0.5 * np.sin(E) - M, M, fprime=lambda E: 1 - 0.5 * np.cos(E))
+print("\nKepler e = 0.5:", np.round(E, 6), " residuo máximo:", np.abs(E - 0.5 * np.sin(E) - M).max())
+```
+
+## Common mistakes
+
+<Warning title="Stopping when |f(x)| is small without considering conditioning">
+For an ill-conditioned root, $\abs{f}$ is tiny far from the root: in $(x - 1)^7$, $\abs{f(x)} \le 10^{-10}$ throughout $\abs{x - 1} \le 0.037$; with deep-in-the-money implied volatility, $\abs{f} = 0$ for any reasonable $\sigma$. Use interval or step as the main criterion, combine absolute and relative tolerance, and if using residual scale it with $\abs{f'}$.
+</Warning>
+
+<Warning title="Using unsafeguarded Newton in production">
+Newton can diverge (arctan), cycle ($x^3 - 2x + 2$ from 0), divide by nearly zero derivatives (Kepler with $e = 0.99$) or jump to another root (fractal basins). In one variable with a bracket, use Brent or Newton safeguarded by bisection. For systems use Newton with line search or trust region.
+</Warning>
+
+<Warning title="Choosing a poor finite-difference Jacobian step">
+A fixed step like $h = 10^{-10}$ leaves only about 6 correct digits in the quotient due to cancellation, and $h = 10^{-3}$ introduces truncation error of order $h$. Rule $h_j = \sqrt{u}\max(1, \abs{x_j})$ balances the errors for a forward quotient; its justification and centered and complex-step schemes are in lesson 13.
+</Warning>
+
+<Warning title="Mishandling absolute and relative tolerances">
+Relative alone does not terminate for a zero root; absolute alone may not terminate for a large root because its ulp exceeds tolerance. Use $\mathrm{xtol} + \mathrm{rtol}\abs{x}$ with $\mathrm{rtol}$ at least a few machine epsilons.
+</Warning>
+
+<Warning title="Seeking an even-multiplicity root with bisection or Brent">
+A double root does not change sign: $f(a)$ and $f(b)$ have the same sign, invisible to bracketing methods. If double roots are suspected (such as tangencies), seek zeros of $f'$ or minimize $\abs{f}$.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="biseccion-iteraciones" title="How many bisections?" difficulty={1} question="You apply bisection to a continuous function changing sign on $[0, 1]$. What is the minimum number of iterations (midpoint evaluations) guaranteeing a sign-changing interval shorter than $10^{-10}$?" answer={34} hints={["After $k$ iterations the interval has length $2^{-k}$.", String.raw`Find the smallest integer with $2^{-k} < 10^{-10}$, meaning $k > 10\log_2 10$.`]} solution="After $k$ bisections length is $2^{-k}$. We need $2^{-k} < 10^{-10}$, meaning $k > 10\log_2 10 = 33.22$, hence $k = 34$: $2^{-33} \approx 1.16\times 10^{-10}$ is insufficient and $2^{-34} \approx 5.8\times 10^{-11}$ suffices. If the midpoint only needs to be within $10^{-10}$ of a root, $2^{-(k+1)} < 10^{-10}$ suffices, one iteration fewer." commonMistakes={{ "33": String.raw`$2^{-33} \approx 1.16\times 10^{-10}$ is still above $10^{-10}$. After 33 iterations the midpoint is guaranteed within $10^{-10}$ of a root, but the question asks about interval length.`, "10": "Bisection gains one bit, not one decimal digit, per iteration: about 3.3 are needed per digit.", "30": String.raw`$2^{-30} \approx 9.3\times 10^{-10}$: you used $2^{10} \approx 10^3$, short by 2.4 % per factor.` }} />
+
+<NumericExercise id="newton-raiz-2" title="Three Newton steps" difficulty={1} question="Apply three Newton iterations to $f(x) = x^2 - 2$ from $x_0 = 1$. What is $x_3$? Give the exact fraction or seven decimal places." answer={1.4142156862745099} rtol={1e-8} hints={[String.raw`The step is $x_{k+1} = x_k - (x_k^2 - 2)/(2x_k) = \tfrac12(x_k + 2/x_k)$.`, "Use fractions: $x_1 = 3/2$."]} solution="$x_{k+1} = \tfrac12(x_k + 2/x_k)$ is Babylonian iteration. $x_1 = \tfrac12(1 + 2) = 3/2$; $x_2 = \tfrac12(3/2 + 4/3) = 17/12 \approx 1.4166667$; $x_3 = \tfrac12(17/12 + 24/17) = 577/408 \approx 1.4142157$. Errors are $0.0858$, $0.00245$ and $2.1\times 10^{-6}$: each is roughly $0.354$ times the square of the previous one, with $f''/(2f') = 2/(2\cdot 2\sqrt2) = 1/(2\sqrt2) \approx 0.354$." commonMistakes={{ "1.4166666666666667": "That is $x_2 = 17/12$: one iteration remains.", "1.5": "That is $x_1$.", "1.4142135623730951": String.raw`That is $\sqrt2$, the limit. After three steps error is still $2\times 10^{-6}$.` }} />
+
+<NumericExercise id="constante-newton" title="The error constant" difficulty={2} question="Newton's method on $f(x) = x^3 - 2x - 5$, with root $x^* \approx 2.0945515$, has error $e_{k+1}/e_k^2 \to C$. What is $C$?" answer={0.5629789457779008} rtol={2e-3} hints={["Use Newton's error equation.", String.raw`$C = f''(x^*)/(2f'(x^*))$ with $f'' = 6x$ and $f' = 3x^2 - 2$.`]} solution="$C = f''(x^*)/(2f'(x^*)) = 6x^*/(2(3x^{*2} - 2)) = 12.567/(2\cdot 11.161) \approx 0.563$. It is positive: near the root Newton's error has the sign of $C$, so iterates approach from the right (the function is convex there), as in the monotone convergence theorem." commonMistakes={{ "1.1259578915558016": String.raw`Missing denominator 2: $C = f''/(2f')$.`, "0.28148947288895": String.raw`You used $f''/(4f')$ or divided by 2 twice.`, "-0.5629789457779008": String.raw`Check the sign: $x_{k+1} - x^* = \frac{f''(\xi)}{2f'(x_k)}(x_k - x^*)^2$, with $f'' > 0$ and $f' > 0$ here.` }} />
+
+<Quiz id="reescrituras" title="Four rewritings" difficulty={2} question="Equation $x^3 - 2x - 5 = 0$ has real root $x^* \approx 2.0946$. For which rewritings $x = g(x)$ does $x_{k+1} = g(x_k)$ converge when $x_0$ is sufficiently close to $x^*$?" options={[String.raw`$g_1(x) = (2x + 5)^{1/3}$`, String.raw`$g_2(x) = (x^3 - 5)/2$`, String.raw`$g_3(x) = 5/(x^2 - 2)$`, String.raw`$g_4(x) = \sqrt{2 + 5/x}$`]} answer={[0, 3]} optionNotes={[String.raw`Converges: $g_1'(x) = \tfrac23(2x + 5)^{-2/3}$ and at the root $2x^* + 5 \approx 9.19$, so $g_1'(x^*) \approx 0.152$. Fast, monotone linear convergence.`, String.raw`Diverges: $g_2'(x^*) = 3x^{*2}/2 \approx 6.58$. This “natural” rearrangement of the linear term repels.`, String.raw`Diverges: $g_3'(x) = -10x/(x^2 - 2)^2$ and $g_3'(x^*) \approx -3.68$. The negative sign causes oscillation but magnitude above 1 drives iterates away.`, String.raw`Converges: $g_4'(x) = -\frac{5}{2x^2\sqrt{2 + 5/x}}$ and $g_4'(x^*) \approx -0.272$. Oscillatory linear convergence, somewhat slower than $g_1$.`]} explanation="Near the root what matters is $|g'(x^*)|$. All four rearrangements are algebraically equivalent and share the fixed point, but two attract and two repel it. Newton makes $g'(x^*) = 0$." />
+
+<NumericExercise id="orden-medido" title="Measuring an order" difficulty={2} question="Secant on Kepler's equation $E - 0.9\sin E - 0.3 = 0$ from $x_0 = 0$ and $x_1 = \pi$ gives errors $\abs{e_{8}} = 7.86\times 10^{-4}$, $\abs{e_9} = 7.46\times 10^{-6}$ and $\abs{e_{10}} = 3.97\times 10^{-9}$ at $x_8$, $x_9$ and $x_{10}$. Estimate order from these errors." answer={1.6186} rtol={1e-2} hints={[String.raw`Take logarithms in $\abs{e_{k+1}} \approx C\abs{e_k}^p$ and eliminate $C$ by subtracting consecutive equations.`]} solution="$p_9 = \ln(\abs{e_{10}}/\abs{e_9})/\ln(\abs{e_9}/\abs{e_8}) = \ln(5.32\times 10^{-4})/\ln(9.49\times 10^{-3}) = (-7.539)/(-4.658) \approx 1.619$, nearly the golden ratio $1.618$. Earlier errors, still far from the root, yield erratic estimates, and the next error, $2\times 10^{-14}$, is almost at the rounding floor: hence measure in the intermediate window." commonMistakes={{ "0.6178": "You inverted the ratio: the numerator is the logarithm of the last error ratio.", "2": "That is Newton's order; these errors give less.", "0.056": "You divided error ratios instead of their logarithms." }} />
+
+<Quiz id="raiz-triple" title="Newton at a triple root" difficulty={2} question="You apply Newton to $f(x) = (x - 1)^3 e^{x}$ from $x_0 = 1.5$. What happens and what restores quadratic convergence?" options={[String.raw`It converges linearly at rate $2/3$; $x_{k+1} = x_k - 3f(x_k)/f'(x_k)$ restores quadratic convergence.`, String.raw`It converges linearly at rate $1/2$; $x_{k+1} = x_k - 2f(x_k)/f'(x_k)$ restores quadratic convergence.`, String.raw`It converges quadratically because $f'(x) \ne 0$ for $x \ne 1$ and iterates never equal 1.`, String.raw`It does not converge because $f'(1) = 0$ and Newton's step is undefined at the root.`]} answer={0} optionNotes={[String.raw`Correct. Multiplicity $m = 3$ gives iteration function $g'(1) = 1 - 1/m = 2/3$; $e^x$ changes nothing because it is nonzero. Modified Newton with $m = 3$ has $g'(1) = 0$.`, String.raw`That is a double root. Here multiplicity is 3, rate is $1 - 1/3$ and the factor is 3; using 2 remains order 1 at rate $1/3$.`, String.raw`Quadratic convergence requires $f'(x^*) \ne 0$ at the root, not away from it. Here $f'(1) = 0$ and $g'(1) = 2/3 \ne 0$.`, String.raw`The step is evaluated only at iterates, which do not exactly reach 1; the method converges slowly.`]} explanation="At a root of multiplicity $m$, Newton is linear with rate $1 - 1/m$. If $m$ is known, multiply the step by $m$; otherwise apply Newton to $f/f'$, which has a simple root. Neither improves conditioning: the root cannot be located better than $\varepsilon_f^{1/m}$." />
+
+<Quiz id="criterio-parada" title="A misleading residual" difficulty={2} question="A program seeks a root of a degree-7 polynomial which, unknown to it, is expanded $(x - 1)^7$. It stops at $x = 1.03$ because $\abs{f(1.03)} \le 10^{-10}$. What is true?" options={[String.raw`The criterion is sound: $|f| \le 10^{-10}$ guarantees error around $10^{-10}$.`, String.raw`Error is $0.03$, consistent with the criterion: $\abs{f(x)} = \abs{x - 1}^7 \le 10^{-10}$ only requires $\abs{x - 1} \le 10^{-10/7} \approx 0.037$.`, String.raw`The program is wrong: in exact arithmetic $|f(1.03)|$ would greatly exceed $10^{-10}$.`, String.raw`A step criterion $|x_{k+1} - x_k| \le 10^{-10}$ and more iterations would give the root to 10 digits.`]} answer={1} optionNotes={[String.raw`Only for a simple root with $\abs{f'} \approx 1$. Error is of order $(\abs{f}/\abs{f^{(m)}/m!})^{1/m}$, here $m = 7$.`, String.raw`Correct: $0.03^7 \approx 2.2\times 10^{-11} \le 10^{-10}$. The residual does not distinguish $x = 1.03$ from the root.`, String.raw`$0.03^7 \approx 2.2\times 10^{-11}$ is below $10^{-10}$ even in exact arithmetic. Rounding is not responsible here.`, String.raw`No criterion fixes conditioning: with expanded coefficients rounding noise makes computed sign random up to $|x - 1| \approx 0.0085$, so 10 digits cannot be obtained.`]} explanation="Distance to the root certified by a residual depends on conditioning. For multiple roots or flat functions, residual is a poor criterion and conditioning imposes a limit no method overcomes." />
+
+<Quiz id="broyden-1d" title="Broyden in one dimension" difficulty={2} question="What does Broyden's method reduce to for a single equation $f(x) = 0$?" options={["Newton's method, because $B_k$ converges to $f'(x^*)$.", "The secant method: secant equation $B_{k+1}s_k = y_k$ determines $B_{k+1} = (f(x_{k+1}) - f(x_k))/(x_{k+1} - x_k)$.", "Bisection, because the rank-one update uses no derivatives.", "Fixed-point iteration with $g(x) = x - f(x)/B_0$, because $B_k$ does not change."]} answer={1} optionNotes={[String.raw`$B_k$ is a difference quotient, not the derivative at $x_k$, and order is $1.618$, not 2. In $n$ dimensions it is not even necessarily true that $\mat{B}_k \to \mat{J}(\vb{x}^*)$.`, String.raw`Correct. In one dimension the secant equation has one solution, given by Broyden's formula: $B_k + (y_k - B_k s_k)s_k/s_k^2 = y_k/s_k$. Thus Broyden is “secant in $n$ dimensions”.`, "Bisection uses no slope or $B_k$; Broyden keeps no interval.", String.raw`That is the chord method (Newton with frozen derivative), converging only linearly. Broyden updates $B_k$ each step.`]} explanation="Broyden generalizes secant: in $n$ dimensions the secant equation cannot determine $\mat{B}_{k+1}$ alone, so minimum Frobenius-norm change selects a solution." />
+
+<ProofExercise id="newton-cuadratica" title="Newton's quadratic convergence" difficulty={3} statement="Let $f \in C^2$ near $x^*$ with $f(x^*) = 0$ and $f'(x^*) \ne 0$. There exists $\delta > 0$ such that if $\abs{x_0 - x^*} \le \delta$, Newton iterates are defined, remain within $\le \delta$ of $x^*$ and satisfy $\abs{x_{k+1} - x^*} \le M\abs{x_k - x^*}^2$, with $e_{k+1}/e_k^2 \to f''(x^*)/(2f'(x^*))$." setup="Write $e_k = x_k - x^*$ and $I_\delta = [x^* - \delta, x^* + \delta]$." steps={[
+  { prompt: String.raw`First ensure the step is defined. How do you choose an initial $\delta_0$?`, options: [String.raw`By continuity of $f'$ and $f'(x^*) \ne 0$, there is $\delta_0 > 0$ with $\abs{f'(x)} \ge \tfrac12\abs{f'(x^*)} > 0$ on $I_{\delta_0}$.`, String.raw`Since $f(x^*) = 0$, there is $\delta_0$ with small $\abs{f(x)}$ on $I_{\delta_0}$, enough for a small step.`, String.raw`Take $\delta_0 = \abs{f'(x^*)}$.`], answer: 0, optionNotes: [String.raw`Correct. Then $f'$ never vanishes on $I_{\delta_0}$ and $M = \max_{I_{\delta_0}}\abs{f''}/(2\min_{I_{\delta_0}}\abs{f'})$ is finite.`, String.raw`Small $f$ does not prevent $f'$ vanishing, making $f/f'$ undefined or huge. Control the denominator.`, String.raw`A $\delta$ cannot be chosen from a derivative's value alone: it lacks length units and does not ensure $f'$ is nonzero on $I_\delta$.`] },
+  { prompt: String.raw`If $x_k \in I_{\delta_0}$, what error identity holds?`, options: [String.raw`$e_{k+1} = \frac{f''(\xi_k)}{2f'(x_k)}\,e_k^2$ with $\xi_k$ between $x_k$ and $x^*$, by Taylor expansion of $f$ at $x_k$ evaluated at $x^*$ with Lagrange remainder.`, String.raw`$e_{k+1} = \frac{f''(\xi_k)}{2f'(x^*)}\,e_k^2$, by Taylor expansion of $f$ around $x^*$.`, String.raw`$e_{k+1} = f'(\xi_k)\,e_k$, by the mean value theorem applied to $f$.`], answer: 0, optionNotes: [String.raw`Exactly: $0 = f(x_k) - f'(x_k)e_k + \tfrac12 f''(\xi_k)e_k^2$; divide by $f'(x_k)$ and substitute into $x_{k+1} = x_k - f(x_k)/f'(x_k)$.`, String.raw`Newton's step divides by $f'(x_k)$, not $f'(x^*)$; expanding around $x^*$ gives a different, more complex expression. They agree in the limit, but the exact identity uses $f'(x_k)$.`, String.raw`That gives a linear bound on error in $f(x_k)$, not iterate error; it misses cancellation of first-order terms making Newton quadratic.`] },
+  { prompt: String.raw`How do you choose $\delta \le \delta_0$ so iterates cannot escape?`, options: [String.raw`With $M\delta < 1$: if $\abs{e_k} \le \delta$, then $\abs{e_{k+1}} \le M\abs{e_k}^2 \le (M\delta)\abs{e_k} < \abs{e_k} \le \delta$, so by induction all iterates lie in $I_\delta$.`, String.raw`With exactly $\delta = 1/M$: then $M\abs{e_k}^2 \le \abs{e_k}$.`, String.raw`Any $\delta \le \delta_0$ works because the error identity is quadratic.`], answer: 0, optionNotes: [String.raw`Correct. Also $\abs{e_k} \le (M\delta)^k\delta \to 0$, giving convergence, and bound $\abs{e_{k+1}} \le M\abs{e_k}^2$ is order 2.`, String.raw`With $M\delta = 1$ we only get $\abs{e_{k+1}} \le \abs{e_k}$, not initial-phase convergence to zero. Strict inequality is needed.`, String.raw`No: if $\abs{e_0}$ is large, $M\abs{e_0}^2$ may exceed $\abs{e_0}$ and the next iterate can leave the interval where $M$ is valid, as with arctan.`] },
+  { prompt: String.raw`How do you identify the asymptotic constant?`, options: [String.raw`Since $e_k \to 0$, $x_k \to x^*$ and $\xi_k \to x^*$; continuity of $f''$ and $f'$ gives $e_{k+1}/e_k^2 = f''(\xi_k)/(2f'(x_k)) \to f''(x^*)/(2f'(x^*))$.`, String.raw`The constant is $M$, because it appears in the bound.`, String.raw`The constant is 1, because order is 2.`], answer: 0, optionNotes: [String.raw`Exactly. If $f''(x^*) \ne 0$ order is exactly 2; if $f''(x^*) = 0$, convergence is faster than quadratic.`, "$M$ is a bound valid throughout the interval, generally larger than the limit. The limit is the value at the root.", "Order and constant differ: two order-2 methods can have very different constants."] }
+]} conclusion="Newton therefore converges quadratically from any $x_0$ sufficiently near a simple root, with asymptotic constant $f''(x^*)/(2f'(x^*))$. Assumption $f'(x^*) \ne 0$ is essential: without it $M$ is not finite and convergence is linear." />
+
+<CodeExercise id="newton-salvaguardado" title="Safeguarded Newton" difficulty={3} prompt="Implement `safeguarded_newton(f, df, a, b, tol=1e-12, maxiter=200)` returning a root of `f` in `[a, b]` given opposite signs for `f(a)` and `f(b)` (raise `ValueError` otherwise). Start at the midpoint, always maintain a sign-changing bracket, take a Newton step when it lies within the bracket and reduces step size sufficiently, and bisect otherwise. Never evaluate `f` outside `[a, b]` or divide by `df(x) = 0`. Stop when the Newton or bisection step is smaller than `tol`." starter={`import math
+
+def safeguarded_newton(f, df, a, b, tol=1e-12, maxiter=200):
+    """Newton con salvaguarda de bisección. Devuelve una raíz de f en [a, b]."""
+    fa, fb = f(a), f(b)
+    # tu código: comprueba el cambio de signo; orienta el intervalo; itera Newton desde el
+    # punto medio y biseca si el paso sale del intervalo o no se reduce lo bastante;
+    # actualiza el intervalo con el signo de f en cada nuevo iterado
+    return (a + b) / 2`} tests={`import math
+
+class _Registro:
+    def __init__(self, f):
+        self.f, self.xs = f, []
+    def __call__(self, x):
+        self.xs.append(x)
+        return self.f(x)
+
+def test_no_sale():
+    "arctan en [-4, 10]: Newton puro desde el punto medio divergiría; aquí no sale del intervalo"
+    f = _Registro(math.atan)
+    x = safeguarded_newton(f, lambda x: 1 / (1 + x * x), -4.0, 10.0)
+    assert abs(x) < 1e-9, f"esperaba 0, obtuve {x}"
+    assert min(f.xs) >= -4.0 and max(f.xs) <= 10.0, f"evaluó f fuera de [-4, 10]: {min(f.xs)}, {max(f.xs)}"
+
+def test_derivada_nula():
+    "x^3 - 3x - 1 en [0, 2]: en el punto medio x = 1 la derivada es exactamente 0"
+    x = safeguarded_newton(lambda x: x**3 - 3 * x - 1, lambda x: 3 * x * x - 3, 0.0, 2.0)
+    assert abs(x - 1.8793852415718166) < 1e-10, f"esperaba 1.8793852..., obtuve {x}"
+
+def test_raiz_multiple():
+    "(x - 1)^3 e^x en [0, 2.5]: raíz triple"
+    f = lambda x: (x - 1)**3 * math.exp(x)
+    df = lambda x: (3 * (x - 1)**2 + (x - 1)**3) * math.exp(x)
+    x = safeguarded_newton(f, df, 0.0, 2.5)
+    assert abs(x - 1) < 1e-8, f"esperaba 1, obtuve {x}"
+
+def test_ciclo():
+    "x^3 - 2x + 2 en [-3, 2]: el intervalo contiene el 2-ciclo 0, 1 de Newton puro"
+    x = safeguarded_newton(lambda x: x**3 - 2 * x + 2, lambda x: 3 * x * x - 2, -3.0, 2.0)
+    assert abs(x + 1.7692923542386314) < 1e-10, f"esperaba -1.7692923..., obtuve {x}"
+
+def test_rapido():
+    "cos x - x en [0, 1]: debe usar Newton y converger con pocas evaluaciones"
+    f = _Registro(lambda x: math.cos(x) - x)
+    x = safeguarded_newton(f, lambda x: -math.sin(x) - 1, 0.0, 1.0)
+    assert abs(x - 0.7390851332151607) < 1e-12, f"esperaba 0.7390851..., obtuve {x}"
+    assert len(f.xs) <= 9, f"demasiadas evaluaciones de f: {len(f.xs)} (la bisección necesitaría unas 40)"
+
+def test_sin_cambio_de_signo():
+    "Sin cambio de signo, ValueError"
+    try:
+        safeguarded_newton(lambda x: x * x + 1, lambda x: 2 * x, -1.0, 1.0)
+    except ValueError:
+        return
+    assert False, "debía lanzar ValueError"
+`} solution={`import math
+
+def safeguarded_newton(f, df, a, b, tol=1e-12, maxiter=200):
+    fa, fb = f(a), f(b)
+    if fa == 0:
+        return a
+    if fb == 0:
+        return b
+    if (fa < 0) == (fb < 0):
+        raise ValueError("f(a) y f(b) deben tener signos opuestos")
+    if fa > 0:                     # orientación: f(a) < 0 < f(b), aunque a > b
+        a, b = b, a
+    x = (a + b) / 2
+    dx_old = dx = abs(b - a)
+    fx, dfx = f(x), df(x)
+    for _ in range(maxiter):
+        fuera = ((x - b) * dfx - fx) * ((x - a) * dfx - fx) > 0   # el paso de Newton sale de [a, b] (o dfx = 0)
+        lento = abs(2 * fx) > abs(dx_old * dfx)                     # no reduce el paso a la mitad del anterior
+        if fuera or lento:
+            dx_old, dx = dx, (b - a) / 2
+            x = a + dx
+        else:
+            dx_old, dx = dx, fx / dfx
+            x = x - dx
+        if abs(dx) < tol:
+            return x
+        fx, dfx = f(x), df(x)
+        if fx == 0:
+            return x
+        if fx < 0:
+            a = x
+        else:
+            b = x
+    return x`} hints={["Orient the bracket so $f(a) < 0 < f(b)$ (even if that leaves $a > b$): updating becomes trivial.", String.raw`Newton step $x - f/f'$ lies in $[a, b]$ if and only if $((x - b)f' - f)((x - a)f' - f) \le 0$, a division-free test that also rejects $f' = 0$.`, "To avoid getting stuck at a multiple root, also bisect if the new step is not less than half the step from two iterations ago."]} />
+
+## Summary
+
+<KeyIdea>A root finder is judged by its guarantees, convergence speed and stopping rule. Bisection guarantees and Newton is fast; production methods like Brent or Newton with line search combine both, and root conditioning $1/|f'(x^*)|$ determines meaningful precision.</KeyIdea>
+
+- **Bisection:** with a sign change, always converges one bit per evaluation; $\lceil\log_2((b - a)/\tau)\rceil$ iterations for interval length $\tau$. In floating point use midpoint $a + (b - a)/2$, compare signs and stop when no doubles remain inside.
+- **Fixed point:** converges locally if $\abs{g'(x^*)} < 1$ at rate $g'(x^*)$; order is that of the first nonzero derivative of $g$ at $x^*$.
+- **Empirical order:** $p_k = \log(e_{k+1}/e_k)/\log(e_k/e_{k-1})$ in the asymptotic phase above noise, or use steps if the root is unknown. This tests an implementation.
+- **Newton:** quadratic near a simple root, with $e_{k+1}/e_k^2 \to f''/(2f')$; linear at rate $1 - 1/m$ for multiplicity $m$; far away it can diverge, cycle or jump among fractal basins.
+- **Secant and Brent:** secant has order $1.618$ with one evaluation per step; Brent combines secant, inverse quadratic interpolation and bisection with a bracket guarantee.
+- **Systems:** Newton solves $\mat{J}\vb{s} = -\vb{F}$ with LU, is quadratic with invertible $\mat{J}(\vb{x}^*)$, and is globalized by line search on $\norm{\vb{F}}$ or trust regions. Broyden updates the Jacobian with rank one and converges superlinearly with one evaluation per iteration.
+- **Stopping:** interval or step with $\mathrm{xtol} + \mathrm{rtol}\abs{x}$, residual only scaled by conditioning, and always a maximum iteration count.

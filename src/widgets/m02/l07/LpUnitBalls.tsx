@@ -19,6 +19,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { C, num, lpNorm, lpSphere, dualExp, pFromU, uFromP, fmtP, fixU, r9, r9v, chipStyle, chipActive, panelTitle } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Bolas unidad de ℓp y dispersión.
@@ -72,7 +74,9 @@ function minNormRaw(a: Vec2, p: number): { t: number; pts: Vec2[]; edge: [Vec2, 
   return { t, pts: [x], edge: null };
 }
 
-export default function LpUnitBalls() {
+export default function LpUnitBalls({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [u, setU] = useState(uFromP(1));
   const [x, setX] = useState<Vec2>(X0);
   const [alpha, setAlpha] = useState(ALPHA0);
@@ -127,11 +131,12 @@ export default function LpUnitBalls() {
 
   return (
     <Widget
-      hint="Mueve $p$ y la orientación de la recta. Arrastra el punto violeta. Pulsa «Inflar la bola» para ver el primer contacto."
+      locale={locale}
+      hint={english ? 'Change $p$ and the line orientation. Drag the purple point. Press “Inflate the ball” to see first contact.' : 'Mueve $p$ y la orientación de la recta. Arrastra el punto violeta. Pulsa «Inflar la bola» para ver el primer contacto.'}
       onReset={reset}
       controls={
         <>
-          <Slider label="Exponente $p$" value={u} min={0} max={2} step={0.005} onChange={setU} format={() => fmtP(p)} color={C.ball} />
+          <Slider label={english ? 'Exponent $p$' : 'Exponente $p$'} value={u} min={0} max={2} step={0.005} onChange={setU} format={() => fmtP(p)} color={C.ball} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {PRESETS.map((pr) => {
               const active = Number.isFinite(pr.p) ? Math.abs(p - pr.p) < 1e-6 : !Number.isFinite(p);
@@ -142,45 +147,45 @@ export default function LpUnitBalls() {
               );
             })}
           </div>
-          <ControlGroup title="Recta de restricción">
-            <Slider label="Orientación de $\vb{a}$ (grados)" value={alpha} min={0} max={90} step={0.5} onChange={setAlpha} format={(v) => `${v.toFixed(1)}°`} />
+          <ControlGroup title={english ? 'Constraint line' : 'Recta de restricción'}>
+            <Slider label={english ? 'Orientation of $\\vb{a}$ (degrees)' : 'Orientación de $\\vb{a}$ (grados)'} value={alpha} min={0} max={90} step={0.5} onChange={setAlpha} format={(v) => `${v.toFixed(1)}°`} />
             <div>
-              <Button onClick={inflate}>Inflar la bola</Button>
+              <Button onClick={inflate}>{english ? 'Inflate the ball' : 'Inflar la bola'}</Button>
             </div>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="$\norm{\vb{x}}_p$ del punto violeta" value={fixU(nx, 3)} color={VIOLET} />
-          <Readout label="$\norm{\vb{m}}_p$, con $\vb{m} = \tfrac12(\vb{e}_1 + \vb{e}_2)$" value={fixU(mid, 3)} />
-          {isNorm ? <Readout label="Exponente dual $q$" value={fmtP(q)} /> : null}
-          <Readout label="Solución $\vb{x}^*$" value={`(${fixU(xs[0], 2)}, ${fixU(xs[1], 2)})`} color={C.result} emphasis />
-          <Readout label="No nulas en $\vb{x}^*$" value={tie ? 'empate' : `${nnz} de 2`} />
+          <Readout label={english ? '$\\norm{\\vb{x}}_p$ of the purple point' : '$\\norm{\\vb{x}}_p$ del punto violeta'} value={fixU(nx, 3)} color={VIOLET} />
+          <Readout label={english ? '$\\norm{\\vb{m}}_p$, with $\\vb{m} = \\tfrac12(\\vb{e}_1 + \\vb{e}_2)$' : '$\\norm{\\vb{m}}_p$, con $\\vb{m} = \\tfrac12(\\vb{e}_1 + \\vb{e}_2)$'} value={fixU(mid, 3)} />
+          {isNorm ? <Readout label={english ? 'Dual exponent $q$' : 'Exponente dual $q$'} value={fmtP(q)} /> : null}
+          <Readout label={english ? 'Solution $\\vb{x}^*$' : 'Solución $\\vb{x}^*$'} value={`(${fixU(xs[0], 2)}, ${fixU(xs[1], 2)})`} color={C.result} emphasis />
+          <Readout label={english ? 'Nonzero in $\\vb{x}^*$' : 'No nulas en $\\vb{x}^*$'} value={tie ? (english ? 'tie' : 'empate') : `${nnz} ${english ? 'of' : 'de'} 2`} />
           <Readout label="$\norm{\vb{x}^*}_p$" value={fixU(sol.t, 3)} />
           {midOut ? (
             <Callout tone="warn">
-              <RichText text="Con $p < 1$ el punto medio de dos puntos de la bola queda fuera: la bola no es convexa y $\norm{\vb{e}_1 + \vb{e}_2}_p > \norm{\vb{e}_1}_p + \norm{\vb{e}_2}_p$. No es una norma." />
+              <RichText text={english ? 'With $p < 1$ the midpoint of two points in the ball lies outside: the ball is not convex and $\\norm{\\vb{e}_1 + \\vb{e}_2}_p > \\norm{\\vb{e}_1}_p + \\norm{\\vb{e}_2}_p$. It is not a norm.' : 'Con $p < 1$ el punto medio de dos puntos de la bola queda fuera: la bola no es convexa y $\\norm{\\vb{e}_1 + \\vb{e}_2}_p > \\norm{\\vb{e}_1}_p + \\norm{\\vb{e}_2}_p$. No es una norma.'} />
             </Callout>
           ) : tie ? (
             <Callout tone="info">
-              <RichText text="Empate: la recta es paralela a un lado de la bola y hay más de un minimizador." />
+              <RichText text={english ? 'Tie: the line is parallel to a side of the ball and there is more than one minimizer.' : 'Empate: la recta es paralela a un lado de la bola y hay más de un minimizador.'} />
             </Callout>
           ) : nnz < 2 && p <= 1 + 1e-9 ? (
             <Callout tone="good">
-              <RichText text="La bola toca la recta en un vértice: la solución tiene una coordenada nula." />
+              <RichText text={english ? 'The ball touches the line at a vertex: the solution has a zero coordinate.' : 'La bola toca la recta en un vértice: la solución tiene una coordenada nula.'} />
             </Callout>
           ) : nnz < 2 && Math.min(Math.abs(a[0]), Math.abs(a[1])) < 1e-6 ? (
             <Callout tone="info">
-              <RichText text="La recta es perpendicular a un eje: el contacto cae sobre ese eje por simetría, no por un vértice de la bola." />
+              <RichText text={english ? 'The line is perpendicular to an axis: contact falls on that axis by symmetry, not because of a ball vertex.' : 'La recta es perpendicular a un eje: el contacto cae sobre ese eje por simetría, no por un vértice de la bola.'} />
             </Callout>
           ) : nnz < 2 ? (
             <Callout tone="info">
-              <RichText text="Con $p$ tan cerca de 1 la bola casi tiene vértices: la otra coordenada de $\vb{x}^*$ es diminuta, pero no nula." />
+              <RichText text={english ? 'With $p$ so close to 1 the ball nearly has vertices: the other coordinate of $\\vb{x}^*$ is tiny but nonzero.' : 'Con $p$ tan cerca de 1 la bola casi tiene vértices: la otra coordenada de $\\vb{x}^*$ es diminuta, pero no nula.'} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Bola sin vértices: el contacto tiene, en general, las dos coordenadas no nulas." />
+              <RichText text={english ? 'A ball without vertices: contact generally has both coordinates nonzero.' : 'Bola sin vértices: el contacto tiene, en general, las dos coordenadas no nulas.'} />
             </Callout>
           )}
         </>
@@ -189,9 +194,9 @@ export default function LpUnitBalls() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 273px), 1fr))', gap: '18px 14px' }}>
         <div>
           <div style={panelTitle}>
-            <RichText text="Bola unidad $\{\vb{x} : \norm{\vb{x}}_p \le 1\}$" />
+            <RichText text={english ? 'Unit ball $\\{\\vb{x} : \\norm{\\vb{x}}_p \\le 1\\}$' : 'Bola unidad $\\{\\vb{x} : \\norm{\\vb{x}}_p \\le 1\\}$'} />
           </div>
-          <Plot x={[-1.75, 1.75]} y={[-1.75, 1.75]} xStep={1} yStep={1} ariaLabel="Bola unidad de la norma l p en el plano">
+          <Plot x={[-1.75, 1.75]} y={[-1.75, 1.75]} xStep={1} yStep={1} ariaLabel={english ? 'Unit ball of the l p norm in the plane' : 'Bola unidad de la norma l p en el plano'}>
             {[1, 2, Infinity].map((pr) => (
               <Curve key={String(pr)} points={lpSphere(pr)} color="var(--ink-3)" width={1} dashed opacity={0.55} />
             ))}
@@ -201,23 +206,23 @@ export default function LpUnitBalls() {
             <PointMark at={[1, 0]} r={4} color="var(--ink-2)" />
             <PointMark at={[0, 1]} r={4} color="var(--ink-2)" />
             <PointMark at={[0.5, 0.5]} r={4.5} color={midOut ? C.y : 'var(--ink-2)'} hollow label="\vb{m}" labelOffset={[-24, 4]} />
-            <Draggable value={x} onChange={(v) => setX([Math.max(-1.6, Math.min(1.6, v[0])), Math.max(-1.6, Math.min(1.6, v[1]))])} color={VIOLET} snap={0.05} label="\vb{x}" name="punto x" />
+            <Draggable value={x} onChange={(v) => setX([Math.max(-1.6, Math.min(1.6, v[0])), Math.max(-1.6, Math.min(1.6, v[1]))])} color={VIOLET} snap={0.05} label="\vb{x}" name={english ? 'point x' : 'punto x'} />
           </Plot>
           <div style={{ marginTop: 8 }}>
             <Legend
               items={[
-                { label: `bola de $\\ell_{${Number.isFinite(p) ? num(p, 2) : '\\infty'}}$`, color: C.ball, kind: 'area' },
-                { label: '$\\ell_1$, $\\ell_2$, $\\ell_\\infty$ (referencia)', color: 'var(--ink-3)', kind: 'dash' },
-                { label: 'bola escalada que pasa por $\\vb{x}$', color: VIOLET, kind: 'dash' },
+                { label: `${english ? 'ball of' : 'bola de'} $\\ell_{${Number.isFinite(p) ? num(p, 2) : '\\infty'}}$`, color: C.ball, kind: 'area' },
+                { label: english ? '$\\ell_1$, $\\ell_2$, $\\ell_\\infty$ (reference)' : '$\\ell_1$, $\\ell_2$, $\\ell_\\infty$ (referencia)', color: 'var(--ink-3)', kind: 'dash' },
+                { label: english ? 'scaled ball through $\\vb{x}$' : 'bola escalada que pasa por $\\vb{x}$', color: VIOLET, kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div>
           <div style={panelTitle}>
-            <RichText text="Menor bola que toca la recta $\vb{a}\T\vb{x} = h$" />
+            <RichText text={english ? 'Smallest ball touching the line $\\vb{a}\\T\\vb{x} = h$' : 'Menor bola que toca la recta $\\vb{a}\\T\\vb{x} = h$'} />
           </div>
-          <Plot x={[-1.05, 2.05]} y={[-1.05, 2.05]} xStep={1} yStep={1} ariaLabel="Menor bola l p que toca una recta">
+          <Plot x={[-1.05, 2.05]} y={[-1.05, 2.05]} xStep={1} yStep={1} ariaLabel={english ? 'Smallest l p ball touching a line' : 'Menor bola l p que toca una recta'}>
             <Polygon points={lpSphere(p, Math.max(1e-6, grow * sol.t))} fill={C.ball} fillOpacity={0.14} stroke={C.ball} width={2} />
             <InfiniteLine point={sol2} direction={[-a[1], a[0]]} color="var(--ink-2)" width={2} />
             {Math.abs(p - 2) > 1e-6 && <PointMark at={sol2} r={4.5} color="var(--ink-3)" hollow label="\ell_2" labelOffset={l2Off} />}
@@ -228,9 +233,9 @@ export default function LpUnitBalls() {
           <div style={{ marginTop: 8 }}>
             <Legend
               items={[
-                { label: 'recta $\\vb{a}\\T\\vb{x} = h$', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'contacto $\\vb{x}^*$: mínima $\\norm{\\cdot}_p$', color: C.result, kind: 'dot' },
-                { label: 'solución de mínima $\\norm{\\cdot}_2$', color: 'var(--ink-3)', kind: 'dot' },
+                { label: english ? 'line $\\vb{a}\\T\\vb{x} = h$' : 'recta $\\vb{a}\\T\\vb{x} = h$', color: 'var(--ink-2)', kind: 'line' },
+                { label: english ? 'contact $\\vb{x}^*$: minimum $\\norm{\\cdot}_p$' : 'contacto $\\vb{x}^*$: mínima $\\norm{\\cdot}_p$', color: C.result, kind: 'dot' },
+                { label: english ? 'minimum $\\norm{\\cdot}_2$ solution' : 'solución de mínima $\\norm{\\cdot}_2$', color: 'var(--ink-3)', kind: 'dot' },
               ]}
             />
           </div>

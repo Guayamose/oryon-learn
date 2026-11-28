@@ -22,7 +22,8 @@ const atomLabel = (a: string) => {
   return x === 't' ? `t@${y}` : y === 't' ? `${x}∈t` : `${x}@${y}`;
 };
 
-export default function LandmarkGraph() {
+export default function LandmarkGraph({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [inst, setInst] = useState<Inst>('small');
   const [back, setBack] = useState(true);
   const [mode, setMode] = useState<'plan' | 'manual'>('plan');
@@ -101,34 +102,35 @@ export default function LandmarkGraph() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint={mode === 'plan' ? 'Avanza el plan paso a paso y mira qué landmarks se aceptan y cuáles hacen falta otra vez.' : 'Elige acciones aplicables. Prueba a descargar un paquete donde no toca o a irte de A antes de tiempo.'}
+      hint={en ? (mode === 'plan' ? 'Advance the plan step by step and see which landmarks are accepted and which are needed again.' : 'Choose applicable actions. Try unloading a package at the wrong location or leaving A too early.') : (mode === 'plan' ? 'Avanza el plan paso a paso y mira qué landmarks se aceptan y cuáles hacen falta otra vez.' : 'Elige acciones aplicables. Prueba a descargar un paquete donde no toca o a irte de A antes de tiempo.')}
       controls={
         <>
-          <Segmented label="Problema" value={inst} options={[{ value: 'small', label: '3 lugares, 2 paquetes' }, { value: 'big', label: '4 lugares, 3 paquetes' }]} onChange={(v) => { setInst(v); setManual([]); stepper.reset(); }} />
-          <Toggle label="El camión vuelve a su origen" checked={back} onChange={(v) => { setBack(v); setManual([]); stepper.reset(); }} />
-          <Segmented label="Recorrido" value={mode} options={[{ value: 'plan', label: 'plan óptimo' }, { value: 'manual', label: 'elige tú' }]} onChange={(v) => { setMode(v); setManual([]); stepper.reset(); }} />
+          <Segmented label={en ? 'Problem' : 'Problema'} value={inst} options={[{ value: 'small', label: en ? '3 locations, 2 packages' : '3 lugares, 2 paquetes' }, { value: 'big', label: en ? '4 locations, 3 packages' : '4 lugares, 3 paquetes' }]} onChange={(v) => { setInst(v); setManual([]); stepper.reset(); }} />
+          <Toggle label={en ? 'Truck returns to origin' : 'El camión vuelve a su origen'} checked={back} onChange={(v) => { setBack(v); setManual([]); stepper.reset(); }} />
+          <Segmented label={en ? 'Traversal' : 'Recorrido'} value={mode} options={[{ value: 'plan', label: en ? 'optimal plan' : 'plan óptimo' }, { value: 'manual', label: en ? 'choose actions' : 'elige tú' }]} onChange={(v) => { setMode(v); setManual([]); stepper.reset(); }} />
         </>
       }
       readouts={
         <>
           <Readout label="Landmarks $n$" value={String(n)} />
-          <Readout label="Aceptados" value={String(trace.acc.size)} color={VIZ(3)} />
-          <Readout label="Hacen falta otra vez" value={String(trace.again.size)} color={VIZ(8)} />
-          <Readout label="$h_{\text{LM}} = n - \text{aceptados} + \text{otra vez}$" value={String(hlm)} emphasis />
-          <Readout label="$h^*$ restante" value={String(hstar)} />
+          <Readout label={en ? 'Accepted' : 'Aceptados'} value={String(trace.acc.size)} color={VIZ(3)} />
+          <Readout label={en ? 'Needed again' : 'Hacen falta otra vez'} value={String(trace.again.size)} color={VIZ(8)} />
+          <Readout label={en ? String.raw`$h_{\text{LM}} = n - \text{accepted} + \text{needed again}$` : String.raw`$h_{\text{LM}} = n - \text{aceptados} + \text{otra vez}$`} value={String(hlm)} emphasis />
+          <Readout label={en ? '$h^*$ remaining' : '$h^*$ restante'} value={String(hstar)} />
           {done ? (
-            <Callout tone="good">Meta alcanzada en {seq.length} acciones (óptimo: {opt.length}).</Callout>
+            <Callout tone="good">{en ? `Goal reached in ${seq.length} actions (optimum: ${opt.length}).` : `Meta alcanzada en ${seq.length} acciones (óptimo: ${opt.length}).`}</Callout>
           ) : hlm > hstar ? (
             <Callout tone="warn">
-              <RichText text={`$h_{\\text{LM}} = ${hlm} > h^* = ${hstar}$: el recuento no es admisible en general.`} />
+              <RichText text={en ? `$h_{\\text{LM}} = ${hlm} > h^* = ${hstar}$: the count is not admissible in general.` : `$h_{\\text{LM}} = ${hlm} > h^* = ${hstar}$: el recuento no es admisible en general.`} />
             </Callout>
           ) : null}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={width} height={mapH} viewBox={`0 0 ${width} ${mapH}`} style={{ display: 'block' }} role="img" aria-label="Carretera con el camión y los paquetes">
+        <svg width={width} height={mapH} viewBox={`0 0 ${width} ${mapH}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Road with truck and packages' : 'Carretera con el camión y los paquetes'}>
           <line x1={r2(px(0))} x2={r2(px(places.length - 1))} y1={32} y2={32} stroke="var(--ink-3)" strokeWidth={2} />
           {places.map((l, i) => (
             <g key={l}>
@@ -162,8 +164,8 @@ export default function LandmarkGraph() {
               );
             })}
         </svg>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.2rem' }}>Grafo de landmarks (flecha: tiene que lograrse antes)</div>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label="Grafo de landmarks con sus órdenes">
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.2rem' }}>{en ? 'Landmark graph (arrow: must be achieved before)' : 'Grafo de landmarks (flecha: tiene que lograrse antes)'}</div>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Landmark graph and orderings' : 'Grafo de landmarks con sus órdenes'}>
           <defs>
             <marker id="lm-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M0 0L8 4L0 8z" fill="var(--ink-3)" />
@@ -193,20 +195,20 @@ export default function LandmarkGraph() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'aceptado', color: VIZ(3), kind: 'dot' },
-              { label: 'hace falta otra vez', color: VIZ(8), kind: 'dot' },
-              { label: 'pendiente', color: 'var(--ink-3)', kind: 'dot' },
+              { label: en ? 'accepted' : 'aceptado', color: VIZ(3), kind: 'dot' },
+              { label: en ? 'needed again' : 'hace falta otra vez', color: VIZ(8), kind: 'dot' },
+              { label: en ? 'pending' : 'pendiente', color: 'var(--ink-3)', kind: 'dot' },
             ]}
           />
-          <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.15rem' }}><RichText text={`Borde grueso: landmark que es meta. Valores de $h_{\\text{LM}}$ en el recorrido: ${trace.hs.join(' → ')}`} /></div>
+          <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.15rem' }}><RichText text={en ? `Thick border: a landmark that is a goal. $h_{\\text{LM}}$ values along the traversal: ${trace.hs.join(' → ')}` : `Borde grueso: landmark que es meta. Valores de $h_{\\text{LM}}$ en el recorrido: ${trace.hs.join(' → ')}`} /></div>
         </div>
         <div style={{ marginTop: '0.5rem' }}>
           {mode === 'plan' ? (
             <>
               <div style={{ font: '0.8rem var(--font-mono)', color: 'var(--ink-2)', minHeight: '1.2rem', marginBottom: '0.25rem' }}>
-                {seq.length ? `${seq.length}. ${task.actions[seq[seq.length - 1]].name}` : 'estado inicial'}
+                {seq.length ? `${seq.length}. ${task.actions[seq[seq.length - 1]].name}` : (en ? 'initial state' : 'estado inicial')}
               </div>
-              <Player stepper={stepper} />
+              <Player locale={locale} stepper={stepper} />
             </>
           ) : (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
@@ -216,7 +218,7 @@ export default function LandmarkGraph() {
                 </Button>
               ))}
               <Button onClick={() => setManual(manual.slice(0, -1))} disabled={!manual.length}>
-                Deshacer
+                {en ? 'Undo' : 'Deshacer'}
               </Button>
             </div>
           )}

@@ -35,7 +35,9 @@ function parenTex(s: number[][], i: number, j: number, top = true): string {
   return top ? inner : `(${inner})`;
 }
 
-export default function MatrixChainTriangle() {
+export default function MatrixChainTriangle({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names: Record<Exclude<Preset, 'libre'>, string> = { cientos: 'A hundred times worse', clrs: 'Cormen et al. example', vector: 'Five matrices and a vector', fila: 'A row vector and five matrices' };
   const [p, setP] = useState<number[]>(P0);
   const [preset, setPreset] = useState<Preset>('cientos');
   const [sel, setSel] = useState<[number, number] | null>(null);
@@ -135,7 +137,7 @@ export default function MatrixChainTriangle() {
 
   return (
     <Widget
-      hint="Pulsa una celda para ver sus candidatos y su árbol; pasa por las barras para probar otros cortes k. Reproduce la animación: cada fila del triángulo solo lee filas inferiores."
+      hint={en ? 'Click a cell to see its candidates and tree; hover over bars to try other splits k. Play the animation: each triangle row reads only lower rows.' : 'Pulsa una celda para ver sus candidatos y su árbol; pasa por las barras para probar otros cortes k. Reproduce la animación: cada fila del triángulo solo lee filas inferiores.'}
       onReset={() => {
         setP(P0);
         setPreset('cientos');
@@ -148,41 +150,41 @@ export default function MatrixChainTriangle() {
       controls={
         <>
           <Select<Preset>
-            label="Ejemplos"
+            label={en ? 'Examples' : 'Ejemplos'}
             value={preset}
             onChange={loadPreset}
             options={[
-              ...(preset === 'libre' ? [{ value: 'libre' as Preset, label: 'Personalizado' }] : []),
-              ...(Object.keys(PRESETS) as Exclude<Preset, 'libre'>[]).map((k) => ({ value: k as Preset, label: PRESETS[k].label })),
+              ...(preset === 'libre' ? [{ value: 'libre' as Preset, label: en ? 'Custom' : 'Personalizado' }] : []),
+              ...(Object.keys(PRESETS) as Exclude<Preset, 'libre'>[]).map((k) => ({ value: k as Preset, label: en ? names[k] : PRESETS[k].label })),
             ]}
           />
-          <ControlGroup title="Dimensiones de la cadena">
+          <ControlGroup title={en ? 'Chain dimensions' : 'Dimensiones de la cadena'}>
             {p.map((d, k) => (
               <Slider key={k} label={`p${'₀₁₂₃₄₅₆'[k]}`} value={d} min={1} max={100} step={1} onChange={(v) => setDim(k, v)} format={(v) => String(Math.round(v))} />
             ))}
           </ControlGroup>
-          <Button onClick={randomize}>Dimensiones aleatorias</Button>
+          <Button onClick={randomize}>{en ? 'Random dimensions' : 'Dimensiones aleatorias'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Coste óptimo m[1, 6]" value={complete ? thousands(opt) : '…'} emphasis color={C_ACTIVE} />
-          <Readout label="De izquierda a derecha" value={thousands(l2r)} />
-          <Readout label="Izquierda a derecha / óptimo" value={complete ? `${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(2)}×` : '…'} emphasis />
-          <Readout label="Peor parentizado" value={thousands(worst)} />
-          <Readout label="Parentizados posibles" value={`C₅ = ${catalan(N - 1)}`} />
+          <Readout label={en ? 'Optimal cost m[1, 6]' : 'Coste óptimo m[1, 6]'} value={complete ? thousands(opt) : '…'} emphasis color={C_ACTIVE} />
+          <Readout label={en ? 'Left to right' : 'De izquierda a derecha'} value={thousands(l2r)} />
+          <Readout label={en ? 'Left to right / optimum' : 'Izquierda a derecha / óptimo'} value={complete ? `${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(2)}×` : '…'} emphasis />
+          <Readout label={en ? 'Worst parenthesization' : 'Peor parentizado'} value={thousands(worst)} />
+          <Readout label={en ? 'Possible parenthesizations' : 'Parentizados posibles'} value={`C₅ = ${catalan(N - 1)}`} />
           {complete && (
             <Callout tone={ratio >= 20 ? 'warn' : 'info'}>
-              <RichText text={`Óptimo: $${parenTex(res.s, 0, N - 1)}$. ${ratio >= 1.005 ? `Multiplicar de izquierda a derecha cuesta ${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(2)} veces más.` : 'Aquí el orden de izquierda a derecha ya es óptimo.'}`} />
+              <RichText text={en ? `Optimum: $${parenTex(res.s, 0, N - 1)}$. ${ratio >= 1.005 ? `Multiplying left to right costs ${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(2)} times as much.` : 'Here left-to-right order is already optimal.'}` : `Óptimo: $${parenTex(res.s, 0, N - 1)}$. ${ratio >= 1.005 ? `Multiplicar de izquierda a derecha cuesta ${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(2)} veces más.` : 'Aquí el orden de izquierda a derecha ya es óptimo.'}`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Tabla triangular de la cadena de matrices, girada 45 grados" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Triangular matrix-chain table rotated 45 degrees' : 'Tabla triangular de la cadena de matrices, girada 45 grados'} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={mX} y={13} style={{ ...txt, fontWeight: 600, fontSize: 11 }}>
-            {narrow ? 'm[i, j]: coste mínimo de Aᵢ···Aⱼ' : 'Celda (i, j) = coste mínimo de Aᵢ···Aⱼ, dibujada sobre su tramo de matrices'}
+            {en ? (narrow ? 'm[i, j]: minimum cost of Aᵢ···Aⱼ' : 'Cell (i, j) = minimum cost of Aᵢ···Aⱼ, drawn over its matrix segment') : (narrow ? 'm[i, j]: coste mínimo de Aᵢ···Aⱼ' : 'Celda (i, j) = coste mínimo de Aᵢ···Aⱼ, dibujada sobre su tramo de matrices')}
           </text>
           {/* etiquetas de longitud */}
           {Array.from({ length: N - 1 }, (_, t) => t + 2).map((L) => {
@@ -218,7 +220,7 @@ export default function MatrixChainTriangle() {
                 key={`${i}-${j}`}
                 role="button"
                 tabIndex={filled ? 0 : -1}
-                aria-label={`Celda ${i + 1}, ${j + 1}${filled ? `: ${val}` : ', sin calcular'}`}
+                aria-label={`${en ? 'Cell' : 'Celda'} ${i + 1}, ${j + 1}${filled ? `: ${val}` : en ? ', not calculated' : ', sin calcular'}`}
                 onClick={() => {
                   if (!filled) return;
                   setSel([i, j]);
@@ -333,7 +335,7 @@ export default function MatrixChainTriangle() {
             }}
             label={(s) => {
               const [i, j] = res.order[s];
-              return `celda (${i + 1}, ${j + 1}), ℓ = ${j - i + 1}`;
+              return `${en ? 'cell' : 'celda'} (${i + 1}, ${j + 1}), ℓ = ${j - i + 1}`;
             }}
           />
         </div>
@@ -341,13 +343,13 @@ export default function MatrixChainTriangle() {
         <div style={{ marginTop: '0.55rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
           {ai === aj ? (
             <div style={{ color: 'var(--ink-3)' }}>
-              <RichText text={`Celda $(${ai + 1}, ${aj + 1})$: una sola matriz, coste $0$. Es un caso base.`} />
+              <RichText text={en ? `Cell $(${ai + 1}, ${aj + 1})$: one matrix, cost $0$. This is a base case.` : `Celda $(${ai + 1}, ${aj + 1})$: una sola matriz, coste $0$. Es un caso base.`} />
             </div>
           ) : (
             <>
               <div style={{ marginBottom: '0.3rem' }}>
                 <RichText
-                  text={`Candidatos para $m[${ai + 1}, ${aj + 1}] = \\min_k\\, m[${ai + 1}, k] + m[k+1, ${aj + 1}] + p_{${ai}}\\,p_k\\,p_{${aj + 1}}$`}
+                  text={`${en ? 'Candidates for' : 'Candidatos para'} $m[${ai + 1}, ${aj + 1}] = \\min_k\\, m[${ai + 1}, k] + m[k+1, ${aj + 1}] + p_{${ai}}\\,p_k\\,p_{${aj + 1}}$`}
                 />
               </div>
               {cands.map((c) => {
@@ -364,7 +366,7 @@ export default function MatrixChainTriangle() {
                     onClick={() => setKSel(c.k)}
                     tabIndex={0}
                     role="button"
-                    aria-label={`Corte k = ${c.k + 1}, coste ${c.total}`}
+                    aria-label={`${en ? 'Split' : 'Corte'} k = ${c.k + 1}, ${en ? 'cost' : 'coste'} ${c.total}`}
                     style={{
                       display: 'grid',
                       gridTemplateColumns: narrow ? '3.2rem minmax(0, 1fr) 4.2rem' : '9.5rem minmax(0, 1fr) 5.2rem',
@@ -401,7 +403,7 @@ export default function MatrixChainTriangle() {
                     </b>{' '}
                     = <b style={{ color: 'var(--ink)' }}>{thousands(cand.total)}</b>
                   </span>
-                  <span style={{ marginLeft: '0.5rem' }}>{kShow === bestK ? '(el mínimo)' : `(${(cand.total / Math.max(1, res.m[ai][aj])).toFixed(2)} veces el mínimo)`}</span>
+                  <span style={{ marginLeft: '0.5rem' }}>{kShow === bestK ? (en ? '(the minimum)' : '(el mínimo)') : `(${(cand.total / Math.max(1, res.m[ai][aj])).toFixed(2)} ${en ? 'times the minimum' : 'veces el mínimo'})`}</span>
                 </div>
               )}
             </>

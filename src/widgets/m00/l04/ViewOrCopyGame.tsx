@@ -1,6 +1,7 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Button, Readout, Callout, Legend, RichText } from '@/widgets/kit';
-import { ROUNDS, CAT_LABEL, type Category, gridGeom, ROW_COLORS, tup, int, r2, useNarrow, prod } from './lib';
+import { ROUNDS, CAT_LABEL, CAT_LABEL_EN, type Category, gridGeom, ROW_COLORS, tup, int, r2, useNarrow, prod } from './lib';
 
 type Guess = 'vista' | 'copia';
 const CW = 30;
@@ -11,7 +12,8 @@ const colorOf = (v: number) => ROW_COLORS[Math.floor(v / 6) % 4];
  * a = np.arange(24.0).reshape(4, 6) y ver después los punteros a memoria. Todas las rondas
  * están verificadas con NumPy 2 (np.shares_memory, strides, flags y puntero de datos).
  */
-export default function ViewOrCopyGame() {
+export default function ViewOrCopyGame({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [round, setRound] = useState(0);
   const [answers, setAnswers] = useState<(Guess | null)[]>(() => ROUNDS.map(() => null));
   const narrow = useNarrow();
@@ -89,7 +91,7 @@ export default function ViewOrCopyGame() {
   };
 
   const dots = (
-    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }} aria-label="Progreso">
+    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }} aria-label={en ? "Progress" : "Progreso"}>
       {ROUNDS.map((_, i) => {
         const a = answers[i];
         const bg = a === null ? 'transparent' : correct(i) ? 'var(--status-good)' : 'var(--viz-8)';
@@ -98,7 +100,7 @@ export default function ViewOrCopyGame() {
             key={i}
             type="button"
             onClick={() => setRound(i)}
-            aria-label={`Ronda ${i + 1}`}
+            aria-label={`${en ? 'Round' : 'Ronda'} ${i + 1}`}
             style={{
               width: 14,
               height: 14,
@@ -115,9 +117,9 @@ export default function ViewOrCopyGame() {
   );
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Apuesta antes de mirar. Los puntos de arriba llevan la cuenta y permiten volver a cualquier ronda."
+      hint={en ? "Make a guess before revealing the answer. The dots track progress and let you revisit any round." : "Apuesta antes de mirar. Los puntos de arriba llevan la cuenta y permiten volver a cualquier ronda."}
       onReset={() => {
         setAnswers(ROUNDS.map(() => null));
         setRound(0);
@@ -127,9 +129,9 @@ export default function ViewOrCopyGame() {
           <>
             <Readout label="`r.shape`" value={revealed ? tup(R.shape) : '?'} />
             <Readout label="`r.strides`" value={revealed ? tup(R.strides) : '?'} emphasis />
-            <Readout label="offset respecto a `a`" value={revealed ? (R.view ? `${int(R.offset ?? 0)} B` : 'buffer propio') : '?'} />
+            <Readout label={en ? "Offset relative to `a`" : "offset respecto a `a`"} value={revealed ? (R.view ? `${int(R.offset ?? 0)} B` : (en ? "separate buffer" : "buffer propio")) : '?'} />
             <Readout label="`np.shares_memory(a, r)`" value={revealed ? (R.view ? 'True' : 'False') : '?'} color={revealed ? (R.view ? 'var(--viz-3)' : 'var(--viz-8)') : undefined} />
-            <Readout label="C / F contiguo · escribible" value={revealed ? `${R.C ? 'sí' : 'no'} / ${R.F ? 'sí' : 'no'} · ${R.writeable ? 'sí' : 'no'}` : '?'} />
+            <Readout label={en ? "C / F contiguous · writable" : "C / F contiguo · escribible"} value={revealed ? `${R.C ? (en ? "yes" : "sí") : 'no'} / ${R.F ? (en ? "yes" : "sí") : 'no'} · ${R.writeable ? (en ? "yes" : "sí") : 'no'}` : '?'} />
           </>
         )
       }
@@ -137,29 +139,29 @@ export default function ViewOrCopyGame() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem 1rem', flexWrap: 'wrap', padding: '0 0.25rem 0.5rem' }}>
         {dots}
         <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600 }}>
-          Aciertos: {hits} de {answered}
+          {en ? 'Correct' : 'Aciertos'}: {hits} {en ? 'of' : 'de'} {answered}
         </span>
       </div>
 
       {done ? (
         <div style={{ padding: '0.75rem 0.5rem 0.5rem', display: 'grid', gap: '0.75rem' }}>
           <div style={{ fontSize: '1.15em', fontWeight: 650 }}>
-            Resultado: {hits} de {ROUNDS.length}
+            {en ? 'Result' : 'Resultado'}: {hits} {en ? 'of' : 'de'} {ROUNDS.length}
           </div>
           {Object.keys(misses).length ? (
             <Callout tone="warn">
               <RichText
-                text={`Fallos por tipo: ${(Object.keys(misses) as Category[]).map((c) => `${CAT_LABEL[c]} (${misses[c]})`).join(', ')}. Pulsa los puntos rojos para repasar esas rondas.`}
+                text={(en ? `Misses by category: ${(Object.keys(misses) as Category[]).map((c) => `${CAT_LABEL_EN[c]} (${misses[c]})`).join(', ')}. Select the red dots to review those rounds.` : `Fallos por tipo: ${(Object.keys(misses) as Category[]).map((c) => `${CAT_LABEL[c]} (${misses[c]})`).join(', ')}. Pulsa los puntos rojos para repasar esas rondas.`)}
               />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text="Ningún fallo: tu modelo mental de strides coincide con el de NumPy." />
+              <RichText text={en ? "Every answer is correct. Your model of strides matches NumPy's behavior." : "Ningún fallo: tu modelo mental de strides coincide con el de NumPy."} />
             </Callout>
           )}
           <RichText
             as="div"
-            text="La regla que resume las doce rondas: el slicing básico, `.T`, `broadcast_to` y los reshape que solo parten ejes (o fusionan ejes compatibles) son vistas; el indexado avanzado, las máscaras, `astype` y los reshape que tendrían que fusionar ejes con un hueco entre ellos son copias."
+            text={en ? "Basic slicing, `.T`, `broadcast_to`, and reshapes that split axes or merge compatible axes return views. Advanced indexing, masks, `astype` by default, and reshapes that must merge across gaps return copies." : "La regla que resume las doce rondas: el slicing básico, `.T`, `broadcast_to` y los reshape que solo parten ejes (o fusionan ejes compatibles) son vistas; el indexado avanzado, las máscaras, `astype` y los reshape que tendrían que fusionar ejes con un hueco entre ellos son copias."}
           />
           <div>
             <Button
@@ -169,14 +171,14 @@ export default function ViewOrCopyGame() {
                 setRound(0);
               }}
             >
-              Jugar otra vez
+              {en ? 'Play again' : 'Jugar otra vez'}
             </Button>
           </div>
         </div>
       ) : (
         <>
           <div style={{ padding: '0 0.25rem', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            Ronda {round + 1} de {ROUNDS.length} · <code>a = np.arange(24.0).reshape(4, 6)</code>, strides <code>(48, 8)</code>
+            {en ? 'Round' : 'Ronda'} {round + 1} {en ? 'of' : 'de'} {ROUNDS.length} · <code>a = np.arange(24.0).reshape(4, 6)</code>, strides <code>(48, 8)</code>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem 1rem', flexWrap: 'wrap', padding: '0.5rem 0.25rem 0.6rem' }}>
             <code style={{ fontSize: '1.2em', fontWeight: 600, padding: '0.25rem 0.6rem', borderRadius: 6, background: 'var(--surface-2)', border: '1px solid var(--line)', overflowWrap: 'anywhere' }}>
@@ -184,17 +186,17 @@ export default function ViewOrCopyGame() {
             </code>
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
               <Button variant={guess === 'vista' ? 'primary' : 'default'} onClick={() => answer('vista')} disabled={revealed && guess !== 'vista'}>
-                Vista
+                {en ? 'View' : 'Vista'}
               </Button>
               <Button variant={guess === 'copia' ? 'primary' : 'default'} onClick={() => answer('copia')} disabled={revealed && guess !== 'copia'}>
-                Copia
+                {en ? 'Copy' : 'Copia'}
               </Button>
             </div>
           </div>
 
-          <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: `${Math.round(width * 1.1)}px`, margin: '0 auto' }} role="img" aria-label="El resultado r y la memoria de a">
+          <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: `${Math.round(width * 1.1)}px`, margin: '0 auto' }} role="img" aria-label={en ? "Result r and memory of a" : "El resultado r y la memoria de a"}>
             <text x={r2(sx)} y={12} fontSize={11.5} fontWeight={600} fill="var(--ink-2)">
-              {`r: forma ${tup(R.shape)}; cada valor es también su posición en a`}
+              {(en ? `r: shape ${tup(R.shape)}. Each value is also its position in a.` : `r: forma ${tup(R.shape)}; cada valor es también su posición en a`)}
             </text>
             {(
               <g transform={`translate(${r2(gx)}, ${gy})`}>
@@ -217,7 +219,7 @@ export default function ViewOrCopyGame() {
               </g>
             )}
             <text x={r2(sx)} y={r2(s1 - 14)} fontSize={11.5} fontWeight={600} fill="var(--ink-2)">
-              {revealed ? (R.view ? 'buffer de a: los bytes a los que apunta r' : 'buffer de a: los bytes que se leyeron al copiar') : 'buffer de a (posición y byte inicial)'}
+              {revealed ? (R.view ? (en ? "a buffer: bytes referenced by r" : "buffer de a: los bytes a los que apunta r") : (en ? "a buffer: bytes read during the copy" : "buffer de a: los bytes que se leyeron al copiar")) : (en ? "a buffer (position and first byte)" : "buffer de a (posición y byte inicial)")}
             </text>
             {Array.from({ length: 24 }, (_, k) => cell(k, s1, k, !revealed ? 'idle' : R.view ? (refCount[k] ? 'view' : 'idle') : refCount[k] ? 'read' : 'idle'))}
             {revealed && R.view && (
@@ -236,7 +238,7 @@ export default function ViewOrCopyGame() {
             {revealed && !R.view && (
               <>
                 <text x={r2(sx)} y={r2(s2 - 14)} fontSize={11.5} fontWeight={600} fill="var(--viz-8)">
-                  buffer nuevo de r ({nCopy * 8} bytes reservados)
+                  {en ? 'new buffer for r' : 'buffer nuevo de r'} ({nCopy * 8} {en ? 'bytes allocated' : 'bytes reservados'})
                 </text>
                 {R.values.map((v, k) => cell(k, s2, v, 'new'))}
               </>
@@ -246,21 +248,21 @@ export default function ViewOrCopyGame() {
           {revealed && (
             <div style={{ display: 'grid', gap: '0.5rem', padding: '0.5rem 0.25rem 0.2rem' }}>
               <Callout tone={correct(round) ? 'good' : 'warn'}>
-                <RichText text={`${correct(round) ? 'Correcto' : 'No'}: es una **${R.view ? 'vista' : 'copia'}**. ${R.why}`} />
+                <RichText text={(en ? `${correct(round) ? 'Correct' : 'Incorrect'}. It is a **${R.view ? 'view' : 'copy'}**. ${R.whyEn}` : `${correct(round) ? 'Correcto' : 'No'}: es una **${R.view ? 'vista' : 'copia'}**. ${R.why}`)} />
               </Callout>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <Legend
                   items={
                     R.view
-                      ? [{ label: 'bytes de a a los que apunta r', color: 'var(--viz-1)', kind: 'area' }, ...(R.values.length > new Set(R.values).size ? [{ label: '×k: k elementos de r comparten byte', color: 'var(--viz-5)', kind: 'dot' as const }] : [])]
+                      ? [{ label: (en ? "bytes of a referenced by r" : "bytes de a a los que apunta r"), color: 'var(--viz-1)', kind: 'area' }, ...(R.values.length > new Set(R.values).size ? [{ label: (en ? "×k: k elements of r share a byte" : "×k: k elementos de r comparten byte"), color: 'var(--viz-5)', kind: 'dot' as const }] : [])]
                       : [
-                          { label: 'leídos al copiar', color: 'var(--ink-2)', kind: 'dash' },
-                          { label: 'buffer nuevo', color: 'var(--viz-8)', kind: 'area' },
+                          { label: (en ? "read during the copy" : "leídos al copiar"), color: 'var(--ink-2)', kind: 'dash' },
+                          { label: (en ? "new buffer" : "buffer nuevo"), color: 'var(--viz-8)', kind: 'area' },
                         ]
                   }
                 />
                 <Button variant="primary" onClick={() => setRound((r) => r + 1)}>
-                  {round + 1 < ROUNDS.length ? 'Siguiente ronda' : 'Ver resultado'}
+                  {round + 1 < ROUNDS.length ? (en ? "Next round" : "Siguiente ronda") : (en ? "Show result" : "Ver resultado")}
                 </Button>
               </div>
             </div>

@@ -31,7 +31,9 @@ const MODELS: Model[] = [
 
 const costAtS = (s: number, pi: number, cfp: number, cfn: number) => cfp * (1 - pi) * PhiSf(s) + cfn * pi * Phi(s - D);
 
-export default function CostThresholdExplorer() {
+export default function CostThresholdExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const displayName = (m: Model) => en ? (({ cal: 'calibrated', bal: 'trained at 50%', over: 'overconfident' } as Record<string, string>)[m.key] ?? m.name) : m.name;
   const narrow = useNarrow();
   const [cfp, setCfp] = useState(1);
   const [cfn, setCfn] = useState(10);
@@ -92,34 +94,34 @@ export default function CostThresholdExplorer() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Cambia los costes y la prevalencia. La línea vertical es la regla $p^* = c_{FP}/(c_{FP}+c_{FN})$; los puntos marcan el umbral que de verdad minimiza el coste de cada modelo."
+      hint={en ? "Change costs and prevalence. The vertical line is the rule $p^* = c_{FP}/(c_{FP}+c_{FN})$; dots mark each model’s true cost-minimizing threshold." : "Cambia los costes y la prevalencia. La línea vertical es la regla $p^* = c_{FP}/(c_{FP}+c_{FN})$; los puntos marcan el umbral que de verdad minimiza el coste de cada modelo."}
       controls={
         <>
-          <Slider label="Coste de un falso negativo $c_{FN}$" value={cfn} min={1} max={100} step={1} onChange={setCfn} format={(v) => num(v, 0)} />
-          <Slider label="Coste de un falso positivo $c_{FP}$" value={cfp} min={1} max={20} step={1} onChange={setCfp} format={(v) => num(v, 0)} />
-          <Segmented label="Prevalencia $\pi$" value={piKey} onChange={(v) => setPiKey(v as PiKey)} options={[{ value: 'p005', label: '0.5 %' }, { value: 'p02', label: '2 %' }, { value: 'p10', label: '10 %' }, { value: 'p30', label: '30 %' }]} />
+          <Slider label={en ? "False-negative cost $c_{FN}$" : "Coste de un falso negativo $c_{FN}$"} value={cfn} min={1} max={100} step={1} onChange={setCfn} format={(v) => num(v, 0)} />
+          <Slider label={en ? "False-positive cost $c_{FP}$" : "Coste de un falso positivo $c_{FP}$"} value={cfp} min={1} max={20} step={1} onChange={setCfp} format={(v) => num(v, 0)} />
+          <Segmented label={en ? "Prevalence $\\pi$" : "Prevalencia $\\pi$"} value={piKey} onChange={(v) => setPiKey(v as PiKey)} options={[{ value: 'p005', label: '0.5 %' }, { value: 'p02', label: '2 %' }, { value: 'p10', label: '10 %' }, { value: 'p30', label: '30 %' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Regla $p^*$" value={num(pStar, 4)} emphasis />
+          <Readout label={en ? "Rule $p^*$" : "Regla $p^*$"} value={num(pStar, 4)} emphasis />
           {data.map((m) => (
-            <Readout key={m.key} label={`Umbral óptimo, ${m.name}`} value={num(m.tMin, m.tMin < 0.01 ? 4 : 3)} color={m.color} />
+            <Readout key={m.key} label={`${en ? 'Optimal threshold' : 'Umbral óptimo'}, ${displayName(m)}`} value={num(m.tMin, m.tMin < 0.01 ? 4 : 3)} color={m.color} />
           ))}
           {data.map((m) => (
-            <Readout key={`c${m.key}`} label={`Coste con $p^*$, ${m.name}`} value={`${num(m.cStar, 4)} (+${num((100 * (m.cStar - bayes)) / bayes, 0)} %)`} color={m.color} />
+            <Readout key={`c${m.key}`} label={`${en ? 'Cost at' : 'Coste con'} $p^*$, ${displayName(m)}`} value={`${num(m.cStar, 4)} (+${num((100 * (m.cStar - bayes)) / bayes, 0)} %)`} color={m.color} />
           ))}
-          <Readout label="Coste mínimo (el mismo para los tres)" value={num(bayes, 4)} />
+          <Readout label={en ? "Minimum cost (same for all three)" : "Coste mínimo (el mismo para los tres)"} value={num(bayes, 4)} />
           <Callout tone="info">
-            <RichText text="Los tres modelos ordenan igual: sus curvas tienen el mismo mínimo, desplazado. Solo el calibrado lo alcanza en $p^*$." />
+            <RichText text={en ? "All three models rank identically: their curves share the same shifted minimum. Only the calibrated model reaches it at $p^*$." : "Los tres modelos ordenan igual: sus curvas tienen el mismo mínimo, desplazado. Solo el calibrado lo alcanza en $p^*$."} />
           </Callout>
         </>
       }
     >
       <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>
-        <RichText text="Coste esperado por caso según el umbral $t$ aplicado a la probabilidad que da cada modelo" />
+        <RichText text={en ? "Expected cost per case versus threshold $t$ applied to each model’s probability" : "Coste esperado por caso según el umbral $t$ aplicado a la probabilidad que da cada modelo"} />
       </div>
-      <Plot x={[X0 - XPAD, X1]} y={[-yMax * 0.09, yMax]} equal={false} height={H} grid={false} axes={false} ticks={false} margin={{ left: 4, bottom: 4, top: 8, right: 10 }} ariaLabel="Coste esperado frente al umbral para tres modelos">
+      <Plot x={[X0 - XPAD, X1]} y={[-yMax * 0.09, yMax]} equal={false} height={H} grid={false} axes={false} ticks={false} margin={{ left: 4, bottom: 4, top: 8, right: 10 }} ariaLabel={en ? "Expected cost versus threshold for three models" : "Coste esperado frente al umbral para tres modelos"}>
         {yTicks.map((v) => (
           <g key={v}>
             <Segment from={[X0, v]} to={[X1, v]} color="var(--viz-grid)" width={1} />
@@ -155,9 +157,9 @@ export default function CostThresholdExplorer() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            ...MODELS.map((m) => ({ label: m.name, color: m.color, kind: 'line' as const })),
-            { label: 'regla $p^*$ (círculos: coste en $p^*$)', color: 'var(--ink)', kind: 'dash' as const },
-            { label: 'coste mínimo alcanzable', color: 'var(--ink-3)', kind: 'line' as const },
+            ...MODELS.map((m) => ({ label: displayName(m), color: m.color, kind: 'line' as const })),
+            { label: en ? 'rule $p^*$ (circles: cost at $p^*$)' : 'regla $p^*$ (círculos: coste en $p^*$)', color: 'var(--ink)', kind: 'dash' as const },
+            { label: en ? 'minimum achievable cost' : 'coste mínimo alcanzable', color: 'var(--ink-3)', kind: 'line' as const },
           ]}
         />
       </div>

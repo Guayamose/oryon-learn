@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Slider, Widget, num, rng } from '@/widgets/kit';
 import styles from './lattice.module.css';
@@ -52,7 +54,9 @@ function sample(n:number,edges:Edge[],alpha:number,seed:number){
   return output;
 }
 const INITIAL='aba';
-export default function UnigramViterbiLattice(){
+export default function UnigramViterbiLattice({ locale = 'es' }: { locale?: Locale } = {}){
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [text,setText]=useState(INITIAL),[position,setPosition]=useState(0),[alpha,setAlpha]=useState(1),[draw,setDraw]=useState(0);
   const {chars,edges,snapshots}=useMemo(()=>graph(text),[text]);
   const n=chars.length, pos=Math.min(position,n), beta=backwards(n,edges,alpha), original=backwards(n,edges,1)[0];
@@ -63,22 +67,22 @@ export default function UnigramViterbiLattice(){
   let selectedStart=0;
   const selected=new Set<string>();
   for(const token of prefix?.path??[]){const end=selectedStart+Array.from(token).length;selected.add(`${selectedStart}:${end}:${token}`);selectedStart=end;}
-  return <Widget layout="bottom" hint="Avanza Viterbi y cambia α para muestrear caminos completos." onReset={()=>{setText(INITIAL);setPosition(0);setAlpha(1);setDraw(0);}}
-    controls={<><Slider label="Posiciones procesadas" min={0} max={Math.max(0,n)} step={1} value={pos} onChange={setPosition}/><Slider label="Exponente de muestreo α" min={0} max={4} step={.25} value={alpha} onChange={setAlpha}/></>}
-    readouts={<><div>Caminos completos<br/><strong>{count}</strong></div><div>Suma de pesos a α=1<br/><strong>{num(original,6)}</strong></div><div>Mejor camino final<br/><strong>{best?num(Math.exp(best.score),6):'Sin cobertura'}</strong></div></>}>
-    <label htmlFor="unigram-word"><strong>Palabra editable</strong></label>
+  return <Widget locale={locale} layout="bottom" hint={tr("Avanza Viterbi y cambia α para muestrear caminos completos.")} onReset={()=>{setText(INITIAL);setPosition(0);setAlpha(1);setDraw(0);}}
+    controls={<><Slider label={tr("Posiciones procesadas")} min={0} max={Math.max(0,n)} step={1} value={pos} onChange={setPosition}/><Slider label={tr("Exponente de muestreo α")} min={0} max={4} step={.25} value={alpha} onChange={setAlpha}/></>}
+    readouts={<><div>{""}{tr("Caminos completos")}{""}<br/><strong>{count}</strong></div><div>{""}{tr("Suma de pesos a α=1")}{""}<br/><strong>{num(original,6)}</strong></div><div>{""}{tr("Mejor camino final")}{""}<br/><strong>{best?num(Math.exp(best.score),6):tr("Sin cobertura")}</strong></div></>}>
+    <label htmlFor="unigram-word"><strong>{""}{tr("Palabra editable")}{""}</strong></label>
     <input id="unigram-word" value={text} maxLength={12} onChange={e=>{setText(e.target.value);setPosition(0);setDraw(0);}} className={styles.wordInput}/>
-    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Modelo explícito: a=.20, b=.10, ab=.25, ba=.15, aba=.20, c=.10. Cada arco consume un token; el texto se procesa por puntos de código. La entrada admite hasta 12 unidades UTF-16.</p>
-    {!count&&<p role="alert">Ningún camino cubre esta palabra con el vocabulario indicado.</p>}
-    {n>3&&<p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Si la lattice no cabe, desplázala horizontalmente.</p>}
-    <div style={{overflowX:'auto'}}><svg viewBox={`0 0 ${graphWidth} 165`} role="img" aria-label="Lattice de posiciones y subpalabras; los arcos resaltados forman el mejor prefijo procesado" style={{width:'100%',maxWidth:graphWidth,minWidth:n>3?graphWidth:undefined,height:'auto',display:'block'}}>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{""}{tr("Modelo explícito: a=.20, b=.10, ab=.25, ba=.15, aba=.20, c=.10. Cada arco consume un token; el texto se procesa por puntos de código. La entrada admite hasta 12 unidades UTF-16.")}{""}</p>
+    {!count&&<p role="alert">{""}{tr("Ningún camino cubre esta palabra con el vocabulario indicado.")}{""}</p>}
+    {n>3&&<p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{""}{tr("Si la lattice no cabe, desplázala horizontalmente.")}{""}</p>}
+    <div style={{overflowX:'auto'}}><svg viewBox={`0 0 ${graphWidth} 165`} role="img" aria-label={tr("Lattice de posiciones y subpalabras; los arcos resaltados forman el mejor prefijo procesado")} style={{width:'100%',maxWidth:graphWidth,minWidth:n>3?graphWidth:undefined,height:'auto',display:'block'}}>
       {edges.map((e,i)=>{const start=x(e.start),end=x(e.end),height=edgeHeight(e),active=selected.has(`${e.start}:${e.end}:${e.token}`);return <path key={i} d={`M ${start} ${lineY} Q ${(start+end)/2} ${lineY-height*2} ${end} ${lineY}`} fill="none" stroke={active?'var(--viz-1)':'var(--ink-3)'} strokeWidth={active?3:1.5}/>;})}
       {edges.map((e,i)=>{const center=(x(e.start)+x(e.end))/2,y=lineY-edgeHeight(e)-7;return <g key={i}><rect x={center-39} y={y-12} width="78" height="17" rx="3" fill="var(--surface)"/><text x={center} y={y} textAnchor="middle" fill="var(--ink)" fontSize="13">{e.token} ({num(e.p,2)})</text></g>;})}
       {Array.from({length:n+1},(_,i)=><g key={i}><circle cx={x(i)} cy={lineY} r="5" fill={i===pos?'var(--viz-1)':'var(--ink)'}/><text x={x(i)} y={lineY+22} textAnchor="middle" fill="var(--ink-2)" fontSize="13">{i}</text></g>)}
     </svg></div>
-    <p style={{fontSize:'var(--text-sm)'}}>Mejor prefijo hasta posición {pos}: <strong>{prefix?prefix.path.length?prefix.path.join(' | '):'(vacío)':'sin camino'}</strong>. Mejor camino completo: <strong>{best?best.path.length?best.path.join(' | '):'(vacío)':'sin camino'}</strong>.</p>
-    <div style={{display:'flex',gap:'.5rem',alignItems:'center',flexWrap:'wrap'}}><button type="button" onClick={()=>setDraw(x=>x+1)} disabled={!count} style={{border:'1px solid var(--line)',background:'var(--surface)',color:'var(--ink)',borderRadius:5,padding:'.4rem .6rem'}}>Nueva muestra</button><span style={{fontSize:'var(--text-sm)'}}>Muestra (semilla {2004+draw}): <strong>{sampled?sampled.length?sampled.join(' | '):'(vacío)':'sin camino'}</strong></span></div>
-    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Se muestrea cada arco con probabilidad proporcional a p(token)<sup>α</sup> por la suma de los pesos de sus continuaciones. α=0 es uniforme entre caminos completos; α=1 usa sus probabilidades posteriores. El resultado cambia al pulsar el botón.</p>
-    <div style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}><strong>Primeros caminos y posterior para α={num(alpha,2)}</strong>{paths.map((path,i)=><div key={i}>{path.tokens.join(' | ')||'(vacío)'}: {num(beta[0]?Math.pow(path.weight,alpha)/beta[0]:0,6)}</div>)}{count>paths.length&&<div>Se muestran {paths.length} de {count} caminos.</div>}</div>
+    <p style={{fontSize:'var(--text-sm)'}}>{""}{tr("Mejor prefijo hasta posición")}{" "}{pos}: <strong>{prefix?prefix.path.length?prefix.path.join(' | '):tr("(vacío)"):tr("sin camino")}</strong>{""}{tr(". Mejor camino completo:")}{" "}<strong>{best?best.path.length?best.path.join(' | '):tr("(vacío)"):tr("sin camino")}</strong>.</p>
+    <div style={{display:'flex',gap:'.5rem',alignItems:'center',flexWrap:'wrap'}}><button type="button" onClick={()=>setDraw(x=>x+1)} disabled={!count} style={{border:'1px solid var(--line)',background:'var(--surface)',color:'var(--ink)',borderRadius:5,padding:'.4rem .6rem'}}>{""}{tr("Nueva muestra")}{""}</button><span style={{fontSize:'var(--text-sm)'}}>{""}{tr("Muestra (semilla")}{" "}{2004+draw}): <strong>{sampled?sampled.length?sampled.join(' | '):tr("(vacío)"):tr("sin camino")}</strong></span></div>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{""}{tr("Se muestrea cada arco con probabilidad proporcional a p(token)")}{""}<sup>α</sup> {" "}{tr("por la suma de los pesos de sus continuaciones. α=0 es uniforme entre caminos completos; α=1 usa sus probabilidades posteriores. El resultado cambia al pulsar el botón.")}{""}</p>
+    <div style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}><strong>{""}{tr("Primeros caminos y posterior para α=")}{""}{num(alpha,2)}</strong>{paths.map((path,i)=><div key={i}>{path.tokens.join(' | ')||tr("(vacío)")}: {num(beta[0]?Math.pow(path.weight,alpha)/beta[0]:0,6)}</div>)}{count>paths.length&&<div>{""}{tr("Se muestran")}{" "}{paths.length} de {count} {" "}{tr("caminos.")}{""}</div>}</div>
   </Widget>;
 }

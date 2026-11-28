@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Readout, Callout, RichText, Player, useStepper, useWidth, VIZ } from '@/widgets/kit';
 import { hanoiMoves, hanoiState, px, svgText, intFmt } from './lib';
 
@@ -15,7 +16,8 @@ import { hanoiMoves, hanoiState, px, svgText, intFmt } from './lib';
 const PEGS = ['A', 'B', 'C'];
 const discColor = (d: number) => VIZ(d);
 
-export default function HanoiRecurrence() {
+export default function HanoiRecurrence({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(4);
   const [k, setK] = useState(1);
   const moves = useMemo(() => hanoiMoves(n), [n]);
@@ -64,6 +66,7 @@ export default function HanoiRecurrence() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setN(4);
@@ -71,36 +74,36 @@ export default function HanoiRecurrence() {
         stepper.setPlaying(false);
         stepper.setStep(15);
       }}
-      hint="Reproduce la solución y después sube $k$: cada término del desplegado es un tipo de bloque de la tira."
+      hint={en ? 'Play the solution, then increase $k$: each expansion term corresponds to a kind of block in the strip.' : 'Reproduce la solución y después sube $k$: cada término del desplegado es un tipo de bloque de la tira.'}
       controls={
         <>
-          <Slider label="Discos $n$" value={n} min={1} max={7} step={1} onChange={changeN} format={(v) => String(v)} />
-          <Player stepper={stepper} label={(s) => `${Math.min(s, total)} / ${total}`} />
-          <Slider label="Paso del desplegado $k$" value={kk} min={0} max={n} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? 'Disks $n$' : 'Discos $n$'} value={n} min={1} max={7} step={1} onChange={changeN} format={(v) => String(v)} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${Math.min(s, total)} / ${total}`} />
+          <Slider label={en ? 'Expansion step $k$' : 'Paso del desplegado $k$'} value={kk} min={0} max={n} step={1} onChange={setK} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Movimiento" value={`${m} de 2${sup(n)} − 1 = ${intFmt(total)}`} emphasis />
-          <Readout label="Último" value={last ? `disco ${last.disc}: ${PEGS[last.from]} → ${PEGS[last.to]}` : 'ninguno'} />
+          <Readout label={en ? 'Move' : 'Movimiento'} value={`${m} ${en ? 'of' : 'de'} 2${sup(n)} − 1 = ${intFmt(total)}`} emphasis />
+          <Readout label={en ? 'Last' : 'Último'} value={last ? `${en ? 'disk' : 'disco'} ${last.disc}: ${PEGS[last.from]} → ${PEGS[last.to]}` : en ? 'none' : 'ninguno'} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 0.7rem', font: '500 0.8rem var(--font-sans)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>
             {Array.from({ length: n }, (_, i) => i + 1).map((d) => (
               <span key={d} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
                 <span style={{ width: 10, height: 10, borderRadius: 2, background: discColor(d), display: 'inline-block' }} aria-hidden="true" />
-                disco {d}: {countDone(d)} / {2 ** (n - d)}
+                {en ? 'disk' : 'disco'} {d}: {countDone(d)} / {2 ** (n - d)}
               </span>
             ))}
           </div>
           {done && (
             <Callout tone="good">
-              <RichText text={`Terminado en $2^{${n}} - 1 = ${total}$ movimientos. El disco $d$ se ha movido $2^{${n} - d}$ veces: la suma $1 + 2 + \\cdots + 2^{${n - 1}}$ del desplegado.`} />
+              <RichText text={en ? `Finished in $2^{${n}} - 1 = ${total}$ moves. Disk $d$ moved $2^{${n} - d}$ times: the sum $1 + 2 + \\cdots + 2^{${n - 1}}$ in the expansion.` : `Terminado en $2^{${n}} - 1 = ${total}$ movimientos. El disco $d$ se ha movido $2^{${n} - d}$ veces: la suma $1 + 2 + \\cdots + 2^{${n - 1}}$ del desplegado.`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={w} height={towerH} viewBox={`0 0 ${w} ${towerH}`} role="img" aria-label={`Torres de Hanói con ${n} discos tras ${m} movimientos`} style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={towerH} viewBox={`0 0 ${w} ${towerH}`} role="img" aria-label={en ? `Towers of Hanoi with ${n} disks after ${m} moves` : `Torres de Hanói con ${n} discos tras ${m} movimientos`} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={px(8)} y={px(baseY)} width={px(w - 16)} height={4} rx={2} fill="var(--ink-3)" opacity={0.6} />
           {pegX.map((x, p) => (
             <g key={p}>
@@ -128,7 +131,7 @@ export default function HanoiRecurrence() {
           })}
         </svg>
 
-        <svg width={w} height={stripH} viewBox={`0 0 ${w} ${stripH}`} role="img" aria-label="Tira de movimientos coloreada por disco" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+        <svg width={w} height={stripH} viewBox={`0 0 ${w} ${stripH}`} role="img" aria-label={en ? 'Move strip colored by disk' : 'Tira de movimientos coloreada por disco'} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
           {moves.map((mv, i) => {
             const h = 10 + mv.disc * unitH;
             const isCur = i === m - 1;
@@ -196,7 +199,7 @@ export default function HanoiRecurrence() {
           )}
         </div>
         <div style={{ font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginTop: 2 }}>
-          <RichText text={kk === 0 ? 'Con $k = 0$ no se ha desplegado nada. Sube $k$.' : `Cada recuadro $2^{j}$ tiene el color del disco $${n} - j$ y cuenta sus movimientos; las llaves son las $2^{${kk}}$ copias de la solución con $${n - kk}$ discos.`} />
+          <RichText text={en ? (kk === 0 ? 'With $k = 0$ nothing has been expanded. Increase $k$.' : `Each box $2^{j}$ has the color of disk $${n} - j$ and counts its moves; brackets mark the $2^{${kk}}$ copies of the solution with $${n - kk}$ disks.`) : kk === 0 ? 'Con $k = 0$ no se ha desplegado nada. Sube $k$.' : `Cada recuadro $2^{j}$ tiene el color del disco $${n} - j$ y cuenta sus movimientos; las llaves son las $2^{${kk}}$ copias de la solución con $${n - kk}$ discos.`} />
         </div>
       </div>
     </Widget>

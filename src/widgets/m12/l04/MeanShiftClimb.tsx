@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, Callout, RichText, Legend, Plot, Contours, Arrow, usePlot, Player, useStepper } from '@/widgets/kit';
 import { useWidth, useNarrow, num, rng, Chart, logTicks, pathOf, panelTitle } from './lib';
@@ -82,7 +83,8 @@ function Layer({
   );
 }
 
-export default function MeanShiftClimb() {
+export default function MeanShiftClimb({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(560, 260);
   const [hLive, setH] = useState(0.5);
@@ -137,41 +139,41 @@ export default function MeanShiftClimb() {
   };
 
   const nClusters = run.modes.length;
-  const slow = kern === 'gauss' && run.maxIters > 150 ? ` La partícula más lenta ha necesitado ${run.maxIters} pasos: cerca de un h en el que dos modas se funden, la convergencia es lineal con razón casi 1.` : '';
+  const slow = kern === 'gauss' && run.maxIters > 150 ? (en ? ` The slowest particle took ${run.maxIters} steps. Near a bandwidth where two modes merge, convergence is linear with a ratio very close to one.` : ` La partícula más lenta ha necesitado ${run.maxIters} pasos: cerca de un h en el que dos modas se funden, la convergencia es lineal con razón casi 1.`) : '';
   const msg =
     kern === 'gauss'
-      ? `Con h = ${num(h, 2)} mean shift encuentra ${nClusters} ${nClusters === 1 ? 'grupo' : 'grupos'}; los datos se generaron con 5. ${nClusters > 5 ? 'La ventana es más pequeña que los grupos: aparecen modas espurias dentro de ellos.' : nClusters === 5 ? 'Es la escala de los grupos: aparecen los 5.' : nClusters === 4 ? 'Los dos grupos próximos de arriba a la izquierda ya son una sola colina.' : 'La ventana abarca varios grupos a la vez.'}${slow} Mueve h y mira la curva de abajo.`
-      : `Con la ventana plana y h = ${num(h, 2)} hay ${nClusters} ${nClusters === 1 ? 'grupo' : 'grupos'}. Con pocos puntos en la ventana, la KDE de Epanechnikov tiene muchas modas pequeñas: hace falta una h bastante mayor que con el núcleo gaussiano para que se estabilice.`;
+      ? (en ? `At h = ${num(h, 2)}, mean shift finds ${nClusters} ${nClusters === 1 ? "cluster" : "clusters"}. The data were generated with 5. ${nClusters > 5 ? "The window is narrower than the clusters, so spurious modes appear within them." : nClusters === 5 ? "All 5 clusters appear at this scale." : nClusters === 4 ? "The two nearby clusters at the top left form one peak." : "The window spans several clusters at once."}${slow} Vary h and look at the curve below.` : `Con h = ${num(h, 2)} mean shift encuentra ${nClusters} ${nClusters === 1 ? 'grupo' : 'grupos'}; los datos se generaron con 5. ${nClusters > 5 ? 'La ventana es más pequeña que los grupos: aparecen modas espurias dentro de ellos.' : nClusters === 5 ? 'Es la escala de los grupos: aparecen los 5.' : nClusters === 4 ? 'Los dos grupos próximos de arriba a la izquierda ya son una sola colina.' : 'La ventana abarca varios grupos a la vez.'}${slow} Mueve h y mira la curva de abajo.`)
+      : (en ? `With the flat window at h = ${num(h, 2)}, there are ${nClusters} ${nClusters === 1 ? "cluster" : "clusters"}. With few points in the window, the Epanechnikov KDE has many small modes. It needs a substantially larger bandwidth than the Gaussian kernel to stabilize.` : `Con la ventana plana y h = ${num(h, 2)} hay ${nClusters} ${nClusters === 1 ? 'grupo' : 'grupos'}. Con pocos puntos en la ventana, la KDE de Epanechnikov tiene muchas modas pequeñas: hace falta una h bastante mayor que con el núcleo gaussiano para que se estabilice.`);
 
   const H2 = narrow ? 130 : 150;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Pulsa sobre el mapa para colocar la sonda (el punto grande rodeado por su ventana). La flecha magenta es el siguiente paso de mean shift: apunta hacia donde sube la densidad."
+      hint={en ? "Click the map to place the probe, the large point surrounded by its window. The magenta arrow shows the next mean-shift step toward higher density." : "Pulsa sobre el mapa para colocar la sonda (el punto grande rodeado por su ventana). La flecha magenta es el siguiente paso de mean shift: apunta hacia donde sube la densidad."}
       controls={
         <>
-          <Slider label="Ancho de banda $h$" value={hLive} min={0.15} max={1.5} step={0.01} onChange={setH} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Bandwidth $h$" : "Ancho de banda $h$"} value={hLive} min={0.15} max={1.5} step={0.01} onChange={setH} format={(v) => num(v, 2)} color="var(--viz-1)" />
           <Segmented<Kern>
-            label="Núcleo"
+            label={en ? "Kernel" : "Núcleo"}
             value={kern}
             onChange={setKern}
             options={[
-              { value: 'gauss', label: 'Gaussiano' },
-              { value: 'flat', label: 'Ventana plana' },
+              { value: 'gauss', label: (en ? "Gaussian" : 'Gaussiano') },
+              { value: 'flat', label: (en ? "Flat window" : 'Ventana plana') },
             ]}
           />
-          <Toggle label="Mostrar las estelas" checked={trails} onChange={setTrails} />
+          <Toggle label={en ? "Show trajectories" : "Mostrar las estelas"} checked={trails} onChange={setTrails} />
         </>
       }
       readouts={
         <>
-          <Readout label="Grupos de mean shift" value={String(nClusters)} emphasis />
-          <Readout label="Modas de la KDE (rejilla)" value={String(modesNow)} />
-          <Readout label="Pasos hasta converger (la partícula más lenta)" value={String(run.maxIters)} />
-          <Readout label="Desplazamiento medio en este paso" value={num(meanStep, 4)} />
-          <Readout label="Sonda: paso de mean shift ‖m(x) − x‖" value={num(stepLen, 5)} color="var(--viz-5)" />
-          <Readout label={kern === 'gauss' ? 'Sonda: h²·‖∇f̂‖ / f̂' : 'Sonda: h²/(d+2) · ‖∇f̂_E‖ / f̂_G'} value={Number.isFinite(theory) ? num(theory, 5) : 'n.d.'} />
+          <Readout label={en ? "Mean-shift clusters" : "Grupos de mean shift"} value={String(nClusters)} emphasis />
+          <Readout label={en ? "KDE modes (grid)" : "Modas de la KDE (rejilla)"} value={String(modesNow)} />
+          <Readout label={en ? "Steps to converge (slowest particle)" : "Pasos hasta converger (la partícula más lenta)"} value={String(run.maxIters)} />
+          <Readout label={en ? "Mean displacement at this step" : "Desplazamiento medio en este paso"} value={num(meanStep, 4)} />
+          <Readout label={en ? "Probe: mean-shift step ‖m(x) − x‖" : "Sonda: paso de mean shift ‖m(x) − x‖"} value={num(stepLen, 5)} color="var(--viz-5)" />
+          <Readout label={kern === 'gauss' ? (en ? "Probe: h²·‖∇f̂‖ / f̂" : 'Sonda: h²·‖∇f̂‖ / f̂') : (en ? "Probe: h²/(d+2) · ‖∇f̂_E‖ / f̂_G" : 'Sonda: h²/(d+2) · ‖∇f̂_E‖ / f̂_G')} value={Number.isFinite(theory) ? num(theory, 5) : (en ? "n/a" : 'n.d.')} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -180,7 +182,7 @@ export default function MeanShiftClimb() {
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.45rem', minWidth: 0 }}>
         <div style={{ borderRadius: 6, overflow: 'hidden', background: 'var(--viz-surface)', border: '1px solid var(--viz-grid)' }}>
-          <Plot x={XD} y={YD} axes={false} grid={false} ticks={false} margin={{ top: 2, right: 2, bottom: 2, left: 2 }} onClick={(p) => setProbe([Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100])} ariaLabel="Mapa de densidad con partículas de mean shift">
+          <Plot x={XD} y={YD} axes={false} grid={false} ticks={false} margin={{ top: 2, right: 2, bottom: 2, left: 2 }} onClick={(p) => setProbe([Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100])} ariaLabel={en ? "Density map with mean-shift particles" : "Mapa de densidad con partículas de mean shift"}>
             <Contours
               f={dens}
               levels={levels}
@@ -192,14 +194,14 @@ export default function MeanShiftClimb() {
             <Layer pts={pts} paths={run.paths} labels={run.labels} colorOf={colorOf} modes={run.modes} t={t} trails={trails} probe={probe} probePath={probePath} h={h} kern={kern} />
           </Plot>
         </div>
-        <Player stepper={stepper} label={(s) => `paso ${s} de ${SHOW}`} />
-        <div style={panelTitle}>Máximos locales de la KDE (rejilla) frente a h: la raya vertical es el h actual</div>
+        <Player locale={locale} stepper={stepper} label={(s) => (en ? `step ${s} of ${SHOW}` : `paso ${s} de ${SHOW}`)} />
+        <div style={panelTitle}>{en ? 'Local KDE maxima on the grid versus h. The vertical line marks the current h.' : 'Máximos locales de la KDE (rejilla) frente a h: la raya vertical es el h actual'}</div>
         <Chart
           width={w}
           height={H2}
-          x={{ domain: [HS[0], HS[HS.length - 1]], label: 'ancho de banda h' }}
-          y={{ domain: [1, 100], log: true, ticks: logTicks(1, 100, [1, 3]), label: 'modas' }}
-          ariaLabel="Número de modas frente al ancho de banda"
+          x={{ domain: [HS[0], HS[HS.length - 1]], label: (en ? "bandwidth h" : 'ancho de banda h') }}
+          y={{ domain: [1, 100], log: true, ticks: logTicks(1, 100, [1, 3]), label: (en ? "modes" : 'modas') }}
+          ariaLabel={en ? "Number of modes versus bandwidth" : "Número de modas frente al ancho de banda"}
         >
           {(c) => (
             <g>
@@ -212,10 +214,10 @@ export default function MeanShiftClimb() {
       </div>
       <Legend
         items={[
-          { label: 'partícula (color = grupo al que llega)', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'moda encontrada', color: 'var(--ink)', kind: 'dot' },
-          { label: 'siguiente paso de la sonda', color: 'var(--viz-5)', kind: 'arrow' },
-          { label: kern === 'gauss' ? 'ventana de la sonda (h y 2h)' : 'ventana de la sonda (radio h)', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "particle (color shows destination cluster)" : 'partícula (color = grupo al que llega)'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "mode found" : 'moda encontrada'), color: 'var(--ink)', kind: 'dot' },
+          { label: (en ? "next probe step" : 'siguiente paso de la sonda'), color: 'var(--viz-5)', kind: 'arrow' },
+          { label: kern === 'gauss' ? (en ? "probe window (h and 2h)" : 'ventana de la sonda (h y 2h)') : (en ? "probe window (radius h)" : 'ventana de la sonda (radio h)'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

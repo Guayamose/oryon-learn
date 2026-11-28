@@ -77,12 +77,13 @@ function dfNaive(fn: Fn, X: Mat, dX: Mat): Mat | null {
 }
 
 /** Interactivo de m02-l21: la diferencial de X² y de X⁻¹ como aplicación lineal, con su error de segundo orden. */
-export default function MatrixLinearization() {
+export default function MatrixLinearization({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fn, setFn] = useState<Fn>('sq');
   const [preset, setPreset] = useState<PresetKey | 'custom'>('gen');
   const [Xm, setXm] = useState<Mat2>(PRESETS.gen.X);
@@ -151,35 +152,36 @@ function Inner() {
   const nTex = fn === 'sq' ? String.raw`2\mat{X}\,d\mat{X}` : String.raw`-\mat{X}^{-2}d\mat{X}`;
 
   const legend: LegendItem[] = [
-    { label: '$f(\\mat{X} + d\\mat{X})$, columnas exactas', color: 'var(--ink-2)', kind: 'arrow' },
-    { label: 'círculo hueco: predicción lineal $f(\\mat{X}) + f\'(\\mat{X})[d\\mat{X}]$', color: 'var(--ink-2)', kind: 'dot' },
-    { label: 'error de la predicción lineal', color: ERR, kind: 'line' },
-    ...(naive ? [{ label: `regla ingenua $${nTex}$`, color: NAIVE, kind: 'dash' as const }] : []),
+    { label: (en ? "$f(\\mat{X} + d\\mat{X})$, exact columns" : '$f(\\mat{X} + d\\mat{X})$, columnas exactas'), color: 'var(--ink-2)', kind: 'arrow' },
+    { label: (en ? "hollow circle: linear prediction $f(\\mat{X}) + f'(\\mat{X})[d\\mat{X}]$" : 'círculo hueco: predicción lineal $f(\\mat{X}) + f\'(\\mat{X})[d\\mat{X}]$'), color: 'var(--ink-2)', kind: 'dot' },
+    { label: (en ? "linear prediction error" : 'error de la predicción lineal'), color: ERR, kind: 'line' },
+    ...(naive ? [{ label: (en ? `naive rule $${nTex}$` : `regla ingenua $${nTex}$`), color: NAIVE, kind: 'dash' as const }] : []),
   ];
 
   let callout: { tone: 'info' | 'good' | 'warn'; text: string } | null = null;
-  if (!fX || !fXd) callout = { tone: 'warn', text: '$\\mat{X}$ o $\\mat{X} + d\\mat{X}$ es singular: la inversa no existe ahí.' };
+  if (!fX || !fXd) callout = { tone: 'warn', text: (en ? "$\\mat{X}$ or $\\mat{X} + d\\mat{X}$ is singular: the inverse does not exist there." : '$\\mat{X}$ o $\\mat{X} + d\\mat{X}$ es singular: la inversa no existe ahí.') };
   else if (comm < 0.02 && ndX > 1e-6)
-    callout = { tone: 'good', text: `$d\\mat{X}$ casi conmuta con $\\mat{X}$: ahora la regla ingenua $${nTex}$ también acierta a primer orden. Es la excepción, no la regla.` };
+    callout = { tone: 'good', text: (en ? `$d\\mat{X}$ almost commutes with $\\mat{X}$: the naive rule $${nTex}$ is also correct to first order now. This is the exception, not the rule.` : `$d\\mat{X}$ casi conmuta con $\\mat{X}$: ahora la regla ingenua $${nTex}$ también acierta a primer orden. Es la excepción, no la regla.`) };
   else if (naive && errN > 3 * err)
-    callout = { tone: 'info', text: `La regla ingenua falla ${nf(errN / Math.max(err, 1e-300), 0)} veces más que la correcta. Encoge $d\\mat{X}$: su error baja como $\\norm{d\\mat{X}}$ y el correcto como $\\norm{d\\mat{X}}^2$, el doble de deprisa en escala logarítmica.` };
+    callout = { tone: 'info', text: (en ? `The naive rule errs ${nf(errN / Math.max(err, 1e-300), 0)} times more than the correct rule. Shrink $d\\mat{X}$: its error decreases as $\\norm{d\\mat{X}}$ and the correct error as $\\norm{d\\mat{X}}^2$, twice as fast on a logarithmic scale.` : `La regla ingenua falla ${nf(errN / Math.max(err, 1e-300), 0)} veces más que la correcta. Encoge $d\\mat{X}$: su error baja como $\\norm{d\\mat{X}}$ y el correcto como $\\norm{d\\mat{X}}^2$, el doble de deprisa en escala logarítmica.`) };
 
   const chartNotes: { at: [number, number]; text: string; dy: number; dx: number; anchor?: 'start' | 'end' }[] = [];
   const pick = (arr: [number, number][], s: number) => arr.reduce((b, p) => (Math.abs(Math.log10(p[0] / s)) < Math.abs(Math.log10(b[0] / s)) ? p : b), arr[0]);
   if (curves.ok.length) {
     const p = pick(curves.ok, 10 ** -2.6);
-    chartNotes.push({ at: p, text: 'correcta: pendiente 2', dy: 16, dx: -4 });
+    chartNotes.push({ at: p, text: (en ? "correct: slope 2" : 'correcta: pendiente 2'), dy: 16, dx: -4 });
   }
   if (naive && curves.bad.length) {
     const p = pick(curves.bad, 10 ** -1.6);
     // la recta sube hacia la derecha: el rótulo va a la izquierda del punto y por encima, sin cruzarla
-    chartNotes.push({ at: p, text: comm >= 0.02 ? 'ingenua: pendiente 1' : 'ingenua = correcta', anchor: 'end', dy: -10, dx: -6 });
+    chartNotes.push({ at: p, text: comm >= 0.02 ? (en ? "naive: slope 1" : 'ingenua: pendiente 1') : (en ? "naive = correct" : 'ingenua = correcta'), anchor: 'end', dy: -10, dx: -6 });
   }
 
   return (
     <Widget
+      locale={locale}
       layout="side"
-      hint="Arrastra las puntas de $\mat{X} + d\mat{X}$ a la izquierda y encoge $d\mat{X}$ con el deslizador $t$."
+      hint={en ? "Drag the tips of $\\mat{X} + d\\mat{X}$ on the left and shrink $d\\mat{X}$ with the $t$ slider." : "Arrastra las puntas de $\mat{X} + d\mat{X}$ a la izquierda y encoge $d\mat{X}$ con el deslizador $t$."}
       onReset={() => {
         setFn('sq');
         setPreset('gen');
@@ -191,7 +193,7 @@ function Inner() {
       controls={
         <>
           <Segmented
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={fn}
             onChange={(v) => setFn(v)}
             options={[
@@ -200,13 +202,13 @@ function Inner() {
             ]}
           />
           <Select
-            label="Matriz X"
+            label={en ? "Matrix X" : "Matriz X"}
             value={preset}
             onChange={(k) => {
               setPreset(k);
               if (k !== 'custom') setXm(PRESETS[k].X);
             }}
-            options={[...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: PRESETS[k].label })), { value: 'custom', label: 'Personalizada' }]}
+            options={[...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: en ? ({ gen: "General", sym: "Symmetric", near: "Nearly singular" } as Record<PresetKey,string>)[k] : PRESETS[k].label })), { value: 'custom', label: (en ? "Custom" : 'Personalizada') }]}
           />
           <MatrixInput
             value={Xm}
@@ -217,9 +219,9 @@ function Inner() {
               setPreset('custom');
             }}
           />
-          <Slider label="Escala $t$ de $d\mat{X}$" value={logT} min={-2} max={0} step={0.01} onChange={setLogT} format={() => `t = ${t < 0.1 ? t.toFixed(3) : t.toFixed(2)}`} />
-          <ControlGroup title="Comparar">
-            <Toggle label="Regla ingenua" checked={naive} onChange={setNaive} />
+          <Slider label={en ? "Scale $t$ of $d\\mat{X}$" : "Escala $t$ de $d\mat{X}$"} value={logT} min={-2} max={0} step={0.01} onChange={setLogT} format={() => `t = ${t < 0.1 ? t.toFixed(3) : t.toFixed(2)}`} />
+          <ControlGroup title={en ? "Compare" : "Comparar"}>
+            <Toggle label={en ? "Naive rule" : "Regla ingenua"} checked={naive} onChange={setNaive} />
           </ControlGroup>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button
@@ -230,9 +232,8 @@ function Inner() {
                 setLogT(0);
               }}
             >
-              dX que conmuta
-            </Button>
-            <Button onClick={() => setD(D0)}>dX genérica</Button>
+              {en ? "Commuting dX " : "dX que conmuta "}</Button>
+            <Button onClick={() => setD(D0)}>{en ? "Generic dX " : "dX genérica "}</Button>
           </div>
         </>
       }
@@ -240,10 +241,10 @@ function Inner() {
         <>
           <Readout label="$\norm{d\mat{X}}_F$" value={sci(ndX, 2)} />
           <Readout label="$\norm{\Delta f}_F$" value={sci(delta ? frob(delta) : NaN, 2)} />
-          <Readout label="error lineal" value={sci(err, 2)} color={ERR} emphasis />
+          <Readout label={en ? "linear error" : "error lineal"} value={sci(err, 2)} color={ERR} emphasis />
           <Readout label="error $/\norm{d\mat{X}}_F^2$" value={nf(err / (ndX * ndX), 3)} />
-          {naive && <Readout label="error ingenuo" value={sci(errN, 2)} color={NAIVE} />}
-          {naive && <Readout label="error ingenuo $/\norm{d\mat{X}}_F$" value={nf(errN / ndX, 3)} />}
+          {naive && <Readout label={en ? "naive error" : "error ingenuo"} value={sci(errN, 2)} color={NAIVE} />}
+          {naive && <Readout label={en ? "naive error $/\\norm{d\\mat{X}}_F$" : "error ingenuo $/\norm{d\mat{X}}_F$"} value={nf(errN / ndX, 3)} />}
         </>
       }
     >
@@ -251,22 +252,21 @@ function Inner() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
             <PanelTitle>
-              Entrada: columnas de <Tex>{String.raw`\mat{X}`}</Tex> (discontinuas) y de <Tex>{String.raw`\mat{X} + d\mat{X}`}</Tex>
+              {en ? "Input: columns of " : "Entrada: columnas de "}<Tex>{String.raw`\mat{X}`}</Tex> {en ? "(dashed) and of " : "(discontinuas) y de "}<Tex>{String.raw`\mat{X} + d\mat{X}`}</Tex>
             </PanelTitle>
-            <Plot x={[-rIn, rIn]} y={[-rIn, rIn]} height={plotH} grid ticks={false} ariaLabel="Columnas de X y de X + dX">
+            <Plot x={[-rIn, rIn]} y={[-rIn, rIn]} height={plotH} grid ticks={false} ariaLabel={en ? "Columns of X and X + dX" : "Columnas de X y de X + dX"}>
               <TransformedGrid matrix={Xm} extent={6} color="var(--ink-3)" opacity={0.18} />
               <TransformedGrid matrix={[[X[0][0] + dX[0][0], X[0][1] + dX[0][1]], [X[1][0] + dX[1][0], X[1][1] + dX[1][1]]]} extent={6} color="var(--viz-1)" opacity={0.22} />
               <Arrow to={col(X, 0)} color={E1} dashed width={1.75} opacity={0.75} />
               <Arrow to={col(X, 1)} color={E2} dashed width={1.75} opacity={0.75} />
-              <DraggableVector value={tipsIn[0]} onChange={onDrag(0)} color={E1} label="(\mat{X}+d\mat{X})\vb{e}_1" labelOffset={away(tipsIn[0])} name="columna 1 de X + dX" />
-              <DraggableVector value={tipsIn[1]} onChange={onDrag(1)} color={E2} label="(\mat{X}+d\mat{X})\vb{e}_2" labelOffset={away(tipsIn[1])} name="columna 2 de X + dX" />
+              <DraggableVector value={tipsIn[0]} onChange={onDrag(0)} color={E1} label="(\mat{X}+d\mat{X})\vb{e}_1" labelOffset={away(tipsIn[0])} name={en ? "column 1 of X + dX" : "columna 1 de X + dX"} />
+              <DraggableVector value={tipsIn[1]} onChange={onDrag(1)} color={E2} label="(\mat{X}+d\mat{X})\vb{e}_2" labelOffset={away(tipsIn[1])} name={en ? "column 2 of X + dX" : "columna 2 de X + dX"} />
             </Plot>
           </div>
           <div style={{ minWidth: 0 }}>
             <PanelTitle>
-              Salida: <Tex>{fTex}</Tex>; columnas de <Tex>{String.raw`f(\mat{X})`}</Tex> discontinuas
-            </PanelTitle>
-            <Plot x={[-rOut, rOut]} y={[-rOut, rOut]} height={plotH} grid ticks={false} ariaLabel="Columnas de f(X + dX) y su predicción lineal">
+              {en ? "Output: " : "Salida: "}<Tex>{fTex}</Tex>{en ? "; columns of " : "; columnas de "}<Tex>{String.raw`f(\mat{X})`}</Tex> {en ? "dashed " : "discontinuas "}</PanelTitle>
+            <Plot x={[-rOut, rOut]} y={[-rOut, rOut]} height={plotH} grid ticks={false} ariaLabel={en ? "Columns of f(X + dX) and its linear prediction" : "Columnas de f(X + dX) y su predicción lineal"}>
               {fX && <TransformedGrid matrix={[[fX[0][0], fX[0][1]], [fX[1][0], fX[1][1]]]} extent={6} color="var(--ink-3)" opacity={0.18} />}
               {fX && <Arrow to={col(fX, 0)} color={E1} dashed width={1.5} opacity={0.6} />}
               {fX && <Arrow to={col(fX, 1)} color={E2} dashed width={1.5} opacity={0.6} />}
@@ -294,7 +294,7 @@ function Inner() {
           </Callout>
         )}
         <div style={{ minWidth: 0 }}>
-          <PanelTitle>Error de la predicción frente al tamaño de la perturbación (misma dirección, escala logarítmica)</PanelTitle>
+          <PanelTitle>{en ? "Prediction error versus perturbation size (same direction, logarithmic scale) " : "Error de la predicción frente al tamaño de la perturbación (misma dirección, escala logarítmica) "}</PanelTitle>
           <LogLogChart
             xDec={[-3.5, 0.6]}
             yDec={[yLo, yHi]}
@@ -302,12 +302,12 @@ function Inner() {
             xLabel="‖dX‖ (Frobenius)"
             yLabel="‖error‖ (Frobenius)"
             series={[
-              ...(naive ? [{ name: 'ingenua', points: curves.bad, color: NAIVE, dashed: true }] : []),
-              { name: 'correcta', points: curves.ok, color: ERR },
+              ...(naive ? [{ name: (en ? "naive" : 'ingenua'), points: curves.bad, color: NAIVE, dashed: true }] : []),
+              { name: (en ? "correct" : 'correcta'), points: curves.ok, color: ERR },
             ]}
             dots={[...(naive ? [{ at: [ndX, errN] as [number, number], color: NAIVE }] : []), { at: [ndX, err] as [number, number], color: ERR }]}
             notes={chartNotes}
-            ariaLabel="Error frente a la norma de la perturbación en escala log-log"
+            ariaLabel={en ? "Error versus perturbation norm on log-log scale" : "Error frente a la norma de la perturbación en escala log-log"}
           />
         </div>
       </div>

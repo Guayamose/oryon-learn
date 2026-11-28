@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Plot, Segment, PointMark, LineChart, Player, useStepper, num } from '@/widgets/kit';
 import { backwards, diagonal, eye } from './riccati';
@@ -11,7 +13,8 @@ const B=[[0],[dt*(1/total+mass*half/(total*total*den))],[0],[-dt/(total*den)]];
 const clamp=(x:number,a:number,b:number)=>Math.max(a,Math.min(b,x));
 
 /** Carro-péndulo no lineal con LQR del modelo lineal de Euler y fuerza saturada. */
-export default function CartpoleLQR() {
+export default function CartpoleLQR({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [q,setQ]=useState(20), [r,setR]=useState(.5), [push,setPush]=useState(.15);
   const player=useStepper(401,{interval:30});
   const sim=useMemo(()=>{
@@ -33,24 +36,24 @@ export default function CartpoleLQR() {
   },[q,r,push]);
   const state=sim.states[player.step], x=state[0], theta=state[2];
   const pole:[number,number]=[x+Math.sin(theta),.15+Math.cos(theta)];
-  return <Widget hint="Reproduce la respuesta y cambia los pesos o la perturbación inicial."
+  return <Widget locale={localeOverride} hint={en ? "Play the response and change the weights or initial disturbance." : "Reproduce la respuesta y cambia los pesos o la perturbación inicial."}
     onReset={()=>{setQ(20);setR(.5);setPush(.15);player.reset();}}
-    controls={<><Slider label="Peso angular Qθ" value={q} min={1} max={100} step={1} onChange={v=>{setQ(v);player.reset();}} />
-      <Slider label="Peso de fuerza R" value={r} min={.1} max={5} step={.1} onChange={v=>{setR(v);player.reset();}} />
-      <Slider label="Empuje inicial (rad)" value={push} min={0} max={1.4} step={.05} onChange={v=>{setPush(v);player.reset();}} />
-      <Player stepper={player} label={s=>num(s*dt,2)+' s'} /></>}
-    readouts={<><Readout label="Posición del carro" value={num(x,2)} />
-      <Readout label="Ángulo actual (rad)" value={num(theta,3)} />
-      <Readout label="Fuerza actual" value={num(sim.controls[player.step],2)} />
-      <Readout label="Fuerza máxima" value={num(Math.max(...sim.controls.map(Math.abs)),2)} /></>}>
-    <Plot x={[-3,3]} y={[-1.2,1.6]} height={200} grid={false} ariaLabel="Carro con péndulo invertido">
+    controls={<><Slider label={en ? "Angular weight Qθ" : "Peso angular Qθ"} value={q} min={1} max={100} step={1} onChange={v=>{setQ(v);player.reset();}} />
+      <Slider label={en ? "Force weight R" : "Peso de fuerza R"} value={r} min={.1} max={5} step={.1} onChange={v=>{setR(v);player.reset();}} />
+      <Slider label={en ? "Initial push (rad)" : "Empuje inicial (rad)"} value={push} min={0} max={1.4} step={.05} onChange={v=>{setPush(v);player.reset();}} />
+      <Player locale={localeOverride} stepper={player} label={s=>num(s*dt,2)+' s'} /></>}
+    readouts={<><Readout label={en ? "Cart position" : "Posición del carro"} value={num(x,2)} />
+      <Readout label={en ? "Current angle (rad)" : "Ángulo actual (rad)"} value={num(theta,3)} />
+      <Readout label={en ? "Current force" : "Fuerza actual"} value={num(sim.controls[player.step],2)} />
+      <Readout label={en ? "Maximum force" : "Fuerza máxima"} value={num(Math.max(...sim.controls.map(Math.abs)),2)} /></>}>
+    <Plot x={[-3,3]} y={[-1.2,1.6]} height={200} grid={false} ariaLabel={en ? "Cart with inverted pendulum" : "Carro con péndulo invertido"}>
       <Segment from={[-3,0]} to={[3,0]} color="var(--ink-3)" />
       <Segment from={[x-.25,.15]} to={[x+.25,.15]} width={8} color="var(--viz-2)" />
       <Segment from={[x,.15]} to={pole} width={3} color="var(--viz-1)" />
       <PointMark at={pole} color="var(--viz-1)" r={6} />
     </Plot>
-    <LineChart series={[{name:'Ángulo',points:sim.states.map((s,i)=>[i*dt,s[2]] as [number,number]),color:'var(--viz-1)'}]}
-      x={{label:'tiempo (s)',domain:[0,8]}} y={{label:'θ (rad)'}} marker={player.step*dt} height={200} />
+    <LineChart series={[{name:(en ? "Angle" : 'Ángulo'),points:sim.states.map((s,i)=>[i*dt,s[2]] as [number,number]),color:'var(--viz-1)'}]}
+      x={{label:(en ? "time (s)" : 'tiempo (s)'),domain:[0,8]}} y={{label:'θ (rad)'}} marker={player.step*dt} height={200} />
   </Widget>;
 }
 

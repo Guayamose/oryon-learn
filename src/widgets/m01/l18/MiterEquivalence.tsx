@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Button, Readout, Callout, RichText, Legend, useWidth } from '@/widgets/kit';
 import { solve, gateClauses, wirePath, r2, sub, type Clause, type Pt } from './lib';
 
@@ -111,7 +112,8 @@ function clausesOf(t: GT, g: number, a: number, b: number): Clause[] {
 
 const toNum = (v: Record<string, boolean>, ids: string[]) => ids.reduce((s, id, i) => s + (v[id] ? 1 << i : 0), 0);
 
-export default function MiterEquivalence() {
+export default function MiterEquivalence({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [types, setTypes] = useState<Record<string, GT>>({});
   const [mod, setMod] = useState('subtle');
   const [found, setFound] = useState<{ key: string; list: number[]; idx: number; sat: boolean | null; stats: string } | null>(null);
@@ -200,18 +202,19 @@ export default function MiterEquivalence() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setTypes({});
         setMod('subtle');
         setFound(null);
       }}
-      hint="Pulsa una puerta del circuito optimizado para cambiar su tipo, o elige una modificación; luego pide a SAT una entrada que los distinga."
+      hint={en ? 'Click a gate in the optimized circuit to change it, or choose a modification; then ask SAT for an input that distinguishes the circuits.' : 'Pulsa una puerta del circuito optimizado para cambiar su tipo, o elige una modificación; luego pide a SAT una entrada que los distinga.'}
       controls={
         <>
           <Select
-            label="Modificación del optimizado"
+            label={en ? 'Modification to the optimized circuit' : 'Modificación del optimizado'}
             value={mod}
-            options={Object.entries(MODS).map(([k, m]) => ({ value: k, label: m.label }))}
+            options={Object.entries(MODS).map(([k, m]) => ({ value: k, label: en ? ({ none: 'None (as designed)', subtle: 'Final carry: OR to XOR', benign: 'Majority: OR to XOR', both: 'Both together', carry: 'Majority: AND to OR', sum: 'High sum: XNOR to XOR' } as Record<string, string>)[k] ?? m.label : m.label }))}
             onChange={(k) => {
               setMod(k);
               setTypes({});
@@ -219,44 +222,44 @@ export default function MiterEquivalence() {
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => runSat(false)}>
-              Buscar con SAT
+              {en ? 'Search with SAT' : 'Buscar con SAT'}
             </Button>
             <Button onClick={() => runSat(true)} disabled={!res || !res.list.length || !!exhausted}>
-              Otra entrada
+              {en ? 'Another input' : 'Otra entrada'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Variables de la CNF del miter" value={String(cnf.nVars)} />
-          <Readout label="Cláusulas" value={String(cnf.clauses.length)} />
-          {res && <Readout label="Decisiones / propagaciones" value={res.stats} />}
+          <Readout label={en ? 'Variables in the miter CNF' : 'Variables de la CNF del miter'} value={String(cnf.nVars)} />
+          <Readout label={en ? 'Clauses' : 'Cláusulas'} value={String(cnf.clauses.length)} />
+          {res && <Readout label={en ? 'Decisions / propagations' : 'Decisiones / propagaciones'} value={res.stats} />}
           {res && res.sat === false && res.list.length === 0 && (
             <Callout tone="good">
-              <RichText text="**Insatisfacible: los circuitos son equivalentes.** No existe ninguna entrada en la que difieran, y el resolvedor lo ha demostrado sin recorrer la tabla de verdad." />
+              <RichText text={en ? '**Unsatisfiable: the circuits are equivalent.** No input makes them differ; the solver proved it without traversing the truth table.' : '**Insatisfacible: los circuitos son equivalentes.** No existe ninguna entrada en la que difieran, y el resolvedor lo ha demostrado sin recorrer la tabla de verdad.'} />
             </Callout>
           )}
           {cex !== null && vals && (
             <Callout tone="warn">
               <RichText
-                text={`**Contraejemplo ${res!.idx + 1}:** $a = ${aN}$, $b = ${bN}$. La referencia da ${sumRef} y el optimizado ${sumOpt}; difieren en ${diffOut.map((d) => ['$s_0$', '$s_1$', '$c_2$'][Number(d[1])]).join(', ')}.${exhausted ? ' No hay más: al bloquear las encontradas, la CNF es insatisfacible.' : ''}`}
+                text={en ? `**Counterexample ${res!.idx + 1}:** $a = ${aN}$, $b = ${bN}$. The reference gives ${sumRef} and the optimized circuit ${sumOpt}; they differ at ${diffOut.map((d) => ['$s_0$', '$s_1$', '$c_2$'][Number(d[1])]).join(', ')}.${exhausted ? ' No more remain: blocking the inputs found makes the CNF unsatisfiable.' : ''}` : `**Contraejemplo ${res!.idx + 1}:** $a = ${aN}$, $b = ${bN}$. La referencia da ${sumRef} y el optimizado ${sumOpt}; difieren en ${diffOut.map((d) => ['$s_0$', '$s_1$', '$c_2$'][Number(d[1])]).join(', ')}.${exhausted ? ' No hay más: al bloquear las encontradas, la CNF es insatisfacible.' : ''}`}
               />
             </Callout>
           )}
-          <Readout label="Entradas que los distinguen (recuento exhaustivo)" value={`${diffInputs.length} de 16`} />
+          <Readout label={en ? 'Distinguishing inputs (exhaustive count)' : 'Entradas que los distinguen (recuento exhaustivo)'} value={`${diffInputs.length} ${en ? 'of' : 'de'} 16`} />
         </>
       }
     >
       <div ref={wref} style={{ minWidth: 0 }}>
-        {narrow && <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: 4 }}>Desliza el circuito en horizontal para ver el miter →</div>}
+        {narrow && <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: 4 }}>{en ? 'Scroll horizontally to see the miter →' : 'Desliza el circuito en horizontal para ver el miter →'}</div>}
         <div style={{ overflowX: narrow ? 'auto' : undefined, minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width={narrow ? 640 : '100%'} style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8, maxWidth: narrow ? 'none' : undefined }} role="img" aria-label="Dos sumadores de 2 bits unidos por un miter">
+        <svg viewBox={`0 0 ${W} ${H}`} width={narrow ? 640 : '100%'} style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8, maxWidth: narrow ? 'none' : undefined }} role="img" aria-label={en ? 'Two 2-bit adders connected by a miter' : 'Dos sumadores de 2 bits unidos por un miter'}>
           <text x={10} y={20} style={{ font: `700 ${r2(12 * fs)}px var(--font-sans)`, fill: 'var(--ink-2)' }}>
-            referencia
+            {en ? 'reference' : 'referencia'}
           </text>
           <text x={10} y={H - 10} style={{ font: `700 ${r2(12 * fs)}px var(--font-sans)`, fill: 'var(--ink-2)' }}>
-            optimizado (pulsa una puerta)
+            {en ? 'optimized (click a gate)' : 'optimizado (pulsa una puerta)'}
           </text>
           <text x={OR3[0]} y={r2(OR3[1] - 64)} textAnchor="middle" style={{ font: `700 ${r2(12 * fs)}px var(--font-sans)`, fill: 'var(--ink-2)' }}>
             miter
@@ -291,7 +294,7 @@ export default function MiterEquivalence() {
                 style={{ cursor: isOpt ? 'pointer' : 'default' }}
                 role={isOpt ? 'button' : undefined}
                 tabIndex={isOpt ? 0 : undefined}
-                aria-label={isOpt ? `puerta ${g.id}, ${g.t}: pulsa para cambiarla` : undefined}
+                aria-label={isOpt ? `${en ? 'gate' : 'puerta'} ${g.id}, ${g.t}: ${en ? 'click to change it' : 'pulsa para cambiarla'}` : undefined}
                 onKeyDown={(e) => {
                   if (isOpt && (e.key === 'Enter' || e.key === ' ')) {
                     e.preventDefault();
@@ -326,17 +329,17 @@ export default function MiterEquivalence() {
             OR
           </text>
           <text x={OR3[0]} y={r2(OR3[1] + 40 * fs)} textAnchor="middle" style={{ font: `700 ${r2(11 * fs)}px var(--font-sans)`, fill: diffOut.length ? 'var(--viz-8)' : 'var(--ink-2)' }}>
-            {vals ? (diffOut.length ? '= 1: difieren' : '= 0') : '¿= 1?'}
+            {vals ? (diffOut.length ? en ? '= 1: different' : '= 1: difieren' : '= 0') : '¿= 1?'}
           </text>
         </svg>
         </div>
         <div style={{ marginTop: '0.45rem' }}>
           <Legend
             items={[
-              { label: 'sumador de referencia', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'sumador optimizado', color: 'var(--viz-3)', kind: 'line' },
-              { label: 'puerta modificada', color: 'var(--viz-8)', kind: 'line' },
-              { label: 'cable a 1 en el contraejemplo', color: 'var(--viz-2)', kind: 'line' },
+              { label: en ? 'reference adder' : 'sumador de referencia', color: 'var(--viz-1)', kind: 'line' },
+              { label: en ? 'optimized adder' : 'sumador optimizado', color: 'var(--viz-3)', kind: 'line' },
+              { label: en ? 'modified gate' : 'puerta modificada', color: 'var(--viz-8)', kind: 'line' },
+              { label: en ? 'wire at 1 in the counterexample' : 'cable a 1 en el contraejemplo', color: 'var(--viz-2)', kind: 'line' },
             ]}
           />
         </div>

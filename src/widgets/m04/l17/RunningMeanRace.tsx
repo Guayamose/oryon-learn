@@ -43,7 +43,9 @@ const OPTIONS: { value: DistKey; label: string }[] = [
 const X_TICKS: Tick[] = logTicks(0, 4);
 const START = RACE_CPS.findIndex((k) => k >= 100);
 
-export default function RunningMeanRace() {
+export default function RunningMeanRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Exponencial(1)":"Exponential(1)","no existe":"undefined"};
   const narrow = useNarrow();
   const [dist, setDist] = useState<DistKey>('exp');
   const [seed, setSeed] = useState(3);
@@ -118,7 +120,7 @@ export default function RunningMeanRace() {
   const anchor = med[i100];
   const refLine = [1, 4].map((lx) => anchor + D.slope * (lx - 2));
   const titleB =
-    dist === 'cauchy' ? 'Tamaño típico: mediana de $|\\bar X_n|$' : D.mean === null ? 'Tamaño típico: mediana de $\\bar X_n$ (no hay $\\mu$)' : 'Tamaño típico del error: mediana de $|\\bar X_n - \\mu|$';
+    dist === 'cauchy' ? tr("Tamaño típico: mediana de $|\\bar X_n|$", "Typical size: median of $|\\bar X_n|$") : D.mean === null ? tr("Tamaño típico: mediana de $\\bar X_n$ (no hay $\\mu$)", "Typical size: median of $\\bar X_n$ (there is no $\\mu$)") : tr("Tamaño típico del error: mediana de $|\\bar X_n - \\mu|$", "Typical error size: median of $|\\bar X_n - \\mu|$");
 
   const reset = () => {
     setDist('exp');
@@ -132,38 +134,39 @@ export default function RunningMeanRace() {
   const iMark = idx;
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cambia de ley y mueve $n$. Con la exponencial, casi todas las trayectorias caben en el cono $1/\sqrt{n}$. Pasa a Pareto 1.5, a Pareto 0.8 y a Cauchy y mira qué se rompe."
+      hint={tr("Cambia de ley y mueve $n$. Con la exponencial, casi todas las trayectorias caben en el cono $1/\\sqrt{n}$. Pasa a Pareto 1.5, a Pareto 0.8 y a Cauchy y mira qué se rompe.", "Change the law and move $n$. With the exponential, almost all paths fit inside the $1/\\sqrt{n}$ cone. Switch to Pareto 1.5, Pareto 0.8 and Cauchy to see what breaks.")}
       controls={
         <>
-          <Select label="Ley de $X_i$" value={dist} options={OPTIONS} onChange={(v) => setDist(v)} />
+          <Select label={tr("Ley de $X_i$", "Law of $X_i$")} value={dist} options={OPTIONS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={(v) => setDist(v)} />
           <Slider label="$n$" value={idx} min={0} max={C - 1} step={1} onChange={setCi} format={() => String(n)} />
           <Slider label="$\varepsilon$" value={eps} min={0.02} max={0.5} step={0.01} onChange={setEps} disabled={mu === null} format={(v) => num(v, 2)} />
-          <Toggle label="Cono $\pm 1.645\,\sigma/\sqrt{n}$" checked={showCone} onChange={setShowCone} disabled={cone === null} />
-          <Toggle label="Banda del 5 al 95 %" checked={showBand} onChange={setShowBand} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de 200</Button>
+          <Toggle label={tr("Cono $\\pm 1.645\\,\\sigma/\\sqrt{n}$", "Cone $\\pm 1.645\\,\\sigma/\\sqrt{n}$")} checked={showCone} onChange={setShowCone} disabled={cone === null} />
+          <Toggle label={tr("Banda del 5 al 95 %", "5–95% band")} checked={showBand} onChange={setShowBand} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otra tanda de 200", "Another set of 200")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\mu = \E[X]$" value={D.meanText} />
+          <Readout label="$\mu = \E[X]$" value={tr(D.meanText, globalsEn[D.meanText] ?? D.meanText)} />
           <Readout label="$\Var(X)$" value={D.varText} />
-          <Readout label="Pendiente medida (log-log)" value={num(slope, 2)} emphasis />
-          <Readout label="Pendiente teórica" value={D.slopeText} />
-          <Readout label={`$\\Pr(|\\bar X_{n} - \\mu| > \\varepsilon)$ en $n = ${n}$ (ley débil)`} value={weak === null ? 'sin media' : pct(weak, 1)} />
-          <Readout label="$\Pr(\sup_{n \le m \le 10^4} |\bar X_m - \mu| > \varepsilon)$ (ley fuerte)" value={strong === null ? 'sin media' : pct(strong, 1)} />
-          <Readout label="Peso del mayor sumando en la suma (mediana)" value={pct(medShare, 1)} />
+          <Readout label={tr("Pendiente medida (log-log)", "Measured slope (log-log)")} value={num(slope, 2)} emphasis />
+          <Readout label={tr("Pendiente teórica", "Theoretical slope")} value={D.slopeText} />
+          <Readout label={(locale === 'en' ? `$\\Pr(|\\bar X_{n} - \\mu| > \\varepsilon)$ at $n = ${n}$ (weak law)` : `$\\Pr(|\\bar X_{n} - \\mu| > \\varepsilon)$ en $n = ${n}$ (ley débil)`)} value={weak === null ? tr("sin media", "no mean") : pct(weak, 1)} />
+          <Readout label={tr("$\\Pr(\\sup_{n \\le m \\le 10^4} |\\bar X_m - \\mu| > \\varepsilon)$ (ley fuerte)", "$\\Pr(\\sup_{n \\le m \\le 10^4} |\\bar X_m - \\mu| > \\varepsilon)$ (strong law)")} value={strong === null ? tr("sin media", "no mean") : pct(strong, 1)} />
+          <Readout label={tr("Peso del mayor sumando en la suma (mediana)", "Largest summand's share of the sum (median)")} value={pct(medShare, 1)} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Medias acumuladas $\\bar X_n$ de ${SHOWN} de las ${RACE_RUNS} trayectorias, hasta $n = 10^4$`} />
+            <RichText text={(locale === 'en' ? `Running means $\\bar X_n$ of ${SHOWN} of the ${RACE_RUNS} trajectories, up to $n = 10^4$` : `Medias acumuladas $\\bar X_n$ de ${SHOWN} de las ${RACE_RUNS} trayectorias, hasta $n = 10^4$`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={yTicksA} xLabel="n (escala logarítmica)" yLabel={D.yLog ? 'X̄ₙ (escala logarítmica)' : 'X̄ₙ'} ariaLabel={`Trayectorias de la media acumulada para ${D.label}`}>
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={yTicksA} xLabel={tr("n (escala logarítmica)", "n (logarithmic scale)")} yLabel={D.yLog ? tr("X̄ₙ (escala logarítmica)", "X̄ₙ (logarithmic scale)") : 'X̄ₙ'} ariaLabel={(locale === 'en' ? `Running mean paths for ${tr(D.label, globalsEn[D.label] ?? D.label)}` : `Trayectorias de la media acumulada para ${tr(D.label, globalsEn[D.label] ?? D.label)}`)}>
               {showBand && <path d={bandPath(xs, bandPts.lo, bandPts.hi, sxA, syA)} fill="var(--viz-1)" fillOpacity={0.13} />}
               {showCone && cone && (
                 <>
@@ -189,11 +192,11 @@ export default function RunningMeanRace() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'trayectoria resaltada', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'otras trayectorias', color: 'var(--viz-1)', kind: 'line' },
+                { label: tr("trayectoria resaltada", "highlighted path"), color: 'var(--viz-2)', kind: 'line' },
+                { label: tr("otras trayectorias", "other paths"), color: 'var(--viz-1)', kind: 'line' },
                 ...(mu !== null ? [{ label: 'μ', color: 'var(--ink)', kind: 'line' as const }] : []),
-                ...(cone ? [{ label: 'cono ±1.645σ/√n', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-                ...(showBand ? [{ label: 'banda del 5 al 95 % de las 200', color: 'var(--viz-1)', kind: 'area' as const }] : []),
+                ...(cone ? [{ label: tr("cono ±1.645σ/√n", "cone ±1.645σ/√n"), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+                ...(showBand ? [{ label: tr("banda del 5 al 95 % de las 200", "5–95% band of the 200"), color: 'var(--viz-1)', kind: 'area' as const }] : []),
               ]}
             />
           </div>
@@ -203,21 +206,21 @@ export default function RunningMeanRace() {
             <RichText text={titleB} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={X_TICKS} yTicks={yTicksB} xLabel="n (escala logarítmica)" ariaLabel={`Error mediano en escala log-log para ${D.label}`}>
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={X_TICKS} yTicks={yTicksB} xLabel={tr("n (escala logarítmica)", "n (logarithmic scale)")} ariaLabel={(locale === 'en' ? `Median error on log-log scale for ${tr(D.label, globalsEn[D.label] ?? D.label)}` : `Error mediano en escala log-log para ${tr(D.label, globalsEn[D.label] ?? D.label)}`)}>
               <path d={linePath([1, 4], refLine, sxB, syB)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="6 4" />
               <path d={linePath(res.logn, med, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} strokeLinejoin="round" />
               <line x1={sxB(res.logn[iMark])} x2={sxB(res.logn[iMark])} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.25} strokeOpacity={0.7} />
               <circle cx={sxB(res.logn[iMark])} cy={syB(med[iMark])} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={mB.l + 8} y={mB.t + 14} color="var(--ink)">
-                {`pendiente medida ${num(slope, 2)}`}
+                {(locale === 'en' ? `measured slope ${num(slope, 2)}` : `pendiente medida ${num(slope, 2)}`)}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'mediana entre las 200', color: 'var(--viz-1)', kind: 'line' },
-                { label: `pendiente teórica ${D.slopeText.split(' ')[0]}`, color: 'var(--ink-2)', kind: 'dash' },
+                { label: tr("mediana entre las 200", "median across all 200"), color: 'var(--viz-1)', kind: 'line' },
+                { label: (locale === 'en' ? `theoretical slope ${D.slopeText.split(' ')[0]}` : `pendiente teórica ${D.slopeText.split(' ')[0]}`), color: 'var(--ink-2)', kind: 'dash' },
               ]}
             />
           </div>

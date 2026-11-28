@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Toggle, Readout, Legend, RichText, Player, useStepper, useWidth } from '@/widgets/kit';
 import { arrowHead, bfsSnaps, dfsSnaps, edgeGeom, r2, useMix, vname, type BfsSnap, type DfsSnap, type Edge, type Graph, type Pt } from './lib';
 
@@ -96,6 +97,7 @@ function treeLayout(parent: number[], root: number, reached: boolean[], order: n
 }
 
 interface PanelProps {
+  locale: Locale;
   title: string;
   g: Graph;
   pos: Pt[];
@@ -109,7 +111,7 @@ interface PanelProps {
   note: string;
 }
 
-function Panel({ title, g, pos, root, onNode, edgeStyle, nodeFill, badge, overlay, footer, note }: PanelProps) {
+function Panel({ title, g, pos, root, onNode, edgeStyle, nodeFill, badge, overlay, footer, note, locale }: PanelProps) {
   const hasRev = (u: number, v: number) => g.directed && g.edges.some(([a, b]) => a === v && b === u);
   return (
     <div style={{ minWidth: 0 }}>
@@ -136,7 +138,7 @@ function Panel({ title, g, pos, root, onNode, edgeStyle, nodeFill, badge, overla
               style={{ cursor: 'pointer', opacity: f.dim ? 0.45 : 1 }}
               tabIndex={0}
               role="button"
-              aria-label={`empezar en el vértice ${vname(v)}`}
+              aria-label={`${locale === 'en' ? 'start at vertex' : 'empezar en el vértice'} ${vname(v)}`}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -189,7 +191,9 @@ const chip = (v: number, accent = false) => (
   </span>
 );
 
-export default function BfsDfsTrees() {
+export default function BfsDfsTrees({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const noteText = (s: string) => !en ? s : s.replace('Cola vacía: fin. Cada vértice alcanzado está en la capa de su distancia a la raíz.', 'Queue empty: finished. Each reached vertex is at the level of its distance from the root.').replace('Pila vacía: fin.', 'Stack empty: finished.').replace('Se descubre ', 'Discover ').replace(' en el instante 1 y se apila.', ' at time 1 and push it.').replace(' y entra en la cola.', ' and enqueue it.').replace('Sale ', 'Dequeue ').replace(' de la cola', ' from the queue').replace('se examinan sus aristas', 'inspect its edges').replace('es nuevo: se descubre en el instante', 'is new: discover it at time').replace('y se baja a él', 'and descend to it').replace('es nuevo:', 'is new:').replace('capa siguiente', 'next level').replace('misma capa', 'same level').replace('a una capa anterior', 'to an earlier level').replace('capa', 'level').replace('padre', 'parent').replace('ya descubierto', 'already discovered').replace('llega a un antecesor que sigue en la pila: arista de retroceso, cierra un ciclo', 'reaches an ancestor still on the stack: back edge, closing a cycle').replace('llega a un descendiente ya terminado: arista de avance', 'reaches a finished descendant: forward edge').replace('llega a un vértice terminado de otra rama: arista transversal', 'reaches a finished vertex in another branch: cross edge').replace('no tiene más aristas: termina en el instante', 'has no more edges: finishes at time').replace('y se desapila', 'and is popped');
   const [pkey, setPkey] = useState<PKey>('rejilla');
   const [root, setRoot] = useState(0);
   const [asTree, setAsTree] = useState(false);
@@ -292,6 +296,7 @@ export default function BfsDfsTrees() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setPkey('rejilla');
@@ -299,33 +304,33 @@ export default function BfsDfsTrees() {
         setAsTree(false);
         stepper.reset();
       }}
-      hint="Pulsa un vértice para empezar desde él y reproduce. Activa «Dibujar como árbol» al final para ver la forma de cada árbol."
+      hint={en ? 'Select a vertex to start from it and play. Enable “Draw as tree” at the end to see each tree’s shape.' : 'Pulsa un vértice para empezar desde él y reproduce. Activa «Dibujar como árbol» al final para ver la forma de cada árbol.'}
       controls={
         <>
           <Select
-            label="Grafo"
+            label={en ? 'Graph' : 'Grafo'}
             value={pkey}
-            options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: en ? PRESETS[k].label.replace('Rejilla con atajos', 'Grid with shortcuts').replace('Ciclo de 7', '7-cycle').replace('Árbol con dos atajos', 'Tree with two shortcuts').replace('Digrafo (cuatro tipos de arista)', 'Digraph (four edge types)') : PRESETS[k].label }))}
             onChange={(k) => {
               setPkey(k);
               setRoot(0);
               stepper.reset();
             }}
           />
-          <Select label="Raíz" value={String(root)} options={P.pos.map((_, v) => ({ value: String(v), label: `vértice ${vname(v)}` }))} onChange={(v) => choose(Number(v))} />
-          <Toggle label="Dibujar como árbol" checked={asTree} onChange={setAsTree} />
+          <Select label={en ? 'Root' : 'Raíz'} value={String(root)} options={P.pos.map((_, v) => ({ value: String(v), label: `${en ? 'vertex' : 'vértice'} ${vname(v)}` }))} onChange={(v) => choose(Number(v))} />
+          <Toggle label={en ? 'Draw as tree' : 'Dibujar como árbol'} checked={asTree} onChange={setAsTree} />
         </>
       }
       readouts={
         <>
-          <Readout label="Capas BFS (0, 1, 2...)" value={layers.map((L) => L.map(vname).join(',')).join(' | ')} />
-          <Readout label="Altura del árbol: BFS · DFS" value={`${layers.length - 1} · ${dfsDepth}`} />
+          <Readout label={en ? 'BFS levels (0, 1, 2...)' : 'Capas BFS (0, 1, 2...)'} value={layers.map((L) => L.map(vname).join(',')).join(' | ')} />
+          <Readout label={en ? 'Tree height: BFS · DFS' : 'Altura del árbol: BFS · DFS'} value={`${layers.length - 1} · ${dfsDepth}`} />
           {g.directed ? (
-            <Readout label="DFS: retroceso · avance · transversales" value={`${countD('back')} · ${countD('forward')} · ${countD('cross')}`} />
+            <Readout label={en ? 'DFS: back · forward · cross' : 'DFS: retroceso · avance · transversales'} value={`${countD('back')} · ${countD('forward')} · ${countD('cross')}`} />
           ) : (
             <>
-              <Readout label="BFS fuera del árbol: misma capa · siguiente" value={`${countB('same')} · ${countB('next')}`} />
-              <Readout label="DFS: retroceso = m − n + 1" value={`${countD('back')} = ${mReach} − ${nReach} + 1`} emphasis />
+              <Readout label={en ? 'BFS non-tree: same level · next' : 'BFS fuera del árbol: misma capa · siguiente'} value={`${countB('same')} · ${countB('next')}`} />
+              <Readout label={en ? 'DFS: back = m − n + 1' : 'DFS: retroceso = m − n + 1'} value={`${countD('back')} = ${mReach} − ${nReach} + 1`} emphasis />
             </>
           )}
         </>
@@ -333,11 +338,12 @@ export default function BfsDfsTrees() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ marginBottom: '0.5rem' }}>
-          <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${total}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${total}`} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.5rem 1rem' }}>
           <Panel
-            title="BFS: cola (primero en entrar, primero en salir)"
+            locale={locale}
+            title={en ? 'BFS: queue (first in, first out)' : 'BFS: cola (primero en entrar, primero en salir)'}
             g={g}
             pos={posB}
             root={root}
@@ -347,14 +353,15 @@ export default function BfsDfsTrees() {
             badge={(v) => (b.level[v] >= 0 ? `d=${b.level[v]}` : null)}
             footer={
               <>
-                <span>Cola:</span>
-                {b.queue.length ? b.queue.map((v, i) => chip(v, i === 0)) : <span style={{ color: 'var(--ink-3)' }}>vacía</span>}
+                <span>{en ? 'Queue:' : 'Cola:'}</span>
+                {b.queue.length ? b.queue.map((v, i) => chip(v, i === 0)) : <span style={{ color: 'var(--ink-3)' }}>{en ? 'empty' : 'vacía'}</span>}
               </>
             }
-            note={b.note}
+            note={noteText(b.note)}
           />
           <Panel
-            title="DFS: pila (último en entrar, primero en salir)"
+            locale={locale}
+            title={en ? 'DFS: stack (last in, first out)' : 'DFS: pila (último en entrar, primero en salir)'}
             g={g}
             pos={posD}
             root={root}
@@ -365,31 +372,31 @@ export default function BfsDfsTrees() {
             overlay={cycleOverlay}
             footer={
               <>
-                <span>Pila:</span>
-                {d.stack.length ? d.stack.map((v, i) => chip(v, i === d.stack.length - 1)) : <span style={{ color: 'var(--ink-3)' }}>vacía</span>}
+                <span>{en ? 'Stack:' : 'Pila:'}</span>
+                {d.stack.length ? d.stack.map((v, i) => chip(v, i === d.stack.length - 1)) : <span style={{ color: 'var(--ink-3)' }}>{en ? 'empty' : 'vacía'}</span>}
               </>
             }
-            note={d.note}
+            note={noteText(d.note)}
           />
         </div>
         <Legend
           items={[
-            { label: 'árbol BFS', color: C.bfsTree, kind: 'line' },
-            { label: 'BFS: misma capa', color: C.same, kind: 'dash' },
-            { label: 'BFS: capa siguiente', color: C.next, kind: 'dash' },
-            ...(g.directed ? [{ label: 'BFS: a una capa anterior (punteada)', color: C.next, kind: 'dash' as const }] : []),
-            { label: 'árbol DFS', color: C.dfsTree, kind: 'line' },
-            { label: 'DFS: retroceso', color: C.back, kind: 'dash' },
+            { label: en ? 'BFS tree' : 'árbol BFS', color: C.bfsTree, kind: 'line' },
+            { label: en ? 'BFS: same level' : 'BFS: misma capa', color: C.same, kind: 'dash' },
+            { label: en ? 'BFS: next level' : 'BFS: capa siguiente', color: C.next, kind: 'dash' },
+            ...(g.directed ? [{ label: en ? 'BFS: to an earlier level (dotted)' : 'BFS: a una capa anterior (punteada)', color: C.next, kind: 'dash' as const }] : []),
+            { label: en ? 'DFS tree' : 'árbol DFS', color: C.dfsTree, kind: 'line' },
+            { label: en ? 'DFS: back edge' : 'DFS: retroceso', color: C.back, kind: 'dash' },
             ...(g.directed
               ? [
-                  { label: 'DFS: avance', color: C.forward, kind: 'dash' as const },
-                  { label: 'DFS: transversal', color: C.cross, kind: 'dash' as const },
+                  { label: en ? 'DFS: forward edge' : 'DFS: avance', color: C.forward, kind: 'dash' as const },
+                  { label: en ? 'DFS: cross edge' : 'DFS: transversal', color: C.cross, kind: 'dash' as const },
                 ]
               : []),
           ]}
         />
         <div style={{ marginTop: '0.3rem', font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>
-          <RichText text="Junto a cada vértice: $d$ = distancia (BFS) y descubrimiento/finalización (DFS)." />
+          <RichText text={en ? 'Next to each vertex: $d$ = distance (BFS) and discovery/finish (DFS).' : 'Junto a cada vértice: $d$ = distancia (BFS) y descubrimiento/finalización (DFS).'} />
         </div>
       </div>
     </Widget>

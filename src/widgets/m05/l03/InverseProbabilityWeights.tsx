@@ -110,7 +110,9 @@ function simulate(pi: Float64Array, wcap: number, seed: number): Sim {
   return { est, bias, sd, rmse, kish: kishSum / REPS, nAvg: nSum / REPS };
 }
 
-export default function InverseProbabilityWeights() {
+export default function InverseProbabilityWeights({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const labelsEn: Record<EKey, string> = { naive: 'sample mean', ht: 'Horvitz-Thompson', hajek: 'Hájek', trim: 'Hájek with clipped weights' };
   const narrow = useNarrow();
   const [gamma, setGamma] = useState(1.2);
   const [nbar, setNbar] = useState(200);
@@ -192,31 +194,31 @@ export default function InverseProbabilityWeights() {
   const neffRatio = sim.kish / sim.nAvg;
   const calloutTxt =
     gamma < 0.05
-      ? 'Con $\\gamma = 0$ todas las unidades entran con la misma probabilidad: la media simple, Hájek y el recortado coinciden. Horvitz-Thompson no, porque divide por el tamaño esperado y hereda la fluctuación del tamaño real de la muestra (mira su desviación). Sube $\\gamma$.'
+      ? (en ? 'With $\\gamma = 0$, all units have equal inclusion probability: the sample mean, Hájek and clipped estimator agree. Horvitz-Thompson does not, because it divides by expected size and inherits variation in actual sample size. Increase $\\gamma$.' : 'Con $\\gamma = 0$ todas las unidades entran con la misma probabilidad: la media simple, Hájek y el recortado coinciden. Horvitz-Thompson no, porque divide por el tamaño esperado y hereda la fluctuación del tamaño real de la muestra (mira su desviación). Sube $\\gamma$.')
       : Math.abs(sim.bias.hajek) < 0.35 * Math.abs(sim.bias.naive) && sim.sd.hajek > 1.6 * sim.sd.naive
-        ? `Ponderar elimina el sesgo (${num(sim.bias.naive, 1)} pasa a ${num(sim.bias.hajek, 2)}) pero la varianza se multiplica: el tamaño efectivo de Kish es el ${num(100 * neffRatio, 0)} % del real. Prueba a recortar los pesos.`
-        : 'Con una selección moderada los pesos son parecidos y ponderar casi no cuesta varianza. Aumenta $\\gamma$ para ver el compromiso.';
+        ? (en ? `Weighting removes bias (${num(sim.bias.naive, 1)} becomes ${num(sim.bias.hajek, 2)}) but multiplies variance: Kish effective size is ${num(100 * neffRatio, 0)} % of actual size. Try clipping weights.` : `Ponderar elimina el sesgo (${num(sim.bias.naive, 1)} pasa a ${num(sim.bias.hajek, 2)}) pero la varianza se multiplica: el tamaño efectivo de Kish es el ${num(100 * neffRatio, 0)} % del real. Prueba a recortar los pesos.`)
+        : (en ? 'With moderate selection, weights are similar and weighting costs little variance. Increase $\\gamma$ to see the tradeoff.' : 'Con una selección moderada los pesos son parecidos y ponderar casi no cuesta varianza. Aumenta $\\gamma$ para ver el compromiso.');
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube la fuerza de selección $\gamma$: la media simple se sesga y los pesos se disparan. Después baja el recorte hasta el 2-3: comprobarás el compromiso entre sesgo y varianza."
+      hint={en ? 'Increase selection strength $\\gamma$: the sample mean becomes biased and weights shoot up. Then lower clipping to 2–3 to see the bias–variance tradeoff.' : 'Sube la fuerza de selección $\\gamma$: la media simple se sesga y los pesos se disparan. Después baja el recorte hasta el 2-3: comprobarás el compromiso entre sesgo y varianza.'}
       controls={
         <>
-          <Slider label="Fuerza de la selección $\gamma$" value={gamma} min={0} max={2.5} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} />
-          <Slider label="Tamaño esperado de la muestra" value={nbar} min={50} max={600} step={10} onChange={setNbar} format={(v) => String(v)} />
-          <Slider label="Recorte de pesos (en múltiplos del peso típico)" value={cap} min={1} max={40} step={0.5} onChange={setCap} format={(v) => (v >= 40 ? 'sin recorte' : `${num(v, 1)}×`)} color="var(--viz-3)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra y otras 1000 repeticiones</Button>
+          <Slider label={en ? 'Selection strength $\\gamma$' : 'Fuerza de la selección $\\gamma$'} value={gamma} min={0} max={2.5} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Expected sample size' : 'Tamaño esperado de la muestra'} value={nbar} min={50} max={600} step={10} onChange={setNbar} format={(v) => String(v)} />
+          <Slider label={en ? 'Weight clipping (multiples of typical weight)' : 'Recorte de pesos (en múltiplos del peso típico)'} value={cap} min={1} max={40} step={0.5} onChange={setCap} format={(v) => (v >= 40 ? (en ? 'no clipping' : 'sin recorte') : `${num(v, 1)}×`)} color="var(--viz-3)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample and 1000 new repetitions' : 'Otra muestra y otras 1000 repeticiones'}</Button>
         </>
       }
       readouts={
         <>
           {(['naive', 'ht', 'hajek', 'trim'] as EKey[]).map((k) => (
-            <Readout key={k} label={`${LABEL[k]}: sesgo, desviación y raíz del ECM`} value={`${num(sim.bias[k], 2)}, ${num(sim.sd[k], 2)}, ${num(sim.rmse[k], 2)}`} color={COL[k]} emphasis={k === 'hajek'} />
+            <Readout key={k} label={en ? `${labelsEn[k]}: bias, deviation and root MSE` : `${LABEL[k]}: sesgo, desviación y raíz del ECM`} value={`${num(sim.bias[k], 2)}, ${num(sim.sd[k], 2)}, ${num(sim.rmse[k], 2)}`} color={COL[k]} emphasis={k === 'hajek'} />
           ))}
-          <Readout label="Tamaño efectivo de Kish (medio) frente a $n$ medio" value={`${intFmt(sim.kish)} frente a ${intFmt(sim.nAvg)}`} />
-          <Readout label="Peso máximo de esta muestra (en pesos típicos)" value={`${num(smp.sorted[0] / wTyp, 1)}×`} />
+          <Readout label={en ? 'Average Kish effective size versus average $n$' : 'Tamaño efectivo de Kish (medio) frente a $n$ medio'} value={`${intFmt(sim.kish)} ${en ? 'versus' : 'frente a'} ${intFmt(sim.nAvg)}`} />
+          <Readout label={en ? 'Maximum weight in this sample (in typical weights)' : 'Peso máximo de esta muestra (en pesos típicos)'} value={`${num(smp.sorted[0] / wTyp, 1)}×`} />
           <Callout tone="info">
             <RichText text={calloutTxt} />
           </Callout>
@@ -226,10 +228,10 @@ export default function InverseProbabilityWeights() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Una muestra de ${smp.idx.length} unidades: cuanto mayor es el punto, mayor es su peso $1/\\pi_i$`} />
+            <RichText text={en ? `A sample of ${smp.idx.length} units: larger points have greater weight $1/\\pi_i$` : `Una muestra de ${smp.idx.length} unidades: cuanto mayor es el punto, mayor es su peso $1/\\pi_i$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(ylo, yhi, 5)} xLabel="covariable x" yLabel="y" ariaLabel="Población, muestra seleccionada con pesos y medias">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(ylo, yhi, 5)} xLabel={en ? 'covariate x' : 'covariable x'} yLabel="y" ariaLabel={en ? 'Population, selected sample with weights and means' : 'Población, muestra seleccionada con pesos y medias'}>
               {shown.map((i) => (
                 <circle key={i} cx={sxA(XS[i])} cy={syA(Y[i])} r={1.4} fill="var(--ink-3)" opacity={0.3} />
               ))}
@@ -240,25 +242,25 @@ export default function InverseProbabilityWeights() {
               <line x1={mA.l} x2={wA - mA.r} y1={syA(smp.naive)} y2={syA(smp.naive)} stroke={COL.naive} strokeWidth={1.8} strokeDasharray="5 3" />
               <line x1={mA.l} x2={wA - mA.r} y1={syA(smp.hajek)} y2={syA(smp.hajek)} stroke={COL.hajek} strokeWidth={1.8} />
               <SvgText x={wA - mA.r - 3} y={syA(MU) - 4} anchor="end" size={10.5} color="var(--ink)">
-                media poblacional
+                {en ? 'population mean' : 'media poblacional'}
               </SvgText>
             </Frame>
           </div>
           <Legend
             items={[
-              { label: 'población (700 unidades)', color: 'var(--ink-3)', kind: 'dot' },
-              { label: 'muestra', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'media simple', color: COL.naive, kind: 'dash' },
+              { label: en ? 'population (700 units)' : 'población (700 unidades)', color: 'var(--ink-3)', kind: 'dot' },
+              { label: en ? 'sample' : 'muestra', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'sample mean' : 'media simple', color: COL.naive, kind: 'dash' },
               { label: 'Hájek', color: COL.hajek, kind: 'line' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distribución de cada estimador en 1000 muestras" />
+            <RichText text={en ? 'Distribution of each estimator across 1000 samples' : 'Distribución de cada estimador en 1000 muestras'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel="estimación de la media" ariaLabel="Distribución de los estimadores">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={en ? 'estimated mean' : 'estimación de la media'} ariaLabel={en ? 'Distribution of estimators' : 'Distribución de los estimadores'}>
               {keys.map((k, d) => (
                 <g key={k}>
                   <path d={paths[d].area} fill={COL[k]} opacity={0.16} />
@@ -270,16 +272,16 @@ export default function InverseProbabilityWeights() {
           </div>
           <Legend
             items={[
-              { label: 'media simple', color: COL.naive, kind: 'line' },
+              { label: en ? 'sample mean' : 'media simple', color: COL.naive, kind: 'line' },
               { label: 'Hájek', color: COL.hajek, kind: 'line' },
-              { label: 'Hájek recortado', color: COL.trim, kind: 'line' },
-              { label: 'verdad', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'clipped Hájek' : 'Hájek recortado', color: COL.trim, kind: 'line' },
+              { label: en ? 'truth' : 'verdad', color: 'var(--ink)', kind: 'line' },
             ]}
           />
           <div style={panelTitle}>
-            <RichText text={`Los ${top} pesos mayores de la muestra, en múltiplos del peso típico $N/\\mathbb{E}[n] = ${num(wTyp, 1)}$`} />
+            <RichText text={en ? `Top ${top} sample weights, in multiples of typical weight $N/\\mathbb{E}[n] = ${num(wTyp, 1)}$` : `Los ${top} pesos mayores de la muestra, en múltiplos del peso típico $N/\\mathbb{E}[n] = ${num(wTyp, 1)}$`} />
           </div>
-          <Frame width={wB} height={hC} m={mC} sx={sxC} sy={syC} xTicks={[]} yTicks={linearTicks(0, wmax, 3)} ariaLabel="Los mayores pesos de la muestra y el nivel de recorte">
+          <Frame width={wB} height={hC} m={mC} sx={sxC} sy={syC} xTicks={[]} yTicks={linearTicks(0, wmax, 3)} ariaLabel={en ? 'Largest sample weights and clipping level' : 'Los mayores pesos de la muestra y el nivel de recorte'}>
             {smp.sorted.slice(0, top).map((w, i) => {
               const v = w / wTyp;
               const x0 = sxC(i) + 0.5;

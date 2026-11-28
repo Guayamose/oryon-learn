@@ -31,7 +31,8 @@ const bits = (x: number, n: number) =>
   Array.from({ length: n }, (_, i) => (x >> i) & 1)
     .join('');
 
-export default function SortingNetworkLab() {
+export default function SortingNetworkLab({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState(4);
   const [preset, setPreset] = useState<Preset>('rota');
   const [net, setNet] = useState<Comparator[]>(() => presetNet('rota', 4));
@@ -96,10 +97,10 @@ export default function SortingNetworkLab() {
   const dead = ev.useful.filter((u) => !u).length;
   const status = (() => {
     if (!sorted)
-      return { tone: 'warn' as const, text: `La red no ordena ${ev.failing.length} de las ${N} entradas 0-1, así que tampoco ordena todas las entradas reales: el evaluador la rechaza. Pulsa una casilla roja para ver dónde falla.` };
-    if (dead > 0) return { tone: 'info' as const, text: `Ordena las ${N} entradas 0-1 y, por el principio 0-1, cualquier entrada. Pero ${dead} comparador${dead > 1 ? 'es no actúan' : ' no actúa'} nunca: pódalos.` };
-    if (net.length === OPTIMAL_SIZE[n]) return { tone: 'good' as const, text: `Correcta y con ${net.length} comparadores, el mínimo conocido para $n = ${n}$. La certificación es exhaustiva: ${N} entradas bastan.` };
-    return { tone: 'info' as const, text: `Correcta con ${net.length} comparadores; el mínimo conocido para $n = ${n}$ es ${OPTIMAL_SIZE[n]}. Prueba a evolucionar.` };
+      return { tone: 'warn' as const, text: en ? `The network fails to sort ${ev.failing.length} of the ${N} binary inputs, so it also fails to sort all real inputs: the evaluator rejects it. Select a red cell to see the failure.` : `La red no ordena ${ev.failing.length} de las ${N} entradas 0-1, así que tampoco ordena todas las entradas reales: el evaluador la rechaza. Pulsa una casilla roja para ver dónde falla.` };
+    if (dead > 0) return { tone: 'info' as const, text: en ? `It sorts all ${N} binary inputs and, by the 0-1 principle, every input. But ${dead} comparator${dead > 1 ? 's never act' : ' never acts'}: prune them.` : `Ordena las ${N} entradas 0-1 y, por el principio 0-1, cualquier entrada. Pero ${dead} comparador${dead > 1 ? 'es no actúan' : ' no actúa'} nunca: pódalos.` };
+    if (net.length === OPTIMAL_SIZE[n]) return { tone: 'good' as const, text: en ? `Correct with ${net.length} comparators, the known minimum for $n = ${n}$. Certification is exhaustive: ${N} inputs suffice.` : `Correcta y con ${net.length} comparadores, el mínimo conocido para $n = ${n}$. La certificación es exhaustiva: ${N} entradas bastan.` };
+    return { tone: 'info' as const, text: en ? `Correct with ${net.length} comparators; the known minimum for $n = ${n}$ is ${OPTIMAL_SIZE[n]}. Try evolving.` : `Correcta con ${net.length} comparadores; el mínimo conocido para $n = ${n}$ es ${OPTIMAL_SIZE[n]}. Prueba a evolucionar.` };
   })();
 
   const runEvolution = () => {
@@ -112,8 +113,8 @@ export default function SortingNetworkLab() {
     setSel(null);
     setEvoMsg(
       okAfter
-        ? `La búsqueda ha dejado una red correcta de ${best.length} comparadores (antes: ${before}${okBefore ? '' : ', incorrecta'}).`
-        : `En esta tanda no ha encontrado ninguna red correcta: la mejor falla ${evalNetwork(best, n).failing.length} entradas. Vuelve a pulsar.`,
+        ? (en ? `The search produced a correct network with ${best.length} comparators (before: ${before}${okBefore ? '' : ', incorrect'}).` : `La búsqueda ha dejado una red correcta de ${best.length} comparadores (antes: ${before}${okBefore ? '' : ', incorrecta'}).`)
+        : (en ? `This batch found no correct network: the best fails ${evalNetwork(best, n).failing.length} inputs. Press again.` : `En esta tanda no ha encontrado ninguna red correcta: la mejor falla ${evalNetwork(best, n).failing.length} entradas. Vuelve a pulsar.`),
     );
   };
 
@@ -126,11 +127,11 @@ export default function SortingNetworkLab() {
         load('rota', 4);
         setSeed(1);
       }}
-      hint="Pulsa una casilla roja y sigue los cables gruesos (valor 1) para ver dónde se atasca la entrada. Pulsa un comparador para quitarlo."
+      hint={en ? "Select a red cell and follow the thick wires (value 1) to see where the input fails. Select a comparator to remove it." : "Pulsa una casilla roja y sigue los cables gruesos (valor 1) para ver dónde se atasca la entrada. Pulsa un comparador para quitarlo."}
       controls={
         <>
           <Segmented
-            label="Número de cables $n$"
+            label={en ? "Number of wires $n$" : "Número de cables $n$"}
             value={String(n)}
             options={[3, 4, 5, 6].map((v) => ({ value: String(v), label: String(v) }))}
             onChange={(v) => {
@@ -142,20 +143,20 @@ export default function SortingNetworkLab() {
             }}
           />
           <Select
-            label="Red de partida"
+            label={en ? "Starting network" : "Red de partida"}
             value={preset}
             options={[
-              { value: 'rota', label: 'Óptima sin un comparador' },
-              { value: 'optima', label: 'Óptima conocida' },
-              { value: 'burbuja', label: 'Burbuja' },
-              { value: 'vacia', label: 'Vacía' },
+              { value: 'rota', label: en ? 'Optimal minus one comparator' : 'Óptima sin un comparador' },
+              { value: 'optima', label: en ? 'Known optimal' : 'Óptima conocida' },
+              { value: 'burbuja', label: en ? 'Bubble' : 'Burbuja' },
+              { value: 'vacia', label: en ? 'Empty' : 'Vacía' },
             ]}
             onChange={(p) => load(p, n)}
           />
-          <ControlGroup title="Añadir un comparador al final">
+          <ControlGroup title={en ? "Append a comparator" : "Añadir un comparador al final"}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-              <Select label="Cable" value={ci} options={wires.map((w) => ({ value: w, label: w }))} onChange={setCi} />
-              <Select label="con" value={cj} options={wires.map((w) => ({ value: w, label: w }))} onChange={setCj} />
+              <Select label={en ? "Wire" : "Cable"} value={ci} options={wires.map((w) => ({ value: w, label: w }))} onChange={setCi} />
+              <Select label={en ? "with" : "con"} value={cj} options={wires.map((w) => ({ value: w, label: w }))} onChange={setCj} />
               <Button
                 onClick={() => {
                   const a = Number(ci);
@@ -165,27 +166,27 @@ export default function SortingNetworkLab() {
                   setSel(null);
                 }}
               >
-                Añadir
+                {en ? 'Add' : 'Añadir'}
               </Button>
             </div>
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setNet(prune(net, n))} disabled={dead === 0}>
-              Podar
+              {en ? 'Prune' : 'Podar'}
             </Button>
             <Button variant="primary" onClick={runEvolution}>
-              Evolucionar
+              {en ? 'Evolve' : 'Evolucionar'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Comparadores" value={String(net.length)} color={C_COMP} emphasis />
-          <Readout label="Entradas 0-1 sin ordenar" value={`${ev.failing.length} de ${N}`} color={sorted ? C_OK : C_BAD} />
-          <Readout label="Comparadores que nunca actúan" value={String(dead)} />
-          <Readout label="Mínimo conocido" value={String(OPTIMAL_SIZE[n])} />
-          {selected !== null && trace && <Readout label="Entrada elegida → salida" value={`${bits(selected, n)} → ${trace[trace.length - 1].join('')}`} color={C_ONE} />}
+          <Readout label={en ? "Comparators" : "Comparadores"} value={String(net.length)} color={C_COMP} emphasis />
+          <Readout label={en ? "Unsorted binary inputs" : "Entradas 0-1 sin ordenar"} value={`${ev.failing.length} ${en ? 'of' : 'de'} ${N}`} color={sorted ? C_OK : C_BAD} />
+          <Readout label={en ? "Comparators that never act" : "Comparadores que nunca actúan"} value={String(dead)} />
+          <Readout label={en ? "Known minimum" : "Mínimo conocido"} value={String(OPTIMAL_SIZE[n])} />
+          {selected !== null && trace && <Readout label={en ? "Selected input → output" : "Entrada elegida → salida"} value={`${bits(selected, n)} → ${trace[trace.length - 1].join('')}`} color={C_ONE} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -198,7 +199,7 @@ export default function SortingNetworkLab() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Red de ordenación, recorrido de una entrada 0-1 y tabla de entradas que la red ordena o no" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Sorting network, path of a binary input, and table of inputs sorted or not by the network" : "Red de ordenación, recorrido de una entrada 0-1 y tabla de entradas que la red ordena o no"} style={{ display: 'block', maxWidth: '100%' }}>
           {Array.from({ length: n }, (_, w) => (
             <g key={w}>
               <text x={r2(ox - 8)} y={r2(yw(w) + 3.5)} textAnchor="end" style={{ ...txt, fontSize: 12 }}>
@@ -228,7 +229,7 @@ export default function SortingNetworkLab() {
                 }}
                 style={{ cursor: 'pointer' }}
               >
-                <title>{`Comparador ${k + 1}: cables ${i} y ${j} (pulsa para quitarlo)`}</title>
+                <title>{en ? `Comparator ${k + 1}: wires ${i} and ${j} (select to remove)` : `Comparador ${k + 1}: cables ${i} y ${j} (pulsa para quitarlo)`}</title>
                 <line x1={x} x2={x} y1={r2(yw(i))} y2={r2(yw(j))} stroke="transparent" strokeWidth={14} />
                 <line x1={x} x2={x} y1={r2(yw(i))} y2={r2(yw(j))} stroke={col} strokeWidth={2.6} strokeDasharray={ev.useful[k] ? undefined : '3 3'} />
                 <circle cx={x} cy={r2(yw(i))} r={5.5} fill={col} />
@@ -238,7 +239,7 @@ export default function SortingNetworkLab() {
           })}
 
           <text x={mL} y={r2(gridTop - 10)} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            {N} entradas 0-1 (bit i = cable i): verde ordenada, roja no
+            {N} {en ? 'binary inputs (bit i = wire i): green sorted, red not' : 'entradas 0-1 (bit i = cable i): verde ordenada, roja no'}
           </text>
           {Array.from({ length: N }, (_, x) => {
             const bad = ev.failing.includes(x);
@@ -247,7 +248,7 @@ export default function SortingNetworkLab() {
             const isSel = selected === x;
             return (
               <g key={x} onClick={() => setSel(x)} style={{ cursor: 'pointer' }}>
-                <title>{`${bits(x, n)}: ${bad ? 'no la ordena' : 'ordenada'}`}</title>
+                <title>{`${bits(x, n)}: ${bad ? (en ? 'not sorted' : 'no la ordena') : (en ? 'sorted' : 'ordenada')}`}</title>
                 <rect x={r2(mL + c * (cell + 4))} y={r2(gridTop + r * (cell + 4))} width={r2(cell)} height={r2(cell)} rx={3} fill={bad ? C_BAD : C_OK} opacity={isSel ? 1 : 0.55} stroke={isSel ? 'var(--ink-1)' : 'none'} strokeWidth={2} />
               </g>
             );
@@ -256,10 +257,10 @@ export default function SortingNetworkLab() {
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: 'comparador: mínimo arriba, máximo abajo', color: C_COMP, kind: 'line' },
-              { label: 'comparador que nunca actúa', color: C_DEAD, kind: 'dash' },
-              { label: 'cable con valor 1 en la entrada elegida', color: C_ONE, kind: 'line' },
-              { label: 'entrada 0-1 no ordenada', color: C_BAD, kind: 'area' },
+              { label: en ? 'comparator: minimum above, maximum below' : 'comparador: mínimo arriba, máximo abajo', color: C_COMP, kind: 'line' },
+              { label: en ? 'comparator that never acts' : 'comparador que nunca actúa', color: C_DEAD, kind: 'dash' },
+              { label: en ? 'wire with value 1 for selected input' : 'cable con valor 1 en la entrada elegida', color: C_ONE, kind: 'line' },
+              { label: en ? 'unsorted binary input' : 'entrada 0-1 no ordenada', color: C_BAD, kind: 'area' },
             ]}
           />
         </div>

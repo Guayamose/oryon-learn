@@ -30,7 +30,8 @@ const UNIT: Pt[] = (() => {
 
 const INIT = { m: 25, dist: 6, phi: -45, h: 0.75 };
 
-export default function MaskingSwamping() {
+export default function MaskingSwamping({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [m, setM] = useState(INIT.m);
@@ -80,12 +81,14 @@ export default function MaskingSwamping() {
   const masked = m > 0 && res.clOut < 0.5 * m && res.rbOut >= 0.8 * m;
   const brokenAll = m > 0 && res.rbOut < 0.5 * m;
   const msg = m === 0
-    ? 'Sin atípicos, las dos elipses casi coinciden y marcan unos pocos normales: con un umbral del 97.5 % se esperan unos 2 o 3 de cada 100.'
+    ? (en ? 'Without outliers the ellipses nearly coincide and flag a few normal points: a 97.5% threshold expects 2 or 3 per 100.' : 'Sin atípicos, las dos elipses casi coinciden y marcan unos pocos normales: con un umbral del 97.5 % se esperan unos 2 o 3 de cada 100.')
     : brokenAll
       ? `El MCD también falla: con $h/n = ${num(h, 2)}$ solo garantiza resistir una contaminación menor que $1 - h/n = ${pct(1 - h, 0)}$ y aquí es del ${pct(res.frac, 0)}. El subconjunto de menor determinante se ha ido con los atípicos, y la elipse deja fuera ${res.rbNorm} normales: anegamiento.`
       : masked
         ? `Enmascaramiento: los atípicos arrastran la media y ensanchan la covarianza clásica hasta que la elipse los incluye (${res.clOut}/${m} detectados). El MCD los deja fuera (${res.rbOut}/${m}).`
         : `La elipse clásica detecta ${res.clOut}/${m} y la robusta ${res.rbOut}/${m}.`;
+
+  const msgEn = m === 0 ? 'Without outliers the ellipses nearly coincide and flag a few normal points: a 97.5% threshold expects 2 or 3 per 100.' : brokenAll ? 'MCD also fails: with h/n = ' + num(h, 2) + ' it only guarantees resistance below contamination 1 − h/n = ' + pct(1 - h, 0) + ', whereas here it is ' + pct(res.frac, 0) + '. The minimum-determinant subset follows the outliers and the ellipse excludes ' + res.rbNorm + ' normal points: swamping.' : masked ? 'Masking: outliers drag the mean and widen classical covariance until the ellipse includes them (' + res.clOut + '/' + m + ' detected). MCD excludes them (' + res.rbOut + '/' + m + ').' : 'The classical ellipse detects ' + res.clOut + '/' + m + ' and the robust one ' + res.rbOut + '/' + m + '.';
 
   return (
     <Widget
@@ -95,23 +98,23 @@ export default function MaskingSwamping() {
         setPhi(INIT.phi);
         setH(INIT.h);
       }}
-      hint="Sube el número de atípicos; luego sube la contaminación por encima de $1 - h/n$."
+      hint={en ? "Increase the number of outliers, then raise contamination above $1 - h/n$." : "Sube el número de atípicos; luego sube la contaminación por encima de $1 - h/n$."}
       controls={
         <>
-          <Slider label="Atípicos $m$" value={m} min={0} max={MMAX} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-8)" />
-          <Slider label="Distancia del grupo al centro" value={dist} min={2} max={8} step={0.1} onChange={setDist} format={(v) => num(v, 1)} />
-          <Slider label="Dirección del grupo (grados)" value={phi} min={-180} max={180} step={5} onChange={setPhi} format={(v) => `${v}°`} />
-          <Slider label="Soporte del MCD $h/n$" value={h} min={0.5} max={0.95} step={0.05} onChange={setH} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Outliers $m$" : "Atípicos $m$"} value={m} min={0} max={MMAX} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-8)" />
+          <Slider label={en ? "Group distance to center" : "Distancia del grupo al centro"} value={dist} min={2} max={8} step={0.1} onChange={setDist} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Group direction (degrees)" : "Dirección del grupo (grados)"} value={phi} min={-180} max={180} step={5} onChange={setPhi} format={(v) => `${v}°`} />
+          <Slider label={en ? "MCD support $h/n$" : "Soporte del MCD $h/n$"} value={h} min={0.5} max={0.95} step={0.05} onChange={setH} format={(v) => num(v, 2)} color="var(--viz-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Contaminación $m/n$" value={pct(res.frac, 0)} />
-          <Readout label="Atípicos detectados: clásica" value={`${res.clOut} / ${m}`} color="var(--viz-1)" emphasis />
-          <Readout label="Atípicos detectados: MCD" value={`${res.rbOut} / ${m}`} color="var(--viz-2)" emphasis />
-          <Readout label="Normales marcados: clásica · MCD" value={`${res.clNorm} · ${res.rbNorm} de ${N0}`} />
+          <Readout label={en ? "Contamination $m/n$" : "Contaminación $m/n$"} value={pct(res.frac, 0)} />
+          <Readout label={en ? "Outliers detected: classical" : "Atípicos detectados: clásica"} value={`${res.clOut} / ${m}`} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Outliers detected: MCD" : "Atípicos detectados: MCD"} value={`${res.rbOut} / ${m}`} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Flagged normal points: classical · MCD" : "Normales marcados: clásica · MCD"} value={`${res.clNorm} · ${res.rbNorm} ${en ? "of" : "de"} ${N0}`} />
           <Callout tone={masked ? 'warn' : brokenAll ? 'warn' : 'info'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -119,9 +122,9 @@ export default function MaskingSwamping() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${W1}fr) minmax(0, ${W2}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Datos y elipses del 97.5 %" />
+            <RichText text={en ? "Data and 97.5% ellipses" : "Datos y elipses del 97.5 %"} />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H1}`} width={W1} height={H1} role="img" aria-label="Puntos normales, grupo de atípicos y elipses de Mahalanobis clásica y robusta" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W1} ${H1}`} width={W1} height={H1} role="img" aria-label={en ? "Normal points, outlier group and classical and robust Mahalanobis ellipses" : "Puntos normales, grupo de atípicos y elipses de Mahalanobis clásica y robusta"} style={{ display: 'block', maxWidth: '100%' }}>
             <rect x={0} y={0} width={W1} height={H1} fill="var(--viz-surface)" stroke="var(--viz-grid)" />
             <line x1={sx(0)} x2={sx(0)} y1={8} y2={H1 - 8} stroke="var(--viz-grid)" />
             <line x1={8} x2={W1 - 8} y1={sy(0)} y2={sy(0)} stroke="var(--viz-grid)" />
@@ -136,9 +139,9 @@ export default function MaskingSwamping() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Gráfico de diagnóstico: $\sqrt{d^2}$ robusta frente a clásica" />
+            <RichText text={en ? "Diagnostic plot: robust $\\sqrt{d^2}$ versus classical" : "Gráfico de diagnóstico: $\\sqrt{d^2}$ robusta frente a clásica"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label="Distancia robusta frente a distancia clásica de cada punto" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label={en ? "Robust versus classical distance for each point" : "Distancia robusta frente a distancia clásica de cada punto"} style={{ display: 'block', maxWidth: '100%' }}>
             {linearTicks(0, dmax, 4).map((tk) => (
               <g key={tk.v}>
                 <line x1={m2.l} x2={W2 - m2.r} y1={ay(tk.v)} y2={ay(tk.v)} stroke="var(--viz-grid)" />
@@ -171,10 +174,10 @@ export default function MaskingSwamping() {
       </div>
       <Legend
         items={[
-          { label: 'normales', color: 'var(--ink-3)', kind: 'dot' },
-          { label: 'atípicos', color: 'var(--viz-8)', kind: 'dot' },
-          { label: 'media y elipse clásicas', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'media y elipse MCD', color: 'var(--viz-2)', kind: 'dash' },
+          { label: (en ? 'normal points' : 'normales'), color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? 'outliers' : 'atípicos'), color: 'var(--viz-8)', kind: 'dot' },
+          { label: (en ? 'classical mean and ellipse' : 'media y elipse clásicas'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? 'MCD mean and ellipse' : 'media y elipse MCD'), color: 'var(--viz-2)', kind: 'dash' },
         ]}
       />
     </Widget>

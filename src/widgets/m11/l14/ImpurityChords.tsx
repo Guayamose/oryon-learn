@@ -38,7 +38,8 @@ function gains(P: number, N: number, a: number, b: number) {
   return { p, pl, pr, wl, wr, nl, nr, error: g(errImp), gini: g(giniImp), entropy: g(entImp) };
 }
 
-export default function ImpurityChords() {
+export default function ImpurityChords({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(560, 260);
   const [preset, setPreset] = useState<Preset>('ciego');
@@ -66,7 +67,7 @@ export default function ImpurityChords() {
   const curves = [
     { key: 'error' as const, f: errImp, s: 1, label: 'error $\\min(p, 1 - p)$' },
     { key: 'gini' as const, f: giniImp, s: 1, label: 'Gini $2p(1 - p)$' },
-    { key: 'entropy' as const, f: entImp, s: scaleE, label: half === 'mitad' ? 'entropía $H(p)/2$ (bits)' : 'entropía $H(p)$ (bits)' },
+    { key: 'entropy' as const, f: entImp, s: scaleE, label: half === 'mitad' ? (en ? 'entropy $H(p)/2$ (bits)' : 'entropía $H(p)/2$ (bits)') : (en ? 'entropy $H(p)$ (bits)' : 'entropía $H(p)$ (bits)') },
   ];
 
   const W = Math.max(260, w);
@@ -91,34 +92,34 @@ export default function ImpurityChords() {
   const isEsl = preset === 'eslA' || preset === 'eslB';
 
   const msg = (() => {
-    if (!G) return 'Un hijo queda vacío: no hay corte.';
+    if (!G) return (en ? "One child is empty: there is no split." : "Un hijo queda vacío: no hay corte.");
     if (isEsl)
-      return `Los dos cortes de ESL dejan el mismo error ($0.25$): ganancia de error ${num(A.error, 3)} en ambos. Gini prefiere B (${num(B.gini, 3)} frente a ${num(A.gini, 3)}) y la entropía también (${num(B.entropy, 3)} frente a ${num(A.entropy, 3)} bits): B crea un hijo puro.`;
+      return (en ? `Both ESL splits leave the same error ($0.25$): error gain ${num(A.error, 3)} for both. Gini prefers B (${num(B.gini, 3)} versus ${num(A.gini, 3)}) and so does entropy (${num(B.entropy, 3)} versus ${num(A.entropy, 3)} bits): B creates a pure child.` : `Los dos cortes de ESL dejan el mismo error ($0.25$): ganancia de error ${num(A.error, 3)} en ambos. Gini prefiere B (${num(B.gini, 3)} frente a ${num(A.gini, 3)}) y la entropía también (${num(B.entropy, 3)} frente a ${num(A.entropy, 3)} bits): B crea un hijo puro.`);
     if (blind)
-      return `Los dos hijos tienen la misma clase mayoritaria que el padre: el error no cambia (ganancia 0), pero Gini (${num(G.gini, 3)}) y entropía (${num(G.entropy, 3)} bits) sí detectan que el hijo izquierdo es mucho más puro.`;
-    if (Math.abs(G.pl - G.pr) < 1e-12) return 'Con $p_L = p_R$ los dos hijos son copias del padre: ninguna impureza mejora. Es el único caso de ganancia 0 para Gini y entropía.';
-    return 'Mueve los recuentos hasta que los dos hijos queden del mismo lado de $p = 1/2$ y mira la cuerda del error.';
+      return (en ? `Both children have the same majority class as the parent: error does not change (gain 0), but Gini (${num(G.gini, 3)}) and entropy (${num(G.entropy, 3)} bits) detect that the left child is much purer.` : `Los dos hijos tienen la misma clase mayoritaria que el padre: el error no cambia (ganancia 0), pero Gini (${num(G.gini, 3)}) y entropía (${num(G.entropy, 3)} bits) sí detectan que el hijo izquierdo es mucho más puro.`);
+    if (Math.abs(G.pl - G.pr) < 1e-12) return (en ? "With $p_L = p_R$ both children copy the parent: no impurity improves. This is the only zero-gain case for Gini and entropy." : "Con $p_L = p_R$ los dos hijos son copias del padre: ninguna impureza mejora. Es el único caso de ganancia 0 para Gini y entropía.");
+    return (en ? "Move the counts until both children are on the same side of $p = 1/2$ and watch the error chord." : "Mueve los recuentos hasta que los dos hijos queden del mismo lado de $p = 1/2$ y mira la cuerda del error.");
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Elige cuántos positivos y negativos van al hijo izquierdo. La ganancia de cada criterio es el salto vertical entre su curva y su cuerda en la $p$ del padre."
+      hint={en ? "Choose how many positives and negatives go to the left child. Each criterion’s gain is the vertical gap between its curve and chord at the parent’s $p$." : "Elige cuántos positivos y negativos van al hijo izquierdo. La ganancia de cada criterio es el salto vertical entre su curva y su cuerda en la $p$ del padre."}
       controls={
         <>
           <Segmented
-            label="Ejemplo"
+            label={en ? "Example" : "Ejemplo"}
             value={preset}
             onChange={load}
             options={[
               { value: 'ciego', label: '70/30' },
               { value: 'eslA', label: 'ESL A' },
               { value: 'eslB', label: 'ESL B' },
-              { value: 'libre', label: 'Libre' },
+              { value: 'libre', label: en ? "Free" : "Libre" },
             ]}
           />
           <Slider
-            label="Positivos a la izquierda"
+            label={en ? "Positives on left" : "Positivos a la izquierda"}
             value={a}
             min={0}
             max={P}
@@ -130,7 +131,7 @@ export default function ImpurityChords() {
             format={(v) => `${v} de ${P}`}
           />
           <Slider
-            label="Negativos a la izquierda"
+            label={en ? "Negatives on left" : "Negativos a la izquierda"}
             value={b}
             min={0}
             max={N}
@@ -142,26 +143,26 @@ export default function ImpurityChords() {
             format={(v) => `${v} de ${N}`}
           />
           <Segmented
-            label="Escala de la entropía"
+            label={en ? "Entropy scale" : "Escala de la entropía"}
             value={half}
             onChange={setHalf}
             options={[
               { value: 'mitad', label: 'H/2' },
-              { value: 'bits', label: 'H en bits' },
+              { value: 'bits', label: en ? "H in bits" : "H en bits" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Padre (+, −)" value={`(${P}, ${N})`} />
-          {G && <Readout label="Hijos (+, −)" value={`(${a}, ${b}) y (${P - a}, ${N - b})`} />}
-          <Readout label="$p$ del padre" value={num(P / (P + N), 3)} />
-          {G && <Readout label="$p_L$ y $p_R$" value={`${num(G.pl, 3)} y ${num(G.pr, 3)}`} />}
-          {G && <Readout label="Pesos $w_L$ y $w_R$" value={`${num(G.wl, 2)} y ${num(G.wr, 2)}`} />}
-          <Readout label="Ganancia de error" value={G ? num(G.error, 4) : '−'} color={COL.error} emphasis={!!blind} />
-          <Readout label="Ganancia de Gini" value={G ? num(G.gini, 4) : '−'} color={COL.gini} />
-          <Readout label="Ganancia de entropía (bits)" value={G ? num(G.entropy, 4) : '−'} color={COL.entropy} />
+          <Readout label={en ? "Parent (+, −)" : "Padre (+, −)"} value={`(${P}, ${N})`} />
+          {G && <Readout label={en ? "Children (+, −)" : "Hijos (+, −)"} value={`(${a}, ${b}) ${en ? 'and' : 'y'} (${P - a}, ${N - b})`} />}
+          <Readout label={en ? "Parent $p$" : "$p$ del padre"} value={num(P / (P + N), 3)} />
+          {G && <Readout label={en ? "$p_L$ and $p_R$" : "$p_L$ y $p_R$"} value={`${num(G.pl, 3)} ${en ? 'and' : 'y'} ${num(G.pr, 3)}`} />}
+          {G && <Readout label={en ? "Weights $w_L$ and $w_R$" : "Pesos $w_L$ y $w_R$"} value={`${num(G.wl, 2)} ${en ? 'and' : 'y'} ${num(G.wr, 2)}`} />}
+          <Readout label={en ? "Error gain" : "Ganancia de error"} value={G ? num(G.error, 4) : '−'} color={COL.error} emphasis={!!blind} />
+          <Readout label={en ? "Gini gain" : "Ganancia de Gini"} value={G ? num(G.gini, 4) : '−'} color={COL.gini} />
+          <Readout label={en ? "Entropy gain (bits)" : "Ganancia de entropía (bits)"} value={G ? num(G.entropy, 4) : '−'} color={COL.entropy} />
           <Callout tone={blind || isEsl ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -170,9 +171,9 @@ export default function ImpurityChords() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Impureza de un nodo frente a la proporción $p$ de positivos; puntos: los hijos; cuerdas: su media ponderada" />
+          <RichText text={en ? "Node impurity versus positive fraction $p$; points: children; chords: their weighted mean" : "Impureza de un nodo frente a la proporción $p$ de positivos; puntos: los hijos; cuerdas: su media ponderada"} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Curvas de impureza con las cuerdas de un corte" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Impurity curves and split chords" : "Curvas de impureza con las cuerdas de un corte"} style={{ display: 'block', maxWidth: '100%' }}>
           {yTicks.map((v) => (
             <g key={v}>
               <line x1={m.l} x2={W - m.r} y1={sy(v)} y2={sy(v)} stroke="var(--viz-grid)" />

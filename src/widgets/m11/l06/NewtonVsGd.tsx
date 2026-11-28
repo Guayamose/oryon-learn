@@ -108,7 +108,8 @@ function makeProblem(standardize: boolean) {
   return { xs, f, gradHess, L, lmaxI, newtonStep, opt, fStar };
 }
 
-export default function NewtonVsGd() {
+export default function NewtonVsGd({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [std, setStd] = useState(false);
   const [damped, setDamped] = useState(true);
@@ -214,12 +215,12 @@ export default function NewtonVsGd() {
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Reproduce las iteraciones y arrastra el punto de partida. Estandariza x y quita la búsqueda lineal a Newton desde un punto lejano."
+      hint={en ? "Play the iterations and drag the starting point. Standardize x and disable Newton line search from a distant point." : "Reproduce las iteraciones y arrastra el punto de partida. Estandariza x y quita la búsqueda lineal a Newton desde un punto lejano."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `k = ${KS[s].toLocaleString('es-ES')}`} />
+          <Player stepper={stepper} label={(s) => `k = ${KS[s].toLocaleString(en ? 'en-US' : 'es-ES')}`} />
           <Toggle
-            label="Estandarizar $x$"
+            label={en ? "Standardize $x$" : "Estandarizar $x$"}
             checked={std}
             onChange={(v) => {
               setStd(v);
@@ -227,20 +228,20 @@ export default function NewtonVsGd() {
             }}
             color="var(--viz-3)"
           />
-          <Toggle label="Newton con búsqueda lineal" checked={damped} onChange={setDamped} color={C_NT} />
+          <Toggle label={en ? "Newton with line search" : "Newton con búsqueda lineal"} checked={damped} onChange={setDamped} color={C_NT} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $k$" value={KS[k].toLocaleString('es-ES')} />
-          <Readout label="$f - f^\star$: gradiente" value={errAt(runs.gd)} color={C_GD} />
-          <Readout label="$f - f^\star$: Newton" value={runs.diverged ? 'diverge' : errAt(runs.nt)} color={C_NT} emphasis />
-          <Readout label="$f - f^\star$: SGD (épocas)" value={errAt(runs.sg)} color={C_SG} />
-          <Readout label="Iteraciones hasta $10^{-6}$ (gradiente y Newton)" value={`${runs.gdHit < 0 ? '> 20 000' : runs.gdHit.toLocaleString('es-ES')} y ${runs.ntHit < 0 ? 'nunca' : runs.ntHit}`} />
-          <Readout label="$\kappa$ de la hessiana en el óptimo" value={num(ev1 / ev2, 0)} />
+          <Readout label={en ? "Iteration $k$" : "Iteración $k$"} value={KS[k].toLocaleString(en ? 'en-US' : 'es-ES')} />
+          <Readout label={en ? "$f - f^\\star$: gradient descent" : "$f - f^\\star$: gradiente"} value={errAt(runs.gd)} color={C_GD} />
+          <Readout label="$f - f^\star$: Newton" value={runs.diverged ? (en ? 'diverges' : 'diverge') : errAt(runs.nt)} color={C_NT} emphasis />
+          <Readout label={en ? "$f - f^\\star$: SGD (epochs)" : "$f - f^\\star$: SGD (épocas)"} value={errAt(runs.sg)} color={C_SG} />
+          <Readout label={en ? "Iterations to $10^{-6}$ (gradient and Newton)" : "Iteraciones hasta $10^{-6}$ (gradiente y Newton)"} value={`${runs.gdHit < 0 ? '> 20 000' : runs.gdHit.toLocaleString(en ? 'en-US' : 'es-ES')} ${en ? 'and' : 'y'} ${runs.ntHit < 0 ? (en ? 'never' : 'nunca') : runs.ntHit}`} />
+          <Readout label={en ? "Hessian $\\kappa$ at the optimum" : "$\\kappa$ de la hessiana en el óptimo"} value={num(ev1 / ev2, 0)} />
           {runs.diverged && (
             <Callout tone="warn">
-              <RichText text="Newton puro diverge: lejos del óptimo las $p_i$ están saturadas, $\mat{W} \approx \mat{0}$ y el paso es enorme. La búsqueda lineal lo evita." />
+              <RichText text={en ? "Pure Newton diverges: far from the optimum, $p_i$ saturate, $\\mat{W} \\approx \\mat{0}$ and the step is huge. Line search prevents this." : "Newton puro diverge: lejos del óptimo las $p_i$ están saturadas, $\\mat{W} \\approx \\mat{0}$ y el paso es enorme. La búsqueda lineal lo evita."} />
             </Callout>
           )}
         </>
@@ -248,7 +249,7 @@ export default function NewtonVsGd() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.05fr) minmax(0, 0.95fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={dom.x} y={dom.y} equal={false} height={narrow ? 280 : 320} grid="major" ticks xLabel={label[0]} yLabel={label[1]} margin={{ left: 34, bottom: 30 }} ariaLabel="Curvas de nivel de la pérdida logística en el plano de parámetros y trayectorias de los tres métodos">
+          <Plot x={dom.x} y={dom.y} equal={false} height={narrow ? 280 : 320} grid="major" ticks xLabel={label[0]} yLabel={label[1]} margin={{ left: 34, bottom: 30 }} ariaLabel={en ? "Logistic loss contours in parameter space and paths of the three methods" : "Curvas de nivel de la pérdida logística en el plano de parámetros y trayectorias de los tres métodos"}>
             <Contours f={(b, w) => P.f([b, w])} levels={levels} color="var(--ink-3)" width={0.9} resolution={110} />
             <Curve points={clip(runs.sg.slice(0, k + 1))} color={C_SG} width={1.6} />
             <Curve points={clip(runs.gd.slice(0, k + 1))} color={C_GD} width={2} />
@@ -268,7 +269,7 @@ export default function NewtonVsGd() {
               r={6}
               label="\theta_0"
               labelOffset={[8, -16]}
-              name="punto de partida"
+              name={en ? "starting point" : "punto de partida"}
             />
           </Plot>
         </div>
@@ -277,11 +278,11 @@ export default function NewtonVsGd() {
             height={narrow ? 220 : 300}
             marker={Math.max(1, KS[k])}
             series={[
-              { name: 'gradiente', points: runs.errGd, color: C_GD },
+              { name: (en ? 'gradient descent' : 'gradiente'), points: runs.errGd, color: C_GD },
               { name: runs.diverged ? 'Newton (diverge)' : 'Newton', points: runs.diverged ? [] : runs.errNt, color: C_NT },
-              { name: 'SGD (por época)', points: runs.errSg, color: C_SG },
+              { name: (en ? 'SGD (per epoch)' : 'SGD (por época)'), points: runs.errSg, color: C_SG },
             ]}
-            x={{ label: 'iteración k (SGD: épocas de n pasos)', log: true, domain: [1, T_MAX] }}
+            x={{ label: (en ? 'iteration k (SGD: epochs of n steps)' : 'iteración k (SGD: épocas de n pasos)'), log: true, domain: [1, T_MAX] }}
             y={{ label: 'f(θ_k) − f*', log: true, domain: [FLOOR, 10] }}
           />
         </div>
@@ -289,10 +290,10 @@ export default function NewtonVsGd() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'gradiente, $\\eta = 1/L$', color: C_GD, kind: 'line' },
-            { label: damped ? 'Newton (IRLS) con búsqueda lineal' : 'Newton (IRLS) puro', color: C_NT, kind: 'line' },
-            { label: 'SGD, una muestra por paso', color: C_SG, kind: 'line' },
-            { label: 'óptimo $\\hat\\theta$ (círculo hueco); $\\theta_0$, arrastrable', color: 'var(--ink)', kind: 'dot' },
+            { label: (en ? 'gradient descent, $\\eta = 1/L$' : 'gradiente, $\\eta = 1/L$'), color: C_GD, kind: 'line' },
+            { label: damped ? (en ? 'Newton (IRLS) with line search' : 'Newton (IRLS) con búsqueda lineal') : (en ? 'Pure Newton (IRLS)' : 'Newton (IRLS) puro'), color: C_NT, kind: 'line' },
+            { label: (en ? 'SGD, one sample per step' : 'SGD, una muestra por paso'), color: C_SG, kind: 'line' },
+            { label: (en ? 'optimum $\\hat\\theta$ (hollow circle); draggable $\\theta_0$' : 'óptimo $\\hat\\theta$ (círculo hueco); $\\theta_0$, arrastrable'), color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

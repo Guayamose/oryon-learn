@@ -29,7 +29,8 @@ function phaseOf(step: number): Phase {
   return { t, kind: 'sync2', sub: 0 };
 }
 
-export default function TiledMatmulBlock() {
+export default function TiledMatmulBlock({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [T, setT] = useState(16);
   const [sel, setSel] = useState<[number, number]>([3, 5]);
   const narrow = useNarrow();
@@ -68,8 +69,15 @@ export default function TiledMatmulBlock() {
     stepper.reset();
   };
 
-  const phaseText =
-    ph.kind === 'load'
+  const phaseText = english
+    ? ph.kind === 'load'
+      ? `Tile ${ph.t + 1} of ${nt}: cooperative load. Each of the ${T * T} threads brings one element of A and one of B into shared memory.`
+      : ph.kind === 'sync1'
+        ? `__syncthreads(): no thread starts multiplying until all ${T * T} threads have written their part of both tiles.`
+        : ph.kind === 'acc'
+          ? `Accumulation, k = ${ph.t * T + kLo} … ${ph.t * T + kHi - 1}: each thread reads a row of As and a column of Bs (shared memory) and adds into its register.`
+          : '__syncthreads(): no thread overwrites the tiles with the next ones while another thread still reads them.'
+    : ph.kind === 'load'
       ? `Tile ${ph.t + 1} de ${nt}: carga cooperativa. Cada uno de los ${T * T} hilos trae un elemento de A y uno de B a memoria compartida.`
       : ph.kind === 'sync1'
         ? `__syncthreads(): nadie empieza a multiplicar hasta que los ${T * T} hilos han escrito su parte de los dos tiles.`
@@ -100,12 +108,13 @@ export default function TiledMatmulBlock() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce la animación y cambia T. Pincha en el tile de C (abajo a la derecha) para elegir otro hilo."
+      hint={english ? 'Play the animation and change T. Click the C tile (bottom right) to choose another thread.' : 'Reproduce la animación y cambia T. Pincha en el tile de C (abajo a la derecha) para elegir otro hilo.'}
       controls={
         <>
           <Segmented
-            label="Tamaño del tile $T$"
+            label={english ? 'Tile size $T$' : 'Tamaño del tile $T$'}
             value={String(T)}
             options={[8, 16, 32].map((x) => ({ value: String(x), label: `${x} × ${x}` }))}
             onChange={(v) => {
@@ -117,18 +126,18 @@ export default function TiledMatmulBlock() {
       }
       readouts={
         <>
-          <Readout label="Lecturas globales del hilo hasta ahora: tiles / ingenuo" value={`${loadsTiled} / ${2 * Math.max(kDone, 0)}`} />
-          <Readout label="Al terminar (n = 128): tiles / ingenuo" value={`${(2 * N) / T} / ${2 * N}`} emphasis />
-          <Readout label="Bytes globales por flop (ingenuo: 4)" value={num(4 / T, 3)} />
-          <Readout label="Memoria compartida por bloque" value={fmtBytes(8 * T * T)} color="var(--viz-3)" />
-          <Readout label={`Bloques por SM (límite: ${occ.limiter})`} value={`${occ.blocks}`} />
-          <Readout label="Ocupación teórica" value={`${num(occ.occupancy * 100, 0)} %`} />
-          <Readout label="Medido, n = 2048: tiles / ingenuo (GFLOP/s)" value={`${num(meas.gflops, 0)} / ${num(REF.naiveGflops, 0)}`} color="var(--viz-2)" />
+          <Readout label={english ? 'Thread global reads so far: tiled / naive' : 'Lecturas globales del hilo hasta ahora: tiles / ingenuo'} value={`${loadsTiled} / ${2 * Math.max(kDone, 0)}`} />
+          <Readout label={english ? 'On completion (n = 128): tiled / naive' : 'Al terminar (n = 128): tiles / ingenuo'} value={`${(2 * N) / T} / ${2 * N}`} emphasis />
+          <Readout label={english ? 'Global bytes per flop (naive: 4)' : 'Bytes globales por flop (ingenuo: 4)'} value={num(4 / T, 3)} />
+          <Readout label={english ? 'Shared memory per block' : 'Memoria compartida por bloque'} value={fmtBytes(8 * T * T)} color="var(--viz-3)" />
+          <Readout label={english ? `Blocks per SM (limit: ${({ 'bloques por SM': 'blocks per SM', 'hilos por SM': 'threads per SM', registros: 'registers', 'memoria compartida': 'shared memory' } as Record<string, string>)[occ.limiter] ?? occ.limiter})` : `Bloques por SM (límite: ${occ.limiter})`} value={`${occ.blocks}`} />
+          <Readout label={english ? 'Theoretical occupancy' : 'Ocupación teórica'} value={`${num(occ.occupancy * 100, 0)} %`} />
+          <Readout label={english ? 'Measured, n = 2048: tiled / naive (GFLOP/s)' : 'Medido, n = 2048: tiles / ingenuo (GFLOP/s)'} value={`${num(meas.gflops, 0)} / ${num(REF.naiveGflops, 0)}`} color="var(--viz-2)" />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Matrices A, B y C en memoria global, los tiles en memoria compartida y los acumuladores del bloque" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={english ? 'Matrices A, B and C in global memory, shared-memory tiles and block accumulators' : 'Matrices A, B y C en memoria global, los tiles en memoria compartida y los acumuladores del bloque'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           <GlobalMat
             name="A (global)"
             ox={0}
@@ -163,7 +172,7 @@ export default function TiledMatmulBlock() {
             const color = m === 0 ? 'var(--viz-2)' : 'var(--viz-3)';
             return (
               <g key={m} transform={`translate(${ox}, ${smTop})`}>
-                <text x={r2(smSide / 2)} y={-6} textAnchor="middle" fontSize={11.5} fontWeight={650} fill="var(--ink)">{m === 0 ? 'As (compartida)' : 'Bs (compartida)'}</text>
+                <text x={r2(smSide / 2)} y={-6} textAnchor="middle" fontSize={11.5} fontWeight={650} fill="var(--ink)">{m === 0 ? (english ? 'As (shared)' : 'As (compartida)') : (english ? 'Bs (shared)' : 'Bs (compartida)')}</text>
                 <rect width={smSide} height={smSide} fill={color} fillOpacity={0.14} stroke={sync ? 'var(--viz-8)' : 'var(--line)'} strokeWidth={sync ? 2.5 : 1} />
                 {ph.kind === 'acc' &&
                   (m === 0 ? (
@@ -183,7 +192,7 @@ export default function TiledMatmulBlock() {
           })}
           {/* acumuladores (registros) del tile de C */}
           <g transform={`translate(${r2(2 * (smSide + gap))}, ${smTop})`}>
-            <text x={r2(smSide / 2)} y={-6} textAnchor="middle" fontSize={11.5} fontWeight={650} fill="var(--ink)">{narrow ? 'C (registros)' : 'C: un registro por hilo'}</text>
+            <text x={r2(smSide / 2)} y={-6} textAnchor="middle" fontSize={11.5} fontWeight={650} fill="var(--ink)">{narrow ? (english ? 'C (registers)' : 'C (registros)') : (english ? 'C: one register per thread' : 'C: un registro por hilo')}</text>
             <rect width={smSide} height={smSide} fill="var(--viz-5)" fillOpacity={r2(0.06 + 0.5 * (kDone / N))} stroke="var(--line)" />
             <rect
               x={0}
@@ -201,15 +210,15 @@ export default function TiledMatmulBlock() {
             />
             <rect x={r2(tx * c)} y={r2(ty * c)} width={r2(Math.max(3, c))} height={r2(Math.max(3, c))} fill="var(--viz-5)" stroke="var(--ink)" strokeWidth={1} pointerEvents="none" />
           </g>
-          <text x={0} y={r2(smTop + smSide + 18)} fontSize={10.5} fill="var(--ink-2)">{narrow ? `hilo (${ty}, ${tx}) · k completados: ${kDone} de ${N}` : `hilo seleccionado (${ty}, ${tx}) · ${T * T} hilos por bloque · k completados: ${kDone} de ${N}`}</text>
+          <text x={0} y={r2(smTop + smSide + 18)} fontSize={10.5} fill="var(--ink-2)">{english ? narrow ? `thread (${ty}, ${tx}) · k completed: ${kDone} of ${N}` : `selected thread (${ty}, ${tx}) · ${T * T} threads per block · k completed: ${kDone} of ${N}` : narrow ? `hilo (${ty}, ${tx}) · k completados: ${kDone} de ${N}` : `hilo seleccionado (${ty}, ${tx}) · ${T * T} hilos por bloque · k completados: ${kDone} de ${N}`}</text>
         </svg>
       </div>
-      <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${total}`} />
+      <Player locale={locale} stepper={stepper} label={(s) => `${english ? 'step' : 'paso'} ${s + 1} / ${total}`} />
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'tile de A y lo que lee el hilo', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'tile de B y lo que lee el hilo', color: 'var(--viz-3)', kind: 'area' },
+            { label: english ? 'A tile and what the thread reads' : 'tile de A y lo que lee el hilo', color: 'var(--viz-2)', kind: 'area' },
+            { label: english ? 'B tile and what the thread reads' : 'tile de B y lo que lee el hilo', color: 'var(--viz-3)', kind: 'area' },
             { label: '__syncthreads()', color: 'var(--viz-8)', kind: 'line' },
           ]}
         />

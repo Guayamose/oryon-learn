@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Readout, Plot, FunctionGraph, PointMark, Legend, HeatmapImage, num } from '@/widgets/kit';
 
@@ -12,19 +13,22 @@ const surfaceColor = (v: number) => {
 };
 
 /** Muestra un corte de la puerta SiLU(a) multiplicada por la rama lineal b. */
-export default function GateSlice() {
+export default function GateSlice({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [b, setB] = useState(0.5);
   const [a, setA] = useState(1);
-  return <Widget hint="Mueve b para cambiar el corte y a para leer la salida. Con b = 0 la rama queda anulada." onReset={() => {setA(1); setB(0.5);}}
-    controls={<><Slider label="Rama lineal b" value={b} min={-2} max={2} step={0.1} onChange={setB} /><Slider label="Entrada de puerta a" value={a} min={-3} max={3} step={0.1} onChange={setA} /></>}
+  return <Widget locale={locale} hint={tr("Mueve b para cambiar el corte y a para leer la salida. Con b = 0 la rama queda anulada.", "Move b to change the slice and a to read the output. With b = 0 the branch is zeroed.")} onReset={() => {setA(1); setB(0.5);}}
+    controls={<><Slider label={tr("Rama lineal b", "Linear branch b")} value={b} min={-2} max={2} step={0.1} onChange={setB} /><Slider label={tr("Entrada de puerta a", "Gate input a")} value={a} min={-3} max={3} step={0.1} onChange={setA} /></>}
     readouts={<Readout label="SiLU(a) · b" value={num(silu(a)*b, 3)} emphasis />}>
-    <p style={{color:'var(--ink-2)',fontSize:'0.85rem'}}>Mapa de SiLU(a) · b: azul positivo, naranja negativo; horizontal a de -3 a 3, vertical b de -2 a 2. El punto indica los valores elegidos.</p>
-    <Plot x={[-3,3]} y={[-2,2]} grid={false} axes={false} ticks={false} equal={false} height={230} ariaLabel="Mapa de la salida de SwiGLU en función de a y b">
+    <p style={{color:'var(--ink-2)',fontSize:'0.85rem'}}>{tr("Mapa de SiLU(a) · b: azul positivo, naranja negativo; horizontal a de -3 a 3, vertical b de -2 a 2. El punto indica los valores elegidos.", "Map of SiLU(a) · b: blue positive, orange negative; horizontal a from -3 to 3, vertical b from -2 to 2. The point shows the selected values.")}</p>
+    <Plot x={[-3,3]} y={[-2,2]} grid={false} axes={false} ticks={false} equal={false} height={230} ariaLabel={tr("Mapa de la salida de SwiGLU en función de a y b", "Map of SwiGLU output as a function of a and b")}>
       <HeatmapImage f={surface} color={surfaceColor} resolution={80} />
       <PointMark at={[a,b]} color="#111827" r={5} />
     </Plot>
     <Legend items={[{label:'SiLU(a) · b',color:'var(--viz-1)',kind:'line'},{label:'SiLU(a)',color:'var(--viz-2)',kind:'line'},{label:'GELU(a)',color:'var(--viz-5)',kind:'line'}]} />
-    <Plot x={[-3,3]} y={[-6,6]} xLabel="a" equal={false} height={280} ariaLabel="Corte de la puerta SwiGLU y comparación con GELU">
+    <Plot x={[-3,3]} y={[-6,6]} xLabel="a" equal={false} height={280} ariaLabel={tr("Corte de la puerta SwiGLU y comparación con GELU", "SwiGLU gate slice and comparison with GELU")}>
       <FunctionGraph f={z => silu(z)*b} color="var(--viz-1)" width={2} />
       <FunctionGraph f={silu} color="var(--viz-2)" width={2} />
       <FunctionGraph f={gelu} color="var(--viz-5)" width={2} />

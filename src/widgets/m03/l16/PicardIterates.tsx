@@ -98,7 +98,8 @@ function bestBox(key: Key) {
 
 const SOLID = { lin: 'x\' = \\lambda x,\\ x(0) = 1', sq: 'x\' = x^2,\\ x(0) = 1', tan: 'x\' = 1 + x^2,\\ x(0) = 0' } as const;
 
-export default function PicardIterates() {
+export default function PicardIterates({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('sq');
   const [lam, setLam] = useState(1.5);
@@ -195,6 +196,7 @@ export default function PicardIterates() {
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={() => {
         setKey('sq');
@@ -204,11 +206,11 @@ export default function PicardIterates() {
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Reproduce los iterados. Alarga $h$ más allá de lo garantizado y mira si la iteración deja de converger o solo deja de estar garantizada."
+      hint={en ? "Play the iterates. Extend $h$ beyond the guaranteed interval and see whether iteration stops converging or only loses its guarantee." : "Reproduce los iterados. Alarga $h$ más allá de lo garantizado y mira si la iteración deja de converger o solo deja de estar garantizada."}
       controls={
         <>
           <Segmented
-            label="Problema"
+            label={en ? "Problem" : "Problema"}
             value={key}
             options={[
               { value: 'lin' as Key, label: "x' = λx" },
@@ -218,31 +220,31 @@ export default function PicardIterates() {
             onChange={choose}
           />
           {key === 'lin' ? (
-            <Slider label="Constante de Lipschitz $L = |\lambda|$ ($\lambda$)" value={lam} min={-3} max={3} step={0.1} onChange={setLam} format={(v) => num(v, 1)} color={ROLE.e1} />
+            <Slider label={en ? "Lipschitz constant $L = |\\lambda|$ ($\\lambda$)" : "Constante de Lipschitz $L = |\\lambda|$ ($\\lambda$)"} value={lam} min={-3} max={3} step={0.1} onChange={setLam} format={(v) => num(v, 1)} color={ROLE.e1} />
           ) : (
-            <Slider label="Mitad del rectángulo, $b$" value={b} min={0.1} max={3} step={0.05} onChange={setB} format={(v) => num(v, 2)} color={ROLE.e1} />
+            <Slider label={en ? "Rectangle half-width, $b$" : "Mitad del rectángulo, $b$"} value={b} min={0.1} max={3} step={0.05} onChange={setB} format={(v) => num(v, 2)} color={ROLE.e1} />
           )}
-          <Slider label="Intervalo $[0, h]$ de la contracción" value={h} min={0.05} max={hMaxSlider} step={0.01} onChange={setH} format={(v) => num(v, 2)} color={ROLE.e2} />
-          <Player stepper={stepper} label={(s) => `k = ${s}`} />
+          <Slider label={en ? "Contraction interval $[0, h]$" : "Intervalo $[0, h]$ de la contracción"} value={h} min={0.05} max={hMaxSlider} step={0.01} onChange={setH} format={(v) => num(v, 2)} color={ROLE.e2} />
+          <Player locale={locale} stepper={stepper} label={(s) => `k = ${s}`} />
           <LiveTex tex={SOLID[key]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Error de $\varphi_k$ en $[0, h]$" value={sci(errNear[k], 1)} emphasis />
+          <Readout label={en ? "Error of $\\varphi_k$ on $[0, h]$" : "Error de $\\varphi_k$ en $[0, h]$"} value={sci(errNear[k], 1)} emphasis />
           <Readout label="$q = hL$" value={num(q, 2)} />
-          {key !== 'lin' && <Readout label="$M$, $L$ en el rectángulo" value={`${num(M, 2)}, ${num(L, 2)}`} />}
-          <Readout label="$h$ máximo garantizado" value={key === 'lin' ? (Math.abs(lam) < 1e-9 ? '∞' : num(1 / Math.abs(lam), 2)) : num(hmax, 3)} />
-          {key !== 'lin' && <Readout label="Óptimo sobre $b$" value={`${num(best.h, 2)} con b = ${num(best.b, 2)}`} />}
-          <Readout label="Intervalo real de existencia" value={Number.isFinite(P.blow) ? `[0, ${num(P.blow, 3)})` : 'toda la recta'} />
+          {key !== 'lin' && <Readout label={en ? "$M$, $L$ in the rectangle" : "$M$, $L$ en el rectángulo"} value={`${num(M, 2)}, ${num(L, 2)}`} />}
+          <Readout label={en ? "Maximum guaranteed $h$" : "$h$ máximo garantizado"} value={key === 'lin' ? (Math.abs(lam) < 1e-9 ? '∞' : num(1 / Math.abs(lam), 2)) : num(hmax, 3)} />
+          {key !== 'lin' && <Readout label={en ? "Optimum over $b$" : "Óptimo sobre $b$"} value={`${num(best.h, 2)} ${en ? 'with' : 'con'} b = ${num(best.b, 2)}`} />}
+          <Readout label={en ? "Actual interval of existence" : "Intervalo real de existencia"} value={Number.isFinite(P.blow) ? `[0, ${num(P.blow, 3)})` : (en ? 'entire real line' : 'toda la recta')} />
           <Callout tone={bandOk ? 'good' : 'warn'}>
             <RichText
               text={
                 bandOk
-                  ? 'Se cumplen las hipótesis ($hM \\le b$ y $hL < 1$): $\\mathcal{T}$ es una contracción y el error cae al menos como $q^k$.'
+                  ? (en ? 'The assumptions hold ($hM \\le b$ and $hL < 1$): $\\mathcal{T}$ is a contraction and error decreases at least as fast as $q^k$.' : 'Se cumplen las hipótesis ($hM \\le b$ y $hL < 1$): $\\mathcal{T}$ es una contracción y el error cae al menos como $q^k$.')
                   : key === 'lin'
-                    ? '$hL \\ge 1$: el teorema ya no garantiza nada, pero la iteración sigue convergiendo (los iterados son polinomios de Taylor).'
-                    : 'Fuera de lo garantizado: o $h > b/M$ (los iterados pueden salir del rectángulo) o $hL \\ge 1$ (no hay contracción). La cota de Banach desaparece, pero mira el error: sigue bajando.'
+                    ? (en ? '$hL \\ge 1$: the theorem no longer guarantees anything, but iteration still converges (the iterates are Taylor polynomials).' : '$hL \\ge 1$: el teorema ya no garantiza nada, pero la iteración sigue convergiendo (los iterados son polinomios de Taylor).')
+                    : (en ? 'Outside the guarantee: either $h > b/M$ (iterates may leave the rectangle) or $hL \\ge 1$ (no contraction). The Banach bound disappears, but watch the error: it keeps falling.' : 'Fuera de lo garantizado: o $h > b/M$ (los iterados pueden salir del rectángulo) o $hL \\ge 1$ (no hay contracción). La cota de Banach desaparece, pero mira el error: sigue bajando.')
               }
             />
           </Callout>
@@ -251,7 +253,7 @@ export default function PicardIterates() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, T]} y={[yMin, yMax]} equal={false} aspect={narrow ? 0.85 : 0.78} grid={false} xLabel="t" yLabel="x" margin={{ left: 32, bottom: 26, top: 10, right: 12 }} ariaLabel="Iterados de Picard y solución exacta">
+          <Plot x={[0, T]} y={[yMin, yMax]} equal={false} aspect={narrow ? 0.85 : 0.78} grid={false} xLabel="t" yLabel="x" margin={{ left: 32, bottom: 26, top: 10, right: 12 }} ariaLabel={en ? "Picard iterates and exact solution" : "Iterados de Picard y solución exacta"}>
             <Polygon
               points={[
                 [0, yMin],
@@ -270,7 +272,7 @@ export default function PicardIterates() {
             <Curve points={curveOf(phiK)} color={ROLE.w} width={3} />
             {Number.isFinite(P.blow) && P.blow < T && (
               <PlotText at={[P.blow, yMax * 0.86]} anchor="end" offset={[-12, 0]}>
-                {`explosión t* = ${num(P.blow, 2)}`}
+                {`${en ? 'blow-up' : 'explosión'} t* = ${num(P.blow, 2)}`}
               </PlotText>
             )}
           </Plot>
@@ -280,12 +282,12 @@ export default function PicardIterates() {
             height={narrow ? 230 : 280}
             marker={k}
             series={[
-              { name: 'error en $[0, h]$', points: ptsOf(errNear), color: ROLE.w },
-              { name: Number.isFinite(P.blow) ? 'error en $[0, 0.9\\,t^*]$' : 'error en $[0, T]$', points: ptsOf(errWide), color: ROLE.u },
-              ...(bound.length ? [{ name: 'cota de Banach $q^k\\|\\varphi_1 - \\varphi_0\\|/(1 - q)$', points: bound, color: ROLE.truth, dashed: true }] : []),
+              { name: en ? 'error on $[0, h]$' : 'error en $[0, h]$', points: ptsOf(errNear), color: ROLE.w },
+              { name: Number.isFinite(P.blow) ? (en ? 'error on $[0, 0.9\\,t^*]$' : 'error en $[0, 0.9\\,t^*]$') : (en ? 'error on $[0, T]$' : 'error en $[0, T]$'), points: ptsOf(errWide), color: ROLE.u },
+              ...(bound.length ? [{ name: en ? 'Banach bound $q^k\\|\\varphi_1 - \\varphi_0\\|/(1 - q)$' : 'cota de Banach $q^k\\|\\varphi_1 - \\varphi_0\\|/(1 - q)$', points: bound, color: ROLE.truth, dashed: true }] : []),
             ]}
-            x={{ label: 'iteración k', domain: [0, K] }}
-            y={{ label: 'distancia sup a la solución', log: true, domain: [floor, 1e3] }}
+            x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
+            y={{ label: en ? 'sup distance to solution' : 'distancia sup a la solución', log: true, domain: [floor, 1e3] }}
           />
         </div>
       </div>
@@ -297,10 +299,10 @@ export default function PicardIterates() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'iterado $\\varphi_k$ actual', color: ROLE.w, kind: 'line' },
-            { label: 'iterados anteriores', color: ROLE.u, kind: 'line' },
-            { label: 'solución exacta', color: ROLE.truth, kind: 'dash' },
-            { label: bandOk ? 'intervalo $[0, h]$ garantizado' : 'intervalo $[0, h]$ pedido', color: bandColor, kind: 'dot' },
+            { label: en ? 'current iterate $\\varphi_k$' : 'iterado $\\varphi_k$ actual', color: ROLE.w, kind: 'line' },
+            { label: en ? 'previous iterates' : 'iterados anteriores', color: ROLE.u, kind: 'line' },
+            { label: en ? 'exact solution' : 'solución exacta', color: ROLE.truth, kind: 'dash' },
+            { label: bandOk ? (en ? 'guaranteed interval $[0, h]$' : 'intervalo $[0, h]$ garantizado') : (en ? 'requested interval $[0, h]$' : 'intervalo $[0, h]$ pedido'), color: bandColor, kind: 'dot' },
           ]}
         />
       </div>

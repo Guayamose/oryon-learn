@@ -25,7 +25,8 @@ function makeList(seed: number, n: number) {
   return { keys, us };
 }
 
-export default function SkipListSearch() {
+export default function SkipListSearch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const nVis = narrow ? 11 : 16;
   const [seed, setSeed] = useState(5);
@@ -92,12 +93,12 @@ export default function SkipListSearch() {
   };
 
   let msg: string;
-  if (cur.kind === 'start') msg = `Buscar ${target}: se empieza en la cabecera, en el nivel más alto (${H}).`;
-  else if (cur.kind === 'right') msg = `Nivel ${cur.level}: el siguiente es ${cur.cmp} < ${target}, así que avanzamos a la derecha.`;
-  else if (cur.kind === 'down') msg = `El siguiente en ese nivel es ${cur.cmp ?? '+∞'} ≥ ${target}: bajamos al nivel ${cur.level}.`;
+  if (cur.kind === 'start') msg = en ? `Search for ${target}: start at the header on the highest level (${H}).` : `Buscar ${target}: se empieza en la cabecera, en el nivel más alto (${H}).`;
+  else if (cur.kind === 'right') msg = en ? `Level ${cur.level}: the next key is ${cur.cmp} < ${target}, so move right.` : `Nivel ${cur.level}: el siguiente es ${cur.cmp} < ${target}, así que avanzamos a la derecha.`;
+  else if (cur.kind === 'down') msg = en ? `The next key at that level is ${cur.cmp ?? '+∞'} ≥ ${target}: descend to level ${cur.level}.` : `El siguiente en ese nivel es ${cur.cmp ?? '+∞'} ≥ ${target}: bajamos al nivel ${cur.level}.`;
   else {
-    const tally = `${search.rights} ${search.rights === 1 ? 'avance' : 'avances'} y ${search.downs} ${search.downs === 1 ? 'bajada' : 'bajadas'}`;
-    msg = search.found ? `Nivel 1: el siguiente es ${target}. Encontrada con ${tally}.` : `Nivel 1: el siguiente es ${cur.cmp ?? '+∞'} > ${target}. La clave no está; ${tally}.`;
+    const tally = en ? `${search.rights} right ${search.rights === 1 ? 'move' : 'moves'} and ${search.downs} ${search.downs === 1 ? 'descent' : 'descents'}` : `${search.rights} ${search.rights === 1 ? 'avance' : 'avances'} y ${search.downs} ${search.downs === 1 ? 'bajada' : 'bajadas'}`;
+    msg = search.found ? (en ? `Level 1: the next key is ${target}. Found with ${tally}.` : `Nivel 1: el siguiente es ${target}. Encontrada con ${tally}.`) : (en ? `Level 1: the next key is ${cur.cmp ?? '+∞'} > ${target}. The key is absent; ${tally}.` : `Nivel 1: el siguiente es ${cur.cmp ?? '+∞'} > ${target}. La clave no está; ${tally}.`);
   }
 
   const txt = { fontFamily: 'var(--font-sans)', fontSize: narrow ? 9.5 : 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
@@ -113,16 +114,17 @@ export default function SkipListSearch() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setSeed(5);
         setP(0.5);
         setTarget(61);
       }}
-      hint="Con $p$ pequeño las torres son bajas y la búsqueda avanza mucho en horizontal; con $p$ grande hay muchos niveles y muchos punteros. El mínimo de pasos está cerca de $p = 1/e$, pero la curva es muy plana: $p = 1/4$ cuesta lo mismo que $p = 1/2$ con un tercio menos de punteros."
+      hint={en ? "With small $p$, towers are low and the search moves far horizontally; with large $p$, there are many levels and pointers. The minimum number of steps is near $p = 1/e$, but the curve is very flat: $p = 1/4$ costs the same as $p = 1/2$ with one third fewer pointers." : "Con $p$ pequeño las torres son bajas y la búsqueda avanza mucho en horizontal; con $p$ grande hay muchos niveles y muchos punteros. El mínimo de pasos está cerca de $p = 1/e$, pero la curva es muy plana: $p = 1/4$ cuesta lo mismo que $p = 1/2$ con un tercio menos de punteros."}
       controls={
         <>
-          <Slider label="Promoción $p$" value={p} min={0.1} max={0.8} step={0.01} onChange={setP} format={(v) => num(v, 2)} color="var(--viz-2)" />
-          <Slider label="Clave buscada" value={target} min={1} max={99} step={1} onChange={setTarget} format={(v) => String(v)} color="var(--viz-5)" />
+          <Slider label={en ? "Promotion $p$" : "Promoción $p$"} value={p} min={0.1} max={0.8} step={0.01} onChange={setP} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Search key" : "Clave buscada"} value={target} min={1} max={99} step={1} onChange={setTarget} format={(v) => String(v)} color="var(--viz-5)" />
           <Button
             variant="primary"
             onClick={() => {
@@ -130,23 +132,23 @@ export default function SkipListSearch() {
               stepper.setPlaying(true);
             }}
           >
-            Animar la búsqueda
+            {en ? 'Animate search' : 'Animar la búsqueda'}
           </Button>
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra skip list</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another skip list' : 'Otra skip list'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Altura $H$" value={String(H)} />
-          <Readout label="Punteros (esperados)" value={`${ptrs} (${num(keys.length / (1 - p), 1)})`} color="var(--viz-3)" />
-          <Readout label="Avances + bajadas" value={`${rights} + ${downs} = ${rights + downs}`} color="var(--viz-5)" emphasis />
-          <Readout label="Cota de pasos, $n$ = 4096" value={num(skipBound(N_SIM, p), 1)} />
-          <Readout label={nearest ? `Medido, $p$ = ${num(nearest.p, 2)}` : 'Medido'} value={nearest ? num(nearest.steps, 1) : '·'} color="var(--viz-1)" />
+          <Readout label={en ? "Height $H$" : "Altura $H$"} value={String(H)} />
+          <Readout label={en ? "Pointers (expected)" : "Punteros (esperados)"} value={`${ptrs} (${num(keys.length / (1 - p), 1)})`} color="var(--viz-3)" />
+          <Readout label={en ? "Right moves + descents" : "Avances + bajadas"} value={`${rights} + ${downs} = ${rights + downs}`} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Step bound, $n$ = 4096" : "Cota de pasos, $n$ = 4096"} value={num(skipBound(N_SIM, p), 1)} />
+          <Readout label={nearest ? `${en ? 'Measured' : 'Medido'}, $p$ = ${num(nearest.p, 2)}` : (en ? 'Measured' : 'Medido')} value={nearest ? num(nearest.steps, 1) : '·'} color="var(--viz-1)" />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Skip list con sus niveles y el camino de búsqueda en escalera" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Skip list with levels and staircase search path" : "Skip list con sus niveles y el camino de búsqueda en escalera"} style={{ display: 'block', maxWidth: '100%' }}>
           <defs>
             <marker id="skl-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
               <path d="M0,0 L8,4 L0,8 z" fill="var(--ink-3)" />
@@ -154,7 +156,7 @@ export default function SkipListSearch() {
           </defs>
           {/* etiquetas de nivel */}
           <text x={px(colX(-1) - box / 2)} y={px(levY(H) - box / 2 - 4)} style={{ ...txt, fontSize: 9 }}>
-            {`nivel ${H}`}
+            {`${en ? 'level' : 'nivel'} ${H}`}
           </text>
           {/* punteros */}
           {[-1, ...keys.map((_, i) => i)].map((pos) => {
@@ -205,32 +207,32 @@ export default function SkipListSearch() {
         </svg>
         <Legend
           items={[
-            { label: 'camino de búsqueda (escalera)', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'posición actual (borde)', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'clave encontrada', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'search path (staircase)' : 'camino de búsqueda (escalera)', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'current position (outline)' : 'posición actual (borde)', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'key found' : 'clave encontrada', color: 'var(--viz-3)', kind: 'area' },
           ]}
         />
-        <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${search.steps.length}`} />
+        <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${search.steps.length}`} />
         <div style={{ marginTop: '0.45rem', minHeight: '2.9em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={msg} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', marginTop: '0.6rem' }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>Pasos de búsqueda, n = 4096</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>{en ? 'Search steps, n = 4096' : 'Pasos de búsqueda, n = 4096'}</div>
             <LineChart
               height={narrow ? 190 : 210}
               marker={p}
               x={{ label: 'p', domain: [0.1, 0.8] }}
-              y={{ label: 'pasos', domain: [0, 60] }}
+              y={{ label: en ? 'steps' : 'pasos', domain: [0, 60] }}
               series={[
-                { name: 'cota $L/p + 1/(1-p)$', points: theory, color: 'var(--ink-2)', dashed: true },
-                ...(sims ? [{ name: 'media medida', points: sims.map((s) => [s.p, s.steps] as [number, number]), color: 'var(--viz-1)' }] : []),
+                { name: en ? 'bound $L/p + 1/(1-p)$' : 'cota $L/p + 1/(1-p)$', points: theory, color: 'var(--ink-2)', dashed: true },
+                ...(sims ? [{ name: en ? 'measured mean' : 'media medida', points: sims.map((s) => [s.p, s.steps] as [number, number]), color: 'var(--viz-1)' }] : []),
               ]}
             />
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>Punteros por clave</div>
-            <LineChart height={narrow ? 190 : 210} marker={p} x={{ label: 'p', domain: [0.1, 0.8] }} y={{ label: 'punteros', domain: [0, 6] }} series={[{ name: '$1/(1-p)$', points: ptrCurve, color: 'var(--viz-3)' }]} />
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>{en ? 'Pointers per key' : 'Punteros por clave'}</div>
+            <LineChart height={narrow ? 190 : 210} marker={p} x={{ label: 'p', domain: [0.1, 0.8] }} y={{ label: en ? 'pointers' : 'punteros', domain: [0, 6] }} series={[{ name: '$1/(1-p)$', points: ptrCurve, color: 'var(--viz-3)' }]} />
           </div>
         </div>
       </div>

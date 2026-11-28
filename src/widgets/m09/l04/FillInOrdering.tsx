@@ -26,7 +26,8 @@ function pattern(kind: Kind, n: number): boolean[][] {
   );
 }
 
-export default function FillInOrdering() {
+export default function FillInOrdering({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [kind, setKind] = useState<Kind>('first');
   const [n, setN] = useState(12);
@@ -59,7 +60,7 @@ export default function FillInOrdering() {
   const cs = size / n;
   const gap = Math.min(0.12 * cs, 0.6);
   const grid = (which: 'A' | 'L') => (
-    <svg viewBox={`-1 -1 ${size + 2} ${size + 2}`} style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label={which === 'A' ? 'Patrón de A' : 'Patrón de L'}>
+    <svg viewBox={`-1 -1 ${size + 2} ${size + 2}`} style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label={which === 'A' ? (english ? 'Pattern of A' : 'Patrón de A') : (english ? 'Pattern of L' : 'Patrón de L')}>
       <rect x={-0.5} y={-0.5} width={size + 1} height={size + 1} fill="none" stroke="var(--viz-grid)" strokeWidth={0.5} />
       {which === 'L' && k > 0 && k <= n && (
         <rect x={(k - 1) * cs} y={-0.5} width={cs} height={size + 1} fill="var(--accent)" opacity={0.12} />
@@ -91,45 +92,46 @@ export default function FillInOrdering() {
     </svg>
   );
 
-  const label = (s: number) => (s === 0 ? 'antes de empezar' : `columna ${s} eliminada`);
+  const label = (s: number) => (s === 0 ? (english ? 'before starting' : 'antes de empezar') : (english ? `column ${s} eliminated` : `columna ${s} eliminada`));
 
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setKind('first');
         setN(12);
         stepper.setPlaying(false);
         stepper.setStep(Number.MAX_SAFE_INTEGER);
       }}
-      hint="Avanza paso a paso con la fila densa al principio y después al final. Cada cuadrado rojo es una entrada nula de A que L no puede dejar a cero."
+      hint={english ? 'Step through with the dense row first and then last. Each red square is a zero entry of A that L cannot leave zero.' : 'Avanza paso a paso con la fila densa al principio y después al final. Cada cuadrado rojo es una entrada nula de A que L no puede dejar a cero.'}
       controls={
         <>
-          <Player stepper={stepper} label={label} />
-          <Segmented label="Orden" value={kind} onChange={(v) => { setKind(v); stepper.setStep(Number.MAX_SAFE_INTEGER); }} options={(Object.keys(KIND_LABEL) as Kind[]).map((v) => ({ value: v, label: KIND_LABEL[v] }))} />
-          <Slider label="Tamaño $n$" value={n} min={6} max={40} step={1} onChange={(v) => { setN(Math.round(v)); stepper.setStep(Number.MAX_SAFE_INTEGER); }} />
+          <Player locale={locale} stepper={stepper} label={label} />
+          <Segmented label={english ? 'Ordering' : 'Orden'} value={kind} onChange={(v) => { setKind(v); stepper.setStep(Number.MAX_SAFE_INTEGER); }} options={(Object.keys(KIND_LABEL) as Kind[]).map((v) => ({ value: v, label: english ? ({ first: 'dense row first', last: 'dense row last', band: 'band (p = 2)' } as Record<Kind, string>)[v] : KIND_LABEL[v] }))} />
+          <Slider label={english ? 'Size $n$' : 'Tamaño $n$'} value={n} min={6} max={40} step={1} onChange={(v) => { setN(Math.round(v)); stepper.setStep(Number.MAX_SAFE_INTEGER); }} />
         </>
       }
       readouts={
         <>
-          <Readout label="No nulos en el triángulo inferior de $\mat{A}$" value={fmtCount(stats.nnzA)} />
-          <Readout label="No nulos en $\mat{L}$" value={fmtCount(stats.nnzL)} emphasis />
-          <Readout label="Relleno (nulos de $\mat{A}$ que $\mat{L}$ llena)" value={fmtCount(stats.fill)} emphasis={stats.fill > 0} />
+          <Readout label={english ? 'Nonzeros in lower triangle of $\\mat{A}$' : 'No nulos en el triángulo inferior de $\\mat{A}$'} value={fmtCount(stats.nnzA)} />
+          <Readout label={english ? 'Nonzeros in $\\mat{L}$' : 'No nulos en $\\mat{L}$'} value={fmtCount(stats.nnzL)} emphasis />
+          <Readout label={english ? 'Fill-in (zeros in $\\mat{A}$ filled by $\\mat{L}$)' : 'Relleno (nulos de $\\mat{A}$ que $\\mat{L}$ llena)'} value={fmtCount(stats.fill)} emphasis={stats.fill > 0} />
           <Readout label="Flops $\approx \sum_k c_k^2$" value={fmtCount(stats.flops)} />
-          <Readout label="Cholesky densa, $n^3/3$" value={fmtCount(Math.round(n ** 3 / 3))} />
+          <Readout label={english ? 'Dense Cholesky, $n^3/3$' : 'Cholesky densa, $n^3/3$'} value={fmtCount(Math.round(n ** 3 / 3))} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: narrow ? '0.6rem' : '1.25rem', maxWidth: 560, margin: '0 auto' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem', textAlign: 'center' }}>
-            <RichText text="Patrón de $\mat{A}$" />
+            <RichText text={english ? 'Pattern of $\\mat{A}$' : 'Patrón de $\\mat{A}$'} />
           </div>
           {grid('A')}
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem', textAlign: 'center' }}>
-            <RichText text={k === 0 ? 'Patrón de $\\mat{L}$ (aún sin calcular)' : `Patrón de $\\mat{L}$ tras ${k} paso${k === 1 ? '' : 's'}`} />
+            <RichText text={k === 0 ? (english ? 'Pattern of $\\mat{L}$ (not yet computed)' : 'Patrón de $\\mat{L}$ (aún sin calcular)') : (english ? `Pattern of $\\mat{L}$ after ${k} step${k === 1 ? '' : 's'}` : `Patrón de $\\mat{L}$ tras ${k} paso${k === 1 ? '' : 's'}`)} />
           </div>
           {grid('L')}
         </div>
@@ -137,9 +139,9 @@ export default function FillInOrdering() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'no nulo de $\\mat{A}$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'relleno creado hasta este paso', color: 'var(--viz-8)', kind: 'area' },
-            { label: 'columna que se acaba de eliminar', color: 'var(--accent)', kind: 'area' },
+            { label: english ? 'nonzero in $\\mat{A}$' : 'no nulo de $\\mat{A}$', color: 'var(--viz-1)', kind: 'area' },
+            { label: english ? 'fill-in created through this step' : 'relleno creado hasta este paso', color: 'var(--viz-8)', kind: 'area' },
+            { label: english ? 'column just eliminated' : 'columna que se acaba de eliminar', color: 'var(--accent)', kind: 'area' },
           ]}
         />
       </div>

@@ -127,7 +127,8 @@ const STARTS: Vec2[] = [
   [1.2, Math.log(0.35)],
 ];
 
-export default function ModeSeekingLandscape() {
+export default function ModeSeekingLandscape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState(2);
   const [w, setW] = useState(0.6);
   const [mode, setMode] = useState<Mode>('rev');
@@ -191,11 +192,11 @@ export default function ModeSeekingLandscape() {
 
   const note = (() => {
     if (mode === 'fwd')
-      return { tone: 'info' as const, text: `$\\KL(p\\,\\|\\,q)$ tiene un único mínimo, el de igualar momentos: $\\mu = ${num(mom.m, 2)}$, $\\sigma = ${num(mom.s, 2)}$. Arranques donde arranques, el descenso llega allí.` };
+      return { tone: 'info' as const, text: en ? `$\\KL(p\\,\\|\\,q)$ has a unique minimum, matching moments: $\\mu = ${num(mom.m, 2)}$, $\\sigma = ${num(mom.s, 2)}$. Descent reaches it from any starting point.` : `$\\KL(p\\,\\|\\,q)$ tiene un único mínimo, el de igualar momentos: $\\mu = ${num(mom.m, 2)}$, $\\sigma = ${num(mom.s, 2)}$. Arranques donde arranques, el descenso llega allí.` };
     if (revMinima.length === 1)
-      return { tone: 'info' as const, text: 'Con los modos tan juntos, la KL inversa también tiene un solo mínimo: una campana ancha centrada. Separa los modos para que aparezcan los mínimos laterales.' };
-    if (isGlobal) return { tone: 'good' as const, text: `Este arranque llega al mínimo global de $\\KL(q\\,\\|\\,p)$: la campana se queda con el modo de más peso. Prueba otro arranque.` };
-    return { tone: 'warn' as const, text: `Mínimo local: $\\KL(q\\,\\|\\,p) = ${num(run.value, 3)}$ frente a ${num(revMinima[0].v, 3)} del global. El descenso no sale de esta cuenca: la KL inversa no es convexa en $(\\mu, \\sigma)$.` };
+      return { tone: 'info' as const, text: (en ? 'With modes this close, reverse KL also has a single minimum: a wide centered bell. Separate the modes to reveal side minima.' : 'Con los modos tan juntos, la KL inversa también tiene un solo mínimo: una campana ancha centrada. Separa los modos para que aparezcan los mínimos laterales.') };
+    if (isGlobal) return { tone: 'good' as const, text: en ? `This start reaches the global minimum of $\\KL(q\\,\\|\\,p)$: the bell selects the highest-weight mode. Try another start.` : `Este arranque llega al mínimo global de $\\KL(q\\,\\|\\,p)$: la campana se queda con el modo de más peso. Prueba otro arranque.` };
+    return { tone: 'warn' as const, text: en ? `Local minimum: $\\KL(q\\,\\|\\,p) = ${num(run.value, 3)}$ versus ${num(revMinima[0].v, 3)} for the global minimum. Descent cannot leave this basin: reverse KL is not convex in $(\\mu, \\sigma)$.` : `Mínimo local: $\\KL(q\\,\\|\\,p) = ${num(run.value, 3)}$ frente a ${num(revMinima[0].v, 3)} del global. El descenso no sale de esta cuenca: la KL inversa no es convexa en $(\\mu, \\sigma)$.` };
   })();
 
   const reset = () => {
@@ -211,33 +212,33 @@ export default function ModeSeekingLandscape() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el arranque (naranja) por el paisaje o pulsa «Otro arranque». Separa los modos y cambia sus pesos."
+      hint={en ? "Drag the starting point (orange) across the landscape or press “Another start”. Separate the modes and change their weights." : "Arrastra el arranque (naranja) por el paisaje o pulsa «Otro arranque». Separa los modos y cambia sus pesos."}
       controls={
         <>
-          <Slider label="Separación: modos en $\pm a$" value={a} min={0.5} max={3.5} step={0.05} onChange={setA} color={C_P} format={(v) => num(v, 2)} />
-          <Slider label="Peso del modo izquierdo" value={w} min={0.1} max={0.9} step={0.05} onChange={setW} color={C_P} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Separation: modes at $\\pm a$" : "Separación: modos en $\\pm a$"} value={a} min={0.5} max={3.5} step={0.05} onChange={setA} color={C_P} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Left mode weight" : "Peso del modo izquierdo"} value={w} min={0.1} max={0.9} step={0.05} onChange={setW} color={C_P} format={(v) => num(v, 2)} />
           <Segmented
-            label="Paisaje"
+            label={en ? "Landscape" : "Paisaje"}
             value={mode}
             options={[
-              { value: 'rev', label: 'KL inversa' },
-              { value: 'fwd', label: 'KL directa' },
+              { value: 'rev', label: (en ? 'Reverse KL' : 'KL inversa') },
+              { value: 'fwd', label: (en ? 'Forward KL' : 'KL directa') },
             ]}
             onChange={setMode}
           />
           <Button variant="primary" onClick={nextStart}>
-            Otro arranque
+            {en ? "Another start" : "Otro arranque"}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Arranque $(\mu, \sigma)$" value={`(${num(start[0], 2)}, ${num(Math.exp(start[1]), 2)})`} color={C_START} />
-          <Readout label="Llega a $(\mu, \sigma)$" value={`(${num(endMu, 2)}, ${num(endS, 2)})`} color={C_REV} emphasis />
-          <Readout label="Allí: $\KL(q\,\|\,p)$ / $\KL(p\,\|\,q)$" value={`${num(R(endMu, run.end[1]), 3)} / ${num(F(endMu, run.end[1]), 3)}`} />
-          <Readout label="Mínimos de $\KL(q\,\|\,p)$" value={revMinima.map((m) => num(m.v, 3)).join(', ')} />
-          <Readout label="Ajuste directo $(\mu, \sigma)$" value={`(${num(mom.m, 2)}, ${num(mom.s, 2)})`} color={C_FWD} />
-          <Readout label="Allí: $\KL(q\,\|\,p)$ / $\KL(p\,\|\,q)$" value={`${num(R(fwdMin.mu, fwdMin.ls), 3)} / ${num(F(fwdMin.mu, fwdMin.ls), 3)}`} color={C_FWD} />
+          <Readout label={en ? "Start $(\\mu, \\sigma)$" : "Arranque $(\\mu, \\sigma)$"} value={`(${num(start[0], 2)}, ${num(Math.exp(start[1]), 2)})`} color={C_START} />
+          <Readout label={en ? "Arrives at $(\\mu, \\sigma)$" : "Llega a $(\\mu, \\sigma)$"} value={`(${num(endMu, 2)}, ${num(endS, 2)})`} color={C_REV} emphasis />
+          <Readout label={en ? "There: $\\KL(q\\,\\|\\,p)$ / $\\KL(p\\,\\|\\,q)$" : "Allí: $\\KL(q\\,\\|\\,p)$ / $\\KL(p\\,\\|\\,q)$"} value={`${num(R(endMu, run.end[1]), 3)} / ${num(F(endMu, run.end[1]), 3)}`} />
+          <Readout label={en ? "Minima of $\\KL(q\\,\\|\\,p)$" : "Mínimos de $\\KL(q\\,\\|\\,p)$"} value={revMinima.map((m) => num(m.v, 3)).join(', ')} />
+          <Readout label={en ? "Forward fit $(\\mu, \\sigma)$" : "Ajuste directo $(\\mu, \\sigma)$"} value={`(${num(mom.m, 2)}, ${num(mom.s, 2)})`} color={C_FWD} />
+          <Readout label={en ? "There: $\\KL(q\\,\\|\\,p)$ / $\\KL(p\\,\\|\\,q)$" : "Allí: $\\KL(q\\,\\|\\,p)$ / $\\KL(p\\,\\|\\,q)$"} value={`${num(R(fwdMin.mu, fwdMin.ls), 3)} / ${num(F(fwdMin.mu, fwdMin.ls), 3)}`} color={C_FWD} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -246,9 +247,9 @@ export default function ModeSeekingLandscape() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Densidades: $p$ (mezcla), ajuste de $\KL(p\,\|\,q)$ y punto de llegada del descenso" />
+          <RichText text={en ? "Densities: $p$ (mixture), $\\KL(p\\,\\|\\,q)$ fit, and descent endpoint" : "Densidades: $p$ (mezcla), ajuste de $\\KL(p\\,\\|\\,q)$ y punto de llegada del descenso"} />
         </div>
-        <svg width={width} height={H1} role="img" aria-label="Mezcla de dos gaussianas y los dos ajustes gaussianos" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={width} height={H1} role="img" aria-label={en ? "Mixture of two Gaussians and the two Gaussian fits" : "Mezcla de dos gaussianas y los dos ajustes gaussianos"} style={{ display: 'block', maxWidth: '100%' }}>
           <line x1={m1.l} x2={width - m1.r} y1={px(Y(0))} y2={px(Y(0))} stroke="var(--viz-axis)" strokeWidth={1.25} />
           {ticksBetween(XMIN, XMAX, 2).map((t) => (
             <text key={t} x={px(X(t))} y={H1 - 6} textAnchor="middle" style={svgText}>
@@ -261,9 +262,9 @@ export default function ModeSeekingLandscape() {
           <path d={line(endDens)} fill="none" stroke={C_REV} strokeWidth={3} strokeLinejoin="round" />
         </svg>
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-          <RichText text={mode === 'rev' ? 'Paisaje de $\\KL(q\\,\\|\\,p)$ en el plano $(\\mu, \\sigma)$, $\\sigma$ en escala logarítmica' : 'Paisaje de $\\KL(p\\,\\|\\,q)$ en el plano $(\\mu, \\sigma)$, $\\sigma$ en escala logarítmica'} />
+          <RichText text={mode === 'rev' ? (en ? 'Landscape of $\\KL(q\\,\\|\\,p)$ in the $(\\mu, \\sigma)$ plane, $\\sigma$ on a logarithmic scale' : 'Paisaje de $\\KL(q\\,\\|\\,p)$ en el plano $(\\mu, \\sigma)$, $\\sigma$ en escala logarítmica') : (en ? 'Landscape of $\\KL(p\\,\\|\\,q)$ in the $(\\mu, \\sigma)$ plane, $\\sigma$ on a logarithmic scale' : 'Paisaje de $\\KL(p\\,\\|\\,q)$ en el plano $(\\mu, \\sigma)$, $\\sigma$ en escala logarítmica')} />
         </div>
-        <Plot x={MU_RANGE} y={LS_RANGE} equal={false} height={H2} grid={false} axes={false} ticks={false} margin={{ left: 34, bottom: 22, top: 6, right: 8 }} ariaLabel="Curvas de nivel de la divergencia en función de la media y la desviación de q">
+        <Plot x={MU_RANGE} y={LS_RANGE} equal={false} height={H2} grid={false} axes={false} ticks={false} margin={{ left: 34, bottom: 22, top: 6, right: 8 }} ariaLabel={en ? "Divergence contours as a function of the mean and standard deviation of q" : "Curvas de nivel de la divergencia en función de la media y la desviación de q"}>
           <Contours f={obj} levels={levels} color="var(--viz-surface)" width={0.6} resolution={narrow ? 90 : 130} fillRamp={fill} />
           {ticksBetween(-4, 4, 2).map((t) => (
             <Label key={`x${t}`} at={[t, LS_RANGE[0]]} text={num(t, 0)} offset={[0, 12]} size={11} color="var(--viz-text)" />
@@ -283,16 +284,16 @@ export default function ModeSeekingLandscape() {
             onChange={(p) => setStart([clamp(p[0], MU_RANGE[0], MU_RANGE[1]), clamp(p[1], LS_RANGE[0], LS_RANGE[1])])}
             color={C_START}
             r={7}
-            name="arranque del descenso (media, log desviación)"
+            name={en ? "descent starting point (mean, log standard deviation)" : "arranque del descenso (media, log desviación)"}
           />
         </Plot>
         <Legend
           items={[
-            { label: '$p$ (dos campanas)', color: C_P, kind: 'area' },
-            { label: 'ajuste de $\\KL(p\\,\\|\\,q)$', color: C_FWD, kind: 'dash' },
-            { label: 'descenso y punto de llegada', color: C_REV, kind: 'line' },
-            { label: 'arranque', color: C_START, kind: 'dot' },
-            { label: 'mínimos de $\\KL(q\\,\\|\\,p)$ (relleno: global)', color: 'var(--ink)', kind: 'dot' },
+            { label: (en ? '$p$ (two bells)' : '$p$ (dos campanas)'), color: C_P, kind: 'area' },
+            { label: (en ? '$\\KL(p\\,\\|\\,q)$ fit' : 'ajuste de $\\KL(p\\,\\|\\,q)$'), color: C_FWD, kind: 'dash' },
+            { label: (en ? 'descent and endpoint' : 'descenso y punto de llegada'), color: C_REV, kind: 'line' },
+            { label: (en ? 'start' : 'arranque'), color: C_START, kind: 'dot' },
+            { label: (en ? '$\\KL(q\\,\\|\\,p)$ minima (filled: global)' : 'mínimos de $\\KL(q\\,\\|\\,p)$ (relleno: global)'), color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

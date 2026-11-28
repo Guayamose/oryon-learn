@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas, useThree } from '@react-three/fiber';
@@ -35,7 +36,8 @@ function Segment({ a, b, color }: { a: Point; b: Point; color: string }) {
   </mesh>;
 }
 
-export default function PandaEmpuje() {
+export default function PandaEmpuje({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [step, setStep] = useState(0);
   const [playing, setPlaying] = useState(false);
   const theme = useThemeTokens();
@@ -48,23 +50,23 @@ export default function PandaEmpuje() {
   }, [playing, step, last]);
   const points = frame.joints as Point[];
   return <Widget
-    ariaLabel="Trayectoria simulada del brazo Panda"
-    hint="Arrastra para girar la escena y recorre el episodio. El brazo es un esquema de las posiciones MuJoCo, no sus mallas."
+    ariaLabel={en ? "Simulated Panda arm trajectory" : "Trayectoria simulada del brazo Panda"}
+    hint={en ? "Drag to rotate the scene and move through the episode. The schematic arm follows the positions recorded in MuJoCo." : "Arrastra para girar la escena y recorre el episodio. El brazo es un esquema de las posiciones MuJoCo, no sus mallas."}
     onReset={() => { setPlaying(false); setStep(0); }}
     controls={<>
-      <Slider label="Paso del episodio" min={0} max={last} step={1} value={step}
+      <Slider label={en ? "Episode step" : "Paso del episodio"} min={0} max={last} step={1} value={step}
         onChange={value => { setPlaying(false); setStep(value); }} />
       <Button onClick={() => { if (step === last) setStep(0); setPlaying(!playing); }}>
-        {playing ? 'Pausar' : 'Reproducir'}
+        {playing ? (en ? "Pause" : "Pausar") : (en ? "Play" : "Reproducir")}
       </Button>
     </>}
     readouts={<>
-      <Readout label="Distancia disco-meta" value={`${num(frame.distance, 4)} m`} />
-      <Readout label="Éxito" value={frame.success ? 'Sí' : 'No'} />
-      <Readout label="Controlador" value="Programado" />
+      <Readout label={en ? "Puck-to-goal distance" : "Distancia disco-meta"} value={`${num(frame.distance, 4)} m`} />
+      <Readout label={en ? "Success" : "Éxito"} value={frame.success ? (en ? "Yes" : "Sí") : 'No'} />
+      <Readout label={en ? "Controller" : "Controlador"} value={en ? "Scripted" : "Programado"} />
     </>}
   >
-    <div style={{ height: 380 }} role="img" aria-label="Brazo articulado, disco y meta en tres dimensiones">
+    <div style={{ height: 380 }} role="img" aria-label={en ? "Articulated arm, puck, and goal in three dimensions" : "Brazo articulado, disco y meta en tres dimensiones"}>
     <Canvas frameloop="demand" dpr={[1, 1.5]} camera={{ position: [1.35, -1.7, 1.2], up: [0, 0, 1], fov: 40 }}
       gl={{ antialias: true, preserveDrawingBuffer: true }}>
       <ambientLight intensity={0.75} /><directionalLight position={[2, -3, 4]} intensity={1} />
@@ -78,7 +80,7 @@ export default function PandaEmpuje() {
     </Canvas>
     </div>
     <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem', padding: '0 0.75rem 0.5rem' }}>
-      Azul: brazo esquemático. Naranja: disco y punta. Verde: meta. Registro MuJoCo con semilla {trace.seed}.
+      {en ? <>Blue marks the schematic arm, orange marks the puck and tip, and green marks the goal. MuJoCo recording with seed {trace.seed}.</> : <>Azul: brazo esquemático. Naranja: disco y punta. Verde: meta. Registro MuJoCo con semilla {trace.seed}.</>}
     </div>
   </Widget>;
 }

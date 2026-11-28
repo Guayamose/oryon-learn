@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -120,7 +122,64 @@ const survivalPoints = (sorted: number[], xs: number[]): Vec2[] => {
   return out;
 };
 
-export default function TailZoo() {
+const EN_TEXT: Record<string, string> = {
+  "Exponencial": "Exponential",
+  "exponencial": "exponential",
+  "t de Student": "Student's t",
+  "$t$ de Student": "Student's $t$",
+  "Los puntos siguen una recta en log-log con pendiente cercana a $-1.3$: es una Pareto con $\\alpha \\approx 1.3$ (cola de potencia).": "The points follow a straight line on log-log axes with slope near $-1.3$: a Pareto with $\\alpha \\approx 1.3$ (power tail).",
+  "Son una recta en el gráfico log-lineal (pendiente $-\\lambda\\log_{10}e$) y se hunden en el log-log: cola exponencial.": "They form a straight line on the log-linear plot (slope $-\\lambda\\log_{10}e$) and plunge on the log-log plot: an exponential tail.",
+  "La curva es cóncava incluso en el log-lineal, y cae a $10^{-3}$ antes de $x = 3.5$: cola gaussiana, mucho más ligera que una exponencial.": "The curve is concave even on the log-linear plot and falls to $10^{-3}$ before $x = 3.5$: a Gaussian tail, much lighter than an exponential.",
+  "Parece una recta en log-log, pero con pendiente $-\\nu = -2.5$ y precedida de un tramo curvo cerca de $0$: es una $t$ de Student.": "It looks linear on log-log axes, but with slope $-\\nu = -2.5$ and a curved region near $0$: it is Student's $t$.",
+  "Se curva suavemente en log-log (la pendiente local sigue creciendo): log-normal. Una Pareto tendría pendiente constante.": "It curves gently on log-log axes (the local slope keeps growing): lognormal. A Pareto would have constant slope.",
+  "Recta en log-log de pendiente $-2.2$: Pareto con $\\alpha \\approx 2.2$, que tiene varianza finita pero cola de potencia.": "Straight line on log-log axes with slope $-2.2$: Pareto with $\\alpha \\approx 2.2$, finite variance and a power tail.",
+  "Se curva en log-log y, a diferencia de la exponencial, no es recta en el log-lineal: log-normal de $\\sigma \\approx 0.9$.": "It curves on log-log axes and, unlike the exponential, is not straight on log-linear axes: lognormal with $\\sigma \\approx 0.9$.",
+  "La $t_4$ se parece a una normal cerca de $0$ pero acaba en una recta de pendiente $-4$ en log-log.": "The $t_4$ resembles a normal near $0$ but ends in a straight line of slope $-4$ on log-log axes.",
+  "Normal: media y varianza finitas; el error de la media decae como $1/\\sqrt{k}$.": "Normal: finite mean and variance; mean error falls like $1/\\sqrt{k}$.",
+  "Cauchy: no existe ni la media. La media de $k$ datos tiene la misma ley que un solo dato: no converge nunca.": "Cauchy: even the mean does not exist. The mean of $k$ observations has the same law as one observation: it never converges.",
+  "$t$ con $\\nu = 1$ es la Cauchy: no hay media.": "$t$ with $\\nu = 1$ is Cauchy: there is no mean.",
+  "Pareto con $\\alpha = 1$: la media es infinita y la media muestral crece sin parar, a saltos, aunque despacio, como $\\ln k$.": "Pareto with $\\alpha = 1$: the mean is infinite and the sample mean grows without bound in jumps, though slowly, like $\\ln k$.",
+  "$\\log_{10} S(x)$ frente a $x$ (log-lineal)": "$\\log_{10} S(x)$ versus $x$ (log-linear)",
+  "Función de supervivencia en escala log-lineal": "Survival function on log-linear scale",
+  "$\\log_{10} S(x)$ frente a $\\log_{10} x$ (log-log)": "$\\log_{10} S(x)$ versus $\\log_{10} x$ (log-log)",
+  "Función de supervivencia en escala log-log": "Survival function on log-log scale",
+  "Medias acumuladas": "Running means",
+  "Fracción de la suma que aporta el mayor sumando, $\\max_i \\abs{X_i} / \\sum_i \\abs{X_i}$": "Fraction of the sum contributed by the largest term, $\\max_i \\abs{X_i} / \\sum_i \\abs{X_i}$",
+  "Fracción del mayor sumando": "Fraction of the largest term",
+  "La log-normal es la gran impostora: en log-log se curva, pero con $\\sigma$ grande se parece a una recta en varias décadas. Una recta corta en log-log no prueba una ley de potencias.": "The lognormal is the great impostor: it curves on log-log axes, but with large $\\sigma$ it resembles a straight line over several decades. A short straight section on log-log axes does not prove a power law.",
+  "Cambia la ley en foco y mueve $x$: una cola exponencial tiene razón $S(x+1)/S(x)$ constante; una de potencia, razón $S(2x)/S(x)$ constante.": "Change the focused law and move $x$: an exponential tail has constant ratio $S(x+1)/S(x)$; a power tail has constant ratio $S(2x)/S(x)$.",
+  "Mira solo la forma de los puntos (una muestra de 4000 datos de una ley oculta) y decide de qué cola se trata.": "Look only at the shape of the points (4000 samples from a hidden law) and decide which tail it is.",
+  "Con Cauchy o con Pareto de $\\alpha \\le 1$, un solo dato puede aportar casi toda la suma incluso con $k = 20000$.": "With Cauchy or Pareto with $\\alpha \\le 1$, one observation can contribute almost the whole sum even at $k = 20000$.",
+  "Vista": "View",
+  "Colas": "Tails",
+  "Adivinar la ley": "Guess the law",
+  "Media acumulada": "Running mean",
+  "Ley en foco": "Focused law",
+  "Posición $x$ (escala log)": "Position $x$ (log scale)",
+  "Exponencial: tasa $\\lambda$": "Exponential: rate $\\lambda$",
+  "Pareto: índice $\\alpha$": "Pareto: index $\\alpha$",
+  "$t$ de Student: grados $\\nu$": "Student's $t$: degrees $\\nu$",
+  "Creo que la ley oculta es...": "I think the hidden law is...",
+  "Siguiente ronda": "Next round",
+  "Ley de los datos": "Data distribution",
+  "Grados $\\nu$": "Degrees $\\nu$",
+  "Nuevas trayectorias": "New paths",
+  "Razón $S(x + 1)/S(x)$": "Ratio $S(x + 1)/S(x)$",
+  "Razón $S(2x)/S(x)$": "Ratio $S(2x)/S(x)$",
+  "Pendiente en log-lineal": "Log-linear slope",
+  "Pendiente en log-log": "Log-log slope",
+  "Aciertos": "Correct guesses",
+  "Ronda": "Round",
+  "Pista: en el gráfico log-log una Pareto o una $t$ dibujan una recta; en el log-lineal, una exponencial. La normal cae mucho más deprisa que las dos.": "Hint: Pareto or $t$ forms a straight line on log-log axes; an exponential does so on log-linear axes. The normal falls much faster than either.",
+  "Último valor de cada media": "Final value of each mean",
+  "Mayor sumando, fracción final": "Largest term, final fraction",
+  "frecuencia de la muestra oculta": "hidden sample frequency",
+  "ley verdadera": "true law"
+};
+
+export default function TailZoo({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const tr = (value: string) => en ? (EN_TEXT[value] ?? value) : value;
   const narrow = useNarrow();
   const [view, setView] = useState<'explore' | 'guess' | 'mean'>('explore');
   const [par, setPar] = useState<Params>(DEFAULTS);
@@ -186,17 +245,17 @@ export default function TailZoo() {
 
   const nuR = par.nu;
   const meanInfo = (() => {
-    if (meanLaw === 'norm') return { mean: 0 as number | null, varFinite: true, text: 'Normal: media y varianza finitas; el error de la media decae como $1/\\sqrt{k}$.', tone: 'good' as const };
-    if (meanLaw === 'cauchy') return { mean: null, varFinite: false, text: 'Cauchy: no existe ni la media. La media de $k$ datos tiene la misma ley que un solo dato: no converge nunca.', tone: 'warn' as const };
+    if (meanLaw === 'norm') return { mean: 0 as number | null, varFinite: true, text: (en ? "Normal: finite mean and variance; mean error falls like $1/\\sqrt{k}$." : 'Normal: media y varianza finitas; el error de la media decae como $1/\\sqrt{k}$.'), tone: 'good' as const };
+    if (meanLaw === 'cauchy') return { mean: null, varFinite: false, text: (en ? "Cauchy: even the mean does not exist. The mean of $k$ observations has the same law as one observation: it never converges." : 'Cauchy: no existe ni la media. La media de $k$ datos tiene la misma ley que un solo dato: no converge nunca.'), tone: 'warn' as const };
     if (meanLaw === 't') {
-      if (nuR <= 1.01) return { mean: null, varFinite: false, text: '$t$ con $\\nu = 1$ es la Cauchy: no hay media.', tone: 'warn' as const };
-      if (nuR <= 2) return { mean: 0, varFinite: false, text: `$t_{${num(nuR, 1)}}$: la media existe (es $0$) pero la varianza es infinita; la convergencia es lenta e irregular, sin ritmo $1/\\sqrt{k}$.`, tone: 'warn' as const };
-      return { mean: 0, varFinite: true, text: `$t_{${num(nuR, 1)}}$: media y varianza finitas (varianza $\\nu/(\\nu - 2) = ${num(nuR / (nuR - 2), 2)}$). Converge, aunque con saltos ocasionales.`, tone: 'info' as const };
+      if (nuR <= 1.01) return { mean: null, varFinite: false, text: (en ? "$t$ with $\\nu = 1$ is Cauchy: there is no mean." : '$t$ con $\\nu = 1$ es la Cauchy: no hay media.'), tone: 'warn' as const };
+      if (nuR <= 2) return { mean: 0, varFinite: false, text: (en ? `$t_{${num(nuR, 1)}}$: the mean exists (it is $0$) but variance is infinite; convergence is slow and irregular, without rate $1/\\sqrt{k}$.` : `$t_{${num(nuR, 1)}}$: la media existe (es $0$) pero la varianza es infinita; la convergencia es lenta e irregular, sin ritmo $1/\\sqrt{k}$.`), tone: 'warn' as const };
+      return { mean: 0, varFinite: true, text: (en ? `$t_{${num(nuR, 1)}}$: finite mean and variance (variance $\\nu/(\\nu - 2) = ${num(nuR / (nuR - 2), 2)}$). Converges, though with occasional jumps.` : `$t_{${num(nuR, 1)}}$: media y varianza finitas (varianza $\\nu/(\\nu - 2) = ${num(nuR / (nuR - 2), 2)}$). Converge, aunque con saltos ocasionales.`), tone: 'info' as const };
     }
     const a = par.alpha;
-    if (a <= 1) return { mean: null, varFinite: false, text: a > 0.99 ? 'Pareto con $\\alpha = 1$: la media es infinita y la media muestral crece sin parar, a saltos, aunque despacio, como $\\ln k$.' : `Pareto con $\\alpha = ${num(a, 2)} < 1$: la media es infinita y la media muestral crece sin parar, a saltos, como $k^{1/\\alpha - 1}$.`, tone: 'warn' as const };
-    if (a <= 2) return { mean: a / (a - 1), varFinite: false, text: `Pareto con $\\alpha = ${num(a, 2)}$: media finita $\\alpha/(\\alpha - 1) = ${num(a / (a - 1), 2)}$, varianza infinita. La media muestral converge, pero muy despacio y con saltos grandes.`, tone: 'warn' as const };
-    return { mean: a / (a - 1), varFinite: true, text: `Pareto con $\\alpha = ${num(a, 2)} > 2$: media y varianza finitas.`, tone: 'info' as const };
+    if (a <= 1) return { mean: null, varFinite: false, text: a > 0.99 ? (en ? "Pareto with $\\alpha = 1$: the mean is infinite and the sample mean grows without bound in jumps, though slowly, like $\\ln k$." : 'Pareto con $\\alpha = 1$: la media es infinita y la media muestral crece sin parar, a saltos, aunque despacio, como $\\ln k$.') : (en ? `Pareto with $\\alpha = ${num(a, 2)} < 1$: the mean is infinite and the sample mean grows without bound in jumps, like $k^{1/\\alpha - 1}$.` : `Pareto con $\\alpha = ${num(a, 2)} < 1$: la media es infinita y la media muestral crece sin parar, a saltos, como $k^{1/\\alpha - 1}$.`), tone: 'warn' as const };
+    if (a <= 2) return { mean: a / (a - 1), varFinite: false, text: (en ? `Pareto with $\\alpha = ${num(a, 2)}$: finite mean $\\alpha/(\\alpha - 1) = ${num(a / (a - 1), 2)}$, infinite variance. The sample mean converges, but very slowly and with large jumps.` : `Pareto con $\\alpha = ${num(a, 2)}$: media finita $\\alpha/(\\alpha - 1) = ${num(a / (a - 1), 2)}$, varianza infinita. La media muestral converge, pero muy despacio y con saltos grandes.`), tone: 'warn' as const };
+    return { mean: a / (a - 1), varFinite: true, text: (en ? `Pareto with $\\alpha = ${num(a, 2)} > 2$: finite mean and variance.` : `Pareto con $\\alpha = ${num(a, 2)} > 2$: media y varianza finitas.`), tone: 'info' as const };
   })();
 
   /* ---------- lecturas de colas ---------- */
@@ -218,9 +277,9 @@ export default function TailZoo() {
   const tailPanelA = (
     <div style={{ minWidth: 0 }}>
       <div style={panelTitle}>
-        <RichText text="$\log_{10} S(x)$ frente a $x$ (log-lineal)" />
+        <RichText text={en ? "$\\log_{10} S(x)$ versus $x$ (log-linear)" : "$\\log_{10} S(x)$ frente a $x$ (log-lineal)"} />
       </div>
-      <Plot x={[-0.5, 12.3]} y={[LOGMIN - 0.5, 1.2]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Función de supervivencia en escala log-lineal">
+      <Plot x={[-0.5, 12.3]} y={[LOGMIN - 0.5, 1.2]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Survival function on log-linear scale" : "Función de supervivencia en escala log-lineal"}>
         {[0, 2, 4, 6, 8, 10, 12].map((e) => (
           <g key={e}>
             <Segment from={[e, LOGMIN]} to={[e, 0.2]} color="var(--viz-grid)" width={1} />
@@ -251,9 +310,9 @@ export default function TailZoo() {
   const tailPanelB = (
     <div style={{ minWidth: 0 }}>
       <div style={panelTitle}>
-        <RichText text="$\log_{10} S(x)$ frente a $\log_{10} x$ (log-log)" />
+        <RichText text={en ? "$\\log_{10} S(x)$ versus $\\log_{10} x$ (log-log)" : "$\\log_{10} S(x)$ frente a $\\log_{10} x$ (log-log)"} />
       </div>
-      <Plot x={[-0.1, 3.12]} y={[LOGMIN - 0.5, 1.2]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Función de supervivencia en escala log-log">
+      <Plot x={[-0.1, 3.12]} y={[LOGMIN - 0.5, 1.2]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Survival function on log-log scale" : "Función de supervivencia en escala log-log"}>
         {[0, 1, 2, 3].map((e) => (
           <g key={e}>
             <Segment from={[e, LOGMIN]} to={[e, 0.2]} color="var(--viz-grid)" width={1} />
@@ -287,9 +346,9 @@ export default function TailZoo() {
     <div style={twoCols(narrow)}>
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Media acumulada $\\bar X_k$ de ${PATHS} trayectorias (horizontal: $k$ en log)`} />
+          <RichText text={(en ? `Running mean $\\bar X_k$ of ${PATHS} paths (horizontal: $k$ on log scale)` : `Media acumulada $\\bar X_k$ de ${PATHS} trayectorias (horizontal: $k$ en log)`)} />
         </div>
-        <Plot x={[-0.1, Math.log10(NK) + 0.15]} y={yMeanRange} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Medias acumuladas">
+        <Plot x={[-0.1, Math.log10(NK) + 0.15]} y={yMeanRange} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Running means" : "Medias acumuladas"}>
           {[0, 1, 2, 3, 4].map((e) => (
             <g key={e}>
               <Segment from={[e, yMeanRange[0]]} to={[e, yMeanRange[1]]} color="var(--viz-grid)" width={1} />
@@ -325,9 +384,9 @@ export default function TailZoo() {
       </div>
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Fracción de la suma que aporta el mayor sumando, $\max_i \abs{X_i} / \sum_i \abs{X_i}$" />
+          <RichText text={en ? "Fraction of the sum contributed by the largest term, $\\max_i \\abs{X_i} / \\sum_i \\abs{X_i}$" : "Fracción de la suma que aporta el mayor sumando, $\\max_i \\abs{X_i} / \\sum_i \\abs{X_i}$"} />
         </div>
-        <Plot x={[-0.1, Math.log10(NK) + 0.15]} y={[-0.05, 1.05]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Fracción del mayor sumando">
+        <Plot x={[-0.1, Math.log10(NK) + 0.15]} y={[-0.05, 1.05]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Fraction of the largest term" : "Fracción del mayor sumando"}>
           {[0, 1, 2, 3, 4].map((e) => (
             <g key={e}>
               <Segment from={[e, -0.05]} to={[e, 1.05]} color="var(--viz-grid)" width={1} />
@@ -352,17 +411,17 @@ export default function TailZoo() {
     </div>
   );
 
-  const lawFocusOpts = LAWS.map((l) => ({ value: l.key, label: l.name }));
+  const lawFocusOpts = LAWS.map((l) => ({ value: l.key, label: tr(l.name) }));
   const status = (() => {
     if (view !== 'explore') return null;
-    if (focus === 'logn') return { tone: 'info' as const, text: 'La log-normal es la gran impostora: en log-log se curva, pero con $\\sigma$ grande se parece a una recta en varias décadas. Una recta corta en log-log no prueba una ley de potencias.' };
-    if (focus === 'par') return { tone: 'info' as const, text: `Pareto: $\\log S = -\\alpha\\log x$ es una recta de pendiente $-\\alpha = ${num(-par.alpha, 2)}$ en log-log, y $S(2x)/S(x) = 2^{-\\alpha} = ${num(Math.pow(2, -par.alpha), 3)}$ no depende de $x$.` };
-    if (focus === 'exp') return { tone: 'info' as const, text: `Exponencial: $\\log S = -\\lambda x\\log e$ es una recta en log-lineal, y $S(x + 1)/S(x) = e^{-\\lambda} = ${num(Math.exp(-par.lam), 3)}$ no depende de $x$.` };
+    if (focus === 'logn') return { tone: 'info' as const, text: (en ? "The lognormal is the great impostor: it curves on log-log axes, but with large $\\sigma$ it resembles a straight line over several decades. A short straight section on log-log axes does not prove a power law." : 'La log-normal es la gran impostora: en log-log se curva, pero con $\\sigma$ grande se parece a una recta en varias décadas. Una recta corta en log-log no prueba una ley de potencias.') };
+    if (focus === 'par') return { tone: 'info' as const, text: (en ? `Pareto: $\\log S = -\\alpha\\log x$ is a straight line of slope $-\\alpha = ${num(-par.alpha, 2)}$ on log-log axes, and $S(2x)/S(x) = 2^{-\\alpha} = ${num(Math.pow(2, -par.alpha), 3)}$ does not depend on $x$.` : `Pareto: $\\log S = -\\alpha\\log x$ es una recta de pendiente $-\\alpha = ${num(-par.alpha, 2)}$ en log-log, y $S(2x)/S(x) = 2^{-\\alpha} = ${num(Math.pow(2, -par.alpha), 3)}$ no depende de $x$.`) };
+    if (focus === 'exp') return { tone: 'info' as const, text: (en ? `Exponential: $\\log S = -\\lambda x\\log e$ is a straight line on log-linear axes, and $S(x + 1)/S(x) = e^{-\\lambda} = ${num(Math.exp(-par.lam), 3)}$ does not depend on $x$.` : `Exponencial: $\\log S = -\\lambda x\\log e$ es una recta en log-lineal, y $S(x + 1)/S(x) = e^{-\\lambda} = ${num(Math.exp(-par.lam), 3)}$ no depende de $x$.`) };
     return null;
   })();
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setView('explore');
@@ -377,63 +436,61 @@ export default function TailZoo() {
       }}
       hint={
         view === 'explore'
-          ? 'Cambia la ley en foco y mueve $x$: una cola exponencial tiene razón $S(x+1)/S(x)$ constante; una de potencia, razón $S(2x)/S(x)$ constante.'
+          ? (en ? "Change the focused law and move $x$: an exponential tail has constant ratio $S(x+1)/S(x)$; a power tail has constant ratio $S(2x)/S(x)$." : 'Cambia la ley en foco y mueve $x$: una cola exponencial tiene razón $S(x+1)/S(x)$ constante; una de potencia, razón $S(2x)/S(x)$ constante.')
           : view === 'guess'
-            ? 'Mira solo la forma de los puntos (una muestra de 4000 datos de una ley oculta) y decide de qué cola se trata.'
-            : 'Con Cauchy o con Pareto de $\\alpha \\le 1$, un solo dato puede aportar casi toda la suma incluso con $k = 20000$.'
+            ? (en ? "Look only at the shape of the points (4000 samples from a hidden law) and decide which tail it is." : 'Mira solo la forma de los puntos (una muestra de 4000 datos de una ley oculta) y decide de qué cola se trata.')
+            : (en ? "With Cauchy or Pareto with $\\alpha \\le 1$, one observation can contribute almost the whole sum even at $k = 20000$." : 'Con Cauchy o con Pareto de $\\alpha \\le 1$, un solo dato puede aportar casi toda la suma incluso con $k = 20000$.')
       }
       controls={
         <>
           <Segmented
-            label="Vista"
+            label={en ? "View" : "Vista"}
             value={view}
             options={[
-              { value: 'explore', label: 'Colas' },
-              { value: 'guess', label: 'Adivinar la ley' },
-              { value: 'mean', label: 'Media acumulada' },
+              { value: 'explore', label: (en ? "Tails" : 'Colas') },
+              { value: 'guess', label: (en ? "Guess the law" : 'Adivinar la ley') },
+              { value: 'mean', label: (en ? "Running mean" : 'Media acumulada') },
             ]}
             onChange={setView}
           />
           {view === 'explore' && (
             <>
-              <Segmented label="Ley en foco" value={focus} options={lawFocusOpts} onChange={setFocus} />
-              <Slider label="Posición $x$ (escala log)" value={u0} min={0} max={2.5} step={0.02} onChange={setU0} format={() => num(x0, x0 < 10 ? 2 : 1)} />
-              <Slider label="Exponencial: tasa $\lambda$" value={par.lam} min={0.2} max={2.5} step={0.05} onChange={(v) => set('lam', v)} color={LAWS[1].color} />
+              <Segmented label={en ? "Focused law" : "Ley en foco"} value={focus} options={lawFocusOpts} onChange={setFocus} />
+              <Slider label={en ? "Position $x$ (log scale)" : "Posición $x$ (escala log)"} value={u0} min={0} max={2.5} step={0.02} onChange={setU0} format={() => num(x0, x0 < 10 ? 2 : 1)} />
+              <Slider label={en ? "Exponential: rate $\\lambda$" : "Exponencial: tasa $\\lambda$"} value={par.lam} min={0.2} max={2.5} step={0.05} onChange={(v) => set('lam', v)} color={LAWS[1].color} />
               <Slider label="Log-normal: $\sigma$" value={par.sg} min={0.3} max={2.5} step={0.05} onChange={(v) => set('sg', v)} color={LAWS[2].color} />
-              <Slider label="Pareto: índice $\alpha$" value={par.alpha} min={0.5} max={4} step={0.05} onChange={(v) => set('alpha', v)} color={LAWS[3].color} />
-              <Slider label="$t$ de Student: grados $\nu$" value={par.nu} min={1} max={10} step={0.5} onChange={(v) => set('nu', v)} color={LAWS[4].color} />
+              <Slider label={en ? "Pareto: index $\\alpha$" : "Pareto: índice $\\alpha$"} value={par.alpha} min={0.5} max={4} step={0.05} onChange={(v) => set('alpha', v)} color={LAWS[3].color} />
+              <Slider label={en ? "Student's $t$: degrees $\\nu$" : "$t$ de Student: grados $\\nu$"} value={par.nu} min={1} max={10} step={0.5} onChange={(v) => set('nu', v)} color={LAWS[4].color} />
             </>
           )}
           {view === 'guess' && (
             <>
-              <Segmented label="Creo que la ley oculta es..." value={(guess ?? 'none') as string} options={lawFocusOpts.map((o) => ({ value: o.value as string, label: o.label }))} onChange={(v) => doGuess(v as LawKey)} />
+              <Segmented label={en ? "I think the hidden law is..." : "Creo que la ley oculta es..."} value={(guess ?? 'none') as string} options={lawFocusOpts.map((o) => ({ value: o.value as string, label: o.label }))} onChange={(v) => doGuess(v as LawKey)} />
               <Button
                 onClick={() => {
                   setRound((r) => r + 1);
                   setGuess(null);
                 }}
                 variant="primary"
-              >
-                Siguiente ronda
-              </Button>
+              >{en ? "Next round" : "\n                Siguiente ronda\n              "}</Button>
             </>
           )}
           {view === 'mean' && (
             <>
               <Segmented
-                label="Ley de los datos"
+                label={en ? "Data distribution" : "Ley de los datos"}
                 value={meanLaw}
                 options={[
                   { value: 'norm', label: 'Normal' },
-                  { value: 't', label: 't de Student' },
+                  { value: 't', label: (en ? "Student's t" : 't de Student') },
                   { value: 'cauchy', label: 'Cauchy' },
                   { value: 'par', label: 'Pareto' },
                 ]}
                 onChange={setMeanLaw}
               />
-              {meanLaw === 't' && <Slider label="Grados $\nu$" value={par.nu} min={1} max={10} step={0.5} onChange={(v) => set('nu', v)} color={LAWS[4].color} />}
-              {meanLaw === 'par' && <Slider label="Pareto: índice $\alpha$" value={par.alpha} min={0.5} max={4} step={0.05} onChange={(v) => set('alpha', v)} color={LAWS[3].color} />}
-              <Button onClick={() => setSeed((s) => s + 1)}>Nuevas trayectorias</Button>
+              {meanLaw === 't' && <Slider label={en ? "Degrees $\\nu$" : "Grados $\\nu$"} value={par.nu} min={1} max={10} step={0.5} onChange={(v) => set('nu', v)} color={LAWS[4].color} />}
+              {meanLaw === 'par' && <Slider label={en ? "Pareto: index $\\alpha$" : "Pareto: índice $\\alpha$"} value={par.alpha} min={0.5} max={4} step={0.05} onChange={(v) => set('alpha', v)} color={LAWS[3].color} />}
+              <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New paths" : "Nuevas trayectorias"}</Button>
             </>
           )}
         </>
@@ -441,11 +498,11 @@ export default function TailZoo() {
       readouts={
         view === 'explore' ? (
           <>
-            <Readout label={`$S(x)$ de la ${IN_TEXT[focus]}`} value={S0 >= 1e-3 ? num(S0, 4) : S0.toExponential(2)} emphasis color={COLOR[focus]} />
-            <Readout label="Razón $S(x + 1)/S(x)$" value={S0 > 0 ? num(r1, 4) : '-'} />
-            <Readout label="Razón $S(2x)/S(x)$" value={S0 > 0 ? num(r2, 4) : '-'} />
-            <Readout label="Pendiente en log-lineal" value={Number.isFinite(sLin) ? num(sLin, 3) : '-'} />
-            <Readout label="Pendiente en log-log" value={Number.isFinite(sLog) ? num(sLog, 3) : '-'} />
+            <Readout label={`$S(x)$ ${en ? "for" : "de la"} ${tr(IN_TEXT[focus])}`} value={S0 >= 1e-3 ? num(S0, 4) : S0.toExponential(2)} emphasis color={COLOR[focus]} />
+            <Readout label={en ? "Ratio $S(x + 1)/S(x)$" : "Razón $S(x + 1)/S(x)$"} value={S0 > 0 ? num(r1, 4) : '-'} />
+            <Readout label={en ? "Ratio $S(2x)/S(x)$" : "Razón $S(2x)/S(x)$"} value={S0 > 0 ? num(r2, 4) : '-'} />
+            <Readout label={en ? "Log-linear slope" : "Pendiente en log-lineal"} value={Number.isFinite(sLin) ? num(sLin, 3) : '-'} />
+            <Readout label={en ? "Log-log slope" : "Pendiente en log-log"} value={Number.isFinite(sLog) ? num(sLog, 3) : '-'} />
             {status && (
               <Callout tone={status.tone}>
                 <RichText text={status.text} />
@@ -454,22 +511,22 @@ export default function TailZoo() {
           </>
         ) : view === 'guess' ? (
           <>
-            <Readout label="Aciertos" value={`${score[0]} de ${score[1]}`} emphasis />
-            <Readout label="Ronda" value={String((round % ROUNDS.length) + 1)} />
+            <Readout label={en ? "Correct guesses" : "Aciertos"} value={`${score[0]} ${en ? "of" : "de"} ${score[1]}`} emphasis />
+            <Readout label={en ? "Round" : "Ronda"} value={String((round % ROUNDS.length) + 1)} />
             {guess ? (
               <Callout tone={guess === R.key ? 'good' : 'warn'}>
-                <RichText text={`${guess === R.key ? 'Acertaste.' : `No: era ${LAWS.find((l) => l.key === R.key)!.name}.`} ${R.why}`} />
+                <RichText text={`${guess === R.key ? (en ? 'Correct.' : 'Acertaste.') : `${en ? 'No: it was' : 'No: era'} ${tr(LAWS.find((l) => l.key === R.key)!.name)}.`} ${tr(R.why)}`} />
               </Callout>
             ) : (
               <Callout tone="info">
-                <RichText text="Pista: en el gráfico log-log una Pareto o una $t$ dibujan una recta; en el log-lineal, una exponencial. La normal cae mucho más deprisa que las dos." />
+                <RichText text={en ? "Hint: Pareto or $t$ forms a straight line on log-log axes; an exponential does so on log-linear axes. The normal falls much faster than either." : "Pista: en el gráfico log-log una Pareto o una $t$ dibujan una recta; en el log-lineal, una exponencial. La normal cae mucho más deprisa que las dos."} />
               </Callout>
             )}
           </>
         ) : (
           <>
-            <Readout label="Último valor de cada media" value={walks.map((w) => num(w.mean[w.mean.length - 1][1], 2)).join('  ')} emphasis color={ROLE.u} />
-            <Readout label="Mayor sumando, fracción final" value={walks.map((w) => num(w.share[w.share.length - 1][1], 2)).join('  ')} color={ROLE.w} />
+            <Readout label={en ? "Final value of each mean" : "Último valor de cada media"} value={walks.map((w) => num(w.mean[w.mean.length - 1][1], 2)).join('  ')} emphasis color={ROLE.u} />
+            <Readout label={en ? "Largest term, final fraction" : "Mayor sumando, fracción final"} value={walks.map((w) => num(w.share[w.share.length - 1][1], 2)).join('  ')} color={ROLE.w} />
             <Callout tone={meanInfo.tone}>
               <RichText text={meanInfo.text} />
             </Callout>
@@ -485,7 +542,7 @@ export default function TailZoo() {
       )}
       {view === 'guess' && (
         <div style={{ marginTop: '0.3rem' }}>
-          <Legend items={[{ label: 'frecuencia de la muestra oculta', color: 'var(--ink-2)', kind: 'dot' }, ...(guess ? [{ label: 'ley verdadera', color: COLOR[R.key], kind: 'line' as const }] : [])]} />
+          <Legend items={[{ label: (en ? "hidden sample frequency" : 'frecuencia de la muestra oculta'), color: 'var(--ink-2)', kind: 'dot' }, ...(guess ? [{ label: (en ? "true law" : 'ley verdadera'), color: COLOR[R.key], kind: 'line' as const }] : [])]} />
         </div>
       )}
     </Widget>

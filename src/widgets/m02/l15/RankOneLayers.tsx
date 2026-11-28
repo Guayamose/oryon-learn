@@ -35,7 +35,7 @@ function divColor(v: number) {
   return `color-mix(in oklab, ${t >= 0 ? 'var(--div-pos)' : 'var(--div-neg)'} ${p}%, var(--div-mid))`;
 }
 
-function Heat({ data, cell, title, labels = false, highlight = false }: { data: Mat; cell: number; title: string; labels?: boolean; highlight?: boolean }) {
+function Heat({ data, cell, title, locale, labels = false, highlight = false }: { locale: 'es' | 'en'; data: Mat; cell: number; title: string; labels?: boolean; highlight?: boolean }) {
   const top = labels ? 14 : 0;
   const w = Nf * cell;
   const h = M * cell;
@@ -49,7 +49,7 @@ function Heat({ data, cell, title, labels = false, highlight = false }: { data: 
                   {f}
                 </text>
               ))
-            : ['acción', 'drama'].map((g, k) => (
+            : (locale === 'en' ? ['action', 'drama'] : ['acción', 'drama']).map((g, k) => (
                 <text key={g} x={(3 * k + 1.5) * cell} y={10} textAnchor="middle" fontSize={9} fill="var(--ink-3)" fontFamily="var(--font-sans)">
                   {g}
                 </text>
@@ -58,7 +58,7 @@ function Heat({ data, cell, title, labels = false, highlight = false }: { data: 
           {data.map((row, i) =>
             row.map((x, j) => (
               <rect key={`${i}-${j}`} x={j * cell + 0.5} y={i * cell + 0.5} width={cell - 1} height={cell - 1} rx={2} fill={divColor(x)}>
-                <title>{`usuario ${i + 1}, ${FILMS[j]}: ${nf(x, 2)}`}</title>
+                <title>{`${locale === 'en' ? 'user' : 'usuario'} ${i + 1}, ${FILMS[j]}: ${nf(x, 2)}`}</title>
               </rect>
             )),
           )}
@@ -118,12 +118,13 @@ function LayerCard({ i, u, v, sigma, on, onToggle, cell }: { i: number; u: numbe
 }
 
 /** Interactivo de m02-l15: expansión A = Σ σᵢuᵢvᵢᵀ de una matriz de valoraciones, capa a capa. */
-export default function RankOneLayers() {
+export default function RankOneLayers({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const { U, s, V } = useMemo(() => svdJacobi(C), []);
   const k = s.length;
   const [on, setOn] = useState<boolean[]>([true, false, false, false, false, false]);
@@ -142,40 +143,41 @@ function Inner() {
   const energy = s.reduce((a, si, i) => a + (on[i] ? si * si : 0), 0) / (total * total);
 
   const legend: LegendItem[] = [
-    { label: 'por encima de 3 (gusta)', color: 'var(--div-pos)', kind: 'area' },
-    { label: 'por debajo de 3', color: 'var(--div-neg)', kind: 'area' },
+    { label: (en ? "above 3 (liked)" : "por encima de 3 (gusta)"), color: 'var(--div-pos)', kind: 'area' },
+    { label: (en ? "below 3" : "por debajo de 3"), color: 'var(--div-neg)', kind: 'area' },
   ];
 
   const set = (n: number) => setOn(Array.from({ length: k }, (_, i) => i < n));
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Pulsa cada capa para sumarla o quitarla. Cada capa es una columna $\vb{u}_i$ (usuarios) por una fila $\vb{v}_i\T$ (películas)."
+      hint={en ? "Click each layer to add or remove it. Each layer is a column $\\vb{u}_i$ (users) times a row $\\vb{v}_i\\T$ (films)." : "Pulsa cada capa para sumarla o quitarla. Cada capa es una columna $\\vb{u}_i$ (usuarios) por una fila $\\vb{v}_i\\T$ (películas)."}
       onReset={() => set(1)}
       controls={
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button onClick={() => set(0)}>Ninguna</Button>
-          <Button onClick={() => set(1)}>Solo la 1</Button>
+          <Button onClick={() => set(0)}>{en ? "None" : "Ninguna"}</Button>
+          <Button onClick={() => set(1)}>{en ? "Only 1" : "Solo la 1"}</Button>
           <Button onClick={() => set(2)} variant="primary">
-            Las dos primeras
+            {en ? "First two" : "Las dos primeras"}
           </Button>
-          <Button onClick={() => set(k)}>Todas</Button>
+          <Button onClick={() => set(k)}>{en ? "All" : "Todas"}</Button>
         </div>
       }
       readouts={
         <>
-          <Readout label="capas sumadas (rango de $\hat{\mat{A}}$)" value={String(nOn)} />
-          <Readout label="$\norm{\mat{A} - \hat{\mat{A}}}_F$ medido" value={nf(errF, 3)} emphasis />
-          <Readout label="$\sqrt{\sum_{\text{apagadas}} \sigma_i^2}$" value={nf(errSig, 3)} emphasis />
-          <Readout label="energía capturada" value={`${(100 * energy).toFixed(1)} %`} />
-          <Readout label="números: $k(m + n + 1)$ y $mn$" value={`${nOn * (M + Nf + 1)} y ${M * Nf}`} />
+          <Readout label={en ? "layers added (rank of $\\hat{\\mat{A}}$)" : "capas sumadas (rango de $\\hat{\\mat{A}}$)"} value={String(nOn)} />
+          <Readout label={en ? "measured $\\norm{\\mat{A} - \\hat{\\mat{A}}}_F$" : "$\\norm{\\mat{A} - \\hat{\\mat{A}}}_F$ medido"} value={nf(errF, 3)} emphasis />
+          <Readout label={en ? "$\\sqrt{\\sum_{\\text{off}} \\sigma_i^2}$" : "$\\sqrt{\\sum_{\\text{apagadas}} \\sigma_i^2}$"} value={nf(errSig, 3)} emphasis />
+          <Readout label={en ? "energy captured" : "energía capturada"} value={`${(100 * energy).toFixed(1)} %`} />
+          <Readout label={en ? "numbers: $k(m + n + 1)$ and $mn$" : "números: $k(m + n + 1)$ y $mn$"} value={`${nOn * (M + Nf + 1)} ${en ? "and" : "y"} ${M * Nf}`} />
           <Callout tone={nOn === k ? 'good' : 'info'}>
             <RichText
               text={
                 nOn === k
-                  ? 'Con las seis capas la reconstrucción es exacta: $\\mat{A} = \\sum_{i=1}^{6} \\sigma_i\\vb{u}_i\\vb{v}_i\\T$.'
-                  : 'El error medido coincide con la raíz de los $\\sigma_i^2$ que faltan: las capas son ortogonales entre sí, como los catetos de un triángulo rectángulo.'
+                  ? (en ? 'With all six layers the reconstruction is exact: $\\mat{A} = \\sum_{i=1}^{6} \\sigma_i\\vb{u}_i\\vb{v}_i\\T$.' : 'Con las seis capas la reconstrucción es exacta: $\\mat{A} = \\sum_{i=1}^{6} \\sigma_i\\vb{u}_i\\vb{v}_i\\T$.')
+                  : (en ? 'The measured error equals the square root of the missing $\\sigma_i^2$: the layers are mutually orthogonal, like the legs of a right triangle.' : 'El error medido coincide con la raíz de los $\\sigma_i^2$ que faltan: las capas son ortogonales entre sí, como los catetos de un triángulo rectángulo.')
               }
             />
           </Callout>
@@ -187,12 +189,12 @@ function Inner() {
           <Legend items={legend} />
         </div>
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'flex-start', gap: width < 420 ? 8 : 22, flexWrap: 'wrap' }}>
-          <Heat data={C} cell={cell} title="$\mat{A}$: valoración $- 3$" labels highlight />
-          <Heat data={approx} cell={cell} title="$\hat{\mat{A}}$: suma de las capas encendidas" labels />
-          <Heat data={resid} cell={cell} title="$\mat{A} - \hat{\mat{A}}$: lo que falta" labels />
+          <Heat locale={locale} data={C} cell={cell} title={en ? "$\\mat{A}$: rating $- 3$" : "$\\mat{A}$: valoración $- 3$"} labels highlight />
+          <Heat locale={locale} data={approx} cell={cell} title={en ? "$\\hat{\\mat{A}}$: sum of enabled layers" : "$\\hat{\\mat{A}}$: suma de las capas encendidas"} labels />
+          <Heat locale={locale} data={resid} cell={cell} title={en ? "$\\mat{A} - \\hat{\\mat{A}}$: what remains" : "$\\mat{A} - \\hat{\\mat{A}}$: lo que falta"} labels />
         </div>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '14px 4px 6px' }}>
-          <RichText text="Capas $\sigma_i\vb{u}_i\vb{v}_i\T$ (barra izquierda: $\vb{u}_i$; barra superior: $\vb{v}_i\T$)" />
+          <RichText text={en ? "Layers $\\sigma_i\\vb{u}_i\\vb{v}_i\\T$ (left bar: $\\vb{u}_i$; top bar: $\\vb{v}_i\\T$)" : "Capas $\\sigma_i\\vb{u}_i\\vb{v}_i\\T$ (barra izquierda: $\\vb{u}_i$; barra superior: $\\vb{v}_i\\T$)"} />
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
           {s.map((si, i) => (

@@ -40,7 +40,8 @@ function prepare() {
 }
 const getPrep = () => (prepCache ??= prepare());
 
-export default function EffectiveLoss() {
+export default function EffectiveLoss({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [view, setView] = useState<View>('sim');
@@ -123,59 +124,59 @@ export default function EffectiveLoss() {
         setRep('eff');
         setMi(2);
       }}
-      hint="En «Simulación», alterna entre la repulsión nominal y la efectiva y mueve m. En «Medido», compara cada arista con la diagonal ν = μ."
+      hint={en ? "In “Simulation”, switch between nominal and effective repulsion and adjust m. In “Measured”, compare each edge with the diagonal ν = μ." : "En «Simulación», alterna entre la repulsión nominal y la efectiva y mueve m. En «Medido», compara cada arista con la diagonal ν = μ."}
       controls={
         <>
           <Segmented
-            label="Vista"
+            label={en ? "View" : "Vista"}
             value={view}
             options={[
-              { value: 'sim', label: 'Simulación' },
-              { value: 'real', label: 'Medido en umap-learn' },
+              { value: 'sim', label: (en ? 'Simulation' : 'Simulación') },
+              { value: 'real', label: (en ? 'Measured in umap-learn' : 'Medido en umap-learn') },
             ]}
             onChange={setView}
           />
           {view === 'sim' && (
             <Segmented
-              label="Repulsión"
+              label={en ? "Repulsion" : "Repulsión"}
               value={rep}
               options={[
                 { value: 'nominal', label: 'nominal 1 − μ' },
-                { value: 'eff', label: 'efectiva' },
+                { value: 'eff', label: (en ? 'effective' : 'efectiva') },
               ]}
               onChange={setRep}
             />
           )}
-          <Slider label="Muestras negativas $m$" value={mi} min={0} max={MS.length - 1} step={1} onChange={(v) => setMi(Math.round(v))} format={(v) => String(MS[Math.round(v)])} disabled={view === 'sim' && rep === 'nominal'} />
+          <Slider label={en ? "Negative samples $m$" : "Muestras negativas $m$"} value={mi} min={0} max={MS.length - 1} step={1} onChange={(v) => setMi(Math.round(v))} format={(v) => String(MS[Math.round(v)])} disabled={view === 'sim' && rep === 'nominal'} />
         </>
       }
       readouts={
         view === 'sim' ? (
           <>
-            <Readout label="Atracción total $\sum_{i<j}\mu_{ij}$" value={prep ? num(prep.att, 0) : '…'} />
-            <Readout label="Repulsión total $\sum_{i<j} r_{ij}$" value={R ? num(R.tot, 0) : '…'} />
-            <Readout label="Repulsión / atracción" value={R && prep ? num(R.tot / prep.att, 2) : '…'} emphasis />
-            <Readout label="Iteración" value={`${iter} / 500`} />
-            <Readout label="Separación entre clases" value={res ? num(res.sep, 2) : '…'} />
-            <Readout label="Vecinos conservados (10)" value={res ? num(res.rec, 3) : '…'} />
+            <Readout label={en ? "Total attraction $\\sum_{i<j}\\mu_{ij}$" : "Atracción total $\\sum_{i<j}\\mu_{ij}$"} value={prep ? num(prep.att, 0) : '…'} />
+            <Readout label={en ? "Total repulsion $\\sum_{i<j} r_{ij}$" : "Repulsión total $\\sum_{i<j} r_{ij}$"} value={R ? num(R.tot, 0) : '…'} />
+            <Readout label={en ? "Repulsion / attraction" : "Repulsión / atracción"} value={R && prep ? num(R.tot / prep.att, 2) : '…'} emphasis />
+            <Readout label={en ? "Iteration" : "Iteración"} value={`${iter} / 500`} />
+            <Readout label={en ? "Class separation" : "Separación entre clases"} value={res ? num(res.sep, 2) : '…'} />
+            <Readout label={en ? "Neighbors preserved (10)" : "Vecinos conservados (10)"} value={res ? num(res.rec, 3) : '…'} />
             <Callout tone="info">
               <RichText
                 text={
                   rep === 'nominal'
-                    ? 'La pérdida nominal reparte repulsión $1 - \\mu_{ij} \\approx 1$ entre casi todos los pares: con estos 500 puntos, unas 16 veces más que el muestreo negativo con $m = 5$, y la diferencia crece con $n$ (la nominal crece como $n^2$; la efectiva, como $n$). Las clases quedan más sueltas y separadas por menos.'
-                    : 'Con muestreo negativo la repulsión total es casi exactamente $m$ veces la atracción, sea cual sea $n$. Con poca repulsión las clases se compactan; con $m$ grande el resultado se acerca al de la pérdida nominal.'
+                    ? (en ? 'Nominal loss distributes repulsion $1 - \\mu_{ij} \\approx 1$ over nearly all pairs: with 500 points, about 16 times more than negative sampling with $m = 5$, and the difference grows with $n$ (nominal as $n^2$, effective as $n$). Classes become looser and less separated.' : 'La pérdida nominal reparte repulsión $1 - \\mu_{ij} \\approx 1$ entre casi todos los pares: con estos 500 puntos, unas 16 veces más que el muestreo negativo con $m = 5$, y la diferencia crece con $n$ (la nominal crece como $n^2$; la efectiva, como $n$). Las clases quedan más sueltas y separadas por menos.')
+                    : (en ? 'With negative sampling, total repulsion is almost exactly $m$ times attraction regardless of $n$. With little repulsion classes compact; for large $m$ the result approaches nominal loss.' : 'Con muestreo negativo la repulsión total es casi exactamente $m$ veces la atracción, sea cual sea $n$. Con poca repulsión las clases se compactan; con $m$ grande el resultado se acerca al de la pérdida nominal.')
                 }
               />
             </Callout>
           </>
         ) : (
           <>
-            <Readout label="Mediana de $\mu_{ij}$ en las aristas" value={num(medMu, 3)} />
-            <Readout label="Mediana de $\nu_{ij}$ medida" value={num(medNu, 3)} emphasis />
-            <Readout label={`Mediana de $\\nu^*_{ij}$ con $m = ${m}$`} value={num(medStar, 3)} />
-            <Readout label="Aristas con $\mu > 0.5$ / con $\nu > 0.5$" value={`${num(100 * fracMu, 1)} % / ${num(100 * fracNu, 1)} %`} />
+            <Readout label={en ? "Median of $\\mu_{ij}$ on edges" : "Mediana de $\\mu_{ij}$ en las aristas"} value={num(medMu, 3)} />
+            <Readout label={en ? "Median of $\\nu_{ij}$ measured" : "Mediana de $\\nu_{ij}$ medida"} value={num(medNu, 3)} emphasis />
+            <Readout label={`${en ? "Median of" : "Mediana de"} $\\nu^*_{ij}$ ${en ? "with" : "con"} $m = ${m}$`} value={num(medStar, 3)} />
+            <Readout label={en ? "Edges with $\\mu > 0.5$ / with $\\nu > 0.5$" : "Aristas con $\\mu > 0.5$ / con $\\nu > 0.5$"} value={`${num(100 * fracMu, 1)} % / ${num(100 * fracNu, 1)} %`} />
             <Callout tone="info">
-              <RichText text={`La pérdida nominal se minimiza con $\\nu_{ij} = \\mu_{ij}$ (la diagonal), pero casi todas las aristas acaban muy por encima: umap-learn aprieta cada arista del grafo hacia $\\nu = 1$, como predice $\\nu^* = \\mu/(\\mu + r)$ con $r = (d_i + d_j)m/(2n)$, aquí $\\approx ${num(rMed, 4)}$ para el grado mediano ${num(DEG_MEDIAN, 2)} y $n = ${N_POINTS}$.`} />
+              <RichText text={en ? `Nominal loss is minimized at $\\nu_{ij} = \\mu_{ij}$ (the diagonal), but nearly all edges end far above it: umap-learn pushes each graph edge toward $\\nu = 1$, as predicted by $\\nu^* = \\mu/(\\mu + r)$ with $r = (d_i + d_j)m/(2n)$, here $\\approx ${num(rMed, 4)}$ for median degree ${num(DEG_MEDIAN, 2)} and $n = ${N_POINTS}$.` : `La pérdida nominal se minimiza con $\\nu_{ij} = \\mu_{ij}$ (la diagonal), pero casi todas las aristas acaban muy por encima: umap-learn aprieta cada arista del grafo hacia $\\nu = 1$, como predice $\\nu^* = \\mu/(\\mu + r)$ con $r = (d_i + d_j)m/(2n)$, aquí $\\approx ${num(rMed, 4)}$ para el grado mediano ${num(DEG_MEDIAN, 2)} y $n = ${N_POINTS}$.`} />
             </Callout>
           </>
         )
@@ -185,13 +186,13 @@ export default function EffectiveLoss() {
         {view === 'sim' ? (
           <>
             <div style={panelTitle}>
-              <RichText text={rep === 'nominal' ? 'Gradiente completo de la pérdida nominal (500 dígitos, $a = b = 1$)' : `Gradiente completo de la pérdida efectiva con $m = ${m}$ (500 dígitos, $a = b = 1$)`} />
+              <RichText text={rep === 'nominal' ? (en ? 'Full gradient of nominal loss (500 digits, $a = b = 1$)' : 'Gradiente completo de la pérdida nominal (500 dígitos, $a = b = 1$)') : `${en ? "Full gradient of effective loss with" : "Gradiente completo de la pérdida efectiva con"} $m = ${m}$ (${en ? "500 digits" : "500 dígitos"}, $a = b = 1$)`} />
             </div>
             {pts ? (
               (() => {
                 const { sx, sy } = fitScales(pts, W, H, 10);
                 return (
-                  <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Incrustación de los dígitos" style={{ display: 'block', maxWidth: '100%' }}>
+                  <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Digit embedding" : "Incrustación de los dígitos"} style={{ display: 'block', maxWidth: '100%' }}>
                     <rect x={0.5} y={0.5} width={W - 1} height={H - 1} fill="none" stroke="var(--viz-grid)" />
                     {pts.map((p, i) => (
                       <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={narrow ? 2.2 : 2.6} fill={GROUP_COLORS[LABELS[i]]} opacity={0.85} />
@@ -207,9 +208,9 @@ export default function EffectiveLoss() {
         ) : (
           <>
             <div style={panelTitle}>
-              <RichText text="Cada punto es una arista del grafo de los 1797 dígitos: peso $\mu_{ij}$ en alta dimensión frente a $\nu_{ij}$ en la incrustación final" />
+              <RichText text={en ? "Each point is an edge in the 1,797-digit graph: high-dimensional weight $\\mu_{ij}$ versus $\\nu_{ij}$ in the final embedding" : "Cada punto es una arista del grafo de los 1797 dígitos: peso $\\mu_{ij}$ en alta dimensión frente a $\\nu_{ij}$ en la incrustación final"} />
             </div>
-            <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Pesos de alta dimensión frente a similitudes en la incrustación" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "High-dimensional weights versus embedding similarities" : "Pesos de alta dimensión frente a similitudes en la incrustación"} style={{ display: 'block', maxWidth: '100%' }}>
               {[0, 0.25, 0.5, 0.75, 1].map((v) => (
                 <g key={v}>
                   <line x1={padL} x2={W - 10} y1={sym(v)} y2={sym(v)} stroke="var(--viz-grid)" />
@@ -236,9 +237,9 @@ export default function EffectiveLoss() {
             </svg>
             <Legend
               items={[
-                { label: 'arista medida $(\\mu_{ij}, \\nu_{ij})$', color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'óptimo nominal $\\nu = \\mu$', color: 'var(--ink-2)', kind: 'dash' },
-                { label: `óptimo efectivo $\\nu^* = \\mu/(\\mu + r)$, $m = ${m}$`, color: 'var(--viz-8)' },
+                { label: (en ? 'measured edge $(\\mu_{ij}, \\nu_{ij})$' : 'arista medida $(\\mu_{ij}, \\nu_{ij})$'), color: 'var(--viz-1)', kind: 'dot' },
+                { label: (en ? 'nominal optimum $\\nu = \\mu$' : 'óptimo nominal $\\nu = \\mu$'), color: 'var(--ink-2)', kind: 'dash' },
+                { label: `${en ? "effective optimum" : "óptimo efectivo"} $\\nu^* = \\mu/(\\mu + r)$, $m = ${m}$`, color: 'var(--viz-8)' },
               ]}
             />
           </>

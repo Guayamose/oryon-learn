@@ -22,9 +22,17 @@ const KINDS: { kind: InputKind; name: string; color: string }[] = [
   { kind: 'organ', name: 'tubo de órgano', color: VIZ(4) },
   { kind: 'adversary', name: 'construida por el adversario', color: VIZ(8) },
 ];
+const ENGLISH_INPUT_NAMES: Record<InputKind, string> = {
+  random: 'random input',
+  sorted: 'sorted',
+  reversed: 'reverse-sorted',
+  organ: 'organ-pipe',
+  adversary: 'adversarial',
+};
 const KS = [5, 6, 7, 8, 9, 10, 11];
 
-export default function QuicksortAdversary() {
+export default function QuicksortAdversary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [rule, setRule] = useState<PivotRule>('first');
   const [k, setK] = useState(10);
   const [seed, setSeed] = useState(99);
@@ -51,7 +59,11 @@ export default function QuicksortAdversary() {
   const series = [
     { name: 'n log₂ n', color: 'var(--ink-3)', dashed: true, points: KS.map((kk) => [2 ** kk, 2 ** kk * kk] as [number, number]) },
     { name: 'n²/2', color: 'var(--ink-2)', dashed: true, points: KS.map((kk) => [2 ** kk, (4 ** kk) / 2] as [number, number]) },
-    ...KINDS.map((kd) => ({ name: kd.name, color: kd.color, points: table[kd.kind].map((p) => [p.n, p.c] as [number, number]) })),
+    ...KINDS.map((kd) => ({
+      name: english ? ENGLISH_INPUT_NAMES[kd.kind] : kd.name,
+      color: kd.color,
+      points: table[kd.kind].map((p) => [p.n, p.c] as [number, number]),
+    })),
   ];
 
   return (
@@ -63,16 +75,18 @@ export default function QuicksortAdversary() {
         setSeed(99);
         setKnows(false);
       }}
-      hint="La curva roja es la entrada que fabrica el adversario mirando solo las respuestas de las comparaciones. Compara su pendiente con la de $n\log n$ y la de $n^2$. Si una curva no se ve, está debajo de la roja (mira las lecturas)."
+      hint={english
+        ? 'The red curve uses the input built by an adversary who sees only comparison results. Compare its slope with $n\\log n$ and $n^2$. A hidden curve lies beneath the red one; check the readouts.'
+        : 'La curva roja es la entrada que fabrica el adversario mirando solo las respuestas de las comparaciones. Compara su pendiente con la de $n\\log n$ y la de $n^2$. Si una curva no se ve, está debajo de la roja (mira las lecturas).'}
       controls={
         <>
-          <Segmented<PivotRule> label="Regla de pivote" value={rule} onChange={setRule} options={RULES} />
-          <Slider label="Tamaño $n$" value={k} min={5} max={11} step={1} onChange={setK} format={(v) => String(2 ** v)} />
+          <Segmented<PivotRule> label={english ? 'Pivot rule' : 'Regla de pivote'} value={rule} onChange={setRule} options={english ? RULES.map((item, i) => ({ ...item, label: ['First element', 'Middle element', 'Median of three', 'Random'][i] })) : RULES} />
+          <Slider label={english ? 'Size $n$' : 'Tamaño $n$'} value={k} min={5} max={11} step={1} onChange={setK} format={(v) => String(2 ** v)} />
           {rule === 'random' && (
             <>
-              <Toggle label="El adversario conoce la semilla" checked={knows} onChange={setKnows} color={VIZ(8)} />
+              <Toggle label={english ? 'The adversary knows the seed' : 'El adversario conoce la semilla'} checked={knows} onChange={setKnows} color={VIZ(8)} />
               <div>
-                <Button onClick={() => setSeed(seed + 1)}>Otra semilla del ordenador</Button>
+                <Button onClick={() => setSeed(seed + 1)}>{english ? 'Another machine seed' : 'Otra semilla del ordenador'}</Button>
               </div>
             </>
           )}
@@ -80,26 +94,30 @@ export default function QuicksortAdversary() {
       }
       readouts={
         <>
-          <Readout label="Comparaciones, entrada aleatoria" value={fmtCount(at('random'))} color={VIZ(1)} />
-          <Readout label="Comparaciones, ya ordenada" value={fmtCount(at('sorted'))} color={VIZ(3)} />
-          <Readout label="Comparaciones, adversario" value={fmtCount(adv)} color={VIZ(8)} emphasis />
-          <Readout label="Adversario frente a $n\log_2 n$" value={`×${num(adv / nlogn, 1)}`} />
+          <Readout label={english ? 'Comparisons, random input' : 'Comparaciones, entrada aleatoria'} value={fmtCount(at('random'))} color={VIZ(1)} />
+          <Readout label={english ? 'Comparisons, sorted input' : 'Comparaciones, ya ordenada'} value={fmtCount(at('sorted'))} color={VIZ(3)} />
+          <Readout label={english ? 'Comparisons, adversary' : 'Comparaciones, adversario'} value={fmtCount(adv)} color={VIZ(8)} emphasis />
+          <Readout label={english ? 'Adversary versus $n\\log_2 n$' : 'Adversario frente a $n\\log_2 n$'} value={`×${num(adv / nlogn, 1)}`} />
           {killed && (
             <Callout tone="warn">
-              <RichText text={`Con $n = ${n}$ el adversario consigue ${fmtCount(adv)} comparaciones, el ${Math.round((100 * adv) / ((n * n) / 2))} % de $n^2/2$ (${fmtCount((n * n) / 2)}): crecimiento cuadrático. Una petición así ocupa al servidor ${num(adv / at('random'), 0)} veces más que una entrada aleatoria.`} />
+              <RichText text={english
+                ? `At $n = ${n}$ the adversary causes ${fmtCount(adv)} comparisons, ${Math.round((100 * adv) / ((n * n) / 2))}% of $n^2/2$ (${fmtCount((n * n) / 2)}): quadratic growth. A request like this occupies the server ${num(adv / at('random'), 0)} times longer than random input.`
+                : `Con $n = ${n}$ el adversario consigue ${fmtCount(adv)} comparaciones, el ${Math.round((100 * adv) / ((n * n) / 2))} % de $n^2/2$ (${fmtCount((n * n) / 2)}): crecimiento cuadrático. Una petición así ocupa al servidor ${num(adv / at('random'), 0)} veces más que una entrada aleatoria.`} />
             </Callout>
           )}
           {!killed && rule === 'random' && (
             <Callout tone="good">
-              <RichText text="El adversario fija sus respuestas sin conocer las monedas del ordenador: la entrada que fabrica es una más, y el coste esperado sigue siendo $O(n\log n)$ para cualquier entrada fija." />
+              <RichText text={english
+                ? "The adversary fixes its answers without knowing the machine's random choices. Its input is one among many, and expected cost remains $O(n\\log n)$ for every fixed input."
+                : 'El adversario fija sus respuestas sin conocer las monedas del ordenador: la entrada que fabrica es una más, y el coste esperado sigue siendo $O(n\\log n)$ para cualquier entrada fija.'} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>Comparaciones frente al tamaño de la entrada (ambos ejes logarítmicos)</div>
-        <LineChart series={series} x={{ log: true, label: 'tamaño n', format: fmtCount }} y={{ log: true, format: fmtCount }} height={300} endDots={false} />
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>{english ? 'Comparisons versus input size (both axes logarithmic)' : 'Comparaciones frente al tamaño de la entrada (ambos ejes logarítmicos)'}</div>
+        <LineChart series={series} x={{ log: true, label: english ? 'size n' : 'tamaño n', format: fmtCount }} y={{ log: true, format: fmtCount }} height={300} endDots={false} />
       </div>
     </Widget>
   );

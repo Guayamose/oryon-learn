@@ -58,21 +58,22 @@ function ResidualChart({ data }: { data: Data }) {
   </g>;
 }
 
-function Scene({ data, alpha }: { data: Data; alpha: number }) {
+function Scene({ data, alpha, english }: { data: Data; alpha: number; english: boolean }) {
   const colors = useThemeTokens();
   const points = data.x1.map((value, i) => [value - alpha * data.fittedX[i], data.x2[i],
     .5 * (data.y[i] - alpha * data.fittedY[i])] as Vec3);
   const surface = (x: number, z: number) => .5 * (data.beta1 * x + (1-alpha) * (data.intercept + data.beta2*z));
-  return <Scene3D height={320} camera={[9, -12, 8]} extent={4} axes axisLabels={false} ariaLabel="Nube de observaciones y plano ajustado. El progreso resta las proyecciones sobre el control.">
+  return <Scene3D height={320} camera={[9, -12, 8]} extent={4} axes axisLabels={false} ariaLabel={english ? "Point cloud and fitted plane. Progress subtracts projections on the control." : "Nube de observaciones y plano ajustado. El progreso resta las proyecciones sobre el control."}>
     <Points3D points={points} color={colors.viz[0]} size={0.07} />
     <Surface f={surface} x={[-2.7, 2.7]} y={[-2.7, 2.7]} resolution={12} opacity={0.32} />
-    <Label3D at={[4.5, 0, 0]} text={alpha === 1 ? 'residuo x₁' : 'x₁ transformada'} />
+    <Label3D at={[4.5, 0, 0]} text={alpha === 1 ? (english ? 'x₁ residual' : 'residuo x₁') : (english ? 'transformed x₁' : 'x₁ transformada')} />
     <Label3D at={[0, 4.5, 0]} text="x₂" />
-    <Label3D at={[0, 0, 4.5]} text="y transformada × 0,5" />
+    <Label3D at={[0, 0, 4.5]} text={english ? "transformed y × 0.5" : "y transformada × 0,5"} />
   </Scene3D>;
 }
 
-export default function FWLProjection() {
+export default function FWLProjection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [rho, setRho] = useState(0.6);
   const [seed, setSeed] = useState(SEED);
   const player = useStepper(21, { interval: 120 });
@@ -81,30 +82,30 @@ export default function FWLProjection() {
   const boundX = Math.max(3.5, 1.08 * Math.max(...data.rx.map(Math.abs)));
   const boundY = Math.max(7, 1.08 * Math.max(...data.ry.map(Math.abs)));
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.55rem 0' };
-  return <Widget layout="bottom" hint="Mueve la correlación y reproduce la transformación; gira la nube con el ratón o el dedo."
+  return <Widget layout="bottom" hint={english ? "Change the correlation and play the transformation; rotate the cloud with a mouse or finger." : "Mueve la correlación y reproduce la transformación; gira la nube con el ratón o el dedo."}
     onReset={() => { setRho(0.6); setSeed(SEED); player.reset(); }}
     controls={<>
-      <Slider label="Correlación muestral entre x₁ y x₂" value={rho} min={-0.98} max={0.98} step={0.02} onChange={setRho} format={(v) => num(v, 2)} />
-      <Player stepper={player} label={(step) => `${Math.round(step * 5)} % residualizado`} />
-      <Button onClick={() => { setSeed((value) => value + 1); player.reset(); }}>Nueva muestra</Button>
+      <Slider label={english ? "Sample correlation between x₁ and x₂" : "Correlación muestral entre x₁ y x₂"} value={rho} min={-0.98} max={0.98} step={0.02} onChange={setRho} format={(v) => num(v, 2)} />
+      <Player stepper={player} label={(step) => english ? `${Math.round(step * 5)}% residualized` : `${Math.round(step * 5)} % residualizado`} />
+      <Button onClick={() => { setSeed((value) => value + 1); player.reset(); }}>{english ? 'New sample' : 'Nueva muestra'}</Button>
     </>}
     readouts={<>
-      <Readout label="Correlación observada" value={num(data.rho, 3)} />
-      <Readout label="Desviación de x₁ residual" value={num(data.residualRms, 3)} />
-      <Readout label="Pendiente múltiple" value={num(data.beta1, 4)} />
-      <Readout label="Pendiente FWL" value={num(data.fwl, 4)} emphasis />
-      <Readout label="Diferencia numérica" value={Math.abs(data.fwl - data.beta1) < 1e-10 ? '< 10⁻¹⁰' : num(Math.abs(data.fwl - data.beta1), 8)} />
-      <Readout label="EE clásico de la pendiente" value={num(data.standardError, 4)} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={english ? "Observed correlation" : "Correlación observada"} value={num(data.rho, 3)} />
+      <Readout label={english ? "Residual x₁ deviation" : "Desviación de x₁ residual"} value={num(data.residualRms, 3)} />
+      <Readout label={english ? "Multiple-regression slope" : "Pendiente múltiple"} value={num(data.beta1, 4)} />
+      <Readout label={english ? "FWL slope" : "Pendiente FWL"} value={num(data.fwl, 4)} emphasis />
+      <Readout label={english ? "Numerical difference" : "Diferencia numérica"} value={Math.abs(data.fwl - data.beta1) < 1e-10 ? '< 10⁻¹⁰' : num(Math.abs(data.fwl - data.beta1), 8)} />
+      <Readout label={english ? "Classical slope standard error" : "EE clásico de la pendiente"} value={num(data.standardError, 4)} />
+      <Readout label={english ? "Seed" : "Semilla"} value={String(seed)} />
     </>}>
-    <p style={paragraph}>El plano se ajusta a los {N} puntos. Al reproducir, se resta progresivamente de x₁ y de y lo que explica la constante y x₂; la escala vertical de la escena se multiplica por 0,5 para facilitar la vista.</p>
-    <Scene data={data} alpha={alpha} />
-    <p style={paragraph}>La nube en el plano residual es fija para la correlación elegida. Su recta tiene exactamente la pendiente parcial del ajuste múltiple: cada punto representa una observación después de retirar la proyección de ambas variables sobre [1, x₂].</p>
-    <Plot x={[-boundX, boundX]} y={[-boundY, boundY]} equal={false} height={240} xLabel="Residuo de x₁" yLabel="Residuo de y" margin={{ left: 45, bottom: 36, right: 12, top: 10 }} ariaLabel="Dispersión residual y recta de pendiente FWL">
+    <p style={paragraph}>{english ? <> The plane fits the {N} points. During playback, the portions explained by the constant and x₂ are progressively subtracted from x₁ and y; the scene’s vertical scale is multiplied by 0.5 for visibility.</> : <> El plano se ajusta a los {N} puntos. Al reproducir, se resta progresivamente de x₁ y de y lo que explica la constante y x₂; la escala vertical de la escena se multiplica por 0,5 para facilitar la vista.</>}</p>
+    <Scene data={data} alpha={alpha} english={english} />
+    <p style={paragraph}>{english ? "The residual-plane cloud is fixed for the chosen correlation. Its line has exactly the partial slope of the multiple fit: each point is an observation after removing the projection of both variables on [1, x₂]." : <> La nube en el plano residual es fija para la correlación elegida. Su recta tiene exactamente la pendiente parcial del ajuste múltiple: cada punto representa una observación después de retirar la proyección de ambas variables sobre [1, x₂].</>}</p>
+    <Plot x={[-boundX, boundX]} y={[-boundY, boundY]} equal={false} height={240} xLabel={english ? "Residual x₁" : "Residuo de x₁"} yLabel={english ? "Residual y" : "Residuo de y"} margin={{ left: 45, bottom: 36, right: 12, top: 10 }} ariaLabel={english ? "Residual scatter and FWL slope line" : "Dispersión residual y recta de pendiente FWL"}>
       <ResidualChart data={data} />
     </Plot>
-    <Legend items={[{ label: 'Observaciones', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Recta residual', color: 'var(--viz-2)' }]} />
-    <p style={paragraph}>Construcción sintética: x₂, z y ε son vectores normales centrados y ortogonalizados en la muestra. Después x₁=ρx₂+√(1−ρ²)z e y=1+1,8x₁+1,2x₂+0,6ε. Esta construcción fija exactamente la correlación y aísla la geometría; no es una muestra iid de errores.</p>
-    <p style={paragraph}>La animación transforma componentes obtenidas proyectando vectores de {N} observaciones, no proyecta individualmente puntos 3D sobre un plano. Cuando |ρ| se acerca a 1 queda menos variación residual en x₁ y crece el EE clásico. La fórmula de ese EE supone errores homocedásticos para interpretación inferencial; esta figura no demuestra cobertura ni causalidad.</p>
+    <Legend items={[{ label: english ? 'Observations' : 'Observaciones', color: 'var(--viz-1)', kind: 'dot' }, { label: english ? 'Residual line' : 'Recta residual', color: 'var(--viz-2)' }]} />
+    <p style={paragraph}>{english ? "Synthetic construction: x₂, z and ε are centered, sample-orthogonalized normal vectors. Then x₁=ρx₂+√(1−ρ²)z and y=1+1.8x₁+1.2x₂+0.6ε. This fixes correlation exactly and isolates the geometry; the errors are not an iid sample." : <> Construcción sintética: x₂, z y ε son vectores normales centrados y ortogonalizados en la muestra. Después x₁=ρx₂+√(1−ρ²)z e y=1+1,8x₁+1,2x₂+0,6ε. Esta construcción fija exactamente la correlación y aísla la geometría; no es una muestra iid de errores.</>}</p>
+    <p style={paragraph}>{english ? <> The animation transforms components obtained by projecting vectors of {N} observations; it does not project individual 3D points onto a plane. As |ρ| approaches 1, less residual variation remains in x₁ and the classical standard error grows. Its inferential interpretation assumes homoskedastic errors; this figure does not demonstrate coverage or causality.</> : <> La animación transforma componentes obtenidas proyectando vectores de {N} observaciones, no proyecta individualmente puntos 3D sobre un plano. Cuando |ρ| se acerca a 1 queda menos variación residual en x₁ y crece el EE clásico. La fórmula de ese EE supone errores homocedásticos para interpretación inferencial; esta figura no demuestra cobertura ni causalidad.</>}</p>
   </Widget>;
 }

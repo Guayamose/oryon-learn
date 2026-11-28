@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Button, Readout, Callout, RichText, num, r2, useNarrow } from '@/widgets/kit';
 import { N_PTS, PROPER, setLabel, setTex, massOf, isPiSystem, closeUnderIntersection, atomMasks, sigmaSets, vertices } from './lib';
@@ -58,7 +60,9 @@ function MiniBars({ p, ref0, color, title }: { p: number[]; ref0: number[]; colo
   );
 }
 
-export default function PiSystemUniqueness() {
+export default function PiSystemUniqueness({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const labelsEn: Record<string,string> = {overlap:'{1,2} and {2,3}',closed:'… and their intersection {2}',pairs:'three pairs',single:'only {1,2}',points:'points {1}, {2}, {3}'};
   const [fam, setFam] = useState<number[]>(PRESETS[0].fam);
   const narrow = useNarrow();
 
@@ -98,44 +102,44 @@ export default function PiSystemUniqueness() {
   let message: string;
   if (fam.length === 0) {
     tone = 'info';
-    message = 'Con la familia vacía solo se sabe que $\\mathbb{P}(\\Omega) = 1$: cualquier medida de probabilidad vale.';
+    message = en?'With an empty family only $\\mathbb{P}(\\Omega) = 1$ is known: any probability measure works.':'Con la familia vacía solo se sabe que $\\mathbb{P}(\\Omega) = 1$: cualquier medida de probabilidad vale.';
   } else if (info.pi && info.freeInSigma.length === 0) {
     tone = 'good';
-    message = `$\\mathcal{P}$ es un $\\pi$-sistema: dos probabilidades que coinciden en $\\mathcal{P}$ coinciden en todo $\\sigma(\\mathcal{P})$ (${sigmaSize} sucesos, marcados con $\\sigma$). Eso es el teorema $\\pi$-$\\lambda$. Los sucesos fuera de $\\sigma(\\mathcal{P})$ pueden seguir libres.`;
+    message = en?`$\\mathcal{P}$ is a $\\pi$-system: probabilities agreeing on $\\mathcal{P}$ agree on all $\\sigma(\\mathcal{P})$ (${sigmaSize} events marked $\\sigma$), by the $\\pi$-$\\lambda$ theorem. Events outside may remain free.`:`$\\mathcal{P}$ es un $\\pi$-sistema: dos probabilidades que coinciden en $\\mathcal{P}$ coinciden en todo $\\sigma(\\mathcal{P})$ (${sigmaSize} sucesos, marcados con $\\sigma$). Eso es el teorema $\\pi$-$\\lambda$. Los sucesos fuera de $\\sigma(\\mathcal{P})$ pueden seguir libres.`;
   } else if (info.freeInSigma.length > 0) {
     tone = 'warn';
-    message = `$\\mathcal{P}$ no es un $\\pi$-sistema y falla: hay medidas distintas que coinciden en $\\mathcal{P}$ y difieren en ${setLabel(info.target!)}, que sí está en $\\sigma(\\mathcal{P})$. Cierra la familia por intersecciones.`;
+    message = en?`$\\mathcal{P}$ is not a $\\pi$-system and fails: distinct measures agree on $\\mathcal{P}$ but differ on ${setLabel(info.target!)}, which lies in $\\sigma(\\mathcal{P})$. Close under intersections.`:`$\\mathcal{P}$ no es un $\\pi$-sistema y falla: hay medidas distintas que coinciden en $\\mathcal{P}$ y difieren en ${setLabel(info.target!)}, que sí está en $\\sigma(\\mathcal{P})$. Cierra la familia por intersecciones.`;
   } else {
     tone = 'info';
-    message = '$\\mathcal{P}$ no es un $\\pi$-sistema, pero aquí determina igualmente todo $\\sigma(\\mathcal{P})$. La condición del teorema es suficiente, no necesaria: sin ella no hay garantía, y los ejemplos de arriba muestran que puede fallar.';
+    message = en?'$\\mathcal{P}$ is not a $\\pi$-system but still determines $\\sigma(\\mathcal{P})$ here. The condition is sufficient, not necessary; without it there is no guarantee.':'$\\mathcal{P}$ no es un $\\pi$-sistema, pero aquí determina igualmente todo $\\sigma(\\mathcal{P})$. La condición del teorema es suficiente, no necesaria: sin ella no hay garantía, y los ejemplos de arriba muestran que puede fallar.';
   }
 
   const cols = narrow ? 4 : 7;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
-      hint="Pulsa un suceso para meterlo o sacarlo de la familia. Azul: está en la familia. Verde: su probabilidad queda determinada. Naranja: puede variar, con su intervalo."
+      hint={en?'Select an event to add or remove it from the family. Blue: in the family. Green: probability determined. Orange: it can vary within its interval.':'Pulsa un suceso para meterlo o sacarlo de la familia. Azul: está en la familia. Verde: su probabilidad queda determinada. Naranja: puede variar, con su intervalo.'}
       onReset={() => setFam(PRESETS[0].fam)}
       controls={
         <>
-          <Segmented label="Familias de ejemplo" value={(presetId || 'none') as string} onChange={(id) => setFam(PRESETS.find((p) => p.id === id)?.fam ?? fam)} options={PRESETS.map((p) => ({ value: p.id, label: p.label }))} />
+          <Segmented label={en?'Example families':'Familias de ejemplo'} value={(presetId || 'none') as string} onChange={(id) => setFam(PRESETS.find((p) => p.id === id)?.fam ?? fam)} options={PRESETS.map((p) => ({ value: p.id, label: en?labelsEn[p.id]:p.label }))} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setFam((f) => closeUnderIntersection(f))} disabled={info.pi}>
-              Cerrar por intersecciones
+              {en?'Close under intersections':'Cerrar por intersecciones'}
             </Button>
             <Button onClick={() => setFam([])} disabled={fam.length === 0}>
-              Vaciar
+              {en?'Clear':'Vaciar'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="¿$\mathcal{P}$ es un $\pi$-sistema?" value={fam.length === 0 ? 'vacía' : info.pi ? 'sí' : 'no'} emphasis />
-          <Readout label="átomos de $\sigma(\mathcal{P})$" value={String(nAtoms)} />
-          <Readout label="vértices del politopo de medidas" value={String(info.verts.length)} />
-          <Readout label="sucesos con probabilidad libre" value={`${info.free.length} de ${PROPER.length}`} />
+          <Readout label={en?'Is $\\mathcal{P}$ a $\\pi$-system?':'¿$\\mathcal{P}$ es un $\\pi$-sistema?'} value={fam.length === 0 ? (en?'empty':'vacía') : info.pi ? (en?'yes':'sí') : 'no'} emphasis />
+          <Readout label={en?'atoms of $\\sigma(\\mathcal{P})$':'átomos de $\\sigma(\\mathcal{P})$'} value={String(nAtoms)} />
+          <Readout label={en?'vertices of measure polytope':'vértices del politopo de medidas'} value={String(info.verts.length)} />
+          <Readout label={en?'events with free probability':'sucesos con probabilidad libre'} value={`${info.free.length} ${en?'of':'de'} ${PROPER.length}`} />
           <Callout tone={tone}>
             <RichText text={message} />
           </Callout>
@@ -144,7 +148,7 @@ export default function PiSystemUniqueness() {
     >
       <div style={{ minWidth: 0, display: 'grid', gap: '0.7rem' }}>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-          <RichText text={`$\\Omega = \\{1,2,3,4\\}$ con la probabilidad de referencia $p^* = (${P_REF.map((x) => x.toFixed(1)).join(', ')})$. Un suceso en la familia fija el valor $p^*(B)$; ¿qué más queda fijado?`} />
+          <RichText text={en?`$\\Omega = \\{1,2,3,4\\}$ with reference probability $p^* = (${P_REF.map((x) => x.toFixed(1)).join(', ')})$. An event in the family fixes $p^*(B)$; what else is fixed?`:`$\\Omega = \\{1,2,3,4\\}$ con la probabilidad de referencia $p^* = (${P_REF.map((x) => x.toFixed(1)).join(', ')})$. Un suceso en la familia fija el valor $p^*(B)$; ¿qué más queda fijado?`} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: '0.35rem' }}>
           {PROPER.map((s) => {
@@ -159,7 +163,7 @@ export default function PiSystemUniqueness() {
                 type="button"
                 onClick={() => toggle(s)}
                 aria-pressed={inFam}
-                aria-label={`Suceso ${setLabel(s)}: ${inFam ? 'en la familia' : det ? 'determinado' : 'libre'}`}
+                aria-label={`${en?'Event':'Suceso'} ${setLabel(s)}: ${inFam ? (en?'in family':'en la familia') : det ? (en?'determined':'determinado') : (en?'free':'libre')}`}
                 style={{
                   font: 'inherit',
                   cursor: 'pointer',
@@ -174,7 +178,7 @@ export default function PiSystemUniqueness() {
                 }}
               >
                 {inSig && (
-                  <span style={{ position: 'absolute', top: 1, right: 4, fontSize: '0.62rem', color: 'var(--ink-2)', fontWeight: 700 }} title="pertenece a σ(𝒫)">
+                  <span style={{ position: 'absolute', top: 1, right: 4, fontSize: '0.62rem', color: 'var(--ink-2)', fontWeight: 700 }} title={en?'belongs to σ(𝒫)':'pertenece a σ(𝒫)'}>
                     σ
                   </span>
                 )}
@@ -188,7 +192,7 @@ export default function PiSystemUniqueness() {
           <div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.3rem' }}>
               <RichText
-                text={`Tres probabilidades que coinciden en $\\mathcal{P}$ y se separan en ${setLabel(info.target)}${info.sig.has(info.target) ? ' (que está en $\\sigma(\\mathcal{P})$)' : ' (fuera de $\\sigma(\\mathcal{P})$)'}. La línea discontinua marca $p^*$.`}
+                text={en?`Three probabilities agree on $\\mathcal{P}$ and differ on ${setLabel(info.target)}${info.sig.has(info.target)?' (inside $\\sigma(\\mathcal{P})$)':' (outside $\\sigma(\\mathcal{P})$)'}. The dashed line marks $p^*$.`:`Tres probabilidades que coinciden en $\\mathcal{P}$ y se separan en ${setLabel(info.target)}${info.sig.has(info.target) ? ' (que está en $\\sigma(\\mathcal{P})$)' : ' (fuera de $\\sigma(\\mathcal{P})$)'}. La línea discontinua marca $p^*$.`}
               />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.4rem' }}>
@@ -199,7 +203,7 @@ export default function PiSystemUniqueness() {
           </div>
         ) : (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            <RichText text="No hay ninguna otra probabilidad que coincida con $p^*$ en la familia: está totalmente determinada." />
+            <RichText text={en?'No other probability agrees with $p^*$ on the family: it is fully determined.':'No hay ninguna otra probabilidad que coincida con $p^*$ en la familia: está totalmente determinada.'} />
           </div>
         )}
       </div>

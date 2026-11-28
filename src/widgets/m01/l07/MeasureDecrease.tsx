@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Slider, Segmented, Readout, Callout, RichText, LiveTex, Player, useStepper, useNarrow } from '@/widgets/kit';
 import { MATH_FONT, V, Not, And, Or, showF, nnfTrace, measure, RULE_LABEL, type Fm, type MeasureParams, type Rule } from './lib';
 
@@ -42,7 +43,8 @@ const RULE_COLOR: Record<Rule, string> = {
   'split-or': 'var(--viz-1)',
 };
 
-export default function MeasureDecrease() {
+export default function MeasureDecrease({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [fk, setFk] = useState<FKey>('a');
   const [mk, setMk] = useState<MKey>('size');
   const [m, setM] = useState<MeasureParams>(MEASURES.size.m);
@@ -84,7 +86,8 @@ export default function MeasureDecrease() {
 
   return (
     <Widget
-      hint="Elige una medida o ajusta sus pesos hasta que ninguna fila quede en rojo ni en amarillo. Después cambia de fórmula: ¿sigue funcionando?"
+      locale={locale}
+      hint={en ? 'Choose a measure or adjust its weights until no row is red or yellow. Then change the formula: does it still work?' : 'Elige una medida o ajusta sus pesos hasta que ninguna fila quede en rojo ni en amarillo. Después cambia de fórmula: ¿sigue funcionando?'}
       onReset={() => {
         setFk('a');
         setMk('size');
@@ -94,9 +97,9 @@ export default function MeasureDecrease() {
       }}
       controls={
         <>
-          <Select label="Fórmula" value={fk} onChange={setFk} options={(Object.keys(FORMULAS) as FKey[]).map((k) => ({ value: k, label: FORMULAS[k].label }))} />
+          <Select label={en ? 'Formula' : 'Fórmula'} value={fk} onChange={setFk} options={(Object.keys(FORMULAS) as FKey[]).map((k) => ({ value: k, label: FORMULAS[k].label }))} />
           <Select
-            label="Medida candidata"
+            label={en ? 'Candidate measure' : 'Medida candidata'}
             value={mk}
             onChange={(k) => {
               if (k === 'custom') return;
@@ -104,12 +107,12 @@ export default function MeasureDecrease() {
               setM(MEASURES[k].m);
             }}
             options={[
-              ...(Object.keys(MEASURES) as Exclude<MKey, 'custom'>[]).map((k) => ({ value: k as MKey, label: MEASURES[k].label })),
-              ...(mk === 'custom' ? [{ value: 'custom' as MKey, label: 'Personalizada' }] : []),
+              ...(Object.keys(MEASURES) as Exclude<MKey, 'custom'>[]).map((k) => ({ value: k as MKey, label: en ? ({ size: 'Size (tree nodes)', double: 'Double under each ¬', good: 'Double, with zero weight for ¬' } as const)[k] : MEASURES[k].label })),
+              ...(mk === 'custom' ? [{ value: 'custom' as MKey, label: en ? 'Custom' : 'Personalizada' }] : []),
             ]}
           />
           <Segmented
-            label="Factor $k$ en $\mu(\lnot\varphi) = k\,\mu(\varphi) + w_\lnot$"
+            label={en ? 'Factor $k$ in $\\mu(\\lnot\\varphi) = k\\,\\mu(\\varphi) + w_\\lnot$' : 'Factor $k$ en $\\mu(\\lnot\\varphi) = k\\,\\mu(\\varphi) + w_\\lnot$'}
             value={String(m.k)}
             onChange={(v) => setParam({ k: Number(v) })}
             options={[
@@ -118,21 +121,21 @@ export default function MeasureDecrease() {
               { value: '3', label: '$k = 3$' },
             ]}
           />
-          <Slider label="Peso $w_\lnot$ de cada negación" value={m.wNot} min={0} max={3} step={1} onChange={(v) => setParam({ wNot: v })} color={RULE_COLOR.dobleneg} />
-          <Slider label="Peso $w_\circ$ de cada $\land$, $\lor$" value={m.wBin} min={0} max={3} step={1} onChange={(v) => setParam({ wBin: v })} color={RULE_COLOR['split-and']} />
+          <Slider label={en ? 'Weight $w_\\lnot$ of each negation' : 'Peso $w_\\lnot$ de cada negación'} value={m.wNot} min={0} max={3} step={1} onChange={(v) => setParam({ wNot: v })} color={RULE_COLOR.dobleneg} />
+          <Slider label={en ? 'Weight $w_\\circ$ of each $\\land$, $\\lor$' : 'Peso $w_\\circ$ de cada $\\land$, $\\lor$'} value={m.wBin} min={0} max={3} step={1} onChange={(v) => setParam({ wBin: v })} color={RULE_COLOR['split-and']} />
         </>
       }
       readouts={
         <>
-          <Readout label="llamadas comparadas" value={String(nonRoot)} />
-          <Readout label="μ decrece" value={String(nDown)} color={C_DOWN} />
-          <Readout label="μ no cambia" value={String(nTie)} color={C_TIE} />
-          <Readout label="μ crece" value={String(nUp)} color={C_UP} emphasis={nUp > 0} />
+          <Readout label={en ? 'calls compared' : 'llamadas comparadas'} value={String(nonRoot)} />
+          <Readout label={en ? 'μ decreases' : 'μ decrece'} value={String(nDown)} color={C_DOWN} />
+          <Readout label={en ? 'μ unchanged' : 'μ no cambia'} value={String(nTie)} color={C_TIE} />
+          <Readout label={en ? 'μ increases' : 'μ crece'} value={String(nUp)} color={C_UP} emphasis={nUp > 0} />
         </>
       }
     >
       <LiveTex tex={muTex} />
-      <div role="list" aria-label="Traza de llamadas recursivas" style={{ display: 'grid', gap: '0.22rem', marginTop: '0.4rem' }}>
+      <div role="list" aria-label={en ? 'Recursive call trace' : 'Traza de llamadas recursivas'} style={{ display: 'grid', gap: '0.22rem', marginTop: '0.4rem' }}>
         {calls.map((c, i) => {
           if (i > stepper.step) return null;
           const st = status[i];
@@ -186,41 +189,41 @@ export default function MeasureDecrease() {
         })}
       </div>
       <div style={{ marginTop: '0.55rem' }}>
-        <Player stepper={stepper} label={(k) => `llamada ${k + 1} de ${calls.length}`} />
+        <Player locale={locale} stepper={stepper} label={(k) => `${en ? 'call' : 'llamada'} ${k + 1} ${en ? 'of' : 'de'} ${calls.length}`} />
       </div>
       <div style={{ marginTop: '0.6rem', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.3fr) auto', gap: '0.3rem 0.7rem', fontSize: 'var(--text-sm)', alignItems: 'baseline' }}>
-        <div style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>Llamada</div>
-        <div style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>Decrece para toda φ, ψ si y solo si</div>
+        <div style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>{en ? 'Call' : 'Llamada'}</div>
+        <div style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>{en ? 'Decreases for all φ, ψ if and only if' : 'Decrece para toda φ, ψ si y solo si'}</div>
         <div />
         <div style={{ color: RULE_COLOR['morgan-and'], fontWeight: 650 }}>De Morgan</div>
         <div style={{ minWidth: 0 }}>
           <RichText text={`$(k - 1)\\,w_\\circ > w_\\lnot$: $\\;${(m.k - 1) * m.wBin} > ${m.wNot}$`} />
         </div>
         <div style={{ color: condMorgan ? 'var(--success-ink)' : 'var(--danger-ink)', fontWeight: 700 }}>{condMorgan ? '✓' : '✗'}</div>
-        <div style={{ color: RULE_COLOR.dobleneg, fontWeight: 650 }}>Doble negación</div>
+        <div style={{ color: RULE_COLOR.dobleneg, fontWeight: 650 }}>{en ? 'Double negation' : 'Doble negación'}</div>
         <div style={{ minWidth: 0 }}>
-          <RichText text="$k > 1$ o $w_\lnot > 0$" />
+          <RichText text={en ? '$k > 1$ or $w_\\lnot > 0$' : '$k > 1$ o $w_\\lnot > 0$'} />
         </div>
         <div style={{ color: condDouble ? 'var(--success-ink)' : 'var(--danger-ink)', fontWeight: 700 }}>{condDouble ? '✓' : '✗'}</div>
-        <div style={{ color: RULE_COLOR['split-and'], fontWeight: 650 }}>Descomponer ∧, ∨</div>
+        <div style={{ color: RULE_COLOR['split-and'], fontWeight: 650 }}>{en ? 'Split ∧, ∨' : 'Descomponer ∧, ∨'}</div>
         <div style={{ minWidth: 0 }}>
-          <RichText text="siempre: $\mu(\psi) \ge 1$" />
+          <RichText text={en ? 'always: $\\mu(\\psi) \\ge 1$' : 'siempre: $\\mu(\\psi) \\ge 1$'} />
         </div>
         <div style={{ color: 'var(--success-ink)', fontWeight: 700 }}>✓</div>
       </div>
       <div style={{ marginTop: '0.55rem' }}>
         {allGeneral ? (
           <Callout tone="good">
-            <RichText text="Medida válida: con estos pesos $\mu$ decrece estrictamente en **todas** las llamadas de **cualquier** fórmula. Como $\mu$ toma valores en $\N$, la recursión termina." />
+            <RichText text={en ? 'Valid measure: with these weights $\\mu$ strictly decreases in **every** call for **any** formula. Since $\\mu$ takes values in $\\N$, the recursion terminates.' : 'Medida válida: con estos pesos $\\mu$ decrece estrictamente en **todas** las llamadas de **cualquier** fórmula. Como $\\mu$ toma valores en $\\N$, la recursión termina.'} />
           </Callout>
         ) : allHere ? (
           <Callout tone="info">
-            <RichText text="En esta fórmula todas las llamadas decrecen, pero alguna condición general falla: hay fórmulas en las que esta medida no sirve. Cambia de fórmula para encontrar una." />
+            <RichText text={en ? 'For this formula all calls decrease, but a general condition fails: this measure does not work for some formulas. Change the formula to find one.' : 'En esta fórmula todas las llamadas decrecen, pero alguna condición general falla: hay fórmulas en las que esta medida no sirve. Cambia de fórmula para encontrar una.'} />
           </Callout>
         ) : (
           <Callout tone="warn">
             <RichText
-              text={`La llamada ${firstBad + 1} no decrece: $\\mu$ pasa de ${mu[calls[firstBad].parent]} a ${mu[firstBad]}. ${
+              text={en ? `Call ${firstBad + 1} does not decrease: $\\mu$ goes from ${mu[calls[firstBad].parent]} to ${mu[firstBad]}. ${m.k === 1 ? 'With $k = 1$ no choice of weights fixes De Morgan: the new argument has one more negation.' : 'Check the De Morgan condition.'}` : `La llamada ${firstBad + 1} no decrece: $\\mu$ pasa de ${mu[calls[firstBad].parent]} a ${mu[firstBad]}. ${
                 m.k === 1 ? 'Con $k = 1$ ninguna elección de pesos arregla De Morgan: el argumento nuevo tiene una negación más.' : 'Revisa la condición de De Morgan.'
               }`}
             />

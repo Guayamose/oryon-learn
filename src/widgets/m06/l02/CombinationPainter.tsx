@@ -24,7 +24,8 @@ const onSeg = (p: P, a: P, b: P) => {
   return Math.hypot(p[0] - c[0], p[1] - c[1]) < 0.012;
 };
 
-export default function CombinationPainter() {
+export default function CombinationPainter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [pts, setPts] = useState<P[]>(INIT);
   const [k, setK] = useState(3);
   const [w, setW] = useState<number[]>(W0);
@@ -87,6 +88,12 @@ export default function CombinationPainter() {
   if (inCn) where.push('cono');
   if (inAff) where.push('afín');
   const message = (() => {
+    if (en) {
+      if (kind === 'convexa') return { tone: 'good' as const, text: '$\\sum\\theta_i = 1$ and all $\\theta_i \\ge 0$: a **convex combination**. $\\vb{p}$ is inside the convex hull by construction.' };
+      if (kind === 'afín') return { tone: 'warn' as const, text: '$\\sum\\theta_i = 1$ but some $\\theta_i < 0$: an **affine combination** outside the convex hull, following the line or plane of the points.' };
+      if (kind === 'cónica') return { tone: 'info' as const, text: 'All $\\theta_i \\ge 0$ but $\\sum\\theta_i \\ne 1$: a **conic combination**. Rescaling $\\vb{p}$ by $1/\\sum\\theta_i$ returns it to the convex hull.' };
+      return { tone: 'warn' as const, text: 'Unrestricted weights: a **linear combination**. With $\\sum\\theta_i \\neq 1$ and a negative weight it is neither affine nor conic.' };
+    }
     if (kind === 'convexa') return { tone: 'good' as const, text: '$\\sum\\theta_i = 1$ y todos $\\theta_i \\ge 0$: **combinación convexa**. $\\vb{p}$ está dentro de la envolvente convexa, por construcción.' };
     if (kind === 'afín') return { tone: 'warn' as const, text: '$\\sum\\theta_i = 1$ pero algún $\\theta_i < 0$: combinación **afín** que se sale de la envolvente convexa, siguiendo la recta o el plano de los puntos.' };
     if (kind === 'cónica') return { tone: 'info' as const, text: 'Todos $\\theta_i \\ge 0$ pero $\\sum\\theta_i \\ne 1$: combinación **cónica**. Reescalar $\\vb{p}$ por $1/\\sum\\theta_i$ la devuelve a la envolvente convexa.' };
@@ -98,28 +105,28 @@ export default function CombinationPainter() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra los puntos $\vb{x}_i$ y mueve los pesos $\theta_i$. Pon $\theta_3 = -0.3$ y fíjate en lo que deja de cumplirse."
+      hint={en ? String.raw`Drag the points $\vb{x}_i$ and adjust the weights $\theta_i$. Set $\theta_3 = -0.3$ and see which properties no longer hold.` : String.raw`Arrastra los puntos $\vb{x}_i$ y mueve los pesos $\theta_i$. Pon $\theta_3 = -0.3$ y fíjate en lo que deja de cumplirse.`}
       controls={
         <>
           {/* el título de ControlGroup se pasa a mayúsculas: sin fórmulas (θ_i se leería Θ_I) */}
-          <ControlGroup title="Pesos de la combinación">
+          <ControlGroup title={en ? 'Combination weights' : 'Pesos de la combinación'}>
             {X.map((_, i) => (
               <Slider key={i} label={`$\\theta_${i + 1}$`} value={w[i]} min={-1} max={2} step={0.05} onChange={(v) => setWi(i, v)} color={COLORS[i]} />
             ))}
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <Button onClick={normalize}>Normalizar (Σ = 1)</Button>
+              <Button onClick={normalize}>{en ? 'Normalize (Σ = 1)' : 'Normalizar (Σ = 1)'}</Button>
               <Button onClick={() => setK(Math.min(4, k + 1))} disabled={k >= 4}>
-                Añadir punto
+                {en ? 'Add point' : 'Añadir punto'}
               </Button>
               <Button onClick={() => setK(Math.max(2, k - 1))} disabled={k <= 2}>
-                Quitar punto
+                {en ? 'Remove point' : 'Quitar punto'}
               </Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Qué conjuntos mostrar">
-            <Toggle label="Envolvente afín" checked={showAff} onChange={setShowAff} color="var(--viz-6)" />
-            <Toggle label="Envolvente cónica" checked={showCone} onChange={setShowCone} color="var(--viz-4)" />
-            <Toggle label="Envolvente convexa" checked={showHull} onChange={setShowHull} color="var(--viz-1)" />
+          <ControlGroup title={en ? 'Sets to display' : 'Qué conjuntos mostrar'}>
+            <Toggle label={en ? 'Affine hull' : 'Envolvente afín'} checked={showAff} onChange={setShowAff} color="var(--viz-6)" />
+            <Toggle label={en ? 'Conic hull' : 'Envolvente cónica'} checked={showCone} onChange={setShowCone} color="var(--viz-4)" />
+            <Toggle label={en ? 'Convex hull' : 'Envolvente convexa'} checked={showHull} onChange={setShowHull} color="var(--viz-1)" />
           </ControlGroup>
         </>
       }
@@ -127,8 +134,8 @@ export default function CombinationPainter() {
         <>
           <Readout label="$\sum_i \theta_i$" value={num(S, 2)} emphasis={sumOne} />
           <Readout label="$\min_i \theta_i$" value={num(Math.min(...th), 2)} emphasis={nonneg} />
-          <Readout label="Combinación" value={kind} />
-          <Readout label="$\vb{p}$ está en" value={where.length ? where.join(' · ') : 'ninguno'} />
+          <Readout label={en ? 'Combination' : 'Combinación'} value={en ? ({ convexa: 'convex', afín: 'affine', cónica: 'conic', lineal: 'linear' } as Record<string, string>)[kind] : kind} />
+          <Readout label={en ? String.raw`$\vb{p}$ belongs to` : String.raw`$\vb{p}$ está en`} value={where.length ? (en ? where.map((w) => ({ convexa: 'convex hull', cono: 'cone', afín: 'affine hull' } as Record<string, string>)[w]).join(' · ') : where.join(' · ')) : (en ? 'none' : 'ninguno')} />
           <Readout label="$\vb{p}$" value={`(${num(P0[0], 2)}, ${num(P0[1], 2)})`} />
           <Callout tone={message.tone}>
             <RichText text={message.text} />
@@ -136,7 +143,7 @@ export default function CombinationPainter() {
         </>
       }
     >
-      <Plot x={[-4.5, 4.5]} y={[-3.2, 3.2]} height={narrow ? 340 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Puntos del plano, su envolvente afín, su envolvente cónica y su envolvente convexa">
+      <Plot x={[-4.5, 4.5]} y={[-3.2, 3.2]} height={narrow ? 340 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? 'Points in the plane and their affine, conic and convex hulls' : 'Puntos del plano, su envolvente afín, su envolvente cónica y su envolvente convexa'}>
         {showAff && affine.kind === 'plane' && <Polygon points={bigBox(30)} fill="var(--viz-6)" fillOpacity={0.07} stroke="none" width={0} />}
         {showAff && affine.kind === 'line' && <InfiniteLine point={X[0]} direction={affine.dir} color="var(--viz-6)" width={3} opacity={0.7} />}
         {showCone && conePoly && <Polygon points={conePoly} fill="var(--viz-4)" fillOpacity={0.16} stroke="none" width={0} />}
@@ -166,16 +173,16 @@ export default function CombinationPainter() {
           p
         </PlotText>
         {X.map((x, i) => (
-          <Draggable key={`d${i}`} value={x} onChange={(p) => setPt(i, p)} color={COLORS[i]} r={7} label={NAMES[i]} labelOffset={[12, -14]} snap={0.05} name={`punto x${i + 1}`} />
+          <Draggable key={`d${i}`} value={x} onChange={(p) => setPt(i, p)} color={COLORS[i]} r={7} label={NAMES[i]} labelOffset={[12, -14]} snap={0.05} name={`${en ? 'point' : 'punto'} x${i + 1}`} />
         ))}
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'envolvente convexa ($\\sum\\theta_i = 1$, $\\theta_i \\ge 0$)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'cono ($\\theta_i \\ge 0$)', color: 'var(--viz-4)', kind: 'area' },
-            { label: 'envolvente afín ($\\sum\\theta_i = 1$)', color: 'var(--viz-6)', kind: 'area' },
-            { label: '$\\vb{p}$ y sus aportes $\\theta_i\\vb{x}_i$', color: colorP, kind: 'arrow' },
+            { label: en ? 'convex hull ($\\sum\\theta_i = 1$, $\\theta_i \\ge 0$)' : 'envolvente convexa ($\\sum\\theta_i = 1$, $\\theta_i \\ge 0$)', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'cone ($\\theta_i \\ge 0$)' : 'cono ($\\theta_i \\ge 0$)', color: 'var(--viz-4)', kind: 'area' },
+            { label: en ? 'affine hull ($\\sum\\theta_i = 1$)' : 'envolvente afín ($\\sum\\theta_i = 1$)', color: 'var(--viz-6)', kind: 'area' },
+            { label: en ? '$\\vb{p}$ and its contributions $\\theta_i\\vb{x}_i$' : '$\\vb{p}$ y sus aportes $\\theta_i\\vb{x}_i$', color: colorP, kind: 'arrow' },
           ]}
         />
       </div>

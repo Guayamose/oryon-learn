@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Slider, Button, Readout, Callout, RichText, Legend, useWidth, r2, rng } from '@/widgets/kit';
 import { randomColoring, paleyColoring, countMono, findMono, expectedMono, erdosThreshold, isRed, binom, type Coloring } from './lib';
 
@@ -22,7 +23,8 @@ const FIRST_GOOD_SEED = (() => {
   return 1;
 })();
 
-export default function RamseyRandomColoring() {
+export default function RamseyRandomColoring({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [k, setK] = useState<3 | 4 | 5>(4);
   const [n, setN] = useState(6);
   const [seed, setSeed] = useState(FIRST_GOOD_SEED);
@@ -78,7 +80,8 @@ export default function RamseyRandomColoring() {
 
   return (
     <Widget
-      hint="Mueve $n$ y $k$, y compara el valor esperado $\E[X]$ con la fracción de coloraciones al azar sin ningún $K_k$ de un solo color."
+      locale={locale}
+      hint={en ? 'Adjust $n$ and $k$ and compare expected value $\\E[X]$ with the fraction of random colorings without a monochromatic $K_k$.' : 'Mueve $n$ y $k$, y compara el valor esperado $\\E[X]$ con la fracción de coloraciones al azar sin ningún $K_k$ de un solo color.'}
       onReset={() => {
         setKN(4, 6);
         setSeed(FIRST_GOOD_SEED);
@@ -87,7 +90,7 @@ export default function RamseyRandomColoring() {
       controls={
         <>
           <Segmented
-            label="Clique buscado $K_k$"
+            label={en ? 'Target clique $K_k$' : 'Clique buscado $K_k$'}
             value={String(k) as '3' | '4' | '5'}
             onChange={(v) => setKN(Number(v) as 3 | 4 | 5, n)}
             options={[
@@ -96,7 +99,7 @@ export default function RamseyRandomColoring() {
               { value: '5', label: '$k = 5$' },
             ]}
           />
-          <Slider label="Vértices $n$ de $K_n$" value={n} min={k} max={20} step={1} onChange={(v) => setKN(k, v)} format={(v) => String(v)} />
+          <Slider label={en ? 'Vertices $n$ of $K_n$' : 'Vértices $n$ de $K_n$'} value={n} min={k} max={20} step={1} onChange={(v) => setKN(k, v)} format={(v) => String(v)} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button
               variant="primary"
@@ -105,12 +108,12 @@ export default function RamseyRandomColoring() {
                 setSeed(seed + 1);
               }}
             >
-              Otra coloración
+              {en ? 'Another coloring' : 'Otra coloración'}
             </Button>
-            <Button onClick={() => setBatch(batch + 1)}>Otras {SAMPLES}</Button>
+            <Button onClick={() => setBatch(batch + 1)}>{en ? 'Another' : 'Otras'} {SAMPLES}</Button>
             {paleyAvail && (
               <Button onClick={() => setPaley(true)} variant={paley ? 'primary' : 'default'}>
-                Coloración de Paley
+                {en ? 'Paley coloring' : 'Coloración de Paley'}
               </Button>
             )}
           </div>
@@ -118,17 +121,19 @@ export default function RamseyRandomColoring() {
       }
       readouts={
         <>
-          <Readout label="$X$ en esta coloración" value={String(X)} emphasis color={X === 0 ? GOOD : witness?.color === 0 ? RED : BLUE} />
+          <Readout label={en ? '$X$ in this coloring' : '$X$ en esta coloración'} value={String(X)} emphasis color={X === 0 ? GOOD : witness?.color === 0 ? RED : BLUE} />
           <Readout label={`$\\E[X] = \\binom{${n}}{${k}}\\, 2^{1 - ${binom(k, 2)}}$`} value={EX < 0.01 ? EX.toExponential(1).replace('-', '−') : EX.toFixed(EX < 10 ? 3 : 1)} />
-          <Readout label={`Media de $X$ en ${SAMPLES} coloraciones`} value={mean.toFixed(mean < 10 ? 3 : 1)} />
-          <Readout label="Fracción con $X = 0$" value={`${((100 * zeros) / SAMPLES).toFixed(1)} %`} color={GOOD} />
-          <Readout label="Cota $\Pr(X = 0) \ge 1 - \E[X]$" value={EX < 1 ? `${(100 * (1 - EX)).toFixed(1)} %` : 'no informa'} />
-          <Readout label={`Umbral de Erdős para $k = ${k}$`} value={`R(${k}, ${k}) > ${thr}`} />
+          <Readout label={en ? `Mean $X$ across ${SAMPLES} colorings` : `Media de $X$ en ${SAMPLES} coloraciones`} value={mean.toFixed(mean < 10 ? 3 : 1)} />
+          <Readout label={en ? 'Fraction with $X = 0$' : 'Fracción con $X = 0$'} value={`${((100 * zeros) / SAMPLES).toFixed(1)} %`} color={GOOD} />
+          <Readout label={en ? 'Bound $\\Pr(X = 0) \\ge 1 - \\E[X]$' : 'Cota $\\Pr(X = 0) \\ge 1 - \\E[X]$'} value={EX < 1 ? `${(100 * (1 - EX)).toFixed(1)} %` : en ? 'uninformative' : 'no informa'} />
+          <Readout label={`${en ? 'Erdős threshold for' : 'Umbral de Erdős para'} $k = ${k}$`} value={`R(${k}, ${k}) > ${thr}`} />
           {paley ? (
             <Callout tone="good">
               <RichText
                 text={
-                  k === 4
+                  en ? (k === 4
+                    ? 'Paley: edge $ij$ is red if $j - i$ is a square modulo 17. There is no monochromatic $K_4$, so $R(4, 4) > 17$, although random coloring almost never achieves this ($\\E[X] \\approx 74$).'
+                    : 'Paley on $K_5$: the squares modulo 5 are 1 and 4, so red forms the pentagon and blue the pentagram. No monochromatic triangle: $R(3, 3) > 5$.') : k === 4
                     ? 'Paley: la arista $ij$ es roja si $j - i$ es un cuadrado módulo 17. No hay ningún $K_4$ de un solo color, así que $R(4, 4) > 17$, aunque al azar esto casi nunca ocurre ($\\E[X] \\approx 74$).'
                     : 'Paley en $K_5$: los cuadrados módulo 5 son 1 y 4, así que el rojo es el pentágono y el azul el pentagrama. Ningún triángulo de un solo color: $R(3, 3) > 5$.'
                 }
@@ -136,22 +141,22 @@ export default function RamseyRandomColoring() {
             </Callout>
           ) : EX < 1 ? (
             <Callout tone="good">
-              <RichText text={`$\\E[X] < 1$, así que alguna coloración tiene $X = 0$ (si todas tuvieran $X \\ge 1$, la media sería $\\ge 1$). Luego $R(${k}, ${k}) > ${n}$, sin construir ninguna.`} />
+              <RichText text={en ? `$\\E[X] < 1$, so some coloring has $X = 0$ (if all had $X \\ge 1$, the mean would be $\\ge 1$). Thus $R(${k}, ${k}) > ${n}$, without constructing one.` : `$\\E[X] < 1$, así que alguna coloración tiene $X = 0$ (si todas tuvieran $X \\ge 1$, la media sería $\\ge 1$). Luego $R(${k}, ${k}) > ${n}$, sin construir ninguna.`} />
             </Callout>
           ) : zeros > 0 ? (
             <Callout tone="info">
-              <RichText text={`$\\E[X] \\ge 1$ y el argumento ya no garantiza nada, pero ${zeros} de ${SAMPLES} coloraciones siguen sin ningún $K_${k}$ de un solo color: la cota de Erdős es suficiente, no exacta.`} />
+              <RichText text={en ? `$\\E[X] \\ge 1$ and the argument no longer guarantees anything, but ${zeros} of ${SAMPLES} colorings still have no monochromatic $K_${k}$: Erdős’s bound is sufficient, not exact.` : `$\\E[X] \\ge 1$ y el argumento ya no garantiza nada, pero ${zeros} de ${SAMPLES} coloraciones siguen sin ningún $K_${k}$ de un solo color: la cota de Erdős es suficiente, no exacta.`} />
             </Callout>
           ) : (
             <Callout tone="warn">
-              <RichText text={`Ninguna de las ${SAMPLES} coloraciones evita el $K_${k}$ de un solo color. Eso no demuestra que no exista una${paleyAvail ? ': prueba la de Paley' : ''}.`} />
+              <RichText text={en ? `None of the ${SAMPLES} colorings avoids a monochromatic $K_${k}$. That does not prove none exists${paleyAvail ? ': try Paley’s' : ''}.` : `Ninguna de las ${SAMPLES} coloraciones evita el $K_${k}$ de un solo color. Eso no demuestra que no exista una${paleyAvail ? ': prueba la de Paley' : ''}.`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label={`Coloración de las aristas de K${n}`} style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label={en ? `Edge coloring of K${n}` : `Coloración de las aristas de K${n}`} style={{ display: 'block', maxWidth: '100%' }}>
           {edges.map(([i, j]) => {
             const [x1, y1] = pos(i);
             const [x2, y2] = pos(j);
@@ -187,7 +192,9 @@ export default function RamseyRandomColoring() {
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', textAlign: 'center', minHeight: '1.6em', padding: '0 0.25rem' }}>
           <RichText
             text={
-              witness
+              en ? (witness
+                ? `A ${witness.color === 0 ? 'red' : 'blue'} $K_${k}$ is highlighted: vertices ${witness.verts.join(', ')}. In total, $X = ${X}$.`
+                : `No monochromatic $K_${k}$ in this coloring.`) : witness
                 ? `Un $K_${k}$ ${witness.color === 0 ? 'rojo' : 'azul'} resaltado: vértices ${witness.verts.join(', ')}. En total, $X = ${X}$.`
                 : `Ningún $K_${k}$ de un solo color en esta coloración.`
             }
@@ -195,9 +202,9 @@ export default function RamseyRandomColoring() {
         </div>
         <div style={{ width: '100%', minWidth: 0, marginTop: '0.6rem' }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.2rem' }}>
-            <RichText text={`Distribución de $X$ en ${SAMPLES} coloraciones al azar${binW > 1 ? ` (barras de ancho ${binW})` : ''}`} />
+            <RichText text={en ? `Distribution of $X$ in ${SAMPLES} random colorings${binW > 1 ? ` (bar width ${binW})` : ''}` : `Distribución de $X$ en ${SAMPLES} coloraciones al azar${binW > 1 ? ` (barras de ancho ${binW})` : ''}`} />
           </div>
-          <svg width={HW} height={HH} viewBox={`0 0 ${HW} ${HH}`} role="img" aria-label="Histograma del número de cliques monocromáticos" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={HW} height={HH} viewBox={`0 0 ${HW} ${HH}`} role="img" aria-label={en ? 'Histogram of monochromatic clique counts' : 'Histograma del número de cliques monocromáticos'} style={{ display: 'block', maxWidth: '100%' }}>
             {counts.map((c, i) => {
               const h = cmax ? ((HH - padB - 8) * c) / cmax : 0;
               return (
@@ -210,7 +217,7 @@ export default function RamseyRandomColoring() {
                   fill={i === 0 && binW === 1 ? GOOD : 'var(--viz-1)'}
                   fillOpacity={i === 0 && binW === 1 ? 0.9 : 0.55}
                 >
-                  <title>{`X ${binW > 1 ? `∈ [${i * binW}, ${(i + 1) * binW - 1}]` : `= ${i}`}: ${c} coloraciones`}</title>
+                  <title>{`X ${binW > 1 ? `∈ [${i * binW}, ${(i + 1) * binW - 1}]` : `= ${i}`}: ${c} ${en ? 'colorings' : 'coloraciones'}`}</title>
                 </rect>
               );
             })}
@@ -236,10 +243,10 @@ export default function RamseyRandomColoring() {
       </div>
       <Legend
         items={[
-          { label: 'arista roja', color: RED, kind: 'line' },
-          { label: 'arista azul', color: BLUE, kind: 'line' },
-          { label: 'coloraciones con $X = 0$', color: GOOD, kind: 'area' },
-          { label: '$\\E[X]$ teórico', color: 'var(--ink)', kind: 'dash' },
+          { label: en ? 'red edge' : 'arista roja', color: RED, kind: 'line' },
+          { label: en ? 'blue edge' : 'arista azul', color: BLUE, kind: 'line' },
+          { label: en ? 'colorings with $X = 0$' : 'coloraciones con $X = 0$', color: GOOD, kind: 'area' },
+          { label: en ? 'theoretical $\\E[X]$' : '$\\E[X]$ teórico', color: 'var(--ink)', kind: 'dash' },
         ]}
       />
     </Widget>

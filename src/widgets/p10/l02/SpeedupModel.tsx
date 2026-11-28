@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Select, Segmented, Readout, LineChart, Callout, fmtTime, num } from '@/widgets/kit';
 import { PRESETS, callTime, cumulativeTimes, grp, type CostParams } from './lib';
@@ -24,7 +26,10 @@ const MEASURED = {
   speed: [[16, 1.01], [64, 0.96], [256, 0.95]] as [number, number][],
 };
 
-export default function SpeedupModel() {
+export default function SpeedupModel({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [presetKey, setPresetKey] = useState(INITIAL.preset);
   const [batch, setBatch] = useState(INITIAL.batch);
   const [tauMs, setTauMs] = useState(INITIAL.tauMs);
@@ -65,57 +70,56 @@ export default function SpeedupModel() {
     setGbs(INITIAL.gbs); setAttn(INITIAL.attn); setGLog(INITIAL.gLog);
   };
 
-  return <Widget
+  return <Widget locale={locale}
     layout="bottom"
     onReset={reset}
-    hint="Baja el suelo $\tau$ a 1 ms (lo que buscan los CUDA Graphs de la lección siguiente) y sube el lote: la aceleración aparece mucho antes. Cambia a atención fusionada y mira qué parte de la curva sin caché desaparece."
+    hint={tr("Baja el suelo $\\tau$ a 1 ms (lo que buscan los CUDA Graphs de la lección siguiente) y sube el lote: la aceleración aparece mucho antes. Cambia a atención fusionada y mira qué parte de la curva sin caché desaparece.", "Lower the floor $\\tau$ to 1 ms (the goal of CUDA Graphs in the next lesson) and increase the batch: the speedup appears much earlier. Switch to fused attention and see which part of the uncached curve disappears.")}
     controls={<>
-      <Select label="Modelo" value={presetKey} onChange={setPresetKey} options={PRESETS.map((p) => ({ value: p.key, label: p.label }))} />
-      <Segmented label="Atención" value={attn} onChange={setAttn} options={[
-        { value: 'eager', label: 'Eager (materializa puntuaciones)' },
-        { value: 'fused', label: 'Fusionada' },
+      <Select label={tr("Modelo", "Model")} value={presetKey} onChange={setPresetKey} options={PRESETS.map((p) => ({ value: p.key, label: p.label }))} />
+      <Segmented label={tr("Atención", "Attention")} value={attn} onChange={setAttn} options={[
+        { value: 'eager', label: tr("Eager (materializa puntuaciones)", "Eager (materializes scores)") },
+        { value: 'fused', label: tr("Fusionada", "Fused") },
       ]} />
-      <Slider label="Suelo por llamada $\tau$" value={tauMs} min={0.5} max={40} step={0.5} onChange={setTauMs} format={(v) => `${num(v, 1)} ms`} />
-      <Slider label="Lote $B$" value={batch} min={1} max={32} step={1} onChange={setBatch} format={(v) => String(v)} />
-      <Slider label="Cómputo efectivo" value={tflops} min={2} max={60} step={1} onChange={setTflops} format={(v) => `${v} TFLOP/s`} />
-      <Slider label="Ancho de banda efectivo" value={gbs} min={50} max={300} step={10} onChange={setGbs} format={(v) => `${v} GB/s`} />
-      <Slider label="Tokens generados $G$" value={gLog} min={2} max={12} step={1} onChange={setGLog} format={(v) => grp(2 ** v)} />
+      <Slider label={tr("Suelo por llamada $\\tau$", "Per-call floor $\\tau$")} value={tauMs} min={0.5} max={40} step={0.5} onChange={setTauMs} format={(v) => `${num(v, 1)} ms`} />
+      <Slider label={tr("Lote $B$", "Batch $B$")} value={batch} min={1} max={32} step={1} onChange={setBatch} format={(v) => String(v)} />
+      <Slider label={tr("Cómputo efectivo", "Effective compute")} value={tflops} min={2} max={60} step={1} onChange={setTflops} format={(v) => `${v} TFLOP/s`} />
+      <Slider label={tr("Ancho de banda efectivo", "Effective bandwidth")} value={gbs} min={50} max={300} step={10} onChange={setGbs} format={(v) => `${v} GB/s`} />
+      <Slider label={tr("Tokens generados $G$", "Generated tokens $G$")} value={gLog} min={2} max={12} step={1} onChange={setGLog} format={(v) => grp(2 ** v)} />
     </>}
     readouts={<>
-      <Readout label={`Total sin caché, ${grp(G)} tokens`} value={fmtTime(tSin)} color="var(--viz-8)" />
-      <Readout label={`Total con caché, ${grp(G)} tokens`} value={fmtTime(tCon)} color="var(--viz-1)" />
-      <Readout label="Aceleración del total" value={`${num(tSin / tCon, 2)}×`} emphasis />
-      <Readout label="La llamada sin caché supera el suelo desde" value={crossover < 0 ? 'más de 65 536 posiciones' : `${grp(crossover)} posiciones`} />
+      <Readout label={`${tr("Total sin caché, ", "Total without cache, ")}${grp(G)} tokens`} value={fmtTime(tSin)} color="var(--viz-8)" />
+      <Readout label={`${tr("Total con caché, ", "Total with cache, ")}${grp(G)} tokens`} value={fmtTime(tCon)} color="var(--viz-1)" />
+      <Readout label={tr("Aceleración del total", "Total speedup")} value={`${num(tSin / tCon, 2)}×`} emphasis />
+      <Readout label={tr("La llamada sin caché supera el suelo desde", "Uncached call exceeds the floor from")} value={crossover < 0 ? tr("más de 65 536 posiciones", "more than 65,536 positions") : `${grp(crossover)}${tr(" posiciones", " positions")}`} />
     </>}
   >
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '12px', minWidth: 0 }}>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0 0 4px', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>Coste de una llamada</p>
+        <p style={{ margin: '0 0 4px', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{tr("Coste de una llamada", "Cost of one call")}</p>
         <LineChart height={240} endDots={false}
           series={[
-            { name: 'Sin caché: t posiciones', points: perCall.sin, color: 'var(--viz-8)' },
-            { name: 'Con caché: 1 posición', points: perCall.con, color: 'var(--viz-1)' },
+            { name: tr("Sin caché: t posiciones", "Without cache: t positions"), points: perCall.sin, color: 'var(--viz-8)' },
+            { name: tr("Con caché: 1 posición", "With cache: 1 position"), points: perCall.con, color: 'var(--viz-1)' },
             ...(showMeasured ? [
-              { name: 'Sin caché, medido', points: MEASURED.callSin, color: 'var(--viz-8)', dashed: true },
-              { name: 'Con caché, medido', points: MEASURED.callCon, color: 'var(--viz-1)', dashed: true },
+              { name: tr("Sin caché, medido", "Without cache, measured"), points: MEASURED.callSin, color: 'var(--viz-8)', dashed: true },
+              { name: tr("Con caché, medido", "With cache, measured"), points: MEASURED.callCon, color: 'var(--viz-1)', dashed: true },
             ] : []),
           ]}
-          x={{ label: 'posiciones en el contexto t', log: true, format: (v) => grp(v) }}
-          y={{ label: 'ms por llamada', log: true }} />
+          x={{ label: tr("posiciones en el contexto t", "positions in context t"), log: true, format: (v) => grp(v) }}
+          y={{ label: tr("ms por llamada", "ms per call"), log: true }} />
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0 0 4px', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>Aceleración del tiempo total</p>
+        <p style={{ margin: '0 0 4px', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{tr("Aceleración del tiempo total", "Total-time speedup")}</p>
         <LineChart height={240} endDots={false} marker={G}
           series={[
-            { name: 'Modelo', points: speed, color: 'var(--viz-5)' },
-            ...(showMeasured ? [{ name: 'Medido', points: MEASURED.speed, color: 'var(--ink-2)', dashed: true }] : []),
+            { name: tr("Modelo", "Model"), points: speed, color: 'var(--viz-5)' },
+            ...(showMeasured ? [{ name: tr("Medido", "Measured"), points: MEASURED.speed, color: 'var(--ink-2)', dashed: true }] : []),
           ]}
-          x={{ label: 'tokens generados G', log: true, format: (v) => grp(v) }}
-          y={{ label: 'aceleración (×)', domain: [0, Math.max(2, Math.ceil(speed[speed.length - 1][1] * 1.1))] }} />
+          x={{ label: tr("tokens generados G", "generated tokens G"), log: true, format: (v) => grp(v) }}
+          y={{ label: tr("aceleración (×)", "speedup (×)"), domain: [0, Math.max(2, Math.ceil(speed[speed.length - 1][1] * 1.1))] }} />
       </div>
     </div>
     <Callout tone="info">
-      Modelo explícito, no una medición: cada llamada dura el máximo entre el suelo de lanzamiento y la suma de los techos de cómputo y memoria de sus operaciones. Los valores iniciales se ajustaron a la primera ejecución corta del laboratorio (SmolLM2-135M, bf16, lote 1, prompt de {P} tokens), cuyas mediciones aparecen discontinuas: unos 25 ms de suelo y 54.5 ms para una llamada sin caché con 1024 posiciones. Las mediciones solo se muestran con ese modelo, lote 1 y atención eager.
-    </Callout>
+      {tr("\n      Modelo explícito, no una medición: cada llamada dura el máximo entre el suelo de lanzamiento y la suma de los techos de cómputo y memoria de sus operaciones. Los valores iniciales se ajustaron a la primera ejecución corta del laboratorio (SmolLM2-135M, bf16, lote 1, prompt de ", "\n      Explicit model, not a measurement: each call takes the maximum of the launch floor and the sum of the compute and memory ceilings of its operations. Initial values were fitted to the first short lab run (SmolLM2-135M, bf16, batch 1, prompt of ")}{P} {tr(" tokens), cuyas mediciones aparecen discontinuas: unos 25 ms de suelo y 54.5 ms para una llamada sin caché con 1024 posiciones. Las mediciones solo se muestran con ese modelo, lote 1 y atención eager.\n    ", " tokens), whose measurements appear dashed: about 25 ms floor and 54.5 ms for an uncached call with 1024 positions. Measurements are shown only for that model, batch 1 and eager attention.\n    ")}</Callout>
   </Widget>;
 }

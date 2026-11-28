@@ -93,7 +93,8 @@ function search(own: bigint, opp: bigint, sims: number) {
 const START: Position = { own: (1n << 28n) | (1n << 35n), opp: (1n << 27n) | (1n << 36n), humanTurn: true };
 
 /** Partida contra la red entrenada en autojuego; búsqueda determinista con reglas exactas. */
-export default function OthelloAgente() {
+export default function OthelloAgente({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [position, setPosition] = useState<Position>(START);
   const [sims, setSims] = useState(16);
   const end = finished(position.own, position.opp), moves = legal(position.own, position.opp);
@@ -105,17 +106,17 @@ export default function OthelloAgente() {
     setPosition({ own, opp, humanTurn: !position.humanTurn });
   };
   return <Widget
-    hint="Juegas con N. Elige una casilla; en el turno del agente puedes cambiar simulaciones antes de pedir su jugada."
+    hint={en ? 'You play black. Choose a cell; on the agent’s turn you can change simulations before requesting its move.' : 'Juegas con N. Elige una casilla; en el turno del agente puedes cambiar simulaciones antes de pedir su jugada.'}
     onReset={() => { setPosition(START); setSims(16); }}
     controls={<>
-      <Slider label="Simulaciones" value={sims} min={4} max={32} step={4} onChange={setSims} />
-      {!end && !position.humanTurn && ai && <Button onClick={() => move(ai.choice)}>Jugar agente</Button>}
-      {!end && position.humanTurn && moves === 0n && <Button onClick={() => move(64)}>Pasar turno</Button>}
+      <Slider label={en ? 'Simulations' : 'Simulaciones'} value={sims} min={4} max={32} step={4} onChange={setSims} />
+      {!end && !position.humanTurn && ai && <Button onClick={() => move(ai.choice)}>{en ? 'Play agent move' : 'Jugar agente'}</Button>}
+      {!end && position.humanTurn && moves === 0n && <Button onClick={() => move(64)}>{en ? 'Pass turn' : 'Pasar turno'}</Button>}
     </>}
     readouts={<>
-      <Readout label="Fichas N / B" value={`${count(black)} / ${count(white)}`} />
-      <Readout label="Turno" value={end ? 'Partida terminada' : position.humanTurn ? 'N: tú' : 'B: agente'} />
-      {ai && <Readout label="Valor de la red para B" value={num(ai.value, 2)} />}
+      <Readout label={en ? 'Black / white pieces' : 'Fichas N / B'} value={`${count(black)} / ${count(white)}`} />
+      <Readout label={en ? 'Turn' : 'Turno'} value={end ? (en ? 'Game over' : 'Partida terminada') : position.humanTurn ? (en ? 'Black: you' : 'N: tú') : (en ? 'White: agent' : 'B: agente')} />
+      {ai && <Readout label={en ? 'Network value for white' : 'Valor de la red para B'} value={num(ai.value, 2)} />}
     </>}
   >
     <div style={{ maxWidth: '32rem', margin: '0 auto', padding: '0.5rem', minWidth: 0 }}>
@@ -124,16 +125,16 @@ export default function OthelloAgente() {
           const bit = 1n << BigInt(i), b = (black & bit) !== 0n, w = (white & bit) !== 0n;
           const allowed = (moves & bit) !== 0n;
           return <button key={i} type="button" disabled={end || !position.humanTurn || !allowed} onClick={() => move(i)}
-            aria-label={`${String.fromCharCode(65 + i % 8)}${1 + Math.floor(i / 8)} ${b ? 'negra' : w ? 'blanca' : allowed ? 'legal' : 'vacía'}`}
+            aria-label={`${String.fromCharCode(65 + i % 8)}${1 + Math.floor(i / 8)} ${b ? (en ? 'black' : 'negra') : w ? (en ? 'white' : 'blanca') : allowed ? 'legal' : (en ? 'empty' : 'vacía')}`}
             style={{ aspectRatio: '1 / 1', minWidth: 0, padding: 0, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--ink)', cursor: position.humanTurn && allowed ? 'pointer' : 'default', fontSize: '0.8rem' }}>
-            {b || w ? <span style={{ display: 'inline-flex', width: '70%', height: '70%', borderRadius: '50%', alignItems: 'center', justifyContent: 'center', border: `2px solid var(${b ? '--viz-1' : '--viz-2'})`, background: 'var(--surface)', fontWeight: 600 }}>{b ? 'N' : 'B'}</span>
+            {b || w ? <span style={{ display: 'inline-flex', width: '70%', height: '70%', borderRadius: '50%', alignItems: 'center', justifyContent: 'center', border: `2px solid var(${b ? '--viz-1' : '--viz-2'})`, background: 'var(--surface)', fontWeight: 600 }}>{b ? (en ? 'B' : 'N') : (en ? 'W' : 'B')}</span>
               : ai && allowed ? `${Math.round(100 * ai.prior[i])}%` : allowed && position.humanTurn ? '·' : ''}
           </button>;
         })}
       </div>
       <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem', marginTop: '0.6rem' }}>
-        {ai ? 'Los porcentajes son la política previa de la red; las simulaciones deciden la jugada.' : 'N y B indican fichas negras y blancas; el punto marca una jugada legal.'}
-        {' '}Red de la generación {saved.generation}, entrenada con {saved.games} partidas de autojuego.
+        {ai ? (en ? 'Percentages are the network prior policy; simulations decide the move.' : 'Los porcentajes son la política previa de la red; las simulaciones deciden la jugada.') : (en ? 'B and W indicate black and white pieces; a dot marks a legal move.' : 'N y B indican fichas negras y blancas; el punto marca una jugada legal.')}
+        {' '}{en ? `Generation ${saved.generation} network, trained on ${saved.games} self-play games.` : `Red de la generación ${saved.generation}, entrenada con ${saved.games} partidas de autojuego.`}
       </div>
     </div>
   </Widget>;

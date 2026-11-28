@@ -54,7 +54,10 @@ function describeSet(s: ConvexSet, nk: Norm2Key): string {
   return 'un polígono';
 }
 
-export default function SubgradientFan() {
+export default function SubgradientFan({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const formatSub = (iv: [number, number] | null) => en && !iv ? '∅ (empty)' : subText(iv);
+  const describe = (set: ConvexSet, norm: Norm2Key) => en ? ({ 'un disco': 'a disk', 'un punto (el gradiente)': 'a point (the gradient)', 'un segmento': 'a segment', 'un rombo': 'a diamond', 'un cuadrado': 'a square', 'un polígono': 'a polygon' } as Record<string, string>)[describeSet(set, norm)] : describeSet(set, norm);
   const narrow = useNarrow();
   const [mode, setMode] = useState<'1d' | '2d'>('1d');
   // 1D
@@ -162,6 +165,29 @@ export default function SubgradientFan() {
   /* --------------------- textos y lecturas --------------------- */
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg = '';
+  if (en) {
+  if (mode === '1d') {
+    if (!fn.convex) {
+      tone = 'warn';
+      msg = `Without convexity there is no guarantee: here no line through the graph lies below it, not even the tangent. The subdifferential is empty and $s$ is never valid.`;
+    } else if (!valid1) {
+      tone = 'warn';
+      msg = `The line with slope $s = ${fnum(s, 3)}$ **crosses** the graph (red segment): points of $f$ lie below it, so $s \\notin \\partial f(x_0)$.`;
+    } else if (iv && iv[0] === iv[1]) {
+      tone = 'good';
+      msg = `At a point where $f$ is differentiable there is only one supporting line, the tangent: $\\partial f(x_0) = \\{f'(x_0)\\}$. Rotate the handle and see any other slope cross the graph.`;
+    } else {
+      tone = 'good';
+      msg = `At the corner any slope in ${formatSub(iv)} gives a supporting line: a **fan**. The extreme lines are the one-sided slopes of $f$.`;
+    }
+  } else if (valid2) {
+    tone = 'good';
+    msg = `$\\vb{g} \\in \\partial f(\\vb{x})$: the inequality $f(\\vb{y}) \\ge f(\\vb{x}) + \\vb{g}\\T(\\vb{y} - \\vb{x})$ holds across the grid (the minimum margin is $0$ and is reached at $\\vb{y} = \\vb{x}$). At this point the subdifferential is ${describe(subset, nk)}.`;
+  } else {
+    tone = 'warn';
+    msg = `$\\vb{g} \\notin \\partial f(\\vb{x})$: at the red point $\\vb{y}$ the plane $f(\\vb{x}) + \\vb{g}\\T(\\vb{y} - \\vb{x})$ is **above** $f(\\vb{y})$ by ${fnum(-wit.margin, 3)}.`;
+  }
+  } else {
   if (mode === '1d') {
     if (!fn.convex) {
       tone = 'warn';
@@ -174,14 +200,15 @@ export default function SubgradientFan() {
       msg = `En un punto donde $f$ es diferenciable solo hay una recta soporte, la tangente: $\\partial f(x_0) = \\{f'(x_0)\\}$. Gira el asa y verás que cualquier otra pendiente corta la gráfica.`;
     } else {
       tone = 'good';
-      msg = `En la esquina cualquier pendiente de ${subText(iv)} da una recta soporte: es un **abanico**. Las rectas de los extremos son las pendientes laterales de $f$.`;
+      msg = `En la esquina cualquier pendiente de ${formatSub(iv)} da una recta soporte: es un **abanico**. Las rectas de los extremos son las pendientes laterales de $f$.`;
     }
   } else if (valid2) {
     tone = 'good';
-    msg = `$\\vb{g} \\in \\partial f(\\vb{x})$: la desigualdad $f(\\vb{y}) \\ge f(\\vb{x}) + \\vb{g}\\T(\\vb{y} - \\vb{x})$ se cumple en toda la rejilla (el mínimo del margen es $0$ y se alcanza en $\\vb{y} = \\vb{x}$). En este punto el subdiferencial es ${describeSet(subset, nk)}.`;
+    msg = `$\\vb{g} \\in \\partial f(\\vb{x})$: la desigualdad $f(\\vb{y}) \\ge f(\\vb{x}) + \\vb{g}\\T(\\vb{y} - \\vb{x})$ se cumple en toda la rejilla (el mínimo del margen es $0$ y se alcanza en $\\vb{y} = \\vb{x}$). En este punto el subdiferencial es ${describe(subset, nk)}.`;
   } else {
     tone = 'warn';
     msg = `$\\vb{g} \\notin \\partial f(\\vb{x})$: en el punto rojo $\\vb{y}$ el plano $f(\\vb{x}) + \\vb{g}\\T(\\vb{y} - \\vb{x})$ queda **por encima** de $f(\\vb{y})$ en ${fnum(-wit.margin, 3)}.`;
+  }
   }
 
   const hPlot = narrow ? 240 : 300;
@@ -192,42 +219,42 @@ export default function SubgradientFan() {
     mode === '1d' ? (
       <>
         <Segmented<'1d' | '2d'>
-          label="Dimensión"
+          label={en ? "Dimension" : "Dimensión"}
           value={mode}
           onChange={setMode}
           options={[
-            { value: '1d', label: 'Una variable' },
-            { value: '2d', label: 'Dos variables' },
+            { value: '1d', label: en ? 'One variable' : 'Una variable' },
+            { value: '2d', label: en ? 'Two variables' : 'Dos variables' },
           ]}
         />
         <Segmented<Fn1Key>
-          label="Función"
+          label={en ? "Function" : "Función"}
           value={fk}
           onChange={pickFn}
           options={[
             { value: 'abs', label: '$\\abs{x}$' },
-            { value: 'max3', label: 'Máx. 3 rectas' },
-            { value: 'hinge', label: 'Bisagra' },
+            { value: 'max3', label: en ? 'Max of 3 lines' : 'Máx. 3 rectas' },
+            { value: 'hinge', label: en ? 'Hinge' : 'Bisagra' },
             { value: 'smooth', label: '$x^2/2$' },
             { value: 'concave', label: '$-\\abs{x}$' },
           ]}
         />
-        <Slider label="Pendiente $s$ de la recta" value={s} min={-3.4} max={3.4} step={0.01} onChange={setS} format={(v) => fnum(v, 3)} color={valid1 ? GREEN : RED} />
-        <Slider label="Posición $x_0$" value={x0} min={fn.xr[0] + 0.05} max={fn.xr[1] - 0.05} step={0.01} onChange={(v) => setX0(snapKink(fn, v, 0.02))} format={(v) => fnum(v, 3)} color={BLUE} />
+        <Slider label={en ? "Line slope $s$" : "Pendiente $s$ de la recta"} value={s} min={-3.4} max={3.4} step={0.01} onChange={setS} format={(v) => fnum(v, 3)} color={valid1 ? GREEN : RED} />
+        <Slider label={en ? "Position $x_0$" : "Posición $x_0$"} value={x0} min={fn.xr[0] + 0.05} max={fn.xr[1] - 0.05} step={0.01} onChange={(v) => setX0(snapKink(fn, v, 0.02))} format={(v) => fnum(v, 3)} color={BLUE} />
       </>
     ) : (
       <>
         <Segmented<'1d' | '2d'>
-          label="Dimensión"
+          label={en ? "Dimension" : "Dimensión"}
           value={mode}
           onChange={setMode}
           options={[
-            { value: '1d', label: 'Una variable' },
-            { value: '2d', label: 'Dos variables' },
+            { value: '1d', label: en ? 'One variable' : 'Una variable' },
+            { value: '2d', label: en ? 'Two variables' : 'Dos variables' },
           ]}
         />
         <Segmented<Norm2Key>
-          label="Norma"
+          label={en ? "Norm" : "Norma"}
           value={nk}
           onChange={(k) => {
             setNk(k);
@@ -240,9 +267,9 @@ export default function SubgradientFan() {
             { value: 'linf', label: '$\\ell_\\infty$' },
           ]}
         />
-        <ControlGroup title="Puntos de interés">
+        <ControlGroup title={en ? "Points of interest" : "Puntos de interés"}>
           <Segmented<'o' | 'a' | 'd'>
-            label="Llevar $\vb{x}$ a"
+            label={en ? "Move $\\vb{x}$ to" : "Llevar $\\vb{x}$ a"}
             value={xp[0] === 0 && xp[1] === 0 ? 'o' : xp[0] === 0 || xp[1] === 0 ? 'a' : 'd'}
             onChange={(v) => {
               const p: Vec2 = v === 'o' ? [0, 0] : v === 'a' ? [0, 1.4] : [1.4, 1.4];
@@ -250,9 +277,9 @@ export default function SubgradientFan() {
               setGp(nearestInSet(nm.sub(p), [0.6, 1]));
             }}
             options={[
-              { value: 'o', label: 'el origen' },
-              { value: 'a', label: 'un eje' },
-              { value: 'd', label: 'la diagonal' },
+              { value: 'o', label: en ? 'the origin' : 'el origen' },
+              { value: 'a', label: en ? 'an axis' : 'un eje' },
+              { value: 'd', label: en ? 'the diagonal' : 'la diagonal' },
             ]}
           />
         </ControlGroup>
@@ -262,10 +289,10 @@ export default function SubgradientFan() {
   const readouts =
     mode === '1d' ? (
       <>
-        <Readout label="$x_0$ y $f(x_0)$" value={`${fnum(x0, 3)} y ${fnum(f0, 3)}`} />
-        <Readout label="$\partial f(x_0)$" value={subText(iv)} color={GREEN} emphasis />
-        <Readout label="pendiente $s$" value={fnum(s, 3)} color={valid1 ? GREEN : RED} />
-        <Readout label="mín. de $f(y) - f(x_0) - s(y - x_0)$" value={fnum(Math.min(lm.margin, 0) === 0 ? 0 : lm.margin, 3)} />
+        <Readout label={en ? "$x_0$ and $f(x_0)$" : "$x_0$ y $f(x_0)$"} value={`${fnum(x0, 3)} ${en ? 'and' : 'y'} ${fnum(f0, 3)}`} />
+        <Readout label="$\partial f(x_0)$" value={formatSub(iv)} color={GREEN} emphasis />
+        <Readout label={en ? "slope $s$" : "pendiente $s$"} value={fnum(s, 3)} color={valid1 ? GREEN : RED} />
+        <Readout label={en ? "min. of $f(y) - f(x_0) - s(y - x_0)$" : "mín. de $f(y) - f(x_0) - s(y - x_0)$"} value={fnum(Math.min(lm.margin, 0) === 0 ? 0 : lm.margin, 3)} />
         <Callout tone={tone}>
           <RichText text={msg} />
         </Callout>
@@ -273,9 +300,9 @@ export default function SubgradientFan() {
     ) : (
       <>
         <Readout label="$\vb{x}$" value={`(${fnum(xp[0], 2)}, ${fnum(xp[1], 2)})`} />
-        <Readout label="$\partial f(\vb{x})$ es" value={describeSet(subset, nk)} color={GREEN} emphasis />
+        <Readout label={en ? "$\\partial f(\\vb{x})$ is" : "$\\partial f(\\vb{x})$ es"} value={describe(subset, nk)} color={GREEN} emphasis />
         <Readout label="$\vb{g}$" value={`(${fnum(gp[0], 2)}, ${fnum(gp[1], 2)})`} color={valid2 ? GREEN : RED} />
-        <Readout label="mín. del margen en la rejilla" value={fnum(valid2 ? 0 : wit.margin, 3)} />
+        <Readout label={en ? "min. margin on grid" : "mín. del margen en la rejilla"} value={fnum(valid2 ? 0 : wit.margin, 3)} />
         <Callout tone={tone}>
           <RichText text={msg} />
         </Callout>
@@ -284,19 +311,20 @@ export default function SubgradientFan() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
       layout="side"
       hint={
         mode === '1d'
-          ? 'Arrastra el punto azul sobre la gráfica hasta una esquina y gira la recta con el asa de la derecha (o el deslizador). Con $\\abs{x}$ en el origen, ¿qué pendientes sirven?'
-          : 'Arrastra $\\vb{x}$ en el plano de la izquierda (se pega a los ejes) y $\\vb{g}$ en el de la derecha. Lleva $\\vb{x}$ al origen y compara las tres normas.'
+          ? (en ? 'Drag the blue point to a corner and rotate the line with the right handle (or slider). For $\\abs{x}$ at the origin, which slopes work?' : 'Arrastra el punto azul sobre la gráfica hasta una esquina y gira la recta con el asa de la derecha (o el deslizador). Con $\\abs{x}$ en el origen, ¿qué pendientes sirven?')
+          : (en ? 'Drag $\\vb{x}$ in the left plane (it snaps to the axes) and $\\vb{g}$ on the right. Move $\\vb{x}$ to the origin and compare the three norms.' : 'Arrastra $\\vb{x}$ en el plano de la izquierda (se pega a los ejes) y $\\vb{g}$ en el de la derecha. Lleva $\\vb{x}$ al origen y compara las tres normas.')
       }
       controls={controls}
       readouts={readouts}
     >
       {mode === '1d' ? (
         <div>
-          <Plot x={fn.xr} y={fn.yr} equal={false} height={hPlot} grid="major" margin={{ left: 34, bottom: 26, top: 8, right: 10 }} xLabel="x" yLabel="f(x)" ariaLabel="Gráfica de la función con su recta soporte">
+          <Plot x={fn.xr} y={fn.yr} equal={false} height={hPlot} grid="major" margin={{ left: 34, bottom: 26, top: 8, right: 10 }} xLabel="x" yLabel="f(x)" ariaLabel={en ? "Function graph with its supporting line" : "Gráfica de la función con su recta soporte"}>
             {fn.convex && iv && iv[0] !== iv[1] && (
               <Region f={(y) => f0 + iv[0] * (y - x0)} g={(y) => f0 + iv[1] * (y - x0)} a={fn.xr[0]} b={fn.xr[1]} color={GREEN} opacity={0.13} />
             )}
@@ -311,11 +339,11 @@ export default function SubgradientFan() {
             {redRuns.map((run, i) => (
               <Curve key={i} points={run} color={RED} width={5} opacity={0.9} />
             ))}
-            <Draggable value={[hx, ell(hx)]} onChange={onHandle} constrain={(p) => [hx, clampN(p[1], fn.yr[0], fn.yr[1])]} color={valid1 ? GREEN : RED} r={7} name="asa de la pendiente" />
-            <Draggable value={[x0, f0]} onChange={onPoint} constrain={(p) => { const q = clampN(p[0], fn.xr[0] + 0.05, fn.xr[1] - 0.05); return [q, fn.f(q)]; }} color={BLUE} r={8} name="punto x0" />
+            <Draggable value={[hx, ell(hx)]} onChange={onHandle} constrain={(p) => [hx, clampN(p[1], fn.yr[0], fn.yr[1])]} color={valid1 ? GREEN : RED} r={7} name={en ? "slope handle" : "asa de la pendiente"} />
+            <Draggable value={[x0, f0]} onChange={onPoint} constrain={(p) => { const q = clampN(p[0], fn.xr[0] + 0.05, fn.xr[1] - 0.05); return [q, fn.f(q)]; }} color={BLUE} r={8} name={en ? "point x0" : "punto x0"} />
           </Plot>
           <div style={{ marginTop: 4 }}>
-            <Plot x={[-3.6, 3.6]} y={[-1, 1]} equal={false} height={hStrip} grid={false} margin={{ left: 34, bottom: 22, top: 4, right: 10 }} xStep={1} ariaLabel="Recta de pendientes con el subdiferencial">
+            <Plot x={[-3.6, 3.6]} y={[-1, 1]} equal={false} height={hStrip} grid={false} margin={{ left: 34, bottom: 22, top: 4, right: 10 }} xStep={1} ariaLabel={en ? "Slope line with subdifferential" : "Recta de pendientes con el subdiferencial"}>
               <InfiniteLine point={[0, 0]} direction={[1, 0]} color="var(--ink-3)" width={1.5} />
               {fn.convex && iv && <Segment from={[iv[0], 0]} to={[iv[1], 0]} color={GREEN} width={7} />}
               {fn.convex && iv && iv[0] === iv[1] && <PointMark at={[iv[0], 0]} color={GREEN} r={6} />}
@@ -329,17 +357,17 @@ export default function SubgradientFan() {
                   ∂f(x₀) = ∅
                 </PlotText>
               )}
-              <Draggable value={[clampN(s, -3.5, 3.5), 0]} onChange={(p) => setS(clampN(p[0], -3.4, 3.4))} constrain={(p) => [clampN(p[0], -3.4, 3.4), 0]} color={valid1 ? GREEN : RED} r={7} name="pendiente s" />
+              <Draggable value={[clampN(s, -3.5, 3.5), 0]} onChange={(p) => setS(clampN(p[0], -3.4, 3.4))} constrain={(p) => [clampN(p[0], -3.4, 3.4), 0]} color={valid1 ? GREEN : RED} r={7} name={en ? "slope s" : "pendiente s"} />
             </Plot>
           </div>
           <p style={{ margin: '0.2rem 0 0.35rem', fontSize: '0.82rem', color: 'var(--ink-3)' }}>
-            <RichText text="Recta de pendientes: el segmento aguamarina es $\partial f(x_0)$ y el punto es tu $s$." />
+            <RichText text={en ? "Slope line: the teal segment is $\\partial f(x_0)$ and the point is your $s$." : "Recta de pendientes: el segmento aguamarina es $\\partial f(x_0)$ y el punto es tu $s$."} />
           </p>
           <Legend
             items={[
-              { label: 'recta soporte', color: GREEN, kind: 'line' },
-              { label: 'recta que corta la gráfica', color: RED, kind: 'line' },
-              { label: 'abanico de pendientes válidas', color: GREEN, kind: 'area' },
+              { label: en ? 'supporting line' : 'recta soporte', color: GREEN, kind: 'line' },
+              { label: en ? 'line crossing the graph' : 'recta que corta la gráfica', color: RED, kind: 'line' },
+              { label: en ? 'fan of valid slopes' : 'abanico de pendientes válidas', color: GREEN, kind: 'area' },
             ]}
           />
         </div>
@@ -348,9 +376,9 @@ export default function SubgradientFan() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 230px), 1fr))', gap: '0.7rem' }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 2px' }}>
-                <RichText text={`Plano de $\\vb{x}$: curvas de nivel de ${nm.tex ? '$' + nm.tex + '$' : ''}`} />
+                <RichText text={`${en ? 'Plane of' : 'Plano de'} $\\vb{x}$: ${en ? 'contours of' : 'curvas de nivel de'} ${nm.tex ? '$' + nm.tex + '$' : ''}`} />
               </div>
-              <Plot x={[-3, 3]} y={[-3, 3]} height={sSize} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 8 }} ariaLabel="Plano de x con la norma">
+              <Plot x={[-3, 3]} y={[-3, 3]} height={sSize} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? "x plane with the norm" : "Plano de x con la norma"}>
                 <Contours f={fContour} levels={gLevels} color="var(--ink-3)" width={1} resolution={90} />
                 {!valid2 && wit.margin < 0 && (
                   <>
@@ -358,17 +386,17 @@ export default function SubgradientFan() {
                     <PointMark at={wit.y} color={RED} r={6} hollow label="y" labelOffset={[10, -9]} />
                   </>
                 )}
-                <Draggable value={xp} onChange={onX2} color={BLUE} r={8} name="punto x" label="x" labelOffset={[11, -10]} />
+                <Draggable value={xp} onChange={onX2} color={BLUE} r={8} name={en ? "point x" : "punto x"} label="x" labelOffset={[11, -10]} />
               </Plot>
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 2px' }}>
-                <RichText text={`Plano de $\\vb{g}$: bola dual $${nm.dualTex}$`} />
+                <RichText text={`${en ? 'Plane of' : 'Plano de'} $\\vb{g}$: ${en ? 'dual ball' : 'bola dual'} $${nm.dualTex}$`} />
               </div>
-              <Plot x={[-1.7, 1.7]} y={[-1.7, 1.7]} height={sSize} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 8 }} ariaLabel="Plano de los subgradientes">
+              <Plot x={[-1.7, 1.7]} y={[-1.7, 1.7]} height={sSize} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? "Subgradient plane" : "Plano de los subgradientes"}>
                 <DualBall nk={nk} />
                 <SetShape set={subset} />
-                <Draggable value={gp} onChange={onG2} color={valid2 ? GREEN : RED} r={8} name="subgradiente g" label="g" labelOffset={[11, -10]} />
+                <Draggable value={gp} onChange={onG2} color={valid2 ? GREEN : RED} r={8} name={en ? "subgradient g" : "subgradiente g"} label="g" labelOffset={[11, -10]} />
               </Plot>
             </div>
           </div>
@@ -376,8 +404,8 @@ export default function SubgradientFan() {
             <Legend
               items={[
                 { label: '$\\partial f(\\vb{x})$', color: GREEN, kind: 'area' },
-                { label: 'bola dual (borde)', color: 'var(--ink-3)', kind: 'dash' },
-                { label: 'testigo $\\vb{y}$ donde falla', color: RED, kind: 'dot' },
+                { label: en ? 'dual ball (boundary)' : 'bola dual (borde)', color: 'var(--ink-3)', kind: 'dash' },
+                { label: en ? 'witness $\\vb{y}$ where it fails' : 'testigo $\\vb{y}$ donde falla', color: RED, kind: 'dot' },
               ]}
             />
           </div>

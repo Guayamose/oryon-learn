@@ -38,7 +38,7 @@ function dagSize(t: Term, seen = new Set<string>()): number {
   return 1 + (isVar(t) ? 0 : t.a.reduce((s, x) => s + dagSize(x, seen), 0));
 }
 
-function TermTree({ t, width, highlight, color, title, maxHeight = 190 }: { t: Term; width: number; highlight: number[] | null; color: string; title: string; maxHeight?: number }) {
+function TermTree({ t, width, highlight, color, title, maxHeight = 190, locale = 'es' }: { t: Term; width: number; highlight: number[] | null; color: string; title: string; maxHeight?: number; locale?: 'es' | 'en' }) {
   const { root, leaves, depth } = layoutTerm(t);
   const narrow = width < 330;
   const dx = Math.min(54, (width - 24) / leaves);
@@ -58,7 +58,7 @@ function TermTree({ t, width, highlight, color, title, maxHeight = 190 }: { t: T
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2, fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>{title}</div>
-      <svg width={width} height={r2(H)} viewBox={`0 0 ${r2(width)} ${r2(H)}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`Árbol del término ${show(t)}`}>
+      <svg width={width} height={r2(H)} viewBox={`0 0 ${r2(width)} ${r2(H)}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={locale === 'en' ? `Tree of term ${show(t)}` : `Árbol del término ${show(t)}`}>
         {nodes.flatMap((n) =>
           n.children.map((c, i) => (
             <line key={`${n.path.join('.')}-${i}`} x1={X(n)} y1={Y(n)} x2={X(c)} y2={Y(c)} stroke={highlight && isPrefix(highlight, c.path) ? color : 'var(--ink-3)'} strokeWidth={highlight && isPrefix(highlight, c.path) ? 2 : 1} opacity={0.8} />
@@ -81,7 +81,10 @@ function TermTree({ t, width, highlight, color, title, maxHeight = 190 }: { t: T
   );
 }
 
-export default function UnificationStepper() {
+export default function UnificationStepper({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const rulesEn: Record<string, string> = { 'eliminar trivial': 'delete trivial', descomponer: 'decompose', orientar: 'orient', 'eliminar variable': 'eliminate variable', conflicto: 'conflict', ocurrencia: 'occurs check', 'ligadura cíclica': 'cyclic binding', inicio: 'start', fin: 'end' };
+  const presetsEn: Record<PresetKey, string> = { enunciado: 'f(X, g(Y)) and f(h(Z), g(X))', cadena: 'Variable chain', ocurrencia: 'X and f(X)', compartida: 'p(X, X) and p(Y, f(Y))', conflicto: 'Symbol conflict', exponencial: 'Exponential growth' };
   const [preset, setPreset] = useState<PresetKey>('enunciado');
   const [sTxt, setS] = useState(PRESETS.enunciado.s);
   const [tTxt, setT] = useState(PRESETS.enunciado.t);
@@ -96,7 +99,7 @@ export default function UnificationStepper() {
       return { s: null, t: null, err: (e as Error).message };
     }
   }, [sTxt, tTxt]);
-  const steps: MMStep[] = useMemo(() => (parsed.s && parsed.t ? mmTrace(parsed.s, parsed.t, occ) : []), [parsed, occ]);
+  const steps: MMStep[] = useMemo(() => (parsed.s && parsed.t ? mmTrace(parsed.s, parsed.t, occ, 60, locale) : []), [parsed, occ, locale]);
   const stepper = useStepper(Math.max(1, steps.length), { interval: 1100 });
   const { setStep, setPlaying } = stepper;
   useEffect(() => {
@@ -142,53 +145,54 @@ export default function UnificationStepper() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Escribe dos términos (variables en mayúscula) o elige un ejemplo, y recorre las reglas. Desactiva la comprobación de ocurrencia con X y f(X)."
+      hint={en ? 'Enter two terms (variables in uppercase) or choose an example, and step through the rules. Disable the occurs check with X and f(X).' : 'Escribe dos términos (variables en mayúscula) o elige un ejemplo, y recorre las reglas. Desactiva la comprobación de ocurrencia con X y f(X).'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `paso ${Math.min(s, steps.length - 1)} / ${Math.max(0, steps.length - 1)}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${Math.min(s, steps.length - 1)} / ${Math.max(0, steps.length - 1)}`} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', alignItems: 'center' }}>
-            <Select label="Ejemplo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
-            <Toggle label="Comprobación de ocurrencia" checked={occ} onChange={setOcc} />
+            <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? presetsEn[k] : PRESETS[k].label }))} onChange={choose} />
+            <Toggle label={en ? 'Occurs check' : 'Comprobación de ocurrencia'} checked={occ} onChange={setOcc} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Regla" value={st ? st.rule : '·'} color={ruleColor} emphasis />
-          <Readout label="Ligaduras en σ" value={st ? `${st.sigma.length}` : '0'} />
-          <Readout label="Instancia común: árbol · subtérminos distintos" value={!common ? 'no existe' : last?.status === 'sin terminar' ? 'infinita (cíclica)' : `${termSize(common)} · ${dagSize(common)}`} />
+          <Readout label={en ? 'Rule' : 'Regla'} value={st ? (en ? rulesEn[st.rule] : st.rule) : '·'} color={ruleColor} emphasis />
+          <Readout label={en ? 'Bindings in σ' : 'Ligaduras en σ'} value={st ? `${st.sigma.length}` : '0'} />
+          <Readout label={en ? 'Common instance: tree · distinct subterms' : 'Instancia común: árbol · subtérminos distintos'} value={!common ? (en ? 'none' : 'no existe') : last?.status === 'sin terminar' ? (en ? 'infinite (cyclic)' : 'infinita (cíclica)') : `${termSize(common)} · ${dagSize(common)}`} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0, display: 'grid', gap: 10 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
           <label style={{ display: 'grid', gap: 2, minWidth: 0, font: '12px var(--font-sans)', color: 'var(--ink-2)' }}>
-            término s
-            <input value={sTxt} spellCheck={false} onChange={(e) => setS(e.target.value)} style={inputStyle} aria-label="Primer término" />
+            {en ? 'term s' : 'término s'}
+            <input value={sTxt} spellCheck={false} onChange={(e) => setS(e.target.value)} style={inputStyle} aria-label={en ? 'First term' : 'Primer término'} />
           </label>
           <label style={{ display: 'grid', gap: 2, minWidth: 0, font: '12px var(--font-sans)', color: 'var(--ink-2)' }}>
-            término t
-            <input value={tTxt} spellCheck={false} onChange={(e) => setT(e.target.value)} style={inputStyle} aria-label="Segundo término" />
+            {en ? 'term t' : 'término t'}
+            <input value={tTxt} spellCheck={false} onChange={(e) => setT(e.target.value)} style={inputStyle} aria-label={en ? 'Second term' : 'Segundo término'} />
           </label>
         </div>
         {parsed.err ? (
-          <Callout tone="warn">No se puede leer: {parsed.err}</Callout>
+          <Callout tone="warn">{en ? 'Could not parse the term; check its syntax.' : `No se puede leer: ${parsed.err}`}</Callout>
         ) : (
           st && (
             <>
               <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 16 }}>
-                <TermTree t={parsed.s!} width={half} highlight={focusS} color={ruleColor} title={`s = ${show(parsed.s!)}`} maxHeight={narrow ? 150 : 170} />
-                <TermTree t={parsed.t!} width={half} highlight={focusT} color={ruleColor} title={`t = ${show(parsed.t!)}`} maxHeight={narrow ? 150 : 170} />
+                <TermTree locale={locale} t={parsed.s!} width={half} highlight={focusS} color={ruleColor} title={`s = ${show(parsed.s!)}`} maxHeight={narrow ? 150 : 170} />
+                <TermTree locale={locale} t={parsed.t!} width={half} highlight={focusT} color={ruleColor} title={`t = ${show(parsed.t!)}`} maxHeight={narrow ? 150 : 170} />
               </div>
               <Callout tone={st.status === 'fallo' || st.status === 'sin terminar' ? 'warn' : st.status === 'éxito' ? 'good' : 'info'}>
-                <span style={{ fontWeight: 600, color: ruleColor }}>{st.rule}. </span>
+                <span style={{ fontWeight: 600, color: ruleColor }}>{en ? rulesEn[st.rule] : st.rule}. </span>
                 {st.text}
               </Callout>
               <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12, font: `${narrow ? 12 : 13}px var(--font-mono)` }}>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>Ecuaciones pendientes E</div>
+                  <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>{en ? 'Pending equations E' : 'Ecuaciones pendientes E'}</div>
                   {st.eqs.length === 0 && <div style={{ color: 'var(--ink-3)' }}>∅</div>}
                   {st.eqs.map((e, i) => (
                     <div key={i} style={{ overflowWrap: 'anywhere', color: i === 0 ? 'var(--ink)' : 'var(--ink-2)', fontWeight: i === 0 ? 600 : 400 }}>
@@ -197,7 +201,7 @@ export default function UnificationStepper() {
                   ))}
                 </div>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>Sustitución resuelta σ</div>
+                  <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>{en ? 'Solved substitution σ' : 'Sustitución resuelta σ'}</div>
                   {st.sigma.length === 0 && <div style={{ color: 'var(--ink-3)' }}>{'{ }'}</div>}
                   {st.sigma.map(([v, u]) => (
                     <div key={v} style={{ overflowWrap: 'anywhere' }}>
@@ -208,10 +212,10 @@ export default function UnificationStepper() {
               </div>
               {common && stepper.step >= steps.length - 1 && (
                 <div>
-                  <TermTree t={common} width={width} highlight={null} color={VIZ(5)} title={`sσ = tσ = ${show(common).length > 90 ? show(common).slice(0, 90) + '…' : show(common)}`} maxHeight={narrow ? 170 : 210} />
+                  <TermTree locale={locale} t={common} width={width} highlight={null} color={VIZ(5)} title={`sσ = tσ = ${show(common).length > 90 ? show(common).slice(0, 90) + '…' : show(common)}`} maxHeight={narrow ? 170 : 210} />
                 </div>
               )}
-              {last && last !== st && <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>Resultado final: {last.status === 'éxito' ? 'hay unificador más general' : last.status === 'fallo' ? 'no unificables' : 'sin unificador finito'}.</div>}
+              {last && last !== st && <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'Final result: ' : 'Resultado final: '}{last.status === 'éxito' ? (en ? 'a most general unifier exists' : 'hay unificador más general') : last.status === 'fallo' ? (en ? 'not unifiable' : 'no unificables') : (en ? 'no finite unifier' : 'sin unificador finito')}.</div>}
             </>
           )
         )}

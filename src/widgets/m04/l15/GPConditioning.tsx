@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Slider, Toggle, Button, Readout, Legend, RichText, useAnimationFrame, clamp, type Vec2 } from '@/widgets/kit';
 import { Region2, Path2, panelTitle, smallNote, useNarrow, num, cholesky, cholSolve, logdetChol, stdVec, type Mat } from './lib';
@@ -26,7 +28,8 @@ const INIT = [
   { i: 37, y: 1.3 },
 ];
 
-export default function GPConditioning() {
+export default function GPConditioning({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [obs, setObs] = useState(INIT);
   const [ell, setEll] = useState(1.2);
@@ -95,7 +98,7 @@ export default function GPConditioning() {
     let mx = 0;
     post.Sig.forEach((row) => row.forEach((v) => (mx = Math.max(mx, Math.abs(v)))));
     return (
-      <svg viewBox={`0 0 ${N * c} ${N * c}`} style={{ width: '100%', maxWidth: 230, display: 'block', margin: '0 auto', borderRadius: 4, background: 'var(--viz-surface)', border: '1px solid var(--line)' }} role="img" aria-label="Matriz de covarianza posterior de 50 por 50">
+      <svg viewBox={`0 0 ${N * c} ${N * c}`} style={{ width: '100%', maxWidth: 230, display: 'block', margin: '0 auto', borderRadius: 4, background: 'var(--viz-surface)', border: '1px solid var(--line)' }} role="img" aria-label={en ? "50 by 50 posterior covariance matrix" : "Matriz de covarianza posterior de 50 por 50"}>
         {post.Sig.map((row, i) =>
           row.map((v, j) =>
             Math.abs(v) < 1e-3 * mx ? null : <rect key={i * N + j} x={j * c} y={i * c} width={c + 0.1} height={c + 0.1} fill={v >= 0 ? 'var(--div-pos)' : 'var(--div-neg)'} fillOpacity={Math.min(1, Math.abs(v) / Math.max(mx, 1e-9))} />,
@@ -108,10 +111,10 @@ export default function GPConditioning() {
         ))}
       </svg>
     );
-  }, [showCov, post.Sig, idxKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showCov, post.Sig, idxKey, en]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setObs(INIT);
@@ -123,39 +126,35 @@ export default function GPConditioning() {
         setSeed(3);
         setPhase(0);
       }}
-      hint="Pulsa en el gráfico para observar la función en ese punto de la rejilla; arrastra los puntos en vertical. La media se mueve, la banda no: solo depende de dónde mides."
+      hint={en ? "Click the graph to observe the function at that grid point; drag points vertically. The mean moves, the band does not: it depends only on where you measure." : "Pulsa en el gráfico para observar la función en ese punto de la rejilla; arrastra los puntos en vertical. La media se mueve, la banda no: solo depende de dónde mides."}
       controls={
         <>
-          <Slider label="Escala de longitud $\ell$" value={ell} min={0.3} max={3} step={0.05} onChange={setEll} format={(v) => num(v, 2)} />
-          <Slider label="Ruido de observación $\sigma$" value={sn} min={0} max={0.6} step={0.01} onChange={setSn} format={(v) => num(v, 2)} />
-          <Toggle label="Muestras del posterior" checked={showSamples} onChange={setShowSamples} />
-          <Toggle label="Animar las muestras" checked={animate} onChange={setAnimate} />
-          <Toggle label="Matriz de covarianza" checked={showCov} onChange={setShowCov} />
-          <Button onClick={() => setObs((o) => o.slice(0, -1))} disabled={obs.length === 0}>
-            Quitar la última
-          </Button>
-          <Button onClick={() => setObs([])} disabled={obs.length === 0}>
-            Borrar todas
-          </Button>
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras muestras</Button>
+          <Slider label={en ? "Length scale $\\ell$" : "Escala de longitud $\\ell$"} value={ell} min={0.3} max={3} step={0.05} onChange={setEll} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Observation noise $\\sigma$" : "Ruido de observación $\\sigma$"} value={sn} min={0} max={0.6} step={0.01} onChange={setSn} format={(v) => num(v, 2)} />
+          <Toggle label={en ? "Posterior samples" : "Muestras del posterior"} checked={showSamples} onChange={setShowSamples} />
+          <Toggle label={en ? "Animate samples" : "Animar las muestras"} checked={animate} onChange={setAnimate} />
+          <Toggle label={en ? "Covariance matrix" : "Matriz de covarianza"} checked={showCov} onChange={setShowCov} />
+          <Button onClick={() => setObs((o) => o.slice(0, -1))} disabled={obs.length === 0}>{en ? "Remove last" : "\n            Quitar la última\n          "}</Button>
+          <Button onClick={() => setObs([])} disabled={obs.length === 0}>{en ? "Clear all" : "\n            Borrar todas\n          "}</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New samples" : "Otras muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Dimensión de la gaussiana" value={String(N)} />
-          <Readout label="Coordenadas observadas" value={String(obs.length)} />
-          <Readout label="Desviación posterior media" value={num(meanSd, 3)} color={MEAN} emphasis />
-          <Readout label="Desviación posterior máxima" value={num(Math.max(...sd), 3)} />
-          <Readout label="Evidencia $\log p(\vb{y})$" value={obs.length ? num(logEv, 2) : 'sin datos'} />
+          <Readout label={en ? "Gaussian dimension" : "Dimensión de la gaussiana"} value={String(N)} />
+          <Readout label={en ? "Observed coordinates" : "Coordenadas observadas"} value={String(obs.length)} />
+          <Readout label={en ? "Mean posterior standard deviation" : "Desviación posterior media"} value={num(meanSd, 3)} color={MEAN} emphasis />
+          <Readout label={en ? "Maximum posterior standard deviation" : "Desviación posterior máxima"} value={num(Math.max(...sd), 3)} />
+          <Readout label={en ? "Evidence $\\log p(\\vb{y})$" : "Evidencia $\\log p(\\vb{y})$"} value={obs.length ? num(logEv, 2) : (en ? "no data" : 'sin datos')} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: showCov && !narrow ? 'minmax(0, 2.2fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.5rem 1rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={obs.length ? 'Media condicional, banda $\\pm 2\\sigma$ y muestras de $\\vb{f} \\given$ datos' : 'Previa: $\\vb{f} \\sim \\mathcal{N}(\\vb{0}, \\mat{K})$, sin observaciones'} />
+            <RichText text={obs.length ? (en ? "Conditional mean, $\\pm 2\\sigma$ band and samples of $\\vb{f} \\given$ data" : 'Media condicional, banda $\\pm 2\\sigma$ y muestras de $\\vb{f} \\given$ datos') : (en ? "Prior: $\\vb{f} \\sim \\mathcal{N}(\\vb{0}, \\mat{K})$, no observations" : 'Previa: $\\vb{f} \\sim \\mathcal{N}(\\vb{0}, \\mat{K})$, sin observaciones')} />
           </div>
-          <Plot x={[X0, X1]} y={[-YL, YL]} equal={false} height={narrow ? 260 : 320} grid="major" xStep={1} yStep={1} ticks margin={{ left: 28, bottom: 22 }} onClick={addObs} ariaLabel="Proceso gaussiano: media condicional, banda de dos desviaciones y muestras">
+          <Plot x={[X0, X1]} y={[-YL, YL]} equal={false} height={narrow ? 260 : 320} grid="major" xStep={1} yStep={1} ticks margin={{ left: 28, bottom: 22 }} onClick={addObs} ariaLabel={en ? "Gaussian process: conditional mean, two-standard-deviation band and samples" : "Proceso gaussiano: media condicional, banda de dos desviaciones y muestras"}>
             <Path2 points={[[X0, 2], [X1, 2]]} color="var(--ink-3)" width={1} dashed />
             <Path2 points={[[X0, -2], [X1, -2]]} color="var(--ink-3)" width={1} dashed />
             <Region2 points={band} fill={MEAN} fillOpacity={0.16} />
@@ -171,7 +170,7 @@ export default function GPConditioning() {
                 constrain={(p) => [XS[o.i], p[1]]}
                 color="var(--ink)"
                 r={5.5}
-                name={`observación en x = ${num(XS[o.i], 2)}`}
+                name={`${en ? "observation at x" : "observación en x"} = ${num(XS[o.i], 2)}`}
               />
             ))}
           </Plot>
@@ -179,11 +178,11 @@ export default function GPConditioning() {
         {showCov && (
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text="Covarianza condicional $50 \times 50$" />
+              <RichText text={en ? "Conditional covariance $50 \\times 50$" : "Covarianza condicional $50 \\times 50$"} />
             </div>
             {heat}
             <div style={{ ...smallNote, marginTop: '0.3rem' }}>
-              <RichText text="Las filas y columnas de los puntos observados (líneas) casi se vacían; del todo con ruido nulo. Arrastra un dato en vertical: esta matriz no cambia." />
+              <RichText text={en ? "Rows and columns of observed points (lines) nearly vanish; completely with zero noise. Drag an observation vertically: this matrix does not change." : "Las filas y columnas de los puntos observados (líneas) casi se vacían; del todo con ruido nulo. Arrastra un dato en vertical: esta matriz no cambia."} />
             </div>
           </div>
         )}
@@ -191,10 +190,10 @@ export default function GPConditioning() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'media condicional', color: MEAN },
-            { label: 'banda ±2σ', color: MEAN, kind: 'area' },
-            { label: 'muestras del posterior', color: SAMPLE_COLORS[0] },
-            { label: 'banda ±2 de la previa', color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? "conditional mean" : 'media condicional'), color: MEAN },
+            { label: (en ? "±2σ band" : 'banda ±2σ'), color: MEAN, kind: 'area' },
+            { label: (en ? "posterior samples" : 'muestras del posterior'), color: SAMPLE_COLORS[0] },
+            { label: (en ? "prior ±2 band" : 'banda ±2 de la previa'), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

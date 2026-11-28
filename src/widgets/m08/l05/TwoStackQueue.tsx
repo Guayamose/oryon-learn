@@ -66,7 +66,8 @@ function Tower({ x, w, items, maxStack, color, title, coins, flash, topLabel }: 
   );
 }
 
-export default function TwoStackQueue() {
+export default function TwoStackQueue({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<Kind>('random');
   const [w, setW] = useState(4);
   const [wrapRef, W] = useWidth<HTMLDivElement>(560, 280);
@@ -130,12 +131,12 @@ export default function TwoStackQueue() {
   const phi = 2 * innN;
   const lastEnq = cur ? cur.enqs : 0;
 
-  const label = (e: QEvent) => (e.kind === 'enq' ? `entra ${e.v}` : e.kind === 'move' ? `vuelca ${e.v}` : `sale ${e.v}`);
+  const label = (e: QEvent) => (e.kind === 'enq' ? `${en ? 'enqueue' : 'entra'} ${e.v}` : e.kind === 'move' ? `${en ? 'transfer' : 'vuelca'} ${e.v}` : `${en ? 'dequeue' : 'sale'} ${e.v}`);
   const status = (() => {
-    if (!cur) return { tone: 'info' as const, text: `Ventana de tamaño ${w} sobre ${N} valores. Cada paso del reproductor es una operación elemental: push, volcado (pop más push) o pop.` };
-    if (cur.kind === 'move') return { tone: 'warn' as const, text: `La pila de salida estaba vacía: se vuelca el ${cur.v} de la entrada a la salida (coste 2). Cada elemento solo se vuelca una vez en su vida, y las 2 monedas que guardaba pagan este paso.` };
-    if (cur.kind === 'deq') return { tone: 'info' as const, text: `Sale el ${cur.v}, el más antiguo, de la cima de la pila de salida (coste 1).` };
-    return { tone: 'good' as const, text: `Entra ${cur.v} en la pila de entrada (coste 1) y se le asignan 2 monedas para su futuro volcado. Cobrado: 3 por la entrada.` };
+    if (!cur) return { tone: 'info' as const, text: en ? `Window of size ${w} over ${N} values. Each player step is an elementary operation: push, transfer (pop plus push), or pop.` : `Ventana de tamaño ${w} sobre ${N} valores. Cada paso del reproductor es una operación elemental: push, volcado (pop más push) o pop.` };
+    if (cur.kind === 'move') return { tone: 'warn' as const, text: en ? `The output stack was empty: transfer ${cur.v} from input to output (cost 2). Each element is transferred only once, and its 2 stored coins pay for this step.` : `La pila de salida estaba vacía: se vuelca el ${cur.v} de la entrada a la salida (coste 2). Cada elemento solo se vuelca una vez en su vida, y las 2 monedas que guardaba pagan este paso.` };
+    if (cur.kind === 'deq') return { tone: 'info' as const, text: en ? `Remove ${cur.v}, the oldest element, from the top of the output stack (cost 1).` : `Sale el ${cur.v}, el más antiguo, de la cima de la pila de salida (coste 1).` };
+    return { tone: 'good' as const, text: en ? `Add ${cur.v} to the input stack (cost 1) and assign 2 coins for its future transfer. Charged: 3 for the enqueue.` : `Entra ${cur.v} en la pila de entrada (coste 1) y se le asignan 2 monedas para su futuro volcado. Cobrado: 3 por la entrada.` };
   })();
 
   return (
@@ -146,22 +147,22 @@ export default function TwoStackQueue() {
         stepper.setPlaying(false);
         stepper.setStep(showStep);
       }}
-      hint="Avanza paso a paso y vigila las monedas. Con una serie creciente el mínimo de la ventana es siempre el más antiguo; con una decreciente, el más nuevo. Sube la ventana: el volcado dura más, pero ocurre menos veces."
+      hint={en ? "Step through and watch the coins. For an increasing series the window minimum is always the oldest; for a decreasing series it is the newest. Increase the window: transfers take longer but happen less often." : "Avanza paso a paso y vigila las monedas. Con una serie creciente el mínimo de la ventana es siempre el más antiguo; con una decreciente, el más nuevo. Sube la ventana: el volcado dura más, pero ocurre menos veces."}
       controls={
         <>
-          <Segmented label="Serie" value={kind} options={KINDS.map((o) => ({ value: o.value, label: o.label }))} onChange={(v) => setKind(v)} />
-          <Slider label="Ventana $w$" value={w} min={2} max={8} step={1} onChange={(v) => setW(v)} format={(v) => String(v)} />
+          <Segmented label={en ? "Series" : "Serie"} value={kind} options={KINDS.map((o, i) => ({ value: o.value, label: en ? ['Random', 'Increasing', 'Decreasing', 'Sawtooth'][i] : o.label }))} onChange={(v) => setKind(v)} />
+          <Slider label={en ? "Window $w$" : "Ventana $w$"} value={w} min={2} max={8} step={1} onChange={(v) => setW(v)} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Mínimo de la ventana" value={cur && cur.answer !== null ? String(cur.answer) : '·'} color={C_ANS} emphasis />
-          <Readout label="Coste acumulado" value={cur ? String(cur.total) : '0'} />
-          <Readout label="Elementos entrados" value={String(lastEnq)} />
-          <Readout label="Coste por elemento" value={lastEnq ? num((cur?.total ?? 0) / lastEnq, 2) : '·'} />
-          <Readout label="Potencial $\Phi = 2\,\lvert\text{entrada}\rvert$" value={String(phi)} color={C_COIN} />
-          <Readout label="Dequeue más caro" value={`${maxCost} = 2·${(maxCost - 1) / 2} + 1`} />
-          <Readout label="Contra fuerza bruta" value={allOk ? 'coincide' : 'NO coincide'} />
+          <Readout label={en ? "Window minimum" : "Mínimo de la ventana"} value={cur && cur.answer !== null ? String(cur.answer) : '·'} color={C_ANS} emphasis />
+          <Readout label={en ? "Cumulative cost" : "Coste acumulado"} value={cur ? String(cur.total) : '0'} />
+          <Readout label={en ? "Elements enqueued" : "Elementos entrados"} value={String(lastEnq)} />
+          <Readout label={en ? "Cost per element" : "Coste por elemento"} value={lastEnq ? num((cur?.total ?? 0) / lastEnq, 2) : '·'} />
+          <Readout label={en ? "Potential $\\Phi = 2\\,\\lvert\\text{input}\\rvert$" : "Potencial $\\Phi = 2\\,\\lvert\\text{entrada}\\rvert$"} value={String(phi)} color={C_COIN} />
+          <Readout label={en ? "Costliest dequeue" : "Dequeue más caro"} value={`${maxCost} = 2·${(maxCost - 1) / 2} + 1`} />
+          <Readout label={en ? "Against brute force" : "Contra fuerza bruta"} value={allOk ? (en ? 'matches' : 'coincide') : (en ? 'does NOT match' : 'NO coincide')} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -169,9 +170,9 @@ export default function TwoStackQueue() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={yC + hChart + 22} role="img" aria-label="Serie, ventana deslizante y mínimo de cada ventana" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={yC + hChart + 22} role="img" aria-label={en ? "Series, sliding window, and minimum of each window" : "Serie, ventana deslizante y mínimo de cada ventana"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={mL} y={13} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            {W < 480 ? 'Serie, ventana y mínimos (rombos)' : 'Serie (la ventana actual en azul) y mínimo de cada ventana (rombos)'}
+            {W < 480 ? (en ? 'Series, window and minima (diamonds)' : 'Serie, ventana y mínimos (rombos)') : (en ? 'Series (current window in blue) and window minima (diamonds)' : 'Serie (la ventana actual en azul) y mínimo de cada ventana (rombos)')}
           </text>
           <line x1={mL} x2={W - mR} y1={yC + hChart} y2={yC + hChart} stroke="var(--line-strong)" />
           {series.map((v, t) => (
@@ -187,9 +188,9 @@ export default function TwoStackQueue() {
           )}
         </svg>
 
-        <svg width={W} height={hTow + 6} role="img" aria-label="Las dos pilas de la cola" style={{ display: 'block', maxWidth: '100%', marginTop: 4 }}>
-          <Tower x={xOut} w={towerW} items={cur ? cur.out : []} maxStack={maxStack} color={C_OUT} title={W < 480 ? 'Salida' : 'Pila de salida (el más antiguo arriba)'} flash={cur?.kind === 'move' ? 'new' : cur?.kind === 'deq' ? 'gone' : null} topLabel={cur?.kind === 'deq' ? `sale ${cur.v}` : ''} />
-          <Tower x={xIn} w={towerW} items={cur ? cur.inn : []} maxStack={maxStack} color={C_IN} title={W < 480 ? 'Entrada' : 'Pila de entrada (el más nuevo arriba)'} coins flash={cur?.kind === 'enq' ? 'new' : null} topLabel={cur?.kind === 'enq' ? `entra ${cur.v}` : ''} />
+        <svg width={W} height={hTow + 6} role="img" aria-label={en ? "The queue's two stacks" : "Las dos pilas de la cola"} style={{ display: 'block', maxWidth: '100%', marginTop: 4 }}>
+          <Tower x={xOut} w={towerW} items={cur ? cur.out : []} maxStack={maxStack} color={C_OUT} title={W < 480 ? (en ? 'Output' : 'Salida') : (en ? 'Output stack (oldest on top)' : 'Pila de salida (el más antiguo arriba)')} flash={cur?.kind === 'move' ? 'new' : cur?.kind === 'deq' ? 'gone' : null} topLabel={cur?.kind === 'deq' ? `${en ? 'dequeue' : 'sale'} ${cur.v}` : ''} />
+          <Tower x={xIn} w={towerW} items={cur ? cur.inn : []} maxStack={maxStack} color={C_IN} title={W < 480 ? (en ? 'Input' : 'Entrada') : (en ? 'Input stack (newest on top)' : 'Pila de entrada (el más nuevo arriba)')} coins flash={cur?.kind === 'enq' ? 'new' : null} topLabel={cur?.kind === 'enq' ? `${en ? 'enqueue' : 'entra'} ${cur.v}` : ''} />
           {cur?.kind === 'move' && (
             <g>
               <path d={`M ${px(xIn - 6)} 40 L ${px(xOut + towerW + 8)} 40`} stroke={C_MOVE} strokeWidth={2.6} fill="none" />
@@ -201,7 +202,7 @@ export default function TwoStackQueue() {
           )}
         </svg>
         <div style={{ margin: '0.1rem 0 0 0.25rem' }}>
-          <Player stepper={stepper} label={(q) => (q === 0 ? 'Inicio' : `${q} de ${m}`)} />
+          <Player stepper={stepper} label={(q) => (q === 0 ? (en ? 'Start' : 'Inicio') : `${q} ${en ? 'of' : 'de'} ${m}`)} />
         </div>
       </div>
     </Widget>

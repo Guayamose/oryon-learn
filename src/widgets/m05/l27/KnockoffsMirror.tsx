@@ -37,7 +37,8 @@ function stats(d: KnockoffData, t: number) {
   return { sel, fd, mir, fdp: fd / Math.max(1, sel), power: (sel - fd) / K };
 }
 
-export default function KnockoffsMirror() {
+export default function KnockoffsMirror({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [amp, setAmp] = useState(0.22);
   const [rho, setRho] = useState(0.3);
@@ -138,6 +139,11 @@ export default function KnockoffsMirror() {
     return s + `L${sxB(wmaxS)},${syB(prev)}`;
   };
 
+  const messageEn = !Number.isFinite(T)
+    ? `No threshold achieves estimated FDP below q = ${f2(q, 2)}: the filter selects nothing. Knockoff+ needs at least ${Math.ceil(1 / q)} selections for (1 + 0)/#sel ≤ q.`
+    : tManual === null
+      ? `Knockoff+ threshold: T = ${f2(T, 3)}. It selects ${st.sel} features; the mirror contains ${st.mir}, giving estimated FDP (1 + ${st.mir})/${st.sel} = ${f2(est, 2)}. Actual FDP, invisible to the filter, is ${f2(st.fdp, 2)}.`
+      : `At t = ${f2(t, 3)} the mirror estimates FDP ${f2(est, 2)} and actual FDP is ${f2(st.fdp, 2)}. Lower t: more points enter both regions, and nulls enter equally.`;
   const message = !Number.isFinite(T)
     ? `Ningún umbral consigue un FDP estimado por debajo de q = ${f2(q, 2)}: el filtro no selecciona nada. Con knockoff+ hacen falta al menos ${Math.ceil(1 / q)} selecciones para que (1 + 0)/#sel ≤ q.`
     : tManual === null
@@ -146,44 +152,45 @@ export default function KnockoffsMirror() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cada punto es una variable: horizontal, la importancia de la original; vertical, la de su knockoff. Mueve el umbral $t$: la región verde es lo seleccionado ($W \ge t$) y la roja, su espejo ($W \le -t$). Oculta la verdad y pregúntate qué podrías estimar sin ella."
+      hint={en ? "Each point is a feature: horizontal is original importance and vertical its knockoff importance. Move threshold $t$: green is selected ($W \\ge t$), red its mirror ($W \\le -t$). Hide truth and consider what can be estimated without it." : "Cada punto es una variable: horizontal, la importancia de la original; vertical, la de su knockoff. Mueve el umbral $t$: la región verde es lo seleccionado ($W \\ge t$) y la roja, su espejo ($W \\le -t$). Oculta la verdad y pregúntate qué podrías estimar sin ella."}
       controls={
         <>
-          <Slider label="Umbral $t$" value={r5(Math.min(t, wmaxS))} min={0.0005} max={wmaxS} step={stepS} onChange={setTManual} format={(v) => f2(v, 3)} color={C_SELR} />
+          <Slider label={en ? "Threshold $t$" : "Umbral $t$"} value={r5(Math.min(t, wmaxS))} min={0.0005} max={wmaxS} step={stepS} onChange={setTManual} format={(v) => f2(v, 3)} color={C_SELR} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setTManual(null)}>
-              Umbral knockoff+
+              {en ? 'Knockoff+ threshold' : 'Umbral knockoff+'}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevos datos</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New data' : 'Nuevos datos'}</Button>
           </div>
-          <Slider label="Nivel objetivo $q$ del FDR" value={q} min={0.05} max={0.4} step={0.05} onChange={setQ} format={(v) => f2(v, 2)} />
-          <Slider label="Amplitud $A$ de las señales" value={amp} min={0.1} max={0.5} step={0.01} onChange={setAmp} format={(v) => f2(v, 2)} />
-          <Slider label="Correlación $\rho$ entre variables" value={rho} min={0} max={0.8} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
-          <Toggle label="Mostrar qué variables son señal" checked={truth} onChange={setTruth} color={C_SIG} />
+          <Slider label={en ? "Target FDR level $q$" : "Nivel objetivo $q$ del FDR"} value={q} min={0.05} max={0.4} step={0.05} onChange={setQ} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Signal amplitude $A$" : "Amplitud $A$ de las señales"} value={amp} min={0.1} max={0.5} step={0.01} onChange={setAmp} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Correlation $\\rho$ between features" : "Correlación $\\rho$ entre variables"} value={rho} min={0} max={0.8} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
+          <Toggle label={en ? "Show which features are signals" : "Mostrar qué variables son señal"} checked={truth} onChange={setTruth} color={C_SIG} />
           <div>
             <Button onClick={() => setBatch({ done: 0, fdp: [], pow: [], key })} disabled={!!batchOk && batch!.done < REPS}>
-              Estimar el FDR con {REPS} conjuntos de datos
+              {en ? `Estimate FDR with ${REPS} datasets` : `Estimar el FDR con ${REPS} conjuntos de datos`}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Seleccionadas | en el espejo" value={`${st.sel} | ${st.mir}`} />
-          <Readout label="FDP estimado $(1 + \#\{W_j \le -t\})/\#\{W_j \ge t\}$" value={f2(est, 3)} color={C_EST} emphasis />
-          <Readout label="FDP real | potencia" value={`${f2(st.fdp, 3)} | ${pctf(st.power, 0)}`} color={C_REAL} />
-          <Readout label="Umbral de knockoff+ $T$" value={Number.isFinite(T) ? f2(T, 4) : '∞ (nada)'} />
+          <Readout label={en ? "Selected | in mirror" : "Seleccionadas | en el espejo"} value={`${st.sel} | ${st.mir}`} />
+          <Readout label={en ? "Estimated FDP $(1 + \\#\\{W_j \\le -t\\})/\\#\\{W_j \\ge t\\}$" : "FDP estimado $(1 + \\#\\{W_j \\le -t\\})/\\#\\{W_j \\ge t\\}$"} value={f2(est, 3)} color={C_EST} emphasis />
+          <Readout label={en ? "Actual FDP | power" : "FDP real | potencia"} value={`${f2(st.fdp, 3)} | ${pctf(st.power, 0)}`} color={C_REAL} />
+          <Readout label={en ? "Knockoff+ threshold $T$" : "Umbral de knockoff+ $T$"} value={Number.isFinite(T) ? f2(T, 4) : (en ? '∞ (none)' : '∞ (nada)')} />
           {batchOk && (
             <Readout
-              label={`FDR | potencia media (${batch!.done} de ${REPS} conjuntos)`}
+              label={en ? `FDR | mean power (${batch!.done} of ${REPS} datasets)` : `FDR | potencia media (${batch!.done} de ${REPS} conjuntos)`}
               value={`${f2(mean(batch!.fdp), 3)} ± ${f2(2 * sdErr(batch!.fdp), 3)} | ${pctf(mean(batch!.pow), 0)}`}
               emphasis
             />
           )}
           <Callout tone={st.fdp > q + 0.1 && tManual !== null ? 'warn' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
@@ -191,10 +198,10 @@ export default function KnockoffsMirror() {
       <div style={twoCols(narrow, 1.05)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Importancia de cada variable frente a la de su knockoff" />
+            <RichText text={en ? "Each feature’s importance versus its knockoff" : "Importancia de cada variable frente a la de su knockoff"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wAu} height={hA} m={mA} sx={sx} sy={sy} xTicks={ticks} yTicks={ticks} xLabel="importancia de la original" ariaLabel="Diagrama de dispersión de la importancia de cada variable frente a la de su knockoff, con la diagonal espejo y las regiones de selección">
+            <Frame width={wAu} height={hA} m={mA} sx={sx} sy={sy} xTicks={ticks} yTicks={ticks} xLabel={en ? "original importance" : "importancia de la original"} ariaLabel={en ? "Scatter plot of original versus knockoff importance with mirror diagonal and selection regions" : "Diagrama de dispersión de la importancia de cada variable frente a la de su knockoff, con la diagonal espejo y las regiones de selección"}>
               <polygon points={selPoly} fill={C_SELR} fillOpacity={0.14} />
               <polygon points={mirPoly} fill={C_MIR} fillOpacity={0.12} />
               <line x1={sx(0)} y1={sy(0)} x2={sx(zmax)} y2={sy(zmax)} stroke="var(--ink-2)" strokeWidth={1.2} strokeDasharray="4 3" />
@@ -207,22 +214,22 @@ export default function KnockoffsMirror() {
             </Frame>
           </div>
           <div style={{ ...panelTitle, fontWeight: 400 }}>
-            <RichText text={`Eje horizontal: $\\abs{\\hat\\beta_j}$ de la original; vertical: $\\abs{\\hat\\beta_{\\tilde j}}$ del knockoff. ${zeros} variables tienen las dos importancias nulas y se apilan en el origen.`} />
+            <RichText text={en ? `Horizontal: original $\\abs{\\hat\\beta_j}$; vertical: knockoff $\\abs{\\hat\\beta_{\\tilde j}}$. ${zeros} features have zero importance for both and overlap at the origin.` : `Eje horizontal: $\\abs{\\hat\\beta_j}$ de la original; vertical: $\\abs{\\hat\\beta_{\\tilde j}}$ del knockoff. ${zeros} variables tienen las dos importancias nulas y se apilan en el origen.`} />
           </div>
           <Legend
             items={[
-              ...(truth ? [{ label: 'señal', color: C_SIG, kind: 'dot' as const }, { label: 'nula', color: C_NULL, kind: 'dot' as const }] : []),
-              { label: 'seleccionadas $W_j \\ge t$', color: C_SELR, kind: 'area' },
-              { label: 'espejo $W_j \\le -t$', color: C_MIR, kind: 'area' },
+              ...(truth ? [{ label: en ? 'signal' : 'señal', color: C_SIG, kind: 'dot' as const }, { label: en ? 'null' : 'nula', color: C_NULL, kind: 'dot' as const }] : []),
+              { label: en ? 'selected $W_j \\ge t$' : 'seleccionadas $W_j \\ge t$', color: C_SELR, kind: 'area' },
+              { label: en ? 'mirror $W_j \\le -t$' : 'espejo $W_j \\le -t$', color: C_MIR, kind: 'area' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Proporción de falsos descubrimientos según el umbral" />
+            <RichText text={en ? "False discovery proportion versus threshold" : "Proporción de falsos descubrimientos según el umbral"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, wmaxS, 4)} yTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: f2(v, 2) }))} xLabel="umbral t" ariaLabel="FDP estimado y real frente al umbral, con el nivel q y el umbral de knockoff+">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, wmaxS, 4)} yTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: f2(v, 2) }))} xLabel={en ? "threshold t" : "umbral t"} ariaLabel={en ? "Estimated and actual FDP versus threshold, with q and knockoff+ threshold" : "FDP estimado y real frente al umbral, con el nivel q y el umbral de knockoff+"}>
               <line x1={mB.l} x2={wB - mB.r} y1={syB(q)} y2={syB(q)} stroke="var(--ink)" strokeWidth={1.2} strokeDasharray="2 3" />
               <path d={step('est')} fill="none" stroke={C_EST} strokeWidth={2.4} />
               {truth && <path d={step('real')} fill="none" stroke={C_REAL} strokeWidth={2} strokeDasharray="5 3" />}
@@ -235,9 +242,9 @@ export default function KnockoffsMirror() {
           </div>
           <Legend
             items={[
-              { label: 'FDP estimado (knockoff+)', color: C_EST, kind: 'line' },
-              ...(truth ? [{ label: 'FDP real', color: C_REAL, kind: 'dash' as const }] : []),
-              { label: 'umbral actual $t$', color: C_SELR, kind: 'line' },
+              { label: en ? 'Estimated FDP (knockoff+)' : 'FDP estimado (knockoff+)', color: C_EST, kind: 'line' },
+              ...(truth ? [{ label: en ? 'Actual FDP' : 'FDP real', color: C_REAL, kind: 'dash' as const }] : []),
+              { label: en ? 'current threshold $t$' : 'umbral actual $t$', color: C_SELR, kind: 'line' },
             ]}
           />
         </div>

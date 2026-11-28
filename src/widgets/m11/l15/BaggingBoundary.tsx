@@ -93,7 +93,8 @@ function fitMode(mode: Mode, seed: number): Fit {
   return { cls, risk, ens, distinct };
 }
 
-export default function BaggingBoundary() {
+export default function BaggingBoundary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const tokens = useThemeTokens();
@@ -187,32 +188,32 @@ export default function BaggingBoundary() {
   const gain = meanTree - ensB;
   const msg =
     B === 1
-      ? 'Un solo árbol sin podar: memoriza el ruido y su frontera es una escalera llena de islas. Pulsa reproducir.'
+      ? (en ? 'One unpruned tree memorizes noise and its boundary is a staircase full of islands. Press play.' : 'Un solo árbol sin podar: memoriza el ruido y su frontera es una escalera llena de islas. Pulsa reproducir.')
       : B < 15
-        ? `Con ${B} árboles el voto ya corrige islas que cada árbol dibuja en sitios distintos: ${pct(ensB, 1)} frente a ${pct(meanTree, 1)} de media por árbol.`
-        : `El voto de ${B} árboles baja el error de ${pct(meanTree, 1)} (media por árbol) a ${pct(ensB, 1)}, y ya casi no cambia al añadir más. El suelo no es el error de Bayes (${pct(FLIP, 0)}): lo que los árboles tienen en común (su sesgo y la parte correlacionada de sus errores) no se promedia.`;
+        ? (en ? `With ${B} trees the vote already corrects islands drawn in different places: ${pct(ensB, 1)} versus ${pct(meanTree, 1)} average per tree.` : `Con ${B} árboles el voto ya corrige islas que cada árbol dibuja en sitios distintos: ${pct(ensB, 1)} frente a ${pct(meanTree, 1)} de media por árbol.`)
+        : (en ? `The vote of ${B} trees reduces error from ${pct(meanTree, 1)} (mean per tree) to ${pct(ensB, 1)} and barely changes with more trees. The floor is not Bayes error (${pct(FLIP, 0)}): shared bias and correlated errors cannot be averaged away.` : `El voto de ${B} árboles baja el error de ${pct(meanTree, 1)} (media por árbol) a ${pct(ensB, 1)}, y ya casi no cambia al añadir más. El suelo no es el error de Bayes (${pct(FLIP, 0)}): lo que los árboles tienen en común (su sesgo y la parte correlacionada de sus errores) no se promedia.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Reproduce para añadir árboles uno a uno; el último en color de acento. Compara los tres métodos y prueba con otros datos de entrenamiento."
+      hint={en ? "Play to add trees one by one; the latest is highlighted. Compare the three methods and try other training data." : "Reproduce para añadir árboles uno a uno; el último en color de acento. Compara los tres métodos y prueba con otros datos de entrenamiento."}
       controls={
         <>
-          <Segmented label="Método" value={mode} onChange={setMode} options={MODES} />
+          <Segmented label={en ? "Method" : "Método"} value={mode} onChange={setMode} options={MODES} />
           <div style={{ minWidth: 0, flex: '1 1 260px' }}>
             <Player stepper={stepper} label={(s) => `B = ${s + 1}`} />
           </div>
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros datos</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other data' : 'Otros datos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Árboles $B$" value={String(B)} />
-          <Readout label="Error verdadero del voto" value={pct(ensB, 1)} color={MODE_COLOR[mode]} emphasis />
-          <Readout label="Error verdadero medio de un árbol" value={pct(meanTree, 1)} color="var(--ink-2)" />
-          <Readout label="Ganancia del voto" value={`${(gain * 100).toFixed(1).replace('-', '−')} puntos`} />
-          <Readout label="Filas distintas en el último remuestreo" value={mode === 'et' ? `${N} de ${N} (sin bootstrap)` : `${distinctLast} de ${N} (${pct(distinctLast / N, 1)})`} />
+          <Readout label={en ? "Trees $B$" : "Árboles $B$"} value={String(B)} />
+          <Readout label={en ? "True error of the vote" : "Error verdadero del voto"} value={pct(ensB, 1)} color={MODE_COLOR[mode]} emphasis />
+          <Readout label={en ? "Mean true error of one tree" : "Error verdadero medio de un árbol"} value={pct(meanTree, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "Voting gain" : "Ganancia del voto"} value={`${(gain * 100).toFixed(1).replace('-', '−')} ${en ? 'points' : 'puntos'}`} />
+          <Readout label={en ? "Distinct rows in the last resample" : "Filas distintas en el último remuestreo"} value={mode === 'et' ? `${N} ${en ? 'of' : 'de'} ${N} (${en ? 'no bootstrap' : 'sin bootstrap'})` : `${distinctLast} ${en ? 'of' : 'de'} ${N} (${pct(distinctLast / N, 1)})`} />
           <Callout tone={B >= 15 ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -223,11 +224,11 @@ export default function BaggingBoundary() {
         <div style={{ display: 'grid', gridTemplateColumns: side ? `${P}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: 20, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={B === 1 ? 'Un solo árbol (fondo) y su frontera; discontinua: la frontera de Bayes' : `Voto de los ${B} primeros árboles (fondo), fronteras de cada árbol (tenues) y la del último (acento); discontinua: la frontera de Bayes`} />
+          <RichText text={B === 1 ? (en ? 'One tree (background) and its boundary; dashed: Bayes boundary' : 'Un solo árbol (fondo) y su frontera; discontinua: la frontera de Bayes') : (en ? `Vote of the first ${B} trees (background), each boundary (faint) and the latest (highlighted); dashed: Bayes boundary` : `Voto de los ${B} primeros árboles (fondo), fronteras de cada árbol (tenues) y la del último (acento); discontinua: la frontera de Bayes`)} />
         </div>
         <div style={{ position: 'relative', width: P, height: P, maxWidth: '100%' }}>
           <canvas ref={canvasRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: P, height: P, imageRendering: 'pixelated', borderRadius: 6 }} />
-          <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ position: 'absolute', inset: 0 }} role="img" aria-label="Fronteras de los árboles y del voto sobre el cuadrado unidad">
+          <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ position: 'absolute', inset: 0 }} role="img" aria-label={en ? "Tree and vote boundaries on the unit square" : "Fronteras de los árboles y del voto sobre el cuadrado unidad"}>
             <path d={bayesPath} fill="none" stroke="var(--ink)" strokeWidth={1.8} strokeDasharray="6 4" />
             {data.y &&
               Array.from(data.y).map((c, i) => (
@@ -240,16 +241,16 @@ export default function BaggingBoundary() {
         </div>
         <Legend
           items={[
-            { label: 'clase 0', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'clase 1', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'último árbol', color: 'var(--accent)', kind: 'line' },
-            { label: 'frontera de Bayes', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? "class 0" : "clase 0", color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? "class 1" : "clase 1", color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? "last tree" : "último árbol", color: 'var(--accent)', kind: 'line' },
+            { label: en ? "Bayes boundary" : "frontera de Bayes", color: 'var(--ink)', kind: 'dash' },
           ]}
         />
         </div>
         <div style={{ minWidth: 0 }}>
-        <div style={{ ...panelTitle, marginTop: side ? 0 : '0.6rem' }}>Error verdadero frente al número de árboles (eje logarítmico)</div>
-        <Frame width={CW} height={H2} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel="B (árboles)" ariaLabel="Error verdadero del voto frente al número de árboles para los tres métodos">
+        <div style={{ ...panelTitle, marginTop: side ? 0 : '0.6rem' }}>{en ? "True error versus number of trees (log axis)" : "Error verdadero frente al número de árboles (eje logarítmico)"}</div>
+        <Frame width={CW} height={H2} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "B (trees)" : "B (árboles)"} ariaLabel={en ? "True vote error versus number of trees for all three methods" : "Error verdadero del voto frente al número de árboles para los tres métodos"}>
           <line x1={mg.l} x2={CW - mg.r} y1={sy(FLIP)} y2={sy(FLIP)} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
           <line x1={mg.l} x2={CW - mg.r} y1={sy(meanAll(mode))} y2={sy(meanAll(mode))} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="6 4" />
           {(['bag', 'rf', 'et'] as Mode[])

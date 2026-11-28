@@ -34,7 +34,8 @@ function Graph({ data }: { data: Data }) {
   </g>;
 }
 
-export default function SupplyDemandScatter() {
+export default function SupplyDemandScatter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [varianceDemand, setVarianceDemand] = useState(1);
   const [varianceSupply, setVarianceSupply] = useState(2);
   const [seed, setSeed] = useState(270404);
@@ -44,28 +45,28 @@ export default function SupplyDemandScatter() {
   const ymin = Math.min(0, ...data.points.map(p => p.quantity), DEMAND_INTERCEPT + DEMAND_SLOPE * xmax, SUPPLY_INTERCEPT + SUPPLY_SLOPE * xmin) - .5;
   const ymax = Math.max(11, ...data.points.map(p => p.quantity), DEMAND_INTERCEPT + DEMAND_SLOPE * xmin, SUPPLY_INTERCEPT + SUPPLY_SLOPE * xmax) + .5;
   const text = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.55rem 0' };
-  return <Widget layout="bottom" hint="Cambia las varianzas de ambos shocks y compara las pendientes."
+  return <Widget layout="bottom" hint={english ? "Change the variances of both shocks and compare slopes." : "Cambia las varianzas de ambos shocks y compara las pendientes."}
     onReset={() => { setVarianceDemand(1); setVarianceSupply(2); setSeed(270404); }}
     controls={<>
-      <Slider label="Varianza del shock de demanda" value={varianceDemand} min={0} max={4} step={.1} onChange={setVarianceDemand} format={v => num(v, 1)} />
-      <Slider label="Varianza del shock de oferta" value={varianceSupply} min={0} max={4} step={.1} onChange={setVarianceSupply} format={v => num(v, 1)} />
-      <Button onClick={() => setSeed(s => s + 1)}>Nuevos shocks</Button>
+      <Slider label={english ? "Demand shock variance" : "Varianza del shock de demanda"} value={varianceDemand} min={0} max={4} step={.1} onChange={setVarianceDemand} format={v => num(v, 1)} />
+      <Slider label={english ? "Supply shock variance" : "Varianza del shock de oferta"} value={varianceSupply} min={0} max={4} step={.1} onChange={setVarianceSupply} format={v => num(v, 1)} />
+      <Button onClick={() => setSeed(s => s + 1)}>{english ? 'New shocks' : 'Nuevos shocks'}</Button>
     </>}
     readouts={<>
-      <Readout label="Pendiente OLS de la nube" value={data.slope === null ? 'No definida' : num(data.slope, 3)} emphasis />
-      <Readout label="Límite poblacional OLS" value={data.theory === null ? 'No definido' : num(data.theory, 3)} />
-      <Readout label="Pendiente de demanda" value={num(DEMAND_SLOPE, 2)} />
-      <Readout label="Pendiente de oferta" value={num(SUPPLY_SLOPE, 2)} />
-      <Readout label="Equilibrios" value={String(N)} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={english ? "OLS slope of scatter" : "Pendiente OLS de la nube"} value={data.slope === null ? (english ? 'Undefined' : 'No definida') : num(data.slope, 3)} emphasis />
+      <Readout label={english ? "OLS population limit" : "Límite poblacional OLS"} value={data.theory === null ? (english ? 'Undefined' : 'No definido') : num(data.theory, 3)} />
+      <Readout label={english ? "Demand slope" : "Pendiente de demanda"} value={num(DEMAND_SLOPE, 2)} />
+      <Readout label={english ? "Supply slope" : "Pendiente de oferta"} value={num(SUPPLY_SLOPE, 2)} />
+      <Readout label={english ? "Equilibria" : "Equilibrios"} value={String(N)} />
+      <Readout label={english ? "Seed" : "Semilla"} value={String(seed)} />
     </>}>
-    <p style={text}>Cada punto es un equilibrio calculado igualando oferta y demanda tras dos shocks independientes. Las curvas discontinuas muestran las funciones estructurales sin shocks; la recta continua ajusta la nube de equilibrios.</p>
-    <Plot x={[xmin, xmax]} y={[ymin, ymax]} equal={false} height={300} xLabel="Precio P" yLabel="Cantidad Q" margin={{ left: 52, bottom: 42, right: 14, top: 12 }} ariaLabel="Equilibrios de oferta y demanda simulados, curvas estructurales y regresión OLS de cantidad sobre precio">
+    <p style={text}>{english ? "Each point is an equilibrium calculated by equating supply and demand after two independent shocks. Dashed curves show structural functions without shocks; the solid line fits the equilibrium cloud." : <> Cada punto es un equilibrio calculado igualando oferta y demanda tras dos shocks independientes. Las curvas discontinuas muestran las funciones estructurales sin shocks; la recta continua ajusta la nube de equilibrios.</>}</p>
+    <Plot x={[xmin, xmax]} y={[ymin, ymax]} equal={false} height={300} xLabel={english ? "Price P" : "Precio P"} yLabel={english ? "Quantity Q" : "Cantidad Q"} margin={{ left: 52, bottom: 42, right: 14, top: 12 }} ariaLabel={english ? "Simulated supply and demand equilibria, structural curves and OLS regression of quantity on price" : "Equilibrios de oferta y demanda simulados, curvas estructurales y regresión OLS de cantidad sobre precio"}>
       <Graph data={data} />
     </Plot>
-    <Legend items={[{ label: 'Equilibrios', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Demanda sin shock', color: 'var(--viz-2)' }, { label: 'Oferta sin shock', color: 'var(--viz-3)' }, { label: 'OLS en equilibrios', color: 'var(--viz-5)' }]} />
-    <p style={text}>Modelo sintético lineal: Qᵈ = 10 − P + uᵈ y Qˢ = 2 + 0,7P + uˢ, con shocks normales centrados e independientes. Cada punto satisface Qᵈ = Qˢ. El modelo es una aproximación sin restricciones de positividad, por lo que con shocks grandes puede producir precios o cantidades negativas.</p>
-    <p style={text}>Si solo varía la oferta, los puntos recorren la demanda; si solo varía la demanda, recorren la oferta. Cuando varían ambas, la pendiente poblacional de Q sobre P es [0,7 Var(uᵈ) − Var(uˢ)] / [Var(uᵈ) + Var(uˢ)]. La pendiente muestral oscila alrededor de ese límite y puede coincidir por azar con una curva. Si ambas varianzas son cero, todos los puntos coinciden y no existe pendiente OLS.</p>
-    <p style={text}>La variación es simulada con una semilla fija, no procede de un mercado observado. Las varianzas cambian la dispersión de los mismos shocks normalizados hasta que pulses «Nuevos shocks».</p>
+    <Legend items={[{ label: english ? 'Equilibria' : 'Equilibrios', color: 'var(--viz-1)', kind: 'dot' }, { label: english ? 'Demand without shock' : 'Demanda sin shock', color: 'var(--viz-2)' }, { label: english ? 'Supply without shock' : 'Oferta sin shock', color: 'var(--viz-3)' }, { label: english ? 'OLS on equilibria' : 'OLS en equilibrios', color: 'var(--viz-5)' }]} />
+    <p style={text}>{english ? "Synthetic linear model: Qᵈ = 10 − P + uᵈ and Qˢ = 2 + 0.7P + uˢ, with centered independent normal shocks. Every point satisfies Qᵈ = Qˢ. This approximation has no positivity constraints, so large shocks may produce negative prices or quantities." : <> Modelo sintético lineal: Qᵈ = 10 − P + uᵈ y Qˢ = 2 + 0,7P + uˢ, con shocks normales centrados e independientes. Cada punto satisface Qᵈ = Qˢ. El modelo es una aproximación sin restricciones de positividad, por lo que con shocks grandes puede producir precios o cantidades negativas.</>}</p>
+    <p style={text}>{english ? "If only supply varies, points trace demand; if only demand varies, they trace supply. When both vary, the population slope of Q on P is [0.7 Var(uᵈ) − Var(uˢ)] / [Var(uᵈ) + Var(uˢ)]. The sample slope fluctuates around that limit and can coincide with a curve by chance. If both variances are zero, all points coincide and the OLS slope is undefined." : <> Si solo varía la oferta, los puntos recorren la demanda; si solo varía la demanda, recorren la oferta. Cuando varían ambas, la pendiente poblacional de Q sobre P es [0,7 Var(uᵈ) − Var(uˢ)] / [Var(uᵈ) + Var(uˢ)]. La pendiente muestral oscila alrededor de ese límite y puede coincidir por azar con una curva. Si ambas varianzas son cero, todos los puntos coinciden y no existe pendiente OLS.</>}</p>
+    <p style={text}>{english ? "Variation is simulated with a fixed seed, not from an observed market. The variances change the spread of the same normalized shocks until you select “New shocks”." : <> La variación es simulada con una semilla fija, no procede de un mercado observado. Las varianzas cambian la dispersión de los mismos shocks normalizados hasta que pulses «Nuevos shocks».</>}</p>
   </Widget>;
 }

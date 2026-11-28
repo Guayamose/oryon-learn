@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Select, Toggle, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linePath, logTicks, mpDensity, mpQuantile, twEdge, sig, fix, type Tick } from './lib';
@@ -60,7 +62,8 @@ function analyze(eig: number[], N: number, M: number): Analysis {
   return { N, M, g, s2, edge, thr, out, hill: 1 + k / s, k, outMass: mass / tot };
 }
 
-export default function WeightSpectraLab() {
+export default function WeightSpectraLab({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [net, setNet] = useState<Net>('rich');
   const [layer, setLayer] = useState<'0' | '1'>('0');
@@ -148,24 +151,24 @@ export default function WeightSpectraLab() {
   };
 
   const note = (() => {
-    if (!isGpt && EPOCHS[ei] === 0) return { tone: 'info' as const, text: 'En la inicialización las entradas son gaussianas independientes: el espectro es Marchenko-Pastur y no hay nada fuera del umbral.' };
-    if (isGpt) return { tone: 'good' as const, text: `Unos ${A.out} de ${M} autovalores superan el umbral y el gráfico de la derecha es casi una recta: una cola pesada de verdad. Barajar las mismas entradas la destruye: la estructura está en las correlaciones, no en la ley de cada peso.` };
-    if (net === 'random' && A.out > 15) return { tone: 'warn' as const, text: `Memorizar etiquetas barajadas saca ${A.out} autovalores del bulk: ya no es una perturbación de rango bajo. Y la red no generaliza (test ${fix(100 * ck!.test, 0)} %).` };
+    if (!isGpt && EPOCHS[ei] === 0) return { tone: 'info' as const, text: (en ? "At initialization entries are independent Gaussians: the spectrum is Marchenko–Pastur and nothing lies beyond the threshold." : 'En la inicialización las entradas son gaussianas independientes: el espectro es Marchenko-Pastur y no hay nada fuera del umbral.') };
+    if (isGpt) return { tone: 'good' as const, text: en ? `About ${A.out} of ${M} eigenvalues exceed the threshold and the right plot is nearly straight: a real heavy tail. Shuffling the same entries destroys it: structure lies in correlations, not each weight’s distribution.` : `Unos ${A.out} de ${M} autovalores superan el umbral y el gráfico de la derecha es casi una recta: una cola pesada de verdad. Barajar las mismas entradas la destruye: la estructura está en las correlaciones, no en la ley de cada peso.` };
+    if (net === 'random' && A.out > 15) return { tone: 'warn' as const, text: en ? `Memorizing shuffled labels takes ${A.out} eigenvalues out of the bulk: this is no longer a low-rank perturbation. The network does not generalize (test ${fix(100 * ck!.test, 0)}%).` : `Memorizar etiquetas barajadas saca ${A.out} autovalores del bulk: ya no es una perturbación de rango bajo. Y la red no generaliza (test ${fix(100 * ck!.test, 0)} %).` };
     if (A.out > 0 && A.out <= 15)
-      return { tone: 'info' as const, text: `${A.out} autovalores aislados con 10 clases: bulk más espigas, una perturbación de rango bajo. El $\\alpha$ de Hill (${fix(A.hill, 2)}) no mide aquí ninguna cola: mezcla esas espigas con el borde del bulk, y no hay ley de potencias que ajustar.` };
+      return { tone: 'info' as const, text: en ? `${A.out} isolated eigenvalues with 10 classes: bulk plus spikes, a low-rank perturbation. Hill’s $\\alpha$ (${fix(A.hill, 2)}) measures no tail here: it mixes spikes with the bulk edge, with no power law to fit.` : `${A.out} autovalores aislados con 10 clases: bulk más espigas, una perturbación de rango bajo. El $\\alpha$ de Hill (${fix(A.hill, 2)}) no mide aquí ninguna cola: mezcla esas espigas con el borde del bulk, y no hay ley de potencias que ajustar.` };
     return null;
   })();
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Compara la red entrenada con su modelo nulo (las mismas entradas, barajadas) y recorre las épocas. Después mira GPT-2: ¿bulk más unas pocas espigas o una cola entera?"
+      hint={en ? "Compare the trained network with its null model (the same entries shuffled) and explore epochs. Then examine GPT-2: bulk plus a few spikes or an entire tail?" : "Compara la red entrenada con su modelo nulo (las mismas entradas, barajadas) y recorre las épocas. Después mira GPT-2: ¿bulk más unas pocas espigas o una cola entera?"}
       controls={
         <>
-          <Select label="Red" value={net} options={(Object.keys(NET_LABEL) as Net[]).map((k) => ({ value: k, label: NET_LABEL[k] }))} onChange={setNet} />
+          <Select label={en ? "Network" : "Red"} value={net} options={(Object.keys(NET_LABEL) as Net[]).map((k) => ({ value: k, label: en ? ({ lazy: "Perceptron · He init.", rich: "Perceptron · 0.3 He init.", random: "Perceptron · shuffled labels", gpt2: "GPT-2 small" } as Record<Net, string>)[k] : NET_LABEL[k] }))} onChange={setNet} />
           {isGpt ? (
-            <Segmented label="Matriz" value={gpt} options={GPT_LABELS.map((l, i) => ({ value: String(i) as '0' | '1' | '2' | '3', label: l }))} onChange={setGpt} />
+            <Segmented label={en ? "Matrix" : "Matriz"} value={gpt} options={GPT_LABELS.map((l, i) => ({ value: String(i) as '0' | '1' | '2' | '3', label: l }))} onChange={setGpt} />
           ) : (
             <>
               <Segmented
@@ -177,20 +180,20 @@ export default function WeightSpectraLab() {
                 ]}
                 onChange={setLayer}
               />
-              <Slider label="Época" value={ei} min={0} max={EPOCHS.length - 1} step={1} onChange={setEi} format={() => String(EPOCHS[ei])} />
+              <Slider label={en ? "Epoch" : "Época"} value={ei} min={0} max={EPOCHS.length - 1} step={1} onChange={setEi} format={() => String(EPOCHS[ei])} />
             </>
           )}
-          <Toggle label="Superponer el modelo nulo (entradas barajadas)" checked={showNull} onChange={setShowNull} />
+          <Toggle label={en ? "Overlay the null model (shuffled entries)" : "Superponer el modelo nulo (entradas barajadas)"} checked={showNull} onChange={setShowNull} />
         </>
       }
       readouts={
         <>
-          {ck && <Readout label="Acierto en entrenamiento / test" value={`${fix(100 * ck.train, 1)} % / ${fix(100 * ck.test, 1)} %`} />}
-          <Readout label="Forma N×M y $\gamma = M/N$" value={`${N}×${M}, ${fix(A.g, 3)}`} />
-          <Readout label="$\lambda_{\max}$ / borde MP ajustado" value={`${sig(spec.eig[0] / A.edge, 3)}  (nulo: ${sig(spec.shuf[0] / B.edge, 3)})`} emphasis color="var(--viz-1)" />
-          <Readout label="Autovalores sobre el umbral TW 99 %" value={`${A.out}  (nulo: ${B.out})`} emphasis color="var(--viz-1)" />
-          <Readout label="Fracción de $\norm{\mat{W}}_F^2$ fuera del bulk" value={`${fix(100 * A.outMass, 1)} %`} />
-          <Readout label={`$\\alpha$ de Hill (${A.k} mayores)`} value={`${fix(A.hill, 2)}  (nulo: ${fix(B.hill, 2)})`} />
+          {ck && <Readout label={en ? "Training / test accuracy" : "Acierto en entrenamiento / test"} value={`${fix(100 * ck.train, 1)} % / ${fix(100 * ck.test, 1)} %`} />}
+          <Readout label={en ? "Shape N×M and $\\gamma = M/N$" : "Forma N×M y $\\gamma = M/N$"} value={`${N}×${M}, ${fix(A.g, 3)}`} />
+          <Readout label={en ? "$\\lambda_{\\max}$ / fitted MP edge" : "$\\lambda_{\\max}$ / borde MP ajustado"} value={`${sig(spec.eig[0] / A.edge, 3)}  (${en ? "null" : "nulo"}: ${sig(spec.shuf[0] / B.edge, 3)})`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Eigenvalues above 99% TW threshold" : "Autovalores sobre el umbral TW 99 %"} value={`${A.out}  (${en ? "null" : "nulo"}: ${B.out})`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Fraction of $\\norm{\\mat{W}}_F^2$ outside the bulk" : "Fracción de $\\norm{\\mat{W}}_F^2$ fuera del bulk"} value={`${fix(100 * A.outMass, 1)} %`} />
+          <Readout label={`Hill $\\alpha$ (${A.k} ${en ? "largest" : "mayores"})`} value={`${fix(A.hill, 2)}  (${en ? "null" : "nulo"}: ${fix(B.hill, 2)})`} />
           {note && (
             <Callout tone={note.tone}>
               <RichText text={note.text} />
@@ -198,7 +201,7 @@ export default function WeightSpectraLab() {
           )}
           {showNull && B.out > 0 && (
             <Callout tone="info">
-              <RichText text="El nulo también tiene un autovalor aislado: barajar conserva la ley de cada peso, incluida su media, y una media no nula es una perturbación de rango uno $\mu\,\vb{1}\vb{1}\T$. Es una espiga BBP, no estructura aprendida." />
+              <RichText text={en ? "The null also has an isolated eigenvalue: shuffling preserves each weight's distribution, including its mean, and a nonzero mean is a rank-one perturbation $\\mu\\,\\vb{1}\\vb{1}\\T$. It is a BBP spike, not learned structure." : "El nulo también tiene un autovalor aislado: barajar conserva la ley de cada peso, incluida su media, y una media no nula es una perturbación de rango uno $\\mu\\,\\vb{1}\\vb{1}\\T$. Es una espiga BBP, no estructura aprendida."} />
             </Callout>
           )}
         </>
@@ -207,10 +210,10 @@ export default function WeightSpectraLab() {
       <div style={twoCols(narrow, 1.25)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Densidad espectral de $\\mat{W}\\T\\mat{W}/N$ (${isGpt ? `GPT-2, ${GPT_LABELS[Number(gpt)]}` : `época ${EPOCHS[ei]}`})`} />
+            <RichText text={`${en ? "Spectral density of" : "Densidad espectral de"} $\\mat{W}\\T\\mat{W}/N$ (${isGpt ? `GPT-2, ${GPT_LABELS[Number(gpt)]}` : `${en ? "epoch" : "época"} ${EPOCHS[ei]}`})`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={logTicks(lo, hi)} yTicks={yTicksA} xLabel="autovalor / σ² de las entradas (escala log)" ariaLabel="Densidad espectral empírica de la matriz de pesos con el ajuste de Marchenko-Pastur">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={logTicks(lo, hi)} yTicks={yTicksA} xLabel={en ? "eigenvalue / entry σ² (log scale)" : "autovalor / σ² de las entradas (escala log)"} ariaLabel={en ? "Empirical spectral density of the weight matrix with Marchenko–Pastur fit" : "Densidad espectral empírica de la matriz de pesos con el ajuste de Marchenko-Pastur"}>
               {hTrain.map((dv, k) => {
                 const x0 = sxA(lo + k * bw);
                 const x1 = sxA(lo + (k + 1) * bw);
@@ -232,28 +235,26 @@ export default function WeightSpectraLab() {
                 .map((x, i) => (
                   <line key={i} x1={sxA(Math.log10(x))} x2={sxA(Math.log10(x))} y1={mA.t} y2={mA.t + 12} stroke="var(--viz-7)" strokeWidth={2} />
                 ))}
-              <SvgText x={sxA(Math.log10(A.thr)) + 4} y={syA(0.62 * yMax)} color="var(--ink-3)" size={10.5}>
-                umbral TW
-              </SvgText>
+              <SvgText x={sxA(Math.log10(A.thr)) + 4} y={syA(0.62 * yMax)} color="var(--ink-3)" size={10.5}>{en ? "TW threshold" : "\n                umbral TW\n              "}</SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'red entrenada', color: 'var(--viz-1)', kind: 'area' },
-                ...(showNull ? [{ label: 'nulo: entradas barajadas', color: 'var(--viz-2)', kind: 'line' as const }] : []),
-                { label: 'Marchenko-Pastur ajustado', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'autovalores sobre el umbral', color: 'var(--viz-7)', kind: 'line' },
+                { label: (en ? "trained network" : 'red entrenada'), color: 'var(--viz-1)', kind: 'area' },
+                ...(showNull ? [{ label: (en ? "null: shuffled entries" : 'nulo: entradas barajadas'), color: 'var(--viz-2)', kind: 'line' as const }] : []),
+                { label: (en ? "fitted Marchenko–Pastur" : 'Marchenko-Pastur ajustado'), color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "eigenvalues above threshold" : 'autovalores sobre el umbral'), color: 'var(--viz-7)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Los ${R} mayores autovalores frente a su rango (doble log)`} />
+            <RichText text={`${en ? "The" : "Los"} ${R} ${en ? "largest eigenvalues versus rank (log-log)" : "mayores autovalores frente a su rango (doble log)"}`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(0, Math.log10(R))} yTicks={logTicks(yLoB, yHiB)} xLabel="rango (1 = el mayor)" ariaLabel="Autovalores ordenados frente a su rango en doble escala logarítmica">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(0, Math.log10(R))} yTicks={logTicks(yLoB, yHiB)} xLabel={en ? "rank (1 = largest)" : "rango (1 = el mayor)"} ariaLabel={en ? "Ordered eigenvalues versus rank on log-log axes" : "Autovalores ordenados frente a su rango en doble escala logarítmica"}>
               {showNull && <path d={linePath(ranks, ln, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={2} />}
               <path d={linePath(ranks, lt, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={1.2} opacity={0.6} />
               {ranks.map((u, i) => (i < 60 || i % 3 === 0 ? <circle key={i} cx={sxB(u)} cy={syB(lt[i])} r={2.3} fill="var(--viz-1)" /> : null))}
@@ -264,10 +265,10 @@ export default function WeightSpectraLab() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'red entrenada', color: 'var(--viz-1)', kind: 'dot' },
-                ...(showNull ? [{ label: 'nulo barajado', color: 'var(--viz-2)', kind: 'line' as const }] : []),
-                { label: `ajuste de Hill, α = ${fix(A.hill, 2)}`, color: 'var(--viz-5)', kind: 'dash' },
-                { label: 'umbral TW', color: 'var(--ink-3)', kind: 'dash' },
+                { label: (en ? "trained network" : 'red entrenada'), color: 'var(--viz-1)', kind: 'dot' },
+                ...(showNull ? [{ label: (en ? "shuffled null" : 'nulo barajado'), color: 'var(--viz-2)', kind: 'line' as const }] : []),
+                { label: `${en ? "Hill fit" : "ajuste de Hill"}, α = ${fix(A.hill, 2)}`, color: 'var(--viz-5)', kind: 'dash' },
+                { label: (en ? "TW threshold" : 'umbral TW'), color: 'var(--ink-3)', kind: 'dash' },
               ]}
             />
           </div>

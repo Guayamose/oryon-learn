@@ -14,7 +14,9 @@ const MAXN = 12;
 const MIN_LEN = 1;
 type Mode = 'select' | 'partition';
 
-export default function RuleTournament() {
+export default function RuleTournament({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const ruleName = (id: Rule) => en ? ({ start: 'Earliest start', short: 'Shortest', conflicts: 'Fewest conflicts', finish: 'Earliest finish' } as Record<Rule, string>)[id] : RULES.find((r) => r.id === id)!.label;
   const [iv, setIv] = useState<Iv[]>(IV_PRESETS.start.iv);
   const [preset, setPreset] = useState<string>('start');
   const [rule, setRule] = useState<Rule>('start');
@@ -138,19 +140,19 @@ export default function RuleTournament() {
     const trials = rule === 'conflicts' ? 30000 : 40000;
     const { found, tried } = searchCounterexample(rule, seed, trials);
     setSeed((x) => x + 1);
-    const name = RULES.find((r) => r.id === rule)!.label.toLowerCase();
+    const name = ruleName(rule).toLowerCase();
     if (found) {
       setIv(found);
       setPreset('custom');
       setSel(null);
       stepper.setPlaying(false);
       stepper.setStep(999);
-      setMsg(`Contraejemplo para «${name}» tras ${tried} instancias aleatorias: ${found.length} intervalos.`);
+      setMsg((en ? `Counterexample for «${name}» after ${tried} random instances: ${found.length} intervals.` : `Contraejemplo para «${name}» tras ${tried} instancias aleatorias: ${found.length} intervalos.`));
     } else {
       setMsg(
         rule === 'conflicts'
-          ? `Ningún contraejemplo para «${name}» en ${tried} instancias aleatorias, y aun así la regla es incorrecta (carga su instancia de contraejemplo): falla tan rara vez que una búsqueda al azar puede no dar con ello. Pulsa otra vez.`
-          : `Ningún contraejemplo para «${name}» en ${tried} instancias aleatorias de hasta 7 intervalos. Eso no demuestra nada, pero es lo que cabe esperar de una regla correcta: la prueba está en el texto.`,
+          ? (en ? `No counterexample for «${name}» in ${tried} random instances, yet the rule is incorrect (load its counterexample): it fails so rarely that random search can miss it. Press again.` : `Ningún contraejemplo para «${name}» en ${tried} instancias aleatorias, y aun así la regla es incorrecta (carga su instancia de contraejemplo): falla tan rara vez que una búsqueda al azar puede no dar con ello. Pulsa otra vez.`)
+          : (en ? `No counterexample for «${name}» in ${tried} random instances of up to 7 intervals. This proves nothing, but is expected of a correct rule: the proof is in the text.` : `Ningún contraejemplo para «${name}» en ${tried} instancias aleatorias de hasta 7 intervalos. Eso no demuestra nada, pero es lo que cabe esperar de una regla correcta: la prueba está en el texto.`),
       );
     }
   };
@@ -182,7 +184,7 @@ export default function RuleTournament() {
   });
   const optSet = new Set(opt);
   const finished = k === picks.length;
-  const ruleLabel = RULES.find((r) => r.id === rule)!.label;
+  const ruleLabel = ruleName(rule);
   const gap = opt.length - picks.length;
 
   const rowColor = (i: number) => (mode === 'partition' ? VIZ((part.room[i] % 8) + 1) : VIZ(1));
@@ -193,41 +195,42 @@ export default function RuleTournament() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra un intervalo para moverlo y sus extremos para estirarlo (con teclado: flechas, y Mayús + flecha para el final). Elige una regla y compara con el óptimo; prueba el botón de contraejemplo."
+      hint={en ? "Drag an interval to move it and its ends to resize it (keyboard: arrows, and Shift + arrow for the end). Choose a rule and compare with the optimum; try the counterexample button." : "Arrastra un intervalo para moverlo y sus extremos para estirarlo (con teclado: flechas, y Mayús + flecha para el final). Elige una regla y compara con el óptimo; prueba el botón de contraejemplo."}
       controls={
         <>
           <Segmented<Mode>
-            label="Problema"
+            label={en ? "Problem" : "Problema"}
             value={mode}
             onChange={(m) => {
               setMode(m);
               setMsg(null);
             }}
             options={[
-              { value: 'select', label: 'Elegir el máximo' },
-              { value: 'partition', label: 'Repartir en aulas' },
+              { value: 'select', label: en ? 'Select the maximum' : 'Elegir el máximo' },
+              { value: 'partition', label: en ? 'Assign rooms' : 'Repartir en aulas' },
             ]}
           />
           <Select
-            label="Instancia"
+            label={en ? "Instance" : "Instancia"}
             value={preset}
             onChange={choosePreset}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom', label: 'Personalizada' }] : []),
-              ...Object.entries(IV_PRESETS).map(([key, p]) => ({ value: key, label: p.label })),
+              ...(preset === 'custom' ? [{ value: 'custom', label: en ? 'Custom' : 'Personalizada' }] : []),
+              ...Object.entries(IV_PRESETS).map(([key, p]) => ({ value: key, label: en ? ({ start: 'Earliest start fails', short: 'Shortest fails', conflicts: 'Fewest conflicts fails', fin: 'Dense instance', rooms: 'For assigning rooms' } as Record<string, string>)[key] : p.label })),
             ]}
           />
           <Button onClick={add} disabled={iv.length >= MAXN}>
-            Añadir intervalo
+            {en ? 'Add interval' : 'Añadir intervalo'}
           </Button>
-          <Button onClick={() => removeSel()} disabled={sel === null || iv.length <= 1} title="Quita el intervalo elegido (clic en su fila)">
-            Quitar el elegido
+          <Button onClick={() => removeSel()} disabled={sel === null || iv.length <= 1} title={en ? "Remove the selected interval (click its row)" : "Quita el intervalo elegido (clic en su fila)"}>
+            {en ? 'Remove selected' : 'Quitar el elegido'}
           </Button>
-          <Button onClick={randomInstance}>Instancia aleatoria</Button>
+          <Button onClick={randomInstance}>{en ? 'Random instance' : 'Instancia aleatoria'}</Button>
           {mode === 'select' && (
-            <Button variant="primary" onClick={search} title="Busca al azar una instancia pequeña donde la regla elegida no alcance el óptimo">
-              {`Buscar contraejemplo a «${ruleLabel}»`}
+            <Button variant="primary" onClick={search} title={en ? "Randomly search for a small instance where the chosen rule misses the optimum" : "Busca al azar una instancia pequeña donde la regla elegida no alcance el óptimo"}>
+              {en ? `Find counterexample to “${ruleLabel}”` : `Buscar contraejemplo a «${ruleLabel}»`}
             </Button>
           )}
         </>
@@ -235,17 +238,17 @@ export default function RuleTournament() {
       readouts={
         mode === 'select' ? (
           <>
-            <Readout label="Intervalos $n$" value={String(iv.length)} />
-            <Readout label={`Regla «${ruleLabel}»`} value={`${picks.length}`} color={VIZ(1)} emphasis />
-            <Readout label="Óptimo (fuerza bruta)" value={`${opt.length}`} color={VIZ(3)} />
-            <Readout label="Veredicto" value={gap === 0 ? 'alcanza el óptimo' : `pierde ${gap}`} color={gap === 0 ? undefined : VIZ(8)} />
+            <Readout label={en ? "Intervals $n$" : "Intervalos $n$"} value={String(iv.length)} />
+            <Readout label={en ? `Rule “${ruleLabel}”` : `Regla «${ruleLabel}»`} value={`${picks.length}`} color={VIZ(1)} emphasis />
+            <Readout label={en ? "Optimum (brute force)" : "Óptimo (fuerza bruta)"} value={`${opt.length}`} color={VIZ(3)} />
+            <Readout label={en ? "Verdict" : "Veredicto"} value={gap === 0 ? (en ? 'reaches optimum' : 'alcanza el óptimo') : (en ? `loses ${gap}` : `pierde ${gap}`)} color={gap === 0 ? undefined : VIZ(8)} />
           </>
         ) : (
           <>
-            <Readout label="Intervalos $n$" value={String(iv.length)} />
-            <Readout label="Aulas del voraz" value={String(part.rooms)} color={VIZ(1)} emphasis />
-            <Readout label="Profundidad $d$" value={String(dep.depth)} color={VIZ(8)} />
-            <Readout label="Aulas $-$ profundidad" value={String(part.rooms - dep.depth)} />
+            <Readout label={en ? "Intervals $n$" : "Intervalos $n$"} value={String(iv.length)} />
+            <Readout label={en ? "Greedy rooms" : "Aulas del voraz"} value={String(part.rooms)} color={VIZ(1)} emphasis />
+            <Readout label={en ? "Depth $d$" : "Profundidad $d$"} value={String(dep.depth)} color={VIZ(8)} />
+            <Readout label={en ? "Rooms $-$ depth" : "Aulas $-$ profundidad"} value={String(part.rooms - dep.depth)} />
           </>
         )
       }
@@ -256,7 +259,7 @@ export default function RuleTournament() {
           width={w}
           height={Hsvg}
           role="group"
-          aria-label="Intervalos sobre una línea temporal, con el resultado de la regla voraz y del óptimo"
+          aria-label={en ? "Intervals on a timeline with the greedy rule and optimum results" : "Intervalos sobre una línea temporal, con el resultado de la regla voraz y del óptimo"}
           style={{ display: 'block', maxWidth: '100%', userSelect: 'none' }}
           onPointerMove={onMove}
           onPointerUp={onUp}
@@ -297,7 +300,7 @@ export default function RuleTournament() {
                 <g
                   tabIndex={0}
                   role="button"
-                  aria-label={`Intervalo ${LETTERS[i]} de ${a.s} a ${a.f}`}
+                  aria-label={en ? `Interval ${LETTERS[i]} from ${a.s} to ${a.f}` : `Intervalo ${LETTERS[i]} de ${a.s} a ${a.f}`}
                   onKeyDown={(e) => onKey(e, i)}
                   onFocus={() => setSel(i)}
                   style={{ cursor: 'grab', outline: 'none' }}
@@ -330,7 +333,7 @@ export default function RuleTournament() {
                   )}
                   {mode === 'partition' && bw > 14 && (
                     <text x={X(a.s) + bw / 2} y={y + rowH / 2} textAnchor="middle" dominantBaseline="central" pointerEvents="none" style={{ font: '700 10.5px var(--font-sans)', fill: 'var(--ink)' }}>
-                      {part.opener[part.room[i]] === i ? `aula ${part.room[i] + 1}` : part.room[i] + 1}
+                      {part.opener[part.room[i]] === i ? `${en ? 'room' : 'aula'} ${part.room[i] + 1}` : part.room[i] + 1}
                     </text>
                   )}
                 </g>
@@ -342,8 +345,8 @@ export default function RuleTournament() {
           {mode === 'select' ? (
             <>
               {[
-                { name: 'Regla', set: shown, color: VIZ(1) },
-                { name: 'Óptimo', set: opt, color: VIZ(3) },
+                { name: en ? 'Rule' : 'Regla', set: shown, color: VIZ(1) },
+                { name: en ? 'Optimum' : 'Óptimo', set: opt, color: VIZ(3) },
               ].map((lane, li) => {
                 const y = extraTop + li * 38;
                 return (
@@ -367,7 +370,7 @@ export default function RuleTournament() {
           ) : (
             <g>
               <text x={labelW + 2} y={extraTop - 1} style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
-                {`Intervalos abiertos en cada instante (máximo: ${dep.depth})`}
+                {en ? `Intervals active at each time (maximum: ${dep.depth})` : `Intervalos abiertos en cada instante (máximo: ${dep.depth})`}
               </text>
               {profile.map((c, t) => {
                 const h = (c / maxProfile) * profileH;
@@ -386,7 +389,7 @@ export default function RuleTournament() {
         </svg>
 
         {mode === 'select' && (
-          <div role="radiogroup" aria-label="Regla voraz" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: '0.4rem', marginTop: '0.4rem' }}>
+          <div role="radiogroup" aria-label={en ? "Greedy rule" : "Regla voraz"} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: '0.4rem', marginTop: '0.4rem' }}>
             {tourney.map((r) => {
               const ok = r.picks.length === opt.length;
               const on = r.id === rule;
@@ -414,9 +417,9 @@ export default function RuleTournament() {
                     font: '0.8rem/1.25 var(--font-sans)',
                   }}
                 >
-                  <span style={{ display: 'block', fontWeight: 600 }}>{r.label}</span>
+                  <span style={{ display: 'block', fontWeight: 600 }}>{ruleName(r.id)}</span>
                   <span style={{ color: ok ? 'var(--ink-2)' : VIZ(8), fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                    {ok ? '✓' : '✗'} {r.picks.length} de {opt.length}
+                    {ok ? '✓' : '✗'} {r.picks.length} {en ? 'of' : 'de'} {opt.length}
                   </span>
                 </button>
               );
@@ -425,20 +428,20 @@ export default function RuleTournament() {
         )}
         {mode === 'select' && (
           <div style={{ marginTop: '0.5rem' }}>
-            <Player stepper={stepper} label={(s) => `${Math.min(s, picks.length)} ${Math.min(s, picks.length) === 1 ? 'elegido' : 'elegidos'}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => en ? `${Math.min(s, picks.length)} selected` : `${Math.min(s, picks.length)} ${Math.min(s, picks.length) === 1 ? 'elegido' : 'elegidos'}`} />
           </div>
         )}
         <Legend
           items={
             mode === 'select'
               ? [
-                  { label: 'elegido por la regla (número = orden)', color: VIZ(1), kind: 'area' },
-                  { label: 'descartado por conflicto', color: 'var(--ink-3)', kind: 'dash' },
-                  { label: 'pertenece a un óptimo', color: VIZ(3), kind: 'dot' },
+                  { label: en ? 'chosen by rule (number = order)' : 'elegido por la regla (número = orden)', color: VIZ(1), kind: 'area' },
+                  { label: en ? 'discarded due to conflict' : 'descartado por conflicto', color: 'var(--ink-3)', kind: 'dash' },
+                  { label: en ? 'belongs to an optimum' : 'pertenece a un óptimo', color: VIZ(3), kind: 'dot' },
                 ]
               : [
-                  { label: 'aula asignada', color: VIZ(1), kind: 'area' },
-                  { label: 'instantes de profundidad máxima', color: VIZ(8), kind: 'area' },
+                  { label: en ? 'assigned room' : 'aula asignada', color: VIZ(1), kind: 'area' },
+                  { label: en ? 'times of maximum depth' : 'instantes de profundidad máxima', color: VIZ(8), kind: 'area' },
                 ]
           }
         />
@@ -448,15 +451,15 @@ export default function RuleTournament() {
               msg ??
               (mode === 'partition'
                 ? part.rooms === dep.depth
-                  ? `El voraz usa ${part.rooms} aulas y la profundidad es ${dep.depth}: coinciden, y como cada instante de profundidad máxima exige tantas aulas, no se puede hacer mejor.`
-                  : `El voraz usa ${part.rooms} aulas y la profundidad es ${dep.depth}.`
+                  ? (en ? `Greedy uses ${part.rooms} rooms and the depth is ${dep.depth}: they coincide, and each time of maximum depth requires that many rooms, so no better solution exists.` : `El voraz usa ${part.rooms} aulas y la profundidad es ${dep.depth}: coinciden, y como cada instante de profundidad máxima exige tantas aulas, no se puede hacer mejor.`)
+                  : (en ? `Greedy uses ${part.rooms} rooms and the depth is ${dep.depth}.` : `El voraz usa ${part.rooms} aulas y la profundidad es ${dep.depth}.`)
                 : finished
                   ? gap === 0
                     ? rule === 'finish'
-                      ? `«${ruleLabel}» elige ${picks.length} ${picks.length === 1 ? 'intervalo' : 'intervalos'} y el óptimo es ${opt.length}. Esta regla acierta siempre (la demostración está en el texto): por mucho que muevas los intervalos, no la harás fallar.`
-                      : `«${ruleLabel}» elige ${picks.length} ${picks.length === 1 ? 'intervalo' : 'intervalos'} y el óptimo es ${opt.length}. En esta instancia acierta: mueve los intervalos hasta que falle, o pulsa el botón de contraejemplo.`
-                    : `«${ruleLabel}» elige ${picks.length} ${picks.length === 1 ? 'intervalo' : 'intervalos'} pero existe una planificación de ${opt.length}: la regla no es correcta.`
-                  : 'Paso a paso: la regla elige un intervalo y descarta (trazo discontinuo) todos los que chocan con él.')
+                      ? (en ? `«${ruleLabel}» selects ${picks.length} ${picks.length === 1 ? 'interval' : 'intervals'} and the optimum is ${opt.length}. This rule always succeeds (the proof is in the text): moving the intervals will not make it fail.` : `«${ruleLabel}» elige ${picks.length} ${picks.length === 1 ? 'intervalo' : 'intervalos'} y el óptimo es ${opt.length}. Esta regla acierta siempre (la demostración está en el texto): por mucho que muevas los intervalos, no la harás fallar.`)
+                      : (en ? `«${ruleLabel}» selects ${picks.length} ${picks.length === 1 ? 'interval' : 'intervals'} and the optimum is ${opt.length}. It succeeds on this instance: move intervals until it fails, or press the counterexample button.` : `«${ruleLabel}» elige ${picks.length} ${picks.length === 1 ? 'intervalo' : 'intervalos'} y el óptimo es ${opt.length}. En esta instancia acierta: mueve los intervalos hasta que falle, o pulsa el botón de contraejemplo.`)
+                    : (en ? `«${ruleLabel}» selects ${picks.length} ${picks.length === 1 ? 'interval' : 'intervals'} but a schedule exists with ${opt.length}: the rule is not correct.` : `«${ruleLabel}» elige ${picks.length} ${picks.length === 1 ? 'intervalo' : 'intervalos'} pero existe una planificación de ${opt.length}: la regla no es correcta.`)
+                  : (en ? 'Step by step: the rule chooses an interval and discards (dashed) all intervals that conflict with it.' : 'Paso a paso: la regla elige un intervalo y descarta (trazo discontinuo) todos los que chocan con él.'))
             }
           />
         </div>

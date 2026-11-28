@@ -75,7 +75,8 @@ function project(v: Vec, yaw: number, pitch: number): [number, number, number] {
   return [x, v[1]*Math.cos(pitch)-depth*Math.sin(pitch), v[1]*Math.sin(pitch)+depth*Math.cos(pitch)];
 }
 
-export default function HyperspherePrototype() {
+export default function HyperspherePrototype({locale='es'}:{locale?:'es'|'en'}) {
+  const en=locale==='en';
   const [mode, setMode] = useState<Mode>('softmax');
   const [margin, setMargin] = useState(0.3);
   const [state, setState] = useState<State>(initialState);
@@ -94,17 +95,17 @@ export default function HyperspherePrototype() {
     setPitch((v) => Math.max(-1.5, Math.min(1.5, v+(event.clientY-drag.y)*0.01)));
     setDrag({x: event.clientX, y: event.clientY});
   };
-  return <Widget layout="bottom" ariaLabel="Embeddings en una hiperesfera"
-    hint="Arrastra la esfera o usa las flechas; avanza la optimización y compara desde el mismo inicio." onReset={reset}
+  return <Widget layout="bottom" ariaLabel={en?"Embeddings on a hypersphere":"Embeddings en una hiperesfera"}
+    hint={en?"Drag the sphere or use arrow keys; advance optimization and compare from the same starting point.":"Arrastra la esfera o usa las flechas; avanza la optimización y compara desde el mismo inicio."} onReset={reset}
     controls={<>
-      <Select<Mode> label="Objetivo" value={mode} onChange={(v) => {setMode(v); setState(initialState());}}
-        options={[{value:'softmax',label:'Softmax normalizada'}, {value:'triplets',label:'Tripletes difíciles'}, {value:'arcface',label:'ArcFace'}]}/>
-      {mode !== 'softmax' && <Slider label={mode === 'triplets' ? 'Margen en distancia al cuadrado' : 'Margen angular en radianes (ArcFace)'} value={margin} min={0} max={0.6} step={0.05} onChange={(value) => {setMargin(value); setState(initialState());}}/>}
+      <Select<Mode> label={en?"Objective":"Objetivo"} value={mode} onChange={(v) => {setMode(v); setState(initialState());}}
+        options={[{value:'softmax',label:(en?"Normalized softmax":"Softmax normalizada")}, {value:'triplets',label:(en?"Hard triplets":"Tripletes difíciles")}, {value:'arcface',label:'ArcFace'}]}/>
+      {mode !== 'softmax' && <Slider label={mode === 'triplets' ? (en?"Margin in squared distance":"Margen en distancia al cuadrado") : (en?"Angular margin in radians (ArcFace)":"Margen angular en radianes (ArcFace)")} value={margin} min={0} max={0.6} step={0.05} onChange={(value) => {setMargin(value); setState(initialState());}}/>}
       <button type="button" onClick={() => setState((s) => update(s, mode, margin))}
-        style={{background:'var(--surface)',color:'var(--ink)',border:'1px solid var(--line)',padding:'0.55rem',cursor:'pointer'}}>Un paso de descenso</button>
+        style={{background:'var(--surface)',color:'var(--ink)',border:'1px solid var(--line)',padding:'0.55rem',cursor:'pointer'}}>{en?"One descent step":"Un paso de descenso"}</button>
     </>}
-    readouts={<><Readout label="Paso" value={String(state.step)}/><Readout label="Pérdida" value={num(loss, 4)} emphasis/><Readout label="Ángulo mínimo entre centros" value={`${num(minAngle, 1)}°`}/></>}>
-    <svg viewBox="0 0 400 330" role="img" tabIndex={0} aria-label="Esfera girable con doce embeddings y tres centros"
+    readouts={<><Readout label={en?"Step":"Paso"} value={String(state.step)}/><Readout label={en?"Loss":"Pérdida"} value={num(loss, 4)} emphasis/><Readout label={en?"Minimum angle between centers":"Ángulo mínimo entre centros"} value={`${num(minAngle, 1)}°`}/></>}>
+    <svg viewBox="0 0 400 330" role="img" tabIndex={0} aria-label={en?"Rotatable sphere with twelve embeddings and three centers":"Esfera girable con doce embeddings y tres centros"}
       onPointerDown={(e) => {e.currentTarget.setPointerCapture(e.pointerId); setDrag({x:e.clientX,y:e.clientY});}}
       onPointerMove={move} onPointerUp={() => setDrag(null)} onPointerCancel={() => setDrag(null)}
       onKeyDown={(e) => {if (e.key === 'ArrowLeft') setYaw((x) => x-0.1); else if (e.key === 'ArrowRight') setYaw((x) => x+0.1); else if (e.key === 'ArrowUp') setPitch((x) => Math.max(-1.5,x-0.1)); else if (e.key === 'ArrowDown') setPitch((x) => Math.min(1.5,x+0.1)); else return; e.preventDefault();}}
@@ -115,7 +116,7 @@ export default function HyperspherePrototype() {
         <circle cx={r2(200+130*x)} cy={r2(165-130*y)} r={center ? 9 : 5} fill={center ? 'var(--surface)' : palette[c]} stroke={palette[c]} strokeWidth={center ? 3 : 1}/>
       </g>)}
     </svg>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Los puntos son vectores unitarios optimizados directamente, no imágenes ni una CNN. Los círculos huecos son pesos de clase normalizados en softmax y ArcFace; en tripletes son medias normalizadas. Se usan diferencias centrales, paso fijo y renormalización tras cada actualización. En empates o esquinas de la pérdida puede no existir un gradiente clásico. La minería usa el positivo más lejano y el negativo más próximo del lote; cambiar modo o margen reinicia la trayectoria.</p>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>ArcFace usa el logit objetivo cos(θ+m), escala 8 y el margen indicado; aquí no se aplica extensión monótona para θ+m mayor que π. Los resultados dependen del inicio y no prueban que una pérdida siempre separe mejor las clases.</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{en ? <>The points are directly optimized unit vectors, not images or a CNN. Hollow circles are normalized class weights in softmax and ArcFace; for triplets they are normalized means. Central differences, a fixed step and renormalization after each update are used. A classical gradient may not exist at ties or corners of the loss. Mining uses the farthest positive and nearest negative in the batch; changing mode or margin resets the trajectory.</> : <>Los puntos son vectores unitarios optimizados directamente, no imágenes ni una CNN. Los círculos huecos son pesos de clase normalizados en softmax y ArcFace; en tripletes son medias normalizadas. Se usan diferencias centrales, paso fijo y renormalización tras cada actualización. En empates o esquinas de la pérdida puede no existir un gradiente clásico. La minería usa el positivo más lejano y el negativo más próximo del lote; cambiar modo o margen reinicia la trayectoria.</>}</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{en ? <>ArcFace uses the target logit cos(θ+m), scale 8 and the specified margin; no monotonic extension is applied here when θ+m exceeds π. Results depend on initialization and do not prove that one loss always separates classes better.</> : <>ArcFace usa el logit objetivo cos(θ+m), escala 8 y el margen indicado; aquí no se aplica extensión monótona para θ+m mayor que π. Los resultados dependen del inicio y no prueban que una pérdida siempre separe mejor las clases.</>}</p>
   </Widget>;
 }

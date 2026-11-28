@@ -16,7 +16,8 @@ const COLORS: Record<FilterKind, string> = { tsvd: 'var(--viz-2)', tikhonov: 'va
 const NAMES: Record<FilterKind, string> = { tsvd: 'SVD truncada', tikhonov: 'Tikhonov', gd: 'Descenso por gradiente' };
 const DEF = { k: 12, logLam: -8, logIter: 4.5, logLevel: -3 };
 
-export default function FilterFactors() {
+export default function FilterFactors({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const D = useMemo(getDeconv, []);
   const [kind, setKind] = useState<FilterKind>('tikhonov');
   const [k, setK] = useState(DEF.k);
@@ -87,70 +88,70 @@ export default function FilterFactors() {
 
   const paramSlider =
     kind === 'tsvd' ? (
-      <Slider label="Componentes conservadas: $k$" value={k} min={1} max={D.n} step={1} onChange={setK} color={COLORS.tsvd} format={(v) => String(v)} />
+      <Slider label={en ? "Components retained: $k$" : "Componentes conservadas: $k$"} value={k} min={1} max={D.n} step={1} onChange={setK} color={COLORS.tsvd} format={(v) => String(v)} />
     ) : kind === 'tikhonov' ? (
-      <Slider label="Regularización: $\lambda$" value={logLam} min={-14} max={0} step={0.1} onChange={setLogLam} color={COLORS.tikhonov} format={(v) => sciE(10 ** v)} />
+      <Slider label={en ? "Regularization: $\\lambda$" : "Regularización: $\\lambda$"} value={logLam} min={-14} max={0} step={0.1} onChange={setLogLam} color={COLORS.tikhonov} format={(v) => sciE(10 ** v)} />
     ) : (
-      <Slider label="Iteraciones $m$, paso $1/\sigma_1^2$" value={logIter} min={0} max={14} step={0.1} onChange={setLogIter} color={COLORS.gd} format={(v) => sciE(Math.round(10 ** v))} />
+      <Slider label={en ? "Iterations $m$, step $1/\\sigma_1^2$" : "Iteraciones $m$, paso $1/\\sigma_1^2$"} value={logIter} min={0} max={14} step={0.1} onChange={setLogIter} color={COLORS.gd} format={(v) => sciE(Math.round(10 ** v))} />
     );
 
   const errX =
     kind === 'tsvd'
-      ? { domain: [0, D.n + 1] as [number, number], ticks: [1, 16, 32, 48, 64], label: 'k (componentes conservadas)' }
+      ? { domain: [0, D.n + 1] as [number, number], ticks: [1, 16, 32, 48, 64], label: (en ? 'k (components retained)' : 'k (componentes conservadas)') }
       : kind === 'tikhonov'
         ? { domain: [1e-14, 1] as [number, number], log: true, label: 'λ' }
-        : { domain: [1, 1e14] as [number, number], log: true, label: 'm (iteraciones)' };
+        : { domain: [1, 1e14] as [number, number], log: true, label: (en ? 'm (iterations)' : 'm (iteraciones)') };
 
   return (
     <Widget
       layout="bottom"
-      hint="Elige un método y mueve su parámetro (también puedes arrastrar sobre la curva de error). Activa «Comparar» para ver los otros filtros con el mismo σ de corte."
+      hint={en ? "Choose a method and adjust its parameter (or drag on the error curve). Enable “Compare” to see the other filters with the same cutoff σ." : "Elige un método y mueve su parámetro (también puedes arrastrar sobre la curva de error). Activa «Comparar» para ver los otros filtros con el mismo σ de corte."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Filtro"
+            label={en ? "Filter" : "Filtro"}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'tsvd', label: 'SVD truncada' },
+              { value: 'tsvd', label: en ? 'Truncated SVD' : 'SVD truncada' },
               { value: 'tikhonov', label: 'Tikhonov' },
-              { value: 'gd', label: 'Descenso por gradiente' },
+              { value: 'gd', label: en ? 'Gradient descent' : 'Descenso por gradiente' },
             ]}
           />
           {paramSlider}
-          <Slider label="Ruido relativo" value={logLevel} min={-6} max={-1} step={0.1} onChange={setLogLevel} format={(v) => sciE(10 ** v)} />
-          <Toggle label="Comparar con los otros filtros" checked={compare} onChange={setCompare} />
+          <Slider label={en ? "Relative noise" : "Ruido relativo"} value={logLevel} min={-6} max={-1} step={0.1} onChange={setLogLevel} format={(v) => sciE(10 ** v)} />
+          <Toggle label={en ? "Compare with other filters" : "Comparar con los otros filtros"} checked={compare} onChange={setCompare} />
         </>
       }
       readouts={
         <>
-          <Readout label="Error relativo $\norm{\vb{x}_\varphi - \vb{x}}/\norm{\vb{x}}$" value={`${sciTex(100 * err)}\\,\\%`} tex color="var(--viz-5)" emphasis />
-          <Readout label="Mínimo posible con este filtro" value={`${sciTex(100 * best[1])}\\,\\%`} tex />
-          <Readout label="$\sigma$ de corte" value={sciTex(sigC)} tex color={COLORS[kind]} />
+          <Readout label={en ? "Relative error $\\norm{\\vb{x}_\\varphi - \\vb{x}}/\\norm{\\vb{x}}$" : "Error relativo $\\norm{\\vb{x}_\\varphi - \\vb{x}}/\\norm{\\vb{x}}$"} value={`${sciTex(100 * err)}\\,\\%`} tex color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Minimum possible with this filter" : "Mínimo posible con este filtro"} value={`${sciTex(100 * best[1])}\\,\\%`} tex />
+          <Readout label={en ? "$\\sigma$ cutoff" : "$\\sigma$ de corte"} value={sciTex(sigC)} tex color={COLORS[kind]} />
           <Readout label="$\norm{\vb{x}_\varphi}$" value={sciTex(xn)} tex />
-          <Readout label="Residuo $\norm{\mat{A}\vb{x}_\varphi - \vb{b}}$ / ruido $\norm{\vb{e}}$" value={`${sciTex(res)} \\;/\\; ${sciTex(eNorm)}`} tex />
+          <Readout label={en ? "Residual $\\norm{\\mat{A}\\vb{x}_\\varphi - \\vb{b}}$ / noise $\\norm{\\vb{e}}$" : "Residuo $\\norm{\\mat{A}\\vb{x}_\\varphi - \\vb{b}}$ / ruido $\\norm{\\vb{e}}$"} value={`${sciTex(res)} \\;/\\; ${sciTex(eNorm)}`} tex />
         </>
       }
     >
       <div ref={wrapRef} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: narrow ? 14 : 20, minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
           <ChartTitle>
-            <RichText text="Factores de filtro $\varphi(\sigma)$" />
+            <RichText text={en ? "Filter factors $\\varphi(\\sigma)$" : "Factores de filtro $\\varphi(\\sigma)$"} />
           </ChartTitle>
           <Legend
             items={[
-              { label: NAMES[kind], color: COLORS[kind], kind: 'line' },
-              ...(compare ? others.map((kd) => ({ label: NAMES[kd], color: COLORS[kd], kind: 'dash' as const })) : []),
-              { label: '$\\sigma_i$ de la matriz', color: 'var(--ink-2)', kind: 'dot' },
+              { label: (en ? (kind === 'tsvd' ? 'Truncated SVD' : kind === 'gd' ? 'Gradient descent' : 'Tikhonov') : NAMES[kind]), color: COLORS[kind], kind: 'line' },
+              ...(compare ? others.map((kd) => ({ label: (en ? (kd === 'tsvd' ? 'Truncated SVD' : kd === 'gd' ? 'Gradient descent' : 'Tikhonov') : NAMES[kd]), color: COLORS[kd], kind: 'dash' as const })) : []),
+              { label: (en ? '$\\sigma_i$ of the matrix' : '$\\sigma_i$ de la matriz'), color: 'var(--ink-2)', kind: 'dot' },
             ]}
           />
-          <Chart x={{ domain: sigDom, log: true, label: 'valor singular σ', ticks: logTicks(sigDom, narrow ? 4 : 6) }} y={{ domain: [0, 1.08], ticks: [0, 0.5, 1] }} height={narrow ? 190 : 220} ariaLabel="Factores de filtro en función del valor singular">
+          <Chart x={{ domain: sigDom, log: true, label: (en ? 'singular value σ' : 'valor singular σ'), ticks: logTicks(sigDom, narrow ? 4 : 6) }} y={{ domain: [0, 1.08], ticks: [0, 0.5, 1] }} height={narrow ? 190 : 220} ariaLabel={en ? "Filter factors versus singular value" : "Factores de filtro en función del valor singular"}>
             {(c) => (
               <>
                 <line x1={c.sx(sigC)} x2={c.sx(sigC)} y1={c.y0} y2={c.y1} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" />
                 <Note x={c.sx(sigC) + (c.sx(sigC) < c.x0 + 90 ? 6 : -6)} y={c.sy(0.8)} anchor={c.sx(sigC) < c.x0 + 90 ? 'start' : 'end'}>
-                  σ de corte
+                  {en ? "cutoff σ" : "σ de corte"}
                 </Note>
                 {compare && others.map((kd) => <path key={kd} d={pathFrom(sigSamples.map((s) => [s, phiOf(kd, sigC)(s)]), c)} fill="none" stroke={COLORS[kd]} strokeWidth={1.6} strokeDasharray="5 4" />)}
                 <path d={pathFrom(sigSamples.map((s) => [s, phiFn(s)]), c)} fill="none" stroke={COLORS[kind]} strokeWidth={2.4} />
@@ -162,15 +163,15 @@ export default function FilterFactors() {
           </Chart>
         </div>
         <div style={{ minWidth: 0 }}>
-          <ChartTitle>Señal y reconstrucción</ChartTitle>
+          <ChartTitle>{en ? "Signal and reconstruction" : "Señal y reconstrucción"}</ChartTitle>
           <Legend
             items={[
-              { label: 'verdadera $\\vb{x}$', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'datos $\\vb{b}$', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'reconstrucción $\\vb{x}_\\varphi$', color: 'var(--viz-5)', kind: 'line' },
+              { label: (en ? 'true $\\vb{x}$' : 'verdadera $\\vb{x}$'), color: 'var(--ink-2)', kind: 'dash' },
+              { label: (en ? 'data $\\vb{b}$' : 'datos $\\vb{b}$'), color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? 'reconstruction $\\vb{x}_\\varphi$' : 'reconstrucción $\\vb{x}_\\varphi$'), color: 'var(--viz-5)', kind: 'line' },
             ]}
           />
-          <Chart x={{ domain: [0, 1], ticks: [0, 0.25, 0.5, 0.75, 1] }} y={{ domain: [-0.6, 1.6], ticks: [-0.5, 0, 0.5, 1, 1.5] }} height={narrow ? 190 : 220} ariaLabel="Señal verdadera, datos desenfocados y reconstrucción">
+          <Chart x={{ domain: [0, 1], ticks: [0, 0.25, 0.5, 0.75, 1] }} y={{ domain: [-0.6, 1.6], ticks: [-0.5, 0, 0.5, 1, 1.5] }} height={narrow ? 190 : 220} ariaLabel={en ? "True signal, blurred data and reconstruction" : "Señal verdadera, datos desenfocados y reconstrucción"}>
             {(c) => (
               <>
                 {D.t.map((t, i) => (
@@ -180,7 +181,7 @@ export default function FilterFactors() {
                 <path d={pathFrom(D.t.map((t, i) => [t, x[i]]), c)} fill="none" stroke="var(--viz-5)" strokeWidth={2} />
                 {xMax > 1.7 && (
                   <Note x={c.x1 - 4} y={c.y1 + 12} anchor="end">
-                    fuera de escala: máx |x| = {sci(xMax)}
+                    {en ? "off scale: max |x| = " : "fuera de escala: máx |x| = "}{sci(xMax)}
                   </Note>
                 )}
               </>
@@ -188,7 +189,7 @@ export default function FilterFactors() {
           </Chart>
         </div>
         <div style={{ minWidth: 0, gridColumn: narrow ? undefined : '1 / -1' }}>
-          <ChartTitle>Error relativo según el parámetro (arrastra para elegirlo)</ChartTitle>
+          <ChartTitle>{en ? "Relative error versus parameter (drag to select)" : "Error relativo según el parámetro (arrastra para elegirlo)"}</ChartTitle>
           <Chart
             x={errX}
             y={{ domain: [0.05, 1e4], log: true, ticks: [0.1, 1, 100, 10000], format: (v) => (v <= 1 ? `${Math.round(100 * v)} %` : `${pow10Label(Math.round(Math.log10(100 * v)))} %`) }}
@@ -199,7 +200,7 @@ export default function FilterFactors() {
               else if (kind === 'tikhonov') setLogLam(Math.round(Math.log10(v) * 10) / 10);
               else setLogIter(Math.max(0, Math.round(Math.log10(v) * 10) / 10));
             }}
-            ariaLabel="Error relativo de la reconstrucción en función del parámetro"
+            ariaLabel={en ? "Relative error of reconstruction versus parameter" : "Error relativo de la reconstrucción en función del parámetro"}
           >
             {(c) => (
               <>
@@ -212,15 +213,15 @@ export default function FilterFactors() {
           <div style={{ marginTop: 8 }}>
             {ratio < 1.15 ? (
               <Callout tone="good">
-                <RichText text="Cerca del óptimo: se conservan las componentes donde la señal domina al ruido y se atenúan las demás." />
+                <RichText text={en ? "Near the optimum: components where the signal dominates noise are retained and the rest are attenuated." : "Cerca del óptimo: se conservan las componentes donde la señal domina al ruido y se atenúan las demás."} />
               </Callout>
             ) : permissive ? (
               <Callout tone="warn">
-                <RichText text={`Demasiado permisivo: pasan componentes con $\\sigma_i$ por debajo del ruido, amplificadas por $1/\\sigma_i$. El error es ${ratio < 100 ? ratio.toFixed(1) : sci(ratio)} veces el mínimo.`} />
+                <RichText text={en ? `Too permissive: components pass with $\\sigma_i$ below the noise, amplified by $1/\\sigma_i$. The error is ${ratio < 100 ? ratio.toFixed(1) : sci(ratio)} times the minimum.` : `Demasiado permisivo: pasan componentes con $\\sigma_i$ por debajo del ruido, amplificadas por $1/\\sigma_i$. El error es ${ratio < 100 ? ratio.toFixed(1) : sci(ratio)} veces el mínimo.`} />
               </Callout>
             ) : (
               <Callout tone="info">
-                <RichText text={`Demasiado estricto: se pierden componentes que tenían señal y la reconstrucción sale sobresuavizada. El error es ${ratio.toFixed(1)} veces el mínimo.`} />
+                <RichText text={en ? `Too strict: signal-bearing components are lost and the reconstruction is oversmoothed. The error is ${ratio.toFixed(1)} times the minimum.` : `Demasiado estricto: se pierden componentes que tenían señal y la reconstrucción sale sobresuavizada. El error es ${ratio.toFixed(1)} veces el mínimo.`} />
               </Callout>
             )}
           </div>

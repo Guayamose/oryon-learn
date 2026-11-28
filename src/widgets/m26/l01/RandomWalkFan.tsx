@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type PointerEvent } from 'react';
 import { Button, Legend, Readout, Segmented, Slider, Widget, num, r2, rng, useNarrow } from '@/widgets/kit';
 
@@ -8,7 +10,9 @@ const TOP = 22;
 const BOTTOM = 276;
 
 /** Muestra trayectorias reproducibles y la distribución empírica de un corte del paseo. */
-export default function RandomWalkFan() {
+export default function RandomWalkFan({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [p, setP] = useState(0.5);
   const [count, setCount] = useState<'1' | '10' | '1000'>('10');
   const [cut, setCut] = useState(60);
@@ -62,23 +66,23 @@ export default function RandomWalkFan() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el corte o mueve su control para comparar los valores en el mismo instante. Cambia p y observa la deriva frente a la dispersión."
+      hint={tr("Arrastra el corte o mueve su control para comparar los valores en el mismo instante. Cambia p y observa la deriva frente a la dispersión.")}
       controls={<>
-        <Segmented label="Número de paseos" value={count} options={[{ value: '1', label: '1' }, { value: '10', label: '10' }, { value: '1000', label: '1000' }]} onChange={setCount} />
-        <Slider label="Probabilidad de subir, $p$" value={p} min={0.3} max={0.7} step={0.01} onChange={setP} />
-        <Slider label="Corte temporal, $n$" value={cut} min={0} max={STEPS} step={1} onChange={setCut} />
-        <Button onClick={() => setSeed((s) => s + 1)}>Nuevas trayectorias</Button>
+        <Segmented label={tr("Número de paseos")} value={count} options={[{ value: '1', label: '1' }, { value: '10', label: '10' }, { value: '1000', label: '1000' }]} onChange={setCount} />
+        <Slider label={tr("Probabilidad de subir, $p$")} value={p} min={0.3} max={0.7} step={0.01} onChange={setP} />
+        <Slider label={tr("Corte temporal, $n$")} value={cut} min={0} max={STEPS} step={1} onChange={setCut} />
+        <Button onClick={() => setSeed((s) => s + 1)}>{""}{tr("Nuevas trayectorias")}{""}</Button>
       </>}
       readouts={<>
-        <Readout label="Media empírica en el corte" value={num(stats.mean, 2)} />
-        <Readout label="Media teórica en el corte" value={num(cut * drift, 2)} />
-        <Readout label="Desviación típica teórica" value={num(sigma(cut), 2)} />
+        <Readout label={tr("Media empírica en el corte")} value={num(stats.mean, 2)} />
+        <Readout label={tr("Media teórica en el corte")} value={num(cut * drift, 2)} />
+        <Readout label={tr("Desviación típica teórica")} value={num(sigma(cut), 2)} />
       </>}
     >
-      <svg viewBox="0 0 640 310" preserveAspectRatio="none" style={{ width: '100%', height: narrow ? 240 : 'auto', display: 'block', touchAction: 'pan-y' }} role="img" aria-label={`Trayectorias de paseos aleatorios y distribución empírica en el paso ${cut}`} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); moveCut(event); }} onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) moveCut(event); }}>
+      <svg viewBox="0 0 640 310" preserveAspectRatio="none" style={{ width: '100%', height: narrow ? 240 : 'auto', display: 'block', touchAction: 'pan-y' }} role="img" aria-label={`${en ? "Random-walk paths and empirical distribution at step " : "Trayectorias de paseos aleatorios y distribución empírica en el paso "}${cut}`} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); moveCut(event); }} onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) moveCut(event); }}>
         <rect x={LEFT} y={TOP} width={RIGHT - LEFT} height={BOTTOM - TOP} fill="var(--surface)" />
         {Array.from({ length: 5 }, (_, i) => {
           const value = extent.lo + (extent.hi - extent.lo) * i / 4;
@@ -91,14 +95,14 @@ export default function RandomWalkFan() {
         <line x1={r2(x(cut))} x2={r2(x(cut))} y1={TOP} y2={BOTTOM} stroke="var(--viz-axis)" strokeWidth="1.5" strokeDasharray="3 3" />
         <line x1={LEFT} x2={RIGHT} y1={BOTTOM} y2={BOTTOM} stroke="var(--viz-axis)" />
         {(narrow ? [0, 50, 100] : [0, 25, 50, 75, 100]).map((t) => <text key={t} x={r2(x(t))} y={narrow ? 298 : 295} textAnchor="middle" fill="var(--viz-text)" fontSize={narrow ? 19 : 11}>{t}</text>)}
-        {!narrow && <text x="245" y="308" textAnchor="middle" fill="var(--viz-text)" fontSize="11">paso</text>}
-        <text x="488" y={narrow ? 17 : 15} fill="var(--viz-text)" fontSize={narrow ? 19 : 11}>{narrow ? 'Frecuencia' : 'Frecuencia en el corte'}</text>
-        {[...stats.counts.entries()].map(([value, frequency]) => <rect key={value} x="488" y={r2(y(value) - barHeight / 2)} width={r2(130 * frequency / maxBin)} height={r2(barHeight)} fill="var(--viz-1)" opacity="0.75"><title>{`S = ${value}: ${frequency} de ${n}`}</title></rect>)}
+        {!narrow && <text x="245" y="308" textAnchor="middle" fill="var(--viz-text)" fontSize="11">{""}{tr("paso")}{""}</text>}
+        <text x="488" y={narrow ? 17 : 15} fill="var(--viz-text)" fontSize={narrow ? 19 : 11}>{narrow ? tr("Frecuencia") : tr("Frecuencia en el corte")}</text>
+        {[...stats.counts.entries()].map(([value, frequency]) => <rect key={value} x="488" y={r2(y(value) - barHeight / 2)} width={r2(130 * frequency / maxBin)} height={r2(barHeight)} fill="var(--viz-1)" opacity="0.75"><title>{`S = ${value}: ${frequency}${en ? " of " : " de "}${n}`}</title></rect>)}
       </svg>
       <Legend items={[
-        { label: 'Trayectorias y frecuencias observadas', color: 'var(--viz-1)' },
-        { label: 'Media teórica', color: 'var(--viz-2)' },
-        { label: 'Media ± una desviación típica', color: 'var(--viz-3)', kind: 'dash' },
+        { label: tr("Trayectorias y frecuencias observadas"), color: 'var(--viz-1)' },
+        { label: tr("Media teórica"), color: 'var(--viz-2)' },
+        { label: tr("Media ± una desviación típica"), color: 'var(--viz-3)', kind: 'dash' },
       ]} />
     </Widget>
   );

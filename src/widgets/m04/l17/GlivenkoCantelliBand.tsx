@@ -41,7 +41,9 @@ const START = NS.findIndex((v) => v >= 40);
 const DELTAS = ['0.5', '0.2', '0.1', '0.05', '0.01'] as const;
 type DeltaKey = (typeof DELTAS)[number];
 
-export default function GlivenkoCantelliBand() {
+export default function GlivenkoCantelliBand({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Exponencial(1)":"Exponential(1)","Mezcla bimodal":"Bimodal mixture"};
   const narrow = useNarrow();
   const [dist, setDist] = useState<CKey>('normal');
   const [dkey, setDkey] = useState<DeltaKey>('0.05');
@@ -138,28 +140,29 @@ export default function GlivenkoCantelliBand() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa reproducir (o arrastra la línea de tiempo) para añadir observaciones. Cambia la ley: la muestra cambia, pero la distancia $D_n$ no. Cambia $\delta$ y mira la cobertura de la banda."
+      hint={tr("Pulsa reproducir (o arrastra la línea de tiempo) para añadir observaciones. Cambia la ley: la muestra cambia, pero la distancia $D_n$ no. Cambia $\\delta$ y mira la cobertura de la banda.", "Press play (or drag the timeline) to add observations. Change the law: the sample changes but distance $D_n$ does not. Change $\\delta$ and inspect band coverage.")}
       controls={
         <>
-          <Select label="Ley de $X_i$" value={dist} options={Object.values(CONT_DISTS).map((d) => ({ value: d.key, label: d.label }))} onChange={setDist} />
-          <Segmented label="Nivel $\delta$ de la banda" value={dkey} options={DELTAS.map((v) => ({ value: v, label: v }))} onChange={setDkey} />
+          <Select label={tr("Ley de $X_i$", "Law of $X_i$")} value={dist} options={Object.values(CONT_DISTS).map((d) => ({ value: d.key, label: tr(d.label, globalsEn[d.label] ?? d.label) }))} onChange={setDist} />
+          <Segmented label={tr("Nivel $\\delta$ de la banda", "Band level $\\delta$")} value={dkey} options={DELTAS.map((v) => ({ value: v, label: v }))} onChange={setDkey} />
           <Toggle label="Banda DKW" checked={showBand} onChange={setShowBand} />
-          <Toggle label="Marcar $D_n$" checked={showD} onChange={setShowD} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Toggle label={tr("Marcar $D_n$", "Mark $D_n$")} checked={showD} onChange={setShowD} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otra muestra", "Another sample")}</Button>
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
-            <Player stepper={stepper} label={(s) => `n = ${NS[s]}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `n = ${NS[s]}`} />
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="$n$" value={String(n)} />
-          <Readout label="Semianchura $\varepsilon_n = \sqrt{\ln(2/\delta)/(2n)}$" value={num(eps, 4)} />
-          <Readout label="$D_n = \sup_x |F_n(x) - F(x)|$ de esta muestra" value={num(Dn, 4)} emphasis />
-          <Readout label="¿$F$ cabe en la banda?" value={inside ? 'sí' : 'no'} color={inside ? undefined : 'var(--viz-8)'} />
-          <Readout label={`Cobertura en ${REPS} muestras (garantía $\\ge ${num(1 - delta, 2)}$)`} value={pct(coverage, 1)} emphasis />
+          <Readout label={tr("Semianchura $\\varepsilon_n = \\sqrt{\\ln(2/\\delta)/(2n)}$", "Half-width $\\varepsilon_n = \\sqrt{\\ln(2/\\delta)/(2n)}$")} value={num(eps, 4)} />
+          <Readout label={tr("$D_n = \\sup_x |F_n(x) - F(x)|$ de esta muestra", "$D_n = \\sup_x |F_n(x) - F(x)|$ for this sample")} value={num(Dn, 4)} emphasis />
+          <Readout label={tr("¿$F$ cabe en la banda?", "Does $F$ fit in the band?")} value={inside ? tr("sí", "yes") : 'no'} color={inside ? undefined : 'var(--viz-8)'} />
+          <Readout label={(locale === 'en' ? `Coverage across ${REPS} samples (guarantee $\\ge ${num(1 - delta, 2)}$)` : `Cobertura en ${REPS} muestras (garantía $\\ge ${num(1 - delta, 2)}$)`)} value={pct(coverage, 1)} emphasis />
           <Readout label="$\sqrt{n}\,D_n$" value={num(Math.sqrt(n) * Dn, 3)} />
         </>
       }
@@ -167,10 +170,10 @@ export default function GlivenkoCantelliBand() {
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$F_n$ frente a $F$, con la banda DKW y la distancia de supremo" />
+            <RichText text={tr("$F_n$ frente a $F$, con la banda DKW y la distancia de supremo", "$F_n$ versus $F$, with the DKW band and supremum distance")} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel="x" yLabel="F(x)" ariaLabel={`Función de distribución empírica de ${n} observaciones de ${F.label} con la banda DKW`}>
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel="x" yLabel="F(x)" ariaLabel={(locale === 'en' ? `Empirical distribution function of ${n} observations from ${tr(F.label, globalsEn[F.label] ?? F.label)} with DKW band` : `Función de distribución empírica de ${n} observaciones de ${tr(F.label, globalsEn[F.label] ?? F.label)} con la banda DKW`)}>
               {showBand && <path d={bandPath(step.xs, band.lo, band.hi, sxA, syA)} fill="var(--viz-1)" fillOpacity={0.16} />}
               <path d={linePath(curve.xs, curve.ys, sxA, syA)} fill="none" stroke="var(--ink)" strokeWidth={2.2} />
               <path d={linePath(step.xs, step.ys, sxA, syA)} fill="none" stroke="var(--viz-1)" strokeWidth={1.9} strokeLinejoin="round" />
@@ -188,9 +191,9 @@ export default function GlivenkoCantelliBand() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$F$ verdadera', color: 'var(--ink)', kind: 'line' },
-                { label: '$F_n$ empírica', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'banda $F_n \\pm \\varepsilon_n$', color: 'var(--viz-1)', kind: 'area' },
+                { label: tr("$F$ verdadera", "true $F$"), color: 'var(--ink)', kind: 'line' },
+                { label: tr("$F_n$ empírica", "empirical $F_n$"), color: 'var(--viz-1)', kind: 'line' },
+                { label: tr("banda $F_n \\pm \\varepsilon_n$", "band $F_n \\pm \\varepsilon_n$"), color: 'var(--viz-1)', kind: 'area' },
                 { label: '$D_n$', color: 'var(--viz-8)', kind: 'line' },
               ]}
             />
@@ -198,10 +201,10 @@ export default function GlivenkoCantelliBand() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Cola de $D_n$: $\\Pr(D_n > t)$ en ${REPS} muestras frente a la cota $2e^{-2nt^2}$`} />
+            <RichText text={(locale === 'en' ? `Tail of $D_n$: $\\Pr(D_n > t)$ in ${REPS} samples versus bound $2e^{-2nt^2}$` : `Cola de $D_n$: $\\Pr(D_n > t)$ en ${REPS} muestras frente a la cota $2e^{-2nt^2}$`)} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(0, 1, 4)} xLabel="t" ariaLabel={`Cola empírica de la distancia de Kolmogorov-Smirnov con n = ${n} frente a la cota DKW`}>
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(0, 1, 4)} xLabel="t" ariaLabel={(locale === 'en' ? `Empirical tail of the Kolmogorov-Smirnov distance with n = ${n} versus DKW bound` : `Cola empírica de la distancia de Kolmogorov-Smirnov con n = ${n} frente a la cota DKW`)}>
               <line x1={mB.l} x2={wB - mB.r} y1={syB(delta)} y2={syB(delta)} stroke="var(--ink-3)" strokeWidth={1.25} strokeDasharray="4 4" />
               <line x1={sxB(eps)} x2={sxB(eps)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink-3)" strokeWidth={1.25} strokeDasharray="4 4" />
               <path d={linePath(bound.xs, bound.ys, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
@@ -218,9 +221,9 @@ export default function GlivenkoCantelliBand() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$\\Pr(D_n > t)$ simulada', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'cota DKW', color: 'var(--viz-2)', kind: 'line' },
-                { label: '$D_n$ de la muestra', color: 'var(--viz-8)', kind: 'dot' },
+                { label: tr("$\\Pr(D_n > t)$ simulada", "simulated $\\Pr(D_n > t)$"), color: 'var(--viz-1)', kind: 'line' },
+                { label: tr("cota DKW", "DKW bound"), color: 'var(--viz-2)', kind: 'line' },
+                { label: tr("$D_n$ de la muestra", "sample $D_n$"), color: 'var(--viz-8)', kind: 'dot' },
               ]}
             />
           </div>

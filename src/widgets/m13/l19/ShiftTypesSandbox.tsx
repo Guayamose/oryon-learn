@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -81,7 +82,8 @@ function err01(th: [number, number, number], mass: Float64Array, post: Float64Ar
   return e / t;
 }
 
-export default function ShiftTypesSandbox() {
+export default function ShiftTypesSandbox({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<Mode>('cov');
   const [mT, setMT] = useState<Vec2>([2.2, 0.8]);
@@ -190,9 +192,9 @@ export default function ShiftTypesSandbox() {
   const fixColor = fix === 'iw' ? 'var(--viz-5)' : 'var(--viz-3)';
 
   const valid: Record<Mode, string> = {
-    cov: 'Cambio de covariables: $P(y \\mid x)$ no cambia, así que los pesos $w(x) = p_T(x)/p_S(x)$ reorientan el ajuste hacia donde vive el destino. Reajustar los priors no tiene base.',
-    lab: 'Cambio de etiquetas: $P(x \\mid y)$ no cambia, así que basta mover el umbral con $\\log(r_1/r_0)$ (lo que estima BBSE). Los pesos sobre $x$ reentrenan con un $P(y \\mid x)$ que ya no vale.',
-    con: 'Cambio de concepto: $P(x)$ es idéntico y $P(y \\mid x)$ ha girado. Sin etiquetas de destino ninguna corrección es válida, y mirando solo las entradas ni siquiera se detecta.',
+    cov: (en ? "Covariate shift: $P(y \\mid x)$ stays fixed, so $w(x) = p_T(x)/p_S(x)$ puts more emphasis where target data occur. The prior correction assumes label shift." : 'Cambio de covariables: $P(y \\mid x)$ no cambia, así que los pesos $w(x) = p_T(x)/p_S(x)$ reorientan el ajuste hacia donde vive el destino. Reajustar los priors no tiene base.'),
+    lab: (en ? "Label shift: $P(x \\mid y)$ stays fixed, so shift the threshold using $\\log(r_1/r_0)$, which BBSE estimates. Covariate weighting would keep the old $P(y \\mid x)$ even though it has changed." : 'Cambio de etiquetas: $P(x \\mid y)$ no cambia, así que basta mover el umbral con $\\log(r_1/r_0)$ (lo que estima BBSE). Los pesos sobre $x$ reentrenan con un $P(y \\mid x)$ que ya no vale.'),
+    con: (en ? "Concept shift: $P(x)$ stays fixed and $P(y \\mid x)$ rotates. Unlabeled inputs alone cannot detect this change or justify a correction." : 'Cambio de concepto: $P(x)$ es idéntico y $P(y \\mid x)$ ha girado. Sin etiquetas de destino ninguna corrección es válida, y mirando solo las entradas ni siquiera se detecta.'),
   };
 
   const reset = () => {
@@ -205,17 +207,17 @@ export default function ShiftTypesSandbox() {
   const R = 4;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint={mode === 'cov' ? 'Arrastra el centro del destino (naranja) y compara las dos rectas.' : mode === 'lab' ? 'Mueve la proporción de positivos en destino y prueba las dos correcciones.' : 'Gira la frontera verdadera del destino: ¿alguna corrección ayuda?'}
+      hint={mode === 'cov' ? (en ? "Drag the orange target center and compare the two lines." : 'Arrastra el centro del destino (naranja) y compara las dos rectas.') : mode === 'lab' ? (en ? "Change the target’s positive class proportion and try both corrections." : 'Mueve la proporción de positivos en destino y prueba las dos correcciones.') : (en ? "Rotate the true target boundary. Does either correction help?" : 'Gira la frontera verdadera del destino: ¿alguna corrección ayuda?')}
       controls={
         <>
           <Segmented
             value={mode}
             options={[
-              { value: 'cov', label: 'Covariables' },
-              { value: 'lab', label: 'Etiquetas' },
-              { value: 'con', label: 'Concepto' },
+              { value: 'cov', label: (en ? "Covariates" : 'Covariables') },
+              { value: 'lab', label: (en ? "Labels" : 'Etiquetas') },
+              { value: 'con', label: (en ? "Concept" : 'Concepto') },
             ]}
             onChange={(v) => {
               setMode(v as Mode);
@@ -223,13 +225,13 @@ export default function ShiftTypesSandbox() {
             }}
           />
           {mode === 'lab' && <Slider label="$P_T(y = 1)$" value={q} min={0.02} max={0.98} step={0.01} onChange={setQ} format={(v) => num(v, 2)} />}
-          {mode === 'con' && <Slider label="Giro de la frontera" value={thetaDeg} min={-90} max={90} step={1} onChange={setThetaDeg} format={(v) => `${num(v, 0)}°`} />}
+          {mode === 'con' && <Slider label={en ? "Boundary rotation" : "Giro de la frontera"} value={thetaDeg} min={-90} max={90} step={1} onChange={setThetaDeg} format={(v) => `${num(v, 0)}°`} />}
           <Segmented
             value={fix}
             options={[
-              { value: 'none', label: 'Sin corregir' },
-              { value: 'iw', label: 'Pesos w(x)' },
-              { value: 'prior', label: 'Priors' },
+              { value: 'none', label: (en ? "Uncorrected" : 'Sin corregir') },
+              { value: 'iw', label: (en ? "Weights w(x)" : 'Pesos w(x)') },
+              { value: 'prior', label: (en ? "Prior adjustment" : 'Priors') },
             ]}
             onChange={(v) => setFix(v as Fix)}
           />
@@ -237,12 +239,12 @@ export default function ShiftTypesSandbox() {
       }
       readouts={
         <>
-          <Readout label="Error de $h_S$ en origen" value={pct(res.eS)} color="var(--viz-1)" />
-          <Readout label="Error de $h_S$ en destino" value={pct(res.eT)} emphasis={fix === 'none'} />
-          <Readout label="Con pesos de importancia" value={pct(res.eIW)} color="var(--viz-5)" emphasis={fix === 'iw'} />
-          <Readout label="Con reajuste de priors" value={pct(res.ePrior)} color="var(--viz-3)" emphasis={fix === 'prior'} />
-          <Readout label="Mejor lineal con etiquetas de destino" value={pct(res.eOr)} />
-          <Readout label="Error de Bayes en destino" value={pct(res.bayes)} />
+          <Readout label={en ? "Source error of $h_S$" : "Error de $h_S$ en origen"} value={pct(res.eS)} color="var(--viz-1)" />
+          <Readout label={en ? "Target error of $h_S$" : "Error de $h_S$ en destino"} value={pct(res.eT)} emphasis={fix === 'none'} />
+          <Readout label={en ? "With importance weights" : "Con pesos de importancia"} value={pct(res.eIW)} color="var(--viz-5)" emphasis={fix === 'iw'} />
+          <Readout label={en ? "With updated priors" : "Con reajuste de priors"} value={pct(res.ePrior)} color="var(--viz-3)" emphasis={fix === 'prior'} />
+          <Readout label={en ? "Best linear fit with target labels" : "Mejor lineal con etiquetas de destino"} value={pct(res.eOr)} />
+          <Readout label={en ? "Target Bayes error" : "Error de Bayes en destino"} value={pct(res.bayes)} />
           {mode !== 'con' && <Readout label="$n_{\text{eff}}/n = 1/\mathbb{E}_S[w^2]$" value={num(res.neffRatio, 2)} />}
           <Callout tone={mode === 'con' ? 'warn' : 'info'}>
             <RichText text={valid[mode]} />
@@ -250,7 +252,7 @@ export default function ShiftTypesSandbox() {
         </>
       }
     >
-      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 340 : 460} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Datos de destino, fronteras verdaderas y clasificadores">
+      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 340 : 460} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Target data, true boundaries and classifiers" : "Datos de destino, fronteras verdaderas y clasificadores"}>
         {/* densidad de origen: contornos a 1 y 2 desviaciones */}
         {[1, 2].map((r) => (
           <Parametric key={`s${r}`} f={(t) => [r * Math.cos(t), r * Math.sin(t)]} color="var(--viz-1)" width={1.25} opacity={0.55} dashed={r === 2} />
@@ -285,19 +287,19 @@ export default function ShiftTypesSandbox() {
             onChange={(p) => setMT([Math.max(-3, Math.min(3, p[0])), Math.max(-3, Math.min(3, p[1]))])}
             color="var(--viz-2)"
             r={7}
-            name="centro de la distribución de destino"
+            name={en ? "target distribution center" : "centro de la distribución de destino"}
           />
         )}
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'densidad de origen', color: 'var(--viz-1)', kind: 'dash' },
-            { label: 'destino: y = 1 relleno, y = 0 hueco', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'frontera verdadera de origen', color: 'var(--ink-2)', kind: 'dash' },
-            ...(mode === 'con' ? [{ label: 'frontera verdadera de destino', color: 'var(--ink)', kind: 'line' as const }] : []),
-            { label: '$h_S$ (lineal, ajustado en origen)', color: 'var(--viz-1)', kind: 'line' },
-            ...(lF ? [{ label: fix === 'iw' ? 'ajuste ponderado por $w(x)$' : '$h_S$ con priors reajustados', color: fixColor, kind: 'dash' as const }] : []),
+            { label: (en ? "source density" : 'densidad de origen'), color: 'var(--viz-1)', kind: 'dash' },
+            { label: (en ? "target: filled y = 1, open y = 0" : 'destino: y = 1 relleno, y = 0 hueco'), color: 'var(--viz-2)', kind: 'dot' },
+            { label: (en ? "true source boundary" : 'frontera verdadera de origen'), color: 'var(--ink-2)', kind: 'dash' },
+            ...(mode === 'con' ? [{ label: (en ? "true target boundary" : 'frontera verdadera de destino'), color: 'var(--ink)', kind: 'line' as const }] : []),
+            { label: (en ? "$h_S$ (linear, source fit)" : '$h_S$ (lineal, ajustado en origen)'), color: 'var(--viz-1)', kind: 'line' },
+            ...(lF ? [{ label: fix === 'iw' ? (en ? "fit weighted by $w(x)$" : 'ajuste ponderado por $w(x)$') : (en ? "$h_S$ with updated priors" : '$h_S$ con priors reajustados'), color: fixColor, kind: 'dash' as const }] : []),
           ]}
         />
       </div>

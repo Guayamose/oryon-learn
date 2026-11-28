@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Segment, Slider, Segmented, Button, Readout, Legend, Callout, RichText, LineChart, usePlot, rng, clamp, type Vec2 } from '@/widgets/kit';
 import { PlotText, panelTitle, useNarrow, fx, sci, normPdf, mixPdf, mixTruncMoment, type Comp } from './lib';
@@ -52,7 +54,8 @@ function Rug({ xs, ws, color, band }: { xs: number[]; ws: number[]; color: strin
   );
 }
 
-export default function ImportanceReweighting() {
+export default function ImportanceReweighting({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [family, setFamily] = useState<Family>('gauss');
   const [m, setM] = useState(1);
   const [s, setS] = useState(2);
@@ -180,61 +183,61 @@ export default function ImportanceReweighting() {
   const dom = F_INFO[fk].dom;
   const series = [
     { name: 'IS: $\\frac{1}{n}\\sum f w$', points: sim.isPts, color: IS_COL },
-    { name: 'autonormalizado', points: sim.snPts, color: SN_COL },
-    { name: '$\\E_P[f]$ (verdad)', points: [[5, clamp(full, dom[0], dom[1])], [NMAX, clamp(full, dom[0], dom[1])]] as [number, number][], color: 'var(--ink-2)', dashed: true },
-    ...(biased ? [{ name: '$\\E_P[f\\,\\ind_{S_Q}]$ (a lo que converge)', points: [[5, clamp(limit, dom[0], dom[1])], [NMAX, clamp(limit, dom[0], dom[1])]] as [number, number][], color: Q_COL, dashed: true }] : []),
+    { name: en ? 'self-normalized' : 'autonormalizado', points: sim.snPts, color: SN_COL },
+    { name: en ? '$\\E_P[f]$ (truth)' : '$\\E_P[f]$ (verdad)', points: [[5, clamp(full, dom[0], dom[1])], [NMAX, clamp(full, dom[0], dom[1])]] as [number, number][], color: 'var(--ink-2)', dashed: true },
+    ...(biased ? [{ name: en ? '$\\E_P[f\\,\\ind_{S_Q}]$ (limit)' : '$\\E_P[f\\,\\ind_{S_Q}]$ (a lo que converge)', points: [[5, clamp(limit, dom[0], dom[1])], [NMAX, clamp(limit, dom[0], dom[1])]] as [number, number][], color: Q_COL, dashed: true }] : []),
   ];
 
   const verdict = biased ? (
     <Callout tone="warn">
       <RichText
-        text={`$P \\not\\ll Q$: el soporte de $Q$ deja fuera masa ${fx(missing, 3)} de $P$. El estimador converge y se estabiliza en $${fx(limit, 3)}$, no en $${fx(full, 3)}$, **sin ningún aviso**. La única pista es la media de los pesos: tiende a $P(S_Q) = ${fx(covered, 3)}$ en lugar de $1$.`}
+        text={(en ? `$P \\not\\ll Q$: the support of $Q$ leaves out mass ${fx(missing, 3)} of $P$. The estimator converges and stabilizes at $${fx(limit, 3)}$, not $${fx(full, 3)}$, **without warning**. The only clue is the mean weight: it tends to $P(S_Q) = ${fx(covered, 3)}$ instead of $1$.` : `$P \\not\\ll Q$: el soporte de $Q$ deja fuera masa ${fx(missing, 3)} de $P$. El estimador converge y se estabiliza en $${fx(limit, 3)}$, no en $${fx(full, 3)}$, **sin ningún aviso**. La única pista es la media de los pesos: tiende a $P(S_Q) = ${fx(covered, 3)}$ en lugar de $1$.`)}
       />
     </Callout>
   ) : infVar ? (
     <Callout tone="warn">
-      <RichText text={`$P \\ll Q$ y el estimador es insesgado, pero las colas de $Q$ son demasiado ligeras frente a las de $P$ ($\\sigma_Q^2 \\le 1/2$, la mitad de la varianza de la campana ancha de $P$): $\\int p^2/q = \\E_Q[w^2] = \\infty$. La varianza es infinita y las estimaciones dan saltos que no se amortiguan con $n$ (la media de los pesos se queda en ${fx(stats.meanW, 3)}$ y la $\\mathrm{ESS}$ en ${fx(stats.ess, 1)} de $${n}$).`} />
+      <RichText text={(en ? `$P \\ll Q$ and the estimator is unbiased, but the tails of $Q$ are too light relative to those of $P$ ($\\sigma_Q^2 \\le 1/2$, half the variance of the wide bell of $P$): $\\int p^2/q = \\E_Q[w^2] = \\infty$. Variance is infinite and estimates make jumps that do not diminish with $n$ (mean weight stays at ${fx(stats.meanW, 3)}$ and $\\mathrm{ESS}$ at ${fx(stats.ess, 1)} of $${n}$).` : `$P \\ll Q$ y el estimador es insesgado, pero las colas de $Q$ son demasiado ligeras frente a las de $P$ ($\\sigma_Q^2 \\le 1/2$, la mitad de la varianza de la campana ancha de $P$): $\\int p^2/q = \\E_Q[w^2] = \\infty$. La varianza es infinita y las estimaciones dan saltos que no se amortiguan con $n$ (la media de los pesos se queda en ${fx(stats.meanW, 3)}$ y la $\\mathrm{ESS}$ en ${fx(stats.ess, 1)} de $${n}$).`)} />
     </Callout>
   ) : stats.ess / n < 0.05 ? (
     <Callout tone="warn">
-      <RichText text={`Insesgado pero casi inútil: la muestra efectiva es $\\mathrm{ESS} = ${fx(stats.ess, 1)}$ de $n = ${n}$ puntos. Unos pocos pesos gigantes (los círculos grandes) dominan la suma.`} />
+      <RichText text={(en ? `Unbiased but almost useless: effective sample size is $\\mathrm{ESS} = ${fx(stats.ess, 1)}$ of $n = ${n}$ points. A few enormous weights (the large circles) dominate the sum.` : `Insesgado pero casi inútil: la muestra efectiva es $\\mathrm{ESS} = ${fx(stats.ess, 1)}$ de $n = ${n}$ puntos. Unos pocos pesos gigantes (los círculos grandes) dominan la suma.`)} />
     </Callout>
   ) : (
     <Callout tone="good">
-      <RichText text={`$Q$ cubre a $P$ y $\\E_Q[w^2]$ es finita: los pesos están repartidos (ESS = ${fx(stats.ess, 0)} de ${n}) y el estimador converge a $\\E_P[f]$.`} />
+      <RichText text={(en ? `$Q$ covers $P$ and $\\E_Q[w^2]$ is finite: weights are spread (ESS = ${fx(stats.ess, 0)} of ${n}) and the estimator converges to $\\E_P[f]$.` : `$Q$ cubre a $P$ y $\\E_Q[w^2]$ es finita: los pesos están repartidos (ESS = ${fx(stats.ess, 0)} de ${n}) y el estimador converge a $\\E_P[f]$.`)} />
     </Callout>
   );
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Mueve y ensancha $Q$. Cada punto rojo es una muestra de $Q$; su radio es proporcional a $\sqrt{w}$ y su área, al peso $w$. Con la uniforme, deja fuera el modo de la derecha de $P$ y mira qué ocurre con la media de los pesos."
+      hint={en ? "Move and widen $Q$. Each red point is a sample from $Q$; its radius is proportional to $\\sqrt{w}$ and its area to weight $w$. With the uniform proposal, leave out the right-hand mode of $P$ and see what happens to mean weight." : "Mueve y ensancha $Q$. Cada punto rojo es una muestra de $Q$; su radio es proporcional a $\\sqrt{w}$ y su área, al peso $w$. Con la uniforme, deja fuera el modo de la derecha de $P$ y mira qué ocurre con la media de los pesos."}
       controls={
         <>
-          <Segmented<Family> label="Familia de $Q$" value={family} onChange={setFamily} options={[{ value: 'gauss', label: 'Gaussiana' }, { value: 'unif', label: 'Uniforme' }]} />
-          <Slider label="Centro de $Q$" value={m} min={-3} max={7} step={0.05} onChange={setM} color={Q_COL} />
-          <Slider label={family === 'gauss' ? 'Desviación $\\sigma_Q$' : 'Semiancho de $Q$'} value={s} min={0.3} max={4} step={0.05} onChange={setS} color={Q_COL} />
-          <Slider label="Muestras $n$" value={logN} min={1} max={Math.log10(NMAX)} step={0.02} onChange={setLogN} format={() => `${n}`} />
-          <Segmented<FKey> label="Función $f$" value={fk} onChange={setFk} options={[{ value: 'x', label: 'x' }, { value: 'x2', label: 'x²' }, { value: 'ind', label: '1[x > 2]' }]} />
-          <Button onClick={() => setSeed((v) => v + 1)}>Nuevas muestras</Button>
+          <Segmented<Family> label={en ? "Family of $Q$" : "Familia de $Q$"} value={family} onChange={setFamily} options={[{ value: 'gauss', label: en ? 'Gaussian' : 'Gaussiana' }, { value: 'unif', label: en ? 'Uniform' : 'Uniforme' }]} />
+          <Slider label={en ? "Center of $Q$" : "Centro de $Q$"} value={m} min={-3} max={7} step={0.05} onChange={setM} color={Q_COL} />
+          <Slider label={family === 'gauss' ? (en ? "Standard deviation $\\sigma_Q$" : 'Desviación $\\sigma_Q$') : (en ? "Half-width of $Q$" : 'Semiancho de $Q$')} value={s} min={0.3} max={4} step={0.05} onChange={setS} color={Q_COL} />
+          <Slider label={en ? "Samples $n$" : "Muestras $n$"} value={logN} min={1} max={Math.log10(NMAX)} step={0.02} onChange={setLogN} format={() => `${n}`} />
+          <Segmented<FKey> label={en ? "Function $f$" : "Función $f$"} value={fk} onChange={setFk} options={[{ value: 'x', label: 'x' }, { value: 'x2', label: 'x²' }, { value: 'ind', label: '1[x > 2]' }]} />
+          <Button onClick={() => setSeed((v) => v + 1)}>{en ? "New samples" : "Nuevas muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\E_P[f]$ exacta" value={fx(full, 4)} />
-          <Readout label={`Estimación con $n = ${n}$`} value={fx(stats.est, 4)} emphasis color={IS_COL} />
-          <Readout label="Media de los pesos (debería ser 1)" value={fx(stats.meanW, 3)} color={Math.abs(stats.meanW - 1) > 0.1 ? Q_COL : undefined} />
-          <Readout label="Muestra efectiva $\mathrm{ESS}$" value={`${fx(stats.ess, 0)}  (${fx((100 * stats.ess) / n, 1)} %)`} />
-          <Readout label="$\E_Q[w^2]$" value={family === 'unif' ? 'finita (soporte acotado)' : infVar ? '∞' : sci(Math.max(1, gaussSecondMoment(m, s)))} />
+          <Readout label={en ? "$\\E_P[f]$ exact" : "$\\E_P[f]$ exacta"} value={fx(full, 4)} />
+          <Readout label={en ? `Estimate with $n = ${n}$` : `Estimación con $n = ${n}$`} value={fx(stats.est, 4)} emphasis color={IS_COL} />
+          <Readout label={en ? "Mean weight (should be 1)" : "Media de los pesos (debería ser 1)"} value={fx(stats.meanW, 3)} color={Math.abs(stats.meanW - 1) > 0.1 ? Q_COL : undefined} />
+          <Readout label={en ? "Effective sample size $\\mathrm{ESS}$" : "Muestra efectiva $\\mathrm{ESS}$"} value={`${fx(stats.ess, 0)}  (${fx((100 * stats.ess) / n, 1)} %)`} />
+          <Readout label="$\E_Q[w^2]$" value={family === 'unif' ? (en ? 'finite (bounded support)' : 'finita (soporte acotado)') : infVar ? '∞' : sci(Math.max(1, gaussSecondMoment(m, s)))} />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Objetivo $p$ (azul), propuesta $q$ (rojo) y las $n$ muestras de $q$ con área proporcional a $w = p/q$" />
+          <RichText text={en ? "Target $p$ (blue), proposal $q$ (red), and $n$ samples from $q$ with area proportional to $w = p/q$" : "Objetivo $p$ (azul), propuesta $q$ (rojo) y las $n$ muestras de $q$ con área proporcional a $w = p/q$"} />
         </div>
-        <Plot x={[X0, X1]} y={[bot, top]} equal={false} height={narrow ? 250 : 270} grid={false} ticks={false} margin={{ left: 10, right: 10, top: 10, bottom: 8 }} ariaLabel="Densidad objetivo, propuesta y muestras ponderadas">
+        <Plot x={[X0, X1]} y={[bot, top]} equal={false} height={narrow ? 250 : 270} grid={false} ticks={false} margin={{ left: 10, right: 10, top: 10, bottom: 8 }} ariaLabel={en ? "Target density, proposal and weighted samples" : "Densidad objetivo, propuesta y muestras ponderadas"}>
           {[-4, -2, 0, 2, 4, 6, 8].map((t) => (
             <PlotText key={t} at={[t, 0]} offset={[0, 12]} style={{ fontWeight: 400, fontSize: 11 }}>{fx(t, 0)}</PlotText>
           ))}
@@ -250,21 +253,21 @@ export default function ImportanceReweighting() {
           ))}
           <Segment from={[X0, bot * 0.1]} to={[X1, bot * 0.1]} color="var(--viz-grid)" width={1} />
           <Rug xs={xsShown} ws={wsShown} color={Q_COL} band={[bot * 0.97, bot * 0.42]} />
-          {biased && <PlotText at={[X1 - 0.2, top * 0.55]} anchor="end" style={{ fill: 'var(--ink)' }}>{'masa de P que Q no ve (magenta)'}</PlotText>}
+          {biased && <PlotText at={[X1 - 0.2, top * 0.55]} anchor="end" style={{ fill: 'var(--ink)' }}>{(en ? "mass of P unseen by Q (magenta)" : 'masa de P que Q no ve (magenta)')}</PlotText>}
         </Plot>
       </div>
       <div style={{ minWidth: 0, marginTop: '0.5rem' }}>
         <div style={panelTitle}>
-          <RichText text="Estimaciones acumuladas según crece $n$ (mismas muestras)" />
+          <RichText text={en ? "Cumulative estimates as $n$ grows (same samples)" : "Estimaciones acumuladas según crece $n$ (mismas muestras)"} />
         </div>
         <LineChart series={series} x={{ label: 'n', domain: [5, NMAX], log: true }} y={{ domain: dom, label: F_INFO[fk].name }} height={narrow ? 210 : 230} hover={false} />
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: '$p$: objetivo', color: P_COL, kind: 'line' },
-            { label: '$q$: propuesta y muestras', color: Q_COL, kind: 'dot' },
-            ...(biased ? [{ label: 'masa fuera de $S_Q$', color: MISS_COL, kind: 'area' as const }] : []),
+            { label: en ? '$p$: target' : '$p$: objetivo', color: P_COL, kind: 'line' },
+            { label: (en ? "$q$: proposal and samples" : '$q$: propuesta y muestras'), color: Q_COL, kind: 'dot' },
+            ...(biased ? [{ label: (en ? "mass outside $S_Q$" : 'masa fuera de $S_Q$'), color: MISS_COL, kind: 'area' as const }] : []),
           ]}
         />
       </div>

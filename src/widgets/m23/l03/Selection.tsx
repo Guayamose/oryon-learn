@@ -37,18 +37,19 @@ function verifier(k:number,c:number,sensitivity:number,specificity:number){
   return result;
 }
 
-export default function Selection(){
+export default function Selection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [sensitivity,setSensitivity]=useState(0.8),[specificity,setSpecificity]=useState(0.8);
   const base=useMemo(prepare,[]);
   const curves=useMemo(()=>[
-    {name:'Cobertura',points:base.map(r=>[r.k,r.cover] as [number,number]),color:'var(--viz-1)'},
-    {name:'Voto',points:base.map(r=>[r.k,r.vote] as [number,number]),color:'var(--viz-2)'},
-    {name:'Voto ponderado',points:base.map(r=>[r.k,r.weighted] as [number,number]),color:'var(--viz-3)'},
-    {name:'Verificador simulado',points:base.map(r=>[r.k,r.countsCorrect.reduce((sum,count,c)=>sum+(count?count*verifier(r.k,c,sensitivity,specificity):0),0)/r.total] as [number,number]),color:'var(--viz-4)'}
-  ],[base,sensitivity,specificity]);
-  return <Widget layout="bottom" hint="Veinte subconjuntos por problema; la curva del verificador promedia exactamente sus decisiones independientes simuladas con acceso a la etiqueta. No predice el rendimiento de un verificador real." onReset={()=>{setSensitivity(0.8);setSpecificity(0.8);}}
-    controls={<><Slider label="Sensibilidad simulada" value={sensitivity} min={0} max={1} step={0.05} onChange={setSensitivity} /><Slider label="Especificidad simulada" value={specificity} min={0} max={1} step={0.05} onChange={setSpecificity} /></>}
-    readouts={<><Readout label="Cobertura, k=64" value={num(curves[0].points[6][1],2)} /><Readout label="Selección simulada, k=64" value={num(curves[3].points[6][1],2)} /></>}>
-    <LineChart series={curves} x={{label:'k (escala logarítmica)',domain:[1,64],log:true}} y={{label:'Media sobre problemas',domain:[0,1]}} />
+    {name:(en ? 'Coverage' : 'Cobertura'),points:base.map(r=>[r.k,r.cover] as [number,number]),color:'var(--viz-1)'},
+    {name:(en ? 'Vote' : 'Voto'),points:base.map(r=>[r.k,r.vote] as [number,number]),color:'var(--viz-2)'},
+    {name:(en ? 'Weighted vote' : 'Voto ponderado'),points:base.map(r=>[r.k,r.weighted] as [number,number]),color:'var(--viz-3)'},
+    {name:(en ? 'Simulated verifier' : 'Verificador simulado'),points:base.map(r=>[r.k,r.countsCorrect.reduce((sum,count,c)=>sum+(count?count*verifier(r.k,c,sensitivity,specificity):0),0)/r.total] as [number,number]),color:'var(--viz-4)'}
+  ],[base,sensitivity,specificity,en]);
+  return <Widget locale={locale} layout="bottom" hint={en ? "Twenty subsets per problem; the verifier curve exactly averages its simulated independent decisions with access to the label. It does not predict real verifier performance." : "Veinte subconjuntos por problema; la curva del verificador promedia exactamente sus decisiones independientes simuladas con acceso a la etiqueta. No predice el rendimiento de un verificador real."} onReset={()=>{setSensitivity(0.8);setSpecificity(0.8);}}
+    controls={<><Slider label={en ? "Simulated sensitivity" : "Sensibilidad simulada"} value={sensitivity} min={0} max={1} step={0.05} onChange={setSensitivity} /><Slider label={en ? "Simulated specificity" : "Especificidad simulada"} value={specificity} min={0} max={1} step={0.05} onChange={setSpecificity} /></>}
+    readouts={<><Readout label={en ? "Coverage, k=64" : "Cobertura, k=64"} value={num(curves[0].points[6][1],2)} /><Readout label={en ? "Simulated selection, k=64" : "Selección simulada, k=64"} value={num(curves[3].points[6][1],2)} /></>}>
+    <LineChart series={curves} x={{label:(en ? 'k (logarithmic scale)' : 'k (escala logarítmica)'),domain:[1,64],log:true}} y={{label:(en ? 'Mean over problems' : 'Media sobre problemas'),domain:[0,1]}} />
   </Widget>;
 }

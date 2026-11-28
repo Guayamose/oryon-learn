@@ -122,7 +122,8 @@ function LogGauge({ label, value, color, lo = -2, hi = 2 }: { label: string; val
   );
 }
 
-export default function DerivativeLimitFailure() {
+export default function DerivativeLimitFailure({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('osc');
   const [n, setN] = useState(6);
@@ -173,12 +174,13 @@ export default function DerivativeLimitFailure() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset()}
-      hint="Sube $n$ y observa los dos indicadores. Arrastra $x_0$ para ver la recta tangente de $f_n$ en ese punto."
+      hint={en ? "Increase $n$ and observe both indicators. Drag $x_0$ to see the tangent line of $f_n$ there." : "Sube $n$ y observa los dos indicadores. Arrastra $x_0$ para ver la recta tangente de $f_n$ en ese punto."}
       controls={
         <>
           <Segmented
-            label="Sucesión"
+            label={en ? "Sequence" : "Sucesión"}
             value={key}
             options={(Object.keys(EX) as Key[]).map((k) => ({ value: k, label: EX[k].label }))}
             onChange={(k) => {
@@ -192,12 +194,12 @@ export default function DerivativeLimitFailure() {
       readouts={
         <>
           <Readout label="$\norm{f_n - f}_\infty$" value={sig(supF, 3)} />
-          <Readout label="$\norm{f_n' - g}_\infty$" value={key === 'abs' ? '1 (no se alcanza)' : sig(supD, 3)} emphasis />
-          <Readout label="Distancia en la norma $C^1$" value={key === 'osc' ? sig(supF + supD, 3) : 'no definida'} />
+          <Readout label="$\norm{f_n' - g}_\infty$" value={key === 'abs' ? (en ? '1 (not attained)' : '1 (no se alcanza)') : sig(supD, 3)} emphasis />
+          <Readout label={en ? "Distance in the $C^1$ norm" : "Distancia en la norma $C^1$"} value={key === 'osc' ? sig(supF + supD, 3) : (en ? 'undefined' : 'no definida')} />
           <Readout label="$f_n'(x_0)$" value={num(dx0, 3)} />
           <Readout label="$g(x_0)$" value={num(e.dlim(x0), 0)} />
           <Callout tone="warn">
-            <RichText text={e.note} />
+            <RichText text={en ? ({ osc: 'Amplitude $1/n$, slope up to $n$: the ratio is $n^2$. Uniform closeness to $0$ says nothing about derivatives.', abs: 'Each $f_n$ is $C^\\infty$ and $\\norm{f_n - \\abs{x}}_\\infty = 1/n$, but the limit is not differentiable at $0$ (nor in $C^1$, so the $C^1$ distance is undefined). The derivatives tend to $\\operatorname{sign} x$ pointwise, with uniform distance $1$ for every $n$.' } as const)[key] : e.note} />
           </Callout>
         </>
       }
@@ -207,9 +209,9 @@ export default function DerivativeLimitFailure() {
         <LogGauge label="$\norm{f_n' - g}_\infty$" value={key === 'abs' ? 1 : supD} color={ROLE.v} />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text={`$f_n(x) = ${e.fTex}$ y su límite $f$`} />
+        <RichText text={`$f_n(x) = ${e.fTex}$ ${en ? 'and its limit' : 'y su límite'} $f$`} />
       </div>
-      <Plot x={[e.a - pad, e.b + pad]} y={e.yTop} equal={false} height={narrow ? 170 : 200} grid="major" ticks ariaLabel="Gráfica de f_n y de su límite uniforme">
+      <Plot x={[e.a - pad, e.b + pad]} y={e.yTop} equal={false} height={narrow ? 170 : 200} grid="major" ticks ariaLabel={en ? "Graph of f_n and its uniform limit" : "Gráfica de f_n y de su límite uniforme"}>
         <Region f={(x) => e.lim(x) + supF} g={(x) => e.lim(x) - supF} a={e.a} b={e.b} color={ROLE.u} opacity={0.1} />
         <Curve points={Array.from({ length: 201 }, (_, i) => { const x = e.a + ((e.b - e.a) * i) / 200; return [x, e.lim(x)] as Vec2; })} color="var(--ink-2)" width={1.75} dashed />
         <Curve points={fPts} color={ROLE.u} width={key === 'osc' && nn > 12 ? 1.5 : 2.25} />
@@ -225,13 +227,13 @@ export default function DerivativeLimitFailure() {
           r={6}
           label="x_0"
           labelOffset={[8, -24]}
-          name="punto x0"
+          name={en ? "point x0" : "punto x0"}
         />
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.25rem' }}>
-        <RichText text={`$f_n'(x) = ${e.dTex}$ y ${key === 'osc' ? "$g = f' = 0$" : '$g = \\operatorname{sign} x$, su límite puntual'}`} />
+        <RichText text={`$f_n'(x) = ${e.dTex}$ ${en ? 'and' : 'y'} ${key === 'osc' ? "$g = f' = 0$" : en ? '$g = \\operatorname{sign} x$, its pointwise limit' : '$g = \\operatorname{sign} x$, su límite puntual'}`} />
       </div>
-      <Plot x={[e.a - pad, e.b + pad]} y={e.yBot} equal={false} height={narrow ? 150 : 175} grid="major" ticks ariaLabel="Gráfica de la derivada de f_n">
+      <Plot x={[e.a - pad, e.b + pad]} y={e.yBot} equal={false} height={narrow ? 150 : 175} grid="major" ticks ariaLabel={en ? "Graph of the derivative of f_n" : "Gráfica de la derivada de f_n"}>
         {key === 'osc' ? (
           <Segment from={[e.a, 0]} to={[e.b, 0]} color="var(--ink-2)" width={1.75} dashed />
         ) : (
@@ -249,9 +251,9 @@ export default function DerivativeLimitFailure() {
         <Legend
           items={[
             { label: '$f_n$', color: ROLE.u },
-            { label: 'límite $f$ y su derivada (o límite puntual $g$)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: '$f_n\'$ y tangente en $x_0$', color: ROLE.v },
-            { label: 'banda $f \\pm \\norm{f_n - f}_\\infty$', color: ROLE.u, kind: 'area' },
+            { label: en ? 'limit $f$ and its derivative (or pointwise limit $g$)' : 'límite $f$ y su derivada (o límite puntual $g$)', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? '$f_n\'$ and tangent at $x_0$' : '$f_n\'$ y tangente en $x_0$', color: ROLE.v },
+            { label: en ? 'band $f \\pm \\norm{f_n - f}_\\infty$' : 'banda $f \\pm \\norm{f_n - f}_\\infty$', color: ROLE.u, kind: 'area' },
           ]}
         />
       </div>

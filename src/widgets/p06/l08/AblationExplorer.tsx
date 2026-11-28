@@ -8,27 +8,27 @@ type Data = { runs: Run[]; protocol?: Record<string, unknown>; selection?: Recor
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const record = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x);
 
-function parseData(value: unknown): Data {
-  if (!record(value) || !Array.isArray(value.runs) || !value.runs.length || value.runs.length > 620) throw new Error('runs debe ser un array de 1 a 620 ejecuciones.');
-  for (const key of ['protocol', 'selection'] as const) if (value[key] != null && !record(value[key])) throw new Error(`${key} debe ser un objeto.`);
+function parseData(value: unknown, english = false): Data {
+  if (!record(value) || !Array.isArray(value.runs) || !value.runs.length || value.runs.length > 620) throw new Error(english ? 'runs must be an array of 1 to 620 runs.' : 'runs debe ser un array de 1 a 620 ejecuciones.');
+  for (const key of ['protocol', 'selection'] as const) if (value[key] != null && !record(value[key])) throw new Error(english ? `${key} must be an object.` : `${key} debe ser un objeto.`);
   const keys = new Set<string>();
   const counts = new Map<string, number>();
   const runs = value.runs.map((item: unknown, i: number): Run => {
-    if (!record(item) || typeof item.variant !== 'string' || !item.variant.trim() || item.variant.length > 120 || !Number.isSafeInteger(item.seed) || !Array.isArray(item.checkpoints) || !item.checkpoints.length || item.checkpoints.length > 10000) throw new Error(`Ejecución ${i + 1}: se necesitan variant, seed entero y checkpoints no vacío.`);
+    if (!record(item) || typeof item.variant !== 'string' || !item.variant.trim() || item.variant.length > 120 || !Number.isSafeInteger(item.seed) || !Array.isArray(item.checkpoints) || !item.checkpoints.length || item.checkpoints.length > 10000) throw new Error(english ? `Run ${i + 1}: variant, integer seed, and nonempty checkpoints are required.` : `Ejecución ${i + 1}: se necesitan variant, seed entero y checkpoints no vacío.`);
     const variant = item.variant.trim();
     const seed = item.seed as number;
     const key = JSON.stringify([variant, seed]);
-    if (keys.has(key)) throw new Error(`Hay más de una ejecución de ${variant} con semilla ${seed}; exporta solo la tasa seleccionada.`);
+    if (keys.has(key)) throw new Error(english ? `Multiple runs of ${variant} use seed ${seed}; export only the selected rate.` : `Hay más de una ejecución de ${variant} con semilla ${seed}; exporta solo la tasa seleccionada.`);
     keys.add(key);
     counts.set(variant, (counts.get(variant) ?? 0) + 1);
-    if (counts.get(variant)! > 31) throw new Error('Se admiten hasta 31 semillas por variante.');
-    if (item.lr != null && (!finite(item.lr) || item.lr <= 0)) throw new Error(`La tasa de ${variant} debe ser positiva y finita.`);
-    if (item.config != null && !record(item.config)) throw new Error(`config de ${variant} debe ser un objeto.`);
+    if (counts.get(variant)! > 31) throw new Error(english ? 'At most 31 seeds are allowed per variant.' : 'Se admiten hasta 31 semillas por variante.');
+    if (item.lr != null && (!finite(item.lr) || item.lr <= 0)) throw new Error(english ? `Rate for ${variant} must be positive and finite.` : `La tasa de ${variant} debe ser positiva y finita.`);
+    if (item.config != null && !record(item.config)) throw new Error(english ? `config for ${variant} must be an object.` : `config de ${variant} debe ser un objeto.`);
     const checkpoints = item.checkpoints.map((p: unknown): Checkpoint => {
-      if (!record(p) || !Number.isSafeInteger(p.tokens) || (p.tokens as number) < 0 || !finite(p.val_loss) || p.val_loss < 0) throw new Error(`Cada checkpoint de ${variant} necesita tokens entero no negativo y val_loss finita no negativa.`);
+      if (!record(p) || !Number.isSafeInteger(p.tokens) || (p.tokens as number) < 0 || !finite(p.val_loss) || p.val_loss < 0) throw new Error(english ? `Each ${variant} checkpoint needs a nonnegative integer tokens and finite nonnegative val_loss.` : `Cada checkpoint de ${variant} necesita tokens entero no negativo y val_loss finita no negativa.`);
       return { tokens: p.tokens as number, val_loss: p.val_loss };
     }).sort((a: Checkpoint, b: Checkpoint) => a.tokens - b.tokens);
-    if (checkpoints.some((p: Checkpoint, j: number) => j > 0 && p.tokens === checkpoints[j - 1].tokens)) throw new Error(`Tokens duplicados en ${variant}, semilla ${seed}.`);
+    if (checkpoints.some((p: Checkpoint, j: number) => j > 0 && p.tokens === checkpoints[j - 1].tokens)) throw new Error(english ? `Duplicate tokens in ${variant}, seed ${seed}.` : `Tokens duplicados en ${variant}, semilla ${seed}.`);
     return { variant, seed, checkpoints, lr: item.lr as number | undefined, config: item.config as Record<string, unknown> | undefined };
   });
   return { runs, protocol: value.protocol as Record<string, unknown> | undefined, selection: value.selection as Record<string, unknown> | undefined };
@@ -66,7 +66,8 @@ const pickDefaults = (d: Data) => {
 const INITIAL = pickDefaults(BUNDLED);
 
 /** Curvas por semilla y diferencias emparejadas frente a la referencia, con intervalos t. */
-export default function AblationExplorer() {
+export default function AblationExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [data, setData] = useState<Data>(BUNDLED);
   const [source, setSource] = useState(BUNDLED_SOURCE);
   const [baseline, setBaseline] = useState(INITIAL.base);
@@ -93,40 +94,40 @@ export default function AblationExplorer() {
   async function load(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    try { apply(parseData(JSON.parse(await file.text())), file.name); }
-    catch (e) { setError(e instanceof Error ? e.message : 'No se pudo leer el JSON.'); }
+    try { apply(parseData(JSON.parse(await file.text()), english), file.name); }
+    catch (e) { setError(e instanceof Error ? e.message : english ? 'Could not read JSON.' : 'No se pudo leer el JSON.'); }
     event.target.value = '';
   }
 
   const options = variants.map(v => ({ value: v, label: v }));
   const series = visible.map(run => ({
-    name: `${run.variant}, semilla ${run.seed}`,
+    name: `${run.variant}, ${english ? 'seed' : 'semilla'} ${run.seed}`,
     points: run.checkpoints.map(p => [p.tokens, p.val_loss] as [number, number]),
     color: run.variant === baseline ? 'var(--viz-1)' : 'var(--viz-2)', dashed: run.variant === baseline,
   }));
   const fmtDelta = (v: number | null) => v === null ? '' : `${v > 0 ? '+' : ''}${num(v, 4)}`;
 
   return <Widget layout="bottom"
-    hint="Elige referencia y variante; mueve el punto de control. En el panel inferior, pulsa una fila para ver sus curvas."
+    hint={english ? 'Choose a reference and variant, then move the checkpoint. Select a row in the lower panel to view its curves.' : 'Elige referencia y variante; mueve el punto de control. En el panel inferior, pulsa una fila para ver sus curvas.'}
     onReset={() => apply(BUNDLED, BUNDLED_SOURCE)}
     controls={<>
-      <Select label="Referencia" value={baseline} onChange={v => { setBaseline(v); setSeed('all'); }} options={options} />
-      <Select label="Variante" value={variant} onChange={v => { setVariant(v); setSeed('all'); }} options={options} />
-      <Select label="Semillas visibles" value={seed} onChange={setSeed} options={[{ value: 'all', label: 'Todas' }, ...seeds.map(s => ({ value: String(s), label: `Semilla ${s}` }))]} />
-      {steps.length > 1 && <Slider label="Punto de control" value={selectedIndex} min={0} max={steps.length - 1} step={1} onChange={setIndex} format={v => `${fmtCount(steps[v])} tokens`} />}
-      <label style={{ display: 'block', color: 'var(--ink-2)', fontSize: '0.85rem', minWidth: 0 }}>Cargar el JSON de tu barrido<input type="file" accept="application/json,.json" onChange={load} style={{ display: 'block', width: '100%', marginTop: '0.3rem', color: 'var(--ink)' }} /></label>
+      <Select label={english ? 'Reference' : 'Referencia'} value={baseline} onChange={v => { setBaseline(v); setSeed('all'); }} options={options} />
+      <Select label={english ? 'Variant' : 'Variante'} value={variant} onChange={v => { setVariant(v); setSeed('all'); }} options={options} />
+      <Select label={english ? 'Visible seeds' : 'Semillas visibles'} value={seed} onChange={setSeed} options={[{ value: 'all', label: english ? 'All' : 'Todas' }, ...seeds.map(s => ({ value: String(s), label: `${english ? 'Seed' : 'Semilla'} ${s}` }))]} />
+      {steps.length > 1 && <Slider label={english ? 'Checkpoint' : 'Punto de control'} value={selectedIndex} min={0} max={steps.length - 1} step={1} onChange={setIndex} format={v => `${fmtCount(steps[v])} tokens`} />}
+      <label style={{ display: 'block', color: 'var(--ink-2)', fontSize: '0.85rem', minWidth: 0 }}>{english ? 'Load JSON from your sweep' : 'Cargar el JSON de tu barrido'}<input type="file" accept="application/json,.json" onChange={load} style={{ display: 'block', width: '100%', marginTop: '0.3rem', color: 'var(--ink)' }} /></label>
     </>}
     readouts={<>
-      <Readout label="Tokens" value={tokens === undefined ? 'sin datos' : fmtCount(tokens)} />
-      <Readout label="Pares" value={String(current.n)} />
-      <Readout label="Δ media" value={baseline === variant ? 'misma variante' : current.mean === null ? 'sin pareja' : fmtDelta(current.mean)} emphasis />
-      <Readout label="IC t del 95 %" value={current.lo === null || current.hi === null ? 'insuficiente' : `[${fmtDelta(current.lo)}, ${fmtDelta(current.hi)}]`} />
+      <Readout label="Tokens" value={tokens === undefined ? english ? 'no data' : 'sin datos' : fmtCount(tokens)} />
+      <Readout label={english ? 'Pairs' : 'Pares'} value={String(current.n)} />
+      <Readout label={english ? 'Mean Δ' : 'Δ media'} value={baseline === variant ? english ? 'same variant' : 'misma variante' : current.mean === null ? english ? 'no pair' : 'sin pareja' : fmtDelta(current.mean)} emphasis />
+      <Readout label={english ? '95% t CI' : 'IC t del 95 %'} value={current.lo === null || current.hi === null ? english ? 'insufficient' : 'insuficiente' : `[${fmtDelta(current.lo)}, ${fmtDelta(current.hi)}]`} />
     </>}>
     <div style={{ minWidth: 0, color: 'var(--ink)', lineHeight: 1.5 }}>
-      {error && <p role="alert">No se cargó el archivo: {error}</p>}
-      <p style={{ margin: '0 0 0.5rem', fontSize: '0.9rem', color: 'var(--ink-2)' }}>Origen: {source}. Referencia en trazo discontinuo, variante en continuo; la línea vertical marca el punto de control.</p>
-      {series.length ? <LineChart series={series} x={{ label: 'Tokens de entrenamiento', format: fmtCount }} y={{ label: 'Pérdida de validación (nats)' }} marker={tokens} height={narrow ? 220 : 260} /> : <p>No hay curvas para esta selección.</p>}
-      <p style={{ margin: '0.75rem 0 0.25rem' }}><strong>Todas las variantes frente a «{baseline}»</strong> en {tokens === undefined ? 'ningún punto de control' : `${fmtCount(tokens)} tokens`}: punto, media de Δ = variante − referencia; barra, intervalo t del 95 %. A la izquierda del cero, la variante tiene menos pérdida.</p>
+      {error && <p role="alert">{english ? 'File not loaded:' : 'No se cargó el archivo:'} {error}</p>}
+      <p style={{ margin: '0 0 0.5rem', fontSize: '0.9rem', color: 'var(--ink-2)' }}>{english ? 'Source' : 'Origen'}: {english && source === BUNDLED_SOURCE ? 'included short verification run (150 steps per run)' : source}. {english ? 'Reference is dashed, variant solid; the vertical line marks the checkpoint.' : 'Referencia en trazo discontinuo, variante en continuo; la línea vertical marca el punto de control.'}</p>
+      {series.length ? <LineChart series={series} x={{ label: english ? 'Training tokens' : 'Tokens de entrenamiento', format: fmtCount }} y={{ label: english ? 'Validation loss (nats)' : 'Pérdida de validación (nats)' }} marker={tokens} height={narrow ? 220 : 260} /> : <p>{english ? 'No curves for this selection.' : 'No hay curvas para esta selección.'}</p>}
+      <p style={{ margin: '0.75rem 0 0.25rem' }}><strong>{english ? `All variants against “${baseline}”` : `Todas las variantes frente a «${baseline}»`}</strong> {english ? 'at' : 'en'} {tokens === undefined ? english ? 'no checkpoint' : 'ningún punto de control' : `${fmtCount(tokens)} tokens`}: {english ? 'point, mean Δ = variant − reference; bar, 95% t interval. Left of zero, the variant has lower loss.' : 'punto, media de Δ = variante − referencia; barra, intervalo t del 95 %. A la izquierda del cero, la variante tiene menos pérdida.'}</p>
       <div role="list" style={{ display: 'grid', gap: '0.2rem' }}>
         {forest.map(s => {
           const active = s.variant === variant;
@@ -138,7 +139,7 @@ export default function AblationExplorer() {
               {s.lo !== null && s.hi !== null && <span style={{ position: 'absolute', left: pos(s.lo), width: `calc(${pos(s.hi)} - ${pos(s.lo)})`, top: 8, height: 2, background: active ? 'var(--viz-2)' : 'var(--ink-2)' }} />}
               {s.mean !== null && <span style={{ position: 'absolute', left: `calc(${pos(s.mean)} - 5px)`, top: 4, width: 10, height: 10, borderRadius: '50%', background: active ? 'var(--viz-2)' : 'var(--ink-2)' }} />}
             </span>
-            {!narrow && <span style={{ minWidth: 0, fontVariantNumeric: 'tabular-nums', color: 'var(--ink-2)' }}>{s.mean === null ? 'sin pares' : `${fmtDelta(s.mean)} (n = ${s.n})`}</span>}
+            {!narrow && <span style={{ minWidth: 0, fontVariantNumeric: 'tabular-nums', color: 'var(--ink-2)' }}>{s.mean === null ? english ? 'no pairs' : 'sin pares' : `${fmtDelta(s.mean)} (n = ${s.n})`}</span>}
           </button>;
         })}
       </div>
@@ -151,9 +152,9 @@ export default function AblationExplorer() {
         </span>
         {!narrow && <span />}
       </div>
-      {current.diffs.length > 0 && baseline !== variant && <p style={{ fontSize: '0.88rem' }}>Δ por semilla de «{variant}»: {current.diffs.map(p => `semilla ${p.seed}: ${fmtDelta(p.difference)}`).join(' · ')}</p>}
-      <p style={{ color: 'var(--ink-2)', fontSize: '0.85rem' }}>Se emparejan ejecuciones con la misma semilla y el mismo punto de control (checkpoint), sin interpolar. El intervalo presupone diferencias independientes y aproximadamente normales; con tres semillas es muy ancho, y un intervalo que contiene el cero no demuestra que el efecto sea nulo. No corrige por comparaciones múltiples.</p>
-      <details><summary>Protocolo y configuración registrados</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '0.75rem' }}>{JSON.stringify({ protocol: data.protocol, selection: data.selection, runs: visible.map(({ variant: name, seed: s, lr, config }) => ({ variant: name, seed: s, lr, config })) }, null, 1)}</pre></details>
+      {current.diffs.length > 0 && baseline !== variant && <p style={{ fontSize: '0.88rem' }}>{english ? `Δ per seed for “${variant}”` : `Δ por semilla de «${variant}»`}: {current.diffs.map(p => `${english ? 'seed' : 'semilla'} ${p.seed}: ${fmtDelta(p.difference)}`).join(' · ')}</p>}
+      <p style={{ color: 'var(--ink-2)', fontSize: '0.85rem' }}>{english ? 'Runs are paired by seed and checkpoint without interpolation. The interval assumes independent, approximately normal differences; with three seeds it is very wide, and an interval containing zero does not prove a null effect. It does not correct for multiple comparisons.' : 'Se emparejan ejecuciones con la misma semilla y el mismo punto de control (checkpoint), sin interpolar. El intervalo presupone diferencias independientes y aproximadamente normales; con tres semillas es muy ancho, y un intervalo que contiene el cero no demuestra que el efecto sea nulo. No corrige por comparaciones múltiples.'}</p>
+      <details><summary>{english ? 'Recorded protocol and configuration' : 'Protocolo y configuración registrados'}</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '0.75rem' }}>{JSON.stringify({ protocol: data.protocol, selection: data.selection, runs: visible.map(({ variant: name, seed: s, lr, config }) => ({ variant: name, seed: s, lr, config })) }, null, 1)}</pre></details>
     </div>
   </Widget>;
 }

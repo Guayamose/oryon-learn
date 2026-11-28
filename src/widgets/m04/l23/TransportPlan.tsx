@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useRef, useState, type PointerEvent as RPointerEvent, type KeyboardEvent as RKeyboardEvent } from 'react';
 import { Widget, Segmented, Select, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, solveOT, fx, p2, panelTitle, twoCols, cellStyle, mixColor, SvgText, TXT } from './lib';
@@ -55,7 +57,8 @@ const C_Q = 'var(--viz-2)';
 const C_MOVE = 'var(--viz-5)';
 const C_STAY = 'var(--ink-3)';
 
-export default function TransportPlan() {
+export default function TransportPlan({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [preset, setPreset] = useState<PresetKey>('shift');
   const [p, setP] = useState<number[]>(PRESETS.shift.p);
   const [q, setQ] = useState<number[]>(PRESETS.shift.q);
@@ -215,39 +218,39 @@ export default function TransportPlan() {
 
   const status = (() => {
     if (coupling === 'indep')
-      return { tone: 'warn' as const, text: `El acoplamiento independiente $\\pi = P \\otimes Q$ siempre existe, pero mueve casi toda la masa: coste ${fx(res.c, 3)} frente a ${fx(res.cOpt, 3)} del óptimo.` };
+      return { tone: 'warn' as const, text: en ? `The independent coupling $\\pi = P \\otimes Q$ always exists but moves almost all mass: cost ${fx(res.c, 3)} versus the optimal ${fx(res.cOpt, 3)}.` : `El acoplamiento independiente $\\pi = P \\otimes Q$ siempre existe, pero mueve casi toda la masa: coste ${fx(res.c, 3)} frente a ${fx(res.cOpt, 3)} del óptimo.` };
     if (cost === 'zero')
-      return { tone: 'good' as const, text: `Acoplamiento maximal: en cada punto se queda quieta la masa $\\min(p, q)$ y solo se mueve el exceso. $\\Pr(X \\neq Y) = ${fx(1 - res.stay, 3)} = \\mathrm{TV}$. La longitud de los saltos no cuenta.` };
+      return { tone: 'good' as const, text: en ? `Maximal coupling: at each point mass $\\min(p, q)$ stays and only the excess moves. $\\Pr(X \\neq Y) = ${fx(1 - res.stay, 3)} = \\mathrm{TV}$. Jump length does not matter.` : `Acoplamiento maximal: en cada punto se queda quieta la masa $\\min(p, q)$ y solo se mueve el exceso. $\\Pr(X \\neq Y) = ${fx(1 - res.stay, 3)} = \\mathrm{TV}$. La longitud de los saltos no cuenta.` };
     if (cost === 'sqrt')
-      return { tone: 'info' as const, text: res.mono ? 'Coste cóncavo: aquí el plan óptimo sigue siendo monótono.' : 'Coste cóncavo: compensa dejar quieta la masa compartida y dar pocos saltos largos. El plan óptimo ya no es monótono (hay cruces).' };
+      return { tone: 'info' as const, text: res.mono ? (en ? "Concave cost: here the optimal plan remains monotone." : 'Coste cóncavo: aquí el plan óptimo sigue siendo monótono.') : (en ? "Concave cost: it pays to leave shared mass in place and make a few long jumps. The optimal plan is no longer monotone (there are crossings)." : 'Coste cóncavo: compensa dejar quieta la masa compartida y dar pocos saltos largos. El plan óptimo ya no es monótono (hay cruces).') };
     if (cost === 'abs' && Math.abs(res.cMax - res.cOpt) < 1e-6)
-      return { tone: 'info' as const, text: `Con $|x - y|$ el plan monótono es óptimo, pero no el único: el acoplamiento maximal también cuesta ${fx(res.cOpt, 3)}.` };
-    return { tone: 'info' as const, text: 'Coste convexo: el plan óptimo es monótono. La masa se empareja por orden, sin cruces, como los cuantiles.' };
+      return { tone: 'info' as const, text: en ? `With $|x - y|$ the monotone plan is optimal but not unique: maximal coupling also costs ${fx(res.cOpt, 3)}.` : `Con $|x - y|$ el plan monótono es óptimo, pero no el único: el acoplamiento maximal también cuesta ${fx(res.cOpt, 3)}.` };
+    return { tone: 'info' as const, text: (en ? "Convex cost: the optimal plan is monotone. Mass is matched in order, without crossings, like quantiles." : 'Coste convexo: el plan óptimo es monótono. La masa se empareja por orden, sin cruces, como los cuantiles.') };
   })();
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={() => reset()}
-      hint="Arrastra las barras de $P$ (arriba) y de $Q$ (abajo) para cambiar las masas; cambia el coste y compara los planes."
+      hint={en ? "Drag the bars of $P$ (top) and $Q$ (bottom) to change masses; change the cost and compare plans." : "Arrastra las barras de $P$ (arriba) y de $Q$ (abajo) para cambiar las masas; cambia el coste y compara los planes."}
       controls={
         <>
           <Select
-            label="Histogramas"
+            label={en ? "Histograms" : "Histogramas"}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ shift: "Shifted uniforms", split: "One mode versus two", close: "Nearly equal" } as Record<PresetKey, string>)[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setPreset(k);
               setP(PRESETS[k].p);
               setQ(PRESETS[k].q);
             }}
           />
-          <Segmented label="Coste $c(x, y)$" value={cost} options={(Object.keys(COSTS) as CostKey[]).map((k) => ({ value: k, label: COSTS[k].label }))} onChange={setCost} />
+          <Segmented label={en ? "Cost $c(x, y)$" : "Coste $c(x, y)$"} value={cost} options={(Object.keys(COSTS) as CostKey[]).map((k) => ({ value: k, label: COSTS[k].label }))} onChange={setCost} />
           <Segmented
-            label="Acoplamiento"
+            label={en ? "Coupling" : "Acoplamiento"}
             value={coupling}
             options={[
-              { value: 'opt', label: 'óptimo' },
-              { value: 'indep', label: 'independiente' },
+              { value: 'opt', label: (en ? "optimal" : 'óptimo') },
+              { value: 'indep', label: (en ? "independent" : 'independiente') },
             ]}
             onChange={setCoupling}
           />
@@ -255,12 +258,12 @@ export default function TransportPlan() {
       }
       readouts={
         <>
-          <Readout label={`Coste $\\E[c(X, Y)]$ del plan`} value={fx(res.c, 3)} emphasis />
+          <Readout label={`${en ? "Plan cost" : "Coste"} $\\E[c(X, Y)]$${en ? "" : " del plan"}`} value={fx(res.c, 3)} emphasis />
           <Readout label="$W_1(P, Q)$" value={fx(res.w1, 3)} color={C_MOVE} />
           <Readout label="$W_2(P, Q)$" value={fx(res.w2, 3)} />
           <Readout label="$\mathrm{TV}(P, Q)$" value={fx(res.tv, 3)} />
-          <Readout label="Masa quieta $\sum_x \pi(x, x)$" value={fx(res.stay, 3)} />
-          <Readout label="$1 - \mathrm{TV}$ (la máxima posible)" value={fx(1 - res.tv, 3)} />
+          <Readout label={en ? "Stationary mass $\\sum_x \\pi(x, x)$" : "Masa quieta $\\sum_x \\pi(x, x)$"} value={fx(res.stay, 3)} />
+          <Readout label={en ? "$1 - \\mathrm{TV}$ (maximum possible)" : "$1 - \\mathrm{TV}$ (la máxima posible)"} value={fx(1 - res.tv, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -270,7 +273,7 @@ export default function TransportPlan() {
       <div style={twoCols(narrow, 1.2)}>
         <div style={cellStyle} ref={refL}>
           <div style={panelTitle}>
-            <RichText text="La masa de $P$ viaja hacia $Q$: grosor de cada banda $\propto \pi(x, y)$" />
+            <RichText text={en ? "Mass from $P$ travels to $Q$: band thickness $\\propto \\pi(x, y)$" : "La masa de $P$ viaja hacia $Q$: grosor de cada banda $\\propto \\pi(x, y)$"} />
           </div>
           <svg
             ref={svgRef}
@@ -278,7 +281,7 @@ export default function TransportPlan() {
             height={H}
             viewBox={`0 0 ${wL} ${H}`}
             role="img"
-            aria-label="Histogramas de P y Q con bandas que representan el plan de transporte"
+            aria-label={en ? "Histograms of P and Q with bands representing the transport plan" : "Histogramas de P y Q con bandas que representan el plan de transporte"}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'ns-resize', userSelect: 'none' }}
             onPointerDown={onDown}
             onPointerMove={onMove}
@@ -304,7 +307,7 @@ export default function TransportPlan() {
                     rx={2}
                     tabIndex={0}
                     role="slider"
-                    aria-label={`masa de P en x = ${i}`}
+                    aria-label={`${en ? "mass of P at x" : "masa de P en x"} = ${i}`}
                     aria-valuenow={Number(p[i].toFixed(3))}
                     aria-valuemin={0}
                     aria-valuemax={PMAX}
@@ -319,7 +322,7 @@ export default function TransportPlan() {
                     rx={2}
                     tabIndex={0}
                     role="slider"
-                    aria-label={`masa de Q en y = ${i}`}
+                    aria-label={`${en ? "mass of Q at y" : "masa de Q en y"} = ${i}`}
                     aria-valuenow={Number(q[i].toFixed(3))}
                     aria-valuemin={0}
                     aria-valuemax={PMAX}
@@ -343,9 +346,9 @@ export default function TransportPlan() {
         </div>
         <div style={cellStyle} ref={refR}>
           <div style={panelTitle}>
-            <RichText text="El plan $\pi$: filas $x$ (de $P$), columnas $y$ (de $Q$)" />
+            <RichText text={en ? "Plan $\\pi$: rows $x$ (from $P$), columns $y$ (from $Q$)" : "El plan $\\pi$: filas $x$ (de $P$), columnas $y$ (de $Q$)"} />
           </div>
-          <svg width={WM} height={HM} viewBox={`0 0 ${WM} ${HM}`} role="img" aria-label="Matriz del plan de transporte con sus marginales" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={WM} height={HM} viewBox={`0 0 ${WM} ${HM}`} role="img" aria-label={en ? "Transport-plan matrix with its marginals" : "Matriz del plan de transporte con sus marginales"} style={{ display: 'block', maxWidth: '100%' }}>
             {/* marginales: P a la izquierda (horizontales), Q arriba (verticales) */}
             {XS.map((i) => {
               const L = p2((p[i] / mmax) * (marg - 6));
@@ -384,7 +387,7 @@ export default function TransportPlan() {
             {/* diagonal: masa que no se mueve */}
             <path d={`M${gx0},${gy0}L${p2(gx0 + K * cs)},${p2(gy0 + K * cs)}`} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" opacity={0.7} />
             <text x={p2(gx0 + (K * cs) / 2)} y={p2(gy0 + K * cs + 16)} textAnchor="middle" style={{ ...TXT, fill: 'var(--ink-2)' }}>
-              {coupling === 'opt' ? `coste óptimo ${fx(res.c, 3)} · independiente ${fx(res.indepCost, 3)}` : `coste ${fx(res.c, 3)} · óptimo ${fx(res.cOpt, 3)}`}
+              {coupling === 'opt' ? `${en ? "optimal cost" : "coste óptimo"} ${fx(res.c, 3)} · ${en ? "independent" : "independiente"} ${fx(res.indepCost, 3)}` : `${en ? "cost" : "coste"} ${fx(res.c, 3)} · ${en ? "optimal" : "óptimo"} ${fx(res.cOpt, 3)}`}
             </text>
           </svg>
         </div>
@@ -394,8 +397,8 @@ export default function TransportPlan() {
           items={[
             { label: '$P$', color: C_P, kind: 'area' },
             { label: '$Q$', color: C_Q, kind: 'area' },
-            { label: 'masa que se mueve ($x \\neq y$)', color: C_MOVE, kind: 'area' },
-            { label: 'masa que se queda ($x = y$)', color: C_STAY, kind: 'area' },
+            { label: (en ? "mass that moves ($x \\neq y$)" : 'masa que se mueve ($x \\neq y$)'), color: C_MOVE, kind: 'area' },
+            { label: (en ? "mass that stays ($x = y$)" : 'masa que se queda ($x = y$)'), color: C_STAY, kind: 'area' },
           ]}
         />
       </div>

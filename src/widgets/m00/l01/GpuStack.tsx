@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { Widget, Select, Toggle, Readout, Callout, RichText, ControlGroup } from '@/widgets/kit';
 import { DRIVERS, WHEELS, GPUS, ccStr, pickSass, driverVsRuntime, driverBranch, driverSupportsGpu, MINOR_COMPAT_MIN, soft, mono, STATUS_COLOR, StatusPill, type Status } from './lib';
@@ -21,6 +22,12 @@ const SCENARIOS: Record<ScenarioKey, { label: string; driver: string; wheel: str
   volta: { label: 'V100 con cu128', driver: '576', wheel: 'cu128', gpu: 'v100' },
   dropped: { label: 'V100 con el driver 596', driver: '596', wheel: 'cu126', gpu: 'v100' },
   nogpu: { label: 'Portátil sin GPU NVIDIA', driver: '596', wheel: 'cu128', gpu: 'none' },
+};
+
+const EN_SCENARIOS: Record<ScenarioKey, string> = {
+  pypi: 'uv add torch on Windows', course: 'Course laptop', olddriver: 'CUDA 12.6 driver and cu130',
+  minor: '12.0 driver with cu128', pascal: 'GTX 1080 with cu128', blackwell: 'RTX 5090 with cu126',
+  volta: 'V100 with cu128', dropped: 'V100 with the 596 driver', nogpu: 'Laptop without an NVIDIA GPU',
 };
 
 function Layer({ title, sub, status, children }: { title: string; sub?: string; status: Status; children?: ReactNode }) {
@@ -75,7 +82,8 @@ function Link({ status, children }: { status: Status; children: ReactNode }) {
   );
 }
 
-export default function GpuStack() {
+export default function GpuStack({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [scenario, setScenario] = useState<ScenarioKey>('pypi');
   const [driverId, setDriverId] = useState('596');
   const [wheelId, setWheelId] = useState('cpu');
@@ -143,26 +151,26 @@ export default function GpuStack() {
   }
 
   const verdict: { tone: 'good' | 'warn' | 'info'; text: string } = !hasGpu
-    ? { tone: 'info', text: 'Sin GPU NVIDIA no hay CUDA, pero PyTorch funciona en CPU con cualquier wheel. El código debe comprobar el dispositivo y no fallar.' }
+    ? { tone: 'info', text: (en ? "CUDA requires an NVIDIA GPU. PyTorch can still run on the CPU, so check the device before selecting CUDA." : "Sin GPU NVIDIA no hay CUDA, pero PyTorch funciona en CPU con cualquier wheel. El código debe comprobar el dispositivo y no fallar.") }
     : !gpuSeen
       ? {
           tone: 'warn',
-          text: `El driver ${driver.version} es de la rama R${driverBranch(driver)}, y las ramas posteriores a la R580 ya no soportan ${gpu.arch}: para él no hay GPU. Hay que quedarse en un driver de la rama R580 (o anterior) y en una wheel que este soporte.`,
+          text: (en ? `Driver ${driver.version} belongs to R${driverBranch(driver)}. Branches after R580 no longer recognize ${gpu.arch}. Use an R580 or earlier driver and a wheel supported by that driver.` : `El driver ${driver.version} es de la rama R${driverBranch(driver)}, y las ramas posteriores a la R580 ya no soportan ${gpu.arch}: para él no hay GPU. Hay que quedarse en un driver de la rama R580 (o anterior) y en una wheel que este soporte.`),
         }
       : !cudaWheel
-        ? { tone: 'warn', text: 'La wheel instalada es solo CPU: la GPU y el driver están bien, pero PyTorch no trae CUDA. En Windows, PyPI solo publica wheels CPU; hay que pedir la wheel al índice de PyTorch.' }
+        ? { tone: 'warn', text: (en ? "The installed wheel is CPU-only although the GPU and driver are available. In this Windows setup, get the CUDA wheel from the PyTorch index." : "La wheel instalada es solo CPU: la GPU y el driver están bien, pero PyTorch no trae CUDA. En Windows, PyPI solo publica wheels CPU; hay que pedir la wheel al índice de PyTorch.") }
         : linkDriver === 'bad'
-          ? { tone: 'warn', text: `El runtime de la wheel es CUDA ${wheel.cuda} y el driver solo llega a ${driver.cuda}. Se arregla actualizando el driver (o eligiendo una wheel más antigua), no instalando el CUDA Toolkit.` }
+          ? { tone: 'warn', text: (en ? `The wheel includes CUDA ${wheel.cuda}, while the driver supports up to CUDA ${driver.cuda}. Update the driver or choose an older wheel.` : `El runtime de la wheel es CUDA ${wheel.cuda} y el driver solo llega a ${driver.cuda}. Se arregla actualizando el driver (o eligiendo una wheel más antigua), no instalando el CUDA Toolkit.`) }
           : sass === null
             ? {
                 tone: 'warn',
-                text: `La wheel no contiene código máquina que la ${gpu.name} (sm_${gpu.cc}) pueda ejecutar.${
+                text: en ? `The wheel has no machine code compatible with the ${gpu.name} (sm_${gpu.cc}).${sameMajor ? ` The available sm_${Math.floor(gpu.cc / 10)}x code targets a higher minor version.` : ''} torch.cuda.is_available() can still return True. PyTorch warns during initialization, and the first kernel fails. Choose a compatible wheel.` : `La wheel no contiene código máquina que la ${gpu.name} (sm_${gpu.cc}) pueda ejecutar.${
                   sameMajor ? ` Hay un sm_${Math.floor(gpu.cc / 10)}x, pero de versión menor superior a la de la GPU, y no sirve.` : ''
                 } Aun así torch.cuda.is_available() devuelve True: PyTorch solo emite un UserWarning al inicializar CUDA y el error llega con el primer kernel. Hay que elegir otra variante de la wheel.`,
               }
             : linkDriver === 'warn'
-              ? { tone: 'warn', text: `El driver solo declara CUDA ${driver.cuda}: funciona por la compatibilidad de versión menor de CUDA ${wheel.cuda!.split('.')[0]}, sin JIT de PTX y sin las funciones que exijan un driver más nuevo. Actualizar el driver es lo seguro.` }
-              : { tone: 'good', text: `Toda la cadena encaja. La ${gpu.name} ejecuta el código de sm_${sass}${sass !== gpu.cc ? ` (compatible con sm_${gpu.cc} por ser de la misma versión mayor)` : ''}.` };
+              ? { tone: 'warn', text: (en ? `The driver reports CUDA ${driver.cuda}. CUDA ${wheel.cuda!.split('.')[0]} minor-version compatibility lets it run kernels, with PTX JIT and features requiring a newer driver unavailable. Updating the driver resolves those requirements.` : `El driver solo declara CUDA ${driver.cuda}: funciona por la compatibilidad de versión menor de CUDA ${wheel.cuda!.split('.')[0]}, sin JIT de PTX y sin las funciones que exijan un driver más nuevo. Actualizar el driver es lo seguro.`) }
+              : { tone: 'good', text: (en ? `Every layer is compatible. The ${gpu.name} runs sm_${sass} code${sass !== gpu.cc ? ` (compatible with sm_${gpu.cc} within the same major version)` : ''}.` : `Toda la cadena encaja. La ${gpu.name} ejecuta el código de sm_${sass}${sass !== gpu.cc ? ` (compatible con sm_${gpu.cc} por ser de la misma versión mayor)` : ''}.`) };
 
   return (
     <Widget
@@ -170,24 +178,24 @@ export default function GpuStack() {
         applyScenario('pypi');
         setToolkit(false);
       }}
-      hint="Elige un caso o cambia cada pieza. El comprobante rojo más alto es el que hay que arreglar primero."
+      hint={en ? "Pick a case or change individual parts. The first red check shows where the compatibility chain fails." : "Elige un caso o cambia cada pieza. El comprobante rojo más alto es el que hay que arreglar primero."}
       controls={
         <>
-          <Select label="Caso" value={scenario} options={(Object.keys(SCENARIOS) as ScenarioKey[]).map((k) => ({ value: k, label: SCENARIOS[k].label }))} onChange={applyScenario} />
-          <ControlGroup title="Piezas">
-            <Select label="Wheel de PyTorch" value={wheelId} options={WHEELS.map((w) => ({ value: w.id, label: w.label }))} onChange={setWheelId} />
-            <Select label="Driver NVIDIA (Windows)" value={driverId} options={DRIVERS.map((d) => ({ value: d.id, label: `${d.version} (CUDA ${d.cuda})` }))} onChange={setDriverId} />
-            <Select label="GPU" value={gpuId} options={GPUS.map((g) => ({ value: g.id, label: g.cc ? `${g.name} (${ccStr(g.cc)})` : g.name }))} onChange={setGpuId} />
+          <Select label={en ? "Case" : "Caso"} value={scenario} options={(Object.keys(SCENARIOS) as ScenarioKey[]).map((k) => ({ value: k, label: en ? EN_SCENARIOS[k] : SCENARIOS[k].label }))} onChange={applyScenario} />
+          <ControlGroup title={en ? "Components" : "Piezas"}>
+            <Select label={en ? "PyTorch wheel" : "Wheel de PyTorch"} value={wheelId} options={WHEELS.map((w) => ({ value: w.id, label: en && w.id === 'cpu' ? 'torch 2.11 (CPU only)' : w.label }))} onChange={setWheelId} />
+            <Select label={en ? "NVIDIA driver (Windows)" : "Driver NVIDIA (Windows)"} value={driverId} options={DRIVERS.map((d) => ({ value: d.id, label: `${d.version} (CUDA ${d.cuda})` }))} onChange={setDriverId} />
+            <Select label="GPU" value={gpuId} options={GPUS.map((g) => ({ value: g.id, label: g.cc ? `${g.name} (${ccStr(g.cc)})` : (en ? 'No NVIDIA GPU' : g.name) }))} onChange={setGpuId} />
           </ControlGroup>
-          <Toggle label="CUDA Toolkit 12.4 instalado" checked={toolkit} onChange={setToolkit} />
+          <Toggle label={en ? "CUDA Toolkit 12.4 installed" : "CUDA Toolkit 12.4 instalado"} checked={toolkit} onChange={setToolkit} />
         </>
       }
       readouts={
         <>
-          <Readout label="nvidia-smi: CUDA Version" value={hasGpu ? driver.cuda : '(no hay GPU)'} />
-          <Readout label="CUDA de la wheel" value={wheel.cuda ?? 'ninguna'} />
+          <Readout label="nvidia-smi: CUDA Version" value={hasGpu ? driver.cuda : (en ? "(no GPU)" : "(no hay GPU)")} />
+          <Readout label={en ? "CUDA in the wheel" : "CUDA de la wheel"} value={wheel.cuda ?? (en ? "none" : "ninguna")} />
           <Readout label="Compute capability" value={hasGpu ? ccStr(gpu.cc) : '-'} />
-          <Readout label="Código máquina usado" value={sass !== null ? `sm_${sass}` : '-'} emphasis={sass !== null && sass !== gpu.cc} />
+          <Readout label={en ? "Machine code used" : "Código máquina usado"} value={sass !== null ? `sm_${sass}` : '-'} emphasis={sass !== null && sass !== gpu.cc} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -195,11 +203,11 @@ export default function GpuStack() {
       }
     >
       <div style={{ display: 'grid', gap: '0.15rem', minWidth: 0 }}>
-        <Layer title="Tu código" sub="model.to('cuda')" status={works ? 'ok' : hasGpu ? 'bad' : 'idle'} />
-        <Link status={linkWheel}>{cudaWheel ? `La wheel trae CUDA ${wheel.cuda} (${wheel.index})` : `Wheel solo CPU (${wheel.index}): torch.version.cuda es None`}</Link>
-        <Layer title="PyTorch" sub={wheel.label} status={linkWheel}>
+        <Layer title={en ? "Your code" : "Tu código"} sub="model.to('cuda')" status={works ? 'ok' : hasGpu ? 'bad' : 'idle'} />
+        <Link status={linkWheel}>{cudaWheel ? (en ? `The wheel includes CUDA ${wheel.cuda} (${wheel.index})` : `La wheel trae CUDA ${wheel.cuda} (${wheel.index})`) : (en ? `CPU-only wheel (Windows PyPI or /whl/cpu): torch.version.cuda is None` : `Wheel solo CPU (${wheel.index}): torch.version.cuda es None`)}</Link>
+        <Layer title="PyTorch" sub={en && wheel.id === 'cpu' ? 'torch 2.11 (CPU only)' : wheel.label} status={linkWheel}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', alignItems: 'center' }}>
-            <span style={{ font: '500 0.7rem var(--font-sans)', color: 'var(--ink-3)', marginRight: '0.2rem' }}>{cudaWheel ? 'kernels de CUDA compilados para' : 'sin kernels de CUDA'}</span>
+            <span style={{ font: '500 0.7rem var(--font-sans)', color: 'var(--ink-3)', marginRight: '0.2rem' }}>{cudaWheel ? (en ? "CUDA kernels compiled for" : "kernels de CUDA compilados para") : (en ? "no CUDA kernels" : "sin kernels de CUDA")}</span>
             {cudaWheel ? (
               wheel.sm.map((s) => {
                 const used = s === sass;
@@ -225,9 +233,9 @@ export default function GpuStack() {
             )}
           </div>
         </Layer>
-        <Link status={cudaWheel ? 'ok' : 'idle'}>Las DLL de CUDA viajan dentro de la wheel (torch/lib)</Link>
+        <Link status={cudaWheel ? 'ok' : 'idle'}>{en ? "The wheel includes CUDA DLLs in torch/lib" : "Las DLL de CUDA viajan dentro de la wheel (torch/lib)"}</Link>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 0.8fr)', gap: '0.5rem', alignItems: 'stretch', minWidth: 0 }}>
-          <Layer title="Runtime CUDA, cuBLAS, cuDNN" sub={cudaWheel ? `CUDA ${wheel.cuda}` : 'no incluido'} status={cudaWheel ? 'ok' : 'idle'} />
+          <Layer title={en ? "CUDA runtime, cuBLAS, cuDNN" : "Runtime CUDA, cuBLAS, cuDNN"} sub={cudaWheel ? `CUDA ${wheel.cuda}` : (en ? "omitted" : "no incluido")} status={cudaWheel ? 'ok' : 'idle'} />
           <div
             style={{
               borderRadius: 8,
@@ -240,32 +248,32 @@ export default function GpuStack() {
               minWidth: 0,
             }}
           >
-            <span style={{ font: '650 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>CUDA Toolkit del sistema</span>
-            <span style={{ font: '500 0.68rem/1.3 var(--font-sans)', color: 'var(--ink-3)' }}>{toolkit ? 'nvcc 12.4 instalado: PyTorch no lo usa' : 'no instalado (no hace falta)'}</span>
+            <span style={{ font: '650 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'System CUDA Toolkit' : 'CUDA Toolkit del sistema'}</span>
+            <span style={{ font: '500 0.68rem/1.3 var(--font-sans)', color: 'var(--ink-3)' }}>{toolkit ? (en ? "nvcc 12.4 is present. PyTorch uses its bundled runtime." : "nvcc 12.4 instalado: PyTorch no lo usa") : (en ? "optional and absent" : "no instalado (no hace falta)")}</span>
           </div>
         </div>
         <Link status={linkDriver}>
           {!gpuSeen || !cudaWheel
-            ? 'Driver frente a runtime: no se comprueba'
+            ? (en ? "Driver-to-runtime check skipped" : "Driver frente a runtime: no se comprueba")
             : linkDriver === 'ok'
-              ? `Driver ${driver.version} soporta hasta CUDA ${driver.cuda} ≥ ${wheel.cuda}`
+              ? (en ? `Driver ${driver.version} supports up to CUDA ${driver.cuda} ≥ ${wheel.cuda}` : `Driver ${driver.version} soporta hasta CUDA ${driver.cuda} ≥ ${wheel.cuda}`)
               : linkDriver === 'warn'
-                ? `CUDA ${driver.cuda} < ${wheel.cuda}, pero misma versión mayor y driver ≥ ${minorMin}: compatibilidad de versión menor`
-                : `Driver ${driver.version} solo llega a CUDA ${driver.cuda} < ${wheel.cuda}`}
+                ? (en ? `CUDA ${driver.cuda} < ${wheel.cuda} with the same major version and driver ≥ ${minorMin}, so minor-version compatibility applies` : `CUDA ${driver.cuda} < ${wheel.cuda}, pero misma versión mayor y driver ≥ ${minorMin}: compatibilidad de versión menor`)
+                : (en ? `Driver ${driver.version} supports up to CUDA ${driver.cuda} < ${wheel.cuda}` : `Driver ${driver.version} solo llega a CUDA ${driver.cuda} < ${wheel.cuda}`)}
         </Link>
-        <Layer title="Driver NVIDIA" sub={`${driver.version}, ${driver.note}`} status={gpuSeen ? (linkDriver === 'idle' ? 'ok' : linkDriver) : hasGpu ? 'bad' : 'idle'} />
+        <Layer title={en ? "NVIDIA driver" : "Driver NVIDIA"} sub={`${driver.version}, ${en ? (driver.id === '596' ? 'course laptop driver' : `minimum for CUDA ${driver.cuda}`) : driver.note}`} status={gpuSeen ? (linkDriver === 'idle' ? 'ok' : linkDriver) : hasGpu ? 'bad' : 'idle'} />
         <Link status={linkGpu === 'bad' ? 'bad' : linkArch === 'idle' ? 'ok' : linkArch}>
           {!hasGpu
-            ? 'No hay GPU NVIDIA que gestionar'
+            ? (en ? "No NVIDIA GPU is available" : "No hay GPU NVIDIA que gestionar")
             : !gpuSeen
-              ? `La rama R${driverBranch(driver)} ya no soporta ${gpu.arch}: la última que lo hace es la R580`
+              ? (en ? `R${driverBranch(driver)} dropped ${gpu.arch}. R580 is the last supported branch.` : `La rama R${driverBranch(driver)} ya no soporta ${gpu.arch}: la última que lo hace es la R580`)
             : !cudaWheel
-              ? `GPU detectada por el driver: ${gpu.name}`
+              ? (en ? `The driver detects ${gpu.name}` : `GPU detectada por el driver: ${gpu.name}`)
               : sass !== null
-                ? `Hay código para la GPU: sm_${sass} corre en sm_${gpu.cc}`
-                : `No hay código para sm_${gpu.cc}: ningún sm_${Math.floor(gpu.cc / 10)}x con versión menor ≤ ${gpu.cc % 10}`}
+                ? (en ? `Compatible GPU code: sm_${sass} runs on sm_${gpu.cc}` : `Hay código para la GPU: sm_${sass} corre en sm_${gpu.cc}`)
+                : (en ? `No code for sm_${gpu.cc}. A compatible sm_${Math.floor(gpu.cc / 10)}x target needs minor version ≤ ${gpu.cc % 10}.` : `No hay código para sm_${gpu.cc}: ningún sm_${Math.floor(gpu.cc / 10)}x con versión menor ≤ ${gpu.cc % 10}`)}
         </Link>
-        <Layer title="GPU" sub={hasGpu ? `${gpu.name}, ${gpu.arch}, compute capability ${ccStr(gpu.cc)}` : 'ninguna'} status={hasGpu ? (linkArch === 'bad' ? 'bad' : 'ok') : 'bad'} />
+        <Layer title="GPU" sub={hasGpu ? `${gpu.name}, ${gpu.arch}, compute capability ${ccStr(gpu.cc)}` : (en ? "none" : "ninguna")} status={hasGpu ? (linkArch === 'bad' ? 'bad' : 'ok') : 'bad'} />
 
         {/* sesión de Python */}
         <div
@@ -282,7 +290,7 @@ export default function GpuStack() {
           }}
           aria-live="polite"
         >
-          <span style={{ font: '650 0.7rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: '0.15rem' }}>Lo que verías en Python</span>
+          <span style={{ font: '650 0.7rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: '0.15rem' }}>{en ? "What Python would show" : "Lo que verías en Python"}</span>
           <span style={{ ...mono, fontSize: '0.72rem', color: 'var(--ink-2)' }}>{'>>> import torch'}</span>
           {lines.map((l, i) => (
             <span key={i} style={{ ...mono, fontSize: '0.72rem', lineHeight: 1.45 } as CSSProperties}>
@@ -292,10 +300,10 @@ export default function GpuStack() {
           ))}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.35rem' }}>
-          <StatusPill status="ok">encaja</StatusPill>
-          <StatusPill status="warn">funciona con reservas</StatusPill>
-          <StatusPill status="bad">se rompe aquí</StatusPill>
-          <StatusPill status="idle">no se llega a comprobar</StatusPill>
+          <StatusPill status="ok">{en ? 'compatible' : 'encaja'}</StatusPill>
+          <StatusPill status="warn">{en ? "works with caveats" : "funciona con reservas"}</StatusPill>
+          <StatusPill status="bad">{en ? "fails here" : "se rompe aquí"}</StatusPill>
+          <StatusPill status="idle">{en ? "not reached" : "no se llega a comprobar"}</StatusPill>
         </div>
       </div>
     </Widget>

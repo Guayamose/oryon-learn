@@ -18,6 +18,8 @@ import {
   type SoundLevel,
   type Verdict,
 } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 4 de m01-l21: sólido, completo o acotado.
@@ -49,7 +51,9 @@ const OUT = {
 };
 const outcome = (truth: boolean, flag: boolean) => (truth ? (flag ? 'TP' : 'FN') : flag ? 'FP' : 'TN');
 
-export default function StaticAnalysisTradeoff() {
+export default function StaticAnalysisTradeoff({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [kind, setKind] = useState<Kind>('sound');
   const [level, setLevel] = useState<SoundLevel>('fs');
   const [K, setK] = useState(8);
@@ -128,6 +132,28 @@ export default function StaticAnalysisTradeoff() {
 
   const selRow = rows.find((r) => r.p.id === sel) ?? rows[0];
   const lines = showProg(selRow.p.body);
+  const titlesEn: Record<string, string> = { directo: 'Direct', saneado: 'Sanitized', resaneado: 'Sanitized in place', indirecto: 'Indirect', concat: 'Concatenated', sobrescrito: 'Overwritten', muerto: 'Dead branch', imposible: 'Impossible condition', rango: 'Range check', rama: 'Partially sanitized', raro: 'Rare trigger', anidado: 'Nested trigger', lento: 'Long loop', 'bucle-saneo': 'Sanitizing loop', infinito: 'Never terminates', adv: 'Adversary' };
+  const whyEn: Record<string, string> = {
+    directo: 'User data reaches the sink unchanged.', saneado: 'Only the sanitized version reaches the sink.',
+    resaneado: 'x is sanitized before reaching the sink.', indirecto: 'Data passes through two variables but reaches the sink.',
+    concat: 'The query is built by concatenating the data.', sobrescrito: 'x is overwritten with a constant before the sink.',
+    muerto: 'debug is 0, so the sink branch never executes.', imposible: 'A square is never 2 modulo 4, so the branch is unreachable.',
+    rango: 'input() is always less than 64, so it is always sanitized.', rama: 'With x ≥ 60 (4 of 64 inputs), data arrives unsanitized.',
+    raro: 'Only input 37 reaches the sink.', anidado: 'Inputs 56 and 63 reach it: 2 of 64.', lento: 'The sink is reached, but only after about 4,000 steps.',
+    'bucle-saneo': 'The loop runs 3 times and sanitizes s before the sink.', infinito: 'k ≥ 1 always (an invariant), so the loop never ends and the sink is unreachable.',
+    adv: kind === 'bounded' ? `It terminates and reaches the sink, but after more than ${grp(B)} steps: just after the budget runs out.` : kind === 'grep' ? 'An intermediate variable is enough for the pattern to miss it.' : 'k is a power of 3, never 0: the loop never ends and the sink is unreachable. Seeing this requires proving nontermination.',
+  };
+  const reasonEn = (reason: string) => reason
+    .replace(/^El patrón ve sink\((.*?)\) y (.*?) = input\(\) en el texto, sin mirar el orden ni las condiciones\.$/, 'The pattern sees sink($1) and $2 = input() in the text, without checking order or conditions.')
+    .replace('Ningún sink recibe una variable asignada directamente desde input().', 'No sink receives a variable assigned directly from input().')
+    .replace(/^Alguna asignación contamina (.*?) y el análisis no mira el orden: lo considera contaminado en todo el programa\.$/, 'An assignment taints $1, and the analysis ignores order: it considers it tainted throughout the program.')
+    .replace('Ninguna asignación puede contaminar lo que llega a sink.', 'No assignment can taint what reaches sink.')
+    .replace(/^Hay un camino abstracto en el que (.*?) llega contaminado a sink: las constantes no bastan para descartarlo\.$/, 'There is an abstract path where $1 reaches sink tainted: constants are insufficient to rule it out.')
+    .replace(/^Siguiendo el orden de las sentencias, pero suponiendo que toda rama y toda salida de bucle es posible, (.*?) puede llegar contaminado a sink\.$/, 'Following statement order, but assuming every branch and loop exit is possible, $1 may reach sink tainted.')
+    .replace('En todos los caminos que las constantes dejan abiertos, lo que llega a sink está limpio o no se llega.', 'On all paths left open by constants, what reaches sink is clean or sink is not reached.')
+    .replace('Por cualquier camino, lo que llega a sink está limpio.', 'On every path, what reaches sink is clean.')
+    .replace(/^Con la entrada (.*?) el dato llega a sink en el paso (.*?): es un testigo concreto, no puede ser una falsa alarma\.$/, 'With input $1, data reaches sink at step $2: this concrete witness cannot be a false alarm.')
+    .replace(/^Ninguna de las (.*?) entradas probadas llega a sink en (.*?) pasos\. Eso no demuestra que no haya otra entrada que llegue, ni que no llegue más tarde\.$/, 'None of the $1 tested inputs reaches sink within $2 steps. This does not prove that another input cannot reach it, or that one cannot reach it later.');
 
   // mapa FP frente a FN
   const MW = narrow ? 340 : 300;
@@ -141,6 +167,7 @@ export default function StaticAnalysisTradeoff() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setKind('sound');
         setLevel('fs');
@@ -149,36 +176,36 @@ export default function StaticAnalysisTradeoff() {
         setWithAdv(true);
         setSel('muerto');
       }}
-      hint="Configura el analizador y mira dónde cae en el mapa. Pulsa un programa para ver su código, su verdad y por qué el analizador dice lo que dice."
+      hint={english ? 'Configure the analyzer and see where it lands on the map. Click a program to see its code, ground truth, and why the analyzer gives its verdict.' : 'Configura el analizador y mira dónde cae en el mapa. Pulsa un programa para ver su código, su verdad y por qué el analizador dice lo que dice.'}
       controls={
         <>
-          <Segmented label="Analizador" value={kind} options={[{ value: 'sound', label: 'Sólido' }, { value: 'bounded', label: 'Acotado' }, { value: 'grep', label: 'Patrón' }]} onChange={setKind} />
+          <Segmented label={english ? 'Analyzer' : 'Analizador'} value={kind} options={[{ value: 'sound', label: english ? 'Sound' : 'Sólido' }, { value: 'bounded', label: english ? 'Bounded' : 'Acotado' }, { value: 'grep', label: english ? 'Pattern' : 'Patrón' }]} onChange={setKind} />
           {kind === 'sound' && (
-            <Segmented label="Precisión del análisis sólido" value={level} options={[{ value: 'fi', label: 'Sin orden' }, { value: 'fs', label: 'Con orden' }, { value: 'cp', label: 'Constantes' }]} onChange={setLevel} />
+            <Segmented label={english ? 'Sound analysis precision' : 'Precisión del análisis sólido'} value={level} options={[{ value: 'fi', label: english ? 'Order ignored' : 'Sin orden' }, { value: 'fs', label: english ? 'Order tracked' : 'Con orden' }, { value: 'cp', label: english ? 'Constants' : 'Constantes' }]} onChange={setLevel} />
           )}
           {kind === 'bounded' && (
             <>
-              <Slider label="Entradas probadas $K$ (de 64)" value={K} min={1} max={64} step={1} onChange={setK} format={(v) => String(v)} />
-              <Slider label="Presupuesto $B$ (pasos por entrada)" value={logB} min={1} max={4} step={0.25} onChange={setLogB} format={(v) => grp(Math.round(Math.pow(10, v)))} />
+              <Slider label={english ? 'Tested inputs $K$ (of 64)' : 'Entradas probadas $K$ (de 64)'} value={K} min={1} max={64} step={1} onChange={setK} format={(v) => String(v)} />
+              <Slider label={english ? 'Budget $B$ (steps per input)' : 'Presupuesto $B$ (pasos por entrada)'} value={logB} min={1} max={4} step={0.25} onChange={setLogB} format={(v) => grp(Math.round(Math.pow(10, v)))} />
             </>
           )}
-          <Toggle label="Incluir el programa adversario" checked={withAdv} onChange={setWithAdv} />
+          <Toggle label={english ? 'Include the adversarial program' : 'Incluir el programa adversario'} checked={withAdv} onChange={setWithAdv} />
         </>
       }
       readouts={
         <>
-          <Readout label="Falsas alarmas (programas seguros marcados)" value={`${st.fp} de ${st.ns}`} color="var(--viz-4)" emphasis={st.fp > 0} />
-          <Readout label="Falsos negativos (vulnerables no marcados)" value={`${st.fn} de ${st.nv}`} color="var(--viz-8)" emphasis={st.fn > 0} />
+          <Readout label={english ? 'False alarms (safe programs flagged)' : 'Falsas alarmas (programas seguros marcados)'} value={`${st.fp} ${english ? 'of' : 'de'} ${st.ns}`} color="var(--viz-4)" emphasis={st.fp > 0} />
+          <Readout label={english ? 'False negatives (vulnerable programs missed)' : 'Falsos negativos (vulnerables no marcados)'} value={`${st.fn} ${english ? 'of' : 'de'} ${st.nv}`} color="var(--viz-8)" emphasis={st.fn > 0} />
           <Callout tone={st.fp + st.fn === 0 ? 'good' : 'info'}>
             <RichText
               text={
                 st.fp + st.fn === 0
-                  ? 'Cero y cero en este conjunto finito. Activa el adversario: para esta configuración concreta hay un programa que la rompe.'
+                  ? (english ? 'Zero and zero on this finite set. Enable the adversary: for this specific configuration there is a program that breaks it.' : 'Cero y cero en este conjunto finito. Activa el adversario: para esta configuración concreta hay un programa que la rompe.')
                   : kind === 'sound'
-                    ? 'Sólido: nunca deja escapar una vulnerabilidad real (0 falsos negativos), a cambio de falsas alarmas. Más precisión quita algunas, nunca todas.'
+                    ? (english ? 'Sound: it never misses a real vulnerability (0 false negatives), at the cost of false alarms. More precision removes some, never all.' : 'Sólido: nunca deja escapar una vulnerabilidad real (0 falsos negativos), a cambio de falsas alarmas. Más precisión quita algunas, nunca todas.')
                     : kind === 'bounded'
-                      ? 'Acotado: cada alarma viene con una entrada que la demuestra (0 falsas alarmas), pero lo que no prueba o tarda más que $B$ se le escapa. Subir $K$ y $B$ solo mueve al adversario más lejos.'
-                      : 'Patrón: barato y rápido, pero falla en las dos direcciones. Ni sólido ni completo.'
+                      ? (english ? 'Bounded: each alarm comes with an input that proves it (0 false alarms), but it misses what it does not test or what takes more than $B$ steps. Increasing $K$ and $B$ only pushes the adversary farther away.' : 'Acotado: cada alarma viene con una entrada que la demuestra (0 falsas alarmas), pero lo que no prueba o tarda más que $B$ se le escapa. Subir $K$ y $B$ solo mueve al adversario más lejos.')
+                      : (english ? 'Pattern: cheap and fast, but fails in both directions. Neither sound nor complete.' : 'Patrón: barato y rápido, pero falla en las dos direcciones. Ni sólido ni completo.')
               }
             />
           </Callout>
@@ -190,9 +217,9 @@ export default function StaticAnalysisTradeoff() {
           {/* lista de programas */}
           <div style={{ minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 3 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 74px 112px', gap: 6, font: '600 0.7rem var(--font-sans)', color: 'var(--ink-3)', padding: '0 0.4rem' }}>
-              <span>programa</span>
-              <span>verdad</span>
-              <span>analizador</span>
+              <span>{english ? 'program' : 'programa'}</span>
+              <span>{english ? 'truth' : 'verdad'}</span>
+              <span>{english ? 'analyzer' : 'analizador'}</span>
             </div>
             {rows.map((r) => {
               const o = outcome(r.truth, r.v.flag);
@@ -219,11 +246,11 @@ export default function StaticAnalysisTradeoff() {
                     color: 'var(--ink)',
                   }}
                 >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: r.p.id === 'adv' ? 700 : 500 }}>{r.p.title}</span>
-                  <span style={{ color: r.truth ? 'var(--viz-8)' : 'var(--ink-2)', fontWeight: 600, whiteSpace: 'nowrap' }}>{r.truth ? 'vulnerable' : 'segura'}</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: r.p.id === 'adv' ? 700 : 500 }}>{english ? titlesEn[r.p.id] : r.p.title}</span>
+                  <span style={{ color: r.truth ? 'var(--viz-8)' : 'var(--ink-2)', fontWeight: 600, whiteSpace: 'nowrap' }}>{r.truth ? 'vulnerable' : (english ? 'safe' : 'segura')}</span>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: OUT[o].color, fontWeight: 700, whiteSpace: 'nowrap' }}>
                     <span style={{ width: 9, height: 9, borderRadius: 9, flex: 'none', background: r.v.flag ? OUT[o].color : 'transparent', border: `2px solid ${OUT[o].color}` }} />
-                    {o === 'TP' || o === 'TN' ? (r.v.flag ? 'alarma ✓' : 'nada ✓') : OUT[o].label}
+                    {o === 'TP' || o === 'TN' ? (r.v.flag ? (english ? 'alarm ✓' : 'alarma ✓') : (english ? 'none ✓' : 'nada ✓')) : (english ? (o === 'FP' ? 'false alarm' : 'false negative') : OUT[o].label)}
                   </span>
                 </button>
               );
@@ -231,7 +258,7 @@ export default function StaticAnalysisTradeoff() {
           </div>
           {/* mapa y código */}
           <div style={{ minWidth: 0, display: 'grid', gap: '0.6rem' }}>
-            <svg viewBox={`0 0 ${MW} ${MH}`} width="100%" style={{ display: 'block', maxWidth: MW, background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Mapa de tasas de falsas alarmas frente a falsos negativos">
+            <svg viewBox={`0 0 ${MW} ${MH}`} width="100%" style={{ display: 'block', maxWidth: MW, background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label={english ? 'Map of false-alarm rates versus false-negative rates' : 'Mapa de tasas de falsas alarmas frente a falsos negativos'}>
               {[0, 0.5, 1].map((f) => (
                 <g key={f}>
                   <line x1={X(f)} y1={Y(0)} x2={X(f)} y2={Y(1)} stroke="var(--viz-grid)" />
@@ -245,27 +272,27 @@ export default function StaticAnalysisTradeoff() {
                 </g>
               ))}
               <text x={r2((X(0) + X(1)) / 2)} y={MH - 4} textAnchor="middle" style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
-                tasa de falsas alarmas
+                {english ? 'false-alarm rate' : 'tasa de falsas alarmas'}
               </text>
               <text transform={`translate(11 ${r2((Y(0) + Y(1)) / 2)}) rotate(-90)`} textAnchor="middle" style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
-                tasa de falsos negativos
+                {english ? 'false-negative rate' : 'tasa de falsos negativos'}
               </text>
               <circle cx={X(0)} cy={Y(0)} r={7} fill="none" stroke="var(--ink-3)" strokeWidth={1.4} strokeDasharray="2 2" />
               <text x={r2(X(0) + 10)} y={r2(Y(0) - 8)} style={{ font: 'italic 9.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-                {withAdv ? 'nadie llega a (0, 0)' : '(0, 0)'}
+                {withAdv ? (english ? 'none reaches (0, 0)' : 'nadie llega a (0, 0)') : '(0, 0)'}
               </text>
               {refs.map((r) => (
                 <circle key={r.name} cx={X(r.ns ? r.fp / r.ns : 0)} cy={Y(r.nv ? r.fn / r.nv : 0)} r={4} fill={colorOf(r.cfg.kind)} opacity={0.4}>
-                  <title>{r.name}</title>
+                  <title>{english ? ({ 'sin orden': 'order ignored', 'con orden': 'order tracked', constantes: 'constants', patrón: 'pattern' } as Record<string, string>)[r.name] ?? r.name : r.name}</title>
                 </circle>
               ))}
               <circle cx={X(cur.x)} cy={Y(cur.y)} r={7} fill={colorOf(kind)} stroke="var(--bg)" strokeWidth={2} />
             </svg>
             <Legend
               items={[
-                { label: 'sólido', color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'acotado', color: 'var(--viz-2)', kind: 'dot' },
-                { label: 'patrón', color: 'var(--viz-7)', kind: 'dot' },
+                { label: english ? 'sound' : 'sólido', color: 'var(--viz-1)', kind: 'dot' },
+                { label: english ? 'bounded' : 'acotado', color: 'var(--viz-2)', kind: 'dot' },
+                { label: english ? 'pattern' : 'patrón', color: 'var(--viz-7)', kind: 'dot' },
               ]}
             />
           </div>
@@ -280,17 +307,17 @@ export default function StaticAnalysisTradeoff() {
           </pre>
           <div style={{ font: '0.84rem/1.45 var(--font-sans)', color: 'var(--ink)', display: 'grid', gap: '0.35rem' }}>
             <div>
-              <strong>{selRow.p.title}</strong>
-              {`: ${selRow.truth ? 'vulnerable' : 'segura'}. ${selRow.p.why}`}
+              <strong>{english ? titlesEn[selRow.p.id] : selRow.p.title}</strong>
+              {`: ${selRow.truth ? 'vulnerable' : (english ? 'safe' : 'segura')}. ${english ? whyEn[selRow.p.id] : selRow.p.why}`}
             </div>
             <div style={{ color: OUT[outcome(selRow.truth, selRow.v.flag)].color, fontWeight: 650 }}>
               {(() => {
                 const o = outcome(selRow.truth, selRow.v.flag);
-                return o === 'FP' ? 'Falsa alarma.' : o === 'FN' ? 'Falso negativo.' : 'Acierto.';
+                return o === 'FP' ? (english ? 'False alarm.' : 'Falsa alarma.') : o === 'FN' ? (english ? 'False negative.' : 'Falso negativo.') : (english ? 'Correct.' : 'Acierto.');
               })()}
             </div>
             <div style={{ color: 'var(--ink-2)' }}>
-              <RichText text={selRow.v.reason} />
+              <RichText text={english ? reasonEn(selRow.v.reason) : selRow.v.reason} />
             </div>
           </div>
         </div>

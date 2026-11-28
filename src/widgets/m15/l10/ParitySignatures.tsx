@@ -90,7 +90,17 @@ const descriptions: Record<Mode, string> = {
 };
 
 /** Histogramas calculados a partir de un MLP fijo, con modelos de precisión y errores locales explícitos. */
-export default function ParitySignatures() {
+export default function ParitySignatures({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const englishDescriptions: Record<Mode, string> = {
+    float64: 'We compare the same float64 rule with itself as a control.',
+    float32: 'We compare the float32 model, rounding after multiplication and addition, with float64. Finite precision can alter gradients.',
+    order: 'We compare two float32 runs traversing product and reduction indices in opposite orders. Floating-point addition is not associative.',
+    tf32: 'Illustrative model: operands of each float32 matrix multiplication are rounded to 10 fraction bits and accumulated in float32. This is not a measurement and need not reproduce a GPU kernel or order.',
+    sum: 'Sum loss replaces mean loss. All parameter gradients are B times the reference.',
+    zero: 'The ReLU derivative convention at zero changes from 0 to 1. The example includes an exactly zero preactivation.',
+    bias: 'Leaving dZ unreduced gives shape (B,k), incompatible with bias (k,). The representable variant shown retains only the first row: the shape matches but discards contributions.',
+  };
   const [mode, setMode] = useState<Mode>('float32');
   const reference = gradients(mode === 'order' || mode === 'tf32' ? 'float32' : 'float64');
   const candidate = gradients(mode);
@@ -104,38 +114,38 @@ export default function ParitySignatures() {
   });
   const worst = Math.max(...rows.map(row => row.max));
   return <Widget layout="bottom"
-    hint="Elige una discrepancia y compara las distribuciones por parámetro. Las coincidencias de forma y la magnitud del error cuentan historias distintas."
+    hint={en ? 'Choose a discrepancy and compare distributions by parameter. Matching shapes and error magnitude tell different stories.' : 'Elige una discrepancia y compara las distribuciones por parámetro. Las coincidencias de forma y la magnitud del error cuentan historias distintas.'}
     onReset={() => setMode('float32')}
-    controls={<Select<Mode> label="Caso" value={mode} onChange={setMode} options={[
-      { value: 'float64', label: 'Control float64' },
-      { value: 'float32', label: 'Float32 frente a float64' },
-      { value: 'order', label: 'Orden de reducción float32' },
-      { value: 'tf32', label: 'TF32 simplificado' },
-      { value: 'sum', label: 'Suma en vez de media' },
-      { value: 'zero', label: 'ReLU en cero: 1 frente a 0' },
-      { value: 'bias', label: 'Bias: solo primera fila' },
+    controls={<Select<Mode> label={en ? 'Case' : 'Caso'} value={mode} onChange={setMode} options={[
+      { value: 'float64', label: en ? 'Float64 control' : 'Control float64' },
+      { value: 'float32', label: en ? 'Float32 versus float64' : 'Float32 frente a float64' },
+      { value: 'order', label: en ? 'Float32 reduction order' : 'Orden de reducción float32' },
+      { value: 'tf32', label: en ? 'Simplified TF32' : 'TF32 simplificado' },
+      { value: 'sum', label: en ? 'Sum instead of mean' : 'Suma en vez de media' },
+      { value: 'zero', label: en ? 'ReLU at zero: 1 versus 0' : 'ReLU en cero: 1 frente a 0' },
+      { value: 'bias', label: en ? 'Bias: first row only' : 'Bias: solo primera fila' },
     ]} />}
     readouts={<>
-      <Readout label="Lote B" value={String(B)} />
-      <Readout label="Componentes comparadas" value={String(rows.reduce((s, row) => s + row.count, 0))} />
-      <Readout label="Error relativo máximo" value={worst === 0 ? '0' : worst < 0.001 ? worst.toExponential(2) : num(worst, 4)} emphasis />
+      <Readout label={en ? 'Batch B' : 'Lote B'} value={String(B)} />
+      <Readout label={en ? 'Components compared' : 'Componentes comparadas'} value={String(rows.reduce((s, row) => s + row.count, 0))} />
+      <Readout label={en ? 'Maximum relative error' : 'Error relativo máximo'} value={worst === 0 ? '0' : worst < 0.001 ? worst.toExponential(2) : num(worst, 4)} emphasis />
     </>}
   >
     <div style={{ padding: '0.4rem 0.55rem', color: 'var(--ink-2)' }}>
-      <p style={{ margin: '0 0 0.6rem' }}><strong style={{ color: 'var(--ink)' }}>Modelo calculado en la figura, no medición de PyTorch.</strong> Una red 4-8-3, ReLU y entropía cruzada media usa pesos y datos generados por la semilla 913; la primera muestra fuerza una preactivación a cero. El grafo y las reglas están en este widget.</p>
-      <p style={{ margin: '0 0 0.6rem' }}>{descriptions[mode]}</p>
-      <p style={{ margin: '0 0 0.5rem', fontSize: 'var(--text-sm)' }}>Cada barra es un histograma de componentes del gradiente. La métrica es |variante − referencia| / max(|referencia|, 10⁻⁸); el suelo evita dividir por cero, pero puede hacer grande el error relativo de un componente diminuto.</p>
-      <Legend items={labels.map((label, i) => ({ label, color: colors[i], kind: 'area' as const }))} />
+      <p style={{ margin: '0 0 0.6rem' }}><strong style={{ color: 'var(--ink)' }}>{en ? 'Model calculated in the figure, not a PyTorch measurement.' : 'Modelo calculado en la figura, no medición de PyTorch.'}</strong> {en ? 'A 4-8-3 network with ReLU and mean cross-entropy uses weights and data generated with seed 913; the first sample forces one preactivation to zero. The graph and rules are in this widget.' : 'Una red 4-8-3, ReLU y entropía cruzada media usa pesos y datos generados por la semilla 913; la primera muestra fuerza una preactivación a cero. El grafo y las reglas están en este widget.'}</p>
+      <p style={{ margin: '0 0 0.6rem' }}>{en ? englishDescriptions[mode] : descriptions[mode]}</p>
+      <p style={{ margin: '0 0 0.5rem', fontSize: 'var(--text-sm)' }}>{en ? 'Each bar is a histogram of gradient components. The metric is |variant − reference| / max(|reference|, 10⁻⁸); the floor prevents division by zero but can make the relative error of a tiny component large.' : 'Cada barra es un histograma de componentes del gradiente. La métrica es |variante − referencia| / max(|referencia|, 10⁻⁸); el suelo evita dividir por cero, pero puede hacer grande el error relativo de un componente diminuto.'}</p>
+      <Legend items={labels.map((label, i) => ({ label: en ? label.replace(' a ', ' to ') : label, color: colors[i], kind: 'area' as const }))} />
       <div style={{ display: 'grid', gap: '0.8rem', marginTop: '0.7rem' }}>
         {rows.map(row => <div key={row.key}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '0.25rem', fontSize: 'var(--text-sm)' }}><strong style={{ color: 'var(--ink)' }}>{row.key}</strong><span>{row.count} componentes · máximo {row.max === 0 ? '0' : row.max < 0.001 ? row.max.toExponential(2) : num(row.max, 4)}</span></div>
-          <div role="img" aria-label={`${row.key}: frecuencias por intervalo ${row.bins.join(', ')}`} style={{ display: 'flex', height: '1rem', marginTop: '0.25rem', background: 'var(--surface-2)', borderRadius: '0.2rem', overflow: 'hidden' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '0.25rem', fontSize: 'var(--text-sm)' }}><strong style={{ color: 'var(--ink)' }}>{row.key}</strong><span>{row.count} {en ? 'components · maximum' : 'componentes · máximo'} {row.max === 0 ? '0' : row.max < 0.001 ? row.max.toExponential(2) : num(row.max, 4)}</span></div>
+          <div role="img" aria-label={`${row.key}: ${en ? 'frequencies by interval' : 'frecuencias por intervalo'} ${row.bins.join(', ')}`} style={{ display: 'flex', height: '1rem', marginTop: '0.25rem', background: 'var(--surface-2)', borderRadius: '0.2rem', overflow: 'hidden' }}>
             {row.bins.map((n, i) => <div key={i} style={{ width: `${100 * n / row.count}%`, background: colors[i] }} />)}
           </div>
-          <div style={{ fontSize: 'var(--text-sm)', marginTop: '0.2rem' }}>Recuentos por intervalo, en el orden de la leyenda: {row.bins.join(' · ')}</div>
+          <div style={{ fontSize: 'var(--text-sm)', marginTop: '0.2rem' }}>{en ? 'Counts by interval, in legend order' : 'Recuentos por intervalo, en el orden de la leyenda'}: {row.bins.join(' · ')}</div>
         </div>)}
       </div>
-      <p style={{ margin: '0.7rem 0 0', fontSize: 'var(--text-sm)' }}>Una firma sugiere dónde investigar, pero no identifica una causa de forma concluyente. Las diferencias por reducción o precisión pueden concentrarse en componentes cercanos a cero; un bug puede parecer pequeño en algunos datos. Comprueba también formas, errores absolutos y resultados en más entradas.</p>
+      <p style={{ margin: '0.7rem 0 0', fontSize: 'var(--text-sm)' }}>{en ? 'A signature suggests where to investigate but does not conclusively identify a cause. Reduction or precision differences can concentrate in components near zero; a bug can appear small on some data. Also check shapes, absolute errors, and results on more inputs.' : 'Una firma sugiere dónde investigar, pero no identifica una causa de forma concluyente. Las diferencias por reducción o precisión pueden concentrarse en componentes cercanos a cero; un bug puede parecer pequeño en algunos datos. Comprueba también formas, errores absolutos y resultados en más entradas.'}</p>
     </div>
   </Widget>;
 }

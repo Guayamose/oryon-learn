@@ -82,7 +82,8 @@ function buildProb(mode: Mode, amp: number): Prob {
 
 const fmtE = (v: number) => (v === 0 ? '0' : v.toExponential(1).replace('e-', 'e−').replace('e+', 'e'));
 
-export default function PLLandscape() {
+export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('g1d');
   const [c, setC] = useState(0.6);
   const [amp, setAmp] = useState(1.2);
@@ -161,7 +162,7 @@ export default function PLLandscape() {
   if (P.dim === 1) {
     const xs = linspace(x0, x1, 401);
     main = (
-      <Plot x={[x0, x1]} y={[-2, 42]} equal={false} height={250} grid="major" xStep={2} yStep={10} onClick={(p) => addStart([clamp(p[0], x0 + 0.1, x1 - 0.1)])} margin={{ left: 34, right: 12, top: 8, bottom: 22 }} ariaLabel="Gráfica de x² + 3 sin² x con los iterados de GD">
+      <Plot x={[x0, x1]} y={[-2, 42]} equal={false} height={250} grid="major" xStep={2} yStep={10} onClick={(p) => addStart([clamp(p[0], x0 + 0.1, x1 - 0.1)])} margin={{ left: 34, right: 12, top: 8, bottom: 22 }} ariaLabel={en ? "Graph of x² + 3 sin² x with GD iterates" : "Gráfica de x² + 3 sin² x con los iterados de GD"}>
         <Curve points={xs.map((x) => [x, gPL.f(x)] as Vec2)} color="var(--ink-2)" width={3} />
         {runs.map((r, i) => (
           <g key={i}>
@@ -181,7 +182,7 @@ export default function PLLandscape() {
         ? linspace(x0, x1, 200).map((x) => [x, amp * Math.sin(x)] as Vec2)
         : linspace(0, 2 * Math.PI, 160).map((t) => [Math.cos(t), Math.sin(t)] as Vec2);
     main = (
-      <Plot x={[x0, x1]} y={[y0, y1]} height={300} grid={false} axes={false} ticks={false} onClick={(p) => addStart([clamp(p[0], x0 + 0.05, x1 - 0.05), clamp(p[1], y0 + 0.05, y1 - 0.05)])} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel="Curvas de nivel y trayectorias de GD">
+      <Plot x={[x0, x1]} y={[y0, y1]} height={300} grid={false} axes={false} ticks={false} onClick={(p) => addStart([clamp(p[0], x0 + 0.05, x1 - 0.05), clamp(p[1], y0 + 0.05, y1 - 0.05)])} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel={en ? "Contours and GD trajectories" : "Curvas de nivel y trayectorias de GD"}>
         <Contours f={(x, y) => P.f([x, y])} levels={levels} color="var(--ink-3)" width={1} resolution={110} />
         <Curve points={zero} color="var(--viz-6)" width={3} closed={mode === 'ring'} />
         {runs.map((r, i) => (
@@ -201,6 +202,16 @@ export default function PLLandscape() {
   /* ------------------------------ mensaje ------------------------------ */
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg: string;
+  if (en) {
+  if (mode === 'g1d') {
+    msg = `$f(x) = x^2 + 3\\sin^2 x$ is not convex ($f'' = 2 + 6\\cos 2x$ reaches $-4$) but satisfies $\\tfrac12 f'(x)^2 \\ge \\mu f(x)$ con $\\mu \\approx ${num(P.mu, 4)}$ (minimum ratio on a grid, at $x \\approx \\pm 2.20$). All trajectories, from any start, decrease linearly to the unique minimum.`;
+  } else if (mode === 'valley') {
+    msg = `$f = \\tfrac12(y - ${num(amp, 2)}\\sin x)^2$ vanishes on **the entire green curve**: there is no isolated minimum, and each start converges to a different point on it. Yet the PL ratio is $1 + a^2\\cos^2 x \\ge 1$: $\\mu = 1$ for any amplitude, and $L \\approx ${num(P.L, 1)}$ in this window.`;
+  } else {
+    tone = 'warn';
+    msg = 'Near the origin $\\nabla f \\approx -\\vb{x}$ is tiny while $f \\approx 1/4$: the PL ratio tends to 0 and **no constant exists** $\\mu > 0$. The trajectory starting at $(0.05, 0.03)$ takes dozens of steps to leave the origin before converging to the ring: neither the PL condition nor the linear bound holds.';
+  }
+  } else {
   if (mode === 'g1d') {
     msg = `$f(x) = x^2 + 3\\sin^2 x$ no es convexa ($f'' = 2 + 6\\cos 2x$ llega a $-4$) pero cumple $\\tfrac12 f'(x)^2 \\ge \\mu f(x)$ con $\\mu \\approx ${num(P.mu, 4)}$ (mínimo del cociente en una rejilla, en $x \\approx \\pm 2.20$). Todas las trayectorias, de cualquier inicio, bajan linealmente al único mínimo.`;
   } else if (mode === 'valley') {
@@ -209,23 +220,25 @@ export default function PLLandscape() {
     tone = 'warn';
     msg = 'Cerca del origen $\\nabla f \\approx -\\vb{x}$ es diminuto mientras $f \\approx 1/4$: el cociente PL tiende a 0 y **no existe ninguna constante** $\\mu > 0$. La trayectoria que empieza en $(0.05, 0.03)$ dedica decenas de pasos a salir del origen antes de converger al anillo: la condición PL no vale y la cota lineal tampoco.';
   }
+  }
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setMode('g1d');
         setC(0.6);
         setAmp(1.2);
         setStarts(buildProb('g1d', 1.2).starts);
       }}
-      hint="Haz clic en el paisaje para lanzar GD desde ese punto (hasta 5 trayectorias). Observa que el cociente PL de cada camino se mantiene por encima de la línea de μ, y que f − f* cae en línea recta en semilog."
+      hint={en ? "Click the landscape to start GD from that point (up to 5 trajectories). Observe that each path’s PL ratio stays above μ, and f − f* falls in a straight line on a semilog plot." : "Haz clic en el paisaje para lanzar GD desde ese punto (hasta 5 trayectorias). Observa que el cociente PL de cada camino se mantiene por encima de la línea de μ, y que f − f* cae en línea recta en semilog."}
       controls={
         <>
-          <Segmented<Mode> label="Paisaje" value={mode} onChange={pickMode} options={(Object.keys(MODE_LABEL) as Mode[]).map((m) => ({ value: m, label: MODE_LABEL[m] }))} />
-          <Slider label="Paso, en unidades de 1/L" value={c} min={0.1} max={1} step={0.05} onChange={setC} format={(v) => num(v, 2)} />
+          <Segmented<Mode> label={en ? "Landscape" : "Paisaje"} value={mode} onChange={pickMode} options={(Object.keys(MODE_LABEL) as Mode[]).map((m) => ({ value: m, label: en ? ({g1d: 'x² + 3 sin² x', valley: 'Curved valley', ring: 'Ring (not PL)'} as Record<Mode, string>)[m] : MODE_LABEL[m] }))} />
+          <Slider label={en ? "Step, in units of 1/L" : "Paso, en unidades de 1/L"} value={c} min={0.1} max={1} step={0.05} onChange={setC} format={(v) => num(v, 2)} />
           {mode === 'valley' && (
             <Slider
-              label="Amplitud a del valle"
+              label={en ? "Valley amplitude a" : "Amplitud a del valle"}
               value={amp}
               min={0}
               max={2}
@@ -237,16 +250,16 @@ export default function PLLandscape() {
               format={(v) => num(v, 1)}
             />
           )}
-          <Button onClick={() => setStarts([])}>Quitar trayectorias</Button>
+          <Button onClick={() => setStarts([])}>{en ? 'Clear trajectories' : 'Quitar trayectorias'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={String.raw`$\mu$ (mín. de $\tfrac12\|\nabla f\|^2/(f - f^\star)$)`} value={P.mu > 1e-6 ? num(P.mu, 4) : '0'} color="var(--ink-2)" emphasis />
+          <Readout label={en ? String.raw`$\mu$ (min. of $\tfrac12\|\nabla f\|^2/(f - f^\star)$)` : String.raw`$\mu$ (mín. de $\tfrac12\|\nabla f\|^2/(f - f^\star)$)`} value={P.mu > 1e-6 ? num(P.mu, 4) : '0'} color="var(--ink-2)" emphasis />
           <Readout label={String.raw`$L$ (sup. de $\|\nabla^2 f\|$)`} value={num(P.L, 2)} />
-          <Readout label="factor por paso demostrado" value={P.mu > 1e-6 ? num(rhoB, 4) : 'sin cota'} color={C_BOUND} />
-          <Readout label="factor por paso observado" value={Number.isFinite(rhoEmp) ? num(rhoEmp, 4) : 'n/d'} color={last ? RUN_COLORS[(runs.length - 1) % 5] : undefined} />
-          <Readout label="cociente PL mínimo visto" value={Number.isFinite(minRatio) ? num(minRatio, 4) : 'n/d'} emphasis />
+          <Readout label={en ? "proven per-step factor" : "factor por paso demostrado"} value={P.mu > 1e-6 ? num(rhoB, 4) : (en ? 'no bound' : 'sin cota')} color={C_BOUND} />
+          <Readout label={en ? "observed per-step factor" : "factor por paso observado"} value={Number.isFinite(rhoEmp) ? num(rhoEmp, 4) : (en ? 'n/a' : 'n/d')} color={last ? RUN_COLORS[(runs.length - 1) % 5] : undefined} />
+          <Readout label={en ? "minimum observed PL ratio" : "cociente PL mínimo visto"} value={Number.isFinite(minRatio) ? num(minRatio, 4) : (en ? 'n/a' : 'n/d')} emphasis />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -255,9 +268,9 @@ export default function PLLandscape() {
     >
       {main}
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0 0.25rem' }}>
-        <RichText text={String.raw`Cociente PL $\tfrac12\|\nabla f(x_k)\|^2 / (f(x_k) - f^\star)$ por iteración`} />
+        <RichText text={String.raw`${en ? 'PL ratio' : 'Cociente PL'} $\tfrac12\|\nabla f(x_k)\|^2 / (f(x_k) - f^\star)$ ${en ? 'per iteration' : 'por iteración'}`} />
       </div>
-      <Plot x={[0, K]} y={[rLo, rHi]} equal={false} height={150} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 24 }} ariaLabel="Cociente de Polyak-Łojasiewicz a lo largo de las trayectorias">
+      <Plot x={[0, K]} y={[rLo, rHi]} equal={false} height={150} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 24 }} ariaLabel={en ? "Polyak–Łojasiewicz ratio along the trajectories" : "Cociente de Polyak-Łojasiewicz a lo largo de las trayectorias"}>
         <AxesGrid xTicks={xT} yTicks={yTr} />
         {P.mu > 1e-6 && <Segment from={[0, Math.log10(P.mu)]} to={[K, Math.log10(P.mu)]} color="var(--ink-2)" width={1.75} dashed />}
         {P.mu > 1e-6 && <PlotText at={[K, Math.log10(P.mu)]} anchor="end" offset={[-4, -10]} style={{ fill: 'var(--ink-2)', fontSize: 11 }}>{'μ'}</PlotText>}
@@ -266,10 +279,10 @@ export default function PLLandscape() {
         ))}
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0 0.25rem' }}>
-        <RichText text={String.raw`Error $f(x_k) - f^\star$ (escala log) y cota $(1 - \eta\mu(2 - L\eta))^k f(x_0)$ de la última trayectoria`} />
+        <RichText text={String.raw`Error $f(x_k) - f^\star$ ${en ? '(log scale) and bound' : '(escala log) y cota'} $(1 - \eta\mu(2 - L\eta))^k f(x_0)$ ${en ? 'of the last trajectory' : 'de la última trayectoria'}`} />
       </div>
-      <Plot x={[0, K]} y={[fLo, fHi]} equal={false} height={170} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 34 }} ariaLabel="Error de GD en escala semilogarítmica con la cota lineal">
-        <AxesGrid xTicks={xT} yTicks={yTf} xLabel="iteración k" />
+      <Plot x={[0, K]} y={[fLo, fHi]} equal={false} height={170} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 34 }} ariaLabel={en ? "GD error on a semilog scale with the linear bound" : "Error de GD en escala semilogarítmica con la cota lineal"}>
+        <AxesGrid xTicks={xT} yTicks={yTf} xLabel={en ? "iteration k" : "iteración k"} />
         {boundPts && <Curve points={boundPts.map((p) => [p[0], clamp(p[1], fLo - 1, fHi + 1)] as Vec2)} color={C_BOUND} width={2.25} dashed />}
         {fPts.map((pts, i) => (
           <Curve key={i} points={pts} color={RUN_COLORS[i % 5]} width={2.5} />
@@ -278,9 +291,9 @@ export default function PLLandscape() {
       <div style={{ margin: '0.35rem 0' }}>
         <Legend
           items={[
-            { label: 'trayectorias de GD (por orden de lanzamiento)', color: RUN_COLORS[0], kind: 'line' },
-            { label: 'cota PL', color: C_BOUND, kind: 'dash' },
-            ...(P.dim === 2 ? [{ label: 'conjunto de mínimos', color: 'var(--viz-6)', kind: 'line' as const }] : []),
+            { label: en ? 'GD trajectories (in start order)' : 'trayectorias de GD (por orden de lanzamiento)', color: RUN_COLORS[0], kind: 'line' },
+            { label: en ? 'PL bound' : 'cota PL', color: C_BOUND, kind: 'dash' },
+            ...(P.dim === 2 ? [{ label: en ? 'set of minima' : 'conjunto de mínimos', color: 'var(--viz-6)', kind: 'line' as const }] : []),
           ]}
         />
       </div>

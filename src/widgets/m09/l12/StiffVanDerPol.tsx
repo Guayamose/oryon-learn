@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, Slider, Readout, Callout, RichText, Legend, useNarrow, num } from '@/widgets/kit';
 import { dopri5, bdf2, vdpRHS, vdpJac, dp5Radius, Dots, PlotText, pow10 } from './lib';
@@ -37,7 +38,8 @@ function stabilityLimit(mu: number, y: number[]): number {
   return h;
 }
 
-export default function StiffVanDerPol() {
+export default function StiffVanDerPol({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [mi, setMi] = useState(4);
   const mu = MUS[mi];
@@ -81,28 +83,28 @@ export default function StiffVanDerPol() {
   for (let p = lhLo; p <= lhMax - 0.25; p++) yTicks.push(p);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => setMi(4)}
-      hint="Sube $\mu$. Mientras la solución avanza despacio por las ramas lentas, el paso del explícito se queda pegado a su límite de estabilidad (discontinua) y el implícito da zancadas."
+      hint={tr("Sube $\\mu$. Mientras la solución avanza despacio por las ramas lentas, el paso del explícito se queda pegado a su límite de estabilidad (discontinua) y el implícito da zancadas.", "Raise $\\mu$. While the solution advances slowly along the slow branches, the explicit step stays near its stability limit (dashed) and the implicit method takes long strides.")}
       controls={
         <>
           <Slider label="$\mu$" value={mi} min={0} max={MUS.length - 1} step={1} onChange={(v) => setMi(Math.round(v))} format={(v) => String(MUS[Math.round(v)])} />
-          <Readout label="Dos periodos" value={`[0, ${num(T, 0)}]`} />
+          <Readout label={tr("Dos periodos", "Two periods")} value={`[0, ${num(T, 0)}]`} />
           <Readout label="rtol / atol" value="10⁻⁴ / 10⁻⁶" />
         </>
       }
       readouts={
         <>
-          <Readout label="DP5: pasos (rechazos)" value={`${exDone ? '' : '≈ '}${exStepsEst.toLocaleString('es-ES')} (${ex.rejected.length.toLocaleString('es-ES')})`} color="var(--viz-2)" />
-          <Readout label="DP5: evaluaciones de f" value={`${exDone ? '' : '≈ '}${exEvalsEst.toLocaleString('es-ES')}`} color="var(--viz-2)" />
-          <Readout label="BDF2: pasos (rechazos)" value={`${im.accepted.length.toLocaleString('es-ES')} (${im.rejected})`} color="var(--viz-1)" />
-          <Readout label="BDF2: evaluaciones de f" value={im.nfev.toLocaleString('es-ES')} color="var(--viz-1)" />
-          <Readout label="BDF2: sistemas de Newton" value={im.nlu.toLocaleString('es-ES')} color="var(--viz-1)" />
-          <Readout label="Evaluaciones: explícito / implícito" value={`${num(ratio, ratio < 10 ? 2 : 0)}×`} emphasis />
+          <Readout label={tr("DP5: pasos (rechazos)", "DP5: steps (rejections)")} value={`${exDone ? '' : '≈ '}${exStepsEst.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')} (${ex.rejected.length.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')})`} color="var(--viz-2)" />
+          <Readout label={tr("DP5: evaluaciones de f", "DP5: f evaluations")} value={`${exDone ? '' : '≈ '}${exEvalsEst.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')}`} color="var(--viz-2)" />
+          <Readout label={tr("BDF2: pasos (rechazos)", "BDF2: steps (rejections)")} value={`${im.accepted.length.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')} (${im.rejected})`} color="var(--viz-1)" />
+          <Readout label={tr("BDF2: evaluaciones de f", "BDF2: f evaluations")} value={im.nfev.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')} color="var(--viz-1)" />
+          <Readout label={tr("BDF2: sistemas de Newton", "BDF2: Newton systems")} value={im.nlu.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')} color="var(--viz-1)" />
+          <Readout label={tr("Evaluaciones: explícito / implícito", "Evaluations: explicit / implicit")} value={`${num(ratio, ratio < 10 ? 2 : 0)}×`} emphasis />
           <Callout tone={ratio > 3 ? 'warn' : 'info'}>
             <RichText
               text={
-                ratio < 1
+                locale === 'en' ? (ratio < 1 ? `With $\\mu = ${mu}$ the problem is not stiff: the fifth-order explicit method wins over the second-order implicit method, which needs more steps and solves a system each time.` : !exDone ? `The explicit method exhausts ${BUDGET.toLocaleString('en-US')} steps at $t = ${num(ex.tEnd, 0)}$; reaching $t = ${num(T, 0)}$ would need about ${exStepsEst.toLocaleString('en-US')}. Stability, not precision, sets its step.` : `With $\\mu = ${mu}$ the explicit method needs ${num(ratio, 0)} times more evaluations. On slow branches its step is set by $h\\abs{\\lambda} \\le 3.31$, not the tolerance.`) : ratio < 1
                   ? `Con $\\mu = ${mu}$ el problema no es rígido: el explícito de orden 5 gana al implícito de orden 2, que necesita más pasos y resuelve un sistema en cada uno.`
                   : !exDone
                     ? `El explícito agota ${BUDGET.toLocaleString('es-ES')} pasos en $t = ${num(ex.tEnd, 0)}$; para llegar a $t = ${num(T, 0)}$ necesitaría unos ${exStepsEst.toLocaleString('es-ES')}. Su paso no lo marca la precisión, sino la estabilidad.`
@@ -114,18 +116,18 @@ export default function StiffVanDerPol() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="Solución $y_1(t)$" />
+        <RichText text={tr("Solución $y_1(t)$", "Solution $y_1(t)$")} />
       </div>
-      <Plot x={[-xPad, T]} y={[-2.6, 2.6]} equal={false} height={narrow ? 150 : 170} grid ticks={!narrow} ariaLabel="Solución del oscilador de Van der Pol">
+      <Plot x={[-xPad, T]} y={[-2.6, 2.6]} equal={false} height={narrow ? 150 : 170} grid ticks={!narrow} ariaLabel={tr("Solución del oscilador de Van der Pol", "Van der Pol oscillator solution")}>
         <Curve points={sim.exY} color="var(--viz-2)" width={2.2} opacity={0.75} />
         <Curve points={sim.imY} color="var(--viz-1)" width={1.2} opacity={0.9} />
         <Dots points={sim.imY} r={2} color="var(--viz-1)" />
         {!exDone && <Segment from={[ex.tEnd, -2.6]} to={[ex.tEnd, 2.6]} color="var(--viz-2)" width={1.2} dashed />}
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Tamaño del paso $h$ (escala logarítmica)" />
+        <RichText text={tr("Tamaño del paso $h$ (escala logarítmica)", "Step size $h$ (log scale)")} />
       </div>
-      <Plot x={[-xPad, T]} y={[lhMin, lhMax]} equal={false} height={narrow ? 200 : 230} grid={false} axes={false} ticks={false} ariaLabel="Tamaño del paso de cada integrador">
+      <Plot x={[-xPad, T]} y={[lhMin, lhMax]} equal={false} height={narrow ? 200 : 230} grid={false} axes={false} ticks={false} ariaLabel={tr("Tamaño del paso de cada integrador", "Step size for each integrator")}>
         {yTicks.map((p) => (
           <g key={p}>
             <Segment from={[0, p]} to={[T, p]} color="var(--viz-grid)" width={1} />
@@ -148,14 +150,14 @@ export default function StiffVanDerPol() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'Dormand-Prince 5(4), explícito', color: 'var(--viz-2)' },
-            { label: 'BDF2 de paso variable, implícito', color: 'var(--viz-1)' },
-            { label: 'límite de estabilidad de DP5', color: 'var(--ink-2)', kind: 'dash' },
+            { label: tr("Dormand-Prince 5(4), explícito", "Dormand–Prince 5(4), explicit"), color: 'var(--viz-2)' },
+            { label: tr("BDF2 de paso variable, implícito", "Variable-step BDF2, implicit"), color: 'var(--viz-1)' },
+            { label: tr("límite de estabilidad de DP5", "DP5 stability limit"), color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>
       <p style={{ font: '400 0.75rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.3rem 0.25rem 0' }}>
-        {`μ = ${mu}: ${exDone ? '' : '≈ '}${exStepsEst.toLocaleString('es-ES')} pasos explícitos frente a ${im.accepted.length.toLocaleString('es-ES')} implícitos${exDone ? '' : ` (el explícito se detiene en t = ${num(ex.tEnd, 0)} y el resto se extrapola)`}.`}
+        {locale === 'en' ? `μ = ${mu}: ${exDone ? '' : '≈ '}${exStepsEst.toLocaleString('en-US')} explicit steps versus ${im.accepted.length.toLocaleString('en-US')} implicit steps${exDone ? '' : ` (explicit stops at t = ${num(ex.tEnd, 0)} and the rest is extrapolated)`}.` : `μ = ${mu}: ${exDone ? '' : '≈ '}${exStepsEst.toLocaleString('es-ES')} pasos explícitos frente a ${im.accepted.length.toLocaleString('es-ES')} implícitos${exDone ? '' : ` (el explícito se detiene en t = ${num(ex.tEnd, 0)} y el resto se extrapola)`}.`}
       </p>
     </Widget>
   );

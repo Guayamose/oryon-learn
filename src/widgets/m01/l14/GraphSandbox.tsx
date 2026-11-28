@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Toggle, Slider, Button, Readout, Callout, RichText, Tex, Legend, ControlGroup, useWidth } from '@/widgets/kit';
 import { adjMatrix, arrowHead, components, edgeGeom, enumerateWalks, matPowers, r2, scc, svgPoint, COMP_COLORS, vname, type Edge, type Pt } from './lib';
 
@@ -61,7 +62,8 @@ function walkKind(w: number[], directed: boolean): string {
 
 const sameEdge = (a: Edge, b: Edge, directed: boolean) => (a[0] === b[0] && a[1] === b[1]) || (!directed && a[0] === b[1] && a[1] === b[0]);
 
-export default function GraphSandbox() {
+export default function GraphSandbox({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PKey | 'custom'>('dos');
   const [nodes, setNodes] = useState<Pt[]>(PRESETS.dos.nodes);
   const [edges, setEdges] = useState<Edge[]>(PRESETS.dos.edges);
@@ -258,7 +260,7 @@ export default function GraphSandbox() {
         style={{ cursor: 'pointer' }}
         tabIndex={0}
         role="button"
-        aria-label={`vértice ${vname(i)}`}
+        aria-label={`${en ? 'vertex' : 'vértice'} ${vname(i)}`}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -282,14 +284,14 @@ export default function GraphSandbox() {
   const matrix = (
     <div style={{ minWidth: 0 }}>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>
-        <RichText text={`Matriz $\\mat{A}^{${k}}$: la entrada $(i, j)$ cuenta paseos de longitud ${k}`} />
+        <RichText text={en ? `Matrix $\\mat{A}^{${k}}$: entry $(i, j)$ counts walks of length ${k}` : `Matriz $\\mat{A}^{${k}}$: la entrada $(i, j)$ cuenta paseos de longitud ${k}`} />
       </div>
       {n === 0 ? (
-        <div style={{ font: '0.85rem var(--font-sans)', color: 'var(--ink-3)' }}>Añade vértices pulsando el fondo.</div>
+        <div style={{ font: '0.85rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'Select the background to add vertices.' : 'Añade vértices pulsando el fondo.'}</div>
       ) : (
         <div
           role="grid"
-          aria-label={`Matriz A elevada a ${k}`}
+          aria-label={en ? `Matrix A to the power ${k}` : `Matriz A elevada a ${k}`}
           style={{ display: 'grid', gridTemplateColumns: `20px repeat(${n}, minmax(${cellSize - 8}px, ${cellSize}px))`, gap: 2, maxWidth: '100%', overflowX: 'auto' }}
           onPointerLeave={() => undefined}
         >
@@ -321,7 +323,7 @@ export default function GraphSandbox() {
                     setCell([i, j]);
                     setWalkIdx(0);
                   }}
-                  aria-label={`entrada ${vname(i)}, ${vname(j)}: ${x}`}
+                  aria-label={`${en ? 'entry' : 'entrada'} ${vname(i)}, ${vname(j)}: ${x}`}
                   style={{
                     height: 26,
                     padding: 0,
@@ -349,12 +351,12 @@ export default function GraphSandbox() {
     <div style={{ minWidth: 0 }}>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>
         {validCell ? (
-          <RichText text={`$(\\mat{A}^{${k}})_{${vname(validCell[0])}${vname(validCell[1])}} = ${total}$: ${total === 1 ? 'un paseo' : `${total} paseos`} de ${vname(validCell[0])} a ${vname(validCell[1])}`} />
+          <RichText text={en ? `$(\\mat{A}^{${k}})_{${vname(validCell[0])}${vname(validCell[1])}} = ${total}$: ${total === 1 ? 'one walk' : `${total} walks`} from ${vname(validCell[0])} to ${vname(validCell[1])}` : `$(\\mat{A}^{${k}})_{${vname(validCell[0])}${vname(validCell[1])}} = ${total}$: ${total === 1 ? 'un paseo' : `${total} paseos`} de ${vname(validCell[0])} a ${vname(validCell[1])}`} />
         ) : (
-          'Pasa el ratón por una entrada de la matriz'
+          en ? 'Hover over a matrix entry' : 'Pasa el ratón por una entrada de la matriz'
         )}
       </div>
-      {validCell && total === 0 && <div style={{ font: '0.84rem var(--font-sans)', color: 'var(--ink-3)' }}>Ninguno: no se puede ir en exactamente {k} pasos.</div>}
+      {validCell && total === 0 && <div style={{ font: '0.84rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? `None: no walk takes exactly ${k} steps.` : `Ninguno: no se puede ir en exactamente ${k} pasos.`}</div>}
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 2 }}>
         {walks.map((w, t) => (
           <li key={t}>
@@ -379,12 +381,12 @@ export default function GraphSandbox() {
               }}
             >
               {w.map(vname).join(' → ')}
-              <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: '0.74rem' }}> ({walkKind(w, directed)})</span>
+              <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: '0.74rem' }}> ({en ? ({ 'paseo vacío': 'empty walk', 'repite vértices': 'repeated vertices', camino: 'path', ciclo: 'cycle', 'ida y vuelta': 'there and back' } as Record<string, string>)[walkKind(w, directed)] ?? walkKind(w, directed) : walkKind(w, directed)})</span>
             </button>
           </li>
         ))}
       </ul>
-      {total > walks.length && <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 2 }}>y {total - walks.length} más</div>}
+      {total > walks.length && <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 2 }}>{en ? `and ${total - walks.length} more` : `y ${total - walks.length} más`}</div>}
     </div>
   );
 
@@ -392,27 +394,28 @@ export default function GraphSandbox() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         loadPreset('dos');
         setK(2);
       }}
-      hint="Pulsa el fondo para añadir un vértice; pulsa un vértice y después otro para poner o quitar la arista; pulsa una arista para borrarla; arrastra los vértices para recolocarlos."
+      hint={en ? 'Select the background to add a vertex; select two vertices to add or remove an edge; select an edge to delete it; drag vertices to move them.' : 'Pulsa el fondo para añadir un vértice; pulsa un vértice y después otro para poner o quitar la arista; pulsa una arista para borrarla; arrastra los vértices para recolocarlos.'}
       controls={
         <>
           <Select
-            label="Grafo de partida"
+            label={en ? 'Starting graph' : 'Grafo de partida'}
             value={preset}
-            options={[...(Object.keys(PRESETS) as PKey[]).map((key) => ({ value: key, label: PRESETS[key].label })), ...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Dibujado por ti' }] : [])]}
+            options={[...(Object.keys(PRESETS) as PKey[]).map((key) => ({ value: key, label: en ? ({ dos: 'Two components', casa: 'House (square with roof)', k4: 'Complete K4', dir: 'Digraph with three strong components', vacio: 'Empty' } as const)[key] : PRESETS[key].label })), ...(preset === 'custom' ? [{ value: 'custom' as const, label: en ? 'Your drawing' : 'Dibujado por ti' }] : [])]}
             onChange={(key) => {
               if (key !== 'custom') loadPreset(key);
             }}
           />
-          <Toggle label="Dirigido" checked={directed} onChange={setDir} />
-          <Slider label="Longitud $k$ de los paseos" value={k} min={1} max={KMAX} step={1} onChange={(v) => setK(v)} format={(v) => String(v)} color="var(--viz-5)" />
+          <Toggle label={en ? 'Directed' : 'Dirigido'} checked={directed} onChange={setDir} />
+          <Slider label={en ? 'Walk length $k$' : 'Longitud $k$ de los paseos'} value={k} min={1} max={KMAX} step={1} onChange={(v) => setK(v)} format={(v) => String(v)} color="var(--viz-5)" />
           <ControlGroup>
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
               <Button onClick={() => sel !== null && removeVertex(sel)} disabled={sel === null}>
-                {sel === null ? 'Borrar vértice' : `Borrar vértice ${vname(sel)}`}
+                {sel === null ? (en ? 'Delete vertex' : 'Borrar vértice') : `${en ? 'Delete vertex' : 'Borrar vértice'} ${vname(sel)}`}
               </Button>
               <Button
                 onClick={() => {
@@ -422,7 +425,7 @@ export default function GraphSandbox() {
                 }}
                 disabled={!m}
               >
-                Quitar aristas
+                {en ? 'Remove edges' : 'Quitar aristas'}
               </Button>
             </div>
           </ControlGroup>
@@ -430,26 +433,26 @@ export default function GraphSandbox() {
       }
       readouts={
         <>
-          <Readout label="Vértices y aristas" value={`n = ${n},  m = ${m}`} />
+          <Readout label={en ? 'Vertices and edges' : 'Vértices y aristas'} value={`n = ${n},  m = ${m}`} />
           {directed ? (
             <>
-              <Readout label="Grados de salida" value={seq(outDeg)} />
-              <Readout label="Grados de entrada" value={seq(inDeg)} />
+              <Readout label={en ? 'Outdegrees' : 'Grados de salida'} value={seq(outDeg)} />
+              <Readout label={en ? 'Indegrees' : 'Grados de entrada'} value={seq(inDeg)} />
               <Readout label="$\sum d^+ = \sum d^- = m$" value={`${degSum} = ${inDeg.reduce((a, b) => a + b, 0)} = ${m}`} emphasis />
-              <Readout label="Componentes débiles · fuertes" value={`${nWeak} · ${nComp}`} />
+              <Readout label={en ? 'Weak · strong components' : 'Componentes débiles · fuertes'} value={`${nWeak} · ${nComp}`} />
             </>
           ) : (
             <>
-              <Readout label="Secuencia de grados" value={seq(outDeg)} />
-              <Readout label="Suma de grados" value={`${degSum} = 2 · ${m}`} emphasis />
-              <Readout label="Vértices de grado impar" value={`${odd}`} />
-              <Readout label="Componentes conexas" value={String(nComp)} />
-              <Readout label="Triángulos, $\tr(\mat{A}^3)/6$" value={`${tr3} / 6 = ${tr3 / 6}`} />
+              <Readout label={en ? 'Degree sequence' : 'Secuencia de grados'} value={seq(outDeg)} />
+              <Readout label={en ? 'Degree sum' : 'Suma de grados'} value={`${degSum} = 2 · ${m}`} emphasis />
+              <Readout label={en ? 'Odd-degree vertices' : 'Vértices de grado impar'} value={`${odd}`} />
+              <Readout label={en ? 'Connected components' : 'Componentes conexas'} value={String(nComp)} />
+              <Readout label={en ? 'Triangles, $\\tr(\\mat{A}^3)/6$' : 'Triángulos, $\\tr(\\mat{A}^3)/6$'} value={`${tr3} / 6 = ${tr3 / 6}`} />
             </>
           )}
           {sel !== null && (
             <Callout tone="info">
-              <RichText text={`Vértice ${vname(sel)} seleccionado: pulsa otro para ${directed ? `poner o quitar el arco ${vname(sel)} → otro` : 'poner o quitar la arista'}, o el fondo para cancelar.`} />
+              <RichText text={en ? `Vertex ${vname(sel)} selected: select another to ${directed ? `add or remove the arc ${vname(sel)} → other` : 'add or remove the edge'}, or the background to cancel.` : `Vértice ${vname(sel)} seleccionado: pulsa otro para ${directed ? `poner o quitar el arco ${vname(sel)} → otro` : 'poner o quitar la arista'}, o el fondo para cancelar.`} />
             </Callout>
           )}
         </>
@@ -466,7 +469,7 @@ export default function GraphSandbox() {
           onPointerUp={onUp}
           onPointerCancel={() => (drag.current = null)}
           role="img"
-          aria-label="Lienzo del grafo: pulsa el fondo para añadir vértices y dos vértices para unirlos"
+          aria-label={en ? 'Graph canvas: select the background to add vertices and two vertices to connect them' : 'Lienzo del grafo: pulsa el fondo para añadir vértices y dos vértices para unirlos'}
         >
           <rect data-bg="1" x={0} y={0} width={W} height={H} fill="transparent" />
           {edgeEls}
@@ -474,15 +477,15 @@ export default function GraphSandbox() {
           {nodeEls}
           {n === 0 && (
             <text x={W / 2} y={H / 2} textAnchor="middle" style={{ font: '14px var(--font-sans)', fill: 'var(--ink-3)', pointerEvents: 'none' }}>
-              Pulsa aquí para añadir vértices
+              {en ? 'Select here to add vertices' : 'Pulsa aquí para añadir vértices'}
             </text>
           )}
         </svg>
         <div style={{ margin: '0.35rem 0 0.6rem' }}>
           <Legend
             items={[
-              { label: directed ? 'color del vértice: su componente fuertemente conexa' : 'color del vértice: su componente conexa', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'paseo señalado (los números dan el orden de los pasos)', color: 'var(--viz-5)', kind: 'arrow' },
+              { label: en ? (directed ? 'vertex color: its strongly connected component' : 'vertex color: its connected component') : directed ? 'color del vértice: su componente fuertemente conexa' : 'color del vértice: su componente conexa', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'selected walk (numbers give step order)' : 'paseo señalado (los números dan el orden de los pasos)', color: 'var(--viz-5)', kind: 'arrow' },
             ]}
           />
         </div>
@@ -492,7 +495,7 @@ export default function GraphSandbox() {
         </div>
         {!directed && n > 0 && (
           <div style={{ marginTop: '0.5rem', font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>
-            <Tex>{String.raw`\textstyle\sum_v \deg v = 2m`}</Tex> vale siempre; por eso el número de vértices de grado impar es par.
+            <Tex>{String.raw`\textstyle\sum_v \deg v = 2m`}</Tex> {en ? 'always holds, so the number of odd-degree vertices is even.' : 'vale siempre; por eso el número de vértices de grado impar es par.'}
           </div>
         )}
       </div>

@@ -56,7 +56,8 @@ function fit(method: Method, steps: number, beta: number): Fit {
 const varianceAt = (x: number, result: Fit, method: Method) => method === 'mse' ? result.constantVariance : Math.exp(logVariance(x, result.logvar));
 const names: Record<Method, string> = { mse: 'MSE', nll: 'NLL', beta: 'β-NLL' };
 
-export default function HeteroscedasticFit() {
+export default function HeteroscedasticFit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [method, setMethod] = useState<Method>('nll');
   const [steps, setSteps] = useState(1500);
   const [beta, setBeta] = useState(0.5);
@@ -73,47 +74,47 @@ export default function HeteroscedasticFit() {
   const yMax = Math.max(...values) + 0.2;
 
   return <Widget
-    hint="Alterna la pérdida y compara la media y la banda. El ruido crece hacia la derecha; observa también las métricas separadas por zona."
+    hint={en ? 'Switch the loss and compare the mean and band. Noise increases to the right; also observe the metrics by region.' : 'Alterna la pérdida y compara la media y la banda. El ruido crece hacia la derecha; observa también las métricas separadas por zona.'}
     onReset={() => { setMethod('nll'); setSteps(1500); setBeta(0.5); }}
     controls={<>
-      <Segmented label="Objetivo de entrenamiento" value={method} onChange={setMethod} options={[
+      <Segmented label={en ? 'Training objective' : 'Objetivo de entrenamiento'} value={method} onChange={setMethod} options={[
         { value: 'mse', label: 'MSE' }, { value: 'nll', label: 'NLL' }, { value: 'beta', label: 'β-NLL' },
       ]} />
-      <Slider label="Pasos de SGD" min={0} max={1500} step={100} value={steps} onChange={setSteps} />
-      <Slider label="Ponderación β de β-NLL" min={0} max={1} step={0.1} value={beta} onChange={setBeta} />
+      <Slider label={en ? 'SGD steps' : 'Pasos de SGD'} min={0} max={1500} step={100} value={steps} onChange={setSteps} />
+      <Slider label={en ? 'β-NLL weighting β' : 'Ponderación β de β-NLL'} min={0} max={1} step={0.1} value={beta} onChange={setBeta} />
     </>}
     readouts={<>
-      <Readout label="Modelo mostrado" value={names[method]} />
-      <Readout label="RMSE de observaciones de prueba" value={num(chosen.observed, 3)} />
-      <Readout label="Ejemplos de entrenamiento / prueba" value={`${TRAIN.length} / ${TEST.length}`} />
+      <Readout label={en ? 'Displayed model' : 'Modelo mostrado'} value={names[method]} />
+      <Readout label={en ? 'RMSE of test observations' : 'RMSE de observaciones de prueba'} value={num(chosen.observed, 3)} />
+      <Readout label={en ? 'Training / test examples' : 'Ejemplos de entrenamiento / prueba'} value={`${TRAIN.length} / ${TEST.length}`} />
     </>}
   >
-    <div style={{ color: 'var(--ink-2)', fontSize: '0.75rem', margin: '0.5rem 0.75rem 0' }}>Eje horizontal: x · eje vertical: observación y</div>
-    <Plot x={[-1.1, 1.1]} y={[yMin, yMax]} equal={false} height={narrow ? 290 : 380} grid="major" ariaLabel="Datos sintéticos, media ajustada y banda de una desviación típica">
+    <div style={{ color: 'var(--ink-2)', fontSize: '0.75rem', margin: '0.5rem 0.75rem 0' }}>{en ? 'Horizontal axis: x · vertical axis: observation y' : 'Eje horizontal: x · eje vertical: observación y'}</div>
+    <Plot x={[-1.1, 1.1]} y={[yMin, yMax]} equal={false} height={narrow ? 290 : 380} grid="major" ariaLabel={en ? 'Synthetic data, fitted mean and one-standard-deviation band' : 'Datos sintéticos, media ajustada y banda de una desviación típica'}>
       <Polygon points={[...top, ...bottom.slice().reverse()]} fill="var(--viz-1)" fillOpacity={0.16} stroke="none" width={0} />
       <Curve points={reference} color="var(--ink-2)" dashed width={2} />
       <Curve points={predicted} color="var(--viz-1)" width={2.5} />
       {DATA.map((p, i) => <PointMark key={i} at={[p.x, p.y]} color={p.train ? 'var(--ink-3)' : 'var(--viz-2)'} r={p.train ? 2.3 : 3} />)}
     </Plot>
     <Legend items={[
-      { label: 'Media real sintética', color: 'var(--ink-2)', kind: 'dash' },
-      { label: 'Media ajustada', color: 'var(--viz-1)', kind: 'line' },
-      { label: 'Media ± una desviación', color: 'var(--viz-1)', kind: 'area' },
-      { label: 'Entrenamiento', color: 'var(--ink-3)', kind: 'dot' },
-      { label: 'Prueba', color: 'var(--viz-2)', kind: 'dot' },
+      { label: en ? 'True synthetic mean' : 'Media real sintética', color: 'var(--ink-2)', kind: 'dash' },
+      { label: en ? 'Fitted mean' : 'Media ajustada', color: 'var(--viz-1)', kind: 'line' },
+      { label: en ? 'Mean ± one deviation' : 'Media ± una desviación', color: 'var(--viz-1)', kind: 'area' },
+      { label: en ? 'Training' : 'Entrenamiento', color: 'var(--ink-3)', kind: 'dot' },
+      { label: en ? 'Test' : 'Prueba', color: 'var(--viz-2)', kind: 'dot' },
     ]} />
-    <div style={{ marginTop: '0.8rem', color: 'var(--ink-2)', fontSize: '0.8rem' }}>RMSE frente a la media real en puntos de prueba; aquí se conoce porque los datos son sintéticos.</div>
+    <div style={{ marginTop: '0.8rem', color: 'var(--ink-2)', fontSize: '0.8rem' }}>{en ? 'RMSE against the true mean at test points; it is known here because the data are synthetic.' : 'RMSE frente a la media real en puntos de prueba; aquí se conoce porque los datos son sintéticos.'}</div>
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '0.4rem', fontSize: '0.8rem', margin: '0.4rem 0', color: 'var(--ink-2)' }}>
-      <span>Modelo</span><span>Zona x &lt; 0</span><span>Zona x ≥ 0</span>
+      <span>{en ? 'Model' : 'Modelo'}</span><span>{en ? 'Region x < 0' : 'Zona x < 0'}</span><span>{en ? 'Region x ≥ 0' : 'Zona x ≥ 0'}</span>
       {(['mse', 'nll', 'beta'] as Method[]).map((key) => <div key={key} style={{ display: 'contents', color: key === method ? 'var(--ink)' : 'var(--ink-2)' }}>
         <span>{names[key]}</span><span>{num(fits[key].low, 3)}</span><span>{num(fits[key].high, 3)}</span>
       </div>)}
     </div>
     <p style={{ color: 'var(--ink-2)', fontSize: '0.875rem', lineHeight: 1.5 }}>
-      Los 120 puntos se generan con semilla 42: la media real es x² y el ruido normal tiene desviación 0.08 + 0.7((x + 1)/2)². Se reservan para prueba los índices múltiplos de tres, contados desde 0; los 80 restantes ajustan una media lineal, insuficiente para representar exactamente x². La banda es ± una desviación predicha, no un intervalo de confianza para la media.
+      {en ? 'The 120 points are generated with seed 42: the true mean is x² and the normal noise has standard deviation 0.08 + 0.7((x + 1)/2)². Indices divisible by three, counting from 0, are held out for testing; the other 80 fit a linear mean, insufficient to represent x² exactly. The band is ± one predicted deviation, not a confidence interval for the mean.' : 'Los 120 puntos se generan con semilla 42: la media real es x² y el ruido normal tiene desviación 0.08 + 0.7((x + 1)/2)². Se reservan para prueba los índices múltiplos de tres, contados desde 0; los 80 restantes ajustan una media lineal, insuficiente para representar exactamente x². La banda es ± una desviación predicha, no un intervalo de confianza para la media.'}
     </p>
     <p style={{ color: 'var(--ink-2)', fontSize: '0.875rem', lineHeight: 1.5 }}>
-      La NLL y β-NLL aprenden log varianza con un polinomio cúbico limitado mediante 3 tanh(q/3); MSE ajusta solo la media y usa una varianza global de residuos de entrenamiento para su banda. Las tres usan SGD de lote completo, inicialización cero y tasa 0.08. En β-NLL el factor (σ²)ᵝ multiplica ambos gradientes con <em>stop-gradient</em>; β = 0 recupera NLL. En esta realización la ponderación cambia el compromiso entre zonas, sin garantizar que NLL sea peor en general.
+      {en ? 'NLL and β-NLL learn log variance with a cubic polynomial bounded by 3 tanh(q/3); MSE fits only the mean and uses a global variance of training residuals for its band. All three use full-batch SGD, zero initialization and rate 0.08. In β-NLL the factor (σ²)ᵝ multiplies both gradients with ' : 'La NLL y β-NLL aprenden log varianza con un polinomio cúbico limitado mediante 3 tanh(q/3); MSE ajusta solo la media y usa una varianza global de residuos de entrenamiento para su banda. Las tres usan SGD de lote completo, inicialización cero y tasa 0.08. En β-NLL el factor (σ²)ᵝ multiplica ambos gradientes con '}<em>stop-gradient</em>{en ? '; β = 0 recovers NLL. In this realization weighting changes the trade-off between regions, without guaranteeing that NLL is worse in general.' : '; β = 0 recupera NLL. En esta realización la ponderación cambia el compromiso entre zonas, sin garantizar que NLL sea peor en general.'}
     </p>
   </Widget>;
 }

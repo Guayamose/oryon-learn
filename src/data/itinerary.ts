@@ -6,7 +6,9 @@
 export interface Stage {
   id: string;
   title: string;
+  titleEn: string;
   tagline: string;
+  taglineEn: string;
   modules: string[];
 }
 
@@ -15,36 +17,48 @@ export const STAGES: Stage[] = [
     id: 'fundamentos',
     title: 'Fundamentos',
     tagline: 'El entorno de trabajo y las matemáticas que lo sostienen todo: lógica, álgebra lineal, cálculo y probabilidad.',
+    titleEn: 'Foundations',
+    taglineEn: 'The working environment and the mathematics behind everything: logic, linear algebra, calculus, and probability.',
     modules: ['m00', 'm01', 'm02', 'm03', 'm04'],
   },
   {
     id: 'matematicas',
     title: 'Matemáticas para aprender',
     tagline: 'Estadística, optimización, información, algoritmos y métodos numéricos: el lenguaje con el que se razona sobre el aprendizaje.',
+    titleEn: 'Mathematics for learning',
+    taglineEn: 'Statistics, optimization, information, algorithms, and numerical methods: the language for reasoning about learning.',
     modules: ['m05', 'm06', 'm07', 'm08', 'm09', 'm10'],
   },
   {
     id: 'ml',
     title: 'Machine Learning',
     tagline: 'Aprender de datos con garantías: modelos supervisados y no supervisados, teoría del aprendizaje y modelos probabilísticos.',
+    titleEn: 'Machine learning',
+    taglineEn: 'Learning from data with sound foundations: supervised and unsupervised models, learning theory, and probabilistic models.',
     modules: ['m11', 'm12', 'm13', 'm14'],
   },
   {
     id: 'dl',
     title: 'Deep Learning',
     tagline: 'Redes neuronales, visión, secuencias y Transformers, cómo se entrenan a escala y cómo se investiga con ellas.',
+    titleEn: 'Deep learning',
+    taglineEn: 'Neural networks, vision, sequences, and transformers: how to train them at scale and conduct research with them.',
     modules: ['m15', 'm16', 'm17', 'm18', 'm21', 'm31'],
   },
   {
     id: 'cuant',
     title: 'Procesos estocásticos, cuant y causalidad',
     tagline: 'Series temporales, econometría e inferencia causal, finanzas cuantitativas y simulación científica.',
+    titleEn: 'Stochastic processes, quantitative finance, and causality',
+    taglineEn: 'Time series, econometrics and causal inference, quantitative finance, and scientific simulation.',
     modules: ['m26', 'm27', 'm28', 'm29'],
   },
   {
     id: 'sistemas',
     title: 'Grandes modelos, agentes y refuerzo',
     tagline: 'Modelos generativos, LLMs, aprendizaje por refuerzo, agentes y sistemas multimodales, y cómo hacerlos fiables.',
+    titleEn: 'Large models, agents, and reinforcement learning',
+    taglineEn: 'Generative models, LLMs, reinforcement learning, agents, and multimodal systems, and how to make them reliable.',
     modules: ['m19', 'm20', 'm25', 'm22', 'm23', 'm24', 'm30'],
   },
 ];
@@ -54,6 +68,8 @@ export const FINAL_STAGE = {
   id: 'proyectos',
   title: 'Construir de principio a fin',
   tagline: 'Proyectos que integran todo lo anterior: tu propio GPT, AlphaZero, un robot que aprende y la réplica de un paper.',
+  titleEn: 'Build from start to finish',
+  taglineEn: 'Projects that bring everything together: your own GPT, AlphaZero, a learning robot, and a paper replication.',
 };
 
 /** Nombres cortos para el mapa, donde cada módulo ocupa una línea. El título completo sigue en su ficha. */

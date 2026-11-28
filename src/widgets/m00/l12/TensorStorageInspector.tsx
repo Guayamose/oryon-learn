@@ -66,7 +66,7 @@ const ERR_OVERLAP =
   '`RuntimeError: unsupported operation: more than one element of the written-to tensor refers to a single memory location. Please clone() the tensor before performing the operation.`';
 const ERR_NUMPY_CUDA = "`TypeError: can't convert cuda:0 device type tensor to numpy. Use Tensor.cpu() to copy the tensor to host memory first.`";
 
-function initial(device: Device): State {
+function initial(device: Device, en = false): State {
   const cells = Array.from({ length: 12 }, (_, k) => ({ v: k, o: k }));
   const x: TNode = { id: 0, name: 'x', expr: device === 'cpu' ? 'torch.arange(12.).reshape(3, 4)' : 'torch.arange(12., device="cuda").reshape(3, 4)', kind: 'torch', meta: { shape: [3, 4], stride: [4, 1], offset: 0 }, storage: 0 };
   const y: TNode = { id: 1, name: 'y', expr: 'x.t()', kind: 'torch', meta: { shape: [4, 3], stride: [1, 4], offset: 0 }, storage: 0 };
@@ -75,7 +75,7 @@ function initial(device: Device): State {
     nodes: [x, y],
     storages: [{ cells, owner: 'x', version: 0 }],
     sel: 1,
-    msg: { tone: 'info', text: '`y = x.t()` es una vista: el mismo storage de 12 elementos leído con strides $(1, 4)$, que ya no son los de orden C. Prueba `view(12)` sobre `y`, y después `reshape(12)`.' },
+    msg: { tone: 'info', text: en ? '`y = x.t()` is a view: the same 12-element storage read with strides $(1, 4)$, no longer in C order. Try `view(12)` on `y`, then `reshape(12)`.' : '`y = x.t()` es una vista: el mismo storage de 12 elementos leído con strides $(1, 4)$, que ya no son los de orden C. Prueba `view(12)` sobre `y`, y después `reshape(12)`.' },
     written: null,
   };
 }
@@ -105,8 +105,9 @@ function materialize(m: Meta, src: Storage, stride: number[], owner: string): St
 
 const fmtStride = (s: number[]) => tup(s);
 
-export default function TensorStorageInspector() {
-  const [st, setSt] = useState<State>(() => initial('cpu'));
+export default function TensorStorageInspector({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const [st, setSt] = useState<State>(() => initial('cpu', en));
   const [hover, setHover] = useState<number | null>(2);
   const [wrapRef, W] = useWidth<HTMLDivElement>(640);
 
@@ -138,7 +139,7 @@ export default function TensorStorageInspector() {
         [sh[0], sh[1]] = [sh[1], sh[0]];
         [sd[0], sd[1]] = [sd[1], sd[0]];
         const r = addNode(s, { shape: sh, stride: sd, offset: m.offset }, '.transpose(0, 1)', node.storage);
-        return { ...r, msg: say('info', `\`transpose(0, 1)\` intercambia tamaños y strides de los ejes 0 y 1: vista, nada se mueve. Strides ${fmtStride(sd)}; ¿contiguo? ${isContiguous({ shape: sh, stride: sd, offset: 0 }) ? 'sí' : 'no'}.`) };
+        return { ...r, msg: say('info', en ? `\`transpose(0, 1)\` swaps sizes and strides of axes 0 and 1: a view, nothing moves. Strides ${fmtStride(sd)}; contiguous? ${isContiguous({ shape: sh, stride: sd, offset: 0 }) ? 'yes' : 'no'}.` : `\`transpose(0, 1)\` intercambia tamaños y strides de los ejes 0 y 1: vista, nada se mueve. Strides ${fmtStride(sd)}; ¿contiguo? ${isContiguous({ shape: sh, stride: sd, offset: 0 }) ? 'sí' : 'no'}.`) };
       }
       if (op === 'slice') {
         const k = sh.length - 1;
@@ -146,27 +147,27 @@ export default function TensorStorageInspector() {
         const nm = { shape: sh, stride: sd, offset: m.offset + sd[k] };
         const r = addNode(s, nm, '[..., 1:]', node.storage);
         const tail = isContiguous(nm)
-          ? 'Sigue siendo contiguo: el recorte solo desplaza el principio.'
+          ? (en ? 'It remains contiguous: the slice only shifts the start.' : 'Sigue siendo contiguo: el recorte solo desplaza el principio.')
           : isContiguous(m)
-            ? 'Entre filas queda un hueco, así que deja de ser contiguo.'
-            : 'No era contiguo y sigue sin serlo.';
-        return { ...r, msg: say('info', `\`[..., 1:]\` suma un stride del último eje al \`storage_offset\` (ahora ${m.offset + sd[k]}) y acorta ese eje: vista. ${tail}`) };
+            ? (en ? 'A gap remains between rows, so it is no longer contiguous.' : 'Entre filas queda un hueco, así que deja de ser contiguo.')
+            : (en ? 'It was noncontiguous and remains so.' : 'No era contiguo y sigue sin serlo.');
+        return { ...r, msg: say('info', en ? `\`[..., 1:]\` adds one last-axis stride to \`storage_offset\` (now ${m.offset + sd[k]}) and shortens that axis: a view. ${tail}` : `\`[..., 1:]\` suma un stride del último eje al \`storage_offset\` (ahora ${m.offset + sd[k]}) y acorta ese eje: vista. ${tail}`) };
       }
       if (op === 'step') {
         sh[0] = Math.ceil(sh[0] / 2);
         sd[0] *= 2;
         const r = addNode(s, { shape: sh, stride: sd, offset: m.offset }, '[::2]', node.storage);
-        return { ...r, msg: say('info', `\`[::2]\` duplica el stride del eje 0 (ahora ${sd[0]}): vista que se salta una de cada dos filas.`) };
+        return { ...r, msg: say('info', en ? `\`[::2]\` doubles the stride of axis 0 (now ${sd[0]}): a view skipping every other row.` : `\`[::2]\` duplica el stride del eje 0 (ahora ${sd[0]}): vista que se salta una de cada dos filas.`) };
       }
       if (op === 'select') {
         const r = addNode(s, { shape: sh.slice(1), stride: sd.slice(1), offset: m.offset }, '[0]', node.storage);
-        return { ...r, msg: say('info', '`[0]` fija el índice del eje 0 y lo elimina: vista con el mismo offset y los strides restantes.') };
+        return { ...r, msg: say('info', en ? '`[0]` fixes axis 0 index and removes it: a view with the same offset and remaining strides.' : '`[0]` fija el índice del eje 0 y lo elimina: vista con el mismo offset y los strides restantes.') };
       }
       if (op === 'unsq') {
         const ns = [1, ...sh];
         const nsd = [sh[0] * sd[0], ...sd];
         const r = addNode(s, { shape: ns, stride: nsd, offset: m.offset }, '.unsqueeze(0)', node.storage);
-        return { ...r, msg: say('info', `\`unsqueeze(0)\` añade un eje de tamaño 1. PyTorch le pone stride ${nsd[0]}, pero da igual: su índice siempre vale 0 y nunca interviene en la dirección.`) };
+        return { ...r, msg: say('info', en ? `\`unsqueeze(0)\` adds a size-1 axis. PyTorch gives it stride ${nsd[0]}, but its index is always 0 and never affects the address.` : `\`unsqueeze(0)\` añade un eje de tamaño 1. PyTorch le pone stride ${nsd[0]}, pero da igual: su índice siempre vale 0 y nunca interviene en la dirección.`) };
       }
       if (op === 'expand' && arg) {
         const lead = arg.length - sh.length;
@@ -174,7 +175,7 @@ export default function TensorStorageInspector() {
         const nm = { shape: arg, stride: nsd, offset: m.offset };
         const uniq = new Set(addresses(nm).map((e) => e.addr)).size;
         const r = addNode(s, nm, `.expand(${arg.join(', ')})`, node.storage);
-        return { ...r, msg: say('info', `\`expand\` pone stride 0 en los ejes estirados: strides ${fmtStride(nsd)}. Los ${prod(arg)} elementos lógicos leen solo ${uniq} posiciones del storage, sin copiar nada.`) };
+        return { ...r, msg: say('info', en ? `\`expand\` sets stride 0 on expanded axes: strides ${fmtStride(nsd)}. The ${prod(arg)} logical elements read only ${uniq} storage positions, without copying.` : `\`expand\` pone stride 0 en los ejes estirados: strides ${fmtStride(nsd)}. Los ${prod(arg)} elementos lógicos leen solo ${uniq} posiciones del storage, sin copiar nada.`) };
       }
       if (op === 'view' || op === 'reshape') {
         const ns = arg as number[];
@@ -182,22 +183,22 @@ export default function TensorStorageInspector() {
         const call = `.${op}(${ns.join(', ')})`;
         if (vs) {
           const r = addNode(s, { shape: ns, stride: vs, offset: m.offset }, call, node.storage);
-          return { ...r, msg: say('good', `\`${op}\` encontró strides ${fmtStride(vs)} sobre el mismo storage: es una vista.`) };
+          return { ...r, msg: say('good', en ? `\`${op}\` found strides ${fmtStride(vs)} on the same storage: it is a view.` : `\`${op}\` encontró strides ${fmtStride(vs)} sobre el mismo storage: es una vista.`) };
         }
         const b = viewBlocker(m, ns);
-        const why = b ? `Habría que fundir los ejes ${b.k} y ${b.k1}, y eso exige $s_{${b.k}} = n_{${b.k1}}\\,s_{${b.k1}}$, es decir, $${m.stride[b.k]} = ${m.shape[b.k1]} \\cdot ${m.stride[b.k1]}$, que es falso.` : 'Ningún juego de strides describe el resultado.';
+        const why = b ? (en ? `Merging axes ${b.k} and ${b.k1} requires $s_{${b.k}} = n_{${b.k1}}\\,s_{${b.k1}}$, namely $${m.stride[b.k]} = ${m.shape[b.k1]} \\cdot ${m.stride[b.k1]}$, which is false.` : `Habría que fundir los ejes ${b.k} y ${b.k1}, y eso exige $s_{${b.k}} = n_{${b.k1}}\\,s_{${b.k1}}$, es decir, $${m.stride[b.k]} = ${m.shape[b.k1]} \\cdot ${m.stride[b.k1]}$, que es falso.`) : (en ? 'No set of strides describes the result.' : 'Ningún juego de strides describe el resultado.');
         if (op === 'view') return { ...s, written: null, msg: say('warn', `${ERR_VIEW} ${why}`) };
         const cs = cStride(ns);
         const nst = materialize({ ...m }, storage, cStride(m.shape), name);
         const r = addNode({ ...s, storages: [...s.storages, nst] }, { shape: ns, stride: cs, offset: 0 }, call, s.storages.length);
-        return { ...r, msg: say('warn', `\`reshape\` no puede devolver una vista y copia a un storage nuevo: equivale a \`contiguous().view(${ns.join(', ')})\`. ${why} Escribir en \`${name}\` ya no afecta a \`${node.name}\`.`) };
+        return { ...r, msg: say('warn', en ? `\`reshape\` cannot return a view and copies to new storage: equivalent to \`contiguous().view(${ns.join(', ')})\`. ${why} Writing to \`${name}\` no longer affects \`${node.name}\`.` : `\`reshape\` no puede devolver una vista y copia a un storage nuevo: equivale a \`contiguous().view(${ns.join(', ')})\`. ${why} Escribir en \`${name}\` ya no afecta a \`${node.name}\`.`) };
       }
       if (op === 'contig') {
-        if (isContiguous(m)) return { ...s, written: null, msg: say('good', `\`${node.name}\` ya es contiguo: \`${node.name}.contiguous()\` devuelve el mismo objeto (\`is\` da \`True\`), sin copiar ni crear nada.`) };
+        if (isContiguous(m)) return { ...s, written: null, msg: say('good', en ? `\`${node.name}\` is already contiguous: \`${node.name}.contiguous()\` returns the same object (\`is\` gives \`True\`), with no copy or creation.` : `\`${node.name}\` ya es contiguo: \`${node.name}.contiguous()\` devuelve el mismo objeto (\`is\` da \`True\`), sin copiar ni crear nada.`) };
         const cs = cStride(m.shape);
         const nst = materialize(m, storage, cs, name);
         const r = addNode({ ...s, storages: [...s.storages, nst] }, { shape: sh, stride: cs, offset: 0 }, '.contiguous()', s.storages.length);
-        return { ...r, msg: say('warn', `No era contiguo: \`contiguous()\` copia los ${numel} elementos, en orden lógico, a un storage nuevo con strides de orden C ${fmtStride(cs)}.`) };
+        return { ...r, msg: say('warn', en ? `It was noncontiguous: \`contiguous()\` copies ${numel} elements in logical order into new storage with C-order strides ${fmtStride(cs)}.` : `No era contiguo: \`contiguous()\` copia los ${numel} elementos, en orden lógico, a un storage nuevo con strides de orden C ${fmtStride(cs)}.`) };
       }
       if (op === 'clone') {
         const keep = denseStrides(m) && !internalOverlapYes(m);
@@ -207,17 +208,17 @@ export default function TensorStorageInspector() {
         return {
           ...r,
           msg: keep
-            ? say('info', `\`clone()\` copia a un storage nuevo **conservando los strides** ${fmtStride(cs)}, porque \`${node.name}\` es denso y sin solapes (\`memory_format=torch.preserve_format\`). ${isContiguous(m) ? '' : 'El clon de una vista no contigua sigue sin ser contiguo.'}`)
-            : say('info', `\`clone()\` copia a un storage nuevo. Como \`${node.name}\` tiene huecos o solapes, el clon sale en orden C, strides ${fmtStride(cs)}.`),
+            ? say('info', en ? `\`clone()\` copies to new storage **preserving strides** ${fmtStride(cs)}, because \`${node.name}\` is dense and nonoverlapping (\`memory_format=torch.preserve_format\`). ${isContiguous(m) ? '' : 'A clone of a noncontiguous view remains noncontiguous.'}` : `\`clone()\` copia a un storage nuevo **conservando los strides** ${fmtStride(cs)}, porque \`${node.name}\` es denso y sin solapes (\`memory_format=torch.preserve_format\`). ${isContiguous(m) ? '' : 'El clon de una vista no contigua sigue sin ser contiguo.'}`)
+            : say('info', en ? `\`clone()\` copies to new storage. Since \`${node.name}\` has gaps or overlap, the clone uses C order, strides ${fmtStride(cs)}.` : `\`clone()\` copia a un storage nuevo. Como \`${node.name}\` tiene huecos o solapes, el clon sale en orden C, strides ${fmtStride(cs)}.`),
         };
       }
       if (op === 'numpy') {
-        if (s.device === 'cuda') return { ...s, written: null, msg: say('warn', `${ERR_NUMPY_CUDA} Un ndarray solo puede apuntar a memoria de la CPU.`) };
+        if (s.device === 'cuda') return { ...s, written: null, msg: say('warn', `${ERR_NUMPY_CUDA} ${en ? 'An ndarray can only point to CPU memory.' : 'Un ndarray solo puede apuntar a memoria de la CPU.'}`) };
         const r = addNode(s, { ...m }, '.numpy()', node.storage, 'numpy');
-        return { ...r, msg: say('info', `\`.numpy()\` no copia: \`${name}\` es un ndarray sobre el mismo storage, con strides en bytes ${fmtStride(m.stride.map((v) => v * elSize))}.`) };
+        return { ...r, msg: say('info', en ? `\`.numpy()\` does not copy: \`${name}\` is an ndarray on the same storage, with byte strides ${fmtStride(m.stride.map((v) => v * elSize))}.` : `\`.numpy()\` no copia: \`${name}\` es un ndarray sobre el mismo storage, con strides en bytes ${fmtStride(m.stride.map((v) => v * elSize))}.`) };
       }
       if (op === 'add') {
-        if (node.kind === 'torch' && internalOverlapYes(m)) return { ...s, written: null, msg: say('warn', `${ERR_OVERLAP} Con stride 0, varios elementos de \`${node.name}\` son la misma posición de memoria.`) };
+        if (node.kind === 'torch' && internalOverlapYes(m)) return { ...s, written: null, msg: say('warn', `${ERR_OVERLAP} ${en ? `With stride 0, several elements of \`${node.name}\` share one memory location.` : `Con stride 0, varios elementos de \`${node.name}\` son la misma posición de memoria.`}`) };
         const addrs = Array.from(new Set(els.map((e) => e.addr)));
         const cells = storage.cells.map((c) => ({ ...c }));
         for (const a of addrs) cells[a].v += 100;
@@ -226,16 +227,17 @@ export default function TensorStorageInspector() {
         const hit = new Set(addrs);
         const affected = s.nodes.filter((n) => n.storage === node.storage && n.id !== node.id && addresses(n.meta).some((e) => hit.has(e.addr)));
         const names = affected.map((n) => `\`${n.name}\``);
-        const lista = names.length ? `Cambian también ${names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}` : names[0]}: leen alguna de esas posiciones.` : 'Ningún otro tensor lee esas posiciones.';
+        const joined = names.length > 1 ? `${names.slice(0, -1).join(', ')} ${en ? 'and' : 'y'} ${names[names.length - 1]}` : names[0];
+        const lista = names.length ? (en ? `${joined} also change: they read some of those positions.` : `Cambian también ${joined}: leen alguna de esas posiciones.`) : (en ? 'No other tensor reads those positions.' : 'Ningún otro tensor lee esas posiciones.');
         const verTxt =
           node.kind === 'torch'
-            ? `El contador \`_version\`, común a la base y a todas sus vistas, sube a ${version}: autograd lo usa para detectar que se ha modificado algo que necesitaba.`
-            : `El contador \`_version\` sigue en ${version}: NumPy escribe sin pasar por PyTorch, y autograd no se enteraría.`;
+            ? (en ? `The \`_version\` counter shared by the base and its views rises to ${version}: autograd uses it to detect a needed value was modified.` : `El contador \`_version\`, común a la base y a todas sus vistas, sube a ${version}: autograd lo usa para detectar que se ha modificado algo que necesitaba.`)
+            : (en ? `The \`_version\` counter remains ${version}: NumPy writes outside PyTorch and autograd would not notice.` : `El contador \`_version\` sigue en ${version}: NumPy escribe sin pasar por PyTorch, y autograd no se enteraría.`);
         return {
           ...s,
           storages,
           written: { storage: node.storage, cells: addrs, nodes: [node.id, ...affected.map((n) => n.id)] },
-          msg: say(names.length ? 'warn' : 'good', `\`${node.name}${node.kind === 'torch' ? '.add_(100)' : ' += 100'}\` escribió en ${addrs.length} posiciones del storage. ${lista} ${verTxt}`),
+          msg: say(names.length ? 'warn' : 'good', en ? `\`${node.name}${node.kind === 'torch' ? '.add_(100)' : ' += 100'}\` wrote to ${addrs.length} storage positions. ${lista} ${verTxt}` : `\`${node.name}${node.kind === 'torch' ? '.add_(100)' : ' += 100'}\` escribió en ${addrs.length} posiciones del storage. ${lista} ${verTxt}`),
         };
       }
       return s;
@@ -343,19 +345,19 @@ export default function TensorStorageInspector() {
   return (
     <Widget
       layout="bottom"
-      hint="Elige un tensor de la familia, aplícale operaciones y pasa el ratón (o toca) por sus elementos. Los in-place (`add_`) escriben en el storage: mira quién más cambia."
+      hint={en ? 'Choose a tensor, apply operations and hover or tap its elements. In-place operations (`add_`) write to storage: see what else changes.' : 'Elige un tensor de la familia, aplícale operaciones y pasa el ratón (o toca) por sus elementos. Los in-place (`add_`) escriben en el storage: mira quién más cambia.'}
       onReset={() => {
-        setSt(initial(st.device));
+        setSt(initial(st.device, en));
         setHover(2);
       }}
       controls={
         <>
-          <ControlGroup title="Dónde vive x">
+          <ControlGroup title={en ? 'Where x lives' : 'Dónde vive x'}>
             <Segmented
-              label="Dispositivo"
+              label={en ? 'Device' : 'Dispositivo'}
               value={st.device}
               onChange={(d) => {
-                setSt(initial(d));
+                setSt(initial(d, en));
                 setHover(2);
               }}
               options={[
@@ -364,52 +366,52 @@ export default function TensorStorageInspector() {
               ]}
             />
           </ControlGroup>
-          <ControlGroup title={`Operaciones sobre ${node.name}`}>
+          <ControlGroup title={en ? `Operations on ${node.name}` : `Operaciones sobre ${node.name}`}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-              <Button onClick={() => apply('T')} disabled={isNp || full || nd < 2} title="Intercambia los ejes 0 y 1">
+              <Button onClick={() => apply('T')} disabled={isNp || full || nd < 2} title={en ? 'Swap axes 0 and 1' : 'Intercambia los ejes 0 y 1'}>
                 <code>transpose(0, 1)</code>
               </Button>
-              <Button onClick={() => apply('slice')} disabled={isNp || full || m.shape[nd - 1] < 2} title="Quita el primer índice del último eje">
+              <Button onClick={() => apply('slice')} disabled={isNp || full || m.shape[nd - 1] < 2} title={en ? 'Remove the first index of the last axis' : 'Quita el primer índice del último eje'}>
                 <code>[..., 1:]</code>
               </Button>
-              <Button onClick={() => apply('step')} disabled={isNp || full || m.shape[0] < 2} title="Paso 2 en el eje 0">
+              <Button onClick={() => apply('step')} disabled={isNp || full || m.shape[0] < 2} title={en ? 'Step 2 on axis 0' : 'Paso 2 en el eje 0'}>
                 <code>[::2]</code>
               </Button>
-              <Button onClick={() => apply('select')} disabled={isNp || full || nd < 2} title="Fija el índice 0 del eje 0">
+              <Button onClick={() => apply('select')} disabled={isNp || full || nd < 2} title={en ? 'Fix index 0 on axis 0' : 'Fija el índice 0 del eje 0'}>
                 <code>[0]</code>
               </Button>
-              <Button onClick={() => apply('unsq')} disabled={isNp || full || nd >= 3} title="Añade un eje de tamaño 1 delante">
+              <Button onClick={() => apply('unsq')} disabled={isNp || full || nd >= 3} title={en ? 'Prepend a size-1 axis' : 'Añade un eje de tamaño 1 delante'}>
                 <code>unsqueeze(0)</code>
               </Button>
-              <Button onClick={() => apply('expand', expandTarget ?? undefined)} disabled={isNp || full || !expandTarget} title="Estira ejes de tamaño 1 (o añade uno delante) con stride 0">
+              <Button onClick={() => apply('expand', expandTarget ?? undefined)} disabled={isNp || full || !expandTarget} title={en ? 'Expand size-1 axes (or prepend one) with stride 0' : 'Estira ejes de tamaño 1 (o añade uno delante) con stride 0'}>
                 <code>{expandTarget ? `expand(${expandTarget.join(', ')})` : 'expand(…)'}</code>
               </Button>
-              <Button onClick={() => apply('contig')} disabled={isNp || full} title="Copia a orden C solo si hace falta">
+              <Button onClick={() => apply('contig')} disabled={isNp || full} title={en ? 'Copy to C order only if needed' : 'Copia a orden C solo si hace falta'}>
                 <code>contiguous()</code>
               </Button>
-              <Button onClick={() => apply('clone')} disabled={isNp || full} title="Copia siempre">
+              <Button onClick={() => apply('clone')} disabled={isNp || full} title={en ? 'Always copy' : 'Copia siempre'}>
                 <code>clone()</code>
               </Button>
-              <Button onClick={() => apply('numpy')} disabled={isNp || full} title="ndarray que comparte la memoria">
+              <Button onClick={() => apply('numpy')} disabled={isNp || full} title={en ? 'ndarray sharing memory' : 'ndarray que comparte la memoria'}>
                 <code>.numpy()</code>
               </Button>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.5rem', minWidth: 0 }}>
               <Select
-                label="view a"
+                label={en ? 'view to' : 'view a'}
                 value="none"
                 onChange={(v) => v !== 'none' && apply('view', v.split(',').map(Number))}
-                options={[{ value: 'none', label: isNp || full ? 'no disponible' : 'forma…' }, ...(isNp || full ? [] : shapeOpts.map((s) => ({ value: s.join(','), label: tup(s) })))]}
+                options={[{ value: 'none', label: isNp || full ? (en ? 'unavailable' : 'no disponible') : (en ? 'shape…' : 'forma…') }, ...(isNp || full ? [] : shapeOpts.map((s) => ({ value: s.join(','), label: tup(s) })))]}
               />
               <Select
-                label="reshape a"
+                label={en ? 'reshape to' : 'reshape a'}
                 value="none"
                 onChange={(v) => v !== 'none' && apply('reshape', v.split(',').map(Number))}
-                options={[{ value: 'none', label: isNp || full ? 'no disponible' : 'forma…' }, ...(isNp || full ? [] : shapeOpts.map((s) => ({ value: s.join(','), label: tup(s) })))]}
+                options={[{ value: 'none', label: isNp || full ? (en ? 'unavailable' : 'no disponible') : (en ? 'shape…' : 'forma…') }, ...(isNp || full ? [] : shapeOpts.map((s) => ({ value: s.join(','), label: tup(s) })))]}
               />
             </div>
           </ControlGroup>
-          <ControlGroup title="Escribir en el sitio">
+          <ControlGroup title={en ? 'Write in place' : 'Escribir en el sitio'}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
               <Button variant="primary" onClick={() => apply('add')}>
                 <code>{isNp ? `${node.name} += 100` : `${node.name}.add_(100)`}</code>
@@ -426,7 +428,7 @@ export default function TensorStorageInspector() {
                 }}
                 disabled={st.nodes.length <= 1}
               >
-                Quitar el último
+                {en ? 'Remove last' : 'Quitar el último'}
               </Button>
             </div>
           </ControlGroup>
@@ -438,8 +440,8 @@ export default function TensorStorageInspector() {
           <Readout label={isNp ? `${node.name}.strides (bytes)` : `${node.name}.stride()`} value={tup(isNp ? m.stride.map((v) => v * elSize) : m.stride)} emphasis />
           <Readout label={isNp ? 'offset (bytes)' : 'storage_offset()'} value={int(isNp ? m.offset * elSize : m.offset)} />
           <Readout label={isNp ? 'C_CONTIGUOUS' : 'is_contiguous()'} value={isContiguous(m) ? 'True' : 'False'} color={isContiguous(m) ? 'var(--viz-3)' : 'var(--viz-2)'} />
-          <Readout label={`¿comparte memoria con x?`} value={shares ? 'sí' : 'no (copia)'} color={shares ? 'var(--viz-3)' : 'var(--viz-8)'} />
-          <Readout label={isNp ? '_version de los tensores' : `${node.name}._version`} value={`${storage.version}`} />
+          <Readout label={en ? 'Shares memory with x?' : '¿comparte memoria con x?'} value={shares ? (en ? 'yes' : 'sí') : (en ? 'no (copy)' : 'no (copia)')} color={shares ? 'var(--viz-3)' : 'var(--viz-8)'} />
+          <Readout label={isNp ? (en ? 'tensor _version' : '_version de los tensores') : `${node.name}._version`} value={`${storage.version}`} />
           {st.msg && (
             <Callout tone={st.msg.tone}>
               <RichText text={st.msg.text} />
@@ -450,7 +452,7 @@ export default function TensorStorageInspector() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         {/* familia de tensores */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', padding: '0 0.15rem 0.5rem', minWidth: 0 }} role="list" aria-label="Tensores de la familia">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', padding: '0 0.15rem 0.5rem', minWidth: 0 }} role="list" aria-label={en ? 'Tensor family' : 'Tensores de la familia'}>
           {st.nodes.map((n) => {
             const selected = n.id === node.id;
             const hit = st.written?.nodes.includes(n.id);
@@ -490,14 +492,14 @@ export default function TensorStorageInspector() {
                 <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--ink-3)' }}>
                   {tup(n.meta.shape)} · {tup(n.kind === 'numpy' ? n.meta.stride.map((v) => v * 4) : n.meta.stride)}
                   {n.kind === 'numpy' ? ' B' : ''} · +{n.kind === 'numpy' ? n.meta.offset * 4 : n.meta.offset}
-                  {hit ? ' · cambió' : ''}
+                  {hit ? (en ? ' · changed' : ' · cambió') : ''}
                 </span>
               </button>
             );
           })}
         </div>
 
-        <svg width={W} height={r2(height)} viewBox={`0 0 ${W} ${r2(height)}`} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }} role="img" aria-label={`Forma lógica de ${node.name} y su storage`}>
+        <svg width={W} height={r2(height)} viewBox={`0 0 ${W} ${r2(height)}`} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }} role="img" aria-label={en ? `Logical shape of ${node.name} and its storage` : `Forma lógica de ${node.name} y su storage`}>
           {/* forma lógica */}
           <g transform={`translate(${r2(lx)}, ${ly})`}>
             {labels.map((t, i) => (
@@ -566,7 +568,7 @@ export default function TensorStorageInspector() {
           {/* título del storage */}
           <rect x={r2(sx + 1)} y={r2(stripY - 40)} width={5} height={13} rx={1.5} fill={stColor(node.storage)} />
           <text x={r2(sx + 11)} y={r2(stripY - 29)} fontSize={11.5} fontWeight={600} fill="var(--ink-2)" style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 5, strokeLinejoin: 'round', pointerEvents: 'none' }}>
-            {`storage de ${storage.owner}${st.device === 'cuda' ? ' (cuda:0)' : ''}: ${N} × float32 = ${N * 4} B`}
+            {`${en ? 'storage of' : 'storage de'} ${storage.owner}${st.device === 'cuda' ? ' (cuda:0)' : ''}: ${N} × float32 = ${N * 4} B`}
           </text>
 
         </svg>
@@ -574,10 +576,10 @@ export default function TensorStorageInspector() {
         <div style={{ padding: '0.25rem 0.15rem 0', minWidth: 0 }}>
           <Legend
             items={[
-              { label: 'fila 0 de x', color: ROW_COLORS[0], kind: 'area' },
-              { label: 'fila 1', color: ROW_COLORS[1], kind: 'area' },
-              { label: 'fila 2', color: ROW_COLORS[2], kind: 'area' },
-              { label: '×k: elementos lógicos que comparten esa posición', color: 'var(--viz-5)', kind: 'area' },
+              { label: en ? 'row 0 of x' : 'fila 0 de x', color: ROW_COLORS[0], kind: 'area' },
+              { label: en ? 'row 1' : 'fila 1', color: ROW_COLORS[1], kind: 'area' },
+              { label: en ? 'row 2' : 'fila 2', color: ROW_COLORS[2], kind: 'area' },
+              { label: en ? '×k: logical elements sharing this position' : '×k: elementos lógicos que comparten esa posición', color: 'var(--viz-5)', kind: 'area' },
               { label: 'storage_offset', color: 'var(--accent)', kind: 'area' },
             ]}
           />
@@ -585,7 +587,7 @@ export default function TensorStorageInspector() {
             <div style={{ overflowX: 'auto', overflowY: 'hidden', textAlign: 'center', padding: '0.25rem 0 0', fontSize: '0.92em' }}>
               <Tex>{formula}</Tex>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', overflowWrap: 'anywhere' }}>
-                {alsoRead.length ? `La misma posición la leen también: ${alsoRead.join(', ')}.` : 'Ningún otro tensor de la familia lee esta posición.'}
+                {alsoRead.length ? (en ? `The same position is also read by: ${alsoRead.join(', ')}.` : `La misma posición la leen también: ${alsoRead.join(', ')}.`) : (en ? 'No other tensor in the family reads this position.' : 'Ningún otro tensor de la familia lee esta posición.')}
               </div>
             </div>
           )}

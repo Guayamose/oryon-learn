@@ -71,7 +71,8 @@ function heat(t: number, src: number): Float64Array {
 const tint = (g: number, s: number) => `color-mix(in oklab, ${GROUP_COLORS[g]} ${[100, 72, 48][s % 3]}%, var(--ink))`;
 const T0 = 3;
 
-export default function DiffusionTime() {
+export default function DiffusionTime({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [ti, setTi] = useState(T0);
@@ -154,13 +155,15 @@ export default function DiffusionTime() {
         ? `Con $t = ${t}$ solo quedan ${st.q} coordenadas por encima de $\\delta\\lambda_1^t$: los subgrupos de cada grupo se han fundido (el calor se reparte por el grupo, ${pct(mGrp, 0)} en él) y la distancia ya solo ve tres grupos.`
         : `Con $t = ${t}$ queda ${st.q === 1 ? 'una coordenada' : 'ninguna coordenada'}: el paseo casi ha olvidado de dónde salió y todas las distancias de difusión tienden a cero.`;
 
+  const msgEn = st.q >= 8 ? 'At t = ' + t + ', ' + st.q + ' coordinates remain: diffusion distance separates nine subgroups and heat barely leaves the starting subgroup (' + pct(mSub, 0) + ' remains).' : st.q >= 3 ? 'At t = ' + t + ', ' + st.q + ' coordinates remain: subgroup coordinates fade and the purple curve falls, transitioning between scales.' : st.q === 2 ? 'At t = ' + t + ', only ' + st.q + ' coordinates remain above δλ₁ᵗ: subgroups within each group have merged (heat spreads through the group, ' + pct(mGrp, 0) + ' within it) and distance sees only three groups.' : 'At t = ' + t + ', ' + (st.q === 1 ? 'one coordinate remains' : 'no coordinates remain') + ': the walk has almost forgotten its start and all diffusion distances tend to zero.';
+
   const matrix = (
     <div style={{ minWidth: 0 }}>
       <div style={panelTitle}>
-        <RichText text="Matriz $D_t(x_i, x_j)$, ordenada por grupo y subgrupo (intenso: cerca)" />
+        <RichText text={en ? "$D_t(x_i, x_j)$ matrix, ordered by group and subgroup (intense: close)" : "Matriz $D_t(x_i, x_j)$, ordenada por grupo y subgrupo (intenso: cerca)"} />
       </div>
       <div style={{ width: side, height: side, maxWidth: '100%', margin: narrow ? '0 auto' : undefined }}>
-        <canvas ref={cv} width={Math.round(side)} height={Math.round(side)} style={{ width: '100%', height: '100%', display: 'block', border: '1px solid var(--viz-grid)' }} aria-label="Matriz de distancias de difusión" role="img" />
+        <canvas ref={cv} width={Math.round(side)} height={Math.round(side)} style={{ width: '100%', height: '100%', display: 'block', border: '1px solid var(--viz-grid)' }} aria-label={en ? "Diffusion-distance matrix" : "Matriz de distancias de difusión"} role="img" />
       </div>
     </div>
   );
@@ -171,17 +174,17 @@ export default function DiffusionTime() {
         setTi(T0);
         setSrc(0);
       }}
-      hint="Mueve t de 1 a 10⁵ y pulsa un punto de los datos para soltar ahí el calor."
-      controls={<Slider label="Tiempo de difusión $t$" value={ti} min={0} max={TS.length - 1} step={1} onChange={setTi} format={(v) => String(TS[v])} color="var(--viz-5)" />}
+      hint={en ? "Move t from 1 to 10⁵ and click a data point to release heat there." : "Mueve t de 1 a 10⁵ y pulsa un punto de los datos para soltar ahí el calor."}
+      controls={<Slider label={en ? "Diffusion time $t$" : "Tiempo de difusión $t$"} value={ti} min={0} max={TS.length - 1} step={1} onChange={setTi} format={(v) => String(TS[v])} color="var(--viz-5)" />}
       readouts={
         <>
-          <Readout label="Dimensión de difusión $q(t)$, $\delta = 0.1$" value={String(st.q)} color="var(--viz-5)" emphasis />
-          <Readout label="$D_t$ medio entre subgrupos de un grupo / entre grupos" value={num(st.rSub, 3)} color="var(--viz-7)" />
-          <Readout label="$D_t$ medio dentro de un subgrupo / entre grupos" value={num(st.rSame, 3)} />
-          <Readout label="Calor en el subgrupo de partida" value={pct(mSub, 1)} />
-          <Readout label="Calor en el grupo de partida" value={pct(mGrp, 1)} />
+          <Readout label={en ? "Diffusion dimension $q(t)$, $\\delta = 0.1$" : "Dimensión de difusión $q(t)$, $\\delta = 0.1$"} value={String(st.q)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Mean $D_t$ between subgroups within a group / between groups" : "$D_t$ medio entre subgrupos de un grupo / entre grupos"} value={num(st.rSub, 3)} color="var(--viz-7)" />
+          <Readout label={en ? "Mean $D_t$ within a subgroup / between groups" : "$D_t$ medio dentro de un subgrupo / entre grupos"} value={num(st.rSame, 3)} />
+          <Readout label={en ? "Heat in starting subgroup" : "Calor en el subgrupo de partida"} value={pct(mSub, 1)} />
+          <Readout label={en ? "Heat in starting group" : "Calor en el grupo de partida"} value={pct(mGrp, 1)} />
           <Callout tone="info">
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -189,9 +192,9 @@ export default function DiffusionTime() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Calor $p_t(x_0, \\cdot)$ tras $t = ${t}$ pasos (tamaño y opacidad)`} />
+            <RichText text={en ? `Heat $p_t(x_0, \\cdot)$ after $t = ${t}$ steps (size and opacity)` : `Calor $p_t(x_0, \\cdot)$ tras $t = ${t}$ pasos (tamaño y opacidad)`} />
           </div>
-          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label="Distribución del paseo aleatorio" style={{ display: 'block', maxWidth: '100%', cursor: 'crosshair' }} onClick={pick}>
+          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label={en ? "Random-walk distribution" : "Distribución del paseo aleatorio"} style={{ display: 'block', maxWidth: '100%', cursor: 'crosshair' }} onClick={pick}>
             {DATA.X.map((q, i) => {
               const a = pmax > 0 ? p[i] / pmax : 0;
               return <circle key={i} cx={sx(q[0])} cy={sy(q[1])} r={Math.round((2.2 + 5 * Math.sqrt(a)) * 100) / 100} fill={tint(DATA.group[i], DATA.sub[i])} fillOpacity={Math.round((0.15 + 0.85 * a) * 100) / 100} />;
@@ -201,9 +204,9 @@ export default function DiffusionTime() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distancia de difusión media, relativa a la media entre grupos" />
+            <RichText text={en ? "Mean diffusion distance relative to the between-group mean" : "Distancia de difusión media, relativa a la media entre grupos"} />
           </div>
-          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label="Cocientes de distancias de difusión frente al tiempo" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label={en ? "Diffusion-distance ratios versus time" : "Cocientes de distancias de difusión frente al tiempo"} style={{ display: 'block', maxWidth: '100%' }}>
             {[0, 0.25, 0.5, 0.75, 1].map((v) => (
               <g key={v}>
                 <line x1={cm.l} x2={Wc - cm.r} y1={ccy(v)} y2={ccy(v)} stroke="var(--viz-grid)" />
@@ -230,9 +233,9 @@ export default function DiffusionTime() {
         {matrix}
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Pesos $\\lambda_l^t$ de las coordenadas $l = 1, \\dots, ${NB}$`} />
+            <RichText text={en ? `Weights $\\lambda_l^t$ of coordinates $l = 1, \\dots, ${NB}$` : `Pesos $\\lambda_l^t$ de las coordenadas $l = 1, \\dots, ${NB}$`} />
           </div>
-          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label="Autovalores elevados a t" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label={en ? "Eigenvalues raised to t" : "Autovalores elevados a t"} style={{ display: 'block', maxWidth: '100%' }}>
             {[0, 0.25, 0.5, 0.75, 1].map((v) => (
               <g key={v}>
                 <line x1={mg.l} x2={Wc - mg.r} y1={by(v)} y2={by(v)} stroke="var(--viz-grid)" />
@@ -261,13 +264,13 @@ export default function DiffusionTime() {
       </div>
       <Legend
         items={[
-          { label: 'grupo 1', color: GROUP_COLORS[0], kind: 'dot' },
-          { label: 'grupo 2', color: GROUP_COLORS[1], kind: 'dot' },
-          { label: 'grupo 3', color: GROUP_COLORS[2], kind: 'dot' },
-          { label: 'subgrupos: tonos del color del grupo', color: 'var(--ink-3)', kind: 'dot' },
-          { label: 'origen del calor', color: 'var(--viz-5)', kind: 'dot' },
-          { label: 'subgrupos distintos del mismo grupo', color: 'var(--viz-7)', kind: 'line' },
-          { label: 'mismo subgrupo', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'group 1' : 'grupo 1'), color: GROUP_COLORS[0], kind: 'dot' },
+          { label: (en ? 'group 2' : 'grupo 2'), color: GROUP_COLORS[1], kind: 'dot' },
+          { label: (en ? 'group 3' : 'grupo 3'), color: GROUP_COLORS[2], kind: 'dot' },
+          { label: (en ? 'subgroups: shades of group color' : 'subgrupos: tonos del color del grupo'), color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? 'heat source' : 'origen del calor'), color: 'var(--viz-5)', kind: 'dot' },
+          { label: (en ? 'different subgroups of same group' : 'subgrupos distintos del mismo grupo'), color: 'var(--viz-7)', kind: 'line' },
+          { label: (en ? 'same subgroup' : 'mismo subgrupo'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, LineChart, rng, num, pct } from '@/widgets/kit';
 
@@ -66,7 +68,9 @@ function simulate(d: number, seed: number): Sample {
   return { firstReturns, trajectory, visits };
 }
 
-export default function PolyaWalk() {
+export default function PolyaWalk({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [horizon, setHorizon] = useState(200);
   const [dimension, setDimension] = useState<Dimension>('2');
   const [seed, setSeed] = useState(1);
@@ -78,39 +82,38 @@ export default function PolyaWalk() {
     points: values.slice(0, horizon + 1).map((value, n): Point => [n, value]),
   }));
   const pathSeries = selected.trajectory.map((values, i) => ({
-    name: `Coordenada ${i + 1}`, color: COLORS[i],
+    name: `${en ? "Coordinate " : "Coordenada "}${i + 1}`, color: COLORS[i],
     points: values.slice(0, horizon + 1).map((value, n): Point => [n, value]),
   }));
   const noReturn = samples.map((sample) => sample.firstReturns.filter((n) => n > horizon).length);
 
   return (
-    <Widget
-      hint="Aumenta el horizonte y compara las tres sumas. Después cambia la semilla para ver otra muestra de paseos."
+    <Widget locale={locale}
+      hint={tr("Aumenta el horizonte y compara las tres sumas. Después cambia la semilla para ver otra muestra de paseos.")}
       onReset={() => { setHorizon(200); setDimension('2'); setSeed(1); }}
       controls={
         <>
-          <Slider label="Horizonte en pasos" value={horizon} min={20} max={MAX_STEPS} step={10} onChange={setHorizon} />
-          <Segmented label="Trayectoria individual" value={dimension} onChange={setDimension} options={[
+          <Slider label={tr("Horizonte en pasos")} value={horizon} min={20} max={MAX_STEPS} step={10} onChange={setHorizon} />
+          <Segmented label={tr("Trayectoria individual")} value={dimension} onChange={setDimension} options={[
             { value: '1', label: '1D' }, { value: '2', label: '2D' }, { value: '3', label: '3D' },
           ]} />
-          <Slider label="Muestra reproducible" value={seed} min={1} max={10} step={1} onChange={setSeed} />
+          <Slider label={tr("Muestra reproducible")} value={seed} min={1} max={10} step={1} onChange={setSeed} />
         </>
       }
       readouts={
         <>
-          <Readout label="Retornos de la trayectoria mostrada" value={String(selected.visits[horizon])} />
-          {[0, 1, 2].map((i) => <Readout key={i} label={`${i + 1}D: sin retorno hasta el horizonte`} value={`${noReturn[i]}/${WALKERS} (${pct(noReturn[i] / WALKERS, 1)})`} color={COLORS[i]} />)}
+          <Readout label={tr("Retornos de la trayectoria mostrada")} value={String(selected.visits[horizon])} />
+          {[0, 1, 2].map((i) => <Readout key={i} label={`${i + 1}${en ? "D: no return by the horizon" : "D: sin retorno hasta el horizonte"}`} value={`${noReturn[i]}/${WALKERS} (${pct(noReturn[i] / WALKERS, 1)})`} color={COLORS[i]} />)}
         </>
       }
     >
       <div style={{ padding: '0.3rem 0.25rem 0', minWidth: 0 }}>
-        <p style={{ margin: '0 0 0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Trayectoria elegida: coordenadas frente al tiempo. Hay retorno solo cuando todas valen cero a la vez.</p>
-        <LineChart series={pathSeries} x={{ label: 'pasos', domain: [0, horizon] }} y={{ label: 'coordenada' }} height={210} endDots={false} hover={false} />
-        <p style={{ margin: '0.9rem 0 0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Suma exacta de probabilidades de retorno hasta cada paso, incluida la visita inicial:</p>
-        <LineChart series={partialSeries} x={{ label: 'pasos', domain: [0, horizon] }} y={{ label: 'visitas esperadas' }} height={230} endDots={false} hover={false} />
+        <p style={{ margin: '0 0 0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Trayectoria elegida: coordenadas frente al tiempo. Hay retorno solo cuando todas valen cero a la vez.")}{""}</p>
+        <LineChart series={pathSeries} x={{ label: tr("pasos"), domain: [0, horizon] }} y={{ label: tr("coordenada") }} height={210} endDots={false} hover={false} />
+        <p style={{ margin: '0.9rem 0 0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Suma exacta de probabilidades de retorno hasta cada paso, incluida la visita inicial:")}{""}</p>
+        <LineChart series={partialSeries} x={{ label: tr("pasos"), domain: [0, horizon] }} y={{ label: tr("visitas esperadas") }} height={230} endDots={false} hover={false} />
         <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          En el paso {horizon}, las sumas son {sums.map((v) => num(v[horizon], 3)).join(', ')} para 1D, 2D y 3D. Cada contador usa {WALKERS} paseos independientes por dimensión. «Sin retorno» significa solo hasta el horizonte observado: esos paseos podrían regresar después. La simulación finita no demuestra el comportamiento límite.
-        </p>
+          {"\n          "}{tr("En el paso")}{" "}{horizon}{""}{tr(", las sumas son")}{" "}{sums.map((v) => num(v[horizon], 3)).join(', ')} {" "}{tr("para 1D, 2D y 3D. Cada contador usa")}{" "}{WALKERS} {" "}{tr("paseos independientes por dimensión. «Sin retorno» significa solo hasta el horizonte observado: esos paseos podrían regresar después. La simulación finita no demuestra el comportamiento límite.")}{"\n        "}</p>
       </div>
     </Widget>
   );

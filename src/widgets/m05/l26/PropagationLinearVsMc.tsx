@@ -23,9 +23,10 @@ const gradF = (fn: Fn, a: number, b: number): [number, number] => (fn === 'prod'
 /** B en función de A sobre la curva de nivel f = c. */
 const levelB = (fn: Fn, a: number, c: number) => (fn === 'prod' ? c / a : fn === 'quot' ? a / c : Math.log(c / a));
 
-const nf = (x: number) => (!Number.isFinite(x) ? 'no definido' : Math.abs(x) >= 100 ? f2(x, 0) : Math.abs(x) >= 10 ? f2(x, 1) : f2(x, 2));
+const nf = (x: number, en = false) => (!Number.isFinite(x) ? (en ? 'undefined' : 'no definido') : Math.abs(x) >= 100 ? f2(x, 0) : Math.abs(x) >= 10 ? f2(x, 1) : f2(x, 2));
 
-export default function PropagationLinearVsMc() {
+export default function PropagationLinearVsMc({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [fn, setFn] = useState<Fn>(DEFAULTS.fn);
   const [uA, setUA] = useState(DEFAULTS.uA);
@@ -144,10 +145,13 @@ export default function PropagationLinearVsMc() {
 
   const biasRel = (mc.m - lin.f0) / Math.abs(lin.f0);
   const bad = Math.abs(mc.cov - 0.95) > 0.012 || Math.abs(mc.sk) > 0.15 || Math.abs(biasRel) > 0.03;
-  const fmtInt = (a: number, b: number) => `[${nf(a)}, ${nf(b)}]`;
+  const fmtInt = (a: number, b: number) => `[${nf(a, en)}, ${nf(b, en)}]`;
   /* aportes a u² = tA + tB + tC (el de la covarianza puede ser negativo); suman el 100 % */
   const tot = lin.tA + lin.tB + lin.tC || 1;
 
+  const verdictEn = bad
+    ? `**Linearization fails.** The linear interval ${fmtInt(Llo, Lhi)} contains ${pctf(mc.cov, 1)} of draws, not 95%; the Monte Carlo interval is ${fmtInt(mc.lo95, mc.hi95)} (quantile skew ${f2(mc.sk, 2)}, simulated mean differs ${pctf(biasRel, 1)} from nominal).`
+    : `**Linearization suffices.** The linear interval ${fmtInt(Llo, Lhi)} contains ${pctf(mc.cov, 1)} of draws and Monte Carlo gives ${fmtInt(mc.lo95, mc.hi95)}: nearly identical, with quantile skew ${f2(mc.sk, 2)}.`;
   const verdict = bad
     ? {
         tone: 'warn' as const,
@@ -173,6 +177,7 @@ export default function PropagationLinearVsMc() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setFn(DEFAULTS.fn);
@@ -180,34 +185,34 @@ export default function PropagationLinearVsMc() {
         setUB(DEFAULTS.uB);
         setRho(DEFAULTS.rho);
       }}
-      hint="Con el cociente, sube la incertidumbre relativa de $B$: las curvas de nivel verdaderas se separan de las rectas del modelo lineal y el histograma se vuelve asimétrico. Con el producto, mueve la correlación $\rho$ y mira cómo el término cruzado suma o resta."
+      hint={en ? "For the quotient, increase relative uncertainty of $B$: true contours separate from linear-model lines and the histogram becomes asymmetric. For the product, change correlation $\\rho$ and see the cross term add or subtract." : "Con el cociente, sube la incertidumbre relativa de $B$: las curvas de nivel verdaderas se separan de las rectas del modelo lineal y el histograma se vuelve asimétrico. Con el producto, mueve la correlación $\\rho$ y mira cómo el término cruzado suma o resta."}
       controls={
         <>
           <Segmented<Fn>
-            label="Función de las dos magnitudes"
+            label={en ? "Function of the two quantities" : "Función de las dos magnitudes"}
             value={fn}
             onChange={setFn}
             options={[
-              { value: 'prod', label: 'Producto $AB$' },
-              { value: 'quot', label: 'Cociente $A/B$' },
-              { value: 'exp', label: 'Exponencial $Ae^{B}$' },
+              { value: 'prod', label: en ? 'Product $AB$' : 'Producto $AB$' },
+              { value: 'quot', label: en ? 'Quotient $A/B$' : 'Cociente $A/B$' },
+              { value: 'exp', label: en ? 'Exponential $Ae^{B}$' : 'Exponencial $Ae^{B}$' },
             ]}
           />
-          <Slider label={`Incertidumbre relativa de $A$ (nominal ${a0})`} value={uA} min={0.01} max={0.3} step={0.01} onChange={setUA} format={(v) => pctf(v, 0)} color={COL.a} />
-          <Slider label={fn === 'exp' ? `Incertidumbre de $B$ (nominal ${b0}, relativa = absoluta)` : `Incertidumbre relativa de $B$ (nominal ${b0})`} value={uB} min={0.01} max={0.6} step={0.01} onChange={setUB} format={(v) => pctf(v, 0)} color={COL.b} />
-          <Slider label="Correlación $\rho$ entre $A$ y $B$" value={rho} min={-0.95} max={0.95} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
+          <Slider label={en ? `Relative uncertainty of $A$ (nominal ${a0})` : `Incertidumbre relativa de $A$ (nominal ${a0})`} value={uA} min={0.01} max={0.3} step={0.01} onChange={setUA} format={(v) => pctf(v, 0)} color={COL.a} />
+          <Slider label={en ? (fn === 'exp' ? `Uncertainty of $B$ (nominal ${b0}, relative = absolute)` : `Relative uncertainty of $B$ (nominal ${b0})`) : (fn === 'exp' ? `Incertidumbre de $B$ (nominal ${b0}, relativa = absoluta)` : `Incertidumbre relativa de $B$ (nominal ${b0})`)} value={uB} min={0.01} max={0.6} step={0.01} onChange={setUB} format={(v) => pctf(v, 0)} color={COL.b} />
+          <Slider label={en ? "Correlation $\\rho$ between $A$ and $B$" : "Correlación $\\rho$ entre $A$ y $B$"} value={rho} min={-0.95} max={0.95} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Valor nominal $f=${FN_TEX[fn]}$`} value={nf(lin.f0)} />
-          <Readout label="Incertidumbre típica: ley lineal | Monte Carlo" value={`${nf(lin.u)} | ${nf(mc.sd)}`} />
-          <Readout label="Aportes a $u^2$: $A$ | $B$ | covarianza" value={`${pctf(lin.tA / tot, 0)} | ${pctf(lin.tB / tot, 0)} | ${pctf(lin.tC / tot, 0)}`} />
-          <Readout label="Intervalo al 95 %: lineal" value={fmtInt(Llo, Lhi)} color={COL.lin} />
-          <Readout label="Intervalo al 95 %: Monte Carlo (percentiles)" value={fmtInt(mc.lo95, mc.hi95)} color={COL.mc} emphasis={bad} />
-          <Readout label="Cobertura real del intervalo lineal" value={pctf(mc.cov, 1)} emphasis={bad} />
+          <Readout label={en ? `Nominal value $f=${FN_TEX[fn]}$` : `Valor nominal $f=${FN_TEX[fn]}$`} value={nf(lin.f0, en)} />
+          <Readout label={en ? "Standard uncertainty: linear law | Monte Carlo" : "Incertidumbre típica: ley lineal | Monte Carlo"} value={`${nf(lin.u, en)} | ${nf(mc.sd, en)}`} />
+          <Readout label={en ? "Contributions to $u^2$: $A$ | $B$ | covariance" : "Aportes a $u^2$: $A$ | $B$ | covarianza"} value={`${pctf(lin.tA / tot, 0)} | ${pctf(lin.tB / tot, 0)} | ${pctf(lin.tC / tot, 0)}`} />
+          <Readout label={en ? "95% interval: linear" : "Intervalo al 95 %: lineal"} value={fmtInt(Llo, Lhi)} color={COL.lin} />
+          <Readout label={en ? "95% interval: Monte Carlo (percentiles)" : "Intervalo al 95 %: Monte Carlo (percentiles)"} value={fmtInt(mc.lo95, mc.hi95)} color={COL.mc} emphasis={bad} />
+          <Readout label={en ? "Actual coverage of the linear interval" : "Cobertura real del intervalo lineal"} value={pctf(mc.cov, 1)} emphasis={bad} />
           <Callout tone={verdict.tone}>
-            <RichText text={verdict.text} />
+            <RichText text={en ? verdictEn : verdict.text} />
           </Callout>
         </>
       }
@@ -215,10 +220,10 @@ export default function PropagationLinearVsMc() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Entradas $(A, B)$ y curvas de nivel de $f=${FN_TEX[fn]}$`} />
+            <RichText text={en ? `Inputs $(A, B)$ and contours of $f=${FN_TEX[fn]}$` : `Entradas $(A, B)$ y curvas de nivel de $f=${FN_TEX[fn]}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mP} sx={sxP} sy={syP} xTicks={linearTicks(aLo, aHi, 5)} yTicks={linearTicks(bLo, bHi, 5)} xLabel="A" yLabel="B" ariaLabel={`Nube de entradas A y B y curvas de nivel de ${FN_NAME[fn]}`}>
+            <Frame width={wA} height={hP} m={mP} sx={sxP} sy={syP} xTicks={linearTicks(aLo, aHi, 5)} yTicks={linearTicks(bLo, bHi, 5)} xLabel="A" yLabel="B" ariaLabel={en ? `A and B input cloud and contours of ${FN_NAME[fn]}` : `Nube de entradas A y B y curvas de nivel de ${FN_NAME[fn]}`}>
               {fn === 'quot' && <line x1={mP.l} x2={wA - mP.r} y1={syP(0)} y2={syP(0)} stroke="var(--viz-8)" strokeWidth={1.2} strokeDasharray="2 4" />}
               {pts.map((q, i) => (
                 <circle key={i} cx={sxP(q.a)} cy={syP(q.b)} r={narrow ? 1.7 : 2.1} fill={COL.a} fillOpacity={0.35} />
@@ -243,9 +248,9 @@ export default function PropagationLinearVsMc() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución de $f$ en ${N.toLocaleString('es-ES')} sorteos`} />
+            <RichText text={en ? `Distribution of $f$ in ${N.toLocaleString('en-US')} draws` : `Distribución de $f$ en ${N.toLocaleString('es-ES')} sorteos`} />
           </div>
-          <Frame width={wA} height={hH} m={mH} sx={sxH} sy={syH} xTicks={linearTicks(mc.lo, mc.hi, narrow ? 4 : 6)} yTicks={[]} xLabel={`f = ${FN_NAME[fn]}`} ariaLabel="Histograma de la función propagada con el intervalo lineal y el de Monte Carlo">
+          <Frame width={wA} height={hH} m={mH} sx={sxH} sy={syH} xTicks={linearTicks(mc.lo, mc.hi, narrow ? 4 : 6)} yTicks={[]} xLabel={`f = ${FN_NAME[fn]}`} ariaLabel={en ? "Histogram of the propagated function with linear and Monte Carlo intervals" : "Histograma de la función propagada con el intervalo lineal y el de Monte Carlo"}>
             <path d={area.fill} fill={COL.mc} fillOpacity={0.28} stroke="none" />
             <path d={area.line} fill="none" stroke={COL.mc} strokeWidth={1.8} />
             <path d={linePath(gauss.xs, gauss.ys, sxH, syH)} fill="none" stroke={COL.lin} strokeWidth={2} strokeDasharray="6 4" />
@@ -260,7 +265,7 @@ export default function PropagationLinearVsMc() {
           </Frame>
           {mc.outside > 0.0005 && (
             <div style={{ ...panelTitle, fontWeight: 400, marginTop: '0.1rem' }}>
-              <RichText text={`El eje recorta las colas: el ${pctf(mc.outside, 1)} de los sorteos cae fuera.`} />
+              <RichText text={en ? `The axis clips the tails: ${pctf(mc.outside, 1)} of draws fall outside.` : `El eje recorta las colas: el ${pctf(mc.outside, 1)} de los sorteos cae fuera.`} />
             </div>
           )}
         </div>
@@ -268,11 +273,11 @@ export default function PropagationLinearVsMc() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'sorteos de las entradas y su elipse al 95 %', color: COL.a, kind: 'dot' },
-            { label: 'curva de nivel verdadera de $f$', color: COL.mc, kind: 'line' },
-            { label: 'modelo lineal: rectas de nivel y normal predicha', color: COL.lin, kind: 'dash' },
-            { label: 'intervalo al 95 % lineal', color: COL.lin, kind: 'line' },
-            { label: 'intervalo al 95 % Monte Carlo', color: COL.mc, kind: 'line' },
+            { label: en ? 'input draws and their 95% ellipse' : 'sorteos de las entradas y su elipse al 95 %', color: COL.a, kind: 'dot' },
+            { label: en ? 'true contour of $f$' : 'curva de nivel verdadera de $f$', color: COL.mc, kind: 'line' },
+            { label: en ? 'linear model: contour lines and predicted normal' : 'modelo lineal: rectas de nivel y normal predicha', color: COL.lin, kind: 'dash' },
+            { label: en ? 'linear 95% interval' : 'intervalo al 95 % lineal', color: COL.lin, kind: 'line' },
+            { label: en ? 'Monte Carlo 95% interval' : 'intervalo al 95 % Monte Carlo', color: COL.mc, kind: 'line' },
           ]}
         />
       </div>

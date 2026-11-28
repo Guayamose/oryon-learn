@@ -97,7 +97,8 @@ function trajectory(key: NormKey, P: Sym2, x0: Vec2, maxSteps = 80) {
   return { pts, steps };
 }
 
-export default function SteepestDescentByNorm() {
+export default function SteepestDescentByNorm({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<NormKey>('l2');
   const [g, setG] = useState<Vec2>(G0);
   const [pKey, setPKey] = useState<PKey>('A');
@@ -161,6 +162,7 @@ export default function SteepestDescentByNorm() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setKey('l2');
@@ -169,18 +171,18 @@ export default function SteepestDescentByNorm() {
         setP(P_PRESETS.A.P);
         setX0(X0);
       }}
-      hint="Arrastra la punta de $\grad f$ y cambia de norma. En el segundo panel, arrastra el punto inicial y compara las trayectorias."
+      hint={en ? 'Drag the tip of $\\grad f$ and change the norm. In the second panel, drag the initial point and compare trajectories.' : 'Arrastra la punta de $\\grad f$ y cambia de norma. En el segundo panel, arrastra el punto inicial y compara las trayectorias.'}
       controls={
         <>
-          <Segmented label="Norma" options={NORMS} value={key} onChange={setKey} />
+          <Segmented label={en ? 'Norm' : 'Norma'} options={NORMS} value={key} onChange={setKey} />
           {key === 'P' && (
-            <ControlGroup title="Matriz $\mat{P}$ (simétrica, definida positiva)">
+            <ControlGroup title={en ? 'Matrix $\\mat{P}$ (symmetric positive definite)' : 'Matriz $\\mat{P}$ (simétrica, definida positiva)'}>
               <Select
-                label="Ejemplos"
+                label={en ? 'Examples' : 'Ejemplos'}
                 value={pKey}
                 options={[
-                  ...(Object.keys(P_PRESETS) as Exclude<PKey, 'custom'>[]).map((k) => ({ value: k as PKey, label: P_PRESETS[k].label })),
-                  { value: 'custom' as PKey, label: 'Personalizada' },
+                  ...(Object.keys(P_PRESETS) as Exclude<PKey, 'custom'>[]).map((k) => ({ value: k as PKey, label: en ? P_PRESETS[k].label.replace('la curvatura', 'curvature') : P_PRESETS[k].label })),
+                  { value: 'custom' as PKey, label: en ? 'Custom' : 'Personalizada' },
                 ]}
                 onChange={(k) => {
                   setPKey(k);
@@ -199,18 +201,18 @@ export default function SteepestDescentByNorm() {
           <LiveTex tex={formula} />
           <Readout label="$\grad f$" value={`(${num(g[0], 2)}, ${num(g[1], 2)})`} color={ROLE.u} />
           <Readout label="$\vb{d}^\star$" value={`(${num(dstar[0], 3)}, ${num(dstar[1], 3)})`} color={ROLE.w} />
-          <Readout label={`Pendiente $\\grad f\\cdot\\vb{d}^\\star = -${dualName.slice(1, -1)}$`} value={num(slope, 3)} emphasis />
-          <Readout label="Ángulo entre $\vb{d}^\star$ y $-\grad f$" value={`${num(angle, 1)}°`} />
+          <Readout label={`${en ? 'Slope' : 'Pendiente'} $\\grad f\\cdot\\vb{d}^\\star = -${dualName.slice(1, -1)}$`} value={num(slope, 3)} emphasis />
+          <Readout label={en ? 'Angle between $\\vb{d}^\\star$ and $-\\grad f$' : 'Ángulo entre $\\vb{d}^\\star$ y $-\\grad f$'} value={`${num(angle, 1)}°`} />
           {effKey === 'P' && <Readout label="$\mat{P}\inv\grad f$" value={`(${num(pd[0], 3)}, ${num(pd[1], 3)})`} />}
-          <Readout label="Pasos hasta $f \le 10^{-6} f(\vb{x}_0)$" value={traj.steps === null ? 'más de 80' : String(traj.steps)} />
+          <Readout label={en ? 'Steps to $f \\le 10^{-6} f(\\vb{x}_0)$' : 'Pasos hasta $f \\le 10^{-6} f(\\vb{x}_0)$'} value={traj.steps === null ? (en ? 'more than 80' : 'más de 80') : String(traj.steps)} />
           {key === 'P' && !PD && (
             <Callout tone="warn">
-              <RichText text="$\mat{P}$ no es definida positiva: $\sqrt{\vb{d}\T\mat{P}\vb{d}}$ no es una norma. Se muestra $\ell_2$." />
+              <RichText text={en ? '$\\mat{P}$ is not positive definite: $\\sqrt{\\vb{d}\\T\\mat{P}\\vb{d}}$ is not a norm. Showing $\\ell_2$.' : '$\\mat{P}$ no es definida positiva: $\\sqrt{\\vb{d}\\T\\mat{P}\\vb{d}}$ no es una norma. Se muestra $\\ell_2$.'} />
             </Callout>
           )}
           {tie && (
             <Callout tone="info">
-              <RichText text="Empate: un lado entero de la bola toca el semiplano y todos sus puntos son direcciones de máximo descenso. Se dibuja una de ellas." />
+              <RichText text={en ? 'Tie: an entire side of the ball touches the half-plane, and all its points are steepest-descent directions. One is shown.' : 'Empate: un lado entero de la bola toca el semiplano y todos sus puntos son direcciones de máximo descenso. Se dibuja una de ellas.'} />
             </Callout>
           )}
         </>
@@ -219,9 +221,9 @@ export default function SteepestDescentByNorm() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Bola unidad y semiplano $\grad f\cdot\vb{d} \le -\norm{\grad f}_*$" />
+            <RichText text={en ? 'Unit ball and half-plane $\\grad f\\cdot\\vb{d} \\le -\\norm{\\grad f}_*$' : 'Bola unidad y semiplano $\\grad f\\cdot\\vb{d} \\le -\\norm{\\grad f}_*$'} />
           </div>
-          <Plot x={[-2.2, 2.2]} y={[-2.2, 2.2]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Bola unidad de la norma y dirección de máximo descenso">
+          <Plot x={[-2.2, 2.2]} y={[-2.2, 2.2]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? 'Norm unit ball and steepest descent direction' : 'Bola unidad de la norma y dirección de máximo descenso'}>
             {gn2 > 1e-9 && <Polygon points={half} fill="var(--accent)" fillOpacity={0.1} />}
             {levelLines.map((c, i) => {
               const b: Vec2 = [(c * ghat[0]) / gn2, (c * ghat[1]) / gn2];
@@ -232,24 +234,24 @@ export default function SteepestDescentByNorm() {
             {effKey !== 'l2' && gn2 > 1e-9 && <Arrow to={[-ghat[0], -ghat[1]]} color="var(--ink-3)" width={1.6} dashed headSize={7} />}
             {gn2 > 1e-9 && <Arrow to={dstar} color={ROLE.w} width={3} label="\vb{d}^\star" labelOffset={dstar[0] >= 0 ? [6, 10] : [-34, 10]} />}
             {gn2 > 1e-9 && <PointMark at={dstar} color={ROLE.w} r={4.5} />}
-            <DraggableVector value={g} onChange={(v) => setG([Math.max(-2.1, Math.min(2.1, v[0])), Math.max(-2.1, Math.min(2.1, v[1]))])} color={ROLE.u} label="\grad f" name="gradiente" />
+            <DraggableVector value={g} onChange={(v) => setG([Math.max(-2.1, Math.min(2.1, v[0])), Math.max(-2.1, Math.min(2.1, v[1]))])} color={ROLE.u} label="\grad f" name={en ? 'gradient' : 'gradiente'} />
           </Plot>
           <div style={{ marginTop: 6 }}>
             <Legend
               items={[
-                { label: 'bola unidad $\\norm{\\vb{d}} \\le 1$', color: 'var(--ink-2)', kind: 'area' },
-                { label: 'dirección de máximo descenso', color: ROLE.w, kind: 'arrow' },
+                { label: en ? 'unit ball $\\norm{\\vb{d}} \\le 1$' : 'bola unidad $\\norm{\\vb{d}} \\le 1$', color: 'var(--ink-2)', kind: 'area' },
+                { label: en ? 'steepest descent direction' : 'dirección de máximo descenso', color: ROLE.w, kind: 'arrow' },
                 ...(effKey !== 'l2' ? [{ label: '$-\\grad f/\\norm{\\grad f}_2$', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
-                { label: 'recta $\\grad f\\cdot\\vb{d} = -\\norm{\\grad f}_*$', color: 'var(--accent)', kind: 'line' },
+                { label: en ? 'line $\\grad f\\cdot\\vb{d} = -\\norm{\\grad f}_*$' : 'recta $\\grad f\\cdot\\vb{d} = -\\norm{\\grad f}_*$', color: 'var(--accent)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text={`Máximo descenso con búsqueda lineal exacta en $f = \\tfrac12\\vb{x}\\T\\mat{A}\\vb{x}$, $\\kappa(\\mat{A}) = 12$`} />
+            <RichText text={en ? `Steepest descent with exact line search on $f = \\tfrac12\\vb{x}\\T\\mat{A}\\vb{x}$, $\\kappa(\\mat{A}) = 12$` : `Máximo descenso con búsqueda lineal exacta en $f = \\tfrac12\\vb{x}\\T\\mat{A}\\vb{x}$, $\\kappa(\\mat{A}) = 12$`} />
           </div>
-          <Plot x={[-3, 3]} y={[-3, 3]} height={plotH} grid={false} ticks={!narrow} ariaLabel="Trayectoria del máximo descenso en una cuadrática">
+          <Plot x={[-3, 3]} y={[-3, 3]} height={plotH} grid={false} ticks={!narrow} ariaLabel={en ? 'Steepest descent trajectory on a quadratic' : 'Trayectoria del máximo descenso en una cuadrática'}>
             <Contours f={(x, y) => fq([x, y])} levels={QLEVELS} color="var(--ink-3)" width={0.85} resolution={120} />
             {effKey !== 'l2' && <Curve points={trajL2.pts} color="var(--ink-3)" width={1.3} dashed />}
             <Curve points={traj.pts} color={ROLE.w} width={2} />
@@ -257,18 +259,18 @@ export default function SteepestDescentByNorm() {
               <PointMark key={i} at={q} color={ROLE.w} r={i === 0 ? 0 : 2.6} />
             ))}
             <PointMark at={[0, 0]} color="var(--ink-2)" r={4} hollow />
-            <Draggable value={x0} onChange={(q) => setX0([Math.max(-2.8, Math.min(2.8, q[0])), Math.max(-2.8, Math.min(2.8, q[1]))])} color="var(--ink)" r={7} label="\vb{x}_0" labelOffset={[10, -12]} name="punto inicial" />
+            <Draggable value={x0} onChange={(q) => setX0([Math.max(-2.8, Math.min(2.8, q[0])), Math.max(-2.8, Math.min(2.8, q[1]))])} color="var(--ink)" r={7} label="\vb{x}_0" labelOffset={[10, -12]} name={en ? 'initial point' : 'punto inicial'} />
           </Plot>
           <div style={{ marginTop: 6 }}>
             <Legend
               items={[
-                { label: 'norma elegida', color: ROLE.w, kind: 'line' },
-                ...(effKey !== 'l2' ? [{ label: '$\\ell_2$ (descenso por gradiente)', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+                { label: en ? 'selected norm' : 'norma elegida', color: ROLE.w, kind: 'line' },
+                ...(effKey !== 'l2' ? [{ label: en ? '$\\ell_2$ (gradient descent)' : '$\\ell_2$ (descenso por gradiente)', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>
           <div style={{ padding: '4px 2px 0', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-            <RichText text={`$\\mat{A} = \\begin{bmatrix} ${tn(A_R[0][0], 2)} & ${tn(A_R[0][1], 2)} \\\\ ${tn(A_R[1][0], 2)} & ${tn(A_R[1][1], 2)} \\end{bmatrix}$, autovalores 1 y 12.`} />
+            <RichText text={`$\\mat{A} = \\begin{bmatrix} ${tn(A_R[0][0], 2)} & ${tn(A_R[0][1], 2)} \\\\ ${tn(A_R[1][0], 2)} & ${tn(A_R[1][1], 2)} \\end{bmatrix}$, ${en ? 'eigenvalues 1 and 12' : 'autovalores 1 y 12'}.`} />
           </div>
         </div>
       </div>

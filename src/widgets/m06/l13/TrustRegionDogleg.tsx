@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -48,7 +49,8 @@ const ETA = 0.1;
 
 const hyp = (p: Vec2 | V2) => Math.hypot(p[0], p[1]);
 
-export default function TrustRegionDogleg() {
+export default function TrustRegionDogleg({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('lse');
   const [x, setX] = useState<V2>(START.lse);
   const [delta, setDelta] = useState(DELTA0.lse);
@@ -153,14 +155,14 @@ export default function TrustRegionDogleg() {
     let why = '';
     if (rho < 0.25) {
       nd = delta / 4;
-      why = `$\\rho = ${fnum(rho, 2)} < 1/4$: el modelo predijo mal, el radio se divide por 4`;
+      why = en ? `$\\rho = ${fnum(rho, 2)} < 1/4$: the model predicted poorly; the radius is divided by 4` : `$\\rho = ${fnum(rho, 2)} < 1/4$: el modelo predijo mal, el radio se divide por 4`;
     } else if (rho > 0.75 && onBoundary) {
       nd = Math.min(2 * delta, dmax);
-      why = `$\\rho = ${fnum(rho, 2)} > 3/4$ y el paso tocó la frontera: el radio se duplica`;
+      why = en ? `$\\rho = ${fnum(rho, 2)} > 3/4$ and the step reached the boundary: the radius doubles` : `$\\rho = ${fnum(rho, 2)} > 3/4$ y el paso tocó la frontera: el radio se duplica`;
     } else {
-      why = `$\\rho = ${fnum(rho, 2)}$: el radio se mantiene`;
+      why = en ? `$\\rho = ${fnum(rho, 2)}$: the radius stays unchanged` : `$\\rho = ${fnum(rho, 2)}$: el radio se mantiene`;
     }
-    why += accepted ? ' y el paso se acepta.' : ` y el paso se rechaza ($\\rho \\le ${ETA}$).`;
+    why += accepted ? (en ? ' and the step is accepted.' : ' y el paso se acepta.') : (en ? ` and the step is rejected ($\\rho \\le ${ETA}$).` : ` y el paso se rechaza ($\\rho \\le ${ETA}$).`);
     if (accepted) {
       setX(target);
       setPath((pp) => [...pp, target]);
@@ -174,48 +176,49 @@ export default function TrustRegionDogleg() {
   let msg = '';
   if (gnorm < 1e-9) {
     tone = 'good';
-    msg = 'El gradiente es cero: estás en un punto estacionario.';
+    msg = en ? 'The gradient is zero: you are at a stationary point.' : 'El gradiente es cero: estás en un punto estacionario.';
   } else if (trial.rho > 0.75) {
     tone = 'good';
-    msg = `$\\rho = ${fnum(trial.rho, 2)}$: la reducción real casi coincide con la predicha. Con paso en la frontera, el algoritmo ampliaría la región.`;
+    msg = en ? `$\\rho = ${fnum(trial.rho, 2)}$: actual reduction nearly matches the prediction. If the step hits the boundary, the algorithm would expand the region.` : `$\\rho = ${fnum(trial.rho, 2)}$: la reducción real casi coincide con la predicha. Con paso en la frontera, el algoritmo ampliaría la región.`;
   } else if (trial.rho < 0.25) {
     tone = 'warn';
-    msg = `$\\rho = ${fnum(trial.rho, 2)}$: el modelo promete ${fnum(trial.pred)} y la función da ${fnum(trial.actual)}. Con este radio el modelo no es fiable; reduce $\\Delta$.`;
+    msg = en ? `$\\rho = ${fnum(trial.rho, 2)}$: the model predicts ${fnum(trial.pred)} and the function yields ${fnum(trial.actual)}. The model is unreliable at this radius; reduce $\\Delta$.` : `$\\rho = ${fnum(trial.rho, 2)}$: el modelo promete ${fnum(trial.pred)} y la función da ${fnum(trial.actual)}. Con este radio el modelo no es fiable; reduce $\\Delta$.`;
   } else {
-    msg = `$\\rho = ${fnum(trial.rho, 2)}$: aceptable, ni lo bastante bueno para ampliar ni lo bastante malo para encoger.`;
+    msg = en ? `$\\rho = ${fnum(trial.rho, 2)}$: acceptable, neither good enough to expand nor bad enough to shrink.` : `$\\rho = ${fnum(trial.rho, 2)}$: aceptable, ni lo bastante bueno para ampliar ni lo bastante malo para encoger.`;
   }
 
   const plotH = narrow ? 300 : 380;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra Δ: con radios pequeños los tres pasos coinciden y ρ vale 1; con radios grandes el modelo falla y ρ cae. Con Himmelblau en el origen el modelo es una cúpula: el dogleg no existe y la solución exacta sí."
+      hint={en ? "Drag Δ: with small radii the three steps agree and ρ is 1; with large radii the model fails and ρ falls. At the origin on Himmelblau the model is a dome: dogleg does not exist, but the exact solution does." : "Arrastra Δ: con radios pequeños los tres pasos coinciden y ρ vale 1; con radios grandes el modelo falla y ρ cae. Con Himmelblau en el origen el modelo es una cúpula: el dogleg no existe y la solución exacta sí."}
       controls={
         <>
-          <Segmented<Key> label="Función" value={key} onChange={changeKey} options={(Object.keys(PROBS) as Key[]).map((k) => ({ value: k, label: LABEL[k] }))} />
-          <Slider label="Radio $\Delta$" value={delta} min={0.01} max={dmax} step={0.01} onChange={setDelta} format={(v) => fnum(v, 2)} color="var(--viz-3)" />
-          <Segmented<TrSolver> label="Solucionador del paso" value={solver} onChange={setSolver} options={(['exact', 'dogleg', 'cauchy'] as TrSolver[]).map((s) => ({ value: s, label: SOLVER_LABEL[s] }))} />
-          <Toggle label="Camino $p(\Delta)$ de soluciones exactas" checked={showPath} onChange={setShowPath} />
+          <Segmented<Key> label={en ? "Function" : "Función"} value={key} onChange={changeKey} options={(Object.keys(PROBS) as Key[]).map((k) => ({ value: k, label: en && k === 'lse' ? 'Convex' : LABEL[k] }))} />
+          <Slider label={en ? "Radius $\\Delta$" : "Radio $\\Delta$"} value={delta} min={0.01} max={dmax} step={0.01} onChange={setDelta} format={(v) => fnum(v, 2)} color="var(--viz-3)" />
+          <Segmented<TrSolver> label={en ? "Step solver" : "Solucionador del paso"} value={solver} onChange={setSolver} options={(['exact', 'dogleg', 'cauchy'] as TrSolver[]).map((s) => ({ value: s, label: en && s === 'exact' ? 'Exact' : SOLVER_LABEL[s] }))} />
+          <Toggle label={en ? "Path $p(\\Delta)$ of exact solutions" : "Camino $p(\\Delta)$ de soluciones exactas"} checked={showPath} onChange={setShowPath} />
           <Button variant="primary" onClick={doStep} disabled={gnorm < 1e-9}>
-            Dar paso (regla de ρ)
+            {en ? 'Take step (ρ rule)' : 'Dar paso (regla de ρ)'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Reducción predicha" value={fnum(trial.pred)} />
-          <Readout label="Reducción real" value={fnum(trial.actual)} />
-          <Readout label="Cociente $\rho$" value={fnum(trial.rho, 2)} color={rhoColor} emphasis />
-          <Readout label="$\norm{\vb{p}}$ y $\Delta$" value={`${fnum(hyp(pStep), 3)} y ${fnum(delta, 3)}`} />
-          <Readout label="Predicha: exacta, dogleg, Cauchy" value={`${fnum(trialE.pred, 2)}, ${dl ? fnum(trialD.pred, 2) : 'no existe'}, ${fnum(trialC.pred, 2)}`} />
-          <Readout label="Multiplicador $\lambda$ (exacta)" value={fnum(exact.lambda, 3)} />
+          <Readout label={en ? "Predicted reduction" : "Reducción predicha"} value={fnum(trial.pred)} />
+          <Readout label={en ? "Actual reduction" : "Reducción real"} value={fnum(trial.actual)} />
+          <Readout label={en ? "Ratio $\\rho$" : "Cociente $\\rho$"} value={fnum(trial.rho, 2)} color={rhoColor} emphasis />
+          <Readout label={en ? "$\\norm{\\vb{p}}$ and $\\Delta$" : "$\\norm{\\vb{p}}$ y $\\Delta$"} value={`${fnum(hyp(pStep), 3)} ${en ? 'and' : 'y'} ${fnum(delta, 3)}`} />
+          <Readout label={en ? "Predicted: exact, dogleg, Cauchy" : "Predicha: exacta, dogleg, Cauchy"} value={`${fnum(trialE.pred, 2)}, ${dl ? fnum(trialD.pred, 2) : (en ? 'does not exist' : 'no existe')}, ${fnum(trialC.pred, 2)}`} />
+          <Readout label={en ? "Multiplier $\\lambda$ (exact)" : "Multiplicador $\\lambda$ (exacta)"} value={fnum(exact.lambda, 3)} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
           {event && (
             <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>
-              <RichText text={`Último paso: ${event}`} />
+              <RichText text={`${en ? 'Last step' : 'Último paso'}: ${event}`} />
             </div>
           )}
         </>
@@ -223,7 +226,7 @@ export default function TrustRegionDogleg() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.5rem' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={win.x} y={win.y} height={plotH} grid="major" ariaLabel={`Región de confianza sobre las curvas de nivel de ${LABEL[key]}`}>
+          <Plot x={win.x} y={win.y} height={plotH} grid="major" ariaLabel={en ? `Trust region on contours of ${LABEL[key]}` : `Región de confianza sobre las curvas de nivel de ${LABEL[key]}`}>
             <Contours f={(a, b) => prob.f([a, b])} levels={prob.levels ?? []} color="var(--ink-3)" width={1.1} />
             {modelLevels.length > 0 && <Contours f={modelFn} levels={modelLevels} color="var(--viz-1)" width={1.5} resolution={110} />}
             {prob.minima.map((m, i) => (
@@ -245,19 +248,19 @@ export default function TrustRegionDogleg() {
             <PointMark at={[x[0] + exact.p[0], x[1] + exact.p[1]]} color="var(--viz-7)" r={5.5} />
             {dl && <PointMark at={[x[0] + dl.p[0], x[1] + dl.p[1]]} color="var(--viz-5)" r={5} />}
             <PointMark at={[x[0] + cauchy[0], x[1] + cauchy[1]]} color="var(--viz-2)" r={4.5} />
-            <Draggable value={x} onChange={moveX} constrain={(p) => inWin(p)} color="var(--viz-1)" r={7} label="x_k" labelOffset={[0, -16]} name="iterado actual" />
+            <Draggable value={x} onChange={moveX} constrain={(p) => inWin(p)} color="var(--viz-1)" r={7} label="x_k" labelOffset={[0, -16]} name={en ? "current iterate" : "iterado actual"} />
           </Plot>
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'modelo cuadrático', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'región $\\norm{\\vb{p}} \\le \\Delta$', color: 'var(--viz-3)', kind: 'line' },
-                { label: 'solución exacta', color: 'var(--viz-7)', kind: 'dot' },
-                { label: 'dogleg y su poligonal', color: 'var(--viz-5)', kind: 'dot' },
-                { label: 'punto de Cauchy', color: 'var(--viz-2)', kind: 'dot' },
-                ...(showPath ? [{ label: 'camino $\\vb{p}(\\Delta)$ exacto', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
-                { label: 'paso elegido', color: 'var(--ink)', kind: 'arrow' as const },
-                { label: 'iterados aceptados', color: 'var(--viz-8)', kind: 'line' },
+                { label: en ? 'quadratic model' : 'modelo cuadrático', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'region $\\norm{\\vb{p}} \\le \\Delta$' : 'región $\\norm{\\vb{p}} \\le \\Delta$', color: 'var(--viz-3)', kind: 'line' },
+                { label: en ? 'exact solution' : 'solución exacta', color: 'var(--viz-7)', kind: 'dot' },
+                { label: en ? 'dogleg and its path' : 'dogleg y su poligonal', color: 'var(--viz-5)', kind: 'dot' },
+                { label: en ? 'Cauchy point' : 'punto de Cauchy', color: 'var(--viz-2)', kind: 'dot' },
+                ...(showPath ? [{ label: en ? 'exact path $\\vb{p}(\\Delta)$' : 'camino $\\vb{p}(\\Delta)$ exacto', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
+                { label: en ? 'chosen step' : 'paso elegido', color: 'var(--ink)', kind: 'arrow' as const },
+                { label: en ? 'accepted iterates' : 'iterados aceptados', color: 'var(--viz-8)', kind: 'line' },
               ]}
             />
           </div>
@@ -265,11 +268,11 @@ export default function TrustRegionDogleg() {
         <div style={{ minWidth: 0 }}>
           <LineChart
             series={[
-              { name: 'reducción predicha por el modelo', points: sweep.pred, color: 'var(--viz-1)' },
-              { name: 'reducción real de $f$', points: sweep.act, color: 'var(--viz-2)' },
+              { name: en ? 'model predicted reduction' : 'reducción predicha por el modelo', points: sweep.pred, color: 'var(--viz-1)' },
+              { name: en ? 'actual reduction in $f$' : 'reducción real de $f$', points: sweep.act, color: 'var(--viz-2)' },
             ]}
-            x={{ label: 'radio Δ', domain: [0, dmax] }}
-            y={{ label: `reducción (${SOLVER_LABEL[solver]})`, domain: [Math.min(yLo, 0), yHi * 1.05] }}
+            x={{ label: en ? 'radius Δ' : 'radio Δ', domain: [0, dmax] }}
+            y={{ label: `${en ? 'reduction' : 'reducción'} (${en && solver === 'exact' ? 'Exact' : SOLVER_LABEL[solver]})`, domain: [Math.min(yLo, 0), yHi * 1.05] }}
             height={narrow ? 190 : 210}
             marker={delta}
             endDots={false}

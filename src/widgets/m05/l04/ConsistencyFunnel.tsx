@@ -67,7 +67,10 @@ function theoryOut(e: Est, n: number, eps: number): number {
   return 1 - (Phi((MU + eps - mu) / sd) - Phi((MU - eps - mu) / sd));
 }
 
-export default function ConsistencyFunnel() {
+export default function ConsistencyFunnel({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const shortEn: Record<Est, string> = { mean: 'mean', first: 'only X₁', shrunk: 'Σ/(n+10)', sqrt: 'mean of ⌈√n⌉' };
+  const infoEn: Record<Est, string> = { mean: 'yes: unbiased and consistent', first: 'no: unbiased but inconsistent', shrunk: 'yes: biased but consistent', sqrt: 'yes: consistent, but very slowly' };
   const narrow = useNarrow();
   const [est, setEst] = useState<Est>('mean');
   const [eps, setEps] = useState(0.5);
@@ -163,35 +166,35 @@ export default function ConsistencyFunnel() {
   const xTicks = [0, 1, 2, 3].map((k) => ({ v: k, label: String(10 ** k) }));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa reproducir: $n$ crece de 1 a 2000. Cambia de estimador y fíjate en dos cosas distintas: dónde se centra el embudo (sesgo) y si se estrecha (varianza)."
+      hint={en ? 'Press play: $n$ grows from 1 to 2000. Change estimator and notice two things: funnel center (bias) and whether it narrows (variance).' : 'Pulsa reproducir: $n$ crece de 1 a 2000. Cambia de estimador y fíjate en dos cosas distintas: dónde se centra el embudo (sesgo) y si se estrecha (varianza).'}
       controls={
         <>
-          <Segmented label="Estimador de $\mu$" value={est} options={OPTS} onChange={setEst} />
-          <Slider label="Semiancho $\varepsilon$ de la banda" value={eps} min={0.1} max={1.5} step={0.05} onChange={setEps} format={(x) => f2(x, 2)} />
-          <Player stepper={st} label={() => `n = ${n}`} />
+          <Segmented label={en ? 'Estimator of $\\mu$' : 'Estimador de $\\mu$'} value={est} options={OPTS} onChange={setEst} />
+          <Slider label={en ? 'Band half-width $\\varepsilon$' : 'Semiancho $\\varepsilon$ de la banda'} value={eps} min={0.1} max={1.5} step={0.05} onChange={setEps} format={(x) => f2(x, 2)} />
+          <Player locale={locale} stepper={st} label={() => `n = ${n}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Tamaño muestral $n$" value={String(n)} emphasis />
-          <Readout label={`Réplicas fuera de $\\mu \\pm \\varepsilon$ (${SHORT[est]})`} value={`${f2(100 * out[est][ci], 1)} %`} emphasis color={COLOR[est]} />
-          <Readout label="Misma cantidad, teoría exacta" value={`${f2(100 * th[ci], 1)} %`} />
-          <Readout label="Sesgo | desviación típica" value={`${f2(cur.bias, 3)} | ${f2(cur.sd, 3)}`} />
-          <Readout label="ECM" value={f2(cur.ecm, 3)} />
-          <Readout label="¿Consistente?" value={`${INFO[est].cons}: ${INFO[est].text}`} />
+          <Readout label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={String(n)} emphasis />
+          <Readout label={en ? `Replicates outside $\\mu \\pm \\varepsilon$ (${shortEn[est]})` : `Réplicas fuera de $\\mu \\pm \\varepsilon$ (${SHORT[est]})`} value={`${f2(100 * out[est][ci], 1)} %`} emphasis color={COLOR[est]} />
+          <Readout label={en ? 'Same quantity, exact theory' : 'Misma cantidad, teoría exacta'} value={`${f2(100 * th[ci], 1)} %`} />
+          <Readout label={en ? 'Bias | standard deviation' : 'Sesgo | desviación típica'} value={`${f2(cur.bias, 3)} | ${f2(cur.sd, 3)}`} />
+          <Readout label={en ? 'MSE' : 'ECM'} value={f2(cur.ecm, 3)} />
+          <Readout label={en ? 'Consistent?' : '¿Consistente?'} value={en ? infoEn[est] : `${INFO[est].cons}: ${INFO[est].text}`} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Embudo de $T_n$ y banda $\\mu \\pm \\varepsilon$ (${R} réplicas)`} />
+            <RichText text={en ? `Funnel of $T_n$ and band $\\mu \\pm \\varepsilon$ (${R} replicates)` : `Embudo de $T_n$ y banda $\\mu \\pm \\varepsilon$ (${R} réplicas)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={linearTicks(YLO, YHI, 5)} xLabel="n (escala logarítmica)" ariaLabel="Embudo de las estimaciones al crecer el tamaño muestral">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={linearTicks(YLO, YHI, 5)} xLabel={en ? 'n (log scale)' : 'n (escala logarítmica)'} ariaLabel={en ? 'Estimation funnel as sample size grows' : 'Embudo de las estimaciones al crecer el tamaño muestral'}>
               <rect x={mA.l} y={syA(MU + eps)} width={Math.max(0, wA - mA.r - mA.l)} height={Math.max(0, syA(MU - eps) - syA(MU + eps))} fill="var(--viz-6)" fillOpacity={0.14} />
               <line x1={mA.l} x2={wA - mA.r} y1={syA(MU + eps)} y2={syA(MU + eps)} stroke="var(--viz-6)" strokeDasharray="4 3" strokeOpacity={0.9} />
               <line x1={mA.l} x2={wA - mA.r} y1={syA(MU - eps)} y2={syA(MU - eps)} stroke="var(--viz-6)" strokeDasharray="4 3" strokeOpacity={0.9} />
@@ -214,20 +217,20 @@ export default function ConsistencyFunnel() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'embudo (percentiles 5 a 95)', color: COLOR[est], kind: 'area' },
-                { label: 'banda $\\mu \\pm \\varepsilon$', color: 'var(--viz-6)', kind: 'area' },
-                { label: 'trayectoria dentro', color: 'var(--viz-6)', kind: 'dot' },
-                { label: 'fuera', color: 'var(--viz-8)', kind: 'dot' },
+                { label: en ? 'funnel (5th to 95th percentiles)' : 'embudo (percentiles 5 a 95)', color: COLOR[est], kind: 'area' },
+                { label: en ? 'band $\\mu \\pm \\varepsilon$' : 'banda $\\mu \\pm \\varepsilon$', color: 'var(--viz-6)', kind: 'area' },
+                { label: en ? 'trajectory inside' : 'trayectoria dentro', color: 'var(--viz-6)', kind: 'dot' },
+                { label: en ? 'outside' : 'fuera', color: 'var(--viz-8)', kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Fracción de réplicas con $|T_n - \mu| > \varepsilon$" />
+            <RichText text={en ? 'Fraction of replicates with $|T_n - \\mu| > \\varepsilon$' : 'Fracción de réplicas con $|T_n - \\mu| > \\varepsilon$'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={linearTicks(0, 1, 5)} xLabel="n (escala logarítmica)" ariaLabel="Fracción de réplicas fuera de la banda frente al tamaño muestral">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={linearTicks(0, 1, 5)} xLabel={en ? 'n (log scale)' : 'n (escala logarítmica)'} ariaLabel={en ? 'Fraction of replicates outside the band versus sample size' : 'Fracción de réplicas fuera de la banda frente al tamaño muestral'}>
               {ESTS.filter((e) => e !== est).map((e) => (
                 <path key={e} d={linePath(LX, out[e], sxB, syB)} fill="none" stroke={COLOR[e]} strokeWidth={1.6} strokeOpacity={0.55} strokeLinejoin="round" />
               ))}
@@ -240,8 +243,8 @@ export default function ConsistencyFunnel() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                ...ESTS.map((e) => ({ label: SHORT[e], color: COLOR[e], kind: 'line' as const })),
-                { label: 'teoría exacta del elegido', color: 'var(--ink)', kind: 'dash' },
+                ...ESTS.map((e) => ({ label: en ? shortEn[e] : SHORT[e], color: COLOR[e], kind: 'line' as const })),
+                { label: en ? 'exact theory for selected estimator' : 'teoría exacta del elegido', color: 'var(--ink)', kind: 'dash' },
               ]}
             />
           </div>

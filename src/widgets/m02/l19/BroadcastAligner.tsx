@@ -29,6 +29,15 @@ const PRESETS: Record<string, Preset> = {
 };
 type PresetKey = keyof typeof PRESETS;
 
+const PRESETS_EN: Record<string, { label: string; note: string }> = {
+ trap: { label: 'Trap: (n,) − (n, 1)', note: 'You wanted three differences (the diagonal) but got all nine: each element of $A$ minus each element of $B$. No error or warning; a later mean hides everything.' },
+ fix: { label: 'Fix: (n, 1) − (n, 1)', note: 'With equal shapes there is nothing to stretch: three elementwise differences.' },
+ bias: { label: 'Bias: (B, T, D) + (D,)', note: 'The bias vector aligns with the last (feature) axis and is reused for each batch and token without copying.' },
+ bn: { label: 'Per-channel mean (N, C, H, W)', note: 'This subtracts each channel mean in batch normalization: x.mean(axis=(0, 2, 3), keepdims=True) has shape (1, C, 1, 1).' },
+ docs: { label: 'Both stretch', note: 'B is padded to (1, 5, 1) and each size-1 axis stretches: A along the middle axis, B along the first and last. Neither operand had the result shape.' },
+ pairwise: { label: 'Pairwise distances', note: 'Pairwise distances: the (n, m, d) result contains each $A$ point’s difference from each $B$ point. Here stretching both operands is exactly intended.' },
+ error: { label: 'Error: (3, 4) + (3,)', note: 'The (3,) aligns with the last axis, of size 4. To add by row, convert it to a column: b[:, None], shape (3, 1).' },
+};
 const PHASES = ['Las formas tal cual', 'Alinear por la derecha', 'Rellenar con 1 por la izquierda', 'Estirar los ejes de tamaño 1'];
 const A_COL = 'var(--viz-1)';
 const B_COL = 'var(--viz-3)';
@@ -36,12 +45,13 @@ const STRETCH = 'var(--viz-2)';
 const OUT = 'var(--viz-5)';
 const mix = (c: string, p: number) => `color-mix(in oklab, ${c} ${p}%, var(--viz-surface))`;
 
-export default function BroadcastAligner() {
+export default function BroadcastAligner({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('trap');
   const [ta, setTa] = useState(PRESETS.trap.a);
   const [tb, setTb] = useState(PRESETS.trap.b);
@@ -83,21 +93,21 @@ function Inner() {
 
   const controls = (
     <>
-      <Select label="Ejemplo" value={preset} options={Object.entries(PRESETS).map(([value, v]) => ({ value: value as PresetKey, label: v.label }))} onChange={apply} />
+      <Select label={en ? "Example" : "Ejemplo"} value={preset} options={Object.entries(PRESETS).map(([value, v]) => ({ value: value as PresetKey, label: en ? PRESETS_EN[value].label : v.label }))} onChange={apply} />
       <div>
         <label style={labelStyle} htmlFor="bc-a">
-          Forma de A
+          {en ? 'Shape of A' : 'Forma de A'}
         </label>
         <input id="bc-a" style={{ ...inputStyle, borderColor: !A ? 'var(--status-critical)' : undefined }} value={ta} spellCheck={false} autoComplete="off" onChange={(e) => setTa(e.target.value)} />
       </div>
       <div>
         <label style={labelStyle} htmlFor="bc-b">
-          Forma de B
+          {en ? 'Shape of B' : 'Forma de B'}
         </label>
         <input id="bc-b" style={{ ...inputStyle, borderColor: !B ? 'var(--status-critical)' : undefined }} value={tb} spellCheck={false} autoComplete="off" onChange={(e) => setTb(e.target.value)} />
       </div>
       <Segmented
-        label="Operación"
+        label={en ? "Operation" : "Operación"}
         value={op}
         options={[
           { value: '+', label: 'A + B' },
@@ -114,14 +124,14 @@ function Inner() {
   const readouts =
     res && res.ok && res.shape ? (
       <>
-        <Readout label="forma del resultado" value={shapeStr(res.shape)} emphasis />
-        <Readout label="elementos del resultado" value={intFmt(prod(res.shape))} />
-        <Readout label="elementos guardados de A y de B" value={`${intFmt(prod(A!))} y ${intFmt(prod(B!))}`} />
-        <Readout label="strides de A difundido (elementos)" value={`(${sA!.join(', ')})`} color={A_COL} />
-        <Readout label="strides de B difundido (elementos)" value={`(${sB!.join(', ')})`} color={B_COL} />
+        <Readout label={en ? "result shape" : "forma del resultado"} value={shapeStr(res.shape)} emphasis />
+        <Readout label={en ? "result elements" : "elementos del resultado"} value={intFmt(prod(res.shape))} />
+        <Readout label={en ? "stored elements of A and B" : "elementos guardados de A y de B"} value={`${intFmt(prod(A!))} ${en ? "and" : "y"} ${intFmt(prod(B!))}`} />
+        <Readout label={en ? "broadcast A strides (elements)" : "strides de A difundido (elementos)"} value={`(${sA!.join(', ')})`} color={A_COL} />
+        <Readout label={en ? "broadcast B strides (elements)" : "strides de B difundido (elementos)"} value={`(${sB!.join(', ')})`} color={B_COL} />
       </>
     ) : res ? (
-      <Readout label="forma del resultado" value="error" emphasis />
+      <Readout label={en ? "result shape" : "forma del resultado"} value="error" emphasis />
     ) : null;
 
   const boxStyle = (opts: { color: string; fill: string; dashed?: boolean; strong?: boolean }): CSSProperties => ({
@@ -214,9 +224,9 @@ function Inner() {
   const verdictText = (k: number) => {
     const ax = res!.axes[k];
     if (ax.verdict === 'error') return `${ax.a} ≠ ${ax.b}`;
-    if (ax.verdict === 'stretchA') return 'estira A';
-    if (ax.verdict === 'stretchB') return 'estira B';
-    return 'iguales';
+    if (ax.verdict === 'stretchA') return en ? 'stretch A' : 'estira A';
+    if (ax.verdict === 'stretchB') return en ? 'stretch B' : 'estira B';
+    return en ? 'equal' : 'iguales';
   };
 
   const rowLabel = (t: string, color: string) => (
@@ -228,30 +238,31 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       controls={controls}
       readouts={readouts}
       onReset={() => apply('trap')}
-      hint="Reproduce los cuatro pasos de la regla o salta entre ellos. Escribe tus propias formas, por ejemplo 5, 1, 4 y 3, 1."
+      hint={en ? "Play or jump between the rule’s four steps. Enter your own shapes, for example 5, 1, 4 and 3, 1." : "Reproduce los cuatro pasos de la regla o salta entre ellos. Escribe tus propias formas, por ejemplo 5, 1, 4 y 3, 1."}
     >
       <div ref={ref} style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
         <Legend
           items={[
-            { label: 'eje de A', color: A_COL, kind: 'area' },
-            { label: 'eje de B', color: B_COL, kind: 'area' },
-            { label: 'eje de tamaño 1 que se estira', color: STRETCH, kind: 'area' },
-            { label: 'resultado', color: OUT, kind: 'area' },
+            { label: en ? 'A axis' : 'eje de A', color: A_COL, kind: 'area' },
+            { label: en ? 'B axis' : 'eje de B', color: B_COL, kind: 'area' },
+            { label: en ? 'size-1 axis being stretched' : 'eje de tamaño 1 que se estira', color: STRETCH, kind: 'area' },
+            { label: en ? 'result' : 'resultado', color: OUT, kind: 'area' },
           ]}
         />
         {!valid && (
           <Callout tone="warn">
-            <RichText text="Escribe cada forma como enteros positivos separados por comas (hasta 6 ejes), por ejemplo `8, 1, 6, 1`. Una forma vacía es un escalar." />
+            <RichText text={en ? "Enter each shape as comma-separated positive integers (up to 6 axes), for example `8, 1, 6, 1`. An empty shape is a scalar." : "Escribe cada forma como enteros positivos separados por comas (hasta 6 ejes), por ejemplo `8, 1, 6, 1`. Una forma vacía es un escalar."} />
           </Callout>
         )}
         {res && (
           <>
             <ol style={{ margin: 0, paddingLeft: '1.2rem', fontSize: '0.8rem', color: 'var(--ink-3)', display: 'grid', gap: 2 }}>
-              {PHASES.map((t, i) => (
+              {(en ? ['Shapes as given', 'Align from the right', 'Pad with 1s on the left', 'Stretch size-1 axes'] : PHASES).map((t, i) => (
                 <li key={t} style={{ color: i === phase ? 'var(--ink)' : i < phase ? 'var(--ink-2)' : 'var(--ink-3)', fontWeight: i === phase ? 650 : 400 }}>
                   {t}
                 </li>
@@ -294,24 +305,24 @@ function Inner() {
                 </div>
               </div>
             </div>
-            <Player stepper={stepper} label={(s) => `paso ${s + 1} de 4`} />
-            <Concrete A={A!} B={B!} op={op} phase={phase} width={width} preset={preset} />
+            <Player locale={locale} stepper={stepper} label={(s) => en ? `step ${s + 1} of 4` : `paso ${s + 1} de 4`} />
+            <Concrete A={A!} B={B!} op={op} phase={phase} width={width} preset={preset} en={en} />
             {phase >= 3 &&
               (res.ok ? (
                 bothStretch ? (
                   <Callout tone="warn">
-                    <RichText text={`**Sin error, pero los dos operandos se estiran** (en ejes distintos): el resultado ${shapeStr(res.shape!)} combina cada elemento de A con cada elemento de B, como un producto exterior. Es lo que quieres en distancias por pares; es un bug si esperabas una operación elemento a elemento.`} />
+                    <RichText text={en ? `**No error, but both operands stretch** (on different axes): result ${shapeStr(res.shape!)} combines each A element with every B element, like an outer product. This is intended for pairwise distances; it is a bug if you expected elementwise operations.` : `**Sin error, pero los dos operandos se estiran** (en ejes distintos): el resultado ${shapeStr(res.shape!)} combina cada elemento de A con cada elemento de B, como un producto exterior. Es lo que quieres en distancias por pares; es un bug si esperabas una operación elemento a elemento.`} />
                   </Callout>
                 ) : (
                   <Callout tone="good">
-                    <RichText text={`**Compatibles.** Resultado ${shapeStr(res.shape!)}. Ningún dato se copia: los ejes estirados tienen stride 0.`} />
+                    <RichText text={en ? `**Compatible.** Result ${shapeStr(res.shape!)}. No data are copied: stretched axes have stride 0.` : `**Compatibles.** Resultado ${shapeStr(res.shape!)}. Ningún dato se copia: los ejes estirados tienen stride 0.`} />
                   </Callout>
                 )
               ) : (
                 <Callout tone="warn">
                   <RichText
                     text={`**Error.** ${res.axes
-                      .map((ax, k) => (ax.verdict === 'error' ? `En el eje ${k - n} (contando desde la derecha) A mide ${ax.a} y B mide ${ax.b}: son distintos y ninguno es 1.` : ''))
+                      .map((ax, k) => (ax.verdict === 'error' ? en ? `On axis ${k - n} (from the right), A is ${ax.a} and B is ${ax.b}: they differ and neither is 1.` : `En el eje ${k - n} (contando desde la derecha) A mide ${ax.a} y B mide ${ax.b}: son distintos y ninguno es 1.` : ''))
                       .filter(Boolean)
                       .join(' ')}`}
                   />
@@ -319,7 +330,7 @@ function Inner() {
               ))}
             {(PRESETS[preset].a === ta && PRESETS[preset].b === tb) && (
               <div style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.5 }}>
-                <RichText text={PRESETS[preset].note} />
+                <RichText text={en ? PRESETS_EN[preset].note : PRESETS[preset].note} />
               </div>
             )}
           </>
@@ -330,7 +341,7 @@ function Inner() {
 }
 
 /** Vista concreta para formas de hasta 2 ejes: valores, copias virtuales y resultado. */
-function Concrete({ A, B, op, phase, width, preset }: { A: number[]; B: number[]; op: Op; phase: number; width: number; preset: string }) {
+function Concrete({ A, B, op, phase, width, preset, en }: { A: number[]; B: number[]; op: Op; phase: number; width: number; preset: string; en: boolean }) {
   if (A.length > 2 || B.length > 2) return null;
   const res = broadcastAxes(A, B);
   const pad2 = (X: number[]) => (X.length === 2 ? X : X.length === 1 ? [1, X[0]] : [1, 1]);
@@ -388,15 +399,15 @@ function Concrete({ A, B, op, phase, width, preset }: { A: number[]; B: number[]
 
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: '10px 14px', padding: '6px 0' }}>
-      {grid(R, C, a2 as [number, number], valA, A_COL, phase >= 2 ? `A como ${shapeStr(a2)}` : `A ${shapeStr(A)}`)}
+      {grid(R, C, a2 as [number, number], valA, A_COL, phase >= 2 ? `A ${en ? "as" : "como"} ${shapeStr(a2)}` : `A ${shapeStr(A)}`)}
       <span style={{ color: 'var(--ink-3)', fontSize: '1.1rem' }}>{op}</span>
-      {grid(R, C, b2 as [number, number], valB, B_COL, phase >= 2 ? `B como ${shapeStr(b2)}` : `B ${shapeStr(B)}`)}
+      {grid(R, C, b2 as [number, number], valB, B_COL, phase >= 2 ? `B ${en ? "as" : "como"} ${shapeStr(b2)}` : `B ${shapeStr(B)}`)}
       {showStretch && outShape && (
         <>
           <span style={{ color: 'var(--ink-3)', fontSize: '1.1rem' }}>=</span>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-            <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)' }}>{`resultado ${shapeStr(res.shape!)}`}</div>
-            <svg width={C * cell + 2} height={R * cell + 2} role="img" aria-label="resultado" style={{ display: 'block' }}>
+            <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)' }}>{`${en ? "result" : "resultado"} ${shapeStr(res.shape!)}`}</div>
+            <svg width={C * cell + 2} height={R * cell + 2} role="img" aria-label={en ? "result" : "resultado"} style={{ display: 'block' }}>
               {Array.from({ length: R }, (_, i) =>
                 Array.from({ length: C }, (_, j) => {
                   const va = valA(a2[0] === 1 ? 0 : i, a2[1] === 1 ? 0 : j);
@@ -427,12 +438,12 @@ function Concrete({ A, B, op, phase, width, preset }: { A: number[]; B: number[]
       )}
       {trapDiag && showStretch && (
         <div style={{ flexBasis: '100%', textAlign: 'center', fontSize: '0.78rem', color: 'var(--ink-2)' }}>
-          Contorno grueso: las tres diferencias que querías. Discontinuas: copias virtuales (no ocupan memoria).
+          {en ? 'Thick outline: the three desired differences. Dashed: virtual copies (no memory used).' : 'Contorno grueso: las tres diferencias que querías. Discontinuas: copias virtuales (no ocupan memoria).'}
         </div>
       )}
       {!trapDiag && showStretch && res.axes.some((x) => x.verdict === 'stretchA' || x.verdict === 'stretchB') && (
         <div style={{ flexBasis: '100%', textAlign: 'center', fontSize: '0.78rem', color: 'var(--ink-2)' }}>
-          Celdas discontinuas: copias virtuales del eje estirado (stride 0, no ocupan memoria).
+          {en ? 'Dashed cells: virtual copies of the stretched axis (stride 0, no memory used).' : 'Celdas discontinuas: copias virtuales del eje estirado (stride 0, no ocupan memoria).'}
         </div>
       )}
     </div>

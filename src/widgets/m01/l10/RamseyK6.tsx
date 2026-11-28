@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Toggle, Button, Readout, Callout, RichText, Legend, ControlGroup, useWidth, r2 } from '@/widgets/kit';
 import { edgeList, edgeIndex, monoTriangles, closesTriangle, mulberry, type EdgeColor } from './lib';
 
@@ -29,7 +30,8 @@ function pentagonColoring(n: number): EdgeColor[] {
   return col;
 }
 
-export default function RamseyK6() {
+export default function RamseyK6({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState<5 | 6>(6);
   const [col, setCol] = useState<EdgeColor[]>(() => pentagonColoring(6));
   const [argOn, setArgOn] = useState(true);
@@ -117,19 +119,33 @@ export default function RamseyK6() {
     }
   }
 
+  if (en && arg) {
+    const p = label(pivot);
+    const color = (c: EdgeColor) => c === 1 ? 'red' : 'blue';
+    if (arg.missing > 0) argText = `Color the ${n - 1} edges of vertex ${p} (${arg.missing} remaining).`;
+    else if (arg.group.length < 3) argText = `Vertex ${p} has ${arg.reds.length} red and ${arg.blues.length} blue edges. With only ${n - 1} edges, the pigeonhole principle guarantees ${Math.ceil((n - 1) / 2)} of one color, not 3: the argument cannot start.`;
+    else {
+      const g = arg.group.map(label).join(', ');
+      const base = `Of the ${n - 1} edges from ${p}, ${arg.maj === 1 ? arg.reds.length : arg.blues.length} are ${color(arg.maj)} (${n === 6 ? 'the pigeonhole principle guarantees $\\lceil 5/2 \\rceil = 3$' : 'in $K_5$ it only guarantees $\\lceil 4/2 \\rceil = 2$: here there are 3'}). Look at neighbors ${g}.`;
+      if (!arg.tri) argText = `${base} Color the edges between them.`;
+      else if (arg.triColor === arg.maj) argText = `${base} An edge between them is ${color(arg.maj)}: it closes a ${color(arg.maj)} triangle with ${p}.`;
+      else argText = `${base} No edge between them is ${color(arg.maj)}, so all three are ${color(arg.triColor)}: a ${color(arg.triColor)} triangle.`;
+    }
+  }
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setN(6);
         setCol(pentagonColoring(6));
         setArgOn(true);
         setPivot(5);
       }}
-      hint="Pulsa una arista para cambiar su color y un vértice para lanzar desde él el argumento del palomar."
+      hint={en ? 'Select an edge to change its color and a vertex to start the pigeonhole argument from it.' : 'Pulsa una arista para cambiar su color y un vértice para lanzar desde él el argumento del palomar.'}
       controls={
         <>
           <Segmented
-            label="Grafo completo"
+            label={en ? 'Complete graph' : 'Grafo completo'}
             options={[
               { value: '5', label: '$K_5$' },
               { value: '6', label: '$K_6$' },
@@ -139,34 +155,34 @@ export default function RamseyK6() {
           />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setCol(pentagonColoring(n))} variant="primary">
-              {n === 5 ? 'Pentágono y pentagrama' : 'Pentágono + centro'}
+              {n === 5 ? (en ? 'Pentagon and pentagram' : 'Pentágono y pentagrama') : en ? 'Pentagon + center' : 'Pentágono + centro'}
             </Button>
-            <Button onClick={random}>Al azar</Button>
-            <Button onClick={() => setCol(edges.map(() => 0) as EdgeColor[])}>Borrar</Button>
+            <Button onClick={random}>{en ? 'Random' : 'Al azar'}</Button>
+            <Button onClick={() => setCol(edges.map(() => 0) as EdgeColor[])}>{en ? 'Clear' : 'Borrar'}</Button>
           </div>
           <ControlGroup>
-            <Toggle label="Argumento del palomar" checked={argOn} onChange={setArgOn} />
+            <Toggle label={en ? 'Pigeonhole argument' : 'Argumento del palomar'} checked={argOn} onChange={setArgOn} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Aristas coloreadas" value={`${colored} de ${edges.length}`} />
-          <Readout label="Triángulos monocromáticos" value={String(mono.length)} emphasis={mono.length > 0} />
-          <Readout label="Aristas bloqueadas" value={String(nBlocked)} />
+          <Readout label={en ? 'Colored edges' : 'Aristas coloreadas'} value={`${colored} ${en ? 'of' : 'de'} ${edges.length}`} />
+          <Readout label={en ? 'Monochromatic triangles' : 'Triángulos monocromáticos'} value={String(mono.length)} emphasis={mono.length > 0} />
+          <Readout label={en ? 'Blocked edges' : 'Aristas bloqueadas'} value={String(nBlocked)} />
           {n === 6 && complete && (
             <Callout tone="warn">
-              <RichText text={`Las 15 aristas tienen color y hay ${mono.length} triángulo${mono.length === 1 ? '' : 's'} de un solo color. Ninguna de las $2^{15} = 32\\,768$ coloraciones de $K_6$ lo evita, y todas tienen al menos 2.`} />
+              <RichText text={en ? `All 15 edges are colored and there are ${mono.length} monochromatic triangle${mono.length === 1 ? '' : 's'}. None of the $2^{15} = 32\\,768$ colorings of $K_6$ avoids them; all have at least 2.` : `Las 15 aristas tienen color y hay ${mono.length} triángulo${mono.length === 1 ? '' : 's'} de un solo color. Ninguna de las $2^{15} = 32\\,768$ coloraciones de $K_6$ lo evita, y todas tienen al menos 2.`} />
             </Callout>
           )}
           {n === 5 && complete && mono.length === 0 && (
             <Callout tone="good">
-              <RichText text="Ningún triángulo de un solo color: cada color forma un ciclo de 5. Esto prueba $R(3, 3) > 5$." />
+              <RichText text={en ? 'No monochromatic triangle: each color forms a cycle of 5. This proves $R(3, 3) > 5$.' : 'Ningún triángulo de un solo color: cada color forma un ciclo de 5. Esto prueba $R(3, 3) > 5$.'} />
             </Callout>
           )}
           {!complete && nBlocked > 0 && (
             <Callout tone="warn">
-              <RichText text={`Hay ${nBlocked === 1 ? 'una arista' : `${nBlocked} aristas`} sin salida (con línea gruesa): rojo o azul, cualquiera cierra un triángulo.`} />
+              <RichText text={en ? `There ${nBlocked === 1 ? 'is one blocked edge' : `are ${nBlocked} blocked edges`} (thick line): either red or blue closes a triangle.` : `Hay ${nBlocked === 1 ? 'una arista' : `${nBlocked} aristas`} sin salida (con línea gruesa): rojo o azul, cualquiera cierra un triángulo.`} />
             </Callout>
           )}
           {arg && (
@@ -178,7 +194,7 @@ export default function RamseyK6() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-        <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label={`Coloración de las aristas de K${n}`} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
+        <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label={en ? `Edge coloring of K${n}` : `Coloración de las aristas de K${n}`} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
           {/* triángulos monocromáticos */}
           {mono.map(({ tri, color }) => (
             <polygon key={tri.join('-')} points={tri.map((v) => pos(v).join(',')).join(' ')} style={{ fill: COLOR_OF[color], fillOpacity: 0.13 }} />
@@ -228,11 +244,11 @@ export default function RamseyK6() {
       </div>
       <Legend
         items={[
-          { label: 'rojo', color: RED, kind: 'line' },
-          { label: 'azul', color: BLUE, kind: 'line' },
-          { label: 'sin color', color: 'var(--ink-3)', kind: 'dash' },
-          ...(nBlocked > 0 ? [{ label: 'sin salida (sombra gruesa)', color: 'var(--ink-3)', kind: 'area' as const }] : []),
-          { label: 'triángulo de un solo color (sombreado)', color: 'var(--ink-3)', kind: 'area' },
+          { label: en ? 'red' : 'rojo', color: RED, kind: 'line' },
+          { label: en ? 'blue' : 'azul', color: BLUE, kind: 'line' },
+          { label: en ? 'uncolored' : 'sin color', color: 'var(--ink-3)', kind: 'dash' },
+          ...(nBlocked > 0 ? [{ label: en ? 'blocked (thick shadow)' : 'sin salida (sombra gruesa)', color: 'var(--ink-3)', kind: 'area' as const }] : []),
+          { label: en ? 'monochromatic triangle (shaded)' : 'triángulo de un solo color (sombreado)', color: 'var(--ink-3)', kind: 'area' },
         ]}
       />
     </Widget>

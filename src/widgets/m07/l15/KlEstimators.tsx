@@ -86,7 +86,8 @@ function simulate(fam: Fam, d: number, n: number, seed: number): Sim {
   return { trueKL, est, mean, sd, negSample: neg / (M * n), negEst: negEst / M };
 }
 
-export default function KlEstimators() {
+export default function KlEstimators({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fam, setFam] = useState<Fam>('gauss');
   const [d, setD] = useState(0.5);
   const [nStr, setNStr] = useState<'1' | '4' | '16' | '64'>('4');
@@ -132,10 +133,10 @@ export default function KlEstimators() {
   const note = (() => {
     if (!sim) return null;
     if (fam === 'gauss' && d >= 1.6)
-      return { tone: 'warn' as const, text: `Con las distribuciones lejos, $\\rho = p/q$ tiene una cola pesada: k3 sigue siendo insesgado, pero su desviación (${num(sim.sd[2], 2)}) supera a la de k1 (${num(sim.sd[0], 2)}) y la mayoría de las estimaciones quedan por debajo de su media.` };
+      return { tone: 'warn' as const, text: en ? `When the distributions are far apart, $\\rho = p/q$ has a heavy tail: k3 remains unbiased, but its standard deviation (${num(sim.sd[2], 2)}) exceeds k1’s (${num(sim.sd[0], 2)}) and most estimates fall below its mean.` : `Con las distribuciones lejos, $\\rho = p/q$ tiene una cola pesada: k3 sigue siendo insesgado, pero su desviación (${num(sim.sd[2], 2)}) supera a la de k1 (${num(sim.sd[0], 2)}) y la mayoría de las estimaciones quedan por debajo de su media.` };
     if (sim.negEst > 0.02)
-      return { tone: 'info' as const, text: `${num(100 * sim.negEst, 1)} % de las estimaciones de k1 son negativas, aunque la KL es ${num(sim.trueKL, 3)}. k3 nunca lo es, y su media sigue sobre la verdad; k2 se desplaza: sesgo ${num(sim.mean[1] - sim.trueKL, 4)}.` };
-    return { tone: 'info' as const, text: `Con $N = ${n}$ muestras por estimación, la desviación de k1 es ${num(sim.sd[0] / Math.max(sim.trueKL, 1e-9), 1)} veces la propia KL. Aleja las distribuciones o sube $N$.` };
+      return { tone: 'info' as const, text: en ? `${num(100 * sim.negEst, 1)} % of k1 estimates are negative, although KL is ${num(sim.trueKL, 3)}. k3 is never negative and its mean stays on the truth; k2 shifts: bias ${num(sim.mean[1] - sim.trueKL, 4)}.` : `${num(100 * sim.negEst, 1)} % de las estimaciones de k1 son negativas, aunque la KL es ${num(sim.trueKL, 3)}. k3 nunca lo es, y su media sigue sobre la verdad; k2 se desplaza: sesgo ${num(sim.mean[1] - sim.trueKL, 4)}.` };
+    return { tone: 'info' as const, text: en ? `With $N = ${n}$ samples per estimate, the standard deviation of k1 is ${num(sim.sd[0] / Math.max(sim.trueKL, 1e-9), 1)} times KL itself. Move the distributions apart or increase $N$.` : `Con $N = ${n}$ muestras por estimación, la desviación de k1 es ${num(sim.sd[0] / Math.max(sim.trueKL, 1e-9), 1)} veces la propia KL. Aleja las distribuciones o sube $N$.` };
   })();
 
   return (
@@ -146,20 +147,20 @@ export default function KlEstimators() {
         setNStr('4');
         setSeed(7);
       }}
-      hint="Aleja $p$ de $q$ con el deslizador y cambia el número de muestras por estimación. Cada histograma reúne 3000 estimaciones."
+      hint={en ? "Move $p$ away from $q$ using the slider and change the number of samples per estimate. Each histogram contains 3,000 estimates." : "Aleja $p$ de $q$ con el deslizador y cambia el número de muestras por estimación. Cada histograma reúne 3000 estimaciones."}
       controls={
         <>
           <Segmented
-            label="Distribuciones"
+            label={en ? "Distributions" : "Distribuciones"}
             value={fam}
             options={[
-              { value: 'gauss', label: 'Gaussianas' },
-              { value: 'cat', label: 'Categóricas' },
+              { value: 'gauss', label: (en ? 'Gaussian' : 'Gaussianas') },
+              { value: 'cat', label: (en ? 'Categorical' : 'Categóricas') },
             ]}
             onChange={setFam}
           />
           <Slider
-            label={fam === 'gauss' ? 'Distancia: $p = \\mathcal{N}(\\mu, 1)$' : 'Distancia: inclinación $t$'}
+            label={fam === 'gauss' ? (en ? 'Distance: $p = \\mathcal{N}(\\mu, 1)$' : 'Distancia: $p = \\mathcal{N}(\\mu, 1)$') : (en ? 'Distance: tilt $t$' : 'Distancia: inclinación $t$')}
             value={d}
             min={0.05}
             max={fam === 'gauss' ? 2.5 : 3}
@@ -168,7 +169,7 @@ export default function KlEstimators() {
             format={(v) => num(v, 2)}
           />
           <Segmented
-            label="Muestras por estimación $N$"
+            label={en ? "Samples per estimate $N$" : "Muestras por estimación $N$"}
             value={nStr}
             options={[
               { value: '1', label: '1' },
@@ -178,17 +179,17 @@ export default function KlEstimators() {
             ]}
             onChange={setNStr}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Remuestrear</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Resample" : "Remuestrear"}</Button>
         </>
       }
       readouts={
         sim ? (
           <>
-            <Readout label="KL verdadera" value={`${num(sim.trueKL, 4)} nats`} emphasis />
+            <Readout label={en ? "True KL" : "KL verdadera"} value={`${num(sim.trueKL, 4)} nats`} emphasis />
             {NAMES.map((nm, k) => (
-              <Readout key={nm} label={`${nm} (media / desv.)`} value={`${num(sim.mean[k], 4)} / ${num(sim.sd[k], 3)}`} color={COLORS[k]} />
+              <Readout key={nm} label={`${nm} (${en ? "mean / sd" : "media / desv."})`} value={`${num(sim.mean[k], 4)} / ${num(sim.sd[k], 3)}`} color={COLORS[k]} />
             ))}
-            <Readout label="Muestras con k1 < 0" value={`${num(100 * sim.negSample, 1)} %`} />
+            <Readout label={en ? "Samples with k1 < 0" : "Muestras con k1 < 0"} value={`${num(100 * sim.negSample, 1)} %`} />
             {note && (
               <Callout tone={note.tone}>
                 <RichText text={note.text} />
@@ -196,15 +197,15 @@ export default function KlEstimators() {
             )}
           </>
         ) : (
-          <Readout label="$\KL(q\,\|\,p)$ verdadera" value="…" />
+          <Readout label={en ? "$\\KL(q\\,\\|\\,p)$ true" : "$\\KL(q\\,\\|\\,p)$ verdadera"} value="…" />
         )
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Histogramas de 3000 estimaciones de cada tipo; la línea continua es la KL verdadera y la de trazos, la media" />
+          <RichText text={en ? "Histograms of 3,000 estimates of each type; the solid line is the true KL and the dashed line is the mean" : "Histogramas de 3000 estimaciones de cada tipo; la línea continua es la KL verdadera y la de trazos, la media"} />
         </div>
-        <svg width={width} height={H} role="img" aria-label="Histogramas de los estimadores k1, k2 y k3 de la divergencia KL" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={width} height={H} role="img" aria-label={en ? "Histograms of the k1, k2 and k3 KL divergence estimators" : "Histogramas de los estimadores k1, k2 y k3 de la divergencia KL"} style={{ display: 'block', maxWidth: '100%' }}>
           {view &&
             sim &&
             view.hists.map((h, k) => {
@@ -225,7 +226,7 @@ export default function KlEstimators() {
                   </text>
                   {h.out > 0 && (
                     <text x={width - m.r} y={y0 - hh + 4} textAnchor="end" style={svgText}>
-                      {`${h.out} fuera`}
+                      {`${h.out} ${en ? "outside" : "fuera"}`}
                     </text>
                   )}
                 </g>

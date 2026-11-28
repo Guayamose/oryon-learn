@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, Slider, Button, Readout, Legend, RichText, Player, useStepper, rng, ROLE, type Vec2 } from '@/widgets/kit';
 import { cantorF, cantorQ, Bars, panelTitle, useNarrow, fx } from './lib';
@@ -30,7 +32,8 @@ function intervals(n: number): [number, number][] {
   return cur;
 }
 
-export default function CantorStaircase() {
+export default function CantorStaircase({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const stepper = useStepper(8, { interval: 1100 });
   const level = stepper.step;
   const { setStep } = stepper;
@@ -71,7 +74,7 @@ export default function CantorStaircase() {
   const margin = { left: 34, right: 12, top: 10, bottom: 24 };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         stepper.setPlaying(false);
@@ -79,29 +82,29 @@ export default function CantorStaircase() {
         setM(4);
         setSeed(11);
       }}
-      hint="Avanza el nivel $n$ para ver cómo se construye $F$ y sube la resolución $m$ del histograma: ¿se estabilizan las alturas?"
+      hint={en ? "Advance level $n$ to see how $F$ is built and increase histogram resolution $m$: do the heights stabilize?" : "Avanza el nivel $n$ para ver cómo se construye $F$ y sube la resolución $m$ del histograma: ¿se estabilizan las alturas?"}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `n = ${s}`} />
-          <Slider label="Resolución $m$" value={m} min={1} max={6} step={1} onChange={setM} format={(v) => `${v}  (${3 ** v} casillas)`} color="var(--viz-3)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+          <Player locale={localeOverride} stepper={stepper} label={(s) => `n = ${s}`} />
+          <Slider label={en ? "Resolution $m$" : "Resolución $m$"} value={m} min={1} max={6} step={1} onChange={setM} format={(v) => `${v}  (${3 ** v} ${en ? "bins" : "casillas"})`} color="var(--viz-3)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New samples" : "Nuevas muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Intervalos de $C_n$" value={`${2 ** level} de longitud 3${sup(-level)}`} />
-          <Readout label="Medida de Lebesgue de $C_n$" value={`(2/3)${sup(level)} = ${fx((2 / 3) ** level, 4)}`} />
-          <Readout label="Cota de $\sup_x \abs{F - F_n}$" value={`2${sup(-level)} = ${fx(2 ** -level, 4)}`} />
-          <Readout label="Casillas ocupadas del histograma" value={`${hist.occupied} de ${bins}`} />
-          <Readout label="Altura de cada casilla ocupada" value={`(3/2)${sup(m)} = ${fx(hMax, 2)}`} emphasis />
+          <Readout label={en ? "Intervals of $C_n$" : "Intervalos de $C_n$"} value={`${2 ** level} ${en ? "of length" : "de longitud"} 3${sup(-level)}`} />
+          <Readout label={en ? "Lebesgue measure of $C_n$" : "Medida de Lebesgue de $C_n$"} value={`(2/3)${sup(level)} = ${fx((2 / 3) ** level, 4)}`} />
+          <Readout label={en ? "Bound on $\\sup_x \\abs{F - F_n}$" : "Cota de $\\sup_x \\abs{F - F_n}$"} value={`2${sup(-level)} = ${fx(2 ** -level, 4)}`} />
+          <Readout label={en ? "Occupied histogram bins" : "Casillas ocupadas del histograma"} value={`${hist.occupied} ${en ? "of" : "de"} ${bins}`} />
+          <Readout label={en ? "Height of each occupied bin" : "Altura de cada casilla ocupada"} value={`(3/2)${sup(m)} = ${fx(hMax, 2)}`} emphasis />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="$F_n$ (azul) converge a la función de Cantor $F$ (gris); debajo, el conjunto $C_n$ que soporta la masa" />
+          <RichText text={en ? "$F_n$ (blue) converges to the Cantor function $F$ (gray); below is the set $C_n$ supporting the mass" : "$F_n$ (azul) converge a la función de Cantor $F$ (gris); debajo, el conjunto $C_n$ que soporta la masa"} />
         </div>
-        <Plot x={[0, 1]} y={[-0.19, 1.06]} equal={false} height={narrow ? 250 : 300} grid="major" xStep={0.25} yStep={0.25} margin={margin} ariaLabel="Aproximaciones de la función de Cantor">
+        <Plot x={[0, 1]} y={[-0.19, 1.06]} equal={false} height={narrow ? 250 : 300} grid="major" xStep={0.25} yStep={0.25} margin={margin} ariaLabel={en ? "Approximations to the Cantor function" : "Aproximaciones de la función de Cantor"}>
           <Curve points={limit} color={ROLE.truth} width={2} dashed opacity={0.8} />
           <Curve points={poly} color={ROLE.u} width={2.5} />
           {ints.map(([a, b], k) => (
@@ -111,9 +114,9 @@ export default function CantorStaircase() {
       </div>
       <div style={{ marginTop: '0.4rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Densidad estimada con $3^{${m}}$ casillas, a partir de ${N} muestras de la ley de Cantor`} />
+          <RichText text={en ? `Estimated density with $3^{${m}}$ bins, from ${N} samples of the Cantor law` : `Densidad estimada con $3^{${m}}$ casillas, a partir de ${N} muestras de la ley de Cantor`} />
         </div>
-        <Plot x={[0, 1]} y={[0, yTop]} equal={false} height={narrow ? 170 : 200} grid={false} margin={margin} ariaLabel="Histograma de la ley de Cantor">
+        <Plot x={[0, 1]} y={[0, yTop]} equal={false} height={narrow ? 170 : 200} grid={false} margin={margin} ariaLabel={en ? "Histogram of the Cantor law" : "Histograma de la ley de Cantor"}>
           <Bars x0s={hist.dens.map((_, b) => b / bins)} x1s={hist.dens.map((_, b) => (b + 1) / bins)} hs={hist.dens} color="var(--viz-3)" gap={m >= 4 ? 0 : 1} />
           <Segment from={[0, 1]} to={[1, 1]} color="var(--ink)" width={1.5} dashed />
         </Plot>
@@ -122,9 +125,9 @@ export default function CantorStaircase() {
         <Legend
           items={[
             { label: '$F_n$', color: ROLE.u, kind: 'line' },
-            { label: 'función de Cantor $F$', color: ROLE.truth, kind: 'dash' },
-            { label: '$C_n$ y muestras', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'densidad uniforme (altura 1)', color: 'var(--ink)', kind: 'dash' },
+            { label: (en ? "Cantor function $F$" : 'función de Cantor $F$'), color: ROLE.truth, kind: 'dash' },
+            { label: (en ? "$C_n$ and samples" : '$C_n$ y muestras'), color: 'var(--viz-3)', kind: 'area' },
+            { label: (en ? "uniform density (height 1)" : 'densidad uniforme (altura 1)'), color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, Legend, Player, useStepper, useWidth, useNarrow, r2, pct } from '@/widgets/kit';
 import { simulate8, order8, lineOfCell, lineName8, N8, type Order8, type MissKind } from './lib';
@@ -34,7 +35,9 @@ function hitRate(seq: number[], lines: number, ways: number) {
   return ev.length ? ev.filter((e) => e.kind === 'hit').length / ev.length : 0;
 }
 
-export default function CacheSimulator() {
+export default function CacheSimulator({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const kindLabel = (kind: MissKind) => locale === 'en' ? ({ hit: 'hit', compulsory: 'compulsory miss', capacity: 'capacity miss', conflict: 'conflict miss' })[kind] : KIND_LABEL[kind];
   const [pattern, setPattern] = useState<Pattern>('cols');
   const [lines, setLines] = useState(4);
   const [assoc, setAssoc] = useState<Assoc>('full');
@@ -94,6 +97,13 @@ export default function CacheSimulator() {
   };
 
   const status = (() => {
+    if (locale === 'en') {
+      if (!ev) return pattern === 'custom' ? 'Click matrix cells to access them in any order.' : '';
+      const base = `Access to cell (${Math.floor(ev.cell / N8)}, ${ev.cell % N8}), in line “${lineName8(ev.line)}”: `;
+      if (ev.kind === 'hit') return base + 'hit, the line was already in cache.';
+      const ex = ev.evicted !== null ? ` and evicts “${lineName8(ev.evicted)}”, the least recently used in its set` : '';
+      return base + `${kindLabel(ev.kind)}. The line is loaded${ex}.`;
+    }
     if (!ev) return pattern === 'custom' ? 'Pincha celdas de la matriz para acceder a ellas en el orden que quieras.' : '';
     const base = `Acceso a la celda (${Math.floor(ev.cell / N8)}, ${ev.cell % N8}), que está en la línea «${lineName8(ev.line)}»: `;
     if (ev.kind === 'hit') return base + 'acierto, la línea ya estaba en la caché.';
@@ -102,19 +112,19 @@ export default function CacheSimulator() {
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint={pattern === 'custom' ? 'Pincha celdas para accederlas; cada acceso se simula al momento.' : 'Reproduce el recorrido o avanza paso a paso. Cambia el tamaño y la asociatividad de la caché y compara las tasas de acierto.'}
+      hint={pattern === 'custom' ? tr("Pincha celdas para accederlas; cada acceso se simula al momento.", "Click cells to access them; each access is simulated immediately.") : tr("Reproduce el recorrido o avanza paso a paso. Cambia el tamaño y la asociatividad de la caché y compara las tasas de acierto.", "Play the traversal or advance step by step. Change cache size and associativity and compare hit rates.")}
       controls={
         <>
           <Segmented
-            label="Recorrido"
+            label={tr("Recorrido", "Traversal")}
             value={pattern}
             options={[
-              { value: 'rows', label: 'Filas' },
-              { value: 'cols', label: 'Columnas' },
-              { value: 'tiles', label: 'Bloques 4×4' },
-              { value: 'custom', label: 'Propio' },
+              { value: 'rows', label: tr("Filas", "Rows") },
+              { value: 'cols', label: tr("Columnas", "Columns") },
+              { value: 'tiles', label: tr("Bloques 4×4", "4×4 tiles") },
+              { value: 'custom', label: tr("Propio", "Custom") },
             ]}
             onChange={(v) => {
               setPattern(v);
@@ -123,45 +133,45 @@ export default function CacheSimulator() {
             }}
           />
           <Segmented
-            label="Capacidad de la caché"
+            label={tr("Capacidad de la caché", "Cache capacity")}
             value={String(lines)}
             options={[
-              { value: '2', label: '2 líneas' },
-              { value: '4', label: '4 líneas' },
-              { value: '8', label: '8 líneas' },
+              { value: '2', label: tr("2 líneas", "2 lines") },
+              { value: '4', label: tr("4 líneas", "4 lines") },
+              { value: '8', label: tr("8 líneas", "8 lines") },
             ]}
             onChange={(v) => setLines(Number(v))}
           />
           <Segmented
-            label="Asociatividad"
+            label={tr("Asociatividad", "Associativity")}
             value={assoc}
             options={[
-              { value: 'direct', label: 'Directa' },
-              { value: 'two', label: '2 vías' },
-              { value: 'full', label: 'Total' },
+              { value: 'direct', label: tr("Directa", "Direct-mapped") },
+              { value: 'two', label: tr("2 vías", "2-way") },
+              { value: 'full', label: tr("Total", "Fully associative") },
             ]}
             onChange={setAssoc}
           />
           {pattern === 'custom' && (
             <button type="button" onClick={() => setCustom([])} style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', background: 'transparent', border: '1px solid var(--line)', borderRadius: 6, padding: '0.3rem 0.6rem', cursor: 'pointer', alignSelf: 'flex-start' }}>
-              Vaciar la secuencia
+              {tr("Vaciar la secuencia", "Clear sequence")}
             </button>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Accesos" value={`${shown.length}`} />
-          <Readout label="Tasa de aciertos" value={shown.length ? pct(counts.hit / shown.length, 0) : 'sin accesos'} emphasis />
-          <Readout label="Fallos obligatorios" value={`${counts.compulsory}`} color={KIND_COLOR.compulsory} />
-          <Readout label="Fallos de capacidad" value={`${counts.capacity}`} color={KIND_COLOR.capacity} />
-          <Readout label="Fallos de conflicto" value={`${counts.conflict}`} color={KIND_COLOR.conflict} />
-          <Readout label="Tasa final: filas · columnas · bloques" value={`${pct(rates.rows, 0)} · ${pct(rates.cols, 0)} · ${pct(rates.tiles, 0)}`} />
+          <Readout label={tr("Accesos", "Accesses")} value={`${shown.length}`} />
+          <Readout label={tr("Tasa de aciertos", "Hit rate")} value={shown.length ? pct(counts.hit / shown.length, 0) : tr("sin accesos", "no accesses")} emphasis />
+          <Readout label={tr("Fallos obligatorios", "Compulsory misses")} value={`${counts.compulsory}`} color={KIND_COLOR.compulsory} />
+          <Readout label={tr("Fallos de capacidad", "Capacity misses")} value={`${counts.capacity}`} color={KIND_COLOR.capacity} />
+          <Readout label={tr("Fallos de conflicto", "Conflict misses")} value={`${counts.conflict}`} color={KIND_COLOR.conflict} />
+          <Readout label={tr("Tasa final: filas · columnas · bloques", "Final rate: rows · columns · tiles")} value={`${pct(rates.rows, 0)} · ${pct(rates.cols, 0)} · ${pct(rates.tiles, 0)}`} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label="Matriz 8 por 8 con el resultado de cada acceso y contenido de la caché por conjuntos y vías" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label={tr("Matriz 8 por 8 con el resultado de cada acceso y contenido de la caché por conjuntos y vías", "8 by 8 matrix with each access result and cache contents by set and way")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {/* índices */}
           {Array.from({ length: N8 }, (_, k) => (
             <g key={`ix${k}`} fontSize={10} fill="var(--viz-text)">
@@ -195,11 +205,11 @@ export default function CacheSimulator() {
           {/* caché */}
           <g transform={`translate(${r2(cx0)}, ${r2(cy0)})`}>
             <text x={0} y={16} fontSize={12} fontWeight={650} fill="var(--ink-2)">
-              {`Caché: ${nsets} conjunto${nsets > 1 ? 's' : ''} × ${ways} vía${ways > 1 ? 's' : ''}`}
+              {`${tr('Caché', 'Cache')}: ${nsets} ${tr('conjunto', 'set')}${nsets > 1 ? 's' : ''} × ${ways} ${tr('vía', 'way')}${ways > 1 ? 's' : ''}`}
             </text>
             {Array.from({ length: nsets }, (_, s) => (
               <g key={`s${s}`} transform={`translate(0, ${r2(28 + s * setH)})`}>
-                <text x={0} y={boxH / 2 + 4} fontSize={11} fill="var(--viz-text)">{`conj. ${s}`}</text>
+                <text x={0} y={boxH / 2 + 4} fontSize={11} fill="var(--viz-text)">{`${tr('conj.', 'set')} ${s}`}</text>
                 {Array.from({ length: ways }, (_, v) => {
                   const content = ev ? ev.sets[s] : [];
                   const line = content[v];
@@ -209,7 +219,7 @@ export default function CacheSimulator() {
                     <g key={`w${v}`} transform={`translate(${r2(52 + (v % perRow) * (boxW + 6))}, ${Math.floor(v / perRow) * (boxH + 5)})`}>
                       <rect width={boxW} height={boxH} rx={4} fill={line !== undefined ? 'var(--viz-1)' : 'transparent'} fillOpacity={line !== undefined ? 0.14 : 0} stroke={fresh ? KIND_COLOR[ev!.kind] : used ? KIND_COLOR.hit : 'var(--line)'} strokeWidth={fresh || used ? 2.5 : 1} />
                       <text x={r2(boxW / 2)} y={boxH / 2 + 4} textAnchor="middle" fontSize={boxW < 60 ? 10 : 11.5} fill="var(--ink)">
-                        {line !== undefined ? lineName8(line) : 'vacía'}
+                        {line !== undefined ? lineName8(line) : tr("vacía", "empty")}
                       </text>
                     </g>
                   );
@@ -217,25 +227,25 @@ export default function CacheSimulator() {
               </g>
             ))}
             <text x={0} y={r2(28 + nsets * setH + 12)} fontSize={10.5} fill="var(--viz-text)">
-              {ways > 1 ? 'Orden de uso: de la menos a la más reciente.' : 'Directa: cada línea tiene un único sitio.'}
+              {ways > 1 ? tr("Orden de uso: de la menos a la más reciente.", "Usage order: least to most recent.") : tr("Directa: cada línea tiene un único sitio.", "Direct-mapped: each line has one location.")}
             </text>
             {ev && ev.evicted !== null && (
               <text x={0} y={r2(28 + nsets * setH + 30)} fontSize={11} fill={KIND_COLOR[ev.kind]} fontWeight={650}>
-                {`expulsada: ${lineName8(ev.evicted)}`}
+                {`${tr('expulsada', 'evicted')}: ${lineName8(ev.evicted)}`}
               </text>
             )}
           </g>
         </svg>
       </div>
-      {pattern !== 'custom' && <Player stepper={stepper} label={(s) => `acceso ${Math.min(s + 1, events.length)} / ${events.length}`} />}
+      {pattern !== 'custom' && <Player stepper={stepper} label={(s) => `${tr('acceso', 'access')} ${Math.min(s + 1, events.length)} / ${events.length}`} />}
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: KIND_LABEL.hit, color: KIND_COLOR.hit, kind: 'dot' },
-            { label: KIND_LABEL.compulsory, color: KIND_COLOR.compulsory, kind: 'dot' },
-            { label: KIND_LABEL.capacity, color: KIND_COLOR.capacity, kind: 'dot' },
-            { label: KIND_LABEL.conflict, color: KIND_COLOR.conflict, kind: 'dot' },
-            { label: 'línea en la caché', color: 'var(--viz-1)', kind: 'area' },
+            { label: kindLabel('hit'), color: KIND_COLOR.hit, kind: 'dot' },
+            { label: kindLabel('compulsory'), color: KIND_COLOR.compulsory, kind: 'dot' },
+            { label: kindLabel('capacity'), color: KIND_COLOR.capacity, kind: 'dot' },
+            { label: kindLabel('conflict'), color: KIND_COLOR.conflict, kind: 'dot' },
+            { label: tr("línea en la caché", "line in cache"), color: 'var(--viz-1)', kind: 'area' },
           ]}
         />
       </div>

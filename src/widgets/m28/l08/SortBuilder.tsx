@@ -1,8 +1,10 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Slider, Toggle, Readout, rng, pct, num, type Vec2 } from '@/widgets/kit';
 
 /** Señal observada actual contiene deliberadamente innovación del mismo mes; solo el rezago es admisible. */
-export default function SortBuilder() {
+export default function SortBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [groups,setGroups]=useState(5),[weighted,setWeighted]=useState(true),[exclude,setExclude]=useState(true),[lagged,setLagged]=useState(true);
   const data=useMemo(()=>{
     const g=rng(28081), n=90, t=121, size=Array.from({length:n},()=>Math.exp(g.normal()));
@@ -32,10 +34,10 @@ export default function SortBuilder() {
     const bound=Math.max(.03,...curve.map(p=>Math.abs(p[1])))*1.1;
     return {mean,t:mean/(sd/Math.sqrt(spreads.length)),curve,bound,n:eligible.length};
   },[data,groups,weighted,exclude,lagged]);
-  return <Widget layout="bottom" hint="El dato contemporáneo contiene por construcción información futura: compara con el desfase válido. La curva suma spreads en unidades decimales, sin costes ni capital compuesto." onReset={()=>{setGroups(5);setWeighted(true);setExclude(true);setLagged(true);}}
-    controls={<><Slider label="Número de grupos" value={groups} min={3} max={10} step={1} onChange={setGroups}/><Toggle label="Ponderar por tamaño" checked={weighted} onChange={setWeighted}/><Toggle label="Excluir microcaps" checked={exclude} onChange={setExclude}/><Toggle label="Usar desfase válido" checked={lagged} onChange={setLagged}/></>}
-    readouts={<><Readout label="Activos elegibles" value={String(result.n)}/><Readout label="Spread medio mensual" value={pct(result.mean)}/><Readout label="t i.i.d. descriptivo" value={num(result.t,2)}/></>}>
-    <Plot x={[-12,122]} y={[-result.bound,result.bound]} equal={false} height={260} xLabel="Mes" yLabel="Suma de spreads" ariaLabel="Suma de retornos de la cartera larga menos corta">
+  return <Widget locale={locale} layout="bottom" hint={en ? "Compare the valid lag with the same-month signal, which leaks future information by design. The curve adds decimal spreads and omits costs and compounding." : "El dato contemporáneo contiene por construcción información futura: compara con el desfase válido. La curva suma spreads en unidades decimales, sin costes ni capital compuesto."} onReset={()=>{setGroups(5);setWeighted(true);setExclude(true);setLagged(true);}}
+    controls={<><Slider label={en ? "Number of groups" : "Número de grupos"} value={groups} min={3} max={10} step={1} onChange={setGroups}/><Toggle label={en ? "Weight by size" : "Ponderar por tamaño"} checked={weighted} onChange={setWeighted}/><Toggle label={en ? "Exclude microcaps" : "Excluir microcaps"} checked={exclude} onChange={setExclude}/><Toggle label={en ? "Use valid lag" : "Usar desfase válido"} checked={lagged} onChange={setLagged}/></>}
+    readouts={<><Readout label={en ? "Eligible assets" : "Activos elegibles"} value={String(result.n)}/><Readout label={en ? "Mean monthly spread" : "Spread medio mensual"} value={pct(result.mean)}/><Readout label={en ? "Descriptive i.i.d. t-statistic" : "t i.i.d. descriptivo"} value={num(result.t,2)}/></>}>
+    <Plot x={[-12,122]} y={[-result.bound,result.bound]} equal={false} height={260} xLabel={en ? "Month" : "Mes"} yLabel={en ? "Sum of spreads" : "Suma de spreads"} ariaLabel={en ? "Sum of long–short portfolio returns" : "Suma de retornos de la cartera larga menos corta"}>
       <Curve points={result.curve} color="var(--viz-1)" width={2}/>
     </Plot>
   </Widget>;

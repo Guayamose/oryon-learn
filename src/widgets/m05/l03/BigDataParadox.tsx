@@ -12,7 +12,8 @@ import { Frame, SvgText, useNarrow, useWidth, num, sig, intFmt, rng, panelTitle,
 
 const SEED_STEP = 4099;
 
-export default function BigDataParadox() {
+export default function BigDataParadox({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [lrho, setLrho] = useState(-2);
   const [lnBig, setLnBig] = useState(6);
@@ -95,35 +96,35 @@ export default function BigDataParadox() {
 
   const outside = z > 1.96;
   const calloutTxt = clipped
-    ? `Con $n = ${intFmt(nBig)}$ respuestas una correlación de defecto de ${sig(rhoSet, 2)} es imposible para una proporción: ni aunque todos los que responden tuvieran $y = 1$ pasaría de $\\rho_{\\max} = ${sig(rhoMax, 2)}$, que es la que se usa en las lecturas (error de ${num(err, 1)} puntos, el máximo posible). Sube $n$ o baja $\\rho$; la curva naranja se corta donde esa $\\rho$ deja de ser alcanzable.`
+    ? (en ? `With $n = ${intFmt(nBig)}$ responses, defect correlation ${sig(rhoSet, 2)} is impossible for a proportion: even if all respondents had $y = 1$, it could not exceed $\\rho_{\\max} = ${sig(rhoMax, 2)}$, used in the readouts (error ${num(err, 1)} points, the maximum). Increase $n$ or lower $\\rho$; the orange curve stops where that $\\rho$ is unattainable.` : `Con $n = ${intFmt(nBig)}$ respuestas una correlación de defecto de ${sig(rhoSet, 2)} es imposible para una proporción: ni aunque todos los que responden tuvieran $y = 1$ pasaría de $\\rho_{\\max} = ${sig(rhoMax, 2)}$, que es la que se usa en las lecturas (error de ${num(err, 1)} puntos, el máximo posible). Sube $n$ o baja $\\rho$; la curva naranja se corta donde esa $\\rho$ deja de ser alcanzable.`)
     : outside
-    ? `La muestra enorme no solo se equivoca más que la de ${intFmt(nSmall)} (${num(err, 2)} frente a un error típico de ${num(seSmall, 2)} puntos): su intervalo nominal del 95 % mide ±${sig(1.96 * seBig)} puntos y cubre la verdad el ${num(100 * cover, 1)} % de las veces. Con $\\rho\\sqrt{N} = ${num(z, 1)}$ errores típicos de sesgo, más datos no lo arreglan.`
-    : `Con $\\rho\\sqrt{N} = ${num(z, 2)} < 1.96$ el sesgo es todavía menor que el error de muestreo nominal: el intervalo de la muestra grande cubre. Sube $\\rho$ hasta ${sig(1.96 / Math.sqrt(N))} y deja de hacerlo.`;
+    ? (en ? `The huge sample errs more than the ${intFmt(nSmall)}-person sample (${num(err, 2)} versus standard error ${num(seSmall, 2)} points); its nominal 95 % interval is ±${sig(1.96 * seBig)} points and covers truth ${num(100 * cover, 1)} % of the time. With $\\rho\\sqrt{N} = ${num(z, 1)}$ standard errors of bias, more data do not fix it.` : `La muestra enorme no solo se equivoca más que la de ${intFmt(nSmall)} (${num(err, 2)} frente a un error típico de ${num(seSmall, 2)} puntos): su intervalo nominal del 95 % mide ±${sig(1.96 * seBig)} puntos y cubre la verdad el ${num(100 * cover, 1)} % de las veces. Con $\\rho\\sqrt{N} = ${num(z, 1)}$ errores típicos de sesgo, más datos no lo arreglan.`)
+    : (en ? `With $\\rho\\sqrt{N} = ${num(z, 2)} < 1.96$, bias is below nominal sampling error and the large-sample interval covers. Raise $\\rho$ to ${sig(1.96 / Math.sqrt(N))} and it stops covering.` : `Con $\\rho\\sqrt{N} = ${num(z, 2)} < 1.96$ el sesgo es todavía menor que el error de muestreo nominal: el intervalo de la muestra grande cubre. Sube $\\rho$ hasta ${sig(1.96 / Math.sqrt(N))} y deja de hacerlo.`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Con $\rho = 0.01$ el millón de respuestas pierde frente a 400 elegidas al azar. Baja $\rho$ hasta el punto de cruce $\rho^* \approx 0.003$. Después sube $n$ hasta $10^8$: el error cae, pero el cociente real/nominal $\rho\sqrt{N}$ no se mueve."
+      hint={en ? 'With $\\rho = 0.01$, a million responses lose to 400 random ones. Lower $\\rho$ to crossover $\\rho^* \\approx 0.003$. Then raise $n$ to $10^8$: error falls, but the actual-to-nominal ratio $\\rho\\sqrt{N}$ stays fixed.' : 'Con $\\rho = 0.01$ el millón de respuestas pierde frente a 400 elegidas al azar. Baja $\\rho$ hasta el punto de cruce $\\rho^* \\approx 0.003$. Después sube $n$ hasta $10^8$: el error cae, pero el cociente real/nominal $\\rho\\sqrt{N}$ no se mueve.'}
       controls={
         <>
-          <Slider label="Correlación de defecto $\rho$ (escala logarítmica)" value={lrho} min={-4} max={-1.3} step={0.02} onChange={setLrho} format={() => sig(rhoSet, 2)} color="var(--viz-8)" />
-          <Slider label="Tamaño de la muestra autoseleccionada $n$" value={lnBig} min={4} max={8} step={0.05} onChange={setLnBig} format={() => intFmt(nBig)} color="var(--viz-2)" />
-          <Slider label="Tamaño de la muestra aleatoria $n_s$" value={nSmall} min={100} max={5000} step={50} onChange={setNSmall} format={(v) => intFmt(v)} color="var(--viz-1)" />
-          <Slider label="Tamaño de la población $N$" value={lN} min={6} max={9.6} step={0.05} onChange={setLN} format={() => intFmt(N)} />
-          <Slider label="Proporción verdadera $p$" value={p} min={0.1} max={0.9} step={0.05} onChange={setP} format={(v) => num(v, 2)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras 40 muestras aleatorias</Button>
+          <Slider label={en ? 'Data defect correlation $\\rho$ (log scale)' : 'Correlación de defecto $\\rho$ (escala logarítmica)'} value={lrho} min={-4} max={-1.3} step={0.02} onChange={setLrho} format={() => sig(rhoSet, 2)} color="var(--viz-8)" />
+          <Slider label={en ? 'Self-selected sample size $n$' : 'Tamaño de la muestra autoseleccionada $n$'} value={lnBig} min={4} max={8} step={0.05} onChange={setLnBig} format={() => intFmt(nBig)} color="var(--viz-2)" />
+          <Slider label={en ? 'Random sample size $n_s$' : 'Tamaño de la muestra aleatoria $n_s$'} value={nSmall} min={100} max={5000} step={50} onChange={setNSmall} format={(v) => intFmt(v)} color="var(--viz-1)" />
+          <Slider label={en ? 'Population size $N$' : 'Tamaño de la población $N$'} value={lN} min={6} max={9.6} step={0.05} onChange={setLN} format={() => intFmt(N)} />
+          <Slider label={en ? 'True proportion $p$' : 'Proporción verdadera $p$'} value={p} min={0.1} max={0.9} step={0.05} onChange={setP} format={(v) => num(v, 2)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another 40 random samples' : 'Otras 40 muestras aleatorias'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error de la muestra aleatoria (típico, en puntos)" value={num(seSmall, 2)} color="var(--viz-1)" />
-          <Readout label="Error de la autoseleccionada (real, en puntos)" value={num(err, 2)} color="var(--viz-2)" emphasis />
-          <Readout label="Su error típico nominal (puntos)" value={sig(seBig)} />
-          <Readout label="Sesgo en errores típicos, $\rho\sqrt{N}$, y cobertura real del IC nominal 95 %" value={`${num(z, 1)} y ${num(100 * cover, 1)} %`} emphasis />
-          <Readout label="Equivale a una muestra aleatoria de" value={`${intFmt(Math.round(nEff))} personas`} color="var(--viz-8)" />
-          <Readout label="Cruce: $\rho^*$ a partir del cual pierde" value={sig(rhoStar, 2)} />
-          <Readout label="Si $y$ es Bernoulli($p$): respuesta relativa de $y=1$ frente a $y=0$" value={Number.isFinite(ratio) ? `${num(100 * (ratio - 1), 1)} % más` : 'solo responden los de y = 1'} />
+          <Readout label={en ? 'Random-sample standard error (points)' : 'Error de la muestra aleatoria (típico, en puntos)'} value={num(seSmall, 2)} color="var(--viz-1)" />
+          <Readout label={en ? 'Self-selected sample actual error (points)' : 'Error de la autoseleccionada (real, en puntos)'} value={num(err, 2)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? 'Its nominal standard error (points)' : 'Su error típico nominal (puntos)'} value={sig(seBig)} />
+          <Readout label={en ? 'Bias in standard errors, $\\rho\\sqrt{N}$, and actual coverage of nominal 95 % CI' : 'Sesgo en errores típicos, $\\rho\\sqrt{N}$, y cobertura real del IC nominal 95 %'} value={`${num(z, 1)} ${en ? 'and' : 'y'} ${num(100 * cover, 1)} %`} emphasis />
+          <Readout label={en ? 'Equivalent random sample of' : 'Equivale a una muestra aleatoria de'} value={`${intFmt(Math.round(nEff))} ${en ? 'people' : 'personas'}`} color="var(--viz-8)" />
+          <Readout label={en ? 'Crossover: $\\rho^*$ above which it loses' : 'Cruce: $\\rho^*$ a partir del cual pierde'} value={sig(rhoStar, 2)} />
+          <Readout label={en ? 'If $y$ is Bernoulli($p$): response rate of $y=1$ versus $y=0$' : 'Si $y$ es Bernoulli($p$): respuesta relativa de $y=1$ frente a $y=0$'} value={Number.isFinite(ratio) ? `${num(100 * (ratio - 1), 1)} % ${en ? 'more' : 'más'}` : en ? 'only y = 1 responds' : 'solo responden los de y = 1'} />
           <Callout tone={outside ? 'warn' : 'good'}>
             <RichText text={calloutTxt} />
           </Callout>
@@ -133,10 +134,10 @@ export default function BigDataParadox() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Estimaciones del porcentaje (verdad: ${num(truth, 0)} %)`} />
+            <RichText text={en ? `Percentage estimates (truth: ${num(truth, 0)} %)` : `Estimaciones del porcentaje (verdad: ${num(truth, 0)} %)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={(v) => v} xTicks={linearTicks(lo, hi, narrow ? 4 : 6)} yTicks={[]} xLabel="estimación (%)" ariaLabel="Estimaciones de la muestra aleatoria y de la autoseleccionada frente a la verdad">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={(v) => v} xTicks={linearTicks(lo, hi, narrow ? 4 : 6)} yTicks={[]} xLabel={en ? 'estimate (%)' : 'estimación (%)'} ariaLabel={en ? 'Random and self-selected sample estimates versus truth' : 'Estimaciones de la muestra aleatoria y de la autoseleccionada frente a la verdad'}>
               <line x1={sxA(truth)} x2={sxA(truth)} y1={mA.t} y2={hA - mA.b} stroke="var(--ink)" strokeWidth={1.6} />
               <rect x={sxA(truth - 1.96 * seSmall)} y={mA.t} width={Math.max(1, sxA(truth + 1.96 * seSmall) - sxA(truth - 1.96 * seSmall))} height={hA - mA.t - mA.b} fill="var(--viz-1)" opacity={0.08} />
               {draws.map((d, i) => {
@@ -146,7 +147,7 @@ export default function BigDataParadox() {
               <line x1={sxA(truth + dShow * seSmall - 1.96 * seSmall)} x2={sxA(truth + dShow * seSmall + 1.96 * seSmall)} y1={rowSmall + 28} y2={rowSmall + 28} stroke="var(--viz-1)" strokeWidth={2.4} />
               <circle cx={sxA(truth + dShow * seSmall)} cy={rowSmall + 28} r={4.2} fill="var(--viz-1)" />
               <SvgText x={mA.l + 2} y={mA.t + 9} size={10.5} color="var(--viz-1)">
-                {`${intFmt(nSmall)} al azar: 40 repeticiones y un IC del 95 %`}
+                {en ? `${intFmt(nSmall)} random: 40 repetitions and a 95 % CI` : `${intFmt(nSmall)} al azar: 40 repeticiones y un IC del 95 %`}
               </SvgText>
               {/* autoseleccionada */}
               <line x1={sxA(truth + err - 1.96 * seBig)} x2={sxA(truth + err + 1.96 * seBig)} y1={rowBig} y2={rowBig} stroke="var(--viz-2)" strokeWidth={5} strokeLinecap="round" />
@@ -154,29 +155,29 @@ export default function BigDataParadox() {
               <line x1={sxA(truth)} x2={sxA(truth + err)} y1={rowBig + 16} y2={rowBig + 16} stroke="var(--viz-8)" strokeWidth={1.6} />
               <SvgText x={mA.l + 2} y={rowBig - 14} size={10.5} color="var(--viz-2)">
                 {narrow
-                  ? `${intFmt(nBig)} autoseleccionados: IC 95 % ±${sig(1.96 * seBig, 2)}`
-                  : `${intFmt(nBig)} autoseleccionados: su IC nominal del 95 % (±${sig(1.96 * seBig, 2)} puntos)`}
+                  ? (en ? `${intFmt(nBig)} self-selected: 95 % CI ±${sig(1.96 * seBig, 2)}` : `${intFmt(nBig)} autoseleccionados: IC 95 % ±${sig(1.96 * seBig, 2)}`)
+                  : (en ? `${intFmt(nBig)} self-selected: nominal 95 % CI (±${sig(1.96 * seBig, 2)} points)` : `${intFmt(nBig)} autoseleccionados: su IC nominal del 95 % (±${sig(1.96 * seBig, 2)} puntos)`)}
               </SvgText>
               <SvgText x={Math.min(sxA(truth + err) + 4, wA - mA.r - 4)} y={rowBig + 29} size={10.5} color="var(--viz-8)" anchor={sxA(truth + err) > wA - 80 ? 'end' : 'start'}>
-                {`error ${num(err, 2)} puntos`}
+                {`error ${num(err, 2)} ${en ? 'points' : 'puntos'}`}
               </SvgText>
             </Frame>
           </div>
           <Legend
             items={[
-              { label: 'verdad', color: 'var(--ink)', kind: 'line' },
-              { label: 'muestra aleatoria', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'autoseleccionada', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'su sesgo', color: 'var(--viz-8)', kind: 'line' },
+              { label: en ? 'truth' : 'verdad', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'random sample' : 'muestra aleatoria', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'self-selected' : 'autoseleccionada', color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? 'its bias' : 'su sesgo', color: 'var(--viz-8)', kind: 'line' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error en puntos porcentuales frente al tamaño (escala log-log)" />
+            <RichText text={en ? 'Error in percentage points versus size (log-log scale)' : 'Error en puntos porcentuales frente al tamaño (escala log-log)'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(2, Math.log10(0.95 * N), false)} yTicks={logTicks(ylo, yhi, false)} xLabel="tamaño de la muestra n" ariaLabel="Error típico de una muestra aleatoria y error de una autoseleccionada frente al tamaño">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(2, Math.log10(0.95 * N), false)} yTicks={logTicks(ylo, yhi, false)} xLabel={en ? 'sample size n' : 'tamaño de la muestra n'} ariaLabel={en ? 'Random-sample standard error and self-selected error versus size' : 'Error típico de una muestra aleatoria y error de una autoseleccionada frente al tamaño'}>
               <path d={linePath(nGrid, seCurve, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
               <path d={linePath(nGrid, errCurve, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
               <line x1={sxB(lnS)} x2={sxB(lnB)} y1={syB(Math.log10(seSmall))} y2={syB(Math.log10(seSmall))} stroke="var(--viz-1)" strokeWidth={1.2} strokeDasharray="4 3" />
@@ -184,17 +185,17 @@ export default function BigDataParadox() {
               <circle cx={sxB(lnS)} cy={syB(Math.log10(seSmall))} r={5.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
               <circle cx={sxB(lnB)} cy={syB(Math.log10(Math.max(err, 1e-12)))} r={5.5} fill="var(--viz-2)" stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={sxB(nGrid[44])} y={syB(seCurve[44]) + 18} size={10.5} color="var(--viz-1)">
-                MAS: error típico
+                {en ? 'SRS: standard error' : 'MAS: error típico'}
               </SvgText>
               {Number.isFinite(errCurve[labelIdx]) && (
                 <SvgText x={sxB(nGrid[labelIdx])} y={syB(errCurve[labelIdx]) - 9} size={10.5} color="var(--viz-2)" anchor={labelIdx > 60 ? 'end' : 'start'}>
-                  {narrow ? 'error real' : 'autoseleccionada: error real'}
+                  {narrow ? (en ? 'actual error' : 'error real') : (en ? 'self-selected: actual error' : 'autoseleccionada: error real')}
                 </SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.4rem', fontSize: '0.82rem', color: 'var(--ink-2)', lineHeight: 1.5 }}>
-            <RichText text="La curva azul es el error típico de un MAS y también el error nominal de la muestra grande. Las dos curvas son paralelas: el error real es siempre $\rho\sqrt{N}$ veces el nominal. Un punto naranja por encima del azul dice que $n$ datos sesgados valen menos que $n_s$ datos aleatorios." />
+            <RichText text={en ? 'The blue curve is SRS standard error and the large sample’s nominal error. The curves are parallel: actual error is always $\\rho\\sqrt{N}$ times nominal. An orange point above blue means $n$ biased observations are worth less than $n_s$ random observations.' : 'La curva azul es el error típico de un MAS y también el error nominal de la muestra grande. Las dos curvas son paralelas: el error real es siempre $\\rho\\sqrt{N}$ veces el nominal. Un punto naranja por encima del azul dice que $n$ datos sesgados valen menos que $n_s$ datos aleatorios.'} />
           </div>
         </div>
       </div>

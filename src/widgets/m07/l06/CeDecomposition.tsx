@@ -27,7 +27,8 @@ const ZMAX = 8;
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 const title = { font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.1rem 0 0.1rem 0.25rem' } as const;
 
-export default function CeDecomposition() {
+export default function CeDecomposition({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [target, setTarget] = useState<TargetKey>('source');
   const [eps, setEps] = useState(0);
   const [z, setZ] = useState<number[]>([0, 0, 0, 0]);
@@ -150,34 +151,34 @@ export default function CeDecomposition() {
 
   const status = (() => {
     if (q.some((v, i) => p[i] > 0.01 && v < 0.005))
-      return { tone: 'warn' as const, text: `$q$ casi prohíbe una clase que $p$ produce con probabilidad apreciable: el sumando $-p_k \\log q_k$ de esa clase se dispara y arrastra el exceso a ${num(excess, 2)} ${unitName(unit)}.` };
-    if (excess < 0.005 && floor > 0.01) return { tone: 'good' as const, text: `$q \\approx p$: el exceso es casi 0 y lo que queda de pérdida, ${num(total, 3)} ${unitName(unit)}, es el suelo $\\Ent(p)$. Ningún modelo puede bajarlo.` };
-    if (excess < 0.005) return { tone: 'good' as const, text: 'La pérdida es casi 0, pero solo porque los logits son enormes: con etiqueta dura el suelo es 0 y la pérdida solo se anula en el infinito. Fíjate en el margen.' };
-    if (isHard) return { tone: 'info' as const, text: 'Con etiqueta dura el suelo es 0: toda la pérdida es exceso. Sube el logit 1 y baja los demás, o pulsa «Entrenar»: la pérdida baja siempre, pero el margen crece sin parar.' };
-    return { tone: 'info' as const, text: `Barra gris: la entropía del objetivo, $\\Ent(p) = ${num(floor, 3)}$ ${unitName(unit)}, que ningún $q$ puede quitar. Barra roja: el exceso $\\KL(p\\,\\|\\,q)$ por culpa del modelo.` };
+      return { tone: 'warn' as const, text: en ? `$q$ nearly forbids a class that $p$ produces with appreciable probability: its $-p_k \\log q_k$ term rises sharply, taking excess to ${num(excess, 2)} ${unitName(unit)}.` : `$q$ casi prohíbe una clase que $p$ produce con probabilidad apreciable: el sumando $-p_k \\log q_k$ de esa clase se dispara y arrastra el exceso a ${num(excess, 2)} ${unitName(unit)}.` };
+    if (excess < 0.005 && floor > 0.01) return { tone: 'good' as const, text: en ? `$q \\approx p$: excess is nearly 0 and remaining loss, ${num(total, 3)} ${unitName(unit)}, is the floor $\\Ent(p)$. No model can lower it.` : `$q \\approx p$: el exceso es casi 0 y lo que queda de pérdida, ${num(total, 3)} ${unitName(unit)}, es el suelo $\\Ent(p)$. Ningún modelo puede bajarlo.` };
+    if (excess < 0.005) return { tone: 'good' as const, text: en ? 'Loss is nearly 0 only because logits are huge: with a hard label the floor is 0 and loss vanishes only at infinity. Notice the margin.' : 'La pérdida es casi 0, pero solo porque los logits son enormes: con etiqueta dura el suelo es 0 y la pérdida solo se anula en el infinito. Fíjate en el margen.' };
+    if (isHard) return { tone: 'info' as const, text: en ? 'With a hard label the floor is 0: all loss is excess. Raise logit 1 and lower the others, or press Train: loss keeps falling but the margin grows without bound.' : 'Con etiqueta dura el suelo es 0: toda la pérdida es exceso. Sube el logit 1 y baja los demás, o pulsa «Entrenar»: la pérdida baja siempre, pero el margen crece sin parar.' };
+    return { tone: 'info' as const, text: en ? `Gray bar: target entropy, $\\Ent(p) = ${num(floor, 3)}$ ${unitName(unit)}, which no $q$ can remove. Red bar: model excess $\\KL(p\\,\\|\\,q)$.` : `Barra gris: la entropía del objetivo, $\\Ent(p) = ${num(floor, 3)}$ ${unitName(unit)}, que ningún $q$ puede quitar. Barra roja: el exceso $\\KL(p\\,\\|\\,q)$ por culpa del modelo.` };
   })();
 
   const classLabel = (i: number) => String(i + 1);
   const floorW = X(floor) - barL;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra la punta de las barras de logits (o usa las flechas del teclado) y mira cómo se reparte la pérdida. Pulsa «Entrenar» para ver el descenso por gradiente."
+      hint={en ? 'Drag logit bar tips (or use the arrow keys) and see how loss decomposes. Press Train to watch gradient descent.' : 'Arrastra la punta de las barras de logits (o usa las flechas del teclado) y mira cómo se reparte la pérdida. Pulsa «Entrenar» para ver el descenso por gradiente.'}
       controls={
         <>
           <Select
-            label="Objetivo $p$"
+            label={en ? 'Target $p$' : 'Objetivo $p$'}
             value={target}
-            options={(Object.keys(TARGETS) as TargetKey[]).map((k) => ({ value: k, label: TARGETS[k].label }))}
+            options={(Object.keys(TARGETS) as TargetKey[]).map((k) => ({ value: k, label: en ? ({ source: '1.75-bit source', hard: 'Hard label (class 1)', ambiguous: 'Two equally likely classes', soft: 'Noisy label (0.7, 0.2, 0.1, 0)' } as const)[k] : TARGETS[k].label }))}
             onChange={(k) => {
               setTarget(k);
               setSteps(0);
             }}
           />
-          <Slider label="Suavizado $\varepsilon$" value={eps} min={0} max={0.3} step={0.01} onChange={(v) => setEps(v)} />
+          <Slider label={en ? 'Smoothing $\\varepsilon$' : 'Suavizado $\\varepsilon$'} value={eps} min={0} max={0.3} step={0.01} onChange={(v) => setEps(v)} />
           <Segmented
-            label="Unidad"
+            label={en ? 'Unit' : 'Unidad'}
             value={unit}
             onChange={setUnit}
             options={[
@@ -187,10 +188,10 @@ export default function CeDecomposition() {
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={toggleTrain}>
-              {playing ? 'Pausa' : 'Entrenar'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Train' : 'Entrenar')}
             </Button>
-            <Button onClick={toOptimum} title="Pone z = log p + c, con el mayor logit en 3; las clases con p = 0, tan abajo como permite la escala">
-              Ir al óptimo
+            <Button onClick={toOptimum} title={en ? 'Sets z = log p + c with the largest logit at 3; classes with p = 0 go as low as the scale permits' : 'Pone z = log p + c, con el mayor logit en 3; las clases con p = 0, tan abajo como permite la escala'}>
+              {en ? 'Go to optimum' : 'Ir al óptimo'}
             </Button>
             <Button
               onClick={() => {
@@ -199,18 +200,18 @@ export default function CeDecomposition() {
                 setPlaying(false);
               }}
             >
-              Logits a 0
+              {en ? 'Set logits to 0' : 'Logits a 0'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pérdida $H(p, q)$" value={`${num(total, 3)} ${unitName(unit)}`} emphasis />
-          <Readout label="Suelo $\Ent(p)$" value={`${num(floor, 3)} ${unitName(unit)}`} color={C_FLOOR} />
-          <Readout label="Exceso $\KL(p\,\|\,q)$" value={`${num(excess, 3)} ${unitName(unit)}`} color={C_EXCESS} />
-          <Readout label="Margen $z_1 - \max_{k \ne 1} z_k$" value={signed(margin, 1)} />
-          <Readout label="Pasos de descenso" value={String(steps)} />
+          <Readout label={en ? 'Loss $H(p, q)$' : 'Pérdida $H(p, q)$'} value={`${num(total, 3)} ${unitName(unit)}`} emphasis />
+          <Readout label={en ? 'Floor $\\Ent(p)$' : 'Suelo $\\Ent(p)$'} value={`${num(floor, 3)} ${unitName(unit)}`} color={C_FLOOR} />
+          <Readout label={en ? 'Excess $\\KL(p\\,\\|\\,q)$' : 'Exceso $\\KL(p\\,\\|\\,q)$'} value={`${num(excess, 3)} ${unitName(unit)}`} color={C_EXCESS} />
+          <Readout label={en ? 'Margin $z_1 - \\max_{k \\ne 1} z_k$' : 'Margen $z_1 - \\max_{k \\ne 1} z_k$'} value={signed(margin, 1)} />
+          <Readout label={en ? 'Descent steps' : 'Pasos de descenso'} value={String(steps)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -219,9 +220,9 @@ export default function CeDecomposition() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={title}>
-          <RichText text="Logits $z_k$ (arrastra la punta)" />
+          <RichText text={en ? 'Logits $z_k$ (drag the tip)' : 'Logits $z_k$ (arrastra la punta)'} />
         </div>
-        <svg ref={svgA} width={w} height={HA} role="group" aria-label="Logits del clasificador" style={{ display: 'block', touchAction: 'none', maxWidth: '100%' }}>
+        <svg ref={svgA} width={w} height={HA} role="group" aria-label={en ? 'Classifier logits' : 'Logits del clasificador'} style={{ display: 'block', touchAction: 'none', maxWidth: '100%' }}>
           {[-8, -4, 0, 4, 8].map((t) => (
             <g key={t}>
               <line x1={padL} x2={w - padR} y1={px(yA(t))} y2={px(yA(t))} stroke={t === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} strokeWidth={t === 0 ? 1.5 : 1} />
@@ -239,7 +240,7 @@ export default function CeDecomposition() {
                 key={i}
                 tabIndex={0}
                 role="slider"
-                aria-label={`Logit de la clase ${i + 1}`}
+                aria-label={en ? `Logit of class ${i + 1}` : `Logit de la clase ${i + 1}`}
                 aria-valuemin={-ZMAX}
                 aria-valuemax={ZMAX}
                 aria-valuenow={Math.round(v * 10) / 10}
@@ -259,15 +260,15 @@ export default function CeDecomposition() {
           })}
           {z.map((_, i) => (
             <text key={i} x={px(colX(i))} y={HA - 6} textAnchor="middle" style={{ ...txt, fontWeight: i === active ? 700 : 400, fill: i === active ? 'var(--ink)' : 'var(--ink-3)' }}>
-              clase {classLabel(i)}
+              {en ? 'class' : 'clase'} {classLabel(i)}
             </text>
           ))}
         </svg>
 
         <div style={title}>
-          <RichText text="Objetivo $p$ y predicción $q = \softmax(z)$" />
+          <RichText text={en ? 'Target $p$ and prediction $q = \\softmax(z)$' : 'Objetivo $p$ y predicción $q = \\softmax(z)$'} />
         </div>
-        <svg width={w} height={HB} role="img" aria-label="Probabilidades del objetivo y de la predicción" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HB} role="img" aria-label={en ? 'Target and prediction probabilities' : 'Probabilidades del objetivo y de la predicción'} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 0.25, 0.5, 0.75, 1].map((t) => (
             <g key={t}>
               <line x1={padL} x2={w - padR} y1={px(yB(t))} y2={px(yB(t))} stroke={t === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} strokeWidth={t === 0 ? 1.5 : 1} />
@@ -316,9 +317,9 @@ export default function CeDecomposition() {
         </svg>
 
         <div style={title}>
-          <RichText text={`Pérdida $H(p, q) = \\Ent(p) + \\KL(p\\,\\|\\,q)$, en ${unitName(unit)}`} />
+          <RichText text={`${en ? 'Loss' : 'Pérdida'} $H(p, q) = \\Ent(p) + \\KL(p\\,\\|\\,q)$, ${en ? 'in' : 'en'} ${unitName(unit)}`} />
         </div>
-        <svg width={w} height={HC} role="img" aria-label="Descomposición de la entropía cruzada en suelo y exceso" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HC} role="img" aria-label={en ? 'Cross-entropy decomposition into floor and excess' : 'Descomposición de la entropía cruzada en suelo y exceso'} style={{ display: 'block', maxWidth: '100%' }}>
           {ticksBetween(0, xmax, stepX).map((t) => (
             <g key={t}>
               <line x1={px(X(t))} x2={px(X(t))} y1={14} y2={50} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -351,11 +352,11 @@ export default function CeDecomposition() {
         <div style={{ display: 'flex', gap: '1.1rem', flexWrap: 'wrap', margin: '0.1rem 0 0 0.25rem', font: '400 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
           <span>
             <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_FLOOR, marginRight: 6 }} aria-hidden="true" />
-            suelo irreducible
+            {en ? 'irreducible floor' : 'suelo irreducible'}
           </span>
           <span>
             <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_EXCESS, marginRight: 6 }} aria-hidden="true" />
-            exceso por modelar mal
+            {en ? 'excess due to model mismatch' : 'exceso por modelar mal'}
           </span>
         </div>
       </div>

@@ -35,7 +35,38 @@ type Mode = 'manual' | 'asc' | 'rand';
 const BLACK_FILL = '#2b2b29';
 const RED_FILL = 'var(--viz-8)';
 
-export default function RedBlack234() {
+// The algorithm emits Spanish frame descriptions; translate only presentation, keeping frames unchanged.
+function englishFrameMessage(text: string): string {
+  const rules: [RegExp, string][] = [
+    [/^La clave (.+) ya está en el árbol: un conjunto no admite duplicados\.$/, 'Key $1 is already in the tree: a set does not allow duplicates.'],
+    [/^Nada cambia\.$/, 'Nothing changes.'],
+    [/^Primera clave: (.+) es la raíz y se pinta de negro\.$/, 'First key: $1 is the root and is colored black.'],
+    [/^Vista 2-3-4: un nodo con una sola clave, (.+)\.$/, '2-3-4 view: a node with one key, $1.'],
+    [/^El árbol cumple las tres reglas\.$/, 'The tree satisfies all three rules.'],
+    [/^Un 2-3-4 de un nodo\.$/, 'A one-node 2-3-4 tree.'],
+    [/^Se inserta (.+) como hoja roja\. Su padre (.+) es negro: no se rompe ninguna regla\.$/, '$1 is inserted as a red leaf. Its parent $2 is black: no rule is broken.'],
+    [/^Vista 2-3-4: (.+) entra en el nodo (.+), que pasa a tener (.+) claves \(como mucho 3\): cabe y no hay nada más que hacer\.$/, '2-3-4 view: $1 enters node $2, which now has $3 keys (at most 3): it fits and no further action is needed.'],
+    [/^Todos los nodos 2-3-4 tienen entre 1 y 3 claves\.$/, 'All 2-3-4 nodes have between 1 and 3 keys.'],
+    [/^Se inserta (.+) como hoja roja, pero su padre (.+) también es rojo: dos rojos seguidos \(regla 2 rota\)\.$/, '$1 is inserted as a red leaf, but its parent $2 is also red: two consecutive red nodes (rule 2 is broken).'],
+    [/^Vista 2-3-4: el nodo (.+) tendría 4 claves: desborda\.$/, '2-3-4 view: node $1 would have 4 keys: it overflows.'],
+    [/^Vista 2-3-4: el nodo (.+) tiene 3 claves, caben, pero su forma binaria es incorrecta: hay que reorganizarla\.$/, '2-3-4 view: node $1 has 3 keys that fit, but its binary shape is wrong and must be reorganized.'],
+    [/^El tío (.+) es rojo: padre (.+) y tío pasan a negro, y el abuelo (.+) a rojo\. Es un recoloreo: si el padre del abuelo también es rojo, la violación ha subido dos niveles y se repite\.$/, 'Uncle $1 is red: parent $2 and uncle turn black, and grandparent $3 turns red. This is a recoloring: if the grandparent’s parent is also red, the violation has moved up two levels and the process repeats.'],
+    [/^División: el nodo (.+) desbordado se parte en dos y la clave (.+) sube al nodo de arriba\.$/, 'Split: overflowing node $1 splits in two and key $2 moves to the node above.'],
+    [/^(.+) es hijo interior de (.+): rotación a la izquierda sobre (.+) para ponerlo en línea con su abuelo\.$/, '$1 is an inner child of $2: rotate left at $3 to align it with its grandparent.'],
+    [/^(.+) es hijo interior de (.+): rotación a la derecha sobre (.+) para ponerlo en línea con su abuelo\.$/, '$1 is an inner child of $2: rotate right at $3 to align it with its grandparent.'],
+    [/^Reorganización: las mismas tres claves cambian de forma binaria\. El árbol 2-3-4 no se mueve\.$/, 'Reorganization: the same three keys change binary shape. The 2-3-4 tree does not move.'],
+    [/^Rotación sobre el abuelo (.+) y cambio de colores: (.+) queda negro, con (.+) y (.+) como hijos rojos\. Se acabó\.$/, 'Rotate at grandparent $1 and change colors: $2 becomes black, with $3 and $4 as red children. Done.'],
+    [/^Reorganización: las tres claves forman un nodo (.+) bien formado \(el negro en el centro\)\. El árbol 2-3-4 es el mismo\.$/, 'Reorganization: the three keys form a well-formed node $1 (black in the center). The 2-3-4 tree is unchanged.'],
+    [/^La raíz (.+) quedó roja: se pinta de negro\.$/, 'Root $1 became red: color it black.'],
+    [/^La raíz se había dividido: el árbol 2-3-4 gana un nivel y todas las hojas siguen a la misma profundidad\.$/, 'The root had split: the 2-3-4 tree gains a level and all leaves remain at the same depth.'],
+    [/^Todos los nodos 2-3-4 tienen entre 1 y 3 claves y todas las hojas están a la misma profundidad\.$/, 'All 2-3-4 nodes have between 1 and 3 keys and all leaves are at the same depth.'],
+  ];
+  const rule = rules.find(([pattern]) => pattern.test(text));
+  return rule ? text.replace(rule[0], rule[1]) : text;
+}
+
+export default function RedBlack234({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [base, setBase] = useState<RBTree>(buildStart);
   const [frames, setFrames] = useState<RBFrame[]>([]);
   const [mode, setMode] = useState<Mode>('manual');
@@ -178,54 +209,55 @@ export default function RedBlack234() {
   const bound = n > 0 ? 2 * Math.log2(n + 1) : 0;
   const statusOk = stats.valid;
   const showMsg = frame
-    ? { rb: frame.msg, t234: frame.msg234 }
+    ? { rb: en ? englishFrameMessage(frame.msg) : frame.msg, t234: en ? englishFrameMessage(frame.msg234) : frame.msg234 }
     : {
-        rb: `Árbol rojinegro con ${n} claves. Inserta una clave y mira cómo se descompone: cada paso se lee a la vez como una regla rojinegra y como una operación sobre un nodo 2-3-4. La clave 1 del control provoca un recoloreo.`,
-        t234: 'El 2-3-4 de abajo tiene todas las hojas a la misma profundidad: eso es lo que garantiza la altura logarítmica.',
+        rb: en ? `Red-black tree with ${n} keys. Insert a key and watch the steps: each can be read as both a red-black rule and an operation on a 2-3-4 node. Key 1 triggers recoloring.` : `Árbol rojinegro con ${n} claves. Inserta una clave y mira cómo se descompone: cada paso se lee a la vez como una regla rojinegra y como una operación sobre un nodo 2-3-4. La clave 1 del control provoca un recoloreo.`,
+        t234: en ? 'The 2-3-4 tree below has all leaves at the same depth, guaranteeing logarithmic height.' : 'El 2-3-4 de abajo tiene todas las hojas a la misma profundidad: eso es lo que garantiza la altura logarítmica.',
       };
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Inserta claves y avanza paso a paso. Fíjate en qué pasa en el 2-3-4 cada vez que el tío es rojo (el nodo desborda y se divide) y cada vez que el tío es negro (las mismas claves cambian de forma)."
+      hint={en ? "Insert keys and advance step by step. Notice what happens in the 2-3-4 tree when the uncle is red (the node overflows and splits) and when the uncle is black (the same keys change shape)." : "Inserta claves y avanza paso a paso. Fíjate en qué pasa en el 2-3-4 cada vez que el tío es rojo (el nodo desborda y se divide) y cada vez que el tío es negro (las mismas claves cambian de forma)."}
       controls={
         <>
           <Segmented<Mode>
-            label="Claves a insertar"
+            label={en ? "Keys to insert" : "Claves a insertar"}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'manual', label: 'Manual' },
-              { value: 'asc', label: 'Ascendentes' },
-              { value: 'rand', label: 'Aleatorias' },
+              { value: 'asc', label: en ? 'Ascending' : 'Ascendentes' },
+              { value: 'rand', label: en ? 'Random' : 'Aleatorias' },
             ]}
           />
-          {mode === 'manual' && <Slider label="Clave" value={key} min={1} max={99} step={1} onChange={setKey} format={(v) => String(v)} color="var(--viz-1)" />}
+          {mode === 'manual' && <Slider label={en ? "Key" : "Clave"} value={key} min={1} max={99} step={1} onChange={setKey} format={(v) => String(v)} color="var(--viz-1)" />}
           <Button variant="primary" onClick={() => insert(upcoming)} disabled={!canInsert}>
-            {`Insertar ${upcoming}`}
+            {en ? `Insert ${upcoming}` : `Insertar ${upcoming}`}
           </Button>
-          <Button onClick={clear} title="Empezar con el árbol vacío">
-            Vaciar el árbol
+          <Button onClick={clear} title={en ? "Start with an empty tree" : "Empezar con el árbol vacío"}>
+            {en ? 'Clear tree' : 'Vaciar el árbol'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Claves $n$" value={String(n)} />
-          <Readout label="Altura rojinegra (aristas)" value={String(Math.max(stats.height, 0))} color="var(--viz-1)" emphasis />
-          <Readout label="Cota $2\log_2(n+1) - 1$" value={n > 0 ? (bound - 1).toFixed(1) : '0'} />
-          <Readout label="Niveles del 2-3-4" value={String(levels234)} color="var(--viz-3)" emphasis />
-          <Readout label="Altura negra" value={String(stats.blackHeight)} />
-          <Readout label="Divisiones (recoloreos)" value={String(tot.split + (frame ? frame.split : 0))} color="var(--viz-5)" />
-          <Readout label="Rotaciones" value={String(tot.rot + (frame ? frame.rot : 0))} color="var(--viz-2)" />
-          <Readout label="Reglas rojinegras" value={statusOk ? 'cumplidas' : 'en reparación'} color={statusOk ? undefined : 'var(--viz-8)'} />
+          <Readout label={en ? "Keys $n$" : "Claves $n$"} value={String(n)} />
+          <Readout label={en ? "Red-black height (edges)" : "Altura rojinegra (aristas)"} value={String(Math.max(stats.height, 0))} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Bound $2\\log_2(n+1) - 1$" : "Cota $2\\log_2(n+1) - 1$"} value={n > 0 ? (bound - 1).toFixed(1) : '0'} />
+          <Readout label={en ? "2-3-4 levels" : "Niveles del 2-3-4"} value={String(levels234)} color="var(--viz-3)" emphasis />
+          <Readout label={en ? "Black height" : "Altura negra"} value={String(stats.blackHeight)} />
+          <Readout label={en ? "Splits (recolorings)" : "Divisiones (recoloreos)"} value={String(tot.split + (frame ? frame.split : 0))} color="var(--viz-5)" />
+          <Readout label={en ? "Rotations" : "Rotaciones"} value={String(tot.rot + (frame ? frame.rot : 0))} color="var(--viz-2)" />
+          <Readout label={en ? "Red-black rules" : "Reglas rojinegras"} value={statusOk ? (en ? 'satisfied' : 'cumplidas') : (en ? 'being repaired' : 'en reparación')} color={statusOk ? undefined : 'var(--viz-8)'} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Árbol rojinegro y su lectura como árbol 2-3-4" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Red-black tree and its interpretation as a 2-3-4 tree" : "Árbol rojinegro y su lectura como árbol 2-3-4"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={m.l} y={14} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Árbol rojinegro (binario)
+            {en ? 'Red-black tree (binary)' : 'Árbol rojinegro (binario)'}
           </text>
           {/* cápsulas de grupo: cada arista roja une un nodo con su padre */}
           {nodes.map((x) => {
@@ -267,28 +299,28 @@ export default function RedBlack234() {
             );
           })}
           <text x={m.l} y={px(t234 - 4)} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            El mismo árbol leído como 2-3-4
+            {en ? 'The same tree as a 2-3-4 tree' : 'El mismo árbol leído como 2-3-4'}
           </text>
           {boxEls}
         </svg>
         <Legend
           items={[
             // el anillo exterior reproduce el borde de los nodos, para que el punto negro se vea también en el tema oscuro
-            { label: 'nodo negro', color: `radial-gradient(circle closest-side, ${BLACK_FILL} 62%, var(--ink-3) 70%)`, kind: 'dot' },
-            { label: 'nodo rojo', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'nodo 2-3-4 (negro con sus hijos rojos)', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'tocado en este paso', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'desbordado (4 claves)', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'black node' : 'nodo negro', color: `radial-gradient(circle closest-side, ${BLACK_FILL} 62%, var(--ink-3) 70%)`, kind: 'dot' },
+            { label: en ? 'red node' : 'nodo rojo', color: 'var(--viz-8)', kind: 'dot' },
+            { label: en ? '2-3-4 node (black with red children)' : 'nodo 2-3-4 (negro con sus hijos rojos)', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'touched in this step' : 'tocado en este paso', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'overflowing (4 keys)' : 'desbordado (4 claves)', color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
         {frames.length > 1 && (
           <div style={{ marginTop: '0.5rem' }}>
-            <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${frames.length}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${frames.length}`} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '5.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <div>
-            <strong style={{ color: 'var(--ink)' }}>Rojinegro. </strong>
+            <strong style={{ color: 'var(--ink)' }}>{en ? 'Red-black. ' : 'Rojinegro. '}</strong>
             <RichText text={showMsg.rb} />
           </div>
           <div style={{ marginTop: '0.25rem' }}>

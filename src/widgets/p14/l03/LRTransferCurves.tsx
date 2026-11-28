@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Readout, LineChart, num } from '@/widgets/kit';
 
@@ -21,7 +22,8 @@ function logSlope(xs: number[], ys: number[]) {
 
 const fmtRate = (r: number) => String(r);
 
-export default function LRTransferCurves() {
+export default function LRTransferCurves({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<'standard' | 'mup'>('standard');
   const [index, setIndex] = useState(5);
   const table = DATA[mode];
@@ -35,29 +37,29 @@ export default function LRTransferCurves() {
   const minimaLow = minima.slice(0, 2).join(' · '), minimaHigh = minima.slice(2).join(' · ');
 
   return <Widget
-    hint="Elige la parametrización y mueve la tasa fija. Izquierda: dónde está el mínimo de cada anchura. Derecha: qué ley de pérdida frente a tamaño ajustarías si usaras esa tasa para todos."
+    hint={en ? "Choose a parameterization and vary the fixed rate. The left chart shows each width's minimum. The right chart shows the loss–size fit you would get by using one rate for all widths." : "Elige la parametrización y mueve la tasa fija. Izquierda: dónde está el mínimo de cada anchura. Derecha: qué ley de pérdida frente a tamaño ajustarías si usaras esa tasa para todos."}
     onReset={() => { setMode('standard'); setIndex(5); }}
     controls={<>
-      <Segmented label="Parametrización" value={mode} onChange={setMode} options={[{ value: 'standard', label: 'Estándar' }, { value: 'mup', label: 'μP' }]} />
-      <Slider label="Tasa fija para todas las anchuras" value={index} min={0} max={7} step={1} onChange={setIndex} format={(i) => fmtRate(RATES[i])} />
+      <Segmented label={en ? "Parameterization" : "Parametrización"} value={mode} onChange={setMode} options={[{ value: 'standard', label: (en ? "Standard" : "Estándar") }, { value: 'mup', label: 'μP' }]} />
+      <Slider label={en ? "Fixed rate for all widths" : "Tasa fija para todas las anchuras"} value={index} min={0} max={7} step={1} onChange={setIndex} format={(i) => fmtRate(RATES[i])} />
     </>}
     readouts={<>
-      <Readout label="η* en d = 8 y 16" value={minimaLow} emphasis />
-      <Readout label="η* en d = 32 y 64" value={minimaHigh} emphasis />
-      <Readout label="Pendiente de ln η* frente a ln d" value={num(lrSlope, 2)} />
-      <Readout label="Exponente con la mejor tasa" value={num(alphaBest, 2)} color="var(--viz-4)" />
-      <Readout label="Exponente con la tasa fija" value={num(alphaFixed, 2)} color="var(--viz-5)" />
-      <Readout label="Sesgo del exponente" value={num(alphaFixed - alphaBest, 2)} />
+      <Readout label={en ? "η* at d = 8 and 16" : "η* en d = 8 y 16"} value={minimaLow} emphasis />
+      <Readout label={en ? "η* at d = 32 and 64" : "η* en d = 32 y 64"} value={minimaHigh} emphasis />
+      <Readout label={en ? "Slope of ln η* versus ln d" : "Pendiente de ln η* frente a ln d"} value={num(lrSlope, 2)} />
+      <Readout label={en ? "Exponent using the best rate" : "Exponente con la mejor tasa"} value={num(alphaBest, 2)} color="var(--viz-4)" />
+      <Readout label={en ? "Exponent using the fixed rate" : "Exponente con la tasa fija"} value={num(alphaFixed, 2)} color="var(--viz-5)" />
+      <Readout label={en ? "Exponent bias" : "Sesgo del exponente"} value={num(alphaFixed - alphaBest, 2)} />
     </>}>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 'var(--space-4, 16px)', minWidth: 0 }}>
       <div style={{ minWidth: 0 }}>
         <LineChart
           series={[
             ...WIDTHS.map((w, i) => ({ name: `d = ${w}`, color: COLORS[i], points: RATES.map((lr, j) => [lr, table[w][j]] as [number, number]) })),
-            { name: 'mínimos', color: 'var(--ink-2)', dashed: true, points: WIDTHS.map((_, i) => [RATES[bestIdx[i]], bestLoss[i]] as [number, number]) },
+            { name: (en ? "minima" : "mínimos"), color: 'var(--ink-2)', dashed: true, points: WIDTHS.map((_, i) => [RATES[bestIdx[i]], bestLoss[i]] as [number, number]) },
           ]}
-          x={{ label: 'Tasa de aprendizaje (base)', log: true, domain: [0.0003, 0.3] }}
-          y={{ label: 'Pérdida tras 20 pasos', log: true, domain: [0.00003, 10] }}
+          x={{ label: (en ? "Base learning rate" : "Tasa de aprendizaje (base)"), log: true, domain: [0.0003, 0.3] }}
+          y={{ label: (en ? "Loss after 20 steps" : "Pérdida tras 20 pasos"), log: true, domain: [0.00003, 10] }}
           marker={RATES[index]} height={260} endDots={false}
         />
       </div>
@@ -65,15 +67,15 @@ export default function LRTransferCurves() {
         <LineChart
           series={[
             // La tasa fija se dibuja encima: donde coincide con la mejor, sus trazos se ven sobre la línea continua.
-            { name: 'mejor tasa de la rejilla', color: 'var(--viz-4)', points: PARAMS.map((n, i) => [n, bestLoss[i]] as [number, number]) },
-            { name: `tasa fija ${fmtRate(RATES[index])}`, color: 'var(--viz-5)', dashed: true, points: PARAMS.map((n, i) => [n, fixedLoss[i]] as [number, number]) },
+            { name: (en ? "best rate on the grid" : "mejor tasa de la rejilla"), color: 'var(--viz-4)', points: PARAMS.map((n, i) => [n, bestLoss[i]] as [number, number]) },
+            { name: (en ? `fixed rate ${fmtRate(RATES[index])}` : `tasa fija ${fmtRate(RATES[index])}`), color: 'var(--viz-5)', dashed: true, points: PARAMS.map((n, i) => [n, fixedLoss[i]] as [number, number]) },
           ]}
-          x={{ label: 'Parámetros N', log: true, domain: [1000, 60000] }}
-          y={{ label: 'Pérdida tras 20 pasos', log: true, domain: [0.00003, 10] }}
+          x={{ label: (en ? "Parameters N" : "Parámetros N"), log: true, domain: [1000, 60000] }}
+          y={{ label: (en ? "Loss after 20 steps" : "Pérdida tras 20 pasos"), log: true, domain: [0.00003, 10] }}
           height={260} endDots
         />
       </div>
     </div>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: 0 }}>Medias de las semillas 1 y 2 del laboratorio: pérdida de entrenamiento sobre secuencias artificiales. Las líneas solo unen tasas evaluadas; los exponentes son pendientes de cuatro puntos, descriptivas, no una ley de lenguaje.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: 0 }}>{en ? "Training loss on artificial sequences, averaged over laboratory seeds 1 and 2. Lines connect measured learning rates. The exponents describe slopes through these four points." : "Medias de las semillas 1 y 2 del laboratorio: pérdida de entrenamiento sobre secuencias artificiales. Las líneas solo unen tasas evaluadas; los exponentes son pendientes de cuatro puntos, descriptivas, no una ley de lenguaje."}</p>
   </Widget>;
 }

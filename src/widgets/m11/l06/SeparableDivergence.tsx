@@ -78,7 +78,8 @@ function runGd(lam: number) {
 
 const ang = (u: Pt, v: Pt) => (Math.acos(Math.min(1, Math.max(-1, (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(...u) * Math.hypot(...v))))) * 180) / Math.PI;
 
-export default function SeparableDivergence() {
+export default function SeparableDivergence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [l2, setL2] = useState(false);
   const [lam, setLam] = useState(0.002);
@@ -128,28 +129,28 @@ export default function SeparableDivergence() {
         stepper.setPlaying(false);
         stepper.setStep(CKPTS.length - 1);
       }}
-      hint="Pulsa reproducir: el tiempo avanza en escala logarítmica hasta 10⁵ iteraciones. Después activa la penalización L2."
+      hint={en ? "Press play: time advances logarithmically to 10⁵ iterations. Then enable the L2 penalty." : "Pulsa reproducir: el tiempo avanza en escala logarítmica hasta 10⁵ iteraciones. Después activa la penalización L2."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `t = ${CKPTS[s].toLocaleString('es-ES')}`} />
-          <Toggle label="Penalización L2 $\tfrac{\lambda}{2}\norm{\vb{w}}^2$" checked={l2} onChange={setL2} color="var(--viz-3)" />
+          <Player stepper={stepper} label={(s) => `t = ${CKPTS[s].toLocaleString(en ? 'en-US' : 'es-ES')}`} />
+          <Toggle label={en ? "L2 penalty $\\tfrac{\\lambda}{2}\\norm{\\vb{w}}^2$" : "Penalización L2 $\\tfrac{\\lambda}{2}\\norm{\\vb{w}}^2$"} checked={l2} onChange={setL2} color="var(--viz-3)" />
           <Slider label="$\lambda$" value={lam} min={0.0005} max={0.05} step={0.0005} disabled={!l2} color="var(--viz-3)" format={(v) => num(v, 4)} onChange={setLam} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $t$" value={snap.t.toLocaleString('es-ES')} />
+          <Readout label={en ? "Iteration $t$" : "Iteración $t$"} value={snap.t.toLocaleString(en ? 'en-US' : 'es-ES')} />
           <Readout label="$\norm{\vb{w}_t}$" value={num(nw, 2)} emphasis />
-          <Readout label="Ángulo entre $\vb{w}_t$ y $\hat{\vb{w}}$" value={`${num(angle, 2)}°`} />
-          <Readout label="Pérdida media" value={snap.loss < 1e-3 ? snap.loss.toExponential(1).replace('-', '−') : num(snap.loss, 4)} />
-          <Readout label="Margen de $\vb{w}_t$ y el máximo $\gamma$" value={`${num(margin, 3)} y ${num(mm.gamma, 3)}`} />
-          {!l2 && k >= 12 && <Readout label="$\Delta\norm{\vb{w}}/\Delta\ln t$ y $\norm{\hat{\vb{w}}} = 1/\gamma$" value={`${num(slope, 2)} y ${num(nHat, 2)}`} />}
+          <Readout label={en ? "Angle between $\\vb{w}_t$ and $\\hat{\\vb{w}}$" : "Ángulo entre $\\vb{w}_t$ y $\\hat{\\vb{w}}$"} value={`${num(angle, 2)}°`} />
+          <Readout label={en ? "Mean loss" : "Pérdida media"} value={snap.loss < 1e-3 ? snap.loss.toExponential(1).replace('-', '−') : num(snap.loss, 4)} />
+          <Readout label={en ? "Margin of $\\vb{w}_t$ and maximum $\\gamma$" : "Margen de $\\vb{w}_t$ y el máximo $\\gamma$"} value={`${num(margin, 3)} ${en ? 'and' : 'y'} ${num(mm.gamma, 3)}`} />
+          {!l2 && k >= 12 && <Readout label={en ? "$\\Delta\\norm{\\vb{w}}/\\Delta\\ln t$ and $\\norm{\\hat{\\vb{w}}} = 1/\\gamma$" : "$\\Delta\\norm{\\vb{w}}/\\Delta\\ln t$ y $\\norm{\\hat{\\vb{w}}} = 1/\\gamma$"} value={`${num(slope, 2)} ${en ? 'and' : 'y'} ${num(nHat, 2)}`} />}
           <Callout tone={l2 ? 'good' : 'warn'}>
             <RichText
               text={
                 l2
-                  ? `Con $\\lambda = ${num(lam, 4)}$ la iteración se detiene en un $\\vb{w}$ finito: el ángulo con $\\hat{\\vb{w}}$ deja de bajar.`
-                  : 'Sin penalización la pérdida tiende a 0 sin alcanzarlo: $\\norm{\\vb{w}_t}$ crece como $\\norm{\\hat{\\vb{w}}}\\ln t$ y la dirección se acerca a $\\hat{\\vb{w}}$ con error $O(1/\\ln t)$.'
+                  ? (en ? `With $\\lambda = ${num(lam, 4)}$ the iteration stops at a finite $\\vb{w}$: the angle to $\\hat{\\vb{w}}$ stops decreasing.` : `Con $\\lambda = ${num(lam, 4)}$ la iteración se detiene en un $\\vb{w}$ finito: el ángulo con $\\hat{\\vb{w}}$ deja de bajar.`)
+                  : (en ? 'Without a penalty loss approaches 0 without reaching it: $\\norm{\\vb{w}_t}$ grows like $\\norm{\\hat{\\vb{w}}}\\ln t$ and direction approaches $\\hat{\\vb{w}}$ with error $O(1/\\ln t)$.' : 'Sin penalización la pérdida tiende a 0 sin alcanzarlo: $\\norm{\\vb{w}_t}$ crece como $\\norm{\\hat{\\vb{w}}}\\ln t$ y la dirección se acerca a $\\hat{\\vb{w}}$ con error $O(1/\\ln t)$.')
               }
             />
           </Callout>
@@ -158,7 +159,7 @@ export default function SeparableDivergence() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.85fr) minmax(0, 1.15fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-R, R]} y={[-R, R]} grid="major" xStep={1} yStep={1} height={narrow ? 300 : 330} ariaLabel="Puntos separables, frontera actual del descenso por gradiente y frontera de margen máximo">
+          <Plot x={[-R, R]} y={[-R, R]} grid="major" xStep={1} yStep={1} height={narrow ? 300 : 330} ariaLabel={en ? "Separable points, current gradient-descent boundary and maximum-margin boundary" : "Puntos separables, frontera actual del descenso por gradiente y frontera de margen máximo"}>
             <InfiniteLine point={[0, 0]} direction={[-mm.u[1], mm.u[0]]} color="var(--ink-3)" width={2} dashed />
             <InfiniteLine point={[mm.u[0] * mm.gamma, mm.u[1] * mm.gamma]} direction={[-mm.u[1], mm.u[0]]} color="var(--ink-3)" width={1} opacity={0.5} dashed />
             <InfiniteLine point={[-mm.u[0] * mm.gamma, -mm.u[1] * mm.gamma]} direction={[-mm.u[1], mm.u[0]]} color="var(--ink-3)" width={1} opacity={0.5} dashed />
@@ -175,30 +176,30 @@ export default function SeparableDivergence() {
             marker={snap.t}
             endDots={false}
             series={[
-              normSeries(free, 'sin penalizar', 'var(--viz-5)'),
+              normSeries(free, (en ? 'unpenalized' : 'sin penalizar'), 'var(--viz-5)'),
               ...(reg ? [normSeries(reg, `L2, λ = ${num(lam, 4)}`, 'var(--viz-3)')] : []),
               { name: '‖ŵ‖ ln t', points: pred, color: 'var(--ink-3)', dashed: true },
             ]}
-            x={{ label: 'iteración t', log: true, domain: [1, T_MAX] }}
+            x={{ label: en ? 'iteration t' : 'iteración t', log: true, domain: [1, T_MAX] }}
             y={{ label: '‖w_t‖', domain: [0, 21] }}
           />
           <LineChart
             height={narrow ? 180 : 165}
             marker={snap.t}
             endDots={false}
-            series={[angSeries(free, 'sin penalizar', 'var(--viz-5)'), ...(reg ? [angSeries(reg, `L2, λ = ${num(lam, 4)}`, 'var(--viz-3)')] : [])]}
-            x={{ label: 'iteración t', log: true, domain: [1, T_MAX] }}
-            y={{ label: 'ángulo con ŵ (grados)', log: true, domain: [0.5, 60] }}
+            series={[angSeries(free, (en ? 'unpenalized' : 'sin penalizar'), 'var(--viz-5)'), ...(reg ? [angSeries(reg, `L2, λ = ${num(lam, 4)}`, 'var(--viz-3)')] : [])]}
+            x={{ label: en ? 'iteration t' : 'iteración t', log: true, domain: [1, T_MAX] }}
+            y={{ label: en ? 'angle to ŵ (degrees)' : 'ángulo con ŵ (grados)', log: true, domain: [0.5, 60] }}
           />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'clase $+1$', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'clase $-1$', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'frontera de $\\vb{w}_t$', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'margen máximo $\\hat{\\vb{w}}$ y sus márgenes', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'class $+1$' : 'clase $+1$', color: 'var(--viz-2)', kind: 'dot' },
+            { label: en ? 'class $-1$' : 'clase $-1$', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'boundary of $\\vb{w}_t$' : 'frontera de $\\vb{w}_t$', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'maximum margin $\\hat{\\vb{w}}$ and its margins' : 'margen máximo $\\hat{\\vb{w}}$ y sus márgenes', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

@@ -15,7 +15,8 @@ export function didFromMeans(m: Means, delta: number) {
     did: treatedChange - controlChange, modeledEffect: m.t1 - modelCounterfactual };
 }
 
-export default function DidFourMeans() {
+export default function DidFourMeans({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [means, setMeans] = useState<Means>(DEFAULTS);
   const [delta, setDelta] = useState(0);
   const [ref, width] = useWidth<HTMLDivElement>(640, 260);
@@ -47,22 +48,22 @@ export default function DidFourMeans() {
   };
   const endDrag = () => { dragging.current = null; setInDrag(false); };
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', lineHeight: 1.5 };
-  return <Widget layout="bottom" ariaLabel="Cuatro medias de diferencias en diferencias"
-    hint="Arrastra los puntos o usa los deslizadores; cambia la desviación contrafactual para explorar el supuesto."
+  return <Widget locale={locale} layout="bottom" ariaLabel={en ? "Four difference-in-differences means" : "Cuatro medias de diferencias en diferencias"}
+    hint={en ? "Drag the points or use the sliders; change the counterfactual deviation to explore the assumption." : "Arrastra los puntos o usa los deslizadores; cambia la desviación contrafactual para explorar el supuesto."}
     onReset={() => { setMeans(DEFAULTS); setDelta(0); }}
-    controls={<><Slider label="Control antes" min={0} max={40} step={.1} value={means.c0} onChange={v => assign('c0', v)} />
-      <Slider label="Control después" min={0} max={40} step={.1} value={means.c1} onChange={v => assign('c1', v)} />
-      <Slider label="Tratado antes" min={0} max={40} step={.1} value={means.t0} onChange={v => assign('t0', v)} />
-      <Slider label="Tratado después" min={0} max={40} step={.1} value={means.t1} onChange={v => assign('t1', v)} />
-      <Slider label="Desviación contrafactual hipotética" min={-5} max={5} step={.1} value={delta} onChange={setDelta} /></>}
-    readouts={<><Readout label="Cambio del control" value={fmt(result.controlChange, 2)} />
-      <Readout label="Cambio del tratado" value={fmt(result.treatedChange, 2)} />
-      <Readout label="DiD observado" value={fmt(result.did, 2)} emphasis />
-      <Readout label="Contrafactual si paralelo" value={fmt(result.parallel, 2)} />
-      <Readout label="Efecto bajo la desviación elegida" value={fmt(result.modeledEffect, 2)} /></>}>
-    <p style={paragraph}>Los cuatro puntos llenos son medias observadas. La línea discontinua proyecta el cambio del control sobre el grupo tratado: su extremo es el resultado que se supone sin tratamiento si hay tendencias paralelas.</p>
+    controls={<><Slider label={en ? "Control before" : "Control antes"} min={0} max={40} step={.1} value={means.c0} onChange={v => assign('c0', v)} />
+      <Slider label={en ? "Control after" : "Control después"} min={0} max={40} step={.1} value={means.c1} onChange={v => assign('c1', v)} />
+      <Slider label={en ? "Treated before" : "Tratado antes"} min={0} max={40} step={.1} value={means.t0} onChange={v => assign('t0', v)} />
+      <Slider label={en ? "Treated after" : "Tratado después"} min={0} max={40} step={.1} value={means.t1} onChange={v => assign('t1', v)} />
+      <Slider label={en ? "Hypothetical counterfactual deviation" : "Desviación contrafactual hipotética"} min={-5} max={5} step={.1} value={delta} onChange={setDelta} /></>}
+    readouts={<><Readout label={en ? "Control change" : "Cambio del control"} value={fmt(result.controlChange, 2)} />
+      <Readout label={en ? "Treated change" : "Cambio del tratado"} value={fmt(result.treatedChange, 2)} />
+      <Readout label={en ? "Observed DiD" : "DiD observado"} value={fmt(result.did, 2)} emphasis />
+      <Readout label={en ? "Counterfactual under parallel trends" : "Contrafactual si paralelo"} value={fmt(result.parallel, 2)} />
+      <Readout label={en ? "Effect under the chosen deviation" : "Efecto bajo la desviación elegida"} value={fmt(result.modeledEffect, 2)} /></>}>
+    <p style={paragraph}>{en ? "The four filled points are observed means. The dashed line projects the control change onto the treated group: its endpoint is the assumed untreated outcome under parallel trends." : "Los cuatro puntos llenos son medias observadas. La línea discontinua proyecta el cambio del control sobre el grupo tratado: su extremo es el resultado que se supone sin tratamiento si hay tendencias paralelas."}</p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width="100%" height={height} viewBox={'0 0 '+width+' '+height} role="img" aria-label="Medias antes y después, contrafactual paralelo y efecto de diferencias en diferencias"
+      <svg width="100%" height={height} viewBox={'0 0 '+width+' '+height} role="img" aria-label={en ? "Before and after means, parallel counterfactual and difference-in-differences effect" : "Medias antes y después, contrafactual paralelo y efecto de diferencias en diferencias"}
         style={{ touchAction: 'none' }} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
         <defs><marker id={arrowId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--viz-3)" /></marker></defs>
         {[0, .5, 1].map(k => { const v = lo+(hi-lo)*k; return <g key={k}>
@@ -80,12 +81,12 @@ export default function DidFourMeans() {
           const x = (key.endsWith('0') ? x0 : x1) + (key[0] === 'c' ? -6 : 6);
           return <circle key={key} cx={x} cy={r2(sy(means[key]))} r="6" fill={key[0] === 'c' ? 'var(--viz-1)' : 'var(--viz-2)'} stroke="var(--surface)" strokeWidth="1.5" style={{ cursor: 'grab' }} onPointerDown={e => startDrag(e, key)} />;
         })}
-        <text x={x0} y={height-16} textAnchor="middle" fontSize="11" fill="var(--ink-2)">Antes</text>
-        <text x={x1} y={height-16} textAnchor="middle" fontSize="11" fill="var(--ink-2)">Después</text>
+        <text x={x0} y={height-16} textAnchor="middle" fontSize="11" fill="var(--ink-2)">{en ? 'Before' : 'Antes'}</text>
+        <text x={x1} y={height-16} textAnchor="middle" fontSize="11" fill="var(--ink-2)">{en ? 'After' : 'Después'}</text>
       </svg>
     </div>
-    <Legend items={[{ label: 'Control observado', color: 'var(--viz-1)' }, { label: 'Tratado observado', color: 'var(--viz-2)' }, { label: 'Tratado sin tratamiento si paralelo', color: 'var(--viz-2)', kind: 'dash' }, { label: 'DiD observado', color: 'var(--viz-3)', kind: 'arrow' }, ...(delta !== 0 ? [{ label: 'Otro contrafactual hipotético', color: 'var(--viz-7)', kind: 'dash' as const }] : [])]} />
-    <p style={paragraph}>La desviación elegida suma {fmt(delta, 2)} al cambio que habría tenido el grupo tratado sin tratamiento, respecto al cambio del control. Con esa hipótesis adicional, el contrafactual es {fmt(result.modelCounterfactual, 2)} y el efecto modelado es DiD menos desviación. La desviación no se observa en las cuatro medias: no puede deducirse de este gráfico ni de una tendencia previa por sí sola.</p>
-    <p style={paragraph}>Para interpretar DiD como ATT hacen falta tendencias paralelas para los resultados sin tratamiento, ausencia de anticipación y consistencia, además de la comparabilidad apropiada. Las cuatro medias identifican la diferencia observada, no verifican esos supuestos.</p>
+    <Legend items={[{ label: en ? 'Observed control' : 'Control observado', color: 'var(--viz-1)' }, { label: en ? 'Observed treated' : 'Tratado observado', color: 'var(--viz-2)' }, { label: en ? 'Untreated treated group under parallel trends' : 'Tratado sin tratamiento si paralelo', color: 'var(--viz-2)', kind: 'dash' }, { label: en ? 'Observed DiD' : 'DiD observado', color: 'var(--viz-3)', kind: 'arrow' }, ...(delta !== 0 ? [{ label: en ? 'Another hypothetical counterfactual' : 'Otro contrafactual hipotético', color: 'var(--viz-7)', kind: 'dash' as const }] : [])]} />
+    <p style={paragraph}>{en ? <>The chosen deviation adds {fmt(delta, 2)} to the change the treated group would have had without treatment, relative to the control change. Under this additional assumption, the counterfactual is {fmt(result.modelCounterfactual, 2)} and the modeled effect is DiD minus the deviation. The deviation is not observed in the four means: it cannot be deduced from this graph or a prior trend alone.</> : <>La desviación elegida suma {fmt(delta, 2)} al cambio que habría tenido el grupo tratado sin tratamiento, respecto al cambio del control. Con esa hipótesis adicional, el contrafactual es {fmt(result.modelCounterfactual, 2)} y el efecto modelado es DiD menos desviación. La desviación no se observa en las cuatro medias: no puede deducirse de este gráfico ni de una tendencia previa por sí sola.</>}</p>
+    <p style={paragraph}>{en ? "Interpreting DiD as ATT requires parallel trends in untreated outcomes, no anticipation and consistency, as well as appropriate comparability. The four means identify the observed difference; they do not verify these assumptions." : "Para interpretar DiD como ATT hacen falta tendencias paralelas para los resultados sin tratamiento, ausencia de anticipación y consistencia, además de la comparabilidad apropiada. Las cuatro medias identifican la diferencia observada, no verifican esos supuestos."}</p>
   </Widget>;
 }

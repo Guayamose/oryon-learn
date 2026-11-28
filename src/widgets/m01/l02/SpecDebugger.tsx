@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Button, Readout, Callout, RichText, rng, useWidth } from '@/widgets/kit';
 
@@ -216,7 +218,8 @@ const card = (on: boolean, extra?: boolean): CSSProperties => ({
 
 const DEFAULTS: Record<Task, string[]> = { sort: ['ord'], search: ['found'] };
 
-export default function SpecDebugger() {
+export default function SpecDebugger({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [task, setTask] = useState<Task>('sort');
   const [chosen, setChosen] = useState<Record<Task, Set<string>>>({ sort: new Set(DEFAULTS.sort), search: new Set(DEFAULTS.search) });
   const [seed, setSeed] = useState(11);
@@ -232,8 +235,8 @@ export default function SpecDebugger() {
     () =>
       task === 'sort'
         ? judge(SORT_IMPLS, SORT_CLAUSES, cur, sIn, sortCorrect, (a) => `a = ${fmtArr(a)}`, fmtArr, (a) => fmtArr(sortedCopy(a)))
-        : judge(SEARCH_IMPLS, SEARCH_CLAUSES, cur, qIn, searchCorrect, ({ a, x }) => `a = ${fmtArr(a)}, x = ${x}`, (r) => String(r), ({ a, x }) => (a.includes(x) ? `un índice de ${x}` : '−1')),
-    [task, cur, sIn, qIn],
+        : judge(SEARCH_IMPLS, SEARCH_CLAUSES, cur, qIn, searchCorrect, ({ a, x }) => `a = ${fmtArr(a)}, x = ${x}`, (r) => String(r), ({ a, x }) => (a.includes(x) ? `${en ? "an index of" : "un índice de"} ${x}` : '−1')),
+    [task, cur, sIn, qIn, locale],
   );
 
   const wrongAccepted = verdicts.filter((v) => !v.correct && v.accepted);
@@ -256,33 +259,33 @@ export default function SpecDebugger() {
   };
 
   const status = (() => {
-    if (cur.size === 0) return { tone: 'warn' as const, text: 'Sin cláusulas, la postcondición es $\\top$: cualquier programa la cumple.' };
+    if (cur.size === 0) return { tone: 'warn' as const, text: tr("Sin cláusulas, la postcondición es $\\top$: cualquier programa la cumple.") };
     if (rightRejected.length)
-      return { tone: 'warn' as const, text: `Demasiado fuerte: rechaza ${rightRejected.length === 1 ? 'un programa correcto' : `${rightRejected.length} programas correctos`} (${rightRejected.map((v) => `«${v.name}»`).join(', ')}). Exige algo que la intención no pide.` };
+      return { tone: 'warn' as const, text: en ? `Too strong: rejects ${rightRejected.length} correct program${rightRejected.length === 1 ? '' : 's'} (${rightRejected.map((v) => `“${tr(v.name)}”`).join(', ')}). It requires something outside the intention.` : `Demasiado fuerte: rechaza ${rightRejected.length === 1 ? 'un programa correcto' : `${rightRejected.length} programas correctos`} (${rightRejected.map((v) => `«${v.name}»`).join(', ')}). Exige algo que la intención no pide.` };
     if (wrongAccepted.length)
-      return { tone: 'warn' as const, text: `El adversario gana: ${wrongAccepted.length} de ${nWrong} programas incorrectos cumplen tu especificación en las ${nInputs} entradas. Refuérzala.` };
-    return { tone: 'good' as const, text: `Especificación completa para esta batería: rechaza los ${nWrong} programas incorrectos y acepta los correctos. ${task === 'sort' && cur.size > 2 ? 'Prueba a quitar cláusulas: ¿cuáles sobran?' : ''}` };
+      return { tone: 'warn' as const, text: en ? `The adversary wins: ${wrongAccepted.length} of ${nWrong} incorrect programs satisfy your specification on all ${nInputs} inputs. Strengthen it.` : `El adversario gana: ${wrongAccepted.length} de ${nWrong} programas incorrectos cumplen tu especificación en las ${nInputs} entradas. Refuérzala.` };
+    return { tone: 'good' as const, text: en ? `Complete for this suite: rejects all ${nWrong} incorrect programs and accepts the correct ones. ${task === 'sort' && cur.size > 2 ? 'Try removing clauses: which are redundant?' : ''}` : `Especificación completa para esta batería: rechaza los ${nWrong} programas incorrectos y acepta los correctos. ${task === 'sort' && cur.size > 2 ? 'Prueba a quitar cláusulas: ¿cuáles sobran?' : ''}` };
   })();
 
   const cols = narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)';
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Marca cláusulas de la postcondición hasta que ningún programa incorrecto las cumpla y todos los correctos sí. Las de borde discontinuo no forman parte de la intención."
+      hint={tr("Marca cláusulas de la postcondición hasta que ningún programa incorrecto las cumpla y todos los correctos sí. Las de borde discontinuo no forman parte de la intención.")}
       controls={
         <>
-          <Segmented label="Algoritmo" value={task} options={[{ value: 'sort', label: 'Ordenar: b = ordenar(a)' }, { value: 'search', label: 'Buscar: r = buscar(a, x)' }]} onChange={setTask} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra batería de entradas</Button>
+          <Segmented label={tr("Algoritmo")} value={task} options={[{ value: 'sort', label: tr("Ordenar: b = ordenar(a)") }, { value: 'search', label: tr("Buscar: r = buscar(a, x)") }]} onChange={setTask} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{""}{tr("Otra batería de entradas")}{""}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Cláusulas activas" value={String(cur.size)} />
-          <Readout label="Entradas probadas" value={String(nInputs)} />
-          <Readout label="Incorrectos aceptados" value={`${wrongAccepted.length} de ${nWrong}`} emphasis={wrongAccepted.length > 0} />
-          <Readout label="Correctos rechazados" value={String(rightRejected.length)} emphasis={rightRejected.length > 0} />
+          <Readout label={tr("Cláusulas activas")} value={String(cur.size)} />
+          <Readout label={tr("Entradas probadas")} value={String(nInputs)} />
+          <Readout label={tr("Incorrectos aceptados")} value={`${wrongAccepted.length} ${en ? "of" : "de"} ${nWrong}`} emphasis={wrongAccepted.length > 0} />
+          <Readout label={tr("Correctos rechazados")} value={String(rightRejected.length)} emphasis={rightRejected.length > 0} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -294,8 +297,8 @@ export default function SpecDebugger() {
           <RichText
             text={
               task === 'sort'
-                ? 'Postcondición de $b = \\operatorname{ordenar}(a)$: conjunción de las cláusulas marcadas. Índices desde 0; $\\#(v, b)$ es el número de apariciones de $v$ en $b$.'
-                : 'Precondición: $a$ ordenada, $n = \\abs{a}$. Postcondición de $r = \\operatorname{buscar}(a, x)$: conjunción de las cláusulas marcadas, evaluadas con la indexación de Python ($a[-1]$ es el último elemento).'
+                ? tr("Postcondición de $b = \\operatorname{ordenar}(a)$: conjunción de las cláusulas marcadas. Índices desde 0; $\\#(v, b)$ es el número de apariciones de $v$ en $b$.")
+                : tr("Precondición: $a$ ordenada, $n = \\abs{a}$. Postcondición de $r = \\operatorname{buscar}(a, x)$: conjunción de las cláusulas marcadas, evaluadas con la indexación de Python ($a[-1]$ es el último elemento).")
             }
           />
         </div>
@@ -307,7 +310,7 @@ export default function SpecDebugger() {
                 <span aria-hidden="true" style={{ width: 18, height: 18, marginTop: 1, borderRadius: 4, border: `1.5px solid ${on ? 'var(--accent)' : 'var(--line-strong)'}`, background: on ? 'var(--accent)' : 'transparent', color: 'var(--on-accent)', font: '700 12px/16px var(--font-sans)', textAlign: 'center' }}>
                   {on ? '✓' : ''}
                 </span>
-                <span style={{ font: '600 0.82rem var(--font-sans)', minWidth: 0 }}>{c.name}</span>
+                <span style={{ font: '600 0.82rem var(--font-sans)', minWidth: 0 }}>{tr(c.name)}</span>
                 <span />
                 <span style={{ fontSize: '0.86rem', overflowX: 'auto', minWidth: 0, paddingBottom: 2 }}>
                   <RichText text={`$${c.tex}$`} />
@@ -316,32 +319,32 @@ export default function SpecDebugger() {
             );
           })}
         </div>
-        <div style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.35rem' }}>Programas del adversario</div>
+        <div style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.35rem' }}>{""}{tr("Programas del adversario")}{""}</div>
         <div style={{ display: 'grid', gridTemplateColumns: cols, gap: '0.4rem' }}>
           {verdicts.map((v) => {
             const bad = !v.correct && v.accepted;
             const tooStrong = v.correct && !v.accepted;
             const tone = bad || tooStrong ? 'var(--danger-ink)' : 'var(--success-ink)';
-            const badge = v.correct ? (v.accepted ? 'correcto · aceptado' : 'correcto · rechazado') : v.accepted ? 'incorrecto · ACEPTADO' : 'incorrecto · rechazado';
+            const badge = v.correct ? (v.accepted ? tr("correcto · aceptado") : tr("correcto · rechazado")) : v.accepted ? tr("incorrecto · ACEPTADO") : tr("incorrecto · rechazado");
             return (
               <div key={v.id} style={{ minWidth: 0, padding: '0.5rem 0.6rem', borderRadius: 8, border: `1.5px solid ${bad || tooStrong ? 'var(--danger-ink)' : 'var(--line)'}`, background: bad || tooStrong ? 'color-mix(in srgb, var(--viz-8) 8%, var(--surface))' : 'var(--surface)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'baseline' }}>
-                  <span style={{ font: '650 0.84rem var(--font-sans)', color: 'var(--ink)' }}>{v.name}</span>
+                  <span style={{ font: '650 0.84rem var(--font-sans)', color: 'var(--ink)' }}>{tr(v.name)}</span>
                   <span style={{ font: '650 0.72rem var(--font-sans)', color: tone, textTransform: 'uppercase', letterSpacing: '0.03em' }}>{badge}</span>
                 </div>
                 <pre style={{ margin: '0.3rem 0', padding: '0.3rem 0.45rem', borderRadius: 6, background: 'var(--surface-2)', font: '0.74rem/1.35 var(--font-mono)', color: 'var(--ink)', whiteSpace: 'pre', overflowX: 'auto', minWidth: 0, maxWidth: '100%', fontVariantLigatures: 'none' }}>{v.code}</pre>
                 <div style={{ font: '0.78rem/1.4 var(--font-sans)', color: 'var(--ink-2)' }}>
                   {v.accepted ? (
                     v.correct ? (
-                      <span>Cumple la especificación en todas las entradas.</span>
+                      <span>{""}{tr("Cumple la especificación en todas las entradas.")}{""}</span>
                     ) : (
                       <span>
-                        Cumple la especificación, pero con <code>{v.wrongOn!.inp}</code> devuelve <code>{v.wrongOn!.out}</code> en lugar de <code>{v.wrongOn!.expected}</code>.
+                        {""}{tr("Cumple la especificación, pero con")}{" "}<code>{v.wrongOn!.inp}</code> {""}{tr("devuelve")}{" "}<code>{v.wrongOn!.out}</code> {""}{tr("en lugar de")}{" "}<code>{v.wrongOn!.expected}</code>.
                       </span>
                     )
                   ) : (
                     <span>
-                      Con <code>{v.violation!.inp}</code> devuelve <code>{v.violation!.out}</code>: falla «{v.violation!.clause}».
+                      {""}{tr("Con")}{" "}<code>{v.violation!.inp}</code> {""}{tr("devuelve")}{" "}<code>{v.violation!.out}</code>{""}{tr(": falla «")}{""}{tr(v.violation!.clause)}».
                     </span>
                   )}
                 </div>

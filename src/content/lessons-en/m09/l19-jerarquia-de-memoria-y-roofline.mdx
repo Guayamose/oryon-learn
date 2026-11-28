@@ -1,0 +1,888 @@
+---
+lesson: m09-l19
+status: completa
+title: "Memory hierarchy, locality and the roofline model"
+summary: "On modern hardware moving data costs far more than operating on it. Study the memory hierarchy, cache lines, array layout and tiling, and introduce the roofline model, which uses compute peak and bandwidth to determine whether a kernel is memory-bound or compute-bound. Measurements on the course's i9-14900HX use pointer-chasing latency and STREAM bandwidth microbenchmarks."
+objectives:
+  - "Describe the memory hierarchy with latency and bandwidth orders of magnitude and measure it on the local machine."
+  - "Predict how traversal order and memory layout affect an algorithm's time."
+  - "Apply tiling to matrix multiplication and explain data reuse."
+  - "Calculate arithmetic intensity of common kernels and place them on a roofline."
+  - "Measure latency and bandwidth with pointer-chasing and STREAM microbenchmarks using the m00 benchmarking methodology."
+---
+
+import CacheSimulator from '@/widgets/m09/l19/CacheSimulator';
+import LatencyLadder from '@/widgets/m09/l19/LatencyLadder';
+import RooflineBuilder from '@/widgets/m09/l19/RooflineBuilder';
+import TiledMatmulTraffic from '@/widgets/m09/l19/TiledMatmulTraffic';
+
+## Motivation: the same flops, ten times longer
+
+Take a matrix of $4096 \times 4096$ `float64` numbers (128 MiB) and sum all its entries twice: first row by row, then column by column. Both loops perform exactly the same $4096^2$ additions on the same data with the same compiled code. <Ref to="m09.flop-count">Flop counting</Ref> and <Ref to="m08.asymptotic-notation">asymptotic</Ref> analysis say they cost the same. On this course's i9-14900HX, in the lab's reference run, row traversal took 20.0 ms and column traversal 213.3 ms: eleven times longer. In other runs, with different machine load, the ratio ranged from 6 to 14 but never approached 1.
+
+No operation-count model can explain the difference, which lies in moving data. A floating-point addition costs a few clock cycles; fetching a number that is not near the processor costs around a hundred nanoseconds, hundreds of cycles. For decades processor speed grew much faster than main-memory latency, and Wulf and McKee named the consequence the **memory wall** in 1995: many programs' time is dictated by memory access rather than computation. Hardware responds with a hierarchy of small, fast memories close to the core, and software performance depends on using it.
+
+This lesson gives you models to reason about that with numbers:
+
+- The **memory hierarchy** and its orders of magnitude, measured on your own machine.
+- **Cache lines** and **locality**, explaining the factor of fourteen above, and array **memory layout**.
+- **Tiling**, the technique that turns memory-bound matrix multiplication into compute-bound multiplication, with the traffic lower bound showing how much can be gained.
+- **Arithmetic intensity** and the **roofline model**, which use two machine numbers to predict whether a kernel is memory-bound or compute-bound. This tool analyzes why LLM text generation is memory-bound and why FlashAttention exists.
+- **Microbenchmarks** measuring those two numbers: pointer chasing for latency and STREAM for bandwidth.
+
+## The memory hierarchy
+
+A processor reads from a chain of memories that become larger, slower and cheaper per byte. Each level holds copies of some data from the next, and a read is served from the closest level containing the data.
+
+<Definition title="Memory hierarchy">
+A computer's <Concept id="m09.memory-hierarchy">memory hierarchy</Concept> is the sequence of storage levels between core and disk: registers, L1, L2 and L3 caches, main memory (DRAM) and mass storage (SSD, disk). Each level is several times larger than the previous, and its **latency** (time until the first byte of an access arrives) and **bandwidth** (bytes per second sustained) are worse by orders of magnitude. Program performance depends on the level containing data when needed.
+</Definition>
+
+Your CPU's levels, according to the lab's topology cell and documented i9-14900HX architecture (8 performance P-cores and 16 efficiency E-cores, with 32 threads):
+
+| Level | Size | Shared by | Measured latency (pointer chasing) |
+|---|---|---|---|
+| Registers | 16 256-bit vector registers per thread (AVX2) | one thread | 1 cycle or less |
+| Data L1 | 48 KiB per P-core, 32 KiB per E-core | one core | about 2 ns |
+| L2 | 2 MiB per P-core, 4 MiB per group of 4 E-cores | one core or group | 4 to 6 ns |
+| L3 | 36 MiB | whole chip | about 19 ns with 4 MiB; noisy beyond |
+| DRAM | 32 GiB DDR5-5600, two channels | whole system | 110 to 140 ns |
+
+The sizes match Windows' listing: 384 KiB of data L1 summed over P-cores ($8 \times 48$), 512 KiB over E-cores ($16 \times 32$), and 32 MiB total L2 ($8 \times 2 + 4 \times 4$). Theoretical DRAM bandwidth is transfers per second times bytes per transfer times channels: $5.6 \times 10^9 \cdot 8\ \text{B} \cdot 2 = 89.6$ GB/s. You will see STREAM reaches a fraction of that.
+
+<Figure title="The latency ladder" interactive caption="Each bar is a level's latency on a logarithmic scale from 100 ps to 1 s. Blue bars are pointer-chasing measurements from the lab's reference run (move the sliders to enter yours) and gray bars the classic numbers popularized by Jeff Dean and Peter Norvig around 2012; the circle marks the classic figure for the same cache level. Enable human scale: if one cycle lasted a second, how long would the core wait for DRAM? And for an SSD?">
+  <LatencyLadder locale="en" client:visible />
+</Figure>
+
+The ladder teaches the hierarchy's shape rather than a particular number. Between L1 and DRAM are almost two orders of magnitude; between DRAM and an SSD, another three; between SSD and an intercontinental network, another three. At 5 GHz, DRAM's 100 to 140 ns are 500 to 700 cycles: if a cycle lasted one second, each miss to main memory would mean eight to twelve minutes waiting. That is why a modern core does everything to avoid waiting: it executes out of order, keeps many misses in flight and predicts what data you will request.
+
+<MarginNote label="Classic figures">Dean and Norvig's table (L1 0.5 ns, L2 7 ns, DRAM 100 ns, random 4 KiB SSD read 150 µs) dates from around 2012 and does not correspond to a specific processor. Treat it as orders of magnitude: the lab's L1 measures slower than 0.5 ns (a compiled loop measures load latency plus the jump's work, and a loaded laptop's frequency is not maximal), and L2 faster than 7 ns. DRAM remains around 100 ns: main-memory latency is the figure that has improved least.</MarginNote>
+
+### Latency versus bandwidth, and Little's law
+
+Latency and bandwidth are different, related by **Little's law**: in a stable system, the average number of requests in flight is arrival rate times the time each spends in the system. For memory, if each request brings a 64 B line and takes $t$ to serve, sustaining bandwidth $B$ requires
+
+$$
+N = \frac{B \cdot t}{64\ \text{B}}
+$$
+
+lines in flight at once. With the lab's numbers, a single thread moving about 8 GB/s from DRAM at about 120 ns latency keeps $8 \cdot 10^{9} \cdot 1.2 \cdot 10^{-7} / 64 \approx 15$ lines in flight. The whole chip's 54 GB/s requires about a hundred: one thread cannot, which is why STREAM uses all cores. Latency measures one journey; bandwidth measures how many fit at once.
+
+### Average access time
+
+If fraction $h_1$ of accesses hits L1 at cost $t_1$ and the rest also pay the penalty of going to the next level, average memory access time (AMAT) is recursive:
+
+$$
+\text{AMAT} = t_1 + (1 - h_1)\big(t_2 + (1 - h_2)(t_3 + (1 - h_3)\,t_{\text{DRAM}})\big),
+$$
+
+with $h_i$ the local hit rate at each level. With $t_1 = 2$ ns and $t_{\text{DRAM}} = 130$ ns, 99% L1 hits with misses going directly to DRAM give $2 + 0.01 \cdot 130 = 3.3$ ns per access; 90% gives $15$ ns. Lowering the hit rate nine points multiplies average time by more than four without changing any operation.
+
+## Cache lines and locality
+
+A cache does not store individual bytes: it stores **lines** (aligned 64 B blocks on all current x86 and ARM CPUs). When reading an `float64` not in cache, hardware fetches the 64 B line containing it, that number and its seven neighbors.
+
+<Definition title="Set-associative cache">
+A cache of capacity $C$ bytes with $L$-byte lines and $k$ ways has $S = C/(Lk)$ **sets** of $k$ lines each. Address $a$ belongs to memory line $\ell = \lfloor a / L \rfloor$, which can only be stored in set $\ell \bmod S$, in any of its $k$ ways. If $k = 1$ the cache is **direct mapped**; if $S = 1$, **fully associative**. When a line must be brought into a full set, the **replacement policy** decides which to evict; the reference is LRU (*least recently used*): the one used longest ago.
+</Definition>
+
+Addresses thus split into three fields: the low $\log_2 L$ bits are the offset within the line, the next $\log_2 S$ select the set and the remainder (tag) identifies the line within the set. An i9 P-core's data L1 has 48 KiB and 12 ways: $48 \cdot 1024 / (64 \cdot 12) = 64$ sets. Two addresses differing by a multiple of $64 \cdot 64 = 4096$ B fall in the same set, with consequences.
+
+Cache exploits two program regularities:
+
+<Definition title="Locality">
+A program's <Concept id="m09.cache-locality">locality</Concept> is its tendency to reuse recently used data (**temporal locality**) and use data close in memory to what it just used (**spatial locality**). Since memory moves in 64-byte lines, contiguous access uses all eight `float64` of each fetched line; access with strides of 64 B or more uses only one.
+</Definition>
+
+Cores also have **prefetchers**: circuits detecting access patterns (sequential, constant stride) and requesting subsequent lines before the program needs them, overlapping latency with computation. They work with regular traversal within a memory page; they cannot predict random accesses. Finally, x86 caches are *write-back* with *write-allocate*: writing a line not in cache requires fetching it first, modifying it in cache and writing it back on eviction. A “normal” write of a line not read therefore costs twice the traffic of a read, relevant when measuring bandwidth.
+
+### Why a cache misses: the three Cs
+
+Hill proposed classifying misses into three types in 1987 (the classification used by Hennessy and Patterson in appendix B):
+
+- **Compulsory**: the first access to a line always misses. They can only be reduced with larger lines or prefetching.
+- **Capacity**: the line was cached but evicted because the simultaneously used data set does not fit. By definition these also miss in a fully associative LRU cache of the same size.
+- **Conflict**: the line was evicted despite room in the cache because too many active lines map to the same set. They disappear when associativity increases.
+
+<Figure title="Cache simulator" interactive caption="An 8 × 8 row-major matrix with 4-element lines (each row is two outlined lines), and an LRU cache. Start with the worst case: column traversal with 4 cache lines, where every access misses. Play it and watch lines load and evict; then switch to rows. Try 8 lines with 2 ways by columns: there is plenty of room and everything still misses. What kind of miss is this? In “Custom” mode, click cells to invent your traversal.">
+  <CacheSimulator locale="en" client:visible />
+</Figure>
+
+The simulator makes the factor-of-eleven mechanism explicit. By rows, each line is fetched once and serves four accesses: 16 compulsory misses and 48 hits, 75%, whatever the cache, because a used line is not needed again. By columns, between access $(r, c)$ and the next using its line, $(r, c + 1)$, the other seven column lines are touched; if the cache cannot retain all eight, each is evicted before reuse and the hit rate is zero. With 8 fully associative lines they fit and the rate returns to 75%. With 8 lines and 2 ways, everything misses again, and the counter identifies conflict misses; in the exercises you will explain a similar case.
+
+In the real $4096 \times 4096$ matrix the mechanism is the same at another scale, with two aggravating factors. One column touches 4096 distinct lines separated by 32 KiB, a multiple of 4 KiB: in 64-set L1 they all map to the same set, and in L2 to very few, so none survives in those levels until the next column and each element is served no sooner than L3. Also each access falls on a different 4 KiB page, and 4096 pages per column overflow the TLB, the cache holding virtual-to-physical address translations. By rows, the prefetcher brings each line before it is requested and each line serves eight successive additions.
+
+## Memory layout: rows, columns and strides
+
+Memory is one-dimensional. An array of $n_0 \times n_1$ is stored linearly, and convention decides the order.
+
+<Definition title="Row-major, column-major and strides">
+An array of shape $(n_0, \dots, n_{d-1})$ and $s$-byte elements has a <Concept id="m09.memory-layout">memory layout</Concept> given by its **strides** $(\sigma_0, \dots, \sigma_{d-1})$: the element at index $(i_0, \dots, i_{d-1})$ is at byte
+$$
+\text{desplazamiento} = \sum_{m=0}^{d-1} i_m\,\sigma_m
+$$
+from the buffer's start. In **row-major order** (C, NumPy's default) the last index is contiguous: for a matrix, $\sigma = (n_1 s,\ s)$. In **column-major order** (Fortran, used by LAPACK, MATLAB and Julia) the first is contiguous: $\sigma = (s,\ n_0 s)$.
+</Definition>
+
+Traversing an array in storage order (the smallest-stride index in the inner loop) gives contiguous access; the other order accesses with strides of $n_1 s$ bytes. NumPy strides need not be those of a contiguous array: stepped slicing, transposition or taking a diagonal creates **views** reinterpreting the same buffer with different strides, without copying.
+
+```python run title="Strides, views and contiguity"
+import numpy as np
+
+A = np.arange(12, dtype=np.float64).reshape(3, 4).copy() # orden C (por filas), dueño de su buffer
+F = np.asfortranarray(A)                                 # mismos valores, orden Fortran (por columnas)
+vistas = {"A (C)": A, "F (Fortran)": F, "A.T": A.T, "A[:, ::2]": A[:, ::2], "A[1]": A[1]}
+print(f"{'array':12s} {'forma':8s} {'strides (B)':12s} {'C-contig':9s} {'F-contig':9s} comparte memoria con A")
+for nombre, M in vistas.items():
+    print(f"{nombre:12s} {str(M.shape):8s} {str(M.strides):12s} {str(M.flags['C_CONTIGUOUS']):9s} "
+          f"{str(M.flags['F_CONTIGUOUS']):9s} {np.shares_memory(M, A)}")
+
+def desplazamiento(M, *idx):
+    """Bytes desde el comienzo del buffer hasta M[idx]: producto escalar del índice con los strides."""
+    return sum(i * s for i, s in zip(idx, M.strides))
+
+print("\nA[1, 2] está en el byte", desplazamiento(A, 1, 2), "de su buffer;  F[1, 2], en el byte", desplazamiento(F, 1, 2))
+print("orden en memoria de A:", A.ravel(order="K"))
+print("orden en memoria de F:", F.ravel(order="K"))
+T = A.T
+print("\nA.T es una vista: ¿mismo buffer?", T.base is A, "  strides", T.strides)
+Tc = np.ascontiguousarray(T)
+print("np.ascontiguousarray(A.T) copia:", Tc.base is None, "  strides", Tc.strides)
+```
+
+Notice three things in the output. `A.T` has strides `(8, 32)`: it is the same memory read by columns, so it is contiguous in Fortran order and shares the buffer with `A`; transposing is free, but traversing `A.T` by rows afterward traverses `A` by columns. `A[:, ::2]` is contiguous in neither order. And `np.ascontiguousarray` does copy, paying for the strided traversal once so later ones are contiguous.
+
+Is spatial locality noticeable even in Pyodide, the Python compiled to WebAssembly that runs cells in your browser? Sum the same number of elements two ways: consecutively, or taking one in every 16 (one every 128 B, so each element is in a different line).
+
+```python run title="Spatial locality inside Pyodide"
+import time
+import numpy as np
+
+x = np.ones(2**23)                     # 64 MiB: no cabe en ninguna caché
+m = x.size // 16
+contiguo = x[:m]                       # m elementos seguidos: m/8 líneas de 64 B
+salteado = x[::16]                     # m elementos a 128 B de distancia: m líneas distintas
+
+def mejor_de(f, rep=7):
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+t_c = mejor_de(lambda: contiguo.sum())
+t_s = mejor_de(lambda: salteado.sum())
+print(f"suma de {m} elementos contiguos:            {t_c*1e3:6.2f} ms")
+print(f"suma de {m} elementos a saltos de 128 B:    {t_s*1e3:6.2f} ms   ({t_s / t_c:.1f} veces más)")
+```
+
+In this lesson's test runs, strided summation took 8 to 12 times longer with the same number of elements and additions: each element fetches its own line and the other seven numbers are wasted. The exact ratio depends on your machine and browser; the order of magnitude does not.
+
+## Tiling: matrix multiplication without drowning in traffic
+
+Matrix multiplication is where loop order and reuse change time most, and theory says exactly how much can be gained. Consider $\mat{C} = \mat{A}\mat{B}$ with row-major matrices $n \times n$, $2n^3$ flops, and three orders of the triple loop $c_{ij} \mathrel{+}= a_{ik} b_{kj}$:
+
+- **ijk (naive)**: the inner loop over $k$ traverses a row of $\mat{A}$ (contiguous) and a **column** of $\mat{B}$ (with strides of $8n$ bytes). If cache cannot retain the $n$ lines of that column until the next $j$ iteration, every access to $\mat{B}$ misses: on the order of $n^3$ lines.
+- **ikj (reordered)**: with $a_{ik}$ fixed, the inner loop over $j$ traverses a row of $\mat{B}$ and a row of $\mat{C}$, both contiguous. Each fetched line serves eight accesses: on the order of $2n^3/8$ lines if rows are not reused between iterations. The same computation by exchanging two loops.
+- **Blocked**: split each matrix into $b \times b$ blocks and multiply block by block, choosing $b$ so three blocks fit in cache at once.
+
+<Definition title="Tiling">
+<Concept id="m09.loop-tiling">Tiling</Concept> (loop blocking) reorganizes nested loops to traverse iteration space by blocks ($b \times b \times b$ in matrix multiplication) whose data fit in a cache level, so each fetched datum is reused $\bigO(b)$ times before eviction.
+</Definition>
+
+How much traffic does it save? Count in 8-byte words between slow memory and a fast memory of $M$ words, under an ideal model: you manage fast memory and there are no conflicts.
+
+<Theorem title="Blocked multiplication traffic">
+If $b$ divides $n$ and $3b^2 \le M$, blocked multiplication moves at most $Q(b) = \dfrac{2n^3}{b} + 2n^2$ words. With $b = \sqrt{M/3}$ (up to rounding to a divisor of $n$), that is $\dfrac{2\sqrt{3}\,n^3}{\sqrt{M}} + \bigO(n^2)$ words.
+</Theorem>
+
+<Proof>
+For each of the $(n/b)^2$ blocks $\mat{C}_{IJ}$: read it once ($b^2$ words), accumulate $\sum_K \mat{A}_{IK}\mat{B}_{KJ}$ into it by reading the $n/b$ pairs of blocks $\mat{A}_{IK}$, $\mat{B}_{KJ}$ ($2b^2$ words per pair), and write once ($b^2$). Since $3b^2 \le M$, the three active blocks fit and nothing else moves. The total is $(n/b)^2\big(2b^2 + (n/b) \cdot 2b^2\big) = 2n^2 + 2n^3/b$. With $b = \sqrt{M/3}$, $2n^3/b = 2\sqrt{3}\,n^3/\sqrt{M}$.
+</Proof>
+
+The naive method moves on the order of $n^3$ words; tiling divides that by $\sqrt{M}$. Can another order do better than $n^3/\sqrt{M}$? For the classical algorithm (which computes the $n^3$ products $a_{ik}b_{kj}$, not Strassen), no: Hong and Kung proved it in 1981 with their red–blue pebble game, and Irony, Toledo and Tiskin gave a short geometric proof in 2004 based on the Loomis–Whitney inequality, also giving an explicit constant. We reproduce it with simple accounting, giving this constant:
+
+<Theorem title="Traffic lower bound (Hong and Kung; Irony, Toledo and Tiskin)">
+Every execution of classical matrix multiplication $n \times n$ on a machine with $M$ words of fast memory, in which each of the $n^3$ products $a_{ik}b_{kj}$ is computed once with operands and a partial sum of $c_{ij}$ in fast memory, moves at least
+$$
+Q \ \ge\ \frac{n^3}{2\sqrt{3}\,\sqrt{M}} - M
+$$
+words between slow and fast memory. In particular $Q = \Omega(n^3/\sqrt{M})$ and tiling is optimal up to a constant.
+</Theorem>
+
+The key tool is the discrete **Loomis–Whitney inequality**: if $V \subset \Z^3$ is finite and $V_{xy}, V_{yz}, V_{xz}$ are its projections onto the three coordinate planes, then $\abs{V} \le \sqrt{\abs{V_{xy}}\,\abs{V_{yz}}\,\abs{V_{xz}}}$. A set of points with small shadows on all three planes cannot be large: the cube is the extreme case. The proof's idea is geometric. Each product is a point $(i, j, k)$ in cube $n \times n \times n$, and its three shadows are the entries $a_{ik}$, $b_{kj}$ and $c_{ij}$ it needs. In an execution segment with $M$ transfers only on the order of $M$ entries of each matrix are available, so by Loomis–Whitney only on the order of $M^{3/2}$ products can be done; the $n^3$ require on the order of $n^3/M^{3/2}$ segments, each costing $M$ transfers. You will give the full proof with constants in the final guided exercise.
+
+This proof's constant is pessimistic: a factor of 12 separates it from tiling's $2\sqrt{3}$. Smith, Lowery, Langou and van de Geijn (2019) proved that the leading term of the tight bound is $2n^3/\sqrt{M}$ and an algorithm attains it. Simple tiling with $b = \sqrt{M/3}$ moves $2\sqrt{3}\,n^3/\sqrt{M}$, a factor $\sqrt{3} \approx 1.7$ from optimal. In practice fast memory is not managed by hand (it is a cache with conflicts) and there are multiple levels: BLAS libraries block for each. Goto and van de Geijn (2008) organized multiplication around an $\mat{A}$ block packed in a contiguous L2 buffer, traversed by a kernel keeping a small $\mat{C}$ block in registers; you will study it in <Ref to="m09.gemm-anatomy">GEMM anatomy</Ref>.
+
+<Figure title="Memory traffic in blocked matmul" interactive caption="C = AB with n = 32 in float64: three 8 KiB matrices consecutively in memory, with 64 B lines (each stripe is an 8-element line). Blue shows lines in the simulated cache; the box marks what the current macro-step uses. Bars count bytes fetched from memory by each variant on a logarithmic scale; the dashed line is the mandatory minimum of 24 KiB. Start with 4 KiB, 4 ways and blocks of 8. Compare naive with 4 ways and full associativity: why does it change so much? Find the b minimizing traffic for each cache size, and raise cache to 32 KiB.">
+  <TiledMatmulTraffic locale="en" client:visible />
+</Figure>
+
+The interactive reproduces the Python simulator's numbers that you will write in the lab below. With 4 KiB and 4 ways, naive fetches 34952 lines, 2.1 MiB, to multiply matrices occupying 24 KiB together: almost a hundred times the minimum. But at the same fully associative capacity it fetches only 4352: the $\mat{B}$ column it traverses consists of 32 lines $256$ B apart, which in a 16-set cache fall into only 4 sets, so those are conflict misses. Reordered ikj eliminates the issue without blocks (4352 lines in both cases). Blocking with $b = 8$ and full associativity fetches 1152 lines, exactly what the theorem predicts counted in lines: $2n^3/(8b) + n^2/8 = 1024 + 128$. With $b = 16$ the three blocks occupy 6 KiB and do not fit in 4 KiB, but ikj order within a block needs only one $\mat{B}$ block and two row segments at once, falling to 768 with full associativity; with 4 ways it rises to 2652. With 32 KiB everything fits: all three variants fetch the 384 compulsory lines and order no longer matters.
+
+<Warning title="Powers of two are dangerous">
+A matrix of $1024 \times 1024$ in `float64` has 8 KiB rows; with 64 sets of 64 B, all rows start in the same L1 set, and an entire column competes for 12 ways. This is why matmul or stencil benchmarks have slowdown spikes at power-of-two sizes, and why many libraries pad each row with extra elements or pack blocks into contiguous buffers.
+</Warning>
+
+### Lab: a Python cache simulator
+
+Implement the simulator from scratch: a set-associative cache with LRU replacement, where each set is an `OrderedDict` ordered from least to most recent. All three multiplication variants call `acceso` with the byte address of each element they read or write.
+
+```python run title="A set-associative LRU cache simulator"
+from collections import OrderedDict
+
+class Cache:
+    """Caché asociativa por conjuntos con reemplazo LRU. Las direcciones son en bytes."""
+    def __init__(self, capacidad, linea=64, vias=4):
+        assert capacidad % (linea * vias) == 0
+        self.linea, self.vias = linea, vias
+        self.nconj = capacidad // (linea * vias)
+        self.conj = [OrderedDict() for _ in range(self.nconj)]   # por conjunto: bloque -> None, de menos a más reciente
+        self.accesos = self.fallos = 0
+
+    def acceso(self, dir_byte):
+        bloque = dir_byte // self.linea        # número de línea de memoria
+        c = self.conj[bloque % self.nconj]     # conjunto: bits bajos del número de línea
+        self.accesos += 1
+        if bloque in c:
+            c.move_to_end(bloque)              # acierto: pasa a ser el más reciente
+            return True
+        self.fallos += 1
+        if len(c) == self.vias:
+            c.popitem(last=False)              # conjunto lleno: expulsa el menos reciente (LRU)
+        c[bloque] = None
+        return False
+
+# tres matrices n x n de float64 en orden C, una detrás de otra
+def direcciones(n):
+    A, B, C = 0, 8 * n * n, 16 * n * n
+    return (lambda i, j: A + 8 * (i * n + j), lambda i, j: B + 8 * (i * n + j), lambda i, j: C + 8 * (i * n + j))
+
+def mm_ijk(n, cache):
+    a, b, c = direcciones(n)
+    for i in range(n):
+        for j in range(n):
+            for k in range(n):                 # C[i,j] += A[i,k] * B[k,j]: B se recorre por columnas
+                cache.acceso(a(i, k)); cache.acceso(b(k, j))
+            cache.acceso(c(i, j))
+
+def mm_ikj(n, cache):
+    a, b, c = direcciones(n)
+    for i in range(n):
+        for k in range(n):
+            cache.acceso(a(i, k))
+            for j in range(n):                 # C[i,:] += A[i,k] * B[k,:]: todo por filas
+                cache.acceso(b(k, j)); cache.acceso(c(i, j))
+
+def mm_bloques(n, bs, cache):
+    a, b, c = direcciones(n)
+    for ii in range(0, n, bs):
+        for jj in range(0, n, bs):
+            for kk in range(0, n, bs):         # C[ii, jj] += A[ii, kk] B[kk, jj], cada bloque en orden ikj
+                for i in range(ii, min(ii + bs, n)):
+                    for k in range(kk, min(kk + bs, n)):
+                        cache.acceso(a(i, k))
+                        for j in range(jj, min(jj + bs, n)):
+                            cache.acceso(b(k, j)); cache.acceso(c(i, j))
+
+n, cap = 32, 4096                              # tres matrices de 8 KiB y una caché de 4 KiB
+print(f"n = {n}, caché de {cap} B con líneas de 64 B; cada matriz ocupa {8*n*n} B")
+print(f"fallos obligatorios (cada línea una vez): {3 * 8 * n * n // 64}\n")
+print(f"{'variante':14s} {'4 vías':>9s} {'totalmente asociativa':>22s}")
+for nombre, f in [("ijk", lambda c: mm_ijk(n, c)), ("ikj", lambda c: mm_ikj(n, c))] + \
+                 [(f"bloques b={bs}", (lambda bs: lambda c: mm_bloques(n, bs, c))(bs)) for bs in (4, 8, 16)]:
+    c4, cf = Cache(cap, 64, 4), Cache(cap, 64, cap // 64)
+    f(c4); f(cf)
+    print(f"{nombre:14s} {c4.fallos:9d} {cf.fallos:22d}")
+```
+
+The table confirms what you saw in the figure and adds miss classification. The fully associative column has no conflict misses: anything beyond the 384 compulsory ones is capacity. The difference between columns is conflict misses: almost 31000 of naive's 34952. The best block with 4 ways is $b = 8$ (1308 misses, 3.4 times minimum); with full associativity, $b = 16$ (768, twice minimum). Optimal block size depends on capacity, associativity and loop order inside the block, so libraries tune it per architecture. In the code exercise you will apply the same idea to transposition.
+
+## Arithmetic intensity
+
+To decide whether a kernel is memory-bound, compare how much it computes with how much it moves.
+
+<Definition title="Arithmetic intensity">
+A kernel's <Concept id="m09.arithmetic-intensity">arithmetic intensity</Concept> is
+$$
+I = \frac{W}{Q} \quad \text{flops por byte},
+$$
+where $W$ is the number of floating-point operations and $Q$ the bytes moved between main memory and chip. It depends on the algorithm (theoretical reuse of each datum), implementation (actual reuse with finite cache), and data type.
+</Definition>
+
+The classical convention counts bytes read plus written, each datum once (mandatory traffic), giving an upper bound on $I$ for any implementation. On an x86 CPU, each normal write also fetches the line first (*write-allocate*): writing $s$ bytes moves $2s$. With $s$-byte elements ($s = 8$ in `float64`, $4$ in `float32`, $2$ in `float16`):
+
+| Kernel | Flops | Bytes (classical) | $I$ (classical) | With write-allocate |
+|---|---|---|---|---|
+| Triad $a_i = b_i + q\,c_i$ | $2n$ | $3ns$ | $2/(3s)$ | $2/(4s)$ |
+| Dot product $\vb{x}\T\vb{y}$ | $2n$ | exercise | exercise | same |
+| Matrix–vector $\mat{A}\vb{x}$ | $2n^2$ | $\approx n^2 s$ | $2/s$ | same |
+| 5-point stencil | $6$ per point | $2s$ per point | $3/s$ | $2/s$ |
+| Fused softmax | $\approx 5$ per element | $2s$ per element | $\approx 2.5/s$ | $\approx 5/(3s)$ |
+| Matmul $n \times n$ (ideal) | $2n^3$ | ejercicio | ejercicio | $n/(2s)$ |
+
+You will calculate cells marked exercise at the end of the lesson. Some observations hidden by the table:
+
+- **Matrix–vector** only reuses the vector: each entry of $\mat{A}$ is used once, for one multiplication and addition. No loop order or tiling can raise its intensity above $2/s$, which in `float64` is a quarter flop per byte. This is the kernel of an LLM's batch-1 <Ref to="m18.prefill-decode-phases">decoding phase</Ref>.
+- **The stencil** $v_{ij} = c_0 u_{ij} + c_1(u_{i-1,j} + u_{i+1,j} + u_{i,j-1} + u_{i,j+1})$ reads five values per point, but each $u_{ij}$ neighbors four other points: if three rows of $u$ fit in cache, each value is fetched once. The table's intensity assumes this reuse; without it each point reads five values from memory and $I$ falls to a third (with write-allocate, to $3/7$).
+- **Softmax** $y_i = e^{x_i - m} / \sum_j e^{x_j - m}$ counts one comparison for the maximum, subtraction, exponential, addition and division per element (the exponential costs more than one flop in practice, but is counted as one operation). Implemented as three separate kernels (maximum, exponentials and sum, normalization), input is read three times and an intermediate written: more than twice the bytes. Fusion is the idea of <Ref to="m18.online-softmax">online softmax</Ref> and <Ref to="m18.flash-attention">FlashAttention</Ref>.
+- **Matmul** is the only table entry whose intensity grows with size: $2n^3$ flops over $3n^2$ data. But this growth materializes only if implementation reuses data, using tiling. Naive ijk matmul of $4096 \times 4096$ in `float64` refetches all $\mat{B}$ (128 MiB) from DRAM for each of 4096 rows of $\mat{C}$: about $8n^3$ bytes for $2n^3$ flops, actual intensity one quarter flop per byte, that of matrix–vector multiplication.
+
+<Warning title="Bytes, not just flops">
+Two kernels with the same flop count can differ in time by a factor of one hundred if one moves one hundred times more bytes. Before optimizing a kernel's arithmetic, compute its intensity and compare it with the machine's.
+</Warning>
+
+## The roofline model
+
+Two machine numbers, compute peak $P$ (flops per second) and memory bandwidth $B$ (bytes per second), and one kernel number, intensity $I$, yield a performance bound that explains practice surprisingly well. This is the Williams, Waterman and Patterson model (2009).
+
+<Theorem title="Roofline">
+A kernel performing $W$ flops and moving $Q$ bytes from main memory on a machine with peak $P$ and bandwidth $B$ takes at least $T \ge \max(W/P,\ Q/B)$. Its performance $W/T$ satisfies
+$$
+\frac{W}{T} \ \le\ \min\big(P,\ I \cdot B\big), \qquad I = W/Q.
+$$
+The <Concept id="m09.roofline-model">roofline model</Concept> plots that bound against $I$ on logarithmic axes: a slope-1 ramp (memory roof, $I \cdot B$) and a plateau (compute roof, $P$), intersecting at the **balance point** $I^* = P/B$.
+</Theorem>
+
+<Proof>
+In time $T$ the machine cannot perform more than $PT$ flops, so $T \ge W/P$, or move more than $BT$ bytes, so $T \ge Q/B$. Thus $T \ge \max(W/P, Q/B)$, and $W/T \le \min(P,\ W B/Q) = \min(P,\ I B)$. The bound is reached only if the limiting resource (compute or memory) works at its maximum rate throughout while the other is completely overlapped.
+</Proof>
+
+A kernel with $I < I^*$ is **memory-bound**: even if the CPU computed infinitely fast, data would not arrive. One with $I > I^*$ is **compute-bound**. The balance point is a machine property and has grown over the years: flops become cheaper faster than bytes. In other units (flops per word), it is what McCalpin called *machine balance* in the 1995 paper introducing STREAM.
+
+<Figure title="Roofline builder" interactive caption="The memory roof (blue) and compute roof (orange), with P and B measured in the lab's reference run for CPU (np.matmul and triad with its actual traffic) and GPU (PyTorch matmul and triad). Points are table kernels placed by intensity; magenta diamonds are kernels measured on CPU. Move n in matmul and see where it crosses the balance point; switch to float32 or float16 and GPU. With “Custom” you set P and B.">
+  <RooflineBuilder locale="en" client:visible />
+</Figure>
+
+Some roofline readings to internalize:
+
+- **On the reference CPU the balance point is a few flops per byte** (164 GFLOP/s divided by 64 GB/s, 2.5 flops/B, in the reference run with the machine shared with other processes; peak varies considerably between runs). Dot product, matrix–vector, stencils and softmax are all far below: memory-bound regardless of arithmetic optimization.
+- **On the GPU the balance point is over ten times larger** in `float32` (about 30 flops/B) and even more with tensor cores in `float16` (about 140). A GPU performs well only with high-intensity kernels (large matmuls, convolutions), and otherwise waits for memory. This is why kernels are fused and algorithms such as FlashAttention are designed around the <Ref to="m09.gpu-memory-hierarchy">GPU memory hierarchy</Ref>.
+- **Changing data type moves kernels**: going from `float32` to `float16` halves bytes and doubles $I$. For a memory-bound kernel this doubles attainable performance even if arithmetic does not change.
+- **Batch-1 LLM decoding** is a sequence of matrix–vector products: each generated token reads all weights once and performs two flops per weight. With `float16` weights, $I = 1$ flop per byte, far below any GPU's balance point: speed is set by bandwidth, not TFLOP/s. This is the inference-engine project's <Ref to="p10.decode-roofline-analysis">decoding roofline analysis</Ref>.
+
+The roofline is a bound, not a prediction. A kernel can fall far below its roof for reasons the two-number model cannot see: it does not use SIMD (<Ref to="m09.simd-vectorization">vectorization</Ref> multiplies actual compute roof by 4 or 8), does not use all cores, has more actual traffic than the table, or spends time in calls and synchronization. Williams and coauthors propose drawing additional roofs below $P$ (without SIMD, without FMA, single core) to diagnose the cause. A kernel whose data fit in cache is not DRAM-bound: its memory roof is the corresponding cache bandwidth, much greater.
+
+<Warning title="Subnormals break the compute roof">
+On many x86 CPUs, operations on <Ref to="m09.special-values-subnormals">subnormal</Ref> numbers do not use the fast circuit: they trigger microcode assistance costing around a hundred cycles. A compute-bound kernel whose variables approach zero (a converging iteration, a fading filter) can become tens of times slower without changing flops or bytes. *Flush to zero* and *denormals are zero* modes avoid this at the cost of losing <Ref to="m09.ieee-754-formats">IEEE 754</Ref> gradual underflow.
+</Warning>
+
+## Memory microbenchmarks
+
+The two roofline numbers and each level's latency are measured with tiny programs designed to stress one thing. These are <Concept id="m09.memory-microbenchmarks">memory microbenchmarks</Concept>: **pointer chasing** for latency and **STREAM** for bandwidth.
+
+### Pointer chasing: latency
+
+Measuring latency requires preventing the processor from overlapping accesses and the prefetcher from predicting them. The solution is to chain them: an array `sig` where each position stores the next index, and a loop `i = sig[i]`. Each load address depends on the previous result, so the core cannot issue the next until receiving the current one, and time per iteration is the latency of the level holding the array. Three design details:
+
+1. **One random cycle.** The traversal must visit every array line before repeating, so the working set is the entire array, in random order so the prefetcher cannot predict it. Random permutation $\pi$ of lines linked as $\pi_0 \to \pi_1 \to \cdots \to \pi_{m-1} \to \pi_0$ gives a uniform cycle among all of length $m$ (also constructed by Sattolo's algorithm).
+2. **One jump per line.** Each node occupies its own 64 B line, so each load accesses a different line and spatial locality is not exploited.
+3. **Sweep size.** Repeating the measurement with working sets from 8 KiB to 256 MiB makes latency form steps where the cycle no longer fits in each level. Beyond a few megabytes address translation cost also appears: with 4 KiB pages, random traversal of hundreds of megabytes also misses in the TLB, the translation cache, and each access pays a page-table lookup. The “DRAM latency” measured this way includes that cost; with *huge pages* it falls.
+
+### STREAM: bandwidth
+
+McCalpin proposed four simple vector kernels in 1995 to measure sustainable bandwidth seen by a real program, and STREAM has since remained the reference for comparing machines. According to official documentation, they count these bytes and flops per iteration:
+
+| Kernel | Operation | Bytes | Flops |
+|---|---|---|---|
+| Copy | $a_i = b_i$ | 16 | 0 |
+| Scale | $a_i = q\,b_i$ | 16 | 1 |
+| Add | $a_i = b_i + c_i$ | 24 | 1 |
+| Triad | $a_i = b_i + q\,c_i$ | 24 | 2 |
+
+The rules: each array must occupy at least four times the sum of last-level caches (here, more than 144 MiB per array), each kernel is repeated (typically 10 times), and the best result is reported. STREAM counts bytes requested by the program without *write-allocate*: if a write first fetches the line, triad actually moves 32 B per iteration, not 24, and physical bandwidth is 4/3 of that reported.
+
+### Benchmarking methodology on a laptop
+
+The tools' <Ref to="m00.benchmarking-methodology">benchmarking methodology</Ref> applies here with pitfalls specific to a hybrid-CPU laptop:
+
+- **Variable frequency**: turbo raises frequency for a few seconds and temperature lowers it afterward. Warm up before measuring (the latency cell busy-waits half a second), repeat and inspect dispersion rather than one value.
+- **Different cores**: P-cores and E-cores have different caches and latencies. Pin the process to a core (`psutil.Process().cpu_affinity`) so the system does not migrate it mid-measurement.
+- **Data in or out of cache**: repeating a measurement on the same data may leave them cached the second time. To measure DRAM use working sets much larger than L3 or flush caches by traversing another large buffer between repetitions.
+- **Other processes**: the shared reference machine had other processes using CPU, memory and L3 simultaneously. L3 is shared by all cores and is the noisiest level.
+- **Statistic**: STREAM uses best time, estimating what the machine can do; the median estimates what it usually does. State which you use.
+
+### Lab 1: measuring the memory hierarchy
+
+This lab runs on your machine (`runtime=local`), with NumPy and Numba. The pointer-chasing loop is compiled with Numba so the Python interpreter does not obscure what you measure: how Numba does this is the subject of <Ref to="m09.jit-compilation">JIT compilation</Ref>; here it suffices that `@njit` turns the function into machine code. The first cell prints cache topology (from `/sys` on Linux and WMI on Windows) and sweeps pointer-chasing cycle size.
+
+```python run runtime=local title="Topology and latencies with pointer chasing"
+import os, platform, subprocess, time
+import numpy as np
+from numba import njit
+
+def topologia():
+    print(platform.processor() or platform.machine(), "|", os.cpu_count(), "hilos lógicos")
+    sysfs = "/sys/devices/system/cpu/cpu0/cache"
+    if os.path.isdir(sysfs):                                        # Linux
+        for d in sorted(x for x in os.listdir(sysfs) if x.startswith("index")):
+            leer = lambda f: open(os.path.join(sysfs, d, f)).read().strip()
+            print(f"  L{leer('level')} {leer('type'):12s} {leer('size'):>7s}  línea {leer('coherency_line_size')} B, "
+                  f"{leer('ways_of_associativity')} vías (núcleo 0)")
+    elif platform.system() == "Windows":
+        ps = ("Get-CimInstance Win32_CacheMemory | ForEach-Object { '{0} {1}' -f ($_.Level - 2), $_.InstalledSize };"
+              "Get-CimInstance Win32_PhysicalMemory | ForEach-Object { 'RAM {0} {1}' -f $_.Capacity, $_.ConfiguredClockSpeed }")
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout
+        niveles, ram = {}, []
+        for linea in out.strip().splitlines():
+            p = linea.split()
+            if p[0] == "RAM": ram.append(f"{int(p[1]) / 2**30:.0f} GiB a {p[2]} MT/s")
+            else: niveles.setdefault(f"L{p[0]}", []).append(int(p[1]))
+        for k, v in sorted(niveles.items()):
+            print(f"  {k}: {' + '.join(map(str, v))} KiB (suma sobre todos los núcleos)")
+        print("  módulos de memoria:", ", ".join(ram))
+topologia()
+
+@njit
+def perseguir(sig, pasos):
+    i = 0
+    for _ in range(pasos):
+        i = sig[i]                       # cada carga depende de la anterior: no se pueden solapar
+    return i
+
+def ciclo_aleatorio(n_lineas, rng):
+    """Un único ciclo aleatorio que visita n_lineas líneas de 64 B (un int64 útil por línea)."""
+    orden = rng.permutation(n_lineas)
+    sig = np.zeros(n_lineas * 8, dtype=np.int64)
+    sig[orden * 8] = np.roll(orden, -1) * 8           # orden[0] -> orden[1] -> ... -> orden[-1] -> orden[0]
+    return sig
+
+try:                                                   # fija el proceso a un núcleo: sin migraciones entre P y E
+    import psutil
+    proc = psutil.Process(); afinidad = proc.cpu_affinity(); proc.cpu_affinity([0])
+except Exception:
+    proc = None
+rng = np.random.default_rng(0)
+perseguir(ciclo_aleatorio(64, rng), 10)                # compila
+t0 = time.perf_counter()
+while time.perf_counter() - t0 < 0.5: pass             # calienta el núcleo para que suba de frecuencia
+
+latencias = {}
+print("\ntamaño del ciclo   latencia por carga (mediana de 7; mín y máx)")
+for kib in [8, 16, 32, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 262144]:
+    n_lineas = kib * 1024 // 64
+    sig = ciclo_aleatorio(n_lineas, rng)
+    pasos = 4_000_000 if kib <= 16384 else 1_500_000
+    perseguir(sig, n_lineas)                           # una vuelta completa: el ciclo entra en las cachés que quepa
+    ts = []
+    for _ in range(7):
+        t0 = time.perf_counter(); perseguir(sig, pasos); ts.append((time.perf_counter() - t0) / pasos * 1e9)
+    latencias[kib] = float(np.median(ts))
+    print(f"  {kib:>7d} KiB      {np.median(ts):7.2f} ns   ({min(ts):.2f} a {max(ts):.2f})")
+if proc is not None: proc.cpu_affinity(afinidad)
+```
+
+Read the reference run's steps this way: up to 48 KiB, about 2 ns (a P-core's 48 KiB L1); 64 KiB to 2 MiB, 3.7 to 5.6 ns (2 MiB L2); at 4 MiB, 18.6 ns (L3); and from 8 MiB, 99 to 136 ns. The 36 MiB L3 ceasing to be apparent already at 8 MiB has two probable causes: L3 is shared by all cores, and on a machine with other processes the cycle loses lines long before filling it; and beyond a few megabytes each random jump also misses in TLB, so latency includes the page-table lookup. The L1-to-L2 step is clear and repeats across runs; L3 is most sensitive to load: repeat the cell with the machine free and compare.
+
+The second cell measures spatial locality directly. It reads one of every $s$ elements of a 256 MiB array, clearing caches before each measurement, and divides time by elements read. Then it compares four possible matrix traversals: rows and columns in C and Fortran arrays.
+
+```python run runtime=local title="Stride and traversal order"
+import time
+import numpy as np
+from numba import njit
+
+def mejor(f, rep=5):
+    f()                                                    # calentamiento (y compilación)
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts), float(np.median(ts))
+
+@njit(fastmath=True)          # fastmath permite reasociar la suma: varios acumuladores, sin esperar a cada suma
+def suma(v):
+    acc = 0.0
+    for k in range(v.size):
+        acc += v[k]
+    return acc
+
+x = np.ones(2**25)                                         # 256 MiB
+basura = np.ones(2**24)                                    # 128 MiB para vaciar las cachés antes de cada medida
+
+def en_frio(f, rep=5):
+    ts = []
+    for _ in range(rep):
+        suma(basura)                                       # expulsa x de L1, L2 y L3 (no se cronometra)
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return float(np.median(ts))
+
+suma(x); suma(x[::2])                                      # compila las versiones contigua y a saltos
+print("stride (en elementos de 8 B)   ns por elemento leído, con las cachés vacías")
+for s in [1, 2, 4, 8, 16, 32, 64, 512]:
+    v = x[::s]                                             # una vista: un elemento de cada s, sin copiar
+    t = en_frio(lambda: suma(v))
+    print(f"  {s:5d} ({8*s:5d} B)              {t / v.size * 1e9:6.2f}")
+del basura
+del x
+
+@njit(fastmath=True)
+def suma_filas(A):
+    acc = 0.0
+    for i in range(A.shape[0]):
+        for j in range(A.shape[1]):
+            acc += A[i, j]
+    return acc
+
+@njit(fastmath=True)
+def suma_columnas(A):
+    acc = 0.0
+    for j in range(A.shape[1]):
+        for i in range(A.shape[0]):
+            acc += A[i, j]
+    return acc
+
+n = 4096
+Ac = np.ones((n, n)); Af = np.asfortranarray(Ac)
+print(f"\nsumar las {n*n} entradas de una matriz {n} x {n} float64 (128 MiB): mismos flops")
+tiempos = {}
+for nombre, A in (("C", Ac), ("Fortran", Af)):
+    for orden, f in (("filas", suma_filas), ("columnas", suma_columnas)):
+        _, tmed = mejor(lambda: f(A))
+        tiempos[(nombre, orden)] = tmed
+        print(f"  array {nombre:8s} recorrido por {orden:9s} {tmed*1e3:7.1f} ms")
+print(f"cociente columnas / filas en el array C: {tiempos[('C', 'columnas')] / tiempos[('C', 'filas')]:.0f}")
+```
+
+Up to $s = 8$ (64 B), time per element grows with stride, from 1.2 ns to 5.5 ns in the reference run: with $s = 1$ one line serves eight elements and with $s = 8$ each needs its own. Growth is somewhat under fivefold, not eightfold, because with regular strides the prefetcher still requests lines ahead and several travel at once. Beyond 64 B each element already occupies its own line and cost levels off between 5 and 7 ns, until 4 KiB strides put each access on a different page: the prefetcher does not cross page boundaries, each access misses in the TLB and cost jumps above 15 ns. The traversal table is the motivating experiment: in a C array, rows are contiguous and columns stride 32 KiB; in a Fortran array, the reverse. Code is the same; only whether the inner loop follows storage order changes.
+
+<Warning title="Transposing in NumPy is not free">
+`A.T` costs a microsecond because it is a view, but any later operation traversing it by rows traverses `A` by columns. If you will use it many times in an inner loop, materialize it with `np.ascontiguousarray(A.T)`, paying for a copy, or rewrite the loop to traverse `A` in its order.
+</Warning>
+
+### Lab 2: your CPU's roofline
+
+The third cell runs STREAM with Numba in parallel over all threads (`prange`), with 256 MiB arrays, then sweeps triad working-set size on one thread to see each level's bandwidth.
+
+```python run runtime=local title="STREAM: memory bandwidth"
+import time
+import numpy as np
+import numba
+from numba import njit, prange
+
+def mejor(f, rep=10):
+    f()
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+@njit(parallel=True)
+def copy(a, c):
+    for i in prange(a.size): c[i] = a[i]
+@njit(parallel=True)
+def scale(b, c, q):
+    for i in prange(b.size): b[i] = q * c[i]
+@njit(parallel=True)
+def add(a, b, c):
+    for i in prange(a.size): c[i] = a[i] + b[i]
+@njit(parallel=True)
+def triad(a, b, c, q):
+    for i in prange(a.size): a[i] = b[i] + q * c[i]
+
+N = 2**25                                   # 256 MiB por array: más de 4 veces los 36 MiB de L3
+a, b, c = np.full(N, 1.0), np.full(N, 2.0), np.zeros(N)
+print(f"N = {N}, tres arrays de {8*N/2**20:.0f} MiB, {numba.get_num_threads()} hilos")
+print("kernel   bytes/elem (STREAM)   GB/s (mejor de 10)")
+bw = {}
+for nombre, f, nbytes in (("copy", lambda: copy(a, c), 16), ("scale", lambda: scale(b, c, 3.0), 16),
+                          ("add", lambda: add(a, b, c), 24), ("triad", lambda: triad(a, b, c, 3.0), 24)):
+    bw[nombre] = nbytes * N / mejor(f) / 1e9
+    print(f"  {nombre:6s}  {nbytes:5d}                 {bw[nombre]:6.1f}")
+print(f"triad con el tráfico real (32 B/elem, la escritura trae antes la línea): {bw['triad'] * 32 / 24:.1f} GB/s")
+del a, b, c
+
+@njit
+def triad_reps(a, b, c, q, reps):           # un hilo; el bucle de repeticiones dentro de Numba
+    for _ in range(reps):
+        for i in range(a.size):
+            a[i] = b[i] + q * c[i]
+
+print("\ntriad en un hilo según el conjunto de trabajo (3 arrays)")
+for kib in [24, 48, 96, 384, 1536, 3072, 6144, 24576, 98304, 393216]:
+    m = kib * 1024 // 24
+    a2, b2, c2 = np.ones(m), np.ones(m), np.ones(m)
+    reps = max(2, int(4e8 // (24 * m)))
+    t = mejor(lambda: triad_reps(a2, b2, c2, 3.0, reps), rep=5)
+    print(f"  {kib:>7d} KiB   {24 * m * reps / t / 1e9:6.1f} GB/s")
+```
+
+In the reference run, the four kernels gave 32 to 43 GB/s by STREAM's convention, and triad 40.7 GB/s, or 54.3 GB/s physical traffic counting *write-allocate*: 61% of theoretical 89.6 GB/s. The difference from theoretical peak is normal, not a measurement failure: DRAM loses cycles opening and closing rows and alternating reads and writes, and other processes used memory simultaneously. The single-thread sweep shows bandwidth hierarchy: 127 GB/s when all three arrays fit in L1, about 53 in L2, 22 to 44 in L3 and about 8 GB/s from DRAM. One thread cannot saturate memory, and Little's law explains why.
+
+The fourth cell measures practical peak with `np.matmul` (OpenBLAS, all cores) and places measured kernels from the intensity table on the roofline: NumPy dot product and matrix–vector, the Numba 5-point stencil, and matmul of growing size. Intensities use actual CPU traffic: stencil and matmul write, and each byte written counts twice.
+
+```python run runtime=local title="Practical peak, measured kernels and roofline"
+import time
+import numpy as np
+from numba import njit, prange
+
+def mejor(f, rep=7):
+    f()
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+pico, kernels = {}, []                      # kernels: (nombre, flops, bytes de DRAM según el modelo, segundos)
+for n in (32, 64, 128, 256, 512, 1024, 2048, 4096):        # primero lo que usa OpenBLAS
+    A, B = np.ones((n, n)), np.ones((n, n))
+    k = max(1, 2**27 // n**3)               # repite los productos pequeños para medir algo más que el reloj
+    def f():
+        for _ in range(k): A @ B
+    kernels.append((f"matmul {n}", 2 * n**3 * k, 32 * n * n * k, mejor(f)))   # A y B leídas, C escrita (x2)
+for dt in (np.float64, np.float32):
+    n = 4096
+    A, B = np.ones((n, n), dtype=dt), np.ones((n, n), dtype=dt)
+    pico[np.dtype(dt).name] = 2 * n**3 / mejor(lambda: A @ B, rep=5) / 1e9
+    print(f"pico práctico np.matmul {np.dtype(dt).name}, n = {n}: {pico[np.dtype(dt).name]:6.0f} GFLOP/s")
+del A, B
+N = 2**25
+a, b, c = np.ones(N), np.ones(N), np.ones(N)
+kernels.insert(0, ("dot", 2 * N, 16 * N, mejor(lambda: b @ c, rep=10)))
+n = 8192
+M, xv = np.ones((n, n)), np.ones(n)
+kernels.insert(1, ("matvec", 2 * n * n, 8 * n * n, mejor(lambda: M @ xv, rep=10)))
+del M
+
+@njit(parallel=True)                        # después, lo que usa los hilos de Numba
+def triad(a, b, c, q):
+    for i in prange(a.size): a[i] = b[i] + q * c[i]
+B_mem = 32 * N / mejor(lambda: triad(a, b, c, 3.0)) / 1e9      # tráfico real de triad: 32 B por elemento
+print(f"ancho de banda (triad, 32 B/elem): {B_mem:.0f} GB/s;  punto de equilibrio: {pico['float64'] / B_mem:.1f} flops/B\n")
+del a, b, c
+
+@njit(parallel=True, fastmath=True)
+def stencil(u, v, c0, c1):
+    for i in prange(1, u.shape[0] - 1):
+        for j in range(1, u.shape[1] - 1):
+            v[i, j] = c0 * u[i, j] + c1 * (u[i - 1, j] + u[i + 1, j] + u[i, j - 1] + u[i, j + 1])
+U = np.ones((n, n)); V = np.zeros_like(U)
+p = (n - 2) ** 2
+kernels.insert(2, ("stencil", 6 * p, 24 * p, mejor(lambda: stencil(U, V, 0.5, 0.125))))
+del U, V
+print(f"{'kernel':12s} {'I (flops/B)':>11s} {'GFLOP/s':>9s} {'techo':>9s} {'% techo':>8s}")
+for nombre, w, q, t in kernels:
+    I = w / q
+    techo = min(pico["float64"], I * B_mem)
+    print(f"{nombre:12s} {I:11.3f} {w / t / 1e9:9.1f} {techo:9.1f} {100 * w / t / 1e9 / techo:7.0f}%")
+
+import matplotlib.pyplot as plt                # el roofline con los kernels medidos encima
+Is = np.logspace(-4, 10, 200, base=2)
+fig, ax = plt.subplots(figsize=(7, 4.5))
+ax.loglog(Is, np.minimum(pico["float64"], Is * B_mem), "k-", lw=2, label="techo: min(P, I·B)")
+for nombre, w, q, t in kernels:
+    ax.loglog(w / q, w / t / 1e9, "o", label=nombre)
+ax.set_xlabel("intensidad aritmética (flops por byte de DRAM)")
+ax.set_ylabel("GFLOP/s")
+ax.legend(fontsize=7, ncol=2)
+plt.show()
+```
+
+What the reference-run table says:
+
+- **The three low-intensity kernels are near their memory roof** (80 to 91%): optimizing arithmetic offers nothing; only moving fewer bytes helps, for example with a smaller type or fusion with the next kernel.
+- **Small matmuls fall far below any roof**, and not because of memory: with $n = 32$ all three matrices (24 KiB) fit in L1, so the DRAM roof does not apply. Up to $n = 128$ they reach 6 to 8% of the roof: fixed per-call cost dominates (checking arguments, preparing blocks, distributing work among threads), not amortized by $2 \cdot 32^3 = 65536$ flops per call. These are also the noisiest sizes across runs.
+- **From $n = 256$ matmul rises toward peak** (38% of roof with $n = 256$, 70% at 512, 99% at 4096), with variation across runs: in the reference, $n = 1024$ remained at 51%. Its intensity (with mandatory traffic, $n/16$ flops/B) far exceeds the balance point, and OpenBLAS turns theoretical intensity into real reuse through multilevel tiling.
+
+The last cell does the same on GPU, if you have CUDA, with PyTorch: triad in `float32` for bandwidth and matmul in `float64`, `float32` and `float16` for peaks. On the reference machine (RTX 4060 Laptop, 8 GB GDDR6), triad gave 204 GB/s and matmul 0.2 TFLOP/s in `float64`, 6.1 in `float32` and 28.5 in `float16`. The ratio above one hundred between `float16` and `float64` is a consumer-GPU design decision, dedicating almost all compute silicon to low precision. The balance point goes from 1 flop per byte in `float64` to 30 in `float32` and 140 in `float16`.
+
+```python run runtime=local title="The GPU roofline (if CUDA is available)"
+import torch
+
+if not torch.cuda.is_available():
+    print("No hay GPU con CUDA: esta celda no mide nada.")
+else:
+    dev = torch.device("cuda")
+    print(torch.cuda.get_device_name(0))
+    def mejor_gpu(f, rep=20):
+        f(); torch.cuda.synchronize()
+        ts = []
+        for _ in range(rep):
+            e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            e0.record(); f(); e1.record(); torch.cuda.synchronize()
+            ts.append(e0.elapsed_time(e1) / 1e3)
+        return min(ts)
+    M = 2**26                                                  # 256 MiB por array en float32
+    a, b, c = (torch.ones(M, device=dev) for _ in range(3))
+    bw = 12 * M / mejor_gpu(lambda: torch.add(b, c, alpha=3.0, out=a)) / 1e9
+    print(f"triad float32: {bw:.0f} GB/s")
+    del a, b, c
+    torch.backends.cuda.matmul.allow_tf32 = False             # float32 de verdad, sin TF32
+    for dt in (torch.float64, torch.float32, torch.float16):
+        n = 4096 if dt != torch.float64 else 2048
+        A, B = torch.ones(n, n, device=dev, dtype=dt), torch.ones(n, n, device=dev, dtype=dt)
+        P = 2 * n**3 / mejor_gpu(lambda: A @ B, rep=10) / 1e9
+        print(f"matmul {str(dt):14s} n = {n}: {P:8.0f} GFLOP/s   punto de equilibrio {P / bw:6.1f} flops/B")
+        del A, B
+    torch.cuda.empty_cache()
+```
+
+## In tools
+
+- **Measure from Python**: `time.perf_counter` with warm-up and repetitions, as in the cells, or `timeit`; on GPU, CUDA events and `torch.cuda.synchronize` (seen in <Ref to="m00.benchmarking-methodology">benchmarking methodology</Ref>). `np.show_config()` says which BLAS your NumPy uses (official NumPy wheels use OpenBLAS), and `threadpoolctl` limits its threads to measure one core.
+- **Inspect topology**: on Linux, `lscpu`, `lscpu --caches` and `/sys/devices/system/cpu/cpu0/cache/`; on Windows, WMI (`Win32_CacheMemory`) or Sysinternals Coreinfo; on either, hwloc's `lstopo` draws the core and cache tree.
+- **Performance counters**: cores count cache misses, TLB misses and memory bytes in hardware. On Linux, `perf stat -e cache-references,cache-misses,LLC-load-misses ./programa` reads them without changing the program, LIKWID (`likwid-perfctr`) measures flops and memory data volume per code region with them, and Intel Advisor draws rooflines from your own kernel measurements. On Windows the equivalent is Intel VTune. They let you measure traffic rather than infer it from the intensity table.
+- **Real STREAM**: official C and Fortran code compiled with OpenMP gives figures comparable across machines; the cell's Numba version is a teaching reproduction.
+
+## Common mistakes
+
+<Warning title="Counting only flops">
+An algorithm with fewer flops can be slower if it moves more bytes: naive and reordered multiplication perform the same $2n^3$ operations and differ by a factor of eight in simulated traffic. Compute arithmetic intensity before comparing costs.
+</Warning>
+
+<Warning title="Extrapolating from data that fit in cache">
+A benchmark with a 1 MiB array measures L2, not DRAM. If the real problem occupies gigabytes, measure with working sets larger than L3 or the result will be optimistic by a factor of several (in the single-thread triad table, more than five between L2 and DRAM).
+</Warning>
+
+<Warning title="Measuring once without warm-up or dispersion">
+On a laptop with turbo and thermal throttling, the first and tenth measurements can differ greatly, and other processes change available L3 and bandwidth. Warm up, repeat, report the minimum or median with dispersion, and repeat the experiment at another time before drawing conclusions from small differences.
+</Warning>
+
+<Warning title="Assuming a transposed view is free">
+`A.T`, `A[:, ::k]` and `np.swapaxes` do not copy, but change strides. Cost appears later in each strided traversal. Inspect `arr.strides` and `arr.flags` when a kernel takes longer than expected.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="intensidad-dot" title="Dot-product intensity" difficulty={1} question="What is the arithmetic intensity of dot product $\vb{x}\T\vb{y}$ of two `float64` vectors of large length $n$, in flops per byte read from memory?" answer={0.125} rtol={1e-6} hints={["Count operations: one multiplication and one addition per component pair.", "Count bytes: each component of each vector is read once."]} solution="There are $n$ multiplications and $n$ additions (counting the first as addition to zero): $2n$ flops. Reading $2n$ 8-byte numbers gives $16n$ bytes. $I = 2n/16n = 0.125$ flops per byte, among the lowest possible intensities: dot product is memory-bound on any current machine." commonMistakes={{ "0.25": "You counted one vector or one byte in two: both vectors are read, $16n$ bytes.", "0.0625": "You counted one flop per pair instead of two (multiplication and addition).", "0.5": "That would be intensity in `float32` counting only one vector; in `float64` each number is 8 bytes." }} />
+
+<NumericExercise id="intensidad-matmul" title="Ideal matmul intensity" difficulty={1} question="What is the ideal arithmetic intensity of product $\mat{C} = \mat{A}\mat{B}$ of $n \times n$ matrices in `float32` if each of $\mat{A}$, $\mat{B}$ and $\mat{C}$ is read or written once, with $n = 4096$? Give flops per byte." answer={682.6666666666666} rtol={1e-3} hints={["Classical multiplication performs $n^3$ multiplications and $n^3$ additions.", "Three matrices of $n^2$ 4-byte numbers."]} solution="$W = 2n^3$ flops and $Q = 3 \cdot 4 n^2 = 12n^2$ bytes, so $I = 2n^3/(12n^2) = n/6 = 4096/6 \approx 682.7$ flops per byte, over two hundred times the reference CPU's balance point and almost five times its GPU's in `float16`. No real matmul approaches that intensity with respect to DRAM (caches are finite), but good tiling makes traffic small relative to computation." commonMistakes={{ "341.3333333333333": "You used 8 bytes per number: that is `float64`.", "1024": String.raw`You counted only $\mat{A}$ and $\mat{B}$; $\mat{C}$ is also written.`, "2730.6666666666665": "You forgot bytes per element: $2n^3/(3n^2) = 2n/3$ counts numbers, not bytes." }} />
+
+<Quiz id="columnas-lento" title="Columns versus rows" difficulty={2} question="You traverse a C-order NumPy array of $10000 \times 10000$ `float64` values, summing entries once by rows and once by columns with a compiled loop. They perform exactly the same operations. Why is column traversal much slower?" options={["Because each column access strides 80000 bytes: each element falls in a different line and page, so L1 misses (the line's other seven numbers are evicted before use), the TLB misses and prefetching cannot get ahead.", "Because computing the address of $A[i, j]$ by columns needs more index operations than by rows.", "Because NumPy must copy each column to a contiguous buffer before reading it.", "Because L1 stores whole matrix rows and column traversal must fetch a whole row for each element.", "Because summing in a different order changes rounding and forces slower instructions."]} answer={0} optionNotes={["Correct. A row occupies 80000 B and the next use of a line is in the next column, after touching 10000 distinct lines (640 KB), far more than L1 holds: each element pays at least a trip to L2 and an address translation outside TLB, while by rows each line serves eight consecutive elements and arrives before requested.", String.raw`The address is $8(10000\,i + j)$ in both cases: the same product and sum. Index computation does not depend on order.`, "A compiled loop over the array copies nothing: it reads each element in place. Copies appear if you explicitly request `np.ascontiguousarray`.", "Caches store 64 B lines, not rows. An 80000 B row does not even fit in a 48 KiB L1.", "Summation order changes rounding, but instructions are the same. The order-of-magnitude time difference is explained by memory traffic."]} explanation="The difference is where each datum is when requested. This is the same phenomenon the lab cell measures with a $4096 \times 4096$ matrix." />
+
+<Quiz id="conflicto-columnas" title="Same capacity, fewer ways" difficulty={2} question="An $8 \times 8$ row-major matrix with 4 elements per line (16 lines; row $r$ occupies lines $2r$ and $2r + 1$) is traversed by columns with an 8-line, 4-way LRU cache: 2 sets, and line $\ell$ maps to set $\ell \bmod 2$. With 8 fully associative lines the hit rate is 75%. What happens with this cache?" options={["It also hits 75%: same capacity, and a column uses only 8 lines.", String.raw`It hits 0% due to conflict misses: all 8 lines of each column are even or all odd, so all map to the same set, which has only 4 ways.`, "It hits 0% due to capacity misses: 8 lines do not fit a 16-line matrix.", "It hits 37.5%: half the reuses find their line in the set.", "It hits 0% solely because of LRU: a better replacement policy would restore 75%."]} answer={1} optionNotes={["Total capacity is the same, but a line cannot go anywhere: only into its set. Examine which sets a column's lines use.", String.raw`Correct. Column $c$ uses lines $2r + \lfloor c/4 \rfloor$, $r = 0, \dots, 7$: all have the same parity. Eight lines compete for 4 ways of one set, and LRU with a cyclic pattern of 8 over 4 always evicts the next needed one. There are 16 compulsory and 48 conflict misses.`, "The fully associative cache with the same 8 lines hits 75%: a column's working set fits. By definition this is conflict, not capacity.", "With LRU and a cyclic traversal of 8 lines over 4 ways, each line is evicted just before it is needed: none hits. An optimal policy could hit some, but not LRU.", "No policy can keep more than 4 of the 8 lines in that set, so at best some reuses hit. The root issue is mapping, not replacement."]} explanation="Conflict misses occur when access strides make many active lines share a set. This is the power-of-two issue in real matrices, addressed with greater associativity, padding or changing traversal." />
+
+<NumericExercise id="bloque-l2" title="The block that fits in L2" difficulty={2} question="You want to multiply `float64` matrices in $b \times b$ blocks so the three active blocks (of $\mat{A}$, $\mat{B}$ and $\mat{C}$) fit at once in a 2 MiB L2, assuming perfect cache filling. What is the largest integer $b$?" answer={295} rtol={1e-9} hints={["Three blocks of $b^2$ 8-byte numbers.", "2 MiB is $2^{21}$ bytes."]} solution="We need $3 \cdot 8 \cdot b^2 \le 2^{21}$, that is, $b \le \sqrt{2^{21}/24} = \sqrt{87381.3} \approx 295.6$, so $b = 295$. In practice choose a smaller $b$ divisible by SIMD width, because cache is not fully associative, shares space with other data and needs headroom." commonMistakes={{ "512": String.raw`That block fits alone: $\sqrt{2^{21}/8}$. Three are needed at once.`, "362": String.raw`You counted two blocks: $\sqrt{2^{21}/16}$. The $\mat{C}$ block must fit too.`, "418": "You used 4 bytes per number: that is `float32`.", "296": String.raw`$296^2 \cdot 24 = 2102784 > 2097152$: it does not fit. Round down.` }} />
+
+<NumericExercise id="stream-real" title="What STREAM does not count" difficulty={2} question="An x86 CPU reports 45 GB/s on STREAM's triad kernel ($a_i = b_i + q\,c_i$, counted as 24 bytes per iteration). If each write first fetches the line into cache (write-allocate), how many GB/s actually move between DRAM and chip?" answer={60} rtol={1e-6} hints={["How many bytes really cross per iteration? Two reads, one write and something else.", "Writing $a_i$ first requires reading the $a$ line."]} solution="Each iteration reads $b_i$ and $c_i$ (16 B), reads the $a_i$ line for write-allocate (8 B), and writes $a_i$ (8 B): 32 B instead of 24. Physical bandwidth is $45 \cdot 32/24 = 60$ GB/s. That is why a read-only kernel like dot product can appear faster than STREAM bandwidth." commonMistakes={{ "45": "That is STREAM's figure, which excludes the prior read of the written line.", "33.75": "You inverted the ratio: actual traffic is greater than counted, so physical bandwidth is too.", "90": "You counted twice the bytes per iteration; only the write costs double." }} />
+
+<NumericExercise id="little" title="Lines in flight" difficulty={2} question="A core can have at most 16 cache misses in flight, each a 64 B line, and DRAM latency is 100 ns. By Little's law, what maximum DRAM bandwidth can that core sustain alone, in GB/s?" answer={10.24} rtol={1e-3} hints={["Little's law: requests in flight = rate × service time.", "Byte rate is (bytes in flight) / latency."]} solution="At most $16 \cdot 64 = 1024$ bytes are in flight, and each request takes $10^{-7}$ s. The rate is $1024 / 10^{-7} = 1.024 \times 10^{10}$ B/s $= 10.24$ GB/s. This is the order of magnitude of the lab's single-thread DRAM triad and why STREAM needs many cores to saturate memory." commonMistakes={{ "0.64": "You divided 64 B by 100 ns: bandwidth with one miss in flight, as in pointer chasing.", "1.6": "You multiplied 16 by 100 ns rather than dividing bytes in flight by latency.", "102.4": "Check powers of ten: 100 ns is $10^{-7}$ s, not $10^{-8}$." }} />
+
+<NumericExercise id="decodificacion-llm" title="Tokens per second with batch 1" difficulty={2} question="You generate text with a 7000-million-parameter `float16` model, batch 1, on a GPU with 256 GB/s bandwidth. Every token requires reading all weights once and other traffic is negligible. What is the maximum tokens per second?" answer={18.285714285714285} rtol={2e-3} hints={["How many bytes do the weights occupy?", "Time per token is at least bytes / bandwidth."]} solution="Weights occupy $7 \times 10^9 \cdot 2 = 1.4 \times 10^{10}$ bytes. Reading them at 256 GB/s takes $1.4 \times 10^{10} / 2.56 \times 10^{11} = 0.0547$ s, so at most $1/0.0547 \approx 18.3$ tokens per second, regardless of GPU TFLOP/s. Intensity is 1 flop per byte (two flops per two-byte weight): far below the balance point. Quantizing to 4 bits or processing multiple requests in the same batch are two options." commonMistakes={{ "36.57142857142857": "You counted one byte per parameter; `float16` uses two.", "9.142857142857142": "You counted four bytes per parameter: that is `float32`.", "0.0546875": "That is time per token in seconds; the question asks tokens per second." }} />
+
+<Quiz id="limitados-memoria" title="Which are memory-bound?" difficulty={3} question="A CPU has a `float64` peak of 340 GFLOP/s and 60 GB/s DRAM bandwidth. All data are `float64` and hundreds of megabytes unless stated otherwise. Which kernels are DRAM bandwidth-bound?" options={["Dot product of two vectors of $10^8$ components.", String.raw`Matrix–vector with a $10^4 \times 10^4$ matrix.`, String.raw`A $4096 \times 4096$ matmul using BLAS.`, String.raw`A $4096 \times 4096$ matmul with compiled triple ijk loop, without blocking.`, String.raw`A thousand consecutive $64 \times 64$ matmuls on the same three matrices.`]} answer={[0, 1, 3]} optionNotes={[String.raw`Memory-bound: $I = 1/8$, far below $340/60 \approx 5.7$.`, String.raw`Memory-bound: $I \approx 2/8 = 1/4$, and no loop order increases it.`, String.raw`No: ideal intensity is $n/12 \approx 341$ flops per byte and BLAS uses tiling to keep actual traffic small. It is compute-bound.`, String.raw`Yes, even though the algorithm's ideal intensity is high: without tiling each access to a column of $\mat{B}$ fetches a line, and actual intensity is on the order of a quarter flop per byte. Intensity belongs to the implementation, not just the algorithm.`, "No: the three matrices occupy 96 KiB and remain in L2 after the first pass; DRAM traffic is negligible. If limited, it is by cache bandwidth or per-call cost."]} explanation="Roofline applies to actual intensity relative to the memory level supplying data. The same algorithm can be memory- or compute-bound depending on implementation, and a kernel whose data fit in cache is not DRAM-bound." />
+
+<ProofExercise id="cota-trafico" title="The matmul traffic lower bound" difficulty={3} statement="With fast memory of $M$ words, every classical $n \times n$ matrix multiplication computing each of the $n^3$ products once moves at least $n^3/(2\sqrt{3}\sqrt{M}) - M$ words between slow and fast memory." setup="Split execution into consecutive segments of exactly $M$ transfers (the last may have fewer). Use the Loomis–Whitney inequality: $\abs{V} \le \sqrt{\abs{V_{xy}}\,\abs{V_{yz}}\,\abs{V_{xz}}}$ for every finite $V \subset \Z^3$." steps={[
+  { prompt: String.raw`How many distinct entries of $\mat{A}$ can participate in products in one segment?`, options: [String.raw`At most $2M$: those in fast memory at the start (at most $M$) plus those read during it (at most $M$).`, String.raw`At most $M$, because fast memory holds $M$ words.`, String.raw`All $n^2$, because the segment can use any.`], answer: 0, optionNotes: [String.raw`Correct. An operand must be in fast memory when used, and can only have arrived before or during the segment. The same holds for $\mat{B}$.`, String.raw`During the segment up to $M$ new words may replace others: up to $2M$ distinct entries can pass through fast memory in total.`, "An entry absent from fast memory and not read during the segment cannot be used: the argument depends on that restriction."] },
+  { prompt: String.raw`And how many distinct entries $c_{ij}$ can receive products in a segment?`, options: [String.raw`At most $3M$: its partial sum was in fast memory at the start (at most $M$), or is born in the segment and remains in fast memory at the end (at most $M$), or is read or written during the segment (reads and writes total at most $M$).`, String.raw`At most $2M$, as for $\mat{A}$ and $\mat{B}$: those present plus those read.`, String.raw`At most $M$: partial sums never leave fast memory.`], answer: 0, optionNotes: [String.raw`Correct. A partial sum born in the segment cannot be discarded: it stays, is written, or is added to another partial sum for the same entry, already counted.`, String.raw`Partial sums of $\mat{C}$ can also arise inside the segment without being read: those ending in fast memory or written must be counted. Correct counting gives $3M$.`, "Partial sums are written to slow memory when space is needed and can be reread: there is no reason they must stay."] },
+  { prompt: String.raw`Let $V$ be the set of triples $(i, j, k)$ whose products are computed in the segment. How do you bound $\abs{V}$?`, options: [String.raw`The projections of $V$ onto $(i, k)$, $(k, j)$ and $(i, j)$ lie among the entries used of $\mat{A}$, $\mat{B}$ and $\mat{C}$; by Loomis–Whitney, $\abs{V} \le \sqrt{2M \cdot 2M \cdot 3M} = 2\sqrt{3}\,M^{3/2}$.`, String.raw`$\abs{V} \le \abs{V_{ik}} + \abs{V_{kj}} + \abs{V_{ij}} \le 7M$.`, String.raw`$\abs{V} \le \abs{V_{ik}}\,\abs{V_{kj}} \le 4M^2$.`], answer: 0, optionNotes: [String.raw`Correct. Every triple simultaneously needs $a_{ik}$, $b_{kj}$ and a partial sum of $c_{ij}$.`, String.raw`False: an $m \times m \times m$ cube has $m^3$ triples and projections of $m^2$; $m^3$ is not bounded by $3m^2$.`, String.raw`True but too weak: it gives a lower bound of order $n^3/M$, not $n^3/\sqrt{M}$.`] },
+  { prompt: "How do you conclude?", options: [String.raw`At least $h \ge n^3/(2\sqrt{3}\,M^{3/2})$ segments are needed, and all but the last have $M$ transfers: $Q \ge M(h - 1) \ge n^3/(2\sqrt{3}\sqrt{M}) - M$.`, String.raw`At least $h \ge n^3/(2\sqrt{3}\,M^{3/2})$ segments are needed and $Q \ge Mh$, because all have $M$ transfers.`, String.raw`At least $h \ge n^2/M$ segments are needed, because the $n^2$ entries of each matrix must be read.`], answer: 0, optionNotes: [String.raw`Correct. The $-M$ covers the final segment, which may be incomplete.`, String.raw`The last segment may have fewer than $M$ transfers; hence $-M$.`, String.raw`That count gives only the trivial data-reading bound $\Omega(n^2)$, which does not see reuse.`] }
+]} conclusion="Therefore $Q = \Omega(n^3/\sqrt{M})$: tiling with blocks of side $\sqrt{M/3}$, moving $2\sqrt{3}\,n^3/\sqrt{M} + \bigO(n^2)$ words, is optimal up to a constant." />
+
+<CodeExercise id="transposicion-bloques" title="Blocked transpose" difficulty={3} prompt="Naive transposition reads $\mat{A}$ by rows and writes $\mat{B} = \mat{A}\T$ by columns, so each write touches a different line. Rewrite `transponer` to traverse the matrix in $b \times b$ blocks and cause, in a 4 KiB cache with 4 ways and 64 B lines, fewer than half the misses of the naive version with $n = 64$. Record every `A[i][j]` read with `leer_A` and every `B[j][i]` write with `escribir_B` exactly once per element, and return the correct transpose for any $n$ (including when $b$ does not divide $n$)." starter={`from collections import OrderedDict
+
+class Cache:
+    """Caché LRU asociativa por conjuntos (direcciones en bytes)."""
+    def __init__(self, capacidad, linea=64, vias=4):
+        self.linea, self.vias = linea, vias
+        self.nconj = capacidad // (linea * vias)
+        self.conj = [OrderedDict() for _ in range(self.nconj)]
+        self.accesos = self.fallos = 0
+
+    def acceso(self, dir_byte):
+        bloque = dir_byte // self.linea
+        c = self.conj[bloque % self.nconj]
+        self.accesos += 1
+        if bloque in c:
+            c.move_to_end(bloque)
+            return True
+        self.fallos += 1
+        if len(c) == self.vias:
+            c.popitem(last=False)
+        c[bloque] = None
+        return False
+
+def leer_A(cache, n, i, j):          # A en orden por filas desde el byte 0, float64
+    cache.acceso(8 * (i * n + j))
+
+def escribir_B(cache, n, i, j):      # B justo detrás de A
+    cache.acceso(8 * n * n + 8 * (i * n + j))
+
+def transponer(A, cache, b=8):
+    """Devuelve B = A traspuesta (listas de listas) registrando los accesos en la caché."""
+    n = len(A)
+    B = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            leer_A(cache, n, i, j)
+            escribir_B(cache, n, j, i)
+            B[j][i] = A[i][j]
+    return B`} tests={`def _matriz(n):
+    return [[float(i * n + j) for j in range(n)] for i in range(n)]
+
+def _ingenua(n):
+    c = Cache(4096, 64, 4)
+    for i in range(n):
+        for j in range(n):
+            leer_A(c, n, i, j)
+            escribir_B(c, n, j, i)
+    return c.fallos
+
+def test_resultado():
+    "La traspuesta es correcta para varios n, también si b no divide a n"
+    for n in (1, 5, 13, 64):
+        A = _matriz(n)
+        B = transponer(A, Cache(4096, 64, 4))
+        assert B == [list(col) for col in zip(*A)], f"la traspuesta no es correcta con n = {n}"
+
+def test_un_acceso_por_elemento():
+    "Cada elemento se lee y se escribe exactamente una vez"
+    c = Cache(4096, 64, 4)
+    transponer(_matriz(64), c)
+    assert c.accesos == 2 * 64 * 64, f"se esperaban {2 * 64 * 64} accesos y hubo {c.accesos}"
+
+def test_menos_de_la_mitad_de_fallos():
+    "Con n = 64 y 4 KiB de 4 vías, menos de la mitad de fallos que la ingenua"
+    c = Cache(4096, 64, 4)
+    transponer(_matriz(64), c)
+    ref = _ingenua(64)
+    assert c.fallos < 0.5 * ref, f"{c.fallos} fallos frente a {ref} de la versión ingenua: hacen falta menos de {ref // 2}"`} solution={`from collections import OrderedDict
+
+class Cache:
+    """Caché LRU asociativa por conjuntos (direcciones en bytes)."""
+    def __init__(self, capacidad, linea=64, vias=4):
+        self.linea, self.vias = linea, vias
+        self.nconj = capacidad // (linea * vias)
+        self.conj = [OrderedDict() for _ in range(self.nconj)]
+        self.accesos = self.fallos = 0
+
+    def acceso(self, dir_byte):
+        bloque = dir_byte // self.linea
+        c = self.conj[bloque % self.nconj]
+        self.accesos += 1
+        if bloque in c:
+            c.move_to_end(bloque)
+            return True
+        self.fallos += 1
+        if len(c) == self.vias:
+            c.popitem(last=False)
+        c[bloque] = None
+        return False
+
+def leer_A(cache, n, i, j):
+    cache.acceso(8 * (i * n + j))
+
+def escribir_B(cache, n, i, j):
+    cache.acceso(8 * n * n + 8 * (i * n + j))
+
+def transponer(A, cache, b=8):
+    n = len(A)
+    B = [[0.0] * n for _ in range(n)]
+    for ii in range(0, n, b):
+        for jj in range(0, n, b):
+            for i in range(ii, min(ii + b, n)):
+                for j in range(jj, min(jj + b, n)):
+                    leer_A(cache, n, i, j)
+                    escribir_B(cache, n, j, i)
+                    B[j][i] = A[i][j]
+    return B`} hints={[String.raw`With $8 \times 8$ blocks, each row of the $\mat{A}$ block is one line and each column of the $\mat{B}$ block is 8 lines reused 8 times during the block.`, String.raw`Outer loops traverse block corners $(ii, jj)$ with stride $b$; inner loops traverse the block, stopping at $\min(ii + b, n)$.`, "Do not make the block too large: try $b = 16$ and inspect misses. Do both blocks fit in 4 KiB with 4 ways?"]} />
+
+## Summary
+
+<KeyIdea>On modern hardware moving data costs much more than operating on it: performance is determined by the hierarchy level holding data and how often they are reused, and roofline summarizes this as a bound, $\min(P,\ I \cdot B)$.</KeyIdea>
+
+- The hierarchy goes from registers (one cycle) and L1 (a few nanoseconds) to DRAM (over a hundred) and SSD (tens or hundreds of microseconds). DRAM latency barely improves; bandwidth is sustained by many accesses in flight, by Little's law.
+- Caches move 64 B lines and retain recently used data. Misses are compulsory, capacity or conflict; conflict misses appear with power-of-two strides.
+- Traversing an array in storage order (smallest strides inside) uses each line; strided traversal wastes it. NumPy transpose is a view: cost appears during traversal.
+- Tiling multiplies reuse: blocked matmul moves $\bigO(n^3/\sqrt{M})$ words, and Hong and Kung's bound says classical multiplication cannot move less up to a constant.
+- Arithmetic intensity $I = W/Q$ compared with machine balance point $P/B$ says whether a kernel is memory- or compute-bound. Dot product, matrix–vector, stencils, softmax and LLM decoding are memory-bound; large matmul is compute-bound.
+- The two numbers are measured with pointer chasing (latency) and STREAM (bandwidth), with warm-up, repetitions, out-of-cache data and a stated statistic.
+
+In the next lesson, <Ref to="m09-l20">vectorization in depth</Ref>, you will raise the compute roof with SIMD, measure <Ref to="m09.array-expression-traffic">NumPy expression traffic</Ref> and open up a high-performance GEMM. <Ref to="m09.race-conditions-false-sharing">False sharing</Ref>, parallelism fighting over one cache line, appears in the CPU parallelism lesson, and GPU <Ref to="m09.shared-memory-tiling">shared-memory tiling</Ref> is the same tiling one level lower. Later, roofline analyzes LLM training and inference: memory-bound decoding motivates techniques such as <Ref to="m21.prefill-decode-disaggregation">prefill–decode disaggregation</Ref>, and FlashAttention is designed around the memory hierarchy.

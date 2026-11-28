@@ -16,7 +16,8 @@ const PTS = makePoints(180, 7);
 const R0: Rect = { x0: 0.12, y0: 0.52, x1: 0.47, y1: 0.86 };
 const T0 = 120;
 
-export default function QuadtreeLab() {
+export default function QuadtreeLab({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('range');
   const [cap, setCap] = useState(4);
   const [rect, setRect] = useState<Rect>(R0);
@@ -109,39 +110,40 @@ export default function QuadtreeLab() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint={mode === 'range' ? 'Arrastra el rectángulo o sus esquinas. Sube y baja la capacidad de las hojas.' : 'Haz clic en un punto para elegirlo y mueve $\\theta$: las celdas en magenta se sustituyen por su centro de masas.'}
+      hint={mode === 'range' ? (en ? 'Drag the rectangle or its corners. Increase or decrease leaf capacity.' : 'Arrastra el rectángulo o sus esquinas. Sube y baja la capacidad de las hojas.') : (en ? 'Click a point to select it and move $\\theta$: magenta cells are replaced by their center of mass.' : 'Haz clic en un punto para elegirlo y mueve $\\theta$: las celdas en magenta se sustituyen por su centro de masas.')}
       controls={
         <>
           <Segmented
-            label="Consulta"
+            label={en ? "Query" : "Consulta"}
             value={mode}
             options={[
-              { value: 'range', label: 'Rango' },
+              { value: 'range', label: en ? 'Range' : 'Rango' },
               { value: 'bh', label: 'Barnes-Hut' },
             ]}
             onChange={setMode}
           />
-          <Slider label="Capacidad de una hoja $c$" value={cap} min={1} max={12} step={1} onChange={setCap} format={(v) => String(v)} color="var(--viz-1)" />
-          {mode === 'bh' && <Slider label="Umbral $\theta$" value={theta} min={0} max={1.5} step={0.05} onChange={setTheta} format={(v) => v.toFixed(2)} color="var(--viz-5)" />}
+          <Slider label={en ? "Leaf capacity $c$" : "Capacidad de una hoja $c$"} value={cap} min={1} max={12} step={1} onChange={setCap} format={(v) => String(v)} color="var(--viz-1)" />
+          {mode === 'bh' && <Slider label={en ? "Threshold $\\theta$" : "Umbral $\\theta$"} value={theta} min={0} max={1.5} step={0.05} onChange={setTheta} format={(v) => v.toFixed(2)} color="var(--viz-5)" />}
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos / hojas / altura" value={`${stats.nodes} / ${stats.leaves} / ${stats.depth}`} />
+          <Readout label={en ? "Nodes / leaves / height" : "Nodos / hojas / altura"} value={`${stats.nodes} / ${stats.leaves} / ${stats.depth}`} />
           {rq && (
             <>
-              <Readout label="Puntos en el rectángulo" value={String(rq.count)} color="var(--viz-1)" emphasis />
-              <Readout label="Nodos visitados" value={String(rq.cells.length)} />
-              <Readout label="Celdas contadas enteras" value={String(rq.cells.filter((c) => c.use === 'inside').length)} color="var(--viz-3)" />
-              <Readout label="Puntos examinados" value={`${rq.tested} de ${PTS.length}`} color="var(--viz-2)" />
+              <Readout label={en ? "Points in rectangle" : "Puntos en el rectángulo"} value={String(rq.count)} color="var(--viz-1)" emphasis />
+              <Readout label={en ? "Nodes visited" : "Nodos visitados"} value={String(rq.cells.length)} />
+              <Readout label={en ? "Cells counted whole" : "Celdas contadas enteras"} value={String(rq.cells.filter((c) => c.use === 'inside').length)} color="var(--viz-3)" />
+              <Readout label={en ? "Points examined" : "Puntos examinados"} value={`${rq.tested} ${en ? 'of' : 'de'} ${PTS.length}`} color="var(--viz-2)" />
             </>
           )}
           {bh && (
             <>
-              <Readout label="Interacciones" value={`${bh.used.length + bh.direct.length} de ${PTS.length - 1}`} color="var(--viz-5)" emphasis />
-              <Readout label="Celdas agregadas / puntos directos" value={`${bh.used.length} / ${bh.direct.length}`} />
-              <Readout label="Error relativo de la fuerza" value={`${(100 * bh.err).toFixed(bh.err < 0.001 ? 3 : 2)} %`} />
+              <Readout label={en ? "Interactions" : "Interacciones"} value={`${bh.used.length + bh.direct.length} ${en ? 'of' : 'de'} ${PTS.length - 1}`} color="var(--viz-5)" emphasis />
+              <Readout label={en ? "Aggregated cells / direct points" : "Celdas agregadas / puntos directos"} value={`${bh.used.length} / ${bh.direct.length}`} />
+              <Readout label={en ? "Relative force error" : "Error relativo de la fuerza"} value={`${(100 * bh.err).toFixed(bh.err < 0.001 ? 3 : 2)} %`} />
             </>
           )}
         </>
@@ -153,7 +155,7 @@ export default function QuadtreeLab() {
           width={S}
           height={S}
           role="img"
-          aria-label={mode === 'range' ? 'Árbol cuaternario con un rectángulo de consulta' : 'Árbol cuaternario con la aproximación de Barnes-Hut para un punto'}
+          aria-label={mode === 'range' ? (en ? 'Quadtree with query rectangle' : 'Árbol cuaternario con un rectángulo de consulta') : (en ? 'Quadtree with Barnes–Hut approximation for a point' : 'Árbol cuaternario con la aproximación de Barnes-Hut para un punto')}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: mode === 'bh' ? 'crosshair' : 'default' }}
           onPointerMove={onMove}
           onPointerUp={onUp}
@@ -236,14 +238,14 @@ export default function QuadtreeLab() {
             items={
               mode === 'range'
                 ? [
-                    { label: 'celda contenida: suma su cuenta', color: 'var(--viz-3)', kind: 'area' },
-                    { label: 'hoja del borde: se examinan sus puntos', color: 'var(--viz-2)', kind: 'area' },
-                    { label: 'punto dentro', color: 'var(--viz-1)', kind: 'dot' },
+                    { label: en ? 'contained cell: add its count' : 'celda contenida: suma su cuenta', color: 'var(--viz-3)', kind: 'area' },
+                    { label: en ? 'boundary leaf: examine its points' : 'hoja del borde: se examinan sus puntos', color: 'var(--viz-2)', kind: 'area' },
+                    { label: en ? 'point inside' : 'punto dentro', color: 'var(--viz-1)', kind: 'dot' },
                   ]
                 : [
-                    { label: 'celda agregada en su centro de masas', color: 'var(--viz-5)', kind: 'area' },
-                    { label: 'interacción directa', color: 'var(--viz-1)', kind: 'dot' },
-                    { label: 'punto elegido', color: 'var(--viz-8)', kind: 'dot' },
+                    { label: en ? 'cell aggregated at its center of mass' : 'celda agregada en su centro de masas', color: 'var(--viz-5)', kind: 'area' },
+                    { label: en ? 'direct interaction' : 'interacción directa', color: 'var(--viz-1)', kind: 'dot' },
+                    { label: en ? 'selected point' : 'punto elegido', color: 'var(--viz-8)', kind: 'dot' },
                   ]
             }
           />
@@ -251,9 +253,9 @@ export default function QuadtreeLab() {
             <RichText
               text={
                 rq
-                  ? `La cuenta sale de ${rq.cells.filter((c) => c.use === 'inside').length} celdas enteras y de ${rq.tested} puntos sueltos en las hojas del borde: el trabajo crece con el perímetro del rectángulo, no con su área.`
+                  ? (en ? `The count uses ${rq.cells.filter((c) => c.use === 'inside').length} whole cells and ${rq.tested} individual points in boundary leaves: the work grows with the rectangle’s perimeter, not its area.` : `La cuenta sale de ${rq.cells.filter((c) => c.use === 'inside').length} celdas enteras y de ${rq.tested} puntos sueltos en las hojas del borde: el trabajo crece con el perímetro del rectángulo, no con su área.`)
                   : bh
-                    ? `Con $\\theta = ${theta.toFixed(2)}$ la fuerza sobre el punto rojo usa ${bh.used.length + bh.direct.length} términos en lugar de ${PTS.length - 1}${theta === 0 ? ': con $\\theta = 0$ no se agrega nada y el cálculo es exacto.' : '.'}`
+                    ? (en ? `With $\\theta = ${theta.toFixed(2)}$ the force on the red point uses ${bh.used.length + bh.direct.length} terms instead of ${PTS.length - 1}${theta === 0 ? ': with $\\theta = 0$ nothing is aggregated and the calculation is exact.' : '.'}` : `Con $\\theta = ${theta.toFixed(2)}$ la fuerza sobre el punto rojo usa ${bh.used.length + bh.direct.length} términos en lugar de ${PTS.length - 1}${theta === 0 ? ': con $\\theta = 0$ no se agrega nada y el cálculo es exacto.' : '.'}`)
                     : ''
               }
             />

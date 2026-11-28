@@ -44,7 +44,8 @@ const R = 19;
  * Grafo x → y = sin x, u = x·y, z = x² + y + u². El lector activa o desactiva aristas; la suma de los productos a lo largo de los
  * caminos que siguen completos se compara con unas diferencias finitas de z(x), y el panel nombra los caminos que faltan.
  */
-export default function TotalDerivativePaths() {
+export default function TotalDerivativePaths({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [x, setX] = useState(X0);
   const [on, setOn] = useState<Record<EdgeKey, boolean>>(ALL_ON);
   const [hover, setHover] = useState<number | null>(null);
@@ -119,7 +120,8 @@ export default function TotalDerivativePaths() {
 
   return (
     <Widget
-      hint="Pulsa una arista (o usa los interruptores) para quitarla. Pasa el puntero por un camino de la tabla para verlo en el grafo."
+      locale={locale}
+      hint={en ? "Click an edge (or use the switches) to remove it. Hover over a path in the table to see it in the graph." : "Pulsa una arista (o usa los interruptores) para quitarla. Pasa el puntero por un camino de la tabla para verlo en el grafo."}
       onReset={() => {
         setX(X0);
         setOn(ALL_ON);
@@ -127,31 +129,31 @@ export default function TotalDerivativePaths() {
       }}
       controls={
         <>
-          <Slider label="Punto $x$" value={x} min={-2} max={2} step={0.01} onChange={setX} color="var(--ink-2)" />
+          <Slider label={en ? "Point $x$" : "Punto $x$"} value={x} min={-2} max={2} step={0.01} onChange={setX} color="var(--ink-2)" />
           {EDGES.map((e) => (
-            <Toggle key={e.key} label={`Arista $${e.from} \\to ${e.to}$`} checked={on[e.key]} onChange={(v) => setOn({ ...on, [e.key]: v })} />
+            <Toggle key={e.key} label={`${en ? 'Edge' : 'Arista'} $${e.from} \\to ${e.to}$`} checked={on[e.key]} onChange={(v) => setOn({ ...on, [e.key]: v })} />
           ))}
         </>
       }
       readouts={
         <>
-          <Readout label="Suma de los caminos completos" value={fmt(sum, 5)} emphasis color={ok ? 'var(--status-good, var(--viz-3))' : 'var(--viz-8)'} />
-          <Readout label="Diferencias finitas centradas, $h = 10^{-5}$" value={fmt(fd, 5)} />
-          <Readout label="Parcial $\partial z / \partial x$ con $y, u$ fijos" value={fmt(d.xz, 5)} />
+          <Readout label={en ? "Sum of complete paths" : "Suma de los caminos completos"} value={fmt(sum, 5)} emphasis color={ok ? 'var(--status-good, var(--viz-3))' : 'var(--viz-8)'} />
+          <Readout label={en ? "Centered finite differences, $h = 10^{-5}$" : "Diferencias finitas centradas, $h = 10^{-5}$"} value={fmt(fd, 5)} />
+          <Readout label={en ? "Partial $\\partial z / \\partial x$ with $y, u$ fixed" : "Parcial $\\partial z / \\partial x$ con $y, u$ fijos"} value={fmt(d.xz, 5)} />
           {ok ? (
             <Callout tone="good">
-              <RichText text={missing.length ? 'Coincide, aunque falten caminos: en este punto lo que falta suma cero. Mueve $x$.' : 'Coincide: la derivada total es la suma de los cuatro caminos.'} />
+              <RichText text={missing.length ? (en ? 'Matches, even with missing paths: their sum is zero at this point. Move $x$.' : 'Coincide, aunque falten caminos: en este punto lo que falta suma cero. Mueve $x$.') : (en ? 'Matches: the total derivative is the sum of the four paths.' : 'Coincide: la derivada total es la suma de los cuatro caminos.')} />
             </Callout>
           ) : (
             <Callout tone="warn">
-              <RichText text={`No coincide. ${missing.length === 1 ? 'Falta el camino' : 'Faltan los caminos'} ${missing.map((m) => `${m.name} (aporta ${fmt(m.c, 3)})`).join(', ')}.`} />
+              <RichText text={`${en ? 'Does not match.' : 'No coincide.'} ${missing.length === 1 ? (en ? 'Missing path' : 'Falta el camino') : (en ? 'Missing paths' : 'Faltan los caminos')} ${missing.map((m) => `${m.name} (${en ? 'contributes' : 'aporta'} ${fmt(m.c, 3)})`).join(', ')}.`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Grafo de dependencias de z respecto de x" style={{ display: 'block' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? "Dependency graph of z with respect to x" : "Grafo de dependencias de z respecto de x"} style={{ display: 'block' }}>
           {EDGES.map((e) => {
             const g = geom(e.key, e.from, e.to);
             const c = edgeColor(e.key);
@@ -186,7 +188,7 @@ export default function TotalDerivativePaths() {
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center', margin: '0.1rem 0 0.6rem' }}>
         <RichText text="$y = \sin x$, $\quad u = x\,y$, $\quad z = x^2 + y + u^2$" />
       </div>
-      <div role="table" aria-label="Contribución de cada camino" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 8rem) minmax(0, 1fr) minmax(0, 3.5rem)', gap: '0.55rem 0.75rem', fontSize: 'var(--text-sm)', alignItems: 'center' }}>
+      <div role="table" aria-label={en ? "Contribution of each path" : "Contribución de cada camino"} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 8rem) minmax(0, 1fr) minmax(0, 3.5rem)', gap: '0.55rem 0.75rem', fontSize: 'var(--text-sm)', alignItems: 'center' }}>
         {PATHS.map((p, i) => {
           const live = active[i];
           return [

@@ -23,7 +23,8 @@ const sd3 = (v: number[]) => {
   return Math.sqrt(((v[0] - m) ** 2 + (v[1] - m) ** 2 + (v[2] - m) ** 2) / 3);
 };
 
-export default function LassoPathCorrelated() {
+export default function LassoPathCorrelated({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [rho, setRho] = useState(INIT.rho);
   const [alpha, setAlpha] = useState(INIT.alpha);
   const [seed, setSeed] = useState(INIT.seed);
@@ -87,7 +88,7 @@ export default function LassoPathCorrelated() {
   const panel = (title: string, coefs: number[][], beta: number[]) => (
     <Cell>
       <PanelTitle text={title} />
-      <Plot x={[x0, DEC + (narrow ? 0.42 : 0.2)]} y={[yr[0] - 0.14 * span, yr[1]]} equal={false} height={narrow ? 230 : 290} grid={false} ticks={false} axes={false} ariaLabel={`Camino de coeficientes: ${title}`}>
+      <Plot x={[x0, DEC + (narrow ? 0.42 : 0.2)]} y={[yr[0] - 0.14 * span, yr[1]]} equal={false} height={narrow ? 230 : 290} grid={false} ticks={false} axes={false} ariaLabel={`${en ? 'Coefficient path' : 'Camino de coeficientes'}: ${title}`}>
         {[0, 1, 2, 3].map((d) => (
           <Segment key={d} from={[d, yr[0]]} to={[d, yr[1]]} color="var(--viz-grid)" width={1} />
         ))}
@@ -126,36 +127,36 @@ export default function LassoPathCorrelated() {
     <Widget
       onReset={reset}
       layout="bottom"
-      hint="Cambia la semilla: con $\rho$ alto, el lasso pasa el peso del grupo de una variable a otra; la elastic net lo reparte. Mueve la línea discontinua para leer los coeficientes."
+      hint={en ? "Change the seed: with high $\\rho$, lasso shifts group weight from one variable to another; elastic net shares it. Move the dashed line to read coefficients." : "Cambia la semilla: con $\\rho$ alto, el lasso pasa el peso del grupo de una variable a otra; la elastic net lo reparte. Mueve la línea discontinua para leer los coeficientes."}
       controls={
         <>
-          <Slider label="Correlación del grupo $\rho$" value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />
-          <Slider label="Semilla de la muestra" value={seed} min={1} max={SEEDS} step={1} onChange={(v) => setSeed(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Mezcla $\alpha$ de la elastic net" value={alpha} min={0.1} max={0.9} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
-          <Slider label="Posición en el camino, $\log_{10}(\lambda_{\max}/\lambda)$" value={pos} min={0} max={DEC} step={0.05} onChange={setPos} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Group correlation $\\rho$" : "Correlación del grupo $\\rho$"} value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Sample seed" : "Semilla de la muestra"} value={seed} min={1} max={SEEDS} step={1} onChange={(v) => setSeed(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Elastic net mixture $\\alpha$" : "Mezcla $\\alpha$ de la elastic net"} value={alpha} min={0.1} max={0.9} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Position on the path, $\\log_{10}(\\lambda_{\\max}/\\lambda)$" : "Posición en el camino, $\\log_{10}(\\lambda_{\\max}/\\lambda)$"} value={pos} min={0} max={DEC} step={0.05} onChange={setPos} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.25rem 1.25rem', minWidth: 0 }}>
           <div style={{ minWidth: 0 }}>
-            <Readout label="Lasso: $\hat\beta_1, \hat\beta_2, \hat\beta_3$ en esta muestra" value={fmtG(bl.slice(0, 3))} color={ROLE.u} />
-            <Readout label="Lasso, 30 muestras: variables del grupo activas (media)" value={num(sl.act, 2)} />
-            <Readout label="Lasso, 30 muestras: desv. típica dentro del grupo" value={num(sl.disp, 3)} />
-            <Readout label="Lasso: la mayor es $x_1, x_2, x_3$ (veces de 30)" value={sl.winner.join(' / ')} />
+            <Readout label={en ? "Lasso: $\\hat\\beta_1, \\hat\\beta_2, \\hat\\beta_3$ in this sample" : "Lasso: $\\hat\\beta_1, \\hat\\beta_2, \\hat\\beta_3$ en esta muestra"} value={fmtG(bl.slice(0, 3))} color={ROLE.u} />
+            <Readout label={en ? "Lasso, 30 samples: active group variables (mean)" : "Lasso, 30 muestras: variables del grupo activas (media)"} value={num(sl.act, 2)} />
+            <Readout label={en ? "Lasso, 30 samples: within-group standard deviation" : "Lasso, 30 muestras: desv. típica dentro del grupo"} value={num(sl.disp, 3)} />
+            <Readout label={en ? "Lasso: largest is $x_1, x_2, x_3$ (times out of 30)" : "Lasso: la mayor es $x_1, x_2, x_3$ (veces de 30)"} value={sl.winner.join(' / ')} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <Readout label="Elastic net: $\hat\beta_1, \hat\beta_2, \hat\beta_3$ en esta muestra" value={fmtG(be.slice(0, 3))} color={ROLE.u} />
-            <Readout label="Elastic net, 30 muestras: variables del grupo activas" value={num(se.act, 2)} />
-            <Readout label="Elastic net, 30 muestras: desv. típica dentro del grupo" value={num(se.disp, 3)} />
-            <Readout label="Suma del grupo: lasso, elastic net (verdad 3)" value={`${num(bl[0] + bl[1] + bl[2], 2)}, ${num(be[0] + be[1] + be[2], 2)}`} />
+            <Readout label={en ? "Elastic net: $\\hat\\beta_1, \\hat\\beta_2, \\hat\\beta_3$ in this sample" : "Elastic net: $\\hat\\beta_1, \\hat\\beta_2, \\hat\\beta_3$ en esta muestra"} value={fmtG(be.slice(0, 3))} color={ROLE.u} />
+            <Readout label={en ? "Elastic net, 30 samples: active group variables" : "Elastic net, 30 muestras: variables del grupo activas"} value={num(se.act, 2)} />
+            <Readout label={en ? "Elastic net, 30 samples: within-group standard deviation" : "Elastic net, 30 muestras: desv. típica dentro del grupo"} value={num(se.disp, 3)} />
+            <Readout label={en ? "Group sum: lasso, elastic net (truth 3)" : "Suma del grupo: lasso, elastic net (verdad 3)"} value={`${num(bl[0] + bl[1] + bl[2], 2)}, ${num(be[0] + be[1] + be[2], 2)}`} />
           </div>
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
             <Callout tone={rho >= 0.8 ? 'warn' : 'info'}>
               <RichText
                 text={
                   rho >= 0.8
-                    ? `Con $\\rho = ${num(rho, 2)}$ el lasso da al grupo una dispersión media de ${num(sl.disp, 2)} frente a ${num(se.disp, 2)} de la elastic net: qué variable se lleva el peso depende de la muestra, no del modelo, que es simétrico.`
-                    : `Con correlación moderada los dos métodos tratan el grupo de forma parecida. Sube $\\rho$ por encima de 0.9.`
+                    ? (en ? `With $\\rho = ${num(rho, 2)}$ lasso gives the group mean dispersion ${num(sl.disp, 2)} versus ${num(se.disp, 2)} for elastic net: which variable carries the weight depends on the sample, not the symmetric model.` : `Con $\\rho = ${num(rho, 2)}$ el lasso da al grupo una dispersión media de ${num(sl.disp, 2)} frente a ${num(se.disp, 2)} de la elastic net: qué variable se lleva el peso depende de la muestra, no del modelo, que es simétrico.`)
+                    : (en ? `With moderate correlation both methods treat the group similarly. Raise $\\rho$ above 0.9.` : `Con correlación moderada los dos métodos tratan el grupo de forma parecida. Sube $\\rho$ por encima de 0.9.`)
                 }
               />
             </Callout>
@@ -170,12 +171,12 @@ export default function LassoPathCorrelated() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: '$x_1$ (grupo)', color: COLORS[0], kind: 'line' },
-            { label: '$x_2$ (grupo)', color: COLORS[1], kind: 'line' },
-            { label: '$x_3$ (grupo)', color: COLORS[2], kind: 'line' },
-            { label: '$x_4$ (efecto 1.5)', color: COLORS[3], kind: 'line' },
-            { label: '$x_5$ (efecto −1)', color: COLORS[4], kind: 'line' },
-            { label: '$x_6, x_7, x_8$ (sin efecto)', color: COLORS[5], kind: 'line' },
+            { label: en ? '$x_1$ (group)' : '$x_1$ (grupo)', color: COLORS[0], kind: 'line' },
+            { label: en ? '$x_2$ (group)' : '$x_2$ (grupo)', color: COLORS[1], kind: 'line' },
+            { label: en ? '$x_3$ (group)' : '$x_3$ (grupo)', color: COLORS[2], kind: 'line' },
+            { label: en ? '$x_4$ (effect 1.5)' : '$x_4$ (efecto 1.5)', color: COLORS[3], kind: 'line' },
+            { label: en ? '$x_5$ (effect −1)' : '$x_5$ (efecto −1)', color: COLORS[4], kind: 'line' },
+            { label: en ? '$x_6, x_7, x_8$ (no effect)' : '$x_6, x_7, x_8$ (sin efecto)', color: COLORS[5], kind: 'line' },
           ]}
         />
       </div>

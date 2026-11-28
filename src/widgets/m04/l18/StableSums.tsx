@@ -86,7 +86,9 @@ const SURV_Y: Tick[] = [-3, -2, -1, 0].map((v) => ({ v, label: v === 0 ? '1' : v
 const SHARE_Y: Tick[] = [-2, -1, 0].map((v) => ({ v, label: v === 0 ? '1' : v === -1 ? '0.1' : '0.01' }));
 const SHARE_X: Tick[] = [0, 1, 2, 3].map((v) => ({ v, label: String(10 ** v) }));
 
-export default function StableSums() {
+export default function StableSums({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const narrow = useNarrow();
   const [law, setLaw] = useState<Law>('pareto');
   const [alpha, setAlpha] = useState(0.8);
@@ -182,26 +184,27 @@ export default function StableSums() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Con $\alpha < 2$, $S_n/n^{1/\alpha}$ se estabiliza en una ley que no es normal (cuerpo), con cola recta en doble escala logarítmica (colas). Baja $\alpha$ por debajo de 1 y mira el panel derecho."
+      hint={tr("Con $\\alpha < 2$, $S_n/n^{1/\\alpha}$ se estabiliza en una ley que no es normal (cuerpo), con cola recta en doble escala logarítmica (colas). Baja $\\alpha$ por debajo de 1 y mira el panel derecho.", "For $\\alpha < 2$, $S_n/n^{1/\\alpha}$ approaches a non-normal law (body), with a straight tail on log-log axes (tails). Lower $\\alpha$ below 1 and inspect the right panel.")}
       controls={
         <>
-          <Segmented label="Ley de $X_i$" value={law} options={LAWS} onChange={setLaw} />
-          <Slider label="Índice $\alpha$ de la cola" value={alpha} min={0.5} max={1.8} step={0.05} onChange={setAlpha} disabled={law !== 'pareto'} format={(v) => num(law === 'pareto' ? v : a, 2)} />
+          <Segmented label={tr("Ley de $X_i$", "Law of $X_i$")} value={law} options={LAWS} onChange={setLaw} />
+          <Slider label={tr("Índice $\\alpha$ de la cola", "Tail index $\\alpha$")} value={alpha} min={0.5} max={1.8} step={0.05} onChange={setAlpha} disabled={law !== 'pareto'} format={(v) => num(law === 'pareto' ? v : a, 2)} />
           <Slider label="$n$" value={ci} min={0} max={CPS.length - 1} step={1} onChange={setCi} format={() => String(n)} />
-          <Segmented label="Vista" value={view} options={[{ value: 'body', label: 'Cuerpo' }, { value: 'tail', label: 'Colas' }]} onChange={setView} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de {R}</Button>
+          <Segmented label={tr("Vista", "View")} value={view} options={[{ value: 'body', label: tr("Cuerpo", "Body") }, { value: 'tail', label: tr("Colas", "Tails") }]} onChange={setView} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otra tanda de ", "Another set of ")}{R}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={law === 'p3' ? 'Normalización' : 'Normalización $a_n = n^{1/\\alpha}$'} value={law === 'p3' ? `√(3n) = ${num(Math.sqrt(3 * n), 1)}` : num(n ** (1 / a), 1)} />
-          <Readout label="Rango intercuartílico de $S_n/a_n$" value={num(iqr, 2)} emphasis />
-          <Readout label={stable ? 'Rango intercuartílico del límite estable' : 'Rango intercuartílico de $\\Normal(0, 1)$'} value={stable ? num(stableIqr(a, c, scale), 2) : '1.35'} />
-          <Readout label="Peso medio del mayor sumando" value={num(shareMean[ci], 3)} emphasis />
-          <Readout label="Peso mediano del mayor sumando" value={num(shareMed[ci], 3)} />
-          {view === 'body' && <Readout label="Réplicas fuera de la ventana" value={`${num(100 * outside, 1)} %`} />}
+          <Readout label={law === 'p3' ? tr("Normalización", "Normalization") : tr("Normalización $a_n = n^{1/\\alpha}$", "Normalization $a_n = n^{1/\\alpha}$")} value={law === 'p3' ? `√(3n) = ${num(Math.sqrt(3 * n), 1)}` : num(n ** (1 / a), 1)} />
+          <Readout label={tr("Rango intercuartílico de $S_n/a_n$", "Interquartile range of $S_n/a_n$")} value={num(iqr, 2)} emphasis />
+          <Readout label={stable ? tr("Rango intercuartílico del límite estable", "Interquartile range of stable limit") : tr("Rango intercuartílico de $\\Normal(0, 1)$", "Interquartile range of $\\Normal(0, 1)$")} value={stable ? num(stableIqr(a, c, scale), 2) : '1.35'} />
+          <Readout label={tr("Peso medio del mayor sumando", "Mean share of the largest summand")} value={num(shareMean[ci], 3)} emphasis />
+          <Readout label={tr("Peso mediano del mayor sumando", "Median share of the largest summand")} value={num(shareMed[ci], 3)} />
+          {view === 'body' && <Readout label={tr("Réplicas fuera de la ventana", "Replicas outside the window")} value={`${num(100 * outside, 1)} %`} />}
         </>
       }
     >
@@ -212,15 +215,15 @@ export default function StableSums() {
               text={
                 view === 'body'
                   ? law === 'p3'
-                    ? `Histograma de $S_n/\\sqrt{3n}$ ($n = ${n}$) frente a $\\Normal(0, 1)$`
-                    : `Histograma de $S_n/n^{1/\\alpha}$ ($n = ${n}$, $\\alpha = ${num(a, 2)}$) frente a la ley estable`
-                  : `Cola $\\Pr(|S_n/a_n| > x)$ en doble escala logarítmica`
+                    ? (locale === 'en' ? `Histogram of $S_n/\\sqrt{3n}$ ($n = ${n}$) versus $\\Normal(0, 1)$` : `Histograma de $S_n/\\sqrt{3n}$ ($n = ${n}$) frente a $\\Normal(0, 1)$`)
+                    : (locale === 'en' ? `Histogram of $S_n/n^{1/\\alpha}$ ($n = ${n}$, $\\alpha = ${num(a, 2)}$) versus the stable law` : `Histograma de $S_n/n^{1/\\alpha}$ ($n = ${n}$, $\\alpha = ${num(a, 2)}$) frente a la ley estable`)
+                  : tr("Cola $\\Pr(|S_n/a_n| > x)$ en doble escala logarítmica", "Tail $\\Pr(|S_n/a_n| > x)$ on log-log axes")
               }
             />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             {view === 'body' ? (
-              <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-W, W, 6)} yTicks={linearTicks(0, yMax, 4)} xLabel={law === 'p3' ? 'z' : 'S_n / n^(1/α)'} yLabel="densidad" ariaLabel="Histograma de la suma normalizada">
+              <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-W, W, 6)} yTicks={linearTicks(0, yMax, 4)} xLabel={law === 'p3' ? 'z' : 'S_n / n^(1/α)'} yLabel={tr("densidad", "density")} ariaLabel={tr("Histograma de la suma normalizada", "Histogram of the normalized sum")}>
                 {hist.dens.map((d, i) => (
                   <rect key={i} x={sxA(-W + i * hist.bw)} y={syA(d)} width={Math.max(0.5, sxA(-W + (i + 1) * hist.bw) - sxA(-W + i * hist.bw) - 0.6)} height={Math.max(0, syA(0) - syA(d))} fill="var(--viz-1)" fillOpacity={0.42} />
                 ))}
@@ -228,12 +231,12 @@ export default function StableSums() {
                 <path d={linePath(gridX, dens, sxA, syA)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
               </Frame>
             ) : (
-              <Frame width={wA} height={hA} m={mA} sx={sxT} sy={syT} xTicks={logTicks(-1, 3, true).filter((t) => t.v >= -1.2)} yTicks={SURV_Y} xLabel="x (escala logarítmica)" ariaLabel="Función de supervivencia de la suma normalizada">
+              <Frame width={wA} height={hA} m={mA} sx={sxT} sy={syT} xTicks={logTicks(-1, 3, true).filter((t) => t.v >= -1.2)} yTicks={SURV_Y} xLabel={tr("x (escala logarítmica)", "x (logarithmic scale)")} ariaLabel={tr("Función de supervivencia de la suma normalizada", "Survival function of the normalized sum")}>
                 <path d={linePath(SURV_X, gaussTail, sxT, syT)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="2 3" />
                 {stable && <path d={linePath(SURV_X, asym, sxT, syT)} fill="none" stroke="var(--viz-2)" strokeWidth={2} strokeDasharray="6 4" />}
                 <path d={linePath(SURV_X, surv, sxT, syT)} fill="none" stroke="var(--viz-1)" strokeWidth={2.6} strokeLinejoin="round" />
                 <SvgText x={mA.l + 8} y={hA - mA.b - 8} color="var(--ink-2)">
-                  {stable ? `pendiente −${num(a, 2)} (asíntota estable)` : 'cae como la normal'}
+                  {stable ? (locale === 'en' ? `slope −${num(a, 2)} (stable asymptote)` : `pendiente −${num(a, 2)} (asíntota estable)`) : tr("cae como la normal", "decays like the normal")}
                 </SvgText>
               </Frame>
             )}
@@ -241,35 +244,35 @@ export default function StableSums() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: view === 'body' ? `histograma de ${R} sumas` : `${R} sumas simuladas`, color: 'var(--viz-1)', kind: view === 'body' ? 'area' : 'line' },
-                ...(view === 'body' ? [{ label: stable ? 'ley estable límite' : '$\\Normal(0, 1)$', color: 'var(--viz-2)', kind: 'line' as const }] : stable ? [{ label: 'asíntota $C x^{-\\alpha}$', color: 'var(--viz-2)', kind: 'dash' as const }] : []),
-                ...(law !== 'p3' || view === 'tail' ? [{ label: 'mejor normal (por cuartiles)', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+                { label: view === 'body' ? (locale === 'en' ? `histogram of ${R} sums` : `histograma de ${R} sumas`) : (locale === 'en' ? `${R} simulated sums` : `${R} sumas simuladas`), color: 'var(--viz-1)', kind: view === 'body' ? 'area' : 'line' },
+                ...(view === 'body' ? [{ label: stable ? tr("ley estable límite", "limiting stable law") : '$\\Normal(0, 1)$', color: 'var(--viz-2)', kind: 'line' as const }] : stable ? [{ label: tr("asíntota $C x^{-\\alpha}$", "asymptote $C x^{-\\alpha}$"), color: 'var(--viz-2)', kind: 'dash' as const }] : []),
+                ...(law !== 'p3' || view === 'tail' ? [{ label: tr("mejor normal (por cuartiles)", "best normal (by quartiles)"), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Peso del mayor sumando: $\\max_k |X_k| \\big/ \\sum_k |X_k|$`} />
+            <RichText text={tr("Peso del mayor sumando: $\\max_k |X_k| \\big/ \\sum_k |X_k|$", "Largest summand's share: $\\max_k |X_k| \\big/ \\sum_k |X_k|$")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={SHARE_X} yTicks={SHARE_Y} xLabel="n (escala logarítmica)" ariaLabel="Fracción de la suma aportada por el mayor sumando">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={SHARE_X} yTicks={SHARE_Y} xLabel={tr("n (escala logarítmica)", "n (logarithmic scale)")} ariaLabel={tr("Fracción de la suma aportada por el mayor sumando", "Share of the sum contributed by the largest summand")}>
               {ref && <path d={linePath(lcp, ref, sxB, syB)} fill="none" stroke="var(--ink-2)" strokeWidth={1.5} strokeDasharray="6 4" />}
               <path d={linePath(lcp, lMed, sxB, syB)} fill="none" stroke="var(--viz-7)" strokeWidth={1.8} />
               <path d={linePath(lcp, lMean, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} strokeLinejoin="round" />
               <line x1={sxB(lcp[ci])} x2={sxB(lcp[ci])} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.25} strokeOpacity={0.7} />
               <circle cx={sxB(lcp[ci])} cy={syB(lMean[ci])} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={mB.l + 8} y={hB - mB.b - 8} color="var(--ink-2)">
-                {a < 1 ? 'no tiende a 0: una fracción fija' : 'tiende a 0, pero despacio'}
+                {a < 1 ? tr("no tiende a 0: una fracción fija", "does not tend to 0: a fixed fraction") : tr("tiende a 0, pero despacio", "tends to 0, but slowly")}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'media', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'mediana', color: 'var(--viz-7)', kind: 'line' },
-                ...(ref ? [{ label: 'referencia $n^{1/\\alpha - 1}$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+                { label: tr("media", "mean"), color: 'var(--viz-1)', kind: 'line' },
+                { label: tr("mediana", "median"), color: 'var(--viz-7)', kind: 'line' },
+                ...(ref ? [{ label: tr("referencia $n^{1/\\alpha - 1}$", "reference $n^{1/\\alpha - 1}$"), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>

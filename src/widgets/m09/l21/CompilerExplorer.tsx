@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Toggle, Readout, Callout, RichText, Legend, num, r2, useNarrow, useWidth } from '@/widgets/kit';
 import { AsmView, CodeView, Pill, asmKind, ASM_COLOR } from './lib';
@@ -72,17 +73,19 @@ const FLAG_KEYS = ['0', '1', '2', '3', '4'] as const;
 type FlagKey = (typeof FLAG_KEYS)[number];
 const SHORT = ['-O0', '-O2', '-O3', '-O3 native', 'native + fast-math'];
 
-function glosa(msg: string): string {
+function glosa(msg: string, locale: Locale): string {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const m = msg.match(/vectorized using (\d+) byte vectors/);
-  if (m) return `vectorizado con vectores de ${m[1]} bytes (${Number(m[1]) / 4} float)`;
-  if (msg.includes('versioned') && msg.includes('aliasing')) return 'versionado: comprueba en ejecución si x e y se solapan';
-  if (msg.includes("couldn't vectorize")) return 'no se pudo vectorizar';
-  if (msg.includes('unsupported use in stmt')) return 's se usa fuera de la suma acumulada: no es una reducción simple';
-  if (msg.includes('control flow in loop')) return 'hay una rama que no ha podido convertir en selección';
+  if (m) return t(`vectorizado con vectores de ${m[1]} bytes (${Number(m[1]) / 4} float)`, `vectorized with ${m[1]}-byte vectors (${Number(m[1]) / 4} floats)`);
+  if (msg.includes('versioned') && msg.includes('aliasing')) return t("versionado: comprueba en ejecución si x e y se solapan", "versioned: checks at runtime whether x and y overlap");
+  if (msg.includes("couldn't vectorize")) return t("no se pudo vectorizar", "could not vectorize");
+  if (msg.includes('unsupported use in stmt')) return t("s se usa fuera de la suma acumulada: no es una reducción simple", "s is used outside the accumulated sum: it is not a simple reduction");
+  if (msg.includes('control flow in loop')) return t("hay una rama que no ha podido convertir en selección", "a branch could not be converted to selection");
   return '';
 }
 
-export default function CompilerExplorer() {
+export default function CompilerExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [fn, setFn] = useState<FuncKey>('saxpy');
   const [fl, setFl] = useState<FlagKey>('3');
@@ -106,28 +109,28 @@ export default function CompilerExplorer() {
   const vec = f.vec[k];
   const saysVectorized = vec.some((m) => m.includes('loop vectorized'));
   const reallyPacked = stats.ymm + stats.xmm > 0;
-  const lanes = stats.ymm > 0 ? '8 float (ymm, 256 bits)' : stats.xmm > 0 ? '4 float (xmm, 128 bits)' : '1 (escalar)';
+  const lanes = stats.ymm > 0 ? '8 float (ymm, 256 bits)' : stats.xmm > 0 ? '4 float (xmm, 128 bits)' : t("1 (escalar)", "1 (scalar)");
 
   const callout = (() => {
     if (saysVectorized && !reallyPacked)
       return {
         tone: 'warn' as const,
-        text: 'El informe dice «vectorizado», pero el bucle caliente solo tiene sumas escalares encadenadas en orden: gcc ha hecho una reducción en orden (respeta el orden del fuente, porque la suma en coma flotante no es asociativa) y no gana nada. Fíate del ensamblador, no del informe.',
+        text: t("El informe dice «vectorizado», pero el bucle caliente solo tiene sumas escalares encadenadas en orden: gcc ha hecho una reducción en orden (respeta el orden del fuente, porque la suma en coma flotante no es asociativa) y no gana nada. Fíate del ensamblador, no del informe.", "The report says “vectorized,” but the hot loop only has sequential scalar additions: gcc performed an ordered reduction, preserving source order because floating-point addition is not associative, and gains nothing. Trust the assembly, not the report."),
       };
     if (fn === 'kahan' && k === 4)
       return {
         tone: 'warn' as const,
-        text: 'Con -ffast-math el bucle de Kahan es idéntico al de suma: la compensación $c$ ha desaparecido y el error vuelve a ser el de una suma ingenua (repartida en 8 carriles).',
+        text: t("Con -ffast-math el bucle de Kahan es idéntico al de suma: la compensación $c$ ha desaparecido y el error vuelve a ser el de una suma ingenua (repartida en 8 carriles).", "With -ffast-math the Kahan loop is identical to the sum: compensation $c$ disappears and error returns to that of a naive sum (distributed over 8 lanes)."),
       };
     if (fn === 'leaky_relu' && k === 4)
       return {
         tone: 'good' as const,
-        text: 'Sin -ffast-math gcc no vectoriza la rama porque calcular 0.01·x también cuando x > 0 podría lanzar una excepción de coma flotante que el original no lanza (-ftrapping-math). Con -fno-trapping-math basta.',
+        text: t("Sin -ffast-math gcc no vectoriza la rama porque calcular 0.01·x también cuando x > 0 podría lanzar una excepción de coma flotante que el original no lanza (-ftrapping-math). Con -fno-trapping-math basta.", "Without -ffast-math gcc does not vectorize the branch because calculating 0.01·x when x > 0 might raise a floating-point exception absent in the original (-ftrapping-math). -fno-trapping-math suffices."),
       };
     if (fn === 'saxpy' && k >= 2)
-      return { tone: 'info' as const, text: 'Antes de este bucle hay una comprobación de solapamiento: si y empieza a menos de un vector de distancia de x, se usa una versión escalar. Compara con la versión __restrict.' };
+      return { tone: 'info' as const, text: t("Antes de este bucle hay una comprobación de solapamiento: si y empieza a menos de un vector de distancia de x, se usa una versión escalar. Compara con la versión __restrict.", "Before this loop, an overlap check selects a scalar version if y starts less than one vector away from x. Compare the __restrict version.") };
     if (stats.fma && fn.startsWith('saxpy'))
-      return { tone: 'info' as const, text: 'Con -march=native gcc contrae $a x_i + y_i$ en una FMA (un solo redondeo): el resultado puede diferir en el último bit del de -O3.' };
+      return { tone: 'info' as const, text: t("Con -march=native gcc contrae $a x_i + y_i$ en una FMA (un solo redondeo): el resultado puede diferir en el último bit del de -O3.", "With -march=native gcc contracts $a x_i + y_i$ into an FMA (one rounding): the result may differ from -O3 in the last bit.") };
     return null;
   })();
 
@@ -142,33 +145,35 @@ export default function CompilerExplorer() {
   const xs = (v: number) => r2(left + ((Math.log10(Math.max(v, 0.03)) - lo) / (hi - lo)) * (W - left - right));
   const ticks = [0.03, 0.1, 0.3, 1, 3, 10];
 
-  const kernelOptions = FUNCS.map((v) => ({ value: v, label: SRC[v].label }));
+  const labelsEn: Record<FuncKey, string> = { suma: 'sum', kahan: 'Kahan sum', saxpy: 'saxpy', saxpy_restrict: 'saxpy with __restrict', leaky_relu: 'loop with branch (leaky ReLU)' };
+  const kernelLabel = locale === 'en' ? labelsEn[fn] : SRC[fn].label;
+  const kernelOptions = FUNCS.map((v) => ({ value: v, label: locale === 'en' ? labelsEn[v] : SRC[v].label }));
   const flagOptions = FLAG_KEYS.map((v, i) => ({ value: v, label: D.flags[i] }));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setFn('saxpy');
         setFl('3');
         setOnlyLoop(true);
       }}
-      hint="Elige un kernel y unos flags. Busca las instrucciones sobre registros ymm (azul), las empaquetadas de 128 bits (aguamarina) y las escalares (naranja)."
+      hint={t("Elige un kernel y unos flags. Busca las instrucciones sobre registros ymm (azul), las empaquetadas de 128 bits (aguamarina) y las escalares (naranja).", "Choose a kernel and flags. Find ymm register instructions (blue), 128-bit packed instructions (aqua), and scalar instructions (orange).")}
       controls={
         <>
           <Select label="Kernel" value={fn} options={kernelOptions} onChange={setFn} />
           <Select label="Flags" value={fl} options={flagOptions} onChange={setFl} />
-          <Toggle label="Solo el bucle caliente" checked={onlyLoop} onChange={setOnlyLoop} />
+          <Toggle label={t("Solo el bucle caliente", "Hot loop only")} checked={onlyLoop} onChange={setOnlyLoop} />
         </>
       }
       readouts={
         <>
-          <Readout label="Tiempo por elemento, n = 4096 (en L1)" value={`${num(f.t_l1[k], 3)} ns`} emphasis />
-          <Readout label="Tiempo por elemento, n = 16 M (en RAM)" value={`${num(f.t_ram[k], 3)} ns`} />
-          <Readout label="Aceleración frente a -O0 (L1)" value={`${num(f.t_l1[0] / f.t_l1[k], 1)}×`} />
-          <Readout label="Elementos por instrucción en el bucle" value={lanes} />
-          <Readout label="Instrucciones del bucle caliente" value={loop ? `${stats.n} (${stats.ymm + stats.xmm} empaquetadas)` : 'sin bucle'} />
-          {f.err.length > 0 && <Readout label="Error relativo, n = 16 M" value={f.err[k].toExponential(1)} emphasis={Math.abs(f.err[k]) > 1e-6} />}
+          <Readout label={t("Tiempo por elemento, n = 4096 (en L1)", "Time per element, n = 4096 (in L1)")} value={`${num(f.t_l1[k], 3)} ns`} emphasis />
+          <Readout label={t("Tiempo por elemento, n = 16 M (en RAM)", "Time per element, n = 16 M (in RAM)")} value={`${num(f.t_ram[k], 3)} ns`} />
+          <Readout label={t("Aceleración frente a -O0 (L1)", "Speedup versus -O0 (L1)")} value={`${num(f.t_l1[0] / f.t_l1[k], 1)}×`} />
+          <Readout label={t("Elementos por instrucción en el bucle", "Elements per loop instruction")} value={lanes} />
+          <Readout label={t("Instrucciones del bucle caliente", "Hot-loop instructions")} value={loop ? `${stats.n} (${stats.ymm + stats.xmm} ${t('empaquetadas', 'packed')})` : t("sin bucle", "no loop")} />
+          {f.err.length > 0 && <Readout label={t("Error relativo, n = 16 M", "Relative error, n = 16 M")} value={f.err[k].toExponential(1)} emphasis={Math.abs(f.err[k]) > 1e-6} />}
           {callout && (
             <Callout tone={callout.tone}>
               <RichText text={callout.text} />
@@ -179,21 +184,21 @@ export default function CompilerExplorer() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 5fr) minmax(0, 6fr)', gap: '0.75rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>Fuente C++ ({SRC[fn].label})</div>
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{t('Fuente C++', 'C++ source')} ({kernelLabel})</div>
           <CodeView lines={SRC[fn].code} numbers={false} />
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.75rem 0 0.3rem' }}>Informe -fopt-info-vec</div>
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.75rem 0 0.3rem' }}>{t('Informe -fopt-info-vec', '-fopt-info-vec report')}</div>
           <div style={{ display: 'grid', gap: '0.3rem' }}>
             {vec.length === 0 && (
               <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
                 {k <= 1
-                  ? 'Sin mensajes: a este nivel gcc no intenta vectorizar bucles con número de iteraciones desconocido.'
-                  : 'El informe no cita estas líneas: gcc ha reconocido que, simplificada, la función es idéntica a suma y atribuye sus bucles a la línea de suma (con -fno-ipa-icf aparecen aquí).'}
+                  ? t("Sin mensajes: a este nivel gcc no intenta vectorizar bucles con número de iteraciones desconocido.", "No messages: at this level gcc does not try to vectorize loops with unknown iteration count.")
+                  : t("El informe no cita estas líneas: gcc ha reconocido que, simplificada, la función es idéntica a suma y atribuye sus bucles a la línea de suma (con -fno-ipa-icf aparecen aquí).", "The report does not cite these lines: gcc recognized that the simplified function matches suma and attributes its loops to the suma line (with -fno-ipa-icf they appear here).")}
               </div>
             )}
             {vec.map((m, i) => (
               <div key={i} style={{ minWidth: 0 }}>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: m.startsWith('missed') ? 'var(--danger-ink)' : 'var(--success-ink)', overflowWrap: 'anywhere' }}>{m.replace(/\s+/g, ' ')}</div>
-                {glosa(m) && <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-2)' }}>{glosa(m)}</div>}
+                {glosa(m, locale) && <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-2)' }}>{glosa(m, locale)}</div>}
               </div>
             ))}
           </div>
@@ -201,20 +206,20 @@ export default function CompilerExplorer() {
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.3rem' }}>
             <span style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-              Ensamblador ({D.flags[k]}){onlyLoop ? ': bucle caliente' : `: ${asm.length} instrucciones y etiquetas`}
+              {t('Ensamblador', 'Assembly')} ({D.flags[k]}){onlyLoop ? t(': bucle caliente', ': hot loop') : t(`: ${asm.length} instrucciones y etiquetas`, `: ${asm.length} instructions and labels`)}
             </span>
             {stats.ymm > 0 && <Pill color={ASM_COLOR.ymm}>AVX2, 256 bits</Pill>}
             {stats.ymm === 0 && stats.xmm > 0 && <Pill color={ASM_COLOR.xmmPacked}>SSE, 128 bits</Pill>}
-            {!reallyPacked && <Pill color={ASM_COLOR.scalarFp}>escalar</Pill>}
+            {!reallyPacked && <Pill color={ASM_COLOR.scalarFp}>{t("escalar", "scalar")}</Pill>}
             {stats.fma && <Pill color="var(--viz-5)">FMA</Pill>}
           </div>
           <AsmView lines={asm} loop={loop} onlyLoop={onlyLoop} maxHeight={onlyLoop ? 300 : 340} />
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'vectorial ymm', color: ASM_COLOR.ymm, kind: 'area' },
-                { label: 'empaquetada xmm', color: ASM_COLOR.xmmPacked, kind: 'area' },
-                { label: 'escalar en coma flotante', color: ASM_COLOR.scalarFp, kind: 'area' },
+                { label: t("vectorial ymm", "ymm vector"), color: ASM_COLOR.ymm, kind: 'area' },
+                { label: t("empaquetada xmm", "packed xmm"), color: ASM_COLOR.xmmPacked, kind: 'area' },
+                { label: t("escalar en coma flotante", "scalar floating-point"), color: ASM_COLOR.scalarFp, kind: 'area' },
               ]}
             />
           </div>
@@ -222,9 +227,9 @@ export default function CompilerExplorer() {
       </div>
       <div style={{ marginTop: '0.75rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
-          ns por elemento de {SRC[fn].label} con cada juego de flags (escala logarítmica; pulsa una fila para elegirla)
+          {t('ns por elemento de', 'ns per element for')} {kernelLabel} {t('con cada juego de flags (escala logarítmica; pulsa una fila para elegirla)', 'with each flag set (log scale; click a row to select)')}
         </div>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Tiempo por elemento según los flags" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t("Tiempo por elemento según los flags", "Time per element by flags")} style={{ display: 'block', maxWidth: '100%' }}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={xs(t)} x2={xs(t)} y1={4} y2={H - 22} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -250,8 +255,8 @@ export default function CompilerExplorer() {
         </svg>
         <Legend
           items={[
-            { label: 'n = 4096: los datos caben en L1', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'n = 16 M: los datos vienen de la RAM', color: 'var(--viz-4)', kind: 'area' },
+            { label: t("n = 4096: los datos caben en L1", "n = 4096: data fit in L1"), color: 'var(--viz-1)', kind: 'area' },
+            { label: t("n = 16 M: los datos vienen de la RAM", "n = 16 M: data come from RAM"), color: 'var(--viz-4)', kind: 'area' },
           ]}
         />
       </div>

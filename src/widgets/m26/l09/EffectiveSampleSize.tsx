@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, Polygon, Readout, Slider, Widget, num, rng, type Vec2 } from '@/widgets/kit';
 
@@ -34,7 +36,9 @@ function finiteVariance(phi: number, n: number): number {
 const normalDensity = (x: number, sd: number) => Math.exp(-0.5 * (x / sd) ** 2) / (sd * Math.sqrt(2 * Math.PI));
 
 /** Compara la distribución empírica de medias con errores estándar exacto e ingenuo. */
-export default function EffectiveSampleSize() {
+export default function EffectiveSampleSize({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [phiPercent, setPhiPercent] = useState(80);
   const [n, setN] = useState(100);
   const [seed, setSeed] = useState(INITIAL_SEED);
@@ -59,29 +63,29 @@ export default function EffectiveSampleSize() {
   const yMaximum = Math.max(...counts.map((count) => count / (REPLICATES * width)), ...iidCurve.map((point) => point[1]), ...exactCurve.map((point) => point[1])) * 1.12;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Cambia φ y n. Compara la dispersión simulada con las dos curvas, especialmente cerca de φ = ±1."
+      hint={tr("Cambia φ y n. Compara la dispersión simulada con las dos curvas, especialmente cerca de φ = ±1.")}
       onReset={() => { setPhiPercent(80); setN(100); setSeed(INITIAL_SEED); }}
       controls={
         <>
-          <Slider label="Autocorrelación φ" value={phiPercent} min={-95} max={95} step={5} onChange={setPhiPercent} format={(value) => num(value / 100, 2)} />
-          <Slider label="Observaciones por trayectoria n" value={n} min={25} max={400} step={25} onChange={setN} />
-          <Button onClick={() => setSeed((value) => value + 1)}>Nuevas trayectorias</Button>
+          <Slider label={tr("Autocorrelación φ")} value={phiPercent} min={-95} max={95} step={5} onChange={setPhiPercent} format={(value) => num(value / 100, 2)} />
+          <Slider label={tr("Observaciones por trayectoria n")} value={n} min={25} max={400} step={25} onChange={setN} />
+          <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevas trayectorias")}{""}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Dispersión de las medias simuladas" value={num(empiricalSD, 4)} />
-          <Readout label="Error estándar ingenuo" value={num(iidSD, 4)} />
-          <Readout label="Error estándar exacto para n" value={num(exactSD, 4)} />
-          <Readout label="Tamaño efectivo exacto para n" value={num(effectiveFinite, 1)} />
-          <Readout label="Tamaño efectivo asintótico aproximado" value={num(effectiveAsymptotic, 1)} />
-          <Readout label="Réplicas y semilla" value={`${REPLICATES} · ${seed}`} />
+          <Readout label={tr("Dispersión de las medias simuladas")} value={num(empiricalSD, 4)} />
+          <Readout label={tr("Error estándar ingenuo")} value={num(iidSD, 4)} />
+          <Readout label={tr("Error estándar exacto para n")} value={num(exactSD, 4)} />
+          <Readout label={tr("Tamaño efectivo exacto para n")} value={num(effectiveFinite, 1)} />
+          <Readout label={tr("Tamaño efectivo asintótico aproximado")} value={num(effectiveAsymptotic, 1)} />
+          <Readout label={tr("Réplicas y semilla")} value={`${REPLICATES} · ${seed}`} />
         </>
       }
     >
-      <Plot x={[-bound * 1.04, bound * 1.04]} y={[-0.04 * yMaximum, yMaximum]} equal={false} height={270} margin={{ left: 45, right: 18, top: 12, bottom: 25 }} grid="major" ariaLabel="Histograma de medias de series AR uno comparado con densidades normal exacta e ingenua">
+      <Plot x={[-bound * 1.04, bound * 1.04]} y={[-0.04 * yMaximum, yMaximum]} equal={false} height={270} margin={{ left: 45, right: 18, top: 12, bottom: 25 }} grid="major" ariaLabel={tr("Histograma de medias de series AR uno comparado con densidades normal exacta e ingenua")}>
         {counts.map((count, i) => {
           const left = -bound + i * width;
           const right = left + width;
@@ -91,18 +95,16 @@ export default function EffectiveSampleSize() {
         <Curve points={iidCurve} color="var(--viz-8)" width={2} dashed />
         <Curve points={exactCurve} color="var(--viz-3)" width={2.5} />
       </Plot>
-      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Media de cada trayectoria; eje vertical en densidad</div>
+      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Media de cada trayectoria; eje vertical en densidad")}{""}</div>
       <Legend items={[
-        { label: `Medias de ${REPLICATES} trayectorias`, color: 'var(--viz-1)', kind: 'area' },
-        { label: 'Normal con error ingenuo', color: 'var(--viz-8)', kind: 'dash' },
-        { label: 'Normal con varianza finita exacta', color: 'var(--viz-3)', kind: 'line' },
+        { label: `${en ? "Means of " : "Medias de "}${REPLICATES}${en ? " paths" : " trayectorias"}`, color: 'var(--viz-1)', kind: 'area' },
+        { label: tr("Normal con error ingenuo"), color: 'var(--viz-8)', kind: 'dash' },
+        { label: tr("Normal con varianza finita exacta"), color: 'var(--viz-3)', kind: 'line' },
       ]} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.5rem 0' }}>
-        Cada réplica empieza en la ley estacionaria normal de media 0 y varianza 1; las innovaciones tienen varianza 1 − φ². El histograma muestra las medias simuladas y su dispersión varía con la semilla. Ambas curvas son densidades normales teóricas: la ingenua supone independencia y la otra usa la varianza exacta de esta media finita.
-      </p>
+        {"\n        "}{tr("Cada réplica empieza en la ley estacionaria normal de media 0 y varianza 1; las innovaciones tienen varianza 1 − φ². El histograma muestra las medias simuladas y su dispersión varía con la semilla. Ambas curvas son densidades normales teóricas: la ingenua supone independencia y la otra usa la varianza exacta de esta media finita.")}{"\n      "}</p>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem 0.5rem 0' }}>
-        La varianza exacta suma las autocorrelaciones φᵏ con peso 1 − k/n. El tamaño efectivo finito es 1 dividido entre esa varianza, porque la varianza marginal es 1. La expresión n(1 − φ)/(1 + φ) es una aproximación asintótica: puede ser imprecisa con n pequeño y |φ| cercano a 1. Con correlación negativa el tamaño efectivo puede superar n: la media oscila menos que con observaciones independientes.
-      </p>
+        {"\n        "}{tr("La varianza exacta suma las autocorrelaciones φᵏ con peso 1 − k/n. El tamaño efectivo finito es 1 dividido entre esa varianza, porque la varianza marginal es 1. La expresión n(1 − φ)/(1 + φ) es una aproximación asintótica: puede ser imprecisa con n pequeño y |φ| cercano a 1. Con correlación negativa el tamaño efectivo puede superar n: la media oscila menos que con observaciones independientes.")}{"\n      "}</p>
     </Widget>
   );
 }

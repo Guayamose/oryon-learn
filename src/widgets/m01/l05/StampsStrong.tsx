@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, Callout, RichText, useWidth, r2 } from '@/widgets/kit';
 import { gcd, representations } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 4 de m01-l05: sellos de p y q céntimos e inducción fuerte con varios casos base.
@@ -16,7 +17,8 @@ const BASE = 'var(--viz-2)';
 const IND = 'var(--viz-1)';
 const MULT = 'var(--viz-5)';
 
-export default function StampsStrong() {
+export default function StampsStrong({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [a, setA] = useState(4);
   const [b, setB] = useState(7);
   const [sel, setSel] = useState<number | null>(30);
@@ -57,56 +59,57 @@ export default function StampsStrong() {
   const decomposition = selRep
     ? `${sel} = ${p}·${selRep[0]} + ${q}·${selRep[1]}`
     : sel !== null
-      ? `${sel} no se puede pagar`
-      : 'pulsa un importe';
+      ? `${sel} ${en ? 'cannot be paid' : 'no se puede pagar'}`
+      : en ? 'select an amount' : 'pulsa un importe';
 
   const chainText =
     chain.length > 1
       ? chain.join(' ← ')
       : sel === null
-        ? 'pulsa un importe'
+        ? en ? 'select an amount' : 'pulsa un importe'
         : !coprime || F === null
-          ? 'no hay casos base'
+          ? en ? 'no base cases' : 'no hay casos base'
           : isBase(sel)
-            ? `${sel} es caso base`
-            : `${sel} ≤ ${F}: fuera de la inducción`;
+            ? `${sel} ${en ? 'is a base case' : 'es caso base'}`
+            : `${sel} ≤ ${F}: ${en ? 'outside the induction' : 'fuera de la inducción'}`;
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={() => {
         setA(4);
         setB(7);
         setSel(30);
       }}
-      hint="Pulsa un importe para ver la cadena de la inducción fuerte. Cambia los sellos y busca el patrón del mayor imposible."
+      hint={en ? 'Select an amount to see the strong induction chain. Change the stamps and look for the pattern of the largest impossible amount.' : 'Pulsa un importe para ver la cadena de la inducción fuerte. Cambia los sellos y busca el patrón del mayor imposible.'}
       controls={
         <>
-          <Slider label="Sello pequeño" value={a} min={2} max={7} step={1} onChange={(v) => setA(v)} format={(v) => `${v} c`} color={IND} />
-          <Slider label="Sello grande" value={b} min={3} max={11} step={1} onChange={(v) => setB(v)} format={(v) => `${v} c`} color={MULT} />
+          <Slider label={en ? 'Small stamp' : 'Sello pequeño'} value={a} min={2} max={7} step={1} onChange={(v) => setA(v)} format={(v) => `${v} c`} color={IND} />
+          <Slider label={en ? 'Large stamp' : 'Sello grande'} value={b} min={3} max={11} step={1} onChange={(v) => setB(v)} format={(v) => `${v} c`} color={MULT} />
         </>
       }
       readouts={
         <>
-          <Readout label="Mayor imposible" value={!coprime ? 'no existe (infinitos imposibles)' : `${F} = ${p}·${q} − ${p} − ${q}`} emphasis />
-          <Readout label="Casos base" value={coprime && F !== null ? Array.from({ length: p }, (_, i) => F + 1 + i).join(', ') : 'ninguno'} color={BASE} />
-          <Readout label="Pago" value={decomposition} />
-          <Readout label="Cadena" value={chainText} />
+          <Readout label={en ? 'Largest impossible amount' : 'Mayor imposible'} value={!coprime ? (en ? 'none (infinitely many impossible amounts)' : 'no existe (infinitos imposibles)') : `${F} = ${p}·${q} − ${p} − ${q}`} emphasis />
+          <Readout label={en ? 'Base cases' : 'Casos base'} value={coprime && F !== null ? Array.from({ length: p }, (_, i) => F + 1 + i).join(', ') : en ? 'none' : 'ninguno'} color={BASE} />
+          <Readout label={en ? 'Payment' : 'Pago'} value={decomposition} />
+          <Readout label={en ? 'Chain' : 'Cadena'} value={chainText} />
           {!coprime && (
             <Callout tone="warn">
-              <RichText text={`$\\gcd(${p}, ${q}) = ${g}$: solo se pagan múltiplos de ${g}. Ninguna cola de importes consecutivos es pagable, así que no hay casos base posibles.`} />
+              <RichText text={en ? `$\\gcd(${p}, ${q}) = ${g}$: only multiples of ${g} can be paid. No tail of consecutive amounts is payable, so no base cases are possible.` : `$\\gcd(${p}, ${q}) = ${g}$: solo se pagan múltiplos de ${g}. Ninguna cola de importes consecutivos es pagable, así que no hay casos base posibles.`} />
             </Callout>
           )}
           {coprime && (
             <Callout tone="info">
-              <RichText text={`Cada columna es una clase de restos módulo ${p}. Su primera casilla pagable es un múltiplo de ${q} (punto magenta); desde ahí, sumar un sello de ${p} baja una fila. El mayor imposible está justo encima del múltiplo de ${q} más tardío, $${q}\\cdot${p - 1} = ${q * (p - 1)}$.`} />
+              <RichText text={en ? `Each column is a residue class modulo ${p}. Its first payable cell is a multiple of ${q} (magenta dot); from there, adding a stamp of ${p} moves down one row. The largest impossible amount is just above the latest multiple of ${q}, $${q}\\cdot${p - 1} = ${q * (p - 1)}$.` : `Cada columna es una clase de restos módulo ${p}. Su primera casilla pagable es un múltiplo de ${q} (punto magenta); desde ahí, sumar un sello de ${p} baja una fila. El mayor imposible está justo encima del múltiplo de ${q} más tardío, $${q}\\cdot${p - 1} = ${q * (p - 1)}$.`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Importes de 0 a ${total - 1} en filas de ${p}`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? `Amounts from 0 to ${total - 1} in rows of ${p}` : `Importes de 0 a ${total - 1} en filas de ${p}`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
           {Array.from({ length: total }, (_, n) => {
             const r = Math.floor(n / p);
             const cidx = n % p;
@@ -132,7 +135,7 @@ export default function StampsStrong() {
           {/* cabecera: resto módulo p de cada columna */}
           {Array.from({ length: p }, (_, j) => (
             <text key={`h${j}`} x={r2(ox + j * cell + cell / 2)} y={10} textAnchor="middle" dominantBaseline="middle" fontSize={10} fill="var(--ink-2)">
-              {cell < 34 ? `${j}` : `resto ${j}`}
+              {cell < 34 ? `${j}` : `${en ? 'remainder' : 'resto'} ${j}`}
             </text>
           ))}
           {/* flechas de la cadena */}
@@ -153,9 +156,9 @@ export default function StampsStrong() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'caso base', color: BASE, kind: 'area' },
-            { label: 'demostrado por el paso', color: IND, kind: 'area' },
-            { label: `primer pagable de su columna (múltiplo de ${q})`, color: MULT, kind: 'dot' },
+            { label: en ? 'base case' : 'caso base', color: BASE, kind: 'area' },
+            { label: en ? 'proved by the step' : 'demostrado por el paso', color: IND, kind: 'area' },
+            { label: en ? `first payable in its column (multiple of ${q})` : `primer pagable de su columna (múltiplo de ${q})`, color: MULT, kind: 'dot' },
           ]}
         />
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, PointMark, Readout, Segmented, Toggle, Widget, num, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -118,7 +120,9 @@ function DataPoints() {
   return <g fill="var(--ink-2)" opacity={0.52}>{DATA.map(([x, y], i) => <circle key={i} cx={sx(x)} cy={sy(y)} r={1.7} />)}</g>;
 }
 
-export default function CodebookDynamics() {
+export default function CodebookDynamics({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [method, setMethod] = useState<Method>('gradient');
   const [restart, setRestart] = useState(false);
   const [state, setState] = useState<State>(initial);
@@ -131,33 +135,31 @@ export default function CodebookDynamics() {
     return () => window.clearInterval(timer);
   }, [playing, method, restart]);
   const reset = () => { setPlaying(false); setState(initial()); };
-  return <Widget layout="bottom" hint="Avanza el entrenamiento y activa el reinicio. Observa las celdas sin asignaciones y la perplejidad." onReset={() => { setMethod('gradient'); setRestart(false); reset(); }}
+  return <Widget locale={locale} layout="bottom" hint={tr("Avanza el entrenamiento y activa el reinicio. Observa las celdas sin asignaciones y la perplejidad.")} onReset={() => { setMethod('gradient'); setRestart(false); reset(); }}
     controls={<>
-      <Segmented label="Actualización del codebook" value={method} onChange={(value: Method) => { setMethod(value); reset(); }} options={[{ value: 'gradient', label: 'Gradiente' }, { value: 'ema', label: 'EMA' }]} />
-      <Toggle label="Reiniciar códigos sin uso" checked={restart} onChange={setRestart} />
-      <Button onClick={() => setState((s) => advance(s, method, restart))}>Un paso</Button>
-      <Button onClick={() => setPlaying((p) => !p)}>{playing ? 'Pausar' : 'Entrenar'}</Button>
+      <Segmented label={tr("Actualización del codebook")} value={method} onChange={(value: Method) => { setMethod(value); reset(); }} options={[{ value: 'gradient', label: tr("Gradiente") }, { value: 'ema', label: 'EMA' }]} />
+      <Toggle label={tr("Reiniciar códigos sin uso")} checked={restart} onChange={setRestart} />
+      <Button onClick={() => setState((s) => advance(s, method, restart))}>{""}{tr("Un paso")}{""}</Button>
+      <Button onClick={() => setPlaying((p) => !p)}>{playing ? tr("Pausar") : tr("Entrenar")}</Button>
     </>}
     readouts={<>
-      <Readout label="Paso" value={String(state.step)} />
-      <Readout label="Códigos usados" value={`${stats.count.filter((n) => n > 0).length} / ${K}`} />
-      <Readout label="Perplejidad de uso" value={num(stats.perplexity, 2)} emphasis />
-      <Readout label="Error cuadrático medio" value={num(stats.mse, 3)} />
-      <Readout label="Reinicios" value={String(state.resets)} />
+      <Readout label={tr("Paso")} value={String(state.step)} />
+      <Readout label={tr("Códigos usados")} value={`${stats.count.filter((n) => n > 0).length} / ${K}`} />
+      <Readout label={tr("Perplejidad de uso")} value={num(stats.perplexity, 2)} emphasis />
+      <Readout label={tr("Error cuadrático medio")} value={num(stats.mse, 3)} />
+      <Readout label={tr("Reinicios")} value={String(state.resets)} />
     </>}>
-    <Legend items={[{ label: 'Datos', color: 'var(--ink-2)', kind: 'dot' }, { label: 'Código usado', color: 'var(--viz-2)', kind: 'dot' }, { label: 'Código sin asignaciones', color: 'var(--viz-1)', kind: 'dot' }]} />
+    <Legend items={[{ label: tr("Datos"), color: 'var(--ink-2)', kind: 'dot' }, { label: tr("Código usado"), color: 'var(--viz-2)', kind: 'dot' }, { label: tr("Código sin asignaciones"), color: 'var(--viz-1)', kind: 'dot' }]} />
     <div style={{ maxWidth: 420, margin: '0 auto' }}>
-      <Plot x={[-5, 5]} y={[-5, 5]} ariaLabel="Puntos, códigos y celdas de Voronói">
+      <Plot x={[-5, 5]} y={[-5, 5]} ariaLabel={tr("Puntos, códigos y celdas de Voronói")}>
         {regions.map((poly, i) => <Curve key={i} points={poly} closed color="var(--ink-3)" width={0.8} opacity={0.7} />)}
         <DataPoints />
         {state.codes.map((p, i) => <PointMark key={i} at={p} r={5} color={stats.count[i] ? 'var(--viz-2)' : 'var(--viz-1)'} hollow={!stats.count[i]} />)}
       </Plot>
     </div>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.6rem 0 0' }}>
-      Son 512 puntos reproducibles: cuatro gaussianas isotrópicas de desviación 0,45, centradas en (±2, ±2), con igual número de muestras. Cuatro códigos empiezan cerca de las nubes y doce cerca de x = 4,1 e y = 4,1. La celda asigna el punto al código más próximo. La perplejidad es exp(−Σ p log p), con p calculada sobre todos los puntos; mide equilibrio de uso, no calidad de reconstrucción por sí sola.
-    </p>
+      {"\n      "}{tr("Son 512 puntos reproducibles: cuatro gaussianas isotrópicas de desviación 0,45, centradas en (±2, ±2), con igual número de muestras. Cuatro códigos empiezan cerca de las nubes y doce cerca de x = 4,1 e y = 4,1. La celda asigna el punto al código más próximo. La perplejidad es exp(−Σ p log p), con p calculada sobre todos los puntos; mide equilibrio de uso, no calidad de reconstrucción por sí sola.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0 0' }}>
-      Cada paso usa todos los datos. Gradiente aplica descenso a la distancia cuadrática media; EMA suaviza conteos y sumas con factor 0,85. Si activas reinicio, tras ocho pasos sin asignaciones se coloca el código en el punto peor representado. Los datos son fijos: esto aísla la cuantización, no entrena un codificador neuronal.
-    </p>
+      {"\n      "}{tr("Cada paso usa todos los datos. Gradiente aplica descenso a la distancia cuadrática media; EMA suaviza conteos y sumas con factor 0,85. Si activas reinicio, tras ocho pasos sin asignaciones se coloca el código en el punto peor representado. Los datos son fijos: esto aísla la cuantización, no entrena un codificador neuronal.")}{"\n    "}</p>
   </Widget>;
 }

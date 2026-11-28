@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -134,13 +135,14 @@ const DOM_X: [number, number] = [-1.4, 3.2];
 const DOM_Y: [number, number] = [-2.9, 1.7];
 const inView = (p: Vec2): Vec2 => [Math.min(DOM_X[1] - 0.05, Math.max(DOM_X[0] + 0.05, p[0])), Math.min(DOM_Y[1] - 0.05, Math.max(DOM_Y[0] + 0.05, p[1]))];
 
-function NetworkDiagram({ active, onToggle, disagreement, k }: { active: boolean[]; onToggle: (i: number) => void; disagreement: number[]; k: number }) {
+function NetworkDiagram({ active, onToggle, disagreement, k, locale }: { active: boolean[]; onToggle: (i: number) => void; disagreement: number[]; k: number; locale: Locale }) {
+  const en = locale === 'en';
   const W = 240;
   const cx = W / 2;
   const R = 86;
   const maxD = Math.max(1e-9, ...disagreement);
   return (
-    <svg viewBox={`0 0 ${W} ${W}`} style={{ display: 'block', width: '100%', maxWidth: 260, margin: '0 auto' }} role="group" aria-label="Red de nodos: pulsa un nodo para apagarlo o encenderlo">
+    <svg viewBox={`0 0 ${W} ${W}`} style={{ display: 'block', width: '100%', maxWidth: 260, margin: '0 auto' }} role="group" aria-label={en ? 'Node network: click a node to turn it off or on' : 'Red de nodos: pulsa un nodo para apagarlo o encenderlo'}>
       {DATA.map((nd, i) => {
         const ang = -Math.PI / 2 + (2 * Math.PI * i) / N;
         const x = px(cx + R * Math.cos(ang));
@@ -158,7 +160,7 @@ function NetworkDiagram({ active, onToggle, disagreement, k }: { active: boolean
               role="button"
               tabIndex={0}
               aria-pressed={on}
-              aria-label={`Nodo ${i + 1}${on ? ' activo' : ' apagado'}`}
+              aria-label={`${en ? 'Node' : 'Nodo'} ${i + 1}${on ? (en ? ' active' : ' activo') : (en ? ' off' : ' apagado')}`}
               onClick={() => onToggle(i)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -185,7 +187,8 @@ function NetworkDiagram({ active, onToggle, disagreement, k }: { active: boolean
   );
 }
 
-export default function ConsensusNetwork() {
+export default function ConsensusNetwork({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [active, setActive] = useState<boolean[]>(() => Array(N).fill(true));
   const [logRho, setLogRho] = useState(0);
   const [beta, setBeta] = useState(0);
@@ -211,17 +214,17 @@ export default function ConsensusNetwork() {
   const xs = sim.xs[k];
   const disagreement = DATA.map((_, i) => (active[i] && k > 0 ? nrm(sub(xs[i], z)) : 0));
   const series = [
-    { name: 'primal ‖r‖ (desacuerdo)', points: sim.r.slice(1).map((v, i) => [i + 1, Math.max(1e-10, v)] as [number, number]), color: ROLE.w },
+    { name: en ? 'primal ‖r‖ (disagreement)' : 'primal ‖r‖ (desacuerdo)', points: sim.r.slice(1).map((v, i) => [i + 1, Math.max(1e-10, v)] as [number, number]), color: ROLE.w },
     { name: 'dual ‖s‖', points: sim.s.slice(1).map((v, i) => [i + 1, Math.max(1e-10, v)] as [number, number]), color: ROLE.e2 },
     { name: '‖zᵏ − w*‖', points: sim.err.slice(1).map((v, i) => [i + 1, Math.max(1e-10, v)] as [number, number]), color: 'var(--ink-2)', dashed: true },
   ];
   const biasErr = nrm(sub(sim.wStar, W_TRUE));
 
   const status = (() => {
-    if (nActive < N && nActive <= 3) return { tone: 'warn' as const, text: `Solo ${nActive} nodos: si sus direcciones son parecidas, $\\vb{w}^\\star$ queda mal determinado en la perpendicular y el consenso converge a algo con mucha varianza.` };
-    if (beta > 0.4 && active[BIASED]) return { tone: 'warn' as const, text: 'ADMM resuelve fielmente el problema global, sesgo incluido: el consenso $\\vb{w}^\\star$ se aparta de $\\vb{w}_{\\text{verdad}}$ en la dirección que observa el nodo 1. Apágalo y compara.' };
-    if (rho > 30) return { tone: 'info' as const, text: '$\\rho$ grande: los nodos se ponen de acuerdo enseguida (residuo primal pequeño) pero el acuerdo avanza muy despacio hacia $\\vb{w}^\\star$.' };
-    if (rho < 0.1) return { tone: 'info' as const, text: '$\\rho$ pequeño: cada nodo se queda cerca de su solución local y el desacuerdo tarda en cerrarse.' };
+    if (nActive < N && nActive <= 3) return { tone: 'warn' as const, text: en ? `Only ${nActive} nodes: if their directions are similar, $\\vb{w}^\\star$ is poorly determined perpendicular to them and consensus converges to a high-variance result.` : `Solo ${nActive} nodos: si sus direcciones son parecidas, $\\vb{w}^\\star$ queda mal determinado en la perpendicular y el consenso converge a algo con mucha varianza.` };
+    if (beta > 0.4 && active[BIASED]) return { tone: 'warn' as const, text: en ? 'ADMM faithfully solves the global problem, bias included: consensus $\\vb{w}^\\star$ moves away from $\\vb{w}_{\\text{true}}$ in the direction observed by node 1. Turn it off and compare.' : 'ADMM resuelve fielmente el problema global, sesgo incluido: el consenso $\\vb{w}^\\star$ se aparta de $\\vb{w}_{\\text{verdad}}$ en la dirección que observa el nodo 1. Apágalo y compara.' };
+    if (rho > 30) return { tone: 'info' as const, text: en ? 'Large $\\rho$: nodes agree quickly (small primal residual) but that agreement moves slowly toward $\\vb{w}^\\star$.' : '$\\rho$ grande: los nodos se ponen de acuerdo enseguida (residuo primal pequeño) pero el acuerdo avanza muy despacio hacia $\\vb{w}^\\star$.' };
+    if (rho < 0.1) return { tone: 'info' as const, text: en ? 'Small $\\rho$: each node stays near its local solution and disagreement takes longer to close.' : '$\\rho$ pequeño: cada nodo se queda cerca de su solución local y el desacuerdo tarda en cerrarse.' };
     return null;
   })();
 
@@ -232,6 +235,7 @@ export default function ConsensusNetwork() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setActive(Array(N).fill(true));
@@ -240,24 +244,24 @@ export default function ConsensusNetwork() {
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Pulsa un nodo del diagrama para apagarlo. Reproduce desde el principio para ver cómo se cierra el desacuerdo."
+      hint={en ? "Click a node in the diagram to turn it off. Play from the start to see disagreement close." : "Pulsa un nodo del diagrama para apagarlo. Reproduce desde el principio para ver cómo se cierra el desacuerdo."}
       controls={
         <>
-          <Player stepper={stepper} label={(st) => `k = ${st}`} />
-          <Slider label="$\rho$ (escala logarítmica)" value={logRho} min={-1.3} max={2} step={0.05} onChange={setLogRho} format={(v) => fmtRho(10 ** v)} color={ROLE.w} />
-          <Slider label="Sesgo $\beta$ del nodo 1" value={beta} min={0} max={1.5} step={0.05} onChange={setBeta} format={(v) => v.toFixed(2)} color={ROLE.v} />
+          <Player locale={locale} stepper={stepper} label={(st) => `k = ${st}`} />
+          <Slider label={en ? "$\\rho$ (logarithmic scale)" : "$\\rho$ (escala logarítmica)"} value={logRho} min={-1.3} max={2} step={0.05} onChange={setLogRho} format={(v) => fmtRho(10 ** v)} color={ROLE.w} />
+          <Slider label={en ? "Bias $\\beta$ of node 1" : "Sesgo $\\beta$ del nodo 1"} value={beta} min={0} max={1.5} step={0.05} onChange={setBeta} format={(v) => v.toFixed(2)} color={ROLE.v} />
           <Button onClick={() => setActive(Array(N).fill(true))} disabled={nActive === N}>
-            Encender todos los nodos
+            {en ? 'Turn on all nodes' : 'Encender todos los nodos'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos activos" value={`${nActive} de ${N}`} />
-          <Readout label="Desacuerdo $\|\vb{r}^k\|$" value={k > 0 ? sci(sim.r[k], 2) : '·'} color={ROLE.w} />
-          <Readout label="Residuo dual $\|\vb{s}^k\|$" value={k > 0 ? sci(sim.s[k], 2) : '·'} color={ROLE.e2} />
-          <Readout label="Error global $\|\vb{z}^k - \vb{w}^\star\|$" value={sci(sim.err[k], 2)} emphasis />
-          <Readout label="$\|\vb{w}^\star - \vb{w}_{\text{verdad}}\|$" value={sci(biasErr, 2)} />
+          <Readout label={en ? "Active nodes" : "Nodos activos"} value={`${nActive} ${en ? 'of' : 'de'} ${N}`} />
+          <Readout label={en ? "Disagreement $\\|\\vb{r}^k\\|$" : "Desacuerdo $\\|\\vb{r}^k\\|$"} value={k > 0 ? sci(sim.r[k], 2) : '·'} color={ROLE.w} />
+          <Readout label={en ? "Dual residual $\\|\\vb{s}^k\\|$" : "Residuo dual $\\|\\vb{s}^k\\|$"} value={k > 0 ? sci(sim.s[k], 2) : '·'} color={ROLE.e2} />
+          <Readout label={en ? "Global error $\\|\\vb{z}^k - \\vb{w}^\\star\\|$" : "Error global $\\|\\vb{z}^k - \\vb{w}^\\star\\|$"} value={sci(sim.err[k], 2)} emphasis />
+          <Readout label={en ? "$\\|\\vb{w}^\\star - \\vb{w}_{\\text{true}}\\|$" : "$\\|\\vb{w}^\\star - \\vb{w}_{\\text{verdad}}\\|$"} value={sci(biasErr, 2)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -268,7 +272,7 @@ export default function ConsensusNetwork() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={DOM_X} y={DOM_Y} height={narrow ? 320 : 400} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Espacio de parámetros: soluciones locales, estimaciones de cada nodo y consenso">
+          <Plot x={DOM_X} y={DOM_Y} height={narrow ? 320 : 400} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Parameter space: local solutions, node estimates and consensus" : "Espacio de parámetros: soluciones locales, estimaciones de cada nodo y consenso"}>
             {DATA.map((_, i) =>
               active[i] ? <Segment key={`v${i}`} from={valley(i)[0]} to={valley(i)[1]} color={i === BIASED ? ROLE.v : ROLE.u} width={1} opacity={0.22} /> : null,
             )}
@@ -277,7 +281,7 @@ export default function ConsensusNetwork() {
               DATA.map((_, i) => (active[i] ? <Segment key={`s${i}`} from={inView(xs[i])} to={z} color={ROLE.w} width={1} opacity={0.5} /> : null))}
             {k > 0 && DATA.map((_, i) => (active[i] ? <PointMark key={`x${i}`} at={inView(xs[i])} color={i === BIASED ? ROLE.v : ROLE.u} r={4.5} /> : null))}
             <PointMark at={W_TRUE} color="var(--ink-3)" r={6} hollow />
-            <Label at={W_TRUE} tex="\vb{w}_{\text{verdad}}" offset={[-62, 10]} color="var(--ink-3)" size={12} />
+            <Label at={W_TRUE} tex={en ? "\\vb{w}_{\\text{true}}" : "\\vb{w}_{\\text{verdad}}"} offset={[-62, 10]} color="var(--ink-3)" size={12} />
             <PointMark at={sim.wStar} color="var(--ink)" r={4} />
             <Label at={sim.wStar} tex="\vb{w}^\star" offset={[8, 4]} />
             <PointMark at={inView(z)} color={ROLE.w} r={6.5} />
@@ -286,17 +290,17 @@ export default function ConsensusNetwork() {
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'valle de cada nodo (círculo hueco: su solución local)', color: ROLE.u, kind: 'line' },
-                { label: 'estimación $\\vb{x}_i^k$', color: ROLE.u, kind: 'dot' },
-                { label: 'consenso $\\vb{z}^k$', color: ROLE.w, kind: 'dot' },
-                { label: 'nodo 1 (sesgable)', color: ROLE.v, kind: 'dot' },
+                { label: en ? "each node’s valley (hollow circle: local solution)" : "valle de cada nodo (círculo hueco: su solución local)", color: ROLE.u, kind: 'line' },
+                { label: en ? "estimate $\\\\vb{x}_i^k$" : "estimación $\\\\vb{x}_i^k$", color: ROLE.u, kind: 'dot' },
+                { label: en ? "consensus $\\\\vb{z}^k$" : "consenso $\\\\vb{z}^k$", color: ROLE.w, kind: 'dot' },
+                { label: en ? "node 1 (biasable)" : "nodo 1 (sesgable)", color: ROLE.v, kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.5rem' }}>
-          <NetworkDiagram active={active} onToggle={toggle} disagreement={disagreement} k={k} />
-          <LineChart height={narrow ? 210 : 220} marker={k > 0 ? k : undefined} series={series} x={{ label: 'iteración k', domain: [1, K] }} y={{ log: true, domain: [1e-10, 10] }} />
+          <NetworkDiagram locale={locale} active={active} onToggle={toggle} disagreement={disagreement} k={k} />
+          <LineChart height={narrow ? 210 : 220} marker={k > 0 ? k : undefined} series={series} x={{ label: en ? 'iteration k' : 'iteración k', domain: [1, K] }} y={{ log: true, domain: [1e-10, 10] }} />
         </div>
       </div>
     </Widget>

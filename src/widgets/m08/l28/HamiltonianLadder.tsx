@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Toggle, Button, Readout, Legend, Callout, RichText, useWidth, useNarrow, VIZ } from '@/widgets/kit';
 import { type Formula, HAM_PRESETS, hamGraph, hamCycle, hamCycleCount, hamV, hamC, satAssignments, formulaTex, litLabel, sub, px } from './lib';
@@ -12,7 +13,8 @@ import { type Formula, HAM_PRESETS, hamGraph, hamCycle, hamCycleCount, hamV, ham
 
 type Pre = 'tres' | 'dos' | 'unsat';
 
-export default function HamiltonianLadder() {
+export default function HamiltonianLadder({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [pre, setPre] = useState<Pre>('tres');
   const [a, setA] = useState<boolean[]>([true, true, false]);
   const [showAll, setShowAll] = useState(true);
@@ -93,59 +95,59 @@ export default function HamiltonianLadder() {
     tone = 'good';
     const parts = cyc.via.map((i, j) => {
       const val = asg[i - 1];
-      return `$C_${j + 1}$ por ${val ? nameOf(i) : '¬' + nameOf(i)}`;
+      return `$C_${j + 1}$ ${tr('por', 'via')} ${val ? nameOf(i) : '¬' + nameOf(i)}`;
     });
-    text = `Ciclo hamiltoniano completo: pasa por los ${g.V} vértices una sola vez. Cada fila se recorre en el sentido de su variable y las cláusulas se visitan con desvíos (${parts.join(', ')}).`;
+    text = locale === 'en' ? `Complete Hamiltonian cycle: it visits all ${g.V} vertices exactly once. Each row is traversed in the direction of its variable and clauses are visited by detours (${parts.join(', ')}).` : `Ciclo hamiltoniano completo: pasa por los ${g.V} vértices una sola vez. Cada fila se recorre en el sentido de su variable y las cláusulas se visitan con desvíos (${parts.join(', ')}).`;
   } else {
     tone = 'warn';
-    const ms = cyc.missed.map((j) => `$C_${j + 1}$`).join(' y ');
-    text = `${ms} ${cyc.missed.length > 1 ? 'quedan' : 'queda'} sin visitar: ningún literal de ${cyc.missed.length > 1 ? 'esas cláusulas' : 'esa cláusula'} es verdadero con esta asignación, y cada desvío que llega a ${cyc.missed.length > 1 ? 'ellas' : 'ella'} exige recorrer su fila en el sentido contrario. No hay ciclo con estos sentidos.`;
+    const ms = cyc.missed.map((j) => `$C_${j + 1}$`).join(tr(' y ', ' and '));
+    text = locale === 'en' ? `${ms} ${cyc.missed.length > 1 ? 'remain' : 'remains'} unvisited: no literal in ${cyc.missed.length > 1 ? 'those clauses is' : 'that clause is'} true under this assignment, and every detour to ${cyc.missed.length > 1 ? 'them requires' : 'it requires'} traversing its row in the opposite direction. No cycle uses these directions.` : `${ms} ${cyc.missed.length > 1 ? 'quedan' : 'queda'} sin visitar: ningún literal de ${cyc.missed.length > 1 ? 'esas cláusulas' : 'esa cláusula'} es verdadero con esta asignación, y cada desvío que llega a ${cyc.missed.length > 1 ? 'ellas' : 'ella'} exige recorrer su fila en el sentido contrario. No hay ciclo con estos sentidos.`;
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         load('tres');
         setShowAll(true);
       }}
-      hint="Pulsa el nombre de una fila (o el interruptor) para cambiar el sentido en que se recorre: izquierda a derecha es «verdadera». Un ciclo hamiltoniano existe cuando cada cláusula tiene un desvío disponible."
+      hint={tr("Pulsa el nombre de una fila (o el interruptor) para cambiar el sentido en que se recorre: izquierda a derecha es «verdadera». Un ciclo hamiltoniano existe cuando cada cláusula tiene un desvío disponible.", "Select a row name (or its switch) to reverse its traversal direction: left to right is “true”. A Hamiltonian cycle exists when each clause has an available detour.")}
       controls={
         <>
           <Select<Pre>
-            label="Fórmula"
+            label={tr("Fórmula", "Formula")}
             value={pre}
             onChange={load}
-            options={(Object.keys(HAM_PRESETS) as Pre[]).map((k) => ({ value: k, label: HAM_PRESETS[k].label }))}
+            options={(Object.keys(HAM_PRESETS) as Pre[]).map((k) => ({ value: k, label: locale === 'en' ? ({ tres: 'Three variables, three clauses', dos: 'Two variables, two clauses', unsat: 'Unsatisfiable (two variables)' })[k] : HAM_PRESETS[k].label }))}
           />
           <div style={{ display: 'grid', gap: '0.15rem' }}>
             {Array.from({ length: f.n }, (_, i) => (
-              <Toggle key={i} label={`x${sub(i + 1)} verdadera (fila hacia la derecha)`} checked={!!a[i]} onChange={(v) => setA(a.map((x, k) => (k === i ? v : x)))} color={rowColor(i + 1)} />
+              <Toggle key={i} label={`x${sub(i + 1)} ${tr('verdadera (fila hacia la derecha)', 'true (row points right)')}`} checked={!!a[i]} onChange={(v) => setA(a.map((x, k) => (k === i ? v : x)))} color={rowColor(i + 1)} />
             ))}
           </div>
-          <Toggle label="Mostrar todos los arcos" checked={showAll} onChange={setShowAll} />
+          <Toggle label={tr("Mostrar todos los arcos", "Show all arcs")} checked={showAll} onChange={setShowAll} />
           <Button
             variant="primary"
             disabled={!sols.length}
             onClick={() => sols.length && setA([...sols[0], ...a.slice(f.n)])}
           >
-            Poner una asignación que satisface
+            {tr('Poner una asignación que satisface', 'Load a satisfying assignment')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Fórmula" value={formulaTex(f)} tex />
-          <Readout label="Vértices" value={`n(3m + 3) + m + 2 = ${g.V}`} />
-          <Readout label="Arcos" value={`${g.arcs}`} />
-          <Readout label="Ciclo con esta asignación" value={cyc.order ? 'sí' : `no (faltan ${cyc.missed.length})`} color={cyc.order ? VIZ(3) : VIZ(8)} emphasis />
-          <Readout label="Asignaciones que satisfacen" value={`${sols.length} de ${1 << f.n}`} color={VIZ(3)} />
-          <Readout label="Ciclos hamiltonianos en total" value={`${total}`} />
+          <Readout label={tr("Fórmula", "Formula")} value={formulaTex(f)} tex />
+          <Readout label={tr("Vértices", "Vertices")} value={`n(3m + 3) + m + 2 = ${g.V}`} />
+          <Readout label={tr("Arcos", "Arcs")} value={`${g.arcs}`} />
+          <Readout label={tr("Ciclo con esta asignación", "Cycle with this assignment")} value={cyc.order ? tr('sí', 'yes') : locale === 'en' ? `no (${cyc.missed.length} missing)` : `no (faltan ${cyc.missed.length})`} color={cyc.order ? VIZ(3) : VIZ(8)} emphasis />
+          <Readout label={tr("Asignaciones que satisfacen", "Satisfying assignments")} value={`${sols.length} ${tr('de', 'of')} ${1 << f.n}`} color={VIZ(3)} />
+          <Readout label={tr("Ciclos hamiltonianos en total", "Total Hamiltonian cycles")} value={`${total}`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Escalera de la reducción de 3-SAT a ciclo hamiltoniano: una fila por variable, un vértice por cláusula, origen s y destino t" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={tr("Escalera de la reducción de 3-SAT a ciclo hamiltoniano: una fila por variable, un vértice por cláusula, origen s y destino t", "Ladder for the reduction from 3-SAT to Hamiltonian cycle: one row per variable, one vertex per clause, source s and destination t")} style={{ display: 'block', maxWidth: '100%' }}>
           {/* fondo: todos los arcos */}
           {showAll &&
             bg.map((e, idx) => {
@@ -202,7 +204,7 @@ export default function HamiltonianLadder() {
                 onClick={() => setA(a.map((x, k) => (k === i0 ? !x : x)))}
                 role="button"
                 tabIndex={0}
-                aria-label={`Fila de ${nameOf(i)}: ${asg[i0] ? 'verdadera' : 'falsa'}. Pulsa para cambiar el sentido`}
+                aria-label={`${tr('Fila de', 'Row of')} ${nameOf(i)}: ${asg[i0] ? tr('verdadera', 'true') : tr('falsa', 'false')}. ${tr('Pulsa para cambiar el sentido', 'Select to reverse direction')}`}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -213,7 +215,7 @@ export default function HamiltonianLadder() {
               >
                 <rect x={xl - 4} y={y - 28} width={narrow ? 58 : 70} height={20} rx={6} fill="var(--viz-surface)" stroke={rowColor(i)} strokeWidth={1.4} />
                 <text x={xl + (narrow ? 25 : 31)} y={y - 18} textAnchor="middle" dominantBaseline="central" style={{ font: `700 ${narrow ? 10.5 : 11.5}px var(--font-sans)`, fill: 'var(--ink)' }}>
-                  {`${nameOf(i)} = ${asg[i0] ? 'V →' : 'F ←'}`}
+                  {`${nameOf(i)} = ${asg[i0] ? tr('V →', 'T →') : 'F ←'}`}
                 </text>
               </g>
             );
@@ -242,7 +244,7 @@ export default function HamiltonianLadder() {
                   {`C${sub(j + 1)}`}
                 </text>
                 <text x={x} y={px(y + (narrow ? 22 : 24))} textAnchor="middle" style={{ font: `600 ${narrow ? 9.5 : 10.5}px var(--font-sans)`, fill: ok ? 'var(--ink-3)' : 'var(--danger-ink)' }}>
-                  {ok && i > 0 ? `por ${litLabel(asg[i - 1] ? i : -i)}` : 'sin visitar'}
+                  {ok && i > 0 ? `${tr('por', 'via')} ${litLabel(asg[i - 1] ? i : -i)}` : tr('sin visitar', 'unvisited')}
                 </text>
               </g>
             );
@@ -252,9 +254,9 @@ export default function HamiltonianLadder() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'ciclo inducido (trazo grueso, del color de cada fila)', color: VIZ(1), kind: 'line' },
-            { label: 'arcos no usados (trazo fino)', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'cláusula sin visitar', color: VIZ(8), kind: 'dot' },
+            { label: tr("ciclo inducido (trazo grueso, del color de cada fila)", "induced cycle (thick line, colored by row)"), color: VIZ(1), kind: 'line' },
+            { label: tr("arcos no usados (trazo fino)", "unused arcs (thin line)"), color: 'var(--ink-3)', kind: 'line' },
+            { label: tr("cláusula sin visitar", "unvisited clause"), color: VIZ(8), kind: 'dot' },
           ]}
         />
       </div>

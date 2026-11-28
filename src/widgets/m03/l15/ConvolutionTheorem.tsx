@@ -70,7 +70,8 @@ function sampled(kind: ShapeKey, w: number): Float64Array {
   return s;
 }
 
-export default function ConvolutionTheorem() {
+export default function ConvolutionTheorem({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fK, setFK] = useState<ShapeKey>('rect');
   const [fW, setFW] = useState(2);
   const [gK, setGK] = useState<ShapeKey>('gauss');
@@ -192,27 +193,28 @@ export default function ConvolutionTheorem() {
 
   const status =
     gK === 'gauss'
-      ? { tone: 'info' as const, text: `La gaussiana de $\\sigma = ${num(gW, 2)}$ multiplica la frecuencia $\\xi$ por $e^{-2\\pi^2\\sigma^2\\xi^2}$: deja pasar las bajas y apaga las altas. En $\\xi = 1$ queda un ${num(100 * g1, 1)} %.` }
+      ? { tone: 'info' as const, text: en ? `The Gaussian with $\\sigma = ${num(gW, 2)}$ multiplies frequency $\\xi$ by $e^{-2\\pi^2\\sigma^2\\xi^2}$: it passes low frequencies and suppresses high ones. At $\\xi = 1$, ${num(100 * g1, 1)}% remains.` : `La gaussiana de $\\sigma = ${num(gW, 2)}$ multiplica la frecuencia $\\xi$ por $e^{-2\\pi^2\\sigma^2\\xi^2}$: deja pasar las bajas y apaga las altas. En $\\xi = 1$ queda un ${num(100 * g1, 1)} %.` }
       : gK === 'rect'
-        ? { tone: 'info' as const, text: 'Promediar en una ventana es multiplicar por un seno cardinal: también filtra, pero deja pasar lóbulos laterales y anula exactamente las frecuencias múltiplo no nulo de $1/\\text{anchura}$.' }
-        : { tone: 'info' as const, text: 'La exponencial causal es asimétrica: la convolución retrasa y alarga la señal hacia la derecha, y su transformada es compleja (se dibuja el módulo).' };
+        ? { tone: 'info' as const, text: (en ? 'Averaging in a window multiplies by a sinc: it also filters, but allows side lobes and exactly nulls nonzero integer multiples of $1/\\text{width}$.' : 'Promediar en una ventana es multiplicar por un seno cardinal: también filtra, pero deja pasar lóbulos laterales y anula exactamente las frecuencias múltiplo no nulo de $1/\\text{anchura}$.') }
+        : { tone: 'info' as const, text: (en ? 'The causal exponential is asymmetric: convolution delays and stretches the signal to the right, and its transform is complex (magnitude shown).' : 'La exponencial causal es asimétrica: la convolución retrasa y alarga la señal hacia la derecha, y su transformada es compleja (se dibuja el módulo).') };
 
   const sliderFor = (k: ShapeKey, v: number, set: (v: number) => void, label: string, color: string) => (
-    <Slider label={`${SHAPE_PARAM[k]} de $${label}$`} value={v} min={RANGE[k].min} max={RANGE[k].max} step={RANGE[k].step} onChange={set} format={(t) => num(t, 2)} color={color} />
+    <Slider label={`${en && k === 'rect' ? 'Width' : SHAPE_PARAM[k]} ${en ? 'of' : 'de'} $${label}$`} value={v} min={RANGE[k].min} max={RANGE[k].max} step={RANGE[k].step} onChange={set} format={(t) => num(t, 2)} color={color} />
   );
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa «Deslizar» o mueve $x$: el área sombreada es $(f * g)(x)$. Cambia las funciones y sus anchuras y mira la gráfica de frecuencias."
+      hint={en ? "Press “Slide” or move $x$: the shaded area is $(f * g)(x)$. Change the functions and their widths and inspect the frequency graph." : "Pulsa «Deslizar» o mueve $x$: el área sombreada es $(f * g)(x)$. Cambia las funciones y sus anchuras y mira la gráfica de frecuencias."}
       controls={
         <>
-          <ControlGroup title="Primera función">
+          <ControlGroup title={en ? "First function" : "Primera función"}>
             <Select
-              label="Forma de $f$"
+              label={en ? "Shape of $f$" : "Forma de $f$"}
               value={fK}
-              options={KINDS}
+              options={en ? KINDS.map((v) => ({ ...v, label: ({ rect: 'Rectangle', gauss: 'Gaussian', exp: 'Exponential' } as const)[v.value] })) : KINDS}
               onChange={(k) => {
                 setFK(k);
                 setFW(k === 'rect' ? 2 : k === 'gauss' ? 0.5 : 0.4);
@@ -220,11 +222,11 @@ export default function ConvolutionTheorem() {
             />
             {sliderFor(fK, fW, setFW, 'f', C_F)}
           </ControlGroup>
-          <ControlGroup title="Núcleo que se desliza">
+          <ControlGroup title={en ? "Sliding kernel" : "Núcleo que se desliza"}>
             <Select
-              label="Forma de $g$"
+              label={en ? "Shape of $g$" : "Forma de $g$"}
               value={gK}
-              options={KINDS}
+              options={en ? KINDS.map((v) => ({ ...v, label: ({ rect: 'Rectangle', gauss: 'Gaussian', exp: 'Exponential' } as const)[v.value] })) : KINDS}
               onChange={(k) => {
                 setGK(k);
                 setGW(k === 'rect' ? 0.8 : k === 'gauss' ? 0.3 : 0.3);
@@ -232,7 +234,7 @@ export default function ConvolutionTheorem() {
             />
             {sliderFor(gK, gW, setGW, 'g', C_G)}
           </ControlGroup>
-          <ControlGroup title="Posición">
+          <ControlGroup title={en ? "Position" : "Posición"}>
             <Slider label="$x$" value={x} min={XV[0]} max={XV[1]} step={0.01} onChange={(v) => {
                 setPlaying(false);
                 setX(v);
@@ -245,18 +247,18 @@ export default function ConvolutionTheorem() {
                 setPlaying(true);
               }}
             >
-              {playing ? 'Pausa' : 'Deslizar'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Slide' : 'Deslizar')}
             </Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="$(f * g)(x)$ = área sombreada" value={num(cx, 4)} emphasis />
-          <Readout label="Masa de $f * g$" value={num(mass, 4)} />
-          <Readout label="$\operatorname{Var}(f * g)$ frente a $\operatorname{Var} f + \operatorname{Var} g$" value={`${num(vr, 4)}  vs  ${num(shapeVar(fK, fW) + shapeVar(gK, gW), 4)}`} />
-          <Readout label="$|\hat g(1)|$: cuánto deja pasar $g$ de $\xi = 1$" value={num(g1, 4)} />
-          <Readout label="$\max|\widehat{f * g} - \hat f\,\hat g|$ (cuadratura)" value={sig(check.err, 2)} />
+          <Readout label={en ? "$(f * g)(x)$ = shaded area" : "$(f * g)(x)$ = área sombreada"} value={num(cx, 4)} emphasis />
+          <Readout label={en ? "Mass of $f * g$" : "Masa de $f * g$"} value={num(mass, 4)} />
+          <Readout label={en ? "$\\operatorname{Var}(f * g)$ versus $\\operatorname{Var} f + \\operatorname{Var} g$" : "$\\operatorname{Var}(f * g)$ frente a $\\operatorname{Var} f + \\operatorname{Var} g$"} value={`${num(vr, 4)}  vs  ${num(shapeVar(fK, fW) + shapeVar(gK, gW), 4)}`} />
+          <Readout label={en ? "$|\\hat g(1)|$: how much $g$ passes at $\\xi = 1$" : "$|\\hat g(1)|$: cuánto deja pasar $g$ de $\\xi = 1$"} value={num(g1, 4)} />
+          <Readout label={en ? "$\\max|\\widehat{f * g} - \\hat f\\,\\hat g|$ (quadrature)" : "$\\max|\\widehat{f * g} - \\hat f\\,\\hat g|$ (cuadratura)"} value={sig(check.err, 2)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -266,9 +268,9 @@ export default function ConvolutionTheorem() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text="Espacio: $f(y)$, $g(x - y)$ y su producto" />
+            <RichText text={en ? "Space: $f(y)$, $g(x - y)$ and their product" : "Espacio: $f(y)$, $g(x - y)$ y su producto"} />
           </div>
-          <Plot x={XV} y={yr} equal={false} height={narrow ? 220 : 270} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel="Convolución: f, g reflejada y desplazada, y el resultado">
+          <Plot x={XV} y={yr} equal={false} height={narrow ? 220 : 270} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel={en ? "Convolution: f, reflected and shifted g, and result" : "Convolución: f, g reflejada y desplazada, y el resultado"}>
             {[-4, -2, 0, 2, 4].map((t) => (
               <g key={t}>
                 <Segment from={[t, 0]} to={[t, yr[1]]} color="var(--viz-grid)" width={1} />
@@ -289,9 +291,9 @@ export default function ConvolutionTheorem() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text="Frecuencia: $|\hat f(\xi)|$, $|\hat g(\xi)|$ y $|\hat f\,\hat g|$" />
+            <RichText text={en ? "Frequency: $|\\hat f(\\xi)|$, $|\\hat g(\\xi)|$ and $|\\hat f\\,\\hat g|$" : "Frecuencia: $|\\hat f(\\xi)|$, $|\\hat g(\\xi)|$ y $|\\hat f\\,\\hat g|$"} />
           </div>
-          <Plot x={XI} y={[-0.18, 1.08]} equal={false} height={narrow ? 200 : 270} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel="Transformadas de f, g y de su convolución">
+          <Plot x={XI} y={[-0.18, 1.08]} equal={false} height={narrow ? 200 : 270} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel={en ? "Transforms of f, g and their convolution" : "Transformadas de f, g y de su convolución"}>
             {[-3, -2, -1, 0, 1, 2, 3].map((t) => (
               <g key={t}>
                 <Segment from={[t, 0]} to={[t, 1.08]} color="var(--viz-grid)" width={1} />
@@ -317,10 +319,10 @@ export default function ConvolutionTheorem() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: '$f$ y $|\\hat f|$', color: C_F, kind: 'line' },
-            { label: '$g(x - y)$ y $|\\hat g|$', color: C_G, kind: 'line' },
-            { label: '$f * g$ y $|\\hat f\\,\\hat g|$', color: C_C, kind: 'line' },
-            { label: 'transformada numérica de la $f * g$ calculada en el espacio', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? '$f$ and $|\\hat f|$' : '$f$ y $|\\hat f|$', color: C_F, kind: 'line' },
+            { label: en ? '$g(x - y)$ and $|\\hat g|$' : '$g(x - y)$ y $|\\hat g|$', color: C_G, kind: 'line' },
+            { label: en ? '$f * g$ and $|\\hat f\\,\\hat g|$' : '$f * g$ y $|\\hat f\\,\\hat g|$', color: C_C, kind: 'line' },
+            { label: en ? 'numerical transform of $f * g$ computed in space' : 'transformada numérica de la $f * g$ calculada en el espacio', color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>

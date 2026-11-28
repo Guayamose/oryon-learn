@@ -37,7 +37,8 @@ function drawCounts(x: Float64Array, alpha: number, g: Gen): Float64Array {
   return y;
 }
 
-export default function OverdispersionCoverage() {
+export default function OverdispersionCoverage({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [alpha, setAlpha] = useState(0.5);
   const [nIdx, setNIdx] = useState(1);
@@ -157,7 +158,7 @@ export default function OverdispersionCoverage() {
   const syB = scaleOf(0, dmax, hB - mB.b, mB.t);
 
   /* panel C: cobertura */
-  const names = ['Poisson', 'cuasi-Poisson', 'sándwich', 'binomial negativa'];
+  const names = en ? ['Poisson', 'quasi-Poisson', 'sandwich', 'negative binomial'] : ['Poisson', 'cuasi-Poisson', 'sándwich', 'binomial negativa'];
   const cols = [C_POIS, C_QUASI, C_SAND, C_NB];
   const hC = 4 * 26 + 44;
   const mC = { l: 10, r: 12, t: 8, b: 34 };
@@ -172,33 +173,39 @@ export default function OverdispersionCoverage() {
       : bad
         ? `Con $\\alpha = ${f2(alpha, 2)}$ la varianza real es unas ${f2(phiTheory, 1)} veces la de Poisson: los errores estándar de Poisson son unas $\\sqrt{${f2(phiTheory, 1)}} \\approx ${f2(Math.sqrt(phiTheory), 2)}$ veces demasiado pequeños y su intervalo cubre el ${pctf(sim.cov[0], 0)}. Las estimaciones siguen centradas (media de $\\hat\\beta_1$: ${f2(sim.mean, 3)}); falla solo la incertidumbre.`
         : `Sobredispersión leve: $D/(n-p) \\approx ${f2(sim.dfr, 2)}$. La cobertura de Poisson ya baja (${pctf(sim.cov[0], 0)}).`;
+  const msgEn = alpha < 0.03
+    ? 'Without overdispersion, all four intervals cover close to 95% and $D/(n-p) \\approx 1$. Increase $\\alpha$.'
+    : bad
+      ? `With $\\alpha = ${f2(alpha, 2)}$ the true variance is about ${f2(phiTheory, 1)} times the Poisson variance: Poisson standard errors are about $\\sqrt{${f2(phiTheory, 1)}} \\approx ${f2(Math.sqrt(phiTheory), 2)}$ times too small, and its interval covers ${pctf(sim.cov[0], 0)}. Estimates remain centered (mean $\\hat\\beta_1$: ${f2(sim.mean, 3)}); only the uncertainty fails.`
+      : `Mild overdispersion: $D/(n-p) \\approx ${f2(sim.dfr, 2)}$. Poisson coverage has already fallen (${pctf(sim.cov[0], 0)}).`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setAlpha(0.5);
         setNIdx(1);
         setSeed(1);
       }}
-      hint="Sube la sobredispersión $\alpha$ y mira caer la barra de Poisson mientras las otras tres se quedan cerca del 95 %. Con $n$ pequeño, el sándwich también se queda algo corto."
+      hint={en ? 'Increase overdispersion $\\alpha$ and watch the Poisson bar fall while the other three remain near 95%. With small $n$, the sandwich also falls somewhat short.' : 'Sube la sobredispersión $\\alpha$ y mira caer la barra de Poisson mientras las otras tres se quedan cerca del 95 %. Con $n$ pequeño, el sándwich también se queda algo corto.'}
       controls={
         <>
-          <Slider label="Sobredispersión $\alpha$" value={alpha} min={0} max={1.5} step={0.05} onChange={setAlpha} format={(v) => f2(v, 2)} />
-          <Segmented label="Tamaño de la muestra $n$" value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => setNIdx(Number(v))} />
+          <Slider label={en ? 'Overdispersion $\\alpha$' : 'Sobredispersión $\\alpha$'} value={alpha} min={0} max={1.5} step={0.05} onChange={setAlpha} format={(v) => f2(v, 2)} />
+          <Segmented label={en ? 'Sample size $n$' : 'Tamaño de la muestra $n$'} value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => setNIdx(Number(v))} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$D/(n-p)$ en esta muestra | media en las réplicas" value={`${f2(one.P.deviance / (n - 2), 2)} | ${f2(sim.dfr, 2)}`} emphasis={sim.dfr > 1.5} />
-          <Readout label="Desviación típica real de $\hat\beta_1$ (Monte Carlo)" value={f2(sim.sdMC, 4)} color={C_TRUE} />
-          <Readout label="EE medio: Poisson | cuasi-Poisson" value={`${f2(sim.se[0], 4)} | ${f2(sim.se[1], 4)}`} />
-          <Readout label="EE medio: sándwich | binomial negativa" value={`${f2(sim.se[2], 4)} | ${f2(sim.se[3], 4)}`} />
+          <Readout label={en ? '$D/(n-p)$ in this sample | mean across replications' : '$D/(n-p)$ en esta muestra | media en las réplicas'} value={`${f2(one.P.deviance / (n - 2), 2)} | ${f2(sim.dfr, 2)}`} emphasis={sim.dfr > 1.5} />
+          <Readout label={en ? 'True standard deviation of $\\hat\\beta_1$ (Monte Carlo)' : 'Desviación típica real de $\\hat\\beta_1$ (Monte Carlo)'} value={f2(sim.sdMC, 4)} color={C_TRUE} />
+          <Readout label={en ? 'Mean SE: Poisson | quasi-Poisson' : 'EE medio: Poisson | cuasi-Poisson'} value={`${f2(sim.se[0], 4)} | ${f2(sim.se[1], 4)}`} />
+          <Readout label={en ? 'Mean SE: sandwich | negative binomial' : 'EE medio: sándwich | binomial negativa'} value={`${f2(sim.se[2], 4)} | ${f2(sim.se[3], 4)}`} />
           <Callout tone={alpha < 0.03 ? 'info' : bad ? 'warn' : 'info'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -206,10 +213,10 @@ export default function OverdispersionCoverage() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Una muestra de $n = ${n}$ recuentos con el ajuste de Poisson`} />
+            <RichText text={en ? `A sample of $n = ${n}$ counts with the Poisson fit` : `Una muestra de $n = ${n}$ recuentos con el ajuste de Poisson`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-1, 1, 4)} yTicks={linearTicks(0, ymax, 5)} xLabel="covariable x" ariaLabel="Recuentos simulados con la banda que supone Poisson y la banda real">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-1, 1, 4)} yTicks={linearTicks(0, ymax, 5)} xLabel={en ? 'covariate x' : 'covariable x'} ariaLabel={en ? 'Simulated counts with the Poisson-assumed band and the true band' : 'Recuentos simulados con la banda que supone Poisson y la banda real'}>
               <path d={bandPaths(gx, tLo, tHi, sxA, syA)} fill={C_DATA} fillOpacity={0.12} />
               <path d={linePath(gx, pLo, sxA, syA)} fill="none" stroke={C_POIS} strokeWidth={1.6} strokeDasharray="6 4" />
               <path d={linePath(gx, pHi, sxA, syA)} fill="none" stroke={C_POIS} strokeWidth={1.6} strokeDasharray="6 4" />
@@ -223,19 +230,19 @@ export default function OverdispersionCoverage() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'recuentos', color: C_DATA, kind: 'dot' },
-                { label: 'banda real $\\mu \\pm 2\\sqrt{\\mu + \\alpha\\mu^2}$', color: C_DATA, kind: 'area' },
-                { label: 'ajuste Poisson y su banda $\\pm 2\\sqrt{\\hat\\mu}$', color: C_POIS, kind: 'dash' },
-                { label: 'media verdadera', color: C_TRUE, kind: 'dash' },
+                { label: en ? 'counts' : 'recuentos', color: C_DATA, kind: 'dot' },
+                { label: en ? 'true band $\\mu \\pm 2\\sqrt{\\mu + \\alpha\\mu^2}$' : 'banda real $\\mu \\pm 2\\sqrt{\\mu + \\alpha\\mu^2}$', color: C_DATA, kind: 'area' },
+                { label: en ? 'Poisson fit and its band $\\pm 2\\sqrt{\\hat\\mu}$' : 'ajuste Poisson y su banda $\\pm 2\\sqrt{\\hat\\mu}$', color: C_POIS, kind: 'dash' },
+                { label: en ? 'true mean' : 'media verdadera', color: C_TRUE, kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }} ref={refB}>
           <div style={panelTitle}>
-            <RichText text={`Distribución de $\\hat\\beta_1$ (Poisson) en ${SIMS} réplicas y las normales que prometen los errores estándar`} />
+            <RichText text={en ? `Distribution of $\\hat\\beta_1$ (Poisson) across ${SIMS} replications and the normal curves implied by the standard errors` : `Distribución de $\\hat\\beta_1$ (Poisson) en ${SIMS} réplicas y las normales que prometen los errores estándar`} />
           </div>
-          <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel="β̂₁" ariaLabel="Histograma de las estimaciones de la pendiente con dos curvas normales">
+          <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel="β̂₁" ariaLabel={en ? 'Histogram of slope estimates with two normal curves' : 'Histograma de las estimaciones de la pendiente con dos curvas normales'}>
             {Array.from(counts, (c, k) => (
               <rect key={k} x={sxB(lo + k * bw) + 0.5} y={syB(dens(c))} width={Math.max(0, sxB(lo + (k + 1) * bw) - sxB(lo + k * bw) - 1)} height={Math.max(0, syB(0) - syB(dens(c)))} fill={C_DATA} fillOpacity={0.4} />
             ))}
@@ -249,16 +256,16 @@ export default function OverdispersionCoverage() {
           <div style={{ marginTop: '0.25rem' }}>
             <Legend
               items={[
-                { label: `$\\hat\\beta_1$ simulados`, color: C_DATA, kind: 'area' },
-                { label: 'según Poisson', color: C_POIS, kind: 'line' },
-                { label: 'según cuasi-Poisson', color: C_QUASI, kind: 'line' },
+                { label: en ? 'simulated $\\hat\\beta_1$' : '$\\hat\\beta_1$ simulados', color: C_DATA, kind: 'area' },
+                { label: en ? 'Poisson' : 'según Poisson', color: C_POIS, kind: 'line' },
+                { label: en ? 'quasi-Poisson' : 'según cuasi-Poisson', color: C_QUASI, kind: 'line' },
               ]}
             />
           </div>
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text="Cobertura real de los intervalos de Wald al 95 %" />
+            <RichText text={en ? 'Actual coverage of the 95% Wald intervals' : 'Cobertura real de los intervalos de Wald al 95 %'} />
           </div>
-          <Frame width={wB} height={hC} m={mC} sx={sxC} sy={(v) => v} xTicks={xTicksC} yTicks={[]} xLabel="cobertura (%)" ariaLabel="Cobertura de los cuatro intervalos">
+          <Frame width={wB} height={hC} m={mC} sx={sxC} sy={(v) => v} xTicks={xTicksC} yTicks={[]} xLabel={en ? 'coverage (%)' : 'cobertura (%)'} ariaLabel={en ? 'Coverage of the four intervals' : 'Cobertura de los cuatro intervalos'}>
             {sim.cov.map((c, j) => (
               <g key={j}>
                 <rect x={sxC(0.3)} y={rowY(j) + 6} width={Math.max(0, sxC(Math.max(0.3, c)) - sxC(0.3))} height={13} fill={cols[j]} fillOpacity={0.88} rx={2} />

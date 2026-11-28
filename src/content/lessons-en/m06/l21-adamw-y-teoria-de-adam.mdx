@@ -1,0 +1,767 @@
+---
+lesson: m06-l21
+status: completa
+summary: "Explain why L2 regularization and weight decay coincide for SGD but not Adam, and how AdamW decouples them. Critically review Adam theory: its nonconvergence counterexample and AMSGrad, modern convergence analyses, sign descent and explanations for Adam's advantage over SGD in transformers."
+objectives:
+  - "Prove L2 and weight decay are equivalent in SGD after coefficient reparameterization but not with adaptive preconditioners."
+  - "Implement AdamW and explain interactions between learning rate, weight decay and schedule."
+  - "Reproduce Reddi et al.'s Adam nonconvergence counterexample and explain AMSGrad's correction."
+  - "Summarize modern Adam convergence guarantees and their conditions on β₁ and β₂."
+  - "Explain hypotheses about the Adam–SGD gap in transformers and design an experiment distinguishing them."
+---
+
+import L2VsDecoupled from '@/widgets/m06/l21/L2VsDecoupled';
+import ReddiCounterexample from '@/widgets/m06/l21/ReddiCounterexample';
+import SignDescentView from '@/widgets/m06/l21/SignDescentView';
+import ZipfClasses from '@/widgets/m06/l21/ZipfClasses';
+
+## Motivation: almost every LLM optimizer has an extra letter
+
+Open the training appendix of almost any large language model and find the same line. GPT-3 (Brown et al., 2020) used Adam with $\beta_1 = 0.9$, $\beta_2 = 0.95$, $\eps = 10^{-8}$ and weight decay $0.1$; LLaMA (Touvron et al., 2023) used AdamW with $\beta_1 = 0.9$, $\beta_2 = 0.95$, weight decay $0.1$, gradient clipping to norm 1 and a cosine schedule ending at 10% of peak rate. W is the only letter distinguishing this optimizer from last lesson's <Ref to="m06.adam">Adam</Ref>, but it is not cosmetic: it distinguishes two regularizers.
+
+The history is instructive. For years, Adam's `weight_decay` option in widely used libraries added $\lambda\theta$ to the gradient, as an L2 penalty does. For SGD this is exactly the same as shrinking weights each step, and nobody distinguished them. Loshchilov and Hutter (2017, published at ICLR 2019) observed that with Adam they differ, that the “correct” version (shrinking outside the preconditioner) closed much of the generalization gap between Adam and SGD with momentum in image classification, and made optimal $\lambda$ much less dependent on optimal rate. Today `torch.optim.Adam(weight_decay=...)` still does L2 and `torch.optim.AdamW` does the other: confusing them is a common silent mistake.
+
+This lesson has two halves. The first is practical and exact: why L2 and weight decay agree in SGD but not Adam, what AdamW does, how rate, decay and schedule interact, and which parameters should not receive it. The second critically reviews Adam: Reddi et al.'s nonconvergence counterexample, AMSGrad's correction, modern guarantees, why to view Adam as damped sign descent, and hypotheses explaining its advantage over SGD on transformers.
+
+## L2 versus weight decay
+
+There are two ways to ask an optimizer to prefer small weights.
+
+<Definition title="L2 regularization and weight decay">
+Let $f(\theta)$ be training loss and $\vb{g}_t$ a (possibly stochastic) gradient of $f$ at $\theta_t$.
+
+- **L2 regularization.** Minimize penalized objective $f(\theta) + \frac{\lambda'}{2}\norm{\theta}_2^2$. A gradient method then uses $\vb{g}_t + \lambda'\theta_t$ instead of $\vb{g}_t$, and whatever it does with the gradient (averaging, preconditioning) it also does with $\lambda'\theta_t$.
+- **Weight decay.** Shrink the weight vector by a fixed factor each step, separately from the method's update: $\theta_{t+1} = (1 - \lambda)\,\theta_t - (\text{method step with } \vb{g}_t)$. This is Hanson and Pratt's original rule (1988).
+
+Their relationship, agreeing in SGD and diverging once a preconditioner is present, is called <Concept id="m06.weight-decay-vs-l2">weight decay versus L2 regularization</Concept>.
+</Definition>
+
+<Theorem title="Equivalence in SGD" label="Proposition">
+With constant rate $\eta > 0$, SGD with L2 coefficient $\lambda'$ and SGD with weight decay $\lambda$ produce identical iterates for any gradient sequence if and only if $\lambda' = \lambda/\eta$.
+</Theorem>
+
+<Proof>
+SGD with L2 gives $\theta_{t+1} = \theta_t - \eta(\vb{g}_t + \lambda'\theta_t) = (1 - \eta\lambda')\theta_t - \eta\vb{g}_t$. SGD with weight decay gives $\theta_{t+1} = (1 - \lambda)\theta_t - \eta\vb{g}_t$. The affine maps of $(\theta_t, \vb{g}_t)$ agree for every $\theta_t$ if and only if $1 - \eta\lambda' = 1 - \lambda$.
+</Proof>
+
+The clean equivalence hides its basis: $\lambda'\theta_t$ is treated like the gradient, and in SGD that means multiplying by scalar $\eta$. With any <Ref to="m06.diagonal-preconditioning">diagonal preconditioner</Ref> $\mat{P}_t = \diag(p_{t,1}, \dots, p_{t,d})$ the calculation changes:
+
+$$
+\underbrace{\theta_{t+1} = \theta_t - \eta\mat{P}_t(\vb{g}_t + \lambda'\theta_t)}_{\text{L2}}
+\qquad\text{frente a}\qquad
+\underbrace{\theta_{t+1} = (1 - \lambda)\theta_t - \eta\mat{P}_t\vb{g}_t}_{\text{decaimiento}}.
+$$
+
+With L2, coordinate $i$ shrinks at step $t$ by factor $1 - \eta\lambda' p_{t,i}$; with decay, factor $1 - \lambda$ is identical for all. For agreement $\lambda' = \lambda/(\eta p_{t,i})$ is required for each $i$ and $t$, and a single scalar $\lambda'$ can only satisfy this if $\mat{P}_t$ is a multiple of identity. In Adam, $p_{t,i} = 1/(\sqrt{\hat v_{t,i}} + \eps)$: **historically large-gradient coordinates receive far less decay with L2 than small-gradient coordinates**. A second-order effect: with L2, $\lambda'\theta_t$ also enters $\vb{v}_t$, so the preconditioner itself depends on regularization.
+
+<Figure title="L2 versus decoupled weight decay" interactive caption="Quadratic $f_c(\theta) = \tfrac12 c(\theta_1 - 1.5)^2 + \tfrac12(\theta_2 - 1.5)^2$ with noisy gradient; $c$ multiplies coordinate 1's entire gradient, noise included. Both variants use the same $\lambda$, as when changing `Adam(weight_decay=λ)` to `AdamW(weight_decay=λ)`. Increase $c$: Adam with L2's final point (red) slides toward unregularized $\theta_1 = 1.5$, while AdamW's (aqua) does not move even a thousandth. The bottom panel shows why: actual decay rate per coordinate per step. Then lower noise to zero and set $\lambda = 1$: Adam with L2 still goes to the L2 optimum, while AdamW slowly approaches (long $\hat v$ memory) the $(1, 1)$ corner of box $\norm{\theta}_\infty \le 1/\lambda$, its point nearest $\theta^*$.">
+  <L2VsDecoupled client:visible locale="en" />
+</Figure>
+
+The interactive shows a property worth stating precisely, the fundamental reason to prefer decoupled decay in an adaptive method.
+
+<Theorem title="Invariance to coordinate-wise rescaling">
+Let $\mat{S} = \diag(s_1, \dots, s_d)$ with $s_i > 0$ and suppose $\eps = 0$. If each gradient $\vb{g}_t$ is replaced by $\mat{S}\vb{g}_t$ (for example by multiplying one parameter block's loss by a constant), Adam and AdamW iterates do not change. Adam with L2 iterates generally do.
+</Theorem>
+
+<Proof>
+With $\mat{S}\vb{g}_t$, moving-average linearity gives $\vb{m}_t' = \mat{S}\vb{m}_t$ and $\vb{v}_t' = \mat{S}^2\vb{v}_t$ (likewise after bias correction). Coordinate-wise, $\hat m'_{t,i}/\sqrt{\hat v'_{t,i}} = s_i\hat m_{t,i}/(s_i\sqrt{\hat v_{t,i}}) = \hat m_{t,i}/\sqrt{\hat v_{t,i}}$, so Adam's direction is unchanged. AdamW adds $-\eta\lambda\theta_t$, independent of gradient, and induction over $t$ yields identical iterates. Adam with L2 averages $\mat{S}\vb{g}_t + \lambda'\theta_t$, which is not $\mat{S}$ times something independent of $\mat{S}$: with $\theta_t \ne 0$ and $s_i \ne 1$ the ratio changes. The interactive illustrates this: as $c \to \infty$, coordinate 1 of Adam with L2 tends to unregularized Adam's.
+</Proof>
+
+Where do the two variants lead? With exact gradient and convergent iterates, the limit can be characterized without knowing the trajectory.
+
+<Theorem title="Fixed points of Adam with L2 and AdamW" label="Proposition">
+Let $f$ be $C^1$, with exact gradient, constant rate $\eta$ and $\eps > 0$. If iterates converge to $\bar\theta$ and $\bar{\vb{g}} = \grad f(\bar\theta)$:
+
+1. **Adam with L2:** $\bar{\vb{g}} + \lambda'\bar\theta = \vb{0}$; $\bar\theta$ is stationary for the penalized objective, regardless of preconditioner.
+2. **AdamW** (convention $\theta \leftarrow (1 - \eta\lambda)\theta - \eta\,\hat{\vb{m}}/(\sqrt{\hat{\vb{v}}} + \eps)$): for each $i$, $\lambda\bar\theta_i = -\bar g_i/(\abs{\bar g_i} + \eps)$. In particular $\abs{\bar\theta_i} < 1/\lambda$, and as $\eps \to 0$ the point is stationary for the problem constrained by $\norm{\theta}_\infty \le 1/\lambda$: either $\bar g_i \to 0$, or $\abs{\bar\theta_i} \to 1/\lambda$ with $\bar g_i\bar\theta_i < 0$, the <Ref to="m06.kkt-conditions">KKT conditions</Ref> of that problem.
+</Theorem>
+
+<Proof>
+If $\theta_t \to \bar\theta$, continuity gives $\vb{g}_t \to \bar{\vb{g}}$ (plus $\lambda'\bar\theta$ for L2). An exponential moving average of a convergent sequence reaches the same limit, and bias corrections tend to 1, so $\hat{\vb{m}}_t \to \bar{\vb{g}}$ and $\hat{\vb{v}}_t \to \bar{\vb{g}}^2$ coordinate-wise. Take limits in the update and subtract $\bar\theta$ from both sides:
+
+- L2: $0 = -\eta\,(\bar g_i + \lambda'\bar\theta_i)/(\abs{\bar g_i + \lambda'\bar\theta_i} + \eps)$, requiring $\bar g_i + \lambda'\bar\theta_i = 0$.
+- AdamW: $0 = -\eta\lambda\bar\theta_i - \eta\,\bar g_i/(\abs{\bar g_i} + \eps)$, the stated equality.
+
+Since $\abs{\bar g_i}/(\abs{\bar g_i} + \eps) < 1$, $\lambda\abs{\bar\theta_i} < 1$. If $\bar g_i$ does not approach zero as $\eps \to 0$, the quotient tends to $\operatorname{sign}(\bar g_i)$ and $\lambda\bar\theta_i \to -\operatorname{sign}(\bar g_i)$: the weight is on the box boundary and descent direction $-\bar g_i$ points outside (gradient points inside), the KKT condition with multiplier $\mu_i = \abs{\bar g_i} \ge 0$.
+</Proof>
+
+The proposition concerns only limit points, but Xie and Li (2024) proved a stronger result: with full batch and a suitable schedule, if AdamW converges, it converges to a KKT point of $\min f$ subject to $\norm{\theta}_\infty \le 1/\lambda$. This is very different regularization. L2 changes the objective and shrinks **all** coordinates toward zero, especially low-curvature ones; noise-free AdamW leaves coordinates fitting inside the box untouched and clips the others. With noise $\hat{\vb{v}}$ includes gradient variance and AdamW does shrink interior coordinates: in equilibrium $\lambda\theta_i \approx -\E[g_i]/\sqrt{\E[g_i^2]}$ acts like L2 with coefficient $\lambda\sqrt{\E[g_i^2]}$, larger on large-gradient coordinates, opposite to Adam with L2.
+
+<Intuition>
+With L2, regularization “costs” the same in gradient units in every coordinate; Adam then divides each by its scale, making regularization tiny where gradients are large. With AdamW, regularization acts in step units: each weight loses fraction $\eta\lambda$ per step, while loss pushes with normalized steps of size $\approx \eta$. Both forces speak the same language in every coordinate.
+</Intuition>
+
+## AdamW: decoupled decay
+
+<Definition title="AdamW (PyTorch convention)">
+Given $\eta_t > 0$ (rate, perhaps scheduled), $\lambda \ge 0$, $\beta_1, \beta_2 \in [0, 1)$ and $\eps > 0$, with $\vb{m}_0 = \vb{v}_0 = \vb{0}$, each step $t \ge 1$ does:
+
+$$
+\begin{aligned}
+\vb{g}_t &= \grad f_t(\theta_{t-1}),\\
+\theta_{t-1} &\leftarrow (1 - \eta_t\lambda)\,\theta_{t-1} && \text{(decaimiento, fuera de los momentos)}\\
+\vb{m}_t &= \beta_1\vb{m}_{t-1} + (1 - \beta_1)\vb{g}_t, \qquad \vb{v}_t = \beta_2\vb{v}_{t-1} + (1 - \beta_2)\vb{g}_t^2,\\
+\hat{\vb{m}}_t &= \vb{m}_t/(1 - \beta_1^t), \qquad \hat{\vb{v}}_t = \vb{v}_t/(1 - \beta_2^t),\\
+\theta_t &= \theta_{t-1} - \eta_t\,\hat{\vb{m}}_t/(\sqrt{\hat{\vb{v}}_t} + \eps).
+\end{aligned}
+$$
+
+This is <Concept id="m06.adamw">AdamW</Concept>. Vector operations are coordinate-wise. The only difference from Adam plus L2 is the second line: $\lambda\theta$ enters neither $\vb{m}_t$ nor $\vb{v}_t$.
+</Definition>
+
+Two conventions coexist and should not be mixed. In the original paper, rate is $\alpha\,s_t$, where $\alpha$ is the base rate and $s_t$ the schedule multiplier, and decay is $s_t\lambda\theta$: multiplied by schedule but **not** $\alpha$. Thus $\alpha$ and $\lambda$ are independent hyperparameters, and the authors show the loss heatmap in $(\alpha, \lambda)$ becomes nearly separable. PyTorch (and Optax's `adamw`) multiplies decay by full rate: the fraction subtracted each step is $\eta_t\lambda$. With typical LLM values $\eta = 3\cdot 10^{-4}$ and `weight_decay=0.1`, each step removes only $0.003$% of each weight. Transferring $\lambda$ between conventions changes actual decay by factor $\alpha$ (or $1/\alpha$), between $10^{3}$ and $10^{4}$ at typical rates.
+
+### Decay as a moving average
+
+Write constant-rate AdamW as $\theta_t = (1 - \eta\lambda)\theta_{t-1} - \eta\vb{u}_t$, with $\vb{u}_t = \hat{\vb{m}}_t/(\sqrt{\hat{\vb{v}}_t} + \eps)$. Unroll the recurrence,
+
+$$
+\theta_t = (1 - \eta\lambda)^t\,\theta_0 \;+\; \eta\lambda\sum_{k=1}^{t}(1 - \eta\lambda)^{t-k}\Big(-\frac{\vb{u}_k}{\lambda}\Big).
+$$
+
+The second term is an exponential moving average of rescaled updates $-\vb{u}_k/\lambda$ with coefficient $\eta\lambda$: **AdamW weights remember approximately the last $\tau = 1/(\eta\lambda)$ updates** and forget initialization at the same rate. With $\eta = 3\cdot 10^{-4}$ and $\lambda = 0.1$, $\tau \approx 33\,000$ steps. Two consequences. First, the relevant timescale is product $\eta\lambda$, not $\lambda$ alone; compare it to training duration to know whether decay acts (Wang and Aitchison, 2024, propose fixing $\tau$ as a fraction of total steps when scaling models and data). Second, as below, $\abs{u_{k,i}}$ is bounded by a constant $C_\beta$ depending only on $\beta_1$ and $\beta_2$, so $\abs{\theta_{t,i}} \le (1 - \eta\lambda)^t\abs{\theta_{0,i}} + C_\beta/\lambda$: the box of size $1/\lambda$ returns.
+
+### From scratch: Adam with L2 and AdamW
+
+The two NumPy variants differ by one line. The experiment reproduces the interactive: the same quadratic with coordinate 1 multiplied by $c$ and identical noise throughout.
+
+```python run title="Adam with L2 and AdamW from scratch"
+import numpy as np
+
+def adam_l2_step(theta, g, m, v, t, lr, lam, b1=0.9, b2=0.999, eps=1e-8):
+    """Adam con penalización L2 (lo que hace torch.optim.Adam con weight_decay)."""
+    g = g + lam * theta                          # el regularizador entra en el gradiente...
+    m = b1 * m + (1 - b1) * g
+    v = b2 * v + (1 - b2) * g * g                # ...y también en el segundo momento
+    m_hat, v_hat = m / (1 - b1**t), v / (1 - b2**t)
+    return theta - lr * m_hat / (np.sqrt(v_hat) + eps), m, v
+
+def adamw_step(theta, g, m, v, t, lr, lam, b1=0.9, b2=0.999, eps=1e-8):
+    """AdamW con la convención de PyTorch: el decaimiento va multiplicado por la tasa."""
+    theta = theta * (1 - lr * lam)               # decaimiento desacoplado, fuera del precondicionador
+    m = b1 * m + (1 - b1) * g
+    v = b2 * v + (1 - b2) * g * g
+    m_hat, v_hat = m / (1 - b1**t), v / (1 - b2**t)
+    return theta - lr * m_hat / (np.sqrt(v_hat) + eps), m, v
+
+# f_c(θ) = ½ c (θ1 − 1.5)² + ½ (θ2 − 1.5)²: c multiplica el gradiente entero de la coordenada 1
+target, T, lr, lam, sigma = np.array([1.5, 1.5]), 6000, 0.02, 0.5, 0.5
+xi = np.random.default_rng(2).standard_normal((T, 2))      # el mismo ruido para todos
+
+def run(step, c):
+    s = np.array([c, 1.0])
+    theta, m, v = np.array([-0.3, -0.3]), np.zeros(2), np.zeros(2)
+    tail = []
+    for t in range(1, T + 1):
+        g = s * (theta - target) + s * sigma * xi[t - 1]
+        theta, m, v = step(theta, g, m, v, t, lr, lam)
+        if t > T // 2:
+            tail.append(theta)
+    return np.mean(tail, axis=0)                  # media de la segunda mitad: el equilibrio
+
+ref = run(adamw_step, 1.0)
+print("    c    Adam + L2 (θ1, θ2)   ridge θ1   AdamW (θ1, θ2)   |AdamW(c) − AdamW(1)|")
+for c in [1, 10, 100, 1000]:
+    a, w = run(adam_l2_step, c), run(adamw_step, c)
+    print(f"{c:5d}     ({a[0]:.3f}, {a[1]:.3f})      {c * 1.5 / (c + lam):.3f}     "
+          f"({w[0]:.3f}, {w[1]:.3f})        {np.abs(w - ref).max():.1e}")
+```
+
+The table puts invariance into numbers. AdamW's column is unchanged when coordinate 1's gradient is multiplied by a thousand: differences of order $10^{-9}$ come only from $\eps$. Adam with L2 follows the penalized optimum (ridge column, $c \cdot 1.5/(c + \lambda)$, apart from averaging stochastic-iterate noise), and $\theta_1$ moves from $1.0$ to $1.49$: practically unregularized. In both variants $\theta_2$ shrinks, but with L2 each coordinate's regularization depends on a scale unrelated to what you intended to penalize.
+
+Check the fixed-point proposition just as quickly, now with exact gradient and three coordinates of very different curvature, two with optimum outside the box $\norm{\theta}_\infty \le 1/\lambda$.
+
+```python run title="Without noise: ridge versus the ℓ∞ box"
+# Gradiente exacto de f(θ) = ½ Σ h_i (θ_i − θ*_i)², con curvaturas muy distintas
+h = np.array([100.0, 1.0, 0.01])
+theta_star = np.array([0.5, 1.5, -3.0])
+lam, lr, T = 1.0, 0.01, 20000
+
+for nombre, paso in [("Adam + L2", adam_l2_step), ("AdamW", adamw_step)]:
+    theta, m, v = np.zeros(3), np.zeros(3), np.zeros(3)
+    for t in range(1, T + 1):
+        theta, m, v = paso(theta, h * (theta - theta_star), m, v, t, lr, lam)
+    print(f"{nombre:10s} θ_T = {np.round(theta, 4)}")
+print("ridge h θ*/(h + λ)       =", np.round(h * theta_star / (h + lam), 4))
+print("clip(θ*, −1/λ, 1/λ)      =", np.clip(theta_star, -1 / lam, 1 / lam))
+```
+
+Adam with L2 lands exactly on the ridge solution, which heavily shrinks the curvature-$0.01$ coordinate (from $-3$ to $-0.03$) and barely the curvature-100 one. AdamW leaves the first coordinate at optimum $0.5$ because it fits in the box, and clips the other two to $\pm 1 = \pm 1/\lambda$: exactly $\operatorname{clip}(\theta^*, -1/\lambda, 1/\lambda)$, the constrained problem's KKT point (for a separable quadratic, projection of the optimum onto the box).
+
+Now a small version of Loshchilov and Hutter's original design: linear regression with two groups of features on very different scales (standard deviations 10 and 1) and same-size true weights. Group A has tenfold gradients. For a fair comparison, sweep $\lambda$ and plot the **frontier**: how much A shrinks at each B shrinkage level, measured as group norm divided by the least-squares solution's norm.
+
+```python run title="Regression with differently scaled features: the regularization frontier"
+import numpy as np
+import matplotlib.pyplot as plt
+
+rng = np.random.default_rng(0)
+n, dA, dB = 512, 10, 10
+X = np.hstack([10.0 * rng.standard_normal((n, dA)), 1.0 * rng.standard_normal((n, dB))])
+w_true = rng.standard_normal(dA + dB)
+y = X @ w_true + 1.0 * rng.standard_normal(n)
+w_ols = np.linalg.lstsq(X, y, rcond=None)[0]
+norma = lambda w: (np.linalg.norm(w[:dA]) / np.linalg.norm(w_ols[:dA]), np.linalg.norm(w[dA:]) / np.linalg.norm(w_ols[dA:]))
+
+def entrenar(paso, lam, lr=1e-2, T=2000, bs=32, seed=1):
+    r = np.random.default_rng(seed)
+    w, m, v = np.zeros(dA + dB), np.zeros(dA + dB), np.zeros(dA + dB)
+    for t in range(1, T + 1):
+        idx = r.integers(0, n, bs)
+        g = X[idx].T @ (X[idx] @ w - y[idx]) / bs
+        w, m, v = paso(w, g, m, v, t, lr, lam)
+    return w
+
+fronteras = {}
+for nombre, paso, lams in [("Adam + L2", adam_l2_step, [0.1, 0.3, 1, 3, 10]),
+                           ("AdamW", adamw_step, [0.03, 0.1, 0.3, 1, 3])]:
+    puntos = [norma(entrenar(paso, lam)) for lam in lams]
+    fronteras[nombre] = puntos
+    print(nombre)
+    for lam, (a, b) in zip(lams, puntos):
+        print(f"   λ = {lam:<5}  grupo A (gradientes grandes) {a:.3f}   grupo B {b:.3f}")
+
+# comprobación: Adam + L2 acaba en la solución ridge, con o sin precondicionador
+lam = 1.0
+w_ridge = np.linalg.solve(X.T @ X / n + lam * np.eye(dA + dB), X.T @ y / n)
+print("ridge con λ = 1:", np.round(norma(w_ridge), 3))
+
+for nombre, color in [("Adam + L2", "C3"), ("AdamW", "C2")]:
+    b, a = zip(*[(p[1], p[0]) for p in fronteras[nombre]])
+    plt.plot(b, a, "o-", color=color, label=nombre)
+plt.plot([0, 1], [0, 1], ":", color="gray", label="encogimiento igual")
+plt.xlabel("norma relativa del grupo B (gradientes pequeños)")
+plt.ylabel("norma relativa del grupo A (gradientes grandes)")
+plt.legend(); plt.show()
+```
+
+The Adam-with-L2 frontier is almost horizontal: to shrink B to one quarter its norm, A retains 97%. This frontier is exactly ridge's (the final check confirms at $\lambda = 1$), because ridge shrinks curvature-$h$ directions by $h/(h + \lambda)$ and group A's curvature is 100 times B's. AdamW distributes shrinkage: with B at the same quarter, A stays around half. Neither frontier is abstractly “correct”; the experiment shows that with L2, feature scale answers “how much should each weight be regularized?”, not you. AdamW's distribution generalizing better in deep networks is an empirical observation (Loshchilov and Hutter's, later reinforced by nearly all LLM pretraining practice), not a theorem.
+
+## η, λ and the learning-rate schedule
+
+In PyTorch's convention a weight loses fraction $\eta_t\lambda$ at step $t$. After $T$ steps, from decay alone,
+
+$$
+\prod_{t=1}^{T}(1 - \eta_t\lambda) \;=\; \exp\Big(\sum_{t=1}^{T}\log(1 - \eta_t\lambda)\Big) \;\approx\; \exp\Big(-\lambda\sum_{t=1}^{T}\eta_t\Big),
+$$
+
+with negligible relative error when $\eta_t\lambda \ll 1$. Accumulated decay depends on the **area under the rate schedule**. With the <Ref to="m06.learning-rate-schedules">cosine schedule</Ref> from $\eta_{\max}$ to 0 over $T$ steps, $\sum_t\eta_t = \eta_{\max}(T + 1)/2$; with $\eta_{\max} = 3\cdot 10^{-4}$, $\lambda = 0.1$ and $T = 10^5$, the factor is $e^{-1.5} \approx 0.22$. Three practical consequences:
+
+1. **Changing rate changes regularization.** In PyTorch doubling `lr` also doubles per-step decay. To explore rate at fixed regularization, hold `lr * weight_decay` constant, or use the paper's convention, decoupling $\alpha$ and $\lambda$.
+2. **Changing horizon changes regularization.** At fixed $\eta\lambda$, doubling steps doubles the exponent. Loshchilov and Hutter therefore proposed normalized decay $\lambda = \lambda_{\text{norm}}\sqrt{b/(BT)}$, with $b$ batch size, $B$ number of examples and $T$ number of epochs; Wang and Aitchison (2024) argue $\tau = 1/(\eta\lambda)$ measured in epochs transfers well across scales.
+3. **The schedule's end barely decays.** When $\eta_t \to 0$ at cosine's end, decay vanishes with it. The same occurs in the paper's convention because decay is multiplied by $s_t$.
+
+### Parameters to exclude from decay
+
+Decay controls the scale of weights multiplying activations. Applying it indiscriminately has concrete costs:
+
+- **Biases.** Few in number, they do not usefully control model capacity and pushing them to zero only introduces systematic bias.
+- **Normalization gains** ($\gamma$ in LayerNorm or RMSNorm). Their natural value is 1, not 0. Decaying them shrinks each normalized block's output scale, which the network must compensate using other weights.
+- **Embeddings.** Debatable. AdamW decay acts at **every** step, but a token row's gradient is nonzero only when that token appears in the batch: rare-token embeddings shrink continuously and are corrected occasionally. minGPT excluded embeddings from decay; nanoGPT decays every parameter with two or more dimensions (linear-layer matrices and embeddings), and nothing else. Both practices coexist; the choice deserves an experiment, not habit.
+
+nanoGPT's `p.dim() >= 2` rule is the shortest way to separate groups and appears in the PyTorch section.
+
+## Adam that does not converge: Reddi et al.'s counterexample
+
+Last lesson showed Adam arose in <Ref to="m06.online-convex-optimization">online convex optimization</Ref>, measuring regret $R_T = \sum_{t=1}^T f_t(x_t) - \min_{x \in \mathcal{F}}\sum_{t=1}^T f_t(x)$ and requiring $R_T/T \to 0$. Adam's original paper included a proof of $R_T = \bigO(\sqrt T)$. Reddi, Kale and Kumar (2018) found an error and, more importantly, a one-dimensional counterexample.
+
+<Example title="Reddi, Kale and Kumar's problem">
+Let $\mathcal{F} = [-1, 1]$ and, for constant $C > 2$,
+
+$$
+f_t(x) = \begin{cases} C\,x & \text{si } t \equiv 1 \pmod 3,\\ -x & \text{en otro caso.}\end{cases}
+$$
+
+Each three-step period sums to $(C - 2)\,x$, so the best fixed point is $x^* = -1$ and the worst $+1$. A sublinear-regret method must end near $-1$. The large gradient $C$ is infrequent and points in the good direction; small $-1$ gradients are frequent and point the wrong way.
+</Example>
+
+Watch Adam with $\beta_1 = 0$ (no momentum, which only complicates the calculation) and small $\beta_2$. After gradient $C$, $v_t \approx C^2$ and the step is $\alpha_t\,C/\sqrt{v_t} \approx \alpha_t$ toward $-1$. In the next two steps $v$ quickly forgets $C^2$, $v_t \approx 1$, and each $-1$ gradient produces a step $\approx \alpha_t$ toward $+1$. Two against one: Adam goes to $+1$. Normalization, exactly what makes Adam useful when coordinate scales differ, erases magnitude information distinguishing the rare important gradient from frequent small ones.
+
+We can locate the exact threshold. With $\beta_1 = 0$ and rate nearly constant inside a period, $v_t$ reaches a periodic regime of three values, $v_a$ just after gradient $C$ and $v_b$, $v_c$ after the two $-1$s. Imposing periodicity,
+
+$$
+v_a = \frac{(1 - \beta_2)(C^2 + \beta_2 + \beta_2^2)}{1 - \beta_2^3}, \qquad v_b = \beta_2 v_a + (1 - \beta_2), \qquad v_c = \beta_2 v_b + (1 - \beta_2),
+$$
+
+and a period's net displacement is proportional to $\Delta(\beta_2) = -C/\sqrt{v_a} + 1/\sqrt{v_b} + 1/\sqrt{v_c}$. If $\Delta > 0$, Adam drifts to $+1$; if $\Delta < 0$, to $-1$. As $\beta_2 \to 1$, $v_a, v_b, v_c \to (C^2 + 2)/3$ and $\Delta \to (2 - C)/\sqrt{(C^2 + 2)/3} < 0$; as $\beta_2 \to 0$, $\Delta \to -1 + 1 + 1 = 1 > 0$. Between lies threshold $\beta_2^*(C)$: for $C = 3$ it is $0.472$, approaching 1 as $C \to 2$.
+
+<Figure title="Adam that does not converge" interactive caption="Adam (orange) and AMSGrad (violet) iterate $x_t$ on Reddi et al.'s problem, with $\beta_1 = 0$, step $\alpha_t = 0.5/\sqrt t$ and projection onto $[-1, 1]$. Boxes show gradient sequence. At initial $\beta_2$, Adam goes to $+1$ and mean regret plateaus at $2(C - 2)/3$; AMSGrad converges to $-1$. Increase $\beta_2$ past readout threshold $\beta_2^*$ and watch Adam switch destination. Then move $C$ close to 2: the threshold rises toward 1, and for every fixed $\beta_2 < 1$ some $C$ breaks Adam.">
+  <ReddiCounterexample client:visible locale="en" />
+</Figure>
+
+Reddi et al. turn this observation into theorems. For $\beta_1 = 0$ and $\beta_2 = 1/(1 + C^2)$ (problem-dependent), the above problem has $R_T/T \not\to 0$. They generalize: **for any** $\beta_1, \beta_2 \in [0, 1)$ with $\beta_1 < \sqrt{\beta_2}$ there is an online convex problem, and also a stochastic one, where Adam fails to converge to optimum. The flaw is identified in the original proof: analysis needs the effective coordinate rate $\alpha_t/\sqrt{\hat v_{t,i}}$ not to increase with $t$, namely,
+
+$$
+\Gamma_{t+1,i} \;=\; \frac{\sqrt{\hat v_{t+1,i}}}{\alpha_{t+1}} - \frac{\sqrt{\hat v_{t,i}}}{\alpha_t} \;\ge\; 0,
+$$
+
+and in Adam, when $v$ forgets a large gradient, $\Gamma$ becomes negative: effective rate rises just after the informative gradient.
+
+<Definition title="AMSGrad">
+<Concept id="m06.amsgrad">AMSGrad</Concept> (Reddi et al., 2018) is Adam with the second moment replaced by its historical maximum:
+
+$$
+\vb{v}_t = \beta_2\vb{v}_{t-1} + (1 - \beta_2)\vb{g}_t^2, \qquad \hat{\vb{v}}_t = \max(\hat{\vb{v}}_{t-1}, \vb{v}_t), \qquad \theta_{t+1} = \Pi_{\mathcal{F}}\big(\theta_t - \alpha_t\,\vb{m}_t/\sqrt{\hat{\vb{v}}_t}\big).
+$$
+
+With $\alpha_t = \alpha/\sqrt t$, $\hat{\vb{v}}_t$ does not decrease and effective rate $\alpha_t/\sqrt{\hat v_{t,i}}$ is nonincreasing in each coordinate, as regret analysis requires.
+</Definition>
+
+In the example, AMSGrad remembers $v \ge (1 - \beta_2)C^2$ forever, so three period steps share (almost) the same denominator and their total is proportional to $-C + 1 + 1 = -(C - 2) < 0$: toward optimum. Reddi et al. prove AMSGrad has $R_T = \bigO(\sqrt T)$ for online convex optimization with bounded domain, bounded gradients and decreasing $\beta_1$; later analysis (Alacaoglu et al., 2020) extends to constant $\beta_1$. PyTorch offers `amsgrad=True`. It has not become standard in deep learning: it rarely improves tuned Adam, suggesting the counterexample does not describe Adam's operating regime.
+
+```python run title="Reddi's counterexample and β2 threshold"
+import numpy as np
+
+def reddi(C, b2, T=3000, alpha=0.5, amsgrad=False):
+    """Adam con β1 = 0 y sin corrección de sesgo (como en el artículo), proyectado en [-1, 1]."""
+    x, v, v_max, regret = 0.0, 0.0, 0.0, 0.0
+    for t in range(1, T + 1):
+        g = C if t % 3 == 1 else -1.0
+        regret += g * x - g * (-1.0)              # f_t(x_t) − f_t(x*), con x* = −1
+        v = b2 * v + (1 - b2) * g * g
+        v_max = max(v_max, v)
+        denom = np.sqrt(v_max if amsgrad else v)
+        x = float(np.clip(x - alpha / np.sqrt(t) * g / denom, -1.0, 1.0))
+    return x, regret / T
+
+def drift(C, b):
+    """Saldo de un periodo en el régimen periódico de v (paso constante dentro del periodo)."""
+    va = (1 - b) * (C * C + b + b * b) / (1 - b**3)    # v justo tras el gradiente C
+    vb = b * va + (1 - b)
+    vc = b * vb + (1 - b)
+    return -C / np.sqrt(va) + 1 / np.sqrt(vb) + 1 / np.sqrt(vc)
+
+def umbral(C, lo=1e-9, hi=1 - 1e-9):
+    for _ in range(80):                                # bisección: drift decrece con β2
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if drift(C, mid) > 0 else (lo, mid)
+    return (lo + hi) / 2
+
+C = 3.0
+print(f"C = {C}: umbral β2* = {umbral(C):.4f}   (β2 del artículo: 1/(1 + C²) = {1 / (1 + C * C):.3f})")
+print("  β2     Adam: x_T   R_T/T    AMSGrad: x_T   R_T/T")
+for b2 in [0.1, 0.3, 0.45, 0.5, 0.9, 0.99]:
+    xa, ra = reddi(C, b2)
+    xm, rm = reddi(C, b2, amsgrad=True)
+    print(f"{b2:5.2f}      {xa:+.3f}    {ra:.3f}        {xm:+.3f}     {rm:.3f}")
+print("R_T/T límite si x_t → +1:", round(2 * (C - 2) / 3, 4))
+print("umbral según C:", {c: round(umbral(c), 3) for c in [2.1, 2.5, 3, 5, 10]})
+```
+
+Simulation confirms periodic-regime analysis. Below $\beta_2^* = 0.472$, Adam ends at $+1$ with mean regret $\approx 0.67 = 2(C - 2)/3$; just below threshold ($0.45$) drift is so slow it has not arrived in 3000 steps; above it converges like AMSGrad. The threshold spans $(0, 1)$ as $C$ varies: $0.886$ for $C = 2.1$, $0.098$ for $C = 10$. This is Reddi's precise theorem: the bad problem is chosen **after** fixing $\beta_2$.
+
+## What modern analyses guarantee
+
+The counterexample left a question: if Adam can fail on a one-dimensional convex problem, why does it work in networks with billions of parameters? Recent answers have three pieces. The first is elementary and explains condition $\beta_1 < \sqrt{\beta_2}$ appearing in all theorems.
+
+<Theorem title="Adam's step is bounded if β1 < √β2">
+Let $\gamma = \beta_1/\sqrt{\beta_2} < 1$. For any gradient sequence, each coordinate and step (without bias correction and with $\eps = 0$),
+
+$$
+\frac{\abs{m_t}}{\sqrt{v_t}} \;\le\; \frac{1 - \beta_1}{\sqrt{(1 - \beta_2)(1 - \gamma^2)}},
+$$
+
+and the bound is tight: asymptotically attained by gradients $g_k \propto (\beta_2/\beta_1)^k$. If $\gamma \ge 1$, the ratio is unbounded.
+</Theorem>
+
+<Proof>
+Unrolling moving averages, $m_t = (1 - \beta_1)\sum_{j=0}^{t-1}\beta_1^j g_{t-j}$ and $v_t = (1 - \beta_2)\sum_{j=0}^{t-1}\beta_2^j g_{t-j}^2$. Write $\beta_1^j g_{t-j} = \gamma^j\cdot\beta_2^{j/2}g_{t-j}$ and apply Cauchy–Schwarz:
+
+$$
+\abs{m_t} \le (1 - \beta_1)\Big(\sum_{j=0}^{t-1}\gamma^{2j}\Big)^{1/2}\Big(\sum_{j=0}^{t-1}\beta_2^j g_{t-j}^2\Big)^{1/2} \le (1 - \beta_1)\,\frac{1}{\sqrt{1 - \gamma^2}}\,\sqrt{\frac{v_t}{1 - \beta_2}}.
+$$
+
+Equality in Cauchy–Schwarz requires $\beta_2^{j/2}g_{t-j} \propto \gamma^j$, i.e. $g_{t-j} \propto (\beta_1/\beta_2)^j$, which as $t \to \infty$ also saturates the geometric sum. If $\gamma \ge 1$, the same sequence makes $\sum_j\gamma^{2j} \ge t$ and the ratio grows at least as $\sqrt t$ (exactly $\sqrt t$ if $\gamma = 1$, geometrically if $\gamma > 1$).
+</Proof>
+
+With defaults $(0.9, 0.999)$, the bound is $7.27$; with LLM values $(0.9, 0.95)$, $1.16$. Without sustained gradient growth the ratio is much smaller (around 1 or less), but its existence matters: **each coordinate moves at most $C_\beta\,\eta$ per step** regardless of gradient. Adam is by construction a trust-region method in $\ell_\infty$ norm; bias correction adds only factor $\sqrt{1 - \beta_2^t}/(1 - \beta_1^t)$, tending to 1.
+
+```python run title="Adam's step bound attained"
+import numpy as np
+
+def cociente(g, b1, b2):
+    """|m_t| / sqrt(v_t) al final de la secuencia de gradientes g (sin corrección de sesgo)."""
+    m = v = 0.0
+    for gt in g:
+        m = b1 * m + (1 - b1) * gt
+        v = b2 * v + (1 - b2) * gt * gt
+    return abs(m) / np.sqrt(v)
+
+rng = np.random.default_rng(0)
+T = 2000
+for b1, b2 in [(0.9, 0.999), (0.9, 0.95), (0.0, 0.5), (0.9, 0.81)]:
+    gamma = b1 / np.sqrt(b2)
+    cota = (1 - b1) / np.sqrt((1 - b2) * (1 - gamma**2)) if gamma < 1 else np.inf
+    extremo = (b2 / b1) ** np.arange(-T, 0, dtype=float) if b1 > 0 else np.r_[np.zeros(T - 1), 1.0]
+    azar = max(cociente(rng.standard_normal(T) + 0.5, b1, b2) for _ in range(30))
+    print(f"β1 = {b1}, β2 = {b2}:  γ = {gamma:.3f}   cota = {cota:6.3f}   "
+          f"secuencia extrema = {cociente(extremo, b1, b2):6.3f}   gradientes al azar ≤ {azar:5.3f}")
+```
+
+With $\beta_2 = 0.81 = \beta_1^2$ ($\gamma = 1$), the extreme sequence gives $10.26 = 0.1/\sqrt{0.19}\cdot\sqrt{2000}$: growing as $\sqrt t$, unbounded.
+
+The second piece is nonconvex convergence proofs, relevant to deep learning. We call <Concept id="m06.adam-convergence-analysis">Adam convergence analysis</Concept> the results since 2018 responding to Reddi et al. The two most cited are:
+
+- **Défossez, Bottou, Bach and Usunier (2022).** For $f$ bounded below, $L$-smooth and with stochastic gradients bounded in $\ell_\infty$ norm almost surely, they give an explicit bound on $\E\norm{\grad f(\theta_\tau)}^2$ for random iterate $\tau$, in terms of $L$, gradient bound, dimension $d$, $\alpha$, $\beta_1$, $\beta_2$ and steps $N$. With **constant** $\alpha$ and $\beta_2$, the bound contains a term not vanishing as $N \to \infty$: default Adam converges not to a stationary point but a neighborhood, like constant-step SGD. With $\beta_2 = 1 - 1/N$ and $\alpha \propto 1/\sqrt N$ the bound is $\bigO(d\ln N/\sqrt N)$, the rate of AdaGrad and, apart from logarithm and dimension, <Ref to="m06.sgd-nonconvex-convergence">nonconvex SGD</Ref>. They also improve momentum dependence from $(1 - \beta_1)^{-3}$ to $(1 - \beta_1)^{-1}$ under $\beta_1 < \beta_2$.
+- **Zhang, Chen, Shi, Sun and Luo (2022).** They note the quantifier mismatch: Reddi et al. choose the problem **after** $(\beta_1, \beta_2)$, while practice fixes the problem then tunes $\beta$. In that order, for finite sums, if $\beta_2$ is sufficiently large (problem-dependent threshold, particularly number of terms) and $\beta_1 < \sqrt{\beta_2}$, **unmodified** Adam converges to a critical-point neighborhood sized by individual-term gradient noise, and to critical points under strong growth (that noise vanishes when the total gradient does). Bounded gradients are unnecessary. They also prove the other half: for small $\beta_2$ a large hyperparameter region makes Adam diverge. Increasing $\beta_2$ yields a phase transition, exactly as in the Reddi figure.
+
+The third piece is smoothness. Deep networks are poorly described as $L$-smooth with a reasonable global $L$: measured local curvature grows with gradient norm during training. Generalized $(L_0, L_1)$ smoothness, $\norm{\hess f(\theta)} \le L_0 + L_1\norm{\grad f(\theta)}$, proposed by Zhang, He, Sra and Jadbabaie (2020) to explain why gradient clipping accelerates training, fits measurements much better; Li, Rakhlin and Jadbabaie (2023) prove Adam convergence under it. A method with a built-in bounded step, like Adam by the previous theorem, suits a function whose curvature explodes where gradients are large.
+
+<Note>
+None of these theorems says Adam is faster than SGD: its bounds are at best the same order and worse in dependence on $d$. They explain convergence in Adam's operating regime ($\beta_2$ near 1, chosen after the problem), and that Reddi's correct counterexample describes another regime. Why Adam wins in practice is another question, addressed in the next two sections.
+</Note>
+
+## Adam as sign descent
+
+Take extreme Adam: no averaging, $\beta_1 = \beta_2 = 0$, and no $\eps$. Then $\hat{\vb{m}}_t = \vb{g}_t$ and $\hat{\vb{v}}_t = \vb{g}_t^2$, and the step is $g_{t,i}/\abs{g_{t,i}} = \operatorname{sign}(g_{t,i})$: Adam is **signSGD**, $\theta_{t+1} = \theta_t - \eta\operatorname{sign}(\vb{g}_t)$ (Bernstein et al., 2018). You will prove this carefully in an exercise. What remains of the identity with $\beta$ near 1 and noisy gradients?
+
+Balles and Hennig (2018) suggest reading Adam as a product of two factors. If a coordinate's stochastic gradient has mean $\mu_i$ and variance $\sigma_i^2$, and moving averages are long enough to average noise, $m_{t,i} \approx \mu_i$ and $v_{t,i} \approx \mu_i^2 + \sigma_i^2$, so
+
+$$
+\frac{\hat m_{t,i}}{\sqrt{\hat v_{t,i}}} \;\approx\; \frac{\mu_i}{\sqrt{\mu_i^2 + \sigma_i^2}} \;=\; \operatorname{sign}(\mu_i)\cdot\frac{1}{\sqrt{1 + \sigma_i^2/\mu_i^2}}.
+$$
+
+The first factor is sign direction; the second damps it, nearly 1 when signal-to-noise ratio $\abs{\mu_i}/\sigma_i$ is high and $\approx\abs{\mu_i}/\sigma_i$ when low. **Adam is sign descent damped coordinate-wise by signal-to-noise ratio**. With $\beta = 0$ the step is $\operatorname{sign}(g_{t,i})$, whose mean $\E[\operatorname{sign}(g_{t,i})] = 2\Phi(\mu_i/\sigma_i) - 1$ for Gaussian gradients damps differently.
+
+```python run title="Adam's mean step versus signal-to-noise ratio"
+import numpy as np
+from math import erf, sqrt
+
+def paso_medio(mu, sigma, b1, b2, T=20000, seed=0):
+    """Media de la actualización de Adam, m̂/√v̂, con gradientes iid N(mu, sigma²) en una coordenada."""
+    g = mu + sigma * np.random.default_rng(seed).standard_normal(T)
+    m = v = 0.0
+    u = np.empty(T)
+    for t in range(1, T + 1):
+        m = b1 * m + (1 - b1) * g[t - 1]
+        v = b2 * v + (1 - b2) * g[t - 1] ** 2
+        u[t - 1] = (m / (1 - b1**t)) / (np.sqrt(v / (1 - b2**t)) + 1e-12)
+    return u[T // 2:].mean()
+
+print(" μ/σ    β=(0, 0)   2Φ(μ/σ)−1    β=(0.9, 0.999)   μ/sqrt(μ²+σ²)")
+for snr in [10, 3, 1, 0.3, 0.1]:
+    print(f"{snr:5.1f}    {paso_medio(snr, 1.0, 0, 0):.3f}      {erf(snr / sqrt(2)):.3f}         "
+          f"{paso_medio(snr, 1.0, 0.9, 0.999):.3f}           {snr / sqrt(snr**2 + 1):.3f}")
+```
+
+The two columns of each pair agree up to Monte Carlo noise. With strong signal $\mu/\sigma = 10$, Adam takes steps of size $\eta$ with the mean gradient's sign: pure sign descent. With weak signal the step shrinks in proportion to $\mu/\sigma$.
+
+### ℓ∞ geometry
+
+Why is sign a natural direction? It is steepest descent when distances use $\ell_\infty$ norm, precisely Adam's trust-region geometry (each coordinate moves at most $C_\beta\,\eta$, around $\eta$).
+
+<Theorem title="Sign is steepest descent in ℓ∞" label="Proposition">
+For $\vb{g} \in \R^d$, $\displaystyle\min_{\norm{\vb{d}}_\infty \le 1}\inner{\vb{g}}{\vb{d}} = -\norm{\vb{g}}_1$, attained at $\vb{d} = -\operatorname{sign}(\vb{g})$ (unique on coordinates with $g_i \ne 0$).
+</Theorem>
+
+<Proof>
+For any $\vb{d}$ with $\abs{d_i} \le 1$, $\inner{\vb{g}}{\vb{d}} = \sum_i g_i d_i \ge -\sum_i\abs{g_i}\abs{d_i} \ge -\sum_i\abs{g_i}$. Both inequalities are equalities if and only if, on every coordinate with $g_i \ne 0$, $d_i = -\operatorname{sign}(g_i)$. The $\ell_1$ norm appears as the dual of $\ell_\infty$.
+</Proof>
+
+Compare with gradient descent using the <Ref to="m06.descent-lemma">descent lemma</Ref> in each geometry. If $f(\vb{y}) \le f(\vb{x}) + \inner{\grad f(\vb{x})}{\vb{y} - \vb{x}} + \tfrac{L_\infty}{2}\norm{\vb{y} - \vb{x}}_\infty^2$, step $-\eta\operatorname{sign}(\grad f)$ with best $\eta$ guarantees decrease $\norm{\grad f}_1^2/(2L_\infty)$, versus gradient descent's $\norm{\grad f}_2^2/(2L_2)$. For diagonal quadratic $\tfrac12\sum_i h_i x_i^2$ with $h_i \ge 0$, $L_2 = \max_i h_i$ and $L_\infty = \sup_{\norm{\vb{d}}_\infty \le 1}\vb{d}\T\diag(\vb{h})\vb{d} = \sum_i h_i$, so the sign guarantee is better exactly when
+
+$$
+\frac{\norm{\vb{g}}_1^2}{\norm{\vb{g}}_2^2} \;>\; \frac{\sum_i h_i}{\max_i h_i}.
+$$
+
+Both ratios lie between 1 and $d$. The left counts how many gradient coordinates really matter; the right counts how many have curvature comparable to the maximum. Dense gradient and curvature concentrated on a few coordinates: sign wins. Gradient concentrated on a few coordinates and distributed curvature: gradient wins. The price is lack of rotation invariance: sign sees only coordinate axes. General steepest-descent theory in other norms, and methods such as Lion (Chen et al., 2023), explicitly using sign, are covered in <Ref to="m06.sign-descent">sign descent</Ref> in lesson 26.
+
+<Figure title="Adam as sign" interactive caption="Trajectory panel: SGD (blue), signSGD (magenta) and Adam (orange) on elongated bowl $f = \tfrac12\theta\T\mat{H}\theta$, with $\mat{H}$ eigenvalues 1 and $\kappa$. Step panel: each normalized Adam update $u_t = -\Delta\theta_t/\eta$ inside the $\ell_\infty$ unit ball (square) and $\ell_2$ unit ball (dashed circle). With defaults, steps start from corner $(-1, 1)$, sign of the first gradient, and shrink toward the center as mean gradient fades relative to noise and $\hat v$ memory. Select limit ($\beta_1 = \beta_2 = 0$, no noise): the cloud collapses to corners $(\pm 1, \pm 1)$ and Adam's trajectory overlays sign's characteristic 45° diagonal path. Rotate the bowl 45°: sign stops being a good direction because it only sees axes.">
+  <SignDescentView client:visible locale="en" />
+</Figure>
+
+Two things to notice. Sign advances diagonally until the high-curvature coordinate oscillates around its minimum with amplitude $\eta$; then only the other progresses, at constant speed. SGD, limited by maximum curvature ($\eta < 2/\kappa$, with $\kappa$ the largest eigenvalue of $\mat{H}$), progresses very slowly in the flat direction, where sign gains most by ignoring scale.
+
+## Why does Adam win on transformers?
+
+In convolutional vision networks, well-tuned SGD with momentum matches or beats Adam, and Wilson et al. (2017) showed overparameterized problems where adaptive methods generalize worse. For transformers and language models the reverse holds: SGD is clearly worse and nobody trains an LLM with it. The <Concept id="m06.adam-sgd-gap">Adam–SGD gap</Concept> is this persistent performance difference depending on architecture and data. Four main, nonexclusive hypotheses explain it:
+
+1. **Heavy-tailed noise.** Zhang et al. (2020) measured much heavier stochastic-gradient noise tails in attention models than convolutional networks; SGD suffers extremes, while clipping or Adam normalization controls them.
+2. **Sign, not noise.** Kunstner, Chen, Lavington and Schmidt (2023) trained with ever-larger batches to full batch: the gap persists even without noise. Noise cannot be the main cause. Momentum sign descent, ignoring magnitude, instead behaves like Adam at full batch.
+3. **Heavy-tailed class imbalance.** Kunstner et al. (2024) identify a data property: language-model “classes” are vocabulary tokens, with approximately Zipf-distributed frequencies. Gradient descent progresses very slowly on rare-class loss, collectively significant; Adam and sign descent do not. They show this in language transformers, CNNs trained on deliberately imbalanced ImageNet, and linear models.
+4. **Block-heterogeneous Hessian.** Zhang et al. (2024) observe very different Hessian spectra among transformer parameter blocks (query/key, value, MLP and embedding matrices), while CNN blocks are similar. SGD's single rate cannot suit blocks with curvatures orders of magnitude apart; a coordinate preconditioner can.
+
+The third hypothesis has a one-line mechanism. For a linear softmax model with weights $\mat{W}$ (one row $\vb{w}_k$ per class), loss is $\sum_k\pi_k\,\E[\ell(\mat{W}\vb{x}, k) \given y = k]$, where $\pi_k$ is class $k$'s frequency, and
+
+$$
+\grad_{\vb{w}_k} = \underbrace{\pi_k\,\E\big[(p_k(\vb{x}) - 1)\,\vb{x} \given y = k\big]}_{\text{empuje hacia arriba, } \propto\, \pi_k} \;+\; \underbrace{\sum_{j \ne k}\pi_j\,\E\big[p_k(\vb{x})\,\vb{x} \given y = j\big]}_{\text{empuje hacia abajo}}.
+$$
+
+The signal training class $k$ is proportional to its frequency, as is the corresponding Hessian block. Gradient descent moves row $k$ at speed $\propto \eta\pi_k$, with $\eta$ limited by frequent-class curvature. With $\pi_k \propto k^{-s}$, class 100 is $100^s$ times slower than class 1. Adam divides each coordinate by its scale and moves all rows at speed $\approx\eta$.
+
+<Figure title="Rare classes and Adam" interactive caption="Linear softmax model with 100 classes of frequencies $\pi_k \propto k^{-s}$, full-batch gradient (no noise), 150 steps. Each panel shows loss for four class groups from the three most frequent (blue) to the seventy rarest (red); dashed line is $\log K$, unlearned loss. Labels are smoothed ($\rho = 0.1$) so weights do not grow without bound, hence no loss falls below 0.78; the axis is clipped at top because high rates give larger transient early spikes. With initial $s = 2$ and tuned rates, gradient descent learns frequent classes and leaves rare ones near their start; Adam learns all. Lower $s$ to 1.5, 1 and 0: the gap narrows and disappears. Tune η after each change: comparison is fair only with each method's best rate.">
+  <ZipfClasses client:visible locale="en" />
+</Figure>
+
+### An experiment distinguishing hypotheses
+
+The four hypotheses predict different things, allowing experiments that distinguish them. The principle is to change one factor and hold the others fixed, with **each optimizer tuned on the same budget** (same rate grid, step count and several seeds).
+
+| Intervention | Heavy-tailed noise | Sign | Class imbalance | Block Hessian |
+|---|---|---|---|---|
+| Full batch instead of minibatches | gap disappears | persists | persists | persists |
+| Rebalance classes (subsample or reweight) | no clear change | no clear change | gap shrinks greatly | no clear change |
+| Momentum sign instead of Adam, full batch | no gap to explain | like Adam | like Adam | depends |
+| SGD with a different rate per block | little effect | little effect | little effect (imbalance is within output block) | gap shrinks |
+| Measure loss by class frequency | uniform | uniform | SGD stalled on rare classes | uniform |
+
+Published evidence says noise is not the main cause (first row) and supports both class imbalance and block heterogeneity; they are compatible because class imbalance specifically creates heterogeneity in output and embedding layers. Check on a small scale: the next cell trains, in seconds on CPU, a linear softmax model (imbalance only in outputs) and an MLP with embeddings on bigram-like pairs (Zipf-distributed input and output tokens), using SGD with momentum, Adam and AdamW, each at its best grid rate with optimum enclosed (the cell warns if best rate falls at an edge), and measures loss by frequency group.
+
+```python run runtime=local title="Adam versus SGD with Zipf-like classes"
+import time, numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+
+t0 = time.time()
+torch.set_num_threads(2)
+device = "cpu"                     # el experimento es pequeño: unos segundos en CPU
+K, s, steps, B = 128, 1.5, 200, 128
+g = torch.Generator().manual_seed(0)
+pi = torch.arange(1, K + 1, dtype=torch.float32) ** -s
+pi /= pi.sum()
+grupos = [(0, 4), (4, 16), (16, 48), (48, K)]
+
+# A) lineal softmax: x = prototipo de la clase + ruido; el desequilibrio está solo en las salidas
+d = 16
+mu = torch.randn(K, d, generator=g) / d**0.5
+def lote_lineal(n, gen):
+    y = torch.multinomial(pi, n, replacement=True, generator=gen)
+    return mu[y] + 0.05 * torch.randn(n, d, generator=gen), y
+
+# B) MLP con embeddings sobre bigramas: la ficha de entrada determina la de salida (una permutación),
+#    y las dos siguen la ley de Zipf, como en un modelo de lenguaje
+siguiente = torch.randperm(K, generator=g)
+def lote_bigrama(n, gen):
+    y = torch.multinomial(pi, n, replacement=True, generator=gen)
+    return siguiente[y], y
+
+def modelo(tipo):
+    torch.manual_seed(1)
+    if tipo == "lineal":
+        return nn.Linear(d, K)
+    return nn.Sequential(nn.Embedding(K, 32), nn.Linear(32, 64), nn.ReLU(), nn.Linear(64, K))
+
+def entrenar(tipo, nombre, lr):
+    net = modelo(tipo).to(device)
+    opt = {"SGD": lambda p: torch.optim.SGD(p, lr=lr, momentum=0.9),
+           "Adam": lambda p: torch.optim.Adam(p, lr=lr),
+           "AdamW": lambda p: torch.optim.AdamW(p, lr=lr, weight_decay=0.01)}[nombre](net.parameters())
+    gen = torch.Generator().manual_seed(2)
+    lote = lote_lineal if tipo == "lineal" else lote_bigrama
+    for _ in range(steps):
+        x, y = lote(B, gen)
+        loss = F.cross_entropy(net(x), y)
+        opt.zero_grad(); loss.backward(); opt.step()
+    # evaluación: pérdida media de cada clase, agrupada por frecuencia
+    x, y = lote(20000, torch.Generator().manual_seed(3))
+    with torch.no_grad():
+        l = F.cross_entropy(net(x), y, reduction="none")
+    cuenta = torch.bincount(y, minlength=K)
+    por_clase = torch.zeros(K).index_add_(0, y, l) / cuenta.clamp(min=1)
+    por_grupo = [por_clase[a:b][cuenta[a:b] > 0].mean().item() for a, b in grupos]
+    return l.mean().item(), por_grupo
+
+# una rejilla por modelo y optimizador, ampliada hasta que la mejor tasa quede en el interior:
+# si el óptimo cae en un extremo, la comparación mide la rejilla, no el optimizador
+rejillas = {"lineal": {"SGD": [10, 30, 60, 100], "Adam": [0.1, 0.3, 0.5, 1.0], "AdamW": [0.1, 0.3, 0.5, 1.0]},
+            "bigrama": {"SGD": [0.3, 0.5, 0.7, 1.0], "Adam": [0.01, 0.03, 0.1], "AdamW": [0.01, 0.03, 0.1]}}
+for tipo, por_opt in rejillas.items():
+    print(f"\n{tipo}: pérdida por grupo de clases (de frecuentes a raras), mejor tasa de cada rejilla")
+    for nombre, rejilla in por_opt.items():
+        res = [entrenar(tipo, nombre, lr) + (lr,) for lr in rejilla]
+        total, por_grupo, lr = min(res, key=lambda r: r[0] if np.isfinite(r[0]) else np.inf)
+        borde = "   ¡en el borde de la rejilla!" if lr in (rejilla[0], rejilla[-1]) else ""
+        print(f"  {nombre:6s} lr={lr:<5g} total {total:.3f}   grupos " + "  ".join(f"{v:.2f}" for v in por_grupo) + borde)
+print("\nmasa de cada grupo:", [round(pi[a:b].sum().item(), 3) for a, b in grupos], "  log K =", round(np.log(K), 3))
+print(f"{time.time() - t0:.1f} s")
+```
+
+In both models frequent classes are learned by every optimizer; inspect the rare group: the 80 rarest classes, 4.5% of data. The result is nuanced and instructive:
+
+- **There is no gap in the linear model.** SGD with momentum and enormous rate $\eta = 60$ leaves rare classes at $0.04$ nats, matching Adam. The most plausible explanation is near-separability: as the model gets frequent classes right, $p_k \to 1$ and curvature vanishes, allowing rates initially unstable. An SGD grid ending at $\eta = 10$ would have “shown” SGD stuck at $1.06$ nats on rare classes: precisely the error of unequal tuning budgets. The interactive uses smoothed labels, preventing curvature from vanishing, and gradient descent without momentum; there the gap is visible.
+- **In the bigram MLP the gap persists at optimal rates.** SGD reaches $0.17$ nats on rare classes with $\eta = 0.7$, and the next grid rate $1.0$ already diverges; Adam and AdamW reach $0.02$. Rare tokens appear infrequently as both input and output, and SGD cannot raise their rate without destabilizing frequent ones.
+- **AdamW is worse than Adam on the linear model** ($0.33$ versus $0.04$): with $\eta = 0.3$ and $\lambda = 0.01$, timescale $1/(\eta\lambda) \approx 330$ steps is comparable to the whole run, and decay holds back large weights required by a separable problem. This is the preceding section's $\eta$–$\lambda$ interaction.
+
+Turning this illustration into evidence would require the table's interventions, several seeds and real data; exactly the experiment in the pretraining module project.
+
+<Connection>
+AdamW with $\beta_2 = 0.95$, decay $0.1$, warmup and cosine schedule is the standard LLM pretraining and fine-tuning recipe used in module 20; parameter groups and decay return in module 15, and their effect on generalization in learning theory (module 13).
+</Connection>
+
+## The professional version: PyTorch
+
+In PyTorch the above are arguments to an <Ref to="m00.optimizer-api">optimizer</Ref> inside the <Ref to="m00.training-loop">training loop</Ref>. This cell checks exact equivalence with the from-scratch implementations and shows nanoGPT-style parameter groups.
+
+```python run runtime=local title="AdamW, Adam with L2 and PyTorch parameter groups"
+import numpy as np, torch, torch.nn as nn
+
+torch.set_default_dtype(torch.float64)
+
+# las celdas locales no comparten sesión con las del navegador: repetimos las dos versiones desde cero
+def adam_l2_step(theta, g, m, v, t, lr, lam, b1=0.9, b2=0.999, eps=1e-8):
+    g = g + lam * theta
+    m = b1 * m + (1 - b1) * g; v = b2 * v + (1 - b2) * g * g
+    return theta - lr * (m / (1 - b1**t)) / (np.sqrt(v / (1 - b2**t)) + eps), m, v
+
+def adamw_step(theta, g, m, v, t, lr, lam, b1=0.9, b2=0.999, eps=1e-8):
+    theta = theta * (1 - lr * lam)
+    m = b1 * m + (1 - b1) * g; v = b2 * v + (1 - b2) * g * g
+    return theta - lr * (m / (1 - b1**t)) / (np.sqrt(v / (1 - b2**t)) + eps), m, v
+
+A = torch.tensor([[3.0, 1.0], [1.0, 0.5]]); b = torch.tensor([1.0, -2.0])
+perdida = lambda w: 0.5 * w @ A @ w - b @ w            # gradiente A w − b
+
+def con_torch(opt_cls, steps=50, **kw):
+    w = torch.tensor([1.0, 1.0], requires_grad=True)
+    opt = opt_cls([w], **kw)
+    for _ in range(steps):
+        opt.zero_grad(); perdida(w).backward(); opt.step()
+    return w.detach().numpy()
+
+def a_mano(paso, steps=50, lr=0.05, lam=0.1):
+    w, m, v = np.array([1.0, 1.0]), np.zeros(2), np.zeros(2)
+    for t in range(1, steps + 1):
+        w, m, v = paso(w, A.numpy() @ w - b.numpy(), m, v, t, lr, lam)
+    return w
+
+lr, lam = 0.05, 0.1
+print("AdamW(weight_decay)          frente a adamw_step  :", np.abs(con_torch(torch.optim.AdamW, lr=lr, weight_decay=lam) - a_mano(adamw_step)).max())
+print("Adam(weight_decay)           frente a adam_l2_step:", np.abs(con_torch(torch.optim.Adam, lr=lr, weight_decay=lam) - a_mano(adam_l2_step)).max())
+print("Adam(decoupled_weight_decay) frente a AdamW       :", np.abs(con_torch(torch.optim.Adam, lr=lr, weight_decay=lam, decoupled_weight_decay=True)
+                                                                   - con_torch(torch.optim.AdamW, lr=lr, weight_decay=lam)).max())
+print("Adam(weight_decay)           frente a AdamW       :", np.abs(con_torch(torch.optim.Adam, lr=lr, weight_decay=lam) - con_torch(torch.optim.AdamW, lr=lr, weight_decay=lam)).max())
+print("weight_decay por defecto: Adam", torch.optim.Adam([torch.zeros(1, requires_grad=True)]).defaults["weight_decay"],
+      "  AdamW", torch.optim.AdamW([torch.zeros(1, requires_grad=True)]).defaults["weight_decay"])
+
+# Grupos de parámetros: decaimiento solo en las matrices (regla de nanoGPT: p.dim() >= 2)
+torch.set_default_dtype(torch.float32)
+bloque = nn.ModuleDict({"emb": nn.Embedding(1000, 64), "ln": nn.LayerNorm(64), "fc": nn.Linear(64, 256), "out": nn.Linear(256, 64)})
+con_decay = [p for p in bloque.parameters() if p.dim() >= 2]
+sin_decay = [p for p in bloque.parameters() if p.dim() < 2]
+opt = torch.optim.AdamW([{"params": con_decay, "weight_decay": 0.1},
+                         {"params": sin_decay, "weight_decay": 0.0}], lr=3e-4, betas=(0.9, 0.95))
+for nombre, p in bloque.named_parameters():
+    print(f"  {nombre:12s} {str(tuple(p.shape)):12s} decaimiento {'sí' if p.dim() >= 2 else 'no'}")
+print("parámetros con decaimiento:", sum(p.numel() for p in con_decay), "  sin:", sum(p.numel() for p in sin_decay))
+```
+
+The first two differences are order $10^{-16}$: `AdamW` is exactly `adamw_step` and `Adam(weight_decay=...)` exactly `adam_l2_step`, coupled L2 penalty. Recent PyTorch adds `Adam` argument `decoupled_weight_decay=True`, making it AdamW (difference 0). Notice defaults too: `Adam` applies no decay and `AdamW` uses `weight_decay=0.01`, much less than the $0.1$ common in LLMs. In the grouping example embeddings enter the decay group by `p.dim() >= 2`; to exclude them (as minGPT), do so manually by name or module type.
+
+## Common mistakes
+
+<Warning title="Using torch.optim.Adam with weight_decay assuming AdamW">
+`torch.optim.Adam(params, weight_decay=0.1)` adds $0.1\,\theta$ to the gradient before moments: Adam with L2, weakly regularizing precisely the large-gradient parameters. For AdamW use `torch.optim.AdamW` (or `Adam(..., decoupled_weight_decay=True)` in recent versions). The same `weight_decay` number yields different regularizers.
+</Warning>
+
+<Warning title="Decaying biases, normalization gains and embeddings without thought">
+Biases do not control capacity, and LayerNorm or RMSNorm gains naturally equal 1, not 0. With AdamW decay acts every step while an embedding gradient arrives only when its token appears: rare-token embeddings shrink systematically. Separate parameter groups and decide embedding treatment experimentally.
+</Warning>
+
+<Warning title="Transferring weight_decay between different rates or horizons">
+In PyTorch per-step decay is $\eta\lambda$ and accumulated decay $\exp(-\lambda\sum_t\eta_t)$. Change peak rate, schedule or step count while keeping `weight_decay` and regularization changes. Comparable quantity is timescale $1/(\eta\lambda)$ relative to training duration. When reading a paper, check whether its $\lambda$ is multiplied by base rate (PyTorch) or only the schedule (AdamW paper).
+</Warning>
+
+<Warning title="Concluding Adam generalizes worse or better from one experiment">
+Comparing default-rate Adam against tuned SGD, or vice versa, measures hyperparameter tuning rather than optimizer. A serious comparison tunes each method on equal budget (grid for rate, decay and schedule), uses multiple seeds and reports variance. Wilson et al.'s results and transformer-gap results hold in their domains and do not conflict.
+</Warning>
+
+<Warning title="Reading Reddi's counterexample as 'Adam does not converge'">
+The theorem says for each fixed $\beta_2$ there exists a bad problem, not that Adam fails on yours. With fixed problem and $\beta_2$ near 1, Adam converges to a stationary-point neighborhood. A practical truth: small $\beta_2$ makes Adam less stable, and $\beta_2$ too low for your problem's noise scale really can cause loss spikes.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="fraccion-decaimiento" title="Amount removed by decay each step" difficulty={1} question="With PyTorch convention, $\eta = 3\cdot 10^{-4}$ and `weight_decay` $\lambda = 0.1$, what fraction of each weight does decay remove per step (before the Adam update)?" answer={3e-5} rtol={1e-6} hints={[String.raw`PyTorch multiplies the weight by $1 - \eta\lambda$.`, String.raw`The fraction removed is $\eta\lambda$.`]} solution="The step applies $\theta \leftarrow (1 - \eta\lambda)\theta$, removing fraction $\eta\lambda = 3\cdot 10^{-4}\cdot 0.1 = 3\cdot 10^{-5}$, or $0.003$% of each weight per step. With the original paper's convention (decay multiplied only by schedule, not base rate), the same $\lambda = 0.1$ removes 10% per step: $1/\eta \approx 3300$ times more." commonMistakes={{ "0.1": String.raw`That would be the fraction if decay were not multiplied by rate (the paper's convention with schedule multiplier 1). PyTorch multiplies by $\eta$.`, "0.0003": String.raw`That is the rate; multiply by $\lambda$.`, "0.99997": "That is the fraction retained, not removed." }} />
+
+<NumericExercise id="vida-media-decaimiento" title="A weight's half-life" difficulty={2} question="With constant $\eta\lambda = 3\cdot 10^{-5}$ and no gradient, what is the smallest number of steps $k$ after which the weight has halved or less, $(1 - \eta\lambda)^k \le 1/2$?" answer={23105} rtol={1e-5} hints={[String.raw`Take logarithms: $k \ge \ln 2 / (-\ln(1 - \eta\lambda))$.`, String.raw`For small $x$, $-\ln(1 - x) \approx x$.`]} solution="$k \ge \ln 2/(-\ln(1 - 3\cdot 10^{-5})) = 23104.56$, so the smallest integer is $k = 23105$. Approximation $\ln 2/(\eta\lambda) = 23104.9$ gives the same. Relative to timescale $\tau = 1/(\eta\lambda) \approx 33\,333$ steps, half-life is $\tau\ln 2$: if training is much shorter, decay barely acts." commonMistakes={{ "33333": String.raw`That is timescale $1/(\eta\lambda)$, at which weight falls to $1/e$, not half.`, "23104": "After 23104 steps slightly more than half remains: round up." }} />
+
+<NumericExercise id="decaimiento-coseno" title="Accumulated decay with cosine schedule" difficulty={2} question="With cosine schedule $\eta_t = \tfrac{\eta_{\max}}{2}\big(1 + \cos(\pi t/T)\big)$ for $t = 0, \dots, T - 1$, $\eta_{\max} = 3\cdot 10^{-4}$, $T = 10^5$ and $\lambda = 0.1$ (PyTorch convention), what fraction of initial weight survives decay alone, $\prod_t(1 - \eta_t\lambda)$?" answer={0.2231} rtol={2e-3} hints={[String.raw`Use $\prod_t(1 - \eta_t\lambda) \approx \exp(-\lambda\sum_t\eta_t)$.`, String.raw`The cosine sum over the period is negligible relative to $T$: $\sum_t\eta_t \approx \eta_{\max}T/2$.`]} solution="$\sum_t\eta_t = \eta_{\max}(T + 1)/2 \approx 15.0$, so the factor is $\exp(-0.1\cdot 15) = e^{-1.5} \approx 0.2231$. The exact term-by-term product gives $0.22312$. With constant $\eta_{\max}$ for the same steps the factor would be $e^{-3} \approx 0.050$: cosine halves the accumulated decay exponent." commonMistakes={{ "0.0498": String.raw`That is the result with constant $\eta_{\max}$. Cosine has half the area.`, "0.99997": "You used one decay step. Accumulate all $10^5$ steps." }} />
+
+<NumericExercise id="cota-paso-adam" title="The step bound with LLM betas" difficulty={2} question="With $\beta_1 = 0.9$ and $\beta_2 = 0.95$, calculate the tight bound on $\abs{m_t}/\sqrt{v_t}$ from the bounded-step theorem, $\dfrac{1 - \beta_1}{\sqrt{(1 - \beta_2)(1 - \gamma^2)}}$ with $\gamma = \beta_1/\sqrt{\beta_2}$." answer={1.16496} rtol={1e-3} hints={[String.raw`$\gamma^2 = \beta_1^2/\beta_2 = 0.81/0.95$.`, String.raw`$1 - \gamma^2 = 0.14/0.95$.`]} solution="$\gamma^2 = 0.81/0.95 = 0.85263$, $1 - \gamma^2 = 0.14737$, $(1 - \beta_2)(1 - \gamma^2) = 0.0073684$, whose root is $0.085840$. The bound is $0.1/0.085840 = 1.165$. Each coordinate moves at most $1.165\,\eta$ per step (plus decay). With $\beta_2 = 0.999$ the bound rises to $7.27$: higher $\beta_2$ means more memory and possible larger steps if gradients grow persistently." commonMistakes={{ "5.837": String.raw`That is the coarser bound from bounding each term separately, $(1 - \beta_1)/(\sqrt{1 - \beta_2}(1 - \gamma))$. Cauchy–Schwarz gives $\sqrt{1 - \gamma^2}$ instead of $1 - \gamma$.`, "0.4472136": String.raw`The factor $1/\sqrt{1 - \gamma^2}$ is missing: $0.1/\sqrt{0.05} = 0.447$ is the bound with $\beta_1 = 0$.` }} />
+
+<NumericExercise id="arrepentimiento-reddi" title="Adam regret in the counterexample" difficulty={2} question="In Reddi et al.'s problem with $C = 3$, suppose Adam stays at $x_t = +1$. What does mean regret $R_T/T$ approach as $T \to \infty$?" answer={0.6666667} rtol={1e-3} hints={["Calculate a full period's loss at $x = 1$ and optimum $x^* = -1$.", "Each period sums to $(C - 2)x$."]} solution="A period's accumulated loss is $(C - 2)x$: it equals $C - 2 = 1$ at $x = +1$ and $-1$ at $x^* = -1$. Period regret is $2(C - 2) = 2$ and, since a period has three steps, $R_T/T \to 2(C - 2)/3 = 2/3$. The counterexample cell gives $0.672$ with $T = 3000$ due to the initial phase." commonMistakes={{ "2": "That is regret over a three-step period. Divide by 3.", "0.3333333": "You compared $x = 1$ with $x = 0$ instead of optimum $x^* = -1$.", "1": "That is period loss at $x = 1$; subtract the optimum's $-1$." }} />
+
+<Quiz id="adam-weight-decay-torch" title="What does this code do?" difficulty={1} question="What regularization does `torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=0.1)` apply?" options={["AdamW: multiply weights by $1 - 10^{-4}$ each step outside the moments.", String.raw`An L2 penalty: add $0.1\,\theta$ to the gradient, which then passes through $\vb{m}_t$, $\vb{v}_t$ and the preconditioner.`, "None: `weight_decay` has an effect only in `AdamW`.", "Multiply weights by $0.9$ each step."]} answer={1} optionNotes={["That is what `AdamW` does with those arguments, not `Adam`. This confusion motivated Loshchilov and Hutter's paper.", String.raw`Correct. PyTorch documentation calls it “weight decay (L2 penalty)”. The PyTorch cell shows the AdamW difference: iterates differ by $0.019$ after 50 steps.`, "It does have an effect, different from AdamW: coupled L2.", "That would be decay without multiplying by rate, which neither PyTorch class does."]} explanation="Since PyTorch 2.x, `Adam(..., decoupled_weight_decay=True)` is equivalent to `AdamW`; without that argument `weight_decay` is an L2 penalty." />
+
+<Quiz id="grupos-sin-decaimiento" title="What not to decay" difficulty={2} question="In a transformer trained with AdamW, which parameters are usually excluded from decay for a principled reason rather than habit? Select all that apply." options={["Linear-layer biases.", String.raw`LayerNorm or RMSNorm gains $\gamma$.`, String.raw`Attention matrices $\mat{W}_Q$, $\mat{W}_K$, $\mat{W}_V$.`, "MLP layer matrices."]} answer={[0, 1]} optionNotes={["Correct: few in number, they do not control capacity and pushing to zero only introduces systematic bias.", "Correct: their natural value is 1. Decaying to 0 reduces normalized output scale and forces other weights to compensate.", "No: matrices multiplying activations are what decay is for. LLM recipes decay them.", "No: these make up most parameters and are decay's primary target."]} explanation="Embeddings are debated: minGPT excluded them, nanoGPT decays them (rule `p.dim() >= 2`). With AdamW rare-token rows shrink every step and receive gradients only occasionally, deserving an experiment." />
+
+<Quiz id="reddi-y-modernos" title="Reconciling Reddi with modern theorems" difficulty={2} question="Reddi et al. prove that for any $\beta_1 < \sqrt{\beta_2} < 1$ some convex problem makes Adam fail to converge. Zhang et al. (2022) prove unmodified Adam converges to a critical-point neighborhood if $\beta_2$ is large and $\beta_1 < \sqrt{\beta_2}$. What reconciles them?" options={["Modern results assume bounded gradients, violated by the counterexample.", String.raw`Quantifier order: Reddi chooses the problem after fixing $\beta_2$; Zhang et al. fix the problem and require $\beta_2$ above a problem-dependent threshold.`, "Modern results analyze AMSGrad, not Adam.", "The counterexample is nonconvex and modern theorems require convexity."]} answer={1} optionNotes={[String.raw`The counterexample has $\abs{g_t} \le C$: gradients are bounded. Zhang et al. do not even need that assumption.`, String.raw`Correct. In the figure, fixed $C$ has threshold $\beta_2^*(C)$ above which Adam converges, while fixed $\beta_2$ has a $C$ close to 2 with a higher threshold.`, "They analyze Adam without changing update rules; that is their paper's title.", "The $f_t$ are linear on an interval, hence convex; modern theorems treat the more general nonconvex case."]} explanation="There is no contradiction: ‘for every $\beta_2$ there exists a problem’ and ‘for every problem there exists a $\beta_2$ threshold’ are compatible. The latter matches practice, where $\beta$ are tuned to the given problem." />
+
+<ProofExercise id="l2-equivale-en-sgd" title="L2 and weight decay: SGD equivalence, Adam mismatch" difficulty={2} statement="SGD with L2 coefficient $\lambda'$ and rate $\eta$ equals SGD with weight decay $\lambda$ if and only if $\lambda' = \lambda/\eta$; in Adam, no scalar $\lambda'$ reproduces weight decay on two coordinates with different gradient scales." setup="Let $\vb{g}_t$ be the gradient of $f$ at $\theta_t$. Weight decay: $\theta_{t+1} = (1 - \lambda)\theta_t - \eta\,\vb{d}_t$, where $\vb{d}_t$ is the method's direction calculated from $\vb{g}_t$." steps={[
+  { prompt: "How is an SGD step with L2 written?", options: [String.raw`$\theta_{t+1} = \theta_t - \eta(\vb{g}_t + \lambda'\theta_t) = (1 - \eta\lambda')\theta_t - \eta\vb{g}_t$.`, String.raw`$\theta_{t+1} = (1 - \lambda')\theta_t - \eta\vb{g}_t$.`, String.raw`$\theta_{t+1} = \theta_t - \eta\vb{g}_t - \lambda'\norm{\theta_t}^2$.`], answer: 0, optionNotes: [String.raw`Correct: gradient of $\tfrac{\lambda'}{2}\norm{\theta}^2$ is $\lambda'\theta$, and SGD multiplies it by $\eta$ like the rest.`, String.raw`That is already weight decay with coefficient $\lambda'$: the factor $\eta$ SGD applies to the regularizer gradient is missing.`, String.raw`You subtracted the penalty instead of its gradient; the result is not even a vector.`] },
+  { prompt: String.raw`When does this match $(1 - \lambda)\theta_t - \eta\vb{g}_t$ for every $\theta_t$ and $\vb{g}_t$?`, options: [String.raw`If and only if $\eta\lambda' = \lambda$, i.e. $\lambda' = \lambda/\eta$.`, String.raw`If and only if $\lambda' = \lambda$.`, String.raw`Never, because L2 changes the objective and decay does not.`], answer: 0, optionNotes: [String.raw`Correct: two affine maps equal for every $\theta_t$ share the same coefficient on $\theta_t$.`, String.raw`Only if $\eta = 1$. Under PyTorch's convention, where decay is already $\eta\lambda$, $\lambda' = \lambda$ would hold, but here decay is $\lambda$.`, String.raw`In SGD iterates are identical: the procedures are the same algorithm even if one is described as objective regularization.`] },
+  { prompt: String.raw`In Adam, direction is $d_{t,i} = \hat m_{t,i}/(\sqrt{\hat v_{t,i}} + \eps)$. Suppose at one step $\sqrt{\hat v_{t,1}} = 10$ and $\sqrt{\hat v_{t,2}} = 0.1$ (negligible $\eps$). What effective decay does each coordinate receive with L2?`, options: [String.raw`$\eta\lambda'/10$ in the first and $\eta\lambda'/0.1 = 10\,\eta\lambda'$ in the second: factor 100 between them.`, String.raw`$\eta\lambda'$ in both, because decay does not depend on gradient.`, String.raw`$\eta\lambda'\cdot 10$ in the first and $\eta\lambda'\cdot 0.1$ in the second.`], answer: 0, optionNotes: [String.raw`Correct (to first order, ignoring that $\lambda'\theta$ also changes $\hat v$): the preconditioner divides $\lambda'\theta_{t,i}$ by $\sqrt{\hat v_{t,i}}$.`, String.raw`That is AdamW. With L2, $\lambda'\theta$ is part of the gradient and is divided like it.`, String.raw`The preconditioner divides by $\sqrt{\hat v}$, not multiplies: large-gradient coordinates get less decay.`] },
+  { prompt: String.raw`Why can no scalar $\lambda'$ reproduce weight decay $\lambda$ in both coordinates?`, options: [String.raw`It would require $\eta\lambda'/10 = \lambda$ and $10\,\eta\lambda' = \lambda$ simultaneously, i.e. $\lambda' = 10\lambda/\eta$ and $\lambda' = 0.1\lambda/\eta$: impossible if $\lambda > 0$.`, String.raw`Because $\lambda'$ would have to be negative.`, String.raw`There is one: take geometric mean $\lambda' = \lambda/\eta$.`], answer: 0, optionNotes: [String.raw`Correct. Even a coordinate-wise $\lambda'_i$ would need to change each step with $\hat v_{t,i}$. Only a preconditioner proportional to identity lets one scalar suffice.`, String.raw`No: both required values are positive; the problem is they differ.`, String.raw`With $\lambda' = \lambda/\eta$ the first coordinate receives $\lambda/10$ and the second $10\lambda$: neither receives $\lambda$.`] }
+]} conclusion="In SGD, L2 and weight decay are the same algorithm with $\lambda' = \lambda/\eta$. With a nonscalar diagonal preconditioner such as Adam's, the L2 term is divided by each coordinate's scale and equivalence breaks: AdamW therefore applies decay outside the preconditioner." />
+
+<ProofExercise id="limite-signo" title="Adam in the limit β1 = β2 = 0" difficulty={2} statement="With $\beta_1 = \beta_2 = 0$ and $\eps = 0$, Adam's step is $\theta_{t+1} = \theta_t - \eta\operatorname{sign}(\vb{g}_t)$ (with convention $\operatorname{sign}(0) = 0$), i.e. sign descent." setup="Adam computes $\vb{m}_t = \beta_1\vb{m}_{t-1} + (1 - \beta_1)\vb{g}_t$, $\vb{v}_t = \beta_2\vb{v}_{t-1} + (1 - \beta_2)\vb{g}_t^2$, corrects bias by dividing by $1 - \beta_1^t$ and $1 - \beta_2^t$, and steps $\theta_{t+1} = \theta_t - \eta\,\hat{\vb{m}}_t/(\sqrt{\hat{\vb{v}}_t} + \eps)$." steps={[
+  { prompt: String.raw`What is $\hat{\vb{m}}_t$ with $\beta_1 = 0$?`, options: [String.raw`$\vb{m}_t = \vb{g}_t$ and $1 - 0^t = 1$ for $t \ge 1$, so $\hat{\vb{m}}_t = \vb{g}_t$.`, String.raw`$\hat{\vb{m}}_t = \vb{0}$, because $\beta_1^t = 0$ cancels the numerator.`, String.raw`$\hat{\vb{m}}_t = \vb{g}_t/t$, the mean gradient.`], answer: 0, optionNotes: [String.raw`Correct: with no memory the first moment is the current gradient and bias correction is identity.`, String.raw`$\beta_1^t$ occurs in the denominator as $1 - \beta_1^t = 1$, not multiplying the numerator.`, String.raw`That is an arithmetic mean, not an exponential moving average with $\beta_1 = 0$.`] },
+  { prompt: String.raw`And $\sqrt{\hat{\vb{v}}_t}$ with $\beta_2 = 0$?`, options: [String.raw`$\hat{\vb{v}}_t = \vb{g}_t^2$ and its coordinate-wise square root is $\abs{\vb{g}_t}$.`, String.raw`$\sqrt{\vb{g}_t^2} = \vb{g}_t$.`, String.raw`$\norm{\vb{g}_t}_2$, gradient norm.`], answer: 0, optionNotes: [String.raw`Correct. Absolute value is key: $\sqrt{x^2} = \abs{x}$.`, String.raw`$\sqrt{x^2} = \abs{x}$, not $x$: with $g_{t,i} < 0$ the root is positive. This error would make the step always $+\eta$, not descent.`, String.raw`Adam's operations are coordinate-wise; dividing by global norm yields normalized SGD instead.`] },
+  { prompt: String.raw`What is coordinate $i$ of the step?`, options: [String.raw`$-\eta\,g_{t,i}/\abs{g_{t,i}} = -\eta\operatorname{sign}(g_{t,i})$ if $g_{t,i} \ne 0$; if $g_{t,i} = 0$, with $\eps > 0$ the step is 0 and remains so as $\eps \to 0$.`, String.raw`$-\eta$ on all coordinates.`, String.raw`$-\eta\,g_{t,i}$, like SGD.`], answer: 0, optionNotes: [String.raw`Correct. For $g_{t,i} = 0$ we get $0/0$ with $\eps = 0$; take the limit from $\eps > 0$, giving $\operatorname{sign}(0) = 0$.`, String.raw`Sign matters: coordinates with negative gradients must increase.`, String.raw`Division by $\abs{g_{t,i}}$ removes magnitude: that distinguishes Adam from SGD.`] },
+  { prompt: String.raw`What geometric property does this step have?`, options: [String.raw`It has $\norm{\cdot}_\infty = \eta$ (if $\vb{g}_t$ has no zeros) and minimizes $\inner{\vb{g}_t}{\vb{d}}$ in ball $\norm{\vb{d}}_\infty \le \eta$: normalized steepest descent in $\ell_\infty$.`, String.raw`It has $\norm{\cdot}_2 = \eta$: steepest descent in $\ell_2$.`, String.raw`It is invariant to parameter rotations.`], answer: 0, optionNotes: [String.raw`Correct: $\min_{\norm{\vb{d}}_\infty \le \eta}\inner{\vb{g}}{\vb{d}} = -\eta\norm{\vb{g}}_1$, attained at $-\eta\operatorname{sign}(\vb{g})$.`, String.raw`Its $\ell_2$ norm is $\eta\sqrt{d}$, not $\eta$, and steepest $\ell_2$ descent is $-\eta\,\vb{g}/\norm{\vb{g}}_2$.`, String.raw`Quite the opposite: sign depends on axes, as the rotated bowl showed.`] }
+]} conclusion="With $\beta_1 = \beta_2 = 0$ and $\eps \to 0$, Adam is exactly signSGD, steepest descent in $\ell_\infty$ geometry. With positive $\beta$, its step is that sign damped by each coordinate's signal-to-noise ratio." />
+
+<CodeExercise id="adamw-step" title="AdamW with PyTorch convention" difficulty={2} prompt="Implement `adamw_step(theta, grad, m, v, t, lr, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01)`, returning `(theta, m, v)` after an AdamW step exactly as `torch.optim.AdamW`: first decoupled decay $\theta \leftarrow (1 - \eta\lambda)\theta$, not entering moments; then moments, bias correction with `t` (starting at 1) and update $\theta \leftarrow \theta - \eta\,\hat m/(\sqrt{\hat v} + \eps)$. Tests compare precomputed PyTorch trajectories in float64." starter={`import numpy as np
+
+def adamw_step(theta, grad, m, v, t, lr, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01):
+    """Un paso de AdamW (convención de PyTorch). Devuelve (theta, m, v) nuevos; t empieza en 1."""
+    b1, b2 = betas
+    # tu código: decaimiento desacoplado, momentos, corrección de sesgo y actualización
+    return theta, m, v`} tests={`import numpy as np
+
+C = np.array([0.3, -1.0, 2.0])
+
+def _grad(w):
+    return 2 * (w - C) + 1.5 * np.cos(3 * w)
+
+def _run(lr, wd, betas, eps, steps):
+    w, m, v = np.array([1.0, -2.0, 0.5]), np.zeros(3), np.zeros(3)
+    for t in range(1, steps + 1):
+        w, m, v = adamw_step(w, _grad(w), m, v, t, lr, betas=betas, eps=eps, weight_decay=wd)
+    return np.asarray(w, dtype=float)
+
+def test_por_defecto():
+    "Coincide con torch.optim.AdamW (lr = 0.1, weight_decay = 0.01, 5 pasos)"
+    ref = np.array([1.01559122863121, -1.4903924958537, 0.998300975094306])
+    w = _run(0.1, 0.01, (0.9, 0.999), 1e-8, 5)
+    assert np.allclose(w, ref, rtol=0, atol=1e-10), f"esperaba {ref}, obtuve {w}"
+
+def test_sin_decaimiento():
+    "Con weight_decay = 0 es Adam"
+    ref = np.array([1.01489724243175, -1.49927125915143, 1.00179737009973])
+    w = _run(0.1, 0.0, (0.9, 0.999), 1e-8, 5)
+    assert np.allclose(w, ref, rtol=0, atol=1e-10), f"esperaba {ref}, obtuve {w}"
+
+def test_decaimiento_fuerte():
+    "Decaimiento grande, betas y eps no estándar (20 pasos): el orden de las operaciones importa"
+    ref = np.array([-0.125974563305918, -0.422230797878458, 0.499999840838783])
+    w = _run(0.05, 2.0, (0.8, 0.95), 1e-6, 20)
+    assert np.allclose(w, ref, rtol=0, atol=1e-9), f"esperaba {ref}, obtuve {w}"
+
+def test_no_es_l2():
+    "El decaimiento no pasa por los momentos"
+    w, m, v = adamw_step(np.array([2.0]), np.array([0.5]), np.zeros(1), np.zeros(1), 1, 0.1, weight_decay=0.3)
+    assert np.allclose(m, 0.05), f"m debe ser (1 − β1) g = 0.05 (sin el término de decaimiento), obtuve {m}"
+    assert np.allclose(v, 0.00025), f"v debe ser (1 − β2) g² = 0.00025, obtuve {v}"
+    assert np.allclose(w, 1.84), f"θ debe ser 2 (1 − 0.03) − 0.1 · 1 = 1.84, obtuve {w}"
+`} solution={`import numpy as np
+
+def adamw_step(theta, grad, m, v, t, lr, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01):
+    b1, b2 = betas
+    theta = theta * (1 - lr * weight_decay)          # decaimiento desacoplado
+    m = b1 * m + (1 - b1) * grad
+    v = b2 * v + (1 - b2) * grad * grad
+    m_hat = m / (1 - b1**t)
+    v_hat = v / (1 - b2**t)
+    theta = theta - lr * m_hat / (np.sqrt(v_hat) + eps)
+    return theta, m, v`} hints={["Decay uses previous θ and does not touch `grad`: adding it to the gradient yields Adam with L2.", "Bias correction divides `m` and `v` by `1 - b1**t` and `1 - b2**t`, but returned `m` and `v` are uncorrected.", "Add eps after the square root: `np.sqrt(v_hat) + eps`."]} />
+
+## Summary
+
+<KeyIdea>With a preconditioner, regularizing gradients (L2) and shrinking weights (weight decay) differ; AdamW shrinks outside the preconditioner and retains Adam's coordinate-scale invariance. Adam is, more than approximate second order, bounded-step sign descent damped by signal-to-noise ratio.</KeyIdea>
+
+- In SGD, L2 with $\lambda'$ and weight decay with $\lambda$ are the same algorithm if $\lambda' = \lambda/\eta$. In Adam with L2, coordinate $i$ receives decay $\eta\lambda'/(\sqrt{\hat v_i} + \eps)$, tiny for large gradients; AdamW applies $\eta\lambda$ to all.
+- Adam with L2 converges (if it converges) to penalized-objective stationary points; full-batch AdamW to KKT points of $\min f$ with $\norm{\theta}_\infty \le 1/\lambda$. With noise, AdamW shrinks large-gradient coordinates more.
+- In PyTorch per-step decay is $\eta\lambda$, weights are a moving average of the last $1/(\eta\lambda)$ updates, and accumulated decay is $\exp(-\lambda\sum_t\eta_t)$: changing rate, schedule or horizon changes regularization. Biases and normalization gains are not decayed; embeddings depend on the experiment.
+- Reddi et al.'s counterexample shows that for every fixed $\beta_2$ some convex problem makes Adam fail to converge, because effective rate rises after an infrequent large gradient. AMSGrad fixes this with the historical maximum of $\vb{v}$.
+- If $\beta_1 < \sqrt{\beta_2}$, each Adam coordinate moves at most $\eta(1 - \beta_1)/\sqrt{(1 - \beta_2)(1 - \beta_1^2/\beta_2)}$ per step. With fixed problem and $\beta_2$ near 1, Adam converges to a stationary-point neighborhood; with $\beta_2 = 1 - 1/N$ and rate $\propto 1/\sqrt N$, at rate $\bigO(d\ln N/\sqrt N)$.
+- With $\beta_1 = \beta_2 = 0$ Adam is signSGD, steepest descent in $\ell_\infty$; generally it is sign damped by $1/\sqrt{1 + \sigma_i^2/\mu_i^2}$.
+- The Adam–SGD gap on transformers appears not due to noise (it persists at full batch); heavy-tailed class imbalance and block Hessian heterogeneity have the strongest support, distinguishable with experiments changing one factor at a time and tuning each optimizer with equal budget.

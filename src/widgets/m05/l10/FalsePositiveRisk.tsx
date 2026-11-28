@@ -42,7 +42,8 @@ function deltaFor(alpha: number, pw: number): number {
   return (lo + hi) / 2;
 }
 
-export default function FalsePositiveRisk() {
+export default function FalsePositiveRisk({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [pi, setPi] = useState(0.1);
   const [pw, setPw] = useState(0.8);
@@ -119,38 +120,38 @@ export default function FalsePositiveRisk() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Deja la potencia en 0.8 y baja $\pi$ hacia 0.01. Luego vuelve a $\pi = 0.1$ y cambia a «solo los casi significativos»."
+      hint={en ? "Leave power at 0.8 and lower $\\pi$ towards 0.01. Then return to $\\pi = 0.1$ and switch to nearly significant results only." : "Deja la potencia en 0.8 y baja $\\pi$ hacia 0.01. Luego vuelve a $\\pi = 0.1$ y cambia a «solo los casi significativos»."}
       controls={
         <>
-          <Slider label="Fracción de hipótesis ciertas $\pi$" value={pi} min={0.01} max={0.9} step={0.01} onChange={setPi} format={(v) => pctf(v, 0)} color="var(--viz-3)" />
-          <Slider label="Potencia $1 - \beta$ de cada ensayo" value={pw} min={0.1} max={0.99} step={0.01} onChange={setPw} format={(v) => f2(v, 2)} color="var(--viz-1)" />
-          <Segmented label="Nivel $\alpha$" value={alphaS} options={ALPHA_OPTS} onChange={setAlphaS} />
-          <Segmented label="Qué se cuenta" value={mode} options={MODE_OPTS} onChange={setMode} />
-          <Toggle label="Agrupar por resultado" checked={sorted} onChange={setSorted} />
+          <Slider label={en ? "Fraction of true hypotheses $\\pi$" : "Fracción de hipótesis ciertas $\\pi$"} value={pi} min={0.01} max={0.9} step={0.01} onChange={setPi} format={(v) => pctf(v, 0)} color="var(--viz-3)" />
+          <Slider label={en ? "Power $1 - \\beta$ of each test" : "Potencia $1 - \\beta$ de cada ensayo"} value={pw} min={0.1} max={0.99} step={0.01} onChange={setPw} format={(v) => f2(v, 2)} color="var(--viz-1)" />
+          <Segmented label={en ? "Level $\\alpha$" : "Nivel $\\alpha$"} value={alphaS} options={ALPHA_OPTS} onChange={setAlphaS} />
+          <Segmented label={en ? "What to count" : "Qué se cuenta"} value={mode} options={MODE_OPTS.map(o => ({ ...o, label: en ? (o.value === 'all' ? 'All significant results' : 'Only nearly significant results') : o.label }))} onChange={setMode} />
+          <Toggle label={en ? "Group by outcome" : "Agrupar por resultado"} checked={sorted} onChange={setSorted} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Repetir el laboratorio</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Repeat the experiment' : 'Repetir el laboratorio'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Hipótesis ensayadas | ciertas" value={`${N} | ${lab.isTrue.reduce((s, v) => s + v, 0)}`} />
-          <Readout label={mode === 'edge' ? `Contados: $${f2(0.8 * alpha, 4)} < p \\le ${f2(alpha, 3)}$` : `Significativos ($p \\le ${f2(alpha, 3)}$)`} value={`${sig}  (${tp} reales, ${fp} falsos)`} />
-          <Readout label="Falsos positivos entre ellos: esta tanda | fórmula" value={`${Number.isFinite(fprSim) ? pctf(fprSim, 0) : 'sin datos'} | ${pctf(fprTheory, 1)}`} emphasis color={bad ? 'var(--viz-8)' : undefined} />
-          <Readout label="Efectos reales que se pierden" value={`${missed} de ${lab.isTrue.reduce((s, v) => s + v, 0)}`} />
+          <Readout label={en ? "Hypotheses tested | true" : "Hipótesis ensayadas | ciertas"} value={`${N} | ${lab.isTrue.reduce((s, v) => s + v, 0)}`} />
+          <Readout label={mode === 'edge' ? `${en ? 'Counted' : 'Contados'}: $${f2(0.8 * alpha, 4)} < p \\le ${f2(alpha, 3)}$` : `${en ? 'Significant' : 'Significativos'} ($p \\le ${f2(alpha, 3)}$)`} value={en ? `${sig}  (${tp} true, ${fp} false)` : `${sig}  (${tp} reales, ${fp} falsos)`} />
+          <Readout label={en ? "False positives among these: this batch | formula" : "Falsos positivos entre ellos: esta tanda | fórmula"} value={`${Number.isFinite(fprSim) ? pctf(fprSim, 0) : (en ? 'no data' : 'sin datos')} | ${pctf(fprTheory, 1)}`} emphasis color={bad ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "True effects missed" : "Efectos reales que se pierden"} value={en ? `${missed} of ${lab.isTrue.reduce((s, v) => s + v, 0)}` : `${missed} de ${lab.isTrue.reduce((s, v) => s + v, 0)}`} />
           {bad && (
             <Callout tone="warn">
-              <RichText text={`Más de ${Math.floor(fprTheory * 10)} de cada 10 «descubrimientos» son falsos aunque cada test tenga $\\alpha = ${f2(alpha, 3)}$. El nivel $\\alpha$ controla $\\Pr(\\text{rechazar} \\given H_0)$, no $\\Pr(H_0 \\given \\text{rechazar})$.`} />
+              <RichText text={en ? `More than ${Math.floor(fprTheory * 10)} in 10 “discoveries” are false even though each test has $\\alpha = ${f2(alpha, 3)}$. Level $\\alpha$ controls $\\Pr(\\text{reject} \\given H_0)$, not $\\Pr(H_0 \\given \\text{reject})$.` : `Más de ${Math.floor(fprTheory * 10)} de cada 10 «descubrimientos» son falsos aunque cada test tenga $\\alpha = ${f2(alpha, 3)}$. El nivel $\\alpha$ controla $\\Pr(\\text{rechazar} \\given H_0)$, no $\\Pr(H_0 \\given \\text{rechazar})$.`} />
             </Callout>
           )}
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text={`1000 hipótesis ensayadas con un contraste $z$ bilateral de nivel $\\alpha = ${f2(alpha, 3)}$ y potencia ${f2(pw, 2)} cuando hay efecto`} />
+        <RichText text={en ? `1000 hypotheses tested with a two-sided $z$ test at level $\\alpha = ${f2(alpha, 3)}$ and power ${f2(pw, 2)} when an effect exists` : `1000 hipótesis ensayadas con un contraste $z$ bilateral de nivel $\\alpha = ${f2(alpha, 3)}$ y potencia ${f2(pw, 2)} cuando hay efecto`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${Math.round(w)} ${hgt}`} width={w} height={hgt} role="img" aria-label="Cuadrícula de mil hipótesis coloreadas según sean un acierto, un falso positivo, un efecto perdido o una nula no rechazada" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${Math.round(w)} ${hgt}`} width={w} height={hgt} role="img" aria-label={en ? "Grid of one thousand hypotheses colored as true findings, false positives, missed effects or unrejected nulls" : "Cuadrícula de mil hipótesis coloreadas según sean un acierto, un falso positivo, un efecto perdido o una nula no rechazada"} style={{ display: 'block', maxWidth: '100%' }}>
           {cells.map((c, i) => {
             const r = Math.floor(i / COLS);
             const k = i % COLS;
@@ -162,10 +163,10 @@ export default function FalsePositiveRisk() {
       </div>
       <div style={{ marginTop: '0.3rem', display: 'flex', flexWrap: 'wrap', gap: '0.25rem 1rem', fontFamily: 'var(--font-sans)', fontSize: '0.8rem', color: 'var(--ink-2)' }}>
         {[
-          { label: 'hallazgo real', fill: 'var(--viz-3)', stroke: 'none', r: 4.5, op: 1 },
-          { label: 'falso positivo', fill: 'var(--viz-8)', stroke: 'none', r: 4.5, op: 1 },
-          { label: 'efecto real no detectado', fill: 'none', stroke: 'var(--viz-3)', r: 4, op: 1 },
-          { label: 'nula no rechazada', fill: 'var(--ink-3)', stroke: 'none', r: 3, op: 0.5 },
+          { label: en ? 'true finding' : 'hallazgo real', fill: 'var(--viz-3)', stroke: 'none', r: 4.5, op: 1 },
+          { label: en ? 'false positive' : 'falso positivo', fill: 'var(--viz-8)', stroke: 'none', r: 4.5, op: 1 },
+          { label: en ? 'undetected true effect' : 'efecto real no detectado', fill: 'none', stroke: 'var(--viz-3)', r: 4, op: 1 },
+          { label: en ? 'null not rejected' : 'nula no rechazada', fill: 'var(--ink-3)', stroke: 'none', r: 3, op: 0.5 },
         ].map((it) => (
           <span key={it.label} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
             <svg width={12} height={12} viewBox="0 0 12 12" aria-hidden="true">

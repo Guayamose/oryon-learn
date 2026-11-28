@@ -43,7 +43,8 @@ function sci(p: number): string {
   return `${num(m, 2)} · ${pow10(e)}`;
 }
 
-export default function RateErrorFrontier() {
+export default function RateErrorFrontier({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [eps, setEps] = useState(0.1);
   const [mode, setMode] = useState<Mode>('bit');
@@ -66,12 +67,12 @@ export default function RateErrorFrontier() {
     const out: Pt[] = [];
     for (const N of REP_N) {
       const p = repetitionError(N, eps);
-      out.push({ id: `rep${N}`, label: N === 1 ? 'sin codificar' : `repetición ${N}`, family: 'rep', R: 1 / N, pb: p, pB: p, dmin: N });
+      out.push({ id: `rep${N}`, label: N === 1 ? (en ? 'uncoded' : 'sin codificar') : `${en ? 'repetition' : 'repetición'} ${N}`, family: 'rep', R: 1 / N, pb: p, pB: p, dmin: N });
     }
     for (const { id, code, prof } of codes) {
       out.push({
         id,
-        label: id.startsWith('ham') ? code.name : `aleatorio (15, ${code.k})`,
+        label: id.startsWith('ham') ? code.name : `${en ? 'random' : 'aleatorio'} (15, ${code.k})`,
         family: id.startsWith('ham') ? 'ham' : 'rand',
         R: code.k / code.n,
         pb: evalProfile(prof.bitW, code.n, eps),
@@ -80,7 +81,7 @@ export default function RateErrorFrontier() {
       });
     }
     return out;
-  }, [codes, eps]);
+  }, [codes, eps, en]);
 
   // conjunto aleatorio de longitud ENS_N: mejor holgura δ para cada R (cota superior del error de bloque y, por tanto, del de bit)
   const ensemble = useMemo(() => {
@@ -132,54 +133,54 @@ export default function RateErrorFrontier() {
 
   const note =
     mode === 'bit'
-      ? `Tolerando una fracción $p_b$ de bits erróneos, la frontera es $R = C / (1 - h_2(p_b))$, algo a la derecha de $C$, y vale para cualquier longitud. Con su $p_b$, este código usa el ${num((100 * cur.R) / Math.min(rMax, 99), 0)} % de la tasa que Shannon permite.`
+      ? (en ? `Allowing fraction $p_b$ of erroneous bits, the boundary is $R = C / (1 - h_2(p_b))$, slightly right of $C$, for any length. At its $p_b$, this code uses ${num((100 * cur.R) / Math.min(rMax, 99), 0)}% of the rate Shannon permits.` : `Tolerando una fracción $p_b$ de bits erróneos, la frontera es $R = C / (1 - h_2(p_b))$, algo a la derecha de $C$, y vale para cualquier longitud. Con su $p_b$, este código usa el ${num((100 * cur.R) / Math.min(rMax, 99), 0)} % de la tasa que Shannon permite.`)
       : cur.R > C
-        ? `Tasa por encima de $C$. Un código corto puede vivir aquí con un error de bloque moderado; lo imposible es llevarlo a cero alargando el bloque: por el recíproco fuerte, a esta tasa el error de bloque tiende a 1 cuando $n \\to \\infty$.`
-        : `En error de bloque la frontera es $R = C$. Este código transmite al ${num((100 * cur.R) / C, 0)} % de la capacidad; un código más largo de la misma tasa podría tener error tan pequeño como se quiera.`;
+        ? (en ? `Rate above $C$. A short code can exist here with moderate block error; making that error vanish by lengthening the block is impossible: by the strong converse, at this rate block error tends to 1 as $n \\to \\infty$.` : `Tasa por encima de $C$. Un código corto puede vivir aquí con un error de bloque moderado; lo imposible es llevarlo a cero alargando el bloque: por el recíproco fuerte, a esta tasa el error de bloque tiende a 1 cuando $n \\to \\infty$.`)
+        : (en ? `For block error the boundary is $R = C$. This code transmits at ${num((100 * cur.R) / C, 0)}% of capacity; a longer code at the same rate could have arbitrarily small error.` : `En error de bloque la frontera es $R = C$. Este código transmite al ${num((100 * cur.R) / C, 0)} % de la capacidad; un código más largo de la misma tasa podría tener error tan pequeño como se quiera.`);
 
   const labelFor = (p: Pt) => {
     // en pantallas estrechas, solo las etiquetas que no se pisan con los puntos vecinos
     if (narrow && (p.id === 'ham15' || p.R === 1)) return '';
     if (p.family === 'ham') return p.id === 'ham7' ? 'H(7,4)' : 'H(15,11)';
-    if (p.family === 'rep') return p.R === 1 ? 'sin cód.' : p.dmin && p.dmin <= 5 ? `R${p.dmin}` : '';
+    if (p.family === 'rep') return p.R === 1 ? (en ? 'uncoded' : 'sin cód.') : p.dmin && p.dmin <= 5 ? `R${p.dmin}` : '';
     return '';
   };
 
   return (
     <Widget
       onReset={reset}
-      hint="Cambia el ruido $\varepsilon$ y el tipo de error. Elige un código para ver cuánto le falta hasta la frontera."
+      hint={en ? "Change noise $\\varepsilon$ and error type. Select a code to see its distance from the boundary." : "Cambia el ruido $\\varepsilon$ y el tipo de error. Elige un código para ver cuánto le falta hasta la frontera."}
       controls={
         <>
-          <Slider label="Ruido del canal, $\varepsilon$" value={eps} min={0.01} max={0.2} step={0.005} onChange={setEps} format={(v) => num(v, 3)} />
+          <Slider label={en ? "Channel noise, $\\varepsilon$" : "Ruido del canal, $\\varepsilon$"} value={eps} min={0.01} max={0.2} step={0.005} onChange={setEps} format={(v) => num(v, 3)} />
           <Segmented
-            label="Probabilidad de error"
+            label={en ? "Error probability" : "Probabilidad de error"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'bit', label: 'por bit' },
-              { value: 'block', label: 'por bloque' },
+              { value: 'bit', label: en ? 'per bit' : 'por bit' },
+              { value: 'block', label: en ? 'per block' : 'por bloque' },
             ]}
           />
-          <Select label="Código destacado" value={sel} onChange={setSel} options={pts.map((p) => ({ value: p.id, label: `${p.label} · R = ${num(p.R, 3)}` }))} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros códigos aleatorios</Button>
+          <Select label={en ? "Highlighted code" : "Código destacado"} value={sel} onChange={setSel} options={pts.map((p) => ({ value: p.id, label: `${p.label} · R = ${num(p.R, 3)}` }))} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other random codes' : 'Otros códigos aleatorios'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Capacidad $C$" value={`${num(C, 4)} bits`} emphasis />
-          <Readout label="Tasa $R = k/n$" value={num(cur.R, 4)} color={color(cur.family)} />
-          <Readout label={mode === 'bit' ? 'Error por bit $p_b$' : 'Error por bloque $P_e$'} value={sci(curP)} emphasis color="var(--viz-5)" />
-          <Readout label="Distancia mínima $d$" value={String(cur.dmin ?? '')} />
+          <Readout label={en ? "Capacity $C$" : "Capacidad $C$"} value={`${num(C, 4)} bits`} emphasis />
+          <Readout label={en ? "Rate $R = k/n$" : "Tasa $R = k/n$"} value={num(cur.R, 4)} color={color(cur.family)} />
+          <Readout label={mode === 'bit' ? (en ? 'Bit error $p_b$' : 'Error por bit $p_b$') : (en ? 'Block error $P_e$' : 'Error por bloque $P_e$')} value={sci(curP)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Minimum distance $d$" : "Distancia mínima $d$"} value={String(cur.dmin ?? '')} />
           <Readout label="$R/C$" value={`${num((100 * cur.R) / C, 1)} %`} />
-          {mode === 'bit' && <Readout label="Tasa máxima a este $p_b$" value={Number.isFinite(rMax) && rMax < 99 ? num(rMax, 4) : '∞'} color="var(--viz-8)" />}
+          {mode === 'bit' && <Readout label={en ? "Maximum rate at this $p_b$" : "Tasa máxima a este $p_b$"} value={Number.isFinite(rMax) && rMax < 99 ? num(rMax, 4) : '∞'} color="var(--viz-8)" />}
           <Callout tone={cur.R > (mode === 'bit' ? rMax : C) ? 'warn' : 'info'}>
             <RichText text={note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[0, 1.02]} y={[Y_MIN, 0.2]} equal={false} height={narrow ? 360 : 430} grid={false} ticks={false} axes={false} margin={{ left: 42, bottom: 36, top: 10, right: 12 }} ariaLabel="Plano tasa frente a probabilidad de error con la frontera de Shannon y los códigos concretos">
+      <Plot x={[0, 1.02]} y={[Y_MIN, 0.2]} equal={false} height={narrow ? 360 : 430} grid={false} ticks={false} axes={false} margin={{ left: 42, bottom: 36, top: 10, right: 12 }} ariaLabel={en ? "Rate versus error probability with Shannon boundary and concrete codes" : "Plano tasa frente a probabilidad de error con la frontera de Shannon y los códigos concretos"}>
         {[0, -1, -2, -3, -4, -5, -6, -7].map((k) => (
           <g key={k}>
             <Segment from={[0, k]} to={[1, k]} color="var(--viz-grid)" width={1} />
@@ -192,7 +193,7 @@ export default function RateErrorFrontier() {
             <Label at={[r, Y_MIN]} text={num(r, 1)} offset={[r === 0 ? 6 : 0, 12]} size={11} color="var(--viz-text)" />
           </g>
         ))}
-        <Label at={[0.5, Y_MIN]} text="tasa R (bits por uso)" offset={[0, 27]} size={11.5} color="var(--ink-2)" />
+        <Label at={[0.5, Y_MIN]} text={en ? "rate R (bits per use)" : "tasa R (bits por uso)"} offset={[0, 27]} size={11.5} color="var(--ink-2)" />
         <Polygon points={frontier.poly} fill="var(--viz-8)" fillOpacity={0.09} />
         <Curve points={frontier.line} color="var(--viz-8)" width={2.2} />
         <Segment from={[C, Y_MIN]} to={[C, 0]} color="var(--ink)" width={1.3} dashed />
@@ -200,15 +201,15 @@ export default function RateErrorFrontier() {
           C
         </PlotText>
         <PlotText at={[Math.min(0.9, C + 0.04), -6.45]} anchor="start" style={{ fill: 'var(--viz-8)', fontWeight: 600 }}>
-          imposible
+          {en ? 'impossible' : 'imposible'}
         </PlotText>
         {mode === 'block' && (
           <PlotText at={[Math.min(0.9, C + 0.04), -6.45]} anchor="start" offset={[0, 13]} style={{ fill: 'var(--viz-8)', fontWeight: 500, fontSize: 10.5 }}>
-            {'si n → ∞'}
+            {en ? 'if n → ∞' : 'si n → ∞'}
           </PlotText>
         )}
         <PlotText at={[0.13, -6.45]} anchor="start" style={{ fill: 'var(--ink-2)', fontWeight: 600 }}>
-          alcanzable
+          {en ? 'achievable' : 'alcanzable'}
         </PlotText>
         {ensemble.length > 1 && <Curve points={ensemble} color="var(--viz-7)" width={1.8} dashed />}
         {/* repetición unida con una línea tenue */}
@@ -233,11 +234,11 @@ export default function RateErrorFrontier() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'repetición (R₃ = 3 copias...)', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'repetition (R₃ = 3 copies...)' : 'repetición (R₃ = 3 copias...)', color: 'var(--ink-2)', kind: 'dot' },
             { label: 'Hamming', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'lineales aleatorios (15, k), decodificación ML', color: 'var(--viz-1)', kind: 'dot' },
-            { label: `conjunto aleatorio, n = ${ENS_N}`, color: 'var(--viz-7)', kind: 'dash' },
-            { label: mode === 'bit' ? 'frontera $R = C/(1 - h_2(p_b))$' : 'frontera $R = C$', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'random linear (15, k), ML decoding' : 'lineales aleatorios (15, k), decodificación ML', color: 'var(--viz-1)', kind: 'dot' },
+            { label: `${en ? 'random ensemble' : 'conjunto aleatorio'}, n = ${ENS_N}`, color: 'var(--viz-7)', kind: 'dash' },
+            { label: mode === 'bit' ? (en ? 'boundary $R = C/(1 - h_2(p_b))$' : 'frontera $R = C/(1 - h_2(p_b))$') : (en ? 'boundary $R = C$' : 'frontera $R = C$'), color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
       </div>

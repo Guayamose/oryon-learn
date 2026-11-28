@@ -25,7 +25,8 @@ function randomSample(seed: number) {
   return { pos, neg };
 }
 
-export default function AucPairs() {
+export default function AucPairs({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [seed, setSeed] = useState(0);
   const data = useMemo(() => (seed === 0 ? { pos: EX_POS, neg: EX_NEG } : randomSample(seed)), [seed]);
@@ -92,10 +93,10 @@ export default function AucPairs() {
         stepper.setStep(total);
         setSeed(0);
       }}
-      hint="Reproduce la animación o avanza par a par. Cada celda es un par (positivo, negativo): verde si el positivo puntúa más, rojo si menos, media celda amarilla si empatan."
+      hint={en ? "Play the animation or advance pair by pair. Each cell is a (positive, negative) pair: green if the positive scores higher, red if lower, half yellow for a tie." : "Reproduce la animación o avanza par a par. Cada celda es un par (positivo, negativo): verde si el positivo puntúa más, rojo si menos, media celda amarilla si empatan."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => (s >= total ? `los ${total} pares` : `par ${s + 1} de ${total}`)} />
+          <Player stepper={stepper} label={(s) => (s >= total ? `${en ? 'all' : 'los'} ${total} ${en ? 'pairs' : 'pares'}` : `${en ? 'pair' : 'par'} ${s + 1} ${en ? 'of' : 'de'} ${total}`)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
               onClick={() => {
@@ -104,7 +105,7 @@ export default function AucPairs() {
                 stepper.setStep(total);
               }}
             >
-              Muestra aleatoria
+              {en ? 'Random sample' : 'Muestra aleatoria'}
             </Button>
             {seed !== 0 && (
               <Button
@@ -114,7 +115,7 @@ export default function AucPairs() {
                   stepper.setStep(total);
                 }}
               >
-                Ejemplo de la lección
+                {en ? 'Lesson example' : 'Ejemplo de la lección'}
               </Button>
             )}
           </div>
@@ -122,18 +123,18 @@ export default function AucPairs() {
       }
       readouts={
         <>
-          <Readout label="Pares comparados" value={`${k} de ${total}`} />
-          <Readout label="Bien ordenados" value={String(good)} color={GOOD} />
-          <Readout label="Invertidos" value={String(bad)} color={BAD} />
-          <Readout label="Empates (cuentan ½)" value={String(ties)} color={TIE} />
-          <Readout label="(bien + ½ empates) / total de pares" value={num((good + ties / 2) / total, 4)} emphasis />
-          <Readout label="Área bajo la ROC trazada" value={num(areaDrawn, 4)} color={ROC_C} emphasis />
+          <Readout label={en ? "Pairs compared" : "Pares comparados"} value={`${k} ${en ? 'of' : 'de'} ${total}`} />
+          <Readout label={en ? "Correctly ordered" : "Bien ordenados"} value={String(good)} color={GOOD} />
+          <Readout label={en ? "Reversed" : "Invertidos"} value={String(bad)} color={BAD} />
+          <Readout label={en ? "Ties (worth ½)" : "Empates (cuentan ½)"} value={String(ties)} color={TIE} />
+          <Readout label={en ? "(correct + ½ ties) / total pairs" : "(bien + ½ empates) / total de pares"} value={num((good + ties / 2) / total, 4)} emphasis />
+          <Readout label={en ? "Area under drawn ROC" : "Área bajo la ROC trazada"} value={num(areaDrawn, 4)} color={ROC_C} emphasis />
           {k >= total && <Readout label="AUC final" value={num(aucFinal, 4)} />}
         </>
       }
     >
-      <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 0.1rem 0.2rem' }}>Puntuaciones</div>
-      <Plot x={[-0.06, 1.06]} y={[-1.25, 1]} equal={false} height={narrow ? 100 : 112} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 6, bottom: 2 }} ariaLabel="Puntuaciones de positivos y negativos en una recta">
+      <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 0.1rem 0.2rem' }}>{en ? 'Scores' : 'Puntuaciones'}</div>
+      <Plot x={[-0.06, 1.06]} y={[-1.25, 1]} equal={false} height={narrow ? 100 : 112} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 6, bottom: 2 }} ariaLabel={en ? "Positive and negative scores on a line" : "Puntuaciones de positivos y negativos en una recta"}>
         <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-axis)" width={1} />
         {[0, 0.25, 0.5, 0.75, 1].map((v) => (
           <PlotText key={v} at={[v, -1.05]} style={lblStyle}>
@@ -155,10 +156,10 @@ export default function AucPairs() {
         ))}
       </Plot>
       <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.2rem' }}>
-        {`Cuadrado ROC = rejilla de ${N} negativos × ${P} positivos (de mayor a menor puntuación)`}
+        {`${en ? 'ROC square = grid of' : 'Cuadrado ROC = rejilla de'} ${N} ${en ? 'negatives' : 'negativos'} × ${P} ${en ? 'positives (descending score)' : 'positivos (de mayor a menor puntuación)'}`}
       </div>
       <div style={{ maxWidth: 520, margin: '0 auto' }}>
-        <Plot x={[-0.13, 1.03]} y={[-0.12, 1.03]} equal grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel="Rejilla de pares y curva ROC">
+        <Plot x={[-0.13, 1.03]} y={[-0.12, 1.03]} equal grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={en ? "Pair grid and ROC curve" : "Rejilla de pares y curva ROC"}>
           {Array.from({ length: k }, (_, m) => {
             const { i, j } = pairAt(m);
             const v = verdict(i, j);
@@ -198,11 +199,11 @@ export default function AucPairs() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'positivo (filas)', color: POS, kind: 'dot' },
-            { label: 'negativo (columnas)', color: NEG, kind: 'dot' },
-            { label: 'bien ordenado', color: GOOD, kind: 'area' },
-            { label: 'invertido', color: BAD, kind: 'area' },
-            { label: 'empate', color: TIE, kind: 'area' },
+            { label: en ? 'positive (rows)' : 'positivo (filas)', color: POS, kind: 'dot' },
+            { label: en ? 'negative (columns)' : 'negativo (columnas)', color: NEG, kind: 'dot' },
+            { label: en ? 'correctly ordered' : 'bien ordenado', color: GOOD, kind: 'area' },
+            { label: en ? 'reversed' : 'invertido', color: BAD, kind: 'area' },
+            { label: en ? 'tie' : 'empate', color: TIE, kind: 'area' },
             { label: 'ROC', color: ROC_C, kind: 'line' },
           ]}
         />

@@ -81,12 +81,13 @@ const diskOf = (v: Vec3): Vec2 => (v[2] >= 0 ? [v[0], v[1]] : [-v[0], -v[1]]);
  * Interactivo de m02-l12: el teorema min-max de Courant-Fischer para k = 2 en R³, con el entrelazado de Cauchy de la
  * compresión de A a cada plano.
  */
-export default function MinMaxPlanos() {
+export default function MinMaxPlanos({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [l1, setL1] = useState(DEF.l1);
   const [l2, setL2] = useState(DEF.l2);
   const [l3, setL3] = useState(DEF.l3);
@@ -161,8 +162,9 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Cada punto del disco es un plano por el origen (su normal $\vb{n}$ vista desde arriba). Arrastra $\vb{n}$ hasta el valor más alto del mapa (máx-mín) o el más bajo (mín-máx), guiándote por la escala de color, y compara con $\lambda_2$."
+      hint={en ? "Each point of the disk is a plane through the origin (its normal $\\vb{n}$ viewed from above). Drag $\\vb{n}$ to the highest map value (max-min) or lowest (min-max), using the color scale, and compare with $\\lambda_2$." : "Cada punto del disco es un plano por el origen (su normal $\\vb{n}$ vista desde arriba). Arrastra $\\vb{n}$ hasta el valor más alto del mapa (máx-mín) o el más bajo (mín-máx), guiándote por la escala de color, y compara con $\\lambda_2$."}
       onReset={() => {
         setL1(DEF.l1);
         setL2(DEF.l2);
@@ -173,15 +175,15 @@ function Inner() {
       controls={
         <>
           <Segmented
-            label="Mapa"
+            label={en ? "Map" : "Mapa"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'maxmin', label: 'máx-mín: $\\min_{S} R$' },
-              { value: 'minmax', label: 'mín-máx: $\\max_{S} R$' },
+              { value: 'maxmin', label: (en ? 'max-min: $\\min_{S} R$' : 'máx-mín: $\\min_{S} R$') },
+              { value: 'minmax', label: (en ? 'min-max: $\\max_{S} R$' : 'mín-máx: $\\max_{S} R$') },
             ]}
           />
-          <ControlGroup title="Autovalores de la matriz (ordenados)">
+          <ControlGroup title={en ? "Matrix eigenvalues (ordered)" : "Autovalores de la matriz (ordenados)"}>
             <Slider label="$\lambda_1$" value={l1} min={-2} max={4} step={0.05} onChange={(x) => setSorted(1, x)} color="var(--viz-2)" />
             <Slider label="$\lambda_2$" value={l2} min={-2} max={4} step={0.05} onChange={(x) => setSorted(2, x)} color="var(--viz-3)" />
             <Slider label="$\lambda_3$" value={l3} min={-2} max={4} step={0.05} onChange={(x) => setSorted(3, x)} color="var(--viz-7)" />
@@ -193,14 +195,14 @@ function Inner() {
           <Readout label="$\mu_1 = \max_{\vb{x} \in S} R(\vb{x})$" value={fmt(mu1, 3)} color="var(--viz-5)" />
           <Readout label="$\mu_2 = \min_{\vb{x} \in S} R(\vb{x})$" value={fmt(mu2, 3)} color="var(--viz-1)" />
           <Readout label="$\lambda_2$" value={fmt(l2, 3)} color="var(--viz-3)" emphasis />
-          <Readout label={`Ángulo entre $\\vb{n}$ y $${bestName}$`} value={deg(angBest)} />
+          <Readout label={(en ? `Angle between $\\vb{n}$ and $${bestName}$` : `Ángulo entre $\\vb{n}$ y $${bestName}$`)} value={deg(angBest)} />
           {angBest < 0.035 ? (
             <Callout tone="good">
-              <RichText text={`Óptimo: $S = ${bestName}^\\perp$ y ${mode === 'maxmin' ? '$\\min_S R$' : '$\\max_S R$'} $= ${fmt(value, 3).replace('−', '-')} = \\lambda_2$.`} />
+              <RichText text={(en ? `Optimum: $S = ${bestName}^\\perp$ and ${mode === 'maxmin' ? '$\\min_S R$' : '$\\max_S R$'} $= ${fmt(value, 3).replace('−', '-')} = \\lambda_2$.` : `Óptimo: $S = ${bestName}^\\perp$ y ${mode === 'maxmin' ? '$\\min_S R$' : '$\\max_S R$'} $= ${fmt(value, 3).replace('−', '-')} = \\lambda_2$.`)} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text={mode === 'maxmin' ? `Ningún plano consigue un mínimo mayor que $\\lambda_2$: ahora $\\mu_2 = ${fmt(mu2, 2).replace('−', '-')} \\le \\lambda_2$.` : `Ningún plano consigue un máximo menor que $\\lambda_2$: ahora $\\mu_1 = ${fmt(mu1, 2).replace('−', '-')} \\ge \\lambda_2$.`} />
+              <RichText text={mode === 'maxmin' ? (en ? `No plane achieves a minimum greater than $\\lambda_2$: now $\\mu_2 = ${fmt(mu2, 2).replace('−', '-')} \\le \\lambda_2$.` : `Ningún plano consigue un mínimo mayor que $\\lambda_2$: ahora $\\mu_2 = ${fmt(mu2, 2).replace('−', '-')} \\le \\lambda_2$.`) : (en ? `No plane achieves a maximum less than $\\lambda_2$: now $\\mu_1 = ${fmt(mu1, 2).replace('−', '-')} \\ge \\lambda_2$.` : `Ningún plano consigue un máximo menor que $\\lambda_2$: ahora $\\mu_1 = ${fmt(mu1, 2).replace('−', '-')} \\ge \\lambda_2$.`)} />
             </Callout>
           )}
         </>
@@ -209,7 +211,7 @@ function Inner() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'minmax(0, 1fr) minmax(0, 1.15fr)', gap: 16, alignItems: 'start' }}>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: 4 }}>
-            <RichText text={mode === 'maxmin' ? 'Mapa de planos: color $= \\min_{\\vb{x}\\in S} R(\\vb{x})$' : 'Mapa de planos: color $= \\max_{\\vb{x}\\in S} R(\\vb{x})$'} />
+            <RichText text={mode === 'maxmin' ? (en ? 'Plane map: color $= \\min_{\\vb{x}\\in S} R(\\vb{x})$' : 'Mapa de planos: color $= \\min_{\\vb{x}\\in S} R(\\vb{x})$') : (en ? 'Plane map: color $= \\max_{\\vb{x}\\in S} R(\\vb{x})$' : 'Mapa de planos: color $= \\max_{\\vb{x}\\in S} R(\\vb{x})$')} />
           </div>
           {/* escala de color: la rampa secuencial se invierte en el tema oscuro, así que se muestra explícitamente */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginBottom: 4 }}>
@@ -217,7 +219,7 @@ function Inner() {
             <span aria-hidden="true" style={{ width: 110, height: 9, borderRadius: 4, border: '1px solid var(--line-strong)', background: `linear-gradient(90deg, ${seq.slice(0, 6).join(', ')})` }} />
             <RichText text={mode === 'maxmin' ? '$\\lambda_2$' : '$\\lambda_1$'} />
           </div>
-          <Plot x={[-1.08, 1.08]} y={[-1.08, 1.08]} height={narrow ? 300 : 340} grid={false} axes={false} ariaLabel="Mapa de planos por el origen coloreado por el mínimo o el máximo del cociente de Rayleigh">
+          <Plot x={[-1.08, 1.08]} y={[-1.08, 1.08]} height={narrow ? 300 : 340} grid={false} axes={false} ariaLabel={en ? "Map of planes through the origin colored by the minimum or maximum Rayleigh quotient" : "Mapa de planos por el origen coloreado por el mínimo o el máximo del cociente de Rayleigh"}>
             <HeatmapImage f={field} color={heat} resolution={narrow ? 90 : 120} />
             <Contours f={fieldC} levels={levels} color="var(--ink-3)" width={0.8} resolution={90} />
             <DiskMask />
@@ -242,13 +244,13 @@ function Inner() {
               color="var(--viz-5)"
               label="\vb{n}"
               labelOffset={[10, 10]}
-              name="normal del plano"
+              name={en ? "plane normal" : "normal del plano"}
             />
           </Plot>
         </div>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: 4 }}>
-            <RichText text="$R(\vb{x})$ en la circunferencia unidad de $S = \vb{n}^\perp$ (ángulo $\varphi$ en grados)" />
+            <RichText text={en ? "$R(\\vb{x})$ on the unit circle of $S = \\vb{n}^\\perp$ (angle $\\varphi$ in degrees)" : "$R(\\vb{x})$ en la circunferencia unidad de $S = \\vb{n}^\\perp$ (ángulo $\\varphi$ en grados)"} />
           </div>
           <Plot
             x={[0, 180]}
@@ -259,7 +261,7 @@ function Inner() {
             yStep={yhi - ylo > 5 ? 1 : 0.5}
             grid="major"
             margin={{ left: 34, bottom: 22, right: 12, top: 10 }}
-            ariaLabel="Cociente de Rayleigh sobre la circunferencia del plano elegido"
+            ariaLabel={en ? "Rayleigh quotient on the circle of the chosen plane" : "Cociente de Rayleigh sobre la circunferencia del plano elegido"}
           >
             <Segment from={[0, l1]} to={[180, l1]} color="var(--viz-2)" width={1.4} dashed />
             <Segment from={[0, l2]} to={[180, l2]} color="var(--viz-3)" width={2} dashed />
@@ -274,9 +276,9 @@ function Inner() {
           <div style={{ marginTop: 6 }}>
             <Legend
               items={[
-                { label: '$R$ en $S$', color: 'var(--ink-2)', kind: 'line' },
-                { label: '$\\mu_1$ (máx en $S$)', color: 'var(--viz-5)', kind: 'dot' },
-                { label: '$\\mu_2$ (mín en $S$)', color: 'var(--viz-1)', kind: 'dot' },
+                { label: (en ? '$R$ in $S$' : '$R$ en $S$'), color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? '$\\mu_1$ (max in $S$)' : '$\\mu_1$ (máx en $S$)'), color: 'var(--viz-5)', kind: 'dot' },
+                { label: (en ? '$\\mu_2$ (min in $S$)' : '$\\mu_2$ (mín en $S$)'), color: 'var(--viz-1)', kind: 'dot' },
                 { label: '$\\lambda_1$', color: 'var(--viz-2)', kind: 'dash' },
                 { label: '$\\lambda_2$', color: 'var(--viz-3)', kind: 'dash' },
                 { label: '$\\lambda_3$', color: 'var(--viz-7)', kind: 'dash' },

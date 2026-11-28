@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { LineChart, Readout, Segmented, Slider, Widget, num, type Vec2 } from '@/widgets/kit';
 
@@ -5,7 +7,8 @@ const LENGTH = 64;
 type Mode = 'parches' | 'cuantizacion';
 
 /** Compara extracción de parches con cuantización uniforme sobre una serie explícita. */
-export default function SeriesTokenization() {
+export default function SeriesTokenization({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [mode, setMode] = useState<Mode>('parches');
   const [patch, setPatch] = useState(8);
   const [stride, setStride] = useState(4);
@@ -38,38 +41,38 @@ export default function SeriesTokenization() {
   const rebuilt: Vec2[] = result.reconstruction.map((y, i) => [i, y]);
   const patchLanes = Math.ceil(patch / stride);
   const coverageY = 13 + 21 * patchLanes;
-  return <Widget layout="bottom" hint="Cambia el tamaño del parche o los niveles de cuantización y observa cobertura y error."
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia el tamaño del parche o los niveles de cuantización y observa cobertura y error.")}
     onReset={() => { setMode('parches'); setPatch(8); setStride(4); setBins(16); setSpike(0); }}
     controls={<>
-      <Segmented label="Representación" value={mode} onChange={setMode} options={[{ value: 'parches', label: 'Parches' }, { value: 'cuantizacion', label: 'Cuantización' }]} />
-      {mode === 'parches' ? <><Slider label="Longitud del parche" value={patch} min={4} max={16} step={2} onChange={setPatch} />
-        <Slider label="Paso entre parches" value={stride} min={2} max={16} step={2} onChange={setStride} /></> :
-        <Slider label="Centros de cuantización" value={bins} min={8} max={128} step={8} onChange={setBins} />}
-      <Slider label="Salto puntual en t=48" value={spike} min={0} max={20} step={1} onChange={setSpike} />
+      <Segmented label={tr("Representación")} value={mode} onChange={setMode} options={[{ value: 'parches', label: tr("Parches") }, { value: 'cuantizacion', label: tr("Cuantización") }]} />
+      {mode === 'parches' ? <><Slider label={tr("Longitud del parche")} value={patch} min={4} max={16} step={2} onChange={setPatch} />
+        <Slider label={tr("Paso entre parches")} value={stride} min={2} max={16} step={2} onChange={setStride} /></> :
+        <Slider label={tr("Centros de cuantización")} value={bins} min={8} max={128} step={8} onChange={setBins} />}
+      <Slider label={tr("Salto puntual en t=48")} value={spike} min={0} max={20} step={1} onChange={setSpike} />
     </>}
-    readouts={<><Readout label="Observaciones" value={String(LENGTH)} /><Readout label="Tokens de datos" value={String(result.count)} />
-      <Readout label="Escala media absoluta" value={num(result.scale, 3)} /><Readout label="Observaciones cubiertas" value={`${result.covered} / ${LENGTH}`} />
-      <Readout label="RMSE en datos cubiertos" value={num(rmse, 4)} />
-      {mode === 'cuantizacion' && <Readout label="Fuera del rango de centros" value={String(result.overflow)} />}</>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Serie determinista: xₜ=2+0,015t+sen(2πt/16), con un salto ajustable en t=48. No son predicciones ni resultados de entrenamiento. Las reconstrucciones se calculan a partir de la representación elegida.</p>
-    <LineChart series={[{ name: 'Serie original', points: original, color: 'var(--ink-2)' },
-      { name: 'Reconstrucción', points: rebuilt, color: 'var(--viz-1)', dashed: true }]}
-      x={{ label: 'Índice temporal', domain: [0, LENGTH - 1] }} height={240} hover={false} endDots={false} />
+    readouts={<><Readout label={tr("Observaciones")} value={String(LENGTH)} /><Readout label={tr("Tokens de datos")} value={String(result.count)} />
+      <Readout label={tr("Escala media absoluta")} value={num(result.scale, 3)} /><Readout label={tr("Observaciones cubiertas")} value={`${result.covered} / ${LENGTH}`} />
+      <Readout label={tr("RMSE en datos cubiertos")} value={num(rmse, 4)} />
+      {mode === 'cuantizacion' && <Readout label={tr("Fuera del rango de centros")} value={String(result.overflow)} />}</>}>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Serie determinista: xₜ=2+0,015t+sen(2πt/16), con un salto ajustable en t=48. No son predicciones ni resultados de entrenamiento. Las reconstrucciones se calculan a partir de la representación elegida.")}{""}</p>
+    <LineChart series={[{ name: tr("Serie original"), points: original, color: 'var(--ink-2)' },
+      { name: tr("Reconstrucción"), points: rebuilt, color: 'var(--viz-1)', dashed: true }]}
+      x={{ label: tr("Índice temporal"), domain: [0, LENGTH - 1] }} height={240} hover={false} endDots={false} />
     {mode === 'parches' && <>
-      <svg viewBox={`0 0 650 ${65 + 21 * patchLanes}`} width="100%" role="img" aria-label={`Mapa de ${result.count} parches y ${result.covered} de ${LENGTH} observaciones cubiertas`}>
-        <title>Intervalos de parches y cobertura</title>
+      <svg viewBox={`0 0 650 ${65 + 21 * patchLanes}`} width="100%" role="img" aria-label={en ? `Map of ${result.count} patches and ${result.covered} of ${LENGTH} covered observations` : `Mapa de ${result.count} parches y ${result.covered} de ${LENGTH} observaciones cubiertas`}>
+        <title>{""}{tr("Intervalos de parches y cobertura")}{""}</title>
         {result.patchStarts.map((start, i) => <rect key={start} x={34 + 9 * start} y={8 + 21 * (i % patchLanes)}
           width={9 * patch} height="17" rx="2" fill={`var(--viz-${1 + i % 4})`} fillOpacity="0.75">
-          <title>{`Parche ${i + 1}: índices ${start} a ${start + patch - 1}`}</title>
+          <title>{`${en ? "Patch" : "Parche"} ${i + 1}: ${en ? "indices" : "índices"} ${start} ${en ? "to" : "a"} ${start + patch - 1}`}</title>
         </rect>)}
         {result.coverage.map((covered, i) => <rect key={i} x={34 + 9 * i} y={coverageY} width="9" height="9"
           fill={covered ? 'var(--viz-1)' : 'var(--viz-8)'} />)}
         {[0, 16, 32, 48, 64].map((tick) => <text key={tick} x={34 + 9 * tick} y={coverageY + 30} textAnchor="middle" fill="var(--ink-2)" fontSize="20">{tick}</text>)}
       </svg>
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Cada banda es un parche completo. La franja inferior marca las observaciones cubiertas en azul y los huecos en rojo; el eje indica los límites de los intervalos. Cambia el paso para crear o eliminar huecos.</p>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Cada banda es un parche completo. La franja inferior marca las observaciones cubiertas en azul y los huecos en rojo; el eje indica los límites de los intervalos. Cambia el paso para crear o eliminar huecos.")}{""}</p>
     </>}
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Primeros tokens: {result.labels.join(' · ')}{result.count > result.labels.length ? ' · …' : ''}</p>
-    {mode === 'parches' ? <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Cada token contiene aquí un vector de valores sin proyectar. Solo se cuentan parches completos; si el paso supera la longitud, quedan huecos, que no entran en el RMSE. Los solapes se reconstruyen promediando copias idénticas. Una proyección aprendida, como en PatchTST, puede perder información adicional.</p> :
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Dividimos por la media absoluta del contexto y asignamos al centro uniforme más próximo entre −3 y 3; los valores exteriores se saturan. Descodificar multiplica el centro por la misma escala. Es una ilustración configurable del mecanismo de Chronos, no su vocabulario ni sus identificadores exactos; no se incluyen PAD ni EOS en el recuento.</p>}
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Primeros tokens:")}{" "}{result.labels.join(' · ')}{result.count > result.labels.length ? ' · …' : ''}</p>
+    {mode === 'parches' ? <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Cada token contiene aquí un vector de valores sin proyectar. Solo se cuentan parches completos; si el paso supera la longitud, quedan huecos, que no entran en el RMSE. Los solapes se reconstruyen promediando copias idénticas. Una proyección aprendida, como en PatchTST, puede perder información adicional.")}{""}</p> :
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Dividimos por la media absoluta del contexto y asignamos al centro uniforme más próximo entre −3 y 3; los valores exteriores se saturan. Descodificar multiplica el centro por la misma escala. Es una ilustración configurable del mecanismo de Chronos, no su vocabulario ni sus identificadores exactos; no se incluyen PAD ni EOS en el recuento.")}{""}</p>}
   </Widget>;
 }

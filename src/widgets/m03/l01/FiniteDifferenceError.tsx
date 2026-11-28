@@ -37,7 +37,8 @@ function common(sa: string, sb: string) {
   return k;
 }
 
-export default function FiniteDifferenceError() {
+export default function FiniteDifferenceError({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('sin');
   const [t, setT] = useState(-4);
@@ -99,38 +100,39 @@ export default function FiniteDifferenceError() {
   const lF = Math.log10(hStarF);
   const lC = Math.log10(hStarC);
   const regime = (() => {
-    if (t > lC + 0.5) return { tone: 'info' as const, text: 'Zona de **truncamiento** para los dos: el error del cociente hacia delante cae como $h$ (pendiente 1) y el del centrado como $h^2$ (pendiente 2). Lo dice Taylor.' };
-    if (t < lF - 0.5) return { tone: 'warn' as const, text: `Zona de **redondeo** para los dos: $f(a + h)$ y $f(a)$ comparten ${sigCommon} cifras significativas, que la resta destruye. El error crece como $u|f(a)|/h$ al **reducir** $h$.` };
-    if (t >= lC - 0.5) return { tone: 'good' as const, text: 'Cerca del óptimo del cociente **centrado**: su truncamiento y su redondeo son comparables, y es el mejor $h$ que admite float64 para él. El hacia delante aún está en su zona de truncamiento.' };
-    if (t <= lF + 0.5) return { tone: 'good' as const, text: 'Cerca del óptimo del cociente **hacia delante**: su truncamiento y su redondeo son comparables. El centrado, en cambio, ya está dominado por el redondeo y aquí es peor que en su propio óptimo.' };
-    return { tone: 'warn' as const, text: 'Entre los dos óptimos: el centrado ya está dominado por el redondeo (reducir $h$ lo empeora) y el hacia delante todavía mejora al reducir $h$. Cada cociente tiene su $h$ óptimo.' };
+    if (t > lC + 0.5) return { tone: 'info' as const, text: en ? '**Truncation** region for both: forward-difference error falls as $h$ (slope 1), centered error as $h^2$ (slope 2), as Taylor predicts.' : 'Zona de **truncamiento** para los dos: el error del cociente hacia delante cae como $h$ (pendiente 1) y el del centrado como $h^2$ (pendiente 2). Lo dice Taylor.' };
+    if (t < lF - 0.5) return { tone: 'warn' as const, text: en ? `**Rounding** region for both: $f(a + h)$ and $f(a)$ share ${sigCommon} significant digits destroyed by subtraction. Error grows as $u|f(a)|/h$ when $h$ is **reduced**.` : `Zona de **redondeo** para los dos: $f(a + h)$ y $f(a)$ comparten ${sigCommon} cifras significativas, que la resta destruye. El error crece como $u|f(a)|/h$ al **reducir** $h$.` };
+    if (t >= lC - 0.5) return { tone: 'good' as const, text: en ? 'Near the **centered** difference optimum: truncation and rounding are comparable, the best $h$ available in float64. Forward difference remains in its truncation region.' : 'Cerca del óptimo del cociente **centrado**: su truncamiento y su redondeo son comparables, y es el mejor $h$ que admite float64 para él. El hacia delante aún está en su zona de truncamiento.' };
+    if (t <= lF + 0.5) return { tone: 'good' as const, text: en ? 'Near the **forward** difference optimum: truncation and rounding are comparable. Centered difference is already rounding-dominated and worse here than at its own optimum.' : 'Cerca del óptimo del cociente **hacia delante**: su truncamiento y su redondeo son comparables. El centrado, en cambio, ya está dominado por el redondeo y aquí es peor que en su propio óptimo.' };
+    return { tone: 'warn' as const, text: en ? 'Between the two optima: centered difference is rounding-dominated (reducing $h$ worsens it), while forward difference still improves as $h$ decreases. Each has its own optimal $h$.' : 'Entre los dos óptimos: el centrado ya está dominado por el redondeo (reducir $h$ lo empeora) y el hacia delante todavía mejora al reducir $h$. Cada cociente tiene su $h$ óptimo.' };
   })();
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setKey('sin');
         setT(-4);
         setModel(true);
       }}
-      hint="Mueve $h$ y mira las dos zonas del error. Las curvas son errores reales calculados en float64 en tu navegador."
+      hint={en ? 'Move $h$ and observe the two error regions. Curves are actual float64 errors calculated in your browser.' : 'Mueve $h$ y mira las dos zonas del error. Las curvas son errores reales calculados en float64 en tu navegador.'}
       controls={
         <>
-          <Select label="Función" value={key} options={(Object.keys(SPECS) as Key[]).map((k2) => ({ value: k2, label: SPECS[k2].label }))} onChange={setKey} />
+          <Select label={en ? 'Function' : 'Función'} value={key} options={(Object.keys(SPECS) as Key[]).map((k2) => ({ value: k2, label: en ? SPECS[k2].label.replace(' en ', ' at ') : SPECS[k2].label }))} onChange={setKey} />
           <Slider label="$h$" value={t} min={T0} max={T1} step={0.05} onChange={setT} format={(v) => sci(10 ** v, 2)} color={ROLE.u} />
-          <Toggle label="Modelos teóricos" checked={model} onChange={setModel} />
+          <Toggle label={en ? 'Theoretical models' : 'Modelos teóricos'} checked={model} onChange={setModel} />
         </>
       }
       readouts={
         <>
-          <Readout label="$f'(a)$ exacta" value={S.d1.toPrecision(10).replace('-', '−')} />
-          <Readout label="Hacia delante: valor" value={dF.toPrecision(10).replace('-', '−')} color={ROLE.u} />
-          <Readout label="Hacia delante: error" value={sci(eF, 2)} color={ROLE.u} />
-          <Readout label="Centrado: valor" value={dC.toPrecision(10).replace('-', '−')} color={ROLE.w} />
-          <Readout label="Centrado: error" value={sci(eC, 2)} color={ROLE.w} />
-          <Readout label="Cifras exactas (del. / cen.)" value={`${num(okDigits(eF), 1)} / ${num(okDigits(eC), 1)}`} />
-          <Readout label="$h^*$ del modelo (del.)" value={sci(hStarF, 1)} color={ROLE.u} />
-          <Readout label="$h^*$ del modelo (cen.)" value={sci(hStarC, 1)} color={ROLE.w} />
+          <Readout label={en ? 'Exact $f\'(a)$' : '$f\'(a)$ exacta'} value={S.d1.toPrecision(10).replace('-', '−')} />
+          <Readout label={en ? 'Forward: value' : 'Hacia delante: valor'} value={dF.toPrecision(10).replace('-', '−')} color={ROLE.u} />
+          <Readout label={en ? 'Forward: error' : 'Hacia delante: error'} value={sci(eF, 2)} color={ROLE.u} />
+          <Readout label={en ? 'Centered: value' : 'Centrado: valor'} value={dC.toPrecision(10).replace('-', '−')} color={ROLE.w} />
+          <Readout label={en ? 'Centered: error' : 'Centrado: error'} value={sci(eC, 2)} color={ROLE.w} />
+          <Readout label={en ? 'Correct digits (forward / centered)' : 'Cifras exactas (del. / cen.)'} value={`${num(okDigits(eF), 1)} / ${num(okDigits(eC), 1)}`} />
+          <Readout label={en ? 'Model $h^*$ (forward)' : '$h^*$ del modelo (del.)'} value={sci(hStarF, 1)} color={ROLE.u} />
+          <Readout label={en ? 'Model $h^*$ (centered)' : '$h^*$ del modelo (cen.)'} value={sci(hStarC, 1)} color={ROLE.w} />
           <Callout tone={regime.tone}>
             <RichText text={regime.text} />
           </Callout>
@@ -138,9 +140,9 @@ export default function FiniteDifferenceError() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-        <RichText text="Error absoluto frente a $h$, los dos ejes en escala logarítmica" />
+        <RichText text={en ? 'Absolute error versus $h$, both axes logarithmic' : 'Error absoluto frente a $h$, los dos ejes en escala logarítmica'} />
       </div>
-      <Plot x={[T0, T1]} y={[E0, E1]} equal={false} height={narrow ? 260 : 330} grid={false} axes={false} ticks={false} margin={{ left: 40, right: 10, top: 8, bottom: 22 }} ariaLabel="Error de los cocientes incrementales hacia delante y centrado frente a h">
+      <Plot x={[T0, T1]} y={[E0, E1]} equal={false} height={narrow ? 260 : 330} grid={false} axes={false} ticks={false} margin={{ left: 40, right: 10, top: 8, bottom: 22 }} ariaLabel={en ? 'Forward and centered difference errors versus h' : 'Error de los cocientes incrementales hacia delante y centrado frente a h'}>
         <LogAxisX from={T0} to={T1} every={narrow ? 4 : 2} y={E0} />
         <AxisLabelsY values={[-16, -12, -8, -4, 0]} label={(e) => `10${supStr(e)}`} />
         {model && (
@@ -162,9 +164,9 @@ export default function FiniteDifferenceError() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'hacia delante $\\frac{f(a + h) - f(a)}{h}$', color: ROLE.u, kind: 'line' },
-            { label: 'centrado $\\frac{f(a + h) - f(a - h)}{2h}$', color: ROLE.w, kind: 'line' },
-            { label: 'modelos', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'forward $\\frac{f(a + h) - f(a)}{h}$' : 'hacia delante $\\frac{f(a + h) - f(a)}{h}$', color: ROLE.u, kind: 'line' },
+            { label: en ? 'centered $\\frac{f(a + h) - f(a - h)}{2h}$' : 'centrado $\\frac{f(a + h) - f(a - h)}{2h}$', color: ROLE.w, kind: 'line' },
+            { label: en ? 'models' : 'modelos', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>
@@ -192,7 +194,7 @@ export default function FiniteDifferenceError() {
           <span style={{ color: 'var(--ink)', fontWeight: 600 }}>{sb.slice(k)}</span>
         </div>
         <div style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontSize: '0.78rem', marginTop: '0.2rem', whiteSpace: 'normal' }}>
-          {mounted && `${sigCommon} de las 17 cifras significativas coinciden y se cancelan en la resta; float64 guarda unas 16, así que quedan unas ${Math.max(0, 16 - sigCommon)} con información.`}
+          {mounted && (en ? `${sigCommon} of the 17 significant digits match and cancel in subtraction; float64 stores about 16, leaving about ${Math.max(0, 16 - sigCommon)} informative digits.` : `${sigCommon} de las 17 cifras significativas coinciden y se cancelan en la resta; float64 guarda unas 16, así que quedan unas ${Math.max(0, 16 - sigCommon)} con información.`)}
         </div>
       </div>
     </Widget>

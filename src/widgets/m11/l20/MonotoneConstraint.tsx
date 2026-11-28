@@ -66,7 +66,8 @@ function curves(m: Model | null, rows: number[][], k: number, grid: number[], tr
   return { pd, ice, viol, pdViol };
 }
 
-export default function MonotoneConstraint() {
+export default function MonotoneConstraint({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [vk, setVk] = useState<VarKey>('ing');
@@ -147,7 +148,7 @@ export default function MonotoneConstraint() {
 
   const dVal = res.lc - res.lf;
   const justified = vk === 'ing';
-  const msg = !on
+  const msg = english ? (!on ? `Without the constraint, partial dependence decreases in ${res.cf.pdViol} of ${GRID - 1} grid segments and ICE curves for 150 customers decrease in ${res.cf.viol} segments. Enable the constraint.` : justified ? `With the constraint no segment decreases (ICE: ${res.cc.viol}). Validation error changes by ${dVal >= 0 ? '+' : '−'}${num(Math.abs(dVal), 4)}: monotonicity is domain knowledge and acts as regularization here.` : `Age does not have an increasing effect (the truth, in grey, is an inverted U). The constraint forces the curve to flatten after its peak and validation error rises by ${num(dVal, 4)}.`) : !on
     ? `Sin restricción, la dependencia parcial baja en ${res.cf.pdViol} de ${GRID - 1} tramos de la malla y las curvas ICE de 150 clientes bajan en ${res.cf.viol} tramos. Activa la restricción.`
     : justified
       ? `Con la restricción ningún tramo baja (ICE: ${res.cc.viol}). El error de validación cambia en ${dVal >= 0 ? '+' : '−'}${num(Math.abs(dVal), 4)}: aquí la monotonía es conocimiento del dominio y actúa como regularización.`
@@ -165,23 +166,23 @@ export default function MonotoneConstraint() {
   return (
     <Widget
       onReset={reset}
-      hint="Activa la restricción y compara la curva principal con la discontinua. Baja el número de ejemplos para ver más dientes, sube los árboles, y prueba a imponer monotonía en la edad."
+      hint={english ? "Enable the constraint and compare the main curve with the dashed one. Reduce the number of examples to see more jaggedness, increase the trees, and try imposing monotonicity on age." : "Activa la restricción y compara la curva principal con la discontinua. Baja el número de ejemplos para ver más dientes, sube los árboles, y prueba a imponer monotonía en la edad."}
       controls={
         <>
-          <Segmented label="Variable restringida y dibujada" value={vk} onChange={setVk} options={[{ value: 'ing', label: 'ingresos' }, { value: 'edad', label: 'edad' }]} />
-          <Toggle label="Imponer monotonía creciente" checked={on} onChange={setOn} />
-          <Slider label="Ejemplos de entrenamiento" value={n} min={300} max={3000} step={100} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Árboles ($\eta = 0.1$)" value={nTrees} min={25} max={300} step={25} onChange={setNTrees} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Segmented label={english ? "Constrained and plotted variable" : "Variable restringida y dibujada"} value={vk} onChange={setVk} options={[{ value: 'ing', label: english ? 'income' : 'ingresos' }, { value: 'edad', label: english ? 'age' : 'edad' }]} />
+          <Toggle label={english ? "Impose increasing monotonicity" : "Imponer monotonía creciente"} checked={on} onChange={setOn} />
+          <Slider label={english ? "Training examples" : "Ejemplos de entrenamiento"} value={n} min={300} max={3000} step={100} onChange={setN} format={(v) => String(v)} />
+          <Slider label={english ? "Trees ($\\eta = 0.1$)" : "Árboles ($\\eta = 0.1$)"} value={nTrees} min={25} max={300} step={25} onChange={setNTrees} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Log-loss de validación sin restricción" value={num(res.lf, 4)} color="var(--viz-8)" />
-          <Readout label="Log-loss de validación con restricción" value={num(res.lc, 4)} color="var(--viz-1)" emphasis={on} />
-          <Readout label="Log-loss del modelo verdadero (cota)" value={num(res.lt, 4)} color="var(--ink-2)" />
-          <Readout label="Entrenamiento: sin y con restricción" value={`${num(res.ltrF, 4)} y ${num(res.ltrC, 4)}`} />
-          <Readout label={`Tramos ICE que bajan (de ${NPD * (GRID - 1)})`} value={`${res.cf.viol} sin, ${res.cc.viol} con`} />
+          <Readout label={english ? "Unconstrained validation log-loss" : "Log-loss de validación sin restricción"} value={num(res.lf, 4)} color="var(--viz-8)" />
+          <Readout label={english ? "Constrained validation log-loss" : "Log-loss de validación con restricción"} value={num(res.lc, 4)} color="var(--viz-1)" emphasis={on} />
+          <Readout label={english ? "True-model log-loss (bound)" : "Log-loss del modelo verdadero (cota)"} value={num(res.lt, 4)} color="var(--ink-2)" />
+          <Readout label={english ? "Training: without and with constraint" : "Entrenamiento: sin y con restricción"} value={`${num(res.ltrF, 4)} ${english ? "and" : "y"} ${num(res.ltrC, 4)}`} />
+          <Readout label={english ? `Decreasing ICE segments (of ${NPD * (GRID - 1)})` : `Tramos ICE que bajan (de ${NPD * (GRID - 1)})`} value={english ? `${res.cf.viol} without, ${res.cc.viol} with` : `${res.cf.viol} sin, ${res.cc.viol} con`} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -190,9 +191,9 @@ export default function MonotoneConstraint() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Probabilidad de devolver frente a ${V.name}: dependencia parcial (gruesa), 10 curvas ICE (finas) y tasa observada por deciles (puntos)`} />
+          <RichText text={english ? `Repayment probability versus ${vk === "ing" ? "income" : "age"}: partial dependence (thick), 10 ICE curves (thin), and observed rate by decile (dots)` : `Probabilidad de devolver frente a ${V.name}: dependencia parcial (gruesa), 10 curvas ICE (finas) y tasa observada por deciles (puntos)`} />
         </div>
-        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={V.unit} ariaLabel={`Dependencia parcial de la probabilidad de devolver frente a ${V.name}`}>
+        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={english ? (vk === "ing" ? "income (thousands of euros per year, log scale)" : "age (years)") : V.unit} ariaLabel={english ? `Partial dependence of repayment probability versus ${vk === "ing" ? "income" : "age"}` : `Dependencia parcial de la probabilidad de devolver frente a ${V.name}`}>
           {main.ice.map((c, i) => (
             <path key={`i${i}`} d={line(c)} fill="none" stroke={mainColor} strokeWidth={1} opacity={0.28} />
           ))}
@@ -203,16 +204,16 @@ export default function MonotoneConstraint() {
             <circle key={`b${i}`} cx={sx(b.x)} cy={sy(Math.max(yLo, b.p))} r={3.6} fill="var(--viz-surface)" stroke="var(--viz-2)" strokeWidth={1.8} />
           ))}
           <SvgText x={W - mg.r - 4} y={H - mg.b - 8} anchor="end" size={10.5} color={mainColor}>
-            {on ? 'con restricción' : 'sin restricción'}
+            {on ? (english ? 'with constraint' : 'con restricción') : (english ? 'without constraint' : 'sin restricción')}
           </SvgText>
         </Frame>
       </div>
       <Legend
         items={[
-          { label: on ? 'GBDT con restricción' : 'GBDT sin restricción', color: mainColor, kind: 'line' },
-          { label: on ? 'sin restricción' : 'con restricción', color: ghostColor, kind: 'dash' },
-          { label: 'dependencia parcial verdadera', color: 'var(--ink-2)', kind: 'line' },
-          { label: 'tasa observada por decil', color: 'var(--viz-2)', kind: 'dot' },
+          { label: on ? (english ? 'Constrained GBDT' : 'GBDT con restricción') : (english ? 'Unconstrained GBDT' : 'GBDT sin restricción'), color: mainColor, kind: 'line' },
+          { label: on ? (english ? 'without constraint' : 'sin restricción') : (english ? 'with constraint' : 'con restricción'), color: ghostColor, kind: 'dash' },
+          { label: english ? 'true partial dependence' : 'dependencia parcial verdadera', color: 'var(--ink-2)', kind: 'line' },
+          { label: english ? 'observed rate by decile' : 'tasa observada por decil', color: 'var(--viz-2)', kind: 'dot' },
         ]}
       />
     </Widget>

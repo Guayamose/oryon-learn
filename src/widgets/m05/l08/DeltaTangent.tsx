@@ -111,7 +111,8 @@ function quantY(gk: G, p: number, mu: number, se: number): number {
 
 const QS = [0.02275, 0.15866, 0.5, 0.84134, 0.97725]; // μ − 2se, μ − se, μ, μ + se, μ + 2se
 
-export default function DeltaTangent() {
+export default function DeltaTangent({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [gk, setGk] = useState<G>('log');
   const [mu, setMu] = useState(GS.log.mu0);
@@ -206,6 +207,13 @@ export default function DeltaTangent() {
   };
 
   const status = (() => {
+    if (en) {
+      if (seDelta < 1e-6 || Math.abs(g1) < 1e-3) return { tone: 'warn' as const, text: "$g'(\\mu) \\approx 0$: the tangent is horizontal and the delta method predicts a degenerate distribution. The second-order term is needed: $g(\\hat\\theta) - g(\\mu) \\approx \\tfrac12 g''(\\mu)(\\hat\\theta - \\mu)^2$, a scaled $\\chi^2_1$." };
+      if (calc.mo > 0.01) return { tone: 'warn' as const, text: `${pctf(calc.mo)} of the mass of $\\hat\\theta$ falls outside the domain of $g$: $g(\\hat\\theta)$ is undefined there.` };
+      if (calc.pole > 0.01) return { tone: 'warn' as const, text: `${pctf(calc.pole)} of the mass of $\\hat\\theta$ falls across the pole $x = 0$: $1/\\hat\\theta$ changes sign and its tails extend to infinity. No tangent can represent it.` };
+      if (calc.tv > 0.1) return { tone: 'warn' as const, text: 'The curvature of $g$ is large on the se scale: the true distribution of $g(\\hat\\theta)$ is clearly asymmetric and the delta normal does not represent it.' };
+      return { tone: 'good' as const, text: 'On the se scale the curve is nearly straight: the tangent transforms the normal into another nearly exact normal.' };
+    }
     if (seDelta < 1e-6 || Math.abs(g1) < 1e-3)
       return { tone: 'warn' as const, text: `$g'(\\mu) \\approx 0$: la tangente es horizontal y el método delta predice una distribución degenerada. Hace falta el término de segundo orden: $g(\\hat\\theta) - g(\\mu) \\approx \\tfrac12 g''(\\mu)(\\hat\\theta - \\mu)^2$, una $\\chi^2_1$ escalada.` };
     if (calc.mo > 0.01) return { tone: 'warn' as const, text: `El ${pctf(calc.mo)} de la masa de $\\hat\\theta$ cae fuera del dominio de $g$: ahí $g(\\hat\\theta)$ ni siquiera está definida.` };
@@ -219,11 +227,11 @@ export default function DeltaTangent() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el centro de $\hat\theta$ por el eje horizontal o usa los deslizadores. Sube se hasta que la distribución real (área naranja) se separe de la normal del método delta (contorno discontinuo)."
+      hint={en ? 'Drag the center of $\\hat\\theta$ along the horizontal axis or use the sliders. Increase se until the true distribution (orange area) separates from the delta-method normal (dashed outline).' : 'Arrastra el centro de $\\hat\\theta$ por el eje horizontal o usa los deslizadores. Sube se hasta que la distribución real (área naranja) se separe de la normal del método delta (contorno discontinuo).'}
       controls={
         <>
           <Segmented
-            label="Función $g$"
+            label={en ? 'Function $g$' : 'Función $g$'}
             value={gk}
             options={G_OPTS}
             onChange={(v) => {
@@ -232,17 +240,17 @@ export default function DeltaTangent() {
               setSe(GS[v].se0);
             }}
           />
-          <Slider label="Centro $\mu$ de $\hat\theta$" value={mu} min={info.mu[0]} max={info.mu[1]} step={0.005} onChange={setMu} format={(v) => f2(v, 3)} />
-          <Slider label="Error estándar se de $\hat\theta$" value={se} min={info.se[0]} max={info.se[1]} step={0.005} onChange={setSe} format={(v) => f2(v, 3)} />
+          <Slider label={en ? 'Center $\\mu$ of $\\hat\\theta$' : 'Centro $\\mu$ de $\\hat\\theta$'} value={mu} min={info.mu[0]} max={info.mu[1]} step={0.005} onChange={setMu} format={(v) => f2(v, 3)} />
+          <Slider label={en ? 'Standard error se of $\\hat\\theta$' : 'Error estándar se de $\\hat\\theta$'} value={se} min={info.se[0]} max={info.se[1]} step={0.005} onChange={setSe} format={(v) => f2(v, 3)} />
         </>
       }
       readouts={
         <>
           <Readout label="$g(\mu)$ | $g'(\mu)$" value={`${f2(g0, 3)} | ${f2(g1, 3)}`} />
-          <Readout label="Error estándar delta $|g'(\mu)|\,\mathrm{se}$" value={f2(seDelta, 3)} emphasis color="var(--viz-1)" />
-          <Readout label="Semiamplitud real del 68 % central" value={f2(calc.half, 3)} emphasis color="var(--viz-2)" />
-          <Readout label="Curvatura relativa $\mathrm{se}\,|g''/g'|$" value={Number.isFinite(curv) ? f2(curv, 3) : '∞'} />
-          <Readout label="Distancia de variación total" value={pctf(calc.tv)} />
+          <Readout label={en ? "Delta standard error $|g'(\\mu)|\\,\\mathrm{se}$" : "Error estándar delta $|g'(\\mu)|\\,\\mathrm{se}$"} value={f2(seDelta, 3)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'True central 68 % half-width' : 'Semiamplitud real del 68 % central'} value={f2(calc.half, 3)} emphasis color="var(--viz-2)" />
+          <Readout label={en ? "Relative curvature $\\mathrm{se}\\,|g''/g'|$" : "Curvatura relativa $\\mathrm{se}\\,|g''/g'|$"} value={Number.isFinite(curv) ? f2(curv, 3) : '∞'} />
+          <Readout label={en ? 'Total variation distance' : 'Distancia de variación total'} value={pctf(calc.tv)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -252,7 +260,7 @@ export default function DeltaTangent() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`$y = ${info.tex}$, su tangente en $\\mu$ y las distribuciones de $\\hat\\theta$ (abajo) y de $g(\\hat\\theta)$ (izquierda)`} />
+        <RichText text={en ? `$y = ${info.tex}$, its tangent at $\\mu$, and distributions of $\\hat\\theta$ (bottom) and $g(\\hat\\theta)$ (left)` : `$y = ${info.tex}$, su tangente en $\\mu$ y las distribuciones de $\\hat\\theta$ (abajo) y de $g(\\hat\\theta)$ (izquierda)`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -264,7 +272,7 @@ export default function DeltaTangent() {
           xTicks={linearTicks(X0, X1, narrow ? 4 : 6)}
           yTicks={linearTicks(Y0, Y1, 5)}
           xLabel="θ̂"
-          ariaLabel="Curva g, su recta tangente, la densidad normal de theta gorro y la densidad de g de theta gorro"
+          ariaLabel={en ? 'Curve g, its tangent, normal density of theta hat and density of g of theta hat' : 'Curva g, su recta tangente, la densidad normal de theta gorro y la densidad de g de theta gorro'}
           svgProps={{
             onPointerDown: (e: PointerEvent<SVGSVGElement>) => {
               const r = e.currentTarget.getBoundingClientRect();
@@ -325,17 +333,17 @@ export default function DeltaTangent() {
           <line x1={sx(X0)} x2={sx(X1)} y1={sy(tangent(X0))} y2={sy(tangent(X1))} stroke="var(--viz-1)" strokeWidth={1.8} />
           {info.inDom(mu) && <circle cx={sx(mu)} cy={sy(g0)} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />}
           <SvgText x={w - m.r - 6} y={sy(clamp(tangent(X1), Y0, Y1)) + (g1 >= 0 ? 16 : -8)} anchor="end" color="var(--viz-1)">
-            tangente
+            {en ? 'tangent' : 'tangente'}
           </SvgText>
         </Frame>
       </div>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'distribución de $\\hat\\theta$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'distribución real de $g(\\hat\\theta)$', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'normal del método delta', color: 'var(--viz-1)', kind: 'dash' },
-            { label: 'cuantiles ±1 y ±2 se por la curva', color: 'var(--viz-2)', kind: 'dot' },
+            { label: en ? 'distribution of $\\hat\\theta$' : 'distribución de $\\hat\\theta$', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'true distribution of $g(\\hat\\theta)$' : 'distribución real de $g(\\hat\\theta)$', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'delta-method normal' : 'normal del método delta', color: 'var(--viz-1)', kind: 'dash' },
+            { label: en ? 'quantiles ±1 and ±2 se along the curve' : 'cuantiles ±1 y ±2 se por la curva', color: 'var(--viz-2)', kind: 'dot' },
           ]}
         />
       </div>

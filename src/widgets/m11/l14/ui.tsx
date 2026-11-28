@@ -13,6 +13,7 @@ const thr = (t: number, compact: boolean) => (compact ? t.toFixed(2).replace(/^0
 export function TreeDiagram({
   nodes,
   width,
+  locale = 'es',
   cut,
   selected = -1,
   weak = -1,
@@ -22,6 +23,7 @@ export function TreeDiagram({
 }: {
   nodes: TNode[];
   width: number;
+  locale?: 'es' | 'en';
   cut?: ArrayLike<number | boolean>;
   selected?: number;
   weak?: number;
@@ -40,7 +42,7 @@ export function TreeDiagram({
   for (const it of items) pos.set(it.k, { x: r2(it.x * unit), y: r2(4 + it.depth * gap) });
   const fs = compact ? 9.5 : 10.5;
   return (
-    <svg viewBox={`0 0 ${r2(width)} ${H}`} width={r2(width)} height={H} role="img" aria-label="Diagrama del árbol" style={{ display: 'block', maxWidth: '100%' }}>
+    <svg viewBox={`0 0 ${r2(width)} ${H}`} width={r2(width)} height={H} role="img" aria-label={locale === 'en' ? 'Tree diagram' : 'Diagrama del árbol'} style={{ display: 'block', maxWidth: '100%' }}>
       {items
         .filter((it) => it.parent >= 0)
         .map((it) => {

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Callout, Curve, Legend, Plot, PointMark, Readout, Slider, Widget, num, pct, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -73,7 +75,9 @@ function TraceAxes({ horizon }: { horizon: number }) {
 }
 
 /** Enseña la reutilización de mapas de CFTP y el sesgo de detener un acoplamiento hacia delante. */
-export default function CftpCoalescence() {
+export default function CftpCoalescence({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [power, setPower] = useState(2);
   const [seed, setSeed] = useState(INITIAL_SEED);
   const horizon = 2 ** power;
@@ -96,60 +100,57 @@ export default function CftpCoalescence() {
   const merged = trajectories.states[0] === trajectories.states[2];
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Duplica la ventana hacia el pasado; los mapas cercanos al presente conservan sus mismos números aleatorios."
+      hint={tr("Duplica la ventana hacia el pasado; los mapas cercanos al presente conservan sus mismos números aleatorios.")}
       onReset={() => { setPower(2); setSeed(INITIAL_SEED); }}
       controls={
         <>
-          <Slider label="Ventana hasta el presente" value={power} min={0} max={6} step={1} onChange={setPower} format={(v) => `${2 ** v} pasos`} />
-          <Button onClick={() => setSeed((value) => value + 1)}>Nuevos mapas</Button>
+          <Slider label={tr("Ventana hasta el presente")} value={power} min={0} max={6} step={1} onChange={setPower} format={(v) => `${2 ** v}${en ? " steps" : " pasos"}`} />
+          <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevos mapas")}{""}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Ventana" value={`−${horizon} a 0`} />
-          <Readout label="Semilla" value={String(seed)} />
-          <Readout label="U en el paso −1" value={num(uniforms[0], 4)} />
-          <Readout label="Estados finales desde 0, 1 y 2" value={trajectories.states.join(', ')} />
+          <Readout label={tr("Ventana")} value={`−${horizon}${en ? " to 0" : " a 0"}`} />
+          <Readout label={tr("Semilla")} value={String(seed)} />
+          <Readout label={tr("U en el paso −1")} value={num(uniforms[0], 4)} />
+          <Readout label={tr("Estados finales desde 0, 1 y 2")} value={trajectories.states.join(', ')} />
           <Callout tone={merged ? 'good' : 'warn'}>
             {merged
-              ? `Los extremos llegan al mismo estado ${trajectories.states[0]} en el presente. Por monotonía, todos los estados iniciales tienen esa misma imagen.`
-              : 'Los extremos aún no coinciden en el presente. Amplía el pasado; conserva los mapas ya usados y vuelve a empezar desde los extremos.'}
+              ? `${en ? "The endpoints reach the same state " : "Los extremos llegan al mismo estado "}${trajectories.states[0]}${en ? " at present. By monotonicity, all initial states have that same image." : " en el presente. Por monotonía, todos los estados iniciales tienen esa misma imagen."}`
+              : tr("Los extremos aún no coinciden en el presente. Amplía el pasado; conserva los mapas ya usados y vuelve a empezar desde los extremos.")}
           </Callout>
         </>
       }
     >
-      <Plot x={[-1.12 * horizon, 0.12 * horizon]} y={[-0.6, 2.3]} equal={false} height={230} margin={{ left: 35, right: 18, top: 12, bottom: 15 }} axes={false} grid="major" xStep={Math.max(1, horizon / 4)} yStep={1} ariaLabel="Trayectorias de tres estados bajo los mismos mapas desde el pasado hasta el presente">
+      <Plot x={[-1.12 * horizon, 0.12 * horizon]} y={[-0.6, 2.3]} equal={false} height={230} margin={{ left: 35, right: 18, top: 12, bottom: 15 }} axes={false} grid="major" xStep={Math.max(1, horizon / 4)} yStep={1} ariaLabel={tr("Trayectorias de tres estados bajo los mismos mapas desde el pasado hasta el presente")}>
         <TraceAxes horizon={horizon} />
         {trajectories.paths.map((path, i) => <Curve key={i} points={path} color={COLORS[i]} width={2.5} />)}
         {trajectories.states.map((state, i) => <PointMark key={i} at={[0, state]} color={COLORS[i]} r={3.5} />)}
       </Plot>
-      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Tiempo: pasado a la izquierda, presente en 0</div>
-      <Legend items={COLORS.map((color, i) => ({ label: `Parte de ${i}`, color, kind: 'line' as const }))} />
+      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo: pasado a la izquierda, presente en 0")}{""}</div>
+      <Legend items={COLORS.map((color, i) => ({ label: `${en ? "Starts from " : "Parte de "}${i}`, color, kind: 'line' as const }))} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0.5rem 0' }}>
-        Los segmentos unen estados en instantes enteros; las líneas coincidentes quedan superpuestas. Si una ventana no coalesce, no se entrega una muestra. Aquí se muestran como máximo {MAX_HORIZON} pasos; no coalescer en ese límite no demuestra que sea imposible.
-      </p>
+        {"\n        "}{tr("Los segmentos unen estados en instantes enteros; las líneas coincidentes quedan superpuestas. Si una ventana no coalesce, no se entrega una muestra. Aquí se muestran como máximo")}{" "}{MAX_HORIZON} {" "}{tr("pasos; no coalescer en ese límite no demuestra que sea imposible.")}{"\n      "}</p>
 
       <div style={{ margin: '1rem 0.5rem 0', borderTop: '1px solid var(--line)', paddingTop: '0.8rem' }}>
-        <strong>¿Y si esperamos hacia delante hasta que se unan?</strong>
+        <strong>{""}{tr("¿Y si esperamos hacia delante hasta que se unan?")}{""}</strong>
         <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem 0' }}>
-          Partiendo de los extremos 0 y 2 y deteniéndonos en su primer encuentro, calculamos la ley de ese estado con el sistema absorbente de pares. Compárala con la distribución estacionaria de la misma cadena:
-        </p>
+          {"\n          "}{tr("Partiendo de los extremos 0 y 2 y deteniéndonos en su primer encuentro, calculamos la ley de ese estado con el sistema absorbente de pares. Compárala con la distribución estacionaria de la misma cadena:")}{"\n        "}</p>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '0.4rem', textAlign: 'center', fontSize: 'var(--text-sm)' }}>
           {FORWARD.map((probability, i) => (
             <div key={i} style={{ minWidth: 0, padding: '0.4rem', border: '1px solid var(--line)', borderRadius: '0.4rem' }}>
-              <strong>Estado {i}</strong>
-              <div>Hacia delante</div>
+              <strong>{""}{tr("Estado")}{" "}{i}</strong>
+              <div>{""}{tr("Hacia delante")}{""}</div>
               <div>{pct(probability, 1)}</div>
-              <div>Estacionaria</div>
+              <div>{""}{tr("Estacionaria")}{""}</div>
               <div>{pct(STATIONARY[i], 1)}</div>
             </div>
           ))}
         </div>
         <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0 0' }}>
-          La ley del primer encuentro es (51, 10, 30) / 91; la estacionaria es (6, 4, 3) / 13. Las tres posibilidades usan los mismos mapas, pero detenerse en un tiempo futuro elegido por la coalescencia sesga la salida.
-        </p>
+          {"\n          "}{tr("La ley del primer encuentro es (51, 10, 30) / 91; la estacionaria es (6, 4, 3) / 13. Las tres posibilidades usan los mismos mapas, pero detenerse en un tiempo futuro elegido por la coalescencia sesga la salida.")}{"\n        "}</p>
       </div>
     </Widget>
   );

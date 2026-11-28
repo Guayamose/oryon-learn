@@ -34,12 +34,13 @@ const KMAX = 80;
 const LOG_T0 = Math.log10(2);
 
 /** Interactivo de m02-l11: crecimiento transitorio de una matriz no normal estable. */
-export default function NonNormalTransient() {
+export default function NonNormalTransient({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Transient /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Transient locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Transient() {
+function Transient({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logT, setLogT] = useState(LOG_T0);
   const [l1, setL1] = useState(0.9);
   const [l2, setL2] = useState(0.8);
@@ -89,7 +90,8 @@ function Transient() {
 
   return (
     <Widget
-      hint="Cierra el ángulo $\theta$ entre autovectores y mira la curva azul: sube muy por encima de 1 antes de obedecer a $\rho^k$."
+      locale={locale}
+      hint={en ? "Narrow the angle $\\theta$ between eigenvectors and watch the blue curve: it rises well above 1 before following $\\rho^k$." : "Cierra el ángulo $\\theta$ entre autovectores y mira la curva azul: sube muy por encima de 1 antes de obedecer a $\\rho^k$."}
       onReset={() => {
         setLogT(LOG_T0);
         setL1(0.9);
@@ -98,29 +100,29 @@ function Transient() {
       }}
       controls={
         <>
-          <Slider label="Ángulo entre autovectores $\theta$" value={logT} min={Math.log10(0.5)} max={Math.log10(90)} step={0.01} onChange={setLogT} format={(v) => `${fmtG(10 ** v, 2)}°`} />
-          <Slider label="Autovalor $\lambda_1$" value={l1} min={0.3} max={0.99} step={0.01} onChange={setL1} format={(v) => v.toFixed(2)} color={ROLE.e1} />
-          <Slider label="Autovalor $\lambda_2$" value={l2} min={0.3} max={0.99} step={0.01} onChange={setL2} format={(v) => v.toFixed(2)} color={ROLE.e2} />
+          <Slider label={en ? "Angle between eigenvectors $\\theta$" : "Ángulo entre autovectores $\\theta$"} value={logT} min={Math.log10(0.5)} max={Math.log10(90)} step={0.01} onChange={setLogT} format={(v) => `${fmtG(10 ** v, 2)}°`} />
+          <Slider label={en ? "Eigenvalue $\\lambda_1$" : "Autovalor $\\lambda_1$"} value={l1} min={0.3} max={0.99} step={0.01} onChange={setL1} format={(v) => v.toFixed(2)} color={ROLE.e1} />
+          <Slider label={en ? "Eigenvalue $\\lambda_2$" : "Autovalor $\\lambda_2$"} value={l2} min={0.3} max={0.99} step={0.01} onChange={setL2} format={(v) => v.toFixed(2)} color={ROLE.e2} />
           <div>
-            <Button onClick={worst}>Peor dirección inicial</Button>
+            <Button onClick={worst}>{en ? "Worst initial direction" : "Peor dirección inicial"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Radio espectral $\rho(\mat{A})$" value={rho.toFixed(2)} />
+          <Readout label={en ? "Spectral radius $\\rho(\\mat{A})$" : "Radio espectral $\\rho(\\mat{A})$"} value={rho.toFixed(2)} />
           <Readout label="$\kappa(\mat{V})$" value={fmtG(kappa, 3)} />
           <Readout label="$\max_k \norm{\mat{A}^k}_2$" value={fmtG(peak, 3)} color="var(--viz-5)" emphasis />
-          <Readout label="Alcanzado en $k$" value={String(data.kStar)} />
-          <Readout label="$\norm{\mat{A}^k}_2 \le 1$ desde $k =$" value={String(data.kBack)} />
+          <Readout label={en ? "Reached at $k$" : "Alcanzado en $k$"} value={String(data.kStar)} />
+          <Readout label={en ? "$\\norm{\\mat{A}^k}_2 \\le 1$ from $k =$" : "$\\norm{\\mat{A}^k}_2 \\le 1$ desde $k =$"} value={String(data.kBack)} />
           <Readout label="$\max_k \norm{\mat{A}^k\vb{x}_0}$" value={fmtG(trajPeak, 3)} color={ROLE.u} />
           {peak > 1.05 ? (
             <Callout tone="warn">
-              <RichText text={`Con $\\rho = ${rho.toFixed(2)} < 1$ la norma llega a multiplicarse por $${fmtG(peak, 3)}$ antes de decaer.`} />
+              <RichText text={(en ? `With $\\rho = ${rho.toFixed(2)} < 1$ the norm grows by a factor of $${fmtG(peak, 3)}$ before decaying.` : `Con $\\rho = ${rho.toFixed(2)} < 1$ la norma llega a multiplicarse por $${fmtG(peak, 3)}$ antes de decaer.`)} />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text="Autovectores bien separados: $\norm{\mat{A}^k}$ ya no sube por encima de 1." />
+              <RichText text={en ? "Well-separated eigenvectors: $\\norm{\\mat{A}^k}$ no longer rises above 1." : "Autovectores bien separados: $\\norm{\\mat{A}^k}$ ya no sube por encima de 1."} />
             </Callout>
           )}
         </>
@@ -129,9 +131,9 @@ function Transient() {
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' }}>
         <div style={{ flex: '1 1 210px', minWidth: 0, maxWidth: 270 }}>
           <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 4px 4px' }}>
-            <RichText text="Trayectoria de $\vb{x}_0$ (escala automática)" />
+            <RichText text={en ? "Trajectory of $\\vb{x}_0$ (automatic scale)" : "Trayectoria de $\\vb{x}_0$ (escala automática)"} />
           </div>
-          <Plot x={[-R, R]} y={[-R, R]} grid={false} xStep={R > 8 ? 10 : R > 3 ? 2 : 1} yStep={R > 8 ? 10 : R > 3 ? 2 : 1} ariaLabel="Trayectoria de x0 bajo A">
+          <Plot x={[-R, R]} y={[-R, R]} grid={false} xStep={R > 8 ? 10 : R > 3 ? 2 : 1} yStep={R > 8 ? 10 : R > 3 ? 2 : 1} ariaLabel={en ? "Trajectory of x0 under A" : "Trayectoria de x0 bajo A"}>
             <Curve points={circle(1)} color="var(--ink-3)" width={1} dashed />
             <InfiniteLine point={[0, 0]} direction={[1, 0]} color={ROLE.e1} width={1.5} dashed />
             <InfiniteLine point={[0, 0]} direction={[Math.cos(theta), Math.sin(theta)]} color={ROLE.e2} width={1.5} dashed />
@@ -141,10 +143,10 @@ function Transient() {
             ))}
             <PointMark at={data.xs[data.kStar]} r={5} color="var(--viz-5)" />
             <Label at={[R * 0.9, 0]} tex="\vb{v}_1" offset={[-6, -22]} />
-            <Draggable value={x0} onChange={(p) => setX0(norm2(p) > 1e-9 ? [p[0] / norm2(p), p[1] / norm2(p)] : [0, 1])} color={ROLE.u} r={6} label="\vb{x}_0" name="Dirección inicial x0 (unitaria)" />
+            <Draggable value={x0} onChange={(p) => setX0(norm2(p) > 1e-9 ? [p[0] / norm2(p), p[1] / norm2(p)] : [0, 1])} color={ROLE.u} r={6} label="\vb{x}_0" name={en ? "Initial direction x0 (unit length)" : "Dirección inicial x0 (unitaria)"} />
           </Plot>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', margin: '4px 0 0 4px', lineHeight: 1.45 }}>
-            <RichText text="$\vb{x}_0$ es unitario (circunferencia discontinua). El punto magenta es $\mat{A}^{k^*}\vb{x}_0$ en el pico de $\norm{\mat{A}^k}$." />
+            <RichText text={en ? "$\\vb{x}_0$ has unit length (dashed circle). The magenta point is $\\mat{A}^{k^*}\\vb{x}_0$ at the peak of $\\norm{\\mat{A}^k}$." : "$\\vb{x}_0$ es unitario (circunferencia discontinua). El punto magenta es $\\mat{A}^{k^*}\\vb{x}_0$ en el pico de $\\norm{\\mat{A}^k}$."} />
           </div>
         </div>
         <div style={{ flex: '1 1 300px', minWidth: 0 }}>
@@ -153,13 +155,13 @@ function Transient() {
             endDots={false}
             marker={data.kStar}
             series={[
-              { name: '‖Aᵏ‖₂ (peor x₀)', points: data.norms, color: 'var(--viz-5)' },
+              { name: (en ? '‖Aᵏ‖₂ (worst x₀)' : '‖Aᵏ‖₂ (peor x₀)'), points: data.norms, color: 'var(--viz-5)' },
               { name: '‖Aᵏx₀‖', points: data.traj, color: ROLE.u },
               { name: 'ρᵏ', points: data.norms.map(([k]) => [k, rho ** k]), color: ROLE.truth, dashed: true },
-              { name: 'cota κ(V)ρᵏ', points: data.norms.map(([k]) => [k, kappa * rho ** k]), color: 'var(--ink-3)', dashed: true },
+              { name: (en ? 'bound κ(V)ρᵏ' : 'cota κ(V)ρᵏ'), points: data.norms.map(([k]) => [k, kappa * rho ** k]), color: 'var(--ink-3)', dashed: true },
             ]}
-            x={{ label: 'paso k', domain: [0, KMAX] }}
-            y={{ label: 'norma (escala log)', log: true, domain: [1e-3, 1e3], format: fmtPow }}
+            x={{ label: (en ? 'step k' : 'paso k'), domain: [0, KMAX] }}
+            y={{ label: (en ? 'norm (log scale)' : 'norma (escala log)'), log: true, domain: [1e-3, 1e3], format: fmtPow }}
           />
         </div>
       </div>

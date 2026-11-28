@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useRef, useState } from 'react';
 import { Widget, Plot, Segment, Polygon, Curve, PointMark, Select, Button, Readout, Callout, RichText, Legend, useAnimationFrame, useNarrow, rng, num } from '@/widgets/kit';
 import { lawFromDensity, cdfAt, quantile, normPdf, type PiecewiseLaw } from './lib';
@@ -26,7 +27,10 @@ const DISTS: Record<Exclude<Key, 'draw'>, { label: string; f: (x: number) => num
   mixed: { label: 'Mixta (con un átomo)', f: (x) => (x < 1.5 ? x / 1.5 : (6 - x) / 4.5), atom: { x: 3, mass: 0.3 }, desc: 'átomo de masa $0.3$ en $x = 3$ más una triangular de masa $0.7$: $F$ salta' },
 };
 
-export default function InverseTransformMachine() {
+export default function InverseTransformMachine({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const distLabel = (k: Exclude<Key, 'draw'>) => locale === 'en' ? ({ bimodal: 'Bimodal', exp: 'Truncated exponential', gap: 'With a gap', mixed: 'Mixed (with an atom)' })[k] : DISTS[k].label;
+  const distDesc = (k: Exclude<Key, 'draw'>) => locale === 'en' ? ({ bimodal: DISTS.bimodal.desc, exp: '$f(x) \\propto e^{-x}$ on $[0, 6]$', gap: 'uniform on $[0.5, 2] \\cup [4, 5.5]$: $F$ is flat in between', mixed: 'atom of mass $0.3$ at $x = 3$ plus a triangular distribution of mass $0.7$: $F$ jumps' })[k] : DISTS[k].desc;
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('bimodal');
   const [bars, setBars] = useState<number[]>(INIT_DRAW);
@@ -145,17 +149,17 @@ export default function InverseTransformMachine() {
   const add = (k: number) => setCount((c) => Math.min(20000, c + k));
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Lanza uniformes y sigue su camino: del eje vertical a la curva $F$ y de ahí al eje $x$. En «Dibuja tú», arrastra sobre el panel inferior para pintar la densidad."
+      hint={tr("Lanza uniformes y sigue su camino: del eje vertical a la curva $F$ y de ahí al eje $x$. En «Dibuja tú», arrastra sobre el panel inferior para pintar la densidad.", "Draw uniform samples and follow their path: from the vertical axis to $F$ and then to the $x$ axis. Under “Draw your own”, drag on the lower panel to paint the density.")}
       controls={
         <>
           <Select
-            label="Distribución"
+            label={tr("Distribución", "Distribution")}
             value={key}
             options={[
-              ...(Object.keys(DISTS) as Exclude<Key, 'draw'>[]).map((k) => ({ value: k as Key, label: DISTS[k].label })),
-              { value: 'draw' as Key, label: 'Dibuja tú' },
+              ...(Object.keys(DISTS) as Exclude<Key, 'draw'>[]).map((k) => ({ value: k as Key, label: distLabel(k) })),
+              { value: 'draw' as Key, label: tr("Dibuja tú", "Draw your own") },
             ]}
             onChange={(v) => {
               setKey(v);
@@ -163,13 +167,13 @@ export default function InverseTransformMachine() {
               setRunning(false);
             }}
           />
-          <RichText text={key === 'draw' ? 'densidad constante a trozos que pintas tú (se normaliza sola)' : DISTS[key].desc} />
+          <RichText text={key === 'draw' ? tr("densidad constante a trozos que pintas tú (se normaliza sola)", "piecewise constant density you paint (normalized automatically)") : distDesc(key)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => add(1)}>+1</Button>
             <Button onClick={() => add(100)}>+100</Button>
             <Button onClick={() => add(1000)}>+1000</Button>
             <Button variant="primary" onClick={() => setRunning((r) => !r)}>
-              {running ? 'Parar' : 'Lanzar'}
+              {running ? tr("Parar", "Stop") : tr("Lanzar", "Draw")}
             </Button>
             <Button
               onClick={() => {
@@ -178,35 +182,35 @@ export default function InverseTransformMachine() {
                 setRunning(false);
               }}
             >
-              Vaciar
+              {tr("Vaciar", "Clear")}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Muestras $n$" value={String(n)} />
-          {last && <Readout label="Último $U \to F^{-1}(U)$" value={`${num(last.u, 3)} → ${num(last.x, 3)}`} emphasis />}
-          <Readout label="$D_n = \sup_x \abs{F_n(x) - F(x)}$" value={n ? num(ks, 4) : 'sin muestras'} />
-          <Readout label="Referencia $1.36/\sqrt{n}$ (95 %)" value={n ? num(1.36 / Math.sqrt(n), 4) : 'sin muestras'} />
-          {atom && <Readout label={`Fracción en el átomo $x = ${atom.x}$ (debe ser ${atom.mass})`} value={n ? num(atomCount / n, 3) : 'sin muestras'} />}
+          <Readout label={tr("Muestras $n$", "Samples $n$")} value={String(n)} />
+          {last && <Readout label={tr("Último $U \\to F^{-1}(U)$", "Last $U \\to F^{-1}(U)$")} value={`${num(last.u, 3)} → ${num(last.x, 3)}`} emphasis />}
+          <Readout label="$D_n = \sup_x \abs{F_n(x) - F(x)}$" value={n ? num(ks, 4) : tr("sin muestras", "no samples")} />
+          <Readout label={tr("Referencia $1.36/\\sqrt{n}$ (95 %)", "Reference $1.36/\\sqrt{n}$ (95%)")} value={n ? num(1.36 / Math.sqrt(n), 4) : tr("sin muestras", "no samples")} />
+          {atom && <Readout label={`${tr('Fracción en el átomo', 'Fraction at the atom')} $x = ${atom.x}$ (${tr('debe ser', 'should be')} ${atom.mass})`} value={n ? num(atomCount / n, 3) : tr("sin muestras", "no samples")} />}
           {flatHit && (
             <Callout tone="info">
-              <RichText text="Entre $2$ y $4$ la curva es plana: ningún $U$ cae ahí, porque la recta horizontal siempre toca $F$ antes o después del tramo plano. La inversa generalizada salta el hueco." />
+              <RichText text={tr("Entre $2$ y $4$ la curva es plana: ningún $U$ cae ahí, porque la recta horizontal siempre toca $F$ antes o después del tramo plano. La inversa generalizada salta el hueco.", "Between $2$ and $4$ the curve is flat: no $U$ falls there, because the horizontal line always meets $F$ before or after the flat section. The generalized inverse skips the gap.")} />
             </Callout>
           )}
           {atom && (
             <Callout tone="info">
-              <RichText text={`Todos los $U \\in [F(3^-), F(3)] = [${num(cdfAt(law, 3 - 1e-9), 3)}, ${num(cdfAt(law, 3), 3)}]$ chocan con el salto vertical y caen en $x = 3$.`} />
+              <RichText text={locale === 'en' ? `All $U \\in [F(3^-), F(3)] = [${num(cdfAt(law, 3 - 1e-9), 3)}, ${num(cdfAt(law, 3), 3)}]$ hit the vertical jump and land at $x = 3$.` : `Todos los $U \\in [F(3^-), F(3)] = [${num(cdfAt(law, 3 - 1e-9), 3)}, ${num(cdfAt(law, 3), 3)}]$ chocan con el salto vertical y caen en $x = 3$.`} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-        <RichText text="Función de distribución $F$ y los últimos caminos $U \to F^{-1}(U)$" />
+        <RichText text={tr("Función de distribución $F$ y los últimos caminos $U \\to F^{-1}(U)$", "Distribution function $F$ and latest paths $U \\to F^{-1}(U)$")} />
       </div>
-      <Plot x={[LO - 0.15, HI]} y={[-0.04, 1.04]} equal={false} height={narrow ? 200 : 240} grid ticks={!narrow} xStep={1} yStep={0.25} ariaLabel="Función de distribución con los caminos de la inversión">
+      <Plot x={[LO - 0.15, HI]} y={[-0.04, 1.04]} equal={false} height={narrow ? 200 : 240} grid ticks={!narrow} xStep={1} yStep={0.25} ariaLabel={tr("Función de distribución con los caminos de la inversión", "Distribution function with inverse paths")}>
         <Curve points={cdfCurve} color="var(--ink-2)" width={2} />
         {paths.map((i, k) => {
           const u = samples.us[i];
@@ -225,7 +229,7 @@ export default function InverseTransformMachine() {
         })}
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.15rem 0.25rem' }}>
-        <RichText text={key === 'draw' ? 'Densidad que pintas (arrastra) e histograma de las muestras' : 'Densidad objetivo e histograma de las muestras'} />
+        <RichText text={key === 'draw' ? tr("Densidad que pintas (arrastra) e histograma de las muestras", "Density you paint (drag) and sample histogram") : tr("Densidad objetivo e histograma de las muestras", "Target density and sample histogram")} />
       </div>
       <div
         style={{ touchAction: key === 'draw' ? 'none' : 'auto' }}
@@ -241,7 +245,7 @@ export default function InverseTransformMachine() {
           grid={false}
           ticks={!narrow}
           xStep={1}
-          ariaLabel="Densidad objetivo e histograma"
+          ariaLabel={tr("Densidad objetivo e histograma", "Target density and histogram")}
           onClick={setBarAt}
           onHover={(p) => {
             if (p && pressed.current) setBarAt(p);
@@ -267,10 +271,10 @@ export default function InverseTransformMachine() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'densidad objetivo', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'histograma de $F^{-1}(U)$', color: 'var(--viz-1)', kind: 'area' },
-            ...(atom ? [{ label: 'átomo (altura: masa teórica; barra azul: observada)', color: 'var(--viz-2)', kind: 'line' as const }] : []),
-            { label: 'último camino', color: 'var(--viz-5)', kind: 'line' },
+            { label: tr("densidad objetivo", "target density"), color: 'var(--viz-2)', kind: 'line' },
+            { label: tr("histograma de $F^{-1}(U)$", "histogram of $F^{-1}(U)$"), color: 'var(--viz-1)', kind: 'area' },
+            ...(atom ? [{ label: tr("átomo (altura: masa teórica; barra azul: observada)", "atom (height: theoretical mass; blue bar: observed)"), color: 'var(--viz-2)', kind: 'line' as const }] : []),
+            { label: tr("último camino", "last path"), color: 'var(--viz-5)', kind: 'line' },
           ]}
         />
       </div>

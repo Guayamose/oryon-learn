@@ -1,0 +1,900 @@
+---
+lesson: m08-l26
+status: completa
+summary: "Use the machine-independent work–span model for parallel algorithms: work is sequential cost and span the task DAG's critical path. Prove Brent's theorem, design parallel reduction and Blelloch scan, apply scan to associative operators such as affine recurrences behind state-space models, and study sorting networks, pointer jumping and work-stealing scheduling."
+objectives:
+  - "Calculate work, span and parallelism of algorithms expressed as DAGs."
+  - "Apply Brent's theorem to predict time with p processors."
+  - "Implement reduction and Blelloch scan and analyze work and span."
+  - "Reformulate a linear recurrence as a scan over the affine-function monoid."
+  - "Analyze bitonic sort and pointer jumping and explain work stealing."
+---
+
+import BlellochScan from '@/widgets/m08/l26/BlellochScan';
+import WorkSpanDag from '@/widgets/m08/l26/WorkSpanDag';
+import BitonicNetwork from '@/widgets/m08/l26/BitonicNetwork';
+
+## Motivation: thousands of cores and algorithms that do not speed up
+
+A current desktop CPU has on the order of 24 cores (a Core i9-13900K, for example, combines 8 performance and 16 efficiency cores), and an RTX 4060 has 24 multiprocessors with 128 CUDA cores each: 3072 units running tens of thousands of threads concurrently. But parallel hardware accelerates nothing by itself. Look at this loop:
+
+```python
+total = 0
+for x in datos:
+    total = total + x
+```
+
+Each iteration needs the previous result. No matter how many cores, the $n$ additions form a chain and execute sequentially. Group differently, $((x_0 + x_1) + (x_2 + x_3)) + \dots$, and additions at each level are independent, needing only $\lceil\log_2 n\rceil$ rounds. Same result (in exact arithmetic), same number of additions, and an exponentially shorter dependency chain. What changed is not work, but the **shape** of computation.
+
+This lesson is about that, and it is not merely academic:
+
+- **Prefix sums appear inherently sequential** because $y_i = y_{i-1} + x_i$. They are not: they take $\bigO(\log n)$ rounds and $\bigO(n)$ operations, and this primitive, **scan**, underlies compaction, GPU radix sort and much more.
+- **A recurrent network cannot be trained in parallel over time** because $\vb{h}_t$ depends on $\vb{h}_{t-1}$ through a nonlinearity. State-space models such as Mamba (Gu and Dao, 2023) use **linear** recurrences $\vb{h}_t = \mat{A}_t\vb{h}_{t-1} + \vb{b}_t$ precisely because those admit a scan: see <Ref to="m17.parallelizable-recurrences">parallelizable recurrences</Ref> and <Ref to="m18.linear-recurrence-associative-scan">associative scan of linear recurrences</Ref>.
+- **Gradient all-reduce across 1024 GPUs** is a parallel reduction with communication costs, analyzed with this lesson’s tools (<Ref to="m21.tree-hierarchical-collectives">tree collectives</Ref> and <Ref to="m21.ring-all-reduce">ring collectives</Ref>).
+
+Reasoning machine-independently requires a cost model separating how much must be computed from how long we must wait.
+
+## The computation DAG: work and span
+
+Any algorithm execution on a fixed input can be unfolded as a <Ref to="m01.dag">directed acyclic graph</Ref>: one vertex per elementary operation and edge $u \to v$ if $v$ uses $u$’s result. A processor can execute $v$ once all predecessors finish; vertices with no path between them can execute together. Any valid execution traverses the DAG in <Ref to="m08.topological-sort">topological order</Ref>; the question is how many vertices can be processed each step.
+
+<Definition title="Work, span and parallelism">
+Let $G$ be a computation DAG whose vertices each cost one time unit. Let $T_p$ be minimum execution time with $p$ processors. In the <Concept id="m08.work-span-model">work–span model</Concept>:
+
+- **work** $T_1$ is vertex count: one-processor time;
+- **span** $T_\infty$ (critical path) is the number of vertices on the longest path: time with infinitely many processors;
+- **parallelism** is ratio $T_1/T_\infty$;
+- **speedup** with $p$ processors is $T_1/T_p$, and **efficiency** $T_1/(p\,T_p)$.
+</Definition>
+
+Two lower bounds follow directly from the definition and govern almost everything:
+
+$$
+\underbrace{T_p \ge \frac{T_1}{p}}_{\text{ley del trabajo}} \qquad\qquad \underbrace{T_p \ge T_\infty}_{\text{ley de la profundidad}}
+$$
+
+The first holds because at most $p$ vertices execute each step; the second because path vertices must execute in distinct steps in order. Hence speedup never exceeds $\min(p,\; T_1/T_\infty)$: parallelism is the maximum number of processors the algorithm can exploit. Beyond that, adding processors does not help.
+
+For pseudocode with sequential and parallel blocks, both measures compose by two rules:
+
+| Composition | Work | Span |
+|---|---|---|
+| $A$ then $B$ (series) | $T_1(A) + T_1(B)$ | $T_\infty(A) + T_\infty(B)$ |
+| $A$ and $B$ at once (parallel) | $T_1(A) + T_1(B)$ | $\max(T_\infty(A), T_\infty(B))$ |
+
+In a <Ref to="m08.divide-and-conquer">divide-and-conquer</Ref> algorithm solving $a$ subproblems in parallel, this gives two recurrences instead of one: $W(n) = a\,W(n/b) + f(n)$ for work and $S(n) = S(n/b) + g(n)$ for span, with $g$ the span of dividing and combining. Both use the <Ref to="m08.master-theorem">master theorem</Ref>.
+
+<Example title="Sum n numbers">
+Sequential sum is a chain: $T_1 = T_\infty = n - 1$ and parallelism 1. <Concept id="m08.parallel-reduction">Parallel tree reduction</Concept> combines pairs in rounds: in round $d$, $\lceil n/2^d\rceil$ values remain, so $T_1 = n - 1$ (each addition removes a value) and $T_\infty = \lceil\log_2 n\rceil$. It works with any **associative** operation because only parentheses move, and its parallelism is $(n-1)/\lceil\log_2 n\rceil$. In practice with $p \ll n$ processors, each sequentially reduces a block of $n/p$ elements, then $p$ partials are tree-reduced: $T_p \approx n/p + \log_2 p$, as in OpenMP and <Ref to="m09.gpu-reductions">GPU reductions</Ref>.
+</Example>
+
+### Amdahl from the DAG
+
+<Ref to="m09.amdahl-gustafson-laws">Amdahl’s law</Ref> is a special case. If fraction $f$ of work forms a chain overlapping nothing (the “sequential” code), the DAG is the serial composition of that chain of length $fT_1$ and a perfectly parallel part of work $(1-f)T_1$. Then
+
+$$
+T_p \ge f\,T_1 + \frac{(1-f)\,T_1}{p} \quad\Longrightarrow\quad \frac{T_1}{T_p} \le \frac{1}{f + (1-f)/p} < \frac{1}{f}.
+$$
+
+With 5% sequential work, speedup never exceeds 20 regardless of cores. The work–span model is finer than Amdahl: it does not classify code as sequential or parallel, but measures the actual graph’s critical path, potentially much shorter than the apparent “sequential” part (as with prefix sums) or much longer.
+
+## Brent’s theorem and greedy scheduling
+
+Work and span laws are lower bounds. Can they be attained? Not exactly (optimally scheduling a DAG on $p$ processors is generally NP-hard), but nearly, with a trivial algorithm.
+
+<Theorem title="Brent’s theorem (1974)">
+A DAG with work $T_1$ and span $T_\infty$ can execute on $p$ processors in time
+$$
+T_p \le \frac{T_1 - T_\infty}{p} + T_\infty.
+$$
+</Theorem>
+
+<Proof>
+Group vertices by levels: $v$’s level is the vertex count of the longest path ending at $v$. There are exactly $T_\infty$ levels, same-level vertices are independent (if edge $u \to v$ existed, $v$’s level would exceed $u$’s), and all predecessors lie on earlier levels. Execute levels in order; level $i$ with $m_i$ vertices takes $\lceil m_i/p\rceil$ steps. Since $\lceil m/p\rceil \le (m - 1)/p + 1$ for any integer $m \ge 1$,
+$$
+T_p \le \sum_{i=1}^{T_\infty}\Big\lceil\frac{m_i}{p}\Big\rceil \le \sum_{i=1}^{T_\infty}\Big(\frac{m_i - 1}{p} + 1\Big) = \frac{T_1 - T_\infty}{p} + T_\infty.
+$$
+</Proof>
+
+This is <Concept id="m08.brent-theorem">Brent’s theorem</Concept>. Brent proved it for arithmetic-expression evaluation, but the argument is general. Level scheduling has a practical drawback: the DAG must be known in advance. Real systems use another nearly equivalent result without this requirement. A **greedy scheduler** executes $\min(p, r)$ of the $r$ ready vertices (whose predecessors have finished) each step, leaving no processor idle while work is available.
+
+<Theorem title="Greedy scheduler bound">
+Any greedy scheduler executes a DAG on $p$ processors in time
+$$
+T_p \le \frac{T_1}{p} + T_\infty.
+$$
+Thus it is within factor 2 of optimum, and if $p \ll T_1/T_\infty$ speedup is nearly linear: $T_1/T_p \approx p$.
+</Theorem>
+
+Factor 2 follows from $T_1/p + T_\infty \le 2\max(T_1/p, T_\infty)$, and the maximum lower-bounds any schedule. The guided exercise proves it by separating **complete** steps (at least $p$ ready), of which at most $T_1/p$ exist, from **incomplete** ones, each shortening the longest remaining path by one. “Any” matters: the theorem holds regardless of how ready vertices are chosen. Tighter counting recovers Brent: with $I \le T_\infty$ incomplete steps, each executes at least one vertex, so complete steps are at most $(T_1 - I)/p$ and $T_p \le T_1/p + I(1 - 1/p) \le (T_1 - T_\infty)/p + T_\infty$. This is Graham’s 1966 list-scheduling bound, attained with equality by a DAG in the figure.
+
+Condition $p \ll T_1/T_\infty$ is called **parallel slackness**. When parallelism is, say, ten times $p$, term $T_\infty$ is negligible and speedup nearly perfect. Design should therefore **minimize span without increasing work**, not merely “use $p$ processors”: an algorithm with parallelism $10^6$ scales equally well on 8 cores or 10 000.
+
+<Figure title="Work, span and processors" interactive caption="Above, a task DAG; middle, a greedy scheduler’s Gantt chart with $p$ processors (rows are processors, columns steps; gaps are idle processors); below, speedup $T_1/T_p$ for all $p$ between greedy guarantee $T_1/(T_1/p + T_\infty)$ and ceiling $\min(p, T_1/T_\infty)$. Start with tree reduction ($T_1 = 31$, $T_\infty = 5$) and increase $p$: the curve flattens at parallelism $6.2$. Sequential sum never speeds up. Compare scans: Hillis–Steele performs 49 operations in 4 rounds and Blelloch 30 in 7, so Blelloch wins with few processors ($T_2 = 15$ versus 25) and Hillis–Steele with many ($T_{16} = 4$ versus 7). In the chain with loose tasks, arrival-order queue takes $T_4 = 28$, exactly Brent’s bound $(T_1 - T_\infty)/p + T_\infty = 48/4 + 16$ (greedy guarantee $T_1/p + T_\infty$ gives 32); critical-path priority takes 16, the optimum.">
+  <WorkSpanDag locale="en" client:visible />
+</Figure>
+
+Three observations. Mergesort with sequential merge has $T_1 = 80$ and $T_\infty = 31$: the last merge, a 16-step chain, occupies half the critical path, and parallelism $2.6$ supports only two or three processors. The chain with loose tasks shows the bound is attained (not analytical pessimism): arrival order gives $T_p = 48/p + 16$ for every $p$ dividing 48, exactly $(T_1 - T_\infty)/p + T_\infty$. Good priority avoids this case, though not generally. And Blelloch scan has $T_\infty = 7$ not $2\log_2 16 = 8$: the final up-sweep addition computes the array total, unneeded by down-sweep, so it is not on the prefix critical path.
+
+The figure’s experiment at scale: random DAGs, a greedy scheduler selecting randomly among ready vertices, and both bound checks.
+
+```python run title="Brent’s bound on random DAGs"
+import random
+
+def dag_aleatorio(n, densidad, rng):
+    """DAG en orden topológico: arista u -> v (u < v) con probabilidad densidad / (v - u)."""
+    return [[u for u in range(max(0, v - 20), v) if rng.random() < densidad / (v - u)] for v in range(n)]
+
+def trabajo_profundidad(preds):
+    nivel = []
+    for ps in preds:
+        nivel.append(1 + max((nivel[u] for u in ps), default=0))
+    return len(preds), max(nivel)
+
+def voraz(preds, p, rng):
+    n = len(preds)
+    succ = [[] for _ in range(n)]
+    pendientes = [len(ps) for ps in preds]
+    for v, ps in enumerate(preds):
+        for u in ps:
+            succ[u].append(v)
+    listos = [v for v in range(n) if pendientes[v] == 0]
+    t = hechos = 0
+    while hechos < n:
+        rng.shuffle(listos)                       # cualquier elección vale: el teorema no depende de ella
+        ahora, listos = listos[:p], listos[p:]
+        t += 1
+        hechos += len(ahora)
+        for v in ahora:
+            for w in succ[v]:
+                pendientes[w] -= 1
+                if pendientes[w] == 0:
+                    listos.append(w)
+    return t
+
+rng = random.Random(1)
+peor_brent = peor_inferior = 0.0
+for _ in range(120):
+    preds = dag_aleatorio(rng.randint(50, 300), rng.uniform(0.2, 1.5), rng)
+    T1, Tinf = trabajo_profundidad(preds)
+    for p in (2, 4, 8, 16, 64):
+        Tp = voraz(preds, p, rng)
+        assert max(T1 / p, Tinf) <= Tp <= T1 / p + Tinf
+        peor_brent = max(peor_brent, Tp / (T1 / p + Tinf))
+        peor_inferior = max(peor_inferior, Tp / max(T1 / p, Tinf))
+print("120 DAGs x 5 valores de p: las dos cotas se cumplen siempre")
+print(f"máximo de T_p / (T1/p + Tinf):     {peor_brent:.3f}   (nunca pasa de 1)")
+print(f"máximo de T_p / max(T1/p, Tinf):   {peor_inferior:.3f}   (nunca pasa de 2)")
+```
+
+<Note>
+**The PRAM model.** Before work–span, parallel algorithms were analyzed on PRAM (parallel random access machine, Fortune and Wyllie, 1978): $p$ synchronous processors with shared memory, variants differing in whether concurrent reads/writes to one cell are allowed (EREW, CREW, CRCW). A PRAM algorithm fixes $p$ and counts steps. Brent’s theorem lets us forget $p$: describe the algorithm with all available parallelism, calculate $T_1$ and $T_\infty$, and scheduling does the rest. NESL (Blelloch) and Cilk were designed around this. Neither model counts communication or memory hierarchy, as important as operations on a real GPU (see the <Ref to="m09.roofline-model">roofline model</Ref>).
+</Note>
+
+## Reduction and scan
+
+Let $(M, \oplus, e)$ be a <Ref to="m01.monoid">monoid</Ref>: associative $\oplus$ with identity $e$. Given sequence $x_0, \dots, x_{n-1}$ (zero-indexed as in code and figures), its <Concept id="m08.parallel-prefix-scan">parallel prefix scan</Concept> is the sequence of all prefixes. Two variants:
+
+$$
+\text{inclusivo: } y_i = x_0 \oplus x_1 \oplus \cdots \oplus x_i, \qquad \text{exclusivo: } y_i = x_0 \oplus \cdots \oplus x_{i-1}, \quad y_0 = e.
+$$
+
+Convert with one operation per element: inclusive is exclusive $\oplus\, x_i$, and exclusive is inclusive shifted one position with $e$ in front. The range-query lesson’s <Ref to="m08.prefix-sums">prefix sums</Ref> are case $\oplus = +$, and the obvious loop costs $T_1 = T_\infty = n - 1$.
+
+### Hillis–Steele: minimum span, extra work
+
+The first idea (Hillis and Steele, 1986, for the Connection Machine; in circuits, Kogge–Stone’s 1973 adder) doubles distance each round:
+
+$$
+\text{para } d = 0, 1, \dots, \lceil\log_2 n\rceil - 1: \qquad x_i \leftarrow x_{i - 2^d} \oplus x_i \quad \text{para todo } i \ge 2^d \text{ a la vez}.
+$$
+
+Invariant: after round $d$, $x_i$ contains the aggregate of $\min(i+1, 2^{d+1})$ elements ending at $i$. By induction: if before the round each cell summarizes a window of $2^d$ elements, combining cell $i - 2^d$ with $i$ joins two contiguous windows. After $\lceil\log_2 n\rceil$ rounds every window reaches the start: inclusive scan. Span is optimal $\lceil\log_2 n\rceil$, but work is
+
+$$
+T_1 = \sum_{d=0}^{\log_2 n - 1}(n - 2^d) = n\log_2 n - (n - 1),
+$$
+
+a factor $\log n$ more than the loop. It is not **work-efficient**: with few processors it is slower than the sequential algorithm.
+
+### Blelloch: linear work in two sweeps
+
+Blelloch’s algorithm (1990), based on Ladner and Fischer circuits (1980), is a tree reduction followed by a return traversal. Let $n$ be a power of 2 (otherwise pad with $e$) and consider the full binary tree over the array, whose node for each aligned size-$2s$ block is stored in that block’s last cell.
+
+1. **Up-sweep.** For $s = 1, 2, 4, \dots, n/2$ and each block $[k, k + 2s)$, with $l = k + s - 1$ and $r = k + 2s - 1$: $x_r \leftarrow x_l \oplus x_r$. This is tree reduction; afterwards each node stores its block aggregate.
+2. **Root:** $x_{n-1} \leftarrow e$.
+3. **Down-sweep.** For $s = n/2, \dots, 2, 1$ and each block: $t \leftarrow x_l$; $x_l \leftarrow x_r$; $x_r \leftarrow x_r \oplus t$.
+
+<Figure title="Blelloch scan" interactive caption="Each row is the array after a parallel round: with $n = 16$ (8 on narrow screens), four up-sweep rounds (↑), identity at root and four down-sweep rounds (↓); the last row is the exclusive scan from the sequential loop, with each matching or mismatching cell finally green or red. Play from the start with addition. Switch to ‘Ranges’: each cell shows which array segment it summarizes, and in the last round cell $i$ summarizes exactly $0, \dots, i-1$ with any operator. Try maximum, then affine functions ($x \mapsto \pm x + b$, combined by composition), which do not commute: scan remains correct. Reverse operand order in down-sweep: addition is unchanged, affine functions fail. Finally subtraction: it is not associative and the tree differs from the loop.">
+  <BlellochScan locale="en" client:visible />
+</Figure>
+
+<Theorem title="Blelloch scan correctness and cost">
+If $\oplus$ is associative with identity $e$ and $n$ is a power of 2, after down-sweep $x_i = x_0 \oplus \cdots \oplus x_{i-1}$ for every $i$ (exclusive scan). The algorithm performs $2(n - 1)$ applications of $\oplus$ in $2\log_2 n$ rounds, each containing independent operations.
+</Theorem>
+
+<Proof>
+Write $\mathrm{agg}[a, b)$ for $x_a \oplus \cdots \oplus x_{b-1}$ using original values, and $\mathrm{agg}[a, a) = e$. After the size-$s$ up-sweep round, the last cell of each aligned size-$2s$ block holds $\mathrm{agg}$ of the block: by induction it combines aggregates of its two halves in order, and associativity removes dependence on grouping within each half. Cells that are not ends of larger blocks are not touched again.
+
+For down-sweep, the invariant is: at the start of the size-$s$ round, for each block $[k, k+2s)$, cell $r = k + 2s - 1$ holds $\mathrm{agg}[0, k)$ (the prefix before the block) and $l = k + s - 1$ retains $\mathrm{agg}[k, k+s)$ from up-sweep. Initially ($s = n/2$, one block with $k = 0$) this holds because root is $e = \mathrm{agg}[0, 0)$. The round leaves $x_l = \mathrm{agg}[0, k)$, the prefix before left block $[k, k+s)$, and $x_r = \mathrm{agg}[0, k) \oplus \mathrm{agg}[k, k+s) = \mathrm{agg}[0, k+s)$, the prefix before the right block. These are exactly what the invariant requires for size-$s$ blocks next round. After round $s = 1$, each cell $i$ ends its size-1 block and holds $\mathrm{agg}[0, i)$.
+
+Cost: each size-$s$ round has $n/(2s)$ blocks and performs one operation per block, so each sweep performs $n/2 + n/4 + \cdots + 1 = n - 1$ operations in $\log_2 n$ rounds.
+</Proof>
+
+Operand order in $x_r \leftarrow x_r \oplus t$ matters: $x_r$ is prefix $P$ and $t$ is left-subtree aggregate $L$, which comes **after**. For a commutative operator such as sum or maximum, writing $t \oplus x_r$ changes nothing; for noncommutative operations such as function composition or matrix product it is wrong. The figure demonstrates this. Associativity is always required: the tree groups terms differently from the loop, and only associativity guarantees equal results.
+
+By Brent’s theorem, $T_p \le 2(n-1)/p + 2\log_2 n$: with $p \le n/\log_2 n$ processors time is $\bigO(n/p)$, linear speedup. Compare Hillis–Steele for $n = 2^{20}$:
+
+| | Work $T_1$ | Span $T_\infty$ | Work-efficient |
+|---|---|---|---|
+| Sequential loop | $n - 1 \approx 1.0\times 10^6$ | $n - 1$ | yes |
+| Hillis–Steele | $n\log_2 n - n + 1 \approx 2.0\times 10^7$ | $20$ | no |
+| Blelloch | $2(n - 1) \approx 2.1\times 10^6$ | $40$ | yes |
+
+Can we have both $n - 1$ work and $\log_2 n$ span? No: Snir (1986) proved that in any $n$-input prefix circuit, operation count plus span is at least $2n - 2$. Choose a point on that frontier; GPUs combine both ideas: sequential scan within each thread, Hillis–Steele within a 32-thread warp (extra operations are free because all 32 lanes execute anyway), and work-efficient interblock scheduling.
+
+<MarginNote label="A segment tree without queries">Blelloch’s up-sweep computes all nodes of the array’s <Ref to="m08.segment-tree">segment tree</Ref> and leaves the root and left children in place (each right child is overwritten by its parent): cell $i$ ends with the size-$\operatorname{lowbit}(i+1)$ block ending at $i$, exactly a <Ref to="m08.fenwick-tree">Fenwick tree</Ref>. Down-sweep answers the $n$ prefix queries simultaneously that would cost $\bigO(\log n)$ each in that structure.</MarginNote>
+
+## Scan as a tool
+
+What makes scan a primitive rather than just another algorithm is how many problems reduce to it with linear work.
+
+**Stream compaction** (parallel `filter`). To retain $x_i$ satisfying a predicate, calculate flags $f_i \in \{0, 1\}$ and their exclusive sum scan $s_i$. If $f_i = 1$, destination of $x_i$ is $s_i$: destinations are distinct and consecutive, and all elements write simultaneously. Work $\bigO(n)$, span $\bigO(\log n)$.
+
+**Stable partition** (split). To separate zeros and ones by bit $b_i$ while preserving relative order, an exclusive scan of $1 - b_i$ gives each zero’s position, and each one’s position is $n_0 + i - (\text{ceros antes de } i)$, where $n_0$ is total zeros: one scan suffices.
+
+**Parallel radix sort.** Repeating stable partition for each bit, least to most significant, is LSD <Ref to="m08.counting-radix-sort">radix sort</Ref>: for $b$-bit keys, work $\bigO(bn)$ and span $\bigO(b\log n)$. Fast GPU sorts vary this idea with multibit digits and a histogram scan.
+
+### Linear recurrences as scan
+
+Consider the first-order recurrence
+
+$$
+x_t = a_t\,x_{t-1} + b_t, \qquad t = 1, \dots, T,
+$$
+
+with $x_0$ given. It seems perfectly sequential. But each step is an affine function $f_t(x) = a_t x + b_t$, and $x_t = (f_t \circ \cdots \circ f_1)(x_0)$. Represent $f_t$ by pair $(a_t, b_t)$ and define
+
+$$
+(a_1, b_1) \oplus (a_2, b_2) = (a_2 a_1,\; a_2 b_1 + b_2),
+$$
+
+the pair for $f_2 \circ f_1$: “first $f_1$, then $f_2$.” Function composition is associative, so $\oplus$ is too, with identity $(1, 0)$. This affine monoid is the central example of <Concept id="m08.scan-associative-operators">associative scan operators</Concept>: any associative operation with an identity, even noncommutative or unlike a sum, can be scanned in parallel. Inclusive scan gives every prefix $(A_t, B_t) = (a_1, b_1) \oplus \cdots \oplus (a_t, b_t)$ and then $x_t = A_t x_0 + B_t$ in $\bigO(\log T)$ rounds.
+
+Vectors work likewise: $\vb{h}_t = \mat{A}_t\vb{h}_{t-1} + \vb{b}_t$ scans with $(\mat{A}_1, \vb{b}_1) \oplus (\mat{A}_2, \vb{b}_2) = (\mat{A}_2\mat{A}_1, \mat{A}_2\vb{b}_1 + \vb{b}_2)$. Cost lies in products $\mat{A}_2\mat{A}_1$: dense $d\times d$ matrices cost $\bigO(d^3)$ per operation versus $\bigO(d^2)$ per sequential step; **diagonal** matrices cost $\bigO(d)$. This is one reason modern state-space models use diagonal transitions: Mamba’s <Ref to="m18.selective-ssm">selective SSM</Ref> is essentially a scan of this monoid with input-dependent diagonal $\mat{A}_t$. Martin and Cundy (2018) had already proposed training linear RNNs this way via sequence scan.
+
+Other useful monoids with the same pattern (small state plus associative combination):
+
+- **Mean and variance:** mean is not associative as a binary operation ($\tfrac{1}{2}(\tfrac{1}{2}(a + b) + c) \neq \tfrac{1}{2}(a + \tfrac{1}{2}(b + c))$), but (sum, count) is. For variance combine (count, mean, centered sum of squares) triples with Chan, Golub and LeVeque’s 1979 formula.
+- **Online softmax:** pair $(m, s)$, maximum and $\sum_j e^{z_j - m}$, combines with $M = \max(m_1, m_2)$ and $s = s_1 e^{m_1 - M} + s_2 e^{m_2 - M}$. It is associative (representing $s\,e^{m}$ without overflow) and underlies FlashAttention <Ref to="m18.online-softmax">online softmax</Ref>.
+- **Binary-addition carries:** each position’s (generate, propagate) pair forms a monoid; fast CPU adders (Kogge–Stone, Brent–Kung) are scan circuits over it.
+
+<Warning>
+Floating-point addition is **not** associative: in float64, $(0.1 + 0.2) + 0.3 = 0.6000000000000001$ and $0.1 + (0.2 + 0.3) = 0.6$, and $(10^{16} + 1) - 10^{16} = 0$ whereas $(10^{16} - 10^{16}) + 1 = 1$. Parallel float scans differ from the loop and from each other depending on thread count. This is not an algorithm error; in fact the tree is often **more** accurate because each prefix is a sum of $\bigO(\log n)$ partials and error grows as $\bigO(\varepsilon\log n)$ instead of $\bigO(\varepsilon n)$, as in <Ref to="m09.pairwise-summation">pairwise summation</Ref>. Bitwise reproducibility is not free. The cell below measures it.
+</Warning>
+
+## Parallel mergesort and parallel merge
+
+<Ref to="m08.mergesort">Mergesort</Ref> seems made for parallelism: halves are independent. Sort them in parallel and merge with the usual loop:
+
+$$
+W(n) = 2W(n/2) + \Theta(n) = \Theta(n\log n), \qquad S(n) = S(n/2) + \Theta(n) = \Theta(n).
+$$
+
+Parallelism is only $\Theta(\log n)$: the final sequential merge of length $n$ dominates the critical path, as in the DAG figure with $n = 16$. To scale, parallelize the merge.
+
+**Parallel merge** (CLRS chapter 26). To merge sorted arrays $A$ and $B$ with $\abs{A} \ge \abs{B}$, take median $x = A[q]$ of $A$ and binary-search its position $j$ in $B$. Everything in $A[0, q)$ and $B[0, j)$ is at most $x$, everything in $A(q, \cdot)$ and $B[j, \cdot)$ at least it. Thus $x$ goes to output position $q + j$, and submerges $(A[0, q), B[0, j))$ and $(A(q, \cdot), B[j, \cdot))$ are independent and run in parallel. If $n = \abs{A} + \abs{B}$, each submerge has at most $\abs{A}/2 + \abs{B} \le n - n/4 = 3n/4$ elements because $\abs{A} \ge n/2$. With binary search of span $\bigO(\log n)$,
+
+$$
+S_{\text{mezcla}}(n) \le S_{\text{mezcla}}(3n/4) + \bigO(\log n) = \bigO(\log^2 n),
+$$
+
+and work remains $\Theta(n)$ (recurrence $W(n) = W(\alpha n) + W((1 - \alpha)n) + \bigO(\log n)$ with $\alpha \in [1/4, 3/4]$ solves by substitution). Mergesort with parallel merge has $W(n) = \Theta(n\log n)$, the same work, and $S(n) = S(n/2) + \bigO(\log^2 n) = \bigO(\log^3 n)$: parallelism $\Theta(n/\log^2 n)$. For $n = 10^6$, thousands rather than about 10 (calculate in the exercises).
+
+Beware constants: for $n = 16$ or $32$, counting each binary-search step as an operation, parallel merge has **more** work and **more** span than sequential (searches and partition nodes pay off only for large sizes). Real implementations switch to sequential merge below a threshold, just as recursive algorithms use insertion on small arrays. GPUs use a more regular variant, *merge path* (Green, McColl and Bader, 2012), splitting merge into equal-sized ranges by binary search on a diagonal.
+
+## Sorting networks
+
+Mergesort and quicksort choose comparisons based on previous results. A sorting network does not: comparisons are fixed in advance, ideal for hardware and GPU (no diverging branches) and useful in security because memory-access patterns do not depend on data.
+
+<Definition title="Comparator network">
+An $n$-wire comparator network is a sequence of **comparators** $[i : j]$ with $i < j$; each takes values on wires $i$ and $j$ and leaves the minimum on $i$ and maximum on $j$ (or vice versa if descending). <Concept id="m08.sorting-networks">Sorting networks</Concept> sort values for every input. Comparators on disjoint wires can execute simultaneously: **depth** is stage count and **size** comparator count.
+</Definition>
+
+How do you check a network sorts? Testing $n!$ permutations is impossible for $n = 32$. The key result reduces this to $2^n$ cases and is also a proof tool.
+
+<Theorem title="0–1 principle">
+If a comparator network sorts all $2^n$ zero–one inputs, it sorts every input (from any totally ordered set).
+</Theorem>
+
+<Proof>
+Let $g$ be monotone nondecreasing. A comparator commutes with $g$: $\min(g(a), g(b)) = g(\min(a, b))$ and likewise for maximum, because $g$ preserves order. By induction over comparators, if the network transforms $\vb{x}$ into $\vb{y}$, it transforms $g(\vb{x})$ (applied componentwise) into $g(\vb{y})$.
+
+Suppose the network fails to sort some input $\vb{x}$: output $\vb{y}$ has $y_i > y_{i+1}$ for some $i$. Choose $g(z) = 1$ if $z \ge y_i$ and $g(z) = 0$ otherwise, which is monotone. Input $g(\vb{x})$ consists of zeros and ones and the network transforms it to $g(\vb{y})$, with $g(y_i) = 1$ and $g(y_{i+1}) = 0$: unsorted 0–1 output. Contradiction.
+</Proof>
+
+**Batcher’s bitonic sort (1968).** A sequence is **bitonic** if it increases then decreases, or is a cyclic rotation of one; zero–one versions have form $0^a1^b0^c$ or $1^a0^b1^c$. The basic part is a **half-cleaner**: $n/2$ comparators $[i : i + n/2]$ in one stage. For bitonic 0–1 input, both output halves are bitonic, every upper-half element is at most every lower-half element, and at least one half is **clean** (all zeros or all ones). Check cases by where blocks of form $0^a1^b0^c$ fall relative to the midpoint; by the 0–1 principle, zeros and ones suffice.
+
+Recursion gives the rest. An $n$-wire **bitonic merger** is a half-cleaner followed by two $n/2$ mergers: it sorts any bitonic sequence in $\log_2 n$ stages. A **bitonic sorter** sorts halves in opposite directions (making their concatenation bitonic) and merges them. Its depth satisfies $D(n) = D(n/2) + \log_2 n$, i.e.
+
+$$
+D(n) = \frac{\log_2 n\,(\log_2 n + 1)}{2}, \qquad \text{comparadores} = \frac{n}{2}\,D(n) = \frac{n\log_2 n\,(\log_2 n + 1)}{4}.
+$$
+
+For $n = 8$, 6 stages and 24 comparators; for $n = 16$, 10 and 80. Work is $\Theta(n\log^2 n)$, factor $\log n$ above the <Ref to="m08.comparison-sort-lower-bound">comparison-sorting lower bound</Ref>, and depth $\Theta(\log^2 n)$. Depth-$\bigO(\log n)$ networks exist (Ajtai, Komlós and Szemerédi, 1983), but constants are so large they are not used: Batcher remains the implemented choice.
+
+<Figure title="Bitonic sorting network" interactive caption="Horizontal wires with index 0 at top; each comparator is vertical and its arrow points to the wire receiving the maximum (orange: ascending; purple: descending). Shaded bands mark phases: first blocks of 2, then 4, then 8. Advance stage by stage: ones (thick blue wires) fall down. Click inputs to change bits. Switch to ‘Permutation’ for integers. Break a comparator with a click: exhaustive testing of $2^n$ 0–1 inputs finds failures, and ‘Load counterexample’ shows one. No break is harmless, but some fail on very few inputs: with $n = 16$, removing the first comparator of the last phase, $[0 : 8]$, fails on only 1 of 65 536 0–1 inputs, undetected by 200 random permutations.">
+  <BitonicNetwork locale="en" client:visible />
+</Figure>
+
+## Pointer jumping
+
+Linked lists and trees with parent pointers seem even more sequential than arrays: finding a node’s distance to the end requires traversing the list. <Concept id="m08.pointer-jumping">Pointer jumping</Concept> (Wyllie, 1979) avoids this by having every node take longer jumps in parallel.
+
+**List ranking.** Each node $v$ has successor $\mathrm{sig}[v]$, with $\mathrm{sig}[\text{último}] = \text{último}$, and we seek $\mathrm{rango}[v]$, its distance to the last. Start with $\mathrm{rango}[v] = 1$ (0 for the last) and repeat for every $v$ simultaneously, always reading previous-round values:
+
+$$
+\mathrm{rango}[v] \leftarrow \mathrm{rango}[v] + \mathrm{rango}[\mathrm{sig}[v]], \qquad \mathrm{sig}[v] \leftarrow \mathrm{sig}[\mathrm{sig}[v]].
+$$
+
+Invariant: $\mathrm{rango}[v]$ is distance from $v$ to $\mathrm{sig}[v]$ in the original list, and after $k$ rounds $\mathrm{sig}[v]$ is $2^k$ positions ahead (or last). In $\lceil\log_2 n\rceil$ rounds all pointers reach the end and ranks are distances. This is a scan over a list instead of an array: structure no longer supplies the tree, and jumps build it.
+
+The price is work: $n$ operations per round, $\Theta(n\log n)$ total, versus $\Theta(n)$ for traversal. It is not work-efficient. Work-efficient versions exist with $\bigO(n)$ work and $\bigO(\log n)$ span: first reduce the list by removing an independent node set (randomly chosen or via Cole–Vishkin deterministic coin tossing, 1986), solve the smaller list and reinsert.
+
+**Forest roots.** With parent pointers ($\mathrm{padre}[\text{raíz}] = \text{raíz}$), rule $\mathrm{padre}[v] \leftarrow \mathrm{padre}[\mathrm{padre}[v]]$ takes every node to its root in $\lceil\log_2 h\rceil$ rounds, with $h$ maximum height. This is parallel union-find <Ref to="m08.path-compression">path compression</Ref>, underlying parallel connected-components algorithms (Shiloach and Vishkin, 1982) that alternate hooking trees and jumping pointers.
+
+## Schedulers: fork–join and work stealing
+
+The greedy-scheduler theorem assumes someone knows all ready vertices at every instant and distributes them free. A real system has $p$ threads, each with work; coordinating through a central queue would bottleneck. The standard solution is decentralized.
+
+In **fork–join**, a program creates tasks (`spawn`) that can run concurrently with their creator and waits for completion (`sync`). <Concept id="m08.work-stealing">Work stealing</Concept> executes it as follows:
+
+1. Each thread has a **deque** of ready tasks. On `spawn`, it pushes a task at the bottom; when needing work, it pops the most recent from the bottom (like a stack, preserving sequential locality).
+2. An idle thread becomes a **thief**: it picks another thread randomly and tries to steal its **top**, oldest task. In a divide-and-conquer tree the oldest task is largest, so a steal transfers much work at once.
+
+<Theorem title="Blumofe and Leiserson (1999)">
+For a strict fork–join computation with work $T_1$ and span $T_\infty$, randomized work stealing on $p$ threads has expected time
+$$
+\E[T_p] \le \frac{T_1}{p} + \bigO(T_\infty),
+$$
+expected steal attempts $\bigO(p\,T_\infty)$ and memory at most $p$ times sequential execution memory.
+</Theorem>
+
+The proof uses a potential function over deque tasks: each batch of $p$ steal attempts reduces potential by a constant fraction with constant probability, so $\bigO(p\,T_\infty)$ attempts suffice in expectation. The practical consequence is the **work-first principle** (Frigo, Leiserson and Randall, 1998): if $T_1/T_\infty \gg p$, steals are very rare compared with work ($p\,T_\infty \ll T_1$), so optimize `spawn` on the no-steal path even if steals cost more. Variants of this scheme power Cilk, oneTBB, Java `ForkJoinPool`, Rust Rayon and Go and Tokio schedulers.
+
+The next simulation runs the fork–join DAG of a recursive 4096-leaf sum with work stealing. Each steal attempt costs a step, so this is not a greedy scheduler and time can slightly exceed $T_1/p + T_\infty$: the theorem promises $T_1/p + \bigO(T_\infty)$, not constant 1.
+
+```python run title="Simulated work stealing"
+import random
+from collections import deque
+
+def fork_join(n_hojas):
+    """DAG de una suma recursiva: cada nodo divide su rango en dos tareas y un join las combina."""
+    hijos, continua = [], []                      # continua[v]: join que espera a v
+    def nodo(join):
+        hijos.append([]); continua.append(join)
+        return len(hijos) - 1
+    def rec(lo, hi, join):
+        v = nodo(join)
+        if hi - lo > 1:
+            j = nodo(join)                        # el join de v hereda la continuación de v
+            mid = (lo + hi) // 2
+            hijos[v] = [rec(lo, mid, j), rec(mid, hi, j)]
+        return v
+    return hijos, continua, rec(0, n_hojas, None)
+
+def robo_de_trabajo(n_hojas, p, semilla):
+    hijos, continua, raiz = fork_join(n_hojas)
+    n = len(hijos)
+    faltan = {}
+    for v in range(n):
+        if hijos[v]:
+            faltan[continua[hijos[v][0]]] = 2
+    rng = random.Random(semilla)
+    deques = [deque() for _ in range(p)]
+    deques[0].append(raiz)
+    hechos = pasos = intentos = robos = 0
+    while hechos < n:
+        pasos += 1
+        for w in range(p):
+            if deques[w]:
+                v = deques[w].pop()               # el dueño trabaja por abajo
+                hechos += 1
+                if hijos[v]:                      # spawn: la segunda mitad queda arriba, para robar
+                    deques[w].append(hijos[v][1])
+                    deques[w].append(hijos[v][0])
+                elif continua[v] is not None:     # el último hijo en terminar continúa con el join
+                    faltan[continua[v]] -= 1
+                    if faltan[continua[v]] == 0:
+                        deques[w].append(continua[v])
+            else:
+                intentos += 1
+                victima = rng.randrange(p)
+                if victima != w and deques[victima]:
+                    deques[w].append(deques[victima].popleft())   # el ladrón roba por arriba
+                    robos += 1
+    return n, pasos, intentos, robos
+
+N = 4096
+T_inf = 2 * 12 + 1                                # 12 niveles de spawn, la hoja y 12 joins
+print(" p    T_p   T1/p+Tinf  aceleración  intentos  intentos/(p·Tinf)  robos")
+for p in (1, 2, 4, 8, 16, 32):
+    T1, Tp, intentos, robos = robo_de_trabajo(N, p, semilla=p)
+    print(f"{p:2d}  {Tp:5d}   {T1/p + T_inf:9.1f}   {T1/Tp:10.2f}  {intentos:8d}  {intentos/(p*T_inf):17.2f}  {robos:5d}")
+print(f"T1 = {T1}, Tinf = {T_inf}, paralelismo = {T1/T_inf:.0f}")
+```
+
+With parallelism near 500, speedup is virtually linear up to 16 threads; at 32 the span term becomes visible. Steal attempts remain a small multiple of $p\,T_\infty$ as predicted and a tiny fraction of work: about 500 attempts versus 12 286 tasks with 16 threads.
+
+<Note>
+In pure Python, threads do not execute bytecode in parallel due to the <Ref to="m09.threads-processes-gil">GIL</Ref> (except Python 3.13’s experimental free-threaded build, PEP 703). Real parallelism comes from processes (`multiprocessing`, `concurrent.futures`), native code releasing the GIL (NumPy, PyTorch), and GPU. These cells **simulate** parallel algorithms: each round is a vectorized NumPy operation, exactly one model step, and work and span are counted. On GPU each round is one or more kernels.
+</Note>
+
+## Lab: parallel primitives from scratch
+
+Blelloch scan with one vectorized operation per round: the Python loop traverses $2\log_2 n$ rounds, never elements. This expresses a parallel algorithm via <Ref to="m00.vectorization">vectorization</Ref>, and counters measure model work and span.
+
+```python run title="Vectorized Blelloch and Hillis–Steele scans"
+import time
+import numpy as np
+
+def blelloch_exclusivo(x, op=np.add, e=0):
+    """Scan exclusivo de Blelloch. Cada ronda es UNA operación vectorizada: un paso paralelo."""
+    x = np.array(x, copy=True)
+    n = len(x)
+    assert n > 0 and n & (n - 1) == 0, "n debe ser potencia de 2"
+    trabajo = profundidad = 0
+    s = 1
+    while s < n:                                  # subida: reducción en árbol
+        r = np.arange(2 * s - 1, n, 2 * s)
+        x[r] = op(x[r - s], x[r])
+        trabajo += len(r); profundidad += 1
+        s *= 2
+    x[n - 1] = e                                  # neutro en la raíz
+    s = n // 2
+    while s >= 1:                                 # bajada
+        r = np.arange(2 * s - 1, n, 2 * s)
+        t = x[r - s].copy()                       # L: agregado del subárbol izquierdo
+        x[r - s] = x[r]                           # el hijo izquierdo hereda el prefijo P
+        x[r] = op(x[r], t)                        # el derecho recibe P ⊕ L, en este orden
+        trabajo += len(r); profundidad += 1
+        s //= 2
+    return x, trabajo, profundidad
+
+def hillis_steele_inclusivo(x, op=np.add):
+    x = np.array(x, copy=True)
+    n = len(x)
+    trabajo = profundidad = 0
+    s = 1
+    while s < n:
+        x[s:] = op(x[:-s], x[s:])                 # NumPy evalúa el lado derecho entero antes de escribir
+        trabajo += n - s; profundidad += 1
+        s *= 2
+    return x, trabajo, profundidad
+
+rng = np.random.default_rng(0)
+for n in (8, 1024, 2**20):
+    x = rng.integers(0, 10, n)
+    ex, w, d = blelloch_exclusivo(x)
+    inc, w2, d2 = hillis_steele_inclusivo(x)
+    ok = np.array_equal(ex, np.concatenate([[0], np.cumsum(x)[:-1]])) and np.array_equal(inc, np.cumsum(x))
+    print(f"n = {n:>7}: correctos={ok}  Blelloch: trabajo {w:>8} prof {d:>2}   Hillis-Steele: trabajo {w2:>8} prof {d2:>2}")
+
+x = rng.integers(0, 100, 16)
+mx = blelloch_exclusivo(x, np.maximum, np.iinfo(x.dtype).min)[0]
+print("máximo prefijo correcto:", np.array_equal(mx[1:], np.maximum.accumulate(x)[:-1]))
+
+# coma flotante: el árbol acumula menos error que el bucle
+x = rng.random(2**20).astype(np.float32)
+exacto = np.concatenate([[0.0], np.cumsum(x.astype(np.float64))[:-1]])
+bucle = np.concatenate([[0.0], np.cumsum(x)[:-1]]).astype(np.float64)    # cumsum acumula en float32, en orden
+arbol = blelloch_exclusivo(x, np.add, np.float32(0))[0].astype(np.float64)
+err = lambda y: np.max(np.abs(y - exacto)[1:] / exacto[1:])
+print(f"float32, error relativo máximo de los prefijos: bucle {err(bucle):.1e}, Blelloch {err(arbol):.1e}")
+```
+
+On one core, Blelloch scan performs twice as many operations as `np.cumsum` plus scattered indexing, so is several times slower: parallelism is simulated and only work is paid. The cell checks structure: $2(n - 1)$ operations in $2\log_2 n$ rounds for Blelloch, $n\log_2 n - n + 1$ in $\log_2 n$ for Hillis–Steele, and float32 error about fifty times lower than the loop, for the reason in the warning.
+
+Now scan as a tool: compaction, stable partition and radix sort, all using sum scans.
+
+```python run title="Compaction, partition and radix sort with scans"
+import time
+import numpy as np
+
+def scan_suma(f):
+    """Scan exclusivo de sumas para cualquier n: se rellena con el neutro hasta la potencia de 2."""
+    n = len(f)
+    m = 1 << max(0, (n - 1).bit_length())
+    relleno = np.zeros(m, dtype=np.int64)
+    relleno[:n] = f
+    return blelloch_exclusivo(relleno)[0][:n]
+
+def compactar(x, quedarse):
+    destino = scan_suma(quedarse.astype(np.int64))
+    out = np.empty(int(quedarse.sum()), dtype=x.dtype)
+    out[destino[quedarse]] = x[quedarse]          # escrituras independientes: un paso paralelo
+    return out
+
+def particion(claves, bit):
+    """Partición estable por un bit: primero los ceros, luego los unos, con un único scan."""
+    b = (claves >> bit) & 1
+    ceros_antes = scan_suma(1 - b)
+    n0 = len(claves) - b.sum()
+    destino = np.where(b == 1, n0 + np.arange(len(claves)) - ceros_antes, ceros_antes)
+    out = np.empty_like(claves)
+    out[destino] = claves
+    return out
+
+def radix_sort(claves, bits):
+    for bit in range(bits):                       # LSD: del bit menos significativo al más
+        claves = particion(claves, bit)
+    return claves
+
+rng = np.random.default_rng(1)
+x = rng.integers(-50, 50, 23)
+print("compactar los positivos:", compactar(x, x > 0))
+print("igual que x[x > 0]:", np.array_equal(compactar(x, x > 0), x[x > 0]))
+
+claves = rng.integers(0, 2**16, 100_000)
+t0 = time.perf_counter()
+ordenadas = radix_sort(claves, 16)
+t = time.perf_counter() - t0
+print(f"radix sort de 100 000 claves de 16 bits: correcto={np.array_equal(ordenadas, np.sort(claves))}, {t:.2f} s")
+print("trabajo del modelo: 16 bits x 2(n-1) operaciones de scan =", 16 * 2 * (2**17 - 1), "(con n rellenado a 2^17)")
+print("profundidad del modelo: 16 bits x 2 log2(2^17) rondas =", 16 * 2 * 17)
+```
+
+And the $10^6$-length linear recurrence, affine-monoid scan versus loop.
+
+```python run title="A million-step linear recurrence as scan"
+import time
+import numpy as np
+
+def scan_afin(a, b):
+    """Prefijos inclusivos (A_t, B_t) con (a1, b1) ⊕ (a2, b2) = (a2·a1, a2·b1 + b2): Blelloch sobre pares."""
+    n = len(a)
+    m = 1 << max(0, (n - 1).bit_length())
+    A = np.ones(m); B = np.zeros(m)               # relleno con el neutro (1, 0)
+    A[:n] = a; B[:n] = b
+    s = 1
+    while s < m:                                  # subida
+        r = np.arange(2 * s - 1, m, 2 * s); l = r - s
+        A[r], B[r] = A[r] * A[l], A[r] * B[l] + B[r]
+        s *= 2
+    A[m - 1], B[m - 1] = 1.0, 0.0
+    s = m // 2
+    while s >= 1:                                 # bajada: P ⊕ L, primero el prefijo
+        r = np.arange(2 * s - 1, m, 2 * s); l = r - s
+        tA, tB = A[l].copy(), B[l].copy()
+        A[l], B[l] = A[r], B[r]
+        A[r], B[r] = tA * A[r], tA * B[r] + tB
+        s //= 2
+    return a * A[:n], a * B[:n] + b               # exclusivo ⊕ propio elemento = inclusivo
+
+T = 10**6
+rng = np.random.default_rng(0)
+a = rng.uniform(0.9, 1.0, T)
+b = rng.normal(size=T)
+x0 = 2.0
+
+t0 = time.perf_counter()
+xs = np.empty(T)
+x = x0
+for t in range(T):
+    x = a[t] * x + b[t]
+    xs[t] = x
+t_bucle = time.perf_counter() - t0
+
+t0 = time.perf_counter()
+A, B = scan_afin(a, b)
+xs_scan = A * x0 + B
+t_scan = time.perf_counter() - t0
+
+print(f"bucle de Python: {t_bucle:.2f} s   scan afín vectorizado: {t_scan:.2f} s")
+print(f"diferencia máxima: {np.max(np.abs(xs - xs_scan)):.1e}   (valores de tamaño {np.max(np.abs(xs)):.0f})")
+print("rondas del scan:", 2 * 20, "  operaciones de pares:", 2 * (2**20 - 1))
+```
+
+Here scan wins even on one core for a reason unrelated to parallelism: the loop pays the Python interpreter on each of $10^6$ steps, while scan pays it only once per each of 40 rounds. Both agree up to rounding, though product association differs.
+
+Finally, bitonic sort as a network, the 0–1 principle in action, and pointer jumping.
+
+```python run title="Bitonic network, 0–1 principle and pointer jumping"
+import numpy as np
+
+def red_bitonica(n):
+    """Lista de etapas; cada etapa, lista de comparadores (i, l, ascendente) sobre cables disjuntos."""
+    etapas = []
+    k = 2
+    while k <= n:
+        j = k // 2
+        while j >= 1:
+            etapas.append([(i, i ^ j, (i & k) == 0) for i in range(n) if (i ^ j) > i])
+            j //= 2
+        k *= 2
+    return etapas
+
+def aplicar(X, etapas):
+    """Aplica la red a la vez a todas las filas de X: cada comparador es una operación vectorizada."""
+    X = X.copy()
+    for etapa in etapas:
+        for i, l, asc in etapa:
+            a, b = X[:, i].copy(), X[:, l].copy()
+            lo, hi = np.minimum(a, b), np.maximum(a, b)
+            X[:, i], X[:, l] = (lo, hi) if asc else (hi, lo)
+    return X
+
+ordenada = lambda Y: np.all(np.diff(Y.astype(np.int64), axis=1) >= 0, axis=1)
+for n in (8, 16, 1024):
+    et = red_bitonica(n)
+    print(f"n = {n:4d}: {len(et)} etapas, {sum(map(len, et))} comparadores")
+
+n = 16
+et = red_bitonica(n)
+todas = ((np.arange(2**n)[:, None] >> np.arange(n)) & 1).astype(np.uint8)   # las 65 536 entradas 0-1
+print("ordena las 2^16 entradas 0-1:", bool(ordenada(aplicar(todas, et)).all()))
+X = np.random.default_rng(1).normal(size=(200, n))
+print("y por tanto cualquier entrada, por ejemplo 200 de floats:", bool(ordenada(aplicar(X, et)).all()))
+
+for etapa, k in [(5, 0), (9, 3)]:                 # quitar un comparador
+    rota = [list(e) for e in et]
+    del rota[etapa][k]
+    fallos = int((~ordenada(aplicar(todas, rota))).sum())
+    print(f"sin el comparador {k} de la etapa {etapa}: fallan {fallos} de 65 536 entradas 0-1")
+
+def list_ranking(sig):
+    """Distancia de cada nodo al final de la lista; sig[último] = último."""
+    n = len(sig)
+    sig = sig.copy()
+    rango = (sig != np.arange(n)).astype(np.int64)
+    rondas = 0
+    while np.any(sig[sig] != sig):
+        rango = rango + rango[sig]                # los dos lados leen la ronda anterior
+        sig = sig[sig]
+        rondas += 1
+    return rango, rondas
+
+rng = np.random.default_rng(2)
+for n in (10, 1000, 10**6):
+    orden = rng.permutation(n)                    # orden[k] = nodo que ocupa la posición k
+    sig = np.empty(n, dtype=np.int64)
+    sig[orden[:-1]] = orden[1:]
+    sig[orden[-1]] = orden[-1]
+    rango, rondas = list_ranking(sig)
+    ok = np.array_equal(rango[orden], np.arange(n - 1, -1, -1))
+    print(f"list ranking, n = {n:>7}: correcto={ok}, rondas={rondas}, trabajo ≈ {n * rondas:.1e}")
+```
+
+## The library version
+
+| Tool | What it does | Note |
+|---|---|---|
+| `np.cumsum`, `np.maximum.accumulate`, `ufunc.accumulate` | inclusive scan | sequential C loop; fast but not parallel |
+| `torch.cumsum`, `torch.cumprod`, `torch.cummax` | inclusive CPU or GPU scan | parallel scan kernels on GPU |
+| `jax.lax.associative_scan(fn, elems)` | parallel scan with **any** associative operator | user supplies `fn`; associativity is not checked |
+| CUB `DeviceScan`, Thrust `inclusive_scan` | CUDA scan | single pass with *decoupled look-back* (Merrill and Garland, 2016) |
+| `concurrent.futures`, `joblib` | Python task parallelism | processes; communication cost decides |
+
+`jax.lax.associative_scan` is used by research state-space-model implementations: write the affine-monoid operator and JAX generates the tree. PyTorch has no equivalent stable primitive, but Hillis–Steele scan takes a few lines of whole-tensor operations, and each GPU round is a few kernels.
+
+The next cell runs locally (using GPU if available, otherwise CPU at smaller size). Compare logarithmic affine scan with `torch.cumsum` (case $a_t = 1$, where they must agree), sequential loop and float64 reference, in float32 and float16.
+
+```python run runtime=local title="Affine scan in PyTorch: timings and numerical error"
+import time
+import torch
+
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+T = 2**22 if dev.type == "cuda" else 2**16        # longitud de la secuencia
+T_BUCLE = min(T, 4096)                            # el bucle secuencial solo se mide en un trozo
+
+def scan_afin_hs(a, b):
+    """Prefijos inclusivos de x_t = a_t x_{t-1} + b_t en log2(T) rondas (Hillis-Steele sobre pares)."""
+    A, B = a.clone(), b.clone()
+    s = 1
+    while s < A.shape[-1]:
+        B = torch.cat([B[..., :s], A[..., s:] * B[..., :-s] + B[..., s:]], dim=-1)
+        A = torch.cat([A[..., :s], A[..., s:] * A[..., :-s]], dim=-1)
+        s *= 2
+    return A, B
+
+def bucle(a, b, x0):
+    x = x0
+    out = torch.empty_like(b)
+    for t in range(b.shape[-1]):
+        x = a[t] * x + b[t]
+        out[t] = x
+    return out
+
+def cronometra(f, reps=3):
+    f()                                           # calentamiento
+    if dev.type == "cuda":
+        torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        r = f()
+    if dev.type == "cuda":
+        torch.cuda.synchronize()                  # sin esto se mediría solo el encolado de kernels
+    return r, (time.perf_counter() - t0) / reps
+
+g = torch.Generator().manual_seed(0)
+a64 = torch.empty(T, dtype=torch.float64).uniform_(0.95, 1.0, generator=g)
+b64 = torch.randn(T, dtype=torch.float64, generator=g) * 0.1
+x0 = 1.0
+A_ref, B_ref = scan_afin_hs(a64, b64)             # referencia en float64, en la CPU
+x_ref = A_ref * x0 + B_ref
+print(f"dispositivo: {dev}, T = {T:,}")
+
+unos = torch.ones(T, device=dev)
+b32 = b64.to(dev, torch.float32)
+(_, B1), t_scan = cronometra(lambda: scan_afin_hs(unos, b32))
+c, t_cum = cronometra(lambda: torch.cumsum(b32, 0))
+print(f"a = 1: |scan - cumsum| máx = {(B1 - c).abs().max().item():.1e};  scan {1e3*t_scan:.2f} ms, cumsum {1e3*t_cum:.2f} ms")
+
+a32 = a64.to(dev, torch.float32)
+_, t_bucle = cronometra(lambda: bucle(a32[:T_BUCLE], b32[:T_BUCLE], torch.tensor(x0, device=dev)), reps=1)
+print(f"bucle secuencial: {1e6*t_bucle/T_BUCLE:.1f} µs por paso, unos {t_bucle/T_BUCLE*T:.1f} s para la secuencia entera")
+
+for dt in (torch.float32, torch.float16):
+    (A, B), t = cronometra(lambda: scan_afin_hs(a64.to(dev, dt), b64.to(dev, dt)))
+    x = (A.double() * x0 + B.double()).cpu()
+    err = ((x - x_ref).abs() / x_ref.abs().clamp_min(1.0)).max().item()
+    print(f"{str(dt):14s}: scan {1e3*t:7.2f} ms, error relativo máximo {err:.1e}")
+```
+
+What to watch: the sequential loop costs microseconds **per step** even on GPU because each step launches tiny kernels and launch latency dominates; scan launches a few kernels per round and there are only $\log_2 T$ rounds (22 with $T = 2^{22}$). `torch.cumsum` beats the homemade scan because it is an optimized one-pass kernel; the homemade version performs $T\log_2 T$ operations and writes intermediate tensors each round. Float32 relative errors are order $10^{-7}$ to $10^{-6}$ and float16 order $10^{-3}$: with 10 mantissa bits, products $A_t$ of many factors near 1 quickly lose digits. Thus state-space scan kernels accumulate in float32 even with float16 or bfloat16 inputs (see <Ref to="m18.hardware-aware-scan">hardware-aware scan</Ref>).
+
+## Common mistakes
+
+<Warning title="Parallelizing with more work and ending slower">
+Hillis–Steele performs $\log_2 n$ times more operations than the loop, and pointer jumping $\log_2 n$ times more than traversing the list. With 8 cores and $n = 2^{20}$, Hillis–Steele needs over 2.4 million operations per core for a problem one core solves with 1 million. Before parallelizing, compare work: a useful parallel algorithm is work-efficient, $T_1 = \bigO(T_{\text{secuencial}})$, or worthwhile only with very many processors.
+</Warning>
+
+<Warning title="Scanning with a nonassociative operator">
+Subtraction, pairwise mean and exponentiation are not associative; parallel scan differs from the loop (the figure demonstrates subtraction). Check associativity before scanning or reformulate state: scan mean as (sum, count). Floating-point addition is associative only in exact arithmetic: expect rounding-scale differences that change with thread count.
+</Warning>
+
+<Warning title="Reversing operand order in down-sweep">
+With commutative operators, $P \oplus L$ and $L \oplus P$ coincide, hiding the error in sum tests. With affine function composition, matrix products or concatenation, the result is wrong. Always test scan with a noncommutative operator, as the code exercise does.
+</Warning>
+
+<Warning title="Ignoring span">
+An algorithm with much parallel work but a linear critical path does not scale: mergesort with sequential merge has parallelism $\Theta(\log n)$, about 10 for a million elements regardless of cores. Always calculate $T_\infty$; if it grows as $n$, design, not implementation, limits scaling.
+</Warning>
+
+<Warning title="Measuring speedup against a bad sequential version">
+Comparing a 32-thread parallel version against the same version on one thread includes the parallel algorithm’s extra work and inflates speedup. Honest speedup is $T_{\text{mejor secuencial}}/T_p$. And if the sequential version is a Python loop, ‘speeding up’ by switching to NumPy is not parallelism, as the linear recurrence showed.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="brent-voraz" title="The greedy scheduler bound" difficulty={2} statement="Every greedy scheduler executes a DAG with work $T_1$ and span $T_\infty$ on $p$ processors in time $T_p \le T_1/p + T_\infty$." setup="At every step the scheduler executes $\min(p, r)$ of the $r$ ready vertices. Call a step complete with $r \ge p$ and incomplete with $r < p$." steps={[
+  { prompt: "How many complete steps can there be at most?", options: [String.raw`At most $T_1/p$: each executes exactly $p$ distinct vertices and only $T_1$ vertices exist.`, String.raw`At most $T_\infty$: every complete step advances one DAG level.`, String.raw`At most $T_1/p - T_\infty$ because incomplete steps already consume $T_\infty$ vertices.`], answer: 0, optionNotes: [String.raw`Correct. More than $T_1/p$ complete steps would execute more than $T_1$ vertices.`, String.raw`A complete step can execute vertices from very different levels, and many complete steps can occur in one wide level.`, String.raw`An incomplete step may execute more than one vertex; no refinement is needed: $T_1/p$ suffices.`] },
+  { prompt: String.raw`Let $G'$ be the subgraph of vertices unexecuted at the start of an incomplete step. Where does any longest path of $G'$ start?`, options: [String.raw`At a vertex without predecessors in $G'$, i.e. a ready vertex.`, "At a source of the original DAG.", "At any vertex: longest paths have no special start."], answer: 0, optionNotes: [String.raw`Exactly. An unexecuted predecessor of its first vertex would extend the path. A vertex whose predecessors have executed is exactly a ready vertex.`, String.raw`Original sources executed long ago; in $G'$ what matters is which vertices have all predecessors done.`, "A maximum-length path cannot be extended backward, fixing where it starts."] },
+  { prompt: "What does an incomplete step do to remaining span?", options: [String.raw`Reduces it by 1: it executes all ready vertices, particularly the first vertex of every longest path of $G'$.`, String.raw`Halves it, as in tree reduction.`, "It may stay unchanged if processors choose badly."], answer: 0, optionNotes: [String.raw`Correct. With $r < p$ there is no choice: all ready vertices execute and every maximum path loses its first vertex.`, "Nothing halves it; each step executes at most one vertex per path.", String.raw`An incomplete step makes no choice: fewer ready vertices than processors means all run. Choice exists only in complete steps.`] },
+  { prompt: "How do you conclude?", options: [String.raw`Span begins at $T_\infty$ and cannot fall below 0, so at most $T_\infty$ incomplete steps occur; with complete steps, $T_p \le T_1/p + T_\infty$.`, String.raw`Multiply: $T_p \le (T_1/p)\cdot T_\infty$.`, String.raw`Take the maximum: $T_p \le \max(T_1/p, T_\infty)$.`], answer: 0, optionNotes: ["Exactly: each step is complete or incomplete and counts are added.", "The two classes add, not multiply; the product would be a needlessly large bound.", String.raw`The maximum is a **lower** bound on any schedule. Greedy can approach the sum, as in the figure’s chain with loose tasks.`] }
+]} conclusion="Therefore $T_p \le T_1/p + T_\infty \le 2\max(T_1/p, T_\infty)$: any greedy scheduler is within factor 2 of optimum without knowing the DAG in advance." />
+
+<ProofExercise id="afin-asociativa" title="Linear recurrences are a scan" difficulty={2} statement="With $(a_1, b_1) \oplus (a_2, b_2) = (a_2a_1, a_2b_1 + b_2)$, set $\R^2$ is a monoid, and the solution of $x_t = a_tx_{t-1} + b_t$ is $x_t = A_tx_0 + B_t$, where $(A_t, B_t)$ is the inclusive scan of pairs $(a_t, b_t)$." setup="Identify $(a, b)$ with function $f(x) = ax + b$." steps={[
+  { prompt: String.raw`What function does $(a_1, b_1) \oplus (a_2, b_2)$ represent?`, options: [String.raw`$f_2 \circ f_1$: $a_2(a_1x + b_1) + b_2 = a_2a_1x + (a_2b_1 + b_2)$.`, String.raw`$f_1 \circ f_2$: $a_1(a_2x + b_2) + b_1$.`, String.raw`$f_1 + f_2$, the sum of both functions.`], answer: 0, optionNotes: ["Correct: ‘first $f_1$, then $f_2$’, the order in which recurrence steps apply.", String.raw`That gives $(a_1a_2, a_1b_2 + b_1)$, not the formula. Coefficients of $a$ commute, but $b$ coefficients reveal order.`, String.raw`The sum would give $(a_1 + a_2, b_1 + b_2)$.`] },
+  { prompt: "How can associativity be proved without calculation?", options: [String.raw`Function composition is associative, $(h \circ g) \circ f = h \circ (g \circ f)$, because both apply $f$, $g$ and $h$ in that order to each $x$; and $\oplus$ writes composition in coordinates.`, String.raw`Because $\oplus$ is commutative.`, "Because real multiplication is associative."], answer: 0, optionNotes: [String.raw`Exactly. To check manually, both sides give $(a_3a_2a_1,\ a_3a_2b_1 + a_3b_2 + b_3)$.`, String.raw`It is not: $(2, 0) \oplus (1, 1) = (2, 1)$ and $(1, 1) \oplus (2, 0) = (2, 2)$. And commutativity does not imply associativity.`, String.raw`That covers only the first coordinate; products and sums mix in the second.`] },
+  { prompt: "What is the identity element?", options: [String.raw`$(1, 0)$, identity $x \mapsto x$.`, String.raw`$(0, 0)$, the zero function.`, String.raw`$(0, 1)$.`], answer: 0, optionNotes: [String.raw`Correct: $(1, 0) \oplus (a, b) = (a, b)$ and $(a, b) \oplus (1, 0) = (a, b)$.`, String.raw`$(0, 0) \oplus (a, b) = (0, b)$: it erases $a$ information.`, String.raw`$(0, 1)$ is constant 1, which also preserves nothing.`] },
+  { prompt: String.raw`Why $x_t = A_tx_0 + B_t$?`, options: [String.raw`$(A_t, B_t)$ represents $f_t \circ \cdots \circ f_1$, and applying that function to $x_0$ performs the recurrence’s $t$ steps.`, String.raw`Because $A_t = \sum_s a_s$ and $B_t = \sum_s b_s$.`, String.raw`Only if all $a_t$ are equal.`], answer: 0, optionNotes: [String.raw`Exactly. Explicitly $A_t = \prod_{s \le t} a_s$ and $B_t = \sum_{s \le t} b_s\prod_{s < r \le t} a_r$.`, String.raw`$A_t$ is a product, not a sum, and $B_t$ weights each $b_s$ by later $a$.`, "The reformulation works with coefficients changing at each step; that is its value (selective SSMs make them input-dependent)."] }
+]} conclusion="The recurrence is solved by an affine-monoid scan: work $\bigO(T)$ and span $\bigO(\log T)$ with Blelloch. Operand order matters because $\oplus$ is noncommutative." />
+
+<NumericExercise id="mergesort-secuencial" title="Mergesort parallelism with sequential merge" difficulty={2} question="Model mergesort with sequential merge as $W(n) = 2W(n/2) + n$ and $S(n) = S(n/2) + n$, with $W(1) = S(1) = 1$. For $n = 2^{20}$, what is parallelism $W(n)/S(n)$?" answer={10.500005} rtol={1e-3} hints={[String.raw`Unroll: $W(2^k) = 2^k(k + 1)$.`, String.raw`Span is $n + n/2 + \cdots + 2 + 1 = 2n - 1$.`]} solution="$W(2^{20}) = 2^{20}\cdot 21 = 22\,020\,096$ and $S(2^{20}) = 2^{21} - 1 = 2\,097\,151$, so parallelism is $\approx 10.5$, i.e. $(\log_2 n + 1)/2$. With a million elements, more than 10 cores do not help: the final sequential merge is half the critical path." commonMistakes={{ "20": String.raw`You divided $n\log_2 n$ by $n$. Span is $2n - 1$, not $n$: every merge on the path counts.`, "21": String.raw`You took $S(n) = n$; the merge chain sums to $n + n/2 + \cdots$, almost $2n$.`, "1": String.raw`Work grows as $n\log n$ and span as $n$: the ratio grows, though slowly.` }} />
+
+<NumericExercise id="mergesort-paralelo" title="And with parallel merge" difficulty={3} question="With parallel merge, the span of merging $n$ elements is order $\log^2 n$. Model $S(n) = S(n/2) + (\log_2 n)^2$ with $S(1) = 1$ and the same previous work, $W(n) = 2^{20}\cdot 21$ for $n = 2^{20}$. What is parallelism $W(n)/S(n)$?" answer={7669.83} rtol={1e-3} hints={[String.raw`$S(2^k) = 1 + \sum_{j=1}^{k} j^2$.`, String.raw`$\sum_{j=1}^{k} j^2 = k(k+1)(2k+1)/6$.`]} solution="$S(2^{20}) = 1 + 20\cdot 21\cdot 41/6 = 1 + 2870 = 2871$ and parallelism is $22\,020\,096/2871 \approx 7670$, about 730 times the sequential-merge version. Asymptotically $\Theta(n\log n)/\Theta(\log^3 n) = \Theta(n/\log^2 n)$." commonMistakes={{ "55050.24": String.raw`You used $S(n) = (\log_2 n)^2 = 400$, only the last merge. Merges at every level lie on the critical path.`, "1048576": String.raw`That is $n$; parallelism is limited by polylogarithmic span.`, "7672.51": String.raw`You omitted the base case’s $S(1) = 1$: span is $2871$, not $2870$.` }} />
+
+<NumericExercise id="brent-garantia" title="What Brent guarantees" difficulty={1} question="An algorithm has $T_1 = 10^9$ and $T_\infty = 10^4$. With a greedy scheduler and $p = 64$ processors, what minimum speedup $T_1/T_p$ is guaranteed?" answer={63.9590} rtol={1e-3} hints={[String.raw`Use $T_p \le T_1/p + T_\infty$.`]} solution="$T_p \le 10^9/64 + 10^4 = 15\,625\,000 + 10\,000 = 15\,635\,000$, so $T_1/T_p \ge 10^9/15\,635\,000 \approx 63.96$: nearly linear. Parallelism is $10^5$, about 1500 times $p$, and the span term is negligible." commonMistakes={{ "64": "That is ideal speedup, the ceiling. The bound’s guarantee is slightly lower.", "100000": String.raw`That is parallelism $T_1/T_\infty$: maximum with infinitely many processors, not 64.`, "62.46": String.raw`You rounded $T_1/p$ to $1.6\times 10^7$. The exact calculation is $10^9/64 = 15\,625\,000$ plus $T_\infty = 10^4$.` }} />
+
+<NumericExercise id="cruce-scans" title="When does Hillis–Steele win?" difficulty={3} question="For $n = 2^{20}$, estimate each scan’s time using $T_p \approx T_1/p + T_\infty$: Hillis–Steele with $T_1 = n\log_2 n - n + 1$ and $T_\infty = 20$; Blelloch with $T_1 = 2(n - 1)$ and $T_\infty = 40$. From what processor count $p$ (round to nearest integer) is Hillis–Steele faster?" answer={891290} rtol={2e-3} hints={["Equate the estimates and solve for $p$.", String.raw`The work difference is $19\,922\,945 - 2\,097\,150$.`]} solution="$T_1^{HS} = 20\cdot 2^{20} - 2^{20} + 1 = 19\,922\,945$ and $T_1^{B} = 2\,097\,150$. Equating gives $(19\,922\,945 - 2\,097\,150)/p = 40 - 20$, so $p = 17\,825\,795/20 \approx 891\,290$. With fewer processors (all current CPUs and GPUs: even a data-center GPU holds order $3\times 10^5$ resident threads), Blelloch wins; Hillis–Steele’s extra work pays off only when processors are plentiful, as inside a warp where all 32 lanes run anyway." commonMistakes={{ "1048576": "That is $n$. The comparison is not against $n$ but between both estimated times.", "445645": String.raw`You divided by 40 instead of $40 - 20$.`, "20": "That is the span difference; compare it with the work difference divided over $p$." }} />
+
+<Quiz id="operadores-scan" title="What can be scanned?" difficulty={2} question="Which binary operations, exactly as written, can be used directly in a parallel Blelloch scan and give the same result as the loop (in exact arithmetic)?" options={["Real-number addition.", "Maximum.", String.raw`Matrix product $2\times 2$.`, String.raw`Mean of two: $a \oplus b = (a + b)/2$.`, String.raw`Online softmax on pairs $(m, s)$: $(m_1, s_1) \oplus (m_2, s_2) = (M,\ s_1e^{m_1 - M} + s_2e^{m_2 - M})$ with $M = \max(m_1, m_2)$.`, "Subtraction."]} answer={[0, 1, 2, 4]} optionNotes={["Yes: associative with identity 0. Floating-point addition is only approximately associative.", String.raw`Yes: associative, commutative and idempotent, with identity $-\infty$.`, "Yes: associative though noncommutative, with identity matrix. Operand order in down-sweep matters.", String.raw`No: $((a + b)/2 + c)/2$ weights $c$ twice as much as $a$, and $(a + (b + c)/2)/2$ the reverse. For means, scan (sum, count) pairs and divide at the end.`, String.raw`Yes: the pair represents number $s\,e^{m}$, and the rule adds such numbers without overflow. It is associative with identity $(-\infty, 0)$.`, String.raw`No: $(8 - 3) - 2 = 3$ and $8 - (3 - 2) = 7$. The scan figure shows it.`]} explanation="A monoid is needed: associativity and identity. Commutativity is not necessary, and many nonassociative operations become scannable by changing combined state." />
+
+<Quiz id="principio-01" title="The 0–1 principle argument" difficulty={2} question="In the 0–1 principle proof, what comparator property makes the argument work?" options={[String.raw`They commute with monotone functions: $\min(g(a), g(b)) = g(\min(a, b))$ if $g$ is nondecreasing.`, "Each comparator swaps at most two values.", "Comparators in one stage act on disjoint wires.", String.raw`There are $2^n$ 0–1 inputs and only $n!$ permutations.`]} answer={0} optionNotes={[String.raw`Correct: this transforms any unsorted output into an unsorted 0–1 output using threshold $g(z) = \ind[z \ge y_i]$.`, "True, but it does not explain why zeros and ones suffice.", "That matters for depth, not correctness. The principle applies to any grouping.", String.raw`In fact $2^n < n!$ for $n \ge 4$, making the principle useful; but it is not the proof argument.`]} explanation="A suitable threshold converts any failure on arbitrary values into a zero–one failure." />
+
+<Quiz id="acelerar-honesto" title="A suspicious speedup" difficulty={2} question="You parallelize a scan with Hillis–Steele on 32 cores and measure it 20 times faster than the same code on 1 core. What conclusion is correct?" options={["The algorithm scales almost perfectly: 20 of 32 is 62% efficiency.", String.raw`The comparison is inflated: with large $n$ Hillis–Steele does about $\log_2 n$ times more work than a sequential loop, so actual speedup against the best sequential version is order $20/\log_2 n$ and may be below 1.`, "The measure is correct but Python’s GIL is the problem.", "Compare with 32 sequential runs in parallel."]} answer={1} optionNotes={["That efficiency is relative to the parallel version on one core, which performs substantial extra work.", String.raw`Correct. For $n = 2^{20}$, $\log_2 n = 20$: the ‘parallel’ version on 32 cores barely matches a well-written sequential loop.`, "The GIL affects pure Python threads; here the issue is work and would be the same in C.", "That measures throughput on many independent problems, a different question."]} explanation="Honest speedup is measured against the best sequential version; a parallel algorithm that is not work-efficient begins disadvantaged." />
+
+<NumericExercise id="bitonica-1024" title="Bitonic network size" difficulty={1} question="How many comparators does an $n = 1024$-wire bitonic sorter have?" answer={28160} hints={[String.raw`Depth $D(n) = \log_2 n(\log_2 n + 1)/2$, with $n/2$ comparators per stage.`]} solution="$\log_2 1024 = 10$, so $10\cdot 11/2 = 55$ stages of $512$ comparators: $55\cdot 512 = 28\,160$. Comparison sorting requires at least $\log_2 1024! \approx 8769$ comparisons; the network uses about 3.2 times more in exchange for data-independent behavior and depth 55." commonMistakes={{ "56320": "You used $n$ comparators per stage; each uses two wires, so there are $n/2$.", "5120": String.raw`That is $(n/2)\log_2 n$, the size of one complete bitonic merge in the last 10 stages, not the entire sorter.`, "55": "That is depth, the stage count." }} />
+
+<NumericExercise id="punteros-rondas" title="Pointer-jumping rounds" difficulty={1} question="A linked list has $10^6$ nodes. How many pointer-jumping rounds calculate all node ranks?" answer={20} hints={[String.raw`After $k$ rounds, each pointer jumps $2^k$ positions.`]} solution="We need $2^k \ge n - 1$, i.e. $k = \lceil\log_2(10^6 - 1)\rceil = 20$. Work is about $20\cdot 10^6$ updates, twenty times sequential traversal: logarithmic span for factor $\log n$ extra work." commonMistakes={{ "19": String.raw`$2^{19} = 524\,288 < 10^6 - 1$: after 19 rounds the farthest nodes have not reached the end.`, "1000000": "That is sequential-traversal rounds; jumps double distance each round.", "6": "The logarithm is base 2, not 10." }} />
+
+<CodeExercise id="scan-generico" title="Exclusive Blelloch scan for any operator" difficulty={3} prompt="Implement `blelloch_exclusivo(xs, op, e)`, returning the list of the exclusive scan of `xs` with associative operator `op` (a two-argument function) and identity `e`. It must work for any length (pad with `e` to the next power of 2), with noncommutative operators (the result must be exactly `e, x0, x0⊕x1, ...` with operands in that order) and follow up-sweep and down-sweep: tests count `op` applications and check partial aggregates are combined, not merely an accumulator with individual elements." starter={`def blelloch_exclusivo(xs, op, e):
+    """Scan exclusivo de xs con el operador asociativo op y neutro e (subida y bajada de Blelloch)."""
+    n = len(xs)
+    if n == 0:
+        return []
+    m = 1
+    while m < n:
+        m *= 2
+    x = list(xs) + [e] * (m - n)
+    # tu código: subida (x[r] = op(x[l], x[r])), neutro en la raíz y bajada
+    return []`} tests={`from itertools import accumulate
+import random
+
+def _ref(xs, op, e):
+    return list(accumulate(xs, op, initial=e))[:-1] if xs else []
+
+class Contador:
+    def __init__(self, op):
+        self.op, self.llamadas, self.derechos = op, 0, []
+    def __call__(self, a, b):
+        self.llamadas += 1
+        self.derechos.append(b)
+        return self.op(a, b)
+
+def test_suma_varias_longitudes():
+    "Suma de enteros con longitudes de 1 a 40"
+    rng = random.Random(0)
+    for n in range(1, 41):
+        xs = [rng.randint(-9, 9) for _ in range(n)]
+        got = blelloch_exclusivo(xs, lambda a, b: a + b, 0)
+        assert got == _ref(xs, lambda a, b: a + b, 0), f"n = {n}: {got} frente a {_ref(xs, lambda a, b: a + b, 0)}"
+
+def test_vacio():
+    "La lista vacía da la lista vacía"
+    assert blelloch_exclusivo([], lambda a, b: a + b, 0) == []
+
+def test_no_conmutativo():
+    "Concatenación de cadenas: el orden de los operandos importa"
+    for n in (1, 2, 5, 8, 13, 16):
+        xs = [chr(97 + i) for i in range(n)]
+        got = blelloch_exclusivo(xs, lambda a, b: a + b, "")
+        assert got == _ref(xs, lambda a, b: a + b, ""), f"n = {n}: {got}"
+
+def test_afin():
+    "Composición de funciones afines (a, b): primero la izquierda"
+    comp = lambda f, g: (g[0] * f[0], g[0] * f[1] + g[1])
+    rng = random.Random(3)
+    xs = [(rng.choice([-2, -1, 1, 2]), rng.randint(-5, 5)) for _ in range(11)]
+    assert blelloch_exclusivo(xs, comp, (1, 0)) == _ref(xs, comp, (1, 0))
+
+def test_cuenta_de_operaciones():
+    "Como mucho 2(m - 1) aplicaciones, con m la potencia de 2 rellenada"
+    for n, m in ((64, 64), (50, 64), (9, 16), (1, 1)):
+        c = Contador(lambda a, b: a + b)
+        blelloch_exclusivo(list(range(n)), c, 0)
+        assert c.llamadas <= 2 * (m - 1), f"n = {n}: {c.llamadas} aplicaciones, el máximo es {2 * (m - 1)}"
+
+def test_es_un_arbol():
+    "Se combinan agregados parciales, no un acumulador con elementos sueltos"
+    c = Contador(lambda a, b: a + b)
+    xs = [chr(97 + i) for i in range(16)]
+    blelloch_exclusivo(xs, c, "")
+    assert max(len(b) for b in c.derechos) >= 2, "el operando derecho siempre es un elemento suelto: eso es el bucle secuencial, no Blelloch"
+`} solution={`def blelloch_exclusivo(xs, op, e):
+    n = len(xs)
+    if n == 0:
+        return []
+    m = 1
+    while m < n:
+        m *= 2
+    x = list(xs) + [e] * (m - n)
+    s = 1
+    while s < m:                       # subida
+        for r in range(2 * s - 1, m, 2 * s):
+            x[r] = op(x[r - s], x[r])
+        s *= 2
+    x[m - 1] = e                       # neutro en la raíz
+    s = m // 2
+    while s >= 1:                      # bajada
+        for r in range(2 * s - 1, m, 2 * s):
+            l = r - s
+            t = x[l]
+            x[l] = x[r]
+            x[r] = op(x[r], t)         # P ⊕ L: el prefijo va primero
+        s //= 2
+    return x[:n]`} hints={["Up-sweep iterates s = 1, 2, 4, ... through m/2 and in each block executes `x[r] = op(x[r - s], x[r])` with `r = k + 2s - 1`.", "Before down-sweep, put the identity in `x[m - 1]`.", "In down-sweep, save `t = x[l]`, copy `x[l] = x[r]` and set `x[r] = op(x[r], t)`: prefix on the left."]} />
+
+## Summary
+
+<KeyIdea>A parallel algorithm is measured by work $T_1$ and span $T_\infty$; a greedy scheduler achieves $T_p \le T_1/p + T_\infty$, so the goal is to shorten the critical path without increasing work, and Blelloch scan does so for any associative operator.</KeyIdea>
+
+- The computation DAG has work $T_1$ (vertices) and span $T_\infty$ (longest path). Laws $T_p \ge T_1/p$ and $T_p \ge T_\infty$ bound speedup by $\min(p, T_1/T_\infty)$; Amdahl is a sequential chain in series with a parallel part.
+- Brent and the greedy bound guarantee $T_p \le T_1/p + T_\infty$, within factor 2 of optimum and nearly linear with parallel slackness $T_1/T_\infty \gg p$.
+- Tree reduction does $n - 1$ operations in $\lceil\log_2 n\rceil$ rounds. For prefixes, Hillis–Steele has span $\log_2 n$ but work $n\log_2 n$; Blelloch has work $2(n-1)$ and span $2\log_2 n$, and is correct for any commutative or noncommutative monoid if order $P \oplus L$ is respected.
+- Scan solves compaction, partition, radix sort and linear recurrences: $x_t = a_tx_{t-1} + b_t$ is an affine-monoid scan, underlying parallel state-space-model training.
+- Mergesort with sequential merge has parallelism $\Theta(\log n)$; median-based parallel merge gives $\Theta(n/\log^2 n)$.
+- Sorting networks fix comparisons without seeing data; by the 0–1 principle $2^n$ inputs suffice to check, and Batcher bitonic sort uses $\tfrac{n}{4}\log_2 n(\log_2 n + 1)$ comparators in $\tfrac{1}{2}\log_2 n(\log_2 n + 1)$ stages.
+- Pointer jumping computes list ranks and forest roots in $\lceil\log_2 n\rceil$ rounds for factor $\log n$ extra work.
+- Work stealing (local deques, random thieves stealing oldest tasks) achieves $T_1/p + \bigO(T_\infty)$ in expectation with $\bigO(p\,T_\infty)$ steals, and schedules Cilk, TBB, Rayon and Java `ForkJoinPool`.

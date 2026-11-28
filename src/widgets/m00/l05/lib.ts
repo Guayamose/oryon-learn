@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /* Utilidades compartidas por los interactivos de m00-l05 (broadcasting y vectorización). */
@@ -151,15 +152,15 @@ export function fmtGiB(b: number): string {
 }
 
 /** Tiempos legibles: µs, ms, s, min, h, días, años. */
-export function fmtTime(s: number): string {
+export function fmtTime(s: number, locale: Locale = 'es'): string {
   if (!Number.isFinite(s)) return '∞';
   if (s < 1e-3) return `${(s * 1e6).toFixed(s < 1e-5 ? 1 : 0)} µs`;
   if (s < 1) return `${(s * 1e3).toFixed(s < 1e-2 ? 1 : 0)} ms`;
   if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)} s`;
   if (s < 3600) return `${(s / 60).toFixed(s < 600 ? 1 : 0)} min`;
   if (s < 86400) return `${(s / 3600).toFixed(s < 36000 ? 1 : 0)} h`;
-  if (s < 86400 * 365) return `${(s / 86400).toFixed(s < 864000 ? 1 : 0)} días`;
-  return `${(s / (86400 * 365)).toFixed(1)} años`;
+  if (s < 86400 * 365) return `${(s / 86400).toFixed(s < 864000 ? 1 : 0)} ${locale === 'en' ? 'days' : 'días'}`;
+  return `${(s / (86400 * 365)).toFixed(1)} ${locale === 'en' ? 'years' : 'años'}`;
 }
 
 /** Número con separador de miles fino y signo menos tipográfico. */

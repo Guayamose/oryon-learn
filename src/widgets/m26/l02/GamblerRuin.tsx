@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Curve, Legend, LiveTex, Plot, PointMark, Readout, Segmented, Slider, Tex, Widget, num, pct, type Vec2 } from '@/widgets/kit';
 
@@ -29,7 +31,9 @@ function percentage(x: number): string {
 }
 
 /** El árbol de una apuesta conduce a las ecuaciones que gobiernan toda la curva de absorción. */
-export default function GamblerRuin() {
+export default function GamblerRuin({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [N, setN] = useState(10);
   const [k, setK] = useState(3);
   const [winPercent, setWinPercent] = useState(48);
@@ -44,70 +48,69 @@ export default function GamblerRuin() {
   const rightTerm = p * h[k + 1];
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Cambia p, el capital inicial y el objetivo; compara el árbol con el sistema y prueba p = 50 %."
+      hint={tr("Cambia p, el capital inicial y el objetivo; compara el árbol con el sistema y prueba p = 50 %.")}
       onReset={() => { setN(10); setK(3); setWinPercent(48); setView('arbol'); }}
       controls={
         <>
-          <Slider label="Probabilidad de ganar una apuesta" value={winPercent} min={5} max={95} step={1} onChange={setWinPercent} format={(v) => `${v} %`} />
-          <Slider label="Objetivo N" value={N} min={5} max={30} step={1} onChange={(v) => { setN(v); setK((current) => Math.min(current, v - 1)); }} />
-          <Slider label="Capital inicial k" value={k} min={1} max={N - 1} step={1} onChange={setK} />
-          <Segmented label="Primer paso" value={view} onChange={setView} options={[
-            { value: 'arbol', label: 'Árbol' },
-            { value: 'sistema', label: 'Sistema' },
+          <Slider label={tr("Probabilidad de ganar una apuesta")} value={winPercent} min={5} max={95} step={1} onChange={setWinPercent} format={(v) => `${v} %`} />
+          <Slider label={tr("Objetivo N")} value={N} min={5} max={30} step={1} onChange={(v) => { setN(v); setK((current) => Math.min(current, v - 1)); }} />
+          <Slider label={tr("Capital inicial k")} value={k} min={1} max={N - 1} step={1} onChange={setK} />
+          <Segmented label={tr("Primer paso")} value={view} onChange={setView} options={[
+            { value: 'arbol', label: tr("Árbol") },
+            { value: 'sistema', label: tr("Sistema") },
           ]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Llegar a N antes que a 0" value={percentage(h[k])} color="var(--viz-1)" emphasis />
-          <Readout label="Ruina antes de alcanzar N" value={percentage(ruin)} />
-          <Readout label="Referencia con moneda justa" value={percentage(k / N)} />
+          <Readout label={tr("Llegar a N antes que a 0")} value={percentage(h[k])} color="var(--viz-1)" emphasis />
+          <Readout label={tr("Ruina antes de alcanzar N")} value={percentage(ruin)} />
+          <Readout label={tr("Referencia con moneda justa")} value={percentage(k / N)} />
         </>
       }
     >
-      <Plot x={[0, N]} y={[-0.04, 1.04]} equal={false} height={235} margin={{ left: 40, right: 18, bottom: 24, top: 10 }} xLabel="capital inicial" yLabel="h" ariaLabel="Probabilidad de alcanzar el objetivo antes de la ruina según el capital inicial">
+      <Plot x={[0, N]} y={[-0.04, 1.04]} equal={false} height={235} margin={{ left: 40, right: 18, bottom: 24, top: 10 }} xLabel={tr("capital inicial")} yLabel="h" ariaLabel={tr("Probabilidad de alcanzar el objetivo antes de la ruina según el capital inicial")}>
         <Curve points={[[0, 0], [N, 1]]} color="var(--ink-2)" dashed width={1.5} />
         <Curve points={curve} color="var(--viz-1)" width={3} />
         <PointMark at={[k, h[k]]} color="var(--viz-1)" r={5} />
       </Plot>
       <Legend items={[
-        { label: 'Probabilidad de alcanzar N', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'Moneda justa: k / N', color: 'var(--ink-2)', kind: 'dash' },
+        { label: tr("Probabilidad de alcanzar N"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("Moneda justa: k / N"), color: 'var(--ink-2)', kind: 'dash' },
       ]} />
 
       {view === 'arbol' ? (
         <div style={{ padding: '0.8rem 0.5rem 0.3rem', textAlign: 'center' }}>
-          <div style={{ color: 'var(--ink)', fontWeight: 650 }}>Capital inicial {k}</div>
+          <div style={{ color: 'var(--ink)', fontWeight: 650 }}>{""}{tr("Capital inicial")}{" "}{k}</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem', marginTop: '0.6rem' }}>
             <div style={{ minWidth: 0, padding: '0.5rem', border: '1px solid var(--line)', borderRadius: '0.5rem' }}>
-              <div style={{ color: 'var(--ink-2)' }}>↙ Pierde con {percentage(q)}</div>
+              <div style={{ color: 'var(--ink-2)' }}>{""}{tr("↙ Pierde con")}{" "}{percentage(q)}</div>
               <div>Capital {k - 1}</div>
-              <div>Alcanza N después: {percentage(h[k - 1])}</div>
+              <div>{""}{tr("Alcanza N después:")}{" "}{percentage(h[k - 1])}</div>
             </div>
             <div style={{ minWidth: 0, padding: '0.5rem', border: '1px solid var(--line)', borderRadius: '0.5rem' }}>
-              <div style={{ color: 'var(--ink-2)' }}>↘ Gana con {percentage(p)}</div>
+              <div style={{ color: 'var(--ink-2)' }}>{""}{tr("↘ Gana con")}{" "}{percentage(p)}</div>
               <div>Capital {k + 1}</div>
-              <div>Alcanza N después: {percentage(h[k + 1])}</div>
+              <div>{""}{tr("Alcanza N después:")}{" "}{percentage(h[k + 1])}</div>
             </div>
           </div>
           <div style={{ marginTop: '0.6rem', color: 'var(--ink-2)' }}>
-            Aportaciones al éxito: {percentage(leftTerm)} + {percentage(rightTerm)} ≈ {percentage(h[k])}.
+            {"\n            "}{tr("Aportaciones al éxito:")}{" "}{percentage(leftTerm)} + {percentage(rightTerm)} ≈ {percentage(h[k])}.
           </div>
         </div>
       ) : (
         <div style={{ padding: '0.8rem 0.5rem 0.3rem', textAlign: 'center' }}>
           <LiveTex tex={String.raw`h_0=0,\qquad h_N=1`} />
-          <LiveTex tex={String.raw`h_i=(1-p)h_{i-1}+ph_{i+1}`} caption={String.raw`Para $1\le i<N$.`} />
+          <LiveTex tex={String.raw`h_i=(1-p)h_{i-1}+ph_{i+1}`} caption={en ? String.raw`For $1\le i<N$.` : String.raw`Para $1\le i<N$.`} />
           <div style={{ color: 'var(--ink-2)', marginTop: '0.35rem' }}>
-            Una ecuación por capital interior: la fila seleccionada es <Tex>{String.raw`h_{${k}}=${num(q, 2)}h_{${k - 1}}+${num(p, 2)}h_{${k + 1}}`}</Tex>.
+            {"\n            "}{tr("Una ecuación por capital interior: la fila seleccionada es")}{" "}<Tex>{String.raw`h_{${k}}=${num(q, 2)}h_{${k - 1}}+${num(p, 2)}h_{${k + 1}}`}</Tex>.
           </div>
         </div>
       )}
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.5rem 0' }}>
-        Cada apuesta cambia el capital en una unidad y 0 y N son absorbentes. La curva se calcula exactamente a partir de las ecuaciones de primer paso, no mediante simulación.
-      </p>
+        {"\n        "}{tr("Cada apuesta cambia el capital en una unidad y 0 y N son absorbentes. La curva se calcula exactamente a partir de las ecuaciones de primer paso, no mediante simulación.")}{"\n      "}</p>
     </Widget>
   );
 }

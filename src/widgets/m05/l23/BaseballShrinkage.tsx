@@ -36,7 +36,8 @@ const C_BAD = 'var(--viz-8)';
 const C_TRUE = 'var(--ink-2)';
 const C_CURVE = 'var(--viz-2)';
 
-export default function BaseballShrinkage() {
+export default function BaseballShrinkage({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const st = useMemo(() => batterStats(), []);
   const [c, setC] = useState(0.6);
@@ -56,44 +57,45 @@ export default function BaseballShrinkage() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => setC(0.6)}
-      hint="Baja el factor $c$ desde 1 (el EMV) y mira el error total; prueba el valor de James-Stein y compáralo con el mínimo de la parábola."
+      hint={en ? 'Lower the factor $c$ from 1 (the MLE) and inspect total error; try the James–Stein value and compare it with the minimum of the parabola.' : 'Baja el factor $c$ desde 1 (el EMV) y mira el error total; prueba el valor de James-Stein y compáralo con el mínimo de la parábola.'}
       controls={
         <>
-          <Slider label="Factor de contracción $c$" value={c} min={0} max={1} step={0.005} onChange={setC} format={(v) => num(v, 3)} color={C_JS} />
+          <Slider label={en ? 'Shrinkage factor $c$' : 'Factor de contracción $c$'} value={c} min={0} max={1} step={0.005} onChange={setC} format={(v) => num(v, 3)} color={C_JS} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setC(1)}>EMV (c = 1)</Button>
+            <Button onClick={() => setC(1)}>{en ? 'MLE (c = 1)' : 'EMV (c = 1)'}</Button>
             <Button variant="primary" onClick={() => setC(Math.round(st.cJS * 1000) / 1000)}>
               {`James-Stein (c = ${num(st.cJS, 3)})`}
             </Button>
-            <Button onClick={() => setC(0)}>Media global (c = 0)</Button>
+            <Button onClick={() => setC(0)}>{en ? 'Grand mean (c = 0)' : 'Media global (c = 0)'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Media global $\bar{y}$" value={avg(st.ybar)} />
-          <Readout label="Error total con este $c$" value={num(sse, 4)} emphasis color={C_CURVE} />
-          <Readout label="Error del EMV · JS" value={`${num(sseMLE, 4)} · ${num(sseJS, 4)}`} />
-          <Readout label="EMV / este $c$" value={num(sseMLE / sse, 2)} />
-          <Readout label="Mejoran · empeoran" value={`${better} · ${worse}`} />
-          <Readout label="$c$ óptimo a posteriori" value={num(st.cStar, 3)} />
+          <Readout label={en ? 'Grand mean $\\bar{y}$' : 'Media global $\\bar{y}$'} value={avg(st.ybar)} />
+          <Readout label={en ? 'Total error with this $c$' : 'Error total con este $c$'} value={num(sse, 4)} emphasis color={C_CURVE} />
+          <Readout label={en ? 'MLE error · JS' : 'Error del EMV · JS'} value={`${num(sseMLE, 4)} · ${num(sseJS, 4)}`} />
+          <Readout label={en ? 'MLE / this $c$' : 'EMV / este $c$'} value={num(sseMLE / sse, 2)} />
+          <Readout label={en ? 'Improve · worsen' : 'Mejoran · empeoran'} value={`${better} · ${worse}`} />
+          <Readout label={en ? 'Optimal $c$ in hindsight' : '$c$ óptimo a posteriori'} value={num(st.cStar, 3)} />
           {Math.abs(c - st.cJS) < 0.004 ? (
             <Callout tone="good">
-              <RichText text={`James-Stein elige $c = ${num(st.cJS, 3)}$ solo con los 45 primeros turnos; el mejor $c$ con la temporada completa en la mano es ${num(st.cStar, 3)}. El error baja de ${num(sseMLE, 4)} a ${num(sseJS, 4)}.`} />
+              <RichText text={en ? `James–Stein chooses $c = ${num(st.cJS, 3)}$ using only the first 45 at-bats; the best $c$ with the whole season known is ${num(st.cStar, 3)}. Error falls from ${num(sseMLE, 4)} to ${num(sseJS, 4)}.` : `James-Stein elige $c = ${num(st.cJS, 3)}$ solo con los 45 primeros turnos; el mejor $c$ con la temporada completa en la mano es ${num(st.cStar, 3)}. El error baja de ${num(sseMLE, 4)} a ${num(sseJS, 4)}.`} />
             </Callout>
           ) : c > 0.95 ? (
             <Callout tone="info">
-              <RichText text="Con $c = 1$ cada jugador se predice con su propio promedio: es el EMV. Clemente, con .400, no repetirá esa marca." />
+              <RichText text={en ? 'With $c = 1$, each player is predicted by their own average: the MLE. Clemente, at .400, will not repeat that mark.' : 'Con $c = 1$ cada jugador se predice con su propio promedio: es el EMV. Clemente, con .400, no repetirá esa marca.'} />
             </Callout>
           ) : null}
         </>
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-        <RichText text={`Promedio de bateo: primeros ${AT_BATS} turnos, pronóstico y resto de la temporada de 1970`} />
+        <RichText text={en ? `Batting average: first ${AT_BATS} at-bats, forecast and rest of the 1970 season` : `Promedio de bateo: primeros ${AT_BATS} turnos, pronóstico y resto de la temporada de 1970`} />
       </div>
-      <Plot x={[xlo, xhi]} y={[-0.6, k + 0.6]} equal={false} height={narrow ? 380 : 420} grid={false} axes={false} ticks={false} margin={{ left: nameW, right: 10, top: 4, bottom: 18 }} ariaLabel="Promedios observados, pronósticos contraídos y promedios del resto de la temporada">
+      <Plot x={[xlo, xhi]} y={[-0.6, k + 0.6]} equal={false} height={narrow ? 380 : 420} grid={false} axes={false} ticks={false} margin={{ left: nameW, right: 10, top: 4, bottom: 18 }} ariaLabel={en ? 'Observed averages, shrunk forecasts and averages for the rest of the season' : 'Promedios observados, pronósticos contraídos y promedios del resto de la temporada'}>
         {[0.15, 0.2, 0.25, 0.3, 0.35, 0.4].map((t) => (
           <g key={t}>
             <Segment from={[t, 0.3]} to={[t, k + 0.5]} color="var(--viz-grid)" width={1} />
@@ -117,24 +119,24 @@ export default function BaseballShrinkage() {
       <div style={{ marginTop: '0.2rem' }}>
         <Legend
           items={[
-            { label: 'primeros 45 turnos $y_i$ (EMV)', color: C_X, kind: 'dot' },
-            { label: 'resto de la temporada', color: C_TRUE, kind: 'dot' },
-            { label: 'pronóstico mejor que el EMV', color: C_GOOD, kind: 'arrow' },
-            { label: 'peor', color: C_BAD, kind: 'arrow' },
+            { label: en ? 'first 45 at-bats $y_i$ (MLE)' : 'primeros 45 turnos $y_i$ (EMV)', color: C_X, kind: 'dot' },
+            { label: en ? 'rest of the season' : 'resto de la temporada', color: C_TRUE, kind: 'dot' },
+            { label: en ? 'forecast better than MLE' : 'pronóstico mejor que el EMV', color: C_GOOD, kind: 'arrow' },
+            { label: en ? 'worse' : 'peor', color: C_BAD, kind: 'arrow' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.25rem' }}>
-        <RichText text="Error cuadrático total $\sum_i (\bar y + c\,(y_i - \bar y) - \text{resto}_i)^2$ según $c$" />
+        <RichText text={en ? 'Total squared error $\\sum_i (\\bar y + c\\,(y_i - \\bar y) - \\text{rest}_i)^2$ versus $c$' : 'Error cuadrático total $\\sum_i (\\bar y + c\\,(y_i - \\bar y) - \\text{resto}_i)^2$ según $c$'} />
       </div>
-      <Plot x={[0, 1]} y={[0, ymaxSSE]} equal={false} height={narrow ? 160 : 190} grid xStep={0.1} yStep={0.02} margin={{ left: 44, bottom: 20, top: 6, right: 10 }} xLabel="c" ariaLabel="Error cuadrático total en función del factor de contracción">
+      <Plot x={[0, 1]} y={[0, ymaxSSE]} equal={false} height={narrow ? 160 : 190} grid xStep={0.1} yStep={0.02} margin={{ left: 44, bottom: 20, top: 6, right: 10 }} xLabel="c" ariaLabel={en ? 'Total squared error versus shrinkage factor' : 'Error cuadrático total en función del factor de contracción'}>
         <FunctionGraph f={(x) => batterSSE(x, st.y, st.ybar)} domain={[0, 1]} color={C_CURVE} width={2.5} />
         <Segment from={[st.cJS, 0]} to={[st.cJS, ymaxSSE]} color={C_JS} width={1.5} dashed />
         <Segment from={[st.cStar, 0]} to={[st.cStar, ymaxSSE * 0.55]} color={C_TRUE} width={1.25} dashed />
         <Label at={[st.cJS, ymaxSSE]} text="James-Stein" offset={[40, 8]} size={11} color={C_JS} />
-        <Label at={[st.cStar, ymaxSSE * 0.55]} text="óptimo" offset={[-24, 0]} size={11} color={C_TRUE} />
+        <Label at={[st.cStar, ymaxSSE * 0.55]} text={en ? 'optimal' : 'óptimo'} offset={[-24, 0]} size={11} color={C_TRUE} />
         <PointMark at={[1, sseMLE]} color={C_X} r={4.5} />
-        <Label at={[1, sseMLE]} text="EMV" offset={[-22, -12]} size={11} color={C_X} />
+        <Label at={[1, sseMLE]} text={en ? 'MLE' : 'EMV'} offset={[-22, -12]} size={11} color={C_X} />
         <PointMark at={[c, sse]} color={C_CURVE} r={6} />
       </Plot>
     </Widget>

@@ -45,7 +45,9 @@ const KINDS = [
   { key: 'reach' as const, label: 'alcanzables', color: VIZ(1) },
 ];
 
-export default function GroundingExplosion() {
+export default function GroundingExplosion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const whyEn: Record<string, string> = { 'load-truck': 'each truck loads only at locations in its city', 'unload-truck': 'each truck unloads only at locations in its city', 'load-airplane': 'an airplane is only at airports', 'unload-airplane': 'an airplane is only at airports', 'drive-truck': 'a truck never leaves its city', 'fly-airplane': 'nothing is pruned: an airplane flies between any two airports' };
   const [C, setC] = useState(5);
   const [L, setL] = useState(4);
   const [P, setP] = useState(20);
@@ -70,6 +72,7 @@ export default function GroundingExplosion() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setC(5);
         setL(4);
@@ -77,18 +80,18 @@ export default function GroundingExplosion() {
         setA(2);
         setDrive('four');
       }}
-      hint="Mueve los tamaños y compara las tres barras de cada esquema. La escala es logarítmica: cada marca es un factor 10."
+      hint={en ? 'Change the sizes and compare the three bars for each schema. The scale is logarithmic: each tick is a factor of 10.' : 'Mueve los tamaños y compara las tres barras de cada esquema. La escala es logarítmica: cada marca es un factor 10.'}
       controls={
         <>
-          <Slider label="Ciudades $C$" value={C} min={1} max={30} step={1} onChange={setC} format={(v) => String(v)} />
-          <Slider label="Lugares por ciudad $L$" value={L} min={1} max={10} step={1} onChange={setL} format={(v) => String(v)} />
-          <Slider label="Paquetes $P$" value={P} min={1} max={200} step={1} onChange={setP} format={(v) => String(v)} />
-          <Slider label="Aviones $A$" value={A} min={1} max={10} step={1} onChange={setA} format={(v) => String(v)} />
+          <Slider label={en ? 'Cities $C$' : 'Ciudades $C$'} value={C} min={1} max={30} step={1} onChange={setC} format={(v) => String(v)} />
+          <Slider label={en ? 'Locations per city $L$' : 'Lugares por ciudad $L$'} value={L} min={1} max={10} step={1} onChange={setL} format={(v) => String(v)} />
+          <Slider label={en ? 'Packages $P$' : 'Paquetes $P$'} value={P} min={1} max={200} step={1} onChange={setP} format={(v) => String(v)} />
+          <Slider label={en ? 'Airplanes $A$' : 'Aviones $A$'} value={A} min={1} max={10} step={1} onChange={setA} format={(v) => String(v)} />
           <Segmented
-            label="Parámetros de drive-truck"
+            label={en ? 'drive-truck parameters' : 'Parámetros de drive-truck'}
             value={drive}
             options={[
-              { value: 'four', label: '4 (con ?city)' },
+              { value: 'four', label: en ? '4 (with ?city)' : '4 (con ?city)' },
               { value: 'three', label: '3 (same-city)' },
             ]}
             onChange={setDrive}
@@ -97,19 +100,19 @@ export default function GroundingExplosion() {
       }
       readouts={
         <>
-          <Readout label="Objetos" value={fmtCount(O)} />
-          <Readout label="Sin tipos" value={`${fmtCount(total.untyped)} acciones`} color={VIZ(8)} />
-          <Readout label="Con tipos" value={`${fmtCount(total.typed)} acciones`} color={VIZ(2)} />
-          <Readout label="Alcanzables" value={`${fmtCount(total.reach)} acciones`} color={VIZ(1)} emphasis />
-          <Readout label="Memoria: con tipos → alcanzables" value={`${fmtBytes(total.typed * BYTES_PER_ACTION)} → ${fmtBytes(total.reach * BYTES_PER_ACTION)}`} />
+          <Readout label={en ? 'Objects' : 'Objetos'} value={fmtCount(O)} />
+          <Readout label={en ? 'Untyped' : 'Sin tipos'} value={`${fmtCount(total.untyped)} ${en ? 'actions' : 'acciones'}`} color={VIZ(8)} />
+          <Readout label={en ? 'Typed' : 'Con tipos'} value={`${fmtCount(total.typed)} ${en ? 'actions' : 'acciones'}`} color={VIZ(2)} />
+          <Readout label={en ? 'Reachable' : 'Alcanzables'} value={`${fmtCount(total.reach)} ${en ? 'actions' : 'acciones'}`} color={VIZ(1)} emphasis />
+          <Readout label={en ? 'Memory: typed → reachable' : 'Memoria: con tipos → alcanzables'} value={`${fmtBytes(total.typed * BYTES_PER_ACTION)} → ${fmtBytes(total.reach * BYTES_PER_ACTION)}`} />
           <Callout tone={total.typed / total.reach > 20 ? 'warn' : 'info'}>
-            <RichText text={`La poda deja ${(100 * total.reach / total.typed).toFixed(total.reach / total.typed < 0.01 ? 2 : 1)} % de las acciones con tipos. Lo que más se poda ahora es ${top.name} (factor ${fmtCount(Math.round(top.typed / top.reach))}): ${WHY[top.name]}.`} />
+            <RichText text={en ? `Pruning leaves ${(100 * total.reach / total.typed).toFixed(total.reach / total.typed < 0.01 ? 2 : 1)} % of typed actions. The most pruned now is ${top.name} (factor ${fmtCount(Math.round(top.typed / top.reach))}): ${whyEn[top.name]}.` : `La poda deja ${(100 * total.reach / total.typed).toFixed(total.reach / total.typed < 0.01 ? 2 : 1)} % de las acciones con tipos. Lo que más se poda ahora es ${top.name} (factor ${fmtCount(Math.round(top.typed / top.reach))}): ${WHY[top.name]}.`} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label="Acciones instanciadas por esquema en escala logarítmica">
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Ground actions per schema on a logarithmic scale' : 'Acciones instanciadas por esquema en escala logarítmica'}>
           {Array.from({ length: decades + 1 }, (_, d) => d)
             .filter((d) => decades <= 10 || d % 2 === 0)
             .map((d) => (
@@ -131,7 +134,7 @@ export default function GroundingExplosion() {
                 </text>
                 {!isTot && (
                   <text x={labelW} y={r2(y0 + 3 * bh + 9)} textAnchor="end" style={{ font: '9px var(--font-sans)', fill: 'var(--ink-3)' }}>
-                    {`${r.k} parámetros`}
+                    {`${r.k} ${en ? 'parameters' : 'parámetros'}`}
                   </text>
                 )}
                 {KINDS.map((k, j) => {
@@ -151,7 +154,7 @@ export default function GroundingExplosion() {
           })}
         </svg>
         <div style={{ marginTop: '0.3rem' }}>
-          <Legend items={KINDS.map((k) => ({ label: k.label, color: k.color, kind: 'area' as const }))} />
+          <Legend items={KINDS.map((k) => ({ label: en ? ({ untyped: 'untyped', typed: 'typed', reach: 'reachable' } as Record<string, string>)[k.key] : k.label, color: k.color, kind: 'area' as const }))} />
         </div>
       </div>
     </Widget>

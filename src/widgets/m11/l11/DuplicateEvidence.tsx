@@ -32,7 +32,8 @@ function disagreementArea(m: number): number {
   return (s / (3 * N));
 }
 
-export default function DuplicateEvidence() {
+export default function DuplicateEvidence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(420, 240);
   const [m, setM] = useState(2);
@@ -80,8 +81,8 @@ export default function DuplicateEvidence() {
 
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   const msg = agree
-    ? `Aquí las dos reglas eligen la misma clase, aunque Naive Bayes dice ${pct(pNB, 1)} y la probabilidad verdadera es ${pct(pTrue, 1)}.`
-    : `Este punto está en una de las regiones sombreadas: Naive Bayes elige ${pNB > 0.5 ? '+' : '−'} y la regla óptima ${pTrue > 0.5 ? '+' : '−'}.`;
+    ? (en ? `Here both rules choose the same class, although Naive Bayes reports ${pct(pNB, 1)} and the true probability is ${pct(pTrue, 1)}.` : `Aquí las dos reglas eligen la misma clase, aunque Naive Bayes dice ${pct(pNB, 1)} y la probabilidad verdadera es ${pct(pTrue, 1)}.`)
+    : (en ? `This point is in a shaded region: Naive Bayes chooses ${pNB > 0.5 ? "+" : "−"} and the optimal rule ${pTrue > 0.5 ? "+" : "−"}.` : `Este punto está en una de las regiones sombreadas: Naive Bayes elige ${pNB > 0.5 ? '+' : '−'} y la regla óptima ${pTrue > 0.5 ? '+' : '−'}.`);
 
   return (
     <Widget
@@ -89,13 +90,13 @@ export default function DuplicateEvidence() {
         setM(2);
         setPt([0.8, 0.3]);
       }}
-      hint="Arrastra el punto $(p, q)$ y sube el número de copias $m$ del atributo A."
-      controls={<Slider label="Copias de A, $m$" value={m} min={1} max={10} step={1} onChange={setM} />}
+      hint={en ? "Drag point $(p, q)$ and increase the number $m$ of copies of feature A." : "Arrastra el punto $(p, q)$ y sube el número de copias $m$ del atributo A."}
+      controls={<Slider label={en ? "Copies of A, $m$" : "Copias de A, $m$"} value={m} min={1} max={10} step={1} onChange={setM} />}
       readouts={
         <>
-          <Readout label="P(+ | E) verdadera" value={pct(pTrue, 1)} color="var(--ink-2)" />
-          <Readout label="P(+ | E) de Naive Bayes" value={pct(pNB, 1)} color="var(--viz-5)" emphasis />
-          <Readout label="Área en la que discrepan las decisiones" value={pct(area, 1)} />
+          <Readout label={en ? "True P(+ | E)" : "P(+ | E) verdadera"} value={pct(pTrue, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "Naive Bayes P(+ | E)" : "P(+ | E) de Naive Bayes"} value={pct(pNB, 1)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Area where decisions disagree" : "Área en la que discrepan las decisiones"} value={pct(area, 1)} />
           <Callout tone={agree ? 'info' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -103,7 +104,7 @@ export default function DuplicateEvidence() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Plano $(p, q)$ con $p = P(+ \\mid A)$, $q = P(+ \\mid C)$: por encima de cada curva se elige la clase +`} />
+        <RichText text={en ? `Plane $(p, q)$ with $p = P(+ \\mid A)$, $q = P(+ \\mid C)$: above each curve class + is chosen` : `Plano $(p, q)$ con $p = P(+ \\mid A)$, $q = P(+ \\mid C)$: por encima de cada curva se elige la clase +`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, width: '100%', touchAction: 'none' }}>
         <svg
@@ -112,7 +113,7 @@ export default function DuplicateEvidence() {
           width={Wd}
           height={Hd}
           role="img"
-          aria-label="Fronteras de decisión óptima y de Naive Bayes en el plano p, q"
+          aria-label={en ? "Optimal and Naive Bayes decision boundaries in the p, q plane" : "Fronteras de decisión óptima y de Naive Bayes en el plano p, q"}
           style={{ display: 'block', maxWidth: '100%' }}
           onPointerMove={(e) => drag && setPt(toLocal(e))}
           onPointerUp={() => setDrag(false)}
@@ -155,7 +156,7 @@ export default function DuplicateEvidence() {
           <g
             role="slider"
             tabIndex={0}
-            aria-label="punto (p, q)"
+            aria-label={en ? "point (p, q)" : "punto (p, q)"}
             aria-valuetext={`p = ${p.toFixed(2)}, q = ${q.toFixed(2)}`}
             style={{ cursor: 'grab' }}
             onPointerDown={(e) => {
@@ -179,9 +180,9 @@ export default function DuplicateEvidence() {
       </div>
       <Legend
         items={[
-          { label: 'regla óptima: q = 1 − p', color: 'var(--ink-2)', kind: 'dash' },
-          { label: `Naive Bayes con A contado ${m} ${m === 1 ? 'vez' : 'veces'}`, color: 'var(--viz-5)', kind: 'line' },
-          { label: 'las decisiones discrepan', color: 'var(--viz-5)', kind: 'area' },
+          { label: en ? 'optimal rule: q = 1 − p' : 'regla óptima: q = 1 − p', color: 'var(--ink-2)', kind: 'dash' },
+          { label: en ? `Naive Bayes counting A ${m} ${m === 1 ? 'time' : 'times'}` : `Naive Bayes con A contado ${m} ${m === 1 ? 'vez' : 'veces'}`, color: 'var(--viz-5)', kind: 'line' },
+          { label: en ? 'decisions disagree' : 'las decisiones discrepan', color: 'var(--viz-5)', kind: 'area' },
         ]}
       />
     </Widget>

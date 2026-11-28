@@ -22,7 +22,8 @@ const C_ADJ = 'var(--viz-3)';
 const ZA = 1.959964;
 const ZB = 0.841621;
 
-export default function CupedVariance() {
+export default function CupedVariance({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rho, setRho] = useState(DEFAULTS.rho);
   const [ni, setNi] = useState(DEFAULTS.ni);
@@ -136,7 +137,11 @@ export default function CupedVariance() {
   const aR = stepArea(sim.dR.centers, sim.dR.heights, sim.dR.w, sxH, syH);
   const aA = stepArea(sim.dA.centers, sim.dA.heights, sim.dA.w, sxH, syH);
 
-  const verdict = post
+  const verdict = en
+    ? post
+      ? { tone: 'warn' as const, text: `**Post-treatment covariate: bias.** Treatment shifts $X$ by ${GAMMA}, and adjustment subtracts $\\hat\\theta\\,\\Delta X$ from the effect. The adjusted estimator averages ${f2(mA, 3)}, not ${f2(delta, 2)} (bias ${f2(biasAdj, 3)}, Monte Carlo error ${f2(mcErr, 3)}). Adjust only for measurements before treatment.` }
+      : { tone: 'good' as const, text: `**Unbiased and more precise.** With $\\rho = ${f2(rho, 2)}$ variance is multiplied by $1 - \\rho^2 = ${f2(1 - rho * rho, 3)}$ (simulated: ${f2((sA / sR) ** 2, 3)}). The same power needs ${pctf(1 - nAdj / nRaw, 0)} fewer users.` }
+    : post
     ? { tone: 'warn' as const, text: `**Covariable posterior: sesgo.** El tratamiento mueve $X$ en ${GAMMA}, y el ajuste resta $\\hat\\theta\\,\\Delta X$ al efecto. La media del estimador ajustado es ${f2(mA, 3)}, no ${f2(delta, 2)} (sesgo ${f2(biasAdj, 3)}, con error de Monte Carlo ${f2(mcErr, 3)}). Ajustar solo por lo medido antes del tratamiento.` }
     : { tone: 'good' as const, text: `**Insesgado y más preciso.** Con $\\rho = ${f2(rho, 2)}$ la varianza se multiplica por $1 - \\rho^2 = ${f2(1 - rho * rho, 3)}$ (simulada: ${f2((sA / sR) ** 2, 3)}). Para la misma potencia hacen falta un ${pctf(1 - nAdj / nRaw, 0)} menos de usuarios.` };
 
@@ -150,23 +155,23 @@ export default function CupedVariance() {
         setPost(DEFAULTS.post);
         setSeed(0);
       }}
-      hint="Sube la correlación $\rho$: la nube se alinea con la recta y la curva aguamarina (CUPED) se estrecha a $\sqrt{1-\rho^2}$ de la violeta. Activa la covariable posterior: el estimador ajustado deja de apuntar al efecto verdadero."
+      hint={en ? 'Increase correlation $\\rho$: the cloud aligns with the line and the aquamarine CUPED curve narrows to $\\sqrt{1-\\rho^2}$ of the violet curve. Enable the post-treatment covariate: the adjusted estimator no longer targets the true effect.' : 'Sube la correlación $\\rho$: la nube se alinea con la recta y la curva aguamarina (CUPED) se estrecha a $\\sqrt{1-\\rho^2}$ de la violeta. Activa la covariable posterior: el estimador ajustado deja de apuntar al efecto verdadero.'}
       controls={
         <>
-          <Slider label="Correlación $\rho$ entre la métrica previa y la del experimento" value={rho} min={0} max={0.98} step={0.01} onChange={setRho} format={(v) => v.toFixed(2)} />
-          <Slider label="Usuarios por brazo $n$" value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Slider label="Efecto verdadero $\delta$ (en desviaciones típicas)" value={delta} min={0} max={0.5} step={0.01} onChange={setDelta} format={(v) => v.toFixed(2)} />
-          <Toggle label="La covariable se mide después y el tratamiento la afecta" checked={post} onChange={setPost} color={COL.bad} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros 400 experimentos</Button>
+          <Slider label={en ? 'Correlation $\\rho$ between prior and experiment metrics' : 'Correlación $\\rho$ entre la métrica previa y la del experimento'} value={rho} min={0} max={0.98} step={0.01} onChange={setRho} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? 'Users per arm $n$' : 'Usuarios por brazo $n$'} value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? 'True effect $\\delta$ (standard deviations)' : 'Efecto verdadero $\\delta$ (en desviaciones típicas)'} value={delta} min={0} max={0.5} step={0.01} onChange={setDelta} format={(v) => v.toFixed(2)} />
+          <Toggle label={en ? 'Covariate is measured after and affected by treatment' : 'La covariable se mide después y el tratamiento la afecta'} checked={post} onChange={setPost} color={COL.bad} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another 400 experiments' : 'Otros 400 experimentos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error estándar sin ajuste | CUPED (teoría)" value={`${f2(seRaw, 3)} | ${f2(seAdj, 3)}`} />
-          <Readout label="Desv. típica simulada sin ajuste | CUPED" value={`${f2(sR, 3)} | ${f2(sA, 3)}`} />
-          <Readout label="Semianchura del IC al 95 %: sin ajuste | CUPED" value={`±${f2(ZA * seRaw, 3)} | ±${f2(ZA * seAdj, 3)}`} />
-          <Readout label="$n$ por brazo para 80 % de potencia: sin ajuste | CUPED" value={delta > 0.005 ? `${Math.ceil(nRaw).toLocaleString('es-ES')} | ${Math.ceil(nAdj).toLocaleString('es-ES')}` : 'con $\\delta = 0$ no aplica'} />
-          <Readout label="Media de las estimaciones: sin ajuste | CUPED (verdad)" value={`${f2(mR, 3)} | ${f2(mA, 3)} (${f2(delta, 2)})`} emphasis={post} />
+          <Readout label={en ? 'Standard error, unadjusted | CUPED (theory)' : 'Error estándar sin ajuste | CUPED (teoría)'} value={`${f2(seRaw, 3)} | ${f2(seAdj, 3)}`} />
+          <Readout label={en ? 'Simulated SD, unadjusted | CUPED' : 'Desv. típica simulada sin ajuste | CUPED'} value={`${f2(sR, 3)} | ${f2(sA, 3)}`} />
+          <Readout label={en ? '95 % CI half-width: unadjusted | CUPED' : 'Semianchura del IC al 95 %: sin ajuste | CUPED'} value={`±${f2(ZA * seRaw, 3)} | ±${f2(ZA * seAdj, 3)}`} />
+          <Readout label={en ? '$n$ per arm for 80 % power: unadjusted | CUPED' : '$n$ por brazo para 80 % de potencia: sin ajuste | CUPED'} value={delta > 0.005 ? `${Math.ceil(nRaw).toLocaleString(en ? 'en-US' : 'es-ES')} | ${Math.ceil(nAdj).toLocaleString(en ? 'en-US' : 'es-ES')}` : (en ? 'not applicable for $\\delta = 0$' : 'con $\\delta = 0$ no aplica')} />
+          <Readout label={en ? 'Mean estimates: unadjusted | CUPED (truth)' : 'Media de las estimaciones: sin ajuste | CUPED (verdad)'} value={`${f2(mR, 3)} | ${f2(mA, 3)} (${f2(delta, 2)})`} emphasis={post} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -176,25 +181,25 @@ export default function CupedVariance() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={post ? 'Covariable posterior $X\'$ frente a la métrica $Y$ (una muestra)' : 'Métrica previa $X$ frente a la métrica del experimento $Y$ (una muestra)'} />
+            <RichText text={en ? (post ? "Post-treatment covariate $X'$ versus metric $Y$ (one sample)" : 'Prior metric $X$ versus experiment metric $Y$ (one sample)') : (post ? 'Covariable posterior $X\'$ frente a la métrica $Y$ (una muestra)' : 'Métrica previa $X$ frente a la métrica del experimento $Y$ (una muestra)')} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mP} sx={sxP} sy={syP} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(-3, 3, 6)} xLabel={post ? 'X\' (medida después, afectada por el tratamiento)' : 'X (antes del experimento)'} ariaLabel="Diagrama de dispersión de la métrica previa y la métrica del experimento">
+            <Frame width={wA} height={hP} m={mP} sx={sxP} sy={syP} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(-3, 3, 6)} xLabel={en ? (post ? "X' (measured after, affected by treatment)" : 'X (before experiment)') : (post ? 'X\' (medida después, afectada por el tratamiento)' : 'X (antes del experimento)')} ariaLabel={en ? 'Scatter plot of prior and experiment metrics' : 'Diagrama de dispersión de la métrica previa y la métrica del experimento'}>
               {sample.pts.map((q, i) => (
                 <circle key={i} cx={sxP(q.x)} cy={syP(q.y)} r={narrow ? 2.6 : 3.2} fill={q.t ? COL.trt : COL.ctrl} fillOpacity={0.7} />
               ))}
               <line x1={sxP(-3.4)} x2={sxP(3.4 + (post ? GAMMA : 0))} y1={syP(sample.my + sample.theta * (-3.4 - sample.mx))} y2={syP(sample.my + sample.theta * (3.4 + (post ? GAMMA : 0) - sample.mx))} stroke="var(--ink)" strokeWidth={2} />
               <SvgText x={mP.l + 6} y={mP.t + 12} size={10.5}>
-                {`pendiente ajustada θ = ${f2(sample.theta, 2)}`}
+                {`${en ? 'fitted slope' : 'pendiente ajustada'} θ = ${f2(sample.theta, 2)}`}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Efecto estimado en 400 experimentos repetidos (línea: efecto verdadero)" />
+            <RichText text={en ? 'Estimated effect across 400 repeated experiments (line: true effect)' : 'Efecto estimado en 400 experimentos repetidos (línea: efecto verdadero)'} />
           </div>
-          <Frame width={wA} height={hH} m={mH} sx={sxH} sy={syH} xTicks={linearTicks(sim.lo, sim.hi, narrow ? 4 : 6)} yTicks={[]} xLabel="efecto estimado" ariaLabel="Distribución del efecto estimado con y sin ajuste por la covariable previa">
+          <Frame width={wA} height={hH} m={mH} sx={sxH} sy={syH} xTicks={linearTicks(sim.lo, sim.hi, narrow ? 4 : 6)} yTicks={[]} xLabel={en ? 'estimated effect' : 'efecto estimado'} ariaLabel={en ? 'Estimated effect distribution with and without prior covariate adjustment' : 'Distribución del efecto estimado con y sin ajuste por la covariable previa'}>
             <path d={aR.fill} fill={C_RAW} fillOpacity={0.22} stroke="none" />
             <path d={aR.line} fill="none" stroke={C_RAW} strokeWidth={1.8} />
             <path d={aA.fill} fill={C_ADJ} fillOpacity={0.3} stroke="none" />
@@ -206,11 +211,11 @@ export default function CupedVariance() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'brazo de control', color: COL.ctrl, kind: 'dot' },
-            { label: 'brazo de tratamiento', color: COL.trt, kind: 'dot' },
-            { label: 'sin ajuste', color: C_RAW, kind: 'area' },
+            { label: en ? 'control arm' : 'brazo de control', color: COL.ctrl, kind: 'dot' },
+            { label: en ? 'treatment arm' : 'brazo de tratamiento', color: COL.trt, kind: 'dot' },
+            { label: en ? 'unadjusted' : 'sin ajuste', color: C_RAW, kind: 'area' },
             { label: 'CUPED', color: C_ADJ, kind: 'area' },
-            { label: 'efecto verdadero', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'true effect' : 'efecto verdadero', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

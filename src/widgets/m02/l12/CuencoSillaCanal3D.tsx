@@ -79,12 +79,13 @@ function pathMatrix(s: number, th: number, l1: number, l2: number): Mat2 {
  * Interactivo de m02-l12: superficies z = xᵀAx (cuenco, cúpula, silla, canal) controladas por λ₁, λ₂ y el giro de Q,
  * con la factorización QΛQᵀ animada como girar, escalar y deshacer el giro.
  */
-export default function CuencoSillaCanal3D() {
+export default function CuencoSillaCanal3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [l1, setL1] = useState(DEF.l1);
   const [l2, setL2] = useState(DEF.l2);
   const [thDeg, setThDeg] = useState(DEF.th);
@@ -116,14 +117,14 @@ function Inner() {
   const tol = 1e-9;
   const kind =
     l1 > tol && l2 > tol
-      ? { name: 'Cuenco: definida positiva, el origen es un mínimo estricto.', tone: 'good' as const }
+      ? { name: (en ? 'Bowl: positive definite, the origin is a strict minimum.' : 'Cuenco: definida positiva, el origen es un mínimo estricto.'), tone: 'good' as const }
       : l1 < -tol && l2 < -tol
-        ? { name: 'Cúpula: definida negativa, el origen es un máximo estricto.', tone: 'good' as const }
+        ? { name: (en ? 'Dome: negative definite, the origin is a strict maximum.' : 'Cúpula: definida negativa, el origen es un máximo estricto.'), tone: 'good' as const }
         : (l1 > tol && l2 < -tol) || (l1 < -tol && l2 > tol)
-          ? { name: 'Silla: indefinida. Sube en una dirección propia y baja en la otra.', tone: 'warn' as const }
+          ? { name: (en ? 'Saddle: indefinite. It rises in one eigendirection and falls in the other.' : 'Silla: indefinida. Sube en una dirección propia y baja en la otra.'), tone: 'warn' as const }
           : Math.abs(l1) <= tol && Math.abs(l2) <= tol
-            ? { name: 'Plano: la forma es cero.', tone: 'info' as const }
-            : { name: 'Canal: semidefinida. Hay una recta entera de mínimos (o máximos): el origen no es estricto.', tone: 'info' as const };
+            ? { name: (en ? 'Plane: the form is zero.' : 'Plano: la forma es cero.'), tone: 'info' as const }
+            : { name: (en ? 'Channel: semidefinite. A whole line consists of minima (or maxima): the origin is not strict.' : 'Canal: semidefinida. Hay una recta entera de mínimos (o máximos): el origen no es estricto.'), tone: 'info' as const };
 
   // panel 2D: recorrido de la factorización
   const M = pathMatrix(s, th, l1, l2);
@@ -139,8 +140,9 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra la escena para girarla. Cambia el signo de $\lambda_2$ para pasar de cuenco a canal y a silla; en el panel plano, recorre los tres factores de $\mat{Q}\mat{\Lambda}\mat{Q}\T$."
+      hint={en ? "Drag to rotate the scene. Change the sign of $\\lambda_2$ to move from bowl to channel to saddle; in the flat panel, step through the three factors of $\\mat{Q}\\mat{\\Lambda}\\mat{Q}\\T$." : "Arrastra la escena para girarla. Cambia el signo de $\\lambda_2$ para pasar de cuenco a canal y a silla; en el panel plano, recorre los tres factores de $\\mat{Q}\\mat{\\Lambda}\\mat{Q}\\T$."}
       onReset={() => {
         setL1(DEF.l1);
         setL2(DEF.l2);
@@ -150,14 +152,14 @@ function Inner() {
       }}
       controls={
         <>
-          <ControlGroup title="Espectro y giro">
+          <ControlGroup title={en ? "Spectrum and rotation" : "Espectro y giro"}>
             <Slider label="$\lambda_1$" value={l1} min={-1.5} max={1.5} step={0.05} onChange={setL1} color="var(--viz-2)" />
             <Slider label="$\lambda_2$" value={l2} min={-1.5} max={1.5} step={0.05} onChange={setL2} color="var(--viz-3)" />
-            <Slider label="Ángulo $\theta$ de $\mat{Q}$" value={thDeg} min={0} max={180} step={1} onChange={setThDeg} format={(v) => `${v.toFixed(0)}°`} />
+            <Slider label={en ? "Angle $\\theta$ of $\\mat{Q}$" : "Ángulo $\\theta$ de $\\mat{Q}$"} value={thDeg} min={0} max={180} step={1} onChange={setThDeg} format={(v) => `${v.toFixed(0)}°`} />
           </ControlGroup>
-          <ControlGroup title="Vistas">
-            <Toggle label="Superficie en ejes propios" checked={align} onChange={setAlign} />
-            <Segmented label="Panel plano: aplicar hasta" options={STAGES} value={stage} onChange={setStage} />
+          <ControlGroup title={en ? "Views" : "Vistas"}>
+            <Toggle label={en ? "Surface in eigenaxes" : "Superficie en ejes propios"} checked={align} onChange={setAlign} />
+            <Segmented label={en ? "Flat panel: apply through" : "Panel plano: aplicar hasta"} options={STAGES} value={stage} onChange={setStage} />
           </ControlGroup>
         </>
       }
@@ -177,13 +179,13 @@ function Inner() {
           <div style={{ padding: '0 2px 6px' }}>
             <Legend
               items={[
-                { label: 'corte por $\\vb{q}_1$: $z = \\lambda_1 t^2$', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'corte por $\\vb{q}_2$: $z = \\lambda_2 t^2$', color: 'var(--viz-3)', kind: 'line' },
+                { label: (en ? 'section along $\\vb{q}_1$: $z = \\lambda_1 t^2$' : 'corte por $\\vb{q}_1$: $z = \\lambda_1 t^2$'), color: 'var(--viz-2)', kind: 'line' },
+                { label: (en ? 'section along $\\vb{q}_2$: $z = \\lambda_2 t^2$' : 'corte por $\\vb{q}_2$: $z = \\lambda_2 t^2$'), color: 'var(--viz-3)', kind: 'line' },
                 { label: '$z > 0$ / $z < 0$', color: 'var(--div-pos)', kind: 'area' },
               ]}
             />
           </div>
-          <Scene3D height={narrow ? 330 : 400} extent={2} camera={cam} ariaLabel="Superficie z = x transpuesta A x">
+          <Scene3D height={narrow ? 330 : 400} extent={2} camera={cam} ariaLabel={en ? "Surface z = x transpose A x" : "Superficie z = x transpuesta A x"}>
             <group rotation={[0, 0, shown]}>
               <PolarSurface f={fEig} radius={RAD} color={colorZ} opacity={0.9} />
               <Curve3D points={curves.p1} color={tk.viz[1]} width={3} />
@@ -197,9 +199,9 @@ function Inner() {
         </div>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: 4 }}>
-            <RichText text={`Círculo unidad tras aplicar: $${stageTex}$`} />
+            <RichText text={`${en ? "Unit circle after applying" : "Círculo unidad tras aplicar"}: $${stageTex}$`} />
           </div>
-          <Plot x={[-ext2, ext2]} y={[-ext2, ext2]} height={narrow ? 300 : 330} grid="major" ticks={false} ariaLabel="La factorización Q Lambda Q transpuesta aplicada al círculo unidad">
+          <Plot x={[-ext2, ext2]} y={[-ext2, ext2]} height={narrow ? 300 : 330} grid="major" ticks={false} ariaLabel={en ? "The Q Lambda Q transpose factorization applied to the unit circle" : "La factorización Q Lambda Q transpuesta aplicada al círculo unidad"}>
             <TransformedGrid matrix={M} step={0.5} extent={6} color="var(--ink-3)" opacity={0.22} highlightAxes={false} />
             <Curve points={circ} color="var(--ink-3)" width={1} dashed />
             <Curve points={img} color="var(--ink-2)" width={2} />
@@ -210,9 +212,9 @@ function Inner() {
           <div style={{ marginTop: 4 }}>
             <Legend
               items={[
-                { label: 'imagen de $\\vb{q}_1$', color: 'var(--viz-2)', kind: 'arrow' },
-                { label: 'imagen de $\\vb{q}_2$', color: 'var(--viz-3)', kind: 'arrow' },
-                { label: 'un vector cualquiera', color: 'var(--viz-1)', kind: 'arrow' },
+                { label: (en ? 'image of $\\vb{q}_1$' : 'imagen de $\\vb{q}_1$'), color: 'var(--viz-2)', kind: 'arrow' },
+                { label: (en ? 'image of $\\vb{q}_2$' : 'imagen de $\\vb{q}_2$'), color: 'var(--viz-3)', kind: 'arrow' },
+                { label: (en ? 'any vector' : 'un vector cualquiera'), color: 'var(--viz-1)', kind: 'arrow' },
               ]}
             />
           </div>

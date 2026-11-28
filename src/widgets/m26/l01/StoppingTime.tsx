@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useState } from 'react';
 import { Callout, Curve, Legend, Plot, PointMark, Readout, Segmented, Slider, Widget, type Vec2 } from '@/widgets/kit';
 
@@ -28,49 +30,51 @@ const points = (path: number[], from: number, to: number): Vec2[] =>
   path.slice(from, to + 1).map((value, i) => [from + i, value]);
 
 /** Dos futuros compatibles muestran qué decisiones pueden tomarse con la información disponible. */
-export default function StoppingTime() {
+export default function StoppingTime({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [rule, setRule] = useState<Rule>('ultimo');
   const [time, setTime] = useState(7);
   const a = stop(A, rule) <= time;
   const b = stop(B, rule) <= time;
   const sameHistory = A.slice(0, time + 1).every((value, n) => value === B[n]);
-  const answer = (event: boolean) => event ? 'Sí' : 'No';
+  const answer = (event: boolean) => event ? tr("Sí") : 'No';
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Cambia la regla y mueve el instante observado. En n = 7 compara las dos continuaciones posibles."
+      hint={tr("Cambia la regla y mueve el instante observado. En n = 7 compara las dos continuaciones posibles.")}
       onReset={() => { setRule('ultimo'); setTime(7); }}
       controls={
         <>
           <Segmented
-            label="Regla"
+            label={tr("Regla")}
             value={rule}
             onChange={setRule}
             options={[
-              { value: 'nivel', label: 'Primer paso por 5' },
-              { value: 'subidas', label: 'Dos subidas seguidas' },
-              { value: 'ultimo', label: 'Último máximo' },
+              { value: 'nivel', label: tr("Primer paso por 5") },
+              { value: 'subidas', label: tr("Dos subidas seguidas") },
+              { value: 'ultimo', label: tr("Último máximo") },
             ]}
           />
-          <Slider label="Información disponible hasta n" value={time} min={0} max={HORIZON} step={1} onChange={setTime} />
+          <Slider label={tr("Información disponible hasta n")} value={time} min={0} max={HORIZON} step={1} onChange={setTime} />
         </>
       }
       readouts={
         <>
-          <Readout label="¿La regla se ha cumplido en A?" value={answer(a)} />
-          <Readout label="¿La regla se ha cumplido en B?" value={answer(b)} />
+          <Readout label={tr("¿La regla se ha cumplido en A?")} value={answer(a)} />
+          <Readout label={tr("¿La regla se ha cumplido en B?")} value={answer(b)} />
           <Callout tone={sameHistory && a !== b ? 'warn' : 'info'}>
             {sameHistory && a !== b
-              ? 'Mismo pasado, respuestas distintas: no se puede decidir con la información disponible. La regla del último máximo mira al futuro.'
+              ? tr("Mismo pasado, respuestas distintas: no se puede decidir con la información disponible. La regla del último máximo mira al futuro.")
               : sameHistory
-                ? 'Las historias observadas coinciden. Las dos respuestas también coinciden en este instante; un único ejemplo así no demuestra que una regla sea tiempo de parada.'
-                : 'Los pasados ya son distintos, así que respuestas diferentes no prueban que se haya usado información futura.'}
+                ? tr("Las historias observadas coinciden. Las dos respuestas también coinciden en este instante; un único ejemplo así no demuestra que una regla sea tiempo de parada.")
+                : tr("Los pasados ya son distintos, así que respuestas diferentes no prueban que se haya usado información futura.")}
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.3, HORIZON + 0.3]} y={[-0.6, 6.8]} equal={false} height={260} xLabel="n" yLabel="Sₙ" xStep={1} yStep={1} ariaLabel="Dos paseos y sus posibles continuaciones después del instante observado">
+      <Plot x={[-0.3, HORIZON + 0.3]} y={[-0.6, 6.8]} equal={false} height={260} xLabel="n" yLabel="Sₙ" xStep={1} yStep={1} ariaLabel={tr("Dos paseos y sus posibles continuaciones después del instante observado")}>
         <Curve points={points(A, time, HORIZON)} color="var(--viz-1)" width={2} dashed />
         <Curve points={points(B, time, HORIZON)} color="var(--viz-8)" width={2} dashed />
         {time > 0 && <Curve points={points(A, 0, time)} color="var(--viz-1)" width={3} />}
@@ -79,12 +83,11 @@ export default function StoppingTime() {
         {!sameHistory && <PointMark at={[time, B[time]]} color="var(--viz-8)" r={4} />}
       </Plot>
       <Legend items={[
-        { label: 'Historia A', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'Historia B', color: 'var(--viz-8)', kind: 'line' },
+        { label: tr("Historia A"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("Historia B"), color: 'var(--viz-8)', kind: 'line' },
       ]} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0 0' }}>
-        La parte continua es lo observado y la discontinua muestra continuaciones posibles, no información disponible. El último máximo se define aquí en el horizonte fijo n = {HORIZON}; en caso de empate se toma el último instante.
-      </p>
+        {"\n        "}{tr("La parte continua es lo observado y la discontinua muestra continuaciones posibles, no información disponible. El último máximo se define aquí en el horizonte fijo n =")}{" "}{HORIZON}{""}{tr("; en caso de empate se toma el último instante.")}{"\n      "}</p>
     </Widget>
   );
 }

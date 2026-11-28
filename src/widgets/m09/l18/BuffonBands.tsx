@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, LineChart, Button, Player, useStepper, useWidth, useNarrow, r2, fmtCount, pct } from '@/widgets/kit';
 import { makeThrower, piEstimate, exactCoverage, pHit, Z95, type BuffonMode, type Throw } from './lib';
@@ -28,7 +29,8 @@ const C_HIT = 'var(--viz-1)';
 const C_MISS = 'var(--viz-2)';
 const C_OUT = 'var(--viz-8)';
 
-function ThrowsPanel({ mode, throws }: { mode: BuffonMode; throws: Throw[] }) {
+function ThrowsPanel({ mode, throws, locale }: { mode: BuffonMode; throws: Throw[]; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, w] = useWidth<HTMLDivElement>(320, 200);
   const size = Math.min(w, 300);
   const pad = 6;
@@ -42,7 +44,7 @@ function ThrowsPanel({ mode, throws }: { mode: BuffonMode; throws: Throw[] }) {
   }).join(' ');
   return (
     <div ref={ref} style={{ minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-      <svg width={size} height={size} role="img" aria-label={mode === 'dardos' ? 'Dardos en el cuadrado unidad' : 'Agujas sobre rectas paralelas'}>
+      <svg width={size} height={size} role="img" aria-label={mode === 'dardos' ? tr("Dardos en el cuadrado unidad", "Darts in the unit square") : tr("Agujas sobre rectas paralelas", "Needles over parallel lines")}>
         <rect x={pad} y={pad} width={r2(size - 2 * pad)} height={r2(size - 2 * pad)} fill="none" stroke="var(--line-strong)" strokeWidth={1} />
         {mode === 'dardos' ? (
           <>
@@ -67,7 +69,8 @@ function ThrowsPanel({ mode, throws }: { mode: BuffonMode; throws: Throw[] }) {
   );
 }
 
-function Forest({ reps }: { reps: { est: number; se: number; covers: boolean }[] }) {
+function Forest({ reps, locale }: { reps: { est: number; se: number; covers: boolean }[]; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, w] = useWidth<HTMLDivElement>(320, 200);
   const H = 220;
   const L = 34;
@@ -80,7 +83,7 @@ function Forest({ reps }: { reps: { est: number; se: number; covers: boolean }[]
   const dx = (w - L - R) / reps.length;
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <svg width={w} height={H} role="img" aria-label="Intervalos de 40 réplicas">
+      <svg width={w} height={H} role="img" aria-label={tr("Intervalos de 40 réplicas", "Intervals from 40 replicates")}>
         {[2.8, 3.0, 3.2, 3.4, 3.6].map((v) => (
           <g key={v}>
             <line x1={L} x2={w - R} y1={Y(v)} y2={Y(v)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -101,12 +104,13 @@ function Forest({ reps }: { reps: { est: number; se: number; covers: boolean }[]
           );
         })}
       </svg>
-      <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)', textAlign: 'center' }}>40 réplicas con la misma N; en rojo, las que no contienen π</div>
+      <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)', textAlign: 'center' }}>{tr("40 réplicas con la misma N; en rojo, las que no contienen π", "40 replicates with the same N; red indicates intervals that miss π")}</div>
     </div>
   );
 }
 
-export default function BuffonBands() {
+export default function BuffonBands({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [mode, setMode] = useState<BuffonMode>('dardos');
   const [seed, setSeed] = useState(1);
@@ -159,10 +163,10 @@ export default function BuffonBands() {
       band.push([n, clampY(est - Z95 * se), clampY(est + Z95 * se)]);
     }
     return [
-      { name: 'Estimación ± 1.96 SE', points: pts, band, color: C_HIT },
+      { name: tr("Estimación ± 1.96 SE", "Estimate ± 1.96 SE"), points: pts, band, color: C_HIT },
       { name: 'π', points: [[10, Math.PI], [NMAX, Math.PI]] as [number, number][], color: 'var(--ink-2)', dashed: true },
     ];
-  }, [traj, i, mode]);
+  }, [traj, i, mode, locale]);
 
   const cur = piEstimate(mode, traj.hitsAt[i], N);
   const inside = Number.isFinite(cur.est) && Math.abs(cur.est - Math.PI) <= Z95 * cur.se;
@@ -171,7 +175,7 @@ export default function BuffonBands() {
   const sigma = mode === 'dardos' ? 4 * Math.sqrt(pHit('dardos') * (1 - pHit('dardos'))) : Math.sqrt(Math.PI ** 3 / 2 - Math.PI ** 2);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setMode('dardos');
@@ -179,37 +183,37 @@ export default function BuffonBands() {
         stepper.setPlaying(false);
         stepper.setStep(INIT);
       }}
-      hint="Pulsa reproducir: la banda se estrecha como 1/√N. Cambia de semilla varias veces y cuenta cuántas veces la banda deja fuera a π. Prueba N = 10 con dardos: la cobertura exacta baja mucho del 95 %."
+      hint={tr("Pulsa reproducir: la banda se estrecha como 1/√N. Cambia de semilla varias veces y cuenta cuántas veces la banda deja fuera a π. Prueba N = 10 con dardos: la cobertura exacta baja mucho del 95 %.", "Press play: the band narrows as 1/√N. Change seed several times and count how often the band misses π. Try N = 10 with darts: exact coverage falls well below 95%.")}
       controls={
         <>
-          <Segmented label="Experimento" value={mode} options={[{ value: 'dardos', label: 'Dardos' }, { value: 'agujas', label: 'Agujas de Buffon' }]} onChange={(m) => setMode(m)} />
+          <Segmented label={tr("Experimento", "Experiment")} value={mode} options={[{ value: 'dardos', label: tr("Dardos", "Darts") }, { value: 'agujas', label: tr("Agujas de Buffon", "Buffon needles") }]} onChange={(m) => setMode(m)} />
           <Player stepper={stepper} label={(s) => `N = ${fmtCount(nAt(s))}`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra semilla ({seed})</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr('Otra semilla', 'Another seed')} ({seed})</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Estimación de π" value={Number.isFinite(cur.est) ? cur.est.toFixed(4) : '∞'} emphasis color={C_HIT} />
-          <Readout label="Error estándar estimado" value={Number.isFinite(cur.se) ? cur.se.toFixed(4) : '∞'} />
-          <Readout label="σ por lanzamiento" value={sigma.toFixed(3)} />
-          <Readout label="Cobertura exacta del IC al 95 %" value={pct(cover, 1)} />
-          <Readout label="Réplicas que contienen π" value={`${nCover} de ${REPS}`} color={nCover < REPS ? C_OUT : undefined} />
+          <Readout label={tr("Estimación de π", "Estimate of π")} value={Number.isFinite(cur.est) ? cur.est.toFixed(4) : '∞'} emphasis color={C_HIT} />
+          <Readout label={tr("Error estándar estimado", "Estimated standard error")} value={Number.isFinite(cur.se) ? cur.se.toFixed(4) : '∞'} />
+          <Readout label={tr("σ por lanzamiento", "σ per throw")} value={sigma.toFixed(3)} />
+          <Readout label={tr("Cobertura exacta del IC al 95 %", "Exact 95% CI coverage")} value={pct(cover, 1)} />
+          <Readout label={tr("Réplicas que contienen π", "Replicates containing π")} value={`${nCover} ${tr('de', 'of')} ${REPS}`} color={nCover < REPS ? C_OUT : undefined} />
           <Callout tone={inside ? 'good' : 'warn'}>
-            <RichText text={inside ? `Con esta semilla, $\\pi$ está dentro de la banda en $N = ${N}$.` : `Con esta semilla, la banda en $N = ${N}$ deja fuera a $\\pi$: le pasa a un 5 % de las semillas.`} />
+            <RichText text={locale === 'en' ? (inside ? `With this seed, $\\pi$ is inside the band at $N = ${N}$.` : `With this seed, the band at $N = ${N}$ misses $\\pi$: this happens for 5% of seeds.`) : inside ? `Con esta semilla, $\\pi$ está dentro de la banda en $N = ${N}$.` : `Con esta semilla, la banda en $N = ${N}$ deja fuera a $\\pi$: le pasa a un 5 % de las semillas.`} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.9fr) minmax(0, 1.1fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <ThrowsPanel mode={mode} throws={shown} />
+          <ThrowsPanel mode={mode} throws={shown} locale={locale} />
           <div style={{ textAlign: 'center', font: '12px var(--font-sans)', color: 'var(--ink-3)', marginTop: 4 }}>
-            {N > DRAW_MAX[mode] ? `se dibujan los ${DRAW_MAX[mode]} primeros de ${fmtCount(N)}` : `${fmtCount(N)} lanzamientos`}; aciertos en azul
+            {locale === 'en' ? (N > DRAW_MAX[mode] ? `showing the first ${DRAW_MAX[mode]} of ${fmtCount(N)}` : `${fmtCount(N)} throws`) : N > DRAW_MAX[mode] ? `se dibujan los ${DRAW_MAX[mode]} primeros de ${fmtCount(N)}` : `${fmtCount(N)} lanzamientos`}; {tr('aciertos en azul', 'hits in blue')}
           </div>
         </div>
-        <Forest reps={reps} />
+        <Forest reps={reps} locale={locale} />
       </div>
-      <LineChart height={narrow ? 220 : 250} series={series} x={{ label: 'lanzamientos N', log: true, domain: [10, NMAX] }} y={{ label: 'estimación de π', domain: [YLO, YHI] }} endDots />
+      <LineChart height={narrow ? 220 : 250} series={series} x={{ label: tr("lanzamientos N", "throws N"), log: true, domain: [10, NMAX] }} y={{ label: tr("estimación de π", "estimate of π"), domain: [YLO, YHI] }} endDots />
     </Widget>
   );
 }

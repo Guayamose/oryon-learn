@@ -196,7 +196,11 @@ function ListReadout({ label, value, strong = false }: { label: string; value: s
   );
 }
 
-export default function DefaultInheritance() {
+export default function DefaultInheritance({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const sceneEn: Record<SKey, string> = { aves: 'Birds and penguins', servicios: 'Internal and exposed services', nixon: 'Nixon diamond' };
+  const nodeEn: Record<string, string> = { ave: 'Bird', pinguino: 'Penguin', vuela: 'Flies', interno: 'Internal service', publicado: 'Public ingress', expuesto: 'Internet accessible', cuaquero: 'Quaker', republicano: 'Republican', pacifista: 'Pacifist' };
+  const toggleEn: Record<string, string> = { 'pinguino(pingu)': 'pingu is a penguin', 'pinguino(tweety)': 'tweety is a penguin', 'publicado(grafana)': 'grafana has public ingress', 'publicado(nominas)': 'nominas has public ingress', 'cuaquero(nixon)': 'nixon is a Quaker', 'republicano(nixon)': 'nixon is a Republican' };
   const [sk, setSk] = useState<SKey>('aves');
   const [mode, setMode] = useState<Mode>('estricta');
   const [sem, setSem] = useState<Sem>('reiter');
@@ -238,14 +242,15 @@ export default function DefaultInheritance() {
   const retracted = skeptical0.filter((l) => !skeptical.includes(l));
   const naiveSet = new Set(computed.naive);
   const naiveBad = b.W.some((c) => c.every((l) => naiveSet.has(neg(l)))); // ¿viola una regla estricta?
-  const pretty = (l: string) => l.replace(/^-/, '¬').replace('pinguino', 'pingüino').replace('cuaquero', 'cuáquero');
+  const pretty = (l: string) => { const s = l.replace(/^-/, '¬'); return en ? s.replace(/^(¬?)([^()]+)/, (_, prefix: string, name: string) => prefix + (nodeEn[name]?.toLowerCase() ?? name)) : s.replace('pinguino', 'pingüino').replace('cuaquero', 'cuáquero'); };
+  const orderLabel = (i: number) => en ? (sk === 'nixon' ? ['Quaker first', 'Republican first'][i] : ['general first', 'specific first'][i]) : sc.orders[i];
 
   // dibujo de la red
   const narrow = width < 520;
   const VW = narrow ? 360 : 600;
   const VH = 166;
   const nodeW = (n: Node) => Math.max(84, n.label.length * 7.4 + 22);
-  const disp: Node[] = sc.nodes.map((n) => (narrow ? { ...n, label: n.short ?? n.label, x: n.x < 300 ? 82 : 282 } : n));
+  const disp: Node[] = sc.nodes.map((n) => ({ ...n, label: en ? nodeEn[n.id] : (narrow ? n.short ?? n.label : n.label), x: narrow ? (n.x < 300 ? 82 : 282) : n.x }));
   const byId = Object.fromEntries(disp.map((n) => [n.id, n]));
   const edgePath = (ed: Edge) => {
     const a = byId[ed.from];
@@ -259,25 +264,26 @@ export default function DefaultInheritance() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => pick('aves')}
-      hint="Marca o desmarca hechos y mira qué conclusiones se retiran. Cambia el tipo de excepción y compara la lógica por defecto con la herencia ingenua."
+      hint={en ? 'Select or clear facts and see which conclusions are withdrawn. Change the exception type and compare default logic with naive inheritance.' : 'Marca o desmarca hechos y mira qué conclusiones se retiran. Cambia el tipo de excepción y compara la lógica por defecto con la herencia ingenua.'}
       controls={
         <>
-          <Segmented label="Red" value={sk} options={(Object.keys(SCEN) as SKey[]).map((k) => ({ value: k, label: SCEN[k].label }))} onChange={pick} />
-          <ControlGroup title="Hechos">
+          <Segmented label={en ? 'Network' : 'Red'} value={sk} options={(Object.keys(SCEN) as SKey[]).map((k) => ({ value: k, label: en ? sceneEn[k] : SCEN[k].label }))} onChange={pick} />
+          <ControlGroup title={en ? 'Facts' : 'Hechos'}>
             {sc.toggles.map((t) => (
-              <Toggle key={t.lit} label={t.label} checked={!!on[t.lit]} onChange={(v) => setOn((o) => ({ ...o, [t.lit]: v }))} />
+              <Toggle key={t.lit} label={en ? toggleEn[t.lit] : t.label} checked={!!on[t.lit]} onChange={(v) => setOn((o) => ({ ...o, [t.lit]: v }))} />
             ))}
           </ControlGroup>
           {sc.hasMode && (
             <Segmented
-              label="La excepción es"
+              label={en ? 'Exception type' : 'La excepción es'}
               value={mode}
               options={[
-                { value: 'estricta', label: 'estricta' },
-                { value: 'defecto', label: 'otro default' },
-                { value: 'justif', label: 'default + excepción en la justificación' },
+                { value: 'estricta', label: en ? 'strict' : 'estricta' },
+                { value: 'defecto', label: en ? 'another default' : 'otro default' },
+                { value: 'justif', label: en ? 'default + exception in justification' : 'default + excepción en la justificación' },
               ]}
               onChange={(m) => {
                 setMode(m);
@@ -286,44 +292,44 @@ export default function DefaultInheritance() {
             />
           )}
           <Segmented
-            label="Semántica"
+            label={en ? 'Semantics' : 'Semántica'}
             value={sem}
             options={[
-              { value: 'reiter', label: 'lógica por defecto (Reiter)' },
-              { value: 'ingenua', label: 'herencia ingenua' },
+              { value: 'reiter', label: en ? 'default logic (Reiter)' : 'lógica por defecto (Reiter)' },
+              { value: 'ingenua', label: en ? 'naive inheritance' : 'herencia ingenua' },
             ]}
             onChange={setSem}
           />
           {sem === 'ingenua' ? (
-            <Segmented label="Orden de las reglas" value={String(order)} options={sc.orders.map((o, i) => ({ value: String(i), label: o }))} onChange={(v) => setOrder(Number(v))} />
+            <Segmented label={en ? 'Rule order' : 'Orden de las reglas'} value={String(order)} options={sc.orders.map((_, i) => ({ value: String(i), label: orderLabel(i) }))} onChange={(v) => setOrder(Number(v))} />
           ) : (
-            exts.length > 1 && <Segmented label="Extensión que se muestra" value={String(e)} options={exts.map((_, i) => ({ value: String(i), label: `E${i + 1}` }))} onChange={(v) => setExt(Number(v))} />
+            exts.length > 1 && <Segmented label={en ? 'Displayed extension' : 'Extensión que se muestra'} value={String(e)} options={exts.map((_, i) => ({ value: String(i), label: `E${i + 1}` }))} onChange={(v) => setExt(Number(v))} />
           )}
         </>
       }
       readouts={
         sem === 'reiter' ? (
           <>
-            <Readout label="Extensiones" value={String(exts.length)} emphasis={exts.length > 1} />
-            <ListReadout label="Escéptico (en todas las extensiones)" value={skeptical.filter((l) => !facts.includes(l) && !sc.fixed.includes(l)).map(pretty).join(', ') || 'nada nuevo'} />
-            <ListReadout label="Solo crédulo (en alguna, no en todas)" value={credulous.filter((l) => !skeptical.includes(l)).map(pretty).join(', ') || 'nada'} />
-            <ListReadout label="Retirado respecto a no saber los hechos marcados" value={retracted.map(pretty).join(', ') || 'nada'} strong={retracted.length > 0} />
-            {exts.length > 1 && <Callout tone="info">Hay {exts.length} extensiones: la teoría admite dos visiones coherentes del mundo y ninguna está privilegiada.</Callout>}
+            <Readout label={en ? 'Extensions' : 'Extensiones'} value={String(exts.length)} emphasis={exts.length > 1} />
+            <ListReadout label={en ? 'Skeptical (in all extensions)' : 'Escéptico (en todas las extensiones)'} value={skeptical.filter((l) => !facts.includes(l) && !sc.fixed.includes(l)).map(pretty).join(', ') || (en ? 'nothing new' : 'nada nuevo')} />
+            <ListReadout label={en ? 'Credulous only (in some, not all)' : 'Solo crédulo (en alguna, no en todas)'} value={credulous.filter((l) => !skeptical.includes(l)).map(pretty).join(', ') || (en ? 'nothing' : 'nada')} />
+            <ListReadout label={en ? 'Withdrawn compared with not knowing selected facts' : 'Retirado respecto a no saber los hechos marcados'} value={retracted.map(pretty).join(', ') || (en ? 'nothing' : 'nada')} strong={retracted.length > 0} />
+            {exts.length > 1 && <Callout tone="info">{en ? `There are ${exts.length} extensions: the theory permits two coherent views of the world and neither is privileged.` : `Hay ${exts.length} extensiones: la teoría admite dos visiones coherentes del mundo y ninguna está privilegiada.`}</Callout>}
           </>
         ) : (
           <>
-            <Readout label="Orden" value={sc.orders[order]} />
+            <Readout label={en ? 'Order' : 'Orden'} value={orderLabel(order)} />
             {naiveBad ? (
-              <Callout tone="warn">Con este orden, la herencia ingenua concluye algo que contradice una regla estricta.</Callout>
+              <Callout tone="warn">{en ? 'With this order, naive inheritance concludes something that contradicts a strict rule.' : 'Con este orden, la herencia ingenua concluye algo que contradice una regla estricta.'}</Callout>
             ) : (
-              <Callout tone="info">El resultado depende del orden: cambia el orden y compara.</Callout>
+              <Callout tone="info">{en ? 'The result depends on order: change it and compare.' : 'El resultado depende del orden: cambia el orden y compara.'}</Callout>
             )}
           </>
         )
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${VW} ${VH}`} role="img" aria-label="Red de herencia" style={{ display: 'block', maxWidth: 640, margin: '0 auto' }}>
+        <svg width="100%" viewBox={`0 0 ${VW} ${VH}`} role="img" aria-label={en ? 'Inheritance network' : 'Red de herencia'} style={{ display: 'block', maxWidth: 640, margin: '0 auto' }}>
           <defs>
             {[
               ['dh-s', STRICT],
@@ -359,12 +365,12 @@ export default function DefaultInheritance() {
             </g>
           ))}
         </svg>
-        <div role="table" aria-label="Conclusiones por individuo" style={{ display: 'grid', gap: 3, marginTop: 6, minWidth: 0 }}>
+        <div role="table" aria-label={en ? 'Conclusions by individual' : 'Conclusiones por individuo'} style={{ display: 'grid', gap: 3, marginTop: 6, minWidth: 0 }}>
           <div role="row" style={{ display: 'grid', gridTemplateColumns: `minmax(0, 1.1fr) repeat(${sc.atoms.length}, minmax(0, 1fr))`, gap: 4, font: '600 12px var(--font-sans)', color: 'var(--ink-2)' }}>
-            <span role="columnheader">{sem === 'reiter' ? (exts.length ? `En la extensión E${e + 1}` : 'Sin extensiones') : 'Herencia ingenua'}</span>
+            <span role="columnheader">{sem === 'reiter' ? (exts.length ? `${en ? 'In extension' : 'En la extensión'} E${e + 1}` : (en ? 'No extensions' : 'Sin extensiones')) : (en ? 'Naive inheritance' : 'Herencia ingenua')}</span>
             {sc.atoms.map((a) => (
               <span key={a.id} role="columnheader" style={{ textAlign: 'center' }}>
-                {a.label}
+                {en ? nodeEn[a.id]?.toLowerCase() : a.label}
               </span>
             ))}
           </div>
@@ -382,10 +388,10 @@ export default function DefaultInheritance() {
                   <span
                     key={a.id}
                     role="cell"
-                    title={isFact ? 'hecho' : s === '?' ? 'no se concluye' : 'conclusión'}
+                    title={isFact ? (en ? 'fact' : 'hecho') : s === '?' ? (en ? 'not concluded' : 'no se concluye') : (en ? 'conclusion' : 'conclusión')}
                     style={{ textAlign: 'center', borderRadius: 6, padding: '3px 0', font: `600 ${narrow ? 12 : 13}px var(--font-sans)`, color: s === '?' ? 'var(--ink-3)' : 'var(--viz-surface)', background: s === 'T' ? POS : s === 'F' ? NEG : 'var(--viz-grid)', opacity: isFact ? 0.62 : 1, boxShadow: differs ? `0 0 0 2px var(--viz-surface), 0 0 0 3.5px ${VIZ(7)}` : 'none' }}
                   >
-                    {s === 'T' ? 'sí' : s === 'F' ? 'no' : '?'}
+                    {s === 'T' ? (en ? 'yes' : 'sí') : s === 'F' ? 'no' : '?'}
                   </span>
                 );
               })}
@@ -395,13 +401,13 @@ export default function DefaultInheritance() {
         <div style={{ marginTop: 6 }}>
           <Legend
             items={[
-              { label: 'regla estricta', color: STRICT, kind: 'line' },
-              { label: 'por defecto', color: POS, kind: 'dash' },
-              { label: 'en rojo y con ¬: conclusión negativa', color: NEG, kind: 'line' },
-              { label: 'depende de la extensión', color: VIZ(7), kind: 'area' },
+              { label: en ? 'strict rule' : 'regla estricta', color: STRICT, kind: 'line' },
+              { label: en ? 'default' : 'por defecto', color: POS, kind: 'dash' },
+              { label: en ? 'red and ¬: negative conclusion' : 'en rojo y con ¬: conclusión negativa', color: NEG, kind: 'line' },
+              { label: en ? 'depends on extension' : 'depende de la extensión', color: VIZ(7), kind: 'area' },
             ]}
           />
-          <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)', marginTop: 2 }}>Las casillas atenuadas son hechos; las demás, conclusiones.</div>
+          <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)', marginTop: 2 }}>{en ? 'Dimmed cells are facts; the others are conclusions.' : 'Las casillas atenuadas son hechos; las demás, conclusiones.'}</div>
         </div>
       </div>
     </Widget>

@@ -44,15 +44,16 @@ function trajectory(segments:number){
  path.push([w-5,(d-.4)*7.5,Math.min(3*loss(w,d,segments),3)+.025]);return {path,w,d,value:loss(w,d,segments)};
 }
 /** Superficie y trayectoria LM calculadas de un oscilador, con estados de disparo perfilados. */
-export default function CalibrationLandscape(){
+export default function CalibrationLandscape({ locale = 'es' }: { locale?: 'es' | 'en' }){
+ const en=locale==='en';
  const [segments,setSegments]=useState('1'),[shown,setShown]=useState(false),s=Number(segments),tokens=useThemeTokens(),narrow=useNarrow();
  const f=useMemo(()=>(x:number,y:number)=>Math.min(3*loss(x+5,y/7.5+.4,s),3),[s]);
  const result=useMemo(()=>trajectory(s),[s]);
- return <Widget layout="bottom" hint="Cambia los tramos y ejecuta LM desde la misma inicialización. La continuidad tiene penalización finita: menos relieve no garantiza convexidad ni un mínimo global." onReset={()=>{setSegments('1');setShown(false);}} controls={<><Select label="Número de tramos" value={segments} options={[{value:'1',label:'1: disparo simple'},{value:'2',label:'2 tramos'},{value:'4',label:'4 tramos'}]} onChange={v=>{setSegments(v);setShown(false);}}/><Button onClick={()=>setShown(true)}>Ejecutar LM</Button></>} readouts={<><Readout label="Inicial ω, d" value="5.5, 0.30"/><Readout label="Final ω, d" value={shown?result.w.toFixed(3)+', '+result.d.toFixed(3):'sin ejecutar'}/><Readout label="Objetivo final" value={shown?result.value.toExponential(2):'sin ejecutar'}/></>}>
-  <Scene3D height={340} extent={3} camera={narrow?[8,-9,7]:[6,-7,5]} ariaLabel="Superficie de la pérdida de calibración de un oscilador">
+ return <Widget layout="bottom" hint={en?'Change segments and run LM from the same initialization. Continuity has a finite penalty: less relief does not guarantee convexity or a global minimum.':'Cambia los tramos y ejecuta LM desde la misma inicialización. La continuidad tiene penalización finita: menos relieve no garantiza convexidad ni un mínimo global.'} onReset={()=>{setSegments('1');setShown(false);}} controls={<><Select label={en?'Number of segments':'Número de tramos'} value={segments} options={[{value:'1',label:en?'1: single shooting':'1: disparo simple'},{value:'2',label:en?'2 segments':'2 tramos'},{value:'4',label:en?'4 segments':'4 tramos'}]} onChange={v=>{setSegments(v);setShown(false);}}/><Button onClick={()=>setShown(true)}>{en?'Run LM':'Ejecutar LM'}</Button></>} readouts={<><Readout label={en?'Initial ω, d':'Inicial ω, d'} value="5.5, 0.30"/><Readout label="Final ω, d" value={shown?result.w.toFixed(3)+', '+result.d.toFixed(3):(en?'not run':'sin ejecutar')}/><Readout label={en?'Final objective':'Objetivo final'} value={shown?result.value.toExponential(2):(en?'not run':'sin ejecutar')}/></>}>
+  <Scene3D height={340} extent={3} camera={narrow?[8,-9,7]:[6,-7,5]} ariaLabel={en?'Oscillator calibration loss surface':'Superficie de la pérdida de calibración de un oscilador'}>
    <Surface f={f} x={[-3,3]} y={[-3,3]} resolution={26} colors={[tokens.viz[0],tokens.viz[4]]} opacity={.85}/>
    {shown&&<><Curve3D points={result.path as Vec3[]} color={tokens.ink} width={3}/><Points3D points={[result.path[0],result.path[result.path.length-1]] as Vec3[]} color={tokens.viz[7]} size={.12}/></>}
   </Scene3D>
-  <p style={{color:'var(--ink-2)',fontSize:'.85rem'}}>Eje x: ω−5; eje y: 7.5(d−0.4); eje z: tres veces la pérdida, truncada a 3. Datos sintéticos sin ruido con ω=4.2 y d=0.12. Los estados por tramo se eliminan por mínimos cuadrados para cada punto. Arrastra para girar.</p>
+  <p style={{color:'var(--ink-2)',fontSize:'.85rem'}}>{en?'x axis: ω−5; y axis: 7.5(d−0.4); z axis: three times the loss, clipped at 3. Noiseless synthetic data with ω=4.2 and d=0.12. Segment states are eliminated by least squares at each point. Drag to rotate.':'Eje x: ω−5; eje y: 7.5(d−0.4); eje z: tres veces la pérdida, truncada a 3. Datos sintéticos sin ruido con ω=4.2 y d=0.12. Los estados por tramo se eliminan por mínimos cuadrados para cada punto. Arrastra para girar.'}</p>
  </Widget>;
 }

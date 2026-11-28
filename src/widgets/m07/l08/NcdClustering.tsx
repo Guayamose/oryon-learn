@@ -58,7 +58,8 @@ function hasRomanceClade(n: DendroNode): boolean {
   return !!(n.left && n.right && (hasRomanceClade(n.left) || hasRomanceClade(n.right)));
 }
 
-export default function NcdClustering() {
+export default function NcdClustering({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [comp, setComp] = useState<Comp>('deflate');
   const [logW, setLogW] = useState(15); // 32 KB, la ventana de deflate: el usuario la reduce para ver el fallo
@@ -137,7 +138,7 @@ export default function NcdClustering() {
       return `color-mix(in srgb, var(--viz-1) ${Math.round(6 + 74 * f)}%, var(--surface))`;
     };
     content = (
-      <svg width={Wsvg} height={Hsvg} viewBox={`0 0 ${Wsvg} ${Hsvg}`} role="img" aria-label="Matriz NCD ordenada por el dendrograma" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+      <svg width={Wsvg} height={Hsvg} viewBox={`0 0 ${Wsvg} ${Hsvg}`} role="img" aria-label={en ? 'NCD matrix ordered by dendrogram' : 'Matriz NCD ordenada por el dendrograma'} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
         {lines}
         <line x1={rootPos.x - 8} x2={rootPos.x} y1={r2(rootPos.y)} y2={r2(rootPos.y)} stroke="var(--ink-2)" strokeWidth={1.5} />
         <text x={hx(hMax)} y={12} textAnchor="start" style={{ font: '400 10px var(--font-sans)', fill: 'var(--viz-text)' }}>
@@ -186,25 +187,25 @@ export default function NcdClustering() {
   const windowTooShort = comp === 'lz' && W < L;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Cambia de compresor y de longitud. Con el LZ77, reduce la ventana por debajo de la longitud del fragmento y mira la diagonal."
+      hint={en ? 'Change compressor and length. With LZ77, reduce the window below fragment length and inspect the diagonal.' : 'Cambia de compresor y de longitud. Con el LZ77, reduce la ventana por debajo de la longitud del fragmento y mira la diagonal.'}
       controls={
         <>
           <Segmented
-            label="Compresor"
+            label={en ? 'Compressor' : 'Compresor'}
             value={comp}
             options={[
               { value: 'deflate', label: 'deflate' },
               { value: 'lz', label: 'LZ77' },
-              { value: 'ctx', label: 'contexto' },
+              { value: 'ctx', label: en ? 'context' : 'contexto' },
             ]}
             onChange={setComp}
           />
-          <ControlGroup title="Parámetros">
-            <Slider label="Longitud del fragmento" value={L} min={100} max={1000} step={50} onChange={setL} format={(v) => `${v} B`} />
-            <Slider label="Ventana del LZ77" value={logW} min={6} max={15} step={1} onChange={setLogW} format={(v) => (2 ** v >= 1024 ? `${2 ** v / 1024} KB` : `${2 ** v} B`)} disabled={comp !== 'lz'} />
-            <Toggle label="Mostrar la diagonal NCD(x, x)" checked={diag} onChange={setDiag} />
+          <ControlGroup title={en ? 'Parameters' : 'Parámetros'}>
+            <Slider label={en ? 'Fragment length' : 'Longitud del fragmento'} value={L} min={100} max={1000} step={50} onChange={setL} format={(v) => `${v} B`} />
+            <Slider label={en ? 'LZ77 window' : 'Ventana del LZ77'} value={logW} min={6} max={15} step={1} onChange={setLogW} format={(v) => (2 ** v >= 1024 ? `${2 ** v / 1024} KB` : `${2 ** v} B`)} disabled={comp !== 'lz'} />
+            <Toggle label={en ? 'Show NCD(x, x) diagonal' : 'Mostrar la diagonal NCD(x, x)'} checked={diag} onChange={setDiag} />
           </ControlGroup>
         </>
       }
@@ -213,15 +214,15 @@ export default function NcdClustering() {
           <Readout label="NCD(es, pt)" value={res ? num(res.D[idx('es')][idx('pt')], 3) : '…'} />
           <Readout label="NCD(es, es₂)" value={res ? num(res.D[idx('es')][idx('es2')], 3) : '…'} />
           <Readout label="NCD(es, de)" value={res ? num(res.D[idx('es')][idx('de')], 3) : '…'} />
-          <Readout label="Media de NCD(x, x)" value={res ? num(meanDiag, 3) : '…'} emphasis={meanDiag > 0.5} />
-          <Readout label="Grupo romance separado" value={tree ? (romanceOk ? 'sí' : 'no') : '…'} />
+          <Readout label={en ? 'Mean NCD(x, x)' : 'Media de NCD(x, x)'} value={res ? num(meanDiag, 3) : '…'} emphasis={meanDiag > 0.5} />
+          <Readout label={en ? 'Romance group separated' : 'Grupo romance separado'} value={tree ? (romanceOk ? (en ? 'yes' : 'sí') : 'no') : '…'} />
           {windowTooShort ? (
             <Callout tone="warn">
-              <RichText text={`La ventana (${W} B) es más corta que el fragmento (${L} B): al comprimir $xy$ el compresor ya no ve $x$, así que $C(xy) \\approx C(x) + C(y)$ y todas las distancias, incluso $\\mathrm{NCD}(x, x)$, se acercan a 1.`} />
+              <RichText text={en ? `The window (${W} B) is shorter than the fragment (${L} B): when compressing $xy$ the compressor no longer sees $x$, so $C(xy) \\approx C(x) + C(y)$ and all distances, even $\\mathrm{NCD}(x, x)$, approach 1.` : `La ventana (${W} B) es más corta que el fragmento (${L} B): al comprimir $xy$ el compresor ya no ve $x$, así que $C(xy) \\approx C(x) + C(y)$ y todas las distancias, incluso $\\mathrm{NCD}(x, x)$, se acercan a 1.`} />
             </Callout>
           ) : comp === 'ctx' ? (
             <Callout tone="info">
-              <RichText text="Este compresor es un modelo de lenguaje de bytes (orden 3) con codificación aritmética: la NCD mide cuánto ayuda haber leído un texto para predecir el otro." />
+              <RichText text={en ? 'This compressor is a byte language model (order 3) with arithmetic coding: NCD measures how much reading one text helps predict the other.' : 'Este compresor es un modelo de lenguaje de bytes (orden 3) con codificación aritmética: la NCD mide cuánto ayuda haber leído un texto para predecir el otro.'} />
             </Callout>
           ) : null}
         </>
@@ -232,12 +233,12 @@ export default function NcdClustering() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 1rem', font: '400 0.76rem var(--font-sans)', color: 'var(--ink-2)', marginTop: '0.4rem' }}>
           {ITEMS.map((it) => (
             <span key={it.id}>
-              <b style={{ color: it.romance ? 'var(--viz-1)' : 'var(--ink)' }}>{it.label}</b> {it.name}
+              <b style={{ color: it.romance ? 'var(--viz-1)' : 'var(--ink)' }}>{it.label}</b> {en ? ({ es: 'Spanish', pt: 'Portuguese', it: 'Italian', fr: 'French', en: 'English', de: 'German', es2: 'Spanish, another text' } as Record<string, string>)[it.id] : it.name}
             </span>
           ))}
         </div>
         <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.3rem' }}>
-          {`Cuanto más azul la celda, más parecidos los textos (escala de ${num(off.min, 2)} a ${num(off.max, 2)} fuera de la diagonal). En azul, el grupo de lenguas romances si el árbol lo separa.`}
+          {en ? `The bluer the cell, the more similar the texts (off-diagonal scale ${num(off.min, 2)} to ${num(off.max, 2)}). Blue marks the Romance-language group if the tree separates it.` : `Cuanto más azul la celda, más parecidos los textos (escala de ${num(off.min, 2)} a ${num(off.max, 2)} fuera de la diagonal). En azul, el grupo de lenguas romances si el árbol lo separa.`}
         </div>
       </div>
     </Widget>

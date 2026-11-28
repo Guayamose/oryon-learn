@@ -44,7 +44,8 @@ const KIND_TEXT: Record<ConeKind, string> = {
   plane: 'todo el plano',
 };
 
-export default function DualCone() {
+export default function DualCone({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('narrow');
   const [gs, setGs] = useState<P[]>(PRESETS.narrow);
   const [k, setK] = useState<'2' | '3' | '4'>('2');
@@ -87,9 +88,18 @@ export default function DualCone() {
   const bnd = (poly: P[]): P[] => poly; // helper de lectura
   const polarPoly = dualPoly.map((p): P => [-p[0], -p[1]]);
 
-  const desc = (kind: ConeKind, span: number) => (kind === 'wedge' ? `cuña de ${num(span * DEG, 0)}°` : KIND_TEXT[kind]);
+  const desc = (kind: ConeKind, span: number) => (kind === 'wedge' ? `${en ? 'wedge of' : 'cuña de'} ${num(span * DEG, 0)}°` : en ? ({ origin: 'only the origin', ray: 'a ray', line: 'a line', wedge: 'a wedge', halfplane: 'a half-plane', plane: 'the whole plane' } as Record<ConeKind, string>)[kind] : KIND_TEXT[kind]);
 
   const message = (() => {
+    if (en) {
+      if (selfDual) return { tone: 'good' as const, text: 'A $90°$ wedge: $K^* = K$. This is a quadrant; self-duality also appears for the orthant, second-order cone and semidefinite cone.' };
+      if (cone.kind === 'wedge') return { tone: 'info' as const, text: `$K$ opens ${num(cone.span * DEG, 0)}° and $K^\\ast$ opens ${num((Math.PI - cone.span) * DEG, 0)}°: the larger $K$ is, the smaller $K^*$ is. The two angles add to $180°$.` };
+      if (cone.kind === 'ray') return { tone: 'info' as const, text: 'One ray: $K^*$ is the half-plane facing it.' };
+      if (cone.kind === 'line') return { tone: 'info' as const, text: 'A subspace: $K^*$ is its orthogonal complement, another line.' };
+      if (cone.kind === 'halfplane') return { tone: 'info' as const, text: 'A half-plane: $K^*$ is the ray perpendicular to its boundary.' };
+      if (cone.kind === 'plane') return { tone: 'warn' as const, text: '$K$ is the whole plane (not pointed): $K^* = \\{\\vb{0}\\}$.' };
+      return { tone: 'info' as const, text: 'No nonzero generators.' };
+    }
     if (selfDual) return { tone: 'good' as const, text: 'Cuña de $90°$: $K^* = K$. Es el cuadrante, y la autodualidad es la que verás para el ortante, el cono de segundo orden y el semidefinido.' };
     if (cone.kind === 'wedge') return { tone: 'info' as const, text: `$K$ abre ${num(cone.span * DEG, 0)}° y $K^\\ast$ abre ${num((Math.PI - cone.span) * DEG, 0)}°: cuanto más grande es $K$, más pequeño es $K^*$. Los dos ángulos suman $180°$.` };
     if (cone.kind === 'ray') return { tone: 'info' as const, text: 'Un solo rayo: $K^*$ es el semiplano que mira hacia él.' };
@@ -102,21 +112,21 @@ export default function DualCone() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra los generadores $\vb{g}_i$ (el cono $K$ es todo lo que generan con pesos no negativos) y el punto de prueba $\vb{y}$."
+      hint={en ? String.raw`Drag the generators $\vb{g}_i$ (cone $K$ consists of their nonnegative combinations) and the test point $\vb{y}$.` : String.raw`Arrastra los generadores $\vb{g}_i$ (el cono $K$ es todo lo que generan con pesos no negativos) y el punto de prueba $\vb{y}$.`}
       controls={
         <>
           <Segmented<Preset>
-            label="Configuración inicial"
+            label={en ? 'Initial configuration' : 'Configuración inicial'}
             value={preset}
             options={[
-              { value: 'narrow', label: 'Estrecho' },
-              { value: 'self', label: 'Cuadrante' },
-              { value: 'wide', label: 'Ancho' },
+              { value: 'narrow', label: en ? 'Narrow' : 'Estrecho' },
+              { value: 'self', label: en ? 'Quadrant' : 'Cuadrante' },
+              { value: 'wide', label: en ? 'Wide' : 'Ancho' },
             ]}
             onChange={choose}
           />
           <Segmented<'2' | '3' | '4'>
-            label="Generadores"
+            label={en ? 'Generators' : 'Generadores'}
             value={k}
             options={[
               { value: '2', label: '2' },
@@ -126,25 +136,25 @@ export default function DualCone() {
             onChange={setK}
           />
           <ControlGroup>
-            <Toggle label="Mostrar el cono polar $-K^*$" checked={polar} onChange={setPolar} color="var(--ink-3)" />
+            <Toggle label={en ? 'Show polar cone $-K^*$' : 'Mostrar el cono polar $-K^*$'} checked={polar} onChange={setPolar} color="var(--ink-3)" />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="$K$ es" value={desc(cone.kind, cone.span)} />
-          <Readout label="$K^*$ es" value={desc(dk, dualSpan)} emphasis={selfDual} />
+          <Readout label={en ? '$K$ is' : '$K$ es'} value={desc(cone.kind, cone.span)} />
+          <Readout label={en ? '$K^*$ is' : '$K^*$ es'} value={desc(dk, dualSpan)} emphasis={selfDual} />
           {G.map((g, i) => (
             <Readout key={i} label={`$\\langle \\vb{y}, ${GNAMES[i]}\\rangle$`} value={num(prods[i], 2)} color={GCOLORS[i]} emphasis={prods[i] >= -1e-9} />
           ))}
-          <Readout label="$\vb{y} \in K^*$" value={yInDual ? 'sí' : 'no'} emphasis={yInDual} />
+          <Readout label="$\vb{y} \in K^*$" value={yInDual ? (en ? 'yes' : 'sí') : 'no'} emphasis={yInDual} />
           <Callout tone={message.tone}>
             <RichText text={message.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-4.5, 4.5]} y={[-3.2, 3.2]} height={narrow ? 340 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Un cono K generado por vectores y su cono dual K*">
+      <Plot x={[-4.5, 4.5]} y={[-3.2, 3.2]} height={narrow ? 340 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? 'A cone K generated by vectors and its dual cone K*' : 'Un cono K generado por vectores y su cono dual K*'}>
         {/* K* y su frontera */}
         <Polygon points={bnd(dualPoly)} fill="var(--viz-2)" fillOpacity={0.2} stroke="var(--viz-2)" width={1.75} />
         {polar && <Polygon points={polarPoly} fill="var(--ink-3)" fillOpacity={0.06} stroke="var(--ink-3)" width={1.25} />}
@@ -167,9 +177,9 @@ export default function DualCone() {
           return <Curve key={`p${i}`} points={[y, [u[0] * t, u[1] * t]]} color={GCOLORS[i]} width={1.5} dashed opacity={0.8} />;
         })}
         {G.map((g, i) => (
-          <Draggable key={`d${i}`} value={g} onChange={(p) => setG(i, p)} color={GCOLORS[i]} r={7} label={GNAMES[i]} labelOffset={[12, -14]} snap={0.05} name={`generador g${i + 1}`} />
+          <Draggable key={`d${i}`} value={g} onChange={(p) => setG(i, p)} color={GCOLORS[i]} r={7} label={GNAMES[i]} labelOffset={[12, -14]} snap={0.05} name={`${en ? 'generator' : 'generador'} g${i + 1}`} />
         ))}
-        <Draggable value={y} onChange={(p) => setY([Math.max(-4, Math.min(4, p[0])), Math.max(-2.9, Math.min(2.9, p[1]))])} color="var(--viz-5)" r={7} label="\vb{y}" labelOffset={[12, -14]} snap={0.05} name="punto de prueba y" />
+        <Draggable value={y} onChange={(p) => setY([Math.max(-4, Math.min(4, p[0])), Math.max(-2.9, Math.min(2.9, p[1]))])} color="var(--viz-5)" r={7} label="\vb{y}" labelOffset={[12, -14]} snap={0.05} name={en ? 'test point y' : 'punto de prueba y'} />
         <PlotText at={y} anchor={y[0] >= 0 ? 'end' : 'start'} offset={[y[0] >= 0 ? -14 : 14, 0]} style={{ fill: yInDual ? 'var(--ink)' : 'var(--viz-8)' }}>
           {yInDual ? 'y ∈ K*' : 'y ∉ K*'}
         </PlotText>
@@ -177,10 +187,10 @@ export default function DualCone() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'cono $K$ (generado por los $\\vb{g}_i$)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'cono dual $K^*$', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'rectas $\\langle\\vb{y},\\vb{g}_i\\rangle = 0$ (color de cada $\\vb{g}_i$)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'punto de prueba $\\vb{y}$', color: 'var(--viz-5)', kind: 'arrow' },
+            { label: en ? 'cone $K$ (generated by $\\vb{g}_i$)' : 'cono $K$ (generado por los $\\vb{g}_i$)', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'dual cone $K^*$' : 'cono dual $K^*$', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'lines $\\langle\\vb{y},\\vb{g}_i\\rangle = 0$ (colored by $\\vb{g}_i$)' : 'rectas $\\langle\\vb{y},\\vb{g}_i\\rangle = 0$ (color de cada $\\vb{g}_i$)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'test point $\\vb{y}$' : 'punto de prueba $\\vb{y}$', color: 'var(--viz-5)', kind: 'arrow' },
           ]}
         />
       </div>

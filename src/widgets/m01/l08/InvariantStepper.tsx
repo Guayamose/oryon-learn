@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Select, Slider, Button, Readout, Callout, RichText, Legend, Player, useStepper, useWidth, useNarrow, r2 } from '@/widgets/kit';
 import { BS_ARRAY, traceLowerBound, bsInvariant, flagArray, traceFlag, flagInvariant, type BsBug, type FlagBug, type Status } from './lib';
 
@@ -62,7 +63,23 @@ const Check = ({ ok }: { ok: boolean }) => (
   </span>
 );
 
-export default function InvariantStepper() {
+export default function InvariantStepper({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const translateNote = (s: string) => !en ? s : s
+    .replace('Inicio:', 'Start:').replace('Todo el array es desconocido y el invariante se cumple trivialmente.', 'The entire array is unknown and the invariant holds trivially.')
+    .replace('Todo está por clasificar.', 'Everything remains to be classified.')
+    .replace('y la guarda', 'and the guard').replace('sigue siendo cierta', 'still holds').replace('está fuera del array', 'is outside the array')
+    .replace('todo lo que hay hasta mid es menor que x, así que', 'everything up to mid is less than x, so')
+    .replace('desde mid todo es ≥ x, así que', 'everything from mid onward is ≥ x, so')
+    .replace('Pero lo y hi no han cambiado: la variante', 'But lo and hi have not changed: the variant')
+    .replace('no decrece y el bucle no termina', 'does not decrease and the loop does not terminate')
+    .replace('La guarda es falsa: el bucle termina y devuelve', 'The guard is false: the loop terminates and returns')
+    .replace('La guarda es falsa: el bucle termina', 'The guard is false: the loop terminates')
+    .replace('y se intercambia con', 'and is swapped with').replace('se intercambia con', 'is swapped with').replace('y avanzan lt e i', 'and lt and i advance')
+    .replace('gt baja a', 'gt decreases to')
+    .replace('además, por error, i avanza sin mirar lo que ha llegado', 'in addition, i incorrectly advances without inspecting the incoming value')
+    .replace('i no avanza, porque lo que llega no se ha mirado', 'i does not advance, because the incoming value has not been inspected')
+    .replace('ya está en su sitio, i avanza', 'is already in place, so i advances');
   const [algo, setAlgo] = useState<Algo>('bs');
   const [bsBug, setBsBug] = useState<BsBug>('ok');
   const [flagBug, setFlagBug] = useState<FlagBug>('ok');
@@ -213,10 +230,20 @@ export default function InvariantStepper() {
           : `El invariante está roto desde el paso ${firstBreak}: a partir de ahí la demostración ya no garantiza nada sobre el resultado.`,
     };
 
+  if (en) {
+    if (status === 'stuck') verdict = { tone: 'warn', text: `The invariant still holds, but the variant $${variantTex}$ has not decreased: the state repeats and the loop does not terminate. Partial correctness without total correctness.` };
+    else if (status === 'oob') verdict = { tone: 'warn', text: 'The guard admits the loop body with an empty unknown region, and the code reads outside the array.' };
+    else if (status === 'done') {
+      if (invOk && algo === 'bs') verdict = { tone: 'good', text: `It exits with $\\mathit{lo} = \\mathit{hi} = ${bsFrames[step].lo}$: the invariant and false guard give $a_j < x$ before that point and $a_j \\ge x$ from there on. This is the lower bound.` };
+      else if (invOk) verdict = { tone: 'good', text: 'It exits with $i = \\mathit{gt}$: the unknown region is empty and the invariant says the array is partitioned into smaller, equal and larger values.' };
+      else verdict = { tone: 'warn', text: algo === 'bs' ? `It terminates, but the invariant has been broken since step ${firstBreak}: it returns ${bsFrames[step].lo} and the correct answer is ${lowerBound}.` : `It terminates, but the invariant broke at step ${firstBreak}: the array is not correctly partitioned.` };
+    } else if (!invOk) verdict = { tone: 'warn', text: firstBreak === step ? 'This step broke the invariant: marked cells contradict their assigned region.' : `The invariant has been broken since step ${firstBreak}: the proof no longer guarantees anything about the result.` };
+  }
   const code = codeFor(algo, algo === 'bs' ? bsBug : flagBug);
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setAlgo('bs');
         setBsBug('ok');
@@ -226,37 +253,37 @@ export default function InvariantStepper() {
         setSeed(2);
         stepper.reset();
       }}
-      hint="Avanza paso a paso. Después elige una versión con error y busca el paso en que se rompe una cláusula o la variante deja de bajar."
+      hint={en ? 'Advance step by step. Then choose a faulty version and find the step where a clause breaks or the variant stops decreasing.' : 'Avanza paso a paso. Después elige una versión con error y busca el paso en que se rompe una cláusula o la variante deja de bajar.'}
       controls={
         <>
           <Segmented
-            label="Algoritmo"
+            label={en ? 'Algorithm' : 'Algoritmo'}
             value={algo}
             options={[
-              { value: 'bs', label: 'Cota inferior' },
-              { value: 'flag', label: 'Bandera' },
+              { value: 'bs', label: en ? 'Lower bound' : 'Cota inferior' },
+              { value: 'flag', label: en ? 'Flag' : 'Bandera' },
             ]}
             onChange={(v) => setAlgo(v as Algo)}
           />
           {algo === 'bs' ? (
             <>
-              <Select label="Versión" value={bsBug} options={BS_BUGS} onChange={(v) => setBsBug(v)} />
-              <Slider label="Valor buscado $x$" value={x} min={0} max={10} step={1} onChange={setX} format={(v) => String(v)} />
+              <Select label={en ? 'Version' : 'Versión'} value={bsBug} options={BS_BUGS.map(o => ({ ...o, label: en ? o.label.replace('Correcta', 'Correct').replace('guarda', 'guard') : o.label }))} onChange={(v) => setBsBug(v)} />
+              <Slider label={en ? 'Target value $x$' : 'Valor buscado $x$'} value={x} min={0} max={10} step={1} onChange={setX} format={(v) => String(v)} />
             </>
           ) : (
             <>
-              <Select label="Versión" value={flagBug} options={FLAG_BUGS} onChange={(v) => setFlagBug(v)} />
-              <Slider label="Pivote $p$" value={p} min={1} max={9} step={1} onChange={setP} format={(v) => String(v)} />
-              <Button onClick={() => setSeed((s) => s + 1)}>Otro array</Button>
+              <Select label={en ? 'Version' : 'Versión'} value={flagBug} options={FLAG_BUGS.map(o => ({ ...o, label: en ? o.label.replace('Correcta', 'Correct').replace('guarda', 'guard').replace('de más', 'extra') : o.label }))} onChange={(v) => setFlagBug(v)} />
+              <Slider label={en ? 'Pivot $p$' : 'Pivote $p$'} value={p} min={1} max={9} step={1} onChange={setP} format={(v) => String(v)} />
+              <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another array' : 'Otro array'}</Button>
             </>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Invariante en este paso" value={invOk ? 'se cumple' : 'roto'} color={invOk ? 'var(--success-ink)' : 'var(--danger-ink)'} emphasis />
+          <Readout label={en ? 'Invariant at this step' : 'Invariante en este paso'} value={invOk ? (en ? 'holds' : 'se cumple') : en ? 'broken' : 'roto'} color={invOk ? 'var(--success-ink)' : 'var(--danger-ink)'} emphasis />
           <Readout label={`$${variantTex}$`} value={(variantHist.length > 5 ? ['…', ...variantHist.slice(-4)] : variantHist).join(' → ')} />
-          {algo === 'bs' && <Readout label="Cota inferior correcta" value={String(lowerBound)} />}
+          {algo === 'bs' && <Readout label={en ? 'Correct lower bound' : 'Cota inferior correcta'} value={String(lowerBound)} />}
           {verdict && (
             <Callout tone={verdict.tone}>
               <RichText text={verdict.text} />
@@ -266,7 +293,7 @@ export default function InvariantStepper() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Array coloreado por las regiones del invariante, con los índices del bucle" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Array colored by invariant regions, with loop indices' : 'Array coloreado por las regiones del invariante, con los índices del bucle'} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
           {/* llaves de región */}
           {spans.map((s, k) => {
             const x0 = cx(s.from) + 2;
@@ -341,12 +368,12 @@ export default function InvariantStepper() {
           })}
           {probe !== null && probe < n && (
             <text x={r2(cx(probe) + cw / 2)} y={ptrTop + 38} textAnchor="middle" fontSize={11} fill="var(--ink-2)" fontFamily="var(--font-mono)">
-              {algo === 'bs' ? 'mid' : 'mirado'}
+              {algo === 'bs' ? 'mid' : en ? 'inspected' : 'mirado'}
             </text>
           )}
         </svg>
       </div>
-      <Player stepper={stepper} label={(s) => `paso ${Math.min(s, total - 1)} de ${total - 1}`} />
+      <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${Math.min(s, total - 1)} ${en ? 'of' : 'de'} ${total - 1}`} />
       <div
         style={{
           display: 'grid',
@@ -376,14 +403,14 @@ export default function InvariantStepper() {
           ))}
         </pre>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 650, color: 'var(--ink-2)', marginBottom: '0.2rem' }}>Invariante, cláusula a cláusula</div>
+          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 650, color: 'var(--ink-2)', marginBottom: '0.2rem' }}>{en ? 'Invariant, clause by clause' : 'Invariante, cláusula a cláusula'}</div>
           {clauses.map((c, k) => (
             <div key={k} style={{ display: 'flex', alignItems: 'baseline', gap: '0.25rem', fontSize: '0.86rem', lineHeight: 1.6 }}>
               <Check ok={c.ok} />
-              <RichText text={`$${c.tex}$`} />
+              <RichText text={`$${en ? c.tex.replace(/\\text\{ para \}/g, '\\text{ for }') : c.tex}$`} />
             </div>
           ))}
-          <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', marginTop: '0.35rem', lineHeight: 1.45 }}>{note}</div>
+          <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', marginTop: '0.35rem', lineHeight: 1.45 }}>{translateNote(note)}</div>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
@@ -391,15 +418,15 @@ export default function InvariantStepper() {
           items={
             algo === 'bs'
               ? [
-                  { label: 'menores que $x$', color: LESS, kind: 'area' },
-                  { label: 'mayores o iguales que $x$', color: MORE, kind: 'area' },
-                  { label: 'contradice su región', color: BAD, kind: 'line' },
+                  { label: en ? 'less than $x$' : 'menores que $x$', color: LESS, kind: 'area' },
+                  { label: en ? 'greater than or equal to $x$' : 'mayores o iguales que $x$', color: MORE, kind: 'area' },
+                  { label: en ? 'contradicts its region' : 'contradice su región', color: BAD, kind: 'line' },
                 ]
               : [
-                  { label: 'menores que $p$', color: LESS, kind: 'area' },
-                  { label: 'iguales a $p$', color: EQ, kind: 'area' },
-                  { label: 'mayores que $p$', color: MORE, kind: 'area' },
-                  { label: 'contradice su región', color: BAD, kind: 'line' },
+                  { label: en ? 'less than $p$' : 'menores que $p$', color: LESS, kind: 'area' },
+                  { label: en ? 'equal to $p$' : 'iguales a $p$', color: EQ, kind: 'area' },
+                  { label: en ? 'greater than $p$' : 'mayores que $p$', color: MORE, kind: 'area' },
+                  { label: en ? 'contradicts its region' : 'contradice su región', color: BAD, kind: 'line' },
                 ]
           }
         />

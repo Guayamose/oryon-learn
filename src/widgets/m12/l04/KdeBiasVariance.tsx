@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Button, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useWidth, useNarrow, num, rng, Chart, logTicks, linearTicks, pathOf, panelTitle } from './lib';
@@ -43,7 +44,8 @@ const HG = logGrid(0.03, 2, 56);
 
 const COL = { sim: 'var(--viz-1)', mean: 'var(--viz-2)', bias: 'var(--viz-8)', vr: 'var(--viz-1)' };
 
-export default function KdeBiasVariance() {
+export default function KdeBiasVariance({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [ni, setNi] = useState(2);
@@ -116,10 +118,10 @@ export default function KdeBiasVariance() {
   const ratio = 2 ** lc;
   const msg =
     ratio < 0.7
-      ? `Infrasuavizado (h = ${num(ratio, 2)}·h*): la varianza integrada (${num(exact.iv, 4)}) es ${num(exact.iv / exact.isb, 1)} veces el sesgo cuadrático (${num(exact.isb, 4)}). Las 50 curvas se dispersan y su media ya casi coincide con la verdad.`
+      ? (en ? `Undersmoothed (h = ${num(ratio, 2)}·h*). Integrated variance (${num(exact.iv, 4)}) is ${num(exact.iv / exact.isb, 1)} times the integrated squared bias (${num(exact.isb, 4)}). The 50 curves spread out and their mean nearly matches the true density.` : `Infrasuavizado (h = ${num(ratio, 2)}·h*): la varianza integrada (${num(exact.iv, 4)}) es ${num(exact.iv / exact.isb, 1)} veces el sesgo cuadrático (${num(exact.isb, 4)}). Las 50 curvas se dispersan y su media ya casi coincide con la verdad.`)
       : ratio > 1.4
-        ? `Sobresuavizado (h = ${num(ratio, 2)}·h*): ahora el sesgo cuadrático (${num(exact.isb, 4)}) es ${num(exact.isb / exact.iv, 1)} veces la varianza (${num(exact.iv, 4)}). Las 50 curvas se parecen entre sí, pero todas se equivocan igual: la media se aleja de la verdad en los picos y el valle.`
-        : `Cerca del óptimo: varianza ${num(exact.iv, 4)} frente a sesgo cuadrático ${num(exact.isb, 4)}. La teoría asintótica dice que, al crecer n, en h* la varianza tiende a 4 veces el sesgo cuadrático; con este n el cociente exacto es ${num(exact.iv / exact.isb, 2)}.`;
+        ? (en ? `Oversmoothed (h = ${num(ratio, 2)}·h*). Integrated squared bias (${num(exact.isb, 4)}) is ${num(exact.isb / exact.iv, 1)} times integrated variance (${num(exact.iv, 4)}). The 50 curves look similar, but their mean misses the peaks and valley.` : `Sobresuavizado (h = ${num(ratio, 2)}·h*): ahora el sesgo cuadrático (${num(exact.isb, 4)}) es ${num(exact.isb / exact.iv, 1)} veces la varianza (${num(exact.iv, 4)}). Las 50 curvas se parecen entre sí, pero todas se equivocan igual: la media se aleja de la verdad en los picos y el valle.`)
+        : (en ? `Near the optimum. Variance is ${num(exact.iv, 4)} and squared bias is ${num(exact.isb, 4)}. As n grows, theory predicts variance at h* approaches four times the squared bias. The exact ratio for this n is ${num(exact.iv / exact.isb, 2)}.` : `Cerca del óptimo: varianza ${num(exact.iv, 4)} frente a sesgo cuadrático ${num(exact.isb, 4)}. La teoría asintótica dice que, al crecer n, en h* la varianza tiende a 4 veces el sesgo cuadrático; con este n el cociente exacto es ${num(exact.iv / exact.isb, 2)}.`);
 
   const H1 = narrow ? 200 : 235;
   const H2 = narrow ? 150 : 165;
@@ -129,35 +131,35 @@ export default function KdeBiasVariance() {
   const yTicksB = linearTicks(0, yMaxB, 3);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Sube $n$ y observa cómo $h^*$ encoge más despacio de lo que baja el error. Mueve $h$ por debajo y por encima de $h^*$ y mira cuál de los dos errores domina."
+      hint={en ? "Increase $n$ and see that $h^*$ shrinks more slowly than the error falls. Move $h$ below and above $h^*$ and see which error component dominates." : "Sube $n$ y observa cómo $h^*$ encoge más despacio de lo que baja el error. Mueve $h$ por debajo y por encima de $h^*$ y mira cuál de los dos errores domina."}
       controls={
         <>
-          <Slider label="Tamaño de la muestra $n$" value={ni} min={0} max={N_LIST.length - 1} step={1} onChange={setNi} format={(v) => String(N_LIST[v])} />
-          <Slider label="Ancho de banda $h / h^*$" value={lc} min={-2} max={2} step={0.05} onChange={setLc} format={(v) => `×${num(2 ** v, 2)}`} color="var(--viz-1)" />
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={ni} min={0} max={N_LIST.length - 1} step={1} onChange={setNi} format={(v) => String(N_LIST[v])} />
+          <Slider label={en ? "Bandwidth ratio $h / h^*$" : "Ancho de banda $h / h^*$"} value={lc} min={-2} max={2} step={0.05} onChange={setLc} format={(v) => `×${num(2 ** v, 2)}`} color="var(--viz-1)" />
           <Segmented<'abs' | 'rel'>
-            label="Panel central"
+            label={en ? "Center plot" : "Panel central"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'abs', label: 'Absoluto' },
-              { value: 'rel', label: 'Relativo a f(x)' },
+              { value: 'abs', label: (en ? "Absolute" : 'Absoluto') },
+              { value: 'rel', label: (en ? "Relative to f(x)" : 'Relativo a f(x)') },
             ]}
           />
-          <Toggle label="Mostrar las 50 curvas" checked={curves} onChange={setCurves} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras 50 muestras</Button>
+          <Toggle label={en ? "Show all 50 curves" : "Mostrar las 50 curvas"} checked={curves} onChange={setCurves} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Draw 50 new samples' : 'Otras 50 muestras'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="h* exacto (minimiza el MISE)" value={num(hStar, 4)} emphasis />
-          <Readout label="h actual" value={num(h, 4)} />
+          <Readout label={en ? "Exact h* (minimizes MISE)" : "h* exacto (minimiza el MISE)"} value={num(hStar, 4)} emphasis />
+          <Readout label={en ? "Current h" : "h actual"} value={num(h, 4)} />
           <Readout label="h* · n^(1/5)" value={num(hStar * n ** 0.2, 3)} />
-          <Readout label="Sesgo² integrado (exacto)" value={num(exact.isb, 5)} color={COL.bias} />
-          <Readout label="Varianza integrada (exacta)" value={num(exact.iv, 5)} color={COL.vr} />
-          <Readout label="MISE exacto" value={num(exact.mise, 5)} />
-          <Readout label="ISE medio de las 50 curvas" value={num(est.ise, 5)} />
+          <Readout label={en ? "Integrated squared bias (exact)" : "Sesgo² integrado (exacto)"} value={num(exact.isb, 5)} color={COL.bias} />
+          <Readout label={en ? "Integrated variance (exact)" : "Varianza integrada (exacta)"} value={num(exact.iv, 5)} color={COL.vr} />
+          <Readout label={en ? "Exact MISE" : "MISE exacto"} value={num(exact.mise, 5)} />
+          <Readout label={en ? "Mean ISE across 50 curves" : "ISE medio de las 50 curvas"} value={num(est.ise, 5)} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -165,8 +167,8 @@ export default function KdeBiasVariance() {
       }
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.45rem', minWidth: 0 }}>
-        <div style={panelTitle}>50 KDE de 50 muestras independientes de tamaño {n}</div>
-        <Chart width={w} height={H1} x={{ domain: [LO, HI] }} y={{ domain: [0, 0.65], ticks: [0, 0.2, 0.4, 0.6].map((v) => ({ v, label: String(v) })) }} ariaLabel="Cincuenta estimaciones y su media">
+        <div style={panelTitle}>{en ? '50 KDEs from independent samples of size' : '50 KDE de 50 muestras independientes de tamaño'} {n}</div>
+        <Chart width={w} height={H1} x={{ domain: [LO, HI] }} y={{ domain: [0, 0.65], ticks: [0, 0.2, 0.4, 0.6].map((v) => ({ v, label: String(v) })) }} ariaLabel={en ? "Fifty estimates and their mean" : "Cincuenta estimaciones y su media"}>
           {(c) => ready && (
             <g>
               {curves && est.all.map((e, i) => <path key={i} d={pathOf(GRID, e, c, [0, 0.65])} fill="none" stroke={COL.sim} strokeWidth={1} opacity={0.2} />)}
@@ -175,8 +177,8 @@ export default function KdeBiasVariance() {
             </g>
           )}
         </Chart>
-        <div style={panelTitle}>{mode === 'abs' ? 'Sesgo² y varianza en cada punto (exactos); punteado: silueta de f(x)' : 'Error relativo en cada punto: |sesgo| / f(x) y desviación típica / f(x) (exactos, recortados en 1); punteado: silueta de f(x)'}</div>
-        <Chart width={w} height={H2} x={{ domain: [LO, HI] }} y={{ domain: [0, yMaxB], ticks: yTicksB }} ariaLabel="Sesgo y varianza puntuales">
+        <div style={panelTitle}>{mode === 'abs' ? (en ? "Exact pointwise squared bias and variance. Dotted line shows the shape of f(x)." : 'Sesgo² y varianza en cada punto (exactos); punteado: silueta de f(x)') : (en ? "Exact relative pointwise error: |bias| / f(x) and standard deviation / f(x), capped at 1. Dotted line shows the shape of f(x)." : 'Error relativo en cada punto: |sesgo| / f(x) y desviación típica / f(x) (exactos, recortados en 1); punteado: silueta de f(x)')}</div>
+        <Chart width={w} height={H2} x={{ domain: [LO, HI] }} y={{ domain: [0, yMaxB], ticks: yTicksB }} ariaLabel={en ? "Pointwise bias and variance" : "Sesgo y varianza puntuales"}>
           {(c) => ready && (
             <g>
               <path d={pathOf(GRID, bCurve, c, [0, yMaxB])} fill="none" stroke={COL.bias} strokeWidth={2.2} />
@@ -189,9 +191,9 @@ export default function KdeBiasVariance() {
         <Chart
           width={w}
           height={H3}
-          x={{ domain: [HG[0], HG[HG.length - 1]], log: true, ticks: logTicks(HG[0], HG[HG.length - 1], [1, 2, 5]), label: 'ancho de banda h' }}
+          x={{ domain: [HG[0], HG[HG.length - 1]], log: true, ticks: logTicks(HG[0], HG[HG.length - 1], [1, 2, 5]), label: (en ? "bandwidth h" : 'ancho de banda h') }}
           y={{ domain: yDom3, log: true, ticks: logTicks(yDom3[0], yDom3[1], [1]) }}
-          ariaLabel="Sesgo, varianza y MISE frente al ancho de banda"
+          ariaLabel={en ? "Bias, variance and MISE versus bandwidth" : "Sesgo, varianza y MISE frente al ancho de banda"}
         >
           {(c) => ready && (
             <g>
@@ -207,13 +209,13 @@ export default function KdeBiasVariance() {
       </div>
       <Legend
         items={[
-          { label: 'densidad real', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'media de las 50 KDE', color: COL.mean, kind: 'line' },
-          { label: mode === 'abs' ? 'sesgo²' : 'sesgo (|sesgo|/f en el centro, sesgo² abajo)', color: COL.bias, kind: 'line' },
-          { label: mode === 'abs' ? 'varianza' : 'varianza (desv. típica/f en el centro)', color: COL.vr, kind: 'line' },
-          { label: 'MISE exacto', color: 'var(--ink)', kind: 'line' },
+          { label: (en ? "true density" : 'densidad real'), color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "mean of the 50 KDEs" : 'media de las 50 KDE'), color: COL.mean, kind: 'line' },
+          { label: mode === 'abs' ? (en ? "squared bias" : 'sesgo²') : (en ? "bias (|bias|/f in center, squared bias below)" : 'sesgo (|sesgo|/f en el centro, sesgo² abajo)'), color: COL.bias, kind: 'line' },
+          { label: mode === 'abs' ? (en ? "variance" : 'varianza') : (en ? "variance (standard deviation/f in center)" : 'varianza (desv. típica/f en el centro)'), color: COL.vr, kind: 'line' },
+          { label: (en ? "exact MISE" : 'MISE exacto'), color: 'var(--ink)', kind: 'line' },
           { label: 'AMISE', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'h* (línea naranja)', color: COL.mean, kind: 'dash' },
+          { label: (en ? "h* (orange line)" : 'h* (línea naranja)'), color: COL.mean, kind: 'dash' },
         ]}
       />
     </Widget>

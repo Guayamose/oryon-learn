@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Legend, Callout, RichText, Player, useStepper, useWidth, useNarrow, r2, num, fmtBytes } from '@/widgets/kit';
 import { mmFrames, mmMisses, type MMVariant } from './lib';
@@ -19,7 +20,9 @@ const COMPULSORY = 3 * n * n * 8; // cada línea de A, B y C una vez
 const VARIANT_LABEL: Record<MMVariant, string> = { ijk: 'ijk (ingenuo)', ikj: 'ikj (reordenado)', blocked: 'por bloques' };
 const VCOLOR: Record<MMVariant, string> = { ijk: 'var(--viz-8)', ikj: 'var(--viz-2)', blocked: 'var(--viz-3)' };
 
-export default function TiledMatmulTraffic() {
+export default function TiledMatmulTraffic({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const variantLabel = (v: MMVariant) => locale === 'en' ? ({ ijk: 'ijk (naive)', ikj: 'ikj (reordered)', blocked: 'blocked' })[v] : VARIANT_LABEL[v];
   const [variant, setVariant] = useState<MMVariant>('blocked');
   const [b, setB] = useState(8);
   const [kib, setKib] = useState(4);
@@ -86,7 +89,7 @@ export default function TiledMatmulTraffic() {
   };
 
   const best = Math.min(totals.ijk, totals.ikj, totals.blocked);
-  const msg =
+  const msg = locale === 'en' ? (kib * 1024 >= COMPULSORY && assoc === 'full' ? `With ${kib} KiB all three matrices fit (${fmtBytes(COMPULSORY)}): all variants fetch each line once and loop order no longer matters.` : variant === 'blocked' && !fits ? `With b = ${b} the three blocks occupy ${fmtBytes(3 * b * b * 8)}, more than the cache: blocks evict one another and traffic soars.` : `Blocked: ${fmtBytes(totals.blocked * 64)}; model $16n^3/b + 8n^2$ predicts ${fmtBytes(model)} if all three blocks fit without conflicts. Naive: ${num(totals.ijk / Math.max(1, best), 1)} times the best.`) :
     kib * 1024 >= COMPULSORY && assoc === 'full'
       ? `Con ${kib} KiB caben las tres matrices enteras (${fmtBytes(COMPULSORY)}): las tres variantes traen cada línea una sola vez y el orden de los bucles deja de importar.`
       : variant === 'blocked' && !fits
@@ -94,18 +97,18 @@ export default function TiledMatmulTraffic() {
         : `Por bloques: ${fmtBytes(totals.blocked * 64)}; el modelo $16n^3/b + 8n^2$ predice ${fmtBytes(model)} si los tres bloques caben sin conflictos. Ingenuo: ${num(totals.ijk / Math.max(1, best), 1)} veces el mejor.`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Reproduce la animación y compara los contadores. Cambia el tamaño de bloque y el de la caché: ¿qué b minimiza el tráfico?"
+      hint={tr("Reproduce la animación y compara los contadores. Cambia el tamaño de bloque y el de la caché: ¿qué b minimiza el tráfico?", "Play the animation and compare the counters. Change block size and cache size: which b minimizes traffic?")}
       controls={
         <>
           <Segmented
-            label="Variante animada"
+            label={tr("Variante animada", "Animated variant")}
             value={variant}
             options={[
               { value: 'ijk', label: 'ijk' },
               { value: 'ikj', label: 'ikj' },
-              { value: 'blocked', label: 'Bloques' },
+              { value: 'blocked', label: tr("Bloques", "Blocks") },
             ]}
             onChange={(v) => {
               setVariant(v);
@@ -113,7 +116,7 @@ export default function TiledMatmulTraffic() {
             }}
           />
           <Segmented
-            label="Tamaño de bloque $b$"
+            label={tr("Tamaño de bloque $b$", "Block size $b$")}
             value={String(b)}
             options={[2, 4, 8, 16].map((x) => ({ value: String(x), label: String(x) }))}
             onChange={(v) => {
@@ -122,7 +125,7 @@ export default function TiledMatmulTraffic() {
             }}
           />
           <Segmented
-            label="Caché simulada"
+            label={tr("Caché simulada", "Simulated cache")}
             value={String(kib)}
             options={[1, 2, 4, 8, 16, 32].map((x) => ({ value: String(x), label: `${x} KiB` }))}
             onChange={(v) => {
@@ -131,11 +134,11 @@ export default function TiledMatmulTraffic() {
             }}
           />
           <Segmented
-            label="Asociatividad"
+            label={tr("Asociatividad", "Associativity")}
             value={assoc}
             options={[
-              { value: 'four', label: '4 vías' },
-              { value: 'full', label: 'Total' },
+              { value: 'four', label: tr("4 vías", "4-way") },
+              { value: 'full', label: tr("Total", "Fully associative") },
             ]}
             onChange={(v) => {
               setAssoc(v);
@@ -146,17 +149,17 @@ export default function TiledMatmulTraffic() {
       }
       readouts={
         <>
-          <Readout label={`Traído hasta ahora (${VARIANT_LABEL[variant]})`} value={fmtBytes(bytesNow)} emphasis />
-          <Readout label="Total ijk" value={fmtBytes(totals.ijk * 64)} color={VCOLOR.ijk} />
-          <Readout label="Total ikj" value={fmtBytes(totals.ikj * 64)} color={VCOLOR.ikj} />
-          <Readout label={`Total por bloques (b = ${b})`} value={fmtBytes(totals.blocked * 64)} color={VCOLOR.blocked} />
-          <Readout label="Mínimo obligatorio $3n^2 \cdot 8$ B" value={fmtBytes(COMPULSORY)} />
-          <Readout label="Flops por byte traído (al final)" value={num(FLOPS / (64 * totals[variant]), 2)} />
+          <Readout label={`${tr('Traído hasta ahora', 'Fetched so far')} (${variantLabel(variant)})`} value={fmtBytes(bytesNow)} emphasis />
+          <Readout label={tr("Total ijk", "Total ijk")} value={fmtBytes(totals.ijk * 64)} color={VCOLOR.ijk} />
+          <Readout label={tr("Total ikj", "Total ikj")} value={fmtBytes(totals.ikj * 64)} color={VCOLOR.ikj} />
+          <Readout label={`${tr('Total por bloques', 'Blocked total')} (b = ${b})`} value={fmtBytes(totals.blocked * 64)} color={VCOLOR.blocked} />
+          <Readout label={tr("Mínimo obligatorio $3n^2 \\cdot 8$ B", "Compulsory minimum $3n^2 \\cdot 8$ B")} value={fmtBytes(COMPULSORY)} />
+          <Readout label={tr("Flops por byte traído (al final)", "FLOPs per byte fetched (at the end)")} value={num(FLOPS / (64 * totals[variant]), 2)} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={r2(H)} viewBox={`0 0 ${w} ${r2(H)}`} role="img" aria-label="Matrices A, B y C con las líneas que están en la caché y barras de bytes traídos de memoria" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={r2(H)} viewBox={`0 0 ${w} ${r2(H)}`} role="img" aria-label={tr("Matrices A, B y C con las líneas que están en la caché y barras de bytes traídos de memoria", "Matrices A, B and C with cached lines and bars of bytes fetched from memory")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {(['A', 'B', 'C'] as const).map((name, mi) => {
             const ox = r2(mi * (side + gap));
             const base = mi * ((n * n) / 8);
@@ -176,7 +179,7 @@ export default function TiledMatmulTraffic() {
               </g>
             );
           })}
-          <text x={0} y={barTop - 10} fontSize={11.5} fontWeight={650} fill="var(--ink-2)">Bytes traídos de memoria principal (escala logarítmica)</text>
+          <text x={0} y={barTop - 10} fontSize={11.5} fontWeight={650} fill="var(--ink-2)">{tr("Bytes traídos de memoria principal (escala logarítmica)", "Bytes fetched from main memory (log scale)")}</text>
           {[4, 5, 6, 7].map((d) => (
             <g key={d}>
               <line x1={BX(10 ** d)} x2={BX(10 ** d)} y1={barTop - 2} y2={barTop + 3 * (barH + 10)} stroke="var(--viz-grid)" />
@@ -189,7 +192,7 @@ export default function TiledMatmulTraffic() {
             const progress = v === variant ? bytesNow : total;
             return (
               <g key={v}>
-                <text x={barX0 - 6} y={y + barH / 2 + 4} textAnchor="end" fontSize={11} fontWeight={v === variant ? 700 : 500} fill="var(--ink)">{narrow ? v === 'blocked' ? `b = ${b}` : v : VARIANT_LABEL[v]}</text>
+                <text x={barX0 - 6} y={y + barH / 2 + 4} textAnchor="end" fontSize={11} fontWeight={v === variant ? 700 : 500} fill="var(--ink)">{narrow ? v === 'blocked' ? `b = ${b}` : v : variantLabel(v)}</text>
                 <rect x={barX0} y={y} width={r2(BX(total) - barX0)} height={barH} fill="none" stroke={VCOLOR[v]} strokeWidth={1.2} rx={3} />
                 <rect x={barX0} y={y} width={r2(Math.max(0, BX(progress) - barX0))} height={barH} fill={VCOLOR[v]} fillOpacity={0.75} rx={3} />
               </g>
@@ -201,14 +204,14 @@ export default function TiledMatmulTraffic() {
           )}
         </svg>
       </div>
-      <Player stepper={stepper} label={(s) => `macropaso ${s + 1} / ${frames.length}`} />
+      <Player stepper={stepper} label={(s) => `${tr('macropaso', 'macrostep')} ${s + 1} / ${frames.length}`} />
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'línea en la caché', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'lo que usa el macropaso actual', color: 'var(--accent)', kind: 'line' },
-            { label: 'mínimo obligatorio', color: 'var(--ink-2)', kind: 'dash' },
-            ...(fits ? [{ label: 'modelo por bloques (triángulo)', color: 'var(--ink-2)', kind: 'dot' as const }] : []),
+            { label: tr("línea en la caché", "line in cache"), color: 'var(--viz-1)', kind: 'area' },
+            { label: tr("lo que usa el macropaso actual", "used by the current macrostep"), color: 'var(--accent)', kind: 'line' },
+            { label: tr("mínimo obligatorio", "compulsory minimum"), color: 'var(--ink-2)', kind: 'dash' },
+            ...(fits ? [{ label: tr("modelo por bloques (triángulo)", "blocked model (triangle)"), color: 'var(--ink-2)', kind: 'dot' as const }] : []),
           ]}
         />
       </div>

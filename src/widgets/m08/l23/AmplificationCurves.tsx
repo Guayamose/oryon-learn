@@ -27,7 +27,8 @@ const firstBelow = (f: (k: number) => number, delta: number, kmax: number, odd =
   return kOf(lo);
 };
 
-export default function AmplificationCurves() {
+export default function AmplificationCurves({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('one');
   const [eps1, setEps1] = useState(0.75);
   const [eps2, setEps2] = useState(1 / 3);
@@ -65,17 +66,17 @@ export default function AmplificationCurves() {
   const series: Series[] =
     mode === 'one'
       ? [
-          { name: 'basta un sí: εᵏ', color: 'var(--viz-1)', points: ks.map((k) => [k, clampY(sameSeed ? eps : anyYes1(k))] as [number, number]) },
-          { name: 'mayoría (regla equivocada)', color: 'var(--viz-8)', dashed: true, points: oddKs.map((k) => [k, clampY(sameSeed ? eps : major1(k))] as [number, number]) },
+          { name: en ? 'one yes suffices: εᵏ' : 'basta un sí: εᵏ', color: 'var(--viz-1)', points: ks.map((k) => [k, clampY(sameSeed ? eps : anyYes1(k))] as [number, number]) },
+          { name: en ? 'majority (wrong rule)' : 'mayoría (regla equivocada)', color: 'var(--viz-8)', dashed: true, points: oddKs.map((k) => [k, clampY(sameSeed ? eps : major1(k))] as [number, number]) },
         ]
       : [
-          { name: 'mayoría, error exacto', color: 'var(--viz-1)', points: oddKs.map((k) => [k, clampY(sameSeed ? eps : major2(k))] as [number, number]) },
-          { name: 'cota de Hoeffding', color: 'var(--ink-2)', dashed: true, points: ks.map((k) => [k, clampY(sameSeed ? eps : hoeff(k))] as [number, number]) },
-          { name: 'basta un sí (regla equivocada)', color: 'var(--viz-8)', dashed: true, points: ks.map((k) => [k, clampY(sameSeed ? eps : anyYes2(k))] as [number, number]) },
+          { name: en ? 'majority, exact error' : 'mayoría, error exacto', color: 'var(--viz-1)', points: oddKs.map((k) => [k, clampY(sameSeed ? eps : major2(k))] as [number, number]) },
+          { name: en ? 'Hoeffding bound' : 'cota de Hoeffding', color: 'var(--ink-2)', dashed: true, points: ks.map((k) => [k, clampY(sameSeed ? eps : hoeff(k))] as [number, number]) },
+          { name: en ? 'one yes suffices (wrong rule)' : 'basta un sí (regla equivocada)', color: 'var(--viz-8)', dashed: true, points: ks.map((k) => [k, clampY(sameSeed ? eps : anyYes2(k))] as [number, number]) },
         ];
-  series.push({ name: `objetivo δ = ${sci(delta, 1)}`, color: 'var(--viz-2)', dashed: true, points: [[1, delta], [K, delta]] });
+  series.push({ name: `${en ? 'target' : 'objetivo'} δ = ${sci(delta, 1)}`, color: 'var(--viz-2)', dashed: true, points: [[1, delta], [K, delta]] });
 
-  const fmtK = (k: number | null | undefined) => (k == null ? 'nunca' : grp(k));
+  const fmtK = (k: number | null | undefined) => (k == null ? (en ? 'never' : 'nunca') : grp(k));
   const supr = (v: number) => {
     const e = Math.round(Math.log10(v));
     const map: Record<string, string> = { '-': '⁻', '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹' };
@@ -89,9 +90,15 @@ export default function AmplificationCurves() {
     if (mode === 'one') return { tone: 'info' as const, text: 'Aquí la mayoría también converge, pero mucho más despacio que «basta un sí», que tira la información de los «no».' };
     return { tone: 'info' as const, text: 'Con error bilateral un «sí» puede ser falso: hay que votar. La mayoría cae exponencialmente en $k$, con exponente $2(1/2 - \\varepsilon)^2$ en la cota.' };
   })();
+  const statusEn = sameSeed ? 'With the same seed, the $k$ runs are copies of the same run: error stays at $\\varepsilon$ no matter how often you repeat.'
+    : mode === 'one' && eps > 0.5 ? 'With one-sided error $\\varepsilon > 1/2$, each run says “yes” with probability below $1/2$, so a majority of yeses becomes rarer: the wrong rule worsens with repetition. One “yes” suffices.'
+      : mode === 'one' && eps === 0.5 ? 'With exactly $\\varepsilon = 1/2$, the majority of an odd number of runs is correct with probability $1/2$ no matter how often you repeat: it does not converge. One “yes” suffices.'
+        : mode === 'one' ? 'Here majority also converges, but much more slowly than “one yes suffices,” which discards the information in the noes.'
+          : 'With two-sided error a “yes” may be false: voting is needed. Majority error decreases exponentially in $k$, with exponent $2(1/2 - \\varepsilon)^2$ in the bound.';
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setMode('one');
         setEps1(0.75);
@@ -99,26 +106,26 @@ export default function AmplificationCurves() {
         setLogDelta(-9);
         setSameSeed(false);
       }}
-      hint="Compara la regla correcta y la equivocada en cada tipo de error. Activa «misma semilla» para ver qué pasa si las repeticiones no son independientes."
+      hint={en ? 'Compare the correct and wrong rules for each error type. Enable “same seed” to see what happens when repetitions are not independent.' : 'Compara la regla correcta y la equivocada en cada tipo de error. Activa «misma semilla» para ver qué pasa si las repeticiones no son independientes.'}
       controls={
         <>
           <Segmented
-            label="Tipo de error"
+            label={en ? 'Error type' : 'Tipo de error'}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'one', label: 'Unilateral' },
-              { value: 'two', label: 'Bilateral' },
+              { value: 'one', label: en ? 'One-sided' : 'Unilateral' },
+              { value: 'two', label: en ? 'Two-sided' : 'Bilateral' },
             ]}
           />
-          <ControlGroup title="Parámetros">
+          <ControlGroup title={en ? 'Parameters' : 'Parámetros'}>
             {mode === 'one' ? (
-              <Slider label="$\varepsilon$, error de una ejecución" value={eps1} min={0.05} max={0.99} step={0.01} onChange={setEps1} format={(v) => v.toFixed(2)} />
+              <Slider label={en ? '$\\varepsilon$, error per run' : '$\\varepsilon$, error de una ejecución'} value={eps1} min={0.05} max={0.99} step={0.01} onChange={setEps1} format={(v) => v.toFixed(2)} />
             ) : (
-              <Slider label="$\varepsilon$, error de una ejecución" value={eps2} min={0.05} max={0.45} step={0.01} onChange={setEps2} format={(v) => v.toFixed(2)} />
+              <Slider label={en ? '$\\varepsilon$, error per run' : '$\\varepsilon$, error de una ejecución'} value={eps2} min={0.05} max={0.45} step={0.01} onChange={setEps2} format={(v) => v.toFixed(2)} />
             )}
-            <Slider label={`Objetivo $\\delta = 10^{${logDelta}}$`} value={logDelta} min={-12} max={-1} step={1} onChange={setLogDelta} format={() => ''} />
-            <Toggle label="Misma semilla en todas" checked={sameSeed} onChange={setSameSeed} color="var(--viz-8)" />
+            <Slider label={`${en ? 'Target' : 'Objetivo'} $\\delta = 10^{${logDelta}}$`} value={logDelta} min={-12} max={-1} step={1} onChange={setLogDelta} format={() => ''} />
+            <Toggle label={en ? 'Same seed for all' : 'Misma semilla en todas'} checked={sameSeed} onChange={setSameSeed} color="var(--viz-8)" />
           </ControlGroup>
         </>
       }
@@ -126,18 +133,18 @@ export default function AmplificationCurves() {
         <>
           {mode === 'one' ? (
             <>
-              <Readout label="$k$ con «basta un sí»" value={sameSeed ? 'nunca' : fmtK(need.good)} emphasis />
-              <Readout label="$k$ con la mayoría" value={sameSeed || eps >= 0.5 ? 'nunca' : need.bad == null ? 'más de 4 000' : fmtK(need.bad)} />
+              <Readout label={en ? '$k$ with “one yes suffices”' : '$k$ con «basta un sí»'} value={sameSeed ? (en ? 'never' : 'nunca') : fmtK(need.good)} emphasis />
+              <Readout label={en ? '$k$ with majority' : '$k$ con la mayoría'} value={sameSeed || eps >= 0.5 ? (en ? 'never' : 'nunca') : need.bad == null ? (en ? 'more than 4,000' : 'más de 4 000') : fmtK(need.bad)} />
             </>
           ) : (
             <>
-              <Readout label="$k$ con la mayoría (exacto)" value={sameSeed ? 'nunca' : fmtK(need.good)} emphasis />
-              <Readout label="$k$ según Hoeffding" value={sameSeed ? 'nunca' : fmtK(need.bound)} />
-              <Readout label="Error de «basta un sí» con ese $k$" value={sameSeed ? '' : sciTex(anyYes2(need.good ?? 1), 2)} tex />
+              <Readout label={en ? '$k$ with majority (exact)' : '$k$ con la mayoría (exacto)'} value={sameSeed ? (en ? 'never' : 'nunca') : fmtK(need.good)} emphasis />
+              <Readout label={en ? '$k$ by Hoeffding' : '$k$ según Hoeffding'} value={sameSeed ? (en ? 'never' : 'nunca') : fmtK(need.bound)} />
+              <Readout label={en ? 'Error of “one yes suffices” at that $k$' : 'Error de «basta un sí» con ese $k$'} value={sameSeed ? '' : sciTex(anyYes2(need.good ?? 1), 2)} tex />
             </>
           )}
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
@@ -145,8 +152,8 @@ export default function AmplificationCurves() {
       <LineChart
         height={330}
         endDots={false}
-        x={{ label: 'repeticiones k', domain: [1, K], ticks: 6, format: (v) => String(Math.round(v)) }}
-        y={{ label: 'probabilidad de error', domain: [lo, 1], log: true, format: supr }}
+        x={{ label: en ? 'repetitions k' : 'repeticiones k', domain: [1, K], ticks: 6, format: (v) => String(Math.round(v)) }}
+        y={{ label: en ? 'error probability' : 'probabilidad de error', domain: [lo, 1], log: true, format: supr }}
         series={series}
       />
     </Widget>

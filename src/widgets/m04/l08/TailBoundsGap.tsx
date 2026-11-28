@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -29,7 +31,8 @@ import { PlotText, panelTitle, twoCols, useNarrow, num, stdLaws, extremeAtom, ty
 const KMAX = 6;
 const YMIN = -5;
 
-export default function TailBoundsGap() {
+export default function TailBoundsGap({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [lawKey, setLawKey] = useState<LawKey>('normal');
   const [k, setK] = useState(2);
@@ -70,36 +73,36 @@ export default function TailBoundsGap() {
   const zmax = 5.6;
 
   const status = (() => {
-    if (extreme && k < 1) return { tone: 'info' as const, text: 'Con $k < 1$ no hay ley de tres átomos (la masa $1/k^2$ superaría $1$). La cota vale $1$ y la alcanza la ley de dos átomos $\\pm\\sigma$ equiprobables: siempre está a distancia $\\sigma \\ge k\\sigma$ de la media.' };
-    if (extreme) return { tone: 'good' as const, text: `Con masa $1 - 1/k^2$ en la media y $1/(2k^2)$ en cada $\\pm k\\sigma$, la desigualdad es una igualdad en $k = ${num(k, 2)}$. Ninguna cota basada solo en $\\mu$ y $\\sigma$ puede ser mejor.` };
-    if (k < 1) return { tone: 'info' as const, text: 'Para $k \\le 1$ la cota $1/k^2$ vale $1$ o más: no dice nada.' };
-    if (lawKey === 't3') return { tone: 'warn' as const, text: 'La $t$ con 3 grados de libertad tiene varianza finita pero cuarto momento infinito: su cola decae como $k^{-3}$, mucho más despacio que la normal, y por eso la cota de Chebyshev es relativamente menos mala aquí.' };
+    if (extreme && k < 1) return { tone: 'info' as const, text: (en ? "With $k < 1$ there is no three-atom law (mass $1/k^2$ would exceed $1$). The bound is $1$, attained by the equally likely two-atom law $\\pm\\sigma$: it is always distance $\\sigma \\ge k\\sigma$ from the mean." : 'Con $k < 1$ no hay ley de tres átomos (la masa $1/k^2$ superaría $1$). La cota vale $1$ y la alcanza la ley de dos átomos $\\pm\\sigma$ equiprobables: siempre está a distancia $\\sigma \\ge k\\sigma$ de la media.') };
+    if (extreme) return { tone: 'good' as const, text: (en ? `With mass $1 - 1/k^2$ at the mean and $1/(2k^2)$ at each $\\pm k\\sigma$, the inequality is an equality at $k = ${num(k, 2)}$. No bound based only on $\\mu$ y $\\sigma$ can be better.` : `Con masa $1 - 1/k^2$ en la media y $1/(2k^2)$ en cada $\\pm k\\sigma$, la desigualdad es una igualdad en $k = ${num(k, 2)}$. Ninguna cota basada solo en $\\mu$ y $\\sigma$ puede ser mejor.`) };
+    if (k < 1) return { tone: 'info' as const, text: (en ? "For $k \\le 1$ the bound $1/k^2$ is at least $1$ and says nothing." : 'Para $k \\le 1$ la cota $1/k^2$ vale $1$ o más: no dice nada.') };
+    if (lawKey === 't3') return { tone: 'warn' as const, text: (en ? "The t law with 3 degrees of freedom has finite variance but infinite fourth moment: its tail decays as $k^{-3}$, much slower than the normal, making Chebyshev relatively less loose here." : 'La $t$ con 3 grados de libertad tiene varianza finita pero cuarto momento infinito: su cola decae como $k^{-3}$, mucho más despacio que la normal, y por eso la cota de Chebyshev es relativamente menos mala aquí.') };
     return null;
   })();
 
   const plotH = narrow ? 250 : 290;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setLawKey('normal');
         setK(2);
       }}
-      hint="Cambia de ley y mueve $k$. Con la «ley extrema» la cota se toca exactamente en el $k$ elegido: es la prueba de que es ajustada."
+      hint={en ? "Change the law and move $k$. The extreme law touches the bound at the selected $k$, proving sharpness." : "Cambia de ley y mueve $k$. Con la «ley extrema» la cota se toca exactamente en el $k$ elegido: es la prueba de que es ajustada."}
       controls={
         <>
-          <Select label="Ley de $X$" value={lawKey} options={laws.map((l) => ({ value: l.key, label: l.label }))} onChange={setLawKey} />
-          <Slider label="Distancia $k$ (en desviaciones típicas)" value={k} min={0.5} max={5} step={0.05} onChange={setK} color={ROLE.v} />
+          <Select label={en ? "Law of $X$" : "Ley de $X$"} value={lawKey} options={laws.map((l) => ({ value: l.key, label: en ? ({ normal: 'Normal', laplace: 'Laplace', exp: 'Exponential', unif: 'Uniform', t3: 'Student t (3 df)', extreme: 'Extreme law' } as Record<LawKey, string>)[l.key] : l.label }))} onChange={setLawKey} />
+          <Slider label={en ? "Distance $k$ (in standard deviations)" : "Distancia $k$ (en desviaciones típicas)"} value={k} min={0.5} max={5} step={0.05} onChange={setK} color={ROLE.v} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\Pr(\abs{X - \mu} \ge k\sigma)$ exacta" value={num(p, p < 0.001 ? 5 : 4)} emphasis color={ROLE.u} />
-          <Readout label="Cota de Chebyshev $\min(1, 1/k^2)$" value={num(bound, 4)} color={ROLE.v} />
-          <Readout label="Cota / realidad" value={p > 1e-9 ? `×${num(bound / p, bound / p < 10 ? 2 : 0)}` : '∞'} />
-          <Readout label="Curtosis $m_4/\sigma^4$" value={Number.isFinite(law.kurt) ? num(law.kurt, 2) : '∞ (no existe)'} />
-          <Readout label="Carácter" value={law.note} />
+          <Readout label={en ? "$\\Pr(\\abs{X - \\mu} \\ge k\\sigma)$ exact" : "$\\Pr(\\abs{X - \\mu} \\ge k\\sigma)$ exacta"} value={num(p, p < 0.001 ? 5 : 4)} emphasis color={ROLE.u} />
+          <Readout label={en ? "Chebyshev bound $\\min(1, 1/k^2)$" : "Cota de Chebyshev $\\min(1, 1/k^2)$"} value={num(bound, 4)} color={ROLE.v} />
+          <Readout label={en ? "Bound / actual" : "Cota / realidad"} value={p > 1e-9 ? `×${num(bound / p, bound / p < 10 ? 2 : 0)}` : '∞'} />
+          <Readout label={en ? "Kurtosis $m_4/\\sigma^4$" : "Curtosis $m_4/\\sigma^4$"} value={Number.isFinite(law.kurt) ? num(law.kurt, 2) : (en ? "∞ (does not exist)" : '∞ (no existe)')} />
+          <Readout label={en ? "Character" : "Carácter"} value={en ? ({ normal: 'light tails', laplace: 'exponential tails', exp: 'asymmetric', unif: 'bounded', t3: 'heavy tail: finite variance and infinite fourth moment', extreme: k >= 1 ? 'three atoms: Chebyshev bound attained' : 'two atoms ±1: trivial bound 1 attained' } as Record<LawKey, string>)[lawKey] : law.note} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -111,9 +114,9 @@ export default function TailBoundsGap() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La ley de $Z = (X - \mu)/\sigma$ y sus colas a más de $k$" />
+            <RichText text={en ? "The law of $Z = (X - \\mu)/\\sigma$ and its tails beyond $k$" : "La ley de $Z = (X - \\mu)/\\sigma$ y sus colas a más de $k$"} />
           </div>
-          <Plot x={[-zmax, zmax]} y={[-0.13 * ymaxDensity, ymaxDensity]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Densidad estandarizada con las colas sombreadas">
+          <Plot x={[-zmax, zmax]} y={[-0.13 * ymaxDensity, ymaxDensity]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Standardized density with shaded tails" : "Densidad estandarizada con las colas sombreadas"}>
             {[-4, -2, 0, 2, 4].map((d) => (
               <g key={d}>
                 <Segment from={[d, 0]} to={[d, ymaxDensity]} color="var(--viz-grid)" width={1} />
@@ -149,9 +152,9 @@ export default function TailBoundsGap() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cola exacta $\Pr(\abs{Z} \ge k)$ frente a la cota $1/k^2$ (log, horizontal: $k$)" />
+            <RichText text={en ? "Exact tail $\\Pr(\\abs{Z} \\ge k)$ versus bound $1/k^2$ (log scale, horizontal: $k$)" : "Cola exacta $\\Pr(\\abs{Z} \\ge k)$ frente a la cota $1/k^2$ (log, horizontal: $k$)"} />
           </div>
-          <Plot x={[-0.5, KMAX + 0.05]} y={[YMIN - 0.5, 0.35]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Cola exacta y cota de Chebyshev en escala logarítmica">
+          <Plot x={[-0.5, KMAX + 0.05]} y={[YMIN - 0.5, 0.35]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Exact tail and Chebyshev bound on a logarithmic scale" : "Cola exacta y cota de Chebyshev en escala logarítmica"}>
             {[0, 1, 2, 3, 4, 5, 6].map((d) => (
               <g key={d}>
                 <Segment from={[d, YMIN]} to={[d, 0.1]} color="var(--viz-grid)" width={1} />
@@ -177,8 +180,8 @@ export default function TailBoundsGap() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'cola exacta de la ley elegida', color: ROLE.u, kind: 'line' },
-                { label: 'cota de Chebyshev $1/k^2$', color: ROLE.v, kind: 'dash' },
+                { label: (en ? "exact tail of selected law" : 'cola exacta de la ley elegida'), color: ROLE.u, kind: 'line' },
+                { label: (en ? "Chebyshev bound $1/k^2$" : 'cota de Chebyshev $1/k^2$'), color: ROLE.v, kind: 'dash' },
               ]}
             />
           </div>

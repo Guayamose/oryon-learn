@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -84,7 +86,8 @@ const LABELS: Record<PresetKey, string> = {
 
 const LIM = 3.2;
 
-export default function CorrelationIsCosine() {
+export default function CorrelationIsCosine({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState<PresetKey>('pos');
   const [pts, setPts] = useState<Vec2[]>(() => buildPreset('pos'));
@@ -121,34 +124,34 @@ export default function CorrelationIsCosine() {
   };
 
   const status = (() => {
-    if (!defined) return { tone: 'warn' as const, text: 'Una de las variables es constante: su vector centrado es nulo y el ángulo no está definido.' };
-    if (Math.abs(r) > 0.9995) return { tone: 'good' as const, text: r > 0 ? 'Vectores paralelos: $\\theta = 0$ y $Y$ es una función lineal creciente de $X$ en estos datos.' : 'Vectores opuestos: $\\theta = 180°$ y $Y$ es una función lineal decreciente de $X$ en estos datos.' };
-    if (Math.abs(r) < 0.02) return { tone: 'info' as const, text: 'Vectores ortogonales: $\\theta = 90°$, covarianza nula. Fíjate en que la nube puede tener estructura y aun así cumplir esto.' };
+    if (!defined) return { tone: 'warn' as const, text: (en ? "One variable is constant: its centered vector is zero and the angle is undefined." : 'Una de las variables es constante: su vector centrado es nulo y el ángulo no está definido.') };
+    if (Math.abs(r) > 0.9995) return { tone: 'good' as const, text: r > 0 ? (en ? "Parallel vectors: $\\theta = 0$ and $Y$ is an increasing linear function of $X$ in these data." : 'Vectores paralelos: $\\theta = 0$ y $Y$ es una función lineal creciente de $X$ en estos datos.') : (en ? "Opposite vectors: $\\theta = 180°$ and $Y$ is a decreasing linear function of $X$ in these data." : 'Vectores opuestos: $\\theta = 180°$ y $Y$ es una función lineal decreciente de $X$ en estos datos.') };
+    if (Math.abs(r) < 0.02) return { tone: 'info' as const, text: (en ? "Orthogonal vectors: $\\theta = 90°$, zero covariance. The cloud may still have structure." : 'Vectores ortogonales: $\\theta = 90°$, covarianza nula. Fíjate en que la nube puede tener estructura y aun así cumplir esto.') };
     return null;
   })();
 
   const plotH = narrow ? 260 : 300;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => loadPreset(preset)}
-      hint="Arrastra cualquier punto de la nube: el ángulo entre los vectores se ajusta al instante. Prueba a llevar un punto lejos con «Un solo atípico»."
+      hint={en ? "Drag any point in the cloud: the angle between vectors updates immediately. Try moving a point far away with One outlier." : "Arrastra cualquier punto de la nube: el ángulo entre los vectores se ajusta al instante. Prueba a llevar un punto lejos con «Un solo atípico»."}
       controls={
         <>
-          <Select label="Datos" value={preset} options={(Object.keys(LABELS) as PresetKey[]).map((k) => ({ value: k, label: LABELS[k] }))} onChange={loadPreset} />
-          <Slider label="Observaciones $n$" value={n} min={3} max={10} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Toggle label="Recta de regresión y proyección" checked={showReg} onChange={setShowReg} />
-          <Toggle label="Suma $\tilde X + \tilde Y$ (varianza de $X + Y$)" checked={showSum} onChange={setShowSum} />
+          <Select label={en ? "Data" : "Datos"} value={preset} options={(Object.keys(LABELS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ pos: 'Positive linear dependence', ortho: 'Orthogonal vectors (r = 0)', neg: 'Negative linear dependence', outlier: 'One outlier', line: 'Exactly aligned points' } as Record<PresetKey, string>)[k] : LABELS[k] }))} onChange={loadPreset} />
+          <Slider label={en ? "Observations $n$" : "Observaciones $n$"} value={n} min={3} max={10} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Toggle label={en ? "Regression line and projection" : "Recta de regresión y proyección"} checked={showReg} onChange={setShowReg} />
+          <Toggle label={en ? "Sum $\\tilde X + \\tilde Y$ (variance of $X + Y$)" : "Suma $\\tilde X + \\tilde Y$ (varianza de $X + Y$)"} checked={showSum} onChange={setShowSum} />
         </>
       }
       readouts={
         <>
-          <Readout label="$r = \cos\theta$" value={defined ? num(r, 3) : 'no definida'} emphasis />
-          <Readout label="Ángulo $\theta$" value={defined ? `${num((theta * 180) / Math.PI, 1)}°` : 'n/d'} />
+          <Readout label="$r = \cos\theta$" value={defined ? num(r, 3) : (en ? "undefined" : 'no definida')} emphasis />
+          <Readout label={en ? "Angle $\\theta$" : "Ángulo $\\theta$"} value={defined ? `${num((theta * 180) / Math.PI, 1)}°` : 'n/d'} />
           <Readout label="$\operatorname{Cov}(X, Y)$" value={num(m.sxy, 3)} />
-          <Readout label="$\sigma_X$ (longitud de $\tilde X$)" value={num(sx, 3)} color={ROLE.e1} />
-          <Readout label="$\sigma_Y$ (longitud de $\tilde Y$)" value={num(sy, 3)} color={ROLE.e2} />
+          <Readout label={en ? "$\\sigma_X$ (length of $\\tilde X$)" : "$\\sigma_X$ (longitud de $\\tilde X$)"} value={num(sx, 3)} color={ROLE.e1} />
+          <Readout label={en ? "$\\sigma_Y$ (length of $\\tilde Y$)" : "$\\sigma_Y$ (longitud de $\\tilde Y$)"} value={num(sy, 3)} color={ROLE.e2} />
           <Readout label="$R^2 = \cos^2\theta$" value={defined ? num(r * r, 3) : 'n/d'} />
           {showSum && <Readout label="$\operatorname{Var}(X + Y)$" value={num(varSum, 3)} color={ROLE.w} />}
           {status && (
@@ -162,9 +165,9 @@ export default function CorrelationIsCosine() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Los datos: ${n} observaciones $(x_i, y_i)$`} />
+            <RichText text={(en ? `Data: ${n} observations $(x_i, y_i)$` : `Los datos: ${n} observaciones $(x_i, y_i)$`)} />
           </div>
-          <Plot x={[-LIM, LIM]} y={[-LIM, LIM]} height={plotH} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Diagrama de dispersión arrastrable">
+          <Plot x={[-LIM, LIM]} y={[-LIM, LIM]} height={plotH} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={en ? "Draggable scatterplot" : "Diagrama de dispersión arrastrable"}>
             <InfiniteLine point={[m.mx, m.my]} direction={[1, 0]} color="var(--ink-3)" width={1} dashed opacity={0.8} />
             <InfiniteLine point={[m.mx, m.my]} direction={[0, 1]} color="var(--ink-3)" width={1} dashed opacity={0.8} />
             {showReg && defined && sx > 1e-6 && (
@@ -196,9 +199,9 @@ export default function CorrelationIsCosine() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Las mismas variables centradas como vectores de $\R^n$, en el plano que generan" />
+            <RichText text={en ? "The same centered variables as vectors in $\\R^n$, in their spanning plane" : "Las mismas variables centradas como vectores de $\\R^n$, en el plano que generan"} />
           </div>
-          <Plot x={[-2.9, 2.9]} y={[-0.5, 2.9]} height={plotH} grid={false} axes={false} ticks={false} ariaLabel="Vectores centrados de X e Y y el ángulo entre ellos">
+          <Plot x={[-2.9, 2.9]} y={[-0.5, 2.9]} height={plotH} grid={false} axes={false} ticks={false} ariaLabel={en ? "Centered vectors of X and Y and their angle" : "Vectores centrados de X e Y y el ángulo entre ellos"}>
             <Segment from={[-LIM, 0]} to={[LIM, 0]} color="var(--viz-grid)" width={1} />
             {showReg && defined && (
               <>
@@ -225,11 +228,11 @@ export default function CorrelationIsCosine() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'observaciones', color: ROLE.u, kind: 'dot' },
-            { label: '$X$ y su vector centrado $\\tilde X$', color: ROLE.e1, kind: 'arrow' },
-            { label: '$Y$ y su vector centrado $\\tilde Y$', color: ROLE.e2, kind: 'arrow' },
-            { label: 'regresión, proyección y suma', color: ROLE.w, kind: 'line' },
-            { label: 'residuos', color: ROLE.v, kind: 'dash' },
+            { label: (en ? "observations" : 'observaciones'), color: ROLE.u, kind: 'dot' },
+            { label: (en ? "$X$ and its centered vector $\\tilde X$" : '$X$ y su vector centrado $\\tilde X$'), color: ROLE.e1, kind: 'arrow' },
+            { label: (en ? "$Y$ and its centered vector $\\tilde Y$" : '$Y$ y su vector centrado $\\tilde Y$'), color: ROLE.e2, kind: 'arrow' },
+            { label: (en ? "regression, projection and sum" : 'regresión, proyección y suma'), color: ROLE.w, kind: 'line' },
+            { label: (en ? "residuals" : 'residuos'), color: ROLE.v, kind: 'dash' },
           ]}
         />
       </div>

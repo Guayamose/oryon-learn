@@ -35,7 +35,8 @@ function hist(vals: Float64Array, y: Int8Array, cls: number): number[] {
   return out.map((c) => (tot ? c / tot : 0));
 }
 
-export default function XorRelevance() {
+export default function XorRelevance({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [act, setAct] = useState<boolean[]>([true, true, false]);
@@ -115,11 +116,17 @@ export default function XorRelevance() {
   const crit = fCrit(n);
   const rank = sc.mi.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v);
   const top2 = [rank[0].i, rank[1].i].sort();
-  const pick = top2.map((i) => NAMES[i]).join(' y ');
+  const pick = top2.map((i) => NAMES[i]).join(english ? ' and ' : ' y ');
   const bothOn = act[0] && act[1];
   const oneOfPair = act[0] !== act[1];
 
   const status = (() => {
+    if (english) {
+      if (tau === 0 && bothOn && !act[2]) return { tone: 'good' as const, text: `With x₁ and x₂ together, the tree reaches ${num(100 * acc, 1)}% accuracy on 2000 new examples. Their histograms are the same for both classes, and separate mutual information is ${num(sc.mi[0], 3)} and ${num(sc.mi[1], 3)} nats; for the pair it is ${num(sc.miPair, 3)}.` };
+      if (bothOn && act[2]) return acc < accPair - 0.005 ? { tone: 'warn' as const, text: `With noise feature x₃ available the tree reaches ${num(100 * acc, 1)}%, versus ${num(100 * accPair, 1)}% with x₁ and x₂ alone. At the root all three have nearly zero marginal gain; sample chance decides the split, and a split wasted on x₃ cannot be recovered. Change the sample and watch it vary.` } : { tone: 'info' as const, text: `With x₃ available the tree reaches ${num(100 * acc, 1)}% (${num(100 * accPair, 1)}% with x₁ and x₂ alone): this time the first split was not wasted on noise. Change the sample: in others x₃ is costly.` };
+      if (oneOfPair && !act[2]) return { tone: 'warn' as const, text: `Only ${act[0] ? 'x₁' : 'x₂'}: ${num(100 * acc, 1)}%, chance${tau > 0 && act[0] ? ', except for the advantage of marginal signal τ' : ''}. Removing either feature destroys the information in the other.` };
+      return { tone: 'info' as const, text: `With ${vars.length ? vars.map((i) => NAMES[i]).join(', ') : 'no features'}, the tree reaches ${num(100 * acc, 1)}% accuracy.` };
+    }
     if (tau === 0 && bothOn && !act[2])
       return { tone: 'good' as const, text: `Con $x_1$ y $x_2$ juntas el árbol acierta el ${num(100 * acc, 1)} % en 2000 ejemplos nuevos. Mira los histogramas: los de $x_1$ (arriba) y los de $x_2$ (derecha) son los mismos para las dos clases, y la información mutua de cada una por separado es ${num(sc.mi[0], 3)} y ${num(sc.mi[1], 3)} nats; la del par, ${num(sc.miPair, 3)}.` };
     if (bothOn && act[2])
@@ -138,27 +145,27 @@ export default function XorRelevance() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint={String.raw`Desactiva $x_2$ y vuelve a activarla. Después mira qué elegiría un filtro con $k = 2$, cambia de muestra, y sube $\tau$ hasta que $x_1$ gane señal marginal.`}
+      hint={english ? String.raw`Disable $x_2$ and enable it again. Then see what a filter with $k = 2$ would select, change the sample, and raise $\tau$ until $x_1$ gains marginal signal.` : String.raw`Desactiva $x_2$ y vuelve a activarla. Después mira qué elegiría un filtro con $k = 2$, cambia de muestra, y sube $\tau$ hasta que $x_1$ gane señal marginal.`}
       controls={
         <>
           {NAMES.map((nm, i) => (
-            <Toggle key={nm} label={`Variable ${nm} disponible para el árbol${i === 2 ? ' (ruido puro)' : ''}`} checked={act[i]} onChange={(v) => setAct(act.map((a, j) => (j === i ? v : a)))} color={i === 2 ? 'var(--ink-3)' : 'var(--viz-1)'} />
+            <Toggle key={nm} label={english ? `Feature ${nm} available to the tree${i === 2 ? " (pure noise)" : ""}` : `Variable ${nm} disponible para el árbol${i === 2 ? ' (ruido puro)' : ''}`} checked={act[i]} onChange={(v) => setAct(act.map((a, j) => (j === i ? v : a)))} color={i === 2 ? 'var(--ink-3)' : 'var(--viz-1)'} />
           ))}
-          <Slider label="Dispersión de los grupos $s$" value={s} min={0.2} max={0.9} step={0.05} onChange={setS} format={(v) => num(v, 2)} />
-          <Slider label={String.raw`Señal marginal de $x_1$, $\tau$`} value={tau} min={0} max={0.8} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
-          <Slider label="Ejemplos $n$" value={n} min={100} max={1500} step={50} onChange={setN} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((q) => q + 1)}>Otra muestra</Button>
+          <Slider label={english ? "Group spread $s$" : "Dispersión de los grupos $s$"} value={s} min={0.2} max={0.9} step={0.05} onChange={setS} format={(v) => num(v, 2)} />
+          <Slider label={english ? String.raw`Marginal signal of $x_1$, $\tau$` : String.raw`Señal marginal de $x_1$, $\tau$`} value={tau} min={0} max={0.8} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
+          <Slider label={english ? "Examples $n$" : "Ejemplos $n$"} value={n} min={100} max={1500} step={50} onChange={setN} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((q) => q + 1)}>{english ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Árbol con las variables activas, exactitud en test" value={`${num(100 * acc, 1)} %`} emphasis color="var(--viz-1)" />
-          <Readout label="Información mutua conjunta de $(x_1, x_2)$ con la clase" value={`${num(sc.miPair, 3)} nats`} />
+          <Readout label={english ? "Tree with active features, test accuracy" : "Árbol con las variables activas, exactitud en test"} value={`${num(100 * acc, 1)} %`} emphasis color="var(--viz-1)" />
+          <Readout label={english ? "Joint mutual information of $(x_1, x_2)$ with the class" : "Información mutua conjunta de $(x_1, x_2)$ con la clase"} value={`${num(sc.miPair, 3)} nats`} />
           <div style={{ overflowX: 'auto', minWidth: 0 }}>
             <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: '0.8rem', fontVariantNumeric: 'tabular-nums' }}>
               <thead>
                 <tr style={{ color: 'var(--ink-2)', textAlign: 'right' }}>
-                  <th style={{ textAlign: 'left', padding: '2px 6px 2px 0', fontWeight: 600 }}>Filtro univariante</th>
+                  <th style={{ textAlign: 'left', padding: '2px 6px 2px 0', fontWeight: 600 }}>{english ? 'Univariate filter' : 'Filtro univariante'}</th>
                   <th style={{ padding: '2px 6px', fontWeight: 600 }}>|r|</th>
                   <th style={{ padding: '2px 6px', fontWeight: 600 }}>F</th>
                   <th style={{ padding: '2px 0 2px 6px', fontWeight: 600 }}>MI</th>
@@ -176,7 +183,7 @@ export default function XorRelevance() {
               </tbody>
             </table>
             <div style={{ fontSize: '0.74rem', color: 'var(--ink-2)', marginTop: 3 }}>
-              <RichText text={`En negrita, $F$ por encima del valor crítico al 5 % (${num(crit, 2)}). Un filtro por información mutua con $k = 2$ elegiría ${pick}.`} />
+              <RichText text={english ? `In bold, $F$ above the 5% critical value (${num(crit, 2)}). A mutual information filter with $k = 2$ would choose ${pick}.` : `En negrita, $F$ por encima del valor crítico al 5 % (${num(crit, 2)}). Un filtro por información mutua con $k = 2$ elegiría ${pick}.`} />
             </div>
           </div>
           <Callout tone={status.tone}>
@@ -186,10 +193,10 @@ export default function XorRelevance() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Datos XOR: $n = ${n}$, la clase es el XOR de los signos de $x_1$ y $x_2$; arriba y a la derecha, la distribución de cada variable por clase`} />
+        <RichText text={english ? `XOR data: $n = ${n}$; the class is XOR of the signs of $x_1$ and $x_2$. Above and right are each feature’s distributions by class.` : `Datos XOR: $n = ${n}$, la clase es el XOR de los signos de $x_1$ y $x_2$; arriba y a la derecha, la distribución de cada variable por clase`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={w} height={H} m={{ l: x0, r: w - x0 - side, t: y0, b: H - y0 - side }} sx={sxp} sy={syp} xTicks={ticks} yTicks={ticks} xLabel="x₁" yLabel="" ariaLabel="Nube de puntos XOR con regiones del árbol e histogramas marginales por clase" clip={false}>
+        <Frame width={w} height={H} m={{ l: x0, r: w - x0 - side, t: y0, b: H - y0 - side }} sx={sxp} sy={syp} xTicks={ticks} yTicks={ticks} xLabel="x₁" yLabel="" ariaLabel={english ? "XOR scatterplot with tree regions and marginal histograms by class" : "Nube de puntos XOR con regiones del árbol e histogramas marginales por clase"} clip={false}>
           <g opacity={0.13}>
             {regions.map((c) => (
               <rect key={`${c.x}-${c.y}`} x={r2(x0 + (c.x * side) / GRID)} y={r2(y0 + side - ((c.y + 1) * side) / GRID)} width={r2(side / GRID + 0.4)} height={r2(side / GRID + 0.4)} fill={c.c ? cls1 : cls0} />
@@ -217,7 +224,7 @@ export default function XorRelevance() {
             <path key={`r${k}`} d={rightPath(hs as number[])} fill={col as string} fillOpacity={0.22} stroke={col as string} strokeWidth={1.5} />
           ))}
           <SvgText x={x0 + 2} y={y0 - hTop + 12} size={10.5}>
-            x₁ por clase
+            {english ? 'x₁ by class' : 'x₁ por clase'}
           </SvgText>
           <SvgText x={x0 + side + 6} y={y0 + 12} size={10.5}>
             x₂
@@ -229,9 +236,9 @@ export default function XorRelevance() {
       </div>
       <Legend
         items={[
-          { label: 'clase 0 (signos iguales)', color: cls0, kind: 'dot' },
-          { label: 'clase 1 (signos distintos)', color: cls1, kind: 'dot' },
-          { label: 'región que predice el árbol (con $x_3 = 0$)', color: 'var(--ink-3)', kind: 'area' },
+          { label: english ? 'class 0 (matching signs)' : 'clase 0 (signos iguales)', color: cls0, kind: 'dot' },
+          { label: english ? 'class 1 (different signs)' : 'clase 1 (signos distintos)', color: cls1, kind: 'dot' },
+          { label: english ? 'tree prediction region (with $x_3 = 0$)' : 'región que predice el árbol (con $x_3 = 0$)', color: 'var(--ink-3)', kind: 'area' },
         ]}
       />
     </Widget>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Arrow, DraggableVector, Draggable, Slider, Toggle, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import { ChartFrame, useChart, pathOf } from './chart';
@@ -26,7 +27,8 @@ const unit = (p: V2): V2 => {
   return [q4(p[0] / n), q4(p[1] / n)];
 };
 
-export default function LassoAtoms() {
+export default function LassoAtoms({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [D, setD] = useState<V2[]>(INIT_D);
   const [x, setX] = useState<V2>(INIT_X);
   const [frac, setFrac] = useState(0.55);
@@ -80,19 +82,19 @@ export default function LassoAtoms() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setD(INIT_D);
         setX(INIT_X);
         setFrac(0.55);
         setNormalize(true);
       }}
-      hint="Baja λ desde su valor máximo: el átomo más correlacionado con x se enciende primero. Mueve x o los átomos. Desactiva la normalización y alarga un átomo: ¿cuál se enciende ahora?"
+      hint={en ? "Lower λ from its maximum. The atom most correlated with x activates first. Move x or the atoms. Turn off normalization and lengthen an atom. Which activates first now?" : "Baja λ desde su valor máximo: el átomo más correlacionado con x se enciende primero. Mueve x o los átomos. Desactiva la normalización y alarga un átomo: ¿cuál se enciende ahora?"}
       controls={
         <>
           <Slider label="$\lambda / \lambda_{\max}$" value={frac} min={0} max={1} step={0.005} onChange={setFrac} format={(v) => v.toFixed(3)} color="var(--viz-5)" />
           <Toggle
-            label="Átomos de norma 1"
+            label={en ? "Unit-norm atoms" : "Átomos de norma 1"}
             checked={normalize}
             onChange={(v) => {
               setNormalize(v);
@@ -105,16 +107,16 @@ export default function LassoAtoms() {
         <>
           <Readout label="$\lambda$ y $\lambda_{\max} = \lVert \mathbf{D}^\top\mathbf{x} \rVert_\infty$" value={`${fx(lam, 3)} / ${fx(lmax, 3)}`} />
           {z.map((v, j) => (
-            <Readout key={j} label={`$z_${j + 1}$ (átomo $\\mathbf{d}_${j + 1}$)`} value={fx(v, 3)} color={COLORS[j]} emphasis={active[j]} />
+            <Readout key={j} label={`$z_${j + 1}$ (${en ? 'atom' : 'átomo'} $\\mathbf{d}_${j + 1}$)`} value={fx(v, 3)} color={COLORS[j]} emphasis={active[j]} />
           ))}
-          <Readout label="Átomos activos" value={active.some(Boolean) ? NAMES.filter((_, j) => active[j]).join(', ') : 'ninguno'} />
-          <Readout label="$\tfrac12\lVert\mathbf{x} - \mathbf{D}\mathbf{z}\rVert^2$ y $\lVert\mathbf{z}\rVert_1$" value={`${fx(loss, 4)}  |  ${fx(l1, 3)}`} />
+          <Readout label={en ? "Active atoms" : "Átomos activos"} value={active.some(Boolean) ? NAMES.filter((_, j) => active[j]).join(', ') : (en ? "none" : 'ninguno')} />
+          <Readout label={en ? "$\\tfrac12\\lVert\\mathbf{x} - \\mathbf{D}\\mathbf{z}\\rVert^2$ and $\\lVert\\mathbf{z}\\rVert_1$" : "$\\tfrac12\\lVert\\mathbf{x} - \\mathbf{D}\\mathbf{z}\\rVert^2$ y $\\lVert\\mathbf{z}\\rVert_1$"} value={`${fx(loss, 4)}  |  ${fx(l1, 3)}`} />
           {!normalize && (
-            <Readout label="Normas de los átomos" value={norms.map((n) => fx(n, 2)).join(', ')} />
+            <Readout label={en ? "Atom norms" : "Normas de los átomos"} value={norms.map((n) => fx(n, 2)).join(', ')} />
           )}
           {active.filter(Boolean).length === 3 && (
             <Callout tone="warn">
-              <RichText text="Los tres átomos activos a la vez: solo puede pasar si los átomos no están en posición general (por ejemplo, dos paralelos); en posición general la solución es única y usa como mucho dos." />
+              <RichText text={en ? "All three atoms are active. This can only happen when they are outside general position, for example, if two are parallel. In general position the unique solution uses at most two." : "Los tres átomos activos a la vez: solo puede pasar si los átomos no están en posición general (por ejemplo, dos paralelos); en posición general la solución es única y usa como mucho dos."} />
             </Callout>
           )}
         </>
@@ -123,7 +125,7 @@ export default function LassoAtoms() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Átomos, objetivo $\mathbf{x}$ y reconstrucción $\mathbf{D}\mathbf{z}$ (suma de átomos escalados)" />
+            <RichText text={en ? "Atoms, target $\\mathbf{x}$, and reconstruction $\\mathbf{D}\\mathbf{z}$ (sum of scaled atoms)" : "Átomos, objetivo $\\mathbf{x}$ y reconstrucción $\\mathbf{D}\\mathbf{z}$ (suma de átomos escalados)"} />
           </div>
           <Plot x={[-1.6, 2.2]} y={[-1.2, 2.3]} height={narrow ? 290 : 320}>
             {chain.map((s, i) => (
@@ -133,21 +135,21 @@ export default function LassoAtoms() {
             {D.map((d, j) => (
               <DraggableVector key={j} value={d} onChange={setAtom(j)} color={COLORS[j]} label={NAMES[j]} />
             ))}
-            <Draggable value={x} onChange={(p) => setX([q4(Math.max(-2, Math.min(2, p[0]))), q4(Math.max(-1.2, Math.min(2.2, p[1])))])} color="var(--viz-1)" label="x" name="objetivo x" />
+            <Draggable value={x} onChange={(p) => setX([q4(Math.max(-2, Math.min(2, p[0]))), q4(Math.max(-1.2, Math.min(2.2, p[1])))])} color="var(--viz-1)" label="x" name={en ? "target x" : "objetivo x"} />
           </Plot>
           <Legend
             items={[
-              { label: 'objetivo x (arrastrable)', color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? "target x (draggable)" : 'objetivo x (arrastrable)'), color: 'var(--viz-1)', kind: 'dot' },
               { label: 'Dz', color: 'var(--viz-5)', kind: 'dash' },
-              { label: 'zⱼ dⱼ de los activos', color: 'var(--ink-3)' },
+              { label: (en ? "zⱼ dⱼ for active atoms" : 'zⱼ dⱼ de los activos'), color: 'var(--ink-3)' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Camino de soluciones $z_j(\lambda)$" />
+            <RichText text={en ? "Solution path $z_j(\\lambda)$" : "Camino de soluciones $z_j(\\lambda)$"} />
           </div>
-          <ChartFrame c={c1} xLabel="λ" ariaLabel="Camino del lasso: coeficientes frente a lambda">
+          <ChartFrame c={c1} xLabel="λ" ariaLabel={en ? "Lasso path of coefficients versus lambda" : "Camino del lasso: coeficientes frente a lambda"}>
             <line x1={c1.sx(0)} x2={c1.sx(lmax)} y1={c1.sy(0)} y2={c1.sy(0)} stroke="var(--viz-axis)" strokeWidth={1} />
             {[0, 1, 2].map((j) => (
               <path key={j} d={pathOf(path.map((p) => [q4(p.lam), q4(p.z[j])] as [number, number]), c1.sx, c1.sy)} fill="none" stroke={COLORS[j]} strokeWidth={2.2} />
@@ -155,9 +157,9 @@ export default function LassoAtoms() {
             <line x1={c1.sx(lam)} x2={c1.sx(lam)} y1={c1.sy(-zmax * 1.08)} y2={c1.sy(zmax * 1.08)} stroke="var(--viz-5)" strokeWidth={1.4} strokeDasharray="5 4" />
           </ChartFrame>
           <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-            <RichText text="Correlación con el residuo $\lvert\mathbf{d}_j^\top\mathbf{r}\rvert$ frente a $\lambda$ (línea)" />
+            <RichText text={en ? "Correlation with the residual $\\lvert\\mathbf{d}_j^\\top\\mathbf{r}\\rvert$ versus $\\lambda$ (line)" : "Correlación con el residuo $\\lvert\\mathbf{d}_j^\\top\\mathbf{r}\\rvert$ frente a $\\lambda$ (línea)"} />
           </div>
-          <svg viewBox="0 0 300 92" width="100%" role="img" aria-label="Correlaciones de cada átomo con el residuo" style={{ display: 'block', maxWidth: 420 }}>
+          <svg viewBox="0 0 300 92" width="100%" role="img" aria-label={en ? "Correlation of each atom with the residual" : "Correlaciones de cada átomo con el residuo"} style={{ display: 'block', maxWidth: 420 }}>
             {corr.map((v, j) => {
               const w = Math.max(0, (v / barMax) * 230);
               return (

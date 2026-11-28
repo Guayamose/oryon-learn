@@ -120,12 +120,16 @@ function useReveal({ c, perp, pw, ph }: { c: Case; perp: number; pw: number; ph:
   return { run, Y, dom, colors };
 }
 
-export default function Misreadings() {
+export default function Misreadings({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [ci, setCi] = useState(0);
   const [picked, setPicked] = useState<Record<string, number>>({});
   const [perps, setPerps] = useState<Record<string, number>>({});
-  const c = CASES[ci];
+  const labelsEn = ['Noise', 'Sizes', 'Distances'];
+  const questionsEn = ['The 200 points come from an isotropic Gaussian in 20 dimensions: there are no groups. What will you see with perplexity 2?', 'Two groups of 100 points; B has per-coordinate standard deviation five times smaller than A. With perplexity 30, what is the ratio of the apparent radii of A and B?', 'Three groups of 100 points have centers along a line at 0, 8 and 24 (AB = 8, BC = 16, AC = 24). With perplexity 30, what arrangement will you see?'];
+  const optionsEn = [['A homogeneous, structureless cloud like the data.', 'Several small islands separated by gaps.', 'A ring with an empty center.'], ['Close to 5, as in the data.', 'Close to 2.2, the square root of 5.', 'Close to 1: the groups occupy similar areas.'], ['Centers nearly equidistant, like an equilateral triangle.', 'A line with B closer to A than C, as in the data.', 'B next to A and C far from both.']];
+  const c = en ? { ...CASES[ci], label: labelsEn[ci], question: questionsEn[ci], options: optionsEn[ci] } : CASES[ci];
   const pick = picked[c.id];
   const revealed = pick !== undefined;
   const perp = perps[c.id] ?? c.perp;
@@ -159,8 +163,8 @@ export default function Misreadings() {
         setPerps({});
         setCi(0);
       }}
-      hint="Elige una predicción antes de ver el resultado. Después puedes cambiar la perplejidad para ver cuánto del dibujo depende de ella."
-      controls={<Segmented label="Caso" value={c.id} options={CASES.map((k) => ({ value: k.id, label: k.label }))} onChange={(v) => setCi(CASES.findIndex((k) => k.id === v))} />}
+      hint={en ? "Choose a prediction before seeing the result. Then change perplexity to see how much the plot depends on it." : "Elige una predicción antes de ver el resultado. Después puedes cambiar la perplejidad para ver cuánto del dibujo depende de ella."}
+      controls={<Segmented label={en ? "Case" : "Caso"} value={c.id} options={CASES.map((k, i) => ({ value: k.id, label: en ? labelsEn[i] : k.label }))} onChange={(v) => setCi(CASES.findIndex((k) => k.id === v))} />}
       layout="bottom"
     >
       <div ref={ref}>
@@ -174,15 +178,16 @@ export default function Misreadings() {
             </button>
           ))}
         </div>
-        {revealed ? <Result key={c.id} c={c} pick={pick} perp={perp} setPerp={(p) => setPerps((s) => ({ ...s, [c.id]: p }))} pw={pw} ph={ph} stacked={stacked} dataY={dataY} dataDom={dataDom} colors={colors} /> : (
-          <div style={{ fontSize: '0.85rem', color: 'var(--ink-3)', padding: '0.3rem 0.1rem' }}>Elige una opción para ejecutar t-SNE sobre estos datos.</div>
+        {revealed ? <Result key={c.id} locale={locale} c={c} pick={pick} perp={perp} setPerp={(p) => setPerps((s) => ({ ...s, [c.id]: p }))} pw={pw} ph={ph} stacked={stacked} dataY={dataY} dataDom={dataDom} colors={colors} /> : (
+          <div style={{ fontSize: '0.85rem', color: 'var(--ink-3)', padding: '0.3rem 0.1rem' }}>{en ? "Choose an option to run t-SNE on these data." : "Elige una opción para ejecutar t-SNE sobre estos datos."}</div>
         )}
       </div>
     </Widget>
   );
 }
 
-function Result({ c, pick, perp, setPerp, pw, ph, stacked, dataY, dataDom, colors }: { c: Case; pick: number; perp: number; setPerp: (p: number) => void; pw: number; ph: number; stacked: boolean; dataY: Float64Array; dataDom: ReturnType<typeof autoDomain>; colors: string[] }) {
+function Result({ c, pick, perp, setPerp, pw, ph, stacked, dataY, dataDom, colors, locale }: { locale: 'es' | 'en'; c: Case; pick: number; perp: number; setPerp: (p: number) => void; pw: number; ph: number; stacked: boolean; dataY: Float64Array; dataDom: ReturnType<typeof autoDomain>; colors: string[] }) {
+  const en = locale === 'en';
   const n = c.data.X.length;
   const { run, Y, dom } = useReveal({ c, perp, pw, ph });
   const k = c.data.names.length;
@@ -210,15 +215,15 @@ function Result({ c, pick, perp, setPerp, pw, ph, stacked, dataY, dataDom, color
   if (st) {
     if (c.id === 'noise') {
       const pieces = bigPieces(Y, n);
-      readouts = <Readout label="Grupos de al menos 5 puntos" value={String(pieces)} emphasis />;
+      readouts = <Readout label={en ? "Groups of at least 5 points" : "Grupos de al menos 5 puntos"} value={String(pieces)} emphasis />;
       verdict = `En los datos no hay ningún grupo. Con perplejidad ${perp}, el dibujo muestra ${pieces}. ${perp <= 10 ? 'Con perplejidades pequeñas cada punto solo «ve» unos pocos vecinos y las fluctuaciones del azar se amplifican hasta parecer grupos.' : 'Con perplejidades mayores cada punto «ve» más vecinos y las islas se funden en una nube; compara el número de grupos con el de perplejidad 2.'} Cambia la perplejidad y compara.`;
     } else if (c.id === 'sizes') {
       const rd = radFull[0] / radFull[1];
       const re = st.rad[0] / st.rad[1];
       readouts = (
         <>
-          <Readout label="Radio de A / radio de B en los datos" value={f2(rd)} />
-          <Readout label="Radio de A / radio de B en t-SNE" value={f2(re)} emphasis />
+          <Readout label={en ? "Radius of A / radius of B in data" : "Radio de A / radio de B en los datos"} value={f2(rd)} />
+          <Readout label={en ? "Radius of A / radius of B in t-SNE" : "Radio de A / radio de B en t-SNE"} value={f2(re)} emphasis />
         </>
       );
       verdict = `En los datos, A es ${f2(rd)} veces más ancho que B; en el gráfico, ${f2(re)}. La perplejidad fija cuántos vecinos efectivos tiene cada punto, así que cada grupo se despliega hasta tener una densidad parecida: el tamaño del dibujo no mide la dispersión.`;
@@ -229,31 +234,36 @@ function Result({ c, pick, perp, setPerp, pw, ph, stacked, dataY, dataDom, color
       const md = 16;
       readouts = (
         <>
-          <Readout label="AB : BC : AC en los datos" value={dd.map((v) => f2(v / md)).join(' : ')} />
+          <Readout label={en ? "AB : BC : AC in data" : "AB : BC : AC en los datos"} value={dd.map((v) => f2(v / md)).join(' : ')} />
           <Readout label="AB : BC : AC en t-SNE" value={de.map((v) => f2(v / me)).join(' : ')} emphasis />
         </>
       );
       verdict = `Los datos están en proporción 8 : 16 : 24 (relativas a su media, 0.50 : 1.00 : 1.50). En el gráfico, ${de.map((v) => f2(v / me)).join(' : ')}. Prueba perplejidad 100: la geometría global empieza a recuperarse porque cada punto ya «ve» a otros grupos.`;
     }
   }
+  if (en && st) {
+    if (c.id === 'noise') { const pieces = bigPieces(Y, n); verdict = 'There are no groups in the data. With perplexity ' + perp + ', the plot shows ' + pieces + '. ' + (perp <= 10 ? 'At low perplexity each point sees only a few neighbors, amplifying random fluctuations into apparent groups.' : 'At higher perplexity each point sees more neighbors and islands merge into a cloud; compare with perplexity 2.') + ' Change perplexity and compare.'; }
+    else if (c.id === 'sizes') { const rd = radFull[0] / radFull[1], re = st.rad[0] / st.rad[1]; verdict = 'In the data A is ' + f2(rd) + ' times wider than B; in the plot, ' + f2(re) + '. Perplexity fixes each point’s effective number of neighbors, so groups expand to similar density: plotted size does not measure dispersion.'; }
+    else { const de = [dist(st, 0, 1), dist(st, 1, 2), dist(st, 0, 2)], me = (de[0] + de[1] + de[2]) / 3; verdict = 'Data distances are in ratio 8 : 16 : 24 (relative to their mean, 0.50 : 1.00 : 1.50). In the plot: ' + de.map((v) => f2(v / me)).join(' : ') + '. Try perplexity 100: global geometry begins to return because each point can see other groups.'; }
+  }
   const ok = pick === c.answer;
   return (
     <div>
       <Callout tone={ok ? 'good' : 'warn'}>
-        <RichText text={ok ? 'Acertaste: ' + c.options[c.answer] : 'No era eso. Lo que ocurre: ' + c.options[c.answer]} />
+        <RichText text={ok ? (en ? 'Correct: ' : 'Acertaste: ') + c.options[c.answer] : (en ? 'Not quite. What happens: ' : 'No era eso. Lo que ocurre: ') + c.options[c.answer]} />
       </Callout>
       <div style={{ display: 'grid', gridTemplateColumns: stacked ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12, marginTop: 10 }}>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Datos: dos de sus coordenadas" />
-          <EmbeddingPlot Y={dataY} n={n} w={pw} h={ph} colors={colors} r={2.4} dom={dataDom} ariaLabel="Dos coordenadas de los datos originales" />
+          <PanelTitle text={en ? "Data: two coordinates" : "Datos: dos de sus coordenadas"} />
+          <EmbeddingPlot Y={dataY} n={n} w={pw} h={ph} colors={colors} r={2.4} dom={dataDom} ariaLabel={en ? "Two coordinates of the original data" : "Dos coordenadas de los datos originales"} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text={`t-SNE con perplejidad ${perp}${run.done ? '' : ' (calculando)'}`} />
-          <EmbeddingPlot Y={Y} n={n} w={pw} h={ph} colors={colors} r={2.4} dom={dom} ariaLabel="Incrustación de t-SNE" style={{ opacity: run.done ? 1 : 0.6 }} />
+          <PanelTitle text={`${en ? "t-SNE with perplexity" : "t-SNE con perplejidad"} ${perp}${run.done ? "" : (en ? " (computing)" : " (calculando)")}`} />
+          <EmbeddingPlot Y={Y} n={n} w={pw} h={ph} colors={colors} r={2.4} dom={dom} ariaLabel={en ? "t-SNE embedding" : "Incrustación de t-SNE"} style={{ opacity: run.done ? 1 : 0.6 }} />
         </div>
       </div>
       <div style={{ marginTop: 10 }}>
-        <Segmented label="Perplejidad" value={String(perp)} options={[2, 5, 10, 30, 100].map((v) => ({ value: String(v), label: String(v) }))} onChange={(v) => setPerp(Number(v))} />
+        <Segmented label={en ? "Perplexity" : "Perplejidad"} value={String(perp)} options={[2, 5, 10, 30, 100].map((v) => ({ value: String(v), label: String(v) }))} onChange={(v) => setPerp(Number(v))} />
       </div>
       <div style={{ display: 'grid', gap: 4, margin: '0.6rem 0' }}>{readouts}</div>
       {verdict && (
@@ -261,7 +271,7 @@ function Result({ c, pick, perp, setPerp, pw, ph, stacked, dataY, dataDom, color
           <RichText text={verdict} />
         </div>
       )}
-      <Legend items={c.data.names.map((nm, g) => ({ label: nm, color: GROUP_COLORS[g], kind: 'dot' as const }))} />
+      <Legend items={c.data.names.map((nm, g) => ({ label: en && nm === "ruido" ? "noise" : nm, color: GROUP_COLORS[g], kind: 'dot' as const }))} />
     </div>
   );
 }

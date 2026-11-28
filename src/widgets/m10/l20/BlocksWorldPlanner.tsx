@@ -36,7 +36,8 @@ const clone = (t: Towers) => t.map((x) => [...x]);
 
 /* ---------- editor de torres ---------- */
 
-function TowerEditor({ title, towers, n, width, onChange, held }: { title: string; towers: Towers; n: number; width: number; onChange?: (t: Towers) => void; held?: string | null }) {
+function TowerEditor({ title, towers, n, width, onChange, held, locale = 'es' }: { title: string; towers: Towers; n: number; width: number; onChange?: (t: Towers) => void; held?: string | null; locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const slots = n + 1; // como mucho n torres y un hueco libre en la mesa
   const pad = 8;
   const bs = Math.max(20, Math.min(34, Math.floor((width - 2 * pad) / slots) - 6));
@@ -75,7 +76,7 @@ function TowerEditor({ title, towers, n, width, onChange, held }: { title: strin
         viewBox={`0 0 ${width} ${H}`}
         style={{ display: 'block', touchAction: editable ? 'none' : undefined, userSelect: 'none' }}
         role="img"
-        aria-label={`${title}: ${towers.map((t) => [...t].reverse().join(' sobre ')).join('; ')}`}
+        aria-label={`${title}: ${towers.map((t) => [...t].reverse().join(en ? ' on ' : ' sobre ')).join('; ')}`}
         onPointerMove={(e) => {
           if (!drag) return;
           const p = local(e);
@@ -133,7 +134,7 @@ function TowerEditor({ title, towers, n, width, onChange, held }: { title: strin
         {held !== undefined && (
           <g>
             <text x={pad} y={14} style={{ font: '10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-              brazo
+              {en ? 'arm' : 'brazo'}
             </text>
             <line x1={r2(width / 2)} x2={r2(width / 2)} y1={4} y2={22} stroke="var(--ink-3)" strokeWidth={2} />
             {held && (
@@ -148,17 +149,21 @@ function TowerEditor({ title, towers, n, width, onChange, held }: { title: strin
         )}
         {editable && sel && (
           <text x={r2(width - pad)} y={12} textAnchor="end" style={{ font: '10.5px var(--font-sans)', fill: 'var(--accent)' }}>
-            toca el destino de {sel}
+            {en ? `select the destination for ${sel}` : `toca el destino de ${sel}`}
           </text>
         )}
       </svg>
+      {editable && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }} aria-label={en ? 'Move a top block' : 'Mover un bloque superior'}>
+        {towers.map((t) => { const b = t[t.length - 1]; return <button key={b} type="button" aria-pressed={sel === b} onClick={() => setSel(sel === b ? null : b)}>{en ? `Select ${b}` : `Elegir ${b}`}</button>; })}
+        {sel && [...towers.map((t, i) => ({ i, name: t[t.length - 1] })), { i: towers.length, name: en ? 'table' : 'mesa' }].map(({ i, name }) => <button key={i} type="button" onClick={() => { moveBlock(sel, i); setSel(null); }}>{en ? `Move to ${name}` : `Mover a ${name}`}</button>)}
+      </div>}
     </div>
   );
 }
 
 /* ---------- grafo de búsqueda ---------- */
 
-function SearchGraph({ res, width, narrow }: { res: SearchResult; width: number; narrow: boolean }) {
+function SearchGraph({ res, width, narrow, locale = 'es' }: { res: SearchResult; width: number; narrow: boolean; locale?: 'es' | 'en' }) {
   const MAXN = 1500;
   const nodes = res.nodes.slice(0, MAXN);
   const maxDepth = Math.max(1, ...nodes.map((n) => n.depth));
@@ -182,7 +187,7 @@ function SearchGraph({ res, width, narrow }: { res: SearchResult; width: number;
   });
   const rr = nodes.length > 600 ? 1.4 : nodes.length > 150 ? 2.1 : 3;
   return (
-    <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={`Grafo de búsqueda: ${res.expanded} nodos expandidos`}>
+    <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={locale === 'en' ? `Search graph: ${res.expanded} expanded nodes` : `Grafo de búsqueda: ${res.expanded} nodos expandidos`}>
       <path d={edges} stroke="var(--viz-grid)" strokeWidth={0.8} fill="none" />
       {nodes.map((n, i) => (onPath.has(i) ? null : <circle key={i} cx={pts[i][0]} cy={pts[i][1]} r={rr} fill="var(--ink-3)" fillOpacity={0.55} />))}
       <path d={pathD} stroke="var(--accent)" strokeWidth={2.5} fill="none" />
@@ -203,7 +208,9 @@ function SearchGraph({ res, width, narrow }: { res: SearchResult; width: number;
 
 /* ---------- interactivo ---------- */
 
-export default function BlocksWorldPlanner() {
+export default function BlocksWorldPlanner({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetsEn: Record<PresetKey, string> = { sussman: 'Sussman anomaly (3)', invert4: 'Invert a tower (4)', shuffle5: 'Reorder (5)', merge6: 'Two towers into one (6)' };
   const [preset, setPreset] = useState<PresetKey>('merge6');
   const [n, setN] = useState(PRESETS.merge6.n);
   const [init, setInit] = useState<Towers>(PRESETS.merge6.init);
@@ -250,28 +257,29 @@ export default function BlocksWorldPlanner() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         loadPreset('merge6');
         setHeur('blind');
         setAlg('astar');
       }}
-      hint="Arrastra el bloque de arriba de una torre a otra torre o al hueco de la mesa (o tócalo y toca el destino). Cambia la heurística y el algoritmo y compara."
+      hint={en ? 'Drag a top block to another tower or an empty table slot (or select it and then the destination). Change the heuristic and algorithm and compare.' : 'Arrastra el bloque de arriba de una torre a otra torre o al hueco de la mesa (o tócalo y toca el destino). Cambia la heurística y el algoritmo y compara.'}
       controls={
         <>
-          <Select label="Problema" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((p) => ({ value: p, label: PRESETS[p].label }))} onChange={loadPreset} />
-          <Segmented label="Heurística" value={heur} options={HEUR.map((h) => ({ value: h.key, label: h.label }))} onChange={(v) => { setHeur(v); stepper.reset(); }} />
-          <Segmented label="Búsqueda" value={alg} options={[{ value: 'astar', label: 'A*' }, { value: 'gbfs', label: 'voraz' }]} onChange={(v) => { setAlg(v); stepper.reset(); }} />
+          <Select label={en ? 'Problem' : 'Problema'} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((p) => ({ value: p, label: en ? presetsEn[p] : PRESETS[p].label }))} onChange={loadPreset} />
+          <Segmented label={en ? 'Heuristic' : 'Heurística'} value={heur} options={HEUR.map((h) => ({ value: h.key, label: en && h.key === 'blind' ? 'blind' : h.label }))} onChange={(v) => { setHeur(v); stepper.reset(); }} />
+          <Segmented label={en ? 'Search' : 'Búsqueda'} value={alg} options={[{ value: 'astar', label: 'A*' }, { value: 'gbfs', label: en ? 'greedy' : 'voraz' }]} onChange={(v) => { setAlg(v); stepper.reset(); }} />
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos expandidos" value={fmtCount(cur.expanded)} emphasis />
-          <Readout label="Estados generados" value={fmtCount(cur.generated)} />
-          <Readout label="Longitud del plan" value={cur.plan ? String(cur.plan.length) : cur.limitHit ? `sin plan en ${fmtCount(LIMIT)} expansiones` : 'no hay plan'} />
-          <Readout label="Longitud óptima" value={optimal === null ? '?' : String(optimal)} />
+          <Readout label={en ? 'Expanded nodes' : 'Nodos expandidos'} value={fmtCount(cur.expanded)} emphasis />
+          <Readout label={en ? 'Generated states' : 'Estados generados'} value={fmtCount(cur.generated)} />
+          <Readout label={en ? 'Plan length' : 'Longitud del plan'} value={cur.plan ? String(cur.plan.length) : cur.limitHit ? (en ? `no plan in ${fmtCount(LIMIT)} expansions` : `sin plan en ${fmtCount(LIMIT)} expansiones`) : (en ? 'no plan exists' : 'no hay plan')} />
+          <Readout label={en ? 'Optimal length' : 'Longitud óptima'} value={optimal === null ? '?' : String(optimal)} />
           {subopt && (
             <Callout tone="warn">
-              El plan tiene {cur.plan!.length - optimal!} pasos de más: {alg === 'astar' ? 'A* solo garantiza el óptimo con una heurística admisible, y esta no lo es.' : 'la búsqueda voraz no mira el coste acumulado.'}
+              {en ? `The plan has ${cur.plan!.length - optimal!} extra steps: ${alg === 'astar' ? 'A* guarantees optimality only with an admissible heuristic, and this one is not.' : 'greedy search ignores accumulated cost.'}` : `El plan tiene ${cur.plan!.length - optimal!} pasos de más: ${alg === 'astar' ? 'A* solo garantiza el óptimo con una heurística admisible, y esta no lo es.' : 'la búsqueda voraz no mira el coste acumulado.'}`}
             </Callout>
           )}
         </>
@@ -279,24 +287,24 @@ export default function BlocksWorldPlanner() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem 1rem' }}>
-          <TowerEditor title="Estado inicial" towers={init} n={n} width={colW} onChange={(t) => { setInit(t); stepper.reset(); }} />
-          <TowerEditor title="Objetivo" towers={goal} n={n} width={colW} onChange={(t) => { setGoal(t); stepper.reset(); }} />
+          <TowerEditor locale={locale} title={en ? 'Initial state' : 'Estado inicial'} towers={init} n={n} width={colW} onChange={(t) => { setInit(t); stepper.reset(); }} />
+          <TowerEditor locale={locale} title={en ? 'Goal' : 'Objetivo'} towers={goal} n={n} width={colW} onChange={(t) => { setGoal(t); stepper.reset(); }} />
         </div>
         <div style={{ marginTop: '0.6rem', display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem 1rem', alignItems: 'start' }}>
           <div style={{ minWidth: 0 }}>
-            <TowerEditor title={`Ejecución del plan: paso ${k} de ${plan.length}`} towers={execState.towers} held={execState.holding} n={n} width={colW} />
+            <TowerEditor locale={locale} title={en ? `Plan execution: step ${k} of ${plan.length}` : `Ejecución del plan: paso ${k} de ${plan.length}`} towers={execState.towers} held={execState.holding} n={n} width={colW} />
             <div style={{ font: '0.8rem var(--font-mono)', color: 'var(--ink-2)', minHeight: '1.2rem', margin: '0.15rem 0 0.25rem 0.2rem' }}>
-              {k > 0 ? `${k}. ${task.actions[plan[k - 1]].name}` : plan.length ? 'estado inicial' : '(sin plan)'}
+              {k > 0 ? `${k}. ${task.actions[plan[k - 1]].name}` : plan.length ? (en ? 'initial state' : 'estado inicial') : (en ? '(no plan)' : '(sin plan)')}
             </div>
-            <Player stepper={stepper} />
+            <Player locale={locale} stepper={stepper} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.2rem' }}>{alg === 'astar' ? 'A*' : 'Voraz'} con cada heurística</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.2rem' }}>{alg === 'astar' ? 'A*' : (en ? 'Greedy' : 'Voraz')} {en ? 'with each heuristic' : 'con cada heurística'}</div>
             <table style={{ width: '100%', borderCollapse: 'collapse', font: '0.8rem var(--font-sans)', color: 'var(--ink)' }}>
               <thead>
                 <tr style={{ color: 'var(--ink-3)', textAlign: 'right' }}>
                   <th style={{ textAlign: 'left', fontWeight: 600, padding: '0.2rem' }}>h</th>
-                  <th style={{ fontWeight: 600, padding: '0.2rem' }}>expandidos</th>
+                  <th style={{ fontWeight: 600, padding: '0.2rem' }}>{en ? 'expanded' : 'expandidos'}</th>
                   <th style={{ fontWeight: 600, padding: '0.2rem' }}>plan</th>
                   <th style={{ fontWeight: 600, padding: '0.2rem' }}>ms</th>
                 </tr>
@@ -308,7 +316,7 @@ export default function BlocksWorldPlanner() {
                   const long = r.res.plan && optimal !== null && r.res.plan.length > optimal;
                   return (
                     <tr key={h.key} onClick={() => { setHeur(h.key); stepper.reset(); }} style={{ cursor: 'pointer', background: active ? 'color-mix(in srgb, var(--accent) 12%, transparent)' : undefined, textAlign: 'right' }}>
-                      <td style={{ textAlign: 'left', padding: '0.25rem 0.2rem', fontWeight: active ? 700 : 400 }}><RichText text={h.label} /></td>
+                      <td style={{ textAlign: 'left', padding: '0.25rem 0.2rem', fontWeight: active ? 700 : 400 }}><RichText text={en && h.key === 'blind' ? 'blind' : h.label} /></td>
                       <td style={{ padding: '0.25rem 0.2rem', fontVariantNumeric: 'tabular-nums', fontWeight: r.res.expanded === best ? 700 : 400 }}>{r.res.limitHit ? `>${fmtCount(LIMIT)}` : fmtCount(r.res.expanded)}</td>
                       <td style={{ padding: '0.25rem 0.2rem', fontVariantNumeric: 'tabular-nums', color: long ? VIZ(8) : undefined }}>{r.res.plan ? r.res.plan.length : '-'}</td>
                       <td style={{ padding: '0.25rem 0.2rem', fontVariantNumeric: 'tabular-nums', color: 'var(--ink-3)' }}>{mounted ? (r.ms < 1 ? '<1' : Math.round(r.ms)) : ''}</td>
@@ -317,14 +325,14 @@ export default function BlocksWorldPlanner() {
                 })}
               </tbody>
             </table>
-            <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.25rem' }}>Plan en rojo: más largo que el óptimo. Los milisegundos dependen de tu navegador; los nodos, no.</div>
+            <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.25rem' }}>{en ? 'Plan in red: longer than optimal. Milliseconds depend on your browser; node counts do not.' : 'Plan en rojo: más largo que el óptimo. Los milisegundos dependen de tu navegador; los nodos, no.'}</div>
           </div>
         </div>
         <div style={{ marginTop: '0.6rem' }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>
-            Grafo de búsqueda: nodos expandidos por profundidad g{cur.nodes.length > 1500 ? ' (se dibujan los 1500 primeros)' : ''}; en color, el camino del plan
+            {en ? `Search graph: expanded nodes by depth g${cur.nodes.length > 1500 ? ' (first 1500 drawn)' : ''}; the plan path is colored` : `Grafo de búsqueda: nodos expandidos por profundidad g${cur.nodes.length > 1500 ? ' (se dibujan los 1500 primeros)' : ''}; en color, el camino del plan`}
           </div>
-          <SearchGraph res={cur} width={width} narrow={narrow} />
+          <SearchGraph locale={locale} res={cur} width={width} narrow={narrow} />
         </div>
       </div>
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Segmented, Select, Button, ControlGroup, Readout, Callout, RichText, Player, useStepper, rng } from '@/widgets/kit';
 import { r2, useElementWidth } from './lib';
@@ -101,7 +103,8 @@ function Box({ x, y, w, h, text, fill, stroke, sw = 1, dim = false, strike = fal
  * cada escritura pisa a la anterior y se pierden incrementos. Abajo, np.add.at(a, idx, v): cada contribución lee el valor
  * actual. Con pesos float32 y un orden de llegada barajado (como las sumas atómicas de una GPU) el resultado cambia.
  */
-export default function ScatterCollision() {
+export default function ScatterCollision({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [idx, setIdx] = useState<number[]>(PRESETS.p1);
   const [preset, setPreset] = useState('p1');
   const [mode, setMode] = useState<Mode>('one');
@@ -164,14 +167,14 @@ export default function ScatterCollision() {
   nodes.push(
     <text key="ta" x={2} y={y + 13} fontSize={12} fontWeight={650} fill={C_A}>
       a[idx] += v
-      <tspan fill="var(--ink-3)" fontWeight={400} fontSize={11}>{W < 460 ? '' : '   lee todo, suma, escribe'}</tspan>
+      <tspan fill="var(--ink-3)" fontWeight={400} fontSize={11}>{W < 460 ? '' : tr("   lee todo, suma, escribe")}</tspan>
     </text>,
   );
   y += 22;
   const yIdxA = y;
   nodes.push(<g key="row-la1">{rowLabel(y, 'idx')}</g>);
   idx.forEach((i, k) =>
-    nodes.push(<Box key={`ia${k}`} x={chipX(k)} y={y} w={cw} h={ch} text={String(i)} fill={C_IDX} stroke={k === activeT ? 'var(--ink)' : undefined} sw={k === activeT ? 2 : 1} onClick={() => update(idx.map((x, j) => (j === k ? (x + 1) % N : x)))} title="Pulsa para cambiar el índice" />),
+    nodes.push(<Box key={`ia${k}`} x={chipX(k)} y={y} w={cw} h={ch} text={String(i)} fill={C_IDX} stroke={k === activeT ? 'var(--ink)' : undefined} sw={k === activeT ? 2 : 1} onClick={() => update(idx.map((x, j) => (j === k ? (x + 1) % N : x)))} title={tr("Pulsa para cambiar el índice")} />),
   );
   y += ch + 6;
   if (showV) {
@@ -212,8 +215,7 @@ export default function ScatterCollision() {
   if (overwrittenAt >= 0)
     nodes.push(
       <text key="ow" x={r2(Math.min(W - 4, Math.max(4, boxX(overwrittenAt) + bw / 2)))} y={r2(y - 6)} textAnchor="middle" fontSize={10.5} fontWeight={700} fill={C_A} stroke="var(--viz-surface)" strokeWidth={3} strokeLinejoin="round" paintOrder="stroke">
-        pisa
-      </text>,
+        {""}{tr("pisa")}{"\n      "}</text>,
     );
   y += ch + 34;
 
@@ -221,8 +223,8 @@ export default function ScatterCollision() {
   nodes.push(<line key="sep" x1={0} x2={W} y1={r2(y - 8)} y2={r2(y - 8)} stroke="var(--line)" />);
   nodes.push(
     <text key="tb" x={2} y={y + 13} fontSize={12} fontWeight={650} fill={C_B}>
-      {mode === 'f32' && shuffle > 0 ? 'scatter_add en GPU (orden de llegada barajado)' : 'np.add.at(a, idx, v)'}
-      <tspan fill="var(--ink-3)" fontWeight={400} fontSize={11}>{W < 460 || (mode === 'f32' && shuffle > 0) ? '' : '   cada suma lee el valor actual'}</tspan>
+      {mode === 'f32' && shuffle > 0 ? tr("scatter_add en GPU (orden de llegada barajado)") : 'np.add.at(a, idx, v)'}
+      <tspan fill="var(--ink-3)" fontWeight={400} fontSize={11}>{W < 460 || (mode === 'f32' && shuffle > 0) ? '' : tr("   cada suma lee el valor actual")}</tspan>
     </text>,
   );
   y += order.some((o, t) => o !== t) ? 32 : 22;
@@ -285,16 +287,16 @@ export default function ScatterCollision() {
   const exactEq = finalB.every((x, i) => x === sim.exact[i]);
 
   const stepLabel = (st: number) => {
-    if (st === 0) return 'inicio';
+    if (st === 0) return tr("inicio");
     if (st === 1) return 'A: tmp = a[idx]';
     if (st === 2) return 'A: tmp = tmp + v';
     return order[st - 3] === st - 3 ? `k = ${st - 3}` : `A: k = ${st - 3} · B: k = ${order[st - 3]}`;
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Pulsa reproducir. Cambia un índice pulsándolo en la fila azul de arriba; en float32, baraja el orden de llegada."
+      hint={tr("Pulsa reproducir. Cambia un índice pulsándolo en la fila azul de arriba; en float32, baraja el orden de llegada.")}
       onReset={() => {
         setIdx(PRESETS.p1);
         setPreset('p1');
@@ -304,7 +306,7 @@ export default function ScatterCollision() {
       }}
       controls={
         <>
-          <ControlGroup title="Índices">
+          <ControlGroup title={tr("Índices")}>
             <Select
               label="idx"
               value={preset}
@@ -312,18 +314,16 @@ export default function ScatterCollision() {
                 setPreset(p);
                 if (p !== 'custom') update(PRESETS[p], true);
               }}
-              options={[...Object.keys(PRESETS).map((k) => ({ value: k, label: PRESET_LABEL[k] })), { value: 'custom', label: 'Personalizado' }]}
+              options={[...Object.keys(PRESETS).map((k) => ({ value: k, label: tr(PRESET_LABEL[k]) })), { value: 'custom', label: tr("Personalizado") }]}
             />
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
               <Button onClick={() => update([...idx, idx[idx.length - 1] ?? 0])} disabled={K >= KMAX}>
-                Añadir índice
-              </Button>
+                {""}{tr("Añadir índice")}{"\n              "}</Button>
               <Button onClick={() => update(idx.slice(0, -1))} disabled={K <= 1}>
-                Quitar índice
-              </Button>
+                {""}{tr("Quitar índice")}{"\n              "}</Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Valores que se suman">
+          <ControlGroup title={tr("Valores que se suman")}>
             <Segmented
               value={mode}
               onChange={(m) => {
@@ -347,45 +347,44 @@ export default function ScatterCollision() {
                 toEnd();
               }}
             >
-              Otro orden de llegada (GPU)
-            </Button>
+              {""}{tr("Otro orden de llegada (GPU)")}{"\n            "}</Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
           <Readout label="`a[idx] += v`" value={list(finalA)} color={C_A} />
-          <Readout label="`np.add.at` en este orden" value={list(finalB)} color={C_B} emphasis />
+          <Readout label={tr("`np.add.at` en este orden")} value={list(finalB)} color={C_B} emphasis />
           <Readout label="`np.bincount(idx, weights=v)`" value={list(sim.exact)} />
-          <Readout label="Escrituras pisadas" value={`${lost} de ${K}`} />
+          <Readout label={tr("Escrituras pisadas")} value={`${lost} ${en ? "of" : "de"} ${K}`} />
           {mode === 'f32' ? (
             exactEq ? (
               <Callout tone="good">
-                <RichText text="En este orden, float32 da la suma exacta. Baraja otra vez: el resultado depende del orden en que lleguen las contribuciones." />
+                <RichText text={tr("En este orden, float32 da la suma exacta. Baraja otra vez: el resultado depende del orden en que lleguen las contribuciones.")} />
               </Callout>
             ) : (
               <Callout tone="warn">
-                <RichText text={`En float32, $10^8 + 1 = 10^8$ (el espaciado entre floats allí es 8). Con este orden ${sameAsSeq ? 'coincide con el secuencial, pero no con la suma exacta' : 'el resultado ni siquiera coincide con el orden secuencial'}: es el no determinismo de \`scatter_add_\` en GPU.`} />
+                <RichText text={`${en ? 'In float32, $10^8 + 1 = 10^8$ (the spacing between floats there is 8). In this order' : 'En float32, $10^8 + 1 = 10^8$ (el espaciado entre floats allí es 8). Con este orden'} ${sameAsSeq ? tr("coincide con el secuencial, pero no con la suma exacta") : tr("el resultado ni siquiera coincide con el orden secuencial")}: ${en ? 'this is the nondeterminism of' : 'es el no determinismo de'} \`scatter_add_\` ${en ? 'on' : 'en'} GPU.`} />
               </Callout>
             )
           ) : lost > 0 ? (
             <Callout tone="warn">
-              <RichText text={`Con índices repetidos, \`a[idx] += v\` aplica una sola actualización por posición (la última escritura). \`add.at\` y \`bincount\` acumulan todas.`} />
+              <RichText text={en ? 'With repeated indices, `a[idx] += v` applies one update per position (the last write). `add.at` and `bincount` accumulate all updates.' : 'Con índices repetidos, `a[idx] += v` aplica una sola actualización por posición (la última escritura). `add.at` y `bincount` acumulan todas.'} />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text="Sin índices repetidos no hay colisiones: las tres operaciones coinciden." />
+              <RichText text={tr("Sin índices repetidos no hay colisiones: las tres operaciones coinciden.")} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={r2(y)} role="img" aria-label="Comparación de a[idx] += v con np.add.at" style={{ display: 'block', overflow: 'visible' }}>
+        <svg width={W} height={r2(y)} role="img" aria-label={tr("Comparación de a[idx] += v con np.add.at")} style={{ display: 'block', overflow: 'visible' }}>
           {nodes}
         </svg>
         <div style={{ marginTop: '0.4rem' }}>
-          <Player stepper={stepper} label={stepLabel} />
+          <Player locale={locale} stepper={stepper} label={stepLabel} />
         </div>
       </div>
     </Widget>

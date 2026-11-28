@@ -198,7 +198,8 @@ function FunnelMesh({ fn, keyName, a, rho, ramp }: { fn: Fn; keyName: Key; a: Ve
 
 const RS = Array.from({ length: 46 }, (_, i) => 10 ** (-2.5 + (2.5 * i) / 45));
 
-export default function TangentPlaneFunnel() {
+export default function TangentPlaneFunnel({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('cubic');
@@ -225,8 +226,9 @@ export default function TangentPlaneFunnel() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Elige la función, arrastra $\vb{a}$ en el mapa y reduce $\rho$ en la vista del embudo."
+      hint={en ? "Choose the function, drag $\\vb{a}$ on the map and reduce $\\rho$ in the funnel view." : "Elige la función, arrastra $\\vb{a}$ en el mapa y reduce $\\rho$ en la vista del embudo."}
       onReset={() => {
         setKey('cubic');
         setView('surface');
@@ -235,47 +237,47 @@ export default function TangentPlaneFunnel() {
       }}
       controls={
         <>
-          <Segmented label="Función" value={key} onChange={setKey} options={(Object.keys(FNS) as Key[]).map((k) => ({ value: k, label: FNS[k].label }))} />
+          <Segmented label={en ? "Function" : "Función"} value={key} onChange={setKey} options={(Object.keys(FNS) as Key[]).map((k) => ({ value: k, label: en && k === 'smooth' ? 'Smooth' : FNS[k].label }))} />
           <Segmented
-            label="Vista"
+            label={en ? "View" : "Vista"}
             value={view}
             onChange={setView}
             options={[
-              { value: 'surface', label: 'Superficie y plano' },
-              { value: 'funnel', label: 'Embudo del error' },
+              { value: 'surface', label: en ? 'Surface and plane' : 'Superficie y plano' },
+              { value: 'funnel', label: en ? 'Error funnel' : 'Embudo del error' },
             ]}
           />
-          <Slider label="Radio $\rho$ del disco" value={logRho} min={-2.5} max={0} step={0.01} onChange={setLogRho} format={() => sci(rho, 3)} color="var(--viz-5)" />
+          <Slider label={en ? "Disk radius $\\rho$" : "Radio $\\rho$ del disco"} value={logRho} min={-2.5} max={0} step={0.01} onChange={setLogRho} format={() => sci(rho, 3)} color="var(--viz-5)" />
           <Button onClick={() => setA([0, 0])}>
-            <RichText text="Llevar $\vb{a}$ al origen" />
+            <RichText text={en ? "Move $\\vb{a}$ to the origin" : "Llevar $\\vb{a}$ al origen"} />
           </Button>
         </>
       }
       readouts={
         <>
           <Readout label="$\vb{a}$" value={pair(a)} color="var(--viz-5)" />
-          <Readout label="parciales $(\partial_x f, \partial_y f)(\vb{a})$" value={pair(ga, 3)} />
+          <Readout label={en ? "partials $(\\partial_x f, \\partial_y f)(\\vb{a})$" : "parciales $(\\partial_x f, \\partial_y f)(\\vb{a})$"} value={pair(ga, 3)} />
           <Readout label="$D_{\vb{u}} f(\vb{a})$, $\vb{u} = (1, 1)/\sqrt{2}$" value={fmtSigned(Du, 3)} />
-          <Readout label="$\nabla f(\vb{a}) \cdot \vb{u}$ (lo que daría la linealidad)" value={fmtSigned(gu, 3)} />
+          <Readout label={en ? "$\\nabla f(\\vb{a}) \\cdot \\vb{u}$ (predicted by linearity)" : "$\\nabla f(\\vb{a}) \\cdot \\vb{u}$ (lo que daría la linealidad)"} value={fmtSigned(gu, 3)} />
           <Readout label="$\sup_{\norm{\vb{h}} = \rho} R(\vb{h})$" value={sci(sup, 3)} emphasis />
           {closes ? (
             <Callout tone="good">
-              <RichText text="El embudo se cierra: $R(\vb{h}) \to 0$ y el plano de las parciales es tangente. $f$ es diferenciable en $\vb{a}$." />
+              <RichText text={en ? "The funnel closes: $R(\\vb{h}) \\to 0$ and the plane of the partial derivatives is tangent. $f$ is differentiable at $\\vb{a}$." : "El embudo se cierra: $R(\\vb{h}) \\to 0$ y el plano de las parciales es tangente. $f$ es diferenciable en $\\vb{a}$."} />
             </Callout>
           ) : (
             <Callout tone="warn">
               <RichText
                 text={
                   key === 'gateaux'
-                    ? 'El embudo no se cierra: crece como $1/(2\\rho)$ a lo largo de $y = x^3$, aunque todas las derivadas direccionales en el origen valgan $0$. Ni siquiera es continua.'
-                    : 'El embudo no se cierra: $R$ solo depende de la dirección de $\\vb{h}$. Las derivadas direccionales existen, pero $\\vb{u} \\mapsto D_{\\vb{u}} f$ no es lineal.'
+                    ? en ? 'The funnel does not close: it grows like $1/(2\\rho)$ along $y = x^3$, although all directional derivatives at the origin equal $0$. It is not even continuous.' : 'El embudo no se cierra: crece como $1/(2\\rho)$ a lo largo de $y = x^3$, aunque todas las derivadas direccionales en el origen valgan $0$. Ni siquiera es continua.'
+                    : en ? 'The funnel does not close: $R$ depends only on the direction of $\\vb{h}$. The directional derivatives exist, but $\\vb{u} \\mapsto D_{\\vb{u}} f$ is not linear.' : 'El embudo no se cierra: $R$ solo depende de la dirección de $\\vb{h}$. Las derivadas direccionales existen, pero $\\vb{u} \\mapsto D_{\\vb{u}} f$ no es lineal.'
                 }
               />
             </Callout>
           )}
           {!atOrigin && key !== 'smooth' && (
             <Callout tone="info">
-              <RichText text="Fuera del origen esta función es $C^1$, así que es diferenciable. Pulsa «Llevar $\vb{a}$ al origen»." />
+              <RichText text={en ? "Away from the origin this function is $C^1$, so it is differentiable. Click “Move $\\vb{a}$ to the origin”." : "Fuera del origen esta función es $C^1$, así que es diferenciable. Pulsa «Llevar $\\vb{a}$ al origen»."} />
             </Callout>
           )}
         </>
@@ -286,18 +288,18 @@ export default function TangentPlaneFunnel() {
           items={
             view === 'surface'
               ? [
-                  { label: `$z = ${fn.tex}$${fn.zs !== 1 ? ` (escala vertical ×${fn.zs})` : ''}`, color: t.seq[3], kind: 'area' },
-                  { label: 'plano de las parciales en $\\vb{a}$', color: 'var(--viz-2)', kind: 'area' },
+                  { label: `$z = ${fn.tex}$${fn.zs !== 1 ? en ? ` (vertical scale ×${fn.zs})` : ` (escala vertical ×${fn.zs})` : ''}`, color: t.seq[3], kind: 'area' },
+                  { label: en ? 'plane of partial derivatives at $\\vb{a}$' : 'plano de las parciales en $\\vb{a}$', color: 'var(--viz-2)', kind: 'area' },
                   { label: '$(\\vb{a}, f(\\vb{a}))$', color: 'var(--viz-5)', kind: 'dot' },
                 ]
               : [
-                  { label: '$R(\\vb{h})$ sobre $\\norm{\\vb{h}} \\le \\rho$ (radio reescalado)', color: t.seq[3], kind: 'area' },
-                  { label: 'borde $\\norm{\\vb{h}} = \\rho$', color: 'var(--viz-5)', kind: 'line' },
+                  { label: en ? '$R(\\vb{h})$ over $\\norm{\\vb{h}} \\le \\rho$ (rescaled radius)' : '$R(\\vb{h})$ sobre $\\norm{\\vb{h}} \\le \\rho$ (radio reescalado)', color: t.seq[3], kind: 'area' },
+                  { label: en ? 'boundary $\\norm{\\vb{h}} = \\rho$' : 'borde $\\norm{\\vb{h}} = \\rho$', color: 'var(--viz-5)', kind: 'line' },
                 ]
           }
         />
       </div>
-      <Scene3D height={narrow ? 300 : 360} extent={D} camera={cam} axisLabels={view === 'surface'} ariaLabel="Superficie con plano tangente o embudo del error de linealización">
+      <Scene3D height={narrow ? 300 : 360} extent={D} camera={cam} axisLabels={view === 'surface'} ariaLabel={en ? "Surface with tangent plane or linearization error funnel" : "Superficie con plano tangente o embudo del error de linealización"}>
         {view === 'surface' ? (
           <>
             <Surface f={sf} x={[-D, D]} y={[-D, D]} resolution={key === 'gateaux' ? 140 : 90} opacity={0.92} />
@@ -324,9 +326,9 @@ export default function TangentPlaneFunnel() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.8fr) minmax(0, 1.2fr)', gap: '0.75rem', marginTop: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 650, fontSize: 'var(--text-sm)', padding: '0 0.25rem 0.3rem' }}>
-            <RichText text="Mapa de niveles: arrastra $\vb{a}$" />
+            <RichText text={en ? "Contour map: drag $\\vb{a}$" : "Mapa de niveles: arrastra $\\vb{a}$"} />
           </div>
-          <Plot x={[-D, D]} y={[-D, D]} height={narrow ? 240 : 250} ariaLabel="Curvas de nivel de f con el punto a">
+          <Plot x={[-D, D]} y={[-D, D]} height={narrow ? 240 : 250} ariaLabel={en ? "Contours of f with point a" : "Curvas de nivel de f con el punto a"}>
             <Contours f={fn.f} levels={levels} color="var(--viz-1)" width={1} resolution={key === 'gateaux' ? 200 : 110} />
             <PointMark at={[0, 0]} r={2.5} color="var(--ink-3)" />
             <Draggable
@@ -338,19 +340,19 @@ export default function TangentPlaneFunnel() {
               color="var(--viz-5)"
               r={6}
               label="\vb{a}"
-              name="punto a"
+              name={en ? "point a" : "punto a"}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 650, fontSize: 'var(--text-sm)', padding: '0 0.25rem 0.3rem' }}>
-            <RichText text="$\sup_{\norm{\vb{h}} = r} R(\vb{h})$ frente a $r$ (escala log-log)" />
+            <RichText text={en ? "$\\sup_{\\norm{\\vb{h}} = r} R(\\vb{h})$ versus $r$ (log-log scale)" : "$\\sup_{\\norm{\\vb{h}} = r} R(\\vb{h})$ frente a $r$ (escala log-log)"} />
           </div>
           <LineChart
             height={narrow ? 220 : 250}
             series={[
               { name: 'sup R', points: curve, color: 'var(--viz-5)' },
-              { name: 'pendiente 1 (referencia)', points: RS.map((r) => [r, 0.5 * r] as [number, number]), color: 'var(--ink-3)', dashed: true },
+              { name: en ? 'slope 1 (reference)' : 'pendiente 1 (referencia)', points: RS.map((r) => [r, 0.5 * r] as [number, number]), color: 'var(--ink-3)', dashed: true },
             ]}
             x={{ label: 'r', log: true, domain: [RS[0], 1] }}
             y={{ label: 'sup R', log: true, domain: [1e-5, 1e2] }}

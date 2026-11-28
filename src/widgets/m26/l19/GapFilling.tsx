@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Widget, Slider, Segmented, Button, Toggle, Readout, Legend, Plot, Polygon, Curve, PointMark, Segment, usePlot, rng, num, r2, type Vec2 } from '@/widgets/kit';
 
@@ -89,7 +91,8 @@ function Brush({ low, high, apply }: { low: number; high: number; apply: (start:
     onPointerCancel={() => { start.current = null; }} />;
 }
 
-export default function GapFilling() {
+export default function GapFilling({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [seed, setSeed] = useState(1);
   const [q, setQ] = useState(0.12);
   const [r, setR] = useState(0.4);
@@ -117,39 +120,39 @@ export default function GapFilling() {
   const low = Math.min(...all) - pad, high = Math.max(...all) + pad;
   const band = (lower: number[], upper: number[]): Vec2[] => [...upper.map((v, t) => [t, v] as Vec2), ...lower.map((v, t) => [t, v] as Vec2).reverse()];
   const curve = (values: number[]): Vec2[] => values.map((v, t) => [t, v]);
-  const estimate = (value: number | null) => value === null ? 'Sin dos bordes' : num(value, 3);
+  const estimate = (value: number | null) => value === null ? tr("Sin dos bordes") : num(value, 3);
 
-  return <Widget
-    hint="Arrastra sobre la gráfica para borrar o restaurar un tramo. También puedes elegir sus extremos con los deslizadores."
+  return <Widget locale={locale}
+    hint={tr("Arrastra sobre la gráfica para borrar o restaurar un tramo. También puedes elegir sus extremos con los deslizadores.")}
     onReset={() => { setSeed(1); setQ(0.12); setR(0.4); setMode('hide'); setMissing(Array.from({ length: N }, (_, t) => t >= 20 && t <= 39)); setFirst(20); setLast(39); setSelected(29); setShowTruth(false); }}
     controls={<>
-      <Segmented label="Acción sobre el tramo" value={mode} onChange={setMode} options={[{ value: 'hide', label: 'Borrar' }, { value: 'restore', label: 'Restaurar' }]} />
-      <Slider label="Inicio del tramo" value={first} min={0} max={N - 1} step={1} onChange={setFirst} />
-      <Slider label="Fin del tramo" value={last} min={0} max={N - 1} step={1} onChange={setLast} />
-      <Button onClick={() => applyRange(first, last)}>Aplicar al tramo</Button>
-      <Slider label="Índice de inspección" value={selected} min={0} max={N - 1} step={1} onChange={setSelected} />
-      <Slider label="Varianza del estado Q" value={q} min={0.02} max={0.5} step={0.02} onChange={setQ} format={(v) => num(v, 2)} />
-      <Slider label="Varianza de observación R" value={r} min={0.1} max={1.5} step={0.1} onChange={setR} format={(v) => num(v, 1)} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={5} step={1} onChange={setSeed} />
-      <Toggle label="Mostrar estado simulado" checked={showTruth} onChange={setShowTruth} />
+      <Segmented label={tr("Acción sobre el tramo")} value={mode} onChange={setMode} options={[{ value: 'hide', label: tr("Borrar") }, { value: 'restore', label: tr("Restaurar") }]} />
+      <Slider label={tr("Inicio del tramo")} value={first} min={0} max={N - 1} step={1} onChange={setFirst} />
+      <Slider label={tr("Fin del tramo")} value={last} min={0} max={N - 1} step={1} onChange={setLast} />
+      <Button onClick={() => applyRange(first, last)}>{""}{tr("Aplicar al tramo")}{""}</Button>
+      <Slider label={tr("Índice de inspección")} value={selected} min={0} max={N - 1} step={1} onChange={setSelected} />
+      <Slider label={tr("Varianza del estado Q")} value={q} min={0.02} max={0.5} step={0.02} onChange={setQ} format={(v) => num(v, 2)} />
+      <Slider label={tr("Varianza de observación R")} value={r} min={0.1} max={1.5} step={0.1} onChange={setR} format={(v) => num(v, 1)} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={5} step={1} onChange={setSeed} />
+      <Toggle label={tr("Mostrar estado simulado")} checked={showTruth} onChange={setShowTruth} />
     </>}
     readouts={<>
-      <Readout label="Observaciones ausentes" value={`${missing.filter(Boolean).length} / ${N}`} />
-      <Readout label={`Índice ${selected}`} value={missing[selected] ? 'Ausente' : 'Observado'} />
-      <Readout label="Filtro: media / desviación" value={`${num(fit.filteredMean[selected], 3)} / ${num(Math.sqrt(fit.filteredVariance[selected]), 3)}`} />
-      <Readout label="Suavizador: media / desviación" value={`${num(fit.smoothedMean[selected], 3)} / ${num(Math.sqrt(fit.smoothedVariance[selected]), 3)}`} emphasis />
-      <Readout label="Interpolación en el índice" value={missing[selected] ? estimate(linear.values[selected]) : 'Observado'} />
+      <Readout label={tr("Observaciones ausentes")} value={`${missing.filter(Boolean).length} / ${N}`} />
+      <Readout label={`${en ? "Index" : "Índice"} ${selected}`} value={missing[selected] ? tr("Ausente") : tr("Observado")} />
+      <Readout label={tr("Filtro: media / desviación")} value={`${num(fit.filteredMean[selected], 3)} / ${num(Math.sqrt(fit.filteredVariance[selected]), 3)}`} />
+      <Readout label={tr("Suavizador: media / desviación")} value={`${num(fit.smoothedMean[selected], 3)} / ${num(Math.sqrt(fit.smoothedVariance[selected]), 3)}`} emphasis />
+      <Readout label={tr("Interpolación en el índice")} value={missing[selected] ? estimate(linear.values[selected]) : tr("Observado")} />
     </>}
   >
     <div style={{ minWidth: 0, padding: '0.25rem' }}>
       <Legend items={[
-        { label: 'Observación disponible', color: 'var(--ink-2)', kind: 'dot' },
-        { label: 'Filtro y banda', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'Suavizador y banda', color: 'var(--viz-5)', kind: 'line' },
-        { label: 'Interpolación lineal', color: 'var(--viz-3)', kind: 'dash' },
-        ...(showTruth ? [{ label: 'Estado simulado', color: 'var(--viz-2)', kind: 'line' as const }] : []),
+        { label: tr("Observación disponible"), color: 'var(--ink-2)', kind: 'dot' },
+        { label: tr("Filtro y banda"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("Suavizador y banda"), color: 'var(--viz-5)', kind: 'line' },
+        { label: tr("Interpolación lineal"), color: 'var(--viz-3)', kind: 'dash' },
+        ...(showTruth ? [{ label: tr("Estado simulado"), color: 'var(--viz-2)', kind: 'line' as const }] : []),
       ]} />
-      <Plot x={[-7, N + 0.5]} y={[low, high]} height={290} equal={false} grid="major" axes={false} ariaLabel="Filtro y suavizador con huecos y bandas para el estado latente">
+      <Plot x={[-7, N + 0.5]} y={[low, high]} height={290} equal={false} grid="major" axes={false} ariaLabel={tr("Filtro y suavizador con huecos y bandas para el estado latente")}>
         <Polygon points={band(fl, fh)} fill="var(--viz-1)" fillOpacity={0.1} stroke="none" width={0} />
         <Polygon points={band(sl, sh)} fill="var(--viz-5)" fillOpacity={0.12} stroke="none" width={0} />
         <Segment from={[selected, low]} to={[selected, high]} color="var(--ink-3)" width={1} dashed />
@@ -162,14 +165,11 @@ export default function GapFilling() {
         <Brush low={low} high={high} apply={applyRange} />
       </Plot>
       <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Índice temporal de 0 a 59. El modelo es x₀ ∼ N(0, 4), xₜ = xₜ₋₁ + ηₜ e yₜ = xₜ + εₜ, con ηₜ ∼ N(0, Q), εₜ ∼ N(0, R) y perturbaciones independientes. Los controles Q y R modifican la escala de las mismas perturbaciones reproducibles. El estado verdadero solo puede mostrarse porque estos datos están simulados.
-      </p>
+        {""}{tr("Índice temporal de 0 a 59. El modelo es x₀ ∼ N(0, 4), xₜ = xₜ₋₁ + ηₜ e yₜ = xₜ + εₜ, con ηₜ ∼ N(0, Q), εₜ ∼ N(0, R) y perturbaciones independientes. Los controles Q y R modifican la escala de las mismas perturbaciones reproducibles. El estado verdadero solo puede mostrarse porque estos datos están simulados.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Sin observación, el filtro predice sin corregir: la varianza del estado aumenta en Q por paso. El suavizador RTS usa también los datos posteriores y no debe utilizarse como pronóstico en un backtest. Las bandas son medias ±1.96 desviaciones condicionales del estado latente bajo el modelo y parámetros conocidos; para una observación futura habría que añadir R a la varianza.
-      </p>
+        {""}{tr("Sin observación, el filtro predice sin corregir: la varianza del estado aumenta en Q por paso. El suavizador RTS usa también los datos posteriores y no debe utilizarse como pronóstico en un backtest. Las bandas son medias ±1.96 desviaciones condicionales del estado latente bajo el modelo y parámetros conocidos; para una observación futura habría que añadir R a la varianza.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        La interpolación lineal conecta las observaciones que delimitan cada hueco y solo existe si hay datos a ambos lados. No proporciona una banda de incertidumbre ni extrapola huecos en los extremos.
-      </p>
+        {""}{tr("La interpolación lineal conecta las observaciones que delimitan cada hueco y solo existe si hay datos a ambos lados. No proporciona una banda de incertidumbre ni extrapola huecos en los extremos.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

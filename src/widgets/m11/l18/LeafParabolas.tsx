@@ -74,7 +74,8 @@ function exactOpt(s: S[], lam: number): number | null {
   return w;
 }
 
-export default function LeafParabolas() {
+export default function LeafParabolas({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(640, 260);
   const [preset, setPreset] = useState<PresetKey>('confident');
@@ -181,35 +182,35 @@ export default function LeafParabolas() {
   const yColor = (y: number) => (y === 1 ? 'var(--viz-1)' : 'var(--viz-2)');
 
   const msg = (() => {
-    if (H < 0.05 && lam < 0.05) return 'Sin $\\lambda$ y con una hessiana casi nula, el paso de Newton $-G/H$ se dispara: la parábola es tan plana que su mínimo está lejísimos.';
-    if (shrink < 0.5) return `$H/(H+\\lambda) = ${num(shrink, 2)}$: la hoja tiene poca curvatura y $\\lambda$ domina el denominador. El peso se queda en menos de la mitad del paso de Newton sin regularizar.`;
-    if (!free && wEx !== null && Math.abs(wStar - wEx) > 0.25 * Math.max(1, Math.abs(wEx))) return 'El mínimo de la parábola y el de la pérdida exacta se separan: la aproximación de segundo orden solo es fiel cerca de $w = 0$.';
-    return `$H/(H+\\lambda) = ${num(shrink, 2)}$: con hessiana abundante, $\\lambda$ apenas encoge el paso de Newton.`;
+    if (H < 0.05 && lam < 0.05) return (en ? 'Without $\\lambda$ and with a nearly zero Hessian, Newton’s $-G/H$ step explodes: the parabola is so flat that its minimum is very far away.' : 'Sin $\\lambda$ y con una hessiana casi nula, el paso de Newton $-G/H$ se dispara: la parábola es tan plana que su mínimo está lejísimos.');
+    if (shrink < 0.5) return (en ? `$H/(H+\\lambda) = ${num(shrink, 2)}$: the leaf has little curvature and $\\lambda$ dominates the denominator. The weight is less than half the unregularized Newton step.` : `$H/(H+\\lambda) = ${num(shrink, 2)}$: la hoja tiene poca curvatura y $\\lambda$ domina el denominador. El peso se queda en menos de la mitad del paso de Newton sin regularizar.`);
+    if (!free && wEx !== null && Math.abs(wStar - wEx) > 0.25 * Math.max(1, Math.abs(wEx))) return (en ? 'The parabola and exact-loss minima diverge: the second-order approximation is faithful only near $w = 0$.' : 'El mínimo de la parábola y el de la pérdida exacta se separan: la aproximación de segundo orden solo es fiel cerca de $w = 0$.');
+    return (en ? `$H/(H+\\lambda) = ${num(shrink, 2)}$: with ample Hessian, $\\lambda$ barely shrinks the Newton step.` : `$H/(H+\\lambda) = ${num(shrink, 2)}$: con hessiana abundante, $\\lambda$ apenas encoge el paso de Newton.`);
   })();
 
   return (
     <Widget
       layout="bottom"
       onReset={() => load('confident')}
-      hint={free ? 'Arrastra las barras de $g_i$ (arriba) y $h_i$ (abajo). Mueve $\\lambda$ y mira cómo se achata el mínimo.' : 'Arrastra la probabilidad actual $p_i$ de cada muestra y pulsa su etiqueta para cambiar $y_i$. Mueve $\\lambda$.'}
+      hint={free ? (en ? 'Drag $g_i$ bars (top) and $h_i$ bars (bottom). Move $\\lambda$ and watch the minimum flatten.' : 'Arrastra las barras de $g_i$ (arriba) y $h_i$ (abajo). Mueve $\\lambda$ y mira cómo se achata el mínimo.') : (en ? 'Drag each sample’s current probability $p_i$ and click its label to change $y_i$. Move $\\lambda$.' : 'Arrastra la probabilidad actual $p_i$ de cada muestra y pulsa su etiqueta para cambiar $y_i$. Mueve $\\lambda$.')}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={load} />
+          <Select label={en ? "Example" : "Ejemplo"} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ unsure: 'Uncertain leaf', confident: 'Confident leaf that fails', few: 'Two samples', reg: 'Regression (h = 1)' } as Record<string, string>)[k] ?? PRESETS[k].label : PRESETS[k].label }))} onChange={load} />
           <Segmented
-            label="Qué editas"
+            label={en ? "What to edit" : "Qué editas"}
             value={mode}
             onChange={(m) => {
               setMode(m);
               if (m === 'logit') setSamples((prev) => prev.map((t) => ({ ...t, g: t.p - t.y, h: t.p * (1 - t.p) })));
             }}
             options={[
-              { value: 'logit', label: 'Logística: $p_i$ e $y_i$' },
-              { value: 'free', label: 'Libre: $g_i$ y $h_i$' },
+              { value: 'logit', label: en ? 'Logistic: $p_i$ and $y_i$' : 'Logística: $p_i$ e $y_i$' },
+              { value: 'free', label: en ? 'Free: $g_i$ and $h_i$' : 'Libre: $g_i$ y $h_i$' },
             ]}
           />
           <Slider label="$\lambda$ (reg_lambda)" value={lam} min={0} max={10} step={0.1} onChange={setLam} format={(v) => num(v, 1)} color="var(--viz-5)" />
-          <Slider label="Muestras en la hoja" value={n} min={1} max={MAXN} step={1} onChange={setN} format={(v) => String(v)} />
-          {!free && <Toggle label="Pérdida logística exacta" checked={showExact} onChange={setShowExact} />}
+          <Slider label={en ? "Samples in the leaf" : "Muestras en la hoja"} value={n} min={1} max={MAXN} step={1} onChange={setN} format={(v) => String(v)} />
+          {!free && <Toggle label={en ? "Exact logistic loss" : "Pérdida logística exacta"} checked={showExact} onChange={setShowExact} />}
         </>
       }
       readouts={
@@ -217,11 +218,11 @@ export default function LeafParabolas() {
           <Readout label="$G = \sum g_i$" value={num(G, 3)} />
           <Readout label="$H = \sum h_i$" value={`${num(H, 3)}  (n = ${act.length})`} />
           <Readout label="$w^* = -G/(H+\lambda)$" value={num(wStar, 3)} color="var(--viz-5)" emphasis />
-          <Readout label="Newton sin $\lambda$: $-G/H$" value={Number.isFinite(wNewton0) ? num(wNewton0, 3) : wNewton0 > 0 ? '∞' : '−∞'} />
-          <Readout label="Encogimiento $H/(H+\lambda)$" value={num(shrink, 3)} />
-          <Readout label="Valor $-\tfrac12 G^2/(H+\lambda)$" value={num(value, 3)} />
-          <Readout label="Primer orden: media de $-g_i$" value={num(firstOrder, 3)} color="var(--viz-3)" />
-          {!free && <Readout label="Óptimo exacto de la hoja" value={wEx === null ? 'no acotado' : num(wEx, 3)} color="var(--ink-2)" />}
+          <Readout label={en ? "Newton without $\\lambda$: $-G/H$" : "Newton sin $\\lambda$: $-G/H$"} value={Number.isFinite(wNewton0) ? num(wNewton0, 3) : wNewton0 > 0 ? '∞' : '−∞'} />
+          <Readout label={en ? "Shrinkage $H/(H+\\lambda)$" : "Encogimiento $H/(H+\\lambda)$"} value={num(shrink, 3)} />
+          <Readout label={en ? "Value $-\\tfrac12 G^2/(H+\\lambda)$" : "Valor $-\\tfrac12 G^2/(H+\\lambda)$"} value={num(value, 3)} />
+          <Readout label={en ? "First order: mean of $-g_i$" : "Primer orden: media de $-g_i$"} value={num(firstOrder, 3)} color="var(--viz-3)" />
+          {!free && <Readout label={en ? "Exact leaf optimum" : "Óptimo exacto de la hoja"} value={wEx === null ? (en ? 'unbounded' : 'no acotado') : num(wEx, 3)} color="var(--ink-2)" />}
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -230,9 +231,9 @@ export default function LeafParabolas() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Objetivo de la hoja en función de su peso $w$" />
+          <RichText text={en ? "Leaf objective versus weight $w$" : "Objetivo de la hoja en función de su peso $w$"} />
         </div>
-        <Frame width={W} height={Hc} m={mg} sx={sx} sy={sy} xTicks={linearTicks(-WR, WR, 6)} yTicks={linearTicks(yLo, yHi, 4)} xLabel="peso de la hoja w" ariaLabel="Parábola del objetivo de la hoja y su mínimo">
+        <Frame width={W} height={Hc} m={mg} sx={sx} sy={sy} xTicks={linearTicks(-WR, WR, 6)} yTicks={linearTicks(yLo, yHi, 4)} xLabel={en ? "leaf weight w" : "peso de la hoja w"} ariaLabel={en ? "Leaf objective parabola and its minimum" : "Parábola del objetivo de la hoja y su mínimo"}>
           <line x1={sx(0)} x2={sx(0)} y1={sy(yLo)} y2={sy(yHi)} stroke="var(--viz-axis)" strokeWidth={1} />
           <line x1={sx(-WR)} x2={sx(WR)} y1={sy(0)} y2={sy(0)} stroke="var(--viz-axis)" strokeWidth={1} />
           {lam > 0 && <path d={curve((w) => Q(w, 0))} fill="none" stroke="var(--viz-5)" strokeWidth={1.4} strokeDasharray="5 4" opacity={0.55} />}
@@ -258,14 +259,14 @@ export default function LeafParabolas() {
         </Frame>
         <Legend
           items={[
-            { label: 'cuadrática con $\\lambda$ y su mínimo $w^*$', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'la misma con $\\lambda = 0$', color: 'var(--viz-5)', kind: 'dash' },
-            ...(!free && showExact ? [{ label: 'pérdida logística exacta (+ ½λw²)', color: 'var(--ink-2)', kind: 'line' as const }] : []),
-            { label: 'paso de primer orden', color: 'var(--viz-3)', kind: 'dash' },
+            { label: en ? 'quadratic with $\\lambda$ and its minimum $w^*$' : 'cuadrática con $\\lambda$ y su mínimo $w^*$', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'same with $\\lambda = 0$' : 'la misma con $\\lambda = 0$', color: 'var(--viz-5)', kind: 'dash' },
+            ...(!free && showExact ? [{ label: en ? 'exact logistic loss (+ ½λw²)' : 'pérdida logística exacta (+ ½λw²)', color: 'var(--ink-2)', kind: 'line' as const }] : []),
+            { label: en ? 'first-order step' : 'paso de primer orden', color: 'var(--viz-3)', kind: 'dash' },
           ]}
         />
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-          <RichText text={free ? 'Estadísticos por muestra: $g_i$ (arriba) y $h_i$ (abajo)' : 'Probabilidad actual $p_i$ de cada muestra (color: etiqueta $y_i$; pulsa la etiqueta para cambiarla)'} />
+          <RichText text={free ? (en ? "Per-sample statistics: $g_i$ (top) and $h_i$ (bottom)" : "Estadísticos por muestra: $g_i$ (arriba) y $h_i$ (abajo)") : (en ? "Current probability $p_i$ per sample (color: label $y_i$; click label to change it)" : "Probabilidad actual $p_i$ de cada muestra (color: etiqueta $y_i$; pulsa la etiqueta para cambiarla)")} />
         </div>
         <Frame
           width={W}
@@ -277,7 +278,7 @@ export default function LeafParabolas() {
           yTicks={[]}
           grid={false}
           clip={false}
-          ariaLabel="Barras editables de las muestras de la hoja"
+          ariaLabel={en ? "Editable bars for leaf samples" : "Barras editables de las muestras de la hoja"}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
@@ -340,7 +341,7 @@ export default function LeafParabolas() {
                 type="button"
                 disabled={i >= n}
                 onClick={() => toggleY(i)}
-                aria-label={`Cambiar la etiqueta de la muestra ${i + 1}, ahora y = ${t.y}`}
+                aria-label={en ? `Change label of sample ${i + 1}, currently y = ${t.y}` : `Cambiar la etiqueta de la muestra ${i + 1}, ahora y = ${t.y}`}
                 style={{
                   minWidth: 0,
                   margin: '0 2px',

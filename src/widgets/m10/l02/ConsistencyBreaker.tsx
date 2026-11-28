@@ -55,7 +55,8 @@ const COL = {
   edge: 'var(--viz-axis)',
 };
 
-export default function ConsistencyBreaker() {
+export default function ConsistencyBreaker({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('small');
   const [{ G, h }, setModel] = useState(() => load('small'));
   const [sel, setSel] = useState(1);
@@ -104,6 +105,16 @@ export default function ConsistencyBreaker() {
 
   const fmt = (x: number) => (x === Infinity ? '∞' : String(x));
   const describe = (() => {
+    if (en) {
+      if (st.popped < 0) return `Initial state: the frontier contains ${G.names[G.start]} with $f = h(${G.names[G.start]}) = ${h[G.start]}$.`;
+      const n = G.names[st.popped];
+      if (st.goal) return `Pop goal ${n} with $g = ${st.g[st.popped]}$: finished. ${tr.cost === Cstar ? 'This is optimal.' : `The optimum was ${Cstar}: suboptimal solution.`}`;
+      const parts = [`Expand ${n} with $g = ${st.g[st.popped]}$, $f = ${st.f[st.popped]}$.`];
+      if (st.improved.length) parts.push(`Improve ${st.improved.map((i) => `${G.names[i]} ($g = ${st.g[i]}$)`).join(', ')}.`);
+      if (st.reopened.length) parts.push(`Reopen ${st.reopened.map((i) => G.names[i]).join(', ')}, which was already closed.`);
+      if (st.ignored.length) parts.push(`Find a better path to ${st.ignored.map((i) => G.names[i]).join(', ')}, but it is already closed and is ignored without reopening.`);
+      return parts.join(' ');
+    }
     if (st.popped < 0) return `Estado inicial: la frontera contiene ${G.names[G.start]} con $f = h(${G.names[G.start]}) = ${h[G.start]}$.`;
     const n = G.names[st.popped];
     if (st.goal) return `Se extrae la meta ${n} con $g = ${st.g[st.popped]}$: fin. ${tr.cost === Cstar ? 'Es el coste óptimo.' : `El óptimo era ${Cstar}: solución subóptima.`}`;
@@ -117,6 +128,13 @@ export default function ConsistencyBreaker() {
   const distinct = new Set(tr.steps.filter((s) => s.popped >= 0 && !s.goal).map((s) => s.popped)).size;
   const status = (() => {
     if (!atEnd) return null;
+    if (en) {
+      if (inadm.length) return { tone: 'warn' as const, text: `$h$ overestimates at ${inadm.map((i) => G.names[i]).join(', ')} ($h > h^*$): without admissibility, even reopening cannot guarantee optimality. Returned cost: ${fmt(tr.cost)}, optimum: ${Cstar}.` };
+      if (tr.cost > Cstar) return { tone: 'warn' as const, text: `Admissible but inconsistent, without reopening: A* returns cost ${tr.cost} and the optimum is ${Cstar}. Enable reopening.` };
+      if (viol.length && tr.reopenings) return { tone: 'good' as const, text: `With reopening, the cost is optimal (${tr.cost}), at the expense of ${tr.reopenings} reopenings: ${tr.expansions} expansions for ${distinct} distinct nodes.` };
+      if (!viol.length) return { tone: 'good' as const, text: `Consistent: no node closes with a bad $g$, and A* returns the optimum (${tr.cost}) in ${tr.expansions} expansions without reopening.` };
+      return { tone: 'info' as const, text: `Returned cost ${tr.cost}, optimum ${Cstar}. There are ${viol.length} inconsistent edges, but here expansion order never closes a node with a bad $g$.` };
+    }
     if (inadm.length) return { tone: 'warn' as const, text: `$h$ sobreestima en ${inadm.map((i) => G.names[i]).join(', ')} ($h > h^*$): sin admisibilidad, ni siquiera la reapertura garantiza el óptimo. Coste devuelto: ${fmt(tr.cost)}, óptimo: ${Cstar}.` };
     if (tr.cost > Cstar) return { tone: 'warn' as const, text: `Admisible pero inconsistente, y sin reapertura: A* devuelve coste ${tr.cost} y el óptimo es ${Cstar}. Activa la reapertura.` };
     if (viol.length && tr.reopenings) return { tone: 'good' as const, text: `Con reapertura el coste es óptimo (${tr.cost}), a cambio de ${tr.reopenings} reapertura${tr.reopenings > 1 ? 's' : ''}: ${tr.expansions} expansiones para ${distinct} nodos distintos.` };
@@ -137,26 +155,27 @@ export default function ConsistencyBreaker() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         choose('small');
         setReopen(false);
       }}
-      hint="Elige un nodo y cambia su $h$. Reproduce la búsqueda paso a paso y activa o desactiva la reapertura."
+      hint={en ? 'Choose a node and change its $h$. Play the search step by step and toggle reopening.' : 'Elige un nodo y cambia su $h$. Reproduce la búsqueda paso a paso y activa o desactiva la reapertura.'}
       controls={
         <>
-          <Select label="Grafo" value={preset} options={PRESETS} onChange={choose} />
-          <Segmented label="Nodo a editar" value={String(sel)} onChange={(v) => setSel(Number(v))} options={G.names.map((nm, i) => ({ value: String(i), label: nm }))} />
-          <Slider label={`$h(${G.names[sel]})$ (exacta: $h^* = ${fmt(hs[sel])}$)`} value={h[sel]} min={0} max={hMax} step={1} onChange={setH} color={inadm.includes(sel) ? COL.bad : undefined} />
-          <Toggle label="Reabrir nodos cerrados" checked={reopen} onChange={(v) => { setReopen(v); stepper.setStep(10000); }} />
+          <Select label={en ? 'Graph' : 'Grafo'} value={preset} options={en ? PRESETS.map((p) => ({ ...p, label: p.value === 'small' ? 'Small graph' : `Exponential family, k = ${p.value === 'm4' ? 4 : 5}` })) : PRESETS} onChange={choose} />
+          <Segmented label={en ? 'Node to edit' : 'Nodo a editar'} value={String(sel)} onChange={(v) => setSel(Number(v))} options={G.names.map((nm, i) => ({ value: String(i), label: nm }))} />
+          <Slider label={`$h(${G.names[sel]})$ (${en ? 'exact' : 'exacta'}: $h^* = ${fmt(hs[sel])}$)`} value={h[sel]} min={0} max={hMax} step={1} onChange={setH} color={inadm.includes(sel) ? COL.bad : undefined} />
+          <Toggle label={en ? 'Reopen closed nodes' : 'Reabrir nodos cerrados'} checked={reopen} onChange={(v) => { setReopen(v); stepper.setStep(10000); }} />
         </>
       }
       readouts={
         <>
-          <Readout label="Admisible ($h \le h^*$)" value={inadm.length ? `no (${inadm.map((i) => G.names[i]).join(', ')})` : 'sí'} />
-          <Readout label="Consistente" value={viol.length ? `no (${viol.length} arista${viol.length > 1 ? 's' : ''})` : 'sí'} />
-          <Readout label="Coste devuelto / óptimo" value={`${fmt(tr.cost)} / ${Cstar}`} emphasis={tr.cost !== Cstar} />
-          <Readout label="Expansiones (nodos distintos)" value={`${tr.expansions} (${distinct})`} />
-          <Readout label="Reaperturas" value={String(tr.reopenings)} />
+          <Readout label={en ? String.raw`Admissible ($h \le h^*$)` : String.raw`Admisible ($h \le h^*$)`} value={inadm.length ? `no (${inadm.map((i) => G.names[i]).join(', ')})` : (en ? 'yes' : 'sí')} />
+          <Readout label={en ? 'Consistent' : 'Consistente'} value={viol.length ? `no (${viol.length} ${en ? `edge${viol.length > 1 ? 's' : ''}` : `arista${viol.length > 1 ? 's' : ''}`})` : (en ? 'yes' : 'sí')} />
+          <Readout label={en ? 'Returned / optimal cost' : 'Coste devuelto / óptimo'} value={`${fmt(tr.cost)} / ${Cstar}`} emphasis={tr.cost !== Cstar} />
+          <Readout label={en ? 'Expansions (distinct nodes)' : 'Expansiones (nodos distintos)'} value={`${tr.expansions} (${distinct})`} />
+          <Readout label={en ? 'Reopenings' : 'Reaperturas'} value={String(tr.reopenings)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -166,7 +185,7 @@ export default function ConsistencyBreaker() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${Wd} ${Hd}`} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label="Grafo con la heurística de cada nodo y el estado de A*">
+        <svg width="100%" viewBox={`0 0 ${Wd} ${Hd}`} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label={en ? 'Graph with each node heuristic and A* state' : 'Grafo con la heurística de cada nodo y el estado de A*'}>
           <defs>
             <marker id="cb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M0,0 L10,5 L0,10 z" fill="var(--viz-axis)" />
@@ -197,7 +216,7 @@ export default function ConsistencyBreaker() {
             const stroke = popped ? 'var(--accent)' : inadm.includes(i) ? COL.bad : isOpen ? COL.open : 'var(--ink-3)';
             const gTxt = st.g[i] === Infinity ? '' : `g=${st.g[i]} f=${st.f[i]}`;
             return (
-              <g key={nm} style={{ cursor: 'pointer' }} onClick={() => setSel(i)}>
+              <g key={nm} style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={`${en ? 'Select node' : 'Seleccionar nodo'} ${nm}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(i); } }} onClick={() => setSel(i)}>
                 {i === sel && <circle cx={x} cy={y} r={R + 6} fill="none" stroke="var(--ink-3)" strokeDasharray="3 3" />}
                 <circle cx={x} cy={y} r={R} fill={fillC} stroke={stroke} strokeWidth={popped ? 3.5 : isOpen || inadm.includes(i) ? 2.6 : 1.4} />
                 <text x={x} y={y - 2} textAnchor="middle" style={{ font: `700 ${narrow ? 11 : 13}px var(--font-sans)`, fill: 'var(--ink)' }}>
@@ -216,12 +235,12 @@ export default function ConsistencyBreaker() {
           })}
           {martelli && (
             <text x={P(G.start)[0]} y={Hd - 6} textAnchor="middle" style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-              inicio
+              {en ? 'start' : 'inicio'}
             </text>
           )}
           {martelli && (
             <text x={P(G.goal)[0]} y={Hd - 6} textAnchor="middle" style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-              meta
+              {en ? 'goal' : 'meta'}
             </text>
           )}
         </svg>
@@ -229,14 +248,14 @@ export default function ConsistencyBreaker() {
       <div style={{ marginTop: '0.4rem', minHeight: '3.2em', font: '400 0.84rem var(--font-sans)', color: 'var(--ink-2)' }}>
         <RichText text={describe} />
       </div>
-      <Player stepper={stepper} label={(s) => (s === 0 ? 'inicio' : `paso ${s} de ${tr.steps.length - 1}`)} />
+      <Player locale={locale} stepper={stepper} label={(s) => (s === 0 ? (en ? 'start' : 'inicio') : `${en ? 'step' : 'paso'} ${s} ${en ? 'of' : 'de'} ${tr.steps.length - 1}`)} />
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'cerrado (expandido)', color: COL.closed, kind: 'dot' },
-            { label: 'en la frontera', color: COL.open, kind: 'line' },
-            { label: 'arista que viola $h(n) \\le c(n,n\') + h(n\')$', color: COL.bad, kind: 'dash' },
-            { label: 'camino devuelto', color: COL.path, kind: 'line' },
+            { label: en ? 'closed (expanded)' : 'cerrado (expandido)', color: COL.closed, kind: 'dot' },
+            { label: en ? 'on frontier' : 'en la frontera', color: COL.open, kind: 'line' },
+            { label: en ? 'edge violating $h(n) \\le c(n,n\') + h(n\')$' : 'arista que viola $h(n) \\le c(n,n\') + h(n\')$', color: COL.bad, kind: 'dash' },
+            { label: en ? 'returned path' : 'camino devuelto', color: COL.path, kind: 'line' },
           ]}
         />
       </div>

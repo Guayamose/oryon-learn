@@ -45,7 +45,7 @@ const DATA = D as unknown as {
 };
 const TAM = Object.keys(DATA.agg.normal);
 
-const etiqueta = (e: Ejemplo) =>
+const etiqueta = (e: Ejemplo, en = false) => en ? (e.ok ? `${e.n} blocks: loop succeeds in round ${e.rondas}` : e.muestra ? `${e.n} blocks, ${e.ind}/${DATA.k_ind} valid` : `${e.n} blocks, none valid`) :
   e.ok
     ? `${e.n} bloques: el bucle acierta en la ronda ${e.rondas}`
     : e.muestra
@@ -59,7 +59,8 @@ function lineas(plan: string) {
     .filter((l) => l.length > 0);
 }
 
-export default function GenerateVerifyLoop() {
+export default function GenerateVerifyLoop({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [modo, setModo] = useState<Modo>('normal');
   const [ej, setEj] = useState('0');
   const [ref, width] = useWidth<HTMLDivElement>(620, 280);
@@ -83,7 +84,7 @@ export default function GenerateVerifyLoop() {
     return { primer: f('primer'), bucle: f('bucle'), ind_r: f('ind_r'), ind: f('ind'), t };
   };
   const ag = agg(modo);
-  const de = (k: number) => `${k} de ${ag.t}`;
+  const de = (k: number) => `${k} ${en ? 'of' : 'de'} ${ag.t}`;
 
   const W = width;
   const H = narrow ? 170 : 190;
@@ -96,20 +97,21 @@ export default function GenerateVerifyLoop() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setModo('normal');
         setEj('0');
         st.reset();
       }}
-      hint="Elige un ejemplo y reproduce las rondas: el validador señala el primer error y ese mensaje es lo único que recibe el modelo. Después cambia a nombres ofuscados."
+      hint={en ? 'Choose an example and play the rounds: the validator identifies the first error, and that message is all the model receives. Then switch to obfuscated names.' : 'Elige un ejemplo y reproduce las rondas: el validador señala el primer error y ese mensaje es lo único que recibe el modelo. Después cambia a nombres ofuscados.'}
       controls={
         <>
           <Segmented
-            label="Nombres del dominio"
+            label={en ? 'Domain names' : 'Nombres del dominio'}
             value={modo}
             options={[
-              { value: 'normal', label: 'normales' },
-              { value: 'ofuscado', label: 'ofuscados' },
+              { value: 'normal', label: en ? 'normal' : 'normales' },
+              { value: 'ofuscado', label: en ? 'obfuscated' : 'ofuscados' },
             ]}
             onChange={(m) => {
               setModo(m);
@@ -118,44 +120,44 @@ export default function GenerateVerifyLoop() {
             }}
           />
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={ej}
-            options={lista.map((x, i) => ({ value: String(i), label: etiqueta(x) }))}
+            options={lista.map((x, i) => ({ value: String(i), label: etiqueta(x, en) }))}
             onChange={(v) => {
               setEj(v);
               st.reset();
             }}
           />
-          <Player stepper={st} label={(s) => `ronda ${s + 1} de ${e.traza.length}`} />
+          <Player locale={locale} stepper={st} label={(s) => `${en ? 'round' : 'ronda'} ${s + 1} ${en ? 'of' : 'de'} ${e.traza.length}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Ronda del bucle" value={`${r + 1} de ${e.traza.length}`} emphasis />
-          <Readout label="Acciones / plan óptimo" value={`${ls.length} / ${e.opt}`} />
+          <Readout label={en ? 'Loop round' : 'Ronda del bucle'} value={`${r + 1} ${en ? 'of' : 'de'} ${e.traza.length}`} emphasis />
+          <Readout label={en ? 'Actions / optimal plan' : 'Acciones / plan óptimo'} value={`${ls.length} / ${e.opt}`} />
           <Callout tone="info">
-            <RichText text={`Instancias resueltas con nombres **${modo === 'normal' ? 'normales' : 'ofuscados'}**:`} />
+            <RichText text={en ? `Instances solved with **${modo === 'normal' ? 'normal' : 'obfuscated'}** names:` : `Instancias resueltas con nombres **${modo === 'normal' ? 'normales' : 'ofuscados'}**:`} />
           </Callout>
-          <Readout label="Primer intento" value={de(ag.primer)} color={COL.primer} />
-          <Readout label={`Bucle, ≤ ${DATA.rondas} planes`} value={de(ag.bucle)} color={COL.bucle} />
-          <Readout label={`${DATA.rondas} muestras`} value={de(ag.ind_r)} color={COL.ind_r} />
-          <Readout label={`${DATA.k_ind} muestras`} value={de(ag.ind)} color={COL.ind} />
-          <Readout label="Búsqueda en anchura" value={`${ag.t} de ${ag.t}, óptimas`} />
+          <Readout label={en ? 'First attempt' : 'Primer intento'} value={de(ag.primer)} color={COL.primer} />
+          <Readout label={`${en ? 'Loop' : 'Bucle'}, ≤ ${DATA.rondas} ${en ? 'plans' : 'planes'}`} value={de(ag.bucle)} color={COL.bucle} />
+          <Readout label={`${DATA.rondas} ${en ? 'samples' : 'muestras'}`} value={de(ag.ind_r)} color={COL.ind_r} />
+          <Readout label={`${DATA.k_ind} ${en ? 'samples' : 'muestras'}`} value={de(ag.ind)} color={COL.ind} />
+          <Readout label={en ? 'Breadth-first search' : 'Búsqueda en anchura'} value={`${ag.t} ${en ? 'of' : 'de'} ${ag.t}, ${en ? 'optimal' : 'óptimas'}`} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>Problema (tal como lo recibe el modelo)</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>{en ? 'Problem (as received by the model)' : 'Problema (tal como lo recibe el modelo)'}</div>
             <div style={{ font: '0.74rem/1.45 var(--font-mono)', color: 'var(--ink-2)', background: 'var(--surface-2)', borderRadius: 6, padding: '0.5rem 0.6rem', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.enunciado}</div>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.25rem' }}>{`Plan óptimo del planificador clásico (${e.opt} acciones)`}</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.25rem' }}>{en ? `Classical planner's optimal plan (${e.opt} actions)` : `Plan óptimo del planificador clásico (${e.opt} acciones)`}</div>
             <div style={{ font: '0.74rem/1.45 var(--font-mono)', color: 'var(--ink-3)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.plan_opt}</div>
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>{`Respuesta del modelo, ronda ${r + 1}`}</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>{en ? `Model response, round ${r + 1}` : `Respuesta del modelo, ronda ${r + 1}`}</div>
             <ol style={{ margin: 0, paddingLeft: '1.8rem', font: '0.78rem/1.55 var(--font-mono)' }}>
-              {ls.length === 0 && <li style={{ color: 'var(--ink-3)' }}>(ninguna acción reconocible)</li>}
+              {ls.length === 0 && <li style={{ color: 'var(--ink-3)' }}>{en ? '(no recognizable action)' : '(ninguna acción reconocible)'}</li>}
               {ls.map((l, i) => {
                 const k = i + 1;
                 const c = R.ok ? VIZ(3) : fallo === null ? (meta ? VIZ(3) : 'var(--ink-3)') : k < fallo ? VIZ(3) : k === fallo ? VIZ(8) : 'var(--ink-3)';
@@ -168,21 +170,21 @@ export default function GenerateVerifyLoop() {
             </ol>
             {e.muestra && (
               <>
-                <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.25rem' }}>{`Una de las ${e.ind} muestras independientes (de ${DATA.k_ind}) que el validador aceptó`}</div>
+                <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.25rem' }}>{en ? `One of ${e.ind} independent samples (of ${DATA.k_ind}) accepted by the validator` : `Una de las ${e.ind} muestras independientes (de ${DATA.k_ind}) que el validador aceptó`}</div>
                 <div style={{ font: '0.74rem/1.45 var(--font-mono)', color: VIZ(3), whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.muestra}</div>
               </>
             )}
             <div style={{ marginTop: '0.5rem' }}>
               <Callout tone={R.ok ? 'good' : 'warn'}>
-                <RichText text={R.ok ? `Validador: ${R.msg}` : `Validador: ${R.msg}${r < e.traza.length - 1 ? ' Este mensaje vuelve al modelo.' : ''}`} />
+                <RichText text={R.ok ? `${en ? 'Validator' : 'Validador'}: ${R.msg}` : `${en ? 'Validator' : 'Validador'}: ${R.msg}${r < e.traza.length - 1 ? (en ? ' This message is returned to the model.' : ' Este mensaje vuelve al modelo.') : ''}`} />
               </Callout>
             </div>
           </div>
         </div>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.75rem 0 0.15rem 0.25rem' }}>
-          {`Tasa de éxito por número de bloques, nombres ${modo === 'normal' ? 'normales' : 'ofuscados'} (${DATA.modelo})`}
+          {en ? `Success rate by number of blocks, ${modo === 'normal' ? 'normal' : 'obfuscated'} names (${DATA.modelo})` : `Tasa de éxito por número de bloques, nombres ${modo === 'normal' ? 'normales' : 'ofuscados'} (${DATA.modelo})`}
         </div>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Tasas de éxito por número de bloques" style={{ display: 'block' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Success rates by number of blocks' : 'Tasas de éxito por número de bloques'} style={{ display: 'block' }}>
           {[0, 0.25, 0.5, 0.75, 1].map((v) => (
             <g key={v}>
               <line x1={M.l} x2={W - M.r} y1={r2(y(v))} y2={r2(y(v))} stroke="var(--viz-grid)" />
@@ -199,7 +201,7 @@ export default function GenerateVerifyLoop() {
                   const v = a[s] / a.total;
                   return (
                     <rect key={s} x={r2((x0(t) ?? 0) + (x1(s) ?? 0))} y={r2(y(v))} width={r2(x1.bandwidth())} height={r2(y(0) - y(v))} fill={COL[s]}>
-                      <title>{`${t} bloques: ${a[s]} de ${a.total}`}</title>
+                      <title>{`${t} ${en ? 'blocks' : 'bloques'}: ${a[s]} ${en ? 'of' : 'de'} ${a.total}`}</title>
                     </rect>
                   );
                 })}
@@ -212,7 +214,7 @@ export default function GenerateVerifyLoop() {
                   );
                 })}
                 <text x={r2((x0(t) ?? 0) + x0.bandwidth() / 2)} y={H - M.b + 15} textAnchor="middle" fontSize={10.5} fill="var(--viz-text)">
-                  {`${t} bloques (${a.total})`}
+                  {`${t} ${en ? 'blocks' : 'bloques'} (${a.total})`}
                 </text>
               </g>
             );
@@ -222,12 +224,12 @@ export default function GenerateVerifyLoop() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'primer intento (voraz)', color: COL.primer, kind: 'area' },
-            { label: `bucle, ≤ ${DATA.rondas} planes`, color: COL.bucle, kind: 'area' },
-            { label: `alguna de ${DATA.rondas} muestras`, color: COL.ind_r, kind: 'area' },
-            { label: `alguna de ${DATA.k_ind} muestras`, color: COL.ind, kind: 'area' },
-            { label: 'acción aplicable', color: VIZ(3), kind: 'dot' },
-            { label: 'primer error', color: VIZ(8), kind: 'dot' },
+            { label: en ? 'first attempt (greedy)' : 'primer intento (voraz)', color: COL.primer, kind: 'area' },
+            { label: `${en ? 'loop' : 'bucle'}, ≤ ${DATA.rondas} ${en ? 'plans' : 'planes'}`, color: COL.bucle, kind: 'area' },
+            { label: en ? `any of ${DATA.rondas} samples` : `alguna de ${DATA.rondas} muestras`, color: COL.ind_r, kind: 'area' },
+            { label: en ? `any of ${DATA.k_ind} samples` : `alguna de ${DATA.k_ind} muestras`, color: COL.ind, kind: 'area' },
+            { label: en ? 'applicable action' : 'acción aplicable', color: VIZ(3), kind: 'dot' },
+            { label: en ? 'first error' : 'primer error', color: VIZ(8), kind: 'dot' },
           ]}
         />
       </div>

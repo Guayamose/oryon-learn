@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import {useState} from 'react';
 import {Select,Toggle,Widget} from '@/widgets/kit';
 
@@ -45,23 +47,26 @@ export function render(format:Format,user:string,multi:boolean,prompt:boolean,tr
  return pieces;
 }
 
-export default function ChatTemplateRenderer(){
+export default function ChatTemplateRenderer({ locale = 'es' }: { locale?: Locale } = {}){
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
  const [format,setFormat]=useState<Format>('chatml'),[user,setUser]=useState(defaults),[multi,setMulti]=useState(true),[prompt,setPrompt]=useState(false),[trainPrompt,setTrainPrompt]=useState(false);
  const pieces=render(format,user,multi,prompt,trainPrompt),supervised=pieces.filter(p=>p.train).length;
+ const originLabel=(origin:string)=>en?origin.replace('Inicio: no hay token anterior que lo prediga','Start: no previous token predicts it').replace('Inicio de mensaje','Message start').replace('Inicio de cabecera','Header start').replace('Fin de cabecera','Header end').replace('Inicio de turno','Turn start').replace('Separador de turnos','Turn separator').replace('Cabecera','Header').replace('Separador','Separator').replace('Rol','Role').replace('fin de turno','end of turn'):origin;
  const reset=()=>{setFormat('chatml');setUser(defaults);setMulti(true);setPrompt(false);setTrainPrompt(false)};
- return <Widget layout="bottom" onReset={reset} hint="Cambia la plantilla y la máscara; apunta al último token supervisado del asistente." controls={<>
-  <Select label="Plantilla" value={format} onChange={x=>setFormat(x as Format)} options={formats}/>
-  <Toggle label="Conversación multiturno" checked={multi} onChange={setMulti}/>
-  <Toggle label="Añadir prompt de generación" checked={prompt} onChange={setPrompt}/>
-  <Toggle label="Supervisar también el prompt" checked={trainPrompt} onChange={setTrainPrompt}/>
- </>} readouts={<><div><span>Tokens didácticos</span><br/><strong>{pieces.length}</strong></div><div><span>Con pérdida</span><br/><strong>{supervised}</strong></div><div><span>Sin pérdida</span><br/><strong>{pieces.length-supervised}</strong></div></>}>
-  <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Cada casilla es un token de un modelo explícito de 256 bytes y controles simbólicos. La estructura sigue las plantillas citadas, pero los IDs y la segmentación no son los de los tokenizadores de Llama, Gemma o ChatML. El punto indica espacio, ↵ indica salto de línea y [xx] es un byte hexadecimal.</p>
-  <label htmlFor="sft-user-message" style={{display:'block',fontWeight:600}}>Texto del primer turno del usuario</label>
+ return <Widget locale={locale} layout="bottom" onReset={reset} hint={tr("Cambia la plantilla y la máscara; apunta al último token supervisado del asistente.")} controls={<>
+  <Select label={tr("Plantilla")} value={format} onChange={x=>setFormat(x as Format)} options={formats.map(option => ({ ...option, label: tr(option.label) }))}/>
+  <Toggle label={tr("Conversación multiturno")} checked={multi} onChange={setMulti}/>
+  <Toggle label={tr("Añadir prompt de generación")} checked={prompt} onChange={setPrompt}/>
+  <Toggle label={tr("Supervisar también el prompt")} checked={trainPrompt} onChange={setTrainPrompt}/>
+ </>} readouts={<><div><span>{""}{tr("Tokens didácticos")}{""}</span><br/><strong>{pieces.length}</strong></div><div><span>{""}{tr("Con pérdida")}{""}</span><br/><strong>{supervised}</strong></div><div><span>{""}{tr("Sin pérdida")}{""}</span><br/><strong>{pieces.length-supervised}</strong></div></>}>
+  <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{""}{tr("Cada casilla es un token de un modelo explícito de 256 bytes y controles simbólicos. La estructura sigue las plantillas citadas, pero los IDs y la segmentación no son los de los tokenizadores de Llama, Gemma o ChatML. El punto indica espacio, ↵ indica salto de línea y [xx] es un byte hexadecimal.")}{""}</p>
+  <label htmlFor="sft-user-message" style={{display:'block',fontWeight:600}}>{""}{tr("Texto del primer turno del usuario")}{""}</label>
   <textarea id="sft-user-message" rows={2} maxLength={100} value={user} onChange={e=>setUser(e.target.value)} style={{width:'100%',boxSizing:'border-box',font:'inherit',padding:'.5rem',color:'var(--ink)',background:'var(--surface)',border:'1px solid var(--line)',borderRadius:'.4rem'}}/>
-  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>El texto se codifica como bytes ordinarios y los controles se insertan aparte: escribir su representación en el mensaje no crea un token de control. Esta separación limita la confusión de roles, pero no garantiza que el modelo obedezca la jerarquía de instrucciones.</p>
-  <div style={{display:'flex',gap:'.5rem',flexWrap:'wrap',margin:'.6rem 0',fontSize:'var(--text-xs)'}}><span style={{border:'2px solid var(--viz-1)',padding:'.15rem .35rem'}}>Con pérdida</span><span style={{border:'1px solid var(--line)',padding:'.15rem .35rem'}}>Sin pérdida</span><span style={{borderBottom:'2px dashed var(--viz-2)'}}>Control especial</span></div>
-  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Desplaza el recuadro para recorrer toda la secuencia; también puedes enfocarlo y usar el teclado.</p>
-  <div role="region" tabIndex={0} aria-label="Secuencia desplazable de tokens y máscara" style={{display:'flex',flexWrap:'wrap',gap:'.2rem',padding:'.6rem',background:'var(--surface-2)',borderRadius:'.5rem',maxHeight:'22rem',overflowY:'auto'}}>{pieces.map((p,i)=><code key={i} title={`${i}: ${p.origin}; ${p.train?'con pérdida':'sin pérdida'}`} style={{fontSize:'var(--text-xs)',borderTop:p.train?'2px solid var(--viz-1)':'1px solid var(--line)',borderLeft:p.train?'2px solid var(--viz-1)':'1px solid var(--line)',borderRight:p.train?'2px solid var(--viz-1)':'1px solid var(--line)',borderBottom:p.kind==='control'?'2px dashed var(--viz-2)':p.train?'2px solid var(--viz-1)':'1px solid var(--line)',padding:'.1rem .22rem',borderRadius:'.2rem',overflowWrap:'anywhere'}}>{p.text}</code>)}</div>
-  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>La máscara propuesta supervisa el contenido del asistente y su fin de turno, no su cabecera. El prompt de generación queda fuera de la pérdida; con Gemma 1 a 3 la instrucción de sistema se incorpora al primer turno de usuario. En Llama y Gemma se recortan los espacios en los extremos del contenido; ChatML los conserva. El primer token no tiene predicción previa. <a href="https://github.com/meta-llama/llama3">Formato Llama 3</a> · <a href="https://ai.google.dev/gemma/docs/core/prompt-structure">Formato Gemma</a> · <a href="https://huggingface.co/docs/trl/chat_templates">ChatML</a>.</p>
+  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{""}{tr("El texto se codifica como bytes ordinarios y los controles se insertan aparte: escribir su representación en el mensaje no crea un token de control. Esta separación limita la confusión de roles, pero no garantiza que el modelo obedezca la jerarquía de instrucciones.")}{""}</p>
+  <div style={{display:'flex',gap:'.5rem',flexWrap:'wrap',margin:'.6rem 0',fontSize:'var(--text-xs)'}}><span style={{border:'2px solid var(--viz-1)',padding:'.15rem .35rem'}}>{""}{tr("Con pérdida")}{""}</span><span style={{border:'1px solid var(--line)',padding:'.15rem .35rem'}}>{""}{tr("Sin pérdida")}{""}</span><span style={{borderBottom:'2px dashed var(--viz-2)'}}>{""}{tr("Control especial")}{""}</span></div>
+  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{""}{tr("Desplaza el recuadro para recorrer toda la secuencia; también puedes enfocarlo y usar el teclado.")}{""}</p>
+  <div role="region" tabIndex={0} aria-label={tr("Secuencia desplazable de tokens y máscara")} style={{display:'flex',flexWrap:'wrap',gap:'.2rem',padding:'.6rem',background:'var(--surface-2)',borderRadius:'.5rem',maxHeight:'22rem',overflowY:'auto'}}>{pieces.map((p,i)=><code key={i} title={`${i}: ${originLabel(p.origin)}; ${p.train?tr("con pérdida"):tr("sin pérdida")}`} style={{fontSize:'var(--text-xs)',borderTop:p.train?'2px solid var(--viz-1)':'1px solid var(--line)',borderLeft:p.train?'2px solid var(--viz-1)':'1px solid var(--line)',borderRight:p.train?'2px solid var(--viz-1)':'1px solid var(--line)',borderBottom:p.kind==='control'?'2px dashed var(--viz-2)':p.train?'2px solid var(--viz-1)':'1px solid var(--line)',padding:'.1rem .22rem',borderRadius:'.2rem',overflowWrap:'anywhere'}}>{p.text}</code>)}</div>
+  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{""}{tr("La máscara propuesta supervisa el contenido del asistente y su fin de turno, no su cabecera. El prompt de generación queda fuera de la pérdida; con Gemma 1 a 3 la instrucción de sistema se incorpora al primer turno de usuario. En Llama y Gemma se recortan los espacios en los extremos del contenido; ChatML los conserva. El primer token no tiene predicción previa.")}{" "}<a href="https://github.com/meta-llama/llama3">{""}{tr("Formato Llama 3")}{""}</a> · <a href="https://ai.google.dev/gemma/docs/core/prompt-structure">{""}{tr("Formato Gemma")}{""}</a> · <a href="https://huggingface.co/docs/trl/chat_templates">ChatML</a>.</p>
  </Widget>;
 }

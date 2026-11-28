@@ -1,7 +1,8 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type PointerEvent } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, num, clamp, scaleOf, linearTicks, fitScales, mergePath, SvgText, panelTitle, TXT, CLUSTER_COLORS, NEUTRAL } from './lib';
-import { euclid, linkage, layout, cutHeight, cophenetic, copheneticCorr, METHOD_LABEL, methodName, type Method } from './core';
+import { euclid, linkage, layout, cutHeight, cophenetic, copheneticCorr, METHOD_LABEL, ENGLISH_METHOD_LABEL, methodName, type Method } from './core';
 import { threeBlobs, twoMoons, twoBars, type Dataset } from './data';
 
 /*
@@ -15,10 +16,14 @@ import { threeBlobs, twoMoons, twoBars, type Dataset } from './data';
 
 type DsKey = 'tres' | 'lunas' | 'barras';
 const DATA: Record<DsKey, Dataset> = { tres: threeBlobs(), lunas: twoMoons(1401, 70), barras: twoBars(1402, 80) };
+const ENGLISH_NAME: Record<DsKey, string> = { tres: 'Three blobs', lunas: 'Two moons', barras: 'Two bars' };
 const NAME: Record<DsKey, string> = { tres: 'Tres nubes', lunas: 'Dos lunas', barras: 'Dos barras' };
 const METHODS: Method[] = ['single', 'complete', 'average', 'ward'];
 
-export default function DendrogramCut() {
+export default function DendrogramCut({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const names = en ? ENGLISH_NAME : NAME;
+  const labels = en ? ENGLISH_METHOD_LABEL : METHOD_LABEL;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [ds, setDs] = useState<DsKey>('tres');
@@ -114,27 +119,27 @@ export default function DendrogramCut() {
   })();
   const atJump = k === jump.k;
   const msg = atJump
-    ? `Este corte cae en el mayor salto de la jerarquía (de ${num(jump.lo, 2)} a ${num(jump.hi, 2)}): ${k} clusters con un margen de ${num(jump.hi - jump.lo, 2)} en altura.`
-    : `El mayor salto sugeriría ${jump.k} clusters (entre las alturas ${num(jump.lo, 2)} y ${num(jump.hi, 2)}); este corte da ${k}${Number.isFinite(margin) ? ` y se mantiene mientras la altura esté entre ${num(lo, 2)} y ${num(hi, 2)}` : ''}.`;
+    ? (en ? `This cut lies in the largest gap in the hierarchy, from ${num(jump.lo, 2)} to ${num(jump.hi, 2)}. It gives ${k} clusters with a height margin of ${num(jump.hi - jump.lo, 2)}.` : `Este corte cae en el mayor salto de la jerarquía (de ${num(jump.lo, 2)} a ${num(jump.hi, 2)}): ${k} clusters con un margen de ${num(jump.hi - jump.lo, 2)} en altura.`)
+    : (en ? `The largest gap suggests ${jump.k} clusters between heights ${num(jump.lo, 2)} and ${num(jump.hi, 2)}. This cut gives ${k}${Number.isFinite(margin) ? ` and stays the same from height ${num(lo, 2)} to ${num(hi, 2)}` : ""}.` : `El mayor salto sugeriría ${jump.k} clusters (entre las alturas ${num(jump.lo, 2)} y ${num(jump.hi, 2)}); este corte da ${k}${Number.isFinite(margin) ? ` y se mantiene mientras la altura esté entre ${num(lo, 2)} y ${num(hi, 2)}` : ''}.`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra la línea del dendrograma (o usa el deslizador). Cambia de enlace en las lunas y en las barras, y compara qué enlace da correlación cofenética mayor y cuál recupera los grupos."
+      hint={en ? "Drag the dendrogram’s cut line or use the slider. Change linkage for the moons and bars to compare cophenetic correlation and group recovery." : "Arrastra la línea del dendrograma (o usa el deslizador). Cambia de enlace en las lunas y en las barras, y compara qué enlace da correlación cofenética mayor y cuál recupera los grupos."}
       controls={
         <>
-          <Segmented<DsKey> label="Datos" value={ds} onChange={setDs} options={(Object.keys(NAME) as DsKey[]).map((v) => ({ value: v, label: NAME[v] }))} />
-          <Segmented<Method> label="Enlace" value={method} onChange={setMethod} options={METHODS.map((m) => ({ value: m, label: METHOD_LABEL[m] }))} />
-          <Slider label="Altura del corte $t$" value={f} min={0.004} max={1} step={0.002} onChange={setF} format={(v) => num(v * ymax, 2)} color="var(--viz-5)" />
-          <Button onClick={goJump}>Ir al mayor salto</Button>
+          <Segmented<DsKey> label={en ? "Data" : "Datos"} value={ds} onChange={setDs} options={(Object.keys(NAME) as DsKey[]).map((v) => ({ value: v, label: names[v] }))} />
+          <Segmented<Method> label={en ? "Linkage" : "Enlace"} value={method} onChange={setMethod} options={METHODS.map((m) => ({ value: m, label: labels[m] }))} />
+          <Slider label={en ? "Cut height $t$" : "Altura del corte $t$"} value={f} min={0.004} max={1} step={0.002} onChange={setF} format={(v) => num(v * ymax, 2)} color="var(--viz-5)" />
+          <Button onClick={goJump}>{en ? 'Go to largest gap' : 'Ir al mayor salto'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Clusters al cortar a la altura $t$" value={String(k)} emphasis />
-          <Readout label="Tamaños" value={sizes.slice(0, 6).join(', ') + (sizes.length > 6 ? ', ...' : '')} />
-          <Readout label="Margen del corte (en altura)" value={Number.isFinite(margin) ? num(margin, 2) : '-'} color="var(--viz-5)" />
-          <Readout label="Correlación cofenética" value={num(cc, 3)} color="var(--viz-1)" />
+          <Readout label={en ? "Clusters at cut height $t$" : "Clusters al cortar a la altura $t$"} value={String(k)} emphasis />
+          <Readout label={en ? "Cluster sizes" : "Tamaños"} value={sizes.slice(0, 6).join(', ') + (sizes.length > 6 ? ', ...' : '')} />
+          <Readout label={en ? "Cut margin (height)" : "Margen del corte (en altura)"} value={Number.isFinite(margin) ? num(margin, 2) : '-'} color="var(--viz-5)" />
+          <Readout label={en ? "Cophenetic correlation" : "Correlación cofenética"} value={num(cc, 3)} color="var(--viz-1)" />
           <Callout tone={atJump ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -145,27 +150,27 @@ export default function DendrogramCut() {
         <div style={{ minWidth: 0, display: 'grid', gap: '0.5rem' }}>
           <div>
             <div style={panelTitle}>
-              <RichText text={`Datos: ${k} clusters con el enlace ${methodName(method)}`} />
+              <RichText text={(en ? `Data: ${k} clusters with ${methodName(method, locale)} linkage` : `Datos: ${k} clusters con el enlace ${methodName(method, locale)}`)} />
             </div>
-            <svg viewBox={`0 0 ${Wp} ${Hs}`} width={Wp} height={Hs} role="img" aria-label="Diagrama de dispersión con la partición del corte" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${Wp} ${Hs}`} width={Wp} height={Hs} role="img" aria-label={en ? "Scatter plot of the partition at the selected cut" : "Diagrama de dispersión con la partición del corte"} style={{ display: 'block', maxWidth: '100%' }}>
               {data.pts.map((p, i) => {
                 const c = colorOf.get(cut.labels[i]);
                 return <circle key={i} cx={px(p[0])} cy={py(p[1])} r={4.2} fill={c ?? 'var(--viz-surface)'} stroke={c ? 'var(--viz-surface)' : NEUTRAL} strokeWidth={c ? 1 : 1.6} />;
               })}
             </svg>
           </div>
-          {!narrow && <CophPanel Wp={Wp} Hc={Hc} mc={mc} csx={csx} csy={csy} cTicks={cTicks} pairs={pairs} cc={cc} method={method} dmax={dmax} />}
+          {!narrow && <CophPanel Wp={Wp} Hc={Hc} mc={mc} csx={csx} csy={csy} cTicks={cTicks} pairs={pairs} cc={cc} method={method} dmax={dmax} locale={locale} />}
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Dendrograma: arrastra la línea de corte" />
+            <RichText text={en ? "Dendrogram with a draggable cut line" : "Dendrograma: arrastra la línea de corte"} />
           </div>
           <svg
             viewBox={`0 0 ${Wp} ${Hd}`}
             width={Wp}
             height={Hd}
             role="img"
-            aria-label="Dendrograma con línea de corte arrastrable"
+            aria-label={en ? "Dendrogram with a draggable cut line" : "Dendrograma con línea de corte arrastrable"}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'ns-resize' }}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -199,18 +204,18 @@ export default function DendrogramCut() {
               {`t = ${num(t, 2)}`}
             </SvgText>
             <SvgText x={Wp - mg.r - 2} y={dsy(jump.lo) - 6} anchor="end" size={10.5} color="var(--ink-3)">
-              mayor salto
+              {en ? 'largest gap' : 'mayor salto'}
             </SvgText>
           </svg>
         </div>
-        {narrow && <CophPanel Wp={Wp} Hc={Hc} mc={mc} csx={csx} csy={csy} cTicks={cTicks} pairs={pairs} cc={cc} method={method} dmax={dmax} />}
+        {narrow && <CophPanel Wp={Wp} Hc={Hc} mc={mc} csx={csx} csy={csy} cTicks={cTicks} pairs={pairs} cc={cc} method={method} dmax={dmax} locale={locale} />}
       </div>
       <Legend
         items={[
-          { label: 'cluster bajo el corte', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'fusión sobre el corte', color: 'var(--ink-3)', kind: 'line' },
-          { label: 'línea de corte', color: 'var(--viz-5)', kind: 'line' },
-          { label: 'mayor salto de alturas', color: 'var(--viz-3)', kind: 'area' },
+          { label: (en ? "cluster below the cut" : 'cluster bajo el corte'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "merge above the cut" : 'fusión sobre el corte'), color: 'var(--ink-3)', kind: 'line' },
+          { label: (en ? "cut line" : 'línea de corte'), color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? "largest height gap" : 'mayor salto de alturas'), color: 'var(--viz-3)', kind: 'area' },
         ]}
       />
     </Widget>
@@ -236,6 +241,7 @@ function CophPanel({
   cc,
   method,
   dmax,
+  locale,
 }: {
   Wp: number;
   Hc: number;
@@ -247,14 +253,16 @@ function CophPanel({
   cc: number;
   method: Method;
   dmax: number;
+  locale: Locale;
 }) {
-  const side = method === 'single' ? 'todos los pares quedan bajo la diagonal: la cofenética nunca supera a la distancia' : method === 'complete' ? 'todos los pares quedan sobre la diagonal: la cofenética nunca es menor que la distancia' : 'los pares quedan a ambos lados de la diagonal';
+  const en = locale === 'en';
+  const side = method === 'single' ? (en ? "all pairs lie on or below the diagonal because cophenetic distance never exceeds original distance" : 'todos los pares quedan bajo la diagonal: la cofenética nunca supera a la distancia') : method === 'complete' ? (en ? "all pairs lie on or above the diagonal because cophenetic distance is never smaller than original distance" : 'todos los pares quedan sobre la diagonal: la cofenética nunca es menor que la distancia') : (en ? "pairs appear on both sides of the diagonal" : 'los pares quedan a ambos lados de la diagonal');
   return (
     <div>
       <div style={panelTitle}>
-        <RichText text={`Cofenética frente a distancia original (correlación ${num(cc, 3)}): ${side}${method === 'ward' ? ' (las alturas de Ward están en otra escala: la raíz de dos veces el aumento de inercia)' : ''}`} />
+        <RichText text={(en ? `Cophenetic versus original distance (correlation ${num(cc, 3)}): ${side}${method === "ward" ? " (Ward heights use a different scale: the square root of twice the increase in inertia)" : ""}` : `Cofenética frente a distancia original (correlación ${num(cc, 3)}): ${side}${method === 'ward' ? (en ? " (Ward heights are on a different scale, the square root of twice the increase in inertia)" : ' (las alturas de Ward están en otra escala: la raíz de dos veces el aumento de inercia)') : ''}`)} />
       </div>
-      <svg viewBox={`0 0 ${Wp} ${Hc}`} width={Wp} height={Hc} role="img" aria-label="Distancia cofenética frente a distancia original de cada par" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg viewBox={`0 0 ${Wp} ${Hc}`} width={Wp} height={Hc} role="img" aria-label={en ? "Cophenetic versus original distance for each pair" : "Distancia cofenética frente a distancia original de cada par"} style={{ display: 'block', maxWidth: '100%' }}>
         <g aria-hidden="true">
           {cTicks.map((tk, i) => (
             <g key={i}>
@@ -271,10 +279,10 @@ function CophPanel({
           <line x1={mc.l} x2={Wp - mc.r} y1={Hc - mc.b} y2={Hc - mc.b} stroke="var(--viz-axis)" strokeWidth={1.25} />
           <line x1={mc.l} x2={mc.l} y1={mc.t} y2={Hc - mc.b} stroke="var(--viz-axis)" strokeWidth={1.25} />
           <text x={(mc.l + Wp - mc.r) / 2} y={Hc - 3} textAnchor="middle" style={{ ...TXT, fontSize: 11.5, fill: 'var(--ink-2)' }}>
-            distancia original d(i, j)
+            {en ? 'original distance d(i, j)' : 'distancia original d(i, j)'}
           </text>
           <text x={0} y={0} transform={`translate(10, ${Math.round((mc.t + Hc - mc.b) / 2)}) rotate(-90)`} textAnchor="middle" style={{ ...TXT, fontSize: 11.5, fill: 'var(--ink-2)' }}>
-            cofenética u(i, j)
+            {en ? 'cophenetic u(i, j)' : 'cofenética u(i, j)'}
           </text>
         </g>
         <line x1={csx(0)} y1={csy(0)} x2={csx(dmax)} y2={csy(dmax)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="4 3" />

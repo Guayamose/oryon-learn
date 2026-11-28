@@ -1,8 +1,12 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useState } from 'react';
 import { Widget, Slider, Readout, Button, rng, pct } from '@/widgets/kit';
 
 /** Acopla una propuesta categórica y su corrección residual; la muestra usa una semilla fija. */
-export default function Acceptance() {
+export default function Acceptance({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [a, setA] = useState(0.7);
   const [seed, setSeed] = useState(1);
   const p = [0.6, 0.3, 0.1], q = [a, (1-a)*0.75, (1-a)*0.25];
@@ -18,14 +22,14 @@ export default function Acceptance() {
   const trace=rng(seed+9000), candidate=draw(q,trace), chance=Math.min(1,p[candidate]/q[candidate]);
   const accepted=trace.uniform()<chance;
   const corrected=accepted?candidate:draw(p.map((v,i)=>Math.max(0,v-q[i])/(1-alpha)),trace);
-  return <Widget hint="Cambia la masa del primer token en el borrador. La zona común es la aceptación; repite la muestra y compara con p." onReset={() => {setA(0.7); setSeed(1);}}
-    controls={<><Slider label="q del primer token" min={0.05} max={0.95} step={0.05} value={a} onChange={setA}/><Button onClick={() => setSeed(seed+1)}>Nueva muestra</Button></>}
-    readouts={<><Readout label="Propuesta / salida" value={`${candidate+1} / ${corrected+1}`}/><Readout label="Probabilidad de aceptar propuesta" value={pct(chance)}/><Readout label="Decisión" value={accepted?'Aceptada':'Corregida'}/><Readout label="Aceptación teórica" value={pct(alpha)} emphasis/><Readout label="Distancia TV" value={pct(1-alpha)}/></>}>
+  return <Widget locale={locale} hint={tr("Cambia la masa del primer token en el borrador. La zona común es la aceptación; repite la muestra y compara con p.")} onReset={() => {setA(0.7); setSeed(1);}}
+    controls={<><Slider label={tr("q del primer token")} min={0.05} max={0.95} step={0.05} value={a} onChange={setA}/><Button onClick={() => setSeed(seed+1)}>{""}{tr("Nueva muestra")}{""}</Button></>}
+    readouts={<><Readout label={tr("Propuesta / salida")} value={`${candidate+1} / ${corrected+1}`}/><Readout label={tr("Probabilidad de aceptar propuesta")} value={pct(chance)}/><Readout label={tr("Decisión")} value={accepted?tr("Aceptada"):tr("Corregida")}/><Readout label={tr("Aceptación teórica")} value={pct(alpha)} emphasis/><Readout label={tr("Distancia TV")} value={pct(1-alpha)}/></>}>
     <div style={{padding:'1rem', display:'grid', gap:'1rem'}}>{p.map((v,i)=><div key={i}>
-      <div style={{color:'var(--ink)', marginBottom:'.3rem'}}>Token {i+1}: p {pct(v)}, q {pct(q[i])}, salida {pct(counts[i]/1000)}</div>
+      <div style={{color:'var(--ink)', marginBottom:'.3rem'}}>Token {i+1}: p {pct(v)}, q {pct(q[i])}{""}{tr(", salida")}{" "}{pct(counts[i]/1000)}</div>
       <div style={{height:10, background:'var(--surface-3)', position:'relative'}}><div style={{width:`${v*100}%`,height:10,background:'var(--viz-1)'}} /></div>
       <div style={{height:10, background:'var(--surface-3)', marginTop:3}}><div style={{width:`${q[i]*100}%`,height:10,background:'var(--viz-2)'}} /></div>
       <div style={{height:10, background:'var(--surface-3)', marginTop:3}}><div style={{width:`${counts[i]/10}%`,height:10,background:'var(--viz-5)'}} /></div>
-    </div>)}<div style={{color:'var(--ink-2)'}}>Azul: objetivo p. Naranja: borrador q. Magenta: 1000 salidas corregidas.</div></div>
+    </div>)}<div style={{color:'var(--ink-2)'}}>{""}{tr("Azul: objetivo p. Naranja: borrador q. Magenta: 1000 salidas corregidas.")}{""}</div></div>
   </Widget>;
 }

@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, num } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 type Mode = 'full' | 'lora' | 'qlora';
 type Size = 'small' | 'medium' | 'large';
@@ -10,7 +12,9 @@ const MODELS = {
   large: {d:2048, kv:256, ff:11008, layers:36, vocab:151936},
 };
 
-export default function MemoryPlanner() {
+export default function MemoryPlanner({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [size, setSize] = useState<Size>('small');
   const [mode, setMode] = useState<Mode>('lora');
   const [rank, setRank] = useState(16);
@@ -28,30 +32,30 @@ export default function MemoryPlanner() {
   // Retener una sola activación bf16 por bloque, o solo una con recomputación.
   const activations = 2 * batch * tokens * d * (checkpoint ? 1 : layers);
   const total = frozen + active + activations;
-  const parts = [{name:'Base congelada', value:frozen, color:'var(--viz-1)'},
-    {name:'Entrenables y optimizador', value:active, color:'var(--viz-5)'},
-    {name:'Una activación por bloque', value:activations, color:'var(--viz-3)'}];
-  return <Widget hint="Cambia la secuencia y compara las reservas persistentes con un modelo de una activación por bloque. No es el pico completo."
+  const parts = [{name:english ? 'Frozen base' : 'Base congelada', value:frozen, color:'var(--viz-1)'},
+    {name:english ? 'Trainable weights and optimizer' : 'Entrenables y optimizador', value:active, color:'var(--viz-5)'},
+    {name:english ? 'One activation per block' : 'Una activación por bloque', value:activations, color:'var(--viz-3)'}];
+  return <Widget locale={locale} hint={english ? 'Change sequence length and compare persistent allocations with a model of one activation per block. This is not the full peak.' : 'Cambia la secuencia y compara las reservas persistentes con un modelo de una activación por bloque. No es el pico completo.'}
     onReset={() => {setSize('small');setMode('lora');setRank(16);setTokens(1024);setBatch(1);setCheckpoint(false);}}
     controls={<>
-      <Segmented label="Modalidad" value={mode} onChange={setMode} options={[
-        {value:'full',label:'Completo'}, {value:'lora',label:'LoRA'}, {value:'qlora',label:'QLoRA'}
+      <Segmented label={english ? 'Method' : 'Modalidad'} value={mode} onChange={setMode} options={[
+        {value:'full',label:english ? 'Full' : 'Completo'}, {value:'lora',label:'LoRA'}, {value:'qlora',label:'QLoRA'}
       ]} />
-      <Segmented label="Arquitectura Qwen2.5" value={size} onChange={setSize} options={[
+      <Segmented label={english ? 'Qwen2.5 architecture' : 'Arquitectura Qwen2.5'} value={size} onChange={setSize} options={[
         {value:'small',label:'0.5B'}, {value:'medium',label:'1.5B'}, {value:'large',label:'3B'}
       ]} />
-      <Slider label="Rango del adaptador" value={rank} min={4} max={64} step={4} onChange={setRank} format={v => String(v)} />
-      <Slider label="Longitud de secuencia" value={tokens} min={256} max={4096} step={256} onChange={setTokens} format={v => String(v)} />
-      <Slider label="Microlote" value={batch} min={1} max={4} step={1} onChange={setBatch} format={v => String(v)} />
-      <Toggle label="Recomputar activaciones" checked={checkpoint} onChange={setCheckpoint} />
+      <Slider label={english ? 'Adapter rank' : 'Rango del adaptador'} value={rank} min={4} max={64} step={4} onChange={setRank} format={v => String(v)} />
+      <Slider label={english ? 'Sequence length' : 'Longitud de secuencia'} value={tokens} min={256} max={4096} step={256} onChange={setTokens} format={v => String(v)} />
+      <Slider label={english ? 'Microbatch' : 'Microlote'} value={batch} min={1} max={4} step={1} onChange={setBatch} format={v => String(v)} />
+      <Toggle label={english ? 'Recompute activations' : 'Recomputar activaciones'} checked={checkpoint} onChange={setCheckpoint} />
     </>}
     readouts={<>
-      <Readout label="Subtotal del modelo (GiB)" value={num(total/GIB,2)} emphasis />
-      <Readout label="Capacidad de referencia (GiB)" value="8" />
-      <Readout label="Frente a 8 GiB" value={total <= 8*GIB ? 'Por debajo' : 'Por encima'} />
-      <Readout label="Adaptadores (millones)" value={mode === 'full' ? 'No aplica' : num(trainable/1e6,2)} />
+      <Readout label={english ? 'Model subtotal (GiB)' : 'Subtotal del modelo (GiB)'} value={num(total/GIB,2)} emphasis />
+      <Readout label={english ? 'Reference capacity (GiB)' : 'Capacidad de referencia (GiB)'} value="8" />
+      <Readout label={english ? 'Compared with 8 GiB' : 'Frente a 8 GiB'} value={total <= 8*GIB ? (english ? 'Below' : 'Por debajo') : (english ? 'Above' : 'Por encima')} />
+      <Readout label={english ? 'Adapters (millions)' : 'Adaptadores (millones)'} value={mode === 'full' ? (english ? 'Not applicable' : 'No aplica') : num(trainable/1e6,2)} />
     </>}>
-    <div aria-label="Desglose de memoria estimada" style={{display:'grid',gap:'var(--space-3)',padding:'var(--space-3)'}}>
+    <div aria-label={english ? 'Estimated memory breakdown' : 'Desglose de memoria estimada'} style={{display:'grid',gap:'var(--space-3)',padding:'var(--space-3)'}}>
       {parts.map(part => <div key={part.name}>
         <div style={{display:'flex',justifyContent:'space-between',gap:'var(--space-2)',fontSize:'var(--text-sm)'}}>
           <span>{part.name}</span><span>{num(part.value/GIB,2)} GiB</span>
@@ -61,6 +65,6 @@ export default function MemoryPlanner() {
         </div>
       </div>)}
     </div>
-    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)',margin:'var(--space-2)'}}>Subtotal ideal: NF4 y escalas según el análisis citado; una activación bf16 por bloque, o una sola con recomputación. No incluye todas las reservas y no garantiza que quepa.</p>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)',margin:'var(--space-2)'}}>{english ? 'Ideal subtotal: NF4 and scales from the cited analysis; one bf16 activation per block, or one total with recomputation. It excludes some allocations and does not guarantee the configuration fits.' : 'Subtotal ideal: NF4 y escalas según el análisis citado; una activación bf16 por bloque, o una sola con recomputación. No incluye todas las reservas y no garantiza que quepa.'}</p>
   </Widget>;
 }

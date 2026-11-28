@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Widget, Player, useStepper, Segmented, Readout, RichText, rng } from '@/widgets/kit';
 import { ChartFrame, useChart, pathOf } from './chart';
@@ -28,7 +29,7 @@ interface Snap {
   nnz: number;
 }
 
-function Thumb() {
+function Thumb({ locale }: { locale: Locale }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const c = ref.current;
@@ -52,13 +53,14 @@ function Thumb() {
       width={IMG_W}
       height={IMG_H}
       role="img"
-      aria-label="Imagen de entrenamiento: un templo chino en gris"
+      aria-label={locale === 'en' ? 'Training image of a Chinese temple in grayscale' : 'Imagen de entrenamiento: un templo chino en gris'}
       style={{ display: 'block', width: '100%', maxWidth: 260, height: 'auto', aspectRatio: `${IMG_W} / ${IMG_H}`, borderRadius: 4, background: 'var(--viz-grid)' }}
     />
   );
 }
 
-export default function DictionaryEvolution() {
+export default function DictionaryEvolution({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [lam, setLam] = useState<Lam>('1.5');
   const [snaps, setSnaps] = useState<Snap[]>([]);
   const touched = useRef(false);
@@ -117,7 +119,7 @@ export default function DictionaryEvolution() {
           v[p] = D[p * K + j];
           m = Math.max(m, Math.abs(v[p]));
         }
-        return <PixelImg key={j} vals={v.map((x) => 0.5 - 0.5 * (x / m))} w={8} h={8} fill={grey} label={`Átomo ${j + 1}`} />;
+        return <PixelImg key={j} vals={v.map((x) => 0.5 - 0.5 * (x / m))} w={8} h={8} fill={grey} label={(en ? `Atom ${j + 1}` : `Átomo ${j + 1}`)} />;
       })}
     </div>
   );
@@ -135,7 +137,7 @@ export default function DictionaryEvolution() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         touched.current = false;
@@ -143,43 +145,43 @@ export default function DictionaryEvolution() {
         stepper.setStep(Math.max(0, ready - 1));
         setLam('1.5');
       }}
-      hint="Al abrir la figura, el aprendizaje se ve en directo; después pulsa reproducir para verlo otra vez desde el ruido. Cambia λ y compara cuántos átomos usa cada parche y la forma de los átomos."
+      hint={en ? "The figure shows learning in real time when opened. Press play to replay it from noise. Change λ and compare the shape of the atoms and how many each patch uses." : "Al abrir la figura, el aprendizaje se ve en directo; después pulsa reproducir para verlo otra vez desde el ruido. Cambia λ y compara cuántos átomos usa cada parche y la forma de los átomos."}
       controls={
         <>
-          <Player stepper={userStepper} label={(s) => `${(snaps[Math.min(s, ready - 1)]?.seen ?? 0).toLocaleString('es-ES')} parches vistos`} />
-          <Segmented label="Penalización $\lambda$" value={lam} options={LAMS.map((v) => ({ value: v, label: v }))} onChange={(v) => { touched.current = false; stepper.reset(); setLam(v); }} />
+          <Player locale={locale} stepper={userStepper} label={(s) => `${(snaps[Math.min(s, ready - 1)]?.seen ?? 0).toLocaleString(en ? 'en-US' : 'es-ES')} ${en ? 'patches seen' : 'parches vistos'}`} />
+          <Segmented label={en ? "Penalty $\\lambda$" : "Penalización $\\lambda$"} value={lam} options={LAMS.map((v) => ({ value: v, label: v }))} onChange={(v) => { touched.current = false; stepper.reset(); setLam(v); }} />
         </>
       }
       readouts={
         <>
-          <Readout label="Parches vistos" value={cur ? cur.seen.toLocaleString('es-ES') : '0'} />
-          <Readout label="Coste medio $\tfrac12\lVert\mathbf{x}-\mathbf{D}\mathbf{z}\rVert^2 + \lambda\lVert\mathbf{z}\rVert_1$ (100 parches reservados)" value={cur ? `${fx(first.f, 2)} → ${fx(cur.f, 2)}` : 'n/d'} emphasis />
-          <Readout label="Átomos activos por parche (media de 36)" value={cur ? fx(cur.nnz, 2) : 'n/d'} />
-          <Readout label="Cálculo" value={ready <= FRAMES ? `${Math.round(((ready - 1) / FRAMES) * 100)} %` : 'completo'} />
+          <Readout label={en ? "Patches seen" : "Parches vistos"} value={cur ? cur.seen.toLocaleString(en ? 'en-US' : 'es-ES') : '0'} />
+          <Readout label={en ? "Mean cost $\\tfrac12\\lVert\\mathbf{x}-\\mathbf{D}\\mathbf{z}\\rVert^2 + \\lambda\\lVert\\mathbf{z}\\rVert_1$ (100 held-out patches)" : "Coste medio $\\tfrac12\\lVert\\mathbf{x}-\\mathbf{D}\\mathbf{z}\\rVert^2 + \\lambda\\lVert\\mathbf{z}\\rVert_1$ (100 parches reservados)"} value={cur ? `${fx(first.f, 2)} → ${fx(cur.f, 2)}` : (en ? "n/a" : 'n/d')} emphasis />
+          <Readout label={en ? "Active atoms per patch (mean across 36)" : "Átomos activos por parche (media de 36)"} value={cur ? fx(cur.nnz, 2) : (en ? "n/a" : 'n/d')} />
+          <Readout label={en ? "Computation" : "Cálculo"} value={ready <= FRAMES ? `${Math.round(((ready - 1) / FRAMES) * 100)} %` : (en ? "complete" : 'completo')} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '1rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Los 36 átomos de $\\mathbf{D}$ (8×8) tras ${cur ? cur.seen.toLocaleString('es-ES') : 0} parches`} />
+            <RichText text={en ? `The 36 atoms of $\\mathbf{D}$ (8×8) after ${cur ? cur.seen.toLocaleString('en-US') : 0} patches` : `Los 36 átomos de $\\mathbf{D}$ (8×8) tras ${cur ? cur.seen.toLocaleString('es-ES') : 0} parches`} />
           </div>
           {atomGrid(cur?.D)}
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.7rem' }}>
           <div>
-            <div style={panelTitle}>Imagen de la que salen los parches</div>
-            <Thumb />
+            <div style={panelTitle}>{en ? 'Source image for the patches' : 'Imagen de la que salen los parches'}</div>
+            <Thumb locale={locale} />
           </div>
           <div>
-            <div style={panelTitle}>Al empezar: ruido gaussiano normalizado</div>
+            <div style={panelTitle}>{en ? 'Initial state: normalized Gaussian noise' : 'Al empezar: ruido gaussiano normalizado'}</div>
             {atomGrid(first?.D, true)}
           </div>
           <div>
             <div style={panelTitle}>
-              <RichText text="Coste medio en parches reservados frente a parches vistos (escala log)" />
+              <RichText text={en ? "Mean cost on held-out patches versus patches seen (log scale)" : "Coste medio en parches reservados frente a parches vistos (escala log)"} />
             </div>
-            <ChartFrame c={c1} xLabel="log₁₀ de los parches vistos" xTicks={[2, 3, 4]} fmtY={(v) => v.toFixed(0)} ariaLabel="Coste en parches reservados frente al número de parches vistos">
+            <ChartFrame c={c1} xLabel={en ? "log₁₀ of patches seen" : "log₁₀ de los parches vistos"} xTicks={[2, 3, 4]} fmtY={(v) => v.toFixed(0)} ariaLabel={en ? "Cost on held-out patches versus the number of patches seen" : "Coste en parches reservados frente al número de parches vistos"}>
               <path d={pathOf(pts.slice(1), c1.sx, c1.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.2} />
               {cur && idx > 0 && <circle cx={c1.sx(Math.log10(cur.seen))} cy={c1.sy(cur.f)} r={5} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={1.5} />}
             </ChartFrame>

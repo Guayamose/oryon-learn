@@ -58,7 +58,8 @@ function dispersion(paths: Point[][]): number {
 
 const line = (p: Point[]) => p.map(([x, y]) => sx(x) + ',' + sy(y)).join(' ');
 
-export default function FlowStraightening() {
+export default function FlowStraightening({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [stage, setStage] = useState<Stage>('0');
   const [steps, setSteps] = useState(1);
   const [progress, setProgress] = useState(100);
@@ -75,21 +76,21 @@ export default function FlowStraightening() {
 
   return (
     <Widget
-      hint="Con la red inicial y 1 paso, casi todo cae al centro. Cambia a Reflow 1 con 1 paso, y después sube los pasos."
+      hint={en ? "With the initial network and one step, almost everything falls to the center. Switch to Reflow 1 with one step, then increase the steps." : "Con la red inicial y 1 paso, casi todo cae al centro. Cambia a Reflow 1 con 1 paso, y después sube los pasos."}
       onReset={() => { setStage('0'); setSteps(1); setProgress(100); }}
       controls={<>
-        <Segmented label="Red" value={stage} onChange={setStage} options={[
-          { value: '0', label: 'Inicial' }, { value: '1', label: 'Reflow 1' }, { value: '2', label: 'Reflow 2' }]} />
-        <Slider label="Pasos de Euler (NFE)" value={steps} min={1} max={32} step={1} onChange={setSteps} format={(v) => String(v)} />
-        <Slider label="Progreso de la integración (%)" value={progress} min={0} max={100} step={1} onChange={setProgress} format={(v) => String(v)} />
+        <Segmented label={en ? "Network" : "Red"} value={stage} onChange={setStage} options={[
+          { value: '0', label: en ? 'Initial' : 'Inicial' }, { value: '1', label: 'Reflow 1' }, { value: '2', label: 'Reflow 2' }]} />
+        <Slider label={en ? "Euler steps (NFE)" : "Pasos de Euler (NFE)"} value={steps} min={1} max={32} step={1} onChange={setSteps} format={(v) => String(v)} />
+        <Slider label={en ? "Integration progress (%)" : "Progreso de la integración (%)"} value={progress} min={0} max={100} step={1} onChange={setProgress} format={(v) => String(v)} />
       </>}
       readouts={<>
-        <Readout label="Error medio final frente a 128 pasos" value={num(error, 3)} emphasis />
-        <Readout label="Desviación de velocidad (128 pasos)" value={num(dev, 4)} />
-        <Readout label="Paso mostrado" value={k + ' de ' + steps} />
+        <Readout label={en ? "Mean final error versus 128 steps" : "Error medio final frente a 128 pasos"} value={num(error, 3)} emphasis />
+        <Readout label={en ? "Velocity deviation (128 steps)" : "Desviación de velocidad (128 pasos)"} value={num(dev, 4)} />
+        <Readout label={en ? "Displayed step" : "Paso mostrado"} value={k + (en ? ' of ' : ' de ') + steps} />
       </>}
     >
-      <svg viewBox="0 0 480 480" role="img" aria-label="Sesenta y cuatro trayectorias del flujo en el plano, con Euler grueso y referencia de 128 pasos" style={{ width: '100%', maxHeight: 480, display: 'block' }}>
+      <svg viewBox="0 0 480 480" role="img" aria-label={en ? "Sixty-four flow trajectories in the plane, with coarse Euler and a 128-step reference" : "Sesenta y cuatro trayectorias del flujo en el plano, con Euler grueso y referencia de 128 pasos"} style={{ width: '100%', maxHeight: 480, display: 'block' }}>
         <defs>
           <clipPath id="p07l07-clip"><rect x="20" y="20" width="440" height="440" /></clipPath>
         </defs>
@@ -124,10 +125,10 @@ export default function FlowStraightening() {
         <text x={C + 8} y="32" fill="var(--ink-2)" fontSize="13">x₂</text>
       </svg>
       <Legend items={[
-        { label: 'Euler con los pasos elegidos', color: 'var(--viz-1)' },
-        { label: 'Referencia: Euler de 128 pasos', color: 'var(--ink-3)', kind: 'dash' },
-        { label: 'Modos de los datos (radio 2σ)', color: 'var(--viz-3)', kind: 'area' },
-        { label: 'Ruido inicial', color: 'var(--ink-2)', kind: 'dot' },
+        { label: en ? 'Euler with selected steps' : 'Euler con los pasos elegidos', color: 'var(--viz-1)' },
+        { label: en ? 'Reference: 128-step Euler' : 'Referencia: Euler de 128 pasos', color: 'var(--ink-3)', kind: 'dash' },
+        { label: en ? 'Data modes (radius 2σ)' : 'Modos de los datos (radio 2σ)', color: 'var(--viz-3)', kind: 'area' },
+        { label: en ? 'Initial noise' : 'Ruido inicial', color: 'var(--ink-2)', kind: 'dot' },
       ]} />
     </Widget>
   );

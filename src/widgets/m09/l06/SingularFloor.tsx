@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, Callout, RichText, useNarrow, rng, num } from '@/widgets/kit';
 import { randomOrthogonal, matmul, transpose, svdJacobi, eigSymJacobi, digits, type Mat } from './lib';
@@ -17,7 +18,8 @@ const M = 20;
 const N = 10;
 const U_EPS = 2 ** -53;
 
-export default function SingularFloor() {
+export default function SingularFloor({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [p, setP] = useState(12);
   const narrow = useNarrow();
   const mounted = useMounted();
@@ -49,25 +51,25 @@ export default function SingularFloor() {
   const fmt = (v: number) => (Number.isFinite(v) ? v.toExponential(2).replace('-', '−').replace('e+', 'e') : 'λ ≤ 0');
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => setP(12)}
-      hint="Sube $p$ (el número de condición es $10^p$) y mira en qué valor singular se separa la curva de $\sqrt{\lambda_i(\mat{A}\T\mat{A})}$ de la verdadera."
+      hint={tr("Sube $p$ (el número de condición es $10^p$) y mira en qué valor singular se separa la curva de $\\sqrt{\\lambda_i(\\mat{A}\\T\\mat{A})}$ de la verdadera.", "Raise $p$ (the condition number is $10^p$) and see where $\\sqrt{\\lambda_i(\\mat{A}\\T\\mat{A})}$ separates from the true singular values.")}
       controls={
         <>
           <Slider label="$p$: $\sigma_{\min} = 10^{-p}$" value={p} min={1} max={16} step={0.5} onChange={setP} format={(v) => num(v, 1)} />
         </>
       }
-      readouts={!mounted ? <Readout label="Calculando" value="…" /> : 
+      readouts={!mounted ? <Readout label={tr("Calculando", "Computing")} value="…" /> :
         <>
-          <Readout label="$\sigma_{\min}$ verdadero" value={fmt(res.sig[last])} />
-          <Readout label="$\sigma_{\min}$ con la SVD de $\mat{A}$" value={`${fmt(res.sSvd[last])}  (${num(digits(relSvd[last]), 1)} cifras)`} color="var(--viz-1)" />
-          <Readout label="$\sqrt{\lambda_{\min}(\mat{A}\T\mat{A})}$" value={`${fmt(res.sAta[last])}  (${num(digits(relAta[last]), 1)} cifras)`} color="var(--viz-8)" emphasis />
-          <Readout label="Suelo previsto $\sqrt{u}\,\sigma_1$" value={fmt(Math.sqrt(U_EPS))} />
-          <Readout label="Valores singulares perdidos por $\mat{A}\T\mat{A}$" value={`${lost} de ${N}${negs ? ` (${negs} con λ ≤ 0)` : ''}`} />
+          <Readout label={tr("$\\sigma_{\\min}$ verdadero", "True $\\sigma_{\\min}$")} value={fmt(res.sig[last])} />
+          <Readout label={tr("$\\sigma_{\\min}$ con la SVD de $\\mat{A}$", "$\\sigma_{\\min}$ from SVD of $\\mat{A}$")} value={`${fmt(res.sSvd[last])}  (${num(digits(relSvd[last]), 1)} ${tr('cifras', 'digits')})`} color="var(--viz-1)" />
+          <Readout label="$\sqrt{\lambda_{\min}(\mat{A}\T\mat{A})}$" value={`${fmt(res.sAta[last])}  (${num(digits(relAta[last]), 1)} ${tr('cifras', 'digits')})`} color="var(--viz-8)" emphasis />
+          <Readout label={tr("Suelo previsto $\\sqrt{u}\\,\\sigma_1$", "Predicted floor $\\sqrt{u}\\,\\sigma_1$")} value={fmt(Math.sqrt(U_EPS))} />
+          <Readout label={tr("Valores singulares perdidos por $\\mat{A}\\T\\mat{A}$", "Singular values lost through $\\mat{A}\\T\\mat{A}$")} value={`${lost} ${tr('de', 'of')} ${N}${negs ? ` (${negs} ${tr('con', 'with')} λ ≤ 0)` : ''}`} />
           {lost > 0 && (
             <Callout tone="warn">
-              <RichText text="Por debajo de $\sqrt{u}\,\sigma_1 \approx 10^{-8}$, $\sigma_i^2$ queda por debajo del error de redondeo de $\mat{A}\T\mat{A}$ y no sobrevive ni una cifra." />
+              <RichText text={tr("Por debajo de $\\sqrt{u}\\,\\sigma_1 \\approx 10^{-8}$, $\\sigma_i^2$ queda por debajo del error de redondeo de $\\mat{A}\\T\\mat{A}$ y no sobrevive ni una cifra.", "Below $\\sqrt{u}\\,\\sigma_1 \\approx 10^{-8}$, $\\sigma_i^2$ falls below the rounding error of $\\mat{A}\\T\\mat{A}$ and not one digit survives.")} />
             </Callout>
           )}
         </>
@@ -76,12 +78,12 @@ export default function SingularFloor() {
       <LineChart
         height={narrow ? 260 : 320}
         series={[
-          { name: 'σᵢ verdaderos', points: pts(res.sig), color: 'var(--ink-2)', dashed: true },
-          { name: 'SVD de A', points: pts(res.sSvd), color: 'var(--viz-1)' },
+          { name: tr("σᵢ verdaderos", "true σᵢ"), points: pts(res.sig), color: 'var(--ink-2)', dashed: true },
+          { name: tr("SVD de A", "SVD of A"), points: pts(res.sSvd), color: 'var(--viz-1)' },
           { name: '√λᵢ(AᵀA)', points: pts(res.sAta), color: 'var(--viz-8)' },
         ]}
-        x={{ label: 'índice i', domain: [1, N] }}
-        y={{ label: 'valor singular', log: true, domain: [1e-17, 2] }}
+        x={{ label: tr("índice i", "index i"), domain: [1, N] }}
+        y={{ label: tr("valor singular", "singular value"), log: true, domain: [1e-17, 2] }}
       />
     </Widget>
   );

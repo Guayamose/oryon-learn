@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, LineChart, Plot, Legend, usePlot, num, r2, rng, useNarrow } from '@/widgets/kit';
 import { buildLR, LRTrainer, LR, ALPHAS, type LRData } from './lib';
@@ -45,7 +46,8 @@ function Neurons({ W0, W }: { W0: Float64Array; W: Float64Array }) {
   );
 }
 
-export default function LazyVsRichScale() {
+export default function LazyVsRichScale({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ai, setAi] = useState(0);
   const [D, setD] = useState<LRData | null>(null);
@@ -107,29 +109,29 @@ export default function LazyVsRichScale() {
   let status: { tone: 'info' | 'warn' | 'good'; text: string } | null = null;
   if (D && last && T?.done) {
     const ratio = D.kernelTest / Math.max(last.test, 1e-9);
-    if (ratio > 2) status = { tone: 'good', text: `Régimen rico: la energía de $\\mat{W}$ en la dirección relevante pasa de ${num(snaps[0].energy, 3)} a ${num(last.energy, 2)}, el NTK cambia un ${num(100 * last.drift, 0)} % y la red tiene un error ${num(ratio, 1)} veces menor que la regresión kernel con su NTK inicial.` };
-    else if (ratio < 1.15) status = { tone: 'warn', text: `Régimen perezoso: el NTK cambia solo un ${num(100 * last.drift, 1)} %, las neuronas no se mueven y la red coincide con la regresión kernel con su NTK inicial (${num(last.test, 3)} frente a ${num(D.kernelTest, 3)}).` };
-    else status = { tone: 'info', text: `Zona intermedia: la red aprende algo de la dirección relevante y mejora al kernel, pero menos que con $\\alpha$ pequeño.` };
+    if (ratio > 2) status = { tone: 'good', text: (en ? `Rich regime. The energy of $\\mat{W}$ in the relevant direction rises from ${num(snaps[0].energy, 3)} to ${num(last.energy, 2)}, the NTK changes by ${num(100 * last.drift, 0)}%, and the network error is ${num(ratio, 1)} times smaller than that of kernel regression with its initial NTK.` : `Régimen rico: la energía de $\\mat{W}$ en la dirección relevante pasa de ${num(snaps[0].energy, 3)} a ${num(last.energy, 2)}, el NTK cambia un ${num(100 * last.drift, 0)} % y la red tiene un error ${num(ratio, 1)} veces menor que la regresión kernel con su NTK inicial.`) };
+    else if (ratio < 1.15) status = { tone: 'warn', text: (en ? `Lazy regime. The NTK changes by just ${num(100 * last.drift, 1)}%, the neurons remain in place, and the network matches kernel regression with its initial NTK (${num(last.test, 3)} versus ${num(D.kernelTest, 3)}).` : `Régimen perezoso: el NTK cambia solo un ${num(100 * last.drift, 1)} %, las neuronas no se mueven y la red coincide con la regresión kernel con su NTK inicial (${num(last.test, 3)} frente a ${num(D.kernelTest, 3)}).`) };
+    else status = { tone: 'info', text: (en ? `Intermediate regime. The network learns part of the relevant direction and improves on the kernel, with a smaller gain than at low $\\alpha$.` : `Zona intermedia: la red aprende algo de la dirección relevante y mejora al kernel, pero menos que con $\\alpha$ pequeño.`) };
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => setAi(0)}
-      hint="Recorre $\alpha$ de 1 a 1000. Mira las neuronas (naranja) y compara la curva de la red con la línea del kernel."
+      hint={en ? "Sweep $\\alpha$ from 1 to 1000. Watch the neurons in orange and compare the network curve with the kernel line." : "Recorre $\\alpha$ de 1 a 1000. Mira las neuronas (naranja) y compara la curva de la red con la línea del kernel."}
       controls={
         <>
-          <Slider label="Escala de salida $\alpha$ (escala log)" value={ai} min={0} max={ALPHAS.length - 1} step={1} onChange={(v) => setAi(Math.round(v))} format={(v) => `α = ${fmtA(ALPHAS[Math.round(v)])}`} color={C_NET} />
+          <Slider label={en ? "Output scale $\\alpha$ (log scale)" : "Escala de salida $\\alpha$ (escala log)"} value={ai} min={0} max={ALPHAS.length - 1} step={1} onChange={(v) => setAi(Math.round(v))} format={(v) => `α = ${fmtA(ALPHAS[Math.round(v)])}`} color={C_NET} />
         </>
       }
       readouts={
         D && last ? (
           <>
-            <Readout label="Paso de GD" value={`${last.step} / ${LR.steps}`} />
-            <Readout label="Error de test de la red" value={num(last.test, 3)} color={C_NET} emphasis />
-            <Readout label="Regresión kernel con el NTK inicial" value={num(D.kernelTest, 3)} color={C_KER} />
-            <Readout label="Deriva $\|\mat{K}_t - \mat{K}_0\|_F / \|\mat{K}_0\|_F$" value={num(last.drift, 3)} color={C_DRIFT} />
-            <Readout label="Energía en la dirección relevante $\|\mat{W}\vb{e}_1\|^2 / \|\mat{W}\|_F^2$" value={`${num(last.energy, 3)}  (inicio ${num(snaps[0].energy, 3)})`} color={C_NEU} />
+            <Readout label={en ? "GD step" : "Paso de GD"} value={`${last.step} / ${LR.steps}`} />
+            <Readout label={en ? "Network test error" : "Error de test de la red"} value={num(last.test, 3)} color={C_NET} emphasis />
+            <Readout label={en ? "Kernel regression with the initial NTK" : "Regresión kernel con el NTK inicial"} value={num(D.kernelTest, 3)} color={C_KER} />
+            <Readout label={en ? "Drift $\\|\\mat{K}_t - \\mat{K}_0\\|_F / \\|\\mat{K}_0\\|_F$" : "Deriva $\\|\\mat{K}_t - \\mat{K}_0\\|_F / \\|\\mat{K}_0\\|_F$"} value={num(last.drift, 3)} color={C_DRIFT} />
+            <Readout label={en ? "Energy in the relevant direction $\\|\\mat{W}\\vb{e}_1\\|^2 / \\|\\mat{W}\\|_F^2$" : "Energía en la dirección relevante $\\|\\mat{W}\\vb{e}_1\\|^2 / \\|\\mat{W}\\|_F^2$"} value={(en ? `${num(last.energy, 3)}  (initial ${num(snaps[0].energy, 3)})` : `${num(last.energy, 3)}  (inicio ${num(snaps[0].energy, 3)})`)} color={C_NEU} />
             {status && (
               <Callout tone={status.tone}>
                 <RichText text={status.text} />
@@ -137,7 +139,7 @@ export default function LazyVsRichScale() {
             )}
           </>
         ) : (
-          <Readout label="Estado" value="preparando datos y NTK inicial…" />
+          <Readout label={en ? "Status" : "Estado"} value={en ? "Preparing data and the initial NTK…" : "preparando datos y NTK inicial…"} />
         )
       }
     >
@@ -147,36 +149,36 @@ export default function LazyVsRichScale() {
             height={narrow ? 220 : 250}
             endDots={false}
             series={[
-              { name: 'test (red)', points: snaps.map((s) => [s.step, yClamp(s.test)] as [number, number]), color: C_NET },
-              { name: 'entrenamiento', points: snaps.map((s) => [s.step, yClamp(s.train)] as [number, number]), color: C_TRAIN, dashed: true },
-              ...(D ? [{ name: 'kernel NTK inicial', points: [[0, D.kernelTest], [LR.steps, D.kernelTest]] as [number, number][], color: C_KER, dashed: true }] : []),
+              { name: (en ? "test (network)" : 'test (red)'), points: snaps.map((s) => [s.step, yClamp(s.test)] as [number, number]), color: C_NET },
+              { name: (en ? "training" : 'entrenamiento'), points: snaps.map((s) => [s.step, yClamp(s.train)] as [number, number]), color: C_TRAIN, dashed: true },
+              ...(D ? [{ name: (en ? "initial NTK kernel" : 'kernel NTK inicial'), points: [[0, D.kernelTest], [LR.steps, D.kernelTest]] as [number, number][], color: C_KER, dashed: true }] : []),
             ]}
-            x={{ label: 'paso de GD', domain: [0, LR.steps] }}
-            y={{ label: 'error cuadrático medio (log)', log: true, domain: [1e-3, 3] }}
+            x={{ label: (en ? "GD step" : 'paso de GD'), domain: [0, LR.steps] }}
+            y={{ label: (en ? "mean squared error (log)" : 'error cuadrático medio (log)'), log: true, domain: [1e-3, 3] }}
           />
           <LineChart key={narrow ? 'n2' : 'w2'}
             height={narrow ? 200 : 220}
             marker={ALPHAS[ai]}
             series={[
-              { name: 'test (red, final)', points: finished.map((o) => [o.a, o.T!.snaps[o.T!.snaps.length - 1].test] as [number, number]), color: C_NET },
-              ...(D ? [{ name: 'kernel NTK inicial', points: [[1, D.kernelTest], [1000, D.kernelTest]] as [number, number][], color: C_KER, dashed: true }] : []),
-              { name: 'deriva del NTK', points: finished.map((o) => [o.a, o.T!.snaps[o.T!.snaps.length - 1].drift] as [number, number]), color: C_DRIFT },
+              { name: (en ? "test (network, final)" : 'test (red, final)'), points: finished.map((o) => [o.a, o.T!.snaps[o.T!.snaps.length - 1].test] as [number, number]), color: C_NET },
+              ...(D ? [{ name: (en ? "initial NTK kernel" : 'kernel NTK inicial'), points: [[1, D.kernelTest], [1000, D.kernelTest]] as [number, number][], color: C_KER, dashed: true }] : []),
+              { name: (en ? "NTK drift" : 'deriva del NTK'), points: finished.map((o) => [o.a, o.T!.snaps[o.T!.snaps.length - 1].drift] as [number, number]), color: C_DRIFT },
             ]}
-            x={{ label: 'α (escala log)', log: true, domain: [1, 1000] }}
-            y={{ label: 'al final del entrenamiento (log)', log: true, domain: [0.01, 10] }}
+            x={{ label: (en ? "α (log scale)" : 'α (escala log)'), log: true, domain: [1, 1000] }}
+            y={{ label: (en ? "at the end of training (log)" : 'al final del entrenamiento (log)'), log: true, domain: [0.01, 10] }}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', marginBottom: 4 }}>
-            <RichText text="Cada neurona $\vb{w}_j$: componente en la dirección relevante $\vb{e}_1$ (horizontal) y norma de la parte ortogonal (vertical). Hueco: inicio; naranja: ahora." />
+            <RichText text={en ? "For each neuron $\\vb{w}_j$, the horizontal axis shows the component along $\\vb{e}_1$, and the vertical axis shows the norm of the orthogonal part. Hollow marks show the initial positions and orange marks show the current positions." : "Cada neurona $\\vb{w}_j$: componente en la dirección relevante $\\vb{e}_1$ (horizontal) y norma de la parte ortogonal (vertical). Hueco: inicio; naranja: ahora."} />
           </div>
-          <Plot x={[-ext, ext]} y={[0, yext]} equal={false} height={narrow ? 240 : 300} ticks xLabel="⟨w_j, e₁⟩" yLabel="‖w_j − ⟨w_j, e₁⟩e₁‖" ariaLabel="Movimiento de las neuronas de la primera capa">
+          <Plot x={[-ext, ext]} y={[0, yext]} equal={false} height={narrow ? 240 : 300} ticks xLabel="⟨w_j, e₁⟩" yLabel="‖w_j − ⟨w_j, e₁⟩e₁‖" ariaLabel={en ? "Movement of first-layer neurons" : "Movimiento de las neuronas de la primera capa"}>
             {W0 && T && <Neurons W0={W0} W={T.W} />}
           </Plot>
           <Legend
             items={[
-              { label: 'inicio', color: 'var(--ink-3)', kind: 'dot' },
-              { label: 'ahora', color: C_NEU, kind: 'dot' },
+              { label: (en ? "initial" : 'inicio'), color: 'var(--ink-3)', kind: 'dot' },
+              { label: (en ? "current" : 'ahora'), color: C_NEU, kind: 'dot' },
             ]}
           />
         </div>

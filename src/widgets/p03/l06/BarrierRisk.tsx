@@ -1,6 +1,7 @@
 import { useMemo,useState } from 'react';
 import { Widget,Slider,Readout,Plot,Curve,PointMark,Segment,Legend,num,type Vec2 } from '@/widgets/kit';
 import { paths } from './paths';
+import type {Locale} from '@/lib/i18n';
 
 // Precios y errores de la ejecución documentada, 500000 trayectorias y semilla 26.
 const data=[
@@ -13,24 +14,25 @@ const data=[
  {B:140,h:6.8582301140,l:6.7995920181,se:.011327217},
 ];
 /** Compara los pagos discretos del experimento y cuatro trayectorias de cada modelo. */
-export default function BarrierRisk(){
+export default function BarrierRisk({locale='es'}:{locale?:Locale}){
+ const english=locale==='en';
  const [B,setB]=useState(120);const row=data.find(x=>x.B===B)!;
  const lines=useMemo(()=>({h:paths.heston.map(v=>v.map((y,i)=>[i/32,y] as Vec2)),l:paths.local.map(v=>v.map((y,i)=>[i/32,y] as Vec2))}),[]);
- return <Widget layout="bottom" hint="Cambia B. Los precios usan todos los 256 controles discretos; las trayectorias dibujan solo un punto cada ocho pasos, por lo que pueden ocultar cruces." onReset={()=>setB(120)}
-  controls={<Slider label="Barrera B" min={110} max={140} step={5} value={B} onChange={setB} format={v=>num(v,0)}/>}
-  readouts={<><Readout label="Heston" value={num(row.h,4)}/><Readout label="Local" value={num(row.l,4)}/><Readout label="Diferencia pareada" value={num(row.h-row.l,4)}/><Readout label="SE de diferencia" value={num(row.se,4)}/></>}>
-  <Legend items={[{label:'Heston QE-M',color:'var(--viz-1)',kind:'line'},{label:'Local',color:'var(--viz-2)',kind:'line'},{label:'Barrera B',color:'var(--ink-2)',kind:'line'}]}/>
-  <strong>Precio de la up-and-out call</strong>
-  <Plot x={[108,142]} y={[0,8]} equal={false} height={200} margin={{left:45,bottom:30}} xLabel="B" yLabel="precio" ariaLabel="Precio de la barrera en ambos modelos">
+ return <Widget layout="bottom" hint={english?'Change B. Prices use all 256 discrete observations; plotted paths show only one point every eight steps and may hide crossings.':'Cambia B. Los precios usan todos los 256 controles discretos; las trayectorias dibujan solo un punto cada ocho pasos, por lo que pueden ocultar cruces.'} onReset={()=>setB(120)}
+  controls={<Slider label={english?'Barrier B':'Barrera B'} min={110} max={140} step={5} value={B} onChange={setB} format={v=>num(v,0)}/>}
+  readouts={<><Readout label="Heston" value={num(row.h,4)}/><Readout label="Local" value={num(row.l,4)}/><Readout label={english?'Paired difference':'Diferencia pareada'} value={num(row.h-row.l,4)}/><Readout label={english?'Difference SE':'SE de diferencia'} value={num(row.se,4)}/></>}>
+  <Legend items={[{label:'Heston QE-M',color:'var(--viz-1)',kind:'line'},{label:'Local',color:'var(--viz-2)',kind:'line'},{label:english?'Barrier B':'Barrera B',color:'var(--ink-2)',kind:'line'}]}/>
+  <strong>{english?'Up-and-out call price':'Precio de la up-and-out call'}</strong>
+  <Plot x={[108,142]} y={[0,8]} equal={false} height={200} margin={{left:45,bottom:30}} xLabel="B" yLabel={english?'price':'precio'} ariaLabel={english?'Barrier price in both models':'Precio de la barrera en ambos modelos'}>
    <Curve points={data.map(r=>[r.B,r.h] as Vec2)} color="var(--viz-1)"/><Curve points={data.map(r=>[r.B,r.l] as Vec2)} color="var(--viz-2)"/>
    <PointMark at={[B,row.h]} color="var(--viz-1)"/><PointMark at={[B,row.l]} color="var(--viz-2)"/>
   </Plot>
-  <div style={{marginTop:'1.2rem'}}><strong>Cuatro trayectorias Heston</strong></div>
-  <Plot x={[0,1]} y={[45,150]} equal={false} height={200} margin={{left:45,bottom:30}} xLabel="T" yLabel="S" ariaLabel="Trayectorias Heston muestreadas">
+  <div style={{marginTop:'1.2rem'}}><strong>{english?'Four Heston paths':'Cuatro trayectorias Heston'}</strong></div>
+  <Plot x={[0,1]} y={[45,150]} equal={false} height={200} margin={{left:45,bottom:30}} xLabel="T" yLabel="S" ariaLabel={english?'Sampled Heston paths':'Trayectorias Heston muestreadas'}>
    <Segment from={[0,B]} to={[1,B]} color="var(--ink-2)" dashed/>{lines.h.map((v,i)=><Curve key={i} points={v} color="var(--viz-1)" opacity={.65}/>)}
   </Plot>
-  <div style={{marginTop:'1.2rem'}}><strong>Cuatro trayectorias locales</strong></div>
-  <Plot x={[0,1]} y={[45,150]} equal={false} height={200} margin={{left:45,bottom:30}} xLabel="T" yLabel="S" ariaLabel="Trayectorias locales muestreadas">
+  <div style={{marginTop:'1.2rem'}}><strong>{english?'Four local paths':'Cuatro trayectorias locales'}</strong></div>
+  <Plot x={[0,1]} y={[45,150]} equal={false} height={200} margin={{left:45,bottom:30}} xLabel="T" yLabel="S" ariaLabel={english?'Sampled local paths':'Trayectorias locales muestreadas'}>
    <Segment from={[0,B]} to={[1,B]} color="var(--ink-2)" dashed/>{lines.l.map((v,i)=><Curve key={i} points={v} color="var(--viz-2)" opacity={.65}/>)}
   </Plot>
  </Widget>;

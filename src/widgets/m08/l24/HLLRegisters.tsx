@@ -74,7 +74,8 @@ const ipOf = (id: number) => {
   return `${10 + (h >>> 24) % 180}.${(h >>> 16) & 255}.${(h >>> 8) & 255}.${h & 255}`;
 };
 
-export default function HLLRegisters() {
+export default function HLLRegisters({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [pStr, setPStr] = useState('6');
   const [corrected, setCorrected] = useState(true);
   const stepper = useStepper(FRAMES.length, { interval: 280, startAtEnd: true });
@@ -186,7 +187,7 @@ export default function HLLRegisters() {
 
   const changed = cur && cur.rho > cur.before;
   const desc = cur
-    ? `${cur.isNew ? 'IP nueva' : 'IP repetida'} ${ipOf(cur.id)}: registro $j = ${cur.j}$, $\\rho = ${cur.rho}$. ${
+    ? en ? `${cur.isNew ? 'New IP' : 'Repeated IP'} ${ipOf(cur.id)}: register $j = ${cur.j}$, $\\rho = ${cur.rho}$. ${changed ? `The register changes from ${cur.before} to ${cur.rho}.` : `The register was already ${cur.before} $\\ge \\rho$: it does not change.`}${!cur.isNew ? ' A repeat has the same hash and never changes anything.' : ''}` : `${cur.isNew ? 'IP nueva' : 'IP repetida'} ${ipOf(cur.id)}: registro $j = ${cur.j}$, $\\rho = ${cur.rho}$. ${
         changed ? `El registro pasa de ${cur.before} a ${cur.rho}.` : `El registro ya valía ${cur.before} $\\ge \\rho$: no cambia.`
       }${!cur.isNew ? ' Una repetición tiene el mismo hash: nunca cambia nada.' : ''}`
     : '';
@@ -196,11 +197,16 @@ export default function HLLRegisters() {
     : est.usedLinear
       ? `Régimen pequeño ($E \\le 2.5\\,m$ y hay registros a 0): se usa el conteo lineal $m \\ln(m/V)$ con $V = ${est.zeros}$.`
       : `Régimen normal: media armónica de $2^{-M_j}$. El error típico es $1.04/\\sqrt{m} = ${num(100 * sigma, 1)}\\,\\%$; cuadruplicar $m$ lo divide por 2.`;
+  const messageEn = !corrected && est.raw > 2 * D && D < 2.5 * m
+    ? `Without correction, with few items nearly all registers remain 0 and the harmonic mean gives $\\approx 0.7\\,m = ${num(0.7 * m, 0)}$ even though only ${D} are distinct. Enable correction: with $V$ zero registers, use linear counting $m\\ln(m/V)$.`
+    : est.usedLinear ? `Small-cardinality regime ($E \\le 2.5\\,m$ and zero registers remain): use linear counting $m \\ln(m/V)$ with $V = ${est.zeros}$.`
+      : `Normal regime: harmonic mean of $2^{-M_j}$. Typical error is $1.04/\\sqrt{m} = ${num(100 * sigma, 1)}\\,\\%$; quadrupling $m$ halves it.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Pulsa reproducir: los primeros pasos van de uno en uno y luego se aceleran. Cambia el número de registros y compara el histograma con la campana."
+      hint={en ? 'Press play: the first steps advance one at a time and then accelerate. Change the number of registers and compare the histogram with the bell curve.' : 'Pulsa reproducir: los primeros pasos van de uno en uno y luego se aceleran. Cambia el número de registros y compara el histograma con la campana.'}
       onReset={() => {
         setPStr('6');
         setCorrected(true);
@@ -209,59 +215,59 @@ export default function HLLRegisters() {
       }}
       controls={
         <>
-          <ControlGroup title="Registros">
-            <Segmented label="Número de registros $m = 2^p$" value={pStr} onChange={(v) => setPStr(v)} options={PS} />
-            <Toggle label="Corrección para cardinales pequeños" checked={corrected} onChange={setCorrected} />
+          <ControlGroup title={en ? 'Registers' : 'Registros'}>
+            <Segmented label={en ? 'Number of registers $m = 2^p$' : 'Número de registros $m = 2^p$'} value={pStr} onChange={(v) => setPStr(v)} options={PS} />
+            <Toggle label={en ? 'Small-cardinality correction' : 'Corrección para cardinales pequeños'} checked={corrected} onChange={setCorrected} />
           </ControlGroup>
           <ControlGroup title="Stream">
-            <Player stepper={stepper} label={() => `elemento ${fmtCount(FRAMES[f])} de ${fmtCount(L)}`} />
+            <Player locale={locale} stepper={stepper} label={() => en ? `item ${fmtCount(FRAMES[f])} of ${fmtCount(L)}` : `elemento ${fmtCount(FRAMES[f])} de ${fmtCount(L)}`} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="IP distintas (exacto)" value={fmtCount(D)} />
-          <Readout label="Estimación de HyperLogLog" value={fmtCount(Math.round(est.value))} emphasis />
-          <Readout label="Error relativo" value={`${rel >= 0 ? '+' : ''}${num(100 * rel, 1)} %`} />
-          <Readout label="Registros a 0 ($V$) y estimador" value={`${est.zeros} · ${est.usedLinear ? 'conteo lineal' : 'media armónica'}`} />
-          <Readout label="Error típico: $1.04/\sqrt{m}$ / medido" value={`${num(100 * sigma, 1)} % / ${num(sdMeas, 1)} %`} />
-          <Readout label="Memoria" value={`${m} × 5 bits = ${num((m * 5) / 8, 0)} bytes`} />
+          <Readout label={en ? 'Distinct IPs (exact)' : 'IP distintas (exacto)'} value={fmtCount(D)} />
+          <Readout label={en ? 'HyperLogLog estimate' : 'Estimación de HyperLogLog'} value={fmtCount(Math.round(est.value))} emphasis />
+          <Readout label={en ? 'Relative error' : 'Error relativo'} value={`${rel >= 0 ? '+' : ''}${num(100 * rel, 1)} %`} />
+          <Readout label={en ? 'Zero registers ($V$) and estimator' : 'Registros a 0 ($V$) y estimador'} value={`${est.zeros} · ${est.usedLinear ? (en ? 'linear counting' : 'conteo lineal') : (en ? 'harmonic mean' : 'media armónica')}`} />
+          <Readout label={en ? 'Typical error: $1.04/\\sqrt{m}$ / measured' : 'Error típico: $1.04/\\sqrt{m}$ / medido'} value={`${num(100 * sigma, 1)} % / ${num(sdMeas, 1)} %`} />
+          <Readout label={en ? 'Memory' : 'Memoria'} value={`${m} × 5 bits = ${num((m * 5) / 8, 0)} bytes`} />
           <Callout tone={!corrected && est.raw > 2 * D && D < 2.5 * m ? 'warn' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
     >
       <div ref={gridRef} style={{ minWidth: 0 }}>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>
-          <RichText text={`Hash de 32 bits del último elemento: ${p} bits de registro (naranja), ceros iniciales (rojo) y primer 1 (magenta)`} />
+          <RichText text={en ? `32-bit hash of the last item: ${p} register bits (orange), leading zeros (red) and first 1 (magenta)` : `Hash de 32 bits del último elemento: ${p} bits de registro (naranja), ceros iniciales (rojo) y primer 1 (magenta)`} />
         </div>
-        <svg width={32 * bitW + 1} height={22} role="img" aria-label="Bits del hash del elemento actual" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={32 * bitW + 1} height={22} role="img" aria-label={en ? 'Hash bits of the current item' : 'Bits del hash del elemento actual'} style={{ display: 'block', maxWidth: '100%' }}>
           {bitsEl}
         </svg>
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink)', padding: '0.35rem 0.1rem 0.6rem', minHeight: '2.6em' }}>
           <RichText text={desc} />
         </div>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>
-          <RichText text={`Los ${m} registros $M_j$ (color = valor, máximo actual ${maxR})`} />
+          <RichText text={en ? `The ${m} registers $M_j$ (color = value, current maximum ${maxR})` : `Los ${m} registros $M_j$ (color = valor, máximo actual ${maxR})`} />
         </div>
-        <svg width={cols * cs + 4} height={Hreg} role="img" aria-label="Registros de HyperLogLog" style={{ display: 'block', background: 'var(--surface-2)', borderRadius: 6, maxWidth: '100%' }}>
+        <svg width={cols * cs + 4} height={Hreg} role="img" aria-label={en ? 'HyperLogLog registers' : 'Registros de HyperLogLog'} style={{ display: 'block', background: 'var(--surface-2)', borderRadius: 6, maxWidth: '100%' }}>
           {regEl}
         </svg>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.75rem 1rem', marginTop: '0.8rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}>Estimación frente al número real de distintos</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}>{en ? 'Estimate versus true distinct count' : 'Estimación frente al número real de distintos'}</div>
           <LineChart
             height={260}
-            x={{ label: 'distintos reales', log: true, domain: [1, Dmax], format: logTick }}
-            y={{ label: 'estimación', log: true, domain: [1, Dmax * 1.3], format: logTick }}
+            x={{ label: en ? 'true distinct count' : 'distintos reales', log: true, domain: [1, Dmax], format: logTick }}
+            y={{ label: en ? 'estimate' : 'estimación', log: true, domain: [1, Dmax * 1.3], format: logTick }}
             marker={D}
             endDots={false}
             series={[
               { name: 'HyperLogLog', points: curve.slice(0, f + 1), color: 'var(--viz-1)' },
               {
-                name: 'valor real ± 2 errores típicos',
+                name: en ? 'true value ± 2 standard errors' : 'valor real ± 2 errores típicos',
                 points: xs.map((x) => [x, x] as [number, number]),
                 color: 'var(--ink-2)',
                 dashed: true,
@@ -272,7 +278,7 @@ export default function HLLRegisters() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}>
-            {`Error relativo en ${RUNS} conjuntos de 10 000 distintos (%)`}
+            {en ? `Relative error across ${RUNS} sets of 10,000 distinct items (%)` : `Error relativo en ${RUNS} conjuntos de 10 000 distintos (%)`}
           </div>
           <Histogram
             values={errs}
@@ -282,7 +288,7 @@ export default function HLLRegisters() {
             height={240}
             name="HyperLogLog"
             overlay={{ f: (x) => Math.exp(-(x * x) / (2 * (100 * sigma) ** 2)) / (100 * sigma * Math.sqrt(2 * Math.PI)), name: 'normal, σ = 1.04/√m', color: 'var(--ink-2)' }}
-            x={{ label: 'error relativo (%)' }}
+            x={{ label: en ? 'relative error (%)' : 'error relativo (%)' }}
           />
         </div>
       </div>

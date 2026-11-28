@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useRef, useState } from 'react';
 import {
   Widget,
@@ -48,7 +50,10 @@ const C_Q = 'var(--viz-5)';
 type Cmp = 'l1' | 'l2';
 type Metric = 'err' | 'l1';
 
-export default function DiagonalNetScale() {
+export default function DiagonalNetScale({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [la, setLa] = useState(-2);
   const [cmp, setCmp] = useState<Cmp>('l1');
   const [metric, setMetric] = useState<Metric>('err');
@@ -83,28 +88,28 @@ export default function DiagonalNetScale() {
   const clip = (v: number) => Math.max(-ymax, Math.min(ymax, v));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setLa(-2);
         setCmp('l1');
         setMetric('err');
       }}
-      hint="Mueve la escala $\alpha$ de la inicialización. Compara la solución de GD con la de mínima norma $\ell_1$ y con la de mínima norma $\ell_2$."
+      hint={tr("Mueve la escala $\\alpha$ de la inicialización. Compara la solución de GD con la de mínima norma $\\ell_1$ y con la de mínima norma $\\ell_2$.", "Move the initialization scale $\\alpha$. Compare the GD solution with the minimum-$\\ell_1$-norm and minimum-$\\ell_2$-norm solutions.")}
       controls={
         <>
-          <Slider label="Escala de inicialización $\alpha$" value={la} min={-3} max={0.5} step={0.05} onChange={setLa} format={(v) => (10 ** v < 0.01 ? (10 ** v).toExponential(1).replace('-', '−') : num(10 ** v, 3))} />
+          <Slider label={tr("Escala de inicialización $\\alpha$", "Initialization scale $\\alpha$")} value={la} min={-3} max={0.5} step={0.05} onChange={setLa} format={(v) => (10 ** v < 0.01 ? (10 ** v).toExponential(1).replace('-', '−') : num(10 ** v, 3))} />
           <Segmented
-            label="Comparar con"
+            label={tr("Comparar con", "Compare with")}
             value={cmp}
             onChange={setCmp}
             options={[
-              { value: 'l1', label: 'mínima $\\ell_1$' },
-              { value: 'l2', label: 'mínima $\\ell_2$' },
+              { value: 'l1', label: tr("mínima $\\ell_1$", "minimum $\\ell_1$") },
+              { value: 'l2', label: tr("mínima $\\ell_2$", "minimum $\\ell_2$") },
             ]}
           />
           <Segmented
-            label="Curva"
+            label={tr("Curva", "Curve")}
             value={metric}
             onChange={setMetric}
             options={[
@@ -116,21 +121,21 @@ export default function DiagonalNetScale() {
       }
       readouts={
         <>
-          <Readout label="Error de recuperación de GD $\|\vb{w}_{\mathrm{GD}} - \vb{w}^\star\|_2$" value={num(errGD, 3)} emphasis color={C_GD} />
-          <Readout label="Mínima $\ell_1$ / mínima $\ell_2$" value={`${num(dist(W_L1, PROB.wStar), 3)} / ${num(dist(W_L2, PROB.wStar), 3)}`} />
-          <Readout label="$\|\vb{w}_{\mathrm{GD}}\|_1$ y $\|\vb{w}_{\mathrm{GD}}\|_2$" value={`${num(norm1(gd.w), 3)} y ${num(norm(gd.w), 3)}`} />
-          <Readout label="Coeficientes con $|w_j| > 0.05$" value={`${active} de ${D} (verdad: ${K})`} />
+          <Readout label={tr("Error de recuperación de GD $\\|\\vb{w}_{\\mathrm{GD}} - \\vb{w}^\\star\\|_2$", "GD recovery error $\\|\\vb{w}_{\\mathrm{GD}} - \\vb{w}^\\star\\|_2$")} value={num(errGD, 3)} emphasis color={C_GD} />
+          <Readout label={tr("Mínima $\\ell_1$ / mínima $\\ell_2$", "Minimum $\\ell_1$ / minimum $\\ell_2$")} value={`${num(dist(W_L1, PROB.wStar), 3)} / ${num(dist(W_L2, PROB.wStar), 3)}`} />
+          <Readout label={tr("$\\|\\vb{w}_{\\mathrm{GD}}\\|_1$ y $\\|\\vb{w}_{\\mathrm{GD}}\\|_2$", "$\\|\\vb{w}_{\\mathrm{GD}}\\|_1$ and $\\|\\vb{w}_{\\mathrm{GD}}\\|_2$")} value={`${num(norm1(gd.w), 3)} y ${num(norm(gd.w), 3)}`} />
+          <Readout label={tr("Coeficientes con $|w_j| > 0.05$", "Coefficients with $|w_j| > 0.05$")} value={`${active} ${tr("de", "of")} ${D}${tr(" (verdad: ", " (truth: ")}${K})`} />
           <Readout label="$\|\vb{w}_{\mathrm{GD}} - \arg\min Q_\alpha\|_2$" value={num(dist(gd.w, q), 4)} color={C_Q} />
-          <Readout label="Pasos de GD y residuo $\|\mat{X}\vb{w} - \vb{y}\|$" value={`${gd.iters} y ${gd.res.toExponential(1).replace('-', '−')}`} />
+          <Readout label={tr("Pasos de GD y residuo $\\|\\mat{X}\\vb{w} - \\vb{y}\\|$", "GD steps and residual $\\|\\mat{X}\\vb{w} - \\vb{y}\\|$")} value={`${gd.iters} y ${gd.res.toExponential(1).replace('-', '−')}`} />
           {!converged && (
             <Callout tone="warn">
-              <RichText text="Con $\alpha$ tan pequeño, GD necesita más de 60 000 pasos para interpolar del todo (el tiempo de escape crece como $\log(1/\alpha)$). Lo que ves es el iterado 60 000; la curva usa el límite exacto." />
+              <RichText text={tr("Con $\\alpha$ tan pequeño, GD necesita más de 60 000 pasos para interpolar del todo (el tiempo de escape crece como $\\log(1/\\alpha)$). Lo que ves es el iterado 60 000; la curva usa el límite exacto.", "With $\\alpha$ so small, GD needs more than 60,000 steps to interpolate completely (escape time grows as $\\log(1/\\alpha)$). The displayed iterate is step 60,000; the curve uses the exact limit.")} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[0, D + 1]} y={[-ymax, ymax]} equal={false} height={narrow ? 200 : 230} grid="major" ticks={false} ariaLabel="Coeficientes de la solución de GD, de la referencia y de w estrella">
+      <Plot x={[0, D + 1]} y={[-ymax, ymax]} equal={false} height={narrow ? 200 : 230} grid="major" ticks={false} ariaLabel={tr("Coeficientes de la solución de GD, de la referencia y de w estrella", "Coefficients of the GD solution, reference and w star")}>
         {PROB.wStar.map((v, j) =>
           v !== 0 ? <PointMark key={`t${j}`} at={[j + 1, r2(v)]} color={C_TRUE} r={8} hollow /> : null,
         )}
@@ -144,9 +149,9 @@ export default function DiagonalNetScale() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'GD sobre $\\vb{w} = \\vb{u}\\odot\\vb{u} - \\vb{v}\\odot\\vb{v}$', color: C_GD, kind: 'line' },
-            { label: cmp === 'l1' ? 'mínima norma $\\ell_1$ (lasso, $\\lambda \\to 0^+$)' : 'mínima norma $\\ell_2$ (ridgeless)', color: C_REF, kind: 'line' },
-            { label: '$\\vb{w}^\\star$ (3 coeficientes)', color: C_TRUE, kind: 'dot' },
+            { label: tr("GD sobre $\\vb{w} = \\vb{u}\\odot\\vb{u} - \\vb{v}\\odot\\vb{v}$", "GD on $\\vb{w} = \\vb{u}\\odot\\vb{u} - \\vb{v}\\odot\\vb{v}$"), color: C_GD, kind: 'line' },
+            { label: cmp === 'l1' ? tr("mínima norma $\\ell_1$ (lasso, $\\lambda \\to 0^+$)", "minimum $\\ell_1$ norm (lasso, $\\lambda \\to 0^+$)") : tr("mínima norma $\\ell_2$ (ridgeless)", "minimum $\\ell_2$ norm (ridgeless)"), color: C_REF, kind: 'line' },
+            { label: tr("$\\vb{w}^\\star$ (3 coeficientes)", "$\\vb{w}^\\star$ (3 coefficients)"), color: C_TRUE, kind: 'dot' },
           ]}
         />
       </div>
@@ -157,12 +162,12 @@ export default function DiagonalNetScale() {
           endDots={false}
           marker={alpha}
           series={[
-            { name: 'límite del flujo, $\\arg\\min Q_\\alpha$', points: curve.q, color: C_Q },
-            { name: 'mínima $\\ell_1$', points: curve.l1, color: C_REF, dashed: true },
-            { name: 'mínima $\\ell_2$', points: curve.l2, color: C_TRUE, dashed: true },
+            { name: tr("límite del flujo, $\\arg\\min Q_\\alpha$", "flow limit, $\\arg\\min Q_\\alpha$"), points: curve.q, color: C_Q },
+            { name: tr("mínima $\\ell_1$", "minimum $\\ell_1$"), points: curve.l1, color: C_REF, dashed: true },
+            { name: tr("mínima $\\ell_2$", "minimum $\\ell_2$"), points: curve.l2, color: C_TRUE, dashed: true },
           ]}
-          x={{ label: 'escala de inicialización α', log: true, domain: [1e-3, 10 ** 0.5] }}
-          y={{ label: metric === 'err' ? 'error de recuperación' : 'norma ℓ1', domain: metric === 'err' ? [0, 2.4] : [4.5, 8.7] }}
+          x={{ label: tr("escala de inicialización α", "initialization scale α"), log: true, domain: [1e-3, 10 ** 0.5] }}
+          y={{ label: metric === 'err' ? tr("error de recuperación", "recovery error") : tr("norma ℓ1", "ℓ1 norm"), domain: metric === 'err' ? [0, 2.4] : [4.5, 8.7] }}
         />
       </div>
     </Widget>

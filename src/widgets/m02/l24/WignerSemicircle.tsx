@@ -70,7 +70,8 @@ function sample(n: number, reps: number, seed: number) {
   return { used: r, full, corner, eig: sorted, ks: ksDistance(sorted, semicircleCdf), m };
 }
 
-export default function WignerSemicircle() {
+export default function WignerSemicircle({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const stepper = useStepper(SIZES.length, { interval: 1300 });
   const [view, setView] = useState<View>('hist');
   const [repsSel, setRepsSel] = useState<Reps>('1');
@@ -132,7 +133,7 @@ export default function WignerSemicircle() {
   const convPoints = (f: (r: Rec) => number) => visited.map((s) => [lg(s), lg(Math.max(1e-6, f(records[s])))] as [number, number]);
   const ksPts = convPoints((r) => r.ks);
   const relErr = (k: number) => convPoints((r) => Math.abs(r.m[k - 1] / catalan(k / 2) - 1));
-  const convSeries = view === 'hist' ? [{ name: 'distancia de Kolmogorov', color: 'var(--viz-1)', pts: ksPts }] : [
+  const convSeries = view === 'hist' ? [{ name: (en ? 'Kolmogorov distance' : 'distancia de Kolmogorov'), color: 'var(--viz-1)', pts: ksPts }] : [
     { name: '$m_2$', color: 'var(--viz-1)', pts: relErr(2) },
     { name: '$m_4$', color: 'var(--viz-3)', pts: relErr(4) },
     { name: '$m_6$', color: 'var(--viz-7)', pts: relErr(6) },
@@ -142,25 +143,25 @@ export default function WignerSemicircle() {
   const corner = smp.corner;
   const cell = corner ? 112 / corner.length : 2.8;
 
-  const ylabelTexts = view === 'hist' ? 'distancia a la ley límite' : 'error relativo del momento';
+  const ylabelTexts = view === 'hist' ? (en ? 'distance to limiting law' : 'distancia a la ley límite') : (en ? 'relative moment error' : 'error relativo del momento');
 
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce la animación o arrastra la línea de tiempo. A $n$ pequeño, promedia 10 o 50 matrices: el histograma de una sola es ruidoso, pero el promedio ya está sobre la curva."
+      hint={en ? "Play the animation or drag the timeline. At small $n$, average 10 or 50 matrices: one histogram is noisy, but the average already follows the curve." : "Reproduce la animación o arrastra la línea de tiempo. A $n$ pequeño, promedia 10 o 50 matrices: el histograma de una sola es ruidoso, pero el promedio ya está sobre la curva."}
       controls={
         <>
           <Segmented<View>
-            label="Vista"
+            label={en ? "View" : "Vista"}
             value={view}
             options={[
-              { value: 'hist', label: 'Histograma' },
-              { value: 'moments', label: 'Momentos' },
+              { value: 'hist', label: (en ? 'Histogram' : 'Histograma') },
+              { value: 'moments', label: (en ? 'Moments' : 'Momentos') },
             ]}
             onChange={setView}
           />
           <Segmented<Reps>
-            label="Matrices promediadas"
+            label={en ? "Matrices averaged" : "Matrices promediadas"}
             value={repsSel}
             options={[
               { value: '1', label: '1' },
@@ -170,29 +171,29 @@ export default function WignerSemicircle() {
             onChange={setRepsSel}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra matriz</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another matrix" : "Otra matriz"}</Button>
             <Button onClick={fillAll} disabled={filling}>
-              {filling ? 'Calculando' : 'Trazar la convergencia'}
+              {filling ? (en ? 'Calculating' : 'Calculando') : (en ? 'Plot convergence' : 'Trazar la convergencia')}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Tamaño $n$" value={String(n)} emphasis />
-          <Readout label="Matrices usadas" value={String(smp.used)} />
-          <Readout label="Distancia de Kolmogorov" value={num(smp.ks, 4)} />
-          <Readout label="Mayor autovalor" value={num(lmax, 3)} />
+          <Readout label={en ? "Size $n$" : "Tamaño $n$"} value={String(n)} emphasis />
+          <Readout label={en ? "Matrices used" : "Matrices usadas"} value={String(smp.used)} />
+          <Readout label={en ? "Kolmogorov distance" : "Distancia de Kolmogorov"} value={num(smp.ks, 4)} />
+          <Readout label={en ? "Largest eigenvalue" : "Mayor autovalor"} value={num(lmax, 3)} />
           <Readout label="$m_2$ (→ 1)" value={num(smp.m[1], 3)} />
           <Readout label="$m_4$ (→ 2)" value={num(smp.m[3], 3)} />
           {!smp.full && (
             <Callout tone="info">
-              <RichText text="Para $n > 320$ se usa el modelo **tridiagonal** de Dumitriu y Edelman: mismos autovalores en distribución, sin formar la matriz." />
+              <RichText text={en ? "For $n > 320$, the Dumitriu–Edelman **tridiagonal** model gives eigenvalues with the same distribution without forming the matrix." : "Para $n > 320$ se usa el modelo **tridiagonal** de Dumitriu y Edelman: mismos autovalores en distribución, sin formar la matriz."} />
             </Callout>
           )}
           {Number(repsSel) > smp.used && (
             <Callout tone="info">
-              <RichText text={`A este tamaño solo se promedian ${smp.used} matrices para que la pantalla no se bloquee.`} />
+              <RichText text={en ? `At this size only ${smp.used} matrices are averaged to keep the screen responsive.` : `A este tamaño solo se promedian ${smp.used} matrices para que la pantalla no se bloquee.`} />
             </Callout>
           )}
         </>
@@ -201,7 +202,7 @@ export default function WignerSemicircle() {
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '0.75rem', alignItems: 'center', marginBottom: '0.5rem' }}>
         <div>
           {corner ? (
-            <svg width={px(corner.length * cell)} height={px(corner.length * cell)} role="img" aria-label={`Esquina de ${corner.length} por ${corner.length} de la matriz de Wigner de tamaño ${n}`} style={{ display: 'block', borderRadius: 4, border: '1px solid var(--viz-grid)' }}>
+            <svg width={px(corner.length * cell)} height={px(corner.length * cell)} role="img" aria-label={en ? `Corner of ${corner.length} by ${corner.length} of the Wigner matrix of size ${n}` : `Esquina de ${corner.length} por ${corner.length} de la matriz de Wigner de tamaño ${n}`} style={{ display: 'block', borderRadius: 4, border: '1px solid var(--viz-grid)' }}>
               {corner.map((row, i) =>
                 row.map((v, j) => (
                   <rect
@@ -218,7 +219,7 @@ export default function WignerSemicircle() {
             </svg>
           ) : (
             <div style={{ width: 112, height: 112, border: '1px dashed var(--viz-axis)', borderRadius: 4, display: 'grid', placeItems: 'center', font: '600 0.7rem var(--font-sans)', color: 'var(--ink-3)', textAlign: 'center', padding: 6 }}>
-              modelo tridiagonal
+              {en ? "tridiagonal model" : "modelo tridiagonal"}
             </div>
           )}
         </div>
@@ -226,8 +227,8 @@ export default function WignerSemicircle() {
           <RichText
             text={
               corner
-                ? `Esquina de ${corner.length}×${corner.length} de $\\mat{W}_{${n}}$: rojo positivo, azul negativo. Entradas $\\Normal(0,1)$ fuera de la diagonal, simétricas, y se divide entre $\\sqrt{n}$ antes de diagonalizar.`
-                : `A este tamaño no se forma $\\mat{W}$ (tendría ${(n * n / 1e6).toFixed(1)} millones de entradas): se muestrea su espectro con la tridiagonal equivalente.`
+                ? (en ? `${corner.length}×${corner.length} corner of $\\mat{W}_{${n}}$: red positive, blue negative. Entries $\\Normal(0,1)$ off diagonal, symmetric, divided by $\\sqrt{n}$ before diagonalization.` : `Esquina de ${corner.length}×${corner.length} de $\\mat{W}_{${n}}$: rojo positivo, azul negativo. Entradas $\\Normal(0,1)$ fuera de la diagonal, simétricas, y se divide entre $\\sqrt{n}$ antes de diagonalizar.`)
+                : (en ? `At this size we do not form $\\mat{W}$ (it would have ${(n * n / 1e6).toFixed(1)} million entries): its spectrum is sampled using the equivalent tridiagonal model.` : `A este tamaño no se forma $\\mat{W}$ (tendría ${(n * n / 1e6).toFixed(1)} millones de entradas): se muestrea su espectro con la tridiagonal equivalente.`)
             }
           />
         </div>
@@ -239,9 +240,9 @@ export default function WignerSemicircle() {
           x={[-DOM, DOM]}
           y={[0, ymax]}
           xTicks={[-3, -2, -1, 0, 1, 2, 3]}
-          xLabel="autovalor de W/√n"
-          yLabel="densidad"
-          ariaLabel={`Histograma de los autovalores de ${smp.used} matrices de Wigner de tamaño ${n} y semicírculo`}
+          xLabel={en ? "eigenvalue of W/√n" : "autovalor de W/√n"}
+          yLabel={en ? "density" : "densidad"}
+          ariaLabel={en ? `Histogram of eigenvalues of ${smp.used} Wigner matrices of size ${n} and semicircle` : `Histograma de los autovalores de ${smp.used} matrices de Wigner de tamaño ${n} y semicírculo`}
         >
           {(s) => (
             <g>
@@ -251,11 +252,11 @@ export default function WignerSemicircle() {
                 <line key={e} x1={px(s.sx(e))} x2={px(s.sx(e))} y1={px(s.y1)} y2={px(s.y0)} stroke="var(--ink-3)" strokeWidth={1.25} strokeDasharray="4 4" />
               ))}
               <text x={px(s.sx(2) + 4)} y={px(s.y1 + 12)} style={haloStyle}>
-                borde 2
+                {en ? "edge 2" : "borde 2"}
               </text>
               {outside > 0 && (
                 <text x={px(s.x1)} y={px(s.y0 - 8)} textAnchor="end" style={haloStyle}>
-                  {outside} fuera de [−3, 3]
+                  {outside}{en ? " outside [−3, 3]" : " fuera de [−3, 3]"}
                 </text>
               )}
             </g>
@@ -268,10 +269,10 @@ export default function WignerSemicircle() {
           y={[0, Math.max(16, Math.max(...smp.m) * 1.12)]}
           xTicks={[1, 2, 3, 4, 5, 6, 7, 8]}
           yTicks={[0, 2, 5, 14]}
-          xLabel="orden del momento k"
-          yLabel="momento"
+          xLabel={en ? "moment order k" : "orden del momento k"}
+          yLabel={en ? "moment" : "momento"}
           grid
-          ariaLabel="Momentos empíricos de orden 1 a 8 y números de Catalan"
+          ariaLabel={en ? "Empirical moments of orders 1 to 8 and Catalan numbers" : "Momentos empíricos de orden 1 a 8 y números de Catalan"}
         >
           {(s) => (
             <g>
@@ -300,12 +301,12 @@ export default function WignerSemicircle() {
           items={
             view === 'hist'
               ? [
-                  { label: 'autovalores de $\\mat{W}/\\sqrt{n}$', color: 'var(--viz-1)', kind: 'area' },
-                  { label: 'semicírculo $\\sqrt{4-x^2}/(2\\pi)$', color: 'var(--ink)', kind: 'line' },
+                  { label: (en ? 'eigenvalues of $\\mat{W}/\\sqrt{n}$' : 'autovalores de $\\mat{W}/\\sqrt{n}$'), color: 'var(--viz-1)', kind: 'area' },
+                  { label: (en ? 'semicircle $\\sqrt{4-x^2}/(2\\pi)$' : 'semicírculo $\\sqrt{4-x^2}/(2\\pi)$'), color: 'var(--ink)', kind: 'line' },
                 ]
               : [
-                  { label: 'momento empírico $m_k = \\frac1n\\sum\\lambda_i^k$', color: 'var(--viz-1)', kind: 'area' },
-                  { label: 'límite: Catalan $C_{k/2}$ si $k$ es par, 0 si es impar', color: 'var(--ink)', kind: 'line' },
+                  { label: (en ? 'empirical moment $m_k = \\frac1n\\sum\\lambda_i^k$' : 'momento empírico $m_k = \\frac1n\\sum\\lambda_i^k$'), color: 'var(--viz-1)', kind: 'area' },
+                  { label: (en ? 'limit: Catalan $C_{k/2}$ if $k$ is even, 0 if odd' : 'límite: Catalan $C_{k/2}$ si $k$ es par, 0 si es impar'), color: 'var(--ink)', kind: 'line' },
                 ]
           }
         />
@@ -317,7 +318,7 @@ export default function WignerSemicircle() {
 
       <div style={{ marginTop: '0.5rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text={view === 'hist' ? 'Distancia de Kolmogorov al semicírculo según $n$ (escala log-log)' : 'Error relativo de cada momento respecto a su límite según $n$ (log-log)'} />
+          <RichText text={view === 'hist' ? (en ? 'Kolmogorov distance to the semicircle versus $n$ (log-log)' : 'Distancia de Kolmogorov al semicírculo según $n$ (escala log-log)') : (en ? 'Relative error of each moment versus its limit and $n$ (log-log)' : 'Error relativo de cada momento respecto a su límite según $n$ (log-log)')} />
         </div>
         <Chart
           height={narrow ? 170 : 190}
@@ -327,10 +328,10 @@ export default function WignerSemicircle() {
           yTicks={view === 'hist' ? [-3, -2, -1] : [-4, -3, -2, -1, 0]}
           xFormat={(v) => String(10 ** v)}
           yFormat={(v) => (v === 0 ? '1' : `10${superscript(v)}`)}
-          xLabel="tamaño n"
+          xLabel={en ? "size n" : "tamaño n"}
           yLabel={ylabelTexts}
           margin={{ left: 52 }}
-          ariaLabel="Convergencia hacia la ley límite según el tamaño"
+          ariaLabel={en ? "Convergence to the limiting law versus size" : "Convergencia hacia la ley límite según el tamaño"}
         >
           {(s) => (
             <g>
@@ -345,7 +346,7 @@ export default function WignerSemicircle() {
               )}
               {view === 'hist' && (
                 <text x={px(s.sx(3.25))} y={px(s.sy(-3.4) - 8)} textAnchor="end" style={haloStyle}>
-                  pendiente −1
+                  {en ? "slope −1" : "pendiente −1"}
                 </text>
               )}
               {convSeries.map((se) => (

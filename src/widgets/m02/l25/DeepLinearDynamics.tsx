@@ -20,7 +20,8 @@ const DEPTHS = [
 ];
 const DEF = { depth: '2', lg: -2, norm: false };
 
-export default function DeepLinearDynamics() {
+export default function DeepLinearDynamics({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [depthS, setDepthS] = useState(DEF.depth);
   const [lg, setLg] = useState(DEF.lg);
   const [norm, setNorm] = useState(DEF.norm);
@@ -78,13 +79,13 @@ export default function DeepLinearDynamics() {
     return out;
   })();
 
-  const halfTimes = order.map((t) => (t === null ? 'aún no' : num(t, 2)));
+  const halfTimes = order.map((t) => (t === null ? (en ? 'not yet' : 'aún no') : num(t, 2)));
   const status =
     depth === 1
-      ? { tone: 'info' as const, text: 'Con una capa el problema es convexo y cada modo sigue $u = s(1 - e^{-t}) + u_0e^{-t}$: con «normalizar por $s_\\alpha$» las cuatro curvas casi coinciden.' }
+      ? { tone: 'info' as const, text: (en ? 'With one layer the problem is convex and each mode follows $u = s(1 - e^{-t}) + u_0e^{-t}$: with “normalize by $s_\\alpha$” the four curves nearly coincide.' : 'Con una capa el problema es convexo y cada modo sigue $u = s(1 - e^{-t}) + u_0e^{-t}$: con «normalizar por $s_\\alpha$» las cuatro curvas casi coinciden.') }
       : g >= 0.5
-        ? { tone: 'info' as const, text: 'Inicialización grande: el producto ya es del orden del objetivo, no hay mesetas y los modos avanzan a la vez.' }
-        : { tone: 'good' as const, text: 'Inicialización pequeña: mesetas y escalones. Cada modo espera un tiempo del orden de $\\frac{1}{s}\\log\\frac{s}{u_0}$ (dos capas) y luego se aprende de golpe, en orden de $s_\\alpha$.' };
+        ? { tone: 'info' as const, text: (en ? 'Large initialization: the product is already on the order of the target, there are no plateaus and modes advance together.' : 'Inicialización grande: el producto ya es del orden del objetivo, no hay mesetas y los modos avanzan a la vez.') }
+        : { tone: 'good' as const, text: (en ? 'Small initialization: plateaus and steps. Each mode waits on the order of $\\frac{1}{s}\\log\\frac{s}{u_0}$ (two layers) and is then learned abruptly, in order of $s_\\alpha$.' : 'Inicialización pequeña: mesetas y escalones. Cada modo espera un tiempo del orden de $\\frac{1}{s}\\log\\frac{s}{u_0}$ (dos capas) y luego se aprende de golpe, en orden de $s_\\alpha$.') };
 
   const reset = () => {
     setDepthS(DEF.depth);
@@ -99,22 +100,22 @@ export default function DeepLinearDynamics() {
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce el entrenamiento y mueve la escala inicial. Con escala pequeña, cada modo espera su turno; con escala grande, o con una capa, no."
+      hint={en ? "Play training and adjust initial scale. At small scale each mode waits its turn; at large scale or with one layer it does not." : "Reproduce el entrenamiento y mueve la escala inicial. Con escala pequeña, cada modo espera su turno; con escala grande, o con una capa, no."}
       controls={
         <>
-          <Segmented label="Profundidad" value={depthS} options={DEPTHS} onChange={setDepthS} />
-          <Slider label="Escala inicial $g$ (desviación $g/\sqrt{8}$)" value={Math.max(lg, minLg)} min={minLg} max={Math.log10(depth === 3 ? 1.2 : 1.5)} step={0.02} onChange={setLg} format={(v) => num(10 ** v, 3)} />
-          <Toggle label="Normalizar por $s_\alpha$" checked={norm} onChange={setNorm} />
+          <Segmented label={en ? "Depth" : "Profundidad"} value={depthS} options={en ? DEPTHS.map(({ value }) => ({ value, label: `${value} ${value === '1' ? 'layer' : 'layers'}` })) : DEPTHS} onChange={setDepthS} />
+          <Slider label={en ? "Initial scale $g$ (standard deviation $g/\\sqrt{8}$)" : "Escala inicial $g$ (desviación $g/\\sqrt{8}$)"} value={Math.max(lg, minLg)} min={minLg} max={Math.log10(depth === 3 ? 1.2 : 1.5)} step={0.02} onChange={setLg} format={(v) => num(10 ** v, 3)} />
+          <Toggle label={en ? "Normalize by $s_\\alpha$" : "Normalizar por $s_\\alpha$"} checked={norm} onChange={setNorm} />
           <Player stepper={stepper} label={(s) => `t = ${num(trace.t[Math.min(s, F - 1)], 1)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Tiempo $t = \eta \cdot \text{pasos}$" value={num(trace.t[f], 2)} />
-          <Readout label="Pérdida $\tfrac12\|\mat{S} - \mat{W}_L\cdots\mat{W}_1\|_F^2$" value={num(trace.loss[f], 3)} emphasis />
-          <Readout label="Modos aprendidos (más del 90 %)" value={`${learned.filter(Boolean).length} de 4`} />
-          <Readout label="$t_{1/2}$ por modo" value={halfTimes.join(', ')} />
-          <Readout label="Norma fuera de los modos objetivo" value={num(offDiag, 3)} />
+          <Readout label={en ? "Time $t = \\eta \\cdot \\text{steps}$" : "Tiempo $t = \\eta \\cdot \\text{pasos}$"} value={num(trace.t[f], 2)} />
+          <Readout label={en ? "Loss $\\tfrac12\\|\\mat{S} - \\mat{W}_L\\cdots\\mat{W}_1\\|_F^2$" : "Pérdida $\\tfrac12\\|\\mat{S} - \\mat{W}_L\\cdots\\mat{W}_1\\|_F^2$"} value={num(trace.loss[f], 3)} emphasis />
+          <Readout label={en ? "Modes learned (over 90%)" : "Modos aprendidos (más del 90 %)"} value={`${learned.filter(Boolean).length} ${en ? "of" : "de"} 4`} />
+          <Readout label={en ? "$t_{1/2}$ per mode" : "$t_{1/2}$ por modo"} value={halfTimes.join(', ')} />
+          <Readout label={en ? "Norm outside target modes" : "Norma fuera de los modos objetivo"} value={num(offDiag, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -124,9 +125,9 @@ export default function DeepLinearDynamics() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) auto', gap: '0.75rem', alignItems: 'start' }}>
         <div ref={ref} style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text={norm ? 'Progreso de cada modo, $u_\\alpha(t)/s_\\alpha$' : 'Fuerza de cada modo, $u_\\alpha(t) = \\vb{u}_\\alpha\\T\\mat{W}_L\\cdots\\mat{W}_1\\vb{v}_\\alpha$'} />
+            <RichText text={norm ? (en ? 'Progress of each mode, $u_\\alpha(t)/s_\\alpha$' : 'Progreso de cada modo, $u_\\alpha(t)/s_\\alpha$') : (en ? 'Strength of each mode, $u_\\alpha(t) = \\vb{u}_\\alpha\\T\\mat{W}_L\\cdots\\mat{W}_1\\vb{v}_\\alpha$' : 'Fuerza de cada modo, $u_\\alpha(t) = \\vb{u}_\\alpha\\T\\mat{W}_L\\cdots\\mat{W}_1\\vb{v}_\\alpha$')} />
           </div>
-          <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Fuerza de los modos singulares a lo largo del entrenamiento" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+          <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? "Singular mode strength during training" : "Fuerza de los modos singulares a lo largo del entrenamiento"} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
             {(norm ? [0, 0.5, 1] : [0, 1, 2, 3, 4]).map((v) => (
               <g key={v}>
                 <line x1={L} x2={W - Rm} y1={px(yOf(v))} y2={px(yOf(v))} stroke={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} />
@@ -141,7 +142,7 @@ export default function DeepLinearDynamics() {
               </text>
             ))}
             <text x={W - Rm} y={H - 2} textAnchor="end" style={svgText}>
-              tiempo t
+              {en ? "time t" : "tiempo t"}
             </text>
             {theory &&
               theory.map((curve, a) => (
@@ -172,9 +173,9 @@ export default function DeepLinearDynamics() {
             ))}
             <line x1={px(xOf(trace.t[f]))} x2={px(xOf(trace.t[f]))} y1={T} y2={H - B} stroke="var(--ink-3)" />
           </svg>
-          <svg width={W} height={HL} viewBox={`0 0 ${W} ${HL}`} role="img" aria-label="Pérdida a lo largo del entrenamiento" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+          <svg width={W} height={HL} viewBox={`0 0 ${W} ${HL}`} role="img" aria-label={en ? "Loss during training" : "Pérdida a lo largo del entrenamiento"} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
             <text x={L} y={10} style={{ ...svgText, fontWeight: 600 }}>
-              pérdida
+              {en ? "loss" : "pérdida"}
             </text>
             <line x1={L} x2={W - Rm} y1={px(yL(0))} y2={px(yL(0))} stroke="var(--viz-axis)" />
             <polyline points={trace.loss.slice(0, f + 1).map((v, i) => `${px(xOf(trace.t[i]))},${px(yL(v))}`).join(' ')} fill="none" stroke="var(--viz-5)" strokeWidth={2} />
@@ -198,9 +199,9 @@ export default function DeepLinearDynamics() {
         </div>
         <div style={{ minWidth: 0, justifySelf: narrow ? 'center' : 'start' }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.1rem' }}>
-            <RichText text="$\mat{W}_L\cdots\mat{W}_1$ ahora" />
+            <RichText text={en ? "$\\mat{W}_L\\cdots\\mat{W}_1$ now" : "$\\mat{W}_L\\cdots\\mat{W}_1$ ahora"} />
           </div>
-          <svg width={cell * DLN_D + 2} height={cell * DLN_D + 2} role="img" aria-label="Matriz producto de la red en el instante actual">
+          <svg width={cell * DLN_D + 2} height={cell * DLN_D + 2} role="img" aria-label={en ? "Network product matrix at the current instant" : "Matriz producto de la red en el instante actual"}>
             {P.map((row, i) =>
               row.map((v, j) => (
                 <rect
@@ -216,14 +217,14 @@ export default function DeepLinearDynamics() {
               )),
             )}
           </svg>
-          <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-2)', maxWidth: cell * DLN_D + 2, marginTop: '0.25rem' }}>objetivo: diag(4, 3, 2, 1, 0, 0, 0, 0); azul positivo, rojo negativo</div>
+          <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-2)', maxWidth: cell * DLN_D + 2, marginTop: '0.25rem' }}>{en ? "target: diag(4, 3, 2, 1, 0, 0, 0, 0); blue positive, red negative" : "objetivo: diag(4, 3, 2, 1, 0, 0, 0, 0); azul positivo, rojo negativo"}</div>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            ...DLN_S.map((s, a) => ({ label: `modo $s_${a + 1} = ${s}$`, color: MODE_COLORS[a], kind: 'line' as const })),
-            ...(depth > 1 ? [{ label: 'solución exacta, red alineada y equilibrada', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+            ...DLN_S.map((s, a) => ({ label: `${en ? "mode" : "modo"} $s_${a + 1} = ${s}$`, color: MODE_COLORS[a], kind: 'line' as const })),
+            ...(depth > 1 ? [{ label: (en ? 'exact solution, aligned and balanced network' : 'solución exacta, red alineada y equilibrada'), color: 'var(--ink-3)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

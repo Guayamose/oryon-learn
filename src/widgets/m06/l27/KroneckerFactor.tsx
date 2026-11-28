@@ -72,7 +72,8 @@ function HeatGrid({ M, vmax, block, title, hover, onHover, label }: { M: Mat; vm
   );
 }
 
-export default function KroneckerFactor() {
+export default function KroneckerFactor({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [rho, setRho] = useState(0.6);
   const [c, setC] = useState(0.5);
   const [logd, setLogd] = useState(10);
@@ -121,39 +122,40 @@ export default function KroneckerFactor() {
 
   const status =
     rho < 0.02
-      ? { tone: 'good' as const, text: 'Con $\\rho = 0$ el gradiente de salida es independiente de la entrada y $F = \\mat{A} \\otimes \\mat{G}$ exactamente, sea cual sea la correlación entre entradas.' }
+      ? { tone: 'good' as const, text: (en ? "With $\\rho = 0$ the output gradient is independent of the input and $F = \\mat{A} \\otimes \\mat{G}$ exactly, regardless of the correlation between inputs." : 'Con $\\rho = 0$ el gradiente de salida es independiente de la entrada y $F = \\mat{A} \\otimes \\mat{G}$ exactamente, sea cual sea la correlación entre entradas.') }
       : rho > 0.75
-        ? { tone: 'warn' as const, text: 'Cada entrada decide qué salida recibe gradiente: $F$ es una suma de dos productos de Kronecker distintos y un solo producto no la representa. Aun así, el precondicionado deja $\\kappa = 1 + 2\\rho$, mucho mejor que la diagonal.' }
-        : { tone: 'info' as const, text: 'El error de Frobenius es grande, pero lo que importa al precondicionar es $\\kappa$ de $(\\mat{A}\\otimes\\mat{G})^{-1}F$: sube la correlación $c$ y compara con la diagonal.' };
+        ? { tone: 'warn' as const, text: (en ? "Each input determines which output receives the gradient: $F$ is a sum of two distinct Kronecker products and cannot be represented by one product. Even so, preconditioning gives $\\kappa = 1 + 2\\rho$, much better than the diagonal." : 'Cada entrada decide qué salida recibe gradiente: $F$ es una suma de dos productos de Kronecker distintos y un solo producto no la representa. Aun así, el precondicionado deja $\\kappa = 1 + 2\\rho$, mucho mejor que la diagonal.') }
+        : { tone: 'info' as const, text: (en ? "The Frobenius error is large, but what matters for preconditioning is $\\kappa$ of $(\\mat{A}\\otimes\\mat{G})^{-1}F$: raise correlation $c$ and compare with the diagonal." : 'El error de Frobenius es grande, pero lo que importa al precondicionar es $\\kappa$ de $(\\mat{A}\\otimes\\mat{G})^{-1}F$: sube la correlación $c$ y compara con la diagonal.') };
 
   const gridCols = narrow ? 'repeat(2, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))';
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve $\rho$ y $c$ y compara los mapas de calor; pasa el puntero por una celda para leer su fórmula. El deslizador de anchura escala el coste a una capa real."
+      hint={en ? "Move $\\rho$ and $c$ and compare the heat maps; hover over a cell to read its formula. The width slider scales the cost to a real layer." : "Mueve $\rho$ y $c$ y compara los mapas de calor; pasa el puntero por una celda para leer su fórmula. El deslizador de anchura escala el coste a una capa real."}
       controls={
         <>
-          <ControlGroup title="Estadísticas de la capa">
-            <Slider label="Acoplamiento entrada-gradiente $\rho$" value={rho} min={0} max={1} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
-            <Slider label="Correlación entre entradas $c$" value={c} min={-0.45} max={0.95} step={0.01} onChange={setC} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <ControlGroup title={en ? "Layer statistics" : "Estadísticas de la capa"}>
+            <Slider label={en ? "Input-gradient coupling $\\rho$" : "Acoplamiento entrada-gradiente $\rho$"} value={rho} min={0} max={1} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
+            <Slider label={en ? "Input correlation $c$" : "Correlación entre entradas $c$"} value={c} min={-0.45} max={0.95} step={0.01} onChange={setC} format={(v) => num(v, 2)} color="var(--viz-1)" />
           </ControlGroup>
-          <ControlGroup title="Coste en una capa real">
-            <Slider label="Anchura $d$ (capa $d \times d$)" value={logd} min={6} max={14} step={1} onChange={setLogd} format={(v) => String(Math.pow(2, v))} />
+          <ControlGroup title={en ? "Cost in a real layer" : "Coste en una capa real"}>
+            <Slider label={en ? "Width $d$ ($d \\times d$ layer)" : "Anchura $d$ (capa $d \times d$)"} value={logd} min={6} max={14} step={1} onChange={setLogd} format={(v) => String(Math.pow(2, v))} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Error relativo $\norm{F - \mat{A}\otimes\mat{G}}_F / \norm{F}_F$" value={num(stats.rel, 3)} />
-          <Readout label="$\kappa(F)$, sin precondicionar" value={num(stats.kF, 1)} />
-          <Readout label="$\kappa$ con la diagonal de $F$" value={num(stats.kDiag, 2)} color="var(--viz-2)" />
-          <Readout label="$\kappa$ con K-FAC" value={num(stats.kK, 2)} color="var(--viz-5)" emphasis />
-          <Readout label="Coseno entre $F^{-1}\nabla$ y la dirección de K-FAC" value={num(stats.cos, 3)} />
+          <Readout label={en ? "Relative error $\\norm{F - \\mat{A}\\otimes\\mat{G}}_F / \\norm{F}_F$" : "Error relativo $\norm{F - \mat{A}\otimes\mat{G}}_F / \norm{F}_F$"} value={num(stats.rel, 3)} />
+          <Readout label={en ? "$\\kappa(F)$, unpreconditioned" : "$\kappa(F)$, sin precondicionar"} value={num(stats.kF, 1)} />
+          <Readout label={en ? "$\\kappa$ with diagonal of $F$" : "$\kappa$ con la diagonal de $F$"} value={num(stats.kDiag, 2)} color="var(--viz-2)" />
+          <Readout label={en ? "$\\kappa$ with K-FAC" : "$\kappa$ con K-FAC"} value={num(stats.kK, 2)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Cosine between $F^{-1}\\nabla$ and the K-FAC direction" : "Coseno entre $F^{-1}\nabla$ y la dirección de K-FAC"} value={num(stats.cos, 3)} />
           {hoverText && (
             <>
               <Readout label={hoverText.lab} value={num(hoverText.f, 3)} />
-              <Readout label={`Aproximación ${hoverText.lab2}`} value={num(hoverText.k, 3)} />
+              <Readout label={`${en ? "Approximation" : "Aproximación"} ${hoverText.lab2}`} value={num(hoverText.k, 3)} />
             </>
           )}
           <Callout tone={status.tone}>
@@ -163,32 +165,32 @@ export default function KroneckerFactor() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '0.75rem', alignItems: 'end' }}>
-        <HeatGrid M={F} vmax={vmax} block={DOUT} title="Fisher del bloque $F$" hover={hover} onHover={setHover} label="Mapa de calor de la Fisher completa del bloque" />
-        <HeatGrid M={K} vmax={vmax} block={DOUT} title="K-FAC: $\mat{A}\otimes\mat{G}$" hover={hover} onHover={setHover} label="Mapa de calor de la aproximación de Kronecker" />
-        <HeatGrid M={D} vmax={vmax} block={DOUT} title="Diferencia $F - \mat{A}\otimes\mat{G}$" hover={hover} onHover={setHover} label="Mapa de calor de la diferencia" />
+        <HeatGrid M={F} vmax={vmax} block={DOUT} title={en ? "Block Fisher $F$" : "Fisher del bloque $F$"} hover={hover} onHover={setHover} label={en ? "Heat map of the full block Fisher" : "Mapa de calor de la Fisher completa del bloque"} />
+        <HeatGrid M={K} vmax={vmax} block={DOUT} title="K-FAC: $\mat{A}\otimes\mat{G}$" hover={hover} onHover={setHover} label={en ? "Heat map of the Kronecker approximation" : "Mapa de calor de la aproximación de Kronecker"} />
+        <HeatGrid M={D} vmax={vmax} block={DOUT} title={en ? "Difference $F - \\mat{A}\\otimes\\mat{G}$" : "Diferencia $F - \mat{A}\otimes\mat{G}$"} hover={hover} onHover={setHover} label={en ? "Heat map of the difference" : "Mapa de calor de la diferencia"} />
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 3fr) minmax(0, 2fr)', gap: '0.6rem', alignItems: 'end' }}>
-          <HeatGrid M={A} vmax={Math.max(...A.flat().map(Math.abs))} block={3} title="$\mat{A} = \E[\vb{a}\vb{a}\T]$" hover={null} onHover={() => undefined} label="Factor de entradas A" />
-          <HeatGrid M={G} vmax={Math.max(...G.flat().map(Math.abs))} block={2} title="$\mat{G} = \E[\vb{g}\vb{g}\T]$" hover={null} onHover={() => undefined} label="Factor de gradientes G" />
+          <HeatGrid M={A} vmax={Math.max(...A.flat().map(Math.abs))} block={3} title="$\mat{A} = \E[\vb{a}\vb{a}\T]$" hover={null} onHover={() => undefined} label={en ? "Input factor A" : "Factor de entradas A"} />
+          <HeatGrid M={G} vmax={Math.max(...G.flat().map(Math.abs))} block={2} title="$\mat{G} = \E[\vb{g}\vb{g}\T]$" hover={null} onHover={() => undefined} label={en ? "Gradient factor G" : "Factor de gradientes G"} />
         </div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0.5rem 0 0.25rem', font: '0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>
-        <span>negativo</span>
+        <span>{en ? "negative" : "negativo"}</span>
         <span style={{ flex: '0 1 160px', height: 10, borderRadius: 3, background: 'linear-gradient(90deg, var(--div-neg), var(--div-mid), var(--div-pos))' }} />
-        <span>positivo</span>
+        <span>{en ? "positive" : "positivo"}</span>
         <span style={{ marginLeft: 'auto' }}>
-          <RichText text="bloques $2\times 2$: $A_{ij}\,\mat{G}$" />
+          <RichText text={en ? "$2\\times 2$ blocks: $A_{ij}\\,\\mat{G}$" : "bloques $2\times 2$: $A_{ij}\,\mat{G}$"} />
         </span>
       </div>
       <div style={{ marginTop: '0.6rem', border: '1px solid var(--line)', borderRadius: 'var(--r-md)', overflow: 'hidden', font: '0.8rem var(--font-sans)' }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr)', background: 'var(--surface-2)', color: 'var(--ink-2)', fontWeight: 600 }}>
-          <div style={{ padding: '0.35rem 0.5rem', minWidth: 0 }}>{`Capa ${d} × ${d}`}</div>
-          <div style={{ padding: '0.35rem 0.5rem', minWidth: 0 }}>Bloque completo</div>
-          <div style={{ padding: '0.35rem 0.5rem', minWidth: 0 }}>Factores A y G</div>
+          <div style={{ padding: '0.35rem 0.5rem', minWidth: 0 }}>{`${en ? "Layer" : "Capa"} ${d} × ${d}`}</div>
+          <div style={{ padding: '0.35rem 0.5rem', minWidth: 0 }}>{en ? "Full block" : "Bloque completo"}</div>
+          <div style={{ padding: '0.35rem 0.5rem', minWidth: 0 }}>{en ? "Factors A and G" : "Factores A y G"}</div>
         </div>
         {[
-          ['Entradas', sci(fullEntries), sci(facEntries)],
-          ['Memoria en fp32', fmtBytes(4 * fullEntries), fmtBytes(4 * facEntries)],
-          ['Invertir (∝ n³)', sci(fullInv), sci(facInv)],
+          [(en ? "Entries" : 'Entradas'), sci(fullEntries), sci(facEntries)],
+          [(en ? "Memory in fp32" : 'Memoria en fp32'), fmtBytes(4 * fullEntries), fmtBytes(4 * facEntries)],
+          [(en ? "Invert (∝ n³)" : 'Invertir (∝ n³)'), sci(fullInv), sci(facInv)],
         ].map(([a, b, cc]) => (
           <div key={a} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr)', borderTop: '1px solid var(--line)', color: 'var(--ink)' }}>
             <div style={{ padding: '0.3rem 0.5rem', color: 'var(--ink-2)', minWidth: 0 }}>{a}</div>

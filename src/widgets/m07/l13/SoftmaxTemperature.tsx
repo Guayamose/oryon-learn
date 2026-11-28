@@ -60,7 +60,8 @@ function Cloud({ pts }: { pts: Vec2[] }) {
   );
 }
 
-export default function SoftmaxTemperature() {
+export default function SoftmaxTemperature({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('lm');
   const [mode, setMode] = useState<'T' | 'H'>('T');
   const [logT, setLogT] = useState(0);
@@ -69,7 +70,8 @@ export default function SoftmaxTemperature() {
   const narrow = useNarrow();
   const mounted = useMounted();
 
-  const { names, s } = PRESETS[preset];
+  const { s } = PRESETS[preset];
+  const names = en && preset === 'lm' ? ['cat', 'dog', 'fox', 'wolf', 'car', 'cloud'] : PRESETS[preset].names;
   const sign: 1 | -1 = neg ? -1 : 1;
   const beta = mode === 'T' ? sign / 10 ** logT : betaForEntropy(s, h0, sign);
   const T = 1 / beta;
@@ -124,10 +126,10 @@ export default function SoftmaxTemperature() {
   };
 
   const status = (() => {
-    if (Math.abs(T) < 0.12) return { tone: 'info' as const, text: `Con $T$ tan pequeña la softmax es casi un ${neg ? 'argmín' : 'argmáx'}: toda la masa va a la opción de ${neg ? 'menor' : 'mayor'} puntuación y la entropía se desploma.` };
-    if (Math.abs(T) > 8) return { tone: 'info' as const, text: 'Con $T$ grande la entropía vale casi $\\log 6$: la puntuación apenas importa y $q$ se acerca a la uniforme (el punto más alto de la frontera).' };
-    if (neg) return { tone: 'warn' as const, text: 'Con $T < 0$ se recorre la rama izquierda de la frontera: máxima entropía para una puntuación esperada baja.' };
-    return { tone: 'good' as const, text: 'La recta de pendiente $-1/T$ toca la frontera justo en $q_T$: ninguna distribución de la nube supera $E + T\\,H$ en ese valor.' };
+    if (Math.abs(T) < 0.12) return { tone: 'info' as const, text: en ? `With such small $T$, softmax is almost an ${neg ? 'argmin' : 'argmax'}: all mass goes to the ${neg ? 'lowest' : 'highest'}-scoring option and entropy collapses.` : `Con $T$ tan pequeña la softmax es casi un ${neg ? 'argmín' : 'argmáx'}: toda la masa va a la opción de ${neg ? 'menor' : 'mayor'} puntuación y la entropía se desploma.` };
+    if (Math.abs(T) > 8) return { tone: 'info' as const, text: en ? 'At large $T$ entropy is almost $\\log 6$: score barely matters and $q$ approaches uniform (the frontier’s highest point).' : 'Con $T$ grande la entropía vale casi $\\log 6$: la puntuación apenas importa y $q$ se acerca a la uniforme (el punto más alto de la frontera).' };
+    if (neg) return { tone: 'warn' as const, text: en ? 'With $T < 0$ we trace the left branch of the frontier: maximum entropy for a low expected score.' : 'Con $T < 0$ se recorre la rama izquierda de la frontera: máxima entropía para una puntuación esperada baja.' };
+    return { tone: 'good' as const, text: en ? 'The line of slope $-1/T$ touches the frontier at $q_T$: no cloud distribution exceeds $E + T\\,H$ at that value.' : 'La recta de pendiente $-1/T$ toca la frontera justo en $q_T$: ninguna distribución de la nube supera $E + T\\,H$ en ese valor.' };
   })();
 
   const barMax = Math.max(0.5, Math.max(...q) > 0.9 ? 1.05 : Math.max(...q) * 1.15);
@@ -140,15 +142,15 @@ export default function SoftmaxTemperature() {
   return (
     <Widget
       onReset={reset}
-      hint="Mueve la temperatura y mira dónde toca la recta a la frontera. En «Fijar entropía» eliges $H_0$ y el interactivo encuentra la $T$ que la produce."
+      hint={en ? "Move temperature and see where the line touches the frontier. In “Fix entropy”, choose $H_0$ and the interactive finds the $T$ that produces it." : "Mueve la temperatura y mira dónde toca la recta a la frontera. En «Fijar entropía» eliges $H_0$ y el interactivo encuentra la $T$ que la produce."}
       controls={
         <>
-          <Select label="Puntuaciones" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={setPreset} />
+          <Select label={en ? "Scores" : "Puntuaciones"} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? (k === 'lm' ? 'Model logits' : 'Three almost tied') : PRESETS[k].label }))} onChange={setPreset} />
           <Segmented
-            label="Qué fijas"
+            label={en ? "Fix" : "Qué fijas"}
             options={[
-              { value: 'T', label: 'Temperatura' },
-              { value: 'H', label: 'Entropía' },
+              { value: 'T', label: en ? 'Temperature' : 'Temperatura' },
+              { value: 'H', label: en ? 'Entropy' : 'Entropía' },
             ]}
             value={mode}
             onChange={(m) => {
@@ -158,11 +160,11 @@ export default function SoftmaxTemperature() {
             }}
           />
           {mode === 'T' ? (
-            <Slider label="Temperatura $\abs{T}$" value={logT} min={-1.3} max={1.3} step={0.01} onChange={setLogT} format={(v) => num(10 ** v, 10 ** v < 1 ? 3 : 2)} />
+            <Slider label={en ? "Temperature $\\abs{T}$" : "Temperatura $\\abs{T}$"} value={logT} min={-1.3} max={1.3} step={0.01} onChange={setLogT} format={(v) => num(10 ** v, 10 ** v < 1 ? 3 : 2)} />
           ) : (
-            <Slider label="Entropía objetivo $H_0$ (nats)" value={h0} min={0.05} max={1.77} step={0.01} onChange={setH0} />
+            <Slider label={en ? "Target entropy $H_0$ (nats)" : "Entropía objetivo $H_0$ (nats)"} value={h0} min={0.05} max={1.77} step={0.01} onChange={setH0} />
           )}
-          <Toggle label="Temperatura negativa" checked={neg} onChange={setNeg} />
+          <Toggle label={en ? "Negative temperature" : "Temperatura negativa"} checked={neg} onChange={setNeg} />
         </>
       }
       readouts={
@@ -172,7 +174,7 @@ export default function SoftmaxTemperature() {
           <Readout label="$\Ent(q)$" value={`${num(H, 4)} nats`} />
           <Readout label="$\E_q[s]/T + \Ent(q)$" value={num(beta * E + H, 5)} emphasis />
           <Readout label="$\log \sum_x e^{s_x/T}$" value={num(logZ, 5)} emphasis />
-          <Readout label="Mejor de la nube" value={Number.isFinite(bestCloud) ? num(bestCloud, 5) : '…'} />
+          <Readout label={en ? "Best in cloud" : "Mejor de la nube"} value={Number.isFinite(bestCloud) ? num(bestCloud, 5) : '…'} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -184,11 +186,11 @@ export default function SoftmaxTemperature() {
           <div style={panelTitleStyle}>
             <RichText text="$q_T(x) \propto e^{s_x/T}$" />
           </div>
-          <Plot x={[0.4, 6.6]} y={[-0.2 * barMax, barMax]} equal={false} height={narrow ? 210 : 290} grid={false} axes={false} ticks={false} ariaLabel="Distribución softmax con temperatura">
+          <Plot x={[0.4, 6.6]} y={[-0.2 * barMax, barMax]} equal={false} height={narrow ? 210 : 290} grid={false} axes={false} ticks={false} ariaLabel={en ? "Softmax distribution with temperature" : "Distribución softmax con temperatura"}>
             <Segment from={[0.4, 0]} to={[6.6, 0]} color="var(--viz-axis)" width={1.25} />
             <Segment from={[0.4, 1 / 6]} to={[6.6, 1 / 6]} color="var(--ink-3)" width={1} dashed />
             <PlotText at={[6.6, 1 / 6]} anchor="end" offset={[-2, -8]} style={{ fontWeight: 400, fontSize: 10.5 }}>
-              uniforme
+              {en ? 'uniform' : 'uniforme'}
             </PlotText>
             {q.map((v, i) => (
               <g key={i}>
@@ -208,10 +210,10 @@ export default function SoftmaxTemperature() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitleStyle}>
-            <RichText text="Cada distribución es un punto $(\E_q[s],\ \Ent(q))$" />
+            <RichText text={en ? "Each distribution is a point $(\\E_q[s],\\ \\Ent(q))$" : "Cada distribución es un punto $(\\E_q[s],\\ \\Ent(q))$"} />
           </div>
           <ClientOnly minHeight={narrow ? 250 : 290}>
-          <Plot x={xr} y={yr} equal={false} height={narrow ? 250 : 290} grid={false} axes={false} ticks={false} ariaLabel="Plano puntuación esperada frente a entropía">
+          <Plot x={xr} y={yr} equal={false} height={narrow ? 250 : 290} grid={false} axes={false} ticks={false} ariaLabel={en ? "Expected score versus entropy plane" : "Plano puntuación esperada frente a entropía"}>
             {[0, 0.5, 1, 1.5].map((v) => (
               <g key={v}>
                 <Segment from={[x0, v]} to={[xr[1], v]} color={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} width={v === 0 ? 1.25 : 1} />
@@ -239,17 +241,17 @@ export default function SoftmaxTemperature() {
             <Segment from={tangent[0]} to={tangent[1]} color="var(--viz-2)" width={1.75} />
             <PointMark at={[E, H]} color="var(--viz-2)" r={6} />
             <PlotText at={[xr[1], 0]} anchor="end" offset={[-2, 24]} style={{ fontWeight: 400, fontSize: 10.5 }}>
-              puntuación esperada →
+              {en ? 'expected score →' : 'puntuación esperada →'}
             </PlotText>
           </Plot>
           </ClientOnly>
           <Legend
             items={[
-              { label: 'frontera, $T > 0$', color: 'var(--accent)', kind: 'line' },
-              { label: 'frontera, $T < 0$', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'recta de pendiente $-1/T$', color: 'var(--viz-2)', kind: 'line' },
-              { label: 'distribuciones al azar', color: 'var(--ink-3)', kind: 'dot' },
-              ...(mode === 'H' ? [{ label: 'entropía objetivo $H_0$', color: 'var(--viz-3)', kind: 'line' as const }] : []),
+              { label: en ? 'frontier, $T > 0$' : 'frontera, $T > 0$', color: 'var(--accent)', kind: 'line' },
+              { label: en ? 'frontier, $T < 0$' : 'frontera, $T < 0$', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? 'line of slope $-1/T$' : 'recta de pendiente $-1/T$', color: 'var(--viz-2)', kind: 'line' },
+              { label: en ? 'random distributions' : 'distribuciones al azar', color: 'var(--ink-3)', kind: 'dot' },
+              ...(mode === 'H' ? [{ label: en ? 'target entropy $H_0$' : 'entropía objetivo $H_0$', color: 'var(--viz-3)', kind: 'line' as const }] : []),
             ]}
           />
         </div>

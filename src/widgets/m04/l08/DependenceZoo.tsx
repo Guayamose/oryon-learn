@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -94,7 +96,8 @@ function sample(kind: Kind, noise: number, slope: number, b: Base, n: number): {
   return { xs, ys };
 }
 
-export default function DependenceZoo() {
+export default function DependenceZoo({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [kind, setKind] = useState<Kind>('parabola');
   const [noise, setNoise] = useState(0.15);
@@ -135,9 +138,9 @@ export default function DependenceZoo() {
   const r = stats.r ?? 0;
   const excess = stats.dc - stats.dcNull;
   const status = (() => {
-    if (Math.abs(r) < 0.15 && excess > 0.15) return { tone: 'warn' as const, text: 'Pearson dice «casi nada» y la dependencia es total (o casi). La correlación de distancias, con su referencia, sí lo ve.' };
-    if (Math.abs(slope) > 0.3 && kind !== 'linear') return { tone: 'info' as const, text: 'Pearson solo recoge la parte lineal que has añadido: la estructura no lineal sigue invisible para él.' };
-    if (excess < 0.05 && Math.abs(r) < 0.15) return { tone: 'info' as const, text: 'Con tanto ruido (o tan poca muestra) la dependencia ya no se distingue del azar: la correlación de distancias se hunde hasta su referencia barajada.' };
+    if (Math.abs(r) < 0.15 && excess > 0.15) return { tone: 'warn' as const, text: (en ? "Pearson says almost nothing while dependence is total (or nearly so). Distance correlation, with its baseline, detects it." : 'Pearson dice «casi nada» y la dependencia es total (o casi). La correlación de distancias, con su referencia, sí lo ve.') };
+    if (Math.abs(slope) > 0.3 && kind !== 'linear') return { tone: 'info' as const, text: (en ? "Pearson captures only the added linear component: nonlinear structure remains invisible to it." : 'Pearson solo recoge la parte lineal que has añadido: la estructura no lineal sigue invisible para él.') };
+    if (excess < 0.05 && Math.abs(r) < 0.15) return { tone: 'info' as const, text: (en ? "With so much noise (or so few samples), dependence is no longer distinguishable from chance: distance correlation falls toward its shuffled baseline." : 'Con tanto ruido (o tan poca muestra) la dependencia ya no se distingue del azar: la correlación de distancias se hunde hasta su referencia barajada.') };
     return null;
   })();
 
@@ -145,7 +148,7 @@ export default function DependenceZoo() {
   const plotH = narrow ? 280 : 340;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setKind('parabola');
@@ -155,24 +158,24 @@ export default function DependenceZoo() {
         setSeed(7);
         setShowFit(true);
       }}
-      hint="Elige una familia y sube el ruido: la covarianza se queda en cero mientras la dependencia se ve a simple vista. Añade pendiente lineal y mira qué recoge Pearson."
+      hint={en ? "Choose a family and increase noise: covariance stays at zero while dependence is visible. Add linear slope and see what Pearson captures." : "Elige una familia y sube el ruido: la covarianza se queda en cero mientras la dependencia se ve a simple vista. Añade pendiente lineal y mira qué recoge Pearson."}
       controls={
         <>
-          <Select label="Familia" value={kind} options={KINDS.map((k) => ({ value: k.key, label: k.label }))} onChange={setKind} />
-          <Slider label="Ruido" value={noise} min={0} max={1} step={0.01} onChange={setNoise} />
-          <Slider label="Pendiente lineal añadida" value={slope} min={-1.5} max={1.5} step={0.05} onChange={setSlope} />
-          <Slider label="Tamaño de la muestra $n$" value={n} min={50} max={NMAX} step={10} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Toggle label="Recta de mínimos cuadrados y medias por tramos" checked={showFit} onChange={setShowFit} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+          <Select label={en ? "Family" : "Familia"} value={kind} options={KINDS.map((k) => ({ value: k.key, label: en ? ({ linear: 'Line (Y = X)', parabola: 'Parabola (Y = X²)', ring: 'Circle', cos: 'Sinusoid (Y = cos 2πX)', fan: 'Heteroscedastic fan (Y = Xε)', cross: 'Cross (Y = SX, with S = ±1)' } as Record<Kind, string>)[k.key] : k.label }))} onChange={setKind} />
+          <Slider label={en ? "Noise" : "Ruido"} value={noise} min={0} max={1} step={0.01} onChange={setNoise} />
+          <Slider label={en ? "Added linear slope" : "Pendiente lineal añadida"} value={slope} min={-1.5} max={1.5} step={0.05} onChange={setSlope} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={n} min={50} max={NMAX} step={10} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Toggle label={en ? "Least-squares line and binned means" : "Recta de mínimos cuadrados y medias por tramos"} checked={showFit} onChange={setShowFit} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New sample" : "Nueva muestra"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Pearson $r$" value={stats.r === null ? 'no definida' : num(r, 3)} emphasis />
-          <Readout label="Spearman (rangos)" value={stats.rs === null ? 'n/d' : num(stats.rs, 3)} />
-          <Readout label="Correlación de distancias" value={num(stats.dc, 3)} color={ROLE.w} />
-          <Readout label="…barajando $Y$ (referencia)" value={num(stats.dcNull, 3)} />
-          <Readout label="Varianza de $Y$ explicada por tramos de $X$" value={`${num(100 * stats.eta, 0)} %`} />
+          <Readout label="Pearson $r$" value={stats.r === null ? (en ? "undefined" : 'no definida') : num(r, 3)} emphasis />
+          <Readout label={en ? "Spearman (ranks)" : "Spearman (rangos)"} value={stats.rs === null ? 'n/d' : num(stats.rs, 3)} />
+          <Readout label={en ? "Distance correlation" : "Correlación de distancias"} value={num(stats.dc, 3)} color={ROLE.w} />
+          <Readout label={en ? "…shuffling $Y$ (baseline)" : "…barajando $Y$ (referencia)"} value={num(stats.dcNull, 3)} />
+          <Readout label={en ? "Variance of $Y$ explained by bins of $X$" : "Varianza de $Y$ explicada por tramos de $X$"} value={`${num(100 * stats.eta, 0)} %`} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -184,9 +187,9 @@ export default function DependenceZoo() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Muestra de $${kindInfo.formula}$ más ruido y pendiente`} />
+            <RichText text={(en ? `Sample of $${kindInfo.formula}$ plus noise and slope` : `Muestra de $${kindInfo.formula}$ más ruido y pendiente`)} />
           </div>
-          <Plot x={[-1.45, 1.45]} y={[-2.1, 2.1]} equal={false} height={plotH} grid="major" xStep={0.5} yStep={1} ticks={false} ariaLabel="Diagrama de dispersión de la muestra">
+          <Plot x={[-1.45, 1.45]} y={[-2.1, 2.1]} equal={false} height={plotH} grid="major" xStep={0.5} yStep={1} ticks={false} ariaLabel={en ? "Sample scatterplot" : "Diagrama de dispersión de la muestra"}>
             <PointCloud points={pts} r={narrow ? 2.4 : 2.9} color={ROLE.u} opacity={0.55} />
             {showFit && fit.length > 1 && <Curve points={fit} color={ROLE.w} width={2.5} />}
             {showFit && m.sxx > 1e-9 && <InfiniteLine point={[m.mx, m.my]} direction={[1, b1]} color={ROLE.v} width={2} dashed />}
@@ -194,16 +197,16 @@ export default function DependenceZoo() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'muestras', color: ROLE.u, kind: 'dot' },
-                { label: 'media de $Y$ por tramos de $X$', color: ROLE.w, kind: 'line' },
-                { label: 'mejor recta (lo que ve Pearson)', color: ROLE.v, kind: 'dash' },
+                { label: (en ? "samples" : 'muestras'), color: ROLE.u, kind: 'dot' },
+                { label: (en ? "mean of $Y$ by bins of $X$" : 'media de $Y$ por tramos de $X$'), color: ROLE.w, kind: 'line' },
+                { label: (en ? "best line (what Pearson sees)" : 'mejor recta (lo que ve Pearson)'), color: ROLE.v, kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Las seis familias con el mismo ruido y la misma pendiente" />
+            <RichText text={en ? "All six families with the same noise and slope" : "Las seis familias con el mismo ruido y la misma pendiente"} />
           </div>
           <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '0.35rem' }}>
             {all.map((a) => (
@@ -228,7 +231,7 @@ export default function DependenceZoo() {
                     textAlign: 'left',
                   }}
                 >
-                  <span>{a.short}</span>
+                  <span>{en ? ({ linear: 'Line', parabola: 'Parabola', ring: 'Circle', cos: 'Sinusoid', fan: 'Fan', cross: 'Cross' } as Record<Kind, string>)[a.key] : a.short}</span>
                   <span style={{ display: 'grid', gap: 3, minWidth: 0 }}>
                     <Bar value={Math.abs(a.r)} color={ROLE.u} label={`|r| ${num(Math.abs(a.r), 2)}`} />
                     <Bar value={a.dc} color={ROLE.w} label={`dCor ${num(a.dc, 2)}`} />
@@ -241,7 +244,7 @@ export default function DependenceZoo() {
             <Legend
               items={[
                 { label: 'Pearson $\\abs{r}$', color: ROLE.u, kind: 'area' },
-                { label: 'correlación de distancias', color: ROLE.w, kind: 'area' },
+                { label: (en ? "distance correlation" : 'correlación de distancias'), color: ROLE.w, kind: 'area' },
               ]}
             />
           </div>

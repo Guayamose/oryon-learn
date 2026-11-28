@@ -23,7 +23,8 @@ const LEVELS = [-12, -8, -4.5, CONF, -1, -0.25];
 
 type Param = 'sigma' | 'logsigma';
 
-export default function NormalLikelihoodSurface() {
+export default function NormalLikelihoodSurface({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const t = useThemeTokens();
   const [xs, setXs] = useState<number[]>(START);
@@ -139,14 +140,14 @@ export default function NormalLikelihoodSurface() {
   const xT = linearTicks(XMIN, XMAX, 6);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra los puntos de la muestra: el máximo se mueve. Mueve el candidato $(\mu, \sigma)$ sobre el mapa. Alterna entre $\sigma$ y $\log\sigma$ y compara la forma de la superficie (mismos datos, mismos valores, otros ejes)."
+      hint={en ? 'Drag sample points: the maximum moves. Move candidate $(\\mu, \\sigma)$ on the map. Switch between $\\sigma$ and $\\log\\sigma$ and compare surface shapes (same data and values, different axes).' : 'Arrastra los puntos de la muestra: el máximo se mueve. Mueve el candidato $(\\mu, \\sigma)$ sobre el mapa. Alterna entre $\\sigma$ y $\\log\\sigma$ y compara la forma de la superficie (mismos datos, mismos valores, otros ejes).'}
       controls={
         <>
           <Segmented<Param>
-            label="Eje del parámetro de escala"
+            label={en ? 'Scale parameter axis' : 'Eje del parámetro de escala'}
             value={param}
             options={[
               { value: 'sigma', label: '$\\sigma$' },
@@ -156,13 +157,13 @@ export default function NormalLikelihoodSurface() {
           />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button onClick={addPoint} disabled={n >= 12}>
-              + Añadir punto
+              + {en ? 'Add point' : 'Añadir punto'}
             </Button>
             <Button onClick={removePoint} disabled={n <= 3}>
-              − Quitar punto
+              − {en ? 'Remove point' : 'Quitar punto'}
             </Button>
             <Button onClick={() => { setMu(xbar); setSigma(sh); }} variant="primary">
-              Candidato en el máximo
+              {en ? 'Candidate at maximum' : 'Candidato en el máximo'}
             </Button>
           </div>
         </>
@@ -172,20 +173,20 @@ export default function NormalLikelihoodSurface() {
           <Readout label="$n$ | $\bar x = \hat\mu$" value={`${n} | ${f2(xbar, 3)}`} emphasis color="var(--viz-2)" />
           <Readout label="$\hat\sigma = \sqrt{\sum(x_i - \bar x)^2/n}$" value={f2(sh, 3)} emphasis color="var(--viz-2)" />
           <Readout label="$\ell(\hat\mu, \hat\sigma)$" value={f2(lhat, 3)} />
-          <Readout label="Candidato $(\mu, \sigma)$" value={`(${f2(cm, 2)}, ${f2(cs, 2)})`} />
-          <Readout label="$\ell(\mu, \sigma) - \hat\ell$ del candidato" value={f2(cLL, 3)} emphasis color="var(--viz-1)" />
-          <Readout label={isLog ? 'Caída de $\\ell$ en $\\log\\sigma \\mp 0.405$ (izq | der)' : 'Caída de $\\ell$ en $\\hat\\sigma \\mp 0.5\\hat\\sigma$ (izq | der)'} value={`${f2(dropL, 2)} | ${f2(dropR, 2)}`} />
-          <Readout label="Asimetría: caída izq / der" value={f2(dropL / dropR, 2)} emphasis />
+          <Readout label={en ? 'Candidate $(\\mu, \\sigma)$' : 'Candidato $(\\mu, \\sigma)$'} value={`(${f2(cm, 2)}, ${f2(cs, 2)})`} />
+          <Readout label={en ? 'Candidate $\\ell(\\mu, \\sigma) - \\hat\\ell$' : '$\\ell(\\mu, \\sigma) - \\hat\\ell$ del candidato'} value={f2(cLL, 3)} emphasis color="var(--viz-1)" />
+          <Readout label={isLog ? (en ? 'Drop in $\\ell$ at $\\log\\sigma \\mp 0.405$ (left | right)' : 'Caída de $\\ell$ en $\\log\\sigma \\mp 0.405$ (izq | der)') : (en ? 'Drop in $\\ell$ at $\\hat\\sigma \\mp 0.5\\hat\\sigma$ (left | right)' : 'Caída de $\\ell$ en $\\hat\\sigma \\mp 0.5\\hat\\sigma$ (izq | der)')} value={`${f2(dropL, 2)} | ${f2(dropR, 2)}`} />
+          <Readout label={en ? 'Asymmetry: left / right drop' : 'Asimetría: caída izq / der'} value={f2(dropL / dropR, 2)} emphasis />
         </>
       }
     >
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La muestra (arrastra los puntos) y dos normales: la candidata y la de máxima verosimilitud" />
+            <RichText text={en ? 'Sample (drag points) and two normals: candidate and maximum likelihood' : 'La muestra (arrastra los puntos) y dos normales: la candidata y la de máxima verosimilitud'} />
           </div>
           <div ref={refS} style={{ minWidth: 0 }}>
-            <svg ref={svgRef} viewBox={`0 0 ${wS} ${hS}`} width={wS} height={hS} role="img" aria-label="Muestra editable y normales candidata y de máxima verosimilitud" style={{ display: 'block', maxWidth: '100%', touchAction: 'none' }}>
+            <svg ref={svgRef} viewBox={`0 0 ${wS} ${hS}`} width={wS} height={hS} role="img" aria-label={en ? 'Editable sample and candidate and maximum-likelihood normals' : 'Muestra editable y normales candidata y de máxima verosimilitud'} style={{ display: 'block', maxWidth: '100%', touchAction: 'none' }}>
               {xT.map((tk, i) => (
                 <g key={i}>
                   <line x1={sxS(tk.v)} x2={sxS(tk.v)} y1={mS.t} y2={base + 12} stroke="var(--viz-grid)" />
@@ -202,7 +203,7 @@ export default function NormalLikelihoodSurface() {
                   key={i}
                   tabIndex={0}
                   role="slider"
-                  aria-label={`dato ${i + 1}`}
+                  aria-label={`${en ? 'observation' : 'dato'} ${i + 1}`}
                   aria-valuenow={Math.round(x * 100) / 100}
                   aria-valuemin={XMIN}
                   aria-valuemax={XMAX}
@@ -222,12 +223,12 @@ export default function NormalLikelihoodSurface() {
               ))}
               <line x1={sxS(xbar)} x2={sxS(xbar)} y1={base + 12} y2={base + 20} stroke="var(--viz-2)" strokeWidth={3} />
               <SvgText x={sxS(xbar)} y={hS - 1} anchor="middle" color="var(--viz-2)" size={10.5}>
-                media
+                {en ? 'mean' : 'media'}
               </SvgText>
             </svg>
           </div>
           <div style={panelTitle}>
-            <RichText text={`Mapa de contornos de $\\ell - \\hat\\ell$ en $(\\mu, ${isLog ? '\\log\\sigma' : '\\sigma'})$; niveles $-0.25$, $-1$, $-3$ (resaltado: región conjunta aprox. al $95\\,\\%$), $-4.5$, $-8$, $-12$`} />
+            <RichText text={en ? `Contour map of $\\ell - \\hat\\ell$ in $(\\mu, ${isLog ? '\\log\\sigma' : '\\sigma'})$; levels $-0.25$, $-1$, $-3$ (highlighted: approximate $95\\,\\%$ joint region), $-4.5$, $-8$, $-12$` : `Mapa de contornos de $\\ell - \\hat\\ell$ en $(\\mu, ${isLog ? '\\log\\sigma' : '\\sigma'})$; niveles $-0.25$, $-1$, $-3$ (resaltado: región conjunta aprox. al $95\\,\\%$), $-4.5$, $-8$, $-12$`} />
           </div>
           <Plot
             x={[muLo, muHi]}
@@ -237,7 +238,7 @@ export default function NormalLikelihoodSurface() {
             xLabel="μ"
             yLabel={isLog ? 'log σ' : 'σ'}
             margin={{ left: 44, bottom: 34, top: 8, right: 10 }}
-            ariaLabel="Mapa de contornos de la log-verosimilitud normal"
+            ariaLabel={en ? 'Normal log-likelihood contour map' : 'Mapa de contornos de la log-verosimilitud normal'}
           >
             <Contours f={(m, y) => relLL(m, fromY(y))} levels={LEVELS} color={(lv) => (lv === CONF ? 'var(--viz-3)' : 'var(--viz-1)')} width={1.5} resolution={110} />
             <PointMark at={[xbar, toY(sh)]} color="var(--viz-2)" r={6} />
@@ -250,15 +251,15 @@ export default function NormalLikelihoodSurface() {
               constrain={([m, y]) => [Math.min(muHi, Math.max(muLo, m)), Math.min(yHi, Math.max(yLo, y))]}
               color="var(--ink)"
               r={7}
-              name="candidato (μ, σ)"
+              name={en ? 'candidate (μ, σ)' : 'candidato (μ, σ)'}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Superficie $\\ell(\\mu, ${isLog ? '\\log\\sigma' : '\\sigma'}) - \\hat\\ell$, recortada en $-12$ (gira con el ratón)`} />
+            <RichText text={en ? `Surface $\\ell(\\mu, ${isLog ? '\\log\\sigma' : '\\sigma'}) - \\hat\\ell$, clipped at $-12$ (rotate with mouse)` : `Superficie $\\ell(\\mu, ${isLog ? '\\log\\sigma' : '\\sigma'}) - \\hat\\ell$, recortada en $-12$ (gira con el ratón)`} />
           </div>
-          <Scene3D height={narrow ? 320 : 470} extent={3} camera={[3.2, -10.6, 6.4]} axisLabels={false} ariaLabel="Superficie de log-verosimilitud de la normal">
+          <Scene3D height={narrow ? 320 : 470} extent={3} camera={[3.2, -10.6, 6.4]} axisLabels={false} ariaLabel={en ? 'Normal log-likelihood surface' : 'Superficie de log-verosimilitud de la normal'}>
             <Surface f={surf} x={[-3, 3]} y={[-3, 3]} resolution={64} />
             <Curve3D points={ridge} color={t.viz[4]} width={3} />
             <Points3D points={[[toX(xbar), toYY(sh), ZH]]} color={t.viz[1]} size={0.15} />
@@ -268,10 +269,10 @@ export default function NormalLikelihoodSurface() {
           </Scene3D>
           <Legend
             items={[
-              { label: String.raw`candidato $(\mu, \sigma)$`, color: 'var(--ink)', kind: 'dot' },
-              { label: 'máximo $(\\bar x, \\hat\\sigma)$', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'cresta $\\mu = \\bar x$ (perfil de $\\sigma$)', color: 'var(--viz-5)', kind: 'line' },
-              { label: 'contorno $-3$: región conjunta $\\approx 95\\,\\%$', color: 'var(--viz-3)', kind: 'line' },
+              { label: en ? String.raw`candidate $(\mu, \sigma)$` : String.raw`candidato $(\mu, \sigma)$`, color: 'var(--ink)', kind: 'dot' },
+              { label: en ? 'maximum $(\\bar x, \\hat\\sigma)$' : 'máximo $(\\bar x, \\hat\\sigma)$', color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? 'ridge $\\mu = \\bar x$ (profile of $\\sigma$)' : 'cresta $\\mu = \\bar x$ (perfil de $\\sigma$)', color: 'var(--viz-5)', kind: 'line' },
+              { label: en ? 'contour $-3$: joint region $\\approx 95\\,\\%$' : 'contorno $-3$: región conjunta $\\approx 95\\,\\%$', color: 'var(--viz-3)', kind: 'line' },
             ]}
           />
         </div>

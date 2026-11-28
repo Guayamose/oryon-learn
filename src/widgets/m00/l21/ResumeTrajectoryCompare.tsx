@@ -110,7 +110,9 @@ function Panel({
   );
 }
 
-export default function ResumeTrajectoryCompare() {
+export default function ResumeTrajectoryCompare({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const partNames: Record<Part, [string, string]> = { weights: ['Model weights', 'weights'], optim: ['Optimizer (Adam m, v and step)', 'optimizer'], sched: ['Learning-rate scheduler', 'scheduler'], rng: ['RNG state (dropout)', 'RNG'], data: ['DataLoader and sampler position', 'data position'] };
   const [k, setK] = useState(K0);
   const [saved, setSaved] = useState<Saved>(ONLY_W);
   const [view, setView] = useState<'full' | 'zoom'>('full');
@@ -131,6 +133,16 @@ export default function ResumeTrajectoryCompare() {
   const inEpoch = k - epoch * STEPS_PER_EPOCH;
 
   const diag = (() => {
+    if (english) {
+      if (exact) return { tone: 'good' as const, text: `**Bitwise.** With complete state, $\\norm{\\theta_t - \\theta_t^{\\text{ref}}}$ is exactly $0$ for all ${T - k} remaining steps: resumption applies the same function to the same state.` };
+      const why: string[] = [];
+      if (!saved.weights) why.push('without weights the model restarts: loss returns to step 0');
+      if (!saved.optim) why.push('Adam starts with $m = v = 0$ and $t = 0$: its first steps are approximately $\\eta$ in each coordinate');
+      if (!saved.sched) why.push('learning rate restarts warmup and the cosine, so it remains high when the step budget ends');
+      if (!saved.rng) why.push('dropout draws different masks (the RNG returns to the root seed and repeats step-0 masks)');
+      if (!saved.data) why.push(epoch === 0 ? `epoch 0 restarts from batch 0 with the same permutation${inEpoch ? `: ${inEpoch} batches are seen twice` : ''}` : `epoch ${epoch} repeats from batch 0 using epoch 0's permutation (the sampler returns to its seed)${inEpoch ? `: ${inEpoch} batches were already seen, and the new order repeats some examples and skips others` : ''}`);
+      return jump ? { tone: 'warn' as const, text: `**Jump.** ${why.join('; ')}.` } : { tone: 'info' as const, text: `**Slight deviation.** The curve is statistically equivalent but no longer the same trajectory: ${why.join('; ')}.` };
+    }
     if (exact) return { tone: 'good' as const, text: `**Bit a bit.** Con el estado completo, $\\norm{\\theta_t - \\theta_t^{\\text{ref}}}$ es exactamente $0$ en los ${T - k} pasos que faltan: la reanudación es la misma función aplicada al mismo estado.` };
     const why: string[] = [];
     if (!saved.weights) why.push('sin pesos se reinicia el modelo: la pérdida vuelve a la del paso 0');
@@ -180,28 +192,28 @@ export default function ResumeTrajectoryCompare() {
         setSaved(ONLY_W);
         setView('full');
       }}
-      hint="Marca y desmarca lo que guarda el checkpoint y mueve el paso del corte. ¿Qué mínimo hace falta para que la distancia a la referencia sea exactamente 0? En las lecturas con dos valores, el primero es el de la reanudada y el segundo el de la referencia."
+      hint={english ? 'Toggle what the checkpoint saves and move the interruption step. What minimum state makes the distance to reference exactly 0? In two-value readings, the first is resumed and the second is reference.' : 'Marca y desmarca lo que guarda el checkpoint y mueve el paso del corte. ¿Qué mínimo hace falta para que la distancia a la referencia sea exactamente 0? En las lecturas con dos valores, el primero es el de la reanudada y el segundo el de la referencia.'}
       controls={
         <>
-          <Slider label="Paso del corte" value={k} min={10} max={T - 10} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => `${Math.round(v)} (época ${Math.floor(v / STEPS_PER_EPOCH)}, lote ${Math.round(v) % STEPS_PER_EPOCH})`} />
-          <ControlGroup title="El checkpoint guarda">
+          <Slider label={english ? 'Interruption step' : 'Paso del corte'} value={k} min={10} max={T - 10} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => `${Math.round(v)} (${english ? 'epoch' : 'época'} ${Math.floor(v / STEPS_PER_EPOCH)}, ${english ? 'batch' : 'lote'} ${Math.round(v) % STEPS_PER_EPOCH})`} />
+          <ControlGroup title={english ? 'Checkpoint saves' : 'El checkpoint guarda'}>
             {PARTS.map((p) => (
-              <Toggle key={p.key} label={p.label} checked={saved[p.key]} onChange={(v) => setSaved((s) => ({ ...s, [p.key]: v }))} />
+              <Toggle key={p.key} label={english ? partNames[p.key][0] : p.label} checked={saved[p.key]} onChange={(v) => setSaved((s) => ({ ...s, [p.key]: v }))} />
             ))}
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setSaved(ONLY_W)}>Solo state_dict</Button>
-            <Button onClick={() => setSaved({ ...ALL, rng: false })}>Todo menos RNG</Button>
+            <Button onClick={() => setSaved(ONLY_W)}>{english ? 'state_dict only' : 'Solo state_dict'}</Button>
+            <Button onClick={() => setSaved({ ...ALL, rng: false })}>{english ? 'Everything except RNG' : 'Todo menos RNG'}</Button>
             <Button variant="primary" onClick={() => setSaved(ALL)}>
-              Completo
+              {english ? 'Complete' : 'Completo'}
             </Button>
           </div>
           <Segmented
-            label="Vista"
+            label={english ? 'View' : 'Vista'}
             value={view}
             options={[
-              { value: 'full', label: 'Todo el entrenamiento' },
-              { value: 'zoom', label: 'Zoom en el corte' },
+              { value: 'full', label: english ? 'Full training' : 'Todo el entrenamiento' },
+              { value: 'zoom', label: english ? 'Zoom at interruption' : 'Zoom en el corte' },
             ]}
             onChange={setView}
           />
@@ -209,20 +221,20 @@ export default function ResumeTrajectoryCompare() {
       }
       readouts={
         <>
-          <Readout label="Máx. $\norm{\theta_t - \theta_t^{\text{ref}}}$" value={exact ? '0 exacto' : sci(maxD, 1)} emphasis={exact} />
-          <Readout label="Pérdida final" value={`${num(res.loss[T], 3)} / ${num(base.trace.loss[T], 3)}`} />
-          <Readout label="Pico tras el corte" value={`×${num(spike, 2)}`} emphasis={spike > 1.15} />
-          <Readout label="$\eta$ del 1.er paso" value={`${num(res.lr[k + 1], 4)} / ${num(base.trace.lr[k + 1], 4)}`} />
-          <Readout label="$\norm{\Delta\theta}$ del 1.er paso" value={`${sci(firstUpd, 1)} / ${sci(firstUpdRef, 1)}`} />
+          <Readout label={english ? String.raw`Max $\norm{\theta_t - \theta_t^{\text{ref}}}$` : String.raw`Máx. $\norm{\theta_t - \theta_t^{\text{ref}}}$`} value={exact ? (english ? 'exactly 0' : '0 exacto') : sci(maxD, 1)} emphasis={exact} />
+          <Readout label={english ? 'Final loss' : 'Pérdida final'} value={`${num(res.loss[T], 3)} / ${num(base.trace.loss[T], 3)}`} />
+          <Readout label={english ? 'Peak after interruption' : 'Pico tras el corte'} value={`×${num(spike, 2)}`} emphasis={spike > 1.15} />
+          <Readout label={english ? String.raw`First-step $\eta$` : String.raw`$\eta$ del 1.er paso`} value={`${num(res.lr[k + 1], 4)} / ${num(base.trace.lr[k + 1], 4)}`} />
+          <Readout label={english ? String.raw`First-step $\norm{\Delta\theta}$` : String.raw`$\norm{\Delta\theta}$ del 1.er paso`} value={`${sci(firstUpd, 1)} / ${sci(firstUpdRef, 1)}`} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <Legend
           items={[
-            { label: 'referencia sin interrupción', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'reanudada desde el checkpoint', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'corte', color: 'var(--viz-8)', kind: 'dash' },
+            { label: english ? 'uninterrupted reference' : 'referencia sin interrupción', color: 'var(--ink-2)', kind: 'line' },
+            { label: english ? 'resumed from checkpoint' : 'reanudada desde el checkpoint', color: 'var(--viz-1)', kind: 'line' },
+            { label: english ? 'interruption' : 'corte', color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
         <Panel
@@ -231,7 +243,7 @@ export default function ResumeTrajectoryCompare() {
           x={xr}
           y={lossRange}
           log
-          title="Pérdida de entrenamiento (escala logarítmica)"
+          title={english ? 'Training loss (logarithmic scale)' : 'Pérdida de entrenamiento (escala logarítmica)'}
           yTicks={lossTicks}
           fmtY={(v) => (v >= 1 ? String(v) : String(Number(v.toPrecision(2))))}
           marker={k}
@@ -260,16 +272,16 @@ export default function ResumeTrajectoryCompare() {
           x={xr}
           y={[FLOOR, 30]}
           log
-          title="Distancia a la referencia ‖θ − θ_ref‖"
+          title={english ? 'Distance to reference ‖θ − θ_ref‖' : 'Distancia a la referencia ‖θ − θ_ref‖'}
           yTicks={[1e-4, 1e-2, 1]}
           fmtY={(v) => (v === 1 ? '1' : `10${v === 1e-2 ? '⁻²' : '⁻⁴'}`)}
           marker={k}
-          floorLabel={exact ? '0 exacto: bit a bit en todos los pasos' : '0 exacto'}
+          floorLabel={english ? (exact ? 'exactly 0: bitwise at every step' : 'exactly 0') : (exact ? '0 exacto: bit a bit en todos los pasos' : '0 exacto')}
           series={[{ pts: dPts, color: exact ? 'var(--viz-3)' : 'var(--viz-5)', width: 2 }]}
         />
         <div style={{ marginTop: '0.5rem', minWidth: 0 }}>
           <Callout tone={diag.tone}>
-            <RichText text={`${diag.text}${missing.length ? ` Falta en el checkpoint: ${missing.map((p) => p.short).join(', ')}.` : ''}`} />
+            <RichText text={`${diag.text}${missing.length ? ` ${english ? 'Missing from checkpoint' : 'Falta en el checkpoint'}: ${missing.map((p) => english ? partNames[p.key][1] : p.short).join(', ')}.` : ''}`} />
           </Callout>
         </div>
       </div>

@@ -69,7 +69,8 @@ const SWEEP = { L: sweep(FIED.fL, 'ratio'), Lrw: sweep(FIED.fRw, 'ncut') };
 
 const INIT_SIDE = sideFromMask(1 << 11); // el nodo 12 solo: el corte mínimo
 
-export default function GraphCutGame() {
+export default function GraphCutGame({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [side, setSide] = useState<boolean[]>(INIT_SIDE);
@@ -120,30 +121,30 @@ export default function GraphCutGame() {
 
   let msg: string;
   if (mode === 'mine') {
-    if (!Number.isFinite(cur.ratio)) msg = 'Un lado está vacío: pulsa algún nodo para pasarlo al lado A.';
+    if (!Number.isFinite(cur.ratio)) msg = (en ? 'One side is empty: click a node to move it to side A.' : 'Un lado está vacío: pulsa algún nodo para pasarlo al lado A.');
     else if (Math.abs(cur.cut - BEST.cut.v) < 1e-9 && cur.sizeA === 1)
-      msg = `Este es el corte mínimo del grafo, $\\mathrm{cut} = ${num(BEST.cut.v, 2)}$: aísla un vértice de grado bajo. RatioCut y Ncut lo castigan porque un lado tiene un solo nodo. Busca una partición mejor según ellos.`;
-    else msg = `Tu mejor RatioCut hasta ahora: ${num(bestSeen.ratio, 4)}; tu mejor Ncut: ${num(bestSeen.ncut, 4)}. Cuando quieras, revela la relajación espectral con los botones de arriba.`;
+      msg = (en ? `This is the graph’s minimum cut, $\\mathrm{cut} = ${num(BEST.cut.v, 2)}$: it isolates a low-degree vertex. RatioCut and Ncut penalize it because one side has only one node. Find a better partition under these criteria.` : `Este es el corte mínimo del grafo, $\\mathrm{cut} = ${num(BEST.cut.v, 2)}$: aísla un vértice de grado bajo. RatioCut y Ncut lo castigan porque un lado tiene un solo nodo. Busca una partición mejor según ellos.`);
+    else msg = (en ? `Your best RatioCut so far: ${num(bestSeen.ratio, 4)}; your best Ncut: ${num(bestSeen.ncut, 4)}. Reveal the spectral relaxation with the buttons above when ready.` : `Tu mejor RatioCut hasta ahora: ${num(bestSeen.ratio, 4)}; tu mejor Ncut: ${num(bestSeen.ncut, 4)}. Cuando quieras, revela la relajación espectral con los botones de arriba.`);
   } else {
     const ok = Math.abs(signV - optV) < 1e-9;
     msg = ok
-      ? `El signo del vector de Fiedler de $${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$ ya da la partición óptima de ${crit} (${num(optV, 4)}). La relajación da una cota inferior: $\\lambda_2 = ${num(lam, 4)} \\le ${num(optV, 4)}$.`
-      : `El signo del vector de Fiedler de $L$ da ${crit} $= ${num(signV, 4)}$, ${num(signV / optV, 2)} veces el óptimo (${num(optV, 4)}): los nodos 7 y 8 tienen valores casi nulos y caen del lado equivocado. El barrido de umbrales sobre el mismo vector sí encuentra el óptimo. Cota: $\\lambda_2 = ${num(lam, 4)}$.`;
+      ? (en ? `The sign of the Fiedler vector of $${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$ already gives the optimal partition for ${crit} (${num(optV, 4)}). The relaxation gives a lower bound: $\\lambda_2 = ${num(lam, 4)} \\le ${num(optV, 4)}$.` : `El signo del vector de Fiedler de $${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$ ya da la partición óptima de ${crit} (${num(optV, 4)}). La relajación da una cota inferior: $\\lambda_2 = ${num(lam, 4)} \\le ${num(optV, 4)}$.`)
+      : (en ? `The sign of the Fiedler vector of $L$ gives ${crit} $= ${num(signV, 4)}$, ${num(signV / optV, 2)} times the optimum (${num(optV, 4)}): nodes 7 and 8 have near-zero values and fall on the wrong side. Sweeping thresholds on the same vector does find the optimum. Bound: $\\lambda_2 = ${num(lam, 4)}$.` : `El signo del vector de Fiedler de $L$ da ${crit} $= ${num(signV, 4)}$, ${num(signV / optV, 2)} veces el óptimo (${num(optV, 4)}): los nodos 7 y 8 tienen valores casi nulos y caen del lado equivocado. El barrido de umbrales sobre el mismo vector sí encuentra el óptimo. Cota: $\\lambda_2 = ${num(lam, 4)}$.`);
   }
 
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa los nodos para pasarlos de un lado a otro e intenta bajar RatioCut y Ncut. Después revela el vector de Fiedler de cada Laplaciano y compara."
+      hint={en ? "Click nodes to move them between sides and try to lower RatioCut and Ncut. Then reveal each Laplacian’s Fiedler vector and compare." : "Pulsa los nodos para pasarlos de un lado a otro e intenta bajar RatioCut y Ncut. Después revela el vector de Fiedler de cada Laplaciano y compara."}
       controls={
         <>
           <Segmented
-            label="Mostrar"
+            label={en ? "Show" : "Mostrar"}
             value={mode}
             options={[
-              { value: 'mine', label: 'tu partición' },
-              { value: 'L', label: 'Fiedler de $L$' },
-              { value: 'Lrw', label: 'Fiedler de $L_{\\mathrm{rw}}$' },
+              { value: 'mine', label: (en ? 'your partition' : 'tu partición') },
+              { value: 'L', label: (en ? 'Fiedler of $L$' : 'Fiedler de $L$') },
+              { value: 'Lrw', label: (en ? 'Fiedler of $L_{\\mathrm{rw}}$' : 'Fiedler de $L_{\\mathrm{rw}}$') },
             ]}
             onChange={(v) => setMode(v as Mode)}
           />
@@ -156,7 +157,7 @@ export default function GraphCutGame() {
                 setBestSeen((b) => ({ ratio: Math.min(b.ratio, c.ratio), ncut: Math.min(b.ncut, c.ncut) }));
               }}
             >
-              Usar el mejor umbral como mi partición
+              {en ? "Use the best threshold as my partition" : "Usar el mejor umbral como mi partición"}
             </Button>
           )}
         </>
@@ -164,7 +165,7 @@ export default function GraphCutGame() {
       readouts={
         mode === 'mine' ? (
           <>
-            <Readout label="Tamaños $|A|$, $|\bar A|$" value={`${cur.sizeA}, ${n - cur.sizeA}`} />
+            <Readout label={en ? "Sizes $|A|$, $|\\bar A|$" : "Tamaños $|A|$, $|\\bar A|$"} value={`${cur.sizeA}, ${n - cur.sizeA}`} />
             <Readout label="$\mathrm{cut}(A, \bar A)$" value={num(cur.cut, 3)} />
             <Readout label="RatioCut" value={Number.isFinite(cur.ratio) ? num(cur.ratio, 4) : '∞'} color="var(--viz-2)" emphasis />
             <Readout label="Ncut" value={Number.isFinite(cur.ncut) ? num(cur.ncut, 4) : '∞'} color="var(--viz-1)" emphasis />
@@ -174,11 +175,11 @@ export default function GraphCutGame() {
           </>
         ) : (
           <>
-            <Readout label={`$\\lambda_2$ de $${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$ (cota inferior)`} value={num(lam, 4)} />
-            <Readout label={`${crit} del signo del vector`} value={num(signV, 4)} color="var(--viz-5)" />
-            <Readout label={`${crit} del mejor umbral`} value={num(sw.best.v, 4)} color="var(--viz-3)" />
-            <Readout label={`${crit} óptimo (2047 particiones)`} value={num(optV, 4)} emphasis />
-            <Readout label="Corte mínimo (MinCut)" value={`${num(BEST.cut.v, 2)}: aísla el nodo 12`} />
+            <Readout label={(en ? `$\\lambda_2$ of ${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$ (lower bound)` : `$\\lambda_2$ de $${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$ (cota inferior)`)} value={num(lam, 4)} />
+            <Readout label={(en ? `${crit} from vector sign` : `${crit} del signo del vector`)} value={num(signV, 4)} color="var(--viz-5)" />
+            <Readout label={(en ? `${crit} from best threshold` : `${crit} del mejor umbral`)} value={num(sw.best.v, 4)} color="var(--viz-3)" />
+            <Readout label={(en ? `${crit} optimum (2047 partitions)` : `${crit} óptimo (2047 particiones)`)} value={num(optV, 4)} emphasis />
+            <Readout label={en ? "Minimum cut (MinCut)" : "Corte mínimo (MinCut)"} value={(en ? `${num(BEST.cut.v, 2)}: isolates node 12` : `${num(BEST.cut.v, 2)}: aísla el nodo 12`)} />
             <Callout tone={Math.abs(signV - optV) < 1e-9 ? 'good' : 'warn'}>
               <RichText text={msg} />
             </Callout>
@@ -191,12 +192,12 @@ export default function GraphCutGame() {
           <RichText
             text={
               mode === 'mine'
-                ? 'Grafo de 12 nodos; grosor de la arista: peso. Lado A en naranja, lado $\\bar A$ en azul'
-                : `Color: valor del vector de Fiedler de $${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$; borde magenta: nodos con valor positivo`
+                ? (en ? '12-node graph; edge thickness: weight. Side A in orange, side $\\bar A$ in blue' : 'Grafo de 12 nodos; grosor de la arista: peso. Lado A en naranja, lado $\\bar A$ en azul')
+                : (en ? `Color: valor del vector de Fiedler of ${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$; magenta border: nodes with positive values` : `Color: valor del vector de Fiedler de $${mode === 'L' ? 'L' : 'L_{\\mathrm{rw}}'}$; borde magenta: nodos con valor positivo`)
             }
           />
         </div>
-        <svg viewBox={`0 0 ${Wg} ${Hg}`} width={Wg} height={Hg} role="img" aria-label="Grafo del juego del corte" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${Wg} ${Hg}`} width={Wg} height={Hg} role="img" aria-label={en ? "Graph for the cut game" : "Grafo del juego del corte"} style={{ display: 'block', maxWidth: '100%' }}>
           {CUT_EDGES.map(([a, b, wt], e) => {
             const crossing = mode === 'mine' ? side[a] !== side[b] : signSide[a] !== signSide[b];
             // rótulo del peso: al 62 % de la arista, desplazado en perpendicular a la arista (hacia arriba)
@@ -234,7 +235,7 @@ export default function GraphCutGame() {
           {CUT_POS.map((p, i) => {
             const fill = mode === 'mine' ? { fill: side[i] ? 'var(--viz-2)' : 'var(--viz-1)', opacity: 0.9 } : divergingFill(f[i], fScale);
             return (
-              <g key={i} onClick={() => toggle(i)} style={{ cursor: 'pointer' }} role="button" aria-label={`Nodo ${i + 1}`}>
+              <g key={i} onClick={() => toggle(i)} style={{ cursor: 'pointer' }} role="button" aria-label={`${en ? "Node" : "Nodo"} ${i + 1}`}>
                 <circle cx={sx(p[0])} cy={sy(p[1])} r={R} fill="var(--viz-surface)" />
                 <circle
                   cx={sx(p[0])}
@@ -255,9 +256,9 @@ export default function GraphCutGame() {
         {mode !== 'mine' && (
           <>
             <div style={panelTitle}>
-              <RichText text="Valores del vector, ordenados; línea verde: mejor umbral del barrido; gris: el cero" />
+              <RichText text={en ? "Sorted vector values; green line: best sweep threshold; gray: zero" : "Valores del vector, ordenados; línea verde: mejor umbral del barrido; gris: el cero"} />
             </div>
-            <svg viewBox={`0 0 ${Wg} ${Hs}`} width={Wg} height={Hs} role="img" aria-label="Valores ordenados del vector de Fiedler" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${Wg} ${Hs}`} width={Wg} height={Hs} role="img" aria-label={en ? "Sorted Fiedler vector values" : "Valores ordenados del vector de Fiedler"} style={{ display: 'block', maxWidth: '100%' }}>
               <line x1={18} x2={Wg - 18} y1={30} y2={30} stroke="var(--viz-axis)" strokeWidth={1.2} />
               <line x1={fs(0)} x2={fs(0)} y1={12} y2={48} stroke="var(--ink-3)" strokeWidth={1.4} strokeDasharray="3 3" />
               <line x1={fs(thr)} x2={fs(thr)} y1={8} y2={52} stroke="var(--viz-3)" strokeWidth={2.2} />
@@ -279,15 +280,15 @@ export default function GraphCutGame() {
       </div>
       <Legend
         items={[
-          { label: 'arista cortada', color: 'var(--viz-8)', kind: 'dash' },
+          { label: (en ? 'cut edge' : 'arista cortada'), color: 'var(--viz-8)', kind: 'dash' },
           ...(mode === 'mine'
             ? [
-                { label: 'lado $A$', color: 'var(--viz-2)', kind: 'dot' as const },
-                { label: 'lado $\\bar A$', color: 'var(--viz-1)', kind: 'dot' as const },
+                { label: (en ? 'side $A$' : 'lado $A$'), color: 'var(--viz-2)', kind: 'dot' as const },
+                { label: (en ? 'side $\\bar A$' : 'lado $\\bar A$'), color: 'var(--viz-1)', kind: 'dot' as const },
               ]
             : [
-                { label: 'valor positivo (intensidad: magnitud)', color: 'var(--viz-2)', kind: 'dot' as const },
-                { label: 'valor negativo', color: 'var(--viz-1)', kind: 'dot' as const },
+                { label: (en ? 'positive value (intensity: magnitude)' : 'valor positivo (intensidad: magnitud)'), color: 'var(--viz-2)', kind: 'dot' as const },
+                { label: (en ? 'negative value' : 'valor negativo'), color: 'var(--viz-1)', kind: 'dot' as const },
               ]),
         ]}
       />

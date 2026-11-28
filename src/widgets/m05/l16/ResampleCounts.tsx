@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, rng, f2, pctf, bigNum, logMultisets, type Tick } from './lib';
@@ -31,7 +33,8 @@ const poisPmf = (k: number) => {
   return Math.exp(-1) / f;
 };
 
-export default function ResampleCounts() {
+export default function ResampleCounts({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [nIdx, setNIdx] = useState(2);
   const [nRes, setNRes] = useState(300);
@@ -107,7 +110,7 @@ export default function ResampleCounts() {
   });
   const sxC = scaleOf(0, JMAX, mB.l, wC - mB.r);
   const syC = scaleOf(0, 1, hB - mB.b, mB.t);
-  const ticksC: Tick[] = Array.from({ length: JMAX }, (_, j) => ({ v: j + 0.5, label: j === 0 ? 'máx' : j < JMAX - 1 ? `${j + 1}º` : `${JMAX}º…` }));
+  const ticksC: Tick[] = Array.from({ length: JMAX }, (_, j) => ({ v: j + 0.5, label: j === 0 ? (en ? "max" : 'máx') : j < JMAX - 1 ? `${j + 1}º` : `${JMAX}º…` }));
   const gridC: Tick[] = [0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: `${Math.round(v * 100)} %` }));
 
   const bw = (sx: (v: number) => number) => Math.max(2, (sx(1) - sx(0)) * 0.62);
@@ -137,53 +140,57 @@ export default function ResampleCounts() {
       ? `Con $n = ${n}$ cada remuestra contiene en media el ${pctf(1 - pAbsent, 1)} de los datos distintos y le falta el ${pctf(pAbsent, 1)}, ya muy cerca de los límites $1 - e^{-1} \\approx 63.2\\ \\%$ y $e^{-1} \\approx 36.8\\ \\%$. Por la misma cuenta, el máximo de una remuestra coincide con el máximo observado ${pctf(pMaxTh, 0)} de las veces, y el bootstrap de un máximo es una distribución con un átomo gigante.`
       : `Con $n = ${n}$ todavía se nota que la binomial (puntos magenta) no es la Poisson(1) (anillos): la aproximación $e^{-1}$ mejora al crecer $n$.`;
 
+  const messageEn = n >= 20
+    ? `With $n = ${n}$ each resample contains on average ${pctf(1 - pAbsent, 1)} distinct observations and misses ${pctf(pAbsent, 1)}, already close to limits $1 - e^{-1} \\approx 63.2\\ \\%$ and $e^{-1} \\approx 36.8\\ \\%$. By the same calculation, a resample maximum equals the observed maximum ${pctf(pMaxTh, 0)} of the time, so the bootstrap maximum distribution has a giant atom.`
+    : `With $n = ${n}$ the binomial (magenta points) still differs visibly from Poisson(1) (rings): the $e^{-1}$ approximation improves as $n$ grows.`;
+
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setNIdx(2);
         setNRes(300);
       }}
-      hint="Mira la última remuestra: unas observaciones aparecen varias veces (barras altas) y otras no aparecen (marca roja). Acumula miles de remuestras y compara con la teoría. Sube $n$ hasta 100: la fracción de ausentes se pega a $e^{-1}$."
+      hint={en ? "Inspect the last resample: some observations appear repeatedly (tall bars), others not at all (red mark). Accumulate thousands of resamples and compare with theory. Raise $n$ to 100: the missing fraction approaches $e^{-1}$." : "Mira la última remuestra: unas observaciones aparecen varias veces (barras altas) y otras no aparecen (marca roja). Acumula miles de remuestras y compara con la teoría. Sube $n$ hasta 100: la fracción de ausentes se pega a $e^{-1}$."}
       controls={
         <>
-          <Slider label="Tamaño de la muestra $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setNRes((r) => r + 1)}>+1 remuestra</Button>
+            <Button onClick={() => setNRes((r) => r + 1)}>{en ? "+1 resample" : "+1 remuestra"}</Button>
             <Button onClick={() => setNRes((r) => r + 100)}>+100</Button>
             <Button onClick={() => setNRes((r) => r + 2000)}>+2000</Button>
-            <Button onClick={() => setNRes(1)}>Empezar de nuevo</Button>
+            <Button onClick={() => setNRes(1)}>{en ? "Start over" : "Empezar de nuevo"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Remuestras acumuladas" value={String(nRes)} />
-          <Readout label="Datos distintos en la última remuestra" value={`${lastPresent} de ${n}`} />
-          <Readout label="Fracción de datos presentes: simulada | $1-(1-1/n)^n$" value={`${pctf(sim.meanPresent, 1)} | ${pctf(1 - pAbsent, 1)}`} emphasis color={C_BAR} />
-          <Readout label="El máximo observado es el máximo de la remuestra: simulado | teoría" value={`${pctf(pMaxSim, 1)} | ${pctf(pMaxTh, 1)}`} emphasis color={C_MAX} />
-          <Readout label="Remuestras distintas (multiconjuntos) $\binom{2n-1}{n}$" value={bigNum(nMulti)} />
+          <Readout label={en ? "Accumulated resamples" : "Remuestras acumuladas"} value={String(nRes)} />
+          <Readout label={en ? "Distinct observations in the last resample" : "Datos distintos en la última remuestra"} value={`${lastPresent} ${en ? "of" : "de"} ${n}`} />
+          <Readout label={en ? "Fraction present: simulated | $1-(1-1/n)^n$" : "Fracción de datos presentes: simulada | $1-(1-1/n)^n$"} value={`${pctf(sim.meanPresent, 1)} | ${pctf(1 - pAbsent, 1)}`} emphasis color={C_BAR} />
+          <Readout label={en ? "Observed maximum is resample maximum: simulated | theory" : "El máximo observado es el máximo de la remuestra: simulado | teoría"} value={`${pctf(pMaxSim, 1)} | ${pctf(pMaxTh, 1)}`} emphasis color={C_MAX} />
+          <Readout label={en ? "Distinct resamples (multisets) $\\binom{2n-1}{n}$" : "Remuestras distintas (multiconjuntos) $\\binom{2n-1}{n}$"} value={bigNum(nMulti)} />
           <Callout tone="info">
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Última remuestra: veces que se eligió cada observación (ordenadas de menor a mayor; violeta, el máximo)" />
+        <RichText text={en ? "Last resample: times each observation was selected (sorted smallest to largest; violet is the maximum)" : "Última remuestra: veces que se eligió cada observación (ordenadas de menor a mayor; violeta, el máximo)"} />
       </div>
       <div ref={refA} style={{ minWidth: 0 }}>
-        <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={ticksA} yTicks={yTicksA} xLabel="observación (posición en la muestra ordenada)" yLabel="veces" ariaLabel="Recuento de veces que cada observación aparece en la última remuestra">
+        <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={ticksA} yTicks={yTicksA} xLabel={en ? "observation (position in sorted sample)" : "observación (posición en la muestra ordenada)"} yLabel={en ? "count" : "veces"} ariaLabel={en ? "Number of times each observation appears in the last resample" : "Recuento de veces que cada observación aparece en la última remuestra"}>
           {barsA}
         </Frame>
       </div>
       <div style={{ ...twoCols(narrow, 1), marginTop: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cuántas veces aparece una observación, en todas las remuestras" />
+            <RichText text={en ? "How often an observation appears across all resamples" : "Cuántas veces aparece una observación, en todas las remuestras"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={ticksB} yTicks={gridB} xLabel="veces elegida en una remuestra" ariaLabel="Reparto empírico de los recuentos frente a la binomial y a Poisson 1">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={ticksB} yTicks={gridB} xLabel={en ? "times selected in a resample" : "veces elegida en una remuestra"} ariaLabel={en ? "Empirical count distribution versus binomial and Poisson 1" : "Reparto empírico de los recuentos frente a la binomial y a Poisson 1"}>
               {barsB}
               {dotsB}
               <SvgText x={sxB(0) + 2} y={syB(Math.max(emp[0], binom[0], pois[0], emp[1], binom[1], pois[1])) - 14} anchor="start" color="var(--ink-2)" size={10}>
@@ -194,19 +201,19 @@ export default function ResampleCounts() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'simulado', color: C_BAR, kind: 'area' },
+                { label: (en ? "simulated" : 'simulado'), color: C_BAR, kind: 'area' },
                 { label: 'binomial B(n, 1/n)', color: C_TH, kind: 'dot' },
-                { label: 'Poisson(1) (anillos)', color: 'var(--ink)', kind: 'line' },
+                { label: (en ? "Poisson(1) (rings)" : 'Poisson(1) (anillos)'), color: 'var(--ink)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Qué observación es el máximo de la remuestra" />
+            <RichText text={en ? "Which observation is the resample maximum" : "Qué observación es el máximo de la remuestra"} />
           </div>
           <div ref={refC} style={{ minWidth: 0 }}>
-            <Frame width={wC} height={hB} m={mB} sx={sxC} sy={syC} xTicks={ticksC} yTicks={gridC} xLabel="posición del máximo remuestreado (desde arriba)" ariaLabel="Probabilidad de que el máximo de la remuestra sea cada una de las observaciones más altas">
+            <Frame width={wC} height={hB} m={mB} sx={sxC} sy={syC} xTicks={ticksC} yTicks={gridC} xLabel={en ? "position of resampled maximum (from top)" : "posición del máximo remuestreado (desde arriba)"} ariaLabel={en ? "Probability that the resample maximum is each of the largest observations" : "Probabilidad de que el máximo de la remuestra sea cada una de las observaciones más altas"}>
               {barsC}
               {dotsC}
             </Frame>
@@ -214,9 +221,9 @@ export default function ResampleCounts() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'simulado', color: C_BAR, kind: 'area' },
-                { label: 'máximo observado', color: C_MAX, kind: 'area' },
-                { label: 'teoría', color: C_TH, kind: 'dot' },
+                { label: (en ? "simulated" : 'simulado'), color: C_BAR, kind: 'area' },
+                { label: (en ? "observed maximum" : 'máximo observado'), color: C_MAX, kind: 'area' },
+                { label: (en ? "theory" : 'teoría'), color: C_TH, kind: 'dot' },
               ]}
             />
           </div>

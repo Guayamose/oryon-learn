@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useState } from 'react';
 import { Widget, Slider, Readout, Legend, Plot, usePlot, num, r2 } from '@/widgets/kit';
 
@@ -57,23 +59,24 @@ function CurrentField({ omega }: { omega: number }) {
 }
 
 /** Una rotación conserva la densidad pero rompe el balance detallado. */
-export default function ProbabilityCurrent() {
+export default function ProbabilityCurrent({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [omega, setOmega] = useState(1);
-  return <Widget layout="bottom" hint="Cambia el sentido y la intensidad de la rotación."
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia el sentido y la intensidad de la rotación.")}
     onReset={() => setOmega(1)}
-    controls={<Slider label="Rotación ω" value={omega} min={-OMEGA_MAX} max={OMEGA_MAX} step={0.1} onChange={setOmega} format={(x) => num(x, 1)} />}
+    controls={<Slider label={tr("Rotación ω")} value={omega} min={-OMEGA_MAX} max={OMEGA_MAX} step={0.1} onChange={setOmega} format={(x) => num(x, 1)} />}
     readouts={<><Readout label="J en (1, 0)" value={`(0, ${num(omega * J_AT_ONE, 4)})`} emphasis />
-      <Readout label="Máximo de |J|" value={num(Math.abs(omega) * J_AT_ONE, 4)} />
-      <Readout label="Divergencia estacionaria" value="0" />
-      <Readout label="Balance detallado" value={omega === 0 ? 'Sí' : 'No'} /></>}>
-    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El fondo muestra la misma densidad estacionaria en todos los casos. Las flechas representan corriente de probabilidad, no la deriva ni una trayectoria individual.</p>
-    <Legend items={[{ label: 'Densidad estacionaria', color: 'var(--viz-1)', kind: 'area' }, { label: 'Corriente J', color: 'var(--viz-2)', kind: 'line' }]} />
+      <Readout label={tr("Máximo de |J|")} value={num(Math.abs(omega) * J_AT_ONE, 4)} />
+      <Readout label={tr("Divergencia estacionaria")} value="0" />
+      <Readout label={tr("Balance detallado")} value={omega === 0 ? 'Sí' : 'No'} /></>}>
+    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El fondo muestra la misma densidad estacionaria en todos los casos. Las flechas representan corriente de probabilidad, no la deriva ni una trayectoria individual.")}{""}</p>
+    <Legend items={[{ label: tr("Densidad estacionaria"), color: 'var(--viz-1)', kind: 'area' }, { label: tr("Corriente J"), color: 'var(--viz-2)', kind: 'line' }]} />
     <div style={{ maxWidth: 460, margin: '0 auto' }}>
-      <Plot x={[-3.45, 3.45]} y={[-3.45, 3.45]} equal axes={false} grid={false} ticks={false} ariaLabel="Densidad gaussiana estacionaria y flechas de corriente de probabilidad">
+      <Plot x={[-3.45, 3.45]} y={[-3.45, 3.45]} equal axes={false} grid={false} ticks={false} ariaLabel={tr("Densidad gaussiana estacionaria y flechas de corriente de probabilidad")}>
         <CurrentField omega={omega} />
       </Plot>
     </div>
-    <p style={{ margin: '0.4rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Modelo en todo el plano: dX = (−X + ωRX)dt + √2 dB, con R(x,y)=(−y,x). La densidad π(x,y)=e<sup>−(x²+y²)/2</sup>/(2π) no depende de ω. En cada celda el color es proporcional a π en su centro; el recuadro solo muestra [−3,3]².</p>
-    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>J=bπ−∇π=ωR(x,y)π. Las flechas tienen una escala común para todos los valores de ω y se omiten si son demasiado pequeñas para dibujarlas. Aunque ∇·J=0 para cualquier ω, solo ω=0 tiene J=0 y balance detallado. Cambiar el signo de ω invierte el sentido de circulación.</p>
+    <p style={{ margin: '0.4rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Modelo en todo el plano: dX = (−X + ωRX)dt + √2 dB, con R(x,y)=(−y,x). La densidad π(x,y)=e")}{""}<sup>−(x²+y²)/2</sup>{""}{tr("/(2π) no depende de ω. En cada celda el color es proporcional a π en su centro; el recuadro solo muestra [−3,3]².")}{""}</p>
+    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("J=bπ−∇π=ωR(x,y)π. Las flechas tienen una escala común para todos los valores de ω y se omiten si son demasiado pequeñas para dibujarlas. Aunque ∇·J=0 para cualquier ω, solo ω=0 tiene J=0 y balance detallado. Cambiar el signo de ω invierte el sentido de circulación.")}{""}</p>
   </Widget>;
 }

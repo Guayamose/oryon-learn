@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -29,7 +31,8 @@ import { PlotText, panelTitle, twoCols, useNarrow, num, gammaSf, gammaPdf, sampl
 const TMAX = 8;
 const NS = 4000;
 
-export default function MemorylessResidual() {
+export default function MemorylessResidual({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [k, setK] = useState(2);
   const [s, setS] = useState(1.5);
@@ -82,14 +85,14 @@ export default function MemorylessResidual() {
   const diff = cond(tp) - sf(tp);
 
   const status = (() => {
-    if (mem) return { tone: 'good' as const, text: 'Con $k = 1$ la espera es exponencial: las dos curvas coinciden, el riesgo es constante y la vida residual media no depende de cuánto lleves esperando.' };
-    if (k < 1) return { tone: 'warn' as const, text: 'Con $k < 1$ el riesgo decrece: quien ya ha esperado mucho es de los «lentos» y le queda más que a alguien recién llegado (la curva condicionada queda por encima).' };
-    return { tone: 'info' as const, text: 'Con $k > 1$ el riesgo crece (desgaste): quien ya ha esperado tiene menos por delante que uno recién llegado (la curva condicionada queda por debajo).' };
+    if (mem) return { tone: 'good' as const, text: (en ? "With $k = 1$ the wait is exponential: both curves coincide, the hazard is constant and mean residual life does not depend on how long you have waited." : 'Con $k = 1$ la espera es exponencial: las dos curvas coinciden, el riesgo es constante y la vida residual media no depende de cuánto lleves esperando.') };
+    if (k < 1) return { tone: 'warn' as const, text: (en ? "With $k < 1$ the hazard decreases: someone who has waited a long time is among the slow cases and has longer left than a newcomer (the conditional curve is above)." : 'Con $k < 1$ el riesgo decrece: quien ya ha esperado mucho es de los «lentos» y le queda más que a alguien recién llegado (la curva condicionada queda por encima).') };
+    return { tone: 'info' as const, text: (en ? "With $k > 1$ the hazard increases (wear): someone who has waited has less time left than a newcomer (the conditional curve is below)." : 'Con $k > 1$ el riesgo crece (desgaste): quien ya ha esperado tiene menos por delante que uno recién llegado (la curva condicionada queda por debajo).') };
   })();
 
   const plotH = narrow ? 240 : 280;
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setK(2);
@@ -97,23 +100,23 @@ export default function MemorylessResidual() {
         setTp(1.5);
         setSeed(3);
       }}
-      hint="Lleva $k$ hasta $1$: las dos curvas de la izquierda se superponen y las de la derecha se aplanan en $1$. Cualquier otro $k$ rompe la falta de memoria, hacia un lado o hacia el otro."
+      hint={en ? "Move $k$ to $1$: the two curves on the left overlap and those on the right flatten at $1$. Any other $k$ breaks memorylessness in one direction or the other." : "Lleva $k$ hasta $1$: las dos curvas de la izquierda se superponen y las de la derecha se aplanan en $1$. Cualquier otro $k$ rompe la falta de memoria, hacia un lado o hacia el otro."}
       controls={
         <>
-          <Slider label="Forma $k$ de la Gamma$(k, 1)$ (1 = exponencial)" value={k} min={0.3} max={5} step={0.05} onChange={setK} color={ROLE.v} />
-          <Slider label="Tiempo ya esperado $s$" value={s} min={0} max={5} step={0.1} onChange={setS} color={ROLE.e1} />
-          <Slider label="Tiempo adicional $t$" value={tp} min={0} max={TMAX - 0.5} step={0.1} onChange={setTp} color={ROLE.e2} />
-          <Button onClick={() => setSeed((x) => x + 1)}>Nueva simulación</Button>
+          <Slider label={en ? "Shape $k$ of Gamma$(k, 1)$ (1 = exponential)" : "Forma $k$ de la Gamma$(k, 1)$ (1 = exponencial)"} value={k} min={0.3} max={5} step={0.05} onChange={setK} color={ROLE.v} />
+          <Slider label={en ? "Time already waited $s$" : "Tiempo ya esperado $s$"} value={s} min={0} max={5} step={0.1} onChange={setS} color={ROLE.e1} />
+          <Slider label={en ? "Additional time $t$" : "Tiempo adicional $t$"} value={tp} min={0} max={TMAX - 0.5} step={0.1} onChange={setTp} color={ROLE.e2} />
+          <Button onClick={() => setSeed((x) => x + 1)}>{en ? "New simulation" : "Nueva simulación"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\Pr(T > t)$ (desde cero)" value={num(sf(tp), 4)} emphasis color="var(--ink-2)" />
+          <Readout label={en ? "$\\Pr(T > t)$ (from zero)" : "$\\Pr(T > t)$ (desde cero)"} value={num(sf(tp), 4)} emphasis color="var(--ink-2)" />
           <Readout label="$\Pr(T > s + t \mid T > s)$" value={num(cond(tp), 4)} emphasis color={ROLE.v} />
-          <Readout label="Diferencia (condicionada − incondicional)" value={num(diff, 4)} />
-          <Readout label={`Simulación: $\\Pr(T - s > t \\mid T > s)$ con ${surv.length} supervivientes`} value={surv.length >= 25 ? num(surv.filter((v) => v - s > tp).length / surv.length, 4) : 'pocos datos'} color={ROLE.w} />
-          <Readout label="Vida residual media $\mathbb{E}[T - s \mid T > s]$" value={num(mrl, 3)} />
-          <Readout label="Media desde cero $\mathbb{E}[T] = k$" value={num(k, 3)} />
+          <Readout label={en ? "Difference (conditional − unconditional)" : "Diferencia (condicionada − incondicional)"} value={num(diff, 4)} />
+          <Readout label={`${en ? "Simulation" : "Simulación"}: $\\Pr(T - s > t \\mid T > s)$ ${en ? "with" : "con"} ${surv.length} ${en ? "survivors" : "supervivientes"}`} value={surv.length >= 25 ? num(surv.filter((v) => v - s > tp).length / surv.length, 4) : (en ? "too few data" : 'pocos datos')} color={ROLE.w} />
+          <Readout label={en ? "Mean residual life $\\mathbb{E}[T - s \\mid T > s]$" : "Vida residual media $\\mathbb{E}[T - s \\mid T > s]$"} value={num(mrl, 3)} />
+          <Readout label={en ? "Mean from zero $\\mathbb{E}[T] = k$" : "Media desde cero $\\mathbb{E}[T] = k$"} value={num(k, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -123,9 +126,9 @@ export default function MemorylessResidual() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Supervivencia desde cero y supervivencia condicionada a $T > s$" />
+            <RichText text={en ? "Survival from zero and survival conditional on $T > s$" : "Supervivencia desde cero y supervivencia condicionada a $T > s$"} />
           </div>
-          <Plot x={[-0.5, TMAX + 0.1]} y={[-0.12, 1.08]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Supervivencia incondicional y condicionada">
+          <Plot x={[-0.5, TMAX + 0.1]} y={[-0.12, 1.08]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Unconditional and conditional survival" : "Supervivencia incondicional y condicionada"}>
             {[0, 2, 4, 6, 8].map((e) => (
               <g key={e}>
                 <Segment from={[e, 0]} to={[e, 1]} color="var(--viz-grid)" width={1} />
@@ -156,16 +159,16 @@ export default function MemorylessResidual() {
               items={[
                 { label: '$\\Pr(T > t)$', color: 'var(--ink-2)', kind: 'dash' },
                 { label: '$\\Pr(T > s + t \\mid T > s)$', color: ROLE.v, kind: 'line' },
-                { label: 'simulación', color: ROLE.w, kind: 'dot' },
+                { label: (en ? "simulation" : 'simulación'), color: ROLE.w, kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Riesgo $h(t)\,\mathbb{E}[T]$ y vida residual $m(t)/\mathbb{E}[T]$ (valen $1$ en la exponencial)" />
+            <RichText text={en ? "Hazard $h(t)\\,\\mathbb{E}[T]$ and residual life $m(t)/\\mathbb{E}[T]$ (both $1$ for the exponential)" : "Riesgo $h(t)\\,\\mathbb{E}[T]$ y vida residual $m(t)/\\mathbb{E}[T]$ (valen $1$ en la exponencial)"} />
           </div>
-          <Plot x={[-0.5, TMAX + 0.1]} y={[-0.4, 3.2]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Riesgo y vida residual normalizados">
+          <Plot x={[-0.5, TMAX + 0.1]} y={[-0.4, 3.2]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Normalized hazard and residual life" : "Riesgo y vida residual normalizados"}>
             {[0, 2, 4, 6, 8].map((e) => (
               <g key={e}>
                 <Segment from={[e, 0]} to={[e, 3]} color="var(--viz-grid)" width={1} />

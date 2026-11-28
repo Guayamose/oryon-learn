@@ -59,7 +59,8 @@ const SC = ROLE.v;
 const EC = ROLE.w;
 const K = 60;
 
-export default function ConvergenceDisk() {
+export default function ConvergenceDisk({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fn, setFn] = useState<Fn>('runge');
   const [a, setA] = useState(0);
   const [n, setN] = useState(10);
@@ -91,34 +92,35 @@ export default function ConvergenceDisk() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         changeFn('runge');
         setN(10);
       }}
-      hint="Arrastra el centro $a$ por el eje real y mira cómo cambia el disco. Sube el grado y compara el error dentro y fuera."
+      hint={en ? 'Drag center $a$ along the real axis and watch the disk change. Increase the degree and compare errors inside and outside.' : 'Arrastra el centro $a$ por el eje real y mira cómo cambia el disco. Sube el grado y compara el error dentro y fuera.'}
       controls={
         <>
-          <Segmented label="Función" value={fn} options={(Object.keys(SPECS) as Fn[]).map((id) => ({ value: id, label: SPECS[id].label }))} onChange={(v) => changeFn(v as Fn)} />
-          <Slider label="Centro $a$" value={a} min={S.aRange[0]} max={S.aRange[1]} step={0.01} onChange={(v) => setA(clampA(v))} format={(v) => num(v, 2)} color={DC} />
-          <Slider label="Grado $n$ (gráfica real)" value={n} min={0} max={40} step={1} onChange={setN} format={(v) => String(v)} />
+          <Segmented label={en ? 'Function' : 'Función'} value={fn} options={(Object.keys(SPECS) as Fn[]).map((id) => ({ value: id, label: SPECS[id].label }))} onChange={(v) => changeFn(v as Fn)} />
+          <Slider label={en ? 'Center $a$' : 'Centro $a$'} value={a} min={S.aRange[0]} max={S.aRange[1]} step={0.01} onChange={(v) => setA(clampA(v))} format={(v) => num(v, 2)} color={DC} />
+          <Slider label={en ? 'Degree $n$ (real graph)' : 'Grado $n$ (gráfica real)'} value={n} min={0} max={40} step={1} onChange={setN} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Distancia a la singularidad más próxima" value={num(R, 4)} color={SC} emphasis />
-          <Readout label="Radio estimado solo con $c_0, \dots, c_{60}$" value={Number.isFinite(Rest) ? num(Rest, 4) : '∞'} color={DC} />
-          <Readout label={`Error de $T_{${n}}$ en $a + 0.75R = ${tn(xIn)}$ (dentro)`} value={sci(eIn)} color={EC} />
-          <Readout label={`Error de $T_{${n}}$ en $a + 1.25R = ${tn(xOut)}$ (fuera)`} value={sci(eOut)} color={EC} />
+          <Readout label={en ? 'Distance to nearest singularity' : 'Distancia a la singularidad más próxima'} value={num(R, 4)} color={SC} emphasis />
+          <Readout label={en ? 'Radius estimated from $c_0, \\dots, c_{60}$ only' : 'Radio estimado solo con $c_0, \\dots, c_{60}$'} value={Number.isFinite(Rest) ? num(Rest, 4) : '∞'} color={DC} />
+          <Readout label={en ? `Error of $T_{${n}}$ at $a + 0.75R = ${tn(xIn)}$ (inside)` : `Error de $T_{${n}}$ en $a + 0.75R = ${tn(xIn)}$ (dentro)`} value={sci(eIn)} color={EC} />
+          <Readout label={en ? `Error of $T_{${n}}$ at $a + 1.25R = ${tn(xOut)}$ (outside)` : `Error de $T_{${n}}$ en $a + 1.25R = ${tn(xOut)}$ (fuera)`} value={sci(eOut)} color={EC} />
           <Callout tone="info">
-            <RichText text={`$f(x) = ${S.tex}$: ${S.singTex}. En la recta real no pasa nada especial en $a \\pm R$; el obstáculo está fuera de ella.`} />
+            <RichText text={en ? `$f(x) = ${S.tex}$: ${S.singTex.replace('polos en', 'poles at').replace('punto de ramificación en', 'branch point at')}. Nothing special happens on the real line at $a \\pm R$; the obstacle lies outside it.` : `$f(x) = ${S.tex}$: ${S.singTex}. En la recta real no pasa nada especial en $a \\pm R$; el obstáculo está fuera de ella.`} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Plano complejo</div>
-          <Plot x={S.cx} y={S.cy} height={narrow ? 260 : 310} grid="major" xStep={S.step[0]} yStep={S.step[1]} margin={{ left: 26, bottom: 22, top: 6, right: 6 }} ariaLabel="Disco de convergencia en el plano complejo">
+          <div style={panelTitle}>{en ? 'Complex plane' : 'Plano complejo'}</div>
+          <Plot x={S.cx} y={S.cy} height={narrow ? 260 : 310} grid="major" xStep={S.step[0]} yStep={S.step[1]} margin={{ left: 26, bottom: 22, top: 6, right: 6 }} ariaLabel={en ? 'Convergence disk in the complex plane' : 'Disco de convergencia en el plano complejo'}>
             <Polygon points={Array.from({ length: 121 }, (_, i) => [a + R * Math.cos((i * Math.PI) / 60), R * Math.sin((i * Math.PI) / 60)] as Vec2)} fill={DC} fillOpacity={0.12} stroke={DC} width={2} />
             <Segment from={[a - R, 0]} to={[a + R, 0]} color={DC} width={4} />
             <Segment from={[a, 0]} to={nearest} color={SC} width={1.5} dashed />
@@ -137,14 +139,14 @@ export default function ConvergenceDisk() {
             </PlotText>
             <PointMark at={[xIn, 0]} color={EC} r={3.5} />
             <PointMark at={[xOut, 0]} color={EC} r={3.5} />
-            <Draggable value={[a, 0]} onChange={(p) => setA(clampA(p[0]))} constrain={(p) => [clampA(p[0]), 0]} color="var(--ink)" r={6.5} label="a" labelOffset={[0, 15]} name="centro del desarrollo" />
+            <Draggable value={[a, 0]} onChange={(p) => setA(clampA(p[0]))} constrain={(p) => [clampA(p[0]), 0]} color="var(--ink)" r={6.5} label="a" labelOffset={[0, 15]} name={en ? 'expansion center' : 'centro del desarrollo'} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Recta real: $f$ y $T_{${n}}$`} />
+            <RichText text={en ? `Real line: $f$ and $T_{${n}}$` : `Recta real: $f$ y $T_{${n}}$`} />
           </div>
-          <Plot x={rx} y={S.ry} equal={false} height={narrow ? 210 : 310} grid="major" margin={{ left: 30, bottom: 22, top: 6, right: 6 }} ariaLabel="Función y polinomio de Taylor en la recta real">
+          <Plot x={rx} y={S.ry} equal={false} height={narrow ? 210 : 310} grid="major" margin={{ left: 30, bottom: 22, top: 6, right: 6 }} ariaLabel={en ? 'Function and Taylor polynomial on the real line' : 'Función y polinomio de Taylor en la recta real'}>
             <VBand a={Math.max(rx[0], a - R)} b={Math.min(rx[1], a + R)} color={DC} opacity={0.1} />
             <FunctionGraph f={f} color={FC} width={2.25} samples={500} domain={fn === 'log1p' ? [-0.999, rx[1]] : undefined} />
             <FunctionGraph f={T} color={DC} width={2.5} samples={500} />
@@ -157,10 +159,10 @@ export default function ConvergenceDisk() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'disco de convergencia, su corte con $\\mathbb{R}$ y $T_n$', color: DC, kind: 'line' },
-            { label: 'singularidades', color: SC, kind: 'dot' },
+            { label: en ? 'convergence disk, its intersection with $\\mathbb{R}$ and $T_n$' : 'disco de convergencia, su corte con $\\mathbb{R}$ y $T_n$', color: DC, kind: 'line' },
+            { label: en ? 'singularities' : 'singularidades', color: SC, kind: 'dot' },
             { label: '$f$', color: FC, kind: 'line' },
-            { label: 'puntos de prueba $a + 0.75R$ y $a + 1.25R$', color: EC, kind: 'dot' },
+            { label: en ? 'test points $a + 0.75R$ and $a + 1.25R$' : 'puntos de prueba $a + 0.75R$ y $a + 1.25R$', color: EC, kind: 'dot' },
           ]}
         />
       </div>

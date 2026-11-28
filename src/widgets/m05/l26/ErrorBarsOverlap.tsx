@@ -30,7 +30,9 @@ function standardized(n: number, seed: number) {
   return { z: v.map((x) => (x - m) / sd), jit };
 }
 
-export default function ErrorBarsOverlap() {
+export default function ErrorBarsOverlap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names: Record<Bar, string> = en ? { sd: 'SD', se: 'SE', ci: '95% CI' } : BAR_NAME;
   const narrow = useNarrow();
   const [m1, setM1] = useState(DEFAULTS.m1);
   const [m2, setM2] = useState(DEFAULTS.m2);
@@ -62,7 +64,7 @@ export default function ErrorBarsOverlap() {
   const overlap = Math.abs(d) < h1 + h2;
   const sig = p < 0.05;
   const thr = (b: Bar) => (half(b, s1) + half(b, s2)) / seD;
-  const ovAll = (['sd', 'se', 'ci'] as Bar[]).map((b) => (Math.abs(d) < half(b, s1) + half(b, s2) ? 'sí' : 'no')).join(' | ');
+  const ovAll = (['sd', 'se', 'ci'] as Bar[]).map((b) => (Math.abs(d) < half(b, s1) + half(b, s2) ? (en ? 'yes' : 'sí') : 'no')).join(' | ');
 
   /* panel izquierdo */
   const mP = { l: 40, r: 12, t: 14, b: 34 };
@@ -117,6 +119,17 @@ export default function ErrorBarsOverlap() {
   const rows: Bar[] = ['sd', 'se', 'ci'];
   const az = Math.min(Math.abs(t), ZMAX);
 
+  const verdictEn = sig && overlap
+    ? { tone: 'warn' as const, text: `**Significant despite overlapping bars.** $|t| = ${f2(Math.abs(t), 2)}$ and $p = ${pfmt(p)}$, but ${names[bar]} bars overlap. Overlap does not imply nonsignificance.` }
+    : !sig && !overlap
+      ? { tone: 'warn' as const, text: `**Separate bars but not significant.** $p = ${pfmt(p)}$ even though ${names[bar]} bars do not overlap. Separation alone does not establish a difference.` }
+      : sig
+        ? bar === 'se'
+          ? { tone: 'good' as const, text: `**They agree.** Separate ${names[bar]} bars and $p = ${pfmt(p)}$: the visual reading works here by chance, not as a rule.` }
+          : bar === 'ci'
+            ? { tone: 'good' as const, text: `**They agree.** Separate ${names[bar]} bars and $p = ${pfmt(p)}$: nonoverlapping 95% CIs do imply significance, but overlapping CIs do not imply nonsignificance.` }
+            : { tone: 'good' as const, text: `**They agree.** Separate ${names[bar]} bars and $p = ${pfmt(p)}$: separating standard deviations requires a very large difference relative to standard error. These bars describe data spread, not precision of means.` }
+        : { tone: 'good' as const, text: `**They agree.** Overlapping ${names[bar]} bars and $p = ${pfmt(p)}$: no evidence of a difference.` };
   const verdict = sig && overlap
     ? { tone: 'warn' as const, text: `**Significativo con las barras solapadas.** $|t| = ${f2(Math.abs(t), 2)}$ y $p = ${pfmt(p)}$, pero las barras de ${BAR_NAME[bar]} se tocan. Solapar no equivale a no significar.` }
     : !sig && !overlap
@@ -131,6 +144,7 @@ export default function ErrorBarsOverlap() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setM1(DEFAULTS.m1);
@@ -141,34 +155,34 @@ export default function ErrorBarsOverlap() {
         setBar(DEFAULTS.bar);
         setData(DEFAULTS.data);
       }}
-      hint="Arrastra verticalmente los puntos grandes (las medias) y cambia el tipo de barra. Busca la diferencia en la que el test cruza $p = 0.05$ y compara con el momento en que las barras de cada tipo dejan de tocarse."
+      hint={en ? "Drag the large points (means) vertically and change the bar type. Find the difference where the test crosses $p = 0.05$ and compare it with where each type of bar stops overlapping." : "Arrastra verticalmente los puntos grandes (las medias) y cambia el tipo de barra. Busca la diferencia en la que el test cruza $p = 0.05$ y compara con el momento en que las barras de cada tipo dejan de tocarse."}
       controls={
         <>
           <Segmented<Bar>
-            label="Qué dibujan las barras"
+            label={en ? "What the bars show" : "Qué dibujan las barras"}
             value={bar}
             onChange={setBar}
             options={[
-              { value: 'sd', label: 'Desv. típica' },
-              { value: 'se', label: 'Error estándar' },
-              { value: 'ci', label: 'IC 95 %' },
+              { value: 'sd', label: en ? 'Standard deviation' : 'Desv. típica' },
+              { value: 'se', label: en ? 'Standard error' : 'Error estándar' },
+              { value: 'ci', label: en ? '95% CI' : 'IC 95 %' },
             ]}
           />
-          <Slider label="Tamaño de cada grupo $n$" value={n} min={4} max={100} step={1} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Desviación típica del grupo 1, $s_1$" value={s1} min={0.5} max={5} step={0.1} onChange={setS1} format={(v) => f2(v, 1)} color={COL.a} />
-          <Slider label="Desviación típica del grupo 2, $s_2$" value={s2} min={0.5} max={5} step={0.1} onChange={setS2} format={(v) => f2(v, 1)} color={COL.b} />
-          <Toggle label="Mostrar los datos individuales" checked={data} onChange={setData} />
+          <Slider label={en ? "Size of each group $n$" : "Tamaño de cada grupo $n$"} value={n} min={4} max={100} step={1} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? "Group 1 standard deviation, $s_1$" : "Desviación típica del grupo 1, $s_1$"} value={s1} min={0.5} max={5} step={0.1} onChange={setS1} format={(v) => f2(v, 1)} color={COL.a} />
+          <Slider label={en ? "Group 2 standard deviation, $s_2$" : "Desviación típica del grupo 2, $s_2$"} value={s2} min={0.5} max={5} step={0.1} onChange={setS2} format={(v) => f2(v, 1)} color={COL.b} />
+          <Toggle label={en ? "Show individual data" : "Mostrar los datos individuales"} checked={data} onChange={setData} />
         </>
       }
       readouts={
         <>
-          <Readout label="Diferencia $d = m_2 - m_1$ | error estándar de $d$" value={`${f2(d, 2)} | ${f2(seD, 2)}`} />
-          <Readout label="Estadístico $t$ de Welch | grados de libertad" value={`${f2(t, 2)} | ${f2(df, 1)}`} />
-          <Readout label="Valor $p$ bilateral" value={pfmt(p)} emphasis />
-          <Readout label="¿Se solapan? DT | EE | IC 95 %" value={ovAll} />
-          <Readout label="Barras se separan a $|d|$ ≥" value={`${f2(h1 + h2, 2)} (${f2(thr(bar), 2)} errores estándar de d)`} color={BAR_COL[bar]} />
+          <Readout label={en ? "Difference $d = m_2 - m_1$ | standard error of $d$" : "Diferencia $d = m_2 - m_1$ | error estándar de $d$"} value={`${f2(d, 2)} | ${f2(seD, 2)}`} />
+          <Readout label={en ? "Welch $t$ statistic | degrees of freedom" : "Estadístico $t$ de Welch | grados de libertad"} value={`${f2(t, 2)} | ${f2(df, 1)}`} />
+          <Readout label={en ? "Two-sided $p$-value" : "Valor $p$ bilateral"} value={pfmt(p)} emphasis />
+          <Readout label={en ? "Overlap? SD | SE | 95% CI" : "¿Se solapan? DT | EE | IC 95 %"} value={ovAll} />
+          <Readout label={en ? "Bars separate at $|d|$ ≥" : "Barras se separan a $|d|$ ≥"} value={`${f2(h1 + h2, 2)} (${f2(thr(bar), 2)} ${en ? "standard errors of d" : "errores estándar de d"})`} color={BAR_COL[bar]} />
           <Callout tone={verdict.tone}>
-            <RichText text={verdict.text} />
+            <RichText text={en ? verdictEn.text : verdict.text} />
           </Callout>
         </>
       }
@@ -176,18 +190,18 @@ export default function ErrorBarsOverlap() {
       <div style={twoCols(narrow, 1.1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Dos grupos con barras de ${BAR_NAME[bar]}`} />
+            <RichText text={en ? `Two groups with ${names[bar]} bars` : `Dos grupos con barras de ${names[bar]}`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <div ref={svgBox} onPointerMove={onMove} style={{ minWidth: 0 }}>
-              <Frame width={wA} height={hP} m={mP} sx={scaleOf(0, 1, mP.l, wA - mP.r)} sy={sy} xTicks={[]} yTicks={linearTicks(YLO, YHI, 5)} yLabel="métrica" ariaLabel="Dos grupos con sus medias arrastrables y barras de error">
+              <Frame width={wA} height={hP} m={mP} sx={scaleOf(0, 1, mP.l, wA - mP.r)} sy={sy} xTicks={[]} yTicks={linearTicks(YLO, YHI, 5)} yLabel={en ? "metric" : "métrica"} ariaLabel={en ? "Two groups with draggable means and error bars" : "Dos grupos con sus medias arrastrables y barras de error"}>
                 {drawGroup(x1, m1, h1, COL.a, g1, s1, 1)}
                 {drawGroup(x2, m2, h2, COL.b, g2, s2, 2)}
                 <SvgText x={x1} y={hP - mP.b - 6} anchor="middle" size={11}>
-                  grupo 1
+                  {en ? 'group 1' : 'grupo 1'}
                 </SvgText>
                 <SvgText x={x2} y={hP - mP.b - 6} anchor="middle" size={11}>
-                  grupo 2
+                  {en ? 'group 2' : 'grupo 2'}
                 </SvgText>
               </Frame>
             </div>
@@ -195,10 +209,10 @@ export default function ErrorBarsOverlap() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cuándo se separan las barras frente a cuándo es significativo (escala: $|d|$ en errores estándar de $d$)" />
+            <RichText text={en ? "When bars separate versus when the difference is significant (scale: $|d|$ in standard errors of $d$)" : "Cuándo se separan las barras frente a cuándo es significativo (escala: $|d|$ en errores estándar de $d$)"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${wB} ${hM}`} width={wB} height={hM} role="img" aria-label="Umbral de significación y umbrales de separación de las barras de cada tipo" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${wB} ${hM}`} width={wB} height={hM} role="img" aria-label={en ? "Significance threshold and separation thresholds for each bar type" : "Umbral de significación y umbrales de separación de las barras de cada tipo"} style={{ display: 'block', maxWidth: '100%' }}>
               {/* zona de significación */}
               <rect x={sxM(tc)} y={mM.t} width={Math.max(0, sxM(ZMAX) - sxM(tc))} height={hM - mM.t - mM.b} fill="var(--ink-2)" fillOpacity={0.08} />
               {rows.map((b, i) => {
@@ -212,12 +226,12 @@ export default function ErrorBarsOverlap() {
                 return (
                   <g key={b} opacity={active ? 1 : 0.62}>
                     <SvgText x={mM.l - 8} y={yy + 4} anchor="end" size={11} color={active ? 'var(--ink)' : 'var(--ink-2)'}>
-                      {BAR_NAME[b]}
+                      {names[b]}
                     </SvgText>
                     <line x1={x0} x2={xe} y1={yy} y2={yy} stroke={BAR_COL[b]} strokeWidth={active ? 8 : 6} strokeLinecap="butt" />
                     {th > ZMAX && (
                       <SvgText x={xe - 3} y={yy - 9} anchor="end" size={10}>
-                        {`se separan a ${f2(th, 1)} →`}
+                        {en ? `separate at ${f2(th, 1)} →` : `se separan a ${f2(th, 1)} →`}
                       </SvgText>
                     )}
                     {mismatchHi > mismatchLo && mismatchLo < ZMAX && (
@@ -228,7 +242,7 @@ export default function ErrorBarsOverlap() {
               })}
               <line x1={sxM(tc)} x2={sxM(tc)} y1={mM.t} y2={hM - mM.b} stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 3" />
               <SvgText x={sxM(tc) + 4} y={mM.t + 9} size={10.5}>
-                {`p < 0.05 desde ${f2(tc, 2)}`}
+                {en ? `p < 0.05 from ${f2(tc, 2)}` : `p < 0.05 desde ${f2(tc, 2)}`}
               </SvgText>
               <line x1={sxM(az)} x2={sxM(az)} y1={mM.t + 14} y2={hM - mM.b} stroke="var(--ink)" strokeWidth={2.4} />
               <circle cx={sxM(az)} cy={hM - mM.b} r={4.5} fill="var(--ink)" />
@@ -243,7 +257,7 @@ export default function ErrorBarsOverlap() {
                 </g>
               ))}
               <text x={(mM.l + wB - mM.r) / 2} y={hM - 5} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fill: 'var(--ink-2)' }}>
-                |d| / error estándar de d
+                {en ? '|d| / standard error of d' : '|d| / error estándar de d'}
               </text>
             </svg>
           </div>
@@ -252,10 +266,10 @@ export default function ErrorBarsOverlap() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'las barras de ese tipo se solapan hasta aquí', color: BAR_COL[bar], kind: 'line' },
-            { label: 'zona de discrepancia entre la lectura visual y el test', color: 'var(--viz-8)', kind: 'area' },
-            { label: 'umbral de significación (a su derecha, p < 0.05)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'tu diferencia', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'bars of this type overlap up to here' : 'las barras de ese tipo se solapan hasta aquí', color: BAR_COL[bar], kind: 'line' },
+            { label: en ? 'visual–test disagreement region' : 'zona de discrepancia entre la lectura visual y el test', color: 'var(--viz-8)', kind: 'area' },
+            { label: en ? 'significance threshold (p < 0.05 to its right)' : 'umbral de significación (a su derecha, p < 0.05)', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'your difference' : 'tu diferencia', color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, LineChart, num, useNarrow } from '@/widgets/kit';
 import { exactRisk, hastieRisk, simulateMinNorm } from './lib';
@@ -18,7 +20,10 @@ const C_EX = 'var(--viz-1)';
 const C_SIM = 'var(--viz-5)';
 type Model = 'well' | 'mis';
 
-export default function AsymptoticVsSim() {
+export default function AsymptoticVsSim({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const narrow = useNarrow();
   const [lsnr, setLsnr] = useState(Math.log10(5));
   const [n, setN] = useState<'10' | '25' | '50'>('25');
@@ -87,7 +92,7 @@ export default function AsymptoticVsSim() {
   const nullRisk = r2;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setLsnr(Math.log10(5));
@@ -95,21 +100,21 @@ export default function AsymptoticVsSim() {
         setModel('well');
         setA(1);
       }}
-      hint="Compara las tres curvas con n = 10 y con n = 50. Baja la SNR por debajo de 1 y pasa al modelo mal especificado."
+      hint={tr("Compara las tres curvas con n = 10 y con n = 50. Baja la SNR por debajo de 1 y pasa al modelo mal especificado.", "Compare the three curves with n = 10 and n = 50. Lower the SNR below 1 and switch to the misspecified model.")}
       controls={
         <>
-          <Slider label="SNR $= r^2/\sigma^2$ (escala log)" value={lsnr} min={-0.6} max={1.4} step={0.01} onChange={setLsnr} format={() => num(snr, 2)} />
-          <Segmented label="Tamaño $n$ de la simulación" value={n} onChange={setN} options={[{ value: '10', label: '10' }, { value: '25', label: '25' }, { value: '50', label: '50' }]} />
-          <Segmented<Model> label="Modelo" value={model} onChange={setModel} options={[{ value: 'well', label: 'bien especificado' }, { value: 'mis', label: 'mal especificado' }]} />
-          <Slider label="Decaimiento $a$ del sesgo de aproximación" value={a} min={0.1} max={3} step={0.05} onChange={setA} format={(v) => num(v, 2)} disabled={model === 'well'} />
+          <Slider label={tr("SNR $= r^2/\\sigma^2$ (escala log)", "SNR $= r^2/\\sigma^2$ (log scale)")} value={lsnr} min={-0.6} max={1.4} step={0.01} onChange={setLsnr} format={() => num(snr, 2)} />
+          <Segmented label={tr("Tamaño $n$ de la simulación", "Simulation size $n$")} value={n} onChange={setN} options={[{ value: '10', label: '10' }, { value: '25', label: '25' }, { value: '50', label: '50' }]} />
+          <Segmented<Model> label={tr("Modelo", "Model")} value={model} onChange={setModel} options={[{ value: 'well', label: tr("bien especificado", "well specified") }, { value: 'mis', label: tr("mal especificado", "misspecified") }]} />
+          <Slider label={tr("Decaimiento $a$ del sesgo de aproximación", "Approximation-bias decay $a$")} value={a} min={0.1} max={3} step={0.05} onChange={setA} format={(v) => num(v, 2)} disabled={model === 'well'} />
         </>
       }
       readouts={
         <>
-          <Readout label="Riesgo nulo $r^2$ (predecir 0)" value={num(nullRisk, 2)} />
-          {model === 'well' && <Readout label="Mínimo local en $\gamma > 1$: $\gamma^* = \sqrt{\text{SNR}}/(\sqrt{\text{SNR}} - 1)$" value={snr > 1 ? `${num(gStar, 3)}, riesgo ${num(hastieRisk(gStar, r2, s2), 3)}` : 'no hay (SNR ≤ 1)'} />}
-          {model === 'mis' && <Readout label="Mejor $\gamma > 1$ (rejilla)" value={`${num(over[0], 2)}, riesgo ${num(over[1], 3)}`} />}
-          <Readout label="Mínimo global en la rejilla $\gamma \in [0.05, 20]$" value={`γ = ${num(gmin[0], 2)}, riesgo ${num(gmin[1], 3)}`} emphasis />
+          <Readout label={tr("Riesgo nulo $r^2$ (predecir 0)", "Null risk $r^2$ (predict 0)")} value={num(nullRisk, 2)} />
+          {model === 'well' && <Readout label={tr("Mínimo local en $\\gamma > 1$: $\\gamma^* = \\sqrt{\\text{SNR}}/(\\sqrt{\\text{SNR}} - 1)$", "Local minimum at $\\gamma > 1$: $\\gamma^* = \\sqrt{\\text{SNR}}/(\\sqrt{\\text{SNR}} - 1)$")} value={snr > 1 ? `${num(gStar, 3)}${tr(", riesgo ", ", risk ")}${num(hastieRisk(gStar, r2, s2), 3)}` : tr("no hay (SNR ≤ 1)", "none (SNR ≤ 1)")} />}
+          {model === 'mis' && <Readout label={tr("Mejor $\\gamma > 1$ (rejilla)", "Best $\\gamma > 1$ (grid)")} value={`${num(over[0], 2)}${tr(", riesgo ", ", risk ")}${num(over[1], 3)}`} />}
+          <Readout label={tr("Mínimo global en la rejilla $\\gamma \\in [0.05, 20]$", "Global grid minimum $\\gamma \\in [0.05, 20]$")} value={`γ = ${num(gmin[0], 2)}${tr(", riesgo ", ", risk ")}${num(gmin[1], 3)}`} emphasis />
           <Callout tone={gmin[0] > 1 ? 'good' : 'info'}>
             <RichText
               text={
@@ -118,7 +123,7 @@ export default function AsymptoticVsSim() {
                   : gmin[1] >= nullRisk * 0.999
                     ? String.raw`Con esta SNR y este $a$ ningún $\gamma$ mejora al riesgo nulo: predecir 0 es lo mejor que puede hacer la mínima norma.`
                     : gmin[0] > 1
-                      ? 'Mal especificado con $a$ pequeño: cada característica nueva trae señal y el mínimo global pasa al régimen sobreparametrizado.'
+                      ? tr("Mal especificado con $a$ pequeño: cada característica nueva trae señal y el mínimo global pasa al régimen sobreparametrizado.", "Misspecified with small $a$: each new feature brings signal and the global minimum shifts to the overparameterized regime.")
                       : String.raw`Mal especificado, pero con $a$ grande pocas características ya capturan casi toda la señal: el mínimo sigue en $\gamma < 1$.`
               }
             />
@@ -130,14 +135,14 @@ export default function AsymptoticVsSim() {
         height={narrow ? 280 : 340}
         endDots={false}
         series={[
-          { name: 'asintótica (γ < 1)', points: theory.lo, color: C_TH },
-          { name: 'asintótica (γ > 1)', points: theory.hi, color: C_TH, dashed: true },
-          { name: `exacta con n = ${N}`, points: exact, color: C_EX },
-          { name: `simulación con n = ${N}`, points: sim, color: C_SIM },
-          { name: 'riesgo nulo', points: [[0.05, nullRisk], [20, nullRisk]], color: 'var(--ink-3)', dashed: true },
+          { name: tr("asintótica (γ < 1)", "asymptotic (γ < 1)"), points: theory.lo, color: C_TH },
+          { name: tr("asintótica (γ > 1)", "asymptotic (γ > 1)"), points: theory.hi, color: C_TH, dashed: true },
+          { name: `${tr("exacta con n = ", "exact with n = ")}${N}`, points: exact, color: C_EX },
+          { name: `${tr("simulación con n = ", "simulation with n = ")}${N}`, points: sim, color: C_SIM },
+          { name: tr("riesgo nulo", "null risk"), points: [[0.05, nullRisk], [20, nullRisk]], color: 'var(--ink-3)', dashed: true },
         ]}
         x={{ label: 'γ = p/n (log)', log: true, domain: [0.05, 20] }}
-        y={{ label: 'riesgo de test', domain: [0, 3] }}
+        y={{ label: tr("riesgo de test", "test risk"), domain: [0, 3] }}
       />
     </Widget>
   );

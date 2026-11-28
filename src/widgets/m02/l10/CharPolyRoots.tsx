@@ -19,6 +19,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { charPolyCoeffs, polyEval, polyRoots, cmul, cfmt, num, tn, px, PlotText, ClientOnly, useNarrow, type C } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 3 de m02-l10: raíces del polinomio característico.
@@ -56,7 +58,9 @@ function Cross({ at, size = 6 }: { at: Vec2; size?: number }) {
   );
 }
 
-export default function CharPolyRoots() {
+export default function CharPolyRoots({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [mode, setMode] = useState<Mode>('2');
   const [A, setA] = useState<number[][]>(DEFAULTS['2']);
   const [trail, setTrail] = useState<C[][]>([]);
@@ -111,12 +115,13 @@ export default function CharPolyRoots() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => changeMode(mode)}
-      hint="Arrastra horizontalmente los números de $\mat{A}$ o usa el deslizador de $a_{21}$, y sigue el rastro de las raíces."
+      hint={english ? 'Drag the numbers in $\\mat{A}$ horizontally or use the $a_{21}$ slider, and follow the roots’ trail.' : 'Arrastra horizontalmente los números de $\\mat{A}$ o usa el deslizador de $a_{21}$, y sigue el rastro de las raíces.'}
       controls={
         <>
           <Segmented
-            label="Tamaño"
+            label={english ? 'Size' : 'Tamaño'}
             value={mode}
             options={[
               { value: '2', label: '2 × 2' },
@@ -124,7 +129,7 @@ export default function CharPolyRoots() {
             ]}
             onChange={changeMode}
           />
-          <ControlGroup title="Matriz A">
+          <ControlGroup title={english ? 'Matrix A' : 'Matriz A'}>
             <ClientOnly minHeight={n * 32}>
               <MatrixInput value={A} onChange={update} step={0.05} name="A" columnColors={[ROLE.e1, ROLE.e2, ROLE.e3].slice(0, n)} />
             </ClientOnly>
@@ -156,7 +161,7 @@ export default function CharPolyRoots() {
           <Readout label="$\det\mat{A}$" value={num(det, 3)} emphasis />
           {pairNote && (
             <Callout tone="info">
-              <RichText text="Un par conjugado $a \pm bi$: su suma $2a$ y su producto $a^2 + b^2$ son reales, por eso traza y determinante siguen siéndolo." />
+              <RichText text={english ? 'A conjugate pair $a \\pm bi$: its sum $2a$ and product $a^2 + b^2$ are real, so trace and determinant remain real.' : 'Un par conjugado $a \\pm bi$: su suma $2a$ y su producto $a^2 + b^2$ son reales, por eso traza y determinante siguen siéndolo.'} />
             </Callout>
           )}
         </>
@@ -165,9 +170,9 @@ export default function CharPolyRoots() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.25rem' }}>
-            <RichText text="$p(\lambda) = \det(\mat{A} - \lambda\mat{I})$ en la recta real" />
+            <RichText text={english ? '$p(\\lambda) = \\det(\\mat{A} - \\lambda\\mat{I})$ on the real line' : '$p(\\lambda) = \\det(\\mat{A} - \\lambda\\mat{I})$ en la recta real'} />
           </div>
-          <Plot x={xr} y={[-yScale * 1.1, yScale * 1.1]} equal={false} height={plotH} grid="major" margin={{ left: 36, bottom: 26, top: 8, right: 8 }} ariaLabel="Gráfica del polinomio característico">
+          <Plot x={xr} y={[-yScale * 1.1, yScale * 1.1]} equal={false} height={plotH} grid="major" margin={{ left: 36, bottom: 26, top: 8, right: 8 }} ariaLabel={english ? 'Characteristic polynomial graph' : 'Gráfica del polinomio característico'}>
             <FunctionGraph f={(x) => polyEval(coeffs, x)} color={ROLE.u} width={2.25} />
             {roots
               .filter((z) => z[1] !== 0 && z[1] > 0)
@@ -185,8 +190,8 @@ export default function CharPolyRoots() {
           </Plot>
         </div>
         <div>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.25rem' }}>Raíces en el plano complejo</div>
-          <Plot x={xr} y={[-half * 0.9, half * 0.9]} height={plotH} grid="major" margin={{ left: 26, bottom: 22, top: 8, right: 8 }} ariaLabel="Raíces en el plano complejo">
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.25rem' }}>{english ? 'Roots in the complex plane' : 'Raíces en el plano complejo'}</div>
+          <Plot x={xr} y={[-half * 0.9, half * 0.9]} height={plotH} grid="major" margin={{ left: 26, bottom: 22, top: 8, right: 8 }} ariaLabel={english ? 'Roots in the complex plane' : 'Raíces en el plano complejo'}>
             <TrailDots trail={trail} />
             {roots
               .filter((z) => z[1] > 0)
@@ -209,9 +214,9 @@ export default function CharPolyRoots() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'autovalor (raíz de $p$); hueco a la izquierda: parte real de un par complejo', color: ROOT, kind: 'dot' },
-            { label: 'rastro al mover $\\mat{A}$', color: 'var(--ink-3)', kind: 'dot' },
-            { label: 'aspa: centro $\\tr\\mat{A}/n$', color: 'var(--ink)', kind: 'dot' },
+            { label: english ? 'eigenvalue (root of $p$); hollow on the left: real part of a complex pair' : 'autovalor (raíz de $p$); hueco a la izquierda: parte real de un par complejo', color: ROOT, kind: 'dot' },
+            { label: english ? 'trail as $\\mat{A}$ changes' : 'rastro al mover $\\mat{A}$', color: 'var(--ink-3)', kind: 'dot' },
+            { label: english ? 'cross: center $\\tr\\mat{A}/n$' : 'aspa: centro $\\tr\\mat{A}/n$', color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

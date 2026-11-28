@@ -34,6 +34,7 @@ interface BarEditorProps {
   /** etiqueta del casillero i (índice de valor, puede ser negativo o mayor que el rango) */
   tickLabel?: (valueIndex: number) => string;
   ariaLabel: string;
+  locale?: 'es' | 'en';
   /** dibujo bajo las barras y sobre ellas, en coordenadas de píxel del panel */
   behind?: (g: BarGeom) => ReactNode;
   front?: (g: BarGeom) => ReactNode;
@@ -58,6 +59,7 @@ export function BarEditor({
   step = 0.05,
   tickLabel,
   ariaLabel,
+  locale = 'es',
   behind,
   front,
   showPadding = true,
@@ -163,7 +165,7 @@ export function BarEditor({
                   strokeWidth={1.5}
                   tabIndex={editable ? 0 : undefined}
                   role={editable ? 'slider' : undefined}
-                  aria-label={editable ? `${ariaLabel}, posición ${i}` : undefined}
+                  aria-label={editable ? `${ariaLabel}, ${locale === 'en' ? 'position' : 'posición'} ${i}` : undefined}
                   aria-valuemin={editable ? domain[0] : undefined}
                   aria-valuemax={editable ? domain[1] : undefined}
                   aria-valuenow={editable ? v : undefined}

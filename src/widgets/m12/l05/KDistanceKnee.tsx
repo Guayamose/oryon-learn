@@ -31,7 +31,9 @@ const kneeEps = (key: Key, k: number) => {
   return y[kneeIndex(y)];
 };
 
-export default function KDistanceKnee() {
+export default function KDistanceKnee({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const groupName = (name: string) => en ? name.replace('nube', 'cloud').replace('grupo denso', 'dense group').replace('grupo difuso', 'diffuse group') : name;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [key, setKey] = useState<Key>('tres');
@@ -93,34 +95,34 @@ export default function KDistanceKnee() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra la línea horizontal (o usa el deslizador de ε) y mira cómo cambia el clustering. Activa «colorear por grupo» para ver a qué grupo pertenece cada tramo de la curva."
+      hint={en ? "Drag the horizontal line (or use the ε slider) to see how clustering changes. Enable “color by group” to see the generating group of each curve segment." : "Arrastra la línea horizontal (o usa el deslizador de ε) y mira cómo cambia el clustering. Activa «colorear por grupo» para ver a qué grupo pertenece cada tramo de la curva."}
       controls={
         <>
           <Segmented<Key>
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={key}
             onChange={changeKey}
             options={[
-              { value: 'tres', label: 'Tres nubes iguales' },
-              { value: 'dens', label: 'Densidades distintas' },
+              { value: 'tres', label: (en ? "Three equal clouds" : 'Tres nubes iguales') },
+              { value: 'dens', label: (en ? "Different densities" : 'Densidades distintas') },
             ]}
           />
           <Slider label="$k = \text{minPts}$" value={k} min={2} max={12} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="Radio $\varepsilon$" value={eps} min={0.02} max={Math.round(ymax * 100) / 100} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Toggle label="Colorear la curva por grupo" checked={byGroup} onChange={setByGroup} />
-          <Button onClick={() => setEps(Math.round(ys[knee] * 100) / 100)}>Ir al codo</Button>
+          <Slider label={en ? "Radius $\\varepsilon$" : "Radio $\\varepsilon$"} value={eps} min={0.02} max={Math.round(ymax * 100) / 100} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Toggle label={en ? "Color curve by group" : "Colorear la curva por grupo"} checked={byGroup} onChange={setByGroup} />
+          <Button onClick={() => setEps(Math.round(ys[knee] * 100) / 100)}>{en ? "Go to knee" : "Ir al codo"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Codo del gráfico (ε sugerido)" value={num(ys[knee], 2)} emphasis />
-          <Readout label="Clusters / ruido" value={`${res.count} / ${nNoise} puntos`} />
+          <Readout label={en ? "Plot knee (suggested ε)" : "Codo del gráfico (ε sugerido)"} value={num(ys[knee], 2)} emphasis />
+          <Readout label={en ? "Clusters / noise" : "Clusters / ruido"} value={`${res.count} / ${nNoise} ${en ? "points" : "puntos"}`} />
           {groupStats.map((s) => (
-            <Readout key={s.g} label={`${s.name}: mediana de la ${k}-dist. · ruido`} value={`${num(s.median, 2)} · ${num(100 * s.noise, 0)} %`} color={groupCol(s.g)} />
+            <Readout key={s.g} label={`${groupName(s.name)}: ${en ? "median" : "mediana de la"} ${k}-dist. · ${en ? "noise" : "ruido"}`} value={`${num(s.median, 2)} · ${num(100 * s.noise, 0)} %`} color={groupCol(s.g)} />
           ))}
-          <Readout label={`Ruido uniforme: mediana de la ${k}-dist.`} value={num(noiseMed, 2)} color={NEUTRAL} />
+          <Readout label={`${en ? "Uniform noise: median" : "Ruido uniforme: mediana de la"} ${k}-dist.`} value={num(noiseMed, 2)} color={NEUTRAL} />
           <Callout tone="info">
-            <RichText text={`La $k$-distancia de un punto es el menor $\\varepsilon$ con el que sería núcleo. Un punto con $k$-distancia por encima de la línea es ruido o frontera.`} />
+            <RichText text={(en ? `A point’s $k$-distance is the smallest $\\varepsilon$ at which it would be core. A point with $k$-distance above the line is noise or border.` : `La $k$-distancia de un punto es el menor $\\varepsilon$ con el que sería núcleo. Un punto con $k$-distancia por encima de la línea es ruido o frontera.`)} />
           </Callout>
         </>
       }
@@ -128,22 +130,22 @@ export default function KDistanceKnee() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 5fr) minmax(0, 6fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={byGroup ? 'Grupos que generaron los datos (verdad)' : `DBSCAN con $\\varepsilon = ${num(eps, 2)}$ y $\\text{minPts} = ${k}$`} />
+            <RichText text={byGroup ? (en ? "Groups that generated the data (ground truth)" : 'Grupos que generaron los datos (verdad)') : (en ? `DBSCAN with $\\varepsilon = ${num(eps, 2)}$ and $\\text{minPts} = ${k}$` : `DBSCAN con $\\varepsilon = ${num(eps, 2)}$ y $\\text{minPts} = ${k}$`)} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Resultado de DBSCAN con el epsilon elegido" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "DBSCAN result with selected epsilon" : "Resultado de DBSCAN con el epsilon elegido"} style={{ display: 'block', maxWidth: '100%' }}>
             {byGroup ? <PointMarks pts={ds.pts} sx={sx} sy={sy} labels={ds.group} colors={groupCol} /> : <PointMarks pts={ds.pts} sx={sx} sy={sy} labels={sized.labels} kinds={res.kind} colors={colorOfLabel} />}
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Gráfico de $${k}$-distancias, de menor a mayor`} />
+            <RichText text={(en ? `Plot of $${k}$-distances, sorted ascending` : `Gráfico de $${k}$-distancias, de menor a mayor`)} />
           </div>
           <svg
             viewBox={`0 0 ${Wq} ${Hq}`}
             width={Wq}
             height={Hq}
             role="img"
-            aria-label="Gráfico de k-distancias ordenadas con una línea horizontal arrastrable"
+            aria-label={en ? "Sorted k-distance plot with a draggable horizontal line" : "Gráfico de k-distancias ordenadas con una línea horizontal arrastrable"}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'ns-resize' }}
             onPointerDown={(e) => {
               drag.current = true;
@@ -178,7 +180,7 @@ export default function KDistanceKnee() {
             </SvgText>
             <path d={`M${bx(knee)},${by(ys[knee]) - 9}l6,9l-6,9l-6,-9z`} fill="none" stroke="var(--ink)" strokeWidth={1.6} />
             <SvgText x={bx(knee) - 10} y={by(ys[knee]) - 10} anchor="end" color="var(--ink)">
-              codo
+              {en ? "knee" : "codo"}
             </SvgText>
           </svg>
         </div>
@@ -187,14 +189,14 @@ export default function KDistanceKnee() {
         items={
           byGroup
             ? [
-                ...ds.names.map((nm, g) => ({ label: nm, color: groupCol(g), kind: 'dot' as const })),
-                { label: 'ruido uniforme', color: NEUTRAL, kind: 'dot' as const },
-                { label: 'ε (arrastra)', color: 'var(--viz-5)', kind: 'line' as const },
+                ...ds.names.map((nm, g) => ({ label: groupName(nm), color: groupCol(g), kind: 'dot' as const })),
+                { label: (en ? "uniform noise" : 'ruido uniforme'), color: NEUTRAL, kind: 'dot' as const },
+                { label: (en ? "ε (drag)" : 'ε (arrastra)'), color: 'var(--viz-5)', kind: 'line' as const },
               ]
             : [
-                { label: `${k}-distancia de cada punto`, color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'ε (arrastra)', color: 'var(--viz-5)', kind: 'line' },
-                { label: 'codo (máxima distancia a la cuerda)', color: 'var(--ink)', kind: 'line' },
+                { label: `${k}-${en ? "distance of each point" : "distancia de cada punto"}`, color: 'var(--viz-1)', kind: 'dot' },
+                { label: (en ? "ε (drag)" : 'ε (arrastra)'), color: 'var(--viz-5)', kind: 'line' },
+                { label: (en ? "knee (maximum distance from chord)" : 'codo (máxima distancia a la cuerda)'), color: 'var(--ink)', kind: 'line' },
               ]
         }
       />

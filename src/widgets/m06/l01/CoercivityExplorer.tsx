@@ -218,7 +218,18 @@ const FNS: FnDef[] = [
 ];
 
 
-export default function CoercivityExplorer() {
+export default function CoercivityExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<FnId, string> = { exp: 'eˣ on ℝ', quadsin: 'x² + a·sin(bx)', arctan: 'arctan x on ℝ', open: 'x on (0, 2)', barrier: 'x + 1/x on (0, ∞)', compact: 'sin 3x + x/2 on [−2, 2]', jump: 'x² with f(0) = 1, on [−1, 1]' };
+  const why: Record<FnId, string> = {
+    exp: 'Coercivity fails: $f(x) \\to 0$ as $x \\to -\\infty$, not to $+\\infty$. The sublevel sets $(-\\infty, \\ln c]$ are closed but unbounded, hence not compact. The infimum $0$ is “attained at infinity”.',
+    quadsin: 'It is coercive ($x^2$ dominates bounded $a\\sin(bx)$) and continuous: every sublevel set is compact and a global minimum exists. For large $a$ there are multiple local minima: coercivity guarantees existence, not uniqueness or that descent finds the global minimum.',
+    arctan: 'It is continuous and bounded below, yet has no minimum: coercivity fails (sublevel sets are unbounded). The infimum $-\\pi/2$ is reached only “at $-\\infty$”.',
+    open: 'The function is continuous and its domain bounded, but the domain is not closed: the candidate $x = 0$ lies outside. Sublevel sets $(0, c]$ are bounded but not closed, hence not compact. Compactness fails.',
+    barrier: 'The domain is open, yet a minimum exists (at $x = 1$, with value $2$): $f \\to +\\infty$ both near the boundary $x = 0$ and as $x \\to \\infty$. The sublevel sets $[x_1, x_2]$ are compact. This is the mechanism of barrier functions.',
+    compact: 'This is the classic Weierstrass case: a continuous function on a compact set attains its global minimum (and maximum). Notice the local minima: Weierstrass guarantees existence, not uniqueness.',
+    jump: 'The domain is compact, but $f$ is not continuous at $0$ (nor lower semicontinuous: $f(0) = 1 > \\liminf = 0$). For $c < 1$ sublevel sets have a hole at $0$ and are not closed. For $c \\ge 1$ they are compact, yet there is no minimum: compactness of a sublevel set suffices only if $f$ is continuous.',
+  };
   const [fid, setFid] = useState<FnId>('exp');
   const [c, setC] = useState(FNS[0].cInit);
   const [a, setA] = useState(3);
@@ -305,8 +316,8 @@ export default function CoercivityExplorer() {
   };
 
   const verdict = (() => {
-    if (attained) return { tone: 'good' as const, text: `Hay minimizador: $f(x^\\star) = ${short(inf.value, 3)}$ en $x^\\star \\approx ${short(inf.x!, 3)}$. ` + fn.why };
-    return { tone: 'warn' as const, text: `El ínfimo es ${short(inf.value, 3)} y no se alcanza. ` + fn.why };
+    if (attained) return { tone: 'good' as const, text: (en ? `A minimizer exists: $f(x^\\star) = ${short(inf.value, 3)}$ at $x^\\star \\approx ${short(inf.x!, 3)}$. ` : `Hay minimizador: $f(x^\\star) = ${short(inf.value, 3)}$ en $x^\\star \\approx ${short(inf.x!, 3)}$. `) + (en ? why[fid] : fn.why) };
+    return { tone: 'warn' as const, text: (en ? `The infimum is ${short(inf.value, 3)} and is not attained. ` : `El ínfimo es ${short(inf.value, 3)} y no se alcanza. `) + (en ? why[fid] : fn.why) };
   })();
 
   const plotH = narrow ? 300 : 400;
@@ -314,15 +325,15 @@ export default function CoercivityExplorer() {
   return (
     <Widget
       onReset={reset}
-      hint="Mueve el nivel $c$: el segmento grueso de la franja inferior es el conjunto de subnivel $\{f \le c\}$. Un círculo vacío es un extremo que no pertenece al conjunto."
+      hint={en ? String.raw`Move level $c$: the thick segment in the lower band is the sublevel set $\{f \le c\}$. A hollow circle is an endpoint outside the set.` : String.raw`Mueve el nivel $c$: el segmento grueso de la franja inferior es el conjunto de subnivel $\{f \le c\}$. Un círculo vacío es un extremo que no pertenece al conjunto.`}
       controls={
         <>
-          <Select label="Función" value={fid} options={FNS.map((q) => ({ value: q.id, label: q.label }))} onChange={pick} />
-          <Slider label="Nivel $c$" value={c} min={fn.cRange[0]} max={fn.cRange[1]} step={0.02} onChange={setC} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Select label={en ? 'Function' : 'Función'} value={fid} options={FNS.map((q) => ({ value: q.id, label: en ? labels[q.id] : q.label }))} onChange={pick} />
+          <Slider label={en ? 'Level $c$' : 'Nivel $c$'} value={c} min={fn.cRange[0]} max={fn.cRange[1]} step={0.02} onChange={setC} format={(v) => num(v, 2)} color="var(--viz-2)" />
           {fid === 'quadsin' && (
             <>
-              <Slider label="Amplitud $a$" value={a} min={0} max={8} step={0.1} onChange={setA} format={(v) => num(v, 1)} color="var(--viz-1)" />
-              <Slider label="Frecuencia $b$" value={b} min={0.5} max={5} step={0.1} onChange={setB} format={(v) => num(v, 1)} color="var(--viz-3)" />
+              <Slider label={en ? 'Amplitude $a$' : 'Amplitud $a$'} value={a} min={0} max={8} step={0.1} onChange={setA} format={(v) => num(v, 1)} color="var(--viz-1)" />
+              <Slider label={en ? 'Frequency $b$' : 'Frecuencia $b$'} value={b} min={0.5} max={5} step={0.1} onChange={setB} format={(v) => num(v, 1)} color="var(--viz-3)" />
             </>
           )}
         </>
@@ -330,26 +341,26 @@ export default function CoercivityExplorer() {
       readouts={
         <>
           <Readout label="$\inf f$" value={num(inf.value, 3)} emphasis />
-          <Readout label="¿Se alcanza?" value={attained ? `sí, en x = ${num(inf.x!, 3)}` : 'no'} color={attained ? 'var(--viz-3)' : 'var(--viz-8)'} />
-          <Readout label="Subnivel $\{f \le c\}$" value={empty ? 'vacío' : sub.map((s) => `${s.aKind === 'open' ? '(' : '['}${Number.isFinite(s.a) ? num(s.a, 2) : '−∞'}, ${Number.isFinite(s.b) ? num(s.b, 2) : '∞'}${s.bKind === 'open' ? ')' : ']'}`).join(' ∪ ')} />
-          <Readout label="Acotado" value={empty ? '·' : bounded ? 'sí' : 'no'} />
-          <Readout label="Cerrado" value={empty ? '·' : closed ? 'sí' : 'no'} />
-          <Readout label="Compacto" value={empty ? '·' : compact ? 'sí' : 'no'} emphasis={compact} />
-          {fid === 'quadsin' && <Readout label="Mínimos locales" value={String(locals.length)} />}
+          <Readout label={en ? 'Attained?' : '¿Se alcanza?'} value={attained ? `${en ? 'yes, at' : 'sí, en'} x = ${num(inf.x!, 3)}` : 'no'} color={attained ? 'var(--viz-3)' : 'var(--viz-8)'} />
+          <Readout label={en ? String.raw`Sublevel $\{f \le c\}$` : String.raw`Subnivel $\{f \le c\}$`} value={empty ? (en ? 'empty' : 'vacío') : sub.map((s) => `${s.aKind === 'open' ? '(' : '['}${Number.isFinite(s.a) ? num(s.a, 2) : '−∞'}, ${Number.isFinite(s.b) ? num(s.b, 2) : '∞'}${s.bKind === 'open' ? ')' : ']'}`).join(' ∪ ')} />
+          <Readout label={en ? 'Bounded' : 'Acotado'} value={empty ? '·' : bounded ? (en ? 'yes' : 'sí') : 'no'} />
+          <Readout label={en ? 'Closed' : 'Cerrado'} value={empty ? '·' : closed ? (en ? 'yes' : 'sí') : 'no'} />
+          <Readout label={en ? 'Compact' : 'Compacto'} value={empty ? '·' : compact ? (en ? 'yes' : 'sí') : 'no'} emphasis={compact} />
+          {fid === 'quadsin' && <Readout label={en ? 'Local minima' : 'Mínimos locales'} value={String(locals.length)} />}
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={vx} y={vy} equal={false} height={plotH} grid="major" ticks={!narrow} margin={{ left: 26, right: 10, top: 10, bottom: 22 }} ariaLabel={`Gráfica de ${fn.label} con el conjunto de subnivel y el ínfimo`}>
+      <Plot x={vx} y={vy} equal={false} height={plotH} grid="major" ticks={!narrow} margin={{ left: 26, right: 10, top: 10, bottom: 22 }} ariaLabel={en ? `Graph of ${labels[fid]} with the sublevel set and infimum` : `Gráfica de ${fn.label} con el conjunto de subnivel y el ínfimo`}>
         {/* franja inferior propia para el subnivel: tapa la rejilla y las marcas que caen en ella */}
         <Polygon points={[[vx[0], vy[0]], [vx[1], vy[0]], [vx[1], vy0[0]], [vx[0], vy0[0]]]} fill="var(--viz-surface)" fillOpacity={1} stroke="none" />
         <Segment from={[vx[0], vy0[0]]} to={[vx[1], vy0[0]]} color="var(--ink-3)" width={0.75} opacity={0.5} />
         {/* nivel c y nivel del ínfimo */}
         <Segment from={[vx[0], c]} to={[vx[1], c]} color="var(--viz-2)" width={1.5} dashed />
         <Segment from={[vx[0], inf.value]} to={[vx[1], inf.value]} color="var(--ink-2)" width={1.25} dashed opacity={0.8} />
-        <PlotText at={[vx[1], inf.value]} anchor="end" offset={[-4, -8]}>ínfimo</PlotText>
+        <PlotText at={[vx[1], inf.value]} anchor="end" offset={[-4, -8]}>{en ? 'infimum' : 'ínfimo'}</PlotText>
         {/* dominio */}
         {Number.isFinite(dom.a) && <Segment from={[dom.a, vy[0]]} to={[dom.a, vy[1]]} color="var(--ink-3)" width={1} dashed opacity={0.6} />}
         {Number.isFinite(dom.b) && <Segment from={[dom.b, vy[0]]} to={[dom.b, vy[1]]} color="var(--ink-3)" width={1} dashed opacity={0.6} />}
@@ -410,9 +421,9 @@ export default function CoercivityExplorer() {
         <Legend
           items={[
             { label: `$${fn.tex}$`, color: 'var(--viz-1)', kind: 'line' },
-            { label: 'nivel $c$ y subnivel $\\{f \\le c\\}$', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'ínfimo', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'minimizador', color: 'var(--viz-3)', kind: 'dot' },
+            { label: en ? 'level $c$ and sublevel $\\{f \\le c\\}$' : 'nivel $c$ y subnivel $\\{f \\le c\\}$', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'infimum' : 'ínfimo', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'minimizer' : 'minimizador', color: 'var(--viz-3)', kind: 'dot' },
           ]}
         />
       </div>

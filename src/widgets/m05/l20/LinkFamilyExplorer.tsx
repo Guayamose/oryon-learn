@@ -52,7 +52,10 @@ function simulate(fam: FamKey, mu: number, u: number): number {
   return mu * Math.max(t, 0.05) ** 3;
 }
 
-export default function LinkFamilyExplorer() {
+export default function LinkFamilyExplorer({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const familyNames: Record<FamKey, string> = { normal: 'normal', binomial: 'binomial', poisson: 'Poisson', gamma: 'gamma' };
+  const linkNames: Record<LinkKey, string> = { identity: 'identity', logit: 'logit', probit: 'probit', log: 'log', inverse: 'inverse' };
   const narrow = useNarrow();
   const [fam, setFam] = useState<FamKey>('poisson');
   const [link, setLink] = useState<LinkKey>('log');
@@ -170,6 +173,15 @@ export default function LinkFamilyExplorer() {
     : isCanon
       ? `Enlace canónico: el predictor lineal es el parámetro natural, $\\theta = \\eta$ (para la gamma, salvo el signo). Las ecuaciones de verosimilitud serán $\\mat{X}\\T(\\vb{y} - \\vb{\\mu}) = \\vb{0}$.`
       : `Enlace válido para estos coeficientes, pero no canónico: el canónico de la ${F.label} es $g(\\mu) = ${F.canonicalTex}$. Funciona igual de bien, pero pierde algunas propiedades algebraicas.`;
+  const messageEn = bad
+    ? fam === 'poisson' || fam === 'gamma'
+      ? `With the ${linkNames[link]} link, $\\eta = \\beta_0 + \\beta_1 x$ yields $\\mu \\le 0$ (or infinite) over ${pctBad}% of the range: the ${familyNames[fam]} family does not admit those means, so no data can be simulated. Maximum likelihood fitting must avoid that region or fail.`
+      : fam === 'binomial'
+        ? `With the ${linkNames[link]} link, the mean falls outside $(0, 1)$ over ${pctBad}% of the range: it is not a probability. ${link === 'identity' ? 'This is the linear probability model, which only works away from the extremes.' : link === 'log' ? 'This is the log-binomial model: it gives direct risk ratios but is valid only while $\\eta < 0$.' : 'This link does not map $\\R$ into $(0, 1)$.'}`
+        : `With the ${linkNames[link]} link, $\\eta$ passes through 0 and the mean $1/\\eta$ becomes infinite: the model is undefined in that region.`
+    : isCanon
+      ? `Canonical link: the linear predictor is the natural parameter, $\\theta = \\eta$ (apart from the sign for gamma). The likelihood equations are $\\mat{X}\\T(\\vb{y} - \\vb{\\mu}) = \\vb{0}$.`
+      : `This link is valid for these coefficients but is not canonical: the canonical link for the ${familyNames[fam]} family is $g(\\mu) = ${F.canonicalTex}$. It works equally well but loses some algebraic properties.`;
 
   const reset = (k: FamKey = 'poisson') => {
     setFam(k);
@@ -184,25 +196,26 @@ export default function LinkFamilyExplorer() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => reset()}
-      hint="Empieza con Poisson y enlace log; después cambia a identidad y baja $\beta_0$. Mira también cómo cambia la anchura de la banda con la media en cada familia."
+      hint={en ? 'Start with Poisson and the log link; then switch to identity and lower $\\beta_0$. Also observe how the band width changes with the mean in each family.' : 'Empieza con Poisson y enlace log; después cambia a identidad y baja $\\beta_0$. Mira también cómo cambia la anchura de la banda con la media en cada familia.'}
       controls={
         <>
-          <Segmented label="Familia" value={fam} options={(Object.keys(FAMILIES) as FamKey[]).map((k) => ({ value: k, label: FAMILIES[k].label }))} onChange={(k) => reset(k)} />
-          <Segmented label="Enlace $g$" value={link} options={(Object.keys(LINKS) as LinkKey[]).map((k) => ({ value: k, label: LINKS[k].label + (FAMILIES[fam].canonical === k ? ' (canónico)' : '') }))} onChange={(k) => setLink(k)} />
-          <Slider label="Intercepto $\beta_0$" value={b0} min={-2} max={3} step={0.05} onChange={setB0} format={(v) => f2(v, 2)} />
-          <Slider label="Pendiente $\beta_1$" value={b1} min={-1.5} max={1.5} step={0.05} onChange={setB1} format={(v) => f2(v, 2)} />
+          <Segmented label={en ? 'Family' : 'Familia'} value={fam} options={(Object.keys(FAMILIES) as FamKey[]).map((k) => ({ value: k, label: en ? familyNames[k] : FAMILIES[k].label }))} onChange={(k) => reset(k)} />
+          <Segmented label={en ? 'Link $g$' : 'Enlace $g$'} value={link} options={(Object.keys(LINKS) as LinkKey[]).map((k) => ({ value: k, label: (en ? linkNames[k] : LINKS[k].label) + (FAMILIES[fam].canonical === k ? (en ? ' (canonical)' : ' (canónico)') : '') }))} onChange={(k) => setLink(k)} />
+          <Slider label={en ? 'Intercept $\\beta_0$' : 'Intercepto $\\beta_0$'} value={b0} min={-2} max={3} step={0.05} onChange={setB0} format={(v) => f2(v, 2)} />
+          <Slider label={en ? 'Slope $\\beta_1$' : 'Pendiente $\\beta_1$'} value={b1} min={-1.5} max={1.5} step={0.05} onChange={setB1} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Enlace y su inversa" tex value={`g(\\mu) = ${L.gTex},\\quad \\mu = ${L.invTex}`} />
-          <Readout label="Función de varianza y soporte de la media" tex value={`V(\\mu) = ${F.VTex},\\quad ${F.rangeTex}`} />
-          <Readout label="Rango de $\eta$ en $x \in [-3, 3]$" value={`[${f2(d.etaLo, 2)}, ${f2(d.etaHi, 2)}]`} />
-          <Readout label="Medias imposibles" value={`${Math.round(100 * d.fracBad)} % del rango de x`} color={bad ? C_BAD : undefined} emphasis={bad} />
+          <Readout label={en ? 'Link and its inverse' : 'Enlace y su inversa'} tex value={`g(\\mu) = ${L.gTex},\\quad \\mu = ${L.invTex}`} />
+          <Readout label={en ? 'Variance function and mean support' : 'Función de varianza y soporte de la media'} tex value={`V(\\mu) = ${F.VTex},\\quad ${F.rangeTex}`} />
+          <Readout label={en ? 'Range of $\\eta$ for $x \\in [-3, 3]$' : 'Rango de $\\eta$ en $x \\in [-3, 3]$'} value={`[${f2(d.etaLo, 2)}, ${f2(d.etaHi, 2)}]`} />
+          <Readout label={en ? 'Impossible means' : 'Medias imposibles'} value={en ? `${Math.round(100 * d.fracBad)}% of the x range` : `${Math.round(100 * d.fracBad)} % del rango de x`} color={bad ? C_BAD : undefined} emphasis={bad} />
           <Callout tone={bad ? 'warn' : isCanon ? 'good' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
@@ -210,10 +223,10 @@ export default function LinkFamilyExplorer() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.65fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Datos simulados de la ${F.label}${fam === 'binomial' ? ` (proporción de éxitos en $m = ${BIN_M}$ ensayos)` : ''}, media $\\mu(x)$ y banda $\\mu \\pm 2\\sqrt{\\phi V(\\mu)}$`} />
+            <RichText text={en ? `Simulated ${familyNames[fam]} data${fam === 'binomial' ? ` (proportion of successes in $m = ${BIN_M}$ trials)` : ''}, mean $\\mu(x)$ and band $\\mu \\pm 2\\sqrt{\\phi V(\\mu)}$` : `Datos simulados de la ${F.label}${fam === 'binomial' ? ` (proporción de éxitos en $m = ${BIN_M}$ ensayos)` : ''}, media $\\mu(x)$ y banda $\\mu \\pm 2\\sqrt{\\phi V(\\mu)}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(XR[0], XR[1], 6)} yTicks={yTicks} xLabel="covariable x" ariaLabel="Datos simulados con la curva de medias y la banda de dos desviaciones típicas">
+            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(XR[0], XR[1], 6)} yTicks={yTicks} xLabel={en ? 'covariate x' : 'covariable x'} ariaLabel={en ? 'Simulated data with the mean curve and two-standard-deviation band' : 'Datos simulados con la curva de medias y la banda de dos desviaciones típicas'}>
               {spanRects}
               <path d={bandPaths(d.xs, d.lo, d.hi, sxA, syA)} fill={C_MEAN} fillOpacity={0.13} stroke="none" />
               <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--viz-axis)" strokeWidth={1} />
@@ -228,10 +241,10 @@ export default function LinkFamilyExplorer() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Enlace inverso $\\mu = g^{-1}(\\eta)$ y medias que admite la familia`} />
+            <RichText text={en ? 'Inverse link $\\mu = g^{-1}(\\eta)$ and means admitted by the family' : 'Enlace inverso $\\mu = g^{-1}(\\eta)$ y medias que admite la familia'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hP} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(ETA_R[0], ETA_R[1], 5)} yTicks={yTicks} xLabel="predictor lineal η" ariaLabel="Curva del enlace inverso con la franja de medias válidas">
+            <Frame width={wB} height={hP} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(ETA_R[0], ETA_R[1], 5)} yTicks={yTicks} xLabel={en ? 'linear predictor η' : 'predictor lineal η'} ariaLabel={en ? 'Inverse link curve with the valid mean range' : 'Curva del enlace inverso con la franja de medias válidas'}>
               <rect x={mB.l} y={syB(validHi)} width={wB - mB.r - mB.l} height={Math.max(0, syB(validLo) - syB(validHi))} fill={C_OK} fillOpacity={0.1} />
               <line x1={sxB(0)} x2={sxB(0)} y1={mB.t} y2={hP - mB.b} stroke="var(--viz-axis)" strokeWidth={1} />
               <line x1={mB.l} x2={wB - mB.r} y1={syB(0)} y2={syB(0)} stroke="var(--viz-axis)" strokeWidth={1} />
@@ -242,8 +255,8 @@ export default function LinkFamilyExplorer() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'medias válidas', color: C_OK, kind: 'area' },
-                { label: 'tramo que usan los datos', color: bad ? C_BAD : C_MEAN, kind: 'line' },
+                { label: en ? 'valid means' : 'medias válidas', color: C_OK, kind: 'area' },
+                { label: en ? 'section used by the data' : 'tramo que usan los datos', color: bad ? C_BAD : C_MEAN, kind: 'line' },
               ]}
             />
           </div>
@@ -252,10 +265,10 @@ export default function LinkFamilyExplorer() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'datos', color: C_DATA, kind: 'dot' },
-            { label: 'media $\\mu(x)$', color: C_MEAN, kind: 'line' },
-            { label: '$\\mu \\pm 2$ desv. típicas', color: C_MEAN, kind: 'area' },
-            { label: 'media imposible', color: C_BAD, kind: 'dash' },
+            { label: en ? 'data' : 'datos', color: C_DATA, kind: 'dot' },
+            { label: en ? 'mean $\\mu(x)$' : 'media $\\mu(x)$', color: C_MEAN, kind: 'line' },
+            { label: en ? '$\\mu \\pm 2$ standard deviations' : '$\\mu \\pm 2$ desv. típicas', color: C_MEAN, kind: 'area' },
+            { label: en ? 'impossible mean' : 'media imposible', color: C_BAD, kind: 'dash' },
           ]}
         />
       </div>

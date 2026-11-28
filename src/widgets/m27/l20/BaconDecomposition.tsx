@@ -35,7 +35,8 @@ function calculate(lastEffect: number) {
   };
 }
 
-export default function BaconDecomposition() {
+export default function BaconDecomposition({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lastEffect, setLastEffect] = useState(20);
   const [ref, width] = useWidth<HTMLDivElement>(640, 260);
   const { points, twfe, meanAtt } = calculate(lastEffect);
@@ -46,42 +47,42 @@ export default function BaconDecomposition() {
   const py = (value: number) => bottom - (value - low) / (high - low) * (bottom - top);
   const hintStyle = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '.6rem 0' };
 
-  return <Widget layout="bottom" hint="Aumenta el último efecto temprano y observa la comparación con un control ya tratado."
+  return <Widget locale={locale} layout="bottom" hint={en ? "Increase the last early-cohort effect and observe the comparison with an already-treated control." : "Aumenta el último efecto temprano y observa la comparación con un control ya tratado."}
     onReset={() => setLastEffect(20)}
-    controls={<Slider label="Efecto de la cohorte temprana en t=3" min={1} max={25} step={1} value={lastEffect} onChange={setLastEffect} />}
-    readouts={<><Readout label="Coeficiente TWFE" value={num(twfe, 2)} emphasis /><Readout label="ATT medio de celdas tratadas" value={num(meanAtt, 2)} /></>}>
-    <p style={hintStyle}>Cada punto representa una comparación DiD. El eje horizontal muestra su peso de Bacon; el vertical muestra su estimación.</p>
+    controls={<Slider label={en ? "Early cohort effect at t=3" : "Efecto de la cohorte temprana en t=3"} min={1} max={25} step={1} value={lastEffect} onChange={setLastEffect} />}
+    readouts={<><Readout label={en ? "TWFE coefficient" : "Coeficiente TWFE"} value={num(twfe, 2)} emphasis /><Readout label={en ? "Average ATT of treated cells" : "ATT medio de celdas tratadas"} value={num(meanAtt, 2)} /></>}>
+    <p style={hintStyle}>{en ? "Each point represents a DiD comparison. The horizontal axis shows its Bacon weight; the vertical axis shows its estimate." : "Cada punto representa una comparación DiD. El eje horizontal muestra su peso de Bacon; el vertical muestra su estimación."}</p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width="100%" height="248" viewBox={`0 0 ${width} 248`} role="img" aria-label="Comparaciones de Bacon por peso y estimación">
+      <svg width="100%" height="248" viewBox={`0 0 ${width} 248`} role="img" aria-label={en ? "Bacon comparisons by weight and estimate" : "Comparaciones de Bacon por peso y estimación"}>
         <line x1={left} x2={right} y1={r2(py(0))} y2={r2(py(0))} stroke="var(--viz-axis)" strokeDasharray="4 4" />
         <line x1={left} x2={left} y1={top} y2={bottom} stroke="var(--viz-axis)" />
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--viz-axis)" />
         {[low, 0, high].map(value => <text key={value} x={left - 8} y={r2(py(value) + 4)} textAnchor="end" fill="var(--viz-text)" fontSize="10">{num(value, 1)}</text>)}
         {[0, 0.1, 0.2, 0.3, 0.4, 0.5].map(value => <text key={value} x={r2(px(value))} y={bottom + 16} textAnchor="middle" fill="var(--viz-text)" fontSize="10">{pct(value, 0)}</text>)}
-        <text x={left} y="13" fill="var(--viz-text)" fontSize="11">Estimación DiD</text>
-        <text x={r2((left + right) / 2)} y="241" textAnchor="middle" fill="var(--viz-text)" fontSize="11">Peso en TWFE</text>
+        <text x={left} y="13" fill="var(--viz-text)" fontSize="11">{en ? 'DiD estimate' : 'Estimación DiD'}</text>
+        <text x={r2((left + right) / 2)} y="241" textAnchor="middle" fill="var(--viz-text)" fontSize="11">{en ? 'TWFE weight' : 'Peso en TWFE'}</text>
         {points.map((point, index) => {
           const coincident = points.filter(other => Math.abs(other.weight - point.weight) < 1e-10 && Math.abs(other.value - point.value) < 1e-10);
           const position = coincident.indexOf(point);
           const radius = 6 + 4 * (coincident.length - position - 1);
           return <circle key={point.label} cx={r2(px(point.weight))} cy={r2(py(point.value))} r={radius}
             fill={color[point.kind]} stroke="var(--viz-surface)" strokeWidth="2">
-            <title>{`${point.label}: peso ${pct(point.weight, 0)}, DiD ${num(point.value, 2)}`}</title>
+            <title>{`${en ? ({ 'Temprana frente a nunca': 'Early vs never', 'Tardía frente a nunca': 'Late vs never', 'Temprana frente a tardía aún no tratada': 'Early vs not-yet-treated late', 'Tardía frente a temprana ya tratada': 'Late vs already-treated early' } as Record<string, string>)[point.label] : point.label}: ${en ? 'weight' : 'peso'} ${pct(point.weight, 0)}, DiD ${num(point.value, 2)}`}</title>
           </circle>;
         })}
       </svg>
     </div>
     <Legend items={[
-      { label: 'Tratada frente a nunca tratada', color: color.nunca, kind: 'dot' },
-      { label: 'Temprana frente a tardía aún no tratada', color: color.temprana, kind: 'dot' },
-      { label: 'Tardía frente a temprana ya tratada', color: color.tardia, kind: 'dot' },
+      { label: en ? 'Treated vs never treated' : 'Tratada frente a nunca tratada', color: color.nunca, kind: 'dot' },
+      { label: en ? 'Early vs not-yet-treated late' : 'Temprana frente a tardía aún no tratada', color: color.temprana, kind: 'dot' },
+      { label: en ? 'Late vs already-treated early' : 'Tardía frente a temprana ya tratada', color: color.tardia, kind: 'dot' },
     ]} />
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '.4rem .9rem', minWidth: 0 }}>
       {points.map(point => <div key={point.label} style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', minWidth: 0 }}>
-        <span style={{ color: color[point.kind] }}>●</span> {point.label}: {num(point.value, 2)} <span style={{ whiteSpace: 'nowrap' }}>({pct(point.weight, 0)})</span>
+        <span style={{ color: color[point.kind] }}>●</span> {en ? ({ 'Temprana frente a nunca': 'Early vs never', 'Tardía frente a nunca': 'Late vs never', 'Temprana frente a tardía aún no tratada': 'Early vs not-yet-treated late', 'Tardía frente a temprana ya tratada': 'Late vs already-treated early' } as Record<string, string>)[point.label] : point.label}: {num(point.value, 2)} <span style={{ whiteSpace: 'nowrap' }}>({pct(point.weight, 0)})</span>
       </div>)}
     </div>
-    <p style={hintStyle}>Si dos puntos tienen el mismo peso y valor, se dibujan concéntricos. La lista conserva las cuatro comparaciones.</p>
-    <p style={hintStyle}>El último punto resta el aumento del efecto en la cohorte temprana, ya tratada. Por eso puede ser negativo aunque todos los efectos verdaderos sean positivos.</p>
+    <p style={hintStyle}>{en ? "If two points have the same weight and value, they are drawn concentrically. The list retains all four comparisons." : "Si dos puntos tienen el mismo peso y valor, se dibujan concéntricos. La lista conserva las cuatro comparaciones."}</p>
+    <p style={hintStyle}>{en ? "The last point subtracts the increase in the effect in the already-treated early cohort. It can therefore be negative even when all true effects are positive." : "El último punto resta el aumento del efecto en la cohorte temprana, ya tratada. Por eso puede ser negativo aunque todos los efectos verdaderos sean positivos."}</p>
   </Widget>;
 }

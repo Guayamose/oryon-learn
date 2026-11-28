@@ -37,7 +37,8 @@ const litTex = (l: number) => (l > 0 ? `x_${l}` : `\\neg x_${-l}`);
 const clauseTex = (c: Clause) => `(${c.map(litTex).join(' \\lor ')})`;
 const QTEX: Record<Q, string> = { E: '\\exists', A: '\\forall' };
 
-export default function QbfGame() {
+export default function QbfGame({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('verdadera');
   const [seed, setSeed] = useState(7);
   const [role, setRole] = useState<Q>('E');
@@ -160,7 +161,7 @@ export default function QbfGame() {
         <g key={`n${i}`} transform={`translate(${px}, ${py})`}>
           <rect x={-s / 2} y={-s / 2} width={s} height={s} rx={3} fill={`color-mix(in srgb, ${v ? TRUE : FALSE} ${onPath(i) ? 70 : 32}%, var(--viz-surface))`} stroke={v ? TRUE : FALSE} strokeWidth={isCur ? 2.6 : 1.2} />
           <text y={s / 2 + 11} textAnchor="middle" style={{ font: `600 ${narrow ? 9 : 10}px var(--font-sans)`, fill: 'var(--ink-3)' }}>
-            {v ? 'V' : 'F'}
+            {v ? (en ? 'T' : 'V') : 'F'}
           </text>
         </g>,
       );
@@ -191,49 +192,52 @@ export default function QbfGame() {
   const rowsTex: string[] = [];
   for (let j = 0; j < cls.length; j += 2) rowsTex.push((j ? '\\land ' : '') + cls.slice(j, j + 2).map(clauseTex).join(' \\land '));
   const formulaTex = narrow ? `\\begin{gathered} ${prefixTex} \\\\ ${rowsTex.join(' \\\\ ')} \\end{gathered}` : `${prefixTex}\\;\\; ${matrixTex}`;
-  const who = (q: Q) => (q === role ? 'tú' : 'la máquina');
+  const who = (q: Q) => (q === role ? (en ? 'you' : 'tú') : (en ? 'the machine' : 'la máquina'));
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
   if (over) {
     const xs = x.join('');
-    status = userWins
+    status = en ? (userWins
+      ? { tone: 'good', text: `You won: with $x = ${xs}$ the formula is ${result ? 'true' : 'false'}. ${role === 'E' ? 'Your choices responded to ∀.' : 'You found a refutation.'}` }
+      : { tone: 'warn', text: `The machine won: with $x = ${xs}$ the formula is ${result ? 'true' : 'false'}. ${(role === 'E' ? truth : !truth) ? 'You had a winning strategy: enable “Winning strategy” and play again.' : `No strategy could have saved you: the formula is ${truth ? 'true' : 'false'}.`}` })
+      : userWins
       ? { tone: 'good', text: `Has ganado: con $x = ${xs}$ la fórmula vale ${result ? 'verdadero' : 'falso'}. ${role === 'E' ? 'Tus elecciones han respondido a las de ∀.' : 'Has encontrado una refutación.'}` }
       : {
           tone: 'warn',
           text: `Ha ganado la máquina: con $x = ${xs}$ la fórmula vale ${result ? 'verdadero' : 'falso'}. ${(role === 'E' ? truth : !truth) ? 'Tenías una estrategia ganadora: activa «Estrategia ganadora» y vuelve a jugar.' : `Ninguna estrategia te habría salvado: la fórmula es ${truth ? 'verdadera' : 'falsa'}.`}`,
         };
-  } else if (myTurn) status = { tone: 'info', text: `Te toca: elige $x_${d + 1}$ (juegas como ${role === 'E' ? '∃' : '∀'}).` };
-  else status = { tone: 'info', text: `Piensa la máquina (${QUANT[d] === 'E' ? '∃' : '∀'}): elige $x_${d + 1}$ por minimax.` };
+  } else if (myTurn) status = { tone: 'info', text: en ? `Your turn: choose $x_${d + 1}$ (playing as ${role === 'E' ? '∃' : '∀'}).` : `Te toca: elige $x_${d + 1}$ (juegas como ${role === 'E' ? '∃' : '∀'}).` };
+  else status = { tone: 'info', text: en ? `The machine (${QUANT[d] === 'E' ? '∃' : '∀'}) is thinking: choosing $x_${d + 1}$ by minimax.` : `Piensa la máquina (${QUANT[d] === 'E' ? '∃' : '∀'}): elige $x_${d + 1}$ por minimax.` };
 
   const leavesStrat = 2 ** QUANT.filter((q) => q === (truth ? 'A' : 'E')).length;
 
   return (
     <Widget
       onReset={reset}
-      hint="Elige tus variables por turnos; la máquina responde con la jugada óptima. Revela los valores minimax o la estrategia ganadora para ver por qué ganas o pierdes."
+      hint={en ? "Choose your variables in turn; the machine responds optimally. Reveal minimax values or the winning strategy to see why you win or lose." : "Elige tus variables por turnos; la máquina responde con la jugada óptima. Revela los valores minimax o la estrategia ganadora para ver por qué ganas o pierdes."}
       controls={
         <>
           <Segmented<Preset>
-            label="Fórmula"
+            label={en ? "Formula" : "Fórmula"}
             value={preset}
             onChange={(p) => load(p, p === 'azar' ? seed + 1 : seed)}
             options={[
-              { value: 'verdadera', label: 'Primera' },
-              { value: 'falsa', label: 'Segunda' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'verdadera', label: en ? 'First' : 'Primera' },
+              { value: 'falsa', label: en ? 'Second' : 'Segunda' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>Otra fórmula</Button>}
+          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>{en ? 'Another formula' : 'Otra fórmula'}</Button>}
           <Segmented<Q>
-            label="Juegas como"
+            label={en ? "Play as" : "Juegas como"}
             value={role}
             onChange={(q) => {
               setRole(q);
               setMoves([]);
             }}
             options={[
-              { value: 'E', label: '∃ (quieres V)' },
-              { value: 'A', label: '∀ (quieres F)' },
+              { value: 'E', label: en ? '∃ (aim for T)' : '∃ (quieres V)' },
+              { value: 'A', label: en ? '∀ (aim for F)' : '∀ (quieres F)' },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -244,23 +248,23 @@ export default function QbfGame() {
               {`x${d + 1 <= N ? d + 1 : N} = 1`}
             </Button>
             <Button onClick={restart} disabled={d === 0}>
-              Otra partida
+              {en ? 'New game' : 'Otra partida'}
             </Button>
           </div>
-          <Toggle label="Mostrar valores minimax" checked={reveal} onChange={setReveal} color={VIZ(3)} />
-          <Toggle label="Estrategia ganadora" checked={strategy} onChange={setStrategy} color={VIZ(5)} />
+          <Toggle label={en ? "Show minimax values" : "Mostrar valores minimax"} checked={reveal} onChange={setReveal} color={VIZ(3)} />
+          <Toggle label={en ? "Winning strategy" : "Estrategia ganadora"} checked={strategy} onChange={setStrategy} color={VIZ(5)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Turno" value={over ? 'fin' : `${who(QUANT[d])} (${QUANT[d] === 'E' ? '∃' : '∀'}), x${d + 1}`} />
-          <Readout label="Asignación" value={x.map((b) => (b < 0 ? '·' : String(b))).join(' ')} />
-          <Readout label={showVal ? `Valor de la fórmula (gana ${truth ? '∃' : '∀'})` : 'Valor de la fórmula'} value={showVal ? (truth ? 'verdadera' : 'falsa') : 'oculto'} color={showVal ? (truth ? TRUE : FALSE) : undefined} emphasis={showVal} />
-          <Readout label="Como SAT (todo ∃)" value={satisfiable ? 'satisfacible' : 'insatisfacible'} />
-          <Readout label="Nodos del árbol (minimax)" value={`${2 ** (N + 1) - 1}`} />
-          <Readout label="Profundidad de la pila" value={`${N + 1}`} />
-          <Readout label="Hojas de la estrategia" value={`${leavesStrat} = 2^{${Math.round(Math.log2(Math.max(1, leavesStrat)))}}`} tex color={VIZ(5)} />
-          <Readout label="Partidas ganadas" value={`${score.won} de ${score.played}`} />
+          <Readout label={en ? "Turn" : "Turno"} value={over ? (en ? 'finished' : 'fin') : `${who(QUANT[d])} (${QUANT[d] === 'E' ? '∃' : '∀'}), x${d + 1}`} />
+          <Readout label={en ? "Assignment" : "Asignación"} value={x.map((b) => (b < 0 ? '·' : String(b))).join(' ')} />
+          <Readout label={showVal ? (en ? `Formula value (${truth ? '∃' : '∀'} wins)` : `Valor de la fórmula (gana ${truth ? '∃' : '∀'})`) : (en ? 'Formula value' : 'Valor de la fórmula')} value={showVal ? (truth ? (en ? 'true' : 'verdadera') : (en ? 'false' : 'falsa')) : (en ? 'hidden' : 'oculto')} color={showVal ? (truth ? TRUE : FALSE) : undefined} emphasis={showVal} />
+          <Readout label={en ? "As SAT (all ∃)" : "Como SAT (todo ∃)"} value={satisfiable ? (en ? 'satisfiable' : 'satisfacible') : (en ? 'unsatisfiable' : 'insatisfacible')} />
+          <Readout label={en ? "Tree nodes (minimax)" : "Nodos del árbol (minimax)"} value={`${2 ** (N + 1) - 1}`} />
+          <Readout label={en ? "Stack depth" : "Profundidad de la pila"} value={`${N + 1}`} />
+          <Readout label={en ? "Strategy leaves" : "Hojas de la estrategia"} value={`${leavesStrat} = 2^{${Math.round(Math.log2(Math.max(1, leavesStrat)))}}`} tex color={VIZ(5)} />
+          <Readout label={en ? "Games won" : "Partidas ganadas"} value={`${score.won} ${en ? 'of' : 'de'} ${score.played}`} />
         </>
       }
     >
@@ -287,7 +291,7 @@ export default function QbfGame() {
             );
           })}
         </div>
-        <svg width={W} height={H} role="img" aria-label="Árbol de juego completo de la fórmula cuantificada, con la partida jugada resaltada" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Full game tree for the quantified formula, with the played game highlighted" : "Árbol de juego completo de la fórmula cuantificada, con la partida jugada resaltada"} style={{ display: 'block', maxWidth: '100%' }}>
           {stratEdges}
           {edges}
           {nodes}
@@ -295,10 +299,10 @@ export default function QbfGame() {
         </svg>
         <Legend
           items={[
-            { label: 'verdadero', color: TRUE, kind: 'area' },
-            { label: 'falso', color: FALSE, kind: 'area' },
-            { label: 'partida jugada', color: 'var(--ink)', kind: 'line' },
-            { label: strategy || showVal ? `estrategia ganadora de ${truth ? '∃' : '∀'}` : 'estrategia ganadora', color: VIZ(5), kind: 'line' },
+            { label: en ? 'true' : 'verdadero', color: TRUE, kind: 'area' },
+            { label: en ? 'false' : 'falso', color: FALSE, kind: 'area' },
+            { label: en ? 'played game' : 'partida jugada', color: 'var(--ink)', kind: 'line' },
+            { label: strategy || showVal ? (en ? `winning strategy for ${truth ? '∃' : '∀'}` : `estrategia ganadora de ${truth ? '∃' : '∀'}`) : (en ? 'winning strategy' : 'estrategia ganadora'), color: VIZ(5), kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }} aria-live="polite">

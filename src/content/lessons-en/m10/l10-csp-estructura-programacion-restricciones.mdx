@@ -1,0 +1,1218 @@
+---
+lesson: m10-l10
+status: completa
+summary: "Constraint-graph structure determines complexity: tree CSPs are solved without backtracking and general difficulty grows exponentially only in treewidth. This lesson studies efficiently filtered global constraints, conflict-directed backjumping, min-conflicts local search, symmetry breaking and professional modeling with CP-SAT."
+objectives:
+  - "Solve tree-structured CSPs without backtracking and exploit cycle cutsets, bucket elimination and tree decompositions."
+  - "Implement alldifferent filtering using bipartite matchings."
+  - "Explain conflict-directed backjumping and nogood learning as precursors to CDCL."
+  - "Apply min-conflicts and recognize CSPs on which local search fails."
+  - "Model scheduling problems in CP-SAT with native constraints and symmetry breaking."
+---
+
+import TreeTwoPass from '@/widgets/m10/l10/TreeTwoPass';
+import EliminationOrder from '@/widgets/m10/l10/EliminationOrder';
+import AlldiffMatching from '@/widgets/m10/l10/AlldiffMatching';
+import MillionQueens from '@/widgets/m10/l10/MillionQueens';
+import JobShopGantt from '@/widgets/m10/l10/JobShopGantt';
+
+## Motivation: structure decides
+
+Deciding whether a finite-domain <Ref to="m10.constraint-satisfaction-problem">CSP</Ref> has a solution is NP-complete: graph coloring is already NP-complete with three colors. Yet constraint solvers schedule real workshops, timetables and shifts daily, and in this lesson CP-SAT proves in seconds the optimum of a workshop that resisted for twenty-six years. There is no contradiction. NP-completeness concerns the worst case over *all* instances; real instances have structure, and the previous lesson (<Ref to="m10-l09">modeling, propagation and backtracking</Ref>) exploited part of it: <Ref to="m10.arc-consistency">arc consistency</Ref> prunes domains and <Ref to="m10.maintaining-arc-consistency">maintaining consistency</Ref> during search avoids dead branches.
+
+This lesson goes further in four directions, all sharing the idea that blind search is the last resort.
+
+1. **Graph shape.** If the <Ref to="m10.constraint-graph">constraint graph</Ref> is a tree, two linear passes solve the problem without backtracking. Otherwise exact inference cost grows exponentially in one number, treewidth, rather than the number of variables.
+2. **Meaningful constraints.** Saying “these 16 squares are all different” in one constraint permits reasoning over all 16 together using bipartite matchings, pruning what 120 binary inequalities miss.
+3. **Learning from failure.** When a branch dies, the cause is often far away. Jumping directly to it and remembering it is the idea that became CDCL in SAT.
+4. **Giving up systematic search.** For large problems with many solutions, repairing a complete assignment is remarkably effective: a million queens in about 50 moves.
+
+The lesson closes with practice: how to model a scheduling problem in Google's OR-Tools CP-SAT solver and read its output.
+
+## Tree CSPs: two passes and no backtracking
+
+Start with the most favorable case. A binary CSP is <Concept id="m10.tree-structured-csp">tree-structured</Concept> if its constraint graph is a tree: connected and acyclic (equivalently, connected with $n - 1$ edges, or with a unique path between each pair of vertices; review <Ref to="m01.tree-characterizations">tree characterizations</Ref>). Choose a root and order variables so each follows its parent, for example breadth-first. That order is a <Ref to="m01.linear-extension">linear extension</Ref> of the “ancestor of” partial order.
+
+<Definition title="Directional arc consistency">
+Let $X_1, \dots, X_n$ be a variable order. The CSP is **directionally arc-consistent** (DAC) under that order if, for each constraint $R_{ij}$ with $i < j$, every value $a \in D_i$ has a **support** $b \in D_j$ with $(a, b) \in R_{ij}$.
+</Definition>
+
+This is half of arc consistency: support is required only forward, from each variable in later ones. One backward pass achieves it: for $j = n, n - 1, \dots, 2$, revise each earlier neighbor $X_i$ of $X_j$ against $X_j$, deleting from $D_i$ values unsupported in $D_j$. When $X_i$ is revised against $X_j$, $X_j$'s domain is already final, because only domains of variables earlier than the one processed change. Thus one pass suffices.
+
+In a tree ordered from the root, each non-root variable has exactly one earlier neighbor, its parent. Pass 1 revises each parent against each child, leaves to root; pass 2 assigns root to leaves, choosing any value compatible with the parent's for each variable.
+
+<Theorem title="Tree CSPs are solved without backtracking (Freuder, 1982)">
+Let a binary CSP's constraint graph be a tree, with variables ordered so each follows its parent. If no domain is empty after directional arc consistency, assigning in that order, choosing for each variable a domain value compatible with its parent's, never encounters a dead end and yields a solution. If a domain empties, no solution exists. Total cost is $\bigO(n d^2)$, with $d$ the maximum domain size.
+</Theorem>
+
+The proof is a three-line induction you will reconstruct in the final guided exercise. Complexity follows by counting: there are $n - 1$ edges and each revision compares at most $d \times d$ pairs. Compared with exhaustive search's $d^n$, the tree makes an exponential problem linear.
+
+<Figure title="Two passes on a tree" interactive caption="An 8-variable CSP with domains in $\{1, 2, 3, 4\}$ and a constraint on each tree edge read top to bottom: the edge from $X_2$ to $X_5$ says $x_2 > x_5$. Step through both passes in root order: the first crosses out in red values unsupported by the child, the second assigns without a single dead end. Then switch to leaf order or add the dashed edge $x_4 > x_6$, closing a cycle, and replay: how many dead ends appear and at which variable?">
+  <TreeTwoPass locale="en" client:visible />
+</Figure>
+
+With root order, pass 1 prunes 6 values and pass 2 assigns all 8 variables with zero dead ends. The figure's two experiments show that both theorem assumptions matter:
+
+- **Order.** From leaves, each parent has two earlier neighbors, its children, already assigned by its turn. Arc consistency guarantees each child's value has support in the parent, but not that *two* children have a *common* support. This instance has 7 dead ends. Freuder gives the minimal example: two-coloring a binary tree is arc-consistent, but if postorder colors two siblings differently, the parent has no possible color.
+- **Cycles.** Edge $x_4 > x_6$ gives $X_6$ two earlier neighbors, $X_3$ and $X_4$. The directional pass still prunes but no longer suffices: 3 dead ends.
+
+Freuder stated the result generally. An order's **width** is the maximum, over variables, of their number of earlier neighbors; graph width is the minimum over all orders. His theorem 1 says that if the strong-consistency level exceeds order width, search in that order never backtracks; theorem 3 says a connected graph has width 1 if and only if it is a tree. On a tree, arc consistency (strong level-2 consistency) suffices. Width $w$ would need strong consistency at level $w + 1$, and achieving it may add constraints increasing width: bucket elimination, two sections below, resolves this vicious circle.
+
+### Implementation from scratch
+
+The cell implements both passes and compares them with simple backtracking on 400 random trees with varied relations. It then measures checks on increasingly large trees.
+
+```python run title="Two passes on random trees"
+import random, time
+
+def revise(D, x, y, ok):
+    """Quita de D[x] los valores sin apoyo en D[y]; ok(a, b) dice si x = a, y = b es compatible."""
+    quitados = [a for a in D[x] if not any(ok(a, b) for b in D[y])]
+    for a in quitados:
+        D[x].remove(a)
+    return len(quitados)
+
+def resolver_arbol(n, dominios, padre, rel):
+    """CSP binario cuyo grafo es un árbol con raíz 0. padre[j] es el padre de j (padre[0] = None) y
+    rel[j](a, b) la restricción entre padre[j] = a y j = b. Devuelve (asignación o None, comprobaciones)."""
+    D = [list(d) for d in dominios]
+    orden = [0]                                   # orden topológico desde la raíz (BFS)
+    for x in orden:
+        orden += [j for j in range(n) if padre[j] == x]
+    comprobaciones = 0
+    for j in reversed(orden[1:]):                 # pasada 1: de las hojas a la raíz
+        p = padre[j]
+        comprobaciones += len(D[p]) * len(D[j])
+        revise(D, p, j, rel[j])
+        if not D[p]:
+            return None, comprobaciones
+    valor = {}
+    for x in orden:                               # pasada 2: de la raíz a las hojas, sin retroceso
+        p = padre[x]
+        candidatos = [b for b in D[x] if p is None or rel[x](valor[p], b)]
+        comprobaciones += len(D[x])
+        assert candidatos, "callejón sin salida: el teorema dice que es imposible"
+        valor[x] = candidatos[0]
+    return valor, comprobaciones
+
+def satisfacible(n, dominios, restr):
+    """Backtracking simple, para contrastar. restr: lista de (u, v, ok)."""
+    val = {}
+    def bt(i):
+        if i == n:
+            return True
+        for a in dominios[i]:
+            val[i] = a
+            if all(ok(val[u], val[v]) for u, v, ok in restr if max(u, v) == i):
+                if bt(i + 1):
+                    return True
+        del val[i]
+        return False
+    return bt(0)
+
+RELS = [lambda a, b: a < b, lambda a, b: a != b, lambda a, b: abs(a - b) == 1,
+        lambda a, b: (a + b) % 3 == 0, lambda a, b: a >= b + 2]
+rnd = random.Random(0)
+n, d, total, sat = 12, 4, 400, 0
+for _ in range(total):
+    padre = [None] + [rnd.randrange(j) for j in range(1, n)]   # árbol aleatorio con raíz 0
+    rel = [None] + [rnd.choice(RELS) for _ in range(1, n)]
+    dominios = [rnd.sample(range(d), rnd.randint(2, d)) for _ in range(n)]
+    sol, _ = resolver_arbol(n, dominios, padre, rel)
+    restr = [(padre[j], j, rel[j]) for j in range(1, n)]
+    assert (sol is not None) == satisfacible(n, dominios, restr)
+    if sol is not None:
+        sat += 1
+        assert all(r(sol[u], sol[v]) for u, v, r in restr) and all(sol[x] in dominios[x] for x in range(n))
+print(f"{total} árboles aleatorios con n = {n}, d = {d}: {sat} satisfacibles; el algoritmo de dos pasadas")
+print("coincide siempre con el backtracking y nunca encuentra un callejón sin salida")
+
+# coste lineal en n: árboles aleatorios de ≠ con d = 10 (cada padre entre los 3 anteriores)
+for n in [10, 100, 1000, 10000]:
+    padre = [None] + [rnd.randrange(max(0, j - 3), j) for j in range(1, n)]
+    rel = [None] + [lambda a, b: a != b] * (n - 1)
+    dominios = [list(range(10))] * n
+    sol, comp = resolver_arbol(n, dominios, padre, rel)
+    print(f"n = {n:5d}: {comp:8d} comprobaciones = {comp / n:.1f} por variable")
+```
+
+The pass-2 `assert` never fires, and the 96 satisfiable instances of 400 are exactly those backtracking declares satisfiable. Checks per variable stabilize at $d^2 + d = 110$: cost is linear in $n$, as the theorem promises.
+
+## Cycle-cutset conditioning
+
+Almost no real problem is a tree, but many are *nearly* trees. Russell and Norvig's Australia map is the textbook example: fixing South Australia's color, which touches every other mainland region, leaves a chain.
+
+<Definition title="Cycle-cutset conditioning">
+A **cycle cutset** is a set of variables $S$ such that the constraint graph without $S$ is a forest. <Concept id="m10.cutset-conditioning">Cycle-cutset conditioning</Concept> traverses consistent assignments to $S$; for each it removes incompatible values from the other domains and solves the remaining forest using the two passes.
+</Definition>
+
+If $\abs{S} = c$, there are at most $d^c$ cutset assignments and each forest costs $\bigO((n - c)d^2)$, totaling $\bigO(d^c (n - c) d^2)$: exponential only in cutset size. Finding the minimum cutset is the NP-hard feedback vertex set problem, but any cutset works and greedy heuristics give reasonable ones.
+
+```python run title="Cycle-cutset conditioning"
+import itertools, random
+
+def corte_de_ciclos(n, aristas):
+    """Heurística voraz: quita vértices de grado máximo del 2-núcleo hasta que no quedan ciclos."""
+    vivos, corte = set(range(n)), []
+    while True:
+        nucleo = set(vivos)                       # 2-núcleo: borrar repetidamente vértices de grado <= 1
+        cambio = True
+        while cambio:
+            cambio = False
+            for v in list(nucleo):
+                if sum(1 for a, b in aristas if v in (a, b) and {a, b} <= nucleo) <= 1:
+                    nucleo.discard(v); cambio = True
+        if not nucleo:
+            return corte                          # lo que queda es un bosque
+        v = max(nucleo, key=lambda v: sum(1 for a, b in aristas if v in (a, b) and {a, b} <= nucleo))
+        corte.append(v); vivos.discard(v)
+
+def resolver_bosque(vars_, D, aristas):
+    """Dos pasadas en cada árbol del bosque inducido por vars_ (restricciones ≠)."""
+    vecinos = {v: [] for v in vars_}
+    for a, b in aristas:
+        if a in vecinos and b in vecinos:
+            vecinos[a].append(b); vecinos[b].append(a)
+    D = {v: list(D[v]) for v in vars_}
+    valor, comprob = {}, 0
+    vistos = set()
+    for r in vars_:
+        if r in vistos:
+            continue
+        orden, padre = [r], {r: None}; vistos.add(r)
+        for x in orden:
+            for y in vecinos[x]:
+                if y not in vistos:
+                    vistos.add(y); padre[y] = x; orden.append(y)
+        for j in reversed(orden[1:]):             # pasada 1
+            p = padre[j]; comprob += len(D[p]) * len(D[j])
+            D[p] = [a for a in D[p] if any(a != b for b in D[j])]
+            if not D[p]:
+                return None, comprob
+        for x in orden:                           # pasada 2
+            p = padre[x]
+            valor[x] = next(b for b in D[x] if p is None or b != valor[p])
+    return valor, comprob
+
+def condicionamiento(n, D, aristas, corte):
+    """Recorre TODAS las asignaciones del corte y cuenta cuántas se extienden a una solución."""
+    resto = [v for v in range(n) if v not in corte]
+    vec = {v: set() for v in range(n)}
+    for u, v in aristas:
+        vec[u].add(v); vec[v].add(u)
+    probadas = comprob = buenas = 0
+    primera = None
+    for asign in itertools.product(*[D[c] for c in corte]):
+        a = dict(zip(corte, asign))
+        if any(a[u] == a[v] for u, v in aristas if u in a and v in a):
+            continue                              # el corte ya es inconsistente
+        probadas += 1
+        D2 = {v: [x for x in D[v] if all(x != a[u] for u in vec[v] if u in a)] for v in resto}
+        if any(not D2[v] for v in resto):
+            continue
+        sol, c = resolver_bosque(resto, D2, aristas)
+        comprob += c
+        if sol is not None:
+            buenas += 1
+            primera = primera or {**a, **sol}
+    return primera, probadas, buenas, comprob
+
+rnd = random.Random(7)
+n, d = 40, 3
+aristas = [(rnd.randrange(j), j) for j in range(1, n)]          # un árbol aleatorio...
+while len(aristas) < n - 1 + 12:                                 # ...más 12 aristas que cierran ciclos
+    a, b = sorted(rnd.sample(range(n), 2))
+    if (a, b) not in aristas:
+        aristas.append((a, b))
+D = {v: list(range(d)) for v in range(n)}
+for v in rnd.sample(range(n), 15):                               # algunos dominios recortados
+    D[v] = rnd.sample(range(d), 2)
+corte = corte_de_ciclos(n, aristas)
+sol, probadas, buenas, comprob = condicionamiento(n, D, aristas, sorted(corte))
+c = len(corte)
+print(f"n = {n}, d = {d}, {len(aristas)} aristas; corte de ciclos de tamaño c = {c}: {sorted(corte)}")
+print(f"asignaciones del corte: d^c = {d**c}; consistentes entre sí: {probadas}; se extienden a solución: {buenas}")
+print("solución válida:", sol is not None and all(sol[u] != sol[v] for u, v in aristas) and all(sol[v] in D[v] for v in range(n)))
+print(f"comprobaciones: {comprob}; cota d^c (n - c) d^2 = {d**c * (n - c) * d**2}; d^n = {d**n:.2e}")
+```
+
+A graph of 40 vertices with 12 independent cycles reduces to a cutset of 5 variables. Of its $3^5 = 243$ assignments, 108 are mutually consistent and 76 extend to a solution, and total checks (9194) are well below the 76 545 bound because many domains are reduced. The contrast with $3^{40} \approx 1.2\times 10^{19}$ is the point: the exponential part depends on how many vertices must be removed to break cycles, not problem size.
+
+## Bucket elimination and treewidth
+
+Cycle cutsets pay $d^c$ even when cycles are far apart. The alternative is to **infer** rather than condition: eliminate variables one by one, summarizing everything an eliminated variable imposed on neighbors in a new constraint.
+
+### Bucket elimination
+
+Fix an order $X_1, \dots, X_n$ and place each constraint in the **bucket** of its latest variable. Process buckets from $X_n$ to $X_1$. $X_i$'s bucket contains constraints on $X_i$ and earlier variables; join them in a relation over their joint scope $S_i$ and **project out** $X_i$: the resulting relation on $S_i \setminus \{X_i\}$ contains exactly those combinations admitting some value of $X_i$ compatible with the whole bucket. The new relation goes to its latest variable's bucket. This is Dechter and Pearl's (1987) **adaptive consistency**, presented by Dechter (1999) as bucket elimination, the same scheme used to marginalize graphical models (<Ref to="m14.variable-elimination">variable elimination</Ref>).
+
+Afterward, assign from $X_1$ to $X_n$ looking only at each variable's bucket constraints, with no dead ends: by construction every surviving earlier-value combination admits an extension. What changes from trees is cost. Projecting $X_i$ makes the new constraint connect all its earlier neighbors, equivalent to adding edges among them in the graph. The resulting graph, with those **fill edges**, is the order's **induced graph**.
+
+<Definition title="Induced width">
+The **induced width** $w^*(o)$ of order $o$ is the width of its induced graph: the maximum number of earlier neighbors across variables after adding fill edges backward. Viewed as an **elimination** order (the reverse of $o$: first eliminate $X_n$), it is the maximum number of uneliminated neighbors a variable has when eliminated.
+</Definition>
+
+<Theorem title="Cost of bucket elimination">
+With domains of size at most $d$ and $r$ constraints, bucket elimination along $o$ decides satisfiability and prepares backtrack-free assignment in time $\bigO\big((n + r)\, d^{w^*(o) + 1}\big)$ and space $\bigO\big(n\, d^{w^*(o)}\big)$.
+</Theorem>
+
+<Proof>
+The scope $S_i$ of $X_i$'s bucket consists of $X_i$ and its earlier neighbors in the induced graph, hence $\abs{S_i} \le w^*(o) + 1$. Computing the join enumerates at most $d^{\abs{S_i}}$ tuples of $S_i$ and checks each bucket constraint; each constraint, original or generated, is in exactly one bucket, and there are at most $r + n$, giving the time bound. Each generated relation has scope size at most $w^*(o)$ and thus at most $d^{w^*(o)}$ tuples, and one is generated per bucket. Correctness follows from projection: a tuple of $S_i \setminus \{X_i\}$ enters the new relation iff it extends to $X_i$ satisfying all bucket constraints, so after processing $X_i$'s bucket the problem has the same solutions, restricted to $X_1, \dots, X_{i-1}$, as the original.
+</Proof>
+
+Thus complexity depends on order, and the best possible order yields a graph parameter:
+
+<Definition title="Tree decomposition and treewidth">
+A <Concept id="m10.csp-tree-decomposition">tree decomposition</Concept> of graph $G = (V, E)$ is a tree $T$ whose nodes are **bags** $B_t \subseteq V$ such that (1) every vertex is in a bag, (2) both ends of every edge occur together in a bag, and (3) for each vertex $v$, bags containing it form a connected subtree of $T$ (running intersection property). Its width is $\max_t \abs{B_t} - 1$, and **treewidth** $\operatorname{tw}(G)$ is the minimum width of its decompositions.
+</Definition>
+
+Two classical facts connect the pieces. First, treewidth equals minimum induced width across all orders: an elimination order yields bags $\{X_i\} \cup \{\text{vecinas anteriores de } X_i\}$ forming a decomposition, and conversely eliminating decomposition leaves gives an order of the same width. Second, trees with at least one edge are exactly connected graphs of treewidth 1, where bucket elimination is the directional pass above. Dechter and Pearl's (1989) **tree clustering** uses the decomposition directly: each bag becomes a metavariable whose domain is the bag's consistent tuples (at most $d^{\operatorname{tw}+1}$), and the metavariable CSP is a tree solved by two passes.
+
+The order remains to be chosen. Computing treewidth is NP-hard (Arnborg, Corneil and Proskurowski, 1987), although for fixed $k$ one can decide in linear time whether it is at most $k$ (Bodlaender, 1996), with constants making it impractical except for very small $k$. Practice uses greedy orders:
+
+- **min-degree**: eliminate the variable with fewest remaining neighbors first.
+- **min-fill**: eliminate the variable whose removal creates fewest fill edges first.
+
+<Figure title="Elimination orders and width" interactive caption="Click vertices in your chosen elimination order. Each elimination joins all remaining neighbors (dashed fill edges), and its degree then is the size of the constraint its bucket creates; order width is the maximum degree. Compare your order with min-degree, min-fill and the optimum, computed exactly by dynamic programming. Can you reach width 2 on the grid? In the ‘min-degree trap’ graph, which local choice spoils it? Use ‘Edit edges’ to build your own graphs.">
+  <EliminationOrder locale="en" client:visible />
+</Figure>
+
+On grid $3\times 3$ no order goes below 3, its treewidth: grid $k\times k$ has treewidth $k$, so exact inference in grid-structured models (images, the Ising model) is infeasible except on narrow grids. On the trap graph, min-degree with ties broken by smallest index gives width 4 and min-fill optimal width 3. Heuristic width is always an **upper bound** on treewidth, never necessarily its value; the exact number requires exponential search.
+
+```python run title="Bucket elimination on a 4×4 grid"
+import itertools, random
+
+def eliminacion_por_cubos(dominios, restricciones, orden):
+    """Consistencia adaptativa (Dechter y Pearl): restricciones = lista de (ámbito, conjunto de tuplas
+    permitidas). Procesa los cubos del último al primero de `orden`. Devuelve los cubos (o None si es
+    insatisfacible) y estadísticas de coste."""
+    pos = {x: k for k, x in enumerate(orden)}
+    cubos = {x: [] for x in orden}
+    for alc, tuplas in restricciones:
+        cubos[max(alc, key=pos.get)].append((tuple(alc), tuplas))
+    anchura = enumeradas = mayor_tabla = 0
+    for x in reversed(orden):
+        if not cubos[x]:
+            continue
+        ambito = sorted({v for alc, _ in cubos[x] for v in alc}, key=pos.get)   # x es el último
+        anchura = max(anchura, len(ambito) - 1)
+        resto = ambito[:-1]
+        nueva = set()
+        for t in itertools.product(*[dominios[v] for v in ambito]):          # unión (join)...
+            enumeradas += 1
+            a = dict(zip(ambito, t))
+            if all(tuple(a[v] for v in alc) in tuplas for alc, tuplas in cubos[x]):
+                nueva.add(t[:-1])                                            # ...y proyección: se olvida x
+        if not nueva:
+            return None, anchura, enumeradas, mayor_tabla
+        if resto:
+            mayor_tabla = max(mayor_tabla, len(nueva))
+            cubos[max(resto, key=pos.get)].append((tuple(resto), nueva))
+    return cubos, anchura, enumeradas, mayor_tabla
+
+def asignar(cubos, dominios, orden):
+    """Pasada hacia delante: cada variable solo mira las restricciones de su cubo. Cuenta callejones."""
+    a, callejones = {}, 0
+    for x in orden:
+        buenos = [v for v in dominios[x]
+                  if all(tuple({**a, x: v}[u] for u in alc) in tuplas for alc, tuplas in cubos[x])]
+        if not buenos:
+            callejones += 1
+            return None, callejones
+        a[x] = buenos[0]
+    return a, callejones
+
+# CSP aleatorio sobre una rejilla 4x4, d = 3, cada restricción permite 6 de los 9 pares
+rnd = random.Random(1)
+k, d = 4, 3
+V = [(i, j) for i in range(k) for j in range(k)]
+dominios = {v: list(range(d)) for v in V}
+aristas = [((i, j), (i, j + 1)) for i in range(k) for j in range(k - 1)] + \
+          [((i, j), (i + 1, j)) for i in range(k - 1) for j in range(k)]
+restricciones = [((a, b), set(rnd.sample(list(itertools.product(range(d), repeat=2)), 6))) for a, b in aristas]
+
+ordenes = {
+    "por filas": V,
+    "en zigzag": [(i, j) for j in range(k) for i in (range(k) if j % 2 == 0 else reversed(range(k)))],
+    "aleatorio": rnd.sample(V, len(V)),
+    "centro primero": sorted(V, key=lambda v: (min(v[0], k - 1 - v[0]) + min(v[1], k - 1 - v[1]), v), reverse=True),
+}
+for nombre, orden in ordenes.items():
+    cubos, w, enum, tabla = eliminacion_por_cubos(dominios, restricciones, orden)
+    if cubos is None:
+        print(f"{nombre:18s} anchura inducida {w}: insatisfacible"); continue
+    sol, callejones = asignar(cubos, dominios, orden)
+    ok = all((sol[a], sol[b]) in t for (a, b), t in restricciones)
+    print(f"{nombre:18s} anchura inducida {w}: {enum:6d} tuplas enumeradas, mayor tabla nueva {tabla:3d}, "
+          f"solución correcta: {ok}, callejones: {callejones}")
+```
+
+All four orders find a correct solution without a dead end, as the theorem guarantees; the price differs. Row and zigzag orders have induced width 4, the treewidth of grid $4\times 4$, and enumerate 2658 tuples; random and center-first reach width 6, enumerate 6006 and 4926 tuples and generate tables up to 369 and 324 tuples versus 72 and 81. With $d = 3$ the difference is a factor of 2; each unit of width multiplies by $d$, so with $d = 10$ and widths 4 versus 6 it would be on the order of 100. Treewidth as a general parameter of exact inference returns with <Ref to="m14.treewidth">treewidth</Ref> and the <Ref to="m14.junction-tree">junction tree</Ref> in probabilistic models.
+
+## Global constraints: alldifferent and matchings
+
+Change perspective. So far constraints were binary. Many natural constraints concern many variables at once: “all different,” “at every instant total consumption is within capacity,” “$y$ is the $x$-th element of this list.” They can be decomposed into binaries, but information is lost.
+
+<Definition title="Global constraint">
+A <Concept id="m10.global-constraints">global constraint</Concept> is a constraint over an unbounded number of variables with fixed semantics, for which the solver has a specialized filtering algorithm, usually stronger than propagating any decomposition into smaller constraints and cheaper than generic generalized arc consistency (GAC) over its tuple table.
+</Definition>
+
+The canonical example is $\operatorname{alldifferent}(x_1, \dots, x_n)$. Its decomposition is the $\binom{n}{2}$ constraints $x_i \neq x_j$, and arc consistency on a binary $\neq$ prunes only when one variable has a singleton domain: if $\abs{D_j} \ge 2$, every value of $x_i$ has support in $x_j$. Now consider $x_1, x_2 \in \{1, 2\}$ and $x_3 \in \{1, 2, 3\}$. No binary $\neq$ prunes anything, but $x_1$ and $x_2$ share $\{1, 2\}$ between them, so $x_3 = 3$. With four variables in $\{1, 2, 3\}$ the problem is impossible (the pigeonhole principle), which binaries do not detect without search. The general argument is **Hall's theorem**: if a set of $k$ variables has a domain union of size exactly $k$ (a *Hall set*), those values are reserved for them.
+
+### The value graph
+
+Régin (1994) turned this intuition into an exact algorithm. The constraint's **value graph** is bipartite, with variables on one side, values on the other, and an edge $(x_i, a)$ for each $a \in D_i$. An assignment satisfying alldifferent is exactly a <Ref to="m08.bipartite-matching-augmenting">matching</Ref> covering all variables. Hence:
+
+<Theorem title="Alldifferent is GAC iff every edge belongs to a matching covering the variables (Régin, 1994)">
+Value $a \in D_i$ has support in alldifferent iff edge $(x_i, a)$ belongs to some value-graph matching covering all variables. Let $M$ be one such matching and orient the graph thus: $M$ edges from variable to value, others from value to variable. Edge $(x_i, a) \notin M$ belongs to some matching covering the variables iff $x_i$ and $a$ lie in the same strongly connected component, or $a$ is reachable from a free value (unmatched in $M$).
+</Theorem>
+
+<Proof>
+The first equivalence is the definition: a support of $x_i = a$ is an assignment with all values distinct, i.e. a matching covering variables and containing $(x_i, a)$. For the second, let $M'$ be another matching covering variables and containing $(x_i, a)$. Symmetric difference $M \oplus M'$ is a disjoint union of cycles and paths alternating edges of $M$ and $M'$ (each vertex touches at most one edge of each). Since $M$ and $M'$ cover the same variables, no path can end at a variable touching only one, so paths have even length and endpoints are values, one free in $M$ and one free in $M'$. Edge $(x_i, a) \in M' \setminus M$ lies on an alternating cycle or one such path. In the directed graph, traversing an alternation goes from value to variable along a free edge and variable to value along one in $M$, so an alternating cycle is directed (endpoints are in the same strongly connected component) and an even path from a free $M$ value is a directed path from that value. Conversely, if $(x_i, a)$ lies on a directed cycle or path beginning at a free value, swapping $M$ edges and free edges along it gives another matching still covering variables and containing $(x_i, a)$. This is Berge's lemma, cited by Régin as property 1.
+</Proof>
+
+The algorithm follows: a maximum matching with <Ref to="m08.hopcroft-karp">Hopcroft-Karp</Ref> in $\bigO(m\sqrt{n})$, with $m = \sum_i \abs{D_i}$ edges; if it does not cover the variables, the constraint fails. Otherwise Tarjan's <Ref to="m08.strongly-connected-components">strongly connected components</Ref> and a search from free values, both in $\bigO(n + m)$, classify every edge at once. Prune those not in $M$, a cycle, or a path from a free value. Régin bounds the worst case of maintaining consistency while deleting edges one at a time by $\bigO(p^2 d^2)$ for a constraint over $p$ variables with domains of size $d$, versus generic generalized consistency enumerating tuples.
+
+<Figure title="Alldifferent as matching" interactive caption="Variables above, values below, one edge per domain value. Thick: a maximum matching; aqua: edges in an alternating cycle; orange: edges on an alternating path from a free value; dashed red: edges in no matching covering variables, pruned. The initial example is Régin's figure 2: no binary inequality prunes anything and alldifferent prunes three values. Remove values in the table, enable orientation to follow cycles and try the pigeonhole and sudoku row.">
+  <AlldiffMatching locale="en" client:visible />
+</Figure>
+
+In Régin's example, $x_1, x_2, x_3$ form a Hall set over $\{1, 2, 3\}$: the matching covers them with edges forming an alternating cycle, and all their values survive. Conversely $(x_4, 2)$ and $(x_5, 3)$, $(x_5, 4)$ are on no cycle or path from free value 7, so are pruned: $x_4 = 4$, $x_5 \in \{5, 6\}$ and $x_6 \in \{6, 7\}$ remain. In the sudoku row filtering chains several Hall sets ($\{x_1, x_3\}$ over $\{1, 2\}$, then $\{x_1, x_2, x_3\}$ over $\{1, 2, 3\}$) and fixes $x_2 = 3$, $x_5 = 4$ and $x_4 = 5$ without search, while binary inequalities prune nothing.
+
+### Two more global constraints
+
+- **cumulative**$(s, p, c, C)$: tasks with starts $s_i$, durations $p_i$ and consumption $c_i$ of a resource with capacity $C$; at every instant, total consumption of active tasks is at most $C$. It generalizes NoOverlap (capacity 1, consumption 1) and is filtered using edge-finding and energetic reasoning, deducing that a task cannot start before a time because energy available in a window is insufficient. It was introduced in CHIP (Aggoun and Beldiceanu, 1993).
+- **element**$(x, [t_0, \dots, t_{k-1}], y)$: $y = t_x$, indexing a table with a variable. Filtering keeps in $D_x$ only indices $i$ with $t_i \in D_y$, and in $D_y$ only $t_i$ with $i \in D_x$. This expresses choice-dependent costs such as setup time between jobs.
+
+### Lab: Régin filtering with networkx
+
+The implementation uses `networkx` for Hopcroft-Karp matching and strongly connected components, and is checked against brute force.
+
+```python run title="Régin filtering with networkx"
+import itertools, random
+import networkx as nx
+from networkx.algorithms import bipartite
+
+def regin(dominios):
+    """Filtrado de alldifferent (Régin, 1994). dominios: dict variable -> conjunto de valores.
+    Devuelve el conjunto de pares (x, v) que no están en ningún emparejamiento que cubra las variables,
+    o None si no existe tal emparejamiento (la restricción falla)."""
+    X = [("x", x) for x in dominios]
+    G = nx.Graph()
+    G.add_nodes_from(X)
+    G.add_edges_from((("x", x), ("v", v)) for x, D in dominios.items() for v in D)
+    M = bipartite.hopcroft_karp_matching(G, top_nodes=X)
+    if any(x not in M for x in X):
+        return None
+    # grafo orientado: emparejadas de variable a valor, libres de valor a variable
+    R = nx.DiGraph()
+    R.add_nodes_from(G)
+    for x, D in dominios.items():
+        for v in D:
+            if M[("x", x)] == ("v", v):
+                R.add_edge(("x", x), ("v", v))
+            else:
+                R.add_edge(("v", v), ("x", x))
+    comp = {u: k for k, c in enumerate(nx.strongly_connected_components(R)) for u in c}
+    libres = [u for u in G if u[0] == "v" and u not in M]
+    alcanzable = set(libres)
+    for u in libres:
+        alcanzable |= nx.descendants(R, u)
+    return {(x, v) for x, D in dominios.items() for v in D
+            if M[("x", x)] != ("v", v)                       # no está en el emparejamiento,
+            and comp[("x", x)] != comp[("v", v)]             # ni en un ciclo alternante par,
+            and ("v", v) not in alcanzable}                  # ni en un camino par desde un valor libre
+
+def regin_fuerza_bruta(dominios):
+    xs = list(dominios)
+    soporte = {(x, t[i]) for t in itertools.product(*[sorted(dominios[x]) for x in xs])
+               if len(set(t)) == len(t) for i, x in enumerate(xs)}
+    if not soporte:
+        return None
+    return {(x, v) for x in xs for v in dominios[x]} - soporte
+
+ejemplo = {1: {1, 2}, 2: {2, 3}, 3: {1, 3}, 4: {2, 4}, 5: {3, 4, 5, 6}, 6: {6, 7}}   # figura 2 de Régin
+print("podados en el ejemplo de Régin:", sorted(regin(ejemplo)))
+
+rnd = random.Random(0)
+for _ in range(300):
+    n = rnd.randint(2, 6)
+    dom = {x: set(rnd.sample(range(7), rnd.randint(1, 4))) for x in range(n)}
+    assert regin(dom) == regin_fuerza_bruta(dom), dom
+print("300 casos aleatorios: coincide con la fuerza bruta")
+```
+
+Now integrate it into a consistency-maintaining solver: the previous lesson's MAC scheme with minimum remaining values first (<Ref to="m10.variable-value-ordering">MRV</Ref>) and two interchangeable propagators. The binary $\neq$ propagator enforces arc consistency, which for $\neq$ removes a fixed cell's value from all its peers. The alldifferent propagator runs `regin` on each affected row, column or box to a fixed point. The $16\times 16$ sudokus are generated by permuting a valid pattern and emptying 150 of 256 cells.
+
+```python run title="16×16 sudokus: binary inequalities versus alldifferent"
+import random, time
+
+def unidades_sudoku(B):
+    N = B * B
+    filas = [[(r, c) for c in range(N)] for r in range(N)]
+    cols = [[(r, c) for r in range(N)] for c in range(N)]
+    cajas = [[(br * B + i, bc * B + j) for i in range(B) for j in range(B)] for br in range(B) for bc in range(B)]
+    U = filas + cols + cajas
+    de = {}
+    for k, u in enumerate(U):
+        for x in u:
+            de.setdefault(x, []).append(k)
+    return U, de
+
+def propagar(D, U, de, modo, pendientes):
+    """modo 'ne': consistencia de arco sobre las ≠ binarias (solo actúan los dominios unitarios).
+    modo 'alldiff': filtrado de Régin en cada unidad afectada. pendientes: celdas que han cambiado."""
+    if modo == "ne":
+        pila = [x for x in pendientes if len(D[x]) == 1]
+        while pila:
+            x = pila.pop()
+            (a,) = D[x]
+            for k in de[x]:
+                for y in U[k]:
+                    if y != x and a in D[y]:
+                        D[y] = D[y] - {a}
+                        if not D[y]:
+                            return False
+                        if len(D[y]) == 1:
+                            pila.append(y)
+        return True
+    cola = {k for x in pendientes for k in de[x]}
+    while cola:
+        k = cola.pop()
+        podar = regin({x: D[x] for x in U[k]})
+        if podar is None:
+            return False
+        for x, a in podar:
+            D[x] = D[x] - {a}
+            cola.update(de[x])
+    return True
+
+def mac(D, U, de, modo, stats, limite):
+    stats["nodos"] += 1
+    if stats["nodos"] > limite:
+        return None
+    libres = [x for x in D if len(D[x]) > 1]
+    if not libres:
+        return D
+    x = min(libres, key=lambda x: len(D[x]))           # MRV
+    for a in sorted(D[x]):
+        D2 = dict(D); D2[x] = {a}
+        if propagar(D2, U, de, modo, [x]):
+            r = mac(D2, U, de, modo, stats, limite)
+            if r is not None:
+                return r
+    return None
+
+def generar(B, huecos, semilla):
+    """Sudoku resuelto por permutaciones de un patrón válido, con `huecos` celdas vaciadas al azar."""
+    N, rnd = B * B, random.Random(semilla)
+    base = lambda r, c: (B * (r % B) + r // B + c) % N
+    digs = rnd.sample(range(N), N)
+    filas = [b * B + i for b in rnd.sample(range(B), B) for i in rnd.sample(range(B), B)]
+    cols = [b * B + i for b in rnd.sample(range(B), B) for i in rnd.sample(range(B), B)]
+    sol = {(r, c): digs[base(filas[r], cols[c])] for r in range(N) for c in range(N)}
+    vaciar = set(rnd.sample(sorted(sol), huecos))
+    return {x: v for x, v in sol.items() if x not in vaciar}
+
+def resolver(B, pistas, modo, limite=2000):
+    N = B * B
+    U, de = unidades_sudoku(B)
+    D = {(r, c): {pistas[(r, c)]} if (r, c) in pistas else set(range(N)) for r in range(N) for c in range(N)}
+    stats = {"nodos": 0}
+    t = time.perf_counter()
+    r = mac(D, U, de, modo, stats, limite) if propagar(D, U, de, modo, list(D)) else None
+    return r, stats["nodos"], time.perf_counter() - t
+
+for semilla in [0, 2]:
+    pistas = generar(4, 150, semilla)
+    (ok1, n1, t1), (ok2, n2, t2) = [(r is not None, nodos, dt) for r, nodos, dt in
+                                    (resolver(4, pistas, modo) for modo in ["ne", "alldiff"])]
+    print(f"16x16 con {256 - 150} pistas (semilla {semilla}): ≠ binarias: "
+          f"{'resuelto en ' + str(n1) + ' nodos' if ok1 else 'sin resolver al llegar a 2000 nodos'}; "
+          f"alldifferent: {'resuelto' if ok2 else 'sin resolver'} en {n2} nodos; "
+          f"coste por nodo alldifferent / ≠: {(t2 / n2) / (t1 / n1):.0f}x")
+```
+
+In the first sudoku binary inequalities exhaust the 2000-node limit without solving it while alldifferent solves it in 21; in the second, 698 nodes versus 18. Each alldifferent node is far more expensive (the cell prints a ratio of two orders of magnitude, machine-dependent), but the search tree shrinks even more, and in practice the latter decides: node count for MAC with weak propagation has a heavy tail, and an early poor choice can cost thousands of nodes strong propagation never opens.
+
+## Conflict-directed backjumping and nogoods
+
+Chronological <Ref to="m10.backtracking-search">backtracking</Ref> returns to the immediately preceding variable at a dead end. If the cause lies much earlier, it repeatedly traverses the unrelated intervening part of the tree: **thrashing**.
+
+<Definition title="Conflict-directed backjumping">
+A variable's **conflict set** $\operatorname{conf}(x_i)$ is the set of earlier variables whose assignments deleted a value of $x_i$ during the current search. <Concept id="m10.conflict-directed-backjumping">Conflict-directed backjumping</Concept> (CBJ; Prosser, 1993) acts when $x_i$ runs out of values: it jumps to the deepest variable $x_h$ of $\operatorname{conf}(x_i)$, undoes everything assigned after $x_h$ and performs $\operatorname{conf}(x_h) \leftarrow \operatorname{conf}(x_h) \cup \operatorname{conf}(x_i) \setminus \{x_h\}$.
+</Definition>
+
+The update makes chained jumps correct too. If $x_i$ fails, assignments to variables in $\operatorname{conf}(x_i)$ suffice to leave $x_i$ without values: no skipped variable can fix it, so skipping them loses no solutions. On reaching $x_h$ and exhausting its values too, blame is shared between causes of $x_h$'s failures and $x_i$'s, hence they are inherited. That partial assignment, $\{x_k = v_k : x_k \in \operatorname{conf}(x_i)\}$, is a **nogood**: a combination belonging to no solution. CBJ uses it once and forgets it. **Nogood learning** stores it as a new constraint so search does not stumble over it in another branch.
+
+```python run title="Chronological versus conflict-directed backtracking"
+import random, statistics
+
+def buscar(n, D, ok, saltar):
+    """Backtracking (saltar=False) o retroceso dirigido por conflictos de Prosser (saltar=True) para un CSP
+    binario con orden fijo 0..n-1. ok[(h, i)](a, b) con h < i. Devuelve (solución o None, nodos, primer nogood)."""
+    val, conf = [None] * n, [set() for _ in range(n)]
+    restantes = [list(D[0])] + [None] * (n - 1)
+    i, nodos, nogood = 0, 0, None
+    while 0 <= i < n:
+        consistente = False
+        while restantes[i] and not consistente:
+            val[i] = restantes[i].pop(0); nodos += 1
+            consistente = True
+            for h in range(i):                               # comprobar contra las anteriores, en orden
+                if (h, i) in ok and not ok[(h, i)](val[h], val[i]):
+                    conf[i].add(h); consistente = False; break
+        if consistente:
+            i += 1
+            if i < n:
+                restantes[i], conf[i] = list(D[i]), set()
+            continue
+        if not saltar:                                       # cronológico: a la anterior
+            h = i - 1
+        else:
+            if not conf[i]:
+                return None, nodos, nogood
+            h = max(conf[i])                                 # la más profunda del conjunto conflicto
+            if nogood is None and h < i - 1:
+                nogood = {x: val[x] for x in sorted(conf[i])}
+            if h >= 0:
+                conf[h] |= conf[i] - {h}                     # hereda las causas del fallo
+        for j in range(h + 1, i + 1):
+            restantes[j], conf[j] = None, set()
+        i = h
+    return (list(val) if i == n else None), nodos, nogood
+
+# 1) un conflicto lejano: x0 = 0 deja sin valores a x11, y entre medias una cadena de ≠ que no tiene que ver
+n = 12
+D = [[0, 1, 2]] * 11 + [[0]]
+ok = {(i, i + 1): (lambda a, b: a != b) for i in range(1, 10)}
+ok[(0, 11)] = lambda a, b: a != b
+for saltar in (False, True):
+    sol, nodos, nogood = buscar(n, D, ok, saltar)
+    print(f"{'dirigido por conflictos' if saltar else 'cronológico':24s} nodos = {nodos:5d}   solución x0 = {sol[0]}"
+          + (f"   primer salto aprende el nogood {nogood}" if saltar else ""))
+
+# 2) CSP aleatorios: n = 15, d = 5, densidad 0.25 (probabilidad de cada restricción), estrechez 0.4 (pares prohibidos)
+def aleatorio(n, d, p1, p2, rnd):
+    ok = {}
+    for h in range(n):
+        for i in range(h + 1, n):
+            if rnd.random() < p1:
+                prohibidos = set(rnd.sample([(a, b) for a in range(d) for b in range(d)], round(p2 * d * d)))
+                ok[(h, i)] = (lambda P: lambda a, b: (a, b) not in P)(prohibidos)
+    return [list(range(d))] * n, ok
+
+rnd = random.Random(4)
+cocientes, sat = [], 0
+for _ in range(25):
+    D, ok = aleatorio(15, 5, 0.25, 0.4, rnd)
+    s1, n1, _ = buscar(15, D, ok, False)
+    s2, n2, _ = buscar(15, D, ok, True)
+    assert (s1 is None) == (s2 is None)
+    sat += s1 is not None
+    cocientes.append(n1 / n2)
+print(f"25 CSP aleatorios ({sat} satisfacibles): nodos cronológico / dirigido por conflictos: "
+      f"mediana {statistics.median(cocientes):.1f}, mínimo {min(cocientes):.1f}, máximo {max(cocientes):.1f}")
+```
+
+In the constructed example chronological backtracking needs 6156 nodes: with $x_0 = 0$ it traverses every coloring of chain $x_1, \dots, x_{10}$ (there are $3 \cdot 2^9 = 1536$), each dying at $x_{11}$. CBJ needs 34: the first $x_{11}$ failure has conflict set $\{x_0\}$, jumps straight there and learns nogood $x_0 = 0$. In the 25 random CSPs, all satisfiable, median savings are a factor of 22.8, with cases showing no gain (1.0) and others over a thousand: gain depends on distant conflicts, which random instances may or may not have.
+
+<Note title="The bridge to CDCL">
+In SAT, variables are Boolean and constraints are clauses. If the clauses causing each propagation are recorded instead of variable sets, conflict analysis yields a learned clause (a clause-shaped nogood) and a level to jump to. This is nonchronological backtracking with learning in CDCL solvers, with two refinements CBJ lacks: cutting at the first unique implication point (<Ref to="m10.conflict-analysis-1uip">1UIP</Ref>) to choose which nogood to learn, and periodically deleting learned clauses to prevent unbounded memory growth. See <Ref to="m10.non-chronological-backjumping">CDCL nonchronological backjumping</Ref>.
+</Note>
+
+## Local search: min-conflicts
+
+All previous methods are systematic: if a solution exists they find it, otherwise they prove none exists. The <Ref to="m10.hill-climbing">local search</Ref> alternative starts with a complete assignment violating constraints and repairs it.
+
+<Definition title="Min-conflicts">
+<Concept id="m10.min-conflicts">Min-conflicts</Concept> (Minton, Johnston, Philips and Laird, 1990 and 1992) starts with a complete assignment and repeats: randomly select a variable involved in a violated constraint and assign it a value minimizing the number of violated constraints, breaking ties randomly. Stop when no conflict remains or a step budget is exhausted.
+</Definition>
+
+Minton and colleagues extracted it from Johnston and Adorf's GDS neural network for scheduling Hubble Space Telescope observations: ten to thirty thousand observations per year, with orbital, power and stray-light constraints, and an earlier classical system that reportedly would have needed more than three weeks to schedule one. Their most famous result is different. With a **greedy** initial assignment placing each queen in order in its column's square with fewest conflicts with earlier queens, mean repairs to solve $n$ queens were 57.0, 55.6, 48.8, 48.5, 52.8 and 48.3 for $n = 10, 10^2, \dots, 10^6$ (their table 1, one hundred runs per size), and they solved one million queens in under four minutes on a SPARCstation 1. Backtracking with the most-constrained-variable heuristic, under the same $100\,n$ move limit, failed to finish in 19 % of runs with $n = 1000$.
+
+<Figure title="One million queens" interactive caption="Live min-conflicts. Above, the board (one queen per column; conflicting queens in red), or for $n > 64$ each queen's scaled position. Below, conflicting queens versus repairs. Press ‘Solve’ with $n = 1000$ then raise $n$ to 100 000: the curve barely changes. Compare random initialization. ‘Sweep n’ repeats Minton et al.'s experiment with 3 seeds per size. Then switch to sparse 3-coloring: with noise 0, does it reach zero conflicts? With noise 0.1?">
+  <MillionQueens locale="en" client:visible />
+</Figure>
+
+The initial assignment explains the constant step count. Greedy leaves very few queens in conflict (Minton et al. measured a mean of 3.1 at $n = 10$ to 12.8 at $n = 10^6$), and $n$-queens solutions are so numerous and spread out that one is always a few repairs away. Random initialization, by contrast, starts with on the order of $0.9\,n$ queens in conflict and steps grow linearly with $n$. Each repair costs $\bigO(n)$ because the column's $n$ rows must be inspected, and incremental row and diagonal counters make each query $\bigO(1)$. With greedy initialization, repair costs on the order of $50\,n$ operations total: linear, as Minton et al. observe. The expensive part becomes greedy initialization itself, which brute-force checks $n$ rows per column: $\bigO(n^2)$.
+
+Sparse 3-coloring is the opposite. The graph has a planted coloring, so it is satisfiable, but solutions are scarce and separated by barriers. With mean degree 3 and no noise, the method quickly descends to a **strict local minimum** with a few conflicting vertices: each already has its unique conflict-minimizing color, no step changes anything and it remains forever (the figure detects this and stops). With mean degree 4 it sometimes reaches a strict minimum, other times wanders a plateau of sideways moves without improvement for 20 000 steps. Minton et al. warn that the method is “less effective” coloring sparsely connected graphs, and their analysis shows error probability grows with distance to a solution. Some **noise** (with probability $p$, a random value instead of the best) permits escape. This is the idea behind <Ref to="m10.walksat">WalkSAT</Ref> and <Ref to="m10.simulated-annealing">simulated annealing</Ref>.
+
+### Lab: min-conflicts with incremental structures
+
+```python run title="Min-conflicts for n queens"
+import random, time
+import numpy as np
+
+class Reinas:
+    """n reinas, la reina i en la columna i y la fila q[i]. Contadores incrementales: cuántas reinas hay en
+    cada fila y en cada diagonal (r + i) y antidiagonal (r - i + n - 1). Conflictos de la casilla (r, i):
+    filas[r] + d1[r + i] + d2[r - i + n - 1], todo O(1). Se guardan como listas (acceso escalar rápido)
+    y como arrays de NumPy (barridos de una columna entera en O(n) vectorizado)."""
+
+    def __init__(self, n, semilla, voraz=True, muestras=256):
+        self.n, self.rnd = n, random.Random(semilla)
+        self.F, self.D1, self.D2 = np.zeros(n, np.int32), np.zeros(2 * n, np.int32), np.zeros(2 * n, np.int32)
+        self.q = np.zeros(n, np.int64)
+        f, d1, d2 = [0] * n, [0] * (2 * n), [0] * (2 * n)
+        self.barridos = 0
+        for i in range(n):
+            o, r = n - 1 - i, -1
+            if voraz:      # voraz de Minton et al.: fila de menos conflictos con las ya colocadas, empates al azar
+                for _ in range(muestras):           # la primera fila libre muestreada es uniforme entre las libres
+                    x = self.rnd.randrange(n)
+                    if f[x] == 0 and d1[x + i] == 0 and d2[x + o] == 0:
+                        r = x; break
+                if r < 0:                           # no hay (o no la encontramos): barrido completo
+                    self.barridos += 1
+                    r = self.mejor_fila(i)
+            else:
+                r = self.rnd.randrange(n)
+            f[r] += 1; d1[r + i] += 1; d2[r + o] += 1
+            self.poner(i, r)
+
+    def poner(self, i, r):
+        self.q[i] = r; self.F[r] += 1; self.D1[r + i] += 1; self.D2[r - i + self.n - 1] += 1
+
+    def quitar(self, i):
+        r = self.q[i]; self.F[r] -= 1; self.D1[r + i] -= 1; self.D2[r - i + self.n - 1] -= 1
+
+    def mejor_fila(self, i):
+        o = self.n - 1 - i
+        c = self.F + self.D1[i:i + self.n] + self.D2[o:o + self.n]
+        cand = np.flatnonzero(c == c.min())
+        return int(cand[self.rnd.randrange(len(cand))])
+
+    def en_conflicto(self):
+        i = np.arange(self.n)
+        return np.flatnonzero(self.F[self.q] + self.D1[self.q + i] + self.D2[self.q - i + self.n - 1] > 3)
+
+def min_conflicts(R, max_pasos=100_000):
+    inicial = len(R.en_conflicto())
+    for paso in range(max_pasos):
+        malas = R.en_conflicto()
+        if len(malas) == 0:
+            return paso, inicial
+        i = int(malas[R.rnd.randrange(len(malas))])   # una reina en conflicto al azar
+        R.quitar(i)
+        R.poner(i, R.mejor_fila(i))                   # a la fila de menos conflictos
+    return None, inicial
+
+for n in [10, 100, 1000, 10000]:
+    filas = []
+    for semilla in range(5):
+        pasos, ini = min_conflicts(Reinas(n, semilla))
+        filas.append((pasos, ini))
+    al = [min_conflicts(Reinas(n, s, voraz=False)) for s in range(3)] if n <= 1000 else None
+    print(f"n = {n:6d}: voraz -> pasos {[p for p, _ in filas]}, en conflicto al empezar {[c for _, c in filas]}"
+          + (f"\n            aleatoria -> pasos {[p for p, _ in al]}, en conflicto al empezar {[c for _, c in al]}" if al else ""))
+```
+
+Two implementation details. Exact greedy traverses $n$ rows per column, $\bigO(n^2)$ total, which at $n = 10^5$ already gives $10^{10}$ operations. Here rows are sampled randomly until a conflict-free one is found; only if 256 attempts fail is the full traversal performed. This is not an approximation: the first free row found in uniform sampling is uniform among free rows, so its distribution exactly matches greedy with random tie-breaking. Worst case remains quadratic, but only the last columns, when few free rows remain, need a full scan (2.4 % in the $10^5$-queens cell). The number of conflicting queens is recomputed each step with NumPy, in vectorized $\bigO(n)$, which with a few hundred steps does not warrant incremental maintenance.
+
+With greedy initialization steps stay between 0 and 121 at all sizes, with 0 to 16 initially conflicting queens. With random initialization they rise from around a hundred at $n = 100$ to about 700 at $n = 1000$. Now the million scale, reduced to $10^5$ to fit in the browser:
+
+```python run title="One hundred thousand queens"
+t = time.perf_counter()
+R = Reinas(100_000, semilla=0)
+t_ini = time.perf_counter() - t
+pasos, ini = min_conflicts(R)
+print(f"n = 100 000: {ini} reinas en conflicto tras la voraz ({R.barridos} columnas necesitaron el barrido completo)")
+print(f"resuelto en {pasos} reparaciones; la inicialización se llevó el {100 * t_ini / (time.perf_counter() - t):.0f} % del tiempo")
+print("comprobación independiente: ¿solución?", len(set(R.q)) == R.n
+      and len(set(R.q + np.arange(R.n))) == R.n and len(set(R.q - np.arange(R.n))) == R.n)
+```
+
+Six queens in conflict after greedy initialization, 2418 columns fully scanned and 37 repairs solve one hundred thousand queens. Almost all time goes into initialization: search itself is trivial when starting so close.
+
+## Symmetries and symmetry breaking
+
+Many CSPs have symmetries: transformations mapping solutions to solutions and nonsolutions to nonsolutions. For $n$ queens, the square's 8 symmetries (90°, 180° and 270° rotations, four reflections and identity); in coloring, $k!$ color permutations; in a timetable, swapping two identical rooms. An unaware solver explores each space region as many times as the group size and pays that entire factor when proving unsatisfiability.
+
+<Definition title="Symmetry and symmetry breaking">
+A CSP **symmetry** is a bijection $\sigma$ on complete assignments mapping solutions to solutions (most commonly permuting variables, values or variable-value pairs). Symmetries form a group $G$ and partition solutions into **orbits**. <Concept id="m10.symmetry-breaking">Symmetry breaking</Concept> adds constraints removing symmetric solutions while retaining at least one per orbit.
+</Definition>
+
+<Theorem title="Lex-leader constraints (Crawford, Ginsberg, Luks and Roy, 1996)">
+Let $G$ be a group of symmetries permuting variables $\vb{x} = (x_1, \dots, x_n)$ or variable-value pairs, with totally ordered domains. Adding, for each $\sigma \in G$, constraint $\vb{x} \le_{\text{lex}} \sigma(\vb{x})$ preserves exactly one solution per orbit: its lexicographic minimum. Adding it for only a subset of $G$ preserves at least one per orbit.
+</Theorem>
+
+<Proof>
+Every orbit is finite and lexicographic order total, so it has a minimum $\vb{s}^*$. For every $\sigma \in G$, $\sigma(\vb{s}^*)$ is in the same orbit, hence $\vb{s}^* \le_{\text{lex}} \sigma(\vb{s}^*)$: the minimum satisfies all constraints and any subset. If another solution $\vb{s}$ in the orbit satisfies them all, since $\vb{s}^* = \sigma(\vb{s})$ for some $\sigma$, we have $\vb{s} \le_{\text{lex}} \vb{s}^*$, and by minimality $\vb{s} = \vb{s}^*$.
+</Proof>
+
+Using the whole group can be expensive (some have exponentially many elements), so practice breaks a subset: no orbit is lost, only some symmetry remains. For interchangeable values such as colors, standard **value precedence** says color $c + 1$ cannot be used before $c$ in variable order. Two alternatives to static constraints are dynamic symmetry breaking during search (such as SBDS, adding constraints on backtracking), or letting the solver detect symmetry, as CP-SAT presolve does.
+
+```python run title="Symmetries in n queens"
+def reinas(n, extra=None, valores=None, primera=False):
+    """Backtracking columna a columna. extra(q) poda asignaciones parciales; valores: orden de las filas.
+    Devuelve (soluciones, nodos)."""
+    valores = valores or list(range(n))
+    sols, nodos, q = [], 0, []
+    usadas, d1, d2 = set(), set(), set()
+    def bt(i):
+        nonlocal nodos
+        if i == n:
+            sols.append(tuple(q)); return primera
+        for r in valores:
+            if r in usadas or r + i in d1 or r - i in d2:
+                continue
+            nodos += 1
+            q.append(r)
+            if extra is None or extra(q, n):
+                usadas.add(r); d1.add(r + i); d2.add(r - i)
+                if bt(i + 1):
+                    return True
+                usadas.discard(r); d1.discard(r + i); d2.discard(r - i)
+            q.pop()
+        return False
+    bt(0)
+    return sols, nodos
+
+def simetrias(n):
+    """Las 8 simetrías del cuadrado como funciones sobre casillas (columna, fila)."""
+    m = n - 1
+    return [lambda c, r: (c, r), lambda c, r: (r, m - c), lambda c, r: (m - c, m - r), lambda c, r: (m - r, c),
+            lambda c, r: (m - c, r), lambda c, r: (c, m - r), lambda c, r: (r, c), lambda c, r: (m - r, m - c)]
+
+def aplicar(g, q):
+    casillas = sorted(g(c, r) for c, r in enumerate(q))       # vuelve a una reina por columna
+    return tuple(r for _, r in casillas)
+
+n = 8
+sols, _ = reinas(n)
+G = simetrias(n)
+orbitas = {min(aplicar(g, s) for g in G) for s in sols}
+lider = [s for s in sols if all(s <= aplicar(g, s) for g in G[1:])]      # restricciones lex-leader
+print(f"{n} reinas: {len(sols)} soluciones, {len(orbitas)} órbitas, {len(lider)} cumplen lex-leader;",
+      "una por órbita:", set(lider) == orbitas)
+
+# dos simetrías rotas con su restricción lex-leader, que solo mira la primera componente distinta:
+#   espejo horizontal r -> n-1-r:  q[0] < n-1-q[0]  (se decide en la primera columna)
+#   espejo vertical   c -> n-1-c:  q[0] < q[n-1]    (no se decide hasta la última)
+horizontal = lambda q, n: q[0] < n - 1 - q[0]
+vertical = lambda q, n: len(q) < n or q[0] < q[-1]
+n = 10
+todas, nod = reinas(n)
+for nombre, f in [("q[0] < n-1-q[0]", horizontal), ("q[0] < q[n-1]", vertical)]:
+    rotas, nod_r = reinas(n, extra=f)
+    print(f"n = {n}: {len(todas)} soluciones en {nod} nodos; con {nombre}: {len(rotas)} soluciones en {nod_r} nodos")
+
+# la trampa: la heurística de valores y la rotura tiran en sentidos opuestos (primera solución)
+print("nodos hasta la primera solución (sin romper / con q[0] < q[n-1]):")
+for n in [8, 10, 12]:
+    fila = []
+    for nombre, vals in [("filas ascendentes", None), ("filas descendentes", list(range(n - 1, -1, -1)))]:
+        _, a = reinas(n, valores=vals, primera=True)
+        _, b = reinas(n, extra=vertical, valores=vals, primera=True)
+        fila.append(f"{nombre} {a} / {b}")
+    print(f"  n = {n}: " + ";  ".join(fila))
+```
+
+The 92 eight-queens solutions form 12 orbits, and exactly 12 satisfy all seven lex-leader constraints, one per orbit as the theorem says. Two symmetries broken separately on the ten-board show when breaking helps. Both retain 362 of 724 solutions, but horizontal reflection is decided in the first column and halves nodes (17 774 versus 35 538), whereas $q_0 < q_{n-1}$ is checked only on a full board and saves no nodes. The last part is the trap: with rows descending, search favors solutions with large $q_0$, exactly those excluded, and with $n = 12$ it goes from 261 to 63 886 nodes to the first solution. Symmetry breaking should select as orbit representative the one the heuristic would find first.
+
+## Professional modeling with CP-SAT
+
+CP-SAT, Google's OR-Tools constraint solver, is a reference tool for these problems. Internally it combines constraint-programming propagation, SAT-solver clause learning (constraints are explained with clauses to learn from conflicts, called lazy clause generation), linear relaxations with cuts like an integer-programming solver, and a portfolio of parallel strategies. How SAT and theories fit together appears in the SMT lesson (<Ref to="m10.dpll-t">DPLL(T)</Ref>). Here the external view matters: the model.
+
+### Fisher and Thompson's workshop
+
+Job-shop scheduling is the classic benchmark: $J$ jobs, each a sequence of operations with a machine and duration; each machine processes one operation at a time without interruption, and the goal is minimum **makespan**, the last operation's finish time. Fisher and Thompson's (1963) ft06 instance has 6 jobs and 6 machines. In CP-SAT each operation is an **interval variable**: an object with start, duration and end known to satisfy $\text{fin} = \text{inicio} + \text{duración}$, acted on by scheduling constraints such as NoOverlap or Cumulative with specialized propagators.
+
+```python run runtime=local title="ft06 with interval variables"
+from ortools.sat.python import cp_model
+
+# ft06 (Fisher y Thompson, 1963), formato de la OR-Library: por trabajo, pares (máquina, duración)
+FT06 = """2 1 0 3 1 6 3 7 5 3 4 6
+1 8 2 5 4 10 5 10 0 10 3 4
+2 5 3 4 5 8 0 9 1 1 4 7
+1 5 0 5 2 5 3 3 4 8 5 9
+2 9 1 3 4 5 5 4 0 3 3 1
+1 3 3 3 5 9 0 10 4 4 2 1"""
+
+def leer(texto):
+    trabajos = []
+    for linea in texto.strip().splitlines():
+        v = list(map(int, linea.split()))
+        trabajos.append([(v[2 * k], v[2 * k + 1]) for k in range(len(v) // 2)])
+    return trabajos
+
+def modelo_intervalos(trabajos, simetrias=()):
+    m = cp_model.CpModel()
+    H = sum(p for ops in trabajos for _, p in ops)              # horizonte: todo en serie
+    ini, fin, por_maquina = {}, {}, {}
+    for j, ops in enumerate(trabajos):
+        for k, (maq, p) in enumerate(ops):
+            ini[j, k] = m.new_int_var(0, H, f"ini_{j}_{k}")
+            fin[j, k] = m.new_int_var(0, H, f"fin_{j}_{k}")
+            iv = m.new_interval_var(ini[j, k], p, fin[j, k], f"op_{j}_{k}")   # impone fin = ini + p
+            por_maquina.setdefault(maq, []).append(iv)
+            if k > 0:
+                m.add(ini[j, k] >= fin[j, k - 1])                 # orden dentro del trabajo
+    for ivs in por_maquina.values():
+        m.add_no_overlap(ivs)                                     # una operación a la vez por máquina
+    makespan = m.new_int_var(0, H, "makespan")
+    m.add_max_equality(makespan, [fin[j, len(ops) - 1] for j, ops in enumerate(trabajos)])
+    for a, b in simetrias:                                        # trabajos idénticos: a empieza antes que b
+        m.add(ini[a, 0] <= ini[b, 0])
+    m.minimize(makespan)
+    return m, ini
+
+def resolver(m, hilos=1, limite=60.0, semilla=0, **params):
+    s = cp_model.CpSolver()
+    s.parameters.num_workers = hilos
+    s.parameters.max_time_in_seconds = limite
+    s.parameters.random_seed = semilla
+    for k, v in params.items():
+        setattr(s.parameters, k, v)
+    estado = s.solve(m)
+    return s, s.status_name(estado)
+
+ft06 = leer(FT06)
+m, ini = modelo_intervalos(ft06)
+s, estado = resolver(m)
+print(f"ft06: {estado}, makespan = {s.objective_value:.0f}, cota demostrada = {s.best_objective_bound:.0f}")
+print(f"ramas = {s.num_branches}, conflictos = {s.num_conflicts}")
+print("inicios por trabajo:", [[s.value(ini[j, k]) for k in range(6)] for j in range(6)])
+print("\n".join(l for l in s.response_stats().splitlines() if l.split(":")[0].strip() in
+                ("status", "objective", "best_bound", "booleans", "conflicts", "branches", "propagations", "walltime")))
+```
+
+Read the output as follows. `OPTIMAL` means the solver has a solution and proof that none is better: the proven lower bound (`best_bound`) equals objective 55, ft06's known optimum. If time runs out earlier, status is `FEASIBLE` and the distance between objective and bound is what you know about your solution, the *gap*. Branches and conflicts measure search: 214 branches and 3 conflicts show ft06 is trivial for this solver. `booleans` counts internal Boolean variables: 85, although the model declares none, because the solver creates them to reason with clauses over integers. To follow a long run, `log_search_progress = True` prints presolve, each new solution and bound evolution.
+
+<Figure title="The ft06 workshop" interactive caption="Gantt chart of ft06: each row is a machine (or job), each bar an operation colored by job. The optimal schedule is the previous cell's output; the others are Giffler–Thompson active schedules using classical priority rules, computed live. Thick-bordered bars form the critical path. Compare rule makespans with optimum 55 and the trivial lower bound (the largest machine load or job duration): how much does a dispatch rule lose and where can you see it?">
+  <JobShopGantt locale="en" client:visible />
+</Figure>
+
+Dispatch rules build a schedule in one pass without search, and the best of five (most work remaining first, MWKR) gives 67, 22 % above optimum; the worst gives 96. Even the optimum misses the lower bound of 47, job J2's duration: the gap from 47 to 55 is what search must prove.
+
+### Native constraints versus big-M
+
+Those coming from integer <Ref to="m06.linear-programming">linear programming</Ref> may write the disjunction “either $a$ before $b$, or $b$ before $a$” using Boolean $y$ and large constant $H$: $s_a + p_a \le s_b + H(1 - y)$ and $s_b + p_b \le s_a + H y$. The cell compares this with the interval model on ft10, the $10\times 10$ instance Fisher and Thompson published in 1963 whose optimum, 930, was not proven until 1989 (Carlier and Pinson), and also runs it through HiGHS, an integer-programming solver, via SciPy.
+
+```python run runtime=local title="Big-M versus NoOverlap"
+import time
+import numpy as np
+from scipy.optimize import milp, LinearConstraint, Bounds
+
+FT10 = """0 29 1 78 2 9 3 36 4 49 5 11 6 62 7 56 8 44 9 21
+0 43 2 90 4 75 9 11 3 69 1 28 6 46 5 46 7 72 8 30
+1 91 0 85 3 39 2 74 8 90 5 10 7 12 6 89 9 45 4 33
+1 81 2 95 0 71 4 99 6 9 8 52 7 85 3 98 9 22 5 43
+2 14 0 6 1 22 5 61 3 26 4 69 8 21 7 49 9 72 6 53
+2 84 1 2 5 52 3 95 8 48 9 72 0 47 6 65 4 6 7 25
+1 46 0 37 3 61 2 13 6 32 5 21 9 32 8 89 7 30 4 55
+2 31 0 86 1 46 5 74 4 32 6 88 8 19 9 48 7 36 3 79
+0 76 1 69 3 76 5 51 2 85 9 11 6 40 7 89 4 26 8 74
+1 85 0 13 2 61 6 7 8 64 9 76 5 47 3 52 4 90 7 45"""
+ft10 = leer(FT10)
+
+def modelo_big_m(trabajos):
+    """Lo que no hay que hacer: una booleana por par de operaciones de la misma máquina y dos desigualdades
+    con una constante grande H que desactiva la que no toca."""
+    m = cp_model.CpModel()
+    H = sum(p for ops in trabajos for _, p in ops)
+    ini, ops_m = {}, {}
+    for j, ops in enumerate(trabajos):
+        for k, (maq, p) in enumerate(ops):
+            ini[j, k] = m.new_int_var(0, H, "")
+            ops_m.setdefault(maq, []).append((j, k, p))
+            if k > 0:
+                m.add(ini[j, k] >= ini[j, k - 1] + ops[k - 1][1])
+    for L in ops_m.values():
+        for a in range(len(L)):
+            for b in range(a + 1, len(L)):
+                (j1, k1, p1), (j2, k2, p2) = L[a], L[b]
+                y = m.new_bool_var("")                         # y = 1: la primera va antes
+                m.add(ini[j1, k1] + p1 <= ini[j2, k2] + H * (1 - y))
+                m.add(ini[j2, k2] + p2 <= ini[j1, k1] + H * y)
+    mk = m.new_int_var(0, H, "makespan")
+    for j, ops in enumerate(trabajos):
+        m.add(mk >= ini[j, len(ops) - 1] + ops[-1][1])
+    m.minimize(mk)
+    return m
+
+print("ft10: makespan óptimo conocido 930")
+for hilos in (8, 1):
+    for nombre, mod in [("intervalos + NoOverlap", modelo_intervalos(ft10)[0]), ("big-M", modelo_big_m(ft10))]:
+        s, estado = resolver(mod, hilos=hilos, limite=60)
+        print(f"  {hilos} hilo(s), {nombre:22s}: {estado:8s} makespan {s.objective_value:.0f}, cota {s.best_objective_bound:.0f}, "
+              f"ramas {s.num_branches}, {s.wall_time:.1f} s")
+print("restricciones de cada modelo:", len(modelo_intervalos(ft10)[0].proto.constraints), "frente a",
+      len(modelo_big_m(ft10).proto.constraints))
+
+# ¿qué hace el presolve con el big-M? Lo dice el registro de CP-SAT
+s = cp_model.CpSolver()
+s.parameters.num_workers = 1
+s.parameters.log_search_progress = True
+s.parameters.log_to_stdout = False
+lineas = []
+s.log_callback = lineas.append
+s.solve(modelo_big_m(ft06))
+print("registro del presolve con ft06 en big-M:")
+print("\n".join("  " + l.strip() for l in "\n".join(lineas).splitlines() if "enforcement literal" in l or "num_relations" in l))
+
+def big_m_highs(trabajos, limite):
+    """El mismo big-M en un resolutor MIP (HiGHS, a través de SciPy)."""
+    ops = [(j, k, maq, p) for j, o in enumerate(trabajos) for k, (maq, p) in enumerate(o)]
+    pares = [(a, b) for a in range(len(ops)) for b in range(a + 1, len(ops)) if ops[a][2] == ops[b][2]]
+    nS, nY = len(ops), len(pares)
+    MK = nS + nY
+    nv = MK + 1
+    H = sum(o[3] for o in ops)
+    idx = {(j, k): i for i, (j, k, _, _) in enumerate(ops)}
+    filas, lb = [], []
+    def fila(coefs, cota):
+        r = np.zeros(nv)
+        for i, c in coefs:
+            r[i] += c
+        filas.append(r)
+        lb.append(cota)
+    for j, o in enumerate(trabajos):
+        for k in range(1, len(o)):
+            fila([(idx[j, k], 1), (idx[j, k - 1], -1)], o[k - 1][1])
+        fila([(MK, 1), (idx[j, len(o) - 1], -1)], o[-1][1])
+    for t, (a, b) in enumerate(pares):
+        fila([(b, 1), (a, -1), (nS + t, -H)], ops[a][3] - H)       # y = 1: a antes que b
+        fila([(a, 1), (b, -1), (nS + t, H)], ops[b][3])            # y = 0: b antes que a
+    A = np.array(filas)
+    c = np.zeros(nv)
+    c[MK] = 1
+    cotas = Bounds(np.zeros(nv), np.r_[np.full(nS, H), np.ones(nY), H])
+    integ = np.r_[np.zeros(nS), np.ones(nY), 0]
+    relajacion = milp(c, constraints=LinearConstraint(A, lb, np.inf), bounds=cotas)
+    t = time.perf_counter()
+    r = milp(c, constraints=LinearConstraint(A, lb, np.inf), integrality=integ, bounds=cotas, options={"time_limit": limite})
+    return relajacion.fun, r, time.perf_counter() - t
+
+for nombre, tr in [("ft06", ft06), ("ft10", ft10)]:
+    lp, r, dt = big_m_highs(tr, 60)
+    print(f"HiGHS con big-M en {nombre}: relajación lineal {lp:.0f}; {'óptimo' if r.status == 0 else 'límite de tiempo'}, "
+          f"mejor solución {r.fun:.0f}, cota {r.mip_dual_bound:.1f}, {r.mip_node_count} nodos, {dt:.1f} s")
+```
+
+The result is more nuanced than textbook advice; read it all.
+
+- **Size.** The interval model has 201 constraints (100 intervals, 90 precedences, 10 NoOverlap and the maximum); big-M has 1000, because each machine with 10 operations needs $\binom{10}{2} = 45$ Booleans and 90 inequalities.
+- **CP-SAT undoes big-M.** With 8 threads both models prove optimum 930 in seconds. With one thread, in this run big-M finishes before intervals, with fewer branches (130 394 versus 162 379). The log explains: for ft06 presolve applies “extracted enforcement literal” 180 times, once per big-M inequality ($2 \times 6 \times \binom{6}{2}$). It rewrites each $s_a + p_a \le s_b + H(1 - y)$ as implication $y \Rightarrow s_a + p_a \le s_b$, the classical disjunctive model; thereafter single-thread search follows different paths depending on the starting model, sometimes better and sometimes worse. Repeat the cell with different seeds before drawing timing conclusions.
+- **An integer-programming solver does not undo it.** HiGHS solves ft06 in 128 nodes, but on ft10 reaches the 60 s limit with solution 1046 and bound 742.8, far from 930. The linear relaxation gives 47 on ft06 and 655 on ft10, exactly the longest job's duration: with $y = 1/2$ and large $H$ both inequalities hold simultaneously, so the relaxation ignores machines entirely and bounds must come from branching.
+
+The practical lesson is not “big-M is slow in CP-SAT,” which this cell disproves, but that the native constraint expresses the intent, occupies a fraction of the size, extends effortlessly (optional intervals, Cumulative, setup times), and does not depend on a particular solver's presolve recognizing the trick.
+
+### Workshop symmetries
+
+ft06 has no obvious symmetries, so the experiment uses a workshop with two identical copies of each job: swapping all operations of two copies transforms schedules into schedules. Break this with the simplest lex-leader constraint, “copy $a$ starts before $b$,” and compare with and without CP-SAT automatic symmetry detection (`symmetry_level`).
+
+```python run runtime=local title="Symmetry breaking in CP-SAT"
+# Simetría: un taller con dos copias de cada trabajo de ft06. Intercambiar todas las operaciones de dos
+# copias transforma calendarios en calendarios: la rompemos con «la copia a empieza antes que la b».
+doble = ft06 + ft06
+pares = [(j, j + 6) for j in range(6)]
+for nombre, sims, nivel in [("sin romper", (), 2), ("con ini[a,0] <= ini[b,0]", pares, 2),
+                            ("sin romper, sin detección de simetrías", (), 0),
+                            ("con ini[a,0] <= ini[b,0], sin detección", pares, 0)]:
+    m, _ = modelo_intervalos(doble, simetrias=sims)
+    s, estado = resolver(m, hilos=1, limite=120, symmetry_level=nivel)
+    print(f"{nombre:42s}: {estado}, makespan {s.objective_value:.0f}, ramas {s.num_branches}, conflictos {s.num_conflicts}")
+```
+
+All four variants prove the same optimum, 95. The breaking constraint reduces branches from 1703 to 901 and conflicts from 260 to 190. Disabling symmetry detection (`symmetry_level = 0`) changes nothing in this model, so the gain comes entirely from the explicit constraint. It is correct because the symmetry swaps two entire jobs: in each pair of symmetric schedules, one has copy $a$ starting no later than $b$. Here $<$ would also work, because both copies start on the same machine and never simultaneously; in general $\le$ is safe because a strict inequality would discard symmetry-fixed schedules.
+
+### Against custom backtracking
+
+Finally, the comparison any honest lab asks for: a solver written from scratch. It is <Ref to="m08.branch-and-bound">branch and bound</Ref> over Giffler and Thompson's (1960) active schedules, which always contain an optimum, using the simplest bound: what remains for each machine and job from when it becomes free.
+
+```python run runtime=local title="Custom backtracking versus CP-SAT"
+import random, time
+
+def bb_taller(trabajos, limite=3_000_000):
+    """Nuestro backtracking: ramificación y poda sobre calendarios activos (Giffler y Thompson, 1960).
+    En cada nodo, la operación disponible de menor fin posible c* fija una máquina; se ramifica sobre las
+    operaciones de esa máquina que pueden empezar antes de c*. Cota: lo que le queda a cada máquina y a cada
+    trabajo desde el instante en que queda libre."""
+    nJ, M = len(trabajos), 1 + max(m for o in trabajos for m, _ in o)
+    rm0 = [sum(p for o in trabajos for m, p in o if m == k) for k in range(M)]
+    rj0 = [sum(p for _, p in o) for o in trabajos]
+    mejor, nodos = [sum(rj0) + 1], [0]
+    def rec(sig, lj, lm, rm, rj, mk):
+        nodos[0] += 1
+        if nodos[0] > limite:
+            return
+        if max([mk] + [lm[k] + rm[k] for k in range(M)] + [lj[j] + rj[j] for j in range(nJ)]) >= mejor[0]:
+            return
+        disp = [j for j in range(nJ) if sig[j] < len(trabajos[j])]
+        if not disp:
+            mejor[0] = mk
+            return
+        ini = lambda j: max(lj[j], lm[trabajos[j][sig[j]][0]])
+        js = min(disp, key=lambda j: (ini(j) + trabajos[j][sig[j]][1], j))
+        ms, cs = trabajos[js][sig[js]][0], ini(js) + trabajos[js][sig[js]][1]
+        for j in sorted((j for j in disp if trabajos[j][sig[j]][0] == ms and ini(j) < cs), key=ini):
+            m, p = trabajos[j][sig[j]]
+            s = ini(j)
+            sig2, lj2, lm2, rm2, rj2 = sig[:], lj[:], lm[:], rm[:], rj[:]
+            sig2[j] += 1
+            lj2[j] = lm2[m] = s + p
+            rm2[m] -= p
+            rj2[j] -= p
+            rec(sig2, lj2, lm2, rm2, rj2, max(mk, s + p))
+    rec([0] * nJ, [0] * nJ, [0] * M, rm0, rj0, 0)
+    return mejor[0], nodos[0], nodos[0] <= limite
+
+rnd = random.Random(0)
+instancias = [("ft06", ft06)] + [(f"aleatoria {n}x{n}", [[(m, rnd.randint(1, 99)) for m in rnd.sample(range(n), n)] for _ in range(n)])
+                                 for n in (6, 7, 8)]
+for nombre, tr in instancias:
+    t = time.perf_counter()
+    mk, nodos, completo = bb_taller(tr)
+    dt = time.perf_counter() - t
+    s, estado = resolver(modelo_intervalos(tr)[0], hilos=8, limite=60)
+    print(f"{nombre:16s} backtracking propio: {'óptimo' if completo else 'sin terminar'} {mk} en {nodos} nodos ({dt:.1f} s) | "
+          f"CP-SAT: {estado} {s.objective_value:.0f} en {s.wall_time:.2f} s")
+```
+
+On ft06 both reach 55, ours with 6814 nodes. In random instances with durations 1 to 99, our tree grows from 72 795 nodes with $6\times 6$ to 1 752 535 with $7\times 7$, and with $8\times 8$ exhausts the three-million-node limit with a schedule of 766, while CP-SAT proves optimum 651 in a fraction of a second. The difference is not implementation (Python versus C++), which would give a constant factor, but reasoning: our bound considers each machine separately, while CP-SAT combines NoOverlap propagation, conflict learning and linear relaxations to prune trees ours must traverse.
+
+## Common mistakes
+
+<Warning title="Taking a heuristic order's width as treewidth">
+Min-degree and min-fill provide an order and its induced width, an **upper bound** on treewidth. In the figure's trap graph, min-degree gives 4 and treewidth is 3. When deciding whether exact inference is feasible, a small upper bound suffices to say yes; a large one does not suffice to say no. For small graphs, subset dynamic programming gives the exact value; for large ones, lower bounds (e.g. graph degeneracy) bound the error.
+</Warning>
+
+<Warning title="Breaking symmetry against the search heuristic">
+Breaking constraints choose the lexicographically minimum representative of each orbit. If your value heuristic tries large values first, it pursues precisely the discarded representatives: in the queens cell, 261 to 63 886 nodes to the first solution with $n = 12$. Align the breaking order with the heuristic (or vice versa), and prefer constraints decided early in variable order.
+</Warning>
+
+<Warning title="Writing big-M when a native constraint exists">
+One Boolean and two large-constant inequalities per pair of operations turn 10 NoOverlap constraints into 900 inequalities, and the model's linear relaxation misses the disjunction: with $y = 1/2$ both inequalities hold simultaneously. CP-SAT recovers much of the damage because presolve recognizes and rewrites the pattern, but this cannot be assumed for another solver or more complex constraints. Use `add_no_overlap`, `add_cumulative`, `add_all_different`, `add_element` or `add_circuit` whenever available: the specialized propagator reasons over all variables together.
+</Warning>
+
+<Warning title="Min-conflicts without noise or restarts on tightly coupled problems">
+For $n$ queens, pure min-conflicts works because solutions abound. On chained hard constraints or few isolated solutions, it falls into strict local minima it cannot escape: the figure's sparse coloring gets stuck with a few conflicting vertices until noise increases. Add noise (random step with probability $p$), a tabu list or restarts; if unsatisfiability must be proven, local search cannot do it: it is incomplete.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="freuder-arbol" title="Trees do not backtrack" difficulty={2} statement="Let a binary CSP's constraint graph be a tree rooted at $X_1$, with variables ordered $X_1, \dots, X_n$ so each follows its parent, and suppose no domain is empty after directional arc consistency (from $X_n$ to $X_2$, revising each parent against its child). Then assignment in that order, selecting for each variable a domain value compatible with those assigned, never reaches a dead end." setup="Induct on position: $X_1$ takes any value of nonempty $D_1$. Suppose $X_1, \dots, X_{k-1}$ assigned without failure and consider $X_k$, $k \ge 2$, whose parent $X_p$, $p < k$, has value $a$." steps={[
+  { prompt: String.raw`With which already assigned variables is $X_k$ constrained?`, options: [String.raw`Only its parent $X_p$: its other neighbors are children occurring later, and if it were constrained with another earlier $X_i$, the tree path from $X_i$ to $X_k$ plus edge $X_i X_k$ would form a cycle.`, String.raw`With all its graph neighbors, because directional arc consistency revised all of them.`, String.raw`With its parent and siblings, which share a parent and occur earlier in breadth-first order.`], answer: 0, optionNotes: [String.raw`Correct. In a tree $X_k$'s neighbors are its parent and children, and the order places children later. Both assumptions matter: a tree (no cycles) and parent-before-child order.`, String.raw`Later neighbors of $X_k$ (its children) have no value yet and cannot block anything. Only earlier ones matter.`, String.raw`Siblings are not neighbors in the constraint graph: if they were, they and their parent would form a triangle, so the graph would not be a tree.`] },
+  { prompt: String.raw`Why does $a$ remain in $D_p$ and have support in current $D_k$?`, options: [String.raw`$a \in D_p$ because assignment chooses from the post-pass domain. Revising $X_p$ against $X_k$ removed unsupported values from $D_p$, and $D_k$ did not change thereafter: it changes only when revising $X_k$ against its children, processed earlier. Later revisions only remove values from $D_p$ and earlier variables.`, String.raw`Because directional arc consistency is symmetric: if $a$ has support in $D_k$, every value of $D_k$ has support in $D_p$.`, String.raw`Because the consistency pass repeats to a fixed point, like AC-3.`], answer: 0, optionNotes: [String.raw`Correct. This is the subtle point: support is established at one moment and nothing breaks it later. Removing $D_p$ values does not break it (fewer values need support), and $D_k$ is already final.`, String.raw`It is not symmetric: it guarantees only parent support in the child. That is why leaf order may fail.`, String.raw`The directional pass runs once, backward, without repetition: the other option explains why.`] },
+  { prompt: "How is the induction completed?", options: [String.raw`The support $b \in D_k$ of $a$ satisfies $X_k$'s only constraint with already assigned variables, so at least one candidate exists: $X_k$ is not a dead end. Repeating to $X_n$ yields a complete assignment satisfying all constraints, each checked when its later variable is assigned.`, String.raw`Since $D_k$ is nonempty, any value of $D_k$ works.`, String.raw`Since $X_k$ has support in $X_p$, one can backtrack to $X_p$ if necessary.`], answer: 0, optionNotes: [String.raw`Exactly. Cost is linear: the pass revises $n - 1$ edges with $\bigO(d^2)$ comparisons each, and assignment inspects $\bigO(d)$ values per variable.`, String.raw`Not just any value: a value of $D_k$ may conflict with $a$. Directional consistency guarantees at least one compatible value exists.`, "The claim is precisely that backtracking is never needed."] }
+]} conclusion="Therefore, in root order after directional arc consistency, assignment never backtracks and the tree CSP is solved in $\bigO(n d^2)$." />
+
+<NumericExercise id="coste-ciclo-corte" title="Cycle-cutset cost" difficulty={2} question="A CSP has $n = 50$ variables with domains of size $d = 4$ and a cycle cutset of size $c = 5$. Using the cycle-cutset conditioning bound $d^c \cdot (n - c) \cdot d^2$ (one forest solution per cutset assignment), how many checks are required at most?" answer={737280} rtol={1e-9} hints={["Count cutset assignments: each of its $c$ variables takes one of $d$ values.", "Each forest has the remaining $n - c$ variables and each edge revision makes $d^2$ comparisons."]} solution="There are $4^5 = 1024$ cutset assignments, and each forest costs $(50 - 5) \cdot 4^2 = 720$ checks: $1024 \cdot 720 = 737\,280$. Exhaustive search traverses $4^{50} \approx 1.27\times 10^{30}$ assignments, about $1.7\times 10^{24}$ times more. The exponent changed from $n$ to $c$." commonMistakes={{ "184320": "You counted $d$ comparisons per edge instead of $d^2$: revising a parent against a child compares each parent value with each child value.", "819200": "You used $n$ instead of $n - c$: cutset variables are already assigned and are not in the forest.", "1024": "That counts only cutset assignments; multiply by the cost of solving each forest.", "3125": "You calculated $c^d = 5^4$; the number of assignments is $d^c = 4^5$." }} />
+
+<NumericExercise id="anchura-rejilla" title="Width of a long grid" difficulty={2} question="The constraint graph is a grid with 3 rows and 8 columns (each variable constrained with neighbors above, below, left and right). You eliminate variables by rows: the first row left to right, then the second and third, joining remaining neighbors at each step. What is this elimination order's width, the greatest number of remaining neighbors of a variable when eliminated?" answer={8} hints={[String.raw`Work through the first row of a smaller $3\times 4$ grid by hand, drawing fill edges.`, "When eliminating the cell in row $i$ and column $j$, consider the boundary between eliminated and remaining cells: which remaining cells touch the eliminated region directly or via fill edges?"]} solution="On eliminating cell $(i, j)$ in a nonfinal row, fill edges have already connected the eliminated region to its boundary, and remaining neighbors of $(i, j)$ are cells to its right in the same row, $(i, j+1), \dots, (i, 7)$, and in the next row up to its column, $(i+1, 0), \dots, (i+1, j)$: $(7 - j) + (j + 1) = 8$ cells. Width is 8, the row length. Eliminating by columns makes the boundary a column long, 3, the grid's treewidth. The same graph with a poor order costs $d^{9}$ per bucket rather than $d^{4}$." commonMistakes={{ "3": "3 comes from column order, which is optimal. By rows the boundary spans a row of length 8.", "4": "4 is the grid's maximum degree without fill edges. Elimination joins neighbors and grows the boundary.", "2": "2 is the number of earlier neighbors in row order without fill (above and left): the order's width, not induced width.", "16": "You counted two whole rows; the boundary has 8 cells split between current and next row." }} />
+
+<Quiz id="modelo-horarios" title="Modeling a timetable" difficulty={2} question="Three subjects sharing a teacher must occupy distinct slots. Room availability gives $A \in \{1, 2\}$, $B \in \{1, 2\}$ and $C \in \{1, 2, 3\}$. You model all-different using three binary $\neq$ constraints or one alldifferent, and propagate to a fixed point before searching. What happens?" options={["Both formulations leave the same domains because alldifferent is equivalent to binary inequalities.", "Binary inequalities prune nothing; alldifferent leaves $C = 3$ because $A$ and $B$ share slots 1 and 2.", "Binary inequalities leave $C = 3$, and alldifferent also fixes $A = 1$ and $B = 2$.", "Neither prunes: search is needed to discover $C = 3$."]} answer={1} optionNotes={["They have equivalent solutions, not propagation. Arc consistency on a binary ≠ prunes only when the other variable is singleton; none are here.", String.raw`Correct. $\{A, B\}$ is a Hall set: two variables whose domain union has two values. Matching discovers this: edges from $C$ to 1 and 2 occur in no matching covering all three variables. With many subjects this separates solving without search from exploring thousands of nodes.`, String.raw`Binaries prune nothing from $C$: for $C = 1$, $A = 2$ supports $A \neq C$ and $B = 2$ supports $B \neq C$; failure appears only when considering $A$ and $B$ together. Alldifferent cannot fix $A = 1$: $(A, B) = (2, 1)$ is also a solution.`, "Alldifferent deduces it without search through matching; the binary decomposition does not."]} explanation="Generalized arc consistency on alldifferent is strictly stronger than arc consistency on its inequality decomposition, and Régin achieves it in polynomial time with bipartite matchings." />
+
+<Quiz id="min-conflicts-cuando" title="When min-conflicts works" difficulty={2} question="Which statements about min-conflicts are correct?" options={["For $n$ queens it works because solutions are numerous and spread throughout the space: from a greedy assignment one is almost always a few repairs away.", "It is complete: if enough steps find no solution, none exists.", "With few isolated solutions and tightly coupled constraints (sparse coloring near the threshold, a timetable with precedence chains) it can get stuck in strict local minima from which it never escapes without noise.", String.raw`Incremental counters make each repair $\bigO(1)$, so total time for $n$ queens does not depend on $n$.`, "The nearly constant number of repairs for $n$ queens mainly comes from greedy initialization: with random initialization it grows linearly with $n$."]} answer={[0, 2, 4]} optionNotes={["Correct: Minton et al.'s explanation is that initialization already lies near a solution.", "False: it is incomplete. It cannot prove unsatisfiability and can remain stuck in a strict local minimum despite a solution.", "Correct: in the figure, planted 3-coloring with mean degree 3 gets stuck without noise and is solved with some noise.", String.raw`False: counters make each query $\bigO(1)$, but choosing the best row requires inspecting $n$ rows, so each repair is $\bigO(n)$. The number of repairs is independent of $n$, and total time is approximately linear.`, String.raw`Correct: greedy starts with a few conflicting queens (0 to 16 in the cell), random with on the order of $0.9\,n$, and steps grow proportionally.`]} explanation="Min-conflicts exploits solution density and good initialization; where solutions are rare and constraints chained, it needs noise or restarts, and never proves unsatisfiability." />
+
+<Quiz id="salto-cbj" title="Where does it jump?" difficulty={2} question="Search uses order $x_1, \dots, x_6$. Variable $x_6$ runs out of values and its conflict set is $\{x_2, x_4\}$; $x_4$'s was $\{x_1\}$. What does conflict-directed backjumping do?" options={["Return to $x_5$ and try its next value.", String.raw`Jump to $x_4$, undo $x_5$ and $x_6$, and change $x_4$'s conflict set to $\{x_1, x_2\}$.`, "Jump to $x_2$, the oldest in the conflict set, to address the root cause.", String.raw`Jump to $x_4$ and leave its conflict set at $\{x_1\}$ because $x_6$ failed.`]} answer={1} optionNotes={["That is chronological backtracking. $x_5$ is not in the conflict set: changing it cannot restore values to $x_6$.", String.raw`Correct. Jump to the deepest conflict-set variable, since jumping further back might lose solutions changing it, and $x_4$ inherits $\{x_2\}$ from $x_6$ so if it too is exhausted the next jump goes to $x_2$, not $x_3$.`, "Jumping to the oldest is unsafe: changing $x_4$ might give $x_6$ a value, and jumping to $x_2$ skips those solutions.", "Without inheritance, if $x_4$ is exhausted it jumps to $x_1$, ignoring that $x_2$ caused part of $x_6$'s failure. The jump would be incorrect."]} explanation="The failed variable's conflict set justifies a nogood; jump to its deepest variable and pass it the remaining causes." />
+
+<Quiz id="regin-podas" title="What Régin prunes" difficulty={3} question="Alldifferent over $x_1 \in \{1, 2\}$, $x_2 \in \{1, 2\}$, $x_3 \in \{2, 3\}$, $x_4 \in \{1, 3, 4\}$. Which values does Régin filtering remove?" options={["$x_3 = 2$", "$x_4 = 1$", "$x_4 = 3$", "$x_4 = 4$", "None: all have support."]} answer={[0, 1, 2]} optionNotes={[String.raw`Pruned: $\{x_1, x_2\}$ is a Hall set over $\{1, 2\}$, so $x_3$ cannot take 2.`, "Pruned: 1 is reserved for $x_1$ or $x_2$.", String.raw`Pruned: after removing 2, $x_3 = 3$, and $\{x_1, x_2, x_3\}$ is a Hall set over $\{1, 2, 3\}$. Régin need not propagate in two rounds: its directed graph detects this in one pass because edge $(x_4, 3)$ lies on no alternating cycle or path from a free value (no free values reach 3).`, "Not pruned: it is $x_4$'s only remaining value and appears in every matching covering the variables (a vital edge).", "There are two nested Hall sets; filtering finds both at once."]} explanation="After filtering, $x_1, x_2 \in \{1, 2\}$, $x_3 = 3$ and $x_4 = 4$: generalized arc consistency reaches the fixed point in one algorithm run, without iteration." />
+
+<NumericExercise id="lex-leader-seis" title="One per orbit" difficulty={2} question="The 6-queens problem has 4 solutions; written as each column's queen row (rows 1 to 6), they are $(2, 4, 6, 1, 3, 5)$, $(3, 6, 2, 5, 1, 4)$, $(4, 1, 5, 2, 6, 3)$ and $(5, 3, 1, 6, 4, 2)$. If you add lex-leader constraints $\vb{x} \le_{\text{lex}} \sigma(\vb{x})$ for the 7 nontrivial board symmetries, how many solutions survive?" answer={1} hints={["Lex-leader constraints leave exactly one solution per orbit.", "Apply the reflection reversing column order to the first solution, then a 90° rotation. Do you obtain the other three?"]} solution="All four solutions form one orbit: $(5, 3, 1, 6, 4, 2)$ is $(2, 4, 6, 1, 3, 5)$ read right to left (also its top-bottom reflection, $r \mapsto 7 - r$), $(3, 6, 2, 5, 1, 4)$ is its 90° rotation and $(4, 1, 5, 2, 6, 3)$ its diagonal reflection (swap rows and columns). The first is symmetric under 180° rotation, so its orbit has 4 elements, not 8. Lex-leader retains one per orbit, the lexicographic minimum, $(2, 4, 6, 1, 3, 5)$. The 6-queens problem has one essentially distinct solution." commonMistakes={{ "4": "That would hold if symmetries did not relate solutions; all here are images of the first.", "2": "You broke only one reflection, halving solutions. The full group leaves one per orbit.", "0": "Lex-leader never removes entire orbits: each orbit's minimum satisfies every constraint." }} />
+
+<Quiz id="trampa-simetria" title="Symmetry breaking that slows search" difficulty={2} question="You add $x_1 < x_n$ to break left-right reflection and first-solution search rises from 300 to 60 000 nodes. Your heuristic chooses variable values largest first. What is the most likely diagnosis?" options={["The constraint is incorrect: it removes entire solution orbits.", "The constraint discards exactly the solutions the heuristic finds first (with large $x_1$), and is checked only when $x_n$ is assigned, so it does not prune early.", "Symmetry breaking always slows first-solution search; it helps only to count all solutions or prove unsatisfiability.", "The problem lacked that symmetry, and the constraint made it harder."]} answer={1} optionNotes={["It is a lex-leader constraint for that reflection: it keeps at least one solution per orbit.", "Correct. Reverse the heuristic or constraint ($x_1 > x_n$ also breaks symmetry and keeps a representative per orbit), and prefer constraints involving early variables.", "Not always: breaking aligned with the heuristic, or pruning early variables, does not obstruct and often helps. In the cell, ascending rows leave node count unchanged.", "Without the symmetry the constraint could remove all solutions, not merely slow search. Here solutions exist and are simply found later."]} explanation="Symmetry breaking chooses each orbit's surviving representative; that choice should align with search order." />
+
+<Quiz id="cp-sat-modelado" title="Modeling in CP-SAT" difficulty={2} question="Operations with start $s_i$ (integer variable) and fixed duration $p_i$ share a machine. Which no-overlap formulation is appropriate in CP-SAT?" options={["Create an interval variable per operation with `new_interval_var(s, p, e, ...)` and add `add_no_overlap` over the machine's intervals.", "`add_all_different` over starts $s_i$.", "One Boolean per pair and two inequalities with a large constant $H$ (big-M).", "For each pair, `add(s_i != s_j)`."]} answer={0} optionNotes={["Correct. One propagator reasons over all machine operations (overlap detection, edge reasoning); the model is linear in operation count and extends to optional intervals or Cumulative.", "Different starts do not prevent overlap: an operation of duration 5 starting at 0 and another starting at 2 have distinct starts but overlap.", "It has correct solutions but quadratic size and a linear relaxation missing the disjunction. CP-SAT recognizes and rewrites it in presolve, as the cell log shows; an integer-programming solver pays for it, as HiGHS shows on ft10.", "Same error as alldifferent: distinct starts do not prevent overlap."]} explanation="General rule: if a global constraint expresses what you mean, use it. It reads better, is smaller and has a dedicated propagator." />
+
+<CodeExercise id="podar-alldiff" title="Filter alldifferent using matchings" difficulty={3} prompt="Implement `podar_alldiff(dominios)`: it receives a list of sets (each variable domain) and returns the set of pairs `(i, v)` such that value `v` in variable `i`'s domain occurs in no assignment with all values distinct, or `None` if no such assignment exists. Do this without enumerating assignments: maximum matching by augmenting paths and Régin edge classification (alternating cycles and paths from free values). Do not use networkx. Tests compare with brute force." starter={`def podar_alldiff(dominios):
+    """dominios: lista de conjuntos. Devuelve el conjunto de pares (i, v) que se podan, o None si no hay
+    ninguna asignación con todos los valores distintos."""
+    # 1) emparejamiento máximo (caminos de aumento); si no cubre todas las variables, devuelve None
+    # 2) grafo orientado: variable -> su valor emparejado; valor -> variables que lo tienen sin emparejar
+    # 3) una arista (i, v) fuera del emparejamiento sobrevive si v es alcanzable desde un valor libre,
+    #    o si v es alcanzable desde la variable i (ciclo alternante)
+    return set()`} tests={`import itertools, random
+
+def _bruta(dominios):
+    sop = set()
+    for t in itertools.product(*[sorted(D) for D in dominios]):
+        if len(set(t)) == len(t):
+            sop.update(enumerate(t))
+    if not sop:
+        return None
+    return {(i, v) for i, D in enumerate(dominios) for v in D} - sop
+
+def test_regin():
+    "El ejemplo de Régin (1994): se podan x4 = 2, x5 = 3 y x5 = 4"
+    D = [{1, 2}, {2, 3}, {1, 3}, {2, 4}, {3, 4, 5, 6}, {6, 7}]
+    r = podar_alldiff(D)
+    assert r == {(3, 2), (4, 3), (4, 4)}, f"esperaba {{(3, 2), (4, 3), (4, 4)}}, obtuve {r}"
+
+def test_palomar():
+    "Cuatro variables con tres valores: no hay emparejamiento, devuelve None"
+    assert podar_alldiff([{1, 2, 3}] * 4) is None
+
+def test_sin_poda():
+    "Dominios iguales y suficientes: no se poda nada"
+    assert podar_alldiff([{1, 2, 3}, {1, 2, 3}, {1, 2, 3}]) == set()
+
+def test_aleatorios():
+    "Coincide con la fuerza bruta en 400 casos aleatorios"
+    rnd = random.Random(7)
+    for _ in range(400):
+        n = rnd.randint(1, 6)
+        D = [set(rnd.sample(range(1, 8), rnd.randint(1, 4))) for _ in range(n)]
+        esperado = _bruta(D)
+        obtenido = podar_alldiff([set(d) for d in D])
+        assert obtenido == esperado, f"dominios {D}: esperaba {esperado}, obtuve {obtenido}"
+`} solution={`def emparejar(dominios):
+    """Emparejamiento máximo por caminos de aumento: devuelve {variable: valor}."""
+    pareja_v = {}
+    def aumentar(i, vistos):
+        for v in dominios[i]:
+            if v not in vistos:
+                vistos.add(v)
+                if v not in pareja_v or aumentar(pareja_v[v], vistos):
+                    pareja_v[v] = i
+                    return True
+        return False
+    for i in range(len(dominios)):
+        aumentar(i, set())
+    return {i: v for v, i in pareja_v.items()}
+
+def podar_alldiff(dominios):
+    M = emparejar(dominios)
+    if len(M) < len(dominios):
+        return None
+    # grafo orientado: variable -> su valor emparejado; valor -> variables que lo tienen sin emparejar
+    suc = {("x", i): [("v", M[i])] for i in range(len(dominios))}
+    for i, D in enumerate(dominios):
+        for v in D:
+            if M[i] != v:
+                suc.setdefault(("v", v), []).append(("x", i))
+    def alcanzables(origenes):
+        vistos, pila = set(origenes), list(origenes)
+        while pila:
+            u = pila.pop()
+            for w in suc.get(u, []):
+                if w not in vistos:
+                    vistos.add(w); pila.append(w)
+        return vistos
+    valores = {v for D in dominios for v in D}
+    libres = [("v", v) for v in valores if v not in M.values()]
+    desde_libres = alcanzables(libres)
+    podar = set()
+    for i, D in enumerate(dominios):
+        for v in D:
+            if M[i] == v or ("v", v) in desde_libres:
+                continue
+            if ("v", v) in alcanzables([("x", i)]):      # x_i -> M[i] -> ... -> v, y la arista v -> x_i cierra el ciclo
+                continue
+            podar.add((i, v))
+    return podar`} hints={["Kuhn’s algorithm suffices for matching: for each variable, depth-first search for an augmenting path, displacing the variable holding a value if necessary.", String.raw`A free edge $(x_i, v)$ lies on an alternating cycle iff, in the directed graph, $v$ is reachable from $x_i$: edge $v \to x_i$ closes the cycle.`, "Unmatched values are free vertices: everything reachable from them is on an even alternating path and survives."]} />
+
+## Summary
+
+<KeyIdea>A CSP's difficulty is determined by structure rather than size: constraint-graph width, constraint semantics and solution density determine whether inference, strong propagation or repair suffices; exponential search remains when none of the three does.</KeyIdea>
+
+- A binary tree CSP is solved in $\bigO(n d^2)$: directional arc consistency from leaves to root, then root-to-leaf assignment without backtracking (Freuder). Order and acyclicity are essential.
+- Cycle-cutset conditioning costs $\bigO(d^c (n - c) d^2)$; bucket elimination costs $\bigO((n + r)\, d^{w^* + 1})$ with $w^*$ the order's induced width. Its minimum over orders is treewidth, NP-hard to compute; min-degree and min-fill give upper bounds only.
+- Global constraints reason over many variables together. Alldifferent is arc-consistent iff each value-graph edge belongs to a matching covering variables; Régin checks with one matching and strongly connected components.
+- Conflict-directed backjumping jumps to the deepest cause of failure and passes along remaining causes; saving causes as nogoods is the idea CDCL refines in SAT.
+- Min-conflicts solves $n$ queens in nearly constant repairs thanks to greedy initialization and abundant solutions; sparse-solution problems need noise or restarts.
+- Lex-leader constraints break symmetry while retaining one solution per orbit, and should align with the search heuristic.
+- CP-SAT models with interval variables and native constraints; read status, objective, bound and gap. Big-M formulations are unnecessary when a global constraint exists.

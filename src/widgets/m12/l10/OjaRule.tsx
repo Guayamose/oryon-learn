@@ -86,7 +86,8 @@ const XS = Z.map(([zx, zy]) => (lam2: number) => {
   return [V1[0] * px + V2[0] * py, V1[1] * px + V2[1] * py] as [number, number];
 });
 
-export default function OjaRule() {
+export default function OjaRule({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ratio, setRatio] = useState(2);
   const [etaExp, setEtaExp] = useState(-1.7);
   const [hebb, setHebb] = useState(false);
@@ -150,7 +151,7 @@ export default function OjaRule() {
         acc.current = 1200;
         setPlaying(false);
       }}
-      hint="Pulsa Reproducir: los datos llegan de uno en uno. Prueba un cociente cercano a 1, una tasa grande y, por último, el interruptor de Hebb."
+      hint={en ? "Press Play: data arrive one at a time. Try a ratio near 1, a large learning rate, and finally the Hebb switch." : "Pulsa Reproducir: los datos llegan de uno en uno. Prueba un cociente cercano a 1, una tasa grande y, por último, el interruptor de Hebb."}
       controls={
         <>
           <Button
@@ -163,28 +164,28 @@ export default function OjaRule() {
               setPlaying((p) => !p);
             }}
           >
-            {playing ? 'Pausa' : ti >= T ? 'Repetir' : 'Reproducir'}
+            {playing ? (en ? 'Pause' : 'Pausa') : ti >= T ? (en ? 'Replay' : 'Repetir') : (en ? 'Play' : 'Reproducir')}
           </Button>
-          <Slider label="Muestras vistas $t$" value={ti} min={0} max={T} step={1} onChange={(v) => { setPlaying(false); acc.current = v; setT(v); }} format={(v) => String(v)} />
-          <Slider label="Cociente $\lambda_1/\lambda_2$" value={ratio} min={1.05} max={10} step={0.05} onChange={setRatio} format={(v) => num(v, 2)} color="var(--viz-3)" />
-          <Slider label="Tasa de aprendizaje $\eta$" value={etaExp} min={-3} max={-0.5} step={0.05} onChange={setEtaExp} format={(v) => num(10 ** v, 4)} color="var(--viz-2)" />
-          <Toggle label="Regla de Hebb sin normalizar" checked={hebb} onChange={setHebb} />
+          <Slider label={en ? "Samples seen $t$" : "Muestras vistas $t$"} value={ti} min={0} max={T} step={1} onChange={(v) => { setPlaying(false); acc.current = v; setT(v); }} format={(v) => String(v)} />
+          <Slider label={en ? "Ratio $\\lambda_1/\\lambda_2$" : "Cociente $\\lambda_1/\\lambda_2$"} value={ratio} min={1.05} max={10} step={0.05} onChange={setRatio} format={(v) => num(v, 2)} color="var(--viz-3)" />
+          <Slider label={en ? "Learning rate $\\eta$" : "Tasa de aprendizaje $\\eta$"} value={etaExp} min={-3} max={-0.5} step={0.05} onChange={setEtaExp} format={(v) => num(10 ** v, 4)} color="var(--viz-2)" />
+          <Toggle label={en ? "Unnormalized Hebb rule" : "Regla de Hebb sin normalizar"} checked={hebb} onChange={setHebb} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\lVert \mathbf{w} \rVert$" value={Number.isFinite(logNormNow) ? (hebb ? `10^${num(logNormNow, 1)}` : fx(10 ** logNormNow, 3)) : 'diverge'} color="var(--viz-1)" emphasis />
-          <Readout label="Ángulo con $\mathbf{v}_1$" value={alive ? `${num(angNow, 2)}°` : 'diverge'} />
-          <Readout label="Tasa teórica $\eta(\lambda_1 - \lambda_2)$ por muestra" value={num(rate, 4)} />
-          <Readout label="Muestras para dividir $\tan\angle$ entre 10" value={rate > 0 ? String(Math.round(Math.LN10 / rate)) : 'n/d'} />
+          <Readout label="$\lVert \mathbf{w} \rVert$" value={Number.isFinite(logNormNow) ? (hebb ? `10^${num(logNormNow, 1)}` : fx(10 ** logNormNow, 3)) : (en ? 'diverges' : 'diverge')} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Angle to $\\mathbf{v}_1$" : "Ángulo con $\\mathbf{v}_1$"} value={alive ? `${num(angNow, 2)}°` : (en ? 'diverges' : 'diverge')} />
+          <Readout label={en ? "Theoretical rate $\\eta(\\lambda_1 - \\lambda_2)$ per sample" : "Tasa teórica $\\eta(\\lambda_1 - \\lambda_2)$ por muestra"} value={num(rate, 4)} />
+          <Readout label={en ? "Samples to divide $\\tan\\angle$ by 10" : "Muestras para dividir $\\tan\\angle$ entre 10"} value={rate > 0 ? String(Math.round(Math.LN10 / rate)) : (en ? 'n/a' : 'n/d')} />
           <Callout tone={hebb ? 'warn' : Number.isFinite(floor) && floor > -1.5 ? 'warn' : 'info'}>
             <RichText
               text={
                 hebb
-                  ? 'Sin el término $-y^2\\mathbf{w}$, la norma crece aproximadamente como $(1 + \\eta\\lambda_1)^t$ y nunca se estabiliza. La dibujada es la dirección de $\\mathbf{w}$, que sí converge a $\\mathbf{v}_1$.'
+                  ? (en ? 'Without the $-y^2\\mathbf{w}$ term the norm grows approximately as $(1 + \\eta\\lambda_1)^t$ and never stabilizes. The plotted direction of $\\mathbf{w}$ does converge to $\\mathbf{v}_1$.' : 'Sin el término $-y^2\\mathbf{w}$, la norma crece aproximadamente como $(1 + \\eta\\lambda_1)^t$ y nunca se estabiliza. La dibujada es la dirección de $\\mathbf{w}$, que sí converge a $\\mathbf{v}_1$.')
                   : Number.isFinite(floor)
-                    ? `Con $\\eta$ constante el error no baja de un suelo. Medido (raíz de la media de $\\tan^2\\angle$ en las últimas 600 muestras): ${num(rmsTan, 3)}. Predicho por la linealización, $\\sqrt{\\eta\\lambda_1\\lambda_2/(2(\\lambda_1 - \\lambda_2))}$: ${num(floorTheory, 3)} (línea violeta). Vale si el suelo es pequeño; con un hueco pequeño o $\\eta$ grande deja de valer.`
-                    : 'La tasa es tan grande que el iterado se desborda: la regla ya no es estable.'
+                    ? (en ? `With constant $\\eta$, error stays above a floor. Measured (root mean of $\\tan^2\\angle$ over the last 600 samples): ${num(rmsTan, 3)}. Predicted by linearization, $\\sqrt{\\eta\\lambda_1\\lambda_2/(2(\\lambda_1 - \\lambda_2))}$: ${num(floorTheory, 3)} (purple line). It applies for a small floor; with a small gap or large $\\eta$ it no longer holds.` : `Con $\\eta$ constante el error no baja de un suelo. Medido (raíz de la media de $\\tan^2\\angle$ en las últimas 600 muestras): ${num(rmsTan, 3)}. Predicho por la linealización, $\\sqrt{\\eta\\lambda_1\\lambda_2/(2(\\lambda_1 - \\lambda_2))}$: ${num(floorTheory, 3)} (línea violeta). Vale si el suelo es pequeño; con un hueco pequeño o $\\eta$ grande deja de valer.`)
+                    : (en ? 'The learning rate is so large that the iterate overflows: the rule is no longer stable.' : 'La tasa es tan grande que el iterado se desborda: la regla ya no es estable.')
               }
             />
           </Callout>
@@ -193,7 +194,7 @@ export default function OjaRule() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.9fr) minmax(0, 1.1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-2.2, 2.2]} y={[-2.2, 2.2]} grid axes ticks={false} margin={{ top: 4, bottom: 4, left: 4, right: 4 }} ariaLabel="Plano de pesos con la dirección principal, el vector w y su trayectoria">
+          <Plot x={[-2.2, 2.2]} y={[-2.2, 2.2]} grid axes ticks={false} margin={{ top: 4, bottom: 4, left: 4, right: 4 }} ariaLabel={en ? "Weight plane with principal direction, vector w and its trajectory" : "Plano de pesos con la dirección principal, el vector w y su trayectoria"}>
             <Curve points={Array.from({ length: 73 }, (_, i) => [Math.round(Math.cos((i * Math.PI) / 36) * 1000) / 1000, Math.round(Math.sin((i * Math.PI) / 36) * 1000) / 1000] as [number, number])} color="var(--ink-3)" width={1.2} dashed />
             <InfiniteLine point={[0, 0]} direction={[V1[0], V1[1]]} color="var(--ink-2)" width={1.6} dashed />
             {recent.map((p, i) => (
@@ -204,18 +205,18 @@ export default function OjaRule() {
           </Plot>
           <Legend
             items={[
-              { label: '$\\mathbf{v}_1$ (dirección principal)', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'últimas 60 muestras', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'trayectoria de $\\mathbf{w}$', color: 'var(--viz-3)' },
-              { label: '$\\mathbf{w}$ ahora', color: 'var(--viz-2)' },
+              { label: (en ? '$\\mathbf{v}_1$ (principal direction)' : '$\\mathbf{v}_1$ (dirección principal)'), color: 'var(--ink-2)', kind: 'dash' },
+              { label: (en ? 'last 60 samples' : 'últimas 60 muestras'), color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? '$\\mathbf{w}$ trajectory' : 'trayectoria de $\\mathbf{w}$'), color: 'var(--viz-3)' },
+              { label: (en ? '$\\mathbf{w}$ now' : '$\\mathbf{w}$ ahora'), color: 'var(--viz-2)' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error angular $\log_{10}\tan\angle(\mathbf{w}, \mathbf{v}_1)$ frente a las muestras vistas" />
+            <RichText text={en ? "Angular error $\\log_{10}\\tan\\angle(\\mathbf{w}, \\mathbf{v}_1)$ versus samples seen" : "Error angular $\\log_{10}\\tan\\angle(\\mathbf{w}, \\mathbf{v}_1)$ frente a las muestras vistas"} />
           </div>
-          <ChartFrame c={c1} xLabel="muestras t" xTicks={[0, 1000, 2000, 3000]} ariaLabel="Error angular de la regla frente al número de muestras">
+          <ChartFrame c={c1} xLabel={en ? "samples t" : "muestras t"} xTicks={[0, 1000, 2000, 3000]} ariaLabel={en ? "Angular error of the rule versus number of samples" : "Error angular de la regla frente al número de muestras"}>
             <path d={pathOf(theory, c1.sx, c1.sy)} fill="none" stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 4" />
             {!hebb && logFloorTh > -4 && logFloorTh < 0.8 && (
               <line x1={c1.sx(0)} x2={c1.sx(T)} y1={c1.sy(logFloorTh)} y2={c1.sy(logFloorTh)} stroke="var(--viz-7)" strokeWidth={1.8} strokeDasharray="2 3" />
@@ -225,15 +226,15 @@ export default function OjaRule() {
           </ChartFrame>
           <Legend
             items={[
-              { label: 'regla de aprendizaje', color: 'var(--viz-1)' },
-              { label: 'ecuación media: $\\tan\\angle_0\\,e^{-\\eta(\\lambda_1 - \\lambda_2)t}$', color: 'var(--ink-2)', kind: 'dash' },
-              ...(hebb ? [] : [{ label: 'suelo de ruido predicho', color: 'var(--viz-7)', kind: 'dash' as const }]),
+              { label: (en ? 'learning rule' : 'regla de aprendizaje'), color: 'var(--viz-1)' },
+              { label: (en ? 'mean equation: $\\tan\\angle_0\\,e^{-\\eta(\\lambda_1 - \\lambda_2)t}$' : 'ecuación media: $\\tan\\angle_0\\,e^{-\\eta(\\lambda_1 - \\lambda_2)t}$'), color: 'var(--ink-2)', kind: 'dash' },
+              ...(hebb ? [] : [{ label: (en ? 'predicted noise floor' : 'suelo de ruido predicho'), color: 'var(--viz-7)', kind: 'dash' as const }]),
             ]}
           />
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text={hebb ? 'Norma de $\\mathbf{w}$: $\\log_{10}\\lVert\\mathbf{w}\\rVert$' : 'Norma de $\\mathbf{w}$: $\\log_{10}\\lVert\\mathbf{w}\\rVert$ (0 es norma 1)'} />
+            <RichText text={hebb ? (en ? 'Norm of $\\mathbf{w}$: $\\log_{10}\\lVert\\mathbf{w}\\rVert$' : 'Norma de $\\mathbf{w}$: $\\log_{10}\\lVert\\mathbf{w}\\rVert$') : (en ? 'Norm of $\\mathbf{w}$: $\\log_{10}\\lVert\\mathbf{w}\\rVert$ (0 means norm 1)' : 'Norma de $\\mathbf{w}$: $\\log_{10}\\lVert\\mathbf{w}\\rVert$ (0 es norma 1)')} />
           </div>
-          <ChartFrame c={c2} xLabel="muestras t" xTicks={[0, 1000, 2000, 3000]} ariaLabel="Norma del vector de pesos frente al número de muestras">
+          <ChartFrame c={c2} xLabel={en ? "samples t" : "muestras t"} xTicks={[0, 1000, 2000, 3000]} ariaLabel={en ? "Weight-vector norm versus number of samples" : "Norma del vector de pesos frente al número de muestras"}>
             {!hebb && <line x1={c2.sx(0)} x2={c2.sx(T)} y1={c2.sy(0)} y2={c2.sy(0)} stroke="var(--ink-2)" strokeWidth={1.2} strokeDasharray="5 4" />}
             <path d={pathOf(normPts, c2.sx, c2.sy)} fill="none" stroke="var(--viz-2)" strokeWidth={2.2} />
             <line x1={c2.sx(ti)} x2={c2.sx(ti)} y1={c2.sy(c2.yd[0])} y2={c2.sy(c2.yd[1])} stroke="var(--viz-2)" strokeWidth={1.2} strokeDasharray="5 4" />

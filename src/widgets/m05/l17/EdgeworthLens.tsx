@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, logTicks, rng, f2, linePath, Phi, phi, gammaCdfInt, type Tick } from './lib';
@@ -35,7 +37,8 @@ function ecdfOnGrid(sorted: Float64Array): number[] {
   return out;
 }
 
-export default function EdgeworthLens() {
+export default function EdgeworthLens({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<Mode>('S');
   const [nIdx, setNIdx] = useState(1);
@@ -160,7 +163,7 @@ export default function EdgeworthLens() {
       : `Estudentizar invierte la asimetría: la desviación de $T$ tiene el signo contrario a la de $S$ y es mayor. Con $n = ${n}$, $\\Pr(T \\le -1.645)$ vale ${f2(F[XS.findIndex((x) => x > -1.6451) - 1] ?? 0, 3)} aproximadamente, no 0.05 (el error de Monte Carlo es de unas 0.002).`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setMode('S');
@@ -168,30 +171,30 @@ export default function EdgeworthLens() {
         setShowBoot(true);
         setSeed(8);
       }}
-      hint="Sube $n$ y mira cómo se encogen las curvas y cómo baja cada recta a la derecha. Cambia a $T$: la forma se invierte. Pide otras muestras: la curva bootstrap sigue a la verdadera."
+      hint={en ? "Increase $n$ and watch the curves shrink and each line on the right fall. Switch to $T$: the shape reverses. Request other samples: the bootstrap curve follows the true one." : "Sube $n$ y mira cómo se encogen las curvas y cómo baja cada recta a la derecha. Cambia a $T$: la forma se invierte. Pide otras muestras: la curva bootstrap sigue a la verdadera."}
       controls={
         <>
           <Segmented
-            label="Cantidad"
+            label={en ? "Quantity" : "Cantidad"}
             value={mode}
             options={[
-              { value: 'S', label: 'S (σ conocida)' },
-              { value: 'T', label: 'T (estudentizada)' },
+              { value: 'S', label: (en ? "S (known σ)" : 'S (σ conocida)') },
+              { value: 'T', label: (en ? "T (studentized)" : 'T (estudentizada)') },
             ]}
             onChange={(v) => setMode(v)}
           />
-          <Slider label="Tamaño de la muestra $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Toggle label="Bootstrap de una muestra" checked={showBoot} onChange={setShowBoot} color={C_BOOT} />
-          <Button onClick={() => setSeed((v) => v + 1)}>Otra muestra</Button>
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Toggle label={en ? "Bootstrap from one sample" : "Bootstrap de una muestra"} checked={showBoot} onChange={setShowBoot} color={C_BOOT} />
+          <Button onClick={() => setSeed((v) => v + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error máximo de la normal | de Edgeworth" value={`${f2(eNorm, 4)} | ${f2(eEdg, 4)}`} />
-          <Readout label="$\sqrt{n}\cdot$error normal | $n\cdot$error Edgeworth" value={`${f2(Math.sqrt(n) * eNorm, 3)} | ${f2(n * eEdg, 3)}`} />
-          <Readout label="Asimetría de la muestra $\hat\gamma$ (verdadera: 2)" value={f2(boot.gHat, 2)} color={C_BOOT} />
+          <Readout label={en ? "Maximum error: normal | Edgeworth" : "Error máximo de la normal | de Edgeworth"} value={`${f2(eNorm, 4)} | ${f2(eEdg, 4)}`} />
+          <Readout label={en ? "$\\sqrt{n}\\cdot$normal error | $n\\cdot$Edgeworth error" : "$\\sqrt{n}\\cdot$error normal | $n\\cdot$error Edgeworth"} value={`${f2(Math.sqrt(n) * eNorm, 3)} | ${f2(n * eEdg, 3)}`} />
+          <Readout label={en ? "Sample skewness $\\hat\\gamma$ (true: 2)" : "Asimetría de la muestra $\\hat\\gamma$ (verdadera: 2)"} value={f2(boot.gHat, 2)} color={C_BOOT} />
           <Callout tone="info">
-            <RichText text={message} />
+            <RichText text={en ? (mode === 'S' ? `When $n$ is quadrupled, the normal approximation error halves and the Edgeworth error falls fourfold: $\\sqrt{n}\\cdot$error ≈ ${f2(Math.sqrt(n) * eNorm, 3)} and $n\\cdot$error ≈ ${f2(n * eEdg, 3)} barely change with $n$. The bootstrap curve uses only one sample and does not know $\\gamma$.` : `Studentizing reverses the skewness: the deviation of $T$ has the opposite sign to that of $S$ and is greater. With $n = ${n}$, $\\Pr(T \\le -1.645)$ is approximately ${f2(F[XS.findIndex((x) => x > -1.6451) - 1] ?? 0, 3)}, not 0.05 (the Monte Carlo error is about 0.002).`) : message} />
           </Callout>
         </>
       }
@@ -199,10 +202,10 @@ export default function EdgeworthLens() {
       <div style={twoCols(narrow, 1.4)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Desviación respecto a la normal, $F_n(x) - \\Phi(x)$, de ${what}`} />
+            <RichText text={en ? `Deviation from normal, $F_n(x) - \\Phi(x)$, for ${mode === 'S' ? '$S = \\sqrt{n}(\\bar X - \\mu)/\\sigma$, exact' : '$T = \\sqrt{n}(\\bar X - \\mu)/s$, Monte Carlo'}` : `Desviación respecto a la normal, $F_n(x) - \\Phi(x)$, de ${what}`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-3, 3, 6)} yTicks={yTicksA} xLabel="x" ariaLabel="Desviación de la distribución exacta respecto a la normal y término de Edgeworth">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-3, 3, 6)} yTicks={yTicksA} xLabel="x" ariaLabel={en ? "Deviation of the exact distribution from the normal and Edgeworth term" : "Desviación de la distribución exacta respecto a la normal y término de Edgeworth"}>
               <line x1={sxA(-3)} x2={sxA(3)} y1={syA(0)} y2={syA(0)} stroke={C_NORM} strokeWidth={1.6} />
               {showBoot && <path d={linePath(XS, devBoot, sxA, syA)} fill="none" stroke={C_BOOT} strokeWidth={1.8} />}
               <path d={linePath(XS, devEdg, sxA, syA)} fill="none" stroke={C_EDG} strokeWidth={2.2} strokeDasharray="6 3" />
@@ -211,9 +214,9 @@ export default function EdgeworthLens() {
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Error máximo frente a n (log-log)</div>
+          <div style={panelTitle}>{en ? "Maximum error versus n (log-log)" : "Error máximo frente a n (log-log)"}</div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel="n" ariaLabel="Error máximo de la aproximación normal y de Edgeworth frente al tamaño muestral">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel="n" ariaLabel={en ? "Maximum error of the normal and Edgeworth approximations versus sample size" : "Error máximo de la aproximación normal y de Edgeworth frente al tamaño muestral"}>
               <path d={`M${sxB(4)},${syB(r1[0])}L${sxB(200)},${syB(r1[1])}`} stroke={C_NORM} strokeOpacity={0.45} strokeWidth={1} strokeDasharray="3 3" />
               <path d={`M${sxB(4)},${syB(r2[0])}L${sxB(200)},${syB(r2[1])}`} stroke={C_EDG} strokeOpacity={0.55} strokeWidth={1} strokeDasharray="3 3" />
               <path d={ptsN} fill="none" stroke={C_NORM} strokeWidth={2} />
@@ -226,12 +229,8 @@ export default function EdgeworthLens() {
               ))}
               {/* −1/2 por encima de la recta de la normal en todo el ancho del texto (de n ≈ 40 a 150); −1 por debajo
                   del punto más bajo de la de Edgeworth (las dos rectas bajan hacia la derecha, así que no se cruzan) */}
-              <SvgText x={sxB(150)} y={syB(errs[0][0] * Math.pow(40 / 5, -0.5) * 1.35)} anchor="end" color={C_NORM} size={10.5}>
-                pendiente −1/2
-              </SvgText>
-              <SvgText x={sxB(190)} y={Math.min(hB - mB.b - 3, syB(Math.min(r2[1], errs[NS.length - 1][1]) / 1.3) + 11)} anchor="end" color={C_EDG} size={10.5}>
-                pendiente −1
-              </SvgText>
+              <SvgText x={sxB(150)} y={syB(errs[0][0] * Math.pow(40 / 5, -0.5) * 1.35)} anchor="end" color={C_NORM} size={10.5}>{en ? "slope −1/2" : "\n                pendiente −1/2\n              "}</SvgText>
+              <SvgText x={sxB(190)} y={Math.min(hB - mB.b - 3, syB(Math.min(r2[1], errs[NS.length - 1][1]) / 1.3) + 11)} anchor="end" color={C_EDG} size={10.5}>{en ? "slope −1" : "\n                pendiente −1\n              "}</SvgText>
             </Frame>
           </div>
         </div>
@@ -239,10 +238,10 @@ export default function EdgeworthLens() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: mode === 'S' ? 'verdadera (exacta) menos normal' : 'verdadera (Monte Carlo) menos normal', color: C_TRUE, kind: 'line' },
-            { label: 'término de Edgeworth', color: C_EDG, kind: 'dash' },
-            { label: 'bootstrap menos normal', color: C_BOOT, kind: 'line' },
-            { label: 'normal (desviación 0)', color: C_NORM, kind: 'line' },
+            { label: mode === 'S' ? (en ? "true (exact) minus normal" : 'verdadera (exacta) menos normal') : (en ? "true (Monte Carlo) minus normal" : 'verdadera (Monte Carlo) menos normal'), color: C_TRUE, kind: 'line' },
+            { label: (en ? "Edgeworth term" : 'término de Edgeworth'), color: C_EDG, kind: 'dash' },
+            { label: (en ? "bootstrap minus normal" : 'bootstrap menos normal'), color: C_BOOT, kind: 'line' },
+            { label: (en ? "normal (deviation 0)" : 'normal (desviación 0)'), color: C_NORM, kind: 'line' },
           ]}
         />
       </div>

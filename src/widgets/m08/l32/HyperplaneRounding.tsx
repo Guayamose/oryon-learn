@@ -22,7 +22,8 @@ const INIT = (() => {
   return Array.from({ length: 200 }, () => 2 * Math.PI * r.uniform());
 })();
 
-export default function HyperplaneRounding() {
+export default function HyperplaneRounding({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [thDeg, setThDeg] = useState(100);
   const [draws, setDraws] = useState<number[]>(INIT); // ángulos de las normales lanzadas (no dependen de theta)
   const [seed, setSeed] = useState(1);
@@ -87,34 +88,35 @@ export default function HyperplaneRounding() {
     return { prob, sdp, rat };
   }, []);
 
-  const explain = `Con $\\theta = ${num(thDeg, 0)}°$ el hiperplano corta la arista con probabilidad $\\theta/\\pi = ${num(th / Math.PI, 3)}$, y la SDP la cuenta como $(1 - \\cos\\theta)/2 = ${num((1 - Math.cos(th)) / 2, 3)}$. El cociente es ${num(gwRatio(th), 3)}: ${gwRatio(th) < alpha + 0.0005 ? 'estás muy cerca del peor ángulo; para el valor exacto hace falta minimizar (es un ejercicio).' : thDeg < 60 ? 'para ángulos pequeños el redondeo gana de sobra (la SDP casi no cuenta la arista).' : 'busca el ángulo donde el cociente es mínimo.'}`;
+  const explain = en ? `With $\\theta = ${num(thDeg, 0)}°$ the hyperplane cuts the edge with probability $\\theta/\\pi = ${num(th / Math.PI, 3)}$, and the SDP counts it as $(1 - \\cos\\theta)/2 = ${num((1 - Math.cos(th)) / 2, 3)}$. The ratio is ${num(gwRatio(th), 3)}: ${gwRatio(th) < alpha + 0.0005 ? 'you are very close to the worst angle; obtaining the exact value requires minimization (an exercise).' : thDeg < 60 ? 'for small angles rounding easily wins (the SDP barely counts the edge).' : 'find the angle minimizing the ratio.'}` : `Con $\\theta = ${num(thDeg, 0)}°$ el hiperplano corta la arista con probabilidad $\\theta/\\pi = ${num(th / Math.PI, 3)}$, y la SDP la cuenta como $(1 - \\cos\\theta)/2 = ${num((1 - Math.cos(th)) / 2, 3)}$. El cociente es ${num(gwRatio(th), 3)}: ${gwRatio(th) < alpha + 0.0005 ? 'estás muy cerca del peor ángulo; para el valor exacto hace falta minimizar (es un ejercicio).' : thDeg < 60 ? 'para ángulos pequeños el redondeo gana de sobra (la SDP casi no cuenta la arista).' : 'busca el ángulo donde el cociente es mínimo.'}`;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve $\theta$ y lanza hiperplanos. La frecuencia de separación converge a $\theta/\pi$; busca el ángulo que hace mínimo el cociente."
+      hint={en ? "Move $\\theta$ and draw hyperplanes. Separation frequency converges to $\\theta/\\pi$; find the angle minimizing the ratio." : "Mueve $\\theta$ y lanza hiperplanos. La frecuencia de separación converge a $\\theta/\\pi$; busca el ángulo que hace mínimo el cociente."}
       controls={
         <>
-          <Slider label="Ángulo $\theta$ entre $\vb{v}_i$ y $\vb{v}_j$" value={thDeg} min={2} max={180} step={1} onChange={setThDeg} format={(v) => `${num(v, 0)}°`} />
+          <Slider label={en ? "Angle $\\theta$ between $\\vb{v}_i$ and $\\vb{v}_j$" : "Ángulo $\\theta$ entre $\\vb{v}_i$ y $\\vb{v}_j$"} value={thDeg} min={2} max={180} step={1} onChange={setThDeg} format={(v) => `${num(v, 0)}°`} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={() => throwN(1)}>Lanzar uno</Button>
-            <Button onClick={() => throwN(200)}>Lanzar 200</Button>
+            <Button variant="primary" onClick={() => throwN(1)}>{en ? 'Draw one' : 'Lanzar uno'}</Button>
+            <Button onClick={() => throwN(200)}>{en ? 'Draw 200' : 'Lanzar 200'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$\Pr[\text{separa}] = \theta/\pi$" value={num(th / Math.PI, 4)} color={BLUE} />
-          <Readout label="Frecuencia observada" value={draws.length ? `${num(sepCount / draws.length, 3)} (${draws.length})` : 'sin lanzar'} />
-          <Readout label="Aporte a la SDP $(1-\cos\theta)/2$" value={num((1 - Math.cos(th)) / 2, 4)} color={ORANGE} />
-          <Readout label="Cociente" value={num(gwRatio(th), 4)} color={MAG} emphasis />
+          <Readout label={en ? "$\\Pr[\\text{separate}] = \\theta/\\pi$" : "$\\Pr[\\text{separa}] = \\theta/\\pi$"} value={num(th / Math.PI, 4)} color={BLUE} />
+          <Readout label={en ? "Observed frequency" : "Frecuencia observada"} value={draws.length ? `${num(sepCount / draws.length, 3)} (${draws.length})` : (en ? 'no draws' : 'sin lanzar')} />
+          <Readout label={en ? "SDP contribution $(1-\\cos\\theta)/2$" : "Aporte a la SDP $(1-\\cos\\theta)/2$"} value={num((1 - Math.cos(th)) / 2, 4)} color={ORANGE} />
+          <Readout label={en ? "Ratio" : "Cociente"} value={num(gwRatio(th), 4)} color={MAG} emphasis />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `${px(size)}px minmax(0, 1fr)`, gap: '0.75rem', alignItems: 'start' }}>
           <div style={{ minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-            <svg width={size} height={size} role="img" aria-label="Dos vectores unitarios, el hiperplano aleatorio y los arcos de normales que los separan">
+            <svg width={size} height={size} role="img" aria-label={en ? "Two unit vectors, the random hyperplane and the normal arcs that separate them" : "Dos vectores unitarios, el hiperplano aleatorio y los arcos de normales que los separan"}>
               <circle cx={c} cy={c} r={px(R)} fill="none" stroke="var(--viz-grid)" strokeWidth={1} />
               <path d={sepArc1} fill="none" stroke={MAG} strokeWidth={7} strokeOpacity={0.45} />
               <path d={sepArc2} fill="none" stroke={MAG} strokeWidth={7} strokeOpacity={0.45} />
@@ -139,10 +141,10 @@ export default function HyperplaneRounding() {
             </svg>
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>probabilidad de cortar frente a aporte a la SDP</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>{en ? 'cut probability versus SDP contribution' : 'probabilidad de cortar frente a aporte a la SDP'}</div>
             <LineChart
               height={150}
-              x={{ label: 'θ (grados)', domain: [0, 180] }}
+              x={{ label: en ? 'θ (degrees)' : 'θ (grados)', domain: [0, 180] }}
               y={{ domain: [0, 1] }}
               marker={thDeg}
               hover={false}
@@ -151,25 +153,25 @@ export default function HyperplaneRounding() {
                 { name: '(1 − cos θ)/2', points: curves.sdp, color: ORANGE },
               ]}
             />
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '6px 0 2px' }}>cociente entre las dos</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '6px 0 2px' }}>{en ? 'ratio between the two' : 'cociente entre las dos'}</div>
             <LineChart
               height={130}
-              x={{ label: 'θ (grados)', domain: [0, 180] }}
+              x={{ label: en ? 'θ (degrees)' : 'θ (grados)', domain: [0, 180] }}
               y={{ domain: [0.8, 1.6] }}
               marker={thDeg}
               hover={false}
               series={[
-                { name: 'cociente', points: curves.rat, color: MAG },
-                { name: 'α (el mínimo)', points: [[0, alpha], [180, alpha]], color: 'var(--ink-2)', dashed: true },
+                { name: en ? 'ratio' : 'cociente', points: curves.rat, color: MAG },
+                { name: en ? 'α (minimum)' : 'α (el mínimo)', points: [[0, alpha], [180, alpha]], color: 'var(--ink-2)', dashed: true },
               ]}
             />
           </div>
         </div>
         <Legend
           items={[
-            { label: 'normales $\\vb{r}$ que separan (dos arcos de longitud $\\theta$)', color: MAG, kind: 'area' },
-            { label: 'lado positivo del hiperplano', color: BLUE, kind: 'line' },
-            { label: 'lado negativo', color: ORANGE, kind: 'line' },
+            { label: en ? 'separating normals $\\vb{r}$ (two arcs of length $\\theta$)' : 'normales $\\vb{r}$ que separan (dos arcos de longitud $\\theta$)', color: MAG, kind: 'area' },
+            { label: en ? 'positive side of hyperplane' : 'lado positivo del hiperplano', color: BLUE, kind: 'line' },
+            { label: en ? 'negative side' : 'lado negativo', color: ORANGE, kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.4rem', minHeight: '3.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">

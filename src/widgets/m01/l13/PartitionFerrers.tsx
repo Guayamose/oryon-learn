@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Slider, Button, Toggle, Readout, Callout, Legend, RichText, Player, useStepper, useWidth, VIZ, ROLE } from '@/widgets/kit';
 import { partitions, conjugate, durfee, isDistinct, oddPart, halveEvens, px, prefersReducedMotion, useMounted } from './lib';
 
@@ -21,7 +22,8 @@ const MAXN = 24;
 
 const oddColor = (m: number) => VIZ(Math.min(8, (m + 1) / 2));
 
-export default function PartitionFerrers() {
+export default function PartitionFerrers({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('conj');
   const [lam, setLam] = useState<number[]>(DEFAULT_L);
   const [reflected, setReflected] = useState(false);
@@ -117,19 +119,20 @@ export default function PartitionFerrers() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
       hint={
-        mode === 'conj'
+        en ? (mode === 'conj' ? 'Select a corner (circle) to remove a cell or a dotted gap to add one. Enable reflection to see the conjugate.' : 'Play the steps: each even part splits into halves. Backwards, equal pairs merge.') : mode === 'conj'
           ? 'Pulsa una esquina (círculo) para quitar una casilla o un hueco punteado para añadirla. Activa la reflexión para ver la conjugada.'
           : 'Reproduce los pasos: cada parte par se parte en dos mitades. Hacia atrás, las parejas iguales se fusionan.'
       }
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             options={[
-              { value: 'conj', label: 'Conjugada' },
+              { value: 'conj', label: en ? 'Conjugate' : 'Conjugada' },
               { value: 'glaisher', label: 'Glaisher' },
             ]}
             onChange={(m: Mode) => setMode(m)}
@@ -138,10 +141,10 @@ export default function PartitionFerrers() {
             <>
               <Slider label="$n$" value={n} min={1} max={MAXN} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
               <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                <Button onClick={() => go(idx - 1)}>Anterior</Button>
-                <Button onClick={() => go(idx + 1)}>Siguiente</Button>
+                <Button onClick={() => go(idx - 1)}>{en ? 'Previous' : 'Anterior'}</Button>
+                <Button onClick={() => go(idx + 1)}>{en ? 'Next' : 'Siguiente'}</Button>
               </div>
-              <Toggle label="Reflejar en la diagonal ($\lambda \mapsto \lambda'$)" checked={reflected} onChange={setReflected} />
+              <Toggle label={en ? 'Reflect across the diagonal ($\\lambda \\mapsto \\lambda\'$)' : 'Reflejar en la diagonal ($\\lambda \\mapsto \\lambda\'$)'} checked={reflected} onChange={setReflected} />
             </>
           ) : (
             <>
@@ -165,7 +168,7 @@ export default function PartitionFerrers() {
                     stepper.reset();
                   }}
                 >
-                  Anterior
+                  {en ? 'Previous' : 'Anterior'}
                 </Button>
                 <Button
                   onClick={() => {
@@ -173,10 +176,10 @@ export default function PartitionFerrers() {
                     stepper.reset();
                   }}
                 >
-                  Siguiente
+                  {en ? 'Next' : 'Siguiente'}
                 </Button>
               </div>
-              <Player stepper={stepper} label={(s) => `paso ${s} de ${chain.length - 1}`} />
+              <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s} ${en ? 'of' : 'de'} ${chain.length - 1}`} />
             </>
           )}
         </>
@@ -185,23 +188,23 @@ export default function PartitionFerrers() {
         mode === 'conj' ? (
           <>
             <Readout label="$\lambda$" value={texP(lam)} tex emphasis />
-            <Readout label="$\lambda'$ (conjugada)" value={texP(conj)} tex />
-            <Readout label="Partes de $\lambda$ = mayor parte de $\lambda'$" value={`${lam.length} = ${conj[0] ?? 0}`} />
-            <Readout label="Cuadrado de Durfee" value={`${d} × ${d}`} />
-            <Readout label={`Posición entre las $p(${n})$`} value={`${idx + 1} de ${all.length}`} />
+            <Readout label={en ? "$\\lambda'$ (conjugate)" : "$\\lambda'$ (conjugada)"} value={texP(conj)} tex />
+            <Readout label={en ? "Parts of $\\lambda$ = largest part of $\\lambda'$" : "Partes de $\\lambda$ = mayor parte de $\\lambda'$"} value={`${lam.length} = ${conj[0] ?? 0}`} />
+            <Readout label={en ? 'Durfee square' : 'Cuadrado de Durfee'} value={`${d} × ${d}`} />
+            <Readout label={`${en ? 'Position among' : 'Posición entre las'} $p(${n})$`} value={`${idx + 1} ${en ? 'of' : 'de'} ${all.length}`} />
             {selfConj && (
               <Callout tone="good">
-                <RichText text="Autoconjugada: $\lambda' = \lambda$. Brazo y pierna son la misma forma reflejada." />
+                <RichText text={en ? "Self-conjugate: $\\lambda' = \\lambda$. Arm and leg are reflections of the same shape." : "Autoconjugada: $\\lambda' = \\lambda$. Brazo y pierna son la misma forma reflejada."} />
               </Callout>
             )}
           </>
         ) : (
           <>
-            <Readout label="Partes distintas $\mu$" value={texP(mu)} tex />
-            <Readout label="Estado actual" value={texP(cur)} tex emphasis />
-            <Readout label="Partes impares (final)" value={texP(chain[chain.length - 1])} tex />
-            <Readout label={`Con partes distintas / impares (n = ${gn})`} value={`${distinctList.length} / ${oddCount}`} />
-            <Readout label="Partición elegida" value={`${Math.min(gIdx, distinctList.length - 1) + 1} de ${distinctList.length}`} />
+            <Readout label={en ? 'Distinct parts $\\mu$' : 'Partes distintas $\\mu$'} value={texP(mu)} tex />
+            <Readout label={en ? 'Current state' : 'Estado actual'} value={texP(cur)} tex emphasis />
+            <Readout label={en ? 'Odd parts (final)' : 'Partes impares (final)'} value={texP(chain[chain.length - 1])} tex />
+            <Readout label={`${en ? 'Distinct / odd parts' : 'Con partes distintas / impares'} (n = ${gn})`} value={`${distinctList.length} / ${oddCount}`} />
+            <Readout label={en ? 'Selected partition' : 'Partición elegida'} value={`${Math.min(gIdx, distinctList.length - 1) + 1} ${en ? 'of' : 'de'} ${distinctList.length}`} />
           </>
         )
       }
@@ -209,7 +212,7 @@ export default function PartitionFerrers() {
       <div ref={ref} style={{ minWidth: 0 }}>
         {mode === 'conj' ? (
           <>
-            <svg width={svgSize} height={svgSize} viewBox={`0 0 ${svgSize} ${svgSize}`} style={{ display: 'block', maxWidth: '100%', margin: '0 auto' }} role="img" aria-label={`Diagrama de Ferrers de ${fmtP(lam)}`}>
+            <svg width={svgSize} height={svgSize} viewBox={`0 0 ${svgSize} ${svgSize}`} style={{ display: 'block', maxWidth: '100%', margin: '0 auto' }} role="img" aria-label={en ? `Ferrers diagram of ${fmtP(lam)}` : `Diagrama de Ferrers de ${fmtP(lam)}`}>
               {/* diagonal de la reflexión */}
               <line x1={off} y1={off} x2={px(off + (dim - 0.5) * cell)} y2={px(off + (dim - 0.5) * cell)} stroke="var(--ink-3)" strokeWidth={1.25} strokeDasharray="4 4" />
               {/* etiquetas: longitudes de filas (a la izquierda) y de columnas (arriba) de lo que se ve */}
@@ -234,7 +237,7 @@ export default function PartitionFerrers() {
                       <rect x={1} y={1} width={cell - 2} height={cell - 2} rx={3} fill={regionColor[reg]} fillOpacity={reg === 'durfee' ? 0.85 : 0.7} />
                       {corner && (
                         <g onClick={() => removeAt(i)} style={{ cursor: 'pointer' }}>
-                          <title>Quitar esta casilla</title>
+                          <title>{en ? 'Remove this cell' : 'Quitar esta casilla'}</title>
                           <rect x={0} y={0} width={cell} height={cell} fill="transparent" />
                           <circle cx={cell / 2} cy={cell / 2} r={Math.max(3, cell * 0.17)} fill="var(--viz-surface)" stroke="var(--ink)" strokeWidth={1.5} />
                         </g>
@@ -251,7 +254,7 @@ export default function PartitionFerrers() {
                   if (j >= dim || i >= dim) return null;
                   return (
                     <g key={`a${i}`} onClick={() => addAt(i)} style={{ cursor: 'pointer' }}>
-                      <title>Añadir una casilla aquí</title>
+                      <title>{en ? 'Add a cell here' : 'Añadir una casilla aquí'}</title>
                       <rect x={px(off + j * cell + 1.5)} y={px(off + i * cell + 1.5)} width={cell - 3} height={cell - 3} rx={3} fill="transparent" stroke="var(--ink-3)" strokeWidth={1.25} strokeDasharray="3 3" />
                     </g>
                   );
@@ -262,16 +265,16 @@ export default function PartitionFerrers() {
             <div style={{ marginTop: '0.4rem' }}>
               <Legend
                 items={[
-                  { label: 'cuadrado de Durfee (fijo al reflejar)', color: ROLE.u, kind: 'area' },
-                  { label: 'brazo de $\\lambda$ (a la derecha del cuadrado)', color: ROLE.e1, kind: 'area' },
-                  { label: 'pierna de $\\lambda$ (debajo del cuadrado)', color: ROLE.e2, kind: 'area' },
+                  { label: en ? 'Durfee square (fixed by reflection)' : 'cuadrado de Durfee (fijo al reflejar)', color: ROLE.u, kind: 'area' },
+                  { label: en ? 'arm of $\\lambda$ (right of square)' : 'brazo de $\\lambda$ (a la derecha del cuadrado)', color: ROLE.e1, kind: 'area' },
+                  { label: en ? 'leg of $\\lambda$ (below square)' : 'pierna de $\\lambda$ (debajo del cuadrado)', color: ROLE.e2, kind: 'area' },
                 ]}
               />
             </div>
           </>
         ) : (
           <>
-            <svg width={chainW} height={chainH} viewBox={`0 0 ${chainW} ${chainH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`Cadena de Glaisher de ${fmtP(mu)} a ${fmtP(chain[chain.length - 1])}`}>
+            <svg width={chainW} height={chainH} viewBox={`0 0 ${chainW} ${chainH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? `Glaisher chain from ${fmtP(mu)} to ${fmtP(chain[chain.length - 1])}` : `Cadena de Glaisher de ${fmtP(mu)} a ${fmtP(chain[chain.length - 1])}`}>
               {chain.map((part, s) => {
                 const x0 = colX[s];
                 const active = s === curStep;
@@ -279,7 +282,7 @@ export default function PartitionFerrers() {
                 return (
                   <g key={s} opacity={future ? 0.28 : 1}>
                     <text x={px(x0)} y={10} style={{ font: `${active ? 700 : 500} 11px var(--font-sans)`, fill: active ? 'var(--ink)' : 'var(--ink-3)' }}>
-                      {s === 0 ? 'distintas' : s === chain.length - 1 ? `paso ${s}: impares` : `paso ${s}`}
+                      {s === 0 ? (en ? 'distinct' : 'distintas') : s === chain.length - 1 ? `${en ? 'step' : 'paso'} ${s}: ${en ? 'odd' : 'impares'}` : `${en ? 'step' : 'paso'} ${s}`}
                     </text>
                     {active && <rect x={px(x0 - 5)} y={16} width={px(colW[s] + 4)} height={px(part.length * (gCell + rowGap) + 6)} rx={6} fill="none" stroke="var(--accent)" strokeWidth={1.75} />}
                     {part.map((x, i) => {
@@ -310,7 +313,7 @@ export default function PartitionFerrers() {
               })}
             </svg>
             <div style={{ marginTop: '0.5rem', font: '0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>
-              <RichText text="El color de una fila es su parte impar $m$ (con $d = 2^e m$) y no cambia. Las líneas verticales marcan los $2^e$ bloques de longitud $m$ en que acabará partida cada fila, y en el paso activo la etiqueta lo escribe como $2^e \cdot m$. En las lecturas, $1^4$ abrevia cuatro partes iguales a 1." />
+              <RichText text={en ? 'A row’s color is its odd part $m$ (with $d = 2^e m$) and does not change. Vertical lines mark the $2^e$ blocks of length $m$ into which each row will split; at the active step the label writes it as $2^e \\cdot m$. In the readouts, $1^4$ abbreviates four parts equal to 1.' : 'El color de una fila es su parte impar $m$ (con $d = 2^e m$) y no cambia. Las líneas verticales marcan los $2^e$ bloques de longitud $m$ en que acabará partida cada fila, y en el paso activo la etiqueta lo escribe como $2^e \\cdot m$. En las lecturas, $1^4$ abrevia cuatro partes iguales a 1.'} />
             </div>
           </>
         )}

@@ -24,7 +24,8 @@ const C_NEG = 'var(--viz-8)';
 const C_NS = 'var(--ink-3)';
 const C_PUB = 'var(--viz-5)';
 
-export default function WinnersCurseSim() {
+export default function WinnersCurseSim({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [dIdx, setDIdx] = useState(3);
   const [nIdx, setNIdx] = useState(2);
@@ -134,33 +135,33 @@ export default function WinnersCurseSim() {
   const crit = tQuantile(1 - ALPHA / 2, nu);
   const message =
     th.power < 0.5
-      ? `Con potencia ${pctf(th.power, 0)}, los estudios significativos exageran el efecto un factor ${f2(th.exaggeration, 1)} y ${pctf(th.typeS, 1)} de ellos tienen el signo opuesto. El estimador es insesgado (media de todos: ${f2(stats.meanAll, 3)}); lo que sesga es el filtro.`
+      ? (en ? `At ${pctf(th.power, 0)} power, significant studies exaggerate the effect by a factor of ${f2(th.exaggeration, 1)} and ${pctf(th.typeS, 1)} have the opposite sign. The estimator is unbiased (mean of all: ${f2(stats.meanAll, 3)}); the filter introduces bias.` : `Con potencia ${pctf(th.power, 0)}, los estudios significativos exageran el efecto un factor ${f2(th.exaggeration, 1)} y ${pctf(th.typeS, 1)} de ellos tienen el signo opuesto. El estimador es insesgado (media de todos: ${f2(stats.meanAll, 3)}); lo que sesga es el filtro.`)
       : th.power < 0.9
-        ? `Con potencia ${pctf(th.power, 0)} la exageración ya es modesta (×${f2(th.exaggeration, 2)}). Sube $n$ o el efecto y desaparece.`
-        : `Con potencia ${pctf(th.power, 0)} los estudios significativos son casi todos los estudios: el filtro apenas filtra y la exageración es ×${f2(th.exaggeration, 2)}.`;
+        ? (en ? `At ${pctf(th.power, 0)} power exaggeration is modest (×${f2(th.exaggeration, 2)}). Increase $n$ or the effect and it disappears.` : `Con potencia ${pctf(th.power, 0)} la exageración ya es modesta (×${f2(th.exaggeration, 2)}). Sube $n$ o el efecto y desaparece.`)
+        : (en ? `At ${pctf(th.power, 0)} power almost all studies are significant: the filter hardly filters and exaggeration is ×${f2(th.exaggeration, 2)}.` : `Con potencia ${pctf(th.power, 0)} los estudios significativos son casi todos los estudios: el filtro apenas filtra y la exageración es ×${f2(th.exaggeration, 2)}.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Empieza con un efecto modesto y $n = 40$: la media de los significativos queda muy por encima de la verdad. Sube $n$ hasta que el histograma azul se confunda con el de todos los estudios. Con «Solo publicados» ves lo que vería quien lee la literatura."
+      hint={en ? "Start with a modest effect and $n = 40$: the mean of significant results lies far above the truth. Increase $n$ until the blue histogram blends with that of all studies. Choose Only published to see what a reader of the literature would see." : "Empieza con un efecto modesto y $n = 40$: la media de los significativos queda muy por encima de la verdad. Sube $n$ hasta que el histograma azul se confunda con el de todos los estudios. Con «Solo publicados» ves lo que vería quien lee la literatura."}
       controls={
         <>
-          <Slider label="Efecto real $d$ (en unidades de $\sigma$)" value={dIdx} min={0} max={D_LIST.length - 1} step={1} onChange={(v) => setDIdx(Math.round(v))} format={(v) => f2(D_LIST[Math.round(v)], 2)} />
-          <Slider label="Tamaño por grupo $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Segmented label="Qué se ve" value={mode} options={[{ value: 'all', label: 'Todos los estudios' }, { value: 'pub', label: 'Solo publicados' }]} onChange={(v) => setMode(v as 'all' | 'pub')} />
+          <Slider label={en ? "True effect $d$ (in units of $\\sigma$)" : "Efecto real $d$ (en unidades de $\\sigma$)"} value={dIdx} min={0} max={D_LIST.length - 1} step={1} onChange={(v) => setDIdx(Math.round(v))} format={(v) => f2(D_LIST[Math.round(v)], 2)} />
+          <Slider label={en ? "Size per group $n$" : "Tamaño por grupo $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Segmented label={en ? "What to show" : "Qué se ve"} value={mode} options={[{ value: 'all', label: en ? 'All studies' : 'Todos los estudios' }, { value: 'pub', label: en ? 'Only published' : 'Solo publicados' }]} onChange={(v) => setMode(v as 'all' | 'pub')} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otras {M} réplicas</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? `Another ${M} replicates` : `Otras ${M} réplicas`}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Potencia (simulada | teoría normal)"value={`${pctf(powerEmp, 0)} | ${pctf(th.power, 0)}`} emphasis color={C_POS} />
-          <Readout label="Media de todos los $\hat d$ (verdad $d$)" value={`${f2(stats.meanAll, 3)} (${f2(d, 2)})`} />
-          <Readout label="Media de los significativos" value={f2(stats.meanSig, 3)} emphasis color={C_PUB} />
-          <Readout label="Exageración $\E[\,|\hat d| \mid \text{sig.}]/d$ (sim | teoría)" value={`×${f2(stats.exag, 2)} | ×${f2(th.exaggeration, 2)}`} />
-          <Readout label="Signo opuesto entre significativos (sim | teoría)" value={`${pctf(stats.wrong, 1)} | ${pctf(th.typeS, 1)}`} />
+          <Readout label={en ? "Power (simulated | normal theory)" : "Potencia (simulada | teoría normal)"} value={`${pctf(powerEmp, 0)} | ${pctf(th.power, 0)}`} emphasis color={C_POS} />
+          <Readout label={en ? "Mean of all $\\hat d$ (true $d$)" : "Media de todos los $\\hat d$ (verdad $d$)"} value={`${f2(stats.meanAll, 3)} (${f2(d, 2)})`} />
+          <Readout label={en ? "Mean of significant results" : "Media de los significativos"} value={f2(stats.meanSig, 3)} emphasis color={C_PUB} />
+          <Readout label={en ? "Exaggeration $\\E[\\,|\\hat d| \\mid \\text{sig.}]/d$ (sim | theory)" : "Exageración $\\E[\\,|\\hat d| \\mid \\text{sig.}]/d$ (sim | teoría)"} value={`×${f2(stats.exag, 2)} | ×${f2(th.exaggeration, 2)}`} />
+          <Readout label={en ? "Opposite sign among significant results (sim | theory)" : "Signo opuesto entre significativos (sim | teoría)"} value={`${pctf(stats.wrong, 1)} | ${pctf(th.typeS, 1)}`} />
           <Callout tone={th.power < 0.5 ? 'warn' : 'good'}>
             <RichText text={message} />
           </Callout>
@@ -170,19 +171,19 @@ export default function WinnersCurseSim() {
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`${M} estudios con $d = ${f2(d, 2)}$ y $n = ${n}$ por grupo (significativo si $|t| > ${f2(crit, 2)}$)`} />
+            <RichText text={en ? `${M} studies with $d = ${f2(d, 2)}$ and $n = ${n}$ per group (significant if $|t| > ${f2(crit, 2)}$)` : `${M} estudios con $d = ${f2(d, 2)}$ y $n = ${n}$ por grupo (significativo si $|t| > ${f2(crit, 2)}$)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-lim, lim, 6)} yTicks={linearTicks(0, yMax, 4)} xLabel="efecto estimado d̂ (diferencia de medias en unidades de σ)" ariaLabel="Histograma de los efectos estimados en dos mil estudios simulados, distinguiendo los significativos con signo correcto, los de signo opuesto y los no significativos">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-lim, lim, 6)} yTicks={linearTicks(0, yMax, 4)} xLabel={en ? "estimated effect d̂ (difference in means in units of σ)" : "efecto estimado d̂ (diferencia de medias en unidades de σ)"} ariaLabel={en ? "Histogram of estimated effects in two thousand simulated studies, distinguishing significant results with correct or opposite sign and nonsignificant results" : "Histograma de los efectos estimados en dos mil estudios simulados, distinguiendo los significativos con signo correcto, los de signo opuesto y los no significativos"}>
               {bars}
               <line x1={sxA(d)} x2={sxA(d)} y1={mA.t} y2={hA - mA.b} stroke="var(--ink)" strokeWidth={1.8} strokeDasharray="5 3" />
               {Number.isFinite(stats.meanSig) && <line x1={sxA(stats.meanSig)} x2={sxA(stats.meanSig)} y1={mA.t} y2={hA - mA.b} stroke={C_PUB} strokeWidth={2.4} />}
               <SvgText x={sxA(d) - 4} y={mA.t + 11} anchor="end" color="var(--ink)" size={10.5}>
-                verdad
+                {en ? 'truth' : 'verdad'}
               </SvgText>
               {Number.isFinite(stats.meanSig) && (
                 <SvgText x={sxA(stats.meanSig) + (sxA(stats.meanSig) > wA - mA.r - 96 ? -4 : 4)} y={mA.t + 26} anchor={sxA(stats.meanSig) > wA - mA.r - 96 ? 'end' : 'start'} color={C_PUB} size={10.5}>
-                  media publicada
+                  {en ? 'published mean' : 'media publicada'}
                 </SvgText>
               )}
             </Frame>
@@ -190,21 +191,21 @@ export default function WinnersCurseSim() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'significativo, signo correcto', color: C_POS, kind: 'area' },
-                { label: 'significativo, signo opuesto', color: C_NEG, kind: 'area' },
-                { label: mode === 'pub' ? 'no significativo (no publicado)' : 'no significativo', color: C_NS, kind: 'area' },
-                { label: 'verdad', color: 'var(--ink)', kind: 'dash' },
-                { label: 'media publicada', color: C_PUB, kind: 'line' },
+                { label: en ? 'significant, correct sign' : 'significativo, signo correcto', color: C_POS, kind: 'area' },
+                { label: en ? 'significant, opposite sign' : 'significativo, signo opuesto', color: C_NEG, kind: 'area' },
+                { label: en ? (mode === 'pub' ? 'not significant (unpublished)' : 'not significant') : (mode === 'pub' ? 'no significativo (no publicado)' : 'no significativo'), color: C_NS, kind: 'area' },
+                { label: en ? 'truth' : 'verdad', color: 'var(--ink)', kind: 'dash' },
+                { label: en ? 'published mean' : 'media publicada', color: C_PUB, kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Factor de exageración frente a potencia (retrodiseño, $\alpha = 0.05$)" />
+            <RichText text={en ? "Exaggeration factor versus power (retrodesign, $\\alpha = 0.05$)" : "Factor de exageración frente a potencia (retrodiseño, $\\alpha = 0.05$)"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} yTicks={yTicksB} xLabel="potencia del estudio" ariaLabel="Factor de exageración de los resultados significativos en función de la potencia">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} yTicks={yTicksB} xLabel={en ? "study power" : "potencia del estudio"} ariaLabel={en ? "Exaggeration factor of significant results versus power" : "Factor de exageración de los resultados significativos en función de la potencia"}>
               <line x1={sxB(0)} x2={sxB(1)} y1={syB(1)} y2={syB(1)} stroke="var(--ink-2)" strokeDasharray="4 3" />
               <line x1={sxB(0.8)} x2={sxB(0.8)} y1={mB.t} y2={hB - mB.b} stroke="var(--viz-6)" strokeDasharray="4 3" />
               <path d={linePath(curve.px, curve.py, sxB, syB)} fill="none" stroke={C_PUB} strokeWidth={2.4} />
@@ -220,9 +221,9 @@ export default function WinnersCurseSim() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'exageración teórica', color: C_PUB, kind: 'line' },
-                { label: 'este estudio', color: C_POS, kind: 'line' },
-                { label: 'sin exageración (×1)', color: 'var(--ink-2)', kind: 'dash' },
+                { label: en ? 'theoretical exaggeration' : 'exageración teórica', color: C_PUB, kind: 'line' },
+                { label: en ? 'this study' : 'este estudio', color: C_POS, kind: 'line' },
+                { label: en ? 'no exaggeration (×1)' : 'sin exageración (×1)', color: 'var(--ink-2)', kind: 'dash' },
               ]}
             />
           </div>

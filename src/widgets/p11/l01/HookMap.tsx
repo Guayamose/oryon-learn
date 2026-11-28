@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Select, Slider, Legend, Callout, RichText, fmtBytes } from '@/widgets/kit';
 
@@ -62,7 +64,9 @@ function Stat({ label, value, mono, strong, color }: { label: string; value: str
   );
 }
 
-export default function HookMap() {
+export default function HookMap({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const englishDescriptions: Record<string,string> = {"hook_embed": "Row of the embedding table for each token. The first residual write.", "hook_pos_embed": "Position embedding, repeated in each batch element. Added to the token embedding.", "hook_resid_pre": "Residual state entering the block: the sum of all earlier writes.", "ln1.hook_scale": "Scale $s = \\sqrt{\\operatorname{var} + \\eps}$ for each position. It depends on the entire residual, making LayerNorm nonlinear.", "ln1.hook_normalized": "Full LayerNorm output (with $\\gamma$ and $\\beta$), input to attention. It lives in $\\R^d$ but is not written to the residual.", "attn.hook_q": "Queries of all heads before multiplication by keys.", "attn.hook_k": "Keys of all heads.", "attn.hook_v": "Values: what each position offers to be copied.", "attn.hook_attn_scores": "Query–key products scaled by $1/\\sqrt{d_h}$, with $-\\infty$ at future positions.", "attn.hook_pattern": "Row-wise softmax of scores: where each query reads. It grows with T².", "attn.hook_z": "Pattern-weighted mixture of values before $\\mat{W}_O$. It lives in $\\R^{d_h}$ and cannot be added to the residual.", "attn.hook_result": "Each head's write: its $\\vb{z}$ times its column block of $\\mat{W}_O$. This is the per-head attribution piece.", "hook_attn_out": "Sum of heads plus $\\vb{b}_O$: what attention adds to the residual. Do not add it alongside the layer's hook_result values: that double counts heads.", "hook_resid_mid": "Residual after attention and before the MLP.", "ln2.hook_scale": "Scale of the block’s second LayerNorm.", "ln2.hook_normalized": "Normalized MLP input.", "mlp.hook_pre": "Preactivations of the 4d neurons, before GELU.", "mlp.hook_post": "Activations after GELU: the neurons studied in interpretability.", "hook_mlp_out": "What the MLP writes to the residual (includes its output bias).", "hook_resid_post": "Residual on block exit; it is the next block’s hook_resid_pre.", "ln_final.hook_scale": "The scale frozen by direct attribution: one per position, computed from the full final residual.", "ln_final.hook_normalized": "Normalized final residual; multiplying by W_U gives logits."};
   const [sel, setSel] = useState('attn.hook_result');
   const [cfgKey, setCfgKey] = useState('full');
   const [T, setT] = useState('1024');
@@ -78,27 +82,27 @@ export default function HookMap() {
   const ring = (q: HP) => q.name === sel;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={() => { setSel('attn.hook_result'); setCfgKey('full'); setT('1024'); setB(1); }}
-      hint="Pulsa un punto del diagrama. Cambia la longitud T y el lote B para ver qué crece linealmente y qué crece con T²."
+      hint={en?'Select a point in the diagram. Change length T and batch B to see what grows linearly and what grows with T².':'Pulsa un punto del diagrama. Cambia la longitud T y el lote B para ver qué crece linealmente y qué crece con T².'}
       controls={<>
-        <Select label="Modelo" value={cfgKey} onChange={setCfgKey} options={Object.entries(CONFIGS).map(([k, v]) => ({ value: k, label: v.label }))} />
-        <Select label="Longitud T" value={T} onChange={setT} options={TS.map((t) => ({ value: t, label: `${t} tokens` }))} />
-        <Slider label="Lote B" min={1} max={8} step={1} value={B} onChange={setB} format={(v) => String(v)} />
+        <Select label={en?'Model':'Modelo'} value={cfgKey} onChange={setCfgKey} options={Object.entries(CONFIGS).map(([k, v]) => ({ value: k, label: en&&k==='smoke'?'p06-l06 pilot':v.label }))} />
+        <Select label={en?'Length T':'Longitud T'} value={T} onChange={setT} options={TS.map((t) => ({ value: t, label: `${t} tokens` }))} />
+        <Slider label={en?'Batch B':'Lote B'} min={1} max={8} step={1} value={B} onChange={setB} format={(v) => String(v)} />
       </>}
       readouts={<>
-        <Stat label="Nombre" value={full(p)} mono strong />
-        <Stat label="Forma" value={`${p.sym}`} mono />
-        <Stat label="Con estos valores" value={p.shape(c).join(' × ')} mono />
-        <Stat label={p.perLayer ? `Memoria en float32, ${c.L} capas` : 'Memoria en float32'} value={fmtBytes(bytesOf(p, c))} color={COLOR[p.kind]} />
-        <Stat label="¿Se suma al residual?" value={p.kind === 'write' ? 'sí: es una escritura' : p.kind === 'stream' ? 'es el propio residual' : 'no'} />
-        <Callout tone="info"><RichText text={p.what} /></Callout>
-        <Stat label={`Caché completa (${count} tensores)`} value={fmtBytes(total)} />
-        <Stat label="De ella, puntuaciones y patrones" value={`${fmtBytes(quad)} (${Math.round((100 * quad) / total)} %)`} />
-        <Stat label="Lo que usa la atribución (embed, pos_embed, result, mlp_out y escala final)" value={fmtBytes(dla)} />
+        <Stat label={en?'Name':'Nombre'} value={full(p)} mono strong />
+        <Stat label={en?'Shape':'Forma'} value={`${p.sym}`} mono />
+        <Stat label={en?'With these values':'Con estos valores'} value={p.shape(c).join(' × ')} mono />
+        <Stat label={p.perLayer ? (en?`Float32 memory, ${c.L} layers`:`Memoria en float32, ${c.L} capas`) : (en?'Float32 memory':'Memoria en float32')} value={fmtBytes(bytesOf(p, c))} color={COLOR[p.kind]} />
+        <Stat label={en?'Added to residual?':'¿Se suma al residual?'} value={p.kind === 'write' ? (en?'yes: a write':'sí: es una escritura') : p.kind === 'stream' ? (en?'the residual itself':'es el propio residual') : 'no'} />
+        <Callout tone="info"><RichText text={en ? englishDescriptions[p.name] : p.what} /></Callout>
+        <Stat label={`${en?'Full cache':'Caché completa'} (${count} ${en?'tensors':'tensores'})`} value={fmtBytes(total)} />
+        <Stat label={en?'Of that, scores and patterns':'De ella, puntuaciones y patrones'} value={`${fmtBytes(quad)} (${Math.round((100 * quad) / total)} %)`} />
+        <Stat label={en?'Used by attribution (embed, pos_embed, result, mlp_out and final scale)':'Lo que usa la atribución (embed, pos_embed, result, mlp_out y escala final)'} value={fmtBytes(dla)} />
       </>}
     >
-      <svg viewBox="0 0 360 600" width="100%" role="img" aria-label="Diagrama de un bloque transformer con sus puntos de enganche" style={{ display: 'block', maxWidth: 520, margin: '0 auto' }}>
+      <svg viewBox="0 0 360 600" width="100%" role="img" aria-label={en?'Transformer block diagram with hook points':'Diagrama de un bloque transformer con sus puntos de enganche'} style={{ display: 'block', maxWidth: 520, margin: '0 auto' }}>
         <defs>
           <marker id="hm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M0,0 L10,5 L0,10 z" fill="var(--ink-3)" />
@@ -110,16 +114,16 @@ export default function HookMap() {
         <path d="M230,46 L230,74 L120,74" fill="none" stroke="var(--ink-3)" strokeWidth={1.3} />
         {/* flujo residual */}
         <line x1={40} y1={30} x2={40} y2={578} stroke="var(--ink-2)" strokeWidth={5} strokeLinecap="round" opacity={0.25} />
-        <text transform="translate(16,300) rotate(-90)" textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>flujo residual</text>
+        <text transform="translate(16,300) rotate(-90)" textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>{en?'residual stream':'flujo residual'}</text>
         <circle cx={40} cy={74} r={8} fill="var(--surface)" stroke="var(--ink-2)" strokeWidth={1.3} />
         <text x={40} y={78} textAnchor="middle" style={{ font: '600 12px var(--font-sans)', fill: 'var(--ink)' }}>+</text>
         {/* bloque */}
         <rect x={24} y={100} width={326} height={404} rx={10} fill="none" stroke="var(--line-strong)" strokeDasharray="5 4" />
-        <text x={340} y={116} textAnchor="end" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>bloque ℓ (× {c.L})</text>
+        <text x={340} y={116} textAnchor="end" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>{en?'block':'bloque'} ℓ (× {c.L})</text>
         {/* rama de atención */}
         <path d="M40,158 L180,158" fill="none" stroke="var(--ink-3)" strokeWidth={1.3} markerEnd="url(#hm-arrow)" />
         <rect x={182} y={140} width={158} height={190} rx={8} fill="var(--viz-1)" fillOpacity={0.06} stroke="var(--viz-1)" strokeOpacity={0.5} />
-        <text x={334} y={154} textAnchor="end" style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-2)' }}>atención ({c.H} cabezas)</text>
+        <text x={334} y={154} textAnchor="end" style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-2)' }}>{en?'attention':'atención'} ({c.H} {en?'heads':'cabezas'})</text>
         <path d="M205,172 L205,316" stroke="var(--ink-3)" strokeWidth={1.1} />
         <path d="M205,316 L205,344 L50,344" fill="none" stroke="var(--ink-3)" strokeWidth={1.3} markerEnd="url(#hm-arrow)" />
         <circle cx={40} cy={344} r={8} fill="var(--surface)" stroke="var(--ink-2)" strokeWidth={1.3} />
@@ -135,7 +139,7 @@ export default function HookMap() {
         {/* salida */}
         <path d="M40,548 L250,548" fill="none" stroke="var(--ink-3)" strokeWidth={1.3} markerEnd="url(#hm-arrow)" />
         <text x={256} y={544} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink)' }}>W_U → logits</text>
-        <text x={256} y={558} style={{ font: '400 10px var(--font-sans)', fill: 'var(--ink-2)' }}>(LayerNorm final)</text>
+        <text x={256} y={558} style={{ font: '400 10px var(--font-sans)', fill: 'var(--ink-2)' }}>{en?'(final LayerNorm)':'(LayerNorm final)'}</text>
         {POINTS.map((q) => (
           <g key={q.name} role="button" tabIndex={0} aria-label={q.name} aria-pressed={ring(q)} onClick={() => setSel(q.name)}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(q.name); } }} style={{ cursor: 'pointer' }}>
@@ -151,9 +155,9 @@ export default function HookMap() {
       </svg>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend items={[
-          { label: 'estado del residual', color: COLOR.stream, kind: 'dot' },
-          { label: 'escritura: vive en $\\R^d$ y se suma', color: COLOR.write, kind: 'dot' },
-          { label: 'activación interna', color: COLOR.internal, kind: 'dot' },
+          { label: en?'residual state':'estado del residual', color: COLOR.stream, kind: 'dot' },
+          { label: en?'write: lives in $\\R^d$ and is added':'escritura: vive en $\\R^d$ y se suma', color: COLOR.write, kind: 'dot' },
+          { label: en?'internal activation':'activación interna', color: COLOR.internal, kind: 'dot' },
         ]} />
       </div>
     </Widget>

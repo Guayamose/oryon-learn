@@ -48,7 +48,8 @@ function Dots({ pts, color, r = 2.2, opacity = 1 }: { pts: Vec2[]; color: string
   );
 }
 
-export default function ReverseWaterFilling() {
+export default function ReverseWaterFilling({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('decae');
   const [vars, setVars] = useState<number[]>(PRESETS.decae);
@@ -126,10 +127,10 @@ export default function ReverseWaterFilling() {
 
   const note =
     kept === 0
-      ? { tone: 'info' as const, text: 'El agua cubre todas las barras: no se envía nada, $\\hat{\\vb{X}} = 0$ y la distorsión es la varianza total.' }
+      ? { tone: 'info' as const, text: en ? 'Water covers every bar: nothing is sent, $\\hat{\\vb{X}} = 0$ and distortion is total variance.' : 'El agua cubre todas las barras: no se envía nada, $\\hat{\\vb{X}} = 0$ y la distorsión es la varianza total.' }
       : kept < n
-        ? { tone: 'good' as const, text: `Se descartan ${n - kept} de ${n} componentes: su varianza es menor que $\\theta$ y codificarlas no compensa. Las ${kept} que se codifican sufren todas la misma distorsión $\\theta = ${num(theta, 3)}$. Repartir los mismos ${num(wf.R, 2)} bits a partes iguales daría $D = ${num(Deq, 3)}$, un ${num((100 * (Deq - wf.D)) / wf.D, 0)} % más.` }
-        : { tone: 'info' as const, text: `El nivel está por debajo de todas las barras: cada componente se codifica con distorsión $\\theta$ y tasa $\\tfrac12\\log_2(\\sigma_i^2/\\theta)$. Las grandes reciben más bits, pero todas pierden lo mismo.` };
+        ? { tone: 'good' as const, text: en ? `${n - kept} of ${n} components are discarded: their variance is below $\\theta$ and encoding them does not pay. All ${kept} encoded components have the same distortion $\\theta = ${num(theta, 3)}$. Dividing the same ${num(wf.R, 2)} bits equally would give $D = ${num(Deq, 3)}$, ${num((100 * (Deq - wf.D)) / wf.D, 0)}% more.` : `Se descartan ${n - kept} de ${n} componentes: su varianza es menor que $\\theta$ y codificarlas no compensa. Las ${kept} que se codifican sufren todas la misma distorsión $\\theta = ${num(theta, 3)}$. Repartir los mismos ${num(wf.R, 2)} bits a partes iguales daría $D = ${num(Deq, 3)}$, un ${num((100 * (Deq - wf.D)) / wf.D, 0)} % más.` }
+        : { tone: 'info' as const, text: en ? `The level is below every bar: each component is encoded at distortion $\\theta$ and rate $\\tfrac12\\log_2(\\sigma_i^2/\\theta)$. Larger ones get more bits but all lose the same amount.` : `El nivel está por debajo de todas las barras: cada componente se codifica con distorsión $\\theta$ y tasa $\\tfrac12\\log_2(\\sigma_i^2/\\theta)$. Las grandes reciben más bits, pero todas pierden lo mismo.` };
 
   const reset = () => {
     setKey('decae');
@@ -142,33 +143,33 @@ export default function ReverseWaterFilling() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Pulsa ▶ para bajar el nivel del agua $\theta$ (más bits, menos distorsión) o muévelo con el control. Arrastra la parte alta de una barra para cambiar su varianza."
+      hint={en ? String.raw`Press ▶ to lower water level $\theta$ (more bits, less distortion) or move it with the control. Drag a bar top to change its variance.` : String.raw`Pulsa ▶ para bajar el nivel del agua $\theta$ (más bits, menos distorsión) o muévelo con el control. Arrastra la parte alta de una barra para cambiar su varianza.`}
       controls={
         <>
           <Segmented
-            label="Varianzas"
+            label={en ? 'Variances' : 'Varianzas'}
             value={key}
             onChange={(k) => {
               setKey(k);
               setVars(PRESETS[k]);
             }}
             options={[
-              { value: 'decae', label: 'Espectro que decae' },
-              { value: 'dos', label: 'Dos dominantes' },
-              { value: 'iso', label: 'Isótropo' },
+              { value: 'decae', label: en ? 'Decaying spectrum' : 'Espectro que decae' },
+              { value: 'dos', label: en ? 'Two dominant' : 'Dos dominantes' },
+              { value: 'iso', label: en ? 'Isotropic' : 'Isótropo' },
             ]}
           />
-          <Slider label="Nivel del agua, $\theta$ (escala logarítmica)" value={step} min={0} max={N - 1} step={1} onChange={(v) => stepper.setStep(Math.round(v))} format={() => num(theta, 3)} color="var(--viz-5)" />
+          <Slider label={en ? String.raw`Water level, $\theta$ (logarithmic scale)` : String.raw`Nivel del agua, $\theta$ (escala logarítmica)`} value={step} min={0} max={N - 1} step={1} onChange={(v) => stepper.setStep(Math.round(v))} format={() => num(theta, 3)} color="var(--viz-5)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Nivel $\theta$" value={num(theta, 3)} color="var(--viz-5)" />
-          <Readout label="Distorsión total $D = \sum_i \min(\theta, \sigma_i^2)$" value={num(wf.D, 3)} />
-          <Readout label="Tasa total $R(D)$" value={`${num(wf.R, 3)} bits`} emphasis color="var(--viz-1)" />
-          <Readout label="Componentes codificadas" value={`${kept} de ${n}`} emphasis />
-          <Readout label="Mismos bits a partes iguales: $D$" value={num(Deq, 3)} color="var(--viz-2)" />
-          <Readout label="Varianza total $\sum_i \sigma_i^2$" value={num(tot, 2)} />
+          <Readout label={en ? String.raw`Level $\theta$` : String.raw`Nivel $\theta$`} value={num(theta, 3)} color="var(--viz-5)" />
+          <Readout label={en ? String.raw`Total distortion $D = \sum_i \min(\theta, \sigma_i^2)$` : String.raw`Distorsión total $D = \sum_i \min(\theta, \sigma_i^2)$`} value={num(wf.D, 3)} />
+          <Readout label={en ? 'Total rate $R(D)$' : 'Tasa total $R(D)$'} value={`${num(wf.R, 3)} bits`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'Encoded components' : 'Componentes codificadas'} value={en ? `${kept} of ${n}` : `${kept} de ${n}`} emphasis />
+          <Readout label={en ? 'Same bits equally: $D$' : 'Mismos bits a partes iguales: $D$'} value={num(Deq, 3)} color="var(--viz-2)" />
+          <Readout label={en ? String.raw`Total variance $\sum_i \sigma_i^2$` : String.raw`Varianza total $\sum_i \sigma_i^2$`} value={num(tot, 2)} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -178,14 +179,14 @@ export default function ReverseWaterFilling() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-            <RichText text="Varianzas $\sigma_i^2$, nivel $\theta$ y bits por componente" />
+            <RichText text={en ? String.raw`Variances $\sigma_i^2$, level $\theta$ and bits per component` : String.raw`Varianzas $\sigma_i^2$, nivel $\theta$ y bits por componente`} />
           </div>
           <svg
             ref={svgRef}
             viewBox={`0 0 ${BW} ${BH}`}
             style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'none' }}
             role="img"
-            aria-label="Barras con las varianzas de las componentes y el nivel del agua del llenado inverso"
+            aria-label={en ? 'Bars showing component variances and reverse water level' : 'Barras con las varianzas de las componentes y el nivel del agua del llenado inverso'}
             onPointerMove={onMove}
             onPointerUp={() => setDrag(null)}
             onPointerLeave={() => setDrag(null)}
@@ -238,16 +239,16 @@ export default function ReverseWaterFilling() {
               {num(theta, 3)}
             </text>
             <text x={BW / 2} y={BH - 6} textAnchor="middle" fontSize={10.5} fill="var(--ink-2)">
-              número sobre cada barra: bits; debajo: σ²
+              {en ? 'above each bar: bits; below: σ²' : 'número sobre cada barra: bits; debajo: σ²'}
             </text>
           </svg>
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.5rem' }}>
           <div>
             <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-              <RichText text="Curva $R(D)$ del vector" />
+              <RichText text={en ? 'Vector $R(D)$ curve' : 'Curva $R(D)$ del vector'} />
             </div>
-            <Plot x={[0, tot * 1.02]} y={[0, Rtop]} equal={false} height={narrow ? 190 : 200} grid="major" margin={{ left: 40, bottom: 34, top: 8, right: 10 }} xLabel="D total" yLabel="bits" ariaLabel="Curva tasa-distorsión del vector gaussiano frente al reparto uniforme de bits">
+            <Plot x={[0, tot * 1.02]} y={[0, Rtop]} equal={false} height={narrow ? 190 : 200} grid="major" margin={{ left: 40, bottom: 34, top: 8, right: 10 }} xLabel={en ? 'total D' : 'D total'} yLabel="bits" ariaLabel={en ? 'Gaussian vector rate-distortion curve versus equal bit allocation' : 'Curva tasa-distorsión del vector gaussiano frente al reparto uniforme de bits'}>
               <Curve points={curveEq} color="var(--viz-2)" width={2} dashed />
               <Curve points={curve} color="var(--viz-1)" width={3} />
               <Segment from={[wf.D, wf.R]} to={[Deq, wf.R]} color="var(--viz-2)" width={2} />
@@ -256,9 +257,9 @@ export default function ReverseWaterFilling() {
           </div>
           <div>
             <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-              <RichText text="Las dos componentes mayores, en coordenadas originales" />
+              <RichText text={en ? 'The two largest components in original coordinates' : 'Las dos componentes mayores, en coordenadas originales'} />
             </div>
-            <Plot x={[-ext, ext]} y={[-ext * 0.7, ext * 0.7]} equal height={narrow ? 210 : 220} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel="Nube de puntos de la fuente y de su reconstrucción">
+            <Plot x={[-ext, ext]} y={[-ext * 0.7, ext * 0.7]} equal height={narrow ? 210 : 220} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={en ? 'Point cloud of source and reconstruction' : 'Nube de puntos de la fuente y de su reconstrucción'}>
               <InfiniteLine point={[0, 0]} direction={[c, sn]} color="var(--ink-3)" width={1} dashed />
               <InfiniteLine point={[0, 0]} direction={[-sn, c]} color="var(--ink-3)" width={1} dashed />
               <Dots pts={src} color="var(--ink-3)" r={2} opacity={0.55} />
@@ -270,12 +271,12 @@ export default function ReverseWaterFilling() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'se codifica: varianza de $\\hat X_i$, $\\sigma_i^2 - \\theta$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'distorsión $D_i = \\min(\\theta, \\sigma_i^2)$', color: 'var(--viz-3)', kind: 'area' },
-            { label: '$R(D)$ óptima', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'mismos bits por componente', color: 'var(--viz-2)', kind: 'dash' },
-            { label: 'fuente', color: 'var(--ink-3)', kind: 'dot' },
-            { label: 'reconstrucción', color: 'var(--viz-5)', kind: 'dot' },
+            { label: en ? 'encoded: variance of $\\hat X_i$, $\\sigma_i^2 - \\theta$' : 'se codifica: varianza de $\\hat X_i$, $\\sigma_i^2 - \\theta$', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'distortion $D_i = \\min(\\theta, \\sigma_i^2)$' : 'distorsión $D_i = \\min(\\theta, \\sigma_i^2)$', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'optimal $R(D)$' : '$R(D)$ óptima', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'same bits per component' : 'mismos bits por componente', color: 'var(--viz-2)', kind: 'dash' },
+            { label: en ? 'source' : 'fuente', color: 'var(--ink-3)', kind: 'dot' },
+            { label: en ? 'reconstruction' : 'reconstrucción', color: 'var(--viz-5)', kind: 'dot' },
           ]}
         />
       </div>

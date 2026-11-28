@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Readout, Slider, Segmented, Legend, num, r2, rng, useWidth } from '@/widgets/kit';
 import { normCdf } from './lib';
@@ -11,7 +12,8 @@ import { normCdf } from './lib';
 
 const SIMS = 80;
 
-export default function ForgettingResolution() {
+export default function ForgettingResolution({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [logN, setLogN] = useState(Math.log10(20));
   const [delta, setDelta] = useState(1);
   const [disc, setDisc] = useState(20);
@@ -67,7 +69,7 @@ export default function ForgettingResolution() {
 
   return (
     <Widget
-      hint="Empieza con 20 preguntas y una caída verdadera de 1 punto: la regla acierta casi por azar. Sube $n$ hasta que la decisión deje de ser una moneda."
+      hint={en ? "Start with 20 questions and a true drop of 1 point. Increase $n$ to see when the rule becomes more reliable than a coin flip." : "Empieza con 20 preguntas y una caída verdadera de 1 punto: la regla acierta casi por azar. Sube $n$ hasta que la decisión deje de ser una moneda."}
       onReset={() => {
         setLogN(Math.log10(20));
         setDelta(1);
@@ -77,34 +79,34 @@ export default function ForgettingResolution() {
       }}
       controls={
         <>
-          <Slider label="Preguntas por tarea $n$" value={logN} min={Math.log10(20)} max={Math.log10(10000)} step={0.01} onChange={setLogN} format={() => String(n)} />
-          <Slider label="Caída verdadera $\delta$ (pp)" value={delta} min={-3} max={8} step={0.5} onChange={setDelta} format={(v) => num(v, 1)} />
-          <Slider label="Discordancia $d$ (% que cambia)" value={disc} min={2} max={40} step={1} onChange={setDisc} format={(v) => `${Math.round(v)} %`} />
-          <Slider label="Umbral $\tau$ (pp)" value={tau} min={0.5} max={6} step={0.5} onChange={setTau} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Questions per task $n$" : "Preguntas por tarea $n$"} value={logN} min={Math.log10(20)} max={Math.log10(10000)} step={0.01} onChange={setLogN} format={() => String(n)} />
+          <Slider label={en ? "True drop $\\delta$ (pp)" : "Caída verdadera $\\delta$ (pp)"} value={delta} min={-3} max={8} step={0.5} onChange={setDelta} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Discordance $d$ (% that change)" : "Discordancia $d$ (% que cambia)"} value={disc} min={2} max={40} step={1} onChange={setDisc} format={(v) => `${Math.round(v)} %`} />
+          <Slider label={en ? "Threshold $\\tau$ (pp)" : "Umbral $\\tau$ (pp)"} value={tau} min={0.5} max={6} step={0.5} onChange={setTau} format={(v) => num(v, 1)} />
           <Segmented
-            label="Regla"
+            label={en ? "Rule" : "Regla"}
             value={rule}
             onChange={setRule}
             options={[
-              { value: 'punto', label: 'Estimación $\\le \\tau$' },
-              { value: 'ic', label: 'Límite superior $\\le \\tau$' },
+              { value: 'punto', label: (en ? "Estimate $\\le \\tau$" : "Estimación $\\le \\tau$") },
+              { value: 'ic', label: (en ? "Upper bound $\\le \\tau$" : "Límite superior $\\le \\tau$") },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Error típico de la caída" value={`${num(se, 2)} pp`} />
-          <Readout label="Semiancho del IC del 95 %" value={`${num(half, 2)} pp`} />
-          <Readout label="Resolución (una pregunta)" value={`${num(100 / n, 2)} pp`} />
-          <Readout label="P(la regla acepta)" value={`${Math.round(100 * pAccept)} %`} emphasis />
-          <Readout label="P(acepta) si no hubiera caída" value={`${Math.round(100 * pAcceptIfZero)} %`} />
-          <Readout label="Simulaciones aceptadas" value={`${accepted} de ${SIMS}`} color="var(--viz-3)" />
+          <Readout label={en ? "Standard error of the drop" : "Error típico de la caída"} value={`${num(se, 2)} pp`} />
+          <Readout label={en ? "95% CI half-width" : "Semiancho del IC del 95 %"} value={`${num(half, 2)} pp`} />
+          <Readout label={en ? "Resolution (one question)" : "Resolución (una pregunta)"} value={`${num(100 / n, 2)} pp`} />
+          <Readout label={en ? "P(rule accepts)" : "P(la regla acepta)"} value={`${Math.round(100 * pAccept)} %`} emphasis />
+          <Readout label={en ? "P(accepts) if the true drop is zero" : "P(acepta) si no hubiera caída"} value={`${Math.round(100 * pAcceptIfZero)} %`} />
+          <Readout label={en ? "Simulations accepted" : "Simulaciones aceptadas"} value={(en ? `${accepted} of ${SIMS}` : `${accepted} de ${SIMS}`)} color="var(--viz-3)" />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label="Distribución de la caída medida y zona de aceptación" style={{ display: 'block' }}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={en ? "Measured drop distribution and acceptance region" : "Distribución de la caída medida y zona de aceptación"} style={{ display: 'block' }}>
           {ticks.map((v) => (
             <g key={v}>
               <line x1={X(v)} x2={X(v)} y1={M.t} y2={H - M.b} stroke="var(--viz-grid)" />
@@ -127,15 +129,15 @@ export default function ForgettingResolution() {
             const ok = rule === 'punto' ? s <= tau : s + half <= tau;
             return <circle key={i} cx={X(Math.min(hi, Math.max(lo, s)))} cy={r2(H - M.b + 26 + (i % 4) * 5)} r={2.6} fill={ok ? 'var(--viz-3)' : 'var(--viz-8)'} opacity={0.85} />;
           })}
-          <text x={(M.l + width - M.r) / 2} y={H - 6} textAnchor="middle" fontSize={12} fill="var(--ink-2)">Caída medida en la tarea general (pp)</text>
+          <text x={(M.l + width - M.r) / 2} y={H - 6} textAnchor="middle" fontSize={12} fill="var(--ink-2)">{en ? "Measured drop on the general task (pp)" : "Caída medida en la tarea general (pp)"}</text>
         </svg>
         <Legend
           items={[
-            { label: 'distribución de la caída medida', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'zona en que la regla acepta', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'caída verdadera', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'simulación aceptada', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'simulación rechazada', color: 'var(--viz-8)', kind: 'dot' },
+            { label: (en ? "distribution of the measured drop" : "distribución de la caída medida"), color: 'var(--viz-1)', kind: 'line' },
+            { label: (en ? "acceptance region" : "zona en que la regla acepta"), color: 'var(--viz-3)', kind: 'area' },
+            { label: (en ? "true drop" : "caída verdadera"), color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "accepted simulation" : "simulación aceptada"), color: 'var(--viz-3)', kind: 'dot' },
+            { label: (en ? "rejected simulation" : "simulación rechazada"), color: 'var(--viz-8)', kind: 'dot' },
           ]}
         />
       </div>

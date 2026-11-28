@@ -34,7 +34,8 @@ const COL = { mean: 'var(--viz-2)', median: 'var(--viz-1)', trim: 'var(--viz-3)'
 
 type Est = { mean: number; median: number; trim: number; sd: number; mad: number };
 
-export default function BreakdownDrag() {
+export default function BreakdownDrag({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [k, setK] = useState(3);
   const [logT, setLogT] = useState(3);
   const narrow = useNarrow();
@@ -100,17 +101,17 @@ export default function BreakdownDrag() {
   const plotH = narrow ? 175 : 205;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setK(3);
         setLogT(3);
       }}
-      hint="Sustituye algunos datos por un valor extremo y arrastra el punto rojo del gráfico de arriba. Lleva $k$ hasta 10 con $t$ enorme."
+      hint={en ? 'Replace observations with an extreme value and drag the red point in the upper chart. Raise $k$ to 10 with a very large $t$.' : 'Sustituye algunos datos por un valor extremo y arrastra el punto rojo del gráfico de arriba. Lleva $k$ hasta 10 con $t$ enorme.'}
       controls={
         <>
-          <Slider label="Datos contaminados $k$" value={k} min={0} max={KMAX} step={1} onChange={setK} format={(v) => `${v} de ${N}  (${num((100 * v) / N, 0)} %)`} color="var(--viz-8)" />
+          <Slider label={en ? 'Contaminated observations $k$' : 'Datos contaminados $k$'} value={k} min={0} max={KMAX} step={1} onChange={setK} format={(v) => `${v} ${en ? 'of' : 'de'} ${N}  (${num((100 * v) / N, 0)} %)`} color="var(--viz-8)" />
           <Slider
-            label="Valor del contaminante $t$"
+            label={en ? 'Contaminant value $t$' : 'Valor del contaminante $t$'}
             value={logT}
             min={1.7}
             max={6}
@@ -123,19 +124,19 @@ export default function BreakdownDrag() {
       }
       readouts={
         <>
-          <Readout label={`Media (limpia ${num(e0.mean, 1)})`} value={big(e.mean, 1)} color={COL.mean} emphasis={dragged(e.mean, e0.mean)} />
-          <Readout label={`Mediana (limpia ${num(e0.median, 1)})`} value={big(e.median, 1)} color={COL.median} emphasis={dragged(e.median, e0.median)} />
-          <Readout label={`Recortada 10 % (limpia ${num(e0.trim, 1)})`} value={big(e.trim, 1)} color={COL.trim} emphasis={dragged(e.trim, e0.trim)} />
-          <Readout label={`Desviación típica $s$ (limpia ${num(e0.sd, 1)})`} value={big(e.sd, 1)} />
-          <Readout label={`MAD escalada (limpia ${num(e0.mad, 1)})`} value={big(e.mad, 1)} />
+          <Readout label={`${en ? 'Mean (clean' : 'Media (limpia'} ${num(e0.mean, 1)})`} value={big(e.mean, 1)} color={COL.mean} emphasis={dragged(e.mean, e0.mean)} />
+          <Readout label={`${en ? 'Median (clean' : 'Mediana (limpia'} ${num(e0.median, 1)})`} value={big(e.median, 1)} color={COL.median} emphasis={dragged(e.median, e0.median)} />
+          <Readout label={`${en ? '10 % trimmed mean (clean' : 'Recortada 10 % (limpia'} ${num(e0.trim, 1)})`} value={big(e.trim, 1)} color={COL.trim} emphasis={dragged(e.trim, e0.trim)} />
+          <Readout label={`${en ? 'Standard deviation $s$ (clean' : 'Desviación típica $s$ (limpia'} ${num(e0.sd, 1)})`} value={big(e.sd, 1)} />
+          <Readout label={`${en ? 'Scaled MAD (clean' : 'MAD escalada (limpia'} ${num(e0.mad, 1)})`} value={big(e.mad, 1)} />
           <Callout tone={k === 0 ? 'info' : dragged(e.median, e0.median) ? 'warn' : 'good'}>
             <RichText
               text={
                 k === 0
-                  ? 'Sin contaminar: los tres resúmenes de posición casi coinciden.'
+                  ? (en ? 'Uncontaminated: all three location summaries nearly agree.' : 'Sin contaminar: los tres resúmenes de posición casi coinciden.')
                   : dragged(e.median, e0.median)
-                    ? `Con $k = ${k}$ de ${N} la mediana también se ha ido: se ha contaminado la mitad de la muestra.`
-                    : `Con $k = ${k}$: la media está ${dragged(e.mean, e0.mean) ? 'arrastrada' : 'casi quieta'}, la recortada ${dragged(e.trim, e0.trim) ? 'arrastrada' : 'quieta'} y la mediana, quieta.`
+                    ? (en ? `With $k = ${k}$ of ${N}, the median has also shifted: half the sample is contaminated.` : `Con $k = ${k}$ de ${N} la mediana también se ha ido: se ha contaminado la mitad de la muestra.`)
+                    : (en ? `With $k = ${k}$: the mean is ${dragged(e.mean, e0.mean) ? 'shifted' : 'nearly unchanged'}, the trimmed mean ${dragged(e.trim, e0.trim) ? 'shifted' : 'unchanged'}, and the median unchanged.` : `Con $k = ${k}$: la media está ${dragged(e.mean, e0.mean) ? 'arrastrada' : 'casi quieta'}, la recortada ${dragged(e.trim, e0.trim) ? 'arrastrada' : 'quieta'} y la mediana, quieta.`)
               }
             />
           </Callout>
@@ -143,18 +144,18 @@ export default function BreakdownDrag() {
       }
     >
       <PlotTitle>
-        <RichText text="Datos y resúmenes (los $k$ contaminados, en rojo)" />
+        <RichText text={en ? 'Data and summaries ($k$ contaminated observations in red)' : 'Datos y resúmenes (los $k$ contaminados, en rojo)'} />
       </PlotTitle>
-      <Plot x={[15, 135]} y={[-2.1, 3]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 4 }} ariaLabel="Muestra de 20 datos con k contaminados, y sus resúmenes">
+      <Plot x={[15, 135]} y={[-2.1, 3]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 4 }} ariaLabel={en ? 'Sample of 20 observations with k contaminated and its summaries' : 'Muestra de 20 datos con k contaminados, y sus resúmenes'}>
         <XAxis at={-1.5} ticks={[20, 40, 60, 80, 100, 120]} grid top={guideTop} />
         {/* intervalos de dispersión */}
         <Segment from={[Math.max(15, e.mean - e.sd), -0.2]} to={[Math.min(135, e.mean + e.sd), -0.2]} color={COL.mean} width={6} opacity={0.55} />
         <Segment from={[Math.max(15, e.median - e.mad), -0.95]} to={[Math.min(135, e.median + e.mad), -0.95]} color={COL.median} width={6} opacity={0.55} />
         <PlotText at={[15.8, -0.2]} anchor="start" offset={[0, -11]} style={{ fontSize: 11, fontWeight: 500 }}>
-          media ± s
+          {en ? 'mean ± s' : 'media ± s'}
         </PlotText>
         <PlotText at={[15.8, -0.95]} anchor="start" offset={[0, -11]} style={{ fontSize: 11, fontWeight: 500 }}>
-          mediana ± MAD escalada
+          {en ? 'median ± scaled MAD' : 'mediana ± MAD escalada'}
         </PlotText>
         {/* guías de los resúmenes de posición */}
         {[
@@ -180,14 +181,14 @@ export default function BreakdownDrag() {
             color="var(--viz-8)"
             r={7}
             snap={1}
-            name="valor del contaminante t"
+            name={en ? 'contaminant value t' : 'valor del contaminante t'}
           />
         )}
       </Plot>
       <PlotTitle>
-        <RichText text="Desplazamiento de cada resumen según $k$ (horizontal), en $\log_{10}(1 + \abs{T - T_0}/s_0)$ (vertical)" />
+        <RichText text={en ? 'Shift of each summary versus $k$ (horizontal), in $\\log_{10}(1 + \\abs{T - T_0}/s_0)$ (vertical)' : 'Desplazamiento de cada resumen según $k$ (horizontal), en $\\log_{10}(1 + \\abs{T - T_0}/s_0)$ (vertical)'} />
       </PlotTitle>
-      <Plot x={[0, KMAX]} y={[0, yTop]} equal={false} height={plotH} grid="major" xStep={1} yStep={yTop > 6 ? 2 : 1} margin={{ left: 30, bottom: 24, top: 8, right: 10 }} ariaLabel="Desplazamiento de la media, la mediana y la media recortada en función del número de datos contaminados">
+      <Plot x={[0, KMAX]} y={[0, yTop]} equal={false} height={plotH} grid="major" xStep={1} yStep={yTop > 6 ? 2 : 1} margin={{ left: 30, bottom: 24, top: 8, right: 10 }} ariaLabel={en ? 'Shift of the mean, median and trimmed mean by number of contaminated observations' : 'Desplazamiento de la media, la mediana y la media recortada en función del número de datos contaminados'}>
         <Segment from={[1, 0]} to={[1, yTop]} color={COL.mean} width={1} dashed opacity={0.6} />
         <Segment from={[3, 0]} to={[3, yTop]} color={COL.trim} width={1} dashed opacity={0.6} />
         <Segment from={[10, 0]} to={[10, yTop]} color={COL.median} width={1} dashed opacity={0.6} />
@@ -208,9 +209,9 @@ export default function BreakdownDrag() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'media (se rompe con $k = 1$)', color: COL.mean, kind: 'line' },
-            { label: 'media recortada 10 % ($k = 3$)', color: COL.trim, kind: 'line' },
-            { label: 'mediana ($k = 10$)', color: COL.median, kind: 'line' },
+            { label: en ? 'mean (breaks at $k = 1$)' : 'media (se rompe con $k = 1$)', color: COL.mean, kind: 'line' },
+            { label: en ? '10 % trimmed mean ($k = 3$)' : 'media recortada 10 % ($k = 3$)', color: COL.trim, kind: 'line' },
+            { label: en ? 'median ($k = 10$)' : 'mediana ($k = 10$)', color: COL.median, kind: 'line' },
           ]}
         />
       </div>

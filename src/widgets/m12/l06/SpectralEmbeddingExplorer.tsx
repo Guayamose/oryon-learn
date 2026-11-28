@@ -25,7 +25,8 @@ const KM_RAW: Record<DsKey, number[]> = Object.fromEntries(
 const INIT = { ds: 'moons' as DsKey, kind: 'knn' as GraphKind, k: 8, eps: 0.2, logSigma: Math.log10(0.3), color: 'v2' as ColorMode };
 const MAX_EDGES = 2500;
 
-export default function SpectralEmbeddingExplorer() {
+export default function SpectralEmbeddingExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [ds, setDs] = useState<DsKey>(INIT.ds);
@@ -70,13 +71,13 @@ export default function SpectralEmbeddingExplorer() {
   const c = res.comp.count;
   let msg: string;
   if (c > data.k)
-    msg = `El grafo se ha roto en ${c} componentes: hay ${c} autovalores nulos y los primeros autovectores son indicadoras de trozos, no de los ${data.k} grupos. Sube $k$, $\\varepsilon$ o $\\sigma$.`;
+    msg = (en ? `The graph has broken into ${c} components: there are ${c} zero eigenvalues and the first eigenvectors indicate fragments, not the ${data.k} groups. Increase $k$, $\\varepsilon$ o $\\sigma$.` : `El grafo se ha roto en ${c} componentes: hay ${c} autovalores nulos y los primeros autovectores son indicadoras de trozos, no de los ${data.k} grupos. Sube $k$, $\\varepsilon$ o $\\sigma$.`);
   else if (c === data.k)
-    msg = `El grafo tiene exactamente ${c} componentes, una por grupo: $\\lambda_1 = \\dots = \\lambda_{${c}} = 0$ y los autovectores son constantes a trozos. Es el caso ideal.`;
+    msg = (en ? `The graph has exactly ${c} components, one per group: $\\lambda_1 = \\dots = \\lambda_{${c}} = 0$ and eigenvectors are piecewise constant. This is the ideal case.` : `El grafo tiene exactamente ${c} componentes, una por grupo: $\\lambda_1 = \\dots = \\lambda_{${c}} = 0$ y los autovectores son constantes a trozos. Es el caso ideal.`);
   else if (res.ariSpec > 0.95)
-    msg = `Grafo conexo, pero las aristas entre grupos son pocas o débiles: $\\lambda_2$ es pequeño y $v_2$ casi constante en cada grupo. En la incrustación, los grupos son nubes separadas.`;
+    msg = (en ? `Connected graph, but inter-group edges are few or weak: $\\lambda_2$ is small and $v_2$ is almost constant in each group. In the embedding, groups form separate clouds.` : `Grafo conexo, pero las aristas entre grupos son pocas o débiles: $\\lambda_2$ es pequeño y $v_2$ casi constante en cada grupo. En la incrustación, los grupos son nubes separadas.`);
   else
-    msg = `Demasiadas aristas fuertes entre grupos: $v_2$ ya no es constante en cada grupo y el corte espectral mezcla los grupos (ARI ${num(res.ariSpec, 2)}). Baja $\\sigma$ o usa un grafo de vecinos.`;
+    msg = (en ? `Too many strong inter-group edges: $v_2$ is no longer constant within each group and the spectral cut mixes groups (ARI ${num(res.ariSpec, 2)}). Lower $\\sigma$ or use a neighbor graph.` : `Demasiadas aristas fuertes entre grupos: $v_2$ ya no es constante en cada grupo y el corte espectral mezcla los grupos (ARI ${num(res.ariSpec, 2)}). Baja $\\sigma$ o usa un grafo de vecinos.`);
 
   const reset = () => {
     setDs(INIT.ds);
@@ -92,42 +93,42 @@ export default function SpectralEmbeddingExplorer() {
   return (
     <Widget
       onReset={reset}
-      hint="Cambia el grafo y su escala y mira tres cosas a la vez: cuántas componentes tiene, cómo se pinta $v_2$ sobre los puntos y si las nubes de la derecha siguen separadas."
+      hint={en ? "Change the graph and its scale and watch three things: number of components, how $v_2$ colors the points, and whether the clouds on the right remain separated." : "Cambia el grafo y su escala y mira tres cosas a la vez: cuántas componentes tiene, cómo se pinta $v_2$ sobre los puntos y si las nubes de la derecha siguen separadas."}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={ds}
             options={[
-              { value: 'moons', label: 'Lunas' },
-              { value: 'rings', label: 'Anillos' },
-              { value: 'ringblobs', label: 'Anillo y nubes' },
+              { value: 'moons', label: (en ? 'Moons' : 'Lunas') },
+              { value: 'rings', label: (en ? 'Rings' : 'Anillos') },
+              { value: 'ringblobs', label: (en ? 'Ring and clouds' : 'Anillo y nubes') },
             ]}
             onChange={(v) => setDs(v as DsKey)}
           />
-          <ControlGroup title="Grafo de similitud">
+          <ControlGroup title={en ? "Similarity graph" : "Grafo de similitud"}>
             <Segmented
-              label="Construcción"
+              label={en ? "Construction" : "Construcción"}
               value={kind}
               options={[
-                { value: 'knn', label: 'k vecinos' },
-                { value: 'mutual', label: 'mutuos' },
+                { value: 'knn', label: (en ? 'k neighbors' : 'k vecinos') },
+                { value: 'mutual', label: (en ? 'mutual' : 'mutuos') },
                 { value: 'eps', label: 'ε' },
-                { value: 'full', label: 'completo' },
+                { value: 'full', label: (en ? 'full' : 'completo') },
               ]}
               onChange={(v) => setKind(v as GraphKind)}
             />
-            {(kind === 'knn' || kind === 'mutual') && <Slider label="Vecinos $k$" value={k} min={2} max={20} step={1} onChange={setK} format={(v) => String(v)} />}
-            {kind === 'eps' && <Slider label="Radio $\varepsilon$" value={eps} min={0.05} max={0.6} step={0.01} onChange={setEps} format={(v) => num(v, 2)} />}
-            <Slider label="Escala $\sigma$ de los pesos" value={logSigma} min={-1.7} max={0.5} step={0.02} onChange={setLogSigma} format={(v) => num(10 ** v, 3)} color="var(--viz-5)" />
+            {(kind === 'knn' || kind === 'mutual') && <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={k} min={2} max={20} step={1} onChange={setK} format={(v) => String(v)} />}
+            {kind === 'eps' && <Slider label={en ? "Radius $\\varepsilon$" : "Radio $\\varepsilon$"} value={eps} min={0.05} max={0.6} step={0.01} onChange={setEps} format={(v) => num(v, 2)} />}
+            <Slider label={en ? "Weight scale $\\sigma$" : "Escala $\\sigma$ de los pesos"} value={logSigma} min={-1.7} max={0.5} step={0.02} onChange={setLogSigma} format={(v) => num(10 ** v, 3)} color="var(--viz-5)" />
           </ControlGroup>
           <Segmented
-            label="Color de los puntos"
+            label={en ? "Point color" : "Color de los puntos"}
             value={color}
             options={[
               { value: 'v2', label: 'v₂' },
               { value: 'v3', label: 'v₃' },
-              { value: 'spec', label: 'espectral' },
+              { value: 'spec', label: (en ? 'spectral' : 'espectral') },
               { value: 'km', label: 'k-means' },
             ]}
             onChange={(v) => setColor(v as ColorMode)}
@@ -136,11 +137,11 @@ export default function SpectralEmbeddingExplorer() {
       }
       readouts={
         <>
-          <Readout label="Aristas / componentes conexas" value={`${res.G.edges.length} / ${c}`} />
-          <Readout label="$\lambda_2$ de $L_{\mathrm{sym}}$" value={num(Math.max(0, lam[1]), 4)} />
-          <Readout label="$\lambda_3$ y $\lambda_4$" value={`${num(Math.max(0, lam[2]), 4)}  ${num(Math.max(0, lam[3]), 4)}`} />
-          <Readout label={`ARI espectral (NJW, $k = ${data.k}$)`} value={num(res.ariSpec, 3)} color="var(--viz-3)" emphasis />
-          <Readout label="ARI de k-means sobre los puntos" value={num(ariKm, 3)} color="var(--viz-8)" />
+          <Readout label={en ? "Edges / connected components" : "Aristas / componentes conexas"} value={`${res.G.edges.length} / ${c}`} />
+          <Readout label={en ? "$\\lambda_2$ of $L_{\\mathrm{sym}}$" : "$\\lambda_2$ de $L_{\\mathrm{sym}}$"} value={num(Math.max(0, lam[1]), 4)} />
+          <Readout label={en ? "$\\lambda_3$ and $\\lambda_4$" : "$\\lambda_3$ y $\\lambda_4$"} value={`${num(Math.max(0, lam[2]), 4)}  ${num(Math.max(0, lam[3]), 4)}`} />
+          <Readout label={(en ? `Spectral ARI (NJW, $k = ${data.k}$)` : `ARI espectral (NJW, $k = ${data.k}$)`)} value={num(res.ariSpec, 3)} color="var(--viz-3)" emphasis />
+          <Readout label={en ? "k-means ARI on the points" : "ARI de k-means sobre los puntos"} value={num(ariKm, 3)} color="var(--viz-8)" />
           <Callout tone={res.ariSpec > 0.95 ? 'info' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -153,14 +154,14 @@ export default function SpectralEmbeddingExplorer() {
             <RichText
               text={
                 color === 'spec'
-                  ? 'Puntos y grafo; color: clusters espectrales'
+                  ? (en ? 'Points and graph; color: spectral clusters' : 'Puntos y grafo; color: clusters espectrales')
                   : color === 'km'
-                    ? 'Puntos y grafo; color: k-means sobre las coordenadas'
-                    : `Puntos y grafo; color: valor de $${colorLabel}$`
+                    ? (en ? 'Points and graph; color: k-means on coordinates' : 'Puntos y grafo; color: k-means sobre las coordenadas')
+                    : (en ? `Points and graph; color: value of $${colorLabel}$` : `Puntos y grafo; color: valor de $${colorLabel}$`)
               }
             />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label="Datos con el grafo de similitud y los puntos coloreados" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label={en ? "Data with similarity graph and colored points" : "Datos con el grafo de similitud y los puntos coloreados"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {res.drawn.map(([i, j, wt], e) => (
                 <line key={e} x1={sx(data.pts[i][0])} y1={sy(data.pts[i][1])} x2={sx(data.pts[j][0])} y2={sy(data.pts[j][1])} stroke="var(--ink-3)" strokeWidth={0.8} opacity={r2(0.08 + 0.32 * wt)} />
@@ -174,9 +175,9 @@ export default function SpectralEmbeddingExplorer() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Incrustación espectral $(v_2, v_3)$; color: clusters espectrales" />
+            <RichText text={en ? "Spectral embedding $(v_2, v_3)$; color: spectral clusters" : "Incrustación espectral $(v_2, v_3)$; color: clusters espectrales"} />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label="Incrustación espectral en los autovectores segundo y tercero" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label={en ? "Spectral embedding in the second and third eigenvectors" : "Incrustación espectral en los autovectores segundo y tercero"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               <rect x={0.5} y={0.5} width={W1 - 1} height={H - 1} fill="none" stroke="var(--viz-grid)" />
               <line x1={es.sx(0)} x2={es.sx(0)} y1={6} y2={H - 6} stroke="var(--viz-axis)" strokeWidth={1} strokeDasharray="3 3" />
@@ -198,15 +199,15 @@ export default function SpectralEmbeddingExplorer() {
         items={
           color === 'v2' || color === 'v3'
             ? [
-                { label: `valor positivo de $${colorLabel}$`, color: 'var(--viz-2)', kind: 'dot' },
-                { label: `valor negativo de $${colorLabel}$ (intensidad: magnitud)`, color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'arista del grafo (opacidad: peso)', color: 'var(--ink-3)', kind: 'line' },
+                { label: (en ? `positive value of $${colorLabel}$` : `valor positivo de $${colorLabel}$`), color: 'var(--viz-2)', kind: 'dot' },
+                { label: (en ? `negative value of $${colorLabel}$ (intensity: magnitude)` : `valor negativo de $${colorLabel}$ (intensidad: magnitud)`), color: 'var(--viz-1)', kind: 'dot' },
+                { label: (en ? 'graph edge (opacity: weight)' : 'arista del grafo (opacidad: peso)'), color: 'var(--ink-3)', kind: 'line' },
               ]
             : [
                 { label: 'cluster 1', color: CLUSTER_COLORS[0], kind: 'dot' },
                 { label: 'cluster 2', color: CLUSTER_COLORS[1], kind: 'dot' },
                 ...(data.k > 2 ? [{ label: 'cluster 3', color: CLUSTER_COLORS[2], kind: 'dot' as const }] : []),
-                { label: 'arista del grafo (opacidad: peso)', color: 'var(--ink-3)', kind: 'line' },
+                { label: (en ? 'graph edge (opacity: weight)' : 'arista del grafo (opacidad: peso)'), color: 'var(--ink-3)', kind: 'line' },
               ]
         }
       />

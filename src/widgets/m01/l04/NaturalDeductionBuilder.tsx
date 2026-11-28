@@ -1,6 +1,7 @@
 import { useMemo, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { Widget, Select, Segmented, Toggle, Button, Tex, RichText, useStepper, Player } from '@/widgets/kit';
 import s from './l04.module.css';
+import { deductionError, localizedRule } from './deduction-en';
 import {
   parse,
   toTex,
@@ -138,17 +139,17 @@ function parseCustom(src: string): { premises: F[]; goal: F } {
   return { premises, goal: parse(parts[1]) };
 }
 
-const justTex = (l: Line) => {
-  if (l.rule === 'premisa') return 'premisa';
-  if (l.rule === 'sup') return 'suposición';
-  const lab = ruleLabel(l.rule);
+const justTex = (l: Line, en = false) => {
+  if (l.rule === 'premisa') return en ? 'premise' : 'premisa';
+  if (l.rule === 'sup') return en ? 'assumption' : 'suposición';
+  const lab = en && l.rule === 'copia' ? 'copy' : ruleLabel(l.rule);
   if (l.rule === 'impI' || l.rule === 'notI') return `${lab} ${l.refs[0]}-${l.refs[1]}`;
   return `${lab} ${l.refs.join(', ')}`;
 };
 
 /** Esquema de una regla en TeX: premisas sobre la raya y conclusión debajo; las de caja dibujan la caja. */
-function schemaTex(r: R): string {
-  const info = RULES[r];
+function schemaTex(r: R, en: boolean): string {
+  const info = localizedRule(r, en);
   if (r === 'sup') return String.raw`\begin{array}{|l} \varphi \\ \hline \;\vdots \end{array}`;
   if (info.closes) {
     const [a, b] = r === 'impI' ? ['\\varphi', '\\psi'] : ['\\varphi', '\\bot'];
@@ -157,7 +158,7 @@ function schemaTex(r: R): string {
   return String.raw`\dfrac{${info.schema.prem.join(' \\qquad ')}}{${info.schema.concl}}\;${info.tex}`;
 }
 
-function TreeView({ t }: { t: TreeNode }) {
+function TreeView({ t, en }: { t: TreeNode; en: boolean }) {
   if (!t.kids.length) {
     return (
       <span className={s.tleaf} data-kind={t.leaf}>
@@ -169,12 +170,12 @@ function TreeView({ t }: { t: TreeNode }) {
     <div className={s.tnode}>
       <div className={s.tprem}>
         {t.kids.map((k, i) => (
-          <TreeView key={i} t={k} />
+          <TreeView key={i} t={k} en={en} />
         ))}
       </div>
       <div className={s.tbar}>
         <span className={s.tlabel}>
-          <Tex>{t.rule}</Tex>
+          <Tex>{en ? t.rule.replace('copia', 'copy') : t.rule}</Tex>
         </span>
       </div>
       <div className={s.tconcl}>
@@ -191,7 +192,8 @@ function TreeView({ t }: { t: TreeNode }) {
  * atenuadas y citarlas se rechaza con una explicación. Para la línea seleccionada se muestra de qué suposiciones depende
  * y se comprueba con la tabla de verdad que es consecuencia de ellas: la corrección del sistema, línea a línea.
  */
-export default function NaturalDeductionBuilder() {
+export default function NaturalDeductionBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [pid, setPid] = useState(INITIAL_PROBLEM);
   const [customSrc, setCustomSrc] = useState('p -> q, q -> r |- p -> r');
   const problem = PROBLEMS.find((p) => p.id === pid)!;
@@ -307,7 +309,7 @@ export default function NaturalDeductionBuilder() {
     }
   }
 
-  const info = rule ? RULES[rule] : null;
+  const info = rule ? localizedRule(rule, en) : null;
   const filled = slots.filter((x): x is number => x !== null);
   const ready = !!info && filled.length === info.slots.length && (!info.needsFormula || !!extra);
   const preview = ready && rule ? tryStep(shown, rule, filled, extra) : null;
@@ -315,7 +317,7 @@ export default function NaturalDeductionBuilder() {
   const apply = () => {
     if (!rule || !preview || showSol) return;
     if (!preview.ok) {
-      setFeedback({ tone: 'bad', msg: preview.msg });
+      setFeedback({ tone: 'bad', msg: deductionError(preview.msg, en) });
       return;
     }
     const next = [...lines, preview.line];
@@ -325,10 +327,10 @@ export default function NaturalDeductionBuilder() {
     const r = preview.line;
     const msg =
       r.rule === 'impI' || r.rule === 'notI'
-        ? `Línea ${next.length}: $${toTex(r.f)}$. La suposición de la línea ${r.refs[0]} queda descargada y la caja ${r.refs[0]}-${r.refs[1]}, cerrada.`
+        ? (en ? `Line ${next.length}: ${toTex(r.f)}$. The assumption on line ${r.refs[0]} is discharged and box ${r.refs[0]}-${r.refs[1]} is closed.` : `Línea ${next.length}: ${toTex(r.f)}$. La suposición de la línea ${r.refs[0]} queda descargada y la caja ${r.refs[0]}-${r.refs[1]}, cerrada.`)
         : r.rule === 'sup'
-          ? `Línea ${next.length}: supones $${toTex(r.f)}$ y se abre una caja.`
-          : `Línea ${next.length}: $${toTex(r.f)}$ por ${RULES[r.rule as R].label}.`;
+          ? (en ? `Line ${next.length}: assume ${toTex(r.f)}$ and open a box.` : `Línea ${next.length}: supones ${toTex(r.f)}$ y se abre una caja.`)
+          : (en ? `Line ${next.length}: ${toTex(r.f)}$ by ${localizedRule(r.rule as R, en).label}.` : `Línea ${next.length}: ${toTex(r.f)}$ por ${RULES[r.rule as R].label}.`);
     setFeedback({ tone: 'good', msg });
     setRule(null);
     setSlots([]);
@@ -397,21 +399,22 @@ export default function NaturalDeductionBuilder() {
 
   return (
     <Widget
-      hint="Elige una regla, toca (o arrastra) las líneas que cita y pulsa Aplicar. →I y ¬I cierran la caja más interna."
+      locale={locale}
+      hint={en ? "Choose a rule, tap (or drag) the lines it cites, and press Apply. →I and ¬I close the innermost box." : "Elige una regla, toca (o arrastra) las líneas que cita y pulsa Aplicar. →I y ¬I cierran la caja más interna."}
       onReset={reset}
     >
       <div className={s.cq}>
       <div className={s.bar}>
         <div className={s.grow}>
-          <Select label="Enunciado" value={pid} onChange={loadProblem} options={PROBLEMS.map((p) => ({ value: p.id, label: p.label }))} />
+          <Select label={en ? "Statement" : "Enunciado"} value={pid} onChange={loadProblem} options={PROBLEMS.map((p) => ({ value: p.id, label: en ? ({ contra: "Contrapositive", conm: "Commuting conjunction", silog: "Hypothetical syllogism", disy: "Disjunctive syllogism", dm1: "De Morgan: ¬p ∧ ¬q ⊢ ¬(p ∨ q)", dm2: "De Morgan: ¬(p ∨ q) ⊢ ¬p ∧ ¬q", lem: "Excluded middle (classical)", reciproco: "The converse: p → q ⊢ q → p", libre: "Your own statement" } as Record<string, string>)[p.id] : p.label }))} />
         </div>
         <Segmented
-          label="Vista"
+          label={en ? "View" : "Vista"}
           value={view}
           onChange={setView}
           options={[
-            { value: 'fitch', label: 'Fitch (cajas)' },
-            { value: 'arbol', label: 'Árbol' },
+            { value: 'fitch', label: en ? 'Fitch (boxes)' : 'Fitch (cajas)' },
+            { value: 'arbol', label: en ? 'Tree' : 'Árbol' },
           ]}
         />
       </div>
@@ -432,22 +435,22 @@ export default function NaturalDeductionBuilder() {
                 /* el error se muestra debajo */
               }
             }}
-            aria-label="Premisas ⊢ objetivo"
+            aria-label={en ? "Premises ⊢ goal" : "Premisas ⊢ objetivo"}
             spellCheck={false}
           />
-          {custom.error && <div className={s.verdict} data-tone="bad">{custom.error}</div>}
+          {custom.error && <div className={s.verdict} data-tone="bad">{deductionError(custom.error, en)}</div>}
         </div>
       )}
 
       <div className={s.statement}>
         <span className={s.statementLabel}>
-          {goal ? (semantic?.ok ? 'Demuestra (es consecuencia lógica: la tabla de verdad lo confirma)' : 'Demuestra... si puedes') : 'Enunciado'}
+          {goal ? (semantic?.ok ? (en ? 'Prove (the truth table confirms this is a logical consequence)' : 'Demuestra (es consecuencia lógica: la tabla de verdad lo confirma)') : (en ? 'Prove... if you can' : 'Demuestra... si puedes')) : (en ? 'Statement' : 'Enunciado')}
         </span>
         {goal && <Tex>{goalTex}</Tex>}
         {semantic && !semantic.ok && (
           <div className={s.verdict} data-tone="bad">
             <RichText
-              text={`No es consecuencia lógica: con ${counterTxt} las premisas son verdaderas y el objetivo falso. Por la **corrección** del sistema, ninguna derivación llegará a él: no hay nada que buscar.`}
+              text={en ? `This is not a logical consequence: with ${counterTxt} the premises are true and the goal false. By the **soundness** of the system, no derivation can reach it: there is nothing to search for.` : `No es consecuencia lógica: con ${counterTxt} las premisas son verdaderas y el objetivo falso. Por la **corrección** del sistema, ninguna derivación llegará a él: no hay nada que buscar.`}
             />
           </div>
         )}
@@ -456,20 +459,20 @@ export default function NaturalDeductionBuilder() {
       <div className={s.cols}>
         <div className={s.card}>
           <div className={s.cardTitle}>
-            <span>{view === 'fitch' ? 'Demostración' : `Árbol de la línea ${treeLine}`}</span>
+            <span>{view === 'fitch' ? (en ? 'Proof' : 'Demostración') : (en ? `Tree for line ${treeLine}` : `Árbol de la línea ${treeLine}`)}</span>
             <span>
               {openAssumptions.length ? (
                 <span style={{ color: 'var(--danger-ink)' }}>
-                  {openAssumptions.length === 1 ? '1 suposición abierta' : `${openAssumptions.length} suposiciones abiertas`}
+                  {openAssumptions.length === 1 ? (en ? '1 open assumption' : '1 suposición abierta') : (en ? `${openAssumptions.length} open assumptions` : `${openAssumptions.length} suposiciones abiertas`)}
                 </span>
               ) : done ? (
-                <span style={{ color: 'var(--success-ink)' }}>Completa</span>
+                <span style={{ color: 'var(--success-ink)' }}>{en ? "Complete" : "Completa"}</span>
               ) : null}
             </span>
           </div>
 
           {view === 'fitch' ? (
-            <div className={s.proof} role="list" aria-label="Líneas de la demostración">
+            <div className={s.proof} role="list" aria-label={en ? "Proof lines" : "Líneas de la demostración"}>
               {shown.map((l, idx) => {
                 const k = idx + 1;
                 const containing = an.boxes.filter((b) => b.start <= k && k <= (b.end ?? Infinity));
@@ -490,7 +493,7 @@ export default function NaturalDeductionBuilder() {
                     onDragStart={(e) => e.dataTransfer.setData('text/plain', String(k))}
                     onClick={() => pickLine(k)}
                     onKeyDown={(e) => rowKey(e, k)}
-                    aria-label={`Línea ${k}: ${toText(l.f)}, ${justTex(l)}${dead ? ', en una caja cerrada' : ''}`}
+                    aria-label={`${en ? "Line" : "Línea"} ${k}: ${toText(l.f)}, ${justTex(l, en)}${dead ? (en ? ", in a closed box" : ", en una caja cerrada") : ""}`}
                   >
                     <span className={s.lineNo}>{k}</span>
                     <span className={s.bars} aria-hidden="true">
@@ -502,10 +505,10 @@ export default function NaturalDeductionBuilder() {
                       <Tex>{toTex(l.f)}</Tex>
                     </span>
                     <span className={s.just}>
-                      {justTex(l)}
-                      {box && (isOpen ? <span className={s.badge} data-tone="open">abierta</span> : <span className={s.badge}>descargada en {box.by}</span>)}
+                      {justTex(l, en)}
+                      {box && (isOpen ? <span className={s.badge} data-tone="open">{en ? "open" : "abierta"}</span> : <span className={s.badge}>{en ? "discharged on" : "descargada en"} {box.by}</span>)}
                       {!box && done && goal && eq(l.f, goal) && an.depth[idx] === 0 && idx === shown.length - 1 && (
-                        <span className={s.badge} data-tone="good">objetivo</span>
+                        <span className={s.badge} data-tone="good">{en ? "goal" : "objetivo"}</span>
                       )}
                     </span>
                   </div>
@@ -520,7 +523,7 @@ export default function NaturalDeductionBuilder() {
                     ))}
                   </span>
                   <span style={{ paddingLeft: '0.3rem' }}>
-                    {an.open.length ? `siguiente línea, dentro de ${an.open.length === 1 ? 'una caja' : `${an.open.length} cajas`}` : 'siguiente línea'}
+                    {an.open.length ? (en ? `next line, inside ${an.open.length === 1 ? 'one box' : `${an.open.length} boxes`}` : `siguiente línea, dentro de ${an.open.length === 1 ? 'una caja' : `${an.open.length} cajas`}`) : (en ? 'next line' : 'siguiente línea')}
                   </span>
                 </div>
               )}
@@ -528,47 +531,47 @@ export default function NaturalDeductionBuilder() {
           ) : tree && !tooBig ? (
             <div className={s.treeWrap}>
               <div className={s.tree}>
-                <TreeView t={tree} />
+                <TreeView t={tree} en={en} />
               </div>
               <div className={s.legendRow}>
                 <span>
                   <Tex>{'[\\varphi]^k'}</Tex>
                   <span>
-                    suposición descargada por la regla marcada con <Tex>{'k'}</Tex>
+                    {en ? 'assumption discharged by the rule marked' : 'suposición descargada por la regla marcada con'} <Tex>{'k'}</Tex>
                   </span>
                 </span>
-                <span style={{ color: 'var(--danger-ink)' }}>en rojo: suposición aún abierta</span>
+                <span style={{ color: 'var(--danger-ink)' }}>{en ? 'in red: assumption still open' : 'en rojo: suposición aún abierta'}</span>
               </div>
             </div>
           ) : (
-            <div className={s.empty}>{tree ? 'El árbol de esta línea es demasiado grande para dibujarlo aquí.' : 'Todavía no hay líneas.'}</div>
+            <div className={s.empty}>{tree ? (en ? 'The tree for this line is too large to draw here.' : 'El árbol de esta línea es demasiado grande para dibujarlo aquí.') : (en ? 'There are no lines yet.' : 'Todavía no hay líneas.')}</div>
           )}
 
           <div className={s.stats}>
             <span>
-              Líneas <b>{shown.length}</b>
+              {en ? "Lines" : "Líneas"} <b>{shown.length}</b>
             </span>
             <span>
-              Suposiciones abiertas{' '}
-              <b style={{ color: openAssumptions.length ? 'var(--danger-ink)' : undefined }}>{openAssumptions.length ? openAssumptions.join(', ') : 'ninguna'}</b>
+              {en ? 'Open assumptions' : 'Suposiciones abiertas'}{' '}
+              <b style={{ color: openAssumptions.length ? 'var(--danger-ink)' : undefined }}>{openAssumptions.length ? openAssumptions.join(', ') : (en ? 'none' : 'ninguna')}</b>
             </span>
             {classical > 0 && (
               <span>
-                Reglas clásicas (¬¬E) <b>{classical}</b>
+                {en ? "Classical rules (¬¬E)" : "Reglas clásicas (¬¬E)"} <b>{classical}</b>
               </span>
             )}
           </div>
           {sel && depCheck && (
             <div className={s.verdict} data-tone={depCheck.ok ? 'good' : 'bad'}>
               <RichText
-                text={`Línea ${sel}: ${
+                text={`${en ? "Line" : "Línea"} ${sel}: ${
                   deps.length
-                    ? `depende de ${deps.length === 1 ? `la suposición ${deps[0]}` : `las suposiciones ${deps.join(', ')}`}${premises.length ? ' y de las premisas' : ''}`
+                    ? (en ? `depends on ${deps.length === 1 ? `assumption ${deps[0]}` : `assumptions ${deps.join(', ')}`}${premises.length ? ' and the premises' : ''}` : `depende de ${deps.length === 1 ? `la suposición ${deps[0]}` : `las suposiciones ${deps.join(', ')}`}${premises.length ? ' y de las premisas' : ''}`)
                     : premises.length
-                      ? 'no depende de ninguna suposición, solo de las premisas'
-                      : 'no depende de ninguna suposición'
+                      ? (en ? 'depends on no assumptions, only on the premises' : 'no depende de ninguna suposición, solo de las premisas')
+                      : (en ? 'depends on no assumptions' : 'no depende de ninguna suposición')
                 }. ${
-                  depCheck.ok ? 'Tabla de verdad' : 'Atención'
+                  depCheck.ok ? (en ? 'Truth table' : 'Tabla de verdad') : (en ? 'Warning' : 'Atención')
                 }: $${[...premises.map(toTex), ...deps.map((d) => toTex(shown[d - 1].f))].join(',\\,') || '\\varnothing'} ${depCheck.ok ? '\\models' : '\\not\\models'} ${toTex(shown[sel - 1].f)}$.`}
               />
             </div>
@@ -576,7 +579,7 @@ export default function NaturalDeductionBuilder() {
           {done && (
             <div className={s.verdict} data-tone="good">
               <RichText
-                text={`Demostración completa en ${shown.length} líneas, sin suposiciones abiertas: $${goalTex}$.${classical ? ' Usa la regla clásica ¬¬E: no vale en lógica intuicionista.' : ''}`}
+                text={en ? `Proof complete in ${shown.length} lines, with no open assumptions: ${goalTex}$.${classical ? ' It uses the classical rule ¬¬E: it is not valid in intuitionistic logic.' : ''}` : `Demostración completa en ${shown.length} líneas, sin suposiciones abiertas: ${goalTex}$.${classical ? ' Usa la regla clásica ¬¬E: no vale en lógica intuicionista.' : ''}`}
               />
             </div>
           )}
@@ -586,30 +589,30 @@ export default function NaturalDeductionBuilder() {
           {showSol && solution ? (
             <>
               <div className={s.cardTitle}>
-                <span>Una solución</span>
+                <span>{en ? "A solution" : "Una solución"}</span>
               </div>
-              <Player stepper={stepper} label={(k) => (k === 0 ? 'inicio' : `paso ${k} de ${solSteps}`)} />
+              <Player locale={locale} stepper={stepper} label={(k) => (k === 0 ? (en ? 'start' : 'inicio') : (en ? `step ${k} of ${solSteps}` : `paso ${k} de ${solSteps}`))} />
               <div className={s.what} style={{ marginTop: 'var(--s-3)' }}>
                 {stepper.step > 0 ? (
                   <RichText
-                    text={`Línea ${premises.length + stepper.step}: ${justTex(solution[premises.length + stepper.step - 1])}. ${
-                      RULES[solution[premises.length + stepper.step - 1].rule as R]?.what ?? ''
+                    text={`${en ? 'Line' : 'Línea'} ${premises.length + stepper.step}: ${justTex(solution[premises.length + stepper.step - 1], en)}. ${
+                      localizedRule(solution[premises.length + stepper.step - 1].rule as R, en)?.what ?? ''
                     }`}
                   />
                 ) : (
-                  'Reproduce la demostración paso a paso. Después desactiva «Ver una solución» y constrúyela tú.'
+                  (en ? 'Play the proof step by step. Then turn off “See a solution” and construct it yourself.' : 'Reproduce la demostración paso a paso. Después desactiva «Ver una solución» y constrúyela tú.')
                 )}
               </div>
             </>
           ) : (
             <>
               <div className={s.cardTitle}>
-                <span>Reglas</span>
+                <span>{en ? "Rules" : "Reglas"}</span>
               </div>
               <div className={s.rules}>
                 {GROUPS.map((g) => (
                   <div key={g.label} className={s.ruleGroup}>
-                    <span className={s.ruleGroupLabel}>{g.label}</span>
+                    <span className={s.ruleGroupLabel}>{en ? ({ Introducir: "Introduce", Eliminar: "Eliminate", Otras: "Other" } as Record<string, string>)[g.label] : g.label}</span>
                     <div className={s.ruleBtns}>
                       {g.rules.map((r) => (
                         <button
@@ -619,10 +622,10 @@ export default function NaturalDeductionBuilder() {
                           data-active={rule === r || undefined}
                           onClick={() => chooseRule(r)}
                           aria-pressed={rule === r}
-                          aria-label={`Regla ${RULES[r].label}`}
-                          title={RULES[r].label}
+                          aria-label={`${en ? "Rule" : "Regla"} ${localizedRule(r, en).label}`}
+                          title={localizedRule(r, en).label}
                         >
-                          <Tex>{RULES[r].tex}</Tex>
+                          <Tex>{localizedRule(r, en).tex}</Tex>
                         </button>
                       ))}
                     </div>
@@ -633,7 +636,7 @@ export default function NaturalDeductionBuilder() {
               {info && rule ? (
                 <div style={{ marginTop: 'var(--s-3)', borderTop: '1px solid var(--line)', paddingTop: 'var(--s-2)' }}>
                   <div className={s.schema}>
-                    <Tex display>{schemaTex(rule)}</Tex>
+                    <Tex display>{schemaTex(rule, en)}</Tex>
                   </div>
                   <div className={s.what}>
                     <RichText text={info.what} />
@@ -660,7 +663,7 @@ export default function NaturalDeductionBuilder() {
                             }}
                             onDragLeave={() => setOver(null)}
                             onDrop={(e) => dropOn(i, e)}
-                            aria-label={k !== null ? `Hueco ${i + 1}: línea ${k}. Pulsa para vaciarlo` : `Hueco ${i + 1}: toca una línea de la demostración`}
+                            aria-label={k !== null ? (en ? `Slot ${i + 1}: line ${k}. Press to clear` : `Hueco ${i + 1}: línea ${k}. Pulsa para vaciarlo`) : (en ? `Slot ${i + 1}: tap a proof line` : `Hueco ${i + 1}: toca una línea de la demostración`)}
                           >
                             <span>
                               {k !== null && k <= shown.length ? (
@@ -670,7 +673,7 @@ export default function NaturalDeductionBuilder() {
                                 </>
                               ) : (
                                 <>
-                                  toca o arrastra una línea <RichText text={`(${shape})`} />
+                                  {en ? "tap or drag a line" : "toca o arrastra una línea"} <RichText text={`(${shape})`} />
                                 </>
                               )}
                             </span>
@@ -685,10 +688,10 @@ export default function NaturalDeductionBuilder() {
                       <span>
                         {an.open.length ? (
                           <>
-                            caja actual: líneas <b>{an.boxes[an.open[an.open.length - 1]].start}</b> a <b>{shown.length}</b>
+                            {en ? "current box: lines" : "caja actual: líneas"} <b>{an.boxes[an.open[an.open.length - 1]].start}</b> {en ? "to" : "a"} <b>{shown.length}</b>
                           </>
                         ) : (
-                          'no hay ninguna caja abierta'
+                          (en ? 'no box is open' : 'no hay ninguna caja abierta')
                         )}
                       </span>
                       <span />
@@ -707,7 +710,7 @@ export default function NaturalDeductionBuilder() {
                           if (e.key === 'Enter') apply();
                         }}
                         placeholder="p -> q, ~p, p & q, p | q"
-                        aria-label={info.needsFormula.replace(/\$[^$]*\$/g, '').trim() || 'Fórmula'}
+                        aria-label={info.needsFormula.replace(/\$[^$]*\$/g, '').trim() || (en ? 'Formula' : 'Fórmula')}
                         spellCheck={false}
                       />
                       <div className={s.chips}>
@@ -723,38 +726,38 @@ export default function NaturalDeductionBuilder() {
                           </button>
                         ))}
                       </div>
-                      {extraErr && <div className={s.verdict} data-tone="bad">{extraErr}</div>}
+                      {extraErr && <div className={s.verdict} data-tone="bad">{deductionError(extraErr, en)}</div>}
                     </div>
                   )}
                   <div className={s.verdict} data-tone={preview ? (preview.ok ? 'good' : 'bad') : undefined}>
                     {preview ? (
                       preview.ok ? (
                         <RichText
-                          text={`Se puede aplicar: la línea ${n} será $${toTex(preview.line.f)}$${
-                            info.closes ? `, y se descargará la suposición de la línea ${preview.line.refs[0]}` : ''
+                          text={`${en ? "Can apply: line" : "Se puede aplicar: la línea"} ${n} ${en ? "will be" : "será"} $${toTex(preview.line.f)}$${
+                            info.closes ? (en ? `, and the assumption on line ${preview.line.refs[0]} will be discharged` : `, y se descargará la suposición de la línea ${preview.line.refs[0]}`) : ''
                           }.`}
                         />
                       ) : (
-                        <RichText text={`Rechazado. ${preview.msg}`} />
+                        <RichText text={`${en ? "Rejected" : "Rechazado"}. ${deductionError(preview.msg, en)}`} />
                       )
                     ) : (
-                      <span>{info.slots.length && filled.length < info.slots.length ? 'Rellena los huecos con líneas de la demostración.' : 'Escribe o elige la fórmula.'}</span>
+                      <span>{info.slots.length && filled.length < info.slots.length ? (en ? 'Fill the slots with proof lines.' : 'Rellena los huecos con líneas de la demostración.') : (en ? 'Enter or choose a formula.' : 'Escribe o elige la fórmula.')}</span>
                     )}
                   </div>
                   <div className={s.row}>
                     <Button variant="primary" onClick={apply} disabled={!ready || done}>
-                      Aplicar
+                      {en ? "Apply" : "Aplicar"}
                     </Button>
                     <Button onClick={() => setSlots(slots.map(() => null))} disabled={!filled.length}>
-                      Vaciar huecos
+                      {en ? "Clear slots" : "Vaciar huecos"}
                     </Button>
                   </div>
                 </div>
               ) : (
                 <div className={s.what} style={{ marginTop: 'var(--s-3)' }}>
                   {done
-                    ? 'Objetivo alcanzado. Cambia a la vista en árbol para ver la misma derivación con las suposiciones como hojas.'
-                    : 'Elige una regla. Para un condicional, la estrategia es suponer su antecedente (sup) y cerrar luego con →I.'}
+                    ? (en ? 'Goal reached. Switch to tree view to see the same derivation with assumptions as leaves.' : 'Objetivo alcanzado. Cambia a la vista en árbol para ver la misma derivación con las suposiciones como hojas.')
+                    : (en ? 'Choose a rule. For a conditional, assume its antecedent (sup) and then close with →I.' : 'Elige una regla. Para un condicional, la estrategia es suponer su antecedente (sup) y cerrar luego con →I.')}
                 </div>
               )}
               {feedback && (
@@ -767,11 +770,11 @@ export default function NaturalDeductionBuilder() {
 
           <div className={s.row} style={{ marginTop: 'var(--s-3)', borderTop: '1px solid var(--line)', paddingTop: 'var(--s-2)' }}>
             <Button onClick={undo} disabled={showSol || lines.length <= premises.length}>
-              Deshacer
+              {en ? "Undo" : "Deshacer"}
             </Button>
             {solution && (
               <Toggle
-                label="Ver una solución"
+                label={en ? "See a solution" : "Ver una solución"}
                 checked={showSol}
                 onChange={(on) => {
                   setShowSol(on);

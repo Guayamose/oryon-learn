@@ -65,7 +65,8 @@ function histogram(xs: Float64Array, rel: boolean, lo: number, hi: number): numb
   return counts;
 }
 
-export default function DistanceConcentration() {
+export default function DistanceConcentration({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [di, setDi] = useState(7);
@@ -131,29 +132,29 @@ export default function DistanceConcentration() {
   return (
     <Widget
       onReset={reset}
-      hint="Con $d = 100$ las distancias relativas ya son una aguja alrededor de 1 (la línea discontinua es $d = 2$). Mueve $d$ y cambia a la Manhattan."
+      hint={en ? "At $d = 100$ relative distances already form a spike around 1 (the dashed line is $d = 2$). Change $d$ and switch to Manhattan distance." : "Con $d = 100$ las distancias relativas ya son una aguja alrededor de 1 (la línea discontinua es $d = 2$). Mueve $d$ y cambia a la Manhattan."}
       controls={
         <>
-          <Slider label="Dimensión $d$" value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={(i) => String(D_LIST[i])} />
-          <Segmented label="Eje horizontal" value={scaleMode} onChange={setScaleMode} options={[{ value: 'rel', label: 'Distancia / media' }, { value: 'abs', label: 'Absoluto' }]} />
-          <Segmented label="Consulta" value={query} onChange={setQuery} options={[{ value: 'rand', label: 'Punto al azar' }, { value: 'center', label: 'Centro del cubo' }]} />
-          <Segmented label="Métrica" value={metric} onChange={setMetric} options={[{ value: 'l2', label: 'Euclídea' }, { value: 'l1', label: 'Manhattan' }]} />
+          <Slider label={en ? "Dimension $d$" : "Dimensión $d$"} value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={(i) => String(D_LIST[i])} />
+          <Segmented label={en ? "Horizontal axis" : "Eje horizontal"} value={scaleMode} onChange={setScaleMode} options={[{ value: 'rel', label: en ? "Distance / mean" : "Distancia / media" }, { value: 'abs', label: en ? "Absolute" : "Absoluto" }]} />
+          <Segmented label={en ? "Query" : "Consulta"} value={query} onChange={setQuery} options={[{ value: 'rand', label: en ? "Random point" : "Punto al azar" }, { value: 'center', label: en ? "Cube center" : "Centro del cubo" }]} />
+          <Segmented label={en ? "Metric" : "Métrica"} value={metric} onChange={setMetric} options={[{ value: 'l2', label: en ? "Euclidean" : "Euclídea" }, { value: 'l1', label: 'Manhattan' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Media y desviación típica de la distancia" value={`${num(mean, 3)} y ${num(sd, 3)}`} />
-          <Readout label="Coeficiente de variación $\sigma/\mu$" value={num(sd / mean, 4)} />
-          <Readout label="$d_{\min}$ y $d_{\max}$" value={`${num(mn, 3)} y ${num(mx, 3)}`} />
-          <Readout label="Contraste relativo $(d_{\max} - d_{\min})/d_{\min}$" value={num(contrast, 3)} emphasis color="var(--viz-5)" />
-          <Readout label="Volumen del cubo dentro de la bola inscrita" value={fmtFraction(log10BallFraction(d))} />
-          <Readout label="Lado del subcubo con el 1 % de los datos" value={num(0.01 ** (1 / d), 3)} />
+          <Readout label={en ? "Mean and standard deviation of distance" : "Media y desviación típica de la distancia"} value={`${num(mean, 3)} ${en ? 'and' : 'y'} ${num(sd, 3)}`} />
+          <Readout label={en ? "Coefficient of variation $\\sigma/\\mu$" : "Coeficiente de variación $\\sigma/\\mu$"} value={num(sd / mean, 4)} />
+          <Readout label={en ? "$d_{\\min}$ and $d_{\\max}$" : "$d_{\\min}$ y $d_{\\max}$"} value={`${num(mn, 3)} ${en ? 'and' : 'y'} ${num(mx, 3)}`} />
+          <Readout label={en ? "Relative contrast $(d_{\\max} - d_{\\min})/d_{\\min}$" : "Contraste relativo $(d_{\\max} - d_{\\min})/d_{\\min}$"} value={num(contrast, 3)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Cube volume within the inscribed ball" : "Volumen del cubo dentro de la bola inscrita"} value={fmtFraction(log10BallFraction(d))} />
+          <Readout label={en ? "Side of subcube containing 1% of the data" : "Lado del subcubo con el 1 % de los datos"} value={num(0.01 ** (1 / d), 3)} />
           <Callout tone={d >= 100 ? 'warn' : 'info'}>
             <RichText
               text={
                 d >= 100
-                  ? `Con $d = ${d}$ el más lejano está solo un ${pct(contrast, 0)} más lejos que el más cercano: «el vecino más próximo» apenas se distingue del resto.`
-                  : `Con $d = ${d}$ el más lejano está ${num(mx / mn, 1)} veces más lejos que el más cercano.`
+                  ? (en ? `At $d = ${d}$ the farthest point is only ${pct(contrast, 0)} farther than the nearest: the “nearest neighbor” is barely distinguishable from the rest.` : `Con $d = ${d}$ el más lejano está solo un ${pct(contrast, 0)} más lejos que el más cercano: «el vecino más próximo» apenas se distingue del resto.`)
+                  : (en ? `At $d = ${d}$ the farthest point is ${num(mx / mn, 1)} times farther away than the nearest.` : `Con $d = ${d}$ el más lejano está ${num(mx / mn, 1)} veces más lejos que el más cercano.`)
               }
             />
           </Callout>
@@ -161,10 +162,10 @@ export default function DistanceConcentration() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Histograma de las ${N} distancias $${metricTex}$ desde la consulta en $[0, 1]^{${d}}$${scaleMode === 'rel' ? ', divididas por su media' : ''}`} />
+        <RichText text={en ? `Histogram of the ${N} distances $${metricTex}$ from the query in $[0, 1]^{${d}}$${scaleMode === 'rel' ? ', divided by their mean' : ''}` : `Histograma de las ${N} distancias $${metricTex}$ desde la consulta en $[0, 1]^{${d}}$${scaleMode === 'rel' ? ', divididas por su media' : ''}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={xt} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel={scaleMode === 'rel' ? 'distancia / distancia media' : 'distancia'} ariaLabel="Histograma de distancias">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={xt} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel={scaleMode === 'rel' ? (en ? 'distance / mean distance' : 'distancia / distancia media') : (en ? 'distance' : 'distancia')} ariaLabel={en ? "Distance histogram" : "Histograma de distancias"}>
           {counts.map((c, b) => (
             <rect key={b} x={r2(mg.l + b * bw + 0.5)} y={sy(c)} width={r2(Math.max(0.5, bw - 1))} height={r2(Math.max(0, H1 - mg.b - sy(c)))} fill="var(--viz-1)" opacity={0.75} />
           ))}
@@ -180,25 +181,25 @@ export default function DistanceConcentration() {
           <line x1={sx(fx(mn))} x2={sx(fx(mn))} y1={mg.t} y2={H1 - mg.b} stroke="var(--viz-3)" strokeWidth={2} />
           <line x1={sx(fx(mx))} x2={sx(fx(mx))} y1={mg.t} y2={H1 - mg.b} stroke="var(--viz-8)" strokeWidth={2} />
           <SvgText x={sx(fx(mn)) - 4} y={mg.t + 10} anchor="end" color="var(--viz-3)" size={10.5}>
-            mín
+            {en ? 'min' : 'mín'}
           </SvgText>
           <SvgText x={sx(fx(mx)) + 4} y={mg.t + 10} color="var(--viz-8)" size={10.5}>
-            máx
+            {en ? 'max' : 'máx'}
           </SvgText>
         </Frame>
       </div>
       <Legend
         items={[
-          { label: `distancias a los 500 puntos en d = ${d}`, color: 'var(--viz-1)', kind: 'area' },
-          ...(showRef ? [{ label: 'las mismas en d = 2, como referencia', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-          { label: 'vecino más próximo', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'punto más lejano', color: 'var(--viz-8)', kind: 'line' },
+          { label: en ? `distances to 500 points in d = ${d}` : `distancias a los 500 puntos en d = ${d}`, color: 'var(--viz-1)', kind: 'area' },
+          ...(showRef ? [{ label: en ? "same distances at d = 2, for reference" : "las mismas en d = 2, como referencia", color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+          { label: en ? "nearest neighbor" : "vecino más próximo", color: 'var(--viz-3)', kind: 'line' },
+          { label: en ? "farthest point" : "punto más lejano", color: 'var(--viz-8)', kind: 'line' },
         ]}
       />
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="Fracción del volumen de $[0, 1]^d$ dentro de la bola inscrita de radio $1/2$ (escala logarítmica)" />
+        <RichText text={en ? "Fraction of $[0, 1]^d$ volume inside the inscribed ball of radius $1/2$ (log scale)" : "Fracción del volumen de $[0, 1]^d$ dentro de la bola inscrita de radio $1/2$ (escala logarítmica)"} />
       </div>
-      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={linearTicks(1, DV, 6).filter((t) => t.v >= 1)} yTicks={yt2} xLabel="dimensión d" ariaLabel="Fracción del volumen del cubo en la bola inscrita">
+      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={linearTicks(1, DV, 6).filter((t) => t.v >= 1)} yTicks={yt2} xLabel={en ? "dimension d" : "dimensión d"} ariaLabel={en ? "Fraction of cube volume in the inscribed ball" : "Fracción del volumen del cubo en la bola inscrita"}>
         <path d={curve} fill="none" stroke="var(--viz-2)" strokeWidth={2.2} />
         {Array.from({ length: DV }, (_, j) => (
           <circle key={j} cx={sx2(j + 1)} cy={sy2(Math.max(ymin, ballFrac(j + 1)))} r={d === j + 1 ? 6 : 2.4} fill={d === j + 1 ? 'var(--viz-5)' : 'var(--viz-2)'} stroke="var(--viz-surface)" strokeWidth={d === j + 1 ? 2 : 0} />
@@ -210,7 +211,7 @@ export default function DistanceConcentration() {
         )}
         {d > DV && (
           <SvgText x={W - mg2.r - 4} y={mg2.t + 12} anchor="end" color="var(--viz-5)">
-            {`d = ${d}: ${fmtFraction(log10BallFraction(d))}, fuera de la escala`}
+            {`d = ${d}: ${fmtFraction(log10BallFraction(d))}, ${en ? 'off scale' : 'fuera de la escala'}`}
           </SvgText>
         )}
       </Frame>

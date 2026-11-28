@@ -25,7 +25,8 @@ function cauchyLL(x: number[], mu: number) {
   return l;
 }
 
-export default function NoCompressionCauchy() {
+export default function NoCompressionCauchy({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [xs, setXs] = useState<number[]>(X0);
   const [drag, setDrag] = useState<number | null>(null);
@@ -83,36 +84,36 @@ export default function NoCompressionCauchy() {
   const multi = res.peaks.length > 1;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => setXs(X0)}
-      hint="Arrastra los puntos de la franja inferior. La curva normal solo depende de su media; la de Cauchy, de dónde está cada uno."
+      hint={en ? 'Drag points in the lower strip. The normal curve depends only on their mean; the Cauchy curve depends on every location.' : 'Arrastra los puntos de la franja inferior. La curva normal solo depende de su media; la de Cauchy, de dónde está cada uno.'}
       controls={
         <>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button variant="primary" onClick={spread}>
-              Separar extremos
+              {en ? 'Separate extremes' : 'Separar extremos'}
             </Button>
-            <Button onClick={squeeze}>Juntar extremos</Button>
+            <Button onClick={squeeze}>{en ? 'Bring extremes together' : 'Juntar extremos'}</Button>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button onClick={() => setXs((s) => (s.length < 9 ? [...s, Math.round((res.xbar + 1.3) * 20) / 20] : s))} disabled={xs.length >= 9}>
-              Añadir dato
+              {en ? 'Add observation' : 'Añadir dato'}
             </Button>
             <Button onClick={() => setXs((s) => (s.length > 2 ? s.slice(0, -1) : s))} disabled={xs.length <= 2}>
-              Quitar dato
+              {en ? 'Remove observation' : 'Quitar dato'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$n$ | $\bar x$ (EMV normal)" value={`${xs.length} | ${f2(res.xbar, 2)}`} color={COL_N} />
-          <Readout label="EMV de Cauchy" value={f2(res.muC, 2)} color={COL_C} />
-          <Readout label="Máximos locales de $\ell$ de Cauchy" value={String(res.peaks.length)} emphasis={multi} />
-          <Readout label="Dimensión del suficiente minimal: normal | Cauchy" value={`1 | ${xs.length}`} emphasis />
+          <Readout label={en ? '$n$ | $\\bar x$ (normal MLE)' : '$n$ | $\\bar x$ (EMV normal)'} value={`${xs.length} | ${f2(res.xbar, 2)}`} color={COL_N} />
+          <Readout label={en ? 'Cauchy MLE' : 'EMV de Cauchy'} value={f2(res.muC, 2)} color={COL_C} />
+          <Readout label={en ? 'Local maxima of Cauchy $\\ell$' : 'Máximos locales de $\\ell$ de Cauchy'} value={String(res.peaks.length)} emphasis={multi} />
+          <Readout label={en ? 'Minimal sufficient dimension: normal | Cauchy' : 'Dimensión del suficiente minimal: normal | Cauchy'} value={`1 | ${xs.length}`} emphasis />
           {multi && (
             <Callout tone="warn">
-              <RichText text={`La log-verosimilitud de Cauchy tiene ${res.peaks.length} máximos locales: un optimizador local puede quedarse en el equivocado.`} />
+              <RichText text={en ? `Cauchy log likelihood has ${res.peaks.length} local maxima: a local optimizer can get stuck at the wrong one.` : `La log-verosimilitud de Cauchy tiene ${res.peaks.length} máximos locales: un optimizador local puede quedarse en el equivocado.`} />
             </Callout>
           )}
         </>
@@ -120,9 +121,9 @@ export default function NoCompressionCauchy() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Log-verosimilitud relativa $\ell(\mu) - \max_\mu \ell$ de la localización $\mu$" />
+          <RichText text={en ? 'Relative log likelihood $\\ell(\\mu) - \\max_\\mu \\ell$ of location $\\mu$' : 'Log-verosimilitud relativa $\\ell(\\mu) - \\max_\\mu \\ell$ de la localización $\\mu$'} />
         </div>
-        <Frame width={w} height={H1} m={m1} sx={sx} sy={sy} xTicks={linearTicks(XR[0], XR[1], 8)} yTicks={linearTicks(-8, 0, 4)} ariaLabel="Log-verosimilitudes relativas normal y de Cauchy en función de la localización">
+        <Frame width={w} height={H1} m={m1} sx={sx} sy={sy} xTicks={linearTicks(XR[0], XR[1], 8)} yTicks={linearTicks(-8, 0, 4)} ariaLabel={en ? 'Relative normal and Cauchy log likelihoods versus location' : 'Log-verosimilitudes relativas normal y de Cauchy en función de la localización'}>
           <path d={linePath(MU, res.ln, sx, sy)} fill="none" stroke={COL_N} strokeWidth={2.4} />
           <path d={linePath(MU, res.lc, sx, sy)} fill="none" stroke={COL_C} strokeWidth={2.4} />
           {res.peaks.map((p) => (
@@ -133,9 +134,9 @@ export default function NoCompressionCauchy() {
             x̄
           </SvgText>
         </Frame>
-        <div style={{ ...panelTitle, marginTop: '0.2rem' }}>Los datos (arrastra)</div>
+        <div style={{ ...panelTitle, marginTop: '0.2rem' }}>{en ? 'Data (drag)' : 'Los datos (arrastra)'}</div>
         <div ref={svgWrap} style={{ touchAction: 'none' }} onPointerMove={onMove} onPointerUp={() => setDrag(null)} onPointerLeave={() => setDrag(null)}>
-          <Frame width={w} height={H2} m={m2} sx={sx} sy={syD} xTicks={linearTicks(XR[0], XR[1], 8)} yTicks={[]} ariaLabel="Datos arrastrables sobre la recta real">
+          <Frame width={w} height={H2} m={m2} sx={sx} sy={syD} xTicks={linearTicks(XR[0], XR[1], 8)} yTicks={[]} ariaLabel={en ? 'Draggable observations on the real line' : 'Datos arrastrables sobre la recta real'}>
             <line x1={sx(XR[0])} x2={sx(XR[1])} y1={syD(0.5)} y2={syD(0.5)} stroke="var(--viz-axis)" />
             {xs.map((x, i) => (
               <circle
@@ -149,7 +150,7 @@ export default function NoCompressionCauchy() {
                 strokeWidth={2}
                 style={{ cursor: 'grab' }}
                 role="slider"
-                aria-label={`dato ${i + 1}`}
+                aria-label={`${en ? 'observation' : 'dato'} ${i + 1}`}
                 aria-valuenow={x}
                 aria-valuemin={XR[0]}
                 aria-valuemax={XR[1]}
@@ -172,9 +173,9 @@ export default function NoCompressionCauchy() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'modelo normal: $-\\tfrac{n}{2}(\\mu - \\bar x)^2$', color: COL_N, kind: 'line' },
-              { label: 'modelo de Cauchy: $-\\sum_i \\log(1 + (x_i - \\mu)^2)$', color: COL_C, kind: 'line' },
-              { label: 'máximo local', color: COL_C, kind: 'dot' },
+              { label: en ? 'normal model: $-\\tfrac{n}{2}(\\mu - \\bar x)^2$' : 'modelo normal: $-\\tfrac{n}{2}(\\mu - \\bar x)^2$', color: COL_N, kind: 'line' },
+              { label: en ? 'Cauchy model: $-\\sum_i \\log(1 + (x_i - \\mu)^2)$' : 'modelo de Cauchy: $-\\sum_i \\log(1 + (x_i - \\mu)^2)$', color: COL_C, kind: 'line' },
+              { label: en ? 'local maximum' : 'máximo local', color: COL_C, kind: 'dot' },
             ]}
           />
         </div>

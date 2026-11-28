@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Toggle, Readout, Legend, RichText, Callout, Button, Player, useStepper } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, scaleOf, linearTicks, linePath, rng, f2, pctf, Phi, PhiInv, type Scale } from './lib';
@@ -67,7 +69,8 @@ function pointwiseContains(u: Float64Array, z: number): boolean {
   return true;
 }
 
-export default function DkwBand() {
+export default function DkwBand({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [distKey, setDistKey] = useState<Dist>('normal');
   const [alphaIdx, setAlphaIdx] = useState(1);
@@ -167,8 +170,8 @@ export default function DkwBand() {
   const sxC = scaleOf(0, 1, mC.l, wB - mC.r);
   const barH = 26;
   const rows = [
-    { label: 'banda DKW', v: cover.dkw, color: C_DKW, y: 12 },
-    { label: 'banda puntual', v: cover.pw, color: C_PW, y: 64 },
+    { label: (en ? "DKW band" : 'banda DKW'), v: cover.dkw, color: C_DKW, y: 12 },
+    { label: (en ? "pointwise band" : 'banda puntual'), v: cover.pw, color: C_PW, y: 64 },
   ];
 
   const reset = () => {
@@ -181,29 +184,29 @@ export default function DkwBand() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa reproducir y mira cómo la banda se estrecha como $1/\sqrt n$. La cobertura de abajo se mide con 400 muestras: la banda DKW contiene toda la $F$ en torno al $1 - \alpha$; la banda puntual la contiene entera muy pocas veces. Cambia de distribución: no cambia nada, porque $F(X) \sim \mathrm{U}(0,1)$."
+      hint={en ? "Press play and watch the band narrow like $1/\\sqrt n$. Coverage below uses 400 samples: the DKW band contains the entire $F$ about $1 - \\alpha$ of the time; the pointwise band rarely contains it all. Change distributions: nothing changes because $F(X) \\sim \\mathrm{U}(0,1)$." : "Pulsa reproducir y mira cómo la banda se estrecha como $1/\\sqrt n$. La cobertura de abajo se mide con 400 muestras: la banda DKW contiene toda la $F$ en torno al $1 - \\alpha$; la banda puntual la contiene entera muy pocas veces. Cambia de distribución: no cambia nada, porque $F(X) \\sim \\mathrm{U}(0,1)$."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `n = ${N0 + s}`} />
-          <Segmented label="Distribución verdadera $F$" value={distKey} options={(Object.keys(DISTS) as Dist[]).map((k) => ({ value: k, label: DISTS[k].label }))} onChange={(v) => setDistKey(v as Dist)} />
-          <Segmented label="Nivel $1 - \alpha$" value={String(alphaIdx)} options={ALPHAS.map((a, i) => ({ value: String(i), label: pctf(1 - a, 0) }))} onChange={(v) => setAlphaIdx(Number(v))} />
-          <Toggle label="Mostrar la banda puntual" checked={showPw} onChange={setShowPw} />
+          <Player locale={localeOverride} stepper={stepper} label={(s) => `n = ${N0 + s}`} />
+          <Segmented label={en ? "True distribution $F$" : "Distribución verdadera $F$"} value={distKey} options={(Object.keys(DISTS) as Dist[]).map((k) => ({ value: k, label: en ? ({ normal: "Normal", exp: "Exponential", bi: "Two peaks" } as Record<Dist, string>)[k] : DISTS[k].label }))} onChange={(v) => setDistKey(v as Dist)} />
+          <Segmented label={en ? "Level $1 - \\alpha$" : "Nivel $1 - \\alpha$"} value={String(alphaIdx)} options={ALPHAS.map((a, i) => ({ value: String(i), label: pctf(1 - a, 0) }))} onChange={(v) => setAlphaIdx(Number(v))} />
+          <Toggle label={en ? "Show pointwise band" : "Mostrar la banda puntual"} checked={showPw} onChange={setShowPw} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New sample" : "Otra muestra"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Tamaño de la muestra $n$" value={String(n)} />
-          <Readout label={`Semianchura DKW $\\varepsilon_n = \\sqrt{\\ln(2/\\alpha)/(2n)}$`} value={f2(eps, 4)} emphasis color={C_DKW} />
-          <Readout label="Distancia máxima $D_n = \sup_x |F_n - F|$" value={f2(Dn, 4)} color={C_ECDF} />
-          <Readout label={`Cobertura de la $F$ entera (${R} réplicas): DKW | puntual`} value={`${pctf(cover.dkw, 1)} | ${pctf(cover.pw, 1)}`} emphasis />
+          <Readout label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={String(n)} />
+          <Readout label={`${en ? "DKW half-width" : "Semianchura DKW"} $\\varepsilon_n = \\sqrt{\\ln(2/\\alpha)/(2n)}$`} value={f2(eps, 4)} emphasis color={C_DKW} />
+          <Readout label={en ? "Maximum distance $D_n = \\sup_x |F_n - F|$" : "Distancia máxima $D_n = \\sup_x |F_n - F|$"} value={f2(Dn, 4)} color={C_ECDF} />
+          <Readout label={`${en ? "Entire F coverage" : "Cobertura de la $F$ entera"} (${R} ${en ? "replicates" : "réplicas"}): DKW | ${en ? "pointwise" : "puntual"}`} value={`${pctf(cover.dkw, 1)} | ${pctf(cover.pw, 1)}`} emphasis />
           <Callout tone={inside ? 'good' : 'warn'}>
-            <RichText text={inside ? `En esta muestra la $F$ verdadera cabe entera en la banda: $D_n = ${f2(Dn, 3)} \\le \\varepsilon_n = ${f2(eps, 3)}$.` : `Esta muestra cae en el ${pctf(alpha, 0)} desafortunado: $D_n = ${f2(Dn, 3)} > \\varepsilon_n = ${f2(eps, 3)}$ y la banda no contiene a $F$.`} />
+            <RichText text={inside ? en ? `In this sample the entire true $F$ fits inside the band: $D_n = ${f2(Dn, 3)} \\le \\varepsilon_n = ${f2(eps, 3)}$.` : `En esta muestra la $F$ verdadera cabe entera en la banda: $D_n = ${f2(Dn, 3)} \\le \\varepsilon_n = ${f2(eps, 3)}$.` : en ? `This sample falls in the unlucky ${pctf(alpha, 0)}: $D_n = ${f2(Dn, 3)} > \\varepsilon_n = ${f2(eps, 3)}$ and the band does not contain $F$.` : `Esta muestra cae en el ${pctf(alpha, 0)} desafortunado: $D_n = ${f2(Dn, 3)} > \\varepsilon_n = ${f2(eps, 3)}$ y la banda no contiene a $F$.`} />
           </Callout>
         </>
       }
@@ -211,10 +214,10 @@ export default function DkwBand() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`La ECDF con $n = ${n}$ datos y su banda del ${pctf(1 - alpha, 0)}`} />
+            <RichText text={`${en ? "ECDF with" : "La ECDF con"} $n = ${n}$ ${en ? "observations and its" : "datos y su banda del"} ${pctf(1 - alpha, 0)}${en ? " band" : ""}`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(dist.lo, dist.hi, 6)} yTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: String(v) }))} xLabel="x" ariaLabel="Función de distribución empírica con la banda DKW y, opcionalmente, la banda puntual, junto a la función de distribución verdadera">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(dist.lo, dist.hi, 6)} yTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: String(v) }))} xLabel="x" ariaLabel={en ? "Empirical distribution function with DKW and optional pointwise bands and true distribution function" : "Función de distribución empírica con la banda DKW y, opcionalmente, la banda puntual, junto a la función de distribución verdadera"}>
               <path d={bandPath} fill={C_DKW} fillOpacity={0.2} />
               {showPw && <path d={pwUp} fill="none" stroke={C_PW} strokeWidth={1.8} strokeDasharray="4 3" />}
               {showPw && <path d={pwLo} fill="none" stroke={C_PW} strokeWidth={1.8} strokeDasharray="4 3" />}
@@ -228,10 +231,10 @@ export default function DkwBand() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$F$ verdadera', color: C_F, kind: 'line' },
+                { label: (en ? "true $F$" : '$F$ verdadera'), color: C_F, kind: 'line' },
                 { label: 'ECDF $F_n$', color: C_ECDF, kind: 'line' },
-                { label: 'banda DKW (simultánea)', color: C_DKW, kind: 'area' },
-                ...(showPw ? [{ label: 'banda puntual $F_n \\pm z\\sqrt{F(1-F)/n}$', color: C_PW, kind: 'dash' as const }] : []),
+                { label: (en ? "DKW band (simultaneous)" : 'banda DKW (simultánea)'), color: C_DKW, kind: 'area' },
+                ...(showPw ? [{ label: (en ? "pointwise band $F_n \\pm z\\sqrt{F(1-F)/n}$" : 'banda puntual $F_n \\pm z\\sqrt{F(1-F)/n}$'), color: C_PW, kind: 'dash' as const }] : []),
               ]}
             />
           </div>
@@ -239,10 +242,10 @@ export default function DkwBand() {
 
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distancia máxima $D_n$ de esta muestra frente a la semianchura $\varepsilon_n$" />
+            <RichText text={en ? "Maximum distance $D_n$ for this sample versus half-width $\\varepsilon_n$" : "Distancia máxima $D_n$ de esta muestra frente a la semianchura $\\varepsilon_n$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB1} m={mB} sx={sxB} sy={syB1} xTicks={linearTicks(0, NMAX, 4)} yTicks={linearTicks(0, ymaxB, 3)} xLabel="n" ariaLabel="Distancia máxima entre la ECDF y la F frente a la semianchura de la banda, en función de n">
+            <Frame width={wB} height={hB1} m={mB} sx={sxB} sy={syB1} xTicks={linearTicks(0, NMAX, 4)} yTicks={linearTicks(0, ymaxB, 3)} xLabel="n" ariaLabel={en ? "Maximum distance between ECDF and F versus band half-width as a function of n" : "Distancia máxima entre la ECDF y la F frente a la semianchura de la banda, en función de n"}>
               <path d={linePath(ns, epsCurve, sxB, syB1)} fill="none" stroke={C_DKW} strokeWidth={2.2} />
               <path d={linePath(dnShown, dnShown.map((m) => dn[m]), sxB, syB1)} fill="none" stroke={C_ECDF} strokeWidth={1.8} />
               <circle cx={sxB(n)} cy={syB1(Dn)} r={4.5} fill={inside ? C_ECDF : 'var(--viz-8)'} stroke="var(--viz-surface)" strokeWidth={1.4} />
@@ -252,9 +255,9 @@ export default function DkwBand() {
             </Frame>
           </div>
           <div style={panelTitle}>
-            <RichText text={`Cobertura de la $F$ entera con $n = ${n}$ (${R} muestras)`} />
+            <RichText text={`${en ? "Entire F coverage with" : "Cobertura de la $F$ entera con"} $n = ${n}$ (${R} ${en ? "samples" : "muestras"})`} />
           </div>
-          <svg viewBox={`0 0 ${wB} ${hB2}`} width={wB} height={hB2} role="img" aria-label="Cobertura simultánea de la banda DKW y de la banda puntual" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wB} ${hB2}`} width={wB} height={hB2} role="img" aria-label={en ? "Simultaneous coverage of DKW and pointwise bands" : "Cobertura simultánea de la banda DKW y de la banda puntual"} style={{ display: 'block', maxWidth: '100%' }}>
             <line x1={sxC(1 - alpha)} x2={sxC(1 - alpha)} y1={mC.t} y2={hB2 - mC.b} stroke="var(--ink-2)" strokeDasharray="4 3" />
             {rows.map((r) => (
               <g key={r.label}>

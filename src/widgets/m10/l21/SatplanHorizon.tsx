@@ -52,7 +52,8 @@ function posiciones(estado: string[], o: string): string[] {
   return out;
 }
 
-export default function SatplanHorizon() {
+export default function SatplanHorizon({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [sem, setSem] = useState<Sem>('todos');
   const [marco, setMarco] = useState(true);
   const [T, setT] = useState(5);
@@ -96,6 +97,14 @@ export default function SatplanHorizon() {
   const estado = (t: number) => f.estados?.[t] ?? [];
 
   const resumen = (() => {
+    if (en) {
+      if (!f.sat) return { tone: 'info' as const, text: `Unsatisfiable: no ${T}-step plan exists under this semantics. The solver proves this with ${fmtCount(f.conflictos)} conflicts.` };
+      if (!marco) return { tone: 'warn' as const, text: `Without frame axioms, the formula is satisfiable already at $T = ${Tmin}$ and the solver returns a “plan” of ${f.nacc} actions. Atoms change without an explaining action (red cells): a package is in two places or none, or moves by itself.` };
+      if (!f.valido) return { tone: 'warn' as const, text: `A model exists, but the plan is invalid. ${(f.motivo ?? '').replace(/^paso (\d+):/, (_m, k) => `At step ${k},`).replace(' y ', ' and ').replace(' interfieren', ' interfere').replace('no alcanza la meta', 'the goal is not reached')}: without mutex clauses, a truck can depart for two places at once.` };
+      if (sem === 'secuencial') return { tone: 'good' as const, text: `Sequential plan of ${f.nacc} actions. $T = ${Tmin}$ is the minimum horizon: the sequential optimum is ${OPT_SEQ} actions.` };
+      if (T === Tmin) return { tone: 'good' as const, text: `Minimum horizon: $T = ${T}$. The plan has ${f.nacc} actions, and at this horizon no plan has fewer than ${D.min_acciones[sem]}, more than the ${OPT_SEQ} of the sequential optimum.` };
+      return { tone: 'info' as const, text: `With more horizon than needed the solver minimizes nothing: ${f.nacc} actions, several of them unnecessary.` };
+    }
     if (!f.sat) return { tone: 'info' as const, text: `Insatisfacible: no hay plan de ${T} pasos con esta semántica. El solver lo demuestra con ${fmtCount(f.conflictos)} conflictos.` };
     if (!marco) return { tone: 'warn' as const, text: `Sin axiomas de marco, la fórmula ya es satisfacible con $T = ${Tmin}$ y el solver devuelve un «plan» de ${f.nacc} acciones. Los átomos cambian sin que ninguna acción lo explique (casillas en rojo): un paquete está en dos sitios o en ninguno, o se mueve solo.` };
     if (!f.valido) return { tone: 'warn' as const, text: `El modelo existe, pero el plan no es válido. ${f.motivo!.replace(/^paso (\d+):/, (_m, k) => `En el paso ${k},`)}: sin cláusulas de exclusión, un camión puede salir hacia dos sitios a la vez.` };
@@ -122,23 +131,24 @@ export default function SatplanHorizon() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Mueve el horizonte $T$ (o toca una casilla de la tira), cambia la semántica de paralelismo y quita los axiomas de marco o las exclusiones para ver qué se rompe."
+      hint={en ? 'Adjust the horizon $T$ (or select a cell in the strip), change the parallelism semantics, and remove frame axioms or exclusions to see what breaks.' : 'Mueve el horizonte $T$ (o toca una casilla de la tira), cambia la semántica de paralelismo y quita los axiomas de marco o las exclusiones para ver qué se rompe.'}
       controls={
         <>
-          <Slider label="Horizonte $T$" value={T} min={0} max={10} step={1} onChange={(v) => setT(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Segmented label="Semántica" value={sem} options={SEMS} onChange={setSem} />
-          <Toggle label="Axiomas de marco explicativos" checked={marco} onChange={setMarco} />
+          <Slider label={en ? 'Horizon $T$' : 'Horizonte $T$'} value={T} min={0} max={10} step={1} onChange={(v) => setT(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Segmented label={en ? 'Semantics' : 'Semántica'} value={sem} options={en ? SEMS.map((s) => ({ ...s, label: s.value === 'secuencial' ? 'sequential' : s.value === 'ninguna' ? 'no exclusions' : s.label })) : SEMS} onChange={setSem} />
+          <Toggle label={en ? 'Explanatory frame axioms' : 'Axiomas de marco explicativos'} checked={marco} onChange={setMarco} />
         </>
       }
       readouts={
         <>
           <Readout label="Variables" value={fmtCount(f.vars)} />
-          <Readout label="Cláusulas" value={fmtCount(f.clausulas)} />
-          <Readout label="Resultado" value={f.sat ? 'satisfacible' : 'insatisfacible'} emphasis />
-          <Readout label="Conflictos del CDCL" value={fmtCount(f.conflictos)} />
-          {f.sat && <Readout label="Acciones en el plan" value={`${f.nacc} (óptimo secuencial: ${OPT_SEQ})`} />}
+          <Readout label={en ? 'Clauses' : 'Cláusulas'} value={fmtCount(f.clausulas)} />
+          <Readout label={en ? 'Result' : 'Resultado'} value={f.sat ? (en ? 'satisfiable' : 'satisfacible') : (en ? 'unsatisfiable' : 'insatisfacible')} emphasis />
+          <Readout label={en ? 'CDCL conflicts' : 'Conflictos del CDCL'} value={fmtCount(f.conflictos)} />
+          {f.sat && <Readout label={en ? 'Actions in plan' : 'Acciones en el plan'} value={`${f.nacc} (${en ? 'sequential optimum' : 'óptimo secuencial'}: ${OPT_SEQ})`} />}
           <Callout tone={resumen.tone}>
             <RichText text={resumen.text} />
           </Callout>
@@ -146,7 +156,7 @@ export default function SatplanHorizon() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={`Resultado del solver por horizonte y plan decodificado para T = ${T}`}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? `Solver results by horizon and decoded plan for T = ${T}` : `Resultado del solver por horizonte y plan decodificado para T = ${T}`}>
           {/* tira de resultados por horizonte */}
           <text x={0} y={stripH / 2 + 4} style={{ font: `600 ${fs}px var(--font-sans)`, fill: 'var(--ink-2)' }}>T</text>
           {filas.map((x) => {
@@ -154,7 +164,7 @@ export default function SatplanHorizon() {
             const on = x.T === T;
             const col = x.sat ? (marco && (x.valido ?? false) ? 'var(--status-good)' : VIZ(8)) : 'var(--ink-3)';
             return (
-              <g key={x.T} style={{ cursor: 'pointer' }} onClick={() => setT(x.T)}>
+              <g key={x.T} style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={`${en ? 'Horizon' : 'Horizonte'} ${x.T}: ${x.sat ? 'SAT' : 'UNSAT'}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setT(x.T); } }} onClick={() => setT(x.T)}>
                 <rect x={r2(cx + 1)} y={2} width={r2(stripW - 2)} height={stripH - 4} rx={4} fill={`color-mix(in srgb, ${col} ${on ? 34 : 14}%, var(--surface))`} stroke={on ? 'var(--ink)' : col} strokeWidth={on ? 2 : 1} />
                 <text x={r2(cx + stripW / 2)} y={narrow ? 15 : 17} textAnchor="middle" style={{ font: `700 ${fs}px var(--font-sans)`, fill: 'var(--ink)' }}>
                   {x.T}
@@ -218,23 +228,23 @@ export default function SatplanHorizon() {
             })}
           {!f.sat && (
             <text x={r2(labW + (width - labW) / 2)} y={r2(sTop + 2 * rowH)} textAnchor="middle" style={{ font: `${fs + 1}px var(--font-sans)`, fill: 'var(--ink-3)' }}>
-              sin modelo: no hay plan que decodificar
+              {en ? 'no model: no plan to decode' : 'sin modelo: no hay plan que decodificar'}
             </text>
           )}
         </svg>
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: '↑p cargar, ↓p descargar, X→Y conducir', color: 'var(--ink-2)', kind: 'area' },
+              { label: en ? '↑p load, ↓p unload, X→Y drive' : '↑p cargar, ↓p descargar, X→Y conducir', color: 'var(--ink-2)', kind: 'area' },
               { label: 'p1', color: VIZ(1), kind: 'area' },
               { label: 'p2', color: VIZ(3), kind: 'area' },
               { label: 'p3', color: VIZ(7), kind: 'area' },
-              { label: 'inconsistente o sin causa', color: VIZ(8), kind: 'area' },
+              { label: en ? 'inconsistent or unexplained' : 'inconsistente o sin causa', color: VIZ(8), kind: 'area' },
             ]}
           />
         </div>
         <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-          Arriba, la respuesta del solver para cada horizonte. En medio, las acciones de cada camión en cada paso. Abajo, dónde está cada objeto en cada instante (cX: dentro del camión X).
+          {en ? 'Top: solver answer for each horizon. Middle: each truck’s actions at each step. Bottom: location of each object at each instant (cX: inside truck X).' : 'Arriba, la respuesta del solver para cada horizonte. En medio, las acciones de cada camión en cada paso. Abajo, dónde está cada objeto en cada instante (cX: dentro del camión X).'}
         </div>
       </div>
     </Widget>

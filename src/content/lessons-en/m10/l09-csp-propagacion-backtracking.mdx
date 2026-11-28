@@ -1,0 +1,1214 @@
+---
+lesson: m10-l09
+status: completa
+summary: "CSPs open the black box of state: variables, domains and constraints enable general heuristics and inference propagation. This lesson studies modeling, backtracking with ordering heuristics, forward checking and arc consistency with AC-3, and builds a generic solver for hard sudokus and large n-queens problems."
+objectives:
+  - "Model real problems as CSPs by choosing variables, domains and constraints that propagate well."
+  - "Implement backtracking with MRV, degree and LCV and measure their effects through ablations."
+  - "Prove termination, uniqueness of the result and complexity of AC-3."
+  - "Integrate forward checking and MAC into backtracking and compare their pruning."
+  - "Distinguish arc, path and global consistency and recognize when propagation suffices."
+---
+
+import SudokuPropagation from '@/widgets/m10/l09/SudokuPropagation';
+import MapColoring from '@/widgets/m10/l09/MapColoring';
+import ArcQueue from '@/widgets/m10/l09/ArcQueue';
+
+## Motivation: opening the black box of state
+
+In previous lessons the state was a black box. Uninformed search and A* could ask only three things: which actions exist, what states they lead to, and whether a state is a goal. To solve sudoku this way, the state is a partially filled grid, actions are “write digit $v$ in cell $c$,” and the goal is “a full, correct grid.” Search does not know an empty cell in row 3 cannot be 7 because that row already contains 7: it discovers this, if at all, when it reaches a leaf and the test fails.
+
+Many real problems have much richer structure. An exam timetable has several variables (each exam's slot), a few possible values, and rules about pairs or groups of variables (exams sharing students cannot coincide; each slot has limited seats). The same applies to map coloring, radio-frequency allocation, product configuration, shift scheduling, chip component placement and sudoku.
+
+If the algorithm sees that structure it can do two things opaque search cannot:
+
+- **Use general, domain-independent heuristics**: “assign the variable with fewest options first” works for sudoku and timetabling alike.
+- **Infer without searching.** An assignment removes values from other variables, which removes others, and sometimes the entire problem is solved (or proved impossible) without trying anything. This is constraint propagation.
+
+This lesson builds constraint programming's two basic tools: backtracking with good heuristics and propagation by arc consistency, separately and together. At the end you will have a generic solver that solves Inkala's sudoku and 100 queens in the browser, know how to measure each piece's contribution, and understand the internals of an industrial solver such as CP-SAT. The next lesson, <Ref to="m10-l10">structure and constraint programming</Ref>, exploits the constraint graph's shape and global constraints.
+
+## What is a CSP?
+
+<Definition title="Constraint satisfaction problem">
+A <Concept id="m10.constraint-satisfaction-problem">constraint satisfaction problem (CSP)</Concept> is a triple $(\mathcal{X}, \mathcal{D}, \mathcal{C})$ with
+
+- a finite set of **variables** $\mathcal{X} = \{X_1, \dots, X_n\}$;
+- a finite, nonempty **domain** $D_i$ for each variable;
+- a set of **constraints** $\mathcal{C}$. Each constraint is a pair $C = \langle S, R\rangle$ consisting of its **scope** $S = (X_{i_1}, \dots, X_{i_k})$, a tuple of variables, and a **relation** $R \subseteq D_{i_1}\times\cdots\times D_{i_k}$ listing allowed combinations. The **arity** of $C$ is $k$.
+
+An **assignment** gives values to some variables. It is **consistent** if it violates no constraint whose entire scope is assigned, and **complete** if it assigns every variable. A **solution** is a complete, consistent assignment.
+</Definition>
+
+The relation is a subset of a <Ref to="m01.set-operations">Cartesian product</Ref>, that is, a <Ref to="m01.relation-properties">relation</Ref> in the set-theoretic sense. In practice it is rarely stored as a table: it is a function deciding whether a tuple is allowed ($X_1 \neq X_2$, $X_1 + X_2 \le 10$) or a specialized algorithm. The space of complete assignments has $\prod_i \abs{D_i}$ elements, $d^n$ if all domains have size $d$; a sudoku with 60 empty cells has $9^{60} \approx 1.8\times 10^{57}$.
+
+### Five models
+
+**Australia coloring.** Russell and Norvig's textbook example. Variables: the seven states and territories, $\{WA, NT, SA, Q, NSW, V, T\}$. Domains: $\{\text{rojo}, \text{verde}, \text{azul}\}$. Constraints: regions sharing a border have different colors, nine in total ($WA \neq NT$, $WA \neq SA$, $NT \neq SA$, $NT \neq Q$, $SA \neq Q$, $SA \neq NSW$, $SA \neq V$, $Q \neq NSW$, $NSW \neq V$). Tasmania touches none. This is <Ref to="m01.graph-coloring">graph coloring</Ref>.
+
+**Sudoku.** 81 variables, one per cell. Domain $\{1, \dots, 9\}$, or the clue's value for a given cell (a unary constraint). Constraints: the nine cells in each row, column and box are distinct. These can be written as 27 constraints of arity 9 or binary constraints $X_p \neq X_q$ for each pair sharing a unit; an exercise asks how many.
+
+**$n$ queens.** Place $n$ queens on an $n\times n$ board without attacks. The good model does not use one variable per square: it uses variable $Q_j$ per column, whose value is that column's queen's row. “One queen per column” is satisfied by construction and only $\binom{n}{2}$ binary constraints remain, $Q_i \neq Q_j$ and $\abs{Q_i - Q_j} \neq \abs{i - j}$.
+
+**Cryptarithmetic.** In $\text{SEND} + \text{MORE} = \text{MONEY}$ each letter is a distinct digit and leading digits are not 0. A naive model uses the eight letters and one enormous constraint, $1000S + 100E + 10N + D + 1000M + 100O + 10R + E = 10000M + 1000O + 100N + 10E + Y$. A model that propagates better adds **carries** $c_1, \dots, c_4 \in \{0, 1\}$ and writes one equation per column, as in addition by hand:
+
+$$
+D + E = Y + 10c_1,\quad N + R + c_1 = E + 10c_2,\quad E + O + c_2 = N + 10c_3,\quad S + M + c_3 = O + 10c_4,\quad c_4 = M.
+$$
+
+Each equation touches at most five variables and the solver can reason with it once only a few are fixed: the last immediately forces $M = 1$ because $M \neq 0$ and a carry is at most 1. The unique solution is $9567 + 1085 = 10652$.
+
+**Exam timetables.** One variable $T_e$ per exam, with available slots as its domain. Two exams sharing a student cannot coincide: $T_e \neq T_f$, graph coloring again. Each slot $t$ holds at most $P$ students: $\sum_e n_e\,\ind[T_e = t] \le P$, where $n_e$ is enrollment. This last constraint is not binary; it depends on all exams at once and you will solve it at the lesson's end using a professional solver.
+
+<Intuition>
+Good modeling chooses variables and constraints that **propagate**: a small decision has immediately visible consequences. Queens by column eliminate $n^2 - n$ useless variables at the outset; carries turn a constraint checkable only at the end into five checkable as soon as their few variables have values. Same solution, very different search-tree sizes.
+</Intuition>
+
+### What is hard and what is easy
+
+Deciding whether a finite-domain CSP has a solution is <Ref to="m08.np-completeness">NP-complete</Ref>. It is in NP because a solution can be verified in polynomial time (if relations can be evaluated in polynomial time), and NP-hard because <Ref to="m08.three-coloring-np-complete">3-coloring graphs</Ref> is a special case: each vertex is a variable with a domain of size 3 and each edge an $\neq$ constraint. This is one of the most direct <Ref to="m08.polynomial-reduction">polynomial reductions</Ref>. Thus do not expect an efficient worst-case algorithm. This lesson aims for something else: solving typical cases (and many genuinely hard cases) while exploring a tiny fraction of the space.
+
+## Constraints and their graph
+
+Constraints are classified by arity, and each class requires different treatment.
+
+- **Unary** ($k = 1$): restrict one variable, such as sudoku clues or “Physics cannot be on Monday.” Remove them beforehand by removing domain values that fail them; the network is then **node-consistent**.
+- **Binary** ($k = 2$): the focus of this lesson. Almost all classical propagation theory (arc and path consistency) was formulated for binary networks.
+- **Higher-arity or global**: “these nine cells are all different” ($\text{AllDifferent}$), “the sum of exam sizes in each slot does not exceed capacity” (a linear constraint), “these tasks do not overlap in time.” They are called **global** when they have an arbitrary number of variables and a dedicated filtering algorithm. The next lesson studies them as <Ref to="m10.global-constraints">global constraints and their filtering</Ref>.
+
+<Definition title="Constraint graph and hypergraph">
+A binary CSP's <Concept id="m10.constraint-graph">constraint graph</Concept> has one vertex per variable and an edge between $X_i$ and $X_j$ for each constraint between them. With higher-arity constraints the natural object is the **constraint hypergraph**, with one hyperedge per scope; its **primal graph** connects two variables whenever they share a constraint.
+</Definition>
+
+The graph is not decorative: its shape determines difficulty. If it is a tree, the CSP is solved in $\bigO(nd^2)$ time; if it has independent components (like Tasmania), solve them separately and costs add instead of multiply; if a small variable set cuts all cycles, try its values and solve trees. This is the theory of <Ref to="m10.tree-structured-csp">tree-structured CSPs</Ref> in the next lesson. Here we use it differently: propagation algorithms send information along edges.
+
+### Every finite CSP can be binarized
+
+Any finite-arity constraint can be rewritten using binary constraints and added variables. There are two classical constructions; see both on $C_1$: $X + Y = Z$ with $X, Y, Z \in \{1, 2, 3\}$, whose allowed relation is $R_1 = \{(1, 1, 2), (1, 2, 3), (2, 1, 3)\}$.
+
+- **Hidden variable.** Add variable $H_1$ whose domain is the three tuples of $R_1$, and three binary constraints saying “$X$ is $H_1$'s first component,” “$Y$ the second,” and “$Z$ the third.” Original variables are retained.
+- **Dual graph.** Each constraint becomes a variable whose domain is its relation; two dual variables sharing original variables receive a binary constraint requiring their tuples to agree on them. If also $C_2$: $Y < Z$, $C_2$'s dual variable has domain $\{(1, 2), (1, 3), (2, 3)\}$ and the constraint between both duals requires $Y$ and $Z$ to match in both tuples.
+
+Both transformations preserve exactly the solutions (there is a bijection between original and binarized solutions), so binary theory in principle covers any finite CSP. Bacchus and van Beek (1998) compared backtracking with forward checking on both encodings and on the original problem, concluding that binarization is viable in some circumstances, not generally. A third, most tempting and most used way is **decomposing** the constraint into binary constraints over the same variables, such as “all different” into pairs $\neq$. This adds no variables but loses **propagation strength**: each binary constraint sees two variables at once and cannot deduce what is visible only by looking at all nine in a row. Hidden variables lose nothing (arc consistency on them equals generalized arc consistency of the original constraint, defined with sudoku below), but their domain can be enormous: $9! = 362880$ tuples for a sudoku row. We return to this with numbers.
+
+## Backtracking: why commutativity removes factor $n!$
+
+Formulate a CSP as a <Ref to="m10.state-space-problem">state-space search problem</Ref>: the initial state is the empty assignment, an action assigns a value to an unassigned variable, and the goal is a complete consistent assignment. All solutions lie at depth exactly $n$.
+
+At depth $\ell$, $n - \ell$ variables remain free and each admits $d$ values, so the branching factor is $(n - \ell)d$ and the tree has
+
+$$
+\prod_{\ell = 0}^{n-1} (n - \ell)\,d = n!\,d^n
+$$
+
+leaves, although only $d^n$ distinct complete assignments exist. Each assignment appears $n!$ times, once for each possible order of its $n$ choices. The remedy is that **assignment commutes**: $\{WA = \text{rojo}, NT = \text{verde}\}$ is the same assignment in either order. Thus it suffices to choose **one** variable at each node and branch only over its values.
+
+<Theorem title="Completeness with one variable per node">
+Consider a search tree where each internal node chooses an unassigned variable $X$ (possibly depending on the node) and has one child per value of $D_X$. Then every complete assignment appears at exactly one leaf and the tree has exactly $\prod_i \abs{D_i}$ leaves.
+</Theorem>
+
+<Proof>
+Induct on the number of free variables. With zero, the node is a leaf and its assignment is the unique complete extension of itself. If $m > 0$ remain and the node chooses $X$, every complete extension assigns $X$ exactly one value $v$, thus extends exactly one child, that of $X = v$; by induction it appears at exactly one leaf in that child's subtree. Counting leaves counts complete assignments: $\prod_i \abs{D_i}$.
+</Proof>
+
+The chosen variable may vary between nodes without losing completeness; the next section's dynamic heuristics exploit this. The resulting algorithm is <Ref to="m10.depth-first-search">depth-first search</Ref> checking constraints as soon as they can be checked.
+
+<Definition title="Backtracking search">
+<Concept id="m10.backtracking-search">Backtracking search</Concept> for CSPs is depth-first search that, at each node, chooses an unassigned variable, tries values one by one, rejects those violating a constraint with the assignment so far and, if no value leads to a solution, undoes the assignment and returns failure to the previous level (backtracks). It is **chronological** because it always returns to the most recent decision.
+</Definition>
+
+```python
+def backtracking(asignacion):
+    if asignacion es completa:
+        return asignacion
+    X = elegir_variable(asignacion)                 # una sola variable por nodo
+    for v in ordenar_valores(X, asignacion):
+        if v es consistente con asignacion:
+            asignacion[X] = v
+            if inferir(X, v):                       # opcional: propagar y fallar pronto
+                resultado = backtracking(asignacion)
+                if resultado is not None:
+                    return resultado
+            deshacer X y todo lo que haya inferido inferir
+    return None                                      # ningún valor sirve: retroceder
+```
+
+Three gaps remain in that skeleton, and the rest of the lesson fills them: which variable to select, in what order to try values and what to infer after each assignment. Memory is $\bigO(n)$ recursion levels plus what is needed to undo inferences; worst-case time is $\bigO(d^n)$ nodes.
+
+<MarginNote label="Nonchronological backtracking">Always returning to the latest decision can be foolish: if conflict was caused by $WA$ and $NT$, undoing $V$ helps nothing. Jumping directly to the cause is <Ref to="m10.conflict-directed-backjumping">conflict-directed backjumping</Ref>, in the next lesson, and the idea that turns DPLL into CDCL.</MarginNote>
+
+## Ordering heuristics: fail first, succeed first
+
+<Concept id="m10.variable-value-ordering">Variable and value ordering heuristics</Concept> choose the next variable and the order of its values. The three classics are:
+
+- **MRV, minimum remaining values**: choose the variable with fewest legal values, those compatible with the current assignment. If one has zero, choose it and the node fails immediately without branching.
+- **Degree**: among ties, choose the variable in the most constraints with still-free variables. It breaks MRV ties. The combination matches Brélaz's (1979) DSATUR graph-coloring heuristic, choosing the vertex with most distinct colors among neighbors and breaking ties by degree.
+- **LCV, least constraining value**: order the chosen variable's values by increasing number of values they would remove from free neighbors' domains.
+
+The first two follow the principle Haralick and Elliott (1980) called **fail first**: “to succeed, try first where you are most likely to fail.” LCV follows the opposite, **succeed first**. This is not a contradiction; understanding why is the section's central point.
+
+**The variable.** Every variable must eventually be assigned on every branch ending in a solution. If a variable will cause trouble, discover it near the root, when the discarded subtree is enormous, rather than deep down after exploring many combinations of the others that never had a future. A variable with one legal value is nearly free to assign (no branching) and propagates; one with zero prunes the entire branch. Choosing a variable changes **the shape of the whole tree**, whether looking for one solution, all solutions or proving there are none.
+
+**The value.** For the selected variable, by contrast, only **one** value need be right. If the subtree has a solution, value order determines how quickly a good branch is entered; trying first the value leaving others most options maximizes the chance that branch has a solution. If looking for all solutions, or the subtree has none, all values will be traversed anyway and LCV saves nothing (it only costs checks to compute).
+
+<Figure title="Map coloring with heuristics" interactive caption="Real backtracking on the Australia map and on a random map of Voronoi regions. Beside the map, the search tree: each dot is an assignment colored by its value; the current path is bold and undone branches faded. On Australia, fixed order WA, NSW, NT, Q, V, SA, T is chosen to trap simple backtracking: WA and NSW, which do not touch, receive the same color, NT and Q the other two, and SA has none left. Enable MRV and see which variable it selects second. Then switch to the random map (4 colors, randomly numbered regions) and compare the three readings for each inference; try other maps. With 3 colors the random map almost never has a solution, and the interesting question is the cost of proving it.">
+  <MapColoring locale="en" client:visible />
+</Figure>
+
+In Australia, with fixed order and no inference, backtracking needs 16 nodes and 9 backtracks (you will measure this in the lab). MRV eliminates all backtracks: after $WA = \text{azul}$ (the solver tries colors alphabetically), the variable with fewest legal values is a neighbor of $WA$, $NT$ or $SA$, with two colors each, not $NSW$, which retains all three. MRV first “closes” the map's core around $SA$, exactly where the problem was.
+
+The random map exaggerates this. Its regions are numbered randomly and fixed order follows numbers, jumping across the map: simple backtracking colors isolated regions that barely constrain one another and, when two leave a third colorless, backtracks chronologically through decisions unrelated to the conflict. This is **thrashing**. In the figure's initial map (30 regions, 4 colors), it costs tens of thousands of nodes without heuristics and slightly under two hundred with forward checking; with MRV it colors without a single backtrack, because each selected region touches already colored ones.
+
+## Forward checking and its limit
+
+MRV needs to know how many legal values remain for each variable. Recomputing this at each node costs checks; maintaining it is cheaper. This is the simplest form of inference.
+
+<Definition title="Forward checking">
+<Concept id="m10.forward-checking">Forward checking</Concept> acts after each assignment $X = v$: for each still-unassigned neighbor $Y$ of $X$, remove from $D_Y$ values incompatible with $X = v$. If any $D_Y$ becomes empty, the assignment fails and search backtracks immediately. Backtracking must restore removed values to each domain.
+</Definition>
+
+With forward checking current domains are exactly the legal values, MRV reads directly from their sizes, and testing a value need not recheck consistency with assignments: the domain already guarantees it. Haralick and Elliott, who introduced it in the same paper as fail first, compared several look-ahead schemes on binary problems and found forward checking beat standard backtracking and the other methods on all cases tested, and Gaschnig's *backmarking* on the largest problems.
+
+Its limit is clear: **it looks only at edges from the newly assigned variable**. It does not reason between two unassigned variables. Assign $WA = \text{rojo}$ and $Q = \text{verde}$. Forward checking leaves $NT = \{\text{azul}\}$ (neighbor of both) and $SA = \{\text{azul}\}$ (also neighbor of both). But $NT$ and $SA$ are neighbors and cannot both be blue: the partial assignment is already doomed, but forward checking cannot see it because the edge between $NT$ and $SA$ touches no assigned variable. It finds out one or two levels later, after futile branching.
+
+## Arc consistency and AC-3
+
+The natural question is: what local inference would detect this? Look at the edge between $NT$ and $SA$ alone. For $NT = \text{azul}$ to be possible, $SA$ needs some compatible value, and its only one, blue, is not compatible.
+
+<Definition title="Arc consistency">
+Let $C$ be a binary constraint between $X_i$ and $X_j$ with relation $R_{ij}$. **Arc** $(X_i, X_j)$ is consistent if every value of $X_i$ has a **support** in $X_j$:
+
+$$
+\forall a \in D_i \;\; \exists b \in D_j : (a, b) \in R_{ij}.
+$$
+
+A binary CSP is **arc-consistent** if all its arcs are, in both directions of every constraint. <Concept id="m10.arc-consistency">Arc consistency and the AC-3 algorithm</Concept> enforcing it form the core of constraint propagation.
+</Definition>
+
+If a value $a \in D_i$ has no support in $D_j$, no solution can use it: any solution with $X_i = a$ would give $X_j$ a value from $D_j$, none compatible. Removing it is safe. The operation removing unsupported values from an arc is $\text{revise}(X_i, X_j)$, and Mackworth (1977) organized it around a queue of pending arcs.
+
+```python
+def AC3(csp):
+    cola = todos los arcos (Xi, Xj), en los dos sentidos de cada restricción
+    while cola no vacía:
+        (Xi, Xj) = sacar(cola)
+        if revise(Xi, Xj):                      # se ha borrado algún valor de Di
+            if Di está vacío:
+                return False                     # no hay solución
+            for Xk in vecinos(Xi) - {Xj}:
+                meter (Xk, Xi) en la cola si no está
+    return True
+
+def revise(Xi, Xj):
+    borrado = False
+    for a in Di:
+        if no existe b en Dj con (a, b) en Rij:
+            quitar a de Di;  borrado = True
+    return borrado
+```
+
+Why reinsert $(X_k, X_i)$? Because supports for $X_k$'s values were in $D_i$, and $D_i$ just shrank: a value of $X_k$ may have lost support. Why not $(X_j, X_i)$? This subtlety appears in the guided exercise. In Australia, after $WA = \text{rojo}$ and $Q = \text{verde}$ and forward checking, AC-3 revises $(NT, SA)$: $NT$'s blue has no support, $D_{NT}$ becomes empty and the branch is pruned immediately.
+
+<Figure title="The AC-3 queue" interactive caption="Constraint graph with domains drawn as tokens. The arc queue is below: click an arc to revise, or use ‘First’, ‘Last’ or ‘Empty (FIFO)’. Each revision crosses out unsupported tokens and highlights newly queued arcs pointing to the changed variable. Once the queue is empty, compare your revision count with FIFO and LIFO and check whether results agree. Try different orders on the four-variable network. Then switch to the two-color triangle: how many tokens does AC-3 remove? How many solutions are there? Enable the marker for values in no solution in the four-variable network and read the path-consistency reading.">
+  <ArcQueue locale="en" client:visible />
+</Figure>
+
+### What AC-3 guarantees
+
+The figure suggests three facts: queue order changes work but not the result, the result never loses solutions, and it may retain values in no solution. The first two are theorems.
+
+<Theorem title="AC-3: soundness, unique fixed point and cost">
+Let a binary CSP have $n$ variables, $e$ constraints and domains of size at most $d$.
+
+1. **Soundness.** AC-3 never removes a value belonging to a solution. In particular, if it returns `False` the CSP has no solution.
+2. **Unique fixed point.** There exists a greatest arc-consistent subdomain $D^\star \subseteq D$ (componentwise, possibly with some empty $D^\star_i$), and regardless of queue order AC-3 returns exactly $D^\star$ if it empties no domain; if it empties one, that domain is also empty in $D^\star$.
+3. **Cost.** AC-3 terminates after $\bigO(ed)$ revisions and $\bigO(ed^3)$ constraint checks in the worst case.
+</Theorem>
+
+<Proof>
+(1) As above, a value unsupported on an arc occurs in no solution, since a solution would give the other variable a domain value serving as support. Each AC-3 deletion removes an unsupported value relative to current domains, which contain each solution's values (by induction over deletions).
+
+(2) First, existence of a greatest subdomain. If $D'$ and $D''$ are arc-consistent, their componentwise union is too: a value of $D'_i \cup D''_i$ coming from $D'_i$ has support in $D'_j \subseteq D'_j \cup D''_j$, and likewise if it comes from $D''_i$. Since finitely many subdomains exist, the union of all arc-consistent ones contained in $D$ is arc-consistent and contains them all: it is $D^\star$. That AC-3 returns $D^\star$ regardless of order is the final guided exercise: one invariant shows AC-3 never deletes a value of $D^\star$ and another that the result is arc-consistent once the queue is empty.
+
+(3) Arc $(X_k, X_i)$ enters the queue initially and thereafter only when $D_i$ shrinks; the precise count is also in the exercises. Each entry causes a revision comparing each of at most $d$ values of $D_k$ against at most $d$ of $D_i$: $\bigO(d^2)$ checks.
+</Proof>
+
+Point (2) is a special case of a general fact: operations $\text{revise}$ are monotone, contracting functions on the finite lattice of subdomains, and any “chaotic” iteration applying them until none changes anything converges to the same fixed point, the greatest one they all leave invariant. Apt (1999) formulated this for constraint propagation generally; it lets real solvers order the queue as convenient (e.g. cheap constraints first) without changing deductions.
+
+### Propagation in sudoku
+
+Binarized sudoku is a perfect test bed: 81 variables, 810 $\neq$ constraints and propagation visible by eye. With $\neq$ constraints, $\text{revise}(X_i, X_j)$ deletes something only when $D_j$ has a single value $v$: then $v$ disappears from $D_i$. AC-3 on sudoku is thus the familiar **naked single** rule applied in a cascade: a decided cell removes its digit from its 20 neighbors, one is left with one candidate and removes again.
+
+<Figure title="Sudoku propagation" interactive caption="Each empty cell shows its candidates. Step through propagation: each deletion highlights the cell losing a candidate (red), the forcing cell (aqua) and the revised arc. Compare the three modes: forward checking from clues, AC-3 on binary constraints and GAC on the 27 ‘all different’ constraints. On Wikipedia's easy sudoku, AC-3 solves everything without search; on Escargot and Inkala, AC-3 removes no more candidates than forward checking. The last three readings show backtracks required by MRV backtracking using each propagation after each assignment. Click an empty cell and add a digit conflicting with another: which mode detects it before search?">
+  <SudokuPropagation locale="en" client:visible />
+</Figure>
+
+The sudoku contrast is instructive. In Wikipedia's, with 30 clues, forward checking leaves 183 candidates and AC-3, after 3953 arc revisions, leaves 81: one digit per cell, solved without branching. In AI Escargot (23 clues), which mathematician Arto Inkala presented in 2006 as the world's hardest sudoku, and his 2012 puzzle with the same label (21 clues), AC-3 adds nothing to forward checking: 246 and 275 candidates, no empty cell with one candidate. Binary propagation runs out of ammunition at the root. Hard sudokus resist local deductions.
+
+### AC-4 and AC-2001 in a page
+
+AC-3's $d^3$ comes from each revision searching again from scratch for supports already found. Two classical ways avoid this, both reaching $\bigO(ed^2)$, optimal in the general case: to establish that a value has no support under an arbitrary relation, inspect its $d$ possible partners, and there are $2ed$ (value, arc) pairs. Mohr and Henderson (1986) proved this along with AC-4.
+
+- **AC-4** (Mohr and Henderson, 1986) reasons value by value. For each arc $(X_i, X_j)$ and each $a \in D_i$ it stores a support **counter** in $D_j$, and for each $b \in D_j$ the list of values it supports. On deleting $b$ it traverses that list and decrements counters; a counter reaching 0 deletes its value. Time and memory $\bigO(ed^2)$. The drawback is that initialization always costs $\Theta(ed^2)$, even when nothing needs deleting, so in practice it often loses to AC-3.
+- **AC-2001** (Bessière and Régin, 2001; the same idea appears as AC-3.1 in Zhang and Yap, 2001) retains AC-3's arc queue and adds a pointer $\text{último}(X_i, a, X_j)$ to the last support found, with ordered domains. If that support remains alive, nothing is needed; otherwise search resumes **from it**, never from the beginning. Each (value, arc) pair traverses its partner domain at most once in the entire execution: time $\bigO(ed^2)$ and memory $\bigO(ed)$. Bessière, Régin, Yap and Zhang (2005) proved worst-case optimality.
+
+In practice something else matters: many constraints admit a specialized $\text{revise}$ much cheaper than the generic one. For $X_i \neq X_j$ it suffices to check whether $\abs{D_j} = 1$; for $X_i < X_j$ compare with $\max D_j$. Real solvers use no table of checks: each constraint brings its own **propagator**.
+
+## MAC: propagation during search
+
+Before search, AC-3 cleans what it can. During search we can go further.
+
+<Definition title="Maintaining arc consistency">
+<Concept id="m10.maintaining-arc-consistency">Maintaining arc consistency (MAC)</Concept> is backtracking that, after each assignment $X = v$, reduces $D_X$ to $\{v\}$ and runs AC-3 with the arcs $(Y, X)$ of all unassigned neighbors $Y$ as its initial queue. If AC-3 empties a domain, the assignment fails. On backtracking, all deletions made by that call are undone.
+</Definition>
+
+The first round of that AC-3 call does exactly what forward checking does. Then it continues: if any $D_Y$ changed, it queues arcs pointing to $Y$, and information travels as far through the graph as necessary.
+
+<Theorem title="MAC prunes at least as much as forward checking">
+With the same static variable and value order, every node of the MAC tree is also a node of the forward-checking tree. In particular, MAC never needs more nodes or backtracks to reach the first solution or prove there is none.
+</Theorem>
+
+<Proof>
+Compare domains at a common node. By induction on depth, MAC domains are contained in forward-checking domains: they are equal at the root, and after assigning $X = v$ forward checking deletes neighbor values incompatible with $v$, exactly those deleted by MAC's $(Y, X)$ revisions applied to already smaller domains; MAC may delete more. With smaller domains, a domain empty under forward checking is also empty under MAC, so wherever one fails the other does too, and values MAC tries at each node are a subset of the other's. Since MAC never deletes a value in a solution, it preserves all solution leaves of the forward-checking tree in the same order: both find the same first solution, and MAC visits a subset of the nodes before it.
+</Proof>
+
+With dynamic heuristics such as MRV this guarantee disappears: different domains lead solvers to select different variables, and trees are no longer comparable node by node. In practice MAC still explores far fewer nodes, as the lab shows, but that is an empirical fact, not a theorem.
+
+More pruning does not automatically mean less time, because each MAC node costs more. For two decades conventional wisdom following Haralick and Elliott's experiments held forward checking to be the sweet spot. Sabin and Freuder (1994) presented contrary evidence (“Contradicting conventional wisdom in constraint satisfaction”) and proposed reconsidering full arc consistency during search. Propagating to a fixed point at every node is now standard in constraint solvers.
+
+The lab's Inkala sudoku numbers with MRV show detail: forward checking needs 10122 nodes and 10041 backtracks; MAC needs 3387 nodes and 3306 backtracks, three times fewer. But MAC performs 1064630 constraint checks versus 231527, 4.6 times more, because each node triggers hundreds of arc revisions. With our generic `revise`, MAC takes longer than forward checking on that sudoku: AC-2001 and specialized propagators target precisely the per-node cost. With global constraints the reduction in backtracks is no longer a factor of 3: it is a factor of 34 relative to binary MAC, as you will see.
+
+<Warning>
+**Restore domains.** Everything inference deletes at a node must be restored on backtracking. Usually each deletion is recorded on a stack (the **trail**) and undone to the node's marker. If forgotten, values removed by a failed branch remain missing from siblings, the solver declares solvable problems unsolvable and nothing in the output warns of it.
+</Warning>
+
+## Beyond arcs: path consistency and $k$-consistency
+
+Arc consistency is local to each constraint. Its limit appears in the smallest example: three variables $X, Y, Z$ with domain $\{r, v\}$ and constraints $X \neq Y$, $Y \neq Z$, $X \neq Z$, a two-color triangle. Every value has support on every arc ($r$ in $X$ is supported by $v$ in $Y$, and so on), the network is arc-consistent and AC-3 removes nothing, but the triangle cannot be colored with two colors. Arc consistency does not detect every inconsistency.
+
+<Definition title="Path consistency and k-consistency">
+A variable pair $\{X_i, X_j\}$ is **path-consistent** with respect to a third $X_m$ if for every consistent assignment $\{X_i = a, X_j = b\}$ there exists $c \in D_m$ such that $\{X_i = a, X_m = c\}$ and $\{X_m = c, X_j = b\}$ are consistent (Montanari, 1974). More generally (Freuder, 1978), a CSP is **$k$-consistent** if, for every set of $k - 1$ variables, every consistent assignment to them and every $k$-th variable, there is a value of the latter making the assignment of all $k$ consistent. It is **strongly $k$-consistent** if it is $j$-consistent for every $j \le k$.
+</Definition>
+
+1-consistency is node consistency; 2-consistency is arc consistency; and for binary networks, 3-consistency is path consistency. In the triangle, consistent assignment $\{X = r, Y = v\}$ cannot be extended to $Z$: the network is not 3-consistent. A path-consistency algorithm removes that pair from the relation between $X$ and $Y$, and also $\{X = v, Y = r\}$; the relation becomes empty and the problem is declared unsolvable without search. This is shown by the queue figure's “path consistency” reading.
+
+How much consistency avoids search? Order variables $X_1, \dots, X_n$; a variable's **width** in that order is the number of earlier neighbors, the order's width is the maximum, and the graph's is the minimum over all orders.
+
+<Theorem title="Backtrack-free search (Freuder, 1982)">
+If a binary CSP is strongly $k$-consistent and its constraint graph has an ordering of width less than $k$, backtracking assigning variables in that order finds a solution without ever backtracking (or detects an empty domain at the root and no solution).
+</Theorem>
+
+<Proof>
+Suppose $X_1, \dots, X_{i-1}$ have a consistent assignment. $X_i$ has $j \le k - 1$ neighbors among them. The assignment restricted to those $j$ neighbors is consistent (part of a consistent assignment), and by $(j + 1)$-consistency, available because $j + 1 \le k$ and consistency is strong, there is a value of $X_i$ compatible with them all. $X_i$ shares no constraints with the other earlier variables, so the extended assignment is consistent. If $j = 0$, $D_i$ need only be nonempty, which is 1-consistency.
+</Proof>
+
+Two consequences. A network of $n$ variables that is strongly $n$-consistent is solved without backtracking in any order. A tree has width 1 (order from the root: each node has one earlier neighbor, its parent), so **arc consistency suffices on a tree** for backtrack-free search. This underlies the linear tree-structured CSP algorithm in the next lesson.
+
+Why not always impose $k$-consistency with large $k$? Because time and memory are exponential in $k$ (the $\binom{n}{k-1}d^{k-1}$ assignments of $k - 1$ variables must be traversed), and enforcing it can add constraints between formerly unconnected variables, increasing graph width and possibly requiring even greater consistency. General NP-completeness guarantees no polynomial-cost propagation always suffices. Practice keeps arc consistency (and its global-constraint version) inside MAC and leaves the rest to search.
+
+<Note>
+Constraint propagation is the Boolean version of message passing in graphical models: each arc sends its variable the set of supported values, just as <Ref to="m14.sum-product">sum-product</Ref> sends distributions, and their exactness on trees and approximate nature with cycles have the same origin. In propositional logic, <Ref to="m01.dpll">DPLL</Ref>'s unit propagation is exactly generalized arc consistency on clauses.
+</Note>
+
+## Implementation from scratch
+
+The lab builds a generic binary CSP solver: domains as sets, constraints as functions, AC-3, backtracking with MRV, degree, LCV, forward checking and MAC, and an all-different propagator. All in pure Python in the browser.
+
+```python run title="A binary CSP and the Australia map"
+from itertools import combinations
+
+class CSP:
+    """CSP binario: dominios como conjuntos y restricciones como funciones ok(a, b)."""
+
+    def __init__(self, variables, dominios):
+        self.variables = list(variables)
+        self.dominios = {X: set(dominios[X]) for X in self.variables}
+        self.vecinos = {X: [] for X in self.variables}
+        self.rel = {}                                  # (X, Y) -> función ok(a, b)
+
+    def restringe(self, X, Y, ok):
+        """Añade la restricción ok(valor de X, valor de Y); si ya había una entre X e Y, se conjugan."""
+        if (X, Y) in self.rel:
+            previa = self.rel[X, Y]
+            ok = lambda a, b, p=previa, q=ok: p(a, b) and q(a, b)
+        else:
+            self.vecinos[X].append(Y)
+            self.vecinos[Y].append(X)
+        self.rel[X, Y] = ok
+        self.rel[Y, X] = lambda b, a, f=ok: f(a, b)    # el mismo arco leído al revés
+
+    def es_solucion(self, asignacion):
+        return (len(asignacion) == len(self.variables)
+                and all(asignacion[X] in self.dominios[X] for X in self.variables)
+                and all(ok(asignacion[X], asignacion[Y]) for (X, Y), ok in self.rel.items()))
+
+distinto = lambda a, b: a != b
+
+def australia(orden=("WA", "NSW", "NT", "Q", "V", "SA", "T"), colores=("rojo", "verde", "azul")):
+    csp = CSP(orden, {X: colores for X in orden})
+    for X, Y in [("WA", "NT"), ("WA", "SA"), ("NT", "SA"), ("NT", "Q"), ("SA", "Q"),
+                 ("SA", "NSW"), ("SA", "V"), ("Q", "NSW"), ("NSW", "V")]:
+        csp.restringe(X, Y, distinto)
+    return csp
+
+aus = australia()
+print("variables:", aus.variables)
+print("restricciones:", len(aus.rel) // 2, "  arcos:", len(aus.rel))
+print("vecinos de SA:", aus.vecinos["SA"])
+print("¿solución?", aus.es_solucion({"WA": "rojo", "NT": "verde", "SA": "azul", "Q": "rojo",
+                                      "NSW": "verde", "V": "rojo", "T": "rojo"}))
+```
+
+Each constraint is stored twice, once per direction, because AC-3 works with directed arcs: Australia's 9 constraints are 18 arcs. Now `revise` and AC-3 as above, plus two experiments: the Australia example where forward checking falls short, and the queue figure's three networks with 300 random revision orders.
+
+```python run title="revise, AC-3 and queue order"
+from collections import deque
+import random
+
+def revise(csp, D, Xi, Xj, est):
+    """Valores de D[Xi] sin soporte en D[Xj] (no los borra)."""
+    ok, Dj = csp.rel[Xi, Xj], D[Xj]
+    sin_soporte = []
+    for a in D[Xi]:
+        for b in Dj:
+            est["comprobaciones"] += 1
+            if ok(a, b):
+                break                      # a tiene soporte: basta uno
+        else:
+            sin_soporte.append(a)
+    return sin_soporte
+
+def ac3(csp, D, cola=None, rastro=None, est=None):
+    """AC-3 de Mackworth. Modifica D; devuelve False si algún dominio se vacía.
+    cola: arcos iniciales (por defecto, todos). rastro: lista donde anotar (X, valor) borrados."""
+    if est is None:
+        est = {"comprobaciones": 0, "revisiones": 0}
+    cola = deque(csp.rel) if cola is None else deque(cola)
+    en_cola = set(cola)
+    while cola:
+        Xi, Xj = cola.popleft()
+        en_cola.discard((Xi, Xj))
+        est["revisiones"] += 1
+        quitar = revise(csp, D, Xi, Xj, est)
+        if quitar:
+            for a in quitar:
+                D[Xi].discard(a)
+                if rastro is not None:
+                    rastro.append((Xi, a))
+            if not D[Xi]:
+                return False
+            for Xk in csp.vecinos[Xi]:     # los soportes de Xk en Xi pueden haber desaparecido
+                if Xk != Xj and (Xk, Xi) not in en_cola:
+                    cola.append((Xk, Xi))
+                    en_cola.add((Xk, Xi))
+    return True
+
+copia = lambda csp: {X: set(v) for X, v in csp.dominios.items()}
+
+# 1. Comprobación hacia delante frente a AC-3 tras WA = rojo y Q = verde
+D = copia(aus)
+D["WA"], D["Q"] = {"rojo"}, {"verde"}
+for X, a in [("WA", "rojo"), ("Q", "verde")]:            # hacia delante: solo vecinos de lo asignado
+    for Y in aus.vecinos[X]:
+        D[Y] = {b for b in D[Y] if b != a}
+print("hacia delante:", {X: sorted(D[X]) for X in ["NT", "SA", "NSW", "V"]})
+est = {"comprobaciones": 0, "revisiones": 0}
+print("AC-3 sobre ese estado:", ac3(aus, D, est=est), est)
+
+# 2. El orden de la cola cambia el trabajo, no el resultado
+def ac3_con_politica(csp, politica, semilla=0):
+    D, est = copia(csp), {"comprobaciones": 0, "revisiones": 0}
+    cola, rnd = list(csp.rel), random.Random(semilla)
+    while cola:
+        k = {"fifo": 0, "lifo": len(cola) - 1, "azar": rnd.randrange(len(cola))}[politica]
+        Xi, Xj = cola.pop(k)
+        est["revisiones"] += 1
+        quitar = revise(csp, D, Xi, Xj, est)
+        if quitar:
+            D[Xi] -= set(quitar)
+            if not D[Xi]:
+                break
+            for Xk in csp.vecinos[Xi]:
+                if Xk != Xj and (Xk, Xi) not in cola:
+                    cola.append((Xk, Xi))
+    return tuple((X, tuple(sorted(v))) for X, v in D.items()), est["revisiones"]
+
+def red(variables, valores, restricciones):
+    csp = CSP(variables, {X: valores for X in variables})
+    for X, Y, ok in restricciones:
+        csp.restringe(X, Y, ok)
+    return csp
+
+menor = lambda a, b: a < b
+redes = {
+    "cuatro variables": red("ABCD", [1, 2, 3], [("A", "C", distinto), ("A", "B", distinto), ("B", "D", distinto),
+                                                 ("B", "C", menor), ("A", "D", menor)]),
+    "cadena A<B<C<D": red("ABCD", [1, 2, 3, 4], [("A", "B", menor), ("B", "C", menor), ("C", "D", menor)]),
+    "triángulo, 2 colores": red("XYZ", ["r", "v"], [("X", "Y", distinto), ("Y", "Z", distinto), ("X", "Z", distinto)]),
+}
+for nombre, csp in redes.items():
+    rf, nf = ac3_con_politica(csp, "fifo")
+    rl, nl = ac3_con_politica(csp, "lifo")
+    azar = [ac3_con_politica(csp, "azar", s) for s in range(300)]
+    distintos = {r for r, _ in azar} | {rf, rl}
+    revs = [n for _, n in azar]
+    print(f"{nombre:21s} FIFO {nf:2d} rev.  LIFO {nl:2d} rev.  300 órdenes al azar: {min(revs)} a {max(revs)} rev.,"
+          f" resultados distintos: {len(distintos)}  ->  {dict(rf)}")
+```
+
+Forward checking leaves $NT = SA = \{\text{azul}\}$ and AC-3 turns it into an empty domain in five revisions. On small networks work depends on order (10 to 16 revisions in the four-variable network, 6 to 12 in the chain) and the result is always the same: one distinct output among 302 runs, as predicted by the fixed-point theorem. In the four-variable network $C = \{2, 3\}$ and $D = \{2, 3\}$ remain although its only two solutions have $C = D = 3$: arc-consistent does not mean every surviving value is in a solution. AC-3 solves the chain alone. In the triangle it removes nothing.
+
+Now full backtracking, with all three heuristics, three inference levels and a hook for global-constraint propagators. Count every assignment made as a **node** and every assignment undone as a **backtrack**; if the solver finds a solution, nodes = variables + backtracks.
+
+```python run title="Backtracking with MRV, degree, LCV, forward checking and MAC"
+def resolver(csp, variable="mrv", valor="lcv", inferencia="mac", propagador_global=None, max_nodos=10**6):
+    """Backtracking cronológico. variable: 'estatico' | 'mrv' | 'mrv+grado'; valor: 'estatico' | 'lcv';
+    inferencia: 'ninguna' | 'fc' | 'mac'. Devuelve (asignación, o None si no hay, o False si se agota el límite; estadísticas)."""
+    D = {X: set(csp.dominios[X]) for X in csp.variables}
+    asig = {}
+    est = {"nodos": 0, "retrocesos": 0, "comprobaciones": 0, "revisiones": 0}
+
+    def consistente(X, a):                                 # solo hace falta sin inferencia
+        for Y in csp.vecinos[X]:
+            if Y in asig:
+                est["comprobaciones"] += 1
+                if not csp.rel[X, Y](a, asig[Y]):
+                    return False
+        return True
+
+    def restantes(X):                                      # valores legales que le quedan a X
+        if inferencia == "ninguna":
+            return sum(consistente(X, a) for a in D[X])
+        return len(D[X])                                   # con inferencia, D ya está filtrado
+
+    def elegir_variable():
+        libres = [X for X in csp.variables if X not in asig]
+        if variable == "estatico":
+            return libres[0]
+        if variable == "mrv":                              # fallar primero
+            return min(libres, key=restantes)
+        grado = lambda X: sum(Y not in asig for Y in csp.vecinos[X])
+        return min(libres, key=lambda X: (restantes(X), -grado(X)))
+
+    def ordenar_valores(X):
+        vals = sorted(D[X])
+        if valor == "estatico":
+            return vals
+        def descartes(a):                                  # cuántos valores quita a las vecinas libres
+            n = 0
+            for Y in csp.vecinos[X]:
+                if Y not in asig:
+                    ok = csp.rel[X, Y]
+                    for b in D[Y]:
+                        est["comprobaciones"] += 1
+                        n += not ok(a, b)
+            return n
+        return sorted(vals, key=lambda a: (descartes(a), a))   # tener éxito primero
+
+    def hacia_delante(X, a, rastro):
+        for Y in csp.vecinos[X]:
+            if Y in asig:
+                continue
+            ok = csp.rel[Y, X]
+            for b in list(D[Y]):
+                est["comprobaciones"] += 1
+                if not ok(b, a):
+                    D[Y].discard(b)
+                    rastro.append((Y, b))
+            if not D[Y]:
+                return False
+        return True
+
+    def mac(X, rastro):
+        cola = [(Y, X) for Y in csp.vecinos[X] if Y not in asig]
+        if not ac3(csp, D, cola, rastro, est):
+            return False
+        while propagador_global is not None:               # restricciones globales hasta el punto fijo
+            cambiadas = propagador_global(D, rastro)
+            if cambiadas is None:
+                return False                               # dominio vacío
+            if not cambiadas:
+                return True
+            cola = [(Y, Z) for Z in cambiadas for Y in csp.vecinos[Z]]
+            if not ac3(csp, D, cola, rastro, est):
+                return False
+        return True
+
+    def bt():
+        if len(asig) == len(csp.variables):
+            return True
+        if est["nodos"] >= max_nodos:
+            return False
+        X = elegir_variable()
+        for a in ordenar_valores(X):
+            if inferencia == "ninguna" and not consistente(X, a):
+                continue
+            est["nodos"] += 1
+            rastro = [(X, b) for b in D[X] if b != a]      # todo lo que se borra se anota para deshacerlo
+            D[X] = {a}
+            asig[X] = a
+            ok = (hacia_delante(X, a, rastro) if inferencia == "fc"
+                  else mac(X, rastro) if inferencia == "mac" else True)
+            if ok and bt():
+                return True
+            if est["nodos"] >= max_nodos:
+                return False
+            del asig[X]
+            for Y, b in rastro:                            # restaurar los dominios al retroceder
+                D[Y].add(b)
+            est["retrocesos"] += 1
+        return False
+
+    encontrada = bt()
+    if encontrada:
+        return dict(asig), est
+    return (False if est["nodos"] >= max_nodos else None), est
+
+print(f"{'inferencia':10s} {'variable':10s} {'valor':8s} {'nodos':>5s} {'retrocesos':>10s} {'comprob.':>8s}")
+for inferencia in ["ninguna", "fc", "mac"]:
+    for variable in ["estatico", "mrv", "mrv+grado"]:
+        sol, est = resolver(aus, variable, "estatico", inferencia)
+        assert aus.es_solucion(sol)
+        print(f"{inferencia:10s} {variable:10s} {'estatico':8s} {est['nodos']:5d} {est['retrocesos']:10d} {est['comprobaciones']:8d}")
+sol, _ = resolver(aus, "estatico", "estatico", "ninguna")
+print("\nsolución con el orden fijo:", sol)
+```
+
+With fixed order, inference reduces backtracks from 9 to 5 (forward checking) and 3 (MAC), and any MRV variant reaches a solution in 7 nodes, one per variable, without backtracking. Notice the checks column too: MRV without inference needs 53 to recalculate legal values at every node, while forward checking needs only 23. This is why MRV and forward checking nearly always go together in practice. The numbers match the map figure, which runs the same algorithm.
+
+### Hard sudokus
+
+The binary sudoku model and root propagation for the figure's three puzzles:
+
+```python run title="Sudoku as a binary CSP"
+import time
+
+def sudoku(pistas):
+    """81 variables (fila, columna), dominios {1..9} o la pista, y 810 restricciones binarias ≠."""
+    celdas = [(f, c) for f in range(9) for c in range(9)]
+    dom = {X: ({int(ch)} if ch != "." else set(range(1, 10))) for X, ch in zip(celdas, pistas)}
+    csp = CSP(celdas, dom)
+    for p, q in combinations(celdas, 2):
+        if p[0] == q[0] or p[1] == q[1] or (p[0] // 3, p[1] // 3) == (q[0] // 3, q[1] // 3):
+            csp.restringe(p, q, distinto)
+    return csp
+
+SUDOKUS = {
+    "Wikipedia": "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79",
+    "Escargot":  "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..",
+    "Inkala":    "8..........36......7..9.2...5...7.......457.....1...3...1....68..85...1..9....4..",
+}
+candidatos = lambda D: sum(len(v) for v in D.values())
+
+for nombre, s in SUDOKUS.items():
+    csp = sudoku(s)
+    D_fc = copia(csp)                                   # hacia delante desde las pistas
+    for X in csp.variables:
+        if len(csp.dominios[X]) == 1:
+            a = next(iter(csp.dominios[X]))
+            for Y in csp.vecinos[X]:
+                if len(csp.dominios[Y]) > 1:
+                    D_fc[Y].discard(a)
+    D_ac, est = copia(csp), {"comprobaciones": 0, "revisiones": 0}
+    ac3(csp, D_ac, est=est)
+    decididas = sum(len(v) == 1 for v in D_ac.values())
+    print(f"{nombre:9s} pistas {sum(ch != '.' for ch in s)}  restricciones {len(csp.rel) // 2}  "
+          f"candidatos: hacia delante {candidatos(D_fc)}, AC-3 {candidatos(D_ac)} "
+          f"({est['revisiones']} revisiones, {decididas} celdas decididas)")
+
+for nombre in ["Wikipedia", "Escargot"]:
+    csp = sudoku(SUDOKUS[nombre])
+    for inferencia in ["fc", "mac"]:
+        t = time.perf_counter()
+        sol, est = resolver(csp, "mrv", "estatico", inferencia)
+        assert csp.es_solucion(sol)
+        print(f"{nombre:9s} MRV + {inferencia:3s}: {est['nodos']:4d} nodos, {est['retrocesos']:3d} retrocesos, "
+              f"{est['comprobaciones']:6d} comprobaciones, {time.perf_counter() - t:.2f} s")
+```
+
+In Escargot, MAC reduces backtracks from 159 to 22. Inkala's is the hard case:
+
+```python run title="Inkala sudoku with forward checking and MAC"
+inkala = sudoku(SUDOKUS["Inkala"])
+for inferencia in ["fc", "mac"]:
+    t = time.perf_counter()
+    sol, est = resolver(inkala, "mrv", "estatico", inferencia)
+    assert inkala.es_solucion(sol)
+    print(f"Inkala MRV + {inferencia:3s}: {est['nodos']:5d} nodos, {est['retrocesos']:5d} retrocesos, "
+          f"{est['comprobaciones']:7d} comprobaciones, {est['revisiones']:6d} revisiones, {time.perf_counter() - t:.1f} s")
+print("\n".join(" ".join(str(sol[f, c]) for c in range(9)) for f in range(9)))
+```
+
+### All different, for real
+
+Binarized sudoku loses information. Consider the minimal **pigeonhole** case: three variables $P, Q, R$ with domain $\{1, 2\}$ must all differ. As binary constraints, each constraint between two $\{1, 2\}$ domains is arc-consistent and AC-3 sees nothing; looking at all three, it is obvious three pigeons cannot fit in two holes. **Generalized** arc consistency (GAC) of an $\text{AllDifferent}(X_1, \dots, X_k)$ constraint retains value $a$ of $X_i$ only if an assignment of distinct values to all constraint variables exists with $X_i = a$; that is a <Ref to="m08.bipartite-matching-augmenting">bipartite matching</Ref> between variables and values covering every variable, decided using augmenting paths (<Ref to="m01.matching-hall">Hall's theorem</Ref> gives the existence condition). Régin's (1994) efficient filtering is in the next lesson; here the direct version suffices: one matching per (variable, value) pair.
+
+```python run title="GAC for all-different using matchings"
+def hay_emparejamiento(U, D, X0, a0):
+    """¿Pueden las variables de U tomar valores distintos de sus dominios con X0 = a0? (caminos aumentantes)"""
+    duenyo = {}                                         # valor -> variable que lo usa
+    def colocar(X, vistos):
+        for a in ([a0] if X == X0 else D[X]):
+            if (a == a0 and X != X0) or a in vistos:
+                continue
+            vistos.add(a)
+            if a not in duenyo or colocar(duenyo[a], vistos):
+                duenyo[a] = X
+                return True
+        return False
+    return all(colocar(X, set()) for X in U)
+
+def gac_todos_distintos(unidades):
+    """Propagador de las restricciones «todos distintos»: borra a de X si ningún emparejamiento lo usa."""
+    def propagar(D, rastro):
+        cambiadas = []
+        for U in unidades:
+            for X in U:
+                for a in list(D[X]):
+                    if not hay_emparejamiento(U, D, X, a):
+                        D[X].discard(a)
+                        rastro.append((X, a))
+                        cambiadas.append(X)
+                        if not D[X]:
+                            return None
+        return cambiadas
+    return propagar
+
+# el palomar: tres variables, dos valores
+palomar = red("PQR", [1, 2], [("P", "Q", distinto), ("Q", "R", distinto), ("P", "R", distinto)])
+D = copia(palomar)
+print("palomar, AC-3 binario:", ac3(palomar, D), {X: sorted(v) for X, v in D.items()})
+print("palomar, GAC de todos distintos:", gac_todos_distintos([list("PQR")])(copia(palomar), []))
+
+UNIDADES = ([[(f, c) for c in range(9)] for f in range(9)] + [[(f, c) for f in range(9)] for c in range(9)]
+            + [[(3 * bf + i, 3 * bc + j) for i in range(3) for j in range(3)] for bf in range(3) for bc in range(3)])
+gac = gac_todos_distintos(UNIDADES)
+for nombre in ["Escargot", "Inkala"]:
+    csp = sudoku(SUDOKUS[nombre])
+    D = copia(csp)
+    ac3(csp, D); gac(D, []); ac3(csp, D)
+    t = time.perf_counter()
+    sol, est = resolver(csp, "mrv", "estatico", "mac", propagador_global=gac)
+    assert csp.es_solucion(sol)
+    print(f"{nombre:9s} candidatos tras AC-3 + GAC en la raíz: {candidatos(D)};  MRV + MAC + GAC: "
+          f"{est['nodos']} nodos, {est['retrocesos']} retrocesos, {time.perf_counter() - t:.1f} s")
+```
+
+The pigeonhole returns `None`: empty domain, inconsistency detected without search where AC-3 removed nothing. In sudokus, root GAC barely changes anything (Escargot goes from 246 to 240 candidates; Inkala stays at 275), but **during search** it is another story: in Inkala, MAC with GAC needs 97 backtracks versus binary MAC's 3306, 34 times fewer. GAC deduces what enthusiasts call **hidden singles** (the only cell in a row admitting 4) and much more, and these deductions arise as soon as search fixes a few cells. This is the difference between decomposing a global constraint into binaries and propagating it whole.
+
+### $n$ queens: an ablation
+
+To measure each piece's contribution, the same table with 25 queens and all reasonable combinations. Rows without MRV or LCV exhaust the 2000-node limit (marked “>”). LCV is combined only with inference: without it domains do not reflect which values actually remain.
+
+```python run title="25-queens ablation"
+def reinas(n):
+    """Una variable por columna (su valor es la fila): la restricción de columnas se cumple por construcción."""
+    csp = CSP(range(n), {i: range(n) for i in range(n)})
+    for i, j in combinations(range(n), 2):
+        csp.restringe(i, j, lambda a, b, d=j - i: a != b and abs(a - b) != d)
+    return csp
+
+def ablacion(csp, configs, max_nodos):
+    print(f"{'inferencia':10s} {'variable':9s} {'valor':8s} {'nodos':>7s} {'retrocesos':>10s} {'comprob.':>9s} {'tiempo':>7s}")
+    for inferencia, variable, valor in configs:
+        t = time.perf_counter()
+        sol, est = resolver(csp, variable, valor, inferencia, max_nodos=max_nodos)
+        nodos = f"{est['nodos']}" if sol else f">{max_nodos}"
+        if sol:
+            assert csp.es_solucion(sol)
+        print(f"{inferencia:10s} {variable:9s} {valor:8s} {nodos:>7s} {est['retrocesos']:10d} "
+              f"{est['comprobaciones']:9d} {time.perf_counter() - t:6.2f}s")
+
+ablacion(reinas(25), [("ninguna", "estatico", "estatico"), ("ninguna", "mrv", "estatico"),
+                      ("fc", "estatico", "estatico"), ("fc", "estatico", "lcv"),
+                      ("fc", "mrv", "estatico"), ("fc", "mrv", "lcv"),
+                      ("mac", "estatico", "estatico"), ("mac", "mrv", "estatico"), ("mac", "mrv", "lcv")], max_nodos=2000)
+```
+
+The table tells the whole story:
+
+- **Without heuristics nothing works**: pure backtracking, with forward checking or MAC, exhausts the limit.
+- **MRV is decisive**: 275 nodes and 250 backtracks without inference, the same with forward checking (same nodes because binary constraints give the same legal values, but 8776 checks instead of 384743) and 96 nodes with MAC.
+- **LCV also helps greatly**: alone with forward checking it drops to 714 nodes; with MRV, all 25 queens are placed without a single backtrack (25 nodes), with forward checking or MAC.
+- **Every improvement costs checks**: LCV inspects every free neighbor's domain for each value. With MRV and forward checking it increases from 8776 checks to 70504 in exchange for eliminating all backtracks.
+
+And the design goal, one hundred queens in the browser, using the cheapest working combination:
+
+```python run title="One hundred queens with MRV and forward checking"
+cien = reinas(100)
+t = time.perf_counter()
+sol, est = resolver(cien, "mrv", "estatico", "fc")
+print(f"n = 100, MRV + hacia delante: {est['nodos']} nodos, {est['retrocesos']} retrocesos, "
+      f"{est['comprobaciones']} comprobaciones, {time.perf_counter() - t:.1f} s;  ¿solución? {cien.es_solucion(sol)}")
+filas = [sol[i] for i in range(100)]
+print("filas de las 20 primeras columnas:", filas[:20])
+```
+
+185 nodes and 85 backtracks in a space of $100^{100}$ complete assignments. The naive tree without commutativity would have $100!\cdot 100^{100}$ leaves. For large $n$ queens get easier, not harder, because solutions are plentiful; the next lesson's <Ref to="m10.min-conflicts">min-conflicts local search</Ref> solves one million queens in about 50 steps on average after initialization (Minton et al., 1992).
+
+## The professional version: OR-Tools CP-SAT
+
+CP-SAT, Google's OR-Tools constraint solver, is a de facto industry standard and has won gold in several MiniZinc Challenge categories in recent years (for example, 2024 and 2025). It is not backtracking with MAC: it translates the model to Boolean variables, propagates with constraint-specific algorithms, learns clauses from every conflict like a modern SAT solver (see <Ref to="m10.csp-sat-encodings">CSP-to-SAT encodings</Ref> and CDCL), and combines this with linear relaxations and local search. This part runs on your machine (`runtime=local`) because OR-Tools does not work in the browser. Install it with `pip install ortools`. First, a hidden cell repeats required definitions from earlier cells in the local process.
+
+```python run hidden runtime=local title="Custom solver definitions in the local process"
+# Las mismas definiciones que las celdas del navegador, para el proceso local (CPython).
+import time
+from itertools import combinations
+from collections import deque
+
+class CSP:
+    def __init__(self, variables, dominios):
+        self.variables = list(variables)
+        self.dominios = {X: set(dominios[X]) for X in self.variables}
+        self.vecinos = {X: [] for X in self.variables}
+        self.rel = {}
+
+    def restringe(self, X, Y, ok):
+        if (X, Y) in self.rel:
+            previa = self.rel[X, Y]
+            ok = lambda a, b, p=previa, q=ok: p(a, b) and q(a, b)
+        else:
+            self.vecinos[X].append(Y)
+            self.vecinos[Y].append(X)
+        self.rel[X, Y] = ok
+        self.rel[Y, X] = lambda b, a, f=ok: f(a, b)
+
+    def es_solucion(self, asignacion):
+        return (len(asignacion) == len(self.variables)
+                and all(asignacion[X] in self.dominios[X] for X in self.variables)
+                and all(ok(asignacion[X], asignacion[Y]) for (X, Y), ok in self.rel.items()))
+
+distinto = lambda a, b: a != b
+
+def revise(csp, D, Xi, Xj, est):
+    ok, Dj = csp.rel[Xi, Xj], D[Xj]
+    sin_soporte = []
+    for a in D[Xi]:
+        for b in Dj:
+            est["comprobaciones"] += 1
+            if ok(a, b):
+                break
+        else:
+            sin_soporte.append(a)
+    return sin_soporte
+
+def ac3(csp, D, cola=None, rastro=None, est=None):
+    if est is None:
+        est = {"comprobaciones": 0, "revisiones": 0}
+    cola = deque(csp.rel) if cola is None else deque(cola)
+    en_cola = set(cola)
+    while cola:
+        Xi, Xj = cola.popleft()
+        en_cola.discard((Xi, Xj))
+        est["revisiones"] += 1
+        quitar = revise(csp, D, Xi, Xj, est)
+        if quitar:
+            for a in quitar:
+                D[Xi].discard(a)
+                if rastro is not None:
+                    rastro.append((Xi, a))
+            if not D[Xi]:
+                return False
+            for Xk in csp.vecinos[Xi]:
+                if Xk != Xj and (Xk, Xi) not in en_cola:
+                    cola.append((Xk, Xi))
+                    en_cola.add((Xk, Xi))
+    return True
+
+def resolver(csp, variable="mrv", valor="lcv", inferencia="mac", propagador_global=None, max_nodos=10**6):
+    D = {X: set(csp.dominios[X]) for X in csp.variables}
+    asig = {}
+    est = {"nodos": 0, "retrocesos": 0, "comprobaciones": 0, "revisiones": 0}
+
+    def consistente(X, a):
+        for Y in csp.vecinos[X]:
+            if Y in asig:
+                est["comprobaciones"] += 1
+                if not csp.rel[X, Y](a, asig[Y]):
+                    return False
+        return True
+
+    def restantes(X):
+        if inferencia == "ninguna":
+            return sum(consistente(X, a) for a in D[X])
+        return len(D[X])
+
+    def elegir_variable():
+        libres = [X for X in csp.variables if X not in asig]
+        if variable == "estatico":
+            return libres[0]
+        if variable == "mrv":
+            return min(libres, key=restantes)
+        grado = lambda X: sum(Y not in asig for Y in csp.vecinos[X])
+        return min(libres, key=lambda X: (restantes(X), -grado(X)))
+
+    def ordenar_valores(X):
+        vals = sorted(D[X])
+        if valor == "estatico":
+            return vals
+        def descartes(a):
+            n = 0
+            for Y in csp.vecinos[X]:
+                if Y not in asig:
+                    ok = csp.rel[X, Y]
+                    for b in D[Y]:
+                        est["comprobaciones"] += 1
+                        n += not ok(a, b)
+            return n
+        return sorted(vals, key=lambda a: (descartes(a), a))
+
+    def hacia_delante(X, a, rastro):
+        for Y in csp.vecinos[X]:
+            if Y in asig:
+                continue
+            ok = csp.rel[Y, X]
+            for b in list(D[Y]):
+                est["comprobaciones"] += 1
+                if not ok(b, a):
+                    D[Y].discard(b)
+                    rastro.append((Y, b))
+            if not D[Y]:
+                return False
+        return True
+
+    def mac(X, rastro):
+        cola = [(Y, X) for Y in csp.vecinos[X] if Y not in asig]
+        if not ac3(csp, D, cola, rastro, est):
+            return False
+        while propagador_global is not None:
+            cambiadas = propagador_global(D, rastro)
+            if cambiadas is None:
+                return False
+            if not cambiadas:
+                return True
+            cola = [(Y, Z) for Z in cambiadas for Y in csp.vecinos[Z]]
+            if not ac3(csp, D, cola, rastro, est):
+                return False
+        return True
+
+    def bt():
+        if len(asig) == len(csp.variables):
+            return True
+        if est["nodos"] >= max_nodos:
+            return False
+        X = elegir_variable()
+        for a in ordenar_valores(X):
+            if inferencia == "ninguna" and not consistente(X, a):
+                continue
+            est["nodos"] += 1
+            rastro = [(X, b) for b in D[X] if b != a]
+            D[X] = {a}
+            asig[X] = a
+            ok = (hacia_delante(X, a, rastro) if inferencia == "fc"
+                  else mac(X, rastro) if inferencia == "mac" else True)
+            if ok and bt():
+                return True
+            if est["nodos"] >= max_nodos:
+                return False
+            del asig[X]
+            for Y, b in rastro:
+                D[Y].add(b)
+            est["retrocesos"] += 1
+        return False
+
+    encontrada = bt()
+    if encontrada:
+        return dict(asig), est
+    return (False if est["nodos"] >= max_nodos else None), est
+
+def sudoku(pistas):
+    celdas = [(f, c) for f in range(9) for c in range(9)]
+    dom = {X: ({int(ch)} if ch != "." else set(range(1, 10))) for X, ch in zip(celdas, pistas)}
+    csp = CSP(celdas, dom)
+    for p, q in combinations(celdas, 2):
+        if p[0] == q[0] or p[1] == q[1] or (p[0] // 3, p[1] // 3) == (q[0] // 3, q[1] // 3):
+            csp.restringe(p, q, distinto)
+    return csp
+
+SUDOKUS = {
+    "Wikipedia": "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79",
+    "Escargot":  "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..",
+    "Inkala":    "8..........36......7..9.2...5...7.......457.....1...3...1....68..85...1..9....4..",
+}
+print("definiciones cargadas")
+```
+
+Sudoku in CP-SAT takes ten lines: one integer variable per cell and 27 `add_all_different`. We solve it on one thread, for fair comparison with our solver (also single-threaded), and request the search log.
+
+```python run runtime=local title="Sudoku in CP-SAT"
+from ortools.sat.python import cp_model
+
+def sudoku_cpsat(pistas, registro=False):
+    m = cp_model.CpModel()
+    x = {(f, c): m.new_int_var(1, 9, f"x{f}{c}") for f in range(9) for c in range(9)}
+    for (f, c), ch in zip(x, pistas):
+        if ch != ".":
+            m.add(x[f, c] == int(ch))
+    for i in range(9):
+        m.add_all_different([x[i, c] for c in range(9)])          # filas
+        m.add_all_different([x[f, i] for f in range(9)])          # columnas
+        bf, bc = 3 * (i // 3), 3 * (i % 3)
+        m.add_all_different([x[bf + a, bc + b] for a in range(3) for b in range(3)])   # cajas
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1             # un hilo, como nuestro solver
+    lineas = []
+    if registro:
+        solver.parameters.log_search_progress = True
+        solver.parameters.log_to_stdout = False
+        solver.log_callback = lambda s: lineas.extend(s.splitlines())
+    estado = solver.solve(m)
+    sol = {k: solver.value(v) for k, v in x.items()} if estado in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None
+    return sol, solver, lineas
+
+for nombre, s in SUDOKUS.items():
+    csp = sudoku(s)
+    t = time.perf_counter()
+    sol, est = resolver(csp, "mrv", "estatico", "mac")
+    t_propio = time.perf_counter() - t
+    t = time.perf_counter()
+    sol_cp, solver, _ = sudoku_cpsat(s)
+    t_cp = time.perf_counter() - t
+    assert csp.es_solucion(sol_cp) and sol_cp == sol
+    print(f"{nombre:9s} MRV + MAC propio: {est['retrocesos']:5d} retrocesos, {t_propio:6.3f} s   "
+          f"CP-SAT: {solver.num_conflicts:3d} conflictos, {t_cp:6.3f} s   cociente de tiempos {t_propio / t_cp:5.1f}")
+
+_, solver, lineas = sudoku_cpsat(SUDOKUS["Inkala"], registro=True)
+print(f"\nregistro de CP-SAT en Inkala ({len(lineas)} líneas); algunas:")
+for i, l in enumerate(lineas):
+    s = l.strip()
+    if (any(k in s for k in ("all_diff: permutation expanded", "new_bool: integer encoding", "#kExactlyOne", "Booleans in"))
+            or s.startswith(("#Variables:", "status:", "conflicts:", "branches:", "propagations:"))):
+        print("  ", s[:118])
+    if s.startswith("Search stats"):                  # cabecera y fila de la tabla de búsqueda
+        print("  ", s[:118])
+        print("  ", lineas[i + 1].strip()[:118])
+```
+
+All three solutions match our solver's (the cell checks). On Inkala's sudoku CP-SAT needs a few dozen conflicts where binary MAC backtracks 3306 times, and takes tens of times less; exact timing ratios depend on machine and load and will appear in your run. The log explains why. In presolve the 27 `all_diff: permutation expanded` constraints are recognized as permutations (nine variables, nine values) and each integer variable is encoded with one Boolean literal per value (`new_bool: integer encoding`); the resulting model has *exactly one* constraints on those literals (`#kExactlyOne`): “the cell has exactly one value” and “each digit appears exactly once in each unit.” The latter family sees precisely the hidden singles binary AC-3 misses. Search (`Search stats`) then learns one clause per conflict, avoiding the same mistake on other branches.
+
+### An exam timetable
+
+The motivating case: 50 exams, 200 students taking 3 subjects each (some more popular than others), 9 slots and 80 seats per slot. Two very different constraints: clashes (exams with a shared student cannot coincide) are binary; capacity (the sum of students in a slot is at most 80) is a linear constraint over all exams at once.
+
+```python run runtime=local title="Exam timetable: custom solver versus CP-SAT"
+import random
+
+rnd = random.Random(7)
+E, N_EST, CAP, T = 50, 200, 80, 9                 # CAP: plazas por franja; T: franjas disponibles
+peso = [1 / (k + 1) ** 0.3 for k in range(E)]       # unas asignaturas son más populares que otras
+matricula = [set() for _ in range(N_EST)]
+for s in matricula:
+    while len(s) < 3:
+        s.add(rnd.choices(range(E), weights=peso)[0])
+tam = [sum(e in s for s in matricula) for e in range(E)]
+choques = sorted({(a, b) for s in matricula for a in s for b in s if a < b})
+print(f"{E} exámenes, {len(choques)} pares que comparten estudiantes, de {min(tam)} a {max(tam)} estudiantes por examen, "
+      f"{sum(tam)} plazas en total; {T} franjas de {CAP} plazas")
+
+# 1. Nuestro solver solo sabe de restricciones binarias: resuelve los choques y no ve la capacidad
+csp = CSP(range(E), {e: range(T) for e in range(E)})
+for a, b in choques:
+    csp.restringe(a, b, distinto)
+t = time.perf_counter()
+sol, est = resolver(csp, "mrv+grado", "lcv", "mac")
+ocup = [sum(tam[e] for e in range(E) if sol[e] == f) for f in range(T)]
+print(f"solver propio, {T} franjas sin choques en {est['nodos']} nodos ({time.perf_counter() - t:.3f} s); "
+      f"ocupación {ocup} -> {'cabe' if max(ocup) <= CAP else 'NO cabe'}")
+
+# 2. CP-SAT: choques, capacidad (una suma por franja) y minimizar la última franja usada
+def horario_cpsat(T_max):
+    m = cp_model.CpModel()
+    x = [m.new_int_var(0, T_max - 1, f"x{e}") for e in range(E)]
+    for a, b in choques:
+        m.add(x[a] != x[b])
+    en = {(e, f): m.new_bool_var(f"en{e}_{f}") for e in range(E) for f in range(T_max)}
+    for e in range(E):
+        m.add_exactly_one(en[e, f] for f in range(T_max))
+        for f in range(T_max):
+            m.add(x[e] == f).only_enforce_if(en[e, f])    # en[e, f] => x[e] = f
+    for f in range(T_max):
+        m.add(sum(tam[e] * en[e, f] for e in range(E)) <= CAP)
+    ultima = m.new_int_var(0, T_max - 1, "ultima")
+    m.add_max_equality(ultima, x)
+    m.minimize(ultima)
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    solver.parameters.max_time_in_seconds = 120
+    estado = solver.solve(m)
+    return solver, estado, x
+
+t = time.perf_counter()
+solver, estado, x = horario_cpsat(12)
+asig = [solver.value(v) for v in x]
+T_cp = max(asig) + 1
+ocup = [sum(tam[e] for e in range(E) if asig[e] == f) for f in range(T_cp)]
+assert all(asig[a] != asig[b] for a, b in choques) and max(ocup) <= CAP
+print(f"CP-SAT: {solver.status_name(estado)}, {T_cp} franjas, ocupación {ocup}; "
+      f"{solver.num_conflicts} conflictos, {time.perf_counter() - t:.2f} s")
+print(f"cota de capacidad: ceil({sum(tam)} / {CAP}) = {-(-sum(tam) // CAP)} franjas")
+```
+
+There are 449 exam pairs that cannot coincide. Our solver finds a clash-free 9-slot timetable in 50 nodes, but several slots exceed 80 seats (the fullest has 89): capacity sums many exams and our binary model cannot express it. CP-SAT expresses it in one line per slot, finds a 9-slot timetable that fits classrooms and **proves** (status `OPTIMAL`) that 8 is impossible, although capacity bound $\lceil 600 / 80\rceil = 8$ did not rule it out. That proof is the expensive part: tens of thousands of conflicts and tens of seconds on one thread. If you remove `num_workers = 1`, CP-SAT uses all cores with different strategies in parallel.
+
+The classical operations-research alternative for such problems is integer linear programming: binary variables $x_{e,t}$, the same constraints as linear inequalities, and branch-and-bound over the <Ref to="m06.linear-programming">linear programming</Ref> relaxation. It is strong when the linear relaxation gives good bounds (capacities, costs) and weak with disjunctions such as $T_e \neq T_f$, where constraint propagation shines. CP-SAT uses both.
+
+## Common mistakes
+
+<Warning title="Confusing arc consistency with global consistency">
+AC-3 terminating without emptying a domain does **not** prove a solution exists. The two-color triangle is arc-consistent and has none, and the figure's four-variable network retains values in no solution. AC-3 supplies a necessary, not sufficient, condition; only special cases (tree graphs, or high consistency relative to width) suffice to avoid search.
+</Warning>
+
+<Warning title="Applying LCV to variable choice">
+LCV orders **values**. Choosing the “least constraining” or most-valued **variable** next is exactly opposite to MRV and delays failures to the bottom of the tree, where they cost more. Fail first for the variable; try to succeed first for the value.
+</Warning>
+
+<Warning title="Decomposing into binaries what a global constraint propagates better">
+Decomposing a constraint into binaries over the same variables is easy but loses propagation. “All different” as pairs $\neq$ misses the pigeonhole and sudoku hidden singles; with GAC, MAC drops from 3306 to 97 backtracks on Inkala's sudoku. If the solver offers the global constraint (`AllDifferent`, `Circuit`, `Cumulative`, linear sums), use it.
+</Warning>
+
+<Warning title="Forgetting to restore domains on backtracking">
+If forward checking or MAC deletes values and backtracking does not restore them, sibling branches work with domains cut by decisions no longer in force. The solver ceases to be complete: it can declare solvable problems unsolvable. Record each deletion on the node's trail and undo it all, even when failure occurs midway through propagation.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="hojas-ingenuas" title="Leaves in the naive tree" difficulty={1} question="A CSP has $n = 4$ variables, each with domain size $d = 3$. If formulated as search where each action assigns a value to **any** still-free variable (without exploiting commutativity) and nothing is pruned, how many leaves does the search tree have?" answer={1944} hints={[String.raw`At depth $\ell$ there are $n - \ell$ free variables, each with $d$ values.`, "Multiply the branching factors at the four levels."]} solution="The branching factors are $4\cdot 3$, $3\cdot 3$, $2\cdot 3$ and $1\cdot 3$, so there are $12\cdot 9\cdot 6\cdot 3 = 1944 = 4!\cdot 3^4$ leaves. Backtracking, choosing one variable per level, has $3^4 = 81$ leaves: the ratio is $4! = 24$, the number of orders for the four choices." commonMistakes={{ "81": "That is the number of backtracking leaves, which exploits commutativity, or the number of complete assignments. The naive tree repeats each $4!$ times.", "20736": "You used $(nd)^n = 12^4$, as if all four variables remained free at every level. An assigned variable is not assigned again.", "24": "That is $4!$, the number of variable orders; multiply by the $3^4$ assignments." }} />
+
+<NumericExercise id="arcos-sudoku" title="Sudoku's initial queue" difficulty={2} question="In binarized sudoku, each pair of cells sharing a row, column or box has a $\neq$ constraint. How many directed arcs are in AC-3's initial queue?" answer={1620} hints={["First count a cell's neighbors: those in its row, column, and box not already in either.", "Each constraint gives two arcs, one per direction."]} solution="Each cell has 8 neighbors in its row, 8 in its column and 4 more in its box (the other 4 box cells already share its row or column): 20 neighbors. There are $81\cdot 20/2 = 810$ constraints (each counted from both cells) and $2\cdot 810 = 1620$ arcs, one per cell and neighbor." commonMistakes={{ "810": "That is the constraint count. AC-3 revises each in both directions.", "972": String.raw`You counted $27\cdot\binom{9}{2} = 972$ pairs, one per unit. Cells sharing both row and box appear in two units but form one constraint: there are 162 duplicates, and $972 - 162 = 810$.`, "1944": String.raw`That is $2\cdot 972$: two directions but row-box (or column-box) pairs counted twice.` }} />
+
+<Quiz id="fc-limite" title="What forward checking misses" difficulty={2} question="On the three-color Australia map, assign $WA = \text{rojo}$ and then $Q = \text{verde}$, with forward checking after each. What happens then?" options={["Forward checking empties $SA$'s domain and the assignment fails.", String.raw`$NT = \{\text{azul}\}$ and $SA = \{\text{azul}\}$ remain; forward checking detects nothing, but revising arc $(NT, SA)$ would empty $D_{NT}$.`, String.raw`$NT = \{\text{azul}\}$ and $SA = \{\text{azul}\}$ remain, and the partial assignment can still extend to a solution with $NT$ and $SA$ blue.`, "Forward checking also removes blue from $NT$, because $SA$ can only be blue."]} answer={1} optionNotes={["$SA$ neighbors both $WA$ and $Q$, so it loses red and green but keeps blue. No domain is empty.", "Correct. Forward checking examines only arcs from the newly assigned variable; $NT$ and $SA$ are free and the conflict is on their edge. AC-3 finds it upon revising $(NT, SA)$ or $(SA, NT)$.", "$NT$ and $SA$ are neighbors: they cannot both be blue. The partial assignment has no extension, although nobody knows yet.", "That reasons between two unassigned variables, exactly what forward checking does not do. It is an arc revision, the next inference level."]} explanation="Forward checking is arc consistency restricted to arcs pointing to the last assigned variable. MAC continues propagation across the graph and prunes this branch immediately." />
+
+<Quiz id="mrv-lcv" title="Fail first, succeed first" difficulty={2} question="MRV chooses the variable with fewest legal values (‘most likely to fail’), while LCV chooses the value leaving most options (‘most likely to work’). Why the asymmetry?" options={["All variables must be assigned in any solution, so find the blocker early; each variable needs only one working value, so try the most promising first.", "It is historical convention: swapping them (least constraining variable, value leaving fewest options) gives the same tree size.", "MRV reduces checks per node and LCV reduces nodes; they pursue different goals.", "LCV matters most when finding all solutions or proving none exist."]} answer={0} optionNotes={["Correct. Variable order changes the whole tree, so failures should occur near the root. Value order only changes which branch is visited first, relevant when search stops at the first solution.", "They are not interchangeable: choosing the variable with most options delays failures to the bottom, after many useless combinations, growing the tree.", "If anything the reverse: LCV costs checks (8776 to 70504 in the queens ablation), while MRV with forward checking reads domain sizes for free. Both aim for smaller trees.", "The reverse: if all values must be explored (all solutions or an empty subtree), value order saves nothing."]} explanation="Fail first for variables, succeed first for values: the first reduces the tree to traverse, the second advances the branch containing a solution." />
+
+<Quiz id="triangulo-dos-colores" title="The two-color triangle" difficulty={2} question="Three variables $X, Y, Z$ have domain $\{r, v\}$ and constraints $X \neq Y$, $Y \neq Z$, $X \neq Z$. Which statement is correct?" options={["AC-3 empties a domain and proves no solution exists.", "AC-3 deletes no values; path consistency (3-consistency) detects there is no solution.", "AC-3 deletes nothing and no local consistency level detects it: search is needed.", "AC-3 deletes nothing, proving the problem has a solution."]} answer={1} optionNotes={["Every value has support on every arc: $r$ in $X$ is supported by $v$ in $Y$ and conversely. AC-3 revises all six arcs and removes nothing.", String.raw`Correct. Consistent assignment $\{X = r, Y = v\}$ cannot extend to $Z$, so the network is not 3-consistent. Enforcing path consistency empties the relation between $X$ and $Y$, proving no solution.`, "With three variables, 3-consistency is already global consistency: path consistency detects this without search.", "The typical mistake: arc consistency is necessary for a solution, not sufficient. There is none here."]} explanation="This triangle is the smallest arc-consistent network without a solution. Generally strong $k$-consistency with $k$ greater than graph width is needed; a cycle has width 2 and needs path consistency." />
+
+<Quiz id="restaurar-dominios" title="An incorrectly undone trail" difficulty={2} question="A forward-checking solver records deleted values on its trail, but a bug restores only the assigned variable's domain on backtracking, not its neighbors'. What is the characteristic symptom?" options={["It returns assignments violating a constraint.", "It silently declares some solvable problems unsolvable.", "It loops forever retrying the same values.", "It finds the same solutions, exploring more nodes."]} answer={1} optionNotes={["Remaining domain values are still compatible with assignments (forward checking filtered them), so what it returns is a solution. The failure is the other way: missing values, not extra ones.", "Correct. Values deleted by a failed branch remain absent in siblings. The solver searches a smaller space than the real one, loses completeness and may exhaust the tree without finding an existing solution.", "Each node tries its variable's values once and the tree is finite; smaller domains make it smaller still.", "Fewer available values mean fewer nodes, not more, and not necessarily the same solutions."]} explanation="This is silent: the solver remains sound when returning a solution but loses completeness when reporting none. Solver tests should include known-solvable problems requiring backtracking." />
+
+<NumericExercise id="veces-en-cola" title="How often can an arc enter the queue?" difficulty={3} question="In AC-3 (which does not queue an already queued arc and stops as soon as a domain is emptied), variable $X_i$ starts with $\abs{D_i} = d$. At most how many times can arc $(X_k, X_i)$ enter the queue throughout execution? Answer for $d = 5$." answer={5} hints={["When is $(X_k, X_i)$ queued, apart from initially?", "How often can $D_i$ shrink without becoming empty?"]} solution="The arc enters initially once and thereafter only when a revision $(X_i, X_j)$ with $j \neq k$ deletes something from $D_i$. Each deletion removes at least one value, so $D_i$ can shrink at most $d$ times; but the $d$-th empties it and AC-3 stops without queueing anything. Thus $1 + (d - 1) = d$ entries: 5 for $d = 5$. With $2e$ arcs, AC-3 makes at most $2ed$ revisions, each with $\bigO(d^2)$ checks: $\bigO(ed^3)$." commonMistakes={{ "6": "You counted $1 + d$: the final shrink empties $D_i$ and AC-3 stops without queueing.", "4": "You omitted the initial entry: all arcs start in the queue.", "25": "That bounds checks in one revision ($d^2$), not queue entries." }} />
+
+<ProofExercise id="ac3-punto-fijo" title="AC-3 terminates and its result is order-independent" difficulty={3} statement="Let $D^\star$ be the greatest arc-consistent subdomain contained in initial domains $D^0$ (it exists because the union of arc-consistent subdomains is arc-consistent). Then AC-3, under any queue policy, terminates after $\bigO(ed)$ revisions and $\bigO(ed^3)$ checks and, if it empties no domain, returns exactly $D^\star$." setup="Call the current domains $D$ and the queue $Q$. Recall that when $\text{revise}(X_i, X_j)$ deletes something from $D_i$, AC-3 queues $(X_k, X_i)$ for every neighbor $X_k \neq X_j$ of $X_i$ not already queued." steps={[
+  { prompt: "Why does AC-3 terminate?", options: [String.raw`Each arc $(X_k, X_i)$ enters the queue initially and thereafter only when $D_i$ shrinks; since $D_i$ can shrink at most $d - 1$ times without emptying (and AC-3 stops when it empties), each arc enters at most $d$ times, and there are $2e$ arcs.`, String.raw`Because every revision deletes at least one value, and there are at most $nd$ values.`, String.raw`Because the queue processes arcs in FIFO order and each arc is revised once.`], answer: 0, optionNotes: [String.raw`Correct: total queue entries, hence revisions, are bounded by $2e\,d$. Each revision makes at most $d^2$ checks, so cost is $\bigO(ed^3)$.`, String.raw`False: many revisions delete nothing (in the triangle, none do). What is bounded is each arc's queue entries, not that each revision progresses.`, String.raw`The theorem holds for any queue policy, and an arc can be revised repeatedly: it re-enters whenever the domain it points to shrinks.`] },
+  { prompt: String.raw`Which invariant ensures AC-3 never deletes a value of $D^\star$?`, options: [String.raw`$D^\star \subseteq D$ always: if $a \in D^\star_i$, it has support $b \in D^\star_j \subseteq D_j$, so $\text{revise}(X_i, X_j)$ cannot delete it.`, String.raw`$D = D^\star$ always, because AC-3 only deletes unsupported values.`, String.raw`Each deleted value is in no solution, and $D^\star$ is the set of values in some solution.`], answer: 0, optionNotes: [String.raw`Correct. It holds initially ($D^\star \subseteq D^0$) and is preserved on every deletion because $D^\star$ is arc-consistent: its values have support within $D^\star$, hence within $D$.`, String.raw`Initially $D = D^0$, generally larger than $D^\star$. Equality holds only at the end.`, String.raw`$D^\star$ is not the set of values occurring in solutions: in the four-variable network, $C = 2$ is in $D^\star$ but in no solution. What matters is arc consistency of $D^\star$, not solutions.`] },
+  { prompt: String.raw`Which invariant says that when the queue empties, $D$ is arc-consistent?`, options: [String.raw`Every arc outside the queue is consistent with current domains. Arc $(X_k, X_i)$ can become inconsistent only if $D_i$ shrinks, and then it is queued; the exception $(X_j, X_i)$ after revising $(X_i, X_j)$ is safe because deleted $D_i$ values supported no $D_j$ value.`, String.raw`Every arc outside the queue is consistent because every arc is revised at least once.`, String.raw`If the queue is empty, no domain changed in the last revision, so all arcs are consistent.`], answer: 0, optionNotes: [String.raw`Correct. A value $a$ deleted from $D_i$ while revising $(X_i, X_j)$ had no compatible partner in $D_j$; therefore no $b \in D_j$ had $a$ as support, and $(X_j, X_i)$ remains consistent without revision.`, String.raw`Revising an arc once is insufficient: afterward the domain it points to may shrink and remove supports. That is why requeueing is required.`, String.raw`The last revision says nothing about other arcs. The important fact is the invariant maintained at every step for all arcs outside the queue.`] },
+  { prompt: String.raw`With an empty queue and no empty domain, why is $D = D^\star$?`, options: [String.raw`$D$ is arc-consistent and contained in $D^0$, so $D \subseteq D^\star$ since $D^\star$ is greatest; and $D^\star \subseteq D$ by the invariant. Since $D^\star$ does not depend on order, neither does the result.`, String.raw`Because AC-3 deletes exactly values in no solution.`, String.raw`Because $D$ is arc-consistent and there is only one arc-consistent subdomain.`], answer: 0, optionNotes: [String.raw`Correct: both inclusions give equality, and the definition of $D^\star$ depends only on $D^0$ and the constraints, not the queue policy.`, String.raw`False in general: AC-3 can retain values with no solution (the four-variable network, the triangle). Its result is characterized by maximal arc consistency.`, String.raw`Many arc-consistent subdomains exist (for example all domains empty, or values from one solution). The result is the greatest.`] }
+]} conclusion="AC-3 terminates after $\bigO(ed)$ revisions and $\bigO(ed^3)$ checks and, if it empties no domain, computes the greatest arc-consistent subdomain, the same for every queue order. If it empties one, $D^\star$ has that domain empty and no solution exists." />
+
+<CodeExercise id="revise-ac3" title="revise and AC-3" difficulty={3} prompt="Implement `revise(rel, D, Xi, Xj)`, which deletes from `D[Xi]` values without support in `D[Xj]` and returns `True` if it deleted any, and `ac3(vecinos, rel, D)`, which enforces arc consistency by modifying `D` and returns `False` if a domain becomes empty, `True` otherwise. `D` is a dictionary of sets, `vecinos[X]` lists variables sharing a constraint with `X`, and `rel[(X, Y)]` is an `ok(a, b)` function indicating whether `X = a` and `Y = b` are compatible (defined in both directions). Tests check random networks for arc consistency, preservation of every value in brute-force solutions, and the greatest arc-consistent subdomain." starter={`from collections import deque
+
+def revise(rel, D, Xi, Xj):
+    """Borra de D[Xi] los valores sin soporte en D[Xj]; devuelve True si borró alguno."""
+    # tu código
+    return False
+
+def ac3(vecinos, rel, D):
+    """Consistencia de arco sobre D (se modifica). False si algún dominio queda vacío."""
+    # tu código: cola con todos los arcos; al borrar en Xi, encola (Xk, Xi) para Xk != Xj
+    return True`} tests={`import itertools, random
+
+def _red(seed, n=5, d=4, p=0.6):
+    rnd = random.Random(seed)
+    V = list(range(n))
+    vecinos = {X: [] for X in V}
+    rel = {}
+    for X, Y in itertools.combinations(V, 2):
+        if rnd.random() < p:
+            permitidos = {(a, b) for a in range(d) for b in range(d) if rnd.random() < 0.45}
+            rel[X, Y] = lambda a, b, s=permitidos: (a, b) in s
+            rel[Y, X] = lambda b, a, s=permitidos: (a, b) in s
+            vecinos[X].append(Y)
+            vecinos[Y].append(X)
+    D = {X: set(range(d)) for X in V}
+    return V, vecinos, rel, D
+
+def _soluciones(V, rel, D):
+    out = []
+    for t in itertools.product(*[sorted(D[X]) for X in V]):
+        a = dict(zip(V, t))
+        if all(ok(a[X], a[Y]) for (X, Y), ok in rel.items()):
+            out.append(a)
+    return out
+
+def _referencia(V, vecinos, rel, D):
+    D = {X: set(v) for X, v in D.items()}
+    cambio = True
+    while cambio:
+        cambio = False
+        for (X, Y), ok in rel.items():
+            malos = {a for a in D[X] if not any(ok(a, b) for b in D[Y])}
+            if malos:
+                D[X] -= malos
+                cambio = True
+    return D
+
+def test_revise():
+    "revise borra exactamente los valores sin soporte y dice si borró"
+    rel = {("X", "Y"): lambda a, b: a < b, ("Y", "X"): lambda b, a: a < b}
+    D = {"X": {1, 2, 3}, "Y": {1, 2, 3}}
+    assert revise(rel, D, "X", "Y") is True, "debía devolver True: el 3 de X no tiene soporte"
+    assert D["X"] == {1, 2}, f"D[X] debía quedar {{1, 2}}, quedó {D['X']}"
+    assert revise(rel, D, "X", "Y") is False, "una segunda revisión no borra nada y debe devolver False"
+
+def test_arco_consistente():
+    "Tras ac3, todo valor tiene soporte en cada arco"
+    for s in range(60):
+        V, vecinos, rel, D = _red(s)
+        if ac3(vecinos, rel, D):
+            for (X, Y), ok in rel.items():
+                for a in D[X]:
+                    assert any(ok(a, b) for b in D[Y]), f"red {s}: {X}={a} sin soporte en {Y}"
+
+def test_no_pierde_soluciones():
+    "Ningún valor de una solución (por fuerza bruta) desaparece"
+    for s in range(60):
+        V, vecinos, rel, D = _red(s)
+        sols = _soluciones(V, rel, D)
+        ok = ac3(vecinos, rel, D)
+        if sols:
+            assert ok, f"red {s}: tiene {len(sols)} soluciones y ac3 devolvió False"
+        for sol in sols:
+            for X in V:
+                assert sol[X] in D[X], f"red {s}: borró {X}={sol[X]}, que está en una solución"
+
+def test_mayor_punto_fijo():
+    "El resultado es el mayor subdominio arco-consistente (o hay un dominio vacío)"
+    for s in range(60):
+        V, vecinos, rel, D = _red(s)
+        ref = _referencia(V, vecinos, rel, D)
+        ok = ac3(vecinos, rel, D)
+        if all(ref.values()):
+            assert ok and D == ref, f"red {s}: esperaba {ref}, obtuve {D}"
+        else:
+            assert not ok, f"red {s}: la consistencia de arco vacía un dominio y ac3 devolvió True"
+`} solution={`from collections import deque
+
+def revise(rel, D, Xi, Xj):
+    ok = rel[Xi, Xj]
+    malos = [a for a in D[Xi] if not any(ok(a, b) for b in D[Xj])]
+    for a in malos:
+        D[Xi].discard(a)
+    return bool(malos)
+
+def ac3(vecinos, rel, D):
+    cola = deque(rel)
+    en_cola = set(cola)
+    while cola:
+        Xi, Xj = cola.popleft()
+        en_cola.discard((Xi, Xj))
+        if revise(rel, D, Xi, Xj):
+            if not D[Xi]:
+                return False
+            for Xk in vecinos[Xi]:
+                if Xk != Xj and (Xk, Xi) not in en_cola:
+                    cola.append((Xk, Xi))
+                    en_cola.add((Xk, Xi))
+    return True`} hints={["In `revise`, value `a` has support if `any(ok(a, b) for b in D[Xj])`. First list unsupported values, then delete them: do not modify a set while iterating it.", "The initial queue is all keys of `rel` (each constraint occurs in both directions). Use an auxiliary set to avoid queueing an arc twice.", "When `revise(Xi, Xj)` deletes something, arcs that may have lost supports are `(Xk, Xi)` with `Xk` a neighbor of `Xi` other than `Xj`."]} />
+
+## Summary
+
+<KeyIdea>A CSP opens the black box of state: with variables, domains and constraints, search can choose where to branch (fail first on variables, succeed first on values) and deduce without branching (propagate); together they reduce spaces of $10^{57}$ assignments to a few thousand nodes.</KeyIdea>
+
+- A CSP is $(\mathcal{X}, \mathcal{D}, \mathcal{C})$ with finite domains; deciding whether a solution exists is NP-complete. Good modeling (queens by column, carries in cryptarithmetics, global rather than binary constraints) is the first optimization.
+- Assignment commutes: choosing one variable per node reduces the tree from $n!\,d^n$ to $d^n$ leaves without losing completeness. That is backtracking.
+- MRV and degree choose the variable most likely to fail; LCV the value leaving most options. Variable order changes the entire tree; value order matters only if one solution suffices.
+- Forward checking filters neighbors of the last assigned variable and misses conflicts between free variables. AC-3 enforces arc consistency: it is sound, converges to the greatest arc-consistent subdomain under any queue order, and costs $\bigO(ed^3)$; AC-4 and AC-2001 reduce this to optimal $\bigO(ed^2)$.
+- MAC runs AC-3 after each assignment and prunes at least as much as forward checking; global constraints with GAC prune much more (3306 to 97 backtracks on Inkala's sudoku). Backtracking must restore everything propagated.
+- Arc consistency is not global consistency (the two-color triangle). Strong $k$-consistency with $k$ greater than graph width guarantees backtrack-free search; on trees arc consistency suffices.

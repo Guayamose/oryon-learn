@@ -84,10 +84,11 @@ function FormSurface({ a, b, c, rho, colors }: { a: number; b: number; c: number
   );
 }
 
-function Lamp({ v }: { v: Verdict }) {
+function Lamp({ v, locale }: { v: Verdict; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const col = v === 'pass' ? 'var(--status-good)' : v === 'zero' ? 'var(--status-warning)' : 'var(--status-critical)';
   const Icon = v === 'pass' ? Check : v === 'zero' ? Minus : X;
-  const label = v === 'pass' ? 'pasa' : v === 'zero' ? 'en la frontera' : 'falla';
+  const label = v === 'pass' ? (en ? 'passes' : 'pasa') : v === 'zero' ? (en ? 'at boundary' : 'en la frontera') : (en ? 'fails' : 'falla');
   return (
     <span
       aria-label={label}
@@ -99,7 +100,7 @@ function Lamp({ v }: { v: Verdict }) {
   );
 }
 
-function TestCard({ n, title, v, children }: { n: number; title: string; v: Verdict; children: ReactNode }) {
+function TestCard({ n, title, v, children, locale }: { locale: 'es' | 'en'; n: number; title: string; v: Verdict; children: ReactNode }) {
   return (
     <div
       style={{
@@ -117,7 +118,7 @@ function TestCard({ n, title, v, children }: { n: number; title: string; v: Verd
         <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', letterSpacing: '0.01em' }}>
           {n}. {title}
         </span>
-        <Lamp v={v} />
+        <Lamp v={v} locale={locale} />
       </div>
       <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink)', overflowX: 'auto', overflowY: 'hidden' }}>{children}</div>
     </div>
@@ -128,12 +129,13 @@ function TestCard({ n, title, v, children }: { n: number; title: string; v: Verd
  * Interactivo de m02-l13: las cinco caracterizaciones de la definitud positiva sobre una simétrica 2x2,
  * con la superficie de la forma cuadrática coloreada por signo.
  */
-export default function PdTestDashboard() {
+export default function PdTestDashboard({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Dashboard /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
+  return mounted ? <Dashboard locale={locale} /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
 }
 
-function Dashboard() {
+function Dashboard({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [sceneRef, sceneW] = useElementWidth<HTMLDivElement>();
   const narrow = sceneW < 520;
@@ -166,11 +168,11 @@ function Dashboard() {
   const agree = verdicts.every((v) => (v === 'pass') === allPass);
 
   const kind = (() => {
-    if (e.l2 > TOL) return 'definida positiva';
-    if (e.l1 < -TOL) return 'definida negativa';
-    if (e.l2 >= -TOL) return 'semidefinida positiva (singular)';
-    if (e.l1 <= TOL) return 'semidefinida negativa (singular)';
-    return 'indefinida';
+    if (e.l2 > TOL) return (en ? 'positive definite' : 'definida positiva');
+    if (e.l1 < -TOL) return (en ? 'negative definite' : 'definida negativa');
+    if (e.l2 >= -TOL) return (en ? 'positive semidefinite (singular)' : 'semidefinida positiva (singular)');
+    if (e.l1 <= TOL) return (en ? 'negative semidefinite (singular)' : 'semidefinida negativa (singular)');
+    return (en ? 'indefinite' : 'indefinida');
   })();
 
   // testigo: dirección donde la forma es <= 0
@@ -210,33 +212,34 @@ function Dashboard() {
   }, [e.l1, e.l2, e.v1[0], e.v1[1]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const status = allPass
-    ? { tone: 'good' as const, text: `Las cinco pruebas coinciden: $\\mat{A}$ es **definida positiva**. La superficie es un cuenco que solo toca el plano en el origen.` }
+    ? { tone: 'good' as const, text: (en ? `All five tests agree: $\\mat{A}$ is **positive definite**. The surface is a bowl that touches the plane only at the origin.` : `Las cinco pruebas coinciden: $\\mat{A}$ es **definida positiva**. La superficie es un cuenco que solo toca el plano en el origen.`) }
     : {
         tone: 'warn' as const,
-        text: `Las cinco pruebas coinciden: $\\mat{A}$ **no** es definida positiva (es ${kind}). Testigo: $\\vb{x} = (${tnc(wit[0], 2)}, ${tnc(wit[1], 2)})$ da $\\vb{x}\\T\\mat{A}\\vb{x} = ${tnc(lmin, 2)} \\le 0$.`,
+        text: (en ? `All five tests agree: $\\mat{A}$ is **not** positive definite (it is ${kind}). Witness: $\\vb{x} = (${tnc(wit[0], 2)}, ${tnc(wit[1], 2)})$ gives $\\vb{x}\\T\\mat{A}\\vb{x} = ${tnc(lmin, 2)} \\le 0$.` : `Las cinco pruebas coinciden: $\\mat{A}$ **no** es definida positiva (es ${kind}). Testigo: $\\vb{x} = (${tnc(wit[0], 2)}, ${tnc(wit[1], 2)})$ da $\\vb{x}\\T\\mat{A}\\vb{x} = ${tnc(lmin, 2)} \\le 0$.`),
       };
 
   const cam: Vec3 = narrow ? [4.9, -5.9, 3.7] : [4.3, -5.1, 3.2];
   const legend = [
     { label: '$\\vb{x}\\T\\mat{A}\\vb{x} > 0$', color: 'var(--div-pos)', kind: 'area' as const },
     { label: '$\\vb{x}\\T\\mat{A}\\vb{x} < 0$', color: 'var(--div-neg)', kind: 'area' as const },
-    { label: 'forma sobre $\\norm{\\vb{x}} = 1$', color: 'var(--ink)', kind: 'line' as const },
-    ...(nullDirs.length ? [{ label: 'rectas con $\\vb{x}\\T\\mat{A}\\vb{x} = 0$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+    { label: (en ? 'form on $\\norm{\\vb{x}} = 1$' : 'forma sobre $\\norm{\\vb{x}} = 1$'), color: 'var(--ink)', kind: 'line' as const },
+    ...(nullDirs.length ? [{ label: (en ? 'lines with $\\vb{x}\\T\\mat{A}\\vb{x} = 0$' : 'rectas con $\\vb{x}\\T\\mat{A}\\vb{x} = 0$'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
   ];
 
   const pivTex =
     Math.abs(a) <= TOL
-      ? `d_1 = ${tnc(a)}: \\text{sin pivote}`
+      ? `d_1 = ${tnc(a)}: \\text{${en ? "no pivot" : "sin pivote"}}`
       : `d_1 = ${tnc(a)},\\; d_2 = c - \\tfrac{b^2}{a} = ${tnc(d2)}`;
   const cholTex = L
     ? `\\mat{L} = \\begin{bmatrix} ${tnc(L[0][0])} & 0 \\\\ ${tnc(L[1][0])} & ${tnc(L[1][1])} \\end{bmatrix}`
     : !(a > TOL)
-      ? `\\ell_{11} = \\sqrt{${tnc(a)}}\\;\\text{no vale}`
-      : `\\ell_{22} = \\sqrt{${tnc(c - (b * b) / a)}}\\;\\text{no vale}`;
+      ? `\\ell_{11} = \\sqrt{${tnc(a)}}\\;\\text{${en ? "invalid" : "no vale"}}`
+      : `\\ell_{22} = \\sqrt{${tnc(c - (b * b) / a)}}\\;\\text{${en ? "invalid" : "no vale"}}`;
 
   return (
     <Widget
-      hint="Mueve $a$, $b$ y $c$ (o elige un ejemplo) e intenta que los cinco indicadores discrepen. Arrastra la escena para girarla; la altura está normalizada por el mayor $\abs{\lambda}$."
+      locale={locale}
+      hint={en ? "Move $a$, $b$, and $c$ (or choose an example) and try to make the five indicators disagree. Drag to rotate the scene; height is normalized by the largest $\\abs{\\lambda}$." : "Mueve $a$, $b$ y $c$ (o elige un ejemplo) e intenta que los cinco indicadores discrepen. Arrastra la escena para girarla; la altura está normalizada por el mayor $\\abs{\\lambda}$."}
       onReset={() => {
         setAbc(PRESETS[0].abc);
         setPreset(PRESETS[0].name);
@@ -244,14 +247,14 @@ function Dashboard() {
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={en ? "Examples" : "Ejemplos"}
             value={preset}
             onChange={(v) => {
               setPreset(v);
               const p = PRESETS.find((pp) => pp.name === v);
               if (p) setAbc(p.abc);
             }}
-            options={[...PRESETS.map((p) => ({ value: p.name, label: p.name })), ...(preset === CUSTOM ? [{ value: CUSTOM, label: CUSTOM }] : [])]}
+            options={[...PRESETS.map((p, i) => ({ value: p.name, label: en ? ['Positive definite', 'Positive entries, indefinite', 'Semidefinite (rank 1)', 'Diagonal: one zero eigenvalue', 'Negative definite', 'Nearly singular'][i] : p.name })), ...(preset === CUSTOM ? [{ value: CUSTOM, label: en ? "Custom" : CUSTOM }] : [])]}
           />
           <LiveTex tex={`\\mat{A} = \\begin{bmatrix} a & b \\\\ b & c \\end{bmatrix} = \\begin{bmatrix} ${tnc(a)} & ${tnc(b)} \\\\ ${tnc(b)} & ${tnc(c)} \\end{bmatrix}`} />
           <Slider label="$a = a_{11}$" value={a} min={-2.5} max={2.5} step={0.05} format={(x) => fmt(x, 2)} onChange={(v) => set(0, v)} />
@@ -262,7 +265,7 @@ function Dashboard() {
       readouts={
         <Callout tone={status.tone}>
           <RichText text={status.text} />
-          {!agree && <RichText text=" (Discrepancia por redondeo en la frontera.)" />}
+          {!agree && <RichText text={en ? " (Rounding discrepancy at the boundary.)" : " (Discrepancia por redondeo en la frontera.)"} />}
         </Callout>
       }
     >
@@ -270,7 +273,7 @@ function Dashboard() {
         <Legend items={legend} />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 320 : 380} extent={2} camera={cam} axisLabels={false} ariaLabel="Superficie de la forma cuadrática xᵀAx coloreada por signo">
+        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 320 : 380} extent={2} camera={cam} axisLabels={false} ariaLabel={en ? "Quadratic form surface xᵀAx colored by sign" : "Superficie de la forma cuadrática xᵀAx coloreada por signo"}>
           <FormSurface a={a} b={b} c={c} rho={rho} colors={[t.divNeg, t.divMid, t.divPos]} />
           <Line points={floorRing} color={t.ink3} lineWidth={1} dashed dashSize={0.06} gapSize={0.05} />
           <Line points={ring} color={t.ink} lineWidth={2.5} />
@@ -300,19 +303,19 @@ function Dashboard() {
           marginTop: 'var(--s-3)',
         }}
       >
-        <TestCard n={1} title="Signo de la forma" v={vForm}>
+        <TestCard locale={locale} n={1} title={en ? "Sign of the form" : "Signo de la forma"} v={vForm}>
           <Tex>{`\\min_{\\norm{\\vb{x}}=1} \\vb{x}\\T\\mat{A}\\vb{x} = ${tnc(lmin)}`}</Tex>
         </TestCard>
-        <TestCard n={2} title="Autovalores" v={vEig}>
+        <TestCard locale={locale} n={2} title={en ? "Eigenvalues" : "Autovalores"} v={vEig}>
           <Tex>{`\\lambda_1 = ${tnc(e.l1)},\\; \\lambda_2 = ${tnc(e.l2)}`}</Tex>
         </TestCard>
-        <TestCard n={3} title="Pivotes (sin intercambios)" v={vPiv}>
+        <TestCard locale={locale} n={3} title={en ? "Pivots (no swaps)" : "Pivotes (sin intercambios)"} v={vPiv}>
           <Tex>{pivTex}</Tex>
         </TestCard>
-        <TestCard n={4} title="Menores principales líderes" v={vMin}>
+        <TestCard locale={locale} n={4} title={en ? "Leading principal minors" : "Menores principales líderes"} v={vMin}>
           <Tex>{`\\Delta_1 = ${tnc(a)},\\; \\Delta_2 = ${tnc(D2)}`}</Tex>
         </TestCard>
-        <TestCard n={5} title="Cholesky" v={vChol}>
+        <TestCard locale={locale} n={5} title="Cholesky" v={vChol}>
           <Tex>{cholTex}</Tex>
         </TestCard>
       </div>

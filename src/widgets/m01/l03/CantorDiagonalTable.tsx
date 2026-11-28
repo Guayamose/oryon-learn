@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Select, Slider, Toggle, Button, Readout, Callout, RichText, Tex, Player, useStepper, Legend, useWidth } from '@/widgets/kit';
 import { buildList, type EnumKind, type ListOp } from './lib';
@@ -26,7 +28,9 @@ const KINDS: { value: EnumKind; label: string }[] = [
  * Interactivo 3 de m01-l03: el argumento diagonal sobre una enumeración de sucesiones binarias, con parches que
  * insertan la diagonal en la lista y edición de bits; la diagonal construida siempre difiere de cada fila.
  */
-export default function CantorDiagonalTable() {
+export default function CantorDiagonalTable({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+  const seqName = (text: string) => en ? tr(text).replace(' en binario, al revés', ' in reverse binary').replace('diagonal insertada (parche ', 'inserted diagonal (patch ').replace(' (editada)', ' (edited)') : text;
   const [kind, setKind] = useState<EnumKind>('mix');
   const [ops, setOps] = useState<ListOp[]>([]);
   const [at, setAt] = useState(0);
@@ -90,22 +94,22 @@ export default function CantorDiagonalTable() {
   const selBit = sel !== null && sel < R ? list.row(sel).f(sel) : 0;
 
   return (
-    <Widget
-      hint="Reproduce para recorrer la diagonal. Toca una celda para cambiar ese bit e inserta d para parchear la lista."
+    <Widget locale={locale}
+      hint={tr("Reproduce para recorrer la diagonal. Toca una celda para cambiar ese bit e inserta d para parchear la lista.")}
       onReset={reset}
       controls={
         <>
           <Select
-            label="Lista inicial"
+            label={tr("Lista inicial")}
             value={kind}
             onChange={(k) => {
               setKind(k);
               setOps([]);
               replay();
             }}
-            options={KINDS}
+            options={KINDS.map((item) => ({ ...item, label: tr(item.label) }))}
           />
-          <Slider label="Insertar $d$ en la fila" value={at} min={0} max={R - 1} step={1} onChange={setAt} color={C_DIAG} />
+          <Slider label={tr("Insertar $d$ en la fila")} value={at} min={0} max={R - 1} step={1} onChange={setAt} color={C_DIAG} />
           <Button
             variant="primary"
             onClick={() => {
@@ -114,19 +118,18 @@ export default function CantorDiagonalTable() {
               replay();
             }}
           >
-            Insertar d en la lista
-          </Button>
-          <Toggle label="Leer como subconjuntos de $\N$" checked={asSets} onChange={setAsSets} />
+            {""}{tr("Insertar d en la lista")}{"\n          "}</Button>
+          <Toggle label={tr("Leer como subconjuntos de $\\N$")} checked={asSets} onChange={setAsSets} />
         </>
       }
       readouts={
         <>
-          <Readout label="Parches aplicados" value={`${patches}`} />
-          <Readout label={`¿Está $${dname}$ en la lista?`} value="no" emphasis />
+          <Readout label={tr("Parches aplicados")} value={`${patches}`} />
+          <Readout label={en ? `Is ${dname}$ in the list?` : `¿Está ${dname}$ en la lista?`} value="no" emphasis />
           {selRow && sel !== null && (
             <Readout
-              label={`$${dname}$ frente a $${sname}_{${sel}}$ en la posición ${sel}`}
-              value={asSets ? `${sel} ${selBit ? '∈' : '∉'} S${sel}, así que ${sel} ${selBit ? '∉' : '∈'} D` : `${1 - selBit} ≠ ${selBit}`}
+              label={`${dname}$ ${en ? "versus" : "frente a"} ${sname}_{${sel}}$ ${en ? "at position" : "en la posición"} ${sel}`}
+              value={asSets ? `${sel} ${selBit ? '∈' : '∉'} S${sel}, ${en ? "so" : "así que"} ${sel} ${selBit ? '∉' : '∈'} D` : `${1 - selBit} ≠ ${selBit}`}
               color={C_DIAG}
             />
           )}
@@ -134,14 +137,14 @@ export default function CantorDiagonalTable() {
             <RichText
               text={
                 lastOp && lastOp.k === 'insert'
-                  ? `Has insertado la diagonal anterior en la fila ${lastOp.at}. La lista nueva tiene su propia diagonal, otra sucesión que difiere de la insertada en la posición ${lastOp.at}. Ningún parche termina el trabajo.`
+                  ? (en ? `You inserted the previous diagonal into row ${lastOp.at}. The new list has its own diagonal, another sequence differing from the inserted one at position ${lastOp.at}. No patch finishes the job.` : `Has insertado la diagonal anterior en la fila ${lastOp.at}. La lista nueva tiene su propia diagonal, otra sucesión que difiere de la insertada en la posición ${lastOp.at}. Ningún parche termina el trabajo.`)
                   : lastOp && lastOp.k === 'flip'
-                    ? `Has cambiado el bit ${lastOp.i} de la fila ${lastOp.n}.${lastOp.i === lastOp.n ? ' Era un bit diagonal, así que $d$ ha cambiado con él.' : ' No era diagonal: $d$ no cambia.'}`
+                    ? (en ? `You changed bit ${lastOp.i} of row ${lastOp.n}.${lastOp.i === lastOp.n ? ' It was diagonal, so $d$ changed too.' : ' It was not diagonal, so $d$ does not change.'}` : `Has cambiado el bit ${lastOp.i} de la fila ${lastOp.n}.${lastOp.i === lastOp.n ? ' Era un bit diagonal, así que $d$ ha cambiado con él.' : ' No era diagonal: $d$ no cambia.'}`)
                     : kind === 'finite'
-                      ? 'La fila $n$ es $n$ escrito en binario al revés: la lista contiene todas las sucesiones con un número finito de unos. Como el bit $k$ de $k$ es siempre 0 (porque $k < 2^k$), la diagonal es $111\\ldots$, que tiene infinitos unos y no está.'
+                      ? tr("La fila $n$ es $n$ escrito en binario al revés: la lista contiene todas las sucesiones con un número finito de unos. Como el bit $k$ de $k$ es siempre 0 (porque $k < 2^k$), la diagonal es $111\\ldots$, que tiene infinitos unos y no está.")
                       : asSets
-                        ? `$D = \\{k : k \\notin S_k\\}$ empieza por $\\{${dSet.slice(0, 6).join(', ')}${dSet.length > 6 ? ', \\dots' : ''}\\}$. Si fuera $S_m$ para algún $m$, entonces $m \\in D \\iff m \\notin S_m = D$.`
-                        : 'La diagonal invertida $d_k = 1 - s_k(k)$ difiere de cada fila $s_k$ al menos en la posición $k$.'
+                        ? `$D = \\{k : k \\notin S_k\\}$ ${en ? 'starts with' : 'empieza por'} $\\{${dSet.slice(0, 6).join(', ')}${dSet.length > 6 ? ', \\dots' : ''}\\}$. ${en ? 'If it were $S_m$ for some $m$, then' : 'Si fuera $S_m$ para algún $m$, entonces'} $m \\in D \\iff m \\notin S_m = D$.`
+                        : tr("La diagonal invertida $d_k = 1 - s_k(k)$ difiere de cada fila $s_k$ al menos en la posición $k$.")
               }
             />
           </Callout>
@@ -149,7 +152,7 @@ export default function CantorDiagonalTable() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <div role="table" aria-label="Enumeración de sucesiones binarias" style={{ display: 'grid', gridTemplateColumns: cols, gap: 3, minWidth: 0 }}>
+        <div role="table" aria-label={tr("Enumeración de sucesiones binarias")} style={{ display: 'grid', gridTemplateColumns: cols, gap: 3, minWidth: 0 }}>
           {/* cabecera */}
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', display: 'flex', alignItems: 'end' }}>
             {asSets ? 'i ∈ ?' : 'i'}
@@ -160,14 +163,14 @@ export default function CantorDiagonalTable() {
             </div>
           ))}
           <div />
-          {showDesc && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', alignSelf: 'end' }}>{asSets ? 'como conjunto' : 'descripción'}</div>}
+          {showDesc && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', alignSelf: 'end' }}>{asSets ? tr("como conjunto") : tr("descripción")}</div>}
 
           {/* filas de la lista */}
           {rows.map((r, n) => {
             const isSel = sel === n;
             return (
               <div key={n} role="row" style={{ display: 'contents' }}>
-                <button type="button" onClick={() => setSel(n)} style={{ ...cellBase, justifyContent: 'flex-start', background: isSel ? 'var(--surface-3)' : 'transparent', paddingLeft: 4, cursor: 'pointer' }} aria-label={`Seleccionar fila ${n}`}>
+                <button type="button" onClick={() => setSel(n)} style={{ ...cellBase, justifyContent: 'flex-start', background: isSel ? 'var(--surface-3)' : 'transparent', paddingLeft: 4, cursor: 'pointer' }} aria-label={`${en ? "Select row" : "Seleccionar fila"} ${n}`}>
                   {label(sname, n, r.name.startsWith('diagonal') ? C_DIAG : undefined)}
                 </button>
                 {bits[n].map((b, i) => {
@@ -181,7 +184,7 @@ export default function CantorDiagonalTable() {
                         setOps((o) => [...o, { k: 'flip', n, i }]);
                         setSel(n);
                       }}
-                      aria-label={`Bit ${i} de la fila ${n}: ${b}`}
+                      aria-label={`Bit ${i} ${en ? "of row" : "de la fila"} ${n}: ${b}`}
                       style={{
                         ...cellBase,
                         cursor: 'pointer',
@@ -199,7 +202,7 @@ export default function CantorDiagonalTable() {
                 <div style={{ ...cellBase, color: 'var(--ink-3)' }}>…</div>
                 {showDesc && (
                   <div style={{ fontSize: 'var(--text-xs)', color: r.name.startsWith('diagonal') ? 'var(--ink)' : 'var(--ink-2)', display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                    {asSets ? <Tex>{r.set}</Tex> : r.name}
+                    {asSets ? <Tex>{r.set}</Tex> : seqName(r.name)}
                   </div>
                 )}
               </div>
@@ -248,18 +251,18 @@ export default function CantorDiagonalTable() {
           <div style={{ marginTop: 6, fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
             {sel !== null && sel < R ? (
               <>
-                Fila <Tex>{`${sname}_{${sel}}`}</Tex>: {asSets ? <Tex>{rows[sel].set}</Tex> : rows[sel].name}.{' '}
+                {""}{tr("Fila")}{" "}<Tex>{`${sname}_{${sel}}`}</Tex>: {asSets ? <Tex>{rows[sel].set}</Tex> : seqName(rows[sel].name)}.{' '}
               </>
             ) : null}
             <Tex>{asSets ? 'D = \\{k : k \\notin S_k\\}' : 'd_k = 1 - s_k(k)'}</Tex>
           </div>
         )}
         <div style={{ display: 'grid', gap: '0.45rem', marginTop: '0.6rem', minWidth: 0 }}>
-          <Player stepper={stepper} label={(s) => (s >= R ? 'completa' : s === 0 ? 'inicio' : `posición ${s - 1}`)} />
+          <Player locale={locale} stepper={stepper} label={(s) => (s >= R ? tr("completa") : s === 0 ? tr("inicio") : `${en ? "position" : "posición"} ${s - 1}`)} />
           <Legend
             items={[
-              { label: 'bit 1 de la lista', color: C_ONE, kind: 'area' },
-              { label: 'diagonal y su inversión', color: C_DIAG, kind: 'area' },
+              { label: tr("bit 1 de la lista"), color: C_ONE, kind: 'area' },
+              { label: tr("diagonal y su inversión"), color: C_DIAG, kind: 'area' },
             ]}
           />
         </div>

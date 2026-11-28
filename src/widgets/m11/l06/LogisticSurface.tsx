@@ -54,7 +54,8 @@ function boundary(w: Pt, b: number): [Pt, Pt] | null {
   return pts.length >= 2 ? [pts[0], pts[1]] : null;
 }
 
-export default function LogisticSurface() {
+export default function LogisticSurface({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const narrow = useNarrow();
   const [mode, setMode] = useState<'solapados' | 'separables'>('solapados');
@@ -104,10 +105,10 @@ export default function LogisticSurface() {
 
   const status = separatesAll
     ? mode === 'separables'
-      ? { tone: 'warn' as const, text: 'La frontera separa todos los puntos: multiplicar $(\\vb{w}, b)$ por $s > 1$ siempre baja la pérdida (mira la curva). El ínfimo es 0 y no se alcanza.' }
-      : { tone: 'info' as const, text: 'La frontera clasifica bien todos los puntos.' }
+      ? { tone: 'warn' as const, text: (en ? 'The boundary separates all points: multiplying $(\\vb{w}, b)$ by $s > 1$ always lowers loss (see the curve). The infimum is 0 and is not attained.' : 'La frontera separa todos los puntos: multiplicar $(\\vb{w}, b)$ por $s > 1$ siempre baja la pérdida (mira la curva). El ínfimo es 0 y no se alcanza.') }
+      : { tone: 'info' as const, text: (en ? 'The boundary classifies every point correctly.' : 'La frontera clasifica bien todos los puntos.') }
     : mle && Math.abs(loss - lossMle) < 2e-4
-      ? { tone: 'good' as const, text: 'Estás en el máximo de verosimilitud: el mínimo de la curva cae en $s = 1$.' }
+      ? { tone: 'good' as const, text: (en ? 'You are at maximum likelihood: the curve minimum is at $s = 1$.' : 'Estás en el máximo de verosimilitud: el mínimo de la curva cae en $s = 1$.') }
       : null;
 
   return (
@@ -116,37 +117,37 @@ export default function LogisticSurface() {
         setMode('solapados');
         setParams(INIT.w1, INIT.w2, INIT.b);
       }}
-      hint="Mueve $w_1$, $w_2$ y $b$ y gira la escena arrastrando. Pulsa «Máxima verosimilitud» y después cambia a datos separables."
+      hint={en ? "Move $w_1$, $w_2$ and $b$ and drag to rotate the scene. Press “Maximum likelihood” and then switch to separable data." : "Mueve $w_1$, $w_2$ y $b$ y gira la escena arrastrando. Pulsa «Máxima verosimilitud» y después cambia a datos separables."}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={mode}
             options={[
-              { value: 'solapados', label: 'Solapados' },
+              { value: 'solapados', label: en ? 'Overlapping' : 'Solapados' },
               { value: 'separables', label: 'Separables' },
             ]}
             onChange={setMode}
           />
-          <ControlGroup title="Parámetros">
+          <ControlGroup title={en ? "Parameters" : "Parámetros"}>
             <Slider label="$w_1$" value={w1} min={-6} max={6} step={0.05} color="var(--viz-2)" onChange={setW1} />
             <Slider label="$w_2$" value={w2} min={-6} max={6} step={0.05} color="var(--viz-3)" onChange={setW2} />
             <Slider label="$b$" value={b} min={-4} max={4} step={0.05} color="var(--ink-3)" onChange={setB} />
           </ControlGroup>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button variant="primary" disabled={!mle} onClick={() => mle && setParams(mle.w[0], mle.w[1], mle.b)}>
-              Máxima verosimilitud
+              {en ? 'Maximum likelihood' : 'Máxima verosimilitud'}
             </Button>
-            <Button onClick={() => setParams(2, 1, 0)}>Posterior verdadera</Button>
+            <Button onClick={() => setParams(2, 1, 0)}>{en ? 'True posterior' : 'Posterior verdadera'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pérdida media $\hat{R}(\vb{w}, b)$" value={num(loss, 4)} emphasis />
-          <Readout label="Mínimo posible" value={mle ? num(lossMle, 4) : '0 (ínfimo, no se alcanza)'} />
-          <Readout label="Aciertos con umbral 0.5" value={`${correct} / ${N}`} />
-          <Readout label="$\norm{\vb{w}}$ y pendiente máxima $\norm{\vb{w}}/4$" value={`${num(nw, 2)} y ${num(nw / 4, 2)}`} />
+          <Readout label={en ? "Mean loss $\\hat{R}(\\vb{w}, b)$" : "Pérdida media $\\hat{R}(\\vb{w}, b)$"} value={num(loss, 4)} emphasis />
+          <Readout label={en ? "Possible minimum" : "Mínimo posible"} value={mle ? num(lossMle, 4) : (en ? '0 (infimum, not attained)' : '0 (ínfimo, no se alcanza)')} />
+          <Readout label={en ? "Correct at threshold 0.5" : "Aciertos con umbral 0.5"} value={`${correct} / ${N}`} />
+          <Readout label={en ? "$\\norm{\\vb{w}}$ and maximum slope $\\norm{\\vb{w}}/4$" : "$\\norm{\\vb{w}}$ y pendiente máxima $\\norm{\\vb{w}}/4$"} value={`${num(nw, 2)} ${en ? 'and' : 'y'} ${num(nw / 4, 2)}`} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -160,12 +161,12 @@ export default function LogisticSurface() {
           items={[
             { label: '$y = 1$', color: 'var(--viz-2)', kind: 'dot' },
             { label: '$y = 0$', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'frontera $p = 0.5$', color: 'var(--viz-5)', kind: 'line' },
+            { label: (en ? 'boundary $p = 0.5$' : 'frontera $p = 0.5$'), color: 'var(--viz-5)', kind: 'line' },
             { label: '$\\abs{y_i - p_i}$', color: 'var(--ink-2)', kind: 'line' },
           ]}
         />
       </div>
-      <Scene3D height={narrow ? 320 : 380} extent={EXT} axisLabels={false} camera={narrow ? [6.6, -7.4, 6.2] : [5.8, -6.6, 5.2]} ariaLabel="Superficie de probabilidad sigmoide sobre el plano, con los puntos de las dos clases a altura 0 y 1">
+      <Scene3D height={narrow ? 320 : 380} extent={EXT} axisLabels={false} camera={narrow ? [6.6, -7.4, 6.2] : [5.8, -6.6, 5.2]} ariaLabel={en ? "Sigmoid probability surface over the plane with two class points at heights 0 and 1" : "Superficie de probabilidad sigmoide sobre el plano, con los puntos de las dos clases a altura 0 y 1"}>
         <Surface f={f} x={[-EXT, EXT]} y={[-EXT, EXT]} resolution={56} opacity={0.72} colors={[t.seq[0], t.seq[2], t.seq[4]]} />
         {seg && (
           <>
@@ -183,15 +184,15 @@ export default function LogisticSurface() {
         <Label3D at={[-EXT, -EXT, ZS + 0.25]} tex="p = 1" color={t.ink2} />
       </Scene3D>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Pérdida media a lo largo del rayo $s\cdot(\vb{w}, b)$: $s = 1$ es la posición actual" />
+        <RichText text={en ? "Mean loss along the ray $s\\cdot(\\vb{w}, b)$: $s = 1$ is the current position" : "Pérdida media a lo largo del rayo $s\\cdot(\\vb{w}, b)$: $s = 1$ es la posición actual"} />
       </div>
       <LineChart
         height={narrow ? 170 : 190}
         marker={1}
         endDots={false}
-        series={[{ name: 'pérdida media', points: ray, color: 'var(--viz-5)' }]}
-        x={{ label: 'factor de escala s', domain: [0, 4] }}
-        y={{ label: 'pérdida media' }}
+        series={[{ name: (en ? 'mean loss' : 'pérdida media'), points: ray, color: 'var(--viz-5)' }]}
+        x={{ label: (en ? 'scale factor s' : 'factor de escala s'), domain: [0, 4] }}
+        y={{ label: (en ? 'mean loss' : 'pérdida media') }}
       />
     </Widget>
   );

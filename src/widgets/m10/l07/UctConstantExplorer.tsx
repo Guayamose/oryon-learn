@@ -59,7 +59,8 @@ function layout(m: MCTS<ReturnType<typeof c4New>>) {
   return rects;
 }
 
-export default function UctConstantExplorer() {
+export default function UctConstantExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const mounted = useMounted();
   const narrow = useNarrow();
   const [ref, width] = useWidth<HTMLDivElement>(640, 260);
@@ -143,45 +144,45 @@ export default function UctConstantExplorer() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Mueve c despacio de 0 a 3 y mira cómo pasa el árbol de una sola rama muy profunda a una búsqueda casi en anchura. Cada valor que dejes quieto juega 40 partidas contra UCT con c = √2."
+      hint={en ? "Move c slowly from 0 to 3 and see the tree change from a single deep branch to near breadth-first search. Each value left in place plays 40 games against UCT with c = √2." : "Mueve c despacio de 0 a 3 y mira cómo pasa el árbol de una sola rama muy profunda a una búsqueda casi en anchura. Cada valor que dejes quieto juega 40 partidas contra UCT con c = √2."}
       controls={
         <>
-          <Slider label="Constante de exploración $c$" value={c} min={0} max={3} step={0.05} onChange={(v) => setC(Math.round(v * 20) / 20)} format={fmtC} />
-          <Segmented label="Iteraciones por jugada" value={budget} onChange={setBudget} options={[{ value: '300', label: '300' }, { value: '1000', label: '1000' }]} />
+          <Slider label={en ? "Exploration constant $c$" : "Constante de exploración $c$"} value={c} min={0} max={3} step={0.05} onChange={(v) => setC(Math.round(v * 20) / 20)} format={fmtC} />
+          <Segmented label={en ? "Iterations per move" : "Iteraciones por jugada"} value={budget} onChange={setBudget} options={[{ value: '300', label: '300' }, { value: '1000', label: '1000' }]} />
         </>
       }
       readouts={
         tree ? (
           <>
-            <Readout label="Profundidad máxima del árbol" value={String(tree.maxDepth)} emphasis />
-            <Readout label="Profundidad media de los nodos" value={num(tree.meanDepth, 2)} />
-            <Readout label="Visitas al hijo más visitado" value={pct(tree.top, 0)} />
-            <Readout label="Columna elegida (la más visitada)" value={String(tree.best + 1)} />
+            <Readout label={en ? "Maximum tree depth" : "Profundidad máxima del árbol"} value={String(tree.maxDepth)} emphasis />
+            <Readout label={en ? "Mean node depth" : "Profundidad media de los nodos"} value={num(tree.meanDepth, 2)} />
+            <Readout label={en ? "Visits to most visited child" : "Visitas al hijo más visitado"} value={pct(tree.top, 0)} />
+            <Readout label={en ? "Chosen column (most visited)" : "Columna elegida (la más visitada)"} value={String(tree.best + 1)} />
             <Readout
-              label={`Puntos frente a UCT con c = √2 (${curRes?.n ?? 0} de ${GAMES} partidas)`}
-              value={curRes && curRes.n > 0 ? `${pct(curRes.pts / curRes.n, 0)} [${pct(wilson(curRes.pts, curRes.n)[0], 0)}, ${pct(wilson(curRes.pts, curRes.n)[1], 0)}]` : 'jugando…'}
+              label={`${en ? 'Points versus UCT with c = √2' : 'Puntos frente a UCT con c = √2'} (${curRes?.n ?? 0} ${en ? 'of' : 'de'} ${GAMES} ${en ? 'games' : 'partidas'})`}
+              value={curRes && curRes.n > 0 ? `${pct(curRes.pts / curRes.n, 0)} [${pct(wilson(curRes.pts, curRes.n)[0], 0)}, ${pct(wilson(curRes.pts, curRes.n)[1], 0)}]` : (en ? "playing…" : 'jugando…')}
             />
             {tree.maxDepth >= 12 && (
               <Callout tone="warn">
-                <RichText text={`Con $c = ${fmtC(c)}$ el árbol baja hasta ${tree.maxDepth} jugadas por una sola línea: el algoritmo se ha obsesionado con la primera rama que le pareció buena.`} />
+                <RichText text={en ? `With $c = ${fmtC(c)}$ the tree goes ${tree.maxDepth} moves deep along one line: the algorithm has fixated on the first branch that looked good.` : `Con $c = ${fmtC(c)}$ el árbol baja hasta ${tree.maxDepth} jugadas por una sola línea: el algoritmo se ha obsesionado con la primera rama que le pareció buena.`} />
               </Callout>
             )}
             {tree.maxDepth <= 5 && c >= 1.5 && (
               <Callout tone="info">
-                <RichText text="Las capas de 7, 49 y 343 nodos están casi completas: con tanta exploración UCT se parece a una búsqueda en anchura." />
+                <RichText text={en ? "The layers of 7, 49 and 343 nodes are almost complete: with so much exploration UCT resembles breadth-first search." : "Las capas de 7, 49 y 343 nodos están casi completas: con tanta exploración UCT se parece a una búsqueda en anchura."} />
               </Callout>
             )}
           </>
         ) : (
-          <Readout label="Estado" value="calculando…" />
+          <Readout label={en ? "Status" : "Estado"} value={en ? "calculating…" : "calculando…"} />
         )
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 4px 0.25rem' }}>
-          El árbol por profundidades: anchura = proporción de visitas; color = columna de la primera jugada
+          {en ? 'Tree by depth: width = visit share; color = first move column' : 'El árbol por profundidades: anchura = proporción de visitas; color = columna de la primera jugada'}
         </div>
-        <svg width={width} height={H + 4} role="img" aria-label="Árbol de MCTS por profundidades">
+        <svg width={width} height={H + 4} role="img" aria-label={en ? "MCTS tree by depth" : "Árbol de MCTS por profundidades"}>
           {Array.from({ length: ROWS + 1 }, (_, d) => (
             <text key={d} x={2} y={r2(d * rowH + rowH * 0.7)} style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-2)' }}>
               {d}
@@ -212,9 +213,9 @@ export default function UctConstantExplorer() {
             ))}
         </svg>
         <div style={{ marginTop: '0.75rem', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.75rem 0 0 0.25rem' }}>
-          {`Puntos de MCTS con c frente a MCTS con c = √2, ${B} iteraciones por jugada${running ? ' (jugando…)' : ''}`}
+          {en ? `MCTS with c versus MCTS with c = √2, ${B} iterations per move${running ? ' (playing…)' : ''}` : `Puntos de MCTS con c frente a MCTS con c = √2, ${B} iteraciones por jugada${running ? ' (jugando…)' : ''}`}
         </div>
-        <Plot x={[-0.1, 3.1]} y={[0, 1]} equal={false} height={narrow ? 180 : 200} grid="major" xStep={0.5} yStep={0.25} ticks xLabel="c" ariaLabel="Puntuación frente a la constante de exploración">
+        <Plot x={[-0.1, 3.1]} y={[0, 1]} equal={false} height={narrow ? 180 : 200} grid="major" xStep={0.5} yStep={0.25} ticks xLabel="c" ariaLabel={en ? "Score versus exploration constant" : "Puntuación frente a la constante de exploración"}>
           <Segment from={[-0.1, 0.5]} to={[3.1, 0.5]} color="var(--ink-3)" width={1.25} dashed />
           <Segment from={[c, 0]} to={[c, 1]} color="var(--accent)" width={1.5} opacity={0.6} />
           {points.map((p) => {
@@ -230,9 +231,9 @@ export default function UctConstantExplorer() {
         <div style={{ marginTop: 4 }}>
           <Legend
             items={[
-              { label: 'puntos por partida (victoria 1, tablas ½) e intervalo de Wilson al 95 %', color: VIZ(1), kind: 'dot' },
-              { label: '50 %: tan fuerte como el rival', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 'c actual', color: 'var(--accent)', kind: 'line' },
+              { label: (en ? "points per game (win 1, draw ½) and 95% Wilson interval" : 'puntos por partida (victoria 1, tablas ½) e intervalo de Wilson al 95 %'), color: VIZ(1), kind: 'dot' },
+              { label: (en ? "50%: as strong as the opponent" : '50 %: tan fuerte como el rival'), color: 'var(--ink-3)', kind: 'dash' },
+              { label: (en ? "current c" : 'c actual'), color: 'var(--accent)', kind: 'line' },
             ]}
           />
         </div>

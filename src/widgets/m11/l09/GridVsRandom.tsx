@@ -45,7 +45,8 @@ function bestOf(S: number[][], cells: number[]) {
   return b;
 }
 
-export default function GridVsRandom() {
+export default function GridVsRandom({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [surf, setSurf] = useState<SurfKey>('real');
   const [s, setS] = useState(3);
@@ -121,20 +122,20 @@ export default function GridVsRandom() {
   return (
     <Widget
       onReset={reset}
-      hint="Compara cuántas columnas distintas tocan los dos diseños. Pide otra muestra aleatoria varias veces y cambia a la superficie en la que importan los dos ejes."
+      hint={en ? "Compare how many distinct columns the two designs reach. Draw another random sample several times and switch to the surface where both axes matter." : "Compara cuántas columnas distintas tocan los dos diseños. Pide otra muestra aleatoria varias veces y cambia a la superficie en la que importan los dos ejes."}
       controls={
         <>
           <Segmented
-            label="Superficie"
+            label={en ? "Surface" : "Superficie"}
             value={surf}
             onChange={(v) => setSurf(v as SurfKey)}
             options={[
               { value: 'real', label: 'SGD real' },
-              { value: 'both', label: 'Importan los dos' },
+              { value: 'both', label: en ? 'Both matter' : 'Importan los dos' },
             ]}
           />
           <Segmented
-            label="Evaluaciones"
+            label={en ? "Evaluations" : "Evaluaciones"}
             value={String(s)}
             onChange={(v) => setS(Number(v))}
             options={[
@@ -143,25 +144,25 @@ export default function GridVsRandom() {
               { value: '5', label: '25' },
             ]}
           />
-          <Toggle label="Rejilla" checked={showGrid} onChange={setShowGrid} />
-          <Toggle label="Aleatoria" checked={showRand} onChange={setShowRand} />
-          <Button onClick={() => setSeed((x) => x + 1)}>Otra muestra aleatoria</Button>
+          <Toggle label={en ? "Grid" : "Rejilla"} checked={showGrid} onChange={setShowGrid} />
+          <Toggle label={en ? "Random" : "Aleatoria"} checked={showRand} onChange={setShowRand} />
+          <Button onClick={() => setSeed((x) => x + 1)}>{en ? 'Another random sample' : 'Otra muestra aleatoria'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Óptimo de las 576 celdas" value={num(opt, 4)} />
-          <Readout label="Valores de $\eta_0$: rejilla / aleatoria" value={`${distinct(gridCells)} / ${distinct(randCells)}`} />
-          <Readout label="Mejor de la rejilla" value={num(val(gBest), 4)} color={C_GRID} emphasis />
-          <Readout label="Mejor de esta muestra aleatoria" value={num(val(rBest), 4)} color={C_RAND} emphasis />
-          <Readout label="Media de 2000 muestras aleatorias" value={num(mc.best, 4)} />
-          <Readout label="Exceso: rejilla / media aleatoria" value={`${num(val(gBest) - opt, 4)} / ${num(mc.best - opt, 4)}`} />
+          <Readout label={en ? "Optimum over all 576 cells" : "Óptimo de las 576 celdas"} value={num(opt, 4)} />
+          <Readout label={en ? "Values of $\\eta_0$: grid / random" : "Valores de $\\eta_0$: rejilla / aleatoria"} value={`${distinct(gridCells)} / ${distinct(randCells)}`} />
+          <Readout label={en ? "Best grid result" : "Mejor de la rejilla"} value={num(val(gBest), 4)} color={C_GRID} emphasis />
+          <Readout label={en ? "Best in this random sample" : "Mejor de esta muestra aleatoria"} value={num(val(rBest), 4)} color={C_RAND} emphasis />
+          <Readout label={en ? "Mean of 2000 random samples" : "Media de 2000 muestras aleatorias"} value={num(mc.best, 4)} />
+          <Readout label={en ? "Excess: grid / random mean" : "Exceso: rejilla / media aleatoria"} value={`${num(val(gBest) - opt, 4)} / ${num(mc.best - opt, 4)}`} />
           <Callout tone={surf === 'real' ? (mc.best < val(gBest) ? 'good' : 'info') : 'info'}>
             <RichText
               text={
                 surf === 'real'
-                  ? `La rejilla de ${s * s} puntos solo prueba ${s} valores de $\\eta_0$, el único que importa: cada columna repite ${s} veces casi la misma pérdida. La aleatoria prueba de media ${num(mc.distinct, 1)} valores distintos y su mejor resultado medio, ${num(mc.best, 4)}, ${mc.best < val(gBest) ? 'mejora' : 'iguala'} al de la rejilla, ${num(val(gBest), 4)}.`
-                  : `Si los dos ejes pesan lo mismo, la rejilla deja de malgastar evaluaciones: su mejor valor, ${num(val(gBest), 4)}, es comparable a la media aleatoria, ${num(mc.best, 4)}. La ventaja de la aleatoria nace de la baja dimensionalidad efectiva.`
+                  ? (en ? `The ${s * s}-point grid tests only ${s} values of $\\eta_0$, the only one that matters: each column repeats nearly the same loss ${s} times. Random search tests ${num(mc.distinct, 1)} distinct values on average and its mean best result, ${num(mc.best, 4)}, ${mc.best < val(gBest) ? 'improves on' : 'matches'} the grid result, ${num(val(gBest), 4)}.` : `La rejilla de ${s * s} puntos solo prueba ${s} valores de $\\eta_0$, el único que importa: cada columna repite ${s} veces casi la misma pérdida. La aleatoria prueba de media ${num(mc.distinct, 1)} valores distintos y su mejor resultado medio, ${num(mc.best, 4)}, ${mc.best < val(gBest) ? 'mejora' : 'iguala'} al de la rejilla, ${num(val(gBest), 4)}.`)
+                  : (en ? `When both axes matter equally, the grid no longer wastes evaluations: its best value, ${num(val(gBest), 4)}, is comparable to the random mean, ${num(mc.best, 4)}. Random search gains its advantage from low effective dimensionality.` : `Si los dos ejes pesan lo mismo, la rejilla deja de malgastar evaluaciones: su mejor valor, ${num(val(gBest), 4)}, es comparable a la media aleatoria, ${num(mc.best, 4)}. La ventaja de la aleatoria nace de la baja dimensionalidad efectiva.`)
               }
             />
           </Callout>
@@ -169,7 +170,7 @@ export default function GridVsRandom() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={surf === 'real' ? 'Entropía cruzada de validación (azul más intenso, mejor)' : 'Modelo con los dos ejes igual de importantes (azul más intenso, mejor)'} />
+        <RichText text={surf === 'real' ? (en ? 'Validation cross-entropy (darker blue is better)' : 'Entropía cruzada de validación (azul más intenso, mejor)') : (en ? 'Model with both axes equally important (darker blue is better)' : 'Modelo con los dos ejes igual de importantes (azul más intenso, mejor)')} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -181,9 +182,9 @@ export default function GridVsRandom() {
           grid={false}
           xTicks={decadeTicks(e0, e1)}
           yTicks={decadeTicks(a0, a1)}
-          xLabel="tasa de aprendizaje η₀ (escala log)"
-          yLabel="regularización α"
-          ariaLabel="Mapa de calor de la pérdida de validación con los puntos de la rejilla y de la búsqueda aleatoria"
+          xLabel={en ? "learning rate η₀ (log scale)" : "tasa de aprendizaje η₀ (escala log)"}
+          yLabel={en ? "regularization α" : "regularización α"}
+          ariaLabel={en ? "Validation loss heatmap with grid and random search points" : "Mapa de calor de la pérdida de validación con los puntos de la rejilla y de la búsqueda aleatoria"}
         >
           {S.map((row, i) =>
             row.map((v, j) => (
@@ -200,7 +201,7 @@ export default function GridVsRandom() {
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-        <RichText text="Proyección sobre $\eta_0$: la mejor pérdida de cada columna y los valores que prueba cada diseño" />
+        <RichText text={en ? "Projection onto $\\eta_0$: the best loss in each column and the values tested by each design" : "Proyección sobre $\\eta_0$: la mejor pérdida de cada columna y los valores que prueba cada diseño"} />
       </div>
       <Frame
         width={W}
@@ -210,7 +211,7 @@ export default function GridVsRandom() {
         sy={psy}
         xTicks={decadeTicks(e0, e1)}
         yTicks={linearTicks(py0, py1, 3).map((t) => ({ v: t.v, label: narrow ? undefined : t.label }))}
-        ariaLabel="Proyección de las evaluaciones sobre el eje de la tasa de aprendizaje"
+        ariaLabel={en ? "Projection of evaluations onto the learning-rate axis" : "Proyección de las evaluaciones sobre el eje de la tasa de aprendizaje"}
       >
         <path
           d={colMin.map((v, j) => `${j ? 'L' : 'M'}${sx(SURF_LOG_ETA0[j])},${psy(v)}`).join('')}
@@ -235,9 +236,9 @@ export default function GridVsRandom() {
       </Frame>
       <Legend
         items={[
-          { label: `rejilla (${s} x ${s})`, color: C_GRID, kind: 'dot' },
-          { label: `aleatoria (${s * s} puntos)`, color: C_RAND, kind: 'dot' },
-          { label: 'mejor pérdida de cada columna', color: 'var(--ink-2)', kind: 'line' },
+          { label: `${en ? 'grid' : 'rejilla'} (${s} x ${s})`, color: C_GRID, kind: 'dot' },
+          { label: `${en ? 'random' : 'aleatoria'} (${s * s} ${en ? 'points' : 'puntos'})`, color: C_RAND, kind: 'dot' },
+          { label: en ? 'best loss in each column' : 'mejor pérdida de cada columna', color: 'var(--ink-2)', kind: 'line' },
         ]}
       />
     </Widget>

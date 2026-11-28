@@ -228,7 +228,8 @@ const NG = 90;
 const ANGLES = Array.from({ length: 19 }, (_, i) => i * 5);
 const MAXL = 64;
 
-export default function RotationStaircase() {
+export default function RotationStaircase({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [deg, setDeg] = useState(30);
@@ -333,7 +334,7 @@ export default function RotationStaircase() {
   const sy2 = scaleOf(0.8, 1, H2 - mg.b, mg.t);
   const clampA = (v: number) => Math.max(0.8, Math.min(1, v));
 
-  const msg = !seq
+  const msg = english ? (!seq ? 'Calculating…' : deg === 0 || deg === 90 ? `With the corner aligned to the axes, ${need} leaves suffice for 95% accuracy: two splits describe it. Rotate the data.` : `Rotated ${deg}°, the tree needs ${Number.isFinite(need) ? need : `more than ${MAXL}`} leaves to reach 95%: each oblique edge is approximated by a staircase of axis-parallel splits. The MLP gets ${pct(accM, 1)} at any angle.`) : !seq
     ? 'Entrenando…'
     : deg === 0 || deg === 90
       ? `Con la esquina alineada con los ejes, ${need} hojas bastan para el 95 % de exactitud: dos cortes la describen. Gira los datos.`
@@ -346,18 +347,18 @@ export default function RotationStaircase() {
         setDeg(30);
         setL(6);
       }}
-      hint="Gira los datos con el ángulo y cambia el número de hojas del árbol. La línea discontinua es la frontera verdadera; los puntos, los 400 ejemplos de entrenamiento."
+      hint={english ? "Rotate the data by changing the angle and change the tree’s number of leaves. The dashed line is the true boundary; the points are the 400 training examples." : "Gira los datos con el ángulo y cambia el número de hojas del árbol. La línea discontinua es la frontera verdadera; los puntos, los 400 ejemplos de entrenamiento."}
       controls={
         <>
-          <Slider label="Ángulo de rotación θ (grados)" value={deg} min={0} max={90} step={5} onChange={(v) => setDeg(Math.round(v))} format={(v) => `${Math.round(v)}°`} />
-          <Slider label="Hojas del árbol L" value={L} min={2} max={32} step={1} onChange={(v) => setL(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={english ? "Rotation angle θ (degrees)" : "Ángulo de rotación θ (grados)"} value={deg} min={0} max={90} step={5} onChange={(v) => setDeg(Math.round(v))} format={(v) => `${Math.round(v)}°`} />
+          <Slider label={english ? "Tree leaves L" : "Hojas del árbol L"} value={L} min={2} max={32} step={1} onChange={(v) => setL(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Exactitud de prueba del árbol (${L} hojas)`} value={pct(accT, 1)} color="var(--viz-2)" />
-          <Readout label="Exactitud de prueba del MLP" value={pct(accM, 1)} color="var(--viz-1)" />
-          <Readout label="Hojas que necesita el árbol para el 95 %" value={!seq ? '…' : Number.isFinite(need) ? String(need) : `> ${MAXL}`} emphasis />
+          <Readout label={english ? `Tree test accuracy (${L} leaves)` : `Exactitud de prueba del árbol (${L} hojas)`} value={pct(accT, 1)} color="var(--viz-2)" />
+          <Readout label={english ? "MLP test accuracy" : "Exactitud de prueba del MLP"} value={pct(accM, 1)} color="var(--viz-1)" />
+          <Readout label={english ? "Tree leaves needed for 95%" : "Hojas que necesita el árbol para el 95 %"} value={!seq ? '…' : Number.isFinite(need) ? String(need) : `> ${MAXL}`} emphasis />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -366,13 +367,13 @@ export default function RotationStaircase() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: 10, justifyItems: 'center' }}>
-          {panel(urlT, `Árbol con ${L} hojas, datos rotados ${deg}°`)}
-          {panel(urlM, `MLP, datos rotados ${deg}°`)}
+          {panel(urlT, english ? `Tree with ${L} leaves, data rotated ${deg}°` : `Árbol con ${L} hojas, datos rotados ${deg}°`)}
+          {panel(urlM, english ? `MLP, data rotated ${deg}°` : `MLP, datos rotados ${deg}°`)}
         </div>
         <div style={{ ...panelTitle, marginTop: 8 }}>
-          <RichText text={`Exactitud de prueba frente al ángulo (árbol de ${L} hojas reentrenado en cada ángulo)`} />
+          <RichText text={english ? `Test accuracy versus angle (${L}-leaf tree retrained at each angle)` : `Exactitud de prueba frente al ángulo (árbol de ${L} hojas reentrenado en cada ángulo)`} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx2} sy={sy2} xTicks={[0, 15, 30, 45, 60, 75, 90].map((v) => ({ v, label: `${v}°` }))} yTicks={linearTicks(0.8, 1, 4).map((t) => ({ v: t.v, label: `${Math.round(t.v * 100)} %` }))} xLabel="ángulo θ" ariaLabel="Exactitud de prueba del árbol y del MLP en función del ángulo de rotación">
+        <Frame width={W} height={H2} m={mg} sx={sx2} sy={sy2} xTicks={[0, 15, 30, 45, 60, 75, 90].map((v) => ({ v, label: `${v}°` }))} yTicks={linearTicks(0.8, 1, 4).map((t) => ({ v: t.v, label: `${Math.round(t.v * 100)} %` }))} xLabel={english ? "angle θ" : "ángulo θ"} ariaLabel={english ? "Tree and MLP test accuracy versus rotation angle" : "Exactitud de prueba del árbol y del MLP en función del ángulo de rotación"}>
           {curve && <path d={pathOf(ANGLES.map((d, i) => [sx2(d), sy2(clampA(curve[i]))]))} fill="none" stroke="var(--viz-2)" strokeWidth={2} />}
           {curve && ANGLES.map((d, i) => <circle key={d} cx={sx2(d)} cy={sy2(clampA(curve[i]))} r={2.2} fill="var(--viz-2)" />)}
           {Number.isFinite(accM) && <line x1={mg.l} x2={W - mg.r} y1={sy2(clampA(accM))} y2={sy2(clampA(accM))} stroke="var(--viz-1)" strokeWidth={2} />}
@@ -381,10 +382,10 @@ export default function RotationStaircase() {
       </div>
       <Legend
         items={[
-          { label: 'árbol (CART, Gini)', color: 'var(--viz-2)', kind: 'line' },
+          { label: english ? 'tree (CART, Gini)' : 'árbol (CART, Gini)', color: 'var(--viz-2)', kind: 'line' },
           { label: 'MLP 2-16-16-1', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'clase 1 (rojo) y clase 0 (azul)', color: 'var(--div-pos)', kind: 'dot' },
-          { label: 'frontera verdadera', color: 'var(--ink)', kind: 'dash' },
+          { label: english ? 'class 1 (red) and class 0 (blue)' : 'clase 1 (rojo) y clase 0 (azul)', color: 'var(--div-pos)', kind: 'dot' },
+          { label: english ? 'true boundary' : 'frontera verdadera', color: 'var(--ink)', kind: 'dash' },
         ]}
       />
     </Widget>

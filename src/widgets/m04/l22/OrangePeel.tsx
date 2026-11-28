@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { Widget, Slider, Button, Toggle, Readout, Legend, RichText, useAnimationFrame } from '@/widgets/kit';
 import {
@@ -56,7 +58,8 @@ const unit = (a: V3): V3 => {
 };
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
-export default function OrangePeel() {
+export default function OrangePeel({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [rot, setRot] = useState<M3>(R0);
   const [axis, setAxis] = useState<V3>([0, 0, 1]);
@@ -171,33 +174,33 @@ export default function OrangePeel() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra la esfera para girarla. En $\R^3$ la banda $\abs{\langle x, a\rangle} \le t$ tiene exactamente una fracción $t$ del área. Sube $d$ a la derecha: la corteza y la banda se quedan con casi toda la masa, y a la vez."
+      hint={en ? "Drag the sphere to rotate it. In $\\R^3$ the band $\\abs{\\langle x, a\\rangle} \\le t$ contains exactly fraction $t$ of its area. Raise $d$ on the right: the shell and band simultaneously retain almost all mass." : "Arrastra la esfera para girarla. En $\\R^3$ la banda $\\abs{\\langle x, a\\rangle} \\le t$ tiene exactamente una fracción $t$ del área. Sube $d$ a la derecha: la corteza y la banda se quedan con casi toda la masa, y a la vez."}
       controls={
         <>
-          <Slider label="Semianchura de la banda $t$" value={t} min={0.02} max={0.5} step={0.01} onChange={setT} format={(v) => num(v, 2)} color="var(--viz-3)" />
-          <Slider label="Grosor de la corteza $\eps$" value={eps} min={0.01} max={0.3} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-2)" />
-          <Slider label="Dimensión $d$ (panel derecho)" value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
-          <Button onClick={newAxis}>Otro ecuador</Button>
-          <Toggle label="Girar sola" checked={spin} onChange={setSpin} />
+          <Slider label={en ? "Band half-width $t$" : "Semianchura de la banda $t$"} value={t} min={0.02} max={0.5} step={0.01} onChange={setT} format={(v) => num(v, 2)} color="var(--viz-3)" />
+          <Slider label={en ? "Shell thickness $\\eps$" : "Grosor de la corteza $\\eps$"} value={eps} min={0.01} max={0.3} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Dimension $d$ (right panel)" : "Dimensión $d$ (panel derecho)"} value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
+          <Button onClick={newAxis}>{en ? "Another equator" : "Otro ecuador"}</Button>
+          <Toggle label={en ? "Rotate automatically" : "Girar sola"} checked={spin} onChange={setSpin} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Puntos de la esfera de $\\R^3$ en la banda (${NPTS})`} value={`${pct(fracBand, 1)} (exacto: ${pct(Math.min(1, t), 0)})`} color="var(--viz-3)" />
-          <Readout label={`Volumen en la corteza, $1 - (1-\\eps)^{${d}}$`} value={pct(shellD, 1)} emphasis color="var(--viz-2)" />
-          <Readout label={`Área de la esfera de $\\R^{${d}}$ en la banda`} value={pct(sBandD, 1)} emphasis color="var(--viz-3)" />
-          <Readout label={`Volumen de la bola de $\\R^{${d}}$ en la banda`} value={pct(bBandD, 1)} />
-          <Readout label="Volumen en la corteza y en la banda a la vez (al menos)" value={pct(bothD, 1)} color="var(--viz-5)" />
+          <Readout label={`${en ? "Points on the sphere in" : "Puntos de la esfera de"} $\\R^3$ ${en ? "in the band" : "en la banda"} (${NPTS})`} value={`${pct(fracBand, 1)} (${en ? "exact" : "exacto"}: ${pct(Math.min(1, t), 0)})`} color="var(--viz-3)" />
+          <Readout label={`${en ? "Volume in shell" : "Volumen en la corteza"}, $1 - (1-\\eps)^{${d}}$`} value={pct(shellD, 1)} emphasis color="var(--viz-2)" />
+          <Readout label={`${en ? "Sphere area in" : "Área de la esfera de"} $\\R^{${d}}$ ${en ? "within the band" : "en la banda"}`} value={pct(sBandD, 1)} emphasis color="var(--viz-3)" />
+          <Readout label={`${en ? "Ball volume in" : "Volumen de la bola de"} $\\R^{${d}}$ ${en ? "within the band" : "en la banda"}`} value={pct(bBandD, 1)} />
+          <Readout label={en ? "Volume in both shell and band (at least)" : "Volumen en la corteza y en la banda a la vez (al menos)"} value={pct(bothD, 1)} color="var(--viz-5)" />
         </>
       }
     >
       <div style={twoCols(narrow, 0.95)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La esfera de $\R^3$: banda ecuatorial y silueta de la corteza" />
+            <RichText text={en ? "The sphere in $\\R^3$: equatorial band and shell outline" : "La esfera de $\\R^3$: banda ecuatorial y silueta de la corteza"} />
           </div>
           <div ref={refA} style={{ minWidth: 0, display: 'flex', justifyContent: 'center' }}>
             <svg
@@ -205,7 +208,7 @@ export default function OrangePeel() {
               width={S}
               height={S}
               role="img"
-              aria-label="Esfera que se puede girar con la banda ecuatorial resaltada"
+              aria-label={en ? "Rotatable sphere with equatorial band highlighted" : "Esfera que se puede girar con la banda ecuatorial resaltada"}
               style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'grab', userSelect: 'none' }}
               onPointerDown={onDown}
               onPointerMove={onMove}
@@ -242,10 +245,10 @@ export default function OrangePeel() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Fracción de la masa frente a la dimensión ($t = ${num(t, 2)}$, $\\eps = ${num(eps, 2)}$)`} />
+            <RichText text={`${en ? "Fraction of mass versus dimension" : "Fracción de la masa frente a la dimensión"} ($t = ${num(t, 2)}$, $\\eps = ${num(eps, 2)}$)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(Math.log10(2), 3)} yTicks={linearTicks(0, 1, 4)} xLabel="dimensión d (escala logarítmica)" ariaLabel="Fracción del volumen en la corteza y en la banda frente a la dimensión">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(Math.log10(2), 3)} yTicks={linearTicks(0, 1, 4)} xLabel={en ? "dimension d (log scale)" : "dimensión d (escala logarítmica)"} ariaLabel={en ? "Fraction of volume in shell and band versus dimension" : "Fracción del volumen en la corteza y en la banda frente a la dimensión"}>
               <path d={linePath(lx, shell, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
               <path d={linePath(lx, sBand, sxB, syB)} fill="none" stroke="var(--viz-3)" strokeWidth={2.4} />
               <path d={linePath(lx, bBand, sxB, syB)} fill="none" stroke="var(--viz-3)" strokeWidth={1.5} strokeDasharray="5 3" />
@@ -259,10 +262,10 @@ export default function OrangePeel() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'volumen en la corteza', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'área de la esfera en la banda', color: 'var(--viz-3)', kind: 'line' },
-                { label: 'volumen de la bola en la banda', color: 'var(--viz-3)', kind: 'dash' },
-                { label: 'corteza y banda a la vez (cota inferior)', color: 'var(--viz-5)', kind: 'line' },
+                { label: (en ? "volume in shell" : 'volumen en la corteza'), color: 'var(--viz-2)', kind: 'line' },
+                { label: (en ? "sphere area in band" : 'área de la esfera en la banda'), color: 'var(--viz-3)', kind: 'line' },
+                { label: (en ? "ball volume in band" : 'volumen de la bola en la banda'), color: 'var(--viz-3)', kind: 'dash' },
+                { label: (en ? "shell and band simultaneously (lower bound)" : 'corteza y banda a la vez (cota inferior)'), color: 'var(--viz-5)', kind: 'line' },
               ]}
             />
           </div>

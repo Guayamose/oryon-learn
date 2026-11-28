@@ -39,7 +39,8 @@ function Img8({ vals, fill, label, dim = false }: { vals: number[]; fill: (v: nu
 
 const CLASSES = Array.from({ length: 10 }, (_, c) => ({ value: String(c), label: `Dígito ${c}` }));
 
-export default function EigendigitsReconstruction() {
+export default function EigendigitsReconstruction({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [cls, setCls] = useState('3');
   const [ej, setEj] = useState(5);
   const [k, setK] = useState(10);
@@ -76,53 +77,53 @@ export default function EigendigitsReconstruction() {
         setK(10);
         setShowComps(true);
       }}
-      hint="Mueve $k$ de 0 a 64 y mira cuándo el dígito se vuelve legible. Después cambia de dígito: las componentes son las mismas para todos."
+      hint={en ? "Move $k$ from 0 to 64 and see when the digit becomes legible. Then change digit: the components are shared by all." : "Mueve $k$ de 0 a 64 y mira cuándo el dígito se vuelve legible. Después cambia de dígito: las componentes son las mismas para todos."}
       controls={
         <>
-          <Slider label="Número de componentes $k$" value={k} min={0} max={64} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-2)" />
-          <Select label="Clase del dígito" value={cls} options={CLASSES} onChange={setCls} />
-          <Slider label="Ejemplo de esa clase" value={ej} min={1} max={PER} step={1} onChange={setEj} format={(v) => String(v)} />
-          <Toggle label="Mostrar las 16 primeras componentes" checked={showComps} onChange={setShowComps} />
+          <Slider label={en ? "Number of components $k$" : "Número de componentes $k$"} value={k} min={0} max={64} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-2)" />
+          <Select label={en ? "Digit class" : "Clase del dígito"} value={cls} options={en ? CLASSES.map((c) => ({ ...c, label: 'Digit ' + c.value })) : CLASSES} onChange={setCls} />
+          <Slider label={en ? "Example of this class" : "Ejemplo de esa clase"} value={ej} min={1} max={PER} step={1} onChange={setEj} format={(v) => String(v)} />
+          <Toggle label={en ? "Show the first 16 components" : "Mostrar las 16 primeras componentes"} checked={showComps} onChange={setShowComps} />
         </>
       }
       readouts={
         <>
-          <Readout label="Varianza explicada con $k$ (entrenamiento)" value={`${num((k ? CUM[k - 1] : 0) * 100, 1)} %`} emphasis />
-          <Readout label="Error de este dígito $\lVert \mathbf{x} - \hat{\mathbf{x}} \rVert^2$" value={fx(R.err, 1)} color="var(--viz-8)" />
-          <Readout label="Error medio en prueba con $k$" value={fx(DIGITS_MSE_TEST[k], 1)} />
-          <Readout label="Error medio en entrenamiento con $k$" value={fx(DIGITS_MSE_TRAIN[k], 1)} />
+          <Readout label={en ? "Variance explained with $k$ (training)" : "Varianza explicada con $k$ (entrenamiento)"} value={`${num((k ? CUM[k - 1] : 0) * 100, 1)} %`} emphasis />
+          <Readout label={en ? "Error for this digit $\\lVert \\mathbf{x} - \\hat{\\mathbf{x}} \\rVert^2$" : "Error de este dígito $\\lVert \\mathbf{x} - \\hat{\\mathbf{x}} \\rVert^2$"} value={fx(R.err, 1)} color="var(--viz-8)" />
+          <Readout label={en ? "Mean test error with $k$" : "Error medio en prueba con $k$"} value={fx(DIGITS_MSE_TEST[k], 1)} />
+          <Readout label={en ? "Mean training error with $k$" : "Error medio en entrenamiento con $k$"} value={fx(DIGITS_MSE_TRAIN[k], 1)} />
           <Callout tone="info">
-            <RichText text={`Guardas ${k} números en lugar de 64 (${num((k / 64) * 100, 0)} %) más las componentes, que se comparten con todos los dígitos.`} />
+            <RichText text={en ? `You store ${k} numbers instead of 64 (${num((k / 64) * 100, 0)} %) plus components shared across all digits.` : `Guardas ${k} números en lugar de 64 (${num((k / 64) * 100, 0)} %) más las componentes, que se comparten con todos los dígitos.`} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.6rem', maxWidth: 520 }}>
         <figure style={{ margin: 0, minWidth: 0 }}>
-          <Img8 vals={x} fill={(v) => grey(v / 16)} label="Dígito original" />
+          <Img8 vals={x} fill={(v) => grey(v / 16)} label={en ? "Original digit" : "Dígito original"} />
           <figcaption style={{ ...panelTitle, margin: '0.25rem 0 0', textAlign: 'center' }}>original</figcaption>
         </figure>
         <figure style={{ margin: 0, minWidth: 0 }}>
-          <Img8 vals={R.xhat} fill={(v) => grey(v / 16)} label={`Reconstrucción con ${k} componentes`} />
+          <Img8 vals={R.xhat} fill={(v) => grey(v / 16)} label={`${en ? "Reconstruction with" : "Reconstrucción con"} ${k} ${en ? "components" : "componentes"}`} />
           <figcaption style={{ ...panelTitle, margin: '0.25rem 0 0', textAlign: 'center' }}>
-            <RichText text={`reconstrucción, $k = ${k}$`} />
+            <RichText text={`${en ? "reconstruction" : "reconstrucción"}, $k = ${k}$`} />
           </figcaption>
         </figure>
         <figure style={{ margin: 0, minWidth: 0 }}>
-          <Img8 vals={R.res} fill={(v) => div(v / 10)} label="Residuo" />
-          <figcaption style={{ ...panelTitle, margin: '0.25rem 0 0', textAlign: 'center' }}>residuo</figcaption>
+          <Img8 vals={R.res} fill={(v) => div(v / 10)} label={en ? "Residual" : "Residuo"} />
+          <figcaption style={{ ...panelTitle, margin: '0.25rem 0 0', textAlign: 'center' }}>{en ? "residual" : "residuo"}</figcaption>
         </figure>
       </div>
 
       {showComps && (
         <>
           <div style={{ ...panelTitle, marginTop: '0.7rem' }}>
-            <RichText text="Las 16 primeras componentes como imágenes (naranja positivo, azul negativo). Las usadas en la reconstrucción están a plena opacidad." />
+            <RichText text={en ? "The first 16 components as images (orange positive, blue negative). Components used in reconstruction are fully opaque." : "Las 16 primeras componentes como imágenes (naranja positivo, azul negativo). Las usadas en la reconstrucción están a plena opacidad."} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, minmax(0, 1fr))', gap: '0.3rem' }}>
             {DIGITS_COMPONENTS.slice(0, shownComps).map((v, j) => {
               const m = Math.max(...v.map(Math.abs));
-              return <Img8 key={j} vals={v} fill={(w) => div(w / m)} label={`Componente ${j + 1}`} dim={j >= k} />;
+              return <Img8 key={j} vals={v} fill={(w) => div(w / m)} label={`${en ? "Component" : "Componente"} ${j + 1}`} dim={j >= k} />;
             })}
           </div>
         </>
@@ -131,9 +132,9 @@ export default function EigendigitsReconstruction() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.9rem', marginTop: '0.8rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error cuadrático medio de reconstrucción frente a $k$" />
+            <RichText text={en ? "Mean squared reconstruction error versus $k$" : "Error cuadrático medio de reconstrucción frente a $k$"} />
           </div>
-          <ChartFrame c={c1} xLabel="k" xTicks={[0, 16, 32, 48, 64]} ariaLabel="Error de reconstrucción en entrenamiento y prueba frente al número de componentes">
+          <ChartFrame c={c1} xLabel="k" xTicks={[0, 16, 32, 48, 64]} ariaLabel={en ? "Training and test reconstruction error versus number of components" : "Error de reconstrucción en entrenamiento y prueba frente al número de componentes"}>
             <path d={pathOf(curveTr, c1.sx, c1.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.2} />
             <path d={pathOf(curveTe, c1.sx, c1.sy)} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} strokeDasharray="6 4" />
             <line x1={c1.sx(k)} x2={c1.sx(k)} y1={c1.sy(0)} y2={c1.sy(1260)} stroke="var(--viz-2)" strokeWidth={1.4} strokeDasharray="5 4" />
@@ -142,16 +143,16 @@ export default function EigendigitsReconstruction() {
           </ChartFrame>
           <Legend
             items={[
-              { label: 'entrenamiento (donde se ajusta la PCA)', color: 'var(--viz-1)' },
-              { label: 'prueba (dígitos que la PCA no vio)', color: 'var(--viz-8)', kind: 'dash' },
+              { label: (en ? 'training (where PCA is fit)' : 'entrenamiento (donde se ajusta la PCA)'), color: 'var(--viz-1)' },
+              { label: (en ? 'test (digits unseen by PCA)' : 'prueba (dígitos que la PCA no vio)'), color: 'var(--viz-8)', kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Los 360 dígitos de ejemplo en el plano de las dos primeras componentes" />
+            <RichText text={en ? "The 360 example digits in the plane of the first two components" : "Los 360 dígitos de ejemplo en el plano de las dos primeras componentes"} />
           </div>
-          <ChartFrame c={c2} xLabel="puntuación en la 1.ª" yLabel="2.ª" xTicks={niceTicks(xd[0], xd[1], 5)} ariaLabel="Puntuaciones de los dígitos en las dos primeras componentes">
+          <ChartFrame c={c2} xLabel={en ? "score on 1st" : "puntuación en la 1.ª"} yLabel={en ? "2nd" : "2.ª"} xTicks={niceTicks(xd[0], xd[1], 5)} ariaLabel={en ? "Digit scores on the first two components" : "Puntuaciones de los dígitos en las dos primeras componentes"}>
             {SCORES12.map((s, i) => {
               const same = DIGITS_LABELS[i] === Number(cls);
               return <circle key={i} cx={c2.sx(s[0])} cy={c2.sy(s[1])} r={same ? 3.4 : 2.4} style={{ fill: same ? 'var(--viz-1)' : 'var(--ink-3)', opacity: same ? 0.95 : 0.4 }} />;
@@ -160,9 +161,9 @@ export default function EigendigitsReconstruction() {
           </ChartFrame>
           <Legend
             items={[
-              { label: `dígitos ${cls}`, color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'los demás', color: 'var(--ink-3)', kind: 'dot' },
-              { label: 'el dígito de arriba', color: 'var(--viz-2)', kind: 'dot' },
+              { label: `${en ? "digits" : "dígitos"} ${cls}`, color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? 'other digits' : 'los demás'), color: 'var(--ink-3)', kind: 'dot' },
+              { label: (en ? 'digit above' : 'el dígito de arriba'), color: 'var(--viz-2)', kind: 'dot' },
             ]}
           />
         </div>

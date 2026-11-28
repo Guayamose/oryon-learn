@@ -66,7 +66,8 @@ const SYS: Record<Key, Sys> = {
 
 const N = 480;
 
-export default function GronwallEnvelope() {
+export default function GronwallEnvelope({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('logistic');
   const [x0, setX0] = useState(SYS.logistic.x0);
@@ -158,6 +159,7 @@ export default function GronwallEnvelope() {
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={() => {
         setKey('logistic');
@@ -166,56 +168,56 @@ export default function GronwallEnvelope() {
         setT(SYS.logistic.T);
         setRefined(true);
       }}
-      hint="Cambia de sistema y de separación inicial. La separación real (magenta) nunca cruza la envolvente de Grönwall (discontinua)."
+      hint={en ? "Change the system and initial separation. The actual separation (magenta) never crosses the Grönwall envelope (dashed)." : "Cambia de sistema y de separación inicial. La separación real (magenta) nunca cruza la envolvente de Grönwall (discontinua)."}
       controls={
         <>
           <Select
-            label="Sistema"
+            label={en ? "System" : "Sistema"}
             value={key}
             options={(Object.keys(SYS) as Key[]).map((k) => ({ value: k, label: SYS[k].label }))}
             onChange={choose}
           />
-          <Slider label="Condición inicial $x_0$" value={x0} min={key === 'logistic' ? 0 : -1.2} max={1.4} step={0.01} onChange={setX0} format={(v) => num(v, 2)} color={ROLE.u} />
-          <Slider label="Separación inicial, $\log_{10}\Delta_0$" value={e0} min={-4} max={-0.5} step={0.1} onChange={setE0} format={(v) => num(v, 1)} color={ROLE.e1} />
-          <Slider label="Horizonte $T$" value={T} min={1} max={10} step={0.5} onChange={setT} format={(v) => num(v, 1)} />
-          <Toggle label="Cota afinada $\Delta_0 e^{\int \max f'}$" checked={refined} onChange={setRefined} />
+          <Slider label={en ? "Initial condition $x_0$" : "Condición inicial $x_0$"} value={x0} min={key === 'logistic' ? 0 : -1.2} max={1.4} step={0.01} onChange={setX0} format={(v) => num(v, 2)} color={ROLE.u} />
+          <Slider label={en ? "Initial separation, $\\log_{10}\\Delta_0$" : "Separación inicial, $\\log_{10}\\Delta_0$"} value={e0} min={-4} max={-0.5} step={0.1} onChange={setE0} format={(v) => num(v, 1)} color={ROLE.e1} />
+          <Slider label={en ? "Horizon $T$" : "Horizonte $T$"} value={T} min={1} max={10} step={0.5} onChange={setT} format={(v) => num(v, 1)} />
+          <Toggle label={en ? "Refined bound $\\Delta_0 e^{\\int \\max f'}$" : "Cota afinada $\\Delta_0 e^{\\int \\max f'}$"} checked={refined} onChange={setRefined} />
           <LiveTex tex={S.tex} />
         </>
       }
       readouts={
         <>
-          <Readout label="$L = \max\lvert f'\rvert$ en la región" value={num(data.L, 2)} />
-          <Readout label="Separación en $T$" value={sci(data.sep[iEnd], 2)} emphasis />
-          <Readout label="Envolvente $\Delta_0 e^{LT}$" value={sci(data.env[iEnd], 2)} />
-          <Readout label="Envolvente / separación" value={Number.isFinite(ratio) ? (ratio > 1e4 ? sci(ratio, 1) : num(ratio, 1)) : '∞'} />
-          <Readout label="Máx. sep / envolvente (siempre $\le 1$)" value={`${num(data.worst, 3)} en t = ${num(data.worstT, 2)}`} />
+          <Readout label={en ? "$L = \\max\\lvert f'\\rvert$ in the region" : "$L = \\max\\lvert f'\\rvert$ en la región"} value={num(data.L, 2)} />
+          <Readout label={en ? "Separation at $T$" : "Separación en $T$"} value={sci(data.sep[iEnd], 2)} emphasis />
+          <Readout label={en ? "Envelope $\\Delta_0 e^{LT}$" : "Envolvente $\\Delta_0 e^{LT}$"} value={sci(data.env[iEnd], 2)} />
+          <Readout label={en ? "Envelope / separation" : "Envolvente / separación"} value={Number.isFinite(ratio) ? (ratio > 1e4 ? sci(ratio, 1) : num(ratio, 1)) : '∞'} />
+          <Readout label={en ? "Max separation / envelope (always $\\le 1$)" : "Máx. sep / envolvente (siempre $\\le 1$)"} value={`${num(data.worst, 3)} ${en ? 'at' : 'en'} t = ${num(data.worstT, 2)}`} />
           <Callout tone="info">
-            <RichText text={S.note} />
+            <RichText text={en ? ({ lin: "Here $f' \\equiv 1$: the envelope is exact; separation is exactly $\\Delta_0 e^{t}$. Grönwall cannot be improved without more information about the field.", logistic: "Near $x = 1$ the field contracts ($f' = -1$), but $L$ is the maximum of $\\lvert f'\\rvert$ over the entire visited region: the envelope grows while actual separation collapses.", decay: "Pure contraction: separation is $\\Delta_0 e^{-t}$ and the envelope is $\\Delta_0 e^{t}$. The bound using $L = \\lvert f'\\rvert$ ignores the sign.", bistable: "Near $0$ solutions separate as $e^{t}$ and then come together near $\\pm 1$: the envelope ($L = 2$, the maximum of $\\lvert 1 - 3x^2\\rvert$ at $x = \\pm 1$) is pessimistic." } as const)[key] : S.note} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, T]} y={yd} equal={false} aspect={narrow ? 0.8 : 0.9} grid={false} xLabel="t" yLabel="x" margin={{ left: 32, bottom: 26, top: 10, right: 12 }} ariaLabel="Dos soluciones con datos iniciales cercanos">
+          <Plot x={[0, T]} y={yd} equal={false} aspect={narrow ? 0.8 : 0.9} grid={false} xLabel="t" yLabel="x" margin={{ left: 32, bottom: 26, top: 10, right: 12 }} ariaLabel={en ? "Two solutions with nearby initial conditions" : "Dos soluciones con datos iniciales cercanos"}>
             <Polygon points={band} fill={ROLE.e1} fillOpacity={0.2} />
             <Curve points={line(data.x1)} color={ROLE.u} width={2.6} />
             <Curve points={line(data.x2)} color={ROLE.e1} width={2.6} />
           </Plot>
           <p style={{ margin: '0.3rem 0 0', fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', lineHeight: 1.4 }}>
-            <RichText text={String.raw`Soluciones desde $x_0 = ${tn(x0)}$ y $x_0 + \Delta_0$, con $\Delta_0 = 10^{${tn(e0, 1)}}$.`} />
+            <RichText text={en ? String.raw`Solutions from $x_0 = ${tn(x0)}$ and $x_0 + \Delta_0$, with $\Delta_0 = 10^{${tn(e0, 1)}}$.` : String.raw`Soluciones desde $x_0 = ${tn(x0)}$ y $x_0 + \Delta_0$, con $\Delta_0 = 10^{${tn(e0, 1)}}$.`} />
           </p>
         </div>
         <div style={{ minWidth: 0 }}>
           <LineChart
             height={narrow ? 240 : 290}
             series={[
-              { name: 'separación $\\lvert x_2 - x_1\\rvert$', points: pts(data.sep), color: ROLE.w },
-              { name: 'envolvente $\\Delta_0 e^{Lt}$', points: pts(data.env), color: ROLE.truth, dashed: true },
-              ...(refined ? [{ name: 'cota afinada', points: pts(data.refinedB), color: ROLE.e2 }] : []),
+              { name: en ? 'separation $\\lvert x_2 - x_1\\rvert$' : 'separación $\\lvert x_2 - x_1\\rvert$', points: pts(data.sep), color: ROLE.w },
+              { name: en ? 'envelope $\\Delta_0 e^{Lt}$' : 'envolvente $\\Delta_0 e^{Lt}$', points: pts(data.env), color: ROLE.truth, dashed: true },
+              ...(refined ? [{ name: en ? 'refined bound' : 'cota afinada', points: pts(data.refinedB), color: ROLE.e2 }] : []),
             ]}
             x={{ label: 't', domain: [0, T] }}
-            y={{ label: 'distancia', log: true, domain: [yLo, yHi] }}
+            y={{ label: en ? 'distance' : 'distancia', log: true, domain: [yLo, yHi] }}
           />
         </div>
       </div>

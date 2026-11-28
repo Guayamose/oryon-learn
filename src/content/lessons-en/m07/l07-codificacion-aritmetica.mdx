@@ -1,0 +1,856 @@
+---
+lesson: m07-l07
+status: completa
+summary: "Arithmetic coding turns a sequential probability model into a compressor using at most −log₂ q(x₁,…,xₙ) + 2 bits. Study adaptive Laplace, Krichevsky–Trofimov and context models that learn while compressing, and universal Lempel–Ziv coding, which reaches the entropy rate without knowing the source."
+objectives:
+  - "Explain arithmetic coding as interval refinement and bound its length by −log₂ q(xⁿ) + 2."
+  - "Implement an integer arithmetic coder with renormalization and verify a lossless round trip."
+  - "Use Laplace and KT estimators in adaptive models and compute regret against the best fixed model."
+  - "Implement LZ78 and explain its universality for stationary ergodic sources."
+  - "Identify the modeling and coding parts of a compressor."
+---
+
+import ArithmeticZoom from '@/widgets/m07/l07/ArithmeticZoom';
+import KtLaplaceRegret from '@/widgets/m07/l07/KtLaplaceRegret';
+import Lz78Dictionary from '@/widgets/m07/l07/Lz78Dictionary';
+
+## Motivation: model and coder as separate pieces
+
+A source emits independent zeros and ones with $\Pr(1) = 0.05$. Its <Ref to="m07.shannon-entropy">entropy</Ref> is $\Ent = 0.286$ bits per symbol. The best symbol-by-symbol <Ref to="m07.prefix-code">prefix code</Ref>, <Ref to="m07.huffman-coding">Huffman</Ref>, cannot give any symbol less than one bit: it spends **1 bit per symbol**, 3.5 times the minimum. With $\Pr(1) = 0.01$ it would be over 12 times. The <Ref to="m07.expected-length-bounds">expected-length</Ref> bound $\Ent \le L < \Ent + 1$ is tight: “+1” is not slack in the analysis, but the cost of rounding each length $-\log_2 p(x)$ to an integer number of bits.
+
+One can try to fix this by encoding blocks of $m$ symbols at once, reducing excess to $1/m$ per symbol. To stay within $0.014$ bits of entropy (5%), the bound requires $m \ge 70$, a table of $2^{70}$ words. There is a second, more serious practical defect: Huffman needs known probabilities, or a preliminary pass to count them and send the table, and does not adapt if the source changes halfway through the file.
+
+**Arithmetic coding** removes both limitations with one idea: instead of giving each symbol a codeword, it gives **one code to the whole message**, building it symbol by symbol using probabilities assigned by a model at that moment. The result costs at most $-\log_2 q(x_1, \dots, x_n) + 2$ bits for the whole message: rounding is paid **once**, not once per symbol.
+
+This separates any compressor into two independent pieces:
+
+- **The model** looks at what has been read and distributes probability among possible symbols. All learning happens here.
+- **The coder** converts those probabilities into bits at $-\log_2$ of the probability of the observed outcome. This is a solved problem, and arithmetic coding solves it nearly optimally.
+
+The lesson covers both pieces. First the coder, in theory (nested intervals) and practice (32-bit integers with renormalization). Then models that **learn while compressing**: Laplace and Krichevsky–Trofimov estimators, and their learning cost, half a logarithm of message size per parameter. Finally Lempel and Ziv compress without an explicit model yet reach the entropy of any stationary ergodic source. Unless otherwise stated, $\log$ is base-2 logarithm.
+
+## Arithmetic coding: the message is an interval
+
+Let $\mathcal{X}$ be a finite alphabet with fixed order and $q$ a sequential model: for each past $x_{<t}$ it gives a distribution $q(\cdot \mid x_{<t})$ over the next symbol. Write $F(x \mid x_{<t}) = \sum_{y < x} q(y \mid x_{<t})$ for its cumulative distribution function, the mass of symbols preceding $x$.
+
+<Definition title="A message's interval">
+The interval of $x_1 x_2 \cdots x_n$ is $I(x_{1:n}) = [\,l_n,\; l_n + w_n)$, defined recursively by $l_0 = 0$, $w_0 = 1$ and
+$$
+l_t = l_{t-1} + w_{t-1}\, F(x_t \mid x_{<t}), \qquad w_t = w_{t-1}\, q(x_t \mid x_{<t}).
+$$
+That is: $I(x_{1:t})$ is the subinterval of $I(x_{1:t-1})$ occupied by symbol $x_t$ when $I(x_{1:t-1})$ is split into pieces of width proportional to $q(\cdot \mid x_{<t})$ in alphabet order.
+</Definition>
+
+**Interval width is message probability**: $w_n = \prod_t q(x_t \mid x_{<t}) = q(x_{1:n})$ by the chain rule. Moreover, intervals of messages of length $n$ are disjoint and their union is $[0, 1)$ (if all probabilities are positive): by induction, splitting $I(x_{1:t-1})$ into pieces is a partition. An improbable message has a tiny interval; a probable one a wide interval. All that remains is to **name** the interval with few bits.
+
+<Definition title="Arithmetic code">
+The <Concept id="m07.arithmetic-coding">arithmetic code</Concept> of $x_{1:n}$ with model $q$ is the shortest binary string $s$ whose dyadic cell $[\,0.s,\; 0.s + 2^{-\abs{s}})$ (numbers whose binary expansion starts with $s$) is contained in $I(x_{1:n})$; if several share that length, choose the smallest value.
+</Definition>
+
+Distinct equal-length messages have disjoint intervals and thus disjoint cells, and two disjoint dyadic cells cannot contain one another: no code is a prefix of another. This is a prefix code on length-$n$ messages, and the decoder needs to know $n$ (or an end symbol, paid for within the model).
+
+<Figure title="Arithmetic coding as zoom" interactive caption="Build a message of up to 12 symbols with the buttons. Each row is the current interval enlarged to full width and split according to $q(\cdot \mid \text{pasado})$; the funnel zooms toward the chosen symbol's cell. Dashed lines mark the coarsest dyadic points within the interval (1/2, 1/4, ...): when the interval falls to one side, the corresponding bit is decided. Below is the shortest fitting code. Try the fixed model: ‘aaaaaaaaaa’ versus ‘cccccccccc’ (who beats Huffman?); then example ‘aab’, which sets $q(\mathrm{a}) = 0.75$ (why is no bit fixed, even at the end, yet the code has only 4 bits?); finally switch to KT and compare how partitions change.">
+  <ArithmeticZoom client:visible locale="en" />
+</Figure>
+
+With initial values (fixed model with $q(\mathrm{a}) = 0.8$, $q(\mathrm{b}) = 0.15$, $q(\mathrm{c}) = 0.05$), message `aaaaabaaaa` has $-\log_2 q = 5.63$ bits and encodes in **6 bits**; Huffman, giving `a` 1 bit and `b` and `c` 2 each, spends **11**. The saving comes from each `a` costing $-\log_2 0.8 = 0.32$ bits rather than 1: arithmetic coding does not round.
+
+Four things the figure shows:
+
+1. **Zoom never loses information.** Each row contains all that matters from previous rows: it is the same interval, enlarged. Thus, as we will see, the integer implementation can renormalize.
+2. **Bits are decided when the interval falls on one side of a dyadic point.** Initially $I = [0, 1)$ and no bit is fixed; once the interval fits in $[0, \tfrac12)$ the first bit is 0, and so on. The fixed prefix is the part common to both endpoints.
+3. **An interval may take time to decide.** With $q(\mathrm{a}) = \tfrac34$ and $q(\mathrm{b}) = \tfrac14$, message `aab` occupies $[\tfrac{27}{64}, \tfrac{36}{64}) = [0.4219, 0.5625)$, containing $\tfrac12$: no bit is certain. Yet cell $[\tfrac{7}{16}, \tfrac{8}{16})$, code `0111`, fits inside. The finite implementation calls this E3. (In the figure the ‘aab’ example uses $q(\mathrm{a}) = 0.75$, $q(\mathrm{b}) = 0.2$ and $q(\mathrm{c}) = 0.05$ because the third symbol needs some mass; the interval changes slightly but still contains $\tfrac12$ and the code remains `0111`.)
+4. **With an adaptive model partitions change** from row to row: after many `a`s, the `a` cell widens. A Huffman code with fixed table cannot do this.
+
+### What it costs: the $-\log q + 2$ bound
+
+<Theorem title="Arithmetic code length">
+Let $q$ be a sequential model and $x_{1:n}$ a message with $q(x_{1:n}) > 0$. There exists a string $s$ of length exactly $\lceil -\log q(x_{1:n}) \rceil + 1$ whose dyadic cell fits inside $I(x_{1:n})$. Therefore arithmetic code (the shortest) satisfies
+$$
+\abs{s(x_{1:n})} \;\le\; \lceil -\log q(x_{1:n}) \rceil + 1 \;<\; -\log q(x_{1:n}) + 2 .
+$$
+</Theorem>
+
+<Proof>
+Let $w = q(x_{1:n})$ be the width of $I = [l, l + w)$ and $k = \lceil -\log w \rceil + 1$, so $2^{-k} \le w/2$. Multiples of $2^{-k}$ are separated by $2^{-k}$, so interval $[\,l,\; l + 2^{-k}\,]$ contains one: $m\,2^{-k}$ with $m = \lceil l\,2^k \rceil$, and $m\,2^{-k} \le l + 2^{-k}$. Cell $[\,m 2^{-k},\; (m+1) 2^{-k})$ then satisfies
+$$
+(m+1)\,2^{-k} \;\le\; l + 2 \cdot 2^{-k} \;\le\; l + w ,
+$$
+so it lies in $I$, and its code is the $k$-bit string writing $m$ in binary. Since the shortest code cannot be longer, the bound holds.
+</Proof>
+
+The extra “+1” relative to Shannon coding, which uses $\lceil -\log p \rceil$, arises because **an entire cell** must fit inside the interval, not just a point. The bound is for the whole message. Taking expectations over any source $p$, with $H(p, q) = \E_p[-\log q(X_{1:n})]$ the <Ref to="m07.cross-entropy">cross entropy</Ref> of sequences,
+
+$$
+\E_p\big[\abs{s(X_{1:n})}\big] \;<\; H(p, q) + 2 .
+$$
+
+If $p$ is an iid source and the model is true, $q = p^{\otimes n}$, expected length is less than $n\,\Ent(p) + 2$: **$\Ent(p) + 2/n$ bits per symbol**, versus Huffman's guarantee $\Ent(p) + 1$. If the model is wrong, $q = \tilde p^{\otimes n}$, the bound becomes $n\,(\Ent(p) + \KL(p\,\|\,\tilde p)) + 2$: the extra cost is exactly the divergence of <Ref to="m07.mismatched-coding-cost">coding with the wrong model</Ref>, paid per symbol without Huffman's additional “+1”. A model assigning zero probability to an occurring symbol gives infinite length: that message cannot be encoded.
+
+<MarginNote label="History">The idea is attributed to Peter Elias (1960s). Richard Pasco and Jorma Rissanen made it practical in 1976 using finite-precision arithmetic, and the reference description is [Witten, Neal and Cleary (1987)](https://doi.org/10.1145/214762.214771), whose coder we implement below.</MarginNote>
+
+### Decoding repeats the subdivision
+
+The decoder receives $s$ and $n$ and computes point $x = 0.s$, inside $I(x_{1:n})$. It repeats the encoder's splitting: at each step, with the decoded past, split the interval according to $q(\cdot \mid x_{<t})$ and choose the piece containing $x$. Since length-$n$ message intervals partition the space, the choice is unique and matches the original message. **The decoder needs exactly the same model, with exactly the same probabilities**: the model runs identically on both sides. This causes the hardest errors to debug, and we return to it.
+
+This is the ideal version with exact fractions. Here is the full code, with the lesson example and counts against Huffman on 600 random messages:
+
+```python run title="Ideal arithmetic coding with exact fractions"
+from fractions import Fraction
+from math import ceil, log2
+import heapq, random
+
+def intervalo(mensaje, modelo):
+    """Intervalo [bajo, bajo + ancho) del mensaje. modelo(pasado) -> [(simbolo, prob), ...] en orden de alfabeto."""
+    bajo, ancho = Fraction(0), Fraction(1)
+    for t, x in enumerate(mensaje):
+        acum = Fraction(0)
+        for s, p in modelo(mensaje[:t]):
+            if s == x:
+                bajo, ancho = bajo + ancho * acum, ancho * p
+                break
+            acum += p
+    return bajo, ancho
+
+def codigo_corto(bajo, ancho):
+    """Cadena binaria más corta cuya celda diádica [0.s, 0.s + 2^-k) cabe en [bajo, bajo + ancho)."""
+    alto = bajo + ancho
+    k = 0
+    while True:
+        m = ceil(bajo * 2**k)                        # primer múltiplo de 2^-k que no baja de 'bajo'
+        if Fraction(m + 1, 2**k) <= alto:
+            return format(m, f"0{k}b") if k else ""
+        k += 1
+
+def decodificar(bits, n, modelo):
+    """Repite las particiones del modelo y elige, en cada paso, la celda que contiene el punto 0.bits."""
+    x = Fraction(int(bits, 2), 2**len(bits)) if bits else Fraction(0)
+    bajo, ancho, salida = Fraction(0), Fraction(1), []
+    for _ in range(n):
+        acum = bajo
+        for s, p in modelo(salida):
+            if acum <= x < acum + ancho * p:
+                salida.append(s)
+                bajo, ancho = acum, ancho * p
+                break
+            acum += ancho * p
+    return "".join(salida)
+
+fijo = lambda probs: (lambda pasado: list(probs.items()))
+
+# el ejemplo de la lección: p(a) = 3/4, p(b) = 1/4 y el mensaje aab
+M = fijo({"a": Fraction(3, 4), "b": Fraction(1, 4)})
+bajo, ancho = intervalo("aab", M)
+codigo = codigo_corto(bajo, ancho)
+print(f"aab: intervalo [{bajo}, {bajo + ancho}), ancho {ancho}, -log2 q = {-log2(ancho):.3f}")
+print(f"código más corto: {codigo!r} ({len(codigo)} bits); cota ceil(-log2 q) + 1 = {ceil(-log2(ancho)) + 1}")
+print("decodificado:", decodificar(codigo, 3, M))
+
+def longitudes_huffman(probs):
+    cola = [(float(p), i, [s]) for i, (s, p) in enumerate(probs.items())]
+    heapq.heapify(cola)
+    largo, contador = {s: 0 for s in probs}, len(cola)
+    while len(cola) > 1:
+        p1, _, g1 = heapq.heappop(cola)
+        p2, _, g2 = heapq.heappop(cola)
+        for s in g1 + g2:
+            largo[s] += 1
+        contador += 1
+        heapq.heappush(cola, (p1 + p2, contador, g1 + g2))
+    return largo
+
+# 600 mensajes de 10 símbolos de una fuente iid con p = (0.8, 0.15, 0.05)
+P = {"a": Fraction(4, 5), "b": Fraction(3, 20), "c": Fraction(1, 20)}
+MP = fijo(P)
+huff = longitudes_huffman(P)
+H = -sum(float(p) * log2(float(p)) for p in P.values())
+rng = random.Random(0)
+n, N = 10, 600
+largos, huffs, peor_exceso = [], [], -9.0
+for _ in range(N):
+    msg = "".join(rng.choices("abc", [0.8, 0.15, 0.05], k=n))
+    bajo, ancho = intervalo(msg, MP)
+    cod = codigo_corto(bajo, ancho)
+    assert decodificar(cod, n, MP) == msg
+    assert len(cod) <= ceil(-log2(ancho)) + 1
+    largos.append(len(cod)); huffs.append(sum(huff[s] for s in msg))
+    peor_exceso = max(peor_exceso, len(cod) + log2(ancho))
+print(f"Huffman: longitudes {huff}")
+print(f"media de {N} mensajes de {n} símbolos: aritmético {sum(largos) / N:.2f} bits, Huffman {sum(huffs) / N:.2f} bits, n*H = {n * H:.2f}, n*H + 2 = {n * H + 2:.2f}")
+print(f"mayor exceso del código sobre -log2 q: {peor_exceso:.3f} bits (la cota dice < 2)")
+```
+
+The round trip is exact on all 600 messages and bound $\lceil -\log q \rceil + 1$ always holds (largest excess over $-\log_2 q$ is 1.95 bits, below 2). Mean length is 9.90 bits versus Huffman's 12.05, and $n\Ent = 8.84$: mean excess just over 1 bit is rounding of the **entire** message, not each symbol. With 1000 symbols that rounding would be around 0.1% of $n\Ent \approx 884$ bits.
+
+## Finite implementation: integers, renormalization and pending bits
+
+The previous scheme has a practical problem: required precision grows with the message. An $10^6$-symbol message interval has width of order $2^{-10^6}$ and endpoints are rationals with millions of digits. The zoom observation saves it: **each row contains the same as previous ones, enlarged**. Maintain the current interval in an $b$-bit integer variable (here $b = 32$) and whenever it narrows, enlarge it and emit bits already decided.
+
+The state is $[\,\text{bajo}, \text{alto}\,]$ with $b$-bit integers representing enlarged $[0, 1)$. To encode a symbol with cumulative frequencies $c_{\text{bajo}}, c_{\text{alto}}$ over total $T$, split current range $r = \text{alto} - \text{bajo} + 1$:
+
+$$
+\text{alto} \leftarrow \text{bajo} + \lfloor r\, c_{\text{alto}} / T \rfloor - 1, \qquad \text{bajo} \leftarrow \text{bajo} + \lfloor r\, c_{\text{bajo}} / T \rfloor .
+$$
+
+Then **renormalize** whenever possible, with three cases:
+
+| Case | Condition | What happens |
+|---|---|---|
+| E1 | $\text{alto} < \tfrac12$ | The first bit is 0. Emit it and pending bits as 1. Double the interval. |
+| E2 | $\text{bajo} \ge \tfrac12$ | The first bit is 1. Emit it (and pending bits as 0). Subtract $\tfrac12$ and double. |
+| E3 | $\tfrac14 \le \text{bajo}$ and $\text{alto} < \tfrac34$ | The interval contains $\tfrac12$ but is far from the edges. **Emit nothing**: record a pending bit, subtract $\tfrac14$ and double. |
+
+E3 is the case seen with `aab`. When the interval falls within $[\tfrac14, \tfrac34)$ the next bit is not yet known, but whichever it is, the following bit will be its complement: if the interval ends in $[\tfrac12, \tfrac34)$, the sequence starts $10$; if it ends in $[\tfrac14, \tfrac12)$, $01$. Thus **pending bits** accumulate and are resolved together when the next decided bit is emitted (E1 or E2). Without E3, a very narrow interval straddling $\tfrac12$ could not be enlarged and the range would run out.
+
+At the end, enough bits must be written to identify a point in the final interval: one plus pending bits. This costs **at most 2 bits** above ideal. The decoder does the same with input: it keeps an $b$-bit `valor` window of the code and, when renormalizing, shifts it and reads a new bit.
+
+Limited precision costs very little. After renormalization, $r > 2^{b-2}$. If frequency totals do not exceed $2^{16}$, partition truncation changes each cell width by a relative factor below $2^{16}/2^{30} = 2^{-14}$, and loss is below $-\log_2(1 - 2^{-14}) < 10^{-4}$ bits per symbol. The model must, however, provide **integer frequencies** with a bounded total, none zero.
+
+```python run title="The 32-bit integer coder with E1, E2 and E3"
+PREC = 32
+TOP = 1 << PREC
+HALF, QUARTER = TOP >> 1, TOP >> 2
+
+class Codificador:
+    def __init__(self):
+        self.bajo, self.alto = 0, TOP - 1          # intervalo [bajo, alto], inclusivo
+        self.pendientes = 0                         # bits de E3 todavía sin decidir
+        self.bits = []
+
+    def _emitir(self, b):
+        self.bits.append(b)
+        self.bits.extend([1 - b] * self.pendientes)  # los pendientes son el complemento
+        self.pendientes = 0
+
+    def codificar(self, c_bajo, c_alto, total):
+        r = self.alto - self.bajo + 1
+        self.alto = self.bajo + r * c_alto // total - 1
+        self.bajo = self.bajo + r * c_bajo // total
+        while True:
+            if self.alto < HALF:                                      # E1
+                self._emitir(0)
+            elif self.bajo >= HALF:                                   # E2
+                self._emitir(1)
+                self.bajo -= HALF; self.alto -= HALF
+            elif self.bajo >= QUARTER and self.alto < 3 * QUARTER:    # E3
+                self.pendientes += 1
+                self.bajo -= QUARTER; self.alto -= QUARTER
+            else:
+                break
+            self.bajo = 2 * self.bajo
+            self.alto = 2 * self.alto + 1
+
+    def terminar(self):
+        self.pendientes += 1
+        self._emitir(0 if self.bajo < QUARTER else 1)
+        return self.bits
+
+class Decodificador:
+    def __init__(self, bits):
+        self.bits, self.pos = bits, 0
+        self.bajo, self.alto = 0, TOP - 1
+        self.valor = 0
+        for _ in range(PREC):
+            self.valor = 2 * self.valor + self._leer()
+
+    def _leer(self):
+        b = self.bits[self.pos] if self.pos < len(self.bits) else 0   # pasado el final, ceros
+        self.pos += 1
+        return b
+
+    def objetivo(self, total):
+        """Frecuencia acumulada a la que apunta el código: dice en qué símbolo estamos."""
+        r = self.alto - self.bajo + 1
+        return ((self.valor - self.bajo + 1) * total - 1) // r
+
+    def avanzar(self, c_bajo, c_alto, total):
+        r = self.alto - self.bajo + 1
+        self.alto = self.bajo + r * c_alto // total - 1
+        self.bajo = self.bajo + r * c_bajo // total
+        while True:
+            if self.alto < HALF:
+                pass
+            elif self.bajo >= HALF:
+                self.bajo -= HALF; self.alto -= HALF; self.valor -= HALF
+            elif self.bajo >= QUARTER and self.alto < 3 * QUARTER:
+                self.bajo -= QUARTER; self.alto -= QUARTER; self.valor -= QUARTER
+            else:
+                break
+            self.bajo = 2 * self.bajo
+            self.alto = 2 * self.alto + 1
+            self.valor = 2 * self.valor + self._leer()
+
+# el mismo mensaje aab con frecuencias enteras: a = [0, 3), b = [3, 4), total 4
+c = Codificador()
+for lo, hi in [(0, 3), (0, 3), (3, 4)]:
+    c.codificar(lo, hi, 4)
+bits = c.terminar()
+print("código entero de aab:", "".join(map(str, bits)), f"({len(bits)} bits; el ideal exacto era 0111)")
+d = Decodificador(bits)
+salida = ""
+for _ in range(3):
+    t = d.objetivo(4)
+    lo, hi, s = (0, 3, "a") if t < 3 else (3, 4, "b")
+    d.avanzar(lo, hi, 4)
+    salida += s
+print("decodificado:", salida)
+```
+
+The integer code matches the ideal, `0111`, and the path is predicted: during encoding no bit is emitted because the interval straddles $\tfrac12$ and E3 accumulates **two pending bits**; at the end the termination bit is emitted and the two pending bits resolve as its complement. Generally termination policy (“one plus pending bits”) does not seek the shortest cell and may spend one more bit than ideal code: those two bits are the full termination cost.
+
+What remains is connecting a model. The contract is minimal: a model exposes its alphabet, a `frecuencias()` function returning positive **integers** for the next symbol, and an `actualizar(s)` function. The coder knows nothing else. Here is the simplest contextual model, with the previous $k$ symbols and the KT estimator explained next (frequencies $2 n_s + 1$, i.e. $n_s + \tfrac12$ doubled to make integers), and a round trip on random messages:
+
+```python run title="A context model connected to the integer coder"
+import math, random
+
+class ModeloContexto:
+    """Estimador KT (a2 = 1) o de Laplace (a2 = 2) con el contexto de los últimos 'orden' símbolos.
+    Frecuencias enteras 2 n_s + a2, es decir, el doble de (n_s + a)."""
+    def __init__(self, alfabeto, orden=0, a2=1):
+        self.alfabeto, self.orden, self.a2 = list(alfabeto), orden, a2
+        self.cuentas, self.ctx = {}, ""
+
+    def _c(self):
+        return self.cuentas.setdefault(self.ctx, [0] * len(self.alfabeto))
+
+    def frecuencias(self):
+        return [2 * c + self.a2 for c in self._c()]
+
+    def probs(self):
+        f = self.frecuencias(); T = sum(f)
+        return [x / T for x in f]
+
+    def actualizar(self, s):
+        self._c()[self.alfabeto.index(s)] += 1
+        if self.orden:
+            self.ctx = (self.ctx + s)[-self.orden:]
+
+def comprimir(mensaje, modelo):
+    cod, ideal = Codificador(), 0.0
+    for s in mensaje:
+        f = modelo.frecuencias()
+        i, T = modelo.alfabeto.index(s), sum(f)
+        bajo = sum(f[:i])
+        cod.codificar(bajo, bajo + f[i], T)
+        ideal -= math.log2(f[i] / T)
+        modelo.actualizar(s)
+    return cod.terminar(), ideal
+
+def descomprimir(bits, n, modelo):
+    dec, salida = Decodificador(bits), []
+    for _ in range(n):
+        f = modelo.frecuencias()
+        T = sum(f)
+        objetivo, acum = dec.objetivo(T), 0
+        for i, x in enumerate(f):
+            if objetivo < acum + x:
+                break
+            acum += x
+        dec.avanzar(acum, acum + x, T)
+        modelo.actualizar(modelo.alfabeto[i])
+        salida.append(modelo.alfabeto[i])
+    return "".join(salida)
+
+random.seed(1)
+exceso = []
+for _ in range(300):
+    n = random.randint(0, 400)
+    pesos = [random.random() ** 3 for _ in "abc"]
+    texto = "".join(random.choices("abc", pesos, k=n))
+    for orden in (0, 1, 2):
+        bits, ideal = comprimir(texto, ModeloContexto("abc", orden))
+        assert descomprimir(bits, n, ModeloContexto("abc", orden)) == texto
+        exceso.append(len(bits) - ideal)
+print(f"ida y vuelta correcta en {len(exceso)} mensajes de 0 a 400 símbolos")
+print(f"exceso sobre -log2 q: mínimo {min(exceso):.3f}, medio {sum(exceso) / len(exceso):.3f}, máximo {max(exceso):.3f} bits")
+```
+
+Round trips are verified on 900 messages (three context orders and messages up to 400 symbols), and excess over ideal $-\log_2 q$ always stays below the 2 termination bits (minimum 0.04, mean 1.08, maximum 1.98): finite-precision loss is negligible. The coder does not know which of the three models it uses.
+
+## Sequential models: predicting is compressing
+
+The coder only needs a model to distribute probability over next symbols given the past. This has a name.
+
+<Definition title="Sequential probability assignment">
+A <Concept id="m07.sequential-probability-assignment">sequential probability assignment</Concept> (or predictive model) on alphabet $\mathcal{X}$ is a family of distributions $q(\cdot \mid x_{<t})$ over $\mathcal{X}$, one for each past $x_{<t} \in \mathcal{X}^{t-1}$. It defines a probability over sequences by the chain rule,
+$$
+q(x_{1:n}) = \prod_{t=1}^{n} q(x_t \mid x_{<t}),
+$$
+and every consistent sequence model $q$ ($q(x_{<t}) = \sum_x q(x_{<t}\,x)$) arises this way, with $q(x_t \mid x_{<t}) = q(x_{1:t}) / q(x_{<t})$.
+</Definition>
+
+The equivalence between a predictor and a distribution over sequences is immediate, but has a deep consequence. By the bound above, **code length is, within 2 bits, the predictor's cumulative log loss**:
+
+$$
+\abs{s(x_{1:n})} \;\approx\; \sum_{t=1}^{n} -\log q(x_t \mid x_{<t}) .
+$$
+
+Each symbol costs what surprised the model, and the code sums surprises. If $p$ is the true source, mean excess over optimum $-\log p(X_{1:n})$ is $\KL(p_{1:n}\,\|\,q_{1:n})$, and by the <Ref to="m07.kl-chain-rule">KL chain rule</Ref> it decomposes token by token:
+
+$$
+\E_p\big[-\log q(X_{1:n}) + \log p(X_{1:n})\big] = \sum_{t=1}^{n} \E_{p}\Big[\KL\big(p(\cdot \mid X_{<t})\,\|\,q(\cdot \mid X_{<t})\big)\Big].
+$$
+
+Improving a compressor means improving a predictor, and an arithmetic compressor with a predictor exactly **measures** its log loss. This idea closes the <Ref to="m07-l08">next lesson</Ref>, with language models as predictors. Meanwhile retain the division of labor: the coder is fixed, and everything one can do to compress better means making **better predictions**.
+
+### The problem: we do not know $\theta$
+
+If the source is iid Bernoulli with known parameter $\theta$, model $q = p_\theta$ is optimal. But $\theta$ is almost never known. Two obvious approaches fail. Estimating $\theta$ from the data and sending it before the message requires a first pass and paying parameter bits. Using $\hat\theta = k_t/t$ (frequency observed so far) is disastrous: the first time a new symbol appears, $\hat\theta = 0$ assigns it zero probability and the message cannot be encoded.
+
+The working approach is **mixing**: use as model the data probability averaged over all $\theta$ with prior distribution $w$,
+
+$$
+q_w(x_{1:n}) = \int_0^1 \theta^{k}(1-\theta)^{n-k}\, w(\theta)\dd\theta ,
+$$
+
+where $k$ counts ones in $x_{1:n}$. It is a probability over sequences (consistent because it mixes consistent probabilities), and its predictive is the Bayesian model's <Ref to="m05.posterior-predictive">posterior predictive</Ref>: a sequential model ready for the coder. With conjugate <Ref to="m05.conjugate-prior">Beta</Ref> prior the predictive has closed form and updates with two counters, in constant time per symbol.
+
+<Theorem title="Laplace and Krichevsky–Trofimov">
+Let $w = \mathrm{Beta}(a, a)$ and let $k_t$ be the number of ones in $x_{1:t}$. Mixture $q_w$ has predictive
+$$
+q_w(1 \mid x_{1:t}) = \frac{k_t + a}{t + 2a}.
+$$
+For $a = 1$ (uniform prior), the **Laplace estimator**, the probability of a sequence with $k$ ones is
+$$
+q_L(x_{1:n}) = \frac{k!\,(n-k)!}{(n+1)!} = \frac{1}{(n+1)\binom{n}{k}} ,
+$$
+and for $a = \tfrac12$ (Jeffreys prior), the **Krichevsky–Trofimov estimator** (KT),
+$$
+q_{KT}(x_{1:n}) = \frac{\Gamma(k + \tfrac12)\,\Gamma(n - k + \tfrac12)}{\pi\; n!} .
+$$
+In both cases $q$ depends only on $(n, k)$, not symbol order (**exchangeability**).
+</Theorem>
+
+<Proof>
+With $B(\alpha, \beta) = \Gamma(\alpha)\Gamma(\beta)/\Gamma(\alpha+\beta)$ and density $w(\theta) = \theta^{a-1}(1-\theta)^{a-1}/B(a,a)$,
+$$
+q_w(x_{1:n}) = \frac{1}{B(a, a)} \int_0^1 \theta^{k + a - 1}(1-\theta)^{n-k+a-1}\dd\theta = \frac{B(k + a,\; n - k + a)}{B(a, a)} ,
+$$
+which depends only on $(n, k)$. For $a = 1$, $B(1,1) = 1$ and $B(k+1, n-k+1) = k!\,(n-k)!/(n+1)!$. For $a = \tfrac12$, $B(\tfrac12,\tfrac12) = \Gamma(\tfrac12)^2 = \pi$ and $B(k+\tfrac12, n-k+\tfrac12) = \Gamma(k+\tfrac12)\Gamma(n-k+\tfrac12)/n!$. The predictive is the ratio of the probabilities of $x_{1:t}1$ and $x_{1:t}$:
+$$
+\frac{B(k_t + 1 + a,\; t - k_t + a)}{B(k_t + a,\; t - k_t + a)} = \frac{\Gamma(k_t + a + 1)\,\Gamma(t + 2a)}{\Gamma(k_t + a)\,\Gamma(t + 2a + 1)} = \frac{k_t + a}{t + 2a},
+$$
+using $\Gamma(z + 1) = z\,\Gamma(z)$.
+</Proof>
+
+Read it as a counting rule: Laplace says “add one imaginary case of each symbol” ($k_t$ ones appeared in $t$: $(k_t + 1)/(t + 2)$) and KT says “add half a case” ($(k_t + \tfrac12)/(t+1)$). After $t$ consecutive zeros, KT assigns the first one probability $\tfrac{1/2}{t+1}$ and Laplace $\tfrac{1}{t+2}$: **Laplace still reserves almost twice as much mass for what has never occurred** (ratio $2(t+1)/(t+2)$), and pays for that at each zero.
+
+### Regret: the cost of learning
+
+The natural measure of not knowing $\theta$ is **regret**: how many extra bits the code spends relative to the best model in the family, chosen **afterward** with data in view,
+
+$$
+R_n(q;\, x_{1:n}) = -\log q(x_{1:n}) - \min_{\theta}\big(-\log p_\theta(x_{1:n})\big) = \log \frac{p_{\hat\theta}(x_{1:n})}{q(x_{1:n})}, \qquad \hat\theta = k/n,
+$$
+
+with $\min_\theta(-\log p_\theta(x_{1:n})) = n\,h_2(k/n)$, binary entropy of the observed frequency. This is excess over an oracle that already saw all data, usually measured in the worst case over sequences.
+
+<Theorem title="Laplace and KT regret">
+For binary sequences of length $n$ with $k$ ones:
+
+1. **Laplace:** $R_n(q_L) = \log\big((n+1)\binom{n}{k}\big) - n\,h_2(k/n)$, and the worst case is $\max_{x_{1:n}} R_n(q_L) = \log(n+1)$, attained at $k = 0$ (all zeros).
+2. **KT:** for every $n \ge 1$ and every sequence, $R_n(q_{KT}) \le \tfrac12\log n + 1$. On the all-zero sequence, $R_n(q_{KT}) = \tfrac12 \log n + \tfrac12\log\pi + o(1)$, and for $k/n \to \theta \in (0, 1)$, $R_n(q_{KT}) = \tfrac12 \log\frac{\pi n}{2} + o(1)$.
+</Theorem>
+
+<Proof>
+(1) The formula follows from $-\log q_L = \log\big((n+1)\binom nk\big)$. To bound it use $\binom{n}{k} \le 2^{n\,h_2(k/n)}$, which follows from $1 = \sum_j \binom{n}{j} (k/n)^j (1 - k/n)^{n-j} \ge \binom{n}{k} (k/n)^k (1-k/n)^{n-k} = \binom{n}{k}\,2^{-n\,h_2(k/n)}$. Then $R_n(q_L) \le \log(n+1)$ for all $k$, and for $k = 0$, $\binom{n}{0} = 1$ and $h_2(0) = 0$ give exactly $\log(n+1)$.
+
+(2) On the all-zero sequence, $q_{KT}(0^n) = \prod_{t=1}^{n} \frac{2t-1}{2t} = \binom{2n}{n}/4^n \ge \frac{1}{2\sqrt n}$, and since the best model encodes it with 0 bits, $R_n = -\log q_{KT}(0^n) \le \tfrac12\log n + 1$. Asymptotic $\binom{2n}{n}/4^n \sim 1/\sqrt{\pi n}$ gives $\tfrac12\log n + \tfrac12\log \pi$. For general $k$, the bound follows from an analogous inequality on gamma-function ratios (Krichevsky and Trofimov, 1981); we check it numerically for every $n \le 400$ below.
+</Proof>
+
+The figure assembles everything. It generates a sequence with bias $\theta$ and plots each code's regret over time.
+
+<Figure title="Learning while compressing" interactive caption="Top: Laplace (orange) and KT (blue) regret after $t$ symbols of a sequence with bias $\theta$, with $t$ on a logarithmic scale, so $\tfrac12 \log_2 t$ and $\log_2 t$ are straight lines and the second has double the slope. Bottom: exact binomial expected regret at horizon $n$ for each possible $\theta$. Start with $\theta = 0.03$ (mostly zeros) and move bias toward $1/2$: when does Laplace win? Choose ‘Zeros’: which line does each follow? Finally sequence $0101\ldots$ is entirely predictable, but regret barely rises: why?">
+  <KtLaplaceRegret client:visible locale="en" />
+</Figure>
+
+Three readings of the figure:
+
+- **Learning one parameter costs $\tfrac12 \log n$ bits.** Neither Laplace nor KT has a linear cost: after $n$ symbols the bits paid grow only logarithmically and excess per symbol is $\tfrac{1}{2n}\log n \to 0$. That $\tfrac12\log n$ is the information needed to estimate $\theta$ with the precision $n$ data permit ($\theta$ is determined to error of order $1/\sqrt{n}$, and distinguishing $\sqrt n$ values costs $\tfrac12\log n$ bits). In a model with $d$ parameters the cost is $\tfrac d2 \log n$; <Ref to="m07.universal-models-regret">lesson 18</Ref> proves no universal code generally improves it.
+- **Laplace is U-shaped and KT is flat.** With $\theta$ near $\tfrac12$ Laplace wins by about $\log\frac{\pi}{2} = 0.65$ bits, but near extremes pays nearly double: $\log(n+1)$ versus $\tfrac12\log n + 0.83$. (Laplace wins while $\theta(1-\theta) > 1/\pi^2$, i.e. for $\theta$ between roughly $0.11$ and $0.89$.) KT was designed to be uniformly good, and per-sequence regret is nearly constant $\tfrac12\log\frac{\pi n}{2}$ in the interior.
+- **Regret is measured against a class.** With $0101\ldots$ the best iid model is $\theta = \tfrac12$ and costs 1 bit per symbol; KT achieves it nearly losslessly, but a context model (which symbol came before) would cost near 0. Low regret does not mean the code is good, but good **for that model class**.
+
+How much better can a universal code do? The minimum possible worst case over all codes is Shtarkov's **minimax regret**, $\log \sum_k \binom nk (k/n)^k (1 - k/n)^{n-k}$, equal to $\tfrac12\log\frac{\pi n}{2} + o(1)$: 3.72 bits with $n = 100$ and 5.33 with $n = 1000$ (verified below). KT's worst case lies within half a bit of that optimum, and KT has a decisive advantage: **it is sequential**, needing no advance knowledge of $n$. This is one reason it is the default estimator in compression.
+
+```python run title="Laplace and KT: exchangeability, regret and the KT bound"
+from math import lgamma, comb, log, log2, pi
+import random
+
+def bits_kt(n, k):        # -log2 q_KT(x), para cualquier secuencia con k unos
+    return -(lgamma(k + .5) + lgamma(n - k + .5) - log(pi) - lgamma(n + 1)) / log(2)
+
+def bits_laplace(n, k):   # -log2 q_L(x) = log2((n + 1) C(n, k))
+    return log2(n + 1) + log2(comb(n, k))
+
+def bits_ml(n, k):        # n h2(k/n): el mejor theta en retrospectiva
+    return 0.0 if k in (0, n) else -(k * log2(k / n) + (n - k) * log2((n - k) / n))
+
+def secuencial(bits, a):  # producto de las predictivas (k_t + a)/(t + 2a), en bits
+    cuentas, total = [0, 0], 0.0
+    for t, x in enumerate(bits):
+        total -= log2((cuentas[x] + a) / (t + 2 * a))
+        cuentas[x] += 1
+    return total
+
+# 1) el producto secuencial es la forma cerrada, y no depende del orden
+random.seed(0)
+x = [1 if random.random() < 0.2 else 0 for _ in range(60)]
+y = x[:]; random.shuffle(y)
+k = sum(x)
+print(f"n = 60, k = {k}: KT {secuencial(x, .5):.6f} = {secuencial(y, .5):.6f} (barajada) = {bits_kt(60, k):.6f} (cerrada)")
+print(f"              Laplace {secuencial(x, 1):.6f} = {secuencial(y, 1):.6f} = {bits_laplace(60, k):.6f}")
+
+# 2) la cota de KT, 1/2 log2 n + 1, en todos los (n, k) con n <= 400
+peor = max(bits_kt(n, k) - bits_ml(n, k) - (0.5 * log2(n) + 1) for n in range(1, 401) for k in range(n + 1))
+print(f"max sobre n <= 400 y todo k de regret_KT - (1/2 log2 n + 1) = {peor:.4f}  (<= 0: la cota se cumple)")
+
+# 3) regret en los dos extremos de θ
+print("   n    KT(0^n)  Lap(0^n)  log2(n+1)   KT(k=n/2) Lap(k=n/2)  1/2 log2(pi n/2)")
+for n in (10, 100, 1000, 10000):
+    r = lambda f, k: f(n, k) - bits_ml(n, k)
+    print(f"{n:6d}  {r(bits_kt, 0):7.3f}  {r(bits_laplace, 0):8.3f}  {log2(n + 1):9.3f}   {r(bits_kt, n // 2):9.3f} {r(bits_laplace, n // 2):10.3f}  {0.5 * log2(pi * n / 2):14.3f}")
+
+# 4) el regret minimax de Shtarkov (n h2 en cada k): log2 de la suma de máximas verosimilitudes
+def minimax(n):
+    s = 0.0
+    for k in range(n + 1):
+        lp = lgamma(n + 1) - lgamma(k + 1) - lgamma(n - k + 1)
+        if 0 < k < n:
+            lp += k * log(k / n) + (n - k) * log((n - k) / n)
+        s += 2.718281828459045 ** lp
+    return log2(s)
+print("minimax:", {n: round(minimax(n), 3) for n in (100, 1000)}, "frente a 1/2 log2(pi n/2) =", {n: round(0.5 * log2(pi * n / 2), 3) for n in (100, 1000)})
+```
+
+### Context models and model mixtures
+
+An iid model is poor for text, code or images. The natural improvement is conditioning on context: predict the next symbol from the previous $k$. Learning a KT table for each possible context gives an order-$k$ model with $\abs{\mathcal{X}}^k(\abs{\mathcal{X}} - 1)$ parameters, each with learning cost of order $\tfrac12 \log n$. The tradeoff is concrete: long context predicts better but has very little data per context; short context learns fast but predicts worse. Best order depends on **how much data there is**.
+
+Theory's answer is again mixing. Two method families do this systematically:
+
+- **PPM** (*prediction by partial matching*, Cleary and Witten, 1984) uses the longest previously seen context and, when the symbol never occurred there, “escapes” to a shorter context, reserving an escape probability that is itself a modeling decision.
+- **Context-tree weighting** (CTW, Willems, Shtarkov and Tjalkens, 1995) computes the **exact Bayesian mixture** of all bounded-depth tree models recursively over the context tree, in time linear in $n$ times depth. “Choosing” the tree (how many contexts to distinguish) costs about a couple of bits per leaf, and parameters the usual $\tfrac12\log n$ per leaf.
+
+Smoothed $n$-gram models (module 17) are exactly context models of this kind, and a transformer is a context model with a huge window and much more sophisticated information allocation. The structure is the same: a predictor $q(\cdot \mid x_{<t})$ connected to this coder.
+
+To see the effect on real text, the next cell compresses a roughly 1900-character paragraph using KT models of orders 0 through 3, Laplace of order 1, and the Bayesian mixture of orders 0 through 3 (weights proportional to each model's cumulative likelihood). All use the same integer coder:
+
+```python run title="Context order and Bayesian mixture on text"
+import math
+
+TEXTO = (
+    "Comprimir es predecir. Un compresor sin pérdida divide su trabajo en dos partes que conviene no mezclar. "
+    "La primera es un modelo, que mira lo ya leído y reparte una probabilidad entre los símbolos que pueden venir después. "
+    "La segunda es un codificador, que recibe esas probabilidades y escribe bits, tantos como la sorpresa de cada símbolo. "
+    "Cuanto mejor predice el modelo, menos bits gasta el codificador, y si el modelo se equivoca, el codificador no puede arreglarlo. "
+    "La codificación aritmética es el codificador ideal para cualquier modelo: no redondea las longitudes a un número entero de bits "
+    "y no necesita construir una tabla de códigos para cada bloque de símbolos. "
+    "Basta con que el modelo diga, en cada paso, cuánta probabilidad da a cada símbolo posible. "
+    "El decodificador repite exactamente los mismos cálculos, y por eso recupera el mensaje sin perder ni un solo carácter. "
+    "Los modelos adaptativos aprenden mientras comprimen: empiezan sin saber nada, cuentan lo que van viendo y mejoran con cada símbolo. "
+    "El precio de aprender es pequeño, medio logaritmo del tamaño del mensaje por cada parámetro que se estima. "
+    "Los compresores por diccionario, como los de la familia de Lempel y Ziv, siguen otro camino: no calculan probabilidades, "
+    "sino que sustituyen las cadenas que ya han aparecido por una referencia corta. "
+    "Aun así, sin conocer la fuente, alcanzan en el límite la entropía de cualquier fuente estacionaria y ergódica. "
+    "Un fichero cifrado no se puede comprimir, porque un buen cifrado produce bytes que parecen aleatorios, "
+    "y no hay ningún modelo que prediga mejor que el azar. Por eso se comprime primero y se cifra después. "
+    "Un modelo de lenguaje es, en este sentido, un compresor: la pérdida de entropía cruzada que se minimiza al entrenarlo "
+    "es el número de bits que un codificador aritmético necesitaría para escribir el texto de entrenamiento. "
+)
+alfabeto = sorted(set(TEXTO))
+print(f"{len(TEXTO)} caracteres ({len(TEXTO.encode('utf-8'))} bytes en UTF-8), alfabeto de {len(alfabeto)} símbolos")
+
+class Mezcla:
+    """Mezcla bayesiana de modelos KT de órdenes distintos. Frecuencias enteras cuantizadas a 2^16."""
+    def __init__(self, alfabeto, ordenes=(0, 1, 2, 3)):
+        self.alfabeto = list(alfabeto)
+        self.modelos = [ModeloContexto(alfabeto, k) for k in ordenes]
+        self.logw = [0.0] * len(ordenes)          # log de la verosimilitud acumulada de cada modelo
+
+    def frecuencias(self):
+        mx = max(self.logw)
+        w = [math.exp(l - mx) for l in self.logw]
+        self.P = [m.probs() for m in self.modelos]
+        n = len(self.alfabeto)
+        mezcla = [sum(w[j] * self.P[j][i] for j in range(len(w))) / sum(w) for i in range(n)]
+        return [1 + int(p * (65536 - n)) for p in mezcla]    # enteros >= 1
+
+    def actualizar(self, s):
+        i = self.alfabeto.index(s)
+        for j, m in enumerate(self.modelos):
+            self.logw[j] += math.log(self.P[j][i])
+            m.actualizar(s)
+
+resultados = {}
+for nombre, modelo in [("KT orden 0", ModeloContexto(alfabeto, 0)), ("KT orden 1", ModeloContexto(alfabeto, 1)),
+                       ("KT orden 2", ModeloContexto(alfabeto, 2)), ("KT orden 3", ModeloContexto(alfabeto, 3)),
+                       ("Laplace orden 1", ModeloContexto(alfabeto, 1, a2=2)), ("mezcla de órdenes 0 a 3", Mezcla(alfabeto))]:
+    bits, ideal = comprimir(TEXTO, modelo)
+    resultados[nombre] = len(bits)
+    print(f"{nombre:25s} {len(bits):6d} bits = {len(bits) / 8:7.1f} bytes   {len(bits) / len(TEXTO):.3f} bits por carácter")
+mejor = min(v for k, v in resultados.items() if k.startswith("KT"))
+print(f"la mezcla paga {resultados['mezcla de órdenes 0 a 3'] - mejor} bits sobre el mejor orden (cota teórica: log2 4 = 2, más cuantización)")
+```
+
+Three observations. First, on such short text order 1 wins (894 bytes, 3.85 bits per character, versus order 0's 1004), and orders 2 and 3 **worsen** (987 and 1093 bytes): long context does not predict worse, but each new context must be learned from scratch and 1900 characters are insufficient. This is $\tfrac12\log n$ per parameter, multiplied by many parameters. Second, Laplace loses to KT with large alphabets (935 bytes versus 894 at order 1): reserving “one imaginary case” of each of 42 symbols in each context spends too much mass on what does not occur. Third, the order mixture is within 3 bits of the best (7157 versus 7154), **without knowing which**: that “which” costs at most $\log_2 4 = 2$ bits (the Bayesian mixture's share with 4 models), plus integer probability quantization. This is mixtures' general guarantee: a mixture of $M$ models with equal initial weights is never more than $\log_2 M$ bits from the best for any sequence (because $\sum_j \tfrac1M q_j \ge \tfrac1M \max_j q_j$). The same mechanism with a continuum indexed by $\theta$ yields KT's $\tfrac12\log n$.
+
+## Lempel–Ziv: compressing without knowing the source
+
+Until now compression meant **modeling**: a predictor with a family of parameters and a price for learning them. Lempel and Ziv's algorithm does something different, powerful enough to underlie `gzip`, `zip`, GIF and PNG: it calculates no probabilities but **replaces previously seen strings with references**. Without knowing the source, it asymptotically reaches entropy of any stationary ergodic source.
+
+<Definition title="LZ78 parsing">
+<Concept id="m07.lempel-ziv-coding">Lempel–Ziv coding</Concept> in its LZ78 variant (Ziv and Lempel, 1978) divides sequence $x_1 x_2 \cdots$ into **phrases** by one rule: each phrase is the shortest that has **not** already been a previous phrase. Equivalently, each phrase is a previous phrase (or empty string) plus a new symbol. Each phrase is coded as pair $(i, s)$: $i$ is the index of the previous phrase forming its prefix ($0$ for empty), and $s$ the final symbol.
+</Definition>
+
+With $A = 0$ and $B = 1$ and string `ABAABABAABAB`: first phrase is `A` (new), second `B` (new), then `A` already exists so third is `AA`; next `B` exists, fourth is `BA`; then `B`, `BA` exist and fifth is `BAA`; sixth is `BAB`. Six phrases, encoded as $(0,A)(0,B)(1,A)(2,A)(4,A)(4,B)$. The dictionary is a tree: each phrase is a node whose parent is its prefix phrase, a <Ref to="m08.trie">trie</Ref> (prefix tree) over the alphabet, and finding the longest known phrase traverses it. A hash table (<Ref to="m08.hash-table-chaining">chaining</Ref>) on pairs $(\text{nodo}, \text{símbolo})$ does this in constant time per symbol.
+
+<Figure title="The LZ78 dictionary grows" interactive caption="Top: the first source symbols split into phrases (number is phrase index) and the dictionary tree growing with the player; output is pairs $(i, s)$. Below: bits per symbol of the formal LZ78 code (phrase $j$ spends $\lceil \log_2 j \rceil$ pointer bits and 1 symbol bit) versus length $n$, compared with the entropy rate of a Markov chain of persistence $a$, arithmetic coding with the true model, and order-1 KT that learns. Play to see parsing from the start (or choose ‘Exercise’ for `ABAABABAABAB`). How far from entropy is LZ78 at $n = 2^{15}$? And order-1 KT? Lower $a$ to $0.5$ (pure noise): what does it converge to? With the periodic source of entropy 0, how long does LZ78 take to fall below $0.3$ bits per symbol?">
+  <Lz78Dictionary client:visible locale="en" />
+</Figure>
+
+### Why it is universal
+
+LZ78 code length with $c$ phrases is $\sum_{j \le c} (\lceil \log j \rceil + \log\abs{\mathcal{X}}) \approx c \log c$ plus a term of order $c$. Everything reduces to **how many phrases** the sequence has. A very regular sequence splits into a few long phrases, a random one into many short phrases.
+
+<Theorem title="LZ78 universality">
+Let $\{X_t\}$ be a stationary ergodic source on a finite alphabet with entropy rate $\Ent(\mathcal{X})$ (<Ref to="m07.entropy-rate">entropy rate</Ref>), and let $\ell_{LZ}(X_{1:n})$ be LZ78 code length. Then, with probability 1,
+$$
+\limsup_{n \to \infty} \frac{1}{n}\, \ell_{LZ}(X_{1:n}) \le \Ent(\mathcal{X}) ,
+$$
+and since no prefix code does better on average, $\E[\ell_{LZ}(X_{1:n})]/n \to \Ent(\mathcal{X})$.
+</Theorem>
+
+The full proof (Ziv and Lempel, 1978; Cover and Thomas, chapter 13) is long. Here is the skeleton, including the step containing the idea.
+
+<Proof>
+(*Sketch.*) **1. Few phrases.** Since phrases are distinct, at most $\abs{\mathcal{X}}^l$ have length $l$, and filling short-length slots forces $c(n) = \bigO(n / \log n)$.
+
+**2. Ziv's inequality.** Let $Q$ be any order-$k$ Markov source and $c_{ls}$ the number of length-$l$ phrases starting in state $s$ (the previous $k$ symbols). Such phrases are **distinct**, so their probabilities under $Q(\cdot \mid s)$ sum to at most 1 and their product is at most $(1/c_{ls})^{c_{ls}}$ (the product of $m$ positive numbers with sum $\le 1$ is $\le m^{-m}$). Multiplying over all phrases:
+$$
+-\log Q(x_{1:n} \mid s_1) \;\ge\; \sum_{l, s} c_{ls} \log c_{ls} \;=\; c \log c - c\,H(L, S),
+$$
+where $H(L, S)$ is entropy of a phrase's (length, state) distribution $c_{ls}/c$.
+
+**3. The correction term is small.** Mean phrase length is $n/c$, and maximum entropy with that mean is $\bigO(\log(n/c))$; state contributes at most $k \log\abs{\mathcal{X}}$. With $c = \bigO(n/\log n)$ this gives $c\,H(L,S) = \bigO(n \log\log n / \log n) = o(n)$.
+
+**4. Conclusion.** $\ell_{LZ} \approx c \log c \le -\log Q(x_{1:n} \mid s_1) + o(n)$ for **every** order-$k$ Markov $Q$, particularly the best. For a stationary ergodic source, the best order-$k$ $Q$ achieves a rate tending to $\Ent(\mathcal{X})$ as $k \to \infty$. Taking $n \to \infty$ then $k \to \infty$ gives the stated upper bound. The lower bound in expectation is the <Ref to="m07.source-coding-theorem">source coding theorem</Ref>: expected length of any prefix code for $X_{1:n}$ is at least $\Ent(X_{1:n}) \ge n\,\Ent(\mathcal{X})$, since for a stationary source $\Ent(X_{1:n})/n$ decreases toward entropy rate.
+</Proof>
+
+Notice what has **not** been assumed: any source distribution. LZ78 is one algorithm that works asymptotically for every stationary ergodic source. Note also step 3, which gives the cost of this generality: relative error decays like $\log\log n / \log n$, extremely slowly. The figure and next cell show it: with $a = 0.9$ entropy is $0.469$ and, with $n = 2^{16}$ symbols, LZ78 still spends $0.62$ bits per symbol, while order-1 KT, which **knows** the source is order-1 Markov, spends $0.465$ (slightly below entropy because this sample has fewer transitions than average). A compressor knowing the model class learns much faster. LZ universality is not free: it guarantees asymptotic performance without prior knowledge.
+
+LZ77 (1977) is the family's other member. Instead of a growing dictionary it uses a **sliding window** over the past: each phrase is a copy $(\text{distancia}, \text{longitud})$ of a window substring plus one symbol. It has the same asymptotic guarantee and underlies DEFLATE (with Huffman coding on pairs), the `gzip` and `zlib` format. LZW, Welch's variant that emits no extra symbol, is used by GIF.
+
+```python run title="LZ78 from scratch and convergence to entropy rate"
+import math
+import numpy as np
+
+def lz78(x):
+    """Devuelve la lista de frases como pares (índice del prefijo, símbolo). Si la última queda a medias, es (índice, None)."""
+    arbol, frases, nodo = {}, [], 0
+    for s in x:
+        hijo = arbol.get((nodo, s))
+        if hijo is None:
+            arbol[(nodo, s)] = len(frases) + 1      # nueva frase: nodo del trie
+            frases.append((nodo, s))
+            nodo = 0
+        else:
+            nodo = hijo
+    if nodo:
+        frases.append((nodo, None))
+    return frases
+
+def deslz78(frases):
+    dic, salida = [()], []
+    for padre, s in frases:
+        f = dic[padre] + (() if s is None else (s,))
+        dic.append(f)
+        salida.extend(f)
+    return salida
+
+def bits_lz78(frases):
+    """Código formal: la frase j necesita ceil(log2 j) bits de puntero y 1 bit de símbolo (alfabeto binario)."""
+    return sum(math.ceil(math.log2(j)) + 1 for j in range(1, len(frases) + 1))
+
+ej = [0 if ch == "A" else 1 for ch in "ABAABABAABAB"]
+fr = lz78(ej)
+print("ABAABABAABAB ->", fr, f"({len(fr)} frases)")
+assert deslz78(fr) == ej
+
+# cadena de Markov simétrica de 2 estados: se queda con probabilidad a; tasa de entropía h2(a)
+def markov(n, a, rng):
+    cambia = rng.random(n) >= a
+    cambia[0] = False
+    return ((rng.integers(0, 2) + np.cumsum(cambia)) % 2).astype(int)
+
+def h2(p):
+    return -p * math.log2(p) - (1 - p) * math.log2(1 - p)
+
+def coste_kt1(x):
+    """Bits del codificador aritmético con KT de orden 1 (cuenta cada par anterior-siguiente)."""
+    c, total, prev = [[0, 0], [0, 0]], 0.0, int(x[0])
+    total += 1.0                                    # el primer símbolo, sin contexto: 1 bit
+    for s in x[1:]:
+        s = int(s)
+        total -= math.log2((c[prev][s] + 0.5) / (sum(c[prev]) + 1))
+        c[prev][s] += 1
+        prev = s
+    return total
+
+a = 0.9
+rng = np.random.default_rng(0)
+x = markov(1 << 16, a, rng)
+print(f"fuente de Markov con a = {a}: tasa de entropía h2(a) = {h2(a):.4f} bits por símbolo")
+print("       n   frases   LZ78 (bits/símbolo)   KT orden 1   modelo verdadero")
+for e in range(10, 17, 2):
+    n = 1 << e
+    xs = x[:n]
+    fr = lz78(xs.tolist())
+    assert deslz78(fr) == xs.tolist()
+    misma = np.sum(xs[1:] == xs[:-1])
+    verdadero = -(misma * math.log2(a) + (n - 1 - misma) * math.log2(1 - a)) / n
+    print(f"{n:8d}  {len(fr):7d}   {bits_lz78(fr) / n:17.3f}   {coste_kt1(xs) / n:10.3f}   {verdadero:15.3f}")
+```
+
+The cell reproduces the figure with numbers: LZ78 falls with $n$ but at a snail's pace (from $0.75$ at $n = 2^{10}$ to $0.62$ at $2^{16}$, always far from $0.469$), and both arithmetic codes hug entropy from the beginning. In exchange, LZ78 **does not need to know the source is Markov**: replace it with an order-5 source or text and the algorithm is the same.
+
+## ANS: the fast modern alternative
+
+Arithmetic coding has an engineering drawback: each symbol requires integer multiplication and division and a renormalization loop, and is inherently sequential. **Asymmetric numeral systems** (ANS, Jarek Duda, 2013) obtain the same compression efficiency with cheaper operations: the coder state is **a single integer** containing all information encoded so far, and adding symbol $s$ of probability $p_s$ transforms state $x \mapsto x'$ with $x' \approx x / p_s$, making the state grow by $-\log p_s$ bits. Its table variant (tANS) avoids division and is used by Zstandard (under the name FSE) to encode match lengths and distances; rANS better exploits vector instructions. In exchange it works as a stack (the last symbol encoded is the first decoded), so encoding runs backward. The same division of labor applies: the model computes $p_s$ and a coder, here ANS, converts probabilities to bits. Only speed changes. Source: [Duda, 2013](https://arxiv.org/abs/1311.2540).
+
+## The library version
+
+Python includes three compressors in its standard library. Each combines a different **model** and **coder**, which this lesson lets us interpret:
+
+| Module | Algorithm | Implicit model | Coder |
+|---|---|---|---|
+| `zlib` (DEFLATE) | LZ77 with 32 KB window | recent repetitions | Huffman, with per-block tables |
+| `bz2` | Burrows–Wheeler transform, *move-to-front* | long context sorted by similarity | Huffman |
+| `lzma` | LZ77 with large window | repetitions and adaptive context | adaptive binary range coder |
+
+The next cell compresses the same paragraph with all three, comparing them with the previous cell's order-1 model, repeated text, random bytes and text “encrypted” with a pseudorandom stream (toy encryption: XOR with a random-number-generator sequence, sufficient for the experiment):
+
+```python run title="zlib, bz2 and lzma versus the arithmetic model and encrypted data"
+import zlib, bz2, lzma
+import numpy as np
+
+datos = TEXTO.encode("utf-8")
+n = len(datos)
+rng = np.random.default_rng(0)
+cifrado = bytes(np.frombuffer(datos, dtype=np.uint8) ^ rng.integers(0, 256, size=n, dtype=np.uint8))
+aleatorio = rng.integers(0, 256, size=n, dtype=np.uint8).tobytes()
+
+def tamanos(b):
+    return len(zlib.compress(b, 9)), len(bz2.compress(b, 9)), len(lzma.compress(b, preset=9))
+
+print(f"{'entrada':34s}{'bytes':>7s}{'zlib':>7s}{'bz2':>7s}{'lzma':>7s}")
+for nombre, b in [("párrafo", datos), ("párrafo repetido 4 veces", datos * 4), ("bytes aleatorios", aleatorio), ("párrafo cifrado (XOR con flujo)", cifrado)]:
+    z, bz, lz = tamanos(b)
+    print(f"{nombre:34s}{len(b):7d}{z:7d}{bz:7d}{lz:7d}")
+kt1 = lambda t: len(comprimir(t, ModeloContexto(alfabeto, 1))[0]) / 8
+print(f"modelo aritmético KT de orden 1 (sin cabecera ni alfabeto): párrafo {kt1(TEXTO):.1f} bytes, repetido 4 veces {kt1(TEXTO * 4):.1f} bytes")
+```
+
+Three observations. With a short paragraph (1889 bytes), order-1 arithmetic model (894 bytes, excluding header and alphabet the decoder must know) beats `bz2` (912), `zlib` (922) and `lzma` (1040), whose headers weigh heavily in such a small file. With the paragraph repeated four times dictionary compressors win (`zlib` 981 bytes, `lzma` 1072): a long repetition is one reference, whereas a model looking only at the previous character cannot see repetitions (order 1 spends 3125 bytes: it learns something but is far behind). With random or encrypted data, **all fail** and produce a file **larger** than input (for random bytes, 1900, 2312 and 1952 bytes for 1889; encrypted text is nearly the same): there is no exploitable structure and headers and escape codes add bytes.
+
+## Common mistakes
+
+<Warning title="Floating-point arithmetic coding">
+Implementing the interval with `float` seems natural and fails quickly: in double precision, once interval width is below about $2^{-52}$ times its lower endpoint (after around 52 bits of information, a few dozen symbols), $\text{bajo}$ and $\text{bajo} + \text{anchura}$ are the same number and the interval disappears. Integer renormalization exists precisely for this. Moreover, floating point is neither associative nor identical across processors: two machines may give different bits for the same calculation.
+</Warning>
+
+<Warning title="Encoder and decoder do not see exactly the same thing">
+The decoder must reconstruct **bit for bit** the partition used by the encoder. If the model computes probabilities using nonreproducible floating-point operations (different summation order, hardware, GPU on one side and CPU on the other, library version), a difference of one unit in the last digit can eventually move a boundary and select a different cell. From that symbol onward output is garbage and **the error is not detected**: the decoder keeps running. The remedy is to quantize probabilities to integers deterministically and share the model in integer arithmetic, or guarantee identical computation on both sides.
+</Warning>
+
+<Warning title="Zero probability for a possible symbol">
+If the model assigns probability 0 to a symbol that appears, the interval has zero width and the message cannot be encoded. Every estimator in this lesson gives positive mass to unseen events for precisely this reason; if quantizing probabilities to integers, each frequency must be at least 1.
+</Warning>
+
+<Warning title="Measuring compression without counting everything">
+A “winning” compressor that does not count the header, symbol table, model parameters (or the model's own size, if it is a network with millions of parameters), or end-of-message symbol is cheating: those bits are part of the code. They dominate small files.
+</Warning>
+
+<Warning title="Comparing with the wrong class">
+Low estimator regret means little excess **over the best model in its family**. KT on a sequence $0101\ldots$ has minimal regret and spends 1 bit per symbol, though a model with memory would encode it at nearly 0. If the starting model lacks the data's structure, no universal estimator in that family will find it.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="log-q-aab" title="Surprise of a message" difficulty={1} question="With fixed model $q(a) = \tfrac34$, $q(b) = \tfrac14$, calculate $-\log_2 q(aab)$ in bits." answer={2.83} rtol={0.002} hints={[String.raw`The message probability is the product of symbol probabilities: $q(aab) = q(a)\,q(a)\,q(b)$.`, String.raw`$q(aab) = \tfrac34 \cdot \tfrac34 \cdot \tfrac14 = \tfrac{9}{64}$.`]} solution="$q(aab) = \tfrac{3}{4}\cdot\tfrac{3}{4}\cdot\tfrac{1}{4} = \tfrac{9}{64}$, so $-\log_2 q = \log_2(64/9) = 6 - 3.17 = 2.830$ bits. This is the same as adding surprises: $0.415 + 0.415 + 2 = 2.830$. Bound $\lceil 2.83 \rceil + 1 = 4$ bits is achieved with code `0111`." commonMistakes={{ "4": String.raw`That is the code bound $\lceil -\log_2 q\rceil + 1$, not surprise.`, "2": String.raw`That is surprise of $b$ alone ($-\log_2 \tfrac14$). Add the two $a$ surprises ($0.415$ each).`, "1.245": String.raw`That is $-\log_2 (\tfrac34)^3$: you used $q(a)$ for all three symbols. The third is $b$, costing $-\log_2 \tfrac14 = 2$ bits.` }} />
+
+<NumericExercise id="ahorro-aritmetica" title="The ceiling for a biased source" difficulty={2} question="An iid binary source with $\Pr(1) = 0.05$ is encoded using arithmetic coding and the true model. What is the upper bound in bits on expected length for $n = 1000$ symbols? (For comparison, symbol-by-symbol Huffman spends 1000.)" answer={288.4} rtol={0.002} hints={[String.raw`Expected length is less than $n\,\Ent(p) + 2$.`, String.raw`$\Ent = h_2(0.05) = 0.2864$ bits per symbol.`]} solution="$h_2(0.05) = -0.05\log_2 0.05 - 0.95\log_2 0.95 = 0.2161 + 0.0703 = 0.2864$ bits, so $n\,\Ent + 2 = 286.4 + 2 = 288.4$ bits. Huffman spends 1000: 3.5 times more. Arithmetic coding pays a single +2 for the whole message." commonMistakes={{ "286.4": String.raw`That is $n\Ent$, without the code bound's 2 bits. It is the theoretical lower bound, not the ceiling.`, "2286.4": String.raw`You added $2n$ instead of $2$: +2 is for the entire message, not per symbol.`, "1286.4": String.raw`You applied Huffman's $\Ent + 1$ per symbol to arithmetic coding. Arithmetic coding pays rounding once for the whole message.` }} />
+
+<NumericExercise id="kt-ceros" title="A hundred zeros with KT" difficulty={2} question="How many bits ($-\log_2 q_{KT}$) does KT code spend on a sequence of $n = 100$ zeros? Round to two decimal places." answer={4.15} rtol={0.003} hints={[String.raw`$q_{KT}(0^n) = \prod_{t=1}^{n}\frac{2t-1}{2t} = \binom{2n}{n}/4^n$.`, String.raw`For large $n$, $\binom{2n}{n}/4^n \approx 1/\sqrt{\pi n}$, and $-\log_2$ of that is $\tfrac12\log_2(\pi n)$.`]} solution="$-\log_2 q_{KT}(0^{100}) = \tfrac12\log_2(100\pi) + o(1) = 4.15$ bits (exact: $4.1495$). Since the best model codes it with 0 bits, this is also regret. Laplace spends $\log_2 101 = 6.66$ bits on the same sequence." commonMistakes={{ "6.66": String.raw`That is Laplace's value, $\log_2 101$. KT reserves half as much mass for unseen events and pays less.`, "3.32": String.raw`That is $\tfrac12\log_2 100$. The asymptotic constant $\tfrac12\log_2\pi = 0.83$ is missing.`, "0": String.raw`A model knowing $\theta = 0$ would spend 0 bits, but KT does not know: that is exactly the regret.` }} />
+
+<NumericExercise id="lz78-frases" title="LZ78 phrases" difficulty={1} question="Count the phrases in the LZ78 parsing of `ABAABABAABAB`." answer={6} rtol={1e-9} hints={["Each phrase is the shortest not already a phrase. Start with `A`, `B`, ... and record each new phrase.", "After `A`, `B` and `AA`, the remainder is `BABAABAB`."]} solution="The phrases are `A`, `B`, `AA`, `BA`, `BAA`, `BAB`: six, with lengths 1, 1, 2, 2, 3, 3 summing to 12 symbols. Encoded, the pairs are $(0,A)(0,B)(1,A)(2,A)(4,A)(4,B)$." commonMistakes={{ "5": "You forgot that the last phrase `BAB` is new even though its prefix `BA` already existed: it counts as a phrase.", "12": "You counted symbols, not phrases. A phrase groups several symbols.", "7": "You closed a phrase too early. A phrase ends only when the string read leaves the dictionary: after `BA` comes `A`, and `BAA` is one new phrase. Check that lengths sum to 12." }} />
+
+<Quiz id="cifrado-no-comprime" title="Encryption and compression" difficulty={2} question="Why does an encrypted file not compress, and why compress **before** encrypting?" options={["Secure encryption produces text indistinguishable from uniform independent bytes, whose entropy is 8 bits per byte: no model predicts better than chance. Compressing first removes redundancy while it still exists.", "Encryption adds headers and padding, and that overhead occupies the space compression would save.", "Compressors cannot handle binary data, only text, and encryption produces binary.", "Order does not matter: compression is reversible, so compressing before or after encryption gives the same size."]} answer={0} optionNotes={[String.raw`Correct. If $E(x)$ appears uniform, $\Ent \approx 8$ bits per byte and source coding forbids compression. Order matters: $\lvert E(C(x)) \rvert \approx \lvert C(x) \rvert$, whereas $\lvert C(E(x)) \rvert \approx \lvert x \rvert$.`, "Headers cost a few bytes but do not explain why 100 KB of ciphertext does not shrink: entropy is the reason, not overhead.", "Compressors handle bytes and binary data without trouble (as in the previous cell). An encrypted file lacks structure.", "Lossless compression says nothing about size. Compressing ciphertext saves nothing, while compressing plaintext does."]} explanation="There is a security nuance: compressing before encrypting makes ciphertext size depend on content, and if an attacker controls part of the text, they can infer secrets by measuring lengths. This underlies CRIME- and BREACH-type attacks, and is why TLS compression was disabled. The practical rule is compress before encryption, but do not mix secrets with attacker-controlled data in the same compressed block." />
+
+<Quiz id="regret-afirmaciones" title="What regret says" difficulty={3} question="Which statements about Laplace and KT regret on binary sequences of length $n$ are true?" options={[String.raw`On the all-zero sequence Laplace regret is exactly $\log_2(n+1)$.`, String.raw`For every sequence KT regret is at most $\tfrac12\log_2 n + 1$.`, "Laplace has less regret than KT on every sequence.", String.raw`KT regret grows linearly with $n$ when data are not iid.`]} answer={[0, 1]} optionNotes={[String.raw`True: $-\log q_L(0^n) = \log_2(n+1)$ and the best iid model codes it with 0 bits.`, String.raw`True (Krichevsky and Trofimov, 1981), for every $n \ge 1$ and every sequence.`, String.raw`False: in the center ($k \approx n/2$) Laplace wins by about $0.65$ bits, but at extremes loses nearly $\tfrac12\log_2 n$ bits.`, String.raw`Regret is defined against the iid class and is sublinear for every sequence: bound $\tfrac12\log_2 n + 1$ does not depend on how it was generated. What can be large for non-iid data is excess over a model **of another class** (such as one with memory), which is not regret.`]} explanation="Regret measures excess over the best iid model in hindsight, and this quantity is bounded for all sequences. It does not measure how good that best iid model is: with higher-order structure, regret may be small while the code is bad." />
+
+<Quiz id="decodificador-desincronizado" title="Probabilities that do not match" difficulty={3} question="A compressor uses a neural network as its model, running in `float32` on a GPU to compress. The file is decompressed on another computer using the same network and weights but a CPU. Sometimes it works, sometimes it does not. What explains this?" options={["Probabilities differ in the last digit because summation order differs. When the difference moves a partition boundary, the decoder selects another symbol and everything afterward is wrong, with no visible error.", "Arithmetic coding is probabilistic and output sometimes changes by chance.", "The CPU cannot represent probabilities below $10^{-7}$ and truncates them to zero.", "Encoder and decoder renormalize in a different order when pending bits exist."]} answer={0} optionNotes={["Correct. Code is an exact function of probabilities, and the partition of $[0,1)$ changes with a one-bit difference. Since the decoder keeps running, error is not detected until output is compared. Fix the model in integer arithmetic or guarantee identical computation on both sides.", "The algorithm is deterministic. Probability computation on different hardware is not deterministic.", "CPU floating point represents numbers far below $10^{-7}$; the issue is reproducibility, not range.", "Renormalization is a function of interval integers and is done identically on both sides. Failure comes from different probabilities on the two sides."]} explanation="The same failure occurs when compressing with language models: serious implementations quantize probabilities deterministically to integers (for example, 16-bit frequencies with minimum 1) before passing them to the coder, and require bit-for-bit reproducibility of model and quantization." />
+
+<Quiz id="lz-universal" title="What Lempel–Ziv guarantees" difficulty={2} question="Which statement about LZ78 is true?" options={["For any stationary ergodic source, without knowing it, its rate converges to entropy rate, though error decays very slowly.", "For every finite sequence, LZ78 spends fewer bits than any arithmetic code with a fixed model.", "It converges to entropy only if the source is order-1 Markov.", "With finite $n$ it is always within one bit per symbol of entropy."]} answer={0} optionNotes={[String.raw`Correct. This is the Ziv–Lempel theorem (1978). The proof uses phrase count $\bigO(n/\log n)$, and relative error decays like $\log\log n/\log n$.`, String.raw`False: an arithmetic code with the true source model gives $-\log_2 p(x_{1:n}) + 2$, minimal for that source. LZ78 pays for not knowing it.`, "False: that is precisely when order-1 KT is better. LZ78 converges for every stationary ergodic source, a much larger class.", String.raw`False: no such guarantee exists for finite $n$. At first each phrase covers one or two symbols and costs $\lceil \log_2 j \rceil + \log_2\abs{\mathcal{X}}$ bits: with 1024 random bytes ($\Ent = 8$ bits per byte), LZ78 spends about 10 bits per byte, 2 above entropy. Convergence is order $\log\log n/\log n$.`]} explanation="Universality is asymptotic: it says nothing about how much data is needed, which is why LZ78 is very slow compared with a model that knows the source's class." />
+
+<ProofExercise id="laplace-bayes" title="Laplace is the uniform Bayesian predictive" difficulty={3} statement="The mixture $q(x_{1:n}) = \int_0^1 \theta^k (1-\theta)^{n-k}\dd\theta$ of Bernoulli distributions with uniform prior assigns every binary sequence with $k$ ones probability $1/\big((n+1)\binom{n}{k}\big)$, and its predictive is $q(1 \mid x_{1:t}) = (k_t + 1)/(t + 2)$." setup="Use the beta function, $\int_0^1 \theta^{\alpha-1}(1-\theta)^{\beta-1}\dd\theta = \Gamma(\alpha)\Gamma(\beta)/\Gamma(\alpha + \beta)$, and $\Gamma(m+1) = m!$ for integers." steps={[
+  { prompt: String.raw`What is integral $\int_0^1 \theta^k(1-\theta)^{n-k}\dd\theta$ equal to?`, options: [String.raw`$B(k+1,\, n-k+1) = \dfrac{k!\,(n-k)!}{(n+1)!}$.`, String.raw`$B(k,\, n-k) = \dfrac{(k-1)!\,(n-k-1)!}{(n-1)!}$.`, String.raw`$\dfrac{1}{n+1}$, for every $k$.`], answer: 0, optionNotes: [String.raw`Correct: the integrand is $\theta^{\alpha-1}(1-\theta)^{\beta-1}$ with $\alpha = k+1$ and $\beta = n-k+1$, and $\Gamma(\alpha+\beta) = \Gamma(n+2) = (n+1)!$.`, String.raw`That would use exponents $k - 1$ and $n - k - 1$. Here exponents are $k$ and $n-k$, i.e. $\alpha - 1 = k$.`, String.raw`$\tfrac{1}{n+1}$ is the probability of exactly $k$ ones, i.e. the integral summed over the $\binom nk$ sequences with that $k$. One specific sequence is $\binom nk$ times less probable.`] },
+  { prompt: String.raw`How do you move from $\tfrac{k!\,(n-k)!}{(n+1)!}$ to the binomial-coefficient form?`, options: [String.raw`$\dfrac{k!\,(n-k)!}{(n+1)!} = \dfrac{1}{(n+1)}\cdot\dfrac{k!\,(n-k)!}{n!} = \dfrac{1}{(n+1)\binom{n}{k}}$.`, String.raw`$\dfrac{k!\,(n-k)!}{(n+1)!} = \dfrac{1}{(n+1)}\binom{n}{k}$.`, String.raw`$\dfrac{k!\,(n-k)!}{(n+1)!} = \dfrac{1}{(n+1)\,n!}$.`], answer: 0, optionNotes: [String.raw`Correct: $(n+1)! = (n+1)\,n!$, and $\frac{n!}{k!\,(n-k)!} = \binom{n}{k}$ remains in the denominator.`, String.raw`That is inverted: $k!\,(n-k)!/n! = 1/\binom nk$, so the binomial belongs in the denominator, not as a multiplier.`, String.raw`$k!\,(n-k)!$ has been lost: nothing cancels the numerator.`] },
+  { prompt: String.raw`Which ratio gives predictive $q(1 \mid x_{1:t})$?`, options: [String.raw`$q(x_{1:t}1)/q(x_{1:t})$, using mixture probabilities for $t+1$ and $t$ symbols.`, String.raw`$q(x_{1:t}1)\cdot q(x_{1:t})$.`, String.raw`$q(x_{1:t}1)/q(1)$.`], answer: 0, optionNotes: ["Correct: this is the definition of conditional probability.", "A product is not a conditional. Divide instead.", String.raw`Divide by the probability of the whole past $x_{1:t}$, not just symbol $1$: $q(1)$ does not condition on what has been seen.`] },
+  { prompt: String.raw`Evaluating that ratio with $k_t$ ones in $t$ symbols, what results?`, options: [String.raw`$\dfrac{(k_t+1)!\,(t-k_t)!/(t+2)!}{k_t!\,(t-k_t)!/(t+1)!} = \dfrac{k_t+1}{t+2}$.`, String.raw`$\dfrac{k_t}{t}$, observed frequency.`, String.raw`$\dfrac{k_t+1}{t+1}$.`], answer: 0, optionNotes: ["Correct: $(t-k_t)!$ cancels, factorials of $t+2$ and $t+1$ leave $1/(t+2)$, and $(k_t+1)$ comes from the factorial of $k_t+1$.", String.raw`That would be the maximum-likelihood estimator, assigning probability 0 to unseen outcomes. The uniform prior adds an “imaginary case” of each symbol: $+1$ above and $+2$ below.`, String.raw`The denominator is $t + 2$ because there are two symbols and each gets one imaginary case: $(t+2)!/(t+1)! = t+2$.`] }
+]} conclusion="Therefore $q_L(x_{1:n}) = 1/\big((n+1)\binom nk\big)$ and $q_L(1 \mid x_{1:t}) = (k_t+1)/(t+2)$: Laplace's rule of succession is the Bayesian predictive with uniform prior, and the product of its predictives does not depend on symbol order." />
+
+<CodeExercise id="kt-intercambiable" title="KT probability without order" difficulty={2} prompt="Implement `logprob_kt(bits)`, which receives a list of 0s and 1s and returns $\log_2 q_{KT}(x_{1:n})$ by multiplying sequential predictives $(c_s + \tfrac12)/(t + 1)$, where $t$ is the number of symbols seen and $c_s$ how many equal the incoming symbol. Sum logarithms (do not multiply probabilities): with $n = 5000$ the product underflows. Then check that the result does not depend on order." starter={`import math
+
+def logprob_kt(bits):
+    """log2 de la probabilidad KT de la secuencia binaria bits."""
+    # tu código
+    return 0.0`} tests={String.raw`import math, random
+
+def _cerrada(n, k):
+    return (math.lgamma(k + .5) + math.lgamma(n - k + .5) - math.log(math.pi) - math.lgamma(n + 1)) / math.log(2)
+
+def test_vacia():
+    "La secuencia vacía tiene probabilidad 1 (log2 = 0)"
+    assert abs(logprob_kt([])) < 1e-12, f"esperaba 0, obtuve {logprob_kt([])}"
+
+def test_tres_simbolos():
+    "q(001) = 1/2 * 3/4 * 1/6 = 1/16, es decir, -4 bits"
+    v = logprob_kt([0, 0, 1])
+    assert abs(v + 4) < 1e-9, f"esperaba -4, obtuve {v}"
+
+def test_forma_cerrada():
+    "Coincide con la forma cerrada con funciones gamma"
+    random.seed(1)
+    for n in (1, 2, 10, 100):
+        x = [random.randint(0, 1) for _ in range(n)]
+        esperado = _cerrada(n, sum(x))
+        v = logprob_kt(x)
+        assert abs(v - esperado) < 1e-8, f"n = {n}: esperaba {esperado}, obtuve {v}"
+
+def test_no_depende_del_orden():
+    "Al barajar la secuencia el resultado no cambia"
+    random.seed(2)
+    x = [1 if random.random() < 0.3 else 0 for _ in range(200)]
+    y = x[:]
+    random.shuffle(y)
+    assert abs(logprob_kt(x) - logprob_kt(y)) < 1e-8, f"{logprob_kt(x)} frente a {logprob_kt(y)}"
+
+def test_largas_sin_desbordar():
+    "Con n = 5000 el producto de probabilidades desbordaría: hay que sumar logaritmos"
+    x = [0, 1] * 2500
+    v = logprob_kt(x)
+    assert math.isfinite(v), f"el resultado no es finito: {v}"
+    assert abs(v - _cerrada(5000, 2500)) < 1e-6, f"esperaba {_cerrada(5000, 2500)}, obtuve {v}"
+`} solution={`import math
+
+def logprob_kt(bits):
+    cuentas = [0, 0]
+    total = 0.0
+    for t, x in enumerate(bits):
+        total += math.log2((cuentas[x] + 0.5) / (t + 1))
+        cuentas[x] += 1
+    return total`} hints={[String.raw`Keep a counter per symbol and at each step add $\log_2\big((c_x + 0.5)/(t + 1)\big)$ before updating the counter.`, "$t$ is the number of previous symbols: on the first step $t = 0$ and probability is $0.5/1$.", String.raw`Order does not matter because numerator factors $c + \tfrac12$ take the same values in a different order.`]} />
+
+## Summary
+
+<KeyIdea>A compressor has two pieces: a model predicting $q(x_t \mid x_{<t})$ and a coder converting probabilities to bits. Arithmetic coding is nearly ideal: it represents a message as an interval of width $q(x_{1:n})$ and spends at most $-\log_2 q(x_{1:n}) + 2$ bits for the entire message, without Huffman's per-symbol rounding, and is implemented using integers, renormalization and pending bits. Adaptive models learn while compressing: Laplace and Krichevsky–Trofimov are Bayesian mixtures over $\theta$ whose learning cost is order $\tfrac12\log_2 n$ per parameter, and KT is bounded by $\tfrac12\log_2 n + 1$ for every sequence. Lempel–Ziv reaches the entropy rate of any stationary ergodic source without knowing it, but slowly. Better prediction means better compression, and code length is the predictor's log loss.</KeyIdea>

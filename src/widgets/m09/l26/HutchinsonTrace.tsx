@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, RichText, LineChart, useNarrow, rng, num, pct } from '@/widgets/kit';
 import { symWithSpectrum, matvec, dot, rademacher, gaussVec, hutchpp, median, pow10, useMounted } from './lib';
@@ -29,7 +30,8 @@ function spectrum(s: Spec): number[] {
   return Array.from({ length: NDIM }, (_, i) => (i + 1) ** -a);
 }
 
-function HutchinsonTraceInner() {
+function HutchinsonTraceInner({ locale }: { locale: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const [spec, setSpec] = useState<Spec>('p2');
   const [dist, setDist] = useState<'rad' | 'gauss'>('rad');
   const [m, setM] = useState(48);
@@ -105,35 +107,35 @@ function HutchinsonTraceInner() {
   const hBetter = curves.p[curves.p.length - 1][1] > curves.h[curves.h.length - 1][1];
 
   const status = hBetter
-    ? { tone: 'info' as const, text: 'Con un espectro plano no hay una parte de rango bajo que capturar: Hutch++ gasta dos tercios del presupuesto en ella y pierde frente a Hutchinson.' }
+    ? { tone: 'info' as const, text: t("Con un espectro plano no hay una parte de rango bajo que capturar: Hutch++ gasta dos tercios del presupuesto en ella y pierde frente a Hutchinson.", "With a flat spectrum there is no low-rank part to capture: Hutch++ spends two-thirds of its budget on it and loses to Hutchinson.") }
     : spec === 'p2' || spec === 'p3'
-      ? { tone: 'good' as const, text: 'El espectro decae deprisa: Hutch++ calcula exactamente la traza de los autovalores grandes y su error baja al menos como $1/m$ (aquí, más deprisa), mientras el de Hutchinson baja como $1/\\sqrt{m}$.' }
+      ? { tone: 'good' as const, text: t('El espectro decae deprisa: Hutch++ calcula exactamente la traza de los autovalores grandes y su error baja al menos como $1/m$ (aquí, más deprisa), mientras el de Hutchinson baja como $1/\\sqrt{m}$.', 'The spectrum decays rapidly: Hutch++ exactly computes the trace of large eigenvalues and its error falls at least as $1/m$ (faster here), while Hutchinson falls as $1/\\sqrt{m}$.') }
       : null;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setSpec('p2');
         setDist('rad');
         setM(48);
         setSeed(1);
       }}
-      hint="Mueve el presupuesto $m$ y cambia el espectro: compara la pendiente de las dos rectas de la derecha."
+      hint={t("Mueve el presupuesto $m$ y cambia el espectro: compara la pendiente de las dos rectas de la derecha.", "Change budget $m$ and the spectrum: compare the slopes of the two lines on the right.")}
       controls={
         <>
-          <Segmented label="Espectro $\lambda_i$" value={spec} options={(Object.keys(SPEC_NAME) as Spec[]).map((v) => ({ value: v, label: SPEC_NAME[v] }))} onChange={setSpec} />
-          <Segmented label="Vectores de prueba" value={dist} options={[{ value: 'rad', label: 'Rademacher' }, { value: 'gauss', label: 'gaussianos' }]} onChange={setDist} />
-          <Slider label="Productos $m$" value={m} min={3} max={MMAX} step={3} onChange={setM} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra semilla</Button>
+          <Segmented label={t("Espectro $\\lambda_i$", "Spectrum $\\lambda_i$")} value={spec} options={(Object.keys(SPEC_NAME) as Spec[]).map((v) => ({ value: v, label: v === 'flat' ? t('plano', 'flat') : SPEC_NAME[v] }))} onChange={setSpec} />
+          <Segmented label={t("Vectores de prueba", "Probe vectors")} value={dist} options={[{ value: 'rad', label: 'Rademacher' }, { value: 'gauss', label: t("gaussianos", "Gaussian") }]} onChange={setDist} />
+          <Slider label={t("Productos $m$", "Products $m$")} value={m} min={3} max={MMAX} step={3} onChange={setM} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{t("Otra semilla", "Another seed")}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="$\tr(\mat{A})$" value={num(mat.tr, 3)} />
-          <Readout label={`Error de Hutchinson, $m = ${m}$`} value={pct(Math.abs(estH - 1), 1)} color={C_H} />
-          <Readout label={`Error de Hutch++, $m = ${ppAt[0]}$`} value={pct(Math.abs(ppAt[1] - 1), 2)} color={C_HPP} />
-          <Readout label="Desviación típica teórica de Hutchinson" value={pct(sd1 / Math.sqrt(m), 1)} />
-          <Readout label="$m$ para una desviación del 1 % (Hutchinson)" value={needed.toLocaleString('es-ES')} emphasis />
+          <Readout label={t(`Error de Hutchinson, $m = ${m}$`, `Hutchinson error, $m = ${m}$`)} value={pct(Math.abs(estH - 1), 1)} color={C_H} />
+          <Readout label={t(`Error de Hutch++, $m = ${ppAt[0]}$`, `Hutch++ error, $m = ${ppAt[0]}$`)} value={pct(Math.abs(ppAt[1] - 1), 2)} color={C_HPP} />
+          <Readout label={t("Desviación típica teórica de Hutchinson", "Theoretical Hutchinson standard deviation")} value={pct(sd1 / Math.sqrt(m), 1)} />
+          <Readout label={t("$m$ para una desviación del 1 % (Hutchinson)", "$m$ for 1% deviation (Hutchinson)")} value={needed.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')} emphasis />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -148,23 +150,23 @@ function HutchinsonTraceInner() {
             height={narrow ? 230 : 290}
             marker={m}
             series={[
-              { name: 'Hutchinson acumulado', points: path.pts.map(([k, v]) => [k, clip(v)]), color: C_H, band },
-              { name: 'Hutch++ con m productos', points: path.pp.map(([k, v]) => [k, clip(v)]), color: C_HPP },
-              { name: 'traza exacta', points: [[1, 1], [MMAX, 1]], color: 'var(--ink-2)', dashed: true },
+              { name: t("Hutchinson acumulado", "Cumulative Hutchinson"), points: path.pts.map(([k, v]) => [k, clip(v)]), color: C_H, band },
+              { name: t("Hutch++ con m productos", "Hutch++ with m products"), points: path.pp.map(([k, v]) => [k, clip(v)]), color: C_HPP },
+              { name: t("traza exacta", "Exact trace"), points: [[1, 1], [MMAX, 1]], color: 'var(--ink-2)', dashed: true },
             ]}
-            x={{ label: 'productos m', domain: [1, MMAX] }}
-            y={{ label: 'estimación / tr(A)', domain: yDom }}
+            x={{ label: t("productos m", "products m"), domain: [1, MMAX] }}
+            y={{ label: t("estimación / tr(A)", "estimate / tr(A)"), domain: yDom }}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <LineChart
             height={narrow ? 230 : 290}
             series={[
-              { name: `Hutchinson, mediana de ${TRIALS}`, points: curves.h, color: C_H },
-              { name: `Hutch++, mediana de ${TRIALS}`, points: curves.p, color: C_HPP },
+              { name: t(`Hutchinson, mediana de ${TRIALS}`, `Hutchinson, median of ${TRIALS}`), points: curves.h, color: C_H },
+              { name: t(`Hutch++, mediana de ${TRIALS}`, `Hutch++, median of ${TRIALS}`), points: curves.p, color: C_HPP },
             ]}
-            x={{ label: 'productos m', log: true, domain: [5, 220] }}
-            y={{ label: 'error relativo', log: true, format: pow10, domain: [1e-7, 1] }}
+            x={{ label: t("productos m", "products m"), log: true, domain: [5, 220] }}
+            y={{ label: t("error relativo", "relative error"), log: true, format: pow10, domain: [1e-7, 1] }}
           />
         </div>
       </div>
@@ -172,7 +174,7 @@ function HutchinsonTraceInner() {
   );
 }
 
-export default function HutchinsonTrace() {
+export default function HutchinsonTrace({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <HutchinsonTraceInner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <HutchinsonTraceInner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }

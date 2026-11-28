@@ -23,6 +23,7 @@ const ALG: Record<AlgKey, { label: string; color: string }> = {
   inv: { label: 'multiplicar por la inversa', color: 'var(--viz-2)' },
   ne: { label: 'ecuaciones normales', color: 'var(--viz-8)' },
 };
+const EN_ALG: Record<AlgKey, string> = { gepp: 'elimination with pivoting', inv: 'multiply by inverse', ne: 'normal equations' };
 
 interface Row {
   lk: number;
@@ -53,7 +54,8 @@ function compute(): Row[] {
   return rows;
 }
 
-export default function StabilityMap() {
+export default function StabilityMap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const rows = useMemo(() => (mounted ? compute() : []), [mounted]);
@@ -112,7 +114,7 @@ export default function StabilityMap() {
         )}
         {!mounted && (
           <PlotText at={[4, -4]} style={{ fontWeight: 400 }}>
-            calculando…
+            {english ? 'calculating…' : 'calculando…'}
           </PlotText>
         )}
       </Plot>
@@ -124,36 +126,37 @@ export default function StabilityMap() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setShow({ gepp: true, inv: true, ne: true });
         setSel(24);
       }}
-      hint="Compara las dos nubes de cada algoritmo. Mueve el selector para leer los errores de una matriz concreta."
+      hint={english ? 'Compare each algorithm’s two point clouds. Move the selector to read the errors for one matrix.' : 'Compara las dos nubes de cada algoritmo. Mueve el selector para leer los errores de una matriz concreta.'}
       controls={
         <>
-          <Slider label="Matriz seleccionada" value={sel} min={0} max={COUNT - 1} step={1} onChange={(v) => setSel(Math.round(v))} format={(v) => (rows[Math.round(v)] ? `κ = ${sci(10 ** rows[Math.round(v)].lk, 2)}` : String(Math.round(v)))} />
+          <Slider label={english ? 'Selected matrix' : 'Matriz seleccionada'} value={sel} min={0} max={COUNT - 1} step={1} onChange={(v) => setSel(Math.round(v))} format={(v) => (rows[Math.round(v)] ? `κ = ${sci(10 ** rows[Math.round(v)].lk, 2)}` : String(Math.round(v)))} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 1rem' }}>
             {(Object.keys(ALG) as AlgKey[]).map((a) => (
-              <Toggle key={a} label={ALG[a].label} checked={show[a]} onChange={(c) => setShow({ ...show, [a]: c })} color={ALG[a].color} />
+              <Toggle key={a} label={english ? EN_ALG[a] : ALG[a].label} checked={show[a]} onChange={(c) => setShow({ ...show, [a]: c })} color={ALG[a].color} />
             ))}
           </div>
         </>
       }
       readouts={
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '0.2rem 0.6rem', fontSize: '0.85rem', alignItems: 'baseline' }}>
-          <span style={{ color: 'var(--ink-3)' }}>algoritmo</span>
-          <span style={{ color: 'var(--ink-3)', textAlign: 'right' }}>delante</span>
-          <span style={{ color: 'var(--ink-3)', textAlign: 'right' }}>atrás</span>
+          <span style={{ color: 'var(--ink-3)' }}>{english ? 'algorithm' : 'algoritmo'}</span>
+          <span style={{ color: 'var(--ink-3)', textAlign: 'right' }}>{english ? 'forward' : 'delante'}</span>
+          <span style={{ color: 'var(--ink-3)', textAlign: 'right' }}>{english ? 'backward' : 'atrás'}</span>
           {(Object.keys(ALG) as AlgKey[]).map((a) => {
             const v = cur?.res[a];
             return (
               <Fragment key={a}>
                 <span style={{ minWidth: 0 }}>
                   <span style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 2, background: ALG[a].color, marginRight: 6 }} />
-                  {ALG[a].label}
+                  {english ? EN_ALG[a] : ALG[a].label}
                 </span>
                 {cur && !v ? (
-                  <span style={{ gridColumn: 'span 2', textAlign: 'right', color: 'var(--ink-2)' }}>Cholesky falla</span>
+                  <span style={{ gridColumn: 'span 2', textAlign: 'right', color: 'var(--ink-2)' }}>{english ? 'Cholesky fails' : 'Cholesky falla'}</span>
                 ) : (
                   <>
                     <span style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontFamily: 'var(--font-mono)' }}>{v ? sci(v.fwd, 1) : '…'}</span>
@@ -167,14 +170,14 @@ export default function StabilityMap() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
-        {panel('fwd', 'Error hacia delante $\\norm{\\hat{\\vb{x}} - \\vb{x}}/\\norm{\\vb{x}}$')}
-        {panel('eta', 'Error hacia atrás $\\eta$ de Rigal-Gaches')}
+        {panel('fwd', english ? 'Forward error $\\norm{\\hat{\\vb{x}} - \\vb{x}}/\\norm{\\vb{x}}$' : 'Error hacia delante $\\norm{\\hat{\\vb{x}} - \\vb{x}}/\\norm{\\vb{x}}$')}
+        {panel('eta', english ? 'Rigal-Gaches backward error $\\eta$' : 'Error hacia atrás $\\eta$ de Rigal-Gaches')}
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            ...(Object.keys(ALG) as AlgKey[]).map((a) => ({ label: ALG[a].label, color: ALG[a].color, kind: 'dot' as const })),
-            { label: '$u = 2^{-24}$, $\\kappa u$ y $\\kappa^2 u$', color: 'var(--ink-2)', kind: 'dash' as const },
+            ...(Object.keys(ALG) as AlgKey[]).map((a) => ({ label: english ? EN_ALG[a] : ALG[a].label, color: ALG[a].color, kind: 'dot' as const })),
+            { label: english ? '$u = 2^{-24}$, $\\kappa u$ and $\\kappa^2 u$' : '$u = 2^{-24}$, $\\kappa u$ y $\\kappa^2 u$', color: 'var(--ink-2)', kind: 'dash' as const },
           ]}
         />
       </div>

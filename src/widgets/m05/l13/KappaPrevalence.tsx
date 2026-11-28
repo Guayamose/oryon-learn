@@ -19,7 +19,8 @@ const C_KAP = 'var(--viz-5)';
 const ACCS = [0.8, 0.9, 0.95, 0.99];
 const ACC_COLORS = ['var(--viz-4)', 'var(--viz-2)', 'var(--viz-7)', 'var(--viz-3)'];
 
-export default function KappaPrevalence() {
+export default function KappaPrevalence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [pi, setPi] = useState(0.5);
   const [acc, setAcc] = useState(0.9);
@@ -51,7 +52,7 @@ export default function KappaPrevalence() {
   const bx1 = wA - 14;
   const sxBar = (v: number) => Math.round((bx0 + v * (bx1 - bx0)) * 100) / 100;
   const hA = barY + barH + 52;
-  const braceLabel = `${narrow ? 'margen sobre el azar' : 'lo que se puede mejorar sobre el azar'}: ${pctf(1 - k.pe, 0)}`;
+  const braceLabel = `${en ? (narrow ? 'room above chance' : 'possible improvement above chance') : (narrow ? 'margen sobre el azar' : 'lo que se puede mejorar sobre el azar')}: ${pctf(1 - k.pe, 0)}`;
   const kapLabel = `κ = ${f2(k.po - k.pe, 2)} / ${f2(1 - k.pe, 2)} = ${f2(k.kappa, 2)}`;
   // centra la etiqueta en su tramo sin que se salga del lienzo (anchura estimada a partir del número de caracteres)
   const fitX = (cx: number, s: string) => {
@@ -75,26 +76,26 @@ export default function KappaPrevalence() {
 
   const message =
     pi > 0.4
-      ? `Con prevalencia equilibrada y anotadores que aciertan el ${pctf(acc, 0)}, $\\kappa = ${f2(k.kappa, 2)}$. Baja la prevalencia sin tocar la exactitud.`
-      : `Los anotadores siguen acertando el ${pctf(acc, 0)} y el acuerdo observado sigue siendo ${pctf(k.po, 1)}, pero con prevalencia ${pctf(pi, 1)} el acuerdo esperado por azar sube a ${pctf(k.pe, 1)} y $\\kappa$ baja a ${f2(k.kappa, 2)}. Un $\\kappa$ bajo no significa anotadores malos: puede significar clase rara.`;
+      ? (en ? `With balanced prevalence and annotators who are ${pctf(acc, 0)} accurate, $\\kappa = ${f2(k.kappa, 2)}$. Lower prevalence without changing accuracy.` : `Con prevalencia equilibrada y anotadores que aciertan el ${pctf(acc, 0)}, $\\kappa = ${f2(k.kappa, 2)}$. Baja la prevalencia sin tocar la exactitud.`)
+      : (en ? `Annotators remain ${pctf(acc, 0)} accurate and observed agreement remains ${pctf(k.po, 1)}, but at prevalence ${pctf(pi, 1)} expected chance agreement rises to ${pctf(k.pe, 1)} and $\\kappa$ falls to ${f2(k.kappa, 2)}. Low $\\kappa$ does not imply poor annotators: the class may be rare.` : `Los anotadores siguen acertando el ${pctf(acc, 0)} y el acuerdo observado sigue siendo ${pctf(k.po, 1)}, pero con prevalencia ${pctf(pi, 1)} el acuerdo esperado por azar sube a ${pctf(k.pe, 1)} y $\\kappa$ baja a ${f2(k.kappa, 2)}. Un $\\kappa$ bajo no significa anotadores malos: puede significar clase rara.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Deja la exactitud fija y baja la prevalencia: $p_o$ no se mueve, pero $p_e$ crece y $\kappa$ cae. El PABAK es insensible a la prevalencia a costa de ignorar el azar de cada anotador."
+      hint={en ? "Hold accuracy fixed and lower prevalence: $p_o$ stays put, but $p_e$ rises and $\\kappa$ falls. PABAK is insensitive to prevalence at the cost of ignoring each annotator's chance agreement." : "Deja la exactitud fija y baja la prevalencia: $p_o$ no se mueve, pero $p_e$ crece y $\\kappa$ cae. El PABAK es insensible a la prevalencia a costa de ignorar el azar de cada anotador."}
       controls={
         <>
-          <Slider label="Prevalencia de la clase positiva $\pi$" value={pi} min={0.01} max={0.5} step={0.005} onChange={setPi} format={(v) => pctf(v, 1)} color={C_AGREE} />
-          <Slider label="Exactitud de cada anotador $a$" value={acc} min={0.6} max={0.995} step={0.005} onChange={setAcc} format={(v) => pctf(v, 1)} />
-          <Toggle label="Mostrar el PABAK $2p_o - 1$" checked={pabak} onChange={setPabak} />
+          <Slider label={en ? "Positive class prevalence $\\pi$" : "Prevalencia de la clase positiva $\\pi$"} value={pi} min={0.01} max={0.5} step={0.005} onChange={setPi} format={(v) => pctf(v, 1)} color={C_AGREE} />
+          <Slider label={en ? "Accuracy of each annotator $a$" : "Exactitud de cada anotador $a$"} value={acc} min={0.6} max={0.995} step={0.005} onChange={setAcc} format={(v) => pctf(v, 1)} />
+          <Toggle label={en ? "Show PABAK $2p_o - 1$" : "Mostrar el PABAK $2p_o - 1$"} checked={pabak} onChange={setPabak} />
         </>
       }
       readouts={
         <>
-          <Readout label="Acuerdo observado $p_o$" value={pctf(k.po, 1)} />
-          <Readout label="Acuerdo por azar $p_e$ (con las marginales)" value={pctf(k.pe, 1)} color={C_CHANCE} />
-          <Readout label="Kappa de Cohen $\kappa$" value={f2(k.kappa, 3)} emphasis color={C_KAP} />
+          <Readout label={en ? "Observed agreement $p_o$" : "Acuerdo observado $p_o$"} value={pctf(k.po, 1)} />
+          <Readout label={en ? "Chance agreement $p_e$ (using marginals)" : "Acuerdo por azar $p_e$ (con las marginales)"} value={pctf(k.pe, 1)} color={C_CHANCE} />
+          <Readout label={en ? "Cohen's kappa $\\kappa$" : "Kappa de Cohen $\\kappa$"} value={f2(k.kappa, 3)} emphasis color={C_KAP} />
           <Readout label="PABAK $2p_o - 1$" value={f2(pabakV, 3)} />
           <Callout tone={k.kappa < 0.5 && k.po > 0.8 ? 'warn' : 'info'}>
             <RichText text={message} />
@@ -105,10 +106,10 @@ export default function KappaPrevalence() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Tabla de acuerdo esperada (área = probabilidad) y descomposición de $\kappa$" />
+            <RichText text={en ? "Expected agreement table (area = probability) and decomposition of $\\kappa$" : "Tabla de acuerdo esperada (área = probabilidad) y descomposición de $\\kappa$"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label="Mosaico de la tabla de acuerdo entre dos anotadores y descomposición del acuerdo en azar, mejora y desacuerdo" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label={en ? "Mosaic of two annotators' agreement table and decomposition into chance, improvement and disagreement" : "Mosaico de la tabla de acuerdo entre dos anotadores y descomposición del acuerdo en azar, mejora y desacuerdo"} style={{ display: 'block', maxWidth: '100%' }}>
               {rects.map((r, i) => {
                 const x = Math.round((mx0 + r.x * sq) * 100) / 100;
                 const y = Math.round((my0 + r.y * sq) * 100) / 100;
@@ -125,8 +126,8 @@ export default function KappaPrevalence() {
                   </g>
                 );
               })}
-              <text x={mx0 + (m * sq) / 2} y={my0 + sq + 14} textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>A dice «+»</text>
-              <text x={mx0 + m * sq + ((1 - m) * sq) / 2} y={my0 + sq + 14} textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>A dice «−»</text>
+              <text x={mx0 + (m * sq) / 2} y={my0 + sq + 14} textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>{en ? 'A says +' : 'A dice «+»'}</text>
+              <text x={mx0 + m * sq + ((1 - m) * sq) / 2} y={my0 + sq + 14} textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>{en ? 'A says −' : 'A dice «−»'}</text>
               <text x={mx0 - 6} y={my0 + 12} textAnchor="end" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>B «+»</text>
               <text x={mx0 - 6} y={my0 + sq - 4} textAnchor="end" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>B «−»</text>
 
@@ -135,12 +136,12 @@ export default function KappaPrevalence() {
               <rect x={sxBar(k.pe)} y={barY} width={Math.max(0, sxBar(k.po) - sxBar(k.pe))} height={barH} fill={C_KAP} fillOpacity={0.85} rx={3} />
               <rect x={sxBar(k.po)} y={barY} width={Math.max(0, sxBar(1) - sxBar(k.po))} height={barH} fill={C_DIS} fillOpacity={0.5} rx={3} />
               <SvgText x={(sxBar(0) + sxBar(k.pe)) / 2} y={barY + 17} anchor="middle" color="var(--ink)" size={11}>
-                {k.pe > 0.18 ? `azar ${pctf(k.pe, 0)}` : ''}
+                {k.pe > 0.18 ? `${en ? 'chance' : 'azar'} ${pctf(k.pe, 0)}` : ''}
               </SvgText>
               <SvgText x={(sxBar(k.pe) + sxBar(k.po)) / 2} y={barY + 17} anchor="middle" color="var(--ink)" size={11}>
-                {k.po - k.pe > 0.14 ? `sobre el azar ${pctf(k.po - k.pe, 0)}` : ''}
+                {k.po - k.pe > 0.14 ? `${en ? 'above chance' : 'sobre el azar'} ${pctf(k.po - k.pe, 0)}` : ''}
               </SvgText>
-              <text x={sxBar(0)} y={barY - 6} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>acuerdo entre anotadores (100 % = todo)</text>
+              <text x={sxBar(0)} y={barY - 6} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>{en ? 'annotator agreement (100% = all)' : 'acuerdo entre anotadores (100 % = todo)'}</text>
               {/* llave del denominador */}
               <line x1={sxBar(k.pe)} x2={sxBar(1)} y1={barY + barH + 10} y2={barY + barH + 10} stroke="var(--ink)" strokeWidth={1.6} />
               <line x1={sxBar(k.pe)} x2={sxBar(k.pe)} y1={barY + barH + 5} y2={barY + barH + 15} stroke="var(--ink)" strokeWidth={1.6} />
@@ -152,10 +153,10 @@ export default function KappaPrevalence() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$\kappa$ frente a la prevalencia, para anotadores de exactitud fija" />
+            <RichText text={en ? "$\\kappa$ versus prevalence for annotators of fixed accuracy" : "$\\kappa$ frente a la prevalencia, para anotadores de exactitud fija"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.1, 0.2, 0.3, 0.4, 0.5].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} yTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: f2(v, 1) }))} xLabel="prevalencia de la clase positiva π" yLabel="κ" ariaLabel="Kappa de Cohen frente a la prevalencia para distintas exactitudes de los anotadores">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.1, 0.2, 0.3, 0.4, 0.5].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} yTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: f2(v, 1) }))} xLabel={en ? "positive class prevalence π" : "prevalencia de la clase positiva π"} yLabel="κ" ariaLabel={en ? "Cohen's kappa versus prevalence for different annotator accuracies" : "Kappa de Cohen frente a la prevalencia para distintas exactitudes de los anotadores"}>
               {ACCS.map((a, i) => (
                 <path key={a} d={linePath(pis, curve(a), sxB, syB)} fill="none" stroke={ACC_COLORS[i]} strokeWidth={Math.abs(a - acc) < 0.003 ? 3 : 1.6} strokeOpacity={Math.abs(a - acc) < 0.003 ? 1 : 0.7} />
               ))}
@@ -178,7 +179,7 @@ export default function KappaPrevalence() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'curva de la exactitud elegida', color: C_KAP, kind: 'line' },
+                { label: en ? 'curve for selected accuracy' : 'curva de la exactitud elegida', color: C_KAP, kind: 'line' },
                 ...(pabak ? [{ label: 'PABAK', color: 'var(--ink)', kind: 'dash' as const }] : []),
               ]}
             />

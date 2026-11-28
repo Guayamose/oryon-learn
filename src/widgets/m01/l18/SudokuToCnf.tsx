@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Select, Toggle, Slider, Button, Readout, Callout, RichText, Legend, useWidth } from '@/widgets/kit';
 import { solve, countModels, fmtInt, r2, type Clause } from './lib';
 
@@ -136,7 +137,8 @@ interface Outcome {
   count?: { plain: number; sym: number };
 }
 
-export default function SudokuToCnf() {
+export default function SudokuToCnf({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('sudoku9');
   const [p4, setP4] = useState('easy');
   const [p9, setP9] = useState('wiki');
@@ -249,13 +251,14 @@ export default function SudokuToCnf() {
     if (isSud) {
       const v = givens[sel] || res?.sol?.[sel] || 1;
       const vs = S === 4 ? `x_{${sr},${sc},1} \\lor x_{${sr},${sc},2} \\lor x_{${sr},${sc},3} \\lor x_{${sr},${sc},4}` : `x_{${sr},${sc},1} \\lor x_{${sr},${sc},2} \\lor \\cdots \\lor x_{${sr},${sc},9}`;
-      return `Celda $(${sr}, ${sc})$: $${vs}$. Con el valor ${v}, cada celda resaltada $(i, j)$ aporta $\\lnot x_{${sr},${sc},${v}} \\lor \\lnot x_{i,j,${v}}$.`;
+      return `${en ? 'Cell' : 'Celda'} $(${sr}, ${sc})$: $${vs}$. ${en ? `With value ${v}, each highlighted cell $(i, j)$ contributes` : `Con el valor ${v}, cada celda resaltada $(i, j)$ aporta`} $\\lnot x_{${sr},${sc},${v}} \\lor \\lnot x_{i,j,${v}}$.`;
     }
-    return `Casilla $(${sr}, ${sc})$: cada casilla resaltada $(i, j)$ aporta $\\lnot x_{${sr},${sc}} \\lor \\lnot x_{i,j}$ (misma fila, columna o diagonal).`;
+    return `${en ? 'Square' : 'Casilla'} $(${sr}, ${sc})$: ${en ? 'each highlighted square $(i, j)$ contributes' : 'cada casilla resaltada $(i, j)$ aporta'} $\\lnot x_{${sr},${sc}} \\lor \\lnot x_{i,j}$ ${en ? '(same row, column or diagonal).' : '(misma fila, columna o diagonal).'}`;
   })();
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setMode('sudoku9');
         setP4('easy');
@@ -269,24 +272,24 @@ export default function SudokuToCnf() {
         setSel(40);
         setOut(null);
       }}
-      hint="Selecciona una celda para ver sus cláusulas; cambia pistas o fija reinas y pulsa «Resolver»."
+      hint={en ? 'Select a cell to see its clauses; change clues or fix queens and press Solve.' : 'Selecciona una celda para ver sus cláusulas; cambia pistas o fija reinas y pulsa «Resolver».'}
       controls={
         <>
           <Segmented
-            label="Problema"
+            label={en ? 'Problem' : 'Problema'}
             value={mode}
             options={[
               { value: 'sudoku4', label: 'Sudoku 4×4' },
               { value: 'sudoku9', label: 'Sudoku 9×9' },
-              { value: 'queens', label: 'N reinas' },
+              { value: 'queens', label: en ? 'N queens' : 'N reinas' },
             ]}
             onChange={switchMode}
           />
           {mode === 'sudoku4' && (
             <Select
-              label="Instancia"
+              label={en ? 'Instance' : 'Instancia'}
               value={p4}
-              options={[...Object.entries(P4).map(([k, p]) => ({ value: k, label: p.label })), ...(p4 === 'custom' ? [{ value: 'custom', label: 'Editada por ti' }] : [])]}
+              options={[...Object.entries(P4).map(([k, p]) => ({ value: k, label: en ? ({ easy: 'Unique solution', many: 'Many solutions', bad: 'Contradictory', wiki: 'Classic', hard: 'Very hard (Inkala)', empty: 'Empty' } as Record<string, string>)[k] ?? p.label : p.label })), ...(p4 === 'custom' ? [{ value: 'custom', label: en ? 'Edited by you' : 'Editada por ti' }] : [])]}
               onChange={(k) => {
                 if (k === 'custom') return;
                 setP4(k);
@@ -296,9 +299,9 @@ export default function SudokuToCnf() {
           )}
           {mode === 'sudoku9' && (
             <Select
-              label="Instancia"
+              label={en ? 'Instance' : 'Instancia'}
               value={p9}
-              options={[...Object.entries(P9).map(([k, p]) => ({ value: k, label: p.label })), ...(p9 === 'custom' ? [{ value: 'custom', label: 'Editada por ti' }] : [])]}
+              options={[...Object.entries(P9).map(([k, p]) => ({ value: k, label: en ? ({ easy: 'Unique solution', many: 'Many solutions', bad: 'Contradictory', wiki: 'Classic', hard: 'Very hard (Inkala)', empty: 'Empty' } as Record<string, string>)[k] ?? p.label : p.label })), ...(p9 === 'custom' ? [{ value: 'custom', label: en ? 'Edited by you' : 'Editada por ti' }] : [])]}
               onChange={(k) => {
                 if (k === 'custom') return;
                 setP9(k);
@@ -306,53 +309,53 @@ export default function SudokuToCnf() {
               }}
             />
           )}
-          {isSud && <Toggle label="Codificación extendida (redundante)" checked={ext} onChange={setExt} />}
+          {isSud && <Toggle label={en ? 'Extended encoding (redundant)' : 'Codificación extendida (redundante)'} checked={ext} onChange={setExt} />}
           {!isSud && (
             <>
-              <Slider label="Tamaño $N$" value={N} min={4} max={10} step={1} onChange={changeN} format={(v) => String(v)} />
-              <Toggle label="Romper la simetría izquierda-derecha" checked={sym} onChange={setSym} />
+              <Slider label={en ? 'Size $N$' : 'Tamaño $N$'} value={N} min={4} max={10} step={1} onChange={changeN} format={(v) => String(v)} />
+              <Toggle label={en ? 'Break left-right symmetry' : 'Romper la simetría izquierda-derecha'} checked={sym} onChange={setSym} />
             </>
           )}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={run}>
-              Resolver
+              {en ? 'Solve' : 'Resolver'}
             </Button>
-            {!isSud && N <= 9 && <Button onClick={countQ}>Contar soluciones</Button>}
+            {!isSud && N <= 9 && <Button onClick={countQ}>{en ? 'Count solutions' : 'Contar soluciones'}</Button>}
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="Variables" value={fmtInt(enc.nVars)} />
-          <Readout label="Cláusulas" value={fmtInt(enc.clauses.length)} emphasis />
-          <Readout label="Literales" value={fmtInt(lits)} />
+          <Readout label={en ? 'Clauses' : 'Cláusulas'} value={fmtInt(enc.clauses.length)} emphasis />
+          <Readout label={en ? 'Literals' : 'Literales'} value={fmtInt(lits)} />
           {res && res.sat !== undefined && res.stats.ms > 0 && (
-            <Readout label="DPLL: decisiones / propagaciones" value={`${fmtInt(res.stats.decisions)} / ${fmtInt(res.stats.propagations)}`} />
+            <Readout label={en ? 'DPLL: decisions / propagations' : 'DPLL: decisiones / propagaciones'} value={`${fmtInt(res.stats.decisions)} / ${fmtInt(res.stats.propagations)}`} />
           )}
           {res && res.stats.ms > 0 && res.sat === true && (
             <Callout tone="good">
               <RichText
                 text={
                   isSud
-                    ? `**Satisfacible** en ${res.stats.ms < 1 ? '< 1' : Math.round(res.stats.ms)} ms. ${res.unique === true ? 'Al añadir la cláusula que prohíbe esta solución, la CNF pasa a ser insatisfacible: **la solución es única**.' : res.unique === false ? 'Al prohibir esta solución sigue siendo satisfacible: **hay más de una**.' : ''}`
-                    : `**Satisfacible** en ${res.stats.ms < 1 ? '< 1' : Math.round(res.stats.ms)} ms: la valoración es una colocación válida (compruébalo).`
+                    ? en ? `**Satisfiable** in ${res.stats.ms < 1 ? '< 1' : Math.round(res.stats.ms)} ms. ${res.unique === true ? 'Blocking this solution makes the CNF unsatisfiable: **the solution is unique**.' : res.unique === false ? 'Blocking this solution remains satisfiable: **there is more than one**.' : ''}` : `**Satisfacible** en ${res.stats.ms < 1 ? '< 1' : Math.round(res.stats.ms)} ms. ${res.unique === true ? 'Al añadir la cláusula que prohíbe esta solución, la CNF pasa a ser insatisfacible: **la solución es única**.' : res.unique === false ? 'Al prohibir esta solución sigue siendo satisfacible: **hay más de una**.' : ''}`
+                    : en ? `**Satisfiable** in ${res.stats.ms < 1 ? '< 1' : Math.round(res.stats.ms)} ms: the assignment is a valid placement (check it).` : `**Satisfacible** en ${res.stats.ms < 1 ? '< 1' : Math.round(res.stats.ms)} ms: la valoración es una colocación válida (compruébalo).`
                 }
               />
             </Callout>
           )}
           {res && res.sat === false && (
             <Callout tone="warn">
-              <RichText text="**Insatisfacible**: ninguna valoración cumple todas las cláusulas. El resolvedor lo ha demostrado sin enumerar las valoraciones." />
+              <RichText text={en ? '**Unsatisfiable**: no assignment satisfies all clauses. The solver proved this without enumerating assignments.' : '**Insatisfacible**: ninguna valoración cumple todas las cláusulas. El resolvedor lo ha demostrado sin enumerar las valoraciones.'} />
             </Callout>
           )}
           {res && res.sat === null && (
             <Callout tone="warn">
-              <RichText text="El presupuesto de conflictos se agotó sin respuesta." />
+              <RichText text={en ? 'The conflict budget ran out without an answer.' : 'El presupuesto de conflictos se agotó sin respuesta.'} />
             </Callout>
           )}
           {res?.count && (
             <Callout tone="info">
-              <RichText text={`Soluciones: **${res.count.plain}** sin romper la simetría y **${res.count.sym}** rompiéndola (la reina de la fila 1 en la mitad izquierda).`} />
+              <RichText text={en ? `Solutions: **${res.count.plain}** without symmetry breaking and **${res.count.sym}** with it (the queen in row 1 is in the left half).` : `Soluciones: **${res.count.plain}** sin romper la simetría y **${res.count.sym}** rompiéndola (la reina de la fila 1 en la mitad izquierda).`} />
             </Callout>
           )}
         </>
@@ -361,7 +364,7 @@ export default function SudokuToCnf() {
       <div ref={wref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.8rem', alignItems: 'start' }}>
           <div style={{ minWidth: 0 }}>
-            <svg viewBox={`${-pad} ${-pad} ${G + 2 * pad} ${G + 2 * pad}`} width="100%" style={{ display: 'block', maxWidth: 400, margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label={isSud ? 'Tablero de Sudoku' : 'Tablero de N reinas'}>
+            <svg viewBox={`${-pad} ${-pad} ${G + 2 * pad} ${G + 2 * pad}`} width="100%" style={{ display: 'block', maxWidth: 400, margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label={isSud ? (en ? 'Sudoku board' : 'Tablero de Sudoku') : (en ? 'N queens board' : 'Tablero de N reinas')}>
               {Array.from({ length: S * S }, (_, i) => {
                 const r = Math.floor(i / S);
                 const c = i % S;
@@ -379,7 +382,7 @@ export default function SudokuToCnf() {
                     style={{ cursor: 'pointer' }}
                     role="button"
                     tabIndex={0}
-                    aria-label={`fila ${r + 1}, columna ${c + 1}`}
+                    aria-label={`${en ? 'row' : 'fila'} ${r + 1}, ${en ? 'column' : 'columna'} ${c + 1}`}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
@@ -411,13 +414,13 @@ export default function SudokuToCnf() {
               {sel !== null && <rect x={r2((sel % S) * cell + 1.5)} y={r2(Math.floor(sel / S) * cell + 1.5)} width={r2(cell - 3)} height={r2(cell - 3)} fill="none" stroke="var(--accent)" strokeWidth={3} pointerEvents="none" />}
             </svg>
             {sel !== null && isSud && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', justifyContent: 'center', marginTop: '0.45rem' }} aria-label="Teclado de pistas">
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', justifyContent: 'center', marginTop: '0.45rem' }} aria-label={en ? 'Clue keypad' : 'Teclado de pistas'}>
                 {Array.from({ length: S }, (_, k) => (
                   <Button key={k} onClick={() => setGiven(k + 1)}>
                     {String(k + 1)}
                   </Button>
                 ))}
-                <Button onClick={() => setGiven(0)}>Borrar</Button>
+                <Button onClick={() => setGiven(0)}>{en ? 'Clear' : 'Borrar'}</Button>
               </div>
             )}
             {sel !== null && !isSud && (
@@ -429,22 +432,22 @@ export default function SudokuToCnf() {
                     setQueens(q);
                   }}
                 >
-                  {queens[sel] ? 'Quitar la reina fijada' : 'Fijar una reina aquí'}
+                  {queens[sel] ? (en ? 'Remove fixed queen' : 'Quitar la reina fijada') : (en ? 'Fix a queen here' : 'Fijar una reina aquí')}
                 </Button>
               </div>
             )}
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>Familias de cláusulas</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{en ? 'Clause families' : 'Familias de cláusulas'}</div>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto auto', gap: '0.15rem 0.6rem', font: '0.84rem var(--font-sans)', color: 'var(--ink)', alignItems: 'baseline' }}>
-              <span style={{ color: 'var(--ink-3)', fontSize: '0.75rem' }}>familia</span>
+              <span style={{ color: 'var(--ink-3)', fontSize: '0.75rem' }}>{en ? 'family' : 'familia'}</span>
               <span style={{ color: 'var(--ink-3)', fontSize: '0.75rem', textAlign: 'right' }}>total</span>
-              <span style={{ color: 'var(--ink-3)', fontSize: '0.75rem', textAlign: 'right' }}>con la celda</span>
+              <span style={{ color: 'var(--ink-3)', fontSize: '0.75rem', textAlign: 'right' }}>{en ? 'with cell' : 'con la celda'}</span>
               {enc.fams.map((f) => {
                 const gi = allNames.indexOf(f.name);
                 const col = FAM_COLORS[gi % FAM_COLORS.length];
                 return (
-                  <FamRow key={f.name} color={col} name={f.name} count={f.count} local={breakdown?.per.get(gi) ?? 0} ext={!!f.ext} />
+                  <FamRow key={f.name} color={col} name={en ? (isSud ? ['Cell: at least one value', 'Row: each value at most once', 'Column: each value at most once', 'Block: each value at most once', 'Cell: at most one value', 'Row, column and block: each value at least once', 'Clues (unit clauses)'] : ['Row: at least one queen', 'Row: at most one queen', 'Column: at most one queen', 'Diagonals: at most one queen', 'Symmetry breaking', 'Fixed queens'])[gi] ?? f.name : f.name} locale={locale} count={f.count} local={breakdown?.per.get(gi) ?? 0} ext={!!f.ext} />
                 );
               })}
               <span style={{ fontWeight: 700, borderTop: '1px solid var(--line)', paddingTop: 2 }}>total</span>
@@ -459,9 +462,9 @@ export default function SudokuToCnf() {
         <div style={{ marginTop: '0.5rem' }}>
           <Legend
             items={[
-              { label: 'celda seleccionada', color: 'var(--accent)', kind: 'dot' },
-              { label: 'comparte cláusulas con ella', color: 'var(--viz-2)', kind: 'dot' },
-              { label: isSud ? 'valor hallado por el resolvedor' : 'reina hallada por el resolvedor', color: 'var(--viz-5)', kind: 'dot' },
+              { label: en ? 'selected cell' : 'celda seleccionada', color: 'var(--accent)', kind: 'dot' },
+              { label: en ? 'shares clauses with it' : 'comparte cláusulas con ella', color: 'var(--viz-2)', kind: 'dot' },
+              { label: isSud ? (en ? 'value found by solver' : 'valor hallado por el resolvedor') : (en ? 'queen found by solver' : 'reina hallada por el resolvedor'), color: 'var(--viz-5)', kind: 'dot' },
             ]}
           />
         </div>
@@ -470,14 +473,14 @@ export default function SudokuToCnf() {
   );
 }
 
-function FamRow({ color, name, count, local, ext }: { color: string; name: string; count: number; local: number; ext: boolean }) {
+function FamRow({ color, name, count, local, ext, locale }: { color: string; name: string; count: number; local: number; ext: boolean; locale: Locale }) {
   return (
     <>
       <span style={{ display: 'flex', gap: '0.4rem', alignItems: 'baseline', minWidth: 0 }}>
         <span style={{ width: 9, height: 9, borderRadius: 5, background: color, flex: 'none', transform: 'translateY(1px)' }} />
         <span style={{ minWidth: 0 }}>
           {name}
-          {ext && <span style={{ color: 'var(--ink-3)' }}> (redundante)</span>}
+          {ext && <span style={{ color: 'var(--ink-3)' }}> {locale === 'en' ? '(redundant)' : '(redundante)'}</span>}
         </span>
       </span>
       <span style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtInt(count)}</span>

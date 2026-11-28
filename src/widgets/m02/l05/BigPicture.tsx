@@ -37,7 +37,8 @@ function layout(W: number, m: number, n: number): Geo {
   return { W, H, cell, gap, xL: labelW, xR: W - labelW - colW, colW, top };
 }
 
-export default function BigPicture() {
+export default function BigPicture({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [m, setM] = useState(3);
   const [n, setN] = useState(4);
   const [r, setR] = useState(2);
@@ -108,11 +109,11 @@ export default function BigPicture() {
   // etiquetas HTML (KaTeX) superpuestas
   const labels: { x: number; y: number; align: 'left' | 'right' | 'center'; tex: string; sub?: string }[] = [];
   const narrow = W < 520;
-  const unreached = narrow ? '' : ' · no se alcanza';
-  if (rr > 0) labels.push({ x: g.xL - 10, y: y(0) + blockH(rr) / 2, align: 'right', tex: narrow ? '$\\col(\\mat{A}\\T)$' : 'espacio fila $\\col(\\mat{A}\\T)$', sub: `dim ${rr}` });
-  if (n - rr > 0) labels.push({ x: g.xL - 10, y: y(rr) + blockH(n - rr) / 2, align: 'right', tex: narrow ? '$\\nullsp(\\mat{A})$' : 'núcleo $\\nullsp(\\mat{A})$', sub: `dim ${n - rr}${fwd ? '' : unreached}` });
-  if (rr > 0) labels.push({ x: g.xR + g.colW + 10, y: y(0) + blockH(rr) / 2, align: 'left', tex: narrow ? '$\\col(\\mat{A})$' : 'espacio columna $\\col(\\mat{A})$', sub: `dim ${rr}` });
-  if (m - rr > 0) labels.push({ x: g.xR + g.colW + 10, y: y(rr) + blockH(m - rr) / 2, align: 'left', tex: narrow ? '$\\nullsp(\\mat{A}\\T)$' : 'núcleo izquierdo $\\nullsp(\\mat{A}\\T)$', sub: `dim ${m - rr}${fwd ? unreached : ''}` });
+  const unreached = narrow ? '' : (en ? ' · not reached' : ' · no se alcanza');
+  if (rr > 0) labels.push({ x: g.xL - 10, y: y(0) + blockH(rr) / 2, align: 'right', tex: narrow ? '$\\col(\\mat{A}\\T)$' : (en ? 'row space $\\col(\\mat{A}\\T)$' : 'espacio fila $\\col(\\mat{A}\\T)$'), sub: `dim ${rr}` });
+  if (n - rr > 0) labels.push({ x: g.xL - 10, y: y(rr) + blockH(n - rr) / 2, align: 'right', tex: narrow ? '$\\nullsp(\\mat{A})$' : (en ? 'null space $\\nullsp(\\mat{A})$' : 'núcleo $\\nullsp(\\mat{A})$'), sub: `dim ${n - rr}${fwd ? '' : unreached}` });
+  if (rr > 0) labels.push({ x: g.xR + g.colW + 10, y: y(0) + blockH(rr) / 2, align: 'left', tex: narrow ? '$\\col(\\mat{A})$' : (en ? 'column space $\\col(\\mat{A})$' : 'espacio columna $\\col(\\mat{A})$'), sub: `dim ${rr}` });
+  if (m - rr > 0) labels.push({ x: g.xR + g.colW + 10, y: y(rr) + blockH(m - rr) / 2, align: 'left', tex: narrow ? '$\\nullsp(\\mat{A}\\T)$' : (en ? 'left null space $\\nullsp(\\mat{A}\\T)$' : 'núcleo izquierdo $\\nullsp(\\mat{A}\\T)$'), sub: `dim ${m - rr}${fwd ? unreached : ''}` });
   // perpendicularidad entre los dos bloques de cada lado
   if (rr > 0 && n - rr > 0) labels.push({ x: g.xL + g.colW / 2, y: y(rr) - g.gap / 2, align: 'center', tex: '$\\perp$' });
   if (rr > 0 && m - rr > 0) labels.push({ x: g.xR + g.colW / 2, y: y(rr) - g.gap / 2, align: 'center', tex: '$\\perp$' });
@@ -120,31 +121,40 @@ export default function BigPicture() {
   labels.push({ x: g.xR + g.colW / 2, y: 14, align: 'center', tex: `$\\R^{${m}}$` });
   labels.push({ x: xm, y: 14, align: 'center', tex: fwd ? '$\\xrightarrow{\\ \\mat{A}\\ }$' : '$\\xleftarrow{\\ \\mat{A}\\T\\ }$' });
 
-  const kind = rr === m && rr === n ? 'cuadrada invertible' : rr === n ? 'rango completo por columnas' : rr === m ? 'rango completo por filas' : 'rango deficiente';
+  const kind = rr === m && rr === n ? (en ? 'invertible square' : 'cuadrada invertible') : rr === n ? (en ? 'full column rank' : 'rango completo por columnas') : rr === m ? (en ? 'full row rank' : 'rango completo por filas') : (en ? 'rank deficient' : 'rango deficiente');
   let sol: string;
   if (rr === m && rr === n) sol = 'exactamente una para cada $\\vb{b}$.';
   else if (rr === n) sol = 'ninguna o una. Hay solución solo si $\\vb{b} \\in \\col(\\mat{A})$, y es única porque $\\nullsp(\\mat{A}) = \\{\\vb{0}\\}$.';
   else if (rr === m) sol = `infinitas para cada $\\vb{b}$, que forman un subespacio afín de dimensión ${n - rr}.`;
   else sol = `ninguna (si $\\vb{b} \\notin \\col(\\mat{A})$) o infinitas, que forman un subespacio afín de dimensión ${n - rr}.`;
 
+
+  if (en) {
+    if (rr === m && rr === n) sol = 'exactly one for every $\\vb{b}$.';
+    else if (rr === n) sol = 'none or one. A solution exists only if $\\vb{b} \\in \\col(\\mat{A})$, and is unique because $\\nullsp(\\mat{A}) = \\{\\vb{0}\\}$.';
+    else if (rr === m) sol = `infinitely many for every $\\vb{b}$, forming an affine subspace of dimension ${n - rr}.`;
+    else sol = `none (if $\\vb{b} \\notin \\col(\\mat{A})$) or infinitely many, forming an affine subspace of dimension ${n - rr}.`;
+  }
+
   const PRESETS: { name: string; m: number; n: number; r: number }[] = [
-    { name: 'Ejemplo 3 × 4', m: 3, n: 4, r: 2 },
-    { name: 'Alta', m: 8, n: 3, r: 3 },
-    { name: 'Ancha', m: 3, n: 8, r: 3 },
-    { name: 'Cuello de botella', m: 8, n: 8, r: 2 },
+    { name: (en ? 'Example 3 × 4' : 'Ejemplo 3 × 4'), m: 3, n: 4, r: 2 },
+    { name: (en ? 'Tall' : 'Alta'), m: 8, n: 3, r: 3 },
+    { name: (en ? 'Wide' : 'Ancha'), m: 3, n: 8, r: 3 },
+    { name: (en ? 'Bottleneck' : 'Cuello de botella'), m: 8, n: 8, r: 2 },
   ];
 
   return (
     <Widget
-      hint="Cambia la forma $m \times n$ y el rango $r$; alterna entre $\mat{A}$ y $\mat{A}\T$."
+      locale={locale}
+      hint={en ? "Change the shape $m \\times n$ and rank $r$; switch between $\\mat{A}$ and $\\mat{A}\\T$." : "Cambia la forma $m \\times n$ y el rango $r$; alterna entre $\\mat{A}$ y $\\mat{A}\\T$."}
       onReset={reset}
       controls={
         <>
-          <Slider label="Filas $m$ (dimensión de salida)" value={m} min={1} max={MAXD} step={1} onChange={setMm} format={(v) => String(v)} />
-          <Slider label="Columnas $n$ (dimensión de entrada)" value={n} min={1} max={MAXD} step={1} onChange={setNn} format={(v) => String(v)} />
-          <Slider label="Rango $r \le \min(m, n)$" value={rr} min={0} max={Math.min(m, n)} step={1} onChange={setR} format={(v) => String(v)} />
+          <Slider label={en ? "Rows $m$ (output dimension)" : "Filas $m$ (dimensión de salida)"} value={m} min={1} max={MAXD} step={1} onChange={setMm} format={(v) => String(v)} />
+          <Slider label={en ? "Columns $n$ (input dimension)" : "Columnas $n$ (dimensión de entrada)"} value={n} min={1} max={MAXD} step={1} onChange={setNn} format={(v) => String(v)} />
+          <Slider label={en ? "Rank $r \\le \\min(m, n)$" : "Rango $r \\le \\min(m, n)$"} value={rr} min={0} max={Math.min(m, n)} step={1} onChange={setR} format={(v) => String(v)} />
           <Segmented
-            label="Aplicar"
+            label={en ? "Apply" : "Aplicar"}
             value={dir}
             onChange={setDir}
             options={[
@@ -175,14 +185,14 @@ export default function BigPicture() {
           <Readout label="$\dim\col(\mat{A}) = r$" value={String(rr)} color={SUB.col} />
           <Readout label="$\dim\nullsp(\mat{A}\T) = m - r$" value={String(m - rr)} color={SUB.leftNull} />
           <Callout tone="info">
-            <RichText text={`**${kind[0].toUpperCase() + kind.slice(1)}.** Soluciones de $\\mat{A}\\vb{x} = \\vb{b}$: ${sol}`} />
+            <RichText text={(en ? `**${kind[0].toUpperCase() + kind.slice(1)}.** Solutions of $\\mat{A}\\vb{x} = \\vb{b}$: ${sol}` : `**${kind[0].toUpperCase() + kind.slice(1)}.** Soluciones de $\\mat{A}\\vb{x} = \\vb{b}$: ${sol}`)} />
           </Callout>
         </>
       }
     >
       <div style={{ height: '100%', display: 'flex', alignItems: 'center' }}>
       <div ref={ref} style={{ position: 'relative', width: '100%' }}>
-        <svg width={g.W} height={g.H} viewBox={`0 0 ${g.W} ${g.H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`Flujo de dimensiones de una matriz ${m} por ${n} de rango ${rr}`}>
+        <svg width={g.W} height={g.H} viewBox={`0 0 ${g.W} ${g.H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? `Dimension flow for a matrix ${m} by ${n} of rank ${rr}` : `Flujo de dimensiones de una matriz ${m} por ${n} de rango ${rr}`}>
           <defs>
             <linearGradient id={`${gid}-rc`} x1="0" x2="1" y1="0" y2="0">
               <stop offset="0%" style={{ stopColor: SUB.row }} />

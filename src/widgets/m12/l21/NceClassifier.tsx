@@ -23,7 +23,8 @@ const PRESETS: Record<PresetKey, { label: string; mu: number; ls: number; ni: nu
 const TD = 1000;
 const REPS = 20;
 
-export default function NceClassifier() {
+export default function NceClassifier({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState<PresetKey>('good');
   const [mu, setMu] = useState(PRESETS.good.mu);
@@ -91,35 +92,35 @@ export default function NceClassifier() {
   return (
     <Widget
       onReset={() => reset('good')}
-      hint="Cambia la anchura, el centro y la cantidad de ruido. El modelo no conoce Z: la aprende como un parámetro más del clasificador."
+      hint={en ? "Change the noise width, center and amount. The model does not know Z: it learns it as another classifier parameter." : "Cambia la anchura, el centro y la cantidad de ruido. El modelo no conoce Z: la aprende como un parámetro más del clasificador."}
       controls={
         <>
-          <Select label="Ruido" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={(k) => reset(k)} />
-          <Slider label="Anchura del ruido $\sigma_n$" value={ls} min={Math.log10(0.2)} max={Math.log10(6)} step={0.01} onChange={setLs} format={(v) => num(10 ** v, 2)} color="var(--viz-3)" />
-          <Slider label="Centro del ruido $\mu_n$" value={mu} min={-3} max={3} step={0.1} onChange={setMu} format={(v) => num(v, 1)} color="var(--viz-3)" />
-          <Slider label="Razón $\nu = T_n / T_d$" value={ni} min={0} max={NUS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NUS[Math.round(v)])} />
+          <Select label={en ? "Noise" : "Ruido"} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({good:'Noise similar to data',narrow:'Noise too narrow',wide:'Noise too wide',shifted:'Shifted noise'} as Record<PresetKey,string>)[k] : PRESETS[k].label }))} onChange={(k) => reset(k)} />
+          <Slider label={en ? "Noise width $\\sigma_n$" : "Anchura del ruido $\\sigma_n$"} value={ls} min={Math.log10(0.2)} max={Math.log10(6)} step={0.01} onChange={setLs} format={(v) => num(10 ** v, 2)} color="var(--viz-3)" />
+          <Slider label={en ? "Noise center $\\mu_n$" : "Centro del ruido $\\mu_n$"} value={mu} min={-3} max={3} step={0.1} onChange={setMu} format={(v) => num(v, 1)} color="var(--viz-3)" />
+          <Slider label={en ? "Ratio $\\nu = T_n / T_d$" : "Razón $\\nu = T_n / T_d$"} value={ni} min={0} max={NUS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NUS[Math.round(v)])} />
         </>
       }
       readouts={
         <>
-          <Readout label="$-\log Z$ verdadero" value={num(-logZ, 3)} />
-          <Readout label="$\hat c$ aprendido" value={fit.f.ok ? num(fit.f.th[4], 3) : 'no converge'} emphasis />
-          <Readout label="Masa $\int \hat p$" value={fit.st ? num(fit.st.mass, 3) : '—'} />
+          <Readout label={en ? "$-\\log Z$ true" : "$-\\log Z$ verdadero"} value={num(-logZ, 3)} />
+          <Readout label={en ? "$\\hat c$ learned" : "$\\hat c$ aprendido"} value={fit.f.ok ? num(fit.f.th[4], 3) : (en ? "does not converge" : 'no converge')} emphasis />
+          <Readout label={en ? "Mass $\\int \\hat p$" : "Masa $\\int \\hat p$"} value={fit.st ? num(fit.st.mass, 3) : '—'} />
           <Readout label="$\KL(p_d \,\|\, \hat p)$" value={fit.st ? fmtKL(fit.st.kl) : '—'} />
-          <Readout label="Acierto del clasificador" value={pct(fit.f.acc, 1)} />
-          <Readout label={`KL mediana en ${REPS} repeticiones`} value={repOk ? fmtKL(reps!.medKL) : '…'} />
-          <Readout label="Raíz del error cuadrático medio de $\hat c$" value={repOk ? (Number.isFinite(reps!.rmseC) ? num(reps!.rmseC, 3) : '—') : '…'} />
-          <Readout label="Ajustes no normalizables" value={repOk ? `${reps!.fails} de ${REPS}` : '…'} />
+          <Readout label={en ? "Classifier accuracy" : "Acierto del clasificador"} value={pct(fit.f.acc, 1)} />
+          <Readout label={`${en ? 'Median KL across' : 'KL mediana en'} ${REPS} ${en ? 'repetitions' : 'repeticiones'}`} value={repOk ? fmtKL(reps!.medKL) : '…'} />
+          <Readout label={en ? "Root mean squared error of $\\hat c$" : "Raíz del error cuadrático medio de $\\hat c$"} value={repOk ? (Number.isFinite(reps!.rmseC) ? num(reps!.rmseC, 3) : '—') : '…'} />
+          <Readout label={en ? "Non-normalizable fits" : "Ajustes no normalizables"} value={repOk ? `${reps!.fails} ${en ? 'of' : 'de'} ${REPS}` : '…'} />
           {!fit.f.ok && (
             <Callout tone="warn">
-              <RichText text="El ajuste no es una densidad: $\hat\theta_4 \ge 0$ o los parámetros divergen. Donde no hay ruido, nada impide que el modelo crezca sin límite: el clasificador acierta casi siempre sin aprender la forma de los datos." />
+              <RichText text={en ? "The fit is not a density: $\\hat\\theta_4 \\ge 0$ or the parameters diverge. Where there is no noise, nothing prevents unbounded model growth: the classifier is almost always correct without learning the data distribution." : "El ajuste no es una densidad: $\\hat\\theta_4 \\ge 0$ o los parámetros divergen. Donde no hay ruido, nada impide que el modelo crezca sin límite: el clasificador acierta casi siempre sin aprender la forma de los datos."} />
             </Callout>
           )}
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Densidades: datos $p_d$, estimación $\hat p = e^{\log p_m}$ y ruido escalado $\nu p_n$" />
+        <RichText text={en ? "Densities: data $p_d$, estimate $\\hat p = e^{\\log p_m}$ and scaled noise $\\nu p_n$" : "Densidades: datos $p_d$, estimación $\\hat p = e^{\\log p_m}$ y ruido escalado $\\nu p_n$"} />
       </div>
       <Plot x={[-4, 4]} y={[0, YMAX]} equal={false} height={narrow ? 210 : 250} grid="major" xStep={1} yStep={0.5} ticks ariaLabel="Densidad de los datos, densidad estimada por NCE y densidad del ruido">
         {fit.hist.map((v, b) => {
@@ -136,24 +137,24 @@ export default function NceClassifier() {
       <div style={{ marginTop: '0.75rem' }}>
         <Legend
           items={[
-            { label: 'muestras de datos', color: ROLE.data, kind: 'area' },
-            { label: '$p_d$ verdadera', color: ROLE.truth, kind: 'dash' },
-            { label: '$\\hat p$ de NCE', color: ROLE.model },
+            { label: (en ? "data samples" : 'muestras de datos'), color: ROLE.data, kind: 'area' },
+            { label: (en ? "true $p_d$" : '$p_d$ verdadera'), color: ROLE.truth, kind: 'dash' },
+            { label: (en ? "$\\\\hat p$ from NCE" : "$\\\\hat p$ de NCE"), color: ROLE.model },
             { label: '$\\nu\\, p_n$', color: 'var(--viz-3)', kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-        <RichText text="Clasificador: probabilidad de que $x$ sea un dato" />
+        <RichText text={en ? "Classifier: probability that $x$ is a data point" : "Clasificador: probabilidad de que $x$ sea un dato"} />
       </div>
-      <Plot x={[-4, 4]} y={[0, 1]} equal={false} height={narrow ? 120 : 140} grid="major" xStep={1} yStep={0.5} ticks ariaLabel="Clasificador aprendido y clasificador de Bayes">
+      <Plot x={[-4, 4]} y={[0, 1]} equal={false} height={narrow ? 120 : 140} grid="major" xStep={1} yStep={0.5} ticks ariaLabel={en ? "Clasificador learned y clasificador de Bayes" : "Clasificador aprendido y clasificador de Bayes"}>
         <FunctionGraph f={hBayes} color={ROLE.truth} width={2} dashed />
         {fit.f.ok && <FunctionGraph f={hLearned} color="var(--viz-5)" width={2.25} />}
       </Plot>
       <div style={{ marginTop: '0.75rem' }}>
         <Legend
           items={[
-            { label: '$h = \\sigma(\\log p_m - \\log \\nu p_n)$ aprendido', color: 'var(--viz-5)' },
+            { label: (en ? "$h = \\\\sigma(\\\\log p_m - \\\\log \\\\nu p_n)$ learned" : "$h = \\\\sigma(\\\\log p_m - \\\\log \\\\nu p_n)$ aprendido"), color: 'var(--viz-5)' },
             { label: 'Bayes: $p_d/(p_d + \\nu p_n)$', color: ROLE.truth, kind: 'dash' },
           ]}
         />

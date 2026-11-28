@@ -121,7 +121,8 @@ function Marks({points,ols,heckman,xmin,xmax}:{points:Point[];ols:number[];heckm
 }
 
 /** Simulación de selección y corrección de Heckman, estimada en dos etapas. */
-export default function HeckmanSelection() {
+export default function HeckmanSelection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [rho,setRho]=useState(.8);
   const sample=useMemo(selectionSample,[]);
   const probit=useMemo(()=>fitSelectionProbit(sample),[sample]);
@@ -135,25 +136,25 @@ export default function HeckmanSelection() {
       result.heckman[0]+result.heckman[1]*xmin,result.heckman[0]+result.heckman[1]*xmax];
     return {xmin,xmax,ymin:Math.floor(Math.min(...ys)-.3),ymax:Math.ceil(Math.max(...ys)+.3)};
   },[result]);
-  return <Widget layout="bottom" hint="Cambia ρ y compara las pendientes; la misma selección se mantiene al moverlo."
+  return <Widget layout="bottom" hint={english ? "Change ρ and compare slopes; the same selection is retained as it moves." : "Cambia ρ y compara las pendientes; la misma selección se mantiene al moverlo."}
     onReset={()=>setRho(.8)}
-    controls={<Slider label="Correlación entre errores ρ" min={-.9} max={.9} step={.05} value={rho} onChange={setRho} />}
+    controls={<Slider label={english ? "Error correlation ρ" : "Correlación entre errores ρ"} min={-.9} max={.9} step={.05} value={rho} onChange={setRho} />}
     readouts={result && probit.converged ? <>
-      <Readout label="Participan" value={pct(result.selected/N,1)} />
-      <Readout label="Pendiente verdadera" value={num(TRUE_SLOPE,3)} />
-      <Readout label="OLS en participantes" value={num(result.ols[1],3)} />
-      <Readout label="Heckman, dos etapas" value={num(result.heckman[1],3)} emphasis />
-      <Readout label="Coeficiente de Mills" value={num(result.heckman[2],3)} />
-    </> : <Readout label="Estimación" value="No converge o matriz singular" />}>
-    <p style={paragraph}>Cada punto es una persona de una población simulada de {N}. Los salarios de quienes no participan aparecen desvanecidos solo porque conocemos la simulación; en datos reales no los observamos. Las rectas muestran la media estructural, el ajuste OLS entre participantes y la parte estructural del ajuste Heckman.</p>
+      <Readout label={english ? "Participate" : "Participan"} value={pct(result.selected/N,1)} />
+      <Readout label={english ? "True slope" : "Pendiente verdadera"} value={num(TRUE_SLOPE,3)} />
+      <Readout label={english ? "OLS on participants" : "OLS en participantes"} value={num(result.ols[1],3)} />
+      <Readout label={english ? "Two-step Heckman" : "Heckman, dos etapas"} value={num(result.heckman[1],3)} emphasis />
+      <Readout label={english ? "Mills coefficient" : "Coeficiente de Mills"} value={num(result.heckman[2],3)} />
+    </> : <Readout label={english ? "Estimate" : "Estimación"} value={english ? "No convergence or singular matrix" : "No converge o matriz singular"} />}>
+    <p style={paragraph}>{english ? <> Each point is a person in a simulated population of {N}. Nonparticipants’ wages are faded only because the simulation reveals them; in real data they are unobserved. Lines show the structural mean, OLS fit among participants and structural part of the Heckman fit.</> : <> Cada punto es una persona de una población simulada de {N}. Los salarios de quienes no participan aparecen desvanecidos solo porque conocemos la simulación; en datos reales no los observamos. Las rectas muestran la media estructural, el ajuste OLS entre participantes y la parte estructural del ajuste Heckman.</>}</p>
     {result && probit.converged && <>
-      <Plot x={[limits.xmin,limits.xmax]} y={[limits.ymin,limits.ymax]} equal={false} height={300} xLabel="Educación X" yLabel="Salario ofrecido" ariaLabel="Salarios y estimaciones con selección muestral">
+      <Plot x={[limits.xmin,limits.xmax]} y={[limits.ymin,limits.ymax]} equal={false} height={300} xLabel={english ? "Education X" : "Educación X"} yLabel={english ? "Offered wage" : "Salario ofrecido"} ariaLabel={english ? "Wages and estimates with sample selection" : "Salarios y estimaciones con selección muestral"}>
         <Marks points={result.points} ols={result.ols} heckman={result.heckman} xmin={limits.xmin} xmax={limits.xmax} />
       </Plot>
-      <Legend items={[{label:'Participan',color:'var(--viz-1)',kind:'dot'},{label:'No participan, solo en simulación',color:'var(--viz-4)',kind:'dot'},{label:'Media estructural',color:'var(--viz-3)',kind:'dash'},{label:'OLS seleccionados',color:'var(--viz-2)'},{label:'Heckman, media estructural',color:'var(--viz-5)'}]} />
+      <Legend items={[{label:english ? 'Participate' : 'Participan',color:'var(--viz-1)',kind:'dot'},{label:english ? 'Do not participate, simulation only' : 'No participan, solo en simulación',color:'var(--viz-4)',kind:'dot'},{label:english ? 'Structural mean' : 'Media estructural',color:'var(--viz-3)',kind:'dash'},{label:english ? 'OLS on selected' : 'OLS seleccionados',color:'var(--viz-2)'},{label:english ? 'Heckman, structural mean' : 'Heckman, media estructural',color:'var(--viz-5)'}]} />
     </>}
-    <p style={paragraph}>Modelo y exclusión: X, Z, v y η son normales estándar independientes. El salario ofrecido es Y=1+1,1X+u, con u=ρv+√(1−ρ²)η. Se observa Y cuando −0,2+0,9X+1,2Z+v&gt;0. Z afecta a la participación pero no directamente a Y y es independiente de los errores. Esto también equivale a aceptar la oferta si supera el umbral R=1,2+0,2X−1,2Z+u−v. La semilla es {SEED}; al mover ρ cambian los salarios, no las decisiones.</p>
-    <p style={paragraph}>Primera etapa: probit de participación sobre constante, X y Z para toda la muestra. En cada participante calculamos λ=φ(índice estimado)/Φ(índice estimado); la segunda etapa regresa el salario observado sobre constante, X y λ. La recta corregida omite λ para representar la media estructural, no la predicción de los seleccionados. Probit estima para Z el coeficiente {num(probit.coef[2],3)}.</p>
-    <p style={paragraph}>Esta es una sola muestra y ninguna corrección tiene garantizado acercarse a la verdad en cada réplica. El método depende de la especificación conjunta normal y de una exclusión creíble; correlación cero no garantiza ausencia de todos los mecanismos de selección. No se presentan errores estándar: los habituales de la segunda regresión ignoran que λ se ha estimado y requieren una corrección o un remuestreo completo.</p>
+    <p style={paragraph}>{english ? <> Model and exclusion: X, Z, v and η are independent standard normals. Offered wage is Y=1+1.1X+u, with u=ρv+√(1−ρ²)η. Y is observed when −0.2+0.9X+1.2Z+v&gt;0. Z affects participation but not Y directly and is independent of errors. This also equals accepting an offer exceeding threshold R=1.2+0.2X−1.2Z+u−v. Seed is {SEED}; changing ρ changes wages, not decisions.</> : <> Modelo y exclusión: X, Z, v y η son normales estándar independientes. El salario ofrecido es Y=1+1,1X+u, con u=ρv+√(1−ρ²)η. Se observa Y cuando −0,2+0,9X+1,2Z+v&gt;0. Z afecta a la participación pero no directamente a Y y es independiente de los errores. Esto también equivale a aceptar la oferta si supera el umbral R=1,2+0,2X−1,2Z+u−v. La semilla es {SEED}; al mover ρ cambian los salarios, no las decisiones.</>}</p>
+    <p style={paragraph}>{english ? <> First stage: participation probit on a constant, X and Z for the whole sample. For each participant calculate λ=φ(estimated index)/Φ(estimated index); the second stage regresses observed wage on a constant, X and λ. The corrected line omits λ to represent the structural mean, not the selected sample’s prediction. Probit estimates coefficient {num(probit.coef[2],3)} for Z.</> : <> Primera etapa: probit de participación sobre constante, X y Z para toda la muestra. En cada participante calculamos λ=φ(índice estimado)/Φ(índice estimado); la segunda etapa regresa el salario observado sobre constante, X y λ. La recta corregida omite λ para representar la media estructural, no la predicción de los seleccionados. Probit estima para Z el coeficiente {num(probit.coef[2],3)}.</>}</p>
+    <p style={paragraph}>{english ? "This is one sample and no correction is guaranteed to approach truth in every replicate. The method relies on joint normal specification and credible exclusion; zero correlation does not rule out all selection mechanisms. Standard errors are not shown: ordinary second-stage errors ignore that λ was estimated and require correction or full resampling." : <> Esta es una sola muestra y ninguna corrección tiene garantizado acercarse a la verdad en cada réplica. El método depende de la especificación conjunta normal y de una exclusión creíble; correlación cero no garantiza ausencia de todos los mecanismos de selección. No se presentan errores estándar: los habituales de la segunda regresión ignoran que λ se ha estimado y requieren una corrección o un remuestreo completo.</>}</p>
   </Widget>;
 }

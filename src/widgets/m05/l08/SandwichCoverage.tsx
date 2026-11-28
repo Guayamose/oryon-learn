@@ -112,7 +112,8 @@ function theoryCoverage(alpha: number): number {
   return 2 * Phi(Z * Math.sqrt(i11 / vS)) - 1;
 }
 
-export default function SandwichCoverage() {
+export default function SandwichCoverage({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [aIdx, setAIdx] = useState(4);
   const [nIdx, setNIdx] = useState(1);
@@ -197,27 +198,33 @@ export default function SandwichCoverage() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Mueve la sobredispersión $\alpha$ de 0 a 2 y compara las dos curvas. Con $\alpha = 0$ los datos son Poisson de verdad y los dos errores estándar coinciden."
+      hint={en ? 'Move overdispersion $\\alpha$ from 0 to 2 and compare the curves. With $\\alpha = 0$ data are truly Poisson and both standard errors agree.' : 'Mueve la sobredispersión $\\alpha$ de 0 a 2 y compara las dos curvas. Con $\\alpha = 0$ los datos son Poisson de verdad y los dos errores estándar coinciden.'}
       controls={
         <>
-          <Slider label="Sobredispersión $\alpha$ (varianza $\mu + \alpha\mu^2$)" value={aIdx} min={0} max={ALPHAS.length - 1} step={1} onChange={(v) => setAIdx(Math.round(v))} format={(v) => f2(ALPHAS[Math.round(v)], 2)} />
-          <Segmented label="Tamaño muestral $n$" value={String(n)} options={NS.map((k) => ({ value: String(k), label: String(k) }))} onChange={(v) => setNIdx(NS.indexOf(Number(v)))} />
+          <Slider label={en ? 'Overdispersion $\\alpha$ (variance $\\mu + \\alpha\\mu^2$)' : 'Sobredispersión $\\alpha$ (varianza $\\mu + \\alpha\\mu^2$)'} value={aIdx} min={0} max={ALPHAS.length - 1} step={1} onChange={(v) => setAIdx(Math.round(v))} format={(v) => f2(ALPHAS[Math.round(v)], 2)} />
+          <Segmented label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={String(n)} options={NS.map((k) => ({ value: String(k), label: String(k) }))} onChange={(v) => setNIdx(NS.indexOf(Number(v)))} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra simulación</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another simulation' : 'Otra simulación'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Cobertura con SE del modelo" value={pctf(sim.covM[aIdx])} emphasis color={C_MOD} />
-          <Readout label="Cobertura con SE sándwich" value={pctf(sim.covS[aIdx])} emphasis color="var(--viz-1)" />
-          <Readout label="Desviación típica real de $\hat\beta_1$" value={f2(cur.sd, 4)} />
-          <Readout label="SE medio: modelo | sándwich" value={`${f2(cur.seM, 4)} | ${f2(cur.seS, 4)}`} />
-          <Readout label="Media de $\hat\beta_1$ (verdad 1)" value={f2(cur.mean, 4)} />
+          <Readout label={en ? 'Coverage with model SE' : 'Cobertura con SE del modelo'} value={pctf(sim.covM[aIdx])} emphasis color={C_MOD} />
+          <Readout label={en ? 'Coverage with sandwich SE' : 'Cobertura con SE sándwich'} value={pctf(sim.covS[aIdx])} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'Actual standard deviation of $\\hat\\beta_1$' : 'Desviación típica real de $\\hat\\beta_1$'} value={f2(cur.sd, 4)} />
+          <Readout label={en ? 'Mean SE: model | sandwich' : 'SE medio: modelo | sándwich'} value={`${f2(cur.seM, 4)} | ${f2(cur.seS, 4)}`} />
+          <Readout label={en ? 'Mean $\\hat\\beta_1$ (truth 1)' : 'Media de $\\hat\\beta_1$ (verdad 1)'} value={f2(cur.mean, 4)} />
           <Callout tone={tone}>
             <RichText
               text={
-                tone === 'warn'
+                en
+                  ? tone === 'warn'
+                    ? `Model SE underestimates actual spread by a factor of ${f2(cur.sd / cur.seM, 2)}: the “95 %” interval covers only ${pctf(sim.covM[aIdx], 0)}. The point estimate remains good.`
+                    : alpha === 0
+                      ? 'Data are Poisson: the information equality holds and both standard errors estimate the same quantity.'
+                      : 'With little overdispersion, model error is still small but already visible in coverage.'
+                  : tone === 'warn'
                   ? `El SE del modelo subestima la desviación real un factor ${f2(cur.sd / cur.seM, 2)}: el intervalo «del 95 %» solo cubre el ${pctf(sim.covM[aIdx], 0)}. La estimación puntual sigue siendo buena.`
                   : alpha === 0
                     ? 'Los datos son Poisson: la igualdad de la información se cumple y los dos errores estándar estiman lo mismo.'
@@ -231,10 +238,10 @@ export default function SandwichCoverage() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Cobertura del intervalo al 95 % para $\\beta_1$ (${R} réplicas por punto, $n = ${n}$)`} />
+            <RichText text={en ? `95 % interval coverage for $\\beta_1$ (${R} replicates per point, $n = ${n}$)` : `Cobertura del intervalo al 95 % para $\\beta_1$ (${R} réplicas por punto, $n = ${n}$)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 2, 4)} yTicks={linearTicks(CLO, 1, 5)} xLabel="sobredispersión α" ariaLabel="Cobertura de los intervalos con error estándar del modelo y sándwich frente a la sobredispersión">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 2, 4)} yTicks={linearTicks(CLO, 1, 5)} xLabel={en ? 'overdispersion α' : 'sobredispersión α'} ariaLabel={en ? 'Model and sandwich standard-error interval coverage versus overdispersion' : 'Cobertura de los intervalos con error estándar del modelo y sándwich frente a la sobredispersión'}>
               <path d={bandPath([0, 2], [0.95 - mc, 0.95 - mc], [0.95 + mc, 0.95 + mc], sxA, syA)} fill="var(--viz-6)" fillOpacity={0.16} />
               <line x1={sxA(0)} x2={sxA(2)} y1={syA(0.95)} y2={syA(0.95)} stroke="var(--viz-6)" strokeDasharray="4 3" />
               <path d={linePath(theory.as, theory.cov, sxA, syA)} fill="none" stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 4" />
@@ -255,20 +262,20 @@ export default function SandwichCoverage() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'SE del modelo', color: C_MOD, kind: 'line' },
-                { label: 'SE sándwich', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'modelo, teoría asintótica', color: 'var(--ink-2)', kind: 'dash' },
-                { label: '95 % ± error de Monte Carlo', color: 'var(--viz-6)', kind: 'area' },
+                { label: en ? 'model SE' : 'SE del modelo', color: C_MOD, kind: 'line' },
+                { label: en ? 'sandwich SE' : 'SE sándwich', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'model, asymptotic theory' : 'modelo, teoría asintótica', color: 'var(--ink-2)', kind: 'dash' },
+                { label: en ? '95 % ± Monte Carlo error' : '95 % ± error de Monte Carlo', color: 'var(--viz-6)', kind: 'area' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`${SHOW} réplicas con $\\alpha = ${f2(alpha, 2)}$: fallan ${missM} con el modelo y ${missS} con el sándwich`} />
+            <RichText text={en ? `${SHOW} replicates with $\\alpha = ${f2(alpha, 2)}$: ${missM} model and ${missS} sandwich intervals fail` : `${SHOW} réplicas con $\\alpha = ${f2(alpha, 2)}$: fallan ${missM} con el modelo y ${missS} con el sándwich`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(B1 - span, B1 + span, 4)} yTicks={[]} xLabel="β₁ (la verdad es 1)" ariaLabel="Intervalos de confianza de treinta réplicas con los dos errores estándar">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(B1 - span, B1 + span, 4)} yTicks={[]} xLabel={en ? 'β₁ (truth is 1)' : 'β₁ (la verdad es 1)'} ariaLabel={en ? 'Confidence intervals for thirty replicates using both standard errors' : 'Intervalos de confianza de treinta réplicas con los dos errores estándar'}>
               <line x1={sxB(B1)} x2={sxB(B1)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.4} />
               {rows.map((q, i) => {
                 const yc = syB(i + 0.5);
@@ -287,9 +294,9 @@ export default function SandwichCoverage() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'sándwich (arriba)', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'modelo (abajo)', color: C_MOD, kind: 'line' },
-                { label: 'no cubre el 1', color: 'var(--viz-8)', kind: 'line' },
+                { label: en ? 'sandwich (above)' : 'sándwich (arriba)', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'model (below)' : 'modelo (abajo)', color: C_MOD, kind: 'line' },
+                { label: en ? 'does not cover 1' : 'no cubre el 1', color: 'var(--viz-8)', kind: 'line' },
               ]}
             />
           </div>

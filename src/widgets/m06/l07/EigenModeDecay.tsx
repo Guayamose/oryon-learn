@@ -40,7 +40,8 @@ const START = 6;
 const X0: Vec2 = [0.886, 1.666]; // c = (1.6, 1.0) en la base propia
 const dot = (a: Vec2, b: Vec2) => a[0] * b[0] + a[1] * b[1];
 
-export default function EigenModeDecay() {
+export default function EigenModeDecay({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lam1, setLam1] = useState(0.5);
   const [lam2, setLam2] = useState(5);
   const [eta, setEta] = useState(0.28);
@@ -84,6 +85,23 @@ export default function EigenModeDecay() {
 
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg: string;
+  if (en) {
+  if (eta * lam2 > 2) {
+    tone = 'warn';
+    msg = `$\\eta\\lambda_2 = ${fnum(eta * lam2, 3)} > 2$: the factor $1 - \\eta\\lambda_2 = ${fnum(r2, 3)}$ has magnitude greater than 1. The coordinate $c_2$ changes sign and grows at each step: gradient descent diverges.`;
+  } else if (eta * lam2 > 1) {
+    msg = `$1 < \\eta\\lambda_2 < 2$: $c_2$ changes sign at each step but shrinks (factor $${fnum(r2, 3)}$). This is zigzagging. ${
+      Math.abs(r1) >= Math.abs(r2)
+        ? `The slow mode, with factor $${fnum(r1, 3)}$, determines the overall rate.`
+        : `Here $\\abs{1 - \\eta\\lambda_2} > \\abs{1 - \\eta\\lambda_1} = ${fnum(Math.abs(r1), 3)}$: the fast mode now limits convergence.`
+    }`;
+  } else if (Math.abs(r1) > 0.97) {
+    msg = `Everything is stable, but the low-curvature mode shrinks by only ${fnum((1 - Math.abs(r1)) * 100, 2)} % per step. Increasing $\\eta$ speeds it up, but only until $\\eta$ approaches $2/\\lambda_2$, where the fast mode stops contracting.`;
+  } else {
+    tone = 'good';
+    msg = `Both modes shrink without oscillating (factors $${fnum(r1, 3)}$ and $${fnum(r2, 3)}$). The slower one still determines the rate: $\\rho = ${fnum(rhoV, 3)}$.`;
+  }
+  } else {
   if (eta * lam2 > 2) {
     tone = 'warn';
     msg = `$\\eta\\lambda_2 = ${fnum(eta * lam2, 3)} > 2$: el factor $1 - \\eta\\lambda_2 = ${fnum(r2, 3)}$ tiene módulo mayor que 1. La coordenada $c_2$ cambia de signo y crece en cada paso: el descenso diverge.`;
@@ -99,12 +117,14 @@ export default function EigenModeDecay() {
     tone = 'good';
     msg = `Los dos modos se encogen sin oscilar (factores $${fnum(r1, 3)}$ y $${fnum(r2, 3)}$). Aun así el más lento decide: $\\rho = ${fnum(rhoV, 3)}$.`;
   }
+  }
 
   const plotH = narrow ? 250 : 320;
   const tip1: Vec2 = [c1k(k) * U1[0], c1k(k) * U1[1]];
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setLam1(0.5);
         setLam2(5);
@@ -113,12 +133,12 @@ export default function EigenModeDecay() {
         st.setPlaying(false);
         st.setStep(START);
       }}
-      hint="Pulsa reproducir (o avanza con los botones). Arrastra $\eta$ de 0 a $2/\lambda_2 = 0.4$ y más allá: mira cómo $c_2$ pasa de decaer a oscilar y a explotar."
+      hint={en ? "Press play (or use the step buttons). Drag $\\eta$ from 0 to $2/\\lambda_2 = 0.4$ and beyond: watch $c_2$ change from decaying to oscillating and exploding." : "Pulsa reproducir (o avanza con los botones). Arrastra $\\eta$ de 0 a $2/\\lambda_2 = 0.4$ y más allá: mira cómo $c_2$ pasa de decaer a oscilar y a explotar."}
       controls={
         <>
           <Slider label="$\eta$" value={eta} min={0.01} max={0.6} step={0.005} onChange={setEta} format={(v) => fnum(v, 3)} color="var(--viz-1)" />
-          <Slider label="$\lambda_1$ (curvatura baja)" value={lam1} min={0.1} max={2} step={0.05} onChange={setLam1} format={(v) => fnum(v, 2)} color={ROLE.e1} />
-          <Slider label="$\lambda_2$ (curvatura alta)" value={lam2} min={2} max={10} step={0.1} onChange={setLam2} format={(v) => fnum(v, 2)} color={ROLE.e2} />
+          <Slider label={en ? "$\\lambda_1$ (low curvature)" : "$\\lambda_1$ (curvatura baja)"} value={lam1} min={0.1} max={2} step={0.05} onChange={setLam1} format={(v) => fnum(v, 2)} color={ROLE.e1} />
+          <Slider label={en ? "$\\lambda_2$ (high curvature)" : "$\\lambda_2$ (curvatura alta)"} value={lam2} min={2} max={10} step={0.1} onChange={setLam2} format={(v) => fnum(v, 2)} color={ROLE.e2} />
         </>
       }
       readouts={
@@ -126,7 +146,7 @@ export default function EigenModeDecay() {
           <Readout label="$1 - \eta\lambda_1$" value={fnum(r1, 3)} color={ROLE.e1} />
           <Readout label="$1 - \eta\lambda_2$" value={fnum(r2, 3)} color={ROLE.e2} />
           <Readout label="$\rho = \max_i \abs{1 - \eta\lambda_i}$" value={fnum(rhoV, 3)} emphasis />
-          <Readout label="$1/\lambda_2$ y $2/\lambda_2$" value={`${fnum(1 / lam2, 3)} y ${fnum(2 / lam2, 3)}`} />
+          <Readout label={en ? "$1/\\lambda_2$ and $2/\\lambda_2$" : "$1/\\lambda_2$ y $2/\\lambda_2$"} value={`${fnum(1 / lam2, 3)} ${en ? 'and' : 'y'} ${fnum(2 / lam2, 3)}`} />
           <Readout label="$\kappa = \lambda_2/\lambda_1$" value={fnum(lam2 / lam1, 3)} />
           <Callout tone={tone}>
             <RichText text={msg} />
@@ -136,7 +156,7 @@ export default function EigenModeDecay() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.7rem' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-2.4, 2.4]} y={[-1.9, 1.9]} height={plotH} grid="major" xStep={1} yStep={1} ariaLabel="Curvas de nivel de la cuadrática, autodirecciones e iterados">
+          <Plot x={[-2.4, 2.4]} y={[-1.9, 1.9]} height={plotH} grid="major" xStep={1} yStep={1} ariaLabel={en ? "Quadratic contours, eigendirections and iterates" : "Curvas de nivel de la cuadrática, autodirecciones e iterados"}>
             <Contours f={f} levels={levels} color="var(--viz-4)" width={1.4} />
             <InfiniteLine point={[0, 0]} direction={U1} color={ROLE.e1} width={1.5} dashed />
             <InfiniteLine point={[0, 0]} direction={U2} color={ROLE.e2} width={1.5} dashed />
@@ -151,11 +171,11 @@ export default function EigenModeDecay() {
             <Arrow from={tip1} to={pt(k)} color={ROLE.e2} width={2.5} />
             <PointMark at={pt(k)} color="var(--viz-8)" r={5.5} />
             <PointMark at={[0, 0]} color="var(--ink-2)" r={4} hollow />
-            <Draggable value={x0} onChange={(p) => { setX0(p); st.setPlaying(false); }} color="var(--viz-1)" r={6.5} label="x_0" labelOffset={[0, -15]} name="error inicial" />
+            <Draggable value={x0} onChange={(p) => { setX0(p); st.setPlaying(false); }} color="var(--viz-1)" r={6.5} label="x_0" labelOffset={[0, -15]} name={en ? "initial error" : "error inicial"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <svg viewBox="0 0 260 150" style={{ width: '100%', height: 150, display: 'block' }} role="img" aria-label="Barras con las coordenadas c1 y c2 del error en las autodirecciones">
+          <svg viewBox="0 0 260 150" style={{ width: '100%', height: 150, display: 'block' }} role="img" aria-label={en ? "Bars showing error coordinates c1 and c2 in the eigendirections" : "Barras con las coordenadas c1 y c2 del error en las autodirecciones"}>
             <line x1={14} x2={246} y1={84} y2={84} stroke="var(--axis)" strokeWidth={1} />
             {bars.map((b) => {
               const h = bar(b.now);
@@ -179,21 +199,21 @@ export default function EigenModeDecay() {
               );
             })}
             <text x={130} y={147} textAnchor="middle" style={{ fill: 'var(--ink-3)', fontSize: 10.5, fontFamily: 'var(--font-sans)' }}>
-              {`paso k = ${k}`}
+              {`${en ? 'step' : 'paso'} k = ${k}`}
             </text>
           </svg>
-          <LineChart series={series} x={{ label: 'iteración k', domain: [0, K] }} y={{ label: 'escala log', log: true, domain: [1e-6, 1e6] }} height={narrow ? 170 : 190} marker={k} endDots={false} hover={false} />
+          <LineChart series={series} x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }} y={{ label: en ? 'log scale' : 'escala log', log: true, domain: [1e-6, 1e6] }} height={narrow ? 170 : 190} marker={k} endDots={false} hover={false} />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
-        <Player stepper={st} label={(s) => `paso ${s}`} />
+        <Player locale={locale} stepper={st} label={(s) => `${en ? 'step' : 'paso'} ${s}`} />
       </div>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'componente en $\\vb{u}_1$ (curvatura baja)', color: ROLE.e1, kind: 'arrow' },
-            { label: 'componente en $\\vb{u}_2$ (curvatura alta)', color: ROLE.e2, kind: 'arrow' },
-            { label: 'iterado $\\vb{x}_k$', color: 'var(--viz-8)', kind: 'dot' },
+            { label: en ? 'component along $\\vb{u}_1$ (low curvature)' : 'componente en $\\vb{u}_1$ (curvatura baja)', color: ROLE.e1, kind: 'arrow' },
+            { label: en ? 'component along $\\vb{u}_2$ (high curvature)' : 'componente en $\\vb{u}_2$ (curvatura alta)', color: ROLE.e2, kind: 'arrow' },
+            { label: en ? 'iterate $\\vb{x}_k$' : 'iterado $\\vb{x}_k$', color: 'var(--viz-8)', kind: 'dot' },
           ]}
         />
       </div>

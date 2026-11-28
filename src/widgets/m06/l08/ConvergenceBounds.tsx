@@ -56,7 +56,8 @@ const classify = (x: number, y: number, g2: number): string => {
   return 'silla';
 };
 
-export default function ConvergenceBounds({ modes = ['convex', 'strong', 'nonconvex'] }: { modes?: Mode[] }) {
+export default function ConvergenceBounds({ modes = ['convex', 'strong', 'nonconvex'], locale = 'es' }: { modes?: Mode[]; locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>(modes[0]);
   const [c, setC] = useState(1);
   const [q, setQ] = useState(2);
@@ -167,6 +168,71 @@ export default function ConvergenceBounds({ modes = ['convex', 'strong', 'noncon
 
   /* ------------------------------ lecturas ------------------------------ */
   let readouts: ReactNode;
+  if (en) {
+  if (quad && mode === 'convex') {
+    readouts = (
+      <>
+        <Readout label={String.raw`$\mu = \lambda_{\min}$ (tiny)`} value={quad.mu.toExponential(1).replace('e-', 'e−')} />
+        <Readout label={String.raw`$k$ with $f - f^\star \le 10^{-4}$, real`} value={String(quad.kReal)} color={C_REAL} emphasis />
+        <Readout label="$k$ guaranteed by the bound" value={Number.isFinite(quad.kBound) ? String(quad.kBound) : 'no bound'} color={C_BOUND} emphasis />
+        <Readout label="bound / actual" value={quad.kReal > 0 && Number.isFinite(quad.kBound) ? `${num(quad.kBound / quad.kReal, 1)}×` : 'n/a'} />
+        <Callout tone={c > 1 ? 'warn' : 'info'}>
+          <RichText
+            text={
+              c > 1
+                ? 'The bound $R^2/(2\\eta k)$ is proven for $\\eta \\le 1/L$. GD still converges for larger steps (while $\\eta < 2/L$), but this theorem no longer covers it.'
+                : 'The bound $R^2/(2\\eta k)$ is a line with slope $-1$ on a log-log plot and the actual curve lies below it. While $k \\ll 1/(\\eta\\mu)$, GD does not yet detect $\\mu > 0$; later the curve bends downward (linear convergence).'
+            }
+          />
+        </Callout>
+      </>
+    );
+  } else if (quad) {
+    readouts = (
+      <>
+        <Readout label={String.raw`$\kappa = L/\mu$`} value={num(kappa, kappa < 10 ? 2 : 0)} emphasis />
+        <Readout label={String.raw`proven per-step factor $1 - \eta\mu(2 - L\eta)$`} value={num(quad.rhoB, 5)} color={C_BOUND} />
+        <Readout label="actual per-step factor (quadratic)" value={num(quad.rhoReal, 5)} color={C_REAL} />
+        <Readout label={String.raw`$k$ for $f - f^\star \le 10^{-6}f(x_0)$, real`} value={String(quad.kReal)} color={C_REAL} emphasis />
+        <Readout label="$k$ guaranteed by the bound" value={Number.isFinite(quad.kBound) ? String(quad.kBound) : 'no bound'} color={C_BOUND} emphasis />
+        <Callout tone={cc >= 1.9 ? 'warn' : 'info'}>
+          <RichText
+            text={
+              cc >= 1.9
+                ? 'With $\\eta L$ close to 2 the factor $1 - \\eta\\mu(2 - L\\eta)$ approaches 1: the bound guarantees little progress, and the highest-curvature quadratic mode barely contracts.'
+                : kappa >= 100 && Math.abs(cc - 1) < 0.026
+                  ? `With $\\kappa = ${num(kappa, 0)}$ and $\\eta = 1/L$ the bound requires on the order of $\\kappa\\ln(10^6) \\approx ${num(kappa * Math.log(1e6), 0)}$ steps; actual GD arrives earlier because only part of the spectrum is close to $\\mu$. For quadratics the actual contraction is the square of the proven factor, because the theorem bounds $f$ using the PL inequality and the quadratic contracts distance by $1 - \\eta\\mu$.`
+                  : 'A straight line on a semilog plot means linear convergence. The proven bound has slope $\\log(1 - \\eta\\mu(2 - L\\eta))$, and the actual slope is at least as steep.'
+            }
+          />
+        </Callout>
+      </>
+    );
+  } else if (nc) {
+    const kEnd = nc.path.length - 1;
+    const pe = nc.path[kEnd];
+    const gEnd = nc.g2[kEnd];
+    const fEnd = nc.f[kEnd];
+    readouts = (
+      <>
+        <Readout label={String.raw`$f(x_k) - f^\star$ at the end`} value={num(fEnd + 1, 3)} color={C_REAL} emphasis={fEnd > -0.5} />
+        <Readout label={String.raw`$\|\nabla f(x_k)\|^2$ at the end`} value={gEnd.toExponential(1).replace('e-', 'e−').replace('e+', 'e')} />
+        <Readout label={String.raw`$\min_{i<k}\|\nabla f(x_i)\|^2$`} value={nc.runMin[kEnd].toExponential(1).replace('e-', 'e−').replace('e+', 'e')} color={C_MIN} />
+        <Readout label="bound at $k$" value={nc.bnd(kEnd).toExponential(1).replace('e-', 'e−').replace('e+', 'e')} color={C_BOUND} />
+        <Readout label="the final iterate is" value={({ 'no estacionario': 'nonstationary', 'mínimo': 'minimum', 'máximo': 'maximum', 'silla': 'saddle' } as Record<string, string>)[classify(pe[0], pe[1], gEnd)]} emphasis />
+        <Callout tone={fEnd > -0.5 && gEnd < 1e-4 ? 'warn' : 'info'}>
+          <RichText
+            text={
+              fEnd > -0.5 && gEnd < 1e-4
+                ? 'The gradient is almost zero, but the function remains far from its minimum ($f - f^\\star \\approx 1$): GD stopped at a saddle. Without convexity, $\\norm{\\nabla f} \\to 0$ means only a stationary point, not a minimum.'
+                : 'From a general starting point, GD reaches a minimum and $\\min_i\\norm{\\nabla f(x_i)}^2$ stays below the bound $2L(f(x_0) - f^\\star)/(k\\,\\eta L(2 - \\eta L))$. Drag the start onto the diagonal $x = y$: it falls to the saddle.'
+            }
+          />
+        </Callout>
+      </>
+    );
+  } else readouts = <></>;
+  } else {
   if (quad && mode === 'convex') {
     readouts = (
       <>
@@ -230,11 +296,12 @@ export default function ConvergenceBounds({ modes = ['convex', 'strong', 'noncon
       </>
     );
   } else readouts = <></>;
+  }
 
   /* -------------------------------- vista -------------------------------- */
   const chart = (
-    <Plot x={xDom} y={[yLo - 0.15, yTop + 0.15]} equal={false} height={mode === 'nonconvex' ? 210 : 330} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 24, bottom: 34 }} ariaLabel="Error de GD frente a su cota teórica en escala logarítmica">
-      <AxesGrid xTicks={xT} yTicks={yT} xLabel={kscale === 'log' ? 'iteración k (log)' : 'iteración k'} yLabel={yLabel + ' (log)'} />
+    <Plot x={xDom} y={[yLo - 0.15, yTop + 0.15]} equal={false} height={mode === 'nonconvex' ? 210 : 330} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 24, bottom: 34 }} ariaLabel={en ? "GD error against its theoretical bound on a logarithmic scale" : "Error de GD frente a su cota teórica en escala logarítmica"}>
+      <AxesGrid xTicks={xT} yTicks={yT} xLabel={kscale === 'log' ? (en ? 'iteration k (log)' : 'iteración k (log)') : (en ? 'iteration k' : 'iteración k')} yLabel={yLabel + ' (log)'} />
       {mode === 'convex' && quad && quad.mu > 0 && 1 / (cc * quad.mu) < Kmax && kscale === 'log' && (
         <>
           <Segment from={[Math.log10(1 / (cc * quad.mu)), yLo - 0.15]} to={[Math.log10(1 / (cc * quad.mu)), yTop + 0.15]} color="var(--ink-3)" width={1.25} dashed />
@@ -249,20 +316,21 @@ export default function ConvergenceBounds({ modes = ['convex', 'strong', 'noncon
   );
 
   const map = nc ? (
-    <Plot x={[-1.8, 5]} y={[-1.8, 5]} height={300} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel="Curvas de nivel de sin x sin y con la trayectoria de GD">
+    <Plot x={[-1.8, 5]} y={[-1.8, 5]} height={300} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel={en ? "Contours of sin x sin y with the GD trajectory" : "Curvas de nivel de sin x sin y con la trayectoria de GD"}>
       <Contours f={(x, y) => fSaddle(x, y)} levels={[-0.9, -0.7, -0.5, -0.3, -0.1, 0.1, 0.3, 0.5, 0.7, 0.9]} color={(l) => (l < 0 ? 'var(--viz-1)' : 'var(--viz-2)')} width={1} resolution={110} />
       {[0, Math.PI].flatMap((a) => [0, Math.PI].map((b) => <PointMark key={`s${a}${b}`} at={[a, b]} color="var(--ink-3)" r={4.5} hollow />))}
       {[[Math.PI / 2, -Math.PI / 2], [-Math.PI / 2, Math.PI / 2], [(3 * Math.PI) / 2, Math.PI / 2], [Math.PI / 2, (3 * Math.PI) / 2]].map(([a, b]) => (
         <PointMark key={`m${a}${b}`} at={[a, b]} color="var(--viz-1)" r={4.5} />
       ))}
       <Curve points={nc!.path.map((p) => [p[0], p[1]] as Vec2)} color="var(--viz-8)" width={2.5} />
-      <Draggable value={start} onChange={(p) => setStart([Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000])} constrain={(p) => [clamp(p[0], -1.6, 4.8), clamp(p[1], -1.6, 4.8)]} color="var(--accent)" r={7} label="x_0" labelOffset={[12, -12]} name="punto inicial" />
+      <Draggable value={start} onChange={(p) => setStart([Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000])} constrain={(p) => [clamp(p[0], -1.6, 4.8), clamp(p[1], -1.6, 4.8)]} color="var(--accent)" r={7} label="x_0" labelOffset={[12, -12]} name={en ? "starting point" : "punto inicial"} />
       <PointMark at={[nc!.path[nc!.path.length - 1][0], nc!.path[nc!.path.length - 1][1]]} color="var(--viz-8)" r={4.5} />
     </Plot>
   ) : null;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         switchMode(modes[0]);
         setQ(2);
@@ -271,30 +339,30 @@ export default function ConvergenceBounds({ modes = ['convex', 'strong', 'noncon
       }}
       hint={
         mode === 'nonconvex'
-          ? 'Arrastra el punto inicial por las curvas de nivel y cambia el paso. La línea roja discontinua es lo que demuestra el teorema; la verde, el menor gradiente que ha visto GD.'
-          : 'Mueve el paso y el espectro (o κ). La línea roja discontinua es lo que demuestra el teorema; la azul, lo que hace GD.'
+          ? (en ? 'Drag the starting point across the contours and change the step. The dashed red line is the proven bound; green is the smallest gradient GD has seen.' : 'Arrastra el punto inicial por las curvas de nivel y cambia el paso. La línea roja discontinua es lo que demuestra el teorema; la verde, el menor gradiente que ha visto GD.')
+          : (en ? 'Change the step and spectrum (or κ). The dashed red line is the proven bound; blue is what GD does.' : 'Mueve el paso y el espectro (o κ). La línea roja discontinua es lo que demuestra el teorema; la azul, lo que hace GD.')
       }
       controls={
         <>
           {modes.length > 1 && (
             <Segmented<Mode>
-              label="Régimen"
+              label={en ? "Regime" : "Régimen"}
               value={mode}
               onChange={switchMode}
               options={[
-                { value: 'convex' as Mode, label: 'Convexa' },
-                { value: 'strong' as Mode, label: 'Fuertemente convexa' },
-                { value: 'nonconvex' as Mode, label: 'No convexa' },
+                { value: 'convex' as Mode, label: en ? 'Convex' : 'Convexa' },
+                { value: 'strong' as Mode, label: en ? 'Strongly convex' : 'Fuertemente convexa' },
+                { value: 'nonconvex' as Mode, label: en ? 'Nonconvex' : 'No convexa' },
               ].filter((o) => modes.includes(o.value))}
             />
           )}
-          <Slider label="Paso, en unidades de 1/L" value={cc} min={0.1} max={maxC} step={0.05} onChange={setC} format={(v) => num(v, 2)} />
-          {mode === 'convex' && <Slider label="Espectro: más autovalores pequeños →" value={q} min={1} max={3} step={0.25} onChange={setQ} format={(v) => num(v, 2)} />}
-          {mode === 'strong' && <Slider label="Número de condición κ" value={logK} min={0} max={3} step={0.1} onChange={setLogK} format={(v) => String(Math.round(Math.pow(10, v)))} />}
-          <Segmented<'lin' | 'log'> label="Eje k" value={kscale} onChange={setKscale} options={[{ value: 'lin', label: 'Lineal' }, { value: 'log', label: 'Log' }]} />
+          <Slider label={en ? "Step, in units of 1/L" : "Paso, en unidades de 1/L"} value={cc} min={0.1} max={maxC} step={0.05} onChange={setC} format={(v) => num(v, 2)} />
+          {mode === 'convex' && <Slider label={en ? "Spectrum: more small eigenvalues →" : "Espectro: más autovalores pequeños →"} value={q} min={1} max={3} step={0.25} onChange={setQ} format={(v) => num(v, 2)} />}
+          {mode === 'strong' && <Slider label={en ? "Condition number κ" : "Número de condición κ"} value={logK} min={0} max={3} step={0.1} onChange={setLogK} format={(v) => String(Math.round(Math.pow(10, v)))} />}
+          <Segmented<'lin' | 'log'> label={en ? "k axis" : "Eje k"} value={kscale} onChange={setKscale} options={[{ value: 'lin', label: en ? 'Linear' : 'Lineal' }, { value: 'log', label: 'Log' }]} />
           {mode === 'nonconvex' && (
             <>
-              <Button onClick={() => setStart([0.9, 0.9])}>Inicio en la diagonal</Button>
+              <Button onClick={() => setStart([0.9, 0.9])}>{en ? 'Start on the diagonal' : 'Inicio en la diagonal'}</Button>
               <Button onClick={() => setStart([0.9, 0.9 + 0.001])}>Diagonal + 0.001</Button>
             </>
           )}
@@ -309,15 +377,15 @@ export default function ConvergenceBounds({ modes = ['convex', 'strong', 'noncon
           <Legend
             items={[
               { label: String.raw`$\|\nabla f(x_k)\|^2$`, color: C_REAL, kind: 'line' },
-              { label: String.raw`mínimo hasta $k$`, color: C_MIN, kind: 'line' },
-              { label: 'cota demostrada', color: C_BOUND, kind: 'dash' },
+              { label: en ? String.raw`minimum through $k$` : String.raw`mínimo hasta $k$`, color: C_MIN, kind: 'line' },
+              { label: en ? 'proven bound' : 'cota demostrada', color: C_BOUND, kind: 'dash' },
             ]}
           />
         ) : (
           <Legend
             items={[
-              { label: String.raw`$f(x_k) - f^\star$ real`, color: C_REAL, kind: 'line' },
-              { label: 'cota demostrada', color: C_BOUND, kind: 'dash' },
+              { label: en ? String.raw`actual $f(x_k) - f^\star$` : String.raw`$f(x_k) - f^\star$ real`, color: C_REAL, kind: 'line' },
+              { label: en ? 'proven bound' : 'cota demostrada', color: C_BOUND, kind: 'dash' },
             ]}
           />
         )}

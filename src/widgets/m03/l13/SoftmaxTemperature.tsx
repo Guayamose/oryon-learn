@@ -71,7 +71,8 @@ const bar = (i: number, h: number, w = 0.32): Vec2[] => [
   [i - w, h],
 ];
 
-export default function SoftmaxTemperature() {
+export default function SoftmaxTemperature({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [z, setZ] = useState<number[]>(START);
   const [lt, setLt] = useState(0);
   const [mask, setMask] = useState(false);
@@ -119,46 +120,47 @@ export default function SoftmaxTemperature() {
 
   const status =
     tau < 0.05 && ties === 1
-      ? { tone: 'info' as const, text: 'Temperatura casi cero: softmax es prácticamente one-hot y el máximo suave coincide con el máximo hasta muchas cifras (el hueco decae como $e^{-\\Delta/\\tau}$, con $\\Delta$ la distancia al segundo logit).' }
+      ? { tone: 'info' as const, text: (en ? 'Temperature near zero: softmax is nearly one-hot and the smooth maximum agrees with the maximum to many digits (the gap decays as $e^{-\\Delta/\\tau}$, where $\\Delta$ is the distance to the second logit).' : 'Temperatura casi cero: softmax es prácticamente one-hot y el máximo suave coincide con el máximo hasta muchas cifras (el hueco decae como $e^{-\\Delta/\\tau}$, con $\\Delta$ la distancia al segundo logit).') }
       : ties > 1 && tau < 0.3
-        ? { tone: 'warn' as const, text: `Hay ${ties} logits empatados en el máximo: softmax reparte la masa a partes iguales entre ellos y el hueco tiende a $\\tau\\log ${ties}$, no a cero más deprisa.` }
+        ? { tone: 'warn' as const, text: en ? `There are ${ties} logits tied for the maximum: softmax divides mass equally among them and the gap tends to $\\tau\\log ${ties}$, not to zero faster.` : `Hay ${ties} logits empatados en el máximo: softmax reparte la masa a partes iguales entre ellos y el hueco tiende a $\\tau\\log ${ties}$, no a cero más deprisa.` }
         : tau > 5
-          ? { tone: 'info' as const, text: 'Temperatura alta: softmax se acerca a la uniforme $1/n$ y $\\tau\\,\\mathrm{LSE}(\\vb{z}/\\tau) - \\tau\\log n \\to \\bar z$, la media de los logits. El hueco con la cota tiende a $\\max\\vb{z} - \\bar z$, cada vez más pequeño frente a $\\tau\\log n$.' }
+          ? { tone: 'info' as const, text: (en ? 'High temperature: softmax approaches the uniform distribution $1/n$ and $\\tau\\,\\mathrm{LSE}(\\vb{z}/\\tau) - \\tau\\log n \\to \\bar z$, the mean of the logits. The gap to the bound tends to $\\max\\vb{z} - \\bar z$, increasingly small relative to $\\tau\\log n$.' : 'Temperatura alta: softmax se acerca a la uniforme $1/n$ y $\\tau\\,\\mathrm{LSE}(\\vb{z}/\\tau) - \\tau\\log n \\to \\bar z$, la media de los logits. El hueco con la cota tiende a $\\max\\vb{z} - \\bar z$, cada vez más pequeño frente a $\\tau\\log n$.') }
           : { tone: 'good' as const, text: `$\\max \\vb{z} = ${num(M, 3)} \\le ${num(S, 3)} \\le ${num(M + bound, 3)} = \\max \\vb{z} + \\tau\\log ${N}$.` };
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setZ(START.slice());
         setLt(0);
         setMask(false);
       }}
-      hint="Arrastra los logits y baja $\tau$. Prueba el empate: ¿a qué tiende el hueco?"
+      hint={en ? "Drag the logits and lower $\\tau$. Try a tie: what does the gap approach?" : "Arrastra los logits y baja $\\tau$. Prueba el empate: ¿a qué tiende el hueco?"}
       controls={
         <div style={{ gridColumn: '1 / -1', minWidth: 0, display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem 2rem', alignItems: 'center' }}>
           <div style={{ minWidth: 0 }}>
-            <Slider label="Temperatura $\tau$" value={lt} min={TAU_MIN} max={TAU_MAX} step={0.01} onChange={setLt} format={(v) => (10 ** v < 1 ? num(10 ** v, 3) : num(10 ** v, 2))} color={ROLE.w} />
-            <Toggle label="Enmascarar $z_5$ con $-\infty$" checked={mask} onChange={setMask} />
+            <Slider label={en ? "Temperature $\\tau$" : "Temperatura $\\tau$"} value={lt} min={TAU_MIN} max={TAU_MAX} step={0.01} onChange={setLt} format={(v) => (10 ** v < 1 ? num(10 ** v, 3) : num(10 ** v, 2))} color={ROLE.w} />
+            <Toggle label={en ? "Mask $z_5$ with $-\\infty$" : "Enmascarar $z_5$ con $-\\infty$"} checked={mask} onChange={setMask} />
           </div>
           <div style={{ minWidth: 0, display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignContent: 'center' }}>
-            <Button onClick={() => setPreset('general')}>Generales</Button>
-            <Button onClick={() => setPreset('tie')}>Empate doble</Button>
-            <Button onClick={() => setPreset('equal')}>Todos iguales</Button>
-            <Button onClick={() => setPreset('extreme')}>Extremos</Button>
+            <Button onClick={() => setPreset('general')}>{en ? 'General' : 'Generales'}</Button>
+            <Button onClick={() => setPreset('tie')}>{en ? 'Two-way tie' : 'Empate doble'}</Button>
+            <Button onClick={() => setPreset('equal')}>{en ? 'All equal' : 'Todos iguales'}</Button>
+            <Button onClick={() => setPreset('extreme')}>{en ? 'Extremes' : 'Extremos'}</Button>
           </div>
         </div>
       }
       readouts={
         <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.3rem 2rem' }}>
-            <Readout label="Máximo suave $\tau\,\mathrm{LSE}(\vb{z}/\tau)$" value={num(S, 4)} color={ROLE.w} emphasis />
-            <Readout label="Hueco y cota $\tau\log n$" value={`${texSci(gap, 2)} \\le ${bound.toFixed(3)}`} tex />
-            <Readout label="Entropía $H(\vb{p})$ (nats)" value={`${num(H, 3)} de ${num(Math.log(N), 3)}`} />
+            <Readout label={en ? "Smooth maximum $\\tau\\,\\mathrm{LSE}(\\vb{z}/\\tau)$" : "Máximo suave $\\tau\\,\\mathrm{LSE}(\\vb{z}/\\tau)$"} value={num(S, 4)} color={ROLE.w} emphasis />
+            <Readout label={en ? "Gap and bound $\\tau\\log n$" : "Hueco y cota $\\tau\\log n$"} value={`${texSci(gap, 2)} \\le ${bound.toFixed(3)}`} tex />
+            <Readout label={en ? "Entropy $H(\\vb{p})$ (nats)" : "Entropía $H(\\vb{p})$ (nats)"} value={`${num(H, 3)} ${en ? 'of' : 'de'} ${num(Math.log(N), 3)}`} />
             <Readout label="$\langle\vb{p}, \vb{z}\rangle + \tau H(\vb{p})$" value={num(variational, 4)} />
           </div>
           <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.8rem', color: 'var(--ink-3)', margin: '0.1rem 0 0.2rem' }}>
-            <RichText text={`Gradiente por diferencias finitas frente a softmax: $\\max_i |\\partial_i - p_i| = ${gradErr < 1e-12 ? '0' : gradErr.toExponential(1).replace('e', '\\cdot 10^{') + '}'}$.`} />
+            <RichText text={`${en ? 'Finite-difference gradient versus softmax' : 'Gradiente por diferencias finitas frente a softmax'}: $\\max_i |\\partial_i - p_i| = ${gradErr < 1e-12 ? '0' : gradErr.toExponential(1).replace('e', '\\cdot 10^{') + '}'}$.`} />
           </div>
           <Callout tone={status.tone}>
             <RichText text={status.text} />
@@ -169,9 +171,9 @@ export default function SoftmaxTemperature() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text="Logits $z_i$ (arrástralos), máximo y máximo suave" />
+            <RichText text={en ? "Logits $z_i$ (drag them), maximum and smooth maximum" : "Logits $z_i$ (arrástralos), máximo y máximo suave"} />
           </div>
-          <Plot x={[0.4, N + 0.6]} y={[-ZLIM - 0.2, ZLIM + 0.2]} equal={false} height={plotH} grid="major" xStep={1} yStep={1} margin={{ left: 26, right: 8, top: 6, bottom: 20 }} ariaLabel="Logits arrastrables con el máximo y el máximo suave">
+          <Plot x={[0.4, N + 0.6]} y={[-ZLIM - 0.2, ZLIM + 0.2]} equal={false} height={plotH} grid="major" xStep={1} yStep={1} margin={{ left: 26, right: 8, top: 6, bottom: 20 }} ariaLabel={en ? "Draggable logits with maximum and smooth maximum" : "Logits arrastrables con el máximo y el máximo suave"}>
             <HBand y0={M} y1={yTopBand} fill={ROLE.w} opacity={0.1} />
             {zEff.map((v, i) =>
               Number.isFinite(v) ? (
@@ -208,7 +210,7 @@ export default function SoftmaxTemperature() {
           <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
             <RichText text="$\mathrm{softmax}(\vb{z}/\tau) = \nabla_{\vb{z}}\,\tau\,\mathrm{LSE}(\vb{z}/\tau)$" />
           </div>
-          <Plot x={[0.4, N + 0.6]} y={[-0.06, 1.12]} equal={false} height={plotH} grid="major" xStep={1} yStep={0.25} margin={{ left: 30, right: 8, top: 6, bottom: 20 }} ariaLabel="Probabilidades softmax y gradiente numérico">
+          <Plot x={[0.4, N + 0.6]} y={[-0.06, 1.12]} equal={false} height={plotH} grid="major" xStep={1} yStep={0.25} margin={{ left: 30, right: 8, top: 6, bottom: 20 }} ariaLabel={en ? "Softmax probabilities and numerical gradient" : "Probabilidades softmax y gradiente numérico"}>
             <Segment from={[0.4, 1 / N]} to={[N + 0.6, 1 / N]} color="var(--ink-3)" width={1} dashed />
             {p.map((q, i) => (
               <g key={i}>
@@ -225,14 +227,14 @@ export default function SoftmaxTemperature() {
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="Hueco $\tau\,\mathrm{LSE}(\vb{z}/\tau) - \max\vb{z}$ frente a $\tau$" />
+          <RichText text={en ? "Gap $\\tau\\,\\mathrm{LSE}(\\vb{z}/\\tau) - \\max\\vb{z}$ versus $\\tau$" : "Hueco $\\tau\\,\\mathrm{LSE}(\\vb{z}/\\tau) - \\max\\vb{z}$ frente a $\\tau$"} />
         </div>
         <LineChart
           height={narrow ? 210 : 220}
           series={[
-            { name: 'hueco', points: curve.gapPts, color: ROLE.w },
-            { name: 'cota τ log n', points: curve.bPts, color: 'var(--ink-3)', dashed: true },
-            ...(ties > 1 ? [{ name: `τ log ${ties} (empate)`, points: curve.tiePts, color: ROLE.e2, dashed: true }] : []),
+            { name: en ? 'gap' : 'hueco', points: curve.gapPts, color: ROLE.w },
+            { name: en ? 'bound τ log n' : 'cota τ log n', points: curve.bPts, color: 'var(--ink-3)', dashed: true },
+            ...(ties > 1 ? [{ name: `τ log ${ties} (${en ? 'tie' : 'empate'})`, points: curve.tiePts, color: ROLE.e2, dashed: true }] : []),
           ]}
           x={{ label: 'τ', domain: [10 ** TAU_MIN, 10 ** TAU_MAX], log: true }}
           y={{ log: true, domain: [1e-6, 100], format: powTick }}
@@ -245,8 +247,8 @@ export default function SoftmaxTemperature() {
           items={[
             { label: 'logits', color: ROLE.u, kind: 'area' },
             { label: '$\\max\\vb{z}$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'máximo suave y banda $[\\max, \\max + \\tau\\log n]$', color: ROLE.w, kind: 'line' },
-            { label: 'gradiente numérico', color: 'var(--ink)', kind: 'dot' },
+            { label: en ? 'smooth maximum and band $[\\max, \\max + \\tau\\log n]$' : 'máximo suave y banda $[\\max, \\max + \\tau\\log n]$', color: ROLE.w, kind: 'line' },
+            { label: en ? 'numerical gradient' : 'gradiente numérico', color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

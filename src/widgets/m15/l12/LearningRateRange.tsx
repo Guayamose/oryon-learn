@@ -90,7 +90,8 @@ function domain(runs: Run[]): [number, number] {
 }
 
 /** Entrena un MLP binario para leer un barrido de tasa y contrastarlo con tres entrenamientos independientes. */
-export default function LearningRateRange() {
+export default function LearningRateRange({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logRate, setLogRate] = useState(0);
   // No se ejecuta una simulación potencialmente sensible al redondeo durante SSR.
   const [ready, setReady] = useState(false);
@@ -98,33 +99,34 @@ export default function LearningRateRange() {
   const sweep = useMemo(() => ready ? runSweep() : null, [ready]);
   const rate = 10 ** logRate;
   const runs = useMemo(() => ready ? [rate / 3, rate, rate * 3].map(r => train(() => r, false)) : [], [ready, rate]);
-  const series: Series[] = runs.map((run, i) => ({ name: ['η / 3', 'η elegida', '3 η'][i], color: `var(--viz-${i + 1})`, points: run.points }));
+  const labels = ['η / 3', en ? 'chosen η' : 'η elegida', '3 η'];
+  const series: Series[] = runs.map((run, i) => ({ name: labels[i], color: `var(--viz-${i + 1})`, points: run.points }));
   return <Widget layout="bottom"
-    hint="Desplaza el selector sobre el barrido y compara tres entrenamientos desde el mismo inicio."
+    hint={en ? 'Move the selector over the sweep and compare three runs from the same start.' : 'Desplaza el selector sobre el barrido y compara tres entrenamientos desde el mismo inicio.'}
     onReset={() => setLogRate(0)}
-    controls={<Slider label="Tasa elegida η" min={-3} max={1} step={0.05} value={logRate} onChange={setLogRate} format={v => displayRate(10 ** v)} />}
+    controls={<Slider label={en ? 'Chosen rate η' : 'Tasa elegida η'} min={-3} max={1} step={0.05} value={logRate} onChange={setLogRate} format={v => displayRate(10 ** v)} />}
     readouts={<>
       <Readout label="η / 3" value={displayRate(rate / 3)} />
-      <Readout label="η elegida" value={displayRate(rate)} emphasis />
+      <Readout label={en ? 'Chosen η' : 'η elegida'} value={displayRate(rate)} emphasis />
       <Readout label="3 η" value={displayRate(rate * 3)} />
     </>}
   >
     <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-      Un MLP real de 2 entradas, 6 neuronas tanh y salida sigmoide aprende una tarea XOR continua sintética. El barrido usa SGD, sin momentum ni weight decay: la tasa crece exponencialmente de 0,001 a 10 durante 160 actualizaciones. El marcador señala tu elección.
+      {en ? 'A real MLP with 2 inputs, 6 tanh neurons and sigmoid output learns a synthetic continuous XOR task. The sweep uses SGD without momentum or weight decay: rate grows exponentially from 0.001 to 10 over 160 updates. The marker shows your choice.' : 'Un MLP real de 2 entradas, 6 neuronas tanh y salida sigmoide aprende una tarea XOR continua sintética. El barrido usa SGD, sin momentum ni weight decay: la tasa crece exponencialmente de 0,001 a 10 durante 160 actualizaciones. El marcador señala tu elección.'}
     </div>
     {sweep && runs.length === 3 ? <>
-      <div style={{ color: 'var(--ink)', fontWeight: 650, marginTop: '0.8rem' }}>Barrido: pérdida de validación frente a η</div>
-      <LineChart series={[{ name: 'Barrido', points: sweep.points, color: 'var(--viz-1)' }]} x={{ label: 'Tasa η, escala logarítmica', log: true, domain: [MIN_RATE, MAX_RATE] }} y={{ log: true, domain: domain([sweep]) }} marker={rate} height={240} />
-      <div style={{ color: 'var(--ink)', fontWeight: 650, marginTop: '0.8rem' }}>Comparación: pérdida de validación frente a pasos</div>
-      <LineChart series={series} x={{ label: 'Actualizaciones', domain: [0, STEPS] }} y={{ log: true, domain: domain(runs) }} height={250} />
+      <div style={{ color: 'var(--ink)', fontWeight: 650, marginTop: '0.8rem' }}>{en ? 'Sweep: validation loss versus η' : 'Barrido: pérdida de validación frente a η'}</div>
+      <LineChart series={[{ name: en ? 'Sweep' : 'Barrido', points: sweep.points, color: 'var(--viz-1)' }]} x={{ label: en ? 'Rate η, logarithmic scale' : 'Tasa η, escala logarítmica', log: true, domain: [MIN_RATE, MAX_RATE] }} y={{ log: true, domain: domain([sweep]) }} marker={rate} height={240} />
+      <div style={{ color: 'var(--ink)', fontWeight: 650, marginTop: '0.8rem' }}>{en ? 'Comparison: validation loss versus steps' : 'Comparación: pérdida de validación frente a pasos'}</div>
+      <LineChart series={series} x={{ label: en ? 'Updates' : 'Actualizaciones', domain: [0, STEPS] }} y={{ log: true, domain: domain(runs) }} height={250} />
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginTop: '0.5rem' }}>
-        {runs.map((run, i) => <div key={i}>{['η / 3', 'η elegida', '3 η'][i]}: {run.stopped === null ? `pérdida final ${num(run.points[run.points.length - 1][1], 4)}` : `detenido en el paso ${run.stopped}, pérdida no finita o mayor que ${LIMIT}`}</div>)}
-        {sweep.stopped !== null && <div>Barrido detenido en el paso {sweep.stopped}: pérdida no finita o mayor que {LIMIT}.</div>}
+        {runs.map((run, i) => <div key={i}>{labels[i]}: {run.stopped === null ? `${en ? 'final loss' : 'pérdida final'} ${num(run.points[run.points.length - 1][1], 4)}` : `${en ? 'stopped at step' : 'detenido en el paso'} ${run.stopped}, ${en ? 'loss non-finite or greater than' : 'pérdida no finita o mayor que'} ${LIMIT}`}</div>)}
+        {sweep.stopped !== null && <div>{en ? 'Sweep stopped at step' : 'Barrido detenido en el paso'} {sweep.stopped}: {en ? 'loss non-finite or greater than' : 'pérdida no finita o mayor que'} {LIMIT}.</div>}
       </div>
-    </> : <p style={{ color: 'var(--ink-2)' }}>Preparando el experimento reproducible…</p>}
+    </> : <p style={{ color: 'var(--ink-2)' }}>{en ? 'Preparing the reproducible experiment…' : 'Preparando el experimento reproducible…'}</p>}
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.75rem' }}>
-      Las entradas son uniformes en [−1, 1]² y la etiqueta vale 1 si x₁x₂ &gt; 0. Se generan 64 ejemplos de entrenamiento y 64 de validación con semillas 1201 y 1202. Cada actualización usa 16 ejemplos de entrenamiento muestreados con reemplazo (semilla 1204); los pesos iniciales usan la semilla 1203. Se calcula entropía cruzada binaria media en la partición de validación. En la segunda gráfica se mide cada cuatro pasos, con la misma inicialización y los mismos lotes para las tres tasas; no se continúa desde los pesos alterados por el barrido. Una pérdida mayor que {LIMIT} o no finita detiene la ejecución. Los ejes verticales usan escala logarítmica.
+      {en ? 'Inputs are uniform on [−1, 1]² and the label is 1 if x₁x₂ > 0. We generate 64 training and 64 validation examples with seeds 1201 and 1202. Each update uses 16 training examples sampled with replacement (seed 1204); initial weights use seed 1203. Mean binary cross-entropy is computed on the validation split. The second chart measures every four steps, with the same initialization and batches for all three rates; it does not continue from weights altered by the sweep. A loss greater than ' : 'Las entradas son uniformes en [−1, 1]² y la etiqueta vale 1 si x₁x₂ > 0. Se generan 64 ejemplos de entrenamiento y 64 de validación con semillas 1201 y 1202. Cada actualización usa 16 ejemplos de entrenamiento muestreados con reemplazo (semilla 1204); los pesos iniciales usan la semilla 1203. Se calcula entropía cruzada binaria media en la partición de validación. En la segunda gráfica se mide cada cuatro pasos, con la misma inicialización y los mismos lotes para las tres tasas; no se continúa desde los pesos alterados por el barrido. Una pérdida mayor que '}{LIMIT} {en ? 'or non-finite stops the run. Vertical axes use a logarithmic scale.' : 'o no finita detiene la ejecución. Los ejes verticales usan escala logarítmica.'}
     </p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>El barrido mezcla el cambio de tasa con el progreso del entrenamiento, y sus valores dependen del modelo y los lotes. Elegir antes de un ascenso sostenido es una pista para ensayar, no una garantía de optimalidad.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{en ? 'The sweep mixes changing rates with training progress, and its values depend on the model and batches. Choosing before a sustained rise is a candidate to test, not a guarantee of optimality.' : 'El barrido mezcla el cambio de tasa con el progreso del entrenamiento, y sus valores dependen del modelo y los lotes. Elegir antes de un ascenso sostenido es una pista para ensayar, no una garantía de optimalidad.'}</p>
   </Widget>;
 }

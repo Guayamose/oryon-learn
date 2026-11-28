@@ -33,24 +33,25 @@ function iterations(){
 const rounds=iterations();
 const pos=(p:Point)=>[210+p.x*205,140-p.y*175];
 const line=(path:Point[])=>path.map(p=>pos(p).join(',')).join(' ');
-export default function CemIllustration(){
+export default function CemIllustration({ locale = 'es' }: { locale?: 'es' | 'en' }){
+ const english = locale === 'en';
  const [phase,setPhase]=useState<'samples'|'elite'|'update'>('samples');
  const [round,setRound]=useState<'0'|'1'|'2'>('0');
  const current=rounds[Number(round)];const [gx,gy]=pos(goal);const updatedPath=pathFor(current.updated);
  const spread=current.nextSd.reduce((s,p)=>s+p.x+p.y,0)/(2*horizon);
- return <Widget hint="Ejemplo sintético: el estado se desplaza con cada acción. CEM ajusta la media y dispersión de las acciones de las élites, y vuelve a simular."
+ return <Widget hint={english ? "Synthetic example: state moves with each action. CEM fits elite-action mean and spread and simulates again." : "Ejemplo sintético: el estado se desplaza con cada acción. CEM ajusta la media y dispersión de las acciones de las élites, y vuelve a simular."}
  onReset={()=>{setPhase('samples');setRound('0');}} controls={<>
- <Segmented label="Iteración" value={round} onChange={setRound} options={[{value:'0',label:'1'},{value:'1',label:'2'},{value:'2',label:'3'}]}/>
- <Segmented label="Etapa" value={phase} onChange={setPhase} options={[{value:'samples',label:'Muestras'},{value:'elite',label:'Élites'},{value:'update',label:'Actualización'}]}/>
- </>} readouts={<><Readout label="Secuencias" value="45"/><Readout label="Élites" value="6"/><Readout label="Distancia media élite" value={(current.best.reduce((s,c)=>s+Math.sqrt(c.cost),0)/elites).toFixed(3)}/><Readout label="Dispersión media nueva" value={spread.toFixed(3)}/></>}>
- <Legend items={[{label:'trayectorias candidatas',color:'var(--viz-1)',kind:'line'},{label:'élites',color:'var(--viz-2)',kind:'line'},{label:'objetivo',color:'var(--viz-5)',kind:'dot'}]}/>
- <svg viewBox="0 0 420 280" role="img" aria-label="Trayectorias imaginadas, selección de élites y media actualizada" style={{display:'block',width:'100%',height:'auto'}}>
+ <Segmented label={english ? "Iteration" : "Iteración"} value={round} onChange={setRound} options={[{value:'0',label:'1'},{value:'1',label:'2'},{value:'2',label:'3'}]}/>
+ <Segmented label={english ? "Stage" : "Etapa"} value={phase} onChange={setPhase} options={[{value:'samples',label:(english ? 'Samples' : 'Muestras')},{value:'elite',label:(english ? 'Elites' : 'Élites')},{value:'update',label:(english ? 'Update' : 'Actualización')}]}/>
+ </>} readouts={<><Readout label={english ? "Sequences" : "Secuencias"} value="45"/><Readout label={english ? "Elites" : "Élites"} value="6"/><Readout label={english ? "Mean elite distance" : "Distancia media élite"} value={(current.best.reduce((s,c)=>s+Math.sqrt(c.cost),0)/elites).toFixed(3)}/><Readout label={english ? "New mean spread" : "Dispersión media nueva"} value={spread.toFixed(3)}/></>}>
+ <Legend items={[{label:(english ? 'candidate trajectories' : 'trayectorias candidatas'),color:'var(--viz-1)',kind:'line'},{label:(english ? 'elites' : 'élites'),color:'var(--viz-2)',kind:'line'},{label:(english ? 'goal' : 'objetivo'),color:'var(--viz-5)',kind:'dot'}]}/>
+ <svg viewBox="0 0 420 280" role="img" aria-label={english ? "Imagined trajectories, elite selection and updated mean" : "Trayectorias imaginadas, selección de élites y media actualizada"} style={{display:'block',width:'100%',height:'auto'}}>
  <rect x="35" y="20" width="350" height="240" fill="var(--viz-surface)" stroke="var(--viz-grid)"/>
  <defs><clipPath id="cem-plot-area"><rect x="35" y="20" width="350" height="240"/></clipPath></defs>
  <g clipPath="url(#cem-plot-area)">{current.candidates.map((c,i)=>{const selected=current.best.includes(c);return <polyline key={i} points={line(c.path)} fill="none" stroke={selected&&phase!=='samples'?'var(--viz-2)':'var(--viz-1)'} strokeWidth={selected&&phase!=='samples'?2:1} opacity={phase!=='samples'&&!selected?.18:selected&&phase!=='samples'?.95:.65}/>})}
  {phase==='update'&&<polyline points={line(updatedPath)} fill="none" stroke="var(--ink)" strokeWidth="3" strokeDasharray="6 4"/>}</g>
  <path d={`M ${gx-8} ${gy-8} L ${gx+8} ${gy+8} M ${gx+8} ${gy-8} L ${gx-8} ${gy+8}`} stroke="var(--viz-5)" strokeWidth="3"/>
  <circle cx="210" cy="140" r="4" fill="var(--ink)"/>
- </svg><p style={{padding:'0 1rem',color:'var(--ink-2)'}}>La línea discontinua muestra la trayectoria producida por la media actualizada de las acciones. La siguiente iteración vuelve a muestrear con esa media y la nueva dispersión. Acciones limitadas a ±0.25; desviación mínima 0.025.</p>
+ </svg><p style={{padding:'0 1rem',color:'var(--ink-2)'}}>{english ? "The dashed line shows the trajectory produced by updated mean actions. The next iteration resamples with that mean and new spread. Actions are bounded to ±0.25; minimum deviation 0.025." : "La línea discontinua muestra la trayectoria producida por la media actualizada de las acciones. La siguiente iteración vuelve a muestrear con esa media y la nueva dispersión. Acciones limitadas a ±0.25; desviación mínima 0.025."}</p>
  </Widget>;
 }

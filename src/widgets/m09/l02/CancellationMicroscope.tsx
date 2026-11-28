@@ -55,7 +55,8 @@ function DigitRow({ label, int, frac, tones, note }: { label: string; int: strin
   );
 }
 
-export default function CancellationMicroscope() {
+export default function CancellationMicroscope({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [k, setK] = useState(6);
   const narrow = useNarrow();
   const mounted = useMounted();
@@ -116,27 +117,28 @@ export default function CancellationMicroscope() {
   const tonesE: Tone[] = view.dE.frac.split('').map((_, i) => (i < view.L ? 'common' : 'plain'));
 
   const status = view.zero
-    ? { tone: 'warn' as const, text: `$\\operatorname{fl}(\\cos x) = 1$ exactamente: $\\cos x$ está a menos de media separación ($2^{-54}$) de 1 y la resta da 0. No queda ninguna cifra.` }
+    ? { tone: 'warn' as const, text: english ? '$\\operatorname{fl}(\\cos x) = 1$ exactly: $\\cos x$ is less than half a spacing ($2^{-54}$) from 1 and the subtraction gives 0. No digits remain.' : `$\\operatorname{fl}(\\cos x) = 1$ exactamente: $\\cos x$ está a menos de media separación ($2^{-54}$) de 1 y la resta da 0. No queda ninguna cifra.` }
     : view.correct <= 3
-      ? { tone: 'warn' as const, text: `Solo sobreviven ${view.correct} cifras correctas: casi todo lo que queda tras la resta es el error de redondeo de $\\cos x$.` }
+      ? { tone: 'warn' as const, text: english ? `Only ${view.correct} correct digits survive: almost everything left after subtraction is rounding error in $\\cos x$.` : `Solo sobreviven ${view.correct} cifras correctas: casi todo lo que queda tras la resta es el error de redondeo de $\\cos x$.` }
       : null;
 
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => setK(6)}
-      hint="Desliza $x$ hacia la derecha. Las cifras tachadas de $\operatorname{fl}(\cos x)$ coinciden con las de 1 y desaparecen en la resta; las rojas ya eran error antes de restar."
+      hint={english ? 'Move $x$ to the right. Crossed-out digits of $\\operatorname{fl}(\\cos x)$ match those of 1 and disappear in the subtraction; red digits were already errors before subtraction.' : 'Desliza $x$ hacia la derecha. Las cifras tachadas de $\\operatorname{fl}(\\cos x)$ coinciden con las de 1 y desaparecen en la resta; las rojas ya eran error antes de restar.'}
       controls={
         <Slider label="$x = 10^{-k}$" value={k} min={1} max={10} step={0.01} onChange={setK} format={(v) => `x = ${sci(10 ** -v, 2)}`} color={ROLE.u} />
       }
       readouts={
         <>
-          <Readout label="Ingenua $(1 - \cos x)/x^2$" value={mounted ? sig(nv, 10) : "…"} color={ROLE.v} />
-          <Readout label="Estable $2\sin^2(x/2)/x^2$" value={mounted ? sig(sv, 10) : "…"} color={ROLE.u} />
-          <Readout label="Error relativo de la ingenua" value={mounted ? sci(rel, 1) : "…"} emphasis />
-          <Readout label="Cifras comunes de 1 y $\cos x$" value={mounted ? String(view.L) : "…"} />
-          <Readout label="Cifras correctas que sobreviven" value={!mounted ? '…' : view.zero ? '0' : String(view.correct)} emphasis />
-          <Readout label="Cifras perdidas previstas $\log_{10}\frac{\cos x}{1 - \cos x}$" value={!mounted ? '…' : Number.isFinite(predicted) ? predicted.toFixed(1) : '∞'} />
+          <Readout label={english ? 'Naive $(1 - \\cos x)/x^2$' : 'Ingenua $(1 - \\cos x)/x^2$'} value={mounted ? sig(nv, 10) : "…"} color={ROLE.v} />
+          <Readout label={english ? 'Stable $2\\sin^2(x/2)/x^2$' : 'Estable $2\\sin^2(x/2)/x^2$'} value={mounted ? sig(sv, 10) : "…"} color={ROLE.u} />
+          <Readout label={english ? 'Relative error of naive result' : 'Error relativo de la ingenua'} value={mounted ? sci(rel, 1) : "…"} emphasis />
+          <Readout label={english ? 'Common digits of 1 and $\\cos x$' : 'Cifras comunes de 1 y $\\cos x$'} value={mounted ? String(view.L) : "…"} />
+          <Readout label={english ? 'Correct digits that survive' : 'Cifras correctas que sobreviven'} value={!mounted ? '…' : view.zero ? '0' : String(view.correct)} emphasis />
+          <Readout label={english ? 'Predicted digits lost $\\log_{10}\\frac{\\cos x}{1 - \\cos x}$' : 'Cifras perdidas previstas $\\log_{10}\\frac{\\cos x}{1 - \\cos x}$'} value={!mounted ? '…' : Number.isFinite(predicted) ? predicted.toFixed(1) : '∞'} />
           {mounted && status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -150,23 +152,23 @@ export default function CancellationMicroscope() {
           <>
           <DigitRow label="1" int="1" frac={'0'.repeat(ND)} tones={Array(ND).fill('plain')} />
           <DigitRow label="fl(cos x), double" int={view.dC.int} frac={view.dC.frac} tones={tonesC} />
-          <DigitRow label="cos x exacto" int={view.dT.int} frac={view.dT.frac} tones={tonesT} />
+          <DigitRow label={english ? 'exact cos x' : 'cos x exacto'} int={view.dT.int} frac={view.dT.frac} tones={tonesT} />
           <div style={{ borderTop: '1px solid var(--line)', margin: '0.15rem 0 0.1rem 8rem' }} />
           <DigitRow label="1 − fl(cos x)" int={view.dD.int} frac={view.dD.frac} tones={tonesD} />
-          <DigitRow label="1 − cos x exacto" int={view.dE.int} frac={view.dE.frac} tones={tonesE} />
+          <DigitRow label={english ? '1 − exact cos x' : '1 − cos x exacto'} int={view.dE.int} frac={view.dE.frac} tones={tonesE} />
           </>
         )}
         {mounted && (
           <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-2)', margin: narrow ? '0.2rem 0 0' : '0.2rem 0 0 8rem' }}>
-            {`Error de fl(cos x): ${sci(view.errC, 1)}. Los colores marcan el tamaño del error, no qué cifra cambia: …4999… y …5000… pueden estar a 10⁻¹⁷ de distancia.`}
+            {english ? `Error in fl(cos x): ${sci(view.errC, 1)}. Colors show error size, not which digit changes: …4999… and …5000… can be 10⁻¹⁷ apart.` : `Error de fl(cos x): ${sci(view.errC, 1)}. Los colores marcan el tamaño del error, no qué cifra cambia: …4999… y …5000… pueden estar a 10⁻¹⁷ de distancia.`}
           </div>
         )}
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'cifras comunes: se cancelan', color: 'var(--ink-3)', kind: 'line' },
-              { label: 'cifras correctas del resultado', color: 'var(--viz-3)', kind: 'dot' },
-              { label: 'error de redondeo de cos x y lo que contamina', color: 'var(--viz-8)', kind: 'dot' },
+              { label: english ? 'common digits: cancel out' : 'cifras comunes: se cancelan', color: 'var(--ink-3)', kind: 'line' },
+              { label: english ? 'correct digits of the result' : 'cifras correctas del resultado', color: 'var(--viz-3)', kind: 'dot' },
+              { label: english ? 'rounding error in cos x and affected digits' : 'error de redondeo de cos x y lo que contamina', color: 'var(--viz-8)', kind: 'dot' },
             ]}
           />
         </div>
@@ -178,11 +180,11 @@ export default function CancellationMicroscope() {
             marker={k}
             endDots={false}
             series={[
-              { name: 'ingenua (1 − cos x)/x²', points: mounted ? curves.vals : [], color: ROLE.v },
-              { name: 'estable 2 sen²(x/2)/x²', points: mounted ? curves.stab : [], color: ROLE.u },
+              { name: english ? 'naive (1 − cos x)/x²' : 'ingenua (1 − cos x)/x²', points: mounted ? curves.vals : [], color: ROLE.v },
+              { name: english ? 'stable 2 sin²(x/2)/x²' : 'estable 2 sen²(x/2)/x²', points: mounted ? curves.stab : [], color: ROLE.u },
             ]}
             x={{ label: 'x', domain: [1, 10], format: (v) => `1e−${v}`, ticks: 5 }}
-            y={{ label: 'valor calculado', domain: [0, 1.1] }}
+            y={{ label: english ? 'computed value' : 'valor calculado', domain: [0, 1.1] }}
           />
         </div>
         <div style={{ minWidth: 0 }}>
@@ -191,11 +193,11 @@ export default function CancellationMicroscope() {
             marker={k}
             endDots={false}
             series={[
-              { name: 'error relativo medido', points: mounted ? curves.err : [], color: ROLE.v },
-              { name: 'predicción u·cos x/(1 − cos x)', points: mounted ? curves.model : [], color: 'var(--ink-2)', dashed: true },
+              { name: english ? 'measured relative error' : 'error relativo medido', points: mounted ? curves.err : [], color: ROLE.v },
+              { name: english ? 'prediction u·cos x/(1 − cos x)' : 'predicción u·cos x/(1 − cos x)', points: mounted ? curves.model : [], color: 'var(--ink-2)', dashed: true },
             ]}
             x={{ label: 'x', domain: [1, 10], format: (v) => `1e−${v}`, ticks: 5 }}
-            y={{ label: 'error relativo', log: true, domain: [1e-17, 10] }}
+            y={{ label: english ? 'relative error' : 'error relativo', log: true, domain: [1e-17, 10] }}
           />
         </div>
       </div>

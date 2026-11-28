@@ -42,12 +42,13 @@ const T_MAX = 60;
 const X0: Vec2 = [2.6, 0];
 
 /** Interactivo de m02-l11: x' = Ax, e^{tA} y la discretización exacta frente a Euler. */
-export default function ContinuousFlow() {
+export default function ContinuousFlow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Flow /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Flow locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Flow() {
+function Flow({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('complex');
   const [lr, setLr] = useState<Vec2>([-0.3, -1.4]);
   const [lc, setLc] = useState<Vec2>([-0.1, 1]);
@@ -127,8 +128,9 @@ function Flow() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra los autovalores en el plano $\lambda$ y mueve $\Delta t$: los puntos azules nunca se separan de la curva; los rojos de Euler sí."
+      hint={en ? "Drag the eigenvalues in the $\\lambda$ plane and change $\\Delta t$: blue points never leave the curve; red Euler points can." : "Arrastra los autovalores en el plano $\\lambda$ y mueve $\\Delta t$: los puntos azules nunca se separan de la curva; los rojos de Euler sí."}
       onReset={() => {
         setMode('complex');
         setLr([-0.3, -1.4]);
@@ -139,33 +141,33 @@ function Flow() {
       }}
       controls={
         <>
-          <Slider label="Paso $\Delta t$" value={dt} min={0.05} max={2.5} step={0.05} onChange={setDt} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? "Step $\\Delta t$" : "Paso $\\Delta t$"} value={dt} min={0.05} max={2.5} step={0.05} onChange={setDt} format={(v) => v.toFixed(2)} />
           <Segmented<Mode>
-            label="Autovalores"
+            label={en ? "Eigenvalues" : "Autovalores"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'complex', label: 'Complejos' },
-              { value: 'real', label: 'Reales' },
+              { value: 'complex', label: (en ? 'Complex' : 'Complejos') },
+              { value: 'real', label: (en ? 'Real' : 'Reales') },
             ]}
           />
-          <Toggle label="Mostrar Euler explícito" checked={euler} onChange={setEuler} />
+          <Toggle label={en ? "Show explicit Euler" : "Mostrar Euler explícito"} checked={euler} onChange={setEuler} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={lambdaTex} />
-          <Readout label="Exacta: $\max\abs{e^{\Delta t\lambda}}$" value={fmtG(rhoExact, 4)} color={ROLE.u} emphasis />
+          <Readout label={en ? "Exact: $\\max\\abs{e^{\\Delta t\\lambda}}$" : "Exacta: $\\max\\abs{e^{\\Delta t\\lambda}}$"} value={fmtG(rhoExact, 4)} color={ROLE.u} emphasis />
           {euler && <Readout label="Euler: $\max\abs{1 + \Delta t\lambda}$" value={fmtG(rhoEuler, 4)} color={ROLE.v} emphasis />}
-          {euler && stableC && <Readout label="Euler estable si $\Delta t <$" value={fmtG(dtEuler, 3)} />}
+          {euler && stableC && <Readout label={en ? "Euler stable if $\\Delta t <$" : "Euler estable si $\\Delta t <$"} value={fmtG(dtEuler, 3)} />}
           <Callout tone={stableC ? (euler && rhoEuler >= 1 ? 'warn' : 'good') : 'warn'}>
             <RichText
               text={
                 !stableC
-                  ? 'Hay un autovalor con $\\operatorname{Re}\\lambda \\ge 0$: el sistema continuo no es estable, y la discretización exacta lo respeta.'
+                  ? (en ? 'An eigenvalue has $\\operatorname{Re}\\lambda \\ge 0$: the continuous system is not stable, and the exact discretization preserves this.' : 'Hay un autovalor con $\\operatorname{Re}\\lambda \\ge 0$: el sistema continuo no es estable, y la discretización exacta lo respeta.')
                   : euler && rhoEuler >= 1
-                    ? `Sistema continuo estable y discretización exacta estable ($\\rho = ${texG(rhoExact, 3)}$), pero Euler diverge: $\\abs{1 + \\Delta t\\lambda} = ${texG(rhoEuler, 3)} > 1$.`
-                    : `Sistema estable: $\\operatorname{Re}\\lambda < 0$ lleva a $\\abs{e^{\\Delta t\\lambda}} = e^{\\Delta t\\operatorname{Re}\\lambda} < 1$ para todo $\\Delta t$.`
+                    ? (en ? `Stable continuous system and exact discretization ($\\rho = ${texG(rhoExact, 3)}$), but Euler diverges: $\\abs{1 + \\Delta t\\lambda} = ${texG(rhoEuler, 3)} > 1$.` : `Sistema continuo estable y discretización exacta estable ($\\rho = ${texG(rhoExact, 3)}$), pero Euler diverge: $\\abs{1 + \\Delta t\\lambda} = ${texG(rhoEuler, 3)} > 1$.`)
+                    : (en ? `Stable system: $\\operatorname{Re}\\lambda < 0$ implies $\\abs{e^{\\Delta t\\lambda}} = e^{\\Delta t\\operatorname{Re}\\lambda} < 1$ for every $\\Delta t$.` : `Sistema estable: $\\operatorname{Re}\\lambda < 0$ lleva a $\\abs{e^{\\Delta t\\lambda}} = e^{\\Delta t\\operatorname{Re}\\lambda} < 1$ para todo $\\Delta t$.`)
               }
             />
           </Callout>
@@ -175,16 +177,16 @@ function Flow() {
       <div style={{ padding: '0 2px 8px' }}>
         <Legend
           items={[
-            { label: 'solución exacta $e^{t\\mat{A}}\\vb{x}_0$', color: ROLE.truth, kind: 'line' },
-            { label: 'discretización exacta $(e^{\\Delta t\\mat{A}})^k\\vb{x}_0$', color: ROLE.u, kind: 'dot' },
+            { label: (en ? 'exact solution $e^{t\\mat{A}}\\vb{x}_0$' : 'solución exacta $e^{t\\mat{A}}\\vb{x}_0$'), color: ROLE.truth, kind: 'line' },
+            { label: (en ? 'exact discretization $(e^{\\Delta t\\mat{A}})^k\\vb{x}_0$' : 'discretización exacta $(e^{\\Delta t\\mat{A}})^k\\vb{x}_0$'), color: ROLE.u, kind: 'dot' },
             ...(euler ? [{ label: 'Euler $(\\mat{I} + \\Delta t\\mat{A})^k\\vb{x}_0$', color: ROLE.v, kind: 'dot' as const }] : []),
           ]}
         />
       </div>
       <div ref={rowRef} style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
         <div ref={phaseRef} style={{ flex: '1 1 340px', minWidth: 0 }}>
-          <PanelTitle text="Plano de fases: posición $x_1$, velocidad $x_2$" />
-          <Plot x={[-4, 4]} y={[-3, 3]} xStep={1} yStep={1} ariaLabel="Plano de fases del sistema continuo">
+          <PanelTitle text={en ? "Phase plane: position $x_1$, velocity $x_2$" : "Plano de fases: posición $x_1$, velocidad $x_2$"} />
+          <Plot x={[-4, 4]} y={[-3, 3]} xStep={1} yStep={1} ariaLabel={en ? "Phase plane of the continuous system" : "Plano de fases del sistema continuo"}>
             <VectorField f={(p) => matVec2(A, p)} step={phaseW < 460 ? 0.8 : 0.5} scale={phaseW < 460 ? 0.5 : 0.34} normalize color="var(--ink-3)" />
             {mode === 'real' && (
               <>
@@ -204,38 +206,38 @@ function Flow() {
             {exact.slice(1).map((p, i) => (
               <PointMark key={`x${i}`} at={p} r={3.2} color={ROLE.u} />
             ))}
-            <Draggable value={x0} onChange={setX0} color={ROLE.u} r={6} snap={0.05} label="\vb{x}_0" name="Estado inicial x0" />
+            <Draggable value={x0} onChange={setX0} color={ROLE.u} r={6} snap={0.05} label="\vb{x}_0" name={en ? "Initial state x0" : "Estado inicial x0"} />
           </Plot>
         </div>
         <div style={{ flex: rowW < 620 ? '1 1 100%' : '0 1 250px', minWidth: 0, display: 'flex', flexWrap: 'wrap', gap: 12, alignContent: 'flex-start' }}>
           <div style={{ flex: '1 1 150px', minWidth: 0 }}>
-            <PanelTitle text="Autovalores continuos $\lambda$" />
-            <Plot x={[-2.6, 0.9]} y={[-1.75, 1.75]} xStep={1} yStep={1} ariaLabel="Autovalores de A en el plano complejo">
+            <PanelTitle text={en ? "Continuous eigenvalues $\\lambda$" : "Autovalores continuos $\\lambda$"} />
+            <Plot x={[-2.6, 0.9]} y={[-1.75, 1.75]} xStep={1} yStep={1} ariaLabel={en ? "Eigenvalues of A in the complex plane" : "Autovalores de A en el plano complejo"}>
               <Polygon points={[[-5, -5], [0, -5], [0, 5], [-5, 5]]} fill="var(--viz-6)" fillOpacity={0.08} />
               <Segment from={[0, -5]} to={[0, 5]} color="var(--ink-2)" width={1.5} />
               {euler && dt > 0 && <Curve points={circle(1 / dt, [-1 / dt, 0])} color={ROLE.v} width={1.25} dashed />}
-              <Label at={[-1.3, -1.45]} text="estable" size={11} color="var(--ink-3)" />
+              <Label at={[-1.3, -1.45]} text={en ? "stable" : "estable"} size={11} color="var(--ink-3)" />
               {mode === 'real' ? (
                 <>
-                  <Draggable value={[lr[0], 0]} onChange={(p) => setLr([p[0], lr[1]])} constrain={constrainReal} snap={0.01} color={ROLE.e1} r={6} label="\lambda_1" labelOffset={[-6, -26]} name="Autovalor lambda 1" />
-                  <Draggable value={[lr[1], 0]} onChange={(p) => setLr([lr[0], p[0]])} constrain={constrainReal} snap={0.01} color={ROLE.e2} r={6} label="\lambda_2" labelOffset={[-6, 10]} name="Autovalor lambda 2" />
+                  <Draggable value={[lr[0], 0]} onChange={(p) => setLr([p[0], lr[1]])} constrain={constrainReal} snap={0.01} color={ROLE.e1} r={6} label="\lambda_1" labelOffset={[-6, -26]} name={en ? "Eigenvalue lambda 1" : "Autovalor lambda 1"} />
+                  <Draggable value={[lr[1], 0]} onChange={(p) => setLr([lr[0], p[0]])} constrain={constrainReal} snap={0.01} color={ROLE.e2} r={6} label="\lambda_2" labelOffset={[-6, 10]} name={en ? "Eigenvalue lambda 2" : "Autovalor lambda 2"} />
                 </>
               ) : (
                 <>
                   <PointMark at={[lc[0], -lc[1]]} color="var(--viz-5)" r={5} hollow />
-                  <Draggable value={lc} onChange={setLc} constrain={constrainCx} snap={0.01} color="var(--viz-5)" r={6} label="\lambda" name="Autovalor complejo lambda" />
+                  <Draggable value={lc} onChange={setLc} constrain={constrainCx} snap={0.01} color="var(--viz-5)" r={6} label="\lambda" name={en ? "Complex eigenvalue lambda" : "Autovalor complejo lambda"} />
                 </>
               )}
             </Plot>
             {euler && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', margin: '4px 0 0 4px' }}>
-                <RichText text="Discontinua roja: Euler es estable dentro, donde $\abs{1 + \Delta t\lambda} < 1$." />
+                <RichText text={en ? "Red dashed line: Euler is stable inside, where $\\abs{1 + \\Delta t\\lambda} < 1$." : "Discontinua roja: Euler es estable dentro, donde $\\abs{1 + \\Delta t\\lambda} < 1$."} />
               </div>
             )}
           </div>
           <div style={{ flex: '1 1 150px', minWidth: 0 }}>
-            <PanelTitle text="Autovalores discretos $\mu$" />
-            <Plot x={[-1.6, 1.6]} y={[-1.6, 1.6]} xStep={1} yStep={1} ariaLabel="Autovalores de la matriz discreta">
+            <PanelTitle text={en ? "Discrete eigenvalues $\\mu$" : "Autovalores discretos $\\mu$"} />
+            <Plot x={[-1.6, 1.6]} y={[-1.6, 1.6]} xStep={1} yStep={1} ariaLabel={en ? "Eigenvalues of the discrete matrix" : "Autovalores de la matriz discreta"}>
               <Polygon points={circle(1)} fill="var(--viz-6)" fillOpacity={0.08} />
               {gridCircles.map((c, i) => (
                 <Curve key={`c${i}`} points={c} color="var(--ink-3)" width={0.8} opacity={0.5} />
@@ -251,7 +253,7 @@ function Flow() {
               ))}
             </Plot>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', margin: '4px 0 0 4px' }}>
-              <RichText text={euler ? 'Azul $e^{\\Delta t\\lambda}$, rojo $1 + \\Delta t\\lambda$. Gris: imagen de la rejilla del semiplano. Discontinua roja: $\\operatorname{Re}\\mu = 1$, imagen del eje imaginario por Euler, fuera del disco.' : 'Azul $e^{\\Delta t\\lambda}$. Gris: imagen de la rejilla del semiplano.'} />
+              <RichText text={euler ? (en ? 'Blue $e^{\\Delta t\\lambda}$, red $1 + \\Delta t\\lambda$. Gray: image of the half-plane grid. Red dashed: $\\operatorname{Re}\\mu = 1$, image of the imaginary axis under Euler, outside the disk.' : 'Azul $e^{\\Delta t\\lambda}$, rojo $1 + \\Delta t\\lambda$. Gris: imagen de la rejilla del semiplano. Discontinua roja: $\\operatorname{Re}\\mu = 1$, imagen del eje imaginario por Euler, fuera del disco.') : (en ? 'Blue $e^{\\Delta t\\lambda}$. Gray: image of the half-plane grid.' : 'Azul $e^{\\Delta t\\lambda}$. Gris: imagen de la rejilla del semiplano.')} />
             </div>
           </div>
         </div>

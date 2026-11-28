@@ -16,6 +16,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { givens, fx, tx, useElementWidth } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Anular entradas con rotaciones de Givens.
@@ -108,7 +110,9 @@ function nextStandard(M: number[][], pivot: Pivot): [number, number, number] | n
  * Interactivo de m02-l09: rotaciones de Givens que anulan entradas una a una; orden de anulación, relleno,
  * matrices de Hessenberg y actualización de R al añadir una fila.
  */
-export default function GivensZeroing() {
+export default function GivensZeroing({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('densa');
   const [pivot, setPivot] = useState<Pivot>('above');
   const [hist, setHist] = useState<{ M: number[][]; rot: Rot | null }[]>([{ M: PRESETS.densa.M, rot: null }]);
@@ -160,20 +164,21 @@ export default function GivensZeroing() {
   if (last && last.fill.length)
     callout = {
       tone: 'warn',
-      text: `La rotación de las filas ${last.p + 1} y ${last.i + 1} ha vuelto a llenar ${last.fill.map(([r, c]) => `$(${r + 1}, ${c + 1})$`).join(', ')}: una rotación mezcla las dos filas enteras, también las columnas ya limpias. Deshaz y prueba otro orden o el pivote en la diagonal.`,
+      text: english ? `Rotating rows ${last.p + 1} and ${last.i + 1} filled ${last.fill.map(([r, c]) => `$(${r + 1}, ${c + 1})$`).join(', ')} again: a rotation mixes both entire rows, including already cleared columns. Undo and try another order or a diagonal pivot.` : `La rotación de las filas ${last.p + 1} y ${last.i + 1} ha vuelto a llenar ${last.fill.map(([r, c]) => `$(${r + 1}, ${c + 1})$`).join(', ')}: una rotación mezcla las dos filas enteras, también las columnas ya limpias. Deshaz y prueba otro orden o el pivote en la diagonal.`,
     };
   else if (done)
     callout = {
       tone: 'good',
-      text: `Triangular superior en ${count} rotaciones (mínimo ${minRot}). Es $\\mat{R} = \\mat{G}_k \\cdots \\mat{G}_1 \\mat{A}$, y $\\mat{Q} = \\mat{G}_1\\T \\cdots \\mat{G}_k\\T$ es ortogonal.`,
+      text: english ? `Upper triangular in ${count} rotations (minimum ${minRot}). It is $\\mat{R} = \\mat{G}_k \\cdots \\mat{G}_1 \\mat{A}$, and $\\mat{Q} = \\mat{G}_1\\T \\cdots \\mat{G}_k\\T$ is orthogonal.` : `Triangular superior en ${count} rotaciones (mínimo ${minRot}). Es $\\mat{R} = \\mat{G}_k \\cdots \\mat{G}_1 \\mat{A}$, y $\\mat{Q} = \\mat{G}_1\\T \\cdots \\mat{G}_k\\T$ es ortogonal.`,
     };
   else if (last)
-    callout = { tone: 'info', text: `Solo han cambiado las filas ${last.p + 1} y ${last.i + 1}. La norma de cada columna y la de toda la matriz se conservan.` };
-  else callout = { tone: 'info', text: 'Pulsa una entrada sombreada bajo la diagonal para anularla girando su fila con la fila pivote.' };
+    callout = { tone: 'info', text: english ? `Only rows ${last.p + 1} and ${last.i + 1} changed. Each column norm and the whole matrix norm are preserved.` : `Solo han cambiado las filas ${last.p + 1} y ${last.i + 1}. La norma de cada columna y la de toda la matriz se conservan.` };
+  else callout = { tone: 'info', text: english ? 'Click a shaded entry below the diagonal to zero it by rotating its row with the pivot row.' : 'Pulsa una entrada sombreada bajo la diagonal para anularla girando su fila con la fila pivote.' };
 
   return (
     <Widget
-      hint="Pulsa entradas bajo la diagonal (o «Siguiente rotación»). Prueba a anular primero la de arriba de una columna con el pivote «fila $i - 1$»."
+      locale={locale}
+      hint={english ? 'Click entries below the diagonal (or “Next rotation”). Try zeroing the top entry of a column first using pivot “row $i - 1$”.' : 'Pulsa entradas bajo la diagonal (o «Siguiente rotación»). Prueba a anular primero la de arriba de una columna con el pivote «fila $i - 1$».'}
       onReset={() => {
         setPreset('densa');
         setPivot('above');
@@ -182,30 +187,30 @@ export default function GivensZeroing() {
       controls={
         <>
           <Select
-            label="Matriz"
+            label={english ? 'Matrix' : 'Matriz'}
             value={preset}
             onChange={(k) => {
               setPreset(k);
               setPivot(PRESETS[k].pivot);
               reset(k);
             }}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: english ? ({ densa: 'Dense 5 × 3', hessenberg: 'Hessenberg 4 × 4', update: 'R plus a new row' })[k] : PRESETS[k].label }))}
           />
           <Segmented
-            label="Fila pivote para anular $(i, j)$"
+            label={english ? 'Pivot row to zero $(i, j)$' : 'Fila pivote para anular $(i, j)$'}
             value={pivot}
             onChange={setPivot}
             options={[
-              { value: 'above', label: 'Fila $i - 1$' },
-              { value: 'diag', label: 'Fila $j$' },
+              { value: 'above', label: english ? 'Row $i - 1$' : 'Fila $i - 1$' },
+              { value: 'diag', label: english ? 'Row $j$' : 'Fila $j$' },
             ]}
           />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <Button variant="primary" onClick={stepStd} disabled={done}>
-              Siguiente rotación
+              {english ? 'Next rotation' : 'Siguiente rotación'}
             </Button>
             <Button onClick={() => setHist((h) => (h.length > 1 ? h.slice(0, -1) : h))} disabled={hist.length <= 1}>
-              Deshacer
+              {english ? 'Undo' : 'Deshacer'}
             </Button>
           </div>
         </>
@@ -218,11 +223,11 @@ export default function GivensZeroing() {
                 ? `\\begin{bmatrix} c & s \\\\ -s & c \\end{bmatrix} = \\begin{bmatrix} ${tx(last.c, 3)} & ${tx(last.s, 3)} \\\\ ${tx(-last.s, 3)} & ${tx(last.c, 3)} \\end{bmatrix}`
                 : '\\begin{bmatrix} c & s \\\\ -s & c \\end{bmatrix}'
             }
-            caption={last ? `filas ${last.p + 1} y ${last.i + 1}, $\\theta = ${((theta * 180) / Math.PI).toFixed(1)}°$` : 'aún no hay rotaciones'}
+            caption={last ? `${english ? 'rows' : 'filas'} ${last.p + 1} ${english ? 'and' : 'y'} ${last.i + 1}, $\\theta = ${((theta * 180) / Math.PI).toFixed(1)}°$` : (english ? 'no rotations yet' : 'aún no hay rotaciones')}
           />
-          <Readout label="Rotaciones aplicadas" value={`${count}`} emphasis />
-          <Readout label="No nulas bajo la diagonal" value={`${left}`} />
-          <Readout label="$\norm{\mat{A}}_F$ (invariante)" value={fx(frob(M), 4)} />
+          <Readout label={english ? 'Rotations applied' : 'Rotaciones aplicadas'} value={`${count}`} emphasis />
+          <Readout label={english ? 'Nonzero below diagonal' : 'No nulas bajo la diagonal'} value={`${left}`} />
+          <Readout label={english ? '$\\norm{\\mat{A}}_F$ (invariant)' : '$\\norm{\\mat{A}}_F$ (invariante)'} value={fx(frob(M), 4)} />
           <Callout tone={callout.tone}>
             <RichText text={callout.text} />
           </Callout>
@@ -231,7 +236,7 @@ export default function GivensZeroing() {
     >
       <div ref={stageRef} style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--s-4)', alignItems: 'flex-start', justifyContent: 'center' }}>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-          <div role="grid" aria-label="Matriz que se triangula" style={{ display: 'grid', gridTemplateColumns: `1.4rem repeat(${n}, ${cw}px)`, gap: 4, alignItems: 'center' }}>
+          <div role="grid" aria-label={english ? 'Matrix being triangularized' : 'Matriz que se triangula'} style={{ display: 'grid', gridTemplateColumns: `1.4rem repeat(${n}, ${cw}px)`, gap: 4, alignItems: 'center' }}>
             {M.map((row, i) => (
               <div key={i} role="row" style={{ display: 'contents' }}>
                 <span
@@ -268,7 +273,7 @@ export default function GivensZeroing() {
                     cursor: target ? 'pointer' : 'default',
                   };
                   return target ? (
-                    <button key={j} type="button" role="gridcell" style={style} onClick={() => apply(i, j)} title={`Anular (${i + 1}, ${j + 1}) rotando las filas ${p + 1} y ${i + 1}`} aria-label={`Anular la entrada (${i + 1}, ${j + 1}), valor ${fx(v, 2)}, rotando las filas ${p + 1} y ${i + 1}`}>
+                    <button key={j} type="button" role="gridcell" style={style} onClick={() => apply(i, j)} title={english ? `Zero (${i + 1}, ${j + 1}) by rotating rows ${p + 1} and ${i + 1}` : `Anular (${i + 1}, ${j + 1}) rotando las filas ${p + 1} y ${i + 1}`} aria-label={english ? `Zero entry (${i + 1}, ${j + 1}), value ${fx(v, 2)}, rotating rows ${p + 1} and ${i + 1}` : `Anular la entrada (${i + 1}, ${j + 1}), valor ${fx(v, 2)}, rotando las filas ${p + 1} y ${i + 1}`}>
                       {fx(v, 2)}
                     </button>
                   ) : (
@@ -281,20 +286,20 @@ export default function GivensZeroing() {
             ))}
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', maxWidth: 320, textAlign: 'center' }}>
-            Discontinuas: entradas que hay que anular. Contorno magenta: la última anulada; ámbar: relleno.
+            {english ? 'Dashed: entries to zero. Magenta outline: last zeroed; amber: fill-in.' : 'Discontinuas: entradas que hay que anular. Contorno magenta: la última anulada; ámbar: relleno.'}
           </div>
         </div>
         <div style={{ width: narrow ? Math.min(260, stageW) : 230 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: 2 }}>
-            <RichText text={last ? `La rotación en el plano de las filas ${last.p + 1} y ${last.i + 1} (columna ${last.j + 1})` : 'La rotación en el plano de las dos filas'} />
+            <RichText text={last ? (english ? `Rotation in the plane of rows ${last.p + 1} and ${last.i + 1} (column ${last.j + 1})` : `La rotación en el plano de las filas ${last.p + 1} y ${last.i + 1} (columna ${last.j + 1})`) : (english ? 'Rotation in the plane of the two rows' : 'La rotación en el plano de las dos filas')} />
           </div>
           <Legend
             items={[
-              { label: '$(a, b)$ antes', color: 'var(--viz-1)', kind: 'arrow' },
-              { label: '$(r, 0)$ después', color: 'var(--viz-5)', kind: 'arrow' },
+              { label: english ? '$(a, b)$ before' : '$(a, b)$ antes', color: 'var(--viz-1)', kind: 'arrow' },
+              { label: english ? '$(r, 0)$ after' : '$(r, 0)$ después', color: 'var(--viz-5)', kind: 'arrow' },
             ]}
           />
-          <Plot x={[-1.25 * R, 1.25 * R]} y={[-1.25 * R, 1.25 * R]} ticks={false} grid="major" xStep={R} yStep={R} ariaLabel="La rotación de Givens en el plano de las dos filas">
+          <Plot x={[-1.25 * R, 1.25 * R]} y={[-1.25 * R, 1.25 * R]} ticks={false} grid="major" xStep={R} yStep={R} ariaLabel={english ? 'Givens rotation in the plane of the two rows' : 'La rotación de Givens en el plano de las dos filas'}>
             {ab && rv && (
               <>
                 <Curve points={Array.from({ length: 61 }, (_, k) => [R * Math.cos((k * Math.PI) / 30), R * Math.sin((k * Math.PI) / 30)] as Vec2)} color="var(--ink-3)" width={1} dashed opacity={0.6} />
@@ -309,7 +314,7 @@ export default function GivensZeroing() {
           </Plot>
           {!last && (
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center', marginTop: 4 }}>
-              Pulsa una entrada sombreada para ver su giro aquí.
+              {english ? 'Click a shaded entry to see its rotation here.' : 'Pulsa una entrada sombreada para ver su giro aquí.'}
             </div>
           )}
           {last && (

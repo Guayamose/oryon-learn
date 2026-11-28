@@ -1,0 +1,918 @@
+---
+lesson: m06-l22
+status: completa
+title: Zeroth-order and derivative-free optimization
+summary: "Optimize functions available only through evaluations, from simulators to models without gradient access, using gradient estimators, evolutionary strategies, CMA-ES and direct search."
+objectives:
+  - Derive the two-point Gaussian-smoothing gradient estimator and analyze its bias and variance as dimension changes.
+  - Implement evolutionary strategies with antithetic sampling and rank normalization.
+  - Explain covariance and step-size adaptation in CMA-ES and implement a simplified version.
+  - Implement Nelder-Mead and recognize its known failures.
+  - Choose between zeroth-order methods, finite differences and Bayesian optimization based on dimension, noise and evaluation cost.
+---
+
+import GaussianSmoothingEstimator from '@/widgets/m06/l22/GaussianSmoothingEstimator';
+import CmaEsEllipse from '@/widgets/m06/l22/CmaEsEllipse';
+import NelderMeadSimplex from '@/widgets/m06/l22/NelderMeadSimplex';
+
+## Motivation: optimizing what you can only evaluate
+
+Until now the entire module has assumed that, in addition to $f(\vb{x})$, you can request $\grad f(\vb{x})$. With automatic differentiation that is almost free: <Ref to="m09.reverse-mode-ad">reverse mode</Ref> returns the entire gradient for a small multiple of the cost of evaluating $f$, whatever the dimension. But real problems exist where that question has no answer:
+
+- **Simulators.** A physics, traffic or market simulator is a program of thousands of lines, often with discrete steps (collisions, thresholds, queues), sometimes written in another language or purchased as a binary. You can run it; you cannot differentiate it.
+- **Backtests.** The performance of a trading strategy as a function of its parameters (windows, thresholds, position sizes) goes through buy-or-not decisions: it is piecewise constant, with jumps. Its gradient is zero almost everywhere and tells you nothing.
+- **Hyperparameters.** Validation accuracy as a function of learning rate, weight decay or network width is a function of a few numbers that costs a whole training run to evaluate.
+- **Episode rewards.** In reinforcement learning, a policy's total return depends on a non-differentiable environment. Evolutionary strategies optimize that return directly, without the policy gradient theorem.
+- **Models accessible only through forward passes.** A model behind an API, a quantized model or an LLM so large that backpropagation does not fit in memory: you can only make forward passes.
+
+In all these cases access to the function is a **zeroth-order oracle**: give it $\vb{x}$ and it returns $f(\vb{x})$, sometimes with noise, and nothing more. Algorithm cost is measured in number of evaluations, because each evaluation may cost a millisecond (a small-network forward pass) or ten minutes (a backtest), and that difference determines which method to use.
+
+This lesson covers three families that work in practice. First, **estimate the gradient** from value differences, using finite differences or random directions, and understand why the price is a dimension factor. Second, **evolutionary strategies** and their more refined version **CMA-ES**, which estimate a gradient not of $f$ but of a search distribution that learns the problem geometry. Third, **direct search** (Nelder-Mead and pattern search), which only compares values in a geometric template. Finally you will see how the first idea scales to fine-tuning LLMs with inference memory (MeZO), and when it is better to abandon these methods for Bayesian optimization.
+
+## Finite differences and random directions
+
+The most direct way to recover a gradient is to approximate each partial derivative by a difference quotient. With forward <Ref to="m09.finite-differences">finite differences</Ref>,
+
+$$
+\pd{f}{x_i}(\vb{x}) \approx \frac{f(\vb{x} + h\vb{e}_i) - f(\vb{x})}{h}, \qquad i = 1, \dots, d.
+$$
+
+If $f$ is <Ref to="m06.l-smoothness">$L$-smooth</Ref>, each component has truncation error at most $Lh/2$, and if each evaluation has error of size $\eps_f$ (roundoff or noise), a term $2\eps_f/h$ is added. The <Ref to="m09.optimal-step-size">optimal step</Ref> balances the two, $h^\star = 2\sqrt{\eps_f/L}$, leaving per-component error on the order of $\sqrt{L\eps_f}$. Centered differences, $(f(\vb{x} + h\vb{e}_i) - f(\vb{x} - h\vb{e}_i))/(2h)$, reduce truncation to $\bigO(h^2)$ at the cost of twice as many evaluations.
+
+The problem is not accuracy, but **cost**: a forward-difference gradient requires $d + 1$ evaluations. For a model with $10^6$ parameters that is $10^6$ forward passes per descent step, compared with a few using backpropagation. When the gradient exists and automatic differentiation is available, zeroth-order methods are simply the wrong tool.
+
+### One random direction instead of $d$ coordinates
+
+Finite differences reconstruct $\grad f$ by probing the $d$ basis directions. The alternative is to probe **one** random direction $\vb{u}$ and retain the directional derivative along it:
+
+$$
+\vb{g} = \frac{f(\vb{x} + \sigma\vb{u}) - f(\vb{x} - \sigma\vb{u})}{2\sigma}\,\vb{u} \;\approx\; (\vb{u}\T\grad f(\vb{x}))\,\vb{u}, \qquad \vb{u} \sim \Normal(\vb{0}, \mat{I}_d).
+$$
+
+It costs two evaluations, whatever $d$. Why does it point somewhere useful? Because $\E[\vb{u}\vb{u}\T] = \mat{I}$, the <Ref to="m04.covariance-matrix">covariance matrix</Ref> of a <Ref to="m04.multivariate-gaussian-definition">standard Gaussian</Ref>, and therefore $\E[(\vb{u}\T\grad f)\vb{u}] = \E[\vb{u}\vb{u}\T]\grad f = \grad f$: in the limit $\sigma \to 0$ the estimator is unbiased. A single sample points almost anywhere, but its mean points exactly along the gradient, like a <Ref to="m06.stochastic-gradient-descent">stochastic gradient</Ref>.
+
+There is a second, less obvious and very useful property: $\grad f\T\vb{g} = (\vb{u}\T\grad f)^2 \ge 0$. Each estimate, however poor, makes an angle of at most $90°$ with the gradient, so $-\vb{g}$ is never an ascent direction. What costs us is variance, and here is the central theorem of the lesson.
+
+<Theorem title="Variance of the directional estimator">
+Let $\vb{a} \in \R^d$, $\vb{u} \sim \Normal(\vb{0}, \mat{I}_d)$ and $\vb{g} = (\vb{a}\T\vb{u})\,\vb{u}$. Then
+
+$$
+\E[\vb{g}] = \vb{a}, \qquad \E\norm{\vb{g}}^2 = (d + 2)\norm{\vb{a}}^2, \qquad \E\norm{\vb{g} - \vb{a}}^2 = (d + 1)\norm{\vb{a}}^2.
+$$
+
+If $\bar{\vb{g}}$ is the mean of $N$ independent copies, $\E\norm{\bar{\vb{g}} - \vb{a}}^2 = (d + 1)\norm{\vb{a}}^2/N$.
+</Theorem>
+
+<Proof>
+We have already seen the expectation. For the second moment, $\norm{\vb{g}}^2 = (\vb{a}\T\vb{u})^2\norm{\vb{u}}^2 = \sum_{i, j, k} a_i a_j\, u_i u_j u_k^2$. Fourth-order moments of a standard Gaussian are given by Isserlis' formula, $\E[u_i u_j u_k u_l] = \delta_{ij}\delta_{kl} + \delta_{ik}\delta_{jl} + \delta_{il}\delta_{jk}$. With $k = l$ and summing over $k$,
+
+$$
+\sum_k \E[u_i u_j u_k^2] = \sum_k (\delta_{ij} + 2\delta_{ik}\delta_{jk}) = (d + 2)\,\delta_{ij},
+$$
+
+so $\E\norm{\vb{g}}^2 = (d + 2)\sum_i a_i^2$. Then $\E\norm{\vb{g} - \vb{a}}^2 = \E\norm{\vb{g}}^2 - \norm{\vb{a}}^2 = (d + 1)\norm{\vb{a}}^2$. For the mean of $N$ independent copies, the component variances are divided by $N$, as is the trace of the covariance.
+</Proof>
+
+The **relative** squared error of one estimate is $d + 1$: in dimension $1000$, noise is roughly $32$ times larger than signal. To reduce it to a fixed level one must average $N \propto d$ directions, spending on the order of $d$ evaluations, just as with finite differences. Another way to see it is the angle: the cosine between $\vb{g}$ and $\vb{a}$ is $\abs{\vb{a}\T\vb{u}}/(\norm{\vb{a}}\norm{\vb{u}})$, and its expectation is $\Gamma(d/2)/(\sqrt{\pi}\,\Gamma((d + 1)/2)) \approx \sqrt{2/(\pi d)}$. In $d = 10^6$, a random direction is on average $89.95°$ from the gradient.
+
+For a quadratic $f(\vb{x}) = \tfrac12\vb{x}\T\mat{A}\vb{x} + \vb{b}\T\vb{x}$, the centered difference is exact for any $\sigma$: $f(\vb{x} + \sigma\vb{u}) - f(\vb{x} - \sigma\vb{u}) = 2\sigma\,\vb{u}\T(\mat{A}\vb{x} + \vb{b})$, because the second-order terms cancel. The theorem then describes the antithetic estimator exactly, not just its limit.
+
+## Gaussian smoothing: which gradient is actually estimated
+
+With finite $\sigma$, $\vb{g}$ no longer estimates $\grad f$ but the gradient of another function. That function is key to understanding what these methods do and why they work on rough or non-differentiable functions.
+
+<Definition title="Gaussian smoothing and zeroth-order estimators">
+Given $f: \R^d \to \R$ and $\sigma > 0$, its **Gaussian smoothing** is
+
+$$
+f_\sigma(\vb{x}) = \E_{\vb{u} \sim \Normal(\vb{0}, \mat{I})}\big[f(\vb{x} + \sigma\vb{u})\big].
+$$
+
+<Concept id="m06.zeroth-order-gradient-estimation">Zeroth-order gradient estimation</Concept> approximates $\grad f_\sigma(\vb{x})$ with $N$ independent directions $\vb{u}_1, \dots, \vb{u}_N \sim \Normal(\vb{0}, \mat{I})$, using the forward estimator ($N + 1$ evaluations) or the antithetic estimator ($2N$ evaluations):
+
+$$
+\hat{\vb{g}}_{\text{del}} = \frac{1}{N}\sum_{i=1}^N \frac{f(\vb{x} + \sigma\vb{u}_i) - f(\vb{x})}{\sigma}\,\vb{u}_i, \qquad \hat{\vb{g}}_{\text{ant}} = \frac{1}{N}\sum_{i=1}^N \frac{f(\vb{x} + \sigma\vb{u}_i) - f(\vb{x} - \sigma\vb{u}_i)}{2\sigma}\,\vb{u}_i.
+$$
+</Definition>
+
+$f_\sigma$ is the convolution of $f$ with a bell of width $\sigma$: it averages $f$ in a fuzzy ball of radius $\sigma$. It erases details on scales smaller than $\sigma$ (noise, roughness, jumps) and preserves the shape on larger scales. The estimator does not differentiate $f$: it samples around $\vb{x}$, sees which side is higher and averages directions weighted by that difference.
+
+<Figure title="Estimate a gradient without differentiating" interactive caption="A bowl with high-frequency roughness, $f(\vb{x}) = \tfrac12(a_1x_1^2 + a_2x_2^2) + A(2 - \cos\omega x_1 - \cos\omega x_2)$, whose smoothed version is known in closed form. Around point $\vb{x}$ (drag it) are samples $\vb{x} \pm \sigma\vb{u}_i$: red for the higher $f$ of each pair, blue for the lower. The magenta arrow is the estimated descent direction, $-\hat{\vb{g}}$; dashed gray is the exact one, $-\grad f_\sigma(\vb{x})$; the magenta cloud shows the tips of 60 independent estimates. With $\sigma = 0.12$ two thirds of the roughness survives: move $\vb{x}$ and you will see $-\hat{\vb{g}}$ point to the bottom of the nearest dip. Increase $\sigma$ to $0.4$: roughness disappears from $f_\sigma$ (enable it in contours) and the arrow, with the whole cloud, points toward the bowl's bottom (the cosine of $-\grad f_\sigma$ with the direction to the global minimum rises from $0.44$ to $0.88$; each estimate fluctuates around it). Increase $N$ and the cloud shrinks as $1/\sqrt{N}$: the variance theorem fixes its relative size. Below is the price of dimension: relative error grows as $(d + 1)/N$, exactly as the theorem predicts.">
+  <GaussianSmoothingEstimator client:visible locale="en" />
+</Figure>
+
+For this function everything can be calculated by hand, because $\E[\cos\omega(x + \sigma u)] = e^{-\omega^2\sigma^2/2}\cos\omega x$ (the characteristic function of the Gaussian) and $\E[(x + \sigma u)^2] = x^2 + \sigma^2$:
+
+$$
+f_\sigma(\vb{x}) = \tfrac12\big(a_1(x_1^2 + \sigma^2) + a_2(x_2^2 + \sigma^2)\big) + A\big(2 - e^{-\omega^2\sigma^2/2}(\cos\omega x_1 + \cos\omega x_2)\big).
+$$
+
+The quadratic part only shifts by a constant and roughness is attenuated by $e^{-\omega^2\sigma^2/2}$. With $\omega = 2.4\pi$, at $\sigma = 0.12$, $66\,\%$ of the roughness survives, and at $\sigma = 0.4$, $1\,\%$. Details with wavelength below $\sigma$ die exponentially; those on a much larger scale barely change.
+
+<Theorem title="The gradient of the smoothed function">
+If $f$ is measurable and grows at most polynomially ($\abs{f(\vb{y})} \le c(1 + \norm{\vb{y}}^p)$), then $f_\sigma$ is differentiable (in fact, $C^\infty$) even when $f$ is not, and
+
+$$
+\grad f_\sigma(\vb{x}) = \frac{1}{\sigma}\E\big[f(\vb{x} + \sigma\vb{u})\,\vb{u}\big] = \frac{1}{\sigma}\E\big[(f(\vb{x} + \sigma\vb{u}) - f(\vb{x}))\,\vb{u}\big] = \frac{1}{2\sigma}\E\big[(f(\vb{x} + \sigma\vb{u}) - f(\vb{x} - \sigma\vb{u}))\,\vb{u}\big].
+$$
+
+In particular, $\hat{\vb{g}}_{\text{del}}$ and $\hat{\vb{g}}_{\text{ant}}$ are **unbiased** estimators of $\grad f_\sigma(\vb{x})$.
+</Theorem>
+
+The proof writes $f_\sigma$ as an integral against the Gaussian density and differentiates the density, not $f$; you will do it step by step in the exercises. If $f$ is also differentiable, <Ref to="m04.stein-lemma">Stein’s lemma</Ref>, $\E[h(\vb{u})\vb{u}] = \E[\grad h(\vb{u})]$, applied to $h(\vb{u}) = f(\vb{x} + \sigma\vb{u})$ gives another interpretation: $\grad f_\sigma(\vb{x}) = \E[\grad f(\vb{x} + \sigma\vb{u})]$, the average gradient in the fuzzy ball. Subtracting $f(\vb{x})$, or using the antithetic pair, does not change the expectation (because $\E[\vb{u}] = \vb{0}$ and $\vb{u}$ and $-\vb{u}$ have the same law), but does change the variance: it removes the term $f(\vb{x})\vb{u}$ from the estimator, which can be enormous if $f$ takes large values far from zero. This has the same role as the baseline in policy gradients.
+
+### Bias and variance
+
+How far is $f_\sigma$ from $f$? If $f$ is $L$-smooth, the <Ref to="m06.descent-lemma">descent lemma</Ref> gives $\abs{f(\vb{x} + \sigma\vb{u}) - f(\vb{x}) - \sigma\grad f(\vb{x})\T\vb{u}} \le \tfrac{L}{2}\sigma^2\norm{\vb{u}}^2$. Taking expectations, the linear term disappears and $\E\norm{\vb{u}}^2 = d$:
+
+$$
+\abs{f_\sigma(\vb{x}) - f(\vb{x})} \le \frac{L\sigma^2 d}{2}.
+$$
+
+If $f$ is also convex, $f_\sigma \ge f$ by Jensen’s inequality and $f_\sigma$ inherits convexity. Nesterov and Spokoiny (2017) complete the picture for convex or nonconvex $f$ with $L$-Lipschitz gradient:
+
+<Theorem title="Bias and second moment (Nesterov and Spokoiny)">
+Let $f$ have $L$-Lipschitz gradient and let $\vb{g}_\sigma = \sigma^{-1}(f(\vb{x} + \sigma\vb{u}) - f(\vb{x}))\vb{u}$ be the forward estimator with one direction. Then
+
+$$
+\norm{\grad f_\sigma(\vb{x}) - \grad f(\vb{x})} \le \frac{\sigma L}{2}(d + 3)^{3/2}, \qquad \E\norm{\vb{g}_\sigma}^2 \le 2(d + 4)\norm{\grad f(\vb{x})}^2 + \frac{\sigma^2L^2}{2}(d + 6)^3.
+$$
+</Theorem>
+
+Both bounds say the same as the variance theorem, now with finite $\sigma$: the second moment is on the order of $d$ times the squared gradient, plus a curvature term that grows with $\sigma$. Bias also grows with $\sigma$ and dimension, because the fuzzy ball has typical radius $\sigma\sqrt{d}$, not $\sigma$.
+
+### Choosing $\sigma$
+
+With exact evaluations, $\sigma$ should be small: bias vanishes and variance remains at the minimum $(d + 1)/N$. But evaluations are never exact. If $f$ is observed with noise of standard deviation $\nu$, each quotient $(f(\vb{x} + \sigma\vb{u}) - f(\vb{x} - \sigma\vb{u}))/(2\sigma)$ carries error of size $\nu/\sigma$, which explodes when $\sigma \to 0$. This is the same trade-off as the optimal finite-difference step: in the antithetic quotient truncation error is $\bigO(\sigma^2)$ (even Taylor terms cancel) and noise error is $\bigO(\nu/\sigma)$, so the optimum is $\sigma \sim \nu^{1/3}$; in the forward quotient truncation is $\bigO(\sigma)$ and the optimum is $\sigma \sim \nu^{1/2}$. The $\sigma$ part of the forward quotient, $\tfrac{\sigma}{2}\vb{u}\T\hess f(\vb{x})\,\vb{u}$, has zero mean once multiplied by $\vb{u}$ (it is odd in $\vb{u}$): it does not bias the estimate of $\grad f_\sigma$, but makes it noisier. There is a third reason for a large $\sigma$, seen in the figure: if $f$ is rough at small scales, $\sigma$ determines the scale at which you look, and too small an $\sigma$ pursues uninteresting local minima.
+
+<Intuition>
+$\sigma$ is not merely a numerical step: it is the **resolution** at which the method sees the function. Anything on a scale smaller than $\sigma$ is treated as noise and averaged out; larger-scale structure is followed. Many zeroth-order methods reduce $\sigma$ as they progress, from coarse to fine, and CMA-ES does this automatically.
+</Intuition>
+
+## The $d$ factor: rates and effective rank
+
+Use the estimator as if it were a gradient: $\vb{x}_{k+1} = \vb{x}_k - \eta\,\vb{g}_k$. How much is lost relative to gradient descent? The following result quantifies this in one line and also shows what the loss factor actually depends on.
+
+<Theorem title="Expected descent in a zeroth-order step">
+Let $f$ be twice differentiable with $\hess f(\vb{y}) \preceq \mat{H}$ for every $\vb{y}$, where $\mat{H}$ is symmetric positive semidefinite, and let $\vb{g} = (\vb{u}\T\grad f(\vb{x}))\,\vb{u}$ with $\vb{u} \sim \Normal(\vb{0}, \mat{I})$. For every $\eta > 0$,
+
+$$
+\E\big[f(\vb{x} - \eta\vb{g})\big] \le f(\vb{x}) - \eta\norm{\grad f(\vb{x})}^2 + \frac{\eta^2}{2}\big(\tr\mat{H} + 2\norm{\mat{H}}_2\big)\norm{\grad f(\vb{x})}^2.
+$$
+
+With $\eta = 1/(\tr\mat{H} + 2\norm{\mat{H}}_2)$, expected descent is at least $\norm{\grad f(\vb{x})}^2 / \big(2(\tr\mat{H} + 2\norm{\mat{H}}_2)\big)$.
+</Theorem>
+
+<Proof>
+By Taylor's theorem with integral remainder and $\hess f \preceq \mat{H}$, $f(\vb{x} + \vb{s}) \le f(\vb{x}) + \grad f(\vb{x})\T\vb{s} + \tfrac12\vb{s}\T\mat{H}\vb{s}$ for all $\vb{s}$. With $\vb{a} = \grad f(\vb{x})$ and $\vb{s} = -\eta\vb{g}$, the linear term is $-\eta(\vb{a}\T\vb{u})^2$, with expectation $-\eta\norm{\vb{a}}^2$. The quadratic term is $\tfrac{\eta^2}{2}(\vb{a}\T\vb{u})^2\,\vb{u}\T\mat{H}\vb{u}$, and by Isserlis
+
+$$
+\E\big[(\vb{a}\T\vb{u})^2\,\vb{u}\T\mat{H}\vb{u}\big] = \sum_{i,j,k,l} a_i a_j H_{kl}\,(\delta_{ij}\delta_{kl} + \delta_{ik}\delta_{jl} + \delta_{il}\delta_{jk}) = \norm{\vb{a}}^2\tr\mat{H} + 2\,\vb{a}\T\mat{H}\vb{a} \le (\tr\mat{H} + 2\norm{\mat{H}}_2)\norm{\vb{a}}^2.
+$$
+
+Substitution gives the bound; the quadratic in $\eta$ is minimized at the indicated $\eta$.
+</Proof>
+
+Compare with gradient descent using step $1/\norm{\mat{H}}_2$, which decreases $f$ by at least $\norm{\grad f}^2/(2\norm{\mat{H}}_2)$ per step. Their ratio is
+
+$$
+\frac{\tr\mat{H} + 2\norm{\mat{H}}_2}{\norm{\mat{H}}_2} = r + 2, \qquad r = \frac{\tr\mat{H}}{\norm{\mat{H}}_2} \in [1, d],
+$$
+
+where $r$ is the **effective rank** of curvature. In the worst case, $\mat{H} = L\,\mat{I}$, $r = d$ and one zeroth-order step is worth $1/(d + 2)$ gradient steps; since it costs two evaluations, matching one gradient step costs about $2(d + 2)$ evaluations, roughly twice the $d + 1$ of finite differences. But if curvature is concentrated in few directions, $r \ll d$, the factor no longer depends on dimension. This observation, with $r$ measured locally, is Malladi et al. (2023) explanation for why zeroth-order fine-tuning of an LLM with billions of parameters works: near a pretrained model, the loss barely curves except in a few directions.
+
+Iterating the inequality with the usual <Ref to="m06.convergence-rates">convergence-rate</Ref> arguments, Nesterov and Spokoiny obtain for the forward-estimator method and small $\sigma$ the same rates as gradient methods with a dimension factor in front (up to constants):
+
+| Class of $f$ | With gradient | Zeroth order, two evaluations per step |
+|---|---|---|
+| convex, $L$-smooth | $\bigO(LR^2/\eps)$ | $\bigO(d\,LR^2/\eps)$ |
+| $\mu$-strongly convex, $L$-smooth | $\bigO(\kappa\log(1/\eps))$ | $\bigO(d\,\kappa\log(1/\eps))$ |
+| nonconvex, $L$-smooth ($\E\norm{\grad f} \le \eps$) | $\bigO(L\Delta_0/\eps^2)$ | $\bigO(d\,L\Delta_0/\eps^2)$ |
+| convex, nonsmooth $L_0$-Lipschitz | $\bigO(L_0^2R^2/\eps^2)$ | $\bigO(d^2L_0^2R^2/\eps^2)$ |
+
+Here $R = \norm{\vb{x}_0 - \vb{x}^\star}$, $\Delta_0 = f(\vb{x}_0) - \inf f$ and $\kappa = L/\mu$. The first row is the <Ref to="m06.gd-convex-smooth-rate">gradient descent rate for smooth convex functions</Ref> multiplied by $d$. The factor is not a defect of the analysis: Duchi, Jordan, Wainwright and Wibisono (2015) proved that, in stochastic convex optimization with two evaluations per query, losing a factor $\sqrt{d}$ in the rate (that is, $d$ in the number of evaluations) compared with the <Ref to="m06.sgd-convex-convergence">SGD rate</Ref> is unavoidable.
+
+<Note>
+So what are random directions good for if they cost the same as finite differences? Four reasons. They make progress with two evaluations, without waiting to complete $d + 1$: with $d = 10^9$ there is no other option. Their cost depends on effective rank $r$, not $d$. They tolerate noise like SGD by averaging over iterations, as in <Ref to="m06.minibatch-gradient-variance">minibatch variance</Ref>. And they parallelize trivially: $N$ machines evaluate $N$ directions simultaneously.
+</Note>
+
+## Evolution strategies
+
+Change perspective. Instead of a point $\vb{x}$ and an estimate of its gradient, think of a **search distribution** $p_\theta$ over $\R^d$ and average objective $J(\theta) = \E_{\vb{x} \sim p_\theta}[f(\vb{x})]$. Minimizing $J$ pushes the distribution toward regions where $f$ is low, and its gradient is obtained with the <Ref to="m14.score-function-gradient">score function</Ref> trick, without differentiating $f$:
+
+$$
+\grad_\theta J(\theta) = \grad_\theta\int f(\vb{x})\,p_\theta(\vb{x})\dd\vb{x} = \E_{\vb{x} \sim p_\theta}\big[f(\vb{x})\,\grad_\theta\log p_\theta(\vb{x})\big].
+$$
+
+<Definition title="Evolution strategy">
+An <Concept id="m06.evolution-strategies">evolution strategy</Concept> (ES) in the sense of Salimans et al. (2017) uses the family $p_{\vb{m}} = \Normal(\vb{m}, \sigma^2\mat{I})$ with fixed $\sigma$. Since $\grad_{\vb{m}}\log p_{\vb{m}}(\vb{x}) = (\vb{x} - \vb{m})/\sigma^2 = \vb{\eps}/\sigma$ with $\vb{x} = \vb{m} + \sigma\vb{\eps}$, the gradient of $J$ is exactly that of the smoothed function, $\grad J(\vb{m}) = \grad f_\sigma(\vb{m})$, and is estimated using $n$ antithetic pairs $\vb{m} \pm \sigma\vb{\eps}_i$:
+
+$$
+\hat{\vb{g}} = \frac{1}{2n\sigma}\sum_{i=1}^n \big(w_i^+ - w_i^-\big)\,\vb{\eps}_i, \qquad \vb{m} \leftarrow \vb{m} - \eta\,\hat{\vb{g}},
+$$
+
+where $w_i^\pm = f(\vb{m} \pm \sigma\vb{\eps}_i)$, or their **centered ranks**.
+</Definition>
+
+ES with weights $w = f$ is literally descent with the antithetic estimator of the previous section. Three engineering ingredients make it robust, each for a precise reason.
+
+**Antithetic sampling.** Evaluating $\vb{m} + \sigma\vb{\eps}$ and $\vb{m} - \sigma\vb{\eps}$ with the same $\vb{\eps}$ cancels all even terms in the Taylor expansion of $f$ around $\vb{m}$: the value $f(\vb{m})$ (a free baseline) and curvature $\tfrac{\sigma^2}{2}\vb{\eps}\T\hess f\,\vb{\eps}$. Without it, that curvature term enters the variance even though its mean is zero.
+
+**Rank normalization.** Replace the $2n$ values of $f$ with their ranks, rescaled to $[-\tfrac12, \tfrac12]$ (the smallest value receives $-\tfrac12$ and the largest $+\tfrac12$). The estimator no longer depends on the scale of $f$: it behaves exactly the same with $f$, $10^6 f$ or $e^f$, because strictly increasing transformations do not change the order. An outlier (an episode with an absurd reward, a backtest with a data error) weighs the same as any other extreme. The price is that $\hat{\vb{g}}$ no longer estimates $\grad f_\sigma$ but the gradient of a quantile-transformed version of $f$; it remains a descent direction for the probability of improvement, but its magnitude no longer decreases near the minimum, and with fixed $\eta$ the method keeps oscillating in a ball of radius proportional to $\eta$.
+
+**Parallelism with shared seeds.** Each worker generates its $\vb{\eps}_i$ from a seed known to all (the <Ref to="m00.seeding-strategy">seeding strategy</Ref> applied to a cluster) and communicates only a scalar, the value of $f$. Everyone reconstructs the others’ perturbations and applies the same update. With this scheme, Salimans et al. solved 3D MuJoCo humanoid locomotion in about 10 minutes with about 1440 CPU cores, competitively with <Ref to="m22.policy-gradient-theorem">policy gradients</Ref>: ES does not need backpropagation through time, ignores action frequency and does not suffer from very delayed rewards.
+
+If instead of fixed $\sigma$ you also let the distribution adapt its shape and follow the **natural** gradient in distribution space (the gradient preconditioned by Fisher information, covered as the <Ref to="m06.natural-gradient">natural gradient</Ref>), you obtain natural evolution strategies (NES). CMA-ES, designed earlier and by another route, turns out to be very similar to this idea.
+
+## CMA-ES: learning geometry through comparisons
+
+Isotropic ES has the same flaw as unpreconditioned gradient descent: in a narrow oblique valley, the $\sigma$ that does not cross the walls is too small to advance along the valley. The first- and second-order remedy was a preconditioner (Newton, BFGS); in zeroth order it is to let the search distribution be a <Ref to="m04.multivariate-gaussian-definition">general Gaussian</Ref> $\Normal(\vb{m}, \sigma^2\mat{C})$ and learn $\mat{C}$.
+
+<Definition title="One CMA-ES generation">
+The <Concept id="m06.cma-es">covariance matrix adaptation evolution strategy</Concept> (CMA-ES, Hansen and Ostermeier) maintains a mean $\vb{m}$, step size $\sigma$, covariance $\mat{C}$ and two evolution paths $\vb{p}_\sigma, \vb{p}_c$ (initially zero). In each generation:
+
+1. **Sampling.** $\vb{y}_k \sim \Normal(\vb{0}, \mat{C})$ and $\vb{x}_k = \vb{m} + \sigma\vb{y}_k$ for $k = 1, \dots, \lambda$, for example with $\vb{y}_k = \mat{B}\mat{D}\vb{z}_k$, where $\mat{C} = \mat{B}\mat{D}^2\mat{B}\T$ and $\vb{z}_k \sim \Normal(\vb{0}, \mat{I})$ (or using the <Ref to="m04.gaussian-sampling-cholesky">Cholesky factor</Ref>).
+2. **Selection.** Sort by $f$ and keep the best $\mu$, $\vb{y}_{1:\lambda}, \dots, \vb{y}_{\mu:\lambda}$.
+3. **Mean.** $\vb{y}_w = \sum_{i=1}^\mu w_i\,\vb{y}_{i:\lambda}$ and $\vb{m} \leftarrow \vb{m} + \sigma\vb{y}_w$, with decreasing positive weights summing to 1. Their effective mass is $\mu_{\text{eff}} = 1/\sum_i w_i^2$.
+4. **Paths.** $\vb{p}_\sigma \leftarrow (1 - c_\sigma)\vb{p}_\sigma + \sqrt{c_\sigma(2 - c_\sigma)\mu_{\text{eff}}}\;\mat{C}^{-1/2}\vb{y}_w$ and $\vb{p}_c \leftarrow (1 - c_c)\vb{p}_c + \sqrt{c_c(2 - c_c)\mu_{\text{eff}}}\;\vb{y}_w$.
+5. **Covariance.** $\mat{C} \leftarrow (1 - c_1 - c_\mu)\,\mat{C} + c_1\,\vb{p}_c\vb{p}_c\T + c_\mu\sum_{i=1}^\mu w_i\,\vb{y}_{i:\lambda}\vb{y}_{i:\lambda}\T$.
+6. **Step.** $\sigma \leftarrow \sigma\exp\!\Big(\dfrac{c_\sigma}{d_\sigma}\Big(\dfrac{\norm{\vb{p}_\sigma}}{\E\norm{\Normal(\vb{0}, \mat{I})}} - 1\Big)\Big)$.
+</Definition>
+
+The coefficients are not tuned: Hansen (2016) gives defaults depending only on $d$ and $\lambda$, such as $\lambda = 4 + \lfloor 3\ln d\rfloor$, $\mu = \lfloor\lambda/2\rfloor$, $w_i \propto \ln\frac{\lambda + 1}{2} - \ln i$, $c_\sigma = \frac{\mu_{\text{eff}} + 2}{d + \mu_{\text{eff}} + 5}$, $c_1 \approx 2/d^2$ and $c_\mu \approx 2\mu_{\text{eff}}/d^2$ (with large $d$), and $\E\norm{\Normal(\vb{0}, \mat{I})} \approx \sqrt{d}\,(1 - \frac{1}{4d} + \frac{1}{21d^2})$. They result from decades of experiments and invariance arguments, and changing them almost never helps. Each of the three mechanisms has a direct interpretation.
+
+- **Rank $\mu$: covariance of successful steps.** $\sum_i w_i\vb{y}_{i:\lambda}\vb{y}_{i:\lambda}\T$ is the empirical covariance (centered at the old mean) of selected samples. If good samples appear far away in a direction, $\mat{C}$ grows in that direction; if only nearby samples survive, it shrinks. On a convex quadratic, $\mat{C}$ eventually becomes proportional to $\mat{H}^{-1}$: CMA-ES learns a Newton preconditioner without evaluating a single derivative. No general theorem guarantees it, but it is systematically observed and you will see it in the figure.
+- **Rank one: path memory.** $\vb{p}_c$ accumulates mean steps with exponential forgetting. Since $\vb{y}\vb{y}\T = (-\vb{y})(-\vb{y})\T$, the rank-$\mu$ update loses the signs of steps; the path preserves them: if several consecutive steps go in the same direction, $\vb{p}_c$ grows in it and term $\vb{p}_c\vb{p}_c\T$ stretches $\mat{C}$ along the valley well before empirical covariance would.
+- **Cumulative step-size adaptation (CSA).** $\vb{p}_\sigma$ is the same path, but measured in coordinates where the distribution is a sphere ($\mat{C}^{-1/2}\vb{y}_w$). If selection were random, $\vb{p}_\sigma$ would be distributed as $\Normal(\vb{0}, \mat{I})$ and its norm would average $\E\norm{\Normal(\vb{0}, \mat{I})}$. If it is longer, steps reinforce one another: fewer larger steps could have reached the same point, and $\sigma$ grows. If shorter, steps cancel, oscillation occurs, and $\sigma$ decreases.
+
+<Figure title="CMA-ES learns the valley's shape" interactive caption="Each generation shows the $\lambda$ samples (the $\mu$ selected ones filled), the $\Normal(\vb{m}, \sigma^2\mat{C})$ ellipse at one and two standard deviations, and the mean-step arrow. On the rotated quadratic (condition number 30), the dashed gray ellipse is the shape of $\mat{H}^{-1}$ with the same area. Play the animation: initially $\sigma = 0.25$ is too small, the path lengthens and $\sigma$ grows; then the ellipse stretches and rotates until it matches $\mat{H}^{-1}$, and convergence becomes linear. Switch to ‘Step only’ and compare generation counts. On Rosenbrock the ellipse continually reorients to follow the curved valley; enable ‘Follow mean’ at the end to see the distribution at microscopic scale. Change $\lambda$: large populations adapt $\mat{C}$ in fewer generations but spend more evaluations per generation.">
+  <CmaEsEllipse client:visible locale="en" />
+</Figure>
+
+The plot below has two phases. While $\mat{C}$ does not resemble $\mat{H}^{-1}$, $f(\vb{m})$ falls slowly and $\kappa(\mat{C})$ rises toward $\kappa(\mat{H})$. Once the shape is learned, $\sigma$ and $f(\vb{m}) - f^\star$ fall in a straight line on a logarithmic scale, with the slope isotropic ES would have on a sphere: adaptation has turned an ill-conditioned problem into a well-conditioned one. With “Step only”, the same quadratic takes on average about twice as many generations; the difference grows with condition number and dimension, and in $d = 10$ with condition number $10^3$ it exceeds an order of magnitude, as you will measure in the lab.
+
+Three properties explain why CMA-ES is the reference method for moderate-dimensional black-box problems (from a few to a few hundred variables):
+
+- **Invariance to monotonic transformations of $f$.** It uses only sample order, like rank-based ES.
+- **Invariance to affine changes of search space.** If $\tilde f(\vb{x}) = f(\mat{A}\vb{x} + \vb{b})$, CMA-ES on $\tilde f$ with transformed initial mean and covariance generates exactly the same transformed samples. Condition number stops mattering once $\mat{C}$ is learned.
+- **Few parameters.** Only $\vb{m}_0$ and $\sigma_0$ need choosing (approximately one quarter of the reasonable variable range). For multimodal functions, the restart variant that doubles $\lambda$ (IPOP-CMA-ES) explores at an increasingly coarse scale.
+
+Its limitations are also clear. Sampling costs $\bigO(d^2)$ per sample and decomposing $\mat{C}$ costs $\bigO(d^3)$ (done every certain number of generations), and learning a full $\mat{C}$ requires on the order of $d^2$ evaluations. Above a few thousand variables, diagonal or limited-memory variants, or isotropic ES itself, are used.
+
+## Direct search
+
+The third family estimates nothing: it compares values of $f$ on a geometric template of points and moves, stretches or shrinks it according to the outcome.
+
+<Definition title="Direct search">
+A <Concept id="m06.direct-search">direct search</Concept> method decides each step solely from comparisons between values of $f$ at a finite set of trial points, without building a model or estimating derivatives. Two canonical examples are **Nelder-Mead**, which moves a simplex of $d + 1$ vertices, and **pattern search**, which probes $\vb{x} + \Delta\vb{d}$ for directions $\vb{d}$ from a fixed set $\mathcal{D}$ and reduces $\Delta$ when none improves.
+</Definition>
+
+### Nelder-Mead
+
+Nelder and Mead (1965) maintain a simplex of $d + 1$ ordered vertices, $f(\vb{x}_1) \le \cdots \le f(\vb{x}_{d+1})$, and seek to replace the worst. With the centroid of the others, $\bar{\vb{x}} = \frac1d\sum_{i \le d}\vb{x}_i$, they try points on the line joining the worst vertex to $\bar{\vb{x}}$, $\vb{x}(t) = \bar{\vb{x}} + t(\bar{\vb{x}} - \vb{x}_{d+1})$:
+
+1. **Reflection**, $\vb{x}_r = \vb{x}(1)$. If $f_1 \le f_r < f_d$, accept it.
+2. **Expansion**, $\vb{x}_e = \vb{x}(2)$, if reflection improved on the best ($f_r < f_1$): accept the better of $\vb{x}_e$ and $\vb{x}_r$.
+3. **Outside contraction**, $\vb{x}(\tfrac12)$, if $f_d \le f_r < f_{d+1}$; **inside contraction**, $\vb{x}(-\tfrac12)$, if $f_r \ge f_{d+1}$. Accept if it improves on the point being compared.
+4. **Shrink**: if contraction fails, move all vertices halfway toward the best.
+
+The simplex stretches in directions where $f$ decreases and shrinks when it finds nothing. In two or three dimensions and with smooth functions it works surprisingly well, needs no parameters and is the default method of `fminsearch` in MATLAB and one of those in `scipy.optimize.minimize`. Its theory, by contrast, is almost nonexistent. Lagarias, Reeds, Wright and Wright (1998) proved convergence to the minimizer for strictly convex functions in dimension 1; in dimension 2, only that $f$ values at the three vertices converge to the same number. That same year McKinnon constructed the counterexample showing that one cannot demand more.
+
+<Example title="McKinnon's counterexample">
+Let
+
+$$
+f(x, y) = \begin{cases} \theta\varphi\,x^2 + y + y^2 & \text{si } x \le 0, \\ \theta\,x^2 + y + y^2 & \text{si } x \ge 0, \end{cases} \qquad \theta = 6,\ \varphi = 60.
+$$
+
+It is strictly convex and continuously differentiable, with Lipschitz gradient: it is piecewise quadratic with Hessians $\diag(720, 2)$ and $\diag(12, 2)$, and the two branches have the same value and derivative at $x = 0$. Its unique minimum is $(0, -\tfrac12)$, with $f = -\tfrac14$. Start Nelder-Mead at the simplex with vertices $(0, 0)$, $(1, 1)$ and $(\lambda_1, \lambda_2) = \big(\tfrac{1 + \sqrt{33}}{8}, \tfrac{1 - \sqrt{33}}{8}\big) \approx (0.843, -0.593)$. The best vertex is the origin, with $f = 0$. Reflection of the worst falls on the steep branch $x < 0$ and is worse than all others, so an inside contraction is needed. With $\vb{v}_j = (\lambda_1^j, \lambda_2^j)$, the initial simplex is $\{\vb{0}, \vb{v}_0, \vb{v}_1\}$, and inside contraction of $\vb{v}_k$ about centroid $\tfrac12\vb{v}_{k+1}$ gives $\tfrac12\vb{v}_k + \tfrac14\vb{v}_{k+1} = \vb{v}_{k+2}$, because $\lambda_{1,2}$ are precisely the roots of $4\lambda^2 = 2 + \lambda$. The new simplex, $\{\vb{0}, \vb{v}_1, \vb{v}_2\}$, is the image of the previous one under linear map $\diag(\lambda_1, \lambda_2)$, with the origin still the best vertex, and the story repeats at every iteration: the simplex shrinks by factor $\lambda_1 \approx 0.84$ horizontally and $\abs{\lambda_2} \approx 0.59$ vertically. The simplex converges to $(0, 0)$, where $\grad f = (0, 1) \neq \vb{0}$.
+</Example>
+
+<Figure title="The creeping simplex" interactive caption="Each Nelder-Mead step shows the previous simplex (dashed), trial points on the line through the centroid (r, e, c; rejected ones hollow), the accepted operation in its color and the new simplex, with a trail of earlier ones. The arrow is $-\grad f$ at the best vertex. Start at McKinnon: all operations are inside contractions, the diameter falls geometrically and $\norm{\grad f}$ stays at 1. Enable ‘Follow simplex’ and advance: when the simplex is smaller than one thousandth, contours are nearly horizontal lines and $-\grad f$ points downward, but the flattened simplex never explores that direction. Switch to pattern search from the same point and compare. Then try Rosenbrock and the quadratic, where Nelder-Mead behaves as expected.">
+  <NelderMeadSimplex client:visible locale="en" />
+</Figure>
+
+The failure has two structural causes. Nelder-Mead accepts any improvement, however small, without a **sufficient decrease** condition relating it to step size; and it does not control simplex **geometry**, which may degenerate almost into a line and stop exploring an entire direction of space. In McKinnon, the simplex flattens in a nearly horizontal direction while $f$ falls vertically. In high dimension the problem worsens: with standard coefficients reflections become increasingly ineffective, and in the lab you will see Nelder-Mead stall on a well-conditioned 32-dimensional quadratic. Gao and Han’s (2012) adaptive variant, with coefficients depending on $d$ (`adaptive=True` in SciPy), greatly alleviates this effect, but does not change the lack of guarantees.
+
+### Pattern search and its guarantee
+
+Pattern search (Hooke and Jeeves, 1961; analyzed by Torczon in 1997) replaces the template with a fixed set of directions $\mathcal{D}$ and adds a step-control rule: if any $f(\vb{x} + \Delta\vb{d}) < f(\vb{x})$, move there; if none improves, the iteration **fails** and $\Delta \leftarrow \Delta/2$. The simplest example is coordinate search (compass search), with $\mathcal{D} = \{\pm\vb{e}_1, \dots, \pm\vb{e}_d\}$. The only requirement on $\mathcal{D}$ is that it **positively spans** $\R^d$: every vector must be a combination of its elements with nonnegative coefficients. This is equivalent to its **cosine measure**
+
+$$
+\kappa(\mathcal{D}) = \min_{\vb{v} \neq \vb{0}}\ \max_{\vb{d} \in \mathcal{D}} \frac{\vb{v}\T\vb{d}}{\norm{\vb{v}}\norm{\vb{d}}}
+$$
+
+being positive: for any direction $\vb{v}$, some pattern direction makes an acute angle with it. For $\{\pm\vb{e}_i\}$, $\kappa = 1/\sqrt{d}$ (the worst case is $\vb{v} = (1, \dots, 1)$).
+
+<Theorem title="A failure bounds the gradient">
+Let $f$ have $L$-Lipschitz gradient and let $\mathcal{D}$ be a set of unit vectors that positively spans $\R^d$. If $f(\vb{x} + \Delta\vb{d}) \ge f(\vb{x})$ for all $\vb{d} \in \mathcal{D}$, then
+
+$$
+\norm{\grad f(\vb{x})} \le \frac{L\Delta}{2\,\kappa(\mathcal{D})}.
+$$
+</Theorem>
+
+<Proof>
+If $\grad f(\vb{x}) = \vb{0}$ there is nothing to prove. Otherwise, by the definition of $\kappa$ with $\vb{v} = -\grad f(\vb{x})$ there exists $\vb{d} \in \mathcal{D}$ with $-\grad f(\vb{x})\T\vb{d} \ge \kappa(\mathcal{D})\norm{\grad f(\vb{x})}$. By the descent lemma and the failure of the iteration,
+
+$$
+0 \le f(\vb{x} + \Delta\vb{d}) - f(\vb{x}) \le \Delta\,\grad f(\vb{x})\T\vb{d} + \frac{L\Delta^2}{2} \le -\Delta\,\kappa(\mathcal{D})\norm{\grad f(\vb{x})} + \frac{L\Delta^2}{2}.
+$$
+
+Dividing by $\Delta\,\kappa(\mathcal{D}) > 0$ gives the bound.
+</Proof>
+
+The theorem turns $\Delta$ into a certificate: at every failure, the gradient is at most proportional to the step. If the level set $\{f \le f(\vb{x}_0)\}$ is bounded, iterates live on a lattice (with steps divided by 2) and there can be only finitely many successes at each value of $\Delta$, so $\Delta_k \to 0$ and, along failed iterations, $\norm{\grad f(\vb{x}_k)} \to 0$: $\liminf_k\norm{\grad f(\vb{x}_k)} = 0$ (Torczon, 1997; Kolda, Lewis and Torczon, 2003). This is exactly what Nelder-Mead lacks. The price is slowness: with fixed directions, advancing along an oblique valley requires a staircase of small steps. Modern versions (GPS, MADS) add a free search phase, which can use a model or any heuristic, before the polling phase that gives the guarantee.
+
+## Implementation from scratch
+
+First, the Gaussian smoothing estimator and the two quantitative claims from the previous section: relative error $(d + 1)/N$ and mean cosine with the gradient.
+
+```python run title="The estimator and its cost in dimension"
+import numpy as np
+from math import lgamma, exp, pi, sqrt
+
+def zo_grad(f, x, sigma, n_dirs, rng, kind="central"):
+    """Estimador de suavizado gaussiano con n_dirs direcciones u ~ N(0, I)."""
+    U = rng.standard_normal((n_dirs, x.size))
+    if kind == "forward":                       # n_dirs + 1 evaluaciones
+        fx = f(x)
+        d = np.array([(f(x + sigma * u) - fx) / sigma for u in U])
+    else:                                       # 2 n_dirs evaluaciones (antitético)
+        d = np.array([(f(x + sigma * u) - f(x - sigma * u)) / (2 * sigma) for u in U])
+    return d @ U / n_dirs
+
+def cos_medio(d):
+    """E|cos(u, a)| = Gamma(d/2) / (sqrt(pi) Gamma((d+1)/2)), en logaritmos para d grande."""
+    return exp(lgamma(d / 2) - lgamma((d + 1) / 2)) / sqrt(pi)
+
+rng = np.random.default_rng(0)
+print("cuadrática f = x^T diag(1..10) x / 2, N = 10 direcciones, 100 repeticiones")
+print("    d   error relativo medido   (d+1)/N   coseno medio (1 dir.)   teoría")
+for d in [2, 10, 100, 1000]:
+    A = np.linspace(1, 10, d)
+    f = lambda x: 0.5 * np.dot(A * x, x)
+    x = rng.standard_normal(d)
+    grad = A * x
+    errs = [np.sum((zo_grad(f, x, 1e-3, 10, rng) - grad) ** 2) / np.sum(grad ** 2) for _ in range(100)]
+    coss = []
+    for _ in range(100):
+        g1 = zo_grad(f, x, 1e-3, 1, rng)
+        coss.append(g1 @ grad / (np.linalg.norm(g1) * np.linalg.norm(grad)))
+    print(f"{d:5d}   {np.mean(errs):14.2f}          {(d + 1) / 10:7.2f}    {np.mean(coss):10.3f}           {cos_medio(d):.3f}")
+print("coseno nunca negativo:", min(coss) >= 0)
+```
+
+The measured error follows $(d + 1)/N$ across three orders of magnitude and the mean cosine matches the exact formula. No cosine is negative: as proved, $-\vb{g}$ is never an ascent direction.
+
+Now the $\sigma$ trade-off with noise. To isolate it from directional error, the same $N$ directions are fixed for all $\sigma$ and compared with the ideal estimator $\frac1N\sum_i(\vb{u}_i\T\grad f)\vb{u}_i$ that those same directions would give without noise and with $\sigma \to 0$.
+
+```python run title="Choosing sigma: bias versus noise"
+import numpy as np
+
+rng = np.random.default_rng(1)
+d, nu, N = 20, 1e-4, 50                   # dimensión, ruido de las evaluaciones, direcciones
+x0 = np.linspace(-1, 1, d)
+grad = np.tanh(x0)                          # f(x) = sum log cosh(x_i)
+U = rng.standard_normal((N, d))
+g_ideal = (U @ grad) @ U / N
+
+def f_ruidosa(x):
+    return np.sum(np.log(np.cosh(x))) + nu * rng.standard_normal()
+
+print("error ||g - g_ideal|| / ||grad|| (media de 10 repeticiones)")
+print("   sigma     hacia delante   antitético")
+for sigma in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 0.3, 1.0]:
+    e_del, e_ant = [], []
+    for _ in range(10):
+        fx = f_ruidosa(x0)
+        g_del = np.array([(f_ruidosa(x0 + sigma * u) - fx) / sigma for u in U]) @ U / N
+        g_ant = np.array([(f_ruidosa(x0 + sigma * u) - f_ruidosa(x0 - sigma * u)) / (2 * sigma) for u in U]) @ U / N
+        e_del.append(np.linalg.norm(g_del - g_ideal) / np.linalg.norm(grad))
+        e_ant.append(np.linalg.norm(g_ant - g_ideal) / np.linalg.norm(grad))
+    print(f"  {sigma:7.0e}   {np.mean(e_del):11.4f}   {np.mean(e_ant):10.4f}")
+print(f"escala del óptimo: nu^(1/2) = {nu ** 0.5:.0e} (hacia delante), nu^(1/3) = {nu ** (1 / 3):.0e} (antitético)")
+```
+
+Both curves are U-shaped. On the left noise dominates, growing as $\nu/\sigma$; on the right, truncation bias. The forward estimator has its minimum near $\sigma \approx 10^{-2}$, where $\nu^{1/2}$ predicts; the antithetic estimator is an order of magnitude more accurate at its optimum, between $10^{-2}$ and $10^{-1}$, because its truncation error is $\bigO(\sigma^2)$ and it tolerates a larger $\sigma$. The same happens with exact floating-point evaluations, with $\nu \approx 10^{-16}\abs{f}$.
+
+Now the evaluation count for descent: exact gradient, finite differences and two random points with the theorem step size, $\eta = 1/(\tr\mat{H} + 2\norm{\mat{H}}_2)$. Then a problem with effective rank 5 in increasing dimensions.
+
+```python run title="The d factor and effective rank"
+import numpy as np
+
+def descenso(f, estimador, x0, eta, presupuesto, tol):
+    """Itera x <- x - eta g hasta f(x) <= tol f(x0); devuelve las evaluaciones gastadas en estimar."""
+    x, usadas, f0 = x0.copy(), 0, f(x0)
+    while usadas < presupuesto:
+        g, coste = estimador(x)
+        x = x - eta * g
+        usadas += coste
+        if f(x) <= tol * f0:                  # comprobación de parada: no se cuenta
+            return usadas
+    return np.inf
+
+rng = np.random.default_rng(0)
+print("cuadrática con autovalores 1..10, hasta f <= 1e-6 f0")
+print("   d   GD (gradientes)   dif. finitas (evals)   dos puntos (evals)   cociente")
+for d in [5, 20, 80]:
+    lam = np.linspace(1, 10, d)
+    f = lambda x: 0.5 * np.dot(lam * x, x)
+    L, trH = lam.max(), lam.sum()
+    x0 = np.ones(d)
+    gd = descenso(f, lambda x: (lam * x, 1), x0, 1 / L, 10**6, 1e-6)
+    def finitas(x, h=1e-6):
+        fx = f(x)
+        return np.array([(f(x + h * e) - fx) / h for e in np.eye(d)]), d + 1
+    fd = descenso(f, finitas, x0, 1 / L, 10**6, 1e-6)
+    def dos_puntos(x, s=1e-4):
+        u = rng.standard_normal(d)
+        return (f(x + s * u) - f(x - s * u)) / (2 * s) * u, 2
+    zo = np.mean([descenso(f, dos_puntos, x0, 1 / (trH + 2 * L), 10**6, 1e-6) for _ in range(3)])
+    print(f"{d:4d}   {gd:8.0f}          {fd:10.0f}            {zo:10.0f}          {zo / fd:.2f}")
+
+print("\nrango efectivo 5: cinco autovalores 1 y el resto 1e-4; hasta f <= 0.05 f0")
+print("     d   tr H / ||H||   paso 1/(tr H + 2||H||)   paso 1/((d+2) ||H||)")
+for d in [10, 100, 1000, 3000]:
+    lam = np.full(d, 1e-4); lam[:5] = 1.0
+    f = lambda x: 0.5 * np.dot(lam * x, x)
+    x0 = np.zeros(d); x0[:5] = 1.0
+    def dos_puntos(x, s=1e-4):
+        u = rng.standard_normal(d)
+        return (f(x + s * u) - f(x - s * u)) / (2 * s) * u, 2
+    efectivo = np.mean([descenso(f, dos_puntos, x0, 1 / (lam.sum() + 2), 10**5, 0.05) for _ in range(3)])
+    # el paso ingenuo en d = 3000 costaría unas 9000 evaluaciones: se omite para no alargar la celda
+    ingenuo = f"{np.mean([descenso(f, dos_puntos, x0, 1 / (d + 2), 10**5, 0.05) for _ in range(3)]):10.0f} evals" if d <= 1000 else "  (omitido)"
+    print(f"{d:6d}   {lam.sum():9.2f}       {efectivo:12.0f} evals         {ingenuo}")
+```
+
+In the first table, gradient-descent step count does not depend on $d$ (it depends on the condition number, which is 10), while both zeroth-order variants spend evaluations proportional to $d$, and random directions need 1.3 to 1.7 times more than finite differences: with smooth noiseless functions they do not beat them. Here $r = \tr\mat{H}/\norm{\mat{H}}_2 = 0.55\,d$, so the theorem predicts about $2(r + 2) \approx 1.1\,d$ evaluations per equivalent gradient step versus $d + 1$ for finite differences: a ratio of 1.1, somewhat below the measured value because the bound is for one step and convergence also depends on low-curvature directions. In the second table, with effective rank $r \approx 5$, the theorem step makes cost a few dozen evaluations in both $d = 10$ and $d = 3000$, whereas the worst-case step $1/((d + 2)\norm{\mat{H}}_2)$ scales with $d$.
+
+The evolution strategy with antithetic sampling, with and without ranks, against monotonic transformations and heavy-tailed noise:
+
+```python run title="Antithetic ES and centered ranks"
+import numpy as np
+
+def rangos_centrados(v):
+    """Rangos reescalados a [-0.5, 0.5]: el menor valor recibe -0.5 y el mayor +0.5 (sin tratar empates)."""
+    r = np.empty(len(v))
+    r[np.argsort(v)] = np.arange(len(v))
+    return r / (len(v) - 1) - 0.5
+
+def es(f, x0, sigma, eta, n_pares, n_iter, rng, rangos=True):
+    """ES con muestreo antitético: x <- x - eta g. Devuelve el punto final y f(x) en cada iteración."""
+    x = np.array(x0, dtype=float)
+    hist = []
+    for _ in range(n_iter):
+        eps = rng.standard_normal((n_pares, x.size))
+        fp = np.array([f(x + sigma * e) for e in eps])
+        fm = np.array([f(x - sigma * e) for e in eps])
+        if rangos:
+            r = rangos_centrados(np.concatenate([fp, fm]))
+            w = r[:n_pares] - r[n_pares:]
+        else:
+            w = fp - fm
+        x = x - eta * (w @ eps) / (2 * n_pares * sigma)
+        hist.append(f(x))
+    return x, np.array(hist)
+
+d = 10
+x_opt = np.ones(d)
+esfera = lambda x: np.sum((x - x_opt) ** 2)
+ruido = np.random.default_rng(5)
+casos = {
+    "f": esfera,
+    "1e6 f": lambda x: 1e6 * esfera(x),
+    "exp(f)": lambda x: np.exp(min(esfera(x), 700.0)),
+    "f + Cauchy": lambda x: esfera(x) + 0.3 * ruido.standard_cauchy(),
+}
+print("distancia final al óptimo tras 300 iteraciones (6000 evaluaciones)")
+with np.errstate(all="ignore"):
+    for nombre, fn in casos.items():
+        fila = []
+        for rangos, eta in [(False, 0.05), (True, 0.1)]:
+            x, _ = es(fn, np.zeros(d), sigma=0.1, eta=eta, n_pares=10, n_iter=300, rng=np.random.default_rng(3), rangos=rangos)
+            fila.append(np.linalg.norm(x - x_opt))
+        print(f"  {nombre:11s}  sin rangos: {fila[0]:9.3g}   con rangos: {fila[1]:.3g}")
+```
+
+Without ranks, ES converges to machine precision on the sphere, because $\hat{\vb{g}}$ vanishes near the minimum; but the same $\eta$ makes it diverge with $10^6 f$ or $e^f$, and the heavy tail of Cauchy noise derails it. With ranks, the result is **identical** with $f$, $10^6 f$ and $e^f$ (the three functions order any set of points identically) and withstands Cauchy noise; in exchange, it oscillates at a distance from the optimum proportional to $\eta$, because the size of $\hat{\vb{g}}$ no longer decreases. CMA-ES solves both at once: it uses ranks and adapts step size.
+
+```python run title="Simplified CMA-ES"
+import numpy as np
+
+def cma_es(f, m0, sigma0, rng, max_evals=20000, f_target=1e-10, lam=None, adaptar_C=True):
+    """(mu/mu_w, lambda)-CMA-ES con los parámetros por defecto de Hansen (2016), sin reinicios."""
+    n = len(m0)
+    m, sigma = np.array(m0, dtype=float), float(sigma0)
+    lam = lam or 4 + int(3 * np.log(n))
+    mu = lam // 2
+    w = np.log((lam + 1) / 2) - np.log(np.arange(1, mu + 1))
+    w /= w.sum()
+    mu_eff = 1 / np.sum(w ** 2)
+    c_sig = (mu_eff + 2) / (n + mu_eff + 5)
+    d_sig = 1 + 2 * max(0.0, np.sqrt((mu_eff - 1) / (n + 1)) - 1) + c_sig
+    c_c = (4 + mu_eff / n) / (n + 4 + 2 * mu_eff / n)
+    c_1 = 2 / ((n + 1.3) ** 2 + mu_eff) if adaptar_C else 0.0
+    c_mu = min(1 - c_1, 2 * (mu_eff - 2 + 1 / mu_eff) / ((n + 2) ** 2 + mu_eff)) if adaptar_C else 0.0
+    chi_n = np.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n ** 2))   # E||N(0, I)||
+    p_sig, p_c = np.zeros(n), np.zeros(n)
+    C, B, D = np.eye(n), np.eye(n), np.ones(n)
+    evals, gen, hist = 0, 0, []
+    while evals < max_evals:
+        Z = rng.standard_normal((lam, n))
+        Y = (Z * D) @ B.T                           # y_k = B D z_k ~ N(0, C)
+        X = m + sigma * Y
+        fx = np.array([f(x) for x in X])
+        evals += lam
+        sel = np.argsort(fx)[:mu]
+        y_w = w @ Y[sel]
+        m = m + sigma * y_w                         # recombinación ponderada
+        p_sig = (1 - c_sig) * p_sig + np.sqrt(c_sig * (2 - c_sig) * mu_eff) * (B @ ((B.T @ y_w) / D))
+        h_sig = np.linalg.norm(p_sig) / np.sqrt(1 - (1 - c_sig) ** (2 * (gen + 1))) < (1.4 + 2 / (n + 1)) * chi_n
+        p_c = (1 - c_c) * p_c + h_sig * np.sqrt(c_c * (2 - c_c) * mu_eff) * y_w
+        rango_mu = (Y[sel].T * w) @ Y[sel]
+        C = (1 - c_1 - c_mu) * C + c_1 * (np.outer(p_c, p_c) + (1 - h_sig) * c_c * (2 - c_c) * C) + c_mu * rango_mu
+        sigma *= np.exp((c_sig / d_sig) * (np.linalg.norm(p_sig) / chi_n - 1))
+        C = (C + C.T) / 2
+        autoval, B = np.linalg.eigh(C)
+        D = np.sqrt(np.maximum(autoval, 1e-30))
+        gen += 1
+        hist.append((evals, f(m), sigma))
+        if hist[-1][1] <= f_target:
+            break
+    return m, C, sigma, np.array(hist)
+
+def elipsoide(n, kappa, rng):
+    """Cuadrática rotada al azar con número de condición kappa: f(x) = x^T H x / 2."""
+    Q, _ = np.linalg.qr(rng.standard_normal((n, n)))
+    H = Q @ np.diag(np.logspace(0, np.log10(kappa), n)) @ Q.T
+    return (lambda x: 0.5 * x @ H @ x), H
+
+f, H = elipsoide(10, 1e3, np.random.default_rng(0))
+for adaptar in [True, False]:
+    m, C, s, h = cma_es(f, np.ones(10), 0.5, np.random.default_rng(1), max_evals=30000, adaptar_C=adaptar)
+    print(f"adaptar C = {adaptar!s:5}   evaluaciones = {int(h[-1, 0]):6d}   f(m) = {h[-1, 1]:.1e}")
+m, C, s, h = cma_es(f, np.ones(10), 0.5, np.random.default_rng(1))
+Lh = np.linalg.cholesky(H)
+espectro = np.linalg.eigvalsh(Lh.T @ C @ Lh)        # mismos autovalores que C H
+print(f"cond(H) = {np.linalg.cond(H):.0f}   cond(C) = {np.linalg.cond(C):.0f}   cond(C H) = {espectro.max() / espectro.min():.2f}")
+```
+
+In $d = 10$ with condition number $10^3$, full CMA-ES reaches $f < 10^{-10}$ in about 3200 evaluations; with only $\sigma$ control, after $30\,000$ evaluations it remains far away. And the last line confirms what the figure showed: $\mat{C}$ has condition number close to that of $\mat{H}$ and product $\mat{C}\mat{H}$ has condition number of only a few units, that is, $\mat{C} \approx c\,\mat{H}^{-1}$.
+
+Finally, Nelder-Mead from scratch, McKinnon’s counterexample and comparison with SciPy:
+
+```python run title="Nelder-Mead and McKinnon’s counterexample"
+import numpy as np
+from scipy.optimize import minimize
+
+def nelder_mead(f, simplex, max_evals=5000, tol=1e-10):
+    """Nelder-Mead con coeficientes (1, 2, 1/2, 1/2) y las reglas de Lagarias et al. (1998)."""
+    S = np.array(simplex, dtype=float)
+    F = np.array([f(s) for s in S])
+    evals, ops = len(S), []
+    while evals < max_evals:
+        orden = np.argsort(F, kind="stable")
+        S, F = S[orden], F[orden]
+        if np.max(np.abs(S[1:] - S[0])) < tol:
+            break
+        c = S[:-1].mean(axis=0)                    # centroide de todos menos el peor
+        xr = c + (c - S[-1]); fr = f(xr); evals += 1
+        if F[0] <= fr < F[-2]:                     # reflexión
+            S[-1], F[-1] = xr, fr; ops.append("r"); continue
+        if fr < F[0]:                              # expansión
+            xe = c + 2 * (c - S[-1]); fe = f(xe); evals += 1
+            S[-1], F[-1] = (xe, fe) if fe < fr else (xr, fr)
+            ops.append("e" if fe < fr else "r"); continue
+        if fr < F[-1]:                             # contracción exterior
+            xc = c + 0.5 * (xr - c); fc = f(xc); evals += 1
+            if fc <= fr:
+                S[-1], F[-1] = xc, fc; ops.append("o"); continue
+        else:                                      # contracción interior
+            xc = c + 0.5 * (S[-1] - c); fc = f(xc); evals += 1
+            if fc < F[-1]:
+                S[-1], F[-1] = xc, fc; ops.append("i"); continue
+        S[1:] = S[0] + 0.5 * (S[1:] - S[0])        # encogimiento hacia el mejor vértice
+        F[1:] = [f(s) for s in S[1:]]; evals += len(S) - 1; ops.append("s")
+    orden = np.argsort(F, kind="stable")
+    return S[orden], F[orden], evals, "".join(ops)
+
+def mckinnon(p, theta=6.0, phi=60.0):
+    x, y = p
+    return (theta * phi * x ** 2 if x <= 0 else theta * x ** 2) + y + y ** 2
+
+l1, l2 = (1 + np.sqrt(33)) / 8, (1 - np.sqrt(33)) / 8
+S0 = [[0.0, 0.0], [1.0, 1.0], [l1, l2]]
+S, F, ev, ops = nelder_mead(mckinnon, S0, max_evals=200)
+print("operaciones:", ops[:40], "...")
+print("mejor vértice:", S[0], " f =", F[0], " diámetro:", f"{np.max(np.linalg.norm(S - S[0], axis=1)):.1e}")
+print("gradiente en él:", np.array([0.0, 1 + 2 * S[0][1]]), "  mínimo real: (0, -0.5) con f = -0.25")
+r = minimize(mckinnon, S0[0], method="Nelder-Mead", options={"initial_simplex": np.array(S0), "xatol": 1e-10, "fatol": 1e-12})
+print("SciPy, mismo símplex:", np.round(r.x, 8), r.fun, "|", r.message)
+r = minimize(mckinnon, [0.0, 0.0], method="Nelder-Mead")
+print("SciPy, su símplex por defecto:", np.round(r.x, 5), round(r.fun, 6))
+
+print("\ncuadrática con autovalores 1..10, presupuesto 1000 d evaluaciones")
+for n in [2, 8, 16, 32]:
+    lam = np.linspace(1, 10, n)
+    f = lambda x: 0.5 * np.dot(lam * x, x)
+    for adaptive in [False, True]:
+        r = minimize(f, np.ones(n), method="Nelder-Mead", options={"maxfev": 1000 * n, "xatol": 1e-12, "fatol": 1e-14, "adaptive": adaptive})
+        print(f"  d = {n:2d}  adaptive = {adaptive!s:5}  evaluaciones = {r.nfev:6d}   f / f0 = {r.fun / f(np.ones(n)):.1e}")
+```
+
+Both implementations, ours and SciPy’s, terminate “successfully” at $(0, 0)$, where $\norm{\grad f} = 1$: the Nelder-Mead stopping criterion looks at simplex size and value dispersion, and both are satisfied without the point being stationary. With another initial simplex, SciPy finds the minimum: the failure is fragile, and that is precisely why it is dangerous, because it gives no warning. The final table shows the other problem: with standard coefficients cost grows very rapidly with dimension and at $d = 32$ the method stalls; the adaptive version succeeds in every case.
+
+### Comparison by number of evaluations
+
+Using the functions from previous cells, compare four methods with the same budget of 4000 evaluations, on Rosenbrock and on a quadratic with Gaussian noise of standard deviation $0.01$, in dimensions 2 to 50. The true (noise-free) value of $f$ at each method’s returned point is reported.
+
+```python run title="Four methods, one budget"
+import numpy as np
+from scipy.optimize import minimize
+
+def rosen(x):
+    return np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2)
+
+def esfera(x):
+    return 0.5 * np.dot(x, x)
+
+def dos_puntos(f, x0, presupuesto, eta, sigma, rng):
+    x = np.array(x0, dtype=float)
+    for _ in range(presupuesto // 2):
+        u = rng.standard_normal(x.size)
+        x = x - eta * (f(x + sigma * u) - f(x - sigma * u)) / (2 * sigma) * u
+    return x
+
+B = 4000
+ruido = np.random.default_rng(7)
+ruidosa = lambda x: esfera(x) + 0.01 * ruido.standard_normal()
+problemas = [
+    ("Rosenbrock d=2", rosen, rosen, np.array([-1.2, 1.0]), 1e-3),
+    ("Rosenbrock d=10", rosen, rosen, np.zeros(10), 1e-4),
+    ("esfera ruidosa d=10", ruidosa, esfera, np.ones(10), 1 / 12),
+    ("esfera ruidosa d=50", ruidosa, esfera, np.ones(50), 1 / 52),
+]
+print(f"{'problema':21s} {'dos puntos':>11s} {'ES rangos':>10s} {'CMA-ES':>10s} {'Nelder-Mead':>12s}")
+for nombre, f, f_verdadera, x0, eta in problemas:
+    d = x0.size
+    x_zo = dos_puntos(f, x0, B, eta, 0.1, np.random.default_rng(0))
+    n_pares = 4 + d // 2
+    x_es, _ = es(f, x0, sigma=0.1, eta=0.05, n_pares=n_pares, n_iter=B // (2 * n_pares) - 1, rng=np.random.default_rng(0))
+    x_cma, _, _, _ = cma_es(f, x0, 0.5, np.random.default_rng(0), max_evals=B, f_target=-np.inf)
+    x_nm = minimize(f, x0, method="Nelder-Mead", options={"maxfev": B, "adaptive": True}).x
+    print(f"{nombre:21s} " + " ".join(f"{f_verdadera(x):10.2e}" for x in [x_zo, x_es, x_cma, x_nm]))
+```
+
+There is no universal winner, and the table shows why. On noiseless Rosenbrock, methods adapting to geometry make use of each evaluation: CMA-ES solves $d = 2$ to machine precision and adaptive Nelder-Mead reaches $10^{-8}$ even in $d = 10$, where CMA-ES has not yet finished learning a covariance of $10 \times 10$. The two fixed-step estimated-gradient methods advance at the speed of gradient descent in an ill-conditioned valley, that is, very slowly. With noise and increasing dimension the order reverses: Nelder-Mead gets lost in $d = 50$ because it compares noisy values and its simplex degenerates, while both gradient estimators, which average noise over hundreds of steps like SGD, are most robust. CMA-ES is in the middle: noise eventually slows the reduction of $\sigma$, and noisy problems use variants with explicit noise handling or larger populations.
+
+## Zeroth order at scale: MeZO
+
+Fine-tuning an LLM with Adam requires, in addition to parameters, their gradients, the two Adam moments and intermediate activations saved by backpropagation, about four times parameter memory plus activations (the <Ref to="m20.finetuning-memory-accounting">fine-tuning memory accounting</Ref>). Malladi et al. (2023) observed that the two-point estimator only needs **forward passes** and proposed MeZO (memory-efficient zeroth-order), a version of zeroth-order SGD (SPSA, by Spall) with an implementation trick that makes it fit in inference memory:
+
+1. Choose a seed $s$ and use it to perturb parameters **in place**: $\theta \leftarrow \theta + \eps\vb{z}$, generating $\vb{z} \sim \Normal(\vb{0}, \mat{I})$ tensor by tensor. Evaluate $\ell_+$.
+2. Regenerate $\vb{z}$ from the same seed and perform $\theta \leftarrow \theta - 2\eps\vb{z}$. Evaluate $\ell_-$. Regenerate and undo: $\theta \leftarrow \theta + \eps\vb{z}$.
+3. The estimated directional derivative is a single scalar, $p = (\ell_+ - \ell_-)/(2\eps)$. Regenerate $\vb{z}$ one last time and update $\theta \leftarrow \theta - \eta\,p\,\vb{z}$.
+
+$\vb{z}$ never exists in full in memory: the seed suffices. Memory is that of inference, without saved activations, gradients or optimizer state. According to the paper, this reduces memory up to 12-fold and allows a 30-billion-parameter model to be fine-tuned on a single 80 GB A100 GPU, where backpropagation fine-tuning only reaches 2700 million (2.7 billion). And it works despite gigantic $d$ because of the expected-descent theorem: what matters is local effective curvature rank, which is small when fine-tuning a pretrained model (especially with prompts framing the task as one the model already knows). The price is many more steps than Adam, although each is cheap.
+
+The following miniature compares MeZO with Adam on a small MLP, on CPU. It measures memory saved by autograd for the backward pass with `saved_tensors_hooks`, exactly what MeZO saves.
+
+```python run runtime=local title="MeZO in miniature"
+import time
+import torch
+from torch import nn
+
+torch.set_num_threads(2)
+device = "cpu"          # MeZO solo hace pasadas hacia delante: la CPU basta para la demostración
+g = torch.Generator().manual_seed(0)
+n, d_in = 512, 16
+X = torch.randn(n, d_in, generator=g)
+w_true = torch.randn(d_in, 1, generator=g)
+y = torch.tanh(X @ w_true) + 0.05 * torch.randn(n, 1, generator=g)
+
+def make_model():
+    torch.manual_seed(1)
+    return nn.Sequential(nn.Linear(d_in, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1)).to(device)
+
+loss_fn = nn.MSELoss()
+n_params = sum(p.numel() for p in make_model().parameters())
+
+def saved_bytes(fn):
+    """Bytes que autograd guarda para la pasada hacia atrás mientras se ejecuta fn()."""
+    total = [0]
+    def pack(t):
+        total[0] += t.numel() * t.element_size()
+        return t
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        fn()
+    return total[0]
+
+# Adam con retropropagación
+model = make_model()
+opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+act_adam = saved_bytes(lambda: loss_fn(model(X), y).backward())
+t = time.perf_counter()
+for step in range(300):
+    opt.zero_grad()
+    loss = loss_fn(model(X), y)
+    loss.backward()
+    opt.step()
+adam_loss, adam_t = loss.item(), time.perf_counter() - t
+estado = sum(s.numel() * s.element_size() for st in opt.state.values() for s in st.values() if torch.is_tensor(s) and s.dim() > 0)
+grads = sum(p.grad.numel() * p.grad.element_size() for p in model.parameters())
+
+# MeZO: dos puntos con la perturbación regenerada desde la semilla
+model = make_model()
+params = list(model.parameters())
+
+def perturb(seed, scale):
+    gen = torch.Generator(device=device).manual_seed(seed)
+    for p in params:
+        p.data.add_(scale * torch.randn(p.shape, generator=gen, device=device))
+
+@torch.no_grad()
+def mezo_step(seed, eps, lr):
+    perturb(seed, +eps);      lp = loss_fn(model(X), y).item()
+    perturb(seed, -2 * eps);  lm = loss_fn(model(X), y).item()
+    perturb(seed, +eps)                                  # vuelta a theta (salvo redondeo)
+    proj = (lp - lm) / (2 * eps)                         # derivada direccional estimada: un escalar
+    perturb(seed, -lr * proj)                            # theta <- theta - lr * proj * z
+    return (lp + lm) / 2
+
+act_mezo = saved_bytes(lambda: mezo_step(10**6, 1e-3, 0.0))
+t = time.perf_counter()
+hist = [mezo_step(step, 1e-3, 5e-3) for step in range(3000)]
+mezo_t = time.perf_counter() - t
+with torch.no_grad():
+    mezo_loss = loss_fn(model(X), y).item()
+    base = loss_fn(make_model()(X), y).item()
+
+kb = lambda b: f"{b / 1024:.0f} KB"
+print(f"parámetros: {n_params} ({kb(4 * n_params)} en float32)   pérdida inicial: {base:.4f}")
+print(f"Adam,  300 pasos ( 300 pasadas hacia delante y atrás): pérdida {adam_loss:.4f} en {adam_t:.2f} s")
+print(f"MeZO, 3000 pasos (6000 pasadas solo hacia delante):    pérdida {mezo_loss:.4f} en {mezo_t:.2f} s")
+print("MeZO, pérdida media en los pasos 1-100, 1451-1550 y 2901-3000:",
+      ", ".join(f"{sum(hist[a:a + 100]) / 100:.4f}" for a in (0, 1450, 2900)))
+print(f"memoria extra de Adam: activaciones guardadas {kb(act_adam)}, gradientes {kb(grads)}, momentos {kb(estado)}")
+print(f"memoria extra de MeZO: activaciones guardadas {kb(act_mezo)}, sin gradientes ni momentos")
+```
+
+MeZO loss decreases steadily, but with ten times as many steps it remains far from Adam’s: the effective dimension factor in action, in a small problem where backpropagation is very cheap. Memory accounting matters at scale: Adam’s saved activations grow with batch size and sequence length, and dominate in an LLM; MeZO saves none, and memory for parameters plus gradients plus moments becomes just parameters.
+
+## The professional version and when to use Bayesian optimization
+
+| Tool | Method | When |
+|---|---|---|
+| `scipy.optimize.minimize(method="Nelder-Mead", options={"adaptive": True})` | Nelder-Mead | $d \lesssim 10$, noiseless, as a quick first attempt |
+| `scipy.optimize.minimize(method="Powell")` | derivative-free line searches | small $d$, smooth functions |
+| `cma` package (Hansen), `pycma` | CMA-ES with restarts and box constraints | $d$ from 2 to a few hundred, multimodal, cheap or moderately expensive evaluations |
+| `nevergrad` (Meta) | collection (CMA, ES, DE, PSO) with automatic selector | compare black-box methods without implementing them |
+| custom implementation, Salimans style | ES with shared seeds | thousands of cores, large $d$, RL |
+| Optuna (TPE), BoTorch, scikit-optimize | Bayesian optimization | expensive evaluations, $d \lesssim 20$, budgets of tens to hundreds |
+
+When each evaluation is expensive, the question changes: algorithm cost per iteration no longer matters as much as extracting maximum information from each evaluation. <Ref to="m14.bayesian-optimization">Bayesian optimization</Ref> fits a probabilistic model of $f$ (a Gaussian process or a density estimator such as TPE) to all evaluations and chooses the next by maximizing an acquisition function balancing exploration and exploitation. Each decision costs seconds of computation, negligible compared with a ten-minute backtest; in exchange, the model scales poorly with number of evaluations (an exact Gaussian process costs $\bigO(n^3)$) and dimension (above about 20 variables models become uninformative).
+
+The practical rule summarizing the lesson:
+
+| Situation | Recommendation |
+|---|---|
+| gradient exists and automatic differentiation is available | always use the gradient |
+| huge $d$, cheap parallel evaluations, or limited memory | random estimators (ES, ZO-SGD, MeZO) |
+| $d$ from 2 to a few hundred, no gradient, cheap or moderate evaluations | CMA-ES |
+| $d \le 5$, no noise, something needed now | adaptive Nelder-Mead, with multiple starts |
+| derivative-free stationarity guarantee needed | pattern search or MADS |
+| expensive evaluations (minutes or hours), $d \lesssim 20$ | Bayesian optimization |
+
+## Common mistakes
+
+<Warning title="Zeroth order when the gradient is available">
+If $f$ is a differentiable program, automatic differentiation gives the exact gradient for a small multiple of the cost of $f$; any zeroth-order method pays a factor on the order of $d$ (or effective rank) in evaluations. With $d = 10^6$, that is the difference between minutes and years. An `if` or rounding in $f$ is not enough to rule out the gradient: it often exists almost everywhere and works, or a differentiable relaxation can be used.
+</Warning>
+
+<Warning title="Choosing σ without considering function scale">
+$\sigma$ has units of $\vb{x}$. With $\sigma$ too small, evaluation noise (or roundoff, if $f$ is large) is amplified as $\nu/\sigma$; with $\sigma$ too large, one optimizes $f_\sigma$, whose minimum can be far from that of $f$ and which in high dimension averages over a ball of radius $\sigma\sqrt{d}$. If variables have very different scales, normalize them first or use a method that learns per-coordinate scale, such as CMA-ES.
+</Warning>
+
+<Warning title="Confusing the best result found with a real improvement">
+Optimizing a noisy backtest with thousands of evaluations is a multiple-comparisons experiment: even if no configuration has a real advantage, the best tested one will look good. If estimated Sharpe ratios of 1000 configurations with no advantage are independent standard normals, the largest averages $3.24$ standard errors. The value of the found optimum is biased upward; evaluate it out of sample and account for the number of attempts, as in <Ref to="m28.probability-backtest-overfitting">probability of backtest overfitting</Ref> and the <Ref to="m05.multiple-testing-problem">multiple-testing problem</Ref>.
+</Warning>
+
+<Warning title="Trusting Nelder-Mead beyond a few dozen dimensions">
+With standard coefficients, Nelder-Mead stalls on well-conditioned quadratics from a few dozen variables, and its simplex can degenerate without warning even in two (McKinnon). If you use it, use the adaptive variant, restart from the best point with a new simplex and check the result with another method. Above about ten variables, CMA-ES is almost always a better choice.
+</Warning>
+
+<Warning title="Comparing methods by iterations instead of evaluations">
+One CMA-ES iteration costs $\lambda$ evaluations, one ES iteration with $n$ pairs costs $2n$, one Nelder-Mead iteration between 1 and $d + 2$, and a finite-difference gradient $d + 1$. Zeroth-order convergence plots are always drawn against evaluation count (or wall-clock time when parallelized).
+</Warning>
+
+## Exercises
+
+<ProofExercise id="gradiente-suavizada" title="The gradient of the smoothed function" difficulty={2} statement="If $f$ is measurable with polynomial growth and $f_\sigma(\vb{x}) = \E[f(\vb{x} + \sigma\vb{u})]$ with $\vb{u} \sim \Normal(\vb{0}, \mat{I}_d)$, then $\grad f_\sigma(\vb{x}) = \E[(f(\vb{x} + \sigma\vb{u}) - f(\vb{x}))\vb{u}]/\sigma$." setup="Let $\varphi_\sigma(\vb{z}) = (2\pi\sigma^2)^{-d/2}\exp(-\norm{\vb{z}}^2/(2\sigma^2))$ denote the density of $\Normal(\vb{0}, \sigma^2\mat{I})$." steps={[
+  { prompt: String.raw`How do you write $f_\sigma$ so it can be differentiated without differentiating $f$?`, options: [String.raw`Using the substitution $\vb{y} = \vb{x} + \sigma\vb{u}$: $f_\sigma(\vb{x}) = \int f(\vb{y})\,\varphi_\sigma(\vb{y} - \vb{x})\dd\vb{y}$. Now $\vb{x}$ appears only in the density.`, String.raw`Using Taylor: $f_\sigma(\vb{x}) = f(\vb{x}) + \tfrac{\sigma^2}{2}\tr\hess f(\vb{x}) + \cdots$`, String.raw`As $f_\sigma(\vb{x}) = \int f(\vb{x} + \sigma\vb{u})\,\varphi_1(\vb{u})\dd\vb{u}$ and differentiate inside $f$.`], answer: 0, optionNotes: [String.raw`Correct. It is a convolution, $f_\sigma = f * \varphi_\sigma$, and the derivative can fall on the smooth factor.`, String.raw`That expansion requires $f$ to be twice differentiable, and the claim holds for any measurable $f$ with polynomial growth.`, String.raw`Differentiating inside $f$ gives $\E[\grad f(\vb{x} + \sigma\vb{u})]$, but that only makes sense if $f$ is differentiable.`] },
+  { prompt: String.raw`What is $\grad_{\vb{x}}\,\varphi_\sigma(\vb{y} - \vb{x})$?`, options: [String.raw`$\varphi_\sigma(\vb{y} - \vb{x})\,(\vb{y} - \vb{x})/\sigma^2$.`, String.raw`$-\varphi_\sigma(\vb{y} - \vb{x})\,(\vb{y} - \vb{x})/\sigma^2$.`, String.raw`$\varphi_\sigma(\vb{y} - \vb{x})\,(\vb{y} - \vb{x})/\sigma$.`], answer: 0, optionNotes: [String.raw`Correct: the exponent is $-\norm{\vb{y} - \vb{x}}^2/(2\sigma^2)$, whose gradient with respect to $\vb{x}$ is $+(\vb{y} - \vb{x})/\sigma^2$.`, String.raw`That is the gradient with respect to $\vb{y}$. With respect to $\vb{x}$ the sign changes by the chain rule.`, String.raw`An $\sigma$ is missing: the exponent has $\sigma^2$ in the denominator.`] },
+  { prompt: String.raw`Why can differentiation pass inside the integral, and what results from undoing the substitution?`, options: [String.raw`For $\vb{x}$ in a bounded neighborhood, $\abs{f(\vb{y})}\,\norm{\vb{y} - \vb{x}}\,\varphi_\sigma(\vb{y} - \vb{x})$ is dominated by an integrable function (polynomial times Gaussian), and dominated convergence permits it. With $\vb{y} - \vb{x} = \sigma\vb{u}$ we get $\grad f_\sigma(\vb{x}) = \E[f(\vb{x} + \sigma\vb{u})\,\sigma\vb{u}]/\sigma^2 = \E[f(\vb{x} + \sigma\vb{u})\,\vb{u}]/\sigma$.`, String.raw`Because $f$ is continuous. We get $\E[f(\vb{x} + \sigma\vb{u})\,\vb{u}]/\sigma^2$.`, String.raw`Because the Gaussian has zero mean. We get $\E[f(\vb{x} + \sigma\vb{u})\,\vb{u}]$.`], answer: 0, optionNotes: [String.raw`Correct. Polynomial growth is exactly what is needed: the Gaussian tail beats any polynomial.`, String.raw`Continuity is neither sufficient nor necessary; what is needed is an integrable dominating function. And factor $\sigma\vb{u}$ contributes an $\sigma$ that cancels one of the two in the denominator.`, String.raw`Zero mean does not justify the exchange, and the factors of $\sigma$ were lost: $(\vb{y} - \vb{x})/\sigma^2 = \vb{u}/\sigma$.`] },
+  { prompt: String.raw`How does the difference $f(\vb{x} + \sigma\vb{u}) - f(\vb{x})$ appear?`, options: [String.raw`$\E[f(\vb{x})\,\vb{u}] = f(\vb{x})\,\E[\vb{u}] = \vb{0}$, so subtracting it does not change the expectation.`, String.raw`By Taylor, $f(\vb{x} + \sigma\vb{u}) \approx f(\vb{x}) + \sigma\grad f(\vb{x})\T\vb{u}$, and the error is negligible.`, String.raw`Because estimator variance is minimized by subtracting $f(\vb{x})$.`], answer: 0, optionNotes: [String.raw`Exactly. It is an identity, not an approximation, and for the same reason any constant (a baseline) can be subtracted.`, String.raw`No approximation or differentiability of $f$ is needed: the equality is exact.`, String.raw`Subtracting $f(\vb{x})$ often reduces variance, but that does not justify equal expectation; $\E[\vb{u}] = \vb{0}$ does.`] }
+]} conclusion="Therefore $\grad f_\sigma(\vb{x}) = \E[(f(\vb{x} + \sigma\vb{u}) - f(\vb{x}))\vb{u}]/\sigma$ without any differentiability assumption on $f$. Replacing $\vb{u}$ by $-\vb{u}$, which has the same law, and averaging the two expressions gives antithetic form $\E[(f(\vb{x} + \sigma\vb{u}) - f(\vb{x} - \sigma\vb{u}))\vb{u}]/(2\sigma)$." />
+
+<NumericExercise id="coste-dimension" title="The price of dimension" difficulty={1} question="The variance of the two-point estimator grows proportionally to dimension $d$. To obtain the same accuracy in the estimated gradient, how many times more evaluations does a problem with $d = 10^4$ need than one with $d = 100$?" answer={100} rtol={0.02} hints={[String.raw`Averaging $N$ directions divides variance by $N$: to keep it fixed, $N$ must grow as $d$.`, String.raw`With the exact formula, relative error is $(d + 1)/N$.`]} solution="If the variance of one estimate is $c\,d$, that of the mean of $N$ is $c\,d/N$, and keeping it fixed requires $N \propto d$. The ratio is $10^4/100 = 100$. With the exact theorem constant, $(d + 1)/N$, it is $10001/101 \approx 99.0$: practically the same. This is the same factor paid by finite differences, which require $d + 1$ evaluations per gradient." commonMistakes={{ "10": String.raw`That is the ratio of standard deviations, $\sqrt{100}$. Evaluation count follows variance, not its square root.`, "10000": String.raw`You squared it: the number of directions grows linearly with $d$, not $d^2$.`, "1": "Each estimate costs 2 evaluations in both dimensions, but the larger one needs many more for the same accuracy." }} />
+
+<CodeExercise id="es-gradient" title="ES with antithetic sampling and ranks" difficulty={3} prompt="Implement `es_gradient(f, x, sigma, n_pairs, rng)`, an evolution strategy estimator for **minimizing** $f$ (the step is `x - eta * g`). Exact conventions: (1) generate all perturbations with one call `eps = rng.standard_normal((n_pairs, x.size))`; (2) evaluate `f(x + sigma * eps[i])` for all `i` and then `f(x - sigma * eps[i])`, concatenating values in that order (first the `+`, then the `-`); (3) replace the `2 n_pairs` values by their centered ranks: the smallest receives −0.5, the largest +0.5, uniformly spaced, and ties receive the **mean** of their ranks; (4) return `g = sum_i (r_plus[i] - r_minus[i]) * eps[i] / (2 * n_pairs * sigma)`." starter={`import numpy as np
+
+def es_gradient(f, x, sigma, n_pairs, rng):
+    """Estimador ES antitético con rangos centrados (para minimizar f)."""
+    x = np.asarray(x, dtype=float)
+    # tu código: perturbaciones, evaluaciones, rangos centrados con empates promediados, combinación
+    return np.zeros_like(x)`} tests={`import numpy as np
+
+def _referencia(f, x, sigma, n_pairs, rng):
+    x = np.asarray(x, dtype=float)
+    eps = rng.standard_normal((n_pairs, x.size))
+    v = np.array([f(x + sigma * e) for e in eps] + [f(x - sigma * e) for e in eps])
+    orden = np.argsort(v, kind="stable")
+    r = np.empty(len(v))
+    r[orden] = np.arange(len(v), dtype=float)
+    _, inv = np.unique(v, return_inverse=True)
+    r = (np.bincount(inv, weights=r) / np.bincount(inv))[inv]
+    r = r / (len(v) - 1) - 0.5
+    return (r[:n_pairs] - r[n_pairs:]) @ eps / (2 * n_pairs * sigma)
+
+def _rosen(x):
+    return np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2)
+
+def test_forma():
+    "Devuelve un vector finito de la misma dimensión que x"
+    g = es_gradient(_rosen, np.zeros(4), 0.1, 8, np.random.default_rng(0))
+    g = np.asarray(g)
+    assert g.shape == (4,), f"forma {g.shape}, esperaba (4,)"
+    assert np.all(np.isfinite(g)), "hay valores no finitos"
+
+def test_direccion():
+    "En una función lineal apunta como su gradiente"
+    a = np.array([1.0, -2.0, 0.5, 3.0, -1.0])
+    g = np.asarray(es_gradient(lambda x: a @ x, np.zeros(5), 0.1, 2000, np.random.default_rng(1)))
+    assert np.linalg.norm(g) > 0, "g es el vector nulo"
+    cos = g @ a / (np.linalg.norm(g) * np.linalg.norm(a))
+    assert cos > 0.95, f"coseno con el gradiente = {cos:.3f}; ¿has invertido el signo o mezclado los pares?"
+
+def test_invariancia():
+    "Da exactamente lo mismo con transformaciones estrictamente crecientes de f"
+    x0 = np.array([-1.2, 1.0, 0.3])
+    g1 = es_gradient(_rosen, x0, 0.2, 10, np.random.default_rng(2))
+    g2 = es_gradient(lambda x: np.exp(_rosen(x) / 50), x0, 0.2, 10, np.random.default_rng(2))
+    g3 = es_gradient(lambda x: 3 * _rosen(x) + 7, x0, 0.2, 10, np.random.default_rng(2))
+    assert np.allclose(g1, g2) and np.allclose(g1, g3), "el resultado cambia al transformar f: ¿usas los valores en lugar de sus rangos?"
+
+def test_empates():
+    "Los empates reciben el rango medio: una f par alrededor de x da g = 0"
+    g = es_gradient(lambda x: np.sum(x ** 2), np.zeros(3), 0.5, 6, np.random.default_rng(3))
+    assert np.allclose(g, 0), f"con f(x + v) = f(x - v) cada par empata y g debe ser 0; obtuve {g}"
+    g = es_gradient(lambda x: 1.0, np.zeros(3), 0.5, 6, np.random.default_rng(3))
+    assert np.allclose(g, 0), "con f constante g debe ser 0"
+
+def test_referencia():
+    "Coincide con la implementación de referencia, con la misma semilla"
+    for seed, n in [(4, 5), (5, 12)]:
+        x0 = np.random.default_rng(seed).standard_normal(6)
+        g = es_gradient(_rosen, x0, 0.05, n, np.random.default_rng(seed))
+        ref = _referencia(_rosen, x0, 0.05, n, np.random.default_rng(seed))
+        assert np.allclose(g, ref), f"semilla {seed}: {np.round(g, 4)} frente a {np.round(ref, 4)}"
+`} solution={`import numpy as np
+
+def _rangos_centrados(v):
+    orden = np.argsort(v, kind="stable")
+    r = np.empty(len(v))
+    r[orden] = np.arange(len(v), dtype=float)
+    _, inv = np.unique(v, return_inverse=True)          # empates: media de sus rangos
+    r = (np.bincount(inv, weights=r) / np.bincount(inv))[inv]
+    return r / (len(v) - 1) - 0.5
+
+def es_gradient(f, x, sigma, n_pairs, rng):
+    x = np.asarray(x, dtype=float)
+    eps = rng.standard_normal((n_pairs, x.size))
+    fp = [f(x + sigma * e) for e in eps]
+    fm = [f(x - sigma * e) for e in eps]
+    r = _rangos_centrados(np.array(fp + fm, dtype=float))
+    return (r[:n_pairs] - r[n_pairs:]) @ eps / (2 * n_pairs * sigma)`} hints={["Ranks without ties come from inverting the permutation of `np.argsort`: `r[orden] = np.arange(n)`.", "For ties, `np.unique(v, return_inverse=True)` groups equal values; `np.bincount(inv, weights=r) / np.bincount(inv)` gives the mean rank of each group.", String.raw`Rank $k \in \{0, \dots, 2n - 1\}$ is mapped to $[-0.5, 0.5]$ with $k/(2n - 1) - 0.5$.`]} />
+
+<Quiz id="backtest-cinco" title="Five parameters, ten minutes" difficulty={2} question="You want to tune 5 continuous hyperparameters of a strategy. Each backtest takes 10 minutes and you have about 24 hours of computation on one machine. Which method is appropriate?" options={["Gradient descent with the two-point estimator.", "CMA-ES with default parameters.", "Bayesian optimization (Gaussian process or TPE), with out-of-sample validation of the result.", "Grid search with 10 values per parameter.", "Nelder-Mead from the current point."]} answer={2} optionNotes={["Each step costs 2 backtests and relative variance of one estimate is on the order of $d + 1 = 6$: with about 144 evaluations you would take around 70 noisy steps. And the backtest is piecewise constant: the smoothed gradient exists, but estimating it well would require many more evaluations.", String.raw`With $d = 5$, $\lambda = 4 + \lfloor 3\ln 5\rfloor = 8$: 144 evaluations are 18 generations, far too few to adapt covariance. CMA-ES shines with thousands of cheap evaluations.`, "Correct: about 144 evaluations in dimension 5 is the territory of Bayesian optimization, which uses all prior evaluations to decide the next; its model cost is negligible compared with 10 minutes. And because the maximum of many backtests is biased upward, the result must be validated out of sample.", "$10^5$ evaluations are nearly two years of computation; even if possible, trying so many configurations would greatly increase selection overfitting.", "Nelder-Mead compares noisy values and its simplex degenerates; with 144 evaluations and a piecewise-constant function it can easily shrink on a plateau without advancing."]} explanation="The decisive criterion is the evaluation budget versus dimension: with tens or hundreds of expensive evaluations and $d \lesssim 20$, a surrogate model that extracts information from each evaluation beats any method needing many evaluations per step." />
+
+<Quiz id="mckinnon-por-que" title="Why Nelder-Mead fails" difficulty={2} question="In McKinnon's example, Nelder-Mead converges to $(0, 0)$, which is not stationary, although $f$ is strictly convex and continuously differentiable. What is the underlying reason?" options={["Because $f$ is not twice differentiable at $x = 0$ and Nelder-Mead needs continuous curvature.", "Because the method accepts any improvement without requiring sufficient decrease tied to step size and does not control simplex geometry: inside contractions flatten it and it stops exploring the direction in which $f$ decreases.", "Because of roundoff: in exact arithmetic the simplex would find the minimum.", "Because the initial simplex is degenerate (its vertices are aligned).", "Because the reflection step is fixed, and a smaller reflection coefficient would work."]} answer={1} optionNotes={["Pattern search converges with only a Lipschitz gradient, which this $f$ has. The problem is not regularity of $f$, but the lack of safeguards in the method.", String.raw`Correct. No Nelder-Mead rule forces simplex size to reflect gradient information or prevents degeneration; pattern search has both (a failure implies $\norm{\grad f} \le L\Delta/(2\kappa)$), which is why it converges.`, "McKinnon's construction is exact: each iteration reproduces the preceding simplex at scale, independently of rounding.", "Vertices $(0, 0)$, $(1, 1)$ and $(0.843, -0.593)$ are not aligned: the initial simplex is perfectly nondegenerate.", "Changing coefficients changes which examples fail, but not the lack of guarantees: McKinnon gives counterexample families with different function parameters."]} explanation="Direct search guarantees come from two ingredients: a set of directions that positively spans space at each iteration, and a rule that reduces the step only when all fail. Nelder-Mead has neither." />
+
+<NumericExercise id="lambda-defecto" title="The default population" difficulty={1} question="How many samples per generation ($\lambda$) does CMA-ES use by default in dimension $d = 100$?" answer={17} hints={[String.raw`Hansen's rule is $\lambda = 4 + \lfloor 3\ln d\rfloor$, with natural logarithm.`]} solution="$3\ln 100 = 13.82$, so $\lambda = 4 + 13 = 17$ and $\mu = \lfloor 17/2\rfloor = 8$. Logarithmic growth is deliberate: small populations converge in fewer evaluations on unimodal functions; for multimodal functions $\lambda$ is increased on restarts (IPOP-CMA-ES)." commonMistakes={{ "18": String.raw`You rounded $13.82$ upward; the rule uses the integer part.`, "10": String.raw`You used $\log_{10}$: $3\log_{10}100 = 6$. The rule uses the natural logarithm.`, "50": String.raw`That would be $\mu$ with $\lambda = d$; the default population grows only logarithmically with $d$.` }} />
+
+<NumericExercise id="certificado-patrones" title="The certificate of a failure" difficulty={2} question="A coordinate search with directions $\{\pm\vb{e}_1, \dots, \pm\vb{e}_4\}$ in $\R^4$ fails with step $\Delta = 10^{-3}$ on a function with $10$-Lipschitz gradient. What upper bound does the theorem give for $\norm{\grad f(\vb{x})}$?" answer={0.01} rtol={0.01} hints={[String.raw`The bound is $L\Delta/(2\kappa(\mathcal{D}))$.`, String.raw`For $\{\pm\vb{e}_i\}$ in $\R^d$, $\kappa = 1/\sqrt{d}$.`]} solution="$\kappa = 1/\sqrt{4} = 1/2$, so $\norm{\grad f(\vb{x})} \le 10\cdot 10^{-3}/(2\cdot\tfrac12) = 0.01$. Each time $\Delta$ is divided by 2, so is the bound: $\Delta$ certifies near-stationarity, which Nelder-Mead cannot provide." commonMistakes={{ "0.005": String.raw`You used $\kappa = 1$, as if one direction always coincided with $-\grad f$. In the worst case it makes an angle whose cosine is $1/\sqrt{d}$.`, "0.02": String.raw`You forgot factor $\tfrac12$ in the descent lemma.`, "0.0025": String.raw`You multiplied by $\kappa$ instead of dividing.` }} />
+
+<Quiz id="rangos-invariancia" title="What ranks cannot see" difficulty={2} question="An ES with antithetic sampling and centered ranks minimizes $f$. Which replacements of $f$ produce **exactly** the same sequence of iterates (with the same seeds)?" options={["$5f + 2$", "$e^{f}$", "$-f$", "$f^2$, when $f$ can take negative values", String.raw`$\log(1 + e^{f})$`]} answer={[0, 1, 4]} optionNotes={["Yes: it is strictly increasing, so it preserves the order of any set of values.", "Yes: strictly increasing.", "No: it reverses order and ES would maximize $f$.", "No: $f^2$ is not monotonic on the reals; two points with $f = -3$ and $f = 2$ exchange order.", String.raw`Yes: function $t \mapsto \log(1 + e^t)$ is strictly increasing.`]} explanation="Rank-based methods (ES with ranks, CMA-ES) are invariant to any strictly increasing transformation of $f$. This is a huge advantage for functions of unknown scale or with outliers, and why CMA-ES does not need to normalize the objective." />
+
+## Summary
+
+<KeyIdea>Without a gradient, every method pays for information with evaluations: an estimated gradient costs on the order of $d$ evaluations (or the effective rank of curvature), CMA-ES invests evaluations in learning a preconditioner, direct search compares values on a template, and Bayesian optimization extracts the most from each costly evaluation using a model. Choosing well depends on dimension, noise and cost per evaluation.</KeyIdea>
+
+- The two-point estimator $\frac{f(\vb{x} + \sigma\vb{u}) - f(\vb{x} - \sigma\vb{u})}{2\sigma}\vb{u}$ is unbiased for the gradient of Gaussian smoothing $f_\sigma$, which exists even if $f$ is not differentiable. Its relative squared error is $(d + 1)/N$ with $N$ directions.
+- $\sigma$ is the resolution at which $f$ is viewed: small amplifies noise as $\nu/\sigma$, large biases toward $f_\sigma$. The value bias of smoothing is at most $L\sigma^2d/2$.
+- Zeroth-order rates are gradient rates multiplied by $d$, and that factor is unavoidable in general; with effective curvature rank $r$, the factor is $r + 2$. This is why MeZO works for LLMs.
+- Evolution strategies follow the gradient of a search distribution; antithetic sampling cancels even terms, ranks provide invariance to monotonic transformations and shared seeds enable parallelism by communicating only scalars.
+- CMA-ES adapts $\mat{C}$ using the covariance of successful steps (rank $\mu$) and path memory (rank one), and $\sigma$ by comparing path length to that of a random walk. On quadratics, $\mat{C}$ tends to be proportional to $\mat{H}^{-1}$.
+- Nelder-Mead is useful in low dimension but has no guarantees: McKinnon's counterexample takes it to a nonstationary point of a smooth convex function. Pattern search does converge, because every failure bounds $\norm{\grad f} \le L\Delta/(2\kappa)$.

@@ -48,7 +48,9 @@ const roundP = (lp: number) => {
   return Number(p.toPrecision(p < 0.01 ? 1 : 2));
 };
 
-export default function HoeffdingVsBernstein() {
+export default function HoeffdingVsBernstein({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const narrow = useNarrow();
   const [lp, setLp] = useState(Math.log10(0.01));
   const [ln, setLn] = useState(3);
@@ -106,7 +108,7 @@ export default function HoeffdingVsBernstein() {
     { key: 'H', label: 'Hoeffding', lo: p - eH, hi: p + eH, color: COL.H },
     { key: 'B', label: 'Bernstein', lo: p - eB, hi: p + eB, color: COL.B },
     { key: 'KL', label: 'Chernoff-KL', lo: p - kDown, hi: p + kUp, color: COL.KL },
-    { key: 'CLT', label: 'TCL (sin garantía)', lo: p - eT, hi: p + eT, color: COL.CLT },
+    { key: 'CLT', label: tr("TCL (sin garantía)", "CLT (no guarantee)"), lo: p - eT, hi: p + eT, color: COL.CLT },
   ];
   const span = 1.12 * Math.max(eH, kUp, eB);
   const d0 = Math.max(-0.02 - span, p - span);
@@ -125,15 +127,16 @@ export default function HoeffdingVsBernstein() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Baja $p$ hacia los sucesos raros y mira cómo se separan las dos curvas. Después mueve $n$ y busca el codo de Bernstein: a su izquierda, pendiente $-1$."
+      hint={tr("Baja $p$ hacia los sucesos raros y mira cómo se separan las dos curvas. Después mueve $n$ y busca el codo de Bernstein: a su izquierda, pendiente $-1$.", "Lower $p$ toward rare events and watch the curves separate. Then move $n$ and find the Bernstein elbow: to its left the slope is $-1$.")}
       controls={
         <>
-          <Slider label="Media $p$ (escala logarítmica)" value={lp} min={LP_MIN} max={LP_MAX} step={0.01} onChange={setLp} format={() => String(p)} />
-          <Slider label="Tamaño de muestra $n$" value={ln} min={LN_MIN} max={LN_MAX} step={0.01} onChange={setLn} format={() => intFmt(n)} />
+          <Slider label={tr("Media $p$ (escala logarítmica)", "Mean $p$ (logarithmic scale)")} value={lp} min={LP_MIN} max={LP_MAX} step={0.01} onChange={setLp} format={() => String(p)} />
+          <Slider label={tr("Tamaño de muestra $n$", "Sample size $n$")} value={ln} min={LN_MIN} max={LN_MAX} step={0.01} onChange={setLn} format={() => intFmt(n)} />
           <Segmented
-            label="Confianza $1 - \delta$"
+            label={tr("Confianza $1 - \\delta$", "Confidence $1 - \\delta$")}
             value={dk}
             options={[
               { value: '0.1', label: '90 %' },
@@ -146,19 +149,19 @@ export default function HoeffdingVsBernstein() {
       }
       readouts={
         <>
-          <Readout label="$\sigma^2 = p(1-p)$ frente al rango al cuadrado" value={`${sig(s2)} frente a 1`} />
-          <Readout label="Semianchura de Hoeffding" value={sig(eH)} color={COL.H} />
-          <Readout label="Semianchura de Bernstein" value={sig(eB)} color={COL.B} emphasis />
-          <Readout label="Términos de Bernstein: $\sqrt{2\sigma^2 L/n}$ y $bL/(3n)$" value={`${sig(bern.gauss)} y ${sig(bern.range)}`} />
+          <Readout label={tr("$\\sigma^2 = p(1-p)$ frente al rango al cuadrado", "$\\sigma^2 = p(1-p)$ versus squared range")} value={(locale === 'en' ? `${sig(s2)} versus 1` : `${sig(s2)} frente a 1`)} />
+          <Readout label={tr("Semianchura de Hoeffding", "Hoeffding half-width")} value={sig(eH)} color={COL.H} />
+          <Readout label={tr("Semianchura de Bernstein", "Bernstein half-width")} value={sig(eB)} color={COL.B} emphasis />
+          <Readout label={tr("Términos de Bernstein: $\\sqrt{2\\sigma^2 L/n}$ y $bL/(3n)$", "Bernstein terms: $\\sqrt{2\\sigma^2 L/n}$ and $bL/(3n)$")} value={(locale === 'en' ? `${sig(bern.gauss)} and ${sig(bern.range)}` : `${sig(bern.gauss)} y ${sig(bern.range)}`)} />
           <Readout label="Hoeffding / Bernstein" value={`${num(eH / eB, 1)}×`} />
-          <Readout label="Codo $n^* = b^2 L / (18\sigma^2)$" value={intFmt(nStar)} />
-          <Readout label="$n$ para error $p/10$: Hoeffding frente a Bernstein" value={`${sig(nH)} frente a ${sig(nB)}`} />
+          <Readout label={tr("Codo $n^* = b^2 L / (18\\sigma^2)$", "Elbow $n^* = b^2 L / (18\\sigma^2)$")} value={intFmt(nStar)} />
+          <Readout label={tr("$n$ para error $p/10$: Hoeffding frente a Bernstein", "$n$ for error $p/10$: Hoeffding versus Bernstein")} value={(locale === 'en' ? `${sig(nH)} versus ${sig(nB)}` : `${sig(nH)} frente a ${sig(nB)}`)} />
           <Callout tone={regimeFast ? 'good' : 'info'}>
             <RichText
               text={
                 regimeFast
-                  ? 'Régimen exponencial: domina el término de rango $bL/(3n)$ y la semianchura de Bernstein cae como $1/n$.'
-                  : 'Régimen gaussiano: domina $\\sqrt{2\\sigma^2 L/n}$; Bernstein es Hoeffding con $\\sigma^2$ en lugar de $1/4$.'
+                  ? tr("Régimen exponencial: domina el término de rango $bL/(3n)$ y la semianchura de Bernstein cae como $1/n$.", "Exponential regime: range term $bL/(3n)$ dominates, and Bernstein half-width falls as $1/n$.")
+                  : tr("Régimen gaussiano: domina $\\sqrt{2\\sigma^2 L/n}$; Bernstein es Hoeffding con $\\sigma^2$ en lugar de $1/4$.", "Gaussian regime: $\\sqrt{2\\sigma^2 L/n}$ dominates; Bernstein is Hoeffding with $\\sigma^2$ in place of $1/4$.")
               }
             />
           </Callout>
@@ -168,10 +171,10 @@ export default function HoeffdingVsBernstein() {
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Semianchura $\varepsilon$ del intervalo bilateral frente a $n$ (log-log)" />
+            <RichText text={tr("Semianchura $\\varepsilon$ del intervalo bilateral frente a $n$ (log-log)", "Two-sided interval half-width $\\varepsilon$ versus $n$ (log-log)")} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={Y_TICKS} xLabel="n (escala logarítmica)" yLabel="ε" ariaLabel="Semianchura de los intervalos de Hoeffding, Bernstein, Chernoff-KL y TCL frente al tamaño de muestra">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={Y_TICKS} xLabel={tr("n (escala logarítmica)", "n (logarithmic scale)")} yLabel="ε" ariaLabel={tr("Semianchura de los intervalos de Hoeffding, Bernstein, Chernoff-KL y TCL frente al tamaño de muestra", "Half-width of Hoeffding, Bernstein, Chernoff-KL and CLT intervals versus sample size")}>
               <path d={linePath(GRID, curves.T, sxA, syA)} fill="none" stroke={COL.CLT} strokeWidth={1.4} strokeDasharray="3 3" />
               <path d={linePath(GRID, curves.K, sxA, syA)} fill="none" stroke={COL.KL} strokeWidth={2} />
               <path d={linePath(GRID, curves.H, sxA, syA)} fill="none" stroke={COL.H} strokeWidth={2.4} />
@@ -188,27 +191,26 @@ export default function HoeffdingVsBernstein() {
               <circle cx={sxA(ln)} cy={syA(Math.log10(eH))} r={4.5} fill={COL.H} stroke="var(--viz-surface)" strokeWidth={1.5} />
               <circle cx={sxA(ln)} cy={syA(Math.log10(eB))} r={4.5} fill={COL.B} stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={sxA(LN_MIN + 0.08)} y={syA(curves.H[6]) - 8} color={COL.H}>
-                pendiente −1/2
-              </SvgText>
+                {tr(" pendiente −1/2 ", " slope −1/2 ")}</SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'Hoeffding (solo el rango)', color: COL.H, kind: 'line' },
-                { label: 'Bernstein (varianza y rango)', color: COL.B, kind: 'line' },
-                { label: 'Chernoff-KL (lado superior)', color: COL.KL, kind: 'line' },
-                { label: 'TCL: referencia asintótica', color: COL.CLT, kind: 'dash' },
+                { label: tr("Hoeffding (solo el rango)", "Hoeffding (range only)"), color: COL.H, kind: 'line' },
+                { label: tr("Bernstein (varianza y rango)", "Bernstein (variance and range)"), color: COL.B, kind: 'line' },
+                { label: tr("Chernoff-KL (lado superior)", "Chernoff-KL (upper side)"), color: COL.KL, kind: 'line' },
+                { label: tr("TCL: referencia asintótica", "CLT: asymptotic reference"), color: COL.CLT, kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Intervalos $p \\pm \\varepsilon$ con $n = ${intFmt(n).replace(/ /g, '\\,')}$`} />
+            <RichText text={(locale === 'en' ? `Intervals $p \\pm \\varepsilon$ with $n = ${intFmt(n).replace(/ /g, '\\,')}$` : `Intervalos $p \\pm \\varepsilon$ con $n = ${intFmt(n).replace(/ /g, '\\,')}$`)} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${wB} ${hB}`} width={wB} height={hB} role="img" aria-label="Intervalos de cada método alrededor de la media verdadera" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${wB} ${hB}`} width={wB} height={hB} role="img" aria-label={tr("Intervalos de cada método alrededor de la media verdadera", "Intervals for each method around the true mean")} style={{ display: 'block', maxWidth: '100%' }}>
               {ticksB.map((t, i) => (
                 <g key={i}>
                   <line x1={sxB(t.v)} x2={sxB(t.v)} y1={mB.t} y2={hB - mB.b} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -220,7 +222,7 @@ export default function HoeffdingVsBernstein() {
               {d0 < 0 && <rect x={mB.l} y={mB.t} width={Math.max(0, sxB(0) - mB.l)} height={hB - mB.t - mB.b} fill="var(--ink-3)" opacity={0.08} />}
               {d0 < 0 && (
                 <SvgText x={Math.max(mB.l + 4, sxB(0) - 4)} y={hB - mB.b - 4} anchor={sxB(0) - mB.l > 70 ? 'end' : 'start'} color="var(--ink-3)" size={10} weight={500}>
-                  {'imposible: < 0'}
+                  {tr("imposible: < 0", "impossible: < 0")}
                 </SvgText>
               )}
               <line x1={sxB(0)} x2={sxB(0)} y1={mB.t} y2={hB - mB.b} stroke="var(--viz-axis)" strokeWidth={1.25} />
@@ -245,7 +247,7 @@ export default function HoeffdingVsBernstein() {
             </svg>
           </div>
           <div style={{ ...panelTitle, fontWeight: 400, marginTop: '0.35rem' }}>
-            <RichText text="La franja gris es la parte del intervalo por debajo de 0: Hoeffding la incluye porque no sabe que la varianza es pequeña." />
+            <RichText text={tr("La franja gris es la parte del intervalo por debajo de 0: Hoeffding la incluye porque no sabe que la varianza es pequeña.", "The gray region is the part of the interval below 0: Hoeffding includes it because it does not know the variance is small.")} />
           </div>
         </div>
       </div>

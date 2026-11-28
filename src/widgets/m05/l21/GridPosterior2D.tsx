@@ -51,31 +51,32 @@ function sci(x: number): string {
   return `${(x / 10 ** e).toFixed(1)}×10${sup(e)}`;
 }
 
-function timeOf(evals: number): string {
+function timeOf(evals: number, en = false): string {
   const s = evals / RATE;
-  if (s < 1e-3) return 'menos de 1 ms';
+  if (s < 1e-3) return en ? 'less than 1 ms' : 'menos de 1 ms';
   if (s < 1) return `${(s * 1000).toFixed(0)} ms`;
   if (s < 60) return `${s.toFixed(1)} s`;
   if (s < 3600) return `${(s / 60).toFixed(1)} min`;
   if (s < 86400) return `${(s / 3600).toFixed(1)} h`;
-  if (s < 3.15e7) return `${(s / 86400).toFixed(1)} días`;
-  if (s < 3.15e10) return `${(s / 3.15e7).toFixed(1)} años`;
-  return 'más que la edad del universo';
+  if (s < 3.15e7) return `${(s / 86400).toFixed(1)} ${en ? 'days' : 'días'}`;
+  if (s < 3.15e10) return `${(s / 3.15e7).toFixed(1)} ${en ? 'years' : 'años'}`;
+  return en ? 'longer than the age of the universe' : 'más que la edad del universo';
 }
 
-function memOf(evals: number): string {
+function memOf(evals: number, en = false): string {
   const b = evals * 8;
   if (b < 1e3) return `${b.toFixed(0)} B`;
   if (b < 1e6) return `${(b / 1e3).toFixed(1)} kB`;
   if (b < 1e9) return `${(b / 1e6).toFixed(1)} MB`;
   if (b < 1e12) return `${(b / 1e9).toFixed(1)} GB`;
   if (b < 1e15) return `${(b / 1e12).toFixed(1)} TB`;
-  return 'imposible';
+  return en ? 'impossible' : 'imposible';
 }
 
 type View = 'map' | 'relief';
 
-export default function GridPosterior2D() {
+export default function GridPosterior2D({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [nI, setNI] = useState(2);
   const [mI, setMI] = useState(4);
   const [dim, setDim] = useState(2);
@@ -230,38 +231,44 @@ export default function GridPosterior2D() {
       : evals > 1e12
         ? { tone: 'warn' as const, text: `Con $d = ${dim}$ parámetros harían falta ${sci(evals)} evaluaciones (${timeOf(evals)} y ${memOf(evals)}): la rejilla ya no es una opción, y de ahí MCMC.` }
         : { tone: 'good' as const, text: `En 2D la rejilla de ${m}×${m} (${sci(evals2)} evaluaciones) reproduce el resultado exacto: el intervalo de $\\mu$ difiere un ${f2(100 * errLen, 2)} % en longitud.` };
+  const statusEn = evals2 < 400
+    ? `With ${m} points per axis the peak is poorly resolved: the grid interval for $\\mu$ has length ${f2(gq[1] - gq[0], 2)} versus ${f2(exact[1] - exact[0], 2)} exactly.`
+    : evals > 1e12
+      ? `With $d = ${dim}$ parameters, ${sci(evals)} evaluations would be needed (${timeOf(evals, true)} and ${memOf(evals, true)}): the grid is no longer an option, hence MCMC.`
+      : `In 2D, the ${m}×${m} grid (${sci(evals2)} evaluations) reproduces the exact result: the interval for $\\mu$ differs in length by ${f2(100 * errLen, 2)}%.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Baja la resolución a 6 o 10: el pico se esconde entre celdas. Después súbela y mira la barra de $\mu$ acercarse a la curva $t$ exacta. Por último, sube el número de parámetros $d$ y mira las barras de coste cruzar «1 año»."
+      hint={en ? 'Lower resolution to 6 or 10: the peak hides between cells. Then increase it and watch the $\\mu$ bars approach the exact $t$ curve. Finally, increase the number of parameters $d$ and watch the cost bars cross “1 year”.' : 'Baja la resolución a 6 o 10: el pico se esconde entre celdas. Después súbela y mira la barra de $\\mu$ acercarse a la curva $t$ exacta. Por último, sube el número de parámetros $d$ y mira las barras de coste cruzar «1 año».'}
       controls={
         <>
-          <Slider label="Número de datos $n$" value={nI} min={0} max={NS.length - 1} step={1} onChange={(v) => setNI(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Slider label="Puntos por eje de la rejilla $m$" value={mI} min={0} max={MS.length - 1} step={1} onChange={(v) => setMI(Math.round(v))} format={(v) => String(MS[Math.round(v)])} />
-          <Slider label="Parámetros $d$ de un modelo hipotético (coste $m^d$)" value={dim} min={1} max={10} step={1} onChange={(v) => setDim(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Segmented<View> label="Vista del posterior conjunto" value={view} options={[{ value: 'map', label: 'Mapa de calor' }, { value: 'relief', label: 'Relieve' }]} onChange={setView} />
+          <Slider label={en ? 'Number of observations $n$' : 'Número de datos $n$'} value={nI} min={0} max={NS.length - 1} step={1} onChange={(v) => setNI(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? 'Grid points per axis $m$' : 'Puntos por eje de la rejilla $m$'} value={mI} min={0} max={MS.length - 1} step={1} onChange={(v) => setMI(Math.round(v))} format={(v) => String(MS[Math.round(v)])} />
+          <Slider label={en ? 'Parameters $d$ of a hypothetical model (cost $m^d$)' : 'Parámetros $d$ de un modelo hipotético (coste $m^d$)'} value={dim} min={1} max={10} step={1} onChange={(v) => setDim(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Segmented<View> label={en ? 'Joint posterior view' : 'Vista del posterior conjunto'} value={view} options={[{ value: 'map', label: en ? 'Heat map' : 'Mapa de calor' }, { value: 'relief', label: en ? 'Relief' : 'Relieve' }]} onChange={setView} />
         </>
       }
       readouts={
         <>
-          <ReadRow label="Evaluaciones en esta rejilla 2D ($m^2$) · con $d$ parámetros ($m^d$)" value={`${sci(evals2)} · ${sci(evals)}`} color={C_GRID} emphasis />
-          <ReadRow label={`Tiempo a 10⁷ evaluaciones/s · memoria (8 B por punto)`} value={`${timeOf(evals)} · ${memOf(evals)}`} />
-          <ReadRow label="Intervalo del 95 % para $\mu$: rejilla · exacto ($t_{n-1}$)" value={`${ivl(gq[0], gq[1], 3)} · ${ivl(exact[0], exact[1], 3)}`} />
-          <ReadRow label="Media posterior de $\sigma$: rejilla · exacta" value={`${f2(gMeanSig, 3)} · ${f2(eMeanSig, 3)}`} />
+          <ReadRow label={en ? 'Evaluations on this 2D grid ($m^2$) · with $d$ parameters ($m^d$)' : 'Evaluaciones en esta rejilla 2D ($m^2$) · con $d$ parámetros ($m^d$)'} value={`${sci(evals2)} · ${sci(evals)}`} color={C_GRID} emphasis />
+          <ReadRow label={en ? 'Time at 10⁷ evaluations/s · memory (8 B per point)' : 'Tiempo a 10⁷ evaluaciones/s · memoria (8 B por punto)'} value={`${timeOf(evals, en)} · ${memOf(evals, en)}`} />
+          <ReadRow label={en ? '95% interval for $\\mu$: grid · exact ($t_{n-1}$)' : 'Intervalo del 95 % para $\\mu$: rejilla · exacto ($t_{n-1}$)'} value={`${ivl(gq[0], gq[1], 3)} · ${ivl(exact[0], exact[1], 3)}`} />
+          <ReadRow label={en ? 'Posterior mean of $\\sigma$: grid · exact' : 'Media posterior de $\\sigma$: rejilla · exacta'} value={`${f2(gMeanSig, 3)} · ${f2(eMeanSig, 3)}`} />
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Posterior conjunto de $(\\mu, \\sigma)$ con $n = ${n}$ datos normales y prior plano en $(\\mu, \\log\\sigma)$; rejilla de ${m} × ${m}`} />
+        <RichText text={en ? `Joint posterior of $(\\mu, \\sigma)$ with $n = ${n}$ normal observations and a flat prior on $(\\mu, \\log\\sigma)$; ${m} × ${m} grid` : `Posterior conjunto de $(\\mu, \\sigma)$ con $n = ${n}$ datos normales y prior plano en $(\\mu, \\log\\sigma)$; rejilla de ${m} × ${m}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, position: 'relative', height: h1 }}>
         {view === 'map' && <canvas ref={canvasRef} style={{ position: 'absolute', left: m1.l, top: m1.t, width: iw, height: ih, borderRadius: 2 }} aria-hidden="true" />}
-        <svg viewBox={`0 0 ${w} ${h1}`} width={w} height={h1} role="img" aria-label="Posterior conjunto de la media y la desviación típica calculado por rejilla" style={{ position: 'absolute', left: 0, top: 0, maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${w} ${h1}`} width={w} height={h1} role="img" aria-label={en ? 'Joint posterior of the mean and standard deviation calculated on a grid' : 'Posterior conjunto de la media y la desviación típica calculado por rejilla'} style={{ position: 'absolute', left: 0, top: 0, maxWidth: '100%' }}>
           <line x1={m1.l} x2={w - m1.r} y1={h1 - m1.b} y2={h1 - m1.b} stroke="var(--viz-axis)" strokeWidth={1.25} />
           <line x1={m1.l} x2={m1.l} y1={m1.t} y2={h1 - m1.b} stroke="var(--viz-axis)" strokeWidth={1.25} />
           {linearTicks(win.muR[0], win.muR[1], w < 420 ? 4 : 6).map((t, i) => (
@@ -272,11 +279,11 @@ export default function GridPosterior2D() {
               <text key={i} x={m1.l - 6} y={sySig(t.v) + 4} textAnchor="end" style={{ fontSize: 11, fill: 'var(--viz-text)', fontFamily: 'var(--font-sans)' }}>{t.label}</text>
             ))}
           <text x={(m1.l + w - m1.r) / 2} y={h1 - 5} textAnchor="middle" style={{ fontSize: 11.5, fill: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>μ</text>
-          <text x={m1.l + 4} y={m1.t - 2} style={{ fontSize: 11.5, fill: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>{view === 'map' ? 'σ' : 'σ crece hacia el fondo; la altura es la densidad'}</text>
+          <text x={m1.l + 4} y={m1.t - 2} style={{ fontSize: 11.5, fill: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>{view === 'map' ? 'σ' : en ? 'σ increases toward the back; height is density' : 'σ crece hacia el fondo; la altura es la densidad'}</text>
           {view === 'map' && (
             <g>
               <circle cx={sxMu(st.mean)} cy={sySig(Math.sqrt(st.ss / n))} r={4.5} fill="var(--viz-surface)" stroke="var(--ink)" strokeWidth={1.6} />
-              <SvgText x={sxMu(st.mean) + 8} y={sySig(Math.sqrt(st.ss / n)) - 6} color="var(--ink)" size={10.5}>EMV</SvgText>
+              <SvgText x={sxMu(st.mean) + 8} y={sySig(Math.sqrt(st.ss / n)) - 6} color="var(--ink)" size={10.5}>{en ? 'MLE' : 'EMV'}</SvgText>
             </g>
           )}
           {view === 'relief' && relief && (
@@ -289,9 +296,9 @@ export default function GridPosterior2D() {
         </svg>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.3rem' }}>
-        <RichText text="Marginal de $\mu$: barras sumando la rejilla en $\sigma$; curva, la $t$ de Student exacta" />
+        <RichText text={en ? 'Marginal of $\\mu$: bars sum the grid over $\\sigma$; curve is the exact Student $t$' : 'Marginal de $\\mu$: barras sumando la rejilla en $\\sigma$; curva, la $t$ de Student exacta'} />
       </div>
-      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={linearTicks(win.muR[0], win.muR[1], w < 420 ? 4 : 6)} yTicks={linearTicks(0, dmax, 3).map((t) => ({ ...t, label: f2(t.v, 1) }))} xLabel="μ" ariaLabel="Marginal de mu por rejilla frente a la t de Student exacta">
+      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={linearTicks(win.muR[0], win.muR[1], w < 420 ? 4 : 6)} yTicks={linearTicks(0, dmax, 3).map((t) => ({ ...t, label: f2(t.v, 1) }))} xLabel="μ" ariaLabel={en ? 'Grid marginal of mu versus exact Student t' : 'Marginal de mu por rejilla frente a la t de Student exacta'}>
         {dens.map((v, i) => (
           <rect key={i} x={sx2(grid.mus[i]) - bw / 2} y={sy2(v)} width={bw} height={Math.max(0, sy2(0) - sy2(v))} fill={C_GRID} opacity={0.45} />
         ))}
@@ -300,13 +307,13 @@ export default function GridPosterior2D() {
         <line x1={sx2(gq[1])} x2={sx2(gq[1])} y1={m2.t} y2={h2 - m2.b} stroke={C_GRID} strokeDasharray="3 3" />
       </Frame>
       <div style={{ ...panelTitle, marginTop: '0.3rem' }}>
-        <RichText text={`Coste de la rejilla con $m = ${m}$ puntos por eje: $\\log_{10}(m^d)$ evaluaciones frente al número de parámetros $d$`} />
+        <RichText text={en ? `Grid cost with $m = ${m}$ points per axis: $\\log_{10}(m^d)$ evaluations versus number of parameters $d$` : `Coste de la rejilla con $m = ${m}$ puntos por eje: $\\log_{10}(m^d)$ evaluaciones frente al número de parámetros $d$`} />
       </div>
-      <Frame width={w} height={h3} m={m3} sx={sx3} sy={sy3} xTicks={Array.from({ length: 10 }, (_, i) => ({ v: i + 1, label: String(i + 1) }))} yTicks={[0, 6, 12, 18, 24].map((v) => ({ v, label: v === 0 ? '1' : `10${sup(v)}` }))} xLabel="d (número de parámetros)" ariaLabel="Logaritmo del número de evaluaciones de la rejilla frente al número de parámetros"
+      <Frame width={w} height={h3} m={m3} sx={sx3} sy={sy3} xTicks={Array.from({ length: 10 }, (_, i) => ({ v: i + 1, label: String(i + 1) }))} yTicks={[0, 6, 12, 18, 24].map((v) => ({ v, label: v === 0 ? '1' : `10${sup(v)}` }))} xLabel={en ? 'd (number of parameters)' : 'd (número de parámetros)'} ariaLabel={en ? 'Log number of grid evaluations versus number of parameters' : 'Logaritmo del número de evaluaciones de la rejilla frente al número de parámetros'}
         overlay={
           <g>
             {ref3.map((r) => (
-              <SvgText key={r.label} x={m3.l + 4} y={r.label === '1 día' ? sy3(r.l) + 10 : sy3(r.l) - 3} color="var(--ink-3)" size={9.5}>{`${r.label} a 10⁷/s`}</SvgText>
+              <SvgText key={r.label} x={m3.l + 4} y={r.label === '1 día' ? sy3(r.l) + 10 : sy3(r.l) - 3} color="var(--ink-3)" size={9.5}>{en ? `${r.label === '1 segundo' ? '1 second' : r.label === '1 día' ? '1 day' : '1 year'} at 10⁷/s` : `${r.label} a 10⁷/s`}</SvgText>
             ))}
           </g>
         }
@@ -323,9 +330,9 @@ export default function GridPosterior2D() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'posterior por rejilla', color: C_GRID, kind: 'area' },
-            { label: '$t$ exacta (referencia)', color: C_EXACT, kind: 'line' },
-            { label: '$d$ elegido', color: 'var(--viz-5)', kind: 'area' },
+            { label: en ? 'grid posterior' : 'posterior por rejilla', color: C_GRID, kind: 'area' },
+            { label: en ? 'exact $t$ (reference)' : '$t$ exacta (referencia)', color: C_EXACT, kind: 'line' },
+            { label: en ? 'chosen $d$' : '$d$ elegido', color: 'var(--viz-5)', kind: 'area' },
           ]}
         />
       </div>

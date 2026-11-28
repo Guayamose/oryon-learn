@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Slider, Toggle, Button, Readout, Legend, Callout, RichText, ROLE, rng, type Vec2 } from '@/widgets/kit';
 import { phi, EdgeTicks, PointCloud, PlotText, panelTitle, cols, useNarrow, num } from './lib';
@@ -23,7 +25,8 @@ const stepCurve = (counts: number[], total: number): Vec2[] => {
   return pts;
 };
 
-export default function BorelBand() {
+export default function BorelBand({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [eps, setEps] = useState(0.35);
   const [showStrip, setShowStrip] = useState(true);
@@ -91,7 +94,7 @@ export default function BorelBand() {
   const H = narrow ? 260 : 320;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setEps(0.35);
@@ -99,23 +102,23 @@ export default function BorelBand() {
         setShowWedge(true);
         setSeed(2);
       }}
-      hint="Estrecha $\varepsilon$: las dos aproximaciones se pegan a la diagonal, pero sus histogramas de $x$ no se parecen. La franja da una campana; la cuña, que deja pasar más cuanto más lejos del origen, da una densidad con un hueco en $0$."
+      hint={en ? "Narrow $\\varepsilon$: both approximations approach the diagonal, but their $x$ histograms differ. The band gives a bell; the wedge, admitting more farther from the origin, gives a density with a gap at $0$." : "Estrecha $\\varepsilon$: las dos aproximaciones se pegan a la diagonal, pero sus histogramas de $x$ no se parecen. La franja da una campana; la cuña, que deja pasar más cuanto más lejos del origen, da una densidad con un hueco en $0$."}
       controls={
         <>
-          <Slider label="Anchura $\varepsilon$" value={eps} min={0.03} max={0.6} step={0.01} onChange={setEps} />
-          <Toggle label="Franja $\abs{Y - X} < \varepsilon$" checked={showStrip} onChange={setShowStrip} />
-          <Toggle label="Cuña $\abs{Y/X - 1} < \varepsilon$" checked={showWedge} onChange={setShowWedge} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+          <Slider label={en ? "Width $\\varepsilon$" : "Anchura $\\varepsilon$"} value={eps} min={0.03} max={0.6} step={0.01} onChange={setEps} />
+          <Toggle label={en ? "Band $\\abs{Y - X} < \\varepsilon$" : "Franja $\\abs{Y - X} < \\varepsilon$"} checked={showStrip} onChange={setShowStrip} />
+          <Toggle label={en ? "Wedge $\\abs{Y/X - 1} < \\varepsilon$" : "Cuña $\\abs{Y/X - 1} < \\varepsilon$"} checked={showWedge} onChange={setShowWedge} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New sample" : "Nueva muestra"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Puntos en la franja / en la cuña" value={`${res.nA} / ${res.nB}`} />
-          <Readout label="$\E\abs{X}$ en la franja (límite $0.564$)" value={num(res.eA, 3)} color={ROLE.u} emphasis />
-          <Readout label="$\E\abs{X}$ en la cuña (límite $0.886$)" value={num(res.eB, 3)} color={ROLE.e1} emphasis />
-          <Readout label="$\Pr(\abs{X} < 0.25)$ en franja / cuña (límites $0.276$ / $0.061$)" value={`${num(res.nearA, 3)} / ${num(res.nearB, 3)}`} />
+          <Readout label={en ? "Points in the band / wedge" : "Puntos en la franja / en la cuña"} value={`${res.nA} / ${res.nB}`} />
+          <Readout label={en ? "$\\E\\abs{X}$ in the band (limit $0.564$)" : "$\\E\\abs{X}$ en la franja (límite $0.564$)"} value={num(res.eA, 3)} color={ROLE.u} emphasis />
+          <Readout label={en ? "$\\E\\abs{X}$ in the wedge (limit $0.886$)" : "$\\E\\abs{X}$ en la cuña (límite $0.886$)"} value={num(res.eB, 3)} color={ROLE.e1} emphasis />
+          <Readout label={en ? "$\\Pr(\\abs{X} < 0.25)$ in band / wedge (limits $0.276$ / $0.061$)" : "$\\Pr(\\abs{X} < 0.25)$ en franja / cuña (límites $0.276$ / $0.061$)"} value={`${num(res.nearA, 3)} / ${num(res.nearB, 3)}`} />
           <Callout tone="warn">
-            <RichText text="Es el mismo suceso, $\{Y = X\}$, y dos aproximaciones razonables dan leyes límite **distintas**. La probabilidad condicionada a un suceso nulo no está definida por el suceso, sino por la partición (la variable) que se usa para acotarlo." />
+            <RichText text={en ? "It is the same event, $\\{Y = X\\}$, yet two reasonable approximations give **different** limiting laws. Probability conditioned on a null event is determined by the partition (the variable) used to enclose it." : "Es el mismo suceso, $\\{Y = X\\}$, y dos aproximaciones razonables dan leyes límite **distintas**. La probabilidad condicionada a un suceso nulo no está definida por el suceso, sino por la partición (la variable) que se usa para acotarlo."} />
           </Callout>
         </>
       }
@@ -123,9 +126,9 @@ export default function BorelBand() {
       <div style={cols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Dos maneras de acercarse a la diagonal $y = x$" />
+            <RichText text={en ? "Two ways to approach the diagonal $y = x$" : "Dos maneras de acercarse a la diagonal $y = x$"} />
           </div>
-          <Plot x={[-LIM, LIM]} y={[-LIM, LIM]} equal height={H} grid="major" xStep={1} yStep={1} ariaLabel="Muestras en la franja y en la cuña alrededor de la diagonal">
+          <Plot x={[-LIM, LIM]} y={[-LIM, LIM]} equal height={H} grid="major" xStep={1} yStep={1} ariaLabel={en ? "Samples in the band and wedge around the diagonal" : "Muestras en la franja y en la cuña alrededor de la diagonal"}>
             {showStrip && <Polygon points={stripPoly} fill={ROLE.u} fillOpacity={0.12} stroke={ROLE.u} width={1.3} />}
             {showWedge && <Polygon points={wedgeA} fill={ROLE.e1} fillOpacity={0.12} stroke={ROLE.e1} width={1.3} />}
             {showWedge && <Polygon points={wedgeB} fill={ROLE.e1} fillOpacity={0.12} stroke={ROLE.e1} width={1.3} />}
@@ -138,9 +141,9 @@ export default function BorelBand() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Ley de $X$ dentro de cada región, frente a su límite cuando $\varepsilon \to 0$" />
+            <RichText text={en ? "Law of $X$ within each region versus its limit as $\\varepsilon \\to 0$" : "Ley de $X$ dentro de cada región, frente a su límite cuando $\\varepsilon \\to 0$"} />
           </div>
-          <Plot x={[-LIM, LIM]} y={[-0.07, 0.95]} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={1} yStep={0.2} ariaLabel="Histogramas de x en la franja y en la cuña con sus densidades límite">
+          <Plot x={[-LIM, LIM]} y={[-0.07, 0.95]} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={1} yStep={0.2} ariaLabel={en ? "Histograms of x in the band and wedge with their limiting densities" : "Histogramas de x en la franja y en la cuña con sus densidades límite"}>
             <EdgeTicks xTicks={[-2, -1, 0, 1, 2]} yTicks={[0.2, 0.4, 0.6, 0.8]} fmt={(v) => num(v, v % 1 === 0 ? 0 : 1)} />
             {showStrip && <Curve points={histA} color={ROLE.u} width={2} />}
             {showWedge && <Curve points={histB} color={ROLE.e1} width={2} />}
@@ -152,10 +155,10 @@ export default function BorelBand() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'franja y su histograma', color: ROLE.u, kind: 'line' },
-            { label: 'límite de la franja: $\\mathrm{N}(0, 1/2)$', color: ROLE.u, kind: 'dash' },
-            { label: 'cuña y su histograma', color: ROLE.e1, kind: 'line' },
-            { label: 'límite de la cuña: $\\abs{x}\\,e^{-x^2}$', color: ROLE.e1, kind: 'dash' },
+            { label: (en ? "band and its histogram" : 'franja y su histograma'), color: ROLE.u, kind: 'line' },
+            { label: (en ? "band limit: $\\mathrm{N}(0, 1/2)$" : 'límite de la franja: $\\mathrm{N}(0, 1/2)$'), color: ROLE.u, kind: 'dash' },
+            { label: (en ? "wedge and its histogram" : 'cuña y su histograma'), color: ROLE.e1, kind: 'line' },
+            { label: (en ? "wedge limit: $\\abs{x}\\,e^{-x^2}$" : 'límite de la cuña: $\\abs{x}\\,e^{-x^2}$'), color: ROLE.e1, kind: 'dash' },
           ]}
         />
       </div>

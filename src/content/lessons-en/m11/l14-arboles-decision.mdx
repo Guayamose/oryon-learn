@@ -1,0 +1,947 @@
+---
+lesson: m11-l14
+status: completa
+summary: "Build classification and regression trees with CART: greedy recursive partitions minimizing impurity (Gini, entropy, variance). Implement efficient split search by sorting once per feature, handling categorical and missing values, and cost-complexity pruning. Explain tree instability, the flaw bagging and boosting turn into a strength."
+objectives:
+  - "Implement CART for classification and regression with O(n log n) best-split search per feature."
+  - "Compare Gini, entropy and classification error as criteria and justify why the last is not used to grow trees."
+  - "Find an optimal categorical split by ordering levels by target mean."
+  - "Apply cost-complexity pruning and choose α by cross-validation."
+  - "Handle missing values with surrogate splits or a default direction."
+  - "Measure a tree's instability under data perturbations."
+---
+
+import TreeBuilder from '@/widgets/m11/l14/TreeBuilder';
+import ImpurityChords from '@/widgets/m11/l14/ImpurityChords';
+import SplitSweep from '@/widgets/m11/l14/SplitSweep';
+import CategoricalOrder from '@/widgets/m11/l14/CategoricalOrder';
+import PruningPath from '@/widgets/m11/l14/PruningPath';
+import TreeInstability from '@/widgets/m11/l14/TreeInstability';
+
+## Motivation: a model that asks instead of adding
+
+All models in the module so far combine features by weighted sums or distances: linear and logistic regression compute $\vb{w}\T\vb{x} + b$, k-nearest neighbors measure $\norm{\vb{x} - \vb{x}_i}$ and SVM uses inner products. Three consequences have already cost you: features must be <Ref to="m11.feature-standardization">standardized</Ref>, interactions ($x_1 x_2$, a polynomial basis) built by hand, and <Ref to="m11.categorical-encoding">categorical features encoded</Ref> as numbers.
+
+A decision tree does something else: it asks. “Is $x_3 \le 2.5$?” If yes it asks a second question, perhaps about another feature; if no it asks another. At the end of the question chain is a leaf with a constant prediction. Its advantages follow:
+
+- **Automatic interactions.** The second question depends on the first answer, so the effect of $x_2$ may differ on each side of $x_1$. A linear model needs the $x_1 x_2$ term supplied; the tree discovers it.
+- **Invariance to monotone transformations.** A question $x_j \le t$ depends only on the order of $x_j$ values. Replace $x_j$ by $\log x_j$ or its rank and the tree makes exactly the same data partitions. No scaling is needed, and an outlier in $x_j$ pulls on nothing.
+- **Mixed types, missing values and cheap prediction.** Categoricals and missing values have their own treatments (seen here), and prediction costs tree depth.
+- **The building block of leading tabular models.** A single tree is rarely best, but averages of trees (<Ref to="m11.random-forest">random forests</Ref>) and sums of trees (<Ref to="m11.gradient-boosting-machine">gradient boosting</Ref>) are tabular benchmarks, as the <Ref to="m11-l24">module frontier</Ref> shows.
+
+Drawbacks are equally characteristic: prediction is piecewise constant (an oblique boundary becomes a staircase) and, above all, the tree is **unstable**: small data changes can change it greatly. This lesson builds CART (Classification And Regression Trees, Breiman, Friedman, Olshen and Stone, 1984) from scratch: partitions, impurity criteria, efficient split search, categoricals, pruning, missing values and instability, precisely the defect bagging and boosting turn into a strength in subsequent lessons.
+
+## The tree as a partition into rectangles
+
+<Definition title="Binary decision tree">
+A <Concept id="m11.decision-tree">decision tree</Concept> over $\R^d$ is a rooted binary tree whose internal nodes ask $x_j \le t$ (feature $j \in \{1, \dots, d\}$ and threshold $t \in \R$) and whose leaves $m$ carry constants $c_m$. To predict at $\vb{x}$, descend from the root: left if yes, right if no, until a leaf. If $R_m$ is the set of points ending in leaf $m$,
+
+$$
+f(\vb{x}) = \sum_{m=1}^{M} c_m \, \ind[\vb{x} \in R_m].
+$$
+</Definition>
+
+Every question cuts space with a hyperplane perpendicular to an axis, so each $R_m$ is the intersection of half-spaces $\{x_j \le t\}$ or $\{x_j > t\}$: a **rectangle** (product of intervals, some unbounded). The $M$ leaf rectangles are disjoint and cover $\R^d$: a tree partitions space into axis-aligned rectangles with a constant function in each. The tree structure from <Ref to="m01-l15">discrete mathematics</Ref> describes the partition: each root-to-leaf path lists inequalities defining its rectangle. Read backwards, each path is a rule “if $x_3 \le 2.5$ and $x_1 > 0.7$, then class 1”: a small tree is a set of readable rules, hence its place among interpretable models in the <Ref to="m30.interpretability-taxonomy">interpretability section</Ref>.
+
+Which constant goes in each leaf? Given a partition, the problem separates: empirical loss is a sum of terms, one per leaf, each depending only on its $c_m$. The best value minimizes mean loss of leaf examples, familiar from <Ref to="m11.regression-loss-functions">loss functions</Ref>:
+
+- with squared loss, the leaf response mean $\bar y_m$;
+- with 0–1 loss, the leaf majority class;
+- with logistic or Brier loss, class-proportion vector $\hat{\vb{p}}_m$ (so a classification tree gives probabilities: leaf frequencies).
+
+Learning a tree therefore means choosing a partition. Empirical tree risk with optimal constants is $\sum_m (n_m/n)\, i(R_m)$, where $n_m$ is the example count in leaf $m$ and $i$ measures how poorly its best constant performs. That number is leaf impurity and decides where to split.
+
+<Figure title="Build the tree by hand" interactive caption="Each point is a two-class example from an explicit model: $x_1, x_2$ uniform on $[0, 1]$ and class 1 with probability 0.9 inside an L-shaped region (0.1 outside), fixed seed. Choose orientation and click within a leaf to split it. The readout gives weighted Gini for your tree and greedy CART with the same leaf count (best-first growth, as with `max_leaf_nodes`). Activate ‘Mostrar la elección de CART’ (show CART choice): the step curve gives each threshold’s gain along the selected leaf’s axis, and CART picks its maximum. Then try exclusive-or: what does the root curve look like?">
+  <TreeBuilder locale="en" client:visible />
+</Figure>
+
+Two things the figure shows. The gain curve is **stepwise**: it changes only when the threshold crosses a point, so with $n_t$ points at a node there are at most $n_t - 1$ distinct splits per feature; CART evaluates them all and keeps the best. For exclusive-or the root curve is almost flat: no isolated split separates classes, although two levels nearly separate them. A hand-built four-leaf tree beats greedy CART with four leaves there. We return to this when discussing search.
+
+## Measuring node impurity
+
+Let $t$ be a node with $n_t$ examples and class proportions $p_k = n_{t,k}/n_t$, $k = 1, \dots, K$.
+
+<Definition title="Impurity measures">
+The <Concept id="m11.impurity-measures">impurity measures</Concept> of a classification node are
+
+$$
+E(t) = 1 - \max_k p_k, \qquad G(t) = \sum_{k=1}^K p_k(1 - p_k) = 1 - \sum_{k=1}^K p_k^2, \qquad H(t) = -\sum_{k=1}^K p_k \log_2 p_k,
+$$
+
+the **classification error**, **Gini index** and **entropy** (the <Ref to="m07.shannon-entropy">Shannon entropy</Ref> of the node class distribution, with $0 \log 0 = 0$). In regression impurity is the **variance** of node responses, $V(t) = \frac{1}{n_t}\sum_{i \in t}(y_i - \bar y_t)^2$.
+
+A split $s$ sending $n_L$ examples to left child $t_L$ and $n_R$ to right child $t_R$ has **gain** (impurity reduction)
+
+$$
+\Delta i(s, t) = i(t) - \frac{n_L}{n_t}\, i(t_L) - \frac{n_R}{n_t}\, i(t_R).
+$$
+</Definition>
+
+Gain is measured within the node. Reduction in total tree impurity $\sum_m (n_m/n)\, i(R_m)$ when splitting $t$ is $(n_t/n)\,\Delta i(s, t)$: an excellent split at a small node counts little. This is the quantity summed by scikit-learn impurity-reduction feature importance, whose bias you will study in the <Ref to="m11.impurity-importance-bias">random forest lesson</Ref>.
+
+Each impurity is the risk of the best node constant under a specific loss, explaining which suits each task:
+
+- **Error and 0–1 loss.** The best constant is majority class and fails on fraction $1 - \max_k p_k$.
+- **Gini and squared loss on one-hot.** Predicting vector $\vb{q}$ for every node example gives mean Brier loss $\frac{1}{n_t}\sum_i \norm{\vb{e}_{y_i} - \vb{q}}^2$, minimized at $\vb{q} = \vb{p}$ with value $\sum_k p_k(1 - p_k) = G(t)$: total variance of the one-hot vector. With two classes $G = 2p(1 - p)$ is twice the variance of a 0/1 label, so **a two-class Gini tree chooses the same splits as a least-squares regression tree on $y \in \{0, 1\}$**. The first lab cell checks it.
+- **Entropy and log loss.** Mean log loss of predicting $\vb{q}$ is $-\sum_k p_k \log_2 q_k$, minimized at $\vb{q} = \vb{p}$ (Gibbs inequality) with value $H(t)$. Entropy gain is then $H(Y) - H(Y \given S)$ in the node, with $S$ the split side: <Ref to="m07.conditional-entropy">conditional entropy</Ref> subtracted from entropy, i.e. <Ref to="m07.mutual-information">mutual information</Ref> between label and answer. Hence **information gain**.
+- **Variance and squared loss.** The best constant is the mean and its mean loss is variance.
+
+### Why trees are not grown using error
+
+The key is that parent proportions are the weighted average of children’s: $\vb{p}_t = w_L \vb{p}_L + w_R \vb{p}_R$ with $w_L = n_L/n_t$, $w_R = n_R/n_t$. Gain is then the difference between a function at an average and the average of the function, Jensen’s inequality territory.
+
+<Theorem title="Concavity and gain">
+Let $i$ be impurity depending only on proportions, $i(t) = \phi(\vb{p}_t)$, with $\phi$ concave on the simplex. Then $\Delta i(s, t) \ge 0$ for every split $s$. If $\phi$ is strictly concave, $\Delta i(s, t) = 0$ if and only if $\vb{p}_L = \vb{p}_R$.
+</Theorem>
+
+<Proof>
+By concavity $\phi(\vb{p}_t) = \phi(w_L \vb{p}_L + w_R \vb{p}_R) \ge w_L\phi(\vb{p}_L) + w_R\phi(\vb{p}_R)$, which is $\Delta i \ge 0$. If $\phi$ is strictly concave and $\vb{p}_L \neq \vb{p}_R$, with $w_L, w_R \in (0, 1)$ the inequality is strict. If $\vb{p}_L = \vb{p}_R$, also $\vb{p}_t = \vb{p}_L$ and all three terms agree.
+</Proof>
+
+Gini is strictly concave (you will prove it in an exercise), as is entropy. Error is not: $1 - \max_k p_k$ is concave (one minus a maximum of linear functions, which is convex) but **linear** in each simplex region where the majority class does not change. That produces its defect.
+
+<Theorem label="Corollary" title="Error is blind to many good splits">
+If parent majority class $k^*$ is also majority in both children, error gain is exactly zero: $\Delta E(s, t) = 0$.
+</Theorem>
+
+<Proof>
+$E(t_L) = 1 - p_{L,k^*}$ and $E(t_R) = 1 - p_{R,k^*}$, so $w_L E(t_L) + w_R E(t_R) = 1 - (w_L p_{L,k^*} + w_R p_{R,k^*}) = 1 - p_{t,k^*} = E(t)$.
+</Proof>
+
+Example: a node with 70 positives and 30 negatives splits into $(40, 5)$ and $(30, 25)$. Both children remain majority positive, so error does not move: $0.30$ before and $0.30$ after. But the left child is nearly pure (89 % positive), and the nearly balanced right child can profitably split again. Gini gives gain $0.058$ and entropy $0.108$ bits. A tree grown by error would see zero gain on this and many neighboring splits: it would either stop or choose randomly.
+
+The second defect appears in *The Elements of Statistical Learning* (section 9.2.3): a node with 400 of each class and two candidate splits, A with children $(300, 100)$ and $(100, 300)$, B with $(200, 400)$ and $(200, 0)$. Both leave 25 % error but B makes one child pure. Gini prefers B ($0.167$ versus $0.125$), as does entropy ($0.311$ versus $0.189$ bits). A pure child is a finished leaf; one at 75 % still needs work.
+
+<Figure title="Gini, entropy and error" interactive caption="Three binary-node impurities versus positive proportion $p$ (entropy divided by two so all equal $0.5$ at $p = 1/2$). Each child is a point on each curve and their weighted average is the hollow point on the chord at parent $p$. The vertical bar between curve and chord is gain. Start with 70/30: the red error chord lies on its curve. Move counts until one child crosses $p = 1/2$, then compare ESL splits A and B.">
+  <ImpurityChords locale="en" client:visible />
+</Figure>
+
+None of this makes error useless: it is what you ultimately minimize and what CART used to evaluate pruning. It cannot **guide growth**, a greedy search needing a signal rewarding purer nodes even before majority changes. Gini and entropy differ little in practice: on 232 of 300 random lab nodes they choose exactly the same split and, when not, entropy’s split achieves 94 % of best-split Gini gain on average. Gini is slightly cheaper (no logarithms) and scikit-learn’s default.
+
+## Finding the best split
+
+At a node with $n_t$ examples and $d$ features, how many splits must be examined? For feature $j$, split $x_j \le t$ depends only on which examples lie on each side, changing only when $t$ crosses an observed value. Sort distinct values $v_1 < v_2 < \dots < v_r$ of $x_j$ at the node; the distinct splits are $r - 1 \le n_t - 1$ separating $v_i$ from $v_{i+1}$. Representing them needs a convention: scikit-learn uses midpoint $(v_i + v_{i+1})/2$, other implementations $v_i$ itself. Training data are unaffected, but a new point between $v_i$ and $v_{i+1}$ is not.
+
+Evaluating each threshold separately costs $\bigO(n_t)$ (count each side) and there are $n_t - 1$: $\bigO(n_t^2)$ per feature. The observation reducing this to $\bigO(n_t \log n_t)$ is that impurities depend on a few **sufficient statistics** per side, updated in $\bigO(1)$ when an example crosses the threshold:
+
+- in classification, class counts $(n_{L,1}, \dots, n_{L,K})$; right-side counts are node totals minus left;
+- in regression, $(n_L, S_L, Q_L)$ with $S_L = \sum_{L} y_i$ and $Q_L = \sum_{L} y_i^2$.
+
+<Definition title="Sorted split search">
+CART’s <Concept id="m11.split-search">best-split search</Concept>, for each node feature $j$: (1) sort examples by $x_j$ in $\bigO(n_t \log n_t)$ (e.g. <Ref to="m08.mergesort">mergesort</Ref>); (2) sweep the sorted list moving one example at a time from right to left and updating statistics; (3) at each position where the next value differs (and both sides meet minimum leaf size), compute gain from statistics; (4) return the maximum. The node splits on the best (feature, threshold) pair among $d$ features.
+</Definition>
+
+In regression gain is computed without revisiting data. For a node $\sum_i (y_i - \bar y)^2 = Q - S^2/n$, so the sum-of-squares reduction is:
+
+<Derivation steps={[
+  { tex: String.raw`\Delta\mathrm{SSE} = \mathrm{SSE} - \mathrm{SSE}_L - \mathrm{SSE}_R`, note: "Parent sum of squares minus the two children’s." },
+  { tex: String.raw`= (Q - S^2/n) - \textstyle\sum_{h = L, R} (Q_h - S_h^2/n_h)`, note: "Each sum of squares written as Q − S²/n using node statistics." },
+  { tex: String.raw`= \frac{S_L^2}{n_L} + \frac{S_R^2}{n_R} - \frac{S^2}{n}`, note: "Quadratic terms cancel because Q = Q_L + Q_R: the sweep does not even need Q." },
+  { tex: String.raw`= \frac{n_L n_R}{n}\,(\bar y_L - \bar y_R)^2`, note: "Substitute S_L = n_L ȳ_L, S_R = n_R ȳ_R, S = S_L + S_R and simplify: gain is large when side means are far apart and both sides have many examples." }
+]} />
+
+Dividing by $n$ gives variance gain $\Delta V$ from the definition. The last form shows what the criterion rewards: separating different means without leaving one side very small. The same holds for two-class Gini, twice the variance of a 0/1 label: $\Delta G = 2\,\frac{n_L n_R}{n^2}(p_L - p_R)^2$.
+
+<Figure title="The best-split sweep" interactive caption="24 points from an explicit model ($x$ uniform on $[0, 10]$, $y$ a step plus normal noise of standard deviation $0.45$, fixed seed), already sorted by $x$. Each step moves one point right to left, changing only $n_L$, $S_L$, $n_R$ and $S_R$, each with one sum. Below: sum-of-squares reduction at each threshold; the circle marks the best so far. Compare addition counts with recalculating every split from scratch. With ‘Solo ruido’ (noise only), does the sweep find a split anyway?">
+  <SplitSweep locale="en" client:visible />
+</Figure>
+
+With step data the maximum falls at the jump. With ‘Solo ruido’ the curve also has a maximum and this sample’s is at an extreme: the best split leaves one point on the left and still reduces sum of squares by 17 %. This is impurity criteria’s preference for extreme splits, already analyzed by Breiman et al.: among many splits without signal, those isolating a few extreme points tend to give greatest apparent gain. Hence `min_samples_leaf` and pruning.
+
+### Cost of growing a tree
+
+With the sweep, splitting a node costs $\bigO(d\, n_t \log n_t)$. Nodes at one depth partition the $n$ examples, so processing a whole level costs $\bigO(d\, n \log n)$. Total depends on tree shape:
+
+- **Balanced**, depth $\approx \log_2 n$: $\bigO(d\, n \log^2 n)$. This is <Ref to="m08.divide-and-conquer">divide-and-conquer</Ref> recurrence $T(n) = 2T(n/2) + \bigO(d\, n\log n)$.
+- **Degenerate**, if each split separates one example: depth $n - 1$ and $\bigO(d\, n^2 \log n)$.
+- **With presorting**: sort each feature once at the root and pass each child its already sorted list (stable partition costs $\bigO(n_t)$); each level costs $\bigO(d\,n)$ and the balanced tree $\bigO(d\, n\log n)$. Older scikit-learn versions offered `presort`; today each node sorts, while boosting libraries replace sorting with <Ref to="m11.histogram-split-finding">histograms</Ref> of around 256 values.
+
+Chapter 5 of Louppe’s thesis (2014) analyzes this in detail for trees and forests.
+
+<CodeExercise id="best-split" title="The sweep by hand" difficulty={2} prompt="Implement `best_split(x, y, criterion)` for continuous feature `x` (array of shape `(n,)`, possibly repeated values). `criterion` is `'gini'` or `'entropy'` (then `y` contains integers 0 to K − 1) or `'mse'` (then `y` is real and impurity is variance). Return `(t, ganancia)`: threshold `t` (midpoint between consecutive distinct `x` values) maximizing $i(\text{padre}) - \tfrac{n_L}{n} i(L) - \tfrac{n_R}{n} i(R)$ with `x <= t` on the left, and its gain. If all `x` values are equal, return `(None, None)`. It must cost $\bigO(n\log n)$: a test runs it with $n = 20\,000$." starter={`import numpy as np
+
+def best_split(x, y, criterion):
+    """Mejor corte x <= t de una variable continua por barrido ordenado."""
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y)
+    # tu código: ordena, acumula los estadísticos de la izquierda, deduce los de la derecha,
+    # descarta las posiciones en las que el siguiente valor es igual y toma el máximo
+    return None, None`} tests={`import numpy as np
+import time
+
+def _imp(y, crit):
+    y = np.asarray(y)
+    if crit == "mse":
+        return float(np.var(y))
+    p = np.bincount(y) / len(y)
+    if crit == "gini":
+        return float(1 - np.sum(p ** 2))
+    p = p[p > 0]
+    return float(-np.sum(p * np.log2(p)))
+
+def _gain_at(x, y, crit, t):
+    L = x <= t
+    w = L.mean()
+    return _imp(y, crit) - w * _imp(y[L], crit) - (1 - w) * _imp(y[~L], crit)
+
+def _bruta(x, y, crit):
+    v = np.unique(x)
+    best = -np.inf
+    for a, b in zip(v[:-1], v[1:]):
+        best = max(best, _gain_at(x, y, crit, (a + b) / 2))
+    return best
+
+def _check(x, y, crit):
+    t, g = best_split(x, y, crit)
+    gb = _bruta(x, y, crit)
+    assert t is not None, "devuelve None aunque hay cortes posibles"
+    assert abs(g - gb) < 1e-9, f"{crit}: la mejor ganancia es {gb:.6f}, devolviste {g}"
+    assert abs(_gain_at(x, y, crit, t) - gb) < 1e-9, f"{crit}: el umbral {t} no consigue la ganancia máxima"
+    assert not np.any(x == t), f"el umbral {t} coincide con un valor observado: debe ser un punto medio"
+
+def test_gini():
+    "Gini: misma ganancia que la fuerza bruta"
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        x = rng.normal(size=150)
+        _check(x, (x + rng.normal(size=150) > 0.2).astype(int), "gini")
+
+def test_entropia_tres_clases():
+    "Entropía con tres clases"
+    rng = np.random.default_rng(1)
+    x = rng.uniform(size=200)
+    y = np.digitize(x + 0.2 * rng.normal(size=200), [0.33, 0.66])
+    _check(x, y, "entropy")
+
+def test_mse():
+    "Regresión: reducción de la varianza"
+    rng = np.random.default_rng(2)
+    x = rng.uniform(0, 10, size=180)
+    _check(x, np.sin(x) + 0.3 * rng.normal(size=180), "mse")
+
+def test_empates():
+    "Valores repetidos: nunca separa dos ejemplos con el mismo x"
+    rng = np.random.default_rng(3)
+    x = np.round(rng.normal(size=300), 1)
+    _check(x, (x + rng.normal(size=300) > 0).astype(int), "gini")
+
+def test_constante():
+    "Variable constante: (None, None)"
+    t, g = best_split(np.ones(10), np.arange(10) % 2, "gini")
+    assert t is None and g is None, f"esperaba (None, None), obtuve ({t}, {g})"
+
+def test_rapido():
+    "n = 20000 en menos de 3 segundos"
+    rng = np.random.default_rng(4)
+    x = rng.normal(size=20000)
+    y = (x + rng.normal(size=20000) > 0).astype(int)
+    t0 = time.perf_counter()
+    t, g = best_split(x, y, "gini")
+    assert time.perf_counter() - t0 < 3, "demasiado lento: ¿estás recalculando cada corte desde cero?"
+    assert t is not None and abs(t) < 0.5, f"el corte debería estar cerca de 0, obtuve {t}"
+`} solution={`import numpy as np
+
+def best_split(x, y, criterion):
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y)
+    n = len(x)
+    o = np.argsort(x, kind="stable")
+    xs, ys = x[o], y[o]
+    nl = np.arange(1, n)
+    nr = n - nl
+    if criterion == "mse":
+        ys = ys.astype(float)
+        cs, cq = np.cumsum(ys)[:-1], np.cumsum(ys * ys)[:-1]
+        S, Q = ys.sum(), (ys * ys).sum()
+        imp = lambda s, q, m: q / m - (s / m) ** 2
+        parent = imp(S, Q, n)
+        hijos = (nl * imp(cs, cq, nl) + nr * imp(S - cs, Q - cq, nr)) / n
+    else:
+        Y = np.eye(int(ys.max()) + 1)[ys]
+        left = np.cumsum(Y, axis=0)[:-1]
+        tot = Y.sum(axis=0)
+        def imp(c, m):
+            p = c / np.asarray(m, dtype=float)[..., None]
+            if criterion == "gini":
+                return 1 - (p ** 2).sum(-1)
+            return -(p * np.log2(np.where(p > 0, p, 1.0))).sum(-1)
+        parent = imp(tot, np.array(n))
+        hijos = (nl * imp(left, nl) + nr * imp(tot - left, nr)) / n
+    valid = xs[1:] > xs[:-1]
+    if not valid.any():
+        return None, None
+    gain = np.where(valid, parent - hijos, -np.inf)
+    i = int(np.argmax(gain))
+    return (xs[i] + xs[i + 1]) / 2, float(gain[i])`} hints={["Sort once with np.argsort and work with xs = x[o], ys = y[o].", "Use np.cumsum to obtain left statistics at all n − 1 positions at once; right statistics are total minus left.", "Position i is a valid split only if xs[i + 1] > xs[i]: otherwise set its gain to −∞."]} />
+
+### Greedy, and why not optimal
+
+CART grows top-down: choose the root’s best split, distribute data and repeat for each child, never backtracking. This is a <Ref to="m08.greedy-paradigm">greedy</Ref> strategy inside divide-and-conquer recursion, and does not guarantee the best tree of a given size. Nor is there hope for an efficient algorithm that does: Hyafil and Rivest (1976) proved building the binary decision tree identifying each object in a set with minimum expected questions is <Ref to="m08.np-completeness">NP-complete</Ref>, and natural variants such as finding the smallest tree correctly classifying data have similar hardness results.
+
+The first figure’s exclusive-or is a minimal example of greedy loss. With infinite data any vertical split $x_1 \le t$ leaves exactly half of each class in each child (by symmetry), so every root split has zero gain; with finite data CART splits where noise gives slightly higher gain (in the figure $x_1 \le 0.65$, gain $0.033$). But split $x_1 \le 1/2$, useless alone, enables two $x_2 \le 1/2$ splits separating classes. A split’s worth depends on subsequent splits, and greedy search does not look ahead. Breiman and coauthors’ practical answer was **overgrow and then prune**.
+
+## Categorical features
+
+A categorical feature with $L$ levels (neighborhood, brand, postal code) has no order. A binary split sends a subset $A$ left, and there are $2^{L-1} - 1$ nontrivial partitions: 511 for 10 levels and over half a million for 20. Trying all quickly becomes infeasible as $L$ grows. For the two most important cases it is unnecessary.
+
+<Theorem title="Categorical splits by sorting (Breiman et al., 1984)">
+Sort levels by mean response in each, $\bar y_{(1)} \le \bar y_{(2)} \le \dots \le \bar y_{(L)}$. In squared-loss regression an optimal feature split is among the $L - 1$ splits $\{(1), \dots, (k)\}$ versus $\{(k + 1), \dots, (L)\}$. The same holds for binary classification with Gini or entropy, sorting by class-1 proportion in each level.
+</Theorem>
+
+This <Concept id="m11.categorical-splits">categorical split</Concept> result reduces search from exponential to linear (plus sorting $L$ means) and makes the categorical an ordered feature **within each node**, with order recomputed from node data. The regression proof is the final guided exercise; its idea is that level-split gain is $\frac{n_A n_B}{n}(\bar y_A - \bar y_B)^2$, from the earlier derivation, and in an optimal partition each level belongs to the group with closest mean. Two-class Gini has the same statement because Gini is twice 0/1 label variance. Entropy needs another argument supplied by Breiman et al.; *The Elements of Statistical Learning* (section 9.2.4) collects the result for Gini, entropy and squared loss.
+
+<Figure title="Ordering levels" interactive caption="Six levels A, … , F of a categorical feature with 14, 30, 8, 22, 16 and 26 examples. Drag the mean response for any level (initial values are arbitrary). Below, 31 binary partitions sorted by decreasing gain, computed exactly; rings mark the 5 that split the level list sorted by mean. Select a partition to color it above. Can an unringed partition win? Switch to ‘Binario (Gini)’, where each level has a positive proportion.">
+  <CategoricalOrder locale="en" client:visible />
+</Figure>
+
+With three or more classes this fails: no level ordering guarantees optimum. The lab gives a concrete counterexample with 3 classes and 7 levels where the best split is not among those ordered by any of the three class proportions. Implementations then use exhaustive search for small $L$ or heuristics.
+
+### Encode or handle natively
+
+If a library does not support categoricals (scikit-learn `DecisionTreeClassifier` does not), encode them; each <Ref to="m11.categorical-encoding">encoding</Ref> changes available tree splits:
+
+- **One-hot**: each column permits one split, “level $\ell$ versus the rest.” Separating a group of $k$ levels from the rest costs $k$ chained splits, each on a node with less data; many levels dilute signal among nearly empty columns.
+- **Arbitrary integer codes** ($0, 1, \dots, L-1$): the tree can only split contiguous runs in a meaningless order.
+- **Target-mean encoding**: mimics Breiman’s ordering, but calculated once and leaking labels unless internal cross-validation is used.
+- **Native support**: LightGBM orders levels per node by gradient statistics and CatBoost uses <Ref to="m11.ordered-target-statistics">ordered target statistics</Ref> to avoid leakage; see the <Ref to="m11-l19">LightGBM and CatBoost lesson</Ref>. scikit-learn `HistGradientBoostingClassifier` also supports categoricals.
+
+In the lab with a 20-level categorical and equal depth 2, native splitting gives test mean squared error 0.812 versus 1.490 for one-hot and 1.739 for arbitrary codes. At sufficient depth encodings converge, at the cost of larger, more unstable trees. A warning about native support: with many levels the ordering uses $y$ itself to choose among many possible splits, overfitting; libraries require minimum examples per level or smooth means.
+
+## Stop or prune
+
+A tree allowed to grow without limits ends with pure leaves: zero training error and a partition memorizing noise. There are two ways to control it.
+
+**Stopping rules.** Do not split a node if maximum depth is reached (`max_depth`), it has too few examples (`min_samples_split`), a child would have fewer than `min_samples_leaf`, weighted gain is below `min_impurity_decrease`, or the tree already has `max_leaf_nodes` leaves. They are cheap but myopic: earlier exclusive-or and 70/30 splits have small or zero immediate gain yet open excellent splits below. A minimum-gain rule discards them.
+
+**Pruning.** Grow a large tree $T_{\max}$, then remove branches while considering the whole tree. This is CART’s proposal, most studied as cost-complexity pruning. A **pruned subtree** $T \preceq T_{\max}$ is obtained by collapsing internal nodes of $T_{\max}$ into leaves (retaining the root). Write $\tilde T$ for its leaf set and $R(T) = \sum_{t \in \tilde T} R(t)$ for its risk, with $R(t) = \frac{n_t}{n}\, i(t)$. CART used classification error for $i$; scikit-learn uses the same impurity as growth (Gini or entropy).
+
+<Definition title="Cost-complexity pruning">
+For $\alpha \ge 0$, a pruned subtree’s cost-complexity is
+
+$$
+R_\alpha(T) = R(T) + \alpha\,|\tilde T|.
+$$
+
+<Concept id="m11.cost-complexity-pruning">Cost-complexity pruning</Concept> chooses, for each $\alpha$, the smallest subtree $T(\alpha) \preceq T_{\max}$ minimizing $R_\alpha$, and selects $\alpha$ by cross-validation.
+</Definition>
+
+$\alpha$ is the price of a leaf: with $\alpha = 0$ the full tree wins and large $\alpha$ leaves only the root. This seems to require a different optimization for each $\alpha$, but no:
+
+<Theorem title="The nested subtree sequence (Breiman et al., 1984)">
+There exist values $0 = \alpha_0 < \alpha_1 < \dots < \alpha_K$ and pruned subtrees $T_{\max} \succeq T_0 \succ T_1 \succ \dots \succ T_K = \{\text{raíz}\}$ such that $T(\alpha) = T_k$ for all $\alpha \in [\alpha_k, \alpha_{k+1})$ (with $\alpha_{K+1} = \infty$). Also $T_{k+1}$ comes from $T_k$ by collapsing internal nodes $t$ minimizing the **weakest link**
+
+$$
+g_k(t) = \frac{R(t) - R(T_{k,t})}{|\tilde T_{k,t}| - 1},
+$$
+
+where $T_{k,t}$ is the branch of $T_k$ hanging from $t$, and $\alpha_{k+1}$ is that minimum.
+</Theorem>
+
+<Proof>
+Since $R_\alpha$ is a sum over leaves, the best pruned subtree hanging from node $t$ is computed bottom-up. Let $C_t(\alpha)$ be its cost: at a leaf of $T_{\max}$, $C_t(\alpha) = R(t) + \alpha$; at an internal node $C_t(\alpha) = \min\{R(t) + \alpha,\ C_{t_L}(\alpha) + C_{t_R}(\alpha)\}$, and to keep the smallest collapse $t$ on a tie. Each $C_t$ is the minimum of finitely many lines in $\alpha$ (one per branch subtree), with slope equal to its leaf count.
+
+Let $D_t(\alpha) = C_{t_L}(\alpha) + C_{t_R}(\alpha) - R(t) - \alpha$ be the advantage of collapsing. Its derivative (where it exists) is the number of leaves in the best subtrees of both children minus one, at least $1$. So $D_t$ is continuous and strictly increasing: the set of $\alpha$ for which $t$ collapses ($D_t(\alpha) \ge 0$) is an interval $[\alpha^*_t, \infty)$. Once collapsed, a node stays collapsed for every larger $\alpha$, so $T(\alpha)$ are nested and change only at finitely many values. Near an $\alpha_k$, the branch of $t$ in $T_k$ is fixed and $D_t(\alpha) = R(T_{k,t}) + \alpha|\tilde T_{k,t}| - R(t) - \alpha$, vanishing at $\alpha = g_k(t)$: the first node collapsing as $\alpha$ increases minimizes $g_k$.
+</Proof>
+
+The weakest link has a direct interpretation: $R(t) - R(T_{k,t})$ is branch risk improvement over collapsing it, and $|\tilde T_{k,t}| - 1$ is the leaves it costs. $g_k(t)$ is improvement **per leaf**; prune the least productive branch first. The entire sequence is computed by one traversal per iteration, without solving anew for each $\alpha$.
+
+<Figure title="The pruning sequence" interactive caption="Full tree (Gini, unlimited depth) on 150 points from the first figure’s L model. In the cost panel, each line is cost $R(T_k) + \alpha|\tilde T_k|$ of a sequence subtree and the lower envelope is optimum for each $\alpha$. Below are training and true errors of each subtree, computed exactly using known conditional probability; dotted line is Bayes error, 10 %. In the partition, the dashed branch is next to prune. Move $\alpha$ from 0 and change sample: where is minimum true error?">
+  <PruningPath locale="en" client:visible />
+</Figure>
+
+On the first sample the full tree has 23 leaves, zero training error and 21.6 % true error, over twice Bayes’. Along the sequence true error falls to 13.3 % with 6 leaves, exactly when the subtree reproduces the L and upper-left corner, then rises as pruning removes real structure (43.6 % with root alone). The other two samples give similar curves, minimum at 5 leaves (12.9 % and 12.2 %). The U shape is that of any <Ref to="m11.validation-curve">validation curve</Ref>, traversed here right to left in complexity.
+
+### Choosing α by cross-validation
+
+True error in the figure is unknown in practice, so choose $\alpha$ by <Ref to="m11.k-fold-cross-validation">cross-validation</Ref>. Breiman et al.’s original procedure: compute sequence $\alpha_0 < \alpha_1 < \dots$ on all data; in each fold grow a tree on its training data, prune at representative values $\sqrt{\alpha_k\alpha_{k+1}}$ (geometric mean of each interval) and measure held-out error. Fold means yield a <Ref to="m11.validation-curve">validation curve</Ref> versus $\alpha$; they also proposed the **one-standard-error rule**: the largest $\alpha$ (smallest tree) whose validation error is within one standard error of the minimum. In scikit-learn use `cost_complexity_pruning_path` for $\alpha_k$ and cross-validate `ccp_alpha`, as in the lab.
+
+## Missing values
+
+If an example lacks $x_j$ and the node asks about $x_j$, where does it go? Before trees options were discard or impute (median and, better, a missingness indicator). Trees have their own solutions, <Concept id="m11.missing-values-trees">missing values in trees</Concept>:
+
+**Surrogate splits (CART).** Choose the node’s main split $s^*$ using examples with $x_{j^*}$ observed. Then for each other feature $j$ find split $\tilde s_j$ that best **imitates** $s^*$: maximizes fraction $p(s^*, \tilde s_j)$ of examples (with both features observed) sent to the same side. Since blind “send all to larger child” already gets fraction $\max(p_L, p_R)$ right, CART measures surrogate quality by predictive association
+
+$$
+\lambda(s^* \given \tilde s_j) = \frac{\min(p_L, p_R) - \big(1 - p(s^*, \tilde s_j)\big)}{\min(p_L, p_R)},
+$$
+
+the fraction of blind-rule error eliminated by the surrogate. Store surrogates with $\lambda > 0$ in order. At prediction, if $x_{j^*}$ is missing use the first available surrogate, or the blind rule if all are missing. R’s `rpart` does this.
+
+**Default direction.** At every split try two versions, all missing left and all missing right, and keep the best; at prediction send missing values that way. This costs only two sweeps and needs no extra splits. It is XGBoost’s <Ref to="m11.sparsity-aware-split-finding">sparsity-aware search</Ref>, seen in the <Ref to="m11-l18">XGBoost lesson</Ref>, and scikit-learn’s since version 1.3; if a node had no training missing values, scikit-learn sends them to the larger child.
+
+**Fractional cases (C4.5).** An example missing $x_j$ travels both branches with weights proportional to observed frequencies; prediction combines leaves with those weights.
+
+The first two exploit different information. Surrogates use **feature correlations**: if $x_1$ is missing but $x_2$ imitates it well, the example usually goes where it would have. Default direction uses **information in missingness itself**: if $x_1$ is missing mostly for positives, sending missing examples to the positive side works even if no other feature knows anything. The lab constructs one case of each kind, with a different method winning each.
+
+## Unstable trees
+
+Fit a tree, change a few examples and refit: often the root asks about a different feature and everything below changes. This <Concept id="m11.tree-instability">tree instability</Concept> has a structural cause. Split selection is an $\argmax$ over finitely many candidates, a discontinuous function of data: when gains are close, tiny perturbations change the winner. Error propagates: changing the root changes data seen by all lower nodes (*The Elements of Statistical Learning*, section 9.2.4, identifies this as a major tree problem and attributes variance to hierarchy). The result is a **high-variance** estimator in the <Ref to="m13.bias-variance-decomposition">bias–variance decomposition</Ref> sense: low bias for a deep tree, high variation across training sets.
+
+<Figure title="Unstable trees" interactive caption="120 fixed points from the diagonal model (class 1 with probability 0.9 if $x_1 + x_2 > 1$ and 0.1 otherwise, fixed seed). Each tree is fitted to a bootstrap resample of these points, or the same points with 5 % removed. The main panel overlays tree boundaries transparently over the average vote, with dashed Bayes boundary; next to it, first trees with root split highlighted. Readouts show each tree’s exact true error and vote error. Increase $B$ and depth: how many distinct roots appear? What shape is the average?">
+  <TreeInstability locale="en" client:visible />
+</Figure>
+
+The figure shows three things. Root jumps from $x_1$ to $x_2$ across resamples: in the diagonal model both features are equally informative and noise decides. Each tree draws a different staircase around the diagonal. The vote of many trees is smoother and closer to the diagonal, with lower true error than the average tree: initially (12 trees of depth 4), root splits on $x_1$ in 9 and $x_2$ in 3, two trees disagree on 22.7 % of the square on average, and true error drops from 24.6 % for an average tree to 18.8 % for the vote. Breiman (1996) used trees as an unstable procedure example introducing bagging, which averages trees fitted to bootstrap resamples to cancel that variance: the <Ref to="m11.bagging">next lesson</Ref>.
+
+Another, less technical and more dangerous consequence: a single tree’s structure **is not a stable explanation of the phenomenon**. If two resamples give different roots at equal accuracy, reading “most important feature” into the first question makes no sense. This is a Rashomon effect (many different equally good models), covered in the <Ref to="m30.rashomon-set">interpretability section</Ref>.
+
+### Context: ID3, C4.5 and optimal trees
+
+CART was not the only lineage. **ID3** (Quinlan, 1986) used discrete attributes, multiway splits (one per value), and information gain; that criterion favors attributes with many values, to the point a unique identifier has maximum gain. **C4.5** (Quinlan, 1993) corrected this with gain ratio (gain divided by the partition’s own entropy), added thresholds for continuous features, fractional missing cases, and pruning based on a pessimistic error estimate. Current libraries (scikit-learn, XGBoost, LightGBM, CatBoost) descend from CART: binary splits, regression trees as boosting’s building block, and pruning or explicit regularization.
+
+NP-completeness does not prevent searching for optimal trees on small problems. Bertsimas and Dunn (2017) formulate the optimal bounded-depth tree as mixed-integer programming, and GOSDT (Lin, Zhong, Hu, Rudin and Seltzer, 2020) minimizes error plus a per-leaf penalty using dynamic programming and bounds on binarized features. Cost grows rapidly with depth and threshold count, so these are used for shallow trees when interpretability is the goal. For prediction, the practical answer to variance is averaging many trees, not an optimal tree.
+
+Vocabulary note: state-space search trees from <Ref to="m10.state-space-problem">classical AI</Ref> share structure (nodes, branches, recursion), not purpose: there the tree is the space explored to find a path; here it is a model learned to predict.
+
+## Implementation from scratch
+
+The plan: impurities and sweeps vectorized with NumPy, a tree with nodes stored in arrays (as scikit-learn does internally), categorical splits by sorting, weakest-link pruning and missing values. Compare each piece with brute force or scikit-learn.
+
+```python run title="Impurities and sorted sweep"
+import time
+import numpy as np
+
+def impurity(stats, n, criterion):
+    """Impureza de uno o varios nodos a partir de sus estadísticos suficientes.
+    stats: (..., K) recuentos por clase, o (..., 2) con (Σy, Σy²) si criterion == "mse"."""
+    n = np.asarray(n, dtype=float)
+    if criterion == "mse":
+        return stats[..., 1] / n - (stats[..., 0] / n) ** 2
+    p = stats / n[..., None]
+    if criterion == "gini":
+        return 1.0 - (p ** 2).sum(-1)
+    if criterion == "entropy":
+        return -(p * np.log2(np.where(p > 0, p, 1.0))).sum(-1)
+    raise ValueError(criterion)
+
+def suff_stats(y, criterion, K=None):
+    """Una fila de estadísticos por ejemplo: one-hot (clasificación) o (y, y²) (regresión).
+    La suma de las filas de un nodo son sus estadísticos suficientes."""
+    if criterion == "mse":
+        y = np.asarray(y, dtype=float)
+        return np.column_stack([y, y * y])
+    return np.eye(K)[y]
+
+def sweep(x, Z, criterion, min_leaf=1):
+    """Mejor corte x <= t de una variable continua: ordena una vez y acumula. Devuelve (t, ganancia)."""
+    m = len(x)
+    order = np.argsort(x, kind="stable")              # O(m log m)
+    xs, Zs = x[order], Z[order]
+    left = np.cumsum(Zs, axis=0)[:-1]                 # fila i: estadísticos de los i+1 menores
+    total = Zs.sum(axis=0)
+    right = total - left
+    nL = np.arange(1, m)
+    nR = m - nL
+    valid = (xs[1:] > xs[:-1] + 1e-7) & (nL >= min_leaf) & (nR >= min_leaf)
+    if not valid.any():
+        return None, -np.inf
+    hijos = (nL * impurity(left, nL, criterion) + nR * impurity(right, nR, criterion)) / m
+    gain = np.where(valid, impurity(total, m, criterion) - hijos, -np.inf)
+    i = int(np.argmax(gain))                          # el primero si hay empates
+    return xs[i] / 2 + xs[i + 1] / 2, gain[i]
+
+def brute_force(x, Z, criterion, min_leaf=1):
+    """Lo mismo probando cada umbral por separado: O(m²)."""
+    m, vals = len(x), np.unique(x)
+    parent = impurity(Z.sum(0), m, criterion)
+    best_t, best_g = None, -np.inf
+    for a, b in zip(vals[:-1], vals[1:]):
+        t = a / 2 + b / 2
+        L = x <= t
+        nl = L.sum()
+        if nl < min_leaf or m - nl < min_leaf:
+            continue
+        g = parent - (nl * impurity(Z[L].sum(0), nl, criterion)
+                      + (m - nl) * impurity(Z[~L].sum(0), m - nl, criterion)) / m
+        if g > best_g:
+            best_t, best_g = t, g
+    return best_t, best_g
+
+rng = np.random.default_rng(0)
+x = np.round(rng.normal(size=400), 1)                 # valores repetidos a propósito
+yc = (x + rng.normal(scale=0.8, size=400) > 0.3).astype(int)
+yr = np.sin(2 * x) + rng.normal(scale=0.3, size=400)
+for crit, y in [("gini", yc), ("entropy", yc), ("mse", yr)]:
+    Z = suff_stats(y, crit, 2)
+    (t1, g1), (t2, g2) = sweep(x, Z, crit, 5), brute_force(x, Z, crit, 5)
+    print(f"{crit:8s} barrido: t = {t1:5.2f}, ganancia = {g1:.5f}   fuerza bruta: t = {t2:5.2f}, ganancia = {g2:.5f}")
+
+# Gini binaria = 2 × varianza de las etiquetas 0/1: el mismo corte que la regresión por mínimos cuadrados
+tg, gg = sweep(x, suff_stats(yc, "gini", 2), "gini")
+tm, gm = sweep(x, suff_stats(yc, "mse"), "mse")
+print(f"Gini sobre y: t = {tg:.2f}, ganancia {gg:.5f};  MSE sobre y en 0/1: t = {tm:.2f}, ganancia {gm:.5f} (× 2 = {2 * gm:.5f})")
+
+xb = rng.normal(size=3000)
+Zb = suff_stats((xb + rng.normal(size=3000) > 0).astype(int), "gini", 2)
+t0 = time.perf_counter(); sweep(xb, Zb, "gini"); t_sw = time.perf_counter() - t0
+t0 = time.perf_counter(); brute_force(xb, Zb, "gini"); t_bf = time.perf_counter() - t0
+print(f"n = 3000: barrido {1e3 * t_sw:.1f} ms, fuerza bruta {1e3 * t_bf:.0f} ms (cociente {t_bf / t_sw:.0f})")
+```
+
+Sweep and brute force agree on threshold and gain for all three criteria, including repeated values (`valid` prevents separating examples with equal $x$). Gini gain is exactly twice least-squares gain on the 0/1 label and threshold is the same. With 3000 examples the sweep is hundreds of times faster than brute force, even in the browser, and the ratio grows roughly like $n/\log n$.
+
+```python run title="Gini or entropy?"
+rng = np.random.default_rng(3)
+iguales, perdida = 0, []
+T = 300
+for _ in range(T):                                    # nodos aleatorios: 80 ejemplos, 4 variables, clase logística
+    X = rng.normal(size=(80, 4))
+    y = (rng.random(80) < 1 / (1 + np.exp(-(X @ (2 * rng.normal(size=4)))))).astype(int)
+    eleccion, g_gini = {}, {}
+    for crit in ("gini", "entropy"):
+        res = [sweep(X[:, j], suff_stats(y, crit, 2), crit) for j in range(4)]
+        j = int(np.argmax([g for _, g in res]))
+        eleccion[crit] = (j, res[j][0])
+    iguales += eleccion["gini"] == eleccion["entropy"]
+    if eleccion["gini"] != eleccion["entropy"]:       # ganancia de Gini del corte de la entropía frente al óptimo de Gini
+        Zg = suff_stats(y, "gini", 2)
+        j, t = eleccion["entropy"]
+        L = X[:, j] <= t
+        g_ent = impurity(Zg.sum(0), 80, "gini") - (L.sum() * impurity(Zg[L].sum(0), L.sum(), "gini")
+                                                  + (~L).sum() * impurity(Zg[~L].sum(0), (~L).sum(), "gini")) / 80
+        g_best = sweep(X[:, eleccion["gini"][0]], Zg, "gini")[1]
+        perdida.append(1 - g_ent / g_best)
+print(f"mismo corte (variable y umbral) en {iguales} de {T} nodos")
+print(f"cuando difieren, el corte de la entropía consigue de media un {100 * (1 - np.mean(perdida)):.1f} % de la ganancia de Gini óptima "
+      f"(el peor caso, {100 * (1 - np.max(perdida)):.1f} %)")
+```
+
+In 232 of 300 nodes both criteria choose the same feature and threshold. In the other 68, entropy’s split achieves 94.1 % of the best Gini gain on average and 76.6 % in the worst case: they see almost the same thing, and when they disagree choose splits of similar quality. Shape differs near pure nodes: slope of $-p\log_2 p$ at $p = 0$ is infinite and $p(1 - p)$ has slope 1, so entropy penalizes small contamination of a nearly pure node more than Gini.
+
+```python run title="The tree with nodes in arrays"
+from sklearn.datasets import make_classification, make_friedman1
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+
+class CART:
+    """Árbol CART con los nodos en arrays (como sklearn.tree._tree.Tree).
+    criterion: "gini", "entropy" o "mse". categorical: índices de columnas con códigos enteros 0..L-1."""
+
+    def __init__(self, criterion="gini", max_depth=None, min_samples_leaf=1, min_samples_split=2, categorical=()):
+        self.criterion, self.max_depth = criterion, max_depth
+        self.min_samples_leaf, self.min_samples_split = min_samples_leaf, min_samples_split
+        self.categorical = set(categorical)
+
+    def fit(self, X, y):
+        X = np.asarray(X, dtype=float)
+        self.K = None if self.criterion == "mse" else int(np.max(y)) + 1
+        self.L = int(max([X[:, j].max() for j in self.categorical], default=0)) + 1
+        Z = suff_stats(y, self.criterion, self.K)
+        self.feature, self.threshold, self.left, self.right = [], [], [], []
+        self.left_levels, self.value, self.imp, self.n = [], [], [], []
+        self.ties = 0                                   # nodos en los que dos variables empatan en ganancia
+        self._grow(X, Z, np.arange(len(X)), 0)
+        for a in ("feature", "threshold", "left", "right", "n", "left_levels"):
+            setattr(self, a, np.array(getattr(self, a)))
+        self.value, self.imp = np.array(self.value), np.array(self.imp)
+        return self
+
+    def _grow(self, X, Z, idx, depth):
+        node, m = len(self.feature), len(idx)
+        stats = Z[idx].sum(0)
+        imp = float(impurity(stats, m, self.criterion))
+        self.feature.append(-1); self.threshold.append(np.nan); self.left.append(-1); self.right.append(-1)
+        self.left_levels.append(np.zeros(self.L, bool))
+        self.value.append(stats / m); self.imp.append(imp); self.n.append(m)
+        if ((self.max_depth is not None and depth >= self.max_depth) or m < self.min_samples_split
+                or m < 2 * self.min_samples_leaf or imp <= 1e-12):
+            return node                                   # hoja
+        gains, rules = [], []
+        for j in range(X.shape[1]):
+            if j in self.categorical:
+                rule, g = cat_split(X[idx, j].astype(int), Z[idx], self.L, self.criterion, self.min_samples_leaf)
+            else:
+                rule, g = sweep(X[idx, j], Z[idx], self.criterion, self.min_samples_leaf)
+            gains.append(g); rules.append(rule)
+        j = int(np.argmax(gains))
+        if not np.isfinite(gains[j]):
+            return node
+        self.ties += int(np.sum(np.array(gains) >= gains[j] - 1e-12) > 1)
+        self.feature[node] = j
+        if j in self.categorical:
+            self.left_levels[node] = rules[j]
+            go = rules[j][X[idx, j].astype(int)]
+        else:
+            self.threshold[node] = rules[j]
+            go = X[idx, j] <= rules[j]
+        self.left[node] = self._grow(X, Z, idx[go], depth + 1)     # preorden: el hijo izquierdo primero
+        self.right[node] = self._grow(X, Z, idx[~go], depth + 1)
+        return node
+
+    def apply(self, X):
+        """Hoja de cada ejemplo: todos bajan a la vez, un nivel por iteración."""
+        X = np.asarray(X, dtype=float)
+        node = np.zeros(len(X), dtype=int)
+        while True:
+            act = np.flatnonzero(self.feature[node] >= 0)   # ejemplos que aún están en un nodo interno
+            if act.size == 0:
+                return node
+            nd = node[act]
+            f = self.feature[nd]
+            v = X[act, f]
+            cat = np.isin(f, list(self.categorical))
+            go = np.where(cat, self.left_levels[nd, np.where(cat, v, 0).astype(int)], v <= self.threshold[nd])
+            node[act] = np.where(go, self.left[nd], self.right[nd])
+
+    def predict(self, X):
+        v = self.value[self.apply(X)]
+        return v[:, 0] if self.criterion == "mse" else v.argmax(1)
+
+def cat_split(codes, Z, L, criterion, min_leaf=1):
+    """Corte categórico de Breiman: ordena los niveles presentes por la media de y (regresión) o por la
+    proporción de la clase 1 (binaria) y barre esa lista. Devuelve (máscara de niveles a la izquierda, ganancia)."""
+    S = np.zeros((L, Z.shape[1])); np.add.at(S, codes, Z)
+    n = np.bincount(codes, minlength=L)
+    pres = np.flatnonzero(n > 0)
+    if len(pres) < 2:
+        return None, -np.inf
+    key = S[pres, 0] / n[pres] if criterion == "mse" else S[pres, 1] / n[pres]
+    lv = pres[np.argsort(key, kind="stable")]
+    left, nl = np.cumsum(S[lv], 0)[:-1], np.cumsum(n[lv])[:-1]
+    tot, m = S[lv].sum(0), n[lv].sum()
+    gain = impurity(tot, m, criterion) - (nl * impurity(left, nl, criterion) + (m - nl) * impurity(tot - left, m - nl, criterion)) / m
+    gain = np.where((nl >= min_leaf) & (m - nl >= min_leaf), gain, -np.inf)
+    i = int(np.argmax(gain))
+    mask = np.zeros(L, bool); mask[lv[: i + 1]] = True
+    return mask, gain[i]
+
+X, y = make_classification(n_samples=800, n_features=5, n_informative=3, n_redundant=1, flip_y=0.08, random_state=0)
+X = X.astype(np.float32).astype(float)          # scikit-learn trabaja en float32: lo imitamos para comparar umbrales
+Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.3, random_state=0)
+for crit in ["gini", "entropy"]:
+    for depth, leaf in [(5, 10), (None, 1)]:
+        t0 = time.perf_counter()
+        mio = CART(crit, max_depth=depth, min_samples_leaf=leaf).fit(Xtr, ytr)
+        dt = time.perf_counter() - t0
+        sk = DecisionTreeClassifier(criterion=crit, max_depth=depth, min_samples_leaf=leaf, random_state=0).fit(Xtr, ytr)
+        igual = len(mio.feature) == sk.tree_.node_count and np.array_equal(np.where(mio.feature < 0, -2, mio.feature), sk.tree_.feature)
+        print(f"{crit:7s} max_depth={str(depth):4s} min_leaf={leaf:2d}: nodos {len(mio.feature):3d} (sklearn {sk.tree_.node_count:3d}), "
+              f"misma estructura: {igual!s:5s}, predicciones iguales {np.mean(mio.predict(Xte) == sk.predict(Xte)):.3f}, "
+              f"nodos con empate {mio.ties:2d}, acierto {np.mean(mio.predict(Xte) == yte):.3f}")
+
+sk0 = DecisionTreeClassifier(random_state=0).fit(Xtr, ytr)
+sk1 = DecisionTreeClassifier(random_state=1).fit(Xtr, ytr)
+print(f"sklearn sin límites, random_state 0 frente a 1: predicciones iguales {np.mean(sk0.predict(Xte) == sk1.predict(Xte)):.3f}")
+
+Xr, yr = make_friedman1(n_samples=600, noise=1.0, random_state=0)
+Xr = Xr.astype(np.float32).astype(float)
+Xrtr, Xrte, yrtr, yrte = train_test_split(Xr, yr, test_size=0.3, random_state=0)
+mio = CART("mse", max_depth=6, min_samples_leaf=5).fit(Xrtr, yrtr)
+sk = DecisionTreeRegressor(max_depth=6, min_samples_leaf=5, random_state=0).fit(Xrtr, yrtr)
+print(f"regresión max_depth=6 min_leaf=5: nodos {len(mio.feature)} (sklearn {sk.tree_.node_count}), "
+      f"máx |diferencia de predicción| {np.max(np.abs(mio.predict(Xrte) - sk.predict(Xrte))):.1e}")
+```
+
+With `max_depth=5` and `min_samples_leaf=10`, the from-scratch tree and scikit-learn tree have identical node-by-node structure and predictions on every test, for Gini and entropy; in regression maximum prediction difference is on the order of $10^{-15}$, pure rounding. Without limits, small nodes appear where two features tie exactly in gain (e.g. two examples of distinct classes separate equally well on any differing feature). There scikit-learn breaks ties with a random feature permutation depending on `random_state`, while our tree keeps the first. Evidence is the last line: scikit-learn itself with two different seeds does not predict identically everywhere. Two correct implementations need not yield the same full tree: fix threshold convention (midpoint), numeric type (scikit-learn converts $\mat{X}$ to `float32`, motivating the cell’s conversion) and tie-breaking.
+
+```python run title="Categorical splits by sorting"
+import itertools
+
+def all_partitions(L):
+    """Máscaras de las 2^(L-1) - 1 particiones binarias de L niveles (el nivel 0 siempre a la izquierda)."""
+    M = np.array([[(m >> l) & 1 for l in range(L)] for m in range(1, 2 ** L - 1, 2)], dtype=float)
+    return M
+
+def best_partition(codes, Z, L, criterion):
+    """Fuerza bruta vectorizada: la mejor ganancia entre todas las particiones de los niveles."""
+    S = np.zeros((L, Z.shape[1])); np.add.at(S, codes, Z)
+    n = np.bincount(codes, minlength=L).astype(float)
+    M = all_partitions(L)
+    left, nl = M @ S, M @ n
+    tot, m = S.sum(0), n.sum()
+    return np.max(impurity(tot, m, criterion) - (nl * impurity(left, nl, criterion)
+                                                 + (m - nl) * impurity(tot - left, m - nl, criterion)) / m)
+
+rng = np.random.default_rng(1)
+L = 10
+fallos = {"mse": 0, "gini": 0, "entropy": 0}
+for _ in range(40):
+    codes = rng.permutation(np.arange(300) % L)        # todos los niveles presentes
+    efecto = rng.normal(size=L)
+    y_reg = efecto[codes] + rng.normal(size=300)
+    y_bin = (rng.random(300) < 1 / (1 + np.exp(-2 * efecto[codes]))).astype(int)
+    for crit, y in [("mse", y_reg), ("gini", y_bin), ("entropy", y_bin)]:
+        Z = suff_stats(y, crit, 2)
+        fallos[crit] += int(cat_split(codes, Z, L, crit)[1] < best_partition(codes, Z, L, crit) - 1e-12)
+print(f"{L} niveles: {2 ** (L - 1) - 1} particiones, {L - 1} ordenadas. Casos (de 40) en que el corte ordenado no es óptimo: {fallos}")
+
+# con 3 clases ya no basta ordenar: un contraejemplo (recuentos por nivel y clase)
+C = np.array([[0, 2, 0], [48, 0, 51], [14, 49, 66], [13, 21, 1], [82, 9, 3], [5, 0, 32], [6, 3, 19]], dtype=float)
+codes3 = np.repeat(np.arange(7), C.sum(1).astype(int))
+y3 = np.concatenate([np.repeat([0, 1, 2], c.astype(int)) for c in C])
+optimo = best_partition(codes3, suff_stats(y3, "gini", 3), 7, "gini")
+tot = C.sum(0)
+mejor_ordenado = -np.inf
+for k in range(3):                                     # ordenar por la proporción de cada una de las tres clases
+    lv = np.argsort(C[:, k] / C.sum(1), kind="stable")
+    for i in range(1, 7):
+        sl = C[lv[:i]].sum(0)
+        g = impurity(tot, tot.sum(), "gini") - (sl.sum() * impurity(sl, sl.sum(), "gini")
+                                                + (tot - sl).sum() * impurity(tot - sl, (tot - sl).sum(), "gini")) / tot.sum()
+        mejor_ordenado = max(mejor_ordenado, g)
+print(f"3 clases, 7 niveles: ganancia óptima {optimo:.5f}, mejor corte ordenado por alguna clase {mejor_ordenado:.5f}")
+
+# soporte nativo frente a one-hot y a códigos arbitrarios, con la misma profundidad
+efecto20 = np.random.default_rng(99).normal(scale=1.5, size=20)   # efecto fijo de cada uno de los 20 niveles
+def datos_cat(n, seed):
+    r = np.random.default_rng(seed)
+    barrio, x = r.integers(0, 20, size=n), r.uniform(size=n)
+    return np.column_stack([barrio, x]), efecto20[barrio] + 2 * (x > 0.5) + r.normal(scale=0.5, size=n)
+
+Xc, yc_tr = datos_cat(400, 1)
+Xc_te, yc_te = datos_cat(4000, 2)
+onehot = lambda A: np.column_stack([np.eye(20)[A[:, 0].astype(int)], A[:, 1]])
+mse = lambda p: np.mean((p - yc_te) ** 2)
+for depth in [2, 4, 6]:
+    nat = CART("mse", max_depth=depth, min_samples_leaf=5, categorical=[0]).fit(Xc, yc_tr)
+    oh = DecisionTreeRegressor(max_depth=depth, min_samples_leaf=5, random_state=0).fit(onehot(Xc), yc_tr)
+    cod = DecisionTreeRegressor(max_depth=depth, min_samples_leaf=5, random_state=0).fit(Xc, yc_tr)
+    print(f"profundidad {depth}: MSE de prueba  nativo {mse(nat.predict(Xc_te)):.3f}   one-hot {mse(oh.predict(onehot(Xc_te))):.3f}   "
+          f"códigos 0..19 {mse(cod.predict(Xc_te)):.3f}")
+```
+
+In 40 random problems with 10 levels, ordered splitting always reaches the optimum among 511 partitions, in regression and binary classification with Gini and entropy, as the theorem says. The three-class counterexample shows more classes need more: the best partition has Gini gain 0.11251 and the best split across the three possible class-proportion orderings gets 0.11225. The difference is small and such cases are rare in random problems, but they exist. In the encoding comparison, native-split trees have lowest test error at all three depths; one-hot and arbitrary codes need greater depth to approach it, because each split separates only one level or a meaningless interval of codes.
+
+```python run title="Weakest-link pruning"
+def prune_path(tree):
+    """Secuencia del eslabón más débil con R(t) = (n_t/n)·impureza(t), como cost_complexity_pruning_path."""
+    R = tree.n / tree.n[0] * tree.imp
+    parent = np.full(len(R), -1)
+    for i in np.flatnonzero(tree.feature >= 0):
+        parent[tree.left[i]] = parent[tree.right[i]] = i
+    hoja = tree.feature < 0                    # hojas del subárbol actual
+    interno = ~hoja                            # nodos internos del subárbol actual
+    alphas, Rs, hojas = [0.0], [R[hoja].sum()], [int(hoja.sum())]
+    while interno[0]:
+        nleaf, Rb = np.zeros(len(R)), np.zeros(len(R))
+        for l in np.flatnonzero(hoja):         # cada hoja suma su R y un 1 a todos sus antepasados
+            a = parent[l]
+            while a >= 0:
+                nleaf[a] += 1; Rb[a] += R[l]; a = parent[a]
+        g = np.full(len(R), np.inf)
+        g[interno] = (R[interno] - Rb[interno]) / (nleaf[interno] - 1)
+        t = int(np.argmin(g))                  # el eslabón más débil (el de menor índice si empatan)
+        pila = [t]
+        while pila:                            # colapsa la rama de t
+            u = pila.pop(); interno[u] = hoja[u] = False
+            if tree.feature[u] >= 0:
+                pila += [tree.left[u], tree.right[u]]
+        hoja[t] = True
+        alphas.append(g[t]); Rs.append(R[hoja].sum()); hojas.append(int(hoja.sum()))
+    return np.array(alphas), np.array(Rs), hojas
+
+mio = CART("gini", max_depth=8).fit(Xtr, ytr)
+sk = DecisionTreeClassifier(max_depth=8, random_state=0).fit(Xtr, ytr)
+a_mio, R_mio, h_mio = prune_path(mio)
+path = sk.cost_complexity_pruning_path(Xtr, ytr)
+print(f"subárboles: {len(a_mio)} (sklearn {len(path.ccp_alphas)});  máx |Δα| = {np.max(np.abs(a_mio - path.ccp_alphas)):.1e};  "
+      f"máx |ΔR| = {np.max(np.abs(R_mio - path.impurities)):.1e}")
+print("hojas:", h_mio)
+print("α:", np.round(a_mio, 4).tolist())
+```
+
+The sequence matches `cost_complexity_pruning_path` up to rounding: the same 41 $\alpha$ values and risk $R(T_k)$ at each step. Notice the leaf list: early $\alpha$ values are small and close (branches contributing little are pruned); the last rise quickly as important splits are removed. Some steps remove several leaves at once: the weakest link may be a node with more than two leaves in its branch. scikit-learn collapses one node per iteration even on ties, so it may repeat an $\alpha$.
+
+```python run title="Missing values: surrogates versus default direction"
+def sustituto(izq, x2):
+    """Mejor corte de x2 que imita la dirección primaria izq (booleano). Devuelve (t, sentido, acuerdo, λ);
+    sentido +1: x2 <= t va a la izquierda."""
+    o = np.argsort(x2, kind="stable")
+    xs, Ls = x2[o], izq[o].astype(float)
+    m, nL = len(xs), Ls.sum()
+    cum = np.cumsum(Ls)[:-1]                       # izquierdas primarias entre los i menores de x2
+    i = np.arange(1, m)
+    acuerdo_le = (cum + (m - i) - (nL - cum)) / m  # x2 <= t → izquierda
+    acuerdo = np.where(xs[1:] > xs[:-1], np.maximum(acuerdo_le, 1 - acuerdo_le), -1)
+    k = int(np.argmax(acuerdo))
+    pmin = min(nL, m - nL) / m
+    lam = (pmin - (1 - acuerdo[k])) / pmin         # medida de asociación predictiva de CART
+    return xs[k] / 2 + xs[k + 1] / 2, (1 if acuerdo_le[k] >= 0.5 else -1), acuerdo[k], lam
+
+def escenario(nombre, corr, p_falta_y1, p_falta_y0, seed):
+    r = np.random.default_rng(seed)
+    def datos(n):
+        x1 = r.normal(size=n)
+        x2 = corr * x1 + np.sqrt(1 - corr ** 2) * r.normal(size=n)
+        y = (x1 + 0.3 * r.normal(size=n) > 0).astype(int)
+        falta = r.random(n) < np.where(y == 1, p_falta_y1, p_falta_y0)
+        return np.column_stack([np.where(falta, np.nan, x1), x2]), y, falta
+    Xtr, ytr, ftr = datos(2000)
+    Xte, yte, fte = datos(2000)
+    obs = ~ftr
+    Z = suff_stats(ytr, "gini", 2)
+    t, _ = sweep(Xtr[obs, 0], Z[obs], "gini")       # corte primario con los observados
+    izq = Xtr[obs, 0] <= t
+    clase = {True: np.argmax(Z[obs][izq].sum(0)), False: np.argmax(Z[obs][~izq].sum(0))}
+    acierto = lambda lado: np.mean(np.where(lado, clase[True], clase[False]) == yte[fte])
+    # 1) sustituto sobre x2
+    ts, sentido, acuerdo, lam = sustituto(izq, Xtr[obs, 1])
+    lado_s = Xte[fte, 1] <= ts if sentido == 1 else Xte[fte, 1] > ts
+    # 2) regla ciega: todos los faltantes al hijo con más ejemplos
+    lado_m = np.full(fte.sum(), izq.mean() >= 0.5)
+    # 3) dirección por defecto: la que más reduce la impureza con los faltantes de entrenamiento
+    def coste(falt_izq):
+        L = np.where(ftr, falt_izq, Xtr[:, 0] <= t)
+        nl = L.sum()
+        return nl * impurity(Z[L].sum(0), nl, "gini") + (len(L) - nl) * impurity(Z[~L].sum(0), len(L) - nl, "gini")
+    def_izq = coste(True) < coste(False)
+    lado_d = np.full(fte.sum(), def_izq)
+    raiz_sk = DecisionTreeClassifier(max_depth=1, random_state=0).fit(Xtr, ytr).tree_.feature[0]
+    print(f"{nombre}: faltan {ftr.mean():.0%} de x1. Sustituto en x2: acuerdo {acuerdo:.3f}, λ = {lam:.2f}")
+    print(f"   acierto en los ejemplos de prueba sin x1:  sustituto {acierto(lado_s):.3f}   regla ciega {acierto(lado_m):.3f}   "
+          f"dirección por defecto ({'izquierda' if def_izq else 'derecha'}) {acierto(lado_d):.3f}")
+    print(f"   scikit-learn (dirección por defecto) elige como raíz x{raiz_sk + 1}")
+
+escenario("A. Faltan al azar; x2 correlada con x1", 0.9, 0.3, 0.3, 0)
+escenario("B. Faltar depende de y; x2 sin relación", 0.0, 0.5, 0.05, 1)
+```
+
+In scenario A, 31 % of $x_1$ is randomly missing and $x_2$ correlates $0.9$ with $x_1$. The $x_2$ surrogate matches the primary split 85 % of the time ($\lambda = 0.70$: removing 70 % of blind-rule error) and correctly classifies 81 % of test examples missing $x_1$. Default direction sends all to the same side and cannot beat the blind rule: 48 %, worse than a coin flip. scikit-learn, evaluating $x_1$ with all missing on one side, directly prefers $x_2$ as root. In scenario B missingness is informative (missing for half of positives and 5 % of negatives) and $x_2$ knows nothing: no useful surrogate ($\lambda = 0$), blind rule gets 8 %, while default direction learns to send missing cases positive and gets 92 %. Neither dominates: choose based on why data are missing.
+
+## Diagnosis with scikit-learn
+
+Now real data: scikit-learn’s Wisconsin breast-cancer dataset (569 tumors, 30 numerical image-derived features, benign or malignant diagnosis).
+
+```python run title="Full tree and a depth-2 tree"
+from sklearn.datasets import load_breast_cancer
+from sklearn.tree import export_text
+
+data = load_breast_cancer()
+X, y, nombres = data.data, data.target, list(data.feature_names)
+Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.3, stratify=y, random_state=0)
+print(f"entrenamiento {Xtr.shape}, prueba {Xte.shape}; clase 1 = benigno ({y.mean():.1%})")
+grande = DecisionTreeClassifier(random_state=0).fit(Xtr, ytr)
+print(f"árbol sin límites: {grande.get_n_leaves()} hojas, profundidad {grande.get_depth()}, "
+      f"acierto en entrenamiento {grande.score(Xtr, ytr):.3f}, en prueba {grande.score(Xte, yte):.3f}\n")
+print(export_text(DecisionTreeClassifier(max_depth=2, random_state=0).fit(Xtr, ytr), feature_names=nombres, decimals=2, show_weights=True))
+```
+
+The unlimited tree has 16 leaves and depth 6, 100 % training accuracy and 90.6 % test accuracy. The depth-2 tree illustrates impurity: the right branch (`worst perimeter > 106.10`) splits into leaves $(19, 16)$ and $(120, 2)$ in (malignant, benign) counts, **both** predicting class 0. That split changes no prediction or training error; Gini chooses it because it separates a nearly pure group of 122 tumors from an ambiguous 35, which a third level could resolve.
+
+```python run title="Pruning sequence and cross-validation"
+import matplotlib.pyplot as plt
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+
+path = grande.cost_complexity_pruning_path(Xtr, ytr)
+alphas = path.ccp_alphas[:-1]                           # el último α deja solo la raíz
+cv = StratifiedKFold(5, shuffle=True, random_state=0)
+media, ee = [], []
+for a in alphas:
+    s = cross_val_score(DecisionTreeClassifier(ccp_alpha=a, random_state=0), Xtr, ytr, cv=cv)
+    media.append(s.mean()); ee.append(s.std(ddof=1) / np.sqrt(len(s)))
+media, ee = np.array(media), np.array(ee)
+k = int(np.argmax(media))
+k1 = int(np.flatnonzero(media >= media[k] - ee[k]).max())   # regla de un error estándar
+for nombre, kk in [("máximo de CV", k), ("regla 1-EE  ", k1)]:
+    m = DecisionTreeClassifier(ccp_alpha=alphas[kk], random_state=0).fit(Xtr, ytr)
+    print(f"{nombre}: α = {alphas[kk]:.4f}, CV {media[kk]:.3f} ± {ee[kk]:.3f}, {m.get_n_leaves()} hojas, prueba {m.score(Xte, yte):.3f}")
+arboles = [DecisionTreeClassifier(ccp_alpha=a, random_state=0).fit(Xtr, ytr) for a in alphas]
+hojas = [int(t.get_n_leaves()) for t in arboles]
+print("α:", np.round(alphas, 4).tolist())
+print("hojas:", hojas)
+
+fig, ax = plt.subplots(figsize=(6.4, 3.2))
+ax.errorbar(range(len(alphas)), media, yerr=ee, marker="o", capsize=3, label="validación cruzada ± 1 EE")
+ax.plot(range(len(alphas)), [t.score(Xtr, ytr) for t in arboles], "--", color="gray", label="entrenamiento")
+ax.axvline(k, color="C1", lw=1, label="máximo de CV")
+ax.axvline(k1, color="C2", lw=1, ls=":", label="regla 1-EE")
+ax.set_xticks(range(len(alphas)), [str(h) for h in hojas])
+ax.set_xlabel("hojas del subárbol (α creciente hacia la derecha)"); ax.set_ylabel("acierto"); ax.legend(fontsize=8)
+plt.show()
+```
+
+The sequence has 12 subtrees from 16 leaves to root alone; the cell validates the first 11. Cross-validation peaks at 92.5 % with 4 leaves ($\alpha = 0.0196$), and the one-standard-error rule selects 2 leaves, one split. On test, the 4-leaf tree scores 90.1 %, virtually the same as the full 16-leaf tree (90.6 %): with 171 test cases, standard error at 90 % accuracy is about 2.3 points, so those differences are noise. Pruning gains a model four times smaller at equal accuracy, not accuracy itself. (In a real medical problem accuracy would not suffice: examine malignant sensitivity with the <Ref to="m11.confusion-matrix-metrics">confusion matrix</Ref>.) On noisier labels, like the pruning figure’s L model, pruning also reduces error.
+
+```python run title="Drawing the selected tree"
+from sklearn.tree import plot_tree
+
+elegido = arboles[k]
+fig, ax = plt.subplots(figsize=(7.5, 4))
+plot_tree(elegido, feature_names=nombres, class_names=["maligno", "benigno"], filled=True, impurity=True, fontsize=7, ax=ax)
+plt.show()
+```
+
+```python run title="How much does the tree change across resamples?"
+from collections import Counter
+
+rng = np.random.default_rng(0)
+B = 100
+raices, n_hojas, preds = [], [], []
+for b in range(B):
+    i = rng.integers(0, len(Xtr), len(Xtr))             # remuestreo bootstrap
+    t = DecisionTreeClassifier(random_state=0).fit(Xtr[i], ytr[i])
+    raices.append(nombres[t.tree_.feature[0]]); n_hojas.append(int(t.get_n_leaves())); preds.append(t.predict(Xte))
+preds = np.array(preds)
+for nombre, c in Counter(raices).most_common():
+    print(f"raíz = {nombre:22s} en {c:3d} de {B} árboles")
+acc = (preds == yte).mean(1)
+voto = (preds.mean(0) > 0.5).astype(int)
+desacuerdo = np.mean([np.mean(preds[a] != preds[b]) for a in range(B) for b in range(a + 1, B)])
+print(f"hojas: de {min(n_hojas)} a {max(n_hojas)}; acierto en prueba de cada árbol: media {acc.mean():.3f}, de {acc.min():.3f} a {acc.max():.3f}")
+print(f"dos árboles discrepan de media en el {desacuerdo:.1%} de los casos de prueba; en el "
+      f"{np.mean((preds.mean(0) > 0) & (preds.mean(0) < 1)):.1%} de los casos algún árbol discrepa del resto; "
+      f"el voto de los {B} acierta {np.mean(voto == yte):.3f}")
+```
+
+Across 100 bootstrap resamples of the same training set, root is `worst perimeter` in 52 trees, `worst concave points` in 31, and three other features in the rest. Leaf count ranges from 6 to 18 and individual test accuracy 88.3–94.7 %. Any two trees disagree on 7.8 % of test cases on average, and on 34.5 % at least one tree differs from the others. The 100-tree vote scores 91.8 %, slightly above average tree 91.6 %: the gain is small because trees agree strongly on correct cases; the next lesson’s random forest deliberately decorrelates them so averaging helps more.
+
+## Typical mistakes
+
+<Warning title="Growing a tree without limits">
+An unrestricted tree ends in pure leaves: zero training error, which proves nothing. In the lab the full cancer-data tree scores 100 % training with 16 leaves, and a 4-leaf tree has the same test accuracy. Control complexity with `min_samples_leaf`, `max_depth`, or preferably cost-complexity pruning and cross-validated $\alpha$, and always inspect a validation curve.
+</Warning>
+
+<Warning title="One-hot encoding high-cardinality categoricals">
+Each one-hot column only permits “this level versus the rest,” so grouping similar levels costs one split per level, each with less data. With 20 levels and depth 2, lab test error was almost twice native splitting (1.490 versus 0.812). Use native support if available, or target-mean encoding with internal cross-validation.
+</Warning>
+
+<Warning title="Reading one tree as the phenomenon’s explanation">
+A tree root is not “the most important feature”: on cancer data it switched among five features in 100 resamples. For feature conclusions, measure stability by resampling, use permutation importances over many models, and distrust stories read from branches.
+</Warning>
+
+<Warning title="Comparing implementations without fixing conventions">
+Two “equal” trees can differ by threshold (midpoint versus observed value), precision (scikit-learn uses `float32`), feature tie-breaking (scikit-learn randomly permutes features at each node even with `max_features=None`), pruning criterion (error versus impurity), and $\le$ versus $<$ convention. Before concluding an implementation is wrong, fix these and first compare shallow trees, as in the lab.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="reduccion-gini" title="Gini reduction of a split" difficulty={1} question="A node with 40 positives and 60 negatives splits into a child with $(30, 10)$ (positive, negative) and another with $(10, 50)$. Compute Gini reduction $\Delta G = G(t) - \tfrac{n_L}{n}G(t_L) - \tfrac{n_R}{n}G(t_R)$." answer={0.16333333333333333} rtol={2e-3} hints={["With two classes, $G = 2p(1 - p)$.", "Weights are $40/100$ and $60/100$."]} solution="$G(t) = 2(0.4)(0.6) = 0.48$. Left child: $p = 0.75$, $G = 2(0.75)(0.25) = 0.375$. Right child: $p = 1/6$, $G = 2(1/6)(5/6) = 0.2778$. Weighted mean: $0.4(0.375) + 0.6(0.2778) = 0.15 + 0.1667 = 0.3167$. Reduction: $0.48 - 0.3167 \approx 0.163$. With the derivation formula, $\Delta G = 2\tfrac{n_L n_R}{n^2}(p_L - p_R)^2 = 2(0.24)(0.5833)^2 = 0.1633$." commonMistakes={{ "0.3166666667": "That is mean child impurity, not reduction: subtract it from $G(t) = 0.48$.", "0.1536111111": "You averaged children without weights: $(0.375 + 0.2778)/2 = 0.3264$. Weights are $n_L/n = 0.4$ and $n_R/n = 0.6$.", "0.0816666667": String.raw`You used $p(1 - p)$ without factor 2: with two classes $G = \sum_k p_k(1 - p_k) = 2p(1 - p)$.` }} />
+
+<NumericExercise id="ganancia-informacion" title="The same split in bits" difficulty={2} question="For the preceding split (parent $(40, 60)$, children $(30, 10)$ and $(10, 50)$), compute information gain in bits, $H(t) - \tfrac{n_L}{n}H(t_L) - \tfrac{n_R}{n}H(t_R)$." answer={0.256425891682003} rtol={3e-3} hints={[String.raw`$H(p) = -p\log_2 p - (1 - p)\log_2(1 - p)$, with $p$ the positive proportion.`, "Calculate all three entropies separately and weight child entropies by 0.4 and 0.6."]} solution="$H(0.4) = 0.9710$, $H(0.75) = 0.8113$ and $H(1/6) = 0.6500$. Weighted child mean: $0.4(0.8113) + 0.6(0.6500) = 0.3245 + 0.3900 = 0.7145$. Gain: $0.9710 - 0.7145 = 0.2564$ bits. This is mutual information between class and split side inside the node: knowing the side reduces class uncertainty by a quarter bit." commonMistakes={{ "0.1777": String.raw`You used natural logarithms: $0.2564 \ln 2 = 0.1777$ nats. The question asks for bits.`, "0.7145": String.raw`That is conditional entropy $H(Y \given S)$; gain is $H(Y) - H(Y \given S)$.` }} />
+
+<Quiz id="escalado" title="Is scaling needed?" difficulty={1} question="You train a decision tree on features with very different scales (income in euros, age in years). Must they be standardized?" options={["No, because the tree normalizes each feature internally before searching splits.", "No, because each split depends only on the order of a feature's values.", "No, because the tree uses distances between examples that account for scale.", "Yes: without scaling, wider-range features dominate gain."]} answer={1} optionNotes={["The tree normalizes nothing. If it did it would not matter, but the real reason differs.", "Correct. A strictly increasing transformation preserves value order and therefore possible data partitions: the tree makes the same example splits. Only numerical thresholds change, and under the midpoint convention a new point between observed values may go to the other side.", "Trees do not use distances: k-nearest neighbors or kernel SVM do, and need scaling.", "Gain depends on which examples fall on each side, not threshold magnitude. Multiplying a feature by 1000 changes no gain."]} explanation="This is invariance to monotone transformations: for the same reason a tree is insensitive to feature outliers (not response outliers) and transformations such as logarithms." />
+
+<Quiz id="error-o-gini" title="Two splits with the same error" difficulty={2} question="A node has 400 examples of each class. Split A gives children $(300, 100)$ and $(100, 300)$; B gives $(200, 400)$ and $(200, 0)$. Which statements are true?" options={["Classification error does not distinguish the splits.", "Gini prefers A because its children are balanced in size.", "Gini and entropy prefer B.", "With error as criterion, B would be preferred because one child is pure."]} answer={[0, 2]} optionNotes={["True: both leave 25 % error (100 + 100 errors in A; 200 in B's larger child).", "False: A's Gini gain is $0.125$ and B's $0.167$. Gini rewards child purity, and a pure child has Gini 0.", "True: B also wins in entropy ($0.311$ versus $0.189$ bits). Both impurities are strictly concave and value one pure child more than two at 75 %.", "Error sees no difference: a pure child of 200 and another with one third errors gives the same 25 % as A."]} explanation="This is ESL section 9.2.3. A pure child is a finished leaf; two at 75 % need more splits. Gini and entropy reward this; piecewise-linear error does not." />
+
+<Quiz id="coste-crecer" title="How much does growing the tree cost?" difficulty={2} question="You build a balanced tree of depth $\log_2 n$ on $n$ examples and $d$ features, re-sorting every feature at every node and finding splits by sweep. What is total cost?" options={[String.raw`$\bigO(d\,n\log n)$, the cost of one sort.`, String.raw`$\bigO(d\,n\log^2 n)$.`, String.raw`$\bigO(d\,n^2\log n)$.`, String.raw`$\bigO(2^n d)$, because possible trees are exponential.`]} answer={1} optionNotes={[String.raw`That is one level's cost, or total if sorting once at the root and passing sorted lists to children. Sorting each node pays a logarithm at each of $\log_2 n$ levels.`, String.raw`Correct: each level costs $\bigO(d\,n\log n)$ because its nodes partition the $n$ examples, and there are $\log_2 n$ levels. Recurrence $T(n) = 2T(n/2) + \bigO(d\,n\log n)$.`, String.raw`That is the degenerate case, where each split separates one example and depth is $n - 1$.`, "That would be brute-force optimal-tree search. CART is greedy: it explores splits, not trees."]} explanation="Presorting reduces total to $\bigO(d\,n\log n)$; LightGBM or XGBoost histograms reduce each sweep to a fixed number of bins." />
+
+<NumericExercise id="eslabon-debil" title="The weakest link" difficulty={2} question="In a tree trained on $n = 200$ examples, internal node $t$ has 50 examples, $(30, 20)$ by class. Its branch has three leaves: $(25, 5)$, $(5, 10)$ and $(0, 5)$. With $R(t) = \tfrac{n_t}{n}G(t)$, from what value of $\alpha$ should the branch of $t$ collapse to one leaf?" answer={0.0225} rtol={2e-3} hints={["Compare the three-leaf branch cost with the collapsed single-leaf cost, both as functions of α.", String.raw`Each $R$ has weight $n_t/n$: for example $R(t) = \tfrac{50}{200}\, G(t)$.`]} solution="With the branch cost is $R(T_t) + 3\alpha$; collapsed $R(t) + \alpha$. Collapse is beneficial when $\alpha \ge g(t) = \frac{R(t) - R(T_t)}{3 - 1}$. $R(t) = 0.25 \cdot 2(0.6)(0.4) = 0.12$. Leaves: $(25, 5)$: $\tfrac{30}{200}\cdot 2\cdot\tfrac{25}{30}\cdot\tfrac{5}{30} = 0.15 \cdot 0.2778 = 0.0417$; $(5, 10)$: $\tfrac{15}{200}\cdot 0.4444 = 0.0333$; $(0, 5)$: 0. $R(T_t) = 0.075$ and $g(t) = (0.12 - 0.075)/2 = 0.0225$: from $\alpha = 0.0225$ the branch no longer justifies its two extra leaves." commonMistakes={{ "0.015": String.raw`You divided by the leaf count 3. Collapsing goes from 3 leaves to 1: saving $|\tilde T_t| - 1 = 2$.`, "0.045": String.raw`That is total branch improvement $R(t) - R(T_t)$; divide by leaves it costs.`, "0.09": String.raw`You used impurities without weights $n_t/n$: pruning compares whole-tree risks, not node impurities.` }} />
+
+<Quiz id="faltantes" title="Surrogate or default direction?" difficulty={2} question="In a fraud problem, ‘account age’ is missing mostly on recently created fraudulent accounts and no other feature resembles it. The tree splits on it at the root. Which missing-value treatment works best?" options={["CART surrogate splits.", "Learned default direction, as in XGBoost or scikit-learn.", "Impute the feature median.", "Discard missing examples during training."]} answer={1} optionNotes={[String.raw`Surrogates imitate the split using other features. If none resembles age, $\lambda \le 0$ and CART falls back on the blind rule, sending missing cases to the larger child: legitimate accounts.`, "Correct: missingness is informative. During training sending missing cases toward fraud reduces impurity most, so that direction is learned. This is lab scenario B.", "The median sends all missing cases to the median side, unrelated to fraud, and destroys missingness signal (unless an indicator is added).", "Discarding them throws away the most informative examples and leaves the model unsure what to do with them at prediction."]} explanation="Surrogates exploit feature correlation; default direction exploits missingness information. The best choice depends on the missing-data mechanism." />
+
+<Quiz id="inestabilidad" title="Two trees, two stories" difficulty={2} question="You fit a tree and the root splits on ‘income’. A colleague fits the same algorithm on the same data minus 20 rows and its root splits on ‘wealth’, with equal validation accuracy. What is most reasonable?" options={["One implementation is wrong.", "‘Income’ is the most important feature because it was chosen with more data.", "Both features have similar root gains and the tree is unstable: neither root is a reliable explanation alone.", "Prune more: a pruned tree always retains the same root."]} answer={2} optionNotes={["No error is necessary: split selection is an argmax over candidates, and if gains are close removing 20 rows can change the winner.", "Twenty extra rows do not turn a tiny gain difference into a conclusion. On cancer data the root changed among five features across 100 resamples.", "Correct. This is tree instability: high structural variance. For feature importance, measure resampling stability or average many trees.", "Pruning removes lower branches; the root is last to be pruned, so root instability remains."]} explanation="This is the Rashomon effect: many different equally good models. Trees are averaged (bagging), and one tree's structure should not be interpreted alone." />
+
+<ProofExercise id="gini-concava" title="What Gini is and why it is strictly concave" difficulty={2} statement="Let $\vb{p} = (p_1, \dots, p_K)$ be the class-proportion vector of a node and $G(\vb{p}) = \sum_k p_k(1 - p_k)$. Then (a) $G(\vb{p})$ is the error probability of a classifier randomly labeling each node example with probabilities $\vb{p}$, and (b) $G$ is strictly concave on the simplex." setup="Take a random node example with class $Y$ ($\Pr(Y = k) = p_k$), and a label $\hat Y$ independently drawn with the same probabilities, independent of $Y$." steps={[
+  { prompt: String.raw`What is $\Pr(\hat Y \neq Y)$?`, options: [String.raw`$\sum_k \Pr(Y = k)\Pr(\hat Y \neq k) = \sum_k p_k(1 - p_k)$, by independence.`, String.raw`$\sum_k p_k^2$.`, String.raw`$1 - \max_k p_k$.`], answer: 0, optionNotes: [String.raw`Correct: condition on the true class and use that $\hat Y$ does not depend on $Y$. This proves (a).`, String.raw`That is **success** probability $\Pr(\hat Y = Y) = \sum_k p_k \cdot p_k$. Error is one minus it.`, String.raw`That is the error of always predicting majority class, not of random labeling.`] },
+  { prompt: String.raw`For (b), let $\vb{p} \neq \vb{q}$ lie in the simplex and $\lambda \in (0, 1)$. Which form of $G$ is useful?`, options: [String.raw`$G(\vb{p}) = 1 - \norm{\vb{p}}_2^2$, valid because $\sum_k p_k = 1$.`, String.raw`$G(\vb{p}) = 1 - \max_k p_k$.`, String.raw`$G(\vb{p}) = \sum_k p_k \log(1/p_k)$.`], answer: 0, optionNotes: [String.raw`Correct: $\sum_k p_k(1 - p_k) = \sum_k p_k - \sum_k p_k^2 = 1 - \norm{\vb{p}}^2$. Concavity of $G$ is convexity of $\norm{\cdot}^2$.`, "That is classification error, another impurity (not strictly concave).", "That is entropy in nats, another impurity."] },
+  { prompt: String.raw`What is $\norm{\lambda\vb{p} + (1 - \lambda)\vb{q}}^2$?`, options: [String.raw`$\lambda\norm{\vb{p}}^2 + (1 - \lambda)\norm{\vb{q}}^2 - \lambda(1 - \lambda)\norm{\vb{p} - \vb{q}}^2$.`, String.raw`$\lambda^2\norm{\vb{p}}^2 + (1 - \lambda)^2\norm{\vb{q}}^2$.`, String.raw`$\lambda\norm{\vb{p}}^2 + (1 - \lambda)\norm{\vb{q}}^2$, because squared norm is linear on the simplex.`], answer: 0, optionNotes: [String.raw`Correct: expand both sides; cross term $2\lambda(1 - \lambda)\vb{p}\T\vb{q}$ rearranges into $-\lambda(1 - \lambda)\norm{\vb{p} - \vb{q}}^2$ plus squares.`, String.raw`Cross term $2\lambda(1 - \lambda)\vb{p}\T\vb{q}$ is missing.`, String.raw`Squared norm is not linear on any set with more than one point; otherwise $G$ would not be strictly concave.`] },
+  { prompt: "What follows?", options: [String.raw`$G(\lambda\vb{p} + (1 - \lambda)\vb{q}) = \lambda G(\vb{p}) + (1 - \lambda)G(\vb{q}) + \lambda(1 - \lambda)\norm{\vb{p} - \vb{q}}^2$, and the last term is $> 0$: strict concavity.`, String.raw`$G$ is concave as a minimum of linear functions.`, String.raw`$G$ is strictly concave because its maximum is at uniform point $(1/K, \dots, 1/K)$.`], answer: 0, optionNotes: [String.raw`Correct. It also gives exact split gain: with $\vb{p}_t = w_L\vb{p}_L + w_R\vb{p}_R$, $\Delta G = w_L w_R\norm{\vb{p}_L - \vb{p}_R}^2$, which for two classes is $2w_Lw_R(p_L - p_R)^2$.`, "That would prove concavity, not strict concavity: classification error is also a minimum of linear functions and is piecewise linear.", "A unique maximum does not imply concavity (some functions with one maximum are not concave), let alone strict concavity."] }
+]} conclusion="Gini is therefore the error probability of random labeling using node proportions and is strictly concave; by the concavity theorem its gain is positive whenever child proportions differ, exactly $w_L w_R\norm{\vb{p}_L - \vb{p}_R}^2$." />
+
+<ProofExercise id="orden-categorico" title="An optimal categorical split respects mean order" difficulty={3} statement="In squared-loss regression, let $x$ be a categorical feature whose levels $\ell = 1, \dots, L$ have $n_\ell$ examples and response mean $m_\ell$. There exists an optimal binary split of $x$ among the $L - 1$ splits separating levels sorted by $m_\ell$." setup="For a level group $A$ with mean $\bar y_A$, its sum of squares is $\sum_{\ell \in A}\big[V_\ell + n_\ell(m_\ell - \bar y_A)^2\big]$, where $V_\ell$ is the sum of squares within level $\ell$ around its mean. Let $(A, B)$ be an optimal split (minimum total sum of squares), with means $a = \bar y_A$ and $b = \bar y_B$." steps={[
+  { prompt: "What part of total sum of squares depends on the partition?", options: [String.raw`Only $J(A, B) = \sum_{\ell \in A} n_\ell(m_\ell - a)^2 + \sum_{\ell \in B} n_\ell(m_\ell - b)^2$: sum $\sum_\ell V_\ell$ is the same for every partition.`, String.raw`Only $\sum_\ell V_\ell$, because it is data variation.`, "All of it, because moving a level changes both group means."], answer: 0, optionNotes: [String.raw`Correct: the problem reduces to grouping $L$ points $m_\ell$ with weights $n_\ell$ into two groups, like one-dimensional 2-means.`, String.raw`The reverse: $\sum_\ell V_\ell$ does not depend on level grouping because each level goes wholly to one side.`, String.raw`Moving a level changes means, but $\sum_\ell V_\ell$ stays equal; only $J$ changes.`] },
+  { prompt: String.raw`If $a = b$, every partition has zero gain (why?) and there is nothing to prove. Suppose $a < b$. A level $\ell \in A$ satisfies $(m_\ell - b)^2 < (m_\ell - a)^2$. What do you do?`, options: [String.raw`Move it to $B$ without changing centers $a, b$: its $\ell$ term drops from $n_\ell(m_\ell - a)^2$ to $n_\ell(m_\ell - b)^2$; then recalculate each center as its group mean, which does not increase cost. Total cost strictly falls, contradicting optimality.`, String.raw`Move it to $B$, and because group means change nothing can be said about cost.`, String.raw`Nothing: optimality of $(A, B)$ guarantees no level is closer to $b$.`], answer: 0, optionNotes: [String.raw`Correct: Lloyd's k-means argument. For fixed centers $\sum_{\ell \in A} n_\ell(m_\ell - c)^2$ is minimized at $c$ equal to weighted mean $\bar y_A$. If optimal gain is 0, then $\tfrac{n_A n_B}{n}(a - b)^2 = 0$ for optimum and all others.`, String.raw`We can say something: moving with fixed centers then recentering bounds new cost below old, and neither step increases it.`, "That is what must be proved, not an argument."] },
+  { prompt: String.raw`What structure does an optimal split have?`, options: [String.raw`Every $\ell \in A$ satisfies $m_\ell \le (a + b)/2$ and every $\ell \in B$ satisfies $m_\ell \ge (a + b)/2$: $A$ is an initial segment of the list sorted by $m_\ell$ (except levels with $m_\ell = (a + b)/2$, movable without increasing cost).`, String.raw`$A$ contains only the lowest-mean level.`, String.raw`$A$ and $B$ have equal numbers of levels.`], answer: 0, optionNotes: [String.raw`Correct: $(m_\ell - b)^2 < (m_\ell - a)^2$ is equivalent, with $a < b$, to $m_\ell > (a + b)/2$. Levels exactly at the midpoint are equally distant from both centers and can move without cost change. Thus the split is one of the $L - 1$ ordered splits.`, "Nothing requires that: an initial segment can have any length from 1 to $L - 1$.", "Group sizes are decided by means, not equal division."] }
+]} conclusion="Therefore evaluating the $L - 1$ splits of the mean-sorted list suffices. With two classes, Gini is twice 0/1-label variance, so the same argument orders levels by positive proportion." />
+
+## Summary
+
+<KeyIdea>A decision tree partitions space into rectangles with questions $x_j \le t$ chosen greedily to maximize reduction of a strictly concave impurity; a sorted sweep evaluates all feature splits in $\bigO(n\log n)$, cost-complexity pruning traverses a finite nested subtree sequence, and instability, its major defect, is what bagging and boosting exploit.</KeyIdea>
+
+- A tree partitions space into axis-aligned rectangles with a constant per leaf: mean in regression, majority class or proportions in classification. It depends only on value order per feature.
+- Each impurity is best-constant risk for a loss: error (0–1), Gini (Brier), entropy (log), variance (squared). Gini and entropy are strictly concave and give positive gain when children differ; piecewise-linear error misses splits preparing better ones.
+- The sweep sorts once and accumulates sufficient statistics; regression gain is $\tfrac{n_Ln_R}{n}(\bar y_L - \bar y_R)^2$. Optimal tree search is NP-complete and CART is greedy, failing in cases such as exclusive-or.
+- A categorical with $L$ levels has $2^{L-1} - 1$ splits, but regression and binary classification need only the $L - 1$ respecting mean order. One-hot fragments splits; native support preserves them.
+- Cost-complexity pruning $R(T) + \alpha|\tilde T|$ yields a nested subtree sequence by weakest link; $\alpha$ is cross-validated.
+- Missing values use surrogates (feature correlations) or default direction (missingness information).
+- Trees are unstable: small perturbations change the root and whole structure. Do not interpret one tree alone; average them.

@@ -154,7 +154,8 @@ function Caption({ tex, color }: { tex: string; color: string }) {
  * El lector arrastra los logits y la temperatura y ve J como mapa de calor, su acción sobre un vector (JVP) y sobre un
  * covector (VJP). J es simétrica y anula 𝟏; con temperatura baja p se vuelve casi one-hot y J se anula casi por completo.
  */
-export default function SoftmaxJacobianHeatmap() {
+export default function SoftmaxJacobianHeatmap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [z, setZ] = useState<number[]>(Z0);
   const [logT, setLogT] = useState(LOGT0);
   const [vk, setVk] = useState<VecKey>('e1');
@@ -186,8 +187,9 @@ export default function SoftmaxJacobianHeatmap() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra las barras de los logits (o usa las flechas del teclado) y baja la temperatura hasta el mínimo."
+      hint={en ? "Drag the logit bars (or use the arrow keys) and lower the temperature to its minimum." : "Arrastra las barras de los logits (o usa las flechas del teclado) y baja la temperatura hasta el mínimo."}
       onReset={() => {
         setZ(Z0);
         setLogT(LOGT0);
@@ -196,9 +198,9 @@ export default function SoftmaxJacobianHeatmap() {
       }}
       controls={
         <>
-          <Slider label="Temperatura $\tau$" value={logT} min={-1.3} max={0.7} step={0.01} onChange={setLogT} format={(t) => fmt(10 ** t, 2)} color={C_P} />
-          <Segmented label="Vector $\vb{v}$ del JVP" value={vk} onChange={setVk} options={(Object.keys(VEC) as VecKey[]).map((k) => ({ value: k, label: VEC[k].label }))} />
-          <Segmented label="Covector $\vb{u}$ del VJP" value={uk} onChange={setUk} options={(Object.keys(VEC) as VecKey[]).map((k) => ({ value: k, label: VEC[k].label }))} />
+          <Slider label={en ? "Temperature $\\tau$" : "Temperatura $\\tau$"} value={logT} min={-1.3} max={0.7} step={0.01} onChange={setLogT} format={(t) => fmt(10 ** t, 2)} color={C_P} />
+          <Segmented label={en ? "JVP vector $\\vb{v}$" : "Vector $\\vb{v}$ del JVP"} value={vk} onChange={setVk} options={(Object.keys(VEC) as VecKey[]).map((k) => ({ value: k, label: en && k === 'mix' ? 'mixed' : VEC[k].label }))} />
+          <Segmented label={en ? "VJP covector $\\vb{u}$" : "Covector $\\vb{u}$ del VJP"} value={uk} onChange={setUk} options={(Object.keys(VEC) as VecKey[]).map((k) => ({ value: k, label: en && k === 'mix' ? 'mixed' : VEC[k].label }))} />
         </>
       }
       readouts={
@@ -208,11 +210,11 @@ export default function SoftmaxJacobianHeatmap() {
           <Readout label="$\max_{ij} \abs{J_{ij}}$" value={fmt(maxAbs, 3)} />
           {fro < 0.03 ? (
             <Callout tone="warn">
-              <RichText text={pmax > 0.9 ? 'Saturación: $\\vb{p}$ es casi one-hot y $\\mat{J} \\approx \\mat{0}$. Ningún VJP atraviesa esta softmax: el gradiente desaparece.' : 'Temperatura alta: $\\vb{p}$ es casi uniforme y $\\mat{J}$ se encoge como $1/\\tau$.'} />
+              <RichText text={pmax > 0.9 ? en ? 'Saturation: $\\vb{p}$ is nearly one-hot and $\\mat{J} \\approx \\mat{0}$. No VJP passes through this softmax: the gradient vanishes.' : 'Saturación: $\\vb{p}$ es casi one-hot y $\\mat{J} \\approx \\mat{0}$. Ningún VJP atraviesa esta softmax: el gradiente desaparece.' : en ? 'High temperature: $\\vb{p}$ is nearly uniform and $\\mat{J}$ shrinks like $1/\\tau$.' : 'Temperatura alta: $\\vb{p}$ es casi uniforme y $\\mat{J}$ se encoge como $1/\\tau$.'} />
             </Callout>
           ) : vk === 'ones' || uk === 'ones' ? (
             <Callout tone="info">
-              <RichText text="$\mat{J}\vb{1} = \vb{0}$ y $\vb{1}\T\mat{J} = \vb{0}\T$: sumar una constante a los logits no cambia $\vb{p}$, y $\sum_i p_i = 1$ no puede cambiar." />
+              <RichText text={en ? "$\\mat{J}\\vb{1} = \\vb{0}$ and $\\vb{1}\\T\\mat{J} = \\vb{0}\\T$: adding a constant to the logits does not change $\\vb{p}$, and $\\sum_i p_i = 1$ cannot change." : "$\\mat{J}\\vb{1} = \\vb{0}$ y $\\vb{1}\\T\\mat{J} = \\vb{0}\\T$: sumar una constante a los logits no cambia $\\vb{p}$, y $\\sum_i p_i = 1$ no puede cambiar."} />
             </Callout>
           ) : null}
         </>
@@ -221,14 +223,14 @@ export default function SoftmaxJacobianHeatmap() {
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: twoCol ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.75rem 1.5rem' }}>
           <div style={{ minWidth: 0 }}>
-            <Caption tex="Logits $\vb{z}$ (arrastra las barras)" color={C_Z} />
-            <Bars values={z} color={C_Z} width={colW} height={barH} scale={ZMAX} onChange={setLogit} name="Logits editables" digits={1} />
-            <Caption tex={`$\\vb{p} = \\softmax(\\vb{z}/\\tau)$, con $\\tau = ${fmt(tau, 2)}$`} color={C_P} />
-            <Bars values={p} color={C_P} width={colW} height={barH - 20} scale={1} positive name="Probabilidades" />
+            <Caption tex={en ? "Logits $\\vb{z}$ (drag the bars)" : "Logits $\\vb{z}$ (arrastra las barras)"} color={C_Z} />
+            <Bars values={z} color={C_Z} width={colW} height={barH} scale={ZMAX} onChange={setLogit} name={en ? "Editable logits" : "Logits editables"} digits={1} />
+            <Caption tex={`$\\vb{p} = \\softmax(\\vb{z}/\\tau)$, ${en ? 'with' : 'con'} $\\tau = ${fmt(tau, 2)}$`} color={C_P} />
+            <Bars values={p} color={C_P} width={colW} height={barH - 20} scale={1} positive name={en ? "Probabilities" : "Probabilidades"} />
           </div>
           <div style={{ minWidth: 0 }}>
             <Caption tex="$\mat{J} = (\diag(\vb{p}) - \vb{p}\vb{p}\T)/\tau$" color="var(--div-pos)" />
-            <svg width={hmW} height={cell * N + 22} viewBox={`0 0 ${hmW} ${cell * N + 22}`} role="img" aria-label="Mapa de calor del jacobiano de softmax" style={{ display: 'block', margin: '0 auto' }}>
+            <svg width={hmW} height={cell * N + 22} viewBox={`0 0 ${hmW} ${cell * N + 22}`} role="img" aria-label={en ? "Softmax Jacobian heatmap" : "Mapa de calor del jacobiano de softmax"} style={{ display: 'block', margin: '0 auto' }}>
               {J.map((row, i) =>
                 row.map((val, j) => {
                   const a = Math.min(1, Math.abs(val) / S);
@@ -255,16 +257,16 @@ export default function SoftmaxJacobianHeatmap() {
               ))}
             </svg>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center', marginTop: '0.15rem' }}>
-              <RichText text="Rojo positivo, azul negativo; color pleno a partir de $\abs{J_{ij}} = 0.25$." />
+              <RichText text={en ? "Red positive, blue negative; full color from $\\abs{J_{ij}} = 0.25$." : "Rojo positivo, azul negativo; color pleno a partir de $\\abs{J_{ij}} = 0.25$."} />
             </div>
           </div>
           <div style={{ minWidth: 0 }}>
-            <Caption tex={`JVP: $\\mat{J}\\vb{v}$ con $\\vb{v} = $ ${VEC[vk].label}`} color={C_JVP} />
-            <Bars values={Jv} color={C_JVP} width={colW} height={barH} scale={vecScale} name="Producto jacobiano-vector" digits={3} />
+            <Caption tex={`JVP: $\\mat{J}\\vb{v}$ ${en ? 'with' : 'con'} $\\vb{v} = $ ${en && vk === 'mix' ? 'mixed' : VEC[vk].label}`} color={C_JVP} />
+            <Bars values={Jv} color={C_JVP} width={colW} height={barH} scale={vecScale} name={en ? "Jacobian-vector product" : "Producto jacobiano-vector"} digits={3} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <Caption tex={`VJP: $\\vb{u}\\T\\mat{J} = \\vb{p} \\odot (\\vb{u} - \\inner{\\vb{u}}{\\vb{p}}\\vb{1})/\\tau$, $\\vb{u} = $ ${VEC[uk].label}`} color={C_VJP} />
-            <Bars values={uJ} color={C_VJP} width={colW} height={barH} scale={vecScale} name="Producto vector-jacobiano" digits={3} />
+            <Caption tex={`VJP: $\\vb{u}\\T\\mat{J} = \\vb{p} \\odot (\\vb{u} - \\inner{\\vb{u}}{\\vb{p}}\\vb{1})/\\tau$, $\\vb{u} = $ ${en && uk === 'mix' ? 'mixed' : VEC[uk].label}`} color={C_VJP} />
+            <Bars values={uJ} color={C_VJP} width={colW} height={barH} scale={vecScale} name={en ? "Vector-Jacobian product" : "Producto vector-jacobiano"} digits={3} />
           </div>
         </div>
         <div style={{ textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '0.4rem', overflowX: 'auto', overflowY: 'hidden' }}>

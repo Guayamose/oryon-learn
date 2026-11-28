@@ -52,7 +52,8 @@ const GRID = (() => {
   return g;
 })();
 
-export default function InContextPFN() {
+export default function InContextPFN({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(660, 260);
   const [pts, setPts] = useState<Pt[]>(PRESETS.tres);
@@ -148,7 +149,7 @@ export default function InContextPFN() {
     </div>
   );
 
-  const msg = !pts.length
+  const msg = english ? (!pts.length ? 'Without points there is no context: add some on any of the three maps.' : pts.length <= 4 ? `With ${pts.length} points, PFN and GP give probabilities near 0.5 far from the data and lean toward a class only nearby; GBDT instead splits the plane into nearly certain blocks. Mean difference from GP: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}.` : `Mean difference from GP across the square: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}. PFN has no fixed ℓ: it infers it from the points, like a Bayesian model averaging over its prior. Move the GP’s ℓ to see when they are most alike.`) : !pts.length
     ? 'Sin puntos no hay contexto: añade alguno pulsando en cualquiera de los tres mapas.'
     : pts.length <= 4
       ? `Con ${pts.length} puntos, el PFN y el GP dan probabilidades cercanas a 0.5 lejos de los datos y solo se inclinan cerca de ellos; el GBDT, en cambio, parte el plano en bloques casi seguros. Diferencia media con el GP: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}.`
@@ -164,29 +165,29 @@ export default function InContextPFN() {
         setEll(0.5);
         setProbe([0.6, 0.85]);
       }}
-      hint="Pulsa en cualquier mapa para añadir un punto de la clase elegida; pulsa sobre un punto para quitarlo. El círculo discontinuo sigue al cursor y sus probabilidades aparecen abajo."
+      hint={english ? "Select any map to add a point of the chosen class; select an existing point to remove it. The dashed circle follows the pointer and its probabilities appear below." : "Pulsa en cualquier mapa para añadir un punto de la clase elegida; pulsa sobre un punto para quitarlo. El círculo discontinuo sigue al cursor y sus probabilidades aparecen abajo."}
       controls={
         <>
-          <Segmented label="Clase del próximo punto" value={cls} onChange={setCls} options={[{ value: '0', label: 'y = 0 (azul)' }, { value: '1', label: 'y = 1 (rojo)' }]} />
+          <Segmented label={english ? "Class of next point" : "Clase del próximo punto"} value={cls} onChange={setCls} options={[{ value: '0', label: english ? 'y = 0 (blue)' : 'y = 0 (azul)' }, { value: '1', label: english ? 'y = 1 (red)' : 'y = 1 (rojo)' }]} />
           <Segmented
-            label="Conjunto de partida"
+            label={english ? "Starting set" : "Conjunto de partida"}
             value={preset}
             onChange={(v) => {
               setPreset(v);
               setPts(PRESETS[v]);
             }}
-            options={PRESET_OPTS}
+            options={english ? PRESET_OPTS.map((item, i) => ({ ...item, label: ['3 points', 'two clusters', 'XOR', 'overlapping'][i] })) : PRESET_OPTS}
           />
-          <Slider label="Escala de longitud ℓ del GP" value={ell} min={0.2} max={1.5} step={0.05} onChange={setEll} format={(v) => num(v, 2)} />
-          <Button onClick={() => setPts([])}>Vaciar</Button>
+          <Slider label={english ? "GP length scale ℓ" : "Escala de longitud ℓ del GP"} value={ell} min={0.2} max={1.5} step={0.05} onChange={setEll} format={(v) => num(v, 2)} />
+          <Button onClick={() => setPts([])}>{english ? 'Clear' : 'Vaciar'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Pr(y = 1) en (${num(probe[0], 2)}, ${num(probe[1], 2)}): PFN`} value={probeP ? num(probeP.pfn, 3) : '…'} color="var(--viz-1)" emphasis />
+          <Readout label={english ? `Pr(y = 1) at (${num(probe[0], 2)}, ${num(probe[1], 2)}): PFN` : `Pr(y = 1) en (${num(probe[0], 2)}, ${num(probe[1], 2)}): PFN`} value={probeP ? num(probeP.pfn, 3) : '…'} color="var(--viz-1)" emphasis />
           <Readout label="GP" value={probeP ? num(probeP.gp, 3) : '…'} />
           <Readout label="GBDT" value={probeP ? num(probeP.gb, 3) : '…'} color="var(--viz-2)" />
-          <Readout label="Puntos de contexto" value={String(pts.length)} />
+          <Readout label={english ? "Context points" : "Puntos de contexto"} value={String(pts.length)} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -195,16 +196,16 @@ export default function InContextPFN() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: 8, justifyItems: 'center' }}>
-          {panel(urls[0], 'PFN: una pasada hacia delante')}
+          {panel(urls[0], english ? 'PFN: one forward pass' : 'PFN: una pasada hacia delante')}
           {panel(urls[1], `GP (Laplace), $\\ell = ${num(ell, 2)}$`)}
-          {panel(urls[2], 'GBDT: 30 árboles de profundidad 2')}
+          {panel(urls[2], english ? 'GBDT: 30 depth-2 trees' : 'GBDT: 30 árboles de profundidad 2')}
         </div>
       </div>
       <Legend
         items={[
-          { label: 'Pr(y = 1) alta: rojo; baja: azul; 0.5: gris', color: 'var(--div-mid)', kind: 'area' },
-          { label: 'punto con y = 1', color: 'var(--div-pos)', kind: 'dot' },
-          { label: 'punto con y = 0', color: 'var(--div-neg)', kind: 'dot' },
+          { label: english ? 'Pr(y = 1) high: red; low: blue; 0.5: grey' : 'Pr(y = 1) alta: rojo; baja: azul; 0.5: gris', color: 'var(--div-mid)', kind: 'area' },
+          { label: english ? 'point with y = 1' : 'punto con y = 1', color: 'var(--div-pos)', kind: 'dot' },
+          { label: english ? 'point with y = 0' : 'punto con y = 0', color: 'var(--div-neg)', kind: 'dot' },
         ]}
       />
     </Widget>

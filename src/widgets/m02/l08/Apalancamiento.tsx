@@ -19,6 +19,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { lstsq, hatRow, type Mat } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Apalancamiento y matriz sombrero.
@@ -61,7 +63,9 @@ const evalPoly = (c: number[], t: number) => {
   return v;
 };
 
-export default function Apalancamiento() {
+export default function Apalancamiento({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [pts, setPts] = useState<Vec2[]>(PTS0);
   const [k, setK] = useState(K0);
   const [sel, setSel] = useState(SEL0);
@@ -105,57 +109,58 @@ export default function Apalancamiento() {
   if (!ok)
     status = (
       <Callout tone="warn">
-        <RichText text="Hay menos valores distintos de $t$ que coeficientes: las columnas de $\mat{A}$ son dependientes y el ajuste no es único." />
+        <RichText text={english ? 'There are fewer distinct $t$ values than coefficients: the columns of $\\mat{A}$ are dependent and the fit is not unique.' : 'Hay menos valores distintos de $t$ que coeficientes: las columnas de $\\mat{A}$ son dependientes y el ajuste no es único.'} />
       </Callout>
     );
   else if (hi > 0.97)
     status = (
       <Callout tone="warn">
-        <RichText text={`$h_{${sel + 1}${sel + 1}} \\approx 1$: el ajuste pasa prácticamente por el punto ${sel + 1}, sea cual sea su $y$. Su residuo no informa de nada.`} />
+        <RichText text={english ? `$h_{${sel + 1}${sel + 1}} \\approx 1$: the fit passes almost through point ${sel + 1}, whatever its $y$. Its residual conveys no information.` : `$h_{${sel + 1}${sel + 1}} \\approx 1$: el ajuste pasa prácticamente por el punto ${sel + 1}, sea cual sea su $y$. Su residuo no informa de nada.`} />
       </Callout>
     );
   else if (hi > thr)
     status = (
       <Callout tone="warn">
-        <RichText text={`Punto de alto apalancamiento: $h_{${sel + 1}${sel + 1}} = ${fmt(hi, 2)} > 2n/m = ${fmt(thr, 2)}$. Si subes su $y$ una unidad, su valor ajustado sube $${fmt(hi, 2)}$.`} />
+        <RichText text={english ? `High-leverage point: $h_{${sel + 1}${sel + 1}} = ${fmt(hi, 2)} > 2n/m = ${fmt(thr, 2)}$. Raising its $y$ by one raises its fitted value by $${fmt(hi, 2)}$.` : `Punto de alto apalancamiento: $h_{${sel + 1}${sel + 1}} = ${fmt(hi, 2)} > 2n/m = ${fmt(thr, 2)}$. Si subes su $y$ una unidad, su valor ajustado sube $${fmt(hi, 2)}$.`} />
       </Callout>
     );
   else
     status = (
       <Callout tone="info">
-        <RichText text={`Si subes $y_{${sel + 1}}$ una unidad, $\\hat y_{${sel + 1}}$ sube solo $h_{${sel + 1}${sel + 1}} = ${fmt(hi, 2)}$: el resto lo deciden los demás puntos.`} />
+        <RichText text={english ? `Raising $y_{${sel + 1}}$ by one raises $\\hat y_{${sel + 1}}$ by only $h_{${sel + 1}${sel + 1}} = ${fmt(hi, 2)}$: the other points determine the rest.` : `Si subes $y_{${sel + 1}}$ una unidad, $\\hat y_{${sel + 1}}$ sube solo $h_{${sel + 1}${sel + 1}} = ${fmt(hi, 2)}$: el resto lo deciden los demás puntos.`} />
       </Callout>
     );
 
   return (
     <Widget
-      hint="Pulsa o arrastra un punto para seleccionarlo; llévalo lejos en horizontal. Cambia el grado $k$."
+      locale={locale}
+      hint={english ? 'Click or drag a point to select it; move it far horizontally. Change degree $k$.' : 'Pulsa o arrastra un punto para seleccionarlo; llévalo lejos en horizontal. Cambia el grado $k$.'}
       onReset={reset}
       controls={
         <>
-          <Slider label="Grado del polinomio $k$" value={k} min={0} max={5} step={1} onChange={setK} format={(v) => `${v}`} />
-          <Slider label="Punto seleccionado $i$" value={sel + 1} min={1} max={n} step={1} onChange={(v) => setSel(v - 1)} format={(v) => `${v}`} color={ROLE.data} />
+          <Slider label={english ? 'Polynomial degree $k$' : 'Grado del polinomio $k$'} value={k} min={0} max={5} step={1} onChange={setK} format={(v) => `${v}`} />
+          <Slider label={english ? 'Selected point $i$' : 'Punto seleccionado $i$'} value={sel + 1} min={1} max={n} step={1} onChange={(v) => setSel(v - 1)} format={(v) => `${v}`} color={ROLE.data} />
           <Segmented
-            label="Barras"
+            label={english ? 'Bars' : 'Barras'}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'lev', label: 'Diagonal $h_{jj}$' },
-              { value: 'row', label: 'Fila $i$ de $\\mat{H}$' },
+              { value: 'row', label: english ? 'Row $i$ of $\\mat{H}$' : 'Fila $i$ de $\\mat{H}$' },
             ]}
           />
-          <Toggle label="Ajuste sin el punto $i$" checked={showLoo} onChange={setShowLoo} />
+          <Toggle label={english ? 'Fit without point $i$' : 'Ajuste sin el punto $i$'} checked={showLoo} onChange={setShowLoo} />
         </>
       }
       readouts={
         <>
-          <Readout label="Parámetros $n = k + 1$" value={`${p}`} />
+          <Readout label={english ? 'Parameters $n = k + 1$' : 'Parámetros $n = k + 1$'} value={`${p}`} />
           <Readout label="$\tr \mat{H} = \sum_j h_{jj}$" value={fmt(trH, 3)} />
-          <Readout label={`$h_{ii}$ del punto ${sel + 1}`} value={fmt(hi, 3)} emphasis color={ROLE.data} />
-          <Readout label="Umbral $2n/m$" value={fmt(thr, 3)} />
-          <Readout label="Residuo $e_i$" value={fmt(ei, 3)} color={ROLE.v} />
+          <Readout label={english ? `$h_{ii}$ of point ${sel + 1}` : `$h_{ii}$ del punto ${sel + 1}`} value={fmt(hi, 3)} emphasis color={ROLE.data} />
+          <Readout label={english ? 'Threshold $2n/m$' : 'Umbral $2n/m$'} value={fmt(thr, 3)} />
+          <Readout label={english ? 'Residual $e_i$' : 'Residuo $e_i$'} value={fmt(ei, 3)} color={ROLE.v} />
           {mode === 'row' && <Readout label="$\sum_j H_{ij}$" value={fmt(rowSum, 3)} />}
-          {showLoo && Number.isFinite(yLoo) && <Readout label="$\hat y_i$ con y sin el punto" value={`${fmt(yhat, 2)} → ${fmt(yLoo, 2)}`} />}
+          {showLoo && Number.isFinite(yLoo) && <Readout label={english ? '$\\hat y_i$ with and without the point' : '$\\hat y_i$ con y sin el punto'} value={`${fmt(yhat, 2)} → ${fmt(yLoo, 2)}`} />}
           {status}
         </>
       }
@@ -163,14 +168,14 @@ export default function Apalancamiento() {
       <div style={{ padding: '2px 4px 8px' }}>
         <Legend
           items={[
-            { label: 'datos', color: ROLE.data, kind: 'dot' },
-            { label: `ajuste de grado ${k}`, color: ROLE.w, kind: 'line' },
-            ...(showLoo ? [{ label: 'ajuste sin el punto $i$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-            { label: 'residuos', color: ROLE.v, kind: 'line' as const },
+            { label: english ? 'data' : 'datos', color: ROLE.data, kind: 'dot' },
+            { label: english ? `degree-${k} fit` : `ajuste de grado ${k}`, color: ROLE.w, kind: 'line' },
+            ...(showLoo ? [{ label: english ? 'fit without point $i$' : 'ajuste sin el punto $i$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            { label: english ? 'residuals' : 'residuos', color: ROLE.v, kind: 'line' as const },
           ]}
         />
       </div>
-      <Plot x={XD} y={[-0.3, 4.7]} equal={false} height={280} xLabel="t" yLabel="y" ariaLabel="Puntos y ajuste polinómico">
+      <Plot x={XD} y={[-0.3, 4.7]} equal={false} height={280} xLabel="t" yLabel="y" ariaLabel={english ? 'Points and polynomial fit' : 'Puntos y ajuste polinómico'}>
         {showLoo && curveLoo && <FunctionGraph f={curveLoo} color="var(--ink-2)" width={1.75} dashed />}
         {curve && <FunctionGraph f={curve} color={ROLE.w} width={2.25} />}
         {ok && pts.map(([t, y], j) => <Segment key={`e${j}`} from={[t, fit.p[j]]} to={[t, y]} color="var(--viz-8)" width={1.5} opacity={0.8} />)}
@@ -186,7 +191,7 @@ export default function Apalancamiento() {
             snap={0.05}
             label={j === sel ? `${j + 1}` : undefined}
             labelOffset={[0, ok && fit.e[j] < 0 ? 19 : -17]}
-            name={`punto ${j + 1}`}
+            name={english ? `point ${j + 1}` : `punto ${j + 1}`}
           />
         ))}
       </Plot>
@@ -194,12 +199,12 @@ export default function Apalancamiento() {
         <RichText
           text={
             mode === 'lev'
-              ? `Apalancamiento $h_{jj}$ de cada punto, bajo su $t_j$${thr < 1.06 ? '; en discontinua, el umbral $2n/m$' : ''}`
-              : `Fila ${sel + 1} de $\\mat{H}$: peso $H_{${sel + 1}j}$ de cada $y_j$ en $\\hat y_{${sel + 1}}$`
+              ? (english ? `Leverage $h_{jj}$ of each point, below its $t_j$${thr < 1.06 ? '; dashed: threshold $2n/m$' : ''}` : `Apalancamiento $h_{jj}$ de cada punto, bajo su $t_j$${thr < 1.06 ? '; en discontinua, el umbral $2n/m$' : ''}`)
+              : (english ? `Row ${sel + 1} of $\\mat{H}$: weight $H_{${sel + 1}j}$ of each $y_j$ in $\\hat y_{${sel + 1}}$` : `Fila ${sel + 1} de $\\mat{H}$: peso $H_{${sel + 1}j}$ de cada $y_j$ en $\\hat y_{${sel + 1}}$`)
           }
         />
       </div>
-      <Plot x={XD} y={yBars} equal={false} height={150} xStep={1} yStep={mode === 'lev' ? 0.5 : 0.5} ariaLabel="Barras con los apalancamientos o los pesos de la fila seleccionada de la matriz sombrero">
+      <Plot x={XD} y={yBars} equal={false} height={150} xStep={1} yStep={mode === 'lev' ? 0.5 : 0.5} ariaLabel={english ? 'Bars showing leverage or weights from the selected row of the hat matrix' : 'Barras con los apalancamientos o los pesos de la fila seleccionada de la matriz sombrero'}>
         {mode === 'lev' && thr < 1.06 && <Segment from={[XD[0], thr]} to={[XD[1], thr]} color="var(--ink-2)" width={1.25} dashed />}
         {pts.map(([t], j) => {
           const v = bars[j] ?? 0;

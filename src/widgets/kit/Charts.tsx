@@ -4,6 +4,7 @@ import { line as d3line, area as d3area, curveMonotoneX, curveLinear } from 'd3-
 import { bin as d3bin, extent as d3extent } from 'd3-array';
 import { Legend } from './Widget';
 import { RichText } from '@/components/math/Tex';
+import { useWidgetLocale } from './locale';
 import styles from './kit.module.css';
 
 /*
@@ -245,7 +246,10 @@ export interface HistogramProps {
 }
 
 /** Histograma con superposición opcional de una densidad teórica. */
-export function Histogram({ values, bins = 30, domain, density = false, color = 'var(--viz-1)', overlay, x, y, height = 260, name = 'Muestras' }: HistogramProps) {
+export function Histogram({ values, bins = 30, domain, density = false, color = 'var(--viz-1)', overlay, x, y, height = 260, name }: HistogramProps) {
+  const en = useWidgetLocale() === 'en';
+  const densityLabel = en ? 'density' : 'densidad';
+  const frequencyLabel = en ? 'frequency' : 'frecuencia';
   const [ref, width] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
   const dom = domain ?? (d3extent(values) as [number, number]);
@@ -266,10 +270,10 @@ export function Histogram({ values, bins = 30, domain, density = false, color = 
     <div ref={ref} style={{ position: 'relative', width: '100%', minWidth: 0 }}>
       {overlay && (
         <div style={{ marginBottom: 6 }}>
-          <Legend items={[{ label: name, color, kind: 'area' }, { label: overlay.name, color: overlay.color ?? 'var(--viz-2)', kind: 'line' }]} />
+          <Legend items={[{ label: name ?? (en ? 'Samples' : 'Muestras'), color, kind: 'area' }, { label: overlay.name, color: overlay.color ?? 'var(--viz-2)', kind: 'line' }]} />
         </div>
       )}
-      <Frame width={width} height={height} x={x} y={{ label: density ? 'densidad' : 'frecuencia', ...y }} xs={xs} ys={ys}>
+      <Frame width={width} height={height} x={x} y={{ label: density ? densityLabel : frequencyLabel, ...y }} xs={xs} ys={ys}>
         {data.map((b, i) => {
           const x0 = xs(b.x0 ?? 0) + 1;
           const x1 = xs(b.x1 ?? 0) - 1;
@@ -297,7 +301,7 @@ export function Histogram({ values, bins = 30, domain, density = false, color = 
             [{defaultFmt(data[hover].x0 ?? 0)}, {defaultFmt(data[hover].x1 ?? 0)})
           </div>
           <div className={styles.ttRow}>
-            {data[hover].length} muestras{density ? ` · densidad ${defaultFmt(h(data[hover]))}` : ''}
+            {data[hover].length} {en ? 'samples' : 'muestras'}{density ? ` · ${densityLabel} ${defaultFmt(h(data[hover]))}` : ''}
           </div>
         </div>
       )}

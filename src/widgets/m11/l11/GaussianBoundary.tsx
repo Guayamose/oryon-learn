@@ -99,7 +99,8 @@ const argmax = (s: number[]) => {
   return b;
 };
 
-export default function GaussianBoundary() {
+export default function GaussianBoundary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const tokens = useThemeTokens();
@@ -279,16 +280,16 @@ export default function GaussianBoundary() {
 
   const nCov = mode === 'qda' ? 3 * K : mode === 'lda' ? 3 : 2 * K;
   const excess = errors.model - errors.bayes;
-  const modelName = mode === 'qda' ? 'QDA' : mode === 'lda' ? 'LDA' : 'Naive Bayes gaussiano';
+  const modelName = mode === 'qda' ? 'QDA' : mode === 'lda' ? 'LDA' : (en ? 'Gaussian Naive Bayes' : 'Naive Bayes gaussiano');
   const msg = (() => {
-    const src = source === 'sample' ? ` estimado con ${nPer} puntos por clase` : ' con los parámetros verdaderos';
+    const src = source === 'sample' ? en ? ` estimated with ${nPer} points per class` : ` estimado con ${nPer} puntos por clase` : (en ? ' with true parameters' : ' con los parámetros verdaderos');
     const shape =
       mode === 'lda'
-        ? 'La covarianza compartida cancela el término cuadrático: las fronteras son rectas.'
+        ? (en ? "Shared covariance cancels the quadratic term: boundaries are straight." : "La covarianza compartida cancela el término cuadrático: las fronteras son rectas.")
         : mode === 'qda'
-          ? 'Cada clase tiene su covarianza: las fronteras son cónicas.'
-          : 'Solo usa la diagonal de cada covarianza: no ve la correlación y sus elipses (discontinuas) están alineadas con los ejes.';
-    return `${modelName}${src}: exceso sobre el error de Bayes de ${num(100 * excess, 1)} puntos. ${shape}`;
+          ? (en ? "Each class has its own covariance: boundaries are conics." : "Cada clase tiene su covarianza: las fronteras son cónicas.")
+          : (en ? "It uses only each covariance diagonal: it cannot see correlation and its ellipses (dashed) align with the axes." : "Solo usa la diagonal de cada covarianza: no ve la correlación y sus elipses (discontinuas) están alineadas con los ejes.");
+    return en ? `${modelName}${src}: excess over Bayes error of ${num(100 * excess, 1)} points. ${shape}` : `${modelName}${src}: exceso sobre el error de Bayes de ${num(100 * excess, 1)} puntos. ${shape}`;
   })();
 
   const handles = (k: number) => {
@@ -305,7 +306,7 @@ export default function GaussianBoundary() {
         key={`${k}-${part}`}
         role="slider"
         tabIndex={0}
-        aria-label={part === 'mean' ? `media de la clase ${NAMES[k]}` : `eje ${part === 'ax1' ? 'principal' : 'secundario'} de la elipse de la clase ${NAMES[k]}`}
+        aria-label={part === 'mean' ? `${en ? 'mean of class' : 'media de la clase'} ${NAMES[k]}` : en ? `${part === 'ax1' ? 'major' : 'minor'} axis of class ${NAMES[k]} ellipse` : `eje ${part === 'ax1' ? 'principal' : 'secundario'} de la elipse de la clase ${NAMES[k]}`}
         aria-valuetext={part === 'mean' ? `(${c.mx.toFixed(2)}, ${c.my.toFixed(2)})` : part === 'ax1' ? `σ₁ = ${c.s1.toFixed(2)}` : `σ₂ = ${c.s2.toFixed(2)}`}
         style={{ cursor: 'grab' }}
         onPointerDown={(e) => {
@@ -344,52 +345,52 @@ export default function GaussianBoundary() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra las medias (círculos rellenos) y los extremos de los ejes (círculos huecos). Cambia de modelo y compara su frontera (continua) con la de Bayes (discontinua)."
+      hint={en ? "Drag the means (filled circles) and axis endpoints (hollow circles). Change model and compare its boundary (solid) with Bayes (dashed)." : "Arrastra las medias (círculos rellenos) y los extremos de los ejes (círculos huecos). Cambia de modelo y compara su frontera (continua) con la de Bayes (discontinua)."}
       controls={
         <>
           <Segmented
-            label="Modelo"
+            label={en ? "Model" : "Modelo"}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'lda', label: 'LDA' },
               { value: 'qda', label: 'QDA' },
-              { value: 'nb', label: 'NB gaussiano' },
+              { value: 'nb', label: en ? "Gaussian NB" : "NB gaussiano" },
             ]}
           />
           <Segmented
-            label="Parámetros"
+            label={en ? "Parameters" : "Parámetros"}
             value={source}
             onChange={setSource}
             options={[
-              { value: 'true', label: 'Verdaderos' },
-              { value: 'sample', label: 'Estimados' },
+              { value: 'true', label: en ? "True" : "Verdaderos" },
+              { value: 'sample', label: en ? "Estimated" : "Estimados" },
             ]}
           />
           {source === 'sample' && (
             <>
-              <Slider label="Puntos por clase $n_k$" value={nPer} min={5} max={NMAX} step={1} onChange={setNPer} />
-              <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+              <Slider label={en ? "Points per class $n_k$" : "Puntos por clase $n_k$"} value={nPer} min={5} max={NMAX} step={1} onChange={setNPer} />
+              <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
             </>
           )}
           <Segmented
-            label="Escenario"
+            label={en ? "Scenario" : "Escenario"}
             value={preset}
             onChange={loadPreset}
             options={[
-              { value: 'distintas', label: 'Distintas' },
-              { value: 'correlacion', label: 'Correlación' },
-              { value: 'concentricas', label: 'Concéntricas' },
-              { value: 'tres', label: 'Tres clases' },
+              { value: 'distintas', label: en ? "Different" : "Distintas" },
+              { value: 'correlacion', label: en ? "Correlation" : "Correlación" },
+              { value: 'concentricas', label: en ? "Concentric" : "Concéntricas" },
+              { value: 'tres', label: en ? "Three classes" : "Tres clases" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label={`Error de ${modelName}`} value={pct(errors.model, 1)} color="var(--ink)" emphasis />
-          <Readout label="Error de Bayes" value={pct(errors.bayes, 1)} color="var(--ink-2)" />
-          <Readout label="Parámetros de covarianza estimados" value={String(nCov)} />
+          <Readout label={en ? `${modelName} error` : `Error de ${modelName}`} value={pct(errors.model, 1)} color="var(--ink)" emphasis />
+          <Readout label={en ? "Bayes error" : "Error de Bayes"} value={pct(errors.bayes, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "Estimated covariance parameters" : "Parámetros de covarianza estimados"} value={String(nCov)} />
           <Callout tone={excess > 0.01 ? 'warn' : 'good'}>
             <RichText text={msg} />
           </Callout>
@@ -397,7 +398,7 @@ export default function GaussianBoundary() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Regiones de decisión de ${modelName} (color de la clase ganadora, más intenso cuanto mayor es su probabilidad posterior)`} />
+        <RichText text={en ? `${modelName} decision regions (winning-class color intensifies with posterior probability)` : `Regiones de decisión de ${modelName} (color de la clase ganadora, más intenso cuanto mayor es su probabilidad posterior)`} />
       </div>
       <div ref={ref} style={{ position: 'relative', minWidth: 0, width: '100%', height: H, touchAction: 'none' }}>
         <canvas ref={canvasRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: W, height: H, imageRendering: 'pixelated', borderRadius: 6 }} />
@@ -408,7 +409,7 @@ export default function GaussianBoundary() {
           height={H}
           style={{ position: 'absolute', inset: 0, display: 'block' }}
           role="img"
-          aria-label="Clases gaussianas en el plano con la frontera del modelo y la frontera de Bayes"
+          aria-label={en ? "Gaussian classes in the plane with model and Bayes boundaries" : "Clases gaussianas en el plano con la frontera del modelo y la frontera de Bayes"}
           onPointerMove={onMove}
           onPointerUp={() => setDrag(null)}
           onPointerCancel={() => setDrag(null)}
@@ -435,10 +436,10 @@ export default function GaussianBoundary() {
       </div>
       <Legend
         items={[
-          ...cls.map((_, k) => ({ label: `clase ${NAMES[k]} (elipse de 2σ)`, color: COLORS[k], kind: 'dot' as const })),
-          { label: `frontera de ${modelName}`, color: 'var(--ink)', kind: 'line' as const },
-          { label: 'frontera de Bayes', color: 'var(--ink-2)', kind: 'dash' as const },
-          ...(showModelEllipses ? [{ label: 'covarianza que usa el modelo', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+          ...cls.map((_, k) => ({ label: en ? `class ${NAMES[k]} (2σ ellipse)` : `clase ${NAMES[k]} (elipse de 2σ)`, color: COLORS[k], kind: 'dot' as const })),
+          { label: en ? `${modelName} boundary` : `frontera de ${modelName}`, color: 'var(--ink)', kind: 'line' as const },
+          { label: en ? "Bayes boundary" : "frontera de Bayes", color: 'var(--ink-2)', kind: 'dash' as const },
+          ...(showModelEllipses ? [{ label: en ? "covariance used by model" : "covarianza que usa el modelo", color: 'var(--ink-3)', kind: 'dash' as const }] : []),
         ]}
       />
     </Widget>

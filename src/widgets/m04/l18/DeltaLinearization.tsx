@@ -46,7 +46,9 @@ const R = 4000;
 const SHOW = 150;
 const NBIN = 48;
 
-export default function DeltaLinearization() {
+export default function DeltaLinearization({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"ln x (estabiliza la varianza)":"ln x (stabilizes variance)"};
   const narrow = useNarrow();
   const [gk, setGk] = useState<GKey>('sq');
   const [mu, setMu] = useState(1);
@@ -142,35 +144,36 @@ export default function DeltaLinearization() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="La nube de $\bar X_n$ cabe en un entorno donde la curva casi es su tangente. Baja $n$ y la curvatura se nota (sesgo, cola); prueba $g = x e^{-x}$ con $\mu = 1$, donde la tangente es horizontal."
+      hint={tr("La nube de $\\bar X_n$ cabe en un entorno donde la curva casi es su tangente. Baja $n$ y la curvatura se nota (sesgo, cola); prueba $g = x e^{-x}$ con $\\mu = 1$, donde la tangente es horizontal.", "The $\\bar X_n$ cloud fits in a neighborhood where the curve nearly matches its tangent. Lower $n$ and curvature becomes visible (bias, tail); try $g = x e^{-x}$ with $\\mu = 1$, where the tangent is horizontal.")}
       controls={
         <>
-          <Select label="Función $g$" value={gk} options={OPTIONS} onChange={(v) => setGk(v)} />
-          <Slider label="Media $\mu$ de la exponencial" value={mu} min={0.4} max={3} step={0.05} onChange={setMu} format={(v) => num(v, 2)} />
+          <Select label={tr("Función $g$", "Function $g$")} value={gk} options={OPTIONS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={(v) => setGk(v)} />
+          <Slider label={tr("Media $\\mu$ de la exponencial", "Exponential mean $\\mu$")} value={mu} min={0.4} max={3} step={0.05} onChange={setMu} format={(v) => num(v, 2)} />
           <Slider label="$n$" value={ln} min={0} max={3} step={0.02} onChange={setLn} format={() => String(n)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de {R}</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otra tanda de ", "Another set of ")}{R}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="$g'(\mu)$" value={num(dm, 3)} />
-          <Readout label="Desv. típica del método delta $|g'(\mu)|\sigma/\sqrt{n}$" value={degenerate ? 'degenera (0)' : num(seDelta, 4)} />
-          <Readout label="Desv. típica simulada de $g(\bar X_n)$" value={num(stats.sd, 4)} emphasis />
-          <Readout label="Sesgo simulado" value={num(stats.mean - gm, 4)} />
-          <Readout label="Sesgo de 2.º orden $g''(\mu)\sigma^2/(2n)$" value={num(biasPred, 4)} />
-          <Readout label="Cobertura del IC al 95 %" value={degenerate ? 'no aplica' : `${num(100 * stats.cover, 1)} %`} emphasis />
+          <Readout label={tr("Desv. típica del método delta $|g'(\\mu)|\\sigma/\\sqrt{n}$", "Delta-method standard deviation $|g'(\\mu)|\\sigma/\\sqrt{n}$")} value={degenerate ? tr("degenera (0)", "degenerates (0)") : num(seDelta, 4)} />
+          <Readout label={tr("Desv. típica simulada de $g(\\bar X_n)$", "Simulated standard deviation of $g(\\bar X_n)$")} value={num(stats.sd, 4)} emphasis />
+          <Readout label={tr("Sesgo simulado", "Simulated bias")} value={num(stats.mean - gm, 4)} />
+          <Readout label={tr("Sesgo de 2.º orden $g''(\\mu)\\sigma^2/(2n)$", "Second-order bias $g''(\\mu)\\sigma^2/(2n)$")} value={num(biasPred, 4)} />
+          <Readout label={tr("Cobertura del IC al 95 %", "95% CI coverage")} value={degenerate ? tr("no aplica", "not applicable") : `${num(100 * stats.cover, 1)} %`} emphasis />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`$g(x) = ${G_.tex}$, su tangente en $\\mu = ${num(mu, 2)}$ y ${SHOW} réplicas de $(\\bar X_n, g(\\bar X_n))$, $n = ${n}$`} />
+            <RichText text={(locale === 'en' ? `$g(x) = ${G_.tex}$, its tangent at $\\mu = ${num(mu, 2)}$ and ${SHOW} replicas of $(\\bar X_n, g(\\bar X_n))$, $n = ${n}$` : `$g(x) = ${G_.tex}$, su tangente en $\\mu = ${num(mu, 2)}$ y ${SHOW} réplicas de $(\\bar X_n, g(\\bar X_n))$, $n = ${n}$`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(x0, x1, 6)} yTicks={linearTicks(yLo - pad, yHi + pad, 5)} xLabel="x" yLabel="g(x)" ariaLabel="Curva g, su tangente y la nube de réplicas">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(x0, x1, 6)} yTicks={linearTicks(yLo - pad, yHi + pad, 5)} xLabel="x" yLabel="g(x)" ariaLabel={tr("Curva g, su tangente y la nube de réplicas", "Curve g, its tangent and the replica cloud")}>
               <rect x={sxA(bandX[0])} y={mA.t} width={Math.max(1.5, sxA(bandX[1]) - sxA(bandX[0]))} height={hA - mA.t - mA.b} fill="var(--viz-1)" fillOpacity={0.12} />
               <path d={linePath(gridX, tangent, sxA, syA)} fill="none" stroke="var(--viz-2)" strokeWidth={2} strokeDasharray="6 4" />
               <path d={linePath(gridX, gridY, sxA, syA)} fill="none" stroke="var(--ink)" strokeWidth={2.2} />
@@ -187,7 +190,7 @@ export default function DeltaLinearization() {
             <Legend
               items={[
                 { label: '$g$', color: 'var(--ink)', kind: 'line' },
-                { label: 'tangente (linealización)', color: 'var(--viz-2)', kind: 'dash' },
+                { label: tr("tangente (linealización)", "tangent (linearization)"), color: 'var(--viz-2)', kind: 'dash' },
                 { label: '$(\\bar X_n, g(\\bar X_n))$', color: 'var(--viz-1)', kind: 'dot' },
                 { label: '$\\mu \\pm 1.96\\,\\sigma/\\sqrt{n}$', color: 'var(--viz-1)', kind: 'area' },
               ]}
@@ -196,10 +199,10 @@ export default function DeltaLinearization() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución de $g(\\bar X_n)$ frente a la normal del método delta`} />
+            <RichText text={tr("Distribución de $g(\\bar X_n)$ frente a la normal del método delta", "Distribution of $g(\\bar X_n)$ versus the delta-method normal")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(wLo, wHi, 5)} yTicks={linearTicks(0, yMaxB, 4)} xLabel="g(X̄)" yLabel="densidad" ariaLabel="Histograma de g de la media muestral">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(wLo, wHi, 5)} yTicks={linearTicks(0, yMaxB, 4)} xLabel="g(X̄)" yLabel={tr("densidad", "density")} ariaLabel={tr("Histograma de g de la media muestral", "Histogram of g of the sample mean")}>
               {hist.map((d, i) => (
                 <rect key={i} x={sxB(wLo + i * bw)} y={syB(d)} width={Math.max(0.5, sxB(wLo + (i + 1) * bw) - sxB(wLo + i * bw) - 0.6)} height={Math.max(0, syB(0) - syB(d))} fill="var(--viz-1)" fillOpacity={0.42} />
               ))}
@@ -207,15 +210,14 @@ export default function DeltaLinearization() {
               <line x1={sxB(gm)} x2={sxB(gm)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.2} strokeDasharray="3 3" />
               {degenerate && (
                 <SvgText x={mB.l + 8} y={mB.t + 14} color="var(--ink-2)">
-                  g′(μ) = 0: el límite no es normal
-                </SvgText>
+                  {tr(" g′(μ) = 0: el límite no es normal ", " g′(μ) = 0: the limit is not normal ")}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: `histograma de ${R} réplicas`, color: 'var(--viz-1)', kind: 'area' },
+                { label: (locale === 'en' ? `histogram of ${R} replicas` : `histograma de ${R} réplicas`), color: 'var(--viz-1)', kind: 'area' },
                 ...(normD ? [{ label: '$\\Normal(g(\\mu),\\, g\'(\\mu)^2\\sigma^2/n)$', color: 'var(--viz-2)', kind: 'line' as const }] : []),
                 { label: '$g(\\mu)$', color: 'var(--ink)', kind: 'dash' },
               ]}

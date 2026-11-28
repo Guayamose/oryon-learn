@@ -35,7 +35,8 @@ function blockMeans(bits: Float64Array, ends: number[]) {
   return out;
 }
 
-export default function PrequentialCurve() {
+export default function PrequentialCurve({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lN, setLN] = useState(8); // log2 N
   const [sigma, setSigma] = useState(0.3);
   const [mode, setMode] = useState<PreqMode>('blocks');
@@ -168,10 +169,10 @@ export default function PrequentialCurve() {
 
   const note = (() => {
     if (mode === 'bayes')
-      return { tone: 'good' as const, text: `Mezcla bayesiana punto a punto: la longitud es $-\\log_2$ de la verosimilitud marginal, la misma en cualquier orden (desviación entre órdenes ${spread ? num(spread.b.sd, 2) : '…'} bits). El prior evita que el grande pague caro su arranque.` };
+      return { tone: 'good' as const, text: en ? `Pointwise Bayesian mixture: length is $-\\log_2$ marginal likelihood, the same in every order (standard deviation across orders ${spread ? num(spread.b.sd, 2) : '…'} bits). The prior keeps the large model's startup cost down.` : `Mezcla bayesiana punto a punto: la longitud es $-\\log_2$ de la verosimilitud marginal, la misma en cualquier orden (desviación entre órdenes ${spread ? num(spread.b.sd, 2) : '…'} bits). El prior evita que el grande pague caro su arranque.` };
     if (LB > LA)
-      return { tone: 'info' as const, text: `Con ${upto} datos el pequeño describe mejor: ${num(LB - LA, 0)} bits menos. El grande aún está pagando los bloques en que sobreajustó con pocos datos.` };
-    return { tone: 'info' as const, text: `Con ${upto} datos el grande ya ha recuperado su arranque y gana por ${num(LA - LB, 0)} bits: cada bloque nuevo le cuesta menos porque captura la curvatura que el pequeño no puede ver.` };
+      return { tone: 'info' as const, text: en ? `With ${upto} data points the small model describes better: ${num(LB - LA, 0)} fewer bits. The large model still pays for blocks overfit on little data.` : `Con ${upto} datos el pequeño describe mejor: ${num(LB - LA, 0)} bits menos. El grande aún está pagando los bloques en que sobreajustó con pocos datos.` };
+    return { tone: 'info' as const, text: en ? `With ${upto} data points the large model has recovered its startup cost and wins by ${num(LA - LB, 0)} bits: each new block costs less because it captures curvature the small model cannot see.` : `Con ${upto} datos el grande ya ha recuperado su arranque y gana por ${num(LA - LB, 0)} bits: cada bloque nuevo le cuesta menos porque captura la curvatura que el pequeño no puede ver.` };
   })();
 
   return (
@@ -184,32 +185,32 @@ export default function PrequentialCurve() {
         stepper.setPlaying(false);
         stepper.setStep(blockEnds(256).length - 1);
       }}
-      hint="Reproduce los bloques. Cambia el número de datos: con pocos gana el pequeño. Sube el ruido y mira cómo se retrasa el cruce. Baraja el orden."
+      hint={en ? "Play through the blocks. Change the data count: with few points the small model wins. Increase noise and see the crossover delayed. Shuffle the order." : "Reproduce los bloques. Cambia el número de datos: con pocos gana el pequeño. Sube el ruido y mira cómo se retrasa el cruce. Baraja el orden."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `bloque ${Math.min(s, ends.length - 1) + 1} de ${ends.length}`} />
-          <Slider label="Datos $N$" value={lN} min={4} max={10} step={0.05} onChange={(v) => setLN(v)} format={() => String(N)} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.1} max={0.6} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Player stepper={stepper} label={(s) => `${en ? 'block' : 'bloque'} ${Math.min(s, ends.length - 1) + 1} ${en ? 'of' : 'de'} ${ends.length}`} />
+          <Slider label={en ? "Data $N$" : "Datos $N$"} value={lN} min={4} max={10} step={0.05} onChange={(v) => setLN(v)} format={() => String(N)} />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0.1} max={0.6} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
           <Segmented
             label="Predictor"
             value={mode}
             options={[
-              { value: 'blocks', label: 'Reentrenar por bloques' },
-              { value: 'bayes', label: 'Mezcla bayesiana' },
+              { value: 'blocks', label: en ? 'Retrain by blocks' : 'Reentrenar por bloques' },
+              { value: 'bayes', label: en ? 'Bayesian mixture' : 'Mezcla bayesiana' },
             ]}
             onChange={setMode}
           />
-          <Button onClick={() => setOrderSeed((s) => s + 1)}>Barajar el orden</Button>
+          <Button onClick={() => setOrderSeed((s) => s + 1)}>{en ? 'Shuffle order' : 'Barajar el orden'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Pequeño (grado ${D_SMALL}), bits`} value={num(LA, 0)} color={C_SMALL} />
-          <Readout label={`Grande (grado ${D_BIG}), bits`} value={num(LB, 0)} color={C_BIG} />
-          <Readout label="Código uniforme, bits" value={num(upto * UNIFORM_BITS, 0)} />
-          <Readout label="El grande gana desde $n \approx$" value={cross === null ? `no, con ${N}` : String(cross)} emphasis />
-          <Readout label={`Pequeño en ${ORDERS} órdenes`} value={spread ? `${num(spread.a.mean, 0)} ± ${num(spread.a.sd, mode === 'bayes' ? 2 : 0)}` : '…'} color={C_SMALL} />
-          <Readout label={`Grande en ${ORDERS} órdenes`} value={spread ? `${num(spread.b.mean, 0)} ± ${num(spread.b.sd, mode === 'bayes' ? 2 : 0)}` : '…'} color={C_BIG} />
+          <Readout label={en ? `Small (degree ${D_SMALL}), bits` : `Pequeño (grado ${D_SMALL}), bits`} value={num(LA, 0)} color={C_SMALL} />
+          <Readout label={en ? `Large (degree ${D_BIG}), bits` : `Grande (grado ${D_BIG}), bits`} value={num(LB, 0)} color={C_BIG} />
+          <Readout label={en ? "Uniform code, bits" : "Código uniforme, bits"} value={num(upto * UNIFORM_BITS, 0)} />
+          <Readout label={en ? "Large model wins from $n \\approx$" : "El grande gana desde $n \\approx$"} value={cross === null ? `${en ? 'not with' : 'no, con'} ${N}` : String(cross)} emphasis />
+          <Readout label={en ? `Small across ${ORDERS} orders` : `Pequeño en ${ORDERS} órdenes`} value={spread ? `${num(spread.a.mean, 0)} ± ${num(spread.a.sd, mode === 'bayes' ? 2 : 0)}` : '…'} color={C_SMALL} />
+          <Readout label={en ? `Large across ${ORDERS} orders` : `Grande en ${ORDERS} órdenes`} value={spread ? `${num(spread.b.mean, 0)} ± ${num(spread.b.sd, mode === 'bayes' ? 2 : 0)}` : '…'} color={C_BIG} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -217,11 +218,11 @@ export default function PrequentialCurve() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Pérdida en línea por bloques de dos modelos y su diferencia acumulada" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? "Online block loss of two models and their cumulative difference" : "Pérdida en línea por bloques de dos modelos y su diferencia acumulada"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* ---------- dispersión ---------- */}
           <rect x={m.l} y={topS} width={scW} height={hS} fill="none" stroke="var(--viz-grid)" />
           <text x={m.l + 6} y={topS + 13} style={{ ...txt, ...halo }}>
-            {j === 0 ? (mode === 'bayes' ? 'bloque 1: predicción del prior' : 'bloque 1: código uniforme') : mode === 'bayes' ? `medias posteriores con ${from} datos` : `ajustes con ${from} datos`}
+            {j === 0 ? (mode === 'bayes' ? (en ? 'block 1: prior prediction' : 'bloque 1: predicción del prior') : (en ? 'block 1: uniform code' : 'bloque 1: código uniforme')) : mode === 'bayes' ? (en ? `posterior means with ${from} points` : `medias posteriores con ${from} datos`) : (en ? `fits with ${from} points` : `ajustes con ${from} datos`)}
           </text>
           {order.slice(0, upto).map((i, t) => (
             <circle key={i} cx={XS(data.x[i])} cy={YS(data.y[i])} r={t >= from ? 2.8 : 1.8} fill={t >= from ? 'var(--viz-1)' : 'var(--ink-3)'} opacity={t >= from ? 0.95 : 0.35} />
@@ -243,7 +244,7 @@ export default function PrequentialCurve() {
           ))}
           <line x1={xA0} x2={xA0 + wA} y1={YA(UNIFORM_BITS)} y2={YA(UNIFORM_BITS)} stroke="var(--ink-2)" strokeWidth={1.25} strokeDasharray="5 4" />
           <text x={xA0 + wA - 2} y={px(YA(UNIFORM_BITS) - 5)} textAnchor="end" style={{ ...txt, ...halo }}>
-            código uniforme
+            {en ? 'uniform code' : 'código uniforme'}
           </text>
           <rect x={XA(from)} y={topA} width={px(Math.max(1, XA(upto) - XA(from)))} height={hA} fill="var(--viz-1)" opacity={0.08} />
           <path d={areaPath(meansA)} fill={C_SMALL} opacity={0.14} />
@@ -269,15 +270,15 @@ export default function PrequentialCurve() {
             </text>
           ))}
           <text x={xA0 + wA} y={topA + hA + 29} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            bits por punto · el área es la longitud
+            {en ? 'bits per point · area is length' : 'bits por punto · el área es la longitud'}
           </text>
 
           {/* ---------- ventaja acumulada ---------- */}
           <text x={m.l - 36} y={topB - 26} style={title}>
-            {'L(grande) − L(pequeño) acumulada, bits'}
+            {en ? 'Cumulative L(large) − L(small), bits' : 'L(grande) − L(pequeño) acumulada, bits'}
           </text>
           <text x={m.l - 36} y={topB - 10} style={{ ...txt, fontStyle: 'italic' }}>
-            por encima de 0 va ganando el pequeño; por debajo, el grande
+            {en ? 'above 0 the small model leads; below, the large model' : 'por encima de 0 va ganando el pequeño; por debajo, el grande'}
           </text>
           {niceTicks(dDom[0], dDom[1], 4).map((t) => (
             <g key={t}>
@@ -303,15 +304,15 @@ export default function PrequentialCurve() {
             </text>
           ))}
           <text x={w - m.r} y={H - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            datos codificados
+            {en ? 'encoded data' : 'datos codificados'}
           </text>
         </svg>
         <Legend
           items={[
-            { label: `pequeño, grado ${D_SMALL}`, color: C_SMALL, kind: 'line' },
-            { label: `grande, grado ${D_BIG}`, color: C_BIG, kind: 'line' },
-            { label: 'bloque que se codifica', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'diferencia acumulada', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? `small, degree ${D_SMALL}` : `pequeño, grado ${D_SMALL}`, color: C_SMALL, kind: 'line' },
+            { label: en ? `large, degree ${D_BIG}` : `grande, grado ${D_BIG}`, color: C_BIG, kind: 'line' },
+            { label: en ? 'block being encoded' : 'bloque que se codifica', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'cumulative difference' : 'diferencia acumulada', color: 'var(--viz-5)', kind: 'line' },
           ]}
         />
       </div>

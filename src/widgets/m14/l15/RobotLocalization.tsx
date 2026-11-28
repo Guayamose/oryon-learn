@@ -1,5 +1,7 @@
+import type { Locale } from '@/lib/i18n';
 import { useState, type KeyboardEvent } from 'react';
 import { Widget, Plot, PointMark, Slider, Button, Readout, Legend, rng, num, type Vec2 } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 
 type Particle = { x: number; y: number; w: number };
 type World = { robot: Vec2; particles: Particle[]; step: number; seed: number };
@@ -35,7 +37,8 @@ function advance(world: World, delta: Vec2, teleport: boolean, injection: number
 }
 
 /** Localización 2D por distancias a balizas, con secuestro e inyección global. */
-export default function RobotLocalization() {
+export default function RobotLocalization({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [n, setN] = useState(200);
   const [injection, setInjection] = useState(0);
   const [world, setWorld] = useState(() => initial(200));
@@ -46,15 +49,15 @@ export default function RobotLocalization() {
   };
   const mean = world.particles.reduce((s, p) => [s[0] + p.x / n, s[1] + p.y / n], [0, 0]);
   return (
-    <Widget hint="Enfoca el mapa y usa las flechas, o los botones. Secuestra el robot y prueba la inyección." onReset={() => { setN(200); setInjection(0); setWorld(initial(200)); }}
-      controls={<><Slider label="Número de partículas" min={50} max={500} step={50} value={n} onChange={v => { setN(v); setWorld(initial(v)); }} />
-        <Slider label="Fracción de inyección global" min={0} max={0.3} step={0.05} value={injection} onChange={setInjection} />
-        <Button onClick={() => move([0, 0.5])}>Arriba</Button><Button onClick={() => move([-0.5, 0])}>Izquierda</Button><Button onClick={() => move([0.5, 0])}>Derecha</Button><Button onClick={() => move([0, -0.5])}>Abajo</Button>
-        <Button onClick={() => move([0, 0], true)}>Secuestrar robot</Button></>}
-      readouts={<><Readout label="Pasos de medida" value={String(world.step)} /><Readout label="Distancia de media a verdad" value={num(Math.hypot(mean[0] - world.robot[0], mean[1] - world.robot[1]), 2)} /></>}>
-      <Legend items={[{ label: 'Partículas', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Robot (verdad)', color: 'var(--viz-5)', kind: 'dot' }, { label: 'Balizas', color: 'var(--ink-2)', kind: 'dot' }]} />
-      <div tabIndex={0} onKeyDown={key} aria-label="Mapa del robot. Usa las flechas para moverlo.">
-        <Plot x={[-5, 5]} y={[-5, 5]} ariaLabel="Posición del robot, balizas y partículas">
+    <Widget locale={localeOverride} hint={en?'Focus the map and use the arrows, or use the buttons. Kidnap the robot and try injection.':'Enfoca el mapa y usa las flechas, o los botones. Secuestra el robot y prueba la inyección.'} onReset={() => { setN(200); setInjection(0); setWorld(initial(200)); }}
+      controls={<><Slider label={en?'Number of particles':'Número de partículas'} min={50} max={500} step={50} value={n} onChange={v => { setN(v); setWorld(initial(v)); }} />
+        <Slider label={en?'Global injection fraction':'Fracción de inyección global'} min={0} max={0.3} step={0.05} value={injection} onChange={setInjection} />
+        <Button onClick={() => move([0, 0.5])}>{en?'Up':'Arriba'}</Button><Button onClick={() => move([-0.5, 0])}>{en?'Left':'Izquierda'}</Button><Button onClick={() => move([0.5, 0])}>{en?'Right':'Derecha'}</Button><Button onClick={() => move([0, -0.5])}>{en?'Down':'Abajo'}</Button>
+        <Button onClick={() => move([0, 0], true)}>{en?'Kidnap robot':'Secuestrar robot'}</Button></>}
+      readouts={<><Readout label={en?'Measurement steps':'Pasos de medida'} value={String(world.step)} /><Readout label={en?'Distance from mean to truth':'Distancia de media a verdad'} value={num(Math.hypot(mean[0] - world.robot[0], mean[1] - world.robot[1]), 2)} /></>}>
+      <Legend items={[{ label: en?'Particles':'Partículas', color: 'var(--viz-1)', kind: 'dot' }, { label: en?'Robot (truth)':'Robot (verdad)', color: 'var(--viz-5)', kind: 'dot' }, { label: en?'Beacons':'Balizas', color: 'var(--ink-2)', kind: 'dot' }]} />
+      <div tabIndex={0} onKeyDown={key} aria-label={en?'Robot map. Use arrow keys to move it.':'Mapa del robot. Usa las flechas para moverlo.'}>
+        <Plot x={[-5, 5]} y={[-5, 5]} ariaLabel={en?'Robot position, beacons and particles':'Posición del robot, balizas y partículas'}>
           {world.particles.map((p, i) => <PointMark key={i} at={[p.x, p.y]} color="var(--viz-1)" r={3} />)}
           {BEACONS.map((p, i) => <PointMark key={i} at={p} color="var(--ink-2)" r={6} />)}
           <PointMark at={world.robot} color="var(--viz-5)" r={7} />

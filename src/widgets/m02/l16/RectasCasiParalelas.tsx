@@ -46,12 +46,13 @@ const CLOUD: Vec2[] = (() => {
 })();
 
 /** Interactivo de m02-l16: sensibilidad de Ax = b con rectas casi paralelas; la nube de soluciones es una elipse κ veces alargada. */
-export default function RectasCasiParalelas() {
+export default function RectasCasiParalelas({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [gammaDeg, setGammaDeg] = useState(20);
   const [eps, setEps] = useState(0.15);
   const [x0, setX0] = useState<Vec2>([0.9, 0.7]);
@@ -100,10 +101,10 @@ function Inner() {
   };
 
   const legend: LegendItem[] = [
-    { label: 'ecuación 1: $\\tilde{\\vb{a}}_1\\T\\vb{x} = b_1$', color: C1, kind: 'line' },
-    { label: 'ecuación 2: $\\tilde{\\vb{a}}_2\\T\\vb{x} = b_2$', color: C2, kind: 'line' },
-    { label: 'con $\\vb{b} + \\delta\\vb{b}$', color: 'var(--ink-3)', kind: 'dash' },
-    { label: 'soluciones posibles', color: C_SOL, kind: 'dot' },
+    { label: (en ? 'equation 1: $\\tilde{\\vb{a}}_1\\T\\vb{x} = b_1$' : 'ecuación 1: $\\tilde{\\vb{a}}_1\\T\\vb{x} = b_1$'), color: C1, kind: 'line' },
+    { label: (en ? 'equation 2: $\\tilde{\\vb{a}}_2\\T\\vb{x} = b_2$' : 'ecuación 2: $\\tilde{\\vb{a}}_2\\T\\vb{x} = b_2$'), color: C2, kind: 'line' },
+    { label: (en ? 'with $\\vb{b} + \\delta\\vb{b}$' : 'con $\\vb{b} + \\delta\\vb{b}$'), color: 'var(--ink-3)', kind: 'dash' },
+    { label: (en ? 'possible solutions' : 'soluciones posibles'), color: C_SOL, kind: 'dot' },
   ];
 
   const domX: [number, number] = narrow ? [-1.9, 1.9] : [-2.3, 2.3];
@@ -111,7 +112,8 @@ function Inner() {
 
   return (
     <Widget
-      hint="Arrastra la perturbación $\delta\vb{b}$ dentro del disco de datos y la solución $\vb{x}$ en el plano de las rectas. Cierra el ángulo entre las rectas y mira cómo se estira la nube."
+      locale={locale}
+      hint={en ? "Drag the perturbation $\\delta\\vb{b}$ within the data disk and the solution $\\vb{x}$ in the line plane. Close the angle between the lines and watch the cloud stretch." : "Arrastra la perturbación $\\delta\\vb{b}$ dentro del disco de datos y la solución $\\vb{x}$ en el plano de las rectas. Cierra el ángulo entre las rectas y mira cómo se estira la nube."}
       onReset={() => {
         setGammaDeg(20);
         setEps(0.15);
@@ -120,13 +122,13 @@ function Inner() {
       }}
       controls={
         <>
-          <Slider label="Ángulo entre rectas $\gamma$" value={gammaDeg} min={1.5} max={90} step={0.5} onChange={setGammaDeg} format={(v) => `${v.toFixed(1)}°`} />
-          <Slider label="Radio del disco $\varepsilon$" value={eps} min={0.02} max={0.3} step={0.005} onChange={setEps} format={(v) => v.toFixed(3)} />
+          <Slider label={en ? "Angle between lines $\\gamma$" : "Ángulo entre rectas $\\gamma$"} value={gammaDeg} min={1.5} max={90} step={0.5} onChange={setGammaDeg} format={(v) => `${v.toFixed(1)}°`} />
+          <Slider label={en ? "Disk radius $\\varepsilon$" : "Radio del disco $\\varepsilon$"} value={eps} min={0.02} max={0.3} step={0.005} onChange={setEps} format={(v) => v.toFixed(3)} />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button onClick={worst} variant="primary">
-              Peor caso
+              {en ? 'Worst case' : 'Peor caso'}
             </Button>
-            <Button onClick={best}>Mejor caso</Button>
+            <Button onClick={best}>{en ? 'Best case' : 'Mejor caso'}</Button>
           </div>
         </>
       }
@@ -134,18 +136,18 @@ function Inner() {
         <>
           <Readout label="$\kappa(\mat{A}) = \sigma_1/\sigma_2 = \cot(\gamma/2)$" value={sci(kappa, 2)} color={C_SOL} emphasis />
           <Readout label="$\sigma_1,\ \sigma_2$" value={`${nf(sig1, 3)}, ${nf(sig2, 3)}`} />
-          <Readout label="error relativo del dato $\norm{\delta\vb{b}}/\norm{\vb{b}}$" value={sci(relB, 2)} />
-          <Readout label="error relativo de la solución $\norm{\delta\vb{x}}/\norm{\vb{x}}$" value={sci(relX, 2)} />
-          <Readout label="amplificación (cociente de los dos)" value={nf(amp, 2)} emphasis />
-          <Readout label="cota teórica $\kappa$" value={nf(kappa, 2)} />
+          <Readout label={en ? "relative data error $\\norm{\\delta\\vb{b}}/\\norm{\\vb{b}}$" : "error relativo del dato $\\norm{\\delta\\vb{b}}/\\norm{\\vb{b}}$"} value={sci(relB, 2)} />
+          <Readout label={en ? "relative solution error $\\norm{\\delta\\vb{x}}/\\norm{\\vb{x}}$" : "error relativo de la solución $\\norm{\\delta\\vb{x}}/\\norm{\\vb{x}}$"} value={sci(relX, 2)} />
+          <Readout label={en ? "amplification (ratio of the two)" : "amplificación (cociente de los dos)"} value={nf(amp, 2)} emphasis />
+          <Readout label={en ? "theoretical bound $\\kappa$" : "cota teórica $\\kappa$"} value={nf(kappa, 2)} />
           <Callout tone={tone}>
             <RichText
               text={
                 amp > 0.97 * kappa
-                  ? 'Peor caso: $\\vb{b}$ apunta según $\\vb{u}_1$ (la dirección que $\\mat{A}$ más estira) y $\\delta\\vb{b}$ según $\\vb{u}_2$ (la que menos). La cota $\\kappa$ se alcanza con igualdad.'
+                  ? (en ? 'Worst case: $\\vb{b}$ points along $\\vb{u}_1$ (the direction stretched most by $\\mat{A}$) and $\\delta\\vb{b}$ along $\\vb{u}_2$ (the least stretched). The $\\kappa$ bound is attained with equality.' : 'Peor caso: $\\vb{b}$ apunta según $\\vb{u}_1$ (la dirección que $\\mat{A}$ más estira) y $\\delta\\vb{b}$ según $\\vb{u}_2$ (la que menos). La cota $\\kappa$ se alcanza con igualdad.')
                   : kappa > 20
-                    ? 'Rectas casi paralelas: desplazar una recta un poco mueve el corte mucho a lo largo de ellas. La elipse mide $\\varepsilon/\\sigma_2$ por $\\varepsilon/\\sigma_1$.'
-                    : 'La nube de soluciones es la imagen del disco por $\\mat{A}\\inv$: una elipse con semiejes $\\varepsilon/\\sigma_2$ y $\\varepsilon/\\sigma_1$, cociente $\\kappa$.'
+                    ? (en ? 'Nearly parallel lines: moving one slightly shifts their intersection far along them. The ellipse measures $\\varepsilon/\\sigma_2$ by $\\varepsilon/\\sigma_1$.' : 'Rectas casi paralelas: desplazar una recta un poco mueve el corte mucho a lo largo de ellas. La elipse mide $\\varepsilon/\\sigma_2$ por $\\varepsilon/\\sigma_1$.')
+                    : (en ? 'The solution cloud is the image of the disk under $\\mat{A}\\inv$: an ellipse with semiaxes $\\varepsilon/\\sigma_2$ and $\\varepsilon/\\sigma_1$, with ratio $\\kappa$.' : 'La nube de soluciones es la imagen del disco por $\\mat{A}\\inv$: una elipse con semiejes $\\varepsilon/\\sigma_2$ y $\\varepsilon/\\sigma_1$, cociente $\\kappa$.')
               }
             />
           </Callout>
@@ -159,23 +161,23 @@ function Inner() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.42fr) minmax(0, 1fr)', gap: 12, alignItems: 'start' }}>
           <div style={{ minWidth: 0, maxWidth: narrow ? 260 : undefined, margin: narrow ? '0 auto' : undefined, width: '100%' }}>
             <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', padding: '0 4px 4px' }}>
-              <RichText text="Datos: perturbación $\delta\vb{b}$ en el disco de radio $\varepsilon$" />
+              <RichText text={en ? "Data: perturbation $\\delta\\vb{b}$ within the disk of radius $\\varepsilon$" : "Datos: perturbación $\\delta\\vb{b}$ en el disco de radio $\\varepsilon$"} />
             </div>
-            <Plot x={[-1.3 * eps, 1.3 * eps]} y={[-1.3 * eps, 1.3 * eps]} height={narrow ? 220 : 240} ticks={false} grid={false} ariaLabel="Disco de perturbaciones del lado derecho">
+            <Plot x={[-1.3 * eps, 1.3 * eps]} y={[-1.3 * eps, 1.3 * eps]} height={narrow ? 220 : 240} ticks={false} grid={false} ariaLabel={en ? "Right-hand-side perturbation disk" : "Disco de perturbaciones del lado derecho"}>
               {CLOUD.map((q, i) => (
                 <PointMark key={i} at={[eps * q[0], eps * q[1]]} r={1.6} color={C_SOL} />
               ))}
               <Curve points={discPts} color="var(--ink-2)" width={1.5} />
               <Arrow to={dbC} color="var(--ink)" width={2} />
-              <Draggable value={dbC} onChange={(v) => setDb(clampDisc(v, eps))} color="var(--ink)" r={6} name="perturbación delta b" />
+              <Draggable value={dbC} onChange={(v) => setDb(clampDisc(v, eps))} color="var(--ink)" r={6} name={en ? "perturbation delta b" : "perturbación delta b"} />
               <Label at={dbC} tex="\delta\vb{b}" offset={[dbC[0] >= 0 ? 14 : -36, dbC[1] >= 0 ? -26 : 8]} size={13} />
             </Plot>
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', padding: '0 4px 4px' }}>
-              <RichText text="Soluciones: el corte de las rectas" />
+              <RichText text={en ? "Solutions: intersection of the lines" : "Soluciones: el corte de las rectas"} />
             </div>
-            <Plot x={domX} y={[-0.9, 1.9]} height={narrow ? 300 : 360} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel="Las dos rectas del sistema y la nube de soluciones">
+            <Plot x={domX} y={[-0.9, 1.9]} height={narrow ? 300 : 360} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel={en ? "The system's two lines and the solution cloud" : "Las dos rectas del sistema y la nube de soluciones"}>
               {cloud.map((q, i) => (
                 <PointMark key={i} at={q} r={1.6} color={C_SOL} />
               ))}
@@ -187,7 +189,7 @@ function Inner() {
               <Segment from={x0} to={x1} color="var(--ink)" width={1.6} />
               <PointMark at={x1} r={5} color={C_SOL} />
               <Label at={x1} tex="\vb{x} + \delta\vb{x}" offset={[x1[0] >= x0[0] ? 8 : -70, -26]} size={13} />
-              <Draggable value={x0} onChange={(v) => setX0([clampV(v[0], domX[0] + 0.3, domX[1] - 0.3), clampV(v[1], -0.7, 1.7)])} color="var(--ink)" r={6} name="solución x" />
+              <Draggable value={x0} onChange={(v) => setX0([clampV(v[0], domX[0] + 0.3, domX[1] - 0.3), clampV(v[1], -0.7, 1.7)])} color="var(--ink)" r={6} name={en ? "solution x" : "solución x"} />
               <Label at={x0} tex="\vb{x}" offset={[-14, 16]} size={13} />
             </Plot>
           </div>

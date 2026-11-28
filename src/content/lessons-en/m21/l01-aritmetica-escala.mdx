@@ -1,0 +1,385 @@
+---
+lesson: m21-l01
+status: completa
+summary: "This opening lesson revisits the roofline model, GPU memory hierarchy, and transformer parameter and FLOP counts from m09 and m18. It turns them into the tools used throughout this module: the C ≈ 6ND rule, MFU, the 16 bytes per parameter for mixed-precision AdamW, and activation memory. It concludes with a taxonomy of bottlenecks: each subsequent technique addresses one of them."
+objectives:
+  - "Estimate training FLOPs, GPU-days and cost from N, D, the hardware and an assumed MFU."
+  - "Calculate transformer weight, gradient, optimizer-state and activation memory for a given configuration."
+  - "Measure the actual MFU of the course GPT on the RTX 4060 and explain the gap to peak performance."
+  - "Classify a step's bottleneck from a profiler trace and propose a family of techniques to address it."
+---
+
+import Budget from '@/widgets/m21/l01/Budget';
+import Memory from '@/widgets/m21/l01/Memory';
+import TraceEvidence from '@/widgets/m21/l01/TraceEvidence';
+import TraceClassifier from '@/widgets/m21/l01/TraceClassifier';
+
+## Before training, do the arithmetic
+
+If you double the number of accelerators, ideal time is halved only if efficiency stays the same. That condition is not free: communication, data loading, and operations other than matrix products take time too. A useful estimate states the work, the chosen peak, and the assumed efficiency explicitly. Moreover, fitting the work into a time budget does not imply that the training state fits in memory.
+
+<Figure title="Work and ideal budget" interactive caption="The calculation uses 6ND, 989 dense TFLOP/s per GPU, and constant MFU. Change the GPU count and MFU. Bars show only per-parameter states, without activations or temporary data; GB is decimal.">
+  <Budget client:visible locale="en" />
+</Figure>
+
+With $N=7\times10^9$ parameters and $D=2\times10^{12}$ tokens, this lesson's rule gives $8.4\times10^{22}$ FLOPs. With 1024 GPUs at 989 dense TFLOP/s and an assumed MFU of 40%, the ideal time is approximately 2.40 days. This is not a real execution forecast: it excludes failures, evaluation, checkpointing, and changes in efficiency. If each GPU costs $p$ per hour, compute costs would be $24p$ times the number of GPU-days; storage, network, and other charges are excluded.
+
+## From matrix multiplication to 6ND
+
+Count a multiplication and an addition as two FLOPs. For $\mat{Y}=\mat{X}\mat{W}$ with $\mat{X}\in\R^{B\times d_{\text{in}}}$ and $\mat{W}\in\R^{d_{\text{in}}\times d_{\text{out}}}$, the forward pass costs approximately $2Bd_{\text{in}}d_{\text{out}}$. The backward pass computes $\partial L/\partial\mat{X}=(\partial L/\partial\mat{Y})\mat{W}\T$ and $\partial L/\partial\mat{W}=\mat{X}\T(\partial L/\partial\mat{Y})$. Each product costs approximately as much as the forward pass, so all three add up to $6B$ FLOPs per weight in that matrix. The exact count depends on additions, biases, weight use, and whether both gradients are calculated.
+
+The <Concept id="m21.training-flops-6nd">6ND rule</Concept> extends this reasoning to $N$ dense weights active per token and $D$ processed tokens. It is an approximation, not an identity for every architecture. Embedding lookups do not require a multiplication per weight, an output embedding can be tied and still used in a projection, and the $QK\T$ and $PV$ products depend on context length. It also ignores normalization, softmax, the optimizer, and recomputation. In a sparse model, total parameters differ from those active per token.
+
+For full dense attention with $L$ layers, $a$ heads, head dimension $q$, and length $T$, the two attention products contribute approximately $4LaqT$ FLOPs per token in the forward pass and $12LaqT$ in forward plus backward, under the same dense-product assumptions. Efficient causal attention can avoid part of the upper triangle; an implementation that computes the full matrix may not. The expression and scope used in PaLM appear in its [appendix B](https://arxiv.org/html/2204.02311).
+
+[GPT-3 table D.1](https://arxiv.org/html/2005.14165) reports 174.6 billion parameters, 300 billion tokens, and $3.14\times10^{23}$ FLOPs for its largest model. Applying $6ND$ gives $3.1428\times10^{23}$: it matches the table after rounding because the published calculation itself uses that approximation without attention. It is not a profiler-measured count.
+
+```python run title="Budget and GPT-3 comparison"
+def budget(n, tokens, gpus, peak_flops, mfu):
+    work = 6*n*tokens
+    seconds = work/(gpus*peak_flops*mfu)
+    return work, seconds/86400
+
+print('Ejemplo:', budget(7e9, 2e12, 1024, 989e12, 0.4))
+print('GPT-3, 6ND:', 6*174.6e9*300e9)
+print('Memoria AdamW, GB decimales:', 16*7e9/1e9)
+```
+
+To understand what $N$ conceals, count a specific architecture: a decoder of width $d$, $L$ blocks, an MLP of width $4d$, Q, K, V and output projections of size $d\times d$, affine LayerNorm before each sublayer, projection biases, learned token and position embeddings, and an output head tied to the embedding. Each block has $12d^2$ matrix weights and $13d$ biases and normalization parameters. The code adds embeddings and final normalization without counting the tied weight twice. The output head's cost is counted: using a shared weight still requires the matmul.
+
+For FLOPs we approximate full dense products, counting two FLOPs per multiply-add and both derivatives in backward. Causal attention can save the upper triangle with a kernel that skips it; here the counter computes the full matrix and omits elementwise operations, masking, input embeddings, and the optimizer. The activation formula follows the Korthikanti model below, which does not necessarily match every detail of this block.
+
+```python run title="Counter for a specific decoder"
+import numpy as np
+def decoder_budget(vocab, context, width, layers, batch=1, heads=4):
+    d, T, L = width, context, layers
+    if min(vocab,T,d,L,batch,heads) <= 0 or d % heads:
+        raise ValueError('dimensiones positivas y anchura divisible por cabezas')
+    parameters = vocab*d + T*d + L*(12*d*d+13*d) + 2*d
+    # Por token: matrices del bloque, dos productos de atención y cabeza atada.
+    forward = L*(24*d*d + 4*T*d) + 2*d*vocab
+    backward = 2*forward
+    states = {'peso_16': 2*parameters, 'grad_16': 2*parameters,
+              'maestro_32': 4*parameters, 'momentos_32': 8*parameters}
+    activations = T*batch*L*(34*d + 5*heads*T)
+    return parameters, forward, backward, states, activations
+
+params, fw, bw, state, act = decoder_budget(100, 16, 32, 2)
+print('parámetros:',params,'FLOPs forward/token:',fw,'backward/token:',bw)
+print('estados, bytes:',state)
+print('activaciones del modelo citado, bytes:',act)
+print('aproximación 6N/token:',6*params,'frente a cuenta:',fw+bw)
+assert sum(state.values()) == 16*params
+shapes = [(100,32),(16,32)] + 2*[(32,96),(96,),(32,32),(32,),
+          (32,128),(128,),(128,32),(32,), (32,),(32,),(32,),(32,)] + [(32,),(32,)]
+assert sum(np.prod(s) for s in shapes) == params
+print('contraste contando formas: correcto')
+```
+
+The result differs from $6N$: the tied input weight is counted once in $N$, but the head uses it for every token; position embeddings are not matmuls, whereas the $QK\T$ and $PV$ products contain no learned weights. This comparison is meaningful only after stating what each numerator includes.
+
+## Peak, roofline, and utilization
+
+A GPU contains multiprocessors that run many threads and specialized units for matrix products. The <Ref to="m09.gpu-memory-hierarchy">memory hierarchy</Ref> separates registers and shared memory close to compute from external memory. GDDR and HBM are different memory technologies; capacity and bandwidth are different quantities. For example, the [desktop RTX 4060 specifications](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/) list 8 GB GDDR6, while the [H100 SXM](https://www.nvidia.com/en-us/data-center/h100/) lists 80 GB and 3.35 TB/s. These are different products and conditions, not timings for a particular program.
+
+The <Ref to="m09.roofline-model">roofline model</Ref> bounds performance by $\min(P, I\beta)$, where $P$ is the applicable peak compute, $\beta$ is bandwidth, and $I$ is FLOPs per byte transferred. A large matmul can reuse data in nearby memory and reach high intensity; normalization or an elementwise operation performs little work per datum and often benefits from reducing traffic. The roof is an ideal bound, not a sufficient diagnosis: small sizes, launches, occupancy, and dependencies can reduce performance.
+
+<Concept id="m21.model-flops-utilization">Model FLOPs utilization</Concept> (MFU) divides useful model throughput, tokens per second multiplied by required FLOPs per token, by the sum of GPU peaks. MFU excludes additional FLOPs from recomputation. Hardware utilization (HFU) also attempts to count work actually executed, including recomputation; it can rise because extra work was done, even without improving tokens per second. Compare the same precision, model definition, and FLOP convention. Table 3 of [PaLM](https://arxiv.org/html/2204.02311) reports 46.2% MFU including attention and 57.8% HFU for its 540B model, under its conventions.
+
+The H100 SXM BF16 peak listed by NVIDIA is 1979 TFLOP/s **with sparsity**; the [H100 architecture document](https://resources.nvidia.com/en-us-hopper-architecture) gives 989.4 dense TFLOP/s, rounded to 989 in the example. Do not compare dense work with the sparse peak. FLOP/s measures speed; FLOPs measures the amount of work. A measured isolated matmul can also be a practical reference, but it is not necessarily the theoretical peak and cannot be compared without recording shape, dtype, and conditions.
+
+## Bytes that persist and bytes that grow with the batch
+
+The <Concept id="m21.training-memory-anatomy">anatomy of training memory</Concept> depends on the recipe. In one mixed-precision implementation with 16-bit weights and gradients, a 32-bit master copy, and two 32-bit AdamW moments, each parameter takes $2+2+4+4+4=16$ bytes. For 7 billion parameters that is 112 decimal GB: 14 for weights, 14 for gradients, 28 for master weights, and 56 for moments. This excludes activations, buffers, and fragmentation; other implementations may store gradients in FP32, omit a master copy, or shard states.
+
+<Concept id="m21.transformer-activation-memory">Activation memory</Concept> holds what backward needs and depends on sequence length, microbatch, architecture, and kernel. In the model of [Korthikanti et al.](https://arxiv.org/html/2205.05198), for their transformer block without parallelism and with the precision and operations assumed by the authors, the per-layer estimate is
+
+$$
+sbh\left(34+5\frac{as}{h}\right)\quad\text{bytes},
+$$
+
+where $s$ is length, $b$ is microbatch size, $h$ is width, and $a$ is the number of heads. The quadratic term comes from storing attention intermediates. Table 2 of the paper gives $34sbh$ for selective recomputation and $2sbh$ for full recomputation per layer. These coefficients are not a universal law for every variant, FlashAttention, or PyTorch version: a fused kernel changes which intermediates are materialized, so measure its actual memory. The figure's total multiplies by $L$ and excludes embeddings, loss, buffers, and parallelism.
+
+<Figure title="Activations versus states" interactive caption="Explore the model from table 2, with h = 12288, a = 96 and L = 96. Selective recomputation uses the published formula. Idealized Flash only removes the quadratic term while assuming the rest remains unchanged; it does not predict the peak of a specific implementation.">
+  <Memory client:visible locale="en" />
+</Figure>
+
+```python run title="Activations and states"
+def activation_memory(s, b, h, a, layers, selective=False, full=False):
+    if full:
+        return 2*s*b*h*layers
+    return s*b*h*layers*(34 if selective else 34+5*a*s/h)
+
+print('Término de atención GPT-3:', 5*96*2048/12288)
+print('Activaciones, GB, 96 capas:', activation_memory(2048,1,12288,96,96)/1e9)
+print('Recomputación selectiva, GB:', activation_memory(2048,1,12288,96,96,selective=True)/1e9)
+```
+
+## Diagnose before choosing a technique
+
+The <Concept id="m21.scaling-bottleneck-taxonomy">bottleneck taxonomy</Concept> distinguishes five limits. Compute: large products occupy most of the step and throughput approaches the applicable roof. Bandwidth: low-intensity operations read and write many bytes; fusion can reduce traffic. Capacity: an allocation fails or peak allocation exceeds memory; fragmentation and temporaries matter too. Communication: collectives or transfers lie on the critical path; inspect overlap and topology. Overhead: gaps between kernels and CPU or input work can leave the GPU idle.
+
+A trace shows temporal correlation; it does not by itself explain the whole cause. Compare CPU and GPU events, synchronizations, copies, kernel names, and memory; use hardware counters if you need to distinguish bandwidth limits from low occupancy. Accumulation and recomputation address capacity with time tradeoffs; fused kernels address traffic and launches; parallelism distributes memory and compute in exchange for communication; serving and compression change the inference budget. The <Ref to="m00-l17">profiler</Ref> gives the capture procedure.
+
+The next three traces come from a real SGD training step of a synthetic linear layer, captured on an RTX 3060 with PyTorch 2.11.0+cu128 under shared load. In A the layer is 1024 by 1024; in B and C it is 128 by 128. B inserts 25 sine operations in the forward pass and C adds an artificial 25 ms wait before training. CPU markers correspond to explicit regions; the GPU track includes individual events and distinguishes names containing `gemm`. The figure preserves relative times and widens events too short to see to one pixel. These are teaching examples, not GPT profiles or evidence of hardware saturation.
+
+<Figure title="Diagnose three traces" interactive caption="Choose an initial hypothesis for each timeline. The answer explains what was observed and what you would need to measure to attribute a cause. In C the input wait was introduced deliberately.">
+  <TraceClassifier client:visible locale="en" />
+</Figure>
+
+The next cell reproduces the capture with the same three workloads and saves trace files in the current directory. Times, gaps, and kernel names vary with version, device, and load. Exporting a trace lets you study ordering and concurrency, but a step's CPU annotation can end before the asynchronous kernels it launched; they are therefore shown separately.
+
+```python run runtime=local title="Capture three training steps"
+import time, torch
+from torch.profiler import profile, ProfilerActivity, record_function
+assert torch.cuda.is_available(), 'se necesita CUDA'
+torch.manual_seed(21)
+for kind in ('matmul','kernels','entrada'):
+    n = 1024 if kind == 'matmul' else 128
+    model = torch.nn.Linear(n,n,device='cuda')
+    opt = torch.optim.SGD(model.parameters(),lr=1e-4)
+    x = torch.randn(n,n,device='cuda')
+    def step():
+        if kind == 'entrada':
+            with record_function('espera_de_datos_del_ejemplo'):
+                time.sleep(.025)  # demora didáctica, no una medición de disco
+        opt.zero_grad(set_to_none=True)
+        with record_function('entrenamiento'):
+            y = model(x)
+            if kind == 'kernels':
+                for _ in range(25): y = torch.sin(y)
+            y.square().mean().backward()
+            opt.step()
+    step(); torch.cuda.synchronize()
+    with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA]) as prof:
+        step(); torch.cuda.synchronize()
+    prof.export_chrome_trace(f'traza-{kind}.json')
+    events = [e for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA
+              and not e.is_user_annotation]
+    print(kind,'eventos GPU:',len(events),'suma de duraciones µs:',
+          round(sum(e.time_range.elapsed_us() for e in events),1))
+```
+
+The figure uses five pairs of real events from a [trace published by HolisticTraceAnalysis](https://github.com/facebookresearch/HolisticTraceAnalysis/blob/eb0b6d6ee288641abe06174216db920909a196b3/tests/data/mixed_files/rank-0.json.gz), not from the local GPU. The file declares NCCL backend, rank 0, and 64 ranks; each CPU `nccl:all_reduce` operation and GPU `ncclKernel_AllReduce_TREE_LL_Sum_float` kernel is paired by its external identifier. In the trace-event format, `ts` and `dur` are in microseconds; the CPU start is subtracted to draw relative intervals. Bars have a minimum visible width of 2 pixels, so the readouts give exact durations.
+
+<Figure title="An all-reduce observed in a published trace" interactive caption="Switch between five pairs of events sharing an identifier. Compare duration and offset between CPU and GPU start times. The trace is from rank 0 and does not by itself identify the cause of each delay or the execution topology.">
+  <TraceEvidence client:visible locale="en" />
+</Figure>
+
+In the fifth pair, the CPU event lasts 94 µs; the kernel starts 2844 µs after the CPU start and lasts 12424 µs. Examining that window reveals no other overlapping `Kernel` event on device 0, but this alone does not prove the network is the bottleneck: the other ranks, dependencies, and counters are missing. In the fourth pair the kernel starts before the CPU event ends. These are distinct facts from one trace, not a rule about every collective.
+
+This local control profiles two isolated patterns, not the GPT from the previous lesson: a matmul and a chain of elementwise operations. The output lists observed operations and their device time in that run. Nested events can attribute the same work to multiple names, so do not add that column as if its intervals were disjoint. It does not assume that the slowest operation is always the bottleneck of full training. Investigating communication requires a distributed run and a trace of its collectives.
+
+```python run runtime=local title="Profile two CUDA patterns"
+import torch
+from torch.profiler import profile, record_function, ProfilerActivity
+
+assert torch.cuda.is_available(), 'se necesita CUDA'
+print('GPU:', torch.cuda.get_device_name(), 'PyTorch:', torch.__version__)
+torch.manual_seed(4)
+x = torch.randn(512,1024,device='cuda',dtype=torch.float32)
+w = torch.randn(1024,1024,device='cuda',dtype=torch.float32)
+for _ in range(3):
+    warm = x @ w
+torch.cuda.synchronize()
+with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA],record_shapes=True) as prof:
+    with record_function('matmul_grande'):
+        y = x @ w
+    with record_function('elementales_encadenadas'):
+        z = x
+        for _ in range(20):
+            z = torch.sin(z)
+    torch.cuda.synchronize()
+for event in sorted(prof.key_averages(),key=lambda e:e.device_time_total,reverse=True)[:8]:
+    print(event.key, 'llamadas:', event.count, 'tiempo dispositivo total µs:', round(event.device_time_total,1))
+```
+
+Now profile a step of the small PyTorch GPT created in lesson 12. Save its “GPT PyTorch y cargadores” cell as `gpt_pytorch.py` and generate `gpt-pytorch-small.pt` with the parity cell; you can also supply their paths through environment variables. The batch is a sequence of IDs constructed to measure shapes, not language learning. Here the $6N$ count includes all parameters, including embeddings and positions, making it an especially imperfect approximation for this small model. `FlopCounterMode` counts operations for which it has formulas, not necessarily all kernel work or traffic: compare the two figures, but do not expect equality. The profile uses one GPU and contains no NCCL collectives.
+
+```python run runtime=local title="Real GPT step: timing and profile"
+import os, time
+from pathlib import Path
+import torch
+from torch.profiler import profile, ProfilerActivity, record_function
+from torch.utils.flop_counter import FlopCounterMode
+
+assert torch.cuda.is_available(), 'se necesita CUDA'
+scope = {}
+torch.backends.cuda.matmul.allow_tf32 = False
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'), scope)
+path = Path(os.environ.get('ORYON_GPT_TORCH','gpt-pytorch-small.pt'))
+model, chars = scope['load_checkpoint'](path, map_location='cpu')
+model = model.float().cuda().train()
+opt = torch.optim.AdamW(model.parameters(),lr=1e-4)
+batch, length = 4, min(32,model.config['context'])
+gen = torch.Generator(device='cuda').manual_seed(13)
+x = torch.randint(len(chars),(batch,length),generator=gen,device='cuda')
+y = torch.randint(len(chars),(batch,length),generator=gen,device='cuda')
+N = sum(p.numel() for p in model.parameters())
+def step():
+    opt.zero_grad(set_to_none=True)
+    _,loss,_ = model(x,y)
+    loss.backward()
+    opt.step()
+    return loss
+for _ in range(2): step()
+torch.cuda.synchronize()
+torch.cuda.reset_peak_memory_stats()
+start = torch.cuda.Event(enable_timing=True)
+end = torch.cuda.Event(enable_timing=True)
+start.record()
+for _ in range(5): step()
+end.record(); end.synchronize()
+elapsed = start.elapsed_time(end)/1000
+rate = 5*batch*length/elapsed
+print('GPU:',torch.cuda.get_device_name(),'PyTorch:',torch.__version__,
+      'TF32 permitido:',torch.backends.cuda.matmul.allow_tf32)
+print('parámetros:',N,'tokens/s:',round(rate,1),'estimación 6N en TFLOP/s:',6*N*rate/1e12,
+      'pico asignado MiB:',round(torch.cuda.max_memory_allocated()/2**20,2))
+opt.zero_grad(set_to_none=True)
+with FlopCounterMode(display=False) as counter:
+    _,loss,_ = model(x,y)
+    loss.backward()
+print('FLOPs registrados forward+backward:',counter.get_total_flops(),
+      'aproximación 6N por lote:',6*N*batch*length)
+with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA],record_shapes=True) as prof:
+    with record_function('paso_gpt'):
+        step()
+    torch.cuda.synchronize()
+for event in sorted(prof.key_averages(),key=lambda e:e.device_time_total,reverse=True)[:12]:
+    print(event.key,'llamadas:',event.count,'tiempo dispositivo µs:',round(event.device_time_total,1))
+gpu = [e for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA
+       and not e.is_user_annotation]
+total = sum(e.time_range.elapsed_us() for e in gpu)
+matmul = sum(e.time_range.elapsed_us() for e in gpu if 'gemm' in e.name.lower())
+print('suma de duraciones de eventos GPU µs:',round(total,1),
+      'fracción fuera de nombres GEMM:',round(1-matmul/total,3) if total else 'sin eventos')
+```
+
+The printed fraction classifies kernel names containing “gemm”: it may omit other matrix implementations and includes copies among the remaining events. It sums GPU event durations, not wall time; if events overlap the sum counts both intervals. It guides inspection of this trace, rather than providing an exact breakdown of step time or proving a bottleneck.
+
+To obtain MFU, divide estimated useful throughput by the relevant GPU peak for the operation type, expressed in the same units. Record whether TF32 is allowed or autocast is used, the load from other tasks, and the counting method. The next measurement adds an experimental reference: a square FP32 matmul with TF32 disabled. Its rate is observed performance for that shape, not the device's theoretical peak; the ratio against it is a relative indicator, not formal MFU. The matmul and GPT step run sequentially, so changing shared load can affect them differently.
+
+```python run runtime=local title="Experimental FP32 matmul reference"
+import time, torch
+assert torch.cuda.is_available(), 'se necesita CUDA'
+torch.backends.cuda.matmul.allow_tf32 = False
+torch.manual_seed(13)
+a = torch.randn(2048,2048,device='cuda',dtype=torch.float32)
+b = torch.randn_like(a)
+for _ in range(3): c = a @ b
+torch.cuda.synchronize()
+start = torch.cuda.Event(enable_timing=True)
+end = torch.cuda.Event(enable_timing=True)
+start.record()
+for _ in range(10): c = a @ b
+end.record(); end.synchronize()
+ms = start.elapsed_time(end)/10
+reference = 2*2048**3/(ms/1000)/1e12
+print('GPU:',torch.cuda.get_device_name(),'TF32 permitido:',torch.backends.cuda.matmul.allow_tf32)
+print('matmul 2048 FP32, ms:',round(ms,3),'TFLOP/s observados:',round(reference,3))
+print('Compara con el 6N TFLOP/s de la celda anterior, bajo las mismas condiciones.')
+```
+
+One short interval on a shared GPU provides no basis to infer a stable value or compare hardware. The GPT rate above includes the optimizer and uses $6N$ as an estimate; this isolated product measures only one shape. A stronger reference repeats both intervals under controlled load and uses the published dense peak for the step's precision to calculate MFU.
+
+In a run on an RTX 3060 with PyTorch 2.11.0+cu128 and TF32 disabled, an earlier version of the step, timed with a CPU clock and synchronization, produced approximately 0.0080 TFLOP/s estimated using $6N$, while the isolated matmul reached 4.48 TFLOP/s using CUDA events. Their ratio is approximately 0.18% under shared load and for these shapes; it is not MFU against nominal peak and does not characterize a large model. The counter recorded 85 688 320 FLOPs for forward and backward versus 81 297 408 by $6N$ for that batch, helping quantify the approximation error in this example. The current cells use CUDA events for both intervals and will produce their own values.
+
+The next control measures peak allocation during forward and backward of the same GPT with SDPA math and Flash forced separately. It uses BF16 autocast and disables dropout to compare gradients; it excludes the optimizer and does not measure traffic. If the binary or shape does not support Flash, it displays the exception and leaves that comparison pending. The result includes activations for the whole model and temporaries, so it is not equivalent to the isolated term in Korthikanti's formula. The checkpoint and code file are the same as above.
+
+```python run runtime=local title="GPT peak with two attention backends"
+import os
+from pathlib import Path
+import torch
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+assert torch.cuda.is_available(), 'se necesita CUDA'
+scope = {}
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'), scope)
+model, chars = scope['load_checkpoint'](Path(os.environ.get('ORYON_GPT_TORCH','gpt-pytorch-small.pt')))
+model = model.float().cuda().eval()  # dropout apagado; las derivadas siguen activas
+torch.manual_seed(13)
+x = torch.randint(len(chars),(4,min(32,model.config['context'])),device='cuda')
+baseline = None
+for backend in (SDPBackend.MATH,SDPBackend.FLASH_ATTENTION):
+    model.zero_grad(set_to_none=True)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    try:
+        with sdpa_kernel(backend), torch.autocast('cuda',dtype=torch.bfloat16):
+            logits,loss,_ = model(x,x)
+            loss.backward()
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated()-before
+        grads = [p.grad.detach().float().cpu().clone() for p in model.parameters() if p.grad is not None]
+        out = logits.detach().float().cpu()
+        print(backend, 'pico adicional MiB:',round(peak/2**20,3),'pérdida:',float(loss))
+        if baseline is None:
+            baseline = (out,grads)
+        else:
+            err_out=float((out-baseline[0]).abs().max())
+            err_grad=max(float((a-b).abs().max()) for a,b in zip(grads,baseline[1]))
+            print('error máximo logits:',err_out,'gradientes:',err_grad)
+            assert err_out < .05 and err_grad < .05, 'diferencia superior a la tolerancia de este control BF16'
+    except RuntimeError as exc:
+        print(backend,'no disponible:',str(exc).splitlines()[0])
+```
+
+In a WSL run with the small GPT and BF16, math recorded 1.252 MiB of additional peak allocation and Flash 1.174 MiB; maximum absolute error was 0.015625 for logits and 0.0078125 for gradients. The assertion uses 0.05 as the absolute tolerance for this specific control, not as a general guarantee. These figures are from an RTX 3060 and a small batch and do not extrapolate to large models; Flash was not compiled into the available Windows binary, and the control reported that absence.
+
+<Warning>Synchronize before and after GPU measurement and discard warm-up iterations. An isolated matmul rate does not include every operation in the step. Do not interpret allocator-reserved memory as live memory without checking both metrics.</Warning>
+
+## Exercises
+
+<NumericExercise id="dias" question="With 7 billion parameters, 2 trillion tokens, 1024 GPUs at 989 dense TFLOP/s and 40% MFU, how many days does 6ND estimate?" answer={2.3999892919334904} rtol={0.001} hints={["Divide the work by the aggregate effective rate and convert seconds to days."]} solution="6ND = 8.4e22 FLOPs; dividing by 1024 × 989e12 × 0.4 and by 86400 gives approximately 2.40 days." />
+
+<NumericExercise id="memoria" question="At 16 bytes per parameter, how many decimal GB do the states of a 7-billion-parameter model require?" answer={112} hints={["One decimal GB is 10^9 bytes."]} solution="16 × 7e9 = 112e9 bytes, or 112 decimal GB." />
+
+<ProofExercise id="seis" statement="The two backward matrix products cost approximately twice the forward pass of Y = XW." setup="X has shape B by input d and W has shape input d by output d. Each multiply-add counts as two FLOPs." steps={[
+  {prompt:"What does the forward pass cost?",options:["Approximately 2B times the number of entries in W", "One operation per matrix", "It depends only on B"],answer:0,optionNotes:["Each output accumulates over the input dimension.","There is a reduction for every output element.","Both dimensions of W count too."]},
+  {prompt:"Which products does backward compute?",options:["Output gradient times transposed W and transposed X times output gradient", "Only the gradient of W", "Only an addition"],answer:0,optionNotes:["Both products have the same dominant multiplication count.","The input gradient is also required when propagating to earlier layers.","The chain rule requires matrix products."]},
+  {prompt:"What is the result for forward plus backward?",options:["Approximately 6B per weight", "2B per weight", "4B per weight"],answer:0,optionNotes:["There are three products costing approximately 2B per weight.","That counts only forward.","That counts only backward."]}
+]} conclusion="Summing active dense weights and tokens gives approximately 6ND; attention operations and other items are excluded." />
+
+<Quiz id="sintoma" question="A trace shows an all-reduce with no overlap delaying the next step. Which limit do you investigate first?" options={["Communication", "Memory capacity", "Only the activation function", "Rounding errors"]} answer={0} optionNotes={["The collective is on the critical path.","A collective wait does not prove a capacity shortage.","The activation alone does not explain the communication wait.","A timing trace does not directly show numerical error."]} explanation="Examine message size, topology, and overlap before changing the architecture." />
+
+<Quiz id="sintoma-ocio" question="The GPU is idle between many small kernels and the CPU takes time to launch the next one. What do you investigate first?" options={["Launch or input overhead", "Memory capacity", "Weight sparsity"]} answer={0} explanation="Correlate gaps with CPU and input activity; fusing operations or preparing data in parallel may help if that is the cause." />
+
+<Quiz id="sintoma-elemental" question="Long elementwise operations dominate the step and counters show high traffic relative to compute. Which limit do you investigate?" options={["Memory bandwidth", "Memory capacity", "Communication between nodes"]} answer={0} explanation="Traffic and intensity suggest bandwidth; compare counters and device conditions before drawing a conclusion." />
+
+<Quiz id="sintoma-capacidad" question="An activation allocation fails due to insufficient memory during the step. Which limit do you investigate?" options={["Memory capacity", "Only compute", "Only network bandwidth"]} answer={0} explanation="Measure live and reserved memory, fragmentation, and temporaries; reducing the microbatch or recomputing are options with different tradeoffs." />
+
+<Quiz id="sintoma-computo" question="Matmuls dominate the step and reach close to 70% of the applicable dense peak. Which limit do you investigate first?" options={["Compute", "Memory capacity", "Reading data from disk"]} answer={0} explanation="High use of the compute roof in dominant operations points to compute, provided the same precision and FLOP convention are used." />
+
+<Quiz id="traza-publicada" question="In the fifth pair of the published figure, an NCCL kernel lasts 12424 µs without another overlapping Kernel event on device 0. Which conclusion is justified?" options={["There is a long collective on that rank; dependencies and other ranks are needed to claim it limits the step", "The network is necessarily the global bottleneck", "The kernel proves every GPU was idle", "The difference in start times is exactly network latency"]} answer={0} optionNotes={["The event and interval are in the trace; the global critical path needs more evidence.","Duration alone does not identify the cause or global effect.","The examined window is device 0 of one rank.","The difference between start times includes more than possible network latency."]} explanation="A kernel name and duration guide investigation, but causal diagnosis requires context and correlation across ranks." />
+
+<CodeExercise id="activaciones" prompt="Implement activation_bytes(s, b, h, a, L, mode) without parallelism. Modes 'base', 'selectiva' and 'completa' follow the cited table; 'flash_idealizado' removes the baseline quadratic term and assumes the linear term remains. Return bytes for L layers." starter={`def activation_bytes(s, b, h, a, L, mode):
+    pass`} tests={`def test_base():
+    "Sin recomputación incluye el término cuadrático"
+    got = activation_bytes(2048, 1, 12288, 96, 96, 'base')
+    assert got == 275414777856, f"resultado {got}"
+def test_selectiva():
+    "La selectiva conserva el término lineal"
+    assert activation_bytes(2048, 1, 12288, 96, 96, 'selectiva') == 82141249536
+def test_completa():
+    "La recomputación completa guarda dos bytes por elemento de entrada"
+    assert activation_bytes(8, 2, 16, 4, 3, 'completa') == 1536
+def test_flash_idealizado():
+    "Sin término cuadrático en este escenario, no una garantía del kernel"
+    assert activation_bytes(2048, 1, 12288, 96, 96, 'flash_idealizado') == 82141249536
+def test_longitud():
+    "Sin recomputación el término cuadrático crece al duplicar la secuencia"
+    short = activation_bytes(8, 1, 16, 4, 1, 'base')
+    long = activation_bytes(16, 1, 16, 4, 1, 'base')
+    assert long > 2*short
+`} solution={`def activation_bytes(s, b, h, a, L, mode):
+    if mode == 'base':
+        return s*b*L*(34*h + 5*a*s)
+    if mode in ('selectiva', 'flash_idealizado'):
+        return 34*s*b*h*L
+    if mode == 'completa':
+        return 2*s*b*h*L
+    raise ValueError('modo desconocido')`} hints={["Distribute h in the formula to keep the result integral.", "The recomputation coefficients 34 and 2 are in table 2; the Flash scenario only assumes that the quadratic term disappears."]} />
+
+<KeyIdea>Separate useful work, speed, efficiency, and capacity. An MFU or memory figure can only be interpreted alongside the assumptions and implementation that produced it.</KeyIdea>

@@ -39,7 +39,8 @@ interface LogRow {
   summary: string;
 }
 
-export default function FibonacciCascade() {
+export default function FibonacciCascade({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [heap, setHeap] = useState<FHeap>(startHeap);
   const [frames, setFrames] = useState<FFrame[]>([]);
   const [log, setLog] = useState<LogRow[]>([]);
@@ -74,17 +75,17 @@ export default function FibonacciCascade() {
     if (fibSize(final) >= 24) return;
     const key = 18 + ((counter * 11 + 5) % 40);
     setCounter((c) => c + 1);
-    commit(fibInsert(final, key));
+    commit(fibInsert(final, key, en));
   };
   const doExtract = () => {
-    const op = fibExtract(final);
+    const op = fibExtract(final, en);
     if (!op) return;
     commit(op);
     if (sel !== null && !op.heap.nodes[sel]) setSel(null);
   };
   const doDecrease = () => {
     if (!selNode || newKey >= selNode.key) return;
-    commit(fibDecrease(final, selNode.id, newKey));
+    commit(fibDecrease(final, selNode.id, newKey, en));
   };
   const suggest = () => {
     const id = suggestNode(final);
@@ -131,61 +132,61 @@ export default function FibonacciCascade() {
 
   const msg = frame
     ? frame.msg
-    : 'Bosque binomial: 4 árboles (grados 0, 1, 2 y 3) y ningún nodo marcado. Prueba el botón «Sugerir nodo» y baja su clave dos o tres veces seguidas: el primer corte marca al padre; el segundo lo corta a él también.';
+    : (en ? 'Binomial forest: 4 trees (degrees 0, 1, 2 and 3) and no marked nodes. Try “Suggest node” and decrease keys two or three times: the first cut marks the parent; the second cuts it too.' : 'Bosque binomial: 4 árboles (grados 0, 1, 2 y 3) y ningún nodo marcado. Prueba el botón «Sugerir nodo» y baja su clave dos o tres veces seguidas: el primer corte marca al padre; el segundo lo corta a él también.');
 
   return (
     <Widget
       onReset={reset}
-      hint="Elige un nodo con un clic y baja su clave por debajo de la de su padre. Repite sobre otro hijo del mismo padre: el segundo corte desencadena la cascada. Después extrae el mínimo y mira cómo se consolidan las raíces."
+      hint={en ? "Click a node and decrease its key below its parent's. Repeat with another child of the same parent: the second cut triggers a cascade. Then extract the minimum and watch the roots consolidate." : "Elige un nodo con un clic y baja su clave por debajo de la de su padre. Repite sobre otro hijo del mismo padre: el segundo corte desencadena la cascada. Después extrae el mínimo y mira cómo se consolidan las raíces."}
       controls={
         <>
-          <Button onClick={suggest}>Sugerir nodo</Button>
-          <Slider label="Nueva clave" value={newKey} min={KEY_MIN} max={KEY_MAX} step={1} onChange={setNewKey} format={(v) => num(v, 0)} color="var(--viz-2)" />
+          <Button onClick={suggest}>{en ? 'Suggest node' : 'Sugerir nodo'}</Button>
+          <Slider label={en ? "New key" : "Nueva clave"} value={newKey} min={KEY_MIN} max={KEY_MAX} step={1} onChange={setNewKey} format={(v) => num(v, 0)} color="var(--viz-2)" />
           <Button
             variant="primary"
             onClick={doDecrease}
             disabled={!selNode || newKey >= selNode.key}
-            title="Baja la clave del nodo elegido"
+            title={en ? "Decrease the selected node's key" : "Baja la clave del nodo elegido"}
           >
-            {selNode ? `decrease-key: ${selNode.key} → ${num(Math.min(newKey, selNode.key), 0)}` : 'decrease-key (elige un nodo)'}
+            {selNode ? `decrease-key: ${selNode.key} → ${num(Math.min(newKey, selNode.key), 0)}` : (en ? 'decrease-key (select a node)' : 'decrease-key (elige un nodo)')}
           </Button>
           <Button
             onClick={() => selParent && setNewKey(Math.max(KEY_MIN, selParent.key - 1))}
             disabled={!selParent}
-            title="Pone la nueva clave justo por debajo de la de su padre"
+            title={en ? "Set the new key just below its parent's" : "Pone la nueva clave justo por debajo de la de su padre"}
           >
-            Justo bajo su padre
+            {en ? 'Just below its parent' : 'Justo bajo su padre'}
           </Button>
           <Button onClick={doExtract} disabled={final.min === null}>
-            Extraer mínimo
+            {en ? 'Extract minimum' : 'Extraer mínimo'}
           </Button>
           <Button onClick={doInsert} disabled={fibSize(final) >= 24}>
-            Insertar
+            {en ? 'Insert' : 'Insertar'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Árboles $t$" value={String(t)} color="var(--viz-1)" />
-          <Readout label="Nodos marcados $m$" value={String(mk)} color="var(--ink)" />
-          <Readout label="Potencial $\Phi = t + 2m$" value={String(phi)} emphasis />
+          <Readout label={en ? "Trees $t$" : "Árboles $t$"} value={String(t)} color="var(--viz-1)" />
+          <Readout label={en ? "Marked nodes $m$" : "Nodos marcados $m$"} value={String(mk)} color="var(--ink)" />
+          <Readout label={en ? "Potential $\\Phi = t + 2m$" : "Potencial $\\Phi = t + 2m$"} value={String(phi)} emphasis />
           <div aria-hidden="true" style={{ display: 'flex', height: 10, borderRadius: 5, overflow: 'hidden', background: 'var(--surface-sunken)', margin: '0.1rem 0 0.35rem' }}>
             <div style={{ width: `${(100 * t) / barMax}%`, background: 'var(--viz-1)', transition: 'width .3s' }} />
             <div style={{ width: `${(100 * 2 * mk) / barMax}%`, background: 'var(--ink)', transition: 'width .3s' }} />
           </div>
-          <Readout label="Cortes si baja bajo su padre" value={selNode ? String(preview) : '-'} color="var(--viz-2)" />
-          <Readout label="Última op.: coste real" value={atEnd && last ? String(last.actual) : '…'} />
-          <Readout label="Variación de potencial $\Delta\Phi$" value={atEnd && last ? `${last.dPhi >= 0 ? '+' : '−'}${Math.abs(last.dPhi)}` : '…'} />
-          <Readout label="Coste amortizado" value={atEnd && last ? String(last.amortized) : '…'} emphasis />
-          <Readout label="Cota del grado $\lfloor \log_\varphi n \rfloor$" value={`${D}  (n = ${n})`} />
+          <Readout label={en ? "Cuts if decreased below parent" : "Cortes si baja bajo su padre"} value={selNode ? String(preview) : '-'} color="var(--viz-2)" />
+          <Readout label={en ? "Last operation: actual cost" : "Última op.: coste real"} value={atEnd && last ? String(last.actual) : '…'} />
+          <Readout label={en ? "Potential change $\\Delta\\Phi$" : "Variación de potencial $\\Delta\\Phi$"} value={atEnd && last ? `${last.dPhi >= 0 ? '+' : '−'}${Math.abs(last.dPhi)}` : '…'} />
+          <Readout label={en ? "Amortized cost" : "Coste amortizado"} value={atEnd && last ? String(last.amortized) : '…'} emphasis />
+          <Readout label={en ? "Degree bound $\\lfloor \\log_\\varphi n \\rfloor$" : "Cota del grado $\\lfloor \\log_\\varphi n \\rfloor$"} value={`${D}  (n = ${n})`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
-          <svg width={W} height={H} role="img" aria-label="Bosque de un montículo de Fibonacci con nodos marcados y cortes en cascada" style={{ display: 'block' }}>
+          <svg width={W} height={H} role="img" aria-label={en ? "Fibonacci heap forest with marked nodes and cascading cuts" : "Bosque de un montículo de Fibonacci con nodos marcados y cortes en cascada"} style={{ display: 'block' }}>
             <text x={padX} y={14} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-              Lista de raíces (línea discontinua) y árboles
+              {en ? 'Root list (dashed line) and trees' : 'Lista de raíces (línea discontinua) y árboles'}
             </text>
             {/* lista de raíces */}
             {rootsLine.length > 1 && <polyline points={rootsLine.map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke="var(--ink-3)" strokeWidth={1.4} strokeDasharray="4 4" opacity={0.7} />}
@@ -203,7 +204,7 @@ export default function FibonacciCascade() {
               const isRoot = nd.parent === null;
               const selected = sel === nd.id;
               return (
-                <g key={nd.id} transform={`translate(${p.x} ${p.y})`} style={{ cursor: 'pointer' }} onClick={() => setSel(nd.id)} role="button" aria-label={`Nodo ${nd.key}${nd.mark ? ', marcado' : ''}`}>
+                <g key={nd.id} transform={`translate(${p.x} ${p.y})`} style={{ cursor: 'pointer' }} onClick={() => setSel(nd.id)} role="button" aria-label={`${en ? 'Node' : 'Nodo'} ${nd.key}${nd.mark ? (en ? ', marked' : ', marcado') : ''}`}>
                   {hl.has(nd.id) && <circle r={R + 6} fill="var(--viz-4)" opacity={0.42} />}
                   <circle r={R} fill={nd.mark ? 'var(--ink)' : 'var(--viz-surface)'} stroke={selected ? 'var(--viz-1)' : isMin ? 'var(--viz-5)' : 'var(--ink-3)'} strokeWidth={selected ? 3.2 : isMin ? 2.6 : 1.6} />
                   <text textAnchor="middle" dominantBaseline="central" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: narrow ? 10 : 12, fill: nd.mark ? 'var(--viz-surface)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}>
@@ -211,7 +212,7 @@ export default function FibonacciCascade() {
                   </text>
                   {isRoot && (
                     <text y={-R - 6} textAnchor="middle" style={{ font: '600 9.5px var(--font-sans)', fill: isMin ? 'var(--viz-5)' : 'var(--ink-3)' }}>
-                      {isMin ? `mín · g${nd.children.length}` : `g${nd.children.length}`}
+                      {isMin ? `${en ? 'min' : 'mín'} · g${nd.children.length}` : `g${nd.children.length}`}
                     </text>
                   )}
                 </g>
@@ -221,16 +222,16 @@ export default function FibonacciCascade() {
         </div>
         <Legend
           items={[
-            { label: 'nodo marcado (perdió un hijo)', color: 'var(--ink)', kind: 'dot' },
-            { label: 'mínimo', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'elegido', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'implicado en este paso', color: 'var(--viz-4)', kind: 'area' },
-            { label: 'lista de raíces (gk sobre cada raíz = su grado k)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'marked node (lost a child)' : 'nodo marcado (perdió un hijo)', color: 'var(--ink)', kind: 'dot' },
+            { label: en ? 'minimum' : 'mínimo', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'selected' : 'elegido', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'involved in this step' : 'implicado en este paso', color: 'var(--viz-4)', kind: 'area' },
+            { label: en ? 'root list (gk above each root = its degree k)' : 'lista de raíces (gk sobre cada raíz = su grado k)', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
         {frames.length > 1 && (
           <div style={{ marginTop: '0.5rem' }}>
-            <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${frames.length}`} />
+            <Player stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${frames.length}`} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '3.1em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
@@ -241,10 +242,10 @@ export default function FibonacciCascade() {
             <table style={{ borderCollapse: 'collapse', width: '100%', fontFamily: 'var(--font-sans)', fontSize: '0.76rem', fontVariantNumeric: 'tabular-nums', color: 'var(--ink-2)' }}>
               <thead>
                 <tr style={{ color: 'var(--ink-3)', textAlign: 'right' }}>
-                  <th style={{ textAlign: 'left', fontWeight: 600, padding: '2px 6px' }}>Operación</th>
-                  <th style={{ fontWeight: 600, padding: '2px 6px' }}>real</th>
+                  <th style={{ textAlign: 'left', fontWeight: 600, padding: '2px 6px' }}>{en ? 'Operation' : 'Operación'}</th>
+                  <th style={{ fontWeight: 600, padding: '2px 6px' }}>{en ? 'actual' : 'real'}</th>
                   <th style={{ fontWeight: 600, padding: '2px 6px' }}>ΔΦ</th>
-                  <th style={{ fontWeight: 600, padding: '2px 6px' }}>amortizado</th>
+                  <th style={{ fontWeight: 600, padding: '2px 6px' }}>{en ? 'amortized' : 'amortizado'}</th>
                 </tr>
               </thead>
               <tbody>
@@ -259,7 +260,7 @@ export default function FibonacciCascade() {
                   </tr>
                 ))}
                 <tr style={{ borderTop: '2px solid var(--line-strong)', textAlign: 'right', color: 'var(--ink)' }}>
-                  <td style={{ textAlign: 'left', padding: '2px 6px', fontWeight: 600 }}>Totales</td>
+                  <td style={{ textAlign: 'left', padding: '2px 6px', fontWeight: 600 }}>{en ? 'Totals' : 'Totales'}</td>
                   <td style={{ padding: '2px 6px', fontWeight: 600 }}>{sumReal}</td>
                   <td style={{ padding: '2px 6px' }}>Φ − Φ₀ = {fibPhi(final) - phi0 >= 0 ? '+' : '−'}{Math.abs(fibPhi(final) - phi0)}</td>
                   <td style={{ padding: '2px 6px', fontWeight: 600 }}>{sumAm}</td>

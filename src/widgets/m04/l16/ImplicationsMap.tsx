@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { Widget, Plot, Segment, Draggable, Toggle, Player, useStepper, Readout, Callout, Legend, RichText, clamp, type Vec2 } from '@/widgets/kit';
 import { PlotRect, PlotText, PlotDot, AxisTicks, panelTitle, num, rng, range, useNarrow } from './lib';
@@ -119,6 +121,65 @@ const EDGES: EdgeDef[] = [
   },
 ];
 
+const EN_EDGE_TEXT: Record<string, Pick<EdgeDef, 'statement' | 'why' | 'condWhy'>> = {
+  'as-P': {
+    statement: String.raw`$X_n \to X$ almost surely $\;\Rightarrow\;$ $X_n \to X$ in probability`,
+    why: String.raw`If $X_n \to X$ almost surely, then $\Pr(\sup_{k \ge n}|X_k - X| > \varepsilon) \to 0$ (continuity of $\Pr$ from above: the events decrease to $\{|X_k - X| > \varepsilon \text{ i.o.}\}$, which has probability $0$). The probability $\Pr(|X_n - X| > \varepsilon)$ is bounded by this quantity.`,
+  },
+  'Lp-P': {
+    statement: String.raw`$X_n \to X$ in $L^p$ $\;\Rightarrow\;$ $X_n \to X$ in probability`,
+    why: String.raw`Markov's inequality: $\Pr(|X_n - X| > \varepsilon) \le \E|X_n - X|^p / \varepsilon^p \to 0$.`,
+  },
+  'P-d': {
+    statement: String.raw`$X_n \to X$ in probability $\;\Rightarrow\;$ $X_n \to X$ in distribution`,
+    why: String.raw`Let $x$ be a continuity point of $F$. For $\varepsilon > 0$: $F_n(x) \le F(x + \varepsilon) + \Pr(|X_n - X| > \varepsilon)$ and $F_n(x) \ge F(x - \varepsilon) - \Pr(|X_n - X| > \varepsilon)$. Let $n \to \infty$ and then $\varepsilon \to 0$.`,
+  },
+  'P-as': {
+    statement: String.raw`$X_n \to X$ in probability $\;\not\Rightarrow\;$ almost surely`,
+    why: String.raw`Typewriter: $X_n = \ind_{I_n}(U)$ with $I_n$ the dyadic interval $[j/2^k, (j+1)/2^k)$, $n = 2^k + j$. Since $\Pr(X_n = 1) = 2^{-k} \to 0$, it converges to $0$ in probability (and in $L^p$). But each $\omega$ lies in an interval at every level $k$: $X_n(\omega) = 1$ for infinitely many $n$, so the sequence converges for no $\omega$.`,
+    condWhy: {
+      sub: String.raw`Every sequence converging in probability has an almost surely convergent subsequence: choose $n_k$ with $\Pr(|X_{n_k} - X| > 2^{-k}) < 2^{-k}$ and Borel–Cantelli I gives $X_{n_k} \to X$ almost surely.`,
+      sum: String.raw`If $\sum_n \Pr(|X_n - X| > \varepsilon) < \infty$ for every $\varepsilon > 0$ (complete convergence), Borel–Cantelli I says $|X_n - X| > \varepsilon$ occurs only finitely often: almost sure convergence.`,
+    },
+  },
+  'Lp-as': {
+    statement: String.raw`$X_n \to X$ in $L^p$ $\;\not\Rightarrow\;$ almost surely`,
+    why: String.raw`The same typewriter: $\E|X_n|^p = \Pr(X_n = 1) = 2^{-k} \to 0$ for every $p$, but the sequence converges at no point $\omega$.`,
+    condWhy: {
+      sub: String.raw`Since $L^p$ implies convergence in probability, a subsequence converges almost surely. In $L^p$ one can choose it explicitly: $n_k$ with $\E|X_{n_k} - X|^p < 2^{-k}$.`,
+      sum: String.raw`If $\sum_n \Pr(|X_n - X| > \varepsilon) < \infty$, apply Borel–Cantelli I. In terms of moments $\sum_n \E|X_n - X|^p < \infty$ suffices, since Markov gives $\sum_n \Pr(|X_n - X| > \varepsilon) \le \varepsilon^{-p}\sum_n \E|X_n - X|^p$.`,
+    },
+  },
+  'P-Lp': {
+    statement: String.raw`$X_n \to X$ in probability $\;\not\Rightarrow\;$ in $L^p$`,
+    why: String.raw`Escaping spike: $X_n = n\,\ind\{U < 1/n\}$. Since $\Pr(X_n \neq 0) = 1/n \to 0$, $X_n \to 0$ in probability, but $\E X_n = n \cdot \tfrac1n = 1$ for every $n$: all expectation mass escapes to a vanishing-probability set.`,
+    condWhy: {
+      ui: String.raw`Vitali: if $X_n \to X$ in probability and $\{|X_n|^p\}$ is uniformly integrable, then $X_n \to X$ in $L^p$. Uniform integrability prevents precisely this escape of mass (here $\E[X_n \ind\{X_n > K\}] = 1$ for $n > K$).`,
+      dom: String.raw`If $|X_n| \le Y \in L^p$, the family $\{|X_n|^p\}$ is dominated by $Y^p$ and uniformly integrable, so Vitali applies (dominated convergence in probability).`,
+    },
+  },
+  'as-Lp': {
+    statement: String.raw`$X_n \to X$ almost surely $\;\not\Rightarrow\;$ in $L^p$`,
+    why: String.raw`The same spike $X_n = n\,\ind\{U < 1/n\}$ (one $U$): for each $\omega$ with $U(\omega) > 0$, $X_n(\omega) = 0$ for $n > 1/U(\omega)$, hence convergence to $0$ almost surely. But $\E X_n = 1$.`,
+    condWhy: {
+      ui: String.raw`Almost sure convergence implies convergence in probability, and uniform integrability of $\{|X_n|^p\}$ gives $L^p$ convergence by Vitali.`,
+      dom: String.raw`Dominated convergence: if $|X_n| \le Y$ with $Y \in L^p$ and $X_n \to X$ almost surely, then $|X_n - X|^p \le (2Y)^p$ is integrable and tends to $0$ pointwise, hence $\E|X_n - X|^p \to 0$.`,
+    },
+  },
+  'd-P': {
+    statement: String.raw`$X_n \to X$ in distribution $\;\not\Rightarrow\;$ in probability`,
+    why: String.raw`Let $Z \sim \Normal(0, 1)$ and $X_n = (-1)^n Z$. All $X_n$ have law $\Normal(0, 1)$, so $X_n \to Z$ in distribution. But for odd $n$, $|X_n - Z| = 2|Z|$: there is no convergence in probability to $Z$ (or anything else). Distributional convergence compares laws, not variables.`,
+    condWhy: { cte: String.raw`If the limit is a constant $c$: $\Pr(|X_n - c| > \varepsilon) \le 1 - F_n(c + \varepsilon/2) + F_n(c - \varepsilon/2) \to 1 - 1 + 0 = 0$, because $F$ is the step function at $c$ and $c \pm \varepsilon/2$ are continuity points.` },
+  },
+};
+const EN_COND_LABEL: Record<Cond, string> = {
+  ui: String.raw`$\{|X_n|^p\}$ uniformly integrable`,
+  dom: String.raw`domination: $|X_n| \le Y \in L^p$`,
+  cte: 'the limit is a constant', sub: 'pass to a subsequence',
+  sum: String.raw`summable rate: $\sum_n \Pr(|X_n - X| > \varepsilon) < \infty$`,
+};
+const EN_NODE_LABEL: Record<NodeId, string> = { as: 'almost surely', P: 'in probability', Lp: 'in L', d: 'in distribution' };
+
 const COND_LABEL: Record<Cond, string> = {
   ui: '$\\{|X_n|^p\\}$ uniformemente integrable',
   dom: 'dominación: $|X_n| \\le Y \\in L^p$',
@@ -183,6 +244,7 @@ function level(k: number) {
 }
 
 function Typewriter({ n, omega, setOmega, narrow }: { n: number; omega: number; setOmega: (w: number) => void; narrow: boolean }) {
+  const en = useWidgetLocale() === 'en';
   const cur = level(n);
   let ones = 0;
   for (let k = 1; k <= n; k++) {
@@ -192,9 +254,9 @@ function Typewriter({ n, omega, setOmega, narrow }: { n: number; omega: number; 
   return (
     <div style={{ minWidth: 0 }}>
       <div style={panelTitle}>
-        <RichText text="Máquina de escribir: intervalo $I_n$ sobre $\Omega = [0, 1)$. Arrastra $\omega$." />
+        <RichText text={en ? "Typewriter: interval $I_n$ on $\\Omega = [0, 1)$. Drag $\\omega$." : "Máquina de escribir: intervalo $I_n$ sobre $\\Omega = [0, 1)$. Arrastra $\\omega$."} />
       </div>
-      <Plot x={[-0.03, 1.03]} y={[0, 1]} equal={false} height={narrow ? 88 : 96} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 12 }} ariaLabel="Intervalo diádico actual">
+      <Plot x={[-0.03, 1.03]} y={[0, 1]} equal={false} height={narrow ? 88 : 96} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 12 }} ariaLabel={en ? "Current dyadic interval" : "Intervalo diádico actual"}>
         <AxisTicks xs={[[0, '0'], [1, '1']]} xAt={0} />
         <Segment from={[0, 0.18]} to={[1, 0.18]} color="var(--ink-3)" width={2} />
         {range(2 ** cur.l).map((j) => (
@@ -205,9 +267,9 @@ function Typewriter({ n, omega, setOmega, narrow }: { n: number; omega: number; 
         <PlotText at={[0.5, 0.88]} style={{ fontSize: 11, fontWeight: 600 }}>{`n = ${n}  (nivel k = ${cur.l}, j = ${cur.j})`}</PlotText>
       </Plot>
       <div style={panelTitle}>
-        <RichText text={`$X_k(\\omega)$ para $k \\le n$: vale $1$ en **${ones}** ocasiones y no se detiene`} />
+        <RichText text={`$X_k(\\omega)$ ${en ? "for" : "para"} $k \\le n$: ${en ? "equals $1$ on" : "vale $1$ en"} **${ones}** ${en ? "occasions and does not stop" : "ocasiones y no se detiene"}`} />
       </div>
-      <Plot x={[0.4, N_SEQ + 0.6]} y={[-0.1, 1.15]} equal={false} height={50} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 2 }} ariaLabel="Valores de la sucesión en el punto omega">
+      <Plot x={[0.4, N_SEQ + 0.6]} y={[-0.1, 1.15]} equal={false} height={50} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 2 }} ariaLabel={en ? "Sequence values at omega" : "Valores de la sucesión en el punto omega"}>
         <AxisTicks xs={[[1, '1'], [16, '16'], [32, '32'], [48, '48'], [63, '63']]} xAt={-0.1} />
         {range(N_SEQ).map((i) => {
           const k = i + 1;
@@ -221,14 +283,15 @@ function Typewriter({ n, omega, setOmega, narrow }: { n: number; omega: number; 
 }
 
 function Spike({ n, omega, setOmega, narrow }: { n: number; omega: number; setOmega: (w: number) => void; narrow: boolean }) {
+  const en = useWidgetLocale() === 'en';
   const ymax = n + 1;
   const top = Math.min(N_SEQ, Math.max(10, 1 / omega)) * 1.08;
   return (
     <div style={{ minWidth: 0 }}>
       <div style={panelTitle}>
-        <RichText text={`Pico que escapa: $X_n = n$ sobre $[0, 1/n)$ y $0$ fuera; área $= \\E X_n = 1$. Arrastra $\\omega$.`} />
+        <RichText text={en ? `Escaping spike: $X_n = n$ on $[0, 1/n)$ and $0$ outside; area $= \\E X_n = 1$. Drag $\\omega$.` : `Pico que escapa: $X_n = n$ sobre $[0, 1/n)$ y $0$ fuera; área $= \\E X_n = 1$. Arrastra $\\omega$.`} />
       </div>
-      <Plot x={[-0.02, 1.02]} y={[-ymax * 0.08, ymax * 1.08]} equal={false} height={narrow ? 92 : 108} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 4 }} ariaLabel="Rectángulo de alto n y ancho 1/n">
+      <Plot x={[-0.02, 1.02]} y={[-ymax * 0.08, ymax * 1.08]} equal={false} height={narrow ? 92 : 108} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 4 }} ariaLabel={en ? "Rectangle of height n and width 1/n" : "Rectángulo de alto n y ancho 1/n"}>
         <AxisTicks xs={[[0, '0'], [1, '1']]} xAt={-ymax * 0.08} />
         <Segment from={[0, 0]} to={[1, 0]} color="var(--ink-3)" width={2} />
         {[5, 4, 3, 2, 1].map((d) => (n - d >= 1 ? <PlotRect key={d} x0={0} x1={1 / (n - d)} y0={0} y1={n - d} fill="var(--viz-2)" opacity={0.06} /> : null))}
@@ -238,9 +301,9 @@ function Spike({ n, omega, setOmega, narrow }: { n: number; omega: number; setOm
         <PlotText at={[0.98, ymax * 0.9]} anchor="end" style={{ fontSize: 11 }}>{`n = ${n}, ancho 1/${n}`}</PlotText>
       </Plot>
       <div style={panelTitle}>
-        <RichText text={`$X_k(\\omega)$ para $k \\le n$: ${omega * n >= 1 ? 'es nula desde $k > 1/\\omega$' : 'aún dentro de los picos'}; la trayectoria acaba en $0$`} />
+        <RichText text={en ? `$X_k(\\omega)$ for $k \\le n$: ${omega * n >= 1 ? 'is zero for $k > 1/\\omega$' : 'still inside the spikes'}; the path ends at $0$` : `$X_k(\\omega)$ para $k \\le n$: ${omega * n >= 1 ? 'es nula desde $k > 1/\\omega$' : 'aún dentro de los picos'}; la trayectoria acaba en $0$`} />
       </div>
-      <Plot x={[0.4, N_SEQ + 0.6]} y={[-top * 0.06, top]} equal={false} height={64} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 2 }} ariaLabel="Valores de la sucesión en el punto omega">
+      <Plot x={[0.4, N_SEQ + 0.6]} y={[-top * 0.06, top]} equal={false} height={64} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 2 }} ariaLabel={en ? "Sequence values at omega" : "Valores de la sucesión en el punto omega"}>
         <AxisTicks xs={[[1, '1'], [16, '16'], [32, '32'], [48, '48'], [63, '63']]} xAt={-top * 0.06} />
         {range(N_SEQ).map((i) => {
           const k = i + 1;
@@ -252,6 +315,7 @@ function Spike({ n, omega, setOmega, narrow }: { n: number; omega: number; setOm
 }
 
 function Alternating({ n, narrow }: { n: number; narrow: boolean }) {
+  const en = useWidgetLocale() === 'en';
   const Z = useMemo(() => {
     const r = rng(31);
     return range(110).map(() => r.normal());
@@ -260,9 +324,9 @@ function Alternating({ n, narrow }: { n: number; narrow: boolean }) {
   return (
     <div style={{ minWidth: 0 }}>
       <div style={panelTitle}>
-        <RichText text="Cada punto es una realización: abscisa $Z$, ordenada $X_n = (-1)^n Z$" />
+        <RichText text={en ? "Each point is one realization: horizontal coordinate $Z$, vertical coordinate $X_n = (-1)^n Z$" : "Cada punto es una realización: abscisa $Z$, ordenada $X_n = (-1)^n Z$"} />
       </div>
-      <Plot x={[-3, 3]} y={[-3, 3]} height={narrow ? 190 : 220} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 4 }} ariaLabel="Dispersión de Z frente a X_n">
+      <Plot x={[-3, 3]} y={[-3, 3]} height={narrow ? 190 : 220} grid={false} axes={false} margin={{ left: 12, right: 12, bottom: 18, top: 4 }} ariaLabel={en ? "Scatter of Z versus X_n" : "Dispersión de Z frente a X_n"}>
         <AxisTicks xs={[[-2, '−2'], [0, '0'], [2, '2']]} ys={[[-2, '−2'], [2, '2']]} xAt={-3} yAt={-3} />
         <Segment from={[-3, 0]} to={[3, 0]} color="var(--viz-grid)" width={1} />
         <Segment from={[0, -3]} to={[0, 3]} color="var(--viz-grid)" width={1} />
@@ -281,7 +345,8 @@ function Alternating({ n, narrow }: { n: number; narrow: boolean }) {
 /* Widget                                                              */
 /* ------------------------------------------------------------------ */
 
-export default function ImplicationsMap() {
+export default function ImplicationsMap({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const L = narrow ? NARROW : WIDE;
   const [sel, setSel] = useState('P-as');
@@ -290,7 +355,9 @@ export default function ImplicationsMap() {
   const stepper = useStepper(N_SEQ, { interval: 380, startAtEnd: true });
   const n = stepper.step + 1;
 
-  const edge = EDGES.find((e) => e.id === sel)!;
+  const rawEdge = EDGES.find((e) => e.id === sel)!;
+  const edge = en ? { ...rawEdge, ...EN_EDGE_TEXT[rawEdge.id] } : rawEdge;
+  const condLabels = en ? EN_COND_LABEL : COND_LABEL;
   const activeConds = (e: EdgeDef) => (e.conds ?? []).filter((c) => conds[c]);
   const edgeState = (e: EdgeDef): 'true' | 'cond' | 'false' => (e.holds ? 'true' : activeConds(e).length ? 'cond' : 'false');
   const state = edgeState(edge);
@@ -323,17 +390,17 @@ export default function ImplicationsMap() {
   const counterReadouts =
     edge.counter === 'typewriter' ? (
       <>
-        <Readout label={`$\\Pr(X_n = 1) = \\E|X_n|^p$ en $n = ${n}$`} value={`1/${2 ** level(n).l} = ${num(2 ** -level(n).l, 4)}`} />
+        <Readout label={`$\\Pr(X_n = 1) = \\E|X_n|^p$ ${en ? "at" : "en"} $n = ${n}$`} value={`1/${2 ** level(n).l} = ${num(2 ** -level(n).l, 4)}`} />
       </>
     ) : edge.counter === 'spike' ? (
       <>
-        <Readout label={`$\\Pr(X_n \\ne 0)$ en $n = ${n}$`} value={num(1 / n, 4)} />
+        <Readout label={`$\\Pr(X_n \\ne 0)$ ${en ? "at" : "en"} $n = ${n}$`} value={num(1 / n, 4)} />
         <Readout label="$\E X_n$" value="1" emphasis color="var(--viz-2)" />
       </>
     ) : edge.counter === 'alt' ? (
       <>
-        <Readout label="ley de $X_n$" value="Normal(0, 1), siempre" />
-        <Readout label={`$|X_n - Z|$ en $n = ${n}$`} value={n % 2 === 0 ? '0' : '2|Z|'} color={n % 2 === 0 ? 'var(--viz-1)' : 'var(--viz-2)'} />
+        <Readout label={en ? "law of $X_n$" : "ley de $X_n$"} value={en ? "Normal(0, 1), always" : "Normal(0, 1), siempre"} />
+        <Readout label={`$|X_n - Z|$ ${en ? "at" : "en"} $n = ${n}$`} value={n % 2 === 0 ? '0' : '2|Z|'} color={n % 2 === 0 ? 'var(--viz-1)' : 'var(--viz-2)'} />
       </>
     ) : null;
 
@@ -343,7 +410,7 @@ export default function ImplicationsMap() {
       <g key={id}>
         <rect x={r2(cx - L.bw / 2)} y={r2(cy - L.bh / 2)} width={L.bw} height={L.bh} rx={10} fill="var(--surface)" stroke="var(--ink-2)" strokeWidth={1.6} />
         <text x={cx} y={r2(cy + 1)} textAnchor="middle" dominantBaseline="middle" fontFamily="var(--font-sans)" fontSize={narrow ? 13 : 14.5} fontWeight={700} fill="var(--ink)">
-          {NODE_LABEL[id]}
+          {(en ? EN_NODE_LABEL : NODE_LABEL)[id]}
           {id === 'Lp' && (
             <tspan fontSize={narrow ? 10 : 11} dy={-5}>
               p
@@ -355,29 +422,29 @@ export default function ImplicationsMap() {
   });
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa el círculo de cualquier flecha. Las verdes se cumplen siempre; las rojas fallan y traen un contraejemplo animado. Activa una hipótesis adicional y la flecha roja correspondiente pasa a verde discontinua."
+      hint={en ? "Click any arrow's circle. Green arrows always hold; red ones fail and show an animated counterexample. Enable an additional assumption and the corresponding red arrow becomes dashed green." : "Pulsa el círculo de cualquier flecha. Las verdes se cumplen siempre; las rojas fallan y traen un contraejemplo animado. Activa una hipótesis adicional y la flecha roja correspondiente pasa a verde discontinua."}
       controls={
         <>
           {(Object.keys(COND_LABEL) as Cond[]).map((c) => (
-            <Toggle key={c} label={COND_LABEL[c]} checked={conds[c]} onChange={(v) => setConds((s) => ({ ...s, [c]: v }))} color="var(--viz-6)" />
+            <Toggle key={c} label={condLabels[c]} checked={conds[c]} onChange={(v) => setConds((s) => ({ ...s, [c]: v }))} color="var(--viz-6)" />
           ))}
-          {edge.counter && <Player stepper={stepper} label={(s) => `n = ${s + 1}`} />}
+          {edge.counter && <Player locale={localeOverride} stepper={stepper} label={(s) => `n = ${s + 1}`} />}
         </>
       }
       readouts={
         <>
-          <Readout label="flecha elegida" value={state === 'true' ? 'siempre se cumple' : state === 'cond' ? 'se cumple con la hipótesis' : 'falla en general'} color={state === 'false' ? COL_NO : COL_OK} emphasis />
+          <Readout label={en ? "selected arrow" : "flecha elegida"} value={state === 'true' ? (en ? "always holds" : 'siempre se cumple') : state === 'cond' ? (en ? "holds under the assumption" : 'se cumple con la hipótesis') : (en ? "fails in general" : 'falla en general')} color={state === 'false' ? COL_NO : COL_OK} emphasis />
           {!edge.holds && edge.counter && counterReadouts}
           <Callout tone={state === 'false' ? 'warn' : 'good'}>
-            <RichText text={state === 'cond' ? edge.statement.replace('\\not\\Rightarrow', '\\Rightarrow') + ' (con la hipótesis activada)' : edge.statement} />
+            <RichText text={state === 'cond' ? edge.statement.replace('\\not\\Rightarrow', '\\Rightarrow') + (en ? " (with the assumption enabled)" : ' (con la hipótesis activada)') : edge.statement} />
           </Callout>
         </>
       }
     >
-      <svg viewBox={`0 0 ${L.W} ${L.H}`} style={{ width: '100%', maxWidth: narrow ? L.W : 760, display: 'block', margin: '0 auto', height: 'auto' }} role="group" aria-label="Mapa de implicaciones entre los modos de convergencia">
+      <svg viewBox={`0 0 ${L.W} ${L.H}`} style={{ width: '100%', maxWidth: narrow ? L.W : 760, display: 'block', margin: '0 auto', height: 'auto' }} role="group" aria-label={en ? "Map of implications between modes of convergence" : "Mapa de implicaciones entre los modos de convergencia"}>
         {EDGES.map((e) => {
           const g = geometry(e, L);
           const st = edgeState(e);
@@ -393,7 +460,7 @@ export default function ImplicationsMap() {
               key={e.id}
               role="button"
               tabIndex={0}
-              aria-label={e.statement.replace(/\$/g, '')}
+              aria-label={(en ? EN_EDGE_TEXT[e.id].statement : e.statement).replace(/\$/g, '')}
               aria-pressed={selected}
               style={{ cursor: 'pointer', outline: 'none' }}
               onClick={() => setSel(e.id)}
@@ -415,26 +482,26 @@ export default function ImplicationsMap() {
       </svg>
       <Legend
         items={[
-          { label: 'implicación válida', color: COL_OK, kind: 'line' },
-          { label: 'válida con la hipótesis activada', color: COL_OK, kind: 'dash' },
-          { label: 'no se cumple en general', color: COL_NO, kind: 'dash' },
+          { label: (en ? "valid implication" : 'implicación válida'), color: COL_OK, kind: 'line' },
+          { label: (en ? "valid with the assumption enabled" : 'válida con la hipótesis activada'), color: COL_OK, kind: 'dash' },
+          { label: (en ? "does not hold in general" : 'no se cumple en general'), color: COL_NO, kind: 'dash' },
         ]}
       />
       <div style={{ display: 'grid', gridTemplateColumns: narrow || !edge.counter ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.9rem', marginTop: '0.6rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0, fontSize: '0.9rem', lineHeight: 1.55, color: 'var(--ink)' }}>
-          <div style={{ ...panelTitle, marginBottom: 4 }}>{edge.holds ? 'Esbozo de la prueba' : 'Contraejemplo'}</div>
+          <div style={{ ...panelTitle, marginBottom: 4 }}>{edge.holds ? (en ? "Proof sketch" : 'Esbozo de la prueba') : (en ? "Counterexample" : 'Contraejemplo')}</div>
           <RichText text={edge.why} />
           {!edge.holds && (
             <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--line)' }}>
-              <div style={{ ...panelTitle, marginBottom: 4 }}>Con una hipótesis más</div>
+              <div style={{ ...panelTitle, marginBottom: 4 }}>{en ? "With an additional assumption" : "Con una hipótesis más"}</div>
               {act.length ? (
                 act.map((c) => (
                   <div key={c} style={{ marginBottom: 4 }}>
-                    <RichText text={`Hipótesis: ${COND_LABEL[c]}. ${edge.condWhy?.[c] ?? ''}`} />
+                    <RichText text={`${en ? "Assumption" : "Hipótesis"}: ${condLabels[c]}. ${edge.condWhy?.[c] ?? ''}`} />
                   </div>
                 ))
               ) : (
-                <RichText text={`Activa ${(edge.conds ?? []).map((c) => '«' + COND_LABEL[c] + '»').join(' o ')} para ver cuándo la flecha sí se cumple.`} />
+                <RichText text={`${en ? "Enable" : "Activa"} ${(edge.conds ?? []).map((c) => '«' + condLabels[c] + '»').join(en ? ' or ' : ' o ')} ${en ? "to see when the implication holds." : "para ver cuándo la flecha sí se cumple."}`} />
               )}
             </div>
           )}

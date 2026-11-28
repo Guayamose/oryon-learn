@@ -20,6 +20,7 @@ import {
 } from '@/widgets/kit';
 import { Curve } from '@/widgets/kit';
 import { FAMS, famById, eigSym, kindOf, KIND_LABEL, KIND_COLOR, newtonTarget, hexA, num, PlotText, type Mat } from './lib';
+import { KIND_LABEL_EN, FAMILY_LABEL_EN, FAMILY_TRUTH_EN } from './libEn';
 
 /*
   Interactivo 3 de m06-l01 (diseño: taylor-quadratic-model): el modelo cuadrático local.
@@ -42,7 +43,8 @@ const START: Record<FamId, Vec2> = {
   peano: [0.45, 0.9],
 };
 
-export default function QuadraticModelProbe() {
+export default function QuadraticModelProbe({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fid, setFid] = useState<FamId>('himmelblau');
   const [a, setA] = useState<Vec2>(START.himmelblau);
   const [rho, setRho] = useState(0.8);
@@ -112,6 +114,11 @@ export default function QuadraticModelProbe() {
   const circlePts = (cx: number, cy: number, r: number): Vec2[] => Array.from({ length: 73 }, (_, i) => [cx + r * Math.cos((2 * Math.PI * i) / 72), cy + r * Math.sin((2 * Math.PI * i) / 72)] as Vec2);
 
   const verdict = (() => {
+    if (en) {
+      if (!isCritical) return { tone: 'info' as const, text: `$\\grad f(\\vb{a}) \\neq \\vb{0}$: this is not a critical point, so there is nothing to classify. The model $q$ has its own stationary point${target ? ` (the orange circle, classified as “${KIND_LABEL_EN[k]}”)` : ', but its Hessian is singular and has no unique stationary point'}. Check it: it can lie far from the actual critical points of $f$.` };
+      if (k === 'degenerate') return { tone: 'warn' as const, text: `Critical point with singular $\\mat{H}$. The model $q$ cannot distinguish this case from others with the same gradient and Hessian. What actually happens: ${FAMILY_TRUTH_EN[fid] ?? ''}` };
+      return { tone: 'good' as const, text: `Nondegenerate critical point: the model decides. ${k === 'saddle' ? 'The contours of $q$ are hyperbolas and $f$ imitates them near the point.' : 'The contours of $q$ are concentric ellipses and $f$ imitates them near the point.'}` };
+    }
     if (!isCritical) {
       return {
         tone: 'info' as const,
@@ -147,20 +154,20 @@ export default function QuadraticModelProbe() {
         setShowModel(true);
         setShade(false);
       }}
-      hint="Arrastra el punto $\vb{a}$. Cerca de un punto crítico se pega a él. Sombrea la región $f < f(\vb{a})$ y compara cómo se ve en un mínimo y en el ejemplo de Peano."
+      hint={en ? String.raw`Drag point $\vb{a}$. Near a critical point it snaps to it. Shade the region $f < f(\vb{a})$ and compare a minimum with Peano's example.` : String.raw`Arrastra el punto $\vb{a}$. Cerca de un punto crítico se pega a él. Sombrea la región $f < f(\vb{a})$ y compara cómo se ve en un mínimo y en el ejemplo de Peano.`}
       controls={
         <>
-          <Select label="Función" value={fid} options={OPTIONS} onChange={change} />
-          <Slider label="Radio del disco $\rho$" value={rho} min={0.02 * span} max={0.4 * span} step={0.01 * span} onChange={setRho} format={(v) => num(v, 2)} />
-          <Toggle label="Modelo cuadrático $q$" checked={showModel} onChange={setShowModel} color="var(--viz-2)" />
-          <Toggle label="Sombrear $f < f(\vb{a})$" checked={shade} onChange={setShade} color="var(--viz-8)" />
+          <Select label={en ? 'Function' : 'Función'} value={fid} options={en ? OPTIONS.map((o) => ({ ...o, label: FAMILY_LABEL_EN[o.value] })) : OPTIONS} onChange={change} />
+          <Slider label={en ? String.raw`Disk radius $\rho$` : String.raw`Radio del disco $\rho$`} value={rho} min={0.02 * span} max={0.4 * span} step={0.01 * span} onChange={setRho} format={(v) => num(v, 2)} />
+          <Toggle label={en ? 'Quadratic model $q$' : 'Modelo cuadrático $q$'} checked={showModel} onChange={setShowModel} color="var(--viz-2)" />
+          <Toggle label={en ? String.raw`Shade $f < f(\vb{a})$` : String.raw`Sombrear $f < f(\vb{a})$`} checked={shade} onChange={setShade} color="var(--viz-8)" />
           {first && (
             <button
               type="button"
               onClick={() => setA(first)}
               style={{ font: '600 0.8rem var(--font-sans)', padding: '0.35rem 0.6rem', borderRadius: 8, border: '1px solid var(--rule)', background: 'var(--surface)', color: 'var(--ink)', cursor: 'pointer', textAlign: 'left' }}
             >
-              Ir a un punto crítico
+              {en ? 'Go to a critical point' : 'Ir a un punto crítico'}
             </button>
           )}
         </>
@@ -169,16 +176,16 @@ export default function QuadraticModelProbe() {
         <>
           <Readout label="$\vb{a}$" value={`(${num(a[0], 3)}, ${num(a[1], 3)})`} />
           <Readout label="$\norm{\grad f(\vb{a})}$" value={num(gnorm, 4)} emphasis={isCritical} />
-          <Readout label="Autovalores de $\mat{H}(\vb{a})$" value={`${num(e.l[0], 3)},  ${num(e.l[1], 3)}`} />
-          <Readout label="Según el modelo" value={isCritical ? KIND_LABEL[k] : 'no es crítico'} color={isCritical ? KIND_COLOR[k] : undefined} />
-          <Readout label="$\max\abs{f - q}$ en el disco" value={num(maxErr, 3)} />
+          <Readout label={en ? String.raw`Eigenvalues of $\mat{H}(\vb{a})$` : String.raw`Autovalores de $\mat{H}(\vb{a})$`} value={`${num(e.l[0], 3)},  ${num(e.l[1], 3)}`} />
+          <Readout label={en ? 'According to the model' : 'Según el modelo'} value={isCritical ? (en ? KIND_LABEL_EN[k] : KIND_LABEL[k]) : (en ? 'not critical' : 'no es crítico')} color={isCritical ? KIND_COLOR[k] : undefined} />
+          <Readout label={en ? String.raw`$\max\abs{f - q}$ in the disk` : String.raw`$\max\abs{f - q}$ en el disco`} value={num(maxErr, 3)} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={fam.x} y={fam.y} height={plotH} grid={false} ticks={!narrow} ariaLabel="Curvas de nivel de f y de su modelo cuadrático en el punto a">
+      <Plot x={fam.x} y={fam.y} height={plotH} grid={false} ticks={!narrow} ariaLabel={en ? 'Contours of f and its quadratic model at point a' : 'Curvas de nivel de f y de su modelo cuadrático en el punto a'}>
         {shade && <HeatmapImage f={shadeF} color={shadeColor} resolution={narrow ? 110 : 170} />}
         <Contours f={fam.f} levels={levels} color="var(--viz-1)" width={1.1} resolution={narrow ? 90 : 130} />
         <Contours f={fam.f} levels={levelA} color="var(--viz-1)" width={2.6} resolution={narrow ? 110 : 170} />
@@ -196,18 +203,18 @@ export default function QuadraticModelProbe() {
           <>
             <Segment from={a} to={target} color="var(--viz-2)" width={1.5} dashed />
             <PointMark at={target} color="var(--viz-2)" r={6} hollow />
-            <PlotText at={target} offset={[0, -14]} style={{ fill: 'var(--viz-2)' }}>punto estacionario de q</PlotText>
+            <PlotText at={target} offset={[0, -14]} style={{ fill: 'var(--viz-2)' }}>{en ? 'stationary point of q' : 'punto estacionario de q'}</PlotText>
           </>
         )}
-        <Draggable value={a} onChange={move} color="var(--viz-1)" r={8} label="\vb{a}" labelOffset={[12, -12]} name="punto a" />
+        <Draggable value={a} onChange={move} color="var(--viz-1)" r={8} label="\vb{a}" labelOffset={[12, -12]} name={en ? 'point a' : 'punto a'} />
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'curvas de nivel de $f$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'curvas de nivel de $q$ (mismos niveles)', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'disco de radio $\\rho$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'puntos críticos de $f$', color: 'var(--ink)', kind: 'dot' },
+            { label: en ? 'contours of $f$' : 'curvas de nivel de $f$', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'contours of $q$ (same levels)' : 'curvas de nivel de $q$ (mismos niveles)', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'disk of radius $\\rho$' : 'disco de radio $\\rho$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'critical points of $f$' : 'puntos críticos de $f$', color: 'var(--ink)', kind: 'dot' },
             ...(shade ? [{ label: '$f < f(\\vb{a})$', color: 'var(--viz-8)', kind: 'area' as const }] : []),
           ]}
         />

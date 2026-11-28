@@ -364,7 +364,8 @@ export interface Ic3Event {
   lemmas: number;
 }
 
-export function runIc3(buggy: boolean): Ic3Event[] {
+export function runIc3(buggy: boolean, locale: 'es' | 'en' = 'es'): Ic3Event[] {
+  const en = locale === 'en';
   const TR: number[][] = Array.from({ length: NSTATES }, (_, s) => successors(s, buggy));
   const delta: Cube[][] = [[], []]; // delta[i]: cubos cuyo marco más alto es i (i ≥ 1)
   let k = 1;
@@ -398,7 +399,7 @@ export function runIc3(buggy: boolean): Ic3Event[] {
   };
   const subsumes = (g: Cube, d: Cube) => g.every(([v, val]) => d.some(([w, x]) => w === v && x === val));
 
-  emit({ kind: 'start', level: 1, text: buggy ? 'Peterson con el fallo inyectado (turno antes que bandera). F₀ = I es el estado inicial y F₁ empieza sin cláusulas: todos los estados.' : 'Peterson correcto. F₀ = I es el estado inicial y F₁ empieza sin cláusulas: todos los estados.' });
+  emit({ kind: 'start', level: 1, text: en ? (buggy ? 'Peterson with the injected bug (turn before flag). F₀ = I is the initial state and F₁ starts without clauses: all states.' : 'Correct Peterson. F₀ = I is the initial state and F₁ starts without clauses: all states.') : (buggy ? 'Peterson con el fallo inyectado (turno antes que bandera). F₀ = I es el estado inicial y F₁ empieza sin cláusulas: todos los estados.' : 'Peterson correcto. F₀ = I es el estado inicial y F₁ empieza sin cláusulas: todos los estados.') });
 
   type Ob = { level: number; id: number; cube: Cube; parent: Ob | null; state: number };
   const block = (s: number): number[] | null => {
@@ -416,7 +417,7 @@ export function runIc3(buggy: boolean): Ic3Event[] {
       let present = false;
       for (let x = 0; x < NSTATES && !present; x++) if (inF(x, ob.level) && inCube(x, ob.cube)) present = true;
       if (!present) {
-        emit({ kind: 'blocked-already', level: ob.level, cube: ob.cube, text: `El cubo ${cubeText(ob.cube)} ya está excluido de F${sub(ob.level)} por cláusulas aprendidas después: nada que hacer.` });
+        emit({ kind: 'blocked-already', level: ob.level, cube: ob.cube, text: en ? `Cube ${cubeText(ob.cube)} is already excluded from F${sub(ob.level)} by clauses learned later: nothing to do.` : `El cubo ${cubeText(ob.cube)} ya está excluido de F${sub(ob.level)} por cláusulas aprendidas después: nada que hacer.` });
         continue;
       }
       const x = relInd(ob.cube, ob.level - 1);
@@ -429,7 +430,7 @@ export function runIc3(buggy: boolean): Ic3Event[] {
           level: ob.level,
           cube: ob.cube,
           pred: x,
-          text: `Consulta F${sub(ob.level - 1)} ∧ ¬s ∧ T ∧ s′ con s = ${stateText(ob.state)}: satisfacible. El predecesor ${stateText(x)} está en F${sub(ob.level - 1)}, así que hay que bloquearlo antes en el nivel ${ob.level - 1}.`,
+          text: en ? `Query F${sub(ob.level - 1)} ∧ ¬s ∧ T ∧ s′ with s = ${stateText(ob.state)}: satisfiable. Predecessor ${stateText(x)} is in F${sub(ob.level - 1)}, so it must first be blocked at level ${ob.level - 1}.` : `Consulta F${sub(ob.level - 1)} ∧ ¬s ∧ T ∧ s′ con s = ${stateText(ob.state)}: satisfacible. El predecesor ${stateText(x)} está en F${sub(ob.level - 1)}, así que hay que bloquearlo antes en el nivel ${ob.level - 1}.`,
         });
       } else {
         const g = generalize(ob.cube, ob.level);
@@ -443,7 +444,7 @@ export function runIc3(buggy: boolean): Ic3Event[] {
           level: ob.level,
           cube: ob.cube,
           gen: g,
-          text: `Consulta F${sub(ob.level - 1)} ∧ ¬s ∧ T ∧ s′ insatisfacible: s no tiene predecesores en F${sub(ob.level - 1)} fuera de sí mismo. Se generaliza de ${ob.cube.length} a ${g.length} literales y la cláusula ¬(${cubeText(g)}) se añade a ${j === 1 ? 'F₁' : `F₁ … F${sub(j)}`}: excluye ${countCube(g)} estados de golpe.`,
+          text: en ? `Query F${sub(ob.level - 1)} ∧ ¬s ∧ T ∧ s′ is unsatisfiable: s has no predecessors in F${sub(ob.level - 1)} outside itself. Generalize from ${ob.cube.length} to ${g.length} literals and add clause ¬(${cubeText(g)}) to ${j === 1 ? 'F₁' : `F₁ … F${sub(j)}`}: it excludes ${countCube(g)} states at once.` : `Consulta F${sub(ob.level - 1)} ∧ ¬s ∧ T ∧ s′ insatisfacible: s no tiene predecesores en F${sub(ob.level - 1)} fuera de sí mismo. Se generaliza de ${ob.cube.length} a ${g.length} literales y la cláusula ¬(${cubeText(g)}) se añade a ${j === 1 ? 'F₁' : `F₁ … F${sub(j)}`}: excluye ${countCube(g)} estados de golpe.`,
         });
         if (j < k) q.push({ ...ob, level: j + 1, id: ++cnt });
       }
@@ -460,28 +461,28 @@ export function runIc3(buggy: boolean): Ic3Event[] {
       }
       queries++;
       if (s < 0) break;
-      emit({ kind: 'bad', level: k, cube: fullCube(s), text: `Consulta F${sub(k)} ∧ ¬P: satisfacible. El estado malo ${stateText(s)} está en F${sub(k)}: hay que bloquearlo.` });
+      emit({ kind: 'bad', level: k, cube: fullCube(s), text: en ? `Query F${sub(k)} ∧ ¬P: satisfiable. Bad state ${stateText(s)} is in F${sub(k)} and must be blocked.` : `Consulta F${sub(k)} ∧ ¬P: satisfacible. El estado malo ${stateText(s)} está en F${sub(k)}: hay que bloquearlo.` });
       const trace = block(s);
       if (trace) {
-        emit({ kind: 'cex', level: 0, trace, text: `Una obligación contiene el estado inicial. La cadena de predecesores es un contraejemplo real de ${trace.length - 1} pasos.` });
+        emit({ kind: 'cex', level: 0, trace, text: en ? `An obligation contains the initial state. The predecessor chain is a real counterexample of ${trace.length - 1} steps.` : `Una obligación contiene el estado inicial. La cadena de predecesores es un contraejemplo real de ${trace.length - 1} pasos.` });
         return events;
       }
     }
     k++;
     delta.push([]);
-    emit({ kind: 'frame', level: k, text: `F${sub(k - 1)} ya no contiene estados malos. Se abre el marco F${sub(k)} (sin cláusulas) y se propagan las cláusulas hacia delante.` });
+    emit({ kind: 'frame', level: k, text: en ? `F${sub(k - 1)} no longer contains bad states. Open frame F${sub(k)} (without clauses) and propagate the clauses forward.` : `F${sub(k - 1)} ya no contiene estados malos. Se abre el marco F${sub(k)} (sin cláusulas) y se propagan las cláusulas hacia delante.` });
     for (let i = 1; i < k; i++) {
       for (const c of delta[i].slice()) {
         if (relInd(c, i) === null) {
           delta[i] = delta[i].filter((d) => d !== c);
           delta[i + 1].push(c);
-          emit({ kind: 'push', level: i + 1, gen: c, text: `F${sub(i)} ∧ T ⇒ ¬(${cubeText(c)})′: la cláusula también vale en F${sub(i + 1)} y sube un marco.` });
+          emit({ kind: 'push', level: i + 1, gen: c, text: en ? `F${sub(i)} ∧ T ⇒ ¬(${cubeText(c)})′: the clause also holds in F${sub(i + 1)} and moves up one frame.` : `F${sub(i)} ∧ T ⇒ ¬(${cubeText(c)})′: la cláusula también vale en F${sub(i + 1)} y sube un marco.` });
         }
       }
       if (!delta[i].length) {
         const inv: Cube[] = [];
         for (let j = i + 1; j < delta.length; j++) inv.push(...delta[j]);
-        emit({ kind: 'fixpoint', level: i, inv, text: `Todas las cláusulas de F${sub(i)} han subido: F${sub(i)} = F${sub(i + 1)}. Es un invariante inductivo que implica P, formado por ${inv.length} cláusulas.` });
+        emit({ kind: 'fixpoint', level: i, inv, text: en ? `All clauses of F${sub(i)} have moved up: F${sub(i)} = F${sub(i + 1)}. This inductive invariant implies P and consists of ${inv.length} clauses.` : `Todas las cláusulas de F${sub(i)} han subido: F${sub(i)} = F${sub(i + 1)}. Es un invariante inductivo que implica P, formado por ${inv.length} cláusulas.` });
         return events;
       }
     }

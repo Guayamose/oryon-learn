@@ -116,7 +116,8 @@ function minDegree(fn: Fn, r: number): number | null {
 
 const L10 = (v: number) => (v > 0 ? Math.max(-19, Math.log10(v)) : -19);
 
-export default function LagrangeBand() {
+export default function LagrangeBand({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fn, setFn] = useState<Fn>('exp');
   const [n, setN] = useState(3);
   const [x, setX] = useState(SPECS.exp.x0);
@@ -140,12 +141,12 @@ export default function LagrangeBand() {
   const clampY = (v: number) => Math.max(yLo - 1, Math.min(yHi + 1, v));
   const status =
     fn === 'log1p' && x < -0.5 && ratio > 100
-      ? { tone: 'warn' as const, text: 'Para $x < -1/2$ la cota de Lagrange crece con $n$ porque $|x|/(1 + x) > 1$, aunque la serie sí converge a $\\ln(1 + x)$. La cota es suficiente, no necesaria: aquí no sirve.' }
+      ? { tone: 'warn' as const, text: en ? 'For $x < -1/2$ the Lagrange bound grows with $n$ because $|x|/(1 + x) > 1$, even though the series converges to $\\ln(1 + x)$. The bound is sufficient, not necessary: it is not useful here.' : 'Para $x < -1/2$ la cota de Lagrange crece con $n$ porque $|x|/(1 + x) > 1$, aunque la serie sí converge a $\\ln(1 + x)$. La cota es suficiente, no necesaria: aquí no sirve.' }
       : fn === 'log1p' && x > 1
-        ? { tone: 'warn' as const, text: 'Fuera del radio ($x > 1$): el error real y la cota crecen con $n$. Ningún grado sirve.' }
+        ? { tone: 'warn' as const, text: en ? 'Outside the radius ($x > 1$): actual error and bound grow with $n$. No degree works.' : 'Fuera del radio ($x > 1$): el error real y la cota crecen con $n$. Ningún grado sirve.' }
         : ratio > 1e3
-          ? { tone: 'info' as const, text: `La cota es ${sci(ratio, 2)} veces el error real: correcta, pero muy pesimista.` }
-          : { tone: 'good' as const, text: 'El error real queda dentro de la banda, como garantiza el teorema.' };
+          ? { tone: 'info' as const, text: en ? `The bound is ${sci(ratio, 2)} times actual error: valid but very pessimistic.` : `La cota es ${sci(ratio, 2)} veces el error real: correcta, pero muy pesimista.` }
+          : { tone: 'good' as const, text: en ? 'Actual error remains within the band, as guaranteed by the theorem.' : 'El error real queda dentro de la banda, como garantiza el teorema.' };
 
   const changeFn = (v: Fn) => {
     setFn(v);
@@ -155,28 +156,29 @@ export default function LagrangeBand() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         changeFn('exp');
         setN(3);
       }}
-      hint="Arrastra el punto $x$ sobre la curva y cambia el grado. Elige después el intervalo $[-r, r]$ y compara los grados necesarios."
+      hint={en ? 'Drag point $x$ along the curve and change the degree. Then choose interval $[-r, r]$ and compare required degrees.' : 'Arrastra el punto $x$ sobre la curva y cambia el grado. Elige después el intervalo $[-r, r]$ y compara los grados necesarios.'}
       controls={
         <>
-          <Segmented label="Función" value={fn} options={(['exp', 'sin', 'log1p'] as Fn[]).map((id) => ({ value: id, label: SPECS[id].label }))} onChange={(v) => changeFn(v as Fn)} />
-          <Slider label="Grado $n$" value={n} min={0} max={24} step={1} onChange={setN} format={(v) => String(v)} color={TC} />
-          <Slider label="Punto $x$" value={x} min={S.x[0]} max={S.x[1]} step={0.01} onChange={setX} format={(v) => num(v, 2)} color={EC} />
-          <Segmented label="Intervalo $[-r, r]$" value={rKey} options={S.rs.map((o) => ({ value: o.value, label: o.label }))} onChange={setRKey} />
+          <Segmented label={en ? 'Function' : 'Función'} value={fn} options={(['exp', 'sin', 'log1p'] as Fn[]).map((id) => ({ value: id, label: en ? SPECS[id].label.replace('sen ', 'sin ') : SPECS[id].label }))} onChange={(v) => changeFn(v as Fn)} />
+          <Slider label={en ? 'Degree $n$' : 'Grado $n$'} value={n} min={0} max={24} step={1} onChange={setN} format={(v) => String(v)} color={TC} />
+          <Slider label={en ? 'Point $x$' : 'Punto $x$'} value={x} min={S.x[0]} max={S.x[1]} step={0.01} onChange={setX} format={(v) => num(v, 2)} color={EC} />
+          <Segmented label={en ? 'Interval $[-r, r]$' : 'Intervalo $[-r, r]$'} value={rKey} options={S.rs.map((o) => ({ value: o.value, label: o.label }))} onChange={setRKey} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\begin{aligned} |R_{${n}}(x)| &\\le \\frac{M_{${n + 1}}\\,|x|^{${n + 1}}}{${n + 1}!} \\\\ M_{${n + 1}} &= ${S.mTex(n)} \\end{aligned}`} />
-          <Readout label="Error real $|R_n(x)|$" value={sci(Math.abs(Rn))} color={EC} />
-          <Readout label="Cota de Lagrange" value={sci(B)} color={BC} />
-          <Readout label="Cota / error real" value={Number.isFinite(ratio) ? sci(ratio, 2) : '∞'} />
-          {xi !== null && Number.isFinite(xi) && <Readout label="$\xi$ del teorema (está entre 0 y $x$)" value={num(xi, 3)} />}
-          <Readout label={`Cota en $[-r, r]$ con grado ${n}`} value={sci(supB)} />
-          <Readout label="Grado mínimo para $2^{-53}$ en $[-r, r]$" value={deg === null ? 'ninguno' : String(deg)} emphasis />
+          <Readout label={en ? 'Actual error $|R_n(x)|$' : 'Error real $|R_n(x)|$'} value={sci(Math.abs(Rn))} color={EC} />
+          <Readout label={en ? 'Lagrange bound' : 'Cota de Lagrange'} value={sci(B)} color={BC} />
+          <Readout label={en ? 'Bound / actual error' : 'Cota / error real'} value={Number.isFinite(ratio) ? sci(ratio, 2) : '∞'} />
+          {xi !== null && Number.isFinite(xi) && <Readout label={en ? 'Theorem’s $\\xi$ (between 0 and $x$)' : '$\\xi$ del teorema (está entre 0 y $x$)'} value={num(xi, 3)} />}
+          <Readout label={en ? `Bound on $[-r, r]$ at degree ${n}` : `Cota en $[-r, r]$ con grado ${n}`} value={sci(supB)} />
+          <Readout label={en ? 'Minimum degree for $2^{-53}$ on $[-r, r]$' : 'Grado mínimo para $2^{-53}$ en $[-r, r]$'} value={deg === null ? (en ? 'none' : 'ninguno') : String(deg)} emphasis />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -185,9 +187,9 @@ export default function LagrangeBand() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`$f(x) = ${S.tex}$, $T_{${n}}$ y la banda $T_{${n}} \\pm$ cota`} />
+          <RichText text={en ? `$f(x) = ${S.tex}$, $T_{${n}}$ and band $T_{${n}} \\pm$ bound` : `$f(x) = ${S.tex}$, $T_{${n}}$ y la banda $T_{${n}} \\pm$ cota`} />
         </div>
-        <Plot x={S.x} y={S.y} equal={false} height={narrow ? 220 : 270} grid="major" margin={{ left: 30, bottom: 22, top: 6, right: 6 }} ariaLabel="Polinomio de Taylor con la banda de Lagrange">
+        <Plot x={S.x} y={S.y} equal={false} height={narrow ? 220 : 270} grid="major" margin={{ left: 30, bottom: 22, top: 6, right: 6 }} ariaLabel={en ? 'Taylor polynomial with Lagrange band' : 'Polinomio de Taylor con la banda de Lagrange'}>
           <VBand a={-r} b={r} color="var(--ink-3)" opacity={0.1} />
           <Region f={(t) => clampY(T(t) + bound(fn, n, t))} g={(t) => clampY(T(t) - bound(fn, n, t))} a={S.x[0]} b={S.x[1]} color={BC} opacity={0.16} samples={300} />
           <FunctionGraph f={f} color={FC} width={2.25} samples={400} domain={fn === 'log1p' ? [-0.95, S.x[1]] : undefined} />
@@ -206,13 +208,13 @@ export default function LagrangeBand() {
             r={6.5}
             label="x"
             labelOffset={[-16, -10]}
-            name="punto x"
+            name={en ? 'point x' : 'punto x'}
           />
         </Plot>
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-          <RichText text="Error real y cota, en escala logarítmica" />
+          <RichText text={en ? 'Actual error and bound on logarithmic scale' : 'Error real y cota, en escala logarítmica'} />
         </div>
-        <Plot x={S.x} y={[-19, 4]} equal={false} height={narrow ? 160 : 180} grid={false} ticks={false} axes={false} margin={{ left: 30, bottom: 6, top: 6, right: 6 }} ariaLabel="Error real y cota de Lagrange">
+        <Plot x={S.x} y={[-19, 4]} equal={false} height={narrow ? 160 : 180} grid={false} ticks={false} axes={false} margin={{ left: 30, bottom: 6, top: 6, right: 6 }} ariaLabel={en ? 'Actual error and Lagrange bound' : 'Error real y cota de Lagrange'}>
           <VBand a={-r} b={r} color="var(--ink-3)" opacity={0.1} />
           <LogGrid />
           <Segment from={[0, -19]} to={[0, 4]} color="var(--ink-3)" width={1} dashed />
@@ -232,9 +234,9 @@ export default function LagrangeBand() {
           items={[
             { label: '$f$', color: FC, kind: 'line' },
             { label: `$T_{${n}}$`, color: TC, kind: 'line' },
-            { label: 'banda de Lagrange y cota', color: BC, kind: 'dash' },
-            { label: 'error real $|R_n(x)|$', color: EC, kind: 'line' },
-            { label: 'intervalo $[-r, r]$', color: 'var(--ink-3)', kind: 'dot' },
+            { label: en ? 'Lagrange band and bound' : 'banda de Lagrange y cota', color: BC, kind: 'dash' },
+            { label: en ? 'actual error $|R_n(x)|$' : 'error real $|R_n(x)|$', color: EC, kind: 'line' },
+            { label: en ? 'interval $[-r, r]$' : 'intervalo $[-r, r]$', color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />
       </div>

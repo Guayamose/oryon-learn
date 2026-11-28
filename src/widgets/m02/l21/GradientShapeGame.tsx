@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
 import { Widget, Button, Readout, Callout, RichText, Tex, rng } from '@/widgets/kit';
+import { gradientGameEnglish } from './gradient-game-en';
 import { type Mat, matmul, transpose, add, sub, scale, hadamard, mapM, inner, frob, colVec, diagM, randn, sci, useMounted } from './lib';
 
 /*
@@ -291,9 +292,9 @@ const INITIAL = ['two', 'X', 'R'];
 /* ------------------------------------------------------------------ */
 
 /** Interactivo de m02-l21: componer gradientes respecto a matrices con fichas y comprobar forma y valor. */
-export default function GradientShapeGame() {
+export default function GradientShapeGame({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 520 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 520 }} aria-busy="true" />;
 }
 
 interface DragState {
@@ -304,8 +305,11 @@ interface DragState {
   insert: number;
 }
 
-function Inner() {
-  const levels = useMemo(buildLevels, []);
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const tr = (text: string) => en ? gradientGameEnglish[text] ?? text : text;
+  const errorText = (text: string) => en ? text.replace('Falta un operando después de', 'An operand is missing after').replace('Aquí falta un operando.', 'An operand is missing here.').replace('La expresión termina en un operador.', 'The expression ends with an operator.').replace('Paréntesis sin cerrar.', 'An opening parenthesis is not closed.').replace('Paréntesis de cierre sin abrir.', 'A closing parenthesis has no opening parenthesis.').replace('No se puede continuar la expresión aquí.', 'The expression cannot continue here.').replace('Producto imposible:', 'Impossible product:').replace(' por ', ' by ').replace('las dimensiones interiores', 'the inner dimensions').replace(' no coinciden.', ' do not match.').replace('Suma imposible:', 'Impossible sum:').replace('exige dos matrices de la misma forma, y aquí hay', 'requires two matrices of the same shape, but here there are').replace('escalar', 'scalar') : text;
+  const levels = useMemo(() => buildLevels().map(level => ({ ...level, title: tr(level.title), defs: en ? level.defs.replace('no simétrica', 'nonsymmetric') : level.defs, mistakes: level.mistakes.map(m => ({ ...m, msg: tr(m.msg) })), hints: level.hints.map(tr) })), [en]);
   const [li, setLi] = useState(0);
   const [exprs, setExprs] = useState<string[][]>(() => levels.map((_, i) => (i === 0 ? INITIAL : [])));
   const [solved, setSolved] = useState<boolean[]>(() => levels.map(() => false));
@@ -323,7 +327,7 @@ function Inner() {
 
   // análisis
   let bad: number[] = [];
-  let status: { tone: 'info' | 'good' | 'warn'; text: string } = { tone: 'info', text: `Compón $${L.wrt}$ con las fichas. Debe tener la forma de la variable: $${L.varShape[0]}\\times ${L.varShape[1]}$.` };
+  let status: { tone: 'info' | 'good' | 'warn'; text: string } = { tone: 'info', text: (en ? `Compose $${L.wrt}$ with the tiles. It must have the variable’s shape: $${L.varShape[0]}\\times ${L.varShape[1]}$.` : `Compón $${L.wrt}$ con las fichas. Debe tener la forma de la variable: $${L.varShape[0]}\\times ${L.varShape[1]}$.`) };
   let shapeText = '·';
   let rel = NaN;
   let dirOk = NaN;
@@ -341,23 +345,23 @@ function Inner() {
     const tree = parse(toks);
     if ('msg' in tree) {
       bad = tree.bad;
-      status = { tone: 'warn', text: tree.msg };
+      status = { tone: 'warn', text: errorText(tree.msg) };
     } else {
       try {
         const val = evaluate(tree, toks);
-        shapeText = shp(val);
+        shapeText = en ? shp(val).replace('escalar', 'scalar') : shp(val);
         if (val.scalar || val.v.length !== L.varShape[0] || val.v[0].length !== L.varShape[1]) {
           const mm = L.mistakes.find((m) => m.seq.join(' ') === expr.join(' '));
-          status = { tone: 'warn', text: mm?.msg ?? `La expresión es válida pero tiene forma $${shapeText.replace('×', '\\times ')}$, y $${L.wrt}$ debe tener la forma de la variable, $${L.varShape[0]}\\times ${L.varShape[1]}$.` };
+          status = { tone: 'warn', text: mm?.msg ?? (en ? `The expression is valid but has shape $${shapeText.replace('×', '\\times ')}$, and $${L.wrt}$ must have the variable’s shape, $${L.varShape[0]}\\times ${L.varShape[1]}$.` : `La expresión es válida pero tiene forma $${shapeText.replace('×', '\\times ')}$, y $${L.wrt}$ debe tener la forma de la variable, $${L.varShape[0]}\\times ${L.varShape[1]}$.`) };
         } else {
           rel = frob(sub(val.v, L.target)) / frob(L.target);
           dirOk = inner(val.v, V);
           dirFd = fd;
           if (rel < 1e-9) {
-            status = { tone: 'good', text: `Correcto. Coincide con el gradiente verdadero (error relativo ${sci(rel, 1)}) y con las diferencias finitas en una dirección aleatoria.` };
+            status = { tone: 'good', text: (en ? `Correct. It matches the true gradient (relative error ${sci(rel, 1)}) and finite differences in a random direction.` : `Correcto. Coincide con el gradiente verdadero (error relativo ${sci(rel, 1)}) y con las diferencias finitas en una dirección aleatoria.`) };
           } else {
             const mm = L.mistakes.find((m) => m.seq.join(' ') === expr.join(' '));
-            status = { tone: 'warn', text: mm?.msg ?? `Forma correcta, valor incorrecto (error relativo ${sci(rel, 2)}). Que encajen las formas es necesario, no suficiente.` };
+            status = { tone: 'warn', text: mm?.msg ?? (en ? `Correct shape, incorrect value (relative error ${sci(rel, 2)}). Matching shapes is necessary but not sufficient.` : `Forma correcta, valor incorrecto (error relativo ${sci(rel, 2)}). Que encajen las formas es necesario, no suficiente.`) };
           }
         }
       } catch (err) {
@@ -365,7 +369,7 @@ function Inner() {
         bad = f.bad;
         // un error típico previsto (por ejemplo, ⊙ sin paréntesis) tiene un mensaje más útil que el genérico de formas
         const mm = L.mistakes.find((m) => m.seq.join(' ') === expr.join(' '));
-        status = { tone: 'warn', text: mm ? `${f.msg} ${mm.msg}` : f.msg };
+        status = { tone: 'warn', text: mm ? `${errorText(f.msg)} ${mm.msg}` : errorText(f.msg) };
       }
     }
   }
@@ -447,7 +451,7 @@ function Inner() {
     boxShadow: state === 'ghost' ? 'var(--shadow-3)' : 'var(--shadow-1)',
   });
 
-  const shapeOf = (t: Tok) => (t.kind === 's' ? 'escalar' : t.kind === 'm' ? `${(t.val as Mat).length}×${(t.val as Mat)[0].length}` : '');
+  const shapeOf = (t: Tok) => (t.kind === 's' ? (en ? 'scalar' : 'escalar') : t.kind === 'm' ? `${(t.val as Mat).length}×${(t.val as Mat)[0].length}` : '');
 
   const tile = (t: Tok, state: 'normal' | 'bad' | 'ghost' | 'dim') => (
     <>
@@ -470,7 +474,7 @@ function Inner() {
         ref={(el) => {
           tileRefs.current[i] = el;
         }}
-        aria-label={`Quitar ${id}`}
+        aria-label={`${en ? "Remove" : "Quitar"} ${id}`}
         style={tileStyle(t, drag && drag.from === i ? 'dim' : bad.includes(i) ? 'bad' : 'normal')}
         onPointerDown={(e) => start(e, id, i)}
         onClick={(e) => {
@@ -485,8 +489,9 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Pulsa o arrastra las fichas a la fila de la expresión. Pulsa una ficha de la fila para quitarla, o arrástrala para moverla."
+      hint={en ? "Tap or drag tiles into the expression row. Tap a tile in the row to remove it, or drag to move it." : "Pulsa o arrastra las fichas a la fila de la expresión. Pulsa una ficha de la fila para quitarla, o arrástrala para moverla."}
       onReset={() => {
         setExprs(levels.map((_, i) => (i === 0 ? INITIAL : [])));
         setSolved(levels.map(() => false));
@@ -496,30 +501,27 @@ function Inner() {
         <>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'end' }}>
             <Button onClick={() => setExpr(expr.slice(0, -1))} disabled={!expr.length}>
-              Borrar última
-            </Button>
+              {en ? "Delete last" : "Borrar última"}</Button>
             <Button onClick={() => setExpr([])} disabled={!expr.length}>
-              Vaciar
-            </Button>
+              {en ? "Clear" : "Vaciar"}</Button>
             <Button onClick={() => setHintN((h) => Math.min(L.hints.length, h + 1))} disabled={hintN >= L.hints.length}>
-              Pista
-            </Button>
-            <Button onClick={() => setExpr(L.solution)}>Ver solución</Button>
+              {en ? "Hint" : "Pista"}</Button>
+            <Button onClick={() => setExpr(L.solution)}>{en ? "Show solution" : "Ver solución"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="forma de la expresión" value={shapeText} />
-          <Readout label="forma exigida" value={`${L.varShape[0]}×${L.varShape[1]}`} />
-          <Readout label="error relativo frente a $\grad L$" value={Number.isFinite(rel) ? sci(rel, 1) : '·'} emphasis />
-          <Readout label="$\inner{\text{tu expresión}}{\mat{V}}$" value={Number.isFinite(dirOk) ? sci(dirOk, 4) : '·'} />
-          <Readout label="diferencias finitas en $\mat{V}$" value={Number.isFinite(dirFd) ? sci(dirFd, 4) : '·'} />
+          <Readout label={en ? "expression shape" : "forma de la expresión"} value={shapeText} />
+          <Readout label={en ? "required shape" : "forma exigida"} value={`${L.varShape[0]}×${L.varShape[1]}`} />
+          <Readout label={en ? "relative error versus $\\grad L$" : "error relativo frente a $\grad L$"} value={Number.isFinite(rel) ? sci(rel, 1) : '·'} emphasis />
+          <Readout label={en ? "$\\inner{\\text{your expression}}{\\mat{V}}$" : "$\inner{\text{tu expresión}}{\mat{V}}$"} value={Number.isFinite(dirOk) ? sci(dirOk, 4) : '·'} />
+          <Readout label={en ? "finite differences along $\\mat{V}$" : "diferencias finitas en $\mat{V}$"} value={Number.isFinite(dirFd) ? sci(dirFd, 4) : '·'} />
         </>
       }
     >
       <div style={{ display: 'grid', gap: 12, minWidth: 0 }}>
-        <div role="tablist" aria-label="Retos" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        <div role="tablist" aria-label={en ? "Challenges" : "Retos"} style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {levels.map((l, i) => (
             <button
               key={i}
@@ -555,13 +557,13 @@ function Inner() {
             <Tex>{L.defs}</Tex>
           </div>
         </div>
-        <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)' }}>Fichas</div>
+        <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)' }}>{en ? "Tiles" : "Fichas"}</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           {L.toks.map((t) => (
             <button
               key={t.id}
               type="button"
-              aria-label={`Añadir ${t.id}`}
+              aria-label={`${en ? "Add" : "Añadir"} ${t.id}`}
               style={tileStyle(t, 'normal')}
               onPointerDown={(e) => start(e, t.id, null)}
               onClick={(e) => {
@@ -578,7 +580,7 @@ function Inner() {
           </span>
           <div
             ref={exprRef}
-            aria-label="Expresión"
+            aria-label={en ? "Expression" : "Expresión"}
             style={{
               flex: '1 1 16rem',
               minWidth: 0,
@@ -593,7 +595,7 @@ function Inner() {
               background: 'var(--surface-sunken)',
             }}
           >
-            {items.length ? items : <span style={{ color: 'var(--ink-3)', fontSize: '0.85rem', padding: '0 6px' }}>Arrastra o pulsa fichas para componer el gradiente</span>}
+            {items.length ? items : <span style={{ color: 'var(--ink-3)', fontSize: '0.85rem', padding: '0 6px' }}>{en ? "Drag or tap tiles to compose the gradient" : "Arrastra o pulsa fichas para componer el gradiente"}</span>}
           </div>
         </div>
         <Callout tone={status.tone}>
@@ -603,7 +605,7 @@ function Inner() {
           <div style={{ display: 'grid', gap: 4, fontSize: '0.88rem', color: 'var(--ink-2)' }}>
             {L.hints.slice(0, hintN).map((h, i) => (
               <div key={i}>
-                <strong>Pista {i + 1}.</strong> <RichText text={h} />
+                <strong>{en ? "Hint" : "Pista"}{i + 1}.</strong> <RichText text={h} />
               </div>
             ))}
           </div>

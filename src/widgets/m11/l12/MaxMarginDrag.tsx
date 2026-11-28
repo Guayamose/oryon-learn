@@ -25,7 +25,8 @@ function solve(pts: Pt[]) {
   return { ...r, separable: minM > 1 - 1e-6 && r.alpha.every((a) => a < C_HARD * (1 - 1e-9)) };
 }
 
-export default function MaxMarginDrag() {
+export default function MaxMarginDrag({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [pts, setPts] = useState<Pt[]>(DRAG_X);
   const [last, setLast] = useState<{ k: number; wasSv: boolean; dAng: number; dOff: number } | null>(null);
@@ -49,11 +50,11 @@ export default function MaxMarginDrag() {
   const pMinus: Pt = [onF[0] - u[0], onF[1] - u[1]];
 
   const status = (() => {
-    if (!fit.separable) return { tone: 'warn' as const, text: 'Ya no hay una recta que separe las dos clases: el margen duro no existe. Lo dibujado es el margen blando con $C = 10^4$, y los anillos rojos son los puntos que violan el margen. La siguiente sección arregla esto.' };
-    if (!last) return { tone: 'info' as const, text: `Los ${svIdx.length} puntos con anillo son los vectores soporte: solo ellos fijan la frontera. Prueba a mover uno que no lo sea.` };
+    if (!fit.separable) return { tone: 'warn' as const, text: (en ? "No line separates the two classes now: a hard margin does not exist. The plot shows the soft margin with $C = 10^4$; red rings mark margin violations. The next section addresses this." : "Ya no hay una recta que separe las dos clases: el margen duro no existe. Lo dibujado es el margen blando con $C = 10^4$, y los anillos rojos son los puntos que violan el margen. La siguiente sección arregla esto.") };
+    if (!last) return { tone: 'info' as const, text: (en ? `The ${svIdx.length} ringed points are support vectors: only they determine the boundary. Try moving another point.` : `Los ${svIdx.length} puntos con anillo son los vectores soporte: solo ellos fijan la frontera. Prueba a mover uno que no lo sea.`) };
     const moved = last.dAng > 0.01 || last.dOff > 1e-4;
-    if (!moved) return { tone: 'good' as const, text: last.wasSv ? 'Has movido un soporte por su propio borde sin cambiar el pasillo.' : 'Ese punto no es soporte: su $\\alpha$ es 0 y la frontera no se ha movido nada.' };
-    return { tone: 'info' as const, text: `La frontera ha girado ${num(last.dAng, 1)}° y se ha desplazado ${num(last.dOff, 2)}: ${last.wasSv ? 'era un vector soporte' : 'el punto entró en el pasillo y se convirtió en soporte'}.` };
+    if (!moved) return { tone: 'good' as const, text: last.wasSv ? (en ? "You moved a support vector along its own boundary without changing the margin." : "Has movido un soporte por su propio borde sin cambiar el pasillo.") : (en ? 'That point is not a support vector: its $\\alpha$ is 0 and the boundary did not move.' : 'Ese punto no es soporte: su $\\alpha$ es 0 y la frontera no se ha movido nada.') };
+    return { tone: 'info' as const, text: (en ? `The boundary rotated ${num(last.dAng, 1)}° and moved ${num(last.dOff, 2)}: ${last.wasSv ? "it was a support vector" : "the point entered the margin and became a support vector"}.` : `La frontera ha girado ${num(last.dAng, 1)}° y se ha desplazado ${num(last.dOff, 2)}: ${last.wasSv ? 'era un vector soporte' : 'el punto entró en el pasillo y se convirtió en soporte'}.`) };
   })();
 
   return (
@@ -62,26 +63,26 @@ export default function MaxMarginDrag() {
         setPts(DRAG_X);
         setLast(null);
       }}
-      hint="Arrastra los puntos. Los anillos son los vectores soporte; mueve uno que no lo sea y después acércalo al pasillo."
+      hint={en ? "Drag the points. Rings mark support vectors; move a non-support point, then bring it toward the margin." : "Arrastra los puntos. Los anillos son los vectores soporte; mueve uno que no lo sea y después acércalo al pasillo."}
       readouts={
         <>
           <Readout label="$\vb{w}$, $b$" value={`(${num(w[0], 3)}, ${num(w[1], 3)}),  ${num(b, 3)}`} />
-          <Readout label="Margen $1/\norm{\vb{w}}$" value={num(1 / nw, 3)} emphasis />
-          <Readout label="Anchura del pasillo $2/\norm{\vb{w}}$" value={num(2 / nw, 3)} />
-          <Readout label="Vectores soporte" value={`${svIdx.length} de ${pts.length}`} />
+          <Readout label={en ? "Margin $1/\\norm{\\vb{w}}$" : "Margen $1/\\norm{\\vb{w}}$"} value={num(1 / nw, 3)} emphasis />
+          <Readout label={en ? "Margin width $2/\\norm{\\vb{w}}$" : "Anchura del pasillo $2/\\norm{\\vb{w}}$"} value={num(2 / nw, 3)} />
+          <Readout label={en ? "Support vectors" : "Vectores soporte"} value={`${svIdx.length} ${en ? 'of' : 'de'} ${pts.length}`} />
           {fit.separable ? (
-            <Readout label="$\sum_i \alpha_i$ y $\norm{\vb{w}}^2$" value={`${num(sumA, 3)} y ${num(nw * nw, 3)}`} />
+            <Readout label={en ? "$\\sum_i \\alpha_i$ and $\\norm{\\vb{w}}^2$" : "$\\sum_i \\alpha_i$ y $\\norm{\\vb{w}}^2$"} value={`${num(sumA, 3)} ${en ? 'and' : 'y'} ${num(nw * nw, 3)}`} />
           ) : (
-            <Readout label="$\sum_i \alpha_i - C\sum_i \xi_i$ y $\norm{\vb{w}}^2$" value={`${num(sumA - C_HARD * sumXi, 3)} y ${num(nw * nw, 3)}`} />
+            <Readout label={en ? "$\\sum_i \\alpha_i - C\\sum_i \\xi_i$ and $\\norm{\\vb{w}}^2$" : "$\\sum_i \\alpha_i - C\\sum_i \\xi_i$ y $\\norm{\\vb{w}}^2$"} value={`${num(sumA - C_HARD * sumXi, 3)} ${en ? 'and' : 'y'} ${num(nw * nw, 3)}`} />
           )}
-          {last && <Readout label="Último arrastre: giro de la frontera" value={`${num(last.dAng, 2)}°`} />}
+          {last && <Readout label={en ? "Last drag: boundary rotation" : "Último arrastre: giro de la frontera"} value={`${num(last.dAng, 2)}°`} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={XR} y={YR} height={narrow ? 340 : 440} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Puntos de dos clases, frontera de margen máximo, pasillo y vectores soporte">
+      <Plot x={XR} y={YR} height={narrow ? 340 : 440} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Points from two classes, maximum-margin boundary, margin and support vectors" : "Puntos de dos clases, frontera de margen máximo, pasillo y vectores soporte"}>
         <Corridor w={w} b={b} xr={XR} yr={YR} />
         {fit.separable && svIdx.length > 0 && (
           <>
@@ -109,7 +110,7 @@ export default function MaxMarginDrag() {
             value={p}
             r={6.5}
             color={classColor(DRAG_Y[k])}
-            name={`punto ${k + 1} de la clase ${DRAG_Y[k] > 0 ? '+1' : '−1'}`}
+            name={`${en ? 'point' : 'punto'} ${k + 1} ${en ? 'of class' : 'de la clase'} ${DRAG_Y[k] > 0 ? '+1' : '−1'}`}
             constrain={(q) => [Math.min(XR[1] - 0.2, Math.max(XR[0] + 0.2, q[0])), Math.min(YR[1] - 0.2, Math.max(YR[0] + 0.2, q[1]))]}
             onDragStart={() => {
               start.current = { k, w, b, wasSv: alphaKind(alpha[k], C_HARD) > 0 };
@@ -135,10 +136,10 @@ export default function MaxMarginDrag() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'clase $+1$', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'clase $-1$', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'frontera $\\vb{w}\\T\\vb{x} + b = 0$', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'bordes $\\vb{w}\\T\\vb{x} + b = \\pm 1$', color: 'var(--viz-5)', kind: 'dash' },
+            { label: en ? "class $+1$" : "clase $+1$", color: 'var(--viz-2)', kind: 'dot' },
+            { label: en ? "class $-1$" : "clase $-1$", color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'boundary $\\vb{w}\\T\\vb{x} + b = 0$' : 'frontera $\\vb{w}\\T\\vb{x} + b = 0$', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'edges $\\vb{w}\\T\\vb{x} + b = \\pm 1$' : 'bordes $\\vb{w}\\T\\vb{x} + b = \\pm 1$', color: 'var(--viz-5)', kind: 'dash' },
           ]}
         />
       </div>

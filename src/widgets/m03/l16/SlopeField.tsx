@@ -141,7 +141,8 @@ function curveOf(fn: (t: number) => number, a: number, b: number, n = 160): Vec2
   return pts;
 }
 
-export default function SlopeField() {
+export default function SlopeField({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('sqrt');
   const [expr, setExpr] = useState('x - t');
@@ -177,32 +178,33 @@ export default function SlopeField() {
   const c2 = c1 + len;
 
 
-  let blowText = 'sin datos';
+  let blowText = en ? 'no data' : 'sin datos';
   let blowDetail = '';
   if (last) {
     const parts: string[] = [];
-    if (last.fwd.escaped) parts.push(`explota hacia delante en $t \\approx ${tn(last.fwd.tStop, 3)}$`);
-    if (last.bwd.escaped) parts.push(`explota hacia atrás en $t \\approx ${tn(last.bwd.tStop, 3)}$`);
-    blowText = parts.length ? parts.join(' y ') : 'existe en toda la ventana';
-    if (key === 'square' && last.x0 > 0.02) blowDetail = `Teoría: $t^* = t_0 + 1/x_0 = ${tn(last.t0 + 1 / last.x0, 3)}$`;
-    if (key === 'square' && last.x0 < -0.02) blowDetail = `Teoría: hacia atrás explota en $t = t_0 + 1/x_0 = ${tn(last.t0 + 1 / last.x0, 3)}$`;
+    if (last.fwd.escaped) parts.push(`${en ? 'blows up forward at' : 'explota hacia delante en'} $t \\approx ${tn(last.fwd.tStop, 3)}$`);
+    if (last.bwd.escaped) parts.push(`${en ? 'blows up backward at' : 'explota hacia atrás en'} $t \\approx ${tn(last.bwd.tStop, 3)}$`);
+    blowText = parts.length ? parts.join(en ? ' and ' : ' y ') : (en ? 'exists throughout the window' : 'existe en toda la ventana');
+    if (key === 'square' && last.x0 > 0.02) blowDetail = `${en ? 'Theory' : 'Teoría'}: $t^* = t_0 + 1/x_0 = ${tn(last.t0 + 1 / last.x0, 3)}$`;
+    if (key === 'square' && last.x0 < -0.02) blowDetail = `${en ? 'Theory: blows up backward at' : 'Teoría: hacia atrás explota en'} $t = t_0 + 1/x_0 = ${tn(last.t0 + 1 / last.x0, 3)}$`;
   }
 
   const familyC = [-2.4, -1.6, -0.8, 0, 0.8, 1.6, 2.4];
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={reset}
-      hint="Haz clic en el plano para lanzar una solución desde ese punto. Con $\sqrt{|x|}$, mueve $c_1$ y la duración del tramo en cero."
+      hint={en ? "Click the plane to launch a solution from that point. With $\\sqrt{|x|}$, move $c_1$ and the duration of the zero segment." : "Haz clic en el plano para lanzar una solución desde ese punto. Con $\\sqrt{|x|}$, mueve $c_1$ y la duración del tramo en cero."}
       controls={
         <>
           <Select
-            label="Ecuación"
+            label={en ? "Equation" : "Ecuación"}
             value={key}
             options={[
-              ...(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((k) => ({ value: k as Key, label: PRESETS[k].label })),
-              { value: 'custom' as Key, label: 'Escribe la tuya…' },
+              ...(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((k) => ({ value: k as Key, label: en ? ({ sqrt: "x' = √|x| (nonunique)", square: "x' = x² (blow-up)", logistic: "x' = x(1 − x) (logistic)", forced: "x' = cos t − x/2 (forced)" } as const)[k] : PRESETS[k].label })),
+              { value: 'custom' as Key, label: en ? 'Write your own…' : 'Escribe la tuya…' },
             ]}
             onChange={choose}
           />
@@ -216,7 +218,7 @@ export default function SlopeField() {
                 value={expr}
                 onChange={(e) => setExpr(e.target.value)}
                 spellCheck={false}
-                aria-label="Expresión de f en t y x"
+                aria-label={en ? "Expression for f in t and x" : "Expresión de f en t y x"}
                 style={{
                   width: '100%',
                   boxSizing: 'border-box',
@@ -236,41 +238,41 @@ export default function SlopeField() {
               </span>
             </label>
           )}
-          <Toggle label="Campo de pendientes" checked={showField} onChange={setShowField} />
+          <Toggle label={en ? "Slope field" : "Campo de pendientes"} checked={showField} onChange={setShowField} />
           {key === 'sqrt' && (
-            <ControlGroup title="Soluciones que esperan en el equilibrio">
-              <Toggle label="Familia $\operatorname{sgn}(t - c)(t - c)^2/4$" checked={showFamily} onChange={setShowFamily} />
-              <Slider label="$c_1$: llega a $0$" value={c1} min={-2.5} max={2} step={0.05} onChange={setC1} format={(v) => num(v, 2)} color={ROLE.w} />
-              <Slider label="$c_2 - c_1$: espera en $0$" value={len} min={0} max={3} step={0.05} onChange={setLen} format={(v) => num(v, 2)} color={ROLE.w} />
+            <ControlGroup title={en ? "Solutions waiting at equilibrium" : "Soluciones que esperan en el equilibrio"}>
+              <Toggle label={en ? "Family $\\operatorname{sgn}(t - c)(t - c)^2/4$" : "Familia $\\operatorname{sgn}(t - c)(t - c)^2/4$"} checked={showFamily} onChange={setShowFamily} />
+              <Slider label={en ? "$c_1$: reaches $0$" : "$c_1$: llega a $0$"} value={c1} min={-2.5} max={2} step={0.05} onChange={setC1} format={(v) => num(v, 2)} color={ROLE.w} />
+              <Slider label={en ? "$c_2 - c_1$: waits at $0$" : "$c_2 - c_1$: espera en $0$"} value={len} min={0} max={3} step={0.05} onChange={setLen} format={(v) => num(v, 2)} color={ROLE.w} />
             </ControlGroup>
           )}
-          <Button onClick={() => setSeeds([])}>Borrar soluciones</Button>
+          <Button onClick={() => setSeeds([])}>{en ? 'Clear solutions' : 'Borrar soluciones'}</Button>
         </>
       }
       readouts={
         <>
           {preset ? <LiveTex tex={preset.tex} /> : <Readout label="$x'$ =" value={expr} />}
-          <Readout label="Soluciones lanzadas" value={String(sols.length)} />
-          {last && <Readout label="Último punto $(t_0, x_0)$" value={`(${num(last.t0, 2)}, ${num(last.x0, 2)})`} tex={false} />}
+          <Readout label={en ? "Solutions launched" : "Soluciones lanzadas"} value={String(sols.length)} />
+          {last && <Readout label={en ? "Last point $(t_0, x_0)$" : "Último punto $(t_0, x_0)$"} value={`(${num(last.t0, 2)}, ${num(last.x0, 2)})`} tex={false} />}
           {last && (
             <Callout tone={last.fwd.escaped || last.bwd.escaped ? 'warn' : 'info'}>
-              <RichText text={`Última solución: ${blowText}.${blowDetail ? ' ' + blowDetail + '.' : ''}`} />
+              <RichText text={`${en ? 'Last solution' : 'Última solución'}: ${blowText}.${blowDetail ? ' ' + blowDetail + '.' : ''}`} />
             </Callout>
           )}
           {key === 'sqrt' && (
             <>
-              <Readout label="Solución magenta" value={String.raw`c_1 = ${tn(c1)},\ c_2 = ${tn(c2)}`} tex />
-              <Readout label="¿Pasa por el origen?" value={c1 <= 1e-9 && c2 >= -1e-9 ? 'sí (c₁ ≤ 0 ≤ c₂)' : 'no'} tex={false} />
+              <Readout label={en ? "Magenta solution" : "Solución magenta"} value={String.raw`c_1 = ${tn(c1)},\ c_2 = ${tn(c2)}`} tex />
+              <Readout label={en ? "Passes through the origin?" : "¿Pasa por el origen?"} value={c1 <= 1e-9 && c2 >= -1e-9 ? (en ? 'yes (c₁ ≤ 0 ≤ c₂)' : 'sí (c₁ ≤ 0 ≤ c₂)') : 'no'} tex={false} />
             </>
           )}
           {preset && (
             <Callout tone={preset.tone}>
-              <RichText text={preset.note} />
+              <RichText text={en ? ({ sqrt: '$f(x) = \\sqrt{\\lvert x\\rvert}$ is continuous but not Lipschitz at $0$: $f(x)/x = 1/\\sqrt{x}$ is unbounded. A family of solutions passes through $(c,0)$; the numerical integrator sees only one.', square: '$f$ is Lipschitz on every bounded set, with constant $2R$ on $\\lvert x\\rvert \\le R$, but not globally. One solution passes through each point, $x(t) = x_0/(1 - x_0 t)$, and blows up at $t^* = 1/x_0$.', logistic: 'Two constant equilibria: $x = 0$ unstable and $x = 1$ stable. The lines $x = 0$ and $x = 1$ cannot be crossed (uniqueness), and solutions with $x_0 < 0$ blow up toward $-\\infty$ in finite time.', forced: '$f$ is globally Lipschitz in $x$ (constant $1/2$): every solution exists for all $t$. Here differences between solutions also decay as $e^{-t/2}$ and all approach the same oscillation.' } as const)[key as keyof typeof PRESETS] : preset.note} />
             </Callout>
           )}
           {key === 'custom' && customOk && (
             <Callout tone="info">
-              <RichText text="Si $f$ es continua pero no Lipschitz en $x$ (raíces, valores absolutos con exponente menor que 1), busca puntos donde dos soluciones se toquen." />
+              <RichText text={en ? "If $f$ is continuous but not Lipschitz in $x$ (roots, absolute values with exponent less than 1), look for points where two solutions touch." : "Si $f$ es continua pero no Lipschitz en $x$ (raíces, valores absolutos con exponente menor que 1), busca puntos donde dos soluciones se toquen."} />
             </Callout>
           )}
         </>
@@ -286,7 +288,7 @@ export default function SlopeField() {
           xLabel="t"
           yLabel="x"
           margin={{ left: 30, bottom: 26, top: 10, right: 12 }}
-          ariaLabel="Campo de pendientes y soluciones"
+          ariaLabel={en ? "Slope field and solutions" : "Campo de pendientes y soluciones"}
           onClick={(p) => {
             if (!customOk && key === 'custom') return;
             setSeeds((s) => [...s.slice(-11), [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]]);
@@ -304,26 +306,26 @@ export default function SlopeField() {
           {key === 'logistic' && (
             <>
               <PlotText at={[7.9, 1.08]} anchor="end">
-                equilibrio estable x = 1
+                {en ? 'stable equilibrium x = 1' : 'equilibrio estable x = 1'}
               </PlotText>
               <PlotText at={[7.9, 0.08]} anchor="end">
-                equilibrio inestable x = 0
+                {en ? 'unstable equilibrium x = 0' : 'equilibrio inestable x = 0'}
               </PlotText>
             </>
           )}
           {key === 'square' && (
             <PlotText at={[2.9, 0.35]} anchor="end">
-              explotan en t* = t₀ + 1/x₀
+              {en ? 'blow up at t* = t₀ + 1/x₀' : 'explotan en t* = t₀ + 1/x₀'}
             </PlotText>
           )}
         </Plot>
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              ...(showField ? [{ label: 'pendiente $f(t, x)$', color: 'var(--ink-3)', kind: 'line' as const }] : []),
-              { label: 'soluciones lanzadas (RK4)', color: ROLE.u, kind: 'line' as const },
-              { label: 'la última', color: ROLE.e1, kind: 'line' as const },
-              ...(key === 'sqrt' ? [{ label: 'soluciones exactas sin espera', color: ROLE.truth, kind: 'dash' as const }, { label: 'la que espera en 0 de c₁ a c₂', color: ROLE.w, kind: 'line' as const }] : []),
+              ...(showField ? [{ label: en ? 'slope $f(t, x)$' : 'pendiente $f(t, x)$', color: 'var(--ink-3)', kind: 'line' as const }] : []),
+              { label: en ? 'launched solutions (RK4)' : 'soluciones lanzadas (RK4)', color: ROLE.u, kind: 'line' as const },
+              { label: en ? 'the latest' : 'la última', color: ROLE.e1, kind: 'line' as const },
+              ...(key === 'sqrt' ? [{ label: en ? 'exact solutions without waiting' : 'soluciones exactas sin espera', color: ROLE.truth, kind: 'dash' as const }, { label: en ? 'the one waiting at 0 from c₁ to c₂' : 'la que espera en 0 de c₁ a c₂', color: ROLE.w, kind: 'line' as const }] : []),
             ]}
           />
         </div>

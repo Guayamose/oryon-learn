@@ -58,12 +58,13 @@ const dkAngle = (g: number, eps: number) => (g <= 2 * eps ? Math.PI / 2 : Math.a
  * Interactivo de m02-l12: perturbación de una simétrica 2x2. Bandas de Weyl para los autovalores y giro de los
  * autovectores frente al hueco espectral, con el peor caso exacto y la cota de Davis-Kahan.
  */
-export default function SensibilidadEspectral() {
+export default function SensibilidadEspectral({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [g, setG] = useState(DEF.g);
   const [eps, setEps] = useState(DEF.eps);
   const [seed, setSeed] = useState(7);
@@ -132,8 +133,9 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Baja el hueco $g$ con $\varepsilon$ fijo: los autovalores siguen dentro de sus bandas, pero los autovectores se abren en abanico. Pulsa «Nuevas perturbaciones» para otra muestra."
+      hint={en ? "Lower the gap $g$ with fixed $\\varepsilon$: eigenvalues stay within their bands, but eigenvectors fan out. Press “New perturbations” for another sample." : "Baja el hueco $g$ con $\\varepsilon$ fijo: los autovalores siguen dentro de sus bandas, pero los autovectores se abren en abanico. Pulsa «Nuevas perturbaciones» para otra muestra."}
       onReset={() => {
         setG(DEF.g);
         setEps(DEF.eps);
@@ -142,30 +144,30 @@ function Inner() {
       }}
       controls={
         <>
-          <ControlGroup title="Matriz y ruido">
-            <Slider label="Hueco espectral $g = \lambda_1 - \lambda_2$" value={g} min={0} max={2} step={0.01} onChange={setG} />
-            <Slider label="Tamaño del ruido $\varepsilon = \norm{\mat{E}}_2$" value={eps} min={0} max={0.6} step={0.005} onChange={setEps} color="var(--viz-8)" format={(v) => v.toFixed(3)} />
+          <ControlGroup title={en ? "Matrix and noise" : "Matriz y ruido"}>
+            <Slider label={en ? "Spectral gap $g = \\lambda_1 - \\lambda_2$" : "Hueco espectral $g = \\lambda_1 - \\lambda_2$"} value={g} min={0} max={2} step={0.01} onChange={setG} />
+            <Slider label={en ? "Noise size $\\varepsilon = \\norm{\\mat{E}}_2$" : "Tamaño del ruido $\\varepsilon = \\norm{\\mat{E}}_2$"} value={eps} min={0} max={0.6} step={0.005} onChange={setEps} color="var(--viz-8)" format={(v) => v.toFixed(3)} />
           </ControlGroup>
-          <ControlGroup title="Muestras">
-            <Toggle label="Incluir la perturbación del peor caso" checked={worst} onChange={setWorst} />
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas perturbaciones</Button>
+          <ControlGroup title={en ? "Samples" : "Muestras"}>
+            <Toggle label={en ? "Include the worst-case perturbation" : "Incluir la perturbación del peor caso"} checked={worst} onChange={setWorst} />
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New perturbations" : "Nuevas perturbaciones"}</Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Máx. $\abs{\hat\lambda_i - \lambda_i}$ observado" value={fmt(maxShift, 3)} />
-          <Readout label="Cota de Weyl $\varepsilon$" value={fmt(eps, 3)} emphasis />
-          <Readout label="Máx. giro de $\hat{\vb{q}}_1$ observado" value={`${fmt((maxAng * 180) / Math.PI, 1)}°`} color="var(--viz-2)" />
-          <Readout label="Peor caso exacto $\tfrac12\arcsin(2\varepsilon/g)$" value={`${fmt((wa * 180) / Math.PI, 1)}°`} />
+          <Readout label={en ? "Max. observed $\\abs{\\hat\\lambda_i - \\lambda_i}$" : "Máx. $\\abs{\\hat\\lambda_i - \\lambda_i}$ observado"} value={fmt(maxShift, 3)} />
+          <Readout label={en ? "Weyl bound $\\varepsilon$" : "Cota de Weyl $\\varepsilon$"} value={fmt(eps, 3)} emphasis />
+          <Readout label={en ? "Max. observed rotation of $\\hat{\\vb{q}}_1$" : "Máx. giro de $\\hat{\\vb{q}}_1$ observado"} value={`${fmt((maxAng * 180) / Math.PI, 1)}°`} color="var(--viz-2)" />
+          <Readout label={en ? "Exact worst case $\\tfrac12\\arcsin(2\\varepsilon/g)$" : "Peor caso exacto $\\tfrac12\\arcsin(2\\varepsilon/g)$"} value={`${fmt((wa * 180) / Math.PI, 1)}°`} />
           <Readout label="Davis-Kahan: $\arcsin(2\varepsilon/g)$" value={`${fmt((dk * 180) / Math.PI, 1)}°`} />
           {2 * eps >= g ? (
             <Callout tone="warn">
-              <RichText text="$g \le 2\varepsilon$: el ruido puede intercambiar los autovalores, y el autovector principal puede acabar en cualquier dirección." />
+              <RichText text={en ? "$g \\le 2\\varepsilon$: noise can swap eigenvalues, and the principal eigenvector can end up in any direction." : "$g \\le 2\\varepsilon$: el ruido puede intercambiar los autovalores, y el autovector principal puede acabar en cualquier dirección."} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text={`Autovalores: se mueven como mucho $\\varepsilon$, sea cual sea $g$. Autovectores: giran del orden de $\\varepsilon/g = ${fmt(eps / Math.max(g, 1e-9), 2)}$ radianes.`} />
+              <RichText text={(en ? `Eigenvalues move by at most $\\varepsilon$, whatever $g$. Eigenvectors rotate on the order of $\\varepsilon/g = ${fmt(eps / Math.max(g, 1e-9), 2)}$ radians.` : `Autovalores: se mueven como mucho $\\varepsilon$, sea cual sea $g$. Autovectores: giran del orden de $\\varepsilon/g = ${fmt(eps / Math.max(g, 1e-9), 2)}$ radianes.`)} />
             </Callout>
           )}
         </>
@@ -174,9 +176,9 @@ function Inner() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: 2 }}>
-            <RichText text="Autovalores de $\mat{A} + \mat{E}$ y bandas de Weyl $[\lambda_i - \varepsilon, \lambda_i + \varepsilon]$" />
+            <RichText text={en ? "Eigenvalues of $\\mat{A} + \\mat{E}$ and Weyl bands $[\\lambda_i - \\varepsilon, \\lambda_i + \\varepsilon]$" : "Autovalores de $\\mat{A} + \\mat{E}$ y bandas de Weyl $[\\lambda_i - \\varepsilon, \\lambda_i + \\varepsilon]$"} />
           </div>
-          <Plot x={xr} y={[-0.32, 1.02]} equal={false} height={150} grid={false} axes={false} margin={{ left: 10, right: 10, bottom: 4, top: 6 }} ariaLabel="Autovalores perturbados dentro de las bandas de Weyl">
+          <Plot x={xr} y={[-0.32, 1.02]} equal={false} height={150} grid={false} axes={false} margin={{ left: 10, right: 10, bottom: 4, top: 6 }} ariaLabel={en ? "Perturbed eigenvalues within Weyl bands" : "Autovalores perturbados dentro de las bandas de Weyl"}>
             <Segment from={[xr[0], -0.02]} to={[xr[1], -0.02]} color="var(--viz-axis)" width={1} />
             {[-0.5, 0, 0.5, 1, 1.5, 2, 2.5].map((t) => (
               <g key={t}>
@@ -198,9 +200,9 @@ function Inner() {
             <Label at={[l2 + eps, 0.27]} tex="\lambda_2" offset={[6, -9]} size={12} />
           </Plot>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', margin: '10px 0 2px' }}>
-            <RichText text="Giro máximo de $\hat{\vb{q}}_1$ (grados) según el hueco $g$, con el $\varepsilon$ actual" />
+            <RichText text={en ? "Maximum rotation of $\\hat{\\vb{q}}_1$ (degrees) versus gap $g$, at the current $\\varepsilon$" : "Giro máximo de $\\hat{\\vb{q}}_1$ (grados) según el hueco $g$, con el $\\varepsilon$ actual"} />
           </div>
-          <Plot x={[0, 2]} y={[0, 95]} equal={false} height={narrow ? 170 : 186} xStep={0.5} yStep={30} grid="major" margin={{ left: 30, right: 10, bottom: 22, top: 6 }} ariaLabel="Ángulo máximo frente al hueco espectral">
+          <Plot x={[0, 2]} y={[0, 95]} equal={false} height={narrow ? 170 : 186} xStep={0.5} yStep={30} grid="major" margin={{ left: 30, right: 10, bottom: 22, top: 6 }} ariaLabel={en ? "Maximum angle versus spectral gap" : "Ángulo máximo frente al hueco espectral"}>
             <Curve points={curveDK} color="var(--ink-3)" width={1.8} dashed />
             <Curve points={curveWorst} color="var(--viz-2)" width={2.2} />
             <Segment from={[g, 0]} to={[g, 95]} color="var(--ink-3)" width={1} />
@@ -209,18 +211,18 @@ function Inner() {
           <div style={{ marginTop: 4 }}>
             <Legend
               items={[
-                { label: 'peor caso exacto', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'cota de Davis-Kahan', color: 'var(--ink-3)', kind: 'dash' },
-                { label: 'máximo observado', color: 'var(--viz-2)', kind: 'dot' },
+                { label: (en ? 'exact worst case' : 'peor caso exacto'), color: 'var(--viz-2)', kind: 'line' },
+                { label: (en ? 'Davis-Kahan bound' : 'cota de Davis-Kahan'), color: 'var(--ink-3)', kind: 'dash' },
+                { label: (en ? 'maximum observed' : 'máximo observado'), color: 'var(--viz-2)', kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: 2 }}>
-            <RichText text="Autovector principal: exacto $\vb{q}_1$ y perturbados $\hat{\vb{q}}_1$" />
+            <RichText text={en ? "Principal eigenvector: exact $\\vb{q}_1$ and perturbed $\\hat{\\vb{q}}_1$" : "Autovector principal: exacto $\\vb{q}_1$ y perturbados $\\hat{\\vb{q}}_1$"} />
           </div>
-          <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} height={narrow ? 280 : 330} grid="major" ticks={false} ariaLabel="Direcciones del autovector principal perturbado">
+          <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} height={narrow ? 280 : 330} grid="major" ticks={false} ariaLabel={en ? "Directions of the perturbed principal eigenvector" : "Direcciones del autovector principal perturbado"}>
             <Curve points={circlePts(1, 140)} color="var(--ink-3)" width={1} dashed />
             <Polygon points={wedge(wa, 1)} fill="var(--viz-2)" fillOpacity={0.12} />
             <Polygon points={wedge(wa, -1)} fill="var(--viz-2)" fillOpacity={0.12} />
@@ -243,9 +245,9 @@ function Inner() {
           <div style={{ marginTop: 4 }}>
             <Legend
               items={[
-                { label: '$\\vb{q}_1$ exacto', color: 'var(--ink)', kind: 'line' },
-                { label: '$\\hat{\\vb{q}}_1$ con ruido', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'cuña del peor caso', color: 'var(--viz-2)', kind: 'area' },
+                { label: (en ? 'exact $\\vb{q}_1$' : '$\\vb{q}_1$ exacto'), color: 'var(--ink)', kind: 'line' },
+                { label: (en ? '$\\hat{\\vb{q}}_1$ with noise' : '$\\hat{\\vb{q}}_1$ con ruido'), color: 'var(--viz-2)', kind: 'line' },
+                { label: (en ? 'worst-case wedge' : 'cuña del peor caso'), color: 'var(--viz-2)', kind: 'area' },
                 { label: 'Davis-Kahan', color: 'var(--ink-3)', kind: 'dash' },
               ]}
             />

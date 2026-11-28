@@ -127,7 +127,8 @@ function squareBoundary(c: Vec2, e: number, n = 24): Vec2[] {
 const PANEL_TITLE: CSSProperties = { fontSize: 'var(--text-xs)', fontWeight: 650, color: 'var(--ink-2)', margin: '0 0 4px 4px' };
 
 /** El determinante de la jacobiana como factor local de áreas, con tres aplicaciones no lineales. */
-export default function LocalVolume() {
+export default function LocalVolume({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<MapKey>('polar');
   const spec = MAPS[key];
   const [x0, setX0] = useState<Vec2>(spec.x0);
@@ -181,7 +182,8 @@ export default function LocalVolume() {
 
   return (
     <Widget
-      hint="Arrastra el punto $\vb{x}_0$ en el panel izquierdo y reduce $\varepsilon$: el cociente de áreas tiende a $\abs{\det \mat{J}_f(\vb{x}_0)}$."
+      locale={locale}
+      hint={en ? "Drag $\\vb{x}_0$ in the left panel and reduce $\\varepsilon$: the area ratio approaches $\\abs{\\det \\mat{J}_f(\\vb{x}_0)}$." : "Arrastra el punto $\\vb{x}_0$ en el panel izquierdo y reduce $\\varepsilon$: el cociente de áreas tiende a $\\abs{\\det \\mat{J}_f(\\vb{x}_0)}$."}
       onReset={() => {
         choose('polar');
         setEps(0.5);
@@ -189,19 +191,19 @@ export default function LocalVolume() {
       }}
       controls={
         <>
-          <Select label="Aplicación $f$" value={key} onChange={(k) => choose(k as MapKey)} options={(Object.keys(MAPS) as MapKey[]).map((k) => ({ value: k, label: MAPS[k].label }))} />
-          <Slider label="Lado del cuadradito $\varepsilon$" value={eps} min={0.04} max={0.8} step={0.01} onChange={(v) => { setEps(v); setX0((p) => [clamp(p[0], spec.grid.x[0] + v / 2, spec.grid.x[1] - v / 2), clamp(p[1], spec.grid.y[0] + v / 2, spec.grid.y[1] - v / 2)]); }} />
-          <Toggle label="Aproximación lineal" checked={lin} onChange={setLin} color="var(--ink-2)" />
+          <Select label={en ? "Map $f$" : "Aplicación $f$"} value={key} onChange={(k) => choose(k as MapKey)} options={(Object.keys(MAPS) as MapKey[]).map((k) => ({ value: k, label: en ? ({ polar: 'Polar coordinates', remolino: 'Swirl (area-preserving)', acoplamiento: 'Coupling (RealNVP)' } as const)[k] : MAPS[k].label }))} />
+          <Slider label={en ? "Square side length $\\varepsilon$" : "Lado del cuadradito $\\varepsilon$"} value={eps} min={0.04} max={0.8} step={0.01} onChange={(v) => { setEps(v); setX0((p) => [clamp(p[0], spec.grid.x[0] + v / 2, spec.grid.x[1] - v / 2), clamp(p[1], spec.grid.y[0] + v / 2, spec.grid.y[1] - v / 2)]); }} />
+          <Toggle label={en ? "Linear approximation" : "Aproximación lineal"} checked={lin} onChange={setLin} color="var(--ink-2)" />
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', lineHeight: 1.5 }}>
-            <RichText text={spec.title} />
+            <RichText text={en ? spec.title.replace('giro que depende del radio', 'rotation depending on radius') : spec.title} />
             {key === 'acoplamiento' && (
               <div style={{ marginTop: 4 }}>
-                <RichText text="con $s(x_1) = 0.5\sin(1.6x_1)$ y $t(x_1) = 0.6\sin(1.1x_1 + 0.5)$" />
+                <RichText text={en ? "with $s(x_1) = 0.5\\sin(1.6x_1)$ and $t(x_1) = 0.6\\sin(1.1x_1 + 0.5)$" : "con $s(x_1) = 0.5\\sin(1.6x_1)$ y $t(x_1) = 0.6\\sin(1.1x_1 + 0.5)$"} />
               </div>
             )}
             {key === 'remolino' && (
               <div style={{ marginTop: 4 }}>
-                <RichText text="con $\alpha(\rho) = 2.2\,e^{-\rho^2}$" />
+                <RichText text={en ? "with $\\alpha(\\rho) = 2.2\\,e^{-\\rho^2}$" : "con $\\alpha(\\rho) = 2.2\\,e^{-\\rho^2}$"} />
               </div>
             )}
           </div>
@@ -211,22 +213,22 @@ export default function LocalVolume() {
         <>
           <Readout label="$\vb{x}_0$" value={`(${num(x0[0])}, ${num(x0[1])})`} />
           <Readout label="$\det \mat{J}_f(\vb{x}_0)$" value={signedNum(dJ, 3)} emphasis color={color} />
-          <Readout label="$\text{área}(f(Q)) / \text{área}(Q)$" value={num(ratio, 3)} />
-          <Readout label="Diferencia relativa" value={Number.isFinite(relErr) ? `${num(100 * relErr, 2)} %` : 'no definida'} />
+          <Readout label={en ? "$\\text{area}(f(Q)) / \\text{area}(Q)$" : "$\\text{área}(f(Q)) / \\text{área}(Q)$"} value={num(ratio, 3)} />
+          <Readout label={en ? "Relative difference" : "Diferencia relativa"} value={Number.isFinite(relErr) ? `${num(100 * relErr, 2)} %` : en ? 'undefined' : 'no definida'} />
           <div style={{ textAlign: 'center', paddingTop: 4 }}>
             <Tex>{spec.detTex}</Tex>
           </div>
           {key === 'remolino' ? (
             <Callout tone="info">
-              <RichText text="Las figuras se retuercen mucho, pero ninguna cambia de área: $\det \mat{J}_f = 1$ en todo punto." />
+              <RichText text={en ? "The shapes twist considerably, but none changes area: $\\det \\mat{J}_f = 1$ everywhere." : "Las figuras se retuercen mucho, pero ninguna cambia de área: $\\det \\mat{J}_f = 1$ en todo punto."} />
             </Callout>
           ) : key === 'polar' && x0[0] < 0.35 ? (
             <Callout tone="info">
-              <RichText text="Cerca de $r = 0$ el cuadradito se encoge hacia el origen: $\det \mat{J}_f = r \to 0$ y las coordenadas polares dejan de ser invertibles." />
+              <RichText text={en ? "Near $r = 0$ the square shrinks toward the origin: $\\det \\mat{J}_f = r \\to 0$ and polar coordinates cease to be invertible." : "Cerca de $r = 0$ el cuadradito se encoge hacia el origen: $\\det \\mat{J}_f = r \\to 0$ y las coordenadas polares dejan de ser invertibles."} />
             </Callout>
           ) : key === 'polar' ? (
             <Callout tone="info">
-              <RichText text="Aquí el cociente vale $r_0$ exactamente para todo $\varepsilon$: $\det \mat{J}_f = r$ es lineal y su media sobre $Q$ es su valor central. Con el acoplamiento, solo en el límite." />
+              <RichText text={en ? "Here the ratio equals $r_0$ exactly for every $\\varepsilon$: $\\det \\mat{J}_f = r$ is linear and its mean over $Q$ equals its central value. For the coupling map, this holds only in the limit." : "Aquí el cociente vale $r_0$ exactamente para todo $\\varepsilon$: $\\det \\mat{J}_f = r$ es lineal y su media sobre $Q$ es su valor central. Con el acoplamiento, solo en el límite."} />
             </Callout>
           ) : null}
         </>
@@ -235,29 +237,29 @@ export default function LocalVolume() {
       <div style={{ padding: '0 2px 8px' }}>
         <Legend
           items={[
-            { label: 'cuadradito $Q$ y su imagen exacta $f(Q)$', color: color, kind: 'area' },
-            { label: 'aproximación lineal $f(\\vb{x}_0) + \\mat{J}_f(\\vb{x}_0)(Q - \\vb{x}_0)$', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'square $Q$ and its exact image $f(Q)$' : 'cuadradito $Q$ y su imagen exacta $f(Q)$', color: color, kind: 'area' },
+            { label: en ? 'linear approximation $f(\\vb{x}_0) + \\mat{J}_f(\\vb{x}_0)(Q - \\vb{x}_0)$' : 'aproximación lineal $f(\\vb{x}_0) + \\mat{J}_f(\\vb{x}_0)(Q - \\vb{x}_0)$', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : '1fr 1fr', gap: narrow ? 10 : 14 }}>
         <div>
           <div style={PANEL_TITLE}>
-            <RichText text={`Partida: coordenadas $(${spec.axes[0]}, ${spec.axes[1]})$`} />
+            <RichText text={en ? `Input: coordinates $(${spec.axes[0]}, ${spec.axes[1]})$` : `Partida: coordenadas $(${spec.axes[0]}, ${spec.axes[1]})$`} />
           </div>
-          <Plot x={spec.view.x} y={spec.view.y} ariaLabel="Espacio de partida con el cuadradito Q">
+          <Plot x={spec.view.x} y={spec.view.y} ariaLabel={en ? "Input space with the square Q" : "Espacio de partida con el cuadradito Q"}>
             {gridLines.dom.map((l, i) => (
               <Curve key={i} points={l} color="var(--ink-3)" width={1} opacity={0.45} />
             ))}
             <RoundPolygon points={Q} fill={color} fillOpacity={0.25} stroke={color} width={1.6} />
-            <Draggable value={x0} onChange={(p) => setX0(constrain(p))} snap={0.01} color="var(--ink-2)" r={5} label="\vb{x}_0" labelOffset={[14, -14]} name="punto x0" />
+            <Draggable value={x0} onChange={(p) => setX0(constrain(p))} snap={0.01} color="var(--ink-2)" r={5} label="\vb{x}_0" labelOffset={[14, -14]} name={en ? "point x0" : "punto x0"} />
           </Plot>
         </div>
         <div>
           <div style={PANEL_TITLE}>
-            <RichText text="Llegada: imagen por $f$" />
+            <RichText text={en ? "Output: image under $f$" : "Llegada: imagen por $f$"} />
           </div>
-          <Plot x={spec.view.x} y={spec.view.y} ariaLabel="Imagen de la cuadrícula y del cuadradito por f">
+          <Plot x={spec.view.x} y={spec.view.y} ariaLabel={en ? "Image of the grid and square under f" : "Imagen de la cuadrícula y del cuadradito por f"}>
             {gridLines.img.map((l, i) => (
               <Curve key={i} points={l} color="var(--ink-3)" width={1} opacity={0.45} />
             ))}
@@ -269,7 +271,7 @@ export default function LocalVolume() {
         </div>
       </div>
       <div style={{ padding: '0.5rem 0.25rem 0', textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-        <RichText text={`$\\text{área}(f(Q)) \\approx \\abs{\\det \\mat{J}_f(\\vb{x}_0)}\\,\\varepsilon^2 = ${tn(Math.abs(dJ), 3)} \\times ${tn(eps * eps, 4)}$, con error relativo que se anula al reducir $\\varepsilon$.`} />
+        <RichText text={en ? `$\\text{area}(f(Q)) \\approx \\abs{\\det \\mat{J}_f(\\vb{x}_0)}\\,\\varepsilon^2 = ${tn(Math.abs(dJ), 3)} \\times ${tn(eps * eps, 4)}$, with relative error vanishing as we reduce $\\varepsilon$.` : `$\\text{área}(f(Q)) \\approx \\abs{\\det \\mat{J}_f(\\vb{x}_0)}\\,\\varepsilon^2 = ${tn(Math.abs(dJ), 3)} \\times ${tn(eps * eps, 4)}$, con error relativo que se anula al reducir $\\varepsilon$.`} />
       </div>
     </Widget>
   );

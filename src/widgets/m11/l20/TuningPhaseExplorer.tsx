@@ -150,6 +150,7 @@ function Heat({
   width,
   title,
   active,
+  english,
 }: {
   cells: Cfg[];
   dims: [number, number | null];
@@ -161,6 +162,7 @@ function Heat({
   width: number;
   title: string;
   active: boolean;
+  english: boolean;
 }) {
   const [dx, dy] = dims;
   const nx = DIMVALS[dx].length;
@@ -222,12 +224,13 @@ function Heat({
             </text>
           ))}
       </svg>
-      {dy !== null && <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.68rem', color: 'var(--ink-2)', margin: '0 0 0 0.25rem' }}>filas: {names[dy]}</div>}
+      {dy !== null && <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.68rem', color: 'var(--ink-2)', margin: '0 0 0 0.25rem' }}>{english ? 'rows' : 'filas'}: {names[dy]}</div>}
     </div>
   );
 }
 
-export default function TuningPhaseExplorer() {
+export default function TuningPhaseExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(680, 260);
   const [ds, setDs] = useState<DS>('2000');
@@ -276,7 +279,7 @@ export default function TuningPhaseExplorer() {
   const beat = Array.from(rs.raw[b - 1]).filter((v) => v <= curBest + 1e-12).length / NREP;
   const def = d.default;
   const fin = d.final[order];
-  const range = (a?: number[]) => (a ? `${num(Math.min(...a), 4)} a ${num(Math.max(...a), 4)}` : '');
+  const range = (a?: number[]) => (a ? `${num(Math.min(...a), 4)} ${english ? "to" : "a"} ${num(Math.max(...a), 4)}` : '');
   // prueba de lo elegido por la búsqueda aleatoria (mediana entre repeticiones) y por la receta
   const randTest = (() => {
     const s = Array.from(rs.pick[b - 1], (i) => d.test[i]).sort((x, y) => x - y);
@@ -304,7 +307,7 @@ export default function TuningPhaseExplorer() {
 
   const curCfg = curIdx >= 0 ? cfgOfIdx(curIdx) : START;
   const chosenPerPhase = rec.chosen;
-  const msg =
+  const msg = english ? (b < nRec ? `With ${b} evaluations the recipe is at phase ${phaseNow + 1} of 3. Its best validation score is ${num(curBest, 4)}; the median of 2,000 random searches at the same budget is ${num(randMed, 4)}.` : `The recipe finishes in ${nRec} evaluations with ${num(bb, 4)} validation loss, ${num(bb - stats.gmin, 4)} from the optimum of ${NCFG} configurations. With ${b} evaluations, ${num(100 * beat, 0)}% of random searches match or beat it.`) :
     b < nRec
       ? `Con ${b} evaluaciones la receta va por la fase ${phaseNow + 1} de 3. Su mejor validación es ${num(curBest, 4)}; la mediana de 2000 búsquedas aleatorias con el mismo presupuesto, ${num(randMed, 4)}.`
       : `La receta termina en ${nRec} evaluaciones con ${num(bb, 4)} en validación, a ${num(bb - stats.gmin, 4)} del óptimo de las ${NCFG} configuraciones. Con ${b} evaluaciones, ${num(100 * beat, 0)} % de las búsquedas aleatorias la igualan o mejoran.`;
@@ -317,29 +320,29 @@ export default function TuningPhaseExplorer() {
         setOrder('receta');
         setBudget(35);
       }}
-      hint="Mueve el presupuesto: las casillas se descubren en el orden de la receta. Cambia a 20 000 filas y mira dónde cae el óptimo de complejidad; invierte el orden de las fases."
+      hint={english ? "Move the budget: cells are revealed in recipe order. Switch to 20,000 rows and see where the complexity optimum falls; reverse the phase order." : "Mueve el presupuesto: las casillas se descubren en el orden de la receta. Cambia a 20 000 filas y mira dónde cae el óptimo de complejidad; invierte el orden de las fases."}
       controls={
         <>
-          <Segmented label="Filas de entrenamiento" value={ds} onChange={setDs} options={[{ value: '2000', label: '2000' }, { value: '20000', label: '20 000' }]} />
-          <Segmented label="Orden de las fases" value={order} onChange={setOrder} options={[{ value: 'receta', label: 'complejidad primero' }, { value: 'reves', label: 'regularización primero' }]} />
-          <Slider label="Presupuesto (evaluaciones)" value={budget} min={1} max={BMAX} step={1} onChange={setBudget} format={(v) => String(v)} />
+          <Segmented label={english ? "Training rows" : "Filas de entrenamiento"} value={ds} onChange={setDs} options={[{ value: '2000', label: '2000' }, { value: '20000', label: '20 000' }]} />
+          <Segmented label={english ? "Phase order" : "Orden de las fases"} value={order} onChange={setOrder} options={[{ value: 'receta', label: english ? 'complexity first' : 'complejidad primero' }, { value: 'reves', label: english ? 'regularization first' : 'regularización primero' }]} />
+          <Slider label={english ? "Budget (evaluations)" : "Presupuesto (evaluaciones)"} value={budget} min={1} max={BMAX} step={1} onChange={setBudget} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Receta: mejor log-loss de validación" value={num(curBest, 4)} color="var(--viz-1)" emphasis />
-          <Readout label="Aleatoria: mediana [10 %, 90 %]" value={`${num(randMed, 4)} [${num(rs.lo[b - 1], 4)}, ${num(rs.hi[b - 1], 4)}]`} color="var(--viz-8)" />
-          <Readout label="Por defecto de LightGBM (31 hojas, 20 por hoja)" value={num(def.val, 4)} color="var(--ink-3)" />
-          <Readout label={`Óptimo de las ${NCFG} configuraciones`} value={num(stats.gmin, 4)} color="var(--ink-2)" />
-          <Readout label="Prueba: receta / mediana aleatoria / por defecto" value={`${num(d.test[curIdx], 4)} / ${num(randTest, 4)} / ${num(def.test, 4)}`} />
-          <Readout label="Árboles de la configuración de la receta (η = 0.1)" value={String(d.trees[curIdx])} />
+          <Readout label={english ? "Recipe: best validation log-loss" : "Receta: mejor log-loss de validación"} value={num(curBest, 4)} color="var(--viz-1)" emphasis />
+          <Readout label={english ? "Random: median [10%, 90%]" : "Aleatoria: mediana [10 %, 90 %]"} value={`${num(randMed, 4)} [${num(rs.lo[b - 1], 4)}, ${num(rs.hi[b - 1], 4)}]`} color="var(--viz-8)" />
+          <Readout label={english ? "LightGBM defaults (31 leaves, 20 per leaf)" : "Por defecto de LightGBM (31 hojas, 20 por hoja)"} value={num(def.val, 4)} color="var(--ink-3)" />
+          <Readout label={english ? `Optimum of ${NCFG} configurations` : `Óptimo de las ${NCFG} configuraciones`} value={num(stats.gmin, 4)} color="var(--ink-2)" />
+          <Readout label={english ? "Test: recipe / random median / default" : "Prueba: receta / mediana aleatoria / por defecto"} value={`${num(d.test[curIdx], 4)} / ${num(randTest, 4)} / ${num(def.test, 4)}`} />
+          <Readout label={english ? "Trees for the recipe configuration (η = 0.1)" : "Árboles de la configuración de la receta (η = 0.1)"} value={String(d.trees[curIdx])} />
           {b >= nRec && (
             <>
-              <Readout label="Última fase, misma configuración con η = 0.02: validación / prueba / árboles" value={`${num(fin.lr002[0], 4)} / ${num(fin.lr002[1], 4)} / ${fin.lr002[2]}`} color="var(--viz-1)" />
+              <Readout label={english ? "Final phase, same configuration with η = 0.02: validation / test / trees" : "Última fase, misma configuración con η = 0.02: validación / prueba / árboles"} value={`${num(fin.lr002[0], 4)} / ${num(fin.lr002[1], 4)} / ${fin.lr002[2]}`} color="var(--viz-1)" />
               {fin.seedsVal && (fin.cfg.ff < 1 || fin.cfg.bf < 1) ? (
-                <Readout label="Misma configuración, semillas 1 a 5: validación; prueba" value={`${range(fin.seedsVal)}; ${range(fin.seedsTest)}`} />
+                <Readout label={english ? "Same configuration, seeds 1 to 5: validation; test" : "Misma configuración, semillas 1 a 5: validación; prueba"} value={`${range(fin.seedsVal)}; ${range(fin.seedsTest)}`} />
               ) : (
-                <Readout label="Semillas 1 a 5" value="sin muestreo: idénticas" />
+                <Readout label={english ? "Seeds 1 to 5" : "Semillas 1 a 5"} value={english ? 'no sampling: identical' : 'sin muestreo: idénticas'} />
               )}
             </>
           )}
@@ -364,16 +367,17 @@ export default function TuningPhaseExplorer() {
                 vmin={stats.gmin}
                 vmax={stats.q90}
                 width={narrow ? W : Math.floor(((W - 24) * FR[pk]) / frSum)}
-                title={`Fase ${pi + 1}, ${PH[pk].name}`}
+                title={english ? `Phase ${pi + 1}, ${pk === "comp" ? "complexity" : pk === "mues" ? "sampling" : "regularization: lambda_l2"}` : `Fase ${pi + 1}, ${PH[pk].name}`}
+                english={english}
                 active={phaseNow === pi}
               />
             );
           })}
         </div>
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-          <RichText text={`Mejor log-loss de validación encontrada frente al número de evaluaciones (${ds === '2000' ? '2000' : '20 000'} filas). Configuración actual de la receta: ${cfgLabel(curCfg)}.`} />
+          <RichText text={english ? `Best validation log-loss found versus evaluations (${ds === "2000" ? "2000" : "20 000"} rows). Current recipe configuration: ${cfgLabel(curCfg)}.` : `Mejor log-loss de validación encontrada frente al número de evaluaciones (${ds === '2000' ? '2000' : '20 000'} filas). Configuración actual de la receta: ${cfgLabel(curCfg)}.`} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, BMAX, narrow ? 4 : 6).filter((t) => t.v >= 1)} yTicks={linearTicks(yLo, yHi, 4)} xLabel="evaluaciones" ariaLabel="Mejor valor encontrado frente al presupuesto">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, BMAX, narrow ? 4 : 6).filter((t) => t.v >= 1)} yTicks={linearTicks(yLo, yHi, 4)} xLabel={english ? "evaluations" : "evaluaciones"} ariaLabel={english ? "Best value found versus budget" : "Mejor valor encontrado frente al presupuesto"}>
           <path d={band} fill="var(--viz-8)" opacity={0.14} />
           <path d={pathOf(xs.map((x) => [sx(x), cy(rs.med[x - 1])]))} fill="none" stroke="var(--viz-8)" strokeWidth={2} />
           <line x1={mg.l} x2={W - mg.r} y1={cy(def.val)} y2={cy(def.val)} stroke="var(--ink-3)" strokeDasharray="5 4" />
@@ -385,18 +389,18 @@ export default function TuningPhaseExplorer() {
           <line x1={sx(b)} x2={sx(b)} y1={mg.t} y2={H2 - mg.b} stroke="var(--viz-2)" strokeWidth={1.6} />
           <circle cx={sx(Math.min(b, nRec))} cy={cy(curBest)} r={4.5} fill="var(--viz-surface)" stroke="var(--viz-1)" strokeWidth={2.2} />
           <SvgText x={W - mg.r - 4} y={cy(def.val) - 5} anchor="end" size={10} color="var(--ink-3)">
-            por defecto
+            {english ? 'default' : 'por defecto'}
           </SvgText>
           <SvgText x={W - mg.r - 4} y={cy(stats.gmin) + 13} anchor="end" size={10} color="var(--ink-2)">
-            óptimo de la rejilla
+            {english ? 'grid optimum' : 'óptimo de la rejilla'}
           </SvgText>
         </Frame>
       </div>
       <Legend
         items={[
-          { label: 'receta por fases', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'búsqueda aleatoria: mediana y banda 10 % a 90 %', color: 'var(--viz-8)', kind: 'area' },
-          { label: 'presupuesto elegido', color: 'var(--viz-2)', kind: 'line' },
+          { label: english ? 'phased recipe' : 'receta por fases', color: 'var(--viz-1)', kind: 'line' },
+          { label: english ? 'random search: median and 10%–90% band' : 'búsqueda aleatoria: mediana y banda 10 % a 90 %', color: 'var(--viz-8)', kind: 'area' },
+          { label: english ? 'selected budget' : 'presupuesto elegido', color: 'var(--viz-2)', kind: 'line' },
         ]}
       />
     </Widget>

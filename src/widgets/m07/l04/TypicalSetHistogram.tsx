@@ -15,7 +15,8 @@ import { classLog2, costLine, h2, klBern, log2Binom, minSetLog2, num, optimalSet
 const EMAX = Math.log10(2000);
 const P0 = 0.1;
 
-export default function TypicalSetHistogram() {
+export default function TypicalSetHistogram({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState(P0);
   const [e, setE] = useState(2); // log10 n
   const [eps, setEps] = useState(0.1);
@@ -93,36 +94,36 @@ export default function TypicalSetHistogram() {
   };
 
   const note = (() => {
-    if (Math.abs(p - 0.5) < 0.005) return { tone: 'warn' as const, text: 'Con $p = 1/2$ todas las secuencias son igual de probables: no hay secuencia «más probable» ni recta inclinada, y todo el espacio es típico.' };
-    if (win.empty) return { tone: 'warn' as const, text: 'Con este $n$ y $\\varepsilon$ ninguna clase cabe en la ventana: el conjunto típico está vacío. Sube $n$ o $\\varepsilon$.' };
-    if (n < 40) return { tone: 'info' as const, text: 'Con $n$ pequeño la masa está repartida y la ventana típica captura poca. La concentración es un fenómeno asintótico: sube $n$.' };
-    if (ts.prob > 0.99 && lMode > lTyp + 1) return { tone: 'good' as const, text: `La ventana típica retiene el ${num(100 * ts.prob, 1)} % de la masa. La secuencia más probable lo es $2^{${num(lMode - lTyp, 1)}}$ veces más que una típica, pero hay $2^{${num(ts.log2Size, 1)}}$ típicas y ella está sola.` };
-    return { tone: 'info' as const, text: 'Mueve la clase inspeccionada de $\\kappa = 0$ a $\\kappa = p$: la secuencia individual pasa de ser la más probable a ser una entre $2^{nH}$.' };
+    if (Math.abs(p - 0.5) < 0.005) return { tone: 'warn' as const, text: en ? 'With $p = 1/2$ all sequences are equally likely: there is no unique most likely sequence or sloping line, and the whole space is typical.' : 'Con $p = 1/2$ todas las secuencias son igual de probables: no hay secuencia «más probable» ni recta inclinada, y todo el espacio es típico.' };
+    if (win.empty) return { tone: 'warn' as const, text: en ? 'At this $n$ and $\\varepsilon$ no class fits in the window: the typical set is empty. Increase $n$ or $\\varepsilon$.' : 'Con este $n$ y $\\varepsilon$ ninguna clase cabe en la ventana: el conjunto típico está vacío. Sube $n$ o $\\varepsilon$.' };
+    if (n < 40) return { tone: 'info' as const, text: en ? 'For small $n$, mass is spread out and the typical window captures little. Concentration is asymptotic: increase $n$.' : 'Con $n$ pequeño la masa está repartida y la ventana típica captura poca. La concentración es un fenómeno asintótico: sube $n$.' };
+    if (ts.prob > 0.99 && lMode > lTyp + 1) return { tone: 'good' as const, text: en ? `The typical window retains ${num(100 * ts.prob, 1)}% of the mass. The most likely sequence is $2^{${num(lMode - lTyp, 1)}}$ times likelier than a typical one, but there are $2^{${num(ts.log2Size, 1)}}$ typical sequences and only one most likely sequence.` : `La ventana típica retiene el ${num(100 * ts.prob, 1)} % de la masa. La secuencia más probable lo es $2^{${num(lMode - lTyp, 1)}}$ veces más que una típica, pero hay $2^{${num(ts.log2Size, 1)}}$ típicas y ella está sola.` };
+    return { tone: 'info' as const, text: en ? 'Move the inspected class from $\\kappa = 0$ to $\\kappa = p$: the individual sequence goes from most likely to one among $2^{nH}$.' : 'Mueve la clase inspeccionada de $\\kappa = 0$ a $\\kappa = p$: la secuencia individual pasa de ser la más probable a ser una entre $2^{nH}$.' };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Sube $n$ y mira cómo se afila el pico. Arrastra la clase inspeccionada desde $\kappa = 0$ (la secuencia más probable) hasta $\kappa = p$."
+      hint={en ? 'Increase $n$ and watch the peak sharpen. Move the inspected class from $\\kappa = 0$ (the most likely sequence) to $\\kappa = p$.' : 'Sube $n$ y mira cómo se afila el pico. Arrastra la clase inspeccionada desde $\\kappa = 0$ (la secuencia más probable) hasta $\\kappa = p$.'}
       controls={
         <>
-          <Slider label="Sesgo $p = \Pr(1)$" value={p} min={0.05} max={0.95} step={0.01} onChange={setP} color="var(--viz-1)" />
-          <Slider label="Longitud $n$" value={e} min={0} max={EMAX} step={0.01} onChange={setE} format={() => String(n)} />
-          <Slider label="Tolerancia $\varepsilon$ (bits)" value={eps} min={0.02} max={0.5} step={0.01} onChange={setEps} color="var(--viz-3)" />
-          <Slider label="Clase $\kappa$ inspeccionada" value={probe} min={0} max={1} step={0.005} onChange={setProbe} color="var(--viz-5)" format={() => num(kappa, 3)} />
+          <Slider label={en ? 'Bias $p = \\Pr(1)$' : 'Sesgo $p = \\Pr(1)$'} value={p} min={0.05} max={0.95} step={0.01} onChange={setP} color="var(--viz-1)" />
+          <Slider label={en ? 'Length $n$' : 'Longitud $n$'} value={e} min={0} max={EMAX} step={0.01} onChange={setE} format={() => String(n)} />
+          <Slider label={en ? 'Tolerance $\\varepsilon$ (bits)' : 'Tolerancia $\\varepsilon$ (bits)'} value={eps} min={0.02} max={0.5} step={0.01} onChange={setEps} color="var(--viz-3)" />
+          <Slider label={en ? 'Inspected class $\\kappa$' : 'Clase $\\kappa$ inspeccionada'} value={probe} min={0} max={1} step={0.005} onChange={setProbe} color="var(--viz-5)" format={() => num(kappa, 3)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Masa del conjunto típico $\Pr(A_\varepsilon)$" value={num(ts.prob, 4)} emphasis color="var(--viz-3)" />
-          <Readout label="$\frac{1}{n}\log_2\abs{A_\varepsilon}$" value={ts.empty ? 'n/d' : num(ts.log2Size / n, 3)} />
-          <Readout label="$\frac{1}{n}\log_2$ del mínimo con prob. $\ge 0.9$" value={num(minLog / n, 3)} />
+          <Readout label={en ? 'Typical-set mass $\\Pr(A_\\varepsilon)$' : 'Masa del conjunto típico $\\Pr(A_\\varepsilon)$'} value={num(ts.prob, 4)} emphasis color="var(--viz-3)" />
+          <Readout label="$\frac{1}{n}\log_2\abs{A_\varepsilon}$" value={ts.empty ? (en ? 'n/a' : 'n/d') : num(ts.log2Size / n, 3)} />
+          <Readout label={en ? '$\\frac{1}{n}\\log_2$ of minimum with prob. $\\ge 0.9$' : '$\\frac{1}{n}\\log_2$ del mínimo con prob. $\\ge 0.9$'} value={num(minLog / n, 3)} />
           <Readout label="$h_2(p)$" value={num(H, 3)} color="var(--viz-1)" />
-          <Readout label={hi1 ? 'Secuencia más probable (todo 1)' : 'Secuencia más probable (todo 0)'} value={`2^{${num(lMode, 1)}}`} tex />
-          <Readout label="Secuencia típica" value={`2^{${num(lTyp, 1)}}`} tex />
-          <Readout label={`Clase $\\kappa = ${num(kappa, 3)}$: secuencias`} value={`2^{${num(lClassSize, 1)}}`} tex />
-          <Readout label="Clase inspeccionada: masa total" value={`2^{${num(lMass, 1)}}`} tex color="var(--viz-5)" />
-          <Readout label="¿Es típica?" value={inWin ? 'sí' : 'no'} />
+          <Readout label={hi1 ? (en ? 'Most likely sequence (all 1)' : 'Secuencia más probable (todo 1)') : (en ? 'Most likely sequence (all 0)' : 'Secuencia más probable (todo 0)')} value={`2^{${num(lMode, 1)}}`} tex />
+          <Readout label={en ? 'Typical sequence' : 'Secuencia típica'} value={`2^{${num(lTyp, 1)}}`} tex />
+          <Readout label={`${en ? 'Class' : 'Clase'} $\\kappa = ${num(kappa, 3)}$: ${en ? 'sequences' : 'secuencias'}`} value={`2^{${num(lClassSize, 1)}}`} tex />
+          <Readout label={en ? 'Inspected class: total mass' : 'Clase inspeccionada: masa total'} value={`2^{${num(lMass, 1)}}`} tex color="var(--viz-5)" />
+          <Readout label={en ? 'Is it typical?' : '¿Es típica?'} value={inWin ? (en ? 'yes' : 'sí') : 'no'} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -131,9 +132,9 @@ export default function TypicalSetHistogram() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text={`Pesar: masa $\\Pr(K = k)$ de cada clase (número $k$ de unos), $n = ${n}$`} />
+          <RichText text={en ? `Weigh: mass $\\Pr(K = k)$ of each class (number $k$ of ones), $n = ${n}$` : `Pesar: masa $\\Pr(K = k)$ de cada clase (número $k$ de unos), $n = ${n}$`} />
         </div>
-        <svg width={w} height={Hsvg} role="img" aria-label="Masa de cada clase y comparación entre el número de secuencias y su coste por símbolo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? 'Mass of each class and comparison between sequence count and cost per symbol' : 'Masa de cada clase y comparación entre el número de secuencias y su coste por símbolo'} style={{ display: 'block', maxWidth: '100%' }}>
           {/* ventana típica en ambos paneles */}
           {!win.empty && (
             <>
@@ -168,13 +169,13 @@ export default function TypicalSetHistogram() {
           </text>
           {/* secuencia más probable: la clase es una sola secuencia, su masa es 2^lMode */}
           <text x={X(modeKappa) + (hi1 ? -4 : 4)} y={YA(0) - 6} textAnchor={hi1 ? 'end' : 'start'} style={{ ...txt, fill: 'var(--viz-8)', fontWeight: 600, ...halo }}>
-            {hi1 ? 'todo 1' : 'todo 0'}
+            {hi1 ? (en ? 'all 1' : 'todo 1') : (en ? 'all 0' : 'todo 0')}
           </text>
           <line x1={X(kappa)} x2={X(kappa)} y1={topA} y2={topB + hB} stroke="var(--viz-5)" strokeWidth={1.5} strokeDasharray="2 3" />
 
           {/* ---------- panel B ---------- */}
           <text x={m.l} y={topB - 24} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Contar frente a pesar, en bits por símbolo
+            {en ? 'Counting versus weighing, in bits per symbol' : 'Contar frente a pesar, en bits por símbolo'}
           </text>
           {[0, 1, 2, 3, 4].filter((v) => v <= yMaxB).map((v) => (
             <g key={v}>
@@ -190,7 +191,7 @@ export default function TypicalSetHistogram() {
             </text>
           ))}
           <text x={w - m.r} y={Hsvg - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            κ = k/n, fracción de unos
+            {en ? 'κ = k/n, fraction of ones' : 'κ = k/n, fracción de unos'}
           </text>
           {/* banda H ± ε */}
           <rect x={m.l} y={YB(Math.min(yMaxB, H + eps))} width={plotW} height={Math.max(0, px(YB(Math.max(0, H - eps)) - YB(Math.min(yMaxB, H + eps))))} fill="var(--ink-3)" opacity={0.13} />
@@ -206,7 +207,7 @@ export default function TypicalSetHistogram() {
           <circle cx={X(modeKappa)} cy={YB(costLine(modeKappa, p))} r={4.5} fill="var(--viz-8)" />
           {Math.abs(kappa - modeKappa) > 0.2 && (
             <text x={X(modeKappa) + (hi1 ? -8 : 8)} y={YB(costLine(modeKappa, p)) - 8} textAnchor={hi1 ? 'end' : 'start'} style={{ ...txt, fill: 'var(--viz-8)', fontWeight: 600, ...halo }}>
-              la más probable
+              {en ? 'most likely' : 'la más probable'}
             </text>
           )}
           {/* hueco D(κ‖p) en la clase inspeccionada */}
@@ -224,10 +225,10 @@ export default function TypicalSetHistogram() {
         </svg>
         <Legend
           items={[
-            { label: '$\\frac{1}{n}\\log_2$ (nº de secuencias de la clase) $\\approx h_2(\\kappa)$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'coste por símbolo de cada una, $-\\frac{1}{n}\\log_2 p(x^n)$', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'ventana típica', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'hueco $D(\\kappa\\|p)$ de la clase inspeccionada', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? '$\\frac{1}{n}\\log_2$ (class sequence count) $\\approx h_2(\\kappa)$' : '$\\frac{1}{n}\\log_2$ (nº de secuencias de la clase) $\\approx h_2(\\kappa)$', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'cost per symbol of each, $-\\frac{1}{n}\\log_2 p(x^n)$' : 'coste por símbolo de cada una, $-\\frac{1}{n}\\log_2 p(x^n)$', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'typical window' : 'ventana típica', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'gap $D(\\kappa\\|p)$ for inspected class' : 'hueco $D(\\kappa\\|p)$ de la clase inspeccionada', color: 'var(--viz-5)', kind: 'line' },
           ]}
         />
       </div>

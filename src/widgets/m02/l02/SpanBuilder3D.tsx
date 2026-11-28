@@ -266,7 +266,8 @@ function Pow10({ e }: { e: number }) {
 }
 
 /** Tira de valores singulares relativos en escala logarítmica con la línea de tolerancia. */
-function SigmaStrip({ s, tau }: { s: number[]; tau: number }) {
+function SigmaStrip({ s, tau, locale }: { s: number[]; tau: number; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, width] = useElementWidth<HTMLDivElement>();
   const LO = STRIP_LO;
   const left = 34;
@@ -283,14 +284,14 @@ function SigmaStrip({ s, tau }: { s: number[]; tau: number }) {
   return (
     <div ref={ref} style={{ width: '100%', marginTop: 'var(--s-2)' }}>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginBottom: 2 }}>
-        <RichText text="Valores singulares relativos $\sigma_i/\sigma_1$ (escala logarítmica): el rango numérico cuenta las barras que superan $\tau$." />
+        <RichText text={en ? "Relative singular values $\\sigma_i/\\sigma_1$ (log scale): numerical rank counts bars above $\\tau$." : "Valores singulares relativos $\\sigma_i/\\sigma_1$ (escala logarítmica): el rango numérico cuenta las barras que superan $\\tau$."} />
       </div>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label="Valores singulares relativos y tolerancia">
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label={en ? "Relative singular values and tolerance" : "Valores singulares relativos y tolerancia"}>
         {/* zona por debajo de la tolerancia: lo que el ordenador trata como cero */}
         <rect x={left} y={top - 2} width={Math.max(0, tx - left)} height={barsBottom - top + 2} fill="var(--ink-muted)" opacity={0.18} />
         {tx - left > 110 && (
           <text x={left + 4} y={top - 9} fontSize={10.5} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-            cero numérico
+            {en ? 'numerical zero' : 'cero numérico'}
           </text>
         )}
         {ticks.map((e) => (
@@ -330,7 +331,8 @@ function SigmaStrip({ s, tau }: { s: number[]; tau: number }) {
  * Constructor de envolventes en R³: hasta tres vectores arrastrables, su envolvente (recta, plano o espacio),
  * el paralelepípedo que generan y el rango numérico decidido con una tolerancia relativa τ.
  */
-export default function SpanBuilder3D() {
+export default function SpanBuilder3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   // en pantallas estrechas la cámara se aleja (y la escena se remonta: Scene3D solo fija la cámara al crearse)
   const [sceneRef, sceneW] = useElementWidth<HTMLDivElement>();
@@ -419,14 +421,34 @@ export default function SpanBuilder3D() {
       </Callout>
     );
 
+
+  if (en) {
+    const discardedEn = disc.length === 1 ? `$${disc[0]}$ is not` : `$${disc.slice(0, -1).join(', ')}$ and $${disc[disc.length - 1]}$ are not`;
+    if (k >= 2 && rank < k && relDisc > ROUND)
+      status = <Callout tone="warn"><RichText text={relLast > ROUND
+        ? `With $\\tau = ${texAuto(tau, 2)}$ the computer declares dependence, although in exact arithmetic these vectors are independent ($${sig(k)}/\\sigma_1 = ${texAuto(relLast)}$).` + (shortButFar ? ` They are not even close to dependence: $\\nu = ${texAuto(nu, 3)}$. The ratio is small because one vector is short.` : '')
+        : `With $\\tau = ${texAuto(tau, 2)}$ the computer discards $${sig(rank + 1)}/\\sigma_1 = ${texAuto(relDisc)}$, well above roundoff: it is a genuine direction.`} /></Callout>;
+    else if (k >= 2 && rank === k && relLast < ROUND)
+      status = <Callout tone="warn"><RichText text={`$\\tau$ is so small that roundoff error ($${sig(k)}/\\sigma_1 = ${texAuto(relLast)}$) counts as a new direction.`} /></Callout>;
+    else if (k >= 2 && rank === k && nu < 0.05)
+      status = <Callout tone="warn"><RichText text={`Independent at this $\\tau$, but nearly dependent: $\\nu = ${texAuto(nu, 3)}$. Increase $\\tau$ to see the dimension change.`} /></Callout>;
+    else if (shortButFar && rank === k)
+      status = <Callout tone="info"><RichText text={`$${sig(k)}/\\sigma_1 = ${texAuto(relLast)}$ is small, but $\\nu = ${texAuto(nu, 3)}$: the vectors are far from dependence and one is short. The ratio depends on each vector's scale; $\\nu$ does not.`} /></Callout>;
+    else if (k >= 2 && rank < k)
+      status = <Callout tone="info"><RichText text={`Dependent: the span has dimension ${rank} < ${k}. Notice that ${discardedEn} exactly 0: these are roundoff remnants below $10^{-13}\\sigma_1$.`} /></Callout>;
+    else if (k >= 2)
+      status = <Callout tone="good"><RichText text="Independent: each vector adds a new direction." /></Callout>;
+  }
+
   return (
     <Widget
-      hint="Arrastra la punta de un vector (o usa los deslizadores). Gira la escena arrastrando el fondo; Ctrl + rueda la acerca."
+      locale={locale}
+      hint={en ? "Drag a vector tip (or use the sliders). Rotate the scene by dragging the background; Ctrl + wheel zooms." : "Arrastra la punta de un vector (o usa los deslizadores). Gira la escena arrastrando el fondo; Ctrl + rueda la acerca."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Número de vectores $k$"
+            label={en ? "Number of vectors $k$" : "Número de vectores $k$"}
             value={String(k)}
             onChange={(v) => setK(Number(v) as 1 | 2 | 3)}
             options={[
@@ -437,7 +459,7 @@ export default function SpanBuilder3D() {
           />
           <ControlGroup>
             <Segmented
-              label="Vector seleccionado"
+              label={en ? "Selected vector" : "Vector seleccionado"}
               value={String(sv)}
               onChange={(v) => setSel(Number(v))}
               options={NAMES.slice(0, k).map((n, i) => ({ value: String(i), label: `$\\textcolor{${t.viz[VIZ_IDX[i]]}}{${n}}$` }))}
@@ -456,11 +478,11 @@ export default function SpanBuilder3D() {
               />
             ))}
           </ControlGroup>
-          <Slider label="Tolerancia relativa $\tau$" value={logTau} min={TAU_MIN} max={0} step={0.25} onChange={setLogTau} format={(v) => fmtE(10 ** v)} />
+          <Slider label={en ? "Relative tolerance $\\tau$" : "Tolerancia relativa $\\tau$"} value={logTau} min={TAU_MIN} max={0} step={0.25} onChange={setLogTau} format={(v) => fmtE(10 ** v)} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {PRESETS.map((p) => (
               <Button
-                key={p.name}
+                key={en ? ({ 'Independientes': 'Independent', 'Casi coplanarios': 'Nearly coplanar', 'Coplanarios': 'Coplanar', 'Colineales': 'Collinear', 'Corto pero perpendicular': 'Short but perpendicular' } as Record<string, string>)[p.name] : p.name}
                 onClick={() => {
                   setK(p.k);
                   setVs(p.vs);
@@ -475,14 +497,14 @@ export default function SpanBuilder3D() {
       }
       readouts={
         <>
-          <Readout label="$\dim \spn$ (rango numérico)" value={`${rank}`} emphasis />
+          <Readout label={en ? "$\\dim \\spn$ (numerical rank)" : "$\\dim \\spn$ (rango numérico)"} value={`${rank}`} emphasis />
           <div style={{ marginTop: -4, textAlign: 'right', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            <RichText text={DIM_LABEL[rank]} />
+            <RichText text={en ? ['origin only', 'a line', 'a plane', 'all of $\\R^3$'][rank] : DIM_LABEL[rank]} />
           </div>
-          <Readout label={k === 1 ? 'Longitud $\\norm{\\vb{v}_1}$' : k === 2 ? 'Área del paralelogramo' : 'Volumen $\\abs{\\det}$'} value={fmtAuto(measure, 3)} />
+          <Readout label={k === 1 ? (en ? 'Length $\\norm{\\vb{v}_1}$' : 'Longitud $\\norm{\\vb{v}_1}$') : k === 2 ? (en ? 'Area of the parallelogram' : 'Área del paralelogramo') : (en ? 'Volume $\\abs{\\det}$' : 'Volumen $\\abs{\\det}$')} value={fmtAuto(measure, 3)} />
           {/* por debajo de 1e−15 la cifra es puro redondeo y no significa nada */}
-          {k >= 2 && <Readout label="Volumen normalizado $\nu$" value={nu < 1e-15 ? '≈ 0' : fmtAuto(nu, 3)} />}
-          {k === 3 && <Readout label="Distancia de $\vb{v}_3$ al plano" value={!Number.isFinite(h) ? 'no hay plano' : h < 1e-15 ? '≈ 0' : fmtAuto(h, 3)} />}
+          {k >= 2 && <Readout label={en ? "Normalized volume $\\nu$" : "Volumen normalizado $\\nu$"} value={nu < 1e-15 ? '≈ 0' : fmtAuto(nu, 3)} />}
+          {k === 3 && <Readout label={en ? "Distance of $\\vb{v}_3$ to the plane" : "Distancia de $\\vb{v}_3$ al plano"} value={!Number.isFinite(h) ? (en ? 'no plane' : 'no hay plano') : h < 1e-15 ? '≈ 0' : fmtAuto(h, 3)} />}
           {status}
         </>
       }
@@ -490,14 +512,14 @@ export default function SpanBuilder3D() {
       <div style={{ padding: '0 2px 6px' }}>
         <Legend
           items={[
-            { label: 'envolvente', color: 'var(--viz-1)', kind: 'area' },
-            ...(k >= 2 ? [{ label: k === 2 ? 'paralelogramo generado' : 'paralelepípedo generado', color: 'var(--viz-4)', kind: 'area' as const }] : []),
-            ...(k === 3 ? [{ label: 'altura $h$ de $\\vb{v}_3$ sobre el plano', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            { label: (en ? 'span' : 'envolvente'), color: 'var(--viz-1)', kind: 'area' },
+            ...(k >= 2 ? [{ label: k === 2 ? (en ? 'generated parallelogram' : 'paralelogramo generado') : (en ? 'generated parallelepiped' : 'paralelepípedo generado'), color: 'var(--viz-4)', kind: 'area' as const }] : []),
+            ...(k === 3 ? [{ label: (en ? 'height $h$ of $\\vb{v}_3$ above the plane' : 'altura $h$ de $\\vb{v}_3$ sobre el plano'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>
       <div ref={sceneRef}>
-      <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 400 : 430} extent={3} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel="Vectores en R3, su envolvente y el paralelepípedo que generan">
+      <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 400 : 430} extent={3} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel={en ? "Vectors in R3, their span and the parallelepiped they generate" : "Vectores en R3, su envolvente y el paralelepípedo que generan"}>
         <WheelZoomWithModifier />
         <OrbitTarget target={narrow ? CAM_NARROW.target : CAM_WIDE.target} />
         <SpanShape rank={rank} u={u} color={t.viz[0]} />
@@ -517,7 +539,7 @@ export default function SpanBuilder3D() {
         )}
       </Scene3D>
       </div>
-      <SigmaStrip s={s} tau={tau} />
+      <SigmaStrip s={s} tau={tau} locale={locale} />
     </Widget>
   );
 }

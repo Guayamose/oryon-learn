@@ -19,7 +19,8 @@ const C = 0.5;
 
 const threadColor = (t: number) => VIZ((t % 8) + 1);
 
-export default function VirtualLossThreads() {
+export default function VirtualLossThreads({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [vl, setVl] = useState(0);
   const [threads, setThreads] = useState<'2' | '4' | '8'>('4');
   const [shared, setShared] = useState(true);
@@ -100,6 +101,7 @@ export default function VirtualLossThreads() {
   ));
 
   const tone = sim.last.unique === 1 && T > 1 ? 'warn' : cur.tv > 0.06 ? 'info' : 'good';
+  const msgEn = sim.last.unique === 1 && T > 1 ? (shared ? `All ${T} threads reached the same leaf: one evaluation counted ${T} times.` : `All ${T} threads reached the same leaf: ${T} simulations of the same position.`) : `This batch evaluated ${sim.last.unique} distinct leaves out of ${T}.`;
   const msg =
     sim.last.unique === 1 && T > 1
       ? shared
@@ -116,12 +118,12 @@ export default function VirtualLossThreads() {
         stepper.setPlaying(false);
         stepper.setStep(MAX_BATCHES - 1);
       }}
-      hint="Sube la pérdida virtual y avanza lotes. Abajo, compara la diversidad con la fidelidad a UCT secuencial."
+      hint={en ? "Increase virtual loss and advance batches. Below, compare diversity with fidelity to sequential UCT." : "Sube la pérdida virtual y avanza lotes. Abajo, compara la diversidad con la fidelidad a UCT secuencial."}
       controls={
         <>
-          <Slider label="Pérdida virtual $n_{\text{vl}}$" value={vl} min={0} max={6} step={0.5} onChange={setVl} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Virtual loss $n_{\\text{vl}}$" : "Pérdida virtual $n_{\\text{vl}}$"} value={vl} min={0} max={6} step={0.5} onChange={setVl} format={(v) => num(v, 1)} />
           <Segmented
-            label="Hilos por lote"
+            label={en ? "Threads per batch" : "Hilos por lote"}
             value={threads}
             options={[
               { value: '2', label: '2' },
@@ -130,44 +132,44 @@ export default function VirtualLossThreads() {
             ]}
             onChange={setThreads}
           />
-          <Toggle label="Evaluación por lotes (una por hoja distinta)" checked={shared} onChange={setShared} />
-          <Player stepper={stepper} label={(s) => `lote ${s + 1}`} />
+          <Toggle label={en ? "Batched evaluation (one per distinct leaf)" : "Evaluación por lotes (una por hoja distinta)"} checked={shared} onChange={setShared} />
+          <Player stepper={stepper} label={(s) => `${en ? 'batch' : 'lote'} ${s + 1}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Hojas distintas en este lote" value={`${sim.last.unique} de ${T}`} emphasis={sim.last.unique === 1 && T > 1} />
-          <Readout label="Hojas distintas por lote (media de 200 búsquedas)" value={`${num(cur.uniquePerBatch, 2)} de ${T}`} />
-          <Readout label="Elige el hijo central (UCT secuencial)" value={`${num(100 * cur.pBest, 0)} % (${num(100 * seqRef.pBest, 0)} %)`} />
-          <Readout label="Distancia al reparto de UCT secuencial" value={num(cur.tv, 3)} />
-          <Callout tone={tone}>{msg}</Callout>
+          <Readout label={en ? "Distinct leaves in this batch" : "Hojas distintas en este lote"} value={`${sim.last.unique} ${en ? 'of' : 'de'} ${T}`} emphasis={sim.last.unique === 1 && T > 1} />
+          <Readout label={en ? "Distinct leaves per batch (mean of 200 searches)" : "Hojas distintas por lote (media de 200 búsquedas)"} value={`${num(cur.uniquePerBatch, 2)} ${en ? 'of' : 'de'} ${T}`} />
+          <Readout label={en ? "Chooses central child (sequential UCT)" : "Elige el hijo central (UCT secuencial)"} value={`${num(100 * cur.pBest, 0)} % (${num(100 * seqRef.pBest, 0)} %)`} />
+          <Readout label={en ? "Distance from sequential UCT distribution" : "Distancia al reparto de UCT secuencial"} value={num(cur.tv, 3)} />
+          <Callout tone={tone}>{en ? msgEn : msg}</Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${Wd} ${H}`} style={{ display: 'block' }} role="img" aria-label="Árbol de profundidad 3 con los caminos de los hilos del último lote">
+        <svg width="100%" viewBox={`0 0 ${Wd} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? "Depth-3 tree with paths of threads in the last batch" : "Árbol de profundidad 3 con los caminos de los hilos del último lote"}>
           {edges}
           {paths}
           {nodes}
           {hits}
           {leafBars}
           <text x={4} y={H - 4} style={{ font: '400 10px var(--font-sans)', fill: 'var(--viz-text)' }}>
-            barras: valor real de cada hoja (probabilidad de que gane la raíz)
+            {en ? 'bars: true value of each leaf (probability that the root wins)' : 'barras: valor real de cada hoja (probabilidad de que gane la raíz)'}
           </text>
         </svg>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-          {`Según la pérdida virtual, con ${T} hilos (medias de ${SEEDS} búsquedas de ${EVALS} evaluaciones)`}
+          {en ? `By virtual loss, with ${T} threads (means of ${SEEDS} searches of ${EVALS} evaluations)` : `Según la pérdida virtual, con ${T} hilos (medias de ${SEEDS} búsquedas de ${EVALS} evaluaciones)`}
         </div>
         <LineChart
           height={narrow ? 190 : 210}
           endDots={false}
-          x={{ label: 'pérdida virtual', domain: [0, 6] }}
-          y={{ label: 'fracción', domain: [0, 1] }}
+          x={{ label: (en ? "virtual loss" : 'pérdida virtual'), domain: [0, 6] }}
+          y={{ label: (en ? "fraction" : 'fracción'), domain: [0, 1] }}
           marker={vl}
           series={[
-            { name: 'diversidad: hojas distintas / hilos', color: 'var(--viz-1)', points: sweep.map((s) => [s.v, s.uniquePerBatch / T] as [number, number]) },
-            { name: 'calidad: elige el hijo central', color: 'var(--viz-3)', points: sweep.map((s) => [s.v, s.pBest] as [number, number]) },
-            { name: 'fidelidad: distancia TV a UCT secuencial', color: 'var(--viz-8)', points: sweep.map((s) => [s.v, s.tv] as [number, number]) },
+            { name: (en ? "diversity: distinct leaves / threads" : 'diversidad: hojas distintas / hilos'), color: 'var(--viz-1)', points: sweep.map((s) => [s.v, s.uniquePerBatch / T] as [number, number]) },
+            { name: (en ? "quality: chooses central child" : 'calidad: elige el hijo central'), color: 'var(--viz-3)', points: sweep.map((s) => [s.v, s.pBest] as [number, number]) },
+            { name: (en ? "fidelity: TV distance from sequential UCT" : 'fidelidad: distancia TV a UCT secuencial'), color: 'var(--viz-8)', points: sweep.map((s) => [s.v, s.tv] as [number, number]) },
           ]}
         />
       </div>

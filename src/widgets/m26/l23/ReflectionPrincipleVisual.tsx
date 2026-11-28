@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, LineChart, Player, Readout, Slider, Widget, num, pct, rng, useStepper, type Series } from '@/widgets/kit';
 
@@ -58,7 +60,8 @@ export function summarize(sim: Simulation, level: number, steps: number): Summar
   return { grid, bridge, gridSe: Math.sqrt(grid * (1 - grid) / (PATHS - 1)), bridgeSe: Math.sqrt(Math.max(0, bridgeSquares / PATHS - bridge * bridge) / (PATHS - 1)), example, hitIndex };
 }
 
-export default function ReflectionPrincipleVisual() {
+export default function ReflectionPrincipleVisual({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [level, setLevel] = useState(INITIAL_LEVEL);
   const [power, setPower] = useState(INITIAL_POWER);
   const [seed, setSeed] = useState(INITIAL_SEED);
@@ -78,32 +81,32 @@ export default function ReflectionPrincipleVisual() {
     for (let i = hit; i <= stepper.step; i++) reflected.push([i / steps, 2 * level - path[i]]);
   }
   const series: Series[] = [
-    { name: 'Trayectoria interpolada', color: 'var(--viz-1)', points: shownOriginal },
-    { name: 'Reflejo después del cruce interpolado', color: 'var(--viz-3)', points: reflected },
-    { name: 'Barrera a', color: 'var(--ink-2)', dashed: true, points: [[0, level], [1, level]] },
+    { name: tr("Trayectoria interpolada"), color: 'var(--viz-1)', points: shownOriginal },
+    { name: tr("Reflejo después del cruce interpolado"), color: 'var(--viz-3)', points: reflected },
+    { name: tr("Barrera a"), color: 'var(--ink-2)', dashed: true, points: [[0, level], [1, level]] },
   ];
   const allY = path ? [...path, ...path.slice(hit).map((y) => 2 * level - y), level] : [0, level];
   const yMin = Math.min(...allY) - 0.2, yMax = Math.max(...allY) + 0.2;
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.3rem' };
-  return <Widget layout="bottom" hint="Reproduce la trayectoria, cambia la barrera y refina la malla. Compara el conteo de nodos con la corrección por puentes." onReset={() => { setSeed(INITIAL_SEED); setLevel(INITIAL_LEVEL); setPower(INITIAL_POWER); stepper.setPlaying(false); stepper.setStep(2 ** INITIAL_POWER); }} controls={<>
-    <Slider label="Barrera a" value={level} min={0.3} max={2} step={0.1} onChange={(value) => { setLevel(value); stepper.setPlaying(false); stepper.setStep(steps); }} />
-    <Slider label="Número de intervalos, 2ᵏ" value={power} min={3} max={7} step={1} onChange={(value) => { setPower(value); stepper.setPlaying(false); stepper.setStep(2 ** value); }} format={(value) => String(2 ** value)} />
-    <Button onClick={() => { setSeed((previous) => previous + 1); stepper.setPlaying(false); stepper.setStep(steps); }}>Nueva muestra</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Reproduce la trayectoria, cambia la barrera y refina la malla. Compara el conteo de nodos con la corrección por puentes.")} onReset={() => { setSeed(INITIAL_SEED); setLevel(INITIAL_LEVEL); setPower(INITIAL_POWER); stepper.setPlaying(false); stepper.setStep(2 ** INITIAL_POWER); }} controls={<>
+    <Slider label={tr("Barrera a")} value={level} min={0.3} max={2} step={0.1} onChange={(value) => { setLevel(value); stepper.setPlaying(false); stepper.setStep(steps); }} />
+    <Slider label={tr("Número de intervalos, 2ᵏ")} value={power} min={3} max={7} step={1} onChange={(value) => { setPower(value); stepper.setPlaying(false); stepper.setStep(2 ** value); }} format={(value) => String(2 ** value)} />
+    <Button onClick={() => { setSeed((previous) => previous + 1); stepper.setPlaying(false); stepper.setStep(steps); }}>{""}{tr("Nueva muestra")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Cruzan en nodos" value={pct(result.grid, 1)} />
-    <Readout label="Con puentes" value={pct(result.bridge, 1)} />
-    <Readout label="Teoría continua" value={pct(theoretical, 1)} />
-    <Readout label="Error estándar nodos" value={pct(result.gridSe, 2)} />
-    <Readout label="Error estándar puentes" value={pct(result.bridgeSe, 2)} />
-    <Readout label="Trayectorias" value={String(PATHS)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Cruzan en nodos")} value={pct(result.grid, 1)} />
+    <Readout label={tr("Con puentes")} value={pct(result.bridge, 1)} />
+    <Readout label={tr("Teoría continua")} value={pct(theoretical, 1)} />
+    <Readout label={tr("Error estándar nodos")} value={pct(result.gridSe, 2)} />
+    <Readout label={tr("Error estándar puentes")} value={pct(result.bridgeSe, 2)} />
+    <Readout label={tr("Trayectorias")} value={String(PATHS)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={paragraph}>La trayectoria azul es la primera de la muestra que supera la barrera en un nodo. La curva verde refleja su interpolación lineal una vez que esta alcanza a. Su tiempo de cruce es el de esa interpolación, no el primer cruce browniano continuo.</p>
-    <LineChart series={series} x={{ label: 'tiempo t', domain: [0, 1] }} y={{ domain: [yMin, yMax] }} height={260} hover={false} endDots={false} />
-    <Player stepper={stepper} label={(step) => `nodo ${step} de ${steps}`} />
-    <p style={paragraph}>{path && crossingTime !== null ? `En esta interpolación el cruce ocurre en t ≈ ${num(crossingTime, 3)}; su extremo original es ${num(path[steps], 3)} y el reflejado ${num(2 * level - path[steps], 3)}. La selección de esta trayectoria por haber cruzado no representa una muestra incondicional.` : 'Ninguna trayectoria de esta muestra cruza en los nodos; genera otra muestra o reduce la barrera.'}</p>
-    <p style={paragraph}>Para el browniano continuo, reflejar después del primer cruce real intercambia las trayectorias que terminan por encima de a con las que han cruzado y terminan por debajo. Así P(máximo hasta 1 ≥ a) = 2[1 − Φ(a)]. La figura muestra solo una aproximación lineal y no demuestra esa biyección continua.</p>
-    <p style={paragraph}>Simulamos {PATHS} trayectorias independientes en [0, 1] con incrementos normales de varianza 1/128; una malla más gruesa usa los mismos nodos. Contar solo nodos omite cruces entre ellos y subestima la probabilidad continua. Dados dos extremos x, y &lt; a separados por h, la probabilidad de cruce del puente es exp[−2(a−x)(a−y)/h]; si un extremo alcanza la barrera es 1. Promediamos la probabilidad condicional de al menos un cruce, combinando los puentes independientes entre nodos. Los errores estándar expresan variación Monte Carlo, no una cota garantizada. Φ se calcula con error absoluto inferior a 0,000000075.</p>
-    <p style={paragraph}>Referencia: <a href="https://web.ma.utexas.edu/users/gordanz/notes/brownian_motion.pdf" target="_blank" rel="noreferrer">notas sobre movimiento browniano, principio de reflexión y puentes</a>.</p>
+    <p style={paragraph}>{""}{tr("La trayectoria azul es la primera de la muestra que supera la barrera en un nodo. La curva verde refleja su interpolación lineal una vez que esta alcanza a. Su tiempo de cruce es el de esa interpolación, no el primer cruce browniano continuo.")}{""}</p>
+    <LineChart series={series} x={{ label: tr("tiempo t"), domain: [0, 1] }} y={{ domain: [yMin, yMax] }} height={260} hover={false} endDots={false} />
+    <Player locale={locale} stepper={stepper} label={(step) => `${en ? "node" : "nodo"} ${step} ${en ? "of" : "de"} ${steps}`} />
+    <p style={paragraph}>{path && crossingTime !== null ? en ? `In this interpolation crossing occurs at t ≈ ${num(crossingTime, 3)}; its original endpoint is ${num(path[steps], 3)} and reflected endpoint ${num(2 * level - path[steps], 3)}. Selecting this path because it crossed does not represent an unconditional sample.` : `En esta interpolación el cruce ocurre en t ≈ ${num(crossingTime, 3)}; su extremo original es ${num(path[steps], 3)} y el reflejado ${num(2 * level - path[steps], 3)}. La selección de esta trayectoria por haber cruzado no representa una muestra incondicional.` : tr("Ninguna trayectoria de esta muestra cruza en los nodos; genera otra muestra o reduce la barrera.")}</p>
+    <p style={paragraph}>{""}{tr("Para el browniano continuo, reflejar después del primer cruce real intercambia las trayectorias que terminan por encima de a con las que han cruzado y terminan por debajo. Así P(máximo hasta 1 ≥ a) = 2[1 − Φ(a)]. La figura muestra solo una aproximación lineal y no demuestra esa biyección continua.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Simulamos")}{" "}{PATHS} {""}{tr("trayectorias independientes en [0, 1] con incrementos normales de varianza 1/128; una malla más gruesa usa los mismos nodos. Contar solo nodos omite cruces entre ellos y subestima la probabilidad continua. Dados dos extremos x, y < a separados por h, la probabilidad de cruce del puente es exp[−2(a−x)(a−y)/h]; si un extremo alcanza la barrera es 1. Promediamos la probabilidad condicional de al menos un cruce, combinando los puentes independientes entre nodos. Los errores estándar expresan variación Monte Carlo, no una cota garantizada. Φ se calcula con error absoluto inferior a 0,000000075.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Referencia:")}{" "}<a href="https://web.ma.utexas.edu/users/gordanz/notes/brownian_motion.pdf" target="_blank" rel="noreferrer">{""}{tr("notas sobre movimiento browniano, principio de reflexión y puentes")}{""}</a>.</p>
   </Widget>;
 }

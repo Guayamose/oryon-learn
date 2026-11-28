@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Curve, Legend, Plot, PointMark, Readout, Segment, Slider, Toggle, Widget, num, r2, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -93,7 +95,9 @@ function Labels({ xTicks, yTicks, xAt, labelY, digits = 1, xDigits = digits }: {
   </g>;
 }
 
-function Correlogram({ title, values, color }: { title: string; values: number[]; color: string }) {
+function Correlogram({ title, values, color, locale = 'es' }: { title: string; values: number[]; color: string; locale?: Locale }) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   return <div style={{ minWidth: 0 }}>
     <p style={{ margin: '0.4rem 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{title}</p>
     <Plot x={[-5, LAGS + 1]} y={[-1.4, 1.15]} axes={false} equal={false} height={210} grid="major" xStep={5} yStep={0.5} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={title}>
@@ -101,7 +105,7 @@ function Correlogram({ title, values, color }: { title: string; values: number[]
       <Segment from={[0, 0]} to={[LAGS, 0]} color="var(--ink-2)" width={1} />
       {values.map((value, lag) => <Segment key={lag} from={[lag, 0]} to={[lag, value]} color={color} width={3} />)}
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Retardo mensual</div>
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Retardo mensual")}{""}</div>
   </div>;
 }
 
@@ -119,7 +123,9 @@ function SurfaceCells({ values, min, max }: { values: number[][]; min: number; m
 }
 
 /** ACF, PACF y superficie de un modelo explícito sobre la serie seleccionada. */
-export default function AirlineModelExplorer() {
+export default function AirlineModelExplorer({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [useLog, setUseLog] = useState(true);
   const [regular, setRegular] = useState(true);
   const [seasonal, setSeasonal] = useState(true);
@@ -147,51 +153,47 @@ export default function AirlineModelExplorer() {
   const pad = Math.max((high - low) * 0.13, 1e-6);
   const points: Vec2[] = data.map((value, i) => [i + 1, value]);
   const axisDigits = useLog ? 2 : 1;
-  return <Widget layout="bottom" hint="Activa logaritmo y diferencias; compara las firmas y mueve θ y Θ sobre la superficie." onReset={() => { setUseLog(true); setRegular(true); setSeasonal(true); setTheta(-0.4); setThetaSeasonal(-0.4); }} controls={<>
-    <Toggle label="Logaritmo" checked={useLog} onChange={setUseLog} />
-    <Toggle label="Diferencia regular (1−B)" checked={regular} onChange={setRegular} />
-    <Toggle label="Diferencia estacional (1−B¹²)" checked={seasonal} onChange={setSeasonal} />
-    <Slider label="MA regular θ" value={theta} min={-0.9} max={0.9} step={0.1} onChange={setTheta} />
-    <Slider label="MA estacional Θ" value={Theta} min={-0.9} max={0.9} step={0.1} onChange={setThetaSeasonal} />
+  return <Widget locale={locale} layout="bottom" hint={tr("Activa logaritmo y diferencias; compara las firmas y mueve θ y Θ sobre la superficie.")} onReset={() => { setUseLog(true); setRegular(true); setSeasonal(true); setTheta(-0.4); setThetaSeasonal(-0.4); }} controls={<>
+    <Toggle label={tr("Logaritmo")} checked={useLog} onChange={setUseLog} />
+    <Toggle label={tr("Diferencia regular (1−B)")} checked={regular} onChange={setRegular} />
+    <Toggle label={tr("Diferencia estacional (1−B¹²)")} checked={seasonal} onChange={setSeasonal} />
+    <Slider label={tr("MA regular θ")} value={theta} min={-0.9} max={0.9} step={0.1} onChange={setTheta} />
+    <Slider label={tr("MA estacional Θ")} value={Theta} min={-0.9} max={0.9} step={0.1} onChange={setThetaSeasonal} />
   </>} readouts={<>
-    <Readout label="Observaciones en la serie actual" value={String(data.length)} />
-    <Readout label="Log-verosimilitud del punto" value={num(selected, 2)} />
-    <Readout label="Máximo de la cuadrícula" value={num(surface.max, 2)} />
-    <Readout label="θ y Θ del máximo de cuadrícula" value={`${num(surface.bestTheta, 1)}, ${num(surface.bestSeasonal, 1)}`} />
-    <Readout label="Diferencia frente al máximo" value={num(selected - surface.max, 2)} />
+    <Readout label={tr("Observaciones en la serie actual")} value={String(data.length)} />
+    <Readout label={tr("Log-verosimilitud del punto")} value={num(selected, 2)} />
+    <Readout label={tr("Máximo de la cuadrícula")} value={num(surface.max, 2)} />
+    <Readout label={tr("θ y Θ del máximo de cuadrícula")} value={`${num(surface.bestTheta, 1)}, ${num(surface.bestSeasonal, 1)}`} />
+    <Readout label={tr("Diferencia frente al máximo")} value={num(selected - surface.max, 2)} />
   </>}>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      AirPassengers contiene 144 totales mensuales de 1949 a 1960, en miles de pasajeros; son los mismos datos de la lección anterior. Fuente: <a href="https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/AirPassengers.html" target="_blank" rel="noreferrer">R Datasets</a>. Las diferencias pierden una y doce observaciones, respectivamente; aquí el eje de tiempo empieza en la primera observación transformada disponible.
-    </p>
+      {"\n      "}{tr("AirPassengers contiene 144 totales mensuales de 1949 a 1960, en miles de pasajeros; son los mismos datos de la lección anterior. Fuente:")}{" "}<a href="https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/AirPassengers.html" target="_blank" rel="noreferrer">R Datasets</a>{""}{tr(". Las diferencias pierden una y doce observaciones, respectivamente; aquí el eje de tiempo empieza en la primera observación transformada disponible.")}{"\n    "}</p>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 265px), 1fr))', gap: '0.7rem' }}>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Serie después de las operaciones elegidas</p>
-        <Plot x={[-30, data.length + 5]} y={[low - 2.5 * pad, high + pad]} axes={false} grid="major" xStep={50} equal={false} height={210} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Serie de pasajeros tras la transformación seleccionada">
+        <p style={{ margin: '0.4rem 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Serie después de las operaciones elegidas")}{""}</p>
+        <Plot x={[-30, data.length + 5]} y={[low - 2.5 * pad, high + pad]} axes={false} grid="major" xStep={50} equal={false} height={210} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Serie de pasajeros tras la transformación seleccionada")}>
           <Labels xTicks={[0, 50, 100]} yTicks={[low, (low + high) / 2, high]} xAt={0} labelY={low - 1.5 * pad} digits={axisDigits} xDigits={0} />
           <Curve points={points} color="var(--viz-1)" width={1.6} />
         </Plot>
-        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Observación transformada</div>
+        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Observación transformada")}{""}</div>
       </div>
-      <Correlogram title="ACF muestral" values={acf} color="var(--viz-2)" />
-      <Correlogram title="PACF muestral" values={pacf} color="var(--viz-3)" />
+      <Correlogram locale={locale} title={tr("ACF muestral")} values={acf} color="var(--viz-2)" />
+      <Correlogram locale={locale} title={tr("PACF muestral")} values={pacf} color="var(--viz-3)" />
     </div>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      La ACF usa autocovarianzas centradas con divisor n; la PACF se calcula a partir de ellas mediante Durbin-Levinson. El aspecto de una sola muestra no identifica automáticamente un orden. El modelo de aerolíneas se aplica habitualmente al logaritmo con ambas diferencias: su componente MA tiene retardos 0, 1, 12 y 13.
-    </p>
-    <p style={{ margin: '0.7rem 0.4rem 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Superficie de log-verosimilitud del vector seleccionado</p>
-    <Plot x={[-1.3, 1.05]} y={[-1.3, 1.05]} axes={false} equal={false} height={270} grid={false} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Superficie de verosimilitud en el plano θ y Θ">
+      {"\n      "}{tr("La ACF usa autocovarianzas centradas con divisor n; la PACF se calcula a partir de ellas mediante Durbin-Levinson. El aspecto de una sola muestra no identifica automáticamente un orden. El modelo de aerolíneas se aplica habitualmente al logaritmo con ambas diferencias: su componente MA tiene retardos 0, 1, 12 y 13.")}{"\n    "}</p>
+    <p style={{ margin: '0.7rem 0.4rem 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Superficie de log-verosimilitud del vector seleccionado")}{""}</p>
+    <Plot x={[-1.3, 1.05]} y={[-1.3, 1.05]} axes={false} equal={false} height={270} grid={false} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Superficie de verosimilitud en el plano θ y Θ")}>
       <SurfaceCells values={surface.values} min={surface.min} max={surface.max} />
       <Labels xTicks={[-0.8, -0.4, 0, 0.4, 0.8]} yTicks={[-0.8, -0.4, 0, 0.4, 0.8]} xAt={-0.95} labelY={-1.12} />
       <PointMark at={[surface.bestTheta, surface.bestSeasonal]} color="var(--viz-3)" r={5} />
       <PointMark at={[theta, Theta]} color="var(--viz-2)" r={6} hollow />
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>θ horizontal; Θ vertical. Un tono más intenso indica mayor log-verosimilitud.</div>
-    <Legend items={[{ label: 'Punto elegido', color: 'var(--viz-2)', kind: 'dot' }, { label: 'Máximo de cuadrícula', color: 'var(--viz-3)', kind: 'dot' }]} />
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("θ horizontal; Θ vertical. Un tono más intenso indica mayor log-verosimilitud.")}{""}</div>
+    <Legend items={[{ label: tr("Punto elegido"), color: 'var(--viz-2)', kind: 'dot' }, { label: tr("Máximo de cuadrícula"), color: 'var(--viz-3)', kind: 'dot' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      Para cada par se supone que el vector actual tiene media cero y covarianza exacta de (1+θB)(1+ΘB¹²)ε, con innovación gaussiana; σ² se maximiza analíticamente. La densidad conjunta se calcula por Cholesky bandeado, sin fijar innovaciones iniciales a cero. La cuadrícula va de −0.9 a 0.9 en pasos de 0.1 y su máximo no es un óptimo continuo.
-    </p>
+      {"\n      "}{tr("Para cada par se supone que el vector actual tiene media cero y covarianza exacta de (1+θB)(1+ΘB¹²)ε, con innovación gaussiana; σ² se maximiza analíticamente. La densidad conjunta se calcula por Cholesky bandeado, sin fijar innovaciones iniciales a cero. La cuadrícula va de −0.9 a 0.9 en pasos de 0.1 y su máximo no es un óptimo continuo.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Esta es la verosimilitud del vector transformado o diferenciado seleccionado, sin modelar los valores iniciales en niveles; no incluye un jacobiano de transformación ni una verosimilitud completa de los niveles originales. Al cambiar la transformación o las diferencias cambia el vector observado: no uses estas cifras para comparar directamente modelos entre esas opciones. El mapa es descriptivo, no una región de confianza.
-    </p>
+      {"\n      "}{tr("Esta es la verosimilitud del vector transformado o diferenciado seleccionado, sin modelar los valores iniciales en niveles; no incluye un jacobiano de transformación ni una verosimilitud completa de los niveles originales. Al cambiar la transformación o las diferencias cambia el vector observado: no uses estas cifras para comparar directamente modelos entre esas opciones. El mapa es descriptivo, no una región de confianza.")}{"\n    "}</p>
   </Widget>;
 }

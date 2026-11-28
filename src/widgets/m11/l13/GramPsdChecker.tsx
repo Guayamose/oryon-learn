@@ -43,7 +43,8 @@ const pow10 = (e: number) => `10${String(e).split('').map((ch) => SUP[ch] ?? ch)
 const dot = (u: P2, v: P2) => u[0] * v[0] + u[1] * v[1];
 const dist = (u: P2, v: P2) => Math.hypot(u[0] - v[0], u[1] - v[1]);
 
-export default function GramPsdChecker() {
+export default function GramPsdChecker({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [base, setBase] = useState<Base>(INIT.base);
@@ -152,14 +153,14 @@ export default function GramPsdChecker() {
   }
 
   const status = (() => {
-    if (!ok) return { tone: 'warn' as const, text: 'No se puede normalizar: algún $k(\\vb{x}, \\vb{x}) \\le 0$, y $\\sqrt{k(\\vb{x}, \\vb{x})\\,k(\\vb{z}, \\vb{z})}$ no existe.' };
+    if (!ok) return { tone: 'warn' as const, text: (en ? 'Cannot normalize: some $k(\\vb{x}, \\vb{x}) \\le 0$, and $\\sqrt{k(\\vb{x}, \\vb{x})\\,k(\\vb{z}, \\vb{z})}$ does not exist.' : 'No se puede normalizar: algún $k(\\vb{x}, \\vb{x}) \\le 0$, y $\\sqrt{k(\\vb{x}, \\vb{x})\\,k(\\vb{z}, \\vb{z})}$ no existe.') };
     if (nNeg > 0)
       return {
         tone: 'warn' as const,
-        text: `No es un kernel: ${nNeg} autovalor${nNeg > 1 ? 'es' : ''} negativo${nNeg > 1 ? 's' : ''}. Con $\\vb{c}$ el autovector de $\\lambda_{\\min}$, $\\sum_{ij} c_i c_j k(\\vb{x}_i, \\vb{x}_j) = ${sci(quad, 3)} < 0$, y si fuera $k = \\phi\\T\\phi$ eso sería $\\norm{\\sum_i c_i \\phi(\\vb{x}_i)}^2 \\ge 0$.`,
+        text: (en ? `Not a kernel: ${nNeg} negative eigenvalue${nNeg > 1 ? 's' : ''}. With $\\vb{c}$ the eigenvector of $\\lambda_{\\min}$, $\\sum_{ij} c_i c_j k(\\vb{x}_i, \\vb{x}_j) = ${sci(quad, 3)} < 0$, and if $k = \\phi\\T\\phi$ this would be $\\norm{\\sum_i c_i \\phi(\\vb{x}_i)}^2 \\ge 0$.` : `No es un kernel: ${nNeg} autovalor${nNeg > 1 ? 'es' : ''} negativo${nNeg > 1 ? 's' : ''}. Con $\\vb{c}$ el autovector de $\\lambda_{\\min}$, $\\sum_{ij} c_i c_j k(\\vb{x}_i, \\vb{x}_j) = ${sci(quad, 3)} < 0$, y si fuera $k = \\phi\\T\\phi$ eso sería $\\norm{\\sum_i c_i \\phi(\\vb{x}_i)}^2 \\ge 0$.`),
       };
-    if (roundOff) return { tone: 'good' as const, text: `Semidefinida positiva salvo redondeo: $\\lambda_{\\min} = ${sci(lmin, 2)}$ es del orden de $10^{-16}\\,\\lambda_{\\max}$.` };
-    return { tone: 'good' as const, text: 'Semidefinida positiva en estos puntos: compatible con un kernel válido (cambia los puntos para ponerlo a prueba).' };
+    if (roundOff) return { tone: 'good' as const, text: (en ? `Positive semidefinite except for rounding: $\\lambda_{\\min} = ${sci(lmin, 2)}$ is of order $10^{-16}\\,\\lambda_{\\max}$.` : `Semidefinida positiva salvo redondeo: $\\lambda_{\\min} = ${sci(lmin, 2)}$ es del orden de $10^{-16}\\,\\lambda_{\\max}$.`) };
+    return { tone: 'good' as const, text: (en ? 'Positive semidefinite on these points: consistent with a valid kernel (change the points to test it).' : 'Semidefinida positiva en estos puntos: compatible con un kernel válido (cambia los puntos para ponerlo a prueba.') };
   })();
 
   const reset = () => {
@@ -178,15 +179,15 @@ export default function GramPsdChecker() {
   return (
     <Widget
       onReset={reset}
-      hint="Cambia la función, sus parámetros o la composición, y pulsa «Otros puntos». Un autovalor negativo basta para descartarla."
+      hint={en ? "Change the function, parameters or composition and click “Other points”. One negative eigenvalue suffices to rule it out." : "Cambia la función, sus parámetros o la composición, y pulsa «Otros puntos». Un autovalor negativo basta para descartarla."}
       controls={
         <>
-          <Select label="Función" value={base} options={BASES} onChange={setBase} />
-          <ControlGroup title="Parámetros">
+          <Select label={en ? "Function" : "Función"} value={base} options={en ? BASES.map((x) => ({ ...x, label: x.label.replace('Sigmoide', 'Sigmoid').replace('Polinómico', 'Polynomial').replace('Exponencial', 'Exponential').replace('Distancia negativa', 'Negative distance').replace('Intersección', 'Intersection') })) : BASES} onChange={setBase} />
+          <ControlGroup title={en ? "Parameters" : "Parámetros"}>
             {(base === 'rbf' || base === 'expdist') && <Slider label="$\gamma$" value={lgG} min={-1} max={1.5} step={0.05} onChange={setLgG} format={(v) => (10 ** v).toPrecision(2)} />}
             {base === 'poly' && (
               <>
-                <Slider label="Grado $p$" value={p} min={1} max={5} step={1} onChange={setP} />
+                <Slider label={en ? "Degree $p$" : "Grado $p$"} value={p} min={1} max={5} step={1} onChange={setP} />
                 <Slider label="$c$" value={c} min={-1} max={2} step={0.05} onChange={setC} />
               </>
             )}
@@ -196,20 +197,20 @@ export default function GramPsdChecker() {
                 <Slider label="$c$" value={sc} min={-2} max={2} step={0.05} onChange={setSc} />
               </>
             )}
-            {(base === 'min' || base === 'negdist') && <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>Sin parámetros.</div>}
+            {(base === 'min' || base === 'negdist') && <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'No parameters.' : 'Sin parámetros.'}</div>}
           </ControlGroup>
-          <Select label="Composición" value={op} options={OPS} onChange={setOp} />
-          <Slider label="Puntos $n$" value={n} min={4} max={40} step={1} onChange={setN} />
+          <Select label={en ? "Composition" : "Composición"} value={op} options={en ? OPS.map((x) => ({ ...x, label: x.value === 'norm' ? 'normalized' : x.label })) : OPS} onChange={setOp} />
+          <Slider label={en ? "Points $n$" : "Puntos $n$"} value={n} min={4} max={40} step={1} onChange={setN} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'end' }}>
-            <Button onClick={() => setSeed(seed + 1)}>Otros puntos</Button>
+            <Button onClick={() => setSeed(seed + 1)}>{en ? 'Other points' : 'Otros puntos'}</Button>
           </div>
           <Segmented
-            label="Escala del espectro"
+            label={en ? "Spectrum scale" : "Escala del espectro"}
             value={scale}
             onChange={setScale}
             options={[
-              { value: 'log', label: 'Log. con signo' },
-              { value: 'lin', label: 'Lineal' },
+              { value: 'log', label: en ? "Signed log" : "Log. con signo" },
+              { value: 'lin', label: en ? "Linear" : "Lineal" },
             ]}
           />
         </>
@@ -218,8 +219,8 @@ export default function GramPsdChecker() {
         <>
           <Readout label="$\lambda_{\max}$" value={eig ? sci(lmax, 3) : '−'} />
           <Readout label="$\lambda_{\min}$" value={eig ? sci(lmin, 3) : '−'} color={nNeg > 0 ? 'var(--viz-8)' : undefined} emphasis />
-          <Readout label="Autovalores negativos" value={eig ? `${nNeg} de ${n}` : '−'} />
-          <Readout label="Traza $= \sum_i \lambda_i$" value={sci(trace, 3)} />
+          <Readout label={en ? "Negative eigenvalues" : "Autovalores negativos"} value={eig ? `${nNeg} ${en ? 'of' : 'de'} ${n}` : '−'} />
+          <Readout label={en ? "Trace $= \\sum_i \\lambda_i$" : "Traza $= \\sum_i \\lambda_i$"} value={sci(trace, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -229,9 +230,9 @@ export default function GramPsdChecker() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: twoCol ? 'minmax(0, auto) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.75rem 1.5rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Matriz de Gram $K_{ij} = k(\\vb{x}_i, \\vb{x}_j)$, ${n} × ${n}`} />
+            <RichText text={en ? `Gram matrix $K_{ij} = k(\\vb{x}_i, \\vb{x}_j)$, ${n} × ${n}` : `Matriz de Gram $K_{ij} = k(\\vb{x}_i, \\vb{x}_j)$, ${n} × ${n}`} />
           </div>
-          <svg viewBox={`0 0 ${side} ${side}`} width={side} height={side} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Mapa de calor de la matriz de Gram">
+          <svg viewBox={`0 0 ${side} ${side}`} width={side} height={side} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? "Gram matrix heatmap" : "Mapa de calor de la matriz de Gram"}>
             {Array.from({ length: n }, (_, i) =>
               Array.from({ length: n }, (_, j) => (
                 <rect key={`${i}-${j}`} x={r2(j * cell)} y={r2(i * cell)} width={r2(cell + 0.4)} height={r2(cell + 0.4)} fill={heat(K[i * n + j])} />
@@ -240,16 +241,16 @@ export default function GramPsdChecker() {
           </svg>
           <Legend
             items={[
-              { label: `$K_{ij} < 0$ (mínimo ${sci(Math.min(...K), 2)})`, color: 'var(--div-neg)', kind: 'area' },
-              { label: `$K_{ij} > 0$ (máximo ${sci(Math.max(...K), 2)})`, color: 'var(--div-pos)', kind: 'area' },
+              { label: `$K_{ij} < 0$ (${en ? 'minimum' : 'mínimo'} ${sci(Math.min(...K), 2)})`, color: 'var(--div-neg)', kind: 'area' },
+              { label: `$K_{ij} > 0$ (${en ? 'maximum' : 'máximo'} ${sci(Math.max(...K), 2)})`, color: 'var(--div-pos)', kind: 'area' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Espectro de $\mat{K}$, de mayor a menor: en rojo, los autovalores negativos" />
+            <RichText text={en ? "Spectrum of $\\mat{K}$, largest to smallest: negative eigenvalues in red" : "Espectro de $\\mat{K}$, de mayor a menor: en rojo, los autovalores negativos"} />
           </div>
-          <svg viewBox={`0 0 ${SW} ${SH}`} width={SW} height={SH} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Autovalores de la matriz de Gram">
+          <svg viewBox={`0 0 ${SW} ${SH}`} width={SW} height={SH} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? "Eigenvalues of the Gram matrix" : "Autovalores de la matriz de Gram"}>
             {ticks.map((t, i) => (
               <g key={i}>
                 <line x1={m.l} x2={SW - m.r} y1={syS(t.v)} y2={syS(t.v)} stroke={t.v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} strokeWidth={t.v === 0 ? 1.25 : 1} />
@@ -275,12 +276,12 @@ export default function GramPsdChecker() {
               );
             })}
             <text x={r2((m.l + SW - m.r) / 2)} y={SH - 5} textAnchor="middle" style={{ ...TXT, fill: 'var(--ink-2)' }}>
-              índice del autovalor
+              {en ? 'eigenvalue index' : 'índice del autovalor'}
             </text>
           </svg>
           {scale === 'log' && (
             <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.2rem 0 0 0.25rem' }}>
-              <RichText text={`Escala logarítmica con signo: los $|\\lambda|$ menores que ${sci(floor, 1)} se dibujan como 0.`} />
+              <RichText text={en ? `Signed log scale: $|\\lambda|$ below ${sci(floor, 1)} are drawn as 0.` : `Escala logarítmica con signo: los $|\\lambda|$ menores que ${sci(floor, 1)} se dibujan como 0.`} />
             </div>
           )}
         </div>

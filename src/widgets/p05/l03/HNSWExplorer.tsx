@@ -67,7 +67,8 @@ function search(q: { x: number; y: number }, m: number, ef: number) {
   return { upperGraph, baseGraph, frames, expanded, entry, found: best[0], exact };
 }
 
-export default function HNSWExplorer() {
+export default function HNSWExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [m, setM] = useState(2);
   const [ef, setEf] = useState(2);
   const [qx, setQx] = useState(0.55);
@@ -89,27 +90,27 @@ export default function HNSWExplorer() {
   const reset = () => { setM(2); setEf(2); setQx(0.55); setQy(0.9); setPlaying(false); setStep(result.frames.length - 1); };
 
   return <Widget layout="bottom" onReset={reset}
-    hint="Con ef = 2 la búsqueda se queda en el nodo 12 y pierde el 17: sube ef a 4. Luego baja M a 1 y verás que ningún ef lo arregla."
+    hint={english ? 'With ef = 2 search stops at node 12 and misses 17: raise ef to 4. Then lower M to 1 and see that no ef fixes it.' : 'Con ef = 2 la búsqueda se queda en el nodo 12 y pierde el 17: sube ef a 4. Luego baja M a 1 y verás que ningún ef lo arregla.'}
     controls={<>
-      <Slider label="M: vecinos propuestos por nodo" value={m} min={1} max={4} step={1} onChange={setM} format={(v) => String(v)} />
-      <Slider label="ef: candidatos retenidos" value={ef} min={1} max={8} step={1} onChange={setEf} format={(v) => String(v)} />
-      <Slider label="Consulta horizontal" value={qx} min={0} max={1} step={0.05} onChange={setQx} />
-      <Slider label="Consulta vertical" value={qy} min={0} max={1} step={0.05} onChange={setQy} />
+      <Slider label={english ? 'M: neighbors proposed per node' : 'M: vecinos propuestos por nodo'} value={m} min={1} max={4} step={1} onChange={setM} format={(v) => String(v)} />
+      <Slider label={english ? 'ef: retained candidates' : 'ef: candidatos retenidos'} value={ef} min={1} max={8} step={1} onChange={setEf} format={(v) => String(v)} />
+      <Slider label={english ? 'Horizontal query' : 'Consulta horizontal'} value={qx} min={0} max={1} step={0.05} onChange={setQx} />
+      <Slider label={english ? 'Vertical query' : 'Consulta vertical'} value={qy} min={0} max={1} step={0.05} onChange={setQy} />
     </>}
     readouts={<>
-      <Readout label="Entrada en la base" value={`nodo ${result.entry}`} />
-      <Readout label="Nodos evaluados en la capa visible" value={String(seen.size)} />
-      <Readout label="Nodo explorado en este paso" value={`nodo ${frame.current}`} />
-      <Readout label="Vecino aproximado al terminar" value={`nodo ${result.found}`} />
-      <Readout label="Vecino exacto" value={`nodo ${result.exact}`} emphasis />
-      <Readout label="¿Coinciden?" value={result.found === result.exact ? 'Sí' : 'No'} />
+      <Readout label={english ? 'Base entry' : 'Entrada en la base'} value={`${english ? 'node' : 'nodo'} ${result.entry}`} />
+      <Readout label={english ? 'Nodes evaluated in visible layer' : 'Nodos evaluados en la capa visible'} value={String(seen.size)} />
+      <Readout label={english ? 'Node explored at this step' : 'Nodo explorado en este paso'} value={`${english ? 'node' : 'nodo'} ${frame.current}`} />
+      <Readout label={english ? 'Approximate neighbor at finish' : 'Vecino aproximado al terminar'} value={`${english ? 'node' : 'nodo'} ${result.found}`} />
+      <Readout label={english ? 'Exact neighbor' : 'Vecino exacto'} value={`${english ? 'node' : 'nodo'} ${result.exact}`} emphasis />
+      <Readout label={english ? 'Do they match?' : '¿Coinciden?'} value={result.found === result.exact ? (english ? 'Yes' : 'Sí') : 'No'} />
     </>}
   >
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0 0 0.5rem' }}>
-      Modelo didáctico reproducible: 20 puntos de una rejilla 5 por 4; los índices divisibles por 4 forman la capa superior. En cada capa, cada nodo propone sus M vecinos euclídeos más próximos y las aristas se hacen bidireccionales. No es una construcción HNSW de biblioteca: M no limita aquí el grado después de simetrizar y las alturas no son aleatorias.
+      {english ? 'Reproducible teaching model: 20 points in a 5 by 4 grid; indices divisible by 4 form the upper layer. In each layer, each node proposes its M nearest Euclidean neighbors and edges become bidirectional. This is not a library HNSW construction: M does not limit degree after symmetrization here, and heights are not random.' : 'Modelo didáctico reproducible: 20 puntos de una rejilla 5 por 4; los índices divisibles por 4 forman la capa superior. En cada capa, cada nodo propone sus M vecinos euclídeos más próximos y las aristas se hacen bidireccionales. No es una construcción HNSW de biblioteca: M no limita aquí el grado después de simetrizar y las alturas no son aleatorias.'}
     </p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} role="img" aria-label={`Capa ${layer === 'base' ? 'base' : 'superior'}, consulta y nodos examinados`} style={{ display: 'block', maxWidth: '100%' }}>
+      <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} role="img" aria-label={english ? `${layer === 'base' ? 'Base' : 'Upper'} layer, query and examined nodes` : `Capa ${layer === 'base' ? 'base' : 'superior'}, consulta y nodos examinados`} style={{ display: 'block', maxWidth: '100%' }}>
         {ids.flatMap((id) => (edges.get(id) ?? []).filter((n) => n > id).map((n) => <line key={`${id}-${n}`} x1={sx(NODES[id].x)} y1={sy(NODES[id].y)} x2={sx(NODES[n].x)} y2={sy(NODES[n].y)} stroke="var(--line-strong)" strokeWidth={1.5} />))}
         {layer === 'upper' && frame.path.slice(1).map((id, i) => <line key={`path-${id}`} x1={sx(NODES[frame.path[i]].x)} y1={sy(NODES[frame.path[i]].y)} x2={sx(NODES[id].x)} y2={sy(NODES[id].y)} stroke="var(--viz-2)" strokeWidth={3} />)}
         {ids.map((id) => <g key={id}>
@@ -122,14 +123,14 @@ export default function HNSWExplorer() {
       </svg>
     </div>
     <Legend items={[
-      { label: 'Nodo evaluado en la capa visible', color: 'var(--viz-1)', kind: 'area' },
-      { label: 'Ruta superior y anillo del nodo explorado', color: 'var(--viz-2)', kind: 'line' },
-      { label: 'Vecino exacto en la base', color: 'var(--viz-6)', kind: 'dash' },
-      { label: 'Consulta', color: 'var(--viz-8)', kind: 'line' },
+      { label: english ? 'Evaluated node in visible layer' : 'Nodo evaluado en la capa visible', color: 'var(--viz-1)', kind: 'area' },
+      { label: english ? 'Upper path and explored node ring' : 'Ruta superior y anillo del nodo explorado', color: 'var(--viz-2)', kind: 'line' },
+      { label: english ? 'Exact neighbor at base' : 'Vecino exacto en la base', color: 'var(--viz-6)', kind: 'dash' },
+      { label: english ? 'Query' : 'Consulta', color: 'var(--viz-8)', kind: 'line' },
     ]} />
-    <Player stepper={stepper} label={(step) => `${result.frames[step]?.layer === 'upper' ? 'Capa superior' : 'Capa base'} · ${step + 1}/${result.frames.length}`} />
+    <Player stepper={stepper} label={(step) => `${result.frames[step]?.layer === 'upper' ? (english ? 'Upper layer' : 'Capa superior') : (english ? 'Base layer' : 'Capa base')} · ${step + 1}/${result.frames.length}`} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0 0' }}>
-      En la capa superior se avanza vorazmente desde el nodo 0, con desempate por índice. En la base se parte del último nodo superior y se exploran candidatos cercanos reteniendo hasta ef mejores. «Evaluados» cuenta nodos distintos cuya distancia se calculó, también los no expandidos, no el número total de cálculos; compara esa cantidad con los {NODES.length} nodos de la búsqueda exhaustiva. El círculo verde discontinuo marca el vecino exacto; el valor aproximado se obtiene de los candidatos retenidos.
+      {english ? 'In the upper layer search advances greedily from node 0, breaking ties by index. At the base it starts at the final upper node and explores nearby candidates, retaining up to ef best. “Evaluated” counts distinct nodes whose distances were calculated, including unexpanded ones, not total calculations; compare this with the ' : 'En la capa superior se avanza vorazmente desde el nodo 0, con desempate por índice. En la base se parte del último nodo superior y se exploran candidatos cercanos reteniendo hasta ef mejores. «Evaluados» cuenta nodos distintos cuya distancia se calculó, también los no expandidos, no el número total de cálculos; compara esa cantidad con los '}{NODES.length}{english ? ' nodes in exhaustive search. The dashed green circle marks the exact neighbor; the approximate value comes from retained candidates.' : ' nodos de la búsqueda exhaustiva. El círculo verde discontinuo marca el vecino exacto; el valor aproximado se obtiene de los candidatos retenidos.'}
     </p>
   </Widget>;
 }

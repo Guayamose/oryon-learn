@@ -51,7 +51,8 @@ function simulate(n: number, phi: number, R: number, seed: number, keep: boolean
   return { iid: a / R, nw: b / R, ar: c / R, ts };
 }
 
-export default function SerialCorrelationInflation() {
+export default function SerialCorrelationInflation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [phi, setPhi] = useState(0.5);
   const [ni, setNi] = useState(1);
@@ -138,7 +139,7 @@ export default function SerialCorrelationInflation() {
     ...(fixes
       ? [
           { name: 'Newey-West', v: sim.nw, c: C_NW },
-          { name: 'ajuste AR(1)', v: sim.ar, c: C_AR },
+          { name: en ? 'AR(1) adjustment' : 'ajuste AR(1)', v: sim.ar, c: C_AR },
         ]
       : []),
   ];
@@ -153,33 +154,33 @@ export default function SerialCorrelationInflation() {
 
   const message =
     Math.abs(phi) < 0.05
-      ? 'Con $\\varphi = 0$ la serie es independiente y el test $t$ cumple: rechaza el 5 % y su histograma coincide con la $t$ de Student. Sube $\\varphi$.'
+      ? (en ? 'With $\\varphi = 0$ the series is independent and the $t$ test works: it rejects 5% and its histogram matches Student’s $t$. Increase $\\varphi$.' : 'Con $\\varphi = 0$ la serie es independiente y el test $t$ cumple: rechaza el 5 % y su histograma coincide con la $t$ de Student. Sube $\\varphi$.')
       : phi > 0
-        ? `Con $\\varphi = ${f2(phi, 2)}$ cada observación aporta solo $1/${f2(lam, 1)}$ de información: la muestra «vale» $n_{\\mathrm{ef}} = ${f2(neff, 1)}$, no $${n}$. El $t$ i.i.d. rechaza ${pctf(sim.iid, 1)}; la teoría asintótica da ${pctf(theory, 1)}.${fixes ? ` Newey-West baja a ${pctf(sim.nw, 1)} y el ajuste AR(1) a ${pctf(sim.ar, 1)}${Math.max(sim.nw, sim.ar) > 0.05 + mc ? ': mejoran, pero con esta persistencia y este $n$ no llegan al 5 %.' : ': con esta longitud las correcciones ya funcionan.'}` : ''}`
-        : `Con $\\varphi < 0$ la serie oscila y las medias se compensan: el error estándar i.i.d. es demasiado grande y el test es conservador (${pctf(sim.iid, 1)}). El error es de signo contrario, pero sigue siendo un error.`;
+        ? (en ? `With $\\varphi = ${f2(phi, 2)}$ each observation provides only $1/${f2(lam, 1)}$ as much information: the sample is worth $n_{\\mathrm{ef}} = ${f2(neff, 1)}$, not $${n}$. The i.i.d. $t$ rejects ${pctf(sim.iid, 1)}; asymptotic theory gives ${pctf(theory, 1)}.${fixes ? ` Newey-West falls to ${pctf(sim.nw, 1)} and the AR(1) adjustment to ${pctf(sim.ar, 1)}${Math.max(sim.nw, sim.ar) > 0.05 + mc ? ': they improve, but at this persistence and $n$ do not reach 5%.' : ': at this length the corrections work.'}` : ''}` : `Con $\\varphi = ${f2(phi, 2)}$ cada observación aporta solo $1/${f2(lam, 1)}$ de información: la muestra «vale» $n_{\\mathrm{ef}} = ${f2(neff, 1)}$, no $${n}$. El $t$ i.i.d. rechaza ${pctf(sim.iid, 1)}; la teoría asintótica da ${pctf(theory, 1)}.${fixes ? ` Newey-West baja a ${pctf(sim.nw, 1)} y el ajuste AR(1) a ${pctf(sim.ar, 1)}${Math.max(sim.nw, sim.ar) > 0.05 + mc ? ': mejoran, pero con esta persistencia y este $n$ no llegan al 5 %.' : ': con esta longitud las correcciones ya funcionan.'}` : ''}`)
+        : (en ? `With $\\varphi < 0$ the series oscillates and averages offset each other: the i.i.d. standard error is too large and the test is conservative (${pctf(sim.iid, 1)}). The error goes in the opposite direction but remains an error.` : `Con $\\varphi < 0$ la serie oscila y las medias se compensan: el error estándar i.i.d. es demasiado grande y el test es conservador (${pctf(sim.iid, 1)}). El error es de signo contrario, pero sigue siendo un error.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube $\varphi$ y mira el histograma de $t$: se ensancha mucho más allá de la campana teórica, y la región de rechazo (roja) crece. Con $n$ mayor el problema no se arregla: el factor $\lambda$ es el mismo y el test sigue creyendo que tiene $n$ datos independientes."
+      hint={en ? "Increase $\\varphi$ and watch the $t$ histogram widen far beyond the theoretical bell curve as the red rejection region grows. A larger $n$ does not fix the problem: $\\lambda$ stays the same and the test still assumes $n$ independent observations." : "Sube $\\varphi$ y mira el histograma de $t$: se ensancha mucho más allá de la campana teórica, y la región de rechazo (roja) crece. Con $n$ mayor el problema no se arregla: el factor $\\lambda$ es el mismo y el test sigue creyendo que tiene $n$ datos independientes."}
       controls={
         <>
-          <Slider label="Autocorrelación $\varphi$" value={phi} min={-0.8} max={0.95} step={0.05} onChange={(v) => setPhi(Math.round(v * 100) / 100)} format={(v) => f2(v, 2)} color={C_IID} />
-          <Slider label="Longitud de la serie $n$" value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Toggle label="Comparar con errores estándar robustos" checked={fixes} onChange={setFixes} />
+          <Slider label={en ? "Autocorrelation $\\varphi$" : "Autocorrelación $\\varphi$"} value={phi} min={-0.8} max={0.95} step={0.05} onChange={(v) => setPhi(Math.round(v * 100) / 100)} format={(v) => f2(v, 2)} color={C_IID} />
+          <Slider label={en ? "Series length $n$" : "Longitud de la serie $n$"} value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Toggle label={en ? "Compare robust standard errors" : "Comparar con errores estándar robustos"} checked={fixes} onChange={setFixes} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otras {R_MAIN} series</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? `Another ${R_MAIN} series` : `Otras ${R_MAIN} series`}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="El $t$ i.i.d. rechaza (nominal 5 %)" value={`${pctf(sim.iid, 1)} ± ${f2(100 * mc, 1)}`} emphasis color={C_IID} />
-          <Readout label="Teoría asintótica $2\{1 - \Phi(1.96/\sqrt{\lambda})\}$" value={pctf(theory, 1)} />
-          <Readout label="Inflación de la varianza $\lambda = (1+\varphi)/(1-\varphi)$" value={`×${f2(lam, 2)}`} />
-          <Readout label="Tamaño muestral efectivo $n_{\mathrm{ef}} = n/\lambda$" value={f2(neff, 1)} />
-          {fixes && <Readout label="Newey-West | ajuste AR(1) rechazan" value={`${pctf(sim.nw, 1)} | ${pctf(sim.ar, 1)}`} />}
+          <Readout label={en ? "i.i.d. $t$ rejects (nominal 5%)" : "El $t$ i.i.d. rechaza (nominal 5 %)"} value={`${pctf(sim.iid, 1)} ± ${f2(100 * mc, 1)}`} emphasis color={C_IID} />
+          <Readout label={en ? "Asymptotic theory $2\\{1 - \\Phi(1.96/\\sqrt{\\lambda})\\}$" : "Teoría asintótica $2\\{1 - \\Phi(1.96/\\sqrt{\\lambda})\\}$"} value={pctf(theory, 1)} />
+          <Readout label={en ? "Variance inflation $\\lambda = (1+\\varphi)/(1-\\varphi)$" : "Inflación de la varianza $\\lambda = (1+\\varphi)/(1-\\varphi)$"} value={`×${f2(lam, 2)}`} />
+          <Readout label={en ? "Effective sample size $n_{\\mathrm{ef}} = n/\\lambda$" : "Tamaño muestral efectivo $n_{\\mathrm{ef}} = n/\\lambda$"} value={f2(neff, 1)} />
+          {fixes && <Readout label={en ? "Newey-West | AR(1) adjustment reject" : "Newey-West | ajuste AR(1) rechazan"} value={`${pctf(sim.nw, 1)} | ${pctf(sim.ar, 1)}`} />}
           <Callout tone={phi > 0.1 ? 'warn' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -189,10 +190,10 @@ export default function SerialCorrelationInflation() {
       <div style={twoCols(narrow, 1.1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Tres series de media cero (verdad: $H_0$ cierta), primeros 80 instantes" />
+            <RichText text={en ? "Three zero-mean series ($H_0$ true), first 80 time points" : "Tres series de media cero (verdad: $H_0$ cierta), primeros 80 instantes"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 79, 4)} yTicks={linearTicks(-ampR, ampR, 4)} xLabel="instante t" ariaLabel="Tres trayectorias de series AR(1) de media cero">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 79, 4)} yTicks={linearTicks(-ampR, ampR, 4)} xLabel={en ? "time t" : "instante t"} ariaLabel={en ? "Three paths of zero-mean AR(1) series" : "Tres trayectorias de series AR(1) de media cero"}>
               <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
               {paths.map((p, k) => (
                 <path key={k} d={linePath(idxs, p, sxA, syA)} fill="none" stroke={pathColors[k]} strokeWidth={1.8} strokeOpacity={0.9} />
@@ -200,9 +201,9 @@ export default function SerialCorrelationInflation() {
             </Frame>
           </div>
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text={`Tamaño real frente a $\\varphi$ con $n = ${n}$ (${R_CURVE} series por punto)`} />
+            <RichText text={en ? `Actual size versus $\\varphi$ with $n = ${n}$ (${R_CURVE} series per point)` : `Tamaño real frente a $\\varphi$ con $n = ${n}$ (${R_CURVE} series por punto)`} />
           </div>
-          <Frame width={wA} height={hC} m={mC} sx={sxC} sy={syC} xTicks={[-0.8, -0.4, 0, 0.4, 0.8].map((v) => ({ v, label: f2(v, 1) }))} yTicks={[0, 0.2, 0.4, 0.6, 0.8].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} xLabel="autocorrelación φ" ariaLabel="Tasa de rechazo de cada test frente a la autocorrelación">
+          <Frame width={wA} height={hC} m={mC} sx={sxC} sy={syC} xTicks={[-0.8, -0.4, 0, 0.4, 0.8].map((v) => ({ v, label: f2(v, 1) }))} yTicks={[0, 0.2, 0.4, 0.6, 0.8].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} xLabel={en ? "autocorrelation φ" : "autocorrelación φ"} ariaLabel={en ? "Rejection rate of each test versus autocorrelation" : "Tasa de rechazo de cada test frente a la autocorrelación"}>
             <line x1={mC.l} x2={wA - mC.r} y1={syC(0.05)} y2={syC(0.05)} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
             <path d={linePath(thx, thy, sxC, syC)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="2 3" />
             <path d={linePath(PHI_GRID, curve.iid, sxC, syC)} fill="none" stroke={C_IID} strokeWidth={2.4} />
@@ -217,10 +218,10 @@ export default function SerialCorrelationInflation() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Estadístico $t$ i.i.d. en ${R_MAIN} series frente a la $t_{${nu}}$ que supone`} />
+            <RichText text={en ? `i.i.d. $t$ statistic in ${R_MAIN} series versus its assumed $t_{${nu}}$ distribution` : `Estadístico $t$ i.i.d. en ${R_MAIN} series frente a la $t_{${nu}}$ que supone`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-TL, TL, 8)} yTicks={[]} xLabel="estadístico t" ariaLabel="Histograma del estadístico t con series autocorrelacionadas frente a la distribución t de Student">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-TL, TL, 8)} yTicks={[]} xLabel={en ? "t statistic" : "estadístico t"} ariaLabel={en ? "Histogram of the t statistic with autocorrelated series versus Student's t distribution" : "Histograma del estadístico t con series autocorrelacionadas frente a la distribución t de Student"}>
               {Array.from({ length: NBn }, (_, b) => {
                 const centre = -TL + (b + 0.5) * bw;
                 const rej = Math.abs(centre) > crit;
@@ -235,9 +236,9 @@ export default function SerialCorrelationInflation() {
             </Frame>
           </div>
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text="Fracción de series en las que cada test rechaza (nominal 5 %)" />
+            <RichText text={en ? "Fraction of series in which each test rejects (nominal 5%)" : "Fracción de series en las que cada test rechaza (nominal 5 %)"} />
           </div>
-          <svg viewBox={`0 0 ${wB} ${hD}`} width={wB} height={hD} role="img" aria-label="Tasas de rechazo de cada procedimiento" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wB} ${hD}`} width={wB} height={hD} role="img" aria-label={en ? "Rejection rates for each procedure" : "Tasas de rechazo de cada procedimiento"} style={{ display: 'block', maxWidth: '100%' }}>
             {[0, 0.2, 0.4, 0.6, 0.8].map((v) => (
               <g key={v}>
                 <line x1={sxD(v)} x2={sxD(v)} y1={mD.t} y2={hD - mD.b} stroke="var(--viz-grid)" />
@@ -261,10 +262,10 @@ export default function SerialCorrelationInflation() {
             <Legend
               items={[
                 { label: '$t$ i.i.d.', color: C_IID, kind: 'line' },
-                { label: '$t_{n-1}$ teórica', color: 'var(--ink)', kind: 'line' },
-                { label: 'rechazo del $t$ i.i.d.', color: C_REJ, kind: 'area' },
-                { label: 'teoría asintótica', color: 'var(--ink-2)', kind: 'dash' },
-                ...(fixes ? [{ label: 'Newey-West', color: C_NW, kind: 'line' as const }, { label: 'ajuste AR(1)', color: C_AR, kind: 'line' as const }] : []),
+                { label: en ? 'theoretical $t_{n-1}$' : '$t_{n-1}$ teórica', color: 'var(--ink)', kind: 'line' },
+                { label: en ? 'i.i.d. $t$ rejection' : 'rechazo del $t$ i.i.d.', color: C_REJ, kind: 'area' },
+                { label: en ? 'asymptotic theory' : 'teoría asintótica', color: 'var(--ink-2)', kind: 'dash' },
+                ...(fixes ? [{ label: 'Newey-West', color: C_NW, kind: 'line' as const }, { label: en ? 'AR(1) adjustment' : 'ajuste AR(1)', color: C_AR, kind: 'line' as const }] : []),
               ]}
             />
           </div>

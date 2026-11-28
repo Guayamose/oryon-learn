@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, Curve, Polygon, PointMark, Segmented, Select, Toggle, Readout, Legend, RichText, rng, clamp, type Vec2 } from '@/widgets/kit';
 import { PlotText, Rect, panelTitle, fx, frame, monoInterp, tabulate, normPdf, useNarrow, PANEL, Y_PANEL_X0, X_PANEL_Y0 } from './lib';
@@ -33,7 +35,8 @@ const PRESETS: Record<string, { label: string; ys: number[] }> = {
   down: { label: 'Decreciente: Y = −X', ys: [4, 2, 0, -2, -4] },
 };
 
-export default function DensityStretching() {
+export default function DensityStretching({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [preset, setPreset] = useState('convex');
   const [ys, setYs] = useState<number[]>(PRESETS.convex.ys);
   const [baseKey, setBaseKey] = useState<BaseKey>('normal');
@@ -116,7 +119,7 @@ export default function DensityStretching() {
   const tickLabel = { fontWeight: 400, fontSize: 11 } as const;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setPreset('convex');
@@ -125,29 +128,29 @@ export default function DensityStretching() {
         setProbe(0.6);
         setSim(false);
       }}
-      hint="Arrastra los cinco nodos de la gráfica (solo en vertical) para dar forma a $g$, y el punto magenta para mover la sonda. Cada color es una franja de $X$ con probabilidad $1/8$: compara su anchura en $y$ con la altura de su barra."
+      hint={en ? "Drag the five graph nodes vertically to shape $g$, and the magenta point to move the probe. Each color is a band of $X$ with probability $1/8$: compare its width in $y$ with its bar height." : "Arrastra los cinco nodos de la gráfica (solo en vertical) para dar forma a $g$, y el punto magenta para mover la sonda. Cada color es una franja de $X$ con probabilidad $1/8$: compara su anchura en $y$ con la altura de su barra."}
       controls={
         <>
-          <Select label="Transformación $g$" value={preset} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label })), ...(preset === 'custom' ? [{ value: 'custom', label: 'Tu función' }] : [])]} onChange={(k) => { if (k !== 'custom') { setYs([...PRESETS[k].ys]); setPreset(k); } }} />
-          <Segmented label="Ley de $X$" value={baseKey} options={Object.entries(BASES).map(([k, v]) => ({ value: k as BaseKey, label: v.label }))} onChange={setBaseKey} />
-          <Toggle label="Comparar con 4000 simulaciones" checked={sim} onChange={setSim} />
+          <Select label={en ? "Transformation $g$" : "Transformación $g$"} value={preset} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? ({ identity: "Identity: Y = X", squeeze: "Half: Y = X/2", convex: "Convex (exponential-like)", tanh: "Sigmoid: compresses tails", flat: "Flat center (like x³)", down: "Decreasing: Y = −X" } as Record<string, string>)[k] : v.label })), ...(preset === 'custom' ? [{ value: 'custom', label: (en ? "Your function" : 'Tu función') }] : [])]} onChange={(k) => { if (k !== 'custom') { setYs([...PRESETS[k].ys]); setPreset(k); } }} />
+          <Segmented label={en ? "Law of $X$" : "Ley de $X$"} value={baseKey} options={Object.entries(BASES).map(([k, v]) => ({ value: k as BaseKey, label: en ? ({ normal: "Normal", uniform: "Uniform", bimodal: "Two peaks" } as Record<string, string>)[k] : v.label }))} onChange={setBaseKey} />
+          <Toggle label={en ? "Compare with 4000 simulations" : "Comparar con 4000 simulaciones"} checked={sim} onChange={setSim} />
         </>
       }
       readouts={
         <>
-          <Readout label="Sonda $x^*$, $y^* = g(x^*)$" value={`${fx(gx, 2)},  ${fx(gy, 2)}`} />
+          <Readout label={en ? "Probe $x^*$, $y^* = g(x^*)$" : "Sonda $x^*$, $y^* = g(x^*)$"} value={`${fx(gx, 2)},  ${fx(gy, 2)}`} />
           <Readout label="$p_X(x^*)$" value={fx(px_, 3)} />
-          <Readout label="$\abs{g'(x^*)}$ (cuánto se estira)" value={fx(Math.abs(slope), 3)} />
+          <Readout label={en ? "$\\abs{g'(x^*)}$ (stretch factor)" : "$\\abs{g'(x^*)}$ (cuánto se estira)"} value={fx(Math.abs(slope), 3)} />
           <Readout label="$p_Y(y^*) = p_X(x^*) / \abs{g'(x^*)}$" value={fx(py_, 3)} emphasis />
-          <Readout label="Masa de cada franja" value="1/8 = 0.125" />
+          <Readout label={en ? "Mass of each band" : "Masa de cada franja"} value="1/8 = 0.125" />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Centro: $y = g(x)$. Abajo, la densidad de $X$ en ocho franjas de igual área. A la derecha, la de $Y$: altura = masa $1/8$ entre anchura de la franja" />
+          <RichText text={en ? "Center: $y = g(x)$. Below, the density of $X$ in eight bands of equal area. Right, that of $Y$: height = mass $1/8$ divided by band width" : "Centro: $y = g(x)$. Abajo, la densidad de $X$ en ocho franjas de igual área. A la derecha, la de $Y$: altura = masa $1/8$ entre anchura de la franja"} />
         </div>
-        <Plot x={PANEL.xDom} y={PANEL.yDom} equal={false} height={narrow ? 380 : 470} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel="Gráfica de g, densidad de X y densidad de Y">
+        <Plot x={PANEL.xDom} y={PANEL.yDom} equal={false} height={narrow ? 380 : 470} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel={en ? "Graph of g, X density and Y density" : "Gráfica de g, densidad de X y densidad de Y"}>
           {/* marco de la gráfica */}
           {[-2, 0, 2].map((t) => (
             <g key={t}>
@@ -164,8 +167,8 @@ export default function DensityStretching() {
           {/* paneles de densidad: ejes */}
           <Segment from={[0, X_PANEL_Y0]} to={[1, X_PANEL_Y0]} color="var(--ink-3)" width={1.25} />
           <Segment from={[Y_PANEL_X0, 0]} to={[Y_PANEL_X0, 1]} color="var(--ink-3)" width={1.25} />
-          <PlotText at={[0.5, -0.385]} style={{ fontWeight: 600, fontSize: 11 }}>densidad de X</PlotText>
-          <PlotText at={[Y_PANEL_X0 + 0.2, 1.025]} style={{ fontWeight: 600, fontSize: 11 }}>densidad de Y</PlotText>
+          <PlotText at={[0.5, -0.385]} style={{ fontWeight: 600, fontSize: 11 }}>{en ? "density of X" : "densidad de X"}</PlotText>
+          <PlotText at={[Y_PANEL_X0 + 0.2, 1.025]} style={{ fontWeight: 600, fontSize: 11 }}>{en ? "density of Y" : "densidad de Y"}</PlotText>
 
           {/* franjas: bandas translúcidas, tramo de g, área bajo p_X y barra de p_Y */}
           {bins.map((b, i) => {
@@ -227,18 +230,18 @@ export default function DensityStretching() {
 
           {/* asas */}
           {XS.map((xv, i) => (
-            <Draggable key={i} value={[fr.X(xv), fr.Y(ys[i])]} onChange={(p) => setKnot(i, WIN[0] + p[1] * (WIN[1] - WIN[0]))} constrain={(p) => [fr.X(xv), clamp(p[1], 0, 1)]} color="var(--ink)" r={5.5} name={`nodo de g en x = ${xv}`} />
+            <Draggable key={i} value={[fr.X(xv), fr.Y(ys[i])]} onChange={(p) => setKnot(i, WIN[0] + p[1] * (WIN[1] - WIN[0]))} constrain={(p) => [fr.X(xv), clamp(p[1], 0, 1)]} color="var(--ink)" r={5.5} name={`${en ? "g node at x" : "nodo de g en x"} = ${xv}`} />
           ))}
-          <Draggable value={[fr.X(gx), fr.Y(gy)]} onChange={(p) => setProbe(WIN[0] + p[0] * (WIN[1] - WIN[0]))} constrain={(p) => { const x = clamp(WIN[0] + p[0] * (WIN[1] - WIN[0]), base.a + 0.05, base.b - 0.05); return [fr.X(x), fr.Y(m.g(x))]; }} color="var(--viz-5)" r={7} name="sonda sobre la gráfica de g" />
+          <Draggable value={[fr.X(gx), fr.Y(gy)]} onChange={(p) => setProbe(WIN[0] + p[0] * (WIN[1] - WIN[0]))} constrain={(p) => { const x = clamp(WIN[0] + p[0] * (WIN[1] - WIN[0]), base.a + 0.05, base.b - 0.05); return [fr.X(x), fr.Y(m.g(x))]; }} color="var(--viz-5)" r={7} name={en ? "probe on the graph of g" : "sonda sobre la gráfica de g"} />
         </Plot>
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'ocho franjas de $X$ con masa $1/8$ (un color cada una)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'fórmula $p_X(g^{-1}(y))\\,\\abs{(g^{-1})\'(y)}$', color: 'var(--ink)', kind: 'line' },
-            { label: 'simulación', color: 'var(--ink)', kind: 'dot' },
-            { label: 'sonda', color: 'var(--viz-5)', kind: 'dot' },
+            { label: (en ? "eight bands of $X$ with mass $1/8$ (one color each)" : 'ocho franjas de $X$ con masa $1/8$ (un color cada una)'), color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? "formula $p_X(g^{-1}(y))\\,\\abs{(g^{-1})'(y)}$" : 'fórmula $p_X(g^{-1}(y))\\,\\abs{(g^{-1})\'(y)}$'), color: 'var(--ink)', kind: 'line' },
+            { label: (en ? "simulation" : 'simulación'), color: 'var(--ink)', kind: 'dot' },
+            { label: (en ? "probe" : 'sonda'), color: 'var(--viz-5)', kind: 'dot' },
           ]}
         />
       </div>

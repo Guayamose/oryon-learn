@@ -30,7 +30,8 @@ type KS = (typeof K_OPTS)[number];
 const XW = 4.6;
 const YW = 3.4;
 
-export default function LleWeights() {
+export default function LleWeights({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [pts, setPts] = useState<P[]>(BASE);
@@ -140,19 +141,26 @@ export default function LleWeights() {
   else
     msg = `Con $k = ${k} > D + 1 = 3$ hay infinitas combinaciones exactas: $C$ tiene rango ${rankC} de ${k} y la regularización elige una. Sube $r$ y mira cómo los pesos tienden a $1/k$ y el error crece.`;
 
+  if (en) {
+    if (!sumOne && !isId && dmax > 1e-6) msg = 'Without the sum-to-one constraint, weights change under the transform (up to ' + num(dmax, 3) + '): translation adds (1 − Σwⱼ)b to the residual. Set translation to zero: rotation and scale alone preserve the weights.';
+    else if (k === 2) msg = 'With k = 2, reconstruction is projection onto the line through the two neighbors: error ' + num(after.err, 4) + '. Weights remain the same before and after transformation.';
+    else if (k === 3) msg = 'With k = 3 = D + 1 in the plane, reconstruction is exact: weights are barycentric coordinates relative to the three neighbors (negative outside the triangle). C is singular (rank ' + rankC + '), but the sum-to-one solution is unique.';
+    else msg = 'With k = ' + k + ' > D + 1 = 3, infinitely many exact combinations exist: C has rank ' + rankC + ' of ' + k + ' and regularization chooses one. Increase r to see weights approach 1/k and error grow.';
+  }
+
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa un punto para reconstruirlo y arrastra cualquiera para mover la nube original. Los deslizadores transforman toda la nube."
+      hint={en ? "Click a point to reconstruct it and drag any point to move the original cloud. Sliders transform the whole cloud." : "Pulsa un punto para reconstruirlo y arrastra cualquiera para mover la nube original. Los deslizadores transforman toda la nube."}
       controls={
         <>
-          <Segmented label="Vecinos $k$" value={String(k) as KS} options={K_OPTS.map((v) => ({ value: v, label: v }))} onChange={(v) => setK(Number(v) as 2 | 3 | 4 | 5)} />
-          <Slider label="Giro $\theta$" value={theta} min={-180} max={180} step={1} onChange={setTheta} format={(v) => `${minus(String(v))}°`} />
-          <Slider label="Escala $s$" value={scale} min={0.5} max={1.6} step={0.01} onChange={setScale} format={(v) => num(v, 2)} />
-          <Slider label="Traslación $b_1$" value={tx} min={-1} max={1} step={0.05} onChange={setTx} format={(v) => minus(num(v, 2))} />
-          <Slider label="Traslación $b_2$" value={ty} min={-1} max={1} step={0.05} onChange={setTy} format={(v) => minus(num(v, 2))} />
-          <Slider label="Regularización $\log_{10}(r / \operatorname{tr} C)$" value={lreg} min={-6} max={1} step={0.1} onChange={setLreg} format={(v) => minus(num(v, 1))} />
-          <Toggle label="Restricción $\sum_j w_j = 1$" checked={sumOne} onChange={setSumOne} />
+          <Segmented label={en ? "Neighbors $k$" : "Vecinos $k$"} value={String(k) as KS} options={K_OPTS.map((v) => ({ value: v, label: v }))} onChange={(v) => setK(Number(v) as 2 | 3 | 4 | 5)} />
+          <Slider label={en ? "Rotation $\\theta$" : "Giro $\\theta$"} value={theta} min={-180} max={180} step={1} onChange={setTheta} format={(v) => `${minus(String(v))}°`} />
+          <Slider label={en ? "Scale $s$" : "Escala $s$"} value={scale} min={0.5} max={1.6} step={0.01} onChange={setScale} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Translation $b_1$" : "Traslación $b_1$"} value={tx} min={-1} max={1} step={0.05} onChange={setTx} format={(v) => minus(num(v, 2))} />
+          <Slider label={en ? "Translation $b_2$" : "Traslación $b_2$"} value={ty} min={-1} max={1} step={0.05} onChange={setTy} format={(v) => minus(num(v, 2))} />
+          <Slider label={en ? "Regularization $\\log_{10}(r / \\operatorname{tr} C)$" : "Regularización $\\log_{10}(r / \\operatorname{tr} C)$"} value={lreg} min={-6} max={1} step={0.1} onChange={setLreg} format={(v) => minus(num(v, 1))} />
+          <Toggle label={en ? "Constraint $\\sum_j w_j = 1$" : "Restricción $\\sum_j w_j = 1$"} checked={sumOne} onChange={setSumOne} />
         </>
       }
       readouts={
@@ -177,10 +185,10 @@ export default function LleWeights() {
               </tbody>
             </table>
           </div>
-          <Readout label="Mayor cambio de un peso" value={dmax < 1e-8 ? '≈ 0' : num(dmax, 4)} color={dmax < 1e-8 ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
+          <Readout label={en ? "Largest weight change" : "Mayor cambio de un peso"} value={dmax < 1e-8 ? '≈ 0' : num(dmax, 4)} color={dmax < 1e-8 ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
           <Readout label="$\sum_j w_j$" value={num(wsum, 4)} />
-          <Readout label="Error $\varepsilon_i$ tras transformar" value={after.err < 1e-12 ? '0' : num(after.err, 4)} />
-          <Readout label="Rango de $C$ (sin regularizar)" value={`${rankC} de ${k}`} />
+          <Readout label={en ? "Error $\\varepsilon_i$ after transformation" : "Error $\\varepsilon_i$ tras transformar"} value={after.err < 1e-12 ? '0' : num(after.err, 4)} />
+          <Readout label={en ? "Rank of $C$ (unregularized)" : "Rango de $C$ (sin regularizar)"} value={`${rankC} ${en ? "of" : "de"} ${k}`} />
           <Callout tone={!sumOne && dmax > 1e-6 ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -189,14 +197,14 @@ export default function LleWeights() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Nube transformada $s\\,\\mat{R}_\\theta\\vb{x} + \\vb{b}$ (puntos) y original (gris)`} />
+          <RichText text={en ? `Transformed cloud $s\\,\\mat{R}_\\theta\\vb{x} + \\vb{b}$ (points) and original (gray)` : `Nube transformada $s\\,\\mat{R}_\\theta\\vb{x} + \\vb{b}$ (puntos) y original (gris)`} />
         </div>
         <svg
           viewBox={`0 0 ${W} ${H}`}
           width={W}
           height={H}
           role="img"
-          aria-label="Vecindario de LLE con pesos de reconstrucción"
+          aria-label={en ? "LLE neighborhood with reconstruction weights" : "Vecindario de LLE con pesos de reconstrucción"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'pointer' }}
           onPointerDown={down}
           onPointerMove={move}
@@ -255,10 +263,10 @@ export default function LleWeights() {
       </div>
       <Legend
         items={[
-          { label: 'punto reconstruido $\\vb{x}_i$', color: 'var(--viz-2)', kind: 'dot' },
-          { label: 'vecinos (grosor: $|w_j|$)', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'peso negativo', color: 'var(--viz-8)', kind: 'dash' },
-          { label: 'reconstrucción $\\sum_j w_j\\vb{x}_j$', color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? 'reconstructed point $\\vb{x}_i$' : 'punto reconstruido $\\vb{x}_i$'), color: 'var(--viz-2)', kind: 'dot' },
+          { label: (en ? 'neighbors (thickness: $|w_j|$)' : 'vecinos (grosor: $|w_j|$)'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? 'negative weight' : 'peso negativo'), color: 'var(--viz-8)', kind: 'dash' },
+          { label: (en ? 'reconstruction $\\sum_j w_j\\vb{x}_j$' : 'reconstrucción $\\sum_j w_j\\vb{x}_j$'), color: 'var(--viz-5)', kind: 'line' },
         ]}
       />
     </Widget>

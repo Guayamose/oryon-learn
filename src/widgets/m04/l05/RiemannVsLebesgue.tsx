@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, Slider, Segmented, Select, Readout, Legend, RichText, PointMark, type Vec2 } from '@/widgets/kit';
 import { PlotText, Rect, panelTitle, twoCols, useNarrow, fx } from './lib';
@@ -20,7 +22,8 @@ const FUNCS: Record<FKey, { label: string; f: (x: number) => number }> = {
   dirichlet: { label: 'Indicadora de los racionales', f: () => 0 },
 };
 
-export default function RiemannVsLebesgue() {
+export default function RiemannVsLebesgue({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [fk, setFk] = useState<FKey>('steps');
   const [n, setN] = useState(7);
   const [m, setM] = useState(6);
@@ -116,29 +119,29 @@ export default function RiemannVsLebesgue() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint={String.raw`Cambia de función y sube $n$ y $m$: ¿con cuántas franjas o capas queda cada suma a menos de $0.01$ de la integral? Con la indicadora de $\Q$, mueve la fracción de etiquetas racionales.`}
+      hint={en ? String.raw`Change the function and increase $n$ and $m$: how many strips or layers put each sum within $0.01$ of the integral? For the indicator of $\Q$, change the fraction of rational tags.` : String.raw`Cambia de función y sube $n$ y $m$: ¿con cuántas franjas o capas queda cada suma a menos de $0.01$ de la integral? Con la indicadora de $\Q$, mueve la fracción de etiquetas racionales.`}
       controls={
         <>
-          <Select label="Función $f$ en $[0, 1]$" value={fk} options={(Object.keys(FUNCS) as FKey[]).map((k) => ({ value: k, label: FUNCS[k].label }))} onChange={setFk} />
-          <Slider label="Franjas de Riemann $n$" value={n} min={1} max={80} step={1} onChange={setN} format={(v) => `${v}`} color="var(--viz-1)" />
+          <Select label={en ? "Function $f$ on $[0, 1]$" : "Función $f$ en $[0, 1]$"} value={fk} options={(Object.keys(FUNCS) as FKey[]).map((k) => ({ value: k, label: en ? ({ wave: 'Oscillating (continuous)', bump: 'Bell with plateau', steps: 'Four-value staircase', dirichlet: 'Indicator of the rationals' } as Record<FKey, string>)[k] : FUNCS[k].label }))} onChange={setFk} />
+          <Slider label={en ? "Riemann strips $n$" : "Franjas de Riemann $n$"} value={n} min={1} max={80} step={1} onChange={setN} format={(v) => `${v}`} color="var(--viz-1)" />
           {dir ? (
-            <Slider label="Fracción de etiquetas racionales" value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => fx(v, 2)} color="var(--viz-1)" />
+            <Slider label={en ? "Fraction of rational tags" : "Fracción de etiquetas racionales"} value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => fx(v, 2)} color="var(--viz-1)" />
           ) : (
-            <Segmented label="Etiqueta de cada franja" value={tag} onChange={setTag} options={[{ value: 'left', label: 'izquierda' }, { value: 'mid', label: 'centro' }, { value: 'right', label: 'derecha' }]} />
+            <Segmented label={en ? "Tag in each strip" : "Etiqueta de cada franja"} value={tag} onChange={setTag} options={[{ value: 'left', label: (en ? "left" : 'izquierda') }, { value: 'mid', label: (en ? "middle" : 'centro') }, { value: 'right', label: (en ? "right" : 'derecha') }]} />
           )}
-          <Slider label="Capas de Lebesgue $m$" value={m} min={1} max={40} step={1} onChange={setM} format={(v) => `${v}`} color="var(--viz-3)" />
-          <Slider label="Nivel $t^*$ de la sonda" value={probe} min={0.02} max={0.98} step={0.01} onChange={setProbe} />
+          <Slider label={en ? "Lebesgue layers $m$" : "Capas de Lebesgue $m$"} value={m} min={1} max={40} step={1} onChange={setM} format={(v) => `${v}`} color="var(--viz-3)" />
+          <Slider label={en ? "Probe level $t^*$" : "Nivel $t^*$ de la sonda"} value={probe} min={0.02} max={0.98} step={0.01} onChange={setProbe} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Riemann con $n = ${n}$ etiquetas`} value={fx(riemann, 4)} color="var(--viz-1)" />
-          <Readout label="Darboux: inferior · superior" value={`${fx(lower, 3)} · ${fx(upper, 3)}`} />
-          <Readout label={`Lebesgue: $\\int s_m$ con $m = ${m}$`} value={fx(lebesgue, 4)} color="var(--viz-3)" emphasis />
-          <Readout label={String.raw`$\int f \, \dd\lambda$`} value={dir ? '0 (exacto)' : fx(ref, 4)} />
+          <Readout label={en ? `Riemann with $n = ${n}$ tags` : `Riemann con $n = ${n}$ etiquetas`} value={fx(riemann, 4)} color="var(--viz-1)" />
+          <Readout label={en ? "Darboux: lower · upper" : "Darboux: inferior · superior"} value={`${fx(lower, 3)} · ${fx(upper, 3)}`} />
+          <Readout label={en ? `Lebesgue: $\\int s_m$ with $m = ${m}$` : `Lebesgue: $\\int s_m$ con $m = ${m}$`} value={fx(lebesgue, 4)} color="var(--viz-3)" emphasis />
+          <Readout label={String.raw`$\int f \, \dd\lambda$`} value={dir ? (en ? "0 (exact)" : '0 (exacto)') : fx(ref, 4)} />
           <Readout label={String.raw`$\lambda(f \ge t^*)$`} value={dir ? '0' : fx(muProbe, 3)} />
         </>
       }
@@ -146,9 +149,9 @@ export default function RiemannVsLebesgue() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Riemann: se corta el dominio en $n$ franjas verticales" />
+            <RichText text={en ? "Riemann: the domain is sliced into $n$ vertical strips" : "Riemann: se corta el dominio en $n$ franjas verticales"} />
           </div>
-          <Plot x={[0, 1]} y={[-0.15, 1.06]} equal={false} height={H} grid="major" xStep={0.25} yStep={0.25} margin={margin} xLabel="x" yLabel="f(x)" ariaLabel="Franjas verticales de Riemann">
+          <Plot x={[0, 1]} y={[-0.15, 1.06]} equal={false} height={H} grid="major" xStep={0.25} yStep={0.25} margin={margin} xLabel="x" yLabel="f(x)" ariaLabel={en ? "Vertical Riemann strips" : "Franjas verticales de Riemann"}>
             {strips.map((r, i) => (
               <Rect key={i} x0={r.a} x1={r.b} y0={0} y1={r.h} fill="var(--viz-1)" opacity={0.3} stroke="var(--viz-1)" strokeWidth={n > 40 ? 0.4 : 1} />
             ))}
@@ -157,7 +160,7 @@ export default function RiemannVsLebesgue() {
               <>
                 <Segment from={[0, 1]} to={[1, 1]} color="var(--ink)" width={2} dashed />
                 <Segment from={[0, 0]} to={[1, 0]} color="var(--ink)" width={2} dashed />
-                <PlotText at={[0.5, 0.88]} style={{ fontWeight: 500, fontSize: 11 }}>vale 1 en los racionales y 0 en los irracionales</PlotText>
+                <PlotText at={[0.5, 0.88]} style={{ fontWeight: 500, fontSize: 11 }}>{en ? "is 1 on the rationals and 0 on the irrationals" : "vale 1 en los racionales y 0 en los irracionales"}</PlotText>
               </>
             )}
             {!dir && <Segment from={[0, probe]} to={[1, probe]} color="var(--viz-3)" width={1.25} dashed />}
@@ -169,16 +172,16 @@ export default function RiemannVsLebesgue() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Lebesgue: se corta el recorrido en $m$ capas y se mide cada $\{f \ge t\}$" />
+            <RichText text={en ? "Lebesgue: the range is sliced into $m$ layers and each $\\{f \\ge t\\}$ is measured" : "Lebesgue: se corta el recorrido en $m$ capas y se mide cada $\\{f \\ge t\\}$"} />
           </div>
-          <Plot x={[0, 1]} y={[-0.15, 1.06]} equal={false} height={H} grid="major" xStep={0.25} yStep={0.25} margin={margin} xLabel="λ(f ≥ t)" yLabel="t" ariaLabel="Medida de los conjuntos de nivel apilada por capas">
+          <Plot x={[0, 1]} y={[-0.15, 1.06]} equal={false} height={H} grid="major" xStep={0.25} yStep={0.25} margin={margin} xLabel="λ(f ≥ t)" yLabel="t" ariaLabel={en ? "Measure of level sets stacked in layers" : "Medida de los conjuntos de nivel apilada por capas"}>
             {layers.map((l, k) => (
               <Rect key={k} x0={0} x1={l.mu} y0={l.y0} y1={l.y1} fill="var(--viz-3)" opacity={k % 2 === 0 ? 0.42 : 0.28} stroke="var(--viz-3)" strokeWidth={m > 20 ? 0.4 : 1} />
             ))}
             <Curve points={tail} color="var(--ink)" width={2.25} />
             <Segment from={[0, probe]} to={[1, probe]} color="var(--viz-3)" width={1.25} dashed />
             <PointMark at={[muProbe, probe]} color="var(--viz-3)" r={5} />
-            {dir && <PlotText at={[0.5, 0.72]} style={{ fontWeight: 500, fontSize: 11 }}>{'λ(ℚ ∩ [0, 1]) = 0: todas las capas miden 0'}</PlotText>}
+            {dir && <PlotText at={[0.5, 0.72]} style={{ fontWeight: 500, fontSize: 11 }}>{(en ? "λ(ℚ ∩ [0, 1]) = 0: all layers have measure 0" : 'λ(ℚ ∩ [0, 1]) = 0: todas las capas miden 0')}</PlotText>}
             <PlotText at={[Math.min(0.78, muProbe + 0.04), probe]} anchor="start" offset={[4, -10]} style={{ fontWeight: 600, fontSize: 11, fill: 'var(--viz-3)' }}>{`λ = ${fx(muProbe, 2)}`}</PlotText>
           </Plot>
         </div>
@@ -186,9 +189,9 @@ export default function RiemannVsLebesgue() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'franjas de Riemann (altura $f$ en la etiqueta)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'capas de Lebesgue (ancho $\\lambda(f \\ge t)$)', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'gráfica de $f$ / medida de $\\{f \\ge t\\}$', color: 'var(--ink)', kind: 'line' },
+            { label: (en ? "Riemann strips (height $f$ at the tag)" : 'franjas de Riemann (altura $f$ en la etiqueta)'), color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? "Lebesgue layers (width $\\lambda(f \\ge t)$)" : 'capas de Lebesgue (ancho $\\lambda(f \\ge t)$)'), color: 'var(--viz-3)', kind: 'area' },
+            { label: (en ? "graph of $f$ / measure of $\\{f \\ge t\\}$" : 'gráfica de $f$ / medida de $\\{f \\ge t\\}$'), color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

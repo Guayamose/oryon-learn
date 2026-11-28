@@ -53,16 +53,17 @@ interface Snap {
   p90: number;
 }
 
-function glyph(i: number, size: number) {
+function glyph(i: number, size: number, en: boolean) {
   const px = size / 8;
   return (
-    <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} role="img" aria-label={`Dígito ${DATA.lab[i]}`} style={{ display: 'block', border: '1px solid var(--viz-grid)' }}>
+    <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} role="img" aria-label={`${en ? "Digit" : "Dígito"} ${DATA.lab[i]}`} style={{ display: 'block', border: '1px solid var(--viz-grid)' }}>
       {DATA.X[i].map((v, c) => (v > 0 ? <rect key={c} x={(c % 8) * px} y={Math.floor(c / 8) * px} width={px} height={px} fill="var(--ink)" opacity={Math.round((v / 16) * 100) / 100} /> : null))}
     </svg>
   );
 }
 
-export default function TsneForces() {
+export default function TsneForces({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState('4');
@@ -153,7 +154,7 @@ export default function TsneForces() {
   const arrows = snap && mode !== 'none' ? [...(mode === 'attr' || mode === 'both' ? [{ v: snap.attr, color: 'var(--viz-1)', gain, max: aMax }] : []), ...(mode === 'rep' || mode === 'both' ? [{ v: snap.rep, color: 'var(--viz-8)', gain, max: aMax }] : [])] : undefined;
   const { top } = prep();
   const links = sel != null && T.current ? { i: sel, js: Array.from(top[sel]), color: 'var(--ink)' } : undefined;
-  const phase = snap ? (exagOn && snap.iter < EXAG_ITERS ? `exageración ×${alpha}` : 'libre') : '';
+  const phase = snap ? (exagOn && snap.iter < EXAG_ITERS ? `${en ? "exaggeration" : "exageración"} ×${alpha}` : (en ? 'free' : 'libre')) : '';
   const fmt = (v: number) => (v === 0 ? '0' : v.toExponential(2).replace('e-', 'e−').replace('e+', 'e'));
   const iterLabel = snap ? `${snap.iter} / ${MAX_ITERS}` : '0';
 
@@ -169,22 +170,22 @@ export default function TsneForces() {
         setSel(null);
         setBoot((b) => ({ seed: 1, iters: 330, k: b.k + 1 }));
       }}
-      hint="Pulsa un punto para ver sus 8 vecinos con más $p_{ij}$ y su dígito. Prueba a subir $\eta$ a 200 con la exageración activa, o a apagar la exageración, y compara."
+      hint={en ? "Click a point to see its 8 highest-$p_{ij}$ neighbors and its digit. Try increasing $\\eta$ to 200 with exaggeration active, or turn exaggeration off, and compare." : "Pulsa un punto para ver sus 8 vecinos con más $p_{ij}$ y su dígito. Prueba a subir $\\eta$ a 200 con la exageración activa, o a apagar la exageración, y compara."}
       controls={
         <>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setPlaying((p) => !p)} disabled={!!snap && snap.iter >= MAX_ITERS}>
-              {playing ? 'Pausa' : 'Ejecutar'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Run' : 'Ejecutar')}
             </Button>
-            <Button onClick={() => stepOnce(1)}>Un paso</Button>
-            <Button onClick={() => stepOnce(10)}>10 pasos</Button>
+            <Button onClick={() => stepOnce(1)}>{en ? "One step" : "Un paso"}</Button>
+            <Button onClick={() => stepOnce(10)}>{en ? "10 steps" : "10 pasos"}</Button>
             <Button
               onClick={() => {
                 setPlaying(false);
                 setBoot((b) => ({ seed: b.seed, iters: 0, k: b.k + 1 }));
               }}
             >
-              Desde la iteración 0
+              {en ? "From iteration 0" : "Desde la iteración 0"}
             </Button>
             <Button
               onClick={() => {
@@ -192,29 +193,29 @@ export default function TsneForces() {
                 setBoot((b) => ({ seed: (b.seed % 9) + 1, iters: 330, k: b.k + 1 }));
               }}
             >
-              Otra semilla ({seed})
+              {en ? "Another seed" : "Otra semilla"} ({seed})
             </Button>
           </div>
-          <Toggle label="Exageración temprana (las 250 primeras iteraciones)" checked={exagOn} onChange={setExagOn} />
-          <Slider label="Exageración $\alpha$" value={alpha} min={1} max={30} step={1} onChange={setAlpha} disabled={!exagOn} format={(v) => String(v)} />
-          <Slider label="Tasa de aprendizaje $\eta$" value={logEta} min={0.7} max={2.7} step={0.01} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 0)} />
-          <Segmented label="Flechas" value={mode} options={[{ value: 'none', label: 'Ninguna' }, { value: 'attr', label: 'Atracción' }, { value: 'rep', label: 'Repulsión' }, { value: 'both', label: 'Ambas' }]} onChange={setMode} />
-          <Segmented label="Velocidad (pasos por cuadro)" value={speed} options={[{ value: '1', label: '1' }, { value: '4', label: '4' }, { value: '12', label: '12' }]} onChange={setSpeed} />
+          <Toggle label={en ? "Early exaggeration (first 250 iterations)" : "Exageración temprana (las 250 primeras iteraciones)"} checked={exagOn} onChange={setExagOn} />
+          <Slider label={en ? "Exaggeration $\\alpha$" : "Exageración $\\alpha$"} value={alpha} min={1} max={30} step={1} onChange={setAlpha} disabled={!exagOn} format={(v) => String(v)} />
+          <Slider label={en ? "Learning rate $\\eta$" : "Tasa de aprendizaje $\\eta$"} value={logEta} min={0.7} max={2.7} step={0.01} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 0)} />
+          <Segmented label={en ? "Arrows" : "Flechas"} value={mode} options={[{ value: 'none', label: (en ? 'None' : 'Ninguna') }, { value: 'attr', label: (en ? 'Attraction' : 'Atracción') }, { value: 'rep', label: (en ? 'Repulsion' : 'Repulsión') }, { value: 'both', label: (en ? 'Both' : 'Ambas') }]} onChange={setMode} />
+          <Segmented label={en ? "Speed (steps per frame)" : "Velocidad (pasos por cuadro)"} value={speed} options={[{ value: '1', label: '1' }, { value: '4', label: '4' }, { value: '12', label: '12' }]} onChange={setSpeed} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración" value={iterLabel} />
-          <Readout label="Fase" value={phase} />
+          <Readout label={en ? "Iteration" : "Iteración"} value={iterLabel} />
+          <Readout label={en ? "Phase" : "Fase"} value={phase} />
           <Readout label="$\mathrm{KL}(P\,\|\,Q)$" value={snap ? num(snap.kl, 3) : '...'} emphasis />
-          <Readout label="Pureza de clase de los 5 vecinos en 2D" value={snap ? num(snap.pur, 3) : '...'} />
-          <Readout label="Atracción media por punto" value={snap ? fmt(snap.mAttr) : '...'} color="var(--viz-1)" />
-          <Readout label="Repulsión media por punto" value={snap ? fmt(snap.mRep) : '...'} color="var(--viz-8)" />
-          <Readout label="Fuerza neta media por punto" value={snap ? fmt(snap.mNet) : '...'} />
+          <Readout label={en ? "Class purity of 5 neighbors in 2D" : "Pureza de clase de los 5 vecinos en 2D"} value={snap ? num(snap.pur, 3) : '...'} />
+          <Readout label={en ? "Mean attraction per point" : "Atracción media por punto"} value={snap ? fmt(snap.mAttr) : '...'} color="var(--viz-1)" />
+          <Readout label={en ? "Mean repulsion per point" : "Repulsión media por punto"} value={snap ? fmt(snap.mRep) : '...'} color="var(--viz-8)" />
+          <Readout label={en ? "Mean net force per point" : "Fuerza neta media por punto"} value={snap ? fmt(snap.mNet) : '...'} />
           {sel != null && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-              {glyph(sel, 44)}
-              <span>punto {sel}: dígito {DATA.lab[sel]}</span>
+              {glyph(sel, 44, en)}
+              <span>{en ? "point" : "punto"} {sel}: {en ? "digit" : "dígito"} {DATA.lab[sel]}</span>
             </div>
           )}
         </>
@@ -222,12 +223,12 @@ export default function TsneForces() {
       layout="side"
     >
       <div ref={ref}>
-        <PanelTitle text="250 dígitos (64 dimensiones) en el plano, color = clase" />
-        <EmbeddingPlot Y={Y} n={N} w={pw} h={ph} colors={COLORS} r={3} dom={dom} selected={sel} onPick={(i) => setSel((s) => (s === i ? null : i))} pad={mode === 'none' ? 0 : aMax - 2} arrows={arrows} links={links} ariaLabel="Incrustación de t-SNE de 250 dígitos con flechas de fuerzas" />
+        <PanelTitle text={en ? "250 digits (64 dimensions) in the plane, color = class" : "250 dígitos (64 dimensiones) en el plano, color = clase"} />
+        <EmbeddingPlot Y={Y} n={N} w={pw} h={ph} colors={COLORS} r={3} dom={dom} selected={sel} onPick={(i) => setSel((s) => (s === i ? null : i))} pad={mode === 'none' ? 0 : aMax - 2} arrows={arrows} links={links} ariaLabel={en ? "t-SNE embedding of 250 digits with force arrows" : "Incrustación de t-SNE de 250 dígitos con flechas de fuerzas"} />
         <Legend
           items={[
-            { label: 'atracción (hacia los vecinos con $p_{ij}$ grande)', color: 'var(--viz-1)', kind: 'arrow' },
-            { label: 'repulsión (lejos de todos, según $q_{ij}$)', color: 'var(--viz-8)', kind: 'arrow' },
+            { label: (en ? 'attraction (toward neighbors with large $p_{ij}$)' : 'atracción (hacia los vecinos con $p_{ij}$ grande)'), color: 'var(--viz-1)', kind: 'arrow' },
+            { label: (en ? 'repulsion (away from all, according to $q_{ij}$)' : 'repulsión (lejos de todos, según $q_{ij}$)'), color: 'var(--viz-8)', kind: 'arrow' },
           ]}
         />
       </div>

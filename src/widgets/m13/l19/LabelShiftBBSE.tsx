@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, PointMark, Segment, Label, Slider, Button, Readout, Legend, LineChart, Player, useStepper, RichText, num, pct, r2, useNarrow, useWidth, type Vec2 } from '@/widgets/kit';
 import { normals, uniforms, solveN } from './lib';
@@ -122,7 +123,8 @@ function fromXY(p: Vec2): number[] {
 const MS = [100, 316, 1000, 3162, 10000];
 const REPS = 12;
 
-function Stage({ step, mu, w, qb }: { step: number; mu: number[]; w: number[]; qb: number[] }) {
+function Stage({ step, mu, w, qb, locale }: { step: number; mu: number[]; w: number[]; qb: number[]; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useWidth<HTMLDivElement>(300);
   const cell = Math.min(46, (width - 70) / 4);
   const maxC = Math.max(...VAL.flat());
@@ -130,10 +132,10 @@ function Stage({ step, mu, w, qb }: { step: number; mu: number[]; w: number[]; q
   const H = 3 * cell + 46;
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Cálculo de BBSE">
+      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "BBSE calculation" : "Cálculo de BBSE"}>
         {step === 0 && (
           <g>
-            <text x={44} y={12} fontSize={11} fill="var(--ink-2)">{'y real →'}</text>
+            <text x={44} y={12} fontSize={11} fill="var(--ink-2)">{(en ? "true y →" : 'y real →')}</text>
             {[0, 1, 2].map((i) =>
               [0, 1, 2].map((j) => (
                 <g key={`${i}${j}`}>
@@ -172,12 +174,12 @@ function Stage({ step, mu, w, qb }: { step: number; mu: number[]; w: number[]; q
           <g>
             {[0, 1, 2].map((k) => (
               <g key={k}>
-                <text x={8} y={r2(26 + k * 30)} fontSize={12} fill={COLORS[k]}>{`clase ${k + 1}`}</text>
+                <text x={8} y={r2(26 + k * 30)} fontSize={12} fill={COLORS[k]}>{(en ? `class ${k + 1}` : `clase ${k + 1}`)}</text>
                 <text x={78} y={r2(26 + k * 30)} fontSize={12} fill="var(--ink)">{`ŵ = ${num(w[k], 3)}`}</text>
                 <text x={r2(Math.min(width - 90, 170))} y={r2(26 + k * 30)} fontSize={12} fill="var(--ink-2)">{`q̂ = ${num(qb[k], 3)}`}</text>
               </g>
             ))}
-            <text x={8} y={r2(26 + 3 * 30)} fontSize={11} fill="var(--ink-3)">{step === 2 ? 'ŵ = Ĉ⁻¹ μ̂, negativos a 0; q̂ = p ⊙ ŵ' : 'predicción corregida: argmax ŵ_y P_S(y | x)'}</text>
+            <text x={8} y={r2(26 + 3 * 30)} fontSize={11} fill="var(--ink-3)">{step === 2 ? (en ? "ŵ = Ĉ⁻¹ μ̂, clip at 0, q̂ = p ⊙ ŵ" : 'ŵ = Ĉ⁻¹ μ̂, negativos a 0; q̂ = p ⊙ ŵ') : (en ? "updated prediction: argmax ŵ_y P_S(y | x)" : 'predicción corregida: argmax ŵ_y P_S(y | x)')}</text>
           </g>
         )}
       </svg>
@@ -185,7 +187,8 @@ function Stage({ step, mu, w, qb }: { step: number; mu: number[]; w: number[]; q
   );
 }
 
-export default function LabelShiftBBSE() {
+export default function LabelShiftBBSE({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [q, setQ] = useState<number[]>([0.2, 0.2, 0.6]);
   const [logM, setLogM] = useState(Math.log10(2000));
@@ -228,10 +231,10 @@ export default function LabelShiftBBSE() {
   }, [qD]);
 
   const step = stepper.step;
-  const titles = ['1. Matriz de confusión en origen', '2. Predicciones en destino', '3. Resolver el sistema', '4. Reponderar'];
+  const titles = [(en ? "1. Source confusion matrix" : '1. Matriz de confusión en origen'), (en ? "2. Target predictions" : '2. Predicciones en destino'), (en ? "3. Solve the system" : '3. Resolver el sistema'), (en ? "4. Reweight" : '4. Reponderar')];
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setQ([0.2, 0.2, 0.6]);
@@ -239,44 +242,44 @@ export default function LabelShiftBBSE() {
         setSeed(1);
         stepper.reset();
       }}
-      hint="Reproduce los cuatro pasos. Después arrastra las proporciones verdaderas del destino en el triángulo y cambia el tamaño del destino."
+      hint={en ? "Play the four steps. Drag the true target proportions inside the triangle and vary the target sample size." : "Reproduce los cuatro pasos. Después arrastra las proporciones verdaderas del destino en el triángulo y cambia el tamaño del destino."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => titles[s]} />
-          <Slider label="Tamaño del destino $m$" value={logM} min={2} max={Math.log10(MMAX)} step={0.01} onChange={setLogM} format={(v) => String(Math.round(10 ** v))} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra de destino</Button>
+          <Player locale={locale} stepper={stepper} label={(s) => titles[s]} />
+          <Slider label={en ? "Target sample size $m$" : "Tamaño del destino $m$"} value={logM} min={2} max={Math.log10(MMAX)} step={0.01} onChange={setLogM} format={(v) => String(Math.round(10 ** v))} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New target sample" : "Nueva muestra de destino"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$q$ verdadero" value={q.map((v) => num(v, 2)).join(' · ')} />
-          <Readout label="$\hat q$ de BBSE" value={res.q.map((v) => num(v, 2)).join(' · ')} color="var(--viz-5)" emphasis={step >= 2} />
-          <Readout label="$\hat q$ de EM" value={res.qe.map((v) => num(v, 2)).join(' · ')} color="var(--viz-3)" />
-          <Readout label="Exactitud en destino sin corregir" value={pct(res.acc0)} />
-          <Readout label="Corregida con BBSE / EM" value={`${pct(res.accB)} / ${pct(res.accE)}`} emphasis={step >= 3} />
-          <Readout label="Con el $q$ verdadero (oráculo)" value={pct(res.accO)} />
+          <Readout label={en ? "True $q$" : "$q$ verdadero"} value={q.map((v) => num(v, 2)).join(' · ')} />
+          <Readout label={en ? "BBSE $\\hat q$" : "$\\hat q$ de BBSE"} value={res.q.map((v) => num(v, 2)).join(' · ')} color="var(--viz-5)" emphasis={step >= 2} />
+          <Readout label={en ? "EM $\\hat q$" : "$\\hat q$ de EM"} value={res.qe.map((v) => num(v, 2)).join(' · ')} color="var(--viz-3)" />
+          <Readout label={en ? "Uncorrected target accuracy" : "Exactitud en destino sin corregir"} value={pct(res.acc0)} />
+          <Readout label={en ? "Accuracy with BBSE / EM" : "Corregida con BBSE / EM"} value={`${pct(res.accB)} / ${pct(res.accE)}`} emphasis={step >= 3} />
+          <Readout label={en ? "With true $q$ (oracle)" : "Con el $q$ verdadero (oráculo)"} value={pct(res.accO)} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-0.12, 1.12]} y={[-0.12, 0.98]} height={narrow ? 260 : 300} grid={false} axes={false} ticks={false} ariaLabel="Símplex de proporciones de clase">
+          <Plot x={[-0.12, 1.12]} y={[-0.12, 0.98]} height={narrow ? 260 : 300} grid={false} axes={false} ticks={false} ariaLabel={en ? "Class proportion simplex" : "Símplex de proporciones de clase"}>
             <Segment from={V[0]} to={V[1]} color="var(--ink-3)" width={1.25} />
             <Segment from={V[1]} to={V[2]} color="var(--ink-3)" width={1.25} />
             <Segment from={V[2]} to={V[0]} color="var(--ink-3)" width={1.25} />
-            <Label at={V[0]} text="clase 1" offset={[-6, 16]} color={COLORS[0]} />
-            <Label at={V[1]} text="clase 2" offset={[6, 16]} color={COLORS[1]} />
-            <Label at={V[2]} text="clase 3" offset={[0, -14]} color={COLORS[2]} />
+            <Label at={V[0]} text={en ? "class 1" : "clase 1"} offset={[-6, 16]} color={COLORS[0]} />
+            <Label at={V[1]} text={en ? "class 2" : "clase 2"} offset={[6, 16]} color={COLORS[1]} />
+            <Label at={V[2]} text={en ? "class 3" : "clase 3"} offset={[0, -14]} color={COLORS[2]} />
             <PointMark at={toXY(P)} r={6} color="var(--viz-1)" hollow />
             <Segment from={toXY(P)} to={toXY(q)} color="var(--ink-3)" width={1} dashed />
             {step >= 2 && <PointMark at={toXY(normalize(res.q))} r={5} color="var(--viz-5)" />}
             {step >= 2 && <PointMark at={toXY(res.qe)} r={4} color="var(--viz-3)" />}
-            <Draggable value={toXY(q)} onChange={(p) => setQ(fromXY(p))} color="var(--ink)" r={7} name="proporciones verdaderas en destino" />
+            <Draggable value={toXY(q)} onChange={(p) => setQ(fromXY(p))} color="var(--ink)" r={7} name={en ? "true target proportions" : "proporciones verdaderas en destino"} />
           </Plot>
           <Legend
             items={[
-              { label: 'priors de origen $p$', color: 'var(--viz-1)', kind: 'dot' },
-              { label: '$q$ verdadero (arrástralo)', color: 'var(--ink)', kind: 'dot' },
+              { label: (en ? "source priors $p$" : 'priors de origen $p$'), color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? "true $q$ (drag)" : '$q$ verdadero (arrástralo)'), color: 'var(--ink)', kind: 'dot' },
               { label: '$\\hat q$ BBSE', color: 'var(--viz-5)', kind: 'dot' },
               { label: '$\\hat q$ EM', color: 'var(--viz-3)', kind: 'dot' },
             ]}
@@ -288,15 +291,15 @@ export default function LabelShiftBBSE() {
             <RichText
               text={
                 [
-                  `En ${NVAL} ejemplos de validación de origen, $\\hat C_{ij} = \\hat P_S(\\hat y = i, y = j)$. Su inversa existe: el clasificador acierta más que se confunde.`,
-                  `Azul claro: $\\hat P_S(\\hat y)$, sumas por filas de $\\hat C$. Naranja: $\\hat\\mu_i = \\hat P_T(\\hat y = i)$ en ${m} puntos de destino sin etiquetas.`,
-                  'Como $P(\\hat y \\mid y)$ no cambia, $\\mu = C w$ con $w_y = q_y / p_y$. Se resuelve el sistema $3\\times 3$.',
-                  'Cada posterior de origen se multiplica por $\\hat w_y$ y se renormaliza: es la regla de Bayes con los nuevos priors.',
+                  (en ? `Across ${NVAL} held-out source examples, $\\hat C_{ij} = \\hat P_S(\\hat y = i, y = j)$. The estimated matrix is invertible.` : `En ${NVAL} ejemplos de validación de origen, $\\hat C_{ij} = \\hat P_S(\\hat y = i, y = j)$. Su inversa existe: el clasificador acierta más que se confunde.`),
+                  (en ? `Light blue: $\\hat P_S(\\hat y)$, the row totals of $\\hat C$. Orange: $\\hat\\mu_i = \\hat P_T(\\hat y = i)$ from ${m} unlabeled target points.` : `Azul claro: $\\hat P_S(\\hat y)$, sumas por filas de $\\hat C$. Naranja: $\\hat\\mu_i = \\hat P_T(\\hat y = i)$ en ${m} puntos de destino sin etiquetas.`),
+                  (en ? "Because $P(\\hat y \\mid y)$ stays fixed, $\\mu = C w$ with $w_y = q_y / p_y$. Solve the $3\\times 3$ system." : 'Como $P(\\hat y \\mid y)$ no cambia, $\\mu = C w$ con $w_y = q_y / p_y$. Se resuelve el sistema $3\\times 3$.'),
+                  (en ? "Multiply each source posterior by $\\hat w_y$ and renormalize to apply the Bayes decision rule with the new priors." : 'Cada posterior de origen se multiplica por $\\hat w_y$ y se renormaliza: es la regla de Bayes con los nuevos priors.'),
                 ][step]
               }
             />
           </div>
-          <Stage step={step} mu={res.mu} w={res.w} qb={res.q} />
+          <Stage step={step} mu={res.mu} w={res.w} qb={res.q} locale={locale} />
         </div>
       </div>
       <div style={{ marginTop: '0.6rem' }}>
@@ -308,8 +311,8 @@ export default function LabelShiftBBSE() {
             { name: 'BBSE', points: curve.eb, color: 'var(--viz-5)' },
             { name: 'EM', points: curve.ee, color: 'var(--viz-3)' },
           ]}
-          x={{ label: 'tamaño del destino m', log: true, domain: [100, 10000] }}
-          y={{ label: '‖q̂ − q‖₁ (mediana de 12)', log: true, domain: [0.005, 0.5] }}
+          x={{ label: (en ? "target sample size m" : 'tamaño del destino m'), log: true, domain: [100, 10000] }}
+          y={{ label: (en ? "‖q̂ − q‖₁ (median of 12)" : '‖q̂ − q‖₁ (mediana de 12)'), log: true, domain: [0.005, 0.5] }}
         />
       </div>
     </Widget>

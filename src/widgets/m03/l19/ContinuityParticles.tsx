@@ -86,7 +86,8 @@ function HistBars({ v, w }: { v: { c: number; v: number }[]; w: number }) {
   );
 }
 
-export default function ContinuityParticles() {
+export default function ContinuityParticles({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [flow, setFlow] = useState<FlowKey>('sin');
   const [a, setA] = useState(1);
   const [mixKey, setMixKey] = useState<'one' | 'two'>('two');
@@ -186,7 +187,7 @@ export default function ContinuityParticles() {
     setProbe(-0.9);
   };
 
-  const sign = dp > 0.02 ? 'positiva' : dp < -0.02 ? 'negativa' : 'nula';
+  const sign = dp > 0.02 ? (en ? 'positive' : 'positiva') : dp < -0.02 ? (en ? 'negative' : 'negativa') : (en ? 'zero' : 'nula');
   const heatNote = 'Con $v = -\\partial_x\\log\\rho$ las partículas son deterministas y, aun así, su densidad sigue la ecuación del calor: es el flujo de probabilidad de un modelo de difusión. La divergencia $\\operatorname{div} v = -\\partial_x^2 \\log\\rho$ es positiva donde $\\log\\rho$ es cóncava (en los picos: se vacían) y negativa donde es convexa (en el valle entre picos: las partículas confluyen y se llena).';
   const note =
     flow === 'heat'
@@ -199,58 +200,59 @@ export default function ContinuityParticles() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce el tiempo y compara el histograma de partículas con la curva azul. Arrastra la sonda amarilla: la ecuación de continuidad se cumple en cada punto."
+      hint={en ? "Play time and compare the particle histogram with the blue curve. Drag the yellow probe: the continuity equation holds at every point." : "Reproduce el tiempo y compara el histograma de partículas con la curva azul. Arrastra la sonda amarilla: la ecuación de continuidad se cumple en cada punto."}
       controls={
         <>
-          <Select label="Campo de velocidades $v(x, t)$" value={flow} options={FLOWS} onChange={setFlow} />
-          <Slider label="Intensidad $a$" value={a} min={-1.5} max={1.5} step={0.05} onChange={setA} format={(v) => num(v, 2)} color={ROLE.e1} disabled={flow === 'heat'} />
+          <Select label={en ? "Velocity field $v(x, t)$" : "Campo de velocidades $v(x, t)$"} value={flow} options={en ? FLOWS.map((v) => ({ ...v, label: ({ lin: 'Expansion: v = a x', sin: 'Pendulum: v = −a sin x', breath: 'Breathing: v = a x cos 2t', heat: 'Heat flow: v = −∂x log ρ' } as const)[v.value] })) : FLOWS} onChange={setFlow} />
+          <Slider label={en ? "Strength $a$" : "Intensidad $a$"} value={a} min={-1.5} max={1.5} step={0.05} onChange={setA} format={(v) => num(v, 2)} color={ROLE.e1} disabled={flow === 'heat'} />
           <Segmented<'one' | 'two'>
-            label="Densidad inicial"
+            label={en ? "Initial density" : "Densidad inicial"}
             value={mixKey}
             onChange={setMixKey}
             options={[
-              { value: 'two', label: 'Dos picos' },
-              { value: 'one', label: 'Un pico' },
+              { value: 'two', label: en ? 'Two peaks' : 'Dos picos' },
+              { value: 'one', label: en ? 'One peak' : 'Un pico' },
             ]}
           />
-          <Slider label="Tiempo $t$" value={t} min={0} max={TMAX} step={0.01} onChange={(v) => { setT(v); setPlaying(false); }} format={(v) => num(v, 2)} color={ROLE.u} />
+          <Slider label={en ? "Time $t$" : "Tiempo $t$"} value={t} min={0} max={TMAX} step={0.01} onChange={(v) => { setT(v); setPlaying(false); }} format={(v) => num(v, 2)} color={ROLE.u} />
           <Button variant="primary" onClick={() => setPlaying((p) => !p)}>
-            {playing ? 'Pausa' : 'Reproducir'}
+            {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Play' : 'Reproducir')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label={'Masa $\\int \\rho\\,\\dd x$ (se conserva)'} value={num(mass, 4)} emphasis />
-          <Readout label={'Sonda: $\\rho(x_0, t)$'} value={num(rp, 4)} color="var(--viz-4)" />
-          <Readout label={'Sonda: velocidad $v$'} value={num(vp, 3)} />
-          <Readout label={'Sonda: $\\operatorname{div} v$'} value={`${num(dp, 3)} (${sign})`} />
+          <Readout label={(en ? 'Mass $\\int \\rho\\,\\dd x$ (conserved)' : 'Masa $\\int \\rho\\,\\dd x$ (se conserva)')} value={num(mass, 4)} emphasis />
+          <Readout label={(en ? 'Probe: $\\rho(x_0, t)$' : 'Sonda: $\\rho(x_0, t)$')} value={num(rp, 4)} color="var(--viz-4)" />
+          <Readout label={(en ? 'Probe: velocity $v$' : 'Sonda: velocidad $v$')} value={num(vp, 3)} />
+          <Readout label={(en ? 'Probe: $\\operatorname{div} v$' : 'Sonda: $\\operatorname{div} v$')} value={`${num(dp, 3)} (${sign})`} />
           <Readout label={'$\\partial_t \\rho$'} value={num(rt, 4)} />
           <Readout label={'$\\partial_x(\\rho v)$'} value={num(fx, 4)} />
           <Readout label={'$\\partial_t \\rho + \\partial_x(\\rho v)$'} value={sci(Math.abs(resid), 1)} emphasis />
-          {heatErr !== null && <Readout label={'$\\max\\lvert\\rho - G_t * \\rho_0\\rvert$ (calor exacto)'} value={sci(heatErr, 1)} />}
+          {heatErr !== null && <Readout label={(en ? '$\\max\\lvert\\rho - G_t * \\rho_0\\rvert$ (exact heat)' : '$\\max\\lvert\\rho - G_t * \\rho_0\\rvert$ (calor exacto)')} value={sci(heatErr, 1)} />}
           <Callout tone="info">
-            <RichText text={note} />
+            <RichText text={en ? (flow === 'heat' ? 'With $v = -\\partial_x\\log\\rho$ the particles are deterministic, yet their density follows the heat equation: this is the probability flow of a diffusion model. Divergence $\\operatorname{div} v = -\\partial_x^2 \\log\\rho$ is positive where $\\log\\rho$ is concave (peaks empty) and negative where it is convex (particles meet and fill the valley between peaks).' : dp > 0.02 ? `At the probe $\\operatorname{div} v = ${num(dp, 2)} > 0$: the field expands and density of the particle passing there decreases at rate $-\\rho\\operatorname{div} v = ${num(-rp * dp, 3)}$.` : dp < -0.02 ? `At the probe $\\operatorname{div} v = ${num(dp, 2)} < 0$: the field contracts and density of the particle passing there increases at rate $-\\rho\\operatorname{div} v = ${num(-rp * dp, 3)}$.` : 'At the probe $\\operatorname{div} v \\approx 0$: the field neither compresses nor expands and density moves without changing value.') : note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-XR, XR]} y={[0, TMAX]} equal={false} height={190} xStep={2} yStep={1} xLabel="x" yLabel="t" margin={{ left: 44, bottom: 34, right: 12, top: 8 }} ariaLabel="Trayectorias de las partículas">
+      <Plot x={[-XR, XR]} y={[0, TMAX]} equal={false} height={190} xStep={2} yStep={1} xLabel="x" yLabel="t" margin={{ left: 44, bottom: 34, right: 12, top: 8 }} ariaLabel={en ? "Particle trajectories" : "Trayectorias de las partículas"}>
         {trajs.map((pts, i) => (
           <Curve key={i} points={pts} color={ROLE.u} width={1.3} opacity={0.6} />
         ))}
         <Segment from={[-XR, t]} to={[XR, t]} color="var(--ink)" width={1.4} dashed opacity={0.6} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
-        <Plot x={[-XR, XR]} y={[0, ymax]} equal={false} height={210} xStep={2} yStep={0.1} xLabel="x" yLabel="densidad" margin={{ left: 44, bottom: 34, right: 12, top: 8 }} ariaLabel="Densidad de las partículas">
+        <Plot x={[-XR, XR]} y={[0, ymax]} equal={false} height={210} xStep={2} yStep={0.1} xLabel="x" yLabel={en ? "density" : "densidad"} margin={{ left: 44, bottom: 34, right: 12, top: 8 }} ariaLabel={en ? "Particle density" : "Densidad de las partículas"}>
           <HistBars v={hist} w={(2 * XR) / BINS} />
           <Curve points={rho0Pts} color="var(--ink-3)" width={1.6} dashed />
           <Curve points={rhoPts} color={ROLE.u} width={3} />
           <Segment from={[xp, 0]} to={[xp, rp]} color="var(--viz-4)" width={1.5} dashed />
-          <Draggable value={[xp, rp]} onChange={(p) => setProbe(clamp(p[0], -XR + 0.3, XR - 0.3))} color="var(--viz-4)" r={6} name="Sonda x0" />
+          <Draggable value={[xp, rp]} onChange={(p) => setProbe(clamp(p[0], -XR + 0.3, XR - 0.3))} color="var(--viz-4)" r={6} name={en ? "Probe x0" : "Sonda x0"} />
         </Plot>
-        <Plot x={[-XR, XR]} y={[-1, 1]} equal={false} height={44} grid={false} axes={false} ticks={false} margin={{ left: 44, bottom: 2, right: 12, top: 2 }} ariaLabel="Campo de velocidades y su divergencia">
+        <Plot x={[-XR, XR]} y={[-1, 1]} equal={false} height={44} grid={false} axes={false} ticks={false} margin={{ left: 44, bottom: 2, right: 12, top: 2 }} ariaLabel={en ? "Velocity field and its divergence" : "Campo de velocidades y su divergencia"}>
           <Band f={(x) => dvel(flow, a, x, t, mx)} y0={-1} y1={1} amp={Math.abs(a)} />
           {arrowsX.map((x) => {
             const v = vel(flow, a, x, t, mx);
@@ -261,12 +263,12 @@ export default function ContinuityParticles() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'trayectorias equiespaciadas en masa', color: ROLE.u, kind: 'line' },
+            { label: en ? 'trajectories evenly spaced in mass' : 'trayectorias equiespaciadas en masa', color: ROLE.u, kind: 'line' },
             { label: '$\\rho_0$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: '$\\rho(\\cdot, t)$ de la ecuación de continuidad', color: ROLE.u, kind: 'line' },
-            { label: 'histograma de 1800 partículas', color: ROLE.w, kind: 'area' },
-            { label: 'rojo: $\\operatorname{div} v > 0$ (dilata)', color: 'var(--div-pos)', kind: 'area' },
-            { label: 'azul: $\\operatorname{div} v < 0$ (comprime)', color: 'var(--div-neg)', kind: 'area' },
+            { label: en ? '$\\rho(\\cdot, t)$ from the continuity equation' : '$\\rho(\\cdot, t)$ de la ecuación de continuidad', color: ROLE.u, kind: 'line' },
+            { label: en ? 'histogram of 1800 particles' : 'histograma de 1800 partículas', color: ROLE.w, kind: 'area' },
+            { label: en ? 'red: $\\operatorname{div} v > 0$ (expands)' : 'rojo: $\\operatorname{div} v > 0$ (dilata)', color: 'var(--div-pos)', kind: 'area' },
+            { label: en ? 'blue: $\\operatorname{div} v < 0$ (compresses)' : 'azul: $\\operatorname{div} v < 0$ (comprime)', color: 'var(--div-neg)', kind: 'area' },
           ]}
         />
       </div>

@@ -22,7 +22,8 @@ const PRESETS: Record<Exclude<PresetKey, 'custom'>, { label: string; k: 2 | 3; a
   cycle: { label: '3 estados, en ciclo', k: 3, a: 0.1, b: 0.1, s: [0.04, 0.04, 0.04], r: [0.95, 0.95, 0.95] },
 };
 
-export default function MarkovEntropyRate() {
+export default function MarkovEntropyRate({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('quasi');
   const [k, setK] = useState<2 | 3>(2);
   const [a, setA] = useState(0.05);
@@ -149,9 +150,9 @@ export default function MarkovEntropyRate() {
   const bl = narrow ? 106 : 150;
   const bx = (v: number) => px(bl + (v / logk) * (w - bl - 54));
   const barRows: { label: string; v: number; kind: 'max' | 'marg' | 'rate' }[] = [
-    { label: 'log₂ k (cota)', v: logk, kind: 'max' },
+    { label: en ? 'log₂ k (bound)' : 'log₂ k (cota)', v: logk, kind: 'max' },
     { label: narrow ? 'H(X₁)' : 'marginal H(X₁)', v: Hmarg, kind: 'marg' },
-    { label: narrow ? 'tasa' : 'tasa de entropía', v: rate, kind: 'rate' },
+    { label: narrow ? (en ? 'rate' : 'tasa') : (en ? 'entropy rate' : 'tasa de entropía'), v: rate, kind: 'rate' },
   ];
 
   // ---------- secuencia ----------
@@ -161,9 +162,9 @@ export default function MarkovEntropyRate() {
 
   const gap = Hmarg - rate;
   const note = (() => {
-    if (gap > 0.05) return { tone: 'warn' as const, text: `Un compresor que mire cada símbolo por separado paga $${num(Hmarg, 3)}$ bits; uno que use el estado anterior paga $${num(rate, 3)}$. La memoria vale $${num(gap, 3)}$ bits por símbolo (${num((100 * gap) / Hmarg, 0)} %).` };
-    if (Math.abs(gap) <= 0.005) return { tone: 'info' as const, text: 'La entropía marginal y la tasa coinciden: las filas de la matriz son (casi) iguales y el estado anterior no aporta nada. Es una fuente sin memoria.' };
-    return { tone: 'info' as const, text: 'Poca memoria: la tasa queda un poco por debajo de la entropía marginal.' };
+    if (gap > 0.05) return { tone: 'warn' as const, text: en ? `A compressor treating symbols separately pays $${num(Hmarg, 3)}$ bits; one using the previous state pays $${num(rate, 3)}$. Memory is worth $${num(gap, 3)}$ bits per symbol (${num((100 * gap) / Hmarg, 0)}%).` : `Un compresor que mire cada símbolo por separado paga $${num(Hmarg, 3)}$ bits; uno que use el estado anterior paga $${num(rate, 3)}$. La memoria vale $${num(gap, 3)}$ bits por símbolo (${num((100 * gap) / Hmarg, 0)} %).` };
+    if (Math.abs(gap) <= 0.005) return { tone: 'info' as const, text: en ? 'Marginal entropy and rate agree: the matrix rows are (almost) equal and the previous state adds nothing. This source is memoryless.' : 'La entropía marginal y la tasa coinciden: las filas de la matriz son (casi) iguales y el estado anterior no aporta nada. Es una fuente sin memoria.' };
+    return { tone: 'info' as const, text: en ? 'Little memory: the rate lies slightly below marginal entropy.' : 'Poca memoria: la tasa queda un poco por debajo de la entropía marginal.' };
   })();
 
   const reset = () => {
@@ -172,14 +173,14 @@ export default function MarkovEntropyRate() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Elige un ejemplo o mueve los deslizadores. Busca una cadena con marginal uniforme y tasa casi nula, y otra donde la tasa coincida con la marginal."
+      hint={en ? 'Choose an example or move the sliders. Find a chain with uniform marginal and nearly zero rate, and another where rate matches marginal entropy.' : 'Elige un ejemplo o mueve los deslizadores. Busca una cadena con marginal uniforme y tasa casi nula, y otra donde la tasa coincida con la marginal.'}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={[...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((key) => ({ value: key as PresetKey, label: PRESETS[key].label })), { value: 'custom' as PresetKey, label: 'Personalizada' }]} onChange={setPresetValues} />
+          <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={[...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((key) => ({ value: key as PresetKey, label: en ? ({ quasi: 'Nearly deterministic', iid: 'Fair coin', ex: 'Asymmetric 0.1 and 0.3', disguised: 'Disguised i.i.d.', ring: '3 states, mostly staying', cycle: '3 states, cycling' } as const)[key] : PRESETS[key].label })), { value: 'custom' as PresetKey, label: en ? 'Custom' : 'Personalizada' }]} onChange={setPresetValues} />
           <Segmented
-            label="Estados"
+            label={en ? 'States' : 'Estados'}
             value={String(k) as '2' | '3'}
             onChange={(v) => {
               setK(Number(v) as 2 | 3);
@@ -198,22 +199,22 @@ export default function MarkovEntropyRate() {
           ) : (
             [0, 1, 2].map((i) => (
               <div key={i} style={{ display: 'grid', gap: '0.25rem' }}>
-                <Slider label={`Estado ${i}: se queda`} value={s[i]} min={0.01} max={0.99} step={0.01} onChange={(v) => edit(setS)(setAt(s, i, v))} color={COLORS[i]} />
-                <Slider label={`Estado ${i}: va al ${(i + 1) % 3} (resto al ${(i + 2) % 3})`} value={r[i]} min={0} max={1} step={0.01} onChange={(v) => edit(setR)(setAt(r, i, v))} color={COLORS[i]} />
+                <Slider label={en ? `State ${i}: stays` : `Estado ${i}: se queda`} value={s[i]} min={0.01} max={0.99} step={0.01} onChange={(v) => edit(setS)(setAt(s, i, v))} color={COLORS[i]} />
+                <Slider label={en ? `State ${i}: goes to ${(i + 1) % 3} (rest to ${(i + 2) % 3})` : `Estado ${i}: va al ${(i + 1) % 3} (resto al ${(i + 2) % 3})`} value={r[i]} min={0} max={1} step={0.01} onChange={(v) => edit(setR)(setAt(r, i, v))} color={COLORS[i]} />
               </div>
             ))
           )}
-          <Button onClick={() => setSeed((x) => x + 1)}>Nueva secuencia</Button>
+          <Button onClick={() => setSeed((x) => x + 1)}>{en ? 'New sequence' : 'Nueva secuencia'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Estacionaria $\mu$" value={`(${mu.map((x) => num(x, k === 2 ? 3 : 2)).join(', ')})`} />
+          <Readout label={en ? 'Stationary $\\mu$' : 'Estacionaria $\\mu$'} value={`(${mu.map((x) => num(x, k === 2 ? 3 : 2)).join(', ')})`} />
           <Readout label="Marginal $\Ent(X_1)$" value={`${num(Hmarg, 3)} bits`} color="var(--viz-8)" />
-          <Readout label="Tasa $\sum_i \mu_i \Ent(P_{i\cdot})$" value={`${num(rate, 3)} bits`} emphasis color="var(--ink)" />
-          <Readout label="Lo que vale la memoria" value={`${num(gap, 3)} bits`} />
-          <Readout label="Tamaño ideal respecto al bruto" value={`${num((100 * rate) / logk, 1)} %`} />
-          <Readout label="Cambios de estado en la muestra" value={`${changes} de ${NS - 1}`} />
+          <Readout label={en ? 'Rate $\\sum_i \\mu_i \\Ent(P_{i\\cdot})$' : 'Tasa $\\sum_i \\mu_i \\Ent(P_{i\\cdot})$'} value={`${num(rate, 3)} bits`} emphasis color="var(--ink)" />
+          <Readout label={en ? 'Value of memory' : 'Lo que vale la memoria'} value={`${num(gap, 3)} bits`} />
+          <Readout label={en ? 'Ideal size relative to raw' : 'Tamaño ideal respecto al bruto'} value={`${num((100 * rate) / logk, 1)} %`} />
+          <Readout label={en ? 'State changes in sample' : 'Cambios de estado en la muestra'} value={`${changes} ${en ? 'of' : 'de'} ${NS - 1}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -222,9 +223,9 @@ export default function MarkovEntropyRate() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="Diagrama de transición: grosor de flecha = $P_{ij}$, tamaño de nodo = $\mu_i$" />
+          <RichText text={en ? 'Transition diagram: arrow thickness = $P_{ij}$, node size = $\\mu_i$' : 'Diagrama de transición: grosor de flecha = $P_{ij}$, tamaño de nodo = $\\mu_i$'} />
         </div>
-        <svg width={w} height={hD} role="img" aria-label="Diagrama de transición de la cadena de Markov" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={hD} role="img" aria-label={en ? 'Markov chain transition diagram' : 'Diagrama de transición de la cadena de Markov'} style={{ display: 'block', maxWidth: '100%' }}>
           {edges}
           {centers.map(([x, y], i) => (
             <g key={i}>
@@ -241,8 +242,8 @@ export default function MarkovEntropyRate() {
           {labels}
         </svg>
 
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.3rem 0 0.1rem 0.25rem' }}>Bits por símbolo</div>
-        <svg width={w} height={hBars} role="img" aria-label="Comparación entre el máximo, la entropía marginal y la tasa de entropía" style={{ display: 'block', maxWidth: '100%' }}>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.3rem 0 0.1rem 0.25rem' }}>{en ? 'Bits per symbol' : 'Bits por símbolo'}</div>
+        <svg width={w} height={hBars} role="img" aria-label={en ? 'Comparison of maximum, marginal entropy, and entropy rate' : 'Comparación entre el máximo, la entropía marginal y la tasa de entropía'} style={{ display: 'block', maxWidth: '100%' }}>
           {barRows.map((row, idx) => {
             const y = 8 + idx * 36;
             return (
@@ -271,14 +272,14 @@ export default function MarkovEntropyRate() {
         </svg>
         <Legend
           items={[
-            { label: 'contribución $\\mu_i \\Ent(P_{i\\cdot})$ del estado 0', color: COLORS[0], kind: 'area' },
-            { label: 'del estado 1', color: COLORS[1], kind: 'area' },
-            ...(k === 3 ? [{ label: 'del estado 2', color: COLORS[2], kind: 'area' as const }] : []),
+            { label: en ? 'state 0 contribution $\\mu_i \\Ent(P_{i\\cdot})$' : 'contribución $\\mu_i \\Ent(P_{i\\cdot})$ del estado 0', color: COLORS[0], kind: 'area' },
+            { label: en ? 'from state 1' : 'del estado 1', color: COLORS[1], kind: 'area' },
+            ...(k === 3 ? [{ label: en ? 'from state 2' : 'del estado 2', color: COLORS[2], kind: 'area' as const }] : []),
           ]}
         />
 
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.25rem' }}>Una secuencia de {NS} símbolos de la cadena</div>
-        <svg width={w} height={hSeq} role="img" aria-label="Secuencia muestreada de la cadena de Markov" style={{ display: 'block', maxWidth: '100%' }}>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.25rem' }}>{en ? `A sequence of ${NS} symbols from the chain` : `Una secuencia de ${NS} símbolos de la cadena`}</div>
+        <svg width={w} height={hSeq} role="img" aria-label={en ? 'Sampled Markov chain sequence' : 'Secuencia muestreada de la cadena de Markov'} style={{ display: 'block', maxWidth: '100%' }}>
           {seq.map((x, t) => {
             const row = Math.floor(t / cols);
             const col = t % cols;

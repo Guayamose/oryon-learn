@@ -12,7 +12,8 @@ import { geoGraph, growTrace, treeDistances, treeWeight, px, num, type GrowRule 
 const RULE_COLOR: Record<GrowRule, string> = { prim: VIZ(1), dijkstra: VIZ(7) };
 const RULE_NAME: Record<GrowRule, string> = { prim: 'Prim', dijkstra: 'Dijkstra' };
 
-export default function PrimVsDijkstra() {
+export default function PrimVsDijkstra({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [n, setN] = useState(14);
   const [seed, setSeed] = useState(3);
   const [root, setRoot] = useState(0);
@@ -78,46 +79,55 @@ export default function PrimVsDijkstra() {
   const ghostSet = new Set(final[other]);
 
   let explain: string;
+  if (en) {
+    if (s === 0) explain = `Start at the root. Each frontier vertex’s key is ${rule === 'prim' ? 'the weight of its edge to the tree' : 'the distance to the root through the tree plus that edge’s weight'}.`;
+    else if (cur.tree.length === g.n - 1) explain = `${RULE_NAME[rule]} has finished: tree weight is ${num(treeWeight(g, cur.tree))} and mean root distance is ${num(rule === 'prim' ? sp.mean : sd.mean)}. ${differ === 0 ? 'For this graph and root both trees coincide.' : `The trees differ in ${differ} edges.`}`;
+    else explain = `The vertex with the smallest key enters (${num(cur.dist === 0 ? 0 : rule === 'prim' ? g.edges[cur.via].w : cur.dist)}). ${rule === 'prim' ? 'Only the last edge’s weight counts.' : 'The entire path from the root counts.'}`;
+  } else {
+
   if (s === 0) explain = `Empieza en la raíz. La clave de cada vértice de la frontera es ${rule === 'prim' ? 'el peso de la arista que lo une al árbol' : 'la distancia a la raíz por el árbol más el peso de esa arista'}.`;
   else if (cur.tree.length === g.n - 1)
     explain = `${RULE_NAME[rule]} ha terminado: el árbol pesa ${num(treeWeight(g, cur.tree))} y la distancia media a la raíz es ${num(rule === 'prim' ? sp.mean : sd.mean)}. ${differ === 0 ? 'En este grafo y con esta raíz los dos árboles coinciden.' : `Los dos árboles difieren en ${differ} aristas.`}`;
   else explain = `Entra el vértice de menor clave (${num(cur.dist === 0 ? 0 : rule === 'prim' ? g.edges[cur.via].w : cur.dist)}). ${rule === 'prim' ? 'Solo cuenta el peso de la última arista.' : 'Cuenta todo el camino desde la raíz.'}`;
 
+
+  }
+
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Cambia la regla con el selector y compara. Haz clic en un vértice para mover la raíz. Activa la superposición para ver en trazo ancho tenue el árbol que construiría la otra regla."
+      hint={en?"Change the rule with the selector and compare. Click a vertex to move the root. Enable overlay to see the other rule’s tree as a faint wide stroke.":"Cambia la regla con el selector y compara. Haz clic en un vértice para mover la raíz. Activa la superposición para ver en trazo ancho tenue el árbol que construiría la otra regla."}
       controls={
         <>
           <Segmented<GrowRule>
-            label="Clave del vértice"
+            label={en?"Vertex key":"Clave del vértice"}
             value={rule}
             onChange={(r) => {
               setRule(r);
               stepper.reset();
             }}
             options={[
-              { value: 'prim', label: 'Prim: peso de la arista' },
-              { value: 'dijkstra', label: 'Dijkstra: distancia acumulada' },
+              { value: 'prim', label: (en?"Prim: edge weight":"Prim: peso de la arista") },
+              { value: 'dijkstra', label: (en?"Dijkstra: accumulated distance":"Dijkstra: distancia acumulada") },
             ]}
           />
-          <Toggle label="Superponer el árbol de la otra regla" checked={ghost} onChange={setGhost} color={RULE_COLOR[other]} />
-          <Slider label="Vértices" value={n} min={8} max={22} step={1} onChange={(v) => { setN(v); setRoot(0); stepper.reset(); }} format={(v) => String(v)} />
-          <Button onClick={() => { setSeed((x) => x + 1); setRoot(0); stepper.reset(); }}>Otro grafo</Button>
+          <Toggle label={en?"Overlay the other rule’s tree":"Superponer el árbol de la otra regla"} checked={ghost} onChange={setGhost} color={RULE_COLOR[other]} />
+          <Slider label={en?"Vertices":"Vértices"} value={n} min={8} max={22} step={1} onChange={(v) => { setN(v); setRoot(0); stepper.reset(); }} format={(v) => String(v)} />
+          <Button onClick={() => { setSeed((x) => x + 1); setRoot(0); stepper.reset(); }}>{en?"Another graph":"Otro grafo"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Peso del árbol final" value={`Prim ${num(sp.w)} · Dijkstra ${num(sd.w)}`} emphasis />
-          <Readout label="Distancia media a la raíz" value={`Prim ${num(sp.mean)} · Dijkstra ${num(sd.mean)}`} />
-          <Readout label="Distancia máxima a la raíz" value={`Prim ${num(sp.max)} · Dijkstra ${num(sd.max)}`} />
-          <Readout label="Aristas distintas entre los dos" value={String(differ)} color={VIZ(8)} />
+          <Readout label={en?"Final tree weight":"Peso del árbol final"} value={`Prim ${num(sp.w)} · Dijkstra ${num(sd.w)}`} emphasis />
+          <Readout label={en?"Mean distance to root":"Distancia media a la raíz"} value={`Prim ${num(sp.mean)} · Dijkstra ${num(sd.mean)}`} />
+          <Readout label={en?"Maximum distance to root":"Distancia máxima a la raíz"} value={`Prim ${num(sp.max)} · Dijkstra ${num(sd.max)}`} />
+          <Readout label={en?"Edges differing between them":"Aristas distintas entre los dos"} value={String(differ)} color={VIZ(8)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label={`${RULE_NAME[rule]} creciendo un árbol desde la raíz`} style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 8, border: '1px solid var(--viz-grid)' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? `${RULE_NAME[rule]} growing a tree from the root` : `${RULE_NAME[rule]} creciendo un árbol desde la raíz`} style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 8, border: '1px solid var(--viz-grid)' }}>
           {g.edges.map((e) => {
             const base = { x1: X(g.pts[e.u].x), y1: Y(g.pts[e.u].y), x2: X(g.pts[e.v].x), y2: Y(g.pts[e.v].y) };
             return <line key={`b${e.id}`} {...base} stroke="var(--viz-axis)" strokeWidth={1.3} />;
@@ -159,14 +169,14 @@ export default function PrimVsDijkstra() {
         </svg>
         <Legend
           items={[
-            { label: `árbol de ${RULE_NAME[rule]}`, color: col, kind: 'line' },
-            { label: 'mejor arista de cada vértice de la frontera (con su clave)', color: col, kind: 'dash' },
-            { label: 'la que entra ahora', color: VIZ(2), kind: 'dash' },
-            ...(ghost ? [{ label: `árbol de ${RULE_NAME[other]} (final)`, color: RULE_COLOR[other], kind: 'area' as const }] : []),
+            { label: en ? `${RULE_NAME[rule]} tree` : `árbol de ${RULE_NAME[rule]}`, color: col, kind: 'line' },
+            { label: (en?"best edge for each frontier vertex (with its key)":"mejor arista de cada vértice de la frontera (con su clave)"), color: col, kind: 'dash' },
+            { label: (en?"the one entering now":"la que entra ahora"), color: VIZ(2), kind: 'dash' },
+            ...(ghost ? [{ label: en ? `${RULE_NAME[other]} tree (final)` : `árbol de ${RULE_NAME[other]} (final)`, color: RULE_COLOR[other], kind: 'area' as const }] : []),
           ]}
         />
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => `vértice ${Math.min(k, trace.length - 1) + 1} / ${trace.length}`} />
+          <Player stepper={stepper} label={(k) => `${en ? "vertex" : "vértice"} ${Math.min(k, trace.length - 1) + 1} / ${trace.length}`} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '3.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           {explain}

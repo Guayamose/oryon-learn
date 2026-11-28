@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, PointMark, Region, Slider, Button, Readout, Callout, RichText, Legend, useNarrow, num } from '@/widgets/kit';
 import { gridX, errorOnGrid, signedExtrema, remezStep, minimax, chebExtremes, chebCoeffs, sci, AxisText } from './lib';
@@ -21,7 +22,8 @@ const RANGES: [number, number][] = [
 ];
 const COLORS = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-7)'];
 
-export default function EquioscillationHunter() {
+export default function EquioscillationHunter({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [c, setC] = useState<number[]>(TAYLOR);
   const [ref, setRef] = useState<number[] | null>(null);
   const [steps, setSteps] = useState(0);
@@ -78,7 +80,7 @@ export default function EquioscillationHunter() {
   };
 
   const ratio = emax / best.h;
-  const status =
+  const status = locale === 'en' ? (alternations >= 5 && ratio < 1.002 ? { tone: 'good' as const, text: `It equioscillates at 5 points with alternating signs: this is the minimax polynomial. No other cubic falls below $E^* = ${num(best.h * 1000, 3)}\\cdot 10^{-3}$.` } : ratio < 1.15 ? { tone: 'info' as const, text: `Close: you are ${num((ratio - 1) * 100, 1)}% from optimal. Find the extremum touching the band and lower it without raising the others.` } : { tone: 'warn' as const, text: 'The error is unbalanced: one extremum dominates and the others are far from the band. The maximum can be lowered.' }) :
     alternations >= 5 && ratio < 1.002
       ? { tone: 'good' as const, text: `Equioscila en 5 puntos con signos alternos: es el polinomio minimax. Ningún otro cúbico baja de $E^* = ${num(best.h * 1000, 3)}\\cdot 10^{-3}$.` }
       : ratio < 1.15
@@ -86,9 +88,9 @@ export default function EquioscillationHunter() {
         : { tone: 'warn' as const, text: 'El error está desequilibrado: un extremo manda y los demás quedan lejos de la banda. Hay margen para bajar el máximo.' };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => load(TAYLOR)}
-      hint="Mueve los coeficientes para bajar el máximo del error, o pulsa «Paso de Remez» varias veces."
+      hint={tr("Mueve los coeficientes para bajar el máximo del error, o pulsa «Paso de Remez» varias veces.", "Move the coefficients to reduce maximum error, or press “Remez step” several times.")}
       controls={
         <>
           <div>
@@ -101,19 +103,19 @@ export default function EquioscillationHunter() {
           </div>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={step}>
-              Paso de Remez
+              {tr("Paso de Remez", "Remez step")}
             </Button>
             <Button onClick={() => load(TAYLOR)}>Taylor</Button>
-            <Button onClick={() => load(trunc)}>Chebyshev truncada</Button>
+            <Button onClick={() => load(trunc)}>{tr("Chebyshev truncada", "Truncated Chebyshev")}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="$\max\abs{e^x - p(x)}$" value={sci(emax, 3)} emphasis />
-          <Readout label="Cociente con el óptimo $E^*$" value={num(ratio, 3)} />
-          <Readout label="Extremos alternos en la banda" value={String(alternations)} />
-          <Readout label="Pasos de Remez" value={steps ? `${steps} (|h| = ${sci(lastH ?? 0, 4)})` : '0'} />
+          <Readout label={tr("Cociente con el óptimo $E^*$", "Ratio to optimum $E^*$")} value={num(ratio, 3)} />
+          <Readout label={tr("Extremos alternos en la banda", "Alternating extrema on the band")} value={String(alternations)} />
+          <Readout label={tr("Pasos de Remez", "Remez steps")} value={steps ? `${steps} (|h| = ${sci(lastH ?? 0, 4)})` : '0'} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -121,9 +123,9 @@ export default function EquioscillationHunter() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-        <RichText text="Error $e(x) = e^x - p(x)$ en $[-1, 1]$, con la banda $\pm\max\abs{e}$" />
+        <RichText text={tr("Error $e(x) = e^x - p(x)$ en $[-1, 1]$, con la banda $\\pm\\max\\abs{e}$", "Error $e(x) = e^x - p(x)$ on $[-1, 1]$, with band $\\pm\\max\\abs{e}$")} />
       </div>
-      <Plot x={[-1, 1]} y={[-Y, Y]} equal={false} height={narrow ? 250 : 320} grid={false} axes={false} ticks={false} margin={{ left: 46, bottom: 22, top: 8, right: 10 }} ariaLabel="Curva de error del polinomio de grado 3">
+      <Plot x={[-1, 1]} y={[-Y, Y]} equal={false} height={narrow ? 250 : 320} grid={false} axes={false} ticks={false} margin={{ left: 46, bottom: 22, top: 8, right: 10 }} ariaLabel={tr("Curva de error del polinomio de grado 3", "Degree-3 polynomial error curve")}>
         <Region f={() => emax} g={() => -emax} a={-1} b={1} color="var(--viz-5)" opacity={0.08} />
         {[-1, -0.5, 0, 0.5, 1].map((x) => (
           <g key={x}>
@@ -149,11 +151,11 @@ export default function EquioscillationHunter() {
         <Legend
           items={[
             { label: 'error $e(x)$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'banda $\\pm\\max\\abs{e}$', color: 'var(--viz-5)', kind: 'dash' },
-            { label: 'nivel óptimo $\\pm E^*$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'extremo positivo (lleno si toca la banda)', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'extremo negativo', color: 'var(--viz-3)', kind: 'dot' },
-            ...(ref ? [{ label: 'referencia de Remez', color: 'var(--ink-2)', kind: 'line' as const }] : []),
+            { label: tr('banda $\\pm\\max\\abs{e}$', 'band $\\pm\\max\\abs{e}$'), color: 'var(--viz-5)', kind: 'dash' },
+            { label: tr('nivel óptimo $\\pm E^*$', 'optimal level $\\pm E^*$'), color: 'var(--ink-3)', kind: 'dash' },
+            { label: tr("extremo positivo (lleno si toca la banda)", "positive extremum (filled if touching band)"), color: 'var(--viz-2)', kind: 'dot' },
+            { label: tr("extremo negativo", "negative extremum"), color: 'var(--viz-3)', kind: 'dot' },
+            ...(ref ? [{ label: tr("referencia de Remez", "Remez reference"), color: 'var(--ink-2)', kind: 'line' as const }] : []),
           ]}
         />
       </div>

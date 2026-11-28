@@ -20,18 +20,20 @@ function features(tokens: string[], mode: Mode): Map<string, number> {
   return result;
 }
 
-function TokenLine({ label, tokens }: { label: string; tokens: string[] }) {
+function TokenLine({ label, tokens, locale }: { label: string; tokens: string[]; locale: 'es' | 'en' }) {
   return <div style={{ margin: '10px 0' }}><strong style={{ fontSize: 'var(--text-sm)' }}>{label}</strong>
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginTop: 5 }}>
       {tokens.length ? tokens.map((token, index) => <span key={index} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0 }}>
         {index > 0 && <span aria-hidden="true" style={{ color: 'var(--ink-2)' }}>→</span>}
         <span style={{ minWidth: 0, padding: '3px 7px', overflowWrap: 'anywhere', border: '1px solid var(--line)', borderRadius: 4, background: 'var(--surface-2)', color: 'var(--ink)' }}>{token}</span>
-      </span>) : <span style={{ color: 'var(--ink-2)' }}>Sin tokens</span>}
+      </span>) : <span style={{ color: 'var(--ink-2)' }}>{locale === 'en' ? 'No tokens' : 'Sin tokens'}</span>}
     </div>
   </div>;
 }
 
-export default function BagOfWordsCollision() {
+export default function BagOfWordsCollision({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [first, setFirst] = useState(FIRST);
   const [second, setSecond] = useState(SECOND);
   const [mode, setMode] = useState<Mode>('unigram');
@@ -51,25 +53,25 @@ export default function BagOfWordsCollision() {
   };
   const inputStyle = { width: '100%', boxSizing: 'border-box' as const, minHeight: 60, padding: 8, border: '1px solid var(--line)', borderRadius: 5, background: 'var(--surface)', color: 'var(--ink)', font: 'inherit', resize: 'vertical' as const };
 
-  return <Widget layout="bottom" ariaLabel="Comparación de bolsas de palabras y bigramas" onReset={reset}
-    hint="Edita ambas frases o carga un ejemplo. Cambia la representación y compara los recuentos alineados."
+  return <Widget locale={locale} layout="bottom" ariaLabel={tr("Comparación de bolsas de palabras y bigramas", "Bag-of-words and bigram comparison")} onReset={reset}
+    hint={tr("Edita ambas frases o carga un ejemplo. Cambia la representación y compara los recuentos alineados.", "Edit both sentences or load an example. Change the representation and compare aligned counts.")}
     controls={<>
-      <label htmlFor={firstId} style={{ display: 'grid', gap: 4, fontSize: 'var(--text-sm)' }}>Frase A<textarea id={firstId} value={first} maxLength={200} onChange={event => setFirst(event.target.value)} style={inputStyle}/></label>
-      <label htmlFor={secondId} style={{ display: 'grid', gap: 4, fontSize: 'var(--text-sm)' }}>Frase B<textarea id={secondId} value={second} maxLength={200} onChange={event => setSecond(event.target.value)} style={inputStyle}/></label>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}><Button onClick={() => chooseExample('meaning')}>Perro y hombre</Button><Button onClick={() => chooseExample('bigram')}>Colisión de bigramas</Button></div>
-      <Segmented<Mode> label="Representación" value={mode} onChange={setMode} options={[{ value: 'unigram', label: 'Palabras y signos' }, { value: 'bigram', label: 'Bigramas' }]}/>
+      <label htmlFor={firstId} style={{ display: 'grid', gap: 4, fontSize: 'var(--text-sm)' }}>{tr("Frase A", "Sentence A")}<textarea id={firstId} value={first} maxLength={200} onChange={event => setFirst(event.target.value)} style={inputStyle}/></label>
+      <label htmlFor={secondId} style={{ display: 'grid', gap: 4, fontSize: 'var(--text-sm)' }}>{tr("Frase B", "Sentence B")}<textarea id={secondId} value={second} maxLength={200} onChange={event => setSecond(event.target.value)} style={inputStyle}/></label>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}><Button onClick={() => chooseExample('meaning')}>{tr("Perro y hombre", "Dog and man")}</Button><Button onClick={() => chooseExample('bigram')}>{tr("Colisión de bigramas", "Bigram collision")}</Button></div>
+      <Segmented<Mode> label={tr("Representación", "Representation")} value={mode} onChange={setMode} options={[{ value: 'unigram', label: tr("Palabras y signos", "Words and punctuation") }, { value: 'bigram', label: tr("Bigramas", "Bigrams") }]}/>
     </>}
     readouts={<>
-      <Readout label="Recuento A" value={num(mode === 'unigram' ? a.length : Math.max(0, a.length - 1), 0)}/>
-      <Readout label="Recuento B" value={num(mode === 'unigram' ? b.length : Math.max(0, b.length - 1), 0)}/>
-      <Readout label="Coordenadas observadas" value={num(keys.length, 0)}/>
-      <Readout label="¿Vectores iguales?" value={same ? 'Sí' : 'No'}/>
+      <Readout label={tr("Recuento A", "Count A")} value={num(mode === 'unigram' ? a.length : Math.max(0, a.length - 1), 0)}/>
+      <Readout label={tr("Recuento B", "Count B")} value={num(mode === 'unigram' ? b.length : Math.max(0, b.length - 1), 0)}/>
+      <Readout label={tr("Coordenadas observadas", "Observed coordinates")} value={num(keys.length, 0)}/>
+      <Readout label={tr("¿Vectores iguales?", "Equal vectors?")} value={same ? tr("Sí", "Yes") : 'No'}/>
     </>}>
-    <TokenLine label="Orden de A" tokens={a}/>
-    <TokenLine label="Orden de B" tokens={b}/>
-    <p aria-live="polite" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{same ? 'Las representaciones coinciden' : 'Las representaciones son distintas'}{keys.length === 0 ? ': no hay ninguna coordenada observada.' : '.'} La igualdad se comprueba en cada coordenada, incluidos los ceros.</p>
+    <TokenLine locale={locale} label={tr("Orden de A", "Order of A")} tokens={a}/>
+    <TokenLine locale={locale} label={tr("Orden de B", "Order of B")} tokens={b}/>
+    <p aria-live="polite" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{same ? tr("Las representaciones coinciden", "The representations match") : tr("Las representaciones son distintas", "The representations differ")}{keys.length === 0 ? tr(": no hay ninguna coordenada observada.", ": no coordinate is observed.") : '.'} {tr(" La igualdad se comprueba en cada coordenada, incluidos los ceros.", " Equality is checked at each coordinate, including zeroes.")}</p>
     <div style={{ maxHeight: 330, overflow: 'auto', marginTop: 8 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--text-sm)', tableLayout: 'fixed' }}>
-      <thead><tr><th scope="col" style={{ textAlign: 'left', width: '40%' }}>Coordenada</th><th scope="col" style={{ textAlign: 'left', width: '30%' }}>Frase A</th><th scope="col" style={{ textAlign: 'left', width: '30%' }}>Frase B</th></tr></thead>
+      <thead><tr><th scope="col" style={{ textAlign: 'left', width: '40%' }}>{tr("Coordenada", "Coordinate")}</th><th scope="col" style={{ textAlign: 'left', width: '30%' }}>{tr("Frase A", "Sentence A")}</th><th scope="col" style={{ textAlign: 'left', width: '30%' }}>{tr("Frase B", "Sentence B")}</th></tr></thead>
       <tbody>{keys.map(key => {
         const label = (JSON.parse(key) as string[]).join(' → ');
         const countA = countsA.get(key) ?? 0, countB = countsB.get(key) ?? 0;
@@ -78,7 +80,7 @@ export default function BagOfWordsCollision() {
         </tr>;
       })}</tbody>
     </table></div>
-    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>Se normaliza a NFC y minúsculas; letras, números y guion bajo forman palabras, cada signo no blanco es otro token y los espacios se descartan. Esta regla difiere de la celda y de la figura de sorpresa: aquí se conservan dígitos decimales y guion bajo y se separan apóstrofos. Los bigramas son pares consecutivos ordenados, sin marcadores de inicio ni fin. Cada barra usa el mayor recuento de esta comparación como escala.</p>
-    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>En esta pareja hay {num(vocabSize, 0)} tokens distintos y hasta {num(vocabSize * vocabSize, 0)} bigramas posibles con ese vocabulario. La tabla muestra solo coordenadas observadas en alguna frase; los ceros no observados por ambas no cambian la igualdad. Que los vectores coincidan no implica que el texto o su significado sean iguales.</p>
+    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{tr("Se normaliza a NFC y minúsculas; letras, números y guion bajo forman palabras, cada signo no blanco es otro token y los espacios se descartan. Esta regla difiere de la celda y de la figura de sorpresa: aquí se conservan dígitos decimales y guion bajo y se separan apóstrofos. Los bigramas son pares consecutivos ordenados, sin marcadores de inicio ni fin. Cada barra usa el mayor recuento de esta comparación como escala.", "Text is NFC normalized and lowercased; letters, numbers and underscores form words, each non-whitespace punctuation mark is another token and spaces are discarded. This rule differs from the cell and surprisal figure: decimal digits and underscores are retained here and apostrophes split. Bigrams are ordered consecutive pairs, without start or end markers. Each bar uses the largest count in this comparison as its scale.")}</p>
+    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{tr("En esta pareja hay ", "In this pair there are ")}{num(vocabSize, 0)} {tr(" tokens distintos y hasta ", " distinct tokens and up to ")}{num(vocabSize * vocabSize, 0)} {tr(" bigramas posibles con ese vocabulario. La tabla muestra solo coordenadas observadas en alguna frase; los ceros no observados por ambas no cambian la igualdad. Que los vectores coincidan no implica que el texto o su significado sean iguales.", " possible bigrams with that vocabulary. The table shows only coordinates observed in either sentence; zeroes observed in neither do not change equality. Matching vectors do not imply matching text or meaning.")}</p>
   </Widget>;
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Widget, Slider, Toggle, Readout, Legend, RichText, useWidth, useNarrow, num, fmtCount } from '@/widgets/kit';
 import { PROBLEMS, factorValue, px, type Factor, type Problem } from './lib';
+import { EN_PROBLEMS } from './englishProblems';
 
 /*
   Interactivo 4 de m08-l32: el paisaje de la aproximabilidad.
@@ -29,8 +30,8 @@ const TICKS: [number, string][] = [
 
 const t = (rho: number) => Math.log10(Math.log2(rho));
 
-function factorText(f: Factor, n: number): string {
-  if (f.kind === 'exact') return '1 (solo el exacto)';
+function factorText(f: Factor, n: number, en: boolean): string {
+  if (f.kind === 'exact') return en ? '1 (exact only)' : '1 (solo el exacto)';
   if (f.kind === 'eps') return '1 + ε';
   if (f.kind === 'const') return num(f.v, 3);
   if (f.kind === 'ln') return num(factorValue(f, n), 2);
@@ -38,7 +39,9 @@ function factorText(f: Factor, n: number): string {
   return '∞';
 }
 
-export default function ApproximabilityLandscape() {
+export default function ApproximabilityLandscape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const display = (p: Problem) => en ? EN_PROBLEMS[p.id] : p;
   const [logN, setLogN] = useState(6);
   const [ugc, setUgc] = useState(false);
   const [sel, setSel] = useState('vc');
@@ -87,8 +90,8 @@ export default function ApproximabilityLandscape() {
           dominantBaseline="central"
           style={{ font: `${isSel ? 700 : 500} ${narrow ? 10.5 : 11.5}px var(--font-sans)`, fill: isSel ? 'var(--ink)' : 'var(--ink-2)' }}
         >
-          {p.name}
-          {p.sense === 'max' ? ' (máx.)' : ''}
+          {display(p).name}
+          {p.sense === 'max' ? (en ? ' (max.)' : ' (máx.)') : ''}
         </text>
         <line x1={nameW} x2={W} y1={yc} y2={yc} stroke="var(--viz-grid)" strokeWidth={1} />
         {xa > xh + 0.5 && <rect x={xh} y={yc - 5} width={px(xa - xh)} height={10} fill={RED} fillOpacity={0.22} />}
@@ -104,30 +107,31 @@ export default function ApproximabilityLandscape() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setLogN(6);
         setUgc(false);
         setSel('vc');
       }}
-      hint="Pulsa una fila para ver de dónde sale cada cota. Mueve $n$ y activa la conjetura de los juegos únicos."
+      hint={en ? "Select a row to see the source of each bound. Move $n$ and enable the unique games conjecture." : "Pulsa una fila para ver de dónde sale cada cota. Mueve $n$ y activa la conjetura de los juegos únicos."}
       controls={
         <>
-          <Slider label="Tamaño de la instancia $n$" value={logN} min={2} max={9} step={0.1} onChange={setLogN} format={(v) => `10^${num(v, 1)}`} />
-          <Toggle label="Suponer la conjetura de los juegos únicos" checked={ugc} onChange={setUgc} color={MAG} />
+          <Slider label={en ? "Instance size $n$" : "Tamaño de la instancia $n$"} value={logN} min={2} max={9} step={0.1} onChange={setLogN} format={(v) => `10^${num(v, 1)}`} />
+          <Toggle label={en ? "Assume the unique games conjecture" : "Suponer la conjetura de los juegos únicos"} checked={ugc} onChange={setUgc} color={MAG} />
         </>
       }
       readouts={
         <>
-          <Readout label="Huecos cerrados (solo P ≠ NP)" value={`${closedNP} de ${PROBLEMS.length}`} />
-          <Readout label="Huecos cerrados con la UGC" value={`${closedUGC} de ${PROBLEMS.length}`} color={MAG} />
-          <Readout label="Voraz de cobertura, $\ln n + 1$" value={num(ln, 2)} />
-          <Readout label={`${p.name}: algoritmo`} value={factorText(p.alg, n)} color={BLUE} emphasis />
-          <Readout label="Dureza" value={factorText(hardOf(p), n)} color={ugc && p.ugc ? MAG : RED} />
+          <Readout label={en ? "Closed gaps (P ≠ NP only)" : "Huecos cerrados (solo P ≠ NP)"} value={`${closedNP} ${en ? 'of' : 'de'} ${PROBLEMS.length}`} />
+          <Readout label={en ? "Closed gaps with UGC" : "Huecos cerrados con la UGC"} value={`${closedUGC} ${en ? 'of' : 'de'} ${PROBLEMS.length}`} color={MAG} />
+          <Readout label={en ? "Greedy cover, $\\ln n + 1$" : "Voraz de cobertura, $\\ln n + 1$"} value={num(ln, 2)} />
+          <Readout label={`${display(p).name}: ${en ? 'algorithm' : 'algoritmo'}`} value={factorText(p.alg, n, en)} color={BLUE} emphasis />
+          <Readout label={en ? "Hardness" : "Dureza"} value={factorText(hardOf(p), n, en)} color={ugc && p.ugc ? MAG : RED} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Mejor algoritmo y mejor cota de dureza de cada problema en un eje de factores de aproximación" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Best algorithm and hardness bound for each problem on an approximation-factor axis" : "Mejor algoritmo y mejor cota de dureza de cada problema en un eje de factores de aproximación"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* zonas */}
           <rect x={nameW} y={zoneY - 14} width={epsW} height={H - zoneY - 6} fill={BLUE} fillOpacity={0.06} />
           <rect x={W - infW} y={zoneY - 14} width={infW} height={H - zoneY - 6} fill={RED} fillOpacity={0.06} />
@@ -138,7 +142,7 @@ export default function ApproximabilityLandscape() {
             ∞
           </text>
           <text x={px((x0 + X(2)) / 2)} y={zoneY - 18} textAnchor="middle" style={{ font: '600 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            constante (APX)
+            {en ? 'constant (APX)' : 'constante (APX)'}
           </text>
           <line x1={X(ln)} x2={X(ln)} y1={zoneY - 12} y2={H - 22} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" />
           <text x={X(ln)} y={zoneY - 18} textAnchor="middle" style={{ font: '600 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
@@ -162,17 +166,17 @@ export default function ApproximabilityLandscape() {
         </svg>
         <Legend
           items={[
-            { label: 'mejor algoritmo conocido', color: BLUE, kind: 'dot' },
-            { label: 'cota de dureza (P ≠ NP)', color: RED, kind: 'line' },
-            { label: 'cota de dureza con la UGC', color: MAG, kind: 'line' },
-            { label: 'hueco abierto', color: RED, kind: 'area' },
+            { label: en ? 'best known algorithm' : 'mejor algoritmo conocido', color: BLUE, kind: 'dot' },
+            { label: en ? 'hardness bound (P ≠ NP)' : 'cota de dureza (P ≠ NP)', color: RED, kind: 'line' },
+            { label: en ? 'hardness bound under UGC' : 'cota de dureza con la UGC', color: MAG, kind: 'line' },
+            { label: en ? 'open gap' : 'hueco abierto', color: RED, kind: 'area' },
           ]}
         />
         <div style={{ marginTop: '0.45rem', minHeight: '6.2em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
-          <RichText text={`**${p.name}.** Algoritmo: ${p.algText} Dureza: ${p.hardText}${p.ugcText ? ` ${ugc ? '' : 'Activa la UGC: '}${p.ugcText}` : ''}${p.sense === 'max' ? ' En maximización el eje muestra OPT/ALG, el inverso del factor $\\alpha \\le 1$.' : ''}`} />
+          <RichText text={en ? `**${display(p).name}.** Algorithm: ${display(p).algText} Hardness: ${display(p).hardText}${display(p).ugcText ? ` ${ugc ? '' : 'Enable UGC: '}${display(p).ugcText}` : ''}${p.sense === 'max' ? ' For maximization the axis shows OPT/ALG, the inverse of the factor $\\alpha \\le 1$.' : ''}` : `**${p.name}.** Algoritmo: ${p.algText} Dureza: ${p.hardText}${p.ugcText ? ` ${ugc ? '' : 'Activa la UGC: '}${p.ugcText}` : ''}${p.sense === 'max' ? ' En maximización el eje muestra OPT/ALG, el inverso del factor $\\alpha \\le 1$.' : ''}`} />
         </div>
         <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)' }}>
-          <RichText text={`Eje en escala $\\log\\log$ del factor, con $n = 10^{${num(logN, 1)}}$ (${fmtCount(Math.round(n))}).`} />
+          <RichText text={en ? `Axis on a $\\log\\log$ factor scale, with $n = 10^{${num(logN, 1)}}$ (${fmtCount(Math.round(n))}).` : `Eje en escala $\\log\\log$ del factor, con $n = 10^{${num(logN, 1)}}$ (${fmtCount(Math.round(n))}).`} />
         </div>
       </div>
     </Widget>

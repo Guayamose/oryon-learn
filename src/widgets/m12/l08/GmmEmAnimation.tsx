@@ -50,7 +50,8 @@ function Cloud({ X, n, resp, step0 }: { X: Float64Array; n: number; resp: Float6
   return <g>{out}</g>;
 }
 
-function LlChart({ ll, upto, best, T }: { ll: number[]; upto: number; best: number; T: number }) {
+function LlChart({ ll, upto, best, T, locale }: { ll: number[]; upto: number; best: number; T: number; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [rf, w] = useWidth<HTMLDivElement>(560, 240);
   const H = 160;
   const [lo, hi] = extent(ll);
@@ -63,15 +64,15 @@ function LlChart({ ll, upto, best, T }: { ll: number[]; upto: number; best: numb
       <Chart
         width={Math.max(240, w)}
         height={H}
-        x={{ domain: [0, xmax], label: 'iteración t' }}
+        x={{ domain: [0, xmax], label: (en ? 'iteration t' : 'iteración t') }}
         y={{ domain: [lo - pad, top + pad], label: 'ℓ(θ_t) / n' }}
-        ariaLabel="Log-verosimilitud media en cada iteración de EM"
+        ariaLabel={en ? "Mean log-likelihood at each EM iteration" : "Log-verosimilitud media en cada iteración de EM"}
       >
         {(c) => (
           <g>
             <line x1={c.x0} x2={c.x1} y1={c.sy(best)} y2={c.sy(best)} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
             <SvgText x={c.x1 - 4} y={c.sy(best) - 5} anchor="end" size={10.5}>
-              mejor de 30 siembras
+              {en ? "best of 30 seeds" : "mejor de 30 siembras"}
             </SvgText>
             <path d={pts.map((v, t) => `${t ? 'L' : 'M'}${c.sx(t)},${c.sy(v)}`).join('')} fill="none" stroke="var(--viz-1)" strokeWidth={1.8} />
             {pts.map((v, t) => (
@@ -84,7 +85,8 @@ function LlChart({ ll, upto, best, T }: { ll: number[]; upto: number; best: numb
   );
 }
 
-export default function GmmEmAnimation() {
+export default function GmmEmAnimation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const { X } = emData();
   const n = EM_N;
   const [preset, setPreset] = useState<Preset>('center');
@@ -138,7 +140,7 @@ export default function GmmEmAnimation() {
     st.reset();
   };
 
-  const phaseLabel = phase === 'init' ? 'parámetros iniciales' : phase === 'E' ? (final ? 'paso E, final' : 'paso E') : 'paso M';
+  const phaseLabel = phase === 'init' ? (en ? 'initial parameters' : 'parámetros iniciales') : phase === 'E' ? (final ? (en ? 'final E-step' : 'paso E, final') : (en ? 'E-step' : 'paso E')) : (en ? 'M-step' : 'paso M');
   let msg: string;
   if (phase === 'init') {
     msg = 'Solo hay parámetros iniciales: tres elipses con la misma forma redonda. Pulsa avanzar. El paso E colorea cada punto con sus responsabilidades; el paso M mueve las elipses.';
@@ -152,6 +154,12 @@ export default function GmmEmAnimation() {
     msg = `Cada componente pasa a la media y a la covarianza de los puntos ponderados por sus responsabilidades. Las líneas discontinuas son lo que se mueven las medias; ℓ/n sube a ${num(f.ll, 4)} sin tocar los colores.`;
   }
 
+  if (en) {
+    if (phase === 'init') msg = 'There are only initial parameters: three equally round ellipses. Advance. The E-step colors each point by its responsibilities; the M-step moves the ellipses.';
+    else if (phase === 'E') msg = final ? (stuck ? 'Converged, but ℓ/n = ' + num(llEnd, 4) + ' is below the best known value (' + num(ref.ll, 4) + '): a local optimum EM cannot escape on its own.' : 'Converged with ℓ/n = ' + num(llEnd, 4) + ', the best known value for these data. Mixed colors mark points no component fully claims.') : 'Each point shares its color across three components according to r_ik, keeping parameters fixed. ' + ambiguous + ' points have max_k r_ik < 0.9.';
+    else msg = 'Each component moves to the responsibility-weighted mean and covariance. Dashed lines show mean movement; ℓ/n rises to ' + num(f.ll, 4) + ' without changing colors.';
+  }
+
   return (
     <Widget
       onReset={() => {
@@ -159,29 +167,29 @@ export default function GmmEmAnimation() {
         setC0(PRESETS.center);
         st.reset();
       }}
-      hint="En el estado inicial arrastra las tres medias. Reproduce o avanza media iteración con las flechas. Prueba «Dos a la derecha»."
+      hint={en ? "In the initial state drag the three means. Play or advance half an iteration with the arrows. Try “Two on the right”." : "En el estado inicial arrastra las tres medias. Reproduce o avanza media iteración con las flechas. Prueba «Dos a la derecha»."}
       controls={
         <Segmented<Preset>
-          label="Inicialización"
+          label={en ? "Initialization" : "Inicialización"}
           value={preset}
           onChange={choose}
           options={[
-            { value: 'center', label: 'Todas en el centro' },
-            { value: 'right', label: 'Dos a la derecha' },
-            { value: 'kmeans', label: 'Desde k-means' },
-            ...(preset === 'own' ? [{ value: 'own' as Preset, label: 'La tuya' }] : []),
+            { value: 'center', label: (en ? 'All in the center' : 'Todas en el centro') },
+            { value: 'right', label: (en ? 'Two on the right' : 'Dos a la derecha') },
+            { value: 'kmeans', label: (en ? 'From k-means' : 'Desde k-means') },
+            ...(preset === 'own' ? [{ value: 'own' as Preset, label: (en ? 'Your own' : 'La tuya') }] : []),
           ]}
         />
       }
       readouts={
         <>
-          <Readout label="Iteración" value={`${t} de ${T}`} />
-          <Readout label="Paso" value={phaseLabel} />
+          <Readout label={en ? "Iteration" : "Iteración"} value={`${t} ${en ? "of" : "de"} ${T}`} />
+          <Readout label={en ? "Step" : "Paso"} value={phaseLabel} />
           <Readout label="$\ell(\theta_t)/n$" value={num(f.ll, 4)} emphasis color="var(--viz-1)" />
-          <Readout label="Mejor de 30 siembras k-means" value={num(ref.ll, 4)} />
-          <Readout label="Siembras k-means que lo alcanzan" value={`${ref.hits} de ${ref.runs}`} />
-          <Readout label="Pesos $\pi_k$" value={f.g.pi.map((v) => num(v, 2)).join(' · ')} />
-          <Readout label="Puntos con $\max_k r_{ik} < 0.9$" value={ambiguous === null ? 'n/d' : String(ambiguous)} />
+          <Readout label={en ? "Best of 30 k-means seeds" : "Mejor de 30 siembras k-means"} value={num(ref.ll, 4)} />
+          <Readout label={en ? "k-means seeds reaching it" : "Siembras k-means que lo alcanzan"} value={`${ref.hits} ${en ? "of" : "de"} ${ref.runs}`} />
+          <Readout label={en ? "Weights $\\pi_k$" : "Pesos $\\pi_k$"} value={f.g.pi.map((v) => num(v, 2)).join(' · ')} />
+          <Readout label={en ? "Points with $\\max_k r_{ik} < 0.9$" : "Puntos con $\\max_k r_{ik} < 0.9$"} value={ambiguous === null ? (en ? 'n/a' : 'n/d') : String(ambiguous)} />
           <Callout tone={final ? (stuck ? 'warn' : 'good') : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -189,9 +197,9 @@ export default function GmmEmAnimation() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Datos, medias y elipses de Mahalanobis (radios 1 y 2) de las tres componentes" />
+        <RichText text={en ? "Data, means and Mahalanobis ellipses (radii 1 and 2) of the three components" : "Datos, medias y elipses de Mahalanobis (radios 1 y 2) de las tres componentes"} />
       </div>
-      <Plot x={[BOX[0], BOX[1]]} y={[BOX[2], BOX[3]]} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel="Puntos coloreados por sus responsabilidades y elipses de las componentes">
+      <Plot x={[BOX[0], BOX[1]]} y={[BOX[2], BOX[3]]} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel={en ? "Points colored by responsibilities and component ellipses" : "Puntos coloreados por sus responsabilidades y elipses de las componentes"}>
         {f.g.mu.map((m, k) => (
           <g key={k}>
             <Polygon points={ellipse(m, f.g.cov[k], 2)} fill={COMP[k]} fillOpacity={0.1} stroke={COMP[k]} width={1.6} />
@@ -201,23 +209,23 @@ export default function GmmEmAnimation() {
         <Cloud X={X} n={n} resp={colors} step0={phase === 'init'} />
         {prevMu && f.g.mu.map((m, k) => <Segment key={`s${k}`} from={prevMu[k]} to={m} color={COMP[k]} width={2.2} dashed />)}
         {step === 0
-          ? f.g.mu.map((m, k) => <Draggable key={k} value={m} onChange={(v) => onDrag(k, v)} color={COMP[k]} r={8} name={`Media inicial ${k + 1}`} snap={0.1} />)
+          ? f.g.mu.map((m, k) => <Draggable key={k} value={m} onChange={(v) => onDrag(k, v)} color={COMP[k]} r={8} name={`${en ? "Initial mean" : "Media inicial"} ${k + 1}`} snap={0.1} />)
           : f.g.mu.map((m, k) => <PointMark key={k} at={m} color={COMP[k]} r={7} />)}
       </Plot>
       <div style={{ margin: '0.45rem 0' }}>
-        <Player stepper={st} label={(s) => (s === 0 ? 'inicio, θ0' : s % 2 === 1 ? `paso E con θ${(s - 1) / 2}` : `paso M: θ${s / 2 - 1} a θ${s / 2}`)} />
+        <Player stepper={st} label={(s) => (s === 0 ? (en ? 'start, θ0' : 'inicio, θ0') : s % 2 === 1 ? `${en ? "E-step with" : "paso E con"} θ${(s - 1) / 2}` : `${en ? "M-step" : "paso M"}: θ${s / 2 - 1} ${en ? "to" : "a"} θ${s / 2}`)} />
       </div>
       <div style={panelTitle}>
-        <RichText text={`Log-verosimilitud media por punto: ${monotone ? 'no baja nunca' : 'baja en alguna iteración'} (${T} iteraciones hasta la tolerancia $10^{-7}$)`} />
+        <RichText text={`${en ? "Mean log-likelihood per point" : "Log-verosimilitud media por punto"}: ${monotone ? (en ? 'never decreases' : 'no baja nunca') : (en ? 'decreases at some iteration' : 'baja en alguna iteración')} (${T} ${en ? "iterations to tolerance" : "iteraciones hasta la tolerancia"} $10^{-7}$)`} />
       </div>
-      <LlChart ll={lls} upto={t} best={ref.ll} T={T} />
+      <LlChart ll={lls} upto={t} best={ref.ll} T={T} locale={locale} />
       <Legend
         items={[
-          { label: 'componente 1', color: COMP[0], kind: 'dot' },
-          { label: 'componente 2', color: COMP[1], kind: 'dot' },
-          { label: 'componente 3', color: COMP[2], kind: 'dot' },
-          { label: 'punto con responsabilidad repartida: color mezclado', color: 'var(--ink-3)', kind: 'dot' },
-          { label: 'mejor valor conocido', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'component 1' : 'componente 1'), color: COMP[0], kind: 'dot' },
+          { label: (en ? 'component 2' : 'componente 2'), color: COMP[1], kind: 'dot' },
+          { label: (en ? 'component 3' : 'componente 3'), color: COMP[2], kind: 'dot' },
+          { label: (en ? 'point with shared responsibility: mixed color' : 'punto con responsabilidad repartida: color mezclado'), color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? 'best known value' : 'mejor valor conocido'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

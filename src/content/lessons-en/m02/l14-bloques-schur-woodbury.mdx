@@ -1,0 +1,804 @@
+---
+lesson: m02-l14
+status: completa
+summary: "Block algebra underpins Gaussian conditioning, online regression, Kalman filters and Gaussian processes. Study block elimination, Schur complements, the Woodbury identity and the matrix determinant lemma, including when these save computation and when numerical errors matter."
+objectives:
+  - "Multiply, eliminate and invert block matrices by identifying the Schur complement."
+  - "Compute block determinants and use Schur complements to test definiteness."
+  - "Prove and apply the Sherman–Morrison and Woodbury identities and the matrix determinant lemma."
+  - "Implement recursive least squares with rank-one updates."
+  - "Choose primal or dual formulations of a regularized problem based on dimensions."
+---
+
+import TiledMatmul from '@/widgets/m02/l14/TiledMatmul';
+import BlockElimination from '@/widgets/m02/l14/BlockElimination';
+import GaussianConditioning from '@/widgets/m02/l14/GaussianConditioning';
+import RankOneUpdate from '@/widgets/m02/l14/RankOneUpdate';
+import WoodburyCostMap from '@/widgets/m02/l14/WoodburyCostMap';
+import OnlineLeastSquares from '@/widgets/m02/l14/OnlineLeastSquares';
+
+## Motivation: four problems, one calculation
+
+Consider these four problems, which arise repeatedly when building real systems:
+
+1. **Condition a Gaussian.** A vector $(\vb{x}_1, \vb{x}_2)$ is jointly Gaussian and you observe $\vb{x}_1$. What is the distribution of $\vb{x}_2$ now? This question arises in any probabilistic model reasoning from partial data.
+2. **Update an online regression.** You have a linear model fitted to a million observations and one more arrives (a market tick or a sensor reading). Resolving the normal equations costs $\bigO(d^3)$ per point. Can it be done in $\bigO(d^2)$?
+3. **The Kalman filter.** Each new measurement corrects the estimated state of a robot or aircraft, and that correction is a covariance update formula.
+4. **Gaussian processes.** The prediction variance at a new point is $k_{**} - \vb{k}_*\T(\mat{K} + \sigma^2\mat{I})\inv\vb{k}_*$: what you knew beforehand minus what the data explain.
+
+All four are solved by the same operation: **partition a matrix into blocks and eliminate one whole block**, just as Gaussian elimination eliminates a number. What remains in the corner has a name, the Schur complement, and yields block inverse and determinant formulas, the block definiteness criterion, the Woodbury identity, and the matrix determinant lemma. These four tools derive in a few lines results that seem independent in probability, statistics, or control textbooks.
+
+This lesson also covers **when not to use them**. Woodbury saves orders of magnitude when the update has low rank, saves nothing when rank is comparable to dimension, and can lose digits the problem does not justify. Knowing which case applies is part of the craft.
+
+## Thinking in blocks
+
+### Partitioned matrices and their product
+
+<Definition title="Block matrix">
+A <Concept id="m02.block-matrix">block matrix</Concept> is a matrix $\mat{M} \in \R^{m \times n}$ together with a partition of its rows into consecutive groups of sizes $m_1 + \dots + m_r = m$ and its columns into groups of sizes $n_1 + \dots + n_s = n$. Block $\mat{M}_{IJ} \in \R^{m_I \times n_J}$ is the submatrix formed by rows in group $I$ and columns in group $J$. We write
+$$
+\mat{M} = \begin{bmatrix} \mat{M}_{11} & \cdots & \mat{M}_{1s} \\ \vdots & & \vdots \\ \mat{M}_{r1} & \cdots & \mat{M}_{rs} \end{bmatrix}.
+$$
+</Definition>
+
+Two partitions are **conformable** for product $\mat{M}\mat{N}$ if the column partition of $\mat{M}$ matches the row partition of $\mat{N}$. The blocks then multiply like numbers, with one caution: factor order.
+
+<Theorem title="Block multiplication">
+If the partitions of $\mat{M}$ and $\mat{N}$ are conformable, block $(I, J)$ of the product is
+$$
+(\mat{M}\mat{N})_{IJ} = \sum_{L} \mat{M}_{IL}\,\mat{N}_{LJ}.
+$$
+</Theorem>
+
+<Proof>
+Entry $(i, j)$ of $\mat{M}\mat{N}$ is $\sum_{l=1}^{n} m_{il} n_{lj}$, the sum over all columns $l$ of $\mat{M}$. Group indices $l$ by the common partition: the sum splits into groups $L$, and the part for group $L$ is the corresponding entry of $\mat{M}_{IL}\mat{N}_{LJ}$ (row $i$ of $\mat{M}_{IL}$ times column $j$ of $\mat{N}_{LJ}$). Summing over $L$ gives the entry of $\sum_L \mat{M}_{IL}\mat{N}_{LJ}$.
+</Proof>
+
+You already know special cases. The four ways of viewing <Ref to="m02.matrix-multiplication">matrix multiplication</Ref> from lesson 1 are different partitions: partitioning $\mat{B}$ into columns gives $\mat{A}\mat{B} = [\,\mat{A}\vb{b}_1 \cdots \mat{A}\vb{b}_n\,]$; partitioning $\mat{A}$ into columns and $\mat{B}$ into rows gives the sum of outer products $\mat{A}\mat{B} = \sum_l \vb{a}_l\tilde{\vb{b}}_l\T$, each a <Ref to="m02.rank-one-matrix">rank-one matrix</Ref>. The block transpose moves blocks and also transposes each one:
+$$
+\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}\T = \begin{bmatrix} \mat{A}\T & \mat{C}\T \\ \mat{B}\T & \mat{D}\T \end{bmatrix}.
+$$
+
+<Warning title="Blocks do not commute">
+In $\sum_L \mat{M}_{IL}\mat{N}_{LJ}$ order matters: $\mat{M}_{IL}\mat{N}_{LJ}$ and $\mat{N}_{LJ}\mat{M}_{IL}$ need not even have the same dimensions. In particular, the rule $ad - bc$ for determinant $2 \times 2$ does **not** generalize to $\det\mat{A}\det\mat{D} - \det\mat{B}\det\mat{C}$. The correct formula comes in the next section.
+</Warning>
+
+### Why hardware multiplies in tiles
+
+Block multiplication is more than notation: it is how matrices are multiplied on any modern processor. A GPU or CPU performs operations much faster than it can fetch numbers from main memory, so the limiting factor is not operation count but **how often each fetched number is reused**. This ratio of operations to data moved is <Ref to="m09.arithmetic-intensity">arithmetic intensity</Ref>.
+
+Computing $\mat{C} = \mat{A}\mat{B}$ entry by entry, with $c_{ij} = \sum_l a_{il}b_{lj}$, performs two operations (multiply and add) for every two numbers read: intensity $1$. If instead you partition all three matrices into tiles of $b \times b$ and compute $\mat{C}_{IJ} = \sum_L \mat{A}_{IL}\mat{B}_{LJ}$ with all three tiles in fast memory (registers, cache, or shared memory, $3b^2$ numbers), each number of $\mat{A}_{IL}$ is used $b$ times, once for each column of $\mat{B}_{LJ}$. Total traffic falls from about $2n^3$ numbers to $2n^3/b$, and intensity rises to $b$.
+
+<Figure title="Tiled multiplication and distribution across GPUs" interactive caption="Press ▶: tile $\mat{C}_{IJ}$ accumulates as a sum of products $\mat{A}_{IL}\mat{B}_{LJ}$, and its color indicates what fraction of each inner product has been accumulated. Change $b$ and watch the final readout: operations per number read grow as $b$. Then switch views and compare two ways to distribute a linear layer across two GPUs: by columns no communication is needed; by rows the two partial sums must be added.">
+  <TiledMatmul client:visible locale="en" />
+</Figure>
+
+The two distributions in the figure are exactly those of <Ref to="m21.tensor-parallelism">tensor parallelism</Ref> used to train models that do not fit on one GPU. For a layer $\mat{Y} = \mat{X}\mat{W}$:
+
+- **By columns**: $\mat{W} = [\,\mat{W}_1 \;\, \mat{W}_2\,]$ gives $\mat{Y} = [\,\mat{X}\mat{W}_1 \;\, \mat{X}\mat{W}_2\,]$. Each GPU computes its output columns without talking to the other.
+- **By rows**: $\mat{X} = [\,\mat{X}_1 \;\, \mat{X}_2\,]$ and $\mat{W} = \begin{bmatrix} \mat{W}_1 \\ \mat{W}_2 \end{bmatrix}$ give $\mat{Y} = \mat{X}_1\mat{W}_1 + \mat{X}_2\mat{W}_2$, and the two partial sums are combined with an all-reduce.
+
+Megatron-LM ([Shoeybi et al., 2019](https://arxiv.org/abs/1909.08053)) chains the two in a transformer's MLP block: it partitions the first matrix by columns so the elementwise nonlinearity applies separately to each half, and the second by rows so the whole block needs only one reduction. It is block algebra. Tiled multiplication kernels are written by hand in module 21 (<Ref to="m21.triton-tiled-matmul">tiled multiplication in Triton</Ref>).
+
+## Block elimination and the Schur complement
+
+### From the scalar case to blocks
+
+Start with the matrix $2 \times 2$ of numbers $\begin{bmatrix} a & b \\ c & d \end{bmatrix}$ with $a \neq 0$. One step of <Ref to="m02.gaussian-elimination">Gaussian elimination</Ref> subtracts $c/a$ times the first row from the second, leaving
+$$
+\begin{bmatrix} a & b \\ 0 & d - \dfrac{c\,b}{a} \end{bmatrix},
+$$
+so the determinant is $a\,(d - cb/a) = ad - bc$. The number $d - cb/a$ is what remains of $d$ after subtracting what the first row already explains.
+
+Now replace each number by a block. Let
+$$
+\mat{M} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}, \qquad \mat{A} \in \R^{p \times p},\ \mat{B} \in \R^{p \times q},\ \mat{C} \in \R^{q \times p},\ \mat{D} \in \R^{q \times q},
+$$
+with $\mat{A}$ invertible. Left multiplication by a block triangular matrix subtracts $\mat{C}\mat{A}\inv$ times the upper block row from the lower one:
+$$
+\begin{bmatrix} \mat{I}_p & \mat{0} \\ -\mat{C}\mat{A}\inv & \mat{I}_q \end{bmatrix}
+\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}
+= \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{D} - \mat{C}\mat{A}\inv\mat{B} \end{bmatrix}.
+$$
+Block multiplication rules do the calculation: block $(2, 1)$ is $-\mat{C}\mat{A}\inv\mat{A} + \mat{C} = \mat{0}$ and $(2, 2)$ is $-\mat{C}\mat{A}\inv\mat{B} + \mat{D}$. Note the order: $\mat{C}\mat{A}\inv\mat{B}$, never $\mat{C}\mat{B}\mat{A}\inv$, which in general does not even make sense.
+
+<Definition title="Schur complement">
+If $\mat{A}$ is invertible, the <Concept id="m02.schur-complement">Schur complement</Concept> of $\mat{A}$ in $\mat{M}$ is the matrix $q \times q$
+$$
+\mat{M}/\mat{A} = \mat{D} - \mat{C}\mat{A}\inv\mat{B}.
+$$
+If $\mat{D}$ is invertible, the Schur complement of $\mat{D}$ in $\mat{M}$ is the matrix $p \times p$
+$$
+\mat{M}/\mat{D} = \mat{A} - \mat{B}\mat{D}\inv\mat{C}.
+$$
+</Definition>
+
+<MarginNote label="History">Emilie Haynsworth proposed the name in 1968, honoring a determinant lemma published by Issai Schur in 1917. The notation $\mat{M}/\mat{A}$, “$\mat{M}$ over $\mat{A}$,” recalls that determinants divide: $\det(\mat{M}/\mat{A}) = \det\mat{M}/\det\mat{A}$.</MarginNote>
+
+Performing the same elimination on the right (subtracting $\mat{A}\inv\mat{B}$ times the left block column from the right) also eliminates $\mat{B}$, yielding the factorization that contains everything else:
+
+<Theorem title="Block factorization">
+If $\mat{A}$ is invertible and $\mat{S} = \mat{M}/\mat{A}$,
+$$
+\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}
+= \begin{bmatrix} \mat{I} & \mat{0} \\ \mat{C}\mat{A}\inv & \mat{I} \end{bmatrix}
+\begin{bmatrix} \mat{A} & \mat{0} \\ \mat{0} & \mat{S} \end{bmatrix}
+\begin{bmatrix} \mat{I} & \mat{A}\inv\mat{B} \\ \mat{0} & \mat{I} \end{bmatrix}.
+$$
+If $\mat{D}$ is invertible, similarly,
+$$
+\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}
+= \begin{bmatrix} \mat{I} & \mat{B}\mat{D}\inv \\ \mat{0} & \mat{I} \end{bmatrix}
+\begin{bmatrix} \mat{M}/\mat{D} & \mat{0} \\ \mat{0} & \mat{D} \end{bmatrix}
+\begin{bmatrix} \mat{I} & \mat{0} \\ \mat{D}\inv\mat{C} & \mat{I} \end{bmatrix}.
+$$
+</Theorem>
+
+Check the first by multiplying right to left, which predicts each step:
+
+<Derivation steps={[
+  { tex: String.raw`\begin{bmatrix} \mat{A} & \mat{0} \\ \mat{0} & \mat{S} \end{bmatrix}\begin{bmatrix} \mat{I} & \mat{A}^{-1}\mat{B} \\ \mat{0} & \mat{I} \end{bmatrix} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{S} \end{bmatrix}`, note: "Block (1, 2) is A times A⁻¹B, which is B." },
+  { tex: String.raw`\begin{bmatrix} \mat{I} & \mat{0} \\ \mat{C}\mat{A}^{-1} & \mat{I} \end{bmatrix}\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{S} \end{bmatrix} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{C}\mat{A}^{-1}\mat{B} + \mat{S} \end{bmatrix}`, note: "Second block row: C A⁻¹ A = C and C A⁻¹ B + S." },
+  { tex: String.raw`\mat{C}\mat{A}^{-1}\mat{B} + \mat{S} = \mat{C}\mat{A}^{-1}\mat{B} + \mat{D} - \mat{C}\mat{A}^{-1}\mat{B} = \mat{D}`, note: "By the definition of S, we recover M." }
+]} />
+
+<Figure title="Eliminating a whole block" interactive caption="Advance step by step. With $\mat{A}$ as pivot, block $\mat{C}$ disappears and $\mat{S} = \mat{D} - \mat{C}\mat{A}^{-1}\mat{B}$ remains in the lower corner (magenta); then $\mat{B}$ disappears, leaving block diagonal form with $\det\mat{M} = \det\mat{A}\cdot\det\mat{S}$ in the readouts. Move $p$: it changes which submatrix is inverted and how cost is distributed, but the four stages always sum to $\tfrac{2}{3}n^3$. Also try eliminating with D and the matrix with a singular pivot.">
+  <BlockElimination client:visible locale="en" />
+</Figure>
+
+### Consequences of the factorization
+
+The outer factors are block triangular with identities on the diagonal: as $n \times n$ matrices they are triangular with ones on the diagonal, so their determinant is $1$ and their inverse is obtained by changing the sign of the off-diagonal block. Hence, without further calculation:
+
+<Theorem title="Consequences of block elimination">
+Let $\mat{A}$ be invertible and $\mat{S} = \mat{M}/\mat{A}$. Then:
+
+1. **Determinant:** $\det\mat{M} = \det\mat{A}\,\det(\mat{D} - \mat{C}\mat{A}\inv\mat{B})$.
+2. **Invertibility and rank:** $\mat{M}$ is invertible if and only if $\mat{S}$ is, and $\rank\mat{M} = p + \rank\mat{S}$.
+3. **Inverse:** if $\mat{S}$ is invertible,
+$$
+\mat{M}\inv = \begin{bmatrix} \mat{A}\inv + \mat{A}\inv\mat{B}\mat{S}\inv\mat{C}\mat{A}\inv & -\mat{A}\inv\mat{B}\mat{S}\inv \\ -\mat{S}\inv\mat{C}\mat{A}\inv & \mat{S}\inv \end{bmatrix}.
+$$
+In particular, the lower-right block of the inverse is the inverse of the complement: $(\mat{M}\inv)_{22} = (\mat{M}/\mat{A})\inv$. By symmetry, if $\mat{D}$ is invertible, $(\mat{M}\inv)_{11} = (\mat{M}/\mat{D})\inv$.
+4. **Systems:** $\mat{A}\vb{x} + \mat{B}\vb{y} = \vb{f}$, $\mat{C}\vb{x} + \mat{D}\vb{y} = \vb{g}$ is solved using $\mat{S}\vb{y} = \vb{g} - \mat{C}\mat{A}\inv\vb{f}$ and then $\vb{x} = \mat{A}\inv(\vb{f} - \mat{B}\vb{y})$.
+</Theorem>
+
+<Proof>
+(1) By the <Ref to="m02.determinant-product-rule">product rule</Ref>, $\det\mat{M} = 1 \cdot \det\begin{bmatrix} \mat{A} & \mat{0} \\ \mat{0} & \mat{S} \end{bmatrix} \cdot 1 = \det\mat{A}\det\mat{S}$. (2) The outer factors are invertible, so $\mat{M}$ has the rank of the central factor, $\rank\mat{A} + \rank\mat{S} = p + \rank\mat{S}$, and is invertible if and only if that rank is $p + q$. (3) Invert the three factors in reverse order:
+$$
+\mat{M}\inv = \begin{bmatrix} \mat{I} & -\mat{A}\inv\mat{B} \\ \mat{0} & \mat{I} \end{bmatrix}\begin{bmatrix} \mat{A}\inv & \mat{0} \\ \mat{0} & \mat{S}\inv \end{bmatrix}\begin{bmatrix} \mat{I} & \mat{0} \\ -\mat{C}\mat{A}\inv & \mat{I} \end{bmatrix},
+$$
+and multiply by blocks. The second factorization of the previous theorem gives the statement about $(\mat{M}\inv)_{11}$. (4) This is elimination applied to the right-hand side: the second equation minus $\mat{C}\mat{A}\inv$ times the first gives $\mat{S}\vb{y} = \vb{g} - \mat{C}\mat{A}\inv\vb{f}$.
+</Proof>
+
+Point (4) is how block-structured systems, such as KKT systems in constrained optimization, are solved in practice. Point (3) has an interpretation we will use repeatedly: **a diagonal block of the inverse is the inverse of a Schur complement**.
+
+### Cost and its relationship to LU
+
+Counting operations using factorizations (without forming inverses): factoring $\mat{A}$ costs $\tfrac{2}{3}p^3$, solving $\mat{A}\mat{X} = \mat{B}$ for the $q$ columns of $\mat{B}$ costs $2p^2q$, product $\mat{C}\mat{X}$ costs $2pq^2$, and factoring $\mat{S}$ costs $\tfrac{2}{3}q^3$. The sum is
+$$
+\tfrac{2}{3}p^3 + 2p^2q + 2pq^2 + \tfrac{2}{3}q^3 = \tfrac{2}{3}(p + q)^3 = \tfrac{2}{3}n^3,
+$$
+exactly the cost of the <Ref to="m02.lu-decomposition">LU factorization</Ref> of $\mat{M}$. This is no coincidence: with $p = 1$, one Gaussian elimination step leaves the Schur complement of pivot $a_{11}$ in the corner, and complete elimination is a succession of Schur complements. **Block elimination is reorganized LU** so that nearly all work consists of large matrix products, which hardware does well. LAPACK routines are written this way.
+
+<Warning title="Invertibility of M does not guarantee invertibility of A">
+$\begin{bmatrix} 0 & 1 \\ 1 & 0 \end{bmatrix}$ is invertible and its block $a_{11} = 0$ is not. Block elimination needs an invertible pivot and, in floating point, a well-conditioned one. Otherwise eliminate with the other block or permute rows, as in Gaussian elimination pivoting. For symmetric positive definite matrices this problem does not arise, as we will see.
+</Warning>
+
+## Block definiteness
+
+For symmetric matrices the Schur complement answers another question: whether $\mat{M}$ is <Ref to="m02.positive-definite-matrix">positive definite</Ref>. Write $\mat{M} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{B}\T & \mat{D} \end{bmatrix}$ symmetric with $\mat{A} \succ 0$ and $\mat{S} = \mat{D} - \mat{B}\T\mat{A}\inv\mat{B}$. The block factorization becomes a congruence because the left factor is the transpose of the right:
+$$
+\mat{M} = \mat{E}\T\begin{bmatrix} \mat{A} & \mat{0} \\ \mat{0} & \mat{S} \end{bmatrix}\mat{E}, \qquad \mat{E} = \begin{bmatrix} \mat{I} & \mat{A}\inv\mat{B} \\ \mat{0} & \mat{I} \end{bmatrix}.
+$$
+
+<Theorem title="Schur criterion for definiteness">
+Let $\mat{M} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{B}\T & \mat{D} \end{bmatrix}$ be symmetric.
+
+1. $\mat{M} \succ 0$ if and only if $\mat{A} \succ 0$ and $\mat{D} - \mat{B}\T\mat{A}\inv\mat{B} \succ 0$.
+2. If $\mat{A} \succ 0$, then $\mat{M} \succeq 0$ if and only if $\mat{D} - \mat{B}\T\mat{A}\inv\mat{B} \succeq 0$.
+</Theorem>
+
+<Proof>
+If $\mat{M} \succ 0$, so is its block $\mat{A}$ (take vectors $(\vb{x}, \vb{0})$), so in both parts we may assume $\mat{A} \succ 0$. For every $\vb{z} \in \R^{p+q}$ we have $\vb{z}\T\mat{M}\vb{z} = \vb{w}\T\diag(\mat{A}, \mat{S})\vb{w}$ with $\vb{w} = \mat{E}\vb{z}$, and since $\mat{E}$ is invertible, $\vb{w}$ ranges over all $\R^{p+q}$ as $\vb{z}$ does, and $\vb{w} = \vb{0}$ only if $\vb{z} = \vb{0}$. Therefore $\mat{M}$ is positive (semi)definite if and only if $\diag(\mat{A}, \mat{S})$ is, and with $\mat{A} \succ 0$ this is equivalent to $\mat{S}$ being so.
+</Proof>
+
+There is a second, deeper interpretation of the same complement. Consider the <Ref to="m02.quadratic-form">quadratic form</Ref> $f(\vb{x}, \vb{y}) = \vb{x}\T\mat{A}\vb{x} + 2\vb{x}\T\mat{B}\vb{y} + \vb{y}\T\mat{D}\vb{y}$ and minimize it only over $\vb{x}$, keeping $\vb{y}$ fixed. The gradient $2\mat{A}\vb{x} + 2\mat{B}\vb{y}$ vanishes at $\vb{x}^* = -\mat{A}\inv\mat{B}\vb{y}$, and substituting gives:
+$$
+\min_{\vb{x}} f(\vb{x}, \vb{y}) = \vb{y}\T(\mat{D} - \mat{B}\T\mat{A}\inv\mat{B})\vb{y} = \vb{y}\T\mat{S}\vb{y}.
+$$
+
+<Intuition>
+The Schur complement is the quadratic form remaining when variables $\vb{x}$ are optimized and $\vb{y}$ retained: the “energy” that $\vb{x}$ cannot compensate for. If even the best $\vb{x}$ leaves positive energy in every direction $\vb{y}$, the full form is positive. In the next section, “optimize $\vb{x}$” becomes “observe $\vb{x}$,” and the remaining energy becomes unexplained variance.
+</Intuition>
+
+Two consequences you will use often:
+
+- **Cholesky is Schur recursion.** If $\mat{M} \succ 0$, write $\mat{M} = \begin{bmatrix} \alpha & \vb{b}\T \\ \vb{b} & \mat{M}' \end{bmatrix}$. Then $\alpha > 0$, the first column of the <Ref to="m02.cholesky-decomposition">Cholesky</Ref> factor is $(\sqrt{\alpha}, \vb{b}/\sqrt{\alpha})$, and the rest of the algorithm applies Cholesky to complement $\mat{M}' - \vb{b}\vb{b}\T/\alpha$, which is positive definite by the criterion. Thus Cholesky never finds a nonpositive pivot in a positive definite matrix, and it is the cheapest definiteness test: if it fails, the matrix was not definite.
+- **Nonlinear constraints become linear.** With $\mat{P} \succ 0$, condition $t \ge \vb{x}\T\mat{P}\inv\vb{x}$ is nonlinear in $(t, \vb{x}, \mat{P})$, but equivalent to $\begin{bmatrix} \mat{P} & \vb{x} \\ \vb{x}\T & t \end{bmatrix} \succeq 0$, linear in the unknowns. This trick converts many problems into semidefinite programs ([Boyd and Vandenberghe](https://web.stanford.edu/~boyd/cvxbook/), appendix A.5.5).
+
+<Example title="Correlations">
+Matrix $\begin{bmatrix} 1 & \rho \\ \rho & 1 \end{bmatrix}$ has complement $1 - \rho^2$, so it is positive definite if and only if $\abs{\rho} < 1$. In dimension 3, $\begin{bmatrix} 1 & \rho & \rho \\ \rho & 1 & \rho \\ \rho & \rho & 1 \end{bmatrix}$ with $\rho = -0.6$ has all correlations within $(-1, 1)$ and is not a valid correlation matrix: the complement of its upper $2 \times 2$ block is $1 - 2\rho^2/(1 + \rho) = 1 - 0.72/0.4 = -0.8 < 0$. Three variables cannot all be strongly anticorrelated with one another.
+</Example>
+
+## Conditioning is taking a Schur complement
+
+Let $\vb{x} = (\vb{x}_1, \vb{x}_2)$ be Gaussian with mean $(\boldsymbol{\mu}_1, \boldsymbol{\mu}_2)$ and covariance
+$$
+\boldsymbol{\Sigma} = \begin{bmatrix} \boldsymbol{\Sigma}_{11} & \boldsymbol{\Sigma}_{12} \\ \boldsymbol{\Sigma}_{21} & \boldsymbol{\Sigma}_{22} \end{bmatrix}, \qquad \boldsymbol{\Sigma}_{21} = \boldsymbol{\Sigma}_{12}\T,\quad \boldsymbol{\Sigma}_{11} \succ 0.
+$$
+Apply the same block elimination matrix to $\vb{x}$: define $\vb{z} = \vb{x}_2 - \boldsymbol{\Sigma}_{21}\boldsymbol{\Sigma}_{11}\inv\vb{x}_1$. It is a linear transformation of a Gaussian vector, so $(\vb{x}_1, \vb{z})$ is jointly Gaussian, and
+$$
+\Cov(\vb{z}, \vb{x}_1) = \boldsymbol{\Sigma}_{21} - \boldsymbol{\Sigma}_{21}\boldsymbol{\Sigma}_{11}\inv\boldsymbol{\Sigma}_{11} = \mat{0}.
+$$
+For jointly Gaussian vectors, zero correlation implies independence. Thus $\vb{x}_2 = \boldsymbol{\Sigma}_{21}\boldsymbol{\Sigma}_{11}\inv\vb{x}_1 + \vb{z}$ with $\vb{z}$ independent of $\vb{x}_1$, and fixing $\vb{x}_1 = \vb{a}$ does not change the distribution of $\vb{z}$. Its mean is $\boldsymbol{\mu}_2 - \boldsymbol{\Sigma}_{21}\boldsymbol{\Sigma}_{11}\inv\boldsymbol{\mu}_1$ and its covariance, expanding $\Cov(\vb{z}, \vb{z})$, is $\boldsymbol{\Sigma}_{22} - \boldsymbol{\Sigma}_{21}\boldsymbol{\Sigma}_{11}\inv\boldsymbol{\Sigma}_{12}$. Therefore:
+
+<Theorem title="Conditional Gaussian">
+$$
+\vb{x}_2 \given \vb{x}_1 = \vb{a} \;\sim\; \Normal\big(\boldsymbol{\mu}_2 + \boldsymbol{\Sigma}_{21}\boldsymbol{\Sigma}_{11}\inv(\vb{a} - \boldsymbol{\mu}_1),\; \boldsymbol{\Sigma}/\boldsymbol{\Sigma}_{11}\big), \qquad \boldsymbol{\Sigma}/\boldsymbol{\Sigma}_{11} = \boldsymbol{\Sigma}_{22} - \boldsymbol{\Sigma}_{21}\boldsymbol{\Sigma}_{11}\inv\boldsymbol{\Sigma}_{12}.
+$$
+</Theorem>
+
+This is the <Ref to="m04.gaussian-conditioning">conditioning formula</Ref> studied in depth in module 4. Notice three things. The conditional mean is linear in $\vb{a}$: it is the regression line (or hyperplane). The conditional covariance **does not depend on $\vb{a}$**: it depends on what you observe, not on the observed value. By point (3) of the previous theorem, the conditional covariance is the inverse of the corresponding block of the precision matrix $\boldsymbol{\Lambda} = \boldsymbol{\Sigma}\inv$: $\boldsymbol{\Sigma}/\boldsymbol{\Sigma}_{11} = (\boldsymbol{\Lambda}_{22})\inv$. Marginalization is read from $\boldsymbol{\Sigma}$ (take a block); conditioning is read from $\boldsymbol{\Lambda}$ (take a block and invert it).
+
+<Figure title="Conditioning is taking a Schur complement" interactive caption="Drag the blue point to set $x_1 = a$. The magenta curve is the conditional density of $x_2$: a slice of the joint Gaussian along the blue line. Its center follows the orange regression line, but its width does not change with $a$: it is the square root of the Schur complement. Compare it with the marginal (gray, left) and increase $\abs{\rho}$ to see it narrow. Samples in the narrow strip around $a$ have exactly that spread.">
+  <GaussianConditioning client:visible locale="en" />
+</Figure>
+
+In one dimension, with $\Sigma_{11} = \sigma_1^2$, $\Sigma_{22} = \sigma_2^2$ and $\Sigma_{12} = \rho\sigma_1\sigma_2$, the complement is $\sigma_2^2 - \rho^2\sigma_2^2 = \sigma_2^2(1 - \rho^2)$: observing $x_1$ removes fraction $\rho^2$ of the variance of $x_2$, the coefficient of determination for regression of $x_2$ on $x_1$.
+
+<Connection>
+The same calculation is at the heart of two models you will see later. In a <Ref to="m14.gaussian-process">Gaussian process</Ref>, prediction at new points $\vb{f}_*$ given data $\vb{y}$ comes from the joint Gaussian with covariance $\begin{bmatrix} \mat{K} + \sigma^2\mat{I} & \mat{K}_* \\ \mat{K}_*\T & \mat{K}_{**} \end{bmatrix}$, and predictive covariance $\mat{K}_{**} - \mat{K}_*\T(\mat{K} + \sigma^2\mat{I})\inv\mat{K}_*$ is its Schur complement. The correction step of the <Ref to="m14.kalman-filter">Kalman filter</Ref> conditions the joint Gaussian of state and measurement: Schur again.
+</Connection>
+
+## Rank-one updates: Sherman–Morrison
+
+We move to the second family of problems: you have $\mat{A}\inv$ (or a factorization of $\mat{A}$) and $\mat{A}$ changes slightly in one direction. The simplest case is $\mat{A} = \mat{I}$:
+$$
+\mat{M} = \mat{I} + \vb{u}\vb{v}\T, \qquad \mat{M}\vb{x} = \vb{x} + (\vb{v}\T\vb{x})\,\vb{u}.
+$$
+Geometrically, **each point slides in direction $\vb{u}$ by the amount measured by $\vb{v}\T\vb{x}$**. Vectors with $\vb{v}\T\vb{x} = 0$, a hyperplane, stay fixed: they are eigenvectors with eigenvalue $1$, of multiplicity $n - 1$. $\vb{u}$ itself maps to $(1 + \vb{v}\T\vb{u})\,\vb{u}$: it is an eigenvector with eigenvalue $1 + \vb{v}\T\vb{u}$ (if $\vb{v}\T\vb{u} = 0$, $\vb{u}$ lies in the hyperplane, $\mat{M}$ is a shear, and all its eigenvalues equal $1$). This gives the determinant, the product of eigenvalues, and tells you how to invert: undo the slide.
+
+<Figure title="Visualizing a rank-one update" interactive caption="Drag $\vb{u}$, $\vb{v}$, and point $\vb{x}$. The dashed magenta segment from $\vb{x}$ to $\mat{M}\vb{x}$ is always parallel to $\vb{u}$ and measures $\abs{\vb{v}\T\vb{x}}\,\norm{\vb{u}}$. The dashed gray line does not move, and the transformed unit square has area $\abs{1 + \vb{v}\T\vb{u}}$. Press the button to bring $\vb{v}\T\vb{u}$ to $-1$: the plane collapses and the inverse ceases to exist.">
+  <RankOneUpdate client:visible locale="en" />
+</Figure>
+
+To invert $\mat{I} + \vb{u}\vb{v}\T$, try an inverse of the same form, $\mat{I} + \beta\,\vb{u}\vb{v}\T$:
+$$
+(\mat{I} + \vb{u}\vb{v}\T)(\mat{I} + \beta\vb{u}\vb{v}\T) = \mat{I} + (1 + \beta + \beta\,\vb{v}\T\vb{u})\,\vb{u}\vb{v}\T,
+$$
+because $\vb{u}\vb{v}\T\vb{u}\vb{v}\T = (\vb{v}\T\vb{u})\,\vb{u}\vb{v}\T$. It suffices to take $\beta = -1/(1 + \vb{v}\T\vb{u})$. For any invertible $\mat{A}$, write $\mat{A} + \vb{u}\vb{v}\T = \mat{A}(\mat{I} + \mat{A}\inv\vb{u}\,\vb{v}\T)$ and apply the above with $\mat{A}\inv\vb{u}$ instead of $\vb{u}$:
+
+<Theorem title="Sherman–Morrison formula">
+Let $\mat{A} \in \R^{n \times n}$ be invertible and $\vb{u}, \vb{v} \in \R^n$. If $1 + \vb{v}\T\mat{A}\inv\vb{u} \neq 0$,
+$$
+(\mat{A} + \vb{u}\vb{v}\T)\inv = \mat{A}\inv - \frac{\mat{A}\inv\vb{u}\,\vb{v}\T\mat{A}\inv}{1 + \vb{v}\T\mat{A}\inv\vb{u}}.
+$$
+If $1 + \vb{v}\T\mat{A}\inv\vb{u} = 0$, $\mat{A} + \vb{u}\vb{v}\T$ is singular.
+</Theorem>
+
+The second claim is visible in the widget and checked in one line: $(\mat{A} + \vb{u}\vb{v}\T)\mat{A}\inv\vb{u} = \vb{u}(1 + \vb{v}\T\mat{A}\inv\vb{u}) = \vb{0}$ with $\mat{A}\inv\vb{u} \neq \vb{0}$. As for cost: with $\mat{A}\inv$ stored, computing $\mat{A}\inv\vb{u}$, $\vb{v}\T\mat{A}\inv$, and the outer product costs $\bigO(n^2)$, versus $\bigO(n^3)$ to invert again.
+
+## The Woodbury identity
+
+If the perturbation has rank $k$, write $\mat{U}\mat{C}\mat{V}$ with $\mat{U} \in \R^{n \times k}$, $\mat{C} \in \R^{k \times k}$ and $\mat{V} \in \R^{k \times n}$, and the formula generalizes by replacing the number $1 + \vb{v}\T\mat{A}\inv\vb{u}$ with a matrix $k \times k$.
+
+<Theorem title="Woodbury identity">
+Let $\mat{A} \in \R^{n \times n}$ and $\mat{C} \in \R^{k \times k}$ be invertible, $\mat{U} \in \R^{n \times k}$ and $\mat{V} \in \R^{k \times n}$. If the **capacitance matrix** $\mat{C}\inv + \mat{V}\mat{A}\inv\mat{U}$ is invertible, then $\mat{A} + \mat{U}\mat{C}\mat{V}$ is invertible and
+$$
+(\mat{A} + \mat{U}\mat{C}\mat{V})\inv = \mat{A}\inv - \mat{A}\inv\mat{U}\,(\mat{C}\inv + \mat{V}\mat{A}\inv\mat{U})\inv\,\mat{V}\mat{A}\inv.
+$$
+</Theorem>
+
+This is the <Concept id="m02.woodbury-identity">Woodbury matrix identity</Concept>, also called Sherman–Morrison–Woodbury; with $k = 1$ and $\mat{C} = 1$ it is Sherman–Morrison. It can be proved by multiplying and checking that the result is the identity (the first exercise). The following proof also explains **where it comes from**: the same block inverse computed in two ways.
+
+<Proof>
+Consider the matrix $(n + k) \times (n + k)$
+$$
+\mat{N} = \begin{bmatrix} \mat{A} & \mat{U} \\ \mat{V} & -\mat{C}\inv \end{bmatrix}.
+$$
+Its two Schur complements are
+$$
+\mat{N}/\mat{A} = -\mat{C}\inv - \mat{V}\mat{A}\inv\mat{U}, \qquad \mat{N}/(-\mat{C}\inv) = \mat{A} - \mat{U}(-\mat{C}\inv)\inv\mat{V} = \mat{A} + \mat{U}\mat{C}\mat{V}.
+$$
+The first is invertible by hypothesis, so $\mat{N}$ is invertible (point 2 of the consequences theorem) and, since $\det\mat{N} = \det(-\mat{C}\inv)\det(\mat{N}/(-\mat{C}\inv))$, so is $\mat{A} + \mat{U}\mat{C}\mat{V}$. Now compute block $(\mat{N}\inv)_{11}$ in two ways. Eliminating with the lower-right block gives $(\mat{N}\inv)_{11} = (\mat{N}/(-\mat{C}\inv))\inv = (\mat{A} + \mat{U}\mat{C}\mat{V})\inv$. Eliminating with $\mat{A}$, the block inverse formula gives
+$$
+(\mat{N}\inv)_{11} = \mat{A}\inv + \mat{A}\inv\mat{U}(\mat{N}/\mat{A})\inv\mat{V}\mat{A}\inv = \mat{A}\inv - \mat{A}\inv\mat{U}(\mat{C}\inv + \mat{V}\mat{A}\inv\mat{U})\inv\mat{V}\mat{A}\inv.
+$$
+The two expressions are the same block.
+</Proof>
+
+<MarginNote label="History">Hager (1989, in the sources) reviews the history of these formulas and their many applications. Sherman, Morrison, and Woodbury published them around 1950, but equivalent versions appeared earlier in statistical literature.</MarginNote>
+
+### When it pays off
+
+Woodbury exchanges an inverse of $n \times n$ for one of $k \times k$, plus solves with $\mat{A}$. It pays off when two conditions hold:
+
+1. **Solving with $\mat{A}$ is cheap**: $\mat{A}$ is diagonal, banded, or already factored. The typical case is “diagonal plus low rank”: $\sigma^2\mat{I} + \mat{U}\mat{U}\T$ in factor analysis, or a Nyström kernel approximation, $\sigma^2\mat{I} + \mat{K}_{nm}\mat{K}_{mm}\inv\mat{K}_{mn}$, in Gaussian processes with $m$ inducing points. There Woodbury solves in $\bigO(nk^2)$ what costs $\bigO(n^3)$ directly, and with $n = 10^5$ this is the difference between possible and impossible.
+2. **$k \ll n$**: the dominant cost is solving $\mat{A}\mat{Z} = \mat{U}$, about $2n^2k$ operations with $\mat{A}$ already factored, plus $nk^2$ to form the capacitance matrix.
+
+The figure compares three strategies for a common specific case: $\mat{A}$ symmetric positive definite with its Cholesky factor already computed, an update $\mat{A} + \mat{U}\mat{U}\T$, and $m$ systems to solve with the new matrix. **Refactorization** forms $\mat{A} + \mat{U}\mat{U}\T$ ($n^2k$) and factors it ($n^3/3$). **Woodbury** solves $\mat{A}\mat{Z} = \mat{U}$ ($2n^2k$), forms and factors capacitance $\mat{I} + \mat{U}\T\mat{Z}$ ($nk^2 + k^3/3$), and pays an extra $4nk + 2k^2$ for each system. **Updating Cholesky** applies $k$ rank-one updates to the factor, about $3n^2$ operations each, leaving a new factor with which each system costs the same as before.
+
+<Figure title="When does Woodbury pay off?" interactive caption="Each point on the map is a pair $(n, k)$ and its color shows which strategy uses the fewest operations; the readouts give exact counts. With $m = 1$, Woodbury wins while $k \lesssim 0.26\,n$ and the boundary is nearly the line $k = 0.26\,n$. Increase $m$: Woodbury's extra cost per system brings the Cholesky update into play. Below, error measured right now in your browser: when $\mat{U}$ corrects exactly the weak directions of $\mat{A}$, Woodbury loses the digits of $\kappa(\mat{A})$ even if the problem is well-conditioned.">
+  <WoodburyCostMap client:visible locale="en" />
+</Figure>
+
+### Numerical risk
+
+The lower plot contains the most important lesson about Woodbury. The error of a stable system solve is of order $u\,\kappa$, with $u \approx 10^{-16}$ and $\kappa$ the <Ref to="m02.condition-number">condition number</Ref> **of the problem being solved**. Refactorization and Cholesky updates work with $\mat{A} + \mat{U}\mat{U}\T$ and have error of order $u\,\kappa(\mat{A} + \mat{U}\mat{U}\T)$. Woodbury instead solves systems with $\mat{A}$ and subtracts two large nearly equal quantities: it **inherits $\kappa(\mat{A})$**. If the update is precisely what makes the problem easy (for example, regularization adding curvature in flat directions), Woodbury can lose ten digits that neither other strategy loses. The capacitance matrix can also be ill-conditioned even if $\mat{A}$ and $\mat{A} + \mat{U}\mat{C}\mat{V}$ are not.
+
+<Warning title="Woodbury with k comparable to n">
+If $k$ approaches $n$, the capacitance matrix is as large as the original: you save nothing and add the error of going through $\mat{A}\inv$. Woodbury is a tool for $k \ll n$ or for structured $\mat{A}$ (diagonal, banded). Otherwise, refactor.
+</Warning>
+
+## The matrix determinant lemma
+
+The determinant can also be updated cheaply.
+
+<Theorem title="Matrix determinant lemma">
+Let $\mat{A} \in \R^{n \times n}$ be invertible, $\mat{U} \in \R^{n \times k}$ and $\mat{V} \in \R^{k \times n}$. Then
+$$
+\det(\mat{A} + \mat{U}\mat{V}) = \det(\mat{I}_k + \mat{V}\mat{A}\inv\mat{U})\,\det\mat{A},
+$$
+and in particular, for rank one, $\det(\mat{A} + \vb{u}\vb{v}\T) = (1 + \vb{v}\T\mat{A}\inv\vb{u})\det\mat{A}$. With $\mat{A} = \mat{I}_n$ this is **Sylvester's identity** $\det(\mat{I}_n + \mat{U}\mat{V}) = \det(\mat{I}_k + \mat{V}\mat{U})$.
+</Theorem>
+
+<Proof>
+Compute the determinant of $\begin{bmatrix} \mat{I}_n & -\mat{U} \\ \mat{V} & \mat{I}_k \end{bmatrix}$ in two ways. Eliminating with block $\mat{I}_n$ gives $\det\mat{I}_n \cdot \det(\mat{I}_k + \mat{V}\mat{U})$. Eliminating with block $\mat{I}_k$ gives $\det(\mat{I}_n + \mat{U}\mat{V})\cdot\det\mat{I}_k$. This proves Sylvester. For the general case, $\mat{A} + \mat{U}\mat{V} = \mat{A}(\mat{I}_n + \mat{A}\inv\mat{U}\mat{V})$, and Sylvester applied to $\mat{A}\inv\mat{U}$ and $\mat{V}$ gives $\det(\mat{I}_n + \mat{A}\inv\mat{U}\mat{V}) = \det(\mat{I}_k + \mat{V}\mat{A}\inv\mat{U})$.
+</Proof>
+
+This is the <Concept id="m02.matrix-determinant-lemma">matrix determinant lemma</Concept>. The rank-one version is what the rank-one update figure in the Sherman–Morrison section showed: the determinant of $\mat{I} + \vb{u}\vb{v}\T$ is the product of its eigenvalues, $1^{n-1}(1 + \vb{v}\T\vb{u})$. With a factor $\mat{C}$ in the middle, the same calculation on $\mat{N}$ gives $\det(\mat{A} + \mat{U}\mat{C}\mat{V}) = \det(\mat{C}\inv + \mat{V}\mat{A}\inv\mat{U})\det\mat{C}\det\mat{A}$.
+
+Two uses you will encounter:
+
+- **Gaussian model likelihood.** The log likelihood of $\Normal(\vb{0}, \boldsymbol{\Sigma})$ contains $\log\det\boldsymbol{\Sigma}$. With $\boldsymbol{\Sigma} = \mat{D} + \mat{U}\mat{U}\T$ and $\mat{D}$ diagonal, $\log\det\boldsymbol{\Sigma} = \sum_i \log d_i + \log\det(\mat{I}_k + \mat{U}\T\mat{D}\inv\mat{U})$, in $\bigO(nk^2)$ instead of $\bigO(n^3)$. Woodbury gives the quadratic term and the lemma gives the determinant.
+- **Normalizing flows.** A flow transforms a simple density with invertible functions and needs the determinant of each Jacobian. The planar flow of [Rezende and Mohamed (2015)](https://arxiv.org/abs/1505.05770) uses $f(\vb{z}) = \vb{z} + \vb{u}\,h(\vb{w}\T\vb{z} + b)$, whose Jacobian is $\mat{I} + h'(\vb{w}\T\vb{z} + b)\,\vb{u}\vb{w}\T$, a rank-one update of the identity. Its determinant is $1 + h'(\vb{w}\T\vb{z} + b)\,\vb{w}\T\vb{u}$: $\bigO(d)$ instead of $\bigO(d^3)$. With $h = \tanh$ we have $h' \in (0, 1]$, so $\vb{w}\T\vb{u} > -1$ guarantees that determinant is always positive; the paper imposes $\vb{w}\T\vb{u} \ge -1$, sufficient for $f$ to be invertible (in the limiting case the determinant vanishes on hyperplane $\vb{w}\T\vb{z} + b = 0$). You will see this in module 19's <Ref to="m19.planar-radial-flows">planar and radial flows</Ref>.
+
+## Applications
+
+### Recursive least squares
+
+Return to the second motivating problem. Data arrive one at a time, $(\vb{x}_t, y_t)$ with $\vb{x}_t \in \R^d$, and at each instant you want the weighted <Ref to="m02.least-squares">least-squares</Ref> solution
+$$
+\hat{\theta}_t = \argmin_\theta \; \sum_{i=1}^{t} \lambda^{t-i}\,(y_i - \vb{x}_i\T\theta)^2 + \lambda^t\delta\,\norm{\theta}^2,
+$$
+where $\lambda \in (0, 1]$ is the **forgetting factor** (data from $s$ steps ago have weight $\lambda^s$) and $\delta > 0$ is a small prior term making the problem solvable from the first point. The <Ref to="m02.normal-equations">normal equations</Ref> are $\mat{G}_t\hat{\theta}_t = \vb{h}_t$ with
+$$
+\mat{G}_t = \lambda\mat{G}_{t-1} + \vb{x}_t\vb{x}_t\T, \qquad \vb{h}_t = \lambda\vb{h}_{t-1} + \vb{x}_t y_t, \qquad \mat{G}_0 = \delta\mat{I},\ \vb{h}_0 = \vb{0}.
+$$
+Each new point is a **rank-one update** of $\mat{G}$. Write $\mat{P}_t = \mat{G}_t\inv$ and apply Sherman–Morrison to $\lambda\mat{G}_{t-1} + \vb{x}_t\vb{x}_t\T$, whose invertible part has inverse $\mat{P}_{t-1}/\lambda$:
+
+<Derivation steps={[
+  { tex: String.raw`\mat{P}_t = \frac{1}{\lambda}\left(\mat{P}_{t-1} - \frac{\mat{P}_{t-1}\vb{x}_t\vb{x}_t^{\mathsf{T}}\mat{P}_{t-1}}{\lambda + \vb{x}_t^{\mathsf{T}}\mat{P}_{t-1}\vb{x}_t}\right)`, note: "Sherman–Morrison with A = λG, A⁻¹ = P/λ; multiply numerator and denominator by λ." },
+  { tex: String.raw`\vb{g}_t := \mat{P}_t\vb{x}_t = \frac{\mat{P}_{t-1}\vb{x}_t}{\lambda + \vb{x}_t^{\mathsf{T}}\mat{P}_{t-1}\vb{x}_t}`, note: "The gain: apply the previous line to x_t and simplify." },
+  { tex: String.raw`\lambda\mat{P}_t\mat{G}_{t-1} = \mat{P}_t(\mat{G}_t - \vb{x}_t\vb{x}_t^{\mathsf{T}}) = \mat{I} - \vb{g}_t\vb{x}_t^{\mathsf{T}}`, note: "Because λG_{t−1} = G_t − x xᵀ and P_t G_t = I." },
+  { tex: String.raw`\hat{\theta}_t = \mat{P}_t(\lambda\vb{h}_{t-1} + \vb{x}_t y_t) = (\mat{I} - \vb{g}_t\vb{x}_t^{\mathsf{T}})\hat{\theta}_{t-1} + \vb{g}_t y_t`, note: "Use h_{t−1} = G_{t−1} θ̂_{t−1} and the previous line." },
+  { tex: String.raw`\hat{\theta}_t = \hat{\theta}_{t-1} + \vb{g}_t\,(y_t - \vb{x}_t^{\mathsf{T}}\hat{\theta}_{t-1})`, note: "Previous estimate plus gain times innovation: the new point's prediction error." }
+]} />
+
+That is **recursive least squares** (RLS): $\bigO(d^2)$ operations per point instead of $\bigO(d^3)$, without storing the data. In exact arithmetic, $\hat{\theta}_t$ matches the batch solution at each step. The effective forgetting memory is $\sum_s \lambda^s = 1/(1 - \lambda)$ points: $\lambda = 0.99$ remembers about 100.
+
+<Figure title="Regression learning point by point" interactive caption="Points arrive one at a time; each corrects the line (orange) in proportion to its innovation (red segment). The dashed black line is the batch solution computed from scratch at each step: they coincide, and with $\lambda$ near $1$ their difference remains at rounding level. The true relationship changes at $t = 70$. With $\lambda = 1$ all points weigh equally and the line takes a long time to turn; decrease $\lambda$ and old points fade. With $\lambda$ too low the line follows noise and its difference from the batch solution starts to grow: forgetting amplifies rounding errors, the effect measured in the implementation section.">
+  <OnlineLeastSquares client:visible locale="en" />
+</Figure>
+
+<Connection>
+RLS with $\lambda = 1$ is a Kalman filter for a constant state: $\hat{\theta}$ is the posterior mean, $\mat{P}$ (scaled by noise variance) its covariance, and $\vb{g}$ the Kalman gain. Forgetting $\lambda < 1$ plays the role of process noise that lets the state change. You will develop this in module 14.
+</Connection>
+
+### The push-through identity and primal and dual forms
+
+<Ref to="m11.ridge-regression">Ridge regression</Ref> with $\mat{X} \in \R^{n \times d}$ and $\lambda > 0$ has solution $\hat{\vb{w}} = (\mat{X}\T\mat{X} + \lambda\mat{I}_d)\inv\mat{X}\T\vb{y}$. The **push-through identity**
+$$
+(\mat{X}\T\mat{X} + \lambda\mat{I}_d)\inv\mat{X}\T = \mat{X}\T(\mat{X}\mat{X}\T + \lambda\mat{I}_n)\inv
+$$
+is proved in one line: $\mat{X}\T(\mat{X}\mat{X}\T + \lambda\mat{I}_n) = (\mat{X}\T\mat{X} + \lambda\mat{I}_d)\mat{X}\T$, and it suffices to multiply on the left by $(\mat{X}\T\mat{X} + \lambda\mat{I}_d)\inv$ and on the right by $(\mat{X}\mat{X}\T + \lambda\mat{I}_n)\inv$, both invertible because $\lambda > 0$. In general, $\mat{A}(\mat{I} + \mat{B}\mat{A})\inv = (\mat{I} + \mat{A}\mat{B})\inv\mat{A}$ whenever the inverses exist: factor $\mat{A}$ “pushes” through the parentheses. (It also follows from Woodbury applied to $\lambda\mat{I}_d + \mat{X}\T\mat{X}$.)
+
+Thus the same $\hat{\vb{w}}$ can be computed in two ways:
+
+| Form | System | Dominant cost | Useful when |
+|---|---|---|---|
+| primal | $(\mat{X}\T\mat{X} + \lambda\mat{I}_d)\,\hat{\vb{w}} = \mat{X}\T\vb{y}$ | $nd^2 + d^3/3$ | $n \gg d$: many examples, few features |
+| dual | $(\mat{X}\mat{X}\T + \lambda\mat{I}_n)\,\boldsymbol{\alpha} = \vb{y}$, $\hat{\vb{w}} = \mat{X}\T\boldsymbol{\alpha}$ | $n^2d + n^3/3$ | $d \gg n$: few examples, many features |
+
+The dual form says more: $\hat{\vb{w}} = \mat{X}\T\boldsymbol{\alpha}$ is a combination of examples, and prediction at a new point, $\vb{x}\T\hat{\vb{w}} = \sum_i \alpha_i\,\vb{x}\T\vb{x}_i$, uses only inner products between examples. Replacing them with a kernel function is the <Ref to="m11.kernel-trick">kernel trick</Ref> of module 11. Scikit-learn makes this choice for you: with `Ridge(solver="cholesky")`, if there are more features than examples it solves the dual form.
+
+## Implementation from scratch
+
+Start with the block inverse and determinant, with $\mat{A}\inv\mat{B}$ computed by solving systems, and check the result against NumPy.
+
+```python run title="Block inverse and determinant"
+import numpy as np
+
+def schur_inverse(M, p):
+    """Inversa de M por bloques con el complemento de Schur de A = M[:p, :p]."""
+    A, B = M[:p, :p], M[:p, p:]
+    C, D = M[p:, :p], M[p:, p:]
+    AiB = np.linalg.solve(A, B)            # A⁻¹B sin formar A⁻¹
+    CAi = np.linalg.solve(A.T, C.T).T      # C A⁻¹
+    S = D - C @ AiB                        # complemento de Schur M/A
+    Si = np.linalg.inv(S)
+    Ai = np.linalg.inv(A)
+    top = np.hstack([Ai + AiB @ Si @ CAi, -AiB @ Si])
+    bottom = np.hstack([-Si @ CAi, Si])
+    return np.vstack([top, bottom]), S
+
+rng = np.random.default_rng(0)
+n, p = 7, 3
+M = rng.normal(size=(n, n)) + n * np.eye(n)
+Minv, S = schur_inverse(M, p)
+print("‖M⁻¹ por bloques − M⁻¹ de NumPy‖ =", np.linalg.norm(Minv - np.linalg.inv(M)))
+print("det M            =", np.linalg.det(M))
+print("det A · det(M/A) =", np.linalg.det(M[:p, :p]) * np.linalg.det(S))
+print("(M⁻¹)₂₂ = (M/A)⁻¹:", np.allclose(np.linalg.inv(M)[p:, p:], np.linalg.inv(S)))
+```
+
+Cholesky as Schur-complement recursion: at each step take the first column and continue with the pivot's complement. If a pivot is not positive, the matrix was not positive definite.
+
+```python run title="Cholesky as successive Schur complements"
+def cholesky_schur(M):
+    S = np.array(M, dtype=float)
+    n = S.shape[0]
+    L = np.zeros((n, n))
+    for k in range(n):
+        a = S[0, 0]
+        if a <= 0:
+            raise np.linalg.LinAlgError(f"pivote {a:.3g} en el paso {k}: no es definida positiva")
+        L[k:, k] = S[:, 0] / np.sqrt(a)
+        S = S[1:, 1:] - np.outer(S[1:, 0], S[0, 1:]) / a   # complemento de Schur de a
+    return L
+
+G = rng.normal(size=(6, 6))
+G = G @ G.T + np.eye(6)
+print("máx |L − cholesky(G)| =", np.abs(cholesky_schur(G) - np.linalg.cholesky(G)).max())
+try:
+    cholesky_schur(np.array([[1.0, 2.0], [2.0, 1.0]]))
+except np.linalg.LinAlgError as e:
+    print("Matriz indefinida:", e)
+```
+
+Now Sherman–Morrison, Woodbury for “diagonal plus low rank,” and the determinant lemma, compared with dense computation.
+
+```python run title="Sherman–Morrison, Woodbury, and the determinant lemma"
+import time
+
+def sherman_morrison(A_inv, u, v):
+    """(A + u vᵀ)⁻¹ a partir de A⁻¹ en O(n²)."""
+    Au = A_inv @ u
+    vA = v @ A_inv
+    return A_inv - np.outer(Au, vA) / (1.0 + v @ Au)
+
+A = rng.normal(size=(50, 50)) + 10 * np.eye(50)
+u, v = rng.normal(size=50), rng.normal(size=50)
+err = np.abs(sherman_morrison(np.linalg.inv(A), u, v) - np.linalg.inv(A + np.outer(u, v))).max()
+print(f"Sherman-Morrison frente a invertir de nuevo: {err:.1e}")
+
+def woodbury_solve_diag(d, U, b):
+    """Resuelve (diag(d) + U Uᵀ) x = b en O(n k²)."""
+    Z = U / d[:, None]                   # A⁻¹U
+    y = b / d                            # A⁻¹b
+    cap = np.eye(U.shape[1]) + U.T @ Z   # capacitancia k × k
+    return y - Z @ np.linalg.solve(cap, U.T @ y)
+
+n, k = 1000, 10
+d = rng.uniform(1, 2, size=n)
+U = rng.normal(size=(n, k))
+b = rng.normal(size=n)
+t0 = time.perf_counter(); x_w = woodbury_solve_diag(d, U, b); t1 = time.perf_counter()
+M = np.diag(d) + U @ U.T
+x_d = np.linalg.solve(M, b); t2 = time.perf_counter()
+print(f"error relativo {np.linalg.norm(x_w - x_d) / np.linalg.norm(x_d):.1e}; "
+      f"Woodbury {1e3 * (t1 - t0):.2f} ms, denso {1e3 * (t2 - t1):.0f} ms")
+
+logdet_lema = np.sum(np.log(d)) + np.linalg.slogdet(np.eye(k) + U.T @ (U / d[:, None]))[1]
+print(f"log det por el lema: {logdet_lema:.6f}   denso: {np.linalg.slogdet(M)[1]:.6f}")
+```
+
+The third strategy on the cost map, updating the Cholesky factor, also fits in a few lines. Each step applies a rotation absorbing one component of $\vb{x}$ into the factor diagonal, in $\bigO(n^2)$ total.
+
+```python run title="Rank-one update of the Cholesky factor"
+def chol_update(L, x):
+    """Devuelve L' triangular inferior con L' L'ᵀ = L Lᵀ + x xᵀ."""
+    L, x = L.copy(), x.copy()
+    n = len(x)
+    for k in range(n):
+        r = np.hypot(L[k, k], x[k])
+        c, s = r / L[k, k], x[k] / L[k, k]
+        L[k, k] = r
+        L[k+1:, k] = (L[k+1:, k] + s * x[k+1:]) / c
+        x[k+1:] = c * x[k+1:] - s * L[k+1:, k]
+    return L
+
+A = G.copy()
+x = rng.normal(size=6)
+L1 = chol_update(np.linalg.cholesky(A), x)
+print("máx |L' − cholesky(A + x xᵀ)| =", np.abs(L1 - np.linalg.cholesky(A + np.outer(x, x))).max())
+```
+
+The cost figure's experiment in Python: $\mat{A}$ with $k$ tiny eigenvalues and an update correcting them. The updated problem has $\kappa \approx 2$ for any $\kappa(\mat{A})$, but Woodbury does not know this.
+
+```python run title="Woodbury inherits the conditioning of A"
+def experimento(kappa, n=120, k=5, seed=0):
+    r = np.random.default_rng(seed)
+    Q, _ = np.linalg.qr(r.normal(size=(n, n)))
+    ev = np.ones(n)
+    ev[n - k:] = 1 / kappa                         # k direcciones casi planas
+    A = (Q * ev) @ Q.T
+    U = Q[:, n - k:] + 0.3 * r.normal(size=(n, k)) / np.sqrt(n)
+    M = A + U @ U.T                                # la actualización las corrige
+    x = r.normal(size=n)
+    b = M @ x
+    L = np.linalg.cholesky(A)
+    solveA = lambda R: np.linalg.solve(L.T, np.linalg.solve(L, R))
+    Z, y = solveA(U), solveA(b)
+    x_w = y - Z @ np.linalg.solve(np.eye(k) + U.T @ Z, U.T @ y)
+    x_r = np.linalg.solve(M, b)
+    e = lambda z: np.linalg.norm(z - x) / np.linalg.norm(x)
+    return e(x_r), e(x_w), np.linalg.cond(M)
+
+print(" κ(A)     κ(A+UUᵀ)  refactorizar  Woodbury")
+for kappa in [1e2, 1e6, 1e10, 1e14]:
+    er, ew, cM = experimento(kappa)
+    print(f"{kappa:7.0e}  {cM:8.2f}  {er:12.1e}  {ew:8.1e}")
+```
+
+### Recursive least squares
+
+The complete update is four lines. At each of the first 300 steps we compare it with the batch solution of the same problem, solved from scratch, and finally with `np.linalg.lstsq`, which lacks the prior term $\delta$.
+
+```python run title="RLS from scratch versus the batch solution"
+def rls_update(theta, P, x, y, lam=1.0):
+    Px = P @ x
+    g = Px / (lam + x @ Px)               # ganancia
+    theta = theta + g * (y - x @ theta)   # corrección por la innovación
+    P = (P - np.outer(g, Px)) / lam       # Sherman-Morrison
+    return theta, P
+
+d, delta = 4, 1e-6
+theta_real = np.array([1.0, -2.0, 0.5, 3.0])
+r = np.random.default_rng(1)
+X = r.normal(size=(300, d))
+y = X @ theta_real + 0.1 * r.normal(size=300)
+
+theta, P = np.zeros(d), np.eye(d) / delta
+peor = 0.0
+for t in range(300):
+    theta, P = rls_update(theta, P, X[t], y[t])
+    Xt, yt = X[:t + 1], y[:t + 1]
+    lotes = np.linalg.solve(Xt.T @ Xt + delta * np.eye(d), Xt.T @ yt)
+    peor = max(peor, np.linalg.norm(theta - lotes) / np.linalg.norm(lotes))
+print(f"máxima diferencia relativa con la solución por lotes en 300 pasos: {peor:.1e}")
+print("diferencia final con lstsq:", np.linalg.norm(theta - np.linalg.lstsq(X, y, rcond=None)[0]))
+```
+
+What about after many updates? Each step makes rounding errors that are never corrected because $\mat{P}$ is not recomputed. After $10^5$ updates, without forgetting and with highly correlated features ($\kappa(\mat{G}) \approx 4 \times 10^4$), we measure how far $\mat{P}$ has moved from the exact inverse and how much symmetry it has lost. The cell takes a few seconds in the browser.
+
+```python run title="Drift after 10⁵ updates (λ = 1)"
+T = 100_000
+r = np.random.default_rng(0)
+X = r.normal(size=(T, 1)) + 0.01 * r.normal(size=(T, d))   # rasgos casi colineales
+y = X @ theta_real + 0.1 * r.normal(size=T)
+
+def rls_corre(lam, sym_cada=0, T=T):
+    """La misma actualización que rls_update, escrita en el sitio para que el bucle sea rápido."""
+    theta, P = np.zeros(d), np.eye(d) * 1e3
+    filas, ys = list(X[:T]), y[:T].tolist()     # indexar listas es más barato que indexar arrays
+    asim = []
+    for t in range(T):
+        x = filas[t]
+        Px = P @ x
+        g = Px / (lam + x @ Px)
+        theta += g * (ys[t] - x @ theta)
+        P -= np.outer(g, Px)
+        if lam != 1.0:
+            P /= lam
+        if sym_cada and (t + 1) % sym_cada == 0:
+            P = 0.5 * (P + P.T)                # resimetrizar
+        if (t + 1) % 1000 == 500:              # medida a mitad de camino entre resimetrizaciones
+            asim.append(np.linalg.norm(P - P.T) / np.linalg.norm(P))
+    return theta, P, np.array(asim)
+
+theta, P, asim = rls_corre(1.0)
+G = X.T @ X + 1e-3 * np.eye(d)
+print(f"κ(G) = {np.linalg.cond(G):.1e}")
+print(f"‖P − G⁻¹‖/‖G⁻¹‖ = {np.linalg.norm(P - np.linalg.inv(G)) / np.linalg.norm(np.linalg.inv(G)):.1e}")
+print(f"asimetría final ‖P − Pᵀ‖/‖P‖ = {asim[-1]:.1e}")
+print(f"θ̂ frente a lotes: {np.linalg.norm(theta - np.linalg.solve(G, X.T @ y)) / np.linalg.norm(theta_real):.1e}")
+```
+
+Without forgetting, drift is harmless: $\mat{P}$ shrinks like $1/t$ and errors do not grow. With forgetting the story changes. In a direction barely excited by the data, the update supplies no information and $\mat{P}$ is simply divided by $\lambda$ at each step, so **any error in that direction is multiplied by $1/\lambda$ per step**. The skew-symmetric part of the error, which the formula does not correct, grows geometrically until $\mat{P}$ ceases to be positive definite and $\hat{\theta}$ departs from the exact solution far beyond rounding. We see this with $\lambda = 0.999$ (effective memory of 1,000 points) and $3 \times 10^4$ steps, with and without resymmetrization every 100 steps.
+
+```python run title="With forgetting, uncorrected asymmetry explodes"
+T2 = 30_000
+th_a, P_a, asim_a = rls_corre(0.999, sym_cada=0, T=T2)
+th_b, P_b, asim_b = rls_corre(0.999, sym_cada=100, T=T2)
+print("  paso    ‖P − Pᵀ‖/‖P‖ sin resimetrizar    resimetrizando cada 100")
+for i in range(0, len(asim_a), 3):
+    print(f"{1000 * i + 500:6d}    {asim_a[i]:24.1e}    {asim_b[i]:22.1e}")
+print("menor autovalor de la parte simétrica de P:")
+print(f"  sin resimetrizar: {np.linalg.eigvalsh(0.5 * (P_a + P_a.T)).min():.2e}")
+print(f"  resimetrizando:   {np.linalg.eigvalsh(0.5 * (P_b + P_b.T)).min():.2e}")
+w = 0.999 ** (T2 - 1 - np.arange(T2))                       # pesos λ^(T−i)
+Xw = X[:T2] * w[:, None]
+G_w = Xw.T @ X[:T2] + 0.999 ** T2 * 1e-3 * np.eye(d)        # mismo a priori: P₀ = 10³ I
+th_lotes = np.linalg.solve(G_w, Xw.T @ y[:T2])
+rel = lambda th: np.linalg.norm(th - th_lotes) / np.linalg.norm(th_lotes)
+print(f"θ̂ frente a la solución por lotes ponderada: sin resimetrizar {rel(th_a):.1e}, resimetrizando {rel(th_b):.1e}")
+```
+
+Resymmetrizing is the cheapest remedy. Robust alternatives are the **Joseph form** of the covariance update and, especially, square-root versions, which propagate a Cholesky factor of $\mat{P}$ with rotations (such as `chol_update`) instead of $\mat{P}$: the matrix is then symmetric and positive semidefinite by construction. This is the same lesson as in the <Ref to="m14.kalman-filter">Kalman filter</Ref>.
+
+### Primal versus dual
+
+Finally, the push-through identity in numbers: the same $\hat{\vb{w}}$ both ways, timed for $n \ll d$ and $n \gg d$.
+
+```python run title="Primal and dual ridge forms"
+def ridge_primal(X, y, lam):
+    d = X.shape[1]
+    return np.linalg.solve(X.T @ X + lam * np.eye(d), X.T @ y)
+
+def ridge_dual(X, y, lam):
+    n = X.shape[0]
+    return X.T @ np.linalg.solve(X @ X.T + lam * np.eye(n), y)
+
+r = np.random.default_rng(2)
+for n, d in [(50, 1000), (1000, 50)]:
+    X = r.normal(size=(n, d)); y = r.normal(size=n)
+    t0 = time.perf_counter(); w_p = ridge_primal(X, y, 1.0)
+    t1 = time.perf_counter(); w_d = ridge_dual(X, y, 1.0)
+    t2 = time.perf_counter()
+    print(f"n = {n:4d}, d = {d:4d}: primal {1e3 * (t1 - t0):7.1f} ms, dual {1e3 * (t2 - t1):7.1f} ms, "
+          f"‖w_primal − w_dual‖ = {np.linalg.norm(w_p - w_d):.1e}")
+```
+
+The form solving the smaller system wins by a wide margin, and the vectors agree up to rounding.
+
+## The professional version
+
+The above builds understanding. In real code:
+
+- **Do not form inverses.** Factor once and solve: `scipy.linalg.cho_factor` and `cho_solve` for symmetric positive definite matrices, `lu_factor` and `lu_solve` in general, or `scipy.linalg.solve(M, b, assume_a="pos")`. In Woodbury, “$\mat{A}\inv$” is always a call to an $\mat{A}$ solver, and the capacitance matrix is factored, not inverted.
+- **Update factorizations.** SciPy offers `scipy.linalg.qr_update` (rank-$k$ update of a QR factorization) and `qr_insert` and `qr_delete` (add or remove rows and columns), used for stable online least squares. It does not include a Cholesky update: `chol_update` above, or a compiled version, is typical.
+- **Ridge and kernels.** `sklearn.linear_model.Ridge(solver="cholesky")` chooses the dual form when there are more features than examples; `KernelRidge` always works in the dual.
+- **In PyTorch**, `torch.linalg.cholesky` and `torch.cholesky_solve` do the same on GPU and support matrix batches: this is how Woodbury and the determinant lemma are implemented in trainable Gaussian models and flows.
+
+```python run title="The same calculations with SciPy"
+import scipy.linalg as sl
+
+# Woodbury con un resolvedor de A como caja negra (aquí, un factor de Cholesky)
+n, k = 400, 6
+B0 = r.normal(size=(n, n))
+A = B0 @ B0.T / n + np.eye(n)
+U = r.normal(size=(n, k)); b = r.normal(size=n)
+fA = sl.cho_factor(A)
+Z = sl.cho_solve(fA, U); y0 = sl.cho_solve(fA, b)
+cap = sl.cho_factor(np.eye(k) + U.T @ Z)            # capacitancia, factorizada
+x_w = y0 - Z @ sl.cho_solve(cap, U.T @ y0)
+x_ref = sl.solve(A + U @ U.T, b, assume_a="pos")
+print(f"Woodbury con cho_solve: error relativo {np.linalg.norm(x_w - x_ref) / np.linalg.norm(x_ref):.1e}")
+
+# QR actualizada en O(n²) en lugar de refactorizar
+Q, R = sl.qr(A)
+u, v = r.normal(size=n), r.normal(size=n)
+Q1, R1 = sl.qr_update(Q, R, u, v)
+print("‖Q₁R₁ − (A + u vᵀ)‖ =", np.linalg.norm(Q1 @ R1 - (A + np.outer(u, v))))
+```
+
+## Common mistakes
+
+<Warning title="Confusing the complement of A with that of D">
+$\mat{M}/\mat{A} = \mat{D} - \mat{C}\mat{A}\inv\mat{B}$ is of $q \times q$ and appears in the **lower-right** block of the inverse: $(\mat{M}\inv)_{22} = (\mat{M}/\mat{A})\inv$. $\mat{M}/\mat{D} = \mat{A} - \mat{B}\mat{D}\inv\mat{C}$ is of $p \times p$ and appears in the **upper-left**: $(\mat{M}\inv)_{11} = (\mat{M}/\mat{D})\inv$. A quick dimension check avoids half the errors; remember for the other half that the block inverted is the one that does **not** appear in the result.
+</Warning>
+
+<Warning title="Block inversion without checking the pivot">
+Block formulas assume the pivot block is invertible and, in floating point, well-conditioned. Invertibility of $\mat{M}$ does not guarantee this. Check the pivot (a failed factorization is the signal) or use the other complement. In symmetric positive definite matrices every diagonal block is positive definite and the problem disappears.
+</Warning>
+
+<Warning title="Accumulating updates without refactorizing">
+Each rank-one update carries errors from earlier ones. With forgetting, weakly excited directions amplify that error geometrically and $\mat{P}$ loses symmetry and definiteness. Resymmetrize, use square-root versions, or periodically refactor from the data (or from $\mat{G}$, if maintained).
+</Warning>
+
+<Warning title="Forming the inverse to apply Woodbury">
+Writing `inv(A) @ U` when `A` is diagonal is harmless; when `A` is dense, it turns $\bigO(n^2k)$ into $\bigO(n^3)$ and loses accuracy. Woodbury only makes sense with a cheap solver for $\mat{A}$.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="woodbury-verificacion" title="Woodbury by verification" difficulty={2} statement="If $\mat{A}$, $\mat{C}$ and $\mat{K} = \mat{C}^{-1} + \mat{V}\mat{A}^{-1}\mat{U}$ are invertible, then $(\mat{A} + \mat{U}\mat{C}\mat{V})^{-1} = \mat{A}^{-1} - \mat{A}^{-1}\mat{U}\mat{K}^{-1}\mat{V}\mat{A}^{-1}$." setup="Write $\mat{W} = \mat{A}^{-1} - \mat{A}^{-1}\mat{U}\mat{K}^{-1}\mat{V}\mat{A}^{-1}$, with $\mat{A}$ of size $n \times n$, $\mat{U}$ of $n \times k$, $\mat{C}$ of $k \times k$ and $\mat{V}$ of $k \times n$." steps={[
+  { prompt: "What suffices to check?", options: [String.raw`That $(\mat{A} + \mat{U}\mat{C}\mat{V})\,\mat{W} = \mat{I}_n$`, String.raw`That $(\mat{A} + \mat{U}\mat{C}\mat{V})^{-1} = \mat{A}^{-1} + (\mat{U}\mat{C}\mat{V})^{-1}$`, String.raw`That $\mat{U}$ and $\mat{V}$ are invertible`, String.raw`That $\mat{W}$ is symmetric`], answer: 0, optionNotes: ["Correct: for square matrices a one-sided inverse is also a two-sided inverse, so one product suffices.", String.raw`The inverse of a sum is not the sum of inverses; moreover $\mat{U}\mat{C}\mat{V}$ has rank at most $k$ and is not invertible if $k < n$.`, String.raw`$\mat{U}$ and $\mat{V}$ are rectangular ($n \times k$ and $k \times n$): they have no inverse. This is why the formula uses the $k \times k$ matrix $\mat{K}$.`, String.raw`It need not be: $\mat{A}$, $\mat{U}$ and $\mat{V}$ are arbitrary.`] },
+  { prompt: String.raw`Expand the product. What is $(\mat{A} + \mat{U}\mat{C}\mat{V})\,\mat{A}^{-1}\mat{U}$?`, options: [String.raw`$\mat{U} + \mat{U}\mat{C}\mat{V}\mat{A}^{-1}\mat{U}$`, String.raw`$\mat{U} + \mat{U}\mat{C}\mat{V}$`, String.raw`$\mat{U} + \mat{V}\mat{A}^{-1}\mat{U}\mat{C}$`, String.raw`$\mat{I} + \mat{U}\mat{C}\mat{V}\mat{A}^{-1}$`], answer: 0, optionNotes: [String.raw`Correct: $\mat{A}\mat{A}^{-1}\mat{U} = \mat{U}$ and $\mat{U}\mat{C}\mat{V}\mat{A}^{-1}\mat{U}$ remains unchanged.`, String.raw`The factor $\mat{A}^{-1}\mat{U}$ is missing from the second term.`, String.raw`The factors changed order; $\mat{V}\mat{A}^{-1}\mat{U}\mat{C}$ is $k \times k$ and cannot be added to $\mat{U}$, which is $n \times k$.`, String.raw`That is $(\mat{A} + \mat{U}\mat{C}\mat{V})\mat{A}^{-1}$, without the factor $\mat{U}$ on the right. It is the first term of the full product, not this one.`] },
+  { prompt: String.raw`How do you factor $\mat{U} + \mat{U}\mat{C}\mat{V}\mat{A}^{-1}\mat{U}$?`, options: [String.raw`$\mat{U}\mat{C}\,(\mat{C}^{-1} + \mat{V}\mat{A}^{-1}\mat{U}) = \mat{U}\mat{C}\mat{K}$`, String.raw`$\mat{K}\mat{C}\mat{U}$`, String.raw`$\mat{U}\mat{K}\mat{C}$`, String.raw`$(\mat{U} + \mat{U}\mat{C})\,\mat{V}\mat{A}^{-1}\mat{U}$`], answer: 0, optionNotes: [String.raw`Correct: $\mat{U}\mat{C}\mat{C}^{-1} = \mat{U}$. This is the key step: $\mat{K}$ appears and will cancel with $\mat{K}^{-1}$.`, String.raw`Impossible dimensions: $\mat{K}\mat{C}$ is $k \times k$ and cannot multiply $\mat{U}$ ($n \times k$) on the right.`, String.raw`$\mat{U}\mat{K}\mat{C} = \mat{U} \mat{C}^{-1}\mat{C} + \mat{U}\mat{V}\mat{A}^{-1}\mat{U}\mat{C}$, which differs: matrices do not commute.`, String.raw`Expanding gives $\mat{U}\mat{V}\mat{A}^{-1}\mat{U} + \mat{U}\mat{C}\mat{V}\mat{A}^{-1}\mat{U}$, not the original expression.`] },
+  { prompt: "Put the pieces together. What is the full product?", options: [String.raw`$(\mat{I} + \mat{U}\mat{C}\mat{V}\mat{A}^{-1}) - \mat{U}\mat{C}\mat{K}\mat{K}^{-1}\mat{V}\mat{A}^{-1} = \mat{I}$`, String.raw`$\mat{I} + \mat{U}\mat{C}\mat{V}\mat{A}^{-1}$, because the second term vanishes`, String.raw`$\mat{I}$, but only if $\mat{C}$ is symmetric`, String.raw`$\mat{I}$ on the right; separately check $\mat{W}(\mat{A} + \mat{U}\mat{C}\mat{V}) = \mat{I}$`], answer: 0, optionNotes: [String.raw`Correct: $\mat{K}\mat{K}^{-1} = \mat{I}_k$ and the two $\mat{U}\mat{C}\mat{V}\mat{A}^{-1}$ terms cancel.`, String.raw`The second term does not vanish: it equals $\mat{U}\mat{C}\mat{V}\mat{A}^{-1}$ and cancels the first.`, "No symmetry was used in the calculation.", String.raw`For square matrices, $\mat{X}\mat{W} = \mat{I}$ implies $\mat{W}\mat{X} = \mat{I}$ (by dimension, $\mat{W}$ is invertible with inverse $\mat{X}$). No second check is needed.`] }
+]} conclusion="Therefore $(\mat{A} + \mat{U}\mat{C}\mat{V})\mat{W} = \mat{I}_n$, so $\mat{A} + \mat{U}\mat{C}\mat{V}$ is invertible with inverse $\mat{W}$." />
+
+<ProofExercise id="determinante-bloques" title="Block determinant" difficulty={2} statement="If $\mat{A}$ is invertible, $\det\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix} = \det\mat{A}\,\det(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})$." setup="Let $\mat{M}$ be the block matrix, with $\mat{A}$ of size $p \times p$ and $\mat{D}$ of size $q \times q$, and $\mat{S} = \mat{D} - \mat{C}\mat{A}^{-1}\mat{B}$." steps={[
+  { prompt: String.raw`Which factorization of $\mat{M}$ do we use?`, options: [String.raw`$\mat{M} = \begin{bmatrix} \mat{I} & \mat{0} \\ \mat{C}\mat{A}^{-1} & \mat{I} \end{bmatrix}\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{S} \end{bmatrix}$`, String.raw`$\mat{M} = \begin{bmatrix} \mat{I} & \mat{0} \\ \mat{A}^{-1}\mat{C} & \mat{I} \end{bmatrix}\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{S} \end{bmatrix}$`, String.raw`$\mat{M} = \begin{bmatrix} \mat{I} & \mat{0} \\ -\mat{C}\mat{A}^{-1} & \mat{I} \end{bmatrix}\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{S} \end{bmatrix}$`, String.raw`$\mat{M} = \begin{bmatrix} \mat{A} & \mat{0} \\ \mat{0} & \mat{D} \end{bmatrix} + \begin{bmatrix} \mat{0} & \mat{B} \\ \mat{C} & \mat{0} \end{bmatrix}$`], answer: 0, optionNotes: [String.raw`Correct: block $(2, 1)$ of the product is $\mat{C}\mat{A}^{-1}\mat{A} = \mat{C}$ and block $(2, 2)$ is $\mat{C}\mat{A}^{-1}\mat{B} + \mat{S} = \mat{D}$.`, String.raw`$\mat{A}^{-1}\mat{C}$ is undefined unless $p = q$: $\mat{C}$ is $q \times p$. Even then the product would not give $\mat{M}$.`, String.raw`With the minus sign the product gives $-\mat{C}$ in block $(2, 1)$. The matrix with $-\mat{C}\mat{A}^{-1}$ is the inverse of this factor: it eliminates rather than reconstructs.`, "The decomposition is true, but determinants are not additive, so it leads nowhere."] },
+  { prompt: "What is the determinant of the first factor?", options: [String.raw`$1$, because as an $n \times n$ matrix it is lower triangular with ones on the diagonal`, String.raw`$\det(\mat{C}\mat{A}^{-1})$`, "$0$, because it has a zero block", String.raw`It depends on $\mat{C}$`], answer: 0, optionNotes: ["Correct.", String.raw`$\mat{C}\mat{A}^{-1}$ is $q \times p$ and does not even have a determinant if $p \neq q$. It lies below the diagonal and has no effect.`, "A zero off-diagonal block does not zero the determinant: the identity has many.", "Entries below the diagonal of a triangular matrix do not affect its determinant."] },
+  { prompt: String.raw`Why is $\det\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{S} \end{bmatrix} = \det\mat{A}\det\mat{S}$?`, options: [String.raw`Because it is $\begin{bmatrix} \mat{I} & \mat{0} \\ \mat{0} & \mat{S} \end{bmatrix}\begin{bmatrix} \mat{A} & \mat{B} \\ \mat{0} & \mat{I} \end{bmatrix}$, and those factors have determinants $\det\mat{S}$ and $\det\mat{A}$`, String.raw`By the $2 \times 2$ rule applied to blocks: $\det\mat{A}\det\mat{S} - \det\mat{B}\det\mat{0}$`, String.raw`Only true if $\mat{B} = \mat{0}$`, String.raw`Only true if $\mat{S}$ is invertible`], answer: 0, optionNotes: [String.raw`Correct. The first factor is block diagonal; expanding the second along its last $q$ rows (those of $[\,\mat{0}\;\mat{I}\,]$) gives determinant $\det\mat{A}$.`, String.raw`The result coincides by chance, but the reasoning is false: the $ad - bc$ rule does not apply to blocks ($\det\mat{B}$ does not even exist if $\mat{B}$ is nonsquare).`, String.raw`The block $\mat{B}$ above the diagonal has no effect: the matrix is block triangular.`, String.raw`If $\mat{S}$ is singular, both sides equal $0$ and the equality remains valid.`] }
+]} conclusion="By the product rule, $\det\mat{M} = 1\cdot\det\mat{A}\cdot\det(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})$." />
+
+<NumericExercise id="det-rango-uno" difficulty={1} question="Compute $\det(\mat{I} + \vb{u}\vb{v}\T)$ with $\vb{u} = (1, 2, 3)$ and $\vb{v} = (1, 1, 1)$." answer={7} hints={[String.raw`Use the determinant lemma with $\mat{A} = \mat{I}$.`, "You only need an inner product."]} solution="By the lemma, $\det(\mat{I} + \vb{u}\vb{v}\T) = 1 + \vb{v}\T\vb{u} = 1 + (1 + 2 + 3) = 7$. Geometrically, $\mat{I} + \vb{u}\vb{v}\T$ leaves the plane $x_1 + x_2 + x_3 = 0$ fixed (double eigenvalue $1$) and stretches $\vb{u}$ by $7$." commonMistakes={{ "6": String.raw`You computed $\vb{v}\T\vb{u}$ and forgot the $1$ from the identity.`, "15": String.raw`You used $\vb{u}\T\vb{u} = 14$ instead of $\vb{v}\T\vb{u} = 6$.`, "1": String.raw`The determinant of $\vb{u}\vb{v}\T$ is $0$, but that of $\mat{I} + \vb{u}\vb{v}\T$ is not $1 + 0$: determinants are not additive.` }} />
+
+<NumericExercise id="varianza-condicional" difficulty={2} question="The vector $(x_1, x_2, x_3)$ is Gaussian with covariance $\boldsymbol{\Sigma} = \begin{bmatrix} 4 & 2 & 1 \\ 2 & 3 & 1 \\ 1 & 1 & 2 \end{bmatrix}$. What is $\Var(x_3 \given x_1, x_2)$?" answer={1.625} hints={[String.raw`It is the Schur complement of the upper-left $2 \times 2$ block.`, String.raw`$\Sigma_{33} - \begin{bmatrix} 1 & 1 \end{bmatrix}\begin{bmatrix} 4 & 2 \\ 2 & 3 \end{bmatrix}^{-1}\begin{bmatrix} 1 \\ 1 \end{bmatrix}$.`]} solution="$\begin{bmatrix} 4 & 2 \\ 2 & 3 \end{bmatrix}^{-1} = \tfrac{1}{8}\begin{bmatrix} 3 & -2 \\ -2 & 4 \end{bmatrix}$, so $\begin{bmatrix} 1 & 1 \end{bmatrix}\tfrac{1}{8}\begin{bmatrix} 3 & -2 \\ -2 & 4 \end{bmatrix}\begin{bmatrix} 1 \\ 1 \end{bmatrix} = \tfrac{3}{8}$ and the conditional variance is $2 - 3/8 = 13/8 = 1.625$. Check: $(\boldsymbol{\Sigma}^{-1})_{33} = 8/13$." commonMistakes={{ "2": String.raw`That is marginal variance $\Sigma_{33}$: you did not condition.`, "1.75": "You conditioned only on $x_1$: $2 - 1^2/4$.", "1.6667": "You conditioned only on $x_2$: $2 - 1^2/3$.", "1.4167": String.raw`You subtracted $1/4 + 1/3$ as if $x_1$ and $x_2$ were uncorrelated. They are correlated ($\Sigma_{12} = 2$) and part of what they explain overlaps.` }} />
+
+<NumericExercise id="definitud-umbral" difficulty={2} question="What is the smallest $t$ for which $\mat{M} = \begin{bmatrix} 2 & 1 & 1 \\ 1 & 2 & 1 \\ 1 & 1 & t \end{bmatrix}$ is positive semidefinite?" answer={0.6666667} rtol={1e-3} hints={[String.raw`The upper $2 \times 2$ block is positive definite; apply the Schur criterion.`, String.raw`You need $t - \begin{bmatrix} 1 & 1 \end{bmatrix}\begin{bmatrix} 2 & 1 \\ 1 & 2 \end{bmatrix}^{-1}\begin{bmatrix} 1 \\ 1 \end{bmatrix} \ge 0$.`]} solution="$\mat{A} = \begin{bmatrix} 2 & 1 \\ 1 & 2 \end{bmatrix} \succ 0$ and $\mat{A}^{-1}\begin{bmatrix} 1 \\ 1 \end{bmatrix} = \tfrac{1}{3}\begin{bmatrix} 1 \\ 1 \end{bmatrix}$, so the complement is $t - \tfrac{2}{3}$. By the criterion, $\mat{M} \succeq 0$ if and only if $t \ge 2/3$, and $\mat{M} \succ 0$ if and only if $t > 2/3$. At $t = 2/3$, $\mat{M}$ is singular: its kernel contains $(1, 1, -3)$, because $\vb{x}^* = -\mat{A}^{-1}\mat{B}y = -\tfrac{1}{3}(1, 1)$ for $y = 1$." commonMistakes={{ "1": "At $t = 1$ the matrix is positive definite, but this is not the threshold: the complement is $1/3 > 0$ and you can go lower.", "6": String.raw`You used $\mat{A}$ instead of $\mat{A}^{-1}$ in the complement.`, "0": "A nonnegative diagonal is necessary, not sufficient." }} />
+
+<NumericExercise id="rls-traza" difficulty={1} question="In recursive least squares with $\lambda = 1$, $\mat{P}_{t-1} = \mat{I}_2$ and a new $\vb{x}_t = (1, 1)$ arrives. What is $\tr\mat{P}_t$?" answer={1.3333333} rtol={1e-3} hints={[String.raw`$\mat{P}_t = \mat{P}_{t-1} - \dfrac{\mat{P}_{t-1}\vb{x}\vb{x}\T\mat{P}_{t-1}}{1 + \vb{x}\T\mat{P}_{t-1}\vb{x}}$.`, String.raw`The trace of $\vb{x}\vb{x}\T$ is $\vb{x}\T\vb{x}$.`]} solution="$\vb{x}\T\mat{P}_{t-1}\vb{x} = 2$, so $\mat{P}_t = \mat{I} - \tfrac{1}{3}\vb{x}\vb{x}\T$ and $\tr\mat{P}_t = 2 - \tfrac{2}{3} = \tfrac{4}{3}$. Uncertainty falls only in the direction of $\vb{x}$ (from $1$ to $1/3$); in the perpendicular direction it remains $1$." commonMistakes={{ "1": String.raw`You divided by $\vb{x}\T\mat{P}\vb{x} = 2$ instead of $1 + \vb{x}\T\mat{P}\vb{x} = 3$.`, "0": String.raw`You subtracted all of $\vb{x}\vb{x}\T$: the Sherman–Morrison denominator is essential.` }} />
+
+<Quiz id="schur-cual" difficulty={2} question="For $\mat{M} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}$ with $\mat{A}$, $\mat{D}$, $\mat{M}$ and both complements invertible, which expressions equal the upper-left block $(\mat{M}^{-1})_{11}$?" options={[String.raw`$(\mat{A} - \mat{B}\mat{D}^{-1}\mat{C})^{-1}$`, String.raw`$\mat{A}^{-1}$`, String.raw`$\mat{A}^{-1} + \mat{A}^{-1}\mat{B}(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})^{-1}\mat{C}\mat{A}^{-1}$`, String.raw`$(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})^{-1}$`]} answer={[0, 2]} explanation="The first is the inverse of the complement of $\mat{D}$; the third is the block inverse formula eliminating with $\mat{A}$. Their equality is precisely the Woodbury identity." optionNotes={[String.raw`Correct: $(\mat{M}^{-1})_{11} = (\mat{M}/\mat{D})^{-1}$.`, String.raw`Only if $\mat{B} = \mat{0}$ or $\mat{C} = \mat{0}$. In general coupling with the second block corrects $\mat{A}^{-1}$.`, "Correct: it is the upper-left corner of the block inverse formula.", String.raw`That is $(\mat{M}^{-1})_{22}$, the lower-right block, of size $q \times q$: the typical error of confusing the two complements.`]} />
+
+<Quiz id="woodbury-umbral" difficulty={2} question="You have the Cholesky factor of a symmetric positive definite $\mat{A}$ with $n = 10^4$ and want to solve a system with $\mat{A} + \mat{U}\mat{U}\T$, where $\mat{U}$ is $n \times k$. Counting operations as in the cost figure, at what order of magnitude of $k$ does Woodbury stop paying off versus refactorization?" options={[String.raw`$k \sim 10$`, String.raw`$k \sim 10^2$`, String.raw`$k \sim 10^3$`, String.raw`$k \sim 10^4$: Woodbury pays off whenever $k < n$`]} answer={2} explanation="Woodbury costs about $2n^2k + nk^2 + k^3/3$ operations and refactorization about $n^2k + n^3/3$. Equating them with $k = xn$ gives $x + x^2 + x^3/3 = 1/3$, or $x \approx 0.26$: the threshold is $k \approx 2600$, of order $10^3$. In practice stay well below it because of numerical error and because factorization routines use hardware better." optionNotes={[String.raw`With $k = 10$ Woodbury performs about $2 \times 10^9$ operations versus about $3.3 \times 10^{11}$ for refactorization: it easily pays off.`, "With $k = 100$ it is still about 17 times cheaper; with $k = 1000$, about twice as cheap.", String.raw`Correct: crossover is near $k \approx 0.26\,n \approx 2600$.`, String.raw`Solving $\mat{A}\mat{Z} = \mat{U}$ costs $2n^2k$, which for $k$ near $n$ exceeds the $n^3/3$ factorization.`]} />
+
+<Quiz id="primal-dual" difficulty={2} question="You fit ridge to $n = 500$ documents described by $d = 200\,000$ features (n-gram counts). Which system do you solve?" options={[String.raw`The primal, of size $d \times d$: it is the standard formula`, String.raw`The dual, of size $n \times n$, then $\hat{\vb{w}} = \mat{X}\T\boldsymbol{\alpha}$`, "Either: they cost the same", "Neither: with $d > n$ ridge has no unique solution"]} answer={1} explanation="The dual requires forming $\\mat{X}\\mat{X}\\T$ ($n^2d \\approx 5 \\times 10^{10}$) and factoring a $500 \\times 500$ matrix. The primal would have to factor a $200\\,000 \\times 200\\,000$ matrix (about $2.7 \\times 10^{15}$ operations and 320 GB in double precision). Both give the same $\\hat{\\vb{w}}$ by the push-through identity." optionNotes={[String.raw`It gives the same result, but forming and factoring a $d \times d$ matrix with $d = 2 \times 10^5$ is infeasible on a laptop.`, "Correct.", String.raw`The costs are $\bigO(nd^2 + d^3)$ versus $\bigO(n^2d + n^3)$: with $d \gg n$ they differ by many orders of magnitude.`, String.raw`With $\lambda > 0$ the matrix $\mat{X}\T\mat{X} + \lambda\mat{I}$ is positive definite and the solution is unique even if $d > n$. Ordinary unregularized least squares is the one that fails.`]} />
+
+<Quiz id="olvido-direccion-muerta" difficulty={3} question="You use RLS with $\lambda = 0.99$ and one feature is exactly $0$ in all data after some time. In exact arithmetic, what happens to $\mat{P}_t$ in that direction?" options={["It stays constant because no data arrive to change it", String.raw`It grows like $\lambda^{-t}$: the estimator becomes increasingly sensitive in that direction`, "It tends to zero, as in directions with data", "It becomes negative after a few steps"]} answer={1} explanation="Let $\vb{e}$ be that feature's unit vector. Since $\vb{x}_t\T\vb{e} = 0$, $\mat{G}_t\vb{e} = \lambda\mat{G}_{t-1}\vb{e}$, so $\vb{e}\T\mat{G}_t\vb{e}$ decays like $\lambda^t$. By Cauchy–Schwarz in the $\mat{G}$ inner product, $(\vb{e}\T\mat{P}_t\vb{e})(\vb{e}\T\mat{G}_t\vb{e}) \ge 1$, hence $\vb{e}\T\mat{P}_t\vb{e}$ grows at least like $\lambda^{-t}$. Forgetting discards old information and no new information arrives: this is estimator windup. In floating point it also amplifies rounding, as in the implementation cell." optionNotes={[String.raw`That happens with $\lambda = 1$. With forgetting, each step divides $\mat{P}$ by $\lambda$.`, "Correct.", String.raw`For it to decrease, information is needed in that direction, that is, $\vb{x}_t\T\vb{e} \neq 0$.`, String.raw`In exact arithmetic $\mat{P}_t = \mat{G}_t^{-1}$ with $\mat{G}_t \succ 0$, so it stays positive definite. Loss of definiteness is a rounding effect, not an effect of the exact algorithm.`]} />
+
+<CodeExercise id="sherman-woodbury" difficulty={2} prompt="Implement `sherman_morrison_update(A_inv, u, v)`, which returns $(\mat{A} + \vb{u}\vb{v}\T)^{-1}$ from $\mat{A}^{-1}$ in $\bigO(n^2)$, and `woodbury_solve(A_solve, U, C, V, b)`, which solves $(\mat{A} + \mat{U}\mat{C}\mat{V})\vb{x} = \vb{b}$ using $\mat{A}$ only through `A_solve(R)`, which returns $\mat{A}^{-1}\mat{R}$ for a vector or matrix $\mat{R}$. Do not form any $n \times n$ matrix in `woodbury_solve` and call `A_solve` at most twice." starter={`import numpy as np
+
+def sherman_morrison_update(A_inv, u, v):
+    """(A + u vᵀ)⁻¹ a partir de A⁻¹."""
+    # tu código
+    pass
+
+def woodbury_solve(A_solve, U, C, V, b):
+    """Resuelve (A + U C V) x = b con A_solve(R) = A⁻¹ R."""
+    # tu código
+    pass`} tests={`import numpy as np
+rng = np.random.default_rng(3)
+n, k = 40, 3
+A = rng.normal(size=(n, n)) + 8 * np.eye(n)
+u, v = rng.normal(size=n), rng.normal(size=n)
+U, V = rng.normal(size=(n, k)), rng.normal(size=(k, n))
+Cm = rng.normal(size=(k, k)) + 3 * np.eye(k)
+b = rng.normal(size=n)
+
+def test_sherman_morrison():
+    "Sherman-Morrison coincide con invertir de nuevo"
+    got = sherman_morrison_update(np.linalg.inv(A), u, v)
+    ref = np.linalg.inv(A + np.outer(u, v))
+    assert got is not None and np.shape(got) == (n, n), "debe devolver una matriz n x n"
+    assert np.allclose(got, ref, atol=1e-10), f"error máximo {np.abs(got - ref).max():.2e}"
+
+def test_woodbury_denso():
+    "Woodbury coincide con la solución densa"
+    x = woodbury_solve(lambda R: np.linalg.solve(A, R), U, Cm, V, b)
+    ref = np.linalg.solve(A + U @ Cm @ V, b)
+    assert x is not None and np.shape(x) == (n,), "debe devolver un vector de longitud n"
+    assert np.allclose(x, ref, atol=1e-9), f"error máximo {np.abs(x - ref).max():.2e}"
+
+def test_woodbury_diagonal():
+    "Funciona con A diagonal y una sola llamada barata por bloque"
+    d = rng.uniform(1, 2, size=n)
+    calls = []
+    def A_solve(R):
+        calls.append(1)
+        R = np.asarray(R)
+        return R / d if R.ndim == 1 else R / d[:, None]
+    x = woodbury_solve(A_solve, U, np.eye(k), U.T, b)
+    ref = np.linalg.solve(np.diag(d) + U @ U.T, b)
+    assert np.allclose(x, ref, atol=1e-9), f"error máximo {np.abs(x - ref).max():.2e}"
+    assert len(calls) <= 2, f"A_solve se ha llamado {len(calls)} veces; bastan dos (con U y con b)"
+`} solution={`import numpy as np
+
+def sherman_morrison_update(A_inv, u, v):
+    """(A + u vᵀ)⁻¹ a partir de A⁻¹."""
+    Au = A_inv @ u
+    vA = v @ A_inv
+    return A_inv - np.outer(Au, vA) / (1.0 + v @ Au)
+
+def woodbury_solve(A_solve, U, C, V, b):
+    """Resuelve (A + U C V) x = b con A_solve(R) = A⁻¹ R."""
+    Z = A_solve(U)                       # A⁻¹U, n x k
+    y = A_solve(b)                       # A⁻¹b
+    cap = np.linalg.inv(C) + V @ Z       # capacitancia k x k
+    return y - Z @ np.linalg.solve(cap, V @ y)`} hints={[String.raw`Sherman–Morrison: compute $\mat{A}^{-1}\vb{u}$ and $\vb{v}\T\mat{A}^{-1}$ (two matrix–vector products) and subtract their outer product divided by $1 + \vb{v}\T\mat{A}^{-1}\vb{u}$.`, String.raw`Woodbury applied to $\vb{b}$: $\vb{x} = \mat{A}^{-1}\vb{b} - \mat{A}^{-1}\mat{U}\,(\mat{C}^{-1} + \mat{V}\mat{A}^{-1}\mat{U})^{-1}\mat{V}\mat{A}^{-1}\vb{b}$.`, String.raw`Call A_solve once with U and once with b; everything else consists of matrices of size $k$ or products of size $n \times k$.`]} />
+
+## Summary
+
+- Block matrices multiply like matrices of numbers while respecting factor order. Tiled multiplication reuses each datum $b$ times, which is why hardware uses it; partitioning a layer by columns or rows is tensor parallelism.
+- Eliminating a whole block leaves Schur complement $\mat{M}/\mat{A} = \mat{D} - \mat{C}\mat{A}\inv\mat{B}$ in the corner. Block factorization yields $\det\mat{M} = \det\mat{A}\det(\mat{M}/\mat{A})$, the block inverse with $(\mat{M}\inv)_{22} = (\mat{M}/\mat{A})\inv$, and block system solves. LU and Cholesky are sequences of Schur complements.
+- A symmetric matrix is positive definite if and only if a diagonal block and its complement are. The complement is what remains of the quadratic form after optimizing the other variables; in a Gaussian, the covariance remaining after observing them.
+- Sherman–Morrison and Woodbury update an inverse after a rank-$k$ change by solving an $k \times k$ system; the determinant lemma does the same for determinants. They pay off with $k \ll n$ and a cheap $\mat{A}$ solver, and inherit the conditioning of $\mat{A}$, not that of the updated problem.
+- Recursive least squares, Kalman, Gaussian processes, and dual ridge are direct applications: rank-one updates, Schur conditioning, and the push-through identity.
+
+<KeyIdea>Eliminating an entire block, as Gaussian elimination eliminates a number, leaves the Schur complement. Conditioning a Gaussian, checking definiteness, block inversion, and updating an inverse after a low-rank change (Woodbury) are the same calculation interpreted in different ways.</KeyIdea>

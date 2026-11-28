@@ -46,8 +46,19 @@ function bruteOpt(C: number[][]) {
 
 const cellName = (c: [number, number]) => `(${c[0] + 1}, ${c[1] + 1})`;
 
-function explain(f: HFrame, C: number[][], k: number): string {
+function explain(f: HFrame, C: number[][], k: number, en = false): string {
   const D = sum(f.u) + sum(f.v);
+  if (en) {
+    if (f.kind === 'start') return 'All potentials are 0. Since costs are nonnegative, $u_i + v_j \\le c_{ij}$ holds in every cell, and $\\sum u + \\sum v = 0$ is a (trivial) lower bound on the optimum. The algorithm inserts rows one at a time.';
+    if (f.kind === 'row') return `Row ${f.row + 1} is inserted and forms the alternating tree by itself. We must reach a free column using only **tight** cells with reduced cost $\\bar c_{ij} = c_{ij} - u_i - v_j = 0$ (shaded).`;
+    if (f.kind === 'grow') {
+      const c = f.cell!;
+      const tail = f.free ? `Column ${f.col + 1} is free: there is an augmenting path.` : `Column ${f.col + 1} is already matched to row ${f.colRow[f.col] + 1}, which also enters the tree.`;
+      return f.delta > 0 ? `No tight cell leaves the tree. The smallest slack between its rows and outside columns is at ${cellName(c)}, equal to $\\delta = ${f.delta}$. Add $\\delta$ to $u$ on tree rows and subtract it from $v$ on tree columns: tree cells remain tight, no constraint is violated, and ${cellName(c)} becomes tight. The dual value increases by ${f.delta} to ${D}. ${tail}` : `Cell ${cellName(c)} is already tight ($\\delta = 0$): column ${f.col + 1} enters the tree without changing potentials. ${tail}`;
+    }
+    if (f.kind === 'augment') return `The alternating path (magenta borders) is flipped: ${k} rows are now assigned. Matching cost ${assignmentCost(C, f.colRow)} equals dual value ${D}: it is the optimal assignment of these ${k} rows, certified by the potentials.`;
+    return `Complete assignment with cost ${assignmentCost(C, f.colRow)}, equal to $\\sum u + \\sum v = ${D}$. Chosen cells are tight (complementary slackness) and all have $\\bar c_{ij} \\ge 0$ (dual feasibility): by weak duality, no assignment costs less.`;
+  }
   if (f.kind === 'start')
     return 'Todos los potenciales valen 0. Como los costes son no negativos, $u_i + v_j \\le c_{ij}$ se cumple en todas las celdas y $\\sum u + \\sum v = 0$ es una cota inferior (trivial) del óptimo. El algoritmo inserta las filas de una en una.';
   if (f.kind === 'row')
@@ -66,7 +77,8 @@ function explain(f: HFrame, C: number[][], k: number): string {
   return `Asignación completa de coste ${assignmentCost(C, f.colRow)}, igual a $\\sum u + \\sum v = ${D}$. Las celdas elegidas están ajustadas (holgura complementaria) y todas tienen $\\bar c_{ij} \\ge 0$ (factibilidad dual): por dualidad débil, ninguna asignación cuesta menos.`;
 }
 
-export default function HungarianPotentials() {
+export default function HungarianPotentials({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('texto');
   const [seed, setSeed] = useState(5);
   const [C, setC] = useState<number[][]>(TEXT_MATRIX);
@@ -121,22 +133,23 @@ export default function HungarianPotentials() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => load('texto', 5)}
-      hint="Reproduce el algoritmo o avanza paso a paso. Pulsa una celda y cambia su coste con el deslizador: verás el nuevo óptimo y los potenciales que lo certifican."
+      hint={en ? 'Play the algorithm or advance step by step. Click a cell and change its cost with the slider to see the new optimum and its certifying potentials.' : 'Reproduce el algoritmo o avanza paso a paso. Pulsa una celda y cambia su coste con el deslizador: verás el nuevo óptimo y los potenciales que lo certifican.'}
       controls={
         <>
           <Segmented<Preset>
-            label="Matriz"
+            label={en ? 'Matrix' : 'Matriz'}
             value={preset}
             onChange={(p) => load(p, p === 'azar' ? seed + 1 : seed)}
             options={[
-              { value: 'texto', label: 'La del texto' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'texto', label: en ? 'Text example' : 'La del texto' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>Otra matriz</Button>}
+          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>{en ? 'Another matrix' : 'Otra matriz'}</Button>}
           <Slider
-            label={sel ? `Coste de la celda ${cellName(sel)}` : 'Coste (elige una celda)'}
+            label={sel ? (en ? `Cost of cell ${cellName(sel)}` : `Coste de la celda ${cellName(sel)}`) : (en ? 'Cost (choose a cell)' : 'Coste (elige una celda)')}
             value={sel ? C[sel[0]][sel[1]] : 0}
             min={0}
             max={12}
@@ -149,16 +162,16 @@ export default function HungarianPotentials() {
       }
       readouts={
         <>
-          <Readout label="Valor dual $\sum u + \sum v$" value={fmtInt(D)} color={VIZ(3)} emphasis />
-          <Readout label="Coste de $M$" value={String(cost)} color={VIZ(1)} />
-          <Readout label="Óptimo (fuerza bruta)" value={String(opt)} color="var(--ink-2)" />
-          <Readout label="Filas asignadas" value={`${k} de ${N}`} />
-          <Readout label="$\delta$ de este paso" value={f.kind === 'grow' ? String(f.delta) : '·'} color={VIZ(5)} />
+          <Readout label={en ? 'Dual value $\\sum u + \\sum v$' : 'Valor dual $\\sum u + \\sum v$'} value={fmtInt(D)} color={VIZ(3)} emphasis />
+          <Readout label={en ? 'Cost of $M$' : 'Coste de $M$'} value={String(cost)} color={VIZ(1)} />
+          <Readout label={en ? 'Optimum (brute force)' : 'Óptimo (fuerza bruta)'} value={String(opt)} color="var(--ink-2)" />
+          <Readout label={en ? 'Assigned rows' : 'Filas asignadas'} value={`${k} ${en ? 'of' : 'de'} ${N}`} />
+          <Readout label={en ? '$\\delta$ for this step' : '$\\delta$ de este paso'} value={f.kind === 'grow' ? String(f.delta) : '·'} color={VIZ(5)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={Hsvg} role="img" aria-label="Matriz de costes con potenciales de filas y columnas, celdas ajustadas, emparejamiento y barra de valor dual frente a coste" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={Hsvg} role="img" aria-label={en ? 'Cost matrix with row and column potentials, tight cells, matching, and dual-value versus cost bars' : 'Matriz de costes con potenciales de filas y columnas, celdas ajustadas, emparejamiento y barra de valor dual frente a coste'} style={{ display: 'block', maxWidth: '100%' }}>
           {/* cabecera de columnas: v_j */}
           {Array.from({ length: N }, (_, j) => (
             <g key={`cv${j}`}>
@@ -176,7 +189,7 @@ export default function HungarianPotentials() {
             <g key={`ru${i}`}>
               <rect x={x0} y={cy(i) + 3} width={labW - 6} height={cs - 6} rx={6} fill={f.S[i] ? `color-mix(in srgb, ${VIZ(2)} 24%, var(--viz-surface))` : 'var(--surface-2)'} stroke={f.row === i ? VIZ(5) : f.S[i] ? VIZ(2) : 'none'} strokeWidth={f.row === i ? 2.2 : 1.4} />
               <text x={px(x0 + (labW - 6) / 2)} y={px(cy(i) + cs / 2 - 7)} textAnchor="middle" style={{ font: '600 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-                {`fila ${i + 1}`}
+                {`${en ? 'row' : 'fila'} ${i + 1}`}
               </text>
               <text x={px(x0 + (labW - 6) / 2)} y={px(cy(i) + cs / 2 + 9)} textAnchor="middle" style={{ font: `700 ${narrow ? 12 : 13}px var(--font-sans)`, fill: 'var(--ink)' }}>
                 {`u = ${fmtInt(f.u[i])}`}
@@ -201,7 +214,7 @@ export default function HungarianPotentials() {
                   style={{ cursor: 'pointer' }}
                   role="button"
                   tabIndex={0}
-                  aria-label={`Celda fila ${i + 1}, columna ${j + 1}: coste ${c}, coste reducido ${red}`}
+                  aria-label={en ? `Cell row ${i + 1}, column ${j + 1}: cost ${c}, reduced cost ${red}` : `Celda fila ${i + 1}, columna ${j + 1}: coste ${c}, coste reducido ${red}`}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
@@ -223,11 +236,11 @@ export default function HungarianPotentials() {
           )}
           {/* barra primal frente a dual */}
           <text x={barX0} y={barTop - 9} style={{ font: '600 0.76rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Valor dual frente a coste del emparejamiento
+            {en ? 'Dual value versus matching cost' : 'Valor dual frente a coste del emparejamiento'}
           </text>
           {[
             { label: 'dual', val: D, color: VIZ(3) },
-            { label: 'coste de M', val: cost, color: VIZ(1) },
+            { label: en ? 'cost of M' : 'coste de M', val: cost, color: VIZ(1) },
           ].map((b, r) => {
             const y = barTop + r * (barH + 22);
             return (
@@ -242,25 +255,26 @@ export default function HungarianPotentials() {
           })}
           <line x1={bx(opt)} x2={bx(opt)} y1={barTop - 4} y2={barTop + 2 * barH + 26} stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="4 3" />
           <text x={bx(opt) - 4} y={barTop + 2 * barH + 38} textAnchor="end" style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            {`óptimo ${opt}`}
+            {`${en ? 'optimum' : 'óptimo'} ${opt}`}
           </text>
         </svg>
         <Legend
           items={[
-            { label: 'celda ajustada ($\\bar c_{ij} = 0$)', color: VIZ(3), kind: 'area' },
-            { label: 'emparejada', color: VIZ(1), kind: 'dot' },
-            { label: 'árbol alternante', color: VIZ(2), kind: 'area' },
-            { label: 'arista nueva o camino', color: VIZ(5), kind: 'line' },
+            { label: en ? 'tight cell ($\\bar c_{ij} = 0$)' : 'celda ajustada ($\\bar c_{ij} = 0$)', color: VIZ(3), kind: 'area' },
+            { label: en ? 'matched' : 'emparejada', color: VIZ(1), kind: 'dot' },
+            { label: en ? 'alternating tree' : 'árbol alternante', color: VIZ(2), kind: 'area' },
+            { label: en ? 'new edge or path' : 'arista nueva o camino', color: VIZ(5), kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }}>
           <Player
+            locale={locale}
             stepper={stepper}
-            label={() => (f.kind === 'start' ? 'inicio' : f.kind === 'done' ? 'fin' : `fila ${f.row + 1}: ${f.kind === 'row' ? 'entra' : f.kind === 'grow' ? 'crece' : 'aumenta'}`)}
+            label={() => en ? (f.kind === 'start' ? 'start' : f.kind === 'done' ? 'end' : `row ${f.row + 1}: ${f.kind === 'row' ? 'enters' : f.kind === 'grow' ? 'grows' : 'augments'}`) : (f.kind === 'start' ? 'inicio' : f.kind === 'done' ? 'fin' : `fila ${f.row + 1}: ${f.kind === 'row' ? 'entra' : f.kind === 'grow' ? 'crece' : 'aumenta'}`)}
           />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '6.2em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
-          <RichText text={explain(f, C, k)} />
+          <RichText text={explain(f, C, k, en)} />
         </div>
       </div>
     </Widget>

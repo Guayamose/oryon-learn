@@ -18,7 +18,8 @@ const KMAX = 6;
 const NB = 10;
 const INIT = { side: 6, kind: 'full' as GraphKind };
 
-export default function EigengapSpectrum() {
+export default function EigengapSpectrum({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [side, setSide] = useState(INIT.side);
@@ -65,22 +66,22 @@ export default function EigengapSpectrum() {
 
   const msg =
     r.kh === 3
-      ? `Los tres primeros autovalores son pequeños y el salto $\\lambda_4 - \\lambda_3 = ${num(r.lam[3] - r.lam[2], 3)}$ es el mayor de los candidatos: la heurística acierta, $\\hat k = 3$.`
-      : `El mayor salto entre $k = 1$ y ${KMAX} está ahora tras $\\lambda_{${r.kh}}$: la heurística propone $\\hat k = ${r.kh}$ y ya no identifica los tres grupos. ${r.ari > 0.8 ? 'El agrupamiento con $k = 3$ fijado a mano todavía funciona: elegir $k$ falla antes que agrupar.' : 'Y ni siquiera fijando $k = 3$ se recuperan los grupos.'}`;
+      ? (en ? `The first three eigenvalues are small and the gap $\\lambda_4 - \\lambda_3 = ${num(r.lam[3] - r.lam[2], 3)}$ is the largest candidate: the heuristic succeeds, $\\hat k = 3$.` : `Los tres primeros autovalores son pequeños y el salto $\\lambda_4 - \\lambda_3 = ${num(r.lam[3] - r.lam[2], 3)}$ es el mayor de los candidatos: la heurística acierta, $\\hat k = 3$.`)
+      : (en ? `The largest gap between $k = 1$ and ${KMAX} is now after $\\lambda_{${r.kh}}$: the heuristic proposes $\\hat k = ${r.kh}$ and no longer identifies the three groups. ${r.ari > 0.8 ? (en ? "Clustering with $k = 3$ fixed by hand still works: selecting $k$ fails before clustering." : 'El agrupamiento con $k = 3$ fijado a mano todavía funciona: elegir $k$ falla antes que agrupar.') : (en ? "Even fixing $k = 3$ does not recover the groups." : 'Y ni siquiera fijando $k = 3$ se recuperan los grupos.')}` : `El mayor salto entre $k = 1$ y ${KMAX} está ahora tras $\\lambda_{${r.kh}}$: la heurística propone $\\hat k = ${r.kh}$ y ya no identifica los tres grupos. ${r.ari > 0.8 ? (en ? "Clustering with $k = 3$ fixed by hand still works: selecting $k$ fails before clustering." : 'El agrupamiento con $k = 3$ fijado a mano todavía funciona: elegir $k$ falla antes que agrupar.') : (en ? "Even fixing $k = 3$ does not recover the groups." : 'Y ni siquiera fijando $k = 3$ se recuperan los grupos.')}`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Acerca las tres nubes despacio y vigila a la vez el hueco tras $\lambda_3$ y el ARI: ¿qué se estropea antes? Después cambia a 10 vecinos y fíjate en los saltos más profundos del espectro."
+      hint={en ? "Slowly bring the three clouds closer and watch both the gap after $\\lambda_3$ and ARI: which fails first? Then switch to 10 neighbors and inspect deeper spectral gaps." : "Acerca las tres nubes despacio y vigila a la vez el hueco tras $\\lambda_3$ y el ARI: ¿qué se estropea antes? Después cambia a 10 vecinos y fíjate en los saltos más profundos del espectro."}
       controls={
         <>
-          <Slider label="Lado del triángulo de centros $s$ (en desviaciones)" value={side} min={0.5} max={10} step={0.1} onChange={setSide} format={(v) => num(v, 1)} color="var(--viz-5)" />
+          <Slider label={en ? "Side length of the triangle of centers $s$ (in standard deviations)" : "Lado del triángulo de centros $s$ (en desviaciones)"} value={side} min={0.5} max={10} step={0.1} onChange={setSide} format={(v) => num(v, 1)} color="var(--viz-5)" />
           <Segmented
-            label="Grafo"
+            label={en ? "Graph" : "Grafo"}
             value={kind}
             options={[
-              { value: 'full', label: 'completo, $\\sigma = 1$' },
-              { value: 'knn', label: '10 vecinos' },
+              { value: 'full', label: (en ? "full, $\\sigma = 1$" : 'completo, $\\sigma = 1$') },
+              { value: 'knn', label: (en ? "10 neighbors" : '10 vecinos') },
             ]}
             onChange={(v) => setKind(v as GraphKind)}
           />
@@ -90,8 +91,8 @@ export default function EigengapSpectrum() {
         <>
           <Readout label="$\lambda_2,\ \lambda_3,\ \lambda_4$" value={`${num(r.lam[1], 3)}, ${num(r.lam[2], 3)}, ${num(r.lam[3], 3)}`} />
           <Readout label="Eigengap $\lambda_4 - \lambda_3$" value={num(r.lam[3] - r.lam[2], 3)} color="var(--viz-3)" />
-          <Readout label={`$\\hat k$ (mayor salto, $k \\le ${KMAX}$)`} value={String(r.kh)} color={r.kh === 3 ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
-          <Readout label="ARI de NJW con $k = 3$" value={num(r.ari, 3)} />
+          <Readout label={(en ? `$\\hat k$ (largest gap, $k \\le ${KMAX}$)` : `$\\hat k$ (mayor salto, $k \\le ${KMAX}$)`)} value={String(r.kh)} color={r.kh === 3 ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
+          <Readout label={en ? "NJW ARI with $k = 3$" : "ARI de NJW con $k = 3$"} value={num(r.ari, 3)} />
           <Callout tone={r.kh === 3 ? 'good' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -101,9 +102,9 @@ export default function EigengapSpectrum() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${Wa}fr) minmax(0, ${Wb}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Tres nubes; color: clusters de NJW con $k = 3$" />
+            <RichText text={en ? "Three clouds; color: NJW clusters with $k = 3$" : "Tres nubes; color: clusters de NJW con $k = 3$"} />
           </div>
-          <svg viewBox={`0 0 ${Wa} ${H}`} width={Wa} height={H} role="img" aria-label="Tres nubes gaussianas coloreadas por cluster" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wa} ${H}`} width={Wa} height={H} role="img" aria-label={en ? "Three Gaussian clouds colored by cluster" : "Tres nubes gaussianas coloreadas por cluster"} style={{ display: 'block', maxWidth: '100%' }}>
             {r.ds.pts.map((p, i) => (
               <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={3} fill={CLUSTER_COLORS[r.lab[i]]} fillOpacity={0.8} stroke="var(--viz-surface)" strokeWidth={0.5} />
             ))}
@@ -111,9 +112,9 @@ export default function EigengapSpectrum() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Los ${NB} primeros autovalores de $L_{\\mathrm{sym}}$; en verde, el mayor salto con $k \\le ${KMAX}$`} />
+            <RichText text={(en ? `The first ${NB} eigenvalues of $L_{\\mathrm{sym}}$; green: largest gap with $k \\le ${KMAX}$` : `Los ${NB} primeros autovalores de $L_{\\mathrm{sym}}$; en verde, el mayor salto con $k \\le ${KMAX}$`)} />
           </div>
-          <svg viewBox={`0 0 ${Wb} ${H}`} width={Wb} height={H} role="img" aria-label="Espectro del Laplaciano" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wb} ${H}`} width={Wb} height={H} role="img" aria-label={en ? "Laplacian spectrum" : "Espectro del Laplaciano"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {ticks.map((t, i) => (
                 <g key={i}>
@@ -147,9 +148,9 @@ export default function EigengapSpectrum() {
       </div>
       <Legend
         items={[
-          { label: 'autovalores $\\lambda_1, \\dots, \\lambda_{\\hat k}$', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'resto del espectro', color: 'var(--ink-3)', kind: 'area' },
-          { label: 'mayor salto (eigengap)', color: 'var(--viz-3)', kind: 'line' },
+          { label: (en ? "eigenvalues $\\lambda_1, \\dots, \\lambda_{\\hat k}$" : 'autovalores $\\lambda_1, \\dots, \\lambda_{\\hat k}$'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? "rest of spectrum" : 'resto del espectro'), color: 'var(--ink-3)', kind: 'area' },
+          { label: (en ? "largest gap (eigengap)" : 'mayor salto (eigengap)'), color: 'var(--viz-3)', kind: 'line' },
         ]}
       />
     </Widget>

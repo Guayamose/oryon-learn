@@ -29,7 +29,8 @@ const actLabel = (a: string) =>
     .replace(/^cargar /, 'car ');
 const fmtV = (v: number) => (v === INF ? '∞' : String(v));
 
-export default function RelaxedPlanningGraph() {
+export default function RelaxedPlanningGraph({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [back, setBack] = useState(false);
   const [mode, setMode] = useState<'max' | 'add'>('add');
   const [showPlan, setShowPlan] = useState(true);
@@ -100,9 +101,17 @@ export default function RelaxedPlanningGraph() {
     msgs.push({ tone: 'warn', text: `$h_{\\text{add}} = ${rcAdd.h} > h^* = ${hstar}$: al sumar las metas por separado cuenta dos veces lo que comparten (el viaje hasta C). No es admisible.` });
   else msgs.push({ tone: 'info', text: `Aquí $h_{\\text{add}} = ${rcAdd.h}$ no supera a $h^* = ${hstar}$, pero sigue sumando por separado lo que las metas comparten.` });
   if (rcMax.h < hplus) msgs.push({ tone: 'info', text: `$h_{\\max} = ${rcMax.h}$ solo mira la meta más cara: admisible, pero se queda corta.` });
+  if (en) {
+    msgs.length = 0;
+    if (hstar > hplus) msgs.push({ tone: 'warn', text: `$h^* = ${hstar} > h^+ = ${hplus}$: the relaxation forgets that driving moves the truck away from its previous location; the goal $t@A$ remains true and returning is free.` });
+    if (rcAdd.h > hstar) msgs.push({ tone: 'warn', text: `$h_{\\text{add}} = ${rcAdd.h} > h^* = ${hstar}$: summing goals separately counts shared work twice (the journey to C). It is not admissible.` });
+    else msgs.push({ tone: 'info', text: `Here $h_{\\text{add}} = ${rcAdd.h}$ does not exceed $h^* = ${hstar}$, but still sums shared work separately for each goal.` });
+    if (rcMax.h < hplus) msgs.push({ tone: 'info', text: `$h_{\\max} = ${rcMax.h}$ considers only the most expensive goal: admissible, but an underestimate.` });
+  }
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setBack(false);
         setMode('add');
@@ -110,33 +119,33 @@ export default function RelaxedPlanningGraph() {
         setCosts({});
         setSweeps(6);
       }}
-      hint="Toca una acción para cambiar su coste (1, 2, 3). Mueve las barridas para ver cómo se llega al punto fijo."
+      hint={en ? 'Select an action to change its cost (1, 2, 3). Adjust the sweeps to see how the fixed point is reached.' : 'Toca una acción para cambiar su coste (1, 2, 3). Mueve las barridas para ver cómo se llega al punto fijo.'}
       controls={
         <>
-          <Segmented label="Valor de cada átomo" value={mode} options={[{ value: 'max', label: '$h_{\\max}$' }, { value: 'add', label: '$h_{\\text{add}}$' }]} onChange={setMode} />
-          <Slider label="Barridas de Bellman-Ford" value={sweeps} min={0} max={6} step={1} onChange={setSweeps} format={(v) => (v >= 6 ? 'punto fijo' : String(v))} />
-          <Toggle label="Plan relajado de FF" checked={showPlan} onChange={setShowPlan} color={VIZ(2)} />
-          <Toggle label="El camión debe volver a A" checked={back} onChange={setBack} />
+          <Segmented label={en ? 'Value of each atom' : 'Valor de cada átomo'} value={mode} options={[{ value: 'max', label: '$h_{\\max}$' }, { value: 'add', label: '$h_{\\text{add}}$' }]} onChange={setMode} />
+          <Slider label={en ? 'Bellman-Ford sweeps' : 'Barridas de Bellman-Ford'} value={sweeps} min={0} max={6} step={1} onChange={setSweeps} format={(v) => (v >= 6 ? (en ? 'fixed point' : 'punto fijo') : String(v))} />
+          <Toggle label={en ? 'FF relaxed plan' : 'Plan relajado de FF'} checked={showPlan} onChange={setShowPlan} color={VIZ(2)} />
+          <Toggle label={en ? 'Truck must return to A' : 'El camión debe volver a A'} checked={back} onChange={setBack} />
         </>
       }
       readouts={
         <>
           <Readout label="$h_{\max}$" value={fmtV(rcMax.h)} />
-          <Readout label="$h^+$ (exacta)" value={fmtV(hplus)} />
+          <Readout label={en ? '$h^+$ (exact)' : '$h^+$ (exacta)'} value={fmtV(hplus)} />
           <Readout label="$h_{\text{FF}}$" value={fmtV(hff)} color={VIZ(2)} />
           <Readout label="$h_{\text{add}}$" value={fmtV(rcAdd.h)} />
-          <Readout label="$h^*$ (óptimo real)" value={fmtV(hstar)} emphasis />
+          <Readout label={en ? '$h^*$ (true optimum)' : '$h^*$ (óptimo real)'} value={fmtV(hstar)} emphasis />
           {msgs.map((m, i) => (
             <Callout key={i} tone={m.tone}>
               <RichText text={m.text} />
             </Callout>
           ))}
-          {edited && <Callout tone="info">Costes editados: los valores son de coste, no de número de acciones.</Callout>}
+          {edited && <Callout tone="info">{en ? 'Edited costs: values measure cost, not number of actions.' : 'Costes editados: los valores son de coste, no de número de acciones.'}</Callout>}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label="Grafo de planificación relajado del problema de reparto">
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Relaxed planning graph for the delivery problem' : 'Grafo de planificación relajado del problema de reparto'}>
           {cols.map((c, ci) => {
             const lbl = c.kind === 'atom' ? `F${ci / 2}` : `A${(ci - 1) / 2}`;
             const first = pos.get(`${c.kind}${c.ids[0]}`);
@@ -158,7 +167,7 @@ export default function RelaxedPlanningGraph() {
             if (!p) return null;
             const hl = showPlan && inPlan.has(a.id);
             return (
-              <g key={`a${a.id}`} onClick={() => cycleCost(a.name)} style={{ cursor: 'pointer' }} role="button" aria-label={`${a.name}, coste ${a.cost}`}>
+              <g key={`a${a.id}`} onClick={() => cycleCost(a.name)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cycleCost(a.name); } }} tabIndex={0} style={{ cursor: 'pointer' }} role="button" aria-label={`${a.name}, ${en ? 'cost' : 'coste'} ${a.cost}`}>
                 <rect x={r2(p.x - nodeW / 2)} y={r2(p.y - nodeH / 2)} width={r2(nodeW)} height={nodeH} rx={3} fill="var(--viz-surface)" stroke={hl ? VIZ(2) : 'var(--ink-3)'} strokeWidth={hl ? 2.2 : 1} />
                 <text x={r2(p.x)} y={r2(p.y - 2)} textAnchor="middle" style={{ font: `${vertical ? 8.5 : 9.5}px var(--font-mono)`, fill: 'var(--ink)' }}>
                   {actLabel(a.name)}
@@ -189,13 +198,13 @@ export default function RelaxedPlanningGraph() {
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: 'átomo (meta con borde azul) y su valor', color: VIZ(5), kind: 'dot' },
-              { label: 'acción con su coste (toca para cambiarlo)', color: 'var(--ink-3)', kind: 'dot' },
-              { label: 'plan relajado de FF', color: VIZ(2), kind: 'line' },
+              { label: en ? 'atom (blue border for goal) and its value' : 'átomo (meta con borde azul) y su valor', color: VIZ(5), kind: 'dot' },
+              { label: en ? 'action and cost (select to change)' : 'acción con su coste (toca para cambiarlo)', color: 'var(--ink-3)', kind: 'dot' },
+              { label: en ? 'FF relaxed plan' : 'plan relajado de FF', color: VIZ(2), kind: 'line' },
             ]}
           />
           <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-            t@B: el camión está en B; p1∈t: p1 va dentro del camión; car, des, con: cargar, descargar, conducir. Cada nodo aparece en la primera capa en que es alcanzable.
+            {en ? 't@B: the truck is at B; p1∈t: p1 is inside the truck; car, des, con: load, unload, drive. Each node appears in the first layer where it is reachable.' : 't@B: el camión está en B; p1∈t: p1 va dentro del camión; car, des, con: cargar, descargar, conducir. Cada nodo aparece en la primera capa en que es alcanzable.'}
           </div>
         </div>
       </div>

@@ -27,7 +27,8 @@ function fPdf(x: number, d1: number, d2: number) {
   return Math.exp(lgamma((d1 + d2) / 2) - lgamma(d1 / 2) - lgamma(d2 / 2) + (d1 / 2) * Math.log(d1 / d2) + (d1 / 2 - 1) * Math.log(x) - ((d1 + d2) / 2) * Math.log(1 + (d1 * x) / d2));
 }
 
-export default function AnovaDecomposition() {
+export default function AnovaDecomposition({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [k, setK] = useState(DEFAULTS.k);
   const [n, setN] = useState(DEFAULTS.n);
@@ -102,7 +103,13 @@ export default function AnovaDecomposition() {
 
   const sig = d.p < 0.05;
   const homogeneous = Math.max(...mu.slice(0, k)) - Math.min(...mu.slice(0, k)) < 1e-9;
-  const verdict = homogeneous
+  const verdict = en
+    ? homogeneous
+      ? { tone: 'info' as const, text: `True means are equal: any $F$ is noise. At $\\alpha = 0.05$ you would reject in 5 % of experiments; here $p$ is ${pfmt(d.p)}. Press “Other data” several times.` }
+      : sig
+        ? { tone: 'good' as const, text: `$F = ${f2(d.F, 2)}$ exceeds critical value ${f2(d.fc, 2)}: reject $H_0$. Between-group variation (${(100 * eta2).toFixed(0)} % of total) is large relative to within-group variation.` }
+        : { tone: 'warn' as const, text: `True means differ, but $F = ${f2(d.F, 2)}$ does not reach critical ${f2(d.fc, 2)}: with this noise and $n$ the experiment cannot distinguish them (lack of power, not absence of effect).` }
+    : homogeneous
     ? { tone: 'info' as const, text: `Las medias verdaderas son iguales: cualquier $F$ que veas es ruido. Con $\\alpha = 0.05$ rechazarías en el 5 % de los experimentos; en este, el valor $p$ es ${pfmt(d.p)}. Pulsa «Otros datos» varias veces.` }
     : sig
       ? { tone: 'good' as const, text: `$F = ${f2(d.F, 2)}$ supera el valor crítico ${f2(d.fc, 2)}: se rechaza $H_0$. La variación entre grupos (${(100 * eta2).toFixed(0)} % de la total) es grande frente a la de dentro.` }
@@ -118,28 +125,28 @@ export default function AnovaDecomposition() {
         setMu(DEFAULTS.mu);
         setSeed(0);
       }}
-      hint="Arrastra la barra de media de un grupo. Las líneas azules son desviaciones dentro del grupo (suman SSW); las naranjas, de cada media a la gran media (suman SSB, multiplicadas por $n$). Con $H_0$ cierta, $F$ vive cerca de 1."
+      hint={en ? 'Drag a group mean bar. Blue lines are within-group deviations (sum to SSW); orange lines go from each mean to the grand mean (squares times $n$ sum to SSB). When $H_0$ holds, $F$ stays near 1.' : 'Arrastra la barra de media de un grupo. Las líneas azules son desviaciones dentro del grupo (suman SSW); las naranjas, de cada media a la gran media (suman SSB, multiplicadas por $n$). Con $H_0$ cierta, $F$ vive cerca de 1.'}
       controls={
         <>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', gridColumn: '1 / -1', minWidth: 0 }}>
             {Object.entries(PRESETS).map(([key, v]) => (
               <Button key={key} onClick={() => setMu(v.mu)}>
-                <RichText text={v.label} />
+                <RichText text={en ? ({ h0: 'No effect ($H_0$ true)', mod: 'Moderate effect', big: 'Large effect' } as Record<string, string>)[key] : v.label} />
               </Button>
             ))}
-            <Button onClick={() => setSeed((s) => s + 1)}>Otros datos</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other data' : 'Otros datos'}</Button>
           </div>
-          <Slider label="Número de grupos $k$" value={k} min={2} max={KMAX} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Observaciones por grupo $n$" value={n} min={3} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Ruido dentro de los grupos $\sigma$" value={sigma} min={1} max={20} step={0.5} onChange={setSigma} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Number of groups $k$' : 'Número de grupos $k$'} value={k} min={2} max={KMAX} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Observations per group $n$' : 'Observaciones por grupo $n$'} value={n} min={3} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Within-group noise $\\sigma$' : 'Ruido dentro de los grupos $\\sigma$'} value={sigma} min={1} max={20} step={0.5} onChange={setSigma} format={(v) => v.toFixed(1)} />
         </>
       }
       readouts={
         <>
           <Readout label="SSB | SSW | SST" value={`${f2(d.ssb, 0)} | ${f2(d.ssw, 0)} | ${f2(sst, 0)}`} />
-          <Readout label={`Cuadrados medios: SSB/${d.df1} | SSW/${d.df2}`} value={`${f2(d.ssb / d.df1, 1)} | ${f2(d.ssw / d.df2, 1)}`} />
-          <Readout label={`$F$ con (${d.df1}, ${d.df2}) gl | valor $p$`} value={`${f2(d.F, 2)} | ${pfmt(d.p)}`} emphasis={sig} />
-          <Readout label="Fracción explicada $\eta^2 = \text{SSB}/\text{SST}$" value={`${f2(100 * eta2, 1)} %`} />
+          <Readout label={en ? `Mean squares: SSB/${d.df1} | SSW/${d.df2}` : `Cuadrados medios: SSB/${d.df1} | SSW/${d.df2}`} value={`${f2(d.ssb / d.df1, 1)} | ${f2(d.ssw / d.df2, 1)}`} />
+          <Readout label={en ? `$F$ with (${d.df1}, ${d.df2}) df | $p$-value` : `$F$ con (${d.df1}, ${d.df2}) gl | valor $p$`} value={`${f2(d.F, 2)} | ${pfmt(d.p)}`} emphasis={sig} />
+          <Readout label={en ? 'Explained fraction $\\eta^2 = \\text{SSB}/\\text{SST}$' : 'Fracción explicada $\\eta^2 = \\text{SSB}/\\text{SST}$'} value={`${f2(100 * eta2, 1)} %`} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -149,7 +156,7 @@ export default function AnovaDecomposition() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Observaciones por grupo: dentro (azul) y entre (naranja)" />
+            <RichText text={en ? 'Observations by group: within (blue) and between (orange)' : 'Observaciones por grupo: dentro (azul) y entre (naranja)'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -160,7 +167,7 @@ export default function AnovaDecomposition() {
               sy={syA}
               xTicks={xTicks}
               yTicks={linearTicks(YR[0], YR[1], 7)}
-              ariaLabel="Observaciones por grupo con sus medias, la gran media y las desviaciones"
+              ariaLabel={en ? 'Group observations with their means, grand mean and deviations' : 'Observaciones por grupo con sus medias, la gran media y las desviaciones'}
               overlay={
                 <>
                   {d.gm.map((g, i) => (
@@ -176,7 +183,7 @@ export default function AnovaDecomposition() {
                       strokeWidth={1.6}
                       tabIndex={0}
                       role="slider"
-                      aria-label={`Media del grupo ${i + 1}: flechas arriba y abajo`}
+                      aria-label={en ? `Group ${i + 1} mean: up and down arrows` : `Media del grupo ${i + 1}: flechas arriba y abajo`}
                       aria-valuemin={YR[0]}
                       aria-valuemax={YR[1]}
                       aria-valuenow={Math.round(g)}
@@ -211,29 +218,29 @@ export default function AnovaDecomposition() {
                 <line key={i} x1={sxA(i + 0.42)} x2={sxA(i + 0.42)} y1={syA(g)} y2={syA(d.grand)} stroke={COL.trt} strokeWidth={3.2} strokeLinecap="round" />
               ))}
               <SvgText x={mA.l + 5} y={syA(d.grand) - 6} anchor="start" color="var(--ink)" size={10.5}>
-                gran media
+                {en ? 'grand mean' : 'gran media'}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Descomposición de la suma de cuadrados total" />
+            <RichText text={en ? 'Total sum-of-squares decomposition' : 'Descomposición de la suma de cuadrados total'} />
           </div>
-          <svg viewBox={`0 0 ${wA} 64`} width={wA} height={64} role="img" aria-label="Barra apilada de SSB y SSW" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wA} 64`} width={wA} height={64} role="img" aria-label={en ? 'Stacked SSB and SSW bar' : 'Barra apilada de SSB y SSW'} style={{ display: 'block', maxWidth: '100%' }}>
             <rect x={mB.l} y={8} width={Math.max(0, (wA - mB.l - mB.r) * (d.ssb / sst))} height={30} fill={COL.trt} fillOpacity={0.85} rx={3} />
             <rect x={mB.l + (wA - mB.l - mB.r) * (d.ssb / sst)} y={8} width={Math.max(0, (wA - mB.l - mB.r) * (d.ssw / sst))} height={30} fill={COL.ctrl} fillOpacity={0.85} rx={3} />
             <text x={mB.l} y={56} style={{ fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--viz-text)' }}>
-              {`SSB entre grupos ${(100 * eta2).toFixed(0)} %`}
+              {`SSB ${en ? 'between groups' : 'entre grupos'} ${(100 * eta2).toFixed(0)} %`}
             </text>
             <text x={wA - mB.r} y={56} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--viz-text)' }}>
-              {`SSW dentro ${(100 * (1 - eta2)).toFixed(0)} %`}
+              {`SSW ${en ? 'within' : 'dentro'} ${(100 * (1 - eta2)).toFixed(0)} %`}
             </text>
           </svg>
           <div style={panelTitle}>
-            <RichText text={`Densidad de $F_{${d.df1},\\,${d.df2}}$ bajo $H_0$: el $F$ observado y la cola del 5 %`} />
+            <RichText text={en ? `Density of $F_{${d.df1},\\,${d.df2}}$ under $H_0$: observed $F$ and 5 % tail` : `Densidad de $F_{${d.df1},\\,${d.df2}}$ bajo $H_0$: el $F$ observado y la cola del 5 %`} />
           </div>
-          <Frame width={wA} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, xmax, narrow ? 4 : 7)} yTicks={[]} xLabel="F" ariaLabel="Densidad de la distribución F bajo la hipótesis nula con el estadístico observado">
+          <Frame width={wA} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, xmax, narrow ? 4 : 7)} yTicks={[]} xLabel="F" ariaLabel={en ? 'F density under the null with observed statistic' : 'Densidad de la distribución F bajo la hipótesis nula con el estadístico observado'}>
             {tailPath && <path d={tailPath} fill={COL.bad} fillOpacity={0.25} stroke="none" />}
             <path d={linePath(xs, ys.map((v) => Math.min(v, ymax * 1.2)), sxB, syB)} fill="none" stroke="var(--ink)" strokeWidth={2} />
             <line x1={sxB(Fx)} x2={sxB(Fx)} y1={mB.t} y2={hB - mB.b} stroke={sig ? COL.bad : COL.ctrl} strokeWidth={2.6} />
@@ -244,10 +251,10 @@ export default function AnovaDecomposition() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'dentro del grupo (SSW)', color: COL.ctrl, kind: 'line' },
-                { label: 'entre grupos (SSB)', color: COL.trt, kind: 'line' },
-                { label: 'gran media', color: 'var(--ink)', kind: 'dash' },
-                { label: 'región de rechazo (5 %)', color: COL.bad, kind: 'area' },
+                { label: en ? 'within group (SSW)' : 'dentro del grupo (SSW)', color: COL.ctrl, kind: 'line' },
+                { label: en ? 'between groups (SSB)' : 'entre grupos (SSB)', color: COL.trt, kind: 'line' },
+                { label: en ? 'grand mean' : 'gran media', color: 'var(--ink)', kind: 'dash' },
+                { label: en ? 'rejection region (5 %)' : 'región de rechazo (5 %)', color: COL.bad, kind: 'area' },
               ]}
             />
           </div>

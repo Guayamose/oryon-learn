@@ -61,7 +61,8 @@ function initial(T: number, batches: number) {
 
 const label = (w: Win) => `S${w.shard + 1}·v${w.k}`;
 
-export default function ShardResumeExplorer() {
+export default function ShardResumeExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [T, setT] = useState(3);
   const [state, setState] = useState(() => initial(3, 2));
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -112,7 +113,7 @@ export default function ShardResumeExplorer() {
     return (
       <div
         key={i}
-        title={`S${shard + 1}, posición ${i}: ${token}${lostCell ? ' (objetivo nunca usado)' : ''}`}
+        title={`S${shard + 1}, ${english ? 'position' : 'posición'} ${i}: ${token}${lostCell ? english ? ' (target never used)' : ' (objetivo nunca usado)' : ''}`}
         style={{
           minWidth: 0,
           textAlign: 'center',
@@ -138,7 +139,7 @@ export default function ShardResumeExplorer() {
   return (
     <Widget
       layout="bottom"
-      hint="Avanza, guarda el estado, avanza más y restaura: el lote siguiente es el mismo. Cambia a «solo la semilla» y repite: vuelven ventanas ya vistas."
+      hint={english ? 'Advance, save state, advance again, and restore: the next batch is the same. Switch to seed only and repeat: previously seen windows return.' : 'Avanza, guarda el estado, avanza más y restaura: el lote siguiente es el mismo. Cambia a «solo la semilla» y repite: vuelven ventanas ya vistas.'}
       onReset={() => {
         setT(3);
         setState(initial(3, 2));
@@ -147,30 +148,30 @@ export default function ShardResumeExplorer() {
       }}
       controls={
         <>
-          <Slider label="Longitud de ventana T" min={2} max={4} step={1} value={T} onChange={changeT} />
+          <Slider label={english ? 'Window length T' : 'Longitud de ventana T'} min={2} max={4} step={1} value={T} onChange={changeT} />
           <Segmented
-            label="Al restaurar"
+            label={english ? 'When restoring' : 'Al restaurar'}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'estado', label: '(época, cursor)' },
-              { value: 'semilla', label: 'solo la semilla' },
+              { value: 'estado', label: english ? '(epoch, cursor)' : '(época, cursor)' },
+              { value: 'semilla', label: english ? 'seed only' : 'solo la semilla' },
             ]}
           />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
-            <Button variant="primary" onClick={advance}>Siguiente lote</Button>
-            <Button onClick={() => setSaved({ epoch: state.epoch, cursor: state.cursor, history: state.history.length })}>Guardar estado</Button>
-            <Button onClick={restore} disabled={saved === null}>Restaurar</Button>
+            <Button variant="primary" onClick={advance}>{english ? 'Next batch' : 'Siguiente lote'}</Button>
+            <Button onClick={() => setSaved({ epoch: state.epoch, cursor: state.cursor, history: state.history.length })}>{english ? 'Save state' : 'Guardar estado'}</Button>
+            <Button onClick={restore} disabled={saved === null}>{english ? 'Restore' : 'Restaurar'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Estado (época, cursor)" value={`(${state.epoch}, ${state.cursor}) de W = ${W}`} />
-          <Readout label="Guardado" value={saved === null ? 'ninguno' : `(${saved.epoch}, ${saved.cursor})`} />
-          <Readout label="Próximo lote" value={next.out.map((s) => `${label(wins[s.w])} (época ${s.epoch})`).join(', ')} color="var(--viz-1)" />
-          <Readout label="Objetivos sin usar (Σr + S − 1)" value={`${lost - SHARDS.length + 1} + ${SHARDS.length - 1} = ${lost} de ${N - 1}`} />
-          <Readout label="Ventanas repetidas" value={String(repeated)} emphasis={repeated > 0} />
+          <Readout label={english ? 'State (epoch, cursor)' : 'Estado (época, cursor)'} value={`(${state.epoch}, ${state.cursor}) ${english ? 'of' : 'de'} W = ${W}`} />
+          <Readout label={english ? 'Saved' : 'Guardado'} value={saved === null ? english ? 'none' : 'ninguno' : `(${saved.epoch}, ${saved.cursor})`} />
+          <Readout label={english ? 'Next batch' : 'Próximo lote'} value={next.out.map((s) => `${label(wins[s.w])} (${english ? 'epoch' : 'época'} ${s.epoch})`).join(', ')} color="var(--viz-1)" />
+          <Readout label={english ? 'Unused targets (Σr + S − 1)' : 'Objetivos sin usar (Σr + S − 1)'} value={`${lost - SHARDS.length + 1} + ${SHARDS.length - 1} = ${lost} ${english ? 'of' : 'de'} ${N - 1}`} />
+          <Readout label={english ? 'Repeated windows' : 'Ventanas repetidas'} value={String(repeated)} emphasis={repeated > 0} />
         </>
       }
     >
@@ -187,13 +188,13 @@ export default function ShardResumeExplorer() {
         </div>
         <Legend
           items={[
-            { label: 'entrada x del próximo lote', color: 'var(--viz-1)' },
-            { label: 'objetivo y (desplazado una posición)', color: 'var(--viz-5)' },
-            { label: 'objetivo que ninguna ventana usa', color: 'var(--ink-3)', kind: 'area' },
+            { label: english ? 'input x of the next batch' : 'entrada x del próximo lote', color: 'var(--viz-1)' },
+            { label: english ? 'target y (shifted one position)' : 'objetivo y (desplazado una posición)', color: 'var(--viz-5)' },
+            { label: english ? 'target unused by any window' : 'objetivo que ninguna ventana usa', color: 'var(--ink-3)', kind: 'area' },
           ]}
         />
         <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', margin: '0.5rem 0 0.25rem' }}>
-          Orden de la época {state.epoch} (permutación de las {W} ventanas a partir de la semilla y la época):
+          {english ? `Epoch ${state.epoch} order (permutation of the ${W} windows from seed and epoch):` : `Orden de la época ${state.epoch} (permutación de las ${W} ventanas a partir de la semilla y la época):`}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem' }}>
           {order.map((w, c) => {
@@ -217,7 +218,7 @@ export default function ShardResumeExplorer() {
           })}
         </div>
         <p style={{ fontSize: '0.82rem', lineHeight: 1.5, color: 'var(--ink-2)', margin: '0.5rem 0 0' }}>
-          Lotes de {BATCH} ventanas de T + 1 = {T + 1} tokens, alineadas dentro de cada shard; Sk·vj es la ventana j del shard k, que empieza en la posición j·T. Tachadas: ya consumidas en esta época. Restaurar devuelve también los pesos al guardado, así que lo consumido después se descarta del historial.
+          {english ? `Batches of ${BATCH} windows of T + 1 = ${T + 1} tokens, aligned within each shard; Sk·vj is window j of shard k, starting at position j·T. Struck through means already consumed this epoch. Restoring also returns weights to the saved state, so later consumption is discarded from the history.` : `Lotes de ${BATCH} ventanas de T + 1 = ${T + 1} tokens, alineadas dentro de cada shard; Sk·vj es la ventana j del shard k, que empieza en la posición j·T. Tachadas: ya consumidas en esta época. Restaurar devuelve también los pesos al guardado, así que lo consumido después se descarta del historial.`}
         </p>
       </div>
     </Widget>

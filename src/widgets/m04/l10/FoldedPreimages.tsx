@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, Curve, Polygon, PointMark, Select, Slider, Toggle, Readout, Legend, RichText, rng, clamp, type Vec2 } from '@/widgets/kit';
 import { PlotText, Rect, panelTitle, fx, frame, normPdf, useNarrow, PANEL, Y_PANEL_X0, X_PANEL_Y0 } from './lib';
@@ -55,7 +57,8 @@ function preimages(g: (x: number) => number, y: number): number[] {
   return out;
 }
 
-export default function FoldedPreimages() {
+export default function FoldedPreimages({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [mapKey, setMapKey] = useState('sq');
   const [a, setA] = useState(1);
   const [mu, setMu] = useState(0);
@@ -119,7 +122,7 @@ export default function FoldedPreimages() {
   const yTicks = mapKey === 'cubic' ? [-6, -3, 0, 3, 6] : mapKey === 'sin' ? [-1, 0, 1] : mapKey === 'abs' ? [0, 2, 4] : [0, 3, 6];
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setMapKey('sq');
@@ -128,29 +131,29 @@ export default function FoldedPreimages() {
         setLevel(1.2);
         setSim(false);
       }}
-      hint="Arrastra el punto del eje derecho (o usa las flechas) para subir y bajar el nivel $y^*$. Cada color es una preimagen de $y^*$, numeradas de izquierda a derecha; la densidad de $Y$ es la suma apilada de sus contribuciones."
+      hint={en ? "Drag the point on the right axis (or use the arrow keys) to change level $y^*$. Each color is a preimage of $y^*$, numbered left to right; the density of $Y$ is the stacked sum of their contributions." : "Arrastra el punto del eje derecho (o usa las flechas) para subir y bajar el nivel $y^*$. Cada color es una preimagen de $y^*$, numeradas de izquierda a derecha; la densidad de $Y$ es la suma apilada de sus contribuciones."}
       controls={
         <>
-          <Select label="Transformación $g$" value={mapKey} options={Object.entries(MAPS).map(([k, v]) => ({ value: k, label: v.label }))} onChange={setMapKey} />
-          <Slider label="Parámetro $a$ del cúbico" value={a} min={-1} max={2} step={0.05} onChange={setA} disabled={mapKey !== 'cubic'} />
-          <Slider label="Media de $X \sim \Normal(\mu, 1)$" value={mu} min={-2} max={2} step={0.1} onChange={setMu} format={(v) => fx(v, 1)} />
-          <Toggle label="Comparar con 6000 simulaciones" checked={sim} onChange={setSim} />
+          <Select label={en ? "Transformation $g$" : "Transformación $g$"} value={mapKey} options={Object.entries(MAPS).map(([k, v]) => ({ value: k, label: en && k === "sin" ? "Y = sin X" : v.label }))} onChange={setMapKey} />
+          <Slider label={en ? "Cubic parameter $a$" : "Parámetro $a$ del cúbico"} value={a} min={-1} max={2} step={0.05} onChange={setA} disabled={mapKey !== 'cubic'} />
+          <Slider label={en ? "Mean of $X \\sim \\Normal(\\mu, 1)$" : "Media de $X \\sim \\Normal(\\mu, 1)$"} value={mu} min={-2} max={2} step={0.1} onChange={setMu} format={(v) => fx(v, 1)} />
+          <Toggle label={en ? "Compare with 6000 simulations" : "Comparar con 6000 simulaciones"} checked={sim} onChange={setSim} />
         </>
       }
       readouts={
         <>
-          <Readout label="Nivel $y^*$" value={fx(lv, 2)} />
-          <Readout label="Preimágenes $x_k$" value={roots.length ? roots.map((q) => fx(q.x, 2)).join(',  ') : 'ninguna: densidad 0'} />
+          <Readout label={en ? "Level $y^*$" : "Nivel $y^*$"} value={fx(lv, 2)} />
+          <Readout label={en ? "Preimages $x_k$" : "Preimágenes $x_k$"} value={roots.length ? roots.map((q) => fx(q.x, 2)).join(',  ') : (en ? "none: density 0" : 'ninguna: densidad 0')} />
           <Readout label="$p_X(x_k)/\abs{g'(x_k)}$" value={roots.length ? roots.map((q) => fx(q.c, 3)).join(' + ') : '0'} />
-          <Readout label="$p_Y(y^*)$ = suma" value={fx(total, 3)} emphasis />
+          <Readout label={en ? "$p_Y(y^*)$ = sum" : "$p_Y(y^*)$ = suma"} value={fx(total, 3)} emphasis />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Centro: $y = g(x)$. Abajo, $p_X$. A la derecha, $p_Y$ apilada por ramas (cortada en 1.5: las puntas son singularidades integrables)" />
+          <RichText text={en ? "Center: $y = g(x)$. Below, $p_X$. Right, $p_Y$ stacked by branch (clipped at 1.5: the peaks are integrable singularities)" : "Centro: $y = g(x)$. Abajo, $p_X$. A la derecha, $p_Y$ apilada por ramas (cortada en 1.5: las puntas son singularidades integrables)"} />
         </div>
-        <Plot x={PANEL.xDom} y={PANEL.yDom} equal={false} height={narrow ? 380 : 450} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel="Gráfica de g, densidad de X y densidad de Y apilada por ramas">
+        <Plot x={PANEL.xDom} y={PANEL.yDom} equal={false} height={narrow ? 380 : 450} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel={en ? "Graph of g, X density and Y density stacked by branch" : "Gráfica de g, densidad de X y densidad de Y apilada por ramas"}>
           {[-4, -2, 0, 2, 4].map((t) => (
             <g key={t}>
               <Segment from={[fr.X(t), 0]} to={[fr.X(t), 1]} color="var(--viz-grid)" width={1} />
@@ -166,8 +169,8 @@ export default function FoldedPreimages() {
           <Polygon points={[[0, 0], [1, 0], [1, 1], [0, 1]]} fill="none" fillOpacity={0} stroke="var(--viz-axis)" width={1.25} />
           <Segment from={[0, X_PANEL_Y0]} to={[1, X_PANEL_Y0]} color="var(--ink-3)" width={1.25} />
           <Segment from={[Y_PANEL_X0, 0]} to={[Y_PANEL_X0, 1]} color="var(--ink-3)" width={1.25} />
-          <PlotText at={[0.5, -0.385]} style={{ fontWeight: 600, fontSize: 11 }}>densidad de X</PlotText>
-          <PlotText at={[Y_PANEL_X0 + 0.2, 1.025]} style={{ fontWeight: 600, fontSize: 11 }}>densidad de Y</PlotText>
+          <PlotText at={[0.5, -0.385]} style={{ fontWeight: 600, fontSize: 11 }}>{en ? "density of X" : "densidad de X"}</PlotText>
+          <PlotText at={[Y_PANEL_X0 + 0.2, 1.025]} style={{ fontWeight: 600, fontSize: 11 }}>{en ? "density of Y" : "densidad de Y"}</PlotText>
 
           {/* p_X */}
           <Polygon points={[[0, X_PANEL_Y0], ...xCurve, [1, X_PANEL_Y0]]} fill="var(--viz-1)" fillOpacity={0.18} stroke="var(--viz-1)" width={1.75} />
@@ -204,18 +207,18 @@ export default function FoldedPreimages() {
             const x1 = Y_PANEL_X0 + Math.min(CAP * 1.02, roots.slice(0, k + 1).reduce((s, r) => s + r.c, 0)) * Y_SCALE;
             return <Rect key={k} x0={x0} x1={Math.max(x1, x0 + 0.004)} y0={fr.Y(lv - dy)} y1={fr.Y(lv + dy)} fill={BRANCH[k % 4]} opacity={1} stroke="var(--ink)" strokeWidth={1} />;
           })}
-          <Draggable value={[Y_PANEL_X0, fr.Y(lv)]} onChange={(p) => setLevel(def.yr[0] + p[1] * (def.yr[1] - def.yr[0]))} constrain={(p) => [Y_PANEL_X0, clamp(p[1], 0.01, 0.99)]} color="var(--viz-5)" r={7} name="nivel y*" />
+          <Draggable value={[Y_PANEL_X0, fr.Y(lv)]} onChange={(p) => setLevel(def.yr[0] + p[1] * (def.yr[1] - def.yr[0]))} constrain={(p) => [Y_PANEL_X0, clamp(p[1], 0.01, 0.99)]} color="var(--viz-5)" r={7} name={en ? "level y*" : "nivel y*"} />
         </Plot>
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'preimagen 1 (la de más a la izquierda)', color: BRANCH[0], kind: 'area' },
-            { label: 'preimagen 2', color: BRANCH[1], kind: 'area' },
-            { label: 'preimagen 3', color: BRANCH[2], kind: 'area' },
-            ...(mapKey === 'sin' ? [{ label: 'preimagen 4', color: BRANCH[3], kind: 'area' as const }] : []),
-            { label: 'suma = $p_Y$', color: 'var(--ink)', kind: 'line' },
-            { label: 'simulación', color: 'var(--ink)', kind: 'dot' },
+            { label: (en ? "preimage 1 (leftmost)" : 'preimagen 1 (la de más a la izquierda)'), color: BRANCH[0], kind: 'area' },
+            { label: (en ? "preimage 2" : 'preimagen 2'), color: BRANCH[1], kind: 'area' },
+            { label: (en ? "preimage 3" : 'preimagen 3'), color: BRANCH[2], kind: 'area' },
+            ...(mapKey === 'sin' ? [{ label: (en ? "preimage 4" : 'preimagen 4'), color: BRANCH[3], kind: 'area' as const }] : []),
+            { label: (en ? "sum = $p_Y$" : 'suma = $p_Y$'), color: 'var(--ink)', kind: 'line' },
+            { label: (en ? "simulation" : 'simulación'), color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

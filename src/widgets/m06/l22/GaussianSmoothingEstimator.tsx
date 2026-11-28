@@ -43,7 +43,8 @@ const C_UP = 'var(--viz-8)';
 const C_DOWN = 'var(--viz-1)';
 const C_TRUE = 'var(--ink-2)';
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [x, setX] = useState<Vec2>(START);
   const [sigma, setSigma] = useState(0.12);
   const [N, setN] = useState(8);
@@ -83,6 +84,12 @@ function Inner() {
   }, [N]);
 
   const damp = rugDamp(sigma);
+  const statusEn =
+    sigma < 0.07
+      ? { tone: 'warn' as const, text: '$\\sigma$ small: $f_\\sigma \\approx f$ and the estimator follows the bumps. $-\\hat{\\vb{g}}$ points to the bottom of the nearest bump, not the bowl.' }
+      : sigma > 0.45
+        ? { tone: 'info' as const, text: '$\\sigma$ large: roughness has disappeared from $f_\\sigma$ and the estimated direction no longer jumps from bump to bump as you move $\\vb{x}$, but you optimize $f_\\sigma$, not $f$: its minimum generally shifts.' }
+        : null;
   const status =
     sigma < 0.07
       ? { tone: 'warn' as const, text: '$\\sigma$ pequeño: $f_\\sigma \\approx f$ y el estimador persigue los baches. $-\\hat{\\vb{g}}$ apunta al fondo del bache más cercano, no al del cuenco.' }
@@ -118,42 +125,43 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Sube $\sigma$: $-\hat{\vb{g}}$ deja de apuntar al bache más cercano y apunta hacia el fondo del cuenco. Sube $N$: la nube se encoge como $1/\sqrt{N}$."
+      hint={en ? "Increase $\\sigma$: $-\\hat{\\vb{g}}$ stops pointing to the nearest bump and points toward the bowl bottom. Increase $N$: the cloud shrinks as $1/\\sqrt{N}$." : "Sube $\\sigma$: $-\\hat{\\vb{g}}$ deja de apuntar al bache más cercano y apunta hacia el fondo del cuenco. Sube $N$: la nube se encoge como $1/\\sqrt{N}$."}
       controls={
         <>
-          <Slider label="Radio de suavizado $\sigma$" value={sigma} min={0.02} max={1} step={0.01} onChange={setSigma} format={(v) => v.toFixed(2)} color={C_EST} />
-          <Slider label="Direcciones $N$" value={N} min={1} max={64} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Smoothing radius $\\sigma$" : "Radio de suavizado $\\sigma$"} value={sigma} min={0.02} max={1} step={0.01} onChange={setSigma} format={(v) => v.toFixed(2)} color={C_EST} />
+          <Slider label={en ? "Directions $N$" : "Direcciones $N$"} value={N} min={1} max={64} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
           <Segmented
-            label="Estimador"
+            label={en ? "Estimator" : "Estimador"}
             value={kind}
             options={[
-              { value: 'central', label: 'Antitético' },
-              { value: 'forward', label: 'Hacia delante' },
+              { value: 'central', label: en ? 'Antithetic' : 'Antitético' },
+              { value: 'forward', label: en ? 'Forward' : 'Hacia delante' },
             ]}
             onChange={setKind}
           />
-          <Toggle label="Curvas de nivel de $f_\sigma$ en lugar de $f$" checked={smooth} onChange={setSmooth} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevas direcciones</Button>
+          <Toggle label={en ? "Contours of $f_\\sigma$ instead of $f$" : "Curvas de nivel de $f_\\sigma$ en lugar de $f$"} checked={smooth} onChange={setSmooth} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New directions' : 'Nuevas direcciones'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Evaluaciones de $f$ por estimación" value={String(est.evals)} />
-          <Readout label="Rugosidad que sobrevive, $e^{-\omega^2\sigma^2/2}$" value={fnum(damp, 2)} />
-          <Readout label="Error de esta estimación, $\|\hat{\vb{g}} - \nabla f_\sigma\| / \|\nabla f_\sigma\|$" value={fnum(err, 2)} emphasis />
-          <Readout label={`Dispersión en ${REPS} repeticiones (relativa)`} value={fnum(cloud.rms / nS, 2)} />
-          <Readout label="Sesgo del suavizado, $\|\nabla f_\sigma - \nabla f\|$" value={fnum(bias, 2)} />
-          <Readout label="Coseno con la dirección al mínimo: estimado / exacto" value={`${fnum(cosMin, 2)} / ${fnum(cosExact, 2)}`} />
-          {status && (
-            <Callout tone={status.tone}>
-              <RichText text={status.text} />
+          <Readout label={en ? "Evaluations of $f$ per estimate" : "Evaluaciones de $f$ por estimación"} value={String(est.evals)} />
+          <Readout label={en ? "Remaining roughness, $e^{-\\omega^2\\sigma^2/2}$" : "Rugosidad que sobrevive, $e^{-\\omega^2\\sigma^2/2}$"} value={fnum(damp, 2)} />
+          <Readout label={en ? "Error of this estimate, $\\|\\hat{\\vb{g}} - \\nabla f_\\sigma\\| / \\|\\nabla f_\\sigma\\|$" : "Error de esta estimación, $\\|\\hat{\\vb{g}} - \\nabla f_\\sigma\\| / \\|\\nabla f_\\sigma\\|$"} value={fnum(err, 2)} emphasis />
+          <Readout label={`${en ? 'Spread over' : 'Dispersión en'} ${REPS} ${en ? 'repetitions (relative)' : 'repeticiones (relativa)'}`} value={fnum(cloud.rms / nS, 2)} />
+          <Readout label={en ? "Smoothing bias, $\\|\\nabla f_\\sigma - \\nabla f\\|$" : "Sesgo del suavizado, $\\|\\nabla f_\\sigma - \\nabla f\\|$"} value={fnum(bias, 2)} />
+          <Readout label={en ? "Cosine with direction to minimum: estimated / exact" : "Coseno con la dirección al mínimo: estimado / exacto"} value={`${fnum(cosMin, 2)} / ${fnum(cosExact, 2)}`} />
+          {(en ? statusEn : status) && (
+            <Callout tone={(en ? statusEn : status)!.tone}>
+              <RichText text={(en ? statusEn : status)!.text} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-3, 3]} y={[-2.2, 2.2]} height={narrow ? 300 : 430} grid={false} ticks={!narrow} ariaLabel="Función rugosa, muestras gaussianas y gradiente estimado">
+      <Plot x={[-3, 3]} y={[-2.2, 2.2]} height={narrow ? 300 : 430} grid={false} ticks={!narrow} ariaLabel={en ? "Rough function, Gaussian samples and estimated gradient" : "Función rugosa, muestras gaussianas y gradiente estimado"}>
         <g opacity={smooth ? 0.75 : 0.55}>
           <Contours f={fFn} levels={LEVELS} color={(_l: number, i: number) => (smooth || i < 3 ? 'var(--viz-1)' : 'var(--ink-3)')} width={1} resolution={narrow ? 130 : 170} />
         </g>
@@ -165,29 +173,29 @@ function Inner() {
         <Dots pts={ups} color={C_UP} r={3.2} />
         <Arrow from={x} to={[x[0] - K * gS[0], x[1] - K * gS[1]]} color={C_TRUE} width={2} dashed />
         <Arrow from={x} to={[x[0] - K * est.g[0], x[1] - K * est.g[1]]} color={C_EST} width={3} label="-\hat{\vb{g}}" labelOffset={est.g[0] <= 0 ? [8, -18] : [-36, -18]} />
-        <Draggable value={x} onChange={(p) => setX([Math.max(-2.8, Math.min(2.8, p[0])), Math.max(-2, Math.min(2, p[1]))])} color="var(--ink)" r={6.5} label="\vb{x}" labelOffset={[-22, 14]} name="punto x" />
+        <Draggable value={x} onChange={(p) => setX([Math.max(-2.8, Math.min(2.8, p[0])), Math.max(-2, Math.min(2, p[1]))])} color="var(--ink)" r={6.5} label="\vb{x}" labelOffset={[-22, 14]} name={en ? "point x" : "punto x"} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'muestra con mayor $f$ del par', color: C_UP, kind: 'dot' },
-            { label: 'muestra con menor $f$', color: C_DOWN, kind: 'dot' },
-            { label: 'descenso estimado $-\\hat{\\vb{g}}$ y 60 repeticiones', color: C_EST, kind: 'arrow' },
-            { label: '$-\\nabla f_\\sigma(\\vb{x})$ exacto', color: C_TRUE, kind: 'dash' },
+            { label: en ? 'sample with higher $f$ in pair' : 'muestra con mayor $f$ del par', color: C_UP, kind: 'dot' },
+            { label: en ? 'sample with lower $f$' : 'muestra con menor $f$', color: C_DOWN, kind: 'dot' },
+            { label: en ? 'estimated descent $-\\hat{\\vb{g}}$ and 60 repetitions' : 'descenso estimado $-\\hat{\\vb{g}}$ y 60 repeticiones', color: C_EST, kind: 'arrow' },
+            { label: en ? 'exact $-\\nabla f_\\sigma(\\vb{x})$' : '$-\\nabla f_\\sigma(\\vb{x})$ exacto', color: C_TRUE, kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.6rem', minWidth: 0 }}>
         <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-          <RichText text={`El precio de la dimensión: error cuadrático relativo del estimador antitético con $N = ${N}$ direcciones`} />
+          <RichText text={`${en ? 'The cost of dimension: relative mean squared error of the antithetic estimator with' : 'El precio de la dimensión: error cuadrático relativo del estimador antitético con'} $N = ${N}$ ${en ? 'directions' : 'direcciones'}`} />
         </div>
         <LineChart
           height={narrow ? 200 : 230}
           series={[
-            { name: 'medido (32 repeticiones)', points: dimSeries.meas, color: C_EST },
-            { name: 'teoría (d + 1)/N', points: dimSeries.theory, color: C_TRUE, dashed: true },
+            { name: en ? 'measured (32 repetitions)' : 'medido (32 repeticiones)', points: dimSeries.meas, color: C_EST },
+            { name: en ? 'theory (d + 1)/N' : 'teoría (d + 1)/N', points: dimSeries.theory, color: C_TRUE, dashed: true },
           ]}
-          x={{ label: 'dimensión d', log: true, domain: [1, 1024], format: logTick }}
+          x={{ label: en ? 'dimension d' : 'dimensión d', log: true, domain: [1, 1024], format: logTick }}
           y={{ label: 'E‖ĝ − ∇f‖² / ‖∇f‖²', log: true, domain: [0.02, 500], format: logTick }}
         />
       </div>
@@ -195,10 +203,10 @@ function Inner() {
   );
 }
 
-export default function GaussianSmoothingEstimator() {
+export default function GaussianSmoothingEstimator({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   return (
     <ClientOnly minHeight={760}>
-      <Inner />
+      <Inner locale={locale} />
     </ClientOnly>
   );
 }

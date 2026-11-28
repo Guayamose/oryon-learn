@@ -124,6 +124,64 @@ const NODES: Node[] = [
   },
 ];
 
+const EN_TEXT: Record<string, Record<Mode, string>> = {
+  x: {
+    fp32: 'The batch arrives from the DataLoader in float32. The whole step uses float32 (with TF32 enabled, matrix products would use Tensor Cores with a 10-bit mantissa).',
+    fp16: 'The batch arrives in float32. Autocast **does not convert tensors on entry**: it chooses the dtype for each operation.',
+    bf16: 'The batch arrives in float32. Autocast chooses the dtype operation by operation, as with float16.',
+  },
+  lin1: {
+    fp32: 'Matrix multiplication in float32: about 6 TFLOP/s on the lab RTX 4060.',
+    fp16: '`linear` is on the list of operations that **downcast to float16**: autocast converts `x` and `W₁` (the `W₁` copy is cached for the duration of the `autocast` block) and the product uses Tensor Cores. Output: float16.',
+    bf16: '`linear` downcasts to bfloat16: the same copies and Tensor Cores. Output: bfloat16.',
+  },
+  relu: {
+    fp32: 'Elementwise operation in float32.',
+    fp16: '`relu` is on neither list: it runs in its input dtype, float16. The same applies to `gelu`, `tanh`, `dropout`, `mean` and `max`.',
+    bf16: '`relu` is on neither list: it runs in bfloat16, its input dtype.',
+  },
+  ln: {
+    fp32: 'Normalization in float32.',
+    fp16: '`layer_norm` is on the **float32** list: mean and variance need range and precision. Autocast upcasts its input to float32 and outputs float32. `softmax`, `log_softmax`, `exp`, `log`, `pow`, `sum`, `norm` and losses also use float32.',
+    bf16: '`layer_norm` also upcasts to float32 with bfloat16: the float32 list is the same.',
+  },
+  lin2: {
+    fp32: 'Logits in float32.',
+    fp16: 'Again `linear`: `n` is downcast from float32 to float16 and logits are float16. Casts are cheap relative to the product, but each writes a new tensor.',
+    bf16: 'Logits in bfloat16.',
+  },
+  ce: {
+    fp32: 'Loss in float32.',
+    fp16: '`cross_entropy` is on the float32 list: logits are upcast to float32 before log-softmax. The loss is float32.',
+    bf16: 'Loss in float32, as with float16.',
+  },
+  scale: {
+    fp32: 'Without mixed precision scaling is unnecessary: `GradScaler(enabled=False)` returns the loss unchanged.',
+    fp16: 'The loss is multiplied by $S$ (initially $2^{16}$). By the chain rule **all** backward gradients are multiplied by $S$: the histogram shifts $\\log_2 S$ positions right.',
+    bf16: 'Unnecessary: bfloat16 has the 8 exponent bits of float32, so its range extends down to $2^{-133}$. `GradScaler` can be used, but adds no benefit.',
+  },
+  gz: {
+    fp32: 'Activation gradients in float32: range extends to $2^{-149}$ and nothing is lost.',
+    fp16: 'The gradient with respect to a float16 tensor is float16. This is the danger: values below $2^{-25}$ round to **zero** and values below $2^{-14}$ are subnormal and lose bits. See the histogram.',
+    bf16: 'Activation gradients in bfloat16: only 7 mantissa bits, but float32 range. In practice there is no underflow.',
+  },
+  wg: {
+    fp32: 'Parameter gradients in float32.',
+    fp16: 'Parameters are float32, so their gradients are too: backward through the float32 → float16 cast converts back to float32. Gradients and Adam state occupy the same memory as without autocast.',
+    bf16: 'Parameter gradients in float32, as with float16.',
+  },
+  step: {
+    fp32: 'A normal `opt.step()` on float32 weights.',
+    fp16: 'First `unscale_`: divide gradients by $S$ in float32 and check for inf or NaN. If present, **skip the step**; otherwise `opt.step()` updates float32 weights (the “master copies”).',
+    bf16: 'Direct `opt.step()` on float32 weights.',
+  },
+  upd: {
+    fp32: 'Not applicable.',
+    fp16: 'Adjust $S$: multiply by 0.5 after inf or NaN, and by 2 after 2000 consecutive steps without them. This keeps $S$ near the largest value that does not overflow.',
+    bf16: 'Not applicable.',
+  },
+};
+
 /* ---------- distribución sintética de gradientes de activaciones (la misma que en la celda de la lección) ---------- */
 const MIX = [
   { w: 0.7, mu: -21, sd: 3.5 },
@@ -144,7 +202,8 @@ const FP16 = { zero: -25, sub: -14, over: Math.log2(65520) };
 const XLO = -44;
 const XHI = 20;
 
-export default function AmpDtypeFlow() {
+export default function AmpDtypeFlow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('fp16');
   const [scalerOn, setScalerOn] = useState(false);
   const [logS, setLogS] = useState(16);
@@ -188,10 +247,14 @@ export default function AmpDtypeFlow() {
 
   const status = (() => {
     if (mode !== 'fp16')
-      return { tone: 'good' as const, text: mode === 'bf16' ? 'bfloat16: el rango de float32 (de $2^{-133}$ a $2^{128}$) cubre de sobra todo el eje. No hace falta escalar.' : 'float32: nada se pierde por rango.' };
+      return { tone: 'good' as const, text: mode === 'bf16' ? (en ? 'bfloat16: float32 range (from $2^{-133}$ to $2^{128}$) easily covers the entire axis. Scaling is unnecessary.' : 'bfloat16: el rango de float32 (de $2^{-133}$ a $2^{128}$) cubre de sobra todo el eje. No hace falta escalar.') : (en ? 'float32: nothing is lost to range.' : 'float32: nada se pierde por rango.') };
+    if (frac.over > 1e-4 && en) return { tone: 'warn' as const, text: `With $S = 2^{${shift}}$, ${num(frac.over * 100, 2)}% of gradients overflow to inf: \`scaler.step\` skips the step and \`update\` halves $S$.` };
     if (frac.over > 1e-4) return { tone: 'warn' as const, text: `Con $S = 2^{${shift}}$ el ${num(frac.over * 100, 2)} % de los gradientes desborda a inf: \`scaler.step\` se salta el paso y \`update\` reduce $S$ a la mitad.` };
+    if (frac.zero > 0.005 && en) return { tone: 'warn' as const, text: `${num(frac.zero * 100, 1)}% of gradients become **zero** and ${num(frac.sub * 100, 1)}% remain subnormal. Enable GradScaler.` };
     if (frac.zero > 0.005) return { tone: 'warn' as const, text: `El ${num(frac.zero * 100, 1)} % de los gradientes se vuelve **cero** y el ${num(frac.sub * 100, 1)} % queda en subnormales. Activa GradScaler.` };
+    if (frac.sub > 0.02 && en) return { tone: 'info' as const, text: `Almost nothing vanishes, but ${num(frac.sub * 100, 1)}% remains subnormal with fewer precision bits. Increase the scale.` };
     if (frac.sub > 0.02) return { tone: 'info' as const, text: `Casi nada se anula, pero el ${num(frac.sub * 100, 1)} % sigue en subnormales, con menos bits de precisión. Sube la escala.` };
+    if (en) return { tone: 'good' as const, text: `With $S = 2^{${shift}}$ almost everything falls in the normal float16 range and nothing overflows.` };
     return { tone: 'good' as const, text: `Con $S = 2^{${shift}}$ casi todo cae en el rango normal de float16 y nada desborda.` };
   })();
 
@@ -222,10 +285,10 @@ export default function AmpDtypeFlow() {
         }}
         aria-pressed={active}
       >
-        <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{n.op}</div>
+        <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{en && n.id === 'x' ? 'x = batch' : n.op}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, flexWrap: 'wrap' }}>
           <span style={{ display: 'inline-block', padding: '0 6px', borderRadius: 4, fontSize: '0.68rem', fontWeight: 600, background: disabled ? 'var(--surface-3)' : col, color: disabled ? 'var(--ink-3)' : 'var(--ink-inverse)' }}>
-            {disabled ? 'no se usa' : dtName(n.out, mode)}
+            {disabled ? (en ? 'not used' : 'no se usa') : dtName(n.out, mode)}
           </span>
           {n.casts && mode !== 'fp32' && <span style={{ fontSize: '0.66rem', color: 'var(--ink-3)' }}>{`cast: ${n.casts}`}</span>}
         </div>
@@ -240,6 +303,7 @@ export default function AmpDtypeFlow() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setMode('fp16');
@@ -247,12 +311,12 @@ export default function AmpDtypeFlow() {
         setLogS(16);
         stepper.reset();
       }}
-      hint="Recorre el paso con el reproductor o pulsa una tarjeta. En float16, activa GradScaler y mueve la escala."
+      hint={en ? 'Step through using the player or select a card. In float16, enable GradScaler and adjust the scale.' : 'Recorre el paso con el reproductor o pulsa una tarjeta. En float16, activa GradScaler y mueve la escala.'}
       controls={
         <>
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
           <Segmented
-            label="Precisión"
+            label={en ? 'Precision' : 'Precisión'}
             value={mode}
             options={[
               { value: 'fp32', label: 'fp32' },
@@ -262,17 +326,17 @@ export default function AmpDtypeFlow() {
             onChange={setMode}
           />
           </div>
-          <Player stepper={stepper} label={(k) => `operación ${k + 1} de ${NODES.length}`} />
+          <Player locale={locale} stepper={stepper} label={(k) => en ? `operation ${k + 1} of ${NODES.length}` : `operación ${k + 1} de ${NODES.length}`} />
           <Toggle label="GradScaler" checked={scalerOn} onChange={setScalerOn} color={C16} />
-          <Slider label="Escala $\log_2 S$" value={logS} min={0} max={24} step={1} onChange={setLogS} format={(v) => `${v}  (S = ${String(2 ** v).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')})`} color={C16} disabled={!scalerOn || mode !== 'fp16'} />
+          <Slider label={en ? 'Scale $\\log_2 S$' : 'Escala $\\log_2 S$'} value={logS} min={0} max={24} step={1} onChange={setLogS} format={(v) => `${v}  (S = ${String(2 ** v).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')})`} color={C16} disabled={!scalerOn || mode !== 'fp16'} />
         </>
       }
       readouts={
         <>
-          <Readout label="Salida de la operación actual" value={node.scaler && mode !== 'fp16' ? '(no se usa)' : dtName(node.out, mode)} color={dtColor(node.out, mode)} emphasis />
-          <Readout label="Gradientes que se vuelven cero" value={`${num(frac.zero * 100, 1)} %`} color={C_LOST} />
-          <Readout label="Gradientes subnormales" value={`${num(frac.sub * 100, 1)} %`} />
-          <Readout label="Gradientes que desbordan a inf" value={`${num(frac.over * 100, 2)} %`} />
+          <Readout label={en ? 'Current operation output' : 'Salida de la operación actual'} value={node.scaler && mode !== 'fp16' ? (en ? '(not used)' : '(no se usa)') : dtName(node.out, mode)} color={dtColor(node.out, mode)} emphasis />
+          <Readout label={en ? 'Gradients becoming zero' : 'Gradientes que se vuelven cero'} value={`${num(frac.zero * 100, 1)} %`} color={C_LOST} />
+          <Readout label={en ? 'Subnormal gradients' : 'Gradientes subnormales'} value={`${num(frac.sub * 100, 1)} %`} />
+          <Readout label={en ? 'Gradients overflowing to inf' : 'Gradientes que desbordan a inf'} value={`${num(frac.over * 100, 2)} %`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -280,17 +344,17 @@ export default function AmpDtypeFlow() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        {rowLabel('Forward (dentro de autocast)')}
+        {rowLabel(en ? 'Forward (inside autocast)' : 'Forward (dentro de autocast)')}
         <div style={rowStyle}>{fwd.map(([n, i]) => card(n, i))}</div>
-        {rowLabel('Backward y paso del optimizador (fuera de autocast)')}
+        {rowLabel(en ? 'Backward and optimizer step (outside autocast)' : 'Backward y paso del optimizador (fuera de autocast)')}
         <div style={rowStyle}>{bwd.map(([n, i]) => card(n, i))}</div>
         <div style={{ marginTop: '0.5rem', padding: '0.5rem 0.65rem', borderRadius: 7, background: 'var(--surface-2)', fontSize: '0.84rem', lineHeight: 1.5, minHeight: '4.6rem' }}>
-          <RichText text={node.text[mode]} />
+          <RichText text={en ? EN_TEXT[node.id][mode] : node.text[mode]} />
         </div>
         <div style={{ marginTop: '0.6rem', opacity: histActive || mode === 'fp16' ? 1 : 0.85 }}>
-          <svg width={W} height={HT + HH + 40} viewBox={`0 0 ${W} ${HT + HH + 40}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Histograma de log2 del valor absoluto de los gradientes de activaciones frente al rango de float16">
+          <svg width={W} height={HT + HH + 40} viewBox={`0 0 ${W} ${HT + HH + 40}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Histogram of log2 absolute activation gradients against the float16 range' : 'Histograma de log2 del valor absoluto de los gradientes de activaciones frente al rango de float16'}>
             <text x={PL} y={13} fontSize={12} fontWeight={600} fill="var(--ink-2)">
-              {`${W < 480 ? 'Gradientes de activaciones' : 'Gradientes de activaciones en el backward'}: ${mode === 'fp16' && scalerOn ? `log₂|g·S|, S = 2^${logS}` : 'log₂|g|'}`}
+              {`${W < 480 ? (en ? 'Activation gradients' : 'Gradientes de activaciones') : (en ? 'Activation gradients in backward' : 'Gradientes de activaciones en el backward')}: ${mode === 'fp16' && scalerOn ? `log₂|g·S|, S = 2^${logS}` : 'log₂|g|'}`}
             </text>
             {mode === 'fp16' && (
               <g>
@@ -298,7 +362,7 @@ export default function AmpDtypeFlow() {
                 <rect x={X(FP16.zero)} y={HT} width={r2(X(FP16.sub) - X(FP16.zero))} height={HH} fill="var(--viz-4)" fillOpacity={0.08} />
                 <rect x={X(FP16.over)} y={HT} width={r2(X(XHI) - X(FP16.over))} height={HH} fill={C_LOST} fillOpacity={0.1} />
                 {[
-                  { x: FP16.zero, t: '2⁻²⁵: a cero', a: 'end' as const },
+                  { x: FP16.zero, t: en ? '2⁻²⁵: to zero' : '2⁻²⁵: a cero', a: 'end' as const },
                   { x: FP16.sub, t: '2⁻¹⁴', a: 'start' as const },
                   { x: FP16.over, t: '65504', a: 'end' as const },
                 ].map((m) => (
@@ -311,7 +375,7 @@ export default function AmpDtypeFlow() {
                 ))}
                 {W > 420 && (
                   <text x={r2((X(FP16.zero) + X(FP16.sub)) / 2)} y={HT + 28} textAnchor="middle" fontSize={10} fill="var(--ink-3)">
-                    subnormales
+                    {en ? 'subnormals' : 'subnormales'}
                   </text>
                 )}
               </g>
@@ -329,18 +393,18 @@ export default function AmpDtypeFlow() {
               </g>
             ))}
             <text x={PL + iw} y={HT + HH + 32} textAnchor="end" fontSize={10.5} fill="var(--ink-2)">
-              log₂ del valor absoluto
+              {en ? 'log₂ of absolute value' : 'log₂ del valor absoluto'}
             </text>
           </svg>
           <Legend
             items={
               mode === 'fp16'
                 ? [
-                    { label: 'normal en float16', color: C16, kind: 'area' },
-                    { label: 'subnormal (pierde bits)', color: 'var(--viz-4)', kind: 'area' },
-                    { label: 'se pierde: cero o inf', color: C_LOST, kind: 'area' },
+                    { label: en ? 'normal in float16' : 'normal en float16', color: C16, kind: 'area' },
+                    { label: en ? 'subnormal (loses bits)' : 'subnormal (pierde bits)', color: 'var(--viz-4)', kind: 'area' },
+                    { label: en ? 'lost: zero or inf' : 'se pierde: cero o inf', color: C_LOST, kind: 'area' },
                   ]
-                : [{ label: mode === 'bf16' ? 'representable en bfloat16' : 'representable en float32', color: mode === 'bf16' ? CBF : C32, kind: 'area' }]
+                : [{ label: mode === 'bf16' ? (en ? 'representable in bfloat16' : 'representable en bfloat16') : (en ? 'representable in float32' : 'representable en float32'), color: mode === 'bf16' ? CBF : C32, kind: 'area' }]
             }
           />
         </div>

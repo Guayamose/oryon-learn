@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, num, rng, symEig, covariance, gaussMatrix, mpEdges, bbpLimit, bbpOverlap, scaleOf, linearTicks, panelTitle, TXT, SvgText } from './lib';
@@ -39,7 +40,8 @@ function simulate(beta: number, n: number) {
   return { lam1: values[0], lam2: values[1], v: vv, ov: dot * dot, hits };
 }
 
-export default function WeakLoadings() {
+export default function WeakLoadings({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [beta, setBeta] = useState(INIT.beta);
@@ -69,25 +71,25 @@ export default function WeakLoadings() {
   let msg: string;
   let tone: 'info' | 'good' | 'warn' = 'info';
   if (p.beta <= thr) {
-    msg = `$\\beta = ${num(p.beta, 2)} \\le \\sqrt\\gamma = ${num(thr, 2)}$: por debajo del umbral. El primer autovector es ruido; sus cargas mayores caen en variables al azar (${r.hits} de las 20 mayores son del sector, frente a 2 esperadas por azar).`;
+    msg = (en ? `$\\beta = ${num(p.beta, 2)} \\le \\sqrt\\gamma = ${num(thr, 2)}$, below threshold. The leading eigenvector is noise. Its largest loadings select variables at random, with ${r.hits} of the top 20 in the sector versus 2 expected by chance.` : `$\\beta = ${num(p.beta, 2)} \\le \\sqrt\\gamma = ${num(thr, 2)}$: por debajo del umbral. El primer autovector es ruido; sus cargas mayores caen en variables al azar (${r.hits} de las 20 mayores son del sector, frente a 2 esperadas por azar).`);
     tone = 'warn';
   } else if (ovPred < 0.6) {
-    msg = `Por encima del umbral, pero cerca: $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2 = ${num(r.ov, 2)}$ (límite ${num(ovPred, 2)}). El sector se adivina, pero cada carga individual lleva un error del mismo orden que su valor: no las interpretes una a una.`;
+    msg = (en ? `Just above threshold. $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2 = ${num(r.ov, 2)}$ (limit ${num(ovPred, 2)}). The sector is visible, but the error of an individual loading is on the order of its value.` : `Por encima del umbral, pero cerca: $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2 = ${num(r.ov, 2)}$ (límite ${num(ovPred, 2)}). El sector se adivina, pero cada carga individual lleva un error del mismo orden que su valor: no las interpretes una a una.`);
     tone = 'warn';
   } else {
-    msg = `Factor fuerte: $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2 = ${num(r.ov, 2)}$ (límite ${num(ovPred, 2)}). ${r.hits} de las 20 cargas mayores son del sector; aun así, cada carga individual lleva un error del orden de $1/\\sqrt d$.`;
+    msg = (en ? `Strong factor. $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2 = ${num(r.ov, 2)}$ (limit ${num(ovPred, 2)}). ${r.hits} of the top 20 loadings are in the sector. Individual loading errors are still of order $1/\\sqrt d$.` : `Factor fuerte: $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2 = ${num(r.ov, 2)}$ (límite ${num(ovPred, 2)}). ${r.hits} de las 20 cargas mayores son del sector; aun así, cada carga individual lleva un error del orden de $1/\\sqrt d$.`);
     tone = 'good';
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Sube $\beta$ desde 0 y mira cuándo emerge el sector naranja; luego cambia $n$ y comprueba que el umbral $\sqrt\gamma$ se mueve con él."
+      hint={en ? "Raise $\\beta$ from 0 and watch the orange sector emerge. Then change $n$ and see how it moves the threshold $\\sqrt\\gamma$." : "Sube $\\beta$ desde 0 y mira cuándo emerge el sector naranja; luego cambia $n$ y comprueba que el umbral $\\sqrt\\gamma$ se mueve con él."}
       controls={
         <>
-          <Slider label="Intensidad del factor $\beta$" value={beta} min={0} max={5} step={0.05} onChange={setBeta} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Factor strength $\\beta$" : "Intensidad del factor $\\beta$"} value={beta} min={0} max={5} step={0.05} onChange={setBeta} format={(v) => num(v, 2)} color="var(--viz-2)" />
           <Segmented
-            label="Observaciones $n$ (con $d = 200$)"
+            label={en ? "Observations $n$ (with $d = 200$)" : "Observaciones $n$ (con $d = 200$)"}
             value={nS}
             options={[
               { value: '200', label: '200' },
@@ -100,11 +102,11 @@ export default function WeakLoadings() {
       }
       readouts={
         <>
-          <Readout label="Umbral BBP $\sqrt{\gamma}$" value={num(thr, 3)} />
-          <Readout label="$\hat\lambda_1$ (borde MP, límite BBP)" value={`${num(r.lam1, 2)}  (${num(edge, 2)}, ${pred === null ? 'en el borde' : num(pred, 2)})`} />
-          <Readout label="$\langle\hat{\vb{v}}_1, \vb{u}\rangle^2$ medido" value={num(r.ov, 3)} color="var(--viz-1)" emphasis />
-          <Readout label="$\langle\hat{\vb{v}}_1, \vb{u}\rangle^2$ límite BBP" value={num(ovPred, 3)} />
-          <Readout label="Del sector entre las 20 cargas mayores" value={`${r.hits} de 20`} color="var(--viz-2)" />
+          <Readout label={en ? "BBP threshold $\\sqrt{\\gamma}$" : "Umbral BBP $\\sqrt{\\gamma}$"} value={num(thr, 3)} />
+          <Readout label={en ? "$\\hat\\lambda_1$ (MP edge, BBP limit)" : "$\\hat\\lambda_1$ (borde MP, límite BBP)"} value={`${num(r.lam1, 2)}  (${num(edge, 2)}, ${pred === null ? (en ? "at the edge" : 'en el borde') : num(pred, 2)})`} />
+          <Readout label={en ? "Measured $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2$" : "$\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2$ medido"} value={num(r.ov, 3)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "BBP limit of $\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2$" : "$\\langle\\hat{\\vb{v}}_1, \\vb{u}\\rangle^2$ límite BBP"} value={num(ovPred, 3)} />
+          <Readout label={en ? "Sector variables among the 20 largest loadings" : "Del sector entre las 20 cargas mayores"} value={(en ? `${r.hits} of 20` : `${r.hits} de 20`)} color="var(--viz-2)" />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -113,9 +115,9 @@ export default function WeakLoadings() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Cargas del primer autovector $\hat{\vb{v}}_1$ en las 200 variables" />
+          <RichText text={en ? "First eigenvector loadings $\\hat{\\vb{v}}_1$ across the 200 variables" : "Cargas del primer autovector $\\hat{\\vb{v}}_1$ en las 200 variables"} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Cargas del primer componente principal frente a las verdaderas" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "First principal component loadings compared with true loadings" : "Cargas del primer componente principal frente a las verdaderas"} style={{ display: 'block', maxWidth: '100%' }}>
           <g aria-hidden="true">
             {linearTicks(-lim, lim, 4).map((t) => (
               <g key={t.v}>
@@ -149,9 +151,9 @@ export default function WeakLoadings() {
         </svg>
         <Legend
           items={[
-            { label: 'variables del sector (donde $\\vb{u}$ no es nulo)', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'resto de variables (carga verdadera 0)', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'carga verdadera $u_j = 1/\\sqrt{20}$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "sector variables (nonzero $\\vb{u}$)" : 'variables del sector (donde $\\vb{u}$ no es nulo)'), color: 'var(--viz-2)', kind: 'area' },
+            { label: (en ? "other variables (true loading 0)" : 'resto de variables (carga verdadera 0)'), color: 'var(--ink-3)', kind: 'area' },
+            { label: (en ? "true loading $u_j = 1/\\sqrt{20}$" : 'carga verdadera $u_j = 1/\\sqrt{20}$'), color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

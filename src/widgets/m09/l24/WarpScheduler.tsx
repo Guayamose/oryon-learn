@@ -21,7 +21,8 @@ const COLOR: Record<Slot, string> = {
   idle: 'var(--viz-8)',
 };
 
-export default function WarpScheduler() {
+export default function WarpScheduler({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [W, setW] = useState(4);
   const [L, setL] = useState(40);
   const [c, setC] = useState(4);
@@ -61,36 +62,37 @@ export default function WarpScheduler() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Sube los warps residentes hasta que la franja de la ALU quede llena. Después alarga la latencia: ¿cuántos warps hacen falta ahora? Por último, cambia a la política rotatoria con los warps justos."
+      hint={english ? 'Increase resident warps until the ALU strip is full. Then increase latency: how many warps are needed now? Finally, switch to round-robin with just enough warps.' : 'Sube los warps residentes hasta que la franja de la ALU quede llena. Después alarga la latencia: ¿cuántos warps hacen falta ahora? Por último, cambia a la política rotatoria con los warps justos.'}
       controls={
         <>
           <Segmented
-            label="Política del planificador"
+            label={english ? 'Scheduler policy' : 'Política del planificador'}
             value={policy}
             options={[
-              { value: 'gto', label: 'codiciosa' },
-              { value: 'lrr', label: 'rotatoria' },
+              { value: 'gto', label: english ? 'greedy' : 'codiciosa' },
+              { value: 'lrr', label: english ? 'round-robin' : 'rotatoria' },
             ]}
             onChange={setPolicy}
           />
-          <Slider label="Warps residentes W" value={W} min={1} max={16} step={1} onChange={(v) => setW(Math.round(v))} format={(v) => `${Math.round(v)}`} />
-          <Slider label="Latencia de la carga L (ciclos)" value={L} min={4} max={120} step={4} onChange={(v) => setL(Math.round(v))} format={(v) => `${Math.round(v)}`} />
-          <Slider label="Instrucciones aritméticas por carga c" value={c} min={1} max={16} step={1} onChange={(v) => setC(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+          <Slider label={english ? 'Resident warps W' : 'Warps residentes W'} value={W} min={1} max={16} step={1} onChange={(v) => setW(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+          <Slider label={english ? 'Load latency L (cycles)' : 'Latencia de la carga L (ciclos)'} value={L} min={4} max={120} step={4} onChange={(v) => setL(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+          <Slider label={english ? 'Arithmetic instructions per load c' : 'Instrucciones aritméticas por carga c'} value={c} min={1} max={16} step={1} onChange={(v) => setC(Math.round(v))} format={(v) => `${Math.round(v)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Uso de la ALU (régimen estacionario)" value={pct(steady, 0)} emphasis />
-          <Readout label="Cota: min(c/(c+1), W·c/(c+1+L))" value={pct(bound, 0)} />
-          <Readout label={`Con la política ${policy === 'gto' ? 'rotatoria' : 'codiciosa'}`} value={pct(other, 0)} />
-          <Readout label="Warps necesarios: ⌈(c+1+L)/(c+1)⌉" value={`${need}`} color={W >= need ? 'var(--viz-3)' : 'var(--viz-8)'} />
-          <Readout label={`Ciclos con ALU en la ventana (0 a ${shownT - 1})`} value={`${aluSoFar} de ${shownT}`} />
+          <Readout label={english ? 'ALU utilization (steady state)' : 'Uso de la ALU (régimen estacionario)'} value={pct(steady, 0)} emphasis />
+          <Readout label={english ? 'Bound: min(c/(c+1), W·c/(c+1+L))' : 'Cota: min(c/(c+1), W·c/(c+1+L))'} value={pct(bound, 0)} />
+          <Readout label={english ? `With ${policy === 'gto' ? 'round-robin' : 'greedy'} policy` : `Con la política ${policy === 'gto' ? 'rotatoria' : 'codiciosa'}`} value={pct(other, 0)} />
+          <Readout label={english ? 'Warps needed: ⌈(c+1+L)/(c+1)⌉' : 'Warps necesarios: ⌈(c+1+L)/(c+1)⌉'} value={`${need}`} color={W >= need ? 'var(--viz-3)' : 'var(--viz-8)'} />
+          <Readout label={english ? `Cycles with ALU in window (0 to ${shownT - 1})` : `Ciclos con ALU en la ventana (0 a ${shownT - 1})`} value={`${aluSoFar} ${english ? 'of' : 'de'} ${shownT}`} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label="Diagrama de Gantt de los warps de una partición de SM: qué emite cada warp en cada ciclo" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label={english ? 'Gantt chart of warps in an SM partition: what each warp issues each cycle' : 'Diagrama de Gantt de los warps de una partición de SM: qué emite cada warp en cada ciclo'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {Array.from({ length: Math.floor((cycles - 1) / tickEvery) + 1 }, (_, k) => k * tickEvery).map((t) => (
             <text key={`t${t}`} x={r2(labelW + t * cell)} y={12} fontSize={10} fill="var(--viz-text)">{t}</text>
           ))}
@@ -115,23 +117,28 @@ export default function WarpScheduler() {
             <rect key={`a${t}`} x={r2(labelW + t * cell + 0.3)} y={r2(aluY + 1.5)} width={r2(Math.max(cell - 0.6, 0.4))} height={r2(rowH - 3)} fill={s === 'alu' ? COLOR.alu : s === 'load' ? COLOR.load : COLOR.idle} opacity={s === 'alu' ? 1 : s === 'load' ? 0.85 : 0.55} />
           ))}
           {stepper.step < cycles - 1 && <line x1={r2(labelW + shownT * cell)} x2={r2(labelW + shownT * cell)} y1={top - 2} y2={r2(aluY + rowH + 2)} stroke="var(--ink)" strokeWidth={1.5} />}
-          <text x={labelW} y={r2(svgH - 6)} fontSize={10.5} fill="var(--viz-text)">ciclo de reloj →</text>
+          <text x={labelW} y={r2(svgH - 6)} fontSize={10.5} fill="var(--viz-text)">{english ? 'clock cycle →' : 'ciclo de reloj →'}</text>
         </svg>
       </div>
-      <Player stepper={stepper} label={(s) => `ciclo ${s} / ${cycles - 1}`} />
+      <Player locale={locale} stepper={stepper} label={(s) => `${english ? 'cycle' : 'ciclo'} ${s} / ${cycles - 1}`} />
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'emite aritmética', color: COLOR.alu, kind: 'area' },
-            { label: 'emite una carga', color: COLOR.load, kind: 'area' },
-            { label: 'espera a la memoria', color: COLOR.wait, kind: 'line' },
-            { label: 'listo, sin turno', color: COLOR.ready, kind: 'area' },
-            { label: 'ALU ociosa', color: COLOR.idle, kind: 'area' },
+            { label: english ? 'issues arithmetic' : 'emite aritmética', color: COLOR.alu, kind: 'area' },
+            { label: english ? 'issues a load' : 'emite una carga', color: COLOR.load, kind: 'area' },
+            { label: english ? 'waiting for memory' : 'espera a la memoria', color: COLOR.wait, kind: 'line' },
+            { label: english ? 'ready, not scheduled' : 'listo, sin turno', color: COLOR.ready, kind: 'area' },
+            { label: english ? 'ALU idle' : 'ALU ociosa', color: COLOR.idle, kind: 'area' },
           ]}
         />
       </div>
       <Callout tone={steady >= bound - 0.005 && W >= need ? 'good' : 'warn'}>
-        {W < need
+        {english ? W < need
+          ? `With ${W} warps there are cycles when all wait for memory and the ALU does nothing. Each warp contributes only ${c} compute cycles per ${c + 1 + L} cycles in its period: ${need} are needed.`
+          : policy === 'gto'
+            ? `With ${W} warps one is always ready: while some wait for their load, others compute. Latency remains ${L} cycles, but is hidden.`
+            : `With ${W} warps there would be enough, but round-robin advances them all at the same pace: they reach their loads almost together and wait together. Utilization stays at ${pct(steady, 0)}, far from the ${pct(bound, 0)} bound.`
+        : W < need
           ? `Con ${W} warps hay ciclos en los que todos esperan a la memoria y la ALU no hace nada. Cada warp solo aporta ${c} ciclos de cálculo por cada ${c + 1 + L} de periodo: hacen falta ${need}.`
           : policy === 'gto'
             ? `Con ${W} warps siempre hay alguno listo: mientras unos esperan su carga, otros calculan. La latencia sigue siendo de ${L} ciclos, pero queda oculta.`

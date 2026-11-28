@@ -11,7 +11,7 @@ type Sample = {
 type Run = { model: string; conv_linear_flops: number; samples: Sample[] };
 export type SegmentationData = { protocol: { short: boolean; resolution: number; steps_per_model: number }; runs: Run[] };
 
-const percent = (x: number | null) => x === null ? 'No definida' : pct(x, 1);
+const percent = (x: number | null, en: boolean) => x === null ? (en ? 'Undefined' : 'No definida') : pct(x, 1);
 const optionStyle = { fontSize: 'var(--text-sm)', color: 'var(--ink-2)' };
 
 function MaskOverlay({ image, mask, label }: { image: string; mask: string; label: string }) {
@@ -54,47 +54,49 @@ function MaskOverlay({ image, mask, label }: { image: string; mask: string; labe
   return <div><strong style={optionStyle}>{label}</strong><canvas ref={ref} role="img" aria-label={label} style={{ display: 'block', width: '100%', maxWidth: 256, aspectRatio: '1', imageRendering: 'pixelated', background: 'var(--surface-2)' }}/></div>;
 }
 
-function Pair({ sample, prediction }: { sample: Sample; prediction: string }) {
+function Pair({ sample, prediction, en }: { sample: Sample; prediction: string; en: boolean }) {
   return <>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '1rem' }}>
-      <MaskOverlay image={sample.image} mask={sample.truth} label="Anotación"/>
-      <MaskOverlay image={sample.image} mask={prediction} label="Predicción"/>
+      <MaskOverlay image={sample.image} mask={sample.truth} label={en?"Annotation":"Anotación"}/>
+      <MaskOverlay image={sample.image} mask={prediction} label={en?"Prediction":"Predicción"}/>
     </div>
-    <Legend items={[{label:'Animal',color:'var(--viz-1)'},{label:'Fondo',color:'var(--viz-2)'},{label:'Banda ambigua',color:'var(--viz-3)'}]}/>
+    <Legend items={[{label:'Animal',color:'var(--viz-1)'},{label:(en?"Background":"Fondo"),color:'var(--viz-2)'},{label:(en?"Ambiguous band":"Banda ambigua"),color:'var(--viz-3)'}]}/>
   </>;
 }
 
-export function OutputStrideResolution({ data }: { data: SegmentationData }) {
+export function OutputStrideResolution({ data, locale='es' }: { data: SegmentationData; locale?:'es'|'en' }) {
+ const en=locale==='en';
   const [model, setModel] = useState<'fcn8'|'fcn16'|'fcn32'>('fcn8');
   const [mode, setMode] = useState<'bilinear'|'nearest'>('bilinear');
   const [index, setIndex] = useState(0);
   const run = data.runs.find(item => item.model === model)!;
   const sample = run.samples[Math.min(index, run.samples.length - 1)];
   const result = sample.upsampling![mode];
-  return <Widget layout="bottom" hint="Compara las máscaras y el coste de las FCN; cambia después la interpolación de sus logits." onReset={() => { setModel('fcn8'); setMode('bilinear'); setIndex(0); }}
+  return <Widget layout="bottom" hint={en?"Compare the FCN masks and cost, then change how their logits are interpolated.":"Compara las máscaras y el coste de las FCN; cambia después la interpolación de sus logits."} onReset={() => { setModel('fcn8'); setMode('bilinear'); setIndex(0); }}
     controls={<>
-      <Segmented label="Stride de salida" value={model} onChange={setModel} options={[{value:'fcn8',label:'8'},{value:'fcn16',label:'16'},{value:'fcn32',label:'32'}]}/>
-      <Segmented label="Sobremuestreo de logits" value={mode} onChange={setMode} options={[{value:'bilinear',label:'Bilineal'},{value:'nearest',label:'Vecino más cercano'}]}/>
-      {run.samples.length > 1 && <Slider label="Imagen de validación" min={1} max={run.samples.length} step={1} value={index+1} onChange={v => setIndex(v-1)}/>}
+      <Segmented label={en?"Output stride":"Stride de salida"} value={model} onChange={setModel} options={[{value:'fcn8',label:'8'},{value:'fcn16',label:'16'},{value:'fcn32',label:'32'}]}/>
+      <Segmented label={en?"Logit upsampling":"Sobremuestreo de logits"} value={mode} onChange={setMode} options={[{value:'bilinear',label:(en?"Bilinear":"Bilineal")},{value:'nearest',label:(en?"Nearest neighbor":"Vecino más cercano")}]}/>
+      {run.samples.length > 1 && <Slider label={en?"Validation image":"Imagen de validación"} min={1} max={run.samples.length} step={1} value={index+1} onChange={v => setIndex(v-1)}/>}
     </>}
-    readouts={<><Readout label="IoU de borde, esta imagen" value={percent(result.boundary_iou)}/><Readout label="mIoU, esta imagen" value={percent(result.metrics.miou)}/><Readout label="FLOPs nominales, conv. y lineales" value={fmtCount(run.conv_linear_flops)}/></>}>
-    <Pair sample={sample} prediction={result.prediction}/>
-    <p style={optionStyle}>Muestra {sample.source}, resolución {data.protocol.resolution} × {data.protocol.resolution}. {data.protocol.short ? 'Corrida corta de comprobación' : 'Corrida completa'}: {data.protocol.steps_per_model} pasos por modelo. La IoU de borde usa transiciones de cuatro vecinos sin tolerancia; los FLOPs omiten interpolación y normalización.</p>
-    <p style={optionStyle}>Las tres FCN se detienen en etapas distintas del codificador y tienen distinta profundidad. Cambiar el modo de interpolación sí conserva los mismos logits; comparar modelos no aísla únicamente el stride. La muestra es de validación y estas máscaras no prueban convergencia.</p>
+    readouts={<><Readout label={en?"Boundary IoU, this image":"IoU de borde, esta imagen"} value={percent(result.boundary_iou,en)}/><Readout label={en?"mIoU, this image":"mIoU, esta imagen"} value={percent(result.metrics.miou,en)}/><Readout label={en?"Nominal FLOPs, conv. and linear":"FLOPs nominales, conv. y lineales"} value={fmtCount(run.conv_linear_flops)}/></>}>
+    <Pair en={en} sample={sample} prediction={result.prediction}/>
+    <p style={optionStyle}>{en ? <>Sample {sample.source}, resolution {data.protocol.resolution} × {data.protocol.resolution}. {data.protocol.short ? "Short verification run" : "Full run"}: {data.protocol.steps_per_model} steps per model. Boundary IoU uses four-neighbor transitions without tolerance; FLOPs omit interpolation and normalization.</> : <>Muestra {sample.source}, resolución {data.protocol.resolution} × {data.protocol.resolution}. {data.protocol.short ? 'Corrida corta de comprobación' : 'Corrida completa'}: {data.protocol.steps_per_model} pasos por modelo. La IoU de borde usa transiciones de cuatro vecinos sin tolerancia; los FLOPs omiten interpolación y normalización.</>}</p>
+    <p style={optionStyle}>{en ? <>The three FCNs stop at different encoder stages and have different depths. Changing interpolation mode keeps the same logits; comparing models does not isolate stride alone. The sample is from validation and these masks do not prove convergence.</> : <>Las tres FCN se detienen en etapas distintas del codificador y tienen distinta profundidad. Cambiar el modo de interpolación sí conserva los mismos logits; comparar modelos no aísla únicamente el stride. La muestra es de validación y estas máscaras no prueban convergencia.</>}</p>
   </Widget>;
 }
 
-export function UNetSkipAblation({ data }: { data: SegmentationData }) {
+export function UNetSkipAblation({ data, locale='es' }: { data: SegmentationData; locale?:'es'|'en' }) {
+ const en=locale==='en';
   const [skip, setSkip] = useState(0), [index, setIndex] = useState(0);
   const run = data.runs.find(item => item.model === 'unet')!;
   const sample = run.samples[Math.min(index, run.samples.length - 1)];
   const chosen = skip === 0 ? sample : sample.ablations!.find(item => item.skip === skip-1)!;
-  const skipLabel = ['Todos activos', '1: etapa profunda', '2: escala intermedia', '3: escala fina', '4: salida del stem'][skip];
-  return <Widget layout="bottom" hint="Anula un salto en inferencia y compara la máscara y su mIoU." onReset={() => { setSkip(0); setIndex(0); }}
-    controls={<><Slider label="Salto anulado: 0 conserva todos" min={0} max={4} step={1} value={skip} onChange={setSkip}/>{run.samples.length > 1 && <Slider label="Imagen de validación" min={1} max={run.samples.length} step={1} value={index+1} onChange={v => setIndex(v-1)}/>}</>}
-    readouts={<><Readout label="Configuración" value={skipLabel}/><Readout label="mIoU con todos los saltos" value={percent(sample.metrics.miou)}/><Readout label="mIoU de la configuración" value={percent(chosen.metrics.miou)}/></>}>
-    <Pair sample={sample} prediction={chosen.prediction}/>
-    <p style={optionStyle}>Muestra {sample.source}. {data.protocol.short ? 'Corrida corta de comprobación' : 'Corrida completa'}: {data.protocol.steps_per_model} pasos. Los saltos se numeran desde la resolución más baja hasta la más alta.</p>
-    <p style={optionStyle}>La intervención reemplaza un mapa por ceros durante la inferencia de la misma U-Net. El decodificador se entrenó con todos los saltos: esto cambia su entrada y no equivale a reentrenar una arquitectura sin esa conexión. Una sola imagen no establece el papel general de una escala.</p>
+  const skipLabel = (en ? ['All active', '1: deep stage', '2: intermediate scale', '3: fine scale', '4: stem output'] : ['Todos activos', '1: etapa profunda', '2: escala intermedia', '3: escala fina', '4: salida del stem'])[skip];
+  return <Widget layout="bottom" hint={en?"Ablate one skip at inference and compare the mask and its mIoU.":"Anula un salto en inferencia y compara la máscara y su mIoU."} onReset={() => { setSkip(0); setIndex(0); }}
+    controls={<><Slider label={en?"Ablated skip: 0 keeps all":"Salto anulado: 0 conserva todos"} min={0} max={4} step={1} value={skip} onChange={setSkip}/>{run.samples.length > 1 && <Slider label={en?"Validation image":"Imagen de validación"} min={1} max={run.samples.length} step={1} value={index+1} onChange={v => setIndex(v-1)}/>}</>}
+    readouts={<><Readout label={en?"Configuration":"Configuración"} value={skipLabel}/><Readout label={en?"mIoU with all skips":"mIoU con todos los saltos"} value={percent(sample.metrics.miou,en)}/><Readout label={en?"Configuration mIoU":"mIoU de la configuración"} value={percent(chosen.metrics.miou,en)}/></>}>
+    <Pair en={en} sample={sample} prediction={chosen.prediction}/>
+    <p style={optionStyle}>{en ? <>Sample {sample.source}. {data.protocol.short ? "Short verification run" : "Full run"}: {data.protocol.steps_per_model} steps. Skips are numbered from lowest to highest resolution.</> : <>Muestra {sample.source}. {data.protocol.short ? 'Corrida corta de comprobación' : 'Corrida completa'}: {data.protocol.steps_per_model} pasos. Los saltos se numeran desde la resolución más baja hasta la más alta.</>}</p>
+    <p style={optionStyle}>{en ? <>The intervention replaces a feature map with zeros during inference on the same U-Net. The decoder was trained with every skip: this changes its input and is not equivalent to retraining an architecture without that connection. A single image does not establish the general role of a scale.</> : <>La intervención reemplaza un mapa por ceros durante la inferencia de la misma U-Net. El decodificador se entrenó con todos los saltos: esto cambia su entrada y no equivale a reentrenar una arquitectura sin esa conexión. Una sola imagen no establece el papel general de una escala.</>}</p>
   </Widget>;
 }

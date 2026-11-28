@@ -27,7 +27,8 @@ const GRID = Array.from({ length: 41 }, (_, i) => X_LO + ((X_HI - X_LO) * i) / 4
 
 const DEFAULTS = { n: 25, sigma: 1.5, w: 3, x0: 8 };
 
-export default function SamplingLines() {
+export default function SamplingLines({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [n, setN] = useState(DEFAULTS.n);
   const [sigma, setSigma] = useState(DEFAULTS.sigma);
@@ -146,32 +147,32 @@ export default function SamplingLines() {
   const ratio = empirical.sdAt / seAt(x0);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube $n$ o la dispersión de $x$ y la nube de rectas se cierra; sube $\sigma$ y se abre. Mueve $x_0$: la dispersión de $\hat y(x_0)$ es mínima en $\bar x$ y crece al alejarte, también fuera del rango de los datos."
+      hint={en ? 'Increase $n$ or the spread of $x$ and the line cloud narrows; increase $\\sigma$ and it widens. Move $x_0$: the spread of $\\hat y(x_0)$ is smallest at $\\bar x$ and grows farther away, including outside the data range.' : 'Sube $n$ o la dispersión de $x$ y la nube de rectas se cierra; sube $\\sigma$ y se abre. Mueve $x_0$: la dispersión de $\\hat y(x_0)$ es mínima en $\\bar x$ y crece al alejarte, también fuera del rango de los datos.'}
       controls={
         <>
-          <Slider label="Tamaño de la muestra $n$" value={n} min={6} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.3} max={3} step={0.1} onChange={setSigma} format={(v) => v.toFixed(1)} />
-          <Slider label="Dispersión de $x$ (semiancho del rango)" value={w} min={1} max={4} step={0.1} onChange={setW} format={(v) => v.toFixed(1)} />
-          <Slider label="Punto de lectura $x_0$" value={x0} min={X_LO} max={X_HI} step={0.1} onChange={setX0} format={(v) => f2(v, 1)} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño de la muestra $n$'} value={n} min={6} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Noise $\\sigma$' : 'Ruido $\\sigma$'} value={sigma} min={0.3} max={3} step={0.1} onChange={setSigma} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Spread of $x$ (half range)' : 'Dispersión de $x$ (semiancho del rango)'} value={w} min={1} max={4} step={0.1} onChange={setW} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Reading point $x_0$' : 'Punto de lectura $x_0$'} value={x0} min={X_LO} max={X_HI} step={0.1} onChange={setX0} format={(v) => f2(v, 1)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => (shown >= NL ? (setShown(1), setRunning(true)) : setRunning((r) => !r))}>
-              {running ? 'Pausa' : shown >= NL ? 'Repetir animación' : 'Añadir rectas'}
+              {running ? (en ? 'Pause' : 'Pausa') : shown >= NL ? (en ? 'Replay animation' : 'Repetir animación') : (en ? 'Add lines' : 'Añadir rectas')}
             </Button>
-            <Button onClick={() => (setRound((r) => r + 1), setShown(80))}>Otras 200 muestras</Button>
+            <Button onClick={() => (setRound((r) => r + 1), setShown(80))}>{en ? 'Another 200 samples' : 'Otras 200 muestras'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Rectas dibujadas" value={String(k)} />
-          <Readout label="EE de $\hat\beta_1$: teórico $\sigma/\sqrt{S_{xx}}$ | empírico" value={`${f2(d.se1, 3)} | ${f2(empirical.sdSlope, 3)}`} color={C_HIST} />
-          <Readout label="EE de $\hat\beta_0$: teórico | empírico" value={`${f2(d.se0, 3)} | ${f2(empirical.sdInt, 3)}`} />
-          <Readout label={`EE de $\\hat y(x_0)$ en $x_0 = ${f2(x0, 1)}$: teórico | empírico`} value={`${f2(seAt(x0), 3)} | ${f2(empirical.sdAt, 3)}`} color={C_LINE} />
+          <Readout label={en ? 'Lines drawn' : 'Rectas dibujadas'} value={String(k)} />
+          <Readout label={en ? 'SE of $\\hat\\beta_1$: theoretical $\\sigma/\\sqrt{S_{xx}}$ | empirical' : 'EE de $\\hat\\beta_1$: teórico $\\sigma/\\sqrt{S_{xx}}$ | empírico'} value={`${f2(d.se1, 3)} | ${f2(empirical.sdSlope, 3)}`} color={C_HIST} />
+          <Readout label={en ? 'SE of $\\hat\\beta_0$: theoretical | empirical' : 'EE de $\\hat\\beta_0$: teórico | empírico'} value={`${f2(d.se0, 3)} | ${f2(empirical.sdInt, 3)}`} />
+          <Readout label={en ? `SE of $\\hat y(x_0)$ at $x_0 = ${f2(x0, 1)}$: theoretical | empirical` : `EE de $\\hat y(x_0)$ en $x_0 = ${f2(x0, 1)}$: teórico | empírico`} value={`${f2(seAt(x0), 3)} | ${f2(empirical.sdAt, 3)}`} color={C_LINE} />
           <Callout tone="info">
-            <RichText text={`El error estándar de la recta en $x_0$ es **${f2(seAt(x0) / seAt(XC), 2)} veces** el que tiene en $\\bar x = ${XC}$ (con $x_0 = \\bar x$ vale $\\sigma/\\sqrt n = ${f2(sigma / Math.sqrt(n), 3)}$). Las rectas se cruzan en torno a $\\bar x$ y giran como una puerta.${Math.abs(ratio - 1) > 0.25 && k < 30 ? ' Con pocas rectas la lectura empírica es ruidosa.' : ''}`} />
+            <RichText text={en ? `Standard error of the line at $x_0$ is **${f2(seAt(x0) / seAt(XC), 2)} times** that at $\\bar x = ${XC}$ (at $x_0 = \\bar x$ it is $\\sigma/\\sqrt n = ${f2(sigma / Math.sqrt(n), 3)}$). Lines cross around $\\bar x$ and pivot like a door.${Math.abs(ratio - 1) > 0.25 && k < 30 ? ' With few lines, the empirical reading is noisy.' : ''}` : `El error estándar de la recta en $x_0$ es **${f2(seAt(x0) / seAt(XC), 2)} veces** el que tiene en $\\bar x = ${XC}$ (con $x_0 = \\bar x$ vale $\\sigma/\\sqrt n = ${f2(sigma / Math.sqrt(n), 3)}$). Las rectas se cruzan en torno a $\\bar x$ y giran como una puerta.${Math.abs(ratio - 1) > 0.25 && k < 30 ? ' Con pocas rectas la lectura empírica es ruidosa.' : ''}`} />
           </Callout>
         </>
       }
@@ -179,10 +180,10 @@ export default function SamplingLines() {
       <div style={twoCols(narrow, 1.7)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Rectas ajustadas a ${k} muestras del mismo modelo (verdad: $y = ${B0} + ${B1}\\,x$)`} />
+            <RichText text={en ? `Lines fitted to ${k} samples from the same model (truth: $y = ${B0} + ${B1}\\,x$)` : `Rectas ajustadas a ${k} muestras del mismo modelo (verdad: $y = ${B0} + ${B1}\\,x$)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(X_LO, X_HI, narrow ? 5 : 8)} yTicks={linearTicks(Y_LO, Y_HI, 6)} xLabel="x" ariaLabel="Rectas de mínimos cuadrados ajustadas a muchas muestras y banda que forman">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(X_LO, X_HI, narrow ? 5 : 8)} yTicks={linearTicks(Y_LO, Y_HI, 6)} xLabel="x" ariaLabel={en ? 'Least-squares lines fitted to many samples and their band' : 'Rectas de mínimos cuadrados ajustadas a muchas muestras y banda que forman'}>
               <path d={bandPath(GRID, empirical.lo, empirical.hi, sxA, syA)} fill={C_LINE} fillOpacity={0.13} stroke="none" />
               {Array.from({ length: k }, (_, i) => (
                 <line key={i} x1={sxA(gEnds[0])} x2={sxA(gEnds[1])} y1={syA(d.a0[i] + d.a1[i] * gEnds[0])} y2={syA(d.a0[i] + d.a1[i] * gEnds[1])} stroke={C_LINE} strokeOpacity={0.12} strokeWidth={1} />
@@ -210,10 +211,10 @@ export default function SamplingLines() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'una muestra', color: C_DATA, kind: 'dot' },
-                { label: 'su recta (gruesa) y las de otras muestras', color: C_LINE, kind: 'line' },
-                { label: 'banda empírica 5 a 95 %', color: C_LINE, kind: 'area' },
-                { label: 'recta verdadera', color: 'var(--ink-2)', kind: 'line' },
+                { label: en ? 'one sample' : 'una muestra', color: C_DATA, kind: 'dot' },
+                { label: en ? 'its line (thick) and lines of other samples' : 'su recta (gruesa) y las de otras muestras', color: C_LINE, kind: 'line' },
+                { label: en ? 'empirical 5–95 % band' : 'banda empírica 5 a 95 %', color: C_LINE, kind: 'area' },
+                { label: en ? 'true line' : 'recta verdadera', color: 'var(--ink-2)', kind: 'line' },
                 { label: '$\\beta_0 + \\beta_1 x \\pm 1.645\\,\\sigma\\sqrt{h(x)}$', color: 'var(--ink)', kind: 'dash' },
               ]}
             />
@@ -221,10 +222,10 @@ export default function SamplingLines() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Pendientes $\hat\beta_1$ de esas rectas frente a $\Normal(\beta_1, \sigma^2/S_{xx})$" />
+            <RichText text={en ? 'Slopes $\\hat\\beta_1$ of these lines versus $\\Normal(\\beta_1, \\sigma^2/S_{xx})$' : 'Pendientes $\\hat\\beta_1$ de esas rectas frente a $\\Normal(\\beta_1, \\sigma^2/S_{xx})$'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={[]} xLabel="pendiente ajustada" ariaLabel="Histograma de las pendientes ajustadas frente a su distribución normal exacta">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={[]} xLabel={en ? 'fitted slope' : 'pendiente ajustada'} ariaLabel={en ? 'Histogram of fitted slopes versus exact normal distribution' : 'Histograma de las pendientes ajustadas frente a su distribución normal exacta'}>
               {counts.map((c, i) => (
                 <rect key={i} x={sxB(lo1 + i * bw) + 0.5} y={syB(dens[i])} width={Math.max(0, sxB(lo1 + (i + 1) * bw) - sxB(lo1 + i * bw) - 1)} height={Math.max(0, syB(0) - syB(dens[i]))} fill={C_HIST} fillOpacity={0.55} />
               ))}
@@ -236,7 +237,7 @@ export default function SamplingLines() {
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={[{ label: 'histograma de $\\hat\\beta_1$', color: C_HIST, kind: 'area' }, { label: 'normal exacta', color: 'var(--ink)', kind: 'line' }]} />
+            <Legend items={[{ label: en ? 'histogram of $\\hat\\beta_1$' : 'histograma de $\\hat\\beta_1$', color: C_HIST, kind: 'area' }, { label: en ? 'exact normal' : 'normal exacta', color: 'var(--ink)', kind: 'line' }]} />
           </div>
         </div>
       </div>

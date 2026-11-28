@@ -21,7 +21,9 @@ function probability(x: number, y: number, weights: Weights): number {
 const domain = { x0: -1.7, x1: 2.7, y0: -1.25, y1: 1.75 };
 const plot = { x: 55, y: 15, width: 560, height: 370, columns: 56, rows: 37 };
 
-export default function MixupDecisionBoundary() {
+export default function MixupDecisionBoundary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [alpha, setAlpha] = useState<Alpha>('0.2');
   const [view, setView] = useState<View>('base');
   const [pointSet, setPointSet] = useState<PointSet>('valid');
@@ -42,24 +44,24 @@ export default function MixupDecisionBoundary() {
   const mixedValue = probability(probe.x, probe.y, mixed.weights);
   const reset = () => { setAlpha('0.2'); setView('base'); setPointSet('valid'); setProbe({ x: 0.5, y: 0.25 }); };
 
-  return <Widget layout="bottom" hint="Compara modelos entrenados y toca el mapa para inspeccionar su confianza." onReset={reset}
+  return <Widget locale={locale} layout="bottom" hint={tr("Compara modelos entrenados y toca el mapa para inspeccionar su confianza.", "Compare trained models and tap the map to inspect their confidence.")} onReset={reset}
     controls={<>
-      <Select<Alpha> label="Intensidad de mixup, α" value={alpha} onChange={setAlpha} options={[
+      <Select<Alpha> label={tr("Intensidad de mixup, α", "Mixup strength, α")} value={alpha} onChange={setAlpha} options={[
         {value:'0.1',label:'0,1'}, {value:'0.2',label:'0,2'}, {value:'0.5',label:'0,5'}, {value:'1',label:'1'}]}/>
-      <Segmented<View> label="Modelo mostrado" value={view} onChange={setView} options={[
-        {value:'base',label:'Sin mixup'}, {value:'mixup',label:'Con mixup'}]}/>
-      <Segmented<PointSet> label="Puntos visibles" value={pointSet} onChange={setPointSet} options={[
-        {value:'valid',label:'Validación'}, {value:'train',label:'Entrenamiento'}]}/>
-      <Slider label="Coordenada horizontal de la cruz" min={domain.x0} max={domain.x1} step={0.1} value={probe.x} onChange={x => setProbe(p => ({...p, x}))} format={v => num(v,2)}/>
-      <Slider label="Coordenada vertical de la cruz" min={domain.y0} max={domain.y1} step={0.1} value={probe.y} onChange={y => setProbe(p => ({...p, y}))} format={v => num(v,2)}/>
+      <Segmented<View> label={tr("Modelo mostrado", "Displayed model")} value={view} onChange={setView} options={[
+        {value:'base',label:tr("Sin mixup", "Without mixup")}, {value:'mixup',label:tr("Con mixup", "With mixup")}]}/>
+      <Segmented<PointSet> label={tr("Puntos visibles", "Visible points")} value={pointSet} onChange={setPointSet} options={[
+        {value:'valid',label:tr("Validación", "Validation")}, {value:'train',label:tr("Entrenamiento", "Training")}]}/>
+      <Slider label={tr("Coordenada horizontal de la cruz", "Crosshair horizontal coordinate")} min={domain.x0} max={domain.x1} step={0.1} value={probe.x} onChange={x => setProbe(p => ({...p, x}))} format={v => num(v,2)}/>
+      <Slider label={tr("Coordenada vertical de la cruz", "Crosshair vertical coordinate")} min={domain.y0} max={domain.y1} step={0.1} value={probe.y} onChange={y => setProbe(p => ({...p, y}))} format={v => num(v,2)}/>
     </>}
     readouts={<>
-      <Readout label="Exactitud de validación del modelo mostrado" value={pct(model.valid_accuracy,1)} emphasis/>
-      <Readout label="Probabilidad de la clase 1 en la cruz" value={pct(value,1)}/>
-      <Readout label="Sin mezcla / con mezcla en la cruz" value={`${pct(baseline,1)} / ${pct(mixedValue,1)}`}/>
+      <Readout label={tr("Exactitud de validación del modelo mostrado", "Displayed model validation accuracy")} value={pct(model.valid_accuracy,1)} emphasis/>
+      <Readout label={tr("Probabilidad de la clase 1 en la cruz", "Class 1 probability at the crosshair")} value={pct(value,1)}/>
+      <Readout label={tr("Sin mezcla / con mezcla en la cruz", "Without / with mixup at the crosshair")} value={`${pct(baseline,1)} / ${pct(mixedValue,1)}`}/>
     </>}>
-    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Cada mapa procede de una red entrenada por separado. Cambia de modelo y de intensidad para comparar; toca el plano para elegir un punto. Los colores se intensifican al alejarse de probabilidad 0,5.</p>
-    <svg viewBox="0 0 650 430" role="img" aria-label={`Frontera de dos lunas para ${view === 'base' ? 'el modelo sin mixup' : `mixup con alfa ${alpha}`}`} style={{display:'block',width:'100%',height:'auto',touchAction:'manipulation'}} onPointerDown={event => {
+    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{tr("Cada mapa procede de una red entrenada por separado. Cambia de modelo y de intensidad para comparar; toca el plano para elegir un punto. Los colores se intensifican al alejarse de probabilidad 0,5.", "Each map comes from a separately trained network. Change the model and strength to compare; tap the plane to choose a point. Colors intensify further from probability 0.5.")}</p>
+    <svg viewBox="0 0 650 430" role="img" aria-label={(locale === 'en' ? `Two-moons decision boundary for ${view === 'base' ? 'the model without mixup' : `mixup with alpha ${alpha}`}` : `Frontera de dos lunas para ${view === 'base' ? 'el modelo sin mixup' : `mixup con alfa ${alpha}`}`)} style={{display:'block',width:'100%',height:'auto',touchAction:'manipulation'}} onPointerDown={event => {
       const svg = event.currentTarget, matrix = svg.getScreenCTM();
       if (!matrix) return;
       const p = svg.createSVGPoint(); p.x = event.clientX; p.y = event.clientY;
@@ -81,7 +83,7 @@ export default function MixupDecisionBoundary() {
       {[-1,0,1,2].map(x => <text key={x} x={xCoord(x)} y="411" textAnchor="middle" fontSize="22" fill="var(--ink-2)">{x}</text>)}
       {[-1,0,1].map(y => <text key={y} x="47" y={yCoord(y)+7} textAnchor="end" fontSize="22" fill="var(--ink-2)">{y}</text>)}
     </svg>
-    <Legend items={[{label:'Clase 0',color:'var(--viz-1)'},{label:'Clase 1',color:'var(--viz-2)'}]}/>
-    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>La línea marca las celdas vecinas que cambian de clase, con umbral 0,5. La cruz está en ({num(probe.x,2)}, {num(probe.y,2)}). Cada red tiene 24 neuronas ocultas tanh; se entrenó durante 2400 pasos con la misma inicialización sobre 240 puntos y se evaluó en otros 80. Los datos, partición y pesos se guardan junto al interactivo. Es un experimento con una semilla, no una garantía de que mixup mejore la exactitud o produzca una rampa lineal.</p>
+    <Legend items={[{label:tr("Clase 0", "Class 0"),color:'var(--viz-1)'},{label:tr("Clase 1", "Class 1"),color:'var(--viz-2)'}]}/>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{tr("La línea marca las celdas vecinas que cambian de clase, con umbral 0,5. La cruz está en (", "The line marks neighboring cells that change class at a threshold of 0.5. The crosshair is at (")}{num(probe.x,2)}, {num(probe.y,2)}{tr("). Cada red tiene 24 neuronas ocultas tanh; se entrenó durante 2400 pasos con la misma inicialización sobre 240 puntos y se evaluó en otros 80. Los datos, partición y pesos se guardan junto al interactivo. Es un experimento con una semilla, no una garantía de que mixup mejore la exactitud o produzca una rampa lineal.", "). Each network has 24 tanh hidden neurons; it was trained for 2400 steps with the same initialization on 240 points and evaluated on another 80. Data, split and weights are stored alongside the interactive. This single-seed experiment does not guarantee that mixup improves accuracy or produces a linear ramp.")}</p>
   </Widget>;
 }

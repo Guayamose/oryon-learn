@@ -22,7 +22,8 @@ function factorial(n: number) {
   return f;
 }
 
-export default function UnstableRecurrence() {
+export default function UnstableRecurrence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [logDelta, setLogDelta] = useState(-18); // −18 significa δ = 0 (solo el redondeo de fl(1 − 1/e))
@@ -65,15 +66,16 @@ export default function UnstableRecurrence() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa reproducir y sigue $n$ paso a paso. Después perturba $I_0$ o acerca el punto de partida $N$ de la recurrencia hacia atrás."
+      hint={english ? 'Press play and follow $n$ step by step. Then perturb $I_0$ or move the backward recurrence starting point $N$ closer.' : 'Pulsa reproducir y sigue $n$ paso a paso. Después perturba $I_0$ o acerca el punto de partida $N$ de la recurrencia hacia atrás.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `n = ${s}`} />
-          <Slider label="Perturbación añadida a $I_0$" value={logDelta} min={-18} max={-6} step={0.25} onChange={setLogDelta} format={(v) => (v <= -17.99 ? 'ninguna' : sci(10 ** v, 2))} color={ROLE.v} />
-          <Slider label="Punto de partida $N$ hacia atrás" value={N} min={NMAX} max={45} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} color={ROLE.e2} />
+          <Player locale={locale} stepper={stepper} label={(s) => `n = ${s}`} />
+          <Slider label={english ? 'Perturbation added to $I_0$' : 'Perturbación añadida a $I_0$'} value={logDelta} min={-18} max={-6} step={0.25} onChange={setLogDelta} format={(v) => (v <= -17.99 ? (english ? 'none' : 'ninguna') : sci(10 ** v, 2))} color={ROLE.v} />
+          <Slider label={english ? 'Backward starting point $N$' : 'Punto de partida $N$ hacia atrás'} value={N} min={NMAX} max={45} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} color={ROLE.e2} />
           <Segmented
-            label="Valor inicial $I_N$"
+            label={english ? 'Initial value $I_N$' : 'Valor inicial $I_N$'}
             value={startMode}
             options={[
               { value: 'zero', label: '$0$' },
@@ -86,25 +88,25 @@ export default function UnstableRecurrence() {
       readouts={
         <>
           <Readout label="$n$" value={String(n)} />
-          <Readout label="$I_n$ de referencia" value={TRUTH[n].toPrecision(6)} />
-          <Readout label="Hacia delante" value={Math.abs(fwd[n]) < 1e4 ? fwd[n].toPrecision(6).replace('-', '−') : sci(fwd[n], 3)} color={ROLE.v} emphasis />
-          <Readout label="Hacia atrás" value={bwd[n].toPrecision(6)} color={ROLE.e2} emphasis />
-          <Readout label="Error inicial $e_0$" value={sci(e0, 3)} />
-          <Readout label="Error hacia delante" value={sci(errF[n], 2)} color={ROLE.v} />
-          <Readout label="Predicción $n!\,\abs{e_0}$" value={sci(factorial(n) * Math.abs(e0), 2)} />
-          <Readout label="Error hacia atrás" value={sci(errB[n], 2)} color={ROLE.e2} />
+          <Readout label={english ? 'Reference $I_n$' : '$I_n$ de referencia'} value={TRUTH[n].toPrecision(6)} />
+          <Readout label={english ? 'Forward' : 'Hacia delante'} value={Math.abs(fwd[n]) < 1e4 ? fwd[n].toPrecision(6).replace('-', '−') : sci(fwd[n], 3)} color={ROLE.v} emphasis />
+          <Readout label={english ? 'Backward' : 'Hacia atrás'} value={bwd[n].toPrecision(6)} color={ROLE.e2} emphasis />
+          <Readout label={english ? 'Initial error $e_0$' : 'Error inicial $e_0$'} value={sci(e0, 3)} />
+          <Readout label={english ? 'Forward error' : 'Error hacia delante'} value={sci(errF[n], 2)} color={ROLE.v} />
+          <Readout label={english ? 'Prediction $n!\\,\\abs{e_0}$' : 'Predicción $n!\\,\\abs{e_0}$'} value={sci(factorial(n) * Math.abs(e0), 2)} />
+          <Readout label={english ? 'Backward error' : 'Error hacia atrás'} value={sci(errB[n], 2)} color={ROLE.e2} />
           {firstNeg >= 0 && n >= firstNeg && (
             <Callout tone="warn">
-              <RichText text={`Hacia delante, $I_{${firstNeg}}$ sale negativo, pero el integrando es positivo. Con 1 % de error como umbral, la recurrencia es útil solo hasta $n = ${lastOk}$.`} />
+              <RichText text={english ? `Forward, $I_{${firstNeg}}$ becomes negative, but the integrand is positive. With 1% error as threshold, the recurrence is useful only up to $n = ${lastOk}$.` : `Hacia delante, $I_{${firstNeg}}$ sale negativo, pero el integrando es positivo. Con 1 % de error como umbral, la recurrencia es útil solo hasta $n = ${lastOk}$.`} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="Valores calculados de $I_n$ (los que se salen de la ventana se marcan en el borde)" />
+        <RichText text={english ? 'Computed values of $I_n$ (values outside the window are marked at its edge)' : 'Valores calculados de $I_n$ (los que se salen de la ventana se marcan en el borde)'} />
       </div>
-      <Plot x={[narrow ? -5 : -2.2, NMAX + 0.6]} y={[yLo - 0.08, yHi + 0.08]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 4 }} ariaLabel="Valores de I_n calculados hacia delante y hacia atrás">
+      <Plot x={[narrow ? -5 : -2.2, NMAX + 0.6]} y={[yLo - 0.08, yHi + 0.08]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 4 }} ariaLabel={english ? 'Forward and backward computed values of I_n' : 'Valores de I_n calculados hacia delante y hacia atrás'}>
         {[0, 0.25, 0.5].map((v) => (
           <g key={v}>
             <Segment from={[0, v]} to={[NMAX, v]} color={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} width={1} />
@@ -129,9 +131,9 @@ export default function UnstableRecurrence() {
         ))}
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Error absoluto $\abs{\hat I_n - I_n}$ en escala logarítmica" />
+        <RichText text={english ? 'Absolute error $\\abs{\\hat I_n - I_n}$ on a logarithmic scale' : 'Error absoluto $\\abs{\\hat I_n - I_n}$ en escala logarítmica'} />
       </div>
-      <Plot x={[narrow ? -5 : -2.2, NMAX + 0.6]} y={[-19, 11]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 4 }} ariaLabel="Error absoluto de las dos recurrencias en escala logarítmica">
+      <Plot x={[narrow ? -5 : -2.2, NMAX + 0.6]} y={[-19, 11]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 4 }} ariaLabel={english ? 'Absolute error of both recurrences on a logarithmic scale' : 'Error absoluto de las dos recurrencias en escala logarítmica'}>
         {[-16, -12, -8, -4, 0, 4, 8].map((e) => (
           <g key={e}>
             <Segment from={[0, e]} to={[NMAX, e]} color="var(--viz-grid)" width={1} />
@@ -150,10 +152,10 @@ export default function UnstableRecurrence() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'hacia delante, $\\hat I_n = 1 - n\\hat I_{n-1}$', color: ROLE.v, kind: 'line' },
-            { label: 'predicción $n!\\,\\abs{e_0}$', color: ROLE.v, kind: 'dash' },
-            { label: 'hacia atrás, $\\hat I_{n-1} = (1 - \\hat I_n)/n$', color: ROLE.e2, kind: 'line' },
-            { label: '$I_n$ de referencia', color: 'var(--ink-2)', kind: 'dash' },
+            { label: english ? 'forward, $\\hat I_n = 1 - n\\hat I_{n-1}$' : 'hacia delante, $\\hat I_n = 1 - n\\hat I_{n-1}$', color: ROLE.v, kind: 'line' },
+            { label: english ? 'prediction $n!\\,\\abs{e_0}$' : 'predicción $n!\\,\\abs{e_0}$', color: ROLE.v, kind: 'dash' },
+            { label: english ? 'backward, $\\hat I_{n-1} = (1 - \\hat I_n)/n$' : 'hacia atrás, $\\hat I_{n-1} = (1 - \\hat I_n)/n$', color: ROLE.e2, kind: 'line' },
+            { label: english ? 'reference $I_n$' : '$I_n$ de referencia', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

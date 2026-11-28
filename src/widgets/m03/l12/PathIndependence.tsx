@@ -88,7 +88,8 @@ function polyline(b: Bez, n = 90): Vec2[] {
   return Array.from({ length: n + 1 }, (_, i) => bezPos(b, i / n));
 }
 
-export default function PathIndependence() {
+export default function PathIndependence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fk, setFk] = useState<FKey>('vortex');
   const [A, setA] = useState<Vec2>(A0);
   const [B, setB] = useState<Vec2>(B0);
@@ -142,43 +143,44 @@ export default function PathIndependence() {
   };
 
   let note: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (res.bad1 || res.bad2) note = { tone: 'warn', text: 'Un camino pasa casi por el origen, donde el campo no está definido: el trabajo no existe.' };
+  if (res.bad1 || res.bad2) note = { tone: 'warn', text: (en ? 'A path passes very close to the origin, where the field is undefined: work does not exist.' : 'Un camino pasa casi por el origen, donde el campo no está definido: el trabajo no existe.') };
   else if (fk === 'vortex')
     note =
       res.turns === 0
-        ? { tone: 'good', text: 'El lazo $P_1 - P_2$ no rodea el agujero: aunque $F$ no sea un gradiente en el plano perforado, los dos trabajos coinciden. Haz que un camino pase por cada lado del origen.' }
-        : { tone: 'warn', text: `El lazo rodea el origen ${Math.abs(res.turns)} ${Math.abs(res.turns) === 1 ? 'vez' : 'veces'}: $W_1 - W_2 = 2\\pi \\cdot (${res.turns})$ aunque $\\operatorname{rot}F = 0$ en todo el dominio. El dominio no es simplemente conexo.` };
-  else if (fk === 'rot') note = { tone: 'warn', text: 'Con $\\operatorname{rot}F = 2$ el trabajo depende del camino: la diferencia es $2 \\times$ el área del lazo (teorema de Green). Si los caminos se cruzan, las áreas se restan.' };
-  else note = { tone: 'good', text: 'Es un gradiente: $W_1 = W_2 = f(B) - f(A)$ para cualesquiera caminos. Mueve los puntos de control y las curvas acumuladas cambian, pero acaban en la misma altura.' };
+        ? { tone: 'good', text: (en ? 'The loop $P_1 - P_2$ does not enclose the hole: although $F$ is not a gradient on the punctured plane, the two works agree. Send one path on each side of the origin.' : 'El lazo $P_1 - P_2$ no rodea el agujero: aunque $F$ no sea un gradiente en el plano perforado, los dos trabajos coinciden. Haz que un camino pase por cada lado del origen.') }
+        : { tone: 'warn', text: en ? `The loop winds around the origin ${Math.abs(res.turns)} ${Math.abs(res.turns) === 1 ? 'time' : 'times'}: $W_1 - W_2 = 2\\pi \\cdot (${res.turns})$ although $\\operatorname{rot}F = 0$ throughout the domain. The domain is not simply connected.` : `El lazo rodea el origen ${Math.abs(res.turns)} ${Math.abs(res.turns) === 1 ? 'vez' : 'veces'}: $W_1 - W_2 = 2\\pi \\cdot (${res.turns})$ aunque $\\operatorname{rot}F = 0$ en todo el dominio. El dominio no es simplemente conexo.` };
+  else if (fk === 'rot') note = { tone: 'warn', text: (en ? 'With $\\operatorname{rot}F = 2$ work depends on the path: the difference is $2 \\times$ the loop area (Green’s theorem). If paths cross, areas subtract.' : 'Con $\\operatorname{rot}F = 2$ el trabajo depende del camino: la diferencia es $2 \\times$ el área del lazo (teorema de Green). Si los caminos se cruzan, las áreas se restan.') };
+  else note = { tone: 'good', text: (en ? 'This is a gradient: $W_1 = W_2 = f(B) - f(A)$ for any paths. Move the control points and the accumulated curves change, but end at the same height.' : 'Es un gradiente: $W_1 = W_2 = f(B) - f(A)$ para cualesquiera caminos. Mueve los puntos de control y las curvas acumuladas cambian, pero acaban en la misma altura.') };
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra $A$, $B$ y los puntos de control de cada camino. Con el vórtice, lleva un camino por encima del origen y otro por debajo; después pasa ambos por el mismo lado."
+      hint={en ? "Drag $A$, $B$ and each path’s control points. With the vortex, take one path above the origin and the other below; then pass both on the same side." : "Arrastra $A$, $B$ y los puntos de control de cada camino. Con el vórtice, lleva un camino por encima del origen y otro por debajo; después pasa ambos por el mismo lado."}
       controls={
         <>
-          <Select label="Campo" value={fk} options={(Object.keys(FIELDS) as FKey[]).map((k) => ({ value: k, label: FIELDS[k].label }))} onChange={setFk} />
+          <Select label={en ? "Field" : "Campo"} value={fk} options={(Object.keys(FIELDS) as FKey[]).map((k) => ({ value: k, label: en ? ({ vortex: 'Vortex (−y, x)/(x² + y²) on the punctured plane', poly: 'Gradient: (2xy, x²), potential x²y', score: 'Gradient: mixture score, ∇log p', rot: 'Rotation (−y, x): curl F = 2' } as const)[k] : FIELDS[k].label }))} onChange={setFk} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={oppositeSides}>Caminos en lados opuestos</Button>
-            <Button onClick={sameSide}>Camino 2 por arriba</Button>
+            <Button onClick={oppositeSides}>{en ? 'Paths on opposite sides' : 'Caminos en lados opuestos'}</Button>
+            <Button onClick={sameSide}>{en ? 'Path 2 above' : 'Camino 2 por arriba'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label={'Trabajo $W_1$ (camino 1)'} value={res.w1 ? num(res.w1.total, 4) : 's/d'} color={C1} />
-          <Readout label={'Trabajo $W_2$ (camino 2)'} value={res.w2 ? num(res.w2.total, 4) : 's/d'} color={C2} />
-          <Readout label={'$W_1 - W_2$ (circulación del lazo)'} value={Number.isFinite(diff) ? num(diff, 4) : 's/d'} emphasis />
+          <Readout label={(en ? 'Work $W_1$ (path 1)' : 'Trabajo $W_1$ (camino 1)')} value={res.w1 ? num(res.w1.total, 4) : (en ? 'n/a' : 's/d')} color={C1} />
+          <Readout label={(en ? 'Work $W_2$ (path 2)' : 'Trabajo $W_2$ (camino 2)')} value={res.w2 ? num(res.w2.total, 4) : (en ? 'n/a' : 's/d')} color={C2} />
+          <Readout label={(en ? '$W_1 - W_2$ (loop circulation)' : '$W_1 - W_2$ (circulación del lazo)')} value={Number.isFinite(diff) ? num(diff, 4) : (en ? 'n/a' : 's/d')} emphasis />
           {pot !== null && <Readout label={'$f(B) - f(A)$'} value={num(pot, 4)} />}
-          {fk === 'rot' && <Readout label={'$2 \\times$ área orientada del lazo'} value={num(2 * res.loopArea, 4)} />}
-          {fk === 'vortex' && <Readout label={'$2\\pi \\times$ vueltas alrededor del origen'} value={num(2 * Math.PI * res.turns, 4)} />}
+          {fk === 'rot' && <Readout label={(en ? '$2 \\times$ oriented loop area' : '$2 \\times$ área orientada del lazo')} value={num(2 * res.loopArea, 4)} />}
+          {fk === 'vortex' && <Readout label={(en ? '$2\\pi \\times$ turns around the origin' : '$2\\pi \\times$ vueltas alrededor del origen')} value={num(2 * Math.PI * res.turns, 4)} />}
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-LX, LX]} y={[-LY, LY]} ticks={false} grid={false} axes={false} ariaLabel="Dos caminos de A a B en un campo vectorial">
+      <Plot x={[-LX, LX]} y={[-LY, LY]} ticks={false} grid={false} axes={false} ariaLabel={en ? "Two paths from A to B in a vector field" : "Dos caminos de A a B en un campo vectorial"}>
         {spec.pot && spec.levels && <Contours f={(x, y) => spec.pot!([x, y])} levels={spec.levels} color="var(--viz-axis)" width={1} resolution={110} />}
         <SafeField f={spec.F} step={0.6} scale={0.5} color="var(--ink-3)" />
         {spec.hole && (
@@ -203,16 +205,16 @@ export default function PathIndependence() {
         <Curve points={polyline(b2)} color={C2} width={3} />
         <Arrow from={bezPos(b1, 0.47)} to={bezPos(b1, 0.55)} color={C1} width={3} headSize={11} />
         <Arrow from={bezPos(b2, 0.47)} to={bezPos(b2, 0.55)} color={C2} width={3} headSize={11} />
-        <Draggable value={c1} onChange={(p) => setC1(clampP(p))} color={C1} r={5} snap={0.05} name="Control 1 del camino 1" />
-        <Draggable value={d1} onChange={(p) => setD1(clampP(p))} color={C1} r={5} snap={0.05} name="Control 2 del camino 1" />
-        <Draggable value={c2} onChange={(p) => setC2(clampP(p))} color={C2} r={5} snap={0.05} name="Control 1 del camino 2" />
-        <Draggable value={d2} onChange={(p) => setD2(clampP(p))} color={C2} r={5} snap={0.05} name="Control 2 del camino 2" />
-        <Draggable value={A} onChange={(p) => setA(clampP(p))} color="var(--ink)" r={7} label="A" labelOffset={[-14, -14]} snap={0.05} name="Punto A" />
-        <Draggable value={B} onChange={(p) => setB(clampP(p))} color="var(--ink)" r={7} label="B" labelOffset={[14, -14]} snap={0.05} name="Punto B" />
+        <Draggable value={c1} onChange={(p) => setC1(clampP(p))} color={C1} r={5} snap={0.05} name={en ? "Path 1 control 1" : "Control 1 del camino 1"} />
+        <Draggable value={d1} onChange={(p) => setD1(clampP(p))} color={C1} r={5} snap={0.05} name={en ? "Path 1 control 2" : "Control 2 del camino 1"} />
+        <Draggable value={c2} onChange={(p) => setC2(clampP(p))} color={C2} r={5} snap={0.05} name={en ? "Path 2 control 1" : "Control 1 del camino 2"} />
+        <Draggable value={d2} onChange={(p) => setD2(clampP(p))} color={C2} r={5} snap={0.05} name={en ? "Path 2 control 2" : "Control 2 del camino 2"} />
+        <Draggable value={A} onChange={(p) => setA(clampP(p))} color="var(--ink)" r={7} label="A" labelOffset={[-14, -14]} snap={0.05} name={en ? "Point A" : "Punto A"} />
+        <Draggable value={B} onChange={(p) => setB(clampP(p))} color="var(--ink)" r={7} label="B" labelOffset={[14, -14]} snap={0.05} name={en ? "Point B" : "Punto B"} />
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
-        <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>Trabajo acumulado desde A (eje horizontal: fracción del camino recorrida)</div>
-        <Plot x={[0, 1]} y={cumRange} equal={false} height={150} grid="major" xStep={0.25} margin={{ left: 34, bottom: 22, top: 8, right: 10 }} ariaLabel="Trabajo acumulado a lo largo de cada camino">
+        <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>{en ? 'Work accumulated from A (horizontal axis: fraction of path traversed)' : 'Trabajo acumulado desde A (eje horizontal: fracción del camino recorrida)'}</div>
+        <Plot x={[0, 1]} y={cumRange} equal={false} height={150} grid="major" xStep={0.25} margin={{ left: 34, bottom: 22, top: 8, right: 10 }} ariaLabel={en ? "Work accumulated along each path" : "Trabajo acumulado a lo largo de cada camino"}>
           {pot !== null && <Segment from={[0, pot]} to={[1, pot]} color="var(--ink-2)" width={1.2} dashed />}
           {res.w1 && <Curve points={res.w1.cum.map((v, i) => [i / 100, v] as Vec2)} color={C1} width={2.5} />}
           {res.w2 && <Curve points={res.w2.cum.map((v, i) => [i / 100, v] as Vec2)} color={C2} width={2.5} />}
@@ -221,12 +223,12 @@ export default function PathIndependence() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'camino 1: $W_1 = \\int_{P_1} \\vb{F}\\cdot\\dd\\vb{r}$', color: C1, kind: 'line' },
-            { label: 'camino 2: $W_2$', color: C2, kind: 'line' },
+            { label: en ? 'path 1: $W_1 = \\int_{P_1} \\vb{F}\\cdot\\dd\\vb{r}$' : 'camino 1: $W_1 = \\int_{P_1} \\vb{F}\\cdot\\dd\\vb{r}$', color: C1, kind: 'line' },
+            { label: en ? 'path 2: $W_2$' : 'camino 2: $W_2$', color: C2, kind: 'line' },
             ...(spec.pot
               ? [
-                  { label: 'abajo, discontinua: $f(B) - f(A)$', color: 'var(--ink-2)', kind: 'dash' as const },
-                  { label: 'curvas de nivel del potencial', color: 'var(--viz-axis)', kind: 'line' as const },
+                  { label: en ? 'below, dashed: $f(B) - f(A)$' : 'abajo, discontinua: $f(B) - f(A)$', color: 'var(--ink-2)', kind: 'dash' as const },
+                  { label: en ? 'potential contours' : 'curvas de nivel del potencial', color: 'var(--viz-axis)', kind: 'line' as const },
                 ]
               : []),
           ]}

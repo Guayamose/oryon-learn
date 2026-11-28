@@ -48,7 +48,8 @@ const formatTime = (value: number) => value < 100 ? num(value, 2) : fmtCount(val
 const formatMode = (value: number) => value > 0 && value < 0.0001 ? value.toExponential(2) : num(value, 4);
 
 /** Modos diagonales de una red lineal equilibrada, no una red arbitraria. */
-export default function DeepLinearDynamics() {
+export default function DeepLinearDynamics({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [depth, setDepth] = useState(3);
   const [initial, setInitial] = useState(0.2);
   const [progress, setProgress] = useState(60);
@@ -69,26 +70,26 @@ export default function DeepLinearDynamics() {
   const ticks = [0, 0.5, 1];
 
   return <Widget layout="bottom"
-    hint="Cambia profundidad y escala inicial; mueve el marcador para leer cada modo durante el aprendizaje."
+    hint={en ? 'Change depth and initial scale; move the marker to read each mode during learning.' : 'Cambia profundidad y escala inicial; mueve el marcador para leer cada modo durante el aprendizaje.'}
     onReset={() => { setDepth(3); setInitial(0.2); setProgress(60); }}
     controls={<>
-      <Slider label="Número de matrices L" min={2} max={8} step={1} value={depth} onChange={setDepth} />
-      <Slider label="Peso inicial por capa a₀" min={0.1} max={0.4} step={0.05} value={initial} onChange={setInitial} format={v => num(v, 2)} />
-      <Slider label="Posición del marcador" min={0} max={100} step={1} value={progress} onChange={setProgress} format={v => v + ' % del eje'} />
+      <Slider label={en ? 'Number of matrices L' : 'Número de matrices L'} min={2} max={8} step={1} value={depth} onChange={setDepth} />
+      <Slider label={en ? 'Initial weight per layer a₀' : 'Peso inicial por capa a₀'} min={0.1} max={0.4} step={0.05} value={initial} onChange={setInitial} format={v => num(v, 2)} />
+      <Slider label={en ? 'Marker position' : 'Posición del marcador'} min={0} max={100} step={1} value={progress} onChange={setProgress} format={v => v + (en ? ' % of axis' : ' % del eje')} />
     </>}
     readouts={<>
-      <Readout label="Tiempo del marcador" value={formatTime(currentTime)} />
-      <Readout label="Modo objetivo 1" value={formatMode(current[0])} color={COLORS[0]} />
-      <Readout label="Modo objetivo 0,5" value={formatMode(current[1])} color={COLORS[1]} />
-      <Readout label="Modo objetivo 0,25" value={formatMode(current[2])} color={COLORS[2]} />
+      <Readout label={en ? 'Marker time' : 'Tiempo del marcador'} value={formatTime(currentTime)} />
+      <Readout label={en ? 'Target mode 1' : 'Modo objetivo 1'} value={formatMode(current[0])} color={COLORS[0]} />
+      <Readout label={en ? 'Target mode 0.5' : 'Modo objetivo 0,5'} value={formatMode(current[1])} color={COLORS[1]} />
+      <Readout label={en ? 'Target mode 0.25' : 'Modo objetivo 0,25'} value={formatMode(current[2])} color={COLORS[2]} />
     </>}
   >
     <div style={{ padding: '0.4rem 0.55rem', color: 'var(--ink-2)' }}>
-      <p style={{ margin: '0 0 0.6rem' }}>Una red lineal aprende una matriz diagonal con modos objetivo 1, 0,5 y 0,25. Las entradas están blanqueadas y las L matrices empiezan diagonales, alineadas y equilibradas, con a₀ positivo en cada capa. Son hipótesis de este modelo, no una descripción de toda red profunda.</p>
-      <div style={{ fontSize: 'var(--text-xs)', marginBottom: '0.4rem' }}>Eje vertical: intensidad aprendida u de cada modo</div>
+      <p style={{ margin: '0 0 0.6rem' }}>{en ? 'A linear network learns a diagonal matrix with target modes 1, 0.5, and 0.25. Inputs are whitened and the L matrices start diagonal, aligned, and balanced, with positive a₀ in each layer. These are assumptions of this model, not a description of every deep network.' : 'Una red lineal aprende una matriz diagonal con modos objetivo 1, 0,5 y 0,25. Las entradas están blanqueadas y las L matrices empiezan diagonales, alineadas y equilibradas, con a₀ positivo en cada capa. Son hipótesis de este modelo, no una descripción de toda red profunda.'}</p>
+      <div style={{ fontSize: 'var(--text-xs)', marginBottom: '0.4rem' }}>{en ? 'Vertical axis: learned strength u of each mode' : 'Eje vertical: intensidad aprendida u de cada modo'}</div>
       <div ref={chartRef} style={{ width: '100%', minWidth: 0 }}>
-        <Legend items={STRENGTHS.map((s, i) => ({ label: 'Objetivo ' + num(s, 2), color: COLORS[i], kind: 'line' as const }))} />
-        <svg viewBox={'0 0 ' + width + ' ' + height} width={width} height={height} role="img" aria-label="Intensidad aprendida de tres modos en función del tiempo de flujo de gradiente" style={{ display: 'block', width: '100%', height: 'auto' }}>
+        <Legend items={STRENGTHS.map((s, i) => ({ label: (en ? 'Target ' : 'Objetivo ') + num(s, 2), color: COLORS[i], kind: 'line' as const }))} />
+        <svg viewBox={'0 0 ' + width + ' ' + height} width={width} height={height} role="img" aria-label={en ? 'Learned strength of three modes versus gradient-flow time' : 'Intensidad aprendida de tres modos en función del tiempo de flujo de gradiente'} style={{ display: 'block', width: '100%', height: 'auto' }}>
           {[0, 0.25, 0.5, 0.75, 1].map(y => <g key={y}>
             <line x1={left} x2={width-right} y1={r2(sy(y))} y2={r2(sy(y))} stroke="var(--line)" />
             <text x={left-7} y={r2(sy(y)+4)} textAnchor="end" fill="var(--ink-2)" fontSize={11}>{num(y, 2)}</text>
@@ -98,12 +99,12 @@ export default function DeepLinearDynamics() {
           {paths.map((path, i) => <path key={i} d={path} fill="none" stroke={COLORS[i]} strokeWidth={2.25} />)}
           <line x1={r2(sx(progress/100))} x2={r2(sx(progress/100))} y1={top} y2={height-bottom} stroke="var(--ink-3)" strokeDasharray="3 3" />
           {current.map((u, i) => <circle key={i} cx={r2(sx(progress/100))} cy={r2(sy(u))} r={3.5} fill={COLORS[i]} />)}
-          <text x={r2((left+width-right)/2)} y={height-3} textAnchor="middle" fill="var(--ink-2)" fontSize={11}>Tiempo t, escala log(1 + t)</text>
+          <text x={r2((left+width-right)/2)} y={height-3} textAnchor="middle" fill="var(--ink-2)" fontSize={11}>{en ? 'Time t, log(1 + t) scale' : 'Tiempo t, escala log(1 + t)'}</text>
         </svg>
       </div>
-      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0' }}>El tiempo es el del flujo de gradiente, no segundos ni pasos de una ejecución. El eje usa log(1 + t) para incluir t = 0; su extremo cambia con los controles y llega a {formatTime(model.horizon)}, cuando el modo más lento alcanza el 99 % de su objetivo.</p>
-      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0' }}>Para cada modo, u = aᴸ y la pérdida es (u − s)²/2. Con todas sus capas iguales, el flujo exacto satisface du/dt = L·u^(2 − 2/L)(s − u). Integramos esa ecuación mediante cuadratura y usamos el mismo tiempo para los tres modos.</p>
-      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0 0' }}>Con L = 2 la solución es una logística; para L mayor la ecuación es distinta. Un a₀ menor puede prolongar mucho la meseta. Inicializar exactamente en cero deja el modo bloqueado para L ≥ 2. Una inicialización no alineada, datos correlacionados o pasos discretos grandes pueden producir otra dinámica.</p>
+      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0' }}>{en ? 'Time is gradient-flow time, not seconds or execution steps. The axis uses log(1 + t) to include t = 0; its endpoint changes with the controls and reaches ' : 'El tiempo es el del flujo de gradiente, no segundos ni pasos de una ejecución. El eje usa log(1 + t) para incluir t = 0; su extremo cambia con los controles y llega a '}{formatTime(model.horizon)}, {en ? 'when the slowest mode reaches 99% of its target.' : 'cuando el modo más lento alcanza el 99 % de su objetivo.'}</p>
+      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0' }}>{en ? 'For each mode, u = aᴸ and loss is (u − s)²/2. With all its layers equal, exact flow satisfies du/dt = L·u^(2 − 2/L)(s − u). We integrate that equation by quadrature and use the same time for all three modes.' : 'Para cada modo, u = aᴸ y la pérdida es (u − s)²/2. Con todas sus capas iguales, el flujo exacto satisface du/dt = L·u^(2 − 2/L)(s − u). Integramos esa ecuación mediante cuadratura y usamos el mismo tiempo para los tres modos.'}</p>
+      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0 0' }}>{en ? 'For L = 2 the solution is logistic; for larger L the equation differs. Smaller a₀ can greatly extend the plateau. Initializing exactly at zero leaves the mode stuck for L ≥ 2. Unaligned initialization, correlated data, or large discrete steps can yield different dynamics.' : 'Con L = 2 la solución es una logística; para L mayor la ecuación es distinta. Un a₀ menor puede prolongar mucho la meseta. Inicializar exactamente en cero deja el modo bloqueado para L ≥ 2. Una inicialización no alineada, datos correlacionados o pasos discretos grandes pueden producir otra dinámica.'}</p>
     </div>
   </Widget>;
 }

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Legend, Plot, Curve, Segment, usePlot, rng, num, r2 } from '@/widgets/kit';
 
@@ -65,7 +67,8 @@ function ChartLabels({ xEnd, yMin, yMax, time, showBottom = true }: { xEnd: numb
 }
 
 /** Compara las leyes de paseos centrados con las leyes límite brownianas. */
-export default function DonskerConvergence() {
+export default function DonskerConvergence({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [law, setLaw] = useState<Law>('signs');
   const [power, setPower] = useState(6);
   const [seed, setSeed] = useState(1);
@@ -90,37 +93,37 @@ export default function DonskerConvergence() {
   const atOne = empiricalCdf(result.maxima, 1);
   const belowHalf = empiricalCdf(result.positives, 0.5);
 
-  return <Widget layout="bottom" hint="Cambia la ley y el número de pasos. Compara la función de distribución del máximo o del tiempo positivo con su límite browniano."
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia la ley y el número de pasos. Compara la función de distribución del máximo o del tiempo positivo con su límite browniano.")}
     onReset={() => { setLaw('signs'); setPower(6); setSeed(1); setStatistic('maximum'); }}
     controls={<>
-      <Segmented label="Ley de cada incremento" value={law} onChange={setLaw} options={[{ value: 'signs', label: '±1' }, { value: 'uniform', label: 'Uniforme' }, { value: 'skewed', label: 'Asimétrica' }]} />
-      <Slider label="Exponente k: n = 2ᵏ" value={power} min={4} max={9} step={1} onChange={setPower} />
-      <Segmented label="Distribución" value={statistic} onChange={setStatistic} options={[{ value: 'maximum', label: 'Máximo' }, { value: 'positive', label: 'Tiempo positivo' }]} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={5} step={1} onChange={setSeed} />
+      <Segmented label={tr("Ley de cada incremento")} value={law} onChange={setLaw} options={[{ value: 'signs', label: '±1' }, { value: 'uniform', label: tr("Uniforme") }, { value: 'skewed', label: tr("Asimétrica") }]} />
+      <Slider label={tr("Exponente k: n = 2ᵏ")} value={power} min={4} max={9} step={1} onChange={setPower} />
+      <Segmented label={tr("Distribución")} value={statistic} onChange={setStatistic} options={[{ value: 'maximum', label: tr("Máximo") }, { value: 'positive', label: tr("Tiempo positivo") }]} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={5} step={1} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="Pasos por trayectoria" value={String(n)} />
-      <Readout label="Trayectorias simuladas" value={String(REPLICAS)} />
-      <Readout label="Media del estadístico" value={num(mean, 3)} emphasis />
-      <Readout label="Máximo ≤ 1: proporción" value={num(atOne, 3)} />
-      <Readout label="Tiempo positivo ≤ 0,5: proporción" value={num(belowHalf, 3)} />
+      <Readout label={tr("Pasos por trayectoria")} value={String(n)} />
+      <Readout label={tr("Trayectorias simuladas")} value={String(REPLICAS)} />
+      <Readout label={tr("Media del estadístico")} value={num(mean, 3)} emphasis />
+      <Readout label={tr("Máximo ≤ 1: proporción")} value={num(atOne, 3)} />
+      <Readout label={tr("Tiempo positivo ≤ 0,5: proporción")} value={num(belowHalf, 3)} />
     </>}>
-    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Primera de {REPLICAS} trayectorias: suma de n incrementos dividida por √n e interpolada linealmente en el intervalo [0, 1].</p>
-    <Legend items={[{ label: 'Paseo interpolado', color: 'var(--viz-1)', kind: 'line' }, { label: 'Nivel cero', color: 'var(--viz-2)', kind: 'line' }]} />
-    <Plot x={[0, 1]} y={[lower - 0.14 * (upper - lower), upper]} height={190} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Una trayectoria del paseo reescalado">
+    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Primera de")}{" "}{REPLICAS} {""}{tr("trayectorias: suma de n incrementos dividida por √n e interpolada linealmente en el intervalo [0, 1].")}{""}</p>
+    <Legend items={[{ label: tr("Paseo interpolado"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Nivel cero"), color: 'var(--viz-2)', kind: 'line' }]} />
+    <Plot x={[0, 1]} y={[lower - 0.14 * (upper - lower), upper]} height={190} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Una trayectoria del paseo reescalado")}>
       <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-2)" width={1} dashed />
       <Curve points={result.path} color="var(--viz-1)" width={1.8} />
       <ChartLabels xEnd={1} yMin={lower} yMax={upper} time />
     </Plot>
-    <p style={{ margin: '0.5rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Funciones de distribución acumulada evaluadas en una rejilla y unidas por segmentos: para cada x, proporción de trayectorias cuyo {statistic === 'maximum' ? 'máximo es menor o igual que x' : 'tiempo positivo es menor o igual que x'}.</p>
-    <Legend items={[{ label: 'Paseos simulados', color: 'var(--viz-1)', kind: 'line' }, { label: statistic === 'maximum' ? 'Máximo browniano' : 'Ley del arcoseno', color: 'var(--viz-2)', kind: 'line' }]} />
-    <Plot x={[0, end]} y={[-0.14, 1.05]} height={205} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Distribución empírica y referencia browniana">
+    <p style={{ margin: '0.5rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Funciones de distribución acumulada evaluadas en una rejilla y unidas por segmentos: para cada x, proporción de trayectorias cuyo")}{" "}{statistic === 'maximum' ? tr("máximo es menor o igual que x") : tr("tiempo positivo es menor o igual que x")}.</p>
+    <Legend items={[{ label: tr("Paseos simulados"), color: 'var(--viz-1)', kind: 'line' }, { label: statistic === 'maximum' ? tr("Máximo browniano") : tr("Ley del arcoseno"), color: 'var(--viz-2)', kind: 'line' }]} />
+    <Plot x={[0, end]} y={[-0.14, 1.05]} height={205} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Distribución empírica y referencia browniana")}>
       <Curve points={empirical} color="var(--viz-1)" width={2} />
       <Curve points={theoretical} color="var(--viz-2)" width={2} />
       <ChartLabels xEnd={end} yMin={0} yMax={1} time={false} showBottom={false} />
     </Plot>
-    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Los incrementos son independientes: ±1 con probabilidad 1/2; uniforme en [−√3, √3]; o 2 con probabilidad 1/5 y −1/2 con probabilidad 4/5. En los tres casos la media es 0 y la varianza 1. La semilla fija reproduce la muestra; aumentar n no hace que cada trayectoria individual sea un browniano.</p>
-    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El máximo de la interpolación lineal se alcanza en un nodo. El tiempo positivo suma la fracción de cada tramo situada estrictamente por encima de cero; los cruces se interpolan y un tramo idénticamente cero no cuenta. En mallas finitas hay discrepancias y variación Monte Carlo.</p>
-    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Para el límite browniano estándar en [0, 1], P(máximo≤x)=2Φ(x)−1 si x≥0; la calculamos por cuadratura numérica. El tiempo positivo tiene CDF 2 arcsen(√x)/π para 0≤x≤1. El teorema asegura convergencia en distribución, no igualdad exacta en n finito.</p>
+    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Los incrementos son independientes: ±1 con probabilidad 1/2; uniforme en [−√3, √3]; o 2 con probabilidad 1/5 y −1/2 con probabilidad 4/5. En los tres casos la media es 0 y la varianza 1. La semilla fija reproduce la muestra; aumentar n no hace que cada trayectoria individual sea un browniano.")}{""}</p>
+    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El máximo de la interpolación lineal se alcanza en un nodo. El tiempo positivo suma la fracción de cada tramo situada estrictamente por encima de cero; los cruces se interpolan y un tramo idénticamente cero no cuenta. En mallas finitas hay discrepancias y variación Monte Carlo.")}{""}</p>
+    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Para el límite browniano estándar en [0, 1], P(máximo≤x)=2Φ(x)−1 si x≥0; la calculamos por cuadratura numérica. El tiempo positivo tiene CDF 2 arcsen(√x)/π para 0≤x≤1. El teorema asegura convergencia en distribución, no igualdad exacta en n finito.")}{""}</p>
   </Widget>;
 }

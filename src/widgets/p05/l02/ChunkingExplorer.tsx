@@ -79,7 +79,14 @@ const repeated = (chunks: Interval[]) => chunks.reduce((t, c) => t + c.end - c.s
 const pct = (v: number) => `${Math.round(100 * v)} %`;
 
 /** Compara ventanas fijas con empaquetado de frases completas sobre un extracto real del resumen de RAG. */
-export default function ChunkingExplorer() {
+export default function ChunkingExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const questionLabels = [
+    'What serves as non-parametric memory in RAG?',
+    'What remains the same throughout the sequence in the first formulation?',
+    'Which RAG variants are fine-tuned and evaluated on knowledge-intensive tasks? (“our models” refers to the preceding sentence)',
+    'On how many open-domain QA tasks is state of the art achieved?',
+  ];
   const [size, setSize] = useState(DEFAULT_SIZE);
   const [overlap, setOverlap] = useState(DEFAULT_OVERLAP);
   const [ref, width] = useWidth<HTMLDivElement>();
@@ -104,29 +111,29 @@ export default function ChunkingExplorer() {
   const chunkRows = (chunks: Interval[], top: number, color: string, name: string) => chunks.map((c, i) => <g key={`${name}${i}`}>
     <text x={left - 5} y={r2(top + i * row + 8)} textAnchor="end" fill="var(--ink-2)" fontSize="10">{i + 1}</text>
     <rect x={x(c.start)} y={r2(top + i * row)} width={r2(x(c.end) - x(c.start))} height={bar} fill={color} opacity={0.8}>
-      <title>{`${name} ${i + 1}: palabras ${c.start} a ${c.end - 1} (${c.end - c.start})`}</title>
+      <title>{english ? `${name} ${i + 1}: words ${c.start} to ${c.end - 1} (${c.end - c.start})` : `${name} ${i + 1}: palabras ${c.start} a ${c.end - 1} (${c.end - c.start})`}</title>
     </rect>
   </g>);
 
   return <Widget layout="bottom" onReset={reset}
-    hint="La referencia 3 cruza el final de la frase 2. Con 40 y 8 la ventana fija la conserva por azar y el corte por frases no; prueba tamaño 64 con solapamiento 27 o más."
+    hint={english ? 'Reference 3 crosses the end of sentence 2. With 40 and 8 the fixed window preserves it by chance while sentence chunking does not; try size 64 with overlap 27 or more.' : 'La referencia 3 cruza el final de la frase 2. Con 40 y 8 la ventana fija la conserva por azar y el corte por frases no; prueba tamaño 64 con solapamiento 27 o más.'}
     controls={<>
-      <Slider label="Tamaño máximo (palabras)" value={size} min={12} max={80} step={1} format={(v) => String(v)} onChange={(v) => {
+      <Slider label={english ? 'Maximum size (words)' : 'Tamaño máximo (palabras)'} value={size} min={12} max={80} step={1} format={(v) => String(v)} onChange={(v) => {
         setSize(v); if (overlap > Math.floor(v / 2)) setOverlap(Math.floor(v / 2));
       }} />
-      <Slider label="Solapamiento (palabras)" value={overlap} min={0} max={maxOverlap} step={1} format={(v) => String(v)} onChange={setOverlap} />
+      <Slider label={english ? 'Overlap (words)' : 'Solapamiento (palabras)'} value={overlap} min={0} max={maxOverlap} step={1} format={(v) => String(v)} onChange={setOverlap} />
     </>}
     readouts={<>
-      <Readout label="Ventana fija: fragmentos" value={String(fixed.length)} />
-      <Readout label="Ventana fija: texto repetido" value={pct(repeated(fixed))} />
-      <Readout label="Ventana fija: referencias íntegras" value={`${intactFixed} de ${references.length}`} />
-      <Readout label="Por frases: fragmentos" value={String(packed.length)} />
-      <Readout label="Por frases: texto repetido" value={pct(repeated(packed))} />
-      <Readout label="Por frases: referencias íntegras" value={`${intactPacked} de ${references.length}`} />
+      <Readout label={english ? 'Fixed windows: chunks' : 'Ventana fija: fragmentos'} value={String(fixed.length)} />
+      <Readout label={english ? 'Fixed windows: repeated text' : 'Ventana fija: texto repetido'} value={pct(repeated(fixed))} />
+      <Readout label={english ? 'Fixed windows: intact references' : 'Ventana fija: referencias íntegras'} value={`${intactFixed} ${english ? 'of' : 'de'} ${references.length}`} />
+      <Readout label={english ? 'By sentence: chunks' : 'Por frases: fragmentos'} value={String(packed.length)} />
+      <Readout label={english ? 'By sentence: repeated text' : 'Por frases: texto repetido'} value={pct(repeated(packed))} />
+      <Readout label={english ? 'By sentence: intact references' : 'Por frases: referencias íntegras'} value={`${intactPacked} ${english ? 'of' : 'de'} ${references.length}`} />
     </>}
   >
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0 0 0.4rem' }}>
-      Tres frases ({sentences.map((s) => s.end - s.start).join(', ')} palabras) del resumen de <a href="https://arxiv.org/abs/2005.11401v4">Lewis et al., arXiv:2005.11401v4</a>. Fondo de color: referencias R1, R2 y R4; subrayado: R3, que cruza dos frases.
+      {english ? 'Three sentences (' : 'Tres frases ('}{sentences.map((s) => s.end - s.start).join(', ')}{english ? ' words) from the abstract of ' : ' palabras) del resumen de '}<a href="https://arxiv.org/abs/2005.11401v4">Lewis et al., arXiv:2005.11401v4</a>{english ? '. Colored backgrounds: references R1, R2, and R4; underline: R3, which crosses two sentences.' : '. Fondo de color: referencias R1, R2 y R4; subrayado: R3, que cruza dos frases.'}
     </p>
     <p style={{ lineHeight: 1.9, margin: '0 0 0.5rem', color: 'var(--ink)', overflowWrap: 'anywhere' }}>
       {words.map((word, i) => {
@@ -140,36 +147,36 @@ export default function ChunkingExplorer() {
     </p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
       <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
-        aria-label={`Dos estrategias sobre ${N} palabras: ${fixed.length} ventanas fijas con ${intactFixed} referencias íntegras y ${packed.length} fragmentos por frases con ${intactPacked}.`}
+        aria-label={english ? `Two strategies over ${N} words: ${fixed.length} fixed windows with ${intactFixed} intact references and ${packed.length} sentence chunks with ${intactPacked}.` : `Dos estrategias sobre ${N} palabras: ${fixed.length} ventanas fijas con ${intactFixed} referencias íntegras y ${packed.length} fragmentos por frases con ${intactPacked}.`}
         style={{ display: 'block', maxWidth: '100%' }}>
         <text x={left} y={11} fill="var(--ink-2)" fontSize="10">0</text>
-        <text x={r2(width - right)} y={11} textAnchor="end" fill="var(--ink-2)" fontSize="10">{N} palabras</text>
+        <text x={r2(width - right)} y={11} textAnchor="end" fill="var(--ink-2)" fontSize="10">{N} {english ? 'words' : 'palabras'}</text>
         {sentences.slice(1).map((s, i) => <line key={`b${i}`} x1={x(s.start)} x2={x(s.start)} y1={16} y2={height - 4}
           stroke="var(--ink-2)" strokeWidth={1} strokeDasharray="3 3" opacity={0.7} />)}
-        <text x={left} y={r2(topRefs - 6)} fill="var(--ink)" fontSize="11" fontWeight="600">Referencias</text>
+        <text x={left} y={r2(topRefs - 6)} fill="var(--ink)" fontSize="11" fontWeight="600">{english ? 'References' : 'Referencias'}</text>
         {references.map((r, i) => <g key={`r${i}`}>
           <text x={left - 5} y={r2(topRefs + i * row + 8)} textAnchor="end" fill="var(--ink-2)" fontSize="10">{`R${i + 1}`}</text>
           <rect x={x(r.start)} y={r2(topRefs + i * row)} width={r2(x(r.end) - x(r.start))} height={bar} fill={QUESTIONS[i].color} />
         </g>)}
-        <text x={left} y={r2(topFixed - 7)} fill="var(--ink)" fontSize="11" fontWeight="600">Ventana fija</text>
-        {chunkRows(fixed, topFixed, 'var(--viz-1)', 'Ventana')}
-        <text x={left} y={r2(topPacked - 7)} fill="var(--ink)" fontSize="11" fontWeight="600">Por frases completas</text>
-        {chunkRows(packed, topPacked, 'var(--viz-4)', 'Fragmento por frases')}
+        <text x={left} y={r2(topFixed - 7)} fill="var(--ink)" fontSize="11" fontWeight="600">{english ? 'Fixed windows' : 'Ventana fija'}</text>
+        {chunkRows(fixed, topFixed, 'var(--viz-1)', english ? 'Window' : 'Ventana')}
+        <text x={left} y={r2(topPacked - 7)} fill="var(--ink)" fontSize="11" fontWeight="600">{english ? 'By complete sentence' : 'Por frases completas'}</text>
+        {chunkRows(packed, topPacked, 'var(--viz-4)', english ? 'Sentence chunk' : 'Fragmento por frases')}
       </svg>
     </div>
     <Legend items={[
-      { label: 'Ventana fija', color: 'var(--viz-1)', kind: 'area' },
-      { label: 'Por frases completas', color: 'var(--viz-4)', kind: 'area' },
-      { label: 'Fin de frase', color: 'var(--ink-2)', kind: 'dash' },
+      { label: english ? 'Fixed windows' : 'Ventana fija', color: 'var(--viz-1)', kind: 'area' },
+      { label: english ? 'By complete sentence' : 'Por frases completas', color: 'var(--viz-4)', kind: 'area' },
+      { label: english ? 'Sentence end' : 'Fin de frase', color: 'var(--ink-2)', kind: 'dash' },
     ]} />
     <div style={{ marginTop: '0.5rem', color: 'var(--ink)', fontSize: 'var(--text-xs)' }}>
       {QUESTIONS.map((q, i) => <p key={i} style={{ margin: '0.3rem 0' }}>
-        <strong style={{ color: q.color }}>{`R${i + 1}.`}</strong>{' '}{q.label}{' '}
-        <span style={{ color: 'var(--ink-2)' }}>{`Ventana fija: ${contains(fixed, references[i]) ? 'íntegra' : 'partida'}; por frases: ${contains(packed, references[i]) ? 'íntegra' : 'partida'}.`}</span>
+        <strong style={{ color: q.color }}>{`R${i + 1}.`}</strong>{' '}{english ? questionLabels[i] : q.label}{' '}
+        <span style={{ color: 'var(--ink-2)' }}>{english ? `Fixed windows: ${contains(fixed, references[i]) ? 'intact' : 'split'}; by sentence: ${contains(packed, references[i]) ? 'intact' : 'split'}.` : `Ventana fija: ${contains(fixed, references[i]) ? 'íntegra' : 'partida'}; por frases: ${contains(packed, references[i]) ? 'íntegra' : 'partida'}.`}</span>
       </p>)}
     </div>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0 0' }}>
-      Una referencia es íntegra si un fragmento contiene todas sus palabras; eso no garantiza que el recuperador la encuentre. Las unidades son palabras separadas por espacios, no tokens BPE. «Texto repetido» es la suma de longitudes de los fragmentos dividida por {N}, menos 1. Si una frase supera el tamaño, la estrategia por frases la corta con ventanas dentro de ella.
+      {english ? 'A reference is intact if a chunk contains all its words; that does not guarantee the retriever will find it. Units are space-separated words, not BPE tokens. “Repeated text” is the sum of chunk lengths divided by ' : 'Una referencia es íntegra si un fragmento contiene todas sus palabras; eso no garantiza que el recuperador la encuentre. Las unidades son palabras separadas por espacios, no tokens BPE. «Texto repetido» es la suma de longitudes de los fragmentos dividida por '}{N}{english ? ', minus 1. If a sentence exceeds the size, the sentence strategy cuts it into windows.' : ', menos 1. Si una frase supera el tamaño, la estrategia por frases la corta con ventanas dentro de ella.'}
     </p>
   </Widget>;
 }

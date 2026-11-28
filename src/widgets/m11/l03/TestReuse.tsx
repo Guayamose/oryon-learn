@@ -35,7 +35,8 @@ function Dots({ pts, color }: { pts: [number, number][]; color: string }) {
   );
 }
 
-export default function TestReuse() {
+export default function TestReuse({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [m, setM] = useState(20);
   const [K, setK] = useState(13);
@@ -98,42 +99,42 @@ export default function TestReuse() {
         setK(13);
         setProto('reuse');
       }}
-      hint="Cada punto es un experimento completo. Por debajo de la diagonal, el error comunicado es más optimista que el real. Los puntos pegados al borde derecho tienen un riesgo mayor que 2."
+      hint={en ? 'Each point is a complete experiment. Below the diagonal, reported error is more optimistic than true risk. Points on the right edge have risk above 2.' : 'Cada punto es un experimento completo. Por debajo de la diagonal, el error comunicado es más optimista que el real. Los puntos pegados al borde derecho tienen un riesgo mayor que 2.'}
       controls={
         <>
           <Segmented
-            label="Protocolo"
+            label={en ? 'Protocol' : 'Protocolo'}
             value={proto}
             options={[
-              { value: 'reuse', label: 'Elegir y evaluar con el test' },
-              { value: 'honest', label: 'Elegir con validación, evaluar con test' },
+              { value: 'reuse', label: en ? 'Choose and evaluate on test' : 'Elegir y evaluar con el test' },
+              { value: 'honest', label: en ? 'Choose on validation, evaluate on test' : 'Elegir con validación, evaluar con test' },
             ]}
             onChange={setProto}
           />
-          <Slider label="Tamaño de validación y de test $m$" value={m} min={10} max={200} step={10} onChange={setM} format={(v) => `${v}`} />
-          <Slider label="Grados candidatos $0, \dots, K - 1$" value={K} min={1} max={13} step={1} onChange={setK} format={(v) => `K = ${v}`} />
+          <Slider label={en ? 'Validation and test size $m$' : 'Tamaño de validación y de test $m$'} value={m} min={10} max={200} step={10} onChange={setM} format={(v) => `${v}`} />
+          <Slider label={en ? 'Candidate degrees $0, \\dots, K - 1$' : 'Grados candidatos $0, \\dots, K - 1$'} value={K} min={1} max={13} step={1} onChange={setK} format={(v) => `K = ${v}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Réplicas por debajo de la diagonal" value={pct(below, 0)} emphasis={below > 0.6} />
-          <Readout label="Mediana del error comunicado" value={num(medRep, 4)} color={color} />
-          <Readout label="Mediana del riesgo verdadero" value={num(medRisk, 4)} />
-          <Readout label="Mediana de (comunicado − verdadero)" value={num(medDiff, 4)} />
+          <Readout label={en ? 'Replicates below the diagonal' : 'Réplicas por debajo de la diagonal'} value={pct(below, 0)} emphasis={below > 0.6} />
+          <Readout label={en ? 'Median reported error' : 'Mediana del error comunicado'} value={num(medRep, 4)} color={color} />
+          <Readout label={en ? 'Median true risk' : 'Mediana del riesgo verdadero'} value={num(medRisk, 4)} />
+          <Readout label={en ? 'Median (reported − true)' : 'Mediana de (comunicado − verdadero)'} value={num(medDiff, 4)} />
           <Callout tone={proto === 'reuse' ? 'warn' : 'good'}>
             <RichText
               text={
                 proto === 'reuse'
-                  ? 'El mínimo de $K$ estimaciones ruidosas es sesgado a la baja: el grado ganador suele ser el que tuvo suerte con ese test.'
-                  : 'El test no ha intervenido en la elección: para el modelo ya elegido es una estimación insesgada y la nube se reparte a los dos lados de la diagonal.'
+                  ? (en ? 'The minimum of $K$ noisy estimates is downward biased: the winning degree often got lucky on that test.' : 'El mínimo de $K$ estimaciones ruidosas es sesgado a la baja: el grado ganador suele ser el que tuvo suerte con ese test.')
+                  : (en ? 'Test data did not influence selection: for the chosen model they give an unbiased estimate, and the cloud falls on both sides of the diagonal.' : 'El test no ha intervenido en la elección: para el modelo ya elegido es una estimación insesgada y la nube se reparte a los dos lados de la diagonal.')
               }
             />
           </Callout>
         </>
       }
     >
-      <PanelTitle text="Error comunicado (vertical) frente a riesgo verdadero (horizontal) en 300 réplicas, escala log" />
-      <Plot x={[LO - PADX, HI]} y={[LO - PADY, HI]} equal={false} height={narrow ? 300 : 360} grid={false} axes={false} ticks={false} margin={{ left: 4, bottom: 4, top: 8, right: 10 }} ariaLabel="Error comunicado frente a riesgo verdadero en 300 réplicas">
+      <PanelTitle text={en ? 'Reported error (vertical) versus true risk (horizontal), 300 replicates, log scale' : 'Error comunicado (vertical) frente a riesgo verdadero (horizontal) en 300 réplicas, escala log'} />
+      <Plot x={[LO - PADX, HI]} y={[LO - PADY, HI]} equal={false} height={narrow ? 300 : 360} grid={false} axes={false} ticks={false} margin={{ left: 4, bottom: 4, top: 8, right: 10 }} ariaLabel={en ? 'Reported error versus true risk in 300 replicates' : 'Error comunicado frente a riesgo verdadero en 300 réplicas'}>
         {ticks.map((t) => (
           <g key={t}>
             <Segment from={[Math.log10(t), LO]} to={[Math.log10(t), HI]} color="var(--viz-grid)" width={1} />
@@ -148,12 +149,12 @@ export default function TestReuse() {
         <Segment from={[Math.log10(SIGMA * SIGMA), LO]} to={[Math.log10(SIGMA * SIGMA), HI]} color="var(--ink-3)" width={1} dashed />
         <PlotText at={[Math.log10(SIGMA * SIGMA), HI]} anchor="start" offset={[4, 8]} style={{ fontWeight: 400, fill: 'var(--ink-3)' }}>σ² = 0.09</PlotText>
         <Dots pts={pts} color={color} />
-        <PlotText at={[(LO + HI) / 2, LO]} offset={[0, 27]} style={{ fontWeight: 500 }}>riesgo verdadero del modelo elegido</PlotText>
+        <PlotText at={[(LO + HI) / 2, LO]} offset={[0, 27]} style={{ fontWeight: 500 }}>{en ? 'true risk of the chosen model' : 'riesgo verdadero del modelo elegido'}</PlotText>
       </Plot>
       <Legend
         items={[
-          { label: proto === 'reuse' ? 'error en el test que eligió el grado' : 'error en un test independiente', color, kind: 'dot' },
-          { label: 'diagonal: estimación exacta', color: 'var(--ink-2)', kind: 'dash' },
+          { label: proto === 'reuse' ? (en ? 'error on test used to choose degree' : 'error en el test que eligió el grado') : (en ? 'error on independent test' : 'error en un test independiente'), color, kind: 'dot' },
+          { label: en ? 'diagonal: exact estimate' : 'diagonal: estimación exacta', color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

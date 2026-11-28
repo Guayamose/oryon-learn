@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -81,7 +82,8 @@ function gdIterations(rho: number): number {
 const RHO_GRID = logspace(-1, 4, 61);
 const CURVE_PTS: Vec2[] = logspace(-3, 5, 120).map((r) => argminAL(r, 0));
 
-export default function PenaltyConditioning() {
+export default function PenaltyConditioning({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [logRho, setLogRho] = useState(1);
   const [mode, setMode] = useState<'pen' | 'al'>('pen');
   const [showGD, setShowGD] = useState(true);
@@ -131,37 +133,38 @@ export default function PenaltyConditioning() {
 
   const chartPen = useMemo(
     () => [
-      { name: 'κ del hessiano', points: RHO_GRID.map((r) => [r, eigSym(hessian(r)).l2 / eigSym(hessian(r)).l1] as [number, number]), color: ROLE.e2 },
-      { name: 'iteraciones de GD hasta 10⁻⁶', points: RHO_GRID.map((r) => [r, gdIterations(r)] as [number, number]), color: ROLE.e1 },
-      { name: 'infactibilidad |aᵀxᵨ − b|', points: RHO_GRID.map((r) => [r, Math.abs(dot(A, argminAL(r, 0)) - B)] as [number, number]), color: ROLE.w },
+      { name: en ? 'Hessian κ' : 'κ del hessiano', points: RHO_GRID.map((r) => [r, eigSym(hessian(r)).l2 / eigSym(hessian(r)).l1] as [number, number]), color: ROLE.e2 },
+      { name: en ? 'GD iterations to 10⁻⁶' : 'iteraciones de GD hasta 10⁻⁶', points: RHO_GRID.map((r) => [r, gdIterations(r)] as [number, number]), color: ROLE.e1 },
+      { name: en ? 'infeasibility |aᵀxᵨ − b|' : 'infactibilidad |aᵀxᵨ − b|', points: RHO_GRID.map((r) => [r, Math.abs(dot(A, argminAL(r, 0)) - B)] as [number, number]), color: ROLE.w },
     ],
-    [],
+    [en],
   );
   const chartAL = useMemo(() => {
     const hAL = al.xs.map((x, i) => [i + 1, Math.max(1e-14, Math.abs(dot(A, x) - B))] as [number, number]);
     // ρ que haría falta en una penalización pura para la misma infactibilidad
     return [
-      { name: 'multiplicadores, ρ fijo', points: hAL, color: ROLE.w },
-      { name: 'penalización con el mismo ρ', points: [[1, infeas], [AL_K + 1, infeas]] as [number, number][], color: 'var(--ink-3)', dashed: true },
+      { name: en ? 'multipliers, fixed ρ' : 'multiplicadores, ρ fijo', points: hAL, color: ROLE.w },
+      { name: en ? 'penalty with same ρ' : 'penalización con el mismo ρ', points: [[1, infeas], [AL_K + 1, infeas]] as [number, number][], color: 'var(--ink-3)', dashed: true },
     ];
-  }, [al, infeas]);
+  }, [al, infeas, en]);
 
   const hAfter = Math.abs(dot(A, al.xs[k]) - B);
   const rhoNeeded = (dot(A, C) - B) / hAfter / S; // |h(x_ρ)| = (aᵀc − b)/(1 + ρ S) ⇒ ρ ≈ (aᵀc − b)/(h S)
   const status =
     mode === 'pen'
       ? rho >= 999
-        ? { tone: 'warn' as const, text: `Con $\\rho = ${fmtRho(rho)}$ la infactibilidad baja a ${sci(infeas)}, pero $\\kappa$ vale ${sci(kappa, 2)} y GD necesita ${sci(iters, 2)} pasos.` }
+        ? { tone: 'warn' as const, text: en ? `With $\\rho = ${fmtRho(rho)}$ infeasibility falls to ${sci(infeas)}, but $\\kappa$ is ${sci(kappa, 2)} and GD needs ${sci(iters, 2)} steps.` : `Con $\\rho = ${fmtRho(rho)}$ la infactibilidad baja a ${sci(infeas)}, pero $\\kappa$ vale ${sci(kappa, 2)} y GD necesita ${sci(iters, 2)} pasos.` }
         : rho <= 1.01
-          ? { tone: 'info' as const, text: 'Con $\\rho$ pequeño el problema está bien condicionado, pero $\\vb{x}_\\rho$ queda lejos de la recta: la restricción apenas se respeta.' }
+          ? { tone: 'info' as const, text: en ? 'With small $\\rho$ the problem is well conditioned, but $\\vb{x}_\\rho$ remains far from the line: the constraint is barely respected.' : 'Con $\\rho$ pequeño el problema está bien condicionado, pero $\\vb{x}_\\rho$ queda lejos de la recta: la restricción apenas se respeta.' }
           : null
       : k >= 3
-        ? { tone: 'good' as const, text: `Tras ${k + 1} minimizaciones con $\\rho = ${fmtRho(rho)}$, la infactibilidad es ${sci(hAfter)}. Una penalización pura necesitaría $\\rho \\approx ${texSci(rhoNeeded, 2)}$ para lo mismo.` }
+        ? { tone: 'good' as const, text: en ? `After ${k + 1} minimizations with $\\rho = ${fmtRho(rho)}$, infeasibility is ${sci(hAfter)}. A pure penalty would need $\\rho \\approx ${texSci(rhoNeeded, 2)}$ for the same result.` : `Tras ${k + 1} minimizaciones con $\\rho = ${fmtRho(rho)}$, la infactibilidad es ${sci(hAfter)}. Una penalización pura necesitaría $\\rho \\approx ${texSci(rhoNeeded, 2)}$ para lo mismo.` }
         : null;
 
   const plotH = narrow ? 300 : 360;
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setLogRho(1);
@@ -169,37 +172,37 @@ export default function PenaltyConditioning() {
         setShowGD(true);
         stepper.reset();
       }}
-      hint={mode === 'pen' ? 'Sube $\\rho$: el minimizador se acerca a la recta, el valle se estrecha y GD se arrastra por su fondo.' : 'Reproduce las iteraciones: el centro de las curvas de nivel se desliza hasta $\\vb{x}^\\star$ con $\\rho$ fijo.'}
+      hint={mode === 'pen' ? (en ? 'Increase $\\rho$: the minimizer approaches the line, the valley narrows, and GD crawls along its bottom.' : 'Sube $\\rho$: el minimizador se acerca a la recta, el valle se estrecha y GD se arrastra por su fondo.') : (en ? 'Play the iterations: the contour center moves to $\\vb{x}^\\star$ with fixed $\\rho$.' : 'Reproduce las iteraciones: el centro de las curvas de nivel se desliza hasta $\\vb{x}^\\star$ con $\\rho$ fijo.')}
       controls={
         <>
           <Segmented
-            label="Método"
+            label={en ? "Method" : "Método"}
             value={mode}
             options={[
-              { value: 'pen', label: 'Penalización' },
-              { value: 'al', label: 'Lagrangiano aumentado' },
+              { value: 'pen', label: en ? 'Penalty' : 'Penalización' },
+              { value: 'al', label: en ? 'Augmented Lagrangian' : 'Lagrangiano aumentado' },
             ]}
             onChange={(v) => {
               setMode(v);
               stepper.reset();
             }}
           />
-          <Slider label="$\rho$ (escala logarítmica)" value={logRho} min={-1} max={4} step={0.05} onChange={setLogRho} format={(v) => fmtRho(10 ** v)} color={ROLE.v} />
+          <Slider label={en ? "$\\rho$ (logarithmic scale)" : "$\\rho$ (escala logarítmica)"} value={logRho} min={-1} max={4} step={0.05} onChange={setLogRho} format={(v) => fmtRho(10 ** v)} color={ROLE.v} />
           {mode === 'pen' ? (
-            <Toggle label="Trayectoria de GD (80 pasos, paso $1/L$)" checked={showGD} onChange={setShowGD} color={ROLE.e1} />
+            <Toggle label={en ? "GD path (80 steps, step size $1/L$)" : "Trayectoria de GD (80 pasos, paso $1/L$)"} checked={showGD} onChange={setShowGD} color={ROLE.e1} />
           ) : (
-            <Player stepper={stepper} label={(s) => `k = ${s}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `k = ${s}`} />
           )}
         </>
       }
       readouts={
         mode === 'pen' ? (
           <>
-            <Readout label="Minimizador $\vb{x}_\rho$" value={`(${sci(xRho[0], 3)}, ${sci(xRho[1], 3)})`} color={ROLE.w} />
-            <Readout label="Infactibilidad $|\vb{a}\T\vb{x}_\rho - b|$" value={sci(infeas, 3)} emphasis />
-            <Readout label="$\rho\,h(\vb{x}_\rho)$ frente a $\nu^\star = 1.875$" value={sci(rho * (dot(A, xRho) - B), 4)} />
+            <Readout label={en ? "Minimizer $\\vb{x}_\\rho$" : "Minimizador $\\vb{x}_\\rho$"} value={`(${sci(xRho[0], 3)}, ${sci(xRho[1], 3)})`} color={ROLE.w} />
+            <Readout label={en ? "Infeasibility $|\\vb{a}\\T\\vb{x}_\\rho - b|$" : "Infactibilidad $|\\vb{a}\\T\\vb{x}_\\rho - b|$"} value={sci(infeas, 3)} emphasis />
+            <Readout label={en ? "$\\rho\\,h(\\vb{x}_\\rho)$ versus $\\nu^\\star = 1.875$" : "$\\rho\\,h(\\vb{x}_\\rho)$ frente a $\\nu^\\star = 1.875$"} value={sci(rho * (dot(A, xRho) - B), 4)} />
             <Readout label="$\kappa(\nabla^2 Q_\rho)$" value={sci(kappa, 3)} emphasis />
-            <Readout label="Pasos de GD hasta error $10^{-6}$" value={sci(iters, 3)} />
+            <Readout label={en ? "GD steps to error $10^{-6}$" : "Pasos de GD hasta error $10^{-6}$"} value={sci(iters, 3)} />
             {status && (
               <Callout tone={status.tone}>
                 <RichText text={status.text} />
@@ -208,11 +211,11 @@ export default function PenaltyConditioning() {
           </>
         ) : (
           <>
-            <Readout label="Iteración $k$" value={String(k)} />
-            <Readout label="Multiplicador $\nu^k$ (meta $1.875$)" value={sci(al.nus[k], 5)} />
-            <Readout label="Infactibilidad de $\vb{x}^{k+1}$" value={sci(hAfter, 3)} emphasis />
-            <Readout label="Contracción por iteración" value={sci(1 / (1 + rho * S), 3)} />
-            <Readout label="$\kappa$ (el mismo que en la penalización)" value={sci(kappa, 3)} />
+            <Readout label={en ? "Iteration $k$" : "Iteración $k$"} value={String(k)} />
+            <Readout label={en ? "Multiplier $\\nu^k$ (target $1.875$)" : "Multiplicador $\\nu^k$ (meta $1.875$)"} value={sci(al.nus[k], 5)} />
+            <Readout label={en ? "Infeasibility of $\\vb{x}^{k+1}$" : "Infactibilidad de $\\vb{x}^{k+1}$"} value={sci(hAfter, 3)} emphasis />
+            <Readout label={en ? "Contraction per iteration" : "Contracción por iteración"} value={sci(1 / (1 + rho * S), 3)} />
+            <Readout label={en ? "$\\kappa$ (same as penalty)" : "$\\kappa$ (el mismo que en la penalización)"} value={sci(kappa, 3)} />
             {status && (
               <Callout tone={status.tone}>
                 <RichText text={status.text} />
@@ -224,7 +227,7 @@ export default function PenaltyConditioning() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.05fr) minmax(0, 0.95fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-1.5, 2.8]} y={[-1.05, 2.2]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Curvas de nivel del problema penalizado y la recta de la restricción">
+          <Plot x={[-1.5, 2.8]} y={[-1.05, 2.2]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Penalty problem contours and constraint line" : "Curvas de nivel del problema penalizado y la recta de la restricción"}>
             <Contours f={F} levels={levels} color={(_l, i) => (i < 6 ? 'var(--seq-500)' : 'var(--seq-300)')} width={1} resolution={narrow ? 110 : 150} />
             <InfiniteLine point={[B, 0]} direction={[-A[1], A[0]]} color="var(--ink-2)" width={2} />
             <Curve points={CURVE_PTS} color={ROLE.w} width={1.5} dashed opacity={0.6} />
@@ -257,10 +260,10 @@ export default function PenaltyConditioning() {
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'restricción $\\vb{a}\\T\\vb{x} = b$', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'camino de $\\vb{x}_\\rho$ al variar $\\rho$', color: ROLE.w, kind: 'dash' },
-                ...(mode === 'al' ? [{ label: 'iterados $\\vb{x}^k$ (mismo segmento)', color: ROLE.w, kind: 'dot' as const }] : []),
-                ...(mode === 'pen' && showGD ? [{ label: 'descenso por gradiente', color: ROLE.e1, kind: 'line' as const }] : []),
+                { label: en ? 'constraint $\\vb{a}\\T\\vb{x} = b$' : 'restricción $\\vb{a}\\T\\vb{x} = b$', color: 'var(--ink-2)', kind: 'line' },
+                { label: en ? 'path of $\\vb{x}_\\rho$ as $\\rho$ varies' : 'camino de $\\vb{x}_\\rho$ al variar $\\rho$', color: ROLE.w, kind: 'dash' },
+                ...(mode === 'al' ? [{ label: en ? 'iterates $\\vb{x}^k$ (same segment)' : 'iterados $\\vb{x}^k$ (mismo segmento)', color: ROLE.w, kind: 'dot' as const }] : []),
+                ...(mode === 'pen' && showGD ? [{ label: en ? 'gradient descent' : 'descenso por gradiente', color: ROLE.e1, kind: 'line' as const }] : []),
               ]}
             />
           </div>
@@ -279,8 +282,8 @@ export default function PenaltyConditioning() {
               height={narrow ? 230 : 300}
               marker={k + 1}
               series={chartAL}
-              x={{ label: 'minimizaciones k + 1', domain: [1, AL_K + 1] }}
-              y={{ label: 'infactibilidad', log: true, domain: [1e-14, 10] }}
+              x={{ label: en ? 'minimizations k + 1' : 'minimizaciones k + 1', domain: [1, AL_K + 1] }}
+              y={{ label: en ? 'infeasibility' : 'infactibilidad', log: true, domain: [1e-14, 10] }}
             />
           )}
         </div>

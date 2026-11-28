@@ -50,7 +50,9 @@ const fmtInt = (n: number) => {
   return s.length > 4 ? s.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') : s;
 };
 
-export default function CompileAmortization() {
+export default function CompileAmortization({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const presetTextEn: Record<Preset, string> = { largo: 'Long training with fixed shapes: all three modes eventually pay off, each after its own break-even point.', notebook: 'A 300-step notebook prototype: no mode recovers compilation cost. Compile once code is stable and the experiment is long.', inferencia: 'Small-batch inference is dominated by launch overhead, which reduce-overhead CUDA Graphs eliminate; default gains little per step and takes three times longer to amortize, while max-autotune does not pay off in 100,000 calls.', formas: 'Shapes change every 50 steps without dynamic dimensions: recompilation costs more than 50 steps save, so compiled execution diverges from eager.' };
   const [preset, setPreset] = useState<Preset>('largo');
   const [st, setSt] = useState<State>(PRESETS.largo);
   const [mode, setMode] = useState<Mode>('default');
@@ -111,6 +113,12 @@ export default function CompileAmortization() {
   const kMin = te > tc ? crOf(mode) / (te - tc) : Infinity;
 
   const status = (() => {
+    if (english) {
+      if (sel.speedup <= 1) return { tone: 'warn' as const, text: 'With speedup ≤ 1, the compiled mode is slower per step and never pays off, regardless of experiment length.' };
+      if (k > 0 && avgSlope >= te) return { tone: 'warn' as const, text: `Never pays off: the compiled average per step is $t_c + C_r/k = ${num(tc * 1000, 1)} + ${num((crOf(mode) / k) * 1000, 1)} = ${num(avgSlope * 1000, 1)}$ ms, exceeding eager's ${num(st.te, 1)} ms. More than $C_r/(t_e - t_c) \\approx ${num(kMin, 0)}$ steps between recompilations are needed, or eliminate recompilations with dynamic dimensions or fixed-size padding.` };
+      if (b.n === null) return { tone: 'info' as const, text: `Break-even ${k > 0 ? 'with recompilations' : `$C/(t_e - t_c) \\approx ${num(sel.compile / (te - tc), 0)}$ steps`} lies beyond the horizon: after ${xLab(st.nMax)} steps, ${MODES.find((m) => m.id === mode)!.label} costs ${fmtSec(endC - endE)} more than eager.` };
+      return { tone: 'good' as const, text: `${MODES.find((m) => m.id === mode)!.label} catches eager at step ${fmtInt(b.n)}${k === 0 ? `, which is $\\lceil C/(t_e - t_c) \\rceil = \\lceil ${num(sel.compile, sel.compile < 10 ? 2 : 0)}\\text{ s} / ${num((te - tc) * 1000, (te - tc) * 1000 < 1 ? 3 : 1)}\\text{ ms} \\rceil$` : ''}. Each subsequent step saves ${num((te - avgSlope) * 1000, 1)} ms${k > 0 ? ' on average' : ''}: ${fmtSec(endE - endC)} less over ${xLab(st.nMax)} steps.` };
+    }
     if (sel.speedup <= 1) return { tone: 'warn' as const, text: 'Con aceleración ≤ 1, el modo compilado es más lento por paso: no compensa nunca, por largo que sea el experimento.' };
     if (k > 0 && avgSlope >= te)
       return {
@@ -132,18 +140,18 @@ export default function CompileAmortization() {
         setSt(PRESETS.largo);
         setMode('default');
       }}
-      hint="Elige un escenario y después mueve la aceleración y el coste de compilar del modo seleccionado. Activa las recompilaciones y busca la frecuencia a partir de la cual la curva compilada ya no cruza."
+      hint={english ? 'Choose a scenario, then adjust the selected mode’s speedup and compilation cost. Enable recompilations and find the frequency at which the compiled curve no longer crosses.' : 'Elige un escenario y después mueve la aceleración y el coste de compilar del modo seleccionado. Activa las recompilaciones y busca la frecuencia a partir de la cual la curva compilada ya no cruza.'}
       controls={
         <>
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
             <Segmented
-              label="Escenario"
+              label={english ? 'Scenario' : 'Escenario'}
               value={preset}
               options={[
-                { value: 'largo', label: 'entrenamiento largo' },
-                { value: 'notebook', label: 'prototipo' },
-                { value: 'inferencia', label: 'inferencia' },
-                { value: 'formas', label: 'formas cambiantes' },
+                { value: 'largo', label: english ? 'long training' : 'entrenamiento largo' },
+                { value: 'notebook', label: english ? 'prototype' : 'prototipo' },
+                { value: 'inferencia', label: english ? 'inference' : 'inferencia' },
+                { value: 'formas', label: english ? 'changing shapes' : 'formas cambiantes' },
               ]}
               onChange={(p) => {
                 setPreset(p);
@@ -151,25 +159,25 @@ export default function CompileAmortization() {
               }}
             />
           </div>
-          <Slider label="Paso en eager, $t_e$" value={Math.log10(st.te)} min={-0.3} max={2.7} step={0.01} onChange={(v) => set({ te: Number((10 ** v).toPrecision(3)) })} format={() => `${num(st.te, st.te < 10 ? 2 : 0)} ms`} color={C_EAGER} />
-          <Slider label="Horizonte (pasos)" value={Math.log10(st.nMax)} min={2} max={5} step={0.01} onChange={(v) => set({ nMax: Math.round(10 ** v) })} format={() => fmtInt(st.nMax)} />
+          <Slider label={english ? 'Eager step, $t_e$' : 'Paso en eager, $t_e$'} value={Math.log10(st.te)} min={-0.3} max={2.7} step={0.01} onChange={(v) => set({ te: Number((10 ** v).toPrecision(3)) })} format={() => `${num(st.te, st.te < 10 ? 2 : 0)} ms`} color={C_EAGER} />
+          <Slider label={english ? 'Horizon (steps)' : 'Horizonte (pasos)'} value={Math.log10(st.nMax)} min={2} max={5} step={0.01} onChange={(v) => set({ nMax: Math.round(10 ** v) })} format={() => fmtInt(st.nMax)} />
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
-            <Segmented label="Modo que ajustas" value={mode} options={MODES.map((m) => ({ value: m.id, label: m.label }))} onChange={setMode} />
+            <Segmented label={english ? 'Mode to adjust' : 'Modo que ajustas'} value={mode} options={MODES.map((m) => ({ value: m.id, label: m.label }))} onChange={setMode} />
           </div>
-          <Slider label="Compilación inicial, $C$" value={Math.log10(sel.compile)} min={0} max={2.9} step={0.01} onChange={(v) => setModeCfg({ compile: Number((10 ** v).toPrecision(3)) })} format={() => fmtSec(sel.compile)} color={MODES.find((m) => m.id === mode)!.color} />
-          <Slider label="Aceleración por paso, $t_e/t_c$" value={sel.speedup} min={0.8} max={4} step={0.05} onChange={(v) => setModeCfg({ speedup: v })} format={(v) => `×${num(v, 2)}`} color={MODES.find((m) => m.id === mode)!.color} />
-          <Slider label="Recompilación cada $k$ pasos" value={st.kIdx} min={0} max={10} step={1} onChange={(v) => set({ kIdx: v })} format={(v) => (v === 0 ? 'nunca' : fmtInt(kOf(v)))} color="var(--viz-8)" />
-          <Slider label="Coste de recompilar, $C_r/C$" value={st.rho} min={0.1} max={1} step={0.05} onChange={(v) => set({ rho: v })} format={(v) => `${num(v, 2)} (${fmtSec(v * sel.compile)})`} color="var(--viz-8)" />
+          <Slider label={english ? 'Initial compilation, $C$' : 'Compilación inicial, $C$'} value={Math.log10(sel.compile)} min={0} max={2.9} step={0.01} onChange={(v) => setModeCfg({ compile: Number((10 ** v).toPrecision(3)) })} format={() => fmtSec(sel.compile)} color={MODES.find((m) => m.id === mode)!.color} />
+          <Slider label={english ? 'Speedup per step, $t_e/t_c$' : 'Aceleración por paso, $t_e/t_c$'} value={sel.speedup} min={0.8} max={4} step={0.05} onChange={(v) => setModeCfg({ speedup: v })} format={(v) => `×${num(v, 2)}`} color={MODES.find((m) => m.id === mode)!.color} />
+          <Slider label={english ? 'Recompile every $k$ steps' : 'Recompilación cada $k$ pasos'} value={st.kIdx} min={0} max={10} step={1} onChange={(v) => set({ kIdx: v })} format={(v) => (v === 0 ? (english ? 'never' : 'nunca') : fmtInt(kOf(v)))} color="var(--viz-8)" />
+          <Slider label={english ? 'Recompilation cost, $C_r/C$' : 'Coste de recompilar, $C_r/C$'} value={st.rho} min={0.1} max={1} step={0.05} onChange={(v) => set({ rho: v })} format={(v) => `${num(v, 2)} (${fmtSec(v * sel.compile)})`} color="var(--viz-8)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Paso compilado, $t_c$" value={`${num(tc * 1000, tc * 1000 < 10 ? 2 : 1)} ms`} />
-          <Readout label="Punto de equilibrio" value={b.never || sel.speedup <= 1 ? 'nunca' : b.n === null ? 'más allá del horizonte' : `${fmtInt(b.n)} pasos`} emphasis />
-          <Readout label={`Diferencia a ${xLab(st.nMax)} pasos (eager − compilado)`} value={`${endE >= endC ? '' : '−'}${fmtSec(Math.abs(endE - endC))}`} emphasis />
-          <Readout label="Fracción del tiempo compilando" value={`${num(100 * compileShare, 1)} %`} />
+          <Readout label={english ? 'Compiled step, $t_c$' : 'Paso compilado, $t_c$'} value={`${num(tc * 1000, tc * 1000 < 10 ? 2 : 1)} ms`} />
+          <Readout label={english ? 'Break-even point' : 'Punto de equilibrio'} value={b.never || sel.speedup <= 1 ? (english ? 'never' : 'nunca') : b.n === null ? (english ? 'beyond horizon' : 'más allá del horizonte') : `${fmtInt(b.n)} ${english ? 'steps' : 'pasos'}`} emphasis />
+          <Readout label={english ? `Difference after ${xLab(st.nMax)} steps (eager − compiled)` : `Diferencia a ${xLab(st.nMax)} pasos (eager − compilado)`} value={`${endE >= endC ? '' : '−'}${fmtSec(Math.abs(endE - endC))}`} emphasis />
+          <Readout label={english ? 'Fraction of time compiling' : 'Fracción del tiempo compilando'} value={`${num(100 * compileShare, 1)} %`} />
           {MODES.filter((m) => m.id !== mode).map((m) => (
-            <Readout key={m.id} label={`Equilibrio de ${m.label}`} value={be[m.id].never ? 'nunca' : be[m.id].n === null ? 'más allá' : `${fmtInt(be[m.id].n!)} pasos`} color={m.color} />
+            <Readout key={m.id} label={english ? `${m.label} break-even` : `Equilibrio de ${m.label}`} value={be[m.id].never ? (english ? 'never' : 'nunca') : be[m.id].n === null ? (english ? 'beyond horizon' : 'más allá') : `${fmtInt(be[m.id].n!)} ${english ? 'steps' : 'pasos'}`} color={m.color} />
           ))}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
@@ -178,8 +186,8 @@ export default function CompileAmortization() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <p style={{ margin: '0 0 0.35rem', font: '400 0.8rem/1.4 var(--font-sans)', color: 'var(--ink-2)' }}>{PRESET_TEXT[preset]}</p>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%', fontFamily: 'var(--font-sans)' }} role="img" aria-label="Tiempo acumulado frente a número de pasos para eager y tres modos de compilación">
+        <p style={{ margin: '0 0 0.35rem', font: '400 0.8rem/1.4 var(--font-sans)', color: 'var(--ink-2)' }}>{english ? presetTextEn[preset] : PRESET_TEXT[preset]}</p>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%', fontFamily: 'var(--font-sans)' }} role="img" aria-label={english ? 'Cumulative time versus steps for eager and three compilation modes' : 'Tiempo acumulado frente a número de pasos para eager y tres modos de compilación'}>
           {yt.map((t) => (
             <g key={`y${t}`}>
               <line x1={PL} x2={PL + iw} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" />
@@ -197,10 +205,10 @@ export default function CompileAmortization() {
             </g>
           ))}
           <text x={PL + iw} y={H - 4} textAnchor="end" fontSize={11} fill="var(--ink-2)">
-            pasos
+            {english ? 'steps' : 'pasos'}
           </text>
           <text x={PL} y={PT - 3} fontSize={11} fill="var(--ink-2)">
-            tiempo acumulado
+            {english ? 'cumulative time' : 'tiempo acumulado'}
           </text>
           {/* eager */}
           <line x1={sx(0)} y1={sy(0)} x2={sx(st.nMax)} y2={sy(endE)} stroke={C_EAGER} strokeWidth={2.4} />
@@ -243,7 +251,7 @@ export default function CompileAmortization() {
             items={[
               { label: 'eager', color: C_EAGER, kind: 'line' },
               ...MODES.map((m) => ({ label: m.label, color: m.color, kind: 'line' as const })),
-              ...(k > 0 && !exact ? [{ label: 'promedio (escalones demasiado finos para dibujarlos)', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+              ...(k > 0 && !exact ? [{ label: english ? 'average (steps too narrow to draw)' : 'promedio (escalones demasiado finos para dibujarlos)', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
             ]}
           />
         </div>

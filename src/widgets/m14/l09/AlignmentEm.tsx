@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Legend, Player, useStepper, useWidth, r2, num, ROLE, VIZ } from '@/widgets/kit';
 import { IBM_E, IBM_F, IBM_PAIRS, ibmRun, ibmPosterior } from './lib';
@@ -14,6 +16,7 @@ import { IBM_E, IBM_F, IBM_PAIRS, ibmRun, ibmPosterior } from './lib';
 const ITERS = 30;
 
 function Spark({ ll, step, width }: { ll: number[]; step: number; width: number }) {
+  const en = useWidgetLocale() === 'en';
   const H = 70;
   const L = 40;
   const R = 8;
@@ -22,19 +25,20 @@ function Spark({ ll, step, width }: { ll: number[]; step: number; width: number 
   const sx = (i: number) => r2(L + ((width - L - R) * i) / (ll.length - 1));
   const sy = (v: number) => r2(8 + ((hi - v) / (hi - lo + 1e-9)) * (H - 28));
   return (
-    <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Log-verosimilitud del corpus por iteración">
+    <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en?'Corpus log likelihood by iteration':'Log-verosimilitud del corpus por iteración'}>
       <text x={L - 5} y={14} textAnchor="end" fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>{num(hi, 1)}</text>
       <text x={L - 5} y={H - 20} textAnchor="end" fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>{num(lo, 1)}</text>
       <line x1={L} x2={width - R} y1={H - 14} y2={H - 14} stroke="var(--line-strong)" />
       <path d={ll.map((v, i) => `${i ? 'L' : 'M'}${sx(i)},${sy(v)}`).join('')} fill="none" stroke="var(--ink-3)" strokeWidth={1.8} />
       <path d={ll.slice(0, step + 1).map((v, i) => `${i ? 'L' : 'M'}${sx(i)},${sy(v)}`).join('')} fill="none" stroke={ROLE.w} strokeWidth={2.4} />
       <circle cx={sx(step)} cy={sy(ll[step])} r={4} fill={ROLE.w} />
-      <text x={r2(width / 2)} y={H - 2} textAnchor="middle" fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>log-verosimilitud del corpus por iteración</text>
+      <text x={r2(width / 2)} y={H - 2} textAnchor="middle" fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>{en?'corpus log likelihood by iteration':'log-verosimilitud del corpus por iteración'}</text>
     </svg>
   );
 }
 
-export default function AlignmentEm() {
+export default function AlignmentEm({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [pair, setPair] = useState(3);
   const [ref, width] = useWidth<HTMLDivElement>(560, 260);
   const run = useMemo(() => ibmRun(ITERS), []);
@@ -62,22 +66,22 @@ export default function AlignmentEm() {
   const idx = (e: string, f: string) => run[it].t[IBM_E.indexOf(e)][IBM_F.indexOf(f)];
 
   return (
-    <Widget layout="bottom"
+    <Widget locale={localeOverride} layout="bottom"
       onReset={() => {
         setPair(3);
         stepper.setStep(2);
         stepper.setPlaying(false);
       }}
-      hint="Reproduce desde la iteración 0 (todo uniforme). Elige otra pareja de frases y mira cómo los enlaces se afilan. Observa qué pasa con «la»: NULL y «the» se reparten su probabilidad."
+      hint={en ? "Play from iteration 0 (everything uniform). Choose another sentence pair and watch the links sharpen. Observe what happens to “la”: NULL and “the” share its probability." : "Reproduce desde la iteración 0 (todo uniforme). Elige otra pareja de frases y mira cómo los enlaces se afilan. Observa qué pasa con «la»: NULL y «the» se reparten su probabilidad."}
       controls={
         <>
-          <Segmented label="Pareja de frases" value={String(pair)} onChange={(v) => setPair(Number(v))} options={IBM_PAIRS.map((q, i) => ({ value: String(i), label: q.f.join(' ') }))} />
-          <Player stepper={stepper} label={(s) => `iteración ${s}`} />
+          <Segmented label={en ? "Sentence pair" : "Pareja de frases"} value={String(pair)} onChange={(v) => setPair(Number(v))} options={IBM_PAIRS.map((q, i) => ({ value: String(i), label: q.f.join(' ') }))} />
+          <Player locale={localeOverride} stepper={stepper} label={(s) => `${en?'iteration':'iteración'} ${s}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Log-verosimilitud del corpus" value={num(run[it].ll, 3)} emphasis />
+          <Readout label={en ? "Corpus log likelihood" : "Log-verosimilitud del corpus"} value={num(run[it].ll, 3)} emphasis />
           <Readout label="$t(\text{la}\mid\text{the})$" value={num(idx('the', 'la'), 3)} color={VIZ(1)} />
           <Readout label="$t(\text{la}\mid\text{NULL})$" value={num(idx('NULL', 'la'), 3)} />
           <Readout label="$t(\text{casa}\mid\text{house})$" value={num(idx('house', 'casa'), 3)} color={VIZ(1)} />
@@ -86,7 +90,7 @@ export default function AlignmentEm() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'grid', gap: '0.5rem' }}>
-        <svg width={W} height={hmH} viewBox={`0 0 ${W} ${hmH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Tabla de traducción t(f | e)">
+        <svg width={W} height={hmH} viewBox={`0 0 ${W} ${hmH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Translation table t(f | e)" : "Tabla de traducción t(f | e)"}>
           {IBM_F.map((f, j) => (
             <text key={f} x={r2(rowLab + j * cw + cw / 2)} y={16} textAnchor="middle" fontSize={11.5} style={{ fill: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>{f}</text>
           ))}
@@ -111,7 +115,7 @@ export default function AlignmentEm() {
           ))}
         </svg>
 
-        <svg width={AW} height={132} viewBox={`0 0 ${AW} 132`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Posterior del alineamiento de la pareja elegida">
+        <svg width={AW} height={132} viewBox={`0 0 ${AW} 132`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Alignment posterior of the chosen pair" : "Posterior del alineamiento de la pareja elegida"}>
           {p.f.map((_, j) =>
             es.map((_e, i) => (
               <line key={`${j}-${i}`} x1={xe(i)} y1={topY + 8} x2={xf(j)} y2={botY - 12} stroke={ROLE.w} strokeWidth={r2(0.5 + 6 * post[j][i])} opacity={r2(0.25 + 0.7 * post[j][i])} strokeLinecap="round" />
@@ -136,8 +140,8 @@ export default function AlignmentEm() {
       </div>
       <Legend
         items={[
-          { label: 'probabilidad $t(f \\mid e)$', color: VIZ(1), kind: 'area' },
-          { label: 'posterior del alineamiento $P(a_j = i \\mid \\mathbf{e}, \\mathbf{f})$', color: ROLE.w, kind: 'line' },
+          { label: (en ? "probability $t(f \\mid e)$" : "probabilidad $t(f \\mid e)$"), color: VIZ(1), kind: 'area' },
+          { label: (en ? "alignment posterior $P(a_j = i \\mid \\mathbf{e}, \\mathbf{f})$" : "posterior del alineamiento $P(a_j = i \\mid \\mathbf{e}, \\mathbf{f})$"), color: ROLE.w, kind: 'line' },
         ]}
       />
     </Widget>

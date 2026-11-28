@@ -161,7 +161,8 @@ function SliceSheet({ surf, region, axis, c, color }: { surf: SurfKey; region: R
   );
 }
 
-export default function FubiniSlicing() {
+export default function FubiniSlicing({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [surf, setSurf] = useState<SurfKey>('smooth');
   const [regionSel, setRegionSel] = useState<Region2>('square');
   const [axis, setAxis] = useState<Axis>('x');
@@ -225,32 +226,33 @@ export default function FubiniSlicing() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Desliza el plano (o pulsa Barrer) y mira cómo crece el área acumulada. Cambia de eje y compara los dos totales; después prueba el contraejemplo."
+      hint={en ? "Slide the plane (or press Sweep) and watch the accumulated area grow. Change axes and compare the totals; then try the counterexample." : "Desliza el plano (o pulsa Barrer) y mira cómo crece el área acumulada. Cambia de eje y compara los dos totales; después prueba el contraejemplo."}
       controls={
         <>
-          <Segmented<SurfKey> label="Superficie $z = f(x, y)$" value={surf} options={(Object.keys(SURFS) as SurfKey[]).map((k) => ({ value: k, label: SURFS[k].label }))} onChange={(k) => { setSurf(k); setSweeping(false); }} />
-          <Segmented<Region2> label="Región de integración" value={region} options={[{ value: 'square', label: 'Cuadrado' }, { value: 'triangle', label: 'Triángulo $y \\le x$' }]} onChange={setRegionSel} />
-          <Segmented<Axis> label="Cortar con planos" value={axis} options={[{ value: 'x', label: 'x = c' }, { value: 'y', label: 'y = c' }]} onChange={setAxis} />
-          <Slider label="Posición del plano $c$" value={c} min={0} max={1} step={0.005} onChange={(v) => { setC(v); setSweeping(false); }} color={sheetColor} />
+          <Segmented<SurfKey> label={en ? "Surface $z = f(x, y)$" : "Superficie $z = f(x, y)$"} value={surf} options={(Object.keys(SURFS) as SurfKey[]).map((k) => ({ value: k, label: en ? ({ smooth: 'Smooth hill', hill: 'Gaussian peak', counter: 'Counterexample' } as const)[k] : SURFS[k].label }))} onChange={(k) => { setSurf(k); setSweeping(false); }} />
+          <Segmented<Region2> label={en ? "Integration region" : "Región de integración"} value={region} options={[{ value: 'square', label: en ? 'Square' : 'Cuadrado' }, { value: 'triangle', label: en ? 'Triangle $y \\le x$' : 'Triángulo $y \\le x$' }]} onChange={setRegionSel} />
+          <Segmented<Axis> label={en ? "Slice with planes" : "Cortar con planos"} value={axis} options={[{ value: 'x', label: 'x = c' }, { value: 'y', label: 'y = c' }]} onChange={setAxis} />
+          <Slider label={en ? "Plane position $c$" : "Posición del plano $c$"} value={c} min={0} max={1} step={0.005} onChange={(v) => { setC(v); setSweeping(false); }} color={sheetColor} />
           <Button variant="primary" onClick={() => { if (!sweeping && c >= 0.999) setC(0); setSweeping(!sweeping); }}>
-            {sweeping ? 'Pausar' : 'Barrer'}
+            {sweeping ? (en ? 'Pause' : 'Pausar') : (en ? 'Sweep' : 'Barrer')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label={axis === 'x' ? 'Área de la sección, $A(c)$' : 'Área de la sección, $B(c)$'} value={num(A, 4)} color={sheetColor} emphasis />
-          <Readout label="Volumen acumulado hasta $c$" value={num(acc, 4)} color={ROLE.e2} />
-          <Readout label="Total cortando en $x$" value={num(totals.x, 4)} />
-          <Readout label="Total cortando en $y$" value={num(totals.y, 4)} />
+          <Readout label={axis === 'x' ? (en ? 'Section area, $A(c)$' : 'Área de la sección, $A(c)$') : (en ? 'Section area, $B(c)$' : 'Área de la sección, $B(c)$')} value={num(A, 4)} color={sheetColor} emphasis />
+          <Readout label={en ? "Volume accumulated up to $c$" : "Volumen acumulado hasta $c$"} value={num(acc, 4)} color={ROLE.e2} />
+          <Readout label={en ? "Total slicing along $x$" : "Total cortando en $x$"} value={num(totals.x, 4)} />
+          <Readout label={en ? "Total slicing along $y$" : "Total cortando en $y$"} value={num(totals.y, 4)} />
           <Callout tone={agree ? 'good' : 'warn'}>
             <RichText
               text={
                 agree
-                  ? 'Los dos órdenes dan el mismo volumen: $f$ es continua en un compacto, así que $\\iint\\abs{f}$ es finita y Fubini se aplica.'
-                  : 'Los dos órdenes NO coinciden. Aquí $\\iint\\abs{f} = \\infty$: la integral no es absolutamente convergente y Fubini no se aplica. La parte positiva y la negativa valen $+\\infty$ y $-\\infty$.'
+                  ? (en ? 'Both orders give the same volume: $f$ is continuous on a compact set, so $\\iint\\abs{f}$ is finite and Fubini applies.' : 'Los dos órdenes dan el mismo volumen: $f$ es continua en un compacto, así que $\\iint\\abs{f}$ es finita y Fubini se aplica.')
+                  : (en ? 'The two orders do NOT agree. Here $\\iint\\abs{f} = \\infty$: the integral is not absolutely convergent and Fubini does not apply. The positive and negative parts are $+\\infty$ and $-\\infty$.' : 'Los dos órdenes NO coinciden. Aquí $\\iint\\abs{f} = \\infty$: la integral no es absolutamente convergente y Fubini no se aplica. La parte positiva y la negativa valen $+\\infty$ y $-\\infty$.')
               }
             />
           </Callout>
@@ -259,22 +261,22 @@ export default function FubiniSlicing() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: narrow ? '0.5rem' : '1rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Scene3D height={narrow ? 300 : 360} extent={2} camera={[4.3, -5.2, 3.4]} ariaLabel="Sólido bajo la superficie cortado por un plano">
+          <Scene3D height={narrow ? 300 : 360} extent={2} camera={[4.3, -5.2, 3.4]} ariaLabel={en ? "Solid below the surface sliced by a plane" : "Sólido bajo la superficie cortado por un plano"}>
             <SolidMesh surf={surf} region={region} />
             <SliceSheet surf={surf} region={region} axis={axis} c={c} color={sheetColor} />
             <Curve3D points={footprint} color={tk.ink2} width={1.5} />
           </Scene3D>
           {surf === 'counter' && (
             <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.74rem', color: 'var(--ink-3)', margin: '0.2rem 0 0 0.25rem' }}>
-              <RichText text="Altura recortada a $\pm 4.5$ solo para dibujar: $f$ no está acotada cerca del origen." />
+              <RichText text={en ? "Height clipped to $\\pm 4.5$ for drawing only: $f$ is unbounded near the origin." : "Altura recortada a $\\pm 4.5$ solo para dibujar: $f$ no está acotada cerca del origen."} />
             </div>
           )}
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text={`Área de la sección en función de $c$: el área bajo la curva es el volumen`} />
+            <RichText text={en ? `Section area as a function of $c$: the area under the curve is the volume` : `Área de la sección en función de $c$: el área bajo la curva es el volumen`} />
           </div>
-          <Plot x={[0, 1]} y={[lo - pad, hi + pad]} equal={false} aspect={narrow ? 0.8 : 0.9} margin={{ left: 32 }} xStep={0.25} xLabel={axis === 'x' ? 'x = c' : 'y = c'} ariaLabel="Área de la sección frente a la posición del plano">
+          <Plot x={[0, 1]} y={[lo - pad, hi + pad]} equal={false} aspect={narrow ? 0.8 : 0.9} margin={{ left: 32 }} xStep={0.25} xLabel={axis === 'x' ? 'x = c' : 'y = c'} ariaLabel={en ? "Section area versus plane position" : "Área de la sección frente a la posición del plano"}>
             <Region f={interp} a={0} b={Math.max(c, 1e-6)} color={ROLE.e2} opacity={0.28} samples={120} />
             <FunctionGraph f={interp} domain={[0, 1]} color="var(--ink)" width={2} samples={101} />
             <Segment from={[c, 0]} to={[c, A]} color={sheetColor} width={2} />
@@ -288,8 +290,8 @@ export default function FubiniSlicing() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'plano de corte y su sección', color: sheetColor, kind: 'area' },
-            { label: 'volumen acumulado', color: ROLE.e2, kind: 'area' },
+            { label: en ? 'cutting plane and section' : 'plano de corte y su sección', color: sheetColor, kind: 'area' },
+            { label: en ? 'accumulated volume' : 'volumen acumulado', color: ROLE.e2, kind: 'area' },
           ]}
         />
       </div>

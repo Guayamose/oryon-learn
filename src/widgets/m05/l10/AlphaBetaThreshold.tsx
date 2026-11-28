@@ -25,7 +25,8 @@ const cOf = (alt: Alt, alpha: number) => PhiInv(1 - (alt === 'uni' ? alpha : alp
 
 const LOG_LO = -4; // α desde 1e-4
 
-export default function AlphaBetaThreshold() {
+export default function AlphaBetaThreshold({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [alt, setAlt] = useState<Alt>('uni');
   const [n, setN] = useState(25);
@@ -124,13 +125,13 @@ export default function AlphaBetaThreshold() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el umbral (o haz clic donde quieras ponerlo). Con $n$ y $d$ fijos, baja $\alpha$ y mira cómo crece $\beta$. Después sube $n$."
+      hint={en ? "Drag the threshold (or click where you want it). With $n$ and $d$ fixed, lower $\\alpha$ and watch $\\beta$ grow. Then increase $n$." : "Arrastra el umbral (o haz clic donde quieras ponerlo). Con $n$ y $d$ fijos, baja $\\alpha$ y mira cómo crece $\\beta$. Después sube $n$."}
       controls={
         <>
-          <Segmented label="Alternativa" value={alt} options={ALT_OPTS} onChange={(v) => { setC(clamp(cOf(v, alphaOf(alt, c)), v === 'uni' ? -1 : 0.02, 5)); setAlt(v); }} />
-          <Slider label="Efecto $d = (\mu - \mu_0)/\sigma$" value={d} min={0} max={1} step={0.05} onChange={setD} format={(v) => f2(v, 2)} color="var(--viz-1)" />
-          <Slider label="Tamaño muestral $n$" value={n} min={4} max={100} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="Umbral $c$ (en unidades de $Z$)" value={c} min={cLo} max={5} step={0.01} onChange={setC} format={(v) => f2(v, 2)} color="var(--viz-8)" />
+          <Segmented label={en ? "Alternative" : "Alternativa"} value={alt} options={ALT_OPTS.map(o => ({ ...o, label: en ? (o.value === 'uni' ? 'One-sided ($Z \\ge c$)' : 'Two-sided ($|Z| \\ge c$)') : o.label }))} onChange={(v) => { setC(clamp(cOf(v, alphaOf(alt, c)), v === 'uni' ? -1 : 0.02, 5)); setAlt(v); }} />
+          <Slider label={en ? "Effect $d = (\\mu - \\mu_0)/\\sigma$" : "Efecto $d = (\\mu - \\mu_0)/\\sigma$"} value={d} min={0} max={1} step={0.05} onChange={setD} format={(v) => f2(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={n} min={4} max={100} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(v)} color="var(--viz-1)" />
+          <Slider label={en ? "Threshold $c$ (in $Z$ units)" : "Umbral $c$ (en unidades de $Z$)"} value={c} min={cLo} max={5} step={0.01} onChange={setC} format={(v) => f2(v, 2)} color="var(--viz-8)" />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setAlpha(0.05)}>{'α = 0.05'}</Button>
             <Button onClick={() => setAlpha(0.01)}>{'α = 0.01'}</Button>
@@ -140,15 +141,15 @@ export default function AlphaBetaThreshold() {
       }
       readouts={
         <>
-          <Readout label="$\alpha$: error de tipo I" value={pctf(alpha, 2)} color="var(--viz-8)" emphasis />
-          <Readout label="$\beta$: error de tipo II" value={pctf(beta, 1)} color="var(--viz-2)" emphasis />
-          <Readout label="Potencia $1 - \beta$" value={pctf(power, 1)} />
-          <Readout label="$\delta = d\sqrt{n}$ (desplazamiento)" value={f2(delta, 2)} />
-          <Readout label="$\beta$ si $\alpha = 0.05$ | $\alpha = 0.001$" value={`${pctf(b05, 1)} | ${pctf(b001, 1)}`} />
-          <Readout label="$n$ para potencia 0.8 con este $\alpha$" value={Number.isFinite(nReq) ? String(nReq) : 'más de 20000'} />
+          <Readout label={en ? "$\\alpha$: type I error" : "$\\alpha$: error de tipo I"} value={pctf(alpha, 2)} color="var(--viz-8)" emphasis />
+          <Readout label={en ? "$\\beta$: type II error" : "$\\beta$: error de tipo II"} value={pctf(beta, 1)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Power $1 - \\beta$" : "Potencia $1 - \\beta$"} value={pctf(power, 1)} />
+          <Readout label={en ? "$\\delta = d\\sqrt{n}$ (shift)" : "$\\delta = d\\sqrt{n}$ (desplazamiento)"} value={f2(delta, 2)} />
+          <Readout label={en ? "$\\beta$ if $\\alpha = 0.05$ | $\\alpha = 0.001$" : "$\\beta$ si $\\alpha = 0.05$ | $\\alpha = 0.001$"} value={`${pctf(b05, 1)} | ${pctf(b001, 1)}`} />
+          <Readout label={en ? "$n$ for power 0.8 at this $\\alpha$" : "$n$ para potencia 0.8 con este $\\alpha$"} value={Number.isFinite(nReq) ? String(nReq) : (en ? 'more than 20000' : 'más de 20000')} />
           {bigBeta && (
             <Callout tone="warn">
-              <RichText text={`Con estos datos el test deja pasar más de la mitad de los efectos reales ($\\beta$ = ${pctf(beta, 0)}). Un $p > 0.05$ aquí no diría casi nada.`} />
+              <RichText text={en ? `With these data the test misses more than half of true effects ($\\beta$ = ${pctf(beta, 0)}). A $p > 0.05$ here would tell us very little.` : `Con estos datos el test deja pasar más de la mitad de los efectos reales ($\\beta$ = ${pctf(beta, 0)}). Un $p > 0.05$ aquí no diría casi nada.`} />
             </Callout>
           )}
         </>
@@ -157,10 +158,10 @@ export default function AlphaBetaThreshold() {
       <div style={twoCols(narrow, 1.5)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distribución del estadístico $Z$ bajo $H_0$ (gris) y bajo la alternativa (azul)" />
+            <RichText text={en ? "Distribution of statistic $Z$ under $H_0$ (gray) and under the alternative (blue)" : "Distribución del estadístico $Z$ bajo $H_0$ (gris) y bajo la alternativa (azul)"} />
           </div>
           <div ref={refL} style={{ minWidth: 0 }}>
-            <Frame width={wL} height={hL} m={mL} sx={sx} sy={sy} xTicks={xTicks} yTicks={[]} xLabel="estadístico Z" ariaLabel="Densidades del estadístico bajo la hipótesis nula y la alternativa con el umbral arrastrable y las áreas de error" svgProps={svgProps}>
+            <Frame width={wL} height={hL} m={mL} sx={sx} sy={sy} xTicks={xTicks} yTicks={[]} xLabel={en ? "statistic Z" : "estadístico Z"} ariaLabel={en ? "Statistic densities under the null and alternative with draggable threshold and error areas" : "Densidades del estadístico bajo la hipótesis nula y la alternativa con el umbral arrastrable y las áreas de error"} svgProps={svgProps}>
               {/* potencia (alternativa, zona de rechazo) */}
               <path d={areaUnder(f1, c, XHI, sx, sy)} fill="var(--viz-1)" fillOpacity={0.16} />
               {alt === 'bi' && <path d={areaUnder(f1, XLO, -c, sx, sy)} fill="var(--viz-1)" fillOpacity={0.16} />}
@@ -180,17 +181,17 @@ export default function AlphaBetaThreshold() {
                 H₁
               </SvgText>
               <SvgText x={Math.min(wL - mL.r - 4, sx(c) + 8)} y={mL.t + 8} color="var(--viz-8)" anchor={sx(c) > wL - 90 ? 'end' : 'start'}>
-                {`rechazar si Z ${alt === 'bi' ? '≥ c o ≤ −c' : '≥ c'}`}
+                {en ? `reject if Z ${alt === 'bi' ? '≥ c or ≤ −c' : '≥ c'}` : `rechazar si Z ${alt === 'bi' ? '≥ c o ≤ −c' : '≥ c'}`}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Potencia frente a $\alpha$ (escala logarítmica): el menú de cada test" />
+            <RichText text={en ? "Power versus $\\alpha$ (log scale): each test's options" : "Potencia frente a $\\alpha$ (escala logarítmica): el menú de cada test"} />
           </div>
           <div ref={refR} style={{ minWidth: 0 }}>
-            <Frame width={wR} height={hR} m={mR} sx={sxR} sy={syR} xTicks={xTicksR} yTicks={yTicksR} xLabel="α" yLabel="potencia" ariaLabel="Curva de potencia frente al nivel alfa con los datos actuales y con cuatro veces más datos">
+            <Frame width={wR} height={hR} m={mR} sx={sxR} sy={syR} xTicks={xTicksR} yTicks={yTicksR} xLabel="α" yLabel={en ? "power" : "potencia"} ariaLabel={en ? "Power curve versus alpha with the current data and four times as much data" : "Curva de potencia frente al nivel alfa con los datos actuales y con cuatro veces más datos"}>
               <line x1={sxR(Math.log10(0.05))} x2={sxR(Math.log10(0.05))} y1={mR.t} y2={hR - mR.b} stroke="var(--ink-3)" strokeDasharray="3 3" />
               <path d={linePath(curve.as, curve.p4, sxR, syR)} fill="none" stroke="var(--viz-3)" strokeWidth={2} strokeDasharray="5 4" />
               <path d={linePath(curve.as, curve.p1, sxR, syR)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
@@ -206,11 +207,11 @@ export default function AlphaBetaThreshold() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'α (tipo I)', color: 'var(--viz-8)', kind: 'area' },
-            { label: 'β (tipo II)', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'potencia', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'con los datos actuales', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'con 4n datos', color: 'var(--viz-3)', kind: 'line' },
+            { label: en ? 'α (type I)' : 'α (tipo I)', color: 'var(--viz-8)', kind: 'area' },
+            { label: en ? 'β (type II)' : 'β (tipo II)', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'power' : 'potencia', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'with current data' : 'con los datos actuales', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'with 4n observations' : 'con 4n datos', color: 'var(--viz-3)', kind: 'line' },
           ]}
         />
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, logTicks, rng, f2, pctf, linePath, type Tick } from './lib';
@@ -22,7 +24,8 @@ const C_PAR = 'var(--viz-7)';
 /** m a partir de la posición s ∈ [0, 1] del deslizador (escala logarítmica entre 2 y n). */
 const mOf = (n: number, s: number) => Math.max(2, Math.min(n, Math.round(2 * Math.pow(n / 2, s))));
 
-export default function BootstrapMaxFailure() {
+export default function BootstrapMaxFailure({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [nIdx, setNIdx] = useState(4);
   const [s, setS] = useState(0.5);
@@ -111,7 +114,7 @@ export default function BootstrapMaxFailure() {
   const message = `Con $n = ${n}$, el bootstrap pone una masa de ${pctf(atomNN, 1)} en $T^\\ast = 0$ (el máximo remuestreado coincide con el observado), mientras que la ley verdadera es continua: la distancia de Kolmogorov entre ambas es ${f2(d.ksNN, 3)} y no baja al crecer $n$. Con $m = ${m}$ el átomo pesa ${pctf(atomMN, 1)} y la distancia es ${f2(d.ksMN, 3)}.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setNIdx(4);
@@ -119,22 +122,22 @@ export default function BootstrapMaxFailure() {
         setSeed(1);
         setShowPar(false);
       }}
-      hint="Sube $n$ hasta 1000: el salto rojo en $t = 0$ no se va. Después baja $m$: la escalera verde se pega a la curva verdadera. Si $m$ llega a $n$, vuelves al bootstrap ordinario."
+      hint={en ? "Increase $n$ to 1000: the red jump at $t = 0$ remains. Then lower $m$: the green steps approach the true curve. If $m$ reaches $n$, you return to the ordinary bootstrap." : "Sube $n$ hasta 1000: el salto rojo en $t = 0$ no se va. Después baja $m$: la escalera verde se pega a la curva verdadera. Si $m$ llega a $n$, vuelves al bootstrap ordinario."}
       controls={
         <>
-          <Slider label="Tamaño de la muestra $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Slider label="Tamaño de la remuestra $m$ (escala logarítmica)" value={s} min={0} max={1} step={0.01} onChange={setS} format={() => `m = ${m}`} color={C_MN} />
-          <Toggle label="Bootstrap paramétrico U(0, máx)" checked={showPar} onChange={setShowPar} color={C_PAR} />
-          <Button onClick={() => setSeed((v) => v + 1)}>Otra muestra</Button>
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? "Resample size $m$ (logarithmic scale)" : "Tamaño de la remuestra $m$ (escala logarítmica)"} value={s} min={0} max={1} step={0.01} onChange={setS} format={() => `m = ${m}`} color={C_MN} />
+          <Toggle label={en ? "Parametric bootstrap U(0, max)" : "Bootstrap paramétrico U(0, máx)"} checked={showPar} onChange={setShowPar} color={C_PAR} />
+          <Button onClick={() => setSeed((v) => v + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="$P^\ast(\max^\ast = \max)$ con $m = n$" value={pctf(atomNN, 2)} color={C_NN} />
-          <Readout label="Ídem con $m$ de $n$: $1 - (1 - 1/n)^m$" value={pctf(atomMN, 2)} color={C_MN} />
-          <Readout label="Distancia de Kolmogorov a la ley verdadera: $n$ de $n$ | $m$ de $n$" value={`${f2(d.ksNN, 3)} | ${f2(d.ksMN, 3)}`} />
+          <Readout label={en ? "Same for $m$ out of $n$: $1 - (1 - 1/n)^m$" : "Ídem con $m$ de $n$: $1 - (1 - 1/n)^m$"} value={pctf(atomMN, 2)} color={C_MN} />
+          <Readout label={en ? "Kolmogorov distance to the true law: $n$ out of $n$ | $m$ out of $n$" : "Distancia de Kolmogorov a la ley verdadera: $n$ de $n$ | $m$ de $n$"} value={`${f2(d.ksNN, 3)} | ${f2(d.ksMN, 3)}`} />
           <Callout tone="warn">
-            <RichText text={message} />
+            <RichText text={en ? `With $n = ${n}$, the bootstrap places mass ${pctf(atomNN, 1)} at $T^\\ast = 0$ (the resampled maximum equals the observed maximum), while the true law is continuous: the Kolmogorov distance between them is ${f2(d.ksNN, 3)} and does not shrink as $n$ grows. With $m = ${m}$ the atom has mass ${pctf(atomMN, 1)} and the distance is ${f2(d.ksMN, 3)}.` : message} />
           </Callout>
         </>
       }
@@ -142,7 +145,7 @@ export default function BootstrapMaxFailure() {
       <div style={twoCols(narrow, 1.45)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Arriba, la muestra en $[0, 1]$. Abajo, funciones de distribución de $n(\theta - \max)$ y de sus versiones bootstrap" />
+            <RichText text={en ? "Above, the sample in $[0, 1]$. Below, distribution functions of $n(\\theta - \\max)$ and its bootstrap versions" : "Arriba, la muestra en $[0, 1]$. Abajo, funciones de distribución de $n(\\theta - \\max)$ y de sus versiones bootstrap"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -154,7 +157,7 @@ export default function BootstrapMaxFailure() {
               xTicks={linearTicks(0, TMAX, 5)}
               yTicks={yTicksA}
               xLabel="t"
-              ariaLabel="Funciones de distribución verdadera y bootstrap del máximo reescalado"
+              ariaLabel={en ? "True and bootstrap distribution functions of the rescaled maximum" : "Funciones de distribución verdadera y bootstrap del máximo reescalado"}
               overlay={
                 <g>
                   <line x1={sxU(0)} x2={sxU(1)} y1={yU} y2={yU} stroke="var(--viz-axis)" strokeWidth={1.2} />
@@ -180,10 +183,10 @@ export default function BootstrapMaxFailure() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Masa del átomo en $T^\ast = 0$ frente a $n$" />
+            <RichText text={en ? "Mass of the atom at $T^\\ast = 0$ versus $n$" : "Masa del átomo en $T^\\ast = 0$ frente a $n$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={[0, 0.2, 0.4, 0.6, 0.8].map((v) => ({ v, label: String(v) }))} xLabel="n (escala logarítmica)" ariaLabel="Probabilidad de repetir el máximo frente al tamaño muestral">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={[0, 0.2, 0.4, 0.6, 0.8].map((v) => ({ v, label: String(v) }))} xLabel={en ? "n (logarithmic scale)" : "n (escala logarítmica)"} ariaLabel={en ? "Probability of repeating the maximum versus sample size" : "Probabilidad de repetir el máximo frente al tamaño muestral"}>
               <line x1={sxB(5)} x2={sxB(2000)} y1={syB(1 - Math.exp(-1))} y2={syB(1 - Math.exp(-1))} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="4 3" />
               <path d={linePath(nn, aNN, sxB, syB)} fill="none" stroke={C_NN} strokeWidth={2.2} />
               <path d={linePath(nn, aMN, sxB, syB)} fill="none" stroke={C_MN} strokeWidth={2.2} />
@@ -200,11 +203,11 @@ export default function BootstrapMaxFailure() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'verdadera', color: C_TRUE, kind: 'line' },
-            { label: 'límite Exp(1)', color: C_LIM, kind: 'dash' },
-            { label: 'bootstrap n de n', color: C_NN, kind: 'line' },
-            { label: 'bootstrap m de n', color: C_MN, kind: 'line' },
-            ...(showPar ? [{ label: 'paramétrico', color: C_PAR, kind: 'dash' as const }] : []),
+            { label: (en ? "true" : 'verdadera'), color: C_TRUE, kind: 'line' },
+            { label: (en ? "Exp(1) limit" : 'límite Exp(1)'), color: C_LIM, kind: 'dash' },
+            { label: (en ? "n-out-of-n bootstrap" : 'bootstrap n de n'), color: C_NN, kind: 'line' },
+            { label: (en ? "m-out-of-n bootstrap" : 'bootstrap m de n'), color: C_MN, kind: 'line' },
+            ...(showPar ? [{ label: (en ? "parametric" : 'paramétrico'), color: C_PAR, kind: 'dash' as const }] : []),
           ]}
         />
       </div>

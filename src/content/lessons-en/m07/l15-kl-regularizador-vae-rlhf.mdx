@@ -1,0 +1,758 @@
+---
+lesson: m07-l15
+status: completa
+summary: "Compare the mass-covering behavior of forward KL with the mode-seeking behavior of reverse KL. Derive the closed-form optimum of E_q[r] − β D(q‖p), the RLHF policy optimum that underlies DPO, and study the sample-based KL estimators k1, k2 and k3. Interpret a VAE’s KL term as an upper bound on mutual information between inputs and latents."
+objectives:
+  - "Show with a bimodal example why minimizing D(p‖q) covers mass and minimizing D(q‖p) seeks modes."
+  - "Derive the optimizer π_ref·exp(r/β)/Z of E_q[r] − β D(q‖π_ref) and the optimal value β log Z."
+  - "Implement k1, k2 and k3 and compare their bias and variance as the distributions become more separated."
+  - "Prove E_x D(q(z|x)‖p(z)) = I_q(X;Z) + D(q(z)‖p(z)) and interpret a VAE’s KL term as a rate."
+  - "Write sequence KL as a sum of token-level terms and distinguish exact token-level KL from sample estimates."
+---
+
+import ModeSeekingLandscape from '@/widgets/m07/l15/ModeSeekingLandscape';
+import KlTiltedPolicy from '@/widgets/m07/l15/KlTiltedPolicy';
+import KlEstimators from '@/widgets/m07/l15/KlEstimators';
+import VaeRate from '@/widgets/m07/l15/VaeRate';
+
+## Motivation: four KL terms and four directions
+
+<Ref to="m07.kl-divergence">Kullback-Leibler divergence</Ref> is asymmetric, and in modern AI it rarely appears as a quantity measured at the end, but as a term **optimized** within a loss. Whenever you see it in a paper, ask two questions: which direction is written, and which distribution supplies the samples used to estimate it? Four examples in this course:
+
+| Where | Term | Samples from | What it does |
+|---|---|---|---|
+| Maximum likelihood, classical distillation | $\KL(p_{\text{datos}}\,\Vert\,q_\theta)$, $\KL(p_{\text{maestro}}\,\Vert\,q_{\text{alumno}})$ | data or teacher | the model must cover everything data make probable |
+| Variational inference, ELBO | $\KL(q_\phi(z \given x)\,\Vert\,p(z \given x))$ | approximation $q_\phi$ | the approximation stays inside posterior mass |
+| RLHF | $\E[r] - \beta\,\KL(\pi_\theta\,\Vert\,\pi_{\text{ref}})$ | policy $\pi_\theta$ | the policy does not move too far from the starting model |
+| TRPO and PPO | $\KL(\pi_{\text{viejo}}\,\Vert\,\pi_\theta)$ as constraint or penalty | old policy | each update is a short step in policy space |
+
+The two directions produce qualitatively different solutions when the model cannot represent the target distribution (briefly seen with <Ref to="m07.cross-entropy-mle">cross-entropy and maximum likelihood</Ref>), and their optimization landscapes differ. This lesson does four things:
+
+1. Explain precisely why $\KL(p\,\|\,q)$ **covers mass** and $\KL(q\,\|\,p)$ **seeks modes**, and why the second has local minima.
+2. Solve $\max_q \E_q[r] - \beta\,\KL(q\,\|\,p)$ in closed form. Its solution is a Gibbs distribution and literally the optimal RLHF policy; inverting it yields DPO.
+3. Study estimating KL from samples when vocabulary size makes a full sum impossible: estimators $k_1$, $k_2$ and $k_3$ used by RLHF implementations, their biases, variances and a gradient trap.
+4. Interpret a variational autoencoder's KL term as an information-theoretic **rate**: mutual information between data and latent plus mismatch with the prior.
+
+## Forward and reverse KL: cover mass or seek modes
+
+Fix target distribution $p$ and model family $\mathcal{Q}$ that does not contain it. There are two natural fitting problems.
+
+<Definition title="Forward and reverse KL">
+Let $p$ be the target distribution and $q \in \mathcal{Q}$ the model. **Forward KL** (inclusive) is $\KL(p\,\|\,q) = \E_{p}[\log p(X) - \log q(X)]$ and **reverse KL** (exclusive) is $\KL(q\,\|\,p) = \E_{q}[\log q(X) - \log p(X)]$. Minimizing the former over $q$ is called inclusive or mass-covering fitting; minimizing the latter, exclusive or mode-seeking fitting. We call this distinction and its consequences <Concept id="m07.forward-reverse-kl">forward versus reverse KL</Concept>.
+</Definition>
+
+The difference is which distribution weights integrand $\log(p/q)$. Forward KL weights $p$: points where $p$ is large and $q$ small pay $\log(p/q) \gg 0$ with high weight, and where $p(x) > 0$ and $q(x) = 0$ the cost is infinite. Hence forward KL is **zero-avoiding**: $q$ must put some mass wherever $p$ has any, even at the cost of mass where $p$ has none. Reverse KL weights $q$: it pays for placing mass where $p$ is small, with infinite cost if $q(x) > 0$ and $p(x) = 0$. Leaving a region where $p$ is large uncovered costs nothing because there $q \approx 0$ and the integrand barely weighs. Reverse KL is **zero-forcing**: $q$ prefers to shrink inside a high-density region of $p$.
+
+### Forward fitting matches moments
+
+For the Gaussian family, forward fitting has an explicit solution, explaining why it “covers.”
+
+<Theorem title="Forward KL to a Gaussian matches mean and variance">
+Let $p$ be a density on $\R$ with finite differential entropy, mean $m$ and variance $v < \infty$, and $\mathcal{Q} = \{\Normal(\mu, \sigma^2)\}$. Then $\argmin_{q \in \mathcal{Q}} \KL(p\,\|\,q) = \Normal(m, v)$. In general, if $\mathcal{Q}$ is an exponential family with sufficient statistic $T$ and $\E_p[T]$ is finite, every minimizer in the interior of natural parameter space satisfies $\E_q[T] = \E_p[T]$, and every point satisfying it is a minimizer.
+</Theorem>
+
+<Proof>
+$\KL(p\,\|\,q) = -\Ent(p) - \E_p[\log q(X)]$ and the first term does not depend on $q$. For $q = \Normal(\mu, \sigma^2)$,
+$$
+-\E_p[\log q(X)] = \log\sigma + \tfrac12\log(2\pi) + \frac{\E_p[(X - \mu)^2]}{2\sigma^2} = \log\sigma + \tfrac12\log(2\pi) + \frac{v + (m - \mu)^2}{2\sigma^2}.
+$$
+The minimum over $\mu$ is $\mu = m$ for any $\sigma$, and then $\log\sigma + v/(2\sigma^2)$ has derivative $1/\sigma - v/\sigma^3$, which vanishes only at $\sigma^2 = v$ and changes sign from negative to positive: it is the global minimum. For exponential family $q_\eta(x) = h(x)\exp(\eta\T T(x) - A(\eta))$, $-\E_p[\log q_\eta] = -\E_p[\log h] - \eta\T\E_p[T] + A(\eta)$ is convex in $\eta$ (because $A$ is) and its gradient is $\nabla A(\eta) - \E_p[T] = \E_{q_\eta}[T] - \E_p[T]$. For a differentiable convex function, zero gradient is equivalent to a global minimum.
+</Proof>
+
+Thus whatever the shape of $p$, the forward fit is the Gaussian with the same mean and variance: if $p$ has two separated peaks, the bell sits between them and widens to span both, even though its maximum lies in the valley where $p$ has almost no mass. The problem is convex in natural parameters: one minimum.
+
+### Reverse fitting chooses a mode
+
+For reverse KL there is no closed formula, but an approximation explains what we see. Let $p = \sum_k w_k\,\Normal(a_k, s^2)$ be a mixture with well-separated components and suppose $q$ concentrates its mass near component $k$. There $p(x) = w_k\,\Normal(x; a_k, s^2)\,(1 + \eps(x))$, with $\eps(x) \ge 0$ the relative contribution of other components, tiny near $a_k$. Then
+$$
+\KL(q\,\|\,p) = \KL\big(q\,\|\,\Normal(a_k, s^2)\big) - \log w_k - \E_q[\log(1 + \eps(X))] \approx \KL\big(q\,\|\,\Normal(a_k, s^2)\big) - \log w_k,
+$$
+which is minimized at $q = \Normal(a_k, s^2)$ and is approximately $-\log w_k$. There is a local minimum **for each mode**, whose value depends only on the mode weight: the global one corresponds to the heaviest mode. The broad central bell of the forward fit instead pays heavily under reverse KL because it puts mass in the valley.
+
+<Figure title="Fitting a Gaussian to two peaks" interactive caption="Above: mixture $p$ (modes at $\pm a$ with deviation $0.7$), the $\KL(p\,\|\,q)$ fit (dashed) and the point reached by gradient descent on the selected divergence from the orange start. Below: the divergence landscape in the $(\mu, \sigma)$ plane, with logarithmic $\sigma$: each colored band is a level, and valleys are centers of closed bands. Outlined circles are local minima of $\KL(q\,\|\,p)$ (global filled) and the green point is the forward fit. Drag the start between basins, press “Another start”, switch to forward KL to see one minimum and move modes together until side minima disappear.">
+  <ModeSeekingLandscape client:visible locale="en" />
+</Figure>
+
+With initial values (modes at $\pm 2$, deviation $0.7$, weights $0.6$ and $0.4$), the forward fit is $\mu = -0.40$, $\sigma = 2.08$, and reverse KL has **three** local minima:
+
+| Minimum of $\KL(q\,\Vert\,p)$ | $(\mu, \sigma)$ | $\KL(q\,\Vert\,p)$ | Approximation |
+|---|---|---|---|
+| left mode (global) | $(-1.986,\ 0.720)$ | $0.505$ | $-\log 0.6 = 0.511$ |
+| central bell | $(-0.315,\ 1.822)$ | $0.732$ | |
+| right mode | $(1.976,\ 0.733)$ | $0.907$ | $-\log 0.4 = 0.916$ |
+
+Exact values lie slightly below $-\log w_k$ because of term $-\E_q[\log(1 + \eps)] \le 0$: the other component adds mass and lowers the cost of the tail of $q$. The central bell is a genuine local minimum (its Hessian there is positive definite), a compromise an optimizer reaches when starting near the center with large $\sigma$. For a symmetric mixture with components $\Normal(\pm d, 1)$, the quadrature cell below maps the transition: below $d \approx 2.41$ only the central minimum exists; beyond that two side minima appear and become global from $d \approx 2.80$, while the central one survives locally.
+
+<Intuition>
+Think of $q$ as a spotlight you aim. Forward KL penalizes every region of $p$ left dark: widen the beam to illuminate everything, even empty space. Reverse KL penalizes every ray falling outside $p$: narrow the beam onto one peak, and which one you choose depends on where you started aiming.
+</Intuition>
+
+### Consequence: variational inference underestimates variance
+
+Standard variational inference minimizes $\KL(q\,\|\,p)$ with $p$ the posterior, because that direction only requires expectations under $q$, which it can sample. The price is the behavior just seen, and in the cleanest case it can be calculated exactly.
+
+<Example title="Mean field on a correlated Gaussian (Bishop, section 10.1.2)">
+Let $p = \Normal(\vb{\mu}, \mat{\Sigma})$ on $\R^n$ have precision $\mat{\Lambda} = \mat{\Sigma}\inv$, and approximate it by $q(\vb{x}) = \prod_i \Normal(x_i; m_i, s_i^2)$.
+
+- **Forward KL.** $\KL(p\,\|\,q) = -\Ent(p) - \sum_i \E_p[\log q_i(X_i)]$ separates by coordinate, and each term matches moments of the marginal: $m_i = \mu_i$, $s_i^2 = \Sigma_{ii}$.
+- **Reverse KL.** With $\vb{d} = \vb{m} - \vb{\mu}$,
+$$
+\KL(q\,\|\,p) = -\sum_i \log s_i + \tfrac12\sum_i \Lambda_{ii}s_i^2 + \tfrac12\vb{d}\T\mat{\Lambda}\vb{d} + \text{cte},
+$$
+because $\E_q[(\vb{X} - \vb{\mu})\T\mat{\Lambda}(\vb{X} - \vb{\mu})] = \sum_i \Lambda_{ii}s_i^2 + \vb{d}\T\mat{\Lambda}\vb{d}$. The minimum is $\vb{m} = \vb{\mu}$ and $s_i^2 = 1/\Lambda_{ii}$.
+
+By the Schur complement, $1/\Lambda_{ii}$ is the **conditional** variance of $X_i$ given the others, which never exceeds marginal $\Sigma_{ii}$. In two dimensions with unit variances and correlation $\rho = 0.9$, forward KL gives $s_i^2 = 1$ and reverse $s_i^2 = 1 - \rho^2 = 0.19$: deviation $0.44$ versus $1$. The approximation fits inside the ellipse of $p$ instead of enclosing it.
+</Example>
+
+That is why <Ref to="m14.variational-inference">variational inference</Ref> credible intervals are often too narrow, and why a multimodal posterior is approximated by one of its modes.
+
+### Between directions: the Rényi family
+
+The two KLs are endpoints of a continuous family. Rényi divergence of order $\alpha \in (0, 1) \cup (1, \infty)$ is
+$$
+D_\alpha(p\,\|\,q) = \frac{1}{\alpha - 1}\log \sum_x p(x)^\alpha q(x)^{1 - \alpha},
+$$
+with $D_\alpha(p\,\|\,q) \to \KL(p\,\|\,q)$ as $\alpha \to 1$. For $\alpha \in (0, 1)$ it satisfies identity $D_\alpha(p\,\|\,q) = \frac{\alpha}{1 - \alpha}D_{1 - \alpha}(q\,\|\,p)$, so as $\alpha \to 0$ it behaves like $\alpha\,\KL(q\,\|\,p)$: minimizing over $q$ gradually moves from seeking modes ($\alpha \to 0$) to covering mass ($\alpha = 1$) and covering with even greater aversion to gaps ($\alpha > 1$). Minka (2005) uses Amari's alpha family in this role in message passing, and Li and Turner's Rényi variational inference (2016) makes it a hyperparameter. We only mention it here: divergences $f$ and their variational representations are the subject of <Ref to="m07.f-divergence">lesson 12</Ref>.
+
+## The regularized objective and its Gibbs solution
+
+Now the problem behind the title. You have a starting distribution $p$ (a pretrained model, a prior) and a scoring function $r$ (a reward). You want a new distribution scoring highly without moving too far from $p$.
+
+<Definition title="KL-regularized optimization">
+Let $\mathcal{Y}$ be a finite or countable set, $p$ a distribution on $\mathcal{Y}$, $r: \mathcal{Y} \to \R$ and $\beta > 0$. <Concept id="m07.kl-regularized-optimization">KL-regularized optimization</Concept> is the problem
+$$
+\max_{q}\; J(q) = \E_{q}[r(Y)] - \beta\,\KL(q\,\|\,p),
+$$
+over distributions $q$ with $\KL(q\,\|\,p) < \infty$ and $\E_q\abs{r} < \infty$. Parameter $\beta$ sets the exchange rate between reward and nats of divergence.
+</Definition>
+
+Notice the direction: KL is written with the distribution being optimized first, as in variational inference. This is reverse KL.
+
+<Theorem title="The solution is a Gibbs distribution">
+Assume $Z = \E_{p}[e^{r(Y)/\beta}] = \sum_y p(y)\,e^{r(y)/\beta} < \infty$ and define
+$$
+q^\ast(y) = \frac{p(y)\,e^{r(y)/\beta}}{Z}.
+$$
+Also assume $\E_{q^\ast}\abs{r} < \infty$ so $q^\ast$ is admissible (always true if $r$ is bounded or $\mathcal{Y}$ is finite). Then for every admissible $q$, $J(q) = \beta\log Z - \beta\,\KL(q\,\|\,q^\ast)$. Consequently $q^\ast$ is the unique maximizer and the optimal value is $J(q^\ast) = \beta\log Z$.
+</Theorem>
+
+<Proof>
+Taking logarithms in the definition of $q^\ast$, at every $y$ with $p(y) > 0$ we have $r(y) = \beta\log\frac{q^\ast(y)}{p(y)} + \beta\log Z$. Since $\KL(q\,\|\,p) < \infty$, $q$ places mass only where $p(y) > 0$, and substituting (each summand is integrable under $q$ because $\E_q\abs{r}$ and $\KL(q\,\|\,p)$ are finite),
+$$
+J(q) = \E_q\Big[\beta\log\frac{q^\ast(Y)}{p(Y)} + \beta\log Z - \beta\log\frac{q(Y)}{p(Y)}\Big] = \beta\log Z - \beta\,\E_q\Big[\log\frac{q(Y)}{q^\ast(Y)}\Big] = \beta\log Z - \beta\,\KL(q\,\|\,q^\ast).
+$$
+By Gibbs' inequality, $\KL(q\,\|\,q^\ast) \ge 0$ with equality if and only if $q = q^\ast$.
+</Proof>
+
+This is the <Ref to="m07.gibbs-variational-principle">Gibbs variational principle</Ref> from lesson 13 with energy $-r$ and temperature $\beta$: the <Ref to="m07.gibbs-distribution">Gibbs distribution</Ref> relative to reference measure $p$. Three immediate interpretations:
+
+- **$\beta$ is a temperature.** If $\beta \to \infty$, $q^\ast \to p$: the penalty dominates. If $\beta \to 0$, $q^\ast$ concentrates on $\argmax\{r(y) : p(y) > 0\}$ (when that maximum is attained, as on any finite $\mathcal{Y}$): only reward matters, but **within the support of $p$**. What $p$ declares impossible remains so for any $\beta$.
+- **It is exponential tilting.** $q^\ast$ multiplies each probability of $p$ by $e^{r/\beta}$ and renormalizes. An answer very unlikely under $p$ needs enormous reward to gain mass: the KL penalty protects against drastic changes to rare events, not frequent ones.
+- **It is a Bayesian posterior.** $q^\ast \propto p(y)\,e^{r(y)/\beta}$ is Bayes' rule with prior $p$ and likelihood $e^{r/\beta}$, the probability of an event “the answer is good” proportional to $e^{r/\beta}$. Korbak, Perez and Buckley (2022) argue that KL-penalized RLHF is better understood as inference than reward maximization.
+
+### The reward-KL frontier
+
+As $\beta$ varies, $q^\ast_\beta$ traces a curve in plane $(\KL, \E[r])$. This is the best reward achievable for each divergence budget.
+
+<Theorem title="The reward-KL frontier">
+Let $A(\lambda) = \log\E_p[e^{\lambda r}]$ be finite near $\lambda = 1/\beta$. With $q^\ast_\beta$ as before, let $R(\beta) = \E_{q^\ast_\beta}[r]$ and $K(\beta) = \KL(q^\ast_\beta\,\|\,p)$. Then:
+
+1. $R = A'(\lambda)$ and $K = \lambda A'(\lambda) - A(\lambda)$ with $\lambda = 1/\beta$.
+2. For every $q$ with $\KL(q\,\|\,p) \le K(\beta)$, $\E_q[r] \le R(\beta)$ holds: $q^\ast_\beta$ solves $\max\{\E_q[r] : \KL(q\,\|\,p) \le K\}$.
+3. If $r$ is not constant on the support of $p$, frontier $K \mapsto R$ is increasing and concave, with slope $\dd R/\dd K = \beta$.
+</Theorem>
+
+<Proof>
+(1) Differentiating, $A'(\lambda) = \E_p[r\,e^{\lambda r}]/\E_p[e^{\lambda r}] = \E_{q^\ast}[r]$. Also $\KL(q^\ast\,\|\,p) = \E_{q^\ast}[\lambda r - \log Z] = \lambda A'(\lambda) - A(\lambda)$. (2) By the previous theorem, $\E_q[r] = \beta\log Z + \beta\,\KL(q\,\|\,p) - \beta\,\KL(q\,\|\,q^\ast) \le \beta\log Z + \beta K = R$, because $\beta\log Z = J(q^\ast) = R - \beta K$. (3) $\dd R/\dd\lambda = A''(\lambda) = \Var_{q^\ast}(r) > 0$ and $\dd K/\dd\lambda = \lambda A''(\lambda)$, so $\dd R/\dd K = 1/\lambda = \beta$, which decreases as $K$ increases (because $K$ increases with $\lambda$): concavity.
+</Proof>
+
+This is the same role as the slope of the <Ref to="m07.rate-distortion-lagrangian">rate-distortion Lagrangian</Ref>: choosing $\beta$ chooses a frontier point by slope. A calibration detail: when $\beta$ is large, $A(\lambda) \approx \lambda\E_p[r] + \tfrac12\lambda^2\Var_p(r)$ and $K \approx \Var_p(r)/(2\beta^2)$: KL decreases as $1/\beta^2$, and doubling $\beta$ divides divergence spending by four.
+
+## RLHF: reward minus β times KL
+
+RLHF (Ziegler et al., 2019; Ouyang et al., 2022) starts from an instruction-tuned model $\pi_{\text{ref}}$ and reward model $r(x, y)$ trained on human preferences. The objective is
+$$
+\max_{\pi}\; \E_{x\sim\Data}\Big[\E_{y\sim\pi(\cdot \given x)}[r(x, y)] - \beta\,\KL\big(\pi(\cdot \given x)\,\|\,\pi_{\text{ref}}(\cdot \given x)\big)\Big],
+$$
+which, prompt by prompt, is the previous problem with $\mathcal{Y}$ the set of responses. Its solution is
+$$
+\pi^\ast(y \given x) = \frac{\pi_{\text{ref}}(y \given x)\,e^{r(x, y)/\beta}}{Z(x)}, \qquad Z(x) = \sum_y \pi_{\text{ref}}(y \given x)\,e^{r(x, y)/\beta}.
+$$
+It cannot be used as-is: $Z(x)$ sums over all token sequences, on the order of $V^T$ terms, and $\pi^\ast$ is not explicitly autoregressive. RLHF is therefore solved with policy gradients (PPO, covered in <Ref to="m20.ppo-for-llms">PPO for LLMs</Ref>) or reformulated to avoid $Z$ (DPO, below). But the closed solution says exactly **what** all of it converges to under perfect optimization, enough to understand almost every phenomenon.
+
+<Figure title="The optimal RLHF policy" interactive caption="Ten responses to a prompt with probabilities under $\pi_{\text{ref}}$ (gray) and $\pi^\ast \propto \pi_{\text{ref}}\,e^{r/\beta}$ (blue). Below is each response's reward: drag orange points to change it. Response J is a trap: the reward model scores it 3, but $\pi_{\text{ref}}$ gives it probability $0.001$ and its real quality (red circle) is $-1$. Below is the reward-KL frontier traced by $\pi^\ast$ as $\beta$ varies, with a slope-$\beta$ line tangent at the current point; the dashed red curve is real quality. Slowly lower $\beta$ from 10 to 0.05 and observe when the trap captures the mass.">
+  <KlTiltedPolicy client:visible locale="en" />
+</Figure>
+
+With $\beta = 1$ the policy raises mean reward from $0.52$ (that of $\pi_{\text{ref}}$) to $0.73$ while spending only $0.11$ nats, and the readouts let you check identity $\E[r] - \beta\,\KL = \beta\log Z = 0.620$. As $\beta$ falls, mass first flows to H, the best legitimate response. The trap wins when $0.001\,e^{3/\beta}$ exceeds $0.05\,e^{1.5/\beta}$, that is, below $\beta = 1.5/\ln 50 \approx 0.383$. Thereafter model reward keeps rising toward 3 while real quality plummets to $-1$. Real quality peaks around $\beta \approx 0.57$, with KL about $0.47$ nats.
+
+### Overoptimization and the KL budget
+
+What the figure stages with one trap is reward-model <Ref to="m20.reward-overoptimization">overoptimization</Ref>: $r$ is a learned proxy for human preference, reliable near its training distribution $\pi_{\text{ref}}$ and increasingly unreliable far away. Gao, Schulman and Hilton (2022) measured it using a “gold” reward model standing in for a human: as KL from the initial policy grows, the optimizing reward model's score keeps rising while the gold score rises, peaks and falls. They fitted simple functional forms in $d = \sqrt{\KL}$, with coefficients varying smoothly with reward-model size. The KL penalty is the main defense against this effect and is practically managed as a **budget**: Ziegler et al. adjust $\beta$ with a proportional controller to keep KL near a target instead of fixing $\beta$ in advance (covered in <Ref to="m20.kl-penalty-control">KL penalty control</Ref>).
+
+A useful budget reference: the **best-of-$n$** policy, which generates $n$ responses from $\pi_{\text{ref}}$ and keeps the highest-reward one, has
+$$
+\KL(\pi_{\text{bon}}\,\|\,\pi_{\text{ref}}) = \log n - \frac{n - 1}{n}
+$$
+when reward has a continuous distribution (no ties). The reason: quantile $U$ of the selected response is the maximum of $n$ uniform variables, with density $n u^{n-1}$, and KL is $\E[\log(n U^{n-1})] = \log n + (n - 1)\E[\log U] = \log n - (n - 1)/n$. With ties the formula is only an upper bound (Beirami et al., 2024). For $n = 4$ it is $0.64$ nats; for $n = 64$, $3.17$. KL growing only as $\log n$ explains why best-of-$n$ is such a strong baseline.
+
+### Sequence KL is a sum of token KLs
+
+A language policy generates $y = (y_1, \dots, y_T)$ token by token, $\pi(y \given x) = \prod_t \pi(y_t \given x, y_{<t})$. KL between two such policies decomposes similarly.
+
+<Theorem title="Sequence KL by token">
+Let $\pi$ and $\pi_{\text{ref}}$ be autoregressive distributions over sequences of length $T$ (shorter responses are padded with an end token both repeat with probability 1). Then
+$$
+\KL(\pi\,\|\,\pi_{\text{ref}}) = \sum_{t=1}^{T} \E_{y_{<t}\sim\pi}\Big[\KL\big(\pi(\cdot \given y_{<t})\,\|\,\pi_{\text{ref}}(\cdot \given y_{<t})\big)\Big],
+$$
+where conditioning on $x$ is omitted.
+</Theorem>
+
+<Proof>
+This is the <Ref to="m07.kl-chain-rule">KL chain rule</Ref> applied $T - 1$ times, or directly: $\log\frac{\pi(y)}{\pi_{\text{ref}}(y)} = \sum_t \log\frac{\pi(y_t \given y_{<t})}{\pi_{\text{ref}}(y_t \given y_{<t})}$; taking expectations under $\pi$ and conditioning each summand on $y_{<t}$, the inner expectation of summand $t$ is token KL at prefix $y_{<t}$. After the end token both conditionals coincide and contribute zero.
+</Proof>
+
+The theorem separates two things often confused in code:
+
+- **Exact token KL** at a visited prefix, $\sum_{v} \pi(v \given y_{<t})\log\frac{\pi(v \given y_{<t})}{\pi_{\text{ref}}(v \given y_{<t})}$, sums over the whole vocabulary. It is cheap because both models' logits are already calculated at that step.
+- The **sample estimate** uses only the generated token: $\log\frac{\pi(y_t \given y_{<t})}{\pi_{\text{ref}}(y_t \given y_{<t})}$. Its sum over the response is an unbiased but noisy sequence-KL estimator; it enters as token reward in Ziegler et al. and InstructGPT implementations: $r_t = -\beta\log\frac{\pi(y_t)}{\pi_{\text{ref}}(y_t)}$ at each token and model reward added at the last.
+
+Both are unbiased estimators of the same quantity averaged over sequences sampled from $\pi$. The second has token-choice variance; the first eliminates it at each step. You will measure this in a small model and a real language model below.
+
+### Which direction and which samples?
+
+RLHF's KL is reverse $\KL(\pi\,\|\,\pi_{\text{ref}})$, estimated from policy samples. As above, it penalizes without bound $\pi$ placing mass where $\pi_{\text{ref}}$ does not, but penalizes little when $\pi$ **abandons** responses $\pi_{\text{ref}}$ considered plausible: discarding responses with mass $m$ under $\pi_{\text{ref}}$ costs at least $-\log(1 - m)$ nats (the cost of conditioning $\pi_{\text{ref}}$ on the remainder), a finite amount, $0.36$ nats for $m = 0.3$. Thus the KL penalty slows drift toward rare text without preventing diversity loss typical of RLHF-tuned models. Classical distillation uses the other direction, $\KL(p_{\text{maestro}}\,\|\,q_{\text{alumno}})$, with teacher outputs: the student must cover everything the teacher considers possible. Reverse-KL variants using student samples (“on-policy” distillation) inherit mode seeking; divergence direction in distillation is covered in <Ref to="m21.divergence-choice-distillation">m21</Ref>.
+
+## From the closed solution to DPO
+
+The formula for $\pi^\ast$ can be read backward: any policy $\pi$ with the same support as $\pi_{\text{ref}}$ is optimal for reward
+$$
+r(x, y) = \beta\log\frac{\pi(y \given x)}{\pi_{\text{ref}}(y \given x)} + \beta\log Z(x).
+$$
+Term $\beta\log Z(x)$ depends on the prompt but not the response. Human preferences are modeled with the <Ref to="m20.bradley-terry-model">Bradley-Terry model</Ref>, $\Pr(y_w \succ y_l \given x) = \sigmoid(r(x, y_w) - r(x, y_l))$, which depends only on reward **differences** for the same prompt, so $Z(x)$ cancels:
+$$
+\Pr(y_w \succ y_l \given x) = \sigmoid\Big(\beta\log\frac{\pi(y_w \given x)}{\pi_{\text{ref}}(y_w \given x)} - \beta\log\frac{\pi(y_l \given x)}{\pi_{\text{ref}}(y_l \given x)}\Big).
+$$
+Fitting $\pi_\theta$ by maximum likelihood of those probabilities on preference pairs is <Ref to="m20.dpo">DPO</Ref> (Rafailov et al., 2023): loss is $-\E\log\sigmoid(\cdot)$, without an explicit reward model or sampling from the policy. Quantity $\beta\log(\pi_\theta/\pi_{\text{ref}})$ is the <Ref to="m20.implicit-reward">implicit reward</Ref>. It rests on the Gibbs theorem: DPO optimizes the same KL-regularized objective as RLHF but parameterizes reward through the optimal policy it would induce. The module 20 DPO lesson develops the gradient and its issues.
+
+## Estimating KL from samples: k1, k2 and k3
+
+With vocabularies of tens of thousands of tokens and long sequences, sequence KL cannot be summed in full, and many implementations do not even save full reference logits, only the generated token's log probability. We need to estimate $\KL(q\,\|\,p)$ with samples $x \sim q$ and ratio $\rho(x) = p(x)/q(x)$. This is a <Ref to="m09.monte-carlo-estimator">Monte Carlo estimator</Ref>, and the task is choosing which function of $\rho$ to average.
+
+<Definition title="The k1, k2 and k3 estimators">
+Let $q$ and $p$ have the same support, $x \sim q$ and $\ell = \log\rho(x) = \log p(x) - \log q(x)$. Schulman's (2020) <Concept id="m07.kl-estimators">sample KL estimators</Concept> are
+$$
+k_1 = -\ell, \qquad k_2 = \tfrac12\ell^2, \qquad k_3 = (\rho - 1) - \log\rho = e^{\ell} - 1 - \ell.
+$$
+With $N$ samples, average the selected estimator.
+</Definition>
+
+<Theorem title="Bias and sign of the three estimators">
+Under the definition's assumptions and $\KL(q\,\|\,p) < \infty$:
+
+1. $\E_q[k_1] = \KL(q\,\|\,p)$, and $k_1 < 0$ for every $x$ with $p(x) > q(x)$.
+2. $k_2 \ge 0$, and generally $\E_q[k_2] \ne \KL(q\,\|\,p)$. If $\ell = \bigO(\eps)$ uniformly, $\KL(q\,\|\,p) = \bigO(\eps^2)$ and $\E_q[k_2] - \KL(q\,\|\,p) = \bigO(\eps^3)$.
+3. $k_3 \ge 0$ and $\E_q[k_3] = \KL(q\,\|\,p)$.
+</Theorem>
+
+<Proof>
+(1) $\E_q[-\log\rho] = \E_q[\log(q/p)]$ is the definition, and $-\log\rho < 0$ if and only if $\rho > 1$. (3) $\log t \le t - 1$ for every $t > 0$ gives $k_3 \ge 0$, with equality only at $\rho = 1$. Since $p$ and $q$ have the same support, $\E_q[\rho] = \sum_{x: q(x) > 0} p(x) = 1$, hence $\E_q[k_3] = 1 - 1 + \E_q[-\log\rho] = \KL(q\,\|\,p)$. (2) $k_2 \ge 0$ is immediate. By (3), $\KL(q\,\|\,p) = \E_q[e^\ell - 1 - \ell] = \E_q[\tfrac12\ell^2 + \tfrac16\ell^3 + \cdots]$, so $\E_q[k_2] - \KL(q\,\|\,p) = -\E_q[\tfrac16\ell^3 + \tfrac1{24}\ell^4 + \cdots] = \bigO(\eps^3)$, while $\KL$ is of order $\E_q[\ell^2] = \bigO(\eps^2)$.
+</Proof>
+
+The idea of $k_3$ is a **control variate**: $\rho - 1$ has zero mean under $q$, so $k_1 + \lambda(\rho - 1)$ is unbiased for any $\lambda$, and $\lambda = 1$ is the unique value making it nonnegative, because it turns the estimator into the Bregman distance of $-\log$ between $\rho$ and 1. When $p \approx q$, $k_1$ and $\rho - 1$ are strongly oppositely correlated and their sum cancels nearly all noise.
+
+For two Gaussians everything is explicit. With $q = \Normal(0, 1)$ and $p = \Normal(\mu, 1)$, $\ell = \mu x - \mu^2/2$ and $\KL(q\,\|\,p) = \mu^2/2$ (the <Ref to="m07.kl-gaussians">KL between Gaussians</Ref>). Then:
+
+| | Mean | Standard deviation per sample | Deviation relative to KL, $\mu \to 0$ |
+|---|---|---|---|
+| $k_1$ | $\mu^2/2$ | $\mu$ | $2/\mu \to \infty$ |
+| $k_2$ | $\mu^2/2 + \mu^4/8$ | $\mu^2\sqrt{1/2 + \mu^2/4}$ | $\sqrt 2$ |
+| $k_3$ | $\mu^2/2$ | $\sqrt{e^{\mu^2} - 1 - \mu^2}$ | $\sqrt 2$ |
+
+The $k_2$ row follows from $\ell \sim \Normal(-\mu^2/2, \mu^2)$ and a normal $\Normal(a, s^2)$ having second moment $a^2 + s^2$ and $\Var(\ell^2) = 2s^4 + 4a^2s^2$. Near $q$, $k_2$ is as low-noise as $k_3$; its price is bias, whose relative part $\mu^2/4$ becomes large as distributions separate. The $k_3$ row follows from $\Var(\rho) = e^{\mu^2} - 1$, $\Var(\ell) = \mu^2$ and $\Cov(\rho, \ell) = \E_q[\rho\ell] - \E_q[\ell] = \KL(p\,\|\,q) + \mu^2/2 = \mu^2$. For close distributions, relative deviation of $k_1$ explodes while that of $k_3$ stays at $\sqrt 2$: for $\mu = 0.1$ (KL $= 0.005$), $k_1$ has deviation twenty times the quantity measured. But that of $k_3$ grows as $e^{\mu^2/2}$ and exceeds that of $k_1$ when $e^{\mu^2} = 1 + 2\mu^2$, i.e. from $\mu \approx 1.12$: when $p$ places mass where $q$ barely does, $\rho$ has a heavy tail (<Ref to="m09.monte-carlo-heavy-tails">heavy-tailed Monte Carlo</Ref>). The fraction of samples with $k_1 < 0$ is $\Pr(x > \mu/2) = 1 - \Phi(\mu/2)$: $40\,\%$ with $\mu = 0.5$.
+
+<Figure title="k1, k2 and k3: bias and variance" interactive caption="Each histogram contains 3000 estimates of $\KL(q\,\|\,p)$, each the mean of $N$ samples from $q$. The solid vertical line across all three is true KL, the dashed line in each row is the mean estimate, and the dotted line marks zero. With close distributions (small $\mu$) and $N = 1$, $k_1$ is centered on truth but much wider, with substantial negative mass, while $k_3$ is narrow. Move $\mu$ toward 2.5: $k_2$ separates from truth (bias $\mu^4/8$), and $k_3$, still unbiased, develops a long right tail with most estimates below its mean. Switch to categorical and increase $N$ to see everything narrow as $1/\sqrt{N}$.">
+  <KlEstimators client:visible locale="en" />
+</Figure>
+
+Two practical consequences. The standard deviation of the average falls as $1/\sqrt{N}$ (<Ref to="m09.monte-carlo-error">Monte Carlo error</Ref>), so estimator differences matter most when used **per token** or in small batches, exactly the RLHF setting. And since $k_1$ is negative for many tokens, clipping it to zero “because KL cannot be negative” is tempting: that turns an unbiased estimator into an upward-biased one and the penalty no longer corresponds to any divergence. For nonnegative per-token values use $k_3$, not $\max(k_1, 0)$.
+
+### The value is not the gradient
+
+In RLHF the estimator is not merely reported: it is **differentiated**. Several implementations add estimated KL directly to the loss and differentiate with respect to parameters holding the sample fixed. An estimator unbiased for KL value does not imply its gradient is unbiased for the KL gradient.
+
+<Theorem title="Which gradient each estimator estimates as a loss">
+Let $\pi_\theta$ be a distribution on a finite set, $\pi_{\text{ref}}$ fixed with the same support, $y \sim \pi_\theta$, and differentiate each estimator with respect to $\theta$ with $y$ fixed, with $\rho = \pi_{\text{ref}}(y)/\pi_\theta(y)$. Then
+$$
+\E_y[\nabla_\theta k_1] = \vb{0}, \qquad \E_y[\nabla_\theta k_2] = \nabla_\theta\KL(\pi_\theta\,\|\,\pi_{\text{ref}}), \qquad \E_y[\nabla_\theta k_3] = \nabla_\theta\KL(\pi_{\text{ref}}\,\|\,\pi_\theta).
+$$
+</Theorem>
+
+<Proof>
+Write $s = \nabla_\theta\log\pi_\theta(y)$, the score function, with $\E_y[s] = \sum_y \nabla\pi_\theta(y) = \vb{0}$. With $k_1 = \log\pi_\theta(y) - \log\pi_{\text{ref}}(y)$, $\nabla k_1 = s$ and its mean is zero. With $k_2$, $\nabla k_2 = \log\frac{\pi_\theta(y)}{\pi_{\text{ref}}(y)}\,s$, whose mean is $\sum_y \nabla\pi_\theta(y)\log\frac{\pi_\theta(y)}{\pi_{\text{ref}}(y)} = \nabla\KL(\pi_\theta\,\|\,\pi_{\text{ref}})$, because the other term in the KL derivative is $\sum_y \nabla\pi_\theta(y) = \vb{0}$. With $k_3 = \rho - 1 + \log\pi_\theta(y) - \log\pi_{\text{ref}}(y)$, $\nabla k_3 = -\rho\,s + s$, whose mean is $-\sum_y \pi_{\text{ref}}(y)\nabla\log\pi_\theta(y) = \nabla_\theta\big(-\sum_y \pi_{\text{ref}}(y)\log\pi_\theta(y)\big) = \nabla_\theta\KL(\pi_{\text{ref}}\,\|\,\pi_\theta)$.
+</Proof>
+
+That is: $k_1$ used as a loss regularizes nothing on average; $k_2$ gives the objective's reverse-KL gradient; and $k_3$, preferred for the **value**, gives the **forward**-KL gradient as a loss. GRPO (Shao et al., 2024) uses $k_3$ per token as a loss term, and Tang and Munos (2025) identified precisely this discrepancy. Near $\pi_{\text{ref}}$ both directions agree to second order and the effect is small; far away, not. Rule of thumb: if KL enters reward (and gradient passes through the policy-gradient term), a value estimator suffices; if it enters loss and is differentiated, consider the resulting gradient. The last implementation cell checks this numerically.
+
+## VAEs: the KL term is a rate
+
+A <Ref to="m19.variational-autoencoder">variational autoencoder</Ref> has encoder $q_\phi(z \given x)$, decoder $p_\theta(x \given z)$ and prior $p(z)$, usually $\Normal(\vb{0}, \mat{I})$. It trains by maximizing the evidence lower bound (ELBO), obtained by writing log likelihood as
+$$
+\log p_\theta(x) = \underbrace{\E_{q_\phi(z \given x)}[\log p_\theta(x \given z)] - \KL\big(q_\phi(z \given x)\,\|\,p(z)\big)}_{\text{ELBO}(x)} + \KL\big(q_\phi(z \given x)\,\|\,p_\theta(z \given x)\big).
+$$
+The last term, reverse KL to the true posterior, is the bound gap and cannot be calculated; this is why the VAE is variational inference, with the mode-seeking behavior discussed above. But the KL term **inside** ELBO has a precise information-theoretic interpretation. Alemi et al. (2018) call $D = -\E[\log p_\theta(x \given z)]$ **distortion** and call
+$$
+R = \E_{x\sim p_{\text{datos}}}\Big[\KL\big(q_\phi(z \given x)\,\|\,p(z)\big)\Big].
+$$
+the **rate**. To interpret it, look at the joint distribution defined by the encoder on the data, $q(x, z) = p_{\text{datos}}(x)\,q_\phi(z \given x)$, and its marginal in $z$, the **aggregate posterior** $q(z) = \E_{x}[q_\phi(z \given x)]$.
+
+<Theorem title="Rate is mutual information plus marginal mismatch">
+If the terms are finite,
+$$
+\E_{x\sim p_{\text{datos}}}\Big[\KL\big(q(z \given x)\,\|\,p(z)\big)\Big] = I_q(X; Z) + \KL\big(q(z)\,\|\,p(z)\big),
+$$
+where $I_q(X; Z)$ is mutual information under joint distribution $q(x, z)$. In particular, $R \ge I_q(X; Z)$, with equality if and only if the prior matches the aggregate posterior.
+</Theorem>
+
+<Proof>
+For each $(x, z)$ with $q(z \given x) > 0$, $\log\frac{q(z \given x)}{p(z)} = \log\frac{q(z \given x)}{q(z)} + \log\frac{q(z)}{p(z)}$. Take expectations under $q(x, z)$. The first summand gives $\E_{q(x,z)}\big[\log\frac{q(x, z)}{p_{\text{datos}}(x)\,q(z)}\big] = I_q(X; Z)$, <Ref to="m07.mutual-information">mutual information</Ref>. The second depends only on $z$, whose marginal under $q(x, z)$ is $q(z)$, and gives $\KL(q(z)\,\|\,p(z))$. The inequality follows from $\KL \ge 0$ and equality from Gibbs' inequality.
+</Proof>
+
+We call this the <Concept id="m07.variational-rate-bound">variational rate bound</Concept>: the ELBO's KL term averaged over data upper-bounds the information the latent carries about $x$, and the excess is the cost of a prior mismatching the true code distribution. This is the same calculation as <Ref to="m07.rate-distortion-function">rate-distortion</Ref>: the encoder is a channel $X \to Z$ and $R$ measures the nats passing through it. Alemi et al. complete the picture with $H - D \le I_q(X; Z) \le R$, where $H$ is data entropy: rate bounds information above and reconstruction quality bounds it below.
+
+<Figure title="A VAE rate decomposed" interactive caption="One-dimensional data, a mixture of two bells at $\pm 2$; toy encoder $q(z \given x) = \Normal(a x + b, \sigma_e^2)$; prior $\Normal(0, 1)$. Left, joint density $q(x, z)$ with encoder mean line; right, aggregate posterior $q(z)$ (blue) against prior (dashed). The bar splits rate, closed-form here, into mutual information and marginal mismatch. Press “Collapse”: zero rate and useless latent. Press “Shifted”: positive rate yet zero information. With “Useful”, lower $\sigma_e$ and watch information grow; with “Too wide”, see how much rate is lost to mismatch.">
+  <VaeRate client:visible locale="en" />
+</Figure>
+
+Initially ($a = 0.45$, $b = 0$, $\sigma_e = 0.3$) rate is $1.179$ nats, of which $0.894$ is mutual information and $0.286$ mismatch: the aggregate posterior is bimodal and the prior a single bell. Extreme cases illustrate two misreadings:
+
+- **Posterior collapse** (<Ref to="m19.posterior-collapse">posterior collapse</Ref>). If $q(z \given x) = p(z)$ for every $x$, rate is zero, ELBO pays nothing for the latent and $I_q(X; Z) = 0$: the latent knows nothing about data. This occurs when the decoder can model data on its own (a powerful autoregressive decoder), because each nat of rate is then cost without benefit. Small VAE KL is compatible with both a useful and a dead latent.
+- **Rate without information.** With $a = 0$ and $b = 1.5$, the encoder ignores $x$ but shifts all codes: $R = b^2/2 = 1.125$ nats and $I = 0$. Large KL also does not certify a useful latent.
+
+What to monitor is $I_q(X; Z)$, not rate. Collapse remedies (KL warmup, “free bits” per dimension; see <Ref to="m19.kl-annealing-free-bits">KL annealing and free bits</Ref>) and <Ref to="m19.beta-vae">β-VAE</Ref> (Higgins et al., 2017), minimizing $D + \beta R$, can be understood as choosing a point on the rate-distortion curve: $\beta > 1$ buys a more compressed and, according to its authors, more disentangled code; $\beta < 1$ lets more information through. And since excess $\KL(q(z)\,\|\,p(z))$ is wasted rate, another family of improvements learns a more expressive prior closer to the aggregate posterior.
+
+## Implementation from scratch
+
+First, mode seeking: both KLs by quadrature on a grid and a derivative-free optimizer from several starts. Parameterize $q$ by $(\mu, \log\sigma)$ to avoid constraints.
+
+```python run title="Mode seeking with quadrature"
+import numpy as np
+from scipy.optimize import minimize
+from scipy.stats import norm
+
+x = np.linspace(-12, 12, 1201)
+dx = x[1] - x[0]
+
+def mezcla(a, w, s=0.7):
+    """Densidad de w N(-a, s²) + (1 - w) N(a, s²) en la malla."""
+    return w * norm.pdf(x, -a, s) + (1 - w) * norm.pdf(x, a, s)
+
+def kl(p, q):
+    """D(p‖q) por cuadratura (regla del rectángulo), con 0 log 0 = 0."""
+    m = p > 1e-300
+    return np.sum(p[m] * (np.log(p[m]) - np.log(np.maximum(q[m], 1e-300)))) * dx
+
+def gauss(th):                        # th = (mu, log sigma): sin restricciones
+    return norm.pdf(x, th[0], np.exp(th[1]))
+
+def ajustar(f, inicio):
+    r = minimize(f, inicio, method="Nelder-Mead", options=dict(xatol=1e-7, fatol=1e-11, maxiter=4000))
+    return r.x[0], np.exp(r.x[1]), r.fun
+
+p = mezcla(2.0, 0.6)
+m = np.sum(p * x) * dx
+s = np.sqrt(np.sum(p * (x - m) ** 2) * dx)
+mu_f, s_f, v_f = ajustar(lambda th: kl(p, gauss(th)), [1.0, 0.0])
+print(f"KL directa: momentos (μ, σ) = ({m:.4f}, {s:.4f})   optimizador = ({mu_f:.4f}, {s_f:.4f})   D(p‖q) = {v_f:.4f}")
+
+print("KL inversa desde varios arranques:")
+for mu0 in [-3.0, 0.0, 3.0]:
+    mu, sg, v = ajustar(lambda th: kl(gauss(th), p), [mu0, 0.0])
+    print(f"  μ0 = {mu0:+.0f}  ->  (μ, σ) = ({mu:+.4f}, {sg:.4f})   D(q‖p) = {v:.4f}")
+print(f"-log 0.6 = {-np.log(0.6):.4f},  -log 0.4 = {-np.log(0.4):.4f}")
+
+# mezcla simétrica de N(±d, 1): ¿desde qué separación existen los mínimos laterales?
+print("\n   d    mínimo central (σ, D)     arranque en μ0 = d (μ, D)")
+for d in [2.4, 2.45, 2.8, 3.0]:
+    pd = mezcla(d, 0.5, 1.0)
+    _, sc, vc = ajustar(lambda th: kl(gauss(th), pd), [0.0, 0.3])
+    ml, _, vl = ajustar(lambda th: kl(gauss(th), pd), [d, 0.0])
+    print(f"  {d:4.2f}   ({sc:.3f}, {vc:.4f})          ({ml:+.3f}, {vl:.4f})")
+```
+
+The optimizer confirms forward-KL moment matching and finds the three reverse-KL minima depending on start. In the symmetric mixture, with $d = 2.4$ starting at a mode returns to the center ($\mu = 0$): no side minimum exists. With $d = 2.45$ one exists but is worse than the central one; with $d = 2.8$ they tie, and with $d = 3$ the side one is better ($0.689$ versus $0.840$).
+
+Now toy RLHF with exact solution. A tabular autoregressive policy over length-3 sequences from a 4-token vocabulary (one logit vector per prefix, $1 + 4 + 16 = 21$ prefixes), a random reference and arbitrary reward. We maximize the **exact** objective, summing all 64 sequences, with its exact gradient (without sampling: sample-estimated policy gradients are covered in <Ref to="m22.ppo-clipped-objective">m22</Ref>), and check that we reach $\pi_{\text{ref}}\,e^{r/\beta}/Z$.
+
+```python run title="Toy RLHF with exact solution"
+import numpy as np
+from itertools import product
+from scipy.optimize import minimize
+
+V, T, beta = 4, 3, 0.5
+rng = np.random.default_rng(0)
+prefijos = [()] + [(a,) for a in range(V)] + list(product(range(V), repeat=2))
+idx = {h: i for i, h in enumerate(prefijos)}
+secs = list(product(range(V), repeat=T))                      # las 64 secuencias
+H = np.array([[idx[s[:t]] for t in range(T)] for s in secs])  # prefijo visitado en cada paso
+Y = np.array(secs)                                            # token elegido en cada paso
+
+def log_softmax(z):
+    z = z - z.max(-1, keepdims=True)
+    return z - np.log(np.exp(z).sum(-1, keepdims=True))
+
+def logp_secs(theta):
+    """log π(y) = Σ_t log π(y_t | y_<t) para las 64 secuencias."""
+    return log_softmax(theta)[H, Y].sum(1)
+
+theta_ref = rng.normal(size=(len(prefijos), V))
+lp_ref = logp_secs(theta_ref)
+r = (Y == 3).sum(1) - 0.8 * (Y[:, 0] == Y[:, 1])      # premia el token 3 y castiga repetir el primero
+
+def menos_J(flat):
+    """−J(θ) y su gradiente exacto, sumando sobre las 64 secuencias."""
+    theta = flat.reshape(theta_ref.shape)
+    lp = logp_secs(theta)
+    pi = np.exp(lp)
+    peso = pi * (r - beta * (lp - lp_ref))
+    # ∂J/∂θ[h, a] = Σ_y peso(y) Σ_t 1[h_t = h] (1[y_t = a] − π(a | h))
+    probs = np.exp(log_softmax(theta))
+    g = np.zeros_like(theta)
+    for t in range(T):
+        np.add.at(g, (H[:, t], Y[:, t]), peso)
+        np.add.at(g, H[:, t], -peso[:, None] * probs[H[:, t]])
+    return -peso.sum(), -g.ravel()
+
+res = minimize(menos_J, theta_ref.ravel(), jac=True, method="L-BFGS-B",
+               options=dict(ftol=1e-15, gtol=1e-12, maxiter=5000))
+theta_opt = res.x.reshape(theta_ref.shape)
+lp_opt = logp_secs(theta_opt)
+pi_opt = np.exp(lp_opt)
+
+logZ = np.log(np.sum(np.exp(lp_ref + r / beta)))
+pi_star = np.exp(lp_ref + r / beta - logZ)              # la solución de Gibbs
+kl_opt = pi_opt @ (lp_opt - lp_ref)
+print("iteraciones:", res.nit)
+print("max |π_θ − π*| =", np.abs(pi_opt - pi_star).max())
+print(f"J(θ) = {-res.fun:.10f}    β log Z = {beta * logZ:.10f}")
+print(f"E[r]: π_ref {np.exp(lp_ref) @ r:.4f} -> π* {pi_opt @ r:.4f}    KL(π*‖π_ref) = {kl_opt:.4f}")
+```
+
+The generic optimizer, which knows nothing of Gibbs distributions, converges to it with error of order $10^{-8}$, and attained value $\beta\log Z$. With the optimal policy calculated, check the chain rule and compare three sequence-KL estimators: the sum of $k_1$ per token, the sum of $k_3$ per token and the sum of exact token KL at visited prefixes.
+
+```python run title="Sequence KL: chain rule and token estimators"
+lq = log_softmax(theta_opt)                         # log π*(a | h) en cada prefijo
+lr_ = log_softmax(theta_ref)                        # log π_ref(a | h)
+kl_tok = np.sum(np.exp(lq) * (lq - lr_), axis=1)    # KL exacta por token en cada prefijo
+
+print(f"KL de secuencias {kl_opt:.10f}   suma de KL por token {pi_opt @ kl_tok[H].sum(1):.10f}")
+
+rng = np.random.default_rng(1)
+B, rep = 16, 2000                                   # 2000 lotes de 16 secuencias
+y_idx = rng.choice(len(secs), size=(rep, B), p=pi_opt / pi_opt.sum())
+h, yy = H[y_idx], Y[y_idx]                          # formas (rep, B, T)
+log_rho = lr_[h, yy] - lq[h, yy]                    # log(π_ref / π*) del token muestreado
+est = {
+    "k1 por token": (-log_rho).sum(-1).mean(-1),
+    "k3 por token": (np.expm1(log_rho) - log_rho).sum(-1).mean(-1),
+    "KL exacta por token": kl_tok[h].sum(-1).mean(-1),
+}
+for k, v in est.items():
+    print(f"  {k:20s} media {v.mean():.4f}   desviación entre lotes {v.std(ddof=1):.4f}")
+print(f"tokens con k1 < 0: {np.mean(log_rho > 0):.1%}")
+```
+
+All three are unbiased and give true KL on average. The sum of exact token KLs has about three times smaller deviation than the others because it retains only randomness of visited prefixes, not of each selected token. Here $k_3$ does not improve $k_1$: token distributions are far apart (total KL is $0.87$ nats over three tokens) and we are in the regime where $\rho$ has a tail.
+
+The estimator-section results in code: closed formulas for two Gaussians against simulation, and the gradient theorem checked with finite differences on a categorical distribution.
+
+```python run title="Estimators: closed formulas and gradients"
+import numpy as np
+from scipy.stats import norm
+
+rng = np.random.default_rng(0)
+x = rng.normal(size=400_000)                        # muestras de q = N(0, 1)
+print("  μ     KL    E[k2] teo/sim    sd k1 teo/sim   sd k2 teo/sim   sd k3 teo/sim   P(k1<0) teo/sim")
+for mu in [0.1, 0.5, 1.0, 1.5]:
+    l = mu * x - mu**2 / 2                          # log ρ con p = N(μ, 1)
+    k1, k2, k3 = -l, 0.5 * l**2, np.expm1(l) - l
+    print(f"{mu:4.1f}  {mu**2/2:.3f}   {mu**2/2 + mu**4/8:.4f}/{k2.mean():.4f}   "
+          f"{mu:.3f}/{k1.std():.3f}     {mu**2 * np.sqrt(0.5 + mu**2 / 4):.3f}/{k2.std():.3f}     "
+          f"{np.sqrt(np.exp(mu**2) - 1 - mu**2):.3f}/{k3.std():.3f}     {1 - norm.cdf(mu / 2):.3f}/{np.mean(k1 < 0):.3f}")
+
+# gradientes esperados de cada estimador usado como pérdida (muestra fija), por enumeración
+K = 5
+th, th_ref = rng.normal(size=K), rng.normal(size=K)
+sm = lambda z: np.exp(z - z.max()) / np.exp(z - z.max()).sum()
+pi, pr = sm(th), sm(th_ref)
+score = np.eye(K) - pi                              # fila y: ∇_θ log π(y)
+lr = np.log(pi / pr)
+g1 = pi @ score
+g2 = pi @ (lr[:, None] * score)
+g3 = pi @ ((1 - pr / pi)[:, None] * score)
+def dif(f, h=1e-6):
+    return np.array([(f(th + h * e) - f(th - h * e)) / (2 * h) for e in np.eye(K)])
+kl_inv = lambda t: np.sum(sm(t) * np.log(sm(t) / pr))
+kl_dir = lambda t: np.sum(pr * np.log(pr / sm(t)))
+print("\n|E∇k1|                  =", np.abs(g1).max())
+print("|E∇k2 − ∇KL(π‖π_ref)|  =", np.abs(g2 - dif(kl_inv)).max())
+print("|E∇k3 − ∇KL(π_ref‖π)|  =", np.abs(g3 - dif(kl_dir)).max())
+print("|E∇k3 − ∇KL(π‖π_ref)|  =", np.abs(g3 - dif(kl_inv)).max(), " (no es la inversa)")
+```
+
+The table formulas match simulation (with $\mu = 1.5$ the deviation of $k_3$ already exceeds that of $k_1$ and its sample estimate is noisy, another aspect of the heavy tail), and expected gradients match the theorem to finite-difference precision.
+
+Finally, the figure's VAE rate decomposition: closed-form rate, marginal mismatch by quadrature, mutual information from entropy difference $h(Z) - h(Z \given X)$ and an independent Monte Carlo estimate of $I_q(X;Z) = \E[\log q(z \given x) - \log q(z)]$.
+
+```python run title="A toy VAE rate decomposed"
+import numpy as np
+from scipy.stats import norm
+
+m, s = 2.0, 0.5                                   # datos: ½ N(−2, 0.5²) + ½ N(2, 0.5²)
+z = np.linspace(-12, 12, 12001)
+dz = z[1] - z[0]
+
+def tasa_descompuesta(a, b, se):
+    R = 0.5 * (se**2 + a**2 * (m**2 + s**2) + b**2 - 1 - np.log(se**2))   # E_x KL(N(ax+b, se²) ‖ N(0,1))
+    sz = np.sqrt(a**2 * s**2 + se**2)
+    qz = 0.5 * norm.pdf(z, -a * m + b, sz) + 0.5 * norm.pdf(z, a * m + b, sz)  # marginal agregada exacta
+    ok = qz > 1e-300
+    Dm = np.sum(qz[ok] * np.log(qz[ok] / norm.pdf(z[ok]))) * dz
+    I = -np.sum(qz[ok] * np.log(qz[ok])) * dz - 0.5 * np.log(2 * np.pi * np.e * se**2)
+    return R, I, Dm, sz
+
+rng = np.random.default_rng(0)
+for nombre, (a, b, se) in {"útil": (0.45, 0, 0.3), "colapso": (0, 0, 1.0),
+                           "desplazado": (0, 1.5, 1.0), "demasiado ancho": (1.2, 0, 0.3)}.items():
+    R, I, Dm, sz = tasa_descompuesta(a, b, se)
+    # Monte Carlo: x de los datos, z del codificador, log q(z|x) − log q(z)
+    xs = rng.choice([-m, m], size=200_000) + s * rng.normal(size=200_000)
+    zs = a * xs + b + se * rng.normal(size=xs.size)
+    lq = 0.5 * norm.pdf(zs, -a * m + b, sz) + 0.5 * norm.pdf(zs, a * m + b, sz)
+    I_mc = np.mean(norm.logpdf(zs, a * xs + b, se) - np.log(lq))
+    print(f"{nombre:16s} tasa {R:.4f} = I {I:.4f} + KL marginal {Dm:.4f}  (suma {I + Dm:.4f});  I por MC {I_mc:.4f}")
+```
+
+All three routes agree: closed-form rate is the sum of mutual information and mismatch, and the Monte Carlo information estimate confirms that in “collapse” and “shifted” the latent carries nothing.
+
+## With libraries and in a real language model
+
+For distributions with closed-form KL, PyTorch has a registry of exact formulas; otherwise estimate as you just did:
+
+```python
+import torch
+from torch.distributions import Normal, Categorical, kl_divergence
+
+q, p = Normal(torch.tensor(0.0), torch.tensor(1.0)), Normal(torch.tensor(0.5), torch.tensor(1.0))
+kl_divergence(q, p)                       # D(q‖p) exacta: 0.125
+x = q.sample((4096,))
+log_rho = p.log_prob(x) - q.log_prob(x)
+k3 = (torch.expm1(log_rho) - log_rho).mean()
+
+# KL exacta por token entre dos políticas, a partir de los logits de un paso
+logits_pol, logits_ref = torch.randn(8, 32000), torch.randn(8, 32000)
+kl_tok = kl_divergence(Categorical(logits=logits_pol), Categorical(logits=logits_ref))  # forma (8,)
+```
+
+RLHF libraries expose the estimator as a configuration option (verl and OpenRLHF, for example, allow variants of $k_1$, $k_2$ and $k_3$); know which yours uses and whether it enters reward or loss.
+
+The next cell compares them in a real language model. The reference is SmolLM2-135M (Apache-2.0, revision pinned in code) and the “policy” is the same model sampled at temperature $0.7$, concentrating each token distribution: $\pi(\cdot \given h) \propto \pi_{\text{ref}}(\cdot \given h)^{1/0.7}$. It generates 32-token responses with key-value cache and at each step calculates exact KL over the full vocabulary and estimators $k_1$ and $k_3$ for the selected token; then sums per sequence. It does not retain full distributions: with a 49,152-token vocabulary, those for 64 responses of 32 steps in double precision would occupy over 1.5 GB. It needs PyTorch and Transformers; selects GPU if available (<Ref to="m00.device-placement">device placement</Ref> in m00) and takes under a minute on CPU.
+
+```python run runtime=local title="Token KL in a real language model"
+import numpy as np
+import torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+REPO, REV = "HuggingFaceTB/SmolLM2-135M", "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+tok = AutoTokenizer.from_pretrained(REPO, revision=REV)
+model = AutoModelForCausalLM.from_pretrained(REPO, revision=REV, dtype=torch.float32).to(device).eval()
+
+TAU, B, T = 0.7, 64, 32                      # política = referencia a temperatura 0.7
+g = torch.Generator(device=device).manual_seed(0)
+ids = tok("The history of information theory", return_tensors="pt").input_ids.to(device).repeat(B, 1)
+
+k1, k3, exacta, elegidos = [], [], [], []
+with torch.inference_mode():
+    out = model(ids, use_cache=True)
+    for t in range(T):
+        logits = out.logits[:, -1].double()
+        lr = torch.log_softmax(logits, -1)            # log π_ref(· | h_t), vocabulario entero
+        lpp = torch.log_softmax(logits / TAU, -1)     # log π(· | h_t)
+        exacta.append((lpp.exp() * (lpp - lr)).sum(-1))       # KL exacta por token, suma sobre el vocabulario
+        y = torch.multinomial(lpp.exp(), 1, generator=g)
+        log_rho = (lr.gather(-1, y) - lpp.gather(-1, y))[:, 0]  # log π_ref(y_t | h_t) − log π(y_t | h_t)
+        k1.append(-log_rho); k3.append(torch.expm1(log_rho) - log_rho); elegidos.append(y)
+        if t < T - 1:
+            out = model(y, past_key_values=out.past_key_values, use_cache=True)
+
+k1, k3, exacta, y = torch.stack(k1, 1), torch.stack(k3, 1), torch.stack(exacta, 1), torch.cat(elegidos, 1)   # (B, T)
+
+print(f"{B} respuestas de {T} tokens en {device}")
+for nombre, v in [("k1", k1), ("k3", k3), ("exacta por token", exacta)]:
+    sec = v.sum(1).cpu().numpy()                      # KL estimada por secuencia
+    print(f"  {nombre:17s} media {sec.mean():.3f}   desviación por secuencia {sec.std(ddof=1):.3f}")
+print(f"tokens con k1 < 0: {(k1 < 0).float().mean().item():.1%}")
+print("ejemplo:", tok.decode(y[0]))
+```
+
+All three means estimate the same sequence KL (about six nats over 32 tokens), although with 64 responses $k_3$ may be far from the other two because of its tail; their per-sequence deviations differ greatly: the exact token sum's is several times smaller than $k_1$, and $k_3$ does not improve on $k_1$ but is worse. The cause is the tail of $\rho = \pi_{\text{ref}}/\pi$: the low-temperature policy nearly discards tokens the reference still considers possible, and when one is sampled $\rho$ is enormous. If both models' logits are available, as is usually the case in RLHF because the reference performs a forward pass on the same response, exact token KL is free and the best of the three estimators.
+
+## Common mistakes
+
+<Warning title="Confusing RLHF and distillation KL directions">
+RLHF penalizes $\KL(\pi\,\|\,\pi_{\text{ref}})$ with policy samples: reverse, mode-seeking, allowing $\pi$ to abandon responses of $\pi_{\text{ref}}$. Ordinary distillation minimizes $\KL(p_{\text{maestro}}\,\|\,q_{\text{alumno}})$ with teacher outputs: forward, requiring the student to cover. Switching them changes the optimum, not just the number.
+</Warning>
+
+<Warning title="Clipping negative k1 values to zero">
+$k_1$ is negative on every token the reference makes more probable than the policy, and this makes it unbiased. `max(k1, 0)` systematically biases it upward. If nonnegative values per token are needed, use $k_3$, or better, exact token KL.
+</Warning>
+
+<Warning title="Estimating KL with samples from the wrong distribution">
+$\frac1N\sum_i \log\frac{q(x_i)}{p(x_i)}$ estimates $\KL(q\,\|\,p)$ only if $x_i \sim q$. Off-policy RLHF (responses generated by an earlier policy or another model) requires importance weights $\pi(x)/\pi_{\text{viejo}}(x)$, which have their own variance (<Ref to="m14.importance-ess">effective sample size</Ref>).
+</Warning>
+
+<Warning title="Reading small VAE KL as a good latent">
+Near-zero rate means near-zero mutual information: it may be posterior collapse. And a large rate can be mismatch between aggregate posterior and prior without information. Measure $I_q(X;Z)$ (or practically, reconstruction quality and activity of each latent dimension), not just KL.
+</Warning>
+
+<Warning title="Lowering β while reward rises and quality falls">
+Model reward always improves when $\beta$ falls: this is the theorem's increasing frontier. Real quality does not improve indefinitely. Control KL as a budget, evaluate with something other than the reward model being optimized, and distrust gains accompanied by a large KL jump.
+</Warning>
+
+<Warning title="Differentiating a KL estimator without checking its gradient">
+$k_1$ with fixed sample has zero mean gradient; $k_3$ gives the forward-KL gradient $\KL(\pi_{\text{ref}}\,\|\,\pi)$ on average, not the reverse gradient specified by the objective. If KL enters the loss, $k_2$ (or differentiated exact token KL) gives the gradient of $\KL(\pi\,\|\,\pi_{\text{ref}})$.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="pi-estrella-dos" title="The optimal policy with two responses" difficulty={1} question="With $\pi_{\text{ref}}$ uniform over two responses, rewards $r = (1, 0)$ and $\beta = 1$, calculate $\pi^\ast(\text{first response})$." answer={0.7310585786} rtol={1e-3} hints={[String.raw`$\pi^\ast(y) \propto \pi_{\text{ref}}(y)\,e^{r(y)/\beta}$.`, String.raw`The $\tfrac12$ factors cancel on normalization.`]} solution="$\pi^\ast(1) = \frac{\frac12 e^{1}}{\frac12 e^{1} + \frac12 e^{0}} = \frac{e}{e + 1} = \sigma(1) \approx 0.7311$. With uniform $\pi_{\text{ref}}$ on two responses, the optimal policy is a sigmoid of the reward difference divided by $\beta$: the same form as the Bradley-Terry probability underlying DPO." commonMistakes={{ "0.5": String.raw`That is $\pi_{\text{ref}}$. With $\beta = 1$ reward does move the policy.`, "1": String.raw`That is the limit $\beta \to 0$. With $\beta = 1$ the KL penalty prevents complete concentration.`, "0.6224593312": String.raw`That is $\sigma(0.5)$: you divided reward by 2. The $\tfrac12$ factor of $\pi_{\text{ref}}$ multiplies both responses and cancels.` }} />
+
+<NumericExercise id="valor-optimo" title="The optimal value" difficulty={2} question="In the same problem ($\pi_{\text{ref}}$ uniform over two responses, $r = (1, 0)$, $\beta = 1$), what is the maximum of $\E_\pi[r] - \beta\,\KL(\pi\,\|\,\pi_{\text{ref}})$?" answer={0.6201145070} rtol={1e-3} hints={[String.raw`The optimum is $\beta\log Z$ with $Z = \E_{\pi_{\text{ref}}}[e^{r/\beta}]$.`]} solution="$Z = \frac12(e + 1)$, so the value is $\log\frac{e + 1}{2} \approx 0.6201$. Direct check: $\E_{\pi^\ast}[r] = 0.7311$ and $\KL(\pi^\ast\,\|\,\pi_{\text{ref}}) = 0.7311\log(2\cdot 0.7311) + 0.2689\log(2\cdot 0.2689) = 0.1110$, and $0.7311 - 0.1110 = 0.6201$." commonMistakes={{ "1.3132616875": String.raw`That is $\log(e + 1)$: the $\tfrac12$ from $\pi_{\text{ref}}$ is missing inside $Z$.`, "0.7310585786": String.raw`That is mean reward under $\pi^\ast$; subtract $\beta\,\KL = 0.111$.`, "0.5": String.raw`That is the value of remaining at $\pi_{\text{ref}}$ (mean reward 0.5, KL 0), which is not optimal.` }} />
+
+<NumericExercise id="campo-medio" title="Mean-field variance" difficulty={2} question="Approximate $p = \Normal(\vb{0}, \mat{\Sigma})$ in $\R^2$, with unit variances and correlation $\rho = 0.8$, by a factorized Gaussian $q(x_1)q(x_2)$ minimizing $\KL(q\,\|\,p)$. What is the variance of $q(x_1)$?" answer={0.36} rtol={1e-3} hints={[String.raw`The reverse-KL optimum is $s_i^2 = 1/\Lambda_{ii}$ with $\mat{\Lambda} = \mat{\Sigma}\inv$.`, String.raw`For a $2\times 2$ matrix with unit variances, $\Lambda_{11} = 1/(1 - \rho^2)$.`]} solution="$\mat{\Sigma}\inv = \frac{1}{1 - \rho^2}\begin{bmatrix} 1 & -\rho \\ -\rho & 1 \end{bmatrix}$, so $1/\Lambda_{11} = 1 - \rho^2 = 0.36$: deviation $0.6$ versus marginal $1$. This is the conditional variance of $X_1$ given $X_2$. Forward KL would give the marginal, $1$." commonMistakes={{ "1": "That is the marginal, the forward-KL answer. Reverse KL fits inside the ellipse.", "0.64": String.raw`That is $\rho^2$, the fraction of variance explained by $X_2$. The conditional is what remains: $1 - \rho^2$.`, "0.2": String.raw`You used $1 - \rho$ instead of $1 - \rho^2$.` }} />
+
+<NumericExercise id="best-of-n" title="The KL budget of best-of-n" difficulty={2} question="A best-of-$n$ policy generates $n = 8$ responses from $\pi_{\text{ref}}$ and returns the highest-reward one (continuous reward, no ties). What is $\KL(\pi_{\text{bon}}\,\|\,\pi_{\text{ref}})$ in nats?" answer={1.2044415417} rtol={1e-3} hints={["The selected response's quantile is the maximum of $n$ uniforms, with density $n u^{n-1}$ on $[0, 1]$.", String.raw`$\E[\log U] = -1/n$ if $U$ has density $n u^{n-1}$.`]} solution="$\KL = \log n - (n - 1)/n = \log 8 - 7/8 = 2.0794 - 0.875 = 1.2044$ nats. Doubling it (about 2.41 nats) requires $n = 30$ samples, almost four times more: best-of-$n$ KL grows only as $\log n$." commonMistakes={{ "2.0794415417": String.raw`That is $\log 8$, the naive bound. Subtract $(n - 1)/n$.`, "3": String.raw`That is $\log_2 8$: besides the unit (bits), the term $-(n - 1)/n$ is missing.` }} />
+
+<NumericExercise id="tasa-gaussiana" title="Mutual information of a Gaussian encoder" difficulty={3} question="Data $X \sim \Normal(0, 1)$, encoder $q(z \given x) = \Normal(x, \sigma_e^2)$ with $\sigma_e = 0.5$ and prior $p(z) = \Normal(0, 1)$. What is $I_q(X; Z)$ in nats?" answer={0.8047189562} rtol={1e-3} hints={[String.raw`$Z = X + \sigma_e\,\varepsilon$ is Gaussian with variance $1 + \sigma_e^2$.`, String.raw`$I = h(Z) - h(Z \given X)$, with $h(\Normal(0, v)) = \tfrac12\log(2\pi e v)$.`]} solution="$I = \frac12\log\frac{1 + \sigma_e^2}{\sigma_e^2} = \frac12\log 5 \approx 0.8047$ nats. Rate is $\E_x\KL = \frac12(\sigma_e^2 - \log\sigma_e^2) = 0.8181$ and marginal mismatch $\KL(\Normal(0, 1.25)\,\|\,\Normal(0, 1)) = \frac12(0.25 - \log 1.25) = 0.0134$; the sum agrees." commonMistakes={{ "0.8181471806": String.raw`That is rate $\E_x\KL(q(z|x)\,\|\,p(z))$, which also includes marginal mismatch 0.0134.`, "1.6094379124": String.raw`That is $\log 5$: the Gaussian entropy factor $\tfrac12$ is missing.`, "0.6931471806": String.raw`That is $\tfrac12\log(1/\sigma_e^2) = \log 2$: you used prior variance 1 as the variance of $Z$. The aggregate posterior with variance $1 + \sigma_e^2 = 1.25$ enters $h(Z)$.` }} />
+
+<Quiz id="vi-direccion" title="The direction of variational inference" difficulty={2} question="Which KL direction does standard variational inference minimize, and what typical consequence does it have for approximation variance?" options={[String.raw`$\KL(q\,\|\,p)$ with $p$ the posterior; the approximation tends to underestimate variance and select one mode.`, String.raw`$\KL(p\,\|\,q)$; the approximation tends to overestimate variance to cover all modes.`, String.raw`$\KL(q\,\|\,p)$; the approximation matches posterior mean and variance.`, "It is symmetric: with enough data both directions give the same approximation."]} answer={0} optionNotes={[String.raw`Correct. $\KL(q\,\|\,p)$ is used because it needs only expectations under $q$ and the unnormalized posterior; it forces zeros and, in Gaussian mean field, gives conditional variances $1/\Lambda_{ii} \le \Sigma_{ii}$.`, String.raw`That is forward KL (used in expectation propagation or maximum likelihood). It requires expectations under the posterior, exactly what cannot be calculated.`, String.raw`Moment matching is a property of forward, not reverse KL: reverse gives conditional, not marginal variance.`, "KL is asymmetric, and the difference appears precisely when the family of $q$ does not contain $p$, the case of interest."]} explanation="Direction selects errors: reverse KL prefers precision where it places mass even if regions are uncovered; forward prefers covering everything even if it places mass where none exists." />
+
+<Quiz id="estimadores-afirmaciones" title="KL estimators in RLHF" difficulty={3} question="You estimate $\KL(\pi\,\|\,\pi_{\text{ref}})$ with responses sampled from $\pi$. Which statements are true?" options={[String.raw`The token sum of $\log\pi(y_t) - \log\pi_{\text{ref}}(y_t)$ is an unbiased sequence-KL estimator.`, String.raw`Replacing $k_1$ by $\max(k_1, 0)$ on each token preserves the mean and reduces variance.`, String.raw`$k_3$ is unbiased and nonnegative, but its variance can exceed $k_1$ when $\pi_{\text{ref}}$ places mass where $\pi$ barely does.`, String.raw`If logits from both models are available, summing exact token KL at visited prefixes is also unbiased.`, String.raw`Using $k_3$ as a loss term and differentiating with fixed sample gives the gradient of $\KL(\pi\,\|\,\pi_{\text{ref}})$ on average.`]} answer={[0, 2, 3]} optionNotes={["True: it is sequence $k_1$, and the log sequence ratio is the sum of token log ratios.", String.raw`False: clipping removes legitimate negative contributions and biases upward. The mean is no longer KL.`, String.raw`True: $\Var(k_3)$ depends on $\Var(\rho)$, and $\rho = \pi_{\text{ref}}/\pi$ has a heavy tail when the policy discards tokens admitted by the reference. In the Gaussian example, from $\mu \approx 1.12$.`, String.raw`True: by the chain rule, sequence KL is the expected sum of token KL at prefixes visited under $\pi$.`, String.raw`False: on average it gives the forward-KL gradient $\KL(\pi_{\text{ref}}\,\|\,\pi)$. $k_2$ gives the reverse gradient.`]} explanation="Value and gradient are different problems; among value estimators exact token KL, when calculable, dominates $k_1$ and $k_3$." />
+
+<Quiz id="colapso-o-no" title="Posterior collapse?" difficulty={2} question="In a VAE with prior $\Normal(\vb{0}, \mat{I})$, the mean KL term is 3 nats per example. What can you conclude about $I_q(X; Z)$?" options={["It is 3 nats.", "It is at most 3 nats; it may be much smaller if the aggregate posterior differs from the prior.", "It is at least 3 nats.", "Nothing: VAE KL is unrelated to mutual information."]} answer={1} optionNotes={[String.raw`Only if $q(z) = p(z)$. In general the difference is $\KL(q(z)\,\|\,p(z)) \ge 0$.`, String.raw`Correct: $R = I_q(X;Z) + \KL(q(z)\,\|\,p(z)) \ge I_q(X;Z)$. An encoder shifting all codes without looking at $x$ has positive rate and zero information.`, "The reverse: rate upper-bounds information, not lower-bounds it.", "It is exactly related: mutual information plus a nonnegative mismatch term."]} explanation="Rate bounds information above; reconstruction bounds it below ($H - D \le I$). To know actual information, inspect both sides." />
+
+<ProofExercise id="gibbs-rlhf" title="The optimal policy from the variational principle" difficulty={2} statement="If $Z = \sum_y \pi_{\text{ref}}(y)\,e^{r(y)/\beta} < \infty$ and $\E_{\pi^\ast}\abs{r} < \infty$ (for example, bounded $r$), the maximizer of $J(\pi) = \E_\pi[r] - \beta\,\KL(\pi\,\|\,\pi_{\text{ref}})$ is $\pi^\ast = \pi_{\text{ref}}\,e^{r/\beta}/Z$ and the optimal value is $\beta\log Z$." setup="Let $\pi$ be any distribution with $\KL(\pi\,\|\,\pi_{\text{ref}}) < \infty$ and $\E_\pi\abs{r} < \infty$." steps={[
+  { prompt: String.raw`How do you write $r$ in terms of $\pi^\ast$?`, options: [String.raw`$r(y) = \beta\log\frac{\pi^\ast(y)}{\pi_{\text{ref}}(y)} + \beta\log Z$ for every $y$ with $\pi_{\text{ref}}(y) > 0$.`, String.raw`$r(y) = \log\pi^\ast(y) - \log\pi_{\text{ref}}(y)$.`, String.raw`$r(y) = \beta\log\pi^\ast(y)$.`], answer: 0, optionNotes: [String.raw`Correct: take the logarithm of the definition of $\pi^\ast$ and solve for $r$.`, String.raw`The factor $\beta$ and constant $\beta\log Z$ are missing; without them the identity is false.`, String.raw`The reference is missing: $\pi^\ast$ tilts $\pi_{\text{ref}}$, not just an exponential of $r$.`] },
+  { prompt: String.raw`Substitute into $J(\pi)$. What remains?`, options: [String.raw`$J(\pi) = \beta\log Z - \beta\,\E_\pi\big[\log\frac{\pi(y)}{\pi^\ast(y)}\big] = \beta\log Z - \beta\,\KL(\pi\,\|\,\pi^\ast)$.`, String.raw`$J(\pi) = \beta\log Z + \beta\,\KL(\pi\,\|\,\pi^\ast)$.`, String.raw`$J(\pi) = \beta\log Z - \beta\,\KL(\pi^\ast\,\|\,\pi)$.`], answer: 0, optionNotes: [String.raw`Correct: $\log\pi_{\text{ref}}$ cancels, leaving KL from $\pi$ to $\pi^\ast$ with samples from $\pi$.`, String.raw`The sign is wrong: $J$ subtracts $\beta$ times KL from $\pi$ to $\pi_{\text{ref}}$, and that subtraction remains.`, String.raw`The expectation is under $\pi$, so the KL is $\KL(\pi\,\|\,\pi^\ast)$, not the forward direction.`] },
+  { prompt: "How do you conclude?", options: [String.raw`By Gibbs' inequality, $\KL(\pi\,\|\,\pi^\ast) \ge 0$ with equality only if $\pi = \pi^\ast$: the maximum is $\beta\log Z$, attained only at $\pi^\ast$.`, String.raw`Differentiating $J$ with respect to $\pi(y)$ and setting zero gives $\pi^\ast$, proving a global maximum.`, String.raw`Since $\beta\log Z$ is independent of $\pi$, $J$ is constant.`], answer: 0, optionNotes: ["Exactly: the identity turns optimization into a divergence vanishing only at the optimum, without differentiation or second-order conditions.", "First-order conditions (with the normalization multiplier) give a candidate, but a further concavity argument is needed for a global maximum. The identity supplies it.", String.raw`$J$ depends on $\pi$ through $\KL(\pi\,\|\,\pi^\ast)$.`] }
+]} conclusion="Thus $\pi^\ast = \pi_{\text{ref}}\,e^{r/\beta}/Z$ is the unique maximizer and $\max J = \beta\log Z$. The same identity gives DPO: any policy is optimal for reward $\beta\log(\pi/\pi_{\text{ref}})$ plus a prompt function." />
+
+<ProofExercise id="tasa-informacion" title="A VAE's rate" difficulty={2} statement="With $q(x, z) = p_{\text{datos}}(x)\,q(z \given x)$ and $q(z) = \E_x[q(z \given x)]$, we have $\E_x\KL(q(z \given x)\,\|\,p(z)) = I_q(X; Z) + \KL(q(z)\,\|\,p(z))$." setup="Assume all terms are finite." steps={[
+  { prompt: String.raw`What pointwise identity do you use?`, options: [String.raw`$\log\frac{q(z|x)}{p(z)} = \log\frac{q(z|x)}{q(z)} + \log\frac{q(z)}{p(z)}$.`, String.raw`$\log\frac{q(z|x)}{p(z)} = \log\frac{q(z|x)}{p(z|x)} + \log\frac{p(z|x)}{p(z)}$.`, String.raw`$\log\frac{q(z|x)}{p(z)} = \log q(z|x) - \log q(z)$.`], answer: 0, optionNotes: ["Correct: multiply and divide by the aggregate posterior.", String.raw`True but it introduces model posterior $p(z|x)$, absent from the statement, and leads to ELBO decomposition rather than this one.`, String.raw`False unless $p(z) = q(z)$.`] },
+  { prompt: String.raw`What does the expectation of the first term under $q(x, z)$ give?`, options: [String.raw`$I_q(X; Z)$, because $\frac{q(z|x)}{q(z)} = \frac{q(x, z)}{p_{\text{datos}}(x)\,q(z)}$.`, String.raw`$\Ent(Z)$, the aggregate posterior entropy.`, String.raw`$\KL(q(z)\,\|\,p(z))$.`], answer: 0, optionNotes: ["Correct: it is KL between the joint and product of its marginals.", String.raw`$-\E[\log q(z)]$ would be entropy, but here $\E[\log q(z|x)] = -\Ent(Z|X)$ is also present; together they give $\Ent(Z) - \Ent(Z|X)$.`, "That is the second term."] },
+  { prompt: "And the expectation of the second?", options: [String.raw`$\KL(q(z)\,\|\,p(z))$, because it depends only on $z$ and the $z$ marginal under $q(x, z)$ is $q(z)$.`, String.raw`$\E_x\KL(q(z)\,\|\,p(z|x))$.`, "Zero, because the prior is fixed."], answer: 0, optionNotes: ["Exactly.", "There is no conditioning on $x$: the integrand is a function only of $z$.", "A fixed prior does not make KL zero; it is zero only when it matches the aggregate posterior."] }
+]} conclusion="Rate is mutual information between data and latent plus aggregate-posterior mismatch with the prior; it therefore upper-bounds information carried by the latent, and posterior collapse (zero rate) implies zero information." />
+
+<ProofExercise id="k3-insesgado" title="k3 is unbiased and nonnegative" difficulty={2} statement="Let $q$ and $p$ have the same support, $x \sim q$ and $\rho = p(x)/q(x)$. Then $k_3 = (\rho - 1) - \log\rho$ satisfies $k_3 \ge 0$ and $\E_q[k_3] = \KL(q\,\|\,p)$." setup="Use only $\log t \le t - 1$ and the KL definition." steps={[
+  { prompt: String.raw`Why is $k_3 \ge 0$?`, options: [String.raw`Because $\log t \le t - 1$ for every $t > 0$, with equality only at $t = 1$; taking $t = \rho$ gives $(\rho - 1) - \log\rho \ge 0$.`, String.raw`Because $\rho \ge 1$ always.`, String.raw`Because $\log\rho \le 0$ always.`], answer: 0, optionNotes: ["Correct: logarithm concavity places its tangent at 1 above it.", String.raw`$\rho = p/q$ can be below 1 at many points; in fact its mean is 1.`, String.raw`$\log\rho > 0$ where $p > q$, exactly where $k_1$ is negative.`] },
+  { prompt: String.raw`What is $\E_q[\rho]$?`, options: [String.raw`$\sum_{x: q(x) > 0} q(x)\frac{p(x)}{q(x)} = \sum_{x: q(x)>0} p(x) = 1$, because support is shared.`, String.raw`$\KL(p\,\|\,q)$.`, "It depends on how far apart $p$ and $q$ are."], answer: 0, optionNotes: [String.raw`Correct. Without common support it would be $p(\operatorname{sop} q) \le 1$ and $k_3$ would have negative bias.`, String.raw`That is $\E_q[\rho\log\rho]$.`, "The mean of a likelihood ratio under its denominator is the mass of $p$ on the support of $q$."] },
+  { prompt: "How do you conclude?", options: [String.raw`$\E_q[k_3] = \E_q[\rho] - 1 - \E_q[\log\rho] = 0 + \E_q[\log(q/p)] = \KL(q\,\|\,p)$.`, String.raw`$\E_q[k_3] = \E_q[\rho - 1]\cdot\E_q[-\log\rho] = 0$.`, String.raw`$\E_q[k_3] \ge \KL(q\,\|\,p)$ because $k_3 \ge k_1$.`], answer: 0, optionNotes: ["Exactly: $k_3$ is $k_1$ plus a zero-mean control variate.", "The expectation of a sum is the sum of expectations, not their product.", String.raw`$k_3 \ge k_1$ is generally false ($\rho - 1 < 0$ if $\rho < 1$), and even if true would only give an inequality.`] }
+]} conclusion="Thus $k_3$ is an unbiased, nonnegative estimator of $\KL(q\,\|\,p)$. Its variance depends on that of $\rho$, which can be enormous when $p$ places mass where $q$ barely does." />
+
+<CodeExercise id="kl-por-secuencia" title="Sequence KL estimators" difficulty={3} prompt="Implement `estimadores(logp, logp_ref)`, receiving sampled-token log probabilities under policy and reference (same-shaped arrays, policy samples) and returning `(k1, k2, k3)` elementwise, with $\ell = \log\pi_{\text{ref}} - \log\pi$: $k_1 = -\ell$, $k_2 = \ell^2/2$, $k_3 = e^\ell - 1 - \ell$ (use `np.expm1` for stability). Then implement `kl_secuencia(logp, logp_ref, mascara, estimador)`, which takes arrays shaped `(B, T)` and a 0/1 mask (1 for valid tokens in each response) and returns an array `(B,)` summing the chosen estimator (`'k1'`, `'k2'` or `'k3'`) over valid tokens, raising `ValueError` for any other name." starter={`import numpy as np
+
+def estimadores(logp, logp_ref):
+    """(k1, k2, k3) elemento a elemento, con muestras de la política."""
+    logp = np.asarray(logp, dtype=float)
+    logp_ref = np.asarray(logp_ref, dtype=float)
+    # tu código
+    return np.zeros_like(logp), np.zeros_like(logp), np.zeros_like(logp)
+
+def kl_secuencia(logp, logp_ref, mascara, estimador="k3"):
+    """KL estimada por secuencia: suma sobre los tokens válidos. Formas (B, T) -> (B,)."""
+    # tu código
+    return np.zeros(np.asarray(logp).shape[0])`} tests={`import numpy as np
+
+def test_valores():
+    "Valores exactos en un caso a mano"
+    k1, k2, k3 = estimadores(np.array([-1.0, -2.0]), np.array([-2.0, -1.0]))
+    assert np.allclose(k1, [1.0, -1.0]), f"k1 = {k1}"
+    assert np.allclose(k2, [0.5, 0.5]), f"k2 = {k2}"
+    assert np.allclose(k3, [np.exp(-1.0), np.e - 2.0]), f"k3 = {k3}"
+
+def test_signo():
+    "k2 y k3 nunca son negativos; k1 sí puede serlo"
+    rng = np.random.default_rng(0)
+    a, b = rng.normal(size=1000) - 3, rng.normal(size=1000) - 3
+    k1, k2, k3 = estimadores(a, b)
+    assert (k2 >= 0).all() and (k3 >= -1e-15).all(), "k2 y k3 deben ser no negativos"
+    assert (k1 < 0).any(), "k1 debe tomar valores negativos en algún token"
+
+def test_insesgado():
+    "k1 y k3 promedian la KL exacta entre dos categóricas; k2 promedia su propia esperanza"
+    rng = np.random.default_rng(1)
+    q = np.array([0.5, 0.3, 0.15, 0.05]); p = np.array([0.25, 0.25, 0.25, 0.25])
+    x = rng.choice(4, size=400_000, p=q)
+    k1, k2, k3 = estimadores(np.log(q[x]), np.log(p[x]))
+    kl = np.sum(q * np.log(q / p))
+    l = np.log(p / q)
+    assert abs(k1.mean() - kl) < 4e-3, f"media de k1 {k1.mean():.4f}, KL {kl:.4f}"
+    assert abs(k3.mean() - kl) < 4e-3, f"media de k3 {k3.mean():.4f}, KL {kl:.4f}"
+    assert abs(k2.mean() - np.sum(q * 0.5 * l**2)) < 4e-3, "media de k2 incorrecta"
+
+def test_mascara_y_forma():
+    "Suma solo los tokens válidos y devuelve un valor por secuencia"
+    logp = np.array([[-1.0, -2.0, -3.0], [-0.5, -0.5, -9.0]])
+    logp_ref = np.array([[-2.0, -1.0, 0.0], [-1.5, -0.5, 0.0]])
+    mascara = np.array([[1, 1, 0], [1, 1, 0]])
+    out = kl_secuencia(logp, logp_ref, mascara, "k1")
+    assert np.shape(out) == (2,), f"forma {np.shape(out)}"
+    assert np.allclose(out, [0.0, 1.0]), f"k1 por secuencia {out}"
+    out3 = kl_secuencia(logp, logp_ref, mascara, "k3")
+    assert np.allclose(out3, [np.exp(-1.0) + np.e - 2.0, np.exp(-1.0)]), f"k3 por secuencia {out3}"
+
+def test_nombre_invalido():
+    "Un estimador desconocido lanza ValueError"
+    try:
+        kl_secuencia(np.zeros((1, 2)), np.zeros((1, 2)), np.ones((1, 2)), "k4")
+    except ValueError:
+        return
+    raise AssertionError("esperaba ValueError con estimador='k4'")
+
+def test_secuencias_autorregresivas():
+    "Con dos pasos de una categórica condicional, el promedio de k3 por secuencia da la KL de secuencias"
+    rng = np.random.default_rng(2)
+    P1, R1 = np.array([0.7, 0.3]), np.array([0.5, 0.5])
+    P2, R2 = np.array([[0.9, 0.1], [0.2, 0.8]]), np.array([[0.6, 0.4], [0.5, 0.5]])
+    kl = np.sum(P1 * np.log(P1 / R1)) + np.sum(P1 * np.sum(P2 * np.log(P2 / R2), axis=1))
+    n = 300_000
+    y1 = rng.choice(2, size=n, p=P1)
+    y2 = (rng.random(n) > P2[y1, 0]).astype(int)
+    logp = np.stack([np.log(P1[y1]), np.log(P2[y1, y2])], 1)
+    logp_ref = np.stack([np.log(R1[y1]), np.log(R2[y1, y2])], 1)
+    est = kl_secuencia(logp, logp_ref, np.ones((n, 2)), "k3").mean()
+    assert abs(est - kl) < 5e-3, f"estimado {est:.4f}, exacto {kl:.4f}"`} solution={`import numpy as np
+
+def estimadores(logp, logp_ref):
+    logp = np.asarray(logp, dtype=float)
+    logp_ref = np.asarray(logp_ref, dtype=float)
+    l = logp_ref - logp                    # log rho, con muestras de la política
+    return -l, 0.5 * l**2, np.expm1(l) - l
+
+def kl_secuencia(logp, logp_ref, mascara, estimador="k3"):
+    nombres = {"k1": 0, "k2": 1, "k3": 2}
+    if estimador not in nombres:
+        raise ValueError(f"estimador desconocido: {estimador}")
+    k = estimadores(logp, logp_ref)[nombres[estimador]]
+    return (k * np.asarray(mascara, dtype=float)).sum(axis=-1)`} hints={[String.raw`With policy samples, $\rho = \pi_{\text{ref}}/\pi$, so $\ell = \log\pi_{\text{ref}} - \log\pi$ and $k_1 = \log\pi - \log\pi_{\text{ref}}$.`, "Multiply the estimator by the mask before summing over the token axis: padding tokens must not count regardless of their log probability.", String.raw`By the chain rule, summing unbiased token estimators gives an unbiased sequence-KL estimator.`]} />
+
+## Summary
+
+<KeyIdea>KL as a regularizer always has a direction and samples: forward covers mass and matches moments; reverse seeks modes and has local minima. Problem $\max_q \E_q[r] - \beta\,\KL(q\,\|\,p)$ has Gibbs solution $p\,e^{r/\beta}/Z$, with value $\beta\log Z$: the optimal RLHF policy and, read backward, DPO.</KeyIdea>
+
+- **Forward versus reverse.** $\KL(p\,\|\,q)$ avoids zeros: for Gaussians it matches mean and variance with one minimum. $\KL(q\,\|\,p)$ forces zeros: it has a minimum near each mode of approximate value $-\log w_k$ and underestimates mean-field variance ($1/\Lambda_{ii} \le \Sigma_{ii}$).
+- **Gibbs.** $J(q) = \beta\log Z - \beta\,\KL(q\,\|\,q^\ast)$ with $q^\ast \propto p\,e^{r/\beta}$. The reward-KL frontier traced by $q^\ast$ is concave with slope $\beta$.
+- **RLHF.** $\pi^\ast = \pi_{\text{ref}}\,e^{r/\beta}/Z(x)$; sequence KL is the expected sum of token KLs; lowering $\beta$ always raises model reward but not real quality (overoptimization). DPO follows from solving for $r$ and canceling $Z(x)$ in Bradley-Terry.
+- **Estimators.** With $\ell = \log(p/q)$ and samples from $q$: $k_1 = -\ell$ unbiased and often negative, $k_2 = \ell^2/2$ biased (order $\eps^3$), $k_3 = e^\ell - 1 - \ell$ unbiased and nonnegative but with exploding variance if $\rho$ has a tail. Exact token KL, when logits are available, beats all three. As differentiated losses, $k_1$ gives nothing, $k_2$ gives the reverse gradient and $k_3$ the forward gradient.
+- **VAEs.** Rate $\E_x\KL(q(z \given x)\,\|\,p(z)) = I_q(X;Z) + \KL(q(z)\,\|\,p(z))$ upper-bounds information. Zero rate is collapse; high rate does not guarantee information. β-VAE chooses a point on the rate-distortion curve.

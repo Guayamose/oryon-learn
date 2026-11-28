@@ -57,7 +57,9 @@ function saturate(clauses: Clause[]): Level[] {
 const grp = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const COLOR = { sat: VIZ(1), unsat: VIZ(8), finito: VIZ(3), demasiadas: 'var(--ink-3)' } as const;
 
-export default function HerbrandSaturation() {
+export default function HerbrandSaturation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labelsEn: Record<Key, string> = { cadena: 'Chain p(a) → p(f(a)) → …', curiosidad: 'Did Curiosity kill the cat? (AIMA)', apisonadora: "Schubert's steamroller", sat: 'Satisfiable, with a function', finito: 'Satisfiable, without functions', ocurrencia: 'p(X, X) and ¬p(Y, f(Y))' };
   const [key, setKey] = useState<Key>('curiosidad');
   const narrow = useNarrow();
   const [ref, width] = useWidth<HTMLDivElement>(620, 280);
@@ -90,22 +92,31 @@ export default function HerbrandSaturation() {
   else if (cur === last) message = `Hasta el nivel ${cur.k}, todas las instancias son satisfacibles. Mientras haya símbolos de función el universo no se acaba: el procedimiento no puede responder «satisfacible», solo seguir.`;
   else message = `Nivel ${cur.k}: ${grp(cur.n)} instancias satisfacibles. Hay que subir de nivel.`;
 
+  if (en) {
+    if (cur.status === 'unsat') message = `At level ${cur.k}, the ${grp(cur.n)} ground instances are unsatisfiable as a propositional formula: the clause set is unsatisfiable (Herbrand's theorem).${cur.core ? ` Just ${cur.core.length} suffice: these form the minimal core below.` : ' There are too many to extract a minimal core here.'}`;
+    else if (cur.status === 'finito') message = `The Herbrand universe is finite (there are no function symbols) and complete at level ${cur.k}: the instances are satisfiable, so the set is satisfiable. Here the procedure terminates.`;
+    else if (cur.status === 'demasiadas') message = `Level ${cur.k} would require ${Number.isFinite(cur.n) ? grp(cur.n) : 'too many'} instances: the browser stops here.`;
+    else if (cur === last) message = `Through level ${cur.k}, all instances are satisfiable. With function symbols the universe never ends: the procedure cannot answer “satisfiable”, only continue.`;
+    else message = `Level ${cur.k}: ${grp(cur.n)} satisfiable instances. Proceed to the next level.`;
+  }
+
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Elige un conjunto de cláusulas y recorre los niveles del universo de Herbrand."
+      hint={en ? 'Choose a set of clauses and explore the levels of the Herbrand universe.' : 'Elige un conjunto de cláusulas y recorre los niveles del universo de Herbrand.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `nivel ${levels[Math.min(s, levels.length - 1)].k}`} />
-          <Select label="Cláusulas" value={key} options={(Object.keys(PROBLEMS) as Key[]).map((k) => ({ value: k, label: PROBLEMS[k].label }))} onChange={setKey} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'level' : 'nivel'} ${levels[Math.min(s, levels.length - 1)].k}`} />
+          <Select label={en ? 'Clauses' : 'Cláusulas'} value={key} options={(Object.keys(PROBLEMS) as Key[]).map((k) => ({ value: k, label: en ? labelsEn[k] : PROBLEMS[k].label }))} onChange={setKey} />
         </>
       }
       readouts={
         <>
-          <Readout label="Términos cerrados en $H_k$" value={cur.H.length ? `${cur.H.length}` : '·'} emphasis />
-          <Readout label="Instancias cerradas" value={Number.isFinite(cur.n) ? grp(cur.n) : '> 30 000'} />
-          <Readout label="Veredicto del nivel" value={{ sat: 'satisfacibles', unsat: 'insatisfacibles', finito: 'satisfacible (universo completo)', demasiadas: 'sin calcular' }[cur.status]} color={COLOR[cur.status]} />
+          <Readout label={en ? 'Ground terms in $H_k$' : 'Términos cerrados en $H_k$'} value={cur.H.length ? `${cur.H.length}` : '·'} emphasis />
+          <Readout label={en ? 'Ground instances' : 'Instancias cerradas'} value={Number.isFinite(cur.n) ? grp(cur.n) : '> 30 000'} />
+          <Readout label={en ? 'Level verdict' : 'Veredicto del nivel'} value={(en ? { sat: 'satisfiable', unsat: 'unsatisfiable', finito: 'satisfiable (complete universe)', demasiadas: 'not computed' } : { sat: 'satisfacibles', unsat: 'insatisfacibles', finito: 'satisfacible (universo completo)', demasiadas: 'sin calcular' })[cur.status]} color={COLOR[cur.status]} />
         </>
       }
     >
@@ -118,7 +129,7 @@ export default function HerbrandSaturation() {
             </div>
           ))}
         </div>
-        <svg width={W} height={H} viewBox={`0 0 ${r2(W)} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Instancias cerradas por nivel">
+        <svg width={W} height={H} viewBox={`0 0 ${r2(W)} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Ground instances by level' : 'Instancias cerradas por nivel'}>
           {[0, 1, 2, 3, 4].map((e) => (
             <g key={e}>
               <line x1={bx(10 ** e)} x2={bx(10 ** e)} y1={10} y2={r2(H - 16)} stroke="var(--viz-grid)" />
@@ -134,7 +145,7 @@ export default function HerbrandSaturation() {
             return (
               <g key={k}>
                 <text x={0} y={r2(y + rowH * 0.55)} fontSize={narrow ? 10.5 : 12} fill={shown ? 'var(--ink)' : 'var(--ink-3)'} fontFamily="var(--font-sans)">
-                  nivel {k}
+                  {en ? 'level' : 'nivel'} {k}
                 </text>
                 {shown ? (
                   <>
@@ -146,7 +157,7 @@ export default function HerbrandSaturation() {
                   </>
                 ) : (
                   <text x={labelW} y={r2(y + rowH * 0.55)} fontSize={narrow ? 10 : 11} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-                    {k > last.k ? (last.status === 'sat' ? '… sigue para siempre' : '') : '·'}
+                    {k > last.k ? (last.status === 'sat' ? (en ? '… continues forever' : '… sigue para siempre') : '') : '·'}
                   </text>
                 )}
               </g>
@@ -155,27 +166,27 @@ export default function HerbrandSaturation() {
         </svg>
         <Legend
           items={[
-            { label: 'instancias satisfacibles', color: COLOR.sat, kind: 'area' },
-            { label: 'insatisfacibles: refutación', color: COLOR.unsat, kind: 'area' },
-            { label: 'universo finito y completo', color: COLOR.finito, kind: 'area' },
+            { label: en ? 'satisfiable instances' : 'instancias satisfacibles', color: COLOR.sat, kind: 'area' },
+            { label: en ? 'unsatisfiable: refutation' : 'insatisfacibles: refutación', color: COLOR.unsat, kind: 'area' },
+            { label: en ? 'finite, complete universe' : 'universo finito y completo', color: COLOR.finito, kind: 'area' },
           ]}
         />
         <Callout tone={cur.status === 'unsat' ? 'good' : cur.status === 'sat' && cur === last ? 'warn' : 'info'}>{message}</Callout>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1.4fr)', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>H{'₀₁₂₃₄₅'[cur.k]} ({cur.H.length} términos)</div>
+            <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 3 }}>H{'₀₁₂₃₄₅'[cur.k]} ({cur.H.length} {en ? 'terms' : 'términos'})</div>
             <div style={{ font: `${narrow ? 11 : 12}px var(--font-mono)`, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>
               {cur.H.slice(0, 24).map(show).join(', ')}
-              {cur.H.length > 24 ? `, … (${cur.H.length - 24} más)` : ''}
+              {cur.H.length > 24 ? `, … (${cur.H.length - 24} ${en ? 'more' : 'más'})` : ''}
             </div>
           </div>
           {cur.core && (
             <div style={{ minWidth: 0 }}>
-              <div style={{ font: '600 12px var(--font-sans)', color: VIZ(8), marginBottom: 3 }}>Núcleo insatisfacible mínimo: {cur.core.length} instancias</div>
+              <div style={{ font: '600 12px var(--font-sans)', color: VIZ(8), marginBottom: 3 }}>{en ? `Minimal unsatisfiable core: ${cur.core.length} instances` : `Núcleo insatisfacible mínimo: ${cur.core.length} instancias`}</div>
               <div style={{ font: `${narrow ? 11 : 12}px var(--font-mono)`, color: 'var(--ink)', display: 'grid', gap: 1 }}>
                 {cur.core.map((g, i) => (
                   <div key={i} style={{ overflowWrap: 'anywhere' }}>
-                    <span style={{ color: 'var(--ink-3)' }}>de {g.from + 1}: </span>
+                    <span style={{ color: 'var(--ink-3)' }}>{en ? 'from' : 'de'} {g.from + 1}: </span>
                     {g.lits.map(([p, a]) => (p ? '' : '¬') + a).join(' ∨ ')}
                   </div>
                 ))}

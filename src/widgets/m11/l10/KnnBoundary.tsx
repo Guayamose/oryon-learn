@@ -137,7 +137,8 @@ function errorCurves(pts: Pt[], weighted: boolean, kmax: number) {
   return { tr, loo };
 }
 
-export default function KnnBoundary() {
+export default function KnnBoundary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const tokens = useThemeTokens();
@@ -258,51 +259,51 @@ export default function KnnBoundary() {
   };
 
   const msg = (() => {
-    if (n < 3) return 'Añade puntos de al menos dos clases con clics para ver la frontera.';
+    if (n < 3) return en ? 'Click to add points from at least two classes to see the boundary.' : 'Añade puntos de al menos dos clases con clics para ver la frontera.';
     if (kEff === 1 && !weighted)
-      return `Con $k = 1$ cada punto se clasifica bien a sí mismo: error de entrenamiento ${pct(eTr, 0)}. El error LOO es ${pct(eLoo, 1)}. El mínimo LOO está en $k = ${bestK}$.`;
+      return (en ? `With $k = 1$ each point correctly classifies itself: training error ${pct(eTr, 0)}. The LOO error is ${pct(eLoo, 1)}. Minimum LOO occurs at $k = ${bestK}$.` : `Con $k = 1$ cada punto se clasifica bien a sí mismo: error de entrenamiento ${pct(eTr, 0)}. El error LOO es ${pct(eLoo, 1)}. El mínimo LOO está en $k = ${bestK}$.`);
     if (weighted)
-      return `Con pesos por distancia el propio punto pesa $1/0 = \\infty$: el error de entrenamiento es ${pct(eTr, 0)} para cualquier $k$. Solo el LOO (${pct(eLoo, 1)}) informa.`;
-    return `Error LOO ${pct(eLoo, 1)} con $k = ${kEff}$; el mínimo, ${pct(curves.loo[bestK - 1], 1)}, está en $k = ${bestK}$.`;
+      return (en ? `With distance weights each point has weight $1/0 = \\infty$: training error is ${pct(eTr, 0)} for any $k$. Only LOO (${pct(eLoo, 1)}) is informative.` : `Con pesos por distancia el propio punto pesa $1/0 = \\infty$: el error de entrenamiento es ${pct(eTr, 0)} para cualquier $k$. Solo el LOO (${pct(eLoo, 1)}) informa.`);
+    return (en ? `LOO error ${pct(eLoo, 1)} with $k = ${kEff}$; the minimum, ${pct(curves.loo[bestK - 1], 1)}, occurs at $k = ${bestK}$.` : `Error LOO ${pct(eLoo, 1)} con $k = ${kEff}$; el mínimo, ${pct(curves.loo[bestK - 1], 1)}, está en $k = ${bestK}$.`);
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Haz clic para añadir puntos de la clase elegida (o borrarlos). Arrastra el punto con anillo, que está mal etiquetado, y sube $k$."
+      hint={en ? "Click to add points of the selected class (or erase them). Drag the ringed, mislabeled point and increase $k$." : "Haz clic para añadir puntos de la clase elegida (o borrarlos). Arrastra el punto con anillo, que está mal etiquetado, y sube $k$."}
       controls={
         <>
-          <Slider label="Vecinos $k$" value={k} min={1} max={KMAX} step={1} onChange={setK} format={(v) => (v > n ? `${v} (n = ${n})` : String(v))} />
-          <Toggle label="Pesos por distancia $1/\rho$" checked={weighted} onChange={setWeighted} />
+          <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={k} min={1} max={KMAX} step={1} onChange={setK} format={(v) => (v > n ? `${v} (n = ${n})` : String(v))} />
+          <Toggle label={en ? "Distance weights $1/\\rho$" : "Pesos por distancia $1/\\rho$"} checked={weighted} onChange={setWeighted} />
           <Segmented
-            label="Al hacer clic"
+            label={en ? "On click" : "Al hacer clic"}
             value={brush}
             onChange={setBrush}
             options={[
               { value: '0', label: 'A' },
               { value: '1', label: 'B' },
               { value: '2', label: 'C' },
-              { value: 'borrar', label: 'Borrar' },
+              { value: 'borrar', label: en ? "Erase" : "Borrar" },
             ]}
           />
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={preset}
             onChange={loadPreset}
             options={[
-              { value: 'dos', label: 'Dos clases' },
-              { value: 'tres', label: 'Tres' },
-              { value: 'vacio', label: 'Vacío' },
+              { value: 'dos', label: en ? "Two classes" : "Dos clases" },
+              { value: 'tres', label: en ? "Three" : "Tres" },
+              { value: 'vacio', label: en ? "Empty" : "Vacío" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Puntos $n$ y clases" value={`${n} y ${nClasses}`} />
-          <Readout label="Grados de libertad efectivos $n/k$" value={n ? num(n / kEff, 1) : '−'} />
-          <Readout label="Error de entrenamiento" value={n >= 3 ? pct(eTr, 1) : '−'} color="var(--ink-2)" />
-          <Readout label="Error dejando uno fuera (LOO)" value={n >= 3 ? pct(eLoo, 1) : '−'} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Points $n$ and classes" : "Puntos $n$ y clases"} value={`${n} ${en ? 'and' : 'y'} ${nClasses}`} />
+          <Readout label={en ? "Effective degrees of freedom $n/k$" : "Grados de libertad efectivos $n/k$"} value={n ? num(n / kEff, 1) : '−'} />
+          <Readout label={en ? "Training error" : "Error de entrenamiento"} value={n >= 3 ? pct(eTr, 1) : '−'} color="var(--ink-2)" />
+          <Readout label={en ? "Leave-one-out (LOO) error" : "Error dejando uno fuera (LOO)"} value={n >= 3 ? pct(eLoo, 1) : '−'} color="var(--viz-5)" emphasis />
           <Callout tone={kEff === 1 && !weighted ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -310,11 +311,11 @@ export default function KnnBoundary() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Regla de los $${kEff}$ vecinos más próximos${weighted ? ' con pesos $1/\\rho$' : ''}: color de la clase ganadora, más intenso cuanto mayor es su cuota de votos`} />
+        <RichText text={en ? `Rule of the $${kEff}$ nearest neighbors${weighted ? ' with weights $1/\\rho$' : ''}: winning-class color is stronger for a larger share of votes` : `Regla de los $${kEff}$ vecinos más próximos${weighted ? ' con pesos $1/\\rho$' : ''}: color de la clase ganadora, más intenso cuanto mayor es su cuota de votos`} />
       </div>
       <div ref={ref} style={{ position: 'relative', minWidth: 0, width: '100%', height: H, touchAction: 'none' }}>
         <canvas ref={canvasRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: W, height: H, imageRendering: 'pixelated', borderRadius: 6 }} />
-        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img" aria-label="Frontera de decisión de k vecinos en el plano">
+        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img" aria-label={en ? "k-nearest-neighbor decision boundary in the plane" : "Frontera de decisión de k vecinos en el plano"}>
           <rect x={0} y={0} width={W} height={H} fill="transparent" onPointerDown={onBgClick} style={{ cursor: brush === 'borrar' ? 'not-allowed' : 'crosshair' }} />
           {pts.map((p, i) => (
             <circle key={i} cx={sx(p.x)} cy={sy(p.y)} r={4.2} fill={CLASS_VARS[p.c]} stroke="var(--viz-surface)" strokeWidth={1.4} pointerEvents="none" />
@@ -323,7 +324,7 @@ export default function KnnBoundary() {
             <g
               role="slider"
               tabIndex={0}
-              aria-label={`punto mal etiquetado de la clase ${CLASS_NAMES[bad.c]}: (${bad.x.toFixed(2)}, ${bad.y.toFixed(2)})`}
+              aria-label={`${en ? 'mislabeled point of class' : 'punto mal etiquetado de la clase'} ${CLASS_NAMES[bad.c]}: (${bad.x.toFixed(2)}, ${bad.y.toFixed(2)})`}
               aria-valuetext={`(${bad.x.toFixed(2)}, ${bad.y.toFixed(2)})`}
               style={{ cursor: dragging ? 'grabbing' : 'grab' }}
               onPointerDown={(e) => {
@@ -357,15 +358,15 @@ export default function KnnBoundary() {
       </div>
       <Legend
         items={[
-          ...[0, 1, 2].slice(0, nClasses).map((c) => ({ label: `clase ${CLASS_NAMES[c]}`, color: CLASS_VARS[c], kind: 'dot' as const })),
-          { label: 'frontera de decisión', color: 'var(--ink-2)', kind: 'line' as const },
-          { label: 'punto mal etiquetado (arrastrable)', color: 'var(--ink)', kind: 'dash' as const },
+          ...[0, 1, 2].slice(0, nClasses).map((c) => ({ label: `${en ? 'class' : 'clase'} ${CLASS_NAMES[c]}`, color: CLASS_VARS[c], kind: 'dot' as const })),
+          { label: en ? "decision boundary" : "frontera de decisión", color: 'var(--ink-2)', kind: 'line' as const },
+          { label: en ? "mislabeled point (draggable)" : "punto mal etiquetado (arrastrable)", color: 'var(--ink)', kind: 'dash' as const },
         ]}
       />
       {kmaxCurve > 1 && (
         <div style={{ marginTop: '0.4rem' }}>
           <div style={panelTitle}>
-            <RichText text="Curva de validación: error de entrenamiento y error LOO de estos mismos datos frente a $k$" />
+            <RichText text={en ? "Validation curve: training and LOO error on these data versus $k$" : "Curva de validación: error de entrenamiento y error LOO de estos mismos datos frente a $k$"} />
           </div>
           <LineChart
             height={narrow ? 170 : 190}
@@ -374,7 +375,7 @@ export default function KnnBoundary() {
             x={{ label: 'k', domain: [1, kmaxCurve] }}
             y={{ label: 'error', domain: [0, Math.max(0.1, Math.ceil(Math.max(...curves.loo) * 20) / 20)], format: (v) => `${Math.round(v * 100)} %` }}
             series={[
-              { name: 'entrenamiento', points: curves.tr.map((e, j) => [j + 1, e] as [number, number]), color: 'var(--ink-2)', dashed: true },
+              { name: en ? 'training' : 'entrenamiento', points: curves.tr.map((e, j) => [j + 1, e] as [number, number]), color: 'var(--ink-2)', dashed: true },
               { name: 'LOO', points: curves.loo.map((e, j) => [j + 1, e] as [number, number]), color: 'var(--viz-5)' },
             ]}
           />

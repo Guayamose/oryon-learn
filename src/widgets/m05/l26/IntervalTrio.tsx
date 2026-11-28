@@ -19,7 +19,8 @@ const C_CI = 'var(--viz-1)';
 const C_PI = 'var(--viz-2)';
 const C_TI = 'var(--viz-5)';
 
-export default function IntervalTrio() {
+export default function IntervalTrio({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ni, setNi] = useState(DEFAULTS.ni);
   const [gi, setGi] = useState(DEFAULTS.gi);
@@ -127,6 +128,7 @@ export default function IntervalTrio() {
   const xTicksB = [3, 5, 10, 20, 50, 100, 200, 500].map((v) => ({ v: Math.log(v), label: String(v) }));
 
   const npc = npConfidence(n, beta);
+  const verdictEn = `With $n=${n}$ the **CI** (half-width ${f2(cCI, 2)}$\\,s$) covers the mean ${pctf(cover.ci, 1)} of the time and barely depends on the population; the **PI** (${f2(cPI, 2)}$\\,s$) covers a new observation ${pctf(cover.pi, 1)}; the **TI** (${f2(k, 2)}$\\,s$) contains at least ${pctf(beta, 0)} of the population in ${pctf(cover.ti, 1)} of samples. As $n$ grows, the CI shrinks to a point, the PI tends to $\\pm ${f2(zQuantile((1 + gamma) / 2), 2)}\\,\\sigma$ (the $\\gamma$ quantile), and the TI to $\\pm ${f2(zb, 2)}\\,\\sigma$ (the $\\beta$ content quantile).`;
   const verdict = {
     tone: 'info' as const,
     text: `Con $n=${n}$ el **IC** (${f2(cCI, 2)}$\\,s$ de semianchura) cubre la media ${pctf(cover.ci, 1)} de las veces y casi no depende de la población; el **IP** (${f2(cPI, 2)}$\\,s$) cubre una observación nueva ${pctf(cover.pi, 1)}; el **IT** (${f2(k, 2)}$\\,s$) contiene al menos el ${pctf(beta, 0)} de la población en el ${pctf(cover.ti, 1)} de las muestras. Al crecer $n$, el IC se cierra sobre un punto, el IP tiende a $\\pm ${f2(zQuantile((1 + gamma) / 2), 2)}\\,\\sigma$ (el cuantil de nivel $\\gamma$) y el IT a $\\pm ${f2(zb, 2)}\\,\\sigma$ (el de contenido $\\beta$).`,
@@ -134,6 +136,7 @@ export default function IntervalTrio() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setNi(DEFAULTS.ni);
@@ -141,35 +144,35 @@ export default function IntervalTrio() {
         setBi(DEFAULTS.bi);
         setSeed(0);
       }}
-      hint="Sube $n$ y observa en la gráfica de la derecha quién se estrecha hasta cero (el IC) y quién se queda en el ancho de la población (IP e IT). Con $n$ pequeño, el IT es mucho más ancho que el IP: es el precio de exigir confianza sobre una proporción."
+      hint={en ? "Increase $n$ and see which interval shrinks to zero (CI) and which stays at population width (PI and TI). With small $n$, TI is much wider than PI: the cost of confidence about a population proportion." : "Sube $n$ y observa en la gráfica de la derecha quién se estrecha hasta cero (el IC) y quién se queda en el ancho de la población (IP e IT). Con $n$ pequeño, el IT es mucho más ancho que el IP: es el precio de exigir confianza sobre una proporción."}
       controls={
         <>
-          <Slider label="Tamaño de la muestra $n$" value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
           <Segmented<string>
-            label="Confianza $\gamma$ (IC, IP e IT)"
+            label={en ? "Confidence $\\gamma$ (CI, PI and TI)" : "Confianza $\\gamma$ (IC, IP e IT)"}
             value={String(gi)}
             onChange={(v) => setGi(Number(v))}
             options={LEVELS.map((l, i) => ({ value: String(i), label: `${Math.round(l * 100)} %` }))}
           />
           <Segmented<string>
-            label="Proporción de la población $\beta$ que debe cubrir el IT"
+            label={en ? "Population proportion $\\beta$ to be covered by the TI" : "Proporción de la población $\\beta$ que debe cubrir el IT"}
             value={String(bi)}
             onChange={(v) => setBi(Number(v))}
             options={LEVELS.map((l, i) => ({ value: String(i), label: `${Math.round(l * 100)} %` }))}
           />
-          <Button onClick={() => setSeed((q) => q + 1)}>Otra muestra</Button>
+          <Button onClick={() => setSeed((q) => q + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Semianchura en unidades de $s$: IC | IP | IT" value={`${f2(cCI, 2)} | ${f2(cPI, 2)} | ${f2(k, 2)}`} />
-          <Readout label="Cobertura del IC sobre la media (1000 muestras)" value={pctf(cover.ci, 1)} color={C_CI} />
-          <Readout label="Cobertura media del IP sobre una observación nueva" value={pctf(cover.pi, 1)} color={C_PI} />
-          <Readout label={`Muestras cuyo IT contiene al menos el ${pctf(beta, 0)} de la población`} value={pctf(cover.ti, 1)} color={C_TI} emphasis />
-          <Readout label="Contenido de esta muestra: IC | IP | IT" value={`${pctf(contentOf(bars[0].lo, bars[0].hi), 1)} | ${pctf(contentOf(bars[1].lo, bars[1].hi), 1)} | ${pctf(contentOf(bars[2].lo, bars[2].hi), 1)}`} />
-          <Readout label="Confianza de $[\min, \max]$ como intervalo de tolerancia sin supuestos" value={pctf(npc, 1)} />
+          <Readout label={en ? "Half-width in $s$ units: CI | PI | TI" : "Semianchura en unidades de $s$: IC | IP | IT"} value={`${f2(cCI, 2)} | ${f2(cPI, 2)} | ${f2(k, 2)}`} />
+          <Readout label={en ? "CI coverage of the mean (1000 samples)" : "Cobertura del IC sobre la media (1000 muestras)"} value={pctf(cover.ci, 1)} color={C_CI} />
+          <Readout label={en ? "Mean PI coverage of a new observation" : "Cobertura media del IP sobre una observación nueva"} value={pctf(cover.pi, 1)} color={C_PI} />
+          <Readout label={en ? `Samples whose TI contains at least ${pctf(beta, 0)} of the population` : `Muestras cuyo IT contiene al menos el ${pctf(beta, 0)} de la población`} value={pctf(cover.ti, 1)} color={C_TI} emphasis />
+          <Readout label={en ? "Population content for this sample: CI | PI | TI" : "Contenido de esta muestra: IC | IP | IT"} value={`${pctf(contentOf(bars[0].lo, bars[0].hi), 1)} | ${pctf(contentOf(bars[1].lo, bars[1].hi), 1)} | ${pctf(contentOf(bars[2].lo, bars[2].hi), 1)}`} />
+          <Readout label={en ? "Confidence of $[\\min, \\max]$ as a distribution-free tolerance interval" : "Confianza de $[\\min, \\max]$ como intervalo de tolerancia sin supuestos"} value={pctf(npc, 1)} />
           <Callout tone={verdict.tone}>
-            <RichText text={verdict.text} />
+            <RichText text={en ? verdictEn : verdict.text} />
           </Callout>
         </>
       }
@@ -177,10 +180,10 @@ export default function IntervalTrio() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La población, una muestra y sus tres intervalos (en gris, el intervalo central de la población que el IT quiere cubrir)" />
+            <RichText text={en ? "Population, one sample and its three intervals (gray: central population interval targeted by the TI)" : "La población, una muestra y sus tres intervalos (en gris, el intervalo central de la población que el IT quiere cubrir)"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-4, 4, 8)} yTicks={[]} xLabel="valor de la variable (en unidades de σ)" ariaLabel="Población normal, muestra e intervalos de confianza, de predicción y de tolerancia">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-4, 4, 8)} yTicks={[]} xLabel={en ? "variable value (in σ units)" : "valor de la variable (en unidades de σ)"} ariaLabel={en ? "Normal population, sample, confidence, prediction and tolerance intervals" : "Población normal, muestra e intervalos de confianza, de predicción y de tolerancia"}>
               <path d={bandPath(inside, inside.map(() => 0), inside.map((x) => phi(x)), sxA, syA)} fill="var(--ink-2)" fillOpacity={0.16} stroke="none" />
               <path d={linePath(grid, dens, sxA, syA)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
               <line x1={sxA(-zb)} x2={sxA(-zb)} y1={syA(0.44)} y2={syA(-0.31)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="4 3" />
@@ -199,7 +202,7 @@ export default function IntervalTrio() {
                   <line x1={sxA(Math.max(b.lo, xLo))} x2={sxA(Math.max(b.lo, xLo))} y1={syA(b.y) - 6} y2={syA(b.y) + 6} stroke={b.col} strokeWidth={2.2} />
                   <line x1={sxA(Math.min(b.hi, xHi))} x2={sxA(Math.min(b.hi, xHi))} y1={syA(b.y) - 6} y2={syA(b.y) + 6} stroke={b.col} strokeWidth={2.2} />
                   <SvgText x={mA.l + 4} y={syA(b.y) - 8} size={11} color={b.col}>
-                    {b.name === 'IC' ? 'confianza (media)' : b.name === 'IP' ? 'predicción (1 observación)' : `tolerancia (${Math.round(beta * 100)} % de la población)`}
+                    {b.name === 'IC' ? (en ? 'confidence (mean)' : 'confianza (media)') : b.name === 'IP' ? (en ? 'prediction (1 observation)' : 'predicción (1 observación)') : (en ? `tolerance (${Math.round(beta * 100)}% of population)` : `tolerancia (${Math.round(beta * 100)} % de la población)`)}
                   </SvgText>
                 </g>
               ))}
@@ -208,10 +211,10 @@ export default function IntervalTrio() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Factor $c$ de la semianchura $c\,s$ de cada intervalo al crecer $n$" />
+            <RichText text={en ? "Half-width factor $c$ in $c\\,s$ for each interval as $n$ grows" : "Factor $c$ de la semianchura $c\\,s$ de cada intervalo al crecer $n$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(0, yMaxB, 5)} xLabel="n (escala logarítmica)" ariaLabel="Semianchura de los intervalos de confianza, predicción y tolerancia frente al tamaño muestral">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(0, yMaxB, 5)} xLabel={en ? "n (log scale)" : "n (escala logarítmica)"} ariaLabel={en ? "Half-width of confidence, prediction and tolerance intervals versus sample size" : "Semianchura de los intervalos de confianza, predicción y tolerancia frente al tamaño muestral"}>
               <line x1={mB.l} x2={wB - mB.r} y1={syB(zb)} y2={syB(zb)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="4 3" />
               <path d={linePath(lx, curves.ti, sxB, syB)} fill="none" stroke={C_TI} strokeWidth={2.4} />
               <path d={linePath(lx, curves.pi, sxB, syB)} fill="none" stroke={C_PI} strokeWidth={2.4} />
@@ -221,7 +224,7 @@ export default function IntervalTrio() {
               <circle cx={sxB(Math.log(n))} cy={syB(cPI)} r={4.5} fill={C_PI} stroke="var(--viz-surface)" strokeWidth={1.5} />
               <circle cx={sxB(Math.log(n))} cy={syB(cCI)} r={4.5} fill={C_CI} stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={wB - mB.r - 4} y={syB(zb) + 15} anchor="end" size={10.5}>
-                {`cuantil de la población ${f2(zb, 2)} σ`}
+                {en ? `population quantile ${f2(zb, 2)} σ` : `cuantil de la población ${f2(zb, 2)} σ`}
               </SvgText>
             </Frame>
           </div>
@@ -230,10 +233,10 @@ export default function IntervalTrio() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'IC de la media', color: C_CI, kind: 'line' },
-            { label: 'IP de una observación', color: C_PI, kind: 'line' },
-            { label: 'IT $(\\beta, \\gamma)$', color: C_TI, kind: 'line' },
-            { label: 'intervalo central de la población', color: 'var(--ink-2)', kind: 'area' },
+            { label: en ? 'CI for mean' : 'IC de la media', color: C_CI, kind: 'line' },
+            { label: en ? 'PI for an observation' : 'IP de una observación', color: C_PI, kind: 'line' },
+            { label: en ? 'TI $(\\beta, \\gamma)$' : 'IT $(\\beta, \\gamma)$', color: C_TI, kind: 'line' },
+            { label: en ? 'central population interval' : 'intervalo central de la población', color: 'var(--ink-2)', kind: 'area' },
           ]}
         />
       </div>

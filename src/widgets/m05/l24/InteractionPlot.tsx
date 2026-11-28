@@ -25,7 +25,10 @@ const DEFAULTS = { m: PRESETS.cruce.m, sigma: 10, n: 10 };
 const NAMES = ['viejo', 'nuevo'];
 const BN = ['CPU', 'E/S'];
 
-export default function InteractionPlot() {
+export default function InteractionPlot({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names = en ? ['old', 'new'] : NAMES;
+  const loads = en ? ['CPU', 'I/O'] : BN;
   const narrow = useNarrow();
   const [m, setM] = useState<Cells>(DEFAULTS.m);
   const [sigma, setSigma] = useState(DEFAULTS.sigma);
@@ -50,7 +53,15 @@ export default function InteractionPlot() {
   const opposite = sgn(simple[0]) * sgn(simple[1]) < 0;
   const onlyOne = sgn(simple[0]) * sgn(simple[1]) === 0 && sgn(simple[0]) + sgn(simple[1]) !== 0;
   const biggest = Math.max(Math.abs(simple[0]), Math.abs(simple[1]), 1e-9);
-  const verdict =
+  const verdict = en
+    ? Math.abs(inter) < 0.12 * Math.max(biggest, Math.abs(marginal)) + 1
+      ? { tone: 'good' as const, text: `**Additive.** Simple effects of ${read} are nearly equal (${f2(simple[0], 1)} and ${f2(simple[1], 1)}), and the main effect (${f2(marginal, 1)}) summarizes them: lines are parallel.` }
+      : opposite
+        ? { tone: 'warn' as const, text: `**Qualitative interaction.** The effect of ${read} changes sign across levels (${f2(simple[0], 1)} and ${f2(simple[1], 1)}). Its main effect, ${f2(marginal, 1)}, averages effects that cancel; do not interpret it alone.` }
+        : onlyOne
+          ? { tone: 'warn' as const, text: `**Effect at one level.** ${read} has little effect at one level and much more at the other (${f2(simple[0], 1)} and ${f2(simple[1], 1)}). The main effect (${f2(marginal, 1)}) is half the effect where it exists, and interaction has the same magnitude.` }
+          : { tone: 'warn' as const, text: `**Quantitative interaction.** The effect of ${read} has the same sign but different magnitude (${f2(simple[0], 1)} and ${f2(simple[1], 1)}). The main effect (${f2(marginal, 1)}) is true *on average* but not at either level.` }
+    :
     Math.abs(inter) < 0.12 * Math.max(biggest, Math.abs(marginal)) + 1
       ? { tone: 'good' as const, text: `**Aditivo.** Los efectos simples de ${read} son casi iguales (${f2(simple[0], 1)} y ${f2(simple[1], 1)}) y el efecto principal (${f2(marginal, 1)}) los resume bien: las líneas son paralelas.` }
       : opposite
@@ -66,8 +77,8 @@ export default function InteractionPlot() {
   const syA = scaleOf(YR[0], YR[1], hA - mA.b, mA.t);
   const iyA = invScaleOf(YR[0], YR[1], hA - mA.b, mA.t);
   const xTicks: Tick[] = [
-    { v: 0, label: NAMES[0] },
-    { v: 1, label: NAMES[1] },
+    { v: 0, label: names[0] },
+    { v: 1, label: names[1] },
   ];
   const clampY = (v: number) => Math.min(YR[1] - 2, Math.max(YR[0] + 2, Math.round(v)));
   const setCell = (i: number, y: number) => setM((q) => q.map((v, k) => (k === i ? clampY(y) : v)) as Cells);
@@ -93,9 +104,9 @@ export default function InteractionPlot() {
   const hB = narrow ? 230 : 330;
   /* con A, los efectos simples se leen en cada carga (azul CPU, naranja E/S, como las líneas); con B, en cada planificador */
   const bars = [
-    { lab: `${read} con ${read === 'A' ? BN[0] : NAMES[0]}`, v: simple[0], c: read === 'A' ? COL.ctrl : 'var(--viz-7)' },
-    { lab: `${read} con ${read === 'A' ? BN[1] : NAMES[1]}`, v: simple[1], c: read === 'A' ? COL.trt : 'var(--viz-3)' },
-    { lab: 'efecto principal', v: marginal, c: 'var(--ink)' },
+    { lab: `${read} ${en ? 'with' : 'con'} ${read === 'A' ? loads[0] : names[0]}`, v: simple[0], c: read === 'A' ? COL.ctrl : 'var(--viz-7)' },
+    { lab: `${read} ${en ? 'with' : 'con'} ${read === 'A' ? loads[1] : names[1]}`, v: simple[1], c: read === 'A' ? COL.trt : 'var(--viz-3)' },
+    { lab: en ? 'main effect' : 'efecto principal', v: marginal, c: 'var(--ink)' },
   ];
   const vmax = Math.max(30, ...bars.map((q) => Math.abs(q.v))) * 1.1;
   const sxB = scaleOf(0, 3, mB.l, wA - mB.r);
@@ -112,26 +123,26 @@ export default function InteractionPlot() {
         setN(DEFAULTS.n);
         setRead('A');
       }}
-      hint="Arrastra verticalmente los cuatro puntos (o enfócalos y usa las flechas). Líneas paralelas: sin interacción. Líneas que se cruzan: el efecto de un factor depende del otro. Mira la línea negra: es lo que miden los efectos principales."
+      hint={en ? 'Drag the four points vertically (or focus them and use arrow keys). Parallel lines mean no interaction; crossing lines mean one factor’s effect depends on the other. The black line shows the main effects.' : 'Arrastra verticalmente los cuatro puntos (o enfócalos y usa las flechas). Líneas paralelas: sin interacción. Líneas que se cruzan: el efecto de un factor depende del otro. Mira la línea negra: es lo que miden los efectos principales.'}
       controls={
         <>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', gridColumn: '1 / -1', minWidth: 0 }}>
             {Object.entries(PRESETS).map(([k, v]) => (
               <Button key={k} onClick={() => setM(v.m)}>
-                {v.label}
+                {en ? ({ cruce: 'Crossing: A cancels', aditivo: 'Additive', cuant: 'Same sign, different magnitude', celda: 'One cell', nulo: 'No effects' } as Record<string, string>)[k] : v.label}
               </Button>
             ))}
           </div>
-          <Segmented<'A' | 'B'> label="Efecto que se lee en el panel derecho" value={read} onChange={setRead} options={[{ value: 'A', label: 'Del planificador (A)' }, { value: 'B', label: 'De la carga (B)' }]} />
-          <Slider label="Ruido por observación $\sigma$ (ms)" value={sigma} min={2} max={30} step={1} onChange={setSigma} format={(v) => v.toFixed(0)} />
-          <Slider label="Repeticiones por celda $n$" value={n} min={2} max={60} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Segmented<'A' | 'B'> label={en ? 'Effect shown in right panel' : 'Efecto que se lee en el panel derecho'} value={read} onChange={setRead} options={[{ value: 'A', label: en ? 'Scheduler (A)' : 'Del planificador (A)' }, { value: 'B', label: en ? 'Load (B)' : 'De la carga (B)' }]} />
+          <Slider label={en ? 'Noise per observation $\\sigma$ (ms)' : 'Ruido por observación $\\sigma$ (ms)'} value={sigma} min={2} max={30} step={1} onChange={setSigma} format={(v) => v.toFixed(0)} />
+          <Slider label={en ? 'Replicates per cell $n$' : 'Repeticiones por celda $n$'} value={n} min={2} max={60} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Efecto principal de A | de B | interacción AB" value={`${f2(A, 1)} | ${f2(B, 1)} | ${f2(AB, 1)}`} />
-          <Readout label="No centralidad $\lambda = n\,\text{efecto}^2/\sigma^2$ de A | B | AB" value={`${f2(lam(A), 1)} | ${f2(lam(B), 1)} | ${f2(lam(AB), 1)}`} />
-          <Readout label={`Potencia del test F (5 %, gl 1 y ${df2}) de A | B | AB`} value={`${pctf(pw(A), 0)} | ${pctf(pw(B), 0)} | ${pctf(pw(AB), 0)}`} emphasis={pw(AB) > 0.8 && Math.abs(A) < 1} />
+          <Readout label={en ? 'Main effect A | B | interaction AB' : 'Efecto principal de A | de B | interacción AB'} value={`${f2(A, 1)} | ${f2(B, 1)} | ${f2(AB, 1)}`} />
+          <Readout label={en ? 'Noncentrality $\\lambda = n\\,\\text{effect}^2/\\sigma^2$ of A | B | AB' : 'No centralidad $\\lambda = n\\,\\text{efecto}^2/\\sigma^2$ de A | B | AB'} value={`${f2(lam(A), 1)} | ${f2(lam(B), 1)} | ${f2(lam(AB), 1)}`} />
+          <Readout label={en ? `F-test power (5 %, df 1 and ${df2}) for A | B | AB` : `Potencia del test F (5 %, gl 1 y ${df2}) de A | B | AB`} value={`${pctf(pw(A), 0)} | ${pctf(pw(B), 0)} | ${pctf(pw(AB), 0)}`} emphasis={pw(AB) > 0.8 && Math.abs(A) < 1} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -141,7 +152,7 @@ export default function InteractionPlot() {
       <div style={twoCols(narrow, 1.1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Latencia p95 media (ms) en cada combinación: arrastra los puntos" />
+            <RichText text={en ? 'Mean p95 latency (ms) for each combination: drag the points' : 'Latencia p95 media (ms) en cada combinación: arrastra los puntos'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -152,8 +163,8 @@ export default function InteractionPlot() {
               sy={syA}
               xTicks={xTicks}
               yTicks={linearTicks(YR[0], YR[1], 5)}
-              xLabel="planificador (factor A)"
-              ariaLabel="Gráfico de interacción con cuatro medias arrastrables"
+              xLabel={en ? 'scheduler (factor A)' : 'planificador (factor A)'}
+              ariaLabel={en ? 'Interaction plot with four draggable means' : 'Gráfico de interacción con cuatro medias arrastrables'}
               overlay={
                 <>
                   {[0, 1, 2, 3].map((i) => {
@@ -169,7 +180,7 @@ export default function InteractionPlot() {
                         strokeWidth={2}
                         tabIndex={0}
                         role="slider"
-                        aria-label={`Media de la celda ${label(i)}: flechas arriba y abajo`}
+                        aria-label={en ? `Cell mean ${label(i)}: up and down arrows` : `Media de la celda ${label(i)}: flechas arriba y abajo`}
                         aria-valuemin={YR[0]}
                         aria-valuemax={YR[1]}
                         aria-valuenow={m[i]}
@@ -199,10 +210,10 @@ export default function InteractionPlot() {
                 CPU
               </SvgText>
               <SvgText x={sxA(1) + 12} y={syA(m22) + (m22 > m21 ? -10 : 16)} color={COL.trt} size={11}>
-                E/S
+                {en ? 'I/O' : 'E/S'}
               </SvgText>
               <SvgText x={sxA(0.5)} y={syA((marg[0] + marg[1]) / 2) - 8} anchor="middle" color="var(--ink)" size={10.5}>
-                media marginal de A
+                {en ? 'marginal mean of A' : 'media marginal de A'}
               </SvgText>
               {read === 'B' && (
                 <>
@@ -210,10 +221,10 @@ export default function InteractionPlot() {
                   <line x1={sxA(-0.3)} x2={sxA(1.3)} y1={syA(margB[0])} y2={syA(margB[0])} stroke={COL.ctrl} strokeWidth={1.4} strokeDasharray="2 4" />
                   <line x1={sxA(-0.3)} x2={sxA(1.3)} y1={syA(margB[1])} y2={syA(margB[1])} stroke={COL.trt} strokeWidth={1.4} strokeDasharray="2 4" />
                   <SvgText x={sxA(-0.32)} y={syA(margB[0]) + (margB[0] >= margB[1] ? -5 : 13)} color={COL.ctrl} size={10}>
-                    media CPU
+                    {en ? 'CPU mean' : 'media CPU'}
                   </SvgText>
                   <SvgText x={sxA(-0.32)} y={syA(margB[1]) + (margB[1] > margB[0] ? -5 : 13)} color={COL.trt} size={10}>
-                    media E/S
+                    {en ? 'I/O mean' : 'media E/S'}
                   </SvgText>
                 </>
               )}
@@ -222,7 +233,7 @@ export default function InteractionPlot() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Efecto de ${read === 'A' ? 'cambiar de planificador' : 'pasar de CPU a E/S'} en cada nivel del otro factor, y su promedio`} />
+            <RichText text={en ? `Effect of ${read === 'A' ? 'changing scheduler' : 'changing CPU to I/O'} at each level of the other factor, and its average` : `Efecto de ${read === 'A' ? 'cambiar de planificador' : 'pasar de CPU a E/S'} en cada nivel del otro factor, y su promedio`} />
           </div>
           <Frame
             width={wA}
@@ -232,7 +243,7 @@ export default function InteractionPlot() {
             sy={syB}
             xTicks={[]}
             yTicks={linearTicks(-vmax, vmax, 6)}
-            ariaLabel="Efectos simples y efecto principal"
+            ariaLabel={en ? 'Simple effects and main effect' : 'Efectos simples y efecto principal'}
             overlay={
               <>
                 {bars.map((q, k) => (
@@ -258,9 +269,9 @@ export default function InteractionPlot() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'carga CPU', color: COL.ctrl, kind: 'line' },
-            { label: 'carga E/S', color: COL.trt, kind: 'line' },
-            { label: 'media marginal (lo que ve el efecto principal)', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'CPU load' : 'carga CPU', color: COL.ctrl, kind: 'line' },
+            { label: en ? 'I/O load' : 'carga E/S', color: COL.trt, kind: 'line' },
+            { label: en ? 'marginal mean (main effect)' : 'media marginal (lo que ve el efecto principal)', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

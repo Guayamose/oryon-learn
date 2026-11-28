@@ -131,7 +131,8 @@ function Bar({ label, parts, scale }: { label: string; parts: { v: number; color
   );
 }
 
-export default function IProjectionPythagoras() {
+export default function IProjectionPythagoras({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fk, setFk] = useState<FKey>('mean');
   const [mu, setMu] = useState(FEATS.mean.mu);
   const [p, setP] = useState<number[]>(P0);
@@ -211,40 +212,40 @@ export default function IProjectionPythagoras() {
   const pIn = Math.abs(p.reduce((s, v, i) => s + v * f[i], 0) - mu) < 1e-3;
 
   const status = (() => {
-    if (pIn) return { tone: 'info' as const, text: '$p$ ya cumple la restricción: $q^* = p$, $\\KL(q^*\\,\\|\\,p) = 0$ y el teorema se reduce a $\\KL(r\\,\\|\\,p) = \\KL(r\\,\\|\\,p)$.' };
+    if (pIn) return { tone: 'info' as const, text: en ? '$p$ already meets the constraint: $q^* = p$, $\\KL(q^*\\,\\|\\,p) = 0$ and the theorem reduces to $\\KL(r\\,\\|\\,p) = \\KL(r\\,\\|\\,p)$.' : '$p$ ya cumple la restricción: $q^* = p$, $\\KL(q^*\\,\\|\\,p) = 0$ y el teorema se reduce a $\\KL(r\\,\\|\\,p) = \\KL(r\\,\\|\\,p)$.' };
     if (showM && Math.abs(residM) > 1e-3)
-      return { tone: 'warn' as const, text: `Con la proyección al revés, $q_M$, la suma no cuadra: se desvía ${num(Math.abs(residM), 4)} nats de $\\KL(r\\,\\|\\,p)$. Pitágoras es propio de $\\argmin_q \\KL(q\\,\\|\\,p)$.` };
-    return { tone: 'good' as const, text: 'Muevas $r$ por donde lo muevas, las dos barras miden lo mismo: $\\KL(r\\,\\|\\,p) = \\KL(r\\,\\|\\,q^*) + \\KL(q^*\\,\\|\\,p)$.' };
+      return { tone: 'warn' as const, text: en ? `With reverse projection $q_M$, the sum does not match: it differs from $\\KL(r\\,\\|\\,p)$ by ${num(Math.abs(residM), 4)} nats. Pythagoras applies to $\\argmin_q \\KL(q\\,\\|\\,p)$.` : `Con la proyección al revés, $q_M$, la suma no cuadra: se desvía ${num(Math.abs(residM), 4)} nats de $\\KL(r\\,\\|\\,p)$. Pitágoras es propio de $\\argmin_q \\KL(q\\,\\|\\,p)$.` };
+    return { tone: 'good' as const, text: en ? 'Wherever you move $r$, the bars are equal: $\\KL(r\\,\\|\\,p) = \\KL(r\\,\\|\\,q^*) + \\KL(q^*\\,\\|\\,p)$.' : 'Muevas $r$ por donde lo muevas, las dos barras miden lo mismo: $\\KL(r\\,\\|\\,p) = \\KL(r\\,\\|\\,q^*) + \\KL(q^*\\,\\|\\,p)$.' };
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra $p$ (azul) por el triángulo y $r$ (naranja) por el segmento. Cambia la restricción con el deslizador."
+      hint={en ? "Drag $p$ (blue) across the triangle and $r$ (orange) along the segment. Change the constraint with the slider." : "Arrastra $p$ (azul) por el triángulo y $r$ (naranja) por el segmento. Cambia la restricción con el deslizador."}
       controls={
         <>
           <Select
-            label="Restricción lineal"
+            label={en ? "Linear constraint" : "Restricción lineal"}
             value={fk}
-            options={(Object.keys(FEATS) as FKey[]).map((k) => ({ value: k, label: FEATS[k].label }))}
+            options={(Object.keys(FEATS) as FKey[]).map((k) => ({ value: k, label: en ? ({mean:'Mean: f = (0, 1, 2)',p1:'One probability: f = (1, 0, 0)',skew:'Asymmetric: f = (0, 1, 4)'} as Record<FKey,string>)[k] : FEATS[k].label }))}
             onChange={(k) => {
               setFk(k);
               setMu(FEATS[k].mu);
             }}
           />
-          <Slider label="Valor fijado $\mu$ en $\E_q[f] = \mu$" value={mu} min={range[0]} max={range[1]} step={0.01} onChange={setMu} />
-          <Toggle label="Curva de nivel de $\KL(\cdot\,\|\,p)$ por $q^*$" checked={showLevel} onChange={setShowLevel} />
-          <Toggle label="Comparar con $\argmin_q \KL(p\,\|\,q)$" checked={showM} onChange={setShowM} />
+          <Slider label={en ? "Fixed value $\\mu$ in $\\E_q[f] = \\mu$" : "Valor fijado $\\mu$ en $\\E_q[f] = \\mu$"} value={mu} min={range[0]} max={range[1]} step={0.01} onChange={setMu} />
+          <Toggle label={en ? "$\\KL(\\cdot\\,\\|\\,p)$ contour through $q^*$" : "Curva de nivel de $\\KL(\\cdot\\,\\|\\,p)$ por $q^*$"} checked={showLevel} onChange={setShowLevel} />
+          <Toggle label={en ? "Compare with $\\argmin_q \\KL(p\\,\\|\\,q)$" : "Comparar con $\\argmin_q \\KL(p\\,\\|\\,q)$"} checked={showM} onChange={setShowM} />
         </>
       }
       readouts={
         <>
           <Readout label="$q^*$" value={f3(qs)} color="var(--viz-5)" />
-          <Readout label="Multiplicador $\lambda$" value={num(lam, 3)} />
+          <Readout label={en ? "Multiplier $\\lambda$" : "Multiplicador $\\lambda$"} value={num(lam, 3)} />
           <Readout label="$\KL(r\,\|\,p)$" value={`${num(Drp, 4)} nats`} emphasis />
           <Readout label="$\KL(r\,\|\,q^*) + \KL(q^*\,\|\,p)$" value={`${num(Drq + Dqp, 4)} nats`} emphasis />
-          <Readout label="Diferencia" value={num(resid, 6)} />
-          {showM && <Readout label="Con $q_M$: diferencia" value={num(residM, 4)} color="var(--viz-7)" />}
+          <Readout label={en ? "Difference" : "Diferencia"} value={num(resid, 6)} />
+          {showM && <Readout label={en ? "With $q_M$: difference" : "Con $q_M$: diferencia"} value={num(residM, 4)} color="var(--viz-7)" />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -252,10 +253,10 @@ export default function IProjectionPythagoras() {
       }
     >
       <div style={panelTitleStyle}>
-        <RichText text="Distribuciones sobre $\{1, 2, 3\}$: cada vértice es un resultado seguro" />
+        <RichText text={en ? "Distributions over $\\{1, 2, 3\\}$: each vertex is a certain outcome" : "Distribuciones sobre $\\{1, 2, 3\\}$: cada vértice es un resultado seguro"} />
       </div>
       <ClientOnly minHeight={narrow ? 320 : 400}>
-      <Plot x={[-0.08, 1.08]} y={[-0.09, 0.94]} grid={false} axes={false} ticks={false} height={narrow ? 320 : 400} margin={{ left: 2, right: 2, top: 2, bottom: 2 }} ariaLabel="Símplex con la I-proyección">
+      <Plot x={[-0.08, 1.08]} y={[-0.09, 0.94]} grid={false} axes={false} ticks={false} height={narrow ? 320 : 400} margin={{ left: 2, right: 2, top: 2, bottom: 2 }} ariaLabel={en ? "Simplex with I-projection" : "Símplex con la I-proyección"}>
         <Triangle>
           <Clipped>
             <Contours f={fD} levels={bands} color="var(--viz-grid)" width={1} resolution={110} />
@@ -268,8 +269,8 @@ export default function IProjectionPythagoras() {
           <Segment from={rXY} to={pXY} color="var(--ink-3)" width={1} opacity={0.6} />
           {showM && <PointMark at={mXY} color="var(--viz-7)" r={6} label="q_M" labelOffset={[10, 4]} />}
           <PointMark at={qXY} color="var(--viz-5)" r={6.5} label="q^*" labelOffset={[10, -22]} />
-          <Draggable value={rXY} onChange={onR} constrain={constrainR} color="var(--viz-2)" r={7} label="r" labelOffset={[-18, -20]} name="distribución r sobre el segmento" />
-          <Draggable value={pXY} onChange={onP} color="var(--viz-1)" r={7} label="p" labelOffset={[12, 8]} name="distribución de referencia p" />
+          <Draggable value={rXY} onChange={onR} constrain={constrainR} color="var(--viz-2)" r={7} label="r" labelOffset={[-18, -20]} name={en ? "distribution r on the segment" : "distribución r sobre el segmento"} />
+          <Draggable value={pXY} onChange={onP} color="var(--viz-1)" r={7} label="p" labelOffset={[12, 8]} name={en ? "reference distribution p" : "distribución de referencia p"} />
         </Triangle>
         <PlotText at={V[0]} anchor="end" offset={[-3, 10]}>1</PlotText>
         <PlotText at={V[1]} anchor="start" offset={[3, 10]}>2</PlotText>
@@ -278,9 +279,9 @@ export default function IProjectionPythagoras() {
       </ClientOnly>
       <Legend
         items={[
-          { label: 'segmento $L$: $\\E_q[f] = \\mu$', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'familia $q \\propto p\\,e^{\\lambda f}$', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'nivel $\\KL(q\\,\\|\\,p) = \\KL(q^*\\,\\|\\,p)$', color: 'var(--viz-5)', kind: 'line' },
+          { label: en ? 'segment $L$: $\\E_q[f] = \\mu$' : 'segmento $L$: $\\E_q[f] = \\mu$', color: 'var(--viz-3)', kind: 'line' },
+          { label: en ? 'family $q \\propto p\\,e^{\\lambda f}$' : 'familia $q \\propto p\\,e^{\\lambda f}$', color: 'var(--ink-2)', kind: 'dash' },
+          { label: en ? 'level $\\KL(q\\,\\|\\,p) = \\KL(q^*\\,\\|\\,p)$' : 'nivel $\\KL(q\\,\\|\\,p) = \\KL(q^*\\,\\|\\,p)$', color: 'var(--viz-5)', kind: 'line' },
         ]}
       />
       <div style={{ marginTop: '0.4rem' }}>

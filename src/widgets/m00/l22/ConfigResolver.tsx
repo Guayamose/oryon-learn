@@ -28,6 +28,32 @@ const ORIGIN: Record<Origin, { label: string; color: string }> = {
   cli: { label: 'línea de comandos', color: 'var(--viz-2)' },
   interp: { label: 'interpolación', color: 'var(--viz-7)' },
 };
+const ORIGIN_EN: Record<Origin, string> = { default: 'default', group: 'group', cli: 'command line', interp: 'interpolation' };
+const EXAMPLES_EN: Record<string, string> = { ok: 'Valid', typo: 'Typo in a key', type: 'Value of another type', group: 'Key from another group', add: 'Add with +', opt: 'Nonexistent option', interp: 'Break the interpolation' };
+
+/** Translate generated diagnostic prose without changing any resolved value or token. */
+function issueEnglish(s: string): string {
+  return s
+    .replace(/^El grupo (.*?) no tiene la opción (.*?)\. Opciones:/, 'Group $1 has no option $2. Options:')
+    .replace('Sintaxis no reconocida: se espera `clave=valor`, `+clave=valor`, `++clave=valor` o `~clave`.', 'Unrecognized syntax: expected `clave=valor`, `+clave=valor`, `++clave=valor` or `~clave`.')
+    .replace(/(.*?) es un nodo con hijos, no un valor; sobrescribe una de sus claves/, '$1 is a node with children, not a value; override one of its keys')
+    .replace(/No se puede borrar (.*?): no existe\./, 'Cannot delete $1: it does not exist.')
+    .replace(/(.*?) es un campo del esquema: en una configuración tipada no se puede borrar\./, '$1 is a schema field: it cannot be deleted in a typed configuration.')
+    .replace(/Se borra (.*?): el código que la lea fallará \(o usará otro valor por defecto\) durante el entrenamiento\./, '$1 is deleted: code reading it will fail (or use another default) during training.')
+    .replace(' no está en el esquema.', ' is not in the schema.').replace(' no existe.', ' does not exist.')
+    .replace(/ La declara (.*?), pero el grupo (.*?) es (.*?)\./, ' It is declared by $1, but group $2 is $3.')
+    .replace(/ ¿Querías decir (.*?)\?/, ' Did you mean $1?')
+    .replace(' Una dataclass no admite claves nuevas: hay que declararlas.', ' A dataclass cannot accept new keys: declare them first.')
+    .replace(' Para añadirla a propósito, ', ' To add it intentionally, ')
+    .replace(' no existía y se ha creado en silencio.', ' did not exist and was silently created.')
+    .replace(' El código seguirá leyendo el valor de siempre.', ' The code will continue reading the old value.')
+    .replace(/(.*?) ya existe: `\+` solo añade claves nuevas\. Usa (.*?) \(o `\+\+` para «añadir o sobrescribir»\)\./, '$1 already exists: `+` only adds new keys. Use $2 (or `++` to add or override).')
+    .replace(/(.*?) es (.*?) y (.*?) no se puede convertir a (.*?)\./, '$1 is $2 and $3 cannot be converted to $4.')
+    .replace(/(.*?) queda como (.*?) y el código espera (.*?): el fallo, si llega, llegará al usarla\./, '$1 becomes $2 and the code expects $3: any failure occurs when it is used.')
+    .replace(', pero ', ', but ').replace(' no existe.', ' does not exist.')
+    .replace('clave nueva: nadie la lee', 'new key: nobody reads it')
+    .replace(/^es (.*?), se esperaba (.*)$/, 'is $1, expected $2');
+}
 
 /** Texto con `código` entre comillas invertidas (sin pasar por KaTeX: los mensajes contienen ${...}). */
 function Code({ text }: { text: string }) {
@@ -47,7 +73,8 @@ function Code({ text }: { text: string }) {
   );
 }
 
-export default function ConfigResolver() {
+export default function ConfigResolver({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [cmd, setCmd] = useState(EXAMPLES[0].cmd);
   const [ex, setEx] = useState('ok');
   const [mode, setMode] = useState<Mode>('typed');
@@ -78,7 +105,11 @@ export default function ConfigResolver() {
   }, [r]);
 
   const blocked = r.errors.length > 0 && mode !== 'plain';
-  const status: { tone: 'good' | 'warn' | 'info'; body: ReactNode } = blocked
+  const status: { tone: 'good' | 'warn' | 'info'; body: ReactNode } = english ? (blocked
+    ? { tone: 'good', body: <>The launcher refuses to train: {r.errors.length} error{r.errors.length === 1 ? '' : 's'} detected in milliseconds, before allocating the GPU.</> }
+    : r.errors.length ? { tone: 'warn', body: <Code text="Syntax or group errors cannot even be applied by `dict.update`: the rest is applied and training starts anyway." /> }
+    : r.latent.length ? { tone: 'warn', body: <>Training starts, but {r.latent.length} latent problem{r.latent.length === 1 ? '' : 's'} remain: they may be discovered midway through training or never.</> }
+    : { tone: 'good', body: <>Valid configuration. The resolved configuration fingerprint names the run directory.</> }) : blocked
     ? { tone: 'good', body: <>El lanzador se niega a entrenar: {r.errors.length === 1 ? 'un error detectado' : `${r.errors.length} errores detectados`} en milisegundos, antes de reservar la GPU.</> }
     : r.errors.length
       ? { tone: 'warn', body: <Code text="Hay errores de sintaxis o de grupo, que ni siquiera un `dict.update` puede aplicar: el resto se aplica y el entrenamiento arranca igual." /> }
@@ -94,13 +125,13 @@ export default function ConfigResolver() {
         setEx('ok');
         setMode('typed');
       }}
-      hint="Edita la línea de comandos o elige un ejemplo. Cambia la validación entre dict.update, struct y tipada con el mismo ejemplo y compara qué se detecta antes de entrenar."
+      hint={english ? 'Edit the command line or choose an example. Switch validation between dict.update, struct and typed on the same example to compare what is detected before training.' : 'Edita la línea de comandos o elige un ejemplo. Cambia la validación entre dict.update, struct y tipada con el mismo ejemplo y compara qué se detecta antes de entrenar.'}
       readouts={
         <>
-          <Readout label="Errores antes de entrenar" value={String(r.errors.length)} emphasis={blocked} />
-          <Readout label="Problemas latentes" value={String(r.latent.length)} />
-          <Readout label="Origen: defecto / grupo / CLI / interp." value={`${counts.default} / ${counts.group} / ${counts.cli} / ${counts.interp}`} />
-          <Readout label="Directorio de la ejecución" value={r.errors.length && mode !== 'plain' ? 'no se crea' : `runs/20261027-140311-${r.hash}`} />
+          <Readout label={english ? 'Errors before training' : 'Errores antes de entrenar'} value={String(r.errors.length)} emphasis={blocked} />
+          <Readout label={english ? 'Latent problems' : 'Problemas latentes'} value={String(r.latent.length)} />
+          <Readout label={english ? 'Origin: default / group / CLI / interp.' : 'Origen: defecto / grupo / CLI / interp.'} value={`${counts.default} / ${counts.group} / ${counts.cli} / ${counts.interp}`} />
+          <Readout label={english ? 'Run directory' : 'Directorio de la ejecución'} value={r.errors.length && mode !== 'plain' ? (english ? 'not created' : 'no se crea') : `runs/20261027-140311-${r.hash}`} />
         </>
       }
     >
@@ -108,9 +139,9 @@ export default function ConfigResolver() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem 1.25rem', alignItems: 'flex-end', marginBottom: '0.7rem' }}>
           <div style={{ flex: '1 1 260px', minWidth: 0 }}>
           <Select
-            label="Ejemplo"
+            label={english ? 'Example' : 'Ejemplo'}
             value={ex}
-            options={[...EXAMPLES.map((e) => ({ value: e.value, label: e.label })), ...(ex === 'custom' ? [{ value: 'custom', label: 'Editado a mano' }] : [])]}
+            options={[...EXAMPLES.map((e) => ({ value: e.value, label: english ? EXAMPLES_EN[e.value] : e.label })), ...(ex === 'custom' ? [{ value: 'custom', label: english ? 'Edited manually' : 'Editado a mano' }] : [])]}
             onChange={(k) => {
               setEx(k);
               const e = EXAMPLES.find((x) => x.value === k);
@@ -119,11 +150,11 @@ export default function ConfigResolver() {
           />
           </div>
           <div style={{ flex: '0 1 auto', minWidth: 0 }}>
-            <Segmented label="Validación" value={mode} options={(['plain', 'struct', 'typed'] as Mode[]).map((m) => ({ value: m, label: MODE_LABEL[m] }))} onChange={setMode} />
+            <Segmented label={english ? 'Validation' : 'Validación'} value={mode} options={(['plain', 'struct', 'typed'] as Mode[]).map((m) => ({ value: m, label: english && m === 'typed' ? 'typed' : MODE_LABEL[m] }))} onChange={setMode} />
           </div>
         </div>
         <label style={{ display: 'block', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }} htmlFor="cfg-cmd">
-          Línea de comandos
+          {english ? 'Command line' : 'Línea de comandos'}
         </label>
         <div style={{ display: 'flex', alignItems: 'stretch', minWidth: 0, border: '1px solid var(--line-strong)', borderRadius: 'var(--r-sm)', background: 'var(--surface-sunken)', overflow: 'hidden' }}>
           {!narrow && (
@@ -146,10 +177,10 @@ export default function ConfigResolver() {
         {(r.errors.length > 0 || r.latent.length > 0) && (
           <div style={{ marginTop: '0.5rem', display: 'grid', gap: '0.3rem' }}>
             {r.errors.map((e, i) => (
-              <Issue key={`e${i}`} kind="error" token={e.token} msg={e.message} />
+              <Issue key={`e${i}`} kind="error" token={e.token} msg={english ? issueEnglish(e.message) : e.message} english={english} />
             ))}
             {r.latent.map((e, i) => (
-              <Issue key={`l${i}`} kind="latent" token={e.token} msg={e.message} />
+              <Issue key={`l${i}`} kind="latent" token={e.token} msg={english ? issueEnglish(e.message) : e.message} english={english} />
             ))}
           </div>
         )}
@@ -158,7 +189,7 @@ export default function ConfigResolver() {
           <Callout tone={status.tone}>{status.body}</Callout>
         </div>
 
-        <div style={{ marginTop: '0.6rem', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>Configuración resuelta</div>
+        <div style={{ marginTop: '0.6rem', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>{english ? 'Resolved configuration' : 'Configuración resuelta'}</div>
         <div
           style={{
             marginTop: '0.25rem',
@@ -182,20 +213,20 @@ export default function ConfigResolver() {
                 </div>
               )}
               {s.leaves.map((l) => (
-                <Row key={l.path} l={l} indent={!!s.head} narrow={narrow} />
+                <Row key={l.path} l={l} indent={!!s.head} narrow={narrow} english={english} />
               ))}
             </Fragment>
           ))}
         </div>
         <div style={{ marginTop: '0.4rem' }}>
-          <Legend items={(Object.keys(ORIGIN) as Origin[]).map((o) => ({ label: ORIGIN[o].label, color: ORIGIN[o].color, kind: 'dot' as const }))} />
+          <Legend items={(Object.keys(ORIGIN) as Origin[]).map((o) => ({ label: english ? ORIGIN_EN[o] : ORIGIN[o].label, color: ORIGIN[o].color, kind: 'dot' as const }))} />
         </div>
       </div>
     </Widget>
   );
 }
 
-function Row({ l, indent, narrow }: { l: Leaf; indent: boolean; narrow: boolean }) {
+function Row({ l, indent, narrow, english }: { l: Leaf; indent: boolean; narrow: boolean; english: boolean }) {
   const key = l.path.split('.').slice(-1)[0];
   const o = ORIGIN[l.origin];
   const val = fmtValue(l.value, l.kind);
@@ -207,7 +238,7 @@ function Row({ l, indent, narrow }: { l: Leaf; indent: boolean; narrow: boolean 
   const originCell = (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--ink-2)', fontSize: '0.76rem', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden' }}>
       <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 4, background: o.color, flex: '0 0 auto' }} />
-      {narrow ? o.label.replace('línea de comandos', 'CLI') : l.origin === 'group' || l.origin === 'interp' ? `${o.label}: ${l.source}` : o.label}
+      {narrow ? (english ? ORIGIN_EN[l.origin].replace('command line', 'CLI') : o.label.replace('línea de comandos', 'CLI')) : l.origin === 'group' || l.origin === 'interp' ? `${english ? ORIGIN_EN[l.origin] : o.label}: ${l.source}` : english ? ORIGIN_EN[l.origin] : o.label}
     </span>
   );
   if (narrow)
@@ -215,7 +246,7 @@ function Row({ l, indent, narrow }: { l: Leaf; indent: boolean; narrow: boolean 
       <>
         <span style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
           {keyCell}
-          {l.latent && <span aria-label={l.latent} title={l.latent} style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--status-warning)', flex: '0 0 auto' }} />}
+          {l.latent && <span aria-label={english ? issueEnglish(l.latent) : l.latent} title={english ? issueEnglish(l.latent) : l.latent} style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--status-warning)', flex: '0 0 auto' }} />}
         </span>
         {originCell}
       </>
@@ -233,7 +264,7 @@ function Row({ l, indent, narrow }: { l: Leaf; indent: boolean; narrow: boolean 
   );
 }
 
-function Issue({ kind, token, msg }: { kind: 'error' | 'latent'; token: string; msg: string }) {
+function Issue({ kind, token, msg, english }: { kind: 'error' | 'latent'; token: string; msg: string; english: boolean }) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '0.45rem', alignItems: 'start', fontSize: '0.8rem', lineHeight: 1.4, color: 'var(--ink)' }}>
       <span
@@ -247,7 +278,7 @@ function Issue({ kind, token, msg }: { kind: 'error' | 'latent'; token: string; 
           whiteSpace: 'nowrap',
         }}
       >
-        {kind === 'error' ? 'error' : 'latente'}
+        {kind === 'error' ? 'error' : english ? 'latent' : 'latente'}
       </span>
       <span style={{ minWidth: 0 }}>
         <code style={{ ...MONO, fontSize: '0.92em', color: 'var(--ink-2)' }}>{token}</code>

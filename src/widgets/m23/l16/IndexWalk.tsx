@@ -5,7 +5,8 @@ const docs = ['sol luna sol', 'luna mar', 'sol mar', 'estrella sol', 'mar ola', 
 const query = ['sol', 'mar'];
 
 /** Construye postings y acumula frecuencias, paso a paso, sobre un corpus fijo. */
-export default function IndexWalk() {
+export default function IndexWalk({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [step, setStep] = useState(22);
   const indexed = Math.min(step, docs.length);
   const postings: Record<string, [number, number][]> = {};
@@ -33,11 +34,11 @@ export default function IndexWalk() {
   });
   const top = [...heap].sort((a, b) => b.score - a.score || a.id - b.id);
   const visits = query.slice(0, Math.max(0, step - 10)).reduce((n, t) => n + (postings[t]?.length || 0), 0);
-  return <Widget layout="bottom" hint="Recorre documentos, términos de consulta y candidatos al montículo. La puntuación del ejemplo es la suma de frecuencias." onReset={() => setStep(22)} controls={<Slider label="Paso: indexar, acumular y seleccionar" value={step} min={0} max={22} step={1} onChange={setStep}/>} readouts={<><Readout label="Postings visitados" value={String(visits)}/><Readout label="Pares documento-término en barrido" value={String(Math.min(2, Math.max(0, step - 10)) * docs.length)}/></>}>
+  return <Widget locale={locale} layout="bottom" hint={en ? "Step through documents, query terms, and heap candidates in the fixed Spanish corpus. The example score is the sum of frequencies." : "Recorre documentos, términos de consulta y candidatos al montículo. La puntuación del ejemplo es la suma de frecuencias."} onReset={() => setStep(22)} controls={<Slider label={en ? "Step: index, accumulate, and select" : "Paso: indexar, acumular y seleccionar"} value={step} min={0} max={22} step={1} onChange={setStep}/>} readouts={<><Readout label={en ? "Postings visited" : "Postings visitados"} value={String(visits)}/><Readout label={en ? "Document-term pairs in scan" : "Pares documento-término en barrido"} value={String(Math.min(2, Math.max(0, step - 10)) * docs.length)}/></>}>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))', gap: '1rem', padding: '1rem', color: 'var(--ink)' }}>
-      <div><strong>Documentos indexados: {indexed}/10</strong>{docs.map((d, i) => <div key={d + i} style={{ opacity: i < indexed ? 1 : 0.4 }}>D{i + 1}: {d}</div>)}</div>
-      <div><strong>Postings (documento, frecuencia)</strong>{Object.keys(postings).sort().map(t => <div key={t}>{t}: {postings[t].map(([id, f]) => `D${id} (${f})`).join(', ')}</div>)}</div>
-      <div><strong>Top 3 provisional</strong>{top.length ? top.map((v, i) => <div key={v.id}>{i + 1}. D{v.id}: {v.score}</div>) : <div>Avanza hasta seleccionar candidatos.</div>}<p>Montículo (raíz primero): {heap.length ? heap.map(v => `D${v.id}:${v.score}`).join(', ') : 'vacío'}. Cada candidato compite con la raíz.</p></div>
+      <div><strong>{en ? "Indexed documents" : "Documentos indexados"}: {indexed}/10</strong>{docs.map((d, i) => <div key={d + i} style={{ opacity: i < indexed ? 1 : 0.4 }}>D{i + 1}: <span lang="es">{d}</span></div>)}</div>
+      <div><strong>{en ? "Postings (document, frequency)" : "Postings (documento, frecuencia)"}</strong>{Object.keys(postings).sort().map(t => <div key={t}><span lang="es">{t}</span>: {postings[t].map(([id, f]) => `D${id} (${f})`).join(', ')}</div>)}</div>
+      <div><strong>{en ? "Provisional top 3" : "Top 3 provisional"}</strong>{top.length ? top.map((v, i) => <div key={v.id}>{i + 1}. D{v.id}: {v.score}</div>) : <div>{en ? "Advance to select candidates." : "Avanza hasta seleccionar candidatos."}</div>}<p>{en ? "Heap (root first)" : "Montículo (raíz primero)"}: {heap.length ? heap.map(v => `D${v.id}:${v.score}`).join(', ') : (en ? 'empty' : 'vacío')}. {en ? "Each candidate competes with the root." : "Cada candidato compite con la raíz."}</p></div>
     </div>
   </Widget>;
 }

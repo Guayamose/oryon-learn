@@ -16,7 +16,8 @@ const NMAX = 600;
 
 type Src = 'iid' | 'markov' | 'mix';
 
-export default function AEPConvergence() {
+export default function AEPConvergence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [src, setSrc] = useState<Src>('iid');
   const [p, setP] = useState(0.2);
   const [a, setA] = useState(0.1);
@@ -171,25 +172,25 @@ export default function AEPConvergence() {
 
   const note = (() => {
     if (src === 'iid') {
-      if (ref.V < 1e-9) return { tone: 'info' as const, text: 'Con $p = 1/2$ la sorpresa de cada secuencia es siempre exactamente $n$ bits: la varianza es cero y no hay nada que concentrar. Todas son típicas.' };
-      return { tone: 'info' as const, text: `Las trayectorias se estrechan como $\\sqrt{V/n}$ con $V = ${num(ref.V, 3)}$ (la varentropía). Aumenta $n$ máximo y comprueba que la fracción dentro de la banda se acerca a 1.` };
+      if (ref.V < 1e-9) return { tone: 'info' as const, text: en ? 'With $p = 1/2$ every sequence has exactly $n$ bits of surprise: variance is zero and there is nothing to concentrate. All are typical.' : 'Con $p = 1/2$ la sorpresa de cada secuencia es siempre exactamente $n$ bits: la varianza es cero y no hay nada que concentrar. Todas son típicas.' };
+      return { tone: 'info' as const, text: en ? `Paths narrow as $\\sqrt{V/n}$ with $V = ${num(ref.V, 3)}$ (varentropy). Increase maximum $n$ and check that the fraction in the band approaches 1.` : `Las trayectorias se estrechan como $\\sqrt{V/n}$ con $V = ${num(ref.V, 3)}$ (la varentropía). Aumenta $n$ máximo y comprueba que la fracción dentro de la banda se acerca a 1.` };
     }
     if (src === 'markov') {
       if (Math.abs(ref.marginal - ref.rate) > 0.04)
-        return { tone: 'warn' as const, text: `Cada símbolo, mirado aislado, parece de entropía ${num(ref.marginal, 3)} bits, pero las trayectorias convergen a ${num(ref.rate, 3)}: la tasa de entropía. Ignorar la memoria sobreestima el coste de describir la secuencia.` };
-      return { tone: 'info' as const, text: 'Con estos parámetros la cadena casi no tiene memoria y la tasa coincide con la entropía marginal. Baja $a$ o $b$ para que persista más.' };
+        return { tone: 'warn' as const, text: en ? `Each symbol in isolation has entropy ${num(ref.marginal, 3)} bits, but paths converge to ${num(ref.rate, 3)}: the entropy rate. Ignoring memory overestimates the cost of describing the sequence.` : `Cada símbolo, mirado aislado, parece de entropía ${num(ref.marginal, 3)} bits, pero las trayectorias convergen a ${num(ref.rate, 3)}: la tasa de entropía. Ignorar la memoria sobreestima el coste de describir la secuencia.` };
+      return { tone: 'info' as const, text: en ? 'With these parameters the chain has almost no memory and its rate matches marginal entropy. Lower $a$ or $b$ for more persistence.' : 'Con estos parámetros la cadena casi no tiene memoria y la tasa coincide con la entropía marginal. Baja $a$ o $b$ para que persista más.' };
     }
-    return { tone: 'warn' as const, text: `Cada secuencia converge a ${num(ref.centers[0], 3)} o a ${num(ref.centers[1], 3)} según la moneda elegida al principio. Ningún límite único: la AEP clásica falla sin ergodicidad.` };
+    return { tone: 'warn' as const, text: en ? `Each sequence converges to ${num(ref.centers[0], 3)} or ${num(ref.centers[1], 3)} depending on the initially chosen coin. There is no single limit: classical AEP fails without ergodicity.` : `Cada secuencia converge a ${num(ref.centers[0], 3)} o a ${num(ref.centers[1], 3)} según la moneda elegida al principio. Ningún límite único: la AEP clásica falla sin ergodicidad.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Cambia de fuente y vuelve a sortear. Con la cadena de Markov, ¿a qué valor convergen las 50 trayectorias? ¿Y con la mezcla?"
+      hint={en ? 'Change source and resample. For the Markov chain, what value do the 50 paths approach? What about the mixture?' : 'Cambia de fuente y vuelve a sortear. Con la cadena de Markov, ¿a qué valor convergen las 50 trayectorias? ¿Y con la mezcla?'}
       controls={
         <>
           <Segmented
-            label="Fuente"
+            label={en ? 'Source' : 'Fuente'}
             value={src}
             onChange={(v) => {
               setSrc(v);
@@ -199,7 +200,7 @@ export default function AEPConvergence() {
             options={[
               { value: 'iid', label: 'i.i.d.' },
               { value: 'markov', label: 'Markov' },
-              { value: 'mix', label: 'Mezcla' },
+              { value: 'mix', label: en ? 'Mixture' : 'Mezcla' },
             ]}
           />
           {src === 'iid' && <Slider label="$p = \Pr(1)$" value={p} min={0.05} max={0.95} step={0.01} onChange={setP} color="var(--viz-1)" />}
@@ -211,13 +212,13 @@ export default function AEPConvergence() {
           )}
           {src === 'mix' && (
             <>
-              <Slider label="Moneda A: $p_1$" value={p1} min={0.05} max={0.95} step={0.01} onChange={setP1} color="var(--viz-1)" />
-              <Slider label="Moneda B: $p_2$" value={p2} min={0.05} max={0.95} step={0.01} onChange={setP2} color="var(--viz-2)" />
+              <Slider label={en ? 'Coin A: $p_1$' : 'Moneda A: $p_1$'} value={p1} min={0.05} max={0.95} step={0.01} onChange={setP1} color="var(--viz-1)" />
+              <Slider label={en ? 'Coin B: $p_2$' : 'Moneda B: $p_2$'} value={p2} min={0.05} max={0.95} step={0.01} onChange={setP2} color="var(--viz-2)" />
             </>
           )}
-          <Slider label="Tolerancia $\varepsilon$ (bits)" value={eps} min={0.02} max={0.4} step={0.01} onChange={setEps} color="var(--viz-3)" />
+          <Slider label={en ? 'Tolerance $\\varepsilon$ (bits)' : 'Tolerancia $\\varepsilon$ (bits)'} value={eps} min={0.02} max={0.4} step={0.01} onChange={setEps} color="var(--viz-3)" />
           <Slider
-            label="Longitud máxima $n$"
+            label={en ? 'Maximum length $n$' : 'Longitud máxima $n$'}
             value={nMax}
             min={20}
             max={NMAX}
@@ -229,23 +230,23 @@ export default function AEPConvergence() {
             }}
             format={(v) => String(Math.round(v))}
           />
-          {src === 'iid' && <Toggle label="Envolvente $H \pm 2\sqrt{V/n}$" checked={env} onChange={setEnv} />}
+          {src === 'iid' && <Toggle label={en ? 'Envelope $H \\pm 2\\sqrt{V/n}$' : 'Envolvente $H \\pm 2\\sqrt{V/n}$'} checked={env} onChange={setEnv} />}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={play} disabled={playing}>
-              Reproducir
+              {en ? 'Play' : 'Reproducir'}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New samples' : 'Nuevas muestras'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Entropía marginal $\Ent(X_1)$" value={`${num(ref.marginal, 3)} bits`} />
-          <Readout label={src === 'mix' ? 'Tasa de entropía (media de las dos)' : 'Tasa de entropía'} value={`${num(ref.rate, 3)} bits`} emphasis color="var(--ink)" />
-          <Readout label={`Media de $Z_n$ en $n = ${nn}$`} value={`${num(stats.mean, 3)} bits`} />
-          <Readout label="Desviación típica de $Z_n$" value={`${num(stats.sd, 3)} bits`} />
-          <Readout label="Dentro de la banda (300 secuencias)" value={`${num(100 * stats.frac, 0)} %`} emphasis color="var(--viz-3)" />
-          {src === 'iid' && <Readout label="Cota de Chebyshev $1 - V/(n\varepsilon^2)$" value={cheb > 0 ? `${num(100 * cheb, 0)} %` : 'sin información'} />}
+          <Readout label={en ? 'Marginal entropy $\\Ent(X_1)$' : 'Entropía marginal $\\Ent(X_1)$'} value={`${num(ref.marginal, 3)} bits`} />
+          <Readout label={src === 'mix' ? (en ? 'Entropy rate (mean of both)' : 'Tasa de entropía (media de las dos)') : (en ? 'Entropy rate' : 'Tasa de entropía')} value={`${num(ref.rate, 3)} bits`} emphasis color="var(--ink)" />
+          <Readout label={`${en ? 'Mean' : 'Media'} $Z_n$ ${en ? 'at' : 'en'} $n = ${nn}$`} value={`${num(stats.mean, 3)} bits`} />
+          <Readout label={en ? 'Standard deviation of $Z_n$' : 'Desviación típica de $Z_n$'} value={`${num(stats.sd, 3)} bits`} />
+          <Readout label={en ? 'Inside the band (300 sequences)' : 'Dentro de la banda (300 secuencias)'} value={`${num(100 * stats.frac, 0)} %`} emphasis color="var(--viz-3)" />
+          {src === 'iid' && <Readout label={en ? 'Chebyshev bound $1 - V/(n\\varepsilon^2)$' : 'Cota de Chebyshev $1 - V/(n\\varepsilon^2)$'} value={cheb > 0 ? `${num(100 * cheb, 0)} %` : (en ? 'uninformative' : 'sin información')} />}
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -254,9 +255,9 @@ export default function AEPConvergence() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="Sorpresa por símbolo $Z_n = -\frac{1}{n}\log_2 p(X_1, \dots, X_n)$ en 50 secuencias, en bits" />
+          <RichText text={en ? 'Surprise per symbol $Z_n = -\\frac{1}{n}\\log_2 p(X_1, \\dots, X_n)$ in 50 sequences, in bits' : 'Sorpresa por símbolo $Z_n = -\\frac{1}{n}\\log_2 p(X_1, \\dots, X_n)$ en 50 secuencias, en bits'} />
         </div>
-        <svg width={w} height={H} role="img" aria-label="Trayectorias de menos un enésimo del logaritmo de la probabilidad de la secuencia" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? 'Paths of minus one over n times the log sequence probability' : 'Trayectorias de menos un enésimo del logaritmo de la probabilidad de la secuencia'} style={{ display: 'block', maxWidth: '100%' }}>
           <defs>
             <clipPath id="aep-clip">
               <rect x={m.l} y={m.t} width={w - m.l - m.r} height={H - m.t - m.b} />
@@ -276,7 +277,7 @@ export default function AEPConvergence() {
             </text>
           ))}
           <text x={w - m.r} y={H - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            longitud n
+            {en ? 'length n' : 'longitud n'}
           </text>
           {/* bandas ε alrededor de cada límite */}
           {ref.centers.map((c, i) => (
@@ -287,7 +288,7 @@ export default function AEPConvergence() {
             <>
               <line x1={m.l} x2={w - m.r} y1={Y(ref.marginal)} y2={Y(ref.marginal)} stroke="var(--viz-8)" strokeWidth={1.75} strokeDasharray="7 5" />
               <text x={w - m.r - 4} y={Y(ref.marginal) - 6} textAnchor="end" style={{ ...txt, fill: 'var(--viz-8)', fontWeight: 600, ...halo }}>
-                {src === 'markov' ? 'entropía marginal H(X₁)' : 'entropía marginal de la mezcla'}
+                {src === 'markov' ? (en ? 'marginal entropy H(X₁)' : 'entropía marginal H(X₁)') : (en ? 'mixture marginal entropy' : 'entropía marginal de la mezcla')}
               </text>
             </>
           )}
@@ -307,17 +308,17 @@ export default function AEPConvergence() {
           ))}
           {ref.centers.map((c, i) => (
             <text key={i} x={m.l + 6} y={Y(c) + (i === 0 && ref.centers.length === 2 && ref.centers[0] < ref.centers[1] ? 15 : -7)} style={{ ...txt, fill: 'var(--ink)', fontWeight: 600, ...halo }}>
-              {src === 'iid' ? 'H' : src === 'markov' ? 'tasa de entropía' : i === 0 ? 'h₂(p₁)' : 'h₂(p₂)'}
+              {src === 'iid' ? 'H' : src === 'markov' ? (en ? 'entropy rate' : 'tasa de entropía') : i === 0 ? 'h₂(p₁)' : 'h₂(p₂)'}
             </text>
           ))}
         </svg>
         <Legend
           items={[
-            { label: '50 secuencias $Z_n$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'límite teórico', color: 'var(--ink)', kind: 'line' },
-            { label: 'banda $\\pm\\varepsilon$', color: 'var(--viz-3)', kind: 'area' },
-            ...(src === 'iid' && env && ref.V > 1e-9 ? [{ label: 'envolvente $H \\pm 2\\sqrt{V/n}$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-            ...(src !== 'iid' ? [{ label: 'entropía marginal', color: 'var(--viz-8)', kind: 'dash' as const }] : []),
+            { label: en ? '50 sequences $Z_n$' : '50 secuencias $Z_n$', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'theoretical limit' : 'límite teórico', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'band $\\pm\\varepsilon$' : 'banda $\\pm\\varepsilon$', color: 'var(--viz-3)', kind: 'area' },
+            ...(src === 'iid' && env && ref.V > 1e-9 ? [{ label: en ? 'envelope $H \\pm 2\\sqrt{V/n}$' : 'envolvente $H \\pm 2\\sqrt{V/n}$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            ...(src !== 'iid' ? [{ label: en ? 'marginal entropy' : 'entropía marginal', color: 'var(--viz-8)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

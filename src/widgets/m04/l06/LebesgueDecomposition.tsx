@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Segment, PointMark, Slider, Segmented, Readout, Legend, RichText, type Vec2 } from '@/widgets/kit';
 import { PlotText, panelTitle, twoCols, useNarrow, fx, sci, cantorF } from './lib';
@@ -39,7 +41,8 @@ function inCantor(x: number): boolean {
 
 type Preset = 'atom' | 'dens' | 'cantor' | 'free';
 
-export default function LebesgueDecomposition() {
+export default function LebesgueDecomposition({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [wd, setWd] = useState(0.25);
   const [wa, setWa] = useState(0.45);
   const [wc, setWc] = useState(0.3);
@@ -118,10 +121,10 @@ export default function LebesgueDecomposition() {
   const atomHere = ATOMS.find((a) => Math.abs(a.x - x0) < 1e-9);
   const cant = inCantor(x0);
   const verdict = atomHere
-    ? `En un átomo, $R(h) \\approx m/(2h)$ con $m = ${fx(md * atomHere.p, 3)}$: sube sin cota, ya que $\\nu(\\{x_0\\}) > 0$ pero $\\lambda(\\{x_0\\}) = 0$.`
+    ? en ? `At an atom, $R(h) \\approx m/(2h)$ with $m = ${fx(md * atomHere.p, 3)}$: it grows without bound, since $\\nu(\\{x_0\\}) > 0$ but $\\lambda(\\{x_0\\}) = 0$.` : `En un átomo, $R(h) \\approx m/(2h)$ con $m = ${fx(md * atomHere.p, 3)}$: sube sin cota, ya que $\\nu(\\{x_0\\}) > 0$ pero $\\lambda(\\{x_0\\}) = 0$.`
     : cant
-      ? 'En un punto del conjunto de Cantor, la parte singular no tiene átomo pero su razón crece sin cota, como $h^{\\log 2/\\log 3 - 1}$ y con pequeñas oscilaciones: más despacio que en un átomo, y sin converger a ninguna densidad finita.'
-      : 'Fuera de los átomos y de Cantor, lo único que sobrevive al encoger $h$ es la parte absolutamente continua: $R(h)$ converge a su densidad.';
+      ? (en ? "At a point in the Cantor set, the singular part has no atom but its ratio grows without bound, like $h^{\\log 2/\\log 3 - 1}$ with small oscillations: slower than at an atom, and without converging to a finite density." : 'En un punto del conjunto de Cantor, la parte singular no tiene átomo pero su razón crece sin cota, como $h^{\\log 2/\\log 3 - 1}$ y con pequeñas oscilaciones: más despacio que en un átomo, y sin converger a ninguna densidad finita.')
+      : (en ? "Away from the atoms and Cantor set, only the absolutely continuous part survives as $h$ shrinks: $R(h)$ converges to its density." : 'Fuera de los átomos y de Cantor, lo único que sobrevive al encoger $h$ es la parte absolutamente continua: $R(h)$ converge a su densidad.');
 
   const yTop = 5;
   const yBot = -2.2;
@@ -129,47 +132,47 @@ export default function LebesgueDecomposition() {
   const TICK_LABELS: Record<number, string> = { [-2]: '10⁻²', 0: '1', 2: '10²', 4: '10⁴' };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Reparte la masa entre las tres partes y elige dónde mirar. Baja $h$ con el deslizador $j$ y observa cómo se comporta cada parte de $R(h)$."
+      hint={en ? "Distribute mass among the three parts and choose where to look. Decrease $h$ using slider $j$ and observe how each part of $R(h)$ behaves." : "Reparte la masa entre las tres partes y elige dónde mirar. Baja $h$ con el deslizador $j$ y observa cómo se comporta cada parte de $R(h)$."}
       controls={
         <>
-          <Slider label="Peso de los átomos" value={wd} min={0} max={1} step={0.01} onChange={setWd} color={C_D} />
-          <Slider label="Peso de la parte con densidad" value={wa} min={0} max={1} step={0.01} onChange={setWa} color={C_A} />
-          <Slider label="Peso de la parte de Cantor" value={wc} min={0} max={1} step={0.01} onChange={setWc} color={C_C} />
+          <Slider label={en ? "Weight of atoms" : "Peso de los átomos"} value={wd} min={0} max={1} step={0.01} onChange={setWd} color={C_D} />
+          <Slider label={en ? "Weight of the density part" : "Peso de la parte con densidad"} value={wa} min={0} max={1} step={0.01} onChange={setWa} color={C_A} />
+          <Slider label={en ? "Weight of the Cantor part" : "Peso de la parte de Cantor"} value={wc} min={0} max={1} step={0.01} onChange={setWc} color={C_C} />
           <Segmented<Preset>
-            label="Dónde mirar"
+            label={en ? "Where to look" : "Dónde mirar"}
             value={preset}
             onChange={pick}
             options={[
-              { value: 'atom', label: 'Átomo' },
-              { value: 'dens', label: 'Densidad' },
+              { value: 'atom', label: (en ? "Atom" : 'Átomo') },
+              { value: 'dens', label: en ? 'Density' : 'Densidad' },
               { value: 'cantor', label: 'Cantor' },
-              { value: 'free', label: 'Libre' },
+              { value: 'free', label: en ? 'Free' : 'Libre' },
             ]}
           />
-          <Slider label="Punto $x_0$" value={x0} min={0.01} max={0.99} step={0.001} onChange={(v) => { setX0(v); setPreset('free'); }} />
-          <Slider label="Lupa: $h = 2^{-j}$, $j$" value={j} min={0} max={JMAX} step={1} onChange={setJ} format={(v) => `${v}  (h = ${sci(2 ** -v, 2)})`} />
+          <Slider label={en ? "Point $x_0$" : "Punto $x_0$"} value={x0} min={0.01} max={0.99} step={0.001} onChange={(v) => { setX0(v); setPreset('free'); }} />
+          <Slider label={en ? "Magnifier: $h = 2^{-j}$, $j$" : "Lupa: $h = 2^{-j}$, $j$"} value={j} min={0} max={JMAX} step={1} onChange={setJ} format={(v) => `${v}  (h = ${sci(2 ** -v, 2)})`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Masas: átomos / densidad / Cantor" value={`${fx(md, 2)} / ${fx(ma, 2)} / ${fx(mc, 2)}`} />
+          <Readout label={en ? "Masses: atoms / density / Cantor" : "Masas: átomos / densidad / Cantor"} value={`${fx(md, 2)} / ${fx(ma, 2)} / ${fx(mc, 2)}`} />
           <Readout label="$R(h)$ total" value={sci(now.d + now.a + now.c, 3)} emphasis />
-          <Readout label="de los átomos" value={sci(now.d, 3)} color={C_D} />
-          <Readout label="de la parte con densidad" value={sci(now.a, 3)} color={C_A} />
-          <Readout label="de la parte de Cantor" value={sci(now.c, 3)} color={C_C} />
-          <Readout label="Densidad límite de la parte a.c. en $x_0$" value={fx(ma * dens(x0), 3)} />
+          <Readout label={en ? "from atoms" : "de los átomos"} value={sci(now.d, 3)} color={C_D} />
+          <Readout label={en ? "from the density part" : "de la parte con densidad"} value={sci(now.a, 3)} color={C_A} />
+          <Readout label={en ? "from the Cantor part" : "de la parte de Cantor"} value={sci(now.c, 3)} color={C_C} />
+          <Readout label={en ? "Limiting density of the a.c. part at $x_0$" : "Densidad límite de la parte a.c. en $x_0$"} value={fx(ma * dens(x0), 3)} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La función de distribución $F$ como tres capas apiladas" />
+            <RichText text={en ? "Distribution function $F$ as three stacked layers" : "La función de distribución $F$ como tres capas apiladas"} />
           </div>
-          <Plot x={[0, 1]} y={[-0.04, 1.06]} equal={false} height={narrow ? 250 : 290} grid={false} ticks margin={{ left: 36, right: 12, top: 10, bottom: 24 }} ariaLabel="Función de distribución como suma de una parte discreta, una continua y la escalera de Cantor">
+          <Plot x={[0, 1]} y={[-0.04, 1.06]} equal={false} height={narrow ? 250 : 290} grid={false} ticks margin={{ left: 36, right: 12, top: 10, bottom: 24 }} ariaLabel={en ? "Distribution function as the sum of discrete and continuous parts and the Cantor staircase" : "Función de distribución como suma de una parte discreta, una continua y la escalera de Cantor"}>
             <Polygon points={layers.d} fill={C_D} fillOpacity={0.45} width={0} />
             <Polygon points={layers.a} fill={C_A} fillOpacity={0.4} width={0} />
             <Polygon points={layers.c} fill={C_C} fillOpacity={0.45} width={0} />
@@ -182,9 +185,9 @@ export default function LebesgueDecomposition() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$\log_{10} R(h)$ al encoger la lupa ($j$ crece, $h$ disminuye)" />
+            <RichText text={en ? "$\\log_{10} R(h)$ as the window shrinks ($j$ increases, $h$ decreases)" : "$\\log_{10} R(h)$ al encoger la lupa ($j$ crece, $h$ disminuye)"} />
           </div>
-          <Plot x={[-0.4, JMAX + 0.4]} y={[yBot - 0.7, yTop]} equal={false} height={narrow ? 250 : 290} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 10, bottom: 8 }} ariaLabel="Razón de masa a longitud en función del tamaño de la lupa">
+          <Plot x={[-0.4, JMAX + 0.4]} y={[yBot - 0.7, yTop]} equal={false} height={narrow ? 250 : 290} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 10, bottom: 8 }} ariaLabel={en ? "Ratio of mass to length versus window size" : "Razón de masa a longitud en función del tamaño de la lupa"}>
             {logTicks.map((t) => (
               <g key={t}>
                 <Segment from={[0, t]} to={[JMAX, t]} color="var(--viz-grid)" width={1} />
@@ -209,9 +212,9 @@ export default function LebesgueDecomposition() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'átomos', color: C_D, kind: 'area' },
-            { label: 'parte con densidad', color: C_A, kind: 'area' },
-            { label: 'parte de Cantor', color: C_C, kind: 'area' },
+            { label: (en ? "atoms" : 'átomos'), color: C_D, kind: 'area' },
+            { label: (en ? "density part" : 'parte con densidad'), color: C_A, kind: 'area' },
+            { label: (en ? "Cantor part" : 'parte de Cantor'), color: C_C, kind: 'area' },
             { label: '$R(h)$ total', color: 'var(--ink)', kind: 'line' },
           ]}
         />

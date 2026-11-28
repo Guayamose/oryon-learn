@@ -11,7 +11,8 @@ import { Frame, makeScale, pathD, r2, cmap, css, useElementWidth } from './lib';
 const EP = Array.from({ length: 51 }, (_, i) => i);
 const curve = (a: number, tau: number, floor: number, wob: number) => EP.map((t) => floor + a * Math.exp(-t / tau) + wob * Math.sin(t * 0.9 + a) * Math.exp(-t / 30));
 
-export default function FlawedFigure() {
+export default function FlawedFigure({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useElementWidth<HTMLDivElement>(640);
   const W = Math.max(300, w);
   const cols = W < 560 ? 1 : 2;
@@ -38,12 +39,12 @@ export default function FlawedFigure() {
     return (
       <g key={k}>
         {title(k, label)}
-        <Frame x={X} y={Y} xLabel="época" fontSize={10.5} yCount={4} />
+        <Frame x={X} y={Y} xLabel={en ? 'epoch' : 'época'} fontSize={10.5} yCount={4} />
         {data.map((d, i) => (
           <path key={i} d={pathD(EP.map((t) => [X(t), Y(d[t])]))} fill="none" stroke={i === 0 ? 'var(--viz-1)' : 'var(--viz-2)'} strokeWidth={2} />
         ))}
         <g>
-          {['modelo 1', 'modelo 2'].map((s, i) => (
+          {(en ? ['model 1', 'model 2'] : ['modelo 1', 'modelo 2']).map((s, i) => (
             <g key={s}>
               <line x1={r2(o.x + pw - 96)} x2={r2(o.x + pw - 78)} y1={r2(o.y + 16 + 16 * i)} y2={r2(o.y + 16 + 16 * i)} stroke={i === 0 ? 'var(--viz-1)' : 'var(--viz-2)'} strokeWidth={2} />
               <text x={r2(o.x + pw - 72)} y={r2(o.y + 16 + 16 * i)} dominantBaseline="middle" style={{ fill: 'var(--viz-text)', fontSize: 10.5, fontFamily: 'var(--font-sans)' }}>
@@ -62,13 +63,13 @@ export default function FlawedFigure() {
     const X1 = o.x + pw - m.r;
     const Y = makeScale('lin', [91.5, 92.5], [o.y + ph - m.b, o.y + m.t]);
     const vals = [
-      ['nuestro', 92.4, 'var(--viz-1)'],
-      ['base', 91.6, 'var(--viz-2)'],
+      [en ? 'ours' : 'nuestro', 92.4, 'var(--viz-1)'],
+      [en ? 'baseline' : 'base', 91.6, 'var(--viz-2)'],
     ] as const;
     const bw = (X1 - X0) / 5;
     return (
       <g>
-        {title(0, 'a) Precisión en test (%)')}
+        {title(0, en ? 'a) Test accuracy (%)' : 'a) Precisión en test (%)')}
         {[91.5, 91.75, 92, 92.25, 92.5].map((v) => (
           <g key={v}>
             <line x1={r2(X0)} x2={r2(X1)} y1={r2(Y(v))} y2={r2(Y(v))} stroke="var(--viz-grid)" />
@@ -110,7 +111,7 @@ export default function FlawedFigure() {
     const cbx = x0 + side + 10;
     return (
       <g>
-        {title(3, 'd) Mapa de atención (cabeza 3)')}
+        {title(3, en ? 'd) Attention map (head 3)' : 'd) Mapa de atención (cabeza 3)')}
         {cells}
         {Array.from({ length: 32 }, (_, i) => (
           <rect key={`cb${i}`} x={r2(cbx)} y={r2(o.y + m.t + side - ((i + 1) * side) / 32)} width={10} height={r2(side / 32 + 0.4)} fill={css(cmap('jet', (i + 0.5) / 32))} />
@@ -121,10 +122,10 @@ export default function FlawedFigure() {
 
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Figura con cuatro paneles que contiene varios errores de visualización">
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Four-panel figure with several visualization errors' : 'Figura con cuatro paneles que contiene varios errores de visualización'}>
         {bars()}
-        {lossPanel(1, t1, [0, 2.6], 'b) Pérdida de validación, tarea 1')}
-        {lossPanel(2, t2, [0, 0.52], 'c) Pérdida de validación, tarea 2')}
+        {lossPanel(1, t1, [0, 2.6], en ? 'b) Validation loss, task 1' : 'b) Pérdida de validación, tarea 1')}
+        {lossPanel(2, t2, [0, 0.52], en ? 'c) Validation loss, task 2' : 'c) Pérdida de validación, tarea 2')}
         {heat()}
       </svg>
     </div>

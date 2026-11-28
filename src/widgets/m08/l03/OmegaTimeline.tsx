@@ -42,7 +42,36 @@ type View = 'full' | 'zoom';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
-export default function OmegaTimeline() {
+const EN_IDEAS = [
+  'Seven products instead of eight for $2 \\times 2$ blocks, recursively: $\\omega \\le \\log_2 7$.',
+  'Trilinear aggregation: an algorithm for $70 \\times 70$ matrices using 143,640 products, giving $\\log_{70} 143640 \\approx 2.795$.',
+  'Approximate algorithms: the product has an error term $\\varepsilon$ that is eliminated at the end. Introduces border rank.',
+  'Asymptotic sum inequality: direct sums of small rectangular products bound $\\omega$. The focus shifts to tensors.',
+  'They show that any algorithm can yield a better one: $\\omega$ is a limit no particular algorithm attains. Their construction improves Schönhage’s bound.',
+  'Laser method: unwanted terms of a tensor power are zeroed out (“projection”), leaving a direct sum of small products to which the asymptotic sum inequality applies.',
+  'Laser method applied to a new tensor, with sets free of three-term arithmetic progressions (Salem and Spencer, Behrend) to separate blocks. It remained the record for about twenty years.',
+  'Analyzes the fourth power of the Coppersmith–Winograd tensor.',
+  'Systematizes the analysis using an optimization program and reaches the eighth power.',
+  'Powers up to the 32nd of the tensor, with a better technique for solving the associated optimization problem.',
+  'Refines the laser method by removing a loss in the analysis (less wasteful hashing).',
+  'Asymmetric hashing: tensor blocks are treated with different sizes to exploit asymmetry. An improvement of about $10^{-3}$, much larger than those of the preceding decade (FOCS 2023).',
+  'Reanalysis with more freedom in asymmetry and its dependencies, “from alpha to omega” (SODA 2024).',
+  'Still more asymmetry in the laser method (SODA 2025).',
+  'Reformulates the optimization problem for analyzing “combination loss” in a broader framework, with a new optimization algorithm refined using AlphaEvolve.',
+];
+const EN_CONSTANTS = [
+  'Small constant. With a cutoff it pays off from hundreds of rows and is the only one listed that has been used in real libraries.',
+  'The base size of 70 makes the crossover with Strassen enormous.',
+  'Requires increasing numerical precision with depth.',
+  'Galactic: gains appear only at sizes beyond any practical use.',
+  'Galactic.', 'Galactic.',
+  'Astronomical hidden constant: no practical implementation is known.',
+  'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.',
+  'Galactic. Recent result: awaiting independent verification.',
+];
+
+export default function OmegaTimeline({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [i, setI] = useState(6);
   const [view, setView] = useState<View>('full');
   const [logn, setLogn] = useState(4);
@@ -85,35 +114,35 @@ export default function OmegaTimeline() {
         setView('full');
         setLogn(4);
       }}
-      hint="Pulsa un hito o usa el deslizador. Cambia a la vista ampliada para ver que las mejoras recientes viven entre la tercera y la sexta cifra decimal."
+      hint={en ? "Select a milestone or use the slider. Switch to the zoomed view to see recent improvements between the third and sixth decimal places." : "Pulsa un hito o usa el deslizador. Cambia a la vista ampliada para ver que las mejoras recientes viven entre la tercera y la sexta cifra decimal."}
       controls={
         <>
-          <ControlGroup title="Hito">
-            <Slider label="Hito" value={i} min={0} max={HITOS.length - 1} step={1} onChange={setI} format={(v) => `${Math.floor(HITOS[v].year)}`} />
+          <ControlGroup title={en ? "Milestone" : "Hito"}>
+            <Slider label={en ? "Milestone" : "Hito"} value={i} min={0} max={HITOS.length - 1} step={1} onChange={setI} format={(v) => `${Math.floor(HITOS[v].year)}`} />
             <div style={{ display: 'flex', gap: '0.4rem' }}>
-              <Button onClick={() => setI(Math.max(0, i - 1))}>Anterior</Button>
-              <Button onClick={() => setI(Math.min(HITOS.length - 1, i + 1))}>Siguiente</Button>
+              <Button onClick={() => setI(Math.max(0, i - 1))}>{en ? 'Previous' : 'Anterior'}</Button>
+              <Button onClick={() => setI(Math.min(HITOS.length - 1, i + 1))}>{en ? 'Next' : 'Siguiente'}</Button>
             </div>
-            <Segmented options={[{ value: 'full', label: 'Historia completa' }, { value: 'zoom', label: 'Desde 2010' }]} value={view} onChange={setView} />
+            <Segmented options={[{ value: 'full', label: en ? 'Full history' : 'Historia completa' }, { value: 'zoom', label: en ? 'Since 2010' : 'Desde 2010' }]} value={view} onChange={setView} />
           </ControlGroup>
-          <ControlGroup title="Qué compra la cota">
-            <Slider label="Tamaño $n = 10^k$" value={logn} min={2} max={8} step={1} onChange={setLogn} format={(v) => String(Math.pow(10, v)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f')} />
+          <ControlGroup title={en ? "What the bound buys" : "Qué compra la cota"}>
+            <Slider label={en ? "Size $n = 10^k$" : "Tamaño $n = 10^k$"} value={logn} min={2} max={8} step={1} onChange={setLogn} format={(v) => String(Math.pow(10, v)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f')} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Cota superior de $\omega$" value={h.shown} emphasis />
-          <Readout label="Año" value={String(Math.floor(h.year))} />
-          <Readout label="Factor asintótico $n^{3-\omega}$ frente a $n^3$" value={gain < 1e4 ? num(gain, 1) : `10^{${num(exps, 1)}}`} tex={gain >= 1e4} />
+          <Readout label={en ? "Upper bound on $\\omega$" : "Cota superior de $\\omega$"} value={h.shown} emphasis />
+          <Readout label={en ? "Year" : "Año"} value={String(Math.floor(h.year))} />
+          <Readout label={en ? "Asymptotic factor $n^{3-\\omega}$ versus $n^3$" : "Factor asintótico $n^{3-\\omega}$ frente a $n^3$"} value={gain < 1e4 ? num(gain, 1) : `10^{${num(exps, 1)}}`} tex={gain >= 1e4} />
           <Callout tone={h.practical === 'sí' ? 'good' : 'warn'}>
-            <RichText text={h.practical === 'sí' ? 'Con un umbral de corte, compensa en la práctica.' : 'El factor es asintótico: las constantes ocultas lo hacen irrelevante a cualquier tamaño real.'} />
+            <RichText text={h.practical === 'sí' ? (en ? 'With a cutoff, it pays off in practice.' : 'Con un umbral de corte, compensa en la práctica.') : (en ? 'The factor is asymptotic: hidden constants make it irrelevant at any real size.' : 'El factor es asintótico: las constantes ocultas lo hacen irrelevante a cualquier tamaño real.')} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${Ht}`} width="100%" role="img" aria-label="Mejor cota superior conocida de omega a lo largo del tiempo" style={{ display: 'block' }}>
+        <svg viewBox={`0 0 ${W} ${Ht}`} width="100%" role="img" aria-label={en ? "Best known upper bound on omega over time" : "Mejor cota superior conocida de omega a lo largo del tiempo"} style={{ display: 'block' }}>
           {yTicks.map((t) => (
             <g key={t}>
               <line x1={m.l} x2={W - m.r} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -132,34 +161,34 @@ export default function OmegaTimeline() {
             const yy = Math.min(y1, Math.max(y0, p.omega));
             const sel = k === i;
             return (
-              <g key={k} onClick={() => setI(k)} style={{ cursor: 'pointer' }} role="button" aria-label={`${p.year}: ${p.who}`}>
+              <g key={k} onClick={() => setI(k)} style={{ cursor: 'pointer' }} role="button" aria-label={`${p.year}: ${en ? p.who.replaceAll(' y ', ' and ').replace('(preprint, sin revisión por pares)', '(preprint, not peer reviewed)') : p.who}`}>
                 <circle cx={sx(p.year)} cy={sy(yy)} r={13} fill="transparent" />
                 <circle cx={sx(p.year)} cy={sy(yy)} r={sel ? 7 : view === 'full' ? 3.6 : 4.5} fill={p.practical === 'sí' ? 'var(--viz-3)' : 'var(--viz-1)'} stroke={sel ? 'var(--ink)' : 'var(--viz-surface)'} strokeWidth={sel ? 2.2 : 1.5} />
               </g>
             );
           })}
           <text x={m.l} y={10} fontSize={11} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-            mejor cota de ω conocida (el límite inferior es 2)
+            {en ? 'best known upper bound on ω (lower bound is 2)' : 'mejor cota de ω conocida (el límite inferior es 2)'}
           </text>
           <circle cx={m.l + 4} cy={Ht - 7} r={3.6} fill="var(--viz-1)" />
           <text x={m.l + 11} y={Ht - 3.5} fontSize={11} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-            no se usa en la práctica
+            {en ? 'not used in practice' : 'no se usa en la práctica'}
           </text>
           <circle cx={W - 118} cy={Ht - 7} r={3.6} fill="var(--viz-3)" />
           <text x={W - 111} y={Ht - 3.5} fontSize={11} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-            se usa en la práctica
+            {en ? 'used in practice' : 'se usa en la práctica'}
           </text>
         </svg>
         <div style={{ border: '1px solid var(--line)', borderRadius: 'var(--r-md)', padding: '0.6rem 0.8rem', background: 'var(--surface-2)', marginTop: '0.4rem' }}>
           <div style={{ fontWeight: 650, fontSize: '0.88rem', color: 'var(--ink)' }}>
-            {Math.floor(h.year)} · {h.who}
+            {Math.floor(h.year)} · {en ? h.who.replaceAll(' y ', ' and ').replace('(preprint, sin revisión por pares)', '(preprint, not peer reviewed)') : h.who}
           </div>
           <p style={{ margin: '0.3rem 0 0', fontSize: '0.84rem', color: 'var(--ink-2)' }}>
-            <RichText text={h.idea} />
+            <RichText text={en ? EN_IDEAS[i] : h.idea} />
           </p>
           <p style={{ margin: '0.3rem 0 0', fontSize: '0.84rem', color: 'var(--ink-2)' }}>
-            <b>Constantes. </b>
-            <RichText text={h.constants} />
+            <b>{en ? 'Constants. ' : 'Constantes. '}</b>
+            <RichText text={en ? EN_CONSTANTS[i] : h.constants} />
           </p>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, Callout, RichText, LineChart, useNarrow, rng, num } from '@/widgets/kit';
 import { randsvd, gaussVec, matvec, norm, luLow, luSolve, gmres, roundTo, unitRoundoff, fmtMax, sci, median, pow10, FORMATS, type Fmt, type Mat, useMounted } from './lib';
@@ -83,7 +84,8 @@ function refine(A: Mat, b: Float64Array, x: Float64Array, f: Fmt, scaleExp: numb
   return { lu, gm, its, finite: F.finite, amax, underflow: As.a.some((v) => v !== 0 && roundTo(v * mu, f) === 0) };
 }
 
-function PrecisionLadderInner() {
+function PrecisionLadderInner({ locale }: { locale: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const [fmt, setFmt] = useState<Exclude<Fmt, 'fp64'>>('fp16');
   const [kexp, setKexp] = useState(3);
   const [scaleExp, setScaleExp] = useState(0);
@@ -117,42 +119,42 @@ function PrecisionLadderInner() {
   const luFinal = out.lu[out.lu.length - 1];
   const gmFinal = out.gm[out.gm.length - 1];
   const verdict = !out.finite
-    ? { tone: 'warn' as const, text: `La factorización en ${FORMATS[fmt].label} ha desbordado: hay entradas infinitas o NaN en los factores. Activa el escalado.` }
+    ? { tone: 'warn' as const, text: t(`La factorización en ${FORMATS[fmt].label} ha desbordado: hay entradas infinitas o NaN en los factores. Activa el escalado.`, `Factorization in ${FORMATS[fmt].label} overflowed: the factors contain infinite or NaN entries. Enable scaling.`) }
     : out.underflow && scaleExp < -3
-      ? { tone: 'warn' as const, text: `Hay entradas de $\\mat{A}$ que se redondean a 0 en ${FORMATS[fmt].label} (subdesbordamiento). Escalar las lleva al centro del rango.` }
+      ? { tone: 'warn' as const, text: t(`Hay entradas de $\\mat{A}$ que se redondean a 0 en ${FORMATS[fmt].label} (subdesbordamiento). Escalar las lleva al centro del rango.`, `Some entries of $\\mat{A}$ round to 0 in ${FORMATS[fmt].label} (underflow). Scaling moves them toward the center of the range.`) }
       : luFinal < 10 * limit
-        ? { tone: 'good' as const, text: `LU-IR converge a la precisión de FP64: $\\kappa u_f$ vale ${sci(ku)}${ku < 1 ? ', menor que 1' : ', algo mayor que 1, pero la cota es de peor caso'}.` }
+        ? { tone: 'good' as const, text: t(`LU-IR converge a la precisión de FP64: $\\kappa u_f$ vale ${sci(ku)}${ku < 1 ? ', menor que 1' : ', algo mayor que 1, pero la cota es de peor caso'}.`, `LU-IR converges to FP64 precision: $\\kappa u_f$ is ${sci(ku)}${ku < 1 ? ', below 1' : ', slightly above 1, but the bound is worst-case'}.`) }
         : gmFinal < 10 * limit
-          ? { tone: 'info' as const, text: `LU-IR no llega ($\\kappa u_f$ vale ${sci(ku)}), pero GMRES-IR sí, con ${out.its.join(', ')} iteraciones de GMRES por paso (de ${N} posibles).` }
-          : { tone: 'warn' as const, text: 'Ni LU-IR ni GMRES-IR llegan: con estos factores el problema precondicionado sigue mal condicionado.' };
+          ? { tone: 'info' as const, text: t(`LU-IR no llega ($\\kappa u_f$ vale ${sci(ku)}), pero GMRES-IR sí, con ${out.its.join(', ')} iteraciones de GMRES por paso (de ${N} posibles).`, `LU-IR does not reach the target ($\\kappa u_f$ is ${sci(ku)}), but GMRES-IR does, with ${out.its.join(', ')} GMRES iterations per step (out of ${N} possible).`) }
+          : { tone: 'warn' as const, text: t("Ni LU-IR ni GMRES-IR llegan: con estos factores el problema precondicionado sigue mal condicionado.", "Neither LU-IR nor GMRES-IR reaches the target: these factors leave the preconditioned problem ill-conditioned.") };
 
   const clampE = (e: number) => Math.min(Math.max(Number.isFinite(e) ? e : 1e3, 1e-17), 1e3);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setFmt('fp16');
         setKexp(3);
         setScaleExp(0);
         setScaleFix(false);
       }}
-      hint="Sube $\kappa(\mat{A})$ hasta que $\kappa u_f$ pase de 1 y mira qué curva se rompe. Después, en FP16, multiplica $\mat{A}$ por $10^6$ o por $10^{-7}$ y activa el escalado."
+      hint={t("Sube $\\kappa(\\mat{A})$ hasta que $\\kappa u_f$ pase de 1 y mira qué curva se rompe. Después, en FP16, multiplica $\\mat{A}$ por $10^6$ o por $10^{-7}$ y activa el escalado.", "Increase $\\kappa(\\mat{A})$ until $\\kappa u_f$ exceeds 1 and see which curve breaks. Then in FP16 multiply $\\mat{A}$ by $10^6$ or $10^{-7}$ and enable scaling.")}
       controls={
         <>
-          <Segmented label="Formato de la factorización" value={fmt} options={[{ value: 'fp16', label: 'FP16' }, { value: 'bf16', label: 'BF16' }, { value: 'fp32', label: 'FP32' }]} onChange={setFmt} />
+          <Segmented label={t("Formato de la factorización", "Factorization format")} value={fmt} options={[{ value: 'fp16', label: 'FP16' }, { value: 'bf16', label: 'BF16' }, { value: 'fp32', label: 'FP32' }]} onChange={setFmt} />
           <Slider label="$\kappa(\mat{A})$" value={kexp} min={0} max={10} step={0.25} onChange={setKexp} format={(v) => `10^${Number.isInteger(v) ? v : num(v, 2)}`} />
-          <Slider label="Escala: $\mat{A}$ multiplicada por" value={scaleExp} min={-8} max={8} step={1} onChange={setScaleExp} format={(v) => `10^${v}`} />
-          <Toggle label="Escalar antes de redondear ($\theta = 0.1$)" checked={scaleFix} onChange={setScaleFix} />
+          <Slider label={t("Escala: $\\mat{A}$ multiplicada por", "Scale: $\\mat{A}$ multiplied by")} value={scaleExp} min={-8} max={8} step={1} onChange={setScaleExp} format={(v) => `10^${v}`} />
+          <Toggle label={t("Escalar antes de redondear ($\\theta = 0.1$)", "Scale before rounding ($\\theta = 0.1$)")} checked={scaleFix} onChange={setScaleFix} />
         </>
       }
       readouts={
         <>
-          <Readout label="$u_f$ del formato" value={sci(uf)} />
+          <Readout label={t("$u_f$ del formato", "Format $u_f$")} value={sci(uf)} />
           <Readout label="$\kappa(\mat{A})\,u_f$" value={sci(ku)} emphasis color={ku < 1 ? 'var(--viz-3)' : 'var(--viz-8)'} />
-          <Readout label="Contracción observada de LU-IR por paso" value={Number.isFinite(rho) ? num(rho, 3) : 'no aplica'} />
-          <Readout label="Error final: LU-IR / GMRES-IR" value={`${sci(luFinal)} / ${sci(gmFinal)}`} />
-          <Readout label={`Iteraciones de GMRES por paso (de $n = ${N}$)`} value={out.its.length ? out.its.join(', ') : 'no aplica'} />
-          <Readout label={`Mayor $|a_{ij}|$ almacenada, máximo de ${FORMATS[fmt].label}`} value={`${sci(out.amax)}, ${sci(fmtMax(fmt))}`} />
+          <Readout label={t("Contracción observada de LU-IR por paso", "Observed LU-IR contraction per step")} value={Number.isFinite(rho) ? num(rho, 3) : t("no aplica", "not applicable")} />
+          <Readout label={t("Error final: LU-IR / GMRES-IR", "Final error: LU-IR / GMRES-IR")} value={`${sci(luFinal)} / ${sci(gmFinal)}`} />
+          <Readout label={t(`Iteraciones de GMRES por paso (de $n = ${N}$)`, `GMRES iterations per step (out of $n = ${N}$)`)} value={out.its.length ? out.its.join(', ') : t("no aplica", "not applicable")} />
+          <Readout label={t(`Mayor $|a_{ij}|$ almacenada, máximo de ${FORMATS[fmt].label}`, `Largest stored $|a_{ij}|$, maximum for ${FORMATS[fmt].label}`)} value={`${sci(out.amax)}, ${sci(fmtMax(fmt))}`} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -164,11 +166,11 @@ function PrecisionLadderInner() {
           <LineChart
             height={narrow ? 240 : 300}
             series={[
-              { name: `LU-IR, factores ${FORMATS[fmt].label}`, points: out.lu.map((e, k) => [k, clampE(e)] as [number, number]), color: C_LU },
+              { name: t(`LU-IR, factores ${FORMATS[fmt].label}`, `LU-IR, ${FORMATS[fmt].label} factors`), points: out.lu.map((e, k) => [k, clampE(e)] as [number, number]), color: C_LU },
               { name: 'GMRES-IR', points: out.gm.map((e, k) => [k, clampE(e)] as [number, number]), color: C_GM },
-              { name: 'κ u₆₄ (límite de FP64)', points: [[0, limit], [STEPS, limit]], color: 'var(--ink-2)', dashed: true },
+              { name: t("κ u₆₄ (límite de FP64)", "κ u₆₄ (FP64 limit)"), points: [[0, limit], [STEPS, limit]], color: 'var(--ink-2)', dashed: true },
             ]}
-            x={{ label: 'paso de refinamiento', domain: [0, STEPS] }}
+            x={{ label: t("paso de refinamiento", "refinement step"), domain: [0, STEPS] }}
             y={{ label: '‖x̂ − x‖ / ‖x‖', log: true, format: pow10, domain: [1e-17, 1e3] }}
           />
         </div>
@@ -178,7 +180,7 @@ function PrecisionLadderInner() {
             marker={10 ** kexp}
             series={map.map((s) => ({ name: `LU-IR ${FORMATS[s.f].label}`, points: s.points, color: C_FMT[s.f] }))}
             x={{ label: 'κ(A)', log: true, format: pow10, domain: [1, 1e10] }}
-            y={{ label: 'error tras 10 pasos', log: true, format: pow10, domain: [1e-16, 1e3] }}
+            y={{ label: t("error tras 10 pasos", "error after 10 steps"), log: true, format: pow10, domain: [1e-16, 1e3] }}
           />
         </div>
       </div>
@@ -186,7 +188,7 @@ function PrecisionLadderInner() {
   );
 }
 
-export default function PrecisionLadder() {
+export default function PrecisionLadder({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <PrecisionLadderInner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <PrecisionLadderInner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }

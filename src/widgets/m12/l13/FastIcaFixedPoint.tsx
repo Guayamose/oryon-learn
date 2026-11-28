@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Segmented, Legend, Plot, Curve, usePlot, useStepper, Player, rng, num, useNarrow, r2 } from '@/widgets/kit';
 import { ChartFrame, pathOf, useChart } from './chart';
@@ -92,7 +93,8 @@ function TargetLine({ w, color }: { w: [number, number]; color: string }) {
   return <line x1={sx(-1.4 * w[0])} y1={sy(-1.4 * w[1])} x2={sx(1.4 * w[0])} y2={sy(1.4 * w[1])} stroke={color} strokeWidth={1.4} strokeDasharray="6 4" />;
 }
 
-export default function FastIcaFixedPoint() {
+export default function FastIcaFixedPoint({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [src, setSrc] = useState<Src>('unif');
   const [contrast, setContrast] = useState<Contrast>('logcosh');
   const [theta0, setTheta0] = useState(100);
@@ -116,23 +118,23 @@ export default function FastIcaFixedPoint() {
     const egd = gd.map(err);
     const first = (e: number[]) => {
       const i = e.findIndex((v) => v < 1e-3);
-      return i < 0 ? `más de ${T}` : String(i);
+      return i < 0 ? (en ? `more than ${T}` : `más de ${T}`) : String(i);
     };
     return { fp, gd, efp, egd, nfp: first(efp), ngd: first(egd) };
-  }, [src, contrast, theta0, eta, land]);
+  }, [src, contrast, theta0, eta, land, en]);
 
   const s = stepper.step;
   const cE = useChart([0, T], [FLOOR, 2], 230, { l: 40, r: 10, t: 8, b: 24 });
   const ratio = s >= 2 && run.efp[s - 1] > 1e-9 ? run.efp[s] / run.efp[s - 1] : NaN;
   const stuck = run.egd[T] > 30;
-  const fmtErr = (e: number) => (e < 1e-8 ? "menos de 10⁻⁸" : num(e, e < 1e-3 ? 8 : 3));
+  const fmtErr = (e: number) => (e < 1e-8 ? (en ? 'less than 10⁻⁸' : 'menos de 10⁻⁸') : num(e, e < 1e-3 ? 8 : 3));
 
   const msg = stuck
-    ? `Con $\\eta = ${num(eta, 2)}$ el gradiente se pasa de largo y acaba en la dirección intermedia (a ${num(run.egd[T], 0)}° de las fuentes), que también es un punto estacionario. El punto fijo no tiene paso que ajustar.`
-    : `Tras ${s} pasos el punto fijo está a ${fmtErr(run.efp[s])}° del punto fijo de la muestra y el gradiente a ${fmtErr(run.egd[s])}°. ${Number.isFinite(ratio) ? `El último paso del punto fijo ha multiplicado el error por ${ratio < 0.001 ? ratio.toExponential(1) : num(ratio, 3)}.` : ''}`;
+    ? (en ? `At $\\eta = ${num(eta, 2)}$, gradient ascent overshoots and ends in the middle direction (${num(run.egd[T], 0)}° from the sources), another stationary point. The fixed-point method has no step size to tune.` : `Con $\\eta = ${num(eta, 2)}$ el gradiente se pasa de largo y acaba en la dirección intermedia (a ${num(run.egd[T], 0)}° de las fuentes), que también es un punto estacionario. El punto fijo no tiene paso que ajustar.`)
+    : (en ? `After ${s} steps, the fixed-point method is ${fmtErr(run.efp[s])}° from the sample fixed point and gradient ascent is ${fmtErr(run.egd[s])}° away. ${Number.isFinite(ratio) ? `The last fixed-point update multiplied the error by ${ratio < 0.001 ? ratio.toExponential(1) : num(ratio, 3)}.` : ''}` : `Tras ${s} pasos el punto fijo está a ${fmtErr(run.efp[s])}° del punto fijo de la muestra y el gradiente a ${fmtErr(run.egd[s])}°. ${Number.isFinite(ratio) ? `El último paso del punto fijo ha multiplicado el error por ${ratio < 0.001 ? ratio.toExponential(1) : num(ratio, 3)}.` : ''}`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setSrc('unif');
         setContrast('logcosh');
@@ -141,36 +143,36 @@ export default function FastIcaFixedPoint() {
         stepper.setStep(T);
         stepper.setPlaying(false);
       }}
-      hint="Reproduce las iteraciones. Cambia el punto de partida, la no linealidad y el paso $\eta$ del gradiente: el punto fijo no tiene paso que ajustar."
+      hint={en ? "Play the iterations. Change the starting point, nonlinearity, and gradient step size $\\eta$. The fixed-point method has no step size to tune." : "Reproduce las iteraciones. Cambia el punto de partida, la no linealidad y el paso $\\eta$ del gradiente: el punto fijo no tiene paso que ajustar."}
       controls={
         <>
-          <Player stepper={stepper} label={(k) => `iteración ${k}`} />
+          <Player locale={locale} stepper={stepper} label={(k) => (en ? `iteration ${k}` : `iteración ${k}`)} />
           <Segmented
-            label="Fuentes"
+            label={en ? "Sources" : "Fuentes"}
             value={src}
             onChange={setSrc}
             options={[
-              { value: 'unif', label: 'Uniformes' },
+              { value: 'unif', label: (en ? "Uniform" : 'Uniformes') },
               { value: 'lap', label: 'Laplace' },
             ]}
           />
           <Segmented
-            label="Contraste $G$"
+            label={en ? "Contrast $G$" : "Contraste $G$"}
             value={contrast}
             onChange={setContrast}
             options={[
               { value: 'logcosh', label: 'log cosh' },
-              { value: 'kurt', label: 'u⁴/4 (curtosis)' },
+              { value: 'kurt', label: (en ? "u⁴/4 (kurtosis)" : 'u⁴/4 (curtosis)') },
             ]}
           />
-          <Slider label="Ángulo inicial de $\mathbf{w}$" value={theta0} min={0} max={179} step={1} onChange={setTheta0} format={(v) => `${v}°`} />
-          <Slider label="Paso del gradiente $\eta$" value={logEta} min={-1.5} max={1.5} step={0.05} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Initial angle of $\\mathbf{w}$" : "Ángulo inicial de $\\mathbf{w}$"} value={theta0} min={0} max={179} step={1} onChange={setTheta0} format={(v) => `${v}°`} />
+          <Slider label={en ? "Gradient step size $\\eta$" : "Paso del gradiente $\\eta$"} value={logEta} min={-1.5} max={1.5} step={0.05} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 2)} color="var(--viz-1)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos hasta error < 0.001°: punto fijo" value={run.nfp} emphasis color="var(--viz-5)" />
-          <Readout label="Pasos hasta error < 0.001°: gradiente" value={run.ngd} color="var(--viz-1)" />
+          <Readout label={en ? "Steps to error < 0.001° (fixed point)" : "Pasos hasta error < 0.001°: punto fijo"} value={run.nfp} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Steps to error < 0.001° (gradient)" : "Pasos hasta error < 0.001°: gradiente"} value={run.ngd} color="var(--viz-1)" />
           <Callout tone={stuck ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -180,9 +182,9 @@ export default function FastIcaFixedPoint() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.85fr) minmax(0, 1.15fr)', gap: '0.8rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$\mathbf{w}$ en la circunferencia unidad" />
+            <RichText text={en ? "$\\mathbf{w}$ on the unit circle" : "$\\mathbf{w}$ en la circunferencia unidad"} />
           </div>
-          <Plot x={[-1.45, 1.45]} y={[-1.45, 1.45]} height={300} grid={false} axes={false} ticks={false} ariaLabel="Trayectorias de w sobre la circunferencia unidad">
+          <Plot x={[-1.45, 1.45]} y={[-1.45, 1.45]} height={300} grid={false} axes={false} ticks={false} ariaLabel={en ? "Paths of w on the unit circle" : "Trayectorias de w sobre la circunferencia unidad"}>
             <Curve points={land.rose} color="var(--ink-3)" width={1.3} closed />
             <Curve points={Array.from({ length: 121 }, (_, i) => [r2(Math.cos((i * Math.PI) / 60)), r2(Math.sin((i * Math.PI) / 60))] as [number, number])} color="var(--viz-grid)" width={1} closed />
             {land.targets.map((t, i) => (
@@ -193,15 +195,15 @@ export default function FastIcaFixedPoint() {
           </Plot>
           <Legend
             items={[
-              { label: 'punto fijo', color: 'var(--viz-5)', kind: 'dot' },
-              { label: 'gradiente', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'contraste según la dirección', color: 'var(--ink-3)' },
+              { label: (en ? "fixed point" : 'punto fijo'), color: 'var(--viz-5)', kind: 'dot' },
+              { label: (en ? "gradient" : 'gradiente'), color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? "contrast by direction" : 'contraste según la dirección'), color: 'var(--ink-3)' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Error angular en grados (escala logarítmica) frente a la iteración</div>
-          <ChartFrame c={cE} xTicks={[0, 5, 10, 15, 20, 25, 30]} yTicks={[2, 0, -2, -4, -6, -8]} fmtY={pow10} ariaLabel="Error angular frente a la iteración para los dos métodos">
+          <div style={panelTitle}>{en ? 'Angular error in degrees by iteration (log scale)' : 'Error angular en grados (escala logarítmica) frente a la iteración'}</div>
+          <ChartFrame c={cE} xTicks={[0, 5, 10, 15, 20, 25, 30]} yTicks={[2, 0, -2, -4, -6, -8]} fmtY={pow10} ariaLabel={en ? "Angular error by iteration for both methods" : "Error angular frente a la iteración para los dos métodos"}>
             <path d={pathOf(run.egd.map((e, i) => [i, lg(e)] as [number, number]), cE.sx, cE.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={1.2} strokeOpacity={0.35} />
             <path d={pathOf(run.efp.map((e, i) => [i, lg(e)] as [number, number]), cE.sx, cE.sy)} fill="none" stroke="var(--viz-5)" strokeWidth={1.2} strokeOpacity={0.35} />
             <path d={pathOf(run.egd.slice(0, s + 1).map((e, i) => [i, lg(e)] as [number, number]), cE.sx, cE.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
@@ -210,7 +212,7 @@ export default function FastIcaFixedPoint() {
             <circle cx={cE.sx(s)} cy={cE.sy(lg(run.efp[s]))} r={4.5} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={1.5} />
           </ChartFrame>
           <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.72rem', color: 'var(--ink-3)', margin: '0.2rem 0 0 0.25rem' }}>
-            Los errores por debajo de 10⁻⁸ grados se dibujan en el suelo del gráfico.
+            {en ? 'Errors below 10⁻⁸ degrees are plotted at the bottom of the chart.' : 'Los errores por debajo de 10⁻⁸ grados se dibujan en el suelo del gráfico.'}
           </div>
         </div>
       </div>

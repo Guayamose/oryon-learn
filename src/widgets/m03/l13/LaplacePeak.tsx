@@ -161,7 +161,8 @@ const NGRID = logGrid(1, 1000, 49);
 const fmtN = (n: number) => (n < 10 ? num(n, 1) : String(Math.round(n)));
 const fmtErr = (e: number) => (Number.isFinite(e) ? `${e < 0 ? '−' : '+'}${Math.abs(e) >= 0.001 ? num(Math.abs(e) * 100, 2) : (Math.abs(e) * 100).toPrecision(2)} %` : '∞');
 
-export default function LaplacePeak() {
+export default function LaplacePeak({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<CaseKey>('cos');
   const [ln, setLn] = useState(Math.log10(8));
   const narrow = useNarrow();
@@ -232,58 +233,71 @@ export default function LaplacePeak() {
     }
   })();
 
+  const englishStatus = key === 'cos'
+    ? `Interior nondegenerate maximum: relative error is $\\approx -1/(8n)$. At $n = ${fmtN(n)}$, $n\\cdot$error $= ${num(n * errNaive, 4)}$ versus $-0.125$.`
+    : key === 'gamma'
+      ? `This is the integral for $\\Gamma(n + 1)$ after the substitution $x = nt$: the Laplace/exact ratio is the Stirling ratio $n!_{\\text{Stirling}}/n!$, with error $\\approx -1/(12n)$.`
+      : key === 'two'
+        ? wideShare > 0.5
+          ? `The lower, wider peak holds ${num(100 * wideShare, 1)}% of the mass: the leading term at the global maximum fails. Increase $n$ until the height difference $\\Delta f = ${num(TWO_PEAKS[0].f - TWO_PEAKS[1].f, 3)}$ overcomes the width.`
+          : `The narrow peak now dominates (the wide peak retains ${num(100 * wideShare, 1)}%), but the other contribution disappears only as $e^{-n\\,\\Delta f}$. Adding both Gaussians fixes the error for all $n$.`
+        : key === 'edge'
+          ? "The maximum is at the boundary $x = 0$ with $f'(0) = 0$: only the right half of the Gaussian exists. The uncorrected leading term doubles the answer (error $\\to 100\\,\\%$); the $1/2$ factor restores error $1/(8n)$."
+          : "$f''(0) = 0$: the Gaussian would have infinite variance and Laplace gives $\\infty$. Mass decays as $n^{-1/4}$, not $n^{-1/2}$; the quartic correction $\\Gamma(1/4)/(2(n/4)^{1/4})$ has error decreasing only as $n^{-1/2}$.";
+
   const series = [
-    ...(curves.naive.length ? [{ name: C.corrected ? 'Laplace sin corregir' : 'Laplace', points: curves.naive, color: ROLE.model }] : []),
-    ...(C.corrected ? [{ name: key === 'two' ? 'suma de los dos picos' : key === 'edge' ? 'con el factor 1/2' : 'corrección cuártica', points: curves.corr, color: ROLE.e2 }] : []),
+    ...(curves.naive.length ? [{ name: C.corrected ? (en ? 'Uncorrected Laplace' : 'Laplace sin corregir') : 'Laplace', points: curves.naive, color: ROLE.model }] : []),
+    ...(C.corrected ? [{ name: key === 'two' ? (en ? 'sum of both peaks' : 'suma de los dos picos') : key === 'edge' ? (en ? 'with factor 1/2' : 'con el factor 1/2') : (en ? 'quartic correction' : 'corrección cuártica'), points: curves.corr, color: ROLE.e2 }] : []),
     ...(curves.ref.length ? [{ name: C.ref.label, points: curves.ref, color: 'var(--ink-3)', dashed: true }] : []),
   ];
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setKey('cos');
         setLn(Math.log10(8));
       }}
-      hint="Sube $n$ y mira cómo el integrando se estrecha hacia la gaussiana. Después prueba los casos que rompen el método."
+      hint={en ? "Increase $n$ and watch the integrand narrow toward the Gaussian. Then try cases where the method fails." : "Sube $n$ y mira cómo el integrando se estrecha hacia la gaussiana. Después prueba los casos que rompen el método."}
       controls={
         <div style={{ gridColumn: '1 / -1', minWidth: 0, display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: '0.6rem 2rem', alignItems: 'end' }}>
           <div style={{ minWidth: 0 }}>
             <Segmented
-              label="Función $f$"
+              label={en ? "Function $f$" : "Función $f$"}
               value={key}
               options={[
                 { value: 'cos', label: 'cos x' },
                 { value: 'gamma', label: 'ln t − t' },
-                { value: 'two', label: 'dos picos' },
-                { value: 'edge', label: 'frontera' },
-                { value: 'quartic', label: 'degenerado' },
+                { value: 'two', label: en ? 'two peaks' : 'dos picos' },
+                { value: 'edge', label: en ? 'boundary' : 'frontera' },
+                { value: 'quartic', label: en ? 'degenerate' : 'degenerado' },
               ]}
               onChange={setKey}
             />
           </div>
           <div style={{ minWidth: 0 }}>
-            <Slider label="Parámetro $n$" value={ln} min={0} max={3} step={0.01} onChange={setLn} format={(v) => fmtN(10 ** v)} color={ROLE.u} />
+            <Slider label={en ? "Parameter $n$" : "Parámetro $n$"} value={ln} min={0} max={3} step={0.01} onChange={setLn} format={(v) => fmtN(10 ** v)} color={ROLE.u} />
           </div>
         </div>
       }
       readouts={
         <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.3rem 1.75rem' }}>
-            <Readout label="Exacto $e^{-nf^*}\!\int e^{nf}$" value={sci(Z, 4)} color={ROLE.u} />
-            <Readout label={C.corrected ? 'Laplace, sin corregir' : 'Laplace $\\sqrt{2\\pi/(n|f\'\'|)}$'} value={Number.isFinite(Lnaive) ? sci(Lnaive, 4) : '∞'} color={ROLE.model} />
+            <Readout label={en ? "Exact $e^{-nf^*}\\!\\int e^{nf}$" : "Exacto $e^{-nf^*}\\!\\int e^{nf}$"} value={sci(Z, 4)} color={ROLE.u} />
+            <Readout label={C.corrected ? (en ? 'Laplace, uncorrected' : 'Laplace, sin corregir') : 'Laplace $\\sqrt{2\\pi/(n|f\'\'|)}$'} value={Number.isFinite(Lnaive) ? sci(Lnaive, 4) : '∞'} color={ROLE.model} />
             {Lcorr !== null ? (
-              <Readout label="Laplace corregido" value={sci(Lcorr, 4)} color={ROLE.e2} />
+              <Readout label={en ? "Corrected Laplace" : "Laplace corregido"} value={sci(Lcorr, 4)} color={ROLE.e2} />
             ) : (
-              <Readout label="Máximo $x^*$ y curvatura $-f''(x^*)$" value={`${num(top.x, 3)} · ${num(top.a, 3)}`} />
+              <Readout label={en ? "Maximum $x^*$ and curvature $-f''(x^*)$" : "Máximo $x^*$ y curvatura $-f''(x^*)$"} value={`${num(top.x, 3)} · ${num(top.a, 3)}`} />
             )}
-            <Readout label={C.corrected ? 'Error relativo, corregido' : 'Error relativo'} value={fmtErr(best)} emphasis />
+            <Readout label={C.corrected ? (en ? 'Relative error, corrected' : 'Error relativo, corregido') : (en ? 'Relative error' : 'Error relativo')} value={fmtErr(best)} emphasis />
             <Readout label={key === 'quartic' ? '$\\sqrt{n}\\cdot$ error' : '$n\\cdot$ error'} value={num(scaled, 4)} />
-            {key === 'two' && <Readout label="Masa del pico ancho" value={`${num(100 * wideShare, 1)} %`} color={ROLE.e2} />}
+            {key === 'two' && <Readout label={en ? "Mass of the wide peak" : "Masa del pico ancho"} value={`${num(100 * wideShare, 1)} %`} color={ROLE.e2} />}
           </div>
           {status && (
             <Callout tone={status.tone}>
-              <RichText text={status.text} />
+              <RichText text={en ? englishStatus : status.text} />
             </Callout>
           )}
         </div>
@@ -294,7 +308,7 @@ export default function LaplacePeak() {
           <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
             <RichText text={`$${C.tex}$`} />
           </div>
-          <Plot x={C.view} y={C.fRange} equal={false} height={fH} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel="La función f">
+          <Plot x={C.view} y={C.fRange} equal={false} height={fH} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel={en ? "The function f" : "La función f"}>
             {C.dom[0] > C.view[0] && <VBand x0={C.view[0]} x1={C.dom[0]} fill="var(--ink-3)" opacity={0.12} />}
             <FunctionGraph f={C.f} domain={[Math.max(C.view[0], C.dom[0] + 1e-3), Math.min(C.view[1], C.dom[1])]} color="var(--ink)" width={1.75} samples={400} />
             {C.peaks.map((p, i) => (
@@ -302,9 +316,9 @@ export default function LaplacePeak() {
             ))}
           </Plot>
           <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.25rem' }}>
-            <RichText text={`Integrando normalizado $e^{n(f(x) - f^*)}$ con $n = ${fmtN(n)}$`} />
+            <RichText text={en ? `Normalized integrand $e^{n(f(x) - f^*)}$ with $n = ${fmtN(n)}$` : `Integrando normalizado $e^{n(f(x) - f^*)}$ con $n = ${fmtN(n)}$`} />
           </div>
-          <Plot x={C.view} y={[-0.04, 1.12]} equal={false} height={plotH} grid="major" yStep={0.5} xStep={key === 'gamma' ? 1 : key === 'two' ? 2 : 1} margin={{ left: 28, right: 8, top: 6, bottom: 20 }} ariaLabel="Integrando normalizado y gaussiana de Laplace">
+          <Plot x={C.view} y={[-0.04, 1.12]} equal={false} height={plotH} grid="major" yStep={0.5} xStep={key === 'gamma' ? 1 : key === 'two' ? 2 : 1} margin={{ left: 28, right: 8, top: 6, bottom: 20 }} ariaLabel={en ? "Normalized integrand and Laplace Gaussian" : "Integrando normalizado y gaussiana de Laplace"}>
             {C.dom[0] > C.view[0] && <VBand x0={C.view[0]} x1={C.dom[0]} fill="var(--ink-3)" opacity={0.12} />}
             {C.dom[0] > C.view[0] && (
               <PlotText at={[(C.view[0] + C.dom[0]) / 2, 1.02]} style={{ fontWeight: 500, fontSize: 10.5 }}>
@@ -326,7 +340,7 @@ export default function LaplacePeak() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text="Error relativo $|\text{Laplace}/\text{exacto} - 1|$" />
+            <RichText text={en ? "Relative error $|\\text{Laplace}/\\text{exact} - 1|$" : "Error relativo $|\\text{Laplace}/\\text{exacto} - 1|$"} />
           </div>
           <LineChart
             height={narrow ? 230 : fH + plotH + 4}
@@ -341,10 +355,10 @@ export default function LaplacePeak() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'integrando exacto', color: ROLE.u, kind: 'area' },
-            ...(key !== 'quartic' ? [{ label: 'gaussiana de Laplace en el máximo global', color: ROLE.model, kind: 'dash' as const }] : []),
-            ...(key === 'two' ? [{ label: 'suma de las gaussianas de los dos picos', color: ROLE.e2, kind: 'dash' as const }] : []),
-            ...(key === 'quartic' ? [{ label: '$e^{-nx^4/4}$, la aproximación cuártica', color: ROLE.e2, kind: 'dash' as const }] : []),
+            { label: en ? 'exact integrand' : 'integrando exacto', color: ROLE.u, kind: 'area' },
+            ...(key !== 'quartic' ? [{ label: en ? 'Laplace Gaussian at the global maximum' : 'gaussiana de Laplace en el máximo global', color: ROLE.model, kind: 'dash' as const }] : []),
+            ...(key === 'two' ? [{ label: en ? 'sum of Gaussians at both peaks' : 'suma de las gaussianas de los dos picos', color: ROLE.e2, kind: 'dash' as const }] : []),
+            ...(key === 'quartic' ? [{ label: en ? '$e^{-nx^4/4}$, the quartic approximation' : '$e^{-nx^4/4}$, la aproximación cuártica', color: ROLE.e2, kind: 'dash' as const }] : []),
           ]}
         />
       </div>

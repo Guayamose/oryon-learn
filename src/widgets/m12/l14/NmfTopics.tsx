@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, RichText } from '@/widgets/kit';
 import { DOCS, STOP } from './corpus';
@@ -41,7 +42,10 @@ function fit(k: number, loss: 'fro' | 'kl') {
   return out;
 }
 
-export default function NmfTopics() {
+export default function NmfTopics({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const tag = en ? { ...TAG, cocina: 'cook', fútbol: 'soc' } : TAG;
+  const topicNames: Record<string, string> = { astronomía: 'astronomy', cocina: 'cooking', fútbol: 'soccer', finanzas: 'finance' };
   const [k, setK] = useState(4);
   const [loss, setLoss] = useState<'fro' | 'kl'>('fro');
   const [sel, setSel] = useState(18);
@@ -60,30 +64,30 @@ export default function NmfTopics() {
   const selMix = mix[sel];
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setK(4);
         setLoss('fro');
         setSel(18);
       }}
-      hint="Con k = 4 aparecen los cuatro temas. Pulsa una frase para ver su mezcla; prueba las cuatro últimas, que mezclan dos temas. Después baja a k = 2 y sube a k = 6."
+      hint={en ? "At k = 4, all four topics appear. Click a sentence from the Spanish corpus to view its mixture. Try the last four, which combine two topics. Then lower k to 2 and raise it to 6." : "Con k = 4 aparecen los cuatro temas. Pulsa una frase para ver su mezcla; prueba las cuatro últimas, que mezclan dos temas. Después baja a k = 2 y sube a k = 6."}
       controls={
         <>
-          <Slider label="Número de temas $k$" value={k} min={2} max={6} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
-          <Segmented label="Pérdida" value={loss} options={[{ value: 'fro', label: 'Frobenius' }, { value: 'kl', label: 'KL generalizada' }]} onChange={setLoss} />
+          <Slider label={en ? "Number of topics $k$" : "Número de temas $k$"} value={k} min={2} max={6} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
+          <Segmented label={en ? "Loss" : "Pérdida"} value={loss} options={[{ value: 'fro', label: 'Frobenius' }, { value: 'kl', label: (en ? "Generalized KL" : 'KL generalizada') }]} onChange={setLoss} />
         </>
       }
       readouts={
         <>
-          <Readout label="Error relativo $\lVert\mathbf{X}-\mathbf{W}\mathbf{H}\rVert_F / \lVert\mathbf{X}\rVert_F$" value={fx(F.rel, 3)} emphasis />
-          <Readout label={`Matriz TF-IDF`} value={`${X.r} frases × ${X.c} palabras`} />
-          <Readout label="Mezcla elegida" value={selMix.map((v, j) => `T${j + 1} ${Math.round(v * 100)} %`).join(' · ')} />
+          <Readout label={en ? "Relative error $\\lVert\\mathbf{X}-\\mathbf{W}\\mathbf{H}\\rVert_F / \\lVert\\mathbf{X}\\rVert_F$" : "Error relativo $\\lVert\\mathbf{X}-\\mathbf{W}\\mathbf{H}\\rVert_F / \\lVert\\mathbf{X}\\rVert_F$"} value={fx(F.rel, 3)} emphasis />
+          <Readout label={(en ? `TF-IDF matrix` : `Matriz TF-IDF`)} value={(en ? `${X.r} sentences × ${X.c} words` : `${X.r} frases × ${X.c} palabras`)} />
+          <Readout label={en ? "Selected mixture" : "Mezcla elegida"} value={selMix.map((v, j) => `T${j + 1} ${Math.round(v * 100)} %`).join(' · ')} />
         </>
       }
     >
       <div style={{ ...panelTitle }}>
-        <RichText text="Temas: las 6 palabras de más peso en cada fila de $\mathbf{H}$ (barras relativas a la primera)" />
+        <RichText text={en ? "Topics: the six most weighted Spanish words in each row of $\\mathbf{H}$ (bars relative to the first)" : "Temas: las 6 palabras de más peso en cada fila de $\\mathbf{H}$ (barras relativas a la primera)"} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(${narrow ? 2 : k <= 4 ? k : 3}, minmax(0, 1fr))`, gap: '0.5rem' }}>
         {topics.map((tp, j) => (
@@ -100,9 +104,9 @@ export default function NmfTopics() {
       </div>
 
       <div style={{ ...panelTitle, marginTop: '0.8rem' }}>
-        <RichText text="Mezcla de temas de cada frase (filas de $\mathbf{W}$ normalizadas a suma 1). A la izquierda, el tema con el que se escribió cada frase (astr, coc, fút, fin), que NMF no ve." />
+        <RichText text={en ? "Topic mixture for each sentence (rows of $\\mathbf{W}$ normalized to sum to 1). The left column shows the original topic used to write each sentence (astronomy, cooking, soccer, or finance), hidden from NMF." : "Mezcla de temas de cada frase (filas de $\\mathbf{W}$ normalizadas a suma 1). A la izquierda, el tema con el que se escribió cada frase (astr, coc, fút, fin), que NMF no ve."} />
       </div>
-      <div role="table" aria-label="Mezcla de temas por frase" style={{ display: 'grid', gap: '2px' }}>
+      <div role="table" aria-label={en ? "Topic mixture by sentence" : "Mezcla de temas por frase"} style={{ display: 'grid', gap: '2px' }}>
         {DOCS.map((d, i) => {
           const isSel = i === sel;
           return (
@@ -128,11 +132,11 @@ export default function NmfTopics() {
             >
               <span style={{ fontSize: '0.74rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                 <span style={{ display: 'inline-block', minWidth: narrow ? '3.6rem' : '4.4rem', fontSize: '0.66rem', color: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' }}>
-                  {d.theme.split(' + ').map((th) => TAG[th]).join('+')}
+                  {d.theme.split(' + ').map((th) => tag[th]).join('+')}
                 </span>
-                {i >= 18 ? <strong>{short(d.text, narrow ? 4 : 7)}</strong> : short(d.text, narrow ? 4 : 7)}
+                <span lang="es">{i >= 18 ? <strong>{short(d.text, narrow ? 4 : 7)}</strong> : short(d.text, narrow ? 4 : 7)}</span>
               </span>
-              <span style={{ display: 'flex', height: 12, borderRadius: 3, overflow: 'hidden', background: 'var(--viz-grid)' }} aria-label={mix[i].map((v, j) => `tema ${j + 1}: ${Math.round(v * 100)} %`).join(', ')}>
+              <span style={{ display: 'flex', height: 12, borderRadius: 3, overflow: 'hidden', background: 'var(--viz-grid)' }} aria-label={mix[i].map((v, j) => (en ? `topic ${j + 1}: ${Math.round(v * 100)} %` : `tema ${j + 1}: ${Math.round(v * 100)} %`)).join(', ')}>
                 {mix[i].map((v, j) => (
                   <span key={j} style={{ width: `${(v * 100).toFixed(2)}%`, background: TOPIC_COLORS[j] }} />
                 ))}
@@ -142,7 +146,11 @@ export default function NmfTopics() {
         })}
       </div>
       <div style={{ ...panelTitle, fontWeight: 400, marginTop: '0.5rem' }}>
-        <RichText text={`Frase elegida: «${DOCS[sel].text}» (escrita como ${DOCS[sel].theme}).`} />
+        {en ? (
+          <>Selected sentence: <span lang="es">“{DOCS[sel].text}”</span> (original topic: {DOCS[sel].theme.split(' + ').map((part) => topicNames[part]).join(' + ')}).</>
+        ) : (
+          <RichText text={`Frase elegida: «${DOCS[sel].text}» (escrita como ${DOCS[sel].theme}).`} />
+        )}
       </div>
     </Widget>
   );

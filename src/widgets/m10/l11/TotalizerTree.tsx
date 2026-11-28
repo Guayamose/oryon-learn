@@ -16,7 +16,9 @@ type In = 0 | 1 | -1; // libre, verdadera, falsa
 const COL = { on: VIZ(1), off: VIZ(8), forced: VIZ(2), bound: VIZ(5) };
 const fmtBig = (x: number) => (x >= 1e6 ? x.toExponential(2).replace('e+', ' · 10^') : String(x));
 
-export default function TotalizerTree() {
+export default function TotalizerTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [n, setN] = useState(8);
   const [k, setK] = useState(3);
   const [trunc, setTrunc] = useState(false);
@@ -98,7 +100,7 @@ export default function TotalizerTree() {
       const isForced = s === 0 && v === -1;
       const fill = v === 1 ? COL.on : isForced ? `color-mix(in srgb, ${COL.forced} 30%, var(--viz-surface))` : s === -1 ? 'color-mix(in srgb, var(--ink-3) 30%, var(--viz-surface))' : 'var(--viz-surface)';
       els.push(
-        <g key={`l${i}`} style={{ cursor: 'pointer' }} onClick={() => toggle(i)} role="button" aria-label={`entrada x${i + 1}`}>
+        <g key={`l${i}`} style={{ cursor: 'pointer' }} onClick={() => toggle(i)} role="button" aria-label={(locale === 'en' ? `input x${i + 1}` : `entrada x${i + 1}`)}>
           <circle cx={r2(xs[idx])} cy={Y(0)} r={leafR} fill={fill} stroke={isForced ? COL.forced : lastLit === -(i + 1) ? 'var(--accent)' : 'var(--ink-2)'} strokeWidth={isForced ? 2.2 : 1.3} strokeDasharray={isForced ? '3 2' : undefined} />
           <text x={r2(xs[idx])} y={r2(Y(0) + 4)} textAnchor="middle" style={{ font: `600 ${narrow ? 10 : 11}px var(--font-sans)`, fill: v === 1 ? 'var(--viz-surface)' : 'var(--ink)' }}>
             {v === 1 ? '1' : v === -1 ? '0' : '·'}
@@ -143,21 +145,21 @@ export default function TotalizerTree() {
   }
 
   const full = useMemo(() => buildTotalizer(n, k, false), [n, k]);
-  const tr = useMemo(() => buildTotalizer(n, k, true), [n, k]);
+  const truncated = useMemo(() => buildTotalizer(n, k, true), [n, k]);
   const seq = seqCounterSize(n, k);
 
   const traceText = (() => {
-    if (step === 0) return 'Estado de partida: solo tus entradas y la cota ¬r' + (k + 1) + ' en la raíz.';
+    if (step === 0) return tr("Estado de partida: solo tus entradas y la cota ¬r", "Initial state: only your inputs and bound ¬r") + (k + 1) + tr(" en la raíz.", " at the root.");
     const l = trace[step - 1].lit;
     const v = Math.abs(l);
-    if (v <= n) return `Paso ${step}: la propagación fuerza x${v} = ${l > 0 ? 1 : 0}.`;
+    if (v <= n) return (locale === 'en' ? `Step ${step}: propagation forces x${v} = ${l > 0 ? 1 : 0}.` : `Paso ${step}: la propagación fuerza x${v} = ${l > 0 ? 1 : 0}.`);
     const nd = T.nodes.find((q) => q.out.includes(v))!;
     const t = nd.out.indexOf(v) + 1;
-    return `Paso ${step}: en el nodo de las entradas x${nd.lo + 1}..x${nd.hi}, «al menos ${t}» pasa a ${l > 0 ? 'verdadero' : 'falso'}.`;
+    return (locale === 'en' ? `Step ${step}: at the node for inputs x${nd.lo + 1}..x${nd.hi}, “at least ${t}” becomes ${l > 0 ? 'true' : 'false'}.` : `Paso ${step}: en el nodo de las entradas x${nd.lo + 1}..x${nd.hi}, «al menos ${t}» pasa a ${l > 0 ? 'verdadero' : 'falso'}.`);
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setN(8);
@@ -165,47 +167,47 @@ export default function TotalizerTree() {
         setTrunc(false);
         setInputs([1, 0, 0, 1, 0, 1, 0, 0]);
       }}
-      hint="Pulsa una hoja para ponerla a 1, a 0 o dejarla libre. Reproduce la propagación paso a paso con el reproductor."
+      hint={tr("Pulsa una hoja para ponerla a 1, a 0 o dejarla libre. Reproduce la propagación paso a paso con el reproductor.", "Select a leaf to set it to 1, 0 or free. Play propagation step by step with the player.")}
       controls={
         <>
-          <Slider label="Entradas n" value={n} min={2} max={16} step={1} onChange={(v) => resize(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Cota k (a lo sumo k)" value={k} min={1} max={n - 1} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Toggle label="Truncar cada nodo a k + 1 salidas" checked={trunc} onChange={setTrunc} />
+          <Slider label={tr("Entradas n", "Inputs n")} value={n} min={2} max={16} step={1} onChange={(v) => resize(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={tr("Cota k (a lo sumo k)", "Bound k (at most k)")} value={k} min={1} max={n - 1} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Toggle label={tr("Truncar cada nodo a k + 1 salidas", "Truncate each node to k + 1 outputs")} checked={trunc} onChange={setTrunc} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setInputs(new Array(n).fill(0))}>Vaciar</Button>
-            <Button onClick={() => setInputs(Array.from({ length: n }, (_, i) => (i < k + 1 ? 1 : 0)))}>k + 1 a 1</Button>
+            <Button onClick={() => setInputs(new Array(n).fill(0))}>{tr("Vaciar", "Clear")}</Button>
+            <Button onClick={() => setInputs(Array.from({ length: n }, (_, i) => (i < k + 1 ? 1 : 0)))}>{tr("k + 1 a 1", "Set k + 1 to 1")}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Entradas a 1 · libres · forzadas a 0" value={`${nTrue} · ${nFree} · ${forced}`} emphasis />
-          <Readout label="Totalizador completo (GAC): aux. · cláusulas" value={`${full.nVars - n} · ${full.clauses.length}`} />
-          <Readout label="Totalizador truncado (GAC): aux. · cláusulas" value={`${tr.nVars - n} · ${tr.clauses.length}`} />
-          <Readout label="Contador secuencial de Sinz (GAC): aux. · cláusulas" value={`${seq.aux} · ${seq.clauses}`} />
-          <Readout label={`Sin auxiliares (GAC): C(${n}, ${k + 1}) cláusulas`} value={fmtBig(binom(n, k + 1))} />
+          <Readout label={tr("Entradas a 1 · libres · forzadas a 0", "Inputs at 1 · free · forced to 0")} value={`${nTrue} · ${nFree} · ${forced}`} emphasis />
+          <Readout label={tr("Totalizador completo (GAC): aux. · cláusulas", "Full totalizer (GAC): aux. · clauses")} value={`${full.nVars - n} · ${full.clauses.length}`} />
+          <Readout label={tr("Totalizador truncado (GAC): aux. · cláusulas", "Truncated totalizer (GAC): aux. · clauses")} value={`${truncated.nVars - n} · ${truncated.clauses.length}`} />
+          <Readout label={tr("Contador secuencial de Sinz (GAC): aux. · cláusulas", "Sinz sequential counter (GAC): aux. · clauses")} value={`${seq.aux} · ${seq.clauses}`} />
+          <Readout label={(locale === 'en' ? `No auxiliaries (GAC): C(${n}, ${k + 1}) clauses` : `Sin auxiliares (GAC): C(${n}, ${k + 1}) cláusulas`)} value={fmtBig(binom(n, k + 1))} />
           <Callout tone={gacOk ? 'good' : 'warn'}>
             {up.conflict >= 0
-              ? `Hay ${nTrue} entradas a 1, más de k = ${k}: la propagación llega a la cláusula vacía.`
+              ? (locale === 'en' ? `There are ${nTrue} inputs set to 1, more than k = ${k}: propagation reaches the empty clause.` : `Hay ${nTrue} entradas a 1, más de k = ${k}: la propagación llega a la cláusula vacía.`)
               : nTrue === k
-                ? `Hay exactamente k = ${k} entradas a 1 y la propagación fuerza a 0 las ${nFree} libres: consistencia de arco generalizada.`
-                : `Con ${nTrue} < k entradas a 1 no hay nada que deducir, y la propagación no deduce nada sobre las entradas.`}
+                ? (locale === 'en' ? `Exactly k = ${k} inputs are 1 and propagation forces the ${nFree} free ones to 0: generalized arc consistency.` : `Hay exactamente k = ${k} entradas a 1 y la propagación fuerza a 0 las ${nFree} libres: consistencia de arco generalizada.`)
+                : (locale === 'en' ? `With ${nTrue} < k inputs at 1 there is nothing to deduce, and propagation deduces nothing about the inputs.` : `Con ${nTrue} < k entradas a 1 no hay nada que deducir, y la propagación no deduce nada sobre las entradas.`)}
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Árbol del totalizador con sus contadores unarios">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={tr("Árbol del totalizador con sus contadores unarios", "Totalizer tree with unary counters")}>
           {els}
         </svg>
-        <Player stepper={st} label={(s) => `paso ${Math.min(s, trace.length)} / ${trace.length}`} />
+        <Player locale={locale} stepper={st} label={(s) => (locale === 'en' ? `step ${Math.min(s, trace.length)} / ${trace.length}` : `paso ${Math.min(s, trace.length)} / ${trace.length}`)} />
         <p style={{ font: '13px var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.4rem', minHeight: '2.6em' }}>{traceText}</p>
         <Legend
           items={[
-            { label: 'bit «al menos t» verdadero', color: COL.on, kind: 'area' },
-            { label: 'bit falso', color: COL.off, kind: 'area' },
-            { label: 'entrada forzada a 0 por la propagación', color: COL.forced, kind: 'dash' },
-            { label: `cota: el bit k + 1 de la raíz es falso`, color: COL.bound, kind: 'line' },
+            { label: tr("bit «al menos t» verdadero", "true “at least t” bit"), color: COL.on, kind: 'area' },
+            { label: tr("bit falso", "false bit"), color: COL.off, kind: 'area' },
+            { label: tr("entrada forzada a 0 por la propagación", "input forced to 0 by propagation"), color: COL.forced, kind: 'dash' },
+            { label: tr('cota: el bit k + 1 de la raíz es falso', 'bound: the root’s k + 1 bit is false'), color: COL.bound, kind: 'line' },
           ]}
         />
       </div>

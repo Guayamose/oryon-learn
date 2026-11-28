@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type PointerEvent as RPE } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Button, Readout, Callout, RichText, Legend, ControlGroup, useWidth } from '@/widgets/kit';
 import {
   clauseKey,
@@ -67,7 +68,8 @@ const initState = (p: Preset): State => ({
   sizes: [],
 });
 
-export default function ResolutionBuilder() {
+export default function ResolutionBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [pk, setPk] = useState('cuatro');
   const P = PRESETS[pk];
   const nm = P.names;
@@ -177,21 +179,21 @@ export default function ResolutionBuilder() {
     const b = nodes[j];
     if (i === j) return;
     if (a.retired || b.retired) {
-      setMsg({ tone: 'warn', text: 'Esa cláusula está retirada por la eliminación de su variable: ya no forma parte del conjunto activo.' });
+      setMsg({ tone: 'warn', text: en ? 'That clause was retired when its variable was eliminated and is no longer active.' : 'Esa cláusula está retirada por la eliminación de su variable: ya no forma parte del conjunto activo.' });
       return;
     }
     const pv = pivots(a.c, b.c);
     const A = clauseTex(a.c, nm);
     const B = clauseTex(b.c, nm);
     if (pv.length === 0) {
-      setMsg({ tone: 'warn', text: `$${A}$ y $${B}$ no tienen ningún literal complementario: no hay resolvente.` });
+      setMsg({ tone: 'warn', text: en ? `$${A}$ and $${B}$ have no complementary literals: there is no resolvent.` : `$${A}$ y $${B}$ no tienen ningún literal complementario: no hay resolvente.` });
       return;
     }
     if (pv.length > 1) {
       const r = resolveOn(a.c, b.c, pv[0]);
       setMsg({
         tone: 'warn',
-        text: `Hay ${pv.length} pares complementarios (${pv.map((v) => `$${nm.tex(v)}$`).join(', ')}). Resolver sobre uno deja el otro en las dos polaridades: $${clauseTex(r, nm)}$ es una tautología y no aporta nada.`,
+        text: en ? `There are ${pv.length} complementary pairs (${pv.map((v) => `$${nm.tex(v)}$`).join(', ')}). Resolving one leaves the other in both polarities: $${clauseTex(r, nm)}$ is a tautology and adds nothing.` : `Hay ${pv.length} pares complementarios (${pv.map((v) => `$${nm.tex(v)}$`).join(', ')}). Resolver sobre uno deja el otro en las dos polaridades: $${clauseTex(r, nm)}$ es una tautología y no aporta nada.`,
       });
       return;
     }
@@ -199,20 +201,20 @@ export default function ResolutionBuilder() {
     const k = clauseKey(r);
     const dup = nodes.findIndex((n, q) => active[q] && clauseKey(n.c) === k);
     if (dup >= 0) {
-      setMsg({ tone: 'info', text: `El resolvente $${clauseTex(r, nm)}$ ya está en el conjunto.` });
+      setMsg({ tone: 'info', text: en ? `The resolvent $${clauseTex(r, nm)}$ is already in the set.` : `El resolvente $${clauseTex(r, nm)}$ ya está en el conjunto.` });
       setSel(dup);
       return;
     }
     if (nodes.length >= MAX_NODES) {
-      setMsg({ tone: 'warn', text: 'El grafo ha llegado a su tamaño máximo. Deshaz pasos o restablece.' });
+      setMsg({ tone: 'warn', text: en ? 'The graph reached its maximum size. Undo steps or reset.' : 'El grafo ha llegado a su tamaño máximo. Deshaz pasos o restablece.' });
       return;
     }
     const node: GNode = { c: r, parents: [i, j], pivot: pv[0], via: 'man', retired: false, level: Math.max(a.level, b.level) + 1 };
     commit({ ...st, nodes: [...nodes, node] });
     setMsg(
       r.length === 0
-        ? { tone: 'good', text: `$${A}$ y $${B}$ son contradictorias: su resolvente sobre $${nm.tex(pv[0])}$ es la cláusula vacía $\\square$.` }
-        : { tone: 'info', text: `$\\operatorname{Res}_{${nm.tex(pv[0])}}$: de $${A}$ y $${B}$ se deduce $${clauseTex(r, nm)}$.` },
+        ? { tone: 'good', text: en ? `$${A}$ and $${B}$ are contradictory: their resolvent on $${nm.tex(pv[0])}$ is the empty clause $\\square$.` : `$${A}$ y $${B}$ son contradictorias: su resolvente sobre $${nm.tex(pv[0])}$ es la cláusula vacía $\\square$.` }
+        : { tone: 'info', text: en ? `$\\operatorname{Res}_{${nm.tex(pv[0])}}$: from $${A}$ and $${B}$ we derive $${clauseTex(r, nm)}$.` : `$\\operatorname{Res}_{${nm.tex(pv[0])}}$: de $${A}$ y $${B}$ se deduce $${clauseTex(r, nm)}$.` },
     );
   };
 
@@ -250,14 +252,14 @@ export default function ResolutionBuilder() {
     const sizes = S.sizes.length ? S.sizes : [count(S.nodes)];
     return { nodes: ns, steps: [...S.steps, step], sizes: [...sizes, count(ns)] };
   };
-  const describe = (s: DPStep) => `Eliminar $${nm.tex(s.v)}$: ${s.pos.length} cláusulas con $${nm.tex(s.v)}$ por ${s.neg.length} con $\\lnot ${nm.tex(s.v)}$ dan ${s.pos.length * s.neg.length} pares, ${s.added.length} resolventes nuevos${s.tautologies ? ` y ${s.tautologies} tautologías descartadas` : ''}. Se retiran ${s.pos.length + s.neg.length} cláusulas.`;
+  const describe = (s: DPStep) => en ? `Eliminate $${nm.tex(s.v)}$: ${s.pos.length} clauses with $${nm.tex(s.v)}$ and ${s.neg.length} with $\\lnot ${nm.tex(s.v)}$ give ${s.pos.length * s.neg.length} pairs, ${s.added.length} new resolvents${s.tautologies ? ` and ${s.tautologies} discarded tautologies` : ''}. ${s.pos.length + s.neg.length} clauses are retired.` : `Eliminar $${nm.tex(s.v)}$: ${s.pos.length} cláusulas con $${nm.tex(s.v)}$ por ${s.neg.length} con $\\lnot ${nm.tex(s.v)}$ dan ${s.pos.length * s.neg.length} pares, ${s.added.length} resolventes nuevos${s.tautologies ? ` y ${s.tautologies} tautologías descartadas` : ''}. Se retiran ${s.pos.length + s.neg.length} cláusulas.`;
 
   const doEliminate = () => {
     if (emptyIdx >= 0 || !remainingVars.length) return;
     const v = elimVar === 'auto' || !remainingVars.includes(Number(elimVar)) ? bestVar(st) : Number(elimVar);
     const next = eliminate(st, v);
     if (next.nodes.length > MAX_NODES) {
-      setMsg({ tone: 'warn', text: 'Ese paso haría crecer demasiado el grafo: es la explosión de memoria que hizo abandonar la eliminación de Davis-Putnam en 1962.' });
+      setMsg({ tone: 'warn', text: en ? 'That step would grow the graph too much: this memory explosion led to Davis-Putnam elimination being abandoned in 1962.' : 'Ese paso haría crecer demasiado el grafo: es la explosión de memoria que hizo abandonar la eliminación de Davis-Putnam en 1962.' });
       return;
     }
     commit(next);
@@ -274,14 +276,14 @@ export default function ResolutionBuilder() {
       if (!vars.size) break;
       const next = eliminate(S, bestVar(S));
       if (next.nodes.length > MAX_NODES) {
-        setMsg({ tone: 'warn', text: 'La saturación se ha detenido: el grafo crecería demasiado.' });
+        setMsg({ tone: 'warn', text: en ? 'Saturation stopped: the graph would grow too large.' : 'La saturación se ha detenido: el grafo crecería demasiado.' });
         break;
       }
       S = next;
     }
     if (S !== st) commit(S);
     const k = S.steps.length - st.steps.length;
-    if (k > 0) setMsg({ tone: 'info', text: `${k} pasos de eliminación de Davis-Putnam.` });
+    if (k > 0) setMsg({ tone: 'info', text: en ? `${k} Davis-Putnam elimination steps.` : `${k} pasos de eliminación de Davis-Putnam.` });
   };
   const doSuggest = () => {
     let best: [number, number] | null = null;
@@ -300,7 +302,7 @@ export default function ResolutionBuilder() {
         }
       }
     setSuggest(best);
-    setMsg(best ? { tone: 'info', text: `Prueba con $${clauseTex(nodes[best[0]].c, nm)}$ y $${clauseTex(nodes[best[1]].c, nm)}$: dan el resolvente nuevo más corto.` } : { tone: 'info', text: 'No queda ningún par que dé un resolvente nuevo: el conjunto está saturado.' });
+    setMsg(best ? { tone: 'info', text: en ? `Try $${clauseTex(nodes[best[0]].c, nm)}$ and $${clauseTex(nodes[best[1]].c, nm)}$: they give the shortest new resolvent.` : `Prueba con $${clauseTex(nodes[best[0]].c, nm)}$ y $${clauseTex(nodes[best[1]].c, nm)}$: dan el resolvente nuevo más corto.` } : { tone: 'info', text: en ? 'No pair gives a new resolvent: the set is saturated.' : 'No queda ningún par que dé un resolvente nuevo: el conjunto está saturado.' });
   };
 
   // ---------- arrastre ----------
@@ -365,33 +367,34 @@ export default function ResolutionBuilder() {
   const fnode = focus !== null ? nodes[focus] : null;
   const preview = drag?.moved && dropOn !== null ? (() => {
     const pv = pivots(nodes[drag.i].c, nodes[dropOn].c);
-    if (pv.length !== 1) return pv.length ? 'tautología' : 'sin pivote';
+    if (pv.length !== 1) return pv.length ? (en ? 'tautology' : 'tautología') : (en ? 'no pivot' : 'sin pivote');
     return clauseStr(resolveOn(nodes[drag.i].c, nodes[dropOn].c, pv[0]), nm);
   })() : null;
 
   const nIni = nodes.filter((n) => n.via === 'ini').length;
   const nDer = nodes.length - nIni;
   const nRet = nodes.filter((n) => n.retired).length;
-  const varOptions = [{ value: 'auto', label: 'la que menos crece' }, ...remainingVars.map((v) => ({ value: String(v), label: nm.str(v) }))];
+  const varOptions = [{ value: 'auto', label: en ? 'smallest growth' : 'la que menos crece' }, ...remainingVars.map((v) => ({ value: String(v), label: nm.str(v) }))];
 
   const status: Msg = emptyIdx >= 0
-    ? { tone: 'good', text: `**Insatisfacible.** $\\square$ derivada: la refutación resaltada usa ${proofSteps} resoluciones y ${[...proofSet].filter((i) => !nodes[i].parents).length} cláusulas de partida.` }
+    ? { tone: 'good', text: en ? `**Unsatisfiable.** Derived $\\square$: the highlighted refutation uses ${proofSteps} resolution steps and ${[...proofSet].filter((i) => !nodes[i].parents).length} initial clauses.` : `**Insatisfacible.** $\\square$ derivada: la refutación resaltada usa ${proofSteps} resoluciones y ${[...proofSet].filter((i) => !nodes[i].parents).length} cláusulas de partida.` }
     : finishedSat && model
-      ? { tone: modelOk ? 'good' : 'warn', text: `**Satisfacible.** Eliminadas todas las variables sin llegar a $\\square$. Modelo reconstruido hacia atrás: ${Array.from({ length: P.n }, (_, k) => `$${nm.tex(k + 1)} = ${model[k + 1] ? 1 : 0}$`).join(', ')}. ${modelOk ? `Satisface las ${P.F.length} cláusulas de partida ✓` : 'Falla alguna cláusula ✗'}` }
+      ? { tone: modelOk ? 'good' : 'warn', text: en ? `**Satisfiable.** All variables eliminated without reaching $\\square$. Model reconstructed backwards: ${Array.from({ length: P.n }, (_, k) => `$${nm.tex(k + 1)} = ${model[k + 1] ? 1 : 0}$`).join(', ')}. ${modelOk ? `Satisfies all ${P.F.length} initial clauses ✓` : 'Some clause fails ✗'}` : `**Satisfacible.** Eliminadas todas las variables sin llegar a $\\square$. Modelo reconstruido hacia atrás: ${Array.from({ length: P.n }, (_, k) => `$${nm.tex(k + 1)} = ${model[k + 1] ? 1 : 0}$`).join(', ')}. ${modelOk ? `Satisface las ${P.F.length} cláusulas de partida ✓` : 'Falla alguna cláusula ✗'}` }
       : null;
 
   const edgeColor = (child: number) => (proofSet.has(child) ? 'var(--viz-8)' : nodes[child].via === 'dp' ? 'var(--viz-7)' : 'var(--viz-1)');
 
   return (
     <Widget
+      locale={locale}
       onReset={() => load(pk)}
-      hint="Arrastra una cláusula sobre otra, o pulsa dos seguidas, para resolverlas. Busca la cláusula vacía □."
+      hint={en ? 'Drag one clause onto another, or click two in succession, to resolve them. Look for the empty clause □.' : 'Arrastra una cláusula sobre otra, o pulsa dos seguidas, para resolverlas. Busca la cláusula vacía □.'}
       controls={
         <>
-          <Select label="Conjunto de cláusulas" value={pk} options={Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: p.label }))} onChange={load} />
+          <Select label={en ? 'Clause set' : 'Conjunto de cláusulas'} value={pk} options={Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: en ? ({ cuatro: 'Four clauses', ciclo: 'Implication cycle', php: 'Pigeonhole: 3 pigeons, 2 holes', sat: 'Satisfiable (4 variables)' } as Record<string, string>)[k] ?? p.label : p.label }))} onChange={load} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={doSuggest} disabled={emptyIdx >= 0}>
-              Sugerir un par
+              {en ? 'Suggest a pair' : 'Sugerir un par'}
             </Button>
             <Button
               onClick={() => {
@@ -403,17 +406,17 @@ export default function ResolutionBuilder() {
               }}
               disabled={!hist.length}
             >
-              Deshacer
+              {en ? 'Undo' : 'Deshacer'}
             </Button>
           </div>
-          <ControlGroup title="Davis-Putnam: eliminar variables">
+          <ControlGroup title={en ? 'Davis-Putnam: eliminate variables' : 'Davis-Putnam: eliminar variables'}>
             <Select label="Variable" value={elimVar} options={varOptions} onChange={setElimVar} />
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.4rem' }}>
               <Button onClick={doEliminate} disabled={emptyIdx >= 0 || !remainingVars.length}>
-                Eliminar
+                {en ? 'Eliminate' : 'Eliminar'}
               </Button>
               <Button variant="primary" onClick={saturate} disabled={emptyIdx >= 0 || !remainingVars.length}>
-                Saturar
+                {en ? 'Saturate' : 'Saturar'}
               </Button>
             </div>
           </ControlGroup>
@@ -421,15 +424,15 @@ export default function ResolutionBuilder() {
       }
       readouts={
         <>
-          <Readout label="Cláusulas: de partida / derivadas / retiradas" value={`${nIni} / ${nDer} / ${nRet}`} />
-          <Readout label="Variables eliminadas" value={st.steps.length ? st.steps.map((s) => nm.str(s.v)).join(', ') : 'ninguna'} />
+          <Readout label={en ? 'Clauses: initial / derived / retired' : 'Cláusulas: de partida / derivadas / retiradas'} value={`${nIni} / ${nDer} / ${nRet}`} />
+          <Readout label={en ? 'Eliminated variables' : 'Variables eliminadas'} value={st.steps.length ? st.steps.map((s) => nm.str(s.v)).join(', ') : (en ? 'none' : 'ninguna')} />
           {fnode && (
             <Readout
-              label={fnode.parents ? 'Ficha: resolvente' : 'Ficha: cláusula de partida'}
-              value={fnode.parents ? `${clauseStr(fnode.c, nm)}  ⟵  (${clauseStr(nodes[fnode.parents[0]].c, nm)}) y (${clauseStr(nodes[fnode.parents[1]].c, nm)}) sobre ${nm.str(fnode.pivot)}` : clauseStr(fnode.c, nm)}
+              label={fnode.parents ? (en ? 'Tile: resolvent' : 'Ficha: resolvente') : (en ? 'Tile: initial clause' : 'Ficha: cláusula de partida')}
+              value={fnode.parents ? `${clauseStr(fnode.c, nm)}  ⟵  (${clauseStr(nodes[fnode.parents[0]].c, nm)}) ${en ? 'and' : 'y'} (${clauseStr(nodes[fnode.parents[1]].c, nm)}) ${en ? 'on' : 'sobre'} ${nm.str(fnode.pivot)}` : clauseStr(fnode.c, nm)}
             />
           )}
-          {preview && <Readout label="Al soltar" value={preview} emphasis />}
+          {preview && <Readout label={en ? 'On drop' : 'Al soltar'} value={preview} emphasis />}
           {msg && (
             <Callout tone={msg.tone}>
               <RichText text={msg.text} />
@@ -450,7 +453,7 @@ export default function ResolutionBuilder() {
           width="100%"
           style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8, touchAction: drag ? 'none' : 'pan-y', userSelect: 'none' }}
           role="img"
-          aria-label="Grafo de la prueba por resolución"
+          aria-label={en ? 'Resolution proof graph' : 'Grafo de la prueba por resolución'}
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerLeave={() => {
@@ -502,7 +505,7 @@ export default function ResolutionBuilder() {
                 onPointerLeave={() => setHover(null)}
                 tabIndex={0}
                 role="button"
-                aria-label={`Cláusula ${clauseStr(n.c, nm)}`}
+                aria-label={`${en ? 'Clause' : 'Cláusula'} ${clauseStr(n.c, nm)}`}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -529,16 +532,16 @@ export default function ResolutionBuilder() {
         <div style={{ marginTop: '0.45rem' }}>
           <Legend
             items={[
-              { label: 'cláusula de partida', color: 'var(--ink-3)', kind: 'line' },
-              { label: 'resolvente a mano', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'resolvente de Davis-Putnam', color: 'var(--viz-7)', kind: 'line' },
-              { label: 'refutación', color: 'var(--viz-8)', kind: 'line' },
+              { label: en ? 'initial clause' : 'cláusula de partida', color: 'var(--ink-3)', kind: 'line' },
+              { label: en ? 'manual resolvent' : 'resolvente a mano', color: 'var(--viz-1)', kind: 'line' },
+              { label: en ? 'Davis-Putnam resolvent' : 'resolvente de Davis-Putnam', color: 'var(--viz-7)', kind: 'line' },
+              { label: en ? 'refutation' : 'refutación', color: 'var(--viz-8)', kind: 'line' },
             ]}
           />
         </div>
         {st.sizes.length > 0 && (
           <div style={{ marginTop: '0.35rem', font: '0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>
-            Cláusulas activas tras cada eliminación: {st.sizes.join(' → ')}
+            {en ? 'Active clauses after each elimination:' : 'Cláusulas activas tras cada eliminación:'} {st.sizes.join(' → ')}
           </div>
         )}
       </div>

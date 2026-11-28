@@ -99,7 +99,15 @@ const NOTES: Record<FnKey, string> = {
 const X0 = 0;
 const X1 = 4;
 
-export default function FtcAccumulation() {
+export default function FtcAccumulation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labelsEn: Record<FnKey, string> = { smooth: 'Smooth, signed', jump: 'Jump at x = 2', point: 'Changed at one point', kink: 'Continuous with a corner' };
+  const notesEn: Record<FnKey, string> = {
+    smooth: 'Where $f < 0$ area counts negatively and $F$ decreases. Maxima of $F$ occur where $f$ changes sign from $+$ to $-$.',
+    jump: 'At $x = 2$, $F$ has a corner: slope jumps from $f(2^-) = 1$ to $f(2^+) = -0.6$ and $F\'(2)$ does not exist. On both sides, $F\' = f$.',
+    point: 'Changing $f$ at one point changes no integral: $F$ is unchanged and $F\'(2) = \\lim_{x \\to 2} f(x) \\approx 0.37$, not $f(2) = 1.9$.',
+    kink: '$f$ is not differentiable at 2 but is continuous, so $F\' = f$ everywhere: $F$ is $C^1$ and one degree smoother than $f$.',
+  };
   const [fn, setFn] = useState<FnKey>('smooth');
   const [x, setX] = useState(1.2);
   const [h, setH] = useState(0.4);
@@ -195,13 +203,14 @@ export default function FtcAccumulation() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra $x$ o pulsa «Recorrer». La tira dorada mide $F(x + h) - F(x)$: divídela por $h$ y compárala con $f(x)$."
+      hint={en ? 'Drag $x$ or press “Sweep”. The gold strip measures $F(x + h) - F(x)$: divide by $h$ and compare with $f(x)$.' : 'Arrastra $x$ o pulsa «Recorrer». La tira dorada mide $F(x + h) - F(x)$: divídela por $h$ y compárala con $f(x)$.'}
       controls={
         <>
-          <Select label="Función $f$" value={fn} options={(Object.keys(FNS) as FnKey[]).map((k) => ({ value: k, label: FNS[k].label }))} onChange={(k) => { setFn(k); setPlaying(false); }} />
-          <Slider label="Ancho de la tira $h$" value={h} min={0.02} max={1} step={0.01} onChange={setH} color="var(--viz-4)" />
-          <Toggle label="Mostrar la tira $[x, x + h]$" checked={strip} onChange={setStrip} />
+          <Select label={en ? 'Function $f$' : 'Función $f$'} value={fn} options={(Object.keys(FNS) as FnKey[]).map((k) => ({ value: k, label: en ? labelsEn[k] : FNS[k].label }))} onChange={(k) => { setFn(k); setPlaying(false); }} />
+          <Slider label={en ? 'Strip width $h$' : 'Ancho de la tira $h$'} value={h} min={0.02} max={1} step={0.01} onChange={setH} color="var(--viz-4)" />
+          <Toggle label={en ? 'Show strip $[x, x + h]$' : 'Mostrar la tira $[x, x + h]$'} checked={strip} onChange={setStrip} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
               variant="primary"
@@ -210,11 +219,11 @@ export default function FtcAccumulation() {
                 setPlaying((p) => !p);
               }}
             >
-              {playing ? 'Pausa' : 'Recorrer'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Sweep' : 'Recorrer')}
             </Button>
             {S.c !== undefined && (
               <Button onClick={() => { setPlaying(false); setX(S.c!); }}>
-                Ir a x = 2
+                {en ? 'Go to x = 2' : 'Ir a x = 2'}
               </Button>
             )}
           </div>
@@ -224,32 +233,32 @@ export default function FtcAccumulation() {
         <>
           <Readout label="$x$" value={num(x, 2)} />
           <Readout label="$F(x) = \int_0^x f$" value={num(Fx, 4)} color={ROLE.u} />
-          <Readout label="Altura $f(x)$" value={num(fx, 4)} color={ROLE.w} emphasis />
+          <Readout label={en ? 'Height $f(x)$' : 'Altura $f(x)$'} value={num(fx, 4)} color={ROLE.w} emphasis />
           <Readout label="$\dfrac{F(x + h) - F(x)}{h}$" value={num(quot, 4)} color="var(--viz-4)" emphasis />
-          {atC && fn === 'jump' && <Readout label="Pendientes laterales de $F$ en 2" value={`${num(S.left!, 2)} y ${num(S.right!, 2)}`} />}
-          {atC && fn === 'point' && <Readout label="$F'(2)$ frente a $f(2)$" value={`${num(S.left!, 3)} ≠ ${num(S.f(C), 2)}`} />}
+          {atC && fn === 'jump' && <Readout label={en ? 'One-sided slopes of $F$ at 2' : 'Pendientes laterales de $F$ en 2'} value={`${num(S.left!, 2)} ${en ? 'and' : 'y'} ${num(S.right!, 2)}`} />}
+          {atC && fn === 'point' && <Readout label={en ? '$F\'(2)$ versus $f(2)$' : '$F\'(2)$ frente a $f(2)$'} value={`${num(S.left!, 3)} ≠ ${num(S.f(C), 2)}`} />}
           <Callout tone={fn === 'jump' || fn === 'point' ? 'warn' : 'info'}>
-            <RichText text={NOTES[fn]} />
+            <RichText text={en ? notesEn[fn] : NOTES[fn]} />
           </Callout>
         </>
       }
     >
       <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="Integrando $f$ y área con signo acumulada en $[0, x]$" />
+        <RichText text={en ? 'Integrand $f$ and signed area accumulated over $[0, x]$' : 'Integrando $f$ y área con signo acumulada en $[0, x]$'} />
       </div>
-      <Plot x={[X0 - 0.1, X1 + 0.1]} y={S.y} equal={false} height={hTop} grid="major" xStep={1} yStep={1} margin={margin} ariaLabel="Gráfica de f con el área acumulada de 0 a x">
+      <Plot x={[X0 - 0.1, X1 + 0.1]} y={S.y} equal={false} height={hTop} grid="major" xStep={1} yStep={1} margin={margin} ariaLabel={en ? 'Graph of f with accumulated area from 0 to x' : 'Gráfica de f con el área acumulada de 0 a x'}>
         <Rects rects={area.pos} fill={ROLE.u} fillOpacity={0.28} />
         <Rects rects={area.neg} fill={ROLE.v} fillOpacity={0.28} />
         {strip && xh > x && <Rects rects={[{ x0: x, x1: xh, y0: 0, y1: (S.F(xh) - Fx) / (xh - x) }]} fill="var(--viz-4)" fillOpacity={0.35} stroke="var(--viz-4)" strokeWidth={1.5} />}
         {graphF(S)}
         <Segment from={[x, 0]} to={[x, fx]} color={ROLE.w} width={2.5} />
         <PointMark at={[x, fx]} color={ROLE.w} r={4.5} />
-        <Draggable value={[x, 0]} onChange={(p) => { setPlaying(false); setX(snap(p[0])); }} constrain={(p) => [Math.min(X1, Math.max(X0, p[0])), 0]} color={ROLE.w} r={7} label="x" labelOffset={[8, 14]} name="punto x" />
+        <Draggable value={[x, 0]} onChange={(p) => { setPlaying(false); setX(snap(p[0])); }} constrain={(p) => [Math.min(X1, Math.max(X0, p[0])), 0]} color={ROLE.w} r={7} label="x" labelOffset={[8, 14]} name={en ? 'point x' : 'punto x'} />
       </Plot>
       <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Área acumulada $F(x) = \int_0^x f(t)\,\mathrm{d}t$ y su pendiente" />
+        <RichText text={en ? 'Accumulated area $F(x) = \\int_0^x f(t)\\,\\mathrm{d}t$ and its slope' : 'Área acumulada $F(x) = \\int_0^x f(t)\\,\\mathrm{d}t$ y su pendiente'} />
       </div>
-      <Plot x={[X0 - 0.1, X1 + 0.1]} y={S.Y} equal={false} height={hBot} grid="major" xStep={1} yStep={1} margin={margin} ariaLabel="Gráfica de F, el área acumulada">
+      <Plot x={[X0 - 0.1, X1 + 0.1]} y={S.Y} equal={false} height={hBot} grid="major" xStep={1} yStep={1} margin={margin} ariaLabel={en ? 'Graph of F, the accumulated area' : 'Gráfica de F, el área acumulada'}>
         <FunctionGraph f={S.F} domain={[X0, X1]} color={ROLE.u} width={1.25} opacity={0.35} dashed />
         <Curve points={traced} color={ROLE.u} width={2.5} />
         {strip && xh > x && <Segment from={[x, Fx]} to={[xh, S.F(xh)]} color="var(--viz-4)" width={2} />}
@@ -257,15 +266,15 @@ export default function FtcAccumulation() {
         <Segment from={[x - tanLen / Math.sqrt(1 + slopeL * slopeL), Fx - (slopeL * tanLen) / Math.sqrt(1 + slopeL * slopeL)]} to={[x, Fx]} color={ROLE.w} width={2} dashed={atC && fn === 'jump'} />
         <Segment from={[x, Fx]} to={[x + tanLen / Math.sqrt(1 + slopeR * slopeR), Fx + (slopeR * tanLen) / Math.sqrt(1 + slopeR * slopeR)]} color={ROLE.w} width={2} dashed={atC && fn === 'jump'} />
         <PointMark at={[x, Fx]} color={ROLE.u} r={5} />
-        {S.c !== undefined && fn !== 'smooth' && <PlotText at={[S.c, S.F(S.c)]} offset={[0, fn === 'jump' ? -16 : 16]} style={{ fontWeight: 400, fontSize: 11 }}>{fn === 'jump' ? 'pico' : 'x = 2'}</PlotText>}
+        {S.c !== undefined && fn !== 'smooth' && <PlotText at={[S.c, S.F(S.c)]} offset={[0, fn === 'jump' ? -16 : 16]} style={{ fontWeight: 400, fontSize: 11 }}>{fn === 'jump' ? (en ? 'corner' : 'pico') : 'x = 2'}</PlotText>}
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'área positiva', color: ROLE.u, kind: 'area' },
-            { label: 'área negativa', color: ROLE.v, kind: 'area' },
-            { label: 'altura $f(x)$ y tangente de pendiente $f(x)$', color: ROLE.w, kind: 'line' },
-            { label: 'tira $[x, x + h]$ y su secante', color: 'var(--viz-4)', kind: 'area' },
+            { label: en ? 'positive area' : 'área positiva', color: ROLE.u, kind: 'area' },
+            { label: en ? 'negative area' : 'área negativa', color: ROLE.v, kind: 'area' },
+            { label: en ? 'height $f(x)$ and tangent of slope $f(x)$' : 'altura $f(x)$ y tangente de pendiente $f(x)$', color: ROLE.w, kind: 'line' },
+            { label: en ? 'strip $[x, x + h]$ and its secant' : 'tira $[x, x + h]$ y su secante', color: 'var(--viz-4)', kind: 'area' },
           ]}
         />
       </div>

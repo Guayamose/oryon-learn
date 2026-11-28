@@ -71,7 +71,7 @@ export function simulate(count: number, segments: Segment[], layers?: Layer[]) {
 }
 
 /** Dos dinámicas independientes comparten estado inicial y fronteras. */
-export default function FluidSandbox() {
+export default function FluidSandbox({locale='es'}:{locale?:'es'|'en'}) { const en=locale==='en';
   const [count, setCount] = useState(20), [step, setStep] = useState(200);
   const [model, setModel] = useState<'clean'|'noisy'>('noisy');
   const [playing, setPlaying] = useState(false);
@@ -90,15 +90,15 @@ export default function FluidSandbox() {
     const box = event.currentTarget.getBoundingClientRect();
     return [Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)), Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))];
   };
-  return <Widget hint="Arrastra sobre el recuadro para añadir un segmento; vierte más partículas y compara ambas trayectorias." onReset={() => {setCount(20); setStep(200); setModel('noisy'); setPlaying(false); setSegments([[[0.2, 0.65], [0.55, 0.75]]]);}}
-    controls={<><Segmented label="Entrenamiento" value={model} onChange={setModel} options={[{value:'clean',label:'Sin ruido'},{value:'noisy',label:'Con ruido'}]}/>
-      <Slider label="Paso" value={step} min={0} max={steps} step={1} onChange={setStep}/>
-      <Button onClick={() => setPlaying(!playing)}>{playing?'Pausar':'Reproducir'}</Button>
-      <Button onClick={() => setCount(Math.min(40, count + 5))} disabled={count >= 40}>Verter cinco partículas</Button>
-      <Button onClick={() => setSegments([])}>Borrar obstáculos</Button></>}
-    readouts={<><Readout label="Partículas" value={String(count)}/><Readout label="RMSE por coordenada" value={num(error,4)}/></>}>
-    <Legend items={[{label:'referencia',color:'var(--ink-2)',kind:'dot'},{label:'modelo aprendido',color:'var(--viz-5)',kind:'dot'}]}/>
-    <svg viewBox="0 0 400 400" style={{width:'100%',display:'block',touchAction:'none'}} role="img" aria-label="Partículas y obstáculos dibujables"
+  return <Widget locale={locale} hint={en?"Drag on the box to add a segment; pour more particles and compare both trajectories.":"Arrastra sobre el recuadro para añadir un segmento; vierte más partículas y compara ambas trayectorias."} onReset={() => {setCount(20); setStep(200); setModel('noisy'); setPlaying(false); setSegments([[[0.2, 0.65], [0.55, 0.75]]]);}}
+    controls={<><Segmented label={en?"Training":"Entrenamiento"} value={model} onChange={setModel} options={[{value:'clean',label:en?'Without noise':'Sin ruido'},{value:'noisy',label:en?'With noise':'Con ruido'}]}/>
+      <Slider label={en?"Step":"Paso"} value={step} min={0} max={steps} step={1} onChange={setStep}/>
+      <Button onClick={() => setPlaying(!playing)}>{playing?(en?'Pause':'Pausar'):(en?'Play':'Reproducir')}</Button>
+      <Button onClick={() => setCount(Math.min(40, count + 5))} disabled={count >= 40}>{en?'Pour five particles':'Verter cinco partículas'}</Button>
+      <Button onClick={() => setSegments([])}>{en?'Clear obstacles':'Borrar obstáculos'}</Button></>}
+    readouts={<><Readout label={en?"Particles":"Partículas"} value={String(count)}/><Readout label={en?"RMSE per coordinate":"RMSE por coordenada"} value={num(error,4)}/></>}>
+    <Legend items={[{label:en?'reference':'referencia',color:'var(--ink-2)',kind:'dot'},{label:en?'learned model':'modelo aprendido',color:'var(--viz-5)',kind:'dot'}]}/>
+    <svg viewBox="0 0 400 400" style={{width:'100%',display:'block',touchAction:'none'}} role="img" aria-label={en?"Particles and drawable obstacles":"Partículas y obstáculos dibujables"}
       onPointerDown={event => {start.current=point(event); event.currentTarget.setPointerCapture(event.pointerId);}}
       onPointerUp={event => {const begin=start.current; if(begin) {const end=point(event); if(Math.hypot(end[0]-begin[0],end[1]-begin[1])>0.02) setSegments(old=>[...old,[begin,end]]); start.current=null;}}}
       onPointerCancel={() => {start.current=null;}}>

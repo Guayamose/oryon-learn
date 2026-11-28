@@ -50,7 +50,15 @@ const DESCR: Record<Kind, string> = {
   hinge: 'Lineal a trozos y continua: fuera de los datos continúa la recta del último tramo.',
 };
 
-export default function BasisBuilder() {
+export default function BasisBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names: Record<Kind, string> = { mono: 'Monomials', rbf: 'Gaussians', step: 'Steps', hinge: 'Piecewise linear' };
+  const descriptions: Record<Kind, string> = {
+    mono: 'Global basis: each $x^j$ affects the whole interval. Outside the data the highest-degree term dominates and the curve shoots away.',
+    rbf: 'Local basis: each Gaussian acts near its center. Far from the data all vanish and prediction returns to the constant $w_0$.',
+    step: 'Piecewise constant: outside the data the first or last interval value repeats.',
+    hinge: 'Continuous and piecewise linear: outside the data the last line segment continues.',
+  };
   const narrow = useNarrow();
   const [kind, setKind] = useState<Kind>('mono');
   const [K, setK] = useState(10);
@@ -81,32 +89,32 @@ export default function BasisBuilder() {
         setK(10);
         setTerms(true);
       }}
-      hint="Cambia de base y de número de funciones. Mira los términos finos (cada base por su coeficiente) y qué hace la suma en las zonas sombreadas, donde no hay datos."
+      hint={en ? 'Change the basis and number of functions. Inspect the thin terms (each basis times its coefficient) and the sum in shaded regions without data.' : 'Cambia de base y de número de funciones. Mira los términos finos (cada base por su coeficiente) y qué hace la suma en las zonas sombreadas, donde no hay datos.'}
       controls={
         <>
-          <Segmented label="Base" value={kind} options={(Object.keys(KINDS) as Kind[]).map((k) => ({ value: k, label: KINDS[k] }))} onChange={setKind} />
-          <Slider label="Número de funciones $K$" value={K} min={2} max={16} step={1} onChange={setK} format={(v) => `${v}`} />
-          <Toggle label="Ver los términos $w_j\,\phi_j(x)$" checked={terms} onChange={setTerms} />
+          <Segmented label={en ? 'Basis' : 'Base'} value={kind} options={(Object.keys(KINDS) as Kind[]).map((k) => ({ value: k, label: en ? names[k] : KINDS[k] }))} onChange={setKind} />
+          <Slider label={en ? 'Number of functions $K$' : 'Número de funciones $K$'} value={K} min={2} max={16} step={1} onChange={setK} format={(v) => String(v)} />
+          <Toggle label={en ? 'Show terms $w_j\\,\\phi_j(x)$' : 'Ver los términos $w_j\\,\\phi_j(x)$'} checked={terms} onChange={setTerms} />
         </>
       }
       readouts={
         <>
-          <Readout label="Error de entrenamiento" value={num(train, 4)} />
+          <Readout label={en ? 'Training error' : 'Error de entrenamiento'} value={num(train, 4)} />
           <Readout label="$\kappa(\mat{\Phi})$" value={kappa > 1e16 ? '> 10¹⁶' : sci(kappa)} />
-          <Readout label="Mayor $|w_j\,\phi_j(x)|$ en $[0, 1]$" value={sci(maxTerm)} />
-          <Readout label="Predicción en $x = -0.3$" value={sci(predict(-0.3))} />
-          <Readout label="Predicción en $x = 1.3$" value={sci(predict(1.3))} />
+          <Readout label={en ? 'Largest $|w_j\\,\\phi_j(x)|$ on $[0, 1]$' : 'Mayor $|w_j\\,\\phi_j(x)|$ en $[0, 1]$'} value={sci(maxTerm)} />
+          <Readout label={en ? 'Prediction at $x = -0.3$' : 'Predicción en $x = -0.3$'} value={sci(predict(-0.3))} />
+          <Readout label={en ? 'Prediction at $x = 1.3$' : 'Predicción en $x = 1.3$'} value={sci(predict(1.3))} />
           <Callout tone="info">
-            <RichText text={DESCR[kind]} />
+            <RichText text={en ? descriptions[kind] : DESCR[kind]} />
           </Callout>
         </>
       }
     >
-      <Plot x={[XL, XR]} y={yLim} equal={false} height={narrow ? 300 : 380} grid="major" xStep={0.25} yStep={1} ariaLabel="Funciones base escaladas por su coeficiente, su suma y los datos">
+      <Plot x={[XL, XR]} y={yLim} equal={false} height={narrow ? 300 : 380} grid="major" xStep={0.25} yStep={1} ariaLabel={en ? 'Basis functions scaled by their coefficients, their sum, and the data' : 'Funciones base escaladas por su coeficiente, su suma y los datos'}>
         <PlotRect x0={XL} x1={0} y0={yLim[0]} y1={yLim[1]} fill="var(--ink-3)" opacity={0.09} />
         <PlotRect x0={1} x1={XR} y0={yLim[0]} y1={yLim[1]} fill="var(--ink-3)" opacity={0.09} />
-        <PlotText at={[(XL + 0) / 2, yLim[1]]} offset={[0, 10]} style={{ fontWeight: 400, fill: 'var(--ink-3)' }}>sin datos</PlotText>
-        <PlotText at={[(1 + XR) / 2, yLim[1]]} offset={[0, 10]} style={{ fontWeight: 400, fill: 'var(--ink-3)' }}>sin datos</PlotText>
+        <PlotText at={[(XL + 0) / 2, yLim[1]]} offset={[0, 10]} style={{ fontWeight: 400, fill: 'var(--ink-3)' }}>{en ? 'no data' : 'sin datos'}</PlotText>
+        <PlotText at={[(1 + XR) / 2, yLim[1]]} offset={[0, 10]} style={{ fontWeight: 400, fill: 'var(--ink-3)' }}>{en ? 'no data' : 'sin datos'}</PlotText>
         {terms &&
           phis.map((f, j) => (
             <FunctionGraph key={`${kind}-${K}-${j}`} f={(x) => w[j] * f(x)} color={TERM_COLORS[j % TERM_COLORS.length]} width={1.1} opacity={0.55} samples={kind === 'step' ? 800 : 300} />
@@ -119,10 +127,10 @@ export default function BasisBuilder() {
       </Plot>
       <Legend
         items={[
-          { label: 'datos', color: ROLE.data, kind: 'dot' },
-          { label: 'suma $\\hat f(x) = \\sum_j w_j\\,\\phi_j(x)$', color: ROLE.w },
-          { label: 'términos $w_j\\,\\phi_j(x)$ (un color por término, cíclico)', color: 'var(--viz-3)' },
-          { label: 'función verdadera', color: ROLE.truth, kind: 'dash' },
+          { label: en ? 'data' : 'datos', color: ROLE.data, kind: 'dot' },
+          { label: en ? 'sum $\\hat f(x) = \\sum_j w_j\\,\\phi_j(x)$' : 'suma $\\hat f(x) = \\sum_j w_j\\,\\phi_j(x)$', color: ROLE.w },
+          { label: en ? 'terms $w_j\\,\\phi_j(x)$ (colors cycle by term)' : 'términos $w_j\\,\\phi_j(x)$ (un color por término, cíclico)', color: 'var(--viz-3)' },
+          { label: en ? 'true function' : 'función verdadera', color: ROLE.truth, kind: 'dash' },
         ]}
       />
     </Widget>

@@ -21,7 +21,9 @@ const NEG = 'var(--viz-1)';
 const POS = 'var(--viz-2)';
 const BAYES = 'var(--viz-5)';
 
-export default function ClassOverlapThreshold() {
+export default function ClassOverlapThreshold({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetLabels: Record<string, string> = { equal: 'Equal variances', unequal: 'Different variances', rare: 'Rare positive class' };
   const narrow = useNarrow();
   const [preset, setPreset] = useState('equal');
   const [m, setM] = useState<TwoClass>(PRESETS.equal.m);
@@ -82,7 +84,7 @@ export default function ClassOverlapThreshold() {
 
   const level = 1 / (1 + m.cfn);
   const costly = Math.abs(m.cfn - 1) > 1e-9;
-  const riskName = costly ? 'coste esperado' : 'error';
+  const riskName = costly ? (en ? 'expected cost' : 'coste esperado') : 'error';
   const lbl = { fontWeight: 400, fontSize: narrow ? 9.5 : 11, fill: 'var(--viz-text)' } as const;
   const xt = [-4, -2, 0, 2, 4, 6];
   const tv = clamp(t, X0, X1);
@@ -97,40 +99,45 @@ export default function ClassOverlapThreshold() {
         setM(PRESETS.equal.m);
         setT(1.6);
       }}
-      hint="Arrastra el umbral $t$ (decides 1 si $x > t$). Cambia medias, varianzas, prior y costes: el área sombreada mínima es el error de Bayes."
+      hint={en ? 'Drag threshold $t$ (decide 1 if $x > t$). Change means, variances, prior and costs: the minimum shaded area is Bayes error.' : 'Arrastra el umbral $t$ (decides 1 si $x > t$). Cambia medias, varianzas, prior y costes: el área sombreada mínima es el error de Bayes.'}
       controls={
         <>
           <Select
-            label="Escenario"
+            label={en ? 'Scenario' : 'Escenario'}
             value={preset}
-            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label }))}
+            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? presetLabels[k] : v.label }))}
             onChange={(k) => {
               setPreset(k);
               setM(PRESETS[k].m);
             }}
           />
-          <ControlGroup title="Clase 0 (azul) y clase 1 (naranja)">
+          <ControlGroup title={en ? 'Class 0 (blue) and class 1 (orange)' : 'Clase 0 (azul) y clase 1 (naranja)'}>
             <Slider label="$\mu_1$" value={m.mu1} min={-1} max={5} step={0.05} onChange={(v) => set({ mu1: v })} format={(v) => num(v, 2)} color={POS} />
             <Slider label="$\sigma_1$" value={m.s1} min={0.4} max={3} step={0.05} onChange={(v) => set({ s1: v })} format={(v) => num(v, 2)} color={POS} />
             <Slider label="$\sigma_0$" value={m.s0} min={0.4} max={3} step={0.05} onChange={(v) => set({ s0: v })} format={(v) => num(v, 2)} color={NEG} />
             <Slider label="Prior $\pi_1 = P(Y = 1)$" value={m.pi1} min={0.01} max={0.99} step={0.01} onChange={(v) => set({ pi1: v })} format={(v) => num(v, 2)} />
           </ControlGroup>
-          <Slider label="Coste de un falso negativo $c_{FN}$ (con $c_{FP} = 1$)" value={Math.log10(m.cfn)} min={-1} max={1.3} step={0.01} onChange={(v) => set({ cfn: Math.round(10 ** v * 100) / 100 })} format={() => num(m.cfn, 2)} />
-          <Button onClick={() => setT(best.t)}>Mejor umbral único</Button>
+          <Slider label={en ? 'False negative cost $c_{FN}$ (with $c_{FP} = 1$)' : 'Coste de un falso negativo $c_{FN}$ (con $c_{FP} = 1$)'} value={Math.log10(m.cfn)} min={-1} max={1.3} step={0.01} onChange={(v) => set({ cfn: Math.round(10 ** v * 100) / 100 })} format={() => num(m.cfn, 2)} />
+          <Button onClick={() => setT(best.t)}>{en ? 'Best single threshold' : 'Mejor umbral único'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Tu umbral $t$ y su ${riskName}`} value={`${num(t, 2)},  ${num(myRisk, 4)}`} emphasis />
-          <Readout label={`Frontera de Bayes (${twoCuts ? 'dos puntos' : bayes.roots.length ? 'un punto' : 'ninguno'})`} value={bayes.roots.length ? bayes.roots.map((r) => num(r, 2)).join(',  ') : 'ninguna: decide siempre lo mismo'} color={BAYES} />
-          <Readout label={`${costly ? 'Coste' : 'Error'} de Bayes (irreducible)`} value={num(bayesRisk, 4)} color={BAYES} emphasis />
-          <Readout label="Exceso de tu umbral" value={num(excess, 4)} />
-          <Readout label="Umbral sobre $P(Y = 1 \mid x)$" value={num(level, 3)} />
-          {twoCuts && <Readout label="Mejor umbral único y su exceso" value={`${num(best.t, 2)},  ${num(best.r - bayesRisk, 4)}`} />}
+          <Readout label={`${en ? 'Your threshold $t$ and its' : 'Tu umbral $t$ y su'} ${riskName}`} value={`${num(t, 2)},  ${num(myRisk, 4)}`} emphasis />
+          <Readout label={`${en ? 'Bayes boundary' : 'Frontera de Bayes'} (${twoCuts ? (en ? 'two points' : 'dos puntos') : bayes.roots.length ? (en ? 'one point' : 'un punto') : (en ? 'none' : 'ninguno')})`} value={bayes.roots.length ? bayes.roots.map((r) => num(r, 2)).join(',  ') : (en ? 'none: always decides the same' : 'ninguna: decide siempre lo mismo')} color={BAYES} />
+          <Readout label={en ? `Bayes ${costly ? 'cost' : 'error'} (irreducible)` : `${costly ? 'Coste' : 'Error'} de Bayes (irreducible)`} value={num(bayesRisk, 4)} color={BAYES} emphasis />
+          <Readout label={en ? 'Excess from your threshold' : 'Exceso de tu umbral'} value={num(excess, 4)} />
+          <Readout label={en ? 'Threshold on $P(Y = 1 \\mid x)$' : 'Umbral sobre $P(Y = 1 \\mid x)$'} value={num(level, 3)} />
+          {twoCuts && <Readout label={en ? 'Best single threshold and excess' : 'Mejor umbral único y su exceso'} value={`${num(best.t, 2)},  ${num(best.r - bayesRisk, 4)}`} />}
           <Callout tone={excess < 5e-5 ? 'good' : 'info'}>
             <RichText
               text={
-                excess < 5e-5
+                en ? (excess < 5e-5
+                  ? `You reached Bayes ${riskName}: no rule based only on $x$ improves it.`
+                  : twoCuts && best.r - bayesRisk > 5e-4
+                    ? 'With unequal variances the optimal rule decides 1 on both sides: no single threshold reaches the optimum.'
+                    : `Any threshold other than the optimum adds area. Move $t$ to the curves’ intersection${costly ? ', weighted by cost' : ''}.`)
+                : excess < 5e-5
                   ? `Has alcanzado el ${riskName} de Bayes: ninguna regla basada solo en $x$ lo mejora.`
                   : twoCuts && best.r - bayesRisk > 5e-4
                     ? 'Con varianzas distintas la regla óptima decide 1 a ambos lados: ningún umbral único llega al óptimo.'
@@ -142,9 +149,9 @@ export default function ClassOverlapThreshold() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={costly ? String.raw`$\pi_0 f_0(x)$ y $c_{FN}\,\pi_1 f_1(x)$; sombreado, el coste esperado de tu regla` : String.raw`$\pi_0 f_0(x)$ y $\pi_1 f_1(x)$; sombreado, el error de tu regla`} />
+        <RichText text={en ? (costly ? String.raw`$\pi_0 f_0(x)$ and $c_{FN}\,\pi_1 f_1(x)$; shaded: your rule's expected cost` : String.raw`$\pi_0 f_0(x)$ and $\pi_1 f_1(x)$; shaded: your rule's error`) : (costly ? String.raw`$\pi_0 f_0(x)$ y $c_{FN}\,\pi_1 f_1(x)$; sombreado, el coste esperado de tu regla` : String.raw`$\pi_0 f_0(x)$ y $\pi_1 f_1(x)$; sombreado, el error de tu regla`)} />
       </div>
-      <Plot x={[X0, X1]} y={[-yMax * 0.2, yMax]} equal={false} height={narrow ? 180 : 210} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 2 }} ariaLabel="Densidades de clase ponderadas por su prior y región de error del umbral">
+      <Plot x={[X0, X1]} y={[-yMax * 0.2, yMax]} equal={false} height={narrow ? 180 : 210} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 2 }} ariaLabel={en ? 'Class densities weighted by priors and threshold error region' : 'Densidades de clase ponderadas por su prior y región de error del umbral'}>
         {/* error de tu regla: positivos a la izquierda de t (falsos negativos), negativos a la derecha (falsos positivos) */}
         <Region f={f1} a={X0} b={tv} color={POS} opacity={0.32} samples={160} />
         <Region f={f0} a={tv} b={X1} color={NEG} opacity={0.32} samples={160} />
@@ -161,12 +168,12 @@ export default function ClassOverlapThreshold() {
           </PlotText>
         ))}
         <Segment from={[tv, -yMax * 0.05]} to={[tv, yMax]} color="var(--ink)" width={1.75} dashed />
-        <Draggable value={[tv, yMax * 0.9]} onChange={(p) => setT(Math.round(clamp(p[0], X0, X1) * 100) / 100)} constrain={(p) => [clamp(p[0], X0, X1), yMax * 0.9]} color="var(--ink)" r={7} name="umbral t" />
+        <Draggable value={[tv, yMax * 0.9]} onChange={(p) => setT(Math.round(clamp(p[0], X0, X1) * 100) / 100)} constrain={(p) => [clamp(p[0], X0, X1), yMax * 0.9]} color="var(--ink)" r={7} name={en ? 'threshold t' : 'umbral t'} />
       </Plot>
       <div style={{ ...panelTitle, marginTop: '0.3rem' }}>
-        <RichText text={`$P(Y = 1 \\mid x)$ y el nivel ${num(level, 3)} donde la regla de Bayes cambia de decisión`} />
+        <RichText text={en ? `$P(Y = 1 \\mid x)$ and level ${num(level, 3)} where the Bayes rule changes its decision` : `$P(Y = 1 \\mid x)$ y el nivel ${num(level, 3)} donde la regla de Bayes cambia de decisión`} />
       </div>
-      <Plot x={[X0, X1]} y={[-0.08, 1.05]} equal={false} height={narrow ? 120 : 135} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 2 }} ariaLabel="Probabilidad posterior de la clase 1">
+      <Plot x={[X0, X1]} y={[-0.08, 1.05]} equal={false} height={narrow ? 120 : 135} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 2 }} ariaLabel={en ? 'Posterior probability of class 1' : 'Probabilidad posterior de la clase 1'}>
         <Segment from={[X0, 0]} to={[X1, 0]} color="var(--viz-axis)" width={1} />
         <Segment from={[X0, 1]} to={[X1, 1]} color="var(--viz-grid)" width={1} />
         <Segment from={[X0, level]} to={[X1, level]} color={BAYES} width={1.25} dashed />
@@ -187,10 +194,10 @@ export default function ClassOverlapThreshold() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'clase 0: $\\pi_0 f_0$ y sus falsos positivos', color: NEG, kind: 'area' },
-            { label: costly ? String.raw`clase 1: $c_{FN}\,\pi_1 f_1$ y sus falsos negativos` : String.raw`clase 1: $\pi_1 f_1$ y sus falsos negativos`, color: POS, kind: 'area' },
-            { label: 'donde la regla de Bayes dice 1', color: BAYES, kind: 'line' },
-            { label: 'tu umbral $t$', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'class 0: $\\pi_0 f_0$ and its false positives' : 'clase 0: $\\pi_0 f_0$ y sus falsos positivos', color: NEG, kind: 'area' },
+            { label: en ? (costly ? String.raw`class 1: $c_{FN}\,\pi_1 f_1$ and its false negatives` : String.raw`class 1: $\pi_1 f_1$ and its false negatives`) : (costly ? String.raw`clase 1: $c_{FN}\,\pi_1 f_1$ y sus falsos negativos` : String.raw`clase 1: $\pi_1 f_1$ y sus falsos negativos`), color: POS, kind: 'area' },
+            { label: en ? 'where the Bayes rule says 1' : 'donde la regla de Bayes dice 1', color: BAYES, kind: 'line' },
+            { label: en ? 'your threshold $t$' : 'tu umbral $t$', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

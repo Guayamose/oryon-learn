@@ -81,7 +81,8 @@ function median(values: number[]) {
 const seedFor = (row: number, column: number) => SEED + row * 100 + column;
 
 /** Mapa Monte Carlo de Nickell y distribución de FE y GMM en diferencias. */
-export default function NickellHeatmap() {
+export default function NickellHeatmap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [row, setRow] = useState(3), [column, setColumn] = useState(1);
   const [ref, width] = useWidth<HTMLDivElement>(650, 260);
   const map = useMemo(() => PERSISTENCE.map((rho, r) => PERIODS.map((T, c) =>
@@ -99,17 +100,17 @@ export default function NickellHeatmap() {
   const path = (h: number[]) => h.map((v, i) => (i ? 'L' : 'M') + r2(sx(lower + (i + .5) * (upper - lower) / bins)) + ' ' + r2(sy(v))).join(' ');
   const outside = (values: number[]) => values.filter(x => x < lower || x >= upper).length;
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '.6rem 0' };
-  return <Widget layout="bottom" hint="Elige una celda y compara la distribución con el valor verdadero."
+  return <Widget layout="bottom" hint={english ? "Select a cell and compare the distribution with the true value." : "Elige una celda y compara la distribución con el valor verdadero."}
     onReset={() => { setRow(3); setColumn(1); }}
     readouts={<>
-      <Readout label="T regresiones por unidad" value={String(T)} />
-      <Readout label="ρ verdadero" value={num(rho, 1)} />
-      <Readout label="Sesgo medio FE" value={num(map[row][column], 3)} emphasis />
-      <Readout label="Mediana FE" value={num(median(result.within), 3)} />
-      <Readout label="Mediana GMM" value={result.bond.length ? num(median(result.bond), 3) : 'Sin estimación'} />
+      <Readout label={english ? "T regressions per unit" : "T regresiones por unidad"} value={String(T)} />
+      <Readout label={english ? "True ρ" : "ρ verdadero"} value={num(rho, 1)} />
+      <Readout label={english ? "Mean FE bias" : "Sesgo medio FE"} value={num(map[row][column], 3)} emphasis />
+      <Readout label={english ? "FE median" : "Mediana FE"} value={num(median(result.within), 3)} />
+      <Readout label={english ? "GMM median" : "Mediana GMM"} value={result.bond.length ? num(median(result.bond), 3) : (english ? 'No estimate' : 'Sin estimación')} />
     </>}>
-    <p style={paragraph}>Sesgo Monte Carlo: media de FE menos ρ. Cada celda es una simulación independiente con {REPS} réplicas de {N} unidades. Pulsa una celda para ver las distribuciones; más intensidad indica mayor magnitud del sesgo.</p>
-    <div style={{display:'grid',gridTemplateColumns:'3.4rem repeat(5, minmax(0, 1fr))',gap:'.2rem',alignItems:'stretch',minWidth:0}} aria-label="Sesgo por persistencia y número de periodos">
+    <p style={paragraph}>{english ? <> Monte Carlo bias: mean FE minus ρ. Each cell is an independent simulation with {REPS} replicates of {N} units. Select a cell to see distributions; greater intensity means larger bias magnitude.</> : <> Sesgo Monte Carlo: media de FE menos ρ. Cada celda es una simulación independiente con {REPS} réplicas de {N} unidades. Pulsa una celda para ver las distribuciones; más intensidad indica mayor magnitud del sesgo.</>}</p>
+    <div style={{display:'grid',gridTemplateColumns:'3.4rem repeat(5, minmax(0, 1fr))',gap:'.2rem',alignItems:'stretch',minWidth:0}} aria-label={english ? "Bias by persistence and number of periods" : "Sesgo por persistencia y número de periodos"}>
       <div style={{fontSize:'.75rem',color:'var(--ink-2)',alignSelf:'center'}}>ρ / T</div>
       {PERIODS.map(t => <div key={t} style={{textAlign:'center',fontSize:'.8rem',color:'var(--ink-2)'}}>{t}</div>)}
       {PERSISTENCE.map((r, i) => [
@@ -118,15 +119,15 @@ export default function NickellHeatmap() {
           const bias = map[i][j], selected = i === row && j === column;
           const color = bias < 0 ? 'var(--viz-2)' : 'var(--viz-1)';
           const intensity = r2(Math.min(35, 6 + Math.abs(bias) * 75));
-          return <button key={t} type="button" aria-pressed={selected} aria-label={'T ' + t + ', rho ' + num(r, 1) + ', sesgo ' + num(bias, 3)}
+          return <button key={t} type="button" aria-pressed={selected} aria-label={'T ' + t + ', rho ' + num(r, 1) + (english ? ', bias ' : ', sesgo ') + num(bias, 3)}
             onClick={() => { setRow(i); setColumn(j); }}
             style={{minWidth:0,padding:'.48rem 0',fontSize:'.75rem',cursor:'pointer',color:'var(--ink)',background:`color-mix(in srgb, ${color} ${intensity}%, transparent)`,border:selected?'2px solid var(--ink)':'1px solid var(--line)',borderRadius:'.25rem'}}>{num(bias, 2)}</button>;
         })
       ])}
     </div>
-    <p style={paragraph}>Curvas: fracción de las {REPS} réplicas por intervalo. La línea discontinua marca ρ. Fuera del eje [{num(lower,1)}, {num(upper,1)}]: FE {outside(result.within)} y GMM {outside(result.bond)}. Réplicas GMM sin resolver por singularidad numérica: {result.singular}; no se ocultan ni se incluyen en las medianas.</p>
+    <p style={paragraph}>{english ? <> Curves: fraction of {REPS} replicates per interval. Dashed line marks ρ. Outside axis [{num(lower,1)}, {num(upper,1)}]: FE {outside(result.within)} and GMM {outside(result.bond)}. GMM replicates unresolved due to numerical singularity: {result.singular}; they are reported and excluded from medians.</> : <> Curvas: fracción de las {REPS} réplicas por intervalo. La línea discontinua marca ρ. Fuera del eje [{num(lower,1)}, {num(upper,1)}]: FE {outside(result.within)} y GMM {outside(result.bond)}. Réplicas GMM sin resolver por singularidad numérica: {result.singular}; no se ocultan ni se incluyen en las medianas.</>}</p>
     <div ref={ref} style={{width:'100%',minWidth:0}}>
-      <svg width="100%" height="220" viewBox={'0 0 ' + width + ' 220'} role="img" aria-label="Distribuciones simuladas de efectos fijos y Arellano Bond">
+      <svg width="100%" height="220" viewBox={'0 0 ' + width + ' 220'} role="img" aria-label={english ? "Simulated fixed-effects and Arellano–Bond distributions" : "Distribuciones simuladas de efectos fijos y Arellano Bond"}>
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--line)" />
         <line x1={left} x2={left} y1={top} y2={bottom} stroke="var(--line)" />
         <line x1={r2(sx(rho))} x2={r2(sx(rho))} y1={top} y2={bottom} stroke="var(--ink-2)" strokeDasharray="5 4" />
@@ -135,11 +136,11 @@ export default function NickellHeatmap() {
         <text x={left-4} y={top+4} textAnchor="end" fontSize="10" fill="var(--ink-2)">{num(ymax,2)}</text>
         <text x={left-4} y={bottom} textAnchor="end" fontSize="10" fill="var(--ink-2)">0</text>
         {[lower,0,1,upper].map(v => <text key={v} x={r2(sx(v))} y={bottom+16} textAnchor="middle" fontSize="10" fill="var(--ink-2)">{num(v,1)}</text>)}
-        <text x={r2((left+right)/2)} y="216" textAnchor="middle" fontSize="11" fill="var(--ink-2)">Estimación de ρ</text>
+        <text x={r2((left+right)/2)} y="216" textAnchor="middle" fontSize="11" fill="var(--ink-2)">{english ? 'Estimate of ρ' : 'Estimación de ρ'}</text>
       </svg>
     </div>
-    <Legend items={[{label:'Efectos fijos',color:'var(--viz-1)'},{label:'Arellano-Bond, una etapa',color:'var(--viz-2)'}]} />
-    <p style={paragraph}>Modelo simulado: yᵢₜ = αᵢ + ρyᵢ,ₜ₋₁ + uᵢₜ, con αᵢ y errores normales estándar independientes. Se inicia en yᵢ₀ = αᵢ/(1−ρ) + vᵢ/√(1−ρ²), con vᵢ normal estándar independiente. FE usa t=1,…,T. Cada diferencia de t=2,…,T emplea como instrumento yᵢ,ₜ₋₂, con una columna específica por periodo.</p>
-    <p style={paragraph}>GMM de una etapa usa el peso [ΣZᵢᵀHZᵢ]⁻¹, donde H tiene 2 en la diagonal y −1 en las adyacentes, la covarianza de los errores diferenciados bajo este modelo. Las perturbaciones independientes garantizan los momentos en población, pero con T corto o ρ alto los instrumentos pueden ser débiles. La varianza finita y las colas pueden ser grandes; estos resultados no garantizan ausencia de sesgo en una muestra concreta.</p>
+    <Legend items={[{label:english ? 'Fixed effects' : 'Efectos fijos',color:'var(--viz-1)'},{label:english ? 'One-step Arellano–Bond' : 'Arellano-Bond, una etapa',color:'var(--viz-2)'}]} />
+    <p style={paragraph}>{english ? "Simulated model: yᵢₜ = αᵢ + ρyᵢ,ₜ₋₁ + uᵢₜ, with independent standard normal αᵢ and errors. Initialize yᵢ₀ = αᵢ/(1−ρ) + vᵢ/√(1−ρ²), with independent standard normal vᵢ. FE uses t=1,…,T. Each difference at t=2,…,T uses instrument yᵢ,ₜ₋₂, with a column for each period." : <> Modelo simulado: yᵢₜ = αᵢ + ρyᵢ,ₜ₋₁ + uᵢₜ, con αᵢ y errores normales estándar independientes. Se inicia en yᵢ₀ = αᵢ/(1−ρ) + vᵢ/√(1−ρ²), con vᵢ normal estándar independiente. FE usa t=1,…,T. Cada diferencia de t=2,…,T emplea como instrumento yᵢ,ₜ₋₂, con una columna específica por periodo.</>}</p>
+    <p style={paragraph}>{english ? "One-step GMM uses weight [ΣZᵢᵀHZᵢ]⁻¹, where H has 2 on the diagonal and −1 on adjacent diagonals, the covariance of differenced errors under this model. Independent disturbances ensure population moments, but instruments can be weak with short T or high ρ. Finite-sample variance and tails can be large; these results do not guarantee absence of bias in a particular sample." : <> GMM de una etapa usa el peso [ΣZᵢᵀHZᵢ]⁻¹, donde H tiene 2 en la diagonal y −1 en las adyacentes, la covarianza de los errores diferenciados bajo este modelo. Las perturbaciones independientes garantizan los momentos en población, pero con T corto o ρ alto los instrumentos pueden ser débiles. La varianza finita y las colas pueden ser grandes; estos resultados no garantizan ausencia de sesgo en una muestra concreta.</>}</p>
   </Widget>;
 }

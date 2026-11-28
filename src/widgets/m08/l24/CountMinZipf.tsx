@@ -22,7 +22,8 @@ const TOP = 10;
 /** etiquetas de los ejes logarítmicos: 1, 10, 100, 1000, 10 k, 100 k */
 const tickLabel = (t: number) => (t < 10000 ? String(t) : `${t / 1000} k`);
 
-export default function CountMinZipf() {
+export default function CountMinZipf({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [wi, setWi] = useState(4); // w = 128
   const [d, setD] = useState(4);
   const [s, setS] = useState(1.1);
@@ -97,11 +98,16 @@ export default function CountMinZipf() {
       : relTail > 1
         ? `Los pesados (naranja) tienen un error relativo medio del ${num(100 * relTop, 1)} %, pero los elementos con $f \\le 5$ se estiman con un error relativo medio del ${num(100 * relTail, 0)} %: el ruido de una celda, del orden de $N/w$, no depende de lo raro que sea el elemento.`
         : `Con esta anchura el ruido por celda ya es pequeño incluso para los raros. Reduce $w$ para ver aparecer el suelo de ruido.`;
+  const messageEn = mode === 'cs'
+    ? `Count Sketch is unbiased: rare items spread above and below the diagonal (open red marks are estimates $\\le 0$). Its error uses $\\|f\\|_2 \\approx ${Math.round(l2)}$ rather than $\\|f\\|_1 = N = 50\\,000$: the more spread out the distribution, the greater the advantage. With large $s$, the median feels collisions with heavy items that the count-min minimum avoids, and rare items fare worse.`
+    : relTail > 1 ? `Heavy items (orange) have mean relative error ${num(100 * relTop, 1)}%, but items with $f \\le 5$ have mean relative error ${num(100 * relTail, 0)}%: cell noise, of order $N/w$, does not depend on how rare the item is.`
+      : 'At this width, noise per cell is already small even for rare items. Reduce $w$ to reveal the noise floor.';
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Cambia la anchura y la profundidad y mira el suelo de ruido de los raros. Compara los tres sketches con la misma memoria."
+      hint={en ? 'Change width and depth and watch the noise floor for rare items. Compare the three sketches with the same memory.' : 'Cambia la anchura y la profundidad y mira el suelo de ruido de los raros. Compara los tres sketches con la misma memoria.'}
       onReset={() => {
         setWi(4);
         setD(4);
@@ -111,35 +117,35 @@ export default function CountMinZipf() {
       controls={
         <>
           <ControlGroup title="Sketch">
-            <Segmented label="Variante" value={mode} onChange={setMode} options={MODES} />
-            <Slider label="Anchura $w$" value={wi} min={0} max={WS.length - 1} step={1} onChange={(v) => setWi(v)} format={(v) => String(WS[v])} />
-            <Slider label="Profundidad $d$" value={d} min={1} max={8} step={1} onChange={setD} format={(v) => String(v)} />
+            <Segmented label={en ? 'Variant' : 'Variante'} value={mode} onChange={setMode} options={MODES.map((x) => ({ ...x, label: en && x.value === 'cu' ? 'Conservative' : x.label }))} />
+            <Slider label={en ? 'Width $w$' : 'Anchura $w$'} value={wi} min={0} max={WS.length - 1} step={1} onChange={(v) => setWi(v)} format={(v) => String(WS[v])} />
+            <Slider label={en ? 'Depth $d$' : 'Profundidad $d$'} value={d} min={1} max={8} step={1} onChange={setD} format={(v) => String(v)} />
           </ControlGroup>
-          <ControlGroup title="Datos">
-            <Slider label="Exponente de Zipf $s$" value={s} min={0.6} max={1.6} step={0.05} onChange={setS} format={(v) => v.toFixed(2)} />
+          <ControlGroup title={en ? 'Data' : 'Datos'}>
+            <Slider label={en ? 'Zipf exponent $s$' : 'Exponente de Zipf $s$'} value={s} min={0.6} max={1.6} step={0.05} onChange={setS} format={(v) => v.toFixed(2)} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label={mode === 'cs' ? 'Cota $\\sqrt{3/w}\\,\\|f\\|_2$' : 'Cota $\\varepsilon N$ con $\\varepsilon = e/w$'} value={num(bound, 0)} emphasis />
-          <Readout label="Elementos fuera de la cota" value={`${num(100 * over, 1)} %${mode === 'cs' ? '' : ` (garantía: ≤ ${num(100 * Math.exp(-d), 1)} %)`}`} />
-          <Readout label="Error máximo observado" value={num(maxErr, 0)} />
-          <Readout label={`Error relativo medio, ${TOP} más frecuentes`} value={`${num(100 * relTop, 1)} %`} />
-          <Readout label="Error relativo medio, elementos con $f \le 5$" value={`${num(100 * relTail, 0)} %`} />
-          <Readout label="Estimaciones exactas" value={`${num(100 * exact, 0)} %`} />
-          <Readout label="Memoria: contadores del sketch / exactos" value={`${w * d} / ${U}`} />
+          <Readout label={mode === 'cs' ? (en ? 'Bound $\\sqrt{3/w}\\,\\|f\\|_2$' : 'Cota $\\sqrt{3/w}\\,\\|f\\|_2$') : (en ? 'Bound $\\varepsilon N$ with $\\varepsilon = e/w$' : 'Cota $\\varepsilon N$ con $\\varepsilon = e/w$')} value={num(bound, 0)} emphasis />
+          <Readout label={en ? 'Items outside the bound' : 'Elementos fuera de la cota'} value={`${num(100 * over, 1)} %${mode === 'cs' ? '' : ` (${en ? 'guarantee' : 'garantía'}: ≤ ${num(100 * Math.exp(-d), 1)} %)`}`} />
+          <Readout label={en ? 'Maximum observed error' : 'Error máximo observado'} value={num(maxErr, 0)} />
+          <Readout label={en ? `Mean relative error, top ${TOP}` : `Error relativo medio, ${TOP} más frecuentes`} value={`${num(100 * relTop, 1)} %`} />
+          <Readout label={en ? 'Mean relative error, items with $f \\le 5$' : 'Error relativo medio, elementos con $f \\le 5$'} value={`${num(100 * relTail, 0)} %`} />
+          <Readout label={en ? 'Exact estimates' : 'Estimaciones exactas'} value={`${num(100 * exact, 0)} %`} />
+          <Readout label={en ? 'Memory: sketch counters / exact counters' : 'Memoria: contadores del sketch / exactos'} value={`${w * d} / ${U}`} />
           <Callout tone={relTail > 1 && mode !== 'cs' ? 'warn' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.3rem' }}>
-          <RichText text={`Frecuencia estimada frente a real: $U = ${U}$ elementos, $N = 50\\,000$ apariciones, ${w} × ${d} contadores`} />
+          <RichText text={en ? `Estimated versus true frequency: $U = ${U}$ items, $N = 50\\,000$ occurrences, ${w} × ${d} counters` : `Frecuencia estimada frente a real: $U = ${U}$ elementos, $N = 50\\,000$ apariciones, ${w} × ${d} contadores`} />
         </div>
-        <svg width={W} height={H} role="img" aria-label="Dispersión logarítmica de frecuencias estimadas frente a reales" style={{ display: 'block' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Logarithmic scatter plot of estimated versus true frequencies' : 'Dispersión logarítmica de frecuencias estimadas frente a reales'} style={{ display: 'block' }}>
           {ticksX.map((t) => (
             <g key={`x${t}`}>
               <line x1={sx(t)} x2={sx(t)} y1={mt} y2={H - mb} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -158,10 +164,10 @@ export default function CountMinZipf() {
           ))}
           <line x1={ml} x2={W - mr} y1={sy(yFloor)} y2={sy(yFloor)} stroke="var(--viz-axis)" strokeWidth={1} />
           <text x={r2((ml + W - mr) / 2)} y={H - 6} textAnchor="middle" fontSize={11.5} fill="var(--ink-2)">
-            frecuencia real f (escala log)
+            {en ? 'true frequency f (log scale)' : 'frecuencia real f (escala log)'}
           </text>
           <text transform={`translate(13 ${r2((mt + H - mb) / 2)}) rotate(-90)`} textAnchor="middle" fontSize={11.5} fill="var(--ink-2)">
-            estimación (escala log)
+            {en ? 'estimate (log scale)' : 'estimación (escala log)'}
           </text>
           {pts}
           <path d={path((x) => x)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} />
@@ -171,10 +177,10 @@ export default function CountMinZipf() {
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: `los ${TOP} más frecuentes`, color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'dentro de la cota', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'fuera de la cota', color: 'var(--viz-8)', kind: 'dot' },
-              { label: 'estimación exacta $\\hat f = f$', color: 'var(--ink-2)', kind: 'line' },
+              { label: en ? `top ${TOP} items` : `los ${TOP} más frecuentes`, color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? 'inside the bound' : 'dentro de la cota', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'outside the bound' : 'fuera de la cota', color: 'var(--viz-8)', kind: 'dot' },
+              { label: en ? 'exact estimate $\\hat f = f$' : 'estimación exacta $\\hat f = f$', color: 'var(--ink-2)', kind: 'line' },
               { label: mode === 'cs' ? '$f \\pm \\sqrt{3/w}\\,\\|f\\|_2$' : '$f + \\varepsilon N$', color: 'var(--viz-8)', kind: 'dash' },
             ]}
           />

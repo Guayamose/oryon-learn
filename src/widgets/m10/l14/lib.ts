@@ -378,7 +378,8 @@ function chainOf(cl: QClass[]): number[] {
 
 const MAX_ROUNDS = 8;
 
-export function ematchTrace(sc: Scenario, pat: PatternKey): QState[] {
+export function ematchTrace(sc: Scenario, pat: PatternKey, locale: 'es' | 'en' = 'es'): QState[] {
+  const en = locale === 'en';
   const cl = initClasses(sc);
   const states: QState[] = [];
   const snapshot = (round: number, newInst: number[], skipped: number[], verdict: QState['verdict'], text: string): QState => ({
@@ -389,7 +390,7 @@ export function ematchTrace(sc: Scenario, pat: PatternKey): QState[] {
     verdict,
     text,
   });
-  states.push(snapshot(0, [], [], 'sigue', sc === 'cerrada' ? 'Términos de la consulta: a, next(a), next(next(a)) = nil, len(a) y len(nil). Pulsa ▶ para la primera ronda de E-matching.' : 'Términos de la consulta: b, nil, len(b) y len(nil). No hay ningún término next(·). Pulsa ▶ para la primera ronda.'));
+  states.push(snapshot(0, [], [], 'sigue', sc === 'cerrada' ? (en ? 'Query terms: a, next(a), next(next(a)) = nil, len(a) and len(nil). Press ▶ for the first E-matching round.' : 'Términos de la consulta: a, next(a), next(next(a)) = nil, len(a) y len(nil). Pulsa ▶ para la primera ronda de E-matching.') : (en ? 'Query terms: b, nil, len(b) and len(nil). No next(·) term exists. Press ▶ for the first round.' : 'Términos de la consulta: b, nil, len(b) y len(nil). No hay ningún término next(·). Pulsa ▶ para la primera ronda.')));
   const skippedNil = new Set<number>();
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     // coincidencias del patrón sobre los términos actuales (módulo las igualdades de las clases)
@@ -432,21 +433,23 @@ export function ematchTrace(sc: Scenario, pat: PatternKey): QState[] {
     const instPrefix = chain.findIndex((i) => cl[i].inst === null);
     const reachedNil = instPrefix >= 0 && cl[chain[instPrefix]].isNil;
     const names = (xs: number[]) => xs.map((i) => cl[i].label).join(', ');
-    const desc =
+    const desc = en ?
+      (newInst.length ? `Round ${round}: ${newInst.length === 1 ? 'one new instance' : `${newInst.length} new instances`} (x := ${names(newInst)}).` : `Round ${round}: no new match.`) +
+      (skipped.length ? ' Match x := nil is skipped: guard nil ≠ nil is false and the instance adds nothing.' : '') :
       (newInst.length ? `Ronda ${round}: ${newInst.length === 1 ? 'una instancia nueva' : `${newInst.length} instancias nuevas`} (x := ${names(newInst)}).` : `Ronda ${round}: ninguna coincidencia nueva.`) +
       (skipped.length ? ' La coincidencia x := nil se descarta: su guarda nil ≠ nil es falsa y la instancia no aporta nada.' : '');
     if (sc === 'cerrada' && reachedNil) {
       verdict = 'unsat';
-      text = `${desc} Con len(nil) = 0 y las dos instancias, len(next(a)) = 1 y len(a) = 2, que contradice len(a) ≠ 2: unsat.`;
+      text = en ? `${desc} With len(nil) = 0 and both instances, len(next(a)) = 1 and len(a) = 2, contradicting len(a) ≠ 2: unsat.` : `${desc} Con len(nil) = 0 y las dos instancias, len(next(a)) = 1 y len(a) = 2, que contradice len(a) ≠ 2: unsat.`;
     } else if (newInst.length === 0) {
       verdict = 'unknown';
-      text = `${desc} E-matching se ha saturado sin contradicción, pero eso no demuestra que el axioma se cumpla para todo x: Z3 responde unknown (cuantificadores incompletos).`;
+      text = en ? `${desc} E-matching saturated without contradiction, but this does not prove the axiom for every x: Z3 returns unknown (incomplete quantifiers).` : `${desc} E-matching se ha saturado sin contradicción, pero eso no demuestra que el axioma se cumpla para todo x: Z3 responde unknown (cuantificadores incompletos).`;
     } else if (round === MAX_ROUNDS) {
       verdict = 'bucle';
-      text = `${desc} Cada instancia crea un término len(next(·)) que vuelve a encajar con el patrón: la cadena no se cierra nunca. Z3 la corta por su umbral de generación y responde unknown.`;
+      text = en ? `${desc} Each instance creates a len(next(·)) term matching the pattern again: the chain never closes. Z3 stops at its generation threshold and returns unknown.` : `${desc} Cada instancia crea un término len(next(·)) que vuelve a encajar con el patrón: la cadena no se cierra nunca. Z3 la corta por su umbral de generación y responde unknown.`;
     } else {
       const created = newInst.map((i) => cl[cl[i].next!].label);
-      text = `${desc} Términos nuevos: len(${created.join('), len(')}).`;
+      text = `${desc} ${en ? 'New terms' : 'Términos nuevos'}: len(${created.join('), len(')}).`;
     }
     states.push(snapshot(round, newInst, skipped, verdict, text));
     if (verdict !== 'sigue') break;
@@ -455,7 +458,8 @@ export function ematchTrace(sc: Scenario, pat: PatternKey): QState[] {
 }
 
 /** MBQI esquemático: modelo candidato (valores libres por defecto: len el menor entero válido, next → nil), comprobación del axioma e instancia donde falla. */
-export function mbqiTrace(sc: Scenario): QState[] {
+export function mbqiTrace(sc: Scenario, locale: 'es' | 'en' = 'es'): QState[] {
+  const en = locale === 'en';
   const cl = initClasses(sc);
   const states: QState[] = [];
   for (let round = 1; round <= 10; round++) {
@@ -475,9 +479,9 @@ export function mbqiTrace(sc: Scenario): QState[] {
     const nilIdx = cl.findIndex((c) => c.isNil);
     lenOf.set(nilIdx, 0);
     if (v !== null) cl.forEach((_, i) => !lenOf.has(i) && lenOf.set(i, 0)); // valor por defecto de len
-    const model = cl.map((c, i) => ({ label: c.label, next: c.isNil ? 'nil (por defecto)' : c.next !== null ? cl[c.next].label : 'nil (por defecto)', len: lenOf.has(i) ? lenOf.get(i)! : null }));
+    const model = cl.map((c, i) => ({ label: c.label, next: c.isNil ? (en ? 'nil (default)' : 'nil (por defecto)') : c.next !== null ? cl[c.next].label : (en ? 'nil (default)' : 'nil (por defecto)'), len: lenOf.has(i) ? lenOf.get(i)! : null }));
     if (v === null) {
-      states.push({ round, classes: cl.map((c) => ({ ...c })), newInst: [], skipped: [], verdict: 'unsat', text: `Ronda ${round}: con las instancias ya añadidas, len(next(a)) = 1 y len(a) = 2, y la consulta exige len(a) ≠ 2. No hay modelo candidato: unsat.`, model, failing: null });
+      states.push({ round, classes: cl.map((c) => ({ ...c })), newInst: [], skipped: [], verdict: 'unsat', text: en ? `Round ${round}: existing instances imply len(next(a)) = 1 and len(a) = 2, but the query requires len(a) ≠ 2. No candidate model: unsat.` : `Ronda ${round}: con las instancias ya añadidas, len(next(a)) = 1 y len(a) = 2, y la consulta exige len(a) ≠ 2. No hay modelo candidato: unsat.`, model, failing: null });
       return states;
     }
     // comprobación del axioma en el modelo: primer elemento de la cadena donde falla
@@ -493,12 +497,12 @@ export function mbqiTrace(sc: Scenario): QState[] {
       }
     }
     if (failing === null) {
-      states.push({ round, classes: cl.map((c) => ({ ...c })), newInst: [], skipped: [], verdict: 'sat', text: `Ronda ${round}: el axioma se cumple en todos los elementos del modelo candidato (en nil, porque la guarda es falsa). MBQI acepta el modelo: sat.`, model, failing: null });
+      states.push({ round, classes: cl.map((c) => ({ ...c })), newInst: [], skipped: [], verdict: 'sat', text: en ? `Round ${round}: the axiom holds for every element of the candidate model (at nil because the guard is false). MBQI accepts the model: sat.` : `Ronda ${round}: el axioma se cumple en todos los elementos del modelo candidato (en nil, porque la guarda es falsa). MBQI acepta el modelo: sat.`, model, failing: null });
       return states;
     }
     const f = cl[failing];
     const nxVal = 1 + (lenOf.get(f.next ?? nilIdx) ?? 0);
-    const msg = `Ronda ${round}: en el modelo candidato, x = ${f.label} incumple el axioma: len(${f.label}) = ${lenOf.get(failing)}, pero 1 + len(next(${f.label})) = ${nxVal}` + (f.next === null ? ` (next(${f.label}) no aparece en ningún término y el modelo lo manda a nil por defecto).` : '.') + ` Se añade la instancia x := ${f.label}.`;
+    const msg = en ? `Round ${round}: in the candidate model, x = ${f.label} violates the axiom: len(${f.label}) = ${lenOf.get(failing)}, but 1 + len(next(${f.label})) = ${nxVal}` + (f.next === null ? ` (next(${f.label}) appears in no term and defaults to nil).` : '.') + ` Add instance x := ${f.label}.` : `Ronda ${round}: en el modelo candidato, x = ${f.label} incumple el axioma: len(${f.label}) = ${lenOf.get(failing)}, pero 1 + len(next(${f.label})) = ${nxVal}` + (f.next === null ? ` (next(${f.label}) no aparece en ningún término y el modelo lo manda a nil por defecto).` : '.') + ` Se añade la instancia x := ${f.label}.`;
     states.push({ round, classes: cl.map((c) => ({ ...c })), newInst: [failing], skipped: [], verdict: 'sigue', text: msg, model, failing });
     f.inst = round;
     if (f.lenGen === null) f.lenGen = round;

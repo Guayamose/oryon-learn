@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { px } from './lib';
 
 /* Dibujo de un grafo dirigido con aristas rectas o curvas (si existe la arista inversa). Compartido por los interactivos de m08-l19. */
@@ -34,6 +35,7 @@ export interface GraphSvgProps {
   selected?: number;
   onSelect?: (k: number) => void;
   ariaLabel: string;
+  locale?: Locale;
   narrow?: boolean;
   padX?: number;
   padY?: number;
@@ -41,7 +43,7 @@ export interface GraphSvgProps {
 
 const halo = { paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 4, strokeLinejoin: 'round' } as const;
 
-export default function GraphSvg({ width, height, pos, edges, nodes, edgeVis, selected = -1, onSelect, ariaLabel, narrow = false, padX, padY }: GraphSvgProps) {
+export default function GraphSvg({ width, height, pos, edges, nodes, edgeVis, selected = -1, onSelect, ariaLabel, locale = 'es', narrow = false, padX, padY }: GraphSvgProps) {
   const r = narrow ? 15 : 17;
   const px0 = padX ?? (narrow ? 26 : 34);
   const py0 = padY ?? (narrow ? 30 : 34);
@@ -115,7 +117,7 @@ export default function GraphSvg({ width, height, pos, edges, nodes, edgeVis, se
                 }}
                 tabIndex={0}
                 role="button"
-                aria-label={`Seleccionar la arista ${nodes[e.u]?.label}→${nodes[e.v]?.label}`}
+                aria-label={locale === 'en' ? `Select edge ${nodes[e.u]?.label}→${nodes[e.v]?.label}` : `Seleccionar la arista ${nodes[e.u]?.label}→${nodes[e.v]?.label}`}
               />
             )}
           </g>

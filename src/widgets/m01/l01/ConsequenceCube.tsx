@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english, translateParseError } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Toggle, Readout, Callout, RichText, ControlGroup, Tex } from '@/widgets/kit';
 import { parse, tex, evalF, varsOf, valuations, imp, not, C_TRUE, C_BAD, MATH_FONT, r2, type F, type Valuation } from './lib';
@@ -47,7 +49,8 @@ const pos = (v: Valuation): [number, number] => [r2(BX + (v.p ? SX : 0) + (v.r ?
 const CW = 84;
 const CH = 46;
 
-export default function ConsequenceCube() {
+export default function ConsequenceCube({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [preset, setPreset] = useState<PresetKey>('affirm');
   const [prem, setPrem] = useState<string[]>(PRESETS.affirm.prem);
   const [concl, setConcl] = useState(PRESETS.affirm.concl);
@@ -110,19 +113,19 @@ export default function ConsequenceCube() {
     }
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => choose('affirm')}
-      hint="Elige un argumento o escribe premisas y conclusión con $p, q, r$. Un vértice rojo es una valoración que cumple todas las premisas y no la conclusión."
+      hint={tr("Elige un argumento o escribe premisas y conclusión con $p, q, r$. Un vértice rojo es una valoración que cumple todas las premisas y no la conclusión.")}
       controls={
         <>
-          <Select label="Argumento" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
-          <ControlGroup title="Premisas $\Gamma$ (vacías si sobran)">
+          <Select label={tr("Argumento")} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: tr(PRESETS[k].label) }))} onChange={choose} />
+          <ControlGroup title={tr("Premisas $\\Gamma$ (vacías si sobran)")}>
             <div style={{ display: 'grid', gap: '0.3rem' }}>
               {prem.map((s, i) => (
                 <div key={i} style={{ minWidth: 0 }}>
                   <input
                     value={s}
-                    aria-label={`Premisa ${i + 1}`}
+                    aria-label={`${en ? "Premise" : "Premisa"} ${i + 1}`}
                     spellCheck={false}
                     onChange={(e) => {
                       const next = [...prem];
@@ -131,46 +134,46 @@ export default function ConsequenceCube() {
                     }}
                     style={{ ...inputStyle(!!parsedPrem[i] && !parsedPrem[i]!.ok, PCOL[i]), opacity: useDeduct && i === lastIdx ? 0.45 : 1 }}
                   />
-                  {parsedPrem[i] && !parsedPrem[i]!.ok && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--danger-ink)' }}>{(parsedPrem[i] as { msg: string }).msg}</div>}
+                  {parsedPrem[i] && !parsedPrem[i]!.ok && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--danger-ink)' }}>{en ? translateParseError((parsedPrem[i] as { msg: string }).msg) : (parsedPrem[i] as { msg: string }).msg}</div>}
                 </div>
               ))}
             </div>
           </ControlGroup>
-          <ControlGroup title="Conclusión $\psi$">
-            <input value={concl} aria-label="Conclusión" spellCheck={false} onChange={(e) => setConcl(e.target.value)} style={inputStyle(!!parsedConcl && !parsedConcl.ok, CCOL)} />
-            {parsedConcl && !parsedConcl.ok && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--danger-ink)' }}>{parsedConcl.msg}</div>}
+          <ControlGroup title={tr("Conclusión $\\psi$")}>
+            <input value={concl} aria-label={tr("Conclusión")} spellCheck={false} onChange={(e) => setConcl(e.target.value)} style={inputStyle(!!parsedConcl && !parsedConcl.ok, CCOL)} />
+            {parsedConcl && !parsedConcl.ok && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--danger-ink)' }}>{en ? translateParseError(parsedConcl.msg) : parsedConcl.msg}</div>}
           </ControlGroup>
-          <Toggle label="Teorema de la deducción: pasar la última premisa a la conclusión" checked={useDeduct} onChange={setDeduct} disabled={!canDeduct} />
+          <Toggle label={tr("Teorema de la deducción: pasar la última premisa a la conclusión")} checked={useDeduct} onChange={setDeduct} disabled={!canDeduct} />
         </>
       }
       readouts={
         <>
-          <Readout label="Modelos de $\Gamma$" value={`${nModels} de 8`} />
-          <Readout label="Modelos de la conclusión" value={goal ? `${nGoal} de 8` : '?'} />
-          <Readout label="Contraejemplos" value={goal ? String(counters.length) : '?'} color={counters.length ? C_BAD : undefined} emphasis />
-          {goal && <Readout label="$\Gamma \cup \{\lnot\psi\}$ es" value={counters.length ? 'satisfacible' : 'insatisfacible'} />}
+          <Readout label={tr("Modelos de $\\Gamma$")} value={`${nModels} ${en ? "of" : "de"} 8`} />
+          <Readout label={tr("Modelos de la conclusión")} value={goal ? `${nGoal} ${en ? "of" : "de"} 8` : '?'} />
+          <Readout label={tr("Contraejemplos")} value={goal ? String(counters.length) : '?'} color={counters.length ? C_BAD : undefined} emphasis />
+          {goal && <Readout label={tr("$\\Gamma \\cup \\{\\lnot\\psi\\}$ es")} value={counters.length ? tr("satisfacible") : tr("insatisfacible")} />}
           {goal && nModels === 0 && (
             <Callout tone="warn">
-              <RichText text="Las premisas no tienen ningún modelo: son inconsistentes. No hay contraejemplo posible, así que se sigue **cualquier** conclusión." />
+              <RichText text={tr("Las premisas no tienen ningún modelo: son inconsistentes. No hay contraejemplo posible, así que se sigue **cualquier** conclusión.")} />
             </Callout>
           )}
           {goal && nModels > 0 && gammaTex.length === 0 && entails && (
             <Callout tone="good">
-              <RichText text="Sin premisas, $\models \psi$ dice que $\psi$ vale en las 8 valoraciones: es una tautología." />
+              <RichText text={tr("Sin premisas, $\\models \\psi$ dice que $\\psi$ vale en las 8 valoraciones: es una tautología.")} />
             </Callout>
           )}
           {goal && counters.length > 0 && (
             <Callout tone="warn">
-              <RichText text={`No se sigue. Contraejemplo: ${VARS.map((x) => `$${x} = ${counters[0].v[x] ? 1 : 0}$`).join(', ')}.`} />
+              <RichText text={`${en ? "Does not follow. Counterexample:" : "No se sigue. Contraejemplo:"} ${VARS.map((x) => `$${x} = ${counters[0].v[x] ? 1 : 0}$`).join(', ')}.`} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ fontSize: '1.05rem', textAlign: 'center', minHeight: '2rem', overflowX: 'auto', overflowY: 'hidden', color: entails ? 'var(--ink)' : 'var(--ink)' }}>
-        {goal ? <Tex>{judgement}</Tex> : <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-3)' }}>Escribe una conclusión.</span>}
+        {goal ? <Tex>{judgement}</Tex> : <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-3)' }}>{""}{tr("Escribe una conclusión.")}{""}</span>}
       </div>
-      <svg viewBox="0 0 400 300" width="100%" role="img" aria-label="Las ocho valoraciones de p, q y r como vértices de un cubo" style={{ display: 'block', maxWidth: 560, margin: '0 auto' }}>
+      <svg viewBox="0 0 400 300" width="100%" role="img" aria-label={tr("Las ocho valoraciones de p, q y r como vértices de un cubo")} style={{ display: 'block', maxWidth: 560, margin: '0 auto' }}>
         {/* aristas del cubo: valoraciones que difieren en una variable */}
         {edges.map(([a, b], i) => {
           const [x1, y1] = pos(a);
@@ -221,18 +224,16 @@ export default function ConsequenceCube() {
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 1rem', margin: '0.2rem 0.2rem 0', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
         <span>
           <span style={{ display: 'inline-block', width: 12, height: 10, borderRadius: 3, background: `color-mix(in srgb, ${C_TRUE} 30%, var(--surface))`, border: `1.5px solid ${C_TRUE}`, marginRight: 5, verticalAlign: '-1px' }} />
-          modelo de las premisas
-        </span>
+          {""}{tr("modelo de las premisas")}{"\n        "}</span>
         <span>
           <span style={{ display: 'inline-block', width: 12, height: 10, borderRadius: 3, background: 'color-mix(in srgb, var(--danger-ink) 18%, var(--surface))', border: `1.5px solid ${C_BAD}`, marginRight: 5, verticalAlign: '-1px' }} />
-          contraejemplo
-        </span>
-        <span>etiqueta: valores de p, q, r; cuadrados: premisas (lleno = se cumple); rombo: conclusión</span>
+          {""}{tr("contraejemplo")}{"\n        "}</span>
+        <span>{""}{tr("etiqueta: valores de p, q, r; cuadrados: premisas (lleno = se cumple); rombo: conclusión")}{""}</span>
       </div>
       {goal && (
         <div style={{ marginTop: '0.45rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
           <RichText
-            text={`Refutación: $${refutation}$ ${counters.length ? 'tiene modelos (los vértices rojos)' : 'no tiene ningún modelo'}, así que la consecuencia ${counters.length ? 'falla' : 'vale'}.`}
+            text={`${en ? "Refutation" : "Refutación"}: ${refutation}$ ${counters.length ? tr("tiene modelos (los vértices rojos)") : tr("no tiene ningún modelo")}, ${en ? "so the consequence" : "así que la consecuencia"} ${counters.length ? tr("falla") : tr("vale")}.`}
           />
         </div>
       )}

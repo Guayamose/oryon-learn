@@ -63,7 +63,8 @@ function evaluate(means: number[], mode: Mode): Part[] {
 const setText = (mask: number, side: 0 | 1) =>
   LEVELS.filter((_, k) => ((mask >> k) & 1) === (side === 0 ? 1 : 0)).join(', ');
 
-export default function CategoricalOrder() {
+export default function CategoricalOrder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(560, 260);
   const [mode, setMode] = useState<Mode>('reg');
@@ -117,35 +118,35 @@ export default function CategoricalOrder() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra verticalmente la media de cualquier nivel. Toca un punto de la gráfica de abajo para ver esa partición."
+      hint={en ? "Drag any level’s mean vertically. Click a point in the lower chart to see that partition." : "Arrastra verticalmente la media de cualquier nivel. Toca un punto de la gráfica de abajo para ver esa partición."}
       controls={
         <>
           <Segmented
-            label="Objetivo"
+            label={en ? "Objective" : "Objetivo"}
             value={mode}
             onChange={(v) => {
               setMode(v);
               setPick(null);
             }}
             options={[
-              { value: 'reg', label: 'Regresión' },
-              { value: 'bin', label: 'Binario (Gini)' },
+              { value: 'reg', label: en ? "Regression" : "Regresión" },
+              { value: 'bin', label: en ? "Binary (Gini)" : "Binario (Gini)" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Particiones: todas / ordenadas" value={`${parts.length} / ${K - 1}`} />
-          <Readout label={mode === 'reg' ? 'Mejor ganancia (por ejemplo)' : 'Mejor reducción de Gini'} value={num(best.gain, 4)} emphasis />
-          <Readout label="¿La mejor es ordenada?" value={okOrdered ? (best.ordered ? 'sí' : 'sí, empatada') : 'no'} color={okOrdered ? 'var(--accent)' : 'var(--viz-8)'} />
-          <Readout label="Puesto de la mostrada" value={`${rank} de ${parts.length}`} />
+          <Readout label={en ? "Partitions: all / ordered" : "Particiones: todas / ordenadas"} value={`${parts.length} / ${K - 1}`} />
+          <Readout label={mode === 'reg' ? (en ? 'Best gain (per example)' : 'Mejor ganancia (por ejemplo)') : (en ? 'Best Gini reduction' : 'Mejor reducción de Gini')} value={num(best.gain, 4)} emphasis />
+          <Readout label={en ? "Is the best ordered?" : "¿La mejor es ordenada?"} value={okOrdered ? (best.ordered ? (en ? 'yes' : 'sí') : (en ? 'yes, tied' : 'sí, empatada')) : 'no'} color={okOrdered ? 'var(--accent)' : 'var(--viz-8)'} />
+          <Readout label={en ? "Rank of displayed partition" : "Puesto de la mostrada"} value={`${rank} ${en ? 'of' : 'de'} ${parts.length}`} />
           <Callout tone={okOrdered ? 'good' : 'warn'}>
             <RichText
               text={
                 okOrdered
-                  ? `Ordena los niveles por ${mode === 'reg' ? 'su media' : 'su proporción de positivos'}: ${sorted.map((k) => LEVELS[k]).join(' < ')}. La mejor de las ${parts.length} particiones corta esa lista en un punto: basta probar ${K - 1}.`
-                  : 'La mejor partición no respeta el orden: esto no debería ocurrir nunca.'
+                  ? (en ? `Sort levels by ${mode === 'reg' ? 'their mean' : 'their positive fraction'}: ${sorted.map((k) => LEVELS[k]).join(' < ')}. The best of ${parts.length} partitions cuts this list at one point: testing ${K - 1} suffices.` : `Ordena los niveles por ${mode === 'reg' ? 'su media' : 'su proporción de positivos'}: ${sorted.map((k) => LEVELS[k]).join(' < ')}. La mejor de las ${parts.length} particiones corta esa lista en un punto: basta probar ${K - 1}.`)
+                  : (en ? 'The best partition does not respect the order: this should never happen.' : 'La mejor partición no respeta el orden: esto no debería ocurrir nunca.')
               }
             />
           </Callout>
@@ -154,7 +155,7 @@ export default function CategoricalOrder() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={mode === 'reg' ? 'Media de $y$ en cada nivel (área del punto ∝ $n_k$); color: lado de la partición mostrada' : 'Proporción de positivos en cada nivel (área ∝ $n_k$); color: lado de la partición mostrada'} />
+          <RichText text={mode === 'reg' ? (en ? "Mean $y$ at each level (point area ∝ $n_k$); color: side of displayed partition" : "Media de $y$ en cada nivel (área del punto ∝ $n_k$); color: lado de la partición mostrada") : (en ? "Positive fraction at each level (area ∝ $n_k$); color: side of displayed partition" : "Proporción de positivos en cada nivel (área ∝ $n_k$); color: lado de la partición mostrada")} />
         </div>
         <svg
           ref={svgRef}
@@ -162,7 +163,7 @@ export default function CategoricalOrder() {
           width={W}
           height={H1}
           role="img"
-          aria-label="Medias por nivel, arrastrables"
+          aria-label={en ? "Draggable means by level" : "Medias por nivel, arrastrables"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none' }}
           onPointerMove={onMove}
           onPointerUp={() => setDrag(-1)}
@@ -190,7 +191,7 @@ export default function CategoricalOrder() {
                 }}
                 role="slider"
                 tabIndex={0}
-                aria-label={`media del nivel ${name}`}
+                aria-label={`${en ? 'mean of level' : 'media del nivel'} ${name}`}
                 aria-valuenow={means[k]}
                 onKeyDown={(e) => {
                   const d = e.key === 'ArrowUp' ? 0.05 * yMax : e.key === 'ArrowDown' ? -0.05 * yMax : 0;
@@ -220,9 +221,9 @@ export default function CategoricalOrder() {
           {shown.ordered ? ' (ordenada)' : ''}
         </div>
         <div style={{ ...panelTitle, marginTop: 6 }}>
-          <RichText text={`Las ${parts.length} particiones binarias, de mayor a menor ganancia; anillo: respeta el orden de las medias`} />
+          <RichText text={en ? `All ${parts.length} binary partitions, ordered by decreasing gain; ring: follows mean order` : `Las ${parts.length} particiones binarias, de mayor a menor ganancia; anillo: respeta el orden de las medias`} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H2}`} width={W} height={H2} role="img" aria-label="Ganancia de todas las particiones" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H2}`} width={W} height={H2} role="img" aria-label={en ? "Gain of all partitions" : "Ganancia de todas las particiones"} style={{ display: 'block', maxWidth: '100%' }}>
           <line x1={m.l} x2={W - m.r} y1={ry(0)} y2={ry(0)} stroke="var(--viz-axis)" strokeWidth={1.2} />
           <SvgText x={m.l - 5} y={ry(0) + 4} anchor="end" size={10.5} weight={400} color="var(--viz-text)" halo={false}>
             0
@@ -244,9 +245,9 @@ export default function CategoricalOrder() {
         </svg>
         <Legend
           items={[
-            { label: 'izquierda en la partición mostrada', color: L_COL, kind: 'dot' },
-            { label: 'derecha', color: R_COL, kind: 'dot' },
-            { label: 'partición ordenada (una de las 5)', color: 'var(--accent)', kind: 'dot' },
+            { label: en ? "left in displayed partition" : "izquierda en la partición mostrada", color: L_COL, kind: 'dot' },
+            { label: en ? "right" : "derecha", color: R_COL, kind: 'dot' },
+            { label: en ? "ordered partition (one of 5)" : "partición ordenada (una de las 5)", color: 'var(--accent)', kind: 'dot' },
           ]}
         />
       </div>

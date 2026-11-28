@@ -72,7 +72,8 @@ const VIEWS = {
   side: { az: 45, el: -54.74 },
 };
 
-export default function OrthogonalRotation() {
+export default function OrthogonalRotation({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [pk, setPk] = useState<PopKey>('normal');
   const [az, setAz] = useState(VIEWS.free.az);
@@ -216,20 +217,20 @@ export default function OrthogonalRotation() {
   const baseColor = 'var(--viz-1)';
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra la nube para girarla: la normal es una bola, igual desde cualquier lado; la exponencial no. Mueve la franja de $\bar X$ (naranja) y mira si la distribución de $S^2$ dentro de ella cambia."
+      hint={en ? 'Drag the cloud to rotate it: the normal is a ball, equal from every side; the exponential is not. Move the orange $\\bar X$ band and see whether the distribution of $S^2$ inside changes.' : 'Arrastra la nube para girarla: la normal es una bola, igual desde cualquier lado; la exponencial no. Mueve la franja de $\\bar X$ (naranja) y mira si la distribución de $S^2$ dentro de ella cambia.'}
       controls={
         <>
-          <Segmented label="Población de cada $X_i$ (media 0, varianza 1)" value={pk} options={OPTIONS} onChange={setPk} />
-          <Slider label="Centro de la franja de $\bar X$" value={cen} min={-1.2} max={1.2} step={0.02} onChange={setCen} format={(v) => num(v, 2)} />
-          <Slider label="Azimut" value={az} min={-180} max={180} step={1} onChange={setAz} format={(v) => `${Math.round(v)}°`} />
-          <Slider label="Elevación" value={el} min={-89} max={89} step={1} onChange={setEl} format={(v) => `${Math.round(v)}°`} />
+          <Segmented label={en ? 'Population of each $X_i$ (mean 0, variance 1)' : 'Población de cada $X_i$ (media 0, varianza 1)'} value={pk} options={en ? OPTIONS.map(({ value }) => ({ value, label: ({ normal: 'Normal', exp: 'Exponential', unif: 'Uniform' } as Record<PopKey, string>)[value] })) : OPTIONS} onChange={setPk} />
+          <Slider label={en ? 'Center of $\\bar X$ band' : 'Centro de la franja de $\\bar X$'} value={cen} min={-1.2} max={1.2} step={0.02} onChange={setCen} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Azimuth' : 'Azimut'} value={az} min={-180} max={180} step={1} onChange={setAz} format={(v) => `${Math.round(v)}°`} />
+          <Slider label={en ? 'Elevation' : 'Elevación'} value={el} min={-89} max={89} step={1} onChange={setEl} format={(v) => `${Math.round(v)}°`} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setView(VIEWS.free)}>Vista libre</Button>
-            <Button onClick={() => setView(VIEWS.along)}>A lo largo de la diagonal</Button>
-            <Button onClick={() => setView(VIEWS.side)}>Diagonal vertical</Button>
+            <Button onClick={() => setView(VIEWS.free)}>{en ? 'Free view' : 'Vista libre'}</Button>
+            <Button onClick={() => setView(VIEWS.along)}>{en ? 'Along the diagonal' : 'A lo largo de la diagonal'}</Button>
+            <Button onClick={() => setView(VIEWS.side)}>{en ? 'Vertical diagonal' : 'Diagonal vertical'}</Button>
           </div>
         </>
       }
@@ -237,19 +238,19 @@ export default function OrthogonalRotation() {
         <>
           <Readout label="$\mathrm{corr}(\bar X, S^2)$" value={num(stats.rho, 3)} />
           <Readout label="$\mathrm{corr}((\bar X-\mu)^2, S^2)$" value={num(stats.rho2, 3)} emphasis />
-          <Readout label="Media de $S^2$ dentro / fuera de la franja" value={nIn ? `${num(stats.mIn, 2)} / ${num(stats.mOut, 2)}` : 'n/d'} />
-          <Readout label="Distancia $D$ de Kolmogorov (dentro frente a fuera)" value={nIn ? `${num(stats.ks, 3)} (umbral 5 %: ${num(ksCrit, 3)})` : 'n/d'} />
-          <Readout label="Puntos en la franja" value={`${nIn} de ${N}`} />
+          <Readout label={en ? 'Mean $S^2$ inside / outside the band' : 'Media de $S^2$ dentro / fuera de la franja'} value={nIn ? `${num(stats.mIn, 2)} / ${num(stats.mOut, 2)}` : en ? 'n/a' : 'n/d'} />
+          <Readout label={en ? 'Kolmogorov distance $D$ (inside versus outside)' : 'Distancia $D$ de Kolmogorov (dentro frente a fuera)'} value={nIn ? `${num(stats.ks, 3)} (${en ? '5 % threshold' : 'umbral 5 %'}: ${num(ksCrit, 3)})` : en ? 'n/a' : 'n/d'} />
+          <Readout label={en ? 'Points in the band' : 'Puntos en la franja'} value={`${nIn} ${en ? 'of' : 'de'} ${N}`} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`${N} muestras $(X_1, X_2, X_3)$ como puntos de $\\R^3$`} />
+            <RichText text={en ? `${N} samples $(X_1, X_2, X_3)$ as points in $\\R^3$` : `${N} muestras $(X_1, X_2, X_3)$ como puntos de $\\R^3$`} />
           </div>
           <div ref={refL} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} role="img" aria-label="Nube de muestras de tamaño 3 en el espacio, con la diagonal (1,1,1) y la franja de la media" style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'grab', background: 'var(--viz-surface)', borderRadius: 6 }}>
+            <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} role="img" aria-label={en ? 'Cloud of size-3 samples in space, with diagonal (1,1,1) and mean band' : 'Nube de muestras de tamaño 3 en el espacio, con la diagonal (1,1,1) y la franja de la media'} style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'grab', background: 'var(--viz-surface)', borderRadius: 6 }}>
               <rect x={0} y={0} width={size} height={size} fill="transparent" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} />
               <g style={{ pointerEvents: 'none' }}>
                 {[0, 1, 2].map((k) => (
@@ -280,19 +281,19 @@ export default function OrthogonalRotation() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'muestras en la franja de $\\bar X$', color: hlColor, kind: 'dot' },
-                { label: 'resto de muestras', color: baseColor, kind: 'dot' },
-                { label: 'diagonal: $\\bar X$ crece a lo largo de ella', color: 'var(--viz-7)', kind: 'line' },
+                { label: en ? 'samples in the $\\bar X$ band' : 'muestras en la franja de $\\bar X$', color: hlColor, kind: 'dot' },
+                { label: en ? 'remaining samples' : 'resto de muestras', color: baseColor, kind: 'dot' },
+                { label: en ? 'diagonal: $\\bar X$ increases along it' : 'diagonal: $\\bar X$ crece a lo largo de ella', color: 'var(--viz-7)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cada muestra: $\bar X$ (horizontal) frente a $S^2$ (vertical)" />
+            <RichText text={en ? 'Each sample: $\\bar X$ (horizontal) versus $S^2$ (vertical)' : 'Cada muestra: $\\bar X$ (horizontal) frente a $S^2$ (vertical)'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-2, 2, 4)} yTicks={linearTicks(0, yTop, 3)} xLabel="media muestral" yLabel="varianza muestral (eje cortado en 6)" ariaLabel="Dispersión de la media y la varianza muestrales">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-2, 2, 4)} yTicks={linearTicks(0, yTop, 3)} xLabel={en ? 'sample mean' : 'media muestral'} yLabel={en ? 'sample variance (axis cut at 6)' : 'varianza muestral (eje cortado en 6)'} ariaLabel={en ? 'Scatterplot of sample mean and variance' : 'Dispersión de la media y la varianza muestrales'}>
               <rect x={sxB(lo)} y={mB.t} width={Math.max(1, sxB(hi) - sxB(lo))} height={hB - mB.b - mB.t} fill={hlColor} fillOpacity={0.12} />
               {Array.from({ length: N }, (_, i) => (
                 <circle key={i} cx={sxB(data.xbar[i])} cy={syB(Math.min(data.s2[i], yTop))} r={1.9} fill={inSlab(i) ? hlColor : baseColor} fillOpacity={inSlab(i) ? 0.85 : 0.35} />
@@ -300,10 +301,10 @@ export default function OrthogonalRotation() {
             </Frame>
           </div>
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text="Distribución de $S^2$ dentro de la franja y fuera" />
+            <RichText text={en ? 'Distribution of $S^2$ inside and outside the band' : 'Distribución de $S^2$ dentro de la franja y fuera'} />
           </div>
           <div ref={refC} style={{ minWidth: 0 }}>
-            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(0, yTop, 6)} yTicks={linearTicks(0, yMaxC, 3)} xLabel="varianza muestral S²" yLabel="densidad" ariaLabel="Histogramas de la varianza muestral dentro y fuera de la franja">
+            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(0, yTop, 6)} yTicks={linearTicks(0, yMaxC, 3)} xLabel={en ? 'sample variance S²' : 'varianza muestral S²'} yLabel={en ? 'density' : 'densidad'} ariaLabel={en ? 'Sample variance histograms inside and outside the band' : 'Histogramas de la varianza muestral dentro y fuera de la franja'}>
               {hIn.map((d, i) => (
                 <rect key={i} x={sxC(i * bw)} y={syC(d)} width={Math.max(0.5, sxC((i + 1) * bw) - sxC(i * bw) - 0.8)} height={Math.max(0, syC(0) - syC(d))} fill={hlColor} fillOpacity={0.5} />
               ))}
@@ -314,9 +315,9 @@ export default function OrthogonalRotation() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$S^2$ dentro de la franja', color: hlColor, kind: 'area' },
-                { label: '$S^2$ fuera de la franja', color: baseColor, kind: 'line' },
-                ...(pk === 'normal' ? [{ label: 'teoría: $S^2 \\sim \\mathrm{Exp}(1)$ (n = 3)', color: 'var(--ink)', kind: 'dash' as const }] : []),
+                { label: en ? '$S^2$ inside the band' : '$S^2$ dentro de la franja', color: hlColor, kind: 'area' },
+                { label: en ? '$S^2$ outside the band' : '$S^2$ fuera de la franja', color: baseColor, kind: 'line' },
+                ...(pk === 'normal' ? [{ label: en ? 'theory: $S^2 \\sim \\mathrm{Exp}(1)$ (n = 3)' : 'teoría: $S^2 \\sim \\mathrm{Exp}(1)$ (n = 3)', color: 'var(--ink)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>

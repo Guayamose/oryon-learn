@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Toggle, Readout, Player, Legend, Callout, RichText, useStepper, useWidth, useNarrow, r2 } from '@/widgets/kit';
 import { useReducedMotion } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 1 de m01-l05: fichas de dominó que caen o se detienen.
@@ -27,7 +28,8 @@ const pow2Gt = (n: number) => 2 ** n > n * n;
 /** el paso «2ⁿ > n² ⇒ 2ⁿ⁺¹ > (n+1)²» tiene demostración general (2ⁿ⁺¹ > 2n² ≥ (n+1)²) solo si n ≥ 3 */
 const pow2StepProven = (n: number) => n >= 3;
 
-export default function DominoChain({ initialMode = 'esquema' }: { initialMode?: Mode }) {
+export default function DominoChain({ initialMode = 'esquema', locale = 'es' }: { initialMode?: Mode; locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>(initialMode);
   const [base, setBase] = useState(true);
   const [broken, setBroken] = useState<boolean[]>(() => Array.from({ length: N - 1 }, (_, i) => i === 8));
@@ -103,6 +105,19 @@ export default function DominoChain({ initialMode = 'esquema' }: { initialMode?:
     else status = { tone: 'info', text: `Con $n + 1 = ${horses}$ el argumento funciona: $A \\cap B$ tiene ${horses - 2} caballo${horses - 2 === 1 ? '' : 's'} que transmite${horses - 2 === 1 ? '' : 'n'} el color. Pero este enlace solo sirve si ya cayó $P(${horses - 1})$, y la cadena se rompió antes, en $P(1) \\Rightarrow P(2)$.` };
   }
 
+  if (en) {
+    if (mode === 'esquema') {
+      if (!base) status = { tone: 'warn', text: 'Without a base case no one pushes the first domino: proved steps prove nothing. (All links $P(n) \\Rightarrow P(n+1)$ for “$n = n + 1$” are true, but the statement is false.)' };
+      else if (lastIdx < N - 1) status = { tone: 'warn', text: `The chain stops at $P(${lastIdx})$: there is no proof of $P(${lastIdx + 1})$ or any subsequent case, even if it may be true. Checking many cases is not enough either: $n^2 + n + 41$ is prime for $0 \\le n \\le 39$ and composite for $n = 40$.` };
+      else status = { tone: 'good', text: 'The base case and all steps hold: all dominoes fall. With infinitely many dominoes, that is exactly the induction principle.' };
+    } else if (mode === 'potencias') {
+      if (!pow2Gt(n0)) status = { tone: 'warn', text: `The base case is false: $2^{${n0}} = ${2 ** n0} \\not> ${n0 * n0} = ${n0}^2$. The first domino is not even standing to be pushed.` };
+      else if (n0 < 3) status = { tone: 'warn', text: `$P(${n0})$ is true, but the step argument ($2^{n+1} > 2n^2 \\ge (n+1)^2$) only applies if $n \\ge 3$. The chain stops at $P(${lastIdx})$.` };
+      else status = { tone: 'good', text: `The base case is true and the step valid for every $n \\ge ${n0}$: this proves $2^n > n^2$ for all $n \\ge ${n0}$.${n0 > 5 ? ' (With $n_0 = 5$ you prove more.)' : ''}` };
+    } else if (horses === 2) status = { tone: 'warn', text: 'With $n + 1 = 2$, $A = \\{1\\}$ and $B = \\{2\\}$ share no horse: nothing forces horses 1 and 2 to have the same color. The link $P(1) \\Rightarrow P(2)$ is false and the chain stops at $P(1)$: no other domino falls.' };
+    else status = { tone: 'info', text: `With $n + 1 = ${horses}$ the argument works: $A \\cap B$ has ${horses - 2} horse${horses - 2 === 1 ? '' : 's'} that transmit${horses - 2 === 1 ? 's' : ''} the color. But this link only works if $P(${horses - 1})$ has already fallen, and the chain broke earlier, at $P(1) \\Rightarrow P(2)$.` };
+  }
+
   const onReset = () => {
     setMode(initialMode);
     setBase(true);
@@ -120,33 +135,34 @@ export default function DominoChain({ initialMode = 'esquema' }: { initialMode?:
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={onReset}
-      hint={mode === 'esquema' ? 'Pulsa en el hueco entre dos fichas para romper o reparar ese paso y reproduce la caída.' : mode === 'potencias' ? 'Mueve el caso base $n_0$ y reproduce: ¿dónde tiene que empezar la cadena?' : 'Cambia el número de caballos y mira el solapamiento de $A$ y $B$.'}
+      hint={en ? (mode === 'esquema' ? 'Select the gap between dominoes to break or repair that step, then play the fall.' : mode === 'potencias' ? 'Move the base case $n_0$ and play: where must the chain start?' : 'Change the number of horses and inspect the overlap of $A$ and $B$.') : mode === 'esquema' ? 'Pulsa en el hueco entre dos fichas para romper o reparar ese paso y reproduce la caída.' : mode === 'potencias' ? 'Mueve el caso base $n_0$ y reproduce: ¿dónde tiene que empezar la cadena?' : 'Cambia el número de caballos y mira el solapamiento de $A$ y $B$.'}
       controls={
         <>
           <Segmented
-            label="Escenario"
+            label={en ? 'Scenario' : 'Escenario'}
             options={[
-              { value: 'esquema', label: 'Esquema' },
+              { value: 'esquema', label: en ? 'Diagram' : 'Esquema' },
               { value: 'potencias', label: '$2^n > n^2$' },
-              { value: 'caballos', label: 'Caballos' },
+              { value: 'caballos', label: en ? 'Horses' : 'Caballos' },
             ]}
             value={mode}
             onChange={(v) => setMode(v as Mode)}
           />
-          {mode === 'esquema' && <Toggle label="Caso base $P(0)$ demostrado" checked={base} onChange={setBase} />}
-          {mode === 'potencias' && <Slider label="Caso base $n_0$" value={n0} min={0} max={9} step={1} onChange={setN0} format={(v) => String(v)} color={FALLEN} />}
-          {mode === 'caballos' && <Slider label="Caballos $n + 1$" value={horses} min={2} max={7} step={1} onChange={setHorses} format={(v) => String(v)} color={FALLEN} />}
-          <Player stepper={stepper} label={(s) => (s === 0 ? 'en pie' : `t = ${s}`)} />
+          {mode === 'esquema' && <Toggle label={en ? 'Base case $P(0)$ proved' : 'Caso base $P(0)$ demostrado'} checked={base} onChange={setBase} />}
+          {mode === 'potencias' && <Slider label={en ? 'Base case $n_0$' : 'Caso base $n_0$'} value={n0} min={0} max={9} step={1} onChange={setN0} format={(v) => String(v)} color={FALLEN} />}
+          {mode === 'caballos' && <Slider label={en ? 'Horses $n + 1$' : 'Caballos $n + 1$'} value={horses} min={2} max={7} step={1} onChange={setHorses} format={(v) => String(v)} color={FALLEN} />}
+          <Player locale={locale} stepper={stepper} label={(s) => (s === 0 ? (en ? 'standing' : 'en pie') : `t = ${s}`)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Fichas que caen" value={fallCount === 0 ? 'ninguna' : fallCount === 1 ? `solo P(${nOf(startIdx)})` : `${fallCount}, de P(${nOf(startIdx)}) a P(${nOf(lastIdx)})`} emphasis />
-          <Readout label="Primer caso sin demostrar" value={firstUnproven >= N ? 'ninguno (en pantalla)' : `P(${nOf(firstUnproven)})`} />
-          {mode === 'potencias' && <Readout label={`$P(n_0)$: $2^{${n0}}$ frente a $${n0}^2$`} value={`${2 ** n0} ${pow2Gt(n0) ? '>' : '≤'} ${n0 * n0}`} />}
-          {mode === 'potencias' && <Readout label="Bajo cada ficha" value="2ⁿ, n² y si P(n) es cierto" />}
+          <Readout label={en ? 'Falling dominoes' : 'Fichas que caen'} value={fallCount === 0 ? (en ? 'none' : 'ninguna') : fallCount === 1 ? `${en ? 'only' : 'solo'} P(${nOf(startIdx)})` : `${fallCount}, ${en ? 'from' : 'de'} P(${nOf(startIdx)}) ${en ? 'to' : 'a'} P(${nOf(lastIdx)})`} emphasis />
+          <Readout label={en ? 'First unproved case' : 'Primer caso sin demostrar'} value={firstUnproven >= N ? (en ? 'none (on screen)' : 'ninguno (en pantalla)') : `P(${nOf(firstUnproven)})`} />
+          {mode === 'potencias' && <Readout label={`$P(n_0)$: $2^{${n0}}$ ${en ? 'versus' : 'frente a'} $${n0}^2$`} value={`${2 ** n0} ${pow2Gt(n0) ? '>' : '≤'} ${n0 * n0}`} />}
+          {mode === 'potencias' && <Readout label={en ? 'Below each domino' : 'Bajo cada ficha'} value={en ? '2ⁿ, n² and whether P(n) is true' : '2ⁿ, n² y si P(n) es cierto'} />}
           {mode === 'caballos' && <Readout label="$|A \cap B|$" value={String(horses - 2)} />}
           {status && (
             <Callout tone={status.tone}>
@@ -157,7 +173,7 @@ export default function DominoChain({ initialMode = 'esquema' }: { initialMode?:
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Fila de fichas de dominó que representan los casos P(n)" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Row of dominoes representing cases P(n)' : 'Fila de fichas de dominó que representan los casos P(n)'} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
           {/* suelo */}
           <line x1={0} y1={groundY} x2={W} y2={groundY} stroke="var(--line-strong)" strokeWidth={1.25} />
           {/* enlaces (huecos entre fichas) */}
@@ -280,9 +296,9 @@ export default function DominoChain({ initialMode = 'esquema' }: { initialMode?:
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'ficha caída: $P(n)$ demostrado', color: FALLEN, kind: 'area' },
-            { label: 'paso $P(n) \\Rightarrow P(n+1)$ demostrado', color: OK, kind: 'line' },
-            { label: 'paso sin demostrar', color: BROKEN, kind: 'dash' },
+            { label: en ? 'fallen domino: $P(n)$ proved' : 'ficha caída: $P(n)$ demostrado', color: FALLEN, kind: 'area' },
+            { label: en ? 'step $P(n) \\Rightarrow P(n+1)$ proved' : 'paso $P(n) \\Rightarrow P(n+1)$ demostrado', color: OK, kind: 'line' },
+            { label: en ? 'unproved step' : 'paso sin demostrar', color: BROKEN, kind: 'dash' },
             ...(mode === 'caballos' ? [{ label: '$A \\cap B$', color: 'var(--viz-3)', kind: 'area' as const }] : []),
           ]}
         />

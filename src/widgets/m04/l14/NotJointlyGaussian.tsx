@@ -25,7 +25,8 @@ const cStar = (() => {
 
 type View = 'x' | 'y' | 'sum';
 
-export default function NotJointlyGaussian() {
+export default function NotJointlyGaussian({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [c, setC] = useState(Math.round(cStar * 100) / 100);
   const [view, setView] = useState<View>('sum');
@@ -83,29 +84,30 @@ export default function NotJointlyGaussian() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setC(Math.round(cStar * 100) / 100);
         setView('sum');
       }}
-      hint="Mueve $c$: las dos marginales siguen siendo $\mathcal{N}(0, 1)$ y la correlación recorre $[-1, 1]$. Con $c = c^*$ la correlación es cero, pero $Y = \pm X$. Mira el histograma de $X + Y$."
+      hint={tr("Mueve $c$: las dos marginales siguen siendo $\\mathcal{N}(0, 1)$ y la correlación recorre $[-1, 1]$. Con $c = c^*$ la correlación es cero, pero $Y = \\pm X$. Mira el histograma de $X + Y$.", "Move $c$: both marginals remain $\\mathcal{N}(0, 1)$ while correlation spans $[-1, 1]$. At $c = c^*$ correlation is zero, but $Y = \\pm X$. Inspect the $X + Y$ histogram.")}
       controls={
         <>
-          <Slider label="Umbral $c$" value={c} min={0.05} max={3.5} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
-          <Button onClick={() => setC(Math.round(cStar * 100) / 100)}>Ir a c* (incorreladas)</Button>
-          <Segmented label="Histograma de" value={view} options={[{ value: 'x', label: '$X$' }, { value: 'y', label: '$Y$' }, { value: 'sum', label: '$X + Y$' }]} onChange={setView} />
+          <Slider label={tr("Umbral $c$", "Threshold $c$")} value={c} min={0.05} max={3.5} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
+          <Button onClick={() => setC(Math.round(cStar * 100) / 100)}>{tr("Ir a c* (incorreladas)", "Go to c* (uncorrelated)")}</Button>
+          <Segmented label={tr("Histograma de", "Histogram of")} value={view} options={[{ value: 'x', label: '$X$' }, { value: 'y', label: '$Y$' }, { value: 'sum', label: '$X + Y$' }]} onChange={setView} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\operatorname{Corr}(X, Y)$ exacta" value={num(rExact, 3)} emphasis />
-          <Readout label="$\operatorname{Corr}(X, Y)$ en la muestra" value={num(stats.r, 3)} />
-          <Readout label="Varianza de $X$ y de $Y$ (muestra)" value={`${num(stats.vx, 2)},  ${num(stats.vy, 2)}`} />
+          <Readout label={tr("$\\operatorname{Corr}(X, Y)$ exacta", "Exact $\\operatorname{Corr}(X, Y)$")} value={num(rExact, 3)} emphasis />
+          <Readout label={tr("$\\operatorname{Corr}(X, Y)$ en la muestra", "Sample $\\operatorname{Corr}(X, Y)$")} value={num(stats.r, 3)} />
+          <Readout label={tr("Varianza de $X$ y de $Y$ (muestra)", "Variance of $X$ and $Y$ (sample)")} value={`${num(stats.vx, 2)},  ${num(stats.vy, 2)}`} />
           <Readout label="$\operatorname{Corr}(X^2, Y^2)$" value="1.000" />
           <Readout label="$\Pr(X + Y = 0)$" value={num(atom, 3)} color="var(--viz-8)" />
           {near0 && (
             <Callout tone="warn">
-              <RichText text="Incorreladas, con marginales normales y sin ser independientes: $Y$ es función de $X$. $(X, Y)$ no es gaussiana." />
+              <RichText text={tr("Incorreladas, con marginales normales y sin ser independientes: $Y$ es función de $X$. $(X, Y)$ no es gaussiana.", "Uncorrelated, with normal marginals but dependent: $Y$ is a function of $X$. $(X, Y)$ is not jointly Gaussian.")} />
             </Callout>
           )}
         </>
@@ -114,9 +116,9 @@ export default function NotJointlyGaussian() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Muestra de $(X, Y)$: cae sobre dos rectas" />
+            <RichText text={tr("Muestra de $(X, Y)$: cae sobre dos rectas", "Sample of $(X, Y)$: lies on two lines")} />
           </div>
-          <Plot x={[-3.5, 3.5]} y={[-3.5, 3.5]} height={narrow ? 300 : 330} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Muestra de X e Y en forma de aspa">
+          <Plot x={[-3.5, 3.5]} y={[-3.5, 3.5]} height={narrow ? 300 : 330} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={tr("Muestra de X e Y en forma de aspa", "X-shaped sample of X and Y")}>
             <Segment from={[-3.5, -3.5]} to={[3.5, 3.5]} color="var(--viz-1)" width={1} dashed opacity={0.5} />
             <Segment from={[-3.5, 3.5]} to={[3.5, -3.5]} color="var(--viz-8)" width={1} dashed opacity={0.5} />
             <Segment from={[-c, -3.5]} to={[-c, 3.5]} color="var(--ink-3)" width={1} dashed opacity={0.8} />
@@ -137,9 +139,9 @@ export default function NotJointlyGaussian() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={view === 'x' ? 'Histograma de $X$ y su densidad $\\mathcal{N}(0, 1)$' : view === 'y' ? 'Histograma de $Y$ y su densidad $\\mathcal{N}(0, 1)$' : 'Histograma de $X + Y$ (rojo: átomo en 0) y la normal de su misma varianza'} />
+            <RichText text={view === 'x' ? tr("Histograma de $X$ y su densidad $\\mathcal{N}(0, 1)$", "Histogram of $X$ and its $\\mathcal{N}(0, 1)$ density") : view === 'y' ? tr("Histograma de $Y$ y su densidad $\\mathcal{N}(0, 1)$", "Histogram of $Y$ and its $\\mathcal{N}(0, 1)$ density") : tr("Histograma de $X + Y$ (rojo: átomo en 0) y la normal de su misma varianza", "Histogram of $X + Y$ (red: atom at 0) and a normal with the same variance")} />
           </div>
-          <Plot x={[-hist.lim, hist.lim]} y={[-0.06 * hist.ymax, hist.ymax]} equal={false} height={narrow ? 170 : 180} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 6, right: 8 }} ariaLabel="Histograma comparado con la densidad normal">
+          <Plot x={[-hist.lim, hist.lim]} y={[-0.06 * hist.ymax, hist.ymax]} equal={false} height={narrow ? 170 : 180} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 6, right: 8 }} ariaLabel={tr("Histograma comparado con la densidad normal", "Histogram compared with normal density")}>
             <Segment from={[-hist.lim, 0]} to={[hist.lim, 0]} color="var(--viz-axis)" width={1.25} />
             {hist.dens.map((h, i) => {
               const x0 = Math.max(-hist.lim, hist.start + i * hist.w);
@@ -157,9 +159,9 @@ export default function NotJointlyGaussian() {
             ))}
           </Plot>
           <div style={panelTitle}>
-            <RichText text="$\operatorname{Corr}(X, Y) = \rho(c)$ según $c$" />
+            <RichText text={tr("$\\operatorname{Corr}(X, Y) = \\rho(c)$ según $c$", "$\\operatorname{Corr}(X, Y) = \\rho(c)$ as a function of $c$")} />
           </div>
-          <Plot x={[0, 3.5]} y={[-1.25, 1.2]} equal={false} height={narrow ? 150 : 150} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 6, right: 8 }} ariaLabel="Correlación de X e Y según el umbral c">
+          <Plot x={[0, 3.5]} y={[-1.25, 1.2]} equal={false} height={narrow ? 150 : 150} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 6, right: 8 }} ariaLabel={tr("Correlación de X e Y según el umbral c", "Correlation of X and Y by threshold c")}>
             {[0, 1, 2, 3].map((t) => (
               <Segment key={t} from={[t, -1]} to={[t, 1]} color="var(--viz-grid)" width={1} />
             ))}

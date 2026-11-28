@@ -1,0 +1,869 @@
+---
+lesson: m11-l09
+status: completa
+summary: "Treat hyperparameter tuning as optimization of a noisy, expensive black-box function. Compare grid and random search through low effective dimensionality, derive successive halving and Hyperband as adaptive budget allocation, and examine validation-set overfitting. Bayesian optimization is used as a tool; its theory is in m14."
+objectives:
+  - "Define search spaces with appropriate scales (logarithmic for rates and regularization) and conditional dependencies."
+  - "Explain why random search outperforms a grid at equal budget using effective dimensionality."
+  - "Implement successive halving and Hyperband and reason about the trade-off between configurations and budget per configuration."
+  - "Use HalvingRandomSearchCV and Optuna with early pruning inside properly nested cross-validation."
+  - "Quantify the risk of overfitting the validation set with large searches."
+---
+
+import GridVsRandom from '@/widgets/m11/l09/GridVsRandom';
+import HalvingRace from '@/widgets/m11/l09/HalvingRace';
+import ValidationOverfit from '@/widgets/m11/l09/ValidationOverfit';
+
+## Motivation: tuning also decides who wins
+
+In 2017, Gábor Melis, Chris Dyer and Phil Blunsom (DeepMind) retrained several recurrent language-model architectures presented as state of the art on Penn Treebank: standard LSTMs, Recurrent Highway Networks (RHN), and the architecture-search (NAS) cell of Zoph and Le. The difference from the original papers was equal treatment: a black-box optimizer (Google Vizier, with Gaussian processes and expected improvement) tuned six to seven hyperparameters per model (learning rate, input embedding proportion, *weight decay*, and three dropout types, plus a fourth in deep LSTMs); the authors note that even so, thousands of evaluations were needed to converge. The result, published at ICLR 2018 as *On the State of the Art of Evaluation in Neural Language Models*, reversed the ranking. With 10 million parameters, a one-layer LSTM reached test perplexity 59.6, versus 63.5 for RHN and 62.7 for NAS tuned the same way. Originally published numbers for those architectures, with over twice as many parameters, were 65.4 (RHN, 24M) and 64.0 (NAS, 25M). The authors concluded that well-regularized standard LSTMs outperform newer models, and published comparisons mixed architecture quality with uncontrolled variation such as different codebases and limited tuning budgets.
+
+That motivates this lesson. Each algorithm in this module has knobs not learned by training: $\alpha$ for <Ref to="m11.ridge-regression">ridge</Ref> and <Ref to="m11.lasso">lasso</Ref>, $C$ for <Ref to="m11.logistic-regression">logistic regression</Ref>, learning rate and schedule, number of epochs. In lesson 3's <Ref to="m11.validation-curve">validation curve</Ref> you swept one knob manually. With five or ten knobs and fits taking minutes or hours, manual sweeping stops being practical and becomes an optimization problem with three awkward properties: no gradient, expensive evaluations and noisy measurements.
+
+You will build tools in increasing sophistication. First, describe the search space without wasting evaluations. Next, why random search beats a grid. Then successive halving and Hyperband, which allocate budget adaptively and abandon poor configurations early. Next, model-based optimization (TPE) as a tool, with theory in the Bayesian methods module. Finally, a danger common to all: the more you search, the more the result fits validation-set noise.
+
+## Formalization: optimizing a noisy, expensive black box
+
+Let $\mathcal{A}_\lambda$ be a training algorithm with hyperparameters $\lambda \in \Lambda$: it receives data and returns a predictor $\hat f_\lambda = \mathcal{A}_\lambda(\Data_{\text{tr}})$. You want to minimize risk, $R(\lambda) = \E[\ell(\hat f_\lambda(X), Y)]$, and can measure an estimate $\hat R(\lambda)$ on validation data or with <Ref to="m11.k-fold-cross-validation">cross-validation</Ref>. The problem is
+
+$$
+\lambda^\star = \argmin_{\lambda \in \Lambda} R(\lambda), \qquad \text{observando solo } \hat R(\lambda) = R(\lambda) + \varepsilon(\lambda).
+$$
+
+Three properties distinguish this from optimization in earlier modules:
+
+- **Black box.** There is generally no usable gradient of $\hat R$ with respect to $\lambda$: many hyperparameters are discrete or categorical (loss, regularization type), and for continuous ones differentiating through all training is expensive and fragile.
+- **Noise.** $\varepsilon(\lambda)$ has two sources: finite validation sampling (with $n_{\text{val}}$ examples, 0-1 error has standard deviation $\sqrt{e(1 - e)/n_{\text{val}}}$, about 1.4 points for $e = 0.09$ and $n_{\text{val}} = 400$) and randomness in training itself (seed, minibatch order).
+- **Cost.** Every evaluation is a fit. Total budget, in epochs, GPU hours or fitted models, is the governing constraint.
+
+### The search space
+
+<Definition title="Search space">
+A <Concept id="m11.hyperparameter-search-space">hyperparameter search space</Concept> specifies each hyperparameter's **type** (continuous, integer or categorical), **domain** (interval or set of values), **scale** or reference distribution (uniform, log-uniform), and **activation conditions**: a conditional hyperparameter exists only when its parents have certain values. The resulting space is a tree, not a Cartesian product: exponent `power_t` of schedule $\eta_t = \eta_0 / t^{p}$ exists only if the schedule is `invscaling`, and mixture `l1_ratio` only for elastic net regularization.
+</Definition>
+
+Scale is the most important and most neglected decision. A hyperparameter such as regularization strength $\alpha$ or learning rate $\eta_0$ acts **multiplicatively**. In ridge, principal direction $j$ shrinks by factor $d_j^2 / (d_j^2 + \alpha)$, where $d_j$ is a singular value of $\mat{X}$: moving from $\alpha = 10^{-3}$ to $10^{-2}$ has the same relative effect as moving from 1 to 10, because what matters is $\alpha$ relative to $d_j^2$, distributed across orders of magnitude. In gradient descent, a stable step is bounded by $2/L$ with $L$ the gradient's Lipschitz constant, another scale known only by order of magnitude. Naturally, sample the **exponent** uniformly:
+
+$$
+\log \lambda \sim \Unif(\log a, \log b) \quad\Longleftrightarrow\quad p(\lambda) = \frac{1}{\lambda \log(b/a)}, \quad a \le \lambda \le b.
+$$
+
+With that density, each decade $[10^k, 10^{k+1}]$ within $[a, b]$ receives the same probability, $\log 10 / \log(b/a)$. By contrast, $\Unif(a, b)$ on the original scale gives that decade a fraction $9 \cdot 10^{k} / (b - a)$ of the mass, proportional to its length: ten times the preceding decade, with the last receiving almost all if $a \ll b$. The next cell implements a sampler with scales and conditions and checks this.
+
+```python run title="Search space with scales and conditions"
+import math
+import numpy as np
+
+# Cada entrada: (tipo, argumentos..., [condición]). La condición (padre, valor) activa el parámetro.
+SPACE = {
+    "loss":     ("cat", ["hinge", "log"]),
+    "alpha":    ("logu", 1e-6, 1e-1),                    # fuerza de la regularización
+    "eta0":     ("logu", 1e-4, 1.0),                     # tasa de aprendizaje inicial
+    "schedule": ("cat", ["constant", "invscaling"]),
+    "power_t":  ("unif", 0.1, 0.9, ("schedule", "invscaling")),
+    "penalty":  ("cat", ["l2", "elasticnet"]),
+    "l1_ratio": ("unif", 0.0, 1.0, ("penalty", "elasticnet")),
+}
+
+def sample_config(space, rng):
+    """Una configuración: recorre el espacio en orden y omite los parámetros cuya condición no se cumple."""
+    cfg = {}
+    for name, spec in space.items():
+        cond = spec[-1] if isinstance(spec[-1], tuple) else None
+        if cond is not None and cfg.get(cond[0]) != cond[1]:
+            continue
+        kind = spec[0]
+        if kind == "cat":
+            cfg[name] = spec[1][int(rng.integers(len(spec[1])))]
+        elif kind == "logu":                                # log-uniforme: uniforme en log10
+            cfg[name] = float(10 ** rng.uniform(math.log10(spec[1]), math.log10(spec[2])))
+        elif kind == "unif":
+            cfg[name] = float(rng.uniform(spec[1], spec[2]))
+    return cfg
+
+rng = np.random.default_rng(0)
+muestras = [sample_config(SPACE, rng) for _ in range(10_000)]
+alpha = np.array([c["alpha"] for c in muestras])
+lineal = rng.uniform(1e-6, 1e-1, 10_000)                     # el error típico: uniforme en la escala original
+decadas = [(10.0**k, 10.0**(k + 1)) for k in range(-6, -1)]
+print("décadas de alpha:      " + "  ".join(f"[1e{k},1e{k+1})" for k in range(-6, -1)))
+print("log-uniforme      " + "  ".join(f"{np.mean((alpha >= a) & (alpha < b)):11.3f}" for a, b in decadas))
+print("uniforme lineal   " + "  ".join(f"{np.mean((lineal >= a) & (lineal < b)):11.3f}" for a, b in decadas))
+activos = {k: np.mean([k in c for c in muestras]) for k in ("power_t", "l1_ratio", "eta0")}
+print("fracción de configuraciones con el parámetro activo:", {k: round(float(v), 3) for k, v in activos.items()})
+print("ejemplo:", muestras[0])
+```
+
+With $\alpha \in [10^{-6}, 10^{-1}]$, linear uniform sampling puts 90.1% of samples in the final decade and 0.1% in the first two together: if the good value is at $10^{-5}$, you will almost never see it. Log-uniform puts 20% in each decade. Conditional parameters are active in half the configurations (0.498 and 0.504), as expected when a parent randomly chooses between two options. Notice dictionary order: parents precede children, so by `power_t` you know whether it exists. Libraries handle this in two ways. scikit-learn accepts a **list** of dictionaries, one per tree branch. Optuna uses *define-by-run*: objective-function code defines the space using ordinary `if` statements as it executes.
+
+## Grid versus random search
+
+<Definition title="Grid search and random search">
+<Concept id="m11.grid-search">Grid search</Concept> fixes $k_j$ values for each of $d$ hyperparameters and evaluates all combinations: $\prod_j k_j$ configurations, $k^d$ if every list has $k$ values. <Concept id="m11.random-search">Random search</Concept> evaluates $N$ independent configurations $\lambda^{(1)}, \dots, \lambda^{(N)}$ drawn from the search-space distribution and keeps the one with lowest $\hat R$.
+</Definition>
+
+The grid has two apparent virtues, exhaustiveness and reproducibility, and one drawback dominating both: its cost is exponential in $d$. Random search has a user-chosen cost and a guarantee independent of dimension.
+
+<Theorem title="Probability of hitting the good region">
+Let $G \subseteq \Lambda$ be a region of “good” configurations with probability $v = \Pr(\lambda \in G)$ under the sampling distribution. With $N$ independent samples,
+
+$$
+\Pr\big(\text{alguna } \lambda^{(i)} \in G\big) = 1 - (1 - v)^N,
+$$
+
+and for this probability to be at least $p$ it suffices that $N \ge \log(1 - p) / \log(1 - v)$.
+</Theorem>
+
+<Proof>
+Events $\{\lambda^{(i)} \notin G\}$ are independent and each has probability $1 - v$, so the probability all fail is $(1 - v)^N$. The condition $1 - (1 - v)^N \ge p$ is equivalent to $(1 - v)^N \le 1 - p$; taking logs gives $N\log(1 - v) \le \log(1 - p)$, and since $\log(1 - v) < 0$, dividing reverses the inequality.
+</Proof>
+
+Notably, dimension does **not** appear in the formula. Bergstra and Bengio use exactly this expression, $1 - (1 - v)^T$, as expected random-search performance in their 2012 study. Dimension does control $v$: if the good region is a cube of side $1/2$ along each of $d$ axes, $v = 2^{-d}$. Random search does not defeat the curse of dimensionality; it exploits another property of real problems.
+
+### Low effective dimensionality
+
+Bergstra and Bengio's argument (*Random Search for Hyper-Parameter Optimization*, JMLR 2012) is that practical $R(\lambda)$ functions have **low effective dimensionality**: $R(\lambda_1, \dots, \lambda_d) \approx g(\lambda_J)$ for a small hyperparameter subset $J$, with $J$ changing across datasets. Their figure 1 summarizes this using nine evaluations of $f(x, y) = g(x) + h(y) \approx g(x)$: a $3 \times 3$ grid tests $g$ at only three distinct points; random search at nine.
+
+<Theorem title="Projections of grid and random search">
+Let $\Lambda = [0, 1]^d$ and suppose $R(\lambda) = g(\lambda_1)$ with continuous $g$ uniquely minimized at $u^\star$, the only relevant hyperparameter.
+
+1. A grid of $k^d$ points with values $\{0, \tfrac{1}{k-1}, \dots, 1\}$ on each axis evaluates $g$ at $k$ distinct points. The distance from $u^\star$ to the nearest is at most $\tfrac{1}{2(k - 1)}$.
+2. $N = k^d$ uniform samples evaluate $g$ at $N$ distinct points with probability 1. If $D_N = \min_i \abs{\lambda^{(i)}_1 - u^\star}$, then $\Pr(D_N > t) = (1 - 2t)^N$ for $0 \le t \le \min(u^\star, 1 - u^\star)$, and if $u^\star$ is not near an edge, $\E[D_N] \approx \tfrac{1}{2(N + 1)}$.
+</Theorem>
+
+<Proof>
+(1) The $k^d$ combinations take only $k$ first-coordinate values; the grid point nearest any $u$ is at most half a step away, $\tfrac{1}{2(k-1)}$. (2) First coordinates are $N$ independent uniforms, and two coincide with probability 0. Event $D_N > t$ means none falls in $(u^\star - t, u^\star + t)$, length $2t$ if inside $[0, 1]$; by independence its probability is $(1 - 2t)^N$. Integrating the tail, $\E[D_N] = \int_0^\infty \Pr(D_N > t)\dd t \approx \int_0^{1/2}(1 - 2t)^N \dd t = \tfrac{1}{2(N + 1)}$, where the approximation ignores the nearest edge, which matters only if $u^\star$ is within a few times $1/N$ of it. This is the expected minimum <Ref to="m04.order-statistics">order statistic</Ref> of $N$ distances.
+</Proof>
+
+With nine evaluations in two dimensions, the grid leaves $u^\star$ at mean distance $\tfrac{1}{4(k-1)} = 0.125$ (if $u^\star$ is uniform) and random search at about $\tfrac{1}{20} = 0.05$. With 25 evaluations, 0.0625 versus 0.019. The advantage grows with dimension: a $3^5 = 243$-point grid over five hyperparameters still tests only three values of the relevant one; 243 random samples test 243.
+
+<Figure title="Grid versus random" interactive caption="The map is a real surface: validation cross-entropy of 576 SGD configurations (logistic loss) after 9 epochs, calculated in the cell below; almost all variation depends on learning rate $\eta_0$, the horizontal axis. Squares are the grid and circles random search with the same evaluation count; rings mark each design's best point. Below is the projection onto $\eta_0$: short marks are values tried by each design. Request several random samples, change the evaluation count and switch to the surface where both axes matter equally: does random search still win?">
+  <GridVsRandom locale="en" client:visible />
+</Figure>
+
+The figure's surface comes from a real experiment. We train linear classifiers with SGD on a small problem: deciding whether an $8\times 8$-pixel handwritten digit (scikit-learn's `digits` dataset, 1797 images) is even or odd, with 1000 training examples, 400 validation and 397 test untouched until the end. The trainer is vectorized: it trains $M$ configurations at once, each with its loss (hinge or logistic), penalty (L2 or elastic net), initial rate and schedule. All see minibatches in the same order, so a configuration's result does not depend on which others train with it or whether it pauses and resumes. The resource you allocate is epochs.
+
+```python run title="Data and vectorized trainer"
+from sklearn.datasets import load_digits
+
+X, y = load_digits(return_X_y=True)
+y = np.where(y % 2 == 1, 1.0, -1.0)                          # tarea binaria: dígito impar frente a par
+perm = np.random.default_rng(0).permutation(len(y))
+X, y = X[perm], y[perm]
+mu, sd = X[:1000].mean(0), X[:1000].std(0) + 1e-8           # estandarizar con el entrenamiento solamente
+X = (X - mu) / sd
+Xtr, ytr = X[:1000], y[:1000]                                # entrenamiento
+Xva, yva = X[1000:1400], y[1000:1400]                        # validación (400)
+Xte, yte = X[1400:], y[1400:]                                # test intocable (397)
+
+class LinearSGD:
+    """M clasificadores lineales entrenados a la vez con SGD por minilotes, cada uno con sus hiperparámetros.
+    Pérdida bisagra o logística, regularización L2 o elastic net, tasa constante o eta0 / t^power_t.
+    El orden de los ejemplos de cada época es el mismo para todos, así que el resultado de cada
+    configuración no depende de con cuáles se entrene ni de si se reanuda: el recurso son las épocas."""
+    BATCH = 32
+
+    def __init__(self, configs, d):
+        M = len(configs)
+        self.W, self.b = np.zeros((M, d)), np.zeros(M)
+        self.epochs = self.steps = 0
+        self.hinge = np.array([c["loss"] == "hinge" for c in configs])
+        self.alpha = np.array([c["alpha"] for c in configs])
+        self.eta0 = np.array([c["eta0"] for c in configs])
+        self.pw = np.array([c.get("power_t", 0.0) for c in configs])   # 0 = tasa constante
+        self.rho = np.array([c.get("l1_ratio", 0.0) for c in configs])  # 0 = solo L2
+
+    def train(self, epochs, X, y):
+        n = len(y)
+        for _ in range(epochs):
+            order = np.random.default_rng(1000 + self.epochs).permutation(n)
+            for s in range(0, n, self.BATCH):
+                idx = order[s:s + self.BATCH]
+                Xb, yb = X[idx], y[idx]
+                self.steps += 1
+                m = (self.W @ Xb.T + self.b[:, None]) * yb                     # márgenes, (M, B)
+                dl = np.where(self.hinge[:, None], -(m < 1.0).astype(float),    # derivada de la pérdida
+                              -1.0 / (1.0 + np.exp(np.clip(m, -30, 30)))) * yb  # respecto de la puntuación
+                eta = self.eta0 / self.steps ** self.pw
+                reg = self.alpha[:, None] * ((1 - self.rho)[:, None] * self.W + self.rho[:, None] * np.sign(self.W))
+                self.W -= eta[:, None] * (dl @ Xb / len(idx) + reg)
+                self.b -= eta * dl.mean(1)
+            self.epochs += 1
+        return self
+
+    def error(self, X, y):
+        """Error de clasificación (0-1) de cada configuración."""
+        return ((X @ self.W.T + self.b) * y[:, None] <= 0).mean(0)
+
+    def logloss(self, X, y):
+        """Entropía cruzada media log(1 + e^{-y s}) de cada configuración."""
+        return np.logaddexp(0.0, -(X @ self.W.T + self.b) * y[:, None]).mean(0)
+```
+
+```python run title="Grid versus random on a real surface"
+# Superficie real: pérdida logística, tasa constante, L2; 24 x 24 valores de (alpha, eta0), 9 épocas.
+# El objetivo es la entropía cruzada de validación, menos ruidosa que el error 0-1.
+G = 24
+la, le = np.linspace(-6, -1, G), np.linspace(-4, 0, G)
+rejilla_fina = [{"loss": "log", "alpha": 10**a, "eta0": 10**e} for a in la for e in le]
+sup = LinearSGD(rejilla_fina, X.shape[1]).train(9, Xtr, ytr)
+E = sup.logloss(Xva, yva).reshape(G, G)                      # filas: alpha; columnas: eta0
+Ete = sup.logloss(Xte, yte).reshape(G, G)
+tot = E.var()
+ia_opt, ie_opt = np.unravel_index(E.argmin(), E.shape)
+print(f"entropía cruzada de validación: mínimo {E.min():.4f} (alpha = {10**la[ia_opt]:.1e}, eta0 = {10**le[ie_opt]:.1e}), máximo {E.max():.4f}")
+print(f"fracción de la varianza explicada: alpha {E.mean(1).var() / tot:.3f}, eta0 {E.mean(0).var() / tot:.3f}, "
+      f"interacción {1 - (E.mean(1).var() + E.mean(0).var()) / tot:.3f}")
+
+g = np.random.default_rng(1)
+print(" N | rejilla: valores de eta0, val, test | aleatoria (media de 1000 búsquedas): valores de eta0, val, test")
+for s in (3, 4, 5):
+    idx = np.round(np.linspace(0, G - 1, s)).astype(int)
+    celdas = (idx[:, None] * G + idx[None, :]).ravel()              # la rejilla s x s
+    k = celdas[np.argmin(E.flat[celdas])]
+    aleat = np.argsort(g.random((1000, G * G)), axis=1)[:, : s * s]   # 1000 subconjuntos aleatorios de s^2 celdas
+    best = aleat[np.arange(1000), np.argmin(E.flat[aleat], axis=1)]
+    distintos = np.mean([len(np.unique(a % G)) for a in aleat])
+    print(f"{s*s:2d} | {s:2d}  {E.flat[k]:.4f}  {Ete.flat[k]:.4f}       |  {distintos:5.1f}  {E.flat[best].mean():.4f}  {Ete.flat[best].mean():.4f}")
+```
+
+The surface is nearly one-dimensional: $\eta_0$ explains 99.7% of validation cross-entropy variance and $\alpha$ 0.1%. With 9 evaluations, the grid tests 3 $\eta_0$ values and its best point gives 0.2518; random search tests 7.7 distinct values on average (repetitions are possible on the fine grid of 24) and its best point averages 0.2293, only 0.0085 from the 576-cell optimum, 0.2208. With 16 evaluations, 0.2424 versus 0.2263; with 25, 0.2297 versus 0.2251. Test columns tell the same story, so this is not an effect of selection on validation.
+
+Bergstra and Bengio measured this on real neural networks. They repeated experiments by Larochelle and colleagues (2007), who had tuned single-hidden-layer networks by grid search on image datasets (MNIST variants with rotations and backgrounds, and synthetic rectangle and convex-shape problems), finding that in an equivalent restricted space **eight** random trials sufficed to match or beat the grid. An expanded space with preprocessing options needed 32. For *deep belief networks*, whose 32-dimensional space had been tuned using manual and grid search, pure random search matched results on four of seven datasets and surpassed one. Gaussian-process analysis of the surfaces confirmed the explanation: on most datasets only a few hyperparameters mattered, and not always the same ones.
+
+<Note>
+Bergstra and Bengio also compared random search with low-discrepancy sequences (Sobol, Halton, Niederreiter) and Latin hypercubes on a synthetic target-region problem. Sobol was consistently best “by a few percentage points,” and Latin hypercubes did not improve on random search. In practice, `scipy.stats.qmc.Sobol` is a direct replacement with a modest gain. A grid still makes sense in one case: one or two hyperparameters that both matter, as in the figure's second surface.
+</Note>
+
+## Successive halving: abandon poor configurations early
+
+Random search trains each configuration to completion, even when divergence is visible in the first epoch. If training can be measured along the way, do better: give many configurations a small budget, see which lead, and concentrate the rest on promising ones. The **resource** may be epochs or iterations, training subsample size, or number of ensemble trees: anything making training cheaper whose partial result predicts the final one.
+
+That last condition is empirical, so we measure it. The next cell trains 729 search-space configurations for 27 epochs and saves their full validation and test learning curves.
+
+```python run title="Learning curves of 729 configurations"
+from scipy.stats import spearmanr
+POOL, R_MAX = 729, 27
+pool = [sample_config(SPACE, np.random.default_rng(10_000 + i)) for i in range(POOL)]
+modelo = LinearSGD(pool, X.shape[1])
+curva_va, curva_te = np.empty((POOL, R_MAX)), np.empty((POOL, R_MAX))
+for r in range(R_MAX):
+    modelo.train(1, Xtr, ytr)
+    curva_va[:, r], curva_te[:, r] = modelo.error(Xva, yva), modelo.error(Xte, yte)
+
+def train_fn(i, r):
+    """Error de validación de la configuración i tras r épocas (consulta la curva ya calculada)."""
+    return curva_va[i, r - 1]
+
+fin = curva_va[:, -1]
+print(f"error de validación tras {R_MAX} épocas: mínimo {fin.min():.4f}, mediana {np.median(fin):.4f}, máximo {fin.max():.4f}")
+for r in (1, 3, 9):
+    print(f"  correlación de Spearman entre el ranking a {r:2d} épocas y a {R_MAX}: {spearmanr(curva_va[:, r - 1], fin)[0]:.3f}")
+top = np.argsort(fin, kind="stable")[:10]
+print("las 10 mejores a 27 épocas: puesto que ocupaban tras 1 época:",
+      [int(np.sum(curva_va[:, 0] < curva_va[i, 0])) + 1 for i in top])
+```
+
+After 27 epochs, validation error ranges from 0.0825 to 0.19, median 0.125. Spearman rank correlation between ranking after $r$ epochs and final ranking is 0.645 at $r = 1$, 0.844 at $r = 3$ and 0.893 at $r = 9$: the first epoch ranks fairly well, but imperfectly. Notice the last line: after one epoch the final top ten included ranks 92, 159 and 225 of 729. Discarding everything outside the first third after one epoch would lose some of them.
+
+<Definition title="Successive halving">
+<Concept id="m11.successive-halving">Successive halving</Concept> takes $n$ configurations, minimum budget $r_{\min}$ and elimination factor $\eta \ge 2$. In round $k = 0, 1, \dots$:
+
+1. train the $n_k$ surviving configurations to budget $r_k = r_{\min}\,\eta^k$ (resuming from $r_{k-1}$ if the resource permits) and measure validation loss;
+2. retain the best $\lfloor n_k/\eta \rfloor$ (at least one) and proceed to the next round.
+
+Stop when one configuration remains or maximum budget $R$ is reached. With $n = \eta^s$, there are $s + 1$ rounds and the last evaluates one configuration at $r_s = r_{\min}\eta^s$.
+</Definition>
+
+The name comes from $\eta = 2$, the case analyzed by Karnin, Koren and Somekh (2013) for stochastic bandits. Cost accounting makes it attractive. Without resuming, round $k$ costs $n_k r_k = \tfrac{n}{\eta^k}\, r_{\min}\eta^k = n\, r_{\min}$: **all rounds cost the same**, totaling $(s+1)\,n\,r_{\min}$. Training all $n$ configurations to $R = r_{\min}\eta^s$ costs $n\,r_{\min}\,\eta^s$. The ratio is $(s + 1)/\eta^s$: with $n = 81$, $\eta = 3$ and $r_{\min} = 1$, 405 epochs versus 6561, sixteen times less. Resuming costs even less because each survivor trains only its remaining epochs.
+
+```python run title="Successive halving from scratch"
+def successive_halving(ids, train_fn, r_min, eta, r_max=None):
+    """Successive halving sobre las configuraciones ids. Coste: épocas, reanudando (cada superviviente
+    solo entrena las épocas que le faltan). Devuelve (mejor, su error, coste, historia por rondas)."""
+    vivos, r, prev, coste, hist = list(ids), r_min, 0, 0, []
+    while True:
+        errs = np.array([train_fn(i, r) for i in vivos])
+        coste += (r - prev) * len(vivos)
+        hist.append((r, len(vivos), coste))
+        k = max(1, len(vivos) // eta)
+        if len(vivos) == 1 or (r_max is not None and r * eta > r_max):
+            j = int(np.argmin(errs))
+            return vivos[j], float(errs[j]), coste, hist
+        orden = np.argsort(errs, kind="stable")
+        vivos, prev, r = [vivos[j] for j in orden[:k]], r, r * eta
+
+carrera = list(range(27))                        # las 27 primeras del pool
+mejor_real = min(carrera, key=lambda i: curva_va[i, -1])
+for r_min in (1, 3):
+    best, err, coste, hist = successive_halving(carrera, train_fn, r_min, 3, r_max=R_MAX)
+    print(f"r_min = {r_min}: rondas (épocas, configuraciones, coste acumulado) {hist}")
+    print(f"   elegida {best}: validación {err:.4f}, test {curva_te[best, hist[-1][0] - 1]:.4f};  "
+          f"la mejor a 27 épocas era la {mejor_real} (validación {curva_va[mejor_real, -1]:.4f}, test {curva_te[mejor_real, -1]:.4f});  "
+          f"búsqueda aleatoria con las 27 a 27 épocas: coste {27 * R_MAX}")
+i = mejor_real
+print(f"curva de la {i}: " + "  ".join(f"r={r}: {curva_va[i, r - 1]:.3f} (puesto {int(np.sum(curva_va[carrera, r - 1] < curva_va[i, r - 1])) + 1})" for r in (1, 3, 9, 27)))
+```
+
+With 27 configurations, $\eta = 3$ and $r_{\min} = 1$, rounds are $27 \to 9 \to 3 \to 1$ at $1, 3, 9, 27$ epochs and cost 81 epochs (27 in the first round and 18 in each of the next three), versus 729 to train all of them. But see configuration 6, lowest validation error at 27 epochs (0.0925): after one epoch it ranked 25 of 27 and is eliminated in round one. With $r_{\min} = 3$ it ranked 13th and is also eliminated because only 9 advance. This is the risk of judging early: **slow starters** die before proving their worth. Configuration 6 is a textbook example: hinge loss with small constant rate $\eta_0 \approx 0.0045$, whose validation error falls from 0.185 to 0.152, 0.125 and 0.092 after 1, 3, 9 and 27 epochs.
+
+There is a second reading you should not skip. The chosen configuration (24) has validation error 0.0975 at 27 epochs versus 0.0925 for 6: a difference of two examples out of 400, well below validation noise ($\approx 1.4$ points). On test, the chosen one gives 0.0756 and 6 gives 0.1008. Here the “injustice” cost nothing; on other problems it can, and the next figure shows both cases.
+
+### Why it works: best-arm identification
+
+Jamieson and Talwalkar (2016) gave the theoretical framework. Each configuration $i$ is a bandit **arm**; pulling it means training one more unit, and its validation-loss sequence $\ell_{i,1}, \ell_{i,2}, \dots$ is not random and independent as in classical bandits, but an arbitrary learning curve. The only assumption is convergence: $\nu_i = \lim_{t\to\infty}\ell_{i,t}$ exists. Define the **envelope** $\gamma_i(t)$ as the smallest nonincreasing function satisfying $\abs{\ell_{i,t} - \nu_i} \le \gamma_i(t)$ for all $t$, and its inverse $\gamma_i^{-1}(\alpha) = \min\{t : \gamma_i(t) \le \alpha\}$ as the number of pulls needed to bring the curve within $\alpha$ of its limit. Order arms so $\nu_1 < \nu_2 \le \cdots \le \nu_n$ and let $\bar\gamma = \max_i \gamma_i$. The goal is to identify arm 1 with little total budget: **best-arm identification** without stochasticity.
+
+<Theorem title="Comparing at intermediate time (Jamieson and Talwalkar, 2016)">
+If $\gamma_i(t_i) < \tfrac{\nu_i - \nu_1}{2}$ and $\gamma_1(t_1) < \tfrac{\nu_i - \nu_1}{2}$ (which, except for envelope ties, happens once $t_i$ and $t_1$ exceed $\gamma_i^{-1}\big(\tfrac{\nu_i - \nu_1}{2}\big)$ and $\gamma_1^{-1}\big(\tfrac{\nu_i - \nu_1}{2}\big)$), then $\ell_{i, t_i} > \ell_{1, t_1}$: comparing intermediate losses correctly ranks the limits. Consequently, successive halving with $\eta = 2$ and total budget $B$, split equally among its $\lceil\log_2 n\rceil$ rounds, returns the best arm whenever
+
+$$
+B > z_{\text{SH}} = 2\lceil\log_2 n\rceil \max_{i = 2, \dots, n}\, i\,\Big(1 + \bar\gamma^{-1}\big(\tfrac{\nu_i - \nu_1}{2}\big)\Big),
+$$
+
+whereas uniform allocation ($B/n$ to each arm) guarantees it if $B > z_{\text{U}} = n \max_{i \ge 2} \bar\gamma^{-1}\big(\tfrac{\nu_i - \nu_1}{2}\big)$, and some curves make it fail for any $B < z_{\text{U}}$.
+</Theorem>
+
+The first claim is the heart of the argument and you reconstruct it in a guided exercise. Budget bounds are the paper's theorems 1–3. The key comparison bounds $z_{\text{SH}}$ by $2\lceil\log_2 n\rceil\big(n + \sum_{i\ge 2}\bar\gamma^{-1}(\tfrac{\nu_i - \nu_1}{2})\big)$: successive halving pays, up to a logarithmic factor, the **sum** of costs of distinguishing each arm from the best, while uniform allocation pays $n$ times the **maximum**. If a few configurations are close to the best and most are far away (the usual case), the sum is much smaller than $n$ times the maximum. The price is dependence on envelopes: if a curve takes long to approach its limit (slowly decreasing $\gamma_i$), the theorem requires a large budget, and with fixed budget and small $r_{\min}$ you may eliminate it.
+
+<Figure title="The successive-halving race" interactive caption="Each curve is one configuration's validation error versus epochs (logarithmic scale). Press play: in each round the vertical dashed line marks budget $r_k$, configurations outside the top fraction $1/\eta$ are eliminated (gray cross), and survivors continue. The orange curve is best at 27 epochs and faint dashed curves are what the algorithm cannot see. With real curves compare the three races and minimum budgets. In the slow-start model (described below), a curve's speed says nothing about its final value: request several samples and see how often orange is eliminated. In Hyperband compare all four brackets, each with its own configurations.">
+  <HalvingRace locale="en" client:visible />
+</Figure>
+
+The three real races (pool configurations 0–26, 27–53 and 54–80) tell different stories. In the second, the best at 27 epochs is among the leaders from the start and wins for any $r_{\min}$. In the first it always falls, even with $r_{\min} = 9$, because after 9 epochs it is tenth of 27 and only nine advance. In the third it falls with $r_{\min} = 1$ and $3$ and wins with $9$. The slow-start model is explicit: configuration $i$ has error $e_i(r) = \nu_i + (0.5 - \nu_i)\,e^{-r/\tau_i}$ plus normal noise with standard deviation 0.006 at each evaluation, with final value $\nu_i \sim \Unif(0.06, 0.20)$ and time constant $\tau_i$ log-uniform on $[0.3, 8]$ epochs, independently. Since speed says nothing about final quality, a good slow configuration trails early, and orange often dies with $r_{\min} = 1$. Raising $r_{\min}$ saves it more often but makes each round three times as expensive. No $r_{\min}$ works best for every problem: it depends on how well early ranking predicts the final one, precisely what is unknown initially.
+
+## Hyperband: hedge against the wrong minimum budget
+
+Successive halving with total budget $B$ requires choosing $n$: many configurations with little budget each (aggressive exploration, risky for slow starters) or a few with much (conservative, wasting budget on bad configurations). Li, Jamieson, DeSalvo, Rostamizadeh and Talwalkar (JMLR 2018) proposed not choosing.
+
+<Definition title="Hyperband">
+<Concept id="m11.hyperband">Hyperband</Concept> takes maximum budget per configuration $R$ and factor $\eta$. Let $s_{\max} = \lfloor\log_\eta R\rfloor$ and $B = (s_{\max} + 1)R$. For each $s = s_{\max}, s_{\max} - 1, \dots, 0$ run a **bracket**: successive halving on
+
+$$
+n = \Big\lceil \frac{B}{R}\,\frac{\eta^s}{s + 1} \Big\rceil
+$$
+
+new configurations, with initial budget $r = R\,\eta^{-s}$, and in round $i = 0, \dots, s$ keep $n_i = \lfloor n\,\eta^{-i}\rfloor$ configurations trained to $r_i = r\,\eta^i$. Return the configuration with the lowest observed loss.
+</Definition>
+
+Bracket $s = s_{\max}$ is most aggressive (most configurations, minimum budget $R\eta^{-s_{\max}}$, one unit if $R$ is a power of $\eta$), and $s = 0$ is random search: $n = s_{\max} + 1$ configurations trained to $R$. Without resuming, each bracket spends at most about $B$ units, and the total is on the order of $(s_{\max} + 1)B$. Hyperband thus searches geometrically over average budget per configuration, at roughly $s_{\max} + 1$ times the work of choosing the right bracket first. In bandit terms, each bracket attempts best-arm identification with **infinitely many arms** (you can sample as many configurations as desired) and unknown curve convergence rates; the full analysis is in <Ref to="m22.best-arm-identification">best-arm identification and successive halving</Ref>.
+
+```python run title="Hyperband from scratch and equal-budget comparison"
+def brackets(R, eta):
+    """(s, n, r) de cada bracket de Hyperband, como en el algoritmo 1 de Li et al."""
+    s_max = int(math.floor(math.log(R) / math.log(eta) + 1e-9))
+    B = (s_max + 1) * R
+    return [(s, int(math.ceil(B / R * eta**s / (s + 1))), R * eta**(-s)) for s in range(s_max, -1, -1)]
+
+for s, n, r in brackets(81, 3):
+    print(f"R = 81, eta = 3, bracket s = {s}: n = {n:3d}, r = {r:4.0f};  n_i = {[int(n * 3.0**(-i)) for i in range(s + 1)]}")
+
+def hyperband(nuevas, train_fn, R, eta):
+    """nuevas(n) devuelve n configuraciones sin usar. Devuelve (mejor, su error, coste total, traza)."""
+    mejor, coste, traza = (None, np.inf), 0, []
+    for s, n, r in brackets(R, eta):
+        b, e, c, _ = successive_halving(nuevas(n), train_fn, int(round(r)), eta, r_max=R)
+        coste += c
+        traza.append((s, n, int(round(r)), c, b, e))
+        if e < mejor[1]:
+            mejor = (b, e)
+    return mejor[0], mejor[1], coste, traza
+
+primeras = iter(range(POOL))
+_, _, B_HB, traza = hyperband(lambda n: [next(primeras) for _ in range(n)], train_fn, R_MAX, 3)
+print(f"\nHyperband con R = {R_MAX}, eta = 3: brackets (s, n, r, coste) = {[t[:4] for t in traza]};  coste total {B_HB} épocas")
+
+def una_busqueda(metodo, candidatas, g, B=B_HB, eta=3, R=R_MAX):
+    """Configuración elegida por el método con un presupuesto de B épocas (las configuraciones salen al azar de candidatas)."""
+    orden = iter(g.permutation(candidatas))
+    nuevas = lambda n: [int(next(orden)) for _ in range(n)]
+    if metodo == "Hyperband":
+        return hyperband(nuevas, train_fn, R, eta)[0]
+    if metodo == "aleatoria":                               # cada configuración, R épocas completas
+        ids = nuevas(B // R)
+        return ids[int(np.argmin(fin[ids]))]
+    s = int(metodo[-1])                                     # un solo bracket, repetido mientras quepa
+    _, n, r = brackets(R, eta)[-1 - s]
+    ganadoras, gastado = [], 0
+    while True:
+        b, e, c, _ = successive_halving(nuevas(n), train_fn, int(round(r)), eta, r_max=R)
+        if gastado + c > B:
+            break
+        gastado += c
+        ganadoras.append((e, b))
+    return min(ganadoras)[1]
+
+metodos = ["aleatoria", "bracket s=1", "bracket s=2", "bracket s=3", "Hyperband"]
+perdida = np.array([c["loss"] for c in pool])
+print(f"\nerror de TEST medio de la configuración elegida (300 búsquedas, presupuesto {B_HB} épocas cada una)")
+print(f"{'espacio':15s}" + "".join(f"{m:>14s}" for m in metodos))
+for nombre, cand in [("ambas pérdidas", np.arange(POOL)), ("solo bisagra", np.flatnonzero(perdida == "hinge")),
+                     ("solo logística", np.flatnonzero(perdida == "log"))]:
+    res = {m: [curva_te[una_busqueda(m, cand, np.random.default_rng(rep)), -1] for rep in range(300)] for m in metodos}
+    print(f"{nombre:15s}" + "".join(f"{np.mean(v):8.4f}±{np.std(v) / np.sqrt(300):.4f}" for v in res.values()))
+print(f"referencias: mediana del pool {np.median(curva_te[:, -1]):.4f};  mejor del pool en test {curva_te[:, -1].min():.4f}")
+```
+
+The first table is Li et al.'s for $R = 81$ and $\eta = 3$: five brackets with $n = 81, 34, 15, 8, 5$ configurations and initial budgets $1, 3, 9, 27, 81$. The paper's table 1 shows $n = 81, 27, 9, 6, 5$: endpoints agree, but for $s = 3, 2, 1$ it differs from the formula in its own algorithm 1 ($\lceil 5\cdot 27/4\rceil = 34$, for example). Here we use the formula. In the paper's example (LeNet on MNIST, $R = 81$ epochs), the best bracket was intermediate $s = 3$, neither most aggressive nor most conservative; Hyperband nearly matched it and beat random search. Across their experiments the authors observed speedups of over an order of magnitude against competitors.
+
+In our problem, with $R = 27$, Hyperband runs four brackets costing 81, 78, 90 and 108 epochs: 357 total. With that fixed budget, mean test error of the chosen configuration (300 searches over the pool of 729) is 0.0943 with random search, 0.0930 repeating bracket $s = 1$, 0.0892 with $s = 2$, 0.0870 with the most aggressive $s = 3$, and 0.0906 with Hyperband. The ordering matches theory for a problem with informative early ranking (Spearman 0.645 after one epoch): more aggressive is better; Hyperband is in the middle because it spends part of the budget on conservative brackets unnecessary here. It is insurance, and insurance has a cost when nothing goes wrong. Restricting the space to one loss changes the level (hinge reaches 0.0867, logistic does not go below 0.0969 in 27 epochs), but not the ordering.
+
+Two developments used in practice. **ASHA** (Li et al., 2020) performs **asynchronous** successive halving: instead of waiting for a round to finish, it promotes a configuration as soon as it is in the top fraction $1/\eta$ of those reaching its level, keeping hundreds of parallel workers busy. **BOHB** (Falkner, Klein and Hutter, 2018) retains Hyperband's structure but samples new configurations from a density model rather than uniformly.
+
+## Model-based optimization and trial pruning
+
+Random search and brackets learn nothing from past evaluations: configuration 300 is sampled like the first. **Model-based optimization** (SMBO) fits a model of $\hat R(\lambda)$ to completed evaluations and chooses the next by maximizing an acquisition function balancing exploration of uncertain regions with exploitation of good ones. With a Gaussian process as model and expected improvement as acquisition, this is <Ref to="m14.bayesian-optimization">Bayesian optimization</Ref>, whose theory you study in the Bayesian methods module. Here we use it as a tool.
+
+The tree-structured Parzen estimator (**TPE**, Bergstra, Bardenet, Bengio and Kégl, 2011) is Optuna's default sampler and models the reverse: instead of $p(y \given \lambda)$, it fits two search-space densities,
+
+$$
+\ell(\lambda) = p(\lambda \given \hat R < y^\star), \qquad g(\lambda) = p(\lambda \given \hat R \ge y^\star),
+$$
+
+where $y^\star$ is a quantile of observed losses (in Optuna, “good” trials are the best 10%, at most 25). Each density is a product of per-hyperparameter kernel estimates and respects the condition tree because each hyperparameter is modeled only on trials where active. The next configuration maximizes $\ell(\lambda)/g(\lambda)$ among samples from $\ell$ (24 by default in Optuna); the authors show this maximizes expected improvement under their model, since expected improvement is proportional to $\big(\gamma + (1 - \gamma)\,g(\lambda)/\ell(\lambda)\big)^{-1}$, with $\gamma$ the good-trial fraction. Before it has a model, Optuna runs 10 random trials. TPE is cheap (linear in trial count) and handles conditional and categorical spaces, in exchange for modeling hyperparameters separately and missing interactions.
+
+**Pruning** brings successive halving into sequential search. Each trial reports intermediate loss after each epoch (`trial.report`) and asks whether to continue (`trial.should_prune`). Optuna's median rule (`MedianPruner`) prunes at step $t$ if the trial's best intermediate value so far is worse than the median of previous trials' intermediate values at that same step. With `n_startup_trials=5` it prunes nothing until five trials finish, and with `n_warmup_steps=3` nothing before step 3 (here, the third epoch). This is a sequential version of successive halving with $r_{\min} = 3$ and a gentler threshold: retain the best half, not a third. Optuna (Akiba et al., KDD 2019) also offers asynchronous successive halving and Hyperband pruning.
+
+## Overfitting validation
+
+Every search chooses the argmin of a noisy estimate, and the minimum of many noisy estimates is optimistic. You saw this as best-of-$N$ bias in <Ref to="m11.nested-cross-validation">nested cross-validation</Ref>. Here we examine it from the search side: what controls its size and how trial count matters.
+
+<Definition title="Validation overfitting">
+<Concept id="m11.validation-overfitting">Validation overfitting</Concept> occurs when the configuration selected by a search has a systematically better validation score than its performance on new data, because selection exploited validation noise. Its measure is the gap $\E\big[R(\hat\lambda) - \hat R(\hat\lambda)\big]$, with $\hat\lambda = \argmin_{j \le N}\hat R(\lambda^{(j)})$.
+</Definition>
+
+A simple model shows what controls it. Suppose $N$ configurations have the same risk $e$ and normally distributed validation errors with equal variance and pairwise correlation $\rho$: $\hat R_j = e + \sigma(\sqrt{\rho}\,Z_0 + \sqrt{1 - \rho}\,Z_j)$, with independent standard normals $Z_0, Z_1, \dots, Z_N$. Then
+
+$$
+\E\Big[\min_j \hat R_j\Big] = e - \sigma\sqrt{1 - \rho}\;\E\Big[\max_{j \le N} Z_j\Big], \qquad \E\Big[\max_{j\le N} Z_j\Big] \le \sqrt{2\log N}.
+$$
+
+The common part $Z_0$ does not affect the winner, only the independent part does. And $\sigma^2(1 - \rho)$ is directly measurable: half the variance of the difference between two configurations. If two classifiers disagree on a fraction $d$ of examples and have similar errors, the variance of their validation-error difference is $\approx d / n_{\text{val}}$, so
+
+$$
+\text{brecha} \approx \sqrt{\frac{d}{2\,n_{\text{val}}}}\;\E\Big[\max_{j \le N} Z_j\Big].
+$$
+
+It grows like $\sqrt{\log N}$ with trial count and decreases like $1/\sqrt{n_{\text{val}}}$ with validation size. The chosen configuration's test score, in contrast, is unbiased: test did not participate in selection.
+
+```python run title="Overfitting validation"
+from scipy import integrate, stats
+
+# Un espacio estrecho en el que todas las configuraciones son casi equivalentes
+ESTRECHO = {"loss": ("cat", ["log"]), "alpha": ("logu", 1e-5, 1e-3), "eta0": ("logu", 0.03, 0.3)}
+cfgs = [sample_config(ESTRECHO, np.random.default_rng(50_000 + i)) for i in range(200)]
+m200 = LinearSGD(cfgs, X.shape[1]).train(27, Xtr, ytr)
+Xh, yh = X[1000:], y[1000:]                                     # los 797 ejemplos que no se usan para entrenar
+acierta = ((Xh @ m200.W.T + m200.b) * yh[:, None] > 0).T         # (200 configuraciones, 797 ejemplos)
+err_h = 1 - acierta.mean(1)
+print(f"error en los 797 ejemplos reservados: media {err_h.mean():.4f}, desviación entre configuraciones {err_h.std():.4f}, "
+      f"rango {err_h.min():.4f} a {err_h.max():.4f};  aciertos totales {int(acierta.sum())}")
+
+distintas = len(np.unique(acierta, axis=0))
+en_disputa = int(np.sum((acierta.mean(0) > 0) & (acierta.mean(0) < 1)))
+print(f"patrones de predicción distintos: {distintas} de 200;  ejemplos en los que alguna discrepa: {en_disputa} de 797")
+reps, Ns = 400, (1, 3, 10, 30, 100, 200)
+print("n_val   N:" + "".join(f"{N:>17d}" for N in Ns) + "    (mejor validación / test de la elegida)")
+brecha = {}
+for n_val in (50, 100, 400):
+    filas = np.zeros((len(Ns), 2))
+    for rep in range(reps):
+        g = np.random.default_rng(rep)
+        ej, conf = g.permutation(len(yh)), g.permutation(200)
+        va_e, te_e = ej[:n_val], ej[n_val:]                     # validación y test disjuntos, sorteados cada vez
+        ev, et = 1 - acierta[:, va_e].mean(1), 1 - acierta[:, te_e].mean(1)
+        for j, N in enumerate(Ns):
+            c = conf[:N][np.argmin(ev[conf[:N]])]               # la búsqueda prueba N configuraciones
+            filas[j] += ev[c], et[c]
+    filas /= reps
+    brecha[n_val] = filas[:, 1] - filas[:, 0]
+    print(f"{n_val:5d}     " + "".join(f"  {a:.4f} / {b:.4f}" for a, b in filas))
+
+# Predicción: si las N puntuaciones fueran normales equicorrelacionadas, con Var(e_j - e_k) = d / n_val
+A = acierta.astype(float)
+a = A.mean(1)
+D = a[:, None] + a[None, :] - 2 * (A @ A.T) / A.shape[1]        # D[j, k] = fracción de ejemplos en que discrepan
+d = D[np.triu_indices(200, 1)].mean()
+e_max = lambda N: integrate.quad(lambda z: z * N * stats.norm.pdf(z) * stats.norm.cdf(z) ** (N - 1), -10, 10)[0]
+print(f"\ndesacuerdo medio entre dos configuraciones d = {d:.4f}")
+for n_val in (50, 100, 400):
+    pred = [np.sqrt(d / (2 * n_val)) * e_max(N) for N in Ns]
+    print(f"n_val = {n_val:3d}: brecha medida " + " ".join(f"{b:.4f}" for b in brecha[n_val])
+          + "  |  predicha " + " ".join(f"{p:.4f}" for p in pred))
+```
+
+The 200 configurations in this experiment come from a narrow space and are nearly equivalent: their error on 797 held-out examples averages 0.0982 with between-configuration standard deviation 0.0026. Each repetition samples $n_{\text{val}}$ validation examples and uses the rest as untouched test. With $n_{\text{val}} = 50$, best validation falls from 0.0994 ($N = 1$) to 0.0884 ($N \ge 30$), while the chosen model's test stays at 0.0985: a 1-point gap corresponding to nothing real. With $n_{\text{val}} = 400$ the maximum gap is 0.6 points (0.0920 versus 0.0977).
+
+The normal model predicts the first configurations accurately ($0.0034$ measured versus $0.0034$ predicted for $n_{\text{val}} = 400$ and $N = 3$), but beyond $N \approx 10$ it greatly exceeds measurements: it predicts 3.1 points for $n_{\text{val}} = 50$ and $N = 200$, while the measured gap plateaus at 1. The diagnostic line explains why: 200 configurations produce only **34 distinct classifiers** and disagree on **26 of 797 examples**. There are not 200 independent bets on validation, but a few. The equicorrelated model assumes each new configuration brings new noise; here almost all repeat another's predictions. The figure lets you compare the opposite case.
+
+<Figure title="Overfitting validation" interactive caption="Real data from the preceding cell: successes and failures of 200 configurations on 797 held-out examples. Each point averages 150 searches with randomly split validation and test: orange is the best validation score among $N$ configurations tried; blue is the chosen one's test error; the black line is mean true error. Change $N$ and validation size. Then switch to “Independent errors,” a model with the same per-configuration error rate but independent failures: the extreme approached by truly different configurations, such as a broad space of flexible models.">
+  <ValidationOverfit locale="en" client:visible />
+</Figure>
+
+With independent errors the gap keeps growing with $N$ and is several times larger, on the order predicted by the formula. This is the dangerous situation: broad spaces, flexible models (<Ref to="m11.gbdt-tuning-recipe">boosting</Ref> or networks with dozens of hyperparameters), and small validation sets. Three practical consequences:
+
+- **The best trial's validation score is not expected performance.** For reporting, use nested CV (entire search inside each outer fold) or a test set that played no part in decisions.
+- **A repeatedly consulted test ceases to be a test.** Each time you inspect it to decide something (another architecture or preprocessing), it becomes validation. Cawley and Talbot (JMLR 2010) documented how selection overfitting biases algorithm comparisons; Dwork and colleagues (Science 2015) proposed “reusable holdout” mechanisms adding controlled noise to each query.
+- **More search is not always better.** If validation noise exceeds real differences between good configurations, more searching only selects noise. You will see this in the local lab's curves below.
+
+## Tools: HalvingRandomSearchCV and Optuna
+
+scikit-learn implements successive halving in `HalvingGridSearchCV` and `HalvingRandomSearchCV`, still experimental: import them after `from sklearn.experimental import enable_halving_search_cv`. The default resource is training-sample count; `resource=` can select any integer estimator parameter, such as `max_iter` (SGD epochs) or `n_estimators`. `factor` is our $\eta$ and `min_resources` is $r_{\min}$. A conditional space is a list of dictionaries, one per branch. Like any scikit-learn search, the object is an estimator, so placing it in `cross_val_score` gives nested CV without extra code.
+
+```python run title="HalvingRandomSearchCV inside nested CV"
+import warnings
+from scipy.stats import loguniform, uniform
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.experimental import enable_halving_search_cv   # noqa: F401 (activa la clase experimental)
+from sklearn.linear_model import SGDClassifier
+from sklearn.model_selection import HalvingRandomSearchCV, StratifiedKFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+warnings.filterwarnings("ignore", category=ConvergenceWarning)   # tol=None: entrena exactamente max_iter épocas
+
+Xd, yd = load_digits(return_X_y=True)
+yd = (yd % 2 == 1).astype(int)
+Xd, yd = Xd[perm], yd[perm]                                  # el mismo orden que antes
+Xdev, ydev, Xtest, ytest = Xd[:1400], yd[:1400], Xd[1400:], yd[1400:]
+
+pipe = make_pipeline(StandardScaler(), SGDClassifier(tol=None, random_state=0))
+P = "sgdclassifier__"
+comunes = {P + "loss": ["hinge", "log_loss"], P + "alpha": loguniform(1e-6, 1e-1), P + "eta0": loguniform(1e-4, 1.0)}
+espacio = [                                                  # una lista de diccionarios = un espacio condicional
+    {**comunes, P + "learning_rate": ["constant"], P + "penalty": ["l2"]},
+    {**comunes, P + "learning_rate": ["constant"], P + "penalty": ["elasticnet"], P + "l1_ratio": uniform(0, 1)},
+    {**comunes, P + "learning_rate": ["invscaling"], P + "power_t": uniform(0.1, 0.8), P + "penalty": ["l2"]},
+    {**comunes, P + "learning_rate": ["invscaling"], P + "power_t": uniform(0.1, 0.8), P + "penalty": ["elasticnet"],
+     P + "l1_ratio": uniform(0, 1)},
+]
+busqueda = HalvingRandomSearchCV(pipe, espacio, resource=P + "max_iter", min_resources=1, max_resources=27,
+                                 factor=3, cv=StratifiedKFold(3, shuffle=True, random_state=0), random_state=0)
+busqueda.fit(Xdev, ydev)
+print("rondas (candidatas, épocas):", list(zip(busqueda.n_candidates_, busqueda.n_resources_)))
+print(f"mejor exactitud de la CV interna {busqueda.best_score_:.4f};  test intocable {busqueda.score(Xtest, ytest):.4f}")
+print("elegida:", {k.replace(P, ""): (round(v, 5) if isinstance(v, float) else v) for k, v in busqueda.best_params_.items()})
+externa = cross_val_score(busqueda, Xdev, ydev, cv=StratifiedKFold(3, shuffle=True, random_state=1))
+print(f"CV anidada (3 x 3): {externa.mean():.4f}  por pliegue {np.round(externa, 4)}")
+```
+
+Rounds match our implementation: 27 candidates at 1 epoch, 9 at 3, 3 at 9 and one at 27. Best inner-CV accuracy, 0.9136, is optimistic: untouched test gives 0.8992 and nested CV 0.9100, with folds between 0.9015 and 0.9165. `tol=None` forces SGD to run exactly `max_iter` epochs without early stopping so the resource means what it says.
+
+The second lab compares four strategies by budget with new configurations each search (20 searches per method) and repeats nested CV with Optuna. It needs the local kernel because Optuna is not in Pyodide; if your Python lacks it, install with `python -m pip install optuna`; the cell skips those parts until then.
+
+```python run runtime=local title="Best-value versus budget curves and nested CV with Optuna"
+# El kernel local no comparte memoria con el navegador: repetimos datos, entrenador y muestreador.
+import math, warnings
+import numpy as np
+from sklearn.datasets import load_digits
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import SGDClassifier
+from sklearn.model_selection import StratifiedKFold
+from sklearn.preprocessing import StandardScaler
+warnings.filterwarnings("ignore", category=ConvergenceWarning)
+try:
+    import optuna
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+except ImportError:                                   # instálalo con: python -m pip install optuna
+    optuna = None
+    print("Optuna no está instalado en este Python: python -m pip install optuna (se omiten sus partes)")
+
+X, y = load_digits(return_X_y=True)
+y = np.where(y % 2 == 1, 1.0, -1.0)
+perm = np.random.default_rng(0).permutation(len(y))
+X, y = X[perm], y[perm]
+X = (X - X[:1000].mean(0)) / (X[:1000].std(0) + 1e-8)
+Xtr, ytr, Xva, yva, Xte, yte = X[:1000], y[:1000], X[1000:1400], y[1000:1400], X[1400:], y[1400:]
+
+class LinearSGD:                                       # el mismo entrenador vectorizado de la lección
+    def __init__(self, cfgs, d):
+        self.W, self.b, self.epochs, self.steps = np.zeros((len(cfgs), d)), np.zeros(len(cfgs)), 0, 0
+        self.hinge = np.array([c["loss"] == "hinge" for c in cfgs])
+        self.alpha, self.eta0 = np.array([c["alpha"] for c in cfgs]), np.array([c["eta0"] for c in cfgs])
+        self.pw = np.array([c.get("power_t", 0.0) for c in cfgs])
+        self.rho = np.array([c.get("l1_ratio", 0.0) for c in cfgs])
+    def train(self, epochs):
+        for _ in range(epochs):
+            order = np.random.default_rng(1000 + self.epochs).permutation(len(ytr))
+            for s in range(0, len(ytr), 32):
+                Xb, yb = Xtr[order[s:s + 32]], ytr[order[s:s + 32]]
+                self.steps += 1
+                m = (self.W @ Xb.T + self.b[:, None]) * yb
+                dl = np.where(self.hinge[:, None], -(m < 1.0).astype(float), -1.0 / (1.0 + np.exp(np.clip(m, -30, 30)))) * yb
+                eta = self.eta0 / self.steps ** self.pw
+                reg = self.alpha[:, None] * ((1 - self.rho)[:, None] * self.W + self.rho[:, None] * np.sign(self.W))
+                self.W -= eta[:, None] * (dl @ Xb / len(yb) + reg)
+                self.b -= eta * dl.mean(1)
+            self.epochs += 1
+        return self
+    def keep(self, idx):
+        for k in ("W", "b", "hinge", "alpha", "eta0", "pw", "rho"):
+            setattr(self, k, getattr(self, k)[idx])
+    def error(self, X, y):
+        return ((X @ self.W.T + self.b) * y[:, None] <= 0).mean(0)
+
+def sample_config(g):                                  # el espacio condicional de la lección
+    c = {"loss": ["hinge", "log"][g.integers(2)], "alpha": 10 ** g.uniform(-6, -1), "eta0": 10 ** g.uniform(-4, 0)}
+    if g.integers(2):
+        c["power_t"] = g.uniform(0.1, 0.9)
+    if g.integers(2):
+        c["l1_ratio"] = g.uniform(0, 1)
+    return c
+
+R, ETA = 27, 3
+
+def run_sh(cfgs, r_min, gastado, log):
+    """Successive halving reanudable. Anota en log (épocas gastadas, val, test) de cada evaluación a R épocas."""
+    model, r, prev = LinearSGD(cfgs, X.shape[1]), r_min, 0
+    while True:
+        model.train(r - prev)
+        gastado += (r - prev) * len(model.W)
+        ev = model.error(Xva, yva)
+        if r == R:
+            et = model.error(Xte, yte)
+            log += [(gastado, a, b) for a, b in zip(ev, et)]
+        if len(model.W) == 1 or r * ETA > R:
+            return gastado
+        model.keep(np.argsort(ev, kind="stable")[: max(1, len(model.W) // ETA)])
+        prev, r = r, r * ETA
+
+def incumbente(log, presupuestos):
+    """(validación, test) de la configuración con menor error de validación (a R épocas) terminada antes de cada presupuesto."""
+    out, best, j = [], (np.inf, np.nan), 0
+    log = sorted(log, key=lambda t: t[0])
+    for B in presupuestos:
+        while j < len(log) and log[j][0] <= B:
+            if log[j][1] < best[0]:
+                best = log[j][1:]
+            j += 1
+        out.append(best)
+    return out
+
+def busqueda(metodo, seed, B_max):
+    g, log, gastado = np.random.default_rng(seed), [], 0
+    s_max = int(math.floor(math.log(R) / math.log(ETA) + 1e-9))
+    while gastado < B_max:
+        if metodo == "aleatoria":
+            gastado = run_sh([sample_config(g)], R, gastado, log)
+        elif metodo == "SH (s = 3)":
+            gastado = run_sh([sample_config(g) for _ in range(27)], 1, gastado, log)
+        elif metodo == "Hyperband":
+            for s in range(s_max, -1, -1):
+                n = int(math.ceil((s_max + 1) * ETA**s / (s + 1)))
+                gastado = run_sh([sample_config(g) for _ in range(n)], int(round(R * ETA**(-s))), gastado, log)
+        else:                                          # TPE + poda por mediana
+            gastado = [0]
+            def objetivo(trial):
+                c = {"loss": trial.suggest_categorical("loss", ["hinge", "log"]),
+                     "alpha": trial.suggest_float("alpha", 1e-6, 1e-1, log=True),
+                     "eta0": trial.suggest_float("eta0", 1e-4, 1.0, log=True)}
+                if trial.suggest_categorical("schedule", ["constant", "invscaling"]) == "invscaling":
+                    c["power_t"] = trial.suggest_float("power_t", 0.1, 0.9)      # parámetro condicional
+                if trial.suggest_categorical("penalty", ["l2", "elasticnet"]) == "elasticnet":
+                    c["l1_ratio"] = trial.suggest_float("l1_ratio", 0.0, 1.0)
+                model = LinearSGD([c], X.shape[1])
+                for epoca in range(1, R + 1):
+                    model.train(1)
+                    gastado[0] += 1
+                    ev = float(model.error(Xva, yva)[0])
+                    trial.report(ev, epoca)
+                    if trial.should_prune():
+                        raise optuna.TrialPruned()
+                log.append((gastado[0], ev, float(model.error(Xte, yte)[0])))
+                return ev
+            study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed),
+                                        pruner=optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=3))
+            while gastado[0] < B_max:
+                study.optimize(objetivo, n_trials=1)
+            return log, study
+    return log, None
+
+PRES = (108, 216, 357, 714, 1071)
+metodos = ["aleatoria", "SH (s = 3)", "Hyperband"] + (["TPE + mediana"] if optuna else [])
+curvas = {m: [] for m in metodos}
+for seed in range(20):
+    for m in metodos:
+        log, study = busqueda(m, seed, max(PRES))
+        curvas[m].append(incumbente(log, PRES))
+        if study is not None and seed == 0:
+            podados = sum(t.state == optuna.trial.TrialState.PRUNED for t in study.trials)
+            print(f"TPE, semilla 0: {len(study.trials)} ensayos, {podados} podados; mejor {study.best_params}")
+print("\nincumbente: error de validación / error de TEST (media de 20 búsquedas) frente al presupuesto en épocas")
+print(f"{'presupuesto':15s}" + "".join(f"{b:>17d}" for b in PRES))
+for m, v in curvas.items():
+    v = np.array(v, dtype=float)                       # (búsquedas, presupuestos, 2)
+    print(f"{m:15s}" + "".join(f"  {a:.4f} / {b:.4f}" for a, b in np.nanmean(v, 0)))
+    print(f"{'  error típico':15s}" + "".join(f"  {a:.4f} / {b:.4f}" for a, b in np.nanstd(v, 0) / np.sqrt(len(v))))
+    dif = v[:, -1, 1] - v[:, 0, 1]                     # test con el mayor presupuesto menos test con el menor
+    print(f"{'  test 1071-108':15s}  {dif.mean():+.4f} ± {dif.std() / np.sqrt(len(dif)):.4f} (diferencia pareada)")
+
+# CV anidada con Optuna: TPE + poda por mediana con CV interna de 3 pliegues, repetida en cada pliegue externo
+if optuna is not None:
+    Xr, yr = load_digits(return_X_y=True)
+    Xr, yr = Xr[perm][:1400], (yr[perm][:1400] % 2 == 1).astype(int)
+
+    def busqueda_optuna(Xa, ya, n_trials=40, seed=0):
+        internos = list(StratifiedKFold(3, shuffle=True, random_state=seed).split(Xa, ya))
+        def objetivo(trial):
+            kw = {"loss": trial.suggest_categorical("loss", ["hinge", "log_loss"]),
+                  "alpha": trial.suggest_float("alpha", 1e-6, 1e-1, log=True),
+                  "eta0": trial.suggest_float("eta0", 1e-4, 1.0, log=True),
+                  "learning_rate": trial.suggest_categorical("learning_rate", ["constant", "invscaling"])}
+            if kw["learning_rate"] == "invscaling":
+                kw["power_t"] = trial.suggest_float("power_t", 0.1, 0.9)
+            kw["penalty"] = trial.suggest_categorical("penalty", ["l2", "elasticnet"])
+            if kw["penalty"] == "elasticnet":
+                kw["l1_ratio"] = trial.suggest_float("l1_ratio", 0.0, 1.0)
+            mods = []
+            for tr, va in internos:                   # el escalado se ajusta dentro de cada pliegue interno
+                sc = StandardScaler().fit(Xa[tr])
+                mods.append((SGDClassifier(random_state=0, **kw), sc.transform(Xa[tr]), ya[tr], sc.transform(Xa[va]), ya[va]))
+            for epoca in range(1, R + 1):             # una época por paso: partial_fit
+                acc = np.mean([m.partial_fit(a, b, classes=[0, 1]).score(c, d) for m, a, b, c, d in mods])
+                trial.report(acc, epoca)
+                if trial.should_prune():
+                    raise optuna.TrialPruned()
+            return acc
+        st = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed),
+                                 pruner=optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=3))
+        st.optimize(objetivo, n_trials=n_trials)
+        return st
+
+    def ajustar(params, Xa, ya):
+        sc = StandardScaler().fit(Xa)
+        m = SGDClassifier(random_state=0, **params)
+        for _ in range(R):
+            m.partial_fit(sc.transform(Xa), ya, classes=[0, 1])
+        return lambda Xb: m.predict(sc.transform(Xb))
+
+    ext, internas = [], []
+    for f, (tr, va) in enumerate(StratifiedKFold(3, shuffle=True, random_state=1).split(Xr, yr)):
+        st = busqueda_optuna(Xr[tr], yr[tr], seed=f)
+        ext.append(np.mean(ajustar(st.best_params, Xr[tr], yr[tr])(Xr[va]) == yr[va]))
+        internas.append(st.best_value)
+        podados = sum(t.state == optuna.trial.TrialState.PRUNED for t in st.trials)
+        print(f"pliegue externo {f}: {podados} de 40 ensayos podados; mejor CV interna {st.best_value:.4f} -> exactitud externa {ext[-1]:.4f}")
+    print(f"CV anidada con Optuna: {np.mean(ext):.4f}  (media de las mejores CV internas: {np.mean(internas):.4f})")
+```
+
+This is what the cell prints with Optuna 5.0 installed; it takes about a minute and a half on CPU. At one Hyperband budget, 357 epochs, ordering matches the Pyodide pool: incumbent test error is 0.0843 with aggressive successive halving, 0.0893 with Hyperband, 0.0907 with random search and 0.0926 with TPE and median pruning. TPE starts worse (0.1003 at 108 epochs, because its first ten trials are random and the model knows nothing yet) and is the only method whose test clearly improves with budget: 0.0898 at 1071 epochs, 1.05 points less (paired difference $-0.0105 \pm 0.0045$). At seed 0 it ran 78 trials, pruning 44; without pruning, 1071 epochs allow only 39.
+
+But look at each cell's two columns. Incumbent validation decreases monotonically with budget for all four methods, to 0.087 or 0.088. Test does not follow: random search stays flat, and successive halving and Hyperband **worsen**, $+0.0062 \pm 0.0024$ and $+0.0101 \pm 0.0023$ between 108 and 1071 epochs. At 108 epochs, successive halving's sole finalist has 0.0948 validation and 0.0811 test; at 1071 there are thirteen finalists and the winner is best on these particular 400 validation examples, not on test. Since validation and test are the same across all 20 searches, those standard errors measure search variability, not split variability: another split could change the signs. The robust conclusion: with 400 validation examples, beyond a few hundred search epochs validation noise and peculiarities decide, and more search no longer buys real performance. This is the preceding section's validation overfitting viewed through budget curves.
+
+Nested CV with Optuna quantifies this for the full procedure: across three outer folds, best inner CV scores are 0.9121, 0.9250 and 0.9069, and outer accuracies 0.9101, 0.8929 and 0.9142. The outer mean, 0.9057, is 0.9 points below the inner mean, 0.9147. Nested CV with `HalvingRandomSearchCV` gave 0.9100: both tools end up in the same place for this problem, and their difference is smaller than variation across folds.
+
+### Search-space recipes
+
+| Model | Hyperparameter | Starting range and scale |
+|---|---|---|
+| Ridge, lasso (standardized features) | $\alpha$ | log-uniform; for lasso, $10^{-3}\alpha_{\max}$ to $\alpha_{\max} = \norm{\mat{X}\T\vb{y}}_\infty / n$, as in the <Ref to="m11.regularization-path">regularization path</Ref> |
+| Logistic regression | $C = 1/\alpha$ | log-uniform on $[10^{-4}, 10^{4}]$; penalty and `l1_ratio` as conditional branches |
+| Linear SGD | $\alpha$, $\eta_0$, schedule | $\alpha$ log-uniform on $[10^{-6}, 10^{-1}]$, $\eta_0$ log-uniform on $[10^{-4}, 1]$, `power_t` only with `invscaling` |
+| RBF kernel SVM | $C$, $\gamma$ | logarithmic scale: LIBSVM guide (Hsu, Chang and Lin) recommends $C \in \{2^{-5}, 2^{-3}, \dots, 2^{15}\}$ and $\gamma \in \{2^{-15}, 2^{-13}, \dots, 2^{3}\}$ as a first coarse grid |
+| Any epoch-trained model | number of epochs | as successive-halving resource, not a sampled hyperparameter |
+
+<Ref to="m11.kernel-svm">Kernel SVMs</Ref> appear later in this module; two hyperparameters that both matter are a case where a coarse logarithmic grid, later refined around its best point, remains reasonable. For gradient boosting see <Ref to="m11.gbdt-tuning-recipe">GBDT tuning</Ref>; for deep networks, see learning-rate and schedule tuning in the deep learning module and <Ref to="m15.hyperparameter-transfer">hyperparameter transfer</Ref>. When comparing methods give them equal tuning budgets: this is the lesson of Melis et al. and <Ref to="m31.tuning-budget-parity">tuning-budget parity</Ref>.
+
+## Common mistakes
+
+<Warning title="Sampling rates or regularization on a linear scale">
+With $\alpha \sim \Unif(10^{-6}, 10^{-1})$, 90% of samples fall in $[10^{-2}, 10^{-1}]$ and small values are almost never explored. Sample multiplicative quantities (rates, regularization, $C$, $\gamma$, bandwidths) log-uniformly. Those acting additively or bounded within a natural interval (`l1_ratio`, dropout probability, momentum between 0 and 1) can use a linear scale.
+</Warning>
+
+<Warning title="Reporting the best trial's validation score as expected performance">
+It is the minimum of $N$ noisy estimates and biased downward, more so with more searching and smaller validation. Report nested CV or untouched test, and do not use that test for any decision.
+</Warning>
+
+<Warning title="Minimum budgets too small for early ranking to predict the end">
+If correlation between ranking after $r_{\min}$ and final ranking is low, successive halving eliminates almost randomly and pays for search without benefit. Measure that correlation on a few complete curves before choosing $r_{\min}$, as in the 729-curve cell, or use Hyperband, which tries several $r_{\min}$. Be especially careful with learning-rate schedules: with warmup or cosine scheduled for $R$ epochs, loss after $r_{\min}$ epochs of a run intended for $R$ is not that of a short run.
+</Warning>
+
+<Warning title="Tuning dozens of hyperparameters with little data">
+With 300 validation examples, standard error of 90% accuracy is 1.7 points. If real differences between reasonable configurations are smaller, noise dominates search: searching more selects noise, and the preceding gap grows with trial count. Reduce the space to important hyperparameters (Optuna's importance analyses or those of Bergstra and Bengio help), use CV instead of a single split, and fix the rest at reasonable defaults.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="region-buena" title="How many random configurations?" difficulty={1} question="The good region occupies 5% of the search space under its sampling distribution. What minimum number of independent random configurations gives at least 95% probability that one falls in it?" answer={59} hints={["Calculate the probability all fail.", String.raw`Solve $1 - 0.95^N \ge 0.95$ and round up.`]} solution="All fail with probability $0.95^N$, so we need $0.95^N \le 0.05$, that is, $N \ge \log 0.05 / \log 0.95 = 58.40$. The smallest integer is $N = 59$: $1 - 0.95^{59} = 0.9515$, while $1 - 0.95^{58} = 0.9490$ is still short. The answer does not depend on the space's number of hyperparameters, only on the good region's fraction." commonMistakes={{ "58": String.raw`$58.4$ rounded down: with 58 the probability is $0.9490 < 0.95$.`, "20": "You calculated $1/0.05$, the expected trial count until the first hit. That is a geometric mean, not the number giving 95% confidence.", "95": String.raw`You confused the space fraction with target probability; calculate $\log 0.05/\log 0.95$.` }} />
+
+<Quiz id="rejilla-5x5" title="What a grid tests" difficulty={1} question="You run a 5 × 5 grid over two hyperparameters and only the first affects the result. How many distinct values of the first did you test?" options={["5", "10", "25", "1"]} answer={0} optionNotes={["Correct: the 25 combinations repeat each of the first hyperparameter's 5 values five times. The other 20 evaluations change only an irrelevant hyperparameter. Random search with 25 points would test 25 distinct values.", "You added values from both lists, but the second hyperparameter adds no new values of the first.", "Those are grid points, not distinct values per coordinate: each first-coordinate value repeats with all 5 of the second.", "A 5 × 5 grid has 5 values per axis; 1 would be degenerate on the first axis."]} explanation="This is Bergstra and Bengio's low effective dimensionality: a $k^d$-point grid projects onto the relevant subspace at $k^{|J|}$ points; random search projects as many as trials." />
+
+<Quiz id="escala-log" title="Why logarithmic scale?" difficulty={1} question="Why are learning rate and regularization strength usually sampled on a logarithmic scale?" options={["It is a convention inherited from early libraries.", "Their effect depends on order of magnitude: multiplying by 10 has a similar effect wherever the value starts.", "It makes the search space smaller.", "Optuna only supports logarithmic scales for continuous values."]} answer={1} optionNotes={[String.raw`There is a substantive reason, not a historical one: in ridge each direction shrinks by $d_j^2/(d_j^2 + \alpha)$, and the ratio between $\alpha$ and $d_j^2$ matters.`, "Correct: they act multiplicatively. Log-uniform scale gives each decade equal probability; linear sampling on $[10^{-6}, 10^{-1}]$ puts 90% in the last decade.", "The domain is the same interval; only the probability distribution within it changes.", "Optuna supports both: `suggest_float(..., log=False)` is linear. The choice depends on the hyperparameter, not the library."]} explanation="The scale should make equal sampling steps produce similar effect changes. For multiplicative quantities this is the exponent scale; for bounded additive quantities such as `l1_ratio`, linear." />
+
+<NumericExercise id="coste-sh" title="Cost of a race" difficulty={2} question="Successive halving uses $n = 81$ configurations, $\eta = 3$ and $r_{\min} = 1$ epoch, resuming survivors (each trains only remaining epochs). How many epochs does it cost in total?" answer={297} hints={["Rounds have 81, 27, 9, 3 and 1 configurations at 1, 3, 9, 27 and 81 epochs.", String.raw`With resumption, round $k$ costs $n_k(r_k - r_{k-1})$.`]} solution="Round 0: $81 \cdot 1 = 81$. Round 1: $27 \cdot (3 - 1) = 54$. Round 2: $9 \cdot (9 - 3) = 54$. Round 3: $3 \cdot (27 - 9) = 54$. Round 4: $1 \cdot (81 - 27) = 54$. Total $81 + 4\cdot 54 = 297$ epochs versus $81 \cdot 81 = 6561$ to train all to the end: 22 times less." commonMistakes={{ "405": String.raw`That is cost without resumption: $5 \cdot 81$, since each round retrains from scratch and costs $n\,r_{\min} = 81$.`, "6561": "That is random-search cost for all 81 configurations trained to 81 epochs.", "121": "You only summed configuration counts, $81 + 27 + 9 + 3 + 1$, without multiplying by each round's epochs." }} />
+
+<NumericExercise id="hyperband-81" title="The most aggressive bracket" difficulty={2} question="Hyperband uses $R = 81$ and $\eta = 3$. How many configurations start in the most aggressive bracket?" answer={81} hints={[String.raw`Calculate $s_{\max} = \lfloor\log_3 81\rfloor$ and $B = (s_{\max} + 1)R$.`, String.raw`The most aggressive bracket is $s = s_{\max}$: $n = \lceil (B/R)\,\eta^{s}/(s + 1)\rceil$.`]} solution="$s_{\max} = \lfloor\log_3 81\rfloor = 4$, so there are 5 brackets and $B = 5 \cdot 81 = 405$. For $s = 4$, $n = \lceil 5 \cdot 3^4 / 5\rceil = 81$ configurations with $r = 81 \cdot 3^{-4} = 1$ epoch each, and rounds retain 81, 27, 9, 3 and 1. Other brackets start with 34, 15, 8 and 5 configurations at 3, 9, 27 and 81 epochs." commonMistakes={{ "5": String.raw`That is the number of brackets ($s_{\max} + 1$), or the configuration count in $s = 0$, the most conservative bracket.`, "405": "That is each bracket's budget $B$, not its configuration count.", "1": "One epoch is each configuration's initial budget in that bracket; 81 start." }} />
+
+<NumericExercise id="brecha-predicha" title="Expected optimism" difficulty={3} question="You test $N = 100$ configurations with nearly identical true errors on a validation set of $n_{\text{val}} = 200$ examples. Any two configurations disagree on 2% of examples on average ($d = 0.02$). Under the equicorrelated normal model, knowing $\E[\max_{j\le 100} Z_j] = 2.508$ for independent standard normals, how many percentage points of optimism do you expect in the best validation score?" answer={1.773} rtol={0.02} hints={[String.raw`The variance of the difference between two validation errors is $d/n_{\text{val}}$; the part determining the winner has variance $\sigma^2(1 - \rho)$, half that.`, String.raw`gap $\approx \sqrt{d/(2n_{\text{val}})}\cdot\E[\max Z]$; express it in points.`]} solution="$\sigma^2(1 - \rho) = \tfrac12 \Var(\hat R_j - \hat R_k) = \tfrac{d}{2 n_{\text{val}}} = \tfrac{0.02}{400} = 5\times 10^{-5}$, so $\sigma\sqrt{1 - \rho} = 0.00707$. Expected gap is $0.00707 \cdot 2.508 = 0.0177$, about 1.77 percentage points. This is a high bound for very similar real configurations, as seen in the cell: if many repeat the same predictions, effective independent bets are fewer than 100." commonMistakes={{ "2.508": String.raw`You used $\sqrt{d/n_{\text{val}}}$, the standard deviation of the entire difference. Each configuration's independent part has half that variance.`, "2.146": String.raw`You substituted the bound $\sqrt{2\log N} = 3.03$ for $\E[\max Z_j]$: it is a loose upper bound, not the expectation (2.508).`, "0.0177": "The value is correct as a fraction, but the question asks for percentage points (1.77)." }} />
+
+<Quiz id="que-reportar" title="Which number do you report?" difficulty={2} question="You tune gradient boosting with 300 Optuna trials, each evaluated by 5-fold CV on 2000 development examples. The best trial has mean CV AUC 0.912. You also have 1000 untouched test examples. How do you report expected performance?" options={["Report 0.912: 5-fold CV is already an honest performance estimate.", "Retrain the chosen configuration on all 2000 examples, evaluate once on test and report that number; or without test, report nested CV of the full search.", "Evaluate the ten best configurations on test and report the best.", "Report 0.912 minus the between-fold CV standard error."]} answer={1} optionNotes={["CV is honest for a fixed configuration. Here it is the maximum of 300 estimates, biased upward by selection.", "Correct. Test played no role in decisions, so its estimate is unbiased for the delivered model. Without test, nested CV estimates performance of the full procedure, including search.", "Choosing among ten on test turns it into validation: you again take the minimum of noisy estimates, now on test.", "Standard error measures between-fold spread, not selection bias, which depends on trial count and similarity."]} explanation="Every figure used to choose is biased in favor of the choice. Honest estimation comes from data uninvolved in any decision: an untouched test consulted once or outer folds of nested CV." />
+
+<Quiz id="elegir-rmin" title="When early ranking misleads" difficulty={3} question="In 30 complete curves, Spearman correlation between rank after 1 epoch and after 81 is 0.15; between 9 and 81 epochs it is 0.85. You will tune with R = 81 and η = 3. Which strategy is more reasonable?" options={["Successive halving with r_min = 1: that bracket tries the most configurations for the same budget.", "Full Hyperband or, better, brackets starting at 9 or more epochs: ranking after 1 or 3 epochs is almost noise.", "Random search with a few configurations at 81 epochs: successive halving is useless here.", "Successive halving with η = 9, for fewer rounds so each one's noise matters less."]} answer={1} optionNotes={["With correlation 0.15, round one eliminates two-thirds of configurations almost randomly: you pay for exploration and throw away what you find.", String.raw`Correct. Hyperband covers conservative brackets, and if ranking is reliable only from 9 epochs, restrict to brackets $s \le 2$, starting at 9, 27 or 81 epochs: Hyperband with $R/9$ as resource unit.`, "That is too pessimistic: from 9 epochs ranking predicts the end well, and brackets starting there save budget versus training all to 81.", String.raw`A larger $\eta$ eliminates more configurations each round, at 1 epoch if $r_{\min} = 1$: it worsens rather than solves the problem.`]} explanation="The useful minimum budget is the first point at which partial ranking predicts the end. Measuring it with a few complete curves costs little and determines which brackets are worthwhile." />
+
+<ProofExercise id="comparar-intermedio" title="Comparing before convergence" difficulty={3} statement="Let $\nu_1 < \nu_i$ be limits of loss curves $\ell_{1,t}$ and $\ell_{i,t}$ with nonincreasing envelopes $\abs{\ell_{j,t} - \nu_j} \le \gamma_j(t)$. If $\gamma_i(t_i) < \tfrac{\nu_i - \nu_1}{2}$ and $\gamma_1(t_1) < \tfrac{\nu_i - \nu_1}{2}$, then $\ell_{i,t_i} > \ell_{1,t_1}$." setup="Let $\Delta = \nu_i - \nu_1 > 0$ and decompose the intermediate-loss difference." steps={[
+  { prompt: String.raw`How do you write $\ell_{i,t_i} - \ell_{1,t_1}$ to use the envelopes?`, options: [String.raw`$(\ell_{i,t_i} - \nu_i) + (\nu_1 - \ell_{1,t_1}) + \Delta$.`, String.raw`$(\ell_{i,t_i} - \ell_{1,t_i}) + (\ell_{1,t_i} - \ell_{1,t_1})$.`, String.raw`$\nu_i - \nu_1$, because intermediate losses have already converged.`], answer: 0, optionNotes: ["Correct: add and subtract both limits. The first two terms are each curve's deviations from its limit, controlled by the envelopes.", String.raw`This compares both curves at $t_i$, but you have no assumption on $\ell_{1,t_i}$ versus $\ell_{i,t_i}$; envelopes describe each curve's distance to its own limit.`, "They have not converged: the point is to compare them earlier. You only know they are near their limits, not at them."] },
+  { prompt: "What lower bound do you obtain for each of the first two terms?", options: [String.raw`$\ell_{i,t_i} - \nu_i \ge -\gamma_i(t_i)$ and $\nu_1 - \ell_{1,t_1} \ge -\gamma_1(t_1)$.`, String.raw`$\ell_{i,t_i} - \nu_i \ge 0$ and $\nu_1 - \ell_{1,t_1} \ge 0$, because loss curves decrease toward their limits.`, String.raw`$\ell_{i,t_i} - \nu_i \ge \gamma_i(t_i)$ and $\nu_1 - \ell_{1,t_1} \ge \gamma_1(t_1)$.`], answer: 0, optionNotes: [String.raw`Correct: $\abs{x} \le \gamma$ implies $x \ge -\gamma$ in both cases.`, "The framework assumes neither monotonic curves nor approach from above: they may oscillate around the limit. This is why envelopes use absolute value.", "The inequality goes the other way: the envelope upper-bounds absolute value, giving a negative lower bound."] },
+  { prompt: "How do you conclude?", options: [String.raw`$\ell_{i,t_i} - \ell_{1,t_1} \ge \Delta - \gamma_i(t_i) - \gamma_1(t_1) > \Delta - \tfrac{\Delta}{2} - \tfrac{\Delta}{2} = 0$.`, String.raw`$\ell_{i,t_i} - \ell_{1,t_1} \ge \Delta - \max(\gamma_i(t_i), \gamma_1(t_1)) > \tfrac{\Delta}{2} > 0$.`, String.raw`Since envelopes tend to 0, for large $t$ the difference tends to $\Delta > 0$.`], answer: 0, optionNotes: [String.raw`Correct. Each curve can “spend” at most half the gap $\Delta$; together they cannot close it. In terms of $\gamma^{-1}$: $t_j > \gamma_j^{-1}(\Delta/2)$ suffices, the theorem's condition.`, "The two deviations add; do not take their maximum: in the worst case the worse curve is below its limit and the better one above simultaneously.", "True in the limit, but it says nothing about a particular finite time, needed by an algorithm stopping at $r_k$."] }
+]} conclusion="Comparing intermediate losses orders limits once each curve is within half the gap of its limit. Successive halving exploits this: large-gap arms are discarded early and cheaply; only those close to the best need budget, yielding the bound in terms of the sum of $\bar\gamma^{-1}$." />
+
+<CodeExercise id="successive-halving" title="Successive halving" difficulty={2} prompt="Implement `successive_halving(configs, train_fn, budget_min, eta)`. `train_fn(config, r)` returns deterministic validation loss of `config` after `r` resource units. In each round evaluate survivors at current budget `r`; if only one remains, stop; otherwise keep the `max(1, len(vivas) // eta)` lowest-loss configurations (ties go to the one earlier in `configs`) and multiply `r` by `eta`. Consumed budget accounts for resumption: each survivor spends `r - r_anterior` per round. Return `(mejor_config, presupuesto_consumido)`." starter={`def successive_halving(configs, train_fn, budget_min, eta):
+    """Devuelve (mejor configuración, presupuesto consumido)."""
+    vivas, r, previo, gastado = list(configs), budget_min, 0, 0
+    # tu código: rondas de evaluar, contar el coste, quedarse con las mejores y multiplicar r
+    return vivas[0], gastado`} solution={`def successive_halving(configs, train_fn, budget_min, eta):
+    """Devuelve (mejor configuración, presupuesto consumido)."""
+    vivas, r, previo, gastado = list(configs), budget_min, 0, 0
+    while True:
+        perdidas = [train_fn(c, r) for c in vivas]
+        gastado += (r - previo) * len(vivas)
+        if len(vivas) == 1:
+            return vivas[0], gastado
+        orden = sorted(range(len(vivas)), key=lambda j: (perdidas[j], j))
+        vivas = [vivas[j] for j in orden[: max(1, len(vivas) // eta)]]
+        previo, r = r, r * eta`} tests={`def curva(c, r):
+    # pérdida de la configuración c tras r unidades: límite nu más un término que decae como a / r
+    return c["nu"] + c["a"] / r
+
+def test_coste_potencia():
+    "9 configuraciones, eta = 3: rondas de 9, 3 y 1 a 1, 3 y 9 unidades"
+    cs = [{"id": i, "nu": 0.1 + 0.01 * i, "a": 0.05} for i in range(9)]
+    mejor, gastado = successive_halving(cs, curva, 1, 3)
+    assert mejor["id"] == 0, f"esperaba la configuración 0, obtuve {mejor['id']}"
+    assert gastado == 9 * 1 + 3 * 2 + 1 * 6, f"esperaba 21 unidades, obtuve {gastado}"
+
+def test_no_potencia():
+    "10 configuraciones: se conservan floor(10 / 3) = 3"
+    cs = [{"id": i, "nu": 0.3 - 0.01 * i, "a": 0.05} for i in range(10)]
+    mejor, gastado = successive_halving(cs, curva, 1, 3)
+    assert mejor["id"] == 9, f"esperaba la 9, obtuve {mejor['id']}"
+    assert gastado == 10 + 3 * 2 + 1 * 6, f"esperaba 22, obtuve {gastado}"
+
+def test_eta2_y_presupuesto_minimo():
+    "8 configuraciones, eta = 2, budget_min = 3: rondas a 3, 6, 12 y 24"
+    cs = [{"id": i, "nu": 0.2 + 0.02 * ((5 * i) % 8), "a": 0.1} for i in range(8)]
+    mejor, gastado = successive_halving(cs, curva, 3, 2)
+    assert mejor["id"] == 0, f"esperaba la 0, obtuve {mejor['id']}"
+    assert gastado == 8 * 3 + 4 * 3 + 2 * 6 + 1 * 12, f"esperaba 60, obtuve {gastado}"
+
+def test_arranque_lento():
+    "La mejor a largo plazo arranca despacio y cae en la primera ronda: SH no mira el futuro"
+    lenta = {"id": "lenta", "nu": 0.05, "a": 2.0}
+    rapidas = [{"id": i, "nu": 0.10 + 0.01 * i, "a": 0.01} for i in range(8)]
+    mejor, gastado = successive_halving([lenta] + rapidas, curva, 1, 3)
+    assert mejor["id"] == 0, f"successive halving debe elegir la 0 (la lenta cae en la ronda 1), obtuve {mejor['id']}"
+    assert gastado == 21, f"esperaba 21, obtuve {gastado}"
+
+def test_empates():
+    "Con pérdidas idénticas se conserva el orden de entrada"
+    cs = [{"id": i, "nu": 0.2, "a": 0.0} for i in range(9)]
+    mejor, _ = successive_halving(cs, curva, 1, 3)
+    assert mejor["id"] == 0, f"en un empate gana la primera, obtuve {mejor['id']}"`} hints={["Use a `while True` loop: evaluate, add round cost and check whether only one remains before eliminating.", "Sort indices by `(pérdida, posición)` so ties preserve input order.", "Round cost is `(r - previo) * len(vivas)`, calculated before elimination."]} />
+
+## Summary
+
+<KeyIdea>Hyperparameter tuning optimizes a noisy, expensive black box: sample on the right scale, prefer random search to grids because usually only a few hyperparameters matter, abandon poor runs early with successive halving or Hyperband if early ranking predicts the end, and above all do not confuse the best validation result with performance you will obtain.</KeyIdea>
+
+- The search space is a hyperparameter tree with types, domains, scales and conditions. Rates and regularization use log-uniform scale: linear sampling puts 90% of samples in the last decade.
+- Random search hits a region of probability $v$ with probability $1 - (1 - v)^N$, independent of dimension, and with low effective dimensionality tests $N$ relevant-hyperparameter values where a grid tests $N^{1/d}$.
+- Successive halving allocates budget in equally costly rounds and discards the worst fraction; Jamieson and Talwalkar prove it pays the sum, not $n$ times the maximum, of costs to distinguish each configuration from the best. Slow-start curves are its risk.
+- Hyperband runs successive halving at several minimum budgets (brackets) and, without knowing the best, pays at most about $s_{\max} + 1$ times its budget; here the most aggressive bracket won because the first epoch already ranked well, and Hyperband landed among intermediate brackets.
+- Optuna's TPE and median pruning learn from earlier trials and stop poor ones along the way; Bayesian optimization theory comes later.
+- Best validation among $N$ trials is optimistic by an amount growing like $\sqrt{\log N}$ and decreasing like $1/\sqrt{n_{\text{val}}}$, less when configurations are more similar. Report nested CV or untouched test.

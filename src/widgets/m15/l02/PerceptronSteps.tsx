@@ -44,7 +44,8 @@ function train(examples: Example[]) {
 }
 
 /** Muestra cada corrección y las dos desigualdades de la prueba con vectores aumentados. */
-export default function PerceptronSteps() {
+export default function PerceptronSteps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [examples, setExamples] = useState<Example[]>(INITIAL);
   const trajectory = useMemo(() => train(examples), [examples]);
   const stepper = useStepper(trajectory.updates.length + 1, { interval: 950 });
@@ -71,39 +72,39 @@ export default function PerceptronSteps() {
 
   return (
     <Widget
-      hint="Arrastra los puntos dentro de su semiplano y avanza una corrección cada vez. Al mover un punto, el entrenamiento vuelve al principio."
+      hint={en ? 'Drag the points within their half-plane and advance one correction at a time. Moving a point restarts training.' : 'Arrastra los puntos dentro de su semiplano y avanza una corrección cada vez. Al mover un punto, el entrenamiento vuelve al principio.'}
       onReset={() => { setExamples(INITIAL); stepper.reset(); }}
-      controls={<Player stepper={stepper} label={(step) => `${step} / ${trajectory.updates.length} correcciones`} />}
+      controls={<Player stepper={stepper} label={(step) => `${step} / ${trajectory.updates.length} ${en ? 'corrections' : 'correcciones'}`} />}
       readouts={
         <>
-          <Readout label="Margen $\gamma$" value={num(gamma, 2)} />
-          <Readout label="Radio aumentado $R^2$" value={num(radiusSq, 2)} />
-          <Readout label="Cota $(R/\gamma)^2$" value={num(bound, 1)} />
-          <Readout label="Producto $\tilde{\vb{w}}\cdot\tilde{\vb{w}}^*$" value={`${num(w[0], 2)} ≥ ${num(k * gamma, 2)}`} />
+          <Readout label={en ? String.raw`Margin $\gamma$` : String.raw`Margen $\gamma$`} value={num(gamma, 2)} />
+          <Readout label={en ? 'Augmented radius $R^2$' : 'Radio aumentado $R^2$'} value={num(radiusSq, 2)} />
+          <Readout label={en ? String.raw`Bound $(R/\gamma)^2$` : String.raw`Cota $(R/\gamma)^2$`} value={num(bound, 1)} />
+          <Readout label={en ? String.raw`Product $\tilde{\vb{w}}\cdot\tilde{\vb{w}}^*$` : String.raw`Producto $\tilde{\vb{w}}\cdot\tilde{\vb{w}}^*$`} value={`${num(w[0], 2)} ≥ ${num(k * gamma, 2)}`} />
           <Readout label="$\|\tilde{\vb{w}}\|^2$" value={`${num(normSq(w), 2)} ≤ ${num(k * radiusSq, 2)}`} />
-          {update && <Readout label="Última subida del producto" value={`${num(deltaProjection, 2)} ≥ ${num(gamma, 2)}`} />}
-          {update && <Readout label="Último cambio de norma²" value={`${num(deltaNormSq, 2)} ≤ ${num(radiusSq, 2)}`} />}
-          <Readout label="Bias actual" value={num(w[2], 2)} />
-          {!trajectory.converged && <Callout tone="warn">Se alcanzó el límite defensivo de simulación.</Callout>}
+          {update && <Readout label={en ? 'Latest product increase' : 'Última subida del producto'} value={`${num(deltaProjection, 2)} ≥ ${num(gamma, 2)}`} />}
+          {update && <Readout label={en ? 'Latest change in squared norm' : 'Último cambio de norma²'} value={`${num(deltaNormSq, 2)} ≤ ${num(radiusSq, 2)}`} />}
+          <Readout label={en ? 'Current bias' : 'Bias actual'} value={num(w[2], 2)} />
+          {!trajectory.converged && <Callout tone="warn">{en ? 'The simulation safeguard limit was reached.' : 'Se alcanzó el límite defensivo de simulación.'}</Callout>}
         </>
       }
     >
-      <Plot x={[-4, 4]} y={[-3, 3]} height={narrow ? 300 : 400} grid="major" ariaLabel="Puntos de entrenamiento, frontera y corrección del perceptrón">
+      <Plot x={[-4, 4]} y={[-3, 3]} height={narrow ? 300 : 400} grid="major" ariaLabel={en ? 'Training points, boundary and perceptron correction' : 'Puntos de entrenamiento, frontera y corrección del perceptrón'}>
         {spatialNormSq > 1e-12 && <InfiniteLine point={foot} direction={[-w[1], w[0]]} color="var(--ink-2)" width={2} />}
         {update && <Arrow from={[update.before[0], update.before[1]]} to={[w[0], w[1]]} color={UPDATE} width={6} />}
         {spatialNormSq > 1e-12 && <Arrow to={[w[0], w[1]]} color={WEIGHT} width={2} />}
         {update && <PointMark at={examples[update.example].point} color={UPDATE} r={12} hollow />}
-        {examples.map((e, i) => <Draggable key={i} value={e.point} onChange={(p) => move(i, p)} color={e.label > 0 ? POS : NEG} r={6} name={`punto ${i + 1}, clase ${e.label > 0 ? 'positiva' : 'negativa'}`} />)}
+        {examples.map((e, i) => <Draggable key={i} value={e.point} onChange={(p) => move(i, p)} color={e.label > 0 ? POS : NEG} r={6} name={en ? `point ${i + 1}, ${e.label > 0 ? 'positive' : 'negative'} class` : `punto ${i + 1}, clase ${e.label > 0 ? 'positiva' : 'negativa'}`} />)}
         <Segment from={[0, -3]} to={[0, 3]} color="var(--ink-3)" width={1} dashed />
       </Plot>
       <Legend items={[
-        { label: 'Clase +1', color: POS, kind: 'dot' },
-        { label: 'Clase −1', color: NEG, kind: 'dot' },
-        { label: 'Pesos espaciales actuales', color: WEIGHT, kind: 'arrow' },
-        { label: 'Última corrección espacial', color: UPDATE, kind: 'arrow' },
+        { label: en ? 'Class +1' : 'Clase +1', color: POS, kind: 'dot' },
+        { label: en ? 'Class −1' : 'Clase −1', color: NEG, kind: 'dot' },
+        { label: en ? 'Current spatial weights' : 'Pesos espaciales actuales', color: WEIGHT, kind: 'arrow' },
+        { label: en ? 'Latest spatial correction' : 'Última corrección espacial', color: UPDATE, kind: 'arrow' },
       ]} />
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.5rem' }}>
-        <RichText text="La recta discontinua es el separador de referencia fijo $x_1=0$; los puntos se mantienen en su lado para que el margen sea positivo. El anillo señala el último punto actualizado. Las flechas representan solo las dos primeras coordenadas; las cotas y el bias usan el vector aumentado $(w_1,w_2,b)$. Se actualiza también en empate." />
+        <RichText text={en ? 'The dashed line is the fixed reference separator $x_1=0$; points stay on their side so the margin is positive. The ring marks the latest updated point. Arrows represent only the first two coordinates; bounds and bias use the augmented vector $(w_1,w_2,b)$. Ties also trigger updates.' : 'La recta discontinua es el separador de referencia fijo $x_1=0$; los puntos se mantienen en su lado para que el margen sea positivo. El anillo señala el último punto actualizado. Las flechas representan solo las dos primeras coordenadas; las cotas y el bias usan el vector aumentado $(w_1,w_2,b)$. Se actualiza también en empate.'} />
       </div>
     </Widget>
   );

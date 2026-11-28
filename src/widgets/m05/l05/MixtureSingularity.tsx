@@ -88,7 +88,8 @@ function profileFitFrom(x: number[], mu1: number, s1: number, m0: number, sd0: n
   return { pi, mu1, s1, mu2: mu, s2 };
 }
 
-export default function MixtureSingularity() {
+export default function MixtureSingularity({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [j, setJ] = useState(3);
   const [e, setE] = useState(-1.5);
@@ -145,14 +146,14 @@ export default function MixtureSingularity() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Ancla la componente 1 en un dato y baja $\sigma_1$ hasta $10^{-6}$: la log-verosimilitud (el resto de parámetros se reajusta por EM) acaba por superar el máximo razonable y no se detiene. Activa la cota $\sigma \ge \sigma_{\min}$ para ver cómo desaparece el problema."
+      hint={en ? 'Anchor component 1 at an observation and lower $\\sigma_1$ to $10^{-6}$: log likelihood (other parameters refitted by EM) eventually exceeds the reasonable maximum and keeps growing. Enable $\\sigma \\ge \\sigma_{\\min}$ to see the problem disappear.' : 'Ancla la componente 1 en un dato y baja $\\sigma_1$ hasta $10^{-6}$: la log-verosimilitud (el resto de parámetros se reajusta por EM) acaba por superar el máximo razonable y no se detiene. Activa la cota $\\sigma \\ge \\sigma_{\\min}$ para ver cómo desaparece el problema.'}
       controls={
         <>
-          <Slider label="Dato donde se ancla la media $\mu_1$" value={j} min={0} max={DATA.length - 1} step={1} onChange={setJ} format={(v) => `x${v + 1} = ${f2(DATA[v], 1)}`} />
-          <Slider label="Desviación típica $\sigma_1$ de la componente 1" value={e} min={E_LO} max={E_HI} step={0.05} onChange={setE} format={sigStr} />
+          <Slider label={en ? 'Observation anchoring mean $\\mu_1$' : 'Dato donde se ancla la media $\\mu_1$'} value={j} min={0} max={DATA.length - 1} step={1} onChange={setJ} format={(v) => `x${v + 1} = ${f2(DATA[v], 1)}`} />
+          <Slider label={en ? 'Component 1 standard deviation $\\sigma_1$' : 'Desviación típica $\\sigma_1$ de la componente 1'} value={e} min={E_LO} max={E_HI} step={0.05} onChange={setE} format={sigStr} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center' }}>
             <Button onClick={() => setE(0)}>σ₁ = 1</Button>
             <Button onClick={() => setE(-3)}>σ₁ = 10⁻³</Button>
@@ -160,29 +161,29 @@ export default function MixtureSingularity() {
               σ₁ = 10⁻⁶
             </Button>
           </div>
-          <Toggle label="Acotar todas las desviaciones: $\sigma \ge \sigma_{\min}$" checked={bound} onChange={setBound} />
-          <Slider label="Cota $\sigma_{\min}$" value={eMin} min={-4} max={0} step={0.1} onChange={setEMin} disabled={!bound} format={(v) => f2(10 ** v, 4)} />
+          <Toggle label={en ? 'Bound all deviations: $\\sigma \\ge \\sigma_{\\min}$' : 'Acotar todas las desviaciones: $\\sigma \\ge \\sigma_{\\min}$'} checked={bound} onChange={setBound} />
+          <Slider label={en ? 'Bound $\\sigma_{\\min}$' : 'Cota $\\sigma_{\\min}$'} value={eMin} min={-4} max={0} step={0.1} onChange={setEMin} disabled={!bound} format={(v) => f2(10 ** v, 4)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\sigma_1$ efectiva" value={sigStr(eEff)} />
-          <Readout label="$\ell(\theta)$ de la mezcla" value={f2(ell, 2)} emphasis color="var(--viz-1)" />
-          <Readout label="$\ell$ del ajuste razonable (EM, máximo local)" value={f2(lGood, 2)} color="var(--viz-2)" />
-          <Readout label="Diferencia con el ajuste razonable" value={f2(ell - lGood, 2)} emphasis />
-          <Readout label="Altura del pico de la densidad en $x_j$" value={peak >= 1e4 ? peak.toExponential(1) : f2(peak, 2)} />
-          <Readout label="$\ell(\sigma_1) - \ell(10\,\sigma_1)$ (tiende a $\ln 10 = 2.30$)" value={s1 >= 1 ? 'n/d' : f2(ell - ell10, 2)} />
-          {bound && <Readout label="Máximo de la curva con la cota (finito)" value={f2(supBound, 2)} emphasis color="var(--viz-5)" />}
+          <Readout label={en ? 'Effective $\\sigma_1$' : '$\\sigma_1$ efectiva'} value={sigStr(eEff)} />
+          <Readout label={en ? 'Mixture $\\ell(\\theta)$' : '$\\ell(\\theta)$ de la mezcla'} value={f2(ell, 2)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'Reasonable fit $\\ell$ (EM, local maximum)' : '$\\ell$ del ajuste razonable (EM, máximo local)'} value={f2(lGood, 2)} color="var(--viz-2)" />
+          <Readout label={en ? 'Difference from reasonable fit' : 'Diferencia con el ajuste razonable'} value={f2(ell - lGood, 2)} emphasis />
+          <Readout label={en ? 'Density peak height at $x_j$' : 'Altura del pico de la densidad en $x_j$'} value={peak >= 1e4 ? peak.toExponential(1) : f2(peak, 2)} />
+          <Readout label={en ? '$\\ell(\\sigma_1) - \\ell(10\\,\\sigma_1)$ (tends to $\\ln 10 = 2.30$)' : '$\\ell(\\sigma_1) - \\ell(10\\,\\sigma_1)$ (tiende a $\\ln 10 = 2.30$)'} value={s1 >= 1 ? (en ? 'n/a' : 'n/d') : f2(ell - ell10, 2)} />
+          {bound && <Readout label={en ? 'Bounded curve maximum (finite)' : 'Máximo de la curva con la cota (finito)'} value={f2(supBound, 2)} emphasis color="var(--viz-5)" />}
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            {`Densidad de la mezcla con μ₁ = ${f2(xj, 1)}, σ₁ = ${sigStr(eEff)} y π = ${f2(fit.pi, 2)}`}
+            {`${en ? 'Mixture density with' : 'Densidad de la mezcla con'} μ₁ = ${f2(xj, 1)}, σ₁ = ${sigStr(eEff)} ${en ? 'and' : 'y'} π = ${f2(fit.pi, 2)}`}
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mP} sx={sxA} sy={syA} xTicks={linearTicks(XD[0], XD[1], 5)} yTicks={linearTicks(0, 0.5, 5)} xLabel="x" ariaLabel="Densidad de la mezcla de dos normales y datos">
+            <Frame width={wA} height={hP} m={mP} sx={sxA} sy={syA} xTicks={linearTicks(XD[0], XD[1], 5)} yTicks={linearTicks(0, 0.5, 5)} xLabel="x" ariaLabel={en ? 'Density of two-normal mixture and data' : 'Densidad de la mezcla de dos normales y datos'}>
               <path d={bandPath(dens.xs, dens.xs.map(() => 0), dens.ys, sxA, syA)} fill="var(--viz-1)" fillOpacity={0.14} />
               <path d={linePath(dens.xs, dens.ys, sxA, syA)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
               {DATA.map((x, i) => (
@@ -192,7 +193,7 @@ export default function MixtureSingularity() {
                 <g>
                   <path d={`M${sxA(xj) - 6},${mP.t + 18}L${sxA(xj)},${mP.t + 5}L${sxA(xj) + 6},${mP.t + 18}Z`} fill="var(--viz-1)" />
                   <SvgText x={sxA(xj) + (xj > 3 ? -10 : 10)} y={mP.t + 16} anchor={xj > 3 ? 'end' : 'start'} color="var(--viz-1)" size={10.5}>
-                    {`pico ${peak >= 1e4 ? peak.toExponential(1) : f2(peak, 1)}`}
+                    {`${en ? 'peak' : 'pico'} ${peak >= 1e4 ? peak.toExponential(1) : f2(peak, 1)}`}
                   </SvgText>
                 </g>
               )}
@@ -201,29 +202,29 @@ export default function MixtureSingularity() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'densidad de la mezcla', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'dato anclado', color: 'var(--viz-2)', kind: 'dot' },
-                { label: 'otros datos', color: 'var(--ink)', kind: 'dot' },
+                { label: en ? 'mixture density' : 'densidad de la mezcla', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'anchored observation' : 'dato anclado', color: 'var(--viz-2)', kind: 'dot' },
+                { label: en ? 'other observations' : 'otros datos', color: 'var(--ink)', kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Log-verosimilitud perfil frente a $\sigma_1$ (la componente se estrecha hacia la derecha)" />
+            <RichText text={en ? 'Profile log likelihood versus $\\sigma_1$ (component narrows to the right)' : 'Log-verosimilitud perfil frente a $\\sigma_1$ (la componente se estrecha hacia la derecha)'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hP} m={mP} sx={sxB} sy={syB} xTicks={eTicks} yTicks={linearTicks(L_LO, L_HI, 4)} xLabel="σ₁ (escala logarítmica)" ariaLabel="Log-verosimilitud perfil frente a la desviación típica de la componente anclada">
+            <Frame width={wB} height={hP} m={mP} sx={sxB} sy={syB} xTicks={eTicks} yTicks={linearTicks(L_LO, L_HI, 4)} xLabel={en ? 'σ₁ (log scale)' : 'σ₁ (escala logarítmica)'} ariaLabel={en ? 'Profile log likelihood versus anchored component standard deviation' : 'Log-verosimilitud perfil frente a la desviación típica de la componente anclada'}>
               {bound && <rect x={sxB(eMin)} y={mP.t} width={Math.max(0, sxB(E_LO) - sxB(eMin))} height={hP - mP.t - mP.b} fill="var(--viz-8)" fillOpacity={0.13} />}
               <path d={bandPath(E_GRID, E_GRID.map(() => lGood), above, sxB, syB)} fill="var(--viz-5)" fillOpacity={0.22} />
               <line x1={mP.l} x2={wB - mP.r} y1={syB(lGood)} y2={syB(lGood)} stroke="var(--viz-2)" strokeWidth={1.8} strokeDasharray="6 4" />
               <SvgText x={mP.l + 6} y={syB(lGood) - 6} color="var(--viz-2)" size={10.5}>
-                máximo local razonable
+                {en ? 'reasonable local maximum' : 'máximo local razonable'}
               </SvgText>
               <path d={linePath(E_GRID, prof, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={2.6} />
               {bound && (
                 <SvgText x={Math.min(wB - mP.r - 4, sxB(eMin) + 6)} y={mP.t + 14} color="var(--viz-8)" size={10.5}>
-                  prohibido
+                  {en ? 'forbidden' : 'prohibido'}
                 </SvgText>
               )}
               <line x1={sxB(eEff)} x2={sxB(eEff)} y1={mP.t} y2={hP - mP.b} stroke="var(--ink)" strokeWidth={1.3} />
@@ -238,10 +239,10 @@ export default function MixtureSingularity() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'perfil $\\ell_p(\\sigma_1)$', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'máximo local razonable', color: 'var(--viz-2)', kind: 'dash' },
-                { label: 'supera al razonable', color: 'var(--viz-5)', kind: 'area' },
-                ...(bound ? [{ label: 'región prohibida', color: 'var(--viz-8)', kind: 'area' as const }] : []),
+                { label: en ? 'profile $\\ell_p(\\sigma_1)$' : 'perfil $\\ell_p(\\sigma_1)$', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'reasonable local maximum' : 'máximo local razonable', color: 'var(--viz-2)', kind: 'dash' },
+                { label: en ? 'exceeds reasonable fit' : 'supera al razonable', color: 'var(--viz-5)', kind: 'area' },
+                ...(bound ? [{ label: en ? 'forbidden region' : 'región prohibida', color: 'var(--viz-8)', kind: 'area' as const }] : []),
               ]}
             />
           </div>

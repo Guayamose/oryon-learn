@@ -69,7 +69,8 @@ function neighbors(q: Vec2, k: number, metric: Metric, s: [number, number], skip
   return idx.slice(0, k);
 }
 
-export default function NeighborBall() {
+export default function NeighborBall({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [metric, setMetric] = useState<Metric>('l2');
   const [scaling, setScaling] = useState<Scaling>('raw');
@@ -121,43 +122,43 @@ export default function NeighborBall() {
 
   const msg =
     metric === 'maha'
-      ? 'Mahalanobis usa la covarianza de la muestra: es la euclídea tras blanquear los datos. No depende de las unidades ni de si tipificas antes.'
+      ? (en ? "Mahalanobis uses sample covariance: it is Euclidean distance after whitening. It does not depend on units or prior standardization." : "Mahalanobis usa la covarianza de la muestra: es la euclídea tras blanquear los datos. No depende de las unidades ni de si tipificas antes.")
       : scaling === 'std'
-        ? 'Tipificadas, las dos variables pesan lo mismo y las unidades dejan de importar: cambia la unidad de $x_2$ y nada se mueve.'
+        ? (en ? "Once standardized, both features have equal weight and units no longer matter: change the unit of $x_2$ and nothing moves." : "Tipificadas, las dos variables pesan lo mismo y las unidades dejan de importar: cambia la unidad de $x_2$ y nada se mueve.")
         : share2 > 0.98
-          ? `En estas unidades $x_2$ aporta el ${pct(share2, 1)} de la distancia cuadrática esperada: la bola es una franja y los vecinos son los de $x_2$ más parecido, estén donde estén en $x_1$.`
+          ? (en ? `In these units $x_2$ contributes ${pct(share2, 1)} of expected squared distance: the ball is a strip and neighbors have the closest $x_2$, regardless of $x_1$.` : `En estas unidades $x_2$ aporta el ${pct(share2, 1)} de la distancia cuadrática esperada: la bola es una franja y los vecinos son los de $x_2$ más parecido, estén donde estén en $x_1$.`)
           : share2 < 0.02
-            ? `Ahora domina $x_1$ (${pct(1 - share2, 1)} de la distancia cuadrática esperada): la franja es vertical.`
-            : 'Las dos variables tienen escalas parecidas en metros: la bola se parece a la de los datos tipificados.';
+            ? (en ? `Now $x_1$ dominates (${pct(1 - share2, 1)} of expected squared distance): the strip is vertical.` : `Ahora domina $x_1$ (${pct(1 - share2, 1)} de la distancia cuadrática esperada): la franja es vertical.`)
+            : (en ? "The two variables have similar scales in meters: the ball resembles the standardized-data ball." : "Las dos variables tienen escalas parecidas en metros: la bola se parece a la de los datos tipificados.");
 
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el punto de consulta. Cambia la unidad de $x_2$ con unidades crudas y luego tipifica."
+      hint={en ? "Drag the query point. Change the unit of $x_2$ with raw units, then standardize." : "Arrastra el punto de consulta. Cambia la unidad de $x_2$ con unidades crudas y luego tipifica."}
       controls={
         <>
           <Segmented
-            label="Métrica"
+            label={en ? "Metric" : "Métrica"}
             value={metric}
             onChange={setMetric}
             options={[
-              { value: 'l2', label: 'Euclídea' },
+              { value: 'l2', label: en ? "Euclidean" : "Euclídea" },
               { value: 'l1', label: 'Manhattan' },
               { value: 'linf', label: 'Chebyshev' },
               { value: 'maha', label: 'Mahalanobis' },
             ]}
           />
           <Segmented
-            label="Escalado"
+            label={en ? "Scaling" : "Escalado"}
             value={scaling}
             onChange={setScaling}
             options={[
-              { value: 'raw', label: 'Unidades crudas' },
-              { value: 'std', label: 'Tipificado' },
+              { value: 'raw', label: en ? "Raw units" : "Unidades crudas" },
+              { value: 'std', label: en ? "Standardized" : "Tipificado" },
             ]}
           />
           <Segmented
-            label="Unidad de $x_2$"
+            label={en ? "Unit of $x_2$" : "Unidad de $x_2$"}
             value={unit}
             onChange={setUnit}
             options={[
@@ -166,14 +167,14 @@ export default function NeighborBall() {
               { value: 'mm', label: 'mm' },
             ]}
           />
-          <Slider label="Vecinos $k$" value={k} min={1} max={25} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={k} min={1} max={25} step={1} onChange={setK} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Peso de $x_2$ en la distancia cuadrática esperada" value={metric === 'maha' ? 'no aplica' : pct(share2, 1)} />
-          <Readout label="Vecinos en común con la euclídea tipificada" value={`${shared} de ${k}`} />
-          <Readout label={`Exactitud LOO de ${k}-NN con esta métrica`} value={pct(loo, 1)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Share of $x_2$ in expected squared distance" : "Peso de $x_2$ en la distancia cuadrática esperada"} value={metric === 'maha' ? (en ? 'not applicable' : 'no aplica') : pct(share2, 1)} />
+          <Readout label={en ? "Neighbors shared with standardized Euclidean distance" : "Vecinos en común con la euclídea tipificada"} value={`${shared} ${en ? 'of' : 'de'} ${k}`} />
+          <Readout label={en ? `LOO accuracy of ${k}-NN with this metric` : `Exactitud LOO de ${k}-NN con esta métrica`} value={pct(loo, 1)} emphasis color="var(--viz-5)" />
           <Callout tone={scaling === 'raw' && metric !== 'maha' && (share2 > 0.98 || share2 < 0.02) ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -181,9 +182,9 @@ export default function NeighborBall() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Longitud $x_1$ (m) en horizontal y anchura $x_2$ (${unit}) en vertical; la región sombreada es la bola de los ${k} vecinos`} />
+        <RichText text={en ? `Length $x_1$ (m) horizontally and width $x_2$ (${unit}) vertically; the shaded region is the ball of ${k} neighbors` : `Longitud $x_1$ (m) en horizontal y anchura $x_2$ (${unit}) en vertical; la región sombreada es la bola de los ${k} vecinos`} />
       </div>
-      <Plot x={[-3, 3]} y={[-3, 3]} height={narrow ? 320 : 400} grid ticks={false} xStep={1} yStep={1} ariaLabel="Datos tipificados, punto de consulta y bola de vecinos">
+      <Plot x={[-3, 3]} y={[-3, 3]} height={narrow ? 320 : 400} grid ticks={false} xStep={1} yStep={1} ariaLabel={en ? "Standardized data, query point and neighbor ball" : "Datos tipificados, punto de consulta y bola de vecinos"}>
         <Polygon points={ball} fill="var(--viz-5)" fillOpacity={0.13} stroke="var(--viz-5)" width={1.8} />
         <Dots nb={nb} />
         {[-2, -1, 0, 1, 2].map((t) => (
@@ -192,14 +193,14 @@ export default function NeighborBall() {
         {[-2, -1, 0, 1, 2].map((t) => (
           <Label key={`y${t}`} at={[-3, t]} text={yTick(t)} offset={[4, -8]} size={11} color="var(--ink-3)" />
         ))}
-        <Draggable value={q} onChange={(p) => setQ([Math.max(-2.8, Math.min(2.8, p[0])), Math.max(-2.8, Math.min(2.8, p[1]))])} color="var(--ink)" r={7} name="punto de consulta" />
+        <Draggable value={q} onChange={(p) => setQ([Math.max(-2.8, Math.min(2.8, p[0])), Math.max(-2.8, Math.min(2.8, p[1]))])} color="var(--ink)" r={7} name={en ? "query point" : "punto de consulta"} />
       </Plot>
       <Legend
         items={[
-          { label: 'clase 0', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'clase 1', color: 'var(--viz-2)', kind: 'dot' },
-          { label: `bola de los ${k} vecinos (anillo: vecino)`, color: 'var(--viz-5)', kind: 'area' },
-          { label: 'consulta (arrastrable)', color: 'var(--ink)', kind: 'dot' },
+          { label: en ? "class 0" : "clase 0", color: 'var(--viz-1)', kind: 'dot' },
+          { label: en ? "class 1" : "clase 1", color: 'var(--viz-2)', kind: 'dot' },
+          { label: en ? `ball of ${k} neighbors (ring: neighbor)` : `bola de los ${k} vecinos (anillo: vecino)`, color: 'var(--viz-5)', kind: 'area' },
+          { label: en ? "query (draggable)" : "consulta (arrastrable)", color: 'var(--ink)', kind: 'dot' },
         ]}
       />
     </Widget>

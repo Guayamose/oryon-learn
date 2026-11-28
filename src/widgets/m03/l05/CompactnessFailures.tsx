@@ -191,7 +191,14 @@ function BasisGrid({ n, hi }: { n: number; hi: number }) {
   return <g>{cells}</g>;
 }
 
-export default function CompactnessFailures() {
+export default function CompactnessFailures({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const whyEn: Record<Exclude<Key, 'l2'>, string> = {
+    closed: 'Closed and bounded: bisection always ends at a point in the set and $f$ attains its maximum at $1/\\sqrt 2$.',
+    halfopen: 'Bounded but not closed: every subsequence of $1/n$ converges to 0, which is outside the set, and $f$ approaches 1 without reaching it.',
+    rationals: 'Not closed in $\\mathbb{R}$: decimal truncations of $1/\\sqrt 2$ are rational, but their limit is not. The same $f$ as on $[0, 1]$ no longer attains its supremum.',
+    reals: 'Closed but unbounded: any interval $[-M, M]$ contains only finitely many terms of $x_n = n$, so no subsequence is bounded or convergent.',
+  };
   const [key, setKey] = useState<Key>('halfopen');
   const [dim, setDim] = useState(8);
   const stepper = useStepper(DEPTH + 1, { interval: 700, startAtEnd: true });
@@ -211,11 +218,11 @@ export default function CompactnessFailures() {
   const controls = (
     <>
       <Select
-        label="Conjunto"
+        label={en ? 'Set' : 'Conjunto'}
         value={key}
         options={[
-          ...(Object.keys(SETS) as Exclude<Key, 'l2'>[]).map((k) => ({ value: k as Key, label: SETS[k].label })),
-          { value: 'l2' as Key, label: 'Bola unidad cerrada de ℓ²' },
+          ...(Object.keys(SETS) as Exclude<Key, 'l2'>[]).map((k) => ({ value: k as Key, label: en ? SETS[k].label.replace('compacto', 'compact') : SETS[k].label })),
+          { value: 'l2' as Key, label: en ? 'Closed unit ball of ℓ²' : 'Bola unidad cerrada de ℓ²' },
         ]}
         onChange={(k) => {
           setKey(k);
@@ -224,9 +231,9 @@ export default function CompactnessFailures() {
         }}
       />
       {key === 'l2' ? (
-        <Slider label="Dimensión $n$ de la truncación" value={dim} min={2} max={14} step={1} onChange={(v) => setDim(Math.round(v))} format={(v) => String(Math.round(v))} />
+        <Slider label={en ? 'Truncation dimension $n$' : 'Dimensión $n$ de la truncación'} value={dim} min={2} max={14} step={1} onChange={(v) => setDim(Math.round(v))} format={(v) => String(Math.round(v))} />
       ) : (
-        <Player stepper={stepper} label={(s) => `bisección: paso ${s}`} />
+        <Player locale={locale} stepper={stepper} label={(s) => en ? `bisection: step ${s}` : `bisección: paso ${s}`} />
       )}
     </>
   );
@@ -235,16 +242,17 @@ export default function CompactnessFailures() {
     const fe = Array.from({ length: dim }, (_, i) => [i + 1, 1 - 1 / (i + 1)] as [number, number]);
     return (
       <Widget
+        locale={locale}
         onReset={reset}
-        hint="Aumenta la dimensión: en cada $\mathbb{R}^n$ la bola es compacta y $f$ alcanza su máximo en $\vb{e}_n$, pero el máximo se escapa hacia coordenadas cada vez más lejanas."
+        hint={en ? 'Increase dimension: in each $\\mathbb{R}^n$ the ball is compact and $f$ attains its maximum at $\\vb{e}_n$, but the maximum escapes toward ever more distant coordinates.' : 'Aumenta la dimensión: en cada $\\mathbb{R}^n$ la bola es compacta y $f$ alcanza su máximo en $\\vb{e}_n$, pero el máximo se escapa hacia coordenadas cada vez más lejanas.'}
         controls={controls}
         readouts={
           <>
-            <Readout label="$\|\vb{e}_i - \vb{e}_j\|_2$ para $i \neq j$" value="√2 ≈ 1.414" emphasis />
-            <Readout label={`Máximo de $f$ en la bola de $\\mathbb{R}^{${dim}}$`} value={`1 − 1/${dim} = ${sci(1 - 1 / dim)}`} />
-            <Readout label="$\sup f$ en la bola de $\ell^2$" value="1, no se alcanza" />
+            <Readout label={en ? '$\\|\\vb{e}_i - \\vb{e}_j\\|_2$ for $i \\neq j$' : '$\\|\\vb{e}_i - \\vb{e}_j\\|_2$ para $i \\neq j$'} value="√2 ≈ 1.414" emphasis />
+            <Readout label={en ? `Maximum of $f$ on the $\\mathbb{R}^{${dim}}$ ball` : `Máximo de $f$ en la bola de $\\mathbb{R}^{${dim}}$`} value={`1 − 1/${dim} = ${sci(1 - 1 / dim)}`} />
+            <Readout label={en ? '$\\sup f$ on the $\\ell^2$ ball' : '$\\sup f$ en la bola de $\\ell^2$'} value={en ? '1, not attained' : '1, no se alcanza'} />
             <Callout tone="warn">
-              <RichText text="Cerrada y acotada, pero no compacta: los $\vb{e}_n$ están a distancia $\sqrt 2$ dos a dos, así que ninguna subsucesión es de Cauchy. Y la función continua $f(\vb{x}) = \sum_k (1 - 1/k)\,x_k^2$ tiene supremo 1 sin máximo: $f(\vb{x}) = 1$ exigiría $\sum_k x_k^2/k = 0$ con $\|\vb{x}\|_2 = 1$." />
+              <RichText text={en ? 'Closed and bounded but not compact: the $\\vb{e}_n$ are pairwise distance $\\sqrt 2$ apart, so no subsequence is Cauchy. The continuous function $f(\\vb{x}) = \\sum_k (1 - 1/k)\\,x_k^2$ has supremum 1 but no maximum: $f(\\vb{x}) = 1$ would require $\\sum_k x_k^2/k = 0$ with $\\|\\vb{x}\\|_2 = 1$.' : 'Cerrada y acotada, pero no compacta: los $\\vb{e}_n$ están a distancia $\\sqrt 2$ dos a dos, así que ninguna subsucesión es de Cauchy. Y la función continua $f(\\vb{x}) = \\sum_k (1 - 1/k)\\,x_k^2$ tiene supremo 1 sin máximo: $f(\\vb{x}) = 1$ exigiría $\\sum_k x_k^2/k = 0$ con $\\|\\vb{x}\\|_2 = 1$.'} />
             </Callout>
           </>
         }
@@ -252,9 +260,9 @@ export default function CompactnessFailures() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'center' }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-              <RichText text={`Coordenadas de $\\vb{e}_1, \\dots, \\vb{e}_{${dim}}$ (una fila por término)`} />
+              <RichText text={en ? `Coordinates of $\\vb{e}_1, \\dots, \\vb{e}_{${dim}}$ (one row per term)` : `Coordenadas de $\\vb{e}_1, \\dots, \\vb{e}_{${dim}}$ (una fila por término)`} />
             </div>
-            <Plot x={[0, dim]} y={[0, dim]} height={narrow ? 260 : 300} grid={false} axes={false} ticks={false} ariaLabel="Matriz de coordenadas de los vectores de la base canónica">
+            <Plot x={[0, dim]} y={[0, dim]} height={narrow ? 260 : 300} grid={false} axes={false} ticks={false} ariaLabel={en ? 'Coordinate matrix of canonical basis vectors' : 'Matriz de coordenadas de los vectores de la base canónica'}>
               <BasisGrid n={dim} hi={dim - 1} />
             </Plot>
           </div>
@@ -290,30 +298,31 @@ export default function CompactnessFailures() {
   const yMin = rowY(DEPTH) - 0.12;
 
   const status = spec.attained
-    ? { tone: 'good' as const, text: spec.why }
-    : { tone: 'warn' as const, text: spec.why };
+    ? { tone: 'good' as const, text: en ? whyEn[key] : spec.why }
+    : { tone: 'warn' as const, text: en ? whyEn[key] : spec.why };
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Elige un conjunto y reproduce la bisección: en cada paso se conserva la mitad con más términos y se elige uno dentro. ¿Dónde acaba el límite?"
+      hint={en ? 'Choose a set and play bisection: each step keeps the half containing more terms and selects one inside. Where does the limit end up?' : 'Elige un conjunto y reproduce la bisección: en cada paso se conserva la mitad con más términos y se elige uno dentro. ¿Dónde acaba el límite?'}
       controls={controls}
       readouts={
         <>
-          <Readout label="Sucesión" value={spec.seqTex} tex />
+          <Readout label={en ? 'Sequence' : 'Sucesión'} value={spec.seqTex} tex />
           {bis && cur && (
             <>
-              <Readout label={`Intervalo del paso ${shown.length - 1}`} value={`[${cur[0].toFixed(4)}, ${cur[1].toFixed(4)}]`} />
-              <Readout label="Términos dentro (de los 600 primeros)" value={String(bis.counts[shown.length - 1])} />
+              <Readout label={en ? `Interval at step ${shown.length - 1}` : `Intervalo del paso ${shown.length - 1}`} value={`[${cur[0].toFixed(4)}, ${cur[1].toFixed(4)}]`} />
+              <Readout label={en ? 'Terms inside (of the first 600)' : 'Términos dentro (de los 600 primeros)'} value={String(bis.counts[shown.length - 1])} />
               <Readout
-                label="Subsucesión $n_1 < n_2 < \cdots$"
+                label={en ? 'Subsequence $n_1 < n_2 < \\cdots$' : 'Subsucesión $n_1 < n_2 < \\cdots$'}
                 value={picks.length > 3 ? `…, ${picks.slice(-3).join(', ')}` : picks.join(', ')}
               />
-              <Readout label="Límite de la subsucesión" value={key === 'halfopen' ? '0' : key === 'rationals' ? '1/√2 ≈ 0.70711' : `≈ ${L.toFixed(5)}`} emphasis />
-              <Readout label={`¿Está en $${spec.setTex}$?`} value={limitIn ? 'sí' : 'no'} color={limitIn ? undefined : C_BAD} />
+              <Readout label={en ? 'Subsequence limit' : 'Límite de la subsucesión'} value={key === 'halfopen' ? '0' : key === 'rationals' ? '1/√2 ≈ 0.70711' : `≈ ${L.toFixed(5)}`} emphasis />
+              <Readout label={en ? `Is it in $${spec.setTex}$?` : `¿Está en $${spec.setTex}$?`} value={limitIn ? (en ? 'yes' : 'sí') : 'no'} color={limitIn ? undefined : C_BAD} />
             </>
           )}
-          <Readout label={`$\\sup f$ en $${spec.setTex}$`} value={spec.attained ? '1, se alcanza' : '1, no se alcanza'} color={spec.attained ? undefined : C_BAD} />
+          <Readout label={en ? `$\\sup f$ on $${spec.setTex}$` : `$\\sup f$ en $${spec.setTex}$`} value={spec.attained ? (en ? '1, attained' : '1, se alcanza') : (en ? '1, not attained' : '1, no se alcanza')} color={spec.attained ? undefined : C_BAD} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -321,9 +330,9 @@ export default function CompactnessFailures() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-        <RichText text={`El conjunto $${spec.setTex}$, los primeros términos de $${spec.seqTex}$ y los intervalos de la bisección`} />
+        <RichText text={en ? `Set $${spec.setTex}$, first terms of $${spec.seqTex}$ and bisection intervals` : `El conjunto $${spec.setTex}$, los primeros términos de $${spec.seqTex}$ y los intervalos de la bisección`} />
       </div>
-      <Plot x={[da - pad, db + pad]} y={[yMin, 0.85]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} ariaLabel="Recta real con el conjunto, la sucesión y la bisección">
+      <Plot x={[da - pad, db + pad]} y={[yMin, 0.85]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} ariaLabel={en ? 'Real line with the set, sequence and bisection' : 'Recta real con el conjunto, la sucesión y la bisección'}>
         {/* el conjunto */}
         {key === 'rationals' ? (
           <Segment from={[0, yLine]} to={[1, yLine]} color={C_SET} width={3} dashed />
@@ -369,14 +378,14 @@ export default function CompactnessFailures() {
         )}
         {!bis && (
           <PlotText at={[(da + db) / 2, rowY(3)]} style={{ fontWeight: 500 }}>
-            ningún intervalo acotado contiene infinitos términos
+            {en ? 'no bounded interval contains infinitely many terms' : 'ningún intervalo acotado contiene infinitos términos'}
           </PlotText>
         )}
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.2rem 0.25rem' }}>
-        <RichText text={`Una función continua en el conjunto: $${spec.fTex}$`} />
+        <RichText text={en ? `A continuous function on the set: $${spec.fTex}$` : `Una función continua en el conjunto: $${spec.fTex}$`} />
       </div>
-      <Plot x={[da - pad, db + pad]} y={[-0.08, 1.15]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} ariaLabel="Gráfica de la función continua y su supremo">
+      <Plot x={[da - pad, db + pad]} y={[-0.08, 1.15]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} ariaLabel={en ? 'Graph of the continuous function and its supremum' : 'Gráfica de la función continua y su supremo'}>
         <Segment from={[da - pad, 0]} to={[db + pad, 0]} color="var(--viz-axis)" width={1} />
         <Segment from={[da - pad, 1]} to={[db + pad, 1]} color="var(--ink-3)" width={1.25} dashed />
         <PlotText at={[db + pad, 1]} anchor="end" offset={[-4, -11]} style={{ fontWeight: 500, fontSize: 11 }}>
@@ -391,10 +400,10 @@ export default function CompactnessFailures() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'conjunto', color: C_SET, kind: 'line' },
-            { label: 'términos $x_n$', color: C_SEQ, kind: 'line' },
-            { label: 'subsucesión e intervalo actual', color: C_SUB, kind: 'dot' },
-            { label: 'límite o máximo que falta', color: C_BAD, kind: 'dot' },
+            { label: en ? 'set' : 'conjunto', color: C_SET, kind: 'line' },
+            { label: en ? 'terms $x_n$' : 'términos $x_n$', color: C_SEQ, kind: 'line' },
+            { label: en ? 'subsequence and current interval' : 'subsucesión e intervalo actual', color: C_SUB, kind: 'dot' },
+            { label: en ? 'missing limit or maximum' : 'límite o máximo que falta', color: C_BAD, kind: 'dot' },
           ]}
         />
       </div>

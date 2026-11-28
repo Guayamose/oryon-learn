@@ -15,7 +15,8 @@ import { makeData, maxDegree, niceTicks, polyEval, px, truth, twoPartTable, type
 const SEED0 = 1;
 const D0 = 9;
 
-export default function TwoPartPolynomial() {
+export default function TwoPartPolynomial({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState(40);
   const [sigma, setSigma] = useState(0.3);
   const [deg, setDeg] = useState(D0);
@@ -89,53 +90,53 @@ export default function TwoPartPolynomial() {
 
   const note = (() => {
     if (prec === 'none')
-      return { tone: 'warn' as const, text: 'Sin coste por parámetro, la longitud total es solo la pérdida de entrenamiento y gana siempre el grado más alto: es máxima verosimilitud, y sobreajusta.' };
+      return { tone: 'warn' as const, text: en ? 'With no cost per parameter, total length is just training loss and the highest degree always wins: maximum likelihood overfits.' : 'Sin coste por parámetro, la longitud total es solo la pérdida de entrenamiento y gana siempre el grado más alto: es máxima verosimilitud, y sobreajusta.' };
     if (prec === 'f32')
       return {
         tone: 'warn' as const,
         text:
           best.d < bestFresh.d
-            ? `A 32 bits por parámetro, cada coeficiente cuesta más de lo que ahorra: MDL elige grado ${best.d} aunque los datos nuevos piden ${bestFresh.d}. La precisión de los parámetros es parte del modelo.`
-            : `A 32 bits por parámetro, cada coeficiente cuesta mucho más que con ½ log₂ n bits, y MDL solo acepta los que ahorran todavía más. La precisión de los parámetros es parte del modelo.`,
+            ? (en ? `At 32 bits per parameter, each coefficient costs more than it saves: MDL chooses degree ${best.d} although new data favor ${bestFresh.d}. Parameter precision is part of the model.` : `A 32 bits por parámetro, cada coeficiente cuesta más de lo que ahorra: MDL elige grado ${best.d} aunque los datos nuevos piden ${bestFresh.d}. La precisión de los parámetros es parte del modelo.`)
+            : (en ? `At 32 bits per parameter, each coefficient costs much more than with ½ log₂ n bits, and MDL accepts only those saving still more. Parameter precision is part of the model.` : `A 32 bits por parámetro, cada coeficiente cuesta mucho más que con ½ log₂ n bits, y MDL solo acepta los que ahorran todavía más. La precisión de los parámetros es parte del modelo.`),
       };
     if (d === best.d)
       return {
         tone: 'good' as const,
         text:
           bestFresh.d === d
-            ? `Grado ${d}: la descripción más corta, y también el grado que mejor codifica datos nuevos (rombos).`
-            : `Grado ${d}: la descripción más corta. Los rombos tienen su mínimo en grado ${bestFresh.d}, a ${num(row.fresh - bestFresh.fresh, 1)} bits de este.`,
+            ? (en ? `Degree ${d}: the shortest description and the degree that best encodes new data (diamonds).` : `Grado ${d}: la descripción más corta, y también el grado que mejor codifica datos nuevos (rombos).`)
+            : (en ? `Degree ${d}: the shortest description. Diamonds reach their minimum at degree ${bestFresh.d}, ${num(row.fresh - bestFresh.fresh, 1)} bits below this.` : `Grado ${d}: la descripción más corta. Los rombos tienen su mínimo en grado ${bestFresh.d}, a ${num(row.fresh - bestFresh.fresh, 1)} bits de este.`),
       };
     const dif = row.lm + row.ld - (best.lm + best.ld);
     return {
       tone: 'info' as const,
       text:
         d > best.d
-          ? `El grado ${d} ahorra ${num(best.ld - row.ld, 1)} bits de datos pero paga ${num(row.lm - best.lm, 1)} de modelo: ${num(dif, 1)} bits más que el grado ${best.d}.`
-          : `El grado ${d} se ahorra ${num(best.lm - row.lm, 1)} bits de modelo pero los datos le cuestan ${num(row.ld - best.ld, 1)} más: ${num(dif, 1)} bits por encima del grado ${best.d}.`,
+          ? (en ? `Degree ${d} saves ${num(best.ld - row.ld, 1)} data bits but pays ${num(row.lm - best.lm, 1)} model bits: ${num(dif, 1)} bits more than degree ${best.d}.` : `El grado ${d} ahorra ${num(best.ld - row.ld, 1)} bits de datos pero paga ${num(row.lm - best.lm, 1)} de modelo: ${num(dif, 1)} bits más que el grado ${best.d}.`)
+          : (en ? `Degree ${d} saves ${num(best.lm - row.lm, 1)} model bits but data cost ${num(row.ld - best.ld, 1)} more: ${num(dif, 1)} bits above degree ${best.d}.` : `El grado ${d} se ahorra ${num(best.lm - row.lm, 1)} bits de modelo pero los datos le cuestan ${num(row.ld - best.ld, 1)} más: ${num(dif, 1)} bits por encima del grado ${best.d}.`),
     };
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Cambia el grado o pulsa una barra. Con mucho ruido y pocos datos, el mínimo baja de grado. Prueba los dos extremos de precisión."
+      hint={en ? "Change degree or select a bar. With much noise and few data, the minimum moves to a lower degree. Try both precision extremes." : "Cambia el grado o pulsa una barra. Con mucho ruido y pocos datos, el mínimo baja de grado. Prueba los dos extremos de precisión."}
       controls={
         <>
-          <Slider label="Grado $d$" value={d} min={0} max={dMax} step={1} onChange={(v) => setDeg(Math.round(v))} format={(v) => String(Math.round(v))} color="var(--viz-8)" />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.05} max={0.8} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Slider label="Datos $n$" value={n} min={20} max={200} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Degree $d$" : "Grado $d$"} value={d} min={0} max={dMax} step={1} onChange={(v) => setDeg(Math.round(v))} format={(v) => String(Math.round(v))} color="var(--viz-8)" />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0.05} max={0.8} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Data $n$" : "Datos $n$"} value={n} min={20} max={200} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
           <Segmented
-            label="Coste de cada parámetro"
+            label={en ? "Cost per parameter" : "Coste de cada parámetro"}
             value={prec}
             options={[
-              { value: 'none', label: 'Gratis' },
+              { value: 'none', label: en ? 'Free' : 'Gratis' },
               { value: 'opt', label: '½ log₂ n' },
               { value: 'f32', label: '32 bits' },
             ]}
             onChange={setPrec}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New sample' : 'Nueva muestra'}</Button>
         </>
       }
       readouts={
@@ -143,9 +144,9 @@ export default function TwoPartPolynomial() {
           <Readout label="$L(M)$, bits" value={num(row.lm, 1)} color="var(--viz-2)" />
           <Readout label="$L(D \mid M)$, bits" value={num(row.ld, 1)} color="var(--viz-1)" />
           <Readout label="Total, bits" value={num(row.lm + row.ld, 1)} emphasis />
-          <Readout label="Grado que elige MDL" value={String(best.d)} />
-          <Readout label="Óptimo con datos nuevos" value={String(bestFresh.d)} color="var(--viz-5)" />
-          <Readout label="$\hat\sigma$ de entrenamiento" value={num(Math.sqrt(row.s2), 3)} />
+          <Readout label={en ? "Degree chosen by MDL" : "Grado que elige MDL"} value={String(best.d)} />
+          <Readout label={en ? "Optimum on new data" : "Óptimo con datos nuevos"} value={String(bestFresh.d)} color="var(--viz-5)" />
+          <Readout label={en ? "Training $\\hat\\sigma$" : "$\\hat\\sigma$ de entrenamiento"} value={num(Math.sqrt(row.s2), 3)} />
           {note && (
             <Callout tone={note.tone}>
               <RichText text={note.text} />
@@ -155,7 +156,7 @@ export default function TwoPartPolynomial() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Datos con el polinomio ajustado y barras de longitud de descripción por grado" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? "Data with fitted polynomial and description-length bars by degree" : "Datos con el polinomio ajustado y barras de longitud de descripción por grado"} style={{ display: 'block', maxWidth: '100%' }}>
           <defs>
             <clipPath id={clipId}>
               <rect x={m.l} y={topA} width={px(plotW)} height={hA} />
@@ -181,12 +182,12 @@ export default function TwoPartPolynomial() {
             <path d={curve((x) => polyEval(row.coef, x))} fill="none" stroke="var(--viz-8)" strokeWidth={2.5} strokeLinejoin="round" />
           </g>
           <text x={m.l + 8} y={topA + 15} style={{ ...txt, fill: 'var(--viz-8)', fontWeight: 600, ...halo }}>
-            {`grado ${d}`}
+            {`${en ? 'degree' : 'grado'} ${d}`}
           </text>
 
           {/* ---------- panel B ---------- */}
           <text x={m.l - 42} y={topB - 14} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Longitud de descripción por grado (bits)
+            {en ? 'Description length by degree (bits)' : 'Longitud de descripción por grado (bits)'}
           </text>
           {ticksB.map((t) => (
             <g key={t}>
@@ -233,23 +234,23 @@ export default function TwoPartPolynomial() {
           })}
           {/* mínimo de la suma */}
           <text x={XB(best.d)} y={px(YB(best.lm + best.ld) - 8)} textAnchor="middle" style={{ ...txt, fill: 'var(--ink)', fontWeight: 700, ...halo }}>
-            mín
+            {en ? 'min' : 'mín'}
           </text>
           {/* eje cortado */}
           <line x1={m.l} x2={w - m.r} y1={YB(floor)} y2={YB(floor)} stroke="var(--viz-axis)" strokeWidth={1.25} />
           {floor > 0 && <path d={`M${m.l - 5},${px(YB(floor) - 2)}l6,-6M${m.l - 5},${px(YB(floor) + 4)}l6,-6`} stroke="var(--ink-3)" strokeWidth={1.25} />}
           <text x={w - m.r} y={H - 6} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            {floor > 0 ? `grado d · eje cortado: empieza en ${num(floor, 0)} bits` : 'grado d'}
+            {floor > 0 ? (en ? `degree d · truncated axis: starts at ${num(floor, 0)} bits` : `grado d · eje cortado: empieza en ${num(floor, 0)} bits`) : (en ? 'degree d' : 'grado d')}
           </text>
         </svg>
         <Legend
           items={[
-            { label: 'datos', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'verdad', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'ajuste del grado elegido', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'data' : 'datos', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'truth' : 'verdad', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'fit of chosen degree' : 'ajuste del grado elegido', color: 'var(--viz-8)', kind: 'line' },
             { label: '$L(D \\mid M)$', color: 'var(--viz-1)', kind: 'area' },
             { label: '$L(M)$', color: 'var(--viz-2)', kind: 'area' },
-            { label: '$n$ datos nuevos con el ajuste', color: 'var(--viz-5)', kind: 'dash' },
+            { label: en ? '$n$ new data with the fit' : '$n$ datos nuevos con el ajuste', color: 'var(--viz-5)', kind: 'dash' },
           ]}
         />
       </div>

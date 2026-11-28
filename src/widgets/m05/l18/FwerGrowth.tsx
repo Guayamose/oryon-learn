@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, logTicks, linePath, f2, pctf, fwerEquicorr, logNoneEquicorr, effectiveTestsLog, type Tick } from './lib';
@@ -21,7 +23,8 @@ const C_BONF = 'var(--viz-3)';
 const C_UNION = 'var(--viz-4)';
 const C_REF = 'var(--ink-3)';
 
-export default function FwerGrowth() {
+export default function FwerGrowth({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [aIdx, setAIdx] = useState(4);
   const [rho, setRho] = useState(0);
@@ -94,27 +97,27 @@ export default function FwerGrowth() {
       : `Con correlación ${f2(rho, 2)} el FWER sin corregir baja de ${pctf(here.indep, 1)} a ${pctf(here.free, 1)}: los ${m} tests equivalen a unos ${here.meff > 9999 ? '10 000 o más' : f2(here.meff, 1)} independientes. Bonferroni ya solo gasta ${pctf(here.bonf, 2)} de los ${pctf(alpha, 1)} que podía: es conservador.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Con $\alpha = 0.05$ y $m = 20$ la curva azul ya marca el 64 %. Sube $m$ hasta mil: el falso positivo es casi seguro. Después sube la correlación: la curva se aplana y Bonferroni (aguamarina) deja de gastar todo su presupuesto $\alpha$."
+      hint={en ? "With $\\alpha = 0.05$ and $m = 20$ the blue curve already reaches 64%. Increase $m$ to one thousand: a false positive is almost certain. Then increase correlation: the curve flattens and Bonferroni (aqua) no longer uses its full $\\alpha$ budget." : "Con $\\alpha = 0.05$ y $m = 20$ la curva azul ya marca el 64 %. Sube $m$ hasta mil: el falso positivo es casi seguro. Después sube la correlación: la curva se aplana y Bonferroni (aguamarina) deja de gastar todo su presupuesto $\\alpha$."}
       controls={
         <>
-          <Slider label="Nivel por test $\alpha$" value={aIdx} min={0} max={ALPHAS.length - 1} step={1} onChange={(v) => setAIdx(Math.round(v))} format={(v) => String(ALPHAS[Math.round(v)])} />
-          <Slider label="Correlación entre tests $\rho$" value={rho} min={0} max={0.95} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
-          <Slider label="Número de tests $m$ (marcador)" value={mIdx} min={0} max={MS.length - 1} step={1} onChange={(v) => setMIdx(Math.round(v))} format={(v) => String(MS[Math.round(v)])} />
+          <Slider label={en ? "Per-test level $\\alpha$" : "Nivel por test $\\alpha$"} value={aIdx} min={0} max={ALPHAS.length - 1} step={1} onChange={(v) => setAIdx(Math.round(v))} format={(v) => String(ALPHAS[Math.round(v)])} />
+          <Slider label={en ? "Correlation between tests $\\rho$" : "Correlación entre tests $\\rho$"} value={rho} min={0} max={0.95} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Number of tests $m$ (marker)" : "Número de tests $m$ (marcador)"} value={mIdx} min={0} max={MS.length - 1} step={1} onChange={(v) => setMIdx(Math.round(v))} format={(v) => String(MS[Math.round(v)])} />
         </>
       }
       readouts={
         <>
-          <Readout label="Sin corregir, independientes: $1-(1-\alpha)^m$" value={pctf(here.indep, 2)} />
-          <Readout label="Sin corregir, con tu $\rho$" value={pctf(here.free, 2)} emphasis color={C_FREE} />
-          <Readout label="Cota de la unión $\min(1, m\alpha)$" value={pctf(here.union, 2)} color={C_UNION} />
-          <Readout label="Bonferroni ($\alpha/m$ por test)" value={pctf(here.bonf, 2)} emphasis color={C_BONF} />
-          <Readout label="Šidák ($1-(1-\alpha)^{1/m}$ por test)" value={pctf(here.sidak, 2)} />
-          <Readout label="Tests independientes equivalentes $m_{\mathrm{ef}}$" value={here.meff > 9999 ? '≥ 10 000' : f2(here.meff, 1)} />
+          <Readout label={en ? "Uncorrected, independent: $1-(1-\\alpha)^m$" : "Sin corregir, independientes: $1-(1-\\alpha)^m$"} value={pctf(here.indep, 2)} />
+          <Readout label={en ? "Uncorrected, with your $\\rho$" : "Sin corregir, con tu $\\rho$"} value={pctf(here.free, 2)} emphasis color={C_FREE} />
+          <Readout label={en ? "Union bound $\\min(1, m\\alpha)$" : "Cota de la unión $\\min(1, m\\alpha)$"} value={pctf(here.union, 2)} color={C_UNION} />
+          <Readout label={en ? "Bonferroni ($\\alpha/m$ per test)" : "Bonferroni ($\\alpha/m$ por test)"} value={pctf(here.bonf, 2)} emphasis color={C_BONF} />
+          <Readout label={en ? "Šidák ($1-(1-\\alpha)^{1/m}$ per test)" : "Šidák ($1-(1-\\alpha)^{1/m}$ por test)"} value={pctf(here.sidak, 2)} />
+          <Readout label={en ? "Equivalent independent tests $m_{\\mathrm{ef}}$" : "Tests independientes equivalentes $m_{\\mathrm{ef}}$"} value={here.meff > 9999 ? '≥ 10 000' : f2(here.meff, 1)} />
           <Callout tone={here.free > 0.3 ? 'warn' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? (rho === 0 ? `With ${m} independent tests and $\\alpha = ${alpha}$, the probability of at least one false positive is ${pctf(here.indep, 1)}. Bonferroni reduces it to ${pctf(here.bonf, 2)}, just below $\\alpha$.` : `With correlation ${f2(rho, 2)}, the uncorrected FWER falls from ${pctf(here.indep, 1)} to ${pctf(here.free, 1)}: the ${m} tests are equivalent to about ${here.meff > 9999 ? '10,000 or more' : f2(here.meff, 1)} independent tests. Bonferroni spends only ${pctf(here.bonf, 2)} of the ${pctf(alpha, 1)} available: it is conservative.`) : message} />
           </Callout>
         </>
       }
@@ -122,10 +125,10 @@ export default function FwerGrowth() {
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Probabilidad de al menos un falso positivo, con todas las hipótesis nulas ciertas" />
+            <RichText text={en ? "Probability of at least one false positive when all null hypotheses are true" : "Probabilidad de al menos un falso positivo, con todas las hipótesis nulas ciertas"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={yTicks} xLabel="número de tests m (escala logarítmica)" ariaLabel="FWER frente al número de tests, sin corregir y con Bonferroni, para la correlación elegida">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "number of tests m (logarithmic scale)" : "número de tests m (escala logarítmica)"} ariaLabel={en ? "FWER versus number of tests, uncorrected and with Bonferroni, for the chosen correlation" : "FWER frente al número de tests, sin corregir y con Bonferroni, para la correlación elegida"}>
               <line x1={mA.l} x2={wA - mA.r} y1={syA(alpha)} y2={syA(alpha)} stroke="var(--ink-2)" strokeDasharray="4 3" />
               <path d={linePath(curves.xs, curves.union, sxA, syA)} fill="none" stroke={C_UNION} strokeWidth={1.8} strokeDasharray="1.5 3.5" strokeLinecap="round" />
               <path d={linePath(curves.xs, curves.indep, sxA, syA)} fill="none" stroke={C_REF} strokeWidth={1.8} strokeDasharray="6 4" />
@@ -145,20 +148,20 @@ export default function FwerGrowth() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'sin corregir (tu $\\rho$)', color: C_FREE, kind: 'line' },
-                { label: 'Bonferroni (tu $\\rho$)', color: C_BONF, kind: 'line' },
-                { label: 'sin corregir, independientes', color: C_REF, kind: 'dash' },
-                { label: 'cota $m\\alpha$', color: C_UNION, kind: 'dash' },
+                { label: (en ? "uncorrected (your $\\rho$)" : 'sin corregir (tu $\\rho$)'), color: C_FREE, kind: 'line' },
+                { label: (en ? "Bonferroni (your $\\rho$)" : 'Bonferroni (tu $\\rho$)'), color: C_BONF, kind: 'line' },
+                { label: (en ? "uncorrected, independent" : 'sin corregir, independientes'), color: C_REF, kind: 'dash' },
+                { label: (en ? "bound $m\\alpha$" : 'cota $m\\alpha$'), color: C_UNION, kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cuántos tests independientes «valen» tus $m$ tests correlacionados" />
+            <RichText text={en ? "How many independent tests are equivalent to your $m$ correlated tests" : "Cuántos tests independientes «valen» tus $m$ tests correlacionados"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={logTicks(M_MIN, M_MAX, (v) => String(v))} xLabel="número de tests m" ariaLabel="Número efectivo de tests independientes frente al número de tests, para la correlación elegida">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={logTicks(M_MIN, M_MAX, (v) => String(v))} xLabel={en ? "number of tests m" : "número de tests m"} ariaLabel={en ? "Effective number of independent tests versus number of tests for the chosen correlation" : "Número efectivo de tests independientes frente al número de tests, para la correlación elegida"}>
               <path d={linePath([M_MIN, M_MAX], [M_MIN, M_MAX], sxB, syB)} fill="none" stroke={C_REF} strokeWidth={1.8} strokeDasharray="6 4" />
               <path d={linePath(curves.xs, meffClipped, sxB, syB)} fill="none" stroke={C_FREE} strokeWidth={2.8} />
               <line x1={sxB(m)} x2={sxB(m)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1} strokeDasharray="2 3" opacity={0.6} />
@@ -171,8 +174,8 @@ export default function FwerGrowth() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$m_{\\mathrm{ef}}$ con tu $\\rho$', color: C_FREE, kind: 'line' },
-                { label: 'independientes ($m_{\\mathrm{ef}} = m$)', color: C_REF, kind: 'dash' },
+                { label: (en ? "$m_{\\mathrm{ef}}$ with your $\\rho$" : '$m_{\\mathrm{ef}}$ con tu $\\rho$'), color: C_FREE, kind: 'line' },
+                { label: (en ? "independent ($m_{\\mathrm{ef}} = m$)" : 'independientes ($m_{\\mathrm{ef}} = m$)'), color: C_REF, kind: 'dash' },
               ]}
             />
           </div>

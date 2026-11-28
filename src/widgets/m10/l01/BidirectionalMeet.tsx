@@ -72,7 +72,8 @@ function GridView({ g, cs, colorOf, paths, title, status }: { g: Grid; cs: numbe
   );
 }
 
-export default function BidirectionalMeet() {
+export default function BidirectionalMeet({locale = 'es'}: {locale?: 'es' | 'en'} = {}) {
+  const en = locale === 'en';
   const [map, setMap] = useState('rough');
   const [rule, setRule] = useState<StopRule>('first-meet');
   const [k, setK] = useState(10000);
@@ -122,7 +123,7 @@ export default function BidirectionalMeet() {
   const wrong = biDone && bi.cost > ref.cost;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setMap('rough');
@@ -130,44 +131,44 @@ export default function BidirectionalMeet() {
         setK(10000);
         setPlaying(false);
       }}
-      hint="Cambia la regla de parada y reproduce. Compara el área explorada y el coste del camino con el de la izquierda."
+      hint={en ? "Change the stopping rule and play. Compare explored area and path cost with the left panel." : "Cambia la regla de parada y reproduce. Compara el área explorada y el coste del camino con el de la izquierda."}
       controls={
         <>
-          <Select label="Mapa" value={map} options={Object.keys(MAPS).map((m) => ({ value: m, label: MAPS[m].label }))} onChange={(m) => { setMap(m); setK(10000); }} />
+          <Select label={en ? "Map" : "Mapa"} value={map} options={Object.keys(MAPS).map((m) => ({ value: m, label: en ? (m === 'rough' ? 'Rough terrain' : 'Open room') : MAPS[m].label }))} onChange={(m) => { setMap(m); setK(10000); }} />
           <Segmented
-            label="Regla de parada"
+            label={en ? "Stopping rule" : "Regla de parada"}
             value={rule}
             onChange={(r) => {
               setRule(r);
               setK(10000);
             }}
             options={[
-              { value: 'first-meet', label: 'Primer encuentro' },
+              { value: 'first-meet', label: (en ? "First meeting" : "Primer encuentro") },
               { value: 'mu', label: '$\\mathrm{top}_F + \\mathrm{top}_B \\ge \\mu$' },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => { if (k >= total) setK(0); setPlaying(!playing); }}>
-              {playing ? 'Pausa' : 'Reproducir'}
+              {playing ? (en ? "Pause" : "Pausa") : (en ? "Play" : "Reproducir")}
             </Button>
           </div>
-          <Slider label="Expansiones" value={step} min={0} max={total} step={1} onChange={(v) => { setPlaying(false); setK(v); }} format={(v) => String(v)} />
+          <Slider label={en ? "Expansions" : "Expansiones"} value={step} min={0} max={total} step={1} onChange={(v) => { setPlaying(false); setK(v); }} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Expandidos: coste uniforme" value={String(Math.min(step, uni.n))} />
-          <Readout label="Expandidos: bidireccional (delante + detrás)" value={`${nF} + ${nB}`} />
-          <Readout label="$\mu$ (mejor camino completo visto)" value={fr && Number.isFinite(fr.mu) ? String(fr.mu) : '∞'} />
+          <Readout label={en ? "Expanded: uniform-cost" : "Expandidos: coste uniforme"} value={String(Math.min(step, uni.n))} />
+          <Readout label={en ? "Expanded: bidirectional (forward + backward)" : "Expandidos: bidireccional (delante + detrás)"} value={`${nF} + ${nB}`} />
+          <Readout label={en ? "$\\mu$ (best complete path seen)" : "$\\mu$ (mejor camino completo visto)"} value={fr && Number.isFinite(fr.mu) ? String(fr.mu) : '∞'} />
           <Readout label="$\mathrm{top}_F + \mathrm{top}_B$" value={fr ? String(fr.topF + fr.topB) : '0'} />
-          <Readout label="Coste devuelto / óptimo" value={biDone ? `${bi.cost} / ${ref.cost}` : `… / ${ref.cost}`} emphasis={biDone} />
+          <Readout label={en ? "Returned / optimal cost" : "Coste devuelto / óptimo"} value={biDone ? `${bi.cost} / ${ref.cost}` : `… / ${ref.cost}`} emphasis={biDone} />
           {biDone && (
             <Callout tone={wrong ? 'warn' : 'good'}>
               <RichText
                 text={
                   wrong
-                    ? `La primera casilla cerrada por los dos lados no tiene por qué estar en un camino óptimo: el camino que pasa por ella cuesta ${bi.cost}, y eso que la búsqueda ya había visto uno de coste $\\mu = ${fr?.mu}$.`
-                    : `Coste óptimo con ${bi.stopAt} expansiones frente a ${uni.n} de coste uniforme: en una rejilla el área explorada crece como el cuadrado del radio, así que dos círculos de radio mitad solo ahorran un factor cercano a 2.`
+                    ? (en ? `The first cell closed by both sides need not lie on an optimal path: the path through it costs ${bi.cost}, even though the search had already seen one costing $\\mu = ${fr?.mu}$.` : `La primera casilla cerrada por los dos lados no tiene por qué estar en un camino óptimo: el camino que pasa por ella cuesta ${bi.cost}, y eso que la búsqueda ya había visto uno de coste $\\mu = ${fr?.mu}$.`)
+                    : (en ? `Optimal cost with ${bi.stopAt} expansions versus ${uni.n} for uniform-cost search: on a grid explored area grows as the square of the radius, so two circles of half the radius save only a factor near 2.` : `Coste óptimo con ${bi.stopAt} expansiones frente a ${uni.n} de coste uniforme: en una rejilla el área explorada crece como el cuadrado del radio, así que dos círculos de radio mitad solo ahorran un factor cercano a 2.`)
                 }
               />
             </Callout>
@@ -179,16 +180,16 @@ export default function BidirectionalMeet() {
         <GridView
           g={g}
           cs={cs}
-          title="Coste uniforme"
-          status={uniDone ? `coste ${uni.tr.cost}` : `${Math.min(step, uni.n)} expandidos`}
+          title={en ? "Uniform-cost" : "Coste uniforme"}
+          status={uniDone ? `${en ? "cost" : "coste"} ${uni.tr.cost}` : `${Math.min(step, uni.n)} ${en ? "expanded" : "expandidos"}`}
           colorOf={(i) => (uni.rank[i] > 0 && uni.rank[i] <= step ? C.fwd : null)}
           paths={uniDone ? [{ cells: uni.tr.path, color: C.path, w: 4 }] : []}
         />
         <GridView
           g={g}
           cs={cs}
-          title="Bidireccional"
-          status={biDone ? `coste ${bi.cost}` : `${step} expansiones`}
+          title={en ? "Bidirectional" : "Bidireccional"}
+          status={biDone ? `${en ? "cost" : "coste"} ${bi.cost}` : `${step} ${en ? "expansions" : "expansiones"}`}
           colorOf={biExp}
           paths={biDone ? [...(wrong ? [{ cells: ref.path, color: C.opt, w: 2, dashed: true }] : []), { cells: bi.path, color: C.path, w: 4 }] : []}
         />
@@ -196,11 +197,11 @@ export default function BidirectionalMeet() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'expandido hacia delante', color: C.fwd, kind: 'area' },
-            { label: 'expandido hacia atrás', color: C.bwd, kind: 'area' },
-            { label: 'camino devuelto', color: C.path, kind: 'line' },
-            { label: 'camino óptimo (si difiere)', color: C.opt, kind: 'dash' },
-            { label: `barro, coste ${MUD_COST}`, color: C.mud, kind: 'area' },
+            { label: (en ? "expanded forward" : "expandido hacia delante"), color: C.fwd, kind: 'area' },
+            { label: (en ? "expanded backward" : "expandido hacia atrás"), color: C.bwd, kind: 'area' },
+            { label: (en ? "returned path" : "camino devuelto"), color: C.path, kind: 'line' },
+            { label: (en ? "optimal path (if different)" : "camino óptimo (si difiere)"), color: C.opt, kind: 'dash' },
+            { label: `${en ? "mud, cost" : "barro, coste"} ${MUD_COST}`, color: C.mud, kind: 'area' },
           ]}
         />
       </div>

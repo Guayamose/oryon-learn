@@ -213,7 +213,8 @@ interface SweepPt {
 const QS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
 const SWEEP_REPS = 4;
 
-export default function CorrelationCleaning() {
+export default function CorrelationCleaning({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState(80);
   const [q, setQ] = useState(0.5);
   const [strength, setStrength] = useState(1);
@@ -318,17 +319,17 @@ export default function CorrelationCleaning() {
   const ratioClean = res.cleanReal / res.oracle;
 
   const bars = [
-    { label: 'Óptimo (conociendo $\\mat{C}$)', v: res.oracle, color: 'var(--ink-3)' },
-    { label: 'Con la matriz limpia', v: res.cleanReal, color: COL_CLEAN },
-    { label: 'Con la matriz cruda', v: res.rawReal, color: COL_RAW },
-    { label: 'Lo que promete la cruda (en muestra)', v: res.promised, color: 'var(--viz-5)' },
+    { label: (en ? 'Optimal (knowing $\\mat{C}$)' : 'Óptimo (conociendo $\\mat{C}$)'), v: res.oracle, color: 'var(--ink-3)' },
+    { label: (en ? 'With cleaned matrix' : 'Con la matriz limpia'), v: res.cleanReal, color: COL_CLEAN },
+    { label: (en ? 'With raw matrix' : 'Con la matriz cruda'), v: res.rawReal, color: COL_RAW },
+    { label: (en ? 'Raw matrix promise (in sample)' : 'Lo que promete la cruda (en muestra)'), v: res.promised, color: 'var(--viz-5)' },
   ];
   const barMaxV = Math.max(...bars.map((b) => b.v), 1e-9) * 1.08;
 
   const status = (() => {
-    if (method === 'raw') return { tone: 'warn' as const, text: 'Con la matriz cruda, el óptimo **en muestra** (la barra magenta) es mucho mejor que el realizado: la optimización ha explotado el ruido.' };
-    if (kept < trueFactors) return { tone: 'warn' as const, text: `Solo se conservan ${kept} autovalores y hay ${trueFactors} estructuras reales: se ha **recortado señal** (o era tan débil que no sale del bulto).` };
-    if (kept > trueFactors + 1) return { tone: 'warn' as const, text: `Se conservan ${kept} autovalores pero solo hay ${trueFactors} estructuras reales: se ha **conservado ruido**.` };
+    if (method === 'raw') return { tone: 'warn' as const, text: (en ? 'With the raw matrix, the **in-sample** optimum (magenta bar) is much better than realized risk: optimization has exploited noise.' : 'Con la matriz cruda, el óptimo **en muestra** (la barra magenta) es mucho mejor que el realizado: la optimización ha explotado el ruido.') };
+    if (kept < trueFactors) return { tone: 'warn' as const, text: en ? `Only ${kept} eigenvalues are retained and there are ${trueFactors} real structures: **signal was clipped** (or was too weak to leave the bulk).` : `Solo se conservan ${kept} autovalores y hay ${trueFactors} estructuras reales: se ha **recortado señal** (o era tan débil que no sale del bulto).` };
+    if (kept > trueFactors + 1) return { tone: 'warn' as const, text: en ? `Retained ${kept} eigenvalues but there are only ${trueFactors} real structures: **noise was retained**.` : `Se conservan ${kept} autovalores pero solo hay ${trueFactors} estructuras reales: se ha **conservado ruido**.` };
     return null;
   })();
 
@@ -338,44 +339,44 @@ export default function CorrelationCleaning() {
   return (
     <Widget
       onReset={reset}
-      hint="Compara el riesgo realizado de la cartera de mínima varianza con la matriz cruda y con la limpia. Acerca $p/T$ a 1 y pulsa «Barrer $T$»: el riesgo de la cruda se dispara y el de la limpia aguanta."
+      hint={en ? "Compare the realized risk of the minimum-variance portfolio with the raw and cleaned matrices. Move $p/T$ toward 1 and press “Sweep $T$”: raw risk shoots up while cleaned risk holds." : "Compara el riesgo realizado de la cartera de mínima varianza con la matriz cruda y con la limpia. Acerca $p/T$ a 1 y pulsa «Barrer $T$»: el riesgo de la cruda se dispara y el de la limpia aguanta."}
       controls={
         <>
           <Segmented<Method>
-            label="Matriz usada"
+            label={en ? "Matrix used" : "Matriz usada"}
             value={method}
             options={[
-              { value: 'raw', label: 'Cruda' },
-              { value: 'mp', label: 'Recorte MP' },
-              { value: 'manual', label: 'Umbral manual' },
+              { value: 'raw', label: (en ? 'Raw' : 'Cruda') },
+              { value: 'mp', label: (en ? 'MP clipping' : 'Recorte MP') },
+              { value: 'manual', label: (en ? 'Manual threshold' : 'Umbral manual') },
             ]}
             onChange={(m) => {
               setMethod(m);
               if (m === 'manual') setThreshold(Number(edgeFit.toFixed(2)));
             }}
           />
-          {method === 'manual' && <Slider label="Umbral de recorte $\lambda_c$" value={threshold} min={0.8} max={Math.max(6, B)} step={0.05} onChange={setThreshold} format={(v) => num(v, 2)} color={ACCENT} />}
-          <Slider label="Activos $p$" value={p} min={40} max={120} step={5} onChange={setP} format={(v) => String(v)} color="var(--viz-3)" />
-          <Slider label="Razón $p/T$" value={q} min={0.1} max={0.9} step={0.05} onChange={setQ} format={(v) => num(v, 2)} color="var(--viz-1)" />
-          <Slider label="Intensidad de los factores" value={strength} min={0} max={2} step={0.1} onChange={setStrength} format={(v) => num(v, 1)} color="var(--viz-7)" />
-          <Toggle label="Mostrar los autovalores verdaderos" checked={showTrue} onChange={setShowTrue} />
+          {method === 'manual' && <Slider label={en ? "Clipping threshold $\\lambda_c$" : "Umbral de recorte $\\lambda_c$"} value={threshold} min={0.8} max={Math.max(6, B)} step={0.05} onChange={setThreshold} format={(v) => num(v, 2)} color={ACCENT} />}
+          <Slider label={en ? "Assets $p$" : "Activos $p$"} value={p} min={40} max={120} step={5} onChange={setP} format={(v) => String(v)} color="var(--viz-3)" />
+          <Slider label={en ? "Ratio $p/T$" : "Razón $p/T$"} value={q} min={0.1} max={0.9} step={0.05} onChange={setQ} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Factor strength" : "Intensidad de los factores"} value={strength} min={0} max={2} step={0.1} onChange={setStrength} format={(v) => num(v, 1)} color="var(--viz-7)" />
+          <Toggle label={en ? "Show true eigenvalues" : "Mostrar los autovalores verdaderos"} checked={showTrue} onChange={setShowTrue} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={runSweep} disabled={progress !== null}>
-              {progress !== null ? `Barriendo ${Math.round(progress * 100)} %` : 'Barrer T'}
+              {progress !== null ? `${en ? "Sweeping" : "Barriendo"} ${Math.round(progress * 100)} %` : (en ? 'Sweep T' : 'Barrer T')}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Activos y observaciones" value={`${p} y ${T}`} />
+          <Readout label={en ? "Assets and observations" : "Activos y observaciones"} value={`${p} ${en ? "and" : "y"} ${T}`} />
           <Readout label="$q = p/T$" value={num(qq, 3)} />
-          <Readout label="Autovalores conservados" value={method === 'raw' ? `${p} (todos)` : String(kept)} emphasis />
-          <Readout label="$\sigma^2$ del ruido (ajustado)" value={method === 'mp' ? num(res.sigma2, 3) : 'n/d'} />
-          <Readout label="Borde $\sigma^2(1+\sqrt q)^2$" value={method === 'mp' ? num(edgeFit, 3) : num((1 + Math.sqrt(qq)) ** 2, 3)} />
-          <Readout label="Riesgo realizado / óptimo, cruda" value={num(ratioRaw, 2)} color={COL_RAW} />
-          <Readout label="Riesgo realizado / óptimo, limpia" value={method === 'raw' ? 'n/d' : num(ratioClean, 2)} color={COL_CLEAN} />
+          <Readout label={en ? "Retained eigenvalues" : "Autovalores conservados"} value={method === 'raw' ? `${p} (${en ? "all" : "todos"})` : String(kept)} emphasis />
+          <Readout label={en ? "$\\sigma^2$ of noise (fitted)" : "$\\sigma^2$ del ruido (ajustado)"} value={method === 'mp' ? num(res.sigma2, 3) : (en ? 'n/a' : 'n/d')} />
+          <Readout label={en ? "Edge $\\sigma^2(1+\\sqrt q)^2$" : "Borde $\\sigma^2(1+\\sqrt q)^2$"} value={method === 'mp' ? num(edgeFit, 3) : num((1 + Math.sqrt(qq)) ** 2, 3)} />
+          <Readout label={en ? "Realized / optimal risk, raw" : "Riesgo realizado / óptimo, cruda"} value={num(ratioRaw, 2)} color={COL_RAW} />
+          <Readout label={en ? "Realized / optimal risk, cleaned" : "Riesgo realizado / óptimo, limpia"} value={method === 'raw' ? (en ? 'n/a' : 'n/d') : num(ratioClean, 2)} color={COL_CLEAN} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -385,7 +386,7 @@ export default function CorrelationCleaning() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="Espectro de la correlación muestral (eje partido: el mercado y los sectores quedan a la derecha)" />
+        <RichText text={en ? "Sample correlation spectrum (broken axis: market and sectors are on the right)" : "Espectro de la correlación muestral (eje partido: el mercado y los sectores quedan a la derecha)"} />
       </div>
       <Chart
         height={narrow ? 230 : 250}
@@ -393,9 +394,9 @@ export default function CorrelationCleaning() {
         y={[0, ymax]}
         xScale={xScale}
         xTicks={tickVals}
-        xLabel="autovalor"
-        yLabel="densidad"
-        ariaLabel="Histograma de los autovalores de la correlación muestral con el borde de Marchenko-Pastur, los autovalores conservados y los verdaderos"
+        xLabel={en ? "eigenvalue" : "autovalor"}
+        yLabel={en ? "density" : "densidad"}
+        ariaLabel={en ? "Histogram of sample correlation eigenvalues with the Marchenko–Pastur edge, retained and true eigenvalues" : "Histograma de los autovalores de la correlación muestral con el borde de Marchenko-Pastur, los autovalores conservados y los verdaderos"}
       >
         {(s) => {
           const [mlo, mhi] = mpEdges(qq, method === 'mp' ? res.sigma2 : 1);
@@ -439,17 +440,17 @@ export default function CorrelationCleaning() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'autovalores de la correlación muestral', color: 'var(--viz-1)', kind: 'area' },
-            { label: method === 'mp' ? 'densidad de MP con el $\\sigma^2$ ajustado' : 'densidad de MP con $\\sigma^2 = 1$', color: 'var(--ink)', kind: 'line' },
-            ...(method !== 'raw' ? [{ label: 'autovalores conservados', color: ACCENT, kind: 'line' as const }] : []),
-            ...(method !== 'raw' ? [{ label: 'zona recortada (se sustituye por su media)', color: 'var(--ink-3)', kind: 'area' as const }] : []),
-            ...(showTrue ? [{ label: 'autovalores verdaderos de $\\mat{C}$ (los grandes)', color: 'var(--ink)', kind: 'dot' as const }] : []),
+            { label: (en ? 'sample correlation eigenvalues' : 'autovalores de la correlación muestral'), color: 'var(--viz-1)', kind: 'area' },
+            { label: method === 'mp' ? (en ? 'MP density with fitted $\\sigma^2$' : 'densidad de MP con el $\\sigma^2$ ajustado') : (en ? 'MP density with $\\sigma^2 = 1$' : 'densidad de MP con $\\sigma^2 = 1$'), color: 'var(--ink)', kind: 'line' },
+            ...(method !== 'raw' ? [{ label: (en ? 'retained eigenvalues' : 'autovalores conservados'), color: ACCENT, kind: 'line' as const }] : []),
+            ...(method !== 'raw' ? [{ label: (en ? 'clipped region (replaced by its mean)' : 'zona recortada (se sustituye por su media)'), color: 'var(--ink-3)', kind: 'area' as const }] : []),
+            ...(showTrue ? [{ label: (en ? 'true eigenvalues of $\\mat{C}$ (large ones)' : 'autovalores verdaderos de $\\mat{C}$ (los grandes)'), color: 'var(--ink)', kind: 'dot' as const }] : []),
           ]}
         />
       </div>
 
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.9rem 0 0.35rem 0.25rem' }}>
-        <RichText text="Riesgo de la cartera de mínima varianza (volatilidad en unidades de la de un activo; menos es mejor)" />
+        <RichText text={en ? "Minimum-variance portfolio risk (volatility in units of one asset; lower is better)" : "Riesgo de la cartera de mínima varianza (volatilidad en unidades de la de un activo; menos es mejor)"} />
       </div>
       <div style={{ display: 'grid', gap: '0.4rem' }}>
         {bars.map((b) => (
@@ -460,13 +461,13 @@ export default function CorrelationCleaning() {
             <div style={{ height: 16, background: 'var(--viz-grid)', borderRadius: 4, overflow: 'hidden', opacity: 1 }}>
               <div style={{ width: `${Math.min(100, (b.v / barMaxV) * 100).toFixed(1)}%`, height: '100%', background: b.color, borderRadius: 4 }} />
             </div>
-            <div style={{ font: '600 0.82rem var(--font-sans)', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)', textAlign: 'right' }}>{Number.isFinite(b.v) ? num(b.v, 3) : 'n/d'}</div>
+            <div style={{ font: '600 0.82rem var(--font-sans)', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)', textAlign: 'right' }}>{Number.isFinite(b.v) ? num(b.v, 3) : (en ? 'n/a' : 'n/d')}</div>
           </div>
         ))}
       </div>
 
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.9rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Riesgo realizado relativo al óptimo según $q = p/T$ (media de varias muestras)" />
+        <RichText text={en ? "Realized risk relative to optimal versus $q = p/T$ (mean of several samples)" : "Riesgo realizado relativo al óptimo según $q = p/T$ (media de varias muestras)"} />
       </div>
       <Chart
         height={narrow ? 210 : 230}
@@ -474,9 +475,9 @@ export default function CorrelationCleaning() {
         y={[1, sweepTop]}
         xTicks={[0, 0.2, 0.4, 0.6, 0.8, 1]}
         yTicks={niceTicks(1, sweepTop, 4)}
-        xLabel="q = p / T (más a la derecha, menos datos por activo)"
-        yLabel="realizado / óptimo"
-        ariaLabel="Riesgo realizado relativo al óptimo de la cartera con la matriz cruda y con la limpia, frente a la razón p sobre T"
+        xLabel={en ? "q = p / T (further right, fewer data per asset)" : "q = p / T (más a la derecha, menos datos por activo)"}
+        yLabel={en ? "realized / optimal" : "realizado / óptimo"}
+        ariaLabel={en ? "Realized portfolio risk relative to optimal with raw and cleaned matrices versus p over T" : "Riesgo realizado relativo al óptimo de la cartera con la matriz cruda y con la limpia, frente a la razón p sobre T"}
       >
         {(s) => (
           <g>
@@ -498,10 +499,10 @@ export default function CorrelationCleaning() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'matriz cruda', color: COL_RAW, kind: 'line' },
-            { label: method === 'manual' ? 'matriz limpia (umbral manual)' : 'matriz limpia (recorte MP)', color: COL_CLEAN, kind: 'line' },
-            { label: 'óptimo (1)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'referencia $1/\\sqrt{1-q}$ (límite si $\\mat{C}=\\mat{I}$)', color: 'var(--ink-3)', kind: 'dot' },
+            { label: (en ? 'raw matrix' : 'matriz cruda'), color: COL_RAW, kind: 'line' },
+            { label: method === 'manual' ? (en ? 'cleaned matrix (manual threshold)' : 'matriz limpia (umbral manual)') : (en ? 'cleaned matrix (MP clipping)' : 'matriz limpia (recorte MP)'), color: COL_CLEAN, kind: 'line' },
+            { label: (en ? 'optimal (1)' : 'óptimo (1)'), color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? 'reference $1/\\sqrt{1-q}$ (limit if $\\mat{C}=\\mat{I}$)' : 'referencia $1/\\sqrt{1-q}$ (límite si $\\mat{C}=\\mat{I}$)'), color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />
       </div>

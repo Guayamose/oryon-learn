@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, rng, num } from '@/widgets/kit';
 
@@ -26,7 +27,8 @@ function tests(hit:number[]) {
 }
 
 /** Compara excepciones con probabilidad cambiante frente a una cobertura condicional constante. */
-export default function Excepciones() {
+export default function Excepciones({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [ratio,setRatio]=useState(3);
   const result=useMemo(()=>{
     const random=rng(281806), z=Array.from({length:500},()=>random.normal());
@@ -37,12 +39,12 @@ export default function Excepciones() {
     const filtrado=z.map(v=>v>1.6448536269514722?1:0);
     return {fijo,filtrado,a:tests(fijo),b:tests(filtrado),q};
   },[ratio]);
-  const series=(values:number[])=>[{name:'Excepción',points:values.map((v,i)=>[i+1,v] as [number,number])}];
-  return <Widget layout="bottom" hint="Aumenta el cambio de escala. Compara cobertura e independencia: pasar una prueba no demuestra que el modelo sea correcto." onReset={()=>setRatio(3)}
-    controls={<Slider label="Volatilidad del segundo régimen / primero" value={ratio} min={1} max={4} step={.25} onChange={setRatio} format={v=>num(v,2)} />}
-    readouts={<><Readout label="Fijo: excepciones" value={`${result.a.k} / 500`} /><Readout label="Fijo: p cobertura / independencia" value={`${num(result.a.puc,3)} / ${num(result.a.pind,3)}`} /><Readout label="Filtrado: excepciones" value={`${result.b.k} / 500`} /><Readout label="Filtrado: p cobertura / independencia" value={`${num(result.b.puc,3)} / ${num(result.b.pind,3)}`} /></>}>
-    <p>500 innovaciones normales con semilla 281806, elegida para mostrar una posible discrepancia entre pruebas; otras muestras pueden diferir. En la segunda mitad su desviación se multiplica por el control. El VaR fijo es el cuantil de la mezcla a partes iguales, mientras el filtrado conoce la escala de cada régimen. Las excepciones del VaR fijo son independientes pero tienen probabilidades distintas entre mitades: el contraste de independencia estacionaria puede rechazarlas. Ambas pruebas son asintóticas; el filtro es un oráculo, no una estimación real.</p>
-    <p>VaR fijo</p><LineChart series={series(result.fijo)} x={{label:'Periodo'}} y={{label:'Excepción',domain:[-.1,1.1]}} marker={250} height={160} endDots={false} />
-    <p>VaR filtrado</p><LineChart series={series(result.filtrado)} x={{label:'Periodo'}} y={{label:'Excepción',domain:[-.1,1.1]}} marker={250} height={160} endDots={false} />
+  const series=(values:number[])=>[{name:(en ? "Exception" : "Excepción"),points:values.map((v,i)=>[i+1,v] as [number,number])}];
+  return <Widget locale={locale} layout="bottom" hint={en ? "Increase the scale change and compare coverage with independence. A model can pass either test while still being misspecified." : "Aumenta el cambio de escala. Compara cobertura e independencia: pasar una prueba no demuestra que el modelo sea correcto."} onReset={()=>setRatio(3)}
+    controls={<Slider label={en ? "Volatility of second regime / first regime" : "Volatilidad del segundo régimen / primero"} value={ratio} min={1} max={4} step={.25} onChange={setRatio} format={v=>num(v,2)} />}
+    readouts={<><Readout label={en ? "Fixed: exceptions" : "Fijo: excepciones"} value={`${result.a.k} / 500`} /><Readout label={en ? "Fixed: coverage / independence p-values" : "Fijo: p cobertura / independencia"} value={`${num(result.a.puc,3)} / ${num(result.a.pind,3)}`} /><Readout label={en ? "Filtered: exceptions" : "Filtrado: excepciones"} value={`${result.b.k} / 500`} /><Readout label={en ? "Filtered: coverage / independence p-values" : "Filtrado: p cobertura / independencia"} value={`${num(result.b.puc,3)} / ${num(result.b.pind,3)}`} /></>}>
+    <p>{en ? "The 500 normal innovations use seed 281806 to show how the tests can disagree. Other samples can differ. In the second half the control multiplies the standard deviation. Fixed VaR is the quantile of the equal-weight mixture, while filtered VaR knows each regime's scale. Fixed-VaR exceptions are independent and have different probabilities in the two halves. The test for stationary independence can reject them. Both tests are asymptotic, and the filter uses oracle information." : "500 innovaciones normales con semilla 281806, elegida para mostrar una posible discrepancia entre pruebas; otras muestras pueden diferir. En la segunda mitad su desviación se multiplica por el control. El VaR fijo es el cuantil de la mezcla a partes iguales, mientras el filtrado conoce la escala de cada régimen. Las excepciones del VaR fijo son independientes pero tienen probabilidades distintas entre mitades: el contraste de independencia estacionaria puede rechazarlas. Ambas pruebas son asintóticas; el filtro es un oráculo, no una estimación real."}</p>
+    <p>{en ? "Fixed VaR" : "VaR fijo"}</p><LineChart series={series(result.fijo)} x={{label:(en ? "Period" : "Periodo")}} y={{label:(en ? "Exception" : "Excepción"),domain:[-.1,1.1]}} marker={250} height={160} endDots={false} />
+    <p>{en ? "Filtered VaR" : "VaR filtrado"}</p><LineChart series={series(result.filtrado)} x={{label:(en ? "Period" : "Periodo")}} y={{label:(en ? "Exception" : "Excepción"),domain:[-.1,1.1]}} marker={250} height={160} endDots={false} />
   </Widget>;
 }

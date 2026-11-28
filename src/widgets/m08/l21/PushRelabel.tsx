@@ -21,9 +21,18 @@ const NETS: Record<NetKey, { net: Net; order: number[] }> = {
 
 const C_EX = 'var(--viz-1)';
 
-function message(fr: PRFrame, net: Net): { tone: 'info' | 'good' | 'warn'; text: string } {
+function message(fr: PRFrame, net: Net, en: boolean): { tone: 'info' | 'good' | 'warn'; text: string } {
   const nm = (v: number) => net.names[v];
   const n = net.names.length;
+  if (en) {
+    switch (fr.kind) {
+      case 'init': return {tone:'info',text:`Initial preflow: arcs leaving $s$ are saturated and $s$ is set to height $n = ${n}$. Its neighbors acquire excess and enter the queue.`};
+      case 'push': return {tone:'info',text:`${fr.saturating?'Saturating':'Non-saturating'} push from ${nm(fr.arc!.from)} to ${nm(fr.arc!.to)}: $\\delta = ${fr.delta}$${fr.arc!.dir === -1 ? ' along a reverse arc (returns flow)' : ''}. Pushes only go downhill, from height $h$ to $h - 1$.`};
+      case 'relabel': return {tone:'warn',text:`No residual arc descends from ${nm(fr.vertex)}: relabel it to $1 +$ the smallest height of its residual neighbors, $h = ${fr.h[fr.vertex]}$.`};
+      case 'gap': return {tone:'warn',text:`Gap: no vertex remains at the height ${nm(fr.vertex)} just left. Vertices between that height and $n$ (${fr.lifted.map(nm).join(', ')}) cannot reach $t$ and jump to $n + 1 = ${n + 1}$.`};
+      case 'done': return {tone:'good',text:`No vertices have excess: the preflow is a maximum flow, $\\abs{f} = ${fr.ex[net.t]}$ (the amount reaching $t$).`};
+    }
+  }
   switch (fr.kind) {
     case 'init':
       return { tone: 'info', text: `Preflujo inicial: se saturan las aristas que salen de $s$, que se coloca a altura $n = ${n}$. Sus vecinos quedan con exceso y entran en la cola.` };
@@ -44,7 +53,8 @@ function message(fr: PRFrame, net: Net): { tone: 'info' | 'good' | 'warn'; text:
   }
 }
 
-export default function PushRelabel() {
+export default function PushRelabel({locale='es'}:{locale?:'es'|'en'}) {
+  const en=locale==='en';
   const [netKey, setNetKey] = useState<NetKey>('clrs');
   const [gap, setGap] = useState(false);
   const [globalInit, setGlobalInit] = useState(false);
@@ -69,7 +79,7 @@ export default function PushRelabel() {
   const P: P2[] = net.names.map((_, v) => [px(xOf(v)), px(yOf(fr.h[v]))]);
   const caps = net.edges.map((e) => e[2]);
   const maxCap = Math.max(...caps);
-  const msg = message(fr, net);
+  const msg = message(fr, net, en);
   const activeNames = fr.active.map((v) => net.names[v]).join(', ');
 
   return (
@@ -80,15 +90,15 @@ export default function PushRelabel() {
         setGlobalInit(false);
         stepper.reset();
       }}
-      hint="Avanza paso a paso y sigue el agua: solo baja un escalón cada vez. Luego activa las heurísticas y compara los contadores al final."
+      hint={en ? "Advance step by step and follow the water: it descends one level at a time. Then enable the heuristics and compare final counts." : "Avanza paso a paso y sigue el agua: solo baja un escalón cada vez. Luego activa las heurísticas y compara los contadores al final."}
       controls={
         <>
           <Segmented<NetKey>
-            label="Red"
+            label={en ? "Network" : "Red"}
             value={netKey}
             options={[
-              { value: 'clrs', label: 'Clásica' },
-              { value: 'layers', label: 'En capas' },
+              { value: 'clrs', label: en ? "Classic" : "Clásica" },
+              { value: 'layers', label: en ? "Layered" : "En capas" },
             ]}
             onChange={(k) => {
               setNetKey(k);
@@ -96,7 +106,7 @@ export default function PushRelabel() {
             }}
           />
           <Toggle
-            label="Alturas iniciales exactas"
+            label={en ? "Exact initial heights" : "Alturas iniciales exactas"}
             checked={globalInit}
             onChange={(v) => {
               setGlobalInit(v);
@@ -104,7 +114,7 @@ export default function PushRelabel() {
             }}
           />
           <Toggle
-            label="Heurística del hueco"
+            label={en ? "Gap heuristic" : "Heurística del hueco"}
             checked={gap}
             onChange={(v) => {
               setGap(v);
@@ -115,11 +125,11 @@ export default function PushRelabel() {
       }
       readouts={
         <>
-          <Readout label="Exceso en $t$" value={String(fr.ex[net.t])} emphasis />
-          <Readout label="Cola de activos" value={activeNames || 'vacía'} />
-          <Readout label="Empujes (saturantes)" value={`${fr.pushes} (${fr.satPushes})`} />
-          <Readout label="Reetiquetados" value={String(fr.relabels)} />
-          <Readout label="Al terminar: empujes y reetiquetados" value={`${last.pushes} y ${last.relabels}`} />
+          <Readout label={en ? "Excess at $t$" : "Exceso en $t$"} value={String(fr.ex[net.t])} emphasis />
+          <Readout label={en ? "Active queue" : "Cola de activos"} value={activeNames || (en?'empty':'vacía')} />
+          <Readout label={en ? "Pushes (saturating)" : "Empujes (saturantes)"} value={`${fr.pushes} (${fr.satPushes})`} />
+          <Readout label={en ? "Relabels" : "Reetiquetados"} value={String(fr.relabels)} />
+          <Readout label={en ? "At completion: pushes and relabels" : "Al terminar: empujes y reetiquetados"} value={`${last.pushes} ${en?'and':'y'} ${last.relabels}`} />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -127,8 +137,8 @@ export default function PushRelabel() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <Player stepper={stepper} label={(k) => `paso ${k + 1} de ${frames.length}`} />
-        <svg width={W} height={H} role="img" aria-label="Vértices colocados a su altura con el preflujo actual" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+        <Player stepper={stepper} label={(k) => `${en?'step':'paso'} ${k + 1} ${en?'of':'de'} ${frames.length}`} />
+        <svg width={W} height={H} role="img" aria-label={en ? "Vertices placed at their heights with current preflow" : "Vértices colocados a su altura con el preflujo actual"} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
           {/* escalones de altura */}
           {Array.from({ length: maxH + 1 }, (_, h) => (
             <g key={`h${h}`}>
@@ -141,7 +151,7 @@ export default function PushRelabel() {
             </g>
           ))}
           <text x={4} y={12} style={{ ...txt, fontSize: 10.5, fontWeight: 600 }}>
-            altura h
+            {en ? 'height h' : 'altura h'}
           </text>
           {/* aristas con su flujo */}
           {net.edges.map(([u, v], i) => {
@@ -166,7 +176,7 @@ export default function PushRelabel() {
             );
           })}
           {isPushBack(fr) && (
-            <EdgeArrow a={P[fr.arc!.from]} b={P[fr.arc!.to]} r={R} bend={8} color={C_PATH} width={2} dashed label={`devuelve ${fr.delta}`} labelShift={8} />
+            <EdgeArrow a={P[fr.arc!.from]} b={P[fr.arc!.to]} r={R} bend={8} color={C_PATH} width={2} dashed label={`${en?'returns':'devuelve'} ${fr.delta}`} labelShift={8} />
           )}
           {/* vértices */}
           {net.names.map((name, v) => {
@@ -187,7 +197,7 @@ export default function PushRelabel() {
                 )}
                 {v === net.t && fr.ex[v] > 0 && (
                   <Tag at={[P[v][0], P[v][1] + R + 9]} color="var(--success-ink)" size={10.5}>
-                    {`llega ${fr.ex[v]}`}
+                    {`${en ? 'arrives' : 'llega'} ${fr.ex[v]}`}
                   </Tag>
                 )}
               </g>
@@ -196,10 +206,10 @@ export default function PushRelabel() {
         </svg>
         <Legend
           items={[
-            { label: 'flujo f/c', color: C_FLOW, kind: 'line' },
-            { label: 'empuje actual', color: C_PATH, kind: 'line' },
-            { label: 'exceso (agua retenida)', color: C_EX, kind: 'area' },
-            { label: 'altura n de la fuente', color: 'var(--viz-7)', kind: 'dash' },
+            { label: en ? "flow f/c" : "flujo f/c", color: C_FLOW, kind: 'line' },
+            { label: en ? "current push" : "empuje actual", color: C_PATH, kind: 'line' },
+            { label: en ? "excess (retained water)" : "exceso (agua retenida)", color: C_EX, kind: 'area' },
+            { label: en ? "source height n" : "altura n de la fuente", color: 'var(--viz-7)', kind: 'dash' },
           ]}
         />
       </div>

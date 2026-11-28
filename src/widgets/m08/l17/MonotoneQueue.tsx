@@ -46,7 +46,8 @@ function simulate(c: number[], w: number) {
   return { dp, snaps, popsUpTo };
 }
 
-export default function MonotoneQueue() {
+export default function MonotoneQueue({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [w, setW] = useState(4);
   const [seed, setSeed] = useState(3);
   const stepper = useStepper(N - 1, { interval: 900, startAtEnd: false });
@@ -87,21 +88,21 @@ export default function MonotoneQueue() {
         stepper.setPlaying(false);
         stepper.setStep(INIT);
       }}
-      hint="Avanza paso a paso: en cada $i$ salen por delante los índices caducados, se lee el mínimo en la cabeza y salen por detrás los que $dp[i]$ domina."
+      hint={en ? 'Step through: at each $i$, expired indices leave the front, the minimum is read at the head, and indices dominated by $dp[i]$ leave the back.' : 'Avanza paso a paso: en cada $i$ salen por delante los índices caducados, se lee el mínimo en la cabeza y salen por detrás los que $dp[i]$ domina.'}
       controls={
         <>
-          <ControlGroup title="Piedra que se calcula">
+          <ControlGroup title={en ? 'Stone being calculated' : 'Piedra que se calcula'}>
             <Player stepper={stepper} label={() => `i = ${i}`} />
           </ControlGroup>
-          <Slider label="Alcance del salto $w$" value={w} min={1} max={8} step={1} onChange={(v) => setW(v)} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros costes</Button>
+          <Slider label={en ? 'Jump range $w$' : 'Alcance del salto $w$'} value={w} min={1} max={8} step={1} onChange={(v) => setW(v)} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other costs' : 'Otros costes'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Transición" value={`dp[${i}] = ${c[i]} + dp[${snap.front}] = ${sim.dp[i]}`} emphasis />
+          <Readout label={en ? 'Transition' : 'Transición'} value={`dp[${i}] = ${c[i]} + dp[${snap.front}] = ${sim.dp[i]}`} emphasis />
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.3rem', fontSize: '0.85rem', color: 'var(--ink-2)' }}>
-            <span>Cola (índice: dp), de la cabeza al final:</span>
+            <span>{en ? 'Queue (index: dp), head to tail:' : 'Cola (índice: dp), de la cabeza al final:'}</span>
             {snap.dq.map((j, k) => (
               <span
                 key={j}
@@ -117,14 +118,14 @@ export default function MonotoneQueue() {
               </span>
             ))}
           </div>
-          <Readout label="Salidas acumuladas / entradas" value={`${sim.popsUpTo[i]} / ${i + 1}`} />
-          <Readout label="Candidatos que miraría el bucle directo" value={String(naive)} />
+          <Readout label={en ? 'Cumulative removals / insertions' : 'Salidas acumuladas / entradas'} value={`${sim.popsUpTo[i]} / ${i + 1}`} />
+          <Readout label={en ? 'Candidates examined by direct loop' : 'Candidatos que miraría el bucle directo'} value={String(naive)} />
           {(snap.expired.length > 0 || snap.dominated.length > 0) && (
             <Callout tone="info">
               <RichText
                 text={[
-                  snap.expired.length ? `Caduca por delante: ${snap.expired.join(', ')} (fuera de la ventana).` : '',
-                  snap.dominated.length ? `Sale por detrás: ${snap.dominated.join(', ')}, porque $dp[${i}] = ${sim.dp[i]}$ no es mayor y durará más en la ventana.` : '',
+                  snap.expired.length ? (en ? `Expired at the front: ${snap.expired.join(', ')} (outside the window).` : `Caduca por delante: ${snap.expired.join(', ')} (fuera de la ventana).`) : '',
+                  snap.dominated.length ? (en ? `Removed from the back: ${snap.dominated.join(', ')}, because $dp[${i}] = ${sim.dp[i]}$ is no greater and stays longer in the window.` : `Sale por detrás: ${snap.dominated.join(', ')}, porque $dp[${i}] = ${sim.dp[i]}$ no es mayor y durará más en la ventana.`) : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
@@ -135,11 +136,11 @@ export default function MonotoneQueue() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={Wd} height={H} viewBox={`0 0 ${Wd} ${H}`} role="img" aria-label="Valores dp por piedra, ventana de la transición y contenido de la cola monótona" style={{ display: 'block' }}>
+        <svg width={Wd} height={H} viewBox={`0 0 ${Wd} ${H}`} role="img" aria-label={en ? 'dp values per stone, transition window and monotone queue contents' : 'Valores dp por piedra, ventana de la transición y contenido de la cola monótona'} style={{ display: 'block' }}>
           {/* ventana */}
           <rect x={bx(lo)} y={top - 18} width={px((i - lo) * bw)} height={base - top + 18} fill="var(--accent-softer)" stroke="var(--accent)" strokeWidth={1} strokeDasharray="4 3" rx={4} />
           <text x={px(bx(lo) + 4)} y={top - 6} style={{ font: '600 11px var(--font-sans)', fill: 'var(--accent-strong)' }}>
-            ventana
+            {en ? 'window' : 'ventana'}
           </text>
           {sim.dp.map((v, j) => {
             const x = bx(j) + bw * 0.14;
@@ -184,16 +185,16 @@ export default function MonotoneQueue() {
           )}
         </svg>
         <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0 0.25rem' }}>
-          <RichText text="Debajo de cada barra: índice de la piedra y su coste $c_i$." />
+          <RichText text={en ? 'Below each bar: stone index and cost $c_i$.' : 'Debajo de cada barra: índice de la piedra y su coste $c_i$.'} />
         </div>
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'cabeza de la cola: el mínimo de la ventana', color: FRONT, kind: 'area' },
-            { label: 'resto de la cola (valores crecientes)', color: QUEUE, kind: 'area' },
-            { label: 'dp del paso actual', color: 'var(--viz-5)', kind: 'area' },
-            { label: 'sale de la cola en este paso', color: OUT, kind: 'dash' },
+            { label: en ? 'queue head: minimum in window' : 'cabeza de la cola: el mínimo de la ventana', color: FRONT, kind: 'area' },
+            { label: en ? 'rest of queue (increasing values)' : 'resto de la cola (valores crecientes)', color: QUEUE, kind: 'area' },
+            { label: en ? 'current step dp' : 'dp del paso actual', color: 'var(--viz-5)', kind: 'area' },
+            { label: en ? 'leaves queue this step' : 'sale de la cola en este paso', color: OUT, kind: 'dash' },
           ]}
         />
       </div>

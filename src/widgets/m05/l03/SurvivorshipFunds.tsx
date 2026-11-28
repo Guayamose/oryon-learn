@@ -71,7 +71,8 @@ function statsAt(d: Data, T: number): Stats {
   return { nSurv: n, meanSurv: mean, t, p: Number.isFinite(t) ? 2 * (1 - normCdf(Math.abs(t))) : NaN, meanAll: cnt ? tot / cnt : NaN };
 }
 
-export default function SurvivorshipFunds() {
+export default function SurvivorshipFunds({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [theta, setTheta] = useState(-10);
   const [T, setT] = useState(5);
@@ -147,35 +148,35 @@ export default function SurvivorshipFunds() {
     setSeed(1);
   };
 
-  const pTxt = !Number.isFinite(st.p) ? 'n/d' : st.p < 1e-4 ? '< 0.0001' : num(st.p, 4);
+  const pTxt = !Number.isFinite(st.p) ? (en ? 'n/a' : 'n/d') : st.p < 1e-4 ? '< 0.0001' : num(st.p, 4);
   const spurious = st.meanSurv - mu;
   const calloutTxt =
     Math.abs(mu) < 0.01 && Number.isFinite(st.t) && Math.abs(st.t) > 3
-      ? `Ningún fondo tiene habilidad (μ = 0), pero los ${intFmt(st.nSurv)} supervivientes «ganan» un ${num(st.meanSurv, 1)} % anual con $t = ${num(st.t, 1)}$. Cualquier contraste daría una significación enorme. Incluyendo los cerrados, la media de la cohorte es ${num(st.meanAll, 1)} %.`
+      ? (en ? `No fund has skill (μ = 0), yet the ${intFmt(st.nSurv)} survivors “earn” ${num(st.meanSurv, 1)} % annually with $t = ${num(st.t, 1)}$. Any test would give enormous significance. Including closed funds, cohort mean is ${num(st.meanAll, 1)} %.` : `Ningún fondo tiene habilidad (μ = 0), pero los ${intFmt(st.nSurv)} supervivientes «ganan» un ${num(st.meanSurv, 1)} % anual con $t = ${num(st.t, 1)}$. Cualquier contraste daría una significación enorme. Incluyendo los cerrados, la media de la cohorte es ${num(st.meanAll, 1)} %.`)
       : theta >= 0 && theta > -0.5
-        ? 'Con el umbral en 0 se cierran los fondos con año negativo: el sesgo es máximo.'
-        : `El sesgo (supervivientes menos verdad) es de ${num(spurious, 1)} puntos al año. Baja el umbral hacia −30 para ver cómo se diluye: con menos eliminados, menos selección.`;
+        ? (en ? 'At threshold 0, funds with a negative year close: bias is maximal.' : 'Con el umbral en 0 se cierran los fondos con año negativo: el sesgo es máximo.')
+        : (en ? `Bias (survivors minus truth) is ${num(spurious, 1)} points per year. Lower the threshold toward −30 to see it weaken: fewer removals mean less selection.` : `El sesgo (supervivientes menos verdad) es de ${num(spurious, 1)} puntos al año. Baja el umbral hacia −30 para ver cómo se diluye: con menos eliminados, menos selección.`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Con $\mu = 0$ y umbral $-10\,\%$, mueve el horizonte $T$ de 1 a 10: cada vez quedan menos fondos, pero los supervivientes siguen «ganando» en torno a un 6 % anual (la media de un año condicionada a superar el umbral) y la cohorte completa sigue en 0. Sube $\mu$ y mira cuándo la habilidad real queda enterrada bajo el artefacto."
+      hint={en ? 'With $\\mu = 0$ and threshold $-10\\,\\%$, move horizon $T$ from 1 to 10: fewer funds remain, but survivors still “earn” about 6 % annually (one-year mean conditional on exceeding the threshold) and the full cohort remains at 0. Increase $\\mu$ to see when real skill is buried by the artifact.' : 'Con $\\mu = 0$ y umbral $-10\\,\\%$, mueve el horizonte $T$ de 1 a 10: cada vez quedan menos fondos, pero los supervivientes siguen «ganando» en torno a un 6 % anual (la media de un año condicionada a superar el umbral) y la cohorte completa sigue en 0. Sube $\\mu$ y mira cuándo la habilidad real queda enterrada bajo el artefacto.'}
       controls={
         <>
-          <Slider label="Umbral de cierre $\theta$ (rentabilidad anual, %)" value={theta} min={-30} max={0} step={1} onChange={setTheta} format={(v) => `${v} %`} color="var(--viz-8)" />
-          <Slider label="Horizonte $T$ (años observados)" value={T} min={1} max={TMAX} step={1} onChange={setT} format={(v) => String(v)} />
-          <Slider label="Rentabilidad anual media verdadera $\mu$ (%)" value={mu} min={-4} max={8} step={0.5} onChange={setMu} format={(v) => `${num(v, 1)} %`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros 1000 fondos</Button>
+          <Slider label={en ? 'Closure threshold $\\theta$ (annual return, %)' : 'Umbral de cierre $\\theta$ (rentabilidad anual, %)'} value={theta} min={-30} max={0} step={1} onChange={setTheta} format={(v) => `${v} %`} color="var(--viz-8)" />
+          <Slider label={en ? 'Horizon $T$ (years observed)' : 'Horizonte $T$ (años observados)'} value={T} min={1} max={TMAX} step={1} onChange={setT} format={(v) => String(v)} />
+          <Slider label={en ? 'True mean annual return $\\mu$ (%)' : 'Rentabilidad anual media verdadera $\\mu$ (%)'} value={mu} min={-4} max={8} step={0.5} onChange={setMu} format={(v) => `${num(v, 1)} %`} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another 1000 funds' : 'Otros 1000 fondos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Fondos vivos tras ${T} años (de 1000)`} value={intFmt(st.nSurv)} />
-          <Readout label="Media anual de los supervivientes" value={`${num(st.meanSurv, 2)} %`} color={C_SURV} emphasis />
-          <Readout label="$t$ de los supervivientes y valor $p$ (contra $\mu = 0$)" value={`${num(st.t, 1)} y ${pTxt}`} color={C_SURV} />
-          <Readout label="Media de toda la cohorte, cerrados incluidos" value={`${num(st.meanAll, 2)} %`} color={C_ALL} emphasis />
-          <Readout label="Verdad $\mu$" value={`${num(mu, 1)} %`} />
+          <Readout label={en ? `Funds alive after ${T} years (of 1000)` : `Fondos vivos tras ${T} años (de 1000)`} value={intFmt(st.nSurv)} />
+          <Readout label={en ? 'Survivors’ annual mean' : 'Media anual de los supervivientes'} value={`${num(st.meanSurv, 2)} %`} color={C_SURV} emphasis />
+          <Readout label={en ? 'Survivors’ $t$ and $p$ value (against $\\mu = 0$)' : '$t$ de los supervivientes y valor $p$ (contra $\\mu = 0$)'} value={`${num(st.t, 1)} ${en ? 'and' : 'y'} ${pTxt}`} color={C_SURV} />
+          <Readout label={en ? 'Mean of entire cohort, including closed funds' : 'Media de toda la cohorte, cerrados incluidos'} value={`${num(st.meanAll, 2)} %`} color={C_ALL} emphasis />
+          <Readout label={en ? 'True $\\mu$' : 'Verdad $\\mu$'} value={`${num(mu, 1)} %`} />
           <Callout tone={Math.abs(mu) < 0.01 && Math.abs(st.t) > 3 ? 'warn' : 'info'}>
             <RichText text={calloutTxt} />
           </Callout>
@@ -185,10 +186,10 @@ export default function SurvivorshipFunds() {
       <div style={twoCols(narrow, 1.1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Rentabilidad acumulada (%) de ${SHOWN} fondos: en gris los cerrados (con ×), en naranja la media de los supervivientes`} />
+            <RichText text={en ? `Cumulative return (%) of ${SHOWN} funds: closed funds in gray (×), survivor mean in orange` : `Rentabilidad acumulada (%) de ${SHOWN} fondos: en gris los cerrados (con ×), en naranja la media de los supervivientes`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, T, Math.min(T, 6)).map((t) => ({ ...t, label: String(Math.round(t.v)) }))} yTicks={linearTicks(ylo, yhi, 5)} xLabel="año" ariaLabel="Trayectorias acumuladas de los fondos">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, T, Math.min(T, 6)).map((t) => ({ ...t, label: String(Math.round(t.v)) }))} yTicks={linearTicks(ylo, yhi, 5)} xLabel={en ? 'year' : 'año'} ariaLabel={en ? 'Cumulative fund trajectories' : 'Trayectorias acumuladas de los fondos'}>
               {paths.map((p, i) => (
                 <g key={i}>
                   <path d={linePath(p.xs, p.ys, sxA, syA)} fill="none" stroke={p.alive ? C_ALL : 'var(--ink-3)'} strokeWidth={p.alive ? 1.2 : 1} opacity={p.alive ? 0.55 : 0.4} />
@@ -202,25 +203,25 @@ export default function SurvivorshipFunds() {
               <path d={linePath(xsAll, xsAll.map((t) => mu * t), sxA, syA)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 3" />
               <path d={linePath(xsAll, meanPath, sxA, syA)} fill="none" stroke={C_SURV} strokeWidth={3} />
               <SvgText x={mA.l + 6} y={mA.t + 12} size={10.5} color="var(--ink-2)">
-                discontinua: lo que ocurre de verdad en promedio
+                {en ? 'dashed: true average outcome' : 'discontinua: lo que ocurre de verdad en promedio'}
               </SvgText>
             </Frame>
           </div>
           <Legend
             items={[
-              { label: 'fondo superviviente', color: C_ALL, kind: 'line' },
-              { label: 'fondo cerrado', color: 'var(--ink-3)', kind: 'line' },
-              { label: 'media de supervivientes', color: C_SURV, kind: 'line' },
-              { label: 'verdad: μ·t', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? 'surviving fund' : 'fondo superviviente', color: C_ALL, kind: 'line' },
+              { label: en ? 'closed fund' : 'fondo cerrado', color: 'var(--ink-3)', kind: 'line' },
+              { label: en ? 'survivor mean' : 'media de supervivientes', color: C_SURV, kind: 'line' },
+              { label: en ? 'truth: μ·t' : 'verdad: μ·t', color: 'var(--ink-2)', kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Rentabilidad media anual (%) según el horizonte observado" />
+            <RichText text={en ? 'Mean annual return (%) by observed horizon' : 'Rentabilidad media anual (%) según el horizonte observado'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={horizons.map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(bmin, bmax, 5)} xLabel="años de historial exigidos" ariaLabel="Media de supervivientes y de toda la cohorte según el horizonte">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={horizons.map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(bmin, bmax, 5)} xLabel={en ? 'years of history required' : 'años de historial exigidos'} ariaLabel={en ? 'Survivor and full-cohort means by horizon' : 'Media de supervivientes y de toda la cohorte según el horizonte'}>
               <line x1={mB.l} x2={wB - mB.r} y1={syB(mu)} y2={syB(mu)} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 3" />
               <path d={linePath(horizons, series.map((s) => s.meanAll), sxB, syB)} fill="none" stroke={C_ALL} strokeWidth={2.4} />
               <path d={linePath(horizons, series.map((s) => s.meanSurv), sxB, syB)} fill="none" stroke={C_SURV} strokeWidth={2.6} />
@@ -232,9 +233,9 @@ export default function SurvivorshipFunds() {
           </div>
           <Legend
             items={[
-              { label: 'solo supervivientes', color: C_SURV, kind: 'line' },
-              { label: 'cohorte completa', color: C_ALL, kind: 'line' },
-              { label: 'verdad μ', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? 'survivors only' : 'solo supervivientes', color: C_SURV, kind: 'line' },
+              { label: en ? 'entire cohort' : 'cohorte completa', color: C_ALL, kind: 'line' },
+              { label: en ? 'true μ' : 'verdad μ', color: 'var(--ink-2)', kind: 'dash' },
             ]}
           />
         </div>

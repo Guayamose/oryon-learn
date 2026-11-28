@@ -36,12 +36,13 @@ const DEF = { a: 1.5, b: 1.2, c: -0.5, t: 0.25 };
  * Interactivo de m02-l12: el cociente de Rayleigh como media ponderada de los autovalores, sus extremos en los
  * autovectores y el residuo Ax − R(x)x que hace de gradiente.
  */
-export default function RayleighCirculo() {
+export default function RayleighCirculo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState(DEF.a);
   const [b, setB] = useState(DEF.b);
   const [c, setC] = useState(DEF.c);
@@ -93,7 +94,8 @@ function Inner() {
 
   return (
     <Widget
-      hint="Arrastra $\vb{x}$ por el círculo. La flecha violeta es la parte de $\mat{A}\vb{x}$ que no apunta en la dirección de $\vb{x}$: se anula justo en los autovectores."
+      locale={locale}
+      hint={en ? "Drag $\\vb{x}$ around the circle. The violet arrow is the part of $\\mat{A}\\vb{x}$ that does not point in the direction of $\\vb{x}$: it vanishes at the eigenvectors." : "Arrastra $\\vb{x}$ por el círculo. La flecha violeta es la parte de $\\mat{A}\\vb{x}$ que no apunta en la dirección de $\\vb{x}$: se anula justo en los autovectores."}
       onReset={() => {
         setA(DEF.a);
         setB(DEF.b);
@@ -103,13 +105,13 @@ function Inner() {
       }}
       controls={
         <>
-          <ControlGroup title="Entradas de la matriz simétrica">
+          <ControlGroup title={en ? "Entries of the symmetric matrix" : "Entradas de la matriz simétrica"}>
             <Slider label="$a$" value={a} min={-2} max={2.5} step={0.05} onChange={setA} />
             <Slider label="$b$" value={b} min={-2} max={2} step={0.05} onChange={setB} />
             <Slider label="$c$" value={c} min={-2} max={2.5} step={0.05} onChange={setC} />
           </ControlGroup>
-          <Slider label="Ángulo de $\vb{x}$" value={tdeg} min={0} max={179.5} step={0.5} onChange={(v) => setT((v * Math.PI) / 180)} format={(v) => `${v.toFixed(1)}°`} color="var(--viz-5)" />
-          <Toggle label="Gráfico polar de $R$" checked={polar} onChange={setPolar} />
+          <Slider label={en ? "Angle of $\\vb{x}$" : "Ángulo de $\\vb{x}$"} value={tdeg} min={0} max={179.5} step={0.5} onChange={(v) => setT((v * Math.PI) / 180)} format={(v) => `${v.toFixed(1)}°`} color="var(--viz-5)" />
+          <Toggle label={en ? "Polar plot of $R$" : "Gráfico polar de $R$"} checked={polar} onChange={setPolar} />
         </>
       }
       readouts={
@@ -121,11 +123,11 @@ function Inner() {
           <Readout label="$\norm{\mat{A}\vb{x} - R(\vb{x})\vb{x}}$" value={fmt(nres, 3)} color="var(--viz-7)" />
           {atEig ? (
             <Callout tone="good">
-              <RichText text={`$\\vb{x}$ es autovector: $\\mat{A}\\vb{x} = R(\\vb{x})\\,\\vb{x}$ y $R = \\lambda_${which}$, el ${which === 1 ? 'máximo' : 'mínimo'}.`} />
+              <RichText text={(en ? `$\\vb{x}$ is an eigenvector: $\\mat{A}\\vb{x} = R(\\vb{x})\\,\\vb{x}$ and $R = \\lambda_${which}$, the ${which === 1 ? 'maximum' : 'minimum'}.` : `$\\vb{x}$ es autovector: $\\mat{A}\\vb{x} = R(\\vb{x})\\,\\vb{x}$ y $R = \\lambda_${which}$, el ${which === 1 ? 'máximo' : 'mínimo'}.`)} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="$R(\vb{x})$ es una media de $\lambda_1$ y $\lambda_2$ con pesos que suman 1: nunca sale de $[\lambda_2, \lambda_1]$." />
+              <RichText text={en ? "$R(\\vb{x})$ is an average of $\\lambda_1$ and $\\lambda_2$ with weights summing to 1: it never leaves $[\\lambda_2, \\lambda_1]$." : "$R(\\vb{x})$ es una media de $\\lambda_1$ y $\\lambda_2$ con pesos que suman 1: nunca sale de $[\\lambda_2, \\lambda_1]$."} />
             </Callout>
           )}
         </>
@@ -136,7 +138,7 @@ function Inner() {
           <Legend
             items={[
               { label: '$\\mat{A}\\vb{x}$', color: 'var(--viz-5)', kind: 'arrow' },
-              { label: 'parte radial $R(\\vb{x})\\,\\vb{x}$', color: 'var(--ink-2)', kind: 'arrow' },
+              { label: (en ? 'radial part $R(\\vb{x})\\,\\vb{x}$' : 'parte radial $R(\\vb{x})\\,\\vb{x}$'), color: 'var(--ink-2)', kind: 'arrow' },
               { label: '$\\mat{A}\\vb{x} - R(\\vb{x})\\vb{x}$', color: 'var(--viz-7)', kind: 'arrow' },
               ...(polar
                 ? [
@@ -147,7 +149,7 @@ function Inner() {
             ]}
           />
         </div>
-        <Plot x={[-ext, ext]} y={[-ext, ext]} height={narrow ? 320 : 380} grid="major" ticks={!narrow} ariaLabel="Círculo unidad, vector x, Ax y gráfico polar del cociente de Rayleigh">
+        <Plot x={[-ext, ext]} y={[-ext, ext]} height={narrow ? 320 : 380} grid="major" ticks={!narrow} ariaLabel={en ? "Unit circle, vector x, Ax, and polar plot of the Rayleigh quotient" : "Círculo unidad, vector x, Ax y gráfico polar del cociente de Rayleigh"}>
           <Curve points={circlePts(1, 160)} color="var(--ink-3)" width={1.2} dashed />
           <InfiniteLine point={[0, 0]} direction={e.q1} color="var(--viz-2)" width={1.6} dashed />
           <InfiniteLine point={[0, 0]} direction={e.q2} color="var(--viz-3)" width={1.6} dashed />
@@ -169,11 +171,11 @@ function Inner() {
             r={6}
             label="\vb{x}"
             labelOffset={[10, 8]}
-            name="vector unitario x"
+            name={en ? "unit vector x" : "vector unitario x"}
           />
         </Plot>
         <div style={{ marginTop: 8, fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center' }}>
-          <RichText text="$R$ a lo largo de media vuelta ($R(-\vb{x}) = R(\vb{x})$, así que basta con $0°$ a $180°$):" />
+          <RichText text={en ? "$R$ over half a turn ($R(-\\vb{x}) = R(\\vb{x})$, so $0°$ to $180°$ is enough):" : "$R$ a lo largo de media vuelta ($R(-\\vb{x}) = R(\\vb{x})$, así que basta con $0°$ a $180°$):"} />
         </div>
         <Plot
           x={[0, 180]}
@@ -184,7 +186,7 @@ function Inner() {
           yStep={yhi - ylo > 4 ? 1 : 0.5}
           grid="major"
           margin={{ left: 34, bottom: 22, right: 10, top: 8 }}
-          ariaLabel="Cociente de Rayleigh en función del ángulo"
+          ariaLabel={en ? "Rayleigh quotient as a function of angle" : "Cociente de Rayleigh en función del ángulo"}
         >
           <Segment from={[0, e.l1]} to={[180, e.l1]} color="var(--viz-2)" width={1.4} dashed />
           <Segment from={[0, e.l2]} to={[180, e.l2]} color="var(--viz-3)" width={1.4} dashed />

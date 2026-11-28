@@ -44,7 +44,8 @@ function singleGaussLL(): number {
 }
 const LL1 = singleGaussLL();
 
-export default function GmmSingularity() {
+export default function GmmSingularity({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [j, setJ] = useState(6);
@@ -111,24 +112,30 @@ export default function GmmSingularity() {
   else if (prior) msg = `Con el prior, el objetivo es $\\ell + \\log p(\\sigma_A^2)$, y el término $-0.02/\\sigma_A^2$ lo hunde cuando la componente se estrecha: ya no hay supremo en el borde, sino un máximo interior de ${num(best.v, 2)} en $\\sigma_A \\approx ${num(best.s, 3)}$. Es el MAP, no el MLE: la escala del prior también es una decisión tuya.`;
   else msg = `Con $\\lambda = ${lamLabel(lam)}$ la desviación efectiva nunca baja de $\\sqrt{\\lambda} = ${num(Math.sqrt(lam), 3)}$: la curva azul se aplana y no pasa de ${num(best.v, 2)}. ${atEdge ? 'Pero su mejor valor sigue en el borde, con la componente pegada al dato: el suelo acota $\\ell$, no elimina la solución espuria.' : `Su mejor valor ya no está en el borde, sino en $\\sigma_A \\approx ${num(best.s, 3)}$: un suelo así de grande también deforma la componente.`}`;
 
+  if (en) {
+    if (unbounded) msg = 'Without a remedy, each tenfold reduction of σ_A raises log-likelihood by ' + num(dec, 2) + ' (approaching log 10 = 2.30 for small σ_A). There is no maximum: the mixture fits one point with a peak of height ' + num(peak, 1) + '.';
+    else if (prior) msg = 'With the prior, the objective is ℓ + log p(σ_A²), and the −0.02/σ_A² term drives it down as the component narrows: there is an interior maximum of ' + num(best.v, 2) + ' at σ_A ≈ ' + num(best.s, 3) + '. This is MAP, not MLE: the prior scale is also your choice.';
+    else msg = 'With λ = ' + lamLabel(lam) + ', effective deviation never falls below √λ = ' + num(Math.sqrt(lam), 3) + ': the blue curve flattens below ' + num(best.v, 2) + '. ' + (atEdge ? 'Its optimum remains on the boundary at the data point: the floor bounds ℓ but does not remove the spurious solution.' : 'Its optimum is interior at σ_A ≈ ' + num(best.s, 3) + ': such a large floor also distorts the component.');
+  }
+
   return (
     <Widget
       onReset={reset}
-      hint="Baja σ_A hacia 0.0001 sin remedio y mira cómo crece ℓ sin límite. Después prueba un suelo λ (la curva azul se aplana) y el prior (la curva azul cae y tiene un máximo interior)."
+      hint={en ? "Lower σ_A toward 0.0001 without a remedy and watch ℓ grow without bound. Then try a floor λ (blue curve flattens) and the prior (blue curve falls and has an interior maximum)." : "Baja σ_A hacia 0.0001 sin remedio y mira cómo crece ℓ sin límite. Después prueba un suelo λ (la curva azul se aplana) y el prior (la curva azul cae y tiene un máximo interior)."}
       controls={
         <>
-          <Slider label="Punto capturado (por orden)" value={j} min={0} max={N - 1} step={1} onChange={setJ} format={(v) => `${v + 1} de ${N}`} />
-          <Slider label="Desviación de la componente $\sigma_A$" value={logS} min={-4} max={0.48} step={0.01} onChange={setLogS} format={(v) => num(10 ** v, 4)} color={COMP[5]} />
-          <Slider label="Peso $\pi_A$" value={piA} min={0.05} max={0.4} step={0.01} onChange={setPiA} format={(v) => num(v, 2)} />
-          <Segmented<Fix> label="Remedio: suelo de varianza $\lambda$ (reg_covar) o prior sobre $\sigma_A^2$" value={fix} onChange={setFix} options={FIXES} />
+          <Slider label={en ? "Captured point (in order)" : "Punto capturado (por orden)"} value={j} min={0} max={N - 1} step={1} onChange={setJ} format={(v) => `${v + 1} ${en ? "of" : "de"} ${N}`} />
+          <Slider label={en ? "Component standard deviation $\\sigma_A$" : "Desviación de la componente $\\sigma_A$"} value={logS} min={-4} max={0.48} step={0.01} onChange={setLogS} format={(v) => num(10 ** v, 4)} color={COMP[5]} />
+          <Slider label={en ? "Weight $\\pi_A$" : "Peso $\\pi_A$"} value={piA} min={0.05} max={0.4} step={0.01} onChange={setPiA} format={(v) => num(v, 2)} />
+          <Segmented<Fix> label={en ? "Remedy: variance floor $\\lambda$ (reg_covar) or prior on $\\sigma_A^2$" : "Remedio: suelo de varianza $\\lambda$ (reg_covar) o prior sobre $\\sigma_A^2$"} value={fix} onChange={setFix} options={en ? FIXES.map((item) => ({ ...item, label: item.value === '0' ? 'none' : item.label })) : FIXES} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\ell$ sin suelo ($\lambda = 0$)" value={num(cur0, 2)} emphasis color={COMP[5]} />
-          {!unbounded && <Readout label={prior ? '$\\ell + \\log p(\\sigma_A^2)$ con el prior' : `$\\ell$ con $\\lambda = ${lamLabel(lam)}$`} value={num(curL, 2)} color={COMP[0]} />}
-          <Readout label="$\ell$ de una sola gaussiana" value={num(LL1, 2)} />
-          <Readout label="Altura del pico en $x_j$" value={num(peak, 1)} />
+          <Readout label={en ? "$\\ell$ without floor ($\\lambda = 0$)" : "$\\ell$ sin suelo ($\\lambda = 0$)"} value={num(cur0, 2)} emphasis color={COMP[5]} />
+          {!unbounded && <Readout label={prior ? (en ? '$\\ell + \\log p(\\sigma_A^2)$ with prior' : '$\\ell + \\log p(\\sigma_A^2)$ con el prior') : `${en ? "$\\ell$ with" : "$\\ell$ con"} $\\lambda = ${lamLabel(lam)}$`} value={num(curL, 2)} color={COMP[0]} />}
+          <Readout label={en ? "$\\ell$ of a single Gaussian" : "$\\ell$ de una sola gaussiana"} value={num(LL1, 2)} />
+          <Readout label={en ? "Peak height at $x_j$" : "Altura del pico en $x_j$"} value={num(peak, 1)} />
           <Callout tone={unbounded ? 'warn' : 'good'}>
             <RichText text={msg} />
           </Callout>
@@ -137,9 +144,9 @@ export default function GmmSingularity() {
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.5rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Densidad de la mezcla: la componente A (roja) sobre el dato capturado y la B (azul) sobre los demás" />
+          <RichText text={en ? "Mixture density: component A (red) on the captured data point and B (blue) on the rest" : "Densidad de la mezcla: la componente A (roja) sobre el dato capturado y la B (azul) sobre los demás"} />
         </div>
-        <Chart width={w} height={H1} x={{ domain: [XL, XH] }} y={{ domain: [0, YM], ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2].filter((v) => v <= YM).map((v) => ({ v, label: String(v) })) }} ariaLabel="Densidad de la mezcla con una componente estrecha">
+        <Chart width={w} height={H1} x={{ domain: [XL, XH] }} y={{ domain: [0, YM], ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2].filter((v) => v <= YM).map((v) => ({ v, label: String(v) })) }} ariaLabel={en ? "Mixture density with a narrow component" : "Densidad de la mezcla con una componente estrecha"}>
           {(c) => (
             <g>
               <path d={pathOf(XS, fB, c, [0, YM])} fill="none" stroke={COMP[0]} strokeWidth={1.8} />
@@ -151,27 +158,27 @@ export default function GmmSingularity() {
               ))}
               {peak > YM && (
                 <SvgText x={c.sx(mu) + 7 + 135 < c.x1 ? c.sx(mu) + 7 : c.sx(mu) - 7} anchor={c.sx(mu) + 7 + 135 < c.x1 ? 'start' : 'end'} y={c.y1 + 12} color={COMP[5]}>
-                  {`altura ${num(peak, 1)} (recortado)`}
+                  {`${en ? "height" : "altura"} ${num(peak, 1)} (${en ? "clipped" : "recortado"})`}
                 </SvgText>
               )}
             </g>
           )}
         </Chart>
         <div style={panelTitle}>
-          <RichText text="Log-verosimilitud de la mezcla frente a $\sigma_A$ (escala logarítmica: la componente se estrecha hacia la izquierda)" />
+          <RichText text={en ? "Mixture log-likelihood versus $\\sigma_A$ (log scale: component narrows toward the left)" : "Log-verosimilitud de la mezcla frente a $\\sigma_A$ (escala logarítmica: la componente se estrecha hacia la izquierda)"} />
         </div>
         <Chart
           width={w}
           height={H2}
-          x={{ domain: [SMIN, SMAX], log: true, ticks: logTicks(SMIN, SMAX, [1]), label: 'desviación σ_A' }}
+          x={{ domain: [SMIN, SMAX], log: true, ticks: logTicks(SMIN, SMAX, [1]), label: (en ? 'deviation σ_A' : 'desviación σ_A') }}
           y={{ domain: yDom, label: 'ℓ' }}
-          ariaLabel="Log-verosimilitud frente a la desviación de la componente"
+          ariaLabel={en ? "Log-likelihood versus component deviation" : "Log-verosimilitud frente a la desviación de la componente"}
         >
           {(c) => (
             <g>
               <line x1={c.x0} x2={c.x1} y1={c.sy(LL1)} y2={c.sy(LL1)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="4 3" />
               <SvgText x={c.x1 - 4} y={c.sy(LL1) - 5} anchor="end" size={10.5}>
-                una sola gaussiana
+                {en ? "single Gaussian" : "una sola gaussiana"}
               </SvgText>
               <path d={pathOf(GRID, curve0, c)} fill="none" stroke={COMP[5]} strokeWidth={2} />
               {!unbounded && <path d={pathOf(GRID, curveL, c, [yDom[0] - 5, yDom[1]])} fill="none" stroke={COMP[0]} strokeWidth={2.4} />}
@@ -185,10 +192,10 @@ export default function GmmSingularity() {
       </div>
       <Legend
         items={[
-          { label: 'sin suelo de varianza', color: COMP[5], kind: 'line' },
-          { label: 'con el remedio elegido (suelo λ o prior)', color: COMP[0], kind: 'line' },
-          { label: 'mezcla', color: 'var(--ink)', kind: 'dash' },
-          { label: 'una sola gaussiana', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'without variance floor' : 'sin suelo de varianza'), color: COMP[5], kind: 'line' },
+          { label: (en ? 'with chosen remedy (floor λ or prior)' : 'con el remedio elegido (suelo λ o prior)'), color: COMP[0], kind: 'line' },
+          { label: (en ? 'mixture' : 'mezcla'), color: 'var(--ink)', kind: 'dash' },
+          { label: (en ? 'single Gaussian' : 'una sola gaussiana'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

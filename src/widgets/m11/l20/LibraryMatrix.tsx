@@ -48,6 +48,15 @@ const CELL: Record<Row, Record<Lib, string>> = {
 };
 
 /* ------------------------------------------------------------------ */
+const ROW_EN: Record<Row, string> = { grow: 'Growth', split: 'Splits', cat: 'Categorical features', miss: 'Missing values', reg: 'Default regularization', gpu: 'GPU' };
+const CELL_EN: Record<Row, Record<Lib, string>> = {
+  grow: { xgb: 'level-wise (max_depth 6); optional lossguide', lgb: 'leaf-wise (num_leaves 31, no depth limit)', cat: 'symmetric: one split per level (depth 6)', hgb: 'leaf-wise (max_leaf_nodes 31)' },
+  split: { xgb: 'hist with 256 bins; optional exact and approx', lgb: '255-bin histogram; optional GOSS', cat: '254 borders on CPU, 128 on GPU', hgb: '255-bin histogram' },
+  cat: { xgb: 'enable_categorical: gradient partitioning (one-hot below 4 levels)', lgb: 'gradient partitioning with smoothing and minimum per group', cat: 'ordered target statistics and combinations', hgb: 'gradient partitioning; at most 255 categories' },
+  miss: { xgb: 'default direction learned at each node', lgb: 'learned direction (use_missing)', cat: 'nan_mode Min: missing less than everything', hgb: 'learned direction; with no missing values in training, to the larger child' },
+  reg: { xgb: 'η 0.3, 100 trees, λ 1, min_child_weight 1', lgb: 'η 0.1, 100 trees, λ 0, min_data_in_leaf 20', cat: 'automatic η, 1000 trees, l2_leaf_reg 3', hgb: 'η 0.1, 100 iterations, λ 0, min_samples_leaf 20; automatic stopping above 10,000 rows' },
+  gpu: { xgb: 'device="cuda"', lgb: 'device_type gpu or cuda, with a binary built for it', cat: 'task_type="GPU"', hgb: 'not supported' },
+};
 /* Mini simulación 1: crecimiento por niveles, por hojas o simétrico    */
 /* ------------------------------------------------------------------ */
 
@@ -192,7 +201,7 @@ const SST = (() => {
   return growData.y.reduce((s, v) => s + (v - m) ** 2, 0);
 })();
 
-function GrowSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
+function GrowSim({ lib, W, narrow, english }: { lib: Lib; W: number; narrow: boolean; english: boolean }) {
   const [L, setL] = useState(8);
   const pol: Policy = lib === 'xgb' ? 'depth' : lib === 'cat' ? 'sym' : 'leaf';
   const all = useMemo(() => ({ depth: growTree('depth', L), leaf: growTree('leaf', L), sym: growTree('sym', L) }), [L]);
@@ -200,10 +209,10 @@ function GrowSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
   const S = Math.min(narrow ? W - 8 : 300, 320);
   const sc = (v: number) => r2(4 + v * (S - 8));
   const vmax = 3.6;
-  const names: Record<Policy, string> = { depth: 'por niveles', leaf: 'por hojas', sym: 'simétrico' };
+  const names: Record<Policy, string> = english ? { depth: 'level-wise', leaf: 'leaf-wise', sym: 'symmetric' } : { depth: 'por niveles', leaf: 'por hojas', sym: 'simétrico' };
   return (
     <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `${S}px minmax(0, 1fr)`, gap: '0.75rem', alignItems: 'start' }}>
-      <svg viewBox={`0 0 ${S} ${S}`} width={S} height={S} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Partición del cuadrado por las hojas del árbol">
+      <svg viewBox={`0 0 ${S} ${S}`} width={S} height={S} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={english ? "Square partitioned by tree leaves" : "Partición del cuadrado por las hojas del árbol"}>
         {t.boxes.map((b, i) => (
           <rect key={i} x={sc(b.x0)} y={sc(1 - b.y1)} width={r2(sc(b.x1) - sc(b.x0))} height={r2(sc(1 - b.y0) - sc(1 - b.y1))} fill="var(--viz-1)" fillOpacity={r2(0.06 + 0.8 * Math.min(1, Math.max(0, b.v / vmax)))} stroke="var(--viz-surface)" strokeWidth={1.5} />
         ))}
@@ -213,12 +222,12 @@ function GrowSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
         <circle cx={sc(0.72)} cy={sc(1 - 0.7)} r={r2(Math.sqrt(0.035) * (S - 8))} fill="none" stroke="var(--viz-2)" strokeWidth={1.6} strokeDasharray="4 3" />
       </svg>
       <div style={{ minWidth: 0 }}>
-        <Slider label="Hojas $L$" value={Math.log2(L)} min={2} max={5} step={1} onChange={(v) => setL(2 ** v)} format={(v) => String(2 ** v)} />
+        <Slider label={english ? "Leaves $L$" : "Hojas $L$"} value={Math.log2(L)} min={2} max={5} step={1} onChange={(v) => setL(2 ** v)} format={(v) => String(2 ** v)} />
         {(['depth', 'leaf', 'sym'] as Policy[]).map((p) => (
-          <Readout key={p} label={`${names[p]}: $R^2$ de entrenamiento con ${all[p].cuts} hojas`} value={num(1 - all[p].sse / SST, 3)} emphasis={p === pol} color={p === pol ? 'var(--viz-1)' : undefined} />
+          <Readout key={p} label={english ? `${names[p]}: training $R^2$ with ${all[p].cuts} leaves` : `${names[p]}: $R^2$ de entrenamiento con ${all[p].cuts} hojas`} value={num(1 - all[p].sse / SST, 3)} emphasis={p === pol} color={p === pol ? 'var(--viz-1)' : undefined} />
         ))}
         <p style={note}>
-          <RichText text={`Las tres políticas usan el mismo criterio (mínimos cuadrados) y el mismo número de hojas. Por hojas gasta los cortes donde más reducen el error, aquí en el bulto (círculo naranja); el simétrico usa un único corte por nivel para todas las hojas, así que es el que menos se adapta, pero es muy barato de evaluar y regulariza.`} />
+          <RichText text={english ? `All three policies use the same criterion (least squares) and the same number of leaves. Leaf-wise growth spends splits where they reduce error most, here at the bump (orange circle); the symmetric tree uses one split per level for all leaves, so it adapts least but is very cheap to evaluate and regularizes.` : `Las tres políticas usan el mismo criterio (mínimos cuadrados) y el mismo número de hojas. Por hojas gasta los cortes donde más reducen el error, aquí en el bulto (círculo naranja); el simétrico usa un único corte por nivel para todas las hojas, así que es el que menos se adapta, pero es muy barato de evaluar y regulariza.`} />
         </p>
       </div>
     </div>
@@ -242,7 +251,7 @@ const splitData = (() => {
   return { xs: o.map((i) => x[i]), ys: o.map((i) => y[i]), n };
 })();
 
-function SplitSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
+function SplitSim({ lib, W, narrow, english }: { lib: Lib; W: number; narrow: boolean; english: boolean }) {
   const def = lib === 'xgb' ? 256 : lib === 'cat' ? 254 : 255;
   const [B, setB] = useState(16);
   const { xs, ys, n } = splitData;
@@ -279,20 +288,20 @@ function SplitSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) 
   const sy = scaleOf(0, gmax * 1.08, H - mg.b, mg.t);
   return (
     <div>
-      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={[0.2, 0.5, 1, 2, 5, 10].map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(0, gmax, 3)} xLabel="umbral (escala log)" ariaLabel="Ganancia de cada umbral exacto y de los umbrales del histograma">
+      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={[0.2, 0.5, 1, 2, 5, 10].map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(0, gmax, 3)} xLabel={english ? "threshold (log scale)" : "umbral (escala log)"} ariaLabel={english ? "Gain at each exact threshold and histogram threshold" : "Ganancia de cada umbral exacto y de los umbrales del histograma"}>
         <path d={pathOf(exact.filter((p) => p[0] > 0.15 && p[0] < 12).map((p) => [sx(p[0]), sy(p[1])]))} fill="none" stroke="var(--ink-3)" strokeWidth={1.2} />
         {hist.map((p, i) => (
           <line key={i} x1={sx(p[0])} x2={sx(p[0])} y1={sy(0)} y2={sy(p[1])} stroke="var(--viz-1)" strokeWidth={1.6} opacity={0.75} />
         ))}
         <line x1={sx(3.1)} x2={sx(3.1)} y1={mg.t} y2={H - mg.b} stroke="var(--viz-2)" strokeWidth={1.4} strokeDasharray="4 3" />
         <SvgText x={sx(3.1) + 4} y={mg.t + 12} size={10} color="var(--viz-2)">
-          salto real en 3.1
+          {english ? 'true jump at 3.1' : 'salto real en 3.1'}
         </SvgText>
       </Frame>
-      <Slider label="Contenedores $B$ del histograma" value={Math.log2(B)} min={2} max={8} step={1} onChange={(v) => setB(2 ** v)} format={(v) => String(2 ** v)} />
-      <Readout label="Ganancia recuperada por el mejor umbral del histograma" value={`${num((100 * hmax) / gmax, 1)} %`} emphasis color="var(--viz-1)" />
+      <Slider label={english ? "Histogram bins $B$" : "Contenedores $B$ del histograma"} value={Math.log2(B)} min={2} max={8} step={1} onChange={(v) => setB(2 ** v)} format={(v) => String(2 ** v)} />
+      <Readout label={english ? "Gain recovered by the best histogram threshold" : "Ganancia recuperada por el mejor umbral del histograma"} value={`${num((100 * hmax) / gmax, 1)} %`} emphasis color="var(--viz-1)" />
       <p style={note}>
-        <RichText text={`Gris: ganancia de mínimos cuadrados de los ${exact.length} umbrales exactos. Azul: los umbrales de un histograma por cuantiles con $B$ contenedores. El salto está en la cola, donde caen pocos datos, así que hacen falta bastantes contenedores para poner uno cerca. ${LIBS.find((l) => l.k === lib)?.name} usa ${def} por defecto${lib === 'cat' ? ' (128 en GPU)' : ''}: con eso la pérdida de ganancia es despreciable salvo en variables con colas muy largas.`} />
+        <RichText text={english ? `Grey: least-squares gain of the ${exact.length} exact thresholds. Blue: thresholds of a quantile histogram with $B$ bins. The jump is in the tail, where few data points fall, so many bins are needed to place one nearby. ${LIBS.find((l) => l.k === lib)?.name} uses ${def} by default${lib === 'cat' ? ' (128 on GPU)' : ''}: the loss of gain is negligible except for very long-tailed variables.` : `Gris: ganancia de mínimos cuadrados de los ${exact.length} umbrales exactos. Azul: los umbrales de un histograma por cuantiles con $B$ contenedores. El salto está en la cola, donde caen pocos datos, así que hacen falta bastantes contenedores para poner uno cerca. ${LIBS.find((l) => l.k === lib)?.name} usa ${def} por defecto${lib === 'cat' ? ' (128 en GPU)' : ''}: con eso la pérdida de ganancia es despreciable salvo en variables con colas muy largas.`} />
       </p>
     </div>
   );
@@ -398,14 +407,14 @@ function catSim(C: number) {
   return { greedy: { tr: gTr, te: gTe }, ordered: { tr: oTr, te: oTe }, pRaw, pLgb, base };
 }
 
-function CatSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
+function CatSim({ lib, W, narrow, english }: { lib: Lib; W: number; narrow: boolean; english: boolean }) {
   const [C, setC] = useState(400);
   const s = useMemo(() => catSim(C), [C]);
   const items: { k: string; label: string; v: { tr: number; te: number }; libs: Lib[] }[] = [
-    { k: 'g', label: 'estadístico voraz (a mano)', v: s.greedy, libs: [] },
-    { k: 'o', label: 'estadístico ordenado (CatBoost)', v: s.ordered, libs: ['cat'] },
-    { k: 'p', label: 'partición sin suavizar (XGBoost, HistGB)', v: s.pRaw, libs: ['xgb', 'hgb'] },
-    { k: 'l', label: 'partición suavizada (LightGBM)', v: s.pLgb, libs: ['lgb'] },
+    { k: 'g', label: english ? 'greedy statistic (manual)' : 'estadístico voraz (a mano)', v: s.greedy, libs: [] },
+    { k: 'o', label: english ? 'ordered statistic (CatBoost)' : 'estadístico ordenado (CatBoost)', v: s.ordered, libs: ['cat'] },
+    { k: 'p', label: english ? 'unsmoothed partition (XGBoost, HistGB)' : 'partición sin suavizar (XGBoost, HistGB)', v: s.pRaw, libs: ['xgb', 'hgb'] },
+    { k: 'l', label: english ? 'smoothed partition (LightGBM)' : 'partición suavizada (LightGBM)', v: s.pLgb, libs: ['lgb'] },
   ];
   const H = narrow ? 230 : 200;
   const mg = { l: 8, r: 10, t: 8, b: 26 };
@@ -415,7 +424,7 @@ function CatSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
   const rowH = (H - mg.t - mg.b) / items.length;
   return (
     <div>
-      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Pérdida de entrenamiento y de prueba de cada codificación">
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={english ? "Training and test loss for each encoding" : "Pérdida de entrenamiento y de prueba de cada codificación"}>
         {linearTicks(lo, hi, 4).map((t, i) => (
           <g key={i}>
             <line x1={sx(t.v)} x2={sx(t.v)} y1={mg.t} y2={H - mg.b} stroke="var(--viz-grid)" />
@@ -447,14 +456,14 @@ function CatSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
       </svg>
       <Legend
         items={[
-          { label: 'log-loss de entrenamiento', color: 'var(--viz-7)', kind: 'area' },
-          { label: 'log-loss de prueba', color: 'var(--viz-5)', kind: 'area' },
-          { label: 'tasa base (sin la variable)', color: 'var(--ink-2)', kind: 'dash' },
+          { label: english ? 'training log-loss' : 'log-loss de entrenamiento', color: 'var(--viz-7)', kind: 'area' },
+          { label: english ? 'test log-loss' : 'log-loss de prueba', color: 'var(--viz-5)', kind: 'area' },
+          { label: english ? 'baseline (without the feature)' : 'tasa base (sin la variable)', color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
-      <Slider label="Categorías $C$ (2000 filas)" value={C} min={20} max={1000} step={20} onChange={setC} format={(v) => String(v)} />
+      <Slider label={english ? "Categories $C$ (2000 rows)" : "Categorías $C$ (2000 filas)"} value={C} min={20} max={1000} step={20} onChange={setC} format={(v) => String(v)} />
       <p style={note}>
-        <RichText text={`Con ${C} categorías hay unas ${num(2000 / C, 1)} filas por categoría. El estadístico voraz incluye la etiqueta del propio ejemplo: en entrenamiento parece un predictor excelente (${num(s.greedy.tr, 3)}) y en prueba es peor que no usar la variable (${num(s.greedy.te, 3)} frente a ${num(s.base, 3)}). El ordenado no ve su propia etiqueta y su pérdida de entrenamiento (${num(s.ordered.tr, 3)}) ya no engaña: está por encima de la tasa base porque las primeras filas de cada categoría ven muy pocos datos, y el árbol que reciba esa variable sabrá que vale poco.`} />
+        <RichText text={english ? `With ${C} categories there are about ${num(2000 / C, 1)} rows per category. The greedy statistic includes the example’s own label: it looks excellent in training (${num(s.greedy.tr, 3)}) but tests worse than omitting the variable (${num(s.greedy.te, 3)} versus ${num(s.base, 3)}). The ordered statistic does not see its own label; its training loss (${num(s.ordered.tr, 3)}) no longer misleads: it exceeds the baseline because early rows in each category see very little data, and the receiving tree will know the feature is of little value.` : `Con ${C} categorías hay unas ${num(2000 / C, 1)} filas por categoría. El estadístico voraz incluye la etiqueta del propio ejemplo: en entrenamiento parece un predictor excelente (${num(s.greedy.tr, 3)}) y en prueba es peor que no usar la variable (${num(s.greedy.te, 3)} frente a ${num(s.base, 3)}). El ordenado no ve su propia etiqueta y su pérdida de entrenamiento (${num(s.ordered.tr, 3)}) ya no engaña: está por encima de la tasa base porque las primeras filas de cada categoría ven muy pocos datos, y el árbol que reciba esa variable sabrá que vale poco.`} />
       </p>
     </div>
   );
@@ -480,7 +489,7 @@ const missData = (() => {
   return { x, y, n };
 })();
 
-function MissSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
+function MissSim({ lib, W, narrow, english }: { lib: Lib; W: number; narrow: boolean; english: boolean }) {
   const { x, y, n } = missData;
   const res = useMemo(() => {
     // pérdida cuadrática sobre y (equivale a la ganancia con p = media), umbrales en 0.25, 0.5, ..., 9.75
@@ -525,24 +534,24 @@ function MissSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
   const sy = scaleOf(0, top, H - mg.b, mg.t);
   return (
     <div>
-      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 10, 5)} yTicks={linearTicks(0, top, 3)} xLabel="umbral" ariaLabel="Ganancia de cada umbral según adónde vayan los faltantes">
+      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 10, 5)} yTicks={linearTicks(0, top, 3)} xLabel={english ? "threshold" : "umbral"} ariaLabel={english ? "Gain at each threshold by destination of missing values" : "Ganancia de cada umbral según adónde vayan los faltantes"}>
         <path d={pathOf(res.ts.map((t, i) => [sx(t), sy(res.gr[i])]))} fill="none" stroke="var(--viz-3)" strokeWidth={2} />
         <path d={pathOf(res.ts.map((t, i) => [sx(t), sy(res.gl[i])]))} fill="none" stroke="var(--viz-2)" strokeWidth={2} />
         <line x1={mg.l} x2={W - mg.r} y1={sy(res.gIso)} y2={sy(res.gIso)} stroke="var(--ink-3)" strokeDasharray="4 3" />
         <SvgText x={mg.l + 6} y={sy(res.gIso) - 4} size={10}>
-          aislar los faltantes
+          {english ? 'isolate missing values' : 'aislar los faltantes'}
         </SvgText>
       </Frame>
       <Legend
         items={[
-          { label: 'faltantes a la derecha (con los altos)', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'faltantes a la izquierda (con los bajos; es lo que hace Min)', color: 'var(--viz-2)', kind: 'line' },
+          { label: english ? 'missing right (with high values)' : 'faltantes a la derecha (con los altos)', color: 'var(--viz-3)', kind: 'line' },
+          { label: english ? 'missing left (with low values; Min policy)' : 'faltantes a la izquierda (con los bajos; es lo que hace Min)', color: 'var(--viz-2)', kind: 'line' },
         ]}
       />
-      <Readout label="Mejor ganancia con dirección aprendida" value={num(learned, 2)} emphasis={lib !== 'cat'} color={lib !== 'cat' ? 'var(--viz-1)' : undefined} />
-      <Readout label="Mejor ganancia con nan_mode = Min" value={num(minMode, 2)} emphasis={lib === 'cat'} color={lib === 'cat' ? 'var(--viz-1)' : undefined} />
+      <Readout label={english ? "Best gain with learned direction" : "Mejor ganancia con dirección aprendida"} value={num(learned, 2)} emphasis={lib !== 'cat'} color={lib !== 'cat' ? 'var(--viz-1)' : undefined} />
+      <Readout label={english ? "Best gain with nan_mode = Min" : "Mejor ganancia con nan_mode = Min"} value={num(minMode, 2)} emphasis={lib === 'cat'} color={lib === 'cat' ? 'var(--viz-1)' : undefined} />
       <p style={note}>
-        <RichText text={`Faltan ${res.nm} de 600 valores, casi todos de $x > 6$, y su tasa de unos es ${num(res.rate, 2)}. Con dirección aprendida el corte manda los faltantes con los valores altos, que es donde se parecen. Con Min, los faltantes van siempre con los valores bajos; un solo corte puede, como mucho, aislarlos (línea discontinua), y juntarlos con los altos exige otro corte más. No es un error de CatBoost: es una política distinta, y con árboles poco profundos se nota.`} />
+        <RichText text={english ? `There are ${res.nm} missing values out of 600, almost all with $x > 6$, and their rate of ones is ${num(res.rate, 2)}. A learned direction sends missing values with high values, which they resemble. With Min, missing values always go with low values; a single split can at best isolate them (dashed line), and grouping them with high values takes another split. This is a different policy, not a CatBoost error, and it matters for shallow trees.` : `Faltan ${res.nm} de 600 valores, casi todos de $x > 6$, y su tasa de unos es ${num(res.rate, 2)}. Con dirección aprendida el corte manda los faltantes con los valores altos, que es donde se parecen. Con Min, los faltantes van siempre con los valores bajos; un solo corte puede, como mucho, aislarlos (línea discontinua), y juntarlos con los altos exige otro corte más. No es un error de CatBoost: es una política distinta, y con árboles poco profundos se nota.`} />
       </p>
     </div>
   );
@@ -552,13 +561,13 @@ function MissSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
 /* Mini simulación 5: regularización por defecto                         */
 /* ------------------------------------------------------------------ */
 
-function RegSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
+function RegSim({ lib, W, narrow, english }: { lib: Lib; W: number; narrow: boolean; english: boolean }) {
   const [p, setP] = useState(0.9);
   const hh = p * (1 - p);
   const cfg: Record<Lib, { lam: number; minN: number; color: string; name: string }> = {
     xgb: { lam: 1, minN: Math.ceil(1 / hh), color: 'var(--viz-1)', name: 'XGBoost: λ = 1, Σh ≥ 1' },
     lgb: { lam: 0, minN: 20, color: 'var(--viz-3)', name: 'LightGBM: λ = 0, n ≥ 20' },
-    cat: { lam: 3, minN: 1, color: 'var(--viz-2)', name: 'CatBoost: λ = 3 (fórmula de Newton)' },
+    cat: { lam: 3, minN: 1, color: 'var(--viz-2)', name: english ? 'CatBoost: λ = 3 (Newton formula)' : 'CatBoost: λ = 3 (fórmula de Newton)' },
     hgb: { lam: 0, minN: 20, color: 'var(--viz-7)', name: 'HistGB: λ = 0, n ≥ 20' },
   };
   const H = narrow ? 210 : 230;
@@ -569,22 +578,22 @@ function RegSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
   const c = cfg[lib];
   return (
     <div>
-      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={logTicks(1, 300)} yTicks={linearTicks(0, 1, 4)} xLabel="ejemplos en la hoja (escala log)" ariaLabel="Factor de encogimiento del peso de la hoja frente a su tamaño">
+      <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={logTicks(1, 300)} yTicks={linearTicks(0, 1, 4)} xLabel={english ? "examples per leaf (log scale)" : "ejemplos en la hoja (escala log)"} ariaLabel={english ? "Leaf weight shrinkage factor versus leaf size" : "Factor de encogimiento del peso de la hoja frente a su tamaño"}>
         <rect x={mg.l} y={mg.t} width={r2(Math.max(0, sx(Math.max(1, c.minN)) - mg.l))} height={H - mg.t - mg.b} fill={c.color} opacity={0.12} />
         {(Object.keys(cfg) as Lib[]).map((k) => (
           <path key={k} d={pathOf(ns.map((n) => [sx(n), sy((n * hh) / (n * hh + cfg[k].lam))]))} fill="none" stroke={cfg[k].color} strokeWidth={k === lib ? 2.8 : 1.3} opacity={k === lib ? 1 : 0.6} strokeDasharray={k === 'hgb' ? '6 4' : undefined} />
         ))}
         {c.minN > 1 && (
           <SvgText x={sx(Math.max(1, c.minN)) - 4} y={mg.t + 14} anchor="end" size={10} color={c.color}>
-            hojas vetadas
+            {english ? 'forbidden leaves' : 'hojas vetadas'}
           </SvgText>
         )}
       </Frame>
       <Legend items={(Object.keys(cfg) as Lib[]).map((k) => ({ label: cfg[k].name, color: cfg[k].color, kind: k === 'hgb' ? 'dash' : 'line' }))} />
-      <Slider label="Probabilidad $p$ que el modelo da en la hoja" value={p} min={0.5} max={0.99} step={0.01} onChange={setP} format={(v) => num(v, 2)} />
-      <Readout label="Factor $H/(H+\lambda)$ con 10 ejemplos" value={num((10 * hh) / (10 * hh + c.lam), 3)} emphasis color={c.color} />
+      <Slider label={english ? "Model probability $p$ in the leaf" : "Probabilidad $p$ que el modelo da en la hoja"} value={p} min={0.5} max={0.99} step={0.01} onChange={setP} format={(v) => num(v, 2)} />
+      <Readout label={english ? "Factor $H/(H+\\lambda)$ with 10 examples" : "Factor $H/(H+\\lambda)$ con 10 ejemplos"} value={num((10 * hh) / (10 * hh + c.lam), 3)} emphasis color={c.color} />
       <p style={note}>
-        <RichText text={`El peso de Newton de una hoja es $-G/(H + \\lambda)$: el paso sin regularizar multiplicado por $H/(H + \\lambda)$, con $H = n\\,p(1 - p)$ en la logística. Con $p = ${num(p, 2)}$, cada ejemplo aporta $h = ${num(hh, 3)}$. XGBoost encoge con $\\lambda = 1$ y veta hojas con $H < 1$, es decir, con menos de ${Math.ceil(1 / hh)} ejemplos aquí; LightGBM e HistGB no encogen ($\\lambda = 0$) pero vetan hojas de menos de 20 ejemplos. CatBoost estima las hojas con sus propias iteraciones de Newton, así que su curva es orientativa. Con los mismos datos, los valores por defecto ya son modelos distintos.`} />
+        <RichText text={english ? `A leaf’s Newton weight is -G/(H + λ): the unregularized step multiplied by H/(H + λ), with H = n p(1 - p) for logistic loss. With p = ${num(p, 2)}, each example contributes h = ${num(hh, 3)}. XGBoost shrinks with λ = 1 and forbids leaves with H < 1, here fewer than ${Math.ceil(1 / hh)} examples. LightGBM and HistGB do not shrink (λ = 0) but forbid leaves with fewer than 20 examples. CatBoost estimates leaves using its own Newton iterations, so its curve is indicative. Even on the same data, default settings produce different models.` : `El peso de Newton de una hoja es $-G/(H + \\lambda)$: el paso sin regularizar multiplicado por $H/(H + \\lambda)$, con $H = n\\,p(1 - p)$ en la logística. Con $p = ${num(p, 2)}$, cada ejemplo aporta $h = ${num(hh, 3)}$. XGBoost encoge con $\\lambda = 1$ y veta hojas con $H < 1$, es decir, con menos de ${Math.ceil(1 / hh)} ejemplos aquí; LightGBM e HistGB no encogen ($\\lambda = 0$) pero vetan hojas de menos de 20 ejemplos. CatBoost estima las hojas con sus propias iteraciones de Newton, así que su curva es orientativa. Con los mismos datos, los valores por defecto ya son modelos distintos.`} />
       </p>
     </div>
   );
@@ -601,7 +610,7 @@ interface BenchT {
 }
 const TIMES = (BENCH as { times: BenchT[]; rows: number; trees: number; threads: number }) ;
 
-function GpuSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
+function GpuSim({ lib, W, narrow, english }: { lib: Lib; W: number; narrow: boolean; english: boolean }) {
   const name = LIBS.find((l) => l.k === lib)!.name;
   const H = narrow ? 200 : 180;
   const tmax = Math.max(...TIMES.times.flatMap((t) => [t.cpu, t.gpu ?? 0])) * 1.1;
@@ -610,7 +619,7 @@ function GpuSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
   const rowH = (H - 30) / TIMES.times.length;
   return (
     <div>
-      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Tiempos de entrenamiento en CPU y en GPU">
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={english ? "CPU and GPU training times" : "Tiempos de entrenamiento en CPU y en GPU"}>
         {linearTicks(0, tmax, 4).map((t, i) => (
           <g key={i}>
             <line x1={sx(t.v)} x2={sx(t.v)} y1={4} y2={H - 26} stroke="var(--viz-grid)" />
@@ -632,7 +641,7 @@ function GpuSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
                 <rect x={sx(0)} y={r2(y + rowH / 2 + 1)} width={r2(Math.max(1, sx(t.gpu) - sx(0)))} height={r2(rowH / 2 - 4)} fill="var(--viz-3)" />
               ) : (
                 <text x={sx(0) + 4} y={r2(y + rowH / 2 + 10)} style={{ fontFamily: 'var(--font-sans)', fontSize: 10, fill: 'var(--ink-3)' }}>
-                  sin GPU aquí
+                  {english ? 'no GPU here' : 'sin GPU aquí'}
                 </text>
               )}
             </g>
@@ -641,12 +650,12 @@ function GpuSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
       </svg>
       <Legend
         items={[
-          { label: `CPU (${TIMES.threads} hilos)`, color: 'var(--viz-7)', kind: 'area' },
+          { label: english ? `CPU (${TIMES.threads} threads)` : `CPU (${TIMES.threads} hilos)`, color: 'var(--viz-7)', kind: 'area' },
           { label: 'GPU (RTX 4060)', color: 'var(--viz-3)', kind: 'area' },
         ]}
       />
       <p style={note}>
-        <RichText text={`Tiempo de entrenar ${TIMES.trees} árboles de unas 64 hojas con ${String(TIMES.rows).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} filas de Higgs, medido una vez en la ejecución corta del laboratorio local, con la máquina compartida: tómalo como un orden de magnitud, no como una medida fina. LightGBM no tiene GPU en el binario de pip de este entorno; HistGB no tiene GPU.`} />
+        <RichText text={english ? `Time to train ${TIMES.trees} trees of about 64 leaves on ${String(TIMES.rows).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} Higgs rows, measured once in a short local laboratory run on a shared machine: treat it as an order of magnitude, not a fine measurement. LightGBM has no GPU in this environment’s pip binary; HistGB has no GPU.` : `Tiempo de entrenar ${TIMES.trees} árboles de unas 64 hojas con ${String(TIMES.rows).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} filas de Higgs, medido una vez en la ejecución corta del laboratorio local, con la máquina compartida: tómalo como un orden de magnitud, no como una medida fina. LightGBM no tiene GPU en el binario de pip de este entorno; HistGB no tiene GPU.`} />
       </p>
     </div>
   );
@@ -656,7 +665,8 @@ function GpuSim({ lib, W, narrow }: { lib: Lib; W: number; narrow: boolean }) {
 
 const note: CSSProperties = { fontFamily: 'var(--font-sans)', fontSize: '0.8rem', color: 'var(--ink-2)', lineHeight: 1.45, margin: '0.4rem 0.2rem 0' };
 
-export default function LibraryMatrix() {
+export default function LibraryMatrix({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(680, 260);
   const [row, setRow] = useState<Row>('grow');
@@ -688,10 +698,10 @@ export default function LibraryMatrix() {
         setRow('grow');
         setLib('lgb');
       }}
-      hint="Pulsa una celda: debajo aparece una simulación de esa decisión, con la librería de la columna resaltada."
+      hint={english ? "Select a cell to show a simulation of that decision below, highlighting the selected column’s library." : "Pulsa una celda: debajo aparece una simulación de esa decisión, con la librería de la columna resaltada."}
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <div role="grid" aria-label="Decisiones de diseño por librería" style={{ display: 'grid', gridTemplateColumns: `${narrow ? '4.6rem' : '8.5rem'} repeat(4, minmax(0, 1fr))`, gap: 4 }}>
+        <div role="grid" aria-label={english ? "Design decisions by library" : "Decisiones de diseño por librería"} style={{ display: 'grid', gridTemplateColumns: `${narrow ? '4.6rem' : '8.5rem'} repeat(4, minmax(0, 1fr))`, gap: 4 }}>
           <div />
           {LIBS.map((l) => (
             <div key={l.k} style={{ fontFamily: 'var(--font-sans)', fontWeight: 700, fontSize: narrow ? '0.7rem' : '0.8rem', color: l.k === lib ? 'var(--viz-1)' : 'var(--ink-1)', padding: '0.2rem 0.3rem', minWidth: 0 }}>
@@ -701,7 +711,7 @@ export default function LibraryMatrix() {
           {ROWS.map((r) => (
             <div key={r.k} style={{ display: 'contents' }} role="row">
               <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: narrow ? '0.68rem' : '0.76rem', color: r.k === row ? 'var(--viz-1)' : 'var(--ink-2)', padding: '0.4rem 0.2rem', minWidth: 0, overflowWrap: 'anywhere' }}>
-                {r.name}
+                {english ? ROW_EN[r.k] : r.name}
               </div>
               {LIBS.map((l) => (
                 <button
@@ -715,16 +725,16 @@ export default function LibraryMatrix() {
                     setLib(l.k);
                   }}
                 >
-                  {CELL[r.k][l.k]}
+                  {english ? CELL_EN[r.k][l.k] : CELL[r.k][l.k]}
                 </button>
               ))}
             </div>
           ))}
         </div>
         <div style={{ ...panelTitle, marginTop: '0.9rem' }}>
-          <RichText text={`${ROWS.find((r) => r.k === row)!.name} en ${LIBS.find((l) => l.k === lib)!.name}: ${CELL[row][lib]}`} />
+          <RichText text={english ? `${ROW_EN[row]} in ${LIBS.find((l) => l.k === lib)!.name}: ${CELL_EN[row][lib]}` : `${ROWS.find((r) => r.k === row)!.name} en ${LIBS.find((l) => l.k === lib)!.name}: ${CELL[row][lib]}`} />
         </div>
-        <Sim lib={lib} W={W} narrow={narrow} />
+        <Sim lib={lib} W={W} narrow={narrow} english={english} />
       </div>
     </Widget>
   );

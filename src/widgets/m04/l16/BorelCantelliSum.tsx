@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { createElement, useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, Slider, Toggle, Button, Readout, Callout, Legend, RichText, usePlot, type Vec2 } from '@/widgets/kit';
 import { PlotRect, AxisTicks, panelTitle, num, rng, range, useNarrow } from './lib';
@@ -36,7 +38,8 @@ function EventDots({ events, color, late, lateColor }: { events: number[][]; col
   );
 }
 
-export default function BorelCantelliSum() {
+export default function BorelCantelliSum({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [p, setP] = useState(1);
   const [indep, setIndep] = useState(true);
@@ -115,35 +118,43 @@ export default function BorelCantelliSum() {
       ? `$\\sum_n n^{-p} < \\infty$: por Borel-Cantelli I, casi seguro ocurren **solo finitos** sucesos (en media, $\\zeta(${num(p, 2)}) \\approx ${num(zeta, 3)}$).`
       : `$\\sum_n n^{-p} = \\infty$ con sucesos independientes: por Borel-Cantelli II, casi seguro ocurren **infinitos**${p === 1 ? ' (en media, unos $\\ln 10 \\approx 2.3$ por década)' : ''}.`;
 
+  const verdictEn = !indep
+    ? p > 1
+      ? `Nested events: with one $U$, exactly those $n < U^{-1/p}$ occur, a finite number. Here $\\sum_n \\Pr(A_n) < \\infty$ and Borel–Cantelli I already guaranteed this without independence.`
+      : `Nested events, **not independent**: $\\sum_n \\Pr(A_n) = \\infty$ (indeed $\\E[N] = \\infty$), but with one $U$ only $n < U^{-1/p}$ occur, finitely many. Without independence Borel–Cantelli II does not apply.`
+    : p > 1
+      ? `$\\sum_n n^{-p} < \\infty$: by Borel–Cantelli I, almost surely **only finitely many** events occur (on average $\\zeta(${num(p, 2)}) \\approx ${num(zeta, 3)}$).`
+      : `$\\sum_n n^{-p} = \\infty$ with independent events: by Borel–Cantelli II, almost surely **infinitely many** occur${p === 1 ? ' (on average about $\\ln 10 \\approx 2.3$ per decade)' : ''}.`;
+
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Cada fila es una realización de la sucesión de sucesos $A_n$ con $\Pr(A_n) = n^{-p}$. Mueve $p$ por debajo y por encima de $1$ y mira si siguen apareciendo puntos en las décadas de la derecha; luego desactiva la independencia."
+      hint={en ? "Each row is a realization of events $A_n$ with $\\Pr(A_n) = n^{-p}$. Move $p$ below and above $1$ and see whether points keep appearing in later decades; then turn off independence." : "Cada fila es una realización de la sucesión de sucesos $A_n$ con $\\Pr(A_n) = n^{-p}$. Mueve $p$ por debajo y por encima de $1$ y mira si siguen apareciendo puntos en las décadas de la derecha; luego desactiva la independencia."}
       controls={
         <>
-          <Slider label="Exponente $p$ en $\Pr(A_n) = n^{-p}$" value={p} min={0.5} max={2.5} step={0.05} onChange={setP} color="var(--viz-1)" />
-          <Toggle label="independientes (si no, anidados)" checked={indep} onChange={setIndep} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Slider label={en ? "Exponent $p$ in $\\Pr(A_n) = n^{-p}$" : "Exponente $p$ en $\\Pr(A_n) = n^{-p}$"} value={p} min={0.5} max={2.5} step={0.05} onChange={setP} color="var(--viz-1)" />
+          <Toggle label={en ? "independent (otherwise nested)" : "independientes (si no, anidados)"} checked={indep} onChange={setIndep} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="$\sum_{n \le 10^4} \Pr(A_n)$" value={num(sumN, 3)} color={COL_TH} emphasis />
           <Readout label="$\zeta(p) = \sum_{n \ge 1} n^{-p}$" value={p > 1 ? num(zeta, 3) : '∞'} />
-          <Readout label="sucesos medios por fila (observado)" value={num(sim.total, 2)} color={COL_OLD} emphasis />
-          <Readout label="filas con algún suceso en $n \ge 1000$" value={`${sim.lateRows} de ${R}`} color={COL_LATE} />
+          <Readout label={en ? "mean events per row (observed)" : "sucesos medios por fila (observado)"} value={num(sim.total, 2)} color={COL_OLD} emphasis />
+          <Readout label={en ? "rows with at least one event at $n \\ge 1000$" : "filas con algún suceso en $n \\ge 1000$"} value={`${sim.lateRows} ${en ? "of" : "de"} ${R}`} color={COL_LATE} />
           <Callout tone={!indep ? 'warn' : p > 1 ? 'good' : 'info'}>
-            <RichText text={verdict} />
+            <RichText text={en ? verdictEn : verdict} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Dónde ocurre $A_n$ en cada realización (eje $n$ logarítmico; naranja: $n \ge 1000$)" />
+          <RichText text={en ? "Where $A_n$ occurs in each realization (logarithmic $n$ axis; orange: $n \\ge 1000$)" : "Dónde ocurre $A_n$ en cada realización (eje $n$ logarítmico; naranja: $n \\ge 1000$)"} />
         </div>
-        <Plot x={[-0.05, DECADES + 0.05]} y={[0, R]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} margin={mg} ariaLabel="Ocurrencias de los sucesos en cada realización">
+        <Plot x={[-0.05, DECADES + 0.05]} y={[0, R]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} margin={mg} ariaLabel={en ? "Event occurrences in each realization" : "Ocurrencias de los sucesos en cada realización"}>
           <AxisTicks xs={xt} xAt={0} />
           {[1, 2, 3].map((d) => (
             <Segment key={d} from={[d, 0]} to={[d, R]} color="var(--viz-grid)" width={1} />
@@ -155,9 +166,9 @@ export default function BorelCantelliSum() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.7rem', marginTop: '0.6rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Fracción de filas con algún suceso en cada década" />
+            <RichText text={en ? "Fraction of rows with an event in each decade" : "Fracción de filas con algún suceso en cada década"} />
           </div>
-          <Plot x={[-0.1, DECADES + 0.1]} y={[-0.04, 1.08]} equal={false} height={narrow ? 160 : 180} grid={false} axes={false} margin={mg} ariaLabel="Fracción de filas con algún suceso por década">
+          <Plot x={[-0.1, DECADES + 0.1]} y={[-0.04, 1.08]} equal={false} height={narrow ? 160 : 180} grid={false} axes={false} margin={mg} ariaLabel={en ? "Fraction of rows with an event per decade" : "Fracción de filas con algún suceso por década"}>
             <AxisTicks xs={[[0.5, '1-10'], [1.5, '10-10²'], [2.5, '10²-10³'], [3.5, '10³-10⁴']]} ys={[[0, '0'], [0.5, '0.5'], [1, '1']]} xAt={-0.04} />
             <Segment from={[0, 0]} to={[DECADES, 0]} color="var(--ink-3)" width={1} />
             {sim.perDecade.map((f, j) => (
@@ -172,9 +183,9 @@ export default function BorelCantelliSum() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Número medio de sucesos hasta $n$ frente a $\sum_{k \le n} \Pr(A_k)$" />
+            <RichText text={en ? "Mean number of events up to $n$ versus $\\sum_{k \\le n} \\Pr(A_k)$" : "Número medio de sucesos hasta $n$ frente a $\\sum_{k \\le n} \\Pr(A_k)$"} />
           </div>
-          <Plot x={[-0.05, DECADES + 0.05]} y={[-0.04 * ymaxC, ymaxC]} equal={false} height={narrow ? 160 : 180} grid={false} axes={false} margin={mg} ariaLabel="Número medio acumulado de sucesos">
+          <Plot x={[-0.05, DECADES + 0.05]} y={[-0.04 * ymaxC, ymaxC]} equal={false} height={narrow ? 160 : 180} grid={false} axes={false} margin={mg} ariaLabel={en ? "Cumulative mean event count" : "Número medio acumulado de sucesos"}>
             <AxisTicks xs={xt} ys={[[0, '0'], [ymaxC / 2, num(ymaxC / 2, 1)], [ymaxC, num(ymaxC, 1)]].map(([v, l]) => [v as number, l as string])} xAt={-0.04 * ymaxC} />
             <Segment from={[0, 0]} to={[DECADES, 0]} color="var(--ink-3)" width={1} />
             <Curve points={curveTh} color={COL_TH} width={1.6} dashed />
@@ -184,11 +195,11 @@ export default function BorelCantelliSum() {
       </div>
       <Legend
         items={[
-          { label: 'ocurrencia de $A_n$ ($n < 1000$)', color: COL_OLD, kind: 'dot' },
-          { label: 'ocurrencia con $n \\ge 1000$', color: COL_LATE, kind: 'dot' },
-          { label: 'media observada', color: COL_OLD, kind: 'line' },
-          { label: 'valor teórico por década', color: 'var(--ink)', kind: 'line' },
-          { label: 'suma de probabilidades', color: COL_TH, kind: 'dash' },
+          { label: (en ? "occurrence of $A_n$ ($n < 1000$)" : 'ocurrencia de $A_n$ ($n < 1000$)'), color: COL_OLD, kind: 'dot' },
+          { label: (en ? "occurrence with $n \\ge 1000$" : 'ocurrencia con $n \\ge 1000$'), color: COL_LATE, kind: 'dot' },
+          { label: (en ? "observed mean" : 'media observada'), color: COL_OLD, kind: 'line' },
+          { label: (en ? "theoretical value per decade" : 'valor teórico por década'), color: 'var(--ink)', kind: 'line' },
+          { label: (en ? "sum of probabilities" : 'suma de probabilidades'), color: COL_TH, kind: 'dash' },
         ]}
       />
     </Widget>

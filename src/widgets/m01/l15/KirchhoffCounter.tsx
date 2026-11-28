@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Readout, Callout, RichText, Segmented, useWidth, useNarrow, r2 } from '@/widgets/kit';
 import { MATH_FONT, ek, parseKey, laplacian, detInt, minorWithout, spanningTrees, binom, minus, componentsOf, type Edge } from './lib';
 
@@ -114,7 +115,8 @@ const PRESETS: Record<string, Preset> = {
 
 const MAX_THUMBS = 150;
 
-export default function KirchhoffCounter() {
+export default function KirchhoffCounter({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('casa');
   const [edges, setEdges] = useState<Set<string>>(() => new Set(PRESETS.casa.edges.map(([a, b]) => ek(a, b))));
   const [pos, setPos] = useState<Pt[]>(PRESETS.casa.pos);
@@ -171,32 +173,33 @@ export default function KirchhoffCounter() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => load('casa')}
       layout="bottom"
-      hint="Pulsa dos vértices para poner o quitar una arista. Pasa por una miniatura para ver su árbol sobre el grafo; pulsa una fila del Laplaciano para tachar otra."
+      hint={en ? 'Select two vertices to add or remove an edge. Hover over a thumbnail to see its tree on the graph; select a Laplacian row to delete a different one.' : 'Pulsa dos vértices para poner o quitar una arista. Pasa por una miniatura para ver su árbol sobre el grafo; pulsa una fila del Laplaciano para tachar otra.'}
       controls={
         <>
           <Select
-            label="Grafo"
+            label={en ? 'Graph' : 'Grafo'}
             value={preset}
             onChange={(k) => k !== 'custom' && load(k)}
-            options={[...(preset === 'custom' ? [{ value: 'custom', label: 'Tu grafo' }] : []), ...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: p.label }))]}
+            options={[...(preset === 'custom' ? [{ value: 'custom', label: en ? 'Your graph' : 'Tu grafo' }] : []), ...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: en ? p.label.replace('Casa', 'House').replace('Ciclo', 'Cycle').replace('Diamante (K₄ menos una arista)', 'Diamond (K₄ minus an edge)').replace('Completo', 'Complete').replace('Bipartito', 'Bipartite').replace('Rueda', 'Wheel').replace('Cubo', 'Cube').replace('Seis vértices, sin aristas', 'Six vertices, no edges') : p.label }))]}
           />
-          <Segmented label="Fila y columna tachadas" value={String(drop)} onChange={(v) => setDrop(Number(v))} options={Array.from({ length: n }, (_, i) => ({ value: String(i), label: String(i + 1) }))} />
+          <Segmented label={en ? 'Deleted row and column' : 'Fila y columna tachadas'} value={String(drop)} onChange={(v) => setDrop(Number(v))} options={Array.from({ length: n }, (_, i) => ({ value: String(i), label: String(i + 1) }))} />
         </>
       }
       readouts={
         <>
-          <Readout label="árboles en la galería" value={String(trees.length)} emphasis />
-          <Readout label={`$\\det \\tilde{\\mat{L}}$ (sin la fila y la columna ${drop + 1})`} value={minus(tau)} emphasis />
-          <Readout label="los $n$ cofactores diagonales" value={cof.every((c) => c === cof[0]) ? `todos ${minus(cof[0])}` : cof.map(minus).join(', ')} />
-          <Readout label="subconjuntos de $n - 1$ aristas probados" value={`${binom(E.length, n - 1)}`} />
+          <Readout label={en ? 'trees in the gallery' : 'árboles en la galería'} value={String(trees.length)} emphasis />
+          <Readout label={`$\\det \\tilde{\\mat{L}}$ (${en ? 'without row and column' : 'sin la fila y la columna'} ${drop + 1})`} value={minus(tau)} emphasis />
+          <Readout label={en ? 'the $n$ diagonal cofactors' : 'los $n$ cofactores diagonales'} value={cof.every((c) => c === cof[0]) ? `${en ? 'all' : 'todos'} ${minus(cof[0])}` : cof.map(minus).join(', ')} />
+          <Readout label={en ? 'subsets of $n - 1$ edges tested' : 'subconjuntos de $n - 1$ aristas probados'} value={`${binom(E.length, n - 1)}`} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.05fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div ref={boxRef} style={{ minWidth: 0 }}>
-          <svg width={W} height={GH} role="img" aria-label={`Grafo con ${n} vértices y ${E.length} aristas`} style={{ display: 'block', touchAction: 'manipulation' }}>
+          <svg width={W} height={GH} role="img" aria-label={en ? `Graph with ${n} vertices and ${E.length} edges` : `Grafo con ${n} vértices y ${E.length} aristas`} style={{ display: 'block', touchAction: 'manipulation' }}>
             {E.map(([a, b]) => {
               const k = ek(a, b);
               const inT = hiTree?.has(k);
@@ -227,7 +230,7 @@ export default function KirchhoffCounter() {
                   key={v}
                   role="button"
                   tabIndex={0}
-                  aria-label={`vértice ${v + 1}${isSel ? ', seleccionado' : ''}`}
+                  aria-label={`${en ? 'vertex' : 'vértice'} ${v + 1}${isSel ? (en ? ', selected' : ', seleccionado') : ''}`}
                   onClick={() => clickVertex(v)}
                   onKeyDown={(ev) => {
                     if (ev.key === 'Enter' || ev.key === ' ') {
@@ -249,10 +252,10 @@ export default function KirchhoffCounter() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>
-            <RichText text="Laplaciano $\mat{L} = \mat{D} - \mat{A}$" />
+            <RichText text={en ? 'Laplacian $\\mat{L} = \\mat{D} - \\mat{A}$' : 'Laplaciano $\\mat{L} = \\mat{D} - \\mat{A}$'} />
           </div>
           <div style={{ overflowX: 'auto' }}>
-            <div role="table" aria-label="Matriz laplaciana" style={{ display: 'grid', gridTemplateColumns: `${cell * 0.8}px repeat(${n}, ${cell}px)`, gap: 2, width: 'max-content' }}>
+            <div role="table" aria-label={en ? 'Laplacian matrix' : 'Matriz laplaciana'} style={{ display: 'grid', gridTemplateColumns: `${cell * 0.8}px repeat(${n}, ${cell}px)`, gap: 2, width: 'max-content' }}>
               <span />
               {Array.from({ length: n }, (_, j) => (
                 <span key={`h${j}`} style={{ textAlign: 'center', fontSize: '0.72rem', color: j === drop ? 'var(--viz-7)' : 'var(--ink-3)', fontWeight: j === drop ? 700 : 400 }}>
@@ -264,7 +267,7 @@ export default function KirchhoffCounter() {
                   key={`r${i}`}
                   type="button"
                   onClick={() => setDrop(i)}
-                  aria-label={`tachar la fila y la columna ${i + 1}`}
+                  aria-label={en ? `delete row and column ${i + 1}` : `tachar la fila y la columna ${i + 1}`}
                   style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.72rem', color: i === drop ? 'var(--viz-7)' : 'var(--ink-3)', fontWeight: i === drop ? 700 : 400, padding: 0 }}
                 >
                   {i + 1}
@@ -298,18 +301,18 @@ export default function KirchhoffCounter() {
             </div>
           </div>
           <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginTop: '0.35rem' }}>
-            <RichText text="Diagonal: grados. Fuera de ella, $-1$ por cada arista. Cada fila suma $0$." />
+            <RichText text={en ? 'Diagonal: degrees. Off diagonal, $-1$ per edge. Each row sums to $0$.' : 'Diagonal: grados. Fuera de ella, $-1$ por cada arista. Cada fila suma $0$.'} />
           </div>
         </div>
       </div>
       <div style={{ marginTop: '0.6rem' }}>
         {comps > 1 ? (
           <Callout tone="warn">
-            <RichText text={`El grafo tiene ${comps} componentes: no hay ningún árbol generador y el determinante es $0$.`} />
+            <RichText text={en ? `The graph has ${comps} components: there is no spanning tree and the determinant is $0$.` : `El grafo tiene ${comps} componentes: no hay ningún árbol generador y el determinante es $0$.`} />
           </Callout>
         ) : (
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink)', marginBottom: '0.35rem' }}>
-            <RichText text={`Galería: **${trees.length}** árboles generadores. Determinante del Laplaciano reducido: **${minus(tau)}**. ${trees.length === tau ? '✓ Coinciden.' : ''}`} />
+            <RichText text={en ? `Gallery: **${trees.length}** spanning trees. Reduced Laplacian determinant: **${minus(tau)}**. ${trees.length === tau ? '✓ They match.' : ''}` : `Galería: **${trees.length}** árboles generadores. Determinante del Laplaciano reducido: **${minus(tau)}**. ${trees.length === tau ? '✓ Coinciden.' : ''}`} />
           </div>
         )}
         {trees.length > 0 && (
@@ -322,7 +325,7 @@ export default function KirchhoffCounter() {
                     key={i}
                     tabIndex={0}
                     role="img"
-                    aria-label={`árbol generador ${i + 1}: ${t.map((e) => `${E[e][0] + 1}-${E[e][1] + 1}`).join(', ')}`}
+                    aria-label={`${en ? 'spanning tree' : 'árbol generador'} ${i + 1}: ${t.map((e) => `${E[e][0] + 1}-${E[e][1] + 1}`).join(', ')}`}
                     onMouseEnter={() => setHover(i)}
                     onMouseLeave={() => setHover(null)}
                     onFocus={() => setHover(i)}

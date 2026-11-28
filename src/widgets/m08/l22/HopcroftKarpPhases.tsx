@@ -29,7 +29,16 @@ function presetGraph(p: Preset, seed: number): BGraph {
 
 const pathText = (p: number[]) => p.map((x, k) => (k % 2 ? nameR(x) : nameL(x))).join('→');
 
-function explain(f: HKFrame, total: number, edit: boolean, prevM: number): string {
+function explain(f: HKFrame, total: number, edit: boolean, prevM: number, en = false): string {
+  if (en) {
+    if (edit) return 'Edit mode: click a left vertex and then a right vertex to add or remove that edge. The animation is recomputed when you leave edit mode.';
+    const M = f.mL.filter((x) => x >= 0).length;
+    if (f.kind === 'start') return `Empty matching. Each phase performs **one** BFS from all free left vertices simultaneously, followed by DFS to find a maximal set of disjoint **shortest** augmenting paths, which are flipped at once. This graph needs ${total} phases.`;
+    if (f.kind === 'layers') return `Phase ${f.phase}: layered BFS. The ${f.mL.filter((x) => x < 0).length} free left vertices form layer 0; traversal moves right along free edges and back along matching edges. The first free right vertex appears in layer ${f.Lstar}, so the shortest augmenting paths have ${f.Lstar} edges. Only edges advancing exactly one layer are usable (colored).`;
+    if (f.kind === 'paths') return `Phase ${f.phase}: DFS traverses the layered graph and finds ${f.paths.length} disjoint path(s) of length ${f.Lstar}: ${f.paths.map(pathText).join(', ')}. No more fit without sharing vertices: the set is maximal (not necessarily maximum).`;
+    if (f.kind === 'augment') return `The ${f.paths.length} path(s) are flipped simultaneously: $|M|$ goes from ${prevM} to ${M}. Every augmenting path now has more than ${f.Lstar} edges: the minimum length strictly increases from one phase to the next.`;
+    return `No free right vertex is reachable: there is no augmenting path and, by Berge's theorem, $M$ is maximum with $|M| = ${M}$. Vertices marked by red squares form a vertex cover of size ${M} (König): every edge touches one, so no matching can have more than ${M} edges.`;
+  }
   if (edit) return 'Modo edición: pulsa un vértice de la izquierda y después uno de la derecha para añadir o quitar esa arista. La animación se recalcula al salir del modo edición.';
   const M = f.mL.filter((x) => x >= 0).length;
   if (f.kind === 'start')
@@ -47,7 +56,8 @@ function explain(f: HKFrame, total: number, edit: boolean, prevM: number): strin
   return `Ningún vértice libre de la derecha es alcanzable: no hay camino aumentante y, por el teorema de Berge, $M$ es máximo con $|M| = ${M}$. Los vértices con cuadrado rojo forman un recubrimiento por vértices de tamaño ${M} (König): toda arista toca uno, así que ningún emparejamiento puede tener más de ${M} aristas.`;
 }
 
-export default function HopcroftKarpPhases() {
+export default function HopcroftKarpPhases({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('tres');
   const [seed, setSeed] = useState(11);
   const [g, setG] = useState<BGraph>(() => presetGraph('tres', 11));
@@ -210,7 +220,7 @@ export default function HopcroftKarpPhases() {
     const colW = (W - 2 * m) / cols;
     for (let k = 0; k < cols; k++) {
       const x = px(m + (k + 0.5) * colW);
-      const label = k < K ? (narrow && cols > 6 ? String(k) : k === 0 ? 'capa 0' : String(k)) : narrow ? '·' : 'fuera';
+      const label = k < K ? (narrow && cols > 6 ? String(k) : k === 0 ? (en ? 'layer 0' : 'capa 0') : String(k)) : narrow ? '·' : (en ? 'outside' : 'fuera');
       headers.push(
         <text key={`h${k}`} x={x} y={18} textAnchor="middle" style={{ font: `${k === f.Lstar ? 700 : 600} 11px var(--font-sans)`, fill: k === f.Lstar ? VIZ(5) : 'var(--ink-3)' }}>
           {label}
@@ -220,10 +230,10 @@ export default function HopcroftKarpPhases() {
   } else {
     headers.push(
       <text key="hl" x={px(W * (narrow ? 0.2 : 0.27))} y={18} textAnchor="middle" style={{ font: '600 11.5px var(--font-sans)', fill: VIZ(1) }}>
-        izquierda
+        {en ? 'left' : 'izquierda'}
       </text>,
       <text key="hr" x={px(W * (narrow ? 0.8 : 0.73))} y={18} textAnchor="middle" style={{ font: '600 11.5px var(--font-sans)', fill: VIZ(2) }}>
-        derecha
+        {en ? 'right' : 'derecha'}
       </text>,
     );
   }
@@ -248,7 +258,7 @@ export default function HopcroftKarpPhases() {
         onClick={() => (side === 0 ? clickL(i) : clickR(i))}
         role={edit ? 'button' : undefined}
         tabIndex={edit ? 0 : undefined}
-        aria-label={edit ? (side === 0 ? `Seleccionar el vértice ${label}` : `Añadir o quitar la arista con ${label}`) : undefined}
+        aria-label={edit ? (side === 0 ? (en ? `Select vertex ${label}` : `Seleccionar el vértice ${label}`) : (en ? `Add or remove edge to ${label}` : `Añadir o quitar la arista con ${label}`)) : undefined}
         onKeyDown={(e) => {
           if (edit && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
@@ -286,48 +296,49 @@ export default function HopcroftKarpPhases() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce las fases o avanza paso a paso. Cambia a la vista por capas para ver el grafo que usa la DFS, y activa la edición para añadir o quitar aristas."
+      hint={en ? 'Play the phases or step through them. Switch to the layered view to see the graph used by DFS, and enable editing to add or remove edges.' : 'Reproduce las fases o avanza paso a paso. Cambia a la vista por capas para ver el grafo que usa la DFS, y activa la edición para añadir o quitar aristas.'}
       controls={
         <>
           <Segmented<Preset>
-            label="Grafo"
+            label={en ? 'Graph' : 'Grafo'}
             value={preset}
             onChange={(p) => load(p, p === 'azar' ? seed + 1 : seed)}
             options={[
-              { value: 'tres', label: 'Tres fases' },
-              { value: 'escalera', label: 'Escalera' },
-              { value: 'imperfecto', label: 'No perfecto' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'tres', label: en ? 'Three phases' : 'Tres fases' },
+              { value: 'escalera', label: en ? 'Ladder' : 'Escalera' },
+              { value: 'imperfecto', label: en ? 'Not perfect' : 'No perfecto' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>Otro grafo</Button>}
+          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>{en ? 'Another graph' : 'Otro grafo'}</Button>}
           <Segmented<View>
-            label="Vista"
+            label={en ? 'View' : 'Vista'}
             value={view}
             onChange={setView}
             options={[
-              { value: 'bip', label: 'Bipartita' },
-              { value: 'capas', label: 'Por capas' },
+              { value: 'bip', label: en ? 'Bipartite' : 'Bipartita' },
+              { value: 'capas', label: en ? 'Layered' : 'Por capas' },
             ]}
           />
-          <Toggle label="Editar aristas" checked={edit} onChange={setEditMode} color={VIZ(5)} />
+          <Toggle label={en ? 'Edit edges' : 'Editar aristas'} checked={edit} onChange={setEditMode} color={VIZ(5)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$|M|$ ahora" value={edit ? '0' : String(Mnow)} color="var(--ink)" emphasis />
-          <Readout label="Fase" value={edit ? '0' : `${curPhase} de ${totalPhases}`} />
-          <Readout label="Camino más corto" value={!edit && f.Lstar > 0 ? `${f.Lstar} aristas` : '·'} color={VIZ(5)} />
-          <Readout label="Longitudes por fase" value={lengths.length ? lengths.join(' → ') : '·'} />
-          <Readout label="Fases de Hopcroft-Karp" value={String(totalPhases)} color={VIZ(3)} />
-          <Readout label="Aumentos de uno en uno" value={String(kuhn.augments)} color={VIZ(2)} />
-          <Readout label="Vértices y aristas" value={`${g.nL + g.nR} y ${edgeCount(g)}`} />
+          <Readout label={en ? 'Current $|M|$' : '$|M|$ ahora'} value={edit ? '0' : String(Mnow)} color="var(--ink)" emphasis />
+          <Readout label={en ? 'Phase' : 'Fase'} value={edit ? '0' : `${curPhase} ${en ? 'of' : 'de'} ${totalPhases}`} />
+          <Readout label={en ? 'Shortest path' : 'Camino más corto'} value={!edit && f.Lstar > 0 ? `${f.Lstar} ${en ? 'edges' : 'aristas'}` : '·'} color={VIZ(5)} />
+          <Readout label={en ? 'Lengths by phase' : 'Longitudes por fase'} value={lengths.length ? lengths.join(' → ') : '·'} />
+          <Readout label={en ? 'Hopcroft–Karp phases' : 'Fases de Hopcroft-Karp'} value={String(totalPhases)} color={VIZ(3)} />
+          <Readout label={en ? 'One-at-a-time augmentations' : 'Aumentos de uno en uno'} value={String(kuhn.augments)} color={VIZ(2)} />
+          <Readout label={en ? 'Vertices and edges' : 'Vértices y aristas'} value={`${g.nL + g.nR} ${en ? 'and' : 'y'} ${edgeCount(g)}`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Grafo bipartito con el emparejamiento actual, las capas de la BFS y los caminos aumentantes de la fase" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Bipartite graph with current matching, BFS layers and augmenting paths of the phase' : 'Grafo bipartito con el emparejamiento actual, las capas de la BFS y los caminos aumentantes de la fase'} style={{ display: 'block', maxWidth: '100%' }}>
           {headers}
           {useLayers && (
             <line x1={0} x2={W} y1={28} y2={28} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -339,25 +350,26 @@ export default function HopcroftKarpPhases() {
         </svg>
         <Legend
           items={[
-            { label: 'arista de $M$', color: 'var(--ink)', kind: 'line' },
-            { label: 'arista del grafo de capas', color: VIZ(3), kind: 'line' },
-            { label: 'caminos aumentantes (un color cada uno)', color: VIZ(5), kind: 'dash' },
-            { label: 'recubrimiento (König)', color: VIZ(8), kind: 'area' },
+            { label: en ? 'edge of $M$' : 'arista de $M$', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'layered graph edge' : 'arista del grafo de capas', color: VIZ(3), kind: 'line' },
+            { label: en ? 'augmenting paths (one color each)' : 'caminos aumentantes (un color cada uno)', color: VIZ(5), kind: 'dash' },
+            { label: en ? 'cover (König)' : 'recubrimiento (König)', color: VIZ(8), kind: 'area' },
           ]}
         />
         {!edit && (
           <div style={{ marginTop: '0.45rem' }}>
             <Player
+              locale={locale}
               stepper={stepper}
-              label={() => (f.kind === 'start' ? 'inicio' : f.kind === 'done' ? 'fin' : `fase ${f.phase}: ${f.kind === 'layers' ? 'capas' : f.kind === 'paths' ? 'caminos' : 'aumento'}`)}
+              label={() => en ? (f.kind === 'start' ? 'start' : f.kind === 'done' ? 'end' : `phase ${f.phase}: ${f.kind === 'layers' ? 'layers' : f.kind === 'paths' ? 'paths' : 'augmentation'}`) : (f.kind === 'start' ? 'inicio' : f.kind === 'done' ? 'fin' : `fase ${f.phase}: ${f.kind === 'layers' ? 'capas' : f.kind === 'paths' ? 'caminos' : 'aumento'}`)}
             />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '5.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
-          <RichText text={explain(f, totalPhases, edit, prevM)} />
+          <RichText text={explain(f, totalPhases, edit, prevM, en)} />
           {!edit && f.kind === 'done' && (
             <div style={{ marginTop: '0.3rem', color: 'var(--ink-3)' }}>
-              <RichText text={`Hopcroft-Karp ha necesitado ${totalPhases} fases (${totalPhases + 1} recorridos del grafo); el algoritmo simple hace un aumento por cada arista de $M$, ${Mfinal}, cada uno con su propia búsqueda.`} />
+              <RichText text={en ? `Hopcroft–Karp needed ${totalPhases} phases (${totalPhases + 1} graph traversals); the simple algorithm makes one augmentation per edge of $M$, ${Mfinal}, each with its own search.` : `Hopcroft-Karp ha necesitado ${totalPhases} fases (${totalPhases + 1} recorridos del grafo); el algoritmo simple hace un aumento por cada arista de $M$, ${Mfinal}, cada uno con su propia búsqueda.`} />
             </div>
           )}
         </div>

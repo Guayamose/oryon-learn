@@ -59,7 +59,8 @@ function variances(M: number, fmt: Fmt) {
 
 const rel = (v: number, e: number) => (e === 0 ? (v === 0 ? 0 : Infinity) : Math.abs(v - e) / e);
 
-export default function VarianceOnePass() {
+export default function VarianceOnePass({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [logM, setLogM] = useState(9);
   const [fmt, setFmt] = useState<Fmt>('f64');
   const narrow = useNarrow();
@@ -94,33 +95,34 @@ export default function VarianceOnePass() {
   const devs: [number, number][] = cur.x.map((v, i) => [i, v - M]);
   const negNow = cur.naive < 0;
   const status = negNow
-    ? { tone: 'warn' as const, text: `Varianza negativa: $\\overline{x^2}$ y $\\bar{x}^2$ valen unos $${sci(M * M, 1).replace('−', '-')}$ y su separación en ${FMT_LABEL[fmt]} es mayor que la propia varianza.` }
+    ? { tone: 'warn' as const, text: english ? `Negative variance: $\\overline{x^2}$ and $\\bar{x}^2$ are about $${sci(M * M, 1).replace('−', '-')}$ and their spacing in ${FMT_LABEL[fmt]} exceeds the variance itself.` : `Varianza negativa: $\\overline{x^2}$ y $\\bar{x}^2$ valen unos $${sci(M * M, 1).replace('−', '-')}$ y su separación en ${FMT_LABEL[fmt]} es mayor que la propia varianza.` }
     : fmt === 'f32' && rel(cur.naive, cur.exact) > 0.5
-      ? { tone: 'warn' as const, text: 'En float32 la fórmula ingenua ya no tiene ninguna cifra correcta.' }
+      ? { tone: 'warn' as const, text: english ? 'In float32 the naive formula no longer has any correct digits.' : 'En float32 la fórmula ingenua ya no tiene ninguna cifra correcta.' }
       : null;
 
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setLogM(9);
         setFmt('f64');
       }}
-      hint="Sube la media $M$ de los precios: la desviación típica sigue siendo 1. ¿A partir de qué $M$ deja de servir $\overline{x^2} - \bar{x}^2$? Prueba también float32."
+      hint={english ? 'Increase the mean price $M$: the standard deviation stays at 1. At what $M$ does $\\overline{x^2} - \\bar{x}^2$ stop working? Try float32 too.' : 'Sube la media $M$ de los precios: la desviación típica sigue siendo 1. ¿A partir de qué $M$ deja de servir $\\overline{x^2} - \\bar{x}^2$? Prueba también float32.'}
       controls={
         <>
-          <Slider label="Media $M = 10^{m}$" value={lm} min={0} max={maxLog} step={0.1} onChange={setLogM} format={(v) => `M = ${sci(10 ** v, 1)}`} color={C_NAIVE} />
-          <Segmented<Fmt> label="Formato" value={fmt} options={(['f64', 'f32'] as Fmt[]).map((f) => ({ value: f, label: FMT_LABEL[f] }))} onChange={setFmt} />
+          <Slider label={english ? 'Mean $M = 10^{m}$' : 'Media $M = 10^{m}$'} value={lm} min={0} max={maxLog} step={0.1} onChange={setLogM} format={(v) => `M = ${sci(10 ** v, 1)}`} color={C_NAIVE} />
+          <Segmented<Fmt> label={english ? 'Format' : 'Formato'} value={fmt} options={(['f64', 'f32'] as Fmt[]).map((f) => ({ value: f, label: FMT_LABEL[f] }))} onChange={setFmt} />
         </>
       }
       readouts={
         <>
-          <Readout label="Varianza exacta de los datos guardados" value={show(sig(cur.exact, 8))} />
-          <Readout label="Ingenua $\overline{x^2} - \bar{x}^2$" value={show(sig(cur.naive, 8))} color={C_NAIVE} emphasis={negNow} />
-          <Readout label="Dos pasadas" value={show(sig(cur.two, 8))} color={C_TWO} />
+          <Readout label={english ? 'Exact variance of stored data' : 'Varianza exacta de los datos guardados'} value={show(sig(cur.exact, 8))} />
+          <Readout label={english ? 'Naive $\\overline{x^2} - \\bar{x}^2$' : 'Ingenua $\\overline{x^2} - \\bar{x}^2$'} value={show(sig(cur.naive, 8))} color={C_NAIVE} emphasis={negNow} />
+          <Readout label={english ? 'Two passes' : 'Dos pasadas'} value={show(sig(cur.two, 8))} color={C_TWO} />
           <Readout label="Welford" value={show(sig(cur.welf, 8))} color={C_WELF} />
-          <Readout label="Error relativo, ingenua" value={show(sci(rel(cur.naive, cur.exact), 1))} color={C_NAIVE} />
-          <Readout label="Error relativo, Welford" value={show(sci(rel(cur.welf, cur.exact), 1))} color={C_WELF} />
+          <Readout label={english ? 'Relative error, naive' : 'Error relativo, ingenua'} value={show(sci(rel(cur.naive, cur.exact), 1))} color={C_NAIVE} />
+          <Readout label={english ? 'Relative error, Welford' : 'Error relativo, Welford'} value={show(sci(rel(cur.welf, cur.exact), 1))} color={C_WELF} />
           {mounted && status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -135,8 +137,8 @@ export default function VarianceOnePass() {
             height={narrow ? 200 : 290}
             endDots={false}
             hover={false}
-            series={[{ name: 'precio − M', points: mounted ? devs : [], color: 'var(--ink-2)' }]}
-            x={{ label: 'día', domain: [0, NPTS - 1] }}
+            series={[{ name: english ? 'price − M' : 'precio − M', points: mounted ? devs : [], color: 'var(--ink-2)' }]}
+            x={{ label: english ? 'day' : 'día', domain: [0, NPTS - 1] }}
             y={{ label: `xᵢ − M (M = ${sci(M, 1)})`, domain: [-4, 4] }}
           />
         </div>
@@ -146,20 +148,20 @@ export default function VarianceOnePass() {
             marker={lm}
             endDots={false}
             series={[
-              { name: 'ingenua', points: mounted ? sweep.naive : [], color: C_NAIVE },
-              { name: 'dos pasadas', points: mounted ? sweep.two : [], color: C_TWO },
+              { name: english ? 'naive' : 'ingenua', points: mounted ? sweep.naive : [], color: C_NAIVE },
+              { name: english ? 'two passes' : 'dos pasadas', points: mounted ? sweep.two : [], color: C_TWO },
               { name: 'Welford', points: mounted ? sweep.welf : [], color: C_WELF },
-              { name: 'predicción u·M²/σ²', points: mounted ? sweep.model : [], color: 'var(--ink-2)', dashed: true },
+              { name: english ? 'prediction u·M²/σ²' : 'predicción u·M²/σ²', points: mounted ? sweep.model : [], color: 'var(--ink-2)', dashed: true },
             ]}
             x={{ label: 'log₁₀ M', domain: [0, maxLog] }}
-            y={{ label: 'error relativo', log: true, domain: [FLOOR, 1e4] }}
+            y={{ label: english ? 'relative error' : 'error relativo', log: true, domain: [FLOOR, 1e4] }}
           />
         </div>
       </div>
       <Legend
         items={[
-          { label: mounted ? `varianza ingenua negativa en ${sweep.negs.length} de ${sweep.naive.length} valores de $M$ barridos` : 'varianza ingenua negativa en …', color: C_NAIVE, kind: 'dot' },
-          { label: 'error 0 se dibuja en $10^{-18}$; por encima de $10^4$, recortado', color: 'var(--ink-3)', kind: 'dot' },
+          { label: mounted ? (english ? `negative naive variance in ${sweep.negs.length} of ${sweep.naive.length} swept $M$ values` : `varianza ingenua negativa en ${sweep.negs.length} de ${sweep.naive.length} valores de $M$ barridos`) : (english ? 'negative naive variance in …' : 'varianza ingenua negativa en …'), color: C_NAIVE, kind: 'dot' },
+          { label: english ? 'zero error is drawn at $10^{-18}$; above $10^4$, clipped' : 'error 0 se dibuja en $10^{-18}$; por encima de $10^4$, recortado', color: 'var(--ink-3)', kind: 'dot' },
         ]}
       />
     </Widget>

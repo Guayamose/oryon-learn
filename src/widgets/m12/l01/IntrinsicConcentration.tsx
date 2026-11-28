@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, makeRng, num, r2, Frame, SvgText, scaleOf, logScaleOf, linearTicks, panelTitle } from './lib';
@@ -75,7 +76,8 @@ function medianContrast(D: Float64Array, n: number): number {
   return median(c);
 }
 
-export default function IntrinsicConcentration() {
+export default function IntrinsicConcentration({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [di, setDi] = useState(8); // d = 500
@@ -173,40 +175,40 @@ export default function IntrinsicConcentration() {
   const modeTex = mode === 'sphere' ? `\\mathbb{S}^{${m}}` : `\\R^{${m}}`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Con $d = 500$ y $m = 3$ el contraste es alto. Cambia $d$: no se mueve nada. Pasa a «Llena el espacio» o sube el ruido: ahora sí."
+      hint={en ? "At $d = 500$ and $m = 3$, contrast is high. Change $d$ and see that it stays the same. Switch to Fills the space or increase noise to make $d$ matter." : "Con $d = 500$ y $m = 3$ el contraste es alto. Cambia $d$: no se mueve nada. Pasa a «Llena el espacio» o sube el ruido: ahora sí."}
       controls={
         <>
           <Segmented
-            label="Qué ocupan los datos"
+            label={en ? "Where the data lie" : "Qué ocupan los datos"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'subspace', label: 'Subespacio' },
-              { value: 'sphere', label: 'Esfera' },
-              { value: 'full', label: 'Llena el espacio' },
+              { value: 'subspace', label: (en ? "Subspace" : 'Subespacio') },
+              { value: 'sphere', label: (en ? "Sphere" : 'Esfera') },
+              { value: 'full', label: (en ? "Fills the space" : 'Llena el espacio') },
             ]}
           />
-          <Slider label="Dimensión ambiente $d$" value={di} min={0} max={LIST.length - 1} step={1} onChange={setDi} format={(i) => String(LIST[i])} />
-          <Slider label="Dimensión intrínseca $m$" value={mi} min={0} max={LIST.length - 1} step={1} onChange={setMi} format={(i) => (mode === 'full' ? `${d} (= d)` : String(LIST[i]))} disabled={mode === 'full'} />
-          <Slider label="Ruido $\sigma$ en las $d$ coordenadas" value={sigma} min={0} max={0.3} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Ambient dimension $d$" : "Dimensión ambiente $d$"} value={di} min={0} max={LIST.length - 1} step={1} onChange={setDi} format={(i) => String(LIST[i])} />
+          <Slider label={en ? "Intrinsic dimension $m$" : "Dimensión intrínseca $m$"} value={mi} min={0} max={LIST.length - 1} step={1} onChange={setMi} format={(i) => (mode === 'full' ? `${d} (= d)` : String(LIST[i]))} disabled={mode === 'full'} />
+          <Slider label={en ? "Noise $\\sigma$ across $d$ coordinates" : "Ruido $\\sigma$ en las $d$ coordenadas"} value={sigma} min={0} max={0.3} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$d$ y $m$ efectivas" value={`${d} y ${m}`} />
-          <Readout label="Coeficiente de variación $\sigma_D/\mu_D$" value={num(stats.cv, 3)} emphasis color="var(--viz-5)" />
-          {theory && <Readout label="Teórico, $\sqrt{2\chi^2_m}$ exacto" value={num(theory.cv, 3)} />}
-          <Readout label="Contraste relativo mediano" value={num(stats.contrast, 3)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Effective $d$ and $m$" : "$d$ y $m$ efectivas"} value={(en ? `${d} and ${m}` : `${d} y ${m}`)} />
+          <Readout label={en ? "Coefficient of variation $\\sigma_D/\\mu_D$" : "Coeficiente de variación $\\sigma_D/\\mu_D$"} value={num(stats.cv, 3)} emphasis color="var(--viz-5)" />
+          {theory && <Readout label={en ? "Theory from exact $\\sqrt{2\\chi^2_m}$" : "Teórico, $\\sqrt{2\\chi^2_m}$ exacto"} value={num(theory.cv, 3)} />}
+          <Readout label={en ? "Median relative contrast" : "Contraste relativo mediano"} value={num(stats.contrast, 3)} emphasis color="var(--viz-5)" />
           <Callout tone={stats.cv < 0.1 ? 'warn' : 'info'}>
             <RichText
               text={
                 sigma > 0 && mode !== 'full'
-                  ? `Con ruido, a cada distancia al cuadrado se le suma un término de media $2\\sigma^2 d = ${num(2 * sigma * sigma * d, 2)}$, que crece con $d$ y concentra: ahora la dimensión ambiente sí importa.`
+                  ? (en ? `Noise adds a term with mean $2\\sigma^2 d = ${num(2 * sigma * sigma * d, 2)}$ to each squared distance. It grows with $d$ and causes concentration, so ambient dimension now matters.` : `Con ruido, a cada distancia al cuadrado se le suma un término de media $2\\sigma^2 d = ${num(2 * sigma * sigma * d, 2)}$, que crece con $d$ y concentra: ahora la dimensión ambiente sí importa.`)
                   : mode === 'full'
-                    ? `La nube llena $\\R^{${d}}$: $m = d$ y el coeficiente de variación baja como $1/\\sqrt{2m}$.`
-                    : `Los datos viven en $${modeTex}$: las distancias son las mismas con $d = ${d}$ que con $d = ${m}$. Solo importa $m$.`
+                    ? (en ? `The cloud fills $\\R^{${d}}$. Here $m = d$, and the coefficient of variation falls as $1/\\sqrt{2m}$.` : `La nube llena $\\R^{${d}}$: $m = d$ y el coeficiente de variación baja como $1/\\sqrt{2m}$.`)
+                    : (en ? `The data lie in $${modeTex}$. Distances at $d = ${d}$ are the same as at $d = ${m}$, so only $m$ matters.` : `Los datos viven en $${modeTex}$: las distancias son las mismas con $d = ${d}$ que con $d = ${m}$. Solo importa $m$.`)
               }
             />
           </Callout>
@@ -214,10 +216,10 @@ export default function IntrinsicConcentration() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Histograma de las ${String(stats.pairs).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} distancias por pares, divididas por su media`} />
+        <RichText text={(en ? `Histogram of ${stats.pairs.toLocaleString("en-US")} pairwise distances divided by their mean` : `Histograma de las ${String(stats.pairs).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} distancias por pares, divididas por su media`)} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, HI, 5)} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel="distancia / distancia media" ariaLabel="Histograma de distancias por pares relativas">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, HI, 5)} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel={en ? "distance / mean distance" : "distancia / distancia media"} ariaLabel={en ? "Histogram of relative pairwise distances" : "Histograma de distancias por pares relativas"}>
           {stats.counts.map((c, b) => (
             <rect key={b} x={r2(mg.l + b * bw + 0.5)} y={sy(c)} width={r2(Math.max(0.5, bw - 1))} height={r2(Math.max(0, H1 - mg.b - sy(c)))} fill="var(--viz-1)" opacity={0.75} />
           ))}
@@ -227,15 +229,15 @@ export default function IntrinsicConcentration() {
       </div>
       <Legend
         items={[
-          { label: 'distancias medidas', color: 'var(--viz-1)', kind: 'area' },
-          ...(theory ? [{ label: 'densidad exacta de $\\sqrt{2\\chi^2_m}$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-          { label: 'la media', color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? "measured distances" : 'distancias medidas'), color: 'var(--viz-1)', kind: 'area' },
+          ...(theory ? [{ label: (en ? "exact density of $\\sqrt{2\\chi^2_m}$" : 'densidad exacta de $\\sqrt{2\\chi^2_m}$'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+          { label: (en ? "the mean" : 'la media'), color: 'var(--viz-5)', kind: 'line' },
         ]}
       />
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="Contraste relativo $(d_{\max} - d_{\min})/d_{\min}$ (mediana sobre los puntos de consulta) frente a $d$, con 100 puntos" />
+        <RichText text={en ? "Relative contrast $(d_{\\max} - d_{\\min})/d_{\\min}$ (median over query points) versus $d$, with 100 points" : "Contraste relativo $(d_{\\max} - d_{\\min})/d_{\\min}$ (mediana sobre los puntos de consulta) frente a $d$, con 100 puntos"} />
       </div>
-      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={LIST.filter((v) => [2, 10, 100, 1000].includes(v)).map((v) => ({ v, label: String(v) }))} yTicks={yTicks2} xLabel="dimensión ambiente d" ariaLabel="Contraste relativo frente a la dimensión ambiente">
+      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={LIST.filter((v) => [2, 10, 100, 1000].includes(v)).map((v) => ({ v, label: String(v) }))} yTicks={yTicks2} xLabel={en ? "ambient dimension d" : "dimensión ambiente d"} ariaLabel={en ? "Relative contrast versus ambient dimension" : "Contraste relativo frente a la dimensión ambiente"}>
         <path d={path('full')} fill="none" stroke="var(--viz-2)" strokeWidth={2.2} />
         {mode !== 'full' && <path d={path('mani')} fill="none" stroke="var(--viz-1)" strokeWidth={2.2} />}
         {sigma > 0 && mode !== 'full' && <path d={path('noisy')} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} strokeDasharray="5 3" />}
@@ -251,9 +253,9 @@ export default function IntrinsicConcentration() {
       </Frame>
       <Legend
         items={[
-          { label: 'nube que llena el espacio ($m = d$)', color: 'var(--viz-2)', kind: 'line' },
-          ...(mode !== 'full' ? [{ label: `variedad con $m = ${m}$`, color: 'var(--viz-1)', kind: 'line' as const }] : []),
-          ...(sigma > 0 && mode !== 'full' ? [{ label: `variedad con ruido $\\sigma = ${num(sigma, 2)}$`, color: 'var(--viz-8)', kind: 'dash' as const }] : []),
+          { label: (en ? "space-filling point cloud ($m = d$)" : 'nube que llena el espacio ($m = d$)'), color: 'var(--viz-2)', kind: 'line' },
+          ...(mode !== 'full' ? [{ label: (en ? `manifold with $m = ${m}$` : `variedad con $m = ${m}$`), color: 'var(--viz-1)', kind: 'line' as const }] : []),
+          ...(sigma > 0 && mode !== 'full' ? [{ label: (en ? `manifold with noise $\\sigma = ${num(sigma, 2)}$` : `variedad con ruido $\\sigma = ${num(sigma, 2)}$`), color: 'var(--viz-8)', kind: 'dash' as const }] : []),
         ]}
       />
     </Widget>

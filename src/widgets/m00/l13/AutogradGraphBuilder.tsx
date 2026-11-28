@@ -35,6 +35,18 @@ const PRESETS = [
   { value: 'nan', label: 'Un NaN que se propaga', src: '(w * x).sqrt().sum()' },
   { value: 'vector', label: 'Salida no escalar', src: 'w * x + b' },
 ] as const;
+const PRESET_EN: Record<string, string> = { relu: 'ReLU neuron', twice: 'One leaf used twice', tanh: 'Mean tanh', lse: 'log-sum-exp', detach: 'detach cuts a branch', nan: 'A propagating NaN', vector: 'Nonscalar output' };
+const parseErrorEn = (message: string) => message
+  .replace('número mal formado en la posición', 'malformed number at position')
+  .replace('carácter no admitido', 'unsupported character').replace('en la posición', 'at position')
+  .replace('se esperaba', 'expected').replace('al final', 'at end')
+  .replace('pow necesita un exponente', 'pow needs an exponent').replace('el exponente de pow debe ser un número', 'pow exponent must be a number')
+  .replace('square no lleva argumentos', 'square takes no arguments').replace('función no admitida', 'unsupported function').replace('Prueba ', 'Try ').replace(' o detach', ' or detach')
+  .replace('recibe un solo tensor', 'takes one tensor').replace('se aplica a un tensor, no a un número', 'applies to a tensor, not a number')
+  .replace('la expresión termina antes de tiempo', 'expression ends early').replace('falta el nombre de la función tras', 'missing function name after')
+  .replace('variable desconocida', 'unknown variable').replace(': usa ', ': use ').replace('símbolo inesperado', 'unexpected symbol')
+  .replace('falta el nombre del método tras el punto', 'missing method name after dot').replace('el exponente de ** debe ser un número', '** exponent must be a number')
+  .replace('escribe una expresión', 'enter an expression').replace('sobra', 'unexpected trailing').replace('la expresión no usa ningún tensor', 'expression uses no tensor');
 type PresetKey = (typeof PRESETS)[number]['value'] | 'custom';
 
 const DEFAULT_RG: Record<string, boolean> = Object.fromEntries(LEAVES.map((l) => [l.name, l.requiresGrad]));
@@ -104,7 +116,8 @@ const ellipsizeLeft = (s: string, n: number) => (s.length <= n ? s : `…${s.sli
 const ellipsize = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 const tensorTxt = (v: T) => (v.length === 1 ? `tensor(${num(v[0], 4)})` : `tensor([${v.map((t) => num(t, 4)).join(', ')}])`);
 
-export default function AutogradGraphBuilder() {
+export default function AutogradGraphBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('relu');
   const [src, setSrc] = useState<string>(PRESETS[0].src);
   const [rg, setRg] = useState<Record<string, boolean>>(DEFAULT_RG);
@@ -261,17 +274,17 @@ export default function AutogradGraphBuilder() {
 
   const stepLabel = (s0: number) => {
     const s = Math.min(s0, F + B);
-    if (s === 0) return 'Hojas creadas. Pulsa ▶ para ejecutar el forward.';
+    if (s === 0) return en ? 'Leaves created. Press ▶ to run forward.' : 'Hojas creadas. Pulsa ▶ para ejecutar el forward.';
     if (s <= F) {
       const n = nodes[forwardOrder[s - 1]];
-      const name = n.op === 'detach' ? 'detach(): tensor nuevo sin historia' : n.requiresGrad ? `crea ${GRAD_FN[n.op!]}` : 'sin grad_fn: ninguna entrada requiere grad';
+      const name = n.op === 'detach' ? (en ? 'detach(): new tensor without history' : 'detach(): tensor nuevo sin historia') : n.requiresGrad ? `${en ? 'creates' : 'crea'} ${GRAD_FN[n.op!]}` : (en ? 'no grad_fn: no input requires grad' : 'sin grad_fn: ninguna entrada requiere grad');
       return `forward ${s}/${F} · ${ellipsize(n.label, 26)} · ${name}`;
     }
-    if (!back.ok) return 'backward() falla';
+    if (!back.ok) return en ? 'backward() fails' : 'backward() falla';
     const e = back.events[s - F - 1];
     const n = nodes[e.node];
     if (e.accumulate) return `backward ${s - F}/${B} · AccumulateGrad: ${n.leafName}.grad += ${vec(e.gradIn)}`;
-    return `backward ${s - F}/${B} · ${GRAD_FN[n.op!]} recibe ${vec(e.gradIn)}`;
+    return `backward ${s - F}/${B} · ${GRAD_FN[n.op!]} ${en ? 'receives' : 'recibe'} ${vec(e.gradIn)}`;
   };
 
   /* ---------- detalle del nodo seleccionado ---------- */
@@ -308,14 +321,14 @@ export default function AutogradGraphBuilder() {
     detailRows.push([`${selNode.leafName}.is_leaf, .requires_grad`, `True, ${selNode.requiresGrad ? 'True' : 'False'}`]);
     detailRows.push([`${selNode.leafName}.grad_fn`, 'None']);
     if (selNode.requiresGrad && pathTo.has(sel)) detailRows.push([pathTo.get(sel)!.replace('y.grad_fn', 'y.grad_fn'), '<AccumulateGrad>']);
-    detailRows.push([`${selNode.leafName}.grad`, g ? tensorTxt(g) : selNode.requiresGrad ? 'None (aún no hay backward)' : 'None (requires_grad=False)']);
+    detailRows.push([`${selNode.leafName}.grad`, g ? tensorTxt(g) : selNode.requiresGrad ? (en ? 'None (no backward yet)' : 'None (aún no hay backward)') : 'None (requires_grad=False)']);
   } else if (selVisible) {
     const isRoot = sel === root;
     const nm = isRoot ? 'y' : 't';
     detailRows.push([`${nm} = ${ellipsize(selNode.label, 34)}`, `${tensorTxt(selNode.value)}`]);
     if (selNode.op === 'detach') {
       detailRows.push([`${nm}.grad_fn, ${nm}.is_leaf`, 'None, True']);
-      detailRows.push([`${nm}.requires_grad`, 'False: comparte memoria, pero no historia']);
+      detailRows.push([`${nm}.requires_grad`, en ? 'False: shares memory, but not history' : 'False: comparte memoria, pero no historia']);
     } else if (!selNode.requiresGrad) {
       detailRows.push([`${nm}.grad_fn, ${nm}.requires_grad`, 'None, False']);
     } else {
@@ -324,9 +337,9 @@ export default function AutogradGraphBuilder() {
       detailRows.push([`${nm}.grad_fn.next_functions`, `(${selNode.slots.map((j) => `(${fnName(j)}, 0)`).join(', ')}${selNode.slots.length === 1 ? ',' : ''})`]);
       for (const s of selNode.saved) {
         const dead = freedNode(sel) && s.freeable;
-        detailRows.push([`${nm}.grad_fn.${s.name}`, dead ? 'RuntimeError: ya liberado' : s.isTensor ? `tensor(${s.value})` : s.value]);
+        detailRows.push([`${nm}.grad_fn.${s.name}`, dead ? (en ? 'RuntimeError: already freed' : 'RuntimeError: ya liberado') : s.isTensor ? `tensor(${s.value})` : s.value]);
       }
-      detailRows.push([`${nm}.is_leaf, ${nm}.grad`, 'False, None (no es hoja: retain_grad())']);
+      detailRows.push([`${nm}.is_leaf, ${nm}.grad`, en ? 'False, None (not a leaf: retain_grad())' : 'False, None (no es hoja: retain_grad())']);
     }
   }
 
@@ -335,9 +348,9 @@ export default function AutogradGraphBuilder() {
   for (const id of forwardOrder) nodes[id].inputs.forEach((j, k) => edgesDrawn.push({ from: id, to: j, k }));
 
   const legend = [
-    { label: 'nodo del grafo (grad_fn)', color: C_GRAPH, kind: 'line' as const },
-    { label: 'gradiente que viaja', color: C_GRAD, kind: 'line' as const },
-    { label: 'fuera del grafo', color: C_OFF, kind: 'dash' as const },
+    { label: en ? 'graph node (grad_fn)' : 'nodo del grafo (grad_fn)', color: C_GRAPH, kind: 'line' as const },
+    { label: en ? 'traveling gradient' : 'gradiente que viaja', color: C_GRAD, kind: 'line' as const },
+    { label: en ? 'outside the graph' : 'fuera del grafo', color: C_OFF, kind: 'dash' as const },
   ];
 
   const inputStyle: CSSProperties = {
@@ -361,22 +374,22 @@ export default function AutogradGraphBuilder() {
         setRetain(false);
         resetRun(false);
       }}
-      hint="Pulsa ▶ y mira cómo el forward registra cada `grad_fn` y el backward lo recorre al revés. Pulsa un nodo para ver sus `next_functions` y lo que guarda."
+      hint={en ? 'Press ▶ to see forward record each `grad_fn` and backward traverse it in reverse. Select a node to inspect its `next_functions` and saved values.' : 'Pulsa ▶ y mira cómo el forward registra cada `grad_fn` y el backward lo recorre al revés. Pulsa un nodo para ver sus `next_functions` y lo que guarda.'}
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={preset}
-            options={[...PRESETS.map((p) => ({ value: p.value as PresetKey, label: p.label })), ...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: 'Expresión propia' }] : [])]}
+            options={[...PRESETS.map((p) => ({ value: p.value as PresetKey, label: en ? PRESET_EN[p.value] : p.label })), ...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: en ? 'Custom expression' : 'Expresión propia' }] : [])]}
             onChange={(k) => {
               setPreset(k);
               const p = PRESETS.find((q) => q.value === k);
               if (p) setSrc(p.src);
             }}
           />
-          <ControlGroup title="Expresión de y">
+          <ControlGroup title={en ? 'Expression for y' : 'Expresión de y'}>
             <input
-              aria-label="Expresión de PyTorch"
+              aria-label={en ? 'PyTorch expression' : 'Expresión de PyTorch'}
               spellCheck={false}
               value={src}
               onChange={(e) => {
@@ -385,7 +398,7 @@ export default function AutogradGraphBuilder() {
               }}
               style={inputStyle}
             />
-            {parsed.error && <div style={{ color: 'var(--danger-ink)', fontSize: '0.75rem', marginTop: 4 }}>{parsed.error}</div>}
+            {parsed.error && <div style={{ color: 'var(--danger-ink)', fontSize: '0.75rem', marginTop: 4 }}>{en ? parseErrorEn(parsed.error) : parsed.error}</div>}
             <div style={{ color: 'var(--ink-3)', fontSize: '0.72rem', marginTop: 4, fontFamily: mono }}>w = 2, b = −1, x = [1, −2, 3], u = [0.5, −1, 2]</div>
           </ControlGroup>
           <ControlGroup title="requires_grad">
@@ -395,14 +408,14 @@ export default function AutogradGraphBuilder() {
               ))}
             </div>
           </ControlGroup>
-          <ControlGroup title="Después del backward">
+          <ControlGroup title={en ? 'After backward' : 'Después del backward'}>
             <Toggle label="`retain_graph=True`" checked={retain} onChange={setRetain} color={C_GRAD} />
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
-              <Button onClick={backwardAgain} disabled={!backwardComplete} title="y.backward() sobre el mismo grafo">
-                backward otra vez
+              <Button onClick={backwardAgain} disabled={!backwardComplete} title={en ? 'y.backward() on the same graph' : 'y.backward() sobre el mismo grafo'}>
+                {en ? 'backward again' : 'backward otra vez'}
               </Button>
-              <Button onClick={newIteration} disabled={!finished} title="forward nuevo (grafo nuevo) y backward">
-                otra iteración
+              <Button onClick={newIteration} disabled={!finished} title={en ? 'new forward (new graph) and backward' : 'forward nuevo (grafo nuevo) y backward'}>
+                {en ? 'another iteration' : 'otra iteración'}
               </Button>
               <Button onClick={zeroGrad} disabled={step === 0 && Object.keys(prior).length === 0}>
                 zero_grad()
@@ -413,15 +426,15 @@ export default function AutogradGraphBuilder() {
       }
       readouts={
         <>
-          <Readout label="y" value={step >= F ? vec(rootVal, rootVal.length > 1 ? 2 : 3) : '(sin calcular)'} />
+          <Readout label="y" value={step >= F ? vec(rootVal, rootVal.length > 1 ? 2 : 3) : (en ? '(not computed)' : '(sin calcular)')} />
           {usedLeaves
             .filter((id) => nodes[id].requiresGrad)
             .map((id) => {
               const g = gradOf(id);
               return <Readout key={id} label={`${nodes[id].leafName}.grad`} value={g ? vec(g, g.length > 1 ? 2 : 3) : 'None'} color={C_GRAD} emphasis={!!g} />;
             })}
-          <Readout label="Tensores guardados vivos" value={String(savedNow)} />
-          <Readout label="Llamadas a backward" value={String(callsTotal)} />
+          <Readout label={en ? 'Live saved tensors' : 'Tensores guardados vivos'} value={String(savedNow)} />
+          <Readout label={en ? 'Backward calls' : 'Llamadas a backward'} value={String(callsTotal)} />
           {!back.ok && finished && (
             <Callout tone="warn">
               <code style={{ fontFamily: mono, fontSize: '0.75rem', wordBreak: 'break-word' }}>{back.error}</code>
@@ -431,7 +444,7 @@ export default function AutogradGraphBuilder() {
             <Callout tone="warn">
               <code style={{ fontFamily: mono, fontSize: '0.72rem', wordBreak: 'break-word' }}>{againError}</code>
               <div style={{ fontSize: '0.75rem', marginTop: 4 }}>
-                <RichText text="El backward anterior se llamó sin `retain_graph=True`. Activa la casilla y pulsa «otra iteración»: el `retain_graph` cuenta en la llamada que libera, no en la siguiente." />
+                <RichText text={en ? 'The previous backward ran without `retain_graph=True`. Enable it and press “another iteration”: `retain_graph` matters on the call that frees the graph, not the next one.' : 'El backward anterior se llamó sin `retain_graph=True`. Activa la casilla y pulsa «otra iteración»: el `retain_graph` cuenta en la llamada que libera, no en la siguiente.'} />
               </div>
             </Callout>
           )}
@@ -440,7 +453,7 @@ export default function AutogradGraphBuilder() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <Player stepper={stepper} label={stepLabel} />
-        <svg width={W} height={lay.height} role="img" aria-label="Grafo de autograd de la expresión" style={{ display: 'block', overflow: 'visible', marginTop: 6 }}>
+        <svg width={W} height={lay.height} role="img" aria-label={en ? 'Expression autograd graph' : 'Grafo de autograd de la expresión'} style={{ display: 'block', overflow: 'visible', marginTop: 6 }}>
           <defs>
             <marker id="ag-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M0,0 L10,5 L0,10 z" fill={C_GRAD} />
@@ -500,9 +513,9 @@ export default function AutogradGraphBuilder() {
               const g = gradOf(id);
               l1 = `${n.leafName} = ${vec(n.value)}`;
               l2 = inGraph ? 'AccumulateGrad' : narrow ? 'rg=False' : 'requires_grad=False';
-              l3 = inGraph ? `.grad = ${g ? vec(g) : 'None'}` : narrow ? 'sin grafo' : 'no está en el grafo';
+              l3 = inGraph ? `.grad = ${g ? vec(g) : 'None'}` : narrow ? (en ? 'no graph' : 'sin grafo') : (en ? 'not in graph' : 'no está en el grafo');
             } else {
-              l1 = n.op === 'detach' ? 'detach()' : inGraph ? GRAD_FN[n.op!] : 'sin grad_fn';
+              l1 = n.op === 'detach' ? 'detach()' : inGraph ? GRAD_FN[n.op!] : (en ? 'no grad_fn' : 'sin grad_fn');
               l2 = ellipsizeLeft(n.label, maxChars);
               l3 = `= ${vec(n.value)}`;
             }
@@ -514,7 +527,7 @@ export default function AutogradGraphBuilder() {
                 style={{ cursor: shown ? 'pointer' : 'default', transition: 'opacity 0.35s' }}
                 onClick={() => shown && setSelected(id)}
                 role="button"
-                aria-label={`nodo ${l1}`}
+                aria-label={`${en ? 'node' : 'nodo'} ${l1}`}
               >
                 {(active || justCreated) && <rect x={r2(x - 4)} y={r2(y - 4)} width={r2(w + 8)} height={boxH + 8} rx={10} fill="none" stroke={active ? C_GRAD : C_GRAPH} strokeWidth={2} opacity={0.45} />}
                 <rect x={x} y={y} width={w} height={boxH} rx={7} fill={fill} stroke={stroke} strokeWidth={isSel ? 2.4 : inGraph ? 1.5 : 1.1} strokeDasharray={inGraph ? undefined : '4 3'} />
@@ -529,7 +542,7 @@ export default function AutogradGraphBuilder() {
                 </text>
                 {!isLeaf && inGraph && nSaved > 0 && (
                   <g>
-                    <title>{freedNode(id) ? 'tensores guardados liberados' : `${nSaved} tensor(es) guardado(s) para el backward`}</title>
+                    <title>{freedNode(id) ? (en ? 'saved tensors freed' : 'tensores guardados liberados') : (en ? `${nSaved} tensor(s) saved for backward` : `${nSaved} tensor(es) guardado(s) para el backward`)}</title>
                     <rect x={r2(x + w - 14)} y={r2(y - 7)} width={20} height={14} rx={4} fill={freedNode(id) ? 'var(--viz-surface)' : 'var(--viz-6)'} stroke="var(--viz-6)" strokeDasharray={freedNode(id) ? '2 2' : undefined} />
                     <text x={r2(x + w - 4)} y={r2(y + 3.5)} textAnchor="middle" fontSize={9.5} fontWeight={700} fontFamily={mono} fill={freedNode(id) ? 'var(--viz-6)' : 'var(--viz-surface)'}>
                       {freedNode(id) ? '×' : nSaved}
@@ -541,12 +554,12 @@ export default function AutogradGraphBuilder() {
           })}
           {step > 0 && back.ok && (
             <text x={r2(lay.pos.get(root)!.x)} y={14} textAnchor="middle" fontSize={fs} fontFamily={mono} fill="var(--ink-3)">
-              {step > F ? 'y.backward(): gradiente inicial 1' : step === F ? 'y.backward() empieza aquí' : ''}
+              {step > F ? (en ? 'y.backward(): initial gradient 1' : 'y.backward(): gradiente inicial 1') : step === F ? (en ? 'y.backward() starts here' : 'y.backward() empieza aquí') : ''}
             </text>
           )}
         </svg>
         <div style={{ marginTop: '0.25rem' }}>
-          <Legend items={[...legend, { label: 'tensores guardados (× = liberados)', color: 'var(--viz-6)', kind: 'dot' as const }]} />
+          <Legend items={[...legend, { label: en ? 'saved tensors (× = freed)' : 'tensores guardados (× = liberados)', color: 'var(--viz-6)', kind: 'dot' as const }]} />
         </div>
         <div
           style={{
@@ -572,7 +585,7 @@ export default function AutogradGraphBuilder() {
         </div>
         {selected === null && (
           <div style={{ fontSize: '0.72rem', color: 'var(--ink-3)', marginTop: 4 }}>
-            <RichText text="Detalle de la raíz `y`. Pulsa cualquier nodo para ver el suyo." />
+            <RichText text={en ? 'Details of root `y`. Select any node to see its details.' : 'Detalle de la raíz `y`. Pulsa cualquier nodo para ver el suyo.'} />
           </div>
         )}
       </div>

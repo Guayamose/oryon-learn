@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Segment, Polygon, Curve, PointMark, FunctionGraph, Select, Slider, Button, Readout, Callout, RichText, Legend, ControlGroup, useAnimationFrame, useNarrow, rng, num, pct } from '@/widgets/kit';
 import { betaDensity, lgamma } from './lib';
@@ -43,7 +44,8 @@ const HB = 20;
 
 const logVd = (d: number) => (d / 2) * Math.log(Math.PI) - lgamma(d / 2 + 1);
 
-export default function RejectionDarts() {
+export default function RejectionDarts({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [tk, setTk] = useState<T>('beta25');
   const [gk, setGk] = useState<G>('unif');
@@ -158,20 +160,20 @@ export default function RejectionDarts() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Lanza dardos y compara la tasa de aceptación con $1/M$. Baja $M$ por debajo de $M^*$ y mira qué le pasa al histograma; después, sube la dimensión del panel inferior."
+      hint={tr("Lanza dardos y compara la tasa de aceptación con $1/M$. Baja $M$ por debajo de $M^*$ y mira qué le pasa al histograma; después, sube la dimensión del panel inferior.", "Throw darts and compare the acceptance rate to $1/M$. Lower $M$ below $M^*$ and see what happens to the histogram; then increase the dimension in the lower panel.")}
       controls={
         <>
-          <Select label="Objetivo $f$" value={tk} options={(Object.keys(TARGETS) as T[]).map((k) => ({ value: k, label: TARGETS[k].label }))} onChange={(v) => { setTk(v); setCount(1500); }} />
-          <Select label="Propuesta $g$" value={gk} options={(Object.keys(PROPS) as G[]).map((k) => ({ value: k, label: PROPS[k].label }))} onChange={(v) => { setGk(v); setCount(1500); }} />
+          <Select label={tr("Objetivo $f$", "Target $f$")} value={tk} options={(Object.keys(TARGETS) as T[]).map((k) => ({ value: k, label: locale === 'en' && k === 'bimodal' ? 'Bimodal (beta mixture)' : TARGETS[k].label }))} onChange={(v) => { setTk(v); setCount(1500); }} />
+          <Select label={tr("Propuesta $g$", "Proposal $g$")} value={gk} options={(Object.keys(PROPS) as G[]).map((k) => ({ value: k, label: locale === 'en' && k === 'unif' ? 'Uniform on [0, 1]' : PROPS[k].label }))} onChange={(v) => { setGk(v); setCount(1500); }} />
           <Slider label="$M / M^*$" value={c} min={0.5} max={3} step={0.05} onChange={(v) => { setC(v); }} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={() => setRunning((r) => !r)}>{running ? 'Parar' : 'Lanzar dardos'}</Button>
+            <Button variant="primary" onClick={() => setRunning((r) => !r)}>{running ? tr("Parar", "Stop") : tr("Lanzar dardos", "Throw darts")}</Button>
             <Button onClick={() => setCount((k) => Math.min(30000, k + 2000))}>+2000</Button>
           </div>
-          <ControlGroup title="Panel inferior: bola desde el cubo">
-            <Slider label="Dimensión $d$" value={dim} min={1} max={20} step={1} onChange={(v) => setDim(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <ControlGroup title={tr("Panel inferior: bola desde el cubo", "Lower panel: ball from cube")}>
+            <Slider label={tr("Dimensión $d$", "Dimension $d$")} value={dim} min={1} max={20} step={1} onChange={(v) => setDim(Math.round(v))} format={(v) => String(Math.round(v))} />
           </ControlGroup>
         </>
       }
@@ -179,20 +181,20 @@ export default function RejectionDarts() {
         <>
           <Readout label="$M^* = \sup_x f(x)/g(x)$" value={num(Mstar, 3)} />
           <Readout label="$M$" value={num(M, 3)} />
-          <Readout label={c >= 1 ? 'Aceptación teórica $1/M$' : 'Aceptación teórica $\\int \\min(f, Mg)/M$'} value={pct(acceptTheory, 1)} />
-          <Readout label={`Aceptación observada (${accepted.length} de ${darts.length})`} value={pct(rate, 1)} emphasis />
-          <Readout label={`Bola en $[-1, 1]^{${dim}}$: aceptación exacta`} value={ball.exact < 1e-3 ? ball.exact.toExponential(2).replace('-', '−') : num(ball.exact, 4)} />
-          <Readout label="Propuestas por muestra, $2^d/V_d$" value={num(1 / ball.exact, 1 / ball.exact < 100 ? 2 : 0)} />
-          <Readout label="Observado con 20 000 puntos" value={`${ball.inside} dentro`} />
+          <Readout label={c >= 1 ? tr("Aceptación teórica $1/M$", "Theoretical acceptance $1/M$") : tr("Aceptación teórica $\\int \\min(f, Mg)/M$", "Theoretical acceptance $\\int \\min(f, Mg)/M$")} value={pct(acceptTheory, 1)} />
+          <Readout label={`${tr('Aceptación observada', 'Observed acceptance')} (${accepted.length} ${tr('de', 'of')} ${darts.length})`} value={pct(rate, 1)} emphasis />
+          <Readout label={`${tr('Bola en', 'Ball in')} $[-1, 1]^{${dim}}$: ${tr('aceptación exacta', 'exact acceptance')}`} value={ball.exact < 1e-3 ? ball.exact.toExponential(2).replace('-', '−') : num(ball.exact, 4)} />
+          <Readout label={tr("Propuestas por muestra, $2^d/V_d$", "Proposals per sample, $2^d/V_d$")} value={num(1 / ball.exact, 1 / ball.exact < 100 ? 2 : 0)} />
+          <Readout label={tr("Observado con 20 000 puntos", "Observed with 20,000 points")} value={`${ball.inside} ${tr('dentro', 'inside')}`} />
           {c < 1 && (
             <Callout tone="warn">
-              <RichText text="La envolvente no cubre a $f$ (zona roja): ahí se acepta todo lo que se propone, pero se propone demasiado poco. Las muestras siguen $\min(f, Mg)$ normalizada, no $f$, y nada avisa del error." />
+              <RichText text={tr("La envolvente no cubre a $f$ (zona roja): ahí se acepta todo lo que se propone, pero se propone demasiado poco. Las muestras siguen $\\min(f, Mg)$ normalizada, no $f$, y nada avisa del error.", "The envelope does not cover $f$ (red area): all proposals there are accepted, but too few are proposed. Samples follow normalized $\\min(f, Mg)$, not $f$, and nothing warns of the error.")} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-0.07, 1.01]} y={[0, ytop]} equal={false} height={narrow ? 210 : 260} grid ticks={!narrow} xStep={0.2} ariaLabel="Densidad objetivo, envolvente y dardos">
+      <Plot x={[-0.07, 1.01]} y={[0, ytop]} equal={false} height={narrow ? 210 : 260} grid ticks={!narrow} xStep={0.2} ariaLabel={tr("Densidad objetivo, envolvente y dardos", "Target density, envelope and darts")}>
         {uncovered.map((pts, i) => (
           <Polygon key={i} points={pts} fill="var(--viz-8)" fillOpacity={0.3} width={0} />
         ))}
@@ -204,18 +206,18 @@ export default function RejectionDarts() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'objetivo $f$', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'envolvente $M g$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'dardo aceptado', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'dardo rechazado', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'histograma de las aceptadas', color: 'var(--viz-1)', kind: 'area' },
+            { label: tr("objetivo $f$", "target $f$"), color: 'var(--viz-2)', kind: 'line' },
+            { label: tr("envolvente $M g$", "envelope $M g$"), color: 'var(--ink-2)', kind: 'dash' },
+            { label: tr("dardo aceptado", "accepted dart"), color: 'var(--viz-3)', kind: 'dot' },
+            { label: tr("dardo rechazado", "rejected dart"), color: 'var(--viz-8)', kind: 'dot' },
+            { label: tr("histograma de las aceptadas", "histogram of accepted darts"), color: 'var(--viz-1)', kind: 'area' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.25rem' }}>
-        <RichText text="Propuestas por muestra aceptada, $2^d/V_d$, en escala $\log_{10}$, según la dimensión $d$" />
+        <RichText text={tr("Propuestas por muestra aceptada, $2^d/V_d$, en escala $\\log_{10}$, según la dimensión $d$", "Proposals per accepted sample, $2^d/V_d$, on a $\\log_{10}$ scale versus dimension $d$")} />
       </div>
-      <Plot x={[-0.6, 20.6]} y={[-0.4, 8.2]} equal={false} height={narrow ? 150 : 170} grid ticks xStep={2} yStep={2} ariaLabel="Propuestas por muestra al muestrear la bola desde el cubo, frente a la dimensión">
+      <Plot x={[-0.6, 20.6]} y={[-0.4, 8.2]} equal={false} height={narrow ? 150 : 170} grid ticks xStep={2} yStep={2} ariaLabel={tr("Propuestas por muestra al muestrear la bola desde el cubo, frente a la dimensión", "Proposals per sample when sampling the ball from the cube, versus dimension")}>
         <Curve points={curve.map(([d, y]) => [d, -y] as [number, number])} color="var(--ink-3)" width={1.25} />
         {curve.map(([d, y]) => (
           <PointMark key={d} at={[d, -y]} r={d === dim ? 6 : 3} color={d === dim ? 'var(--viz-5)' : 'var(--ink-2)'} />
@@ -226,9 +228,9 @@ export default function RejectionDarts() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'exacto $2^d/V_d$', color: 'var(--ink-2)', kind: 'dot' },
-            { label: 'estimado con 20 000 puntos', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'límite de 20 000 puntos: por encima, casi nunca se acepta ninguno', color: 'var(--viz-8)', kind: 'dash' },
+            { label: tr("exacto $2^d/V_d$", "exact $2^d/V_d$"), color: 'var(--ink-2)', kind: 'dot' },
+            { label: tr("estimado con 20 000 puntos", "estimated with 20,000 points"), color: 'var(--viz-1)', kind: 'dot' },
+            { label: tr("límite de 20 000 puntos: por encima, casi nunca se acepta ninguno", "20,000 point limit: above it, almost none are accepted"), color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
       </div>

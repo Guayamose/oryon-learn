@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, PointMark, Readout, Segment, Slider, Toggle, Widget, num, pct, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -71,7 +73,8 @@ function RegimeBands({ states, low, high }: { states: number[]; low: number; hig
 }
 
 /** Diferencia lo conocido al observar cada fecha de la inferencia retrospectiva. */
-export default function RegimeProbabilities() {
+export default function RegimeProbabilities({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [high, setHigh] = useState(1.5);
   const [seed, setSeed] = useState(INITIAL_SEED);
   const [index, setIndex] = useState(90);
@@ -85,36 +88,36 @@ export default function RegimeProbabilities() {
   const series = (values: number[]): Vec2[] => values.map((value, i) => [i + 1, value]);
   const filtered = series(inference.filtered.map((p) => p[1]));
   const smoothed = series(inference.smoothed.map((p) => p[1]));
-  return <Widget layout="bottom" hint="Reduce la separación de volatilidades y compara la probabilidad disponible en cada fecha con la revisión retrospectiva."
+  return <Widget locale={locale} layout="bottom" hint={tr("Reduce la separación de volatilidades y compara la probabilidad disponible en cada fecha con la revisión retrospectiva.")}
     onReset={() => { setHigh(1.5); setSeed(INITIAL_SEED); setIndex(90); setShowSmooth(true); setShowTruth(true); }}
     controls={<>
-      <Slider label="Desviación del régimen 1" value={high} min={0.5} max={2.5} step={0.05} onChange={setHigh} />
-      <Slider label="Fecha seleccionada" value={index} min={1} max={N} step={1} onChange={setIndex} />
-      <Toggle label="Mostrar suavizado retrospectivo" checked={showSmooth} onChange={setShowSmooth} />
-      <Toggle label="Mostrar régimen simulado" checked={showTruth} onChange={setShowTruth} />
-      <Button onClick={() => setSeed((value) => value + 1)}>Nueva muestra</Button>
+      <Slider label={tr("Desviación del régimen 1")} value={high} min={0.5} max={2.5} step={0.05} onChange={setHigh} />
+      <Slider label={tr("Fecha seleccionada")} value={index} min={1} max={N} step={1} onChange={setIndex} />
+      <Toggle label={tr("Mostrar suavizado retrospectivo")} checked={showSmooth} onChange={setShowSmooth} />
+      <Toggle label={tr("Mostrar régimen simulado")} checked={showTruth} onChange={setShowTruth} />
+      <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nueva muestra")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Predicción antes de observar" value={pct(inference.predicted[t][1], 1)} />
-      <Readout label="Filtrada en la fecha" value={pct(inference.filtered[t][1], 1)} />
-      {showSmooth && <Readout label="Suavizada con toda la muestra" value={pct(inference.smoothed[t][1], 1)} />}
-      {showTruth && <Readout label="Régimen simulado" value={String(simulation.states[t])} />}
-      <Readout label="Log-verosimilitud" value={num(inference.logLikelihood, 2)} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Predicción antes de observar")} value={pct(inference.predicted[t][1], 1)} />
+      <Readout label={tr("Filtrada en la fecha")} value={pct(inference.filtered[t][1], 1)} />
+      {showSmooth && <Readout label={tr("Suavizada con toda la muestra")} value={pct(inference.smoothed[t][1], 1)} />}
+      {showTruth && <Readout label={tr("Régimen simulado")} value={String(simulation.states[t])} />}
+      <Readout label={tr("Log-verosimilitud")} value={num(inference.logLikelihood, 2)} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La serie simulada sigue Yₜ=0,4Yₜ₋₁+σ(Sₜ)zₜ, con Y₀=0 y zₜ normales estándar independientes. σ(0)=0,5 y σ(1) es ajustable. La cadena usa P=[[0,97; 0,03], [0,10; 0,90]], filas de origen y columnas de destino, e inicia en su distribución estacionaria: P(S₁=1)=3/13.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Los parámetros son conocidos en este experimento. Al cambiar σ(1) se vuelve a simular la serie con los mismos regímenes y los mismos choques estandarizados; no se ajusta el modelo a una serie fija. El sombreado muestra un estado verdadero solo porque aquí se generó artificialmente.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Observaciones y régimen simulado</p>
-    <Plot x={[-18, N + 4]} y={[bottom, extent * 1.14]} equal={false} axes={false} grid="major" height={230} margin={{ left: 8, right: 10, top: 8, bottom: 8 }} ariaLabel="Serie simulada y régimen de volatilidad">
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La serie simulada sigue Yₜ=0,4Yₜ₋₁+σ(Sₜ)zₜ, con Y₀=0 y zₜ normales estándar independientes. σ(0)=0,5 y σ(1) es ajustable. La cadena usa P=[[0,97; 0,03], [0,10; 0,90]], filas de origen y columnas de destino, e inicia en su distribución estacionaria: P(S₁=1)=3/13.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Los parámetros son conocidos en este experimento. Al cambiar σ(1) se vuelve a simular la serie con los mismos regímenes y los mismos choques estandarizados; no se ajusta el modelo a una serie fija. El sombreado muestra un estado verdadero solo porque aquí se generó artificialmente.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Observaciones y régimen simulado")}{""}</p>
+    <Plot x={[-18, N + 4]} y={[bottom, extent * 1.14]} equal={false} axes={false} grid="major" height={230} margin={{ left: 8, right: 10, top: 8, bottom: 8 }} ariaLabel={tr("Serie simulada y régimen de volatilidad")}>
       {showTruth && <RegimeBands states={simulation.states} low={-extent} high={extent} />}
       <Labels low={-extent} high={extent} bottom={-extent * 1.21} />
       <Segment from={[index, -extent]} to={[index, extent]} color="var(--ink-2)" width={1} dashed />
       <Curve points={series(values)} color="var(--viz-1)" width={1.5} />
       <PointMark at={[index, values[t]]} color="var(--viz-1)" r={4} />
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Fecha</div>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Probabilidad del régimen 1</p>
-    <Plot x={[-18, N + 4]} y={[-0.24, 1.1]} equal={false} axes={false} grid="major" height={210} margin={{ left: 8, right: 10, top: 8, bottom: 8 }} ariaLabel="Probabilidad filtrada y suavizada del régimen 1">
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Fecha")}{""}</div>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Probabilidad del régimen 1")}{""}</p>
+    <Plot x={[-18, N + 4]} y={[-0.24, 1.1]} equal={false} axes={false} grid="major" height={210} margin={{ left: 8, right: 10, top: 8, bottom: 8 }} ariaLabel={tr("Probabilidad filtrada y suavizada del régimen 1")}>
       <Labels low={0} high={1} bottom={-0.16} probability />
       <Segment from={[index, 0]} to={[index, 1]} color="var(--ink-2)" width={1} dashed />
       <Curve points={filtered} color="var(--viz-1)" width={2} />
@@ -122,13 +125,13 @@ export default function RegimeProbabilities() {
       <PointMark at={filtered[t]} color="var(--viz-1)" r={4} />
       {showSmooth && <PointMark at={smoothed[t]} color="var(--viz-2)" r={4} />}
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Fecha</div>
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Fecha")}{""}</div>
     <Legend items={[
-      { label: 'Serie y probabilidad filtrada', color: 'var(--viz-1)', kind: 'line' },
-      ...(showSmooth ? [{ label: 'Probabilidad suavizada', color: 'var(--viz-2)', kind: 'dash' as const }] : []),
-      ...(showTruth ? [{ label: 'Régimen 1 simulado', color: 'var(--viz-3)', kind: 'area' as const }] : []),
+      { label: tr("Serie y probabilidad filtrada"), color: 'var(--viz-1)', kind: 'line' },
+      ...(showSmooth ? [{ label: tr("Probabilidad suavizada"), color: 'var(--viz-2)', kind: 'dash' as const }] : []),
+      ...(showTruth ? [{ label: tr("Régimen 1 simulado"), color: 'var(--viz-3)', kind: 'area' as const }] : []),
     ]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El filtro de Hamilton predice con la matriz de transición y actualiza con la densidad de Yₜ condicionada al valor observado Yₜ₋₁. El suavizador de Kim incorpora también observaciones posteriores. El cálculo usa logaritmos y normalización; aquí el retardo es observado, de modo que no hace falta conservar una historia de estados ocultos.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Si ambas desviaciones son 0,5, las dos densidades coinciden y las probabilidades permanecen en 3/13 con este prior estacionario. El suavizado no tiene por qué ser más extremo en cada fecha y no puede usarse como señal disponible en tiempo real.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El filtro de Hamilton predice con la matriz de transición y actualiza con la densidad de Yₜ condicionada al valor observado Yₜ₋₁. El suavizador de Kim incorpora también observaciones posteriores. El cálculo usa logaritmos y normalización; aquí el retardo es observado, de modo que no hace falta conservar una historia de estados ocultos.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Si ambas desviaciones son 0,5, las dos densidades coinciden y las probabilidades permanecen en 3/13 con este prior estacionario. El suavizado no tiene por qué ser más extremo en cada fecha y no puede usarse como señal disponible en tiempo real.")}{""}</p>
   </Widget>;
 }

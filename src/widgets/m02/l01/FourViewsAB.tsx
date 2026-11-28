@@ -86,7 +86,8 @@ const sub = (a: number, b: number) => `${a + 1}${b + 1}`;
  * por filas (cada fila de A por B) o acumulando productos exteriores de rango uno. Cada paso es una multiplicación
  * a_ik b_kj; el registro de las 27 multiplicaciones muestra que las cuatro vistas hacen exactamente las mismas, en otro orden.
  */
-export default function FourViewsAB() {
+export default function FourViewsAB({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [view, setView] = useState<View>("entries");
   const [A, setA] = useState<Mat>(A0);
   const [B, setB] = useState<Mat>(B0);
@@ -463,41 +464,52 @@ export default function FourViewsAB() {
           ? "Fila $i$ de $\\mat{C}$ = fila $i$ de $\\mat{A}$ por $\\mat{B}$: combinación de las filas de $\\mat{B}$"
           : "$\\mat{C}$ = suma de tres productos exteriores (columna $k$ de $\\mat{A}$ por fila $k$ de $\\mat{B}$), cada uno de rango uno";
 
+
+  const groupLabelEn =
+    view === 'entries'
+      ? 'Entry $c_{ij}$ = dot product of row $i$ of $\\mat{A}$ with column $j$ of $\\mat{B}$'
+      : view === 'cols'
+        ? 'Column $j$ of $\\mat{C}$ = $\\mat{A}$ times column $j$ of $\\mat{B}$: a combination of columns of $\\mat{A}$'
+        : view === 'rows'
+          ? 'Row $i$ of $\\mat{C}$ = row $i$ of $\\mat{A}$ times $\\mat{B}$: a combination of rows of $\\mat{B}$'
+          : '$\\mat{C}$ = sum of three outer products (column $k$ of $\\mat{A}$ times row $k$ of $\\mat{B}$), each rank one';
+
   const [o0, o1, o2] = ORDERS[view];
   const loopCode = `for ${o0} in range(3):\n  for ${o1} in range(3):\n    for ${o2} in range(3):\n      C[i,j] += A[i,k]*B[k,j]`;
 
   return (
     <Widget
-      hint="Elige una vista y reprodúcela. Cambia de vista a mitad: el contador de multiplicaciones no cambia, pero sí qué productos se han hecho."
+      locale={locale}
+      hint={en ? "Choose a view and play it. Switch views halfway: the multiplication count stays the same, but which products have been computed changes." : "Elige una vista y reprodúcela. Cambia de vista a mitad: el contador de multiplicaciones no cambia, pero sí qué productos se han hecho."}
       onReset={reset}
       controls={
         <>
-          <Player stepper={stepper} label={() => ""} />
+          <Player locale={locale} stepper={stepper} label={() => ""} />
           <div>
-            <Button onClick={newMatrices}>Nuevas matrices</Button>
+            <Button onClick={newMatrices}>{en ? 'New matrices' : 'Nuevas matrices'}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <Readout
-            label="Multiplicaciones"
+            label={en ? "Multiplications" : "Multiplicaciones"}
             value={`${s} / ${TOTAL}`}
             emphasis
           />
-          <Readout label="Sumas" value={`${adds} / ${N * N * (N - 1)}`} />
+          <Readout label={en ? "Additions" : "Sumas"} value={`${adds} / ${N * N * (N - 1)}`} />
           <Readout
-            label="Entradas de $\mat{C}$ terminadas"
+            label={en ? "Completed entries of $\\mat{C}$" : "Entradas de $\\mat{C}$ terminadas"}
             value={`${finished} / ${N * N}`}
           />
           <Readout
-            label="Rango de $\mat{C}$ parcial"
+            label={en ? "Rank of partial $\\mat{C}$" : "Rango de $\\mat{C}$ parcial"}
             value={String(partialRank)}
           />
           <Readout
-            label="Paso actual $(i, j, k)$"
+            label={en ? "Current step $(i, j, k)$" : "Paso actual $(i, j, k)$"}
             value={
-              cur ? `(${cur.i + 1}, ${cur.j + 1}, ${cur.k + 1})` : "ninguno"
+              cur ? `(${cur.i + 1}, ${cur.j + 1}, ${cur.k + 1})` : (en ? "none" : "ninguno")
             }
           />
           <div style={{ marginTop: 6 }}>
@@ -508,7 +520,7 @@ export default function FourViewsAB() {
                 marginBottom: 3,
               }}
             >
-              Orden de los bucles
+              {en ? 'Loop order' : 'Orden de los bucles'}
             </div>
             <pre
               style={{
@@ -539,7 +551,7 @@ export default function FourViewsAB() {
         }}
       >
         <div style={{ display: "flex", justifyContent: "center" }}>
-          <Segmented value={view} onChange={setView} options={VIEWS} />
+          <Segmented value={view} onChange={setView} options={en ? VIEWS.map(v => ({ ...v, label: ({ entries: 'Entries', cols: 'Columns', rows: 'Rows', outer: 'Outer products' } as const)[v.value] })) : VIEWS} />
         </div>
         {/* A · B = C */}
         <div
@@ -570,7 +582,7 @@ export default function FourViewsAB() {
 
         {/* fórmula del grupo */}
         <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12 }}>
-          <RichText as="div" text={groupLabel} />
+          <RichText as="div" text={en ? groupLabelEn : groupLabel} />
           <div
             style={{
               overflowX: "auto",
@@ -601,7 +613,7 @@ export default function FourViewsAB() {
         <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12 }}>
           <RichText
             as="div"
-            text="Registro de las 27 multiplicaciones $a_{ik}b_{kj}$, agrupadas por el índice de suma $k$"
+            text={en ? "Log of the 27 multiplications $a_{ik}b_{kj}$, grouped by summation index $k$" : "Registro de las 27 multiplicaciones $a_{ik}b_{kj}$, agrupadas por el índice de suma $k$"}
           />
           <div
             style={{
@@ -677,7 +689,7 @@ export default function FourViewsAB() {
                     gap: 3,
                   }}
                   role="group"
-                  aria-label={`Multiplicaciones con k = ${k + 1}: fila i, columna j`}
+                  aria-label={(en ? `Multiplications with k = ${k + 1}: row i, column j` : `Multiplicaciones con k = ${k + 1}: fila i, columna j`)}
                 >
                   {[0, 1, 2].map((i) =>
                     [0, 1, 2].map((j) => {
@@ -693,7 +705,7 @@ export default function FourViewsAB() {
                           key={`${i}${j}`}
                           title={`a${i + 1}${k + 1}·b${k + 1}${j + 1}`}
                           role="img"
-                          aria-label={`a${i + 1}${k + 1}·b${k + 1}${j + 1}${d ? ` = ${numU(A[i][k] * B[k][j])}` : ", pendiente"}`}
+                          aria-label={`a${i + 1}${k + 1}·b${k + 1}${j + 1}${d ? ` = ${numU(A[i][k] * B[k][j])}` : (en ? ", pending" : ", pendiente")}`}
                           style={{
                             height: compact ? 26 : 30,
                             display: "grid",

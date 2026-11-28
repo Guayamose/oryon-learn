@@ -64,7 +64,8 @@ function momentsByIntegration(key: FamKey, eta: number) {
   return { mean, variance: m2 / m0 - mean * mean };
 }
 
-export default function LogPartition() {
+export default function LogPartition({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [fam, setFam] = useState<FamKey>('bern');
   const [eta, setEta] = useState(ETA_SLIDER.bern[2]);
@@ -122,20 +123,20 @@ export default function LogPartition() {
   const bw = Math.max(3, Math.min(26, (sxB(1) - sxB(0)) * 0.62));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Desliza $\eta$: la pendiente de la tangente es la media y la curvatura, la varianza. Activa «Ajustar a datos» y busca dónde la pendiente iguala a $\bar T$: ahí está el EMV."
+      hint={en ? 'Slide $\\eta$: tangent slope is the mean and curvature is variance. Enable Fit data and find where the slope equals $\\bar T$: that is the MLE.' : 'Desliza $\\eta$: la pendiente de la tangente es la media y la curvatura, la varianza. Activa «Ajustar a datos» y busca dónde la pendiente iguala a $\\bar T$: ahí está el EMV.'}
       controls={
         <>
-          <Segmented label="Familia" value={fam} options={FAM_OPTS} onChange={changeFam} />
-          <Slider label="Parámetro natural $\eta$" value={eta} min={ETA_SLIDER[fam][0]} max={ETA_SLIDER[fam][1]} step={0.01} onChange={setEta} format={(v) => f2(v, 2)} color={COL_TAN} />
-          <Toggle label="Ajustar a datos: media empírica $\bar T$" checked={fit} onChange={setFit} color={COL_FIT} />
+          <Segmented label={en ? 'Family' : 'Familia'} value={fam} options={en ? FAM_OPTS.map((o) => ({ ...o, label: o.value === 'expo' ? 'Exponential' : o.label })) : FAM_OPTS} onChange={changeFam} />
+          <Slider label={en ? 'Natural parameter $\\eta$' : 'Parámetro natural $\\eta$'} value={eta} min={ETA_SLIDER[fam][0]} max={ETA_SLIDER[fam][1]} step={0.01} onChange={setEta} format={(v) => f2(v, 2)} color={COL_TAN} />
+          <Toggle label={en ? 'Fit data: empirical mean $\\bar T$' : 'Ajustar a datos: media empírica $\\bar T$'} checked={fit} onChange={setFit} color={COL_FIT} />
           {fit && (
             <>
-              <Slider label="$\bar T$ observada" value={tbar} min={F.meanRange[0]} max={F.meanRange[1]} step={0.01} onChange={setTbar} format={(v) => f2(v, 2)} color={COL_FIT} />
+              <Slider label={en ? 'Observed $\\bar T$' : '$\\bar T$ observada'} value={tbar} min={F.meanRange[0]} max={F.meanRange[1]} step={0.01} onChange={setTbar} format={(v) => f2(v, 2)} color={COL_FIT} />
               <Button variant="primary" onClick={() => setEta(Math.min(ETA_SLIDER[fam][1], Math.max(ETA_SLIDER[fam][0], etaHat)))}>
-                Llevar η al EMV
+                {en ? 'Move η to MLE' : 'Llevar η al EMV'}
               </Button>
             </>
           )}
@@ -144,19 +145,19 @@ export default function LogPartition() {
       readouts={
         <>
           <LiveTex tex={`${F.aTex},\\qquad ${F.paramTex(eta)}`} />
-          <Readout label="Pendiente $A'(\eta)$ (diferencias finitas)" value={f2(fd1, 4)} color={COL_TAN} />
-          <Readout label="Media $\E_\eta[T]$ (sumando la distribución)" value={f2(mom.mean, 4)} emphasis />
-          <Readout label="Curvatura $A''(\eta)$ (diferencias finitas)" value={f2(fd2, 4)} color={COL_CURV} />
-          <Readout label="Varianza $\Var_\eta[T]$ (sumando la distribución)" value={f2(mom.variance, 4)} emphasis />
-          <Readout label="Información de Fisher $I(\eta) = A''(\eta)$" value={f2(d2, 4)} />
-          {fit && <Readout label="$\hat\eta$ con $A'(\hat\eta) = \bar T$ | pendiente − $\bar T$" value={`${f2(etaHat, 3)} | ${f2(d1 - tbar, 3)}`} color={COL_FIT} emphasis={Math.abs(d1 - tbar) < 0.01 * Math.max(1, Math.abs(tbar))} />}
+          <Readout label={en ? "Slope $A'(\\eta)$ (finite differences)" : "Pendiente $A'(\\eta)$ (diferencias finitas)"} value={f2(fd1, 4)} color={COL_TAN} />
+          <Readout label={en ? 'Mean $\\E_\\eta[T]$ (summing distribution)' : 'Media $\\E_\\eta[T]$ (sumando la distribución)'} value={f2(mom.mean, 4)} emphasis />
+          <Readout label={en ? "Curvature $A''(\\eta)$ (finite differences)" : "Curvatura $A''(\\eta)$ (diferencias finitas)"} value={f2(fd2, 4)} color={COL_CURV} />
+          <Readout label={en ? 'Variance $\\Var_\\eta[T]$ (summing distribution)' : 'Varianza $\\Var_\\eta[T]$ (sumando la distribución)'} value={f2(mom.variance, 4)} emphasis />
+          <Readout label={en ? "Fisher information $I(\\eta) = A''(\\eta)$" : "Información de Fisher $I(\\eta) = A''(\\eta)$"} value={f2(d2, 4)} />
+          {fit && <Readout label={en ? "$\\hat\\eta$ with $A'(\\hat\\eta) = \\bar T$ | slope − $\\bar T$" : "$\\hat\\eta$ con $A'(\\hat\\eta) = \\bar T$ | pendiente − $\\bar T$"} value={`${f2(etaHat, 3)} | ${f2(d1 - tbar, 3)}`} color={COL_FIT} emphasis={Math.abs(d1 - tbar) < 0.01 * Math.max(1, Math.abs(tbar))} />}
         </>
       }
     >
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La log-partición $A(\eta)$, su tangente y su parábola osculatriz" />
+            <RichText text={en ? 'Log-partition $A(\\eta)$, tangent and osculating parabola' : 'La log-partición $A(\\eta)$, su tangente y su parábola osculatriz'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -167,8 +168,8 @@ export default function LogPartition() {
               sy={syA}
               xTicks={linearTicks(e0, e1, 5)}
               yTicks={linearTicks(a0, a1, 4)}
-              xLabel="η (parámetro natural)"
-              ariaLabel="Log-partición A en función del parámetro natural, con la tangente y la parábola osculatriz en el punto elegido"
+              xLabel={en ? 'η (natural parameter)' : 'η (parámetro natural)'}
+              ariaLabel={en ? 'Log-partition A versus natural parameter, with tangent and osculating parabola at selected point' : 'Log-partición A en función del parámetro natural, con la tangente y la parábola osculatriz en el punto elegido'}
               overlay={
                 <SvgText x={Math.min(Math.max(sxA(eta), mA.l + 30), wA - mA.r - 30)} y={HA - mA.b - 6} anchor="middle" color={COL_TAN} size={10.5}>
                   η
@@ -196,19 +197,19 @@ export default function LogPartition() {
             <Legend
               items={[
                 { label: '$A(\\eta)$', color: COL_A, kind: 'line' },
-                { label: 'tangente: pendiente $= \\E[T]$', color: COL_TAN, kind: 'line' },
-                { label: 'parábola: curvatura $= \\Var[T]$', color: COL_CURV, kind: 'dash' },
-                ...(fit ? [{ label: 'recta de pendiente $\\bar T$ (toca en $\\hat\\eta$)', color: COL_FIT, kind: 'dash' as const }] : []),
+                { label: en ? 'tangent: slope $= \\E[T]$' : 'tangente: pendiente $= \\E[T]$', color: COL_TAN, kind: 'line' },
+                { label: en ? 'parabola: curvature $= \\Var[T]$' : 'parábola: curvatura $= \\Var[T]$', color: COL_CURV, kind: 'dash' },
+                ...(fit ? [{ label: en ? 'line with slope $\\bar T$ (touches at $\\hat\\eta$)' : 'recta de pendiente $\\bar T$ (toca en $\\hat\\eta$)', color: COL_FIT, kind: 'dash' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`La distribución de $X$ en ese $\\eta$ (${F.label})`} />
+            <RichText text={en ? `Distribution of $X$ at this $\\eta$ (${fam === 'expo' ? 'Exponential' : F.label})` : `La distribución de $X$ en ese $\\eta$ (${F.label})`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={HB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(Math.max(x0, fam === 'bern' ? 0 : x0), fam === 'bern' ? 1 : x1, fam === 'bern' ? 1 : 5)} yTicks={linearTicks(0, yMax, 4)} xLabel="x" ariaLabel="Masa o densidad de X en el parámetro natural elegido, con su media y su desviación típica">
+            <Frame width={wB} height={HB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(Math.max(x0, fam === 'bern' ? 0 : x0), fam === 'bern' ? 1 : x1, fam === 'bern' ? 1 : 5)} yTicks={linearTicks(0, yMax, 4)} xLabel="x" ariaLabel={en ? 'Mass or density of X at selected natural parameter, with mean and standard deviation' : 'Masa o densidad de X en el parámetro natural elegido, con su media y su desviación típica'}>
               {F.discrete
                 ? ints.map((x, i) => <rect key={x} x={sxB(x) - bw / 2} y={syB(dens[i])} width={bw} height={Math.max(0, syB(0) - syB(dens[i]))} fill={COL_DIST} fillOpacity={0.55} />)
                 : [<path key="d" d={`${linePath(XG, dens, sxB, syB)}L${sxB(XG[XG.length - 1])},${syB(0)}L${sxB(XG[0])},${syB(0)}Z`} fill={COL_DIST} fillOpacity={0.22} stroke={COL_DIST} strokeWidth={2} />]}
@@ -220,9 +221,9 @@ export default function LogPartition() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: F.discrete ? 'masa $p(x \\given \\eta)$' : 'densidad $p(x \\given \\eta)$', color: COL_DIST, kind: 'area' },
-                { label: 'media', color: COL_TAN, kind: 'line' },
-                { label: 'media ± desviación típica', color: COL_CURV, kind: 'line' },
+                { label: F.discrete ? (en ? 'mass $p(x \\given \\eta)$' : 'masa $p(x \\given \\eta)$') : (en ? 'density $p(x \\given \\eta)$' : 'densidad $p(x \\given \\eta)$'), color: COL_DIST, kind: 'area' },
+                { label: en ? 'mean' : 'media', color: COL_TAN, kind: 'line' },
+                { label: en ? 'mean ± standard deviation' : 'media ± desviación típica', color: COL_CURV, kind: 'line' },
                 ...(fit ? [{ label: '$\\bar T$', color: COL_FIT, kind: 'dash' as const }] : []),
               ]}
             />

@@ -43,7 +43,8 @@ function initialState() {
   return { caps, hist: [{ path: greedy, delta: 2 }] as Step[] };
 }
 
-export default function AugmentingPaths() {
+export default function AugmentingPaths({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [netKey, setNetKey] = useState<NetKey>('diamond');
   const [caps, setCaps] = useState<number[]>(() => initialState().caps);
   const [hist, setHist] = useState<Step[]>(() => initialState().hist);
@@ -130,13 +131,13 @@ export default function AugmentingPaths() {
     if (done)
       return {
         tone: 'good' as const,
-        text: `No queda camino aumentante: el flujo es máximo, $\\abs{f} = ${value}$. Los vértices alcanzables desde $s$ en el residual (sombreados) forman $S$, y las aristas de $S$ a $T$ (en rojo) suman $c(S, T) = ${value}$.`,
+        text: en ? `No augmenting path remains: the flow is maximum, $\\abs{f} = ${value}$. Vertices reachable from $s$ in the residual graph (shaded) form $S$, and edges from $S$ to $T$ (red) sum to $c(S, T) = ${value}$.` : `No queda camino aumentante: el flujo es máximo, $\\abs{f} = ${value}$. Los vértices alcanzables desde $s$ en el residual (sombreados) forman $S$, y las aristas de $S$ a $T$ (en rojo) suman $c(S, T) = ${value}$.`,
       };
     if (strategy === 'user') {
-      if (userComplete) return { tone: (usesBack ? 'warn' : 'info') as 'warn' | 'info', text: `Camino completo con cuello $\\delta = ${delta}$${usesBack ? '. Usa un arco inverso: devolverá flujo de una arista por la que ya pasaba.' : '.'} Pulsa «Aumentar».` };
-      return { tone: 'info' as const, text: `Construye un camino de $s$ a $t$ pulsando vértices vecinos por arcos residuales (los de anillo discontinuo). Pulsa un vértice del camino para recortarlo.` };
+      if (userComplete) return { tone: (usesBack ? 'warn' : 'info') as 'warn' | 'info', text: en ? `Complete path with bottleneck $\\delta = ${delta}$${usesBack ? '. It uses a reverse arc and returns flow along an edge it previously traversed.' : '.'} Press “Augment”.` : `Camino completo con cuello $\\delta = ${delta}$${usesBack ? '. Usa un arco inverso: devolverá flujo de una arista por la que ya pasaba.' : '.'} Pulsa «Aumentar».` };
+      return { tone: 'info' as const, text: en ? `Build a path from $s$ to $t$ by selecting neighboring vertices along residual arcs (with dashed rings). Select a vertex on the path to truncate it.` : `Construye un camino de $s$ a $t$ pulsando vértices vecinos por arcos residuales (los de anillo discontinuo). Pulsa un vértice del camino para recortarlo.` };
     }
-    return { tone: (usesBack ? 'warn' : 'info') as 'warn' | 'info', text: `Próximo camino: ${pathText(net, shownPath)}, con cuello $\\delta = ${delta}$${usesBack ? ', y pasa por un arco inverso' : ''}.` };
+    return { tone: (usesBack ? 'warn' : 'info') as 'warn' | 'info', text: en ? `Next path: ${pathText(net, shownPath)}, with bottleneck $\\delta = ${delta}$${usesBack ? ', and it uses a reverse arc' : ''}.` : `Próximo camino: ${pathText(net, shownPath)}, con cuello $\\delta = ${delta}$${usesBack ? ', y pasa por un arco inverso' : ''}.` };
   })();
 
   return (
@@ -151,16 +152,16 @@ export default function AugmentingPaths() {
         setUserPath([0]);
         setSel(null);
       }}
-      hint="Ya se han enviado 2 unidades por s→a→b→t. Busca otro camino en el residual: solo queda uno, y usa el arco inverso b→a."
+      hint={en ? "Two units have already been sent along s→a→b→t. Find another path in the residual: only one remains, using reverse arc b→a." : "Ya se han enviado 2 unidades por s→a→b→t. Busca otro camino en el residual: solo queda uno, y usa el arco inverso b→a."}
       controls={
         <>
           <Segmented<NetKey>
-            label="Red"
+            label={en ? "Network" : "Red"}
             value={netKey}
             options={[
-              { value: 'diamond', label: 'Diamante' },
-              { value: 'clrs', label: 'Clásica' },
-              { value: 'trap', label: 'Trampa' },
+              { value: 'diamond', label: en ? "Diamond" : "Diamante" },
+              { value: 'clrs', label: en ? "Classic" : "Clásica" },
+              { value: 'trap', label: en ? "Trap" : "Trampa" },
             ]}
             onChange={(k) => {
               setNetKey(k);
@@ -168,22 +169,22 @@ export default function AugmentingPaths() {
             }}
           />
           <Segmented<View>
-            label="Vista"
+            label={en ? "View" : "Vista"}
             value={view}
             options={[
-              { value: 'flow', label: 'Flujo' },
+              { value: 'flow', label: en ? "Flow" : "Flujo" },
               { value: 'residual', label: 'Residual' },
             ]}
             onChange={setView}
           />
           <Segmented<Strategy>
-            label="Camino"
+            label={en ? "Path" : "Camino"}
             value={strategy}
             options={[
-              { value: 'user', label: 'Tú' },
+              { value: 'user', label: en ? "You" : "Tú" },
               { value: 'bfs', label: 'BFS' },
-              { value: 'fat', label: 'Ancho' },
-              { value: 'worst', label: 'Peor' },
+              { value: 'fat', label: en ? "Widest" : "Ancho" },
+              { value: 'worst', label: en ? "Worst" : "Peor" },
             ]}
             onChange={(s) => {
               setStrategy(s);
@@ -192,10 +193,10 @@ export default function AugmentingPaths() {
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={doAugment} disabled={!proposal || done}>
-              Aumentar
+              {en ? 'Augment' : 'Aumentar'}
             </Button>
-            <Button onClick={runToEnd} disabled={done} title={strategy === 'user' ? 'Completa con caminos de BFS' : 'Repite la estrategia hasta que no quede camino'}>
-              {strategy === 'user' ? 'Completar (BFS)' : 'Hasta el final'}
+            <Button onClick={runToEnd} disabled={done} title={strategy === 'user' ? (en ? 'Complete with BFS paths' : 'Completa con caminos de BFS') : (en ? 'Repeat the strategy until no path remains' : 'Repite la estrategia hasta que no quede camino')}>
+              {strategy === 'user' ? (en ? 'Complete (BFS)' : 'Completar (BFS)') : (en ? 'Finish' : 'Hasta el final')}
             </Button>
             <Button
               onClick={() => {
@@ -204,12 +205,12 @@ export default function AugmentingPaths() {
               }}
               disabled={!hist.length}
             >
-              Deshacer
+              {en ? 'Undo' : 'Deshacer'}
             </Button>
           </div>
           {sel !== null && (
             <Slider
-              label={`Capacidad de ${net.names[net.edges[sel][0]]}→${net.names[net.edges[sel][1]]}`}
+              label={`${en ? 'Capacity of' : 'Capacidad de'} ${net.names[net.edges[sel][0]]}→${net.names[net.edges[sel][1]]}`}
               value={caps[sel]}
               min={0}
               max={net.capMax}
@@ -228,11 +229,11 @@ export default function AugmentingPaths() {
       }
       readouts={
         <>
-          <Readout label="Valor del flujo $\abs{f}$" value={String(value)} emphasis color={done ? 'var(--success-ink)' : undefined} />
-          <Readout label="Capacidad del corte mínimo" value={String(minCut.value)} />
-          <Readout label="Aumentos realizados" value={String(hist.length)} />
-          <Readout label="Cuello del camino propuesto" value={proposal ? String(delta) : '·'} />
-          {done && S && <Readout label="Lado $S$ del corte" value={`{${net.names.filter((_, i) => S[i]).join(', ')}}`} />}
+          <Readout label={en ? "Flow value $\\abs{f}$" : "Valor del flujo $\\abs{f}$"} value={String(value)} emphasis color={done ? 'var(--success-ink)' : undefined} />
+          <Readout label={en ? "Minimum cut capacity" : "Capacidad del corte mínimo"} value={String(minCut.value)} />
+          <Readout label={en ? "Augmentations made" : "Aumentos realizados"} value={String(hist.length)} />
+          <Readout label={en ? "Proposed path bottleneck" : "Cuello del camino propuesto"} value={proposal ? String(delta) : '·'} />
+          {done && S && <Readout label={en ? "Cut side $S$" : "Lado $S$ del corte"} value={`{${net.names.filter((_, i) => S[i]).join(', ')}}`} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -240,7 +241,7 @@ export default function AugmentingPaths() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Red de flujo con su grafo residual" style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Flow network with its residual graph" : "Red de flujo con su grafo residual"} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
           {/* lado S del corte al terminar */}
           {S &&
             P.map((p, i) =>
@@ -275,7 +276,7 @@ export default function AugmentingPaths() {
                           : undefined
                   }
                   onClick={() => setSel(sel === i ? null : i)}
-                  ariaLabel={`arista ${net.names[u]} a ${net.names[v]}, flujo ${fl} de ${caps[i]}`}
+                  ariaLabel={en ? `edge ${net.names[u]} to ${net.names[v]}, flow ${fl} of ${caps[i]}` : `arista ${net.names[u]} a ${net.names[v]}, flujo ${fl} de ${caps[i]}`}
                 />
               );
             })}
@@ -283,7 +284,7 @@ export default function AugmentingPaths() {
           {view === 'flow' &&
             shownPath
               .filter((a) => a.dir === -1)
-              .map((a, k) => <EdgeArrow key={`pb${k}`} a={P[a.from]} b={P[a.to]} r={R} bend={bendRes + 4} color={C_PATH} width={2} dashed label="devuelve" labelShift={8} />)}
+              .map((a, k) => <EdgeArrow key={`pb${k}`} a={P[a.from]} b={P[a.to]} r={R} bend={bendRes + 4} color={C_PATH} width={2} dashed label={en ? "returns" : "devuelve"} labelShift={8} />)}
 
           {view === 'residual' &&
             net.edges.flatMap(([u, v], i) => {
@@ -327,18 +328,18 @@ export default function AugmentingPaths() {
                 strokeWidth={inUser ? 2.6 : 1.6}
                 ring={nextOk.has(i) ? C_PATH : undefined}
                 onClick={strategy === 'user' && !done ? () => clickNode(i) : undefined}
-                ariaLabel={`vértice ${name}`}
+                ariaLabel={`${en ? 'vertex' : 'vértice'} ${name}`}
               />
             );
           })}
           {view === 'flow' && sel === null && !narrow && (
             <text x={W - 6} y={H - 6} textAnchor="end" style={{ ...txt, fontSize: 10, fill: 'var(--ink-3)' }}>
-              pulsa una arista para cambiar su capacidad
+              {en ? 'select an edge to change its capacity' : 'pulsa una arista para cambiar su capacidad'}
             </text>
           )}
           {hist.length > 0 && (
             <Tag at={[6, 12]} anchor="start" size={10.5} weight={500} color="var(--ink-3)">
-              {`último: ${pathText(net, hist[hist.length - 1].path)} (+${hist[hist.length - 1].delta})`}
+              {`${en ? 'last' : 'último'}: ${pathText(net, hist[hist.length - 1].path)} (+${hist[hist.length - 1].delta})`}
             </Tag>
           )}
         </svg>
@@ -346,14 +347,14 @@ export default function AugmentingPaths() {
           items={
             view === 'flow'
               ? [
-                  { label: 'flujo f/c (grosor ∝ f)', color: C_FLOW, kind: 'line' },
-                  { label: 'camino aumentante', color: C_PATH, kind: 'line' },
-                  { label: 'arista del corte', color: C_CUT, kind: 'line' },
+                  { label: en ? "flow f/c (width ∝ f)" : "flujo f/c (grosor ∝ f)", color: C_FLOW, kind: 'line' },
+                  { label: en ? "augmenting path" : "camino aumentante", color: C_PATH, kind: 'line' },
+                  { label: en ? "cut edge" : "arista del corte", color: C_CUT, kind: 'line' },
                 ]
               : [
-                  { label: 'arco directo: c − f', color: C_FWD, kind: 'arrow' },
-                  { label: 'arco inverso: f', color: C_BACK, kind: 'arrow' },
-                  { label: 'camino aumentante', color: C_PATH, kind: 'line' },
+                  { label: en ? "forward arc: c − f" : "arco directo: c − f", color: C_FWD, kind: 'arrow' },
+                  { label: en ? "reverse arc: f" : "arco inverso: f", color: C_BACK, kind: 'arrow' },
+                  { label: en ? "augmenting path" : "camino aumentante", color: C_PATH, kind: 'line' },
                 ]
           }
         />

@@ -1,0 +1,850 @@
+---
+lesson: m11-l17
+status: completa
+summary: "Derive Friedman’s gradient boosting as functional gradient descent: at each stage fit a regression tree to pseudo-residuals (negative loss gradients evaluated on the data) and optimize each leaf value. Instantiate the algorithm for squared, absolute, Huber, quantile and logistic losses, and introduce practical regularizers: shrinkage, stochastic subsampling and early stopping."
+objectives:
+  - "Derive gradient boosting from gradient descent in function space."
+  - "Calculate pseudo-residuals and optimal leaf values for squared, absolute, Huber, quantile and logistic losses (binomial deviance)."
+  - "Implement gradient boosting from scratch on a custom regression tree and reproduce GradientBoostingRegressor."
+  - "Explain the combined effect of learning rate, tree count and depth, and apply early stopping."
+  - "Justify stochastic subsampling as variance reduction and acceleration."
+---
+
+import FunctionalGD1D from '@/widgets/m11/l17/FunctionalGD1D';
+import LossGallery from '@/widgets/m11/l17/LossGallery';
+import ShrinkageGrid from '@/widgets/m11/l17/ShrinkageGrid';
+
+## Motivation: the tabular data algorithm
+
+If you work with tabular data (credit risk, fraud detection, search ranking, demand forecasting, quantitative finance signals), the model that ends up in production will most likely be an ensemble of trees built by gradient boosting. This is not just an impression: in the XGBoost paper, [Chen and Guestrin (2016)](https://arxiv.org/abs/1603.02754) counted that, among 29 winning competition solutions published on Kaggle's blog during 2015, 17 used XGBoost (8 as the sole model), versus 11 using deep networks. In a systematic study of 45 datasets, [Grinsztajn, Oyallon and Varoquaux (2022)](https://arxiv.org/abs/2207.08815) conclude that tree-based models remain state of the art on medium-sized tabular data (about 10,000 examples), even without counting their speed advantage.
+
+XGBoost, LightGBM and CatBoost, covered in the following lessons, are engineering built on a 1999 idea by Jerome Friedman (published in 2001): **perform gradient descent in function space**. In the <Ref to="m11-l16">previous lesson</Ref> you saw AdaBoost as <Ref to="m11.forward-stagewise-additive-modeling">forward stagewise additive modeling</Ref> with exponential loss: each stage adds the term that reduces loss most without changing previous ones. That recipe is convenient only for particular losses. Friedman turned it into a generic algorithm: for any differentiable loss (and some nondifferentiable ones, such as absolute loss), calculate the loss gradient at the training points, fit a regression tree to its negative, and take a step.
+
+This lesson derives the algorithm from scratch, instantiates it for five losses (squared, absolute, Huber, quantile and binomial deviance), studies the three regularizers that make it work in practice (learning rate, subsampling and early stopping), and finishes with our own implementation that reproduces scikit-learn's `GradientBoostingRegressor` and `GradientBoostingClassifier` to the last decimal.
+
+## From gradient descent in ℝⁿ to function space
+
+We want a function $F : \R^d \to \R$ that minimizes empirical risk
+
+$$
+\hat{R}(F) = \frac{1}{n}\sum_{i=1}^n \ell\big(y_i, F(\vb{x}_i)\big),
+$$
+
+where $\ell$ is a loss differentiable in its second argument (for example, $\ell(y, F) = \tfrac12 (y - F)^2$). In a parametric model, $F = F_\theta$, <Ref to="m06.gradient-descent">gradient descent</Ref> moves $\theta$. Here there are no parameters: the unknown is the entire function.
+
+The first step is to realize that $\hat{R}$ only looks at $F$ at $n$ points. Call $\vb{F} = \big(F(\vb{x}_1), \dots, F(\vb{x}_n)\big) \in \R^n$ the prediction vector. Then $\hat{R}(F) = \frac1n\sum_i \ell(y_i, F_i)$ is an ordinary function of $n$ variables, and its gradient has one component per example:
+
+$$
+g_i = \frac{\partial \ell(y_i, F)}{\partial F}\bigg|_{F = F(\vb{x}_i)}, \qquad i = 1, \dots, n
+$$
+
+(We omit the factor $1/n$, which only rescales the step.) Gradient descent in $\R^n$ would be $\vb{F} \leftarrow \vb{F} - \eta\,\vb{g}$. With squared loss, $g_i = F_i - y_i$, and a step with $\eta = 1$ leads directly to $F_i = y_i$: it memorizes the data in one step and says nothing about $F(\vb{x})$ at a new point. Vector $-\vb{g}$ is a direction in the space of values at the data points, not a function.
+
+The solution is to **restrict the direction** to a class $\mathcal{H}$ of functions that can be evaluated at any $\vb{x}$ (small regression trees, for example), and find within that class the function most similar to $-\vb{g}$ on the data:
+
+$$
+h = \argmin_{h \in \mathcal{H}} \sum_{i=1}^n \big(-g_i - h(\vb{x}_i)\big)^2 .
+$$
+
+Fitting $h$ by least squares to $-g_i$ **projects** the gradient onto the class. Then perform a <Ref to="m06.exact-line-search">line search</Ref> along $h$ and update $F \leftarrow F + \rho h$. The resulting function is defined over all $\R^d$, because it is a sum of trees.
+
+<Definition title="Functional gradient descent">
+Let $\hat{R}(F) = \frac1n\sum_i \ell(y_i, F(\vb{x}_i))$ and $\mathcal{H}$ be a class of base learners. <Concept id="m11.functional-gradient-descent">Functional gradient descent</Concept> starts with a function $F_0$ and, at each stage $m = 1, 2, \dots$:
+
+1. compute the gradient of $\hat{R}$ with respect to the values $F_{m-1}(\vb{x}_i)$;
+2. choose $h_m \in \mathcal{H}$ to approximate the negative of that gradient on the data;
+3. update $F_m = F_{m-1} + \rho_m h_m$, with $\rho_m$ set by line search (or a fixed step).
+
+The result is an additive model $F_M = F_0 + \sum_{m=1}^M \rho_m h_m$.
+</Definition>
+
+<MarginNote label="History">Breiman (1997) first interpreted AdaBoost as an optimization algorithm. Mason, Baxter, Bartlett and Frean (NIPS 1999, proceedings 2000) formulated it as gradient descent in a function space with an inner product, and Friedman independently formulated it as least-squares fitting to pseudo-residuals.</MarginNote>
+
+Why does least-squares projection give a descent direction? Use the data inner product, $\inner{u}{v}_n = \frac1n\sum_i u(\vb{x}_i)v(\vb{x}_i)$, and its norm $\norm{u}_n$. A first-order Taylor expansion in each component gives
+
+$$
+\hat{R}(F + \eps h) = \hat{R}(F) + \eps\,\inner{g}{h}_n + o(\eps),
+$$
+
+so, if $\inner{g}{h}_n < 0$, $h$ is a <Ref to="m06.descent-direction">descent direction</Ref>: a sufficiently small step in that direction reduces empirical risk. Mason and coauthors choose $h$ by directly maximizing $-\inner{g}{h}_n$ (with $h$ normalized); Friedman uses least squares. For trees, the two ideas are essentially equivalent, as we can prove.
+
+<Theorem title="The least-squares tree is a descent direction">
+Fix a partition of space into regions $R_1, \dots, R_J$ (the leaves of a tree) and let $V$ be the subspace of functions constant in each region. Let $h \in V$ be the least-squares fit to the values $r_i = -g_i$, that is, $h = \bar{r}_j$ in region $R_j$ (the mean of $r_i$ in the leaf). Then
+
+$$
+\inner{g}{h}_n = -\norm{h}_n^2 \le 0,
+$$
+
+with equality only if the mean of $r_i$ is zero in every leaf. Moreover, $\norm{h}_n^2 / \norm{r}_n^2 = \cos^2\angle(r, h)$: the fraction of the gradient norm captured by the tree.
+</Theorem>
+
+<Proof>
+With the partition fixed, $V$ is a subspace of $\R^n$ (through the values on the data), spanned by the mutually orthogonal leaf indicators. The least-squares fit is the orthogonal projection of $r$ onto $V$, and in that basis it is computed leaf by leaf: minimizing $\sum_{\vb{x}_i \in R_j}(r_i - c_j)^2$ gives $c_j = \bar{r}_j$. As an orthogonal projection, residual $r - h$ is orthogonal to $V$ and in particular to $h$: $\inner{r - h}{h}_n = 0$. Thus $\inner{g}{h}_n = -\inner{r}{h}_n = -\inner{h}{h}_n - \inner{r - h}{h}_n = -\norm{h}_n^2$. And $\cos\angle(r, h) = \inner{r}{h}_n / (\norm{r}_n\norm{h}_n) = \norm{h}_n / \norm{r}_n$.
+</Proof>
+
+The theorem holds for any partition, but the regression tree is not given one: it searches for it. <Ref to="m11.split-search">Greedy search for the best split</Ref> picks at each node the split that reduces the sum of squares most, which maximizes $\norm{h}_n^2$. The tree is therefore a greedy search for the direction in $V$ (with $J$ leaves) most aligned with the negative gradient. The first interactive's reading “fraction of $\norm{\vb{r}}^2$ captured by $h_{m+1}$” is exactly that $\cos^2$.
+
+## Friedman’s algorithm
+
+With the negative gradient as each tree’s target, the algorithm has four pieces. The first has its own name.
+
+<Definition title="Pseudo-residuals">
+At stage $m$, <Concept id="m11.pseudo-residuals">pseudo-residuals</Concept> are the components of the negative loss gradient evaluated at the current model:
+
+$$
+r_{im} = -\left[\frac{\partial \ell(y_i, F)}{\partial F}\right]_{F = F_{m-1}(\vb{x}_i)}, \qquad i = 1, \dots, n.
+$$
+
+With $\ell = \tfrac12(y - F)^2$ they are the ordinary residuals $y_i - F_{m-1}(\vb{x}_i)$; with other losses, they are “how the model should move” at each point according to that loss.
+</Definition>
+
+<Definition title="Friedman’s gradient boosting (Gradient TreeBoost)">
+Given data, a loss $\ell$, a number of stages $M$, trees with $J$ leaves and rate $\nu \in (0, 1]$, <Concept id="m11.gradient-boosting-machine">Friedman's gradient boosting</Concept> (gradient boosting machine) is:
+
+1. **Initialization.** $F_0(\vb{x}) = \argmin_{c} \sum_i \ell(y_i, c)$, the best constant.
+2. **For** $m = 1, \dots, M$:
+   1. pseudo-residuals $r_{im}$ with $F_{m-1}$;
+   2. least-squares regression tree fitted to $\{(\vb{x}_i, r_{im})\}$, defining leaves $R_{1m}, \dots, R_{Jm}$;
+   3. **optimal value of each leaf**, with the original loss: $\gamma_{jm} = \argmin_{\gamma} \sum_{\vb{x}_i \in R_{jm}} \ell\big(y_i, F_{m-1}(\vb{x}_i) + \gamma\big)$;
+   4. update: $F_m(\vb{x}) = F_{m-1}(\vb{x}) + \nu \sum_{j=1}^J \gamma_{jm}\,\ind[\vb{x} \in R_{jm}]$.
+3. Return $F_M$.
+</Definition>
+
+Two details distinguish this algorithm from naive gradient descent.
+
+**The tree only decides the partition.** The least-squares tree's predictions (means $\bar{r}_j$) are discarded: each leaf receives $\gamma_{jm}$ minimizing the actual loss. A tree with $J$ leaves is a combination of $J$ basis functions, indicators $\ind[\vb{x} \in R_{jm}]$, and instead of a single line search along $h_m$ there are $J$ searches, one per coefficient. Friedman calls this variant *TreeBoost*. With squared loss the two coincide; with absolute loss, as you will see, they differ greatly.
+
+**The step is shrunk.** Factor $\nu$ (shrinkage) multiplies each tree's contribution. With $\nu = 1$ the optimal step is taken; with $\nu = 0.1$, a tenth of it. It looks wasteful and is, alongside the number of trees, the decision with the greatest effect on model quality; we study it in its own section.
+
+<Figure title="Gradient boosting in 1D" interactive caption="Explicit model: $x \sim \Unif[0, 1]$, $y = f(x) + 0.35\,\eps$ with $f(x) = \sin 2\pi x + 0.6x$ and $\eps \sim \Normal(0, 1)$; 50 training and 400 validation points generated with a fixed seed, squared loss. At step $m$, red arrows are pseudo-residuals (here, residuals) of $F_m$; below, the tree $h_{m+1}$ fitted to them and, shaded, the step $\nu h_{m+1}$ added; the dashed orange curve is $F_{m+1}$. The third panel shows training and validation mean squared error against $m$, with noise variance $\sigma^2 = 0.1225$ as the floor. Everything runs in your browser with the same algorithm as the cell below.">
+  <FunctionalGD1D locale="en" client:visible />
+</Figure>
+
+Play the animation with default values ($\nu = 0.1$, depth-2 trees, i.e., 4 leaves). Each tree is a crude step function, but the sum of many small steps draws a smooth curve following $f$. Notice three things:
+
+- **Residuals shrink and become noise.** Initially arrows are long and coherent (a whole region above $F_m$, another below) and the tree captures a large fraction of $\norm{\vb{r}}^2$. Near the end arrows are short, change sign from one point to the next, and the tree captures only a small percentage: no structure remains, only noise.
+- **Training error always falls; validation error does not.** It bottoms out and then rises slowly. We revisit this in early stopping.
+- **Learning rate changes the path.** With $\nu = 1$ and depth 2 the validation minimum occurs at the first iteration and is substantially greater than with $\nu = 0.1$ (0.200 versus 0.148, at $m = 16$): from the second tree, each full step fits both the remaining signal and noise in its region at once, and validation worsens. With one-tenth steps each tree corrects little, and subsequent trees can undo the previous one's overfit.
+
+<Warning title="Forgetting initialization">
+$F_0$ is the best constant for the loss: mean for squared, median for absolute, quantile $\tau$ for pinball, and log-odds of prevalence for binomial deviance. Starting from $F_0 = 0$ is not a mathematical error (the algorithm would eventually correct it), but makes the first trees spend capacity learning a constant; with small $\nu$ this takes tens of iterations, and if data are far from zero the first pseudo-residuals all have the same sign and provide no information.
+</Warning>
+
+## Specific losses
+
+Changing the loss changes three things: the initial constant, pseudo-residuals, and optimal leaf value. The following five cover almost everything you will need. We write $u = y - F$ for the residual; you saw <Ref to="m11.regression-loss-functions">regression losses</Ref> and their gradients in lesson 1.
+
+| Loss $\ell(y, F)$ | Pseudo-residual $r_i$ | $F_0$ | Leaf value $\gamma_j$ |
+|---|---|---|---|
+| Squared, $\tfrac12 u^2$ | $u_i$ | mean of $y$ | mean of leaf's $u_i$ |
+| Absolute, $\abs{u}$ | $\operatorname{sign}(u_i)$ | median of $y$ | median of leaf's $u_i$ |
+| Huber with threshold $\delta$ | $u_i$ if $\abs{u_i} \le \delta$; otherwise $\delta\operatorname{sign}(u_i)$ | median of $y$ | one step from median (below) |
+| Quantile (pinball) $\tau$ | $\tau$ if $u_i \ge 0$; $\tau - 1$ otherwise | $\tau$ quantile of $y$ | $\tau$ quantile of leaf's $u_i$ |
+| Binomial deviance | $y_i - p_i$ | $\log\frac{\bar y}{1 - \bar y}$ | $\sum r_i / \sum p_i(1 - p_i)$ (Newton) |
+
+### Squared: the familiar residuals
+
+With $\ell = \tfrac12(y - F)^2$, $\partial\ell/\partial F = -(y - F)$ and the pseudo-residual is the residual. A leaf's optimal value minimizes $\sum_{i \in R_j}(u_i - \gamma)^2$, whose solution is the mean of $u_i$: exactly what the tree already sets. Thus step 2.3 does nothing and the algorithm reduces to “fit a tree to residuals, add it shrunk, repeat”. Friedman calls it LS_Boost. You will prove it in the first guided exercise.
+
+### Absolute: signs for the tree, medians for the leaves
+
+With $\ell = \abs{y - F}$, the derivative with respect to $F$ is $-\operatorname{sign}(y - F)$ away from $u = 0$; at $u = 0$ the loss is nondifferentiable and any value in $[-1, 1]$ is a <Ref to="m06.subgradient">subgradient</Ref>. We take $\operatorname{sign}(0) = 0$. The pseudo-residual is therefore a **sign**: the tree sees only whether each point lies above or below the model, never by how far. An outlier ten units above weighs as much as a point a tenth above. This is the source of robustness.
+
+The leaf value, however, is computed from actual residuals: minimizing $\sum_{i \in R_j}\abs{u_i - \gamma}$ gives the **median** of the leaf's $u_i$. (If the leaf has an even number of points, any value between the two middle ones is optimal; scikit-learn takes the lower one.) The mean of signs, what the tree would predict, is a unitless number in $[-1, 1]$: adding it to the model would be a scale error.
+
+<Warning title="Using the mean as an L1 leaf value">
+If you leave the value set by the tree (the mean of signs) or replace it with the mean of residuals, you lose what makes L1 useful. The mean of signs has the wrong scale: with $y$ in euros and residuals in the thousands, the model would move at most $\nu$ euros per iteration. The mean of residuals restores the sensitivity to outliers you wanted to avoid. The correct value is the **median** of residuals in the leaf.
+</Warning>
+
+### Huber: the best of both
+
+Huber loss is quadratic for small residuals and linear for large ones:
+
+$$
+\ell_\delta(u) = \begin{cases} \tfrac12 u^2, & \abs{u} \le \delta, \\ \delta\big(\abs{u} - \tfrac{\delta}{2}\big), & \abs{u} > \delta, \end{cases}
+\qquad
+r_i = \begin{cases} u_i, & \abs{u_i} \le \delta, \\ \delta\operatorname{sign}(u_i), & \abs{u_i} > \delta. \end{cases}
+$$
+
+Pseudo-residuals are residuals **clipped** to $[-\delta, \delta]$. Which $\delta$? Friedman proposes recomputing it at every stage as the $\alpha$ quantile of $\abs{y_i - F_{m-1}(\vb{x}_i)}$, so $\alpha$ sets the fraction of points treated as “normal”; in his 2002 study he uses $\alpha = 0.9$, also scikit-learn's default. The optimal leaf value has no closed form (it is a <Ref to="m05.huber-estimator">Huber M-estimator</Ref>), and Friedman approximates it with one step of Huber's iterative procedure starting at the median $\tilde{u}_j$ of the leaf's residuals:
+
+$$
+\gamma_j = \tilde{u}_j + \frac{1}{N_j}\sum_{i \in R_j} \operatorname{sign}(u_i - \tilde{u}_j)\,\min\big(\delta, \abs{u_i - \tilde{u}_j}\big),
+$$
+
+where $N_j$ is the number of points in the leaf. It is the median corrected by the mean of clipped deviations. You will implement it in the coding exercise.
+
+### Quantile: a fit leaving a fraction τ below
+
+Pinball loss $\rho_\tau(u) = u\,(\tau - \ind[u < 0])$ has as its population minimizer the $\tau$ quantile of $y$ given $\vb{x}$. Its negative gradient takes only two values, $\tau$ if the point is above the model and $\tau - 1$ if below. With $\tau = 0.9$, each point above pushes upward with force $0.9$ and each below pushes downward with force $0.1$: equilibrium occurs when 90% of points lie below. The optimal leaf value is the $\tau$ quantile of leaf residuals. It is the standard tool for prediction intervals and <Ref to="m26.quantile-forecast-pinball">probabilistic quantile forecasting</Ref>.
+
+<Figure title="What the tree sees with each loss" interactive caption="Explicit model: 80 points with $x \sim \Unif[0, 1]$ and $y = f(x) + 0.25\,\eps$, each contaminated with probability $0.12$ by adding $2.5 + 1.5\,U$ with $U \sim \Unif[0, 1]$ (hollow; in this fixed-seed sample, 9 of 80). Gradient boosting with $\nu = 0.1$ and depth-2 trees; with Huber you can choose quantile $\alpha$ setting $\delta_m$. Above, $F_m$ against truth $f$ and the loss's population target, $f + c$, with $c$ calculated exactly for this noise (mean, median or $\tau$ quantile of the mixture). Below, what the next tree receives: pseudo-residuals (red) against raw residuals (gray), the chosen partition and, in each leaf, mean pseudo-residual (tree prediction) against optimal value $\gamma$ actually added.">
+  <LossGallery locale="en" client:visible />
+</Figure>
+
+Start with L2 at $m = 40$: outliers produce pseudo-residuals of two to four units, the tree isolates their regions and $F_m$ rises toward them in steps. Switch to L1 without changing $m$: the lower panel becomes a row of signs $\pm 1$, mean signs in each leaf (aqua) stay in $[-1, 1]$ and the added value (amber) is the residual median, in units of $y$. $F_m$ hugs $f$ (mean offset $-0.02$ versus $+0.27$ with L2).
+
+Huber has a trap visible in the interactive. With $\alpha = 0.9$, threshold $\delta_m$ is the 0.9 quantile of absolute residuals, but 11% of points (9 of 80) here are contaminated: the threshold falls **among outliers**. At $m = 40$ it is $\delta_m = 1.14$, four or five times the normal noise deviation, and an outlier clipped at $1.14$ still pushes as hard as four or five normal residuals; $F_m$ lies halfway ($+0.12$). Lower $\alpha$ to $0.85$: $\delta_m$ falls to $0.49$, all 9 contaminated points are clipped and $F_m$ returns to $f$ ($+0.01$). As a practical rule $1 - \alpha$ must exceed the expected outlier fraction: $\alpha$ sets the procedure's breakdown point. Finally, with quantile loss, raise $\tau$ and watch “points below $F_m$”: after enough iterations it approaches $\tau$.
+
+Continue with Huber and $\alpha = 0.85$ and take $m$ beyond 40: narrow peaks appear over some outliers. Once normal points are well fitted, their pseudo-residuals are nearly zero and an outlier's $+\delta_m$ stands out; the tree isolates it in a leaf of one or two points, whose value starts at the median of its residuals, the outlier's entire residual. This does not happen with L1: an outlier's pseudo-residual is $+1$, the same as any normal point above, and it does not stand out. Loss robustness does not replace `min_samples_leaf` or early stopping.
+
+What does each loss estimate? Each targets a different functional of the conditional distribution, here $f(x)$ plus constant $c$. With 12% contamination and mean jump $2.5 + 1.5/2 = 3.25$, the conditional mean is $0.12 \cdot 3.25 = 0.39$ above $f$; the conditional median barely moves. There is no “correct” loss: if you care about the mean (e.g., to add predictions), L2 does its job and outliers are part of the mean.
+
+### Binomial deviance: a Newton step in each leaf
+
+In binary classification with $y \in \{0, 1\}$, the model returns log-odds $F$ and probability $p = \sigmoid(F) = 1/(1 + e^{-F})$. The loss is the <Ref to="m11.logistic-loss-bernoulli-mle">negative Bernoulli log-likelihood</Ref>:
+
+$$
+\ell(y, F) = -\big[y\log p + (1 - y)\log(1 - p)\big] = \log(1 + e^{F}) - yF.
+$$
+
+Differentiating, $\partial\ell/\partial F = \sigmoid(F) - y = p - y$, so the pseudo-residual is $r_i = y_i - p_i$: what the probability lacks to reach the label. $F_0$ is the best constant, $\sigmoid(F_0) = \bar y$, i.e., the log-odds of prevalence.
+
+The optimal leaf value, $\argmin_\gamma \sum_{i \in R_j}\ell(y_i, F_i + \gamma)$, has no closed form. Since the second derivative is $\partial^2\ell/\partial F^2 = p(1 - p)$, one Newton step from $\gamma = 0$ gives
+
+$$
+\gamma_j = \frac{\sum_{i \in R_j} (y_i - p_i)}{\sum_{i \in R_j} p_i(1 - p_i)}.
+$$
+
+You will derive this in the second guided exercise. Friedman writes the same algorithm (L2_TreeBoost) with $y \in \{-1, 1\}$ and $F$ equal to **half** the log-odds, and obtains $\gamma_j = \sum\tilde{y}_i / \sum\abs{\tilde{y}_i}(2 - \abs{\tilde{y}_i})$; with $\tilde{y}_i = 2(y_i - p_i)$ it is the same update on another scale. This Newton step is the seed of second-order boosting: XGBoost uses the gradient and Hessian also to **choose splits**, not just for leaf values, as you will see in <Ref to="m11.newton-boosting">Newton boosting</Ref>.
+
+## Regularization: learning rate, number of trees and depth
+
+Unregularized gradient boosting overfits: every new tree reduces training loss, and training loss can be driven nearly to zero. There are three main levers.
+
+### Shrinkage: small steps
+
+<Definition title="Shrinkage">
+<Concept id="m11.shrinkage-learning-rate">Shrinkage or learning rate</Concept> is the factor $\nu \in (0, 1]$ multiplying each tree in the update, $F_m = F_{m-1} + \nu\sum_j\gamma_{jm}\ind[\vb{x} \in R_{jm}]$. With $\nu < 1$ each stage advances only a fraction of the optimal step and more stages are needed to reach the same training fit.
+</Definition>
+
+Friedman measured this in his paper. In the preliminary 1999 version (table 1), with 5,000 simulated examples and 11-leaf trees, the number of iterations giving best validation error and that error (absolute error relative to the best constant) for least-squares boosting were:
+
+| $\nu$ | 1.0 | 0.5 | 0.25 | 0.125 | 0.06 | 0.03 |
+|---|---|---|---|---|---|---|
+| Optimal $M$ | 15 | 43 | 77 | 146 | 326 | 855 |
+| relative error | 0.48 | 0.40 | 0.34 | 0.32 | 0.32 | 0.32 |
+
+Two regularities stand out. First, $\nu$ and $M$ compensate: whenever $\nu$ is halved, optimal $M$ increases by a factor between 1.8 and 2.9, and overall, from $\nu = 0.25$ to $\nu = 0.03$ (8.3 times smaller), $M$ goes from 77 to 855 (11 times greater). Second, small $\nu$ **wins**, with diminishing returns below $0.125$. Friedman's practical recommendation follows: set $M$ as large as computation allows and tune $\nu$ so the validation minimum is near that $M$.
+
+Why do small steps win? An explanation that can be made precise comes from linear regression. If base learners are the variables themselves and steps infinitesimal, squared-loss boosting (incremental *forward stagewise*) follows a coefficient path that, under conditions such as monotone coefficients, matches the lasso <Ref to="m11.regularization-path">regularization path</Ref> (Efron, Hastie, Johnstone and Tibshirani, 2004). The connection to $\nu M$ is direct: each step of size $\nu$ changes one coefficient by $\nu$, so after $M$ steps the coefficient $\ell_1$ norm is at most $\nu M$, with equality for monotone paths. The product $\nu M$ acts as the lasso's $t$ budget in its constrained form, $\norm{\vb{w}}_1 \le t$: moving slowly traces a family of progressively less regularized models and allows stopping at the right point. With $\nu = 1$ each step skips a large stretch of that path and, above all, each tree fits both signal and noise in its region at once.
+
+<Warning title="High learning rate with many trees">
+With $\nu = 0.5$ or $1$, the validation minimum arrives after a few dozen trees and error grows quickly thereafter. Leaving defaults from another configuration (e.g., 1,000 trees) with a high rate gives a heavily overfit model. If you raise $\nu$, lower $M$ or use early stopping.
+</Warning>
+
+### Depth is interaction order
+
+A depth-$d$ tree is a function depending on at most $d$ variables along each path from root to leaf. Thus a model of depth-1 trees (*stumps*) is additive, $F(\vb{x}) = \sum_k g_k(x_k)$: it sums single-variable functions and cannot represent interactions. At depth 2 products of indicators of two variables appear, and generally depth bounds the interaction order the model can capture. The classic recommendation is small trees: in Friedman's 2002 study with 500 examples, the optimal size averaged over 100 target functions was 6 leaves.
+
+The third interactive uses scikit-learn's Friedman 1 problem, $y = 10\sin(\pi x_1 x_2) + 20(x_3 - 0.5)^2 + 10x_4 + 5x_5 + \eps$, with 10 uniform variables (the last 5 have no effect) and noise $\Normal(0, 1)$. There is only one interaction, between $x_1$ and $x_2$ inside the sine. Stumps cannot see it and pay for it: their best validation error is 3.125 versus 2.51 at depth 2 or 3. More depth does not help either: at depth 5 without subsampling, the best is 3.07, because 32-leaf trees on 500 points fit noise at every step.
+
+Besides depth, `min_samples_leaf` prevents leaves with too few points: with few data per leaf, value $\gamma_j$ is very noisy (a median of two points, a Newton step with nearly zero $\sum p(1 - p)$), and limiting it is cheap regularization.
+
+<Figure title="Learning rate, trees and depth" interactive caption="Actual output of `GradientBoostingRegressor` (scikit-learn 1.8.0 in Pyodide, the same environment that runs the cells) on Friedman 1 with 500 training, 2,000 validation and 2,000 test points, squared loss and up to 3,000 trees, for $\nu \in \{1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01\}$, depths 1, 2, 3 and 5, and subsampling 1 or 0.5. Above, validation mean squared error for each $(\nu, M)$, colored relative to the panel's best value (stronger means closer to the minimum); circles mark each row's $M^\star$ and dashed lines join points with constant $\nu M$. Below are the selected row's curves on a log scale. Code is in the implementation section and a cell recomputes one row.">
+  <ShrinkageGrid locale="en" client:visible />
+</Figure>
+
+At depth 3 without subsampling, the intense region starts at a diagonal boundary: each row reaches good models at $M$ following constant $\nu M \approx$ and from then on, with small $\nu$, stays on a long plateau; with $\nu = 0.5$ or $1$ the row never intensifies. The reading “first $M$ within 2% of minimum” quantifies this better than exact $M^\star$, because the minimum is very flat and its exact position varies: for $\nu = 0.2, 0.1, 0.05, 0.02$ and $0.01$, that $M$ is 107, 244, 423, 1230 and 1818, and $\nu M$ is 21, 24, 21, 25 and 18: dividing $\nu$ by 20 multiplies the number of trees needed by 17. Rows $\nu = 1$ and $0.5$ never reach the band: their best validation errors are 6.80 and 4.09 versus 2.51 for the best row. With stumps the band lies at $\nu M \approx 25$ to 28 and at depth 5 around 10: the more powerful each tree, the less total travel is needed.
+
+### Early stopping
+
+In the curve below, training error falls continuously while validation error bottoms out and, for large $\nu$, rises. The number of trees is the most frequently tuned hyperparameter and the cheapest to tune, because one training run gives a model at any $M$: simply evaluate partial predictions $F_1, F_2, \dots$
+
+<Definition title="Early stopping in boosting">
+<Concept id="m11.boosting-early-stopping">Early stopping</Concept> chooses the number of iterations $M$ by monitoring loss on a validation set separate from training: train until validation loss stops improving for a fixed number of iterations (patience), and return the model at the minimum. It is boosting's main regularizer.
+</Definition>
+
+The fact that training error does not rise is a fact, not merely an observation, at least for losses where $\gamma_j$ is the exact minimizer. If $\ell$ is convex in $F$ and $\gamma_j$ minimizes leaf loss, then for $\nu \in [0, 1]$, by convexity,
+
+$$
+\sum_{i \in R_j}\ell(y_i, F_i + \nu\gamma_j) \le (1 - \nu)\sum_{i \in R_j}\ell(y_i, F_i) + \nu\sum_{i \in R_j}\ell(y_i, F_i + \gamma_j) \le \sum_{i \in R_j}\ell(y_i, F_i),
+$$
+
+where the final inequality uses $\gamma = 0$ as a candidate. Summing over leaves gives $\hat{R}(F_m) \le \hat{R}(F_{m-1})$. This holds for squared, absolute and pinball losses. For Huber and deviance, $\gamma_j$ is an approximation (one Huber or Newton step) and monotonicity is not guaranteed in general, though in practice it almost always holds (we check it in the deviance cell below). Training error therefore cannot choose $M$: it always asks for more trees. An error the algorithm has not seen is needed, as in any <Ref to="m11.holdout-validation">training, validation and test split</Ref>.
+
+<Warning title="Choosing the number of trees with the test set">
+If you choose $M$ by looking at the test curve, test error at that $M$ is no longer an honest estimate: it is the minimum of a noisy curve, biased downward. In the interactive compare “test MSE at $M^\star$” (chosen with validation) with “test minimum” (chosen by looking at test). The difference is often small with 2,000 test points, but the bias always goes the same way and grows as the set shrinks and more configurations are compared. Choose $M$ using validation (or cross-validation) and look at test only once at the end.
+</Warning>
+
+## Stochastic gradient boosting
+
+In 2002 Friedman added a one-line modification with large effects: in each iteration, fit the tree (and calculate its leaf values) on a random subsample of the data.
+
+<Definition title="Stochastic gradient boosting">
+In <Concept id="m11.stochastic-gradient-boosting">stochastic gradient boosting</Concept>, each iteration draws a subsample of $\tilde{n} = f\cdot n$ examples **without replacement**, with $f \in (0, 1]$ the subsampling fraction, and algorithm steps 2.1–2.3 use only that subsample. Update 2.4 applies to all points.
+</Definition>
+
+The effects described by [Friedman (2002)](https://doi.org/10.1016/S0167-9473(01)00065-2), with his numbers:
+
+- **Computation.** Each tree is fitted on a fraction $f$ of the data, so cost per iteration falls by approximately that factor.
+- **Accuracy.** Across 100 simulated target functions with 500 examples and Gaussian noise, the best average fraction was $f \approx 0.4$, with a typical 11% improvement in absolute error (22% on squared scale) versus no subsampling, and even $f = 0.2$ or $0.3$ improved substantially, with 5× and 3× speedups. With 5,000 examples the best fraction was closer to $0.6$ and the improvement smaller (1–11%, median 5%). In classification subsampling helped on average, but less universally than in regression.
+- **Robustness to large trees.** Subsampling moderates overfitting by high-capacity trees: with 500 examples and $f = 0.5$, deterioration (median relative error) when going from 6 to 41 leaves was one-third that of the deterministic algorithm.
+
+Why does it work? Friedman attributes it to variance reduction, using the same argument as bagging. Each tree is estimated with less data, so its variance rises; but trees from different iterations are estimated from different subsamples and less correlated, and the final model, a sum of many trees, averages out that variability. Recall the <Ref to="m11.ensemble-variance-reduction">variance of an average of correlated predictors</Ref>: with $B$ predictors of variance $\sigma^2$ and correlation $\rho$, the average has variance $\rho\sigma^2 + (1 - \rho)\sigma^2/B$, and lowering $\rho$ more than compensates for raising $\sigma^2$ when $B$ is large. Using $f = 1/2$ without replacement resembles drawing bootstrap samples, which contain on average $1 - 1/e \approx 63$% distinct points; Friedman describes the result as a hybrid of boosting and bagging.
+
+In the interactive, switch to subsampling 0.5 at depth 3. With $\nu \le 0.1$ validation error falls clearly (2.51 to 2.03 in the best row; test error at $M^\star$, 2.61 to 2.14). With $\nu = 1$ it worsens greatly: a tree estimated with half the data and added at full size is pure noise. And at depth 5, where the deterministic algorithm overfits (best validation 3.07, worse than depth 3), subsampling recovers much of it (2.31): Friedman's robustness to capacity.
+
+## Implementation from scratch
+
+The plan: a least-squares CART regression tree (a compact version of the one you built for the <Ref to="m11.decision-tree">decision tree</Ref>), a generic `GBM` receiving a loss object with three methods, `init`, `negative_gradient` and `update_leaf`, and five losses. To compare with scikit-learn to the last decimal we must imitate three conventions: trees process inputs as `float32`, each split threshold is the midpoint between consecutive values, and the first split wins ties.
+
+```python run title="The tree and boosting from scratch"
+import numpy as np
+from sklearn.ensemble import GradientBoostingRegressor
+
+EPS = np.finfo(float).eps
+
+class RegressionTree:
+    """Árbol de regresión CART por mínimos cuadrados (versión compacta del de la lección 14)."""
+
+    def __init__(self, max_depth=3, min_samples_leaf=1):
+        self.max_depth, self.min_samples_leaf = max_depth, min_samples_leaf
+
+    def fit(self, X, r):
+        self.feature, self.threshold, self.left, self.right, self.value = [], [], [], [], []
+        self._grow(X, r, np.arange(len(r)), 0)
+        for name in ("feature", "threshold", "left", "right", "value"):
+            setattr(self, name, np.array(getattr(self, name), dtype=float if name in ("threshold", "value") else int))
+        return self
+
+    def _grow(self, X, r, idx, depth):
+        node = len(self.value)
+        self.feature.append(-1); self.threshold.append(0.0)
+        self.left.append(-1); self.right.append(-1); self.value.append(r[idx].mean())
+        n, msl = len(idx), self.min_samples_leaf
+        impureza = np.mean(r[idx] ** 2) - np.mean(r[idx]) ** 2
+        if depth >= self.max_depth or n < max(2, 2 * msl) or impureza <= EPS:
+            return node
+        split = self._best_split(X, r, idx)
+        if split is None:
+            return node
+        j, thr = split
+        izq = X[idx, j] <= thr
+        self.feature[node], self.threshold[node] = j, thr
+        self.left[node] = self._grow(X, r, idx[izq], depth + 1)
+        self.right[node] = self._grow(X, r, idx[~izq], depth + 1)
+        return node
+
+    def _best_split(self, X, r, idx):
+        n, msl = len(idx), self.min_samples_leaf
+        nl = np.arange(1, n, dtype=float)
+        nr = n - nl
+        best_gain, best = -np.inf, None
+        for j in range(X.shape[1]):
+            orden = idx[np.argsort(X[idx, j], kind="stable")]
+            xs, rs = X[orden, j], r[orden]
+            Sl = np.cumsum(rs)[:-1]
+            Sr = rs.sum() - Sl
+            # (n_R S_L - n_L S_R)^2 / (n_L n_R) = n_L n_R (media_L - media_R)^2: ordena igual que la caída del SSE
+            gain = (nr * Sl - nl * Sr) ** 2 / (nl * nr)
+            ok = (xs[1:] > xs[:-1] + 1e-7) & (nl >= msl) & (nr >= msl)
+            if not ok.any():
+                continue
+            gain = np.where(ok, gain, -np.inf)
+            k = int(np.argmax(gain))                      # primer máximo en caso de empate
+            if gain[k] > best_gain:
+                best_gain, best = gain[k], (j, xs[k] / 2 + xs[k + 1] / 2)
+        return best
+
+    def apply(self, X):
+        """Índice de la hoja de cada fila."""
+        node = np.zeros(len(X), dtype=int)
+        for _ in range(self.max_depth):
+            dentro = self.feature[node] >= 0
+            if not dentro.any():
+                break
+            nd = node[dentro]
+            izq = X[dentro, self.feature[nd]] <= self.threshold[nd]
+            node[dentro] = np.where(izq, self.left[nd], self.right[nd])
+        return node
+
+    def predict(self, X):
+        return self.value[self.apply(X)]
+
+
+class GBM:
+    """Gradient boosting de Friedman para cualquier pérdida con init, negative_gradient y update_leaf."""
+
+    def __init__(self, loss, n_estimators=100, learning_rate=0.1, max_depth=3, min_samples_leaf=1):
+        self.loss, self.M, self.nu = loss, n_estimators, learning_rate
+        self.max_depth, self.min_samples_leaf = max_depth, min_samples_leaf
+
+    def fit(self, X, y):
+        self.F0 = self.loss.init(y)                                   # paso 1: la mejor constante
+        F = np.full(len(y), self.F0, dtype=float)
+        self.trees = []
+        for m in range(self.M):
+            r = self.loss.negative_gradient(y, F)                     # paso 2.1: pseudo-residuos
+            tree = RegressionTree(self.max_depth, self.min_samples_leaf).fit(X, r)   # 2.2: árbol por mínimos cuadrados
+            hoja = tree.apply(X)
+            for t in np.unique(hoja):                                 # 2.3: valor óptimo de cada hoja
+                s = hoja == t
+                tree.value[t] = self.loss.update_leaf(y[s], F[s], r[s])
+            F += self.nu * tree.value[hoja]                           # 2.4: paso con shrinkage
+            self.trees.append(tree)
+        return self
+
+    def decision_function(self, X):
+        return self.F0 + self.nu * sum(t.predict(X) for t in self.trees)
+
+    predict = decision_function
+
+
+class SquaredLoss:
+    def init(self, y):
+        return y.mean()
+
+    def negative_gradient(self, y, F):
+        return y - F
+
+    def update_leaf(self, y, F, r):
+        return r.mean()
+
+
+# Datos: x ~ U[0, 1], y = f(x) + 0.25 eps, y un 12 % de puntos contaminados con +2.5 + 1.5 U (la ley del interactivo).
+# Las x se redondean a float32, la precisión con la que trabajan los árboles de scikit-learn.
+f = lambda x: np.sin(2 * np.pi * x) + 0.6 * x
+rng = np.random.default_rng(0)
+
+def contaminated(n):
+    x = rng.uniform(0, 1, n).astype(np.float32).astype(float)
+    y = f(x) + 0.25 * rng.standard_normal(n)
+    out = rng.uniform(size=n) < 0.12
+    y[out] += 2.5 + 1.5 * rng.uniform(size=out.sum())
+    return x.reshape(-1, 1), y, out
+
+X, y, out = contaminated(200)
+Xg = np.linspace(0, 1, 501, dtype=np.float32).astype(float).reshape(-1, 1)
+
+mio = GBM(SquaredLoss(), n_estimators=100, learning_rate=0.1, max_depth=3, min_samples_leaf=5).fit(X, y)
+sk = GradientBoostingRegressor(loss="squared_error", n_estimators=100, learning_rate=0.1,
+                               max_depth=3, min_samples_leaf=5, random_state=0).fit(X, y)
+print(f"outliers: {out.sum()} de {len(y)}")
+print(f"F0 = {mio.F0:.4f}   (scikit-learn: {sk.init_.constant_.ravel()[0]:.4f})")
+print(f"máx |F_mio - F_sklearn| en 501 puntos: {np.max(np.abs(mio.predict(Xg) - sk.predict(Xg))):.1e}")
+```
+
+The maximum difference is on the order of $10^{-15}$: all 100 trees are identical, split by split, and all that remains is rounding from summing in a different order. The gain `_best_split` uses is scikit-learn's (its `friedman_mse` criterion): $(n_R S_L - n_L S_R)^2/(n_L n_R) = n_L n_R(\bar r_L - \bar r_R)^2$, which is $n$ times the reduction in sum of squares $\frac{n_L n_R}{n}(\bar r_L - \bar r_R)^2$ and thus chooses the same splits.
+
+Now the other losses. For absolute and quantile we use the “inverted_cdf” quantile (the smallest value $v$ with $\hat F_n(v) \ge \tau$), scikit-learn's convention for leaf values; with an even number of points, the “median” is the lower of the two central values.
+
+```python run title="Four regression losses versus scikit-learn"
+from scipy.optimize import brentq
+from scipy.stats import norm
+import matplotlib.pyplot as plt
+
+def q_low(v, q):
+    """Cuantil «inverted_cdf»: el menor valor con F_n >= q (la mediana inferior si q = 0.5)."""
+    return np.quantile(v, q, method="inverted_cdf")
+
+class AbsoluteLoss:
+    def init(self, y):
+        return np.median(y)
+
+    def negative_gradient(self, y, F):
+        return np.sign(y - F)
+
+    def update_leaf(self, y, F, r):
+        return q_low(y - F, 0.5)           # la mediana de los residuos, no la media de los signos
+
+class QuantileLoss:
+    def __init__(self, tau):
+        self.tau = tau
+
+    def init(self, y):
+        return np.percentile(y, 100 * self.tau)
+
+    def negative_gradient(self, y, F):
+        return np.where(y >= F, self.tau, self.tau - 1.0)
+
+    def update_leaf(self, y, F, r):
+        return q_low(y - F, self.tau)
+
+class HuberLossRef:
+    """Versión de referencia; en el ejercicio de código la escribes tú."""
+    def __init__(self, alpha=0.9):
+        self.alpha = alpha
+
+    def init(self, y):
+        return np.median(y)
+
+    def negative_gradient(self, y, F):
+        d = y - F
+        self.delta = q_low(np.abs(d), self.alpha)
+        return np.where(np.abs(d) <= self.delta, d, self.delta * np.sign(d))
+
+    def update_leaf(self, y, F, r):
+        d = y - F
+        med = q_low(d, 0.5)
+        return med + np.mean(np.sign(d - med) * np.minimum(self.delta, np.abs(d - med)))
+
+# objetivo poblacional de cada pérdida para este ruido: f(x) + c
+u = (np.arange(4000) + 0.5) / 4000
+cdf = lambda c: 0.88 * norm.cdf(c / 0.25) + 0.12 * norm.cdf((c - 2.5 - 1.5 * u) / 0.25).mean()
+c_q = lambda tau: brentq(lambda c: cdf(c) - tau, -3, 6)
+objetivo = {"L2": 0.12 * 3.25, "L1": c_q(0.5), "Huber": np.nan, "cuantil 0.75": c_q(0.75)}
+
+casos = [("L2", SquaredLoss(), dict(loss="squared_error")),
+         ("L1", AbsoluteLoss(), dict(loss="absolute_error")),
+         ("Huber", HuberLossRef(0.9), dict(loss="huber", alpha=0.9)),
+         ("cuantil 0.75", QuantileLoss(0.75), dict(loss="quantile", alpha=0.75))]
+fg = f(Xg.ravel())
+print(f"{'pérdida':13s} {'máx dif. con sklearn':>21s} {'media de F - f':>15s} {'c poblacional':>14s} {'por debajo':>11s}")
+ajustes = {}
+for nombre, loss, kw in casos:
+    mio = GBM(loss, 100, 0.1, 3, min_samples_leaf=5).fit(X, y)
+    sk = GradientBoostingRegressor(n_estimators=100, learning_rate=0.1, max_depth=3, min_samples_leaf=5,
+                                   random_state=0, **kw).fit(X, y)
+    Fg = mio.predict(Xg)
+    ajustes[nombre] = Fg
+    debajo = np.mean(y < mio.predict(X))
+    print(f"{nombre:13s} {np.max(np.abs(Fg - sk.predict(Xg))):21.1e} {np.mean(Fg - fg):15.3f} "
+          f"{objetivo[nombre]:14.3f} {debajo:11.1%}")
+
+plt.figure(figsize=(7, 3.6))
+plt.scatter(X[~out, 0], y[~out], s=10, color="C0", label="datos")
+plt.scatter(X[out, 0], y[out], s=18, facecolors="none", edgecolors="C0", label="contaminados")
+plt.plot(Xg[:, 0], fg, "k--", lw=1, label="f")
+for nombre, Fg in ajustes.items():
+    plt.plot(Xg[:, 0], Fg, lw=1.6, label=nombre)
+plt.legend(ncol=3, fontsize=8); plt.ylim(-1.6, 4.6); plt.show()
+```
+
+All four match scikit-learn up to rounding. The other columns say what each estimates. L2 shifts $0.211$ above $f$, less than the population $0.390$: this sample has only 13 contaminated out of 200 (6.5%, not 12%), and $0.065 \cdot 3.25 \approx 0.21$, so L2 estimates the mean **of this sample** well. L1 hugs $f$ ($-0.006$), leaving 48.5% of points below. Huber stays at $0.037$. Quantile with $\tau = 0.75$ shifts $0.253$, close to the population quantile ($0.262$), with 76.5% of points below.
+
+<Note>
+We deliberately used $\tau = 0.75$ and `min_samples_leaf=5`. With quantile and absolute loss pseudo-residuals take only two values, so many partitions tie exactly in gain; with $\tau = 0.75$ the values $0.75$ and $-0.25$ are exact in binary and ties break as in scikit-learn. With $\tau = 0.9$ sums of $0.9$ and $-0.1$ accumulate different rounding errors in each implementation, deciding ties differently: both models are equally valid but no longer identical. For the same reason, with multiple variables and L1 scikit-learn breaks ties between variables with a random permutation (`random_state`). Finally, without `min_samples_leaf` small pure nodes appear (all pseudo-residuals equal), whose impurity, computed by summing in another order, may be on the order of $10^{-16}$ instead of 0: one implementation splits them and the other does not. With `min_samples_leaf=5` this does not happen on these data.
+</Note>
+
+Finally, classification. We compare with `decision_function` of `GradientBoostingClassifier`, which returns $F$ as log-odds.
+
+```python run title="Binomial deviance versus GradientBoostingClassifier"
+from sklearn.ensemble import GradientBoostingClassifier
+
+class BinomialDeviance:
+    """Deviance binomial con F en log-odds: l(y, F) = log(1 + e^F) - y F, con y en {0, 1}."""
+    def init(self, y):
+        p = y.mean()
+        return np.log(p / (1 - p))
+
+    def negative_gradient(self, y, F):
+        return y - 1 / (1 + np.exp(-F))
+
+    def update_leaf(self, y, F, r):
+        p = y - r                                   # r = y - p
+        den = np.sum(p * (1 - p))
+        return 0.0 if abs(den) < 1e-150 else r.sum() / den      # un paso de Newton
+
+def deviance(y, F):
+    return np.mean(np.logaddexp(0, F) - y * F)
+
+xc = rng.uniform(0, 1, 400).astype(np.float32).astype(float).reshape(-1, 1)
+pc = 1 / (1 + np.exp(-3 * np.sin(2 * np.pi * xc[:, 0])))
+yc = (rng.uniform(size=400) < pc).astype(float)
+
+mio = GBM(BinomialDeviance(), 100, 0.1, 3, min_samples_leaf=5).fit(xc, yc)
+sk = GradientBoostingClassifier(n_estimators=100, learning_rate=0.1, max_depth=3, min_samples_leaf=5,
+                                random_state=0).fit(xc, yc)
+print(f"F0 = {mio.F0:.4f} = log-odds de la prevalencia {yc.mean():.3f}")
+print(f"máx |F_mio - decision_function| en 501 puntos: {np.max(np.abs(mio.predict(Xg) - sk.decision_function(Xg))):.1e}")
+
+# la pérdida de entrenamiento a lo largo de las iteraciones
+F = np.full(len(yc), mio.F0)
+dev = [deviance(yc, F)]
+for t in mio.trees:
+    F = F + mio.nu * t.predict(xc)
+    dev.append(deviance(yc, F))
+dev = np.array(dev)
+print(f"deviance de entrenamiento: {dev[0]:.4f} -> {dev[10]:.4f} (m=10) -> {dev[-1]:.4f} (m=100); "
+      f"¿monótona? {bool(np.all(np.diff(dev) <= 1e-12))}")
+pg = 1 / (1 + np.exp(-3 * np.sin(2 * np.pi * Xg[:, 0])))
+print(f"error medio |p_hat - p| en la rejilla: {np.mean(np.abs(1 / (1 + np.exp(-mio.predict(Xg))) - pg)):.3f}")
+```
+
+Again identical. Training deviance falls monotonically from $0.6923$ (the constant's, nearly $\log 2$ because prevalence is $0.52$) to $0.3133$, although the Newton step does not guarantee monotonicity in general.
+
+## The library version
+
+scikit-learn has two families. `GradientBoostingRegressor` and `GradientBoostingClassifier` are Friedman's algorithm as-is (what you just reproduced), with `subsample`, `validation_fraction` and `n_iter_no_change`. `HistGradientBoostingRegressor` and `HistGradientBoostingClassifier` discretize each variable into at most 255 bins before training and search splits over histograms, like LightGBM; they are much faster with lots of data and you will study them in <Ref to="m11-l19">LightGBM and CatBoost</Ref>.
+
+To see overfitting we need noise to overfit: a `make_classification` problem where 15% of labels have been replaced with random labels (`flip_y`). `staged_decision_function` obtains $F_m$ on test for every $m$ from one training run.
+
+```python run title="Error versus iterations with staged_decision_function"
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.datasets import make_classification
+from sklearn.ensemble import GradientBoostingClassifier
+
+# Clasificación con un 15 % de etiquetas al azar (flip_y): hay ruido que sobreajustar.
+X, y = make_classification(n_samples=3800, n_features=10, n_informative=5, n_redundant=2,
+                           flip_y=0.15, class_sep=0.8, random_state=1)
+Xtr, ytr, Xte, yte = X[:800], y[:800], X[800:], y[800:]
+
+def curvas_test(modelo, X, y):
+    """Deviance (log-loss) y error de test tras cada iteración, a partir de F_m en log-odds."""
+    dev, err = [], []
+    for F in modelo.staged_decision_function(X):
+        F = F.ravel()
+        dev.append(np.mean(np.logaddexp(0, F) - y * F))
+        err.append(np.mean((F > 0) != y))
+    return np.array(dev), np.array(err)
+
+curvas = {}
+for nu in (0.5, 0.1):
+    gb = GradientBoostingClassifier(n_estimators=200, learning_rate=nu, max_depth=3, random_state=0).fit(Xtr, ytr)
+    dev, err = curvas_test(gb, Xte, yte)
+    curvas[nu] = (dev, err)
+    print(f"nu = {nu}: deviance de test mínima {dev.min():.4f} en m = {dev.argmin() + 1}, en m = 200 {dev[-1]:.4f};"
+          f"  error mínimo {err.min():.3f} en m = {err.argmin() + 1}, en m = 200 {err[-1]:.3f}")
+
+fig, ax = plt.subplots(1, 2, figsize=(8, 3))
+for nu, (dev, err) in curvas.items():
+    ax[0].plot(np.arange(1, 201), dev, label=f"ν = {nu}")
+    ax[1].plot(np.arange(1, 201), err, label=f"ν = {nu}")
+ax[0].set_title("deviance de test"); ax[1].set_title("error de clasificación de test")
+for a in ax:
+    a.set_xlabel("m"); a.legend()
+plt.tight_layout(); plt.show()
+```
+
+With $\nu = 0.5$ test deviance bottoms out at iteration 9 (0.4970) and by iteration 200 has risen to 0.8274; with $\nu = 0.1$ the minimum is better (0.4863, at 78) and subsequent deterioration much slower. But look at classification error: with $\nu = 0.5$ its minimum comes at iteration 164, long after the deviance minimum. Friedman noted this phenomenon in 2001: classification error depends only on the **sign** of $F$, while deviance also depends on its **magnitude**. When overfitting, the model inflates $\abs{F}$ (becomes overconfident) without spoiling the sign. If you will use probabilities (for <Ref to="m11-l21">calibration</Ref>, costs or ranking), monitor deviance, not accuracy.
+
+Now automatic early stopping. Both families set aside a fraction of training data as validation (`validation_fraction`, stratified in classification) and stop when validation loss has not improved for `n_iter_no_change` iterations. In `HistGradientBoosting*`, `early_stopping='auto'` enables it only with more than 10,000 examples; here we force it.
+
+```python run title="Early stopping: validation_fraction and n_iter_no_change"
+from sklearn.ensemble import HistGradientBoostingClassifier
+
+def deviance(modelo, X, y):
+    F = modelo.decision_function(X).ravel()
+    return np.mean(np.logaddexp(0, F) - y * F)
+
+for paciencia in (10, 50):
+    gb_es = GradientBoostingClassifier(n_estimators=1000, learning_rate=0.1, max_depth=3, validation_fraction=0.2,
+                                       n_iter_no_change=paciencia, random_state=0).fit(Xtr, ytr)
+    print(f"GradientBoostingClassifier, paciencia {paciencia}: para en {gb_es.n_estimators_} árboles; "
+          f"deviance de test {deviance(gb_es, Xte, yte):.4f}")
+hgb = HistGradientBoostingClassifier(max_iter=1000, learning_rate=0.1, early_stopping=True,
+                                     validation_fraction=0.2, n_iter_no_change=10, random_state=0).fit(Xtr, ytr)
+print(f"HistGradientBoostingClassifier: para en {hgb.n_iter_} iteraciones; deviance de test {deviance(hgb, Xte, yte):.4f}")
+dev01 = curvas[0.1][0]
+print(f"mínimo mirando el test (no se puede hacer en la práctica): {dev01.min():.4f} en m = {dev01.argmin() + 1}")
+```
+
+With patience 10, `GradientBoostingClassifier` stops at 64 trees and achieves test deviance 0.4889, within 0.003 of the unattainable minimum 0.4863 (which requires looking at test and also trains with all 800 points, not 640). Patience 50 allows 121 trees and improves nothing (0.4902): near the minimum the curve is nearly flat, and validation with only 160 points is too noisy to distinguish within that plateau. Patience trades computation against stopping too early; it is not fine regularization. `HistGradientBoostingClassifier` stops at 51 iterations with slightly worse deviance (0.5033): its default trees have up to 31 leaves, each iteration advances further and, with 640 points, overfits sooner.
+
+Finally, subsampling. With `subsample < 1`, scikit-learn also computes loss on points excluded from each subsample (`oob_scores_`), which looks like free validation.
+
+```python run title="Subsampling: three seeds and the out-of-bag estimate"
+mins = []
+for seed in range(3):
+    gs = GradientBoostingClassifier(n_estimators=200, learning_rate=0.1, max_depth=3, subsample=0.5,
+                                    random_state=seed).fit(Xtr, ytr)
+    dev_s, _ = curvas_test(gs, Xte, yte)
+    mins.append(dev_s.min())
+    if seed == 0:
+        m_oob = int(np.argmin(gs.oob_scores_)) + 1
+        print(f"semilla 0: mínimo de test en m = {dev_s.argmin() + 1}; el OOB elige m = {m_oob}, "
+              f"con deviance de test {dev_s[m_oob - 1]:.4f}")
+print(f"subsample = 0.5: deviance de test mínima por semilla {np.round(mins, 4)}, media {np.mean(mins):.4f}")
+print(f"subsample = 1:   deviance de test mínima {dev01.min():.4f}")
+```
+
+On this problem subsampling improves minimum deviance in all three seeds (mean 0.4717 versus 0.4863), consistent with Friedman's small-sample findings. The out-of-bag estimate instead chooses $M = 198$ when the test minimum is at 68, paying for it (0.4997). The reason is structural: `oob_scores_[m]` is the loss of $F_m$ on points not used by tree $m$, but each point entered approximately half the previous trees, so $F_m$ has already seen them and their loss does not reflect overfitting. To choose $M$, use a real validation set.
+
+### The grid data
+
+The third interactive comes from this code, run outside the lesson with the same Pyodide as the cells (it takes about four minutes, too long for a cell):
+
+```python
+import json
+import numpy as np
+from sklearn.datasets import make_friedman1
+from sklearn.ensemble import GradientBoostingRegressor
+
+X, y = make_friedman1(n_samples=4500, noise=1.0, random_state=0)
+Xtr, ytr, Xva, yva, Xte, yte = X[:500], y[:500], X[500:2500], y[500:2500], X[2500:], y[2500:]
+NUS, DEPTHS, SUBS, MMAX = [1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01], [1, 2, 3, 5], [1.0, 0.5], 3000
+grid = np.unique(np.round(np.geomspace(1, MMAX, 70)).astype(int))     # M guardados, en escala logarítmica
+
+def staged_mse(model, X, y):
+    return np.array([np.mean((y - p) ** 2) for p in model.staged_predict(X)])
+
+runs = []
+for sub in SUBS:
+    for d in DEPTHS:
+        for nu in NUS:
+            gb = GradientBoostingRegressor(n_estimators=MMAX, learning_rate=nu, max_depth=d,
+                                           subsample=sub, random_state=0).fit(Xtr, ytr)
+            tr, va, te = staged_mse(gb, Xtr, ytr), staged_mse(gb, Xva, yva), staged_mse(gb, Xte, yte)
+            k, kt = int(np.argmin(va)), int(np.argmin(te))
+            k2 = int(np.argmax(va <= 1.02 * va[k]))            # primer M a menos del 2 % del mínimo
+            runs.append({"sub": sub, "depth": d, "nu": nu, "train": tr[grid - 1].round(4).tolist(),
+                         "val": va[grid - 1].round(4).tolist(), "test": te[grid - 1].round(4).tolist(),
+                         "bestM": k + 1, "bestVal": round(float(va[k]), 4), "testAtBest": round(float(te[k]), 4),
+                         "bestTestM": kt + 1, "M2": k2 + 1, "bestTest": round(float(te[kt]), 4)})
+json.dump({"nus": NUS, "depths": DEPTHS, "subsamples": SUBS, "M": grid.tolist(), "runs": runs},
+          open("grid.json", "w", encoding="utf-8"))
+```
+
+The following cell recomputes one row (depth 3, $\nu = 0.1$, with and without subsampling) so you can verify the interactive displays what the code produces.
+
+```python run title="One grid row, recomputed"
+from sklearn.datasets import make_friedman1
+from sklearn.ensemble import GradientBoostingRegressor
+
+Xf, yf = make_friedman1(n_samples=4500, noise=1.0, random_state=0)
+Xa, ya, Xv, yv, Xt, yt = Xf[:500], yf[:500], Xf[500:2500], yf[500:2500], Xf[2500:], yf[2500:]
+for sub in (1.0, 0.5):
+    g = GradientBoostingRegressor(n_estimators=600, learning_rate=0.1, max_depth=3, subsample=sub,
+                                  random_state=0).fit(Xa, ya)
+    va = np.array([np.mean((yv - p) ** 2) for p in g.staged_predict(Xv)])
+    te = np.array([np.mean((yt - p) ** 2) for p in g.staged_predict(Xt)])
+    k = int(va.argmin())
+    print(f"subsample = {sub}: M* = {k + 1}, ECM de validación {va[k]:.3f}, ECM de test en M* {te[k]:.3f}")
+```
+
+These are the interactive's readings for depth 3 and $\nu = 0.1$: without subsampling, $M^\star = 460$ and test MSE 2.661; with half the rows in each tree, $M^\star = 547$ and 2.371, 11% lower.
+
+## Common mistakes
+
+<Warning title="Reversing the pseudo-residual sign">
+The tree is fitted to the **negative** gradient, $r_i = -\partial\ell/\partial F$. With squared loss this is $y - F$; if you use gradient $F - y$ and add the tree, each step pushes in the wrong direction and training loss rises from the first iteration. Always check that training loss falls in the first steps.
+</Warning>
+
+<Warning title="Comparing learning rates with the same number of trees">
+“I tried $\nu = 0.01$ and it is worse than $\nu = 0.1$” with 100 trees in both cases says nothing: with $\nu = 0.01$ and 100 trees the model has barely left the constant. Compare each $\nu$ at its own optimal $M$, which early stopping finds automatically.
+</Warning>
+
+The other four common mistakes have already appeared where relevant: using the mean as an L1 leaf value, combining a high rate with many trees, choosing the number of trees using test, and forgetting initialization.
+
+## Exercises
+
+<ProofExercise id="l2-residuos-media" title="Squared loss: residuals and means" difficulty={1} statement="For loss $\ell(y, F) = \tfrac12(y - F)^2$, pseudo-residuals are ordinary residuals $y_i - F_{m-1}(\vb{x}_i)$ and each leaf's optimal value is its residual mean." setup="Fix stage $m$ and a leaf $R_j$ with $N_j$ points. Write $F_i = F_{m-1}(\vb{x}_i)$ and $u_i = y_i - F_i$." steps={[
+  { prompt: String.raw`What is pseudo-residual $r_{im}$?`, options: [String.raw`$r_{im} = -\partial\ell/\partial F = -\big(-(y_i - F_i)\big) = y_i - F_i = u_i$.`, String.raw`$r_{im} = \partial\ell/\partial F = y_i - F_i$.`, String.raw`$r_{im} = \tfrac12(y_i - F_i)^2$, the loss at the point.`], answer: 0, optionNotes: [String.raw`Correct: the derivative of $\tfrac12(y - F)^2$ with respect to $F$ is $-(y - F)$, and the pseudo-residual is its opposite.`, String.raw`The final result is right but the route is wrong: $\partial\ell/\partial F = -(y - F) = F - y$. With the wrong sign here, an asymmetric loss (quantile) would give the opposite direction.`, "That is the loss, not its gradient. The tree needs a signed direction of change in $F$, while loss is always nonnegative."] },
+  { prompt: String.raw`What problem defines the optimal leaf value $\gamma_j$?`, options: [String.raw`$\gamma_j = \argmin_\gamma \sum_{i \in R_j} \tfrac12(u_i - \gamma)^2$, because $y_i - (F_i + \gamma) = u_i - \gamma$.`, String.raw`$\gamma_j = \argmin_\gamma \sum_{i \in R_j} \tfrac12(y_i - \gamma)^2$.`, String.raw`$\gamma_j = \argmin_\gamma \sum_{i=1}^n \tfrac12(u_i - \gamma)^2$.`], answer: 0, optionNotes: ["Correct: the leaf is added to the current model, so residuals are what is fitted.", String.raw`That ignores $F_{m-1}$: it would fit $y$ from scratch in each leaf as if the previous model did not exist.`, String.raw`The sum is only over leaf $R_j$: each leaf has its own $\gamma_j$. Summing over all points would give one value for the whole tree.`] },
+  { prompt: "How do you solve it?", options: [String.raw`Differentiate and set to zero: $-\sum_{i \in R_j}(u_i - \gamma) = 0 \Rightarrow \gamma_j = \frac{1}{N_j}\sum_{i \in R_j} u_i$; the second derivative is $N_j > 0$, so this is the minimum.`, String.raw`Differentiate and set to zero: $\sum_{i \in R_j}(u_i - \gamma)^2 = 0$, so $\gamma = u_i$ for every $i$.`, String.raw`Since loss is convex, the minimum is the median of $u_i$.`], answer: 0, optionNotes: ["Correct. And this is exactly the value already set by the least-squares tree fitted to $r_i = u_i$, so the leaf optimization step changes nothing.", "That sets the function to zero, not its derivative. It would have a solution only if all residuals in the leaf were equal.", "Convexity says the minimum is unique, not where it lies. The median minimizes the sum of absolute values, not squares."] }
+]} conclusion="With squared loss, gradient boosting reduces to fitting a tree to residuals and adding it shrunk by $\nu$: Friedman's LS_Boost." />
+
+<ProofExercise id="newton-deviance" title="Binomial deviance: pseudo-residuals and Newton step" difficulty={2} statement="For binomial deviance $\ell(y, F) = \log(1 + e^F) - yF$ with $y \in \{0, 1\}$ and $F$ in log-odds, pseudo-residuals are $r_i = y_i - p_i$ with $p_i = \sigmoid(F_i)$, and a Newton step from $\gamma = 0$ for leaf value $R_j$ is $\gamma_j = \sum_{i \in R_j} r_i / \sum_{i \in R_j} p_i(1 - p_i)$." setup="Write $\sigma(F) = 1/(1 + e^{-F})$ and $L_j(\gamma) = \sum_{i \in R_j}\ell(y_i, F_i + \gamma)$." steps={[
+  { prompt: String.raw`What is $\partial\ell/\partial F$?`, options: [String.raw`$\dfrac{e^F}{1 + e^F} - y = \sigma(F) - y$, so $r_i = y_i - p_i$.`, String.raw`$\dfrac{1}{1 + e^F} - y$, so $r_i = y_i - (1 - p_i)$.`, String.raw`$\sigma(F)\big(1 - \sigma(F)\big) - y$.`], answer: 0, optionNotes: [String.raw`Correct: $\frac{d}{dF}\log(1 + e^F) = \frac{e^F}{1 + e^F} = \frac{1}{1 + e^{-F}}$.`, String.raw`The derivative of $\log(1 + e^F)$ is $e^F/(1 + e^F)$, not $1/(1 + e^F)$: you differentiated as if it were $\log(1 + e^{-F})$.`, String.raw`$\sigma(1 - \sigma)$ is the derivative of $\sigma$, which appears in the second derivative of $\ell$, not the first.`] },
+  { prompt: String.raw`What is $L_j''(\gamma)$?`, options: [String.raw`$\sum_{i \in R_j}\sigma(F_i + \gamma)\big(1 - \sigma(F_i + \gamma)\big)$, which at $\gamma = 0$ is $\sum_{i \in R_j} p_i(1 - p_i)$.`, String.raw`$\sum_{i \in R_j} (y_i - p_i)^2$.`, String.raw`$N_j$, the number of points in the leaf, as with squared loss.`], answer: 0, optionNotes: [String.raw`Correct: differentiating $\sigma(F + \gamma) - y$ with respect to $\gamma$ gives $\sigma'(F + \gamma) = \sigma(1 - \sigma)$, and $y$ disappears.`, String.raw`That is the squared gradient (appearing in empirical Fisher information), not the second derivative. They coincide in expectation under the model, but not pointwise.`, String.raw`Only with squared loss is the second derivative 1 per point. Here it depends on $p_i$ and is small where the model is already confident.`] },
+  { prompt: String.raw`What is the Newton step from $\gamma = 0$?`, options: [String.raw`$\gamma_j = -L_j'(0)/L_j''(0) = \sum_{i \in R_j}(y_i - p_i) \big/ \sum_{i \in R_j} p_i(1 - p_i)$.`, String.raw`$\gamma_j = L_j'(0)/L_j''(0) = \sum_{i \in R_j}(p_i - y_i) \big/ \sum_{i \in R_j} p_i(1 - p_i)$.`, String.raw`$\gamma_j = -L_j'(0) = \sum_{i \in R_j}(y_i - p_i)$.`], answer: 0, optionNotes: [String.raw`Correct: $L_j'(0) = \sum(p_i - y_i) = -\sum r_i$ and Newton is $\gamma = -L'/L''$.`, String.raw`Newton's minus sign is missing: $\gamma = 0 - L'(0)/L''(0)$. With your formula, if all points in the leaf are class 1, the step would lower their log-odds.`, String.raw`That is a gradient step with rate 1, without curvature scaling. In a leaf with $p_i \approx 0.99$ the curvature is $\approx 0.01$ per point and the Newton step is 100 times larger.`] }
+]} conclusion="The leaf value is the sum of pseudo-residuals divided by the sum of curvatures. XGBoost generalizes this to any twice-differentiable loss and also uses it to choose splits." />
+
+<NumericExercise id="mediana-hoja-l1" title="An L1 leaf value" difficulty={1} question="Gradient boosting with absolute loss. Residuals $y_i - F_{m-1}(\vb{x}_i)$ of the five points in a leaf are $(-3, -1, 0, 2, 10)$. What is the leaf's optimal value $\gamma$ (before multiplying by $\nu$)?" answer={0} hints={[String.raw`The optimal value minimizes $\sum_i \lvert u_i - \gamma \rvert$ over leaf points.`, "Which statistic minimizes a sum of absolute distances?"]} solution="$\gamma = \argmin_\gamma \sum_i \abs{u_i - \gamma}$, the median of residuals: sorted, $-3, -1, 0, 2, 10$, the middle value is $0$. The outlier $10$ does not move the leaf: if it were $1000$, the value would still be $0$. The mean, $1.6$, would be pulled along." commonMistakes={{ "1.6": "That is the mean of residuals: optimal for squared loss, not absolute loss.", "0.16": String.raw`That is the mean multiplied by $\nu = 0.1$: besides using the wrong statistic, the question asks for the value before shrinkage.`, "2": "You took the median of absolute values, or the value above the center. The median of $(-3, -1, 0, 2, 10)$ is the third, $0$." }} />
+
+<NumericExercise id="cuantil-hoja" title="A leaf value with quantile loss" difficulty={2} question="With pinball loss $\tau = 0.75$, residuals of seven points in a leaf are $(-2, -1, 0.5, 1, 3, 4, 8)$. What is the optimal leaf value $\gamma$?" answer={4} hints={[String.raw`The optimal value minimizes $\sum_i \rho_\tau(u_i - \gamma)$, a convex piecewise-linear function of $\gamma$: see how its slope changes crossing each residual.`, String.raw`Find the smallest $\gamma$ in the list leaving at least fraction $\tau$ of points at or below it.`]} solution="The right derivative of $\sum_i\rho_\tau(u_i - \gamma)$ is $\#\{u_i \le \gamma\} - \tau N$. With $N = 7$, $\tau N = 5.25$: the derivative changes from negative to positive when $\#\{u_i \le \gamma\}$ exceeds $5.25$, at the sixth sorted value, $\gamma = 4$. Since $\tau N$ is not an integer, the minimizer is unique." commonMistakes={{ "3": String.raw`That is the fifth value: it leaves $5/7 \approx 0.71 < 0.75$ of points at or below. The sixth is needed.`, "1": String.raw`That is the median, optimal with $\tau = 0.5$.`, "1.9285714286": "That is the mean: optimal for squared loss." }} />
+
+<NumericExercise id="newton-hoja" title="A Newton step in a leaf" difficulty={2} question="Classification with binomial deviance. A leaf contains four points with labels $(1, 1, 0, 1)$ and the current model gives $F = 0$ (probability $0.5$) to all four. What value $\gamma$ does Friedman's Newton step assign to the leaf?" answer={1} hints={["With $p_i = 0.5$, pseudo-residuals are $y_i - 0.5$ and each point's curvature is $p_i(1 - p_i)$."]} solution="$r = (0.5, 0.5, -0.5, 0.5)$, summing to $1$, and $\sum p_i(1 - p_i) = 4 \cdot 0.25 = 1$, so $\gamma = 1$. The exact optimum is $\gamma$ with $\sigma(\gamma) = 3/4$ (the proportion of ones in the leaf), $\gamma^\star = \log 3 \approx 1.0986$: the Newton step falls 9% short. Since the step is then multiplied by $\nu$ and subsequent iterations correct the remainder, the difference hardly matters." commonMistakes={{ "1.0986122887": String.raw`That is the exact optimum $\log 3$. One Newton step from $\gamma = 0$ gives something else.`, "0.25": "You divided the sum of pseudo-residuals by the number of points: that is the mean of $r_i$, what the tree would predict, not the Newton step.", "4": "You divided by $p(1 - p) = 0.25$ for one point instead of summing the curvatures of all four." }} />
+
+<CodeExercise id="huber-loss" title="Huber loss for GBM" difficulty={3} prompt="Implement the class `HuberLoss(alpha)` with the three methods used by the lesson's `GBM`. `init(y)` returns the median of `y` (`np.median`). `negative_gradient(y, F)` computes residuals `d = y - F`, stores in `self.delta` the `alpha` quantile of `|d|` using scikit-learn's convention (`np.quantile(..., method='inverted_cdf')`) and returns residuals clipped to `[-delta, delta]`. `update_leaf(y, F, r)` receives points in a leaf and returns Friedman's approximation to the optimal value: the lower median `med` of the leaf's `y - F` residuals (0.5 quantile using `inverted_cdf`) plus the mean of `sign(d - med) * min(delta, |d - med|)`, using `delta` from the last call to `negative_gradient`. Tests compare boosting built with your class and scikit-learn trees against `GradientBoostingRegressor(loss='huber')`." starter={`import numpy as np
+
+class HuberLoss:
+    def __init__(self, alpha=0.9):
+        self.alpha = alpha
+        self.delta = None
+
+    def init(self, y):
+        return np.mean(y)
+
+    def negative_gradient(self, y, F):
+        # tu código: residuos, delta (cuantil alpha de |residuos|), residuos recortados
+        return y - F
+
+    def update_leaf(self, y, F, r):
+        # tu código: mediana inferior de los residuos más la media de las desviaciones recortadas
+        return np.mean(r)`} tests={`import numpy as np
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.tree import DecisionTreeRegressor
+
+def _datos(seed=3, n=240):
+    g = np.random.default_rng(seed)
+    x = g.uniform(0, 1, n).astype(np.float32).astype(float)
+    y = np.sin(2 * np.pi * x) + 0.3 * g.standard_t(2, n)
+    return x.reshape(-1, 1), y
+
+def test_gradiente():
+    "Pseudo-residuos recortados y delta como cuantil alpha (inverted_cdf)"
+    L = HuberLoss(0.8)
+    y = np.array([0.0, 1.0, 2.0, 3.0, 10.0])
+    F = np.zeros(5)
+    r = L.negative_gradient(y, F)
+    assert abs(L.delta - 3.0) < 1e-12, f"delta debe ser 3.0 (cuantil 0.8 inverted_cdf de |y - F|), es {L.delta}"
+    assert np.allclose(r, [0, 1, 2, 3, 3]), f"pseudo-residuos esperados [0, 1, 2, 3, 3], obtuve {r}"
+    r2 = L.negative_gradient(-y, F)
+    assert np.allclose(r2, [0, -1, -2, -3, -3]), f"con residuos negativos el recorte es simétrico: {r2}"
+
+def test_init():
+    "F0 es la mediana"
+    assert abs(HuberLoss().init(np.array([1.0, 2.0, 7.0, 100.0])) - 4.5) < 1e-12, "init debe devolver np.median(y)"
+
+def test_hoja():
+    "Valor de hoja de Friedman: mediana más media de desviaciones recortadas"
+    L = HuberLoss(0.5)
+    L.delta = 1.0
+    y = np.array([0.0, 0.5, 1.0, 1.5, 6.0, 7.0])
+    F = np.zeros(6)
+    got = L.update_leaf(y, F, None)
+    # mediana inferior 1.0; desviaciones (-1, -0.5, 0, 0.5, 5, 6) recortadas a (-1, -0.5, 0, 0.5, 1, 1): media 1/6
+    assert abs(got - (1.0 + 1.0 / 6)) < 1e-12, f"esperaba {1 + 1/6:.6f}, obtuve {got}"
+
+def test_contra_sklearn():
+    "Un boosting con tu clase reproduce GradientBoostingRegressor(loss='huber')"
+    X, y = _datos()
+    L = HuberLoss(0.9)
+    F = np.full(len(y), L.init(y))
+    sk = GradientBoostingRegressor(loss="huber", alpha=0.9, n_estimators=40, learning_rate=0.1, max_depth=2,
+                                   min_samples_leaf=5, random_state=0).fit(X, y)
+    for m in range(40):
+        r = L.negative_gradient(y, F)
+        t = DecisionTreeRegressor(max_depth=2, min_samples_leaf=5, random_state=0).fit(X, r)
+        hoja = t.apply(X)
+        paso = np.zeros(len(y))
+        for h in np.unique(hoja):
+            s = hoja == h
+            paso[s] = L.update_leaf(y[s], F[s], r[s])
+        F = F + 0.1 * paso
+    dif = np.max(np.abs(F - sk.predict(X)))
+    assert dif < 1e-9, f"diferencia máxima con scikit-learn {dif:.2e}"
+`} solution={`import numpy as np
+
+class HuberLoss:
+    def __init__(self, alpha=0.9):
+        self.alpha = alpha
+        self.delta = None
+
+    def init(self, y):
+        return np.median(y)
+
+    def negative_gradient(self, y, F):
+        d = y - F
+        self.delta = np.quantile(np.abs(d), self.alpha, method="inverted_cdf")
+        return np.where(np.abs(d) <= self.delta, d, self.delta * np.sign(d))
+
+    def update_leaf(self, y, F, r):
+        d = y - F
+        med = np.quantile(d, 0.5, method="inverted_cdf")
+        return med + np.mean(np.sign(d - med) * np.minimum(self.delta, np.abs(d - med)))`} hints={["`np.quantile(np.abs(d), alpha, method='inverted_cdf')` gives the threshold; `np.clip(d, -delta, delta)` clips the residuals.", "In `update_leaf` do not use `r`: you need the actual residuals, `y - F`, for the median and deviations."]} />
+
+<Quiz id="nu-entre-10" title="One-tenth the rate" difficulty={1} question="You have well-tuned gradient boosting with $\nu = 0.1$ and $M = 300$ trees chosen by early stopping. You switch to $\nu = 0.01$. What do you do with the number of trees to obtain a comparable model?" options={["Divide it by 10: 30 trees.", "Multiply it by 10 or slightly more: about 3,000 or more, and let early stopping decide.", "Leave it unchanged: tree count and rate are independent.", "Square it: 90,000 trees."]} answer={1} optionNotes={[String.raw`The reverse: with steps ten times smaller you need more steps, not fewer. With 30 trees of size $0.01$ the model has barely moved from $F_0$.`, String.raw`Correct. What remains approximately constant is product $\nu M$: in Friedman's table, dividing $\nu$ by 8.3 (0.25 to 0.03) multiplied optimal $M$ by 11; in the interactive, the first $M$ within 2% of the minimum satisfies $18 \le \nu M \le 25$ in all good depth-3 rows.`, String.raw`Product $\nu M$ determines how far the model has advanced. With the same $M$ and $\nu$ ten times smaller, the model is far short of its optimal fit.`, String.raw`The relationship is approximately linear, not quadratic: the total path length $\nu M$ is what remains constant.`]} explanation="Lowering $\nu$ costs computation (proportional to $M$) and usually yields a slightly better model, with diminishing returns. Friedman's recipe: set $M$ as large as you can afford and tune $\nu$ so the validation minimum is near that $M$." />
+
+<Quiz id="l1-que-ve" title="What the tree sees with L1" difficulty={2} question="Gradient boosting with absolute loss. A point in a leaf has residual changing from $+2$ to $+200$ due to a recording error. What changes in that iteration?" options={["The tree's chosen split may change because its pseudo-residual grows from 2 to 200.", "Nothing: neither the pseudo-residual (still $+1$) nor the leaf median changes if the point was already above it.", "The leaf value increases because the mean of leaf residuals grows greatly.", String.raw`The clipping value $\delta$ is recalculated and absorbs the outlier.`]} answer={1} optionNotes={[String.raw`With L1 the tree sees $\operatorname{sign}(u_i)$, which is $+1$ in both cases. The partition does not notice the change.`, "Correct. The tree sees signs and the leaf uses the median; a point already above the median can move as far away as it likes without changing anything. That is L1 robustness in both phases of the algorithm.", "With L1 the leaf value is the median, not the mean. Using the mean is precisely the common mistake that destroys robustness.", String.raw`There is no $\delta$ in absolute loss: that is Huber. And Huber's $\delta$ is a quantile of absolute residuals, hardly moved by one point.`]} explanation="L1 robustness in gradient boosting has two parts: bounded pseudo-residuals (the tree does not chase the outlier) and robust leaf values (the median is not pulled along)." />
+
+<Quiz id="parada-test" title="Which number do you report?" difficulty={2} question="You train boosting with 2,000 trees and look at the error curve on your test set: the minimum is at $M = 640$, with error 0.231. On validation, the minimum is at $M = 590$. What do you do?" options={["Report 0.231 with $M = 640$: it is the best model I found.", "Keep $M = 590$ (chosen on validation) and report test error at $M = 590$, even if slightly greater than 0.231.", "Average the two: $M = 615$ and report test error there.", "Retrain with $M = 640$ on training and validation together and report 0.231."]} answer={1} optionNotes={["0.231 is the minimum of a noisy curve chosen by looking at test: it is biased downward and does not estimate a new model's error.", "Correct. Test is an honest estimate only if it has not influenced any decision. Error at $M = 590$ is what you can expect in production.", "Mixing test and validation information still uses test to choose: bias is smaller but does not disappear.", "Retraining with more data is reasonable, but $M = 640$ and 0.231 come from test: the reported number remains optimistic. If retraining, choose $M$ without looking at test (and adjust it to the new data quantity)."]} explanation="This is the common mistake of choosing tree count on test. In the grid interactive you can compare each row's test at $M^\star$ with the test minimum." />
+
+<Quiz id="monotonia" title="Does it always fall?" difficulty={3} question="Which statement about training loss $\hat{R}(F_m)$ of gradient boosting with trees is correct?" options={[String.raw`It is nonincreasing for absolute loss with $\nu \in (0, 1]$, because each leaf value is the exact minimizer and loss is convex.`, "It is strictly decreasing for any loss because the tree is always a descent direction.", String.raw`It can grow with squared loss if $\nu = 1$ because the step is too long.`, "It is nonincreasing for binomial deviance for the same reason as absolute loss."]} answer={0} optionNotes={[String.raw`Correct: by convexity, $\sum_i \ell(y_i, F_i + \nu\gamma) \le (1 - \nu)\sum_i \ell(y_i, F_i) + \nu\sum_i \ell(y_i, F_i + \gamma)$ on the leaf, and optimal $\gamma$ is at least as good as $\gamma = 0$.`, String.raw`Not strictly: if $\gamma_j$ are zero (e.g., with L1 in a leaf whose median residual is already 0), loss does not change. And for losses with approximate $\gamma$ even monotonicity is not guaranteed.`, String.raw`With squared loss $\gamma_j$ is the exact leaf minimizer, and $\nu = 1$ is exactly that optimal step: training loss cannot rise. The problem with $\nu = 1$ is overfitting, not training loss.`, String.raw`For deviance $\gamma_j$ is a Newton step, not the exact minimizer, and a Newton step can overshoot on a nonquadratic function. In practice deviance nearly always falls (as you saw in the cell), but it is not guaranteed.`]} explanation="Monotonicity requires two ingredients: convex loss and exact leaf values. When the value is approximate (Friedman's Huber, Newton for deviance), it is usual but not a theorem." />
+
+<Connection>
+The form $F_m = F_{m-1} + \nu h_m$ reappears in residual networks, where each <Ref to="m16.residual-block">residual block</Ref> computes $\vb{x}_{\ell+1} = \vb{x}_\ell + g_\ell(\vb{x}_\ell)$: a correction added to what was already there. The difference is that boosting freezes earlier terms and fits each to the current gradient, whereas a ResNet trains all blocks at once. This lesson's quantile loss underlies <Ref to="m26.quantile-forecast-pinball">probabilistic quantile forecasting</Ref> in time series, and credit-risk and quantitative-finance signal models use gradient boosting with trees as a baseline.
+</Connection>
+
+## Summary
+
+<KeyIdea>Gradient boosting is gradient descent in function space: at each stage a regression tree is fitted to pseudo-residuals (the negative loss gradient on the data), each leaf's value is set using the actual loss, and the tree is added shrunk by $\nu$.</KeyIdea>
+
+- Empirical loss only sees $F$ at the $n$ points; its gradient is a vector in $\R^n$ that does not generalize. The least-squares tree projects it onto piecewise-constant functions, and that projection is a descent direction: $\inner{g}{h}_n = -\norm{h}_n^2$.
+- Each loss contributes three pieces: $F_0$, pseudo-residuals and leaf value. Squared: residuals and means. Absolute: signs and medians. Huber: residuals clipped at the $\alpha$ quantile and one step from the median. Quantile: $\tau$ or $\tau - 1$ and the leaf's $\tau$ quantile. Binomial deviance: $y - p$ and a Newton step $\sum r / \sum p(1 - p)$.
+- $\nu$ and $M$ compensate (what matters is approximately $\nu M$), and small $\nu$ with enough trees gives better models, with diminishing returns. Depth sets interaction order: stumps give an additive model.
+- Subsampling without replacement each iteration reduces cost by a factor $f$ and, especially with few data and large trees, error, by decorrelating trees.
+- Tree count is chosen by early stopping on validation: training error always asks for more trees and test cannot be touched.

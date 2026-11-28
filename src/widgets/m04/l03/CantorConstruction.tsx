@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, Legend, RichText, LineChart, num, r2, useWidth, useNarrow } from '@/widgets/kit';
 
@@ -112,7 +114,8 @@ function build(kind: Kind) {
 
 const inRow = (row: [number, number][], x: number) => row.some(([a, b]) => x >= a - 1e-12 && x <= b + 1e-12);
 
-export default function CantorConstruction() {
+export default function CantorConstruction({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [kind, setKind] = useState<Kind>('classic');
   const [n, setN] = useState(5);
   const [pt, setPt] = useState<Pt>({ p: 1, q: 4 });
@@ -163,9 +166,9 @@ export default function CantorConstruction() {
   const fmtSmall = (v: number) => (v < 1e-3 ? v.toExponential(2).replace('e-', '·10⁻').replace('+', '') : num(v, 4));
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
-      hint="Sube el paso $n$ y arrastra el punto sobre el esquema (o elige uno). Con el conjunto clásico, el punto sobrevive justo si su expansión ternaria no necesita ningún 1."
+      hint={en?'Increase step $n$ and drag or select a point. For the classical set it survives exactly when its ternary expansion needs no 1.':'Sube el paso $n$ y arrastra el punto sobre el esquema (o elige uno). Con el conjunto clásico, el punto sobrevive justo si su expansión ternaria no necesita ningún 1.'}
       onReset={() => {
         setKind('classic');
         setN(5);
@@ -174,18 +177,18 @@ export default function CantorConstruction() {
       controls={
         <>
           <Segmented
-            label="Qué se elimina"
+            label={en?'What is removed':'Qué se elimina'}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'classic', label: 'tercio central' },
-              { value: 'fat', label: 'hueco $4^{-k}$ (Cantor gordo)' },
+              { value: 'classic', label: en?'middle third':'tercio central' },
+              { value: 'fat', label: en?'gap $4^{-k}$ (fat Cantor)':'hueco $4^{-k}$ (Cantor gordo)' },
             ]}
           />
-          <Slider label="Paso $n$" value={n} min={0} max={NMAX} step={1} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Punto $x$" value={pt.p / pt.q} min={0} max={1} step={1 / Q} onChange={(v) => setPt({ p: Math.round(v * Q), q: Q })} format={(v) => num(v, 4)} color="var(--viz-5)" />
+          <Slider label={en?'Step $n$':'Paso $n$'} value={n} min={0} max={NMAX} step={1} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en?'Point $x$':'Punto $x$'} value={pt.p / pt.q} min={0} max={1} step={1 / Q} onChange={(v) => setPt({ p: Math.round(v * Q), q: Q })} format={(v) => num(v, 4)} color="var(--viz-5)" />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>Puntos con nombre:</span>
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>{en?'Named points:':'Puntos con nombre:'}</span>
             {PRESETS.map((s) => (
               <Button key={s.label} onClick={() => setPt(s.pt)}>
                 {s.label}
@@ -196,16 +199,16 @@ export default function CantorConstruction() {
       }
       readouts={
         <>
-          <Readout label="intervalos en el paso $n$" value={`2^${n} = ${(2 ** n).toLocaleString('en-US').replace(/,/g, ' ')}`} />
-          <Readout label="longitud de cada uno" value={kind === 'classic' ? `3^−${n} = ${fmtSmall(pieceLen)}` : fmtSmall(pieceLen)} />
-          <Readout label="longitud total restante" value={kind === 'classic' ? `(2/3)^${n} = ${fmtSmall(len)}` : `1/2 + 2^−${n + 1} = ${num(len, 5)}`} emphasis />
-          <Readout label={`¿$x$ sobrevive al paso $${n}$?`} value={inC ? 'sí' : `no, sale en el paso ${outAt ?? '?'}`} color={inC ? 'var(--viz-3)' : 'var(--viz-8)'} />
+          <Readout label={en?'intervals at step $n$':'intervalos en el paso $n$'} value={`2^${n} = ${(2 ** n).toLocaleString('en-US').replace(/,/g, ' ')}`} />
+          <Readout label={en?'length of each':'longitud de cada uno'} value={kind === 'classic' ? `3^−${n} = ${fmtSmall(pieceLen)}` : fmtSmall(pieceLen)} />
+          <Readout label={en?'total remaining length':'longitud total restante'} value={kind === 'classic' ? `(2/3)^${n} = ${fmtSmall(len)}` : `1/2 + 2^−${n + 1} = ${num(len, 5)}`} emphasis />
+          <Readout label={en?`Does $x$ survive step $${n}$?`:`¿$x$ sobrevive al paso $${n}$?`} value={inC ? (en?'yes':'sí') : (en?`no, removed at step ${outAt ?? '?'}`:`no, sale en el paso ${outAt ?? '?'}`)} color={inC ? 'var(--viz-3)' : 'var(--viz-8)'} />
           <Callout tone={kind === 'classic' ? 'info' : 'warn'}>
             <RichText
               text={
                 kind === 'classic'
-                  ? 'La longitud $(2/3)^n \\to 0$: el conjunto de Cantor $C = \\bigcap_n C_n$ tiene medida $0$ por continuidad desde arriba, y sin embargo es no numerable.'
-                  : 'Aquí la longitud tiende a $1/2 > 0$: el conjunto que queda es igual de «agujereado» (cerrado, sin intervalos), pero su medida es positiva. Medida nula no es lo mismo que ser pequeño topológicamente.'
+                  ? (en?'Length $(2/3)^n \\to 0$: Cantor set $C = \\bigcap_n C_n$ has measure $0$ by continuity from above, yet is uncountable.':'La longitud $(2/3)^n \\to 0$: el conjunto de Cantor $C = \\bigcap_n C_n$ tiene medida $0$ por continuidad desde arriba, y sin embargo es no numerable.')
+                  : (en?'Here length tends to $1/2 > 0$: the remainder is equally full of gaps (closed, interval-free) but has positive measure. Null measure is not topological smallness.':'Aquí la longitud tiende a $1/2 > 0$: el conjunto que queda es igual de «agujereado» (cerrado, sin intervalos), pero su medida es positiva. Medida nula no es lo mismo que ser pequeño topológicamente.')
               }
             />
           </Callout>
@@ -220,7 +223,7 @@ export default function CantorConstruction() {
           viewBox={`0 0 ${W} ${svgH}`}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'ew-resize' }}
           role="img"
-          aria-label="Pasos de la construcción del conjunto de Cantor con un punto arrastrable"
+          aria-label={en?'Cantor construction steps with a draggable point':'Pasos de la construcción del conjunto de Cantor con un punto arrastrable'}
           onPointerDown={(e) => {
             (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
             move(e.clientX);
@@ -234,7 +237,7 @@ export default function CantorConstruction() {
             return (
               <g key={k}>
                 <text x={PL} y={r2(y - 4)} fontSize={10} fill="var(--ink-3)">
-                  {k === 0 ? 'paso 0: [0, 1]' : `paso ${k}`}
+                  {k === 0 ? (en?'step 0: [0, 1]':'paso 0: [0, 1]') : `${en?'step':'paso'} ${k}`}
                 </text>
                 <rect x={PL} y={y} width={iw} height={H} rx={2} fill="var(--line)" fillOpacity={0.35} />
                 {row.map(([a, b], i) => (
@@ -245,7 +248,7 @@ export default function CantorConstruction() {
           })}
           {n > ROWS && (
             <text x={W - PR} y={r2(top + (shownRows + 1) * rowH + 4)} textAnchor="end" fontSize={10.5} fill="var(--ink-3)">
-              el esquema se detiene en el paso {ROWS}: después los intervalos son casi invisibles
+              {en?'diagram stops at step':'el esquema se detiene en el paso'} {ROWS}: {en?'later intervals are nearly invisible':'después los intervalos son casi invisibles'}
             </text>
           )}
           {/* punto x */}
@@ -268,10 +271,10 @@ export default function CantorConstruction() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.8rem', marginTop: '0.4rem', alignItems: 'start' }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.25rem' }}>
-              <RichText text={kind === 'classic' ? `Expansión ternaria de $x = ${num(x, 4)}$ (regla de Cantor: $0$ o $2$ si se puede):` : `Con el hueco $4^{-k}$ no hay dígitos que leer. Se ve el paso en que $x$ cae en un hueco.`} />
+              <RichText text={kind === 'classic' ? en?`Ternary expansion of $x = ${num(x, 4)}$ (Cantor rule: $0$ or $2$ if possible):`:`Expansión ternaria de $x = ${num(x, 4)}$ (regla de Cantor: $0$ o $2$ si se puede):` : en?`With gap $4^{-k}$ there are no digits to read. The step where $x$ falls in a gap is shown.`:`Con el hueco $4^{-k}$ no hay dígitos que leer. Se ve el paso en que $x$ cae en un hueco.`} />
             </div>
             {kind === 'classic' && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, fontFamily: 'var(--font-mono)', fontSize: '0.95rem' }} aria-label="dígitos ternarios">
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, fontFamily: 'var(--font-mono)', fontSize: '0.95rem' }} aria-label={en?'ternary digits':'dígitos ternarios'}>
                 <span style={{ color: 'var(--ink-3)' }}>0.</span>
                 {digits.slice(0, SHOWN).map((d, i) => {
                   const after = firstOne !== null && i + 1 > firstOne;
@@ -302,9 +305,9 @@ export default function CantorConstruction() {
             {kind === 'classic' && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginTop: '0.35rem' }}>
                 {firstOne === null ? (
-                  <RichText text={`$x \\in C$. Sus dígitos $0/2$, leídos como $0/1$ en base 2, dan $y = ${num(binary?.value ?? 0, 6)}$. Esa correspondencia $x \\mapsto y$ cubre todo $[0, 1]$: por eso $C$ es no numerable.`} />
+                  <RichText text={en?`$x \\in C$. Its $0/2$ digits read as $0/1$ in base 2 give $y = ${num(binary?.value ?? 0, 6)}$. This map $x \\mapsto y$ covers $[0, 1]$, so $C$ is uncountable.`:`$x \\in C$. Sus dígitos $0/2$, leídos como $0/1$ en base 2, dan $y = ${num(binary?.value ?? 0, 6)}$. Esa correspondencia $x \\mapsto y$ cubre todo $[0, 1]$: por eso $C$ es no numerable.`} />
                 ) : (
-                  <RichText text={`El dígito $${firstOne}$-ésimo es forzosamente $1$: $x$ cae en el hueco del paso ${firstOne} y no está en $C$.`} />
+                  <RichText text={en?`Digit $${firstOne}$ must be $1$: $x$ falls in the gap at step ${firstOne} and is not in $C$.`:`El dígito $${firstOne}$-ésimo es forzosamente $1$: $x$ cae en el hueco del paso ${firstOne} y no está en $C$.`} />
                 )}
               </div>
             )}
@@ -315,20 +318,20 @@ export default function CantorConstruction() {
               marker={n}
               endDots={false}
               series={[
-                { name: 'tercio central: (2/3)ⁿ', points: classic.total.map((v, i) => [i, v] as [number, number]), color: 'var(--viz-1)' },
-                { name: 'Cantor gordo: 1/2 + 2⁻⁽ⁿ⁺¹⁾', points: fat.total.map((v, i) => [i, v] as [number, number]), color: 'var(--viz-2)' },
+                { name: en?'middle third: (2/3)ⁿ':'tercio central: (2/3)ⁿ', points: classic.total.map((v, i) => [i, v] as [number, number]), color: 'var(--viz-1)' },
+                { name: en?'fat Cantor: 1/2 + 2⁻⁽ⁿ⁺¹⁾':'Cantor gordo: 1/2 + 2⁻⁽ⁿ⁺¹⁾', points: fat.total.map((v, i) => [i, v] as [number, number]), color: 'var(--viz-2)' },
               ]}
-              x={{ label: 'paso n', domain: [0, NMAX] }}
-              y={{ label: 'longitud restante', domain: [0, 1] }}
+              x={{ label: en?'step n':'paso n', domain: [0, NMAX] }}
+              y={{ label: en?'remaining length':'longitud restante', domain: [0, 1] }}
             />
           </div>
         </div>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'intervalos que quedan', color: 'var(--viz-1)', kind: 'area' },
-              { label: 'el punto $x$', color: 'var(--viz-5)', kind: 'dot' },
-              { label: 'el punto ya eliminado', color: 'var(--viz-8)', kind: 'dot' },
+              { label: en?'remaining intervals':'intervalos que quedan', color: 'var(--viz-1)', kind: 'area' },
+              { label: en?'point $x$':'el punto $x$', color: 'var(--viz-5)', kind: 'dot' },
+              { label: en?'removed point':'el punto ya eliminado', color: 'var(--viz-8)', kind: 'dot' },
             ]}
           />
         </div>

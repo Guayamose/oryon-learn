@@ -119,7 +119,8 @@ const C_BAR = 'var(--viz-1)';
 const C_TRUE = 'var(--viz-3)';
 const C_GAP = 'var(--viz-8)';
 
-export default function TemperatureScaling() {
+export default function TemperatureScaling({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [l2, setL2] = useState(0);
@@ -153,7 +154,7 @@ export default function TemperatureScaling() {
   const clampY = (v: number) => Math.min(yMax * 1.5, v); // el marco recorta lo que sale por arriba
   const tTicks = [0.25, 0.5, 1, 2, 4, 8].map((v) => ({ v, label: String(v) }));
 
-  const status =
+  const status = english ? (Math.abs(Math.log(T / TSTAR)) < 0.03 ? { tone: 'good' as const, text: `$T = T^* = ${num(TSTAR, 2)}$: calibration NLL is minimal. Mean confidence (${pct(st.meanConf, 1)}) almost matches accuracy (${pct(ACC, 1)}).` } : T < TSTAR ? { tone: 'warn' as const, text: `At $T = ${num(T, 2)} < T^*$ the network remains overconfident: mean confidence ${pct(st.meanConf, 1)} versus accuracy ${pct(ACC, 1)}. The bars lie below the diagonal.` } : { tone: 'warn' as const, text: `At $T = ${num(T, 2)} > T^*$ you have gone too far: mean confidence ${pct(st.meanConf, 1)} is below accuracy (${pct(ACC, 1)}). Bars rise above the diagonal.` }) :
     Math.abs(Math.log(T / TSTAR)) < 0.03
       ? { tone: 'good' as const, text: `$T = T^* = ${num(TSTAR, 2)}$: la NLL de calibración es mínima. La confianza media (${pct(st.meanConf, 1)}) casi coincide con la exactitud (${pct(ACC, 1)}).` }
       : T < TSTAR
@@ -163,10 +164,10 @@ export default function TemperatureScaling() {
   return (
     <Widget
       onReset={() => setL2(0)}
-      hint="Mueve $T$ y mira las tres vistas a la vez. Pulsa «$T = T^*$» para ir al mínimo de la NLL de calibración: la exactitud no se mueve en ningún momento."
+      hint={english ? "Move $T$ and watch all three views. Select $T = T^*$ to reach the minimum calibration NLL: accuracy never changes." : "Mueve $T$ y mira las tres vistas a la vez. Pulsa «$T = T^*$» para ir al mínimo de la NLL de calibración: la exactitud no se mueve en ningún momento."}
       controls={
         <>
-          <Slider label="Temperatura $T$ (escala logarítmica)" value={l2} min={L2MIN} max={L2MAX} step={0.01} onChange={setL2} format={(v) => num(2 ** v, 2)} />
+          <Slider label={english ? "Temperature $T$ (log scale)" : "Temperatura $T$ (escala logarítmica)"} value={l2} min={L2MIN} max={L2MAX} step={0.01} onChange={setL2} format={(v) => num(2 ** v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setL2(0)}>T = 1</Button>
             <Button variant="primary" onClick={() => setL2(Math.log2(TSTAR))}>
@@ -178,11 +179,11 @@ export default function TemperatureScaling() {
       readouts={
         <>
           <Readout label="$T$" value={num(T, 3)} emphasis />
-          <Readout label="NLL de calibración (1000)" value={num(nllC, 4)} color={C_CAL} />
-          <Readout label="NLL de test (3000)" value={num(nllT, 4)} color={C_TEST} />
-          <Readout label="ECE de test (15 bins)" value={num(st.ece, 4)} />
-          <Readout label="Confianza media en test" value={pct(st.meanConf, 1)} />
-          <Readout label="Exactitud en test" value={pct(ACC, 1)} />
+          <Readout label={english ? "Calibration NLL (1000)" : "NLL de calibración (1000)"} value={num(nllC, 4)} color={C_CAL} />
+          <Readout label={english ? "Test NLL (3000)" : "NLL de test (3000)"} value={num(nllT, 4)} color={C_TEST} />
+          <Readout label={english ? "Test ECE (15 bins)" : "ECE de test (15 bins)"} value={num(st.ece, 4)} />
+          <Readout label={english ? "Mean test confidence" : "Confianza media en test"} value={pct(st.meanConf, 1)} />
+          <Readout label={english ? "Test accuracy" : "Exactitud en test"} value={pct(ACC, 1)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -191,7 +192,7 @@ export default function TemperatureScaling() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Softmax de tres ejemplos de test con $T = ${num(T, 2)}$ (contorno: $T = 1$)`} />
+          <RichText text={english ? `Softmax of three test examples with $T = ${num(T, 2)}$ (outline: $T = 1$)` : `Softmax de tres ejemplos de test con $T = ${num(T, 2)}$ (contorno: $T = 1$)`} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: '0 12px' }}>
           {EXAMPLES.map((ex) => {
@@ -201,7 +202,7 @@ export default function TemperatureScaling() {
             const by = scaleOf(0, 1, exH - exM.b, exM.t);
             const bw = ((exW - exM.l - exM.r) / K) * 0.6;
             return (
-              <svg key={ex.i} viewBox={`0 0 ${exW} ${exH}`} width={exW} height={exH} role="img" aria-label={`Probabilidades del ejemplo: ${ex.name}`} style={{ display: 'block', maxWidth: '100%' }}>
+              <svg key={ex.i} viewBox={`0 0 ${exW} ${exH}`} width={exW} height={exH} role="img" aria-label={english ? `Example probabilities: ${ex.i === 0 ? "Confident correct" : ex.i === 23 ? "Confident error" : "Uncertain case"}` : `Probabilidades del ejemplo: ${english ? (ex.i === 0 ? 'Confident correct' : ex.i === 23 ? 'Confident error' : 'Uncertain case') : ex.name}`} style={{ display: 'block', maxWidth: '100%' }}>
                 <SvgText x={exW / 2} y={13} anchor="middle" size={11}>
                   {ex.name}
                 </SvgText>
@@ -229,9 +230,9 @@ export default function TemperatureScaling() {
           })}
         </div>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="Diagrama de fiabilidad de la clase predicha en test (10 bins; opacidad: nº de ejemplos)" />
+          <RichText text={english ? "Reliability diagram for predicted test class (10 bins; opacity: number of examples)" : "Diagrama de fiabilidad de la clase predicha en test (10 bins; opacidad: nº de ejemplos)"} />
         </div>
-        <Frame width={W} height={H2} m={mg2} sx={rx} sy={ry} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 5)} xLabel="confianza de la clase predicha" ariaLabel="Diagrama de fiabilidad de la clase predicha">
+        <Frame width={W} height={H2} m={mg2} sx={rx} sy={ry} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 5)} xLabel={english ? "predicted-class confidence" : "confianza de la clase predicha"} ariaLabel={english ? "Reliability diagram for predicted class" : "Diagrama de fiabilidad de la clase predicha"}>
           {st.rel.map((r, k) =>
             r.n ? (
               <g key={k}>
@@ -243,13 +244,13 @@ export default function TemperatureScaling() {
           )}
           <line x1={rx(0)} y1={ry(0)} x2={rx(1)} y2={ry(1)} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 4" />
           <SvgText x={rx(0.03)} y={ry(0.93)} size={10.5} weight={500} color="var(--ink-3)">
-            altura de la barra: exactitud del bin
+            {english ? 'bar height: bin accuracy' : 'altura de la barra: exactitud del bin'}
           </SvgText>
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="NLL media frente a $T$: el mínimo de calibración es $T^*$" />
+          <RichText text={english ? "Mean NLL versus $T$: minimum calibration NLL is at $T^*$" : "NLL media frente a $T$: el mínimo de calibración es $T^*$"} />
         </div>
-        <Frame width={W} height={H3} m={mg3} sx={tx} sy={ty} xTicks={tTicks} yTicks={linearTicks(yMin, yMax, 4)} xLabel="temperatura T (escala logarítmica)" ariaLabel="NLL de calibración y de test frente a la temperatura">
+        <Frame width={W} height={H3} m={mg3} sx={tx} sy={ty} xTicks={tTicks} yTicks={linearTicks(yMin, yMax, 4)} xLabel={english ? "temperature T (log scale)" : "temperatura T (escala logarítmica)"} ariaLabel={english ? "Calibration and test NLL versus temperature" : "NLL de calibración y de test frente a la temperatura"}>
           <path d={pathOf(TGRID.map((t, j) => [tx(t), ty(clampY(NLL_TEST[j]))]))} fill="none" stroke={C_TEST} strokeWidth={1.8} strokeDasharray="5 3" />
           <path d={pathOf(TGRID.map((t, j) => [tx(t), ty(clampY(NLL_CAL[j]))]))} fill="none" stroke={C_CAL} strokeWidth={2.4} />
           <line x1={tx(TSTAR)} x2={tx(TSTAR)} y1={mg3.t} y2={H3 - mg3.b} stroke={C_CAL} strokeWidth={1} strokeDasharray="2 3" />
@@ -263,11 +264,11 @@ export default function TemperatureScaling() {
       </div>
       <Legend
         items={[
-          { label: 'probabilidad (clase verdadera en aguamarina)', color: C_TRUE, kind: 'area' },
-          { label: 'exactitud por bin', color: C_BAR, kind: 'area' },
-          { label: 'hueco hasta la confianza media del bin', color: C_GAP, kind: 'line' },
-          { label: 'NLL de calibración', color: C_CAL, kind: 'line' },
-          { label: 'NLL de test', color: C_TEST, kind: 'dash' },
+          { label: english ? 'probability (true class in teal)' : 'probabilidad (clase verdadera en aguamarina)', color: C_TRUE, kind: 'area' },
+          { label: english ? 'accuracy per bin' : 'exactitud por bin', color: C_BAR, kind: 'area' },
+          { label: english ? 'gap to mean bin confidence' : 'hueco hasta la confianza media del bin', color: C_GAP, kind: 'line' },
+          { label: english ? 'calibration NLL' : 'NLL de calibración', color: C_CAL, kind: 'line' },
+          { label: english ? 'test NLL' : 'NLL de test', color: C_TEST, kind: 'dash' },
         ]}
       />
     </Widget>

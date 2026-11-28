@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Readout, Callout, RichText, Legend, ControlGroup } from '@/widgets/kit';
 import { svd, makeRng, gdLambda, gdOmega, mpSingularDensity, energyRank, nf, pct, r2, useMounted, useElementWidth } from './lib';
@@ -43,12 +44,13 @@ const Abase = orthonormal(M, 8, 101);
 const Bbase = orthonormal(N, 8, 202);
 
 /** Interactivo de m02-l17: espectro de señal más ruido, umbral de Gavish-Donoho y error en función de k. */
-export default function SignalNoise() {
+export default function SignalNoise({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 700 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 700 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: Locale }) {
+  const en = locale === 'en';
   const [r, setR] = useState(5);
   const [sigma, setSigma] = useState(1);
   const [k, setK] = useState(4);
@@ -126,61 +128,62 @@ function Inner() {
   };
 
   let note: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (k90 > 2 * r + 4) note = { tone: 'warn', text: `Para capturar el 90 % de la energía harían falta ${k90} capas: la mayor parte de $\\norm{\\mat{X}}_F^2$ es ruido. Ese criterio no sabe distinguirlo.` };
-  else if (kGD < r) note = { tone: 'info', text: `Gavish-Donoho conserva ${kGD} de las ${r} direcciones de señal: las más débiles quedan cerca del bulto, con vectores singulares muy contaminados por el ruido. Compara con el óptimo del oráculo: la diferencia de error suele ser pequeña.` };
-  else note = { tone: 'good', text: 'Con poco ruido todos los picos de señal superan el umbral y el criterio recupera el rango verdadero.' };
+  if (k90 > 2 * r + 4) note = { tone: 'warn', text: (en ? `Capturing 90% of the energy takes ${k90} layers. Most of $\\norm{\\mat{X}}_F^2$ comes from noise, which the energy criterion counts as well.` : `Para capturar el 90 % de la energía harían falta ${k90} capas: la mayor parte de $\\norm{\\mat{X}}_F^2$ es ruido. Ese criterio no sabe distinguirlo.`) };
+  else if (kGD < r) note = { tone: 'info', text: (en ? `Gavish–Donoho retains ${kGD} out of ${r} signal directions. The weaker directions lie near the bulk, with singular vectors heavily contaminated by noise. Compare with the oracle optimum. The error difference is usually small.` : `Gavish-Donoho conserva ${kGD} de las ${r} direcciones de señal: las más débiles quedan cerca del bulto, con vectores singulares muy contaminados por el ruido. Compara con el óptimo del oráculo: la diferencia de error suele ser pequeña.`) };
+  else note = { tone: 'good', text: (en ? "With little noise, every signal peak exceeds the threshold, which recovers the true rank." : 'Con poco ruido todos los picos de señal superan el umbral y el criterio recupera el rango verdadero.') };
 
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Sube el ruido $\sigma$ y mira cómo los picos de señal se hunden en el bulto. Prueba los botones para elegir $k$."
+      hint={en ? "Increase the noise $\\sigma$ and watch the signal peaks sink into the bulk. Try the buttons to select $k$." : "Sube el ruido $\\sigma$ y mira cómo los picos de señal se hunden en el bulto. Prueba los botones para elegir $k$."}
       onReset={reset}
       controls={
         <>
-          <ControlGroup title="Datos">
-            <Slider label="Rango de la señal $r$" value={r} min={1} max={8} step={1} onChange={(v) => setR(Math.round(v))} format={(v) => String(Math.round(v))} />
-            <Slider label="Nivel de ruido $\sigma$" value={sigma} min={0.05} max={1.6} step={0.05} onChange={setSigma} format={(v) => v.toFixed(2)} />
-            <Button onClick={() => setSeed(seed + 1)}>Nuevo ruido</Button>
+          <ControlGroup title={en ? "Data" : "Datos"}>
+            <Slider label={en ? "Signal rank $r$" : "Rango de la señal $r$"} value={r} min={1} max={8} step={1} onChange={(v) => setR(Math.round(v))} format={(v) => String(Math.round(v))} />
+            <Slider label={en ? "Noise level $\\sigma$" : "Nivel de ruido $\\sigma$"} value={sigma} min={0.05} max={1.6} step={0.05} onChange={setSigma} format={(v) => v.toFixed(2)} />
+            <Button onClick={() => setSeed(seed + 1)}>{en ? 'Resample noise' : 'Nuevo ruido'}</Button>
           </ControlGroup>
-          <ControlGroup title="Rango conservado">
+          <ControlGroup title={en ? "Retained rank" : "Rango conservado"}>
             <Slider label="$k$" value={k} min={0} max={KMAX} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} color="var(--viz-1)" />
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <Button variant="primary" onClick={() => setK(Math.min(KMAX, kGD))}>
                 Gavish-Donoho
               </Button>
-              <Button onClick={() => setK(Math.min(KMAX, k90))}>90 % de energía</Button>
-              <Button onClick={() => setK(kBest)}>Óptimo (oráculo)</Button>
+              <Button onClick={() => setK(Math.min(KMAX, k90))}>{en ? '90% of energy' : '90 % de energía'}</Button>
+              <Button onClick={() => setK(kBest)}>{en ? 'Best (oracle)' : 'Óptimo (oráculo)'}</Button>
             </div>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="$k$ de Gavish-Donoho ($\sigma$ conocido / estimado)" value={`${kGD} / ${kGDu}`} emphasis />
-          <Readout label="$k$ para el 90 % de la energía" value={String(k90)} />
-          <Readout label="señales detectables ($\theta_i > \beta^{1/4}\sigma$)" value={`${detectable} de ${r}`} />
-          <Readout label={`error relativo frente a la señal con $k = ${k}$`} value={pct(errAt(k))} emphasis />
-          <Readout label={`mejor $k$ posible (${kBest}) y su error`} value={pct(res.errSig[kBest])} />
+          <Readout label={en ? "Gavish–Donoho $k$ ($\\sigma$ known / estimated)" : "$k$ de Gavish-Donoho ($\\sigma$ conocido / estimado)"} value={`${kGD} / ${kGDu}`} emphasis />
+          <Readout label={en ? "$k$ for 90% of energy" : "$k$ para el 90 % de la energía"} value={String(k90)} />
+          <Readout label={en ? "detectable components ($\\theta_i > \\beta^{1/4}\\sigma$)" : "señales detectables ($\\theta_i > \\beta^{1/4}\\sigma$)"} value={(en ? `${detectable} of ${r}` : `${detectable} de ${r}`)} />
+          <Readout label={(en ? `relative signal error at $k = ${k}$` : `error relativo frente a la señal con $k = ${k}$`)} value={pct(errAt(k))} emphasis />
+          <Readout label={(en ? `best possible $k$ (${kBest}) and its error` : `mejor $k$ posible (${kBest}) y su error`)} value={pct(res.errSig[kBest])} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
         </>
       }
     >
-      <SpectrumHist sv={sv} sigma={sigma} tau={tauKnown} edge={edge} thetas={THETA.slice(0, r)} k={k} />
+      <SpectrumHist sv={sv} sigma={sigma} tau={tauKnown} edge={edge} thetas={THETA.slice(0, r)} k={k} locale={locale} />
       <div style={{ marginTop: 14, minWidth: 0 }}>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', marginBottom: 4 }}>
-          <RichText text="Error relativo de $\hat{\mat{X}}_k$ (dividido por $\norm{\mat{S}}_F$) según el número de capas conservadas $k$" />
+          <RichText text={en ? "Error of $\\hat{\\mat{X}}_k$ divided by $\\norm{\\mat{S}}_F$, versus the number of retained layers $k$" : "Error relativo de $\\hat{\\mat{X}}_k$ (dividido por $\\norm{\\mat{S}}_F$) según el número de capas conservadas $k$"} />
         </div>
-        <ErrorChart sig={res.errSig} dat={res.errDat} k={k} kGD={kGD} k90={k90} />
+        <ErrorChart sig={res.errSig} dat={res.errDat} k={k} kGD={kGD} k90={k90} locale={locale} />
       </div>
     </Widget>
   );
 }
 
 /** Error relativo frente a la señal y frente a los datos, con el k elegido y los de cada criterio. */
-function ErrorChart({ sig, dat, k, kGD, k90 }: { sig: number[]; dat: number[]; k: number; kGD: number; k90: number }) {
+function ErrorChart({ sig, dat, k, kGD, k90, locale }: { sig: number[]; dat: number[]; k: number; kGD: number; k90: number; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useElementWidth<HTMLDivElement>(640);
   const W = Math.max(280, width);
   const H = 210;
@@ -199,12 +202,12 @@ function ErrorChart({ sig, dat, k, kGD, k90 }: { sig: number[]; dat: number[]; k
     <div ref={ref} style={{ minWidth: 0 }}>
       <Legend
         items={[
-          { label: 'error frente a la señal $\\mat{S}$', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'error frente a los datos $\\mat{X}$', color: 'var(--viz-2)', kind: 'dash' },
-          { label: '$k$ elegido', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "error relative to signal $\\mat{S}$" : 'error frente a la señal $\\mat{S}$'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? "error relative to data $\\mat{X}$" : 'error frente a los datos $\\mat{X}$'), color: 'var(--viz-2)', kind: 'dash' },
+          { label: (en ? "selected $k$" : '$k$ elegido'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto', marginTop: 4 }} role="img" aria-label="Error relativo en función de k">
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto', marginTop: 4 }} role="img" aria-label={en ? "Relative error versus k" : "Error relativo en función de k"}>
         {yTicks.map((t) => (
           <g key={t}>
             <line x1={ml} x2={W - mr} y1={r2(ys(t))} y2={r2(ys(t))} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -239,14 +242,15 @@ function ErrorChart({ sig, dat, k, kGD, k90 }: { sig: number[]; dat: number[]; k
       </svg>
       {k90 > KMAX && (
         <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>
-          <RichText text={`El criterio del 90 % de energía pide $k = ${k90}$, fuera del gráfico.`} />
+          <RichText text={(en ? `The 90% energy criterion requires $k = ${k90}$, beyond the chart.` : `El criterio del 90 % de energía pide $k = ${k90}$, fuera del gráfico.`)} />
         </div>
       )}
     </div>
   );
 }
 
-function SpectrumHist({ sv, sigma, tau, edge, thetas, k }: { sv: number[]; sigma: number; tau: number; edge: number; thetas: number[]; k: number }) {
+function SpectrumHist({ sv, sigma, tau, edge, thetas, k, locale }: { sv: number[]; sigma: number; tau: number; edge: number; thetas: number[]; k: number; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useElementWidth<HTMLDivElement>(640);
   const W = Math.max(280, width);
   const H = 230;
@@ -287,19 +291,19 @@ function SpectrumHist({ sv, sigma, tau, edge, thetas, k }: { sv: number[]; sigma
     <div ref={ref} style={{ minWidth: 0 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 4, alignItems: 'baseline' }}>
         <span style={{ fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>
-          <RichText text="Valores singulares de $\mat{X} = \mat{S} + \sigma\mat{Z}$ (en unidades de $\sqrt{n}$)" />
+          <RichText text={en ? "Singular values of $\\mat{X} = \\mat{S} + \\sigma\\mat{Z}$ in units of $\\sqrt{n}$" : "Valores singulares de $\\mat{X} = \\mat{S} + \\sigma\\mat{Z}$ (en unidades de $\\sqrt{n}$)"} />
         </span>
         <Legend
           items={[
-            { label: 'sobre el umbral', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'bajo el umbral', color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? "above threshold" : 'sobre el umbral'), color: 'var(--viz-2)', kind: 'area' },
+            { label: (en ? "below threshold" : 'bajo el umbral'), color: 'var(--viz-1)', kind: 'area' },
             { label: 'Marchenko-Pastur', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'borde del ruido $\\sigma(1 + \\sqrt{\\beta})$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'umbral $\\lambda^\\star(\\beta)\\,\\sigma$', color: 'var(--viz-8)', kind: 'line' },
+            { label: (en ? "noise edge $\\sigma(1 + \\sqrt{\\beta})$" : 'borde del ruido $\\sigma(1 + \\sqrt{\\beta})$'), color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? "threshold $\\lambda^\\star(\\beta)\\,\\sigma$" : 'umbral $\\lambda^\\star(\\beta)\\,\\sigma$'), color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
       </div>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Histograma de valores singulares con el umbral de Gavish y Donoho">
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Singular-value histogram with the Gavish–Donoho threshold" : "Histograma de valores singulares con el umbral de Gavish y Donoho"}>
         {yTicks.map((t) => (
           <g key={t}>
             <line x1={ml} x2={W - mr} y1={r2(ys(t))} y2={r2(ys(t))} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -344,7 +348,7 @@ function SpectrumHist({ sv, sigma, tau, edge, thetas, k }: { sv: number[]; sigma
         {kthX !== null && <circle cx={kthX} cy={base} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={2} />}
       </svg>
       <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>
-        <RichText text={`Triángulos ▽: intensidad verdadera $\\theta_i$ de cada señal. ${k === 0 ? 'Con $k = 0$ no se conserva ninguna capa.' : `Punto azul en el eje: $\\sigma_{${k}}/\\sqrt{n} = ${nf(sv[k - 1], 2)}$, el último valor conservado.`}`} />
+        <RichText text={en ? `Triangles ▽ show the true strength $\\theta_i$ of each component. ${k === 0 ? 'At $k = 0$, no layers are kept.' : `The blue point on the axis is $\\sigma_{${k}}/\\sqrt{n} = ${nf(sv[k - 1], 2)}$, the last singular value retained.`}` : `Triángulos ▽: intensidad verdadera $\\theta_i$ de cada señal. ${k === 0 ? 'Con $k = 0$ no se conserva ninguna capa.' : `Punto azul en el eje: $\\sigma_{${k}}/\\sqrt{n} = ${nf(sv[k - 1], 2)}$, el último valor conservado.`}`} />
       </div>
     </div>
   );

@@ -42,7 +42,8 @@ interface Res {
   span: number;
 }
 
-export default function ExaggerationSpectrum() {
+export default function ExaggerationSpectrum({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [ri, setRi] = useState(0);
@@ -130,9 +131,9 @@ export default function ExaggerationSpectrum() {
   const lx = (r: number) => Math.round((padL + (Math.log(r) / Math.log(100)) * (cw - padL - padR)) * 100) / 100;
   const ly = (v: number) => Math.round((ch - padB - v * (ch - padB - 8)) * 100) / 100;
   const series: { key: keyof Res; color: string; label: string }[] = [
-    { key: 'recall', color: 'var(--viz-1)', label: 'vecinos conservados (15)' },
-    { key: 'cu', color: 'var(--viz-5)', label: 'correlación con UMAP' },
-    { key: 'cl', color: 'var(--viz-3)', label: 'correlación con mapas propios' },
+    { key: 'recall', color: 'var(--viz-1)', label: (en ? 'neighbors preserved (15)' : 'vecinos conservados (15)') },
+    { key: 'cu', color: 'var(--viz-5)', label: (en ? 'correlation with UMAP' : 'correlación con UMAP') },
+    { key: 'cl', color: 'var(--viz-3)', label: (en ? 'correlation with eigenmaps' : 'correlación con mapas propios') },
   ];
   const done = RHOS.filter((r) => results[r]);
 
@@ -148,25 +149,25 @@ export default function ExaggerationSpectrum() {
         setRi(0);
         setEpoch((e) => e + 1);
       }}
-      hint="Mueve ρ y espera a que termine (750 iteraciones). Cada ejecución deja un punto en la gráfica de abajo; «Barrer» las recorre todas."
+      hint={en ? "Adjust ρ and wait for completion (750 iterations). Each run adds a point below; “Sweep” runs them all." : "Mueve ρ y espera a que termine (750 iteraciones). Cada ejecución deja un punto en la gráfica de abajo; «Barrer» las recorre todas."}
       controls={
         <>
-          <Slider label="Exageración $\rho$" value={ri} min={0} max={RHOS.length - 1} step={1} onChange={(v) => setRi(Math.round(v))} format={(v) => String(RHOS[Math.round(v)])} />
+          <Slider label={en ? "Exaggeration $\\rho$" : "Exageración $\\rho$"} value={ri} min={0} max={RHOS.length - 1} step={1} onChange={(v) => setRi(Math.round(v))} format={(v) => String(RHOS[Math.round(v)])} />
           <Button onClick={() => setSweep(true)} disabled={sweep}>
-            {sweep ? 'Barriendo…' : 'Barrer todas las ρ'}
+            {sweep ? (en ? 'Sweeping…' : 'Barriendo…') : (en ? 'Sweep all ρ' : 'Barrer todas las ρ')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración" value={`${iter} / 750`} />
-          <Readout label="Vecinos conservados (15)" value={res ? num(res.recall, 3) : '…'} />
-          <Readout label="Correlación de distancias con UMAP" value={res ? num(res.cu, 3) : '…'} emphasis={!!res && done.length > 2 && res.cu === Math.max(...done.map((r) => results[r].cu))} />
-          <Readout label="Correlación con los mapas propios" value={res ? num(res.cl, 3) : '…'} />
-          <Readout label="Escala (coordenada máxima)" value={res ? (res.span < 1e-3 ? res.span.toExponential(1).replace('-', '−') : num(res.span, 3)) : '…'} />
+          <Readout label={en ? "Iteration" : "Iteración"} value={`${iter} / 750`} />
+          <Readout label={en ? "Neighbors preserved (15)" : "Vecinos conservados (15)"} value={res ? num(res.recall, 3) : '…'} />
+          <Readout label={en ? "Distance correlation with UMAP" : "Correlación de distancias con UMAP"} value={res ? num(res.cu, 3) : '…'} emphasis={!!res && done.length > 2 && res.cu === Math.max(...done.map((r) => results[r].cu))} />
+          <Readout label={en ? "Correlation with eigenmaps" : "Correlación con los mapas propios"} value={res ? num(res.cl, 3) : '…'} />
+          <Readout label={en ? "Scale (maximum coordinate)" : "Escala (coordenada máxima)"} value={res ? (res.span < 1e-3 ? res.span.toExponential(1).replace('-', '−') : num(res.span, 3)) : '…'} />
           {collapsed && (
             <Callout tone="warn">
-              <RichText text={`Por encima de $\\rho \\approx ${RHO_C3}$ la segunda dirección se contrae y por encima de $\\rho \\approx ${RHO_C2}$ toda la nube cae hacia un punto: la repulsión ya no compensa la atracción a ninguna escala. Lo que ves, reescalado, es la dirección que se contrae más despacio: el vector de Fiedler.`} />
+              <RichText text={en ? `Above $\\rho \\approx ${RHO_C3}$ the second direction contracts and above $\\rho \\approx ${RHO_C2}$ the whole cloud collapses toward a point: repulsion no longer balances attraction at any scale. The rescaled direction visible is the slowest to contract: the Fiedler vector.` : `Por encima de $\\rho \\approx ${RHO_C3}$ la segunda dirección se contrae y por encima de $\\rho \\approx ${RHO_C2}$ toda la nube cae hacia un punto: la repulsión ya no compensa la atracción a ninguna escala. Lo que ves, reescalado, es la dirección que se contrae más despacio: el vector de Fiedler.`} />
             </Callout>
           )}
         </>
@@ -176,26 +177,26 @@ export default function ExaggerationSpectrum() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${mainW}fr) minmax(0, ${sideW}fr)`, gap: 10 }}>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text={`t-SNE con $\\rho = ${rho}$${iter < 750 ? ' (optimizando…)' : ''}`} />
+              <RichText text={`t-SNE ${en ? "with" : "con"} $\\rho = ${rho}$${iter < 750 ? (en ? " (optimizing…)" : " (optimizando…)") : ""}`} />
             </div>
-            {scatter(pts, mainW, mainH, `t-SNE con exageración ${rho}`, narrow ? 2.2 : 2.6)}
+            {scatter(pts, mainW, mainH, `t-SNE ${en ? "with exaggeration" : "con exageración"} ${rho}`, narrow ? 2.2 : 2.6)}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)', gap: 8, minWidth: 0 }}>
             <div style={{ minWidth: 0 }}>
               <div style={panelTitle}>UMAP (umap-learn)</div>
-              {scatter(prep ? prep.U : null, sideW, sideH, 'Incrustación de UMAP', 1.8)}
+              {scatter(prep ? prep.U : null, sideW, sideH, (en ? 'UMAP embedding' : 'Incrustación de UMAP'), 1.8)}
             </div>
             <div style={{ minWidth: 0 }}>
-              <div style={panelTitle}>Mapas propios del Laplaciano</div>
-              {scatter(prep ? prep.L : null, sideW, sideH, 'Mapas propios del Laplaciano', 1.8)}
+              <div style={panelTitle}>{en ? "Laplacian eigenmaps" : "Mapas propios del Laplaciano"}</div>
+              {scatter(prep ? prep.L : null, sideW, sideH, (en ? 'Laplacian eigenmaps' : 'Mapas propios del Laplaciano'), 1.8)}
             </div>
           </div>
         </div>
         <Legend items={Array.from({ length: 10 }, (_, c) => ({ label: String(c), color: GROUP_COLORS[c], kind: 'dot' as const }))} />
         <div style={panelTitle}>
-          <RichText text="Lecturas frente a $\rho$ (escala logarítmica), una marca por ejecución terminada" />
+          <RichText text={en ? "Readouts versus $\\rho$ (logarithmic scale), one mark per completed run" : "Lecturas frente a $\\rho$ (escala logarítmica), una marca por ejecución terminada"} />
         </div>
-        <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label="Lecturas frente a la exageración" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label={en ? "Readouts versus exaggeration" : "Lecturas frente a la exageración"} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 0.25, 0.5, 0.75, 1].map((v) => (
             <g key={v}>
               <line x1={padL} x2={cw - padR} y1={ly(v)} y2={ly(v)} stroke="var(--viz-grid)" />
@@ -211,7 +212,7 @@ export default function ExaggerationSpectrum() {
           ))}
           <rect x={lx(RHO_C3)} y={8} width={Math.round((cw - padR - lx(RHO_C3)) * 100) / 100} height={Math.round((ch - padB - 8) * 100) / 100} fill="var(--viz-8)" opacity={0.07} />
           <SvgText x={lx(RHO_C3) + 4} y={20} color="var(--viz-8)" size={10}>
-            colapso
+            {en ? "collapse" : "colapso"}
           </SvgText>
           <line x1={lx(rho)} x2={lx(rho)} y1={8} y2={ch - padB} stroke="var(--ink-3)" strokeDasharray="3 3" />
           {series.map((s) => (

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Button, Readout, Callout, RichText, Plot, FunctionGraph, HeatmapImage, LineChart, useNarrow, useThemeTokens, pct, r2, usePlot } from '@/widgets/kit';
 import { MLP, makeData, corruptLabels, trueBoundary } from './lib';
@@ -55,7 +56,8 @@ function Points({ X, y, wrong, c0, c1 }: { X: Float64Array; y: Float64Array; wro
   return <g>{out}</g>;
 }
 
-export default function RandomLabelsRace() {
+export default function RandomLabelsRace({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const tk = useThemeTokens();
   const [pUser, setPUser] = useState(0.2);
@@ -140,51 +142,51 @@ export default function RandomLabelsRace() {
   const nWrong = wrong.filter(Boolean).length;
   const names = (r: Run) => (r.p === 0 ? 'p = 0' : r.p === 1 ? 'p = 1' : `p = ${r.p.toFixed(2)}`);
   const series = R.flatMap((r, i) => [
-    { name: `${names(r)}: entrenamiento`, points: r.train.length ? r.train : [[0, 0.5] as [number, number]], color: COLORS[i] },
+    { name: (en ? `${names(r)}: training` : `${names(r)}: entrenamiento`), points: r.train.length ? r.train : [[0, 0.5] as [number, number]], color: COLORS[i] },
     { name: `${names(r)}: test`, points: r.test.length ? r.test : [[0, 0.5] as [number, number]], color: COLORS[i], dashed: true },
   ]);
   const maxStep = Math.max(500, ...R.map((r) => r.step));
-  const fitTxt = (r: Run | undefined) => (!r ? '' : r.fitStep !== null ? `paso ${r.fitStep}` : r.done ? 'no ajusta' : `entrenando (${r.step})`);
+  const fitTxt = (r: Run | undefined) => (!r ? '' : r.fitStep !== null ? (en ? `step ${r.fitStep}` : `paso ${r.fitStep}`) : r.done ? (en ? "did not fit" : 'no ajusta') : (en ? `training (${r.step})` : `entrenando (${r.step})`));
   const testTxt = (r: Run | undefined) => (!r || !r.test.length ? '' : pct(r.test[r.test.length - 1][1]));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setPUser(0.2);
         setSeed(1);
       }}
-      hint="Mueve $p$ y mira cuánto tarda en ajustar la red naranja y qué error de test le queda. Pide datos nuevos para comprobar que no es casualidad."
+      hint={en ? "Change $p$ to compare the orange network’s time to fit and test error. Try new data to see how the result varies." : "Mueve $p$ y mira cuánto tarda en ajustar la red naranja y qué error de test le queda. Pide datos nuevos para comprobar que no es casualidad."}
       controls={
         <>
-          <Slider label="Fracción $p$ de etiquetas aleatorizadas (red naranja)" value={pUser} min={0} max={1} step={0.05} onChange={(v) => setPUser(Math.round(v * 20) / 20)} format={(v) => `${Math.round(v * 100)} %`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Datos e inicialización nuevos</Button>
+          <Slider label={en ? "Randomized-label fraction $p$ (orange network)" : "Fracción $p$ de etiquetas aleatorizadas (red naranja)"} value={pUser} min={0} max={1} step={0.05} onChange={(v) => setPUser(Math.round(v * 20) / 20)} format={(v) => `${Math.round(v * 100)} %`} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New data and initialization" : "Datos e inicialización nuevos"}</Button>
         </>
       }
       readouts={
         <>
           {R.map((r, i) => (
-            <Readout key={i} label={`${names(r)}: ajuste perfecto · error de test`} value={`${fitTxt(r)} · ${testTxt(r)}`} color={COLORS[i]} emphasis={i === 1} />
+            <Readout key={i} label={(en ? `${names(r)}: exact fit · test error` : `${names(r)}: ajuste perfecto · error de test`)} value={`${fitTxt(r)} · ${testTxt(r)}`} color={COLORS[i]} emphasis={i === 1} />
           ))}
           <Callout tone="info">
-            <RichText text={`La red naranja ve ${nWrong} etiquetas falsas de ${N_TRAIN} (marcadas con un anillo): las sustituidas que no coinciden con la verdadera, cerca de $p/2$ del total. El error de test se mide contra las etiquetas limpias; el azar da un 50 %.`} />
+            <RichText text={(en ? `The orange network sees ${nWrong} wrong labels among ${N_TRAIN} points (outlined). Only replacements that differ from the true label count, roughly $p/2$ of the total. Test error uses clean labels. Chance error is 50%.` : `La red naranja ve ${nWrong} etiquetas falsas de ${N_TRAIN} (marcadas con un anillo): las sustituidas que no coinciden con la verdadera, cerca de $p/2$ del total. El error de test se mide contra las etiquetas limpias; el azar da un 50 %.`)} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.8fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-1, 1]} y={[-1, 1]} height={narrow ? 300 : 330} ticks={false} grid={false} ariaLabel="Datos de entrenamiento y regiones de decisión de la red naranja">
+          <Plot x={[-1, 1]} y={[-1, 1]} height={narrow ? 300 : 330} ticks={false} grid={false} ariaLabel={en ? "Training data and decision regions of the orange network" : "Datos de entrenamiento y regiones de decisión de la red naranja"}>
             <HeatmapImage f={heat} color={heatColor} resolution={GRID} opacity={0.22} />
             <FunctionGraph f={trueBoundary} domain={[-1, 1]} color="var(--ink-2)" dashed width={1.6} />
             <Points X={X} y={u ? u.y : yClean} wrong={wrong} c0="var(--div-neg)" c1="var(--div-pos)" />
           </Plot>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginTop: 4 }}>
-            Regiones de la red naranja (rojo: clase 1; azul: clase 0); en discontinuo, la frontera verdadera.
+            {en ? "Orange network’s decision regions: red for class 1 and blue for class 0. The dashed curve is the true boundary." : "Regiones de la red naranja (rojo: clase 1; azul: clase 0); en discontinuo, la frontera verdadera."}
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <LineChart height={narrow ? 260 : 330} series={series} x={{ label: 'paso de Adam', domain: [0, maxStep] }} y={{ label: 'error', domain: [0, 0.6], format: (v) => `${Math.round(100 * v)} %` }} endDots={false} />
+          <LineChart height={narrow ? 260 : 330} series={series} x={{ label: (en ? "Adam step" : 'paso de Adam'), domain: [0, maxStep] }} y={{ label: 'error', domain: [0, 0.6], format: (v) => `${Math.round(100 * v)} %` }} endDots={false} />
         </div>
       </div>
     </Widget>

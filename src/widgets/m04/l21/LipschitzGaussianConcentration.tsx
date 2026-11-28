@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Select, Button, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import {
@@ -49,7 +51,8 @@ const PLAIN: Record<GKey, string> = {
   sq: 'Norma al cuadrado ‖z‖₂²',
 };
 
-export default function LipschitzGaussianConcentration() {
+export default function LipschitzGaussianConcentration({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [fk, setFk] = useState<GKey>('norm');
   const [di, setDi] = useState(START_D);
@@ -109,34 +112,42 @@ export default function LipschitzGaussianConcentration() {
 
   const tone = !data ? 'info' : lipschitz1 ? 'good' : 'warn';
   const msg = !data
-    ? 'Simulando…'
+    ? (en ? "Simulating…" : 'Simulando…')
     : lipschitz1
       ? `${fk === 'med' ? `La media es 0 por simetría (la simulada, ${sig(mean)})` : `La media vale ${sig(mean)} y crece con $d$`}, pero la desviación típica, ${sig(sd)}, no pasa de $L = 1$ en ninguna dimensión: la concentración gaussiana no ve $d$.`
       : fk === 'l1'
         ? `$\\norm{\\vb{z}}_1$ es 1-Lipschitz respecto de $\\norm{\\cdot}_1$, pero respecto de la euclídea su constante es $\\sqrt d = ${sig(Math.sqrt(d))}$. La desviación típica, ${sig(sd)}, crece como $0.6\\sqrt d$: el teorema exige la norma euclídea.`
         : `$\\norm{\\vb{z}}_2^2$ tiene gradiente $2\\vb{z}$, de norma cerca de $2\\sqrt d$: no es Lipschitz. Su desviación típica es $\\sqrt{2d} = ${sig(Math.sqrt(2 * d))}$ y el histograma no cabe en la ventana.`;
 
+  const msgEn = !data
+    ? 'Simulating…'
+    : lipschitz1
+      ? `${fk === 'med' ? `The mean is 0 by symmetry (simulated: ${sig(mean)})` : `The mean is ${sig(mean)} and grows with $d$`}, but the standard deviation, ${sig(sd)}, stays below $L = 1$ in every dimension: Gaussian concentration does not see $d$.`
+      : fk === 'l1'
+        ? `$\\norm{\\vb{z}}_1$ is 1-Lipschitz with respect to $\\norm{\\cdot}_1$, but its Euclidean constant is $\\sqrt d = ${sig(Math.sqrt(d))}$. Standard deviation ${sig(sd)} grows like $0.6\\sqrt d$: the theorem requires the Euclidean norm.`
+        : `$\\norm{\\vb{z}}_2^2$ has gradient $2\\vb{z}$, with norm near $2\\sqrt d$: it is not Lipschitz. Its standard deviation is $\\sqrt{2d} = ${sig(Math.sqrt(2 * d))}$ and the histogram exceeds the window.`;
+
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra la dimensión de 1 a 10⁴: la media de la norma pasa de 0.8 a 100 y el histograma ni se inmuta. Después elige la norma al cuadrado o la norma ℓ₁."
+      hint={en ? "Move dimension from 1 to 10⁴: the norm's mean rises from 0.8 to 100 and the histogram barely changes. Then choose the squared norm or the ℓ₁ norm." : "Arrastra la dimensión de 1 a 10⁴: la media de la norma pasa de 0.8 a 100 y el histograma ni se inmuta. Después elige la norma al cuadrado o la norma ℓ₁."}
       controls={
         <>
-          <Select label="Función f(Z)" value={fk} options={GFUNCS.map((f) => ({ value: f.key, label: PLAIN[f.key] }))} onChange={setFk} />
-          <Slider label="Dimensión $d$" value={di} min={0} max={DIMS.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras {GREPS} muestras</Button>
+          <Select label={en ? "Function f(Z)" : "Función f(Z)"} value={fk} options={GFUNCS.map((f) => ({ value: f.key, label: en ? ({ norm: "Norm ‖z‖₂", max: "Maximum coordinate", orth: "Distance to orthant", med: "Median", l1: "Norm ‖z‖₁ (not 1-Lipschitz in ℓ₂)", sq: "Squared norm ‖z‖₂²" } as Record<GKey, string>)[f.key] : PLAIN[f.key] }))} onChange={setFk} />
+          <Slider label={en ? "Dimension $d$" : "Dimensión $d$"} value={di} min={0} max={DIMS.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New" : "Otras"} {GREPS} {en ? "samples" : "muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media de f" value={data ? sig(mean) : '…'} />
-          <Readout label="Desviación típica de f" value={data ? sig(sd) : '…'} color={info.color} emphasis />
-          <Readout label="Constante de Lipschitz en $\ell_2$" value={Number.isFinite(L) ? sig(L) : 'no es Lipschitz'} />
-          <Readout label="Semianchura del 95 % garantizada, $L\sqrt{2\log 40}$" value={Number.isFinite(L) ? sig(L * TIS95) : '∞'} />
-          <Readout label={`Muestras fuera de la ventana ±${HALF}`} value={data ? pct(outside, 1) : '…'} />
+          <Readout label={en ? "Mean of f" : "Media de f"} value={data ? sig(mean) : '…'} />
+          <Readout label={en ? "Standard deviation of f" : "Desviación típica de f"} value={data ? sig(sd) : '…'} color={info.color} emphasis />
+          <Readout label={en ? "Lipschitz constant in $\\ell_2$" : "Constante de Lipschitz en $\\ell_2$"} value={Number.isFinite(L) ? sig(L) : (en ? "not Lipschitz" : 'no es Lipschitz')} />
+          <Readout label={en ? "Guaranteed 95% half-width, $L\\sqrt{2\\log 40}$" : "Semianchura del 95 % garantizada, $L\\sqrt{2\\log 40}$"} value={Number.isFinite(L) ? sig(L * TIS95) : '∞'} />
+          <Readout label={`${en ? "Samples outside window" : "Muestras fuera de la ventana"} ±${HALF}`} value={data ? pct(outside, 1) : '…'} />
           <Callout tone={tone}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -144,10 +155,10 @@ export default function LipschitzGaussianConcentration() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Desviación típica de $f(\vb{Z})$, $\vb{Z} \sim \Normal(\vb{0}, \mat{I}_d)$, frente a $d$" />
+            <RichText text={en ? "Standard deviation of $f(\\vb{Z})$, $\\vb{Z} \\sim \\Normal(\\vb{0}, \\mat{I}_d)$, versus $d$" : "Desviación típica de $f(\\vb{Z})$, $\\vb{Z} \\sim \\Normal(\\vb{0}, \\mat{I}_d)$, frente a $d$"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={logTicks(0, 4, false)} yTicks={logTicks(yLo, yHi, false)} xLabel="dimensión d (escala logarítmica)" ariaLabel="Desviación típica de seis funciones de un vector gaussiano frente a la dimensión">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={logTicks(0, 4, false)} yTicks={logTicks(yLo, yHi, false)} xLabel={en ? "dimension d (log scale)" : "dimensión d (escala logarítmica)"} ariaLabel={en ? "Standard deviation of six Gaussian vector functions versus dimension" : "Desviación típica de seis funciones de un vector gaussiano frente a la dimensión"}>
               <rect x={mA.l} y={syA(0)} width={wA - mA.l - mA.r} height={Math.max(0, p2(syA(yLo) - syA(0)))} fill="var(--viz-3)" opacity={0.07} />
               <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--ink-2)" strokeWidth={1.8} strokeDasharray="6 4" />
               <SvgText x={wA - mA.r - 4} y={syA(0) - 7} anchor="end" color="var(--ink-2)">
@@ -167,15 +178,15 @@ export default function LipschitzGaussianConcentration() {
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={GFUNCS.map((f) => ({ label: f.short, color: f.color, kind: 'line' as const }))} />
+            <Legend items={GFUNCS.map((f) => ({ label: en ? ({ norm: "‖z‖₂", max: "max zᵢ", orth: "orthant distance", med: "median", l1: "‖z‖₁", sq: "‖z‖₂²" } as Record<GKey, string>)[f.key] : f.short, color: f.color, kind: 'line' as const }))} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`$f - \\text{media}$ con $d = ${intFmt(d).replace(/ /g, '\\,')}$ (${GREPS} muestras, ventana fija)`} />
+            <RichText text={en ? `$f - \\text{mean}$ with $d = ${intFmt(d).replace(/ /g, '\\,')}$ (${GREPS} samples, fixed window)` : `$f - \\text{media}$ con $d = ${intFmt(d).replace(/ /g, '\\,')}$ (${GREPS} muestras, ventana fija)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-HALF, HALF, narrow ? 5 : 10)} yTicks={[]} xLabel="f(Z) − media" ariaLabel="Histograma de la función centrada con la banda de la concentración gaussiana">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-HALF, HALF, narrow ? 5 : 10)} yTicks={[]} xLabel={en ? "f(Z) − mean" : "f(Z) − media"} ariaLabel={en ? "Histogram of the centered function with Gaussian concentration band" : "Histograma de la función centrada con la banda de la concentración gaussiana"}>
               {Number.isFinite(L) && <rect x={sxB(Math.max(-HALF, -L * TIS95))} y={mB.t} width={Math.max(0, p2(sxB(Math.min(HALF, L * TIS95)) - sxB(Math.max(-HALF, -L * TIS95))))} height={hB - mB.t - mB.b} fill="var(--viz-3)" opacity={0.1} />}
               {hist &&
                 hist.counts.map((cnt, k) => {
@@ -196,7 +207,7 @@ export default function LipschitzGaussianConcentration() {
               )}
               {!lipschitz1 && data && (
                 <SvgText x={(mB.l + wB - mB.r) / 2} y={mB.t + 12} anchor="middle" color="var(--viz-8)">
-                  {Number.isFinite(L) && L * TIS95 >= HALF ? `banda garantizada ±${sig(L * TIS95)}: no cabe` : 'sin garantía: no es Lipschitz'}
+                  {Number.isFinite(L) && L * TIS95 >= HALF ? `${en ? "guaranteed band" : "banda garantizada"} ±${sig(L * TIS95)}: ${en ? "outside window" : "no cabe"}` : (en ? "no guarantee: not Lipschitz" : 'sin garantía: no es Lipschitz')}
                 </SvgText>
               )}
             </Frame>
@@ -204,9 +215,9 @@ export default function LipschitzGaussianConcentration() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'histograma simulado', color: info.color, kind: 'area' },
-                { label: 'densidad $\\Normal(0, 1)$, la de $f(\\vb{z}) = z_1$', color: 'var(--ink-2)', kind: 'dash' },
-                { label: 'banda del 95 % garantizada', color: 'var(--viz-3)', kind: 'area' },
+                { label: (en ? "simulated histogram" : 'histograma simulado'), color: info.color, kind: 'area' },
+                { label: (en ? "$\\Normal(0, 1)$ density, that of $f(\\vb{z}) = z_1$" : 'densidad $\\Normal(0, 1)$, la de $f(\\vb{z}) = z_1$'), color: 'var(--ink-2)', kind: 'dash' },
+                { label: (en ? "guaranteed 95% band" : 'banda del 95 % garantizada'), color: 'var(--viz-3)', kind: 'area' },
               ]}
             />
           </div>

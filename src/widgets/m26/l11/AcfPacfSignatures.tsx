@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Button, Legend, Plot, Segment, PointMark, usePlot, rng, num, r2 } from '@/widgets/kit';
 
@@ -78,8 +80,10 @@ function Ticks() {
   </g>;
 }
 
-function Correlogram({ values, band, label, color }: { values: (number | null)[]; band: number; label: string; color: string }) {
-  return <Plot x={[-1.8, 12.8]} y={[-1.22, 1.15]} equal={false} height={185} axes={false} ariaLabel={`${label} muestral, retardos uno a doce`}>
+function Correlogram({ values, band, label, color, locale = 'es' }: { values: (number | null)[]; band: number; label: string; color: string; locale?: Locale }) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
+  return <Plot x={[-1.8, 12.8]} y={[-1.22, 1.15]} equal={false} height={185} axes={false} ariaLabel={`${label}${en ? " sample, lags one through twelve" : " muestral, retardos uno a doce"}`}>
     <Segment from={[0, 0]} to={[12.5, 0]} color="var(--viz-axis)" width={1.2} />
     <Segment from={[0, r2(band)]} to={[12.5, r2(band)]} color="var(--ink-3)" width={1} dashed />
     <Segment from={[0, r2(-band)]} to={[12.5, r2(-band)]} color="var(--ink-3)" width={1} dashed />
@@ -91,7 +95,9 @@ function Correlogram({ values, band, label, color }: { values: (number | null)[]
   </Plot>;
 }
 
-export default function AcfPacfSignatures() {
+export default function AcfPacfSignatures({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [round, setRound] = useState(1);
   const [n, setN] = useState(200);
   const [p, setP] = useState(1);
@@ -108,48 +114,44 @@ export default function AcfPacfSignatures() {
   const answer = p === model.p && q === model.q;
   const reveal = () => { if (!revealed) { setHistory((old) => [...old, { n, correct: answer }]); setRevealed(true); } };
   const next = () => { setRound((old) => old + 1); setRevealed(false); };
-  const coeffs = (values: number[]) => values.length ? values.map((v) => num(v, 3)).join(', ') : 'ninguno';
+  const coeffs = (values: number[]) => values.length ? values.map((v) => num(v, 3)).join(', ') : tr("ninguno");
 
-  return <Widget
-    hint="Elige p y q a partir de las firmas; revela el modelo y prueba otra muestra. Cambia n antes de responder."
+  return <Widget locale={locale}
+    hint={tr("Elige p y q a partir de las firmas; revela el modelo y prueba otra muestra. Cambia n antes de responder.")}
     onReset={() => { setRound(1); setN(200); setP(1); setQ(1); setRevealed(false); setHistory([]); }}
     controls={<>
-      <Slider label="Tamaño de la muestra n" value={n} min={80} max={600} step={40} onChange={setN} disabled={revealed} />
-      <Slider label="Tu orden autorregresivo p" value={p} min={0} max={2} step={1} onChange={setP} disabled={revealed} />
-      <Slider label="Tu orden de media móvil q" value={q} min={0} max={2} step={1} onChange={setQ} disabled={revealed} />
-      <Button onClick={reveal} disabled={revealed} variant="primary">Revelar y registrar</Button>
-      <Button onClick={next} disabled={!revealed}>Otra muestra</Button>
+      <Slider label={tr("Tamaño de la muestra n")} value={n} min={80} max={600} step={40} onChange={setN} disabled={revealed} />
+      <Slider label={tr("Tu orden autorregresivo p")} value={p} min={0} max={2} step={1} onChange={setP} disabled={revealed} />
+      <Slider label={tr("Tu orden de media móvil q")} value={q} min={0} max={2} step={1} onChange={setQ} disabled={revealed} />
+      <Button onClick={reveal} disabled={revealed} variant="primary">{""}{tr("Revelar y registrar")}{""}</Button>
+      <Button onClick={next} disabled={!revealed}>{""}{tr("Otra muestra")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Resultado" value={revealed ? (answer ? 'Acierto' : 'No coincide') : 'Modelo oculto'} emphasis />
-      <Readout label="Órdenes verdaderos (p, q)" value={revealed ? `(${model.p}, ${model.q})` : 'Ocultos'} />
-      <Readout label={`Decisiones registradas con n = ${n}`} value={String(subset.length)} />
-      <Readout label="Fracción de errores con este n" value={subset.length ? `${errors}/${subset.length} = ${num(errors / subset.length, 2)}` : 'Sin decisiones'} />
+      <Readout label={tr("Resultado")} value={revealed ? (answer ? tr("Acierto") : tr("No coincide")) : tr("Modelo oculto")} emphasis />
+      <Readout label={tr("Órdenes verdaderos (p, q)")} value={revealed ? `(${model.p}, ${model.q})` : tr("Ocultos")} />
+      <Readout label={`${en ? "Decisions recorded with n = " : "Decisiones registradas con n = "}${n}`} value={String(subset.length)} />
+      <Readout label={tr("Fracción de errores con este n")} value={subset.length ? `${errors}/${subset.length} = ${num(errors / subset.length, 2)}` : tr("Sin decisiones")} />
     </>}
   >
     <div style={{ minWidth: 0, padding: '0.25rem' }}>
       <Legend items={[
-        { label: 'ACF muestral', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'PACF muestral', color: 'var(--viz-2)', kind: 'line' },
-        { label: 'Referencia ±1.96/√n', color: 'var(--ink-3)', kind: 'dash' },
+        { label: tr("ACF muestral"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("PACF muestral"), color: 'var(--viz-2)', kind: 'line' },
+        { label: tr("Referencia ±1.96/√n"), color: 'var(--ink-3)', kind: 'dash' },
       ]} />
-      <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>ACF muestral</p>
-      {acf && <Correlogram values={acf} band={band} label="ACF" color="var(--viz-1)" />}
-      <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>PACF muestral</p>
-      {pacf && <Correlogram values={pacf} band={band} label="PACF" color="var(--viz-2)" />}
-      {!acf && <p>La muestra tiene varianza nula: ACF y PACF no están definidas.</p>}
+      <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("ACF muestral")}{""}</p>
+      {acf && <Correlogram locale={locale} values={acf} band={band} label="ACF" color="var(--viz-1)" />}
+      <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("PACF muestral")}{""}</p>
+      {pacf && <Correlogram locale={locale} values={pacf} band={band} label="PACF" color="var(--viz-2)" />}
+      {!acf && <p>{""}{tr("La muestra tiene varianza nula: ACF y PACF no están definidas.")}{""}</p>}
       <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Eje horizontal: retardo de 1 a 12. Las líneas discontinuas son una referencia aproximada para ruido blanco; no son bandas de confianza generales para un ARMA ni corrigen por mirar varios retardos.
-      </p>
+        {"\n        "}{tr("Eje horizontal: retardo de 1 a 12. Las líneas discontinuas son una referencia aproximada para ruido blanco; no son bandas de confianza generales para un ARMA ni corrigen por mirar varios retardos.")}{"\n      "}</p>
       {revealed && <p style={{ margin: '0.6rem 0 0', color: 'var(--ink)', fontSize: 'var(--text-sm)' }}>
-        Modelo generado: ARMA({model.p}, {model.q}); coeficientes φ: {coeffs(model.ar)}; coeficientes θ: {coeffs(model.ma)}. La ecuación usa signo positivo: Xₜ = Σ φⱼXₜ₋ⱼ + εₜ + Σ θⱼεₜ₋ⱼ.
-      </p>}
+        {"\n        "}{tr("Modelo generado: ARMA(")}{""}{model.p}, {model.q}{""}{tr("); coeficientes φ:")}{" "}{coeffs(model.ar)}{""}{tr("; coeficientes θ:")}{" "}{coeffs(model.ma)}{""}{tr(". La ecuación usa signo positivo: Xₜ = Σ φⱼXₜ₋ⱼ + εₜ + Σ θⱼεₜ₋ⱼ.")}{"\n      "}</p>}
       <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        En cada ronda se escoge de forma reproducible entre ruido blanco, AR(1), AR(2), MA(1), MA(2) y ARMA(1,1), con coeficientes variables y raíces inversas de módulo menor que uno. Las innovaciones son normales independientes; se descartan {BURN} pasos iniciales. Al cambiar n se conserva el comienzo de la misma realización.
-      </p>
+        {"\n        "}{tr("En cada ronda se escoge de forma reproducible entre ruido blanco, AR(1), AR(2), MA(1), MA(2) y ARMA(1,1), con coeficientes variables y raíces inversas de módulo menor que uno. Las innovaciones son normales independientes; se descartan")}{" "}{BURN} {" "}{tr("pasos iniciales. Al cambiar n se conserva el comienzo de la misma realización.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        La ACF centra la muestra por su media y usa divisor n en todas las autocovarianzas. La PACF resulta de Durbin-Levinson aplicada a esa ACF. La frecuencia cuenta solo tus respuestas reveladas con el mismo n: depende de tus decisiones y no estima por sí sola una probabilidad universal de confusión. Una muestra puede sugerir cortes que no existen o esconder los que sí existen.
-      </p>
+        {"\n        "}{tr("La ACF centra la muestra por su media y usa divisor n en todas las autocovarianzas. La PACF resulta de Durbin-Levinson aplicada a esa ACF. La frecuencia cuenta solo tus respuestas reveladas con el mismo n: depende de tus decisiones y no estima por sí sola una probabilidad universal de confusión. Una muestra puede sugerir cortes que no existen o esconder los que sí existen.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

@@ -41,7 +41,8 @@ function trajectory(b: Vec2, start: Vec2, rho: number, lam: number) {
   return { pts, info };
 }
 
-export default function CoordinateDescentAnimation() {
+export default function CoordinateDescentAnimation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [b, setB] = useState<Vec2>(INIT_B);
   const [start, setStart] = useState<Vec2>(INIT_START);
   const [rho, setRho] = useState(INIT_RHO);
@@ -100,42 +101,42 @@ export default function CoordinateDescentAnimation() {
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce paso a paso. Cada paso mueve el punto en paralelo a un eje hasta el mínimo en esa coordenada. Arrastra el punto de partida o $\hat{\vb{\beta}}_{\text{MCO}}$, y sube $\lambda$."
+      hint={en ? "Play step by step. Each step moves the point parallel to an axis to the coordinate minimum. Drag the starting point or $\\hat{\\vb{\\beta}}_{\\text{MCO}}$, and increase $\\lambda$." : "Reproduce paso a paso. Cada paso mueve el punto en paralelo a un eje hasta el mínimo en esa coordenada. Arrastra el punto de partida o $\\hat{\\vb{\\beta}}_{\\text{MCO}}$, y sube $\\lambda$."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => (s === 0 ? 'inicio' : `paso ${s} de ${pts.length - 1}`)} />
+          <Player stepper={stepper} label={(s) => (s === 0 ? (en ? 'start' : 'inicio') : `${en ? 'step' : 'paso'} ${s} ${en ? 'of' : 'de'} ${pts.length - 1}`)} />
           <Slider label="$\lambda$" value={lam} min={0} max={1.6} step={0.01} onChange={setLam} format={(v) => num(v, 2)} />
-          <Slider label="Correlación $\rho$" value={rho} min={-0.9} max={0.9} step={0.05} onChange={setRho} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Correlation $\\rho$" : "Correlación $\\rho$"} value={rho} min={-0.9} max={0.9} step={0.05} onChange={setRho} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Coordenada actualizada" value={done ? `β${j === 0 ? '₁' : '₂'}` : '(ninguna aún)'} color={j === 0 ? ROLE.e1 : ROLE.e2} />
-          <Readout label={`Correlación parcial $c_${j + 1}$`} value={num(cj, 3)} />
-          <Readout label={`Nuevo $\\beta_${j + 1} = S(c_${j + 1}, \\lambda)$`} value={num(shown.nb, 3)} emphasis={killed} />
-          <Readout label="$\vb{\beta}$ actual" value={`(${num(cur[0], 3)}, ${num(cur[1], 3)})`} color={ROLE.u} />
+          <Readout label={en ? "Updated coordinate" : "Coordenada actualizada"} value={done ? `β${j === 0 ? '₁' : '₂'}` : (en ? '(none yet)' : '(ninguna aún)')} color={j === 0 ? ROLE.e1 : ROLE.e2} />
+          <Readout label={`${en ? 'Partial correlation' : 'Correlación parcial'} $c_${j + 1}$`} value={num(cj, 3)} />
+          <Readout label={`${en ? 'New' : 'Nuevo'} $\\beta_${j + 1} = S(c_${j + 1}, \\lambda)$`} value={num(shown.nb, 3)} emphasis={killed} />
+          <Readout label={en ? "Current $\\vb{\\beta}$" : "$\\vb{\\beta}$ actual"} value={`(${num(cur[0], 3)}, ${num(cur[1], 3)})`} color={ROLE.u} />
           <Readout label="$F(\vb{\beta}) - F(\hat{\vb{\beta}})$" value={gap < 1e-12 ? '0' : gap >= 1e-3 ? num(gap, 4) : `${num(gap / 10 ** Math.floor(Math.log10(gap)), 2)}·10^${Math.floor(Math.log10(gap))}`.replace('-', '−')} />
-          <Readout label="Óptimo $\hat{\vb{\beta}}$" value={`(${num(opt[0], 3)}, ${num(opt[1], 3)})`} color={ROLE.w} />
+          <Readout label={en ? "Optimum $\\hat{\\vb{\\beta}}$" : "Óptimo $\\hat{\\vb{\\beta}}$"} value={`(${num(opt[0], 3)}, ${num(opt[1], 3)})`} color={ROLE.w} />
           {done && (
             <Callout tone={killed ? 'good' : 'info'}>
               <RichText
                 text={
                   killed
-                    ? `$\\abs{c_${j + 1}} = ${num(Math.abs(cj), 3)} \\le \\lambda = ${num(lam, 2)}$: el mínimo del perfil está en el pico de $\\lambda\\abs{u}$ y $\\beta_${j + 1}$ queda en cero exactamente.`
-                    : `$\\abs{c_${j + 1}} = ${num(Math.abs(cj), 3)} > \\lambda$: el nuevo valor es la correlación parcial desplazada $\\lambda$ hacia el cero.`
+                    ? (en ? `$\\abs{c_${j + 1}} = ${num(Math.abs(cj), 3)} \\le \\lambda = ${num(lam, 2)}$: the profile minimum lies at the cusp of $\\lambda\\abs{u}$ and $\\beta_${j + 1}$ becomes exactly zero.` : `$\\abs{c_${j + 1}} = ${num(Math.abs(cj), 3)} \\le \\lambda = ${num(lam, 2)}$: el mínimo del perfil está en el pico de $\\lambda\\abs{u}$ y $\\beta_${j + 1}$ queda en cero exactamente.`)
+                    : (en ? `$\\abs{c_${j + 1}} = ${num(Math.abs(cj), 3)} > \\lambda$: the new value is the partial correlation shifted $\\lambda$ toward zero.` : `$\\abs{c_${j + 1}} = ${num(Math.abs(cj), 3)} > \\lambda$: el nuevo valor es la correlación parcial desplazada $\\lambda$ hacia el cero.`)
                 }
               />
             </Callout>
           )}
           {finished && zeroed > 0 && (
             <Callout tone="good">
-              <RichText text={`Convergido en ${pts.length - 1} pasos con $\\beta_${zeroed} = 0$ exacto: el descenso por coordenadas llega al cero en un número finito de pasos.`} />
+              <RichText text={en ? `Converged in ${pts.length - 1} steps with $\\beta_${zeroed} = 0$ exactly: coordinate descent reaches zero in finitely many steps.` : `Convergido en ${pts.length - 1} pasos con $\\beta_${zeroed} = 0$ exacto: el descenso por coordenadas llega al cero en un número finito de pasos.`} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-1.6, 2.6]} y={[-1.4, 2.2]} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Curvas de nivel del objetivo del lasso y trayectoria del descenso por coordenadas">
+      <Plot x={[-1.6, 2.6]} y={[-1.4, 2.2]} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Lasso objective contours and coordinate descent path" : "Curvas de nivel del objetivo del lasso y trayectoria del descenso por coordenadas"}>
         <Contours f={F} levels={levels} color="var(--ink-3)" width={1} />
         <Segment from={[-6, 0]} to={[6, 0]} color={ROLE.e1} width={1.25} opacity={0.5} />
         <Segment from={[0, -6]} to={[0, 6]} color={ROLE.e2} width={1.25} opacity={0.5} />
@@ -145,16 +146,16 @@ export default function CoordinateDescentAnimation() {
         ))}
         <PointMark at={opt} color={ROLE.w} r={7} hollow />
         <PlotText at={opt} offset={[-4, -16]} style={{ fill: 'var(--viz-5)' }}>
-          óptimo
+          {en ? 'optimum' : 'óptimo'}
         </PlotText>
-        <Draggable value={b} onChange={(p) => setB([Math.max(-1.4, Math.min(2.4, p[0])), Math.max(-1.2, Math.min(2, p[1]))])} color="var(--ink-2)" r={6} label="\hat{\vb{\beta}}_{\text{MCO}}" labelOffset={[10, -20]} name="solución de mínimos cuadrados" />
-        <Draggable value={start} onChange={(p) => setStart([Math.max(-1.4, Math.min(2.4, p[0])), Math.max(-1.2, Math.min(2, p[1]))])} color={ROLE.u} r={7} label="\vb{\beta}^{(0)}" labelOffset={[10, -18]} name="punto de partida" />
+        <Draggable value={b} onChange={(p) => setB([Math.max(-1.4, Math.min(2.4, p[0])), Math.max(-1.2, Math.min(2, p[1]))])} color="var(--ink-2)" r={6} label="\hat{\vb{\beta}}_{\text{MCO}}" labelOffset={[10, -20]} name={en ? "least-squares solution" : "solución de mínimos cuadrados"} />
+        <Draggable value={start} onChange={(p) => setStart([Math.max(-1.4, Math.min(2.4, p[0])), Math.max(-1.2, Math.min(2, p[1]))])} color={ROLE.u} r={7} label="\vb{\beta}^{(0)}" labelOffset={[10, -18]} name={en ? "starting point" : "punto de partida"} />
         {step > 0 && <PointMark at={cur} color={ROLE.u} r={6} />}
       </Plot>
       <TwoPanels narrow={narrow}>
         <Cell>
-          <PanelTitle text={`Perfil en $\\beta_${j + 1}$ con $\\beta_${2 - j} = ${num(other, 2)}$ fijo: $\\tfrac12 u^2 - c_${j + 1}u + \\lambda\\abs{u}$`} />
-          <Plot x={uDom} y={[-0.25, yTop]} equal={false} height={narrow ? 150 : 170} grid={false} ticks xStep={1} yStep={1} ariaLabel="Perfil unidimensional del objetivo en la coordenada actualizada">
+          <PanelTitle text={`${en ? 'Profile in' : 'Perfil en'} $\\beta_${j + 1}$ con $\\beta_${2 - j} = ${num(other, 2)}$ ${en ? 'fixed' : 'fijo'}: $\\tfrac12 u^2 - c_${j + 1}u + \\lambda\\abs{u}$`} />
+          <Plot x={uDom} y={[-0.25, yTop]} equal={false} height={narrow ? 150 : 170} grid={false} ticks xStep={1} yStep={1} ariaLabel={en ? "One-dimensional objective profile for the updated coordinate" : "Perfil unidimensional del objetivo en la coordenada actualizada"}>
             <FunctionGraph f={(u) => 0.5 * u * u - cj * u - profMin} color="var(--ink-3)" width={1.25} dashed />
             <FunctionGraph f={(u) => prof(u) - profMin} color={j === 0 ? ROLE.e1 : ROLE.e2} width={2.25} />
             <PointMark at={[shown.nb, 0]} color={ROLE.w} r={5} />
@@ -162,8 +163,8 @@ export default function CoordinateDescentAnimation() {
           </Plot>
         </Cell>
         <Cell>
-          <PanelTitle text={`Umbral suave $S(c, \\lambda)$ y la $c_${j + 1}$ de este paso`} />
-          <Plot x={[-2.4, 2.4]} y={[-1.6, 1.6]} equal={false} height={narrow ? 150 : 170} grid={false} ticks xStep={1} yStep={1} ariaLabel="Función umbral suave con la correlación parcial actual">
+          <PanelTitle text={`${en ? 'Soft threshold' : 'Umbral suave'} $S(c, \\lambda)$ ${en ? 'and' : 'y la'} $c_${j + 1}$ ${en ? 'of this step' : 'de este paso'}`} />
+          <Plot x={[-2.4, 2.4]} y={[-1.6, 1.6]} equal={false} height={narrow ? 150 : 170} grid={false} ticks xStep={1} yStep={1} ariaLabel={en ? "Soft-threshold function with the current partial correlation" : "Función umbral suave con la correlación parcial actual"}>
             <Segment from={[-lam, -1.6]} to={[-lam, 1.6]} color="var(--ink-3)" width={1} dashed />
             <Segment from={[lam, -1.6]} to={[lam, 1.6]} color="var(--ink-3)" width={1} dashed />
             <FunctionGraph f={(c) => c} color="var(--ink-3)" width={1} opacity={0.5} />
@@ -175,10 +176,10 @@ export default function CoordinateDescentAnimation() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'trayectoria por coordenadas', color: ROLE.u, kind: 'line' },
-            { label: 'óptimo exacto', color: ROLE.w, kind: 'dot' },
-            { label: 'perfil sin la penalización (su mínimo es $c_j$)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'umbrales $\\pm\\lambda$', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'coordinate path' : 'trayectoria por coordenadas', color: ROLE.u, kind: 'line' },
+            { label: en ? 'exact optimum' : 'óptimo exacto', color: ROLE.w, kind: 'dot' },
+            { label: en ? 'profile without penalty (its minimum is $c_j$)' : 'perfil sin la penalización (su mínimo es $c_j$)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'thresholds $\\pm\\lambda$' : 'umbrales $\\pm\\lambda$', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

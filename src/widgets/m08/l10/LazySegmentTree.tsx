@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Toggle, Readout, Legend, Player, Callout, ControlGroup, useStepper, RichText, useWidth, useNarrow } from '@/widgets/kit';
 import { SEG_N, isId, log2floor, px, segBuild, segRange, segRun, sgn, tagText, type SegFrame, type SegOp, type SegState } from './lib';
+import { englishRangeMessage } from './englishRangeMessage';
 
 /*
   Interactivo 2 de m08-l10: árbol de segmentos con etiquetas perezosas.
@@ -34,7 +35,8 @@ const KIND_COLOR: Record<string, string> = {
   out: 'var(--ink-3)',
 };
 
-export default function LazySegmentTree() {
+export default function LazySegmentTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [base, setBase] = useState<SegState>(() => initial().s);
   const [naive, setNaive] = useState<number[]>(() => initial().naive);
   const [frames, setFrames] = useState<SegFrame[]>([]);
@@ -118,41 +120,42 @@ export default function LazySegmentTree() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Lanza una actualización y después una consulta que baje por el mismo sitio. Con la composición incorrecta, prueba «Asignar» en [4, 11] y luego el mínimo en [6, 6]."
+      hint={en ? "Run an update and then a query that descends through the same place. With incorrect composition, try “Assign” on [4, 11] and then the minimum on [6, 6]." : "Lanza una actualización y después una consulta que baje por el mismo sitio. Con la composición incorrecta, prueba «Asignar» en [4, 11] y luego el mínimo en [6, 6]."}
       controls={
         <>
-          <ControlGroup title="Rango">
-            <Slider label="Extremo $l$" value={l} min={0} max={15} step={1} onChange={setL} format={(x) => String(x)} color="var(--viz-1)" />
-            <Slider label="Extremo $r$" value={r} min={0} max={15} step={1} onChange={setR} format={(x) => String(x)} color="var(--viz-1)" />
+          <ControlGroup title={en ? "Range" : "Rango"}>
+            <Slider label={en ? "Endpoint $l$" : "Extremo $l$"} value={l} min={0} max={15} step={1} onChange={setL} format={(x) => String(x)} color="var(--viz-1)" />
+            <Slider label={en ? "Endpoint $r$" : "Extremo $r$"} value={r} min={0} max={15} step={1} onChange={setR} format={(x) => String(x)} color="var(--viz-1)" />
           </ControlGroup>
-          <Slider label="Valor $v$" value={v} min={-5} max={9} step={1} onChange={setV} format={sgn} color="var(--viz-5)" />
+          <Slider label={en ? "Value $v$" : "Valor $v$"} value={v} min={-5} max={9} step={1} onChange={setV} format={sgn} color="var(--viz-5)" />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => run({ kind: 'add', l: lo, r: hi, v })}>{`Sumar ${sgn(v)}`}</Button>
-            <Button onClick={() => run({ kind: 'set', l: lo, r: hi, v })}>{`Asignar ${sgn(v)}`}</Button>
+            <Button onClick={() => run({ kind: 'add', l: lo, r: hi, v })}>{`${en ? 'Add' : 'Sumar'} ${sgn(v)}`}</Button>
+            <Button onClick={() => run({ kind: 'set', l: lo, r: hi, v })}>{`${en ? 'Assign' : 'Asignar'} ${sgn(v)}`}</Button>
             <Button variant="primary" onClick={() => run({ kind: 'min', l: lo, r: hi })}>
-              {`Mínimo en [${lo}, ${hi}]`}
+              {`${en ? 'Minimum in' : 'Mínimo en'} [${lo}, ${hi}]`}
             </Button>
           </div>
-          <Toggle label="Composición incorrecta" checked={buggy} onChange={setBuggy} color="var(--viz-8)" />
+          <Toggle label={en ? "Incorrect composition" : "Composición incorrecta"} checked={buggy} onChange={setBuggy} color="var(--viz-8)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos visitados" value={frame ? `${frame.visited.length} de 31` : '0'} color="var(--viz-2)" />
-          <Readout label="Etiquetas pendientes" value={String(pending)} color="var(--viz-5)" />
-          {last && <Readout label={`Última consulta, [${last.l}, ${last.r}]`} value={done || frames.length === 0 ? `${last.got} (real ${last.truth})` : '…'} emphasis />}
-          <Readout label="Consultas erróneas" value={`${wrong} de ${log.length}`} color={wrong ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "Nodes visited" : "Nodos visitados"} value={frame ? `${frame.visited.length} ${en ? 'of' : 'de'} 31` : '0'} color="var(--viz-2)" />
+          <Readout label={en ? "Pending tags" : "Etiquetas pendientes"} value={String(pending)} color="var(--viz-5)" />
+          {last && <Readout label={`${en ? 'Last query' : 'Última consulta'}, [${last.l}, ${last.r}]`} value={done || frames.length === 0 ? `${last.got} (${en ? 'actual' : 'real'} ${last.truth})` : '…'} emphasis />}
+          <Readout label={en ? "Incorrect queries" : "Consultas erróneas"} value={`${wrong} ${en ? 'of' : 'de'} ${log.length}`} color={wrong ? 'var(--viz-8)' : undefined} />
           {wrong > 0 && (
             <Callout tone="warn">
-              <RichText text="Una asignación ha heredado una suma anterior: al empujarla, los hijos reciben $v$ más esa suma." />
+              <RichText text={en ? "An assignment inherited an earlier addition: when pushed, the children receive $v$ plus that addition." : "Una asignación ha heredado una suma anterior: al empujarla, los hijos reciben $v$ más esa suma."} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Árbol de segmentos de 16 hojas con mínimos y etiquetas pendientes" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? "Segment tree with 16 leaves, minima and pending tags" : "Árbol de segmentos de 16 hojas con mínimos y etiquetas pendientes"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* aristas */}
           {Array.from({ length: SEG_N - 1 }, (_, k) => k + 1).flatMap((node) =>
             [2 * node, 2 * node + 1].map((c) => {
@@ -237,23 +240,23 @@ export default function LazySegmentTree() {
         </svg>
         <Legend
           items={[
-            { label: 'cubierto entero: se usa o se etiqueta', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'parcial: se empuja y se baja', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'etiqueta pendiente', color: 'var(--viz-5)', kind: 'area' },
-            { label: 'nodo desfasado: tiene una etiqueta pendiente encima', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'fully covered: use or tag' : 'cubierto entero: se usa o se etiqueta', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'partially covered: push and descend' : 'parcial: se empuja y se baja', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'pending tag' : 'etiqueta pendiente', color: 'var(--viz-5)', kind: 'area' },
+            { label: en ? 'stale node: a pending tag is above it' : 'nodo desfasado: tiene una etiqueta pendiente encima', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
         {frames.length > 1 && (
           <div style={{ marginTop: '0.45rem' }}>
-            <Player stepper={stepper} label={(k) => `paso ${k + 1} / ${frames.length}`} />
+            <Player locale={locale} stepper={stepper} label={(k) => `${en ? 'step' : 'paso'} ${k + 1} / ${frames.length}`} />
           </div>
         )}
         <div style={{ marginTop: '0.4rem', minHeight: '3em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText
             text={
               frame
-                ? frame.msg
-                : 'Estado de partida: se ha sumado 3 en [2, 12] de forma perezosa. Los nodos internos de la descomposición, [2, 3], [4, 7] y [8, 11], llevan la etiqueta +3 (la hoja [12] se actualiza sin etiqueta), y todo lo que cuelga de ellos (borde discontinuo) aún no se ha enterado.'
+                ? (en ? englishRangeMessage(frame.msg) : frame.msg)
+                : (en ? 'Starting state: 3 was lazily added on [2, 12]. Internal nodes [2, 3], [4, 7] and [8, 11] carry the +3 tag (leaf [12] is updated without a tag), and their descendants (dashed border) have not yet received it.' : 'Estado de partida: se ha sumado 3 en [2, 12] de forma perezosa. Los nodos internos de la descomposición, [2, 3], [4, 7] y [8, 11], llevan la etiqueta +3 (la hoja [12] se actualiza sin etiqueta), y todo lo que cuelga de ellos (borde discontinuo) aún no se ha enterado.')
             }
           />
         </div>
@@ -261,7 +264,7 @@ export default function LazySegmentTree() {
           <div style={{ marginTop: '0.3rem', display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.8rem', font: '0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
             {log.map((e, i) => (
               <span key={i} style={{ color: e.got === e.truth ? 'var(--ink-2)' : 'var(--viz-8)', fontVariantNumeric: 'tabular-nums' }}>
-                {`mín [${e.l}, ${e.r}] = ${sgn(e.got)} ${e.got === e.truth ? '✓' : `✗ (real ${sgn(e.truth)})`}`}
+                {`${en ? 'min' : 'mín'} [${e.l}, ${e.r}] = ${sgn(e.got)} ${e.got === e.truth ? '✓' : `✗ (${en ? 'actual' : 'real'} ${sgn(e.truth)})`}`}
               </span>
             ))}
           </div>

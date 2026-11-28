@@ -138,7 +138,8 @@ function DrawLayer({ onDraw, onEnd }: { onDraw: (from: Vec2 | null, to: Vec2) =>
   );
 }
 
-export default function FourierPartialSums() {
+export default function FourierPartialSums({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('square');
   const [N, setN] = useState(N0);
   const [logScale, setLogScale] = useState(true);
@@ -221,11 +222,11 @@ export default function FourierPartialSums() {
 
   const status = (() => {
     if (drawing && key === 'draw' && P.jumps.length)
-      return { tone: 'warn' as const, text: 'Tu dibujo empieza y acaba a alturas distintas: la extensión periódica salta en $\\pm\\pi$, aparece Gibbs allí y los coeficientes decaen como $1/k$.' };
+      return { tone: 'warn' as const, text: (en ? 'Your drawing starts and ends at different heights: its periodic extension jumps at $\\pm\\pi$, Gibbs appears there and coefficients decay as $1/k$.' : 'Tu dibujo empieza y acaba a alturas distintas: la extensión periódica salta en $\\pm\\pi$, aparece Gibbs allí y los coeficientes decaen como $1/k$.') };
     if (gibbs && gibbs.frac > 0.02 && N >= 5)
-      return { tone: 'warn' as const, text: `Junto al salto, $S_N f$ sobrepasa en un ${num(100 * gibbs.frac, 1)} % del salto. Sube $N$: el pico se estrecha y se acerca al salto, pero su altura tiende a $8.95$ %, no a cero.` };
-    if (key === 'tri') return { tone: 'good' as const, text: 'Sin saltos, solo esquinas: los coeficientes decaen como $1/k^2$, su suma converge y la serie converge uniformemente. El error máximo baja con $N$.' };
-    if (key === 'smooth') return { tone: 'good' as const, text: 'Función analítica: los coeficientes decaen geométricamente ($r^k$ con $r = 0.5$) y unos pocos armónicos bastan para un error invisible.' };
+      return { tone: 'warn' as const, text: en ? `Near the jump, $S_N f$ overshoots by ${num(100 * gibbs.frac, 1)}% of the jump. Increase $N$: the peak narrows and approaches the jump, but its height tends to $8.95$%, not zero.` : `Junto al salto, $S_N f$ sobrepasa en un ${num(100 * gibbs.frac, 1)} % del salto. Sube $N$: el pico se estrecha y se acerca al salto, pero su altura tiende a $8.95$ %, no a cero.` };
+    if (key === 'tri') return { tone: 'good' as const, text: (en ? 'No jumps, only corners: coefficients decay as $1/k^2$, their sum converges and the series converges uniformly. Maximum error decreases with $N$.' : 'Sin saltos, solo esquinas: los coeficientes decaen como $1/k^2$, su suma converge y la serie converge uniformemente. El error máximo baja con $N$.') };
+    if (key === 'smooth') return { tone: 'good' as const, text: (en ? 'Analytic function: coefficients decay geometrically ($r^k$ with $r = 0.5$), and a few harmonics suffice for an invisible error.' : 'Función analítica: los coeficientes decaen geométricamente ($r^k$ con $r = 0.5$) y unos pocos armónicos bastan para un error invisible.') };
     return null;
   })();
 
@@ -244,14 +245,15 @@ export default function FourierPartialSums() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Añade armónicos con el deslizador o «Reproducir». Dibuja encima de la gráfica (entre $-\pi$ y $\pi$) para inventar tu propia función."
+      hint={en ? "Add harmonics with the slider or “Play”. Draw on the graph (between $-\\pi$ and $\\pi$) to invent your own function." : "Añade armónicos con el deslizador o «Reproducir». Dibuja encima de la gráfica (entre $-\\pi$ y $\\pi$) para inventar tu propia función."}
       controls={
         <>
           <Select
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={key}
-            options={OPTIONS}
+            options={en ? OPTIONS.map((v) => ({ ...v, label: ({ square: 'Square wave (jumps)', saw: 'Sawtooth (one jump)', tri: 'Triangle |x| (corners)', smooth: 'Smooth (analytic)', draw: 'Free drawing' } as const)[v.value] })) : OPTIONS}
             onChange={(k) => {
               setPlaying(false);
               setDrawing(false);
@@ -259,7 +261,7 @@ export default function FourierPartialSums() {
               setKey(k);
             }}
           />
-          <Slider label="Armónicos $N$" value={N} min={0} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} color={C_S} />
+          <Slider label={en ? "Harmonics $N$" : "Armónicos $N$"} value={N} min={0} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} color={C_S} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
               variant="primary"
@@ -269,7 +271,7 @@ export default function FourierPartialSums() {
                 setPlaying(true);
               }}
             >
-              {playing ? 'Pausa' : 'Reproducir'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Play' : 'Reproducir')}
             </Button>
             <Button onClick={() => setN((n) => Math.max(0, n - 1))} disabled={N === 0}>
               −1
@@ -278,17 +280,17 @@ export default function FourierPartialSums() {
               +1
             </Button>
           </div>
-          <Toggle label="Espectro en escala log-log" checked={logScale} onChange={setLogScale} />
+          <Toggle label={en ? "Spectrum on log-log axes" : "Espectro en escala log-log"} checked={logScale} onChange={setLogScale} />
         </>
       }
       readouts={
         <>
-          <Readout label="Amplitud del armónico $N$" value={N === 0 ? 'ninguno' : sig(hAmp, 3)} />
+          <Readout label={en ? "Amplitude of harmonic $N$" : "Amplitud del armónico $N$"} value={N === 0 ? (en ? 'none' : 'ninguno') : sig(hAmp, 3)} />
           <Readout label="Error $\|f - S_N f\|_2$" value={sig(l2, 3)} emphasis />
-          <Readout label="Error máximo en $[-\pi, \pi]$" value={num(supErr, 3)} />
-          {gibbs && <Readout label="Sobreoscilación (fracción del salto)" value={`${num(100 * gibbs.frac, 2)} %`} emphasis={N >= 5} />}
+          <Readout label={en ? "Maximum error on $[-\\pi, \\pi]$" : "Error máximo en $[-\\pi, \\pi]$"} value={num(supErr, 3)} />
+          {gibbs && <Readout label={en ? "Overshoot (fraction of the jump)" : "Sobreoscilación (fracción del salto)"} value={`${num(100 * gibbs.frac, 2)} %`} emphasis={N >= 5} />}
           <Readout
-            label={geo !== null ? 'Decaimiento geométrico: razón $|c_{k+1}/c_k|$' : 'Pendiente del espectro (log-log)'}
+            label={geo !== null ? (en ? 'Geometric decay: ratio $|c_{k+1}/c_k|$' : 'Decaimiento geométrico: razón $|c_{k+1}/c_k|$') : (en ? 'Spectrum slope (log-log)' : 'Pendiente del espectro (log-log)')}
             value={geo !== null ? num(geo, 2) : Number.isFinite(slope) ? `${num(slope, 2)} ≈ k${sup(Math.round(slope))}` : 'sin datos'}
           />
           {status && (
@@ -299,7 +301,7 @@ export default function FourierPartialSums() {
         </>
       }
     >
-      <Plot x={XR} y={[YR[0] - 0.24, YR[1]]} equal={false} height={mainH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 4 }} ariaLabel="Función periódica y su suma parcial de Fourier">
+      <Plot x={XR} y={[YR[0] - 0.24, YR[1]]} equal={false} height={mainH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 4 }} ariaLabel={en ? "Periodic function and its Fourier partial sum" : "Función periódica y su suma parcial de Fourier"}>
         {/* fuera de un periodo, sombreado tenue: es la extensión periódica */}
         <Polygon points={[[XR[0], YR[0]], [-Math.PI, YR[0]], [-Math.PI, YR[1]], [XR[0], YR[1]]]} fill="var(--ink-3)" fillOpacity={0.07} stroke="none" width={0} />
         <Polygon points={[[Math.PI, YR[0]], [XR[1], YR[0]], [XR[1], YR[1]], [Math.PI, YR[1]]]} fill="var(--ink-3)" fillOpacity={0.07} stroke="none" width={0} />
@@ -344,17 +346,17 @@ export default function FourierPartialSums() {
         <Legend
           items={[
             { label: '$f$', color: C_F, kind: 'line' },
-            { label: '$S_N f$, suma de los armónicos $0..N$', color: C_S, kind: 'line' },
-            { label: 'armónico $N$: $a_N\\cos Nx + b_N\\sin Nx$', color: C_H, kind: 'line' },
+            { label: en ? '$S_N f$, sum of harmonics $0..N$' : '$S_N f$, suma de los armónicos $0..N$', color: C_S, kind: 'line' },
+            { label: en ? 'harmonic $N$: $a_N\\cos Nx + b_N\\sin Nx$' : 'armónico $N$: $a_N\\cos Nx + b_N\\sin Nx$', color: C_H, kind: 'line' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.25rem 0 0.1rem 0.25rem' }}>
-          <RichText text={logScale ? 'Espectro: amplitud $\\sqrt{a_k^2 + b_k^2}$ frente a $k$, en escala log-log' : 'Espectro: amplitud $\\sqrt{a_k^2 + b_k^2}$ frente a $k$'} />
+          <RichText text={logScale ? (en ? 'Spectrum: amplitude $\\sqrt{a_k^2 + b_k^2}$ versus $k$, on log-log axes' : 'Espectro: amplitud $\\sqrt{a_k^2 + b_k^2}$ frente a $k$, en escala log-log') : (en ? 'Spectrum: amplitude $\\sqrt{a_k^2 + b_k^2}$ versus $k$' : 'Espectro: amplitud $\\sqrt{a_k^2 + b_k^2}$ frente a $k$')} />
         </div>
         {logScale ? (
-          <Plot x={[LX[0] - 0.2, LX[1]]} y={[LY[0] - 0.48, LY[1]]} equal={false} height={specH} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel="Espectro de amplitudes en escala logarítmica">
+          <Plot x={[LX[0] - 0.2, LX[1]]} y={[LY[0] - 0.48, LY[1]]} equal={false} height={specH} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel={en ? "Amplitude spectrum on a logarithmic scale" : "Espectro de amplitudes en escala logarítmica"}>
             {[0, -1, -2, -3, -4].map((e) => (
               <g key={e}>
                 <Segment from={[LX[0], e]} to={[LX[1], e]} color="var(--viz-grid)" width={1} />
@@ -387,7 +389,7 @@ export default function FourierPartialSums() {
             )}
           </Plot>
         ) : (
-          <Plot x={[-0.5 - 0.1 * linK, linK + 0.5]} y={[-0.14 * linMax, linMax]} equal={false} height={specH} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel="Espectro de amplitudes en escala lineal">
+          <Plot x={[-0.5 - 0.1 * linK, linK + 0.5]} y={[-0.14 * linMax, linMax]} equal={false} height={specH} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel={en ? "Amplitude spectrum on a linear scale" : "Espectro de amplitudes en escala lineal"}>
             {[0, 0.25, 0.5, 0.75, 1, 1.25].filter((v) => v <= linMax).map((v) => (
               <g key={v}>
                 <Segment from={[-0.5, v]} to={[linK + 0.5, v]} color="var(--viz-grid)" width={1} />

@@ -73,7 +73,18 @@ function layout(root: SldNode): { laid: Laid[]; leaves: number; depth: number } 
   return { laid, leaves: leaf, depth };
 }
 
-export default function SldTree() {
+export default function SldTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const programEn: Record<PKey, string> = { anc: 'Ancestors', max: 'Maximum and cut', member: 'Membership' };
+  const variantEn: Record<string, string> = { der: 'Right recursion', izq: 'Left recursion', izqb: 'Left recursion, base case first', sin: 'No cut', verde: 'Green cut', rojo: 'Red cut', member: 'member', chk: 'With cut (memberchk)' };
+  const noteText = (note?: string) => {
+    if (!note || !en) return note;
+    const repeat = note.match(/\((\d+) veces\)/);
+    const depth = note.match(/\((\d+)\)/);
+    if (repeat) return `the selected atom repeats an ancestor with more goals behind it (${repeat[1]} times): the branch is infinite`;
+    if (note.startsWith('profundidad máxima')) return `maximum drawing depth (${depth?.[1] ?? ''})`;
+    return ({ 'demasiados nodos para el dibujo': 'too many nodes to draw', 'is con variables sin valor': 'is with unbound variables', 'comparación con variables sin valor': 'comparison with unbound variables', 'objetivo que no es un átomo': 'goal is not an atom', 'ninguna cabeza unifica': 'no head unifies', corte: 'cut' } as Record<string, string>)[note] ?? note;
+  };
   const [pk, setPk] = useState<PKey>('anc');
   const [variant, setVariant] = useState('der');
   const [query, setQuery] = useState('anc(ana, Q).');
@@ -144,20 +155,30 @@ export default function SldTree() {
       msg = { tone: 'info', text: `El corte ha podado ${pruned} rama${pruned > 1 ? 's' : ''} (en gris discontinuo): Prolog no las explora. ${res.prologAnswers.length} respuesta${res.prologAnswers.length === 1 ? '' : 's'}.` };
     else msg = { tone: 'good', text: `Árbol finito: Prolog lo recorre entero y da ${res.prologAnswers.length} respuesta${res.prologAnswers.length === 1 ? '' : 's'}.` };
   }
+  if (en) {
+    msg = { tone: 'info', text: 'Select a node to see its goal list.' };
+    if (res && fullyShown) {
+      if (res.stuck) msg = { tone: 'warn', text: `Prolog ${res.prologAnswers.length ? `gives ${res.prologAnswers.length} answer${res.prologAnswers.length === 1 ? '' : 's'} and then ` : ''}enters an infinite branch (⋯): the selected atom repeats with increasingly many goals behind it. ${unreached > 0 ? `The tree has ${unreached} more answer${unreached === 1 ? '' : 's'} to the right that it never reaches.` : 'The query never terminates, even if no more answers exist.'}` };
+      else if (res.cutOff) msg = { tone: 'warn', text: 'The Prolog traversal continues beyond what fits in the drawing.' };
+      else if (pruned) msg = { tone: 'info', text: `The cut pruned ${pruned} branch${pruned === 1 ? '' : 'es'} (dashed gray): Prolog does not explore them. ${res.prologAnswers.length} answer${res.prologAnswers.length === 1 ? '' : 's'}.` };
+      else msg = { tone: 'good', text: `Finite tree: Prolog traverses it completely and gives ${res.prologAnswers.length} answer${res.prologAnswers.length === 1 ? '' : 's'}.` };
+    }
+  }
 
   const clauseColor = (i: number) => (selected && selected.via === i ? CUR : 'var(--ink-2)');
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Elige programa y variante, escribe una consulta y reproduce el recorrido de Prolog. Pulsa un nodo para ver sus objetivos."
+      hint={en ? 'Choose a program and variant, enter a query, and play the Prolog traversal. Select a node to see its goals.' : 'Elige programa y variante, escribe una consulta y reproduce el recorrido de Prolog. Pulsa un nodo para ver sus objetivos.'}
       controls={
         <>
           <Segmented
-            label="Programa"
+            label={en ? 'Program' : 'Programa'}
             value={pk}
-            options={(Object.keys(PROGRAMS) as PKey[]).map((k) => ({ value: k, label: PROGRAMS[k].label }))}
+            options={(Object.keys(PROGRAMS) as PKey[]).map((k) => ({ value: k, label: en ? programEn[k] : PROGRAMS[k].label }))}
             onChange={(k) => {
               setPk(k);
               setVariant(Object.keys(PROGRAMS[k].variants)[0]);
@@ -166,16 +187,16 @@ export default function SldTree() {
             }}
           />
           <Segmented
-            label="Variante"
+            label={en ? 'Variant' : 'Variante'}
             value={variant}
-            options={Object.entries(prog.variants).map(([k, v]) => ({ value: k, label: v.label }))}
+            options={Object.entries(prog.variants).map(([k, v]) => ({ value: k, label: en ? variantEn[k] : v.label }))}
             onChange={(v) => {
               setVariant(v);
               setSel(null);
             }}
           />
           <label style={{ display: 'grid', gap: 3, font: '12px var(--font-sans)', color: 'var(--ink-2)', minWidth: 0, alignSelf: 'start' }}>
-            Consulta
+            {en ? 'Query' : 'Consulta'}
             <input
               value={query}
               spellCheck={false}
@@ -200,21 +221,21 @@ export default function SldTree() {
               </Button>
             ))}
           </div>
-          {res && <Player stepper={stepper} label={(k) => (k === 0 ? 'antes de empezar' : `nodo ${Math.min(k, visitedTotal)} de ${visitedTotal} visitados`)} />}
+          {res && <Player locale={locale} stepper={stepper} label={(k) => (k === 0 ? (en ? 'before starting' : 'antes de empezar') : (en ? `node ${Math.min(k, visitedTotal)} of ${visitedTotal} visited` : `nodo ${Math.min(k, visitedTotal)} de ${visitedTotal} visitados`))} />}
         </>
       }
       readouts={
         res ? (
           <>
             <div style={{ display: 'grid', gap: 2, minWidth: 0 }}>
-              <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)' }}>Respuestas de Prolog hasta aquí</div>
-              <div style={{ font: '600 13px var(--font-mono)', color: 'var(--ink)', overflowWrap: 'anywhere' }}>{answersSoFar.length ? answersSoFar.map((n) => n.answer).join(';  ') : 'ninguna'}</div>
+              <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'Prolog answers so far' : 'Respuestas de Prolog hasta aquí'}</div>
+              <div style={{ font: '600 13px var(--font-mono)', color: 'var(--ink)', overflowWrap: 'anywhere' }}>{answersSoFar.length ? answersSoFar.map((n) => n.answer).join(';  ') : (en ? 'none' : 'ninguna')}</div>
             </div>
-            <Readout label="Nodos visitados por Prolog · dibujados" value={`${visitedTotal} · ${res.nodes.length}`} />
+            <Readout label={en ? 'Nodes visited by Prolog · drawn' : 'Nodos visitados por Prolog · dibujados'} value={`${visitedTotal} · ${res.nodes.length}`} />
             <Callout tone={msg.tone}>{msg.text}</Callout>
           </>
         ) : (
-          <Callout tone="warn">{built.error}</Callout>
+          <Callout tone="warn">{en ? 'Could not parse the query; enter one valid query.' : built.error}</Callout>
         )
       }
     >
@@ -231,23 +252,23 @@ export default function SldTree() {
           {selected && (
             <div style={{ font: '12.5px/1.5 var(--font-sans)', color: 'var(--ink-2)', minWidth: 0, overflowWrap: 'anywhere' }}>
               <div>
-                <b style={{ color: 'var(--ink)' }}>{selected.visit ? `Nodo ${selected.visit} de Prolog` : selected.status === 'pruned' ? 'Rama podada por el corte' : 'Nodo que Prolog no visita'}</b>
-                {selected.via !== null && ` · llega por c${selected.via + 1}`}
-                {selected.note === 'corte' && ' · tras ejecutar el corte'}
+                <b style={{ color: 'var(--ink)' }}>{selected.visit ? (en ? `Prolog node ${selected.visit}` : `Nodo ${selected.visit} de Prolog`) : selected.status === 'pruned' ? (en ? 'Branch pruned by cut' : 'Rama podada por el corte') : (en ? 'Node not visited by Prolog' : 'Nodo que Prolog no visita')}</b>
+                {selected.via !== null && ` · ${en ? 'reached via' : 'llega por'} c${selected.via + 1}`}
+                {selected.note === 'corte' && (en ? ' · after executing cut' : ' · tras ejecutar el corte')}
               </div>
               <div style={{ font: '12.5px var(--font-mono)', color: 'var(--ink)', margin: '2px 0' }}>← {selected.goals}</div>
               <div>
-                {selected.status === 'success' && <span style={{ color: OK, fontWeight: 600 }}>Éxito: {selected.answer}</span>}
-                {selected.status === 'fail' && <span style={{ color: BAD, fontWeight: 600 }}>Fallo{selected.note ? `: ${selected.note}` : ''}</span>}
-                {selected.status === 'limit' && <span style={{ color: BAD }}>Rama sin fin{selected.note ? `: ${selected.note}` : ''}</span>}
-                {selected.status === 'error' && <span style={{ color: BAD }}>Error: {selected.note}</span>}
-                {selected.status === 'open' && selected.selected && <span>Átomo seleccionado: {selected.selected}</span>}
+                {selected.status === 'success' && <span style={{ color: OK, fontWeight: 600 }}>{en ? 'Success' : 'Éxito'}: {selected.answer}</span>}
+                {selected.status === 'fail' && <span style={{ color: BAD, fontWeight: 600 }}>{en ? 'Failure' : 'Fallo'}{selected.note ? `: ${noteText(selected.note)}` : ''}</span>}
+                {selected.status === 'limit' && <span style={{ color: BAD }}>{en ? 'Unbounded branch' : 'Rama sin fin'}{selected.note ? `: ${noteText(selected.note)}` : ''}</span>}
+                {selected.status === 'error' && <span style={{ color: BAD }}>Error: {noteText(selected.note)}</span>}
+                {selected.status === 'open' && selected.selected && <span>{en ? 'Selected atom' : 'Átomo seleccionado'}: {selected.selected}</span>}
               </div>
             </div>
           )}
         </div>
         {res && L && (
-          <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label="Árbol SLD de la consulta" style={{ display: 'block' }}>
+          <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={en ? 'SLD tree of the query' : 'Árbol SLD de la consulta'} style={{ display: 'block' }}>
             {L.laid.map((l) =>
               l.parent ? (
                 <g key={`e${l.node.id}`}>
@@ -282,6 +303,10 @@ export default function SldTree() {
                 <g
                   key={n.id}
                   onClick={() => setSel(n.id)}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={en ? `Select node ${n.visit ?? n.id}` : `Seleccionar nodo ${n.visit ?? n.id}`}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(n.id); } }}
                   style={{ cursor: 'pointer', opacity: seen ? 1 : n.status === 'pruned' ? 0.45 : 0.4 }}
                 >
                   <title>{`${n.goals}${n.answer ? `  → ${n.answer}` : ''}`}</title>
@@ -317,10 +342,10 @@ export default function SldTree() {
         <div style={{ marginTop: 4 }}>
           <Legend
             items={[
-              { label: 'éxito (cláusula vacía □)', color: OK, kind: 'dot' },
-              { label: 'fallo', color: BAD, kind: 'dot' },
-              { label: 'podado por el corte o no alcanzado', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 'nodo actual de Prolog (número: orden de visita)', color: CUR, kind: 'line' },
+              { label: en ? 'success (empty clause □)' : 'éxito (cláusula vacía □)', color: OK, kind: 'dot' },
+              { label: en ? 'failure' : 'fallo', color: BAD, kind: 'dot' },
+              { label: en ? 'pruned by cut or not reached' : 'podado por el corte o no alcanzado', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'current Prolog node (number: visit order)' : 'nodo actual de Prolog (número: orden de visita)', color: CUR, kind: 'line' },
             ]}
           />
         </div>

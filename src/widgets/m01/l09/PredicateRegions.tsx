@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -114,7 +115,8 @@ function Cross({ at, color }: { at: Vec2; color: string }) {
   );
 }
 
-export default function PredicateRegions() {
+export default function PredicateRegions({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [cmdId, setCmdId] = useState<CmdId>('inc');
   const [postId, setPostId] = useState<PostId>('sum');
   const [preId, setPreId] = useState<PreId>('q1');
@@ -170,41 +172,44 @@ export default function PredicateRegions() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el estado $\sigma$: la flecha lleva a $C(\sigma)$. Está en la preimagen exactamente cuando la flecha cae en la región $Q$."
+      hint={en ? 'Drag the state $\\sigma$: the arrow leads to $C(\\sigma)$. It is in the preimage exactly when the arrow lands in region $Q$.' : 'Arrastra el estado $\\sigma$: la flecha lleva a $C(\\sigma)$. Está en la preimagen exactamente cuando la flecha cae en la región $Q$.'}
       controls={
         <>
-          <Select label="Orden C" value={cmdId} options={COMMANDS.map((c) => ({ value: c.id, label: codeS(CMD[c.id]) }))} onChange={setCmdId} />
-          <Select label="Postcondición Q" value={postId} options={POSTS.map((c) => ({ value: c.id, label: codeB(POST[c.id]) }))} onChange={setPostId} />
-          <Select label="Precondición P" value={preId} options={PRES.map((c) => ({ value: c.id, label: codeB(PRE[c.id]) }))} onChange={setPreId} />
-          <ControlGroup title="Con bucles">
+          <Select label={en ? 'Command C' : 'Orden C'} value={cmdId} options={COMMANDS.map((c) => ({ value: c.id, label: codeS(CMD[c.id]) }))} onChange={setCmdId} />
+          <Select label={en ? 'Postcondition Q' : 'Postcondición Q'} value={postId} options={POSTS.map((c) => ({ value: c.id, label: codeB(POST[c.id]) }))} onChange={setPostId} />
+          <Select label={en ? 'Precondition P' : 'Precondición P'} value={preId} options={PRES.map((c) => ({ value: c.id, label: codeB(PRE[c.id]) }))} onChange={setPreId} />
+          <ControlGroup title={en ? 'With loops' : 'Con bucles'}>
             <Segmented
               value={mode}
               options={[
-                { value: 'wp', label: 'wp (termina)' },
-                { value: 'wlp', label: 'wlp (parcial)' },
+                { value: 'wp', label: en ? 'wp (terminates)' : 'wp (termina)' },
+                { value: 'wlp', label: en ? 'wlp (partial)' : 'wlp (parcial)' },
               ]}
               onChange={setMode}
             />
           </ControlGroup>
-          <Toggle label="Todas las flechas" checked={all} onChange={setAll} />
+          <Toggle label={en ? 'All arrows' : 'Todas las flechas'} checked={all} onChange={setAll} />
         </>
       }
       readouts={
         <>
           <Readout label="$\sigma$" value={`(${sigma[0]}, ${sigma[1]})`.replace(/-/g, '−')} color="var(--viz-1)" />
-          <Readout label="$C(\sigma)$" value={sOut ? `(${sOut.x}, ${sOut.y})`.replace(/-/g, '−') : 'no termina'} color="var(--viz-7)" />
-          <Readout label={`$\\sigma \\in ${wpName}(C, Q)$`} value={sIn ? 'sí' : 'no'} emphasis={sIn} />
+          <Readout label="$C(\sigma)$" value={sOut ? `(${sOut.x}, ${sOut.y})`.replace(/-/g, '−') : en ? 'does not terminate' : 'no termina'} color="var(--viz-7)" />
+          <Readout label={`$\\sigma \\in ${wpName}(C, Q)$`} value={sIn ? (en ? 'yes' : 'sí') : 'no'} emphasis={sIn} />
           {wpFormula ? (
-            <LiveTex tex={`\\operatorname{wp}(C, Q) = ${texB(wpFormula)}`} caption={`la fórmula coincide con la preimagen en ${agree} de ${GRID.length} estados`} />
+            <LiveTex tex={`\\operatorname{wp}(C, Q) = ${texB(wpFormula)}`} caption={en ? `the formula agrees with the preimage in ${agree} of ${GRID.length} states` : `la fórmula coincide con la preimagen en ${agree} de ${GRID.length} estados`} />
           ) : (
-            <LiveTex tex={`${wpName}(C, Q)`} caption={`un bucle no se resuelve por sustitución; aquí se calcula ejecutando (${nDiv} estados no terminan)`} />
+            <LiveTex tex={`${wpName}(C, Q)`} caption={en ? `a loop is not solved by substitution; here it is calculated by execution (${nDiv} states do not terminate)` : `un bucle no se resuelve por sustitución; aquí se calcula ejecutando (${nDiv} estados no terminan)`} />
           )}
-          <Readout label={`Estados en $${wpName}(C, Q)$`} value={`${nWp} de ${GRID.length}`} />
+          <Readout label={`${en ? 'States in' : 'Estados en'} $${wpName}(C, Q)$`} value={`${nWp} ${en ? 'of' : 'de'} ${GRID.length}`} />
           <Callout tone={violations.length ? 'warn' : 'good'}>
             <RichText
               text={
-                violations.length
+                en ? (violations.length
+                  ? `$\\{P\\}\\ C\\ \\{Q\\}$ is invalid: ${violations.length} of the ${nP} states in $P$ are outside $${wpName}(C, Q)$ (red rings).`
+                  : `$\\{P\\}\\ C\\ \\{Q\\}$ is valid within the window: all ${nP} states in $P$ are inside $${wpName}(C, Q)$.`) : violations.length
                   ? `$\\{P\\}\\ C\\ \\{Q\\}$ no es válida: ${violations.length} de los ${nP} estados de $P$ quedan fuera de $${wpName}(C, Q)$ (anillos rojos).`
                   : `$\\{P\\}\\ C\\ \\{Q\\}$ es válida en la ventana: los ${nP} estados de $P$ están dentro de $${wpName}(C, Q)$.`
               }
@@ -214,7 +219,7 @@ export default function PredicateRegions() {
       }
     >
       <div style={{ maxWidth: 470, margin: '0 auto' }}>
-      <Plot x={[-L, L]} y={[-L, L]} height={narrow ? 360 : 470} grid={false} xStep={1} yStep={1} ticks={false} ariaLabel="Rejilla de estados (x, y) con la región Q, la preimagen wp(C, Q) y la región P">
+      <Plot x={[-L, L]} y={[-L, L]} height={narrow ? 360 : 470} grid={false} xStep={1} yStep={1} ticks={false} ariaLabel={en ? 'Grid of states (x, y) with region Q, preimage wp(C, Q), and region P' : 'Rejilla de estados (x, y) con la región Q, la preimagen wp(C, Q) y la región P'}>
         <Region inside={(p) => evalB(Q, { x: p[0], y: p[1] })} fill="var(--viz-3)" stroke="var(--viz-3)" />
         <Region inside={inP} stroke="var(--viz-1)" dashed />
         {all &&
@@ -249,12 +254,12 @@ export default function PredicateRegions() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'región $Q$', color: 'var(--viz-3)', kind: 'area' },
-            { label: `estados de $${wpName}(C, Q)$`, color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'borde de $P$', color: 'var(--viz-1)', kind: 'dash' },
-            { label: 'anillo: estado de $P$ fuera de la preimagen', color: 'var(--viz-8)', kind: 'dot' },
+            { label: en ? 'region $Q$' : 'región $Q$', color: 'var(--viz-3)', kind: 'area' },
+            { label: `${en ? 'states in' : 'estados de'} $${wpName}(C, Q)$`, color: 'var(--viz-2)', kind: 'dot' },
+            { label: en ? 'boundary of $P$' : 'borde de $P$', color: 'var(--viz-1)', kind: 'dash' },
+            { label: en ? 'ring: state in $P$ outside the preimage' : 'anillo: estado de $P$ fuera de la preimagen', color: 'var(--viz-8)', kind: 'dot' },
             { label: '$\\sigma \\mapsto C(\\sigma)$', color: 'var(--viz-7)', kind: 'arrow' },
-            ...(loop && mode === 'wp' ? [{ label: 'no termina (aspa)', color: 'var(--ink-2)', kind: 'line' as const }] : []),
+            ...(loop && mode === 'wp' ? [{ label: en ? 'does not terminate (cross)' : 'no termina (aspa)', color: 'var(--ink-2)', kind: 'line' as const }] : []),
           ]}
         />
       </div>

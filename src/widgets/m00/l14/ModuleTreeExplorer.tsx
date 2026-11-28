@@ -56,7 +56,7 @@ function blockRows(prefix: string, depth: number, st: [Status, Status, Status, S
   ];
 }
 
-function buildRows(blocks: Blocks, shared: boolean, scale: ScaleKind, replaceHead: boolean): Row[] {
+function buildRows(blocks: Blocks, shared: boolean, scale: ScaleKind, replaceHead: boolean, en: boolean): Row[] {
   const rows: Row[] = [{ key: 'root', depth: 0, label: 'model', module: 'Net' }];
   const scaleSt: Record<ScaleKind, [Status, Status, Status, Status]> = {
     param: P_OK,
@@ -69,10 +69,10 @@ function buildRows(blocks: Blocks, shared: boolean, scale: ScaleKind, replaceHea
   rows.push({ key: 'inp', depth: 1, label: 'inp', module: `Linear(${D_IN}, ${D})` });
   rows.push(...linearRows('inp', 2, D_IN, D, P_OK));
   const isList = blocks === 'list';
-  rows.push({ key: 'blocks', depth: 1, label: 'blocks', module: isList ? 'list (atributo normal)' : 'ModuleList', dim: isList, note: isList ? 'invisible para nn.Module' : undefined });
+  rows.push({ key: 'blocks', depth: 1, label: 'blocks', module: isList ? (en ? 'list (ordinary attribute)' : 'list (atributo normal)') : 'ModuleList', dim: isList, note: isList ? (en ? 'invisible to nn.Module' : 'invisible para nn.Module') : undefined });
   rows.push({ key: 'blocks.0', depth: 2, label: '0', module: 'Block', dim: isList });
   rows.push(...blockRows('blocks.0', 3, isList ? LOST : P_OK, isList));
-  rows.push({ key: 'blocks.1', depth: 2, label: '1', module: 'Block', dim: isList, note: shared ? 'misma instancia que 0' : undefined });
+  rows.push({ key: 'blocks.1', depth: 2, label: '1', module: 'Block', dim: isList, note: shared ? (en ? 'same instance as 0' : 'misma instancia que 0') : undefined });
   rows.push(...blockRows('blocks.1', 3, isList ? LOST : shared ? ALIAS : P_OK, isList));
   rows.push({ key: 'bn', depth: 1, label: 'bn', module: `BatchNorm1d(${D})` });
   rows.push(
@@ -82,10 +82,10 @@ function buildRows(blocks: Blocks, shared: boolean, scale: ScaleKind, replaceHea
     { key: 'bn.running_var', depth: 2, label: 'running_var', shape: `(${D},)`, numel: D, tag: 'B', st: BUF },
     { key: 'bn.num_batches_tracked', depth: 2, label: 'num_batches_tracked', shape: '()', numel: 1, tag: 'B', st: BUF },
   );
-  rows.push({ key: 'head', depth: 1, label: 'head', module: `Linear(${D}, ${D_OUT})`, note: replaceHead ? 'nueva, creada después del optimizador' : undefined });
+  rows.push({ key: 'head', depth: 1, label: 'head', module: `Linear(${D}, ${D_OUT})`, note: replaceHead ? (en ? 'new, created after the optimizer' : 'nueva, creada después del optimizador') : undefined });
   rows.push(...linearRows('head', 2, D, D_OUT, replaceHead ? ['yes', 'lost', 'yes', 'yes'] : P_OK));
   if (replaceHead) {
-    rows.push({ key: 'old', depth: 1, label: 'cabeza antigua', module: '(ya no está en el modelo)', dim: true });
+    rows.push({ key: 'old', depth: 1, label: en ? 'old head' : 'cabeza antigua', module: en ? '(no longer in the model)' : '(ya no está en el modelo)', dim: true });
     rows.push(...linearRows('old', 2, D, D_OUT, ['no', 'stale', 'no', 'no']).map((r) => ({ ...r, dim: true })));
   }
   return rows;
@@ -138,7 +138,11 @@ function codeLines(blocks: Blocks, shared: boolean, scale: ScaleKind, replaceHea
   return L;
 }
 
-export default function ModuleTreeExplorer() {
+export default function ModuleTreeExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const statusEn: Record<Status, string> = { yes: 'visible', no: 'not visible, as expected', lost: 'not visible, which is an error', alias: 'same tensor as blocks.0: counted once', stale: 'updates a tensor no longer used by the model' };
+  const tagEn: Record<NonNullable<Row['tag']>, string> = { P: 'nn.Parameter', B: 'persistent buffer', b: 'non-persistent buffer', T: 'ordinary tensor (Python attribute)' };
+  const columns = en ? ['parameters()', 'optimizer', 'state_dict()', '.to()'] : COLS;
   const [blocks, setBlocks] = useState<Blocks>('modulelist');
   const [shared, setShared] = useState(false);
   const [scale, setScale] = useState<ScaleKind>('param');
@@ -147,7 +151,7 @@ export default function ModuleTreeExplorer() {
   const wide = width >= 760;
   const narrow = width < 460;
 
-  const rows = useMemo(() => buildRows(blocks, shared, scale, replaceHead), [blocks, shared, scale, replaceHead]);
+  const rows = useMemo(() => buildRows(blocks, shared, scale, replaceHead, en), [blocks, shared, scale, replaceHead, en]);
   const code = codeLines(blocks, shared, scale, replaceHead);
 
   const tensors = rows.filter((r) => r.st && r.numel !== undefined);
@@ -164,27 +168,27 @@ export default function ModuleTreeExplorer() {
   if (blocks === 'list')
     issues.push({
       tone: 'warn',
-      text: `Los dos bloques están en una lista de Python: \`__setattr__\` no los registra. Ni \`parameters()\` ni el optimizador ni \`state_dict()\` los ven, \`.to("cuda")\` los deja en la CPU (el forward fallará por dispositivo) y \`eval()\` no les llega.`,
+      text: en ? 'Both blocks are in a Python list: `__setattr__` does not register them. Neither `parameters()`, the optimizer nor `state_dict()` sees them; `.to("cuda")` leaves them on the CPU (the forward pass will fail due to the device mismatch), and `eval()` does not reach them.' : `Los dos bloques están en una lista de Python: \`__setattr__\` no los registra. Ni \`parameters()\` ni el optimizador ni \`state_dict()\` los ven, \`.to("cuda")\` los deja en la CPU (el forward fallará por dispositivo) y \`eval()\` no les llega.`,
     });
   if (shared && blocks !== 'list')
     issues.push({
       tone: 'info',
-      text: 'Un solo bloque registrado dos veces: `parameters()` y `named_modules()` deduplican por identidad y lo cuentan una vez, pero `state_dict()` guarda las dos rutas, que apuntan al mismo storage. Así funcionan los pesos atados.',
+      text: en ? 'One block registered twice: `parameters()` and `named_modules()` deduplicate by identity and count it once, but `state_dict()` saves both paths, which point to the same storage. This is how tied weights work.' : 'Un solo bloque registrado dos veces: `parameters()` y `named_modules()` deduplican por identidad y lo cuentan una vez, pero `state_dict()` guarda las dos rutas, que apuntan al mismo storage. Así funcionan los pesos atados.',
     });
-  if (scale === 'tensor') issues.push({ tone: 'warn', text: '`scale` es un atributo normal: no se guarda en el `state_dict` y `.to("cuda")` no lo mueve. Si debe viajar con el modelo, regístralo como buffer.' });
-  if (scale === 'buffer') issues.push({ tone: 'good', text: '`scale` es un buffer: estado del modelo que no entrena. Se guarda y se mueve con él, pero el optimizador no lo ve.' });
-  if (scale === 'buffer-np') issues.push({ tone: 'info', text: 'Buffer no persistente: se mueve con `.to()`, pero no se guarda. Útil para tablas que se recalculan, como una máscara causal.' });
+  if (scale === 'tensor') issues.push({ tone: 'warn', text: en ? '`scale` is an ordinary attribute: it is not saved in the `state_dict` and `.to("cuda")` does not move it. If it must travel with the model, register it as a buffer.' : '`scale` es un atributo normal: no se guarda en el `state_dict` y `.to("cuda")` no lo mueve. Si debe viajar con el modelo, regístralo como buffer.' });
+  if (scale === 'buffer') issues.push({ tone: 'good', text: en ? '`scale` is a buffer: model state that is not trained. It is saved and moved with the model, but the optimizer does not see it.' : '`scale` es un buffer: estado del modelo que no entrena. Se guarda y se mueve con él, pero el optimizador no lo ve.' });
+  if (scale === 'buffer-np') issues.push({ tone: 'info', text: en ? 'Non-persistent buffer: moved by `.to()`, but not saved. Useful for tables that can be recomputed, such as a causal mask.' : 'Buffer no persistente: se mueve con `.to()`, pero no se guarda. Útil para tablas que se recalculan, como una máscara causal.' });
   if (replaceHead)
     issues.push({
       tone: 'warn',
-      text: `El optimizador guardó referencias a los tensores de la cabeza antigua: actualiza ${int(D * D_OUT + D_OUT)} números que ya no intervienen en el forward, y la cabeza nueva no se entrena nunca. Crea el optimizador después de montar el modelo.`,
+      text: en ? `The optimizer retained references to the old head's tensors: it updates ${int(D * D_OUT + D_OUT)} numbers no longer involved in the forward pass, and the new head is never trained. Create the optimizer after assembling the model.` : `El optimizador guardó referencias a los tensores de la cabeza antigua: actualiza ${int(D * D_OUT + D_OUT)} números que ya no intervienen en el forward, y la cabeza nueva no se entrena nunca. Crea el optimizador después de montar el modelo.`,
     });
 
   const cellStyle: CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: 0 };
   const colW = narrow ? '2.55rem' : wide ? '4.1rem' : '5.6rem';
 
   const table = (
-    <div role="table" aria-label="Tensores del modelo y quién los ve" style={{ minWidth: 0, fontSize: narrow ? '0.72rem' : '0.78rem' }}>
+    <div role="table" aria-label={en ? 'Model tensors and what sees them' : 'Tensores del modelo y quién los ve'} style={{ minWidth: 0, fontSize: narrow ? '0.72rem' : '0.78rem' }}>
       <div
         role="row"
         style={{
@@ -198,8 +202,8 @@ export default function ModuleTreeExplorer() {
           fontSize: narrow ? '0.62rem' : '0.68rem',
         }}
       >
-        <span role="columnheader">módulo / tensor</span>
-        {(narrow ? COLS_SHORT : wide ? COLS_MID : COLS).map((c) => (
+        <span role="columnheader">{en ? 'module / tensor' : 'módulo / tensor'}</span>
+        {(narrow ? COLS_SHORT : wide ? COLS_MID : columns).map((c) => (
           <span key={c} role="columnheader" style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
             {c}
           </span>
@@ -224,7 +228,7 @@ export default function ModuleTreeExplorer() {
             <span role="cell" style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', minWidth: 0, paddingLeft: `${r.depth * (narrow ? 0.55 : 0.85)}rem`, overflow: 'hidden' }}>
               {r.tag && (
                 <span
-                  title={TAG_STYLE[r.tag].title}
+                  title={en ? tagEn[r.tag] : TAG_STYLE[r.tag].title}
                   style={{
                     flex: 'none',
                     width: '1.05rem',
@@ -260,7 +264,7 @@ export default function ModuleTreeExplorer() {
             </span>
             {r.st
               ? r.st.map((s, i) => (
-                  <span key={i} role="cell" title={`${COLS[i]}: ${STATUS_STYLE[s].title}`} style={{ ...cellStyle, color: STATUS_STYLE[s].color, fontWeight: 700, fontSize: s === 'no' ? '1.1rem' : '0.95rem' }}>
+                  <span key={i} role="cell" title={`${columns[i]}: ${en ? statusEn[s] : STATUS_STYLE[s].title}`} style={{ ...cellStyle, color: STATUS_STYLE[s].color, fontWeight: 700, fontSize: s === 'no' ? '1.1rem' : '0.95rem' }}>
                     {STATUS_STYLE[s].sym}
                   </span>
                 ))
@@ -273,7 +277,7 @@ export default function ModuleTreeExplorer() {
 
   const codePanel = (
     <pre
-      aria-label="Código del modelo"
+      aria-label={en ? 'Model code' : 'Código del modelo'}
       style={{
         margin: 0,
         padding: '0.6rem 0',
@@ -309,8 +313,8 @@ export default function ModuleTreeExplorer() {
       items={[
         { label: 'P: `nn.Parameter`', color: TAG_STYLE.P.color, kind: 'area' },
         { label: 'B: buffer', color: TAG_STYLE.B.color, kind: 'area' },
-        { label: 'b: buffer no persistente', color: TAG_STYLE.b.color, kind: 'area' },
-        { label: 'T: tensor normal', color: TAG_STYLE.T.color, kind: 'area' },
+        { label: en ? 'b: non-persistent buffer' : 'b: buffer no persistente', color: TAG_STYLE.b.color, kind: 'area' },
+        { label: en ? 'T: ordinary tensor' : 'T: tensor normal', color: TAG_STYLE.T.color, kind: 'area' },
       ]}
     />
   );
@@ -319,7 +323,7 @@ export default function ModuleTreeExplorer() {
       {(['yes', 'no', 'lost', 'alias', 'stale'] as Status[]).map((s) => (
         <span key={s} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
           <span style={{ color: STATUS_STYLE[s].color, fontWeight: 700, width: '0.8rem', textAlign: 'center' }}>{STATUS_STYLE[s].sym}</span>
-          {STATUS_STYLE[s].title}
+          {en ? statusEn[s] : STATUS_STYLE[s].title}
         </span>
       ))}
     </div>
@@ -344,7 +348,7 @@ export default function ModuleTreeExplorer() {
   return (
     <Widget
       layout="bottom"
-      hint="Cambia una sola cosa cada vez y mira qué columnas se ponen en rojo."
+      hint={en ? 'Change one thing at a time and see which columns turn red.' : 'Cambia una sola cosa cada vez y mira qué columnas se ponen en rojo.'}
       onReset={() => {
         setBlocks('modulelist');
         setShared(false);
@@ -353,41 +357,41 @@ export default function ModuleTreeExplorer() {
       }}
       controls={
         <>
-          <ControlGroup title="Bloques">
+          <ControlGroup title={en ? 'Blocks' : 'Bloques'}>
             <Segmented
-              label="Contenedor de `blocks`"
+              label={en ? '`blocks` container' : 'Contenedor de `blocks`'}
               value={blocks}
               onChange={setBlocks}
               options={[
                 { value: 'modulelist', label: '`nn.ModuleList`' },
-                { value: 'list', label: 'lista de Python' },
+                { value: 'list', label: en ? 'Python list' : 'lista de Python' },
               ]}
             />
-            <Toggle label="La misma instancia dos veces" checked={shared} onChange={setShared} color="var(--viz-7)" />
+            <Toggle label={en ? 'The same instance twice' : 'La misma instancia dos veces'} checked={shared} onChange={setShared} color="var(--viz-7)" />
           </ControlGroup>
-          <ControlGroup title="Cómo se registra `scale`">
+          <ControlGroup title={en ? 'How `scale` is registered' : 'Cómo se registra `scale`'}>
             <Segmented
               value={scale}
               onChange={setScale}
               options={[
                 { value: 'param', label: 'Parameter' },
                 { value: 'buffer', label: 'buffer' },
-                { value: 'buffer-np', label: 'no persistente' },
+                { value: 'buffer-np', label: en ? 'non-persistent' : 'no persistente' },
                 { value: 'tensor', label: 'tensor' },
               ]}
             />
           </ControlGroup>
-          <ControlGroup title="Después del optimizador">
-            <Toggle label="Reemplazar `model.head`" checked={replaceHead} onChange={setReplaceHead} color="var(--viz-2)" />
+          <ControlGroup title={en ? 'After the optimizer' : 'Después del optimizador'}>
+            <Toggle label={en ? 'Replace `model.head`' : 'Reemplazar `model.head`'} checked={replaceHead} onChange={setReplaceHead} color="var(--viz-2)" />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="`parameters()`" value={`${int(nParams)} (${nParamTensors} tensores)`} />
-          <Readout label="actualiza el optimizador" value={nOpt === nOptLive ? int(nOpt) : `${int(nOptLive)} vivos + ${int(nOpt - nOptLive)} huérfanos`} emphasis />
-          <Readout label="claves de `state_dict()`" value={String(nKeys)} />
-          <Readout label="no los mueve `.to()`" value={notMoved ? `${notMoved} tensores` : 'ninguno'} />
+          <Readout label="`parameters()`" value={`${int(nParams)} (${nParamTensors} ${en ? 'tensors' : 'tensores'})`} />
+          <Readout label={en ? 'updated by optimizer' : 'actualiza el optimizador'} value={nOpt === nOptLive ? int(nOpt) : en ? `${int(nOptLive)} live + ${int(nOpt - nOptLive)} orphaned` : `${int(nOptLive)} vivos + ${int(nOpt - nOptLive)} huérfanos`} emphasis />
+          <Readout label={en ? '`state_dict()` keys' : 'claves de `state_dict()`'} value={String(nKeys)} />
+          <Readout label={en ? 'not moved by `.to()`' : 'no los mueve `.to()`'} value={notMoved ? `${notMoved} ${en ? 'tensors' : 'tensores'}` : en ? 'none' : 'ninguno'} />
         </>
       }
     >

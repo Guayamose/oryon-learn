@@ -66,7 +66,8 @@ function ramp(mu: number): number[] {
   return K.map((k) => 1 / 6 + c * (k - 3.5));
 }
 
-export default function JaynesDice() {
+export default function JaynesDice({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mu, setMu] = useState(4.5);
   const [useVar, setUseVar] = useState(false);
   const [s2, setS2] = useState(1);
@@ -216,55 +217,55 @@ export default function JaynesDice() {
     if (edge)
       return {
         tone: 'warn' as const,
-        text: `Con $\\mu = ${mu > 3.5 ? 6 : 1}$ solo hay una distribución compatible, la que siempre saca ${mu > 3.5 ? 6 : 1}. El dual no tiene mínimo: decrece sin cesar y $\\lambda^* = ${mu > 3.5 ? '+' : '-'}\\infty$.`,
+        text: en ? `With $\\mu = ${mu > 3.5 ? 6 : 1}$ only one distribution is compatible, always yielding ${mu > 3.5 ? 6 : 1}. The dual has no minimum: it decreases indefinitely and $\\lambda^* = ${mu > 3.5 ? '+' : '-'}\\infty$.` : `Con $\\mu = ${mu > 3.5 ? 6 : 1}$ solo hay una distribución compatible, la que siempre saca ${mu > 3.5 ? 6 : 1}. El dual no tiene mínimo: decrece sin cesar y $\\lambda^* = ${mu > 3.5 ? '+' : '-'}\\infty$.`,
       };
-    if (Dq < 1e-4) return { tone: 'good' as const, text: 'Tu propuesta coincide con la de máxima entropía: $\\KL(q\\,\\|\\,p^*) = 0$.' };
+    if (Dq < 1e-4) return { tone: 'good' as const, text: en ? 'Your proposal matches the maximum-entropy distribution: $\\KL(q\\,\\|\\,p^*) = 0$.' : 'Tu propuesta coincide con la de máxima entropía: $\\KL(q\\,\\|\\,p^*) = 0$.' };
     return {
       tone: 'info' as const,
-      text: `Cumple las mismas restricciones y tiene ${num(Hs - Hq, 3)} bits menos de entropía: exactamente $\\KL(q\\,\\|\\,p^*)$.`,
+      text: en ? `It meets the same constraints and has ${num(Hs - Hq, 3)} bits less entropy: exactly $\\KL(q\\,\\|\\,p^*)$.` : `Cumple las mismas restricciones y tiene ${num(Hs - Hq, 3)} bits menos de entropía: exactamente $\\KL(q\\,\\|\\,p^*)$.`,
     };
   })();
 
   const barW = 0.36;
   const kindOpts: { value: Kind; label: string }[] = [
-    { value: 'two', label: 'Dos caras' },
-    { value: 'ramp', label: 'Rampa' },
-    { value: 'random', label: 'Al azar' },
+    { value: 'two', label: en ? 'Two faces' : 'Dos caras' },
+    { value: 'ramp', label: en ? 'Ramp' : 'Rampa' },
+    { value: 'random', label: en ? 'Random' : 'Al azar' },
   ];
 
   return (
     <Widget
       onReset={reset}
-      hint="Mueve la media. Arrastra las barras azules: las demás se reajustan para conservar la media (y la varianza si la fijas)."
+      hint={en ? "Move the mean. Drag the blue bars: the others readjust to preserve the mean (and variance if fixed)." : "Mueve la media. Arrastra las barras azules: las demás se reajustan para conservar la media (y la varianza si la fijas)."}
       controls={
         <>
-          <Slider label="Media observada $\mu$" value={mu} min={1} max={6} step={0.05} onChange={onMu} />
-          <Toggle label="Fijar también la varianza" checked={useVar} onChange={onVar} disabled={edge} />
-          {varOn && <Slider label="Varianza $\sigma^2$" value={s2c} min={Math.ceil((vmin + 0.03) * 100) / 100} max={Math.floor((vmax - 0.03) * 100) / 100} step={0.01} onChange={onS2} />}
-          <Segmented label="Tu propuesta $q$" options={kind === 'custom' ? [...kindOpts, { value: 'custom', label: 'Tuya' }] : kindOpts} value={kind} onChange={onKind} />
+          <Slider label={en ? "Observed mean $\\mu$" : "Media observada $\\mu$"} value={mu} min={1} max={6} step={0.05} onChange={onMu} />
+          <Toggle label={en ? "Also fix variance" : "Fijar también la varianza"} checked={useVar} onChange={onVar} disabled={edge} />
+          {varOn && <Slider label={en ? "Variance $\\sigma^2$" : "Varianza $\\sigma^2$"} value={s2c} min={Math.ceil((vmin + 0.03) * 100) / 100} max={Math.floor((vmax - 0.03) * 100) / 100} step={0.01} onChange={onS2} />}
+          <Segmented label={en ? "Your proposal $q$" : "Tu propuesta $q$"} options={kind === 'custom' ? [...kindOpts, { value: 'custom', label: en ? 'Yours' : 'Tuya' }] : kindOpts} value={kind} onChange={onKind} />
           <Button onClick={() => { setQ(pStar); setKind('custom'); }} disabled={edge}>
-            Copiar la de máxima entropía
+            {en ? 'Copy maximum entropy' : 'Copiar la de máxima entropía'}
           </Button>
         </>
       }
       readouts={
         <>
           <Readout
-            label={varOn ? '$(\\lambda_1, \\lambda_2)$' : 'Multiplicador $\\lambda$'}
+            label={varOn ? '$(\\lambda_1, \\lambda_2)$' : (en ? 'Multiplier $\\lambda$' : 'Multiplicador $\\lambda$')}
             value={varOn ? `(${num(lamStar[0], 3)}, ${num(lamStar[1], 3)})` : num(lamStar[0], 4)}
           />
           <Readout label="$\Ent(p^*)$" value={`${num(Hs, 4)} bits`} color="var(--ink-2)" />
           <Readout label="$\Ent(q)$" value={`${num(Hq, 4)} bits`} color="var(--viz-1)" />
           <Readout label="$\Ent(p^*) - \Ent(q)$" value={`${num(Hs - Hq, 4)} bits`} emphasis />
           <Readout label="$\KL(q\,\|\,p^*)$" value={`${num(Dq, 4)} bits`} emphasis />
-          <Readout label="Media y varianza de $q$" value={`${num(meanQ, 3)},  ${num(varQ, 3)}`} />
+          <Readout label={en ? "Mean and variance of $q$" : "Media y varianza de $q$"} value={`${num(meanQ, 3)},  ${num(varQ, 3)}`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[0.45, 6.55]} y={[-0.075, ymax]} equal={false} height={narrow ? 230 : 280} grid={false} axes={false} ticks={false} ariaLabel="Distribución de máxima entropía y propuesta arrastrable">
+      <Plot x={[0.45, 6.55]} y={[-0.075, ymax]} equal={false} height={narrow ? 230 : 280} grid={false} axes={false} ticks={false} ariaLabel={en ? "Maximum-entropy distribution and draggable proposal" : "Distribución de máxima entropía y propuesta arrastrable"}>
         {[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].filter((v) => v < ymax - 0.05).map((v) => (
           <g key={v}>
             <Segment from={[0.45, v]} to={[6.55, v]} color="var(--viz-grid)" width={1} />
@@ -300,26 +301,26 @@ export default function JaynesDice() {
             color="var(--viz-1)"
             r={6}
             snap={0.01}
-            name={`probabilidad de la cara ${k}`}
+            name={`${en ? 'probability of face' : 'probabilidad de la cara'} ${k}`}
           />
         ))}
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'máxima entropía $p^*$', color: 'var(--ink-2)', kind: 'area' },
-            { label: 'tu propuesta $q$ (arrastrable)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'media $\\mu$', color: 'var(--accent)', kind: 'dot' },
+            { label: en ? 'maximum entropy $p^*$' : 'máxima entropía $p^*$', color: 'var(--ink-2)', kind: 'area' },
+            { label: en ? 'your proposal $q$ (draggable)' : 'tu propuesta $q$ (arrastrable)', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'mean $\\mu$' : 'media $\\mu$', color: 'var(--accent)', kind: 'dot' },
           ]}
         />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.75rem', marginTop: '0.5rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitleStyle}>
-            <RichText text="Entropía de 300 distribuciones compatibles al azar (bits)" />
+            <RichText text={en ? "Entropy of 300 random compatible distributions (bits)" : "Entropía de 300 distribuciones compatibles al azar (bits)"} />
           </div>
           <ClientOnly minHeight={120}>
-            <Plot x={[0, HMAX + 0.08]} y={[-0.25, 1.05]} equal={false} height={120} grid={false} axes={false} ticks={false} ariaLabel="Entropías de distribuciones compatibles">
+            <Plot x={[0, HMAX + 0.08]} y={[-0.25, 1.05]} equal={false} height={120} grid={false} axes={false} ticks={false} ariaLabel={en ? "Entropies of compatible distributions" : "Entropías de distribuciones compatibles"}>
               <Segment from={[0, 0]} to={[HMAX + 0.08, 0]} color="var(--viz-axis)" width={1.25} />
               {[0, 0.5, 1, 1.5, 2, 2.5].map((v) => (
                 <PlotText key={v} at={[v, 0]} anchor={v === 0 ? 'start' : 'middle'} offset={[v === 0 ? 1 : 0, 11]} style={{ fontWeight: 400, fontSize: 10.5, fill: 'var(--viz-text)' }}>
@@ -337,15 +338,15 @@ export default function JaynesDice() {
             </Plot>
           </ClientOnly>
           <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0 0.25rem' }}>
-            {samples.length ? `${below} de ${samples.length} por debajo de H*; la mejor, ${num(best, 3)} bits. El punto azul es tu q.` : 'Sin muestras: solo hay una distribución compatible.'}
+            {samples.length ? (en ? `${below} of ${samples.length} below H*; best, ${num(best, 3)} bits. The blue point is your q.` : `${below} de ${samples.length} por debajo de H*; la mejor, ${num(best, 3)} bits. El punto azul es tu q.`) : (en ? 'No samples: only one compatible distribution exists.' : 'Sin muestras: solo hay una distribución compatible.')}
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitleStyle}>
-            <RichText text={varOn ? 'Dual $g(\\lambda) = \\log Z(\\lambda) - \\lambda\\cdot\\mu$, corte $\\lambda_2 = \\lambda_2^*$' : 'Dual $g(\\lambda) = \\log Z(\\lambda) - \\lambda\\mu$ (nats)'} />
+            <RichText text={varOn ? (en ? 'Dual $g(\\lambda) = \\log Z(\\lambda) - \\lambda\\cdot\\mu$, slice $\\lambda_2 = \\lambda_2^*$' : 'Dual $g(\\lambda) = \\log Z(\\lambda) - \\lambda\\cdot\\mu$, corte $\\lambda_2 = \\lambda_2^*$') : 'Dual $g(\\lambda) = \\log Z(\\lambda) - \\lambda\\mu$ (nats)'} />
           </div>
           <ClientOnly minHeight={120}>
-          <Plot x={xr} y={yr} equal={false} height={120} grid={false} axes={false} ticks={false} ariaLabel="Función dual">
+          <Plot x={xr} y={yr} equal={false} height={120} grid={false} axes={false} ticks={false} ariaLabel={en ? "Dual function" : "Función dual"}>
             <Segment from={[xr[0], yr[0] + 0.0001]} to={[xr[1], yr[0] + 0.0001]} color="var(--viz-axis)" width={1.25} />
             {edge && <Segment from={[xr[0], 0]} to={[xr[1], 0]} color="var(--ink-3)" width={1} dashed />}
             <FunctionGraph f={dualF} color="var(--accent)" width={2.25} samples={160} />
@@ -358,13 +359,13 @@ export default function JaynesDice() {
             )}
             {edge && (
               <PlotText at={[(xr[0] + xr[1]) / 2, 0]} offset={[0, -10]} style={{ fontSize: 11, fontWeight: 400 }}>
-                ínfimo 0, no alcanzado
+                {en ? 'infimum 0, not attained' : 'ínfimo 0, no alcanzado'}
               </PlotText>
             )}
           </Plot>
           </ClientOnly>
           <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0 0.25rem' }}>
-            {edge ? 'Sin mínimo: λ huye hacia el infinito.' : `Mínimo g(λ*) = ${num(gStar, 4)} nats = H(p*).`}
+            {edge ? (en ? 'No minimum: λ escapes to infinity.' : 'Sin mínimo: λ huye hacia el infinito.') : `${en ? 'Minimum' : 'Mínimo'} g(λ*) = ${num(gStar, 4)} nats = H(p*).`}
           </div>
         </div>
       </div>

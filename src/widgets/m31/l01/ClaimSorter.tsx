@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useState } from 'react';
 import { Widget, Button, Callout } from '@/widgets/kit';
 
@@ -18,29 +20,31 @@ const OPTIONS: { value: Kind; label: string }[] = [
 ];
 
 /** Clasifica aspectos concretos de fragmentos de resúmenes y revisa el alcance de la evidencia. */
-export default function ClaimSorter() {
+export default function ClaimSorter({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [index, setIndex] = useState(0);
   const [choice, setChoice] = useState<Kind>('none');
   const item = CASES[index];
-  return <Widget layout="bottom" hint="Arrastra el fragmento a una categoría o pulsa una caja. Revisa la evidencia y el alcance."
+  return <Widget locale={locale} layout="bottom" hint={tr("Arrastra el fragmento a una categoría o pulsa una caja. Revisa la evidencia y el alcance.")}
     onReset={() => { setIndex(0); setChoice('none'); }}
-    controls={<Button onClick={() => { setIndex((index + 1) % CASES.length); setChoice('none'); }}>Siguiente fragmento</Button>}>
-    <p style={{ color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{index + 1} de {CASES.length} · <a href={item.url} target="_blank" rel="noreferrer">{item.source}, resumen original</a></p>
+    controls={<Button onClick={() => { setIndex((index + 1) % CASES.length); setChoice('none'); }}>{""}{tr("Siguiente fragmento")}{""}</Button>}>
+    <p style={{ color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{index + 1} {tr("de")} {CASES.length} · <a href={item.url} target="_blank" rel="noreferrer">{item.source}{""}{tr(", resumen original")}{""}</a></p>
     <blockquote draggable onDragStart={(event) => event.dataTransfer.setData('text/plain', item.excerpt)}
       style={{ margin: '0.5rem 0', padding: '0.5rem 0.8rem', borderLeft: '3px solid var(--line-strong)', cursor: 'grab' }}>{item.excerpt}</blockquote>
-    <p>{item.question}</p>
+    <p>{tr(item.question)}</p>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.7rem' }}>
       {OPTIONS.filter(option => option.value !== 'none').map(option => <button key={option.value} type="button"
         aria-pressed={choice === option.value} onClick={() => setChoice(option.value)}
         onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setChoice(option.value); }}
         style={{ padding: '0.5rem 0.7rem', color: 'var(--ink)', background: choice === option.value ? 'var(--accent-soft)' : 'var(--surface)', border: '1px solid var(--line-strong)', borderRadius: 'var(--r-sm)', cursor: 'pointer' }}>
-        {option.label}
+        {tr(option.label)}
       </button>)}
     </div>
     {choice !== 'none' && <Callout tone={choice === item.answer ? 'good' : 'info'}>
-      {choice === item.answer ? 'La categoría elegida encaja con el aspecto preguntado. ' : 'Revisa el aspecto preguntado: '}
-      {item.evidence}
+      {choice === item.answer ? tr("La categoría elegida encaja con el aspecto preguntado. ") : tr("Revisa el aspecto preguntado: ")}
+      {tr(item.evidence)}
     </Callout>}
-    <p style={{ color: 'var(--ink-2)', fontSize: '0.85rem' }}>Una frase puede sostener más de un tipo de afirmación; aquí clasificas el aspecto indicado, no el artículo entero.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: '0.85rem' }}>{""}{tr("Una frase puede sostener más de un tipo de afirmación; aquí clasificas el aspecto indicado, no el artículo entero.")}{""}</p>
   </Widget>;
 }

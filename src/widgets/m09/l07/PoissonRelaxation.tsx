@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Segmented, Button, Readout, LineChart, RichText, Player, useStepper, useThemeTokens, useNarrow, rng, num, ROLE } from '@/widgets/kit';
 import { relax, sineModes, parseColor, ramp, type RelaxMethod } from './lib';
@@ -31,7 +32,8 @@ function initialError(seed: number) {
 
 type Runs = Record<RelaxMethod, ReturnType<typeof relax>>;
 
-function Field({ data, kind, size }: { data: Float64Array; kind: 'field' | 'modes'; size: number }) {
+function Field({ data, kind, size, locale }: { data: Float64Array; kind: 'field' | 'modes'; size: number; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const ref = useRef<HTMLCanvasElement>(null);
   const tk = useThemeTokens();
   useEffect(() => {
@@ -72,12 +74,13 @@ function Field({ data, kind, size }: { data: Float64Array; kind: 'field' | 'mode
       width={M}
       height={M}
       style={{ width: size, height: size, imageRendering: 'pixelated', borderRadius: 6, border: '1px solid var(--viz-grid)', display: 'block' }}
-      aria-label={kind === 'field' ? 'Campo de error en la malla' : 'Amplitud de cada modo de seno del error'}
+      aria-label={kind === 'field' ? tr("Campo de error en la malla", "Error field on the grid") : tr("Amplitud de cada modo de seno del error", "Amplitude of each sine mode of the error")}
     />
   );
 }
 
-export default function PoissonRelaxation() {
+export default function PoissonRelaxation({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [method, setMethod] = useState<RelaxMethod>('wjacobi');
   const [seed, setSeed] = useState(7);
@@ -150,48 +153,48 @@ export default function PoissonRelaxation() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce las iteraciones con cada método. Fíjate en qué esquina del mapa de modos se apaga primero."
+      hint={tr("Reproduce las iteraciones con cada método. Fíjate en qué esquina del mapa de modos se apaga primero.", "Play the iterations for each method. Notice which corner of the mode map fades first.")}
       controls={
         <>
-          <Segmented label="Método" value={method} options={METHODS.map(({ value, label }) => ({ value, label }))} onChange={setMethod} />
+          <Segmented label={tr("Método", "Method")} value={method} options={METHODS.map(({ value, label }) => ({ value, label }))} onChange={setMethod} />
           <Player stepper={stepper} label={(s) => `k = ${SNAPS[s]}`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otro error aleatorio</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otro error aleatorio", "Another random error")}</Button>
         </>
       }
       readouts={
         stats && (
           <>
-            <Readout label="Iteración $k$" value={String(k)} />
+            <Readout label={tr("Iteración $k$", "Iteration $k$")} value={String(k)} />
             <Readout label="$\norm{\vb{e}_k}_2 / \norm{\vb{e}_0}_2$" value={stats.rel < 1e-3 ? stats.rel.toExponential(2) : num(stats.rel, 4)} emphasis />
-            <Readout label="Energía en ondas largas ($i, j \le 4$)" value={`${num(100 * stats.low, 1)} %`} />
-            <Readout label="Energía en ondas cortas ($i, j \ge 29$)" value={`${num(100 * stats.high, 1)} %`} />
-            <Readout label="Modo dominante $(i, j)$" value={`(${stats.bi}, ${stats.bj})`} />
+            <Readout label={tr("Energía en ondas largas ($i, j \\le 4$)", "Energy in long waves ($i, j \\le 4$)")} value={`${num(100 * stats.low, 1)} %`} />
+            <Readout label={tr("Energía en ondas cortas ($i, j \\ge 29$)", "Energy in short waves ($i, j \\ge 29$)")} value={`${num(100 * stats.high, 1)} %`} />
+            <Readout label={tr("Modo dominante $(i, j)$", "Dominant mode $(i, j)$")} value={`(${stats.bi}, ${stats.bj})`} />
           </>
         )
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem', justifyItems: 'center' }}>
         {[
-          { kind: 'field' as const, title: 'Error $e_k$ en la malla' },
-          { kind: 'modes' as const, title: 'Modos $\\abs{\\hat e_{ij}}$: $i \\downarrow$, $j \\rightarrow$' },
+          { kind: 'field' as const, title: tr("Error $e_k$ en la malla", "Error $e_k$ on the grid") },
+          { kind: 'modes' as const, title: tr('Modos $\\abs{\\hat e_{ij}}$: $i \\downarrow$, $j \\rightarrow$', 'Modes $\\abs{\\hat e_{ij}}$: $i \\downarrow$, $j \\rightarrow$') },
         ].map((p) => (
           <div key={p.kind} style={{ minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.3rem' }}>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', textAlign: 'center' }}>
               <RichText text={p.title} />
             </div>
-            {field && modes ? <Field data={p.kind === 'field' ? field : modes} kind={p.kind} size={size} /> : <div style={{ width: size, height: size, borderRadius: 6, border: '1px solid var(--viz-grid)' }} />}
+            {field && modes ? <Field locale={locale} data={p.kind === 'field' ? field : modes} kind={p.kind} size={size} /> : <div style={{ width: size, height: size, borderRadius: 6, border: '1px solid var(--viz-grid)' }} />}
             <div style={{ font: '0.7rem var(--font-sans)', color: 'var(--ink-3)', textAlign: 'center' }}>
-              {p.kind === 'field' ? 'azul negativo, rojo positivo; escala de cada paso' : 'color del fondo: amplitud despreciable; azul: grande'}
+              {p.kind === 'field' ? tr("azul negativo, rojo positivo; escala de cada paso", "blue negative, red positive; scaled at each step") : tr("color del fondo: amplitud despreciable; azul: grande", "background color: negligible amplitude; blue: large")}
             </div>
           </div>
         ))}
       </div>
       <div style={{ marginTop: '0.75rem' }}>
         {runs ? (
-          <LineChart series={series} height={narrow ? 220 : 250} marker={k + 1} x={{ label: 'iteración k + 1', log: true, domain: [1, MAXIT + 1] }} y={{ label: '‖e_k‖ / ‖e_0‖', log: true, domain: [1e-10, 1.5] }} />
+          <LineChart series={series} height={narrow ? 220 : 250} marker={k + 1} x={{ label: tr("iteración k + 1", "iteration k + 1"), log: true, domain: [1, MAXIT + 1] }} y={{ label: '‖e_k‖ / ‖e_0‖', log: true, domain: [1e-10, 1.5] }} />
         ) : (
           <div style={{ height: narrow ? 220 : 250 }} />
         )}

@@ -77,7 +77,8 @@ function polyTex(c: number[], n: number, a: number): string {
   return `T_{${n}}(x) = ${parts.join('')}${rest ? ' + \\cdots' : ''}`;
 }
 
-export default function TaylorOrder() {
+export default function TaylorOrder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fn, setFn] = useState<Opt>('runge');
   const [a, setA] = useState(0);
   const stepper = useStepperFrom(NMAX + 1, N0, 380);
@@ -110,10 +111,10 @@ export default function TaylorOrder() {
 
   const status = (() => {
     if (fn === 'flat' && a === 0)
-      return { tone: 'warn' as const, text: 'Todas las derivadas de $e^{-1/x^2}$ en 0 son nulas: $T_n \\equiv 0$ para todo $n$ y el error es la propia función. La serie converge en toda la recta, pero a 0, no a $f$.' };
-    if (fn === 'flat') return { tone: 'info' as const, text: `Centrada en $a \\neq 0$ la serie converge a $f$, pero solo en $|x - a| < |a|$: el radio es la distancia al 0, donde $e^{-1/z^2}$ tiene una singularidad esencial en $\\mathbb{C}$.` };
-    if (!Number.isFinite(R)) return { tone: 'good' as const, text: 'Radio infinito: subir el orden mejora la aproximación en cualquier intervalo acotado, aunque cuanto más lejos del centro, más orden hace falta.' };
-    return { tone: 'info' as const, text: `Radio $R = ${tn(R)}$: dentro de $(a - R, a + R)$ el error baja al subir $n$; fuera crece sin límite, aunque $f$ sea perfectamente suave allí.` };
+      return { tone: 'warn' as const, text: en ? 'Every derivative of $e^{-1/x^2}$ at 0 vanishes: $T_n \\equiv 0$ for all $n$ and error is the function itself. The series converges everywhere, but to 0, not $f$.' : 'Todas las derivadas de $e^{-1/x^2}$ en 0 son nulas: $T_n \\equiv 0$ para todo $n$ y el error es la propia función. La serie converge en toda la recta, pero a 0, no a $f$.' };
+    if (fn === 'flat') return { tone: 'info' as const, text: en ? `Centered at $a \\neq 0$, the series converges to $f$ only for $|x - a| < |a|$: the radius is distance to 0, where $e^{-1/z^2}$ has an essential singularity in $\\mathbb{C}$.` : `Centrada en $a \\neq 0$ la serie converge a $f$, pero solo en $|x - a| < |a|$: el radio es la distancia al 0, donde $e^{-1/z^2}$ tiene una singularidad esencial en $\\mathbb{C}$.` };
+    if (!Number.isFinite(R)) return { tone: 'good' as const, text: en ? 'Infinite radius: increasing order improves approximation on any bounded interval, though points farther from the center need higher order.' : 'Radio infinito: subir el orden mejora la aproximación en cualquier intervalo acotado, aunque cuanto más lejos del centro, más orden hace falta.' };
+    return { tone: 'info' as const, text: en ? `Radius $R = ${tn(R)}$: inside $(a - R, a + R)$ error falls as $n$ grows; outside it grows without bound even where $f$ is perfectly smooth.` : `Radio $R = ${tn(R)}$: dentro de $(a - R, a + R)$ el error baja al subir $n$; fuera crece sin límite, aunque $f$ sea perfectamente suave allí.` };
   })();
 
   const setOrder = (v: number) => {
@@ -129,28 +130,29 @@ export default function TaylorOrder() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setFn('runge');
         setA(0);
         stepper.setPlaying(false);
         stepper.setStep(N0);
       }}
-      hint="Sube el orden $n$ o pulsa reproducir. Arrastra el punto negro para cambiar el centro $a$."
+      hint={en ? 'Increase order $n$ or press play. Drag the black point to change center $a$.' : 'Sube el orden $n$ o pulsa reproducir. Arrastra el punto negro para cambiar el centro $a$.'}
       controls={
         <>
-          <Select label="Función" value={fn} options={ORDER.map((id) => ({ value: id, label: SPECS[id].label }))} onChange={(v) => changeFn(v as Opt)} />
-          <Slider label="Orden $n$" value={order} min={0} max={NMAX} step={1} onChange={setOrder} format={(v) => String(v)} color={TC} />
-          <Player stepper={stepper} label={(s) => `n = ${s}`} />
-          <Slider label="Centro $a$" value={a} min={S.aRange[0]} max={S.aRange[1]} step={0.01} onChange={setA} format={(v) => num(v, 2)} />
+          <Select label={en ? 'Function' : 'Función'} value={fn} options={ORDER.map((id) => ({ value: id, label: en ? SPECS[id].label.replace('sen ', 'sin ') : SPECS[id].label }))} onChange={(v) => changeFn(v as Opt)} />
+          <Slider label={en ? 'Order $n$' : 'Orden $n$'} value={order} min={0} max={NMAX} step={1} onChange={setOrder} format={(v) => String(v)} color={TC} />
+          <Player locale={locale} stepper={stepper} label={(s) => `n = ${s}`} />
+          <Slider label={en ? 'Center $a$' : 'Centro $a$'} value={a} min={S.aRange[0]} max={S.aRange[1]} step={0.01} onChange={setA} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={`f(x) = ${S.tex}`} />
           <LiveTex tex={polyTex(c, order, a)} />
-          <Readout label="Radio de convergencia $R$" value={Number.isFinite(R) ? num(R, 3) : '∞'} emphasis />
-          <Readout label={`Error en $x = ${tn(probes.pIn)}$ ${Number.isFinite(R) ? '(dentro)' : ''}`} value={sci(eIn)} color={EC} />
-          {Number.isFinite(probes.pOut) && <Readout label={`Error en $x = ${tn(probes.pOut)}$ (fuera)`} value={sci(eOut)} color={EC} />}
+          <Readout label={en ? 'Convergence radius $R$' : 'Radio de convergencia $R$'} value={Number.isFinite(R) ? num(R, 3) : '∞'} emphasis />
+          <Readout label={`${en ? 'Error at' : 'Error en'} $x = ${tn(probes.pIn)}$ ${Number.isFinite(R) ? (en ? '(inside)' : '(dentro)') : ''}`} value={sci(eIn)} color={EC} />
+          {Number.isFinite(probes.pOut) && <Readout label={`${en ? 'Error at' : 'Error en'} $x = ${tn(probes.pOut)}$ ${en ? '(outside)' : '(fuera)'}`} value={sci(eOut)} color={EC} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -159,9 +161,9 @@ export default function TaylorOrder() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`$f$ y su polinomio de Taylor $T_{${order}}$ centrado en $a = ${tn(a)}$`} />
+          <RichText text={en ? `$f$ and its Taylor polynomial $T_{${order}}$ centered at $a = ${tn(a)}$` : `$f$ y su polinomio de Taylor $T_{${order}}$ centrado en $a = ${tn(a)}$`} />
         </div>
-        <Plot x={S.x} y={S.y} equal={false} height={plotH} grid="major" margin={{ left: 30, bottom: 22, top: 6, right: 6 }} ariaLabel="Función y polinomio de Taylor">
+        <Plot x={S.x} y={S.y} equal={false} height={plotH} grid="major" margin={{ left: 30, bottom: 22, top: 6, right: 6 }} ariaLabel={en ? 'Function and Taylor polynomial' : 'Función y polinomio de Taylor'}>
           {Number.isFinite(R) && <VBand a={lo} b={hi} color={TC} opacity={0.08} />}
           {Number.isFinite(R) && a - R > S.x[0] && <Segment from={[a - R, S.y[0]]} to={[a - R, S.y[1]]} color={TC} width={1} dashed opacity={0.6} />}
           {Number.isFinite(R) && a + R < S.x[1] && <Segment from={[a + R, S.y[0]]} to={[a + R, S.y[1]]} color={TC} width={1} dashed opacity={0.6} />}
@@ -180,13 +182,13 @@ export default function TaylorOrder() {
             r={6.5}
             label="a"
             labelOffset={[8, -22]}
-            name="centro del desarrollo"
+            name={en ? 'expansion center' : 'centro del desarrollo'}
           />
         </Plot>
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-          <RichText text="Error $|f(x) - T_n(x)|$ en escala logarítmica" />
+          <RichText text={en ? 'Error $|f(x) - T_n(x)|$ on logarithmic scale' : 'Error $|f(x) - T_n(x)|$ en escala logarítmica'} />
         </div>
-        <Plot x={S.x} y={[-17, 3]} equal={false} height={errH} grid={false} ticks={false} axes={false} margin={{ left: 30, bottom: 6, top: 6, right: 6 }} ariaLabel="Error en escala logarítmica">
+        <Plot x={S.x} y={[-17, 3]} equal={false} height={errH} grid={false} ticks={false} axes={false} margin={{ left: 30, bottom: 6, top: 6, right: 6 }} ariaLabel={en ? 'Error on logarithmic scale' : 'Error en escala logarítmica'}>
           {Number.isFinite(R) && <VBand a={lo} b={hi} color={TC} opacity={0.08} />}
           <LogGrid />
           {Number.isFinite(R) && a - R > S.x[0] && <Segment from={[a - R, -17]} to={[a - R, 3]} color={TC} width={1} dashed opacity={0.6} />}
@@ -202,8 +204,8 @@ export default function TaylorOrder() {
           items={[
             { label: '$f$', color: FC, kind: 'line' },
             { label: `$T_{${order}}$`, color: TC, kind: 'line' },
-            { label: 'intervalo de convergencia $(a - R, a + R)$', color: TC, kind: 'dash' },
-            { label: 'error y puntos de prueba', color: EC, kind: 'dot' },
+            { label: en ? 'convergence interval $(a - R, a + R)$' : 'intervalo de convergencia $(a - R, a + R)$', color: TC, kind: 'dash' },
+            { label: en ? 'error and test points' : 'error y puntos de prueba', color: EC, kind: 'dot' },
           ]}
         />
       </div>

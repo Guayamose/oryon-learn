@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Segmented, Legend, rng, num, useNarrow, r2 } from '@/widgets/kit';
 import { ChartFrame, pathOf, useChart } from './chart';
@@ -49,7 +50,8 @@ function sample(law: Law, k: number, m: number, seed: number) {
 const CURVES: Partial<Record<Law, { k: number; kurt: number }[]>> = {};
 const curveOf = (law: Law) => (CURVES[law] ??= Array.from({ length: KMAX }, (_, i) => ({ k: i + 1, kurt: moments(sample(law, i + 1, MC, 500 + i)).kurt })));
 
-export default function MixingGaussianizes() {
+export default function MixingGaussianizes({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [law, setLaw] = useState<Law>('lap');
   const [k, setK] = useState(1);
   const narrow = useNarrow();
@@ -78,41 +80,42 @@ export default function MixingGaussianizes() {
   const cK = useChart([0, KMAX + 1], [kLo, kHi], 190, { l: 36, r: 10, t: 8, b: 24 });
   const theo = L.kurt / k;
 
+  const englishLaw = { unif: 'uniform', bin: 'binary', lap: 'Laplace', exp: 'exponential' };
   const msg =
     k === 1
-      ? `Una sola variable ${L.name}: su curtosis en exceso es ${num(L.kurt, 1)} y el histograma está lejos de la campana. Sube $k$.`
+      ? (en ? `A single ${englishLaw[law]} variable has excess kurtosis ${num(L.kurt, 1)}, and its histogram is far from a bell curve. Increase $k$.` : `Una sola variable ${L.name}: su curtosis en exceso es ${num(L.kurt, 1)} y el histograma está lejos de la campana. Sube $k$.`)
       : Math.abs(cur.mo.kurt) < 0.1
-        ? `Con $k = ${k}$ la curtosis es ${num(cur.mo.kurt, 3)} (teoría ${num(theo, 3)}) y el histograma es casi indistinguible de la gaussiana. Una mezcla de muchas fuentes es «más gaussiana» que cada fuente: ICA recorre el camino al revés.`
-        : `Con $k = ${k}$ la curtosis ya ha caído a ${num(cur.mo.kurt, 3)}, cerca de $\\kappa/k = ${num(theo, 3)}$. Cada fuente que se suma acerca la mezcla a la gaussiana.`;
+        ? (en ? `At $k = ${k}$, kurtosis is ${num(cur.mo.kurt, 3)} (theory ${num(theo, 3)}), and the histogram is nearly indistinguishable from a Gaussian. A mixture of many sources is more Gaussian than each source individually. ICA reverses that process.` : `Con $k = ${k}$ la curtosis es ${num(cur.mo.kurt, 3)} (teoría ${num(theo, 3)}) y el histograma es casi indistinguible de la gaussiana. Una mezcla de muchas fuentes es «más gaussiana» que cada fuente: ICA recorre el camino al revés.`)
+        : (en ? `At $k = ${k}$, kurtosis has dropped to ${num(cur.mo.kurt, 3)}, close to $\\kappa/k = ${num(theo, 3)}$. Adding each source brings the mixture closer to a Gaussian.` : `Con $k = ${k}$ la curtosis ya ha caído a ${num(cur.mo.kurt, 3)}, cerca de $\\kappa/k = ${num(theo, 3)}$. Cada fuente que se suma acerca la mezcla a la gaussiana.`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setLaw('lap');
         setK(1);
       }}
-      hint="Elige la ley de las fuentes y suma $k$ copias independientes (normalizadas a varianza 1). Mira cómo el histograma se acerca a la campana y la curtosis cae como $\kappa/k$."
+      hint={en ? "Choose a source distribution and sum $k$ independent copies, normalized to unit variance. The histogram approaches the bell curve and kurtosis decays as $\\kappa/k$." : "Elige la ley de las fuentes y suma $k$ copias independientes (normalizadas a varianza 1). Mira cómo el histograma se acerca a la campana y la curtosis cae como $\\kappa/k$."}
       controls={
         <>
           <Segmented
-            label="Ley de cada fuente"
+            label={en ? "Distribution of each source" : "Ley de cada fuente"}
             value={law}
             onChange={setLaw}
             options={[
-              { value: 'unif', label: 'Uniforme' },
-              { value: 'bin', label: 'Binaria' },
+              { value: 'unif', label: (en ? "Uniform" : 'Uniforme') },
+              { value: 'bin', label: (en ? "Binary" : 'Binaria') },
               { value: 'lap', label: 'Laplace' },
-              { value: 'exp', label: 'Exponencial' },
+              { value: 'exp', label: (en ? "Exponential" : 'Exponencial') },
             ]}
           />
-          <Slider label="Número de fuentes sumadas $k$" value={k} min={1} max={KMAX} step={1} onChange={setK} color="var(--viz-1)" />
+          <Slider label={en ? "Number of sources in the sum $k$" : "Número de fuentes sumadas $k$"} value={k} min={1} max={KMAX} step={1} onChange={setK} color="var(--viz-1)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Curtosis en exceso (muestra)" value={num(cur.mo.kurt, 3)} emphasis />
-          <Readout label="Teoría $\kappa/k$" value={num(theo, 3)} tex />
-          {law === 'exp' && <Readout label="Asimetría (muestra) · teoría $2/\sqrt{k}$" value={`${num(cur.mo.skew, 3)} · ${num(2 / Math.sqrt(k), 3)}`} tex />}
+          <Readout label={en ? "Sample excess kurtosis" : "Curtosis en exceso (muestra)"} value={num(cur.mo.kurt, 3)} emphasis />
+          <Readout label={en ? "Theory $\\kappa/k$" : "Teoría $\\kappa/k$"} value={num(theo, 3)} tex />
+          {law === 'exp' && <Readout label={en ? "Sample skewness · theory $2/\\sqrt{k}$" : "Asimetría (muestra) · teoría $2/\\sqrt{k}$"} value={`${num(cur.mo.skew, 3)} · ${num(2 / Math.sqrt(k), 3)}`} tex />}
           <Readout label="$J_G \times 10^3$" value={num(cur.j * 1000, 3)} tex />
           <Callout tone={Math.abs(cur.mo.kurt) < 0.1 ? 'good' : 'info'}>
             <RichText text={msg} />
@@ -123,9 +126,9 @@ export default function MixingGaussianizes() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 0.85fr)', gap: '0.8rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Histograma de $y_k = (s_1 + \\dots + s_k)/\\sqrt{k}$, ${M} muestras`} />
+            <RichText text={(en ? `Histogram of $y_k = (s_1 + \\dots + s_k)/\\sqrt{k}$, ${M} samples` : `Histograma de $y_k = (s_1 + \\dots + s_k)/\\sqrt{k}$, ${M} muestras`)} />
           </div>
-          <ChartFrame c={cH} xTicks={[-4, -2, 0, 2, 4]} ariaLabel="Histograma de la suma normalizada frente a la densidad normal">
+          <ChartFrame c={cH} xTicks={[-4, -2, 0, 2, 4]} ariaLabel={en ? "Histogram of the normalized sum compared with the normal density" : "Histograma de la suma normalizada frente a la densidad normal"}>
             {cur.hist.map((b, i) => (
               <rect key={i} x={cH.sx(b.x0)} width={r2(Math.max(0.5, cH.sx(b.x1) - cH.sx(b.x0) - 0.5))} y={cH.sy(Math.min(b.d, yMax))} height={r2(cH.sy(0) - cH.sy(Math.min(b.d, yMax)))} fill="var(--viz-1)" fillOpacity={0.6} />
             ))}
@@ -133,16 +136,16 @@ export default function MixingGaussianizes() {
           </ChartFrame>
           <Legend
             items={[
-              { label: 'muestra de yₖ', color: 'var(--viz-1)', kind: 'area' },
+              { label: (en ? "sample of yₖ" : 'muestra de yₖ'), color: 'var(--viz-1)', kind: 'area' },
               { label: 'N(0, 1)', color: 'var(--ink-2)', kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Curtosis en exceso de $y_k$ según el número de fuentes $k$" />
+            <RichText text={en ? "Excess kurtosis of $y_k$ by number of sources $k$" : "Curtosis en exceso de $y_k$ según el número de fuentes $k$"} />
           </div>
-          <ChartFrame c={cK} xTicks={[1, 10, 20, 30]} ariaLabel="Curtosis de la suma en función del número de fuentes">
+          <ChartFrame c={cK} xTicks={[1, 10, 20, 30]} ariaLabel={en ? "Kurtosis of the sum by number of sources" : "Curtosis de la suma en función del número de fuentes"}>
             <line x1={cK.sx(0)} x2={cK.sx(KMAX + 1)} y1={cK.sy(0)} y2={cK.sy(0)} stroke="var(--viz-axis)" strokeWidth={1} />
             <path d={pathOf(Array.from({ length: 300 }, (_, i) => { const kk = 1 + (i * (KMAX - 1)) / 299; return [kk, L.kurt / kk] as [number, number]; }), cK.sx, cK.sy)} fill="none" stroke="var(--ink-2)" strokeWidth={1.8} strokeDasharray="5 3" />
             {curve.map((p) => (
@@ -152,7 +155,7 @@ export default function MixingGaussianizes() {
           <Legend
             items={[
               { label: `κ/k con κ = ${num(L.kurt, 1)}`, color: 'var(--ink-2)', kind: 'dash' },
-              { label: `muestra (${MC} por k; el punto activo, la del histograma)`, color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? `sample (${MC} per k, active point from the histogram)` : `muestra (${MC} por k; el punto activo, la del histograma)`), color: 'var(--viz-1)', kind: 'dot' },
             ]}
           />
         </div>

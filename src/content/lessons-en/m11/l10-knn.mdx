@@ -1,0 +1,781 @@
+---
+lesson: m11-l10
+status: completa
+summary: "Introduces the simplest nonparametric method and uses it to explain the Cover–Hart bound (1-NN asymptotically has at most twice the Bayes error), the role of metric and scaling, and the curse of dimensionality as distance concentration. Implements efficient exact search with KD trees and ball trees and analyzes when they stop working."
+objectives:
+  - "Implement vectorized k-NN classification and regression with distance weights."
+  - "State and outline a proof of the asymptotic Cover–Hart bound."
+  - "Choose k as a smoothness control and diagnose it with validation curves."
+  - "Demonstrate distance concentration in high dimensions numerically and explain its consequences."
+  - "Build a KD tree and analyze when exact search no longer improves on brute force."
+---
+
+import KnnBoundary from '@/widgets/m11/l10/KnnBoundary';
+import KernelSmoother from '@/widgets/m11/l10/KernelSmoother';
+import NeighborBall from '@/widgets/m11/l10/NeighborBall';
+import CoverHartBand from '@/widgets/m11/l10/CoverHartBand';
+import DistanceConcentration from '@/widgets/m11/l10/DistanceConcentration';
+import KdTreeSearch from '@/widgets/m11/l10/KdTreeSearch';
+
+## Motivation: learning without training
+
+Every model you have seen in this topic compresses data into a few parameters: a vector $\vb{w}$ in linear or logistic regression, or a few dozen coefficients in a polynomial. After training, you can discard the data. There is another, older and more literal way to learn: **keep all the examples** and, for a new case, find the most similar ones and copy what happened to them. This is what a doctor does when recalling similar patients, an appraiser comparing homes sold on the same street, or a recommendation system suggesting what users with a history like yours bought.
+
+The $k$ nearest neighbors rule (k-NN) formalizes that idea. It has no training phase: “training” means storing $\mat{X}$ and $\vb{y}$. All the work happens at prediction time and depends on one question: what does it mean for two examples to be close? It is both the simplest nonparametric method and an excellent lens for three ideas that recur throughout machine learning:
+
+- **How far can a method go without assumptions?** Cover and Hart (1967) proved that, with infinite data, the classifier that copies the nearest neighbor's label makes at most twice as many errors as the best possible classifier. You will prove it yourself.
+- **Geometry is everything.** Changing a variable's unit from meters to millimeters changes which examples are neighbors, and thus the predictions. The choice of metric and scaling is the real choice of model.
+- **High dimensions break intuition.** In $\R^{1000}$, the nearest and farthest neighbors are almost equally distant. This **curse of dimensionality** explains why k-NN fails on raw high-dimensional data and why it works remarkably well on good learned representations: neighbor search over embeddings underpins retrieval in RAG, image search, and corpus deduplication.
+
+Also, because prediction requires finding neighbors among $n$ points, k-NN is an algorithms problem: brute force costs $\bigO(nd)$ per query. KD trees and ball trees reduce this to something close to $\bigO(\log n)$ in low dimensions, and stop helping in high dimensions for the same geometric reason as the curse. By the end of this lesson you will have built a KD tree and measured when it stops pruning.
+
+## The k-nearest neighbors rule
+
+Fix a distance $\rho$ in the input space (for now, Euclidean distance). For a query point $\vb{x}$, sort the training examples by distance to $\vb{x}$,
+
+$$
+\rho(\vb{x}, \vb{x}_{(1)}) \le \rho(\vb{x}, \vb{x}_{(2)}) \le \dots \le \rho(\vb{x}, \vb{x}_{(n)}),
+$$
+
+where $\vb{x}_{(j)} = \vb{x}_{(j)}(\vb{x})$ is the $j$-th neighbor of $\vb{x}$ and $y_{(j)}$ its label, and break distance ties using a fixed rule (for example, the lower index). Call $N_k(\vb{x})$ the set of indices of the first $k$ neighbors.
+
+<Definition title="k-nearest neighbors">
+Given $\Data = \{(\vb{x}_i, y_i)\}_{i=1}^n$, a distance $\rho$, an integer $1 \le k \le n$ and weights $w_i(\vb{x}) \ge 0$, the <Concept id="m11.k-nearest-neighbors">k-nearest neighbors</Concept> rule predicts
+
+$$
+\hat f(\vb{x}) = \frac{\sum_{i \in N_k(\vb{x})} w_i(\vb{x})\, y_i}{\sum_{i \in N_k(\vb{x})} w_i(\vb{x})} \quad \text{(regresión)}, \qquad \hat y(\vb{x}) = \argmax_{c} \sum_{i \in N_k(\vb{x})} w_i(\vb{x})\, \ind[y_i = c] \quad \text{(clasificación)}.
+$$
+
+With **uniform weights**, $w_i = 1$: the mean or majority vote of the $k$ neighbors. With **distance weights**, $w_i = 1/\rho(\vb{x}, \vb{x}_i)$; if any neighbors are at distance 0, only those at distance 0 count. The vote shares $\hat p(c \given \vb{x}) = \sum_{i \in N_k} w_i \ind[y_i = c] / \sum_{i \in N_k} w_i$ estimate $\Pr(Y = c \given X = \vb{x})$.
+</Definition>
+
+Each output is a functional of the empirical distribution of nearby labels, chosen to match the loss, as you saw when studying <Ref to="m11.loss-elicited-functionals">what each loss estimates</Ref>: the local mean minimizes squared error, the local median would minimize absolute error, and the majority vote is the mode, which minimizes 0–1 loss. k-NN literally means “do what is optimal for your loss, but only using nearby examples.”
+
+Two details of the definition matter in practice. **Vote ties** (common with even $k$ in binary classification) need a rule: scikit-learn chooses the lower class in its ordering, introducing a systematic bias toward that class; binary classification therefore often uses odd $k$. And **distance ties**, common with discrete variables, make the set $N_k(\vb{x})$ depend on data order: two correct implementations can produce different predictions.
+
+### Voronoi and the role of k
+
+With $k = 1$, the prediction at $\vb{x}$ is the label of the nearest example, so space is partitioned into the examples' **Voronoi cells**, $V_i = \{\vb{x} : \rho(\vb{x}, \vb{x}_i) \le \rho(\vb{x}, \vb{x}_j)\ \forall j\}$, and the decision boundary is the union of faces between cells of different classes. With Euclidean distance these faces are pieces of perpendicular bisectors: the 1-NN boundary is polygonal and as irregular as the data. For $k > 1$ the regions where the set of $k$ neighbors is constant form the order-$k$ Voronoi diagram, with broader regions and votes averaging more labels. Try it.
+
+<Figure title="The boundary as k changes" interactive caption="Data from an explicit model with a fixed seed: in ‘Two classes’, 35 class A points, Gaussian and centered at the origin with standard deviations $0.6$ horizontally and $0.75$ vertically, and 35 class B points split into two groups, centered at $(\pm 1.8, \mp 0.2)$ with standard deviations $0.5$ and $0.7$; in ‘Three’, 25 per class. The ringed point belongs to class B but lies inside the A cloud: drag it. The background color is the class predicted by the rule at each point in the plane; its intensity is the winner's vote share. Below is the validation curve for these same data: training error (each point is classified with its own vote included) and leave-one-out (LOO) error for each $k$.">
+  <KnnBoundary locale="en" client:visible />
+</Figure>
+
+Three things you should have seen. With $k = 1$, the mislabeled point creates a class B **island** inside region A: 1-NN does not distinguish signal from noise, it memorizes both. As $k$ increases the island disappears and the boundary smooths. But if $k$ exceeds the size of each B group (17 or 18 points), the neighbors of a B point include more and more A points, and the rule eventually swallows the side groups: with $k = 36$, leave-one-out voting classifies all 36 B points as A. The curve below diagnoses this: the **training error** at $k = 1$ is exactly 0 (each point is its own neighbor), while LOO error, which does not let the point vote for itself, traces the familiar U-shaped curve: 23.9% with $k = 1$, a minimum of 11.3% at $k = 21$ and 50.7% from $k = 36$ onward, the error of always predicting A. Enable distance weights and look at the training error: it is 0 for **every** $k$, because the point itself has weight $1/0 = \infty$. With distance weights, training error tells you nothing.
+
+$k$ is therefore a smoothness parameter, chosen like any hyperparameter: using a <Ref to="m11.validation-curve">validation curve</Ref> computed by <Ref to="m11.k-fold-cross-validation">cross-validation</Ref>, never by training error.
+
+### Bias, variance, and degrees of freedom
+
+For regression we can quantify the tradeoff. Suppose $Y = f(X) + \eps$ with $\E\eps = 0$, $\Var\eps = \sigma^2$, and fix the training points (fixed design). The prediction at $\vb{x}_0$ is the average of $k$ responses, $\hat f(\vb{x}_0) = \frac1k \sum_{\ell=1}^k \big(f(\vb{x}_{(\ell)}) + \eps_{(\ell)}\big)$, with independent noise, so the expected error for a new $Y_0$ observed at $\vb{x}_0$ is
+
+$$
+\E\big[(Y_0 - \hat f(\vb{x}_0))^2\big] = \sigma^2 + \Big(f(\vb{x}_0) - \frac1k\sum_{\ell=1}^k f(\vb{x}_{(\ell)})\Big)^2 + \frac{\sigma^2}{k}.
+$$
+
+The first term is irreducible. The third, variance, decreases as $1/k$. The second, squared bias, grows with $k$ because neighbors move away from $\vb{x}_0$ and $f$ changes across them. This is the Hastie, Tibshirani and Friedman decomposition (ESL, eq. 7.10), and has an interpretation in terms of complexity: if you write predictions at training points as $\hat{\vb{y}} = \mat{S}\vb{y}$, row $i$ of $\mat{S}$ equals $1/k$ in the columns of the $k$ neighbors of $\vb{x}_i$, including $\vb{x}_i$ itself if there are no duplicate points. Thus $S_{ii} = 1/k$ and the <Ref to="m11.effective-degrees-of-freedom">effective degrees of freedom</Ref> are
+
+$$
+\operatorname{df}(k) = \tr \mat{S} = \frac{n}{k}.
+$$
+
+With $k = 1$ you have as many “parameters” as data points; with $k = n$, just one (the global mean). This is the same scale on which you measured ridge: a rule with $n/k$ degrees of freedom behaves like a model with $n/k$ parameters.
+
+### From scratch, without loops
+
+The expensive operation is the distance matrix between the $m$ queries and $n$ examples. Computing it with two nested Python loops is slow; NumPy broadcasting, `((A[:, None] - B[None]) ** 2).sum(-1)`, materializes a tensor of $m \times n \times d$ numbers. The solution is the identity
+
+$$
+\norm{\vb{a} - \vb{b}}^2 = \norm{\vb{a}}^2 + \norm{\vb{b}}^2 - 2\,\vb{a}\T\vb{b},
+$$
+
+which turns the work into a matrix product $\mat{A}\mat{B}\T$ plus two vectors of norms: $\bigO(mn)$ memory and computation delegated to the best-optimized operation in any numerical library. This is what `sklearn.metrics.pairwise.euclidean_distances` does.
+
+```python run title="Vectorized k-NN and its smoothing matrix"
+import numpy as np
+from sklearn.neighbors import KNeighborsRegressor
+
+def sq_dists(A, B):
+    """Distancias euclídeas al cuadrado entre filas de A (m × d) y de B (n × d): ‖a‖² + ‖b‖² − 2aᵀb."""
+    D = (A**2).sum(1)[:, None] + (B**2).sum(1)[None, :] - 2.0 * (A @ B.T)
+    return np.maximum(D, 0.0)              # la cancelación puede dejar negativos minúsculos
+
+def knn_regress(X_tr, y_tr, X_te, k, weights="uniform"):
+    D = sq_dists(X_te, X_tr)
+    idx = np.argsort(D, axis=1, kind="stable")[:, :k]      # empates de distancia: el índice menor
+    dist = np.sqrt(np.take_along_axis(D, idx, axis=1))
+    if weights == "uniform":
+        W = np.ones_like(dist)
+    else:                                                   # 1/ρ; si alguna distancia es 0, solo cuentan esas
+        with np.errstate(divide="ignore"):
+            W = 1.0 / dist
+        inf = np.isinf(W)
+        filas = inf.any(axis=1)
+        W[filas] = inf[filas]
+    return (W * y_tr[idx]).sum(1) / W.sum(1)
+
+rng = np.random.default_rng(0)
+n, d = 300, 3
+X = rng.uniform(-1, 1, (n, d))
+y = np.sin(3 * X[:, 0]) + X[:, 1] ** 2 + 0.1 * rng.standard_normal(n)
+Xt = rng.uniform(-1, 1, (200, d))
+for w in ("uniform", "distance"):
+    mine = knn_regress(X, y, Xt, 7, w)
+    ref = KNeighborsRegressor(7, weights=w).fit(X, y).predict(Xt)
+    print(f"weights={w:9s} diferencia máxima con scikit-learn: {np.abs(mine - ref).max():.1e}")
+
+# la matriz de suavizado en los propios datos: cada punto es su vecino más próximo, S_ii = 1/k
+for k in (1, 5, 20):
+    S = np.zeros((n, n))
+    idx = np.argsort(sq_dists(X, X), axis=1, kind="stable")[:, :k]
+    np.put_along_axis(S, idx, 1.0 / k, axis=1)
+    print(f"k = {k:2d}:  tr(S) = {np.trace(S):6.1f}   n/k = {n / k:6.1f}   error de entrenamiento {np.mean((S @ y - y)**2):.4f}")
+
+# la identidad pierde precisión lejos del origen: centrar lo arregla
+Z = rng.standard_normal((50, d)) * 0.01
+fuera = ~np.eye(50, dtype=bool)
+exacta = ((Z[:, None, :] - Z[None, :, :]) ** 2).sum(-1)[fuera]
+for off in (0.0, 1e3, 1e5):
+    err = np.abs(sq_dists(Z + off, Z + off)[fuera] - exacta) / exacta
+    print(f"desplazamiento {off:7.0e}: error relativo máximo de la identidad {err.max():.1e}")
+```
+
+The implementation agrees with `KNeighborsRegressor` up to rounding, and the trace of $\mat{S}$ is exactly $n/k$: 300, 60 and 15. The last part is a warning worth knowing. If the data are far from the origin (shifted $10^5$ with a spread of $10^{-2}$), $\norm{\vb{a}}^2$ and $2\vb{a}\T\vb{b}$ are numbers of order $10^{10}$ whose difference is of order $10^{-4}$: subtraction cancels almost all significant digits of `float64`, and relative error reaches 73% for the closest pair. Those distances no longer work for ordering neighbors (and if cancellation leaves a negative value, `np.maximum` turns it into 0). Since Euclidean distance is translation invariant, **centering first** fixes this for free; and if you work in `float32`, as on GPUs, the problem appears much sooner.
+
+## From neighbors to kernels: local regression
+
+The average of the $k$ neighbors has two visible flaws. It is **discontinuous**: when $\vb{x}$ moves and a neighbor enters or leaves $N_k(\vb{x})$, the prediction jumps. And it weights the nearest neighbor equally with the $k$-th. Both are fixed by replacing the hard cutoff with a weight that decreases smoothly with distance. In one dimension, with a symmetric integrable **kernel** $K \ge 0$ (the Gaussian $K(u) = e^{-u^2/2}$, or the tricube $K(u) = (1 - \abs{u}^3)^3$ on $\abs{u} \le 1$) and a **bandwidth** $h > 0$, write $K_h(u) = K(u/h)$.
+
+<Definition title="Nadaraya–Watson and local linear regression">
+The **Nadaraya–Watson** estimator (1964) is the weighted average
+
+$$
+\hat f_{\mathrm{NW}}(x_0) = \frac{\sum_i K_h(x_i - x_0)\, y_i}{\sum_i K_h(x_i - x_0)} = \argmin_{\alpha} \sum_i K_h(x_i - x_0)\,(y_i - \alpha)^2 .
+$$
+
+**Local linear regression** fits a line by weighted least squares at each $x_0$ and takes its value at $x_0$:
+
+$$
+(\hat\alpha, \hat\beta) = \argmin_{\alpha, \beta} \sum_i K_h(x_i - x_0)\,\big(y_i - \alpha - \beta(x_i - x_0)\big)^2, \qquad \hat f_{\mathrm{LL}}(x_0) = \hat\alpha.
+$$
+
+Both are linear in $\vb{y}$: $\hat f(x_0) = \sum_i l_i(x_0)\, y_i$, with equivalent weights $l_i(x_0)$ that depend only on the $x_i$. LOESS (Cleveland, 1979) is local regression with a tricube kernel and adaptive bandwidth: $h(x_0)$ is the distance to the neighbor that leaves a fixed fraction of the data inside (the *span*), plus iterations that reduce the weight of large residuals to make it robust.
+</Definition>
+
+These estimators form the family of <Concept id="m11.local-regression">local regression and kernel smoothing</Concept>, and k-NN is one member: the mean of the $k$ neighbors is Nadaraya–Watson with the uniform kernel $K(u) = \ind[\abs{u} \le 1]$ and an **adaptive** bandwidth, $h(x_0) = \rho(x_0, x_{(k)})$. Where there are many data points the window narrows; where there are few it widens. The bandwidth $h$ is the continuous counterpart of $k$: it controls the same bias–variance tradeoff. With $n h$ effective data points in the window, variance is of order $\sigma^2/(nh)$ and, in the interior and for twice differentiable $f$, bias is of order $h^2$; balancing them gives $h \propto n^{-1/5}$ and squared error decreasing as $n^{-4/5}$, the same calculation that sets bandwidth in <Ref to="m12.kernel-density-estimation">kernel density estimation</Ref>.
+
+The difference between the two estimators is at the **boundary**. Write the expectation conditional on the $x_i$ using a Taylor expansion of $f$ at $x_0$:
+
+$$
+\E\big[\hat f(x_0) \given x_{1:n}\big] = \sum_i l_i(x_0) f(x_i) = f(x_0) \sum_i l_i(x_0) + f'(x_0)\sum_i l_i(x_0)(x_i - x_0) + \tfrac12 \sum_i l_i(x_0) f''(\xi_i)(x_i - x_0)^2 .
+$$
+
+<Theorem title="Moments of local linear regression weights">
+If the weighted-fit matrix is invertible, the equivalent weights of local linear regression satisfy, for every $x_0$,
+
+$$
+\sum_i l_i(x_0) = 1, \qquad \sum_i l_i(x_0)\,(x_i - x_0) = 0.
+$$
+
+Consequently, its conditional bias is $\tfrac12\sum_i l_i(x_0) f''(\xi_i)(x_i - x_0)^2$, of order $h^2$ even at the boundary. Nadaraya–Watson satisfies the first equality but not the second.
+</Theorem>
+
+<Proof>
+A weighted least-squares fit with a line exactly reproduces any line: if $y_i = a + b(x_i - x_0)$ for every $i$, the sum of squares vanishes at $(\alpha, \beta) = (a, b)$, the unique minimum by invertibility, and $\hat f_{\mathrm{LL}}(x_0) = a$. By linearity, $\sum_i l_i(x_0)\big(a + b(x_i - x_0)\big) = a$ for all $a, b$. With $(a, b) = (1, 0)$ we obtain the first equality and with $(a, b) = (0, 1)$ the second. For Nadaraya–Watson, $l_i = K_h(x_i - x_0)/\sum_j K_h(x_j - x_0)$ sums to 1, but $\sum_i l_i (x_i - x_0)$ is the center of mass of the weights relative to $x_0$, which vanishes only if the data are distributed symmetrically around $x_0$.
+</Proof>
+
+In the interior, with dense data, the center of mass of the Nadaraya–Watson weights is nearly $x_0$ and the term $f'(x_0)\sum_i l_i(x_i - x_0)$ nearly cancels. At the left boundary of $[0, 1]$, however, all data lie to the right: with the Gaussian kernel and uniform data, $\sum_i l_i (x_i - x_0) \approx h\,\E[U \given U \ge 0] = h\sqrt{2/\pi} \approx 0.80\,h$ for $U \sim \Normal(0, 1)$, and bias is of order $h$, not $h^2$. This is **boundary bias**. In the interior there is a weaker version of the same phenomenon: if the density $p$ of the $x_i$ is nonuniform, the center of mass of the weights shifts toward more data, and Nadaraya–Watson has a design bias $h^2 f'(x_0)p'(x_0)/p(x_0)$ (with a Gaussian kernel) added to the $h^2 f''(x_0)/2$ term; Fan (1992) showed that local linear regression has neither. The local linear fit removes the first-order term by construction, at the cost of potentially negative weights and somewhat higher variance at the boundary.
+
+<Figure title="From neighbors to kernels" interactive caption="Explicit model, the same as in the next cell: $x_i \sim \Unif[0, 1]$, $y_i = f(x_i) + \eps_i$ with $f(x) = \sin 2\pi x + x$ and $\eps_i \sim \Normal(0, 0.35^2)$, $n = 50$, Gaussian kernel. Each point's size is its weight $\abs{l_i(x_0)}$ in the prediction at $x_0$; red outlines are negative weights. The dashed magenta curve is $\E[\hat f(x)]$, estimated from 200 independent samples from the same distribution: where it separates from the gray curve, the estimator is biased.">
+  <KernelSmoother locale="en" client:visible />
+</Figure>
+
+With $x_0$ at the left boundary, Nadaraya–Watson places all weights to the right of $x_0$, where $f$ grows rapidly ($f'(0) = 2\pi + 1 \approx 7.28$), and its mean remains well above $f(0) = 0$. Switch to local linear: the $\sum_i l_i(x_0)(x_i - x_0)$ reading becomes exactly 0, the magenta mean matches the truth at the boundary, and negative weights appear on the more distant points, which “tilt” the line. In k-NN mode the estimate has steps: that is the discontinuity we started with. The cell measures both biases using 4000 samples.
+
+```python run title="Boundary bias: Nadaraya–Watson versus local linear"
+import numpy as np
+
+f = lambda x: np.sin(2 * np.pi * x) + x
+
+def local_weights(x, x0, h, grado):
+    """Pesos equivalentes l_i(x0) (una fila por muestra) de Nadaraya-Watson (grado 0) o lineal local (grado 1)."""
+    u = x - x0
+    K = np.exp(-0.5 * (u / h) ** 2)
+    if grado == 0:
+        return K / K.sum(-1, keepdims=True)
+    s0, s1, s2 = K.sum(-1, keepdims=True), (K * u).sum(-1, keepdims=True), (K * u**2).sum(-1, keepdims=True)
+    return K * (s2 - u * s1) / (s0 * s2 - s1**2)
+
+R, n, sigma = 4000, 50, 0.35
+rng = np.random.default_rng(1)
+x = rng.uniform(0, 1, (R, n))
+y = f(x) + sigma * rng.standard_normal((R, n))
+print("  h     x0   estimador       sesgo   desv. típ.   media de sum l_i (x_i - x0)")
+for h in (0.05, 0.1):
+    for x0 in (0.0, 0.25):
+        for g, nombre in ((0, "N-W"), (1, "lineal local")):
+            L = local_weights(x, x0, h, g)
+            est = (L * y).sum(-1)
+            m1 = (L * (x - x0)).sum(-1).mean()
+            print(f"{h:4.2f}  {x0:5.2f}   {nombre:12s} {est.mean() - f(x0):+8.3f}   {est.std():8.3f}   {m1:+12.4f}")
+print(f"primer orden de N-W en x0 = 0:  sqrt(2/pi) f'(0) h = {np.sqrt(2 / np.pi) * (2 * np.pi + 1):.2f} h")
+print(f"segundo orden en x0 = 0.25:     f''(0.25) h^2 / 2 = {-2 * np.pi**2:.2f} h^2")
+```
+
+The numbers confirm the theory. At $x_0 = 0$ and with $h = 0.05$, Nadaraya–Watson has bias $+0.312$, close to the first-order prediction $5.81 \cdot 0.05 = 0.29$, and local linear $+0.018$. With $h = 0.1$, $+0.538$ versus $+0.097$. At $x_0 = 0.25$, where $f'' = -4\pi^2$, both have the same bias, $-0.051$ and $-0.050$ with $h = 0.05$, as predicted by $f''h^2/2 = -0.049$ (with $h = 0.1$, $-0.174$ and $-0.173$ versus $-0.197$: higher-order terms already matter there). The cost is in the standard deviation column: at the boundary local linear has $0.392$ versus $0.207$, almost twice as much, because it extrapolates the line from data on only one side. In the interior the two columns agree. That is why local linear regression (or LOESS) is the default smoother in statistics: the same interior behavior and bias of order $h^2$ everywhere, paid for with variance only where unavoidable.
+
+## What it means to be close: metrics and scaling
+
+Everything above depends on $\rho$, and $\rho$ is not supplied by the data: you choose it. The most common choices are these.
+
+- **Minkowski** $L_p$, $\rho_p(\vb{x}, \vb{z}) = \big(\sum_j \abs{x_j - z_j}^p\big)^{1/p}$ with $p \ge 1$: the $p$ <Ref to="m02.vector-norm">norm</Ref> of the difference. $p = 2$ is Euclidean, $p = 1$ is **Manhattan** (sum of absolute differences, less sensitive to a coordinate with an extreme value), and $p = \infty$ is **Chebyshev**, $\max_j \abs{x_j - z_j}$. With $p < 1$ the triangle inequality fails and it is no longer a metric.
+- **Cosine**, $1 - \cos(\vb{x}, \vb{z}) = 1 - \vb{x}\T\vb{z}/(\norm{\vb{x}}\norm{\vb{z}})$: compares directions and ignores norms, natural for text (frequency vectors) and embeddings. It is not a metric, but for unit vectors $\norm{\vb{u} - \vb{v}}^2 = 2 - 2\cos(\vb{u}, \vb{v})$, so **cosine distance orders neighbors just like Euclidean distance on normalized vectors**: normalize and use any Euclidean search structure.
+- **Mahalanobis**, $\rho_{\mat{\Sigma}}(\vb{x}, \vb{z}) = \sqrt{(\vb{x} - \vb{z})\T\mat{\Sigma}\inv(\vb{x} - \vb{z})}$, with $\mat{\Sigma}$ the data covariance: the <Ref to="m04.mahalanobis-distance">Mahalanobis distance</Ref>. If $\mat{\Sigma} = \mat{L}\mat{L}\T$ (Cholesky), $\rho_{\mat{\Sigma}}(\vb{x}, \vb{z}) = \norm{\mat{L}\inv\vb{x} - \mat{L}\inv\vb{z}}_2$: it is Euclidean distance after **whitening** the data, so it is invariant under any invertible affine transformation of the variables (provided $\mat{\Sigma}$ is recomputed).
+
+The most damaging practical problem is not choosing among these metrics, but **units**. Euclidean distance is invariant under translations, rotations, and **equal scaling on every axis**, but not under rescaling a single variable. For two independent examples from the same distribution, $\E\norm{X - X'}^2 = 2\sum_j \Var X_j$: each variable contributes in proportion to its variance, which depends on its unit. If a length changes from meters to millimeters, its variance is multiplied by $10^6$, as is its contribution to distance. The other variables disappear from the neighborhood.
+
+<Definition title="Metric and scaling">
+The choice of <Concept id="m11.distance-metrics-scaling">metric and scaling of each variable</Concept> determines what “close” means for k-NN. It amounts to choosing a matrix $\mat{M} \succeq 0$ and using $\rho(\vb{x}, \vb{z}) = \norm{\mat{M}^{1/2}(\vb{x} - \vb{z})}$ (with $L_2$; analogous for other norms): <Ref to="m11.feature-standardization">standardization</Ref> is $\mat{M} = \diag(1/s_1^2, \dots, 1/s_d^2)$, Mahalanobis is $\mat{M} = \mat{\Sigma}\inv$, and giving a variable zero weight removes it.
+</Definition>
+
+<Figure title="What ‘close’ means" interactive caption="Explicit model with a fixed seed: 80 points with $(z_1, z_2) \sim \Normal\big(\vb{0}, \big[\begin{smallmatrix}1 & 0.6\\ 0.6 & 1\end{smallmatrix}\big]\big)$ and label $y = \ind[z_1 + 0.5 z_2 + 0.4\eps > 0]$. The physical variables are a length $x_1 = 1.75 + 0.10 z_1$ m and a width $x_2 = 1.20 + 0.15 z_2$ m, which you can express in km, m or mm. The figure is always drawn in standardized coordinates so the cloud does not change: what changes is the ball $\{\vb{x} : \rho(\vb{x}, \vb{x}_q) \le r_k\}$ containing the query's $k$ neighbors. LOO accuracy is computed live on these 80 points.">
+  <NeighborBall locale="en" client:visible />
+</Figure>
+
+With raw units and width in millimeters, the ball flattens into a horizontal strip: the “neighbors” are points with the most similar width, even if their length is opposite, and 9-NN LOO accuracy falls from 91.3% (standardized) to 87.5%. Change width to kilometers and the strip rotates: now only length counts, and accuracy drops to 83.8%. In meters, the two scales happen to be comparable (90.0%). Standardizing makes units irrelevant. The ball's shape changes with the metric (circle, diamond, square), but the effect of units is much larger than the metric's. Mahalanobis, which uses sample covariance, stretches the ball in the direction of correlation and also does not depend on units.
+
+The next cell measures this with real data: the 178 wine samples from `load_wine` (13 chemical variables, 3 cultivars), where `proline` has standard deviation 314 and the smallest variable 0.124.
+
+```python run title="To scale or not to scale: the Wine dataset"
+import numpy as np
+from sklearn.datasets import load_wine
+from sklearn.model_selection import cross_val_score, StratifiedKFold
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler, MinMaxScaler
+from sklearn.decomposition import PCA
+from sklearn.neighbors import KNeighborsClassifier
+
+datos = load_wine()
+Xw, yw = datos.data, datos.target
+sd = Xw.std(0)
+orden = np.argsort(sd)[::-1]
+print("desviaciones típicas:", ", ".join(f"{datos.feature_names[j]} {sd[j]:.3g}" for j in orden[[0, 1, -1]]))
+dif = Xw[:, None, :] - Xw[None, :, :]
+cuota = (dif**2).sum((0, 1)) / (dif**2).sum()
+print(f"cuota de proline en la suma de distancias cuadráticas entre pares: {cuota[orden[0]]:.4f}")
+
+cv = StratifiedKFold(5, shuffle=True, random_state=0)
+modelos = {
+    "sin escalar": (KNeighborsClassifier(5), Xw),
+    "solo proline": (KNeighborsClassifier(5), Xw[:, [orden[0]]]),
+    "StandardScaler": (make_pipeline(StandardScaler(), KNeighborsClassifier(5)), Xw),
+    "MinMaxScaler": (make_pipeline(MinMaxScaler(), KNeighborsClassifier(5)), Xw),
+    "blanqueo (Mahalanobis)": (make_pipeline(PCA(whiten=True), KNeighborsClassifier(5)), Xw),
+}
+for nombre, (modelo, X_) in modelos.items():
+    acc = cross_val_score(modelo, X_, yw, cv=cv)
+    print(f"{nombre:23s} exactitud CV {acc.mean():.3f} ± {acc.std():.3f}")
+
+# Mahalanobis = euclídea tras blanquear con Σ = L Lᵀ
+S = np.cov(Xw.T)
+L = np.linalg.cholesky(S)
+Zw = np.linalg.solve(L, Xw.T).T
+a, b = Xw[0], Xw[100]
+print(f"\nMahalanobis {np.sqrt((a - b) @ np.linalg.solve(S, a - b)):.6f}   euclídea tras blanquear {np.linalg.norm(Zw[0] - Zw[100]):.6f}")
+
+# coseno: en vectores unitarios, ‖u − v‖² = 2 − 2 cos(u, v), así que ordenan igual
+U = Xw / np.linalg.norm(Xw, axis=1, keepdims=True)
+cosd = 1 - U @ U[0]
+eu = np.linalg.norm(U - U[0], axis=1)
+print("mismos 10 vecinos con coseno y con euclídea normalizada:",
+      np.array_equal(np.argsort(cosd, kind="stable")[1:11], np.argsort(eu, kind="stable")[1:11]),
+      f"  max |‖u − v‖² − 2(1 − cos)| = {np.abs(eu**2 - 2 * cosd).max():.1e}")
+```
+
+Without scaling, `proline` accounts for 99.77% of the sum of squared pairwise distances, and 5-NN accuracy (0.663) is practically the same as using only `proline` (0.657): the other 12 variables barely count. Standardizing raises it to 0.961, and with `MinMaxScaler` to 0.972. Full whitening, equivalent to Mahalanobis with each training fold's covariance, reaches 0.910. Whitening gives equal weight to all principal directions, including those with tiny variance: if those directions do not separate the cultivars, they only add noise to the distance, and cross-validation says that here it performs worse than standardization. Mahalanobis is not “the correct metric” by default; it is another option to validate like any other. Notice also that all scalers are **inside a pipeline**: the mean, standard deviation and covariance are parameters estimated from data, and estimating them on the whole dataset before CV would be leakage (as you saw in the <Ref to="m11.preprocessing-pipeline">pipelines</Ref> lesson).
+
+<Note title="Learning the metric">
+If standardization treats all variables equally, why not learn $\mat{M}$ so each point's neighbors belong to its own class? This is **metric learning**: NCA (Goldberger et al., 2004), available as `NeighborhoodComponentsAnalysis` in scikit-learn, maximizes the expected accuracy of a stochastic 1-NN with respect to a linear projection. Taken to the extreme, a neural network learns the entire representation so that Euclidean distance between embeddings reflects semantics: this is <Ref to="m16.deep-metric-learning">deep metric learning</Ref>, and it is what makes k-NN over embeddings work so well.
+</Note>
+
+## Theory: how much is lost by looking only at the neighbor
+
+To know whether k-NN is good, compare it to the best possible rule. Take binary classification, $Y \in \{0, 1\}$, and write $\eta(\vb{x}) = \Pr(Y = 1 \given X = \vb{x})$. No rule can improve on the <Ref to="m05.bayes-decision-rule">Bayes rule</Ref> $g^*(\vb{x}) = \ind[\eta(\vb{x}) > 1/2]$, which errs with probability $\min(\eta, 1 - \eta)$ at each $\vb{x}$. Its error,
+
+$$
+R^* = \E\big[r(X)\big], \qquad r(\vb{x}) = \min\big(\eta(\vb{x}), 1 - \eta(\vb{x})\big) \in [0, \tfrac12],
+$$
+
+is the **Bayes error**, the part no amount of data can eliminate because it belongs to the law of $(X, Y)$ itself. In learning theory you will formalize it as <Ref to="m13.irreducible-error">irreducible error</Ref>. The error of a rule trained on $n$ data points, $R_n = \Pr(g_n(X) \ne Y \given \Data_n)$, always satisfies $R_n \ge R^*$.
+
+**Consistency.** Stone (1977) proved that if $k \to \infty$ and $k/n \to 0$, the $k$-neighbor rule is **universally consistent**: $\E R_n \to R^*$ for **any** distribution of $(X, Y)$ in $\R^d$ (with Euclidean norm and distance ties broken randomly). This is remarkable: no assumptions on $\eta$, neither continuity nor density. The two conditions have a direct interpretation: $k \to \infty$ makes vote variance vanish, and $k/n \to 0$ makes the $k$ neighbors increasingly close to $\vb{x}$, so bias vanishes too. You will study this in detail, along with the absence of universal convergence rates, in <Ref to="m13.learning-consistency">universal consistency</Ref>.
+
+What if $k$ stays fixed? Then the vote does not average and there is no consistency. What is surprising is how much is lost.
+
+<Theorem title="Cover and Hart, 1967">
+Let $(X, Y)$ with $X \in \R^d$ and $Y \in \{0, 1\}$, and let $R_n$ be the error of the nearest-neighbor rule (1-NN) with $n$ iid data points. Then
+
+$$
+\lim_{n \to \infty} \E R_n = R_{\mathrm{1NN}} := \E\big[2\eta(X)\big(1 - \eta(X)\big)\big],
+$$
+
+and
+
+$$
+R^* \;\le\; R_{\mathrm{1NN}} \;\le\; 2R^*(1 - R^*) \;\le\; 2R^*.
+$$
+
+With $M$ classes, $R^* \le R_{\mathrm{1NN}} \le R^*\big(2 - \tfrac{M}{M-1}R^*\big)$. The bounds are tight: there are distributions achieving each extreme.
+</Theorem>
+
+Cover and Hart proved this in a separable metric space assuming some continuity of the class densities; in $\R^d$ with the Euclidean norm the limit holds for any distribution (Devroye, Györfi and Lugosi, 1996, ch. 5). This statement is the <Concept id="m11.cover-hart-bound">Cover–Hart bound</Concept>, and the paper itself interprets it in words: asymptotically, **half the classification information** in an infinite sample lies in its nearest neighbor.
+
+<Proof>
+We prove it assuming $\eta$ is continuous; the general case approximates $\eta$ by continuous functions.
+
+*Step 1: the neighbor converges to the query.* Let $\mu$ be the law of $X$ and $\vb{x}$ a point in its support, so $\mu(B(\vb{x}, \eps)) > 0$ for every $\eps > 0$. The nearest neighbor is farther than $\eps$ only if the $n$ data points fall outside the ball, so
+
+$$
+\Pr\big(\rho(\vb{x}, X_{(1)}(\vb{x})) > \eps\big) = \big(1 - \mu(B(\vb{x}, \eps))\big)^n \xrightarrow[n \to \infty]{} 0,
+$$
+
+and since $\rho(\vb{x}, X_{(1)}(\vb{x}))$ does not grow with $n$, convergence is almost sure. The support has measure 1, so $X_{(1)}(X) \to X$ almost surely.
+
+*Step 2: conditional error.* Condition on $X = \vb{x}$ and the training inputs. The neighbor $X_{(1)} = \vb{x}'$ is fixed; its label is Bernoulli with parameter $\eta(\vb{x}')$ and independent of the query label $Y$, which is Bernoulli with parameter $\eta(\vb{x})$. The rule errs if they differ:
+
+$$
+\Pr(Y \ne Y_{(1)} \given \vb{x}, \vb{x}') = \eta(\vb{x})\big(1 - \eta(\vb{x}')\big) + \big(1 - \eta(\vb{x})\big)\eta(\vb{x}').
+$$
+
+*Step 3: limit.* By step 1 and continuity of $\eta$, that probability tends to $2\eta(\vb{x})(1 - \eta(\vb{x}))$ almost surely. It is bounded by 1, so dominated convergence gives $\E R_n \to \E[2\eta(X)(1 - \eta(X))]$.
+
+*Step 4: the bounds.* Since $\eta(1 - \eta) = r(1 - r)$, we have $R_{\mathrm{1NN}} = \E[2r(1 - r)]$. Lower bound: $2r(1 - r) - r = r(1 - 2r) \ge 0$ because $r \in [0, \tfrac12]$; integrating, $R_{\mathrm{1NN}} \ge R^*$. Upper bound: $\varphi(r) = r(1 - r)$ is concave, so Jensen's inequality gives $\E\varphi(r) \le \varphi(\E r)$, that is, $R_{\mathrm{1NN}} \le 2R^*(1 - R^*)$. Equivalently, $\E[2r(1 - r)] = 2R^* - 2\E r^2 = 2R^*(1 - R^*) - 2\Var r$.
+</Proof>
+
+The last equality says exactly when each extreme is reached. The upper bound holds if and only if $\Var r(X) = 0$: noise is the same everywhere. The lower bound holds if and only if $r(1 - 2r) = 0$ almost surely, that is, $r(X) \in \{0, \tfrac12\}$: in each region, either classes do not overlap (and the neighbor always gets it right) or they are perfectly mixed (and nobody can do better than chance). In between, 1-NN loses where $r$ is intermediate: $r(1 - 2r)$ is maximal at $r = 1/4$.
+
+The same idea gives the asymptotic error for fixed odd $k$. The $k$ neighbors converge to $\vb{x}$, their labels are $k$ independent Bernoulli variables with parameter $\eta(\vb{x})$, and the rule fails if the majority does not match $Y$:
+
+$$
+R_{k\mathrm{NN}} = \E\Big[\eta(X)\Pr\big(B < \tfrac k2\big) + \big(1 - \eta(X)\big)\Pr\big(B > \tfrac k2\big)\Big], \qquad B \given X \sim \Bin\big(k, \eta(X)\big).
+$$
+
+For each $\vb{x}$, the probability that the majority of $k$ votes (odd) is correct increases with $k$ (Condorcet's jury theorem), so $R_{k\mathrm{NN}}$ decreases with $k$ toward $R^*$, without reaching it for any fixed $k$ except in the extreme cases.
+
+<Figure title="Where 1-NN falls within the band" interactive caption="Everything is exact, by numerical integration of the formulas above. Gaussians: $X \given Y \sim \Normal(\pm a, 1)$ with priors $1/2$, so $\eta(x) = \sigma(2ax)$ and $R^* = \Phi(-a)$. Constant $\eta$: $X$ carries no information. $r \in \{0, \tfrac12\}$: $X \sim \Unif[0, 1]$, pure noise ($\eta = \tfrac12$) in $[0, q)$ and separated classes ($\eta = 0$ and then $\eta = 1$) elsewhere. Linear $\eta$: $X \sim \Unif[0, 1]$ and $\eta(x) = \tfrac12 + s(x - \tfrac12)$. In the first panel, each problem is a point in the $(R^*, \text{error})$ plane; the dashed line traces the family as its parameter moves. In the second, the integrands $r(x)p(x)$ and $2\eta(1-\eta)p(x)$: the difference in areas is the 1-NN excess.">
+  <CoverHartBand locale="en" client:visible />
+</Figure>
+
+Explore the four families. With constant $\eta$, the blue point travels along the red curve: 1-NN reaches the bound. With $r \in \{0, \tfrac12\}$ it travels along the diagonal: it is optimal. The Gaussians lie in between, and the right panel shows why: the 1-NN integrand exceeds Bayes' mainly where $r$ is far from 0 and $\tfrac12$, around $r = 1/4$, where $r(1 - 2r)$ is large. The aqua points, 3-NN and 5-NN, approach $R^*$: with $a = 1$, excess over $R^* = 0.1587$ falls from $0.066$ for 1-NN to $0.033$ for 3-NN and $0.022$ for 5-NN (the values in the next cell).
+
+### The laboratory: Cover and Hart, measured
+
+The Gaussian problem is the perfect test bed because its Bayes error is known. In $\R^2$, with $X \given Y = 1 \sim \Normal((a, 0), \mat{I})$, $X \given Y = 0 \sim \Normal((-a, 0), \mat{I})$ and priors $1/2$, the density ratio gives $\eta(\vb{x}) = \sigma(2ax_1)$: only the first coordinate matters, $R^* = \Phi(-a)$ and asymptotic errors reduce to one-dimensional integrals.
+
+```python run title="1-NN and k-NN error versus Bayes error"
+import numpy as np
+from scipy import integrate, stats
+from scipy.special import expit
+from sklearn.neighbors import KNeighborsClassifier
+
+a = 1.0                                                                  # medias (±a, 0), covarianza I, priors 1/2
+dens = lambda t: 0.5 * stats.norm.pdf(t, a) + 0.5 * stats.norm.pdf(t, -a)     # ley de x₁
+eta = lambda t: expit(2 * a * t)                                               # η(x) solo depende de x₁
+E = lambda g: integrate.quad(lambda t: g(t) * dens(t), -12, 12)[0]
+R_bayes = E(lambda t: np.minimum(eta(t), 1 - eta(t)))
+
+def R_k(k):
+    """Error asintótico de k-NN (k impar): la mayoría de k etiquetas Bernoulli(η) contra una más."""
+    m = (k - 1) // 2
+    return E(lambda t: eta(t) * stats.binom.cdf(m, k, eta(t)) + (1 - eta(t)) * stats.binom.sf(m, k, eta(t)))
+
+print(f"R* = {R_bayes:.4f}  (Φ(−a) = {stats.norm.cdf(-a):.4f})   cota 2R*(1 − R*) = {2 * R_bayes * (1 - R_bayes):.4f}")
+print("asintóticos:  " + "   ".join(f"R_{k}NN = {R_k(k):.4f}" for k in (1, 3, 5, 15)))
+
+rng = np.random.default_rng(0)
+def muestra(n):
+    y = rng.integers(0, 2, n)
+    X = rng.standard_normal((n, 2))
+    X[:, 0] += np.where(y == 1, a, -a)
+    return X, y
+
+X_te, y_te = muestra(10_000)
+print("\n     n   error 1-NN   error 15-NN   (media de 3 muestras de entrenamiento)")
+for n in (20, 100, 1000, 10_000):
+    e1, e15 = [], []
+    for _ in range(3):
+        X, y = muestra(n)
+        e1.append(np.mean(KNeighborsClassifier(1).fit(X, y).predict(X_te) != y_te))
+        e15.append(np.mean(KNeighborsClassifier(15).fit(X, y).predict(X_te) != y_te))
+    print(f"{n:6d}   {np.mean(e1):9.4f}   {np.mean(e15):10.4f}")
+```
+
+Bayes error is $R^* = 0.1587$ and the Cover–Hart bound is $0.2670$. 1-NN converges to $R_{\mathrm{1NN}} = 0.2248$, within the band and well below the ceiling, and does so quickly in two dimensions: from $n = 100$ onward estimates are already around $0.22$ and do not improve when multiplying data by 100, because with $k = 1$ more data do not reduce vote variance. By contrast, 15-NN approaches its limit $R_{\mathrm{15NN}} = 0.1664$, already very close to $R^*$. With $n = 20$, 15-NN is worse than 1-NN: 15 neighbors out of 20 data points are no longer local.
+
+We still need to choose $k$ using the data. The correct method is a cross-validated search over a pipeline that includes scaling, so the mean and standard deviation are re-estimated in each fold.
+
+```python run title="Choosing k by cross-validation within a pipeline"
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
+
+X, y = muestra(2000)
+pipe = Pipeline([("escala", StandardScaler()), ("knn", KNeighborsClassifier())])
+rejilla = {"knn__n_neighbors": [1, 3, 5, 9, 15, 25, 41, 65, 101, 151, 251]}
+gs = GridSearchCV(pipe, rejilla, cv=StratifiedKFold(5, shuffle=True, random_state=0)).fit(X, y)
+for k, s in zip(rejilla["knn__n_neighbors"], gs.cv_results_["mean_test_score"]):
+    print(f"k = {k:3d}   error CV {1 - s:.4f}")
+k_opt = gs.best_params_["knn__n_neighbors"]
+print(f"k elegido {k_opt} (k/n = {k_opt / 2000:.3f})   error en test {np.mean(gs.predict(X_te) != y_te):.4f}   R* = {R_bayes:.4f}")
+```
+
+The validation curve falls rapidly until $k \approx 15$ and is nearly flat thereafter: here $\eta$ varies slowly (the Bayes boundary is a straight line), so averaging many neighbors adds little bias. Cross-validation chooses $k = 101$, with CV error $0.1615$, and on the independent test set that model errs $0.1587$, matching $R^*$ to the fourth decimal place. Do not read this as “k-NN reaches the exact optimum”: with 10,000 test points, the standard deviation of an error around $0.16$ is $\sqrt{0.16 \cdot 0.84 / 10^4} \approx 0.004$, so the correct statement is that it is indistinguishable from $R^*$ at that resolution. No rule can have true error below $R^*$, but an estimate can fall below it due to noise (with 2000 CV points the standard deviation is of order $0.008$) and the optimistic bias of selecting the best of 11 candidates, the same <Ref to="m11.validation-overfitting">validation overfitting</Ref> from the previous lesson. That is why the reported error is the test-set error, not the minimum of the CV curve.
+
+## The curse of dimensionality
+
+Everything above rests on a silent assumption: that the $k$ neighbors of $\vb{x}$ are close to $\vb{x}$. Stone's theorem guarantees this when $n \to \infty$, but says nothing about the rate, which depends drastically on dimension. Bellman coined “curse of dimensionality” in his books on dynamic programming (1957 and 1961; ESL cites 1961) for the exponential growth of grids; in learning it describes several mutually reinforcing geometric facts. You already saw them from a probability perspective in <Ref to="m04.norm-concentration">high-dimensional concentration</Ref>; here their consequences for neighbors matter.
+
+### Volume moves to the corners
+
+The ball of radius $r$ in $\R^d$ has volume $V_d(r) = \pi^{d/2} r^d / \Gamma(d/2 + 1)$. The ball inscribed in the cube $[0, 1]^d$ has radius $1/2$, so it contains a fraction
+
+$$
+\frac{V_d(1/2)}{1} = \frac{\pi^{d/2}}{\Gamma(d/2 + 1)\, 2^d}
+$$
+
+of the cube: $\pi/4 = 0.785$ in the plane, $\pi/6 = 0.524$ in space, and $0.0025$ in $d = 10$. The rest is in the corners, farther than $1/2$ from the center. A high-dimensional cube is almost all corners, and a uniform point in it is almost always far from the center.
+
+### Neighborhoods stop being local
+
+Suppose $n$ data points are uniform in $[0, 1]^d$ and you want a cubic neighborhood containing a fraction $r$ of them (for example, $k = rn$ neighbors). Its side must be $e_d(r) = r^{1/d}$. For 1% of the data, $e_1 = 0.01$, $e_2 = 0.1$, $e_{10} = 0.631$ and $e_{100} = 0.955$; for 10%, $e_{10} = 0.794$ (the example from ESL, sec. 2.5). In ten dimensions, the “neighborhood” containing 1% of the data covers 63% of each variable's range: it is no longer local, and averaging over it introduces enormous bias. Another view: with $N$ uniform points in the unit ball of $\R^d$, the median distance from the origin to the nearest point is
+
+$$
+\Big(1 - \big(\tfrac12\big)^{1/N}\Big)^{1/d},
+$$
+
+which with $N = 500$ and $d = 10$ equals $0.52$: the center's nearest neighbor is closer to the boundary than to the center.
+
+### All distances look alike
+
+The most damaging effect for k-NN is **distance concentration**. Take a query $\vb{q}$ and $n$ points $X_i$ uniform in $[0, 1]^d$. Each $\norm{X_i - \vb{q}}^2 = \sum_{j=1}^d (X_{ij} - q_j)^2$ is a sum of $d$ independent bounded terms, so by the <Ref to="m04.weak-law-of-large-numbers">law of large numbers</Ref> it concentrates around its mean, which grows as $d$, with fluctuations of order $\sqrt d$. If $\vb{q}$ is also uniform, the mean per coordinate is $\E(U - V)^2 = 1/6$ and the conditional variance per coordinate, averaged over $q_j$, is $\E(U - V)^4 - \E\big[(q^2 - q + \tfrac13)^2\big] = \tfrac1{15} - \tfrac1{30} = \tfrac1{30}$. A first-order expansion of the square root gives the distance's coefficient of variation:
+
+$$
+\frac{\sigma\big(\norm{X - \vb{q}}\big)}{\E\norm{X - \vb{q}}} \approx \frac12 \cdot \frac{\sqrt{d/30}}{d/6} = \frac{3}{\sqrt{30\,d}} \approx \frac{0.548}{\sqrt d}.
+$$
+
+Relative to their size, all distances are practically equal. Beyer, Goldstein, Ramakrishnan and Shaft (1999) turned this into a general theorem.
+
+<Theorem title="Beyer, Goldstein, Ramakrishnan and Shaft, 1999">
+For each dimension $d$, let there be a query $Q_d$ and $n$ points $X_{d,1}, \dots, X_{d,n}$ ($n$ fixed) such that distances $D_{d,i} = \rho_d(X_{d,i}, Q_d)$ are identically distributed, and call the minimum and maximum $D^{\min}_d$ and $D^{\max}_d$. If for some $p > 0$
+
+$$
+\lim_{d \to \infty} \Var\!\Big(\frac{D_{d,1}^p}{\E[D_{d,1}^p]}\Big) = 0,
+$$
+
+then, for every $\eps > 0$, $\displaystyle\lim_{d \to \infty}\Pr\big(D^{\max}_d \le (1 + \eps) D^{\min}_d\big) = 1$.
+</Theorem>
+
+The hypothesis, that relative distance dispersion vanishes, holds for data with independent identically distributed coordinates and many others. The conclusion is that **relative contrast** $(D^{\max} - D^{\min})/D^{\min}$ tends to 0: “which is nearest?” no longer has a stable answer, because a small perturbation of the data or query reorders the neighbors. Together with the two previous facts, this is the <Concept id="m11.curse-of-dimensionality">curse of dimensionality</Concept>: in high dimensions distances concentrate, neighborhoods cease to be local, and the number of data points needed for locality grows exponentially with $d$. Replacing Euclidean with Manhattan does not fix it: the theorem's hypothesis holds for any $L_p$ with independent coordinates. Aggarwal, Hinneburg and Keim (2001) observed that norms with small $p$ retain more contrast than those with large $p$, but all lose it.
+
+<Figure title="All distances look alike" interactive caption="Explicit model: 500 uniform points in $[0, 1]^d$ and a uniform query (or the center of the cube), generated with a fixed seed; increasing $d$ only adds coordinates to the same points. Above, the histogram of the 500 distances to the query, divided by their mean by default; vertical lines mark the nearest neighbor and the farthest point, and the dashed outline is the histogram of the same distances with $d = 2$. Below, the exact fraction of cube volume within the inscribed ball, on a logarithmic scale.">
+  <DistanceConcentration locale="en" client:visible />
+</Figure>
+
+In $d = 2$ the farthest is tens of times farther than the nearest; in $d = 1000$ the relative histogram is a needle and contrast is around 10%. With the query at the cube's center the needle is even thinner: each coordinate contributes $(X_j - \tfrac12)^2$, with mean $1/12$ and variance $1/180$, and the coefficient of variation becomes $\tfrac12\sqrt{d/180}/(d/12) \approx 0.447/\sqrt d$. Also switch to Manhattan: with $d = 1000$ and a random query it retains 13% contrast versus Euclidean's 9.5%. This is the effect described by Aggarwal, Hinneburg and Keim: somewhat more contrast, the same fall toward zero.
+
+### How much data is needed
+
+Concentration is a stability problem; the statistical problem is the **rate**. Stone (1982) proved that, if $f$ has bounded derivatives up to order $s$, the best squared error achievable by **any** nonparametric regression estimator with $n$ data points in $\R^d$ decreases as $n^{-2s/(2s + d)}$, and local methods (k-NN with well-chosen $k$ for $s = 1$, local regression for larger $s$) attain it. With $s = 2$, the rate is $n^{-4/(4 + d)}$: $n^{-0.8}$ in one dimension and $n^{-0.29}$ in ten. To reach error $\eps$ requires on the order of $\eps^{-(2s + d)/(2s)}$ data points, an amount which, with fixed $\eps$, **grows exponentially with $d$**. This is not a defect of k-NN: it is the price of assuming nothing beyond smoothness.
+
+### Why k-NN works despite everything
+
+If this were the whole story, neighbors in $\R^{768}$ (the typical dimension of a text embedding) would be useless, yet they underpin semantic search. The answer is that **real data do not fill the space**: their intrinsic dimension is much smaller than that of the space they inhabit, and that dimension, not the ambient one, governs concentration and rates. The cell measures both aspects: the exact figures in this section and an experiment with a two-dimensional signal augmented with irrelevant variables, versus the same signal embedded in the same space without adding noise.
+
+```python run title="The curse, in numbers"
+import numpy as np
+from scipy.special import gammaln
+from sklearn.neighbors import KNeighborsClassifier
+
+print("  d   bola inscrita / cubo   lado para el 1 %   lado para el 10 %   mediana al más próximo (N = 500)")
+for d in (1, 2, 3, 5, 10, 20, 50, 100):
+    frac = np.exp(d / 2 * np.log(np.pi) - gammaln(d / 2 + 1) - d * np.log(2))
+    med = (1 - 0.5 ** (1 / 500)) ** (1 / d)
+    print(f"{d:3d}   {frac:20.3e}   {0.01 ** (1 / d):16.3f}   {0.1 ** (1 / d):17.3f}   {med:12.3f}")
+
+rng = np.random.default_rng(0)
+print("\n   d   media      σ/μ     σ/μ·√d   (d_max − d_min)/d_min     (500 puntos y una consulta uniformes)")
+for d in (2, 10, 100, 1000):
+    X = rng.uniform(size=(500, d))
+    q = rng.uniform(size=d)
+    D = np.sqrt(((X - q) ** 2).sum(1))
+    print(f"{d:4d}   {D.mean():6.3f}   {D.std() / D.mean():.4f}   {D.std() / D.mean() * np.sqrt(d):.3f}   {(D.max() - D.min()) / D.min():10.3f}")
+
+def problema(n, ruido):
+    """Señal en 2 coordenadas (clases en (±1, 0)) más `ruido` coordenadas N(0, 1) irrelevantes."""
+    y = rng.integers(0, 2, n)
+    S = rng.standard_normal((n, 2))
+    S[:, 0] += np.where(y == 1, 1.0, -1.0)
+    return np.hstack([S, rng.standard_normal((n, ruido))]), y
+
+print("\nvariables añadidas   exactitud 5-NN con ruido   misma señal girada a 2 + ruido dimensiones, sin ruido")
+for ruido in (0, 2, 8, 30, 100):
+    X, y = problema(500, ruido)
+    Xt, yt = problema(5000, ruido)
+    acc = np.mean(KNeighborsClassifier(5).fit(X, y).predict(Xt) == yt)
+    Qm, _ = np.linalg.qr(rng.standard_normal((2 + ruido, 2 + ruido)))     # isometría de R² en R^(2 + ruido)
+    acc_i = np.mean(KNeighborsClassifier(5).fit(X[:, :2] @ Qm[:2], y).predict(Xt[:, :2] @ Qm[:2]) == yt)
+    print(f"{ruido:18d}   {acc:24.3f}   {acc_i:10.3f}")
+```
+
+The first table reproduces the figures in the text: $2.49 \times 10^{-3}$ of volume in the inscribed ball in $d = 10$ and $1.87 \times 10^{-70}$ in $d = 100$, sides of $0.631$ and $0.794$ for 1% and 10% in $d = 10$, and median $0.518$ to the nearest neighbor. The second confirms the $0.548/\sqrt d$ law: the product $\sigma/\mu \cdot \sqrt d$ stays between $0.54$ and $0.59$ in every dimension, while relative contrast falls from $40.7$ in $d = 2$ to $0.357$ in $d = 100$ and $0.106$ in $d = 1000$. The third is the practical lesson. With the signal in two coordinates, adding 100 noise variables reduces 5-NN accuracy from $0.826$ to $0.689$, over 40% of the way toward chance ($0.5$): noise dominates the distances. But if the same signal is embedded in 102 dimensions via an isometry, accuracy does not change ($0.824$), because distances are exactly the same. What hurts is not dimensions, but **irrelevant dimensions that add variance to distance**. That is why k-NN works after good feature selection, <Ref to="m12.pca">dimensionality reduction</Ref>, or a learned representation concentrating information in few directions.
+
+## Efficient search: KD trees and ball trees
+
+Brute-force prediction costs $\bigO(nd)$ per query: with $n = 10^7$ vectors of dimension 100, $10^9$ operations per query. k-NN has moved all training cost to inference. The algorithmic question is whether points can be discarded without computing their distance. In one dimension, yes: sort the data and <Ref to="m08.binary-search-tree">search a binary tree</Ref> to find the neighbor in $\bigO(\log n)$. A KD tree (Bentley, 1975) generalizes that idea to $d$ dimensions.
+
+<Definition title="KD tree and ball tree">
+A **KD tree** recursively partitions space with hyperplanes perpendicular to the axes. Each internal node stores a coordinate $j$ and a threshold $s$ (typically the median of coordinate $j$ of its points, choosing $j$ in turns or the one with the greatest range); its left child contains points with $x_j \le s$ and its right child the rest. Leaves store one or a few points. A **ball tree** (Omohundro, 1989) partitions points into groups and stores at each node a ball, a center $\vb{c}$ and radius $r$ containing all its points. Together, <Concept id="m11.kd-tree-ball-tree">KD trees and ball trees</Concept> are spatial partitioning structures for exact neighbor search with pruning.
+</Definition>
+
+Searching for the nearest neighbor of $\vb{q}$ in a KD tree is a depth-first search with pruning:
+
+1. Descend on the side of the split containing $\vb{q}$ to a leaf and compute distances to its points. The best so far, $\delta$, is an upper bound on the answer.
+2. On returning through each node, look at the other side. If $\abs{q_j - s} \ge \delta$, **prune** it entirely: none of its points can improve on $\delta$. Otherwise, explore it the same way.
+
+Pruning is correct by a one-line inequality: every point $\vb{z}$ on the other side has $z_j$ on the other side of $s$, so $\norm{\vb{q} - \vb{z}} \ge \abs{q_j - z_j} \ge \abs{q_j - s} \ge \delta$. Serious implementations use a stronger version, the distance from $\vb{q}$ to the box enclosing the node's points, which is never less than $\abs{q_j - s}$. In a ball tree the bound follows from the triangle inequality: every point in the ball $(\vb{c}, r)$ is at distance at least $\rho(\vb{q}, \vb{c}) - r$, and the ball is pruned if that is $\ge \delta$. Because it uses only the triangle inequality, a ball tree works for any metric, not only axis-aligned norms.
+
+<Figure title="Searching a KD tree" interactive caption="Above, 40 uniform points with a fixed seed and a Bentley KD tree (one point per node, alternating cuts on $x$ and $y$ at the cell median). In ‘Build’, cuts appear in breadth-first order, thicker the closer they are to the root. In ‘Search’, play the search step by step: the dashed ball is that of the best neighbor so far, and gray cells are pruned without computing any distance. Below, the same algorithm with 4000 uniform points in $[0, 1]^d$ and 40 queries, computed in your browser: mean fraction of points whose distance must be computed.">
+  <KdTreeSearch locale="en" client:visible />
+</Figure>
+
+In the plane, for the initial query, the search computes 11 of the 40 distances: after finding a good candidate early, distant cells are pruned with one comparison each. With 40 points the savings are modest because the tree has only 6 levels; what matters is how it scales. The lower panel shows this, and also the problem. With 4000 points, the algorithm computes 0.5% of distances in $d = 2$ and 0.7% in $d = 3$, but the fraction grows with $d$: 17% in $d = 8$, 87% in $d = 12$ and 99% in $d = 15$, already indistinguishable from brute force. There are two reasons. First, a root-to-leaf path has around $\log_2 n \approx 12$ cuts: with $d$ larger than that, some coordinates are divided by **no** cut on that path, and cells are extremely long slabs in those directions. Second, because of concentration, distance $\delta$ to the best candidate is comparable to the distance to almost any point, whereas separation $\abs{q_j - s}$ along one coordinate is a small fraction of it: the pruning condition almost never holds. Friedman, Bentley and Finkel (1977) proved expected search time is logarithmic in $n$ for fixed $d$, but with a constant that grows exponentially with $d$; the rule of thumb is that a KD tree pays off only when $n \gg 2^d$.
+
+```python run title="A KD tree from scratch and its degradation with dimension"
+import heapq
+import numpy as np
+from sklearn.neighbors import KDTree, BallTree
+
+class ArbolKD:
+    """Árbol KD con hojas de hasta `hoja` puntos: corte por la coordenada de mayor rango, en la mediana."""
+    def __init__(self, X, hoja=16):
+        self.X, self.hoja = X, hoja
+        self.nodos = []                          # (lo, hi, idx, dim, corte, izq, der)
+        self.raiz = self._construir(np.arange(len(X)))
+
+    def _construir(self, idx):
+        P = self.X[idx]
+        lo, hi = P.min(0), P.max(0)              # caja que envuelve los puntos del nodo
+        nodo = len(self.nodos)
+        self.nodos.append(None)
+        if len(idx) <= self.hoja:
+            self.nodos[nodo] = (lo, hi, idx, -1, 0.0, -1, -1)
+            return nodo
+        dim = int(np.argmax(hi - lo))
+        orden = idx[np.argsort(P[:, dim], kind="stable")]
+        m = len(orden) // 2
+        izq, der = self._construir(orden[:m]), self._construir(orden[m:])
+        self.nodos[nodo] = (lo, hi, None, dim, self.X[orden[m], dim], izq, der)
+        return nodo
+
+    def consulta(self, q, k=1):
+        """Los k vecinos de q (índices y distancias) y, en self.n_dist, las distancias punto a punto calculadas."""
+        mejores = []                              # montículo de (−dist², índice): en la raíz, el peor de los k
+        self.n_dist = 0
+        def dist_caja(nodo):                      # distancia² de q a la caja del nodo (0 si q está dentro)
+            lo, hi = self.nodos[nodo][:2]
+            return float((np.maximum(lo - q, 0) ** 2 + np.maximum(q - hi, 0) ** 2).sum())
+        def radio2():
+            return -mejores[0][0] if len(mejores) == k else np.inf
+        def visitar(nodo):
+            lo, hi, idx, dim, corte, izq, der = self.nodos[nodo]
+            if idx is not None:                   # hoja: distancias de verdad
+                d2 = ((self.X[idx] - q) ** 2).sum(1)
+                self.n_dist += len(idx)
+                for i, v in zip(idx, d2):
+                    if v < radio2():
+                        heapq.heappush(mejores, (-v, i))
+                        if len(mejores) > k:
+                            heapq.heappop(mejores)
+                return
+            cerca, lejos = (izq, der) if q[dim] < corte else (der, izq)
+            visitar(cerca)                        # primero el lado de la consulta
+            if dist_caja(lejos) < radio2():       # poda: toda la caja está más lejos que el k-ésimo actual
+                visitar(lejos)
+        visitar(self.raiz)
+        res = sorted((-v, i) for v, i in mejores)
+        return np.array([i for _, i in res]), np.sqrt([v for v, _ in res])
+
+rng = np.random.default_rng(0)
+X = rng.uniform(size=(2000, 3))
+q = rng.uniform(size=3)
+arbol = ArbolKD(X)
+idx, dist = arbol.consulta(q, k=5)
+print("mismos 5 vecinos que la fuerza bruta:", np.array_equal(idx, np.argsort(((X - q) ** 2).sum(1))[:5]),
+      f"  distancias calculadas: {arbol.n_dist} de {len(X)}")
+
+print("\n  d   fracción de distancias calculadas por consulta (1-NN, n = 2000, 20 consultas)")
+print("      desde cero   KDTree   BallTree")
+for d in (2, 4, 8, 16, 32):
+    X = rng.uniform(size=(2000, d))
+    Q = rng.uniform(size=(20, d))
+    arbol = ArbolKD(X, hoja=16)
+    cuenta = []
+    for q in Q:
+        arbol.consulta(q)
+        cuenta.append(arbol.n_dist)
+    res = []
+    for Arbol in (KDTree, BallTree):
+        t = Arbol(X, leaf_size=16)
+        t.reset_n_calls()
+        t.query(Q, k=1)
+        res.append(t.get_n_calls() / len(Q) / len(X))
+    print(f"{d:3d}   {np.mean(cuenta) / len(X):10.3f}   {res[0]:6.3f}   {res[1]:8.3f}")
+```
+
+Our tree returns the same 5 neighbors as brute force while computing 47 distances out of 2000. The table measures degradation: the fraction of distances computed goes from around 1% in $d = 2$ to over 90% in $d = 16$ and 100% in $d = 32$, where the tree only adds work. Scikit-learn's trees, which count distances with `get_n_calls`, follow the same curve. In the ball tree the counter also includes distances from the query to ball centers, which is why it exceeds 100% in high dimensions: pruning does not even pay for checking it. On real data with low intrinsic dimension, a ball tree often degrades more slowly than a KD tree, because its balls adapt to the shape of the data rather than the axes.
+
+When even trees fail, exactness is sacrificed: **approximate search** indexes, such as navigable proximity graphs (<Ref to="m23.hnsw">HNSW</Ref>) or inverted files with quantization, find neighbors that are almost always the true ones in sublinear time even with $d$ in the hundreds. They power vector databases and you will see them when studying retrieval for RAG.
+
+## The scikit-learn version
+
+Everything in this lesson is in `sklearn.neighbors`: `KNeighborsClassifier` and `KNeighborsRegressor` (with `weights="uniform"` or `"distance"` and any metric in `metric`), `RadiusNeighborsClassifier` (all neighbors within a radius instead of $k$), `NearestNeighbors` for searching without predicting, and structures `KDTree` and `BallTree`. Parameter `algorithm` selects the search: `"brute"`, `"kd_tree"`, `"ball_tree"` or `"auto"`. With `"auto"`, scikit-learn uses brute force if data have more than 15 columns, if $k \ge n/2$, if data are sparse, or if the metric is unsupported by a tree; otherwise it uses a KD tree when the metric permits it, and a ball tree otherwise. This is the previous section's rule written in code.
+
+```python run title="Which search scikit-learn chooses"
+from sklearn.neighbors import KNeighborsClassifier
+
+rng = np.random.default_rng(0)
+for d, metrica in ((3, "minkowski"), (15, "minkowski"), (16, "minkowski"), (3, "cosine"), (3, "haversine")):
+    X = rng.uniform(size=(1000, 2 if metrica == "haversine" else d))
+    modelo = KNeighborsClassifier(5, metric=metrica).fit(X, rng.integers(0, 2, 1000))
+    print(f"d = {X.shape[1]:2d}, métrica {metrica:9s} -> {modelo._fit_method}")
+```
+
+The attribute `_fit_method` is internal, but shows the decision: KD tree up to 15 columns, brute force from 16 onward and also for cosine (which is not a metric, so no tree supports it), and ball tree for haversine distance on the sphere, which is a metric but does not decompose by axis.
+
+## Common mistakes
+
+<Warning title="Not scaling variables">
+The variable with the largest numerical range dominates distance: in Wine, without scaling, 5-NN performs almost the same as using only `proline` (0.663 and 0.657, versus 0.961 after standardization). Always scale, and do so inside the pipeline so mean and standard deviation are estimated on each training fold. If variables have heavy tails, consider robust scalers or prior transformations: an extreme value also dominates distance.
+</Warning>
+
+<Warning title="Choosing k = 1 for zero training error">
+With $k = 1$ each point is its own neighbor and training error is always 0, even with random labels; with distance weights it is 0 for **any** $k$. Training error measures nothing in k-NN: choose $k$ by cross-validation (or LOO, cheap in k-NN: just exclude the point itself from its neighborhood).
+</Warning>
+
+<Warning title="Expecting a KD tree to speed up search in d = 100">
+A KD tree prunes well when $n \gg 2^d$. In high dimensions it degenerates to brute force plus tree traversal cost: in the cell, with $n = 2000$, it computes all distances from $d = 32$ onward. For vectors with hundreds of dimensions use vectorized brute force (on a GPU if needed) or an approximate index.
+</Warning>
+
+<Warning title="Forgetting prediction cost">
+k-NN does not train, but each prediction costs $\bigO(nd)$ with brute force and requires keeping $n$ examples in memory. A model that “takes zero time to train” in validation may be infeasible in production with millions of examples and latency requirements. Count the cost before choosing it, and remember that reducing $d$ (selection, PCA) speeds up search too.
+</Warning>
+
+## Exercises
+
+<Quiz id="metros-milimetros" title="Meters and millimeters" difficulty={1} question="You classify using k-NN with Euclidean distance and two variables with similar real-world ranges: a length measured in meters and another in millimeters. You do not scale. What happens?" options={["Nothing: the neighbor rule does not depend on units.", "The variable in millimeters dominates the distance and neighbors are chosen almost entirely by it.", "The variable in meters dominates the distance, because its differences are more significant.", "The algorithm does not converge."]} answer={1} optionNotes={["It depends greatly: Euclidean distance is invariant only to equal scaling on all axes. Changing one variable's unit changes which points are neighbors.", String.raw`Correct: in millimeters the numbers are 1000 times larger, their variance is $10^6$ times larger, and so is their contribution to $\norm{\vb{x} - \vb{z}}^2$. You saw this in the interactive strip and in Wine with proline.`, "The reverse: what matters in distance is the numerical magnitude of differences, not their physical importance. In meters differences are small numbers and have little weight.", "k-NN has no iterative process that can fail to converge: it always returns a prediction. The problem is that this prediction ignores one variable."]} explanation="Each variable contributes to expected squared distance in proportion to its variance, which depends on its unit. Standardize inside the pipeline or choose the metric deliberately." />
+
+<Quiz id="error-entrenamiento-k1" title="A perfect model" difficulty={1} question="A colleague shows you a k-NN with $k = 1$ and 0% training error, and concludes that this is the best value of $k$. What do you say?" options={["They are right: zero training error indicates the data are separable and $k = 1$ captures them.", "1-NN training error is 0 by construction (each point is its own neighbor), except for duplicate points with different labels: it says nothing about generalization error.", "They should use distance weights, which make training error even more reliable.", "They should check the training error at $k = 3$: if it is higher, $k = 1$ is better."]} answer={1} optionNotes={["Even with purely random labels 1-NN has training error 0. It says nothing about separability.", "Correct. Choosing $k$ requires error that does not let a point vote for itself: LOO or cross-validation. In the interactive the minimum is usually at an intermediate $k$.", "With distance weights, training error is 0 for any $k$, because the point itself has weight $1/0$: it is even less informative.", "Training error for $k = 1$ is 0 and that for any other $k$ is greater or equal, so this comparison always favors $k = 1$: it compares two numbers that do not measure generalization."]} explanation="In k-NN, training error measures memory, not generalization. Choose $k$ using a validation curve." />
+
+<NumericExercise id="volumen-bola-d10" title="The ball inside the cube" difficulty={2} question="What fraction of the volume of the unit cube $[0, 1]^{10}$ lies inside the inscribed ball of radius $1/2$?" answer={0.0024904} rtol={0.01} hints={[String.raw`The volume of a ball of radius $r$ in $\R^d$ is $\pi^{d/2} r^d / \Gamma(d/2 + 1)$.`, String.raw`With $d = 10$, $\Gamma(6) = 5! = 120$.`]} solution="$V_{10}(1/2) = \pi^5 (1/2)^{10} / \Gamma(6) = \pi^5 / (120 \cdot 1024) \approx 306.02 / 122880 \approx 0.00249$. Only 0.25% of the cube is within $1/2$ of the center: the rest is in the corners." commonMistakes={{ "2.5502": String.raw`You used radius 1 instead of 1/2: $\pi^5/120 \approx 2.55$ is the unit ball's volume, larger than the cube's.`, "0.29885": String.raw`You forgot $\Gamma(6) = 120$ in the denominator.`, "0.78540": String.raw`That is the fraction in the plane, $\pi/4$.` }} />
+
+<NumericExercise id="lado-subcubo" title="A neighborhood that is not local" difficulty={2} question="You have uniform data in $[0, 1]^{10}$ and want a subcube containing, on average, 1% of them. What side length does it need?" answer={0.63096} rtol={0.002} hints={["A subcube with side $e$ has volume $e^{10}$, and the fraction of uniform data it captures is its volume."]} solution="$e^{10} = 0.01$, so $e = 0.01^{1/10} \approx 0.631$: the 1% ‘neighborhood’ spans 63% of each variable's range. For 10% it would be $0.794$." commonMistakes={{ "0.001": "You divided the fraction by dimension: the fraction is the product of the sides, not their sum.", "0.1": "That is the square root of 0.01, the side in two dimensions.", "0.79433": "That is the side for 10% of the data." }} />
+
+<NumericExercise id="error-1nn-eta-cuadrado" title="1-NN on a specific problem" difficulty={3} question="Let $X \sim \mathrm{U}[0, 1]$ and $\Pr(Y = 1 \given X = x) = x^2$. What is the asymptotic error of the nearest-neighbor rule as $n \to \infty$?" answer={0.266667} rtol={0.002} hints={[String.raw`By the Cover–Hart theorem, the limit is $\E[2\eta(X)(1 - \eta(X))]$, not the bound.`, String.raw`Integrate $2x^2(1 - x^2)$ over $[0, 1]$.`]} solution="$R_{\mathrm{1NN}} = \int_0^1 2x^2(1 - x^2)\,\mathrm{d}x = 2(1/3 - 1/5) = 4/15 \approx 0.2667$. As a check, Bayes error is $R^* = \int_0^{1/\sqrt2} x^2\,\mathrm{d}x + \int_{1/\sqrt2}^1 (1 - x^2)\,\mathrm{d}x \approx 0.1953$ and the bound $2R^*(1 - R^*) \approx 0.3143$: 1-NN falls within the band, far from the ceiling." commonMistakes={{ "0.19526": String.raw`That is Bayes error $R^*$, the lower bound: 1-NN reaches it only if $r(X) \in \{0, 1/2\}$ almost surely.`, "0.31427": "That is the upper bound $2R^*(1 - R^*)$, attained only if $r(X)$ is constant.", "0.39052": "That is $2R^*$, a still looser bound.", "0.53333": String.raw`You integrated $4x^2(1-x^2)$: error at each $x$ is $\eta(1-\eta') + \eta'(1-\eta) \to 2\eta(1-\eta)$, with a 2, not a 4.` }} />
+
+<ProofExercise id="cover-hart" title="The Cover–Hart bound" difficulty={3} statement="In binary classification with continuous $\eta(\vb{x}) = \Pr(Y = 1 \given X = \vb{x})$, the 1-NN rule's error satisfies $\E R_n \to \E[2\eta(X)(1 - \eta(X))] \le 2R^*(1 - R^*)$, where $R^* = \E[\min(\eta(X), 1 - \eta(X))]$." setup="Write $r(\vb{x}) = \min(\eta(\vb{x}), 1 - \eta(\vb{x}))$ and $X_{(1)}$ for the nearest neighbor of $X$ among $n$ iid points." steps={[
+  { prompt: String.raw`Why does $X_{(1)}(\vb{x}) \to \vb{x}$ for almost every $\vb{x}$?`, options: [String.raw`Because $\Pr(\rho(\vb{x}, X_{(1)}) > \eps) = (1 - \mu(B(\vb{x}, \eps)))^n \to 0$ if $\vb{x}$ is in the support of $\mu$, and the support has probability 1.`, String.raw`By the law of large numbers: the mean distance to the $n$ data points converges to the expected distance.`, String.raw`Because the data become dense in all of $\R^d$ as $n \to \infty$.`], answer: 0, optionNotes: [String.raw`Correct: the neighbor is far away only if all data avoid the ball, with probability $(1 - \mu(B))^n$.`, String.raw`The mean distance converges to a positive constant; the minimum matters, not the mean.`, String.raw`They become dense only in the support of $\mu$; outside it there are no data, but no queries either (with probability 1).`] },
+  { prompt: String.raw`Conditional on $X = \vb{x}$ and the neighbor being $\vb{x}'$, with what probability does the rule err?`, options: [String.raw`$\eta(\vb{x})(1 - \eta(\vb{x}')) + (1 - \eta(\vb{x}))\eta(\vb{x}')$, because $Y$ and $Y_{(1)}$ are independent Bernoulli variables with parameters $\eta(\vb{x})$ and $\eta(\vb{x}')$.`, String.raw`$\abs{\eta(\vb{x}) - \eta(\vb{x}')}$.`, String.raw`$\min(\eta(\vb{x}), 1 - \eta(\vb{x}))$, as for the Bayes rule.`], answer: 0, optionNotes: [String.raw`Correct: the rule fails when the labels differ, in cases (1, 0) or (0, 1).`, String.raw`That would be the disagreement probability if the labels were maximally coupled, not independent.`, String.raw`1-NN does not know $\eta$: it copies a noisy label, adding that noise to the noise in $Y$.`] },
+  { prompt: String.raw`What is the limit of that probability as $\vb{x}' \to \vb{x}$?`, options: [String.raw`$2\eta(\vb{x})(1 - \eta(\vb{x}))$, by continuity of $\eta$; and by dominated convergence, $\E R_n \to \E[2\eta(1 - \eta)]$.`, String.raw`$\eta(\vb{x})^2 + (1 - \eta(\vb{x}))^2$.`, String.raw`$0$, because the neighbor coincides with the query.`], answer: 0, optionNotes: [String.raw`Correct. The probability is bounded by 1, justifying moving the limit inside the expectation.`, String.raw`That is the probability that the two labels **agree**, i.e. of a correct prediction.`, String.raw`Matching positions does not make labels match: they are independent draws from the same Bernoulli distribution.`] },
+  { prompt: String.raw`Why is $\E[2\eta(1 - \eta)] \le 2R^*(1 - R^*)$?`, options: [String.raw`Because $2\eta(1 - \eta) = 2r(1 - r)$ and $\varphi(r) = r(1 - r)$ is concave: Jensen gives $\E\varphi(r) \le \varphi(\E r)$.`, String.raw`Because $2r(1 - r) \le 2r$ at each point.`, String.raw`Because $\varphi(r) = r(1 - r)$ is convex and Jensen gives $\E\varphi(r) \ge \varphi(\E r)$.`], answer: 0, optionNotes: [String.raw`Correct. The gap is exactly $2\Var r(X)$, so the bound is attained if and only if $r$ is constant.`, String.raw`True, but it only gives $R_{\mathrm{1NN}} \le 2R^*$, weaker than the requested bound.`, String.raw`$\varphi'' = -2 < 0$: it is concave, and that direction of inequality would not give an upper bound.`] }
+]} conclusion="Combining the steps, $R^* \le R_{\mathrm{1NN}} = 2R^*(1 - R^*) - 2\mathrm{Var}\,r(X) \le 2R^*$. The lower bound follows from $2r(1 - r) - r = r(1 - 2r) \ge 0$. The result does not need continuity of $\eta$ in $\R^d$: Devroye, Györfi and Lugosi prove it for any distribution by approximating $\eta$ with continuous functions." />
+
+<Quiz id="arbol-kd-d100" title="A tree for embeddings" difficulty={2} question="You have $n = 10^6$ embeddings of dimension $d = 100$ and want each query's exact nearest neighbor. You build a KD tree with one-point leaves. What do you expect?" options={[String.raw`A search in $\bigO(\log n)$, around 20 comparisons per query, like a binary tree.`, "The search computes distances to a large fraction of the $10^6$ points: with around 20 levels, 80 coordinates are never split on a path, and the pruning condition almost never holds.", "The tree cannot be built, because the median is undefined in dimension 100.", "It will work well if you use cosine distance instead of Euclidean."]} answer={1} optionNotes={["Friedman, Bentley and Finkel's logarithmic order is for fixed $d$ and $n$ much larger than $2^d$; here $2^{100}$ is astronomical compared with $10^6$.", String.raw`Correct: a root-to-leaf path has around $\log_2 10^6 \approx 20$ cuts, so at least 80 of the 100 coordinates are never split along a path, and concentration makes the distance to the best candidate almost always greater than the separation in one coordinate.`, "Each cut uses the median of a single coordinate, which is always defined. The tree builds fine; pruning is what fails.", "Cosine on normalized vectors gives the same ordering as Euclidean, and concentration affects both. Changing metrics does not restore pruning."]} explanation="A KD tree prunes well when $n \gg 2^d$. For embeddings use vectorized brute force or approximate search (HNSW, IVF)." />
+
+<Quiz id="borde-nadaraya" title="The boundary" difficulty={2} question="You fit Nadaraya–Watson regression with a Gaussian kernel to uniform data in $[0, 1]$, and at $x_0 = 0$ the estimate is systematically above the increasing truth. What change reduces this bias **in order of magnitude**?" options={["Halve $h$.", "Switch to local linear regression with the same $h$.", "Use more data with the same $h$.", "Replace the Gaussian kernel with the tricube."]} answer={1} optionNotes={["It approximately halves the bias (which is order $h$), but does not change its order, and doubles the variance.", String.raw`Correct: local linear fitting makes $\sum_i l_i(x_0)(x_i - x_0)$ vanish, so bias changes from order $h$ to order $h^2$ even at the boundary. In the cell, from $+0.312$ to $+0.018$ with $h = 0.05$.`, "With fixed $h$, more data reduce variance but not bias: the weights' center of mass remains to the right of $x_0$.", "Any nonnegative kernel truncated by the boundary has its center of mass to the right of $x_0$: it changes the constant, not the order."]} explanation="First-order bias is $f'(x_0)\sum_i l_i(x_0)(x_i - x_0)$. Nadaraya–Watson cancels it only if data are symmetric around $x_0$; local linear regression always cancels it." />
+
+<Quiz id="coste-knn" title="Where the cost lies" difficulty={1} question="You compare logistic regression and brute-force k-NN, both with $n = 10^6$ examples of dimension $d = 50$. Which statement is correct?" options={[String.raw`Both predict in $\bigO(d)$ time per query.`, String.raw`k-NN has no training cost, but each prediction costs $\bigO(nd)$ and requires the $10^6$ examples in memory; logistic regression predicts in $\bigO(d)$.`, "k-NN is faster at everything because it does not optimize anything.", String.raw`Logistic regression predicts in $\bigO(nd)$ because its parameters depend on all the data.`]} answer={1} optionNotes={["That applies only to logistic regression, which stores $d + 1$ parameters. k-NN must compare the query with stored data.", "Correct: k-NN moves the cost from training to inference. With millions of queries, that dominates.", "It optimizes nothing during training, but pays for it on every prediction.", "The parameters depend on all the data, but there are only $d + 1$ numbers: prediction is a dot product."]} explanation="k-NN is a memory-based method: the complexity lies in prediction. Trees help in low dimensions; in high dimensions, approximate search does." />
+
+<CodeExercise id="knn-predict" title="k-NN classification like scikit-learn" difficulty={2} prompt="Implement `knn_predict(X_train, y_train, X_test, k, weights)` for classification with Euclidean distance, **without Python loops over test points**. `weights` is `'uniform'` (majority vote) or `'distance'` (each neighbor votes with weight $1/\rho$; if a query is at distance 0 from any neighbor, only neighbors at distance 0 vote, with weight 1). Labels may be arbitrary integers or strings. Vote ties go to the lowest class in order (the first in `np.unique(y_train)`), as in scikit-learn. Tests compare your output with `KNeighborsClassifier` on continuous data, including vote ties with even $k$ and queries coinciding with training points." starter={`import numpy as np
+
+def knn_predict(X_train, y_train, X_test, k, weights="uniform"):
+    """Clase predicha para cada fila de X_test por los k vecinos más próximos (euclídea)."""
+    X_train = np.asarray(X_train, dtype=float)
+    X_test = np.asarray(X_test, dtype=float)
+    y_train = np.asarray(y_train)
+    # tu código: distancias con la identidad, índices de los k vecinos, votos (ponderados) y desempate
+    return np.full(len(X_test), y_train[0])`} tests={`import numpy as np
+from sklearn.neighbors import KNeighborsClassifier
+
+def _ref(Xtr, ytr, Xte, k, w):
+    return KNeighborsClassifier(n_neighbors=k, weights=w, algorithm="brute").fit(Xtr, ytr).predict(Xte)
+
+def _datos(seed, n=150, m=80, d=3, C=3):
+    g = np.random.default_rng(seed)
+    return g.standard_normal((n, d)), g.integers(0, C, n), g.standard_normal((m, d))
+
+def test_uniforme():
+    "Pesos uniformes, k impar, tres clases"
+    X, y, Xt = _datos(0)
+    for k in (1, 5, 15):
+        assert np.array_equal(knn_predict(X, y, Xt, k, "uniform"), _ref(X, y, Xt, k, "uniform")), f"no coincide con k = {k}"
+
+def test_empates_de_votos():
+    "k par: en un empate de votos gana la clase menor, también con etiquetas no consecutivas"
+    X, y, Xt = _datos(1, C=2)
+    y = np.where(y == 0, 7, 3)
+    for k in (2, 4, 6):
+        assert np.array_equal(knn_predict(X, y, Xt, k, "uniform"), _ref(X, y, Xt, k, "uniform")), f"empates mal resueltos con k = {k}"
+
+def test_pesos_distancia():
+    "Pesos 1/distancia"
+    X, y, Xt = _datos(2, C=4)
+    for k in (3, 8, 20):
+        assert np.array_equal(knn_predict(X, y, Xt, k, "distance"), _ref(X, y, Xt, k, "distance")), f"no coincide con k = {k}"
+
+def test_distancia_cero():
+    "Consultas que coinciden exactamente con puntos de entrenamiento"
+    X, y, Xt = _datos(3)
+    Xq = np.vstack([X[:25], Xt[:25]])
+    for w in ("uniform", "distance"):
+        assert np.array_equal(knn_predict(X, y, Xq, 9, w), _ref(X, y, Xq, 9, w)), f"falla con weights = {w}"
+    assert np.array_equal(knn_predict(X, y, X[:25], 9, "distance"), y[:25]), "con pesos por distancia, un punto de entrenamiento se predice con su propia etiqueta"
+
+def test_etiquetas_texto():
+    "Etiquetas de tipo cadena"
+    X, y, Xt = _datos(4)
+    ys = np.array(["gato", "perro", "zorro"])[y]
+    for w in ("uniform", "distance"):
+        assert np.array_equal(knn_predict(X, ys, Xt, 4, w), _ref(X, ys, Xt, 4, w)), f"falla con weights = {w}"
+`} solution={`import numpy as np
+
+def knn_predict(X_train, y_train, X_test, k, weights="uniform"):
+    X_train = np.asarray(X_train, dtype=float)
+    X_test = np.asarray(X_test, dtype=float)
+    y_train = np.asarray(y_train)
+    clases, y_enc = np.unique(y_train, return_inverse=True)       # clases ordenadas: la primera gana empates
+    D = (X_test**2).sum(1)[:, None] + (X_train**2).sum(1)[None, :] - 2 * X_test @ X_train.T
+    D = np.maximum(D, 0.0)
+    idx = np.argsort(D, axis=1, kind="stable")[:, :k]
+    dist = np.sqrt(np.take_along_axis(D, idx, axis=1))
+    if weights == "uniform":
+        W = np.ones_like(dist)
+    else:
+        with np.errstate(divide="ignore"):
+            W = 1.0 / dist
+        inf = np.isinf(W)
+        filas = inf.any(axis=1)
+        W[filas] = inf[filas]                                       # solo votan los vecinos a distancia 0
+    votos = np.zeros((len(X_test), len(clases)))
+    np.add.at(votos, (np.arange(len(X_test))[:, None], y_enc[idx]), W)
+    return clases[votos.argmax(axis=1)]                             # argmax devuelve el primer máximo`} hints={["Compute the squared-distance matrix using the identity and sort each row; the first $k$ columns of `argsort` are the neighbors.", "Encode labels with `np.unique(..., return_inverse=True)`: this uses integers from $0$ to $C-1$ and the lowest class has index 0.", "To sum votes without loops, `np.add.at(votos, (filas, clases_de_los_vecinos), pesos)` accumulates even for repeated indices. `argmax` returns the first maximum, implementing the tie-break rule."]} />
+
+## Summary
+
+<KeyIdea>k-NN predicts by copying what happened to the most similar examples. Its behavior rests on two choices: $k$ (or bandwidth), which sets the bias–variance tradeoff, and the metric with scaling, which determines what similar means. It works when neighbors are truly local, which in high dimensions happens only if the data have low intrinsic dimension.</KeyIdea>
+
+- The rule votes (classification) or averages (regression) the labels of the $k$ closest examples, with uniform or $1/\rho$ weights. With $k = 1$ the boundary is that of Voronoi cells; $k$ controls smoothness, with $n/k$ effective degrees of freedom, and is chosen by cross-validation because training error for $k = 1$ is always 0.
+- k-NN is Nadaraya–Watson with a uniform kernel and adaptive bandwidth. Nadaraya–Watson has bias of order $h$ at the boundary; local linear regression reduces it to order $h^2$ because its weights satisfy $\sum_i l_i(x_0)(x_i - x_0) = 0$.
+- Euclidean distance is not invariant to scaling a single variable: without scaling, the variable with greatest variance decides the neighbors. Standardize inside the pipeline; cosine distance is equivalent to Euclidean on normalized vectors and Mahalanobis to Euclidean after whitening.
+- With $k \to \infty$ and $k/n \to 0$, k-NN is universally consistent (Stone, 1977). With $k = 1$, its asymptotic error is $\E[2\eta(1 - \eta)]$, between $R^*$ and $2R^*(1 - R^*)$ (Cover and Hart, 1967); in the lesson's Gaussian problem, $0.2248$ versus $R^* = 0.1587$.
+- In high dimensions distances concentrate (coefficient of variation $\approx 0.548/\sqrt d$ for uniform data), neighborhoods cease to be local ($0.01^{1/10} = 0.631$), and rates degrade as $n^{-4/(4+d)}$. Irrelevant variables hurt; dimensions that add no variance to distance do not.
+- KD trees and ball trees prune with a one-line inequality and search in nearly logarithmic time when $n \gg 2^d$; in high dimensions they degenerate to brute force, and scikit-learn stops using them above 15 columns. For embeddings, approximate search (HNSW) takes over.

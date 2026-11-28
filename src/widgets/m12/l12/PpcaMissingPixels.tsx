@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, Callout, RichText, Player, useStepper, rng } from '@/widgets/kit';
 import { DIGITS_LABELS, DIGITS_PIXELS } from '@/widgets/m12/l10/digitsData';
@@ -61,7 +62,8 @@ function DigitRow({ rows, mask, title, tint }: { rows: number[][]; mask?: boolea
   );
 }
 
-export default function PpcaMissingPixels() {
+export default function PpcaMissingPixels({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [frac, setFrac] = useState(0.4);
   const [k, setK] = useState(5);
   const stepper = useStepper(T + 1, { interval: 300, startAtEnd: true });
@@ -104,38 +106,38 @@ export default function PpcaMissingPixels() {
   const pts = em.rmse.map((v, i) => [i, v] as [number, number]);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setFrac(0.4);
         setK(5);
         stepper.setStep(T);
       }}
-      hint="Rojo: píxeles que faltan. Reproduce desde la iteración 0 para ver cómo el modelo aprende y rellena a la vez. Sube la fracción de píxeles perdidos y el número de componentes, y busca cuándo más componentes empeoran el resultado."
+      hint={en ? "Red marks missing pixels. Play from iteration 0 to see the model learn and fill in pixels together. Raise the missing fraction and component count to see when more components make the result worse." : "Rojo: píxeles que faltan. Reproduce desde la iteración 0 para ver cómo el modelo aprende y rellena a la vez. Sube la fracción de píxeles perdidos y el número de componentes, y busca cuándo más componentes empeoran el resultado."}
       controls={
         <>
-          <Slider label="Fracción de píxeles que faltan" value={frac} min={0.1} max={0.8} step={0.05} onChange={setFrac} format={(v) => `${num(v * 100, 0)} %`} color="var(--viz-8)" />
-          <Slider label="Número de componentes $k$" value={k} min={1} max={12} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
-          <Player stepper={stepper} label={(s) => `Iteración de EM ${s}`} />
+          <Slider label={en ? "Fraction of missing pixels" : "Fracción de píxeles que faltan"} value={frac} min={0.1} max={0.8} step={0.05} onChange={setFrac} format={(v) => `${num(v * 100, 0)} %`} color="var(--viz-8)" />
+          <Slider label={en ? "Number of components $k$" : "Número de componentes $k$"} value={k} min={1} max={12} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
+          <Player locale={locale} stepper={stepper} label={(s) => (en ? `EM iteration ${s}` : `Iteración de EM ${s}`)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Píxeles que faltan" value={`${sim.nMiss} de ${N * D}`} />
-          <Readout label="Error (RMSE) imputando la media" value={fx(sim.meanRmse, 3)} color="var(--viz-2)" />
-          <Readout label={`Error (RMSE) de EM-PPCA, iteración ${t}`} value={fx(em.rmse[t], 3)} color="var(--viz-1)" emphasis />
-          <Readout label="Reducción respecto a la media" value={`${num(gain * 100, 1)} %`} />
-          <Readout label="Mejor error de la curva (iteración)" value={`${fx(best, 3)} (${bestIt})`} />
-          <Readout label="Cambio de $\ell_{\text{obs}}$ en esta iteración" value={t === 0 ? 'n/a' : `+${dl.toFixed(2)}`} tex />
+          <Readout label={en ? "Missing pixels" : "Píxeles que faltan"} value={(en ? `${sim.nMiss} of ${N * D}` : `${sim.nMiss} de ${N * D}`)} />
+          <Readout label={en ? "Mean imputation error (RMSE)" : "Error (RMSE) imputando la media"} value={fx(sim.meanRmse, 3)} color="var(--viz-2)" />
+          <Readout label={(en ? `EM-PPCA error (RMSE), iteration ${t}` : `Error (RMSE) de EM-PPCA, iteración ${t}`)} value={fx(em.rmse[t], 3)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Reduction relative to mean imputation" : "Reducción respecto a la media"} value={`${num(gain * 100, 1)} %`} />
+          <Readout label={en ? "Lowest error on the curve (iteration)" : "Mejor error de la curva (iteración)"} value={`${fx(best, 3)} (${bestIt})`} />
+          <Readout label={en ? "Change in $\\ell_{\\text{obs}}$ at this iteration" : "Cambio de $\\ell_{\\text{obs}}$ en esta iteración"} value={t === 0 ? 'n/a' : `+${dl.toFixed(2)}`} tex />
           <Callout tone={em.rmse[T] > sim.meanRmse ? 'warn' : 'info'}>
             <RichText
               text={
                 busy
-                  ? 'Recalculando EM con los nuevos controles.'
+                  ? (en ? "Recomputing EM with the new settings." : 'Recalculando EM con los nuevos controles.')
                   : em.rmse[T] > sim.meanRmse
-                    ? `Con $k = ${dK}$ y ${num(dFrac * 100, 0)} % de píxeles perdidos EM-PPCA termina peor que la media${best < sim.meanRmse ? ` (en la iteración ${bestIt} iba mejor: ${num(best, 2)})` : ''}: quedan pocos datos por píxel y el modelo se ajusta al ruido de lo observado, aunque $\\ell_{\\text{obs}}$ siga subiendo.`
+                    ?  (en ? `With $k = ${dK}$ and ${num(dFrac * 100, 0)}% missing pixels, EM-PPCA finishes worse than mean imputation${best < sim.meanRmse ? ` (it was better at iteration ${bestIt}: ${num(best, 2)})` : ''}. There are few observations per pixel and the model fits the observed noise even as $\\ell_{\\text{obs}}$ keeps rising.` : `Con $k = ${dK}$ y ${num(dFrac * 100, 0)} % de píxeles perdidos EM-PPCA termina peor que la media${best < sim.meanRmse ? ` (en la iteración ${bestIt} iba mejor: ${num(best, 2)})` : ''}: quedan pocos datos por píxel y el modelo se ajusta al ruido de lo observado, aunque $\\ell_{\\text{obs}}$ siga subiendo.`)
                     : overfit
-                      ? `EM-PPCA termina en ${num(em.rmse[T], 2)} frente a ${num(sim.meanRmse, 2)} de la media, pero en la iteración ${bestIt} iba en ${num(best, 2)}: a partir de ahí $\\ell_{\\text{obs}}$ sigue subiendo y el error de imputación, no.`
-                      : `EM-PPCA alcanza un error de ${num(em.rmse[T], 2)} frente a ${num(sim.meanRmse, 2)} de la media tras ${T} iteraciones, y $\\ell_{\\text{obs}}$ sube en cada paso.`
+                      ?  (en ? `EM-PPCA ends at ${num(em.rmse[T], 2)} versus ${num(sim.meanRmse, 2)} for the mean. At iteration ${bestIt} it was ${num(best, 2)}. After that, $\\ell_{\\text{obs}}$ keeps rising without improving the imputation error.` : `EM-PPCA termina en ${num(em.rmse[T], 2)} frente a ${num(sim.meanRmse, 2)} de la media, pero en la iteración ${bestIt} iba en ${num(best, 2)}: a partir de ahí $\\ell_{\\text{obs}}$ sigue subiendo y el error de imputación, no.`)
+                      :  (en ? `EM-PPCA achieves an error of ${num(em.rmse[T], 2)} versus ${num(sim.meanRmse, 2)} for the mean after ${T} iterations, with $\\ell_{\\text{obs}}$ increasing at every step.` : `EM-PPCA alcanza un error de ${num(em.rmse[T], 2)} frente a ${num(sim.meanRmse, 2)} de la media tras ${T} iteraciones, y $\\ell_{\\text{obs}}$ sube en cada paso.`)
               }
             />
           </Callout>
@@ -144,16 +146,16 @@ export default function PpcaMissingPixels() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.45fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start', opacity: busy ? 0.6 : 1 }}>
         <div style={{ minWidth: 0 }}>
-          <DigitRow rows={SHOW.map((s) => TRUTH[s])} title="Original (lo que EM nunca ve)" tint />
-          <DigitRow rows={SHOW.map((s) => TRUTH[s])} mask={SHOW.map((s) => sim.O[s])} title="Observado: en rojo los píxeles que faltan" />
-          <DigitRow rows={SHOW.map((s) => sim.meanImp[s])} title="Imputando la media de cada píxel" tint />
-          <DigitRow rows={SHOW.map((s) => em.imputed[t][s])} title={`EM-PPCA tras ${t} iteraciones`} tint />
+          <DigitRow rows={SHOW.map((s) => TRUTH[s])} title={en ? "Original (hidden from EM)" : "Original (lo que EM nunca ve)"} tint />
+          <DigitRow rows={SHOW.map((s) => TRUTH[s])} mask={SHOW.map((s) => sim.O[s])} title={en ? "Observed, with missing pixels in red" : "Observado: en rojo los píxeles que faltan"} />
+          <DigitRow rows={SHOW.map((s) => sim.meanImp[s])} title={en ? "Per-pixel mean imputation" : "Imputando la media de cada píxel"} tint />
+          <DigitRow rows={SHOW.map((s) => em.imputed[t][s])} title={(en ? `EM-PPCA after ${t} iterations` : `EM-PPCA tras ${t} iteraciones`)} tint />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error sobre los píxeles que faltan, por iteración de EM" />
+            <RichText text={en ? "Error on missing pixels by EM iteration" : "Error sobre los píxeles que faltan, por iteración de EM"} />
           </div>
-          <ChartFrame c={c} xTicks={[0, 10, 20, 30]} ariaLabel="Error de imputación de EM-PPCA por iteración, frente a la imputación por la media" xLabel="iteración de EM">
+          <ChartFrame c={c} xTicks={[0, 10, 20, 30]} ariaLabel={en ? "EM-PPCA imputation error by iteration compared with mean imputation" : "Error de imputación de EM-PPCA por iteración, frente a la imputación por la media"} xLabel={en ? "EM iteration" : "iteración de EM"}>
             <line x1={c.sx(0)} x2={c.sx(T)} y1={c.sy(sim.meanRmse)} y2={c.sy(sim.meanRmse)} stroke="var(--viz-2)" strokeWidth={2} strokeDasharray="6 4" />
             <path d={pathOf(pts, c.sx, c.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
             <line x1={c.sx(t)} x2={c.sx(t)} y1={c.sy(c.yd[0])} y2={c.sy(c.yd[1])} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="4 3" />
@@ -162,7 +164,7 @@ export default function PpcaMissingPixels() {
           <Legend
             items={[
               { label: 'EM-PPCA', color: 'var(--viz-1)' },
-              { label: 'media de cada píxel', color: 'var(--viz-2)' },
+              { label: (en ? "per-pixel mean" : 'media de cada píxel'), color: 'var(--viz-2)' },
             ]}
           />
         </div>

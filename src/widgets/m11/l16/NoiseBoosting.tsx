@@ -27,7 +27,8 @@ const METHODS: { value: Method; label: string }[] = [
 const COLOR: Record<Method, string> = { ada: 'var(--viz-8)', logit: 'var(--viz-7)', logit2: 'var(--viz-3)' };
 const NAME: Record<Method, string> = { ada: 'AdaBoost (exponencial)', logit: 'LogitBoost sin truncar (logística)', logit2: 'LogitBoost con |z| ≤ 2' };
 
-export default function NoiseBoosting() {
+export default function NoiseBoosting({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(680, 260);
   const [rho, setRho] = useState(0.2);
   const [method, setMethod] = useState<Method>('ada');
@@ -98,28 +99,28 @@ export default function NoiseBoosting() {
   const fin = (m: Method) => res.runs[m].testErr[299];
   const msg =
     nNoisy === 0
-      ? 'Sin ruido, los tres métodos acaban con un error verdadero parecido y ninguno empeora al añadir rondas: aquí no hay nada que memorizar.'
-      : `Con ${nNoisy} etiquetas invertidas (${pct(nNoisy / N, 0)}), AdaBoost baja hasta ${pct(best('ada').b, 1)} en la ronda ${best('ada').bt} y sube a ${pct(fin('ada'), 1)} en la 300. LogitBoost sin truncar, con pérdida logística, acaba en ${pct(fin('logit'), 1)}${fin('logit') >= 0.9 * fin('ada') ? ': cambiar la pérdida convexa no basta' : ''}. Truncar $|z| \\le 2$ apaga el tirón de los puntos sin remedio y acaba en ${pct(fin('logit2'), 1)}.`;
+      ? (en ? 'Without noise, all three methods end with similar true error and none worsens with more rounds: there is nothing to memorize here.' : 'Sin ruido, los tres métodos acaban con un error verdadero parecido y ninguno empeora al añadir rondas: aquí no hay nada que memorizar.')
+      : (en ? `With ${nNoisy} flipped labels (${pct(nNoisy / N, 0)}), AdaBoost drops to ${pct(best('ada').b, 1)} at round ${best('ada').bt} and rises to ${pct(fin('ada'), 1)} by round 300. Unclipped LogitBoost with logistic loss ends at ${pct(fin('logit'), 1)}${fin('logit') >= 0.9 * fin('ada') ? ': changing convex loss is not enough' : ''}. Clipping $|z| \\le 2$ dampens the pull of hopeless points and ends at ${pct(fin('logit2'), 1)}.` : `Con ${nNoisy} etiquetas invertidas (${pct(nNoisy / N, 0)}), AdaBoost baja hasta ${pct(best('ada').b, 1)} en la ronda ${best('ada').bt} y sube a ${pct(fin('ada'), 1)} en la 300. LogitBoost sin truncar, con pérdida logística, acaba en ${pct(fin('logit'), 1)}${fin('logit') >= 0.9 * fin('ada') ? ': cambiar la pérdida convexa no basta' : ''}. Truncar $|z| \\le 2$ apaga el tirón de los puntos sin remedio y acaba en ${pct(fin('logit2'), 1)}.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube el ruido y compara las curvas. Elige un método y una ronda para ver, en el panel de puntos, cuánto tira cada punto (área) y cuáles tienen la etiqueta invertida (anillo)."
+      hint={en ? "Increase noise and compare curves. Choose a method and round to see each point’s pull (area) and flipped labels (rings)." : "Sube el ruido y compara las curvas. Elige un método y una ronda para ver, en el panel de puntos, cuánto tira cada punto (área) y cuáles tienen la etiqueta invertida (anillo)."}
       controls={
         <>
-          <Slider label="Etiquetas invertidas $\rho$" value={rho} min={0} max={0.3} step={0.05} onChange={setRho} format={(v) => pct(v, 0)} color="var(--accent)" />
-          <Segmented label="Método (panel de puntos)" value={method} onChange={setMethod} options={METHODS} />
-          <Segmented label="Tras" value={String(snap)} onChange={(v) => setSnap(Number(v) as Snap)} options={SNAPS.map((k) => ({ value: String(k), label: `${k} rondas` }))} />
+          <Slider label={en ? "Flipped labels $\\rho$" : "Etiquetas invertidas $\\rho$"} value={rho} min={0} max={0.3} step={0.05} onChange={setRho} format={(v) => pct(v, 0)} color="var(--accent)" />
+          <Segmented label={en ? "Method (point panel)" : "Método (panel de puntos)"} value={method} onChange={setMethod} options={METHODS} />
+          <Segmented label={en ? "After" : "Tras"} value={String(snap)} onChange={(v) => setSnap(Number(v) as Snap)} options={SNAPS.map((k) => ({ value: String(k), label: `${k} ${en ? 'rounds' : 'rondas'}` }))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Etiquetas invertidas" value={`${nNoisy} de ${N}`} />
-          <Readout label={`Error verdadero tras ${snap} rondas`} value={pct(run.testErr[snap - 1], 1)} color={COLOR[method]} emphasis />
-          <Readout label="Mínimo (ronda)" value={`${pct(bm.b, 1)} (${bm.bt})`} color={COLOR[method]} />
-          <Readout label="Tirón total de los ruidosos" value={pct(run.share[snap], 1)} color={COLOR[method]} />
-          <Readout label="Fracción de ruidosos (tirón uniforme)" value={pct(nNoisy / N, 1)} color="var(--ink-3)" />
+          <Readout label={en ? "Flipped labels" : "Etiquetas invertidas"} value={`${nNoisy} ${en ? 'of' : 'de'} ${N}`} />
+          <Readout label={en ? `True error after ${snap} rounds` : `Error verdadero tras ${snap} rondas`} value={pct(run.testErr[snap - 1], 1)} color={COLOR[method]} emphasis />
+          <Readout label={en ? "Minimum (round)" : "Mínimo (ronda)"} value={`${pct(bm.b, 1)} (${bm.bt})`} color={COLOR[method]} />
+          <Readout label={en ? "Total pull of noisy points" : "Tirón total de los ruidosos"} value={pct(run.share[snap], 1)} color={COLOR[method]} />
+          <Readout label={en ? "Fraction noisy (uniform pull)" : "Fracción de ruidosos (tirón uniforme)"} value={pct(nNoisy / N, 1)} color="var(--ink-3)" />
           <Callout tone={nNoisy === 0 ? 'info' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -128,8 +129,8 @@ export default function NoiseBoosting() {
     >
       <div ref={ref} style={{ minWidth: 0, display: 'grid', gridTemplateColumns: wide ? `${P}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: 18 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>{`${NAME[method]}: tirón de cada punto tras ${snap} rondas`}</div>
-          <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 6, border: '1px solid var(--viz-grid)' }} role="img" aria-label="Puntos de entrenamiento con área proporcional a su tirón; anillo en los de etiqueta invertida">
+          <div style={panelTitle}>{en ? `${NAME[method]}: pull of each point after ${snap} rounds` : `${NAME[method]}: tirón de cada punto tras ${snap} rondas`}</div>
+          <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 6, border: '1px solid var(--viz-grid)' }} role="img" aria-label={en ? "Training points with area proportional to pull; rings indicate flipped labels" : "Puntos de entrenamiento con área proporcional a su tirón; anillo en los de etiqueta invertida"}>
             <path d={circ} fill="none" stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 4" opacity={0.6} />
             {Array.from(res.y).map((c, i) => {
               const r = Math.min(15, Math.max(1.4, 4 * Math.sqrt(N * pull[i])));
@@ -149,15 +150,15 @@ export default function NoiseBoosting() {
           </svg>
           <Legend
             items={[
-              { label: 'etiqueta +1', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'etiqueta −1', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'anillo: etiqueta invertida', color: 'var(--ink)', kind: 'line' },
+              { label: en ? "label +1" : "etiqueta +1", color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? "label −1" : "etiqueta −1", color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? "ring: flipped label" : "anillo: etiqueta invertida", color: 'var(--ink)', kind: 'line' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Error verdadero frente a las rondas (eje logarítmico)</div>
-          <Frame width={CW} height={Hc} m={mg} sx={sx} sy={syE} xTicks={xT} yTicks={yTE} xLabel="rondas" ariaLabel="Error verdadero frente a las rondas para los tres métodos">
+          <div style={panelTitle}>{en ? 'True error versus rounds (log axis)' : 'Error verdadero frente a las rondas (eje logarítmico)'}</div>
+          <Frame width={CW} height={Hc} m={mg} sx={sx} sy={syE} xTicks={xT} yTicks={yTE} xLabel={en ? "rounds" : "rondas"} ariaLabel={en ? "True error versus rounds for all three methods" : "Error verdadero frente a las rondas para los tres métodos"}>
             {(['ada', 'logit', 'logit2'] as Method[]).map((m) => {
               const b = best(m);
               return (
@@ -169,13 +170,13 @@ export default function NoiseBoosting() {
             })}
             <line x1={sx(snap)} x2={sx(snap)} y1={syE(0)} y2={syE(0.4)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" />
           </Frame>
-          <div style={{ ...panelTitle, marginTop: '0.5rem' }}>Fracción del tirón total que ejercen los puntos ruidosos</div>
-          <Frame width={CW} height={Hc} m={mg} sx={sx} sy={syS} xTicks={xT} yTicks={yTS} xLabel="rondas" ariaLabel="Fracción del tirón sobre los puntos ruidosos frente a las rondas">
+          <div style={{ ...panelTitle, marginTop: '0.5rem' }}>{en ? 'Fraction of total pull exerted by noisy points' : 'Fracción del tirón total que ejercen los puntos ruidosos'}</div>
+          <Frame width={CW} height={Hc} m={mg} sx={sx} sy={syS} xTicks={xT} yTicks={yTS} xLabel={en ? 'rounds' : 'rondas'} ariaLabel={en ? "Fraction of pull on noisy points versus rounds" : "Fracción del tirón sobre los puntos ruidosos frente a las rondas"}>
             {nNoisy > 0 && (
               <>
                 <line x1={sx(1)} x2={sx(300)} y1={syS(nNoisy / N)} y2={syS(nNoisy / N)} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
                 <SvgText x={CW - mg.r - 4} y={syS(nNoisy / N) + 13} anchor="end" size={10} color="var(--ink-3)">
-                  si todos tiraran igual
+                  {en ? 'if all pulled equally' : 'si todos tiraran igual'}
                 </SvgText>
               </>
             )}

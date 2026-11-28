@@ -65,7 +65,7 @@ function backward(model: Model) {
   return { upstream, localA, localB, gradA: reduce(a, localA), gradB: reduce(b, localB) };
 }
 
-function Grid({ title, matrix, which, source, expanded, selected, select }: {
+function Grid({ title, matrix, which, source, expanded, selected, select, en }: {
   title: string;
   matrix: Matrix;
   which: Operand;
@@ -73,6 +73,7 @@ function Grid({ title, matrix, which, source, expanded, selected, select }: {
   expanded: boolean;
   selected: { which: Operand; row: number; col: number };
   select: (s: { which: Operand; row: number; col: number }) => void;
+  en: boolean;
 }) {
   const color = which === 'A' ? ACOLOR : BCOLOR;
   return <div style={{ minWidth: 0 }}>
@@ -82,7 +83,7 @@ function Grid({ title, matrix, which, source, expanded, selected, select }: {
         const [r, c] = expanded ? srcIndex(source, i, j) : [i, j];
         const active = selected.which === which && selected.row === r && selected.col === c;
         return <button key={i + '-' + j} type="button" onClick={() => select({ which, row: r, col: c })}
-          aria-label={title + ', fila ' + (i + 1) + ', columna ' + (j + 1) + ', valor ' + num(value, 2)}
+          aria-label={title + (en ? ', row ' : ', fila ') + (i + 1) + (en ? ', column ' : ', columna ') + (j + 1) + (en ? ', value ' : ', valor ') + num(value, 2)}
           aria-pressed={active}
           style={{ minWidth: 0, padding: '0.45rem 0.05rem', border: '1px solid ' + (active ? color : 'var(--line-strong)'), borderRadius: '0.35rem', background: active ? 'color-mix(in srgb, ' + color + ' 18%, var(--surface))' : 'var(--surface)', color: 'var(--ink)', fontSize: 'var(--text-sm)', fontVariantNumeric: 'tabular-nums', cursor: 'pointer' }}>
           {num(value, 1)}
@@ -93,7 +94,8 @@ function Grid({ title, matrix, which, source, expanded, selected, select }: {
 }
 
 /** Visualiza la VJP local y el sumatorio que invierte cada eje difundido. */
-export default function BroadcastBackward() {
+export default function BroadcastBackward({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [example, setExample] = useState<Example>('bias');
   const [selected, setSelected] = useState<{ which: Operand; row: number; col: number }>({ which: 'B', row: 0, col: 0 });
   const stepper = useStepper(STEPS.length, { interval: 1200 });
@@ -114,9 +116,9 @@ export default function BroadcastBackward() {
   const displayA = stage === 0 ? a : stage === 1 ? expandedA : stage === 2 ? result.localA : result.gradA;
   const displayB = stage === 0 ? b : stage === 1 ? expandedB : stage === 2 ? result.localB : result.gradB;
   const titles = stage === 0 ? ['A ' + model.aShape, 'B ' + model.bShape]
-    : stage === 1 ? ['A expandido', 'B expandido']
-    : stage === 2 ? ['Aportes locales a A', 'Aportes locales a B']
-    : ['Gradiente de A ' + model.aShape, 'Gradiente de B ' + model.bShape];
+    : stage === 1 ? (en ? ['Expanded A', 'Expanded B'] : ['A expandido', 'B expandido'])
+    : stage === 2 ? (en ? ['Local contributions to A', 'Local contributions to B'] : ['Aportes locales a A', 'Aportes locales a B'])
+    : [(en ? 'Gradient of A ' : 'Gradiente de A ') + model.aShape, (en ? 'Gradient of B ' : 'Gradiente de B ') + model.bShape];
   const changeExample = (value: Example) => {
     setExample(value);
     setSelected({ which: 'B', row: 0, col: 0 });
@@ -131,46 +133,46 @@ export default function BroadcastBackward() {
 
   return <Widget
     layout="bottom"
-    hint="Elige un ejemplo y una entrada, luego avanza desde las copias hasta la suma de sus gradientes."
+    hint={en ? 'Choose an example and an input, then advance from copies to the sum of their gradients.' : 'Elige un ejemplo y una entrada, luego avanza desde las copias hasta la suma de sus gradientes.'}
     onReset={() => { setExample('bias'); setSelected({ which: 'B', row: 0, col: 0 }); stepper.reset(); }}
     controls={<>
-      <Segmented label="Operación y formas" value={example} onChange={changeExample} options={[
+      <Segmented label={en ? 'Operation and shapes' : 'Operación y formas'} value={example} onChange={changeExample} options={[
         { value: 'bias', label: '(4, 3) + (3,)' },
         { value: 'outer', label: '(4, 1) × (1, 5)' },
       ]} />
-      <Segmented label="Operando seleccionado" value={selected.which} onChange={changeOperand} options={[{ value: 'A', label: 'A' }, { value: 'B', label: 'B' }]} />
-      <Select label="Entrada original" value={selected.row + ',' + selected.col} options={coordinates} onChange={(v) => {
+      <Segmented label={en ? 'Selected operand' : 'Operando seleccionado'} value={selected.which} onChange={changeOperand} options={[{ value: 'A', label: 'A' }, { value: 'B', label: 'B' }]} />
+      <Select label={en ? 'Original input' : 'Entrada original'} value={selected.row + ',' + selected.col} options={coordinates} onChange={(v) => {
         const [row, col] = v.split(',').map(Number);
         setSelected({ which: selected.which, row, col });
       }} />
-      <Player stepper={stepper} label={(i) => STEPS[i]} />
+      <Player stepper={stepper} label={(i) => en ? ['Operands', 'Broadcasting', 'Local VJP', 'Sum to original shape'][i] : STEPS[i]} />
     </>}
     readouts={<>
-      <Readout label="Salida" value={'(' + rows + ', ' + cols + ')'} />
-      <Readout label="Entrada elegida" value={selectionLabel} />
-      <Readout label="Usos de esta entrada" value={String(terms.length)} />
-      {stage >= 2 && <Readout label="Suma de aportes" value={num(terms.reduce((x, y) => x + y, 0), 2)} emphasis />}
+      <Readout label={en ? 'Output' : 'Salida'} value={'(' + rows + ', ' + cols + ')'} />
+      <Readout label={en ? 'Selected input' : 'Entrada elegida'} value={selectionLabel} />
+      <Readout label={en ? 'Uses of this input' : 'Usos de esta entrada'} value={String(terms.length)} />
+      {stage >= 2 && <Readout label={en ? 'Sum of contributions' : 'Suma de aportes'} value={num(terms.reduce((x, y) => x + y, 0), 2)} emphasis />}
     </>}
   >
     <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: '0.6rem' }}>
-      <RichText text={stage === 0 ? 'Los cuadros son las entradas originales. Sus formas determinan qué ejes pueden difundirse.'
-        : stage === 1 ? 'Las celdas resaltadas proceden de la misma entrada original. El broadcasting representa usos, no exige copiar físicamente los datos.'
-        : stage === 2 ? 'Cada celda es el gradiente que llega multiplicado por la derivada local, antes de sumar las copias.'
-        : 'Cada celda de la forma original suma todos sus aportes resaltados en el paso anterior.'} />
+      <RichText text={stage === 0 ? (en ? 'The boxes are the original inputs. Their shapes determine which axes can broadcast.' : 'Los cuadros son las entradas originales. Sus formas determinan qué ejes pueden difundirse.')
+        : stage === 1 ? (en ? 'Highlighted cells come from the same original input. Broadcasting represents uses and does not require physical copies of data.' : 'Las celdas resaltadas proceden de la misma entrada original. El broadcasting representa usos, no exige copiar físicamente los datos.')
+        : stage === 2 ? (en ? 'Each cell is the incoming gradient multiplied by the local derivative, before summing copies.' : 'Cada celda es el gradiente que llega multiplicado por la derivada local, antes de sumar las copias.')
+        : (en ? 'Each cell of the original shape sums all its contributions highlighted in the previous step.' : 'Cada celda de la forma original suma todos sus aportes resaltados en el paso anterior.')} />
     </div>
     <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.8rem' }}>
-      <Grid title={titles[0]} matrix={displayA} which="A" source={a} expanded={stage === 1 || stage === 2} selected={selected} select={setSelected} />
-      <Grid title={titles[1]} matrix={displayB} which="B" source={b} expanded={stage === 1 || stage === 2} selected={selected} select={setSelected} />
+      <Grid en={en} title={titles[0]} matrix={displayA} which="A" source={a} expanded={stage === 1 || stage === 2} selected={selected} select={setSelected} />
+      <Grid en={en} title={titles[1]} matrix={displayB} which="B" source={b} expanded={stage === 1 || stage === 2} selected={selected} select={setSelected} />
     </div>
     <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.6rem' }}>
-      <RichText text={'El adjunto de salida es $G_{ij}=1+i+j$, con índices desde cero. Operación: $A ' + (model.operation === '+' ? '+' : '\\odot') + ' B$. En la suma el aporte local es $G$; en el producto es $G\\odot B$ para $A$ y $G\\odot A$ para $B$.'} />
+      <RichText text={(en ? 'The output adjoint is $G_{ij}=1+i+j$, with zero-based indices. Operation: $A ' : 'El adjunto de salida es $G_{ij}=1+i+j$, con índices desde cero. Operación: $A ') + (model.operation === '+' ? '+' : '\\odot') + (en ? ' B$. For addition the local contribution is $G$; for multiplication it is $G\\odot B$ for $A$ and $G\\odot A$ for $B$.' : ' B$. En la suma el aporte local es $G$; en el producto es $G\\odot B$ para $A$ y $G\\odot A$ para $B$.')} />
     </div>
     {stage >= 2 && <div style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', marginTop: '0.45rem', overflowWrap: 'anywhere' }}>
       {selectionLabel + ': ' + terms.map((v) => num(v, 1)).join(' + ') + ' = ' + num(terms.reduce((x, y) => x + y, 0), 1)}
     </div>}
     <Legend items={[
-      { label: 'A y sus aportes', color: ACOLOR, kind: 'area' },
-      { label: 'B y sus aportes', color: BCOLOR, kind: 'area' },
+      { label: en ? 'A and its contributions' : 'A y sus aportes', color: ACOLOR, kind: 'area' },
+      { label: en ? 'B and its contributions' : 'B y sus aportes', color: BCOLOR, kind: 'area' },
     ]} />
   </Widget>;
 }

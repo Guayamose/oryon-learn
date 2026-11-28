@@ -41,7 +41,8 @@ function parseRgb(c: string): [number, number, number] {
   }
 }
 
-export default function KernelPcaCircles() {
+export default function KernelPcaCircles({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lg, setLg] = useState(0.5);
   const [center, setCenter] = useState(true);
   const [ca, setCa] = useState(1);
@@ -81,12 +82,12 @@ export default function KernelPcaCircles() {
   const best = acc.indexOf(Math.max(...acc));
   const sep = acc[0] > 0.99;
   const msg = !center
-    ? 'Sin centrar, el primer autovalor de $\\mat{K}$ recoge sobre todo la media del núcleo en el espacio de características: ya no es una varianza y las componentes no tienen media cero.'
+    ? (en ? 'Without centering, the first eigenvalue of $\\mat{K}$ mostly captures the kernel mean in feature space: it is no longer a variance and components are not zero mean.' : 'Sin centrar, el primer autovalor de $\\mat{K}$ recoge sobre todo la media del núcleo en el espacio de características: ya no es una varianza y las componentes no tienen media cero.')
     : sep
-      ? 'La primera componente separa los anillos con un solo umbral: en el espacio de características, la distancia al centro se ha vuelto una dirección de máxima varianza.'
+      ? (en ? 'The first component separates rings with one threshold: in feature space, distance to the center becomes a maximum-variance direction.' : 'La primera componente separa los anillos con un solo umbral: en el espacio de características, la distancia al centro se ha vuelto una dirección de máxima varianza.')
       : acc[best] > 0.99
-        ? `Los anillos no se separan en las dos primeras componentes (las que ve un PCA lineal), pero sí en la componente ${best + 1}: la dirección radial existe, con menos varianza.`
-        : 'Con este $\\gamma$ ninguna de las cuatro primeras componentes separa los anillos con un umbral: el núcleo es demasiado ancho (casi lineal) o demasiado estrecho (casi diagonal).';
+        ? (en ? `The rings do not separate in the first two components (those seen by linear PCA), but do in component ${best + 1}: the radial direction exists, with less variance.` : `Los anillos no se separan en las dos primeras componentes (las que ve un PCA lineal), pero sí en la componente ${best + 1}: la dirección radial existe, con menos varianza.`)
+        : (en ? 'For this $\\gamma$, none of the first four components separates the rings with one threshold: the kernel is too wide (nearly linear) or too narrow (nearly diagonal).' : 'Con este $\\gamma$ ninguna de las cuatro primeras componentes separa los anillos con un umbral: el núcleo es demasiado ancho (casi lineal) o demasiado estrecho (casi diagonal).');
 
   return (
     <Widget
@@ -97,26 +98,26 @@ export default function KernelPcaCircles() {
         setCb(2);
         setXn([0.62, 0.3]);
       }}
-      hint="Desliza $\gamma$ y mira en qué componente aparece la separación. Arrastra el punto negro: su proyección (aro) se calcula con la fórmula de puntos nuevos."
+      hint={en ? "Adjust $\\gamma$ and watch which component separates the rings. Drag the black point: its projection (ring) uses the out-of-sample formula." : "Desliza $\\gamma$ y mira en qué componente aparece la separación. Arrastra el punto negro: su proyección (aro) se calcula con la fórmula de puntos nuevos."}
       controls={
         <>
-          <Slider label="Anchura inversa $\gamma$ del núcleo gaussiano" value={lg} min={-1.5} max={1.7} step={0.02} onChange={setLg} format={(v) => num(10 ** v, 2)} color="var(--viz-1)" />
-          <Toggle label="Centrar la matriz de núcleo" checked={center} onChange={setCenter} />
-          <Segmented label="Componente horizontal (y color de fondo)" value={String(ca)} onChange={(v: string) => setCa(Number(v))} options={[1, 2, 3, 4].map((j) => ({ value: String(j), label: String(j) }))} />
-          <Segmented label="Componente vertical" value={String(cb)} onChange={(v: string) => setCb(Number(v))} options={[1, 2, 3, 4].map((j) => ({ value: String(j), label: String(j) }))} />
+          <Slider label={en ? "Inverse width $\\gamma$ of Gaussian kernel" : "Anchura inversa $\\gamma$ del núcleo gaussiano"} value={lg} min={-1.5} max={1.7} step={0.02} onChange={setLg} format={(v) => num(10 ** v, 2)} color="var(--viz-1)" />
+          <Toggle label={en ? "Center the kernel matrix" : "Centrar la matriz de núcleo"} checked={center} onChange={setCenter} />
+          <Segmented label={en ? "Horizontal component (and background color)" : "Componente horizontal (y color de fondo)"} value={String(ca)} onChange={(v: string) => setCa(Number(v))} options={[1, 2, 3, 4].map((j) => ({ value: String(j), label: String(j) }))} />
+          <Segmented label={en ? "Vertical component" : "Componente vertical"} value={String(cb)} onChange={(v: string) => setCb(Number(v))} options={[1, 2, 3, 4].map((j) => ({ value: String(j), label: String(j) }))} />
         </>
       }
       readouts={
         <>
           <ValueList
-            label={<RichText text={center ? 'Autovalores $\\mu_1, \\dots, \\mu_4$ de $\\tilde{\\mat{K}} = \\mat{J}\\mat{K}\\mat{J}$' : 'Autovalores $\\mu_1, \\dots, \\mu_4$ de $\\mat{K}$ (sin centrar)'} />}
+            label={<RichText text={center ? (en ? 'Eigenvalues $\\mu_1, \\dots, \\mu_4$ of $\\tilde{\\mat{K}} = \\mat{J}\\mat{K}\\mat{J}$' : 'Autovalores $\\mu_1, \\dots, \\mu_4$ de $\\tilde{\\mat{K}} = \\mat{J}\\mat{K}\\mat{J}$') : (en ? 'Eigenvalues $\\mu_1, \\dots, \\mu_4$ of $\\mat{K}$ (uncentered)' : 'Autovalores $\\mu_1, \\dots, \\mu_4$ de $\\mat{K}$ (sin centrar)')} />}
             values={fit.values.map((v, j) => ({ text: `${j + 1}: ${num(v, 2)}` }))}
           />
           <ValueList
-            label="Precisión del mejor umbral, componente por componente (en verde, las que separan)"
+            label={en ? "Best-threshold accuracy by component (green means separating)" : "Precisión del mejor umbral, componente por componente (en verde, las que separan)"}
             values={acc.map((v, j) => ({ text: `${j + 1}: ${num(v, 2)}`, color: v > 0.99 ? 'var(--viz-6)' : undefined, strong: v > 0.99 }))}
           />
-          <Readout label="Proyección del punto nuevo $(z_a, z_b)$" value={`(${num(proj[A], 2)}, ${num(proj[Bc], 2)})`} />
+          <Readout label={en ? "Projection of the new point $(z_a, z_b)$" : "Proyección del punto nuevo $(z_a, z_b)$"} value={`(${num(proj[A], 2)}, ${num(proj[Bc], 2)})`} />
           <Callout tone={sep ? 'good' : !center ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -126,24 +127,24 @@ export default function KernelPcaCircles() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.8rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panel}>
-            <RichText text={`Datos en $\\R^2$; el fondo colorea la componente ${ca} en cada punto del plano`} />
+            <RichText text={en ? `Data in $\\R^2$; background colors component ${ca} at each point in the plane` : `Datos en $\\R^2$; el fondo colorea la componente ${ca} en cada punto del plano`} />
           </div>
-          <Plot x={[-1.45, 1.45]} y={[-1.45, 1.45]} height={narrow ? 250 : 300} grid={false} axes={false} ticks={false} ariaLabel="Dos anillos concéntricos y el mapa de la componente elegida">
+          <Plot x={[-1.45, 1.45]} y={[-1.45, 1.45]} height={narrow ? 250 : 300} grid={false} axes={false} ticks={false} ariaLabel={en ? "Two concentric rings and the selected component map" : "Dos anillos concéntricos y el mapa de la componente elegida"}>
             <HeatmapImage f={f} color={colorFn} resolution={80} opacity={0.62} />
             <Dots pts={DATA.pts} y={DATA.y} />
-            <Draggable value={xn} onChange={(v) => setXn([Math.max(-1.4, Math.min(1.4, v[0])), Math.max(-1.4, Math.min(1.4, v[1]))])} color="var(--ink)" r={7} name="Punto nuevo" />
+            <Draggable value={xn} onChange={(v) => setXn([Math.max(-1.4, Math.min(1.4, v[0])), Math.max(-1.4, Math.min(1.4, v[1]))])} color="var(--ink)" r={7} name={en ? "New point" : "Punto nuevo"} />
           </Plot>
           <Legend
             items={[
-              { label: 'anillo exterior', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'anillo interior', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'punto nuevo', color: 'var(--ink)', kind: 'dot' },
+              { label: (en ? 'outer ring' : 'anillo exterior'), color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? 'inner ring' : 'anillo interior'), color: 'var(--viz-2)', kind: 'dot' },
+              { label: (en ? 'new point' : 'punto nuevo'), color: 'var(--ink)', kind: 'dot' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panel}>{`Puntuaciones: componente ${ca} (horizontal) frente a componente ${cb} (vertical)`}</div>
-          <ChartFrame c={cS} xTicks={niceTicks(cS.xd[0], cS.xd[1], 5)} yTicks={niceTicks(cS.yd[0], cS.yd[1], 4)} xLabel={`componente ${ca}`} yLabel={`componente ${cb}`} ariaLabel="Puntuaciones de kernel PCA">
+          <ChartFrame c={cS} xTicks={niceTicks(cS.xd[0], cS.xd[1], 5)} yTicks={niceTicks(cS.yd[0], cS.yd[1], 4)} xLabel={`${en ? "component" : "componente"} ${ca}`} yLabel={`${en ? "component" : "componente"} ${cb}`} ariaLabel={en ? "Kernel PCA scores" : "Puntuaciones de kernel PCA"}>
             {DATA.y.map((c, i) => (
               <circle key={i} cx={cS.sx(za[i])} cy={cS.sy(zb[i])} r={3.2} fill={c ? 'var(--viz-2)' : 'var(--viz-1)'} stroke="var(--viz-surface)" strokeWidth={0.8} />
             ))}

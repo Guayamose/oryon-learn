@@ -22,7 +22,8 @@ const toSup = (s: string) => [...s].map((c) => SUP[Number(c)]).join('');
 
 const DMAX = 25;
 
-export default function IddfsOverhead() {
+export default function IddfsOverhead({locale = 'es'}: {locale?: 'es' | 'en'} = {}) {
+  const en = locale === 'en';
   const [b, setB] = useState(3);
   const [d, setD] = useState(8);
   const [late, setLate] = useState(false);
@@ -89,49 +90,49 @@ export default function IddfsOverhead() {
   const prevSegs = iters.slice(0, -1).map((v, k) => ({
     w: v,
     color: k % 2 ? `color-mix(in srgb, ${VIZ(2)} 70%, var(--viz-surface))` : VIZ(2),
-    title: `iteración con límite ${k + 1}: ${fmtBig(v)} nodos`,
+    title: en ? `iteration with limit ${k + 1}: ${fmtBig(v)} nodes` : `iteración con límite ${k + 1}: ${fmtBig(v)} nodos`,
     label: String(k + 1),
   }));
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setB(3);
         setD(8);
         setLate(false);
       }}
-      hint="Mueve $b$ y $d$. La barra naranja es el trabajo repetido: todas las iteraciones anteriores a la última juntas."
+      hint={en ? "Move $b$ and $d$. The orange bar is repeated work: all iterations before the last combined." : "Mueve $b$ y $d$. La barra naranja es el trabajo repetido: todas las iteraciones anteriores a la última juntas."}
       controls={
         <>
-          <Slider label="Factor de ramificación $b$" value={b} min={1.5} max={10} step={0.1} onChange={setB} format={(v) => num(v, 1)} color={VIZ(1)} />
-          <Slider label="Profundidad de la solución $d$" value={d} min={1} max={DMAX} step={1} onChange={setD} format={(v) => String(v)} color={VIZ(2)} />
-          <Toggle label="Añadir BFS con test al expandir" checked={late} onChange={setLate} color={VIZ(7)} />
+          <Slider label={en ? "Branching factor $b$" : "Factor de ramificación $b$"} value={b} min={1.5} max={10} step={0.1} onChange={setB} format={(v) => num(v, 1)} color={VIZ(1)} />
+          <Slider label={en ? "Solution depth $d$" : "Profundidad de la solución $d$"} value={d} min={1} max={DMAX} step={1} onChange={setD} format={(v) => String(v)} color={VIZ(2)} />
+          <Toggle label={en ? "Add BFS testing on expansion" : "Añadir BFS con test al expandir"} checked={late} onChange={setLate} color={VIZ(7)} />
         </>
       }
       readouts={
         <>
           <Readout label="$N_{\mathrm{BFS}} = b + \dots + b^d$" value={fmtBig(nBfs)} color={VIZ(1)} />
           <Readout label="$N_{\mathrm{ID}}$" value={fmtBig(nId)} />
-          <Readout label="Trabajo repetido $N_{\mathrm{ID}} - N_{\mathrm{BFS}}$" value={fmtBig(repeated)} color={VIZ(2)} />
+          <Readout label={en ? "Repeated work $N_{\\mathrm{ID}} - N_{\\mathrm{BFS}}$" : "Trabajo repetido $N_{\\mathrm{ID}} - N_{\\mathrm{BFS}}$"} value={fmtBig(repeated)} color={VIZ(2)} />
           <Readout label="$N_{\mathrm{ID}} / N_{\mathrm{BFS}}$" value={num(ratio, 4)} emphasis />
-          <Readout label="Límite $b/(b-1)$" value={num(asym, 4)} />
+          <Readout label={en ? "Limit $b/(b-1)$" : "Límite $b/(b-1)$"} value={num(asym, 4)} />
           {late && <Readout label="$N_{\mathrm{ID}} / N_{\mathrm{BFS}}^{\text{expandir}}$" value={num(nId / nLate, 4)} color={VIZ(7)} />}
-          <Readout label="Memoria pico: BFS $\approx b^d$ frente a IDDFS $\approx bd$" value={`${fmtBig(Math.pow(b, d))} / ${fmtBig(b * d)}`} />
+          <Readout label={en ? "Peak memory: BFS $\\approx b^d$ versus IDDFS $\\approx bd$" : "Memoria pico: BFS $\\approx b^d$ frente a IDDFS $\\approx bd$"} value={`${fmtBig(Math.pow(b, d))} / ${fmtBig(b * d)}`} />
           {ratio > 0 && (
             <Callout tone="info">
-              <RichText text={`Con $b = ${num(b, 1)}$, IDDFS genera un ${num(100 * (ratio - 1), 1)} % más de nodos que BFS${late ? ` y un ${num(100 * (1 - nId / nLate), 1)} % menos que BFS con test al expandir` : ''}.`} />
+              <RichText text={en ? `With $b = ${num(b, 1)}$, IDDFS generates ${num(100 * (ratio - 1), 1)}% more nodes than BFS${late ? ` and ${num(100 * (1 - nId / nLate), 1)}% fewer than BFS testing on expansion` : ''}.` : `Con $b = ${num(b, 1)}$, IDDFS genera un ${num(100 * (ratio - 1), 1)} % más de nodos que BFS${late ? ` y un ${num(100 * (1 - nId / nLate), 1)} % menos que BFS con test al expandir` : ''}.`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Nodos generados por BFS y por la profundización iterativa" style={{ display: 'block' }}>
-          {bar(8, 'BFS', [{ w: nBfs, color: VIZ(1), title: `BFS: ${fmtBig(nBfs)} nodos` }], fmtBig(nBfs))}
-          {bar(8 + rowH + 14, 'IDDFS', [...prevSegs, { w: iters[d - 1], color: `color-mix(in srgb, ${VIZ(1)} 75%, var(--viz-surface))`, title: `última iteración (límite ${d}): ${fmtBig(iters[d - 1])} nodos`, label: String(d) }], fmtBig(nId))}
-          {late && bar(8 + 2 * (rowH + 14), narrow ? 'BFS exp.' : 'BFS (expandir)', [{ w: nLate, color: VIZ(7), title: `BFS con test al expandir: ${fmtBig(nLate)} nodos` }], fmtBig(nLate))}
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? "Nodes generated by BFS and iterative deepening" : "Nodos generados por BFS y por la profundización iterativa"} style={{ display: 'block' }}>
+          {bar(8, 'BFS', [{ w: nBfs, color: VIZ(1), title: `BFS: ${fmtBig(nBfs)} ${en ? "nodes" : "nodos"}` }], fmtBig(nBfs))}
+          {bar(8 + rowH + 14, 'IDDFS', [...prevSegs, { w: iters[d - 1], color: `color-mix(in srgb, ${VIZ(1)} 75%, var(--viz-surface))`, title: en ? `last iteration (limit ${d}): ${fmtBig(iters[d - 1])} nodes` : `última iteración (límite ${d}): ${fmtBig(iters[d - 1])} nodos`, label: String(d) }], fmtBig(nId))}
+          {late && bar(8 + 2 * (rowH + 14), narrow ? 'BFS exp.' : (en ? "BFS (expand)" : "BFS (expandir)"), [{ w: nLate, color: VIZ(7), title: en ? `BFS testing on expansion: ${fmtBig(nLate)} nodes` : `BFS con test al expandir: ${fmtBig(nLate)} nodos` }], fmtBig(nLate))}
           <text x={labelW} y={H - 4} fontSize={10.5} fill="var(--ink-3)">
-            {narrow ? 'escala lineal; dentro, el límite de cada iteración' : 'escala lineal; los números dentro de la barra de IDDFS son el límite de cada iteración'}
+            {narrow ? (en ? "linear scale; inside, each iteration limit" : "escala lineal; dentro, el límite de cada iteración") : (en ? "linear scale; numbers inside the IDDFS bar are iteration limits" : "escala lineal; los números dentro de la barra de IDDFS son el límite de cada iteración")}
           </text>
         </svg>
       </div>
@@ -142,18 +143,18 @@ export default function IddfsOverhead() {
           series={[
             { name: 'N_ID / N_BFS', points: ratioSeries, color: VIZ(2) },
             { name: 'b/(b−1)', points: [[1, asym], [DMAX, asym]], color: 'var(--ink-2)', dashed: true },
-            ...(late ? [{ name: 'N_ID / N_BFS (test al expandir)', points: lateSeries, color: VIZ(7) }] : []),
+            ...(late ? [{ name: (en ? "N_ID / N_BFS (test on expansion)" : "N_ID / N_BFS (test al expandir)"), points: lateSeries, color: VIZ(7) }] : []),
           ]}
-          x={{ label: 'profundidad de la solución d', domain: [1, DMAX] }}
-          y={{ label: 'cociente', domain: [0, Math.max(2.1, asym * 1.08)] }}
+          x={{ label: (en ? "solution depth d" : "profundidad de la solución d"), domain: [1, DMAX] }}
+          y={{ label: (en ? "ratio" : "cociente"), domain: [0, Math.max(2.1, asym * 1.08)] }}
         />
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'BFS: una pasada hasta $d$', color: VIZ(1), kind: 'area' },
-            { label: 'iteraciones anteriores de IDDFS (trabajo repetido)', color: VIZ(2), kind: 'area' },
-            { label: 'asíntota $b/(b-1)$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "BFS: one pass to $d$" : "BFS: una pasada hasta $d$"), color: VIZ(1), kind: 'area' },
+            { label: (en ? "previous IDDFS iterations (repeated work)" : "iteraciones anteriores de IDDFS (trabajo repetido)"), color: VIZ(2), kind: 'area' },
+            { label: (en ? "asymptote $b/(b-1)$" : "asíntota $b/(b-1)$"), color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

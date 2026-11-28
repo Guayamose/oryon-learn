@@ -21,7 +21,9 @@ const PRIORS = [
   { key: 'w', name: 'Creyente equivocado', a: 24, b: 6, color: 'var(--viz-2)' },
 ] as const;
 
-export default function SequentialUpdating() {
+export default function SequentialUpdating({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const names: Record<string, string> = { u: 'Uniform', e: 'Weak skeptic', w: 'Wrong believer' };
   const [theta, setTheta] = useState(0.3);
   const [seed, setSeed] = useState(5);
   const stepper = useStepper(N_MAX + 1, { interval: 110 });
@@ -129,39 +131,46 @@ export default function SequentialUpdating() {
         : coversNow
           ? { tone: 'info' as const, text: `Con $n = ${n}$ el intervalo del creyente contiene a $\\theta = ${f2(theta, 2)}$, pero su media (${f2(traj[2].mean[n], 2)}) sigue tirada hacia 0.8 y aún no lo contiene de forma estable.` }
           : { tone: 'warn' as const, text: `Con $n = ${n}$ el creyente equivocado sigue en ${f2(traj[2].mean[n], 2)}, lejos de $\\theta = ${f2(theta, 2)}$, y su intervalo no lo contiene: 30 pseudo-observaciones tardan en olvidarse.` };
+  const statusEn = n === 0
+    ? 'With $n = 0$, the three posteriors are their priors. Press play: each observation updates all three by the same rule.'
+    : wrong >= 0 && n >= wrong
+      ? wrong === 0 ? `The believer's interval contains $\\theta = ${f2(theta, 2)}$ from the start: its prior was not wrong, and the data only narrow it.` : `From $n = ${wrong}$ onward, the wrong believer's interval contains $\\theta = ${f2(theta, 2)}$ and keeps it: the data have overcome the prior.`
+      : coversNow ? `With $n = ${n}$, the believer's interval contains $\\theta = ${f2(theta, 2)}$, but its mean (${f2(traj[2].mean[n], 2)}) is still pulled toward 0.8 and coverage is not yet stable.`
+        : `With $n = ${n}$, the wrong believer remains at ${f2(traj[2].mean[n], 2)}, far from $\\theta = ${f2(theta, 2)}$, and its interval does not contain it: 30 pseudo-observations take time to overcome.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce el flujo y mira cómo convergen los tres. Sube $\theta$ a 0.8 (coincide con el creyente) y baja a 0.1 (el desacuerdo es máximo). «Otra secuencia» cambia los datos, no el mecanismo."
+      hint={en ? 'Play the stream and watch all three converge. Increase $\\theta$ to 0.8 (matching the believer) and lower it to 0.1 (maximum disagreement). “Another sequence” changes the data, not the mechanism.' : 'Reproduce el flujo y mira cómo convergen los tres. Sube $\\theta$ a 0.8 (coincide con el creyente) y baja a 0.1 (el desacuerdo es máximo). «Otra secuencia» cambia los datos, no el mecanismo.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `n = ${s}`} />
-          <Slider label="$\theta$ verdadero (genera los datos)" value={theta} min={0.05} max={0.95} step={0.05} onChange={setTheta} format={(v) => f2(v, 2)} />
+          <Player locale={locale} stepper={stepper} label={(s) => `n = ${s}`} />
+          <Slider label={en ? 'True $\\theta$ (generates the data)' : '$\\theta$ verdadero (genera los datos)'} value={theta} min={0.05} max={0.95} step={0.05} onChange={setTheta} format={(v) => f2(v, 2)} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra secuencia</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sequence' : 'Otra secuencia'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <ReadRow label="Datos vistos" value={`n = ${n} · éxitos x = ${x} · EMV ${n > 0 ? f2(x / n, 3) : 'no definido'}`} />
+          <ReadRow label={en ? 'Data seen' : 'Datos vistos'} value={`n = ${n} · ${en ? 'successes' : 'éxitos'} x = ${x} · ${en ? 'MLE' : 'EMV'} ${n > 0 ? f2(x / n, 3) : en ? 'undefined' : 'no definido'}`} />
           {PRIORS.map((p, i) => (
-            <ReadRow key={p.key} label={`${p.name}: Beta(${p.a}, ${p.b}) → media e intervalo 95 %`} value={`${f2(traj[i].mean[n], 3)} · [${f2(traj[i].lo[n], 3)}, ${f2(traj[i].hi[n], 3)}]${stay[i] >= 0 && stay[i] <= n ? ` · cubre θ desde n = ${stay[i]}` : traj[i].lo[n] <= theta && theta <= traj[i].hi[n] ? ' · cubre θ, aún no de forma estable' : ' · no cubre θ'}`} color={p.color} emphasis={i === 2} />
+            <ReadRow key={p.key} label={`${en ? names[p.key] : p.name}: Beta(${p.a}, ${p.b}) → ${en ? 'mean and 95% interval' : 'media e intervalo 95 %'}`} value={`${f2(traj[i].mean[n], 3)} · [${f2(traj[i].lo[n], 3)}, ${f2(traj[i].hi[n], 3)}]${stay[i] >= 0 && stay[i] <= n ? (en ? ` · covers θ since n = ${stay[i]}` : ` · cubre θ desde n = ${stay[i]}`) : traj[i].lo[n] <= theta && theta <= traj[i].hi[n] ? (en ? ' · covers θ, not yet stably' : ' · cubre θ, aún no de forma estable') : (en ? ' · does not cover θ' : ' · no cubre θ')}`} color={p.color} emphasis={i === 2} />
           ))}
-          <ReadRow label="Dato a dato sobre la rejilla (prior uniforme) frente a la beta de golpe: máx |Δ densidad|" value={seqDensDiff < 1e-9 ? `${seqDensDiff.toExponential(1)} (redondeo)` : seqDensDiff.toExponential(1)} />
+          <ReadRow label={en ? 'Sequential grid update (uniform prior) versus beta in one step: max |Δ density|' : 'Dato a dato sobre la rejilla (prior uniforme) frente a la beta de golpe: máx |Δ densidad|'} value={seqDensDiff < 1e-9 ? `${seqDensDiff.toExponential(1)} (${en ? 'rounding' : 'redondeo'})` : seqDensDiff.toExponential(1)} />
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Los tres posteriores de $\\theta$ tras $n = ${n}$ datos (línea vertical: el $\\theta$ verdadero)`} />
+        <RichText text={en ? `The three posteriors of $\\theta$ after $n = ${n}$ observations (vertical line: true $\\theta$)` : `Los tres posteriores de $\\theta$ tras $n = ${n}$ datos (línea vertical: el $\\theta$ verdadero)`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={w} height={h1} m={m1} sx={sx} sy={sy} xTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(0, ymax, 4).map((t) => ({ ...t, label: f2(t.v, 0) }))} xLabel="θ" ariaLabel="Posteriores de los tres analistas tras n datos">
+        <Frame width={w} height={h1} m={m1} sx={sx} sy={sy} xTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(0, ymax, 4).map((t) => ({ ...t, label: f2(t.v, 0) }))} xLabel="θ" ariaLabel={en ? 'Posteriors of the three analysts after n observations' : 'Posteriores de los tres analistas tras n datos'}>
           {PRIORS.map((p, i) => (
             <path key={p.key} d={areaPath(gx, curves[i], 0, sx, sy)} fill={p.color} opacity={0.1} />
           ))}
@@ -172,12 +181,12 @@ export default function SequentialUpdating() {
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.3rem' }}>
-        <RichText text="Media posterior e intervalo de colas iguales del 95 % de cada analista, y proporción observada (gris), frente a $n$" />
+        <RichText text={en ? 'Posterior mean and 95% equal-tailed interval of each analyst, and observed proportion (gray), versus $n$' : 'Media posterior e intervalo de colas iguales del 95 % de cada analista, y proporción observada (gris), frente a $n$'} />
       </div>
-      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={linearTicks(0, N_MAX, 5)} yTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: String(v) }))} xLabel="n observaciones" ariaLabel="Media e intervalo de credibilidad de cada analista frente al número de datos"
+      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={linearTicks(0, N_MAX, 5)} yTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: String(v) }))} xLabel={en ? 'n observations' : 'n observaciones'} ariaLabel={en ? 'Mean and credible interval of each analyst versus number of observations' : 'Media e intervalo de credibilidad de cada analista frente al número de datos'}
         overlay={
           <g>
-            <SvgText x={w - m2.r - 2} y={sy2(theta) - 5} anchor="end" color="var(--ink-2)">θ verdadero</SvgText>
+            <SvgText x={w - m2.r - 2} y={sy2(theta) - 5} anchor="end" color="var(--ink-2)">{en ? 'true θ' : 'θ verdadero'}</SvgText>
           </g>
         }
       >
@@ -192,7 +201,7 @@ export default function SequentialUpdating() {
         <line x1={sx2(n)} x2={sx2(n)} y1={m2.t} y2={h2 - m2.b} stroke="var(--ink)" strokeWidth={1} opacity={0.6} />
       </Frame>
       <div style={{ marginTop: '0.3rem' }}>
-        <Legend items={[...PRIORS.map((p) => ({ label: p.name, color: p.color, kind: 'line' as const })), { label: 'proporción observada', color: 'var(--ink-3)', kind: 'line' as const }]} />
+        <Legend items={[...PRIORS.map((p) => ({ label: en ? names[p.key] : p.name, color: p.color, kind: 'line' as const })), { label: en ? 'observed proportion' : 'proporción observada', color: 'var(--ink-3)', kind: 'line' as const }]} />
       </div>
     </Widget>
   );

@@ -124,7 +124,8 @@ function localLip(S: LSpec, x0: number): number {
   return best;
 }
 
-export default function LipschitzCone() {
+export default function LipschitzCone({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('sigmoid');
   const S = SPECS[key];
@@ -199,31 +200,32 @@ export default function LipschitzCone() {
 
   const status = (() => {
     if (!Number.isFinite(S.lip) && x0 < 0.02)
-      return { tone: 'warn' as const, text: 'Con el vértice en 0, $|\\sqrt{x} - 0|/|x - 0| = 1/\\sqrt{x} \\to \\infty$: la gráfica entra en el cono para **cualquier** $L$. $\\sqrt{x}$ no es Lipschitz en $[0, 4]$.' };
-    if (violates) return { tone: 'warn' as const, text: `La gráfica entra en el cono: con este vértice hace falta $L \\ge ${num(lip0, 3)}$.` };
-    if (L >= S.lip) return { tone: 'good' as const, text: `$L \\ge \\sup|f'| = ${S.lipTex}$: ningún vértice puede fallar. Es una constante de Lipschitz.` };
-    return { tone: 'info' as const, text: 'Este vértice no falla, pero $L < \\sup|f\'|$: busca el vértice que falla (mira dónde $|f\'|$ supera a $L$ abajo) o pulsa «Barrer el vértice».' };
+      return { tone: 'warn' as const, text: en ? 'With vertex at 0, $|\\sqrt{x} - 0|/|x - 0| = 1/\\sqrt{x} \\to \\infty$: the graph enters the cone for **any** $L$. $\\sqrt{x}$ is not Lipschitz on $[0, 4]$.' : 'Con el vértice en 0, $|\\sqrt{x} - 0|/|x - 0| = 1/\\sqrt{x} \\to \\infty$: la gráfica entra en el cono para **cualquier** $L$. $\\sqrt{x}$ no es Lipschitz en $[0, 4]$.' };
+    if (violates) return { tone: 'warn' as const, text: en ? `The graph enters the cone: this vertex requires $L \\ge ${num(lip0, 3)}$.` : `La gráfica entra en el cono: con este vértice hace falta $L \\ge ${num(lip0, 3)}$.` };
+    if (L >= S.lip) return { tone: 'good' as const, text: en ? `$L \\ge \\sup|f'| = ${S.lipTex}$: no vertex can fail. This is a Lipschitz constant.` : `$L \\ge \\sup|f'| = ${S.lipTex}$: ningún vértice puede fallar. Es una constante de Lipschitz.` };
+    return { tone: 'info' as const, text: en ? 'This vertex works, but $L < \\sup|f\'|$: find a failing vertex (see where $|f\'|$ exceeds $L$ below) or press “Sweep vertex”.' : 'Este vértice no falla, pero $L < \\sup|f\'|$: busca el vértice que falla (mira dónde $|f\'|$ supera a $L$ abajo) o pulsa «Barrer el vértice».' };
   })();
 
   const dCap = (x: number) => Math.min(S.dMax * 1.2, Math.abs(S.df(x)));
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset()}
-      hint="Arrastra el vértice por la gráfica y baja $L$ hasta el valor crítico. La gráfica no debe entrar nunca en la zona roja, con el vértice donde sea."
+      hint={en ? 'Drag the vertex along the graph and lower $L$ to the critical value. The graph must never enter the red region, wherever the vertex is.' : 'Arrastra el vértice por la gráfica y baja $L$ hasta el valor crítico. La gráfica no debe entrar nunca en la zona roja, con el vértice donde sea.'}
       controls={
         <>
           <Select
-            label="Función"
+            label={en ? 'Function' : 'Función'}
             value={key}
-            options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: SPECS[k].label }))}
+            options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: en ? SPECS[k].label.replace('Sigmoide', 'Sigmoid').replace(' en ', ' on ') : SPECS[k].label }))}
             onChange={(k) => {
               setKey(k);
               reset(k);
             }}
           />
-          <Slider label="Pendiente del cono $L$" value={L} min={0} max={key === 'sqrt' ? 4 : 2} step={0.005} onChange={setL} format={(v) => num(v, 3)} color={ROLE.v} />
-          <Slider label="Vértice $x_0$" value={x0} min={S.dom[0]} max={S.dom[1]} step={0.01} onChange={moveVertex} color={ROLE.u} />
+          <Slider label={en ? 'Cone slope $L$' : 'Pendiente del cono $L$'} value={L} min={0} max={key === 'sqrt' ? 4 : 2} step={0.005} onChange={setL} format={(v) => num(v, 3)} color={ROLE.v} />
+          <Slider label={en ? 'Vertex $x_0$' : 'Vértice $x_0$'} value={x0} min={S.dom[0]} max={S.dom[1]} step={0.01} onChange={moveVertex} color={ROLE.u} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
               variant="primary"
@@ -240,24 +242,24 @@ export default function LipschitzCone() {
                 setSweeping(true);
               }}
             >
-              Barrer el vértice
+              {en ? 'Sweep vertex' : 'Barrer el vértice'}
             </Button>
-            <Button onClick={() => setRecord(lip0)}>Borrar récord</Button>
+            <Button onClick={() => setRecord(lip0)}>{en ? 'Clear record' : 'Borrar récord'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$L$ mínimo con este vértice" value={Number.isFinite(lip0) && lip0 < 1e3 ? num(lip0, 3) : '∞'} emphasis={violates} />
-          <Readout label="Récord al mover el vértice" value={record > 1e3 ? '∞' : num(record, 3)} />
-          <Readout label="$\sup |f'|$ (teoría)" value={Number.isFinite(S.lip) ? num(S.lip, 3) : '∞'} />
+          <Readout label={en ? 'Minimum $L$ for this vertex' : '$L$ mínimo con este vértice'} value={Number.isFinite(lip0) && lip0 < 1e3 ? num(lip0, 3) : '∞'} emphasis={violates} />
+          <Readout label={en ? 'Record while moving the vertex' : 'Récord al mover el vértice'} value={record > 1e3 ? '∞' : num(record, 3)} />
+          <Readout label={en ? '$\\sup |f\'|$ (theory)' : '$\\sup |f\'|$ (teoría)'} value={Number.isFinite(S.lip) ? num(S.lip, 3) : '∞'} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={S.view.x} y={S.view.y} equal={!narrow} height={narrow ? 230 : 330} grid ariaLabel="Gráfica de f con el doble cono prohibido de pendiente L">
+      <Plot x={S.view.x} y={S.view.y} equal={!narrow} height={narrow ? 230 : 330} grid ariaLabel={en ? 'Graph of f with forbidden double cone of slope L' : 'Gráfica de f con el doble cono prohibido de pendiente L'}>
         <Polygon points={upper} fill={ROLE.v} fillOpacity={0.1} stroke="none" width={0} />
         <Polygon points={lower} fill={ROLE.v} fillOpacity={0.1} stroke="none" width={0} />
         <Segment from={[x0 - D, y0 - L * D]} to={[x0 + D, y0 + L * D]} color={ROLE.v} width={1.25} dashed opacity={0.85} />
@@ -266,13 +268,13 @@ export default function LipschitzCone() {
         {bad.map((seg, i) => (
           <Curve key={i} points={seg.length > 1 ? seg : [seg[0], [seg[0][0] + 1e-3, seg[0][1]]]} color={ROLE.v} width={4.5} />
         ))}
-        <Draggable value={[x0, y0]} onChange={(p) => { setSweeping(false); moveVertex(p[0]); }} constrain={(p) => [p[0], S.f(Math.min(S.dom[1], Math.max(S.dom[0], p[0])))]} color={ROLE.u} r={7} name="vértice del cono" />
+        <Draggable value={[x0, y0]} onChange={(p) => { setSweeping(false); moveVertex(p[0]); }} constrain={(p) => [p[0], S.f(Math.min(S.dom[1], Math.max(S.dom[0], p[0])))]} color={ROLE.u} r={7} name={en ? 'cone vertex' : 'vértice del cono'} />
       </Plot>
       <div style={{ marginTop: '0.45rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-          <RichText text="$|f'(x)|$ y el nivel $L$: en rojo, donde $|f'| > L$" />
+          <RichText text={en ? '$|f\'(x)|$ and level $L$: red shows where $|f\'| > L$' : '$|f\'(x)|$ y el nivel $L$: en rojo, donde $|f\'| > L$'} />
         </div>
-        <Plot x={S.view.x} y={[-0.06 * S.dMax, S.dMax]} equal={false} height={narrow ? 110 : 130} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel="Valor absoluto de la derivada frente al nivel L">
+        <Plot x={S.view.x} y={[-0.06 * S.dMax, S.dMax]} equal={false} height={narrow ? 110 : 130} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel={en ? 'Absolute derivative versus level L' : 'Valor absoluto de la derivada frente al nivel L'}>
           <Segment from={[S.view.x[0], 0]} to={[S.view.x[1], 0]} color="var(--viz-axis)" width={1.25} />
           <Region f={(x) => Math.max(L, dCap(x))} g={() => L} a={S.dom[0]} b={S.dom[1]} color={ROLE.v} opacity={0.35} samples={400} />
           <FunctionGraph f={dCap} domain={[S.dom[0] + (key === 'sqrt' ? 1e-4 : 0), S.dom[1]]} color={ROLE.w} width={2.25} samples={600} />
@@ -288,7 +290,7 @@ export default function LipschitzCone() {
         <Legend
           items={[
             { label: '$f$', color: ROLE.u, kind: 'line' },
-            { label: 'cono prohibido $|y - f(x_0)| > L|x - x_0|$', color: ROLE.v, kind: 'area' },
+            { label: en ? 'forbidden cone $|y - f(x_0)| > L|x - x_0|$' : 'cono prohibido $|y - f(x_0)| > L|x - x_0|$', color: ROLE.v, kind: 'area' },
             { label: "$|f'|$", color: ROLE.w, kind: 'line' },
           ]}
         />

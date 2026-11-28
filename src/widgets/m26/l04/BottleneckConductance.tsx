@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, num, pct, r2, useNarrow } from '@/widgets/kit';
 
@@ -68,7 +70,9 @@ function dynamics(P: number[][], pi: number[], horizon: number, disconnected: bo
   return { worst, fromOne, mix, final };
 }
 
-export default function BottleneckConductance() {
+export default function BottleneckConductance({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [weight, setWeight] = useState(0.5);
   const [horizon, setHorizon] = useState(80);
   const narrow = useNarrow();
@@ -84,27 +88,27 @@ export default function BottleneckConductance() {
   const lastWorst = evolution.worst[horizon][1];
 
   return (
-    <Widget
-      hint="Reduce el peso del puente y observa la distancia máxima. Luego engrosa el puente: el corte que minimiza la conductancia puede cambiar."
+    <Widget locale={locale}
+      hint={tr("Reduce el peso del puente y observa la distancia máxima. Luego engrosa el puente: el corte que minimiza la conductancia puede cambiar.")}
       onReset={() => { setWeight(0.5); setHorizon(80); }}
       controls={
         <>
-          <Slider label="Peso de la arista puente" value={weight} min={0} max={8} step={0.05} onChange={setWeight} format={(v) => num(v, 2)} />
-          <Slider label="Paso observado" value={horizon} min={10} max={500} step={5} onChange={setHorizon} />
+          <Slider label={tr("Peso de la arista puente")} value={weight} min={0} max={8} step={0.05} onChange={setWeight} format={(v) => num(v, 2)} />
+          <Slider label={tr("Paso observado")} value={horizon} min={10} max={500} step={5} onChange={setHorizon} />
         </>
       }
       readouts={
         <>
-          <Readout label="Conductancia mínima Φ" value={num(model.conductance, 4)} emphasis />
-          <Readout label="Hueco espectral 1 − λ₂" value={num(model.gap, 4)} />
-          <Readout label="Tiempo de mezcla, ε = 0.25" value={mixing} />
-          <Readout label="Distancia máxima en este paso" value={num(lastWorst, 4)} />
-          <Readout label="Cruces esperados por 100 pasos en estacionaria" value={num(100 * probability, 2)} />
+          <Readout label={tr("Conductancia mínima Φ")} value={num(model.conductance, 4)} emphasis />
+          <Readout label={tr("Hueco espectral 1 − λ₂")} value={num(model.gap, 4)} />
+          <Readout label={tr("Tiempo de mezcla, ε = 0.25")} value={mixing} />
+          <Readout label={tr("Distancia máxima en este paso")} value={num(lastWorst, 4)} />
+          <Readout label={tr("Cruces esperados por 100 pasos en estacionaria")} value={num(100 * probability, 2)} />
         </>
       }
     >
       <div style={{ minWidth: 0, padding: '0.25rem' }}>
-        <svg viewBox={narrow ? '0 0 340 400' : '0 0 560 260'} role="img" aria-label="Dos triángulos conectados por un puente de peso ajustable; el anillo naranja marca un corte de conductancia mínima y el tamaño de cada nodo muestra su probabilidad en el paso seleccionado." style={{ display: 'block', width: '100%', height: 'auto' }}>
+        <svg viewBox={narrow ? '0 0 340 400' : '0 0 560 260'} role="img" aria-label={tr("Dos triángulos conectados por un puente de peso ajustable; el anillo naranja marca un corte de conductancia mínima y el tamaño de cada nodo muestra su probabilidad en el paso seleccionado.")} style={{ display: 'block', width: '100%', height: 'auto' }}>
           {edges.map(([i, j], k) => <line key={k} x1={points[i][0]} y1={points[i][1]} x2={points[j][0]} y2={points[j][1]} stroke={k === 6 ? 'var(--viz-8)' : 'var(--ink-3)'} opacity={k === 6 ? 1 : 0.65} strokeWidth={k === 6 ? (weight === 0 ? 0 : r2(1.5 + 2 * Math.sqrt(weight))) : 2} />)}
           {points.map(([x, y], i) => <g key={i}>
             <circle cx={x} cy={y} r={r2(10 + 22 * Math.sqrt(evolution.final[i]))} fill={i < 3 ? 'var(--viz-1)' : 'var(--viz-5)'} stroke={(model.cutMask & (1 << i)) !== 0 ? 'var(--viz-2)' : 'var(--viz-surface)'} strokeWidth={(model.cutMask & (1 << i)) !== 0 ? 3 : 2} />
@@ -112,15 +116,14 @@ export default function BottleneckConductance() {
           </g>)}
         </svg>
         <p style={{ margin: '0.4rem 0 0.7rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          Los anillos marcan un conjunto minimizador: {cutNodes}. El tamaño muestra la ley tras {horizon} pasos desde el nodo 1. Si hay varios cortes mínimos se muestra uno. {weight === 0 ? 'Con el puente cortado, las islas son clases cerradas; la distribución proporcional al grado es estacionaria, pero no es la única.' : 'La distribución estacionaria es proporcional al grado ponderado.'}
+          {"\n          "}{tr("Los anillos marcan un conjunto minimizador:")}{" "}{cutNodes}{""}{tr(". El tamaño muestra la ley tras")}{" "}{horizon} {" "}{tr("pasos desde el nodo 1. Si hay varios cortes mínimos se muestra uno.")}{" "}{weight === 0 ? tr("Con el puente cortado, las islas son clases cerradas; la distribución proporcional al grado es estacionaria, pero no es la única.") : tr("La distribución estacionaria es proporcional al grado ponderado.")}
         </p>
         <LineChart series={[
-          { name: 'Máximo sobre los inicios', points: evolution.worst, color: 'var(--viz-1)' },
-          { name: 'Inicio en el nodo 1', points: evolution.fromOne, color: 'var(--viz-5)', dashed: true },
-        ]} x={{ label: 'pasos', domain: [0, horizon] }} y={{ label: 'distancia total', domain: [0, 1] }} height={230} endDots={false} hover={false} />
+          { name: tr("Máximo sobre los inicios"), points: evolution.worst, color: 'var(--viz-1)' },
+          { name: tr("Inicio en el nodo 1"), points: evolution.fromOne, color: 'var(--viz-5)', dashed: true },
+        ]} x={{ label: tr("pasos"), domain: [0, horizon] }} y={{ label: tr("distancia total"), domain: [0, 1] }} height={230} endDots={false} hover={false} />
         <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          Cada arista interna tiene peso 1; en cada paso el paseo permanece quieto con probabilidad 1/2 y, si se mueve, elige un vecino según su peso. La conductancia se calcula enumerando los subconjuntos con masa estacionaria hasta 1/2; el tiempo de mezcla usa la distancia máxima exacta a esa ley y umbral 0.25. Los cruces son una esperanza teórica en estacionaria, no un conteo simulado.
-        </p>
+          {"\n          "}{tr("Cada arista interna tiene peso 1; en cada paso el paseo permanece quieto con probabilidad 1/2 y, si se mueve, elige un vecino según su peso. La conductancia se calcula enumerando los subconjuntos con masa estacionaria hasta 1/2; el tiempo de mezcla usa la distancia máxima exacta a esa ley y umbral 0.25. Los cruces son una esperanza teórica en estacionaria, no un conteo simulado.")}{"\n        "}</p>
       </div>
     </Widget>
   );

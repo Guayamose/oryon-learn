@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Button, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useWidth, useNarrow, num, rng, Chart, logTicks, pathOf, stepPath, SvgText, panelTitle } from './lib';
@@ -53,7 +54,8 @@ interface Sel {
   color: string;
 }
 
-export default function KdeBandwidth() {
+export default function KdeBandwidth({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [est, setEst] = useState<Est>('kde');
@@ -110,22 +112,22 @@ export default function KdeBandwidth() {
     if (est === 'kde') {
       const hr = hNormalRef(sd, n);
       const hs = hSilverman(sd, iqr, n);
-      out.push({ id: 'ref', label: 'Regla normal', short: '1.06·σ·n^(−1/5)', value: hr, ise: ev(hr), color: COL.ref });
+      out.push({ id: 'ref', label: (en ? "Normal reference rule" : 'Regla normal'), short: '1.06·σ·n^(−1/5)', value: hr, ise: ev(hr), color: COL.ref });
       out.push({ id: 'silv', label: 'Silverman', short: '0.9·min(σ, IQR/1.34)·n^(−1/5)', value: hs, ise: ev(hs), color: COL.silv });
-      if (curve.cvScore) out.push({ id: 'cv', label: 'Validación cruzada', short: 'máx. log-verosimilitud LOO', value: params[argmax(curve.cvScore)], ise: curve.ise[argmax(curve.cvScore)], color: COL.cv });
+      if (curve.cvScore) out.push({ id: 'cv', label: (en ? "Cross-validation" : 'Validación cruzada'), short: (en ? "max. LOO log likelihood" : 'máx. log-verosimilitud LOO'), value: params[argmax(curve.cvScore)], ise: curve.ise[argmax(curve.cvScore)], color: COL.cv });
     } else if (est === 'hist') {
       const bs = bScott(sd, n);
-      out.push({ id: 'ref', label: 'Regla de Scott', short: '3.49·σ·n^(−1/3)', value: bs, ise: ev(bs), color: COL.ref });
-      if (curve.cvScore) out.push({ id: 'cv', label: 'Validación cruzada (LSCV)', short: 'mín. J(b)', value: params[argmax(curve.cvScore)], ise: curve.ise[argmax(curve.cvScore)], color: COL.cv });
+      out.push({ id: 'ref', label: (en ? "Scott’s rule" : 'Regla de Scott'), short: '3.49·σ·n^(−1/3)', value: bs, ise: ev(bs), color: COL.ref });
+      if (curve.cvScore) out.push({ id: 'cv', label: (en ? "Cross-validation (LSCV)" : 'Validación cruzada (LSCV)'), short: (en ? "min. J(b)" : 'mín. J(b)'), value: params[argmax(curve.cvScore)], ise: curve.ise[argmax(curve.cvScore)], color: COL.cv });
     } else {
       const ks = Math.max(1, Math.round(Math.sqrt(n)));
-      out.push({ id: 'ref', label: 'k = √n', short: 'regla heurística habitual', value: ks, ise: ev(ks), color: COL.ref });
+      out.push({ id: 'ref', label: 'k = √n', short: (en ? "common heuristic rule" : 'regla heurística habitual'), value: ks, ise: ev(ks), color: COL.ref });
     }
     const io = argmin(curve.ise);
-    out.push({ id: 'opt', label: 'Oráculo', short: 'mín. ISE (usa la verdad)', value: params[io], ise: curve.ise[io], color: COL.opt });
+    out.push({ id: 'opt', label: (en ? "Oracle" : 'Oráculo'), short: (en ? "min. ISE (uses the true density)" : 'mín. ISE (usa la verdad)'), value: params[io], ise: curve.ise[io], color: COL.opt });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [est, data, sd, iqr, n, curve, params, frac]);
+  }, [est, data, sd, iqr, n, curve, params, frac, en]);
 
   const param = est === 'kde' ? 10 ** logh : est === 'hist' ? 10 ** logb : kk;
   const estVals = useMemo(() => evalAt(est, param, frac), [est, data, param, frac]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -164,18 +166,18 @@ export default function KdeBandwidth() {
   if (est === 'knn') {
     msg = `Con k = ${kk} el estimador es ${kk < oracle.value / 1.6 ? 'muy ruidoso (pocos vecinos)' : kk > oracle.value * 1.6 ? 'demasiado suave (muchos vecinos)' : 'razonable'}. Mira las colas: f̂ decae como 1/|x| y su integral sobre [−3.5, 3.5] vale ${num(mass, 2)}, no 1: no es una densidad.`;
   } else if (ratio < 0.6) {
-    msg = `Infrasuavizado: ${paramName} = ${fmtParam(param)} es ${num(1 / ratio, 1)} veces menor que el óptimo de esta muestra. El estimador copia el ruido de los datos: ${modes} modas frente a las 2 reales y un ISE ${num(ise / oracle.ise, 1)} veces el mínimo.`;
+    msg = (en ? `Undersmoothed. ${paramName} = ${fmtParam(param)} is ${num(1 / ratio, 1)} times smaller than the sample optimum. The estimator follows sample noise, with ${modes} modes versus 2 in the true density and ISE ${num(ise / oracle.ise, 1)} times the minimum.` : `Infrasuavizado: ${paramName} = ${fmtParam(param)} es ${num(1 / ratio, 1)} veces menor que el óptimo de esta muestra. El estimador copia el ruido de los datos: ${modes} modas frente a las 2 reales y un ISE ${num(ise / oracle.ise, 1)} veces el mínimo.`);
   } else if (ratio > 1.7) {
-    msg = `Sobresuavizado: ${paramName} = ${fmtParam(param)} es ${num(ratio, 1)} veces mayor que el óptimo. Se pierde estructura (${modes} ${modes === 1 ? 'moda' : 'modas'} frente a las 2 reales) y el ISE es ${num(ise / oracle.ise, 1)} veces el mínimo.`;
+    msg = (en ? `Oversmoothed. ${paramName} = ${fmtParam(param)} is ${num(ratio, 1)} times the optimum. The estimate loses structure (${modes} ${modes === 1 ? "mode" : "modes"} versus 2), and its ISE is ${num(ise / oracle.ise, 1)} times the minimum.` : `Sobresuavizado: ${paramName} = ${fmtParam(param)} es ${num(ratio, 1)} veces mayor que el óptimo. Se pierde estructura (${modes} ${modes === 1 ? 'moda' : 'modas'} frente a las 2 reales) y el ISE es ${num(ise / oracle.ise, 1)} veces el mínimo.`);
   } else {
-    msg = `Cerca del óptimo de esta muestra: ${modes} ${modes === 1 ? 'moda' : 'modas'} (la verdad tiene 2) y un ISE de ${num(ise, 4)}, ${num(ise / oracle.ise, 2)} veces el mínimo de la rejilla.`;
+    msg = (en ? `Near the sample optimum. The estimate has ${modes} ${modes === 1 ? "mode" : "modes"} (true density has 2) and ISE ${num(ise, 4)}, or ${num(ise / oracle.ise, 2)} times the grid minimum.` : `Cerca del óptimo de esta muestra: ${modes} ${modes === 1 ? 'moda' : 'modas'} (la verdad tiene 2) y un ISE de ${num(ise, 4)}, ${num(ise / oracle.ise, 2)} veces el mínimo de la rejilla.`);
   }
-  if (!touched && est === 'kde') msg = 'Pulsa «Regla normal» y fíjate en las modas: ¿qué hace una regla pensada para datos gaussianos con esta muestra? Después prueba la validación cruzada.';
+  if (!touched && est === 'kde') msg = (en ? "Select Normal reference rule and look at the modes. What does a rule designed for Gaussian data do with this sample? Then try cross-validation." : 'Pulsa «Regla normal» y fíjate en las modas: ¿qué hace una regla pensada para datos gaussianos con esta muestra? Después prueba la validación cruzada.');
 
   // dimensiones
   const H1 = narrow ? 210 : 250;
   const H2 = narrow ? 170 : 190;
-  const xAxis2 = { domain: [params[0], params[params.length - 1]] as [number, number], log: true, ticks: est === 'knn' ? logTicks(1, kmax, [1, 3]) : logTicks(params[0], params[params.length - 1], [1, 2, 5]), label: est === 'kde' ? 'ancho de banda h' : est === 'hist' ? 'ancho de bin b' : 'vecinos k' };
+  const xAxis2 = { domain: [params[0], params[params.length - 1]] as [number, number], log: true, ticks: est === 'knn' ? logTicks(1, kmax, [1, 3]) : logTicks(params[0], params[params.length - 1], [1, 2, 5]), label: est === 'kde' ? (en ? "bandwidth h" : 'ancho de banda h') : est === 'hist' ? (en ? "bin width b" : 'ancho de bin b') : (en ? "neighbors k" : 'vecinos k') };
   const iseMin = Math.min(...curve.ise);
   const iseMax = Math.max(...curve.ise);
   const yDom2: [number, number] = [Math.max(1e-4, iseMin * 0.6), Math.min(2, iseMax * 1.4)];
@@ -183,13 +185,13 @@ export default function KdeBandwidth() {
   const stepPts = est === 'hist' ? histSteps(data, LO, HI, param, frac * param) : [];
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Mueve el parámetro y mira cómo la curva pasa de ruidosa a borrosa. Abajo, el ISE frente al parámetro: cada regla cae en un sitio distinto de ese valle."
+      hint={en ? "Move the parameter to see the curve go from noisy to blurred. The ISE plot shows where each rule lands in the error valley." : "Mueve el parámetro y mira cómo la curva pasa de ruidosa a borrosa. Abajo, el ISE frente al parámetro: cada regla cae en un sitio distinto de ese valle."}
       controls={
         <>
           <Segmented<Est>
-            label="Estimador"
+            label={en ? "Estimator" : "Estimador"}
             value={est}
             onChange={(v) => {
               setEst(v);
@@ -197,16 +199,16 @@ export default function KdeBandwidth() {
             }}
             options={[
               { value: 'kde', label: 'KDE' },
-              { value: 'hist', label: 'Histograma' },
-              { value: 'knn', label: 'k vecinos' },
+              { value: 'hist', label: (en ? "Histogram" : 'Histograma') },
+              { value: 'knn', label: (en ? "k-nearest neighbors" : 'k vecinos') },
             ]}
           />
-          {est === 'kde' && <Slider label="Ancho de banda $h$" value={logh} min={Math.log10(0.03)} max={Math.log10(1.5)} step={0.01} onChange={(v) => { setLogh(v); setTouched(true); }} format={(v) => num(10 ** v, 3)} color="var(--viz-1)" />}
-          {est === 'hist' && <Slider label="Ancho de bin $b$" value={logb} min={Math.log10(0.06)} max={Math.log10(3)} step={0.01} onChange={(v) => { setLogb(v); setTouched(true); }} format={(v) => num(10 ** v, 3)} color="var(--viz-1)" />}
-          {est === 'hist' && <Slider label="Origen de los bins (fracción de $b$)" value={frac} min={0} max={0.99} step={0.01} onChange={setFrac} format={(v) => num(v, 2)} />}
-          {est === 'knn' && <Slider label="Vecinos $k$" value={kk} min={1} max={kmax} step={1} onChange={(v) => { setK(v); setTouched(true); }} format={(v) => String(v)} color="var(--viz-1)" />}
+          {est === 'kde' && <Slider label={en ? "Bandwidth $h$" : "Ancho de banda $h$"} value={logh} min={Math.log10(0.03)} max={Math.log10(1.5)} step={0.01} onChange={(v) => { setLogh(v); setTouched(true); }} format={(v) => num(10 ** v, 3)} color="var(--viz-1)" />}
+          {est === 'hist' && <Slider label={en ? "Bin width $b$" : "Ancho de bin $b$"} value={logb} min={Math.log10(0.06)} max={Math.log10(3)} step={0.01} onChange={(v) => { setLogb(v); setTouched(true); }} format={(v) => num(10 ** v, 3)} color="var(--viz-1)" />}
+          {est === 'hist' && <Slider label={en ? "Bin origin as a fraction of $b$" : "Origen de los bins (fracción de $b$)"} value={frac} min={0} max={0.99} step={0.01} onChange={setFrac} format={(v) => num(v, 2)} />}
+          {est === 'knn' && <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={kk} min={1} max={kmax} step={1} onChange={(v) => { setK(v); setTouched(true); }} format={(v) => String(v)} color="var(--viz-1)" />}
           <Slider
-            label="Tamaño de la muestra $n$"
+            label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"}
             value={Math.log10(n)}
             min={Math.log10(20)}
             max={Math.log10(400)}
@@ -220,21 +222,21 @@ export default function KdeBandwidth() {
                 {s.label}
               </Button>
             ))}
-            <Button onClick={() => { setSeed((s) => s + 1); setTouched(false); }}>Nueva muestra</Button>
+            <Button onClick={() => { setSeed((s) => s + 1); setTouched(false); }}>{en ? 'New sample' : 'Nueva muestra'}</Button>
           </div>
-          <Toggle label="Mostrar la densidad real" checked={truth} onChange={setTruth} />
-          {est === 'kde' && <Toggle label={n <= 150 ? 'Mostrar los núcleos individuales' : 'Núcleos individuales (solo con n ≤ 150)'} checked={kernels} onChange={setKernels} disabled={n > 150} />}
+          <Toggle label={en ? "Show true density" : "Mostrar la densidad real"} checked={truth} onChange={setTruth} />
+          {est === 'kde' && <Toggle label={n <= 150 ? (en ? "Show individual kernels" : 'Mostrar los núcleos individuales') : (en ? "Individual kernels (only for n ≤ 150)" : 'Núcleos individuales (solo con n ≤ 150)')} checked={kernels} onChange={setKernels} disabled={n > 150} />}
         </>
       }
       readouts={
         <>
-          <Readout label="ISE actual" value={num(ise, 4)} emphasis color={COL.cur} />
-          <Readout label={`Oráculo: mínimo de la rejilla (${paramName} = ${fmtParam(oracle.value)})`} value={num(oracle.ise, 4)} color={COL.opt} />
+          <Readout label={en ? "Current ISE" : "ISE actual"} value={num(ise, 4)} emphasis color={COL.cur} />
+          <Readout label={(en ? `Oracle: grid minimum (${paramName} = ${fmtParam(oracle.value)})` : `Oráculo: mínimo de la rejilla (${paramName} = ${fmtParam(oracle.value)})`)} value={num(oracle.ise, 4)} color={COL.opt} />
           {sels.filter((s) => s.id !== 'opt').map((s) => (
             <Readout key={s.id} label={`${s.label} (${paramName} = ${fmtParam(s.value)})`} value={`ISE ${num(s.ise, 4)}`} color={s.color} />
           ))}
-          <Readout label="Modas de f̂ (la verdad tiene 2)" value={String(modes)} />
-          <Readout label="Masa de f̂ en [−3.5, 3.5]" value={num(mass, 3)} />
+          <Readout label={en ? "Modes of f̂ (true density has 2)" : "Modas de f̂ (la verdad tiene 2)"} value={String(modes)} />
+          <Readout label={en ? "Mass of f̂ in [−3.5, 3.5]" : "Masa de f̂ en [−3.5, 3.5]"} value={num(mass, 3)} />
           <Callout tone={ratio < 0.6 || ratio > 1.7 ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -242,13 +244,13 @@ export default function KdeBandwidth() {
       }
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.5rem', minWidth: 0 }}>
-        <div style={panelTitle}>Estimación con {n} datos (barras al pie) frente a la densidad real</div>
+        <div style={panelTitle}>{en ? `Estimate from ${n} points (rug marks) versus the true density` : `Estimación con ${n} datos (barras al pie) frente a la densidad real`}</div>
         <Chart
           width={w}
           height={H1}
           x={{ domain: [LO, HI] }}
           y={{ domain: [0, YMAX], ticks: [0, 0.2, 0.4, 0.6].map((v) => ({ v, label: String(v) })) }}
-          ariaLabel="Estimador de densidad y densidad real"
+          ariaLabel={en ? "Estimated density and true density" : "Estimador de densidad y densidad real"}
         >
           {(c) => (
             <g>
@@ -273,13 +275,13 @@ export default function KdeBandwidth() {
                 <line key={`r${i}`} x1={c.sx(xi)} x2={c.sx(xi)} y1={c.y0} y2={c.y0 - 7} stroke="var(--ink-2)" strokeWidth={1.2} opacity={0.7} />
               ))}
               <SvgText x={c.x1 - 4} y={c.y1 + 12} anchor="end" color={COL.cur}>
-                {est === 'kde' ? `KDE, h = ${num(param, 3)}` : est === 'hist' ? `histograma, b = ${num(param, 3)}` : `k vecinos, k = ${kk}`}
+                {est === 'kde' ? `KDE, h = ${num(param, 3)}` : est === 'hist' ? (en ? `histogram, b = ${num(param, 3)}` : `histograma, b = ${num(param, 3)}`) : (en ? `k-nearest neighbors, k = ${kk}` : `k vecinos, k = ${kk}`)}
               </SvgText>
             </g>
           )}
         </Chart>
-        <div style={panelTitle}>Error cuadrático integrado frente al parámetro (escala logarítmica)</div>
-        <Chart width={w} height={H2} x={xAxis2} y={{ domain: yDom2, log: true, ticks: logTicks(yDom2[0], yDom2[1], [1, 3]), label: 'ISE' }} ariaLabel="ISE frente al parámetro de suavizado">
+        <div style={panelTitle}>{en ? 'Integrated squared error versus smoothing parameter (log scale)' : 'Error cuadrático integrado frente al parámetro (escala logarítmica)'}</div>
+        <Chart width={w} height={H2} x={xAxis2} y={{ domain: yDom2, log: true, ticks: logTicks(yDom2[0], yDom2[1], [1, 3]), label: 'ISE' }} ariaLabel={en ? "ISE versus smoothing parameter" : "ISE frente al parámetro de suavizado"}>
           {(c) => (
             <g>
               <path d={pathOf(params, curve.ise, c)} fill="none" stroke="var(--ink)" strokeWidth={1.8} />
@@ -296,9 +298,9 @@ export default function KdeBandwidth() {
       </div>
       <Legend
         items={[
-          { label: 'densidad real', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'estimador (parámetro actual)', color: COL.cur, kind: 'line' },
-          { label: 'diferencia con la verdad', color: COL.err, kind: 'area' },
+          { label: (en ? "true density" : 'densidad real'), color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "estimator (current parameter)" : 'estimador (parámetro actual)'), color: COL.cur, kind: 'line' },
+          { label: (en ? "difference from true density" : 'diferencia con la verdad'), color: COL.err, kind: 'area' },
           ...sels.map((s) => ({ label: s.label, color: s.color, kind: 'dot' as const })),
         ]}
       />

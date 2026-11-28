@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import {
   Widget,
@@ -69,7 +70,10 @@ function Rug({ items, y0 }: { items: { x: number; color: string }[]; y0: number 
   );
 }
 
-export default function RootFinderRace() {
+export default function RootFinderRace({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const methodLabel = (label: string) => locale === 'en' ? label.replace('Bisección', 'Bisection').replace('Secante', 'Secant') : label;
+  const failureText = (s: string) => locale === 'en' ? s.replace('el paso no está definido', 'step is undefined').replace('los iterados se escapan hacia el infinito', 'iterates escape to infinity').replace('la secante es horizontal', 'secant is horizontal') : s;
   const [key, setKey] = useState<RaceKey>('cubic');
   const [axis, setAxis] = useState<'evals' | 'iters'>('evals');
   const [show, setShow] = useState<M>('newton');
@@ -110,7 +114,7 @@ export default function RootFinderRace() {
       if (xv < 0 || xv > maxX) continue;
       pts.push([xv, Math.max(-2, digits(t.xs[i], root))]);
     }
-    return { name: label, points: pts, color };
+    return { name: methodLabel(label), points: pts, color };
   });
 
   const stats = METHODS.map(({ key: m, label, color }) => {
@@ -120,7 +124,7 @@ export default function RootFinderRace() {
     const ci = current(m);
     return {
       m,
-      label,
+      label: methodLabel(label),
       color,
       now: ci >= 0 ? digits(t.xs[ci], root) : null,
       to12: i12 >= 0 ? (axis === 'evals' ? t.evals[i12] : iterIndex(m, i12)) : null,
@@ -207,7 +211,7 @@ export default function RootFinderRace() {
   const brentKind = show === 'brent' && current('brent') >= 0 ? traces.brent.kinds?.[current('brent')] : undefined;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setKey('cubic');
         setX0(RACE.cubic.x0);
@@ -216,20 +220,20 @@ export default function RootFinderRace() {
         stepper.setPlaying(false);
         stepper.setStep(1);
       }}
-      hint="Elige una función y reproduce la carrera. La pendiente de cada curva de abajo es su velocidad: la bisección gana 0.3 cifras por evaluación; Newton y la secante, cada vez más."
+      hint={tr("Elige una función y reproduce la carrera. La pendiente de cada curva de abajo es su velocidad: la bisección gana 0.3 cifras por evaluación; Newton y la secante, cada vez más.", "Choose a function and play the race. Each curve’s slope below is its speed: bisection gains 0.3 digits per evaluation; Newton and secant gain increasingly more.")}
       controls={
         <>
-          <Select label="Función" value={key} options={(Object.keys(RACE) as RaceKey[]).map((k) => ({ value: k, label: RACE[k].label }))} onChange={choose} />
+          <Select label={tr("Función", "Function")} value={key} options={(Object.keys(RACE) as RaceKey[]).map((k) => ({ value: k, label: locale === 'en' ? ({ cubic: 'x³ − 2x − 5 (Newton’s example)', cos: 'cos x − x', kepler: 'Kepler: E − 0.9 sin E − 0.3', atan: 'arctan x', cycle: 'x³ − 2x + 2 (cycle)', triple: '(x − 1)³ (triple root)' })[k] : RACE[k].label }))} onChange={choose} />
           <LiveTex tex={p.tex} />
-          <Readout label="Intervalo $[a, b]$ de bisección, secante y Brent" value={`[${num(p.a, 2)}, ${num(p.b, 2)}]`} />
-          <Slider label="$x_0$ de Newton" value={x0} min={p.view[0]} max={p.view[1]} step={0.01} onChange={setX0} format={(v) => num(v, 2)} color="var(--viz-1)" />
-          <Segmented label="Construcción" value={show} options={METHODS.map((q) => ({ value: q.key, label: q.label }))} onChange={setShow} />
+          <Readout label={tr("Intervalo $[a, b]$ de bisección, secante y Brent", "Bracket $[a, b]$ for bisection, secant and Brent")} value={`[${num(p.a, 2)}, ${num(p.b, 2)}]`} />
+          <Slider label={tr("$x_0$ de Newton", "Newton $x_0$")} value={x0} min={p.view[0]} max={p.view[1]} step={0.01} onChange={setX0} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <Segmented label={tr("Construcción", "Construction")} value={show} options={METHODS.map((q) => ({ value: q.key, label: methodLabel(q.label) }))} onChange={setShow} />
           <Segmented
-            label="Eje horizontal"
+            label={tr("Eje horizontal", "Horizontal axis")}
             value={axis}
             options={[
-              { value: 'evals', label: 'Evaluaciones' },
-              { value: 'iters', label: 'Iteraciones' },
+              { value: 'evals', label: tr("Evaluaciones", "Evaluations") },
+              { value: 'iters', label: tr("Iteraciones", "Iterations") },
             ]}
             onChange={(v) => {
               setAxis(v);
@@ -237,33 +241,33 @@ export default function RootFinderRace() {
               stepper.setStep(v === 'evals' ? MAX_EVALS : MAX_ITERS);
             }}
           />
-          <Player stepper={stepper} label={(k) => (axis === 'evals' ? `${k} evaluaciones` : `iteración ${k}`)} />
+          <Player stepper={stepper} label={(k) => (axis === 'evals' ? `${k} ${tr('evaluaciones', 'evaluations')}` : `${tr('iteración', 'iteration')} ${k}`)} />
         </>
       }
       readouts={
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'max-content repeat(3, minmax(0, 1fr))', gap: '0.15rem 0.5rem', font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>
             <span />
-            <span title="cifras correctas en el paso actual">cifras</span>
-            <span title="hasta 12 cifras correctas">{axis === 'evals' ? 'eval. 12c' : 'iter. 12c'}</span>
-            <span>orden</span>
+            <span title={tr("cifras correctas en el paso actual", "correct digits at current step")}>{tr("cifras", "digits")}</span>
+            <span title={tr("hasta 12 cifras correctas", "until 12 correct digits")}>{axis === 'evals' ? 'eval. 12c' : 'iter. 12c'}</span>
+            <span>{tr("orden", "order")}</span>
             {stats.map((q) => (
-              <Row key={q.m} q={q} />
+              <Row key={q.m} q={q} locale={locale} />
             ))}
           </div>
-          {brentKind && <Readout label="Último paso de Brent" value={brentKind === 'i' ? 'interpolación' : 'bisección'} />}
+          {brentKind && <Readout label={tr("Último paso de Brent", "Last Brent step")} value={brentKind === 'i' ? tr("interpolación", "interpolation") : tr("bisección", "bisection")} />}
           {shownStat.failure && (
             <Callout tone="warn">
-              <RichText text={`${shownStat.label}: ${shownStat.failure}.`} />
+              <RichText text={`${shownStat.label}: ${failureText(shownStat.failure)}.`} />
             </Callout>
           )}
           <Callout tone="info">
-            <RichText text={p.note} />
+            <RichText text={locale === 'en' ? ({ cubic: 'Simple root and smooth function: Newton doubles the digits each step, and secant multiplies them by 1.6.', cos: 'The easy case: all converge; the difference is their evaluation count.', kepler: "Newton from E₀ = M starts where f' ≈ 0.14: its first step overshoots and takes time to enter the quadratic regime.", atan: 'From |x₀| > 1.39 each tangent sends Newton farther to the other side: it diverges. Brent cannot leave the interval.', cycle: 'From x₀ = 0 Newton jumps to 1 and back to 0 forever: an attracting 2-cycle.', triple: 'Triple root: Newton and secant fall to order 1, while Brent’s short but slow interpolation steps use about three times more evaluations than bisection.' })[key] : p.note} />
           </Callout>
         </>
       }
     >
-      <Plot x={p.view} y={[ylo, yhi]} equal={false} height={narrow ? 210 : 250} grid ticks={!narrow} margin={{ left: 26 }} ariaLabel="Gráfica de f con la construcción del método elegido">
+      <Plot x={p.view} y={[ylo, yhi]} equal={false} height={narrow ? 210 : 250} grid ticks={!narrow} margin={{ left: 26 }} ariaLabel={tr("Gráfica de f con la construcción del método elegido", "Plot of f with the chosen method’s construction")}>
         <Segment from={[p.view[0], 0]} to={[p.view[1], 0]} color="var(--viz-axis)" width={1.25} />
         <FunctionGraph f={p.f} color="var(--ink-2)" width={2} />
         {geo}
@@ -274,15 +278,16 @@ export default function RootFinderRace() {
           height={narrow ? 220 : 250}
           marker={s}
           series={series}
-          x={{ label: axis === 'evals' ? 'evaluaciones de f (Newton: f y f′ cuentan dos)' : 'iteración k', domain: [0, maxX] }}
-          y={{ label: 'cifras correctas', domain: [-2, 16] }}
+          x={{ label: axis === 'evals' ? tr("evaluaciones de f (Newton: f y f′ cuentan dos)", "f evaluations (Newton: f and f′ count as two)") : tr("iteración k", "iteration k"), domain: [0, maxX] }}
+          y={{ label: tr("cifras correctas", "correct digits"), domain: [-2, 16] }}
         />
       </div>
     </Widget>
   );
 }
 
-function Row({ q }: { q: { label: string; color: string; now: number | null; to12: number | null; order: number | null; failure?: string; m: M } }) {
+function Row({ q, locale }: { q: { label: string; color: string; now: number | null; to12: number | null; order: number | null; failure?: string; m: M }; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   return (
     <>
       <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0, color: 'var(--ink)' }}>
@@ -290,8 +295,8 @@ function Row({ q }: { q: { label: string; color: string; now: number | null; to1
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{q.label}</span>
       </span>
       <span>{q.now === null ? '·' : q.now >= 15.9 ? '16' : num(Math.max(q.now, -99), 1)}</span>
-      <span>{q.to12 === null ? 'no llega' : String(q.to12)}</span>
-      <span>{q.m === 'bis' ? '1' : q.m === 'brent' ? 'mixto' : q.order === null ? '·' : num(q.order, 2)}</span>
+      <span>{q.to12 === null ? tr("no llega", "not reached") : String(q.to12)}</span>
+      <span>{q.m === 'bis' ? '1' : q.m === 'brent' ? tr("mixto", "mixed") : q.order === null ? '·' : num(q.order, 2)}</span>
     </>
   );
 }

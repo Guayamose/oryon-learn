@@ -32,7 +32,7 @@ const sci = (v: number) => {
 };
 
 /** Barras en escala logarítmica para las dos coordenadas: las alturas son log(v) entre `lo` y `hi`. */
-function LogBars({ values, lo, hi }: { values: [number, number]; lo: number; hi: number }) {
+function LogBars({ values, lo, hi, en }: { values: [number, number]; lo: number; hi: number; en: boolean }) {
   const W = 100;
   const H = 64;
   const l0 = Math.log10(lo);
@@ -42,7 +42,7 @@ function LogBars({ values, lo, hi }: { values: [number, number]; lo: number; hi:
   for (let e = Math.ceil(l0); e <= Math.floor(l1); e++) decades.push(e);
   const cols = [COL.x1, COL.x2];
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" width="100%" height={64} role="img" aria-label="Barras en escala logarítmica de las dos coordenadas" style={{ display: 'block' }}>
+    <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" width="100%" height={64} role="img" aria-label={en ? 'Log-scale bars for the two coordinates' : 'Barras en escala logarítmica de las dos coordenadas'} style={{ display: 'block' }}>
       {decades.map((e) => {
         const y = r2(H - 2 - ((e - l0) / (l1 - l0)) * (H - 4));
         return <line key={e} x1={0} x2={W} y1={y} y2={y} stroke="var(--grid)" strokeWidth={0.6} vectorEffect="non-scaling-stroke" />;
@@ -56,7 +56,8 @@ function LogBars({ values, lo, hi }: { values: [number, number]; lo: number; hi:
   );
 }
 
-export default function PerCoordinateSteps() {
+export default function PerCoordinateSteps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [method, setMethod] = useState<AdaptId>('adam');
   const [logRatio, setLogRatio] = useState(2);
   const [logEta, setLogEta] = useState(-1);
@@ -109,7 +110,7 @@ export default function PerCoordinateSteps() {
     dashed: k === 1,
     points: tr.x.map((p, j) => [j, Math.max(Math.abs(p[k] - 1), 1e-12)] as [number, number]),
   }));
-  const sgdSlow = { name: 'coord. 2 (SGD, paso 1/a₁)', color: 'var(--ink-2)', dashed: true, points: sgd[1] };
+  const sgdSlow = { name: en ? 'coord. 2 (SGD, step 1/a₁)' : 'coord. 2 (SGD, paso 1/a₁)', color: 'var(--ink-2)', dashed: true, points: sgd[1] };
 
   const ratioMult = tr.mult[i][1] / tr.mult[i][0];
   const ratioA = a[0] / a[1];
@@ -117,6 +118,17 @@ export default function PerCoordinateSteps() {
   const err2 = Math.abs(tr.x[t][1] - 1);
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (ratioA > 3 && ratioMult < 0.5 * ratioA) {
+    status = { tone: 'warn', text: 'With $\\varepsilon$ comparable to $\\sqrt{v}$ the multiplier stops adapting: the small-gradient coordinate remains at $\\eta/\\varepsilon$, a fixed step like SGD, and that coordinate again advances slowly.' };
+  } else if (sigma > 0.05) {
+    status = { tone: 'info', text: 'With noise, $v$ estimates $E[g^2]$, the squared mean plus variance. Near the minimum the mean vanishes but variance does not: $\\sqrt{v}$ stops falling, the step does not vanish, and error remains in a band set by $\\eta$.' };
+  } else if (method === 'adagrad') {
+    status = { tone: 'info', text: 'AdaGrad accumulates without forgetting: the multiplier can only decrease. Here it compensates each coordinate’s scale, but with $\\eta$ small it slows before arriving.' };
+  } else {
+    status = { tone: 'good', text: 'The multipliers adjust to each gradient’s scale: the large-gradient coordinate receives a step about $' + sci(ratioA) + '$ times smaller, and both advance together.' };
+  }
+  } else {
   if (ratioA > 3 && ratioMult < 0.5 * ratioA) {
     status = { tone: 'warn', text: 'Con $\\varepsilon$ comparable a $\\sqrt{v}$ el multiplicador deja de adaptarse: el de la coordenada de gradiente pequeño se queda en $\\eta/\\varepsilon$, un paso fijo como el de SGD, y esa coordenada vuelve a avanzar despacio.' };
   } else if (sigma > 0.05) {
@@ -125,6 +137,7 @@ export default function PerCoordinateSteps() {
     status = { tone: 'info', text: 'AdaGrad acumula sin olvidar: el multiplicador solo puede bajar. Aquí compensa la escala de cada coordenada, pero con $\\eta$ pequeño se frena antes de llegar.' };
   } else {
     status = { tone: 'good', text: 'Los multiplicadores se ajustan solos a la escala de cada gradiente: la coordenada de gradiente grande recibe un paso unas $' + sci(ratioA) + '$ veces menor, y las dos avanzan a la vez.' };
+  }
   }
 
   const reset = () => {
@@ -140,35 +153,36 @@ export default function PerCoordinateSteps() {
   };
 
   const panels: { title: string; vals: [number, number]; dom: [number, number] }[] = [
-    { title: '$|g_i|$ gradiente', vals: [gAbs[i][0], gAbs[i][1]], dom: doms.g },
-    { title: String.raw`$\sqrt{v_i}$ acumulador`, vals: [tr.sqrtV[i][0], tr.sqrtV[i][1]], dom: doms.s },
-    { title: String.raw`$\eta/(\sqrt{v_i}+\varepsilon)$ multiplicador`, vals: [tr.mult[i][0], tr.mult[i][1]], dom: doms.m },
-    { title: String.raw`$|\Delta x_i|$ paso real`, vals: [dxAbs[i][0], dxAbs[i][1]], dom: doms.d },
+    { title: en ? '$|g_i|$ gradient' : '$|g_i|$ gradiente', vals: [gAbs[i][0], gAbs[i][1]], dom: doms.g },
+    { title: en ? String.raw`$\sqrt{v_i}$ accumulator` : String.raw`$\sqrt{v_i}$ acumulador`, vals: [tr.sqrtV[i][0], tr.sqrtV[i][1]], dom: doms.s },
+    { title: en ? String.raw`$\eta/(\sqrt{v_i}+\varepsilon)$ multiplier` : String.raw`$\eta/(\sqrt{v_i}+\varepsilon)$ multiplicador`, vals: [tr.mult[i][0], tr.mult[i][1]], dom: doms.m },
+    { title: en ? String.raw`$|\Delta x_i|$ actual step` : String.raw`$|\Delta x_i|$ paso real`, vals: [dxAbs[i][0], dxAbs[i][1]], dom: doms.d },
   ];
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce y mira cómo el multiplicador de cada coordenada compensa su gradiente. Después sube ε hasta que dejen de adaptarse, o añade ruido."
+      hint={en ? "Play and see how each coordinate’s multiplier compensates for its gradient. Then increase ε until adaptation stops, or add noise." : "Reproduce y mira cómo el multiplicador de cada coordenada compensa su gradiente. Después sube ε hasta que dejen de adaptarse, o añade ruido."}
       controls={
         <>
-          <Segmented<AdaptId> label="Método" value={method} onChange={(m) => { setMethod(m); stepper.setStep(0); }} options={METHODS} />
-          <Slider label="Cociente de escalas $a_1/a_2$" value={logRatio} min={0} max={3} step={0.01} onChange={setLogRatio} format={(v) => num(Math.pow(10, v), 0)} />
-          <Slider label="Paso $\eta$" value={logEta} min={-2.5} max={0.5} step={0.01} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 3)} />
+          <Segmented<AdaptId> label={en ? "Method" : "Método"} value={method} onChange={(m) => { setMethod(m); stepper.setStep(0); }} options={METHODS} />
+          <Slider label={en ? "Scale ratio $a_1/a_2$" : "Cociente de escalas $a_1/a_2$"} value={logRatio} min={0} max={3} step={0.01} onChange={setLogRatio} format={(v) => num(Math.pow(10, v), 0)} />
+          <Slider label={en ? "Step $\\eta$" : "Paso $\\eta$"} value={logEta} min={-2.5} max={0.5} step={0.01} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 3)} />
           {method === 'adam' && <Slider label="$\beta_1$" value={beta1} min={0} max={0.99} step={0.005} onChange={setBeta1} format={(v) => num(v, 3)} />}
           {method !== 'adagrad' && <Slider label="$\beta_2$" value={beta2} min={0.5} max={0.9995} step={0.0005} onChange={setBeta2} format={(v) => num(v, 4)} />}
           <Slider label="$\varepsilon$" value={logEps} min={-8} max={1} step={0.05} onChange={setLogEps} format={(v) => `1e${v < 0 ? '−' : ''}${num(Math.abs(v), 1)}`} />
-          <Slider label="Ruido relativo $\sigma$" value={sigma} min={0} max={1} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Player stepper={stepper} label={() => `t = ${t}`} />
+          <Slider label={en ? "Relative noise $\\sigma$" : "Ruido relativo $\\sigma$"} value={sigma} min={0} max={1} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Player locale={locale} stepper={stepper} label={() => `t = ${t}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Multiplicador, coord. 1" value={sci(tr.mult[i][0])} color={COL.x1} />
-          <Readout label="Multiplicador, coord. 2" value={sci(tr.mult[i][1])} color={COL.x2} />
-          <Readout label="Cociente de multiplicadores" value={`${sci(ratioMult)}`} emphasis />
-          <Readout label="Cociente de escalas $a_1/a_2$" value={sci(ratioA)} />
-          <Readout label="Error $|x_i - 1|$ en $t$" value={`${sci(err1)} y ${sci(err2)}`} />
+          <Readout label={en ? "Multiplier, coord. 1" : "Multiplicador, coord. 1"} value={sci(tr.mult[i][0])} color={COL.x1} />
+          <Readout label={en ? "Multiplier, coord. 2" : "Multiplicador, coord. 2"} value={sci(tr.mult[i][1])} color={COL.x2} />
+          <Readout label={en ? "Multiplier ratio" : "Cociente de multiplicadores"} value={`${sci(ratioMult)}`} emphasis />
+          <Readout label={en ? "Scale ratio $a_1/a_2$" : "Cociente de escalas $a_1/a_2$"} value={sci(ratioA)} />
+          <Readout label={en ? "Error $|x_i - 1|$ at $t$" : "Error $|x_i - 1|$ en $t$"} value={`${sci(err1)} ${en ? 'and' : 'y'} ${sci(err2)}`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -181,7 +195,7 @@ export default function PerCoordinateSteps() {
             <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', lineHeight: 1.25, minHeight: '2.1em' }}>
               <RichText text={p.title} />
             </div>
-            <LogBars values={p.vals} lo={p.dom[0]} hi={p.dom[1]} />
+            <LogBars en={en} values={p.vals} lo={p.dom[0]} hi={p.dom[1]} />
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 4, fontSize: '0.72rem', fontVariantNumeric: 'tabular-nums' }}>
               <span style={{ color: COL.x1 }}>{sci(p.vals[0])}</span>
               <span style={{ color: COL.x2 }}>{sci(p.vals[1])}</span>
@@ -189,16 +203,16 @@ export default function PerCoordinateSteps() {
           </div>
         ))}
       </div>
-      <div style={{ fontSize: '0.72rem', color: 'var(--ink-3)', margin: '0.25rem 0 0.5rem' }}>Barras en escala logarítmica, cada panel con su rango fijo durante toda la ejecución. Naranja: coordenada 1 (escala grande). Aguamarina: coordenada 2.</div>
+      <div style={{ fontSize: '0.72rem', color: 'var(--ink-3)', margin: '0.25rem 0 0.5rem' }}>{en ? 'Log-scale bars, each panel with a fixed range throughout the run. Orange: coordinate 1 (large scale). Teal: coordinate 2.' : 'Barras en escala logarítmica, cada panel con su rango fijo durante toda la ejecución. Naranja: coordenada 1 (escala grande). Aguamarina: coordenada 2.'}</div>
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-          <RichText text="Error $|x_i - 1|$ de cada coordenada, en escala logarítmica" />
+          <RichText text={en ? "Error $|x_i - 1|$ for each coordinate, on a log scale" : "Error $|x_i - 1|$ de cada coordenada, en escala logarítmica"} />
         </div>
         <LineChart
           height={narrow ? 210 : 270}
           marker={t}
           series={[...errSeries, sgdSlow]}
-          x={{ label: 'iteración t', domain: [0, T] }}
+          x={{ label: en ? 'iteration t' : 'iteración t', domain: [0, T] }}
           y={{ log: true, domain: [1e-8, 2] }}
         />
       </div>

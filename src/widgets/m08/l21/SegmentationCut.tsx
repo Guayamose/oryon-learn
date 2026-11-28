@@ -19,7 +19,8 @@ const LAMS = Array.from({ length: 49 }, (_, k) => k * 0.25);
 const C_FG = 'var(--viz-1)';
 const C_BG = 'var(--viz-2)';
 
-export default function SegmentationCut() {
+export default function SegmentationCut({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<ImageKey>('blob');
   const [seeds, setSeeds] = useState<Int8Array>(() => initialSeeds('blob', N));
   const [lambda, setLambda] = useState(1.5);
@@ -123,10 +124,10 @@ export default function SegmentationCut() {
   const best = sweep.reduce((a, b) => (b.acc > a.acc ? b : a), sweep[0]);
 
   const status = (() => {
-    if (lambda < 0.3) return { tone: 'warn' as const, text: 'Con λ casi nulo cada píxel decide solo por su intensidad: el ruido se convierte en puntos sueltos en los dos lados.' };
+    if (lambda < 0.3) return { tone: 'warn' as const, text: en ? 'With λ close to zero each pixel is classified by intensity alone: noise becomes isolated spots on both sides.' : 'Con λ casi nulo cada píxel decide solo por su intensidad: el ruido se convierte en puntos sueltos en los dos lados.' };
     if (lambda > 6 && acc < best.acc - 1)
-      return { tone: 'warn' as const, text: `Con λ grande cada par de vecinos separado cuesta mucho: el corte prefiere contornos cortos aunque tenga que contradecir a muchos píxeles. Acierto del ${num(acc, 1)} %.` };
-    return { tone: 'good' as const, text: `El corte equilibra datos y suavidad. Acierto del ${num(acc, 1)} %; el mejor del barrido es ${num(best.acc, 1)} % con λ = ${num(best.l, 2)}.` };
+      return { tone: 'warn' as const, text: en ? `With large λ, separating each pair of neighbors is expensive: the cut favors short contours even when it must contradict many pixels. Accuracy: ${num(acc, 1)} %.` : `Con λ grande cada par de vecinos separado cuesta mucho: el corte prefiere contornos cortos aunque tenga que contradecir a muchos píxeles. Acierto del ${num(acc, 1)} %.` };
+    return { tone: 'good' as const, text: en ? `The cut balances data and smoothness. Accuracy: ${num(acc, 1)} %; the best in the sweep is ${num(best.acc, 1)} % at λ = ${num(best.l, 2)}.` : `El corte equilibra datos y suavidad. Acierto del ${num(acc, 1)} %; el mejor del barrido es ${num(best.acc, 1)} % con λ = ${num(best.l, 2)}.` };
   })();
 
   return (
@@ -140,16 +141,16 @@ export default function SegmentationCut() {
         setShowTruth(false);
         setShowPay(false);
       }}
-      hint="Pinta semillas sobre la imagen y mueve λ: a 0 aparecen puntos sueltos; hacia 11, el contorno se encoge hasta quedarse con las semillas."
+      hint={en ? "Paint seeds on the image and move λ: at 0 isolated spots appear; near 11 the contour shrinks until only the seeds remain." : "Pinta semillas sobre la imagen y mueve λ: a 0 aparecen puntos sueltos; hacia 11, el contorno se encoge hasta quedarse con las semillas."}
       controls={
         <>
           <Segmented<ImageKey>
-            label="Imagen"
+            label={en ? "Image" : "Imagen"}
             value={key}
             options={[
-              { value: 'blob', label: 'Mancha' },
-              { value: 'neck', label: 'Dos lóbulos' },
-              { value: 'shade', label: 'Fondo en degradado' },
+              { value: 'blob', label: en ? "Blob" : "Mancha" },
+              { value: 'neck', label: en ? "Two lobes" : "Dos lóbulos" },
+              { value: 'shade', label: en ? "Gradient background" : "Fondo en degradado" },
             ]}
             onChange={(k) => {
               setKey(k);
@@ -157,30 +158,30 @@ export default function SegmentationCut() {
             }}
           />
           <Segmented<Brush>
-            label="Pincel"
+            label={en ? "Brush" : "Pincel"}
             value={brush}
             options={[
-              { value: 'fg', label: 'Objeto' },
-              { value: 'bg', label: 'Fondo' },
-              { value: 'erase', label: 'Borrar' },
+              { value: 'fg', label: en ? "Object" : "Objeto" },
+              { value: 'bg', label: en ? "Background" : "Fondo" },
+              { value: 'erase', label: en ? "Erase" : "Borrar" },
             ]}
             onChange={setBrush}
           />
-          <Slider label="Peso de suavidad λ" value={lambda} min={0} max={LAM_MAX} step={0.05} onChange={setLambda} format={(v) => num(v, 2)} color={C_CUT} />
-          <Toggle label="Pesos según el contraste" checked={contrast} onChange={setContrast} />
-          <Toggle label="Mostrar la máscara verdadera" checked={showTruth} onChange={setShowTruth} />
-          <Toggle label="Marcar píxeles que pagan su dato" checked={showPay} onChange={setShowPay} />
-          <Button onClick={() => setSeeds(new Int8Array(N * N))}>Quitar semillas</Button>
+          <Slider label={en ? "Smoothness weight λ" : "Peso de suavidad λ"} value={lambda} min={0} max={LAM_MAX} step={0.05} onChange={setLambda} format={(v) => num(v, 2)} color={C_CUT} />
+          <Toggle label={en ? "Contrast-dependent weights" : "Pesos según el contraste"} checked={contrast} onChange={setContrast} />
+          <Toggle label={en ? "Show ground-truth mask" : "Mostrar la máscara verdadera"} checked={showTruth} onChange={setShowTruth} />
+          <Toggle label={en ? "Mark pixels that pay data cost" : "Marcar píxeles que pagan su dato"} checked={showPay} onChange={setShowPay} />
+          <Button onClick={() => setSeeds(new Int8Array(N * N))}>{en ? 'Clear seeds' : 'Quitar semillas'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Acierto frente a la verdad" value={`${num(acc, 1)} %`} emphasis />
-          <Readout label="Píxeles de objeto (verdad)" value={`${nF} (${nT})`} />
-          <Readout label="Medias $\mu_F$, $\mu_B$" value={`${num(res.muF, 2)}, ${num(res.muB, 2)}`} />
-          <Readout label="Coste de datos" value={num(res.dataCost, 1)} />
-          <Readout label="Coste de suavidad" value={`${num(res.smoothCost, 1)} (${res.boundary} pares)`} />
-          <Readout label="Energía = capacidad del corte" value={num(res.dataCost + res.smoothCost, 1)} emphasis />
+          <Readout label={en ? "Accuracy against ground truth" : "Acierto frente a la verdad"} value={`${num(acc, 1)} %`} emphasis />
+          <Readout label={en ? "Object pixels (ground truth)" : "Píxeles de objeto (verdad)"} value={`${nF} (${nT})`} />
+          <Readout label={en ? "Means $\\mu_F$, $\\mu_B$" : "Medias $\\mu_F$, $\\mu_B$"} value={`${num(res.muF, 2)}, ${num(res.muB, 2)}`} />
+          <Readout label={en ? "Data cost" : "Coste de datos"} value={num(res.dataCost, 1)} />
+          <Readout label={en ? "Smoothness cost" : "Coste de suavidad"} value={`${num(res.smoothCost, 1)} (${res.boundary} ${en ? 'pairs' : 'pares'})`} />
+          <Readout label={en ? "Energy = cut capacity" : "Energía = capacidad del corte"} value={num(res.dataCost + res.smoothCost, 1)} emphasis />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -193,7 +194,7 @@ export default function SegmentationCut() {
           width={W}
           height={H}
           role="img"
-          aria-label="Imagen con semillas y la máscara del corte mínimo; debajo, acierto frente a lambda"
+          aria-label={en ? "Image with seeds and minimum-cut mask; below, accuracy versus lambda" : "Imagen con semillas y la máscara del corte mínimo; debajo, acierto frente a lambda"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none', userSelect: 'none' }}
           onPointerDown={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -251,7 +252,7 @@ export default function SegmentationCut() {
 
           {/* barrido de λ */}
           <text x={4} y={chartTop + 4} style={{ ...txt, fontSize: 10.5, fontWeight: 600 }}>
-            acierto (%) frente a λ con estas semillas
+            {en ? 'accuracy (%) versus λ with these seeds' : 'acierto (%) frente a λ con estas semillas'}
           </text>
           {[accMin, (accMin + 100) / 2, 100].map((a) => (
             <g key={`g${a}`}>
@@ -272,12 +273,12 @@ export default function SegmentationCut() {
         </svg>
         <Legend
           items={[
-            { label: 'semilla de objeto', color: C_FG, kind: 'dot' },
-            { label: 'semilla de fondo', color: C_BG, kind: 'dot' },
-            { label: 'lado de s (objeto)', color: C_FG, kind: 'area' },
-            { label: 'contorno = aristas vecinas cortadas', color: C_CUT, kind: 'line' },
-            ...(showTruth ? [{ label: 'máscara verdadera', color: 'var(--ink)', kind: 'dash' as const }] : []),
-            ...(showPay ? [{ label: 'píxel que paga su dato', color: 'var(--viz-4)', kind: 'dot' as const }] : []),
+            { label: en ? "object seed" : "semilla de objeto", color: C_FG, kind: 'dot' },
+            { label: en ? "background seed" : "semilla de fondo", color: C_BG, kind: 'dot' },
+            { label: en ? "side of s (object)" : "lado de s (objeto)", color: C_FG, kind: 'area' },
+            { label: en ? "contour = cut neighbor edges" : "contorno = aristas vecinas cortadas", color: C_CUT, kind: 'line' },
+            ...(showTruth ? [{ label: en ? "ground-truth mask" : "máscara verdadera", color: 'var(--ink)', kind: 'dash' as const }] : []),
+            ...(showPay ? [{ label: en ? "pixel paying data cost" : "píxel que paga su dato", color: 'var(--viz-4)', kind: 'dot' as const }] : []),
           ]}
         />
       </div>

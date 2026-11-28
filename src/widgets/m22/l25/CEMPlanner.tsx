@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Plot, Curve, Parametric, PointMark, Player, useStepper, num, rng } from '@/widgets/kit';
 
@@ -17,7 +19,8 @@ function rollout(actions:number[][]){
 }
 
 /** CEM real en un modelo cinemático de juguete con semilla fija. */
-export default function CEMPlanner(){
+export default function CEMPlanner({ locale: localeOverride }: { locale?: Locale } = {}){
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [population,setPopulation]=useState(60),[eliteCount,setEliteCount]=useState(6);
   const player=useStepper(rounds,{interval:600});
   const data=useMemo(()=>{
@@ -37,15 +40,15 @@ export default function CEMPlanner(){
     return result;
   },[population,eliteCount]);
   const row=data[player.step];
-  return <Widget hint="Gris: muestras; naranja: élites; azul: plan de la media. Los obstáculos se comprueban en estados discretos."
+  return <Widget locale={localeOverride} hint={en ? "Gray: samples; orange: elites; blue: mean plan. Obstacles are checked at discrete states." : "Gris: muestras; naranja: élites; azul: plan de la media. Los obstáculos se comprueban en estados discretos."}
     onReset={()=>{setPopulation(60);setEliteCount(6);player.reset();}}
-    controls={<><Slider label="Población" value={population} min={30} max={100} step={10} onChange={v=>{setPopulation(v);player.reset();}} />
-      <Slider label="Número de élites" value={eliteCount} min={2} max={20} step={1} onChange={v=>{setEliteCount(v);player.reset();}} />
-      <Player stepper={player} label={s=>'Iteración '+(s+1)} /></>}
-    readouts={<><Readout label="Mejor coste del lote" value={num(row.best,2)} />
-      <Readout label="Desviación del primer control x" value={num(row.spread,3)} />
-      <Readout label="Muestras por iteración" value={String(population)} /></>}>
-    <Plot x={[-.5,5.5]} y={[-3,3]} equal height={350} xLabel="x" yLabel="y" ariaLabel="Secuencias muestreadas y élites de CEM">
+    controls={<><Slider label={en ? "Population" : "Población"} value={population} min={30} max={100} step={10} onChange={v=>{setPopulation(v);player.reset();}} />
+      <Slider label={en ? "Number of elites" : "Número de élites"} value={eliteCount} min={2} max={20} step={1} onChange={v=>{setEliteCount(v);player.reset();}} />
+      <Player locale={localeOverride} stepper={player} label={s=>(en ? "Iteration " : 'Iteración ')+(s+1)} /></>}
+    readouts={<><Readout label={en ? "Best batch cost" : "Mejor coste del lote"} value={num(row.best,2)} />
+      <Readout label={en ? "Standard deviation of first x control" : "Desviación del primer control x"} value={num(row.spread,3)} />
+      <Readout label={en ? "Samples per iteration" : "Muestras por iteración"} value={String(population)} /></>}>
+    <Plot x={[-.5,5.5]} y={[-3,3]} equal height={350} xLabel="x" yLabel="y" ariaLabel={en ? "Sampled sequences and CEM elites" : "Secuencias muestreadas y élites de CEM"}>
       <Parametric f={a=>[obstacle[0]+radius*Math.cos(a),obstacle[1]+radius*Math.sin(a)]} closed color="var(--danger-ink)" />
       {row.batch.map((v,i)=><Curve key={'sample'+i} points={v.path} color="var(--ink-3)" opacity={.28} width={1} />)}
       {row.elite.map((v,i)=><Curve key={'elite'+i} points={v.path} color="var(--viz-2)" opacity={.65} width={1.5} />)}

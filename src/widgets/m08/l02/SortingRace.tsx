@@ -39,7 +39,7 @@ const INPUTS: { value: InputKind; label: string }[] = [
 
 type PanelKind = 'insertion' | 'merge' | 'radix';
 
-function Panel({ title, tag, kind, trace, t }: { title: string; tag: string; kind: PanelKind; trace: Trace; t: number }) {
+function Panel({ title, tag, kind, trace, t, en }: { title: string; tag: string; kind: PanelKind; trace: Trace; t: number; en: boolean }) {
   const [ref, w] = useWidth<HTMLDivElement>(260, 160);
   const k = frameAt(trace.frames, t);
   const f = trace.frames[k];
@@ -63,7 +63,7 @@ function Panel({ title, tag, kind, trace, t }: { title: string; tag: string; kin
         <strong style={{ fontSize: 'var(--text-sm)' }}>{title}</strong>
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>{tag}</span>
       </div>
-      <svg viewBox={`0 0 ${w} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label={`${title}: ${f.cmp} comparaciones, ${f.mov} movimientos`}>
+      <svg viewBox={`0 0 ${w} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label={en ? `${title}: ${f.cmp} comparisons, ${f.mov} moves` : `${title}: ${f.cmp} comparaciones, ${f.mov} movimientos`}>
         {kind === 'merge' && f.seg && !done && <rect x={f.seg[0] * bw + 1} y={0} width={(f.seg[1] - f.seg[0]) * bw} height={mainH + gap + auxH} rx={3} fill="var(--accent-softer)" />}
         {f.a.map((v, i) => {
           if (i === f.gap) return null;
@@ -91,7 +91,7 @@ function Panel({ title, tag, kind, trace, t }: { title: string; tag: string; kin
           : null}
         {!hasAux && (
           <text x={w / 2} y={mainH + gap + auxH / 2 + 3} textAnchor="middle" fontSize={10.5} fill="var(--ink-3)">
-            en el sitio: sin memoria auxiliar
+            {en ? 'in place: no auxiliary memory' : 'en el sitio: sin memoria auxiliar'}
           </text>
         )}
         {hasAux && (
@@ -102,24 +102,36 @@ function Panel({ title, tag, kind, trace, t }: { title: string; tag: string; kin
       </svg>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6, marginTop: 6 }}>
         {[
-          ['comparaciones', f.cmp],
-          ['movimientos', f.mov],
-          ['accesos', f.acc],
+          [en ? 'comparisons' : 'comparaciones', f.cmp],
+          [en ? 'moves' : 'movimientos', f.mov],
+          [en ? 'accesses' : 'accesos', f.acc],
         ].map(([lab, val]) => (
           <div key={lab as string} style={{ minWidth: 0, borderRadius: 6, background: 'var(--surface-2)', padding: '3px 6px' }}>
             <div style={{ fontSize: 9.5, color: 'var(--ink-3)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{lab}</div>
-            <div style={{ fontFamily: 'var(--font-mono)', fontWeight: lab === 'accesos' ? 700 : 500, fontSize: 'var(--text-sm)' }}>{val}</div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontWeight: lab === (en ? 'accesses' : 'accesos') ? 700 : 500, fontSize: 'var(--text-sm)' }}>{val}</div>
           </div>
         ))}
       </div>
       <div style={{ marginTop: 5, minHeight: '1.3em', fontSize: 'var(--text-xs)', color: finalBad ? 'var(--danger-ink)' : finalOk ? 'var(--success-ink)' : 'var(--ink-3)', fontWeight: done ? 650 : 400 }}>
-        {finalOk ? `✓ ordenada en ${trace.total.acc} accesos` : finalBad ? '✗ terminó pero NO está ordenada' : f.note}
+        {finalOk ? (en ? `✓ sorted in ${trace.total.acc} accesses` : `✓ ordenada en ${trace.total.acc} accesos`) : finalBad ? (en ? '✗ finished but is NOT sorted' : '✗ terminó pero NO está ordenada') : (en ? translateNote(f.note) : f.note)}
       </div>
     </div>
   );
 }
 
-export default function SortingRace() {
+function translateNote(note: string): string {
+  return note.replace(/^pasada (\d+) de (\d+)/, 'pass $1 of $2').replace(/^inicio$/, 'start').replace(/^fin$/, 'finished').replace(/^coge a\[/, 'take a[')
+    .replace(/^compara$/, 'compare').replace(/^desplaza$/, 'shift').replace(/^inserta$/, 'insert')
+    .replace('lee las cabezas', 'read the heads').replace('compara las cabezas', 'compare the heads')
+    .replace('escribe en el buffer', 'write to buffer').replace('vuelca el resto', 'copy the remainder')
+    .replace('copia de vuelta', 'copy back').replace('pone a 0 los', 'zero the').replace('contadores', 'counters')
+    .replace('cuenta el dígito', 'count the digit').replace('sumas de prefijos', 'prefix sums')
+    .replace('reparte', 'distribute').replace('el buffer pasa a ser el array', 'buffer becomes the array')
+    .replace('pasada', 'pass');
+}
+
+export default function SortingRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<InputKind>('random');
   const [n, setN] = useState(48);
   const [base, setBase] = useState(32);
@@ -182,37 +194,37 @@ export default function SortingRace() {
   return (
     <Widget
       layout="bottom"
-      ariaLabel="Carrera de ordenaciones"
-      hint="Pulsa ▶ para ver la carrera. Cambia la forma de la entrada, el tamaño y la base del radix, y mira qué contadores se mueven."
+      ariaLabel={en ? "Sorting race" : "Carrera de ordenaciones"}
+      hint={en ? "Press ▶ to watch the race. Change the input shape, size and radix base, and see which counters change." : "Pulsa ▶ para ver la carrera. Cambia la forma de la entrada, el tamaño y la base del radix, y mira qué contadores se mueven."}
       onReset={reset}
       controls={
         <>
-          <Select label="Entrada" value={kind} options={INPUTS} onChange={(q) => { setKind(q as InputKind); touch(); }} />
-          <Slider label="Tamaño $n$" value={n} min={8} max={64} step={2} onChange={(q) => { setN(q); touch(); }} format={(q) => String(q)} />
+          <Select label={en ? "Input" : "Entrada"} value={kind} options={en ? INPUTS.map((x,i) => ({...x,label:['Random','Nearly sorted','Already sorted','Reversed','Few distinct keys (4)'][i]})) : INPUTS} onChange={(q) => { setKind(q as InputKind); touch(); }} />
+          <Slider label={en ? "Size $n$" : "Tamaño $n$"} value={n} min={8} max={64} step={2} onChange={(q) => { setN(q); touch(); }} format={(q) => String(q)} />
           <ControlGroup title="Radix sort">
-            <Segmented label="Base del dígito" value={String(base)} onChange={(q) => { setBase(Number(q)); touch(); }} options={[{ value: '2', label: '2' }, { value: '10', label: '10' }, { value: '32', label: '32' }, { value: '1000', label: '1000' }]} />
-            <Toggle label="Pasada interna inestable" checked={unstable} onChange={(q) => { setUnstable(q); touch(); }} color="var(--viz-8)" />
+            <Segmented label={en ? "Digit base" : "Base del dígito"} value={String(base)} onChange={(q) => { setBase(Number(q)); touch(); }} options={[{ value: '2', label: '2' }, { value: '10', label: '10' }, { value: '32', label: '32' }, { value: '1000', label: '1000' }]} />
+            <Toggle label={en ? "Unstable inner pass" : "Pasada interna inestable"} checked={unstable} onChange={(q) => { setUnstable(q); touch(); }} color="var(--viz-8)" />
           </ControlGroup>
-          <Slider label="Velocidad (accesos por segundo)" value={rate} min={50} max={2000} step={50} onChange={setRate} format={(q) => String(q)} />
-          <Button onClick={() => { setSeed(seed + 1); touch(); }}>Nueva muestra</Button>
+          <Slider label={en ? "Speed (accesses per second)" : "Velocidad (accesos por segundo)"} value={rate} min={50} max={2000} step={50} onChange={setRate} format={(q) => String(q)} />
+          <Button onClick={() => { setSeed(seed + 1); touch(); }}>{en ? 'New sample' : 'Nueva muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Inversiones de la entrada" value={`${inv} (máx. ${(n * (n - 1)) / 2})`} />
-          <Readout label="Pasadas del radix" value={`${passes} (base ${base})`} />
-          <Readout label="Total inserción" value={`${ti.total.acc} accesos`} />
-          <Readout label="Total mergesort" value={`${tm.total.acc} accesos`} />
-          <Readout label="Total radix" value={`${tr.total.acc} accesos`} color={tr.sorted ? undefined : C_BAD} />
+          <Readout label={en ? "Input inversions" : "Inversiones de la entrada"} value={`${inv} (${en ? 'max.' : 'máx.'} ${(n * (n - 1)) / 2})`} />
+          <Readout label={en ? "Radix passes" : "Pasadas del radix"} value={`${passes} (base ${base})`} />
+          <Readout label={en ? "Insertion total" : "Total inserción"} value={`${ti.total.acc} ${en ? 'accesses' : 'accesos'}`} />
+          <Readout label={en ? "Mergesort total" : "Total mergesort"} value={`${tm.total.acc} ${en ? 'accesses' : 'accesos'}`} />
+          <Readout label={en ? "Radix total" : "Total radix"} value={`${tr.total.acc} ${en ? 'accesses' : 'accesos'}`} color={tr.sorted ? undefined : C_BAD} />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'auto auto minmax(0, 1fr)', gap: '0.5rem', alignItems: 'center', marginBottom: '0.6rem' }}>
-          <button type="button" onClick={toggle} aria-label={playing ? 'Pausar' : 'Reproducir'} style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: 'var(--accent)', color: 'var(--on-accent)', display: 'grid', placeItems: 'center', cursor: 'pointer' }}>
+          <button type="button" onClick={toggle} aria-label={playing ? (en ? 'Pause' : 'Pausar') : (en ? 'Play' : 'Reproducir')} style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: 'var(--accent)', color: 'var(--on-accent)', display: 'grid', placeItems: 'center', cursor: 'pointer' }}>
             {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
           </button>
-          <button type="button" onClick={restart} aria-label="Reiniciar" style={{ width: 34, height: 34, borderRadius: 8, border: '1px solid var(--line-strong)', background: 'var(--surface)', color: 'var(--ink-2)', display: 'grid', placeItems: 'center', cursor: 'pointer' }}>
+          <button type="button" onClick={restart} aria-label={en ? "Reset" : "Reiniciar"} style={{ width: 34, height: 34, borderRadius: 8, border: '1px solid var(--line-strong)', background: 'var(--surface)', color: 'var(--ink-2)', display: 'grid', placeItems: 'center', cursor: 'pointer' }}>
             <RotateCcw size={15} />
           </button>
           <div style={{ minWidth: 0 }}>
@@ -226,20 +238,20 @@ export default function SortingRace() {
                 setPlaying(false);
                 setT(Number(e.target.value));
               }}
-              aria-label="Tiempo transcurrido en accesos"
+              aria-label={en ? "Elapsed time in accesses" : "Tiempo transcurrido en accesos"}
               style={{ width: '100%' }}
             />
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', display: 'flex', justifyContent: 'space-between' }}>
-              <span>tiempo = {Math.round(Tc)} accesos</span>
-              <span>máximo {maxT}</span>
+              <span>{en ? 'time' : 'tiempo'} = {Math.round(Tc)} {en ? 'accesses' : 'accesos'}</span>
+              <span>{en ? 'maximum' : 'máximo'} {maxT}</span>
             </div>
           </div>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(235px, 1fr))', gap: '0.6rem' }}>
-          <Panel title="Inserción" tag="Θ(n + I)" kind="insertion" trace={ti} t={Tc} />
-          <Panel title="Mergesort" tag="Θ(n log n)" kind="merge" trace={tm} t={Tc} />
-          <Panel title={`Radix LSD, base ${base}`} tag="Θ(d (n + b))" kind="radix" trace={tr} t={Tc} />
+          <Panel title={en ? "Insertion" : "Inserción"} tag="Θ(n + I)" kind="insertion" trace={ti} t={Tc} en={en} />
+          <Panel title="Mergesort" tag="Θ(n log n)" kind="merge" trace={tm} t={Tc} en={en} />
+          <Panel title={`Radix LSD, base ${base}`} tag="Θ(d (n + b))" kind="radix" trace={tr} t={Tc} en={en} />
         </div>
 
         <div style={{ marginTop: '0.6rem' }}>
@@ -247,18 +259,18 @@ export default function SortingRace() {
             <RichText
               text={
                 unstable && !tr.sorted
-                  ? 'Con la pasada inestable, los empates de cada dígito se colocan en orden inverso y la pasada siguiente hereda ese desorden: el radix no ordena. La estabilidad no es un detalle.'
-                  : `Orden de llegada: ${results.map((r) => `${r.name} (${r.acc})`).join(', ')}. ${radixWins ? `El radix hace ${passes} pasadas de coste $n + b$ cada una y nunca compara claves.` : 'Sube $n$ o cambia la base y mira cuándo cambia el orden.'}`
+                  ? (en ? 'With an unstable pass, ties for each digit are placed in reverse order and the next pass inherits that disorder: radix fails to sort. Stability matters.' : 'Con la pasada inestable, los empates de cada dígito se colocan en orden inverso y la pasada siguiente hereda ese desorden: el radix no ordena. La estabilidad no es un detalle.')
+                  : (en ? `Finish order: ${results.map((r) => `${r.name === 'inserción' ? 'insertion' : r.name} (${r.acc})`).join(', ')}. ${radixWins ? `Radix makes ${passes} passes costing $n + b$ each and never compares keys.` : 'Increase $n$ or change the base and see when the order changes.'}` : `Orden de llegada: ${results.map((r) => `${r.name} (${r.acc})`).join(', ')}. ${radixWins ? `El radix hace ${passes} pasadas de coste $n + b$ cada una y nunca compara claves.` : 'Sube $n$ o cambia la base y mira cuándo cambia el orden.'}`)
               }
             />
           </Callout>
         </div>
         <Legend
           items={[
-            { label: 'lectura o comparación', color: C_READ, kind: 'dot' },
-            { label: 'escritura', color: C_WRITE, kind: 'dot' },
-            { label: 'buffer auxiliar', color: C_AUX, kind: 'dot' },
-            { label: 'prefijo ordenado / resultado', color: C_SORTED, kind: 'dot' },
+            { label: en ? 'read or compare' : 'lectura o comparación', color: C_READ, kind: 'dot' },
+            { label: en ? 'write' : 'escritura', color: C_WRITE, kind: 'dot' },
+            { label: en ? 'auxiliary buffer' : 'buffer auxiliar', color: C_AUX, kind: 'dot' },
+            { label: en ? 'sorted prefix / result' : 'prefijo ordenado / resultado', color: C_SORTED, kind: 'dot' },
           ]}
         />
       </div>

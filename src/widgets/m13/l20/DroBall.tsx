@@ -31,7 +31,8 @@ function Bars({ vals, weights, ymax, color, wmax }: { vals: number[]; weights: n
   );
 }
 
-export default function DroBall() {
+export default function DroBall({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<Mode>('chi2');
   const [r, setR] = useState(0.1);
@@ -54,17 +55,17 @@ export default function DroBall() {
     if (mode === 'chi2') {
       const rs = Array.from({ length: 81 }, (_, i) => (2 * i) / 80);
       return [
-        { name: 'peor caso exacto', points: rs.map((x) => [x, chi2Worst(l, x).value] as [number, number]), color: C_DRO },
+        { name: en ? 'exact worst case' : 'peor caso exacto', points: rs.map((x) => [x, chi2Worst(l, x).value] as [number, number]), color: C_DRO },
         { name: 'ℓ̄ + √(2r)·s', points: rs.map((x) => [x, m + Math.sqrt(2 * x) * s] as [number, number]), color: C_APPROX, dashed: true },
-        { name: 'máximo de la muestra', points: [[0, l[n - 1]], [2, l[n - 1]]] as [number, number][], color: C_MEAN, dashed: true },
+        { name: en ? 'sample maximum' : 'máximo de la muestra', points: [[0, l[n - 1]], [2, l[n - 1]]] as [number, number][], color: C_MEAN, dashed: true },
       ];
     }
     const as = Array.from({ length: 96 }, (_, i) => 0.05 + (0.95 * i) / 95);
     return [
       { name: 'CVaR_α', points: as.map((x) => [x, cvar(l, x).value] as [number, number]), color: C_DRO },
-      { name: 'media', points: [[0.05, m], [1, m]] as [number, number][], color: C_MEAN, dashed: true },
+      { name: en ? 'mean' : 'media', points: [[0.05, m], [1, m]] as [number, number][], color: C_MEAN, dashed: true },
     ];
-  }, [mode, l, m, s, n]);
+  }, [mode, l, m, s, n, en]);
 
   let status: { tone: 'info' | 'warn' | 'good'; text: string };
   if (mode === 'chi2' && 'clipped' in res) {
@@ -74,6 +75,16 @@ export default function DroBall() {
   } else {
     const k = res.w.filter((x) => x > 1e-12).length;
     status = { tone: 'info', text: `El adversario de CVaR solo puede multiplicar la probabilidad de cada punto por $1/\\alpha = ${num(1 / alpha, 2)}$ como mucho: concentra la masa en las ${k.toString()} pérdidas mayores. CVaR$_{${num(alpha, 2)}}$ es la pérdida media de la peor subpoblación de tamaño $\\alpha$.` };
+  }
+  if (en) {
+    if (mode === 'chi2' && 'clipped' in res) {
+      if (res.value >= l[n - 1] - 1e-9) status = { tone: 'warn', text: `With $r \\ge ${num(0.5 * (n - 1), 1)}$ the adversary puts all mass on the largest loss: DRO reaches the sample maximum and cannot go beyond it. An $f$-divergence ball cannot create losses absent from the data.` };
+      else if (r <= rStar) status = { tone: 'good', text: `Exact equality: the worst case is $\\bar\\ell + \\sqrt{2r}\\,s = ${num(approx, 4)}$ because no weight reaches zero (up to $r^* = ${num(rStar, 3)}$). DRO is the mean plus a standard-deviation penalty.` };
+      else status = { tone: 'info', text: `Above $r^* = ${num(rStar, 3)}$ the adversary would want negative weights on small losses: it zeros ${res.clipped.toString()} of them and the variance formula is only an upper bound (${num(approx, 3)} versus exact value ${num(res.value, 3)}).` };
+    } else {
+      const k = res.w.filter((x) => x > 1e-12).length;
+      status = { tone: 'info', text: `The CVaR adversary can multiply each point's probability by at most $1/\\alpha = ${num(1 / alpha, 2)}$: it concentrates mass on the ${k.toString()} largest losses. CVaR$_{${num(alpha, 2)}}$ is the mean loss of the worst subpopulation of size $\\alpha$.` };
+    }
   }
 
   return (
@@ -85,28 +96,28 @@ export default function DroBall() {
         setAlpha(0.2);
         setSeed(4);
       }}
-      hint="Sube el radio $r$ y mira dónde la curva exacta se separa de la fórmula de la varianza. Cambia a CVaR y baja $\alpha$."
+      hint={en ? "Increase radius $r$ and see where the exact curve separates from the variance formula. Switch to CVaR and lower $\\alpha$." : "Sube el radio $r$ y mira dónde la curva exacta se separa de la fórmula de la varianza. Cambia a CVaR y baja $\\alpha$."}
       controls={
         <>
-          <Segmented label="Conjunto de incertidumbre" value={mode} onChange={setMode} options={[{ value: 'chi2', label: 'Bola χ²' }, { value: 'cvar', label: 'CVaR' }]} />
+          <Segmented label={en ? "Uncertainty set" : "Conjunto de incertidumbre"} value={mode} onChange={setMode} options={[{ value: 'chi2', label: en ? 'χ² ball' : 'Bola χ²' }, { value: 'cvar', label: 'CVaR' }]} />
           {mode === 'chi2' ? (
-            <Slider label="Radio $r$ de la bola $\tfrac1n\sum_i \tfrac12(w_i - 1)^2 \le r$" value={r} min={0} max={2} step={0.005} onChange={setR} format={(v) => num(v, 3)} color={C_DRO} />
+            <Slider label={en ? "Ball radius $r$: $\\tfrac1n\\sum_i \\tfrac12(w_i - 1)^2 \\le r$" : "Radio $r$ de la bola $\\tfrac1n\\sum_i \\tfrac12(w_i - 1)^2 \\le r$"} value={r} min={0} max={2} step={0.005} onChange={setR} format={(v) => num(v, 3)} color={C_DRO} />
           ) : (
-            <Slider label="Nivel $\alpha$ (peso máximo $1/\alpha$)" value={alpha} min={0.05} max={1} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} color={C_DRO} />
+            <Slider label={en ? "Level $\\alpha$ (maximum weight $1/\\alpha$)" : "Nivel $\\alpha$ (peso máximo $1/\\alpha$)"} value={alpha} min={0.05} max={1} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} color={C_DRO} />
           )}
-          <Button onClick={() => setSeed((x) => x + 1)}>Otra muestra</Button>
+          <Button onClick={() => setSeed((x) => x + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media $\bar\ell$ y desviación típica $s$" value={`${num(m, 3)}  ·  ${num(s, 3)}`} color={C_MEAN} />
-          <Readout label={mode === 'chi2' ? 'Peor caso en la bola' : 'CVaR$_\\alpha$'} value={num(res.value, 4)} color={C_DRO} emphasis />
+          <Readout label={en ? "Mean $\\bar\\ell$ and standard deviation $s$" : "Media $\\bar\\ell$ y desviación típica $s$"} value={`${num(m, 3)}  ·  ${num(s, 3)}`} color={C_MEAN} />
+          <Readout label={mode === 'chi2' ? (en ? 'Worst case in the ball' : 'Peor caso en la bola') : 'CVaR$_\\alpha$'} value={num(res.value, 4)} color={C_DRO} emphasis />
           {mode === 'chi2' ? (
             <Readout label="$\bar\ell + \sqrt{2r}\,s$" value={num(approx, 4)} color={C_APPROX} />
           ) : (
-            <Readout label="VaR$_\alpha$ (cuantil donde empieza la cola)" value={num((res as ReturnType<typeof cvar>).varQ, 4)} color={C_MEAN} />
+            <Readout label={en ? "VaR$_\\alpha$ (quantile where the tail begins)" : "VaR$_\\alpha$ (cuantil donde empieza la cola)"} value={num((res as ReturnType<typeof cvar>).varQ, 4)} color={C_MEAN} />
           )}
-          <Readout label="Pesos nulos" value={`${res.w.filter((x) => x <= 1e-12).length} de ${n}`} />
+          <Readout label={en ? "Zero weights" : "Pesos nulos"} value={`${res.w.filter((x) => x <= 1e-12).length} ${en ? 'of' : 'de'} ${n}`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -116,18 +127,18 @@ export default function DroBall() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: '1rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-            <RichText text="Pérdidas $\ell_i$ ordenadas (la opacidad es el peso que les da el adversario)" />
+            <RichText text={en ? "Sorted losses $\\ell_i$ (opacity shows their adversarial weight)" : "Pérdidas $\\ell_i$ ordenadas (la opacidad es el peso que les da el adversario)"} />
           </div>
-          <Plot x={[0, n]} y={[0, ymax]} equal={false} height={narrow ? 170 : 190} ticks grid={false} xStep={5} margin={{ left: 34, bottom: 22 }} ariaLabel="Pérdidas de la muestra">
+          <Plot x={[0, n]} y={[0, ymax]} equal={false} height={narrow ? 170 : 190} ticks grid={false} xStep={5} margin={{ left: 34, bottom: 22 }} ariaLabel={en ? "Sample losses" : "Pérdidas de la muestra"}>
             <Bars vals={l} weights={res.w} ymax={ymax} color={C_BAR} wmax={wmax} />
             <Segment from={[0, m]} to={[n, m]} color={C_MEAN} dashed width={1.5} />
             <Segment from={[0, Math.min(res.value, ymax)]} to={[n, Math.min(res.value, ymax)]} color={C_DRO} width={2} />
             {mode === 'chi2' && approx < ymax && <Segment from={[0, approx]} to={[n, approx]} color={C_APPROX} dashed width={1.5} />}
           </Plot>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginTop: 4 }}>
-            <RichText text="Razón de verosimilitud del adversario $w_i = n\,Q_i$ (la empírica es 1)" />
+            <RichText text={en ? "Adversarial likelihood ratio $w_i = n\\,Q_i$ (empirical value is 1)" : "Razón de verosimilitud del adversario $w_i = n\\,Q_i$ (la empírica es 1)"} />
           </div>
-          <Plot x={[0, n]} y={[0, wTop]} equal={false} height={narrow ? 140 : 150} ticks grid={false} xStep={5} margin={{ left: 34, bottom: 22 }} ariaLabel="Pesos del adversario">
+          <Plot x={[0, n]} y={[0, wTop]} equal={false} height={narrow ? 140 : 150} ticks grid={false} xStep={5} margin={{ left: 34, bottom: 22 }} ariaLabel={en ? "Adversarial weights" : "Pesos del adversario"}>
             <Bars vals={res.w} weights={res.w} ymax={wTop} color={C_DRO} wmax={wmax} />
             <Segment from={[0, 1]} to={[n, 1]} color={C_MEAN} dashed width={1.2} />
             {mode === 'cvar' && 1 / alpha <= wTop && (
@@ -139,8 +150,8 @@ export default function DroBall() {
           </Plot>
           <Legend
             items={[
-              { label: 'media $\\bar\\ell$', color: C_MEAN, kind: 'dash' },
-              { label: mode === 'chi2' ? 'peor caso en la bola' : 'CVaR$_\\alpha$', color: C_DRO, kind: 'line' },
+              { label: en ? 'mean $\\bar\\ell$' : 'media $\\bar\\ell$', color: C_MEAN, kind: 'dash' },
+              { label: mode === 'chi2' ? (en ? 'worst case in the ball' : 'peor caso en la bola') : 'CVaR$_\\alpha$', color: C_DRO, kind: 'line' },
               ...(mode === 'chi2' ? [{ label: '$\\bar\\ell + \\sqrt{2r}\\,s$', color: C_APPROX, kind: 'dash' as const }] : []),
             ]}
           />
@@ -152,8 +163,8 @@ export default function DroBall() {
             marker={mode === 'chi2' ? r : alpha}
             endDots={false}
             series={curve}
-            x={{ label: mode === 'chi2' ? 'radio r' : 'nivel α', domain: mode === 'chi2' ? [0, 2] : [0.05, 1] }}
-            y={{ label: 'valor del objetivo', domain: [0, Math.ceil(l[n - 1] * 1.2 * 2) / 2] }}
+            x={{ label: mode === 'chi2' ? (en ? 'radius r' : 'radio r') : (en ? 'level α' : 'nivel α'), domain: mode === 'chi2' ? [0, 2] : [0.05, 1] }}
+            y={{ label: en ? 'objective value' : 'valor del objetivo', domain: [0, Math.ceil(l[n - 1] * 1.2 * 2) / 2] }}
           />
         </div>
       </div>

@@ -88,7 +88,8 @@ function Dots({ a, N, lo, hi, x1 }: { a: number[]; N: number; lo: number; hi: nu
   return <g>{out}</g>;
 }
 
-export default function CauchyWindow() {
+export default function CauchyWindow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const seqs = useMemo(buildSeqs, []);
   const [key, setKey] = useState<Key>('sqrt2');
   const [logEps, setLogEps] = useState(-2);
@@ -177,15 +178,15 @@ export default function CauchyWindow() {
   const status = (() => {
     if (key === 'sqrt2')
       return fits
-        ? { tone: 'good' as const, text: `Toda la cola cabe en la banda: con $\\varepsilon = ${texSci(eps, 2)}$ basta $N = ${Neps}$. Todos los términos son racionales, pero ninguno cumple $a^2 = 2$: en $\\mathbb{Q}$ esta sucesión de Cauchy no tiene límite.` }
-        : { tone: 'warn' as const, text: `La cola aún se sale de la banda. Arrastra $N$ hacia la derecha: basta $N = ${Neps}$.` };
+        ? { tone: 'good' as const, text: en ? `The entire tail fits in the band: for $\\varepsilon = ${texSci(eps, 2)}$, $N = ${Neps}$ suffices. Every term is rational but none satisfies $a^2 = 2$: this Cauchy sequence has no limit in $\\mathbb{Q}$.` : `Toda la cola cabe en la banda: con $\\varepsilon = ${texSci(eps, 2)}$ basta $N = ${Neps}$. Todos los términos son racionales, pero ninguno cumple $a^2 = 2$: en $\\mathbb{Q}$ esta sucesión de Cauchy no tiene límite.` }
+        : { tone: 'warn' as const, text: en ? `The tail still leaves the band. Drag $N$ right: $N = ${Neps}$ suffices.` : `La cola aún se sale de la banda. Arrastra $N$ hacia la derecha: basta $N = ${Neps}$.` };
     if (key === 'leibniz')
       return fits
-        ? { tone: 'good' as const, text: `La cola cabe: $d_N = 1/(N+1) < \\varepsilon$. Converge a $\\ln 2$, pero despacio: $N(\\varepsilon) \\approx 1/\\varepsilon$.` }
-        : { tone: 'warn' as const, text: `La cola se sale: hace falta $N \\ge ${NepsTex}$, es decir, $N + 1 > 1/\\varepsilon$${Neps !== null && Neps > NMAX - 1 ? ', mucho más allá de lo que muestra el gráfico' : ''}.` };
+        ? { tone: 'good' as const, text: en ? `The tail fits: $d_N = 1/(N+1) < \\varepsilon$. It converges to $\\ln 2$, but slowly: $N(\\varepsilon) \\approx 1/\\varepsilon$.` : `La cola cabe: $d_N = 1/(N+1) < \\varepsilon$. Converge a $\\ln 2$, pero despacio: $N(\\varepsilon) \\approx 1/\\varepsilon$.` }
+        : { tone: 'warn' as const, text: en ? `The tail leaves the band: $N \\ge ${NepsTex}$ is needed, i.e. $N + 1 > 1/\\varepsilon$${Neps !== null && Neps > NMAX - 1 ? ', far beyond the graph' : ''}.` : `La cola se sale: hace falta $N \\ge ${NepsTex}$, es decir, $N + 1 > 1/\\varepsilon$${Neps !== null && Neps > NMAX - 1 ? ', mucho más allá de lo que muestra el gráfico' : ''}.` };
     if (key === 'harm')
-      return { tone: 'warn' as const, text: 'Los saltos $1/(N+1)$ tienden a 0, pero $H_{2N} - H_N \\ge 1/2$ para todo $N$: la cola no cabe en ninguna banda con $\\varepsilon \\le 1/2$, y de hecho $H_n \\to \\infty$.' };
-    return { tone: 'warn' as const, text: 'Los saltos están acotados por $1/(2\\sqrt N) \\to 0$ y la sucesión es acotada, pero la cola vuelve a pasar cerca de $1$ y de $-1$: su diámetro es $2$ para todo $N$. Acotada, con saltos que tienden a 0, y aun así no es de Cauchy.' };
+      return { tone: 'warn' as const, text: en ? 'Jumps $1/(N+1)$ tend to 0, but $H_{2N} - H_N \\ge 1/2$ for all $N$: the tail fits no band with $\\varepsilon \\le 1/2$, and indeed $H_n \\to \\infty$.' : 'Los saltos $1/(N+1)$ tienden a 0, pero $H_{2N} - H_N \\ge 1/2$ para todo $N$: la cola no cabe en ninguna banda con $\\varepsilon \\le 1/2$, y de hecho $H_n \\to \\infty$.' };
+    return { tone: 'warn' as const, text: en ? 'Jumps are bounded by $1/(2\\sqrt N) \\to 0$ and the sequence is bounded, but its tail revisits neighborhoods of $1$ and $-1$: its diameter is $2$ for every $N$. Bounded with vanishing jumps, yet not Cauchy.' : 'Los saltos están acotados por $1/(2\\sqrt N) \\to 0$ y la sucesión es acotada, pero la cola vuelve a pasar cerca de $1$ y de $-1$: su diámetro es $2$ para todo $N$. Acotada, con saltos que tienden a 0, y aun así no es de Cauchy.' };
   })();
 
   const reset = () => {
@@ -198,13 +199,14 @@ export default function CauchyWindow() {
   const plotH = narrow ? 230 : 280;
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={reset}
-      hint="Elige $\varepsilon$ y arrastra el punto $N$. La cola (azul) tiene que caber entera en la banda; los puntos rojos se salen."
+      hint={en ? 'Choose $\\varepsilon$ and drag point $N$. The whole tail (blue) must fit in the band; red points lie outside.' : 'Elige $\\varepsilon$ y arrastra el punto $N$. La cola (azul) tiene que caber entera en la banda; los puntos rojos se salen.'}
       controls={
         <>
           <Segmented
-            label="Sucesión"
+            label={en ? 'Sequence' : 'Sucesión'}
             value={key}
             onChange={(v) => {
               setKey(v);
@@ -218,17 +220,17 @@ export default function CauchyWindow() {
               { value: 'sinsqrt', label: '$\\sin\\sqrt n$' },
             ]}
           />
-          <Slider label="Anchura $\varepsilon$" value={logEps} min={-8} max={0} step={0.05} onChange={setLogEps} format={(v) => sci(10 ** v, 2)} color={OK} />
-          <Slider label="Inicio de la cola $N$" value={N} min={1} max={NMAX - 1} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} color={TAIL} />
-          <Toggle label="Ampliar la ventana" checked={zoom} onChange={setZoom} />
+          <Slider label={en ? 'Width $\\varepsilon$' : 'Anchura $\\varepsilon$'} value={logEps} min={-8} max={0} step={0.05} onChange={setLogEps} format={(v) => sci(10 ** v, 2)} color={OK} />
+          <Slider label={en ? 'Tail start $N$' : 'Inicio de la cola $N$'} value={N} min={1} max={NMAX - 1} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} color={TAIL} />
+          <Toggle label={en ? 'Zoom window' : 'Ampliar la ventana'} checked={zoom} onChange={setZoom} />
         </>
       }
       readouts={
         <>
-          <Readout label="Diámetro de la cola $d_N$" value={sciTex(d, 3)} tex emphasis color={fits ? OK : BAD} />
-          <Readout label="Salto $|a_{N+1} - a_N|$" value={sciTex(gap, 3)} tex />
-          <Readout label="¿Cabe la cola en la banda?" value={fits ? 'sí' : 'no'} />
-          <Readout label="Menor $N$ que sirve para este $\varepsilon$" value={Neps === null ? 'no existe' : int(Neps)} />
+          <Readout label={en ? 'Tail diameter $d_N$' : 'Diámetro de la cola $d_N$'} value={sciTex(d, 3)} tex emphasis color={fits ? OK : BAD} />
+          <Readout label={en ? 'Jump $|a_{N+1} - a_N|$' : 'Salto $|a_{N+1} - a_N|$'} value={sciTex(gap, 3)} tex />
+          <Readout label={en ? 'Does the tail fit in the band?' : '¿Cabe la cola en la banda?'} value={fits ? (en ? 'yes' : 'sí') : 'no'} />
+          <Readout label={en ? 'Smallest $N$ for this $\\varepsilon$' : 'Menor $N$ que sirve para este $\\varepsilon$'} value={Neps === null ? (en ? 'does not exist' : 'no existe') : int(Neps)} />
           {S.frac && <Readout label="$a_N = p_N/q_N$" value={fracText} tex />}
           {S.frac && <Readout label="$a_N^2 - 2 = \pm 1/q_N^2$" value={defectText} tex />}
           <Callout tone={status.tone}>
@@ -238,18 +240,18 @@ export default function CauchyWindow() {
       }
     >
       <div style={{ fontSize: '0.85rem', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>
-        <RichText text={`${S.label}: $a_n$ frente a $n$`} />
+        <RichText text={`${en ? S.label.replace('Convergentes de', 'Convergents of').replace('Sumas de', 'Sums of').replace('Armónicas', 'Harmonic numbers') : S.label}: $a_n$ ${en ? 'versus' : 'frente a'} $n$`} />
       </div>
       <div style={{ marginBottom: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'cola $n \\ge N$', color: TAIL, kind: 'dot' },
-            { label: 'fuera de la banda', color: BAD, kind: 'dot' },
-            { label: `banda de anchura $\\varepsilon$`, color: fits ? OK : BAD, kind: 'area' },
+            { label: en ? 'tail $n \\ge N$' : 'cola $n \\ge N$', color: TAIL, kind: 'dot' },
+            { label: en ? 'outside the band' : 'fuera de la banda', color: BAD, kind: 'dot' },
+            { label: en ? 'band of width $\\varepsilon$' : `banda de anchura $\\varepsilon$`, color: fits ? OK : BAD, kind: 'area' },
           ]}
         />
       </div>
-      <Plot x={xDom} y={yDom} equal={false} height={plotH} grid="major" margin={{ left: zoom ? 58 : 34, right: 10 }} ariaLabel="Términos de la sucesión y banda de anchura épsilon sobre la cola">
+      <Plot x={xDom} y={yDom} equal={false} height={plotH} grid="major" margin={{ left: zoom ? 58 : 34, right: 10 }} ariaLabel={en ? 'Sequence terms and epsilon-width band over the tail' : 'Términos de la sucesión y banda de anchura épsilon sobre la cola'}>
         <Polygon
           points={[
             [tailX0, lo],
@@ -264,7 +266,7 @@ export default function CauchyWindow() {
         />
         <Segment from={[tailX0, yDom[0]]} to={[tailX0, yDom[1]]} color="var(--ink-3)" width={1} dashed />
         {S.limit && <Segment from={[xDom[0], S.limit.value]} to={[xDom[1], S.limit.value]} color="var(--ink-2)" width={1.25} dashed />}
-        {S.limit && !zoom && <PlotText at={[xDom[1], S.limit.value]} anchor="end" offset={[-4, -11]}>{key === 'sqrt2' ? '√2, que no está en ℚ' : 'ln 2'}</PlotText>}
+        {S.limit && !zoom && <PlotText at={[xDom[1], S.limit.value]} anchor="end" offset={[-4, -11]}>{key === 'sqrt2' ? (en ? '√2, not in ℚ' : '√2, que no está en ℚ') : 'ln 2'}</PlotText>}
         <Dots a={a} N={N} lo={lo} hi={hi} x1={xDom[1]} />
         <Draggable
           value={[N, a[N]] as Vec2}
@@ -278,7 +280,7 @@ export default function CauchyWindow() {
           r={6.5}
           label="N"
           labelOffset={[8, -22]}
-          name="inicio de la cola N"
+          name={en ? 'tail start N' : 'inicio de la cola N'}
         />
       </Plot>
       <div style={{ marginTop: '0.6rem' }}>
@@ -286,12 +288,12 @@ export default function CauchyWindow() {
           height={narrow ? 190 : 210}
           marker={N}
           series={[
-            { name: key === 'harm' ? '$H_{2N} - H_N$ (cota inferior de $d_N = \\infty$)' : 'diámetro de la cola $d_N$', points: diamSeries, color: TAIL },
-            { name: 'salto $|a_{N+1} - a_N|$', points: gapSeries, color: 'var(--viz-2)', dashed: true },
+            { name: key === 'harm' ? (en ? '$H_{2N} - H_N$ (lower bound for $d_N = \\infty$)' : '$H_{2N} - H_N$ (cota inferior de $d_N = \\infty$)') : (en ? 'tail diameter $d_N$' : 'diámetro de la cola $d_N$'), points: diamSeries, color: TAIL },
+            { name: en ? 'jump $|a_{N+1} - a_N|$' : 'salto $|a_{N+1} - a_N|$', points: gapSeries, color: 'var(--viz-2)', dashed: true },
             { name: '$\\varepsilon$', points: epsSeries, color: OK, dashed: true },
           ]}
           x={{ label: 'N', domain: [1, NMAX - 1] }}
-          y={{ label: 'tamaño', log: true, domain: [FLOOR, 10] }}
+          y={{ label: en ? 'size' : 'tamaño', log: true, domain: [FLOOR, 10] }}
           endDots={false}
         />
       </div>

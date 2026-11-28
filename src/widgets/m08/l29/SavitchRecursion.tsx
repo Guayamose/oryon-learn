@@ -41,11 +41,25 @@ function presetGraph(p: Preset, seed: number): SavGraph {
 const NAMES = 'abcdefgh';
 const bits = (x: number, b: number) => x.toString(2).padStart(b, '0');
 
-function explain(f: SavFrame, g: SavGraph, answer: boolean, last: boolean): string {
+function explain(f: SavFrame, g: SavGraph, answer: boolean, last: boolean, en: boolean): string {
   const top = f.stack[f.stack.length - 1];
   const nm = (x: number) => NAMES[x];
   if (!top) return '';
   const len = 2 ** top.k;
+  if (en) {
+    if (f.kind === 'base') return `Base case ($k = 0$): is ${nm(top.u)} = ${nm(top.v)} or is there an edge ${nm(top.u)}→${nm(top.v)}? **${f.result ? 'Yes' : 'No'}.** This slot is freed immediately.`;
+    if (f.kind === 'call') {
+      if (f.stack.length === 1) return `Initial question: can ${nm(g.t)} be reached from ${nm(g.s)} in at most $2^{${g.K}} = ${len}$ steps? Midpoints $w$ = a, b, c… are tried in order; for each, both halves get half the steps.`;
+      return `New call at level $k = ${top.k}$: ${nm(top.u)} → ${nm(top.v)} in ≤ ${len} steps? It occupies the next stack slot; those below are free and will be reused.`;
+    }
+    if (f.result) {
+      const w = top.w!;
+      const msg = `Midpoint ${nm(w)} works: ${nm(top.u)} → ${nm(w)} and ${nm(w)} → ${nm(top.v)} in ≤ ${len / 2} steps each, hence ${nm(top.u)} → ${nm(top.v)} in ≤ ${len}. Level ${top.k}'s slot is freed.`;
+      return last ? `${msg} **Answer: ${answer ? 'yes' : 'no'}.**` : msg;
+    }
+    const msg = `No midpoint works: there is no path from ${nm(top.u)} to ${nm(top.v)} in ≤ ${len} steps. Level ${top.k}'s slot is freed.`;
+    return last ? `${msg} **Answer: no**, although the stack never exceeded ${g.K + 1} slots.` : msg;
+  }
   if (f.kind === 'base')
     return `Caso base ($k = 0$): ¿es ${nm(top.u)} = ${nm(top.v)} o hay arista ${nm(top.u)}→${nm(top.v)}? **${f.result ? 'Sí' : 'No'}.** Esta casilla se libera al momento.`;
   if (f.kind === 'call') {
@@ -62,7 +76,8 @@ function explain(f: SavFrame, g: SavGraph, answer: boolean, last: boolean): stri
   return last ? `${msg} **Respuesta: no**, aunque la pila nunca ha pasado de ${g.K + 1} casillas.` : msg;
 }
 
-export default function SavitchRecursion() {
+export default function SavitchRecursion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('corto');
   const [seed, setSeed] = useState(5);
   const [logN, setLogN] = useState(20);
@@ -150,7 +165,7 @@ export default function SavitchRecursion() {
         </text>
         {(i === g.s || i === g.t) && (
           <text y={-R - 7} textAnchor="middle" style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            {i === g.s ? 'origen' : 'destino'}
+            {i === g.s ? (en ? 'source' : 'origen') : (en ? 'target' : 'destino')}
           </text>
         )}
       </g>
@@ -183,8 +198,8 @@ export default function SavitchRecursion() {
     );
     const halfMark = (() => {
       if (!e || e.k === 0 || e.w === null) return '';
-      if (e.half === 1) return 'izq.';
-      return 'der.';
+      if (e.half === 1) return en ? 'left' : 'izq.';
+      return en ? 'right' : 'der.';
     })();
     return (
       <g key={d}>
@@ -193,7 +208,7 @@ export default function SavitchRecursion() {
           {`k = ${k}`}
         </text>
         <text x={10} y={y + rowH / 2 + 9} dominantBaseline="central" style={{ font: '500 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-          {`≤ ${2 ** k} pasos`}
+          {`≤ ${2 ** k} ${en ? 'steps' : 'pasos'}`}
         </text>
         {reg(0, 'u', e ? e.u : null, VIZ(1))}
         {reg(1, 'v', e ? e.v : null, VIZ(2))}
@@ -214,41 +229,41 @@ export default function SavitchRecursion() {
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce la recursión o avanza paso a paso. Fíjate en la pila: las casillas se reescriben, nunca se añaden más de K + 1."
+      hint={en ? "Play the recursion or step through it. Watch the stack: slots are rewritten, and there are never more than K + 1." : "Reproduce la recursión o avanza paso a paso. Fíjate en la pila: las casillas se reescriben, nunca se añaden más de K + 1."}
       controls={
         <>
           <Segmented<Preset>
-            label="Grafo de configuraciones"
+            label={en ? "Configuration graph" : "Grafo de configuraciones"}
             value={preset}
             onChange={(p) => load(p, p === 'azar' ? seed + 1 : seed)}
             options={[
-              { value: 'corto', label: 'Corto' },
-              { value: 'largo', label: 'Largo' },
-              { value: 'inalc', label: 'Inalcanzable' },
-              { value: 'azar', label: 'Al azar' },
+              { value: 'corto', label: en ? 'Short' : 'Corto' },
+              { value: 'largo', label: en ? 'Long' : 'Largo' },
+              { value: 'inalc', label: en ? 'Unreachable' : 'Inalcanzable' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
             ]}
           />
-          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>Otro grafo</Button>}
-          <Slider label="Comparar con $\log_2 N$ =" value={logN} min={3} max={40} step={1} onChange={setLogN} format={(v) => String(v)} color={VIZ(7)} />
+          {preset === 'azar' && <Button onClick={() => load('azar', seed + 1)}>{en ? 'Another graph' : 'Otro grafo'}</Button>}
+          <Slider label={en ? "Compare with $\\log_2 N$ =" : "Comparar con $\\log_2 N$ ="} value={logN} min={3} max={40} step={1} onChange={setLogN} format={(v) => String(v)} color={VIZ(7)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Llamadas hechas" value={`${intFmt(f.calls)} de ${intFmt(totalCalls)}`} />
-          <Readout label={`Profundidad de la pila (tope $K + 1 = ${g.K + 1}$)`} value={`${f.stack.length}`} color={VIZ(5)} emphasis />
-          <Readout label="Profundidad máxima alcanzada" value={`${f.maxDepth}`} />
-          <Readout label="Bits de la pila llena" value={`${g.K + 1} × 3 × ${b} = ${(g.K + 1) * 3 * b}`} />
-          <Readout label="Respuesta" value={s === frames.length - 1 ? (answer ? 'alcanzable' : 'inalcanzable') : '…'} />
-          <Readout label={`Savitch con $N = 2^{${logN}}$`} value={`${intFmt(savBits)} bits`} color={VIZ(7)} />
-          <Readout label="Marcar visitados (BFS)" value={bfsBits < 1e6 ? `${intFmt(bfsBits)} bits` : String.raw`2^{${logN}}\ \text{bits}`} tex={bfsBits >= 1e6} />
+          <Readout label={en ? "Calls made" : "Llamadas hechas"} value={`${intFmt(f.calls)} ${en ? 'of' : 'de'} ${intFmt(totalCalls)}`} />
+          <Readout label={en ? `Stack depth (limit $K + 1 = ${g.K + 1}$)` : `Profundidad de la pila (tope $K + 1 = ${g.K + 1}$)`} value={`${f.stack.length}`} color={VIZ(5)} emphasis />
+          <Readout label={en ? "Maximum depth reached" : "Profundidad máxima alcanzada"} value={`${f.maxDepth}`} />
+          <Readout label={en ? "Bits in full stack" : "Bits de la pila llena"} value={`${g.K + 1} × 3 × ${b} = ${(g.K + 1) * 3 * b}`} />
+          <Readout label={en ? "Answer" : "Respuesta"} value={s === frames.length - 1 ? (answer ? (en ? 'reachable' : 'alcanzable') : (en ? 'unreachable' : 'inalcanzable')) : '…'} />
+          <Readout label={`Savitch ${en ? 'with' : 'con'} $N = 2^{${logN}}$`} value={`${intFmt(savBits)} bits`} color={VIZ(7)} />
+          <Readout label={en ? "Mark visited (BFS)" : "Marcar visitados (BFS)"} value={bfsBits < 1e6 ? `${intFmt(bfsBits)} bits` : String.raw`2^{${logN}}\ \text{bits}`} tex={bfsBits >= 1e6} />
           <Readout label="BFS / Savitch" value={ratio < 1e4 ? `${ratio >= 100 ? intFmt(ratio) : ratio >= 1 ? ratio.toFixed(1) : ratio.toFixed(2)} ×` : sciTex(ratio)} tex={ratio >= 1e4} />
-          <Readout label="Gana en memoria" value={ratio > 1 ? 'Savitch' : 'BFS'} />
+          <Readout label={en ? "Uses less memory" : "Gana en memoria"} value={ratio > 1 ? 'Savitch' : 'BFS'} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: twoCol ? `${GW}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
-          <svg width={GW} height={GH} role="img" aria-label="Grafo de configuraciones dirigido con la llamada en curso: u, v y el punto medio w" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={GW} height={GH} role="img" aria-label={en ? "Directed configuration graph with current call: u, v and midpoint w" : "Grafo de configuraciones dirigido con la llamada en curso: u, v y el punto medio w"} style={{ display: 'block', maxWidth: '100%' }}>
             <defs>
               <marker id={`${uid}n`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                 <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ink-3)" />
@@ -261,27 +276,27 @@ export default function SavitchRecursion() {
             {edgeEls}
             {nodeEls}
           </svg>
-          <svg width={SW} height={SH} role="img" aria-label="Pila de llamadas: una casilla por nivel con los registros u, v y w en binario" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={SW} height={SH} role="img" aria-label={en ? "Call stack: one slot per level with binary registers u, v and w" : "Pila de llamadas: una casilla por nivel con los registros u, v y w en binario"} style={{ display: 'block', maxWidth: '100%' }}>
             <text x={0} y={12} style={{ font: '650 11.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
-              {`Pila: ${g.K + 1} casillas de ${narrow ? '' : 'tres registros de '}${b} bits`}
+              {en ? `Stack: ${g.K + 1} slots of ${narrow ? '' : 'three registers of '}${b} bits` : `Pila: ${g.K + 1} casillas de ${narrow ? '' : 'tres registros de '}${b} bits`}
             </text>
             {stackRows}
           </svg>
         </div>
         <Legend
           items={[
-            { label: 'origen $u$ de la llamada', color: VIZ(1), kind: 'dot' },
-            { label: 'destino $v$', color: VIZ(2), kind: 'dot' },
-            { label: 'punto medio $w$ en prueba', color: VIZ(5), kind: 'dash' },
-            { label: 'arista que confirma el caso base', color: VIZ(6), kind: 'line' },
-            { label: 'arista que falta', color: VIZ(8), kind: 'dash' },
+            { label: en ? 'call source $u$' : 'origen $u$ de la llamada', color: VIZ(1), kind: 'dot' },
+            { label: en ? 'target $v$' : 'destino $v$', color: VIZ(2), kind: 'dot' },
+            { label: en ? 'midpoint $w$ being tested' : 'punto medio $w$ en prueba', color: VIZ(5), kind: 'dash' },
+            { label: en ? 'edge confirming base case' : 'arista que confirma el caso base', color: VIZ(6), kind: 'line' },
+            { label: en ? 'missing edge' : 'arista que falta', color: VIZ(8), kind: 'dash' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }}>
           <Player stepper={stepper} label={(st) => `${st + 1} / ${frames.length}`} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '4.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
-          <RichText text={explain(f, g, answer, s === frames.length - 1)} />
+          <RichText text={explain(f, g, answer, s === frames.length - 1, en)} />
         </div>
       </div>
     </Widget>

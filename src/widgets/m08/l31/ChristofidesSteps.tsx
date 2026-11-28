@@ -36,7 +36,8 @@ function build(p: Preset, n: number, seed: number): Pt[] {
 
 const fmt = (x: number) => x.toFixed(1);
 
-export default function ChristofidesSteps() {
+export default function ChristofidesSteps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('azar');
   const [n, setN] = useState(9);
   const [seed, setSeed] = useState(3);
@@ -71,19 +72,19 @@ export default function ChristofidesSteps() {
     const pair = matching.map(([a, b]) => `${LET[a]}${LET[b]}`).join(', ');
     switch (s) {
       case 0:
-        return `${n} ciudades con distancia euclídea (cumple la desigualdad triangular). Arrastra cualquiera y observa cómo se recalcula todo. Se quiere un ciclo que pase por todas con longitud mínima; el óptimo exacto, calculado con Held-Karp, mide $${fmt(run.optLen)}$.`;
+        return en ? `${n} cities with Euclidean distance (satisfying the triangle inequality). Drag any city to recompute everything. The goal is a minimum-length tour through all cities; the exact optimum, computed with Held–Karp, is $${fmt(run.optLen)}$.` : `${n} ciudades con distancia euclídea (cumple la desigualdad triangular). Arrastra cualquiera y observa cómo se recalcula todo. Se quiere un ciclo que pase por todas con longitud mínima; el óptimo exacto, calculado con Held-Karp, mide $${fmt(run.optLen)}$.`;
       case 1:
-        return `**Paso 1.** Árbol generador mínimo $T$, de longitud $${fmt(run.treeLen)}$. Quitando una arista a un ciclo hamiltoniano óptimo queda un árbol generador, así que $w(T) \\le \\mathrm{OPT}$: aquí $${fmt(run.treeLen)} \\le ${fmt(run.optLen)}$. Es la primera cota inferior.`;
+        return en ? `**Step 1.** Minimum spanning tree $T$, of length $${fmt(run.treeLen)}$. Removing an edge from an optimal Hamiltonian cycle leaves a spanning tree, so $w(T) \\le \\mathrm{OPT}$: here $${fmt(run.treeLen)} \\le ${fmt(run.optLen)}$. This is the first lower bound.` : `**Paso 1.** Árbol generador mínimo $T$, de longitud $${fmt(run.treeLen)}$. Quitando una arista a un ciclo hamiltoniano óptimo queda un árbol generador, así que $w(T) \\le \\mathrm{OPT}$: aquí $${fmt(run.treeLen)} \\le ${fmt(run.optLen)}$. Es la primera cota inferior.`;
       case 2:
-        return `**Paso 2.** Los vértices de grado impar de $T$ son ${odd.map((v) => LET[v]).join(', ')}: ${odd.length} en total. Siempre hay un número par (lema del apretón de manos) y por eso se pueden emparejar. Sin arreglarlos, $T$ no admite un circuito euleriano.`;
+        return en ? `**Step 2.** The odd-degree vertices of $T$ are ${odd.map((v) => LET[v]).join(', ')}: ${odd.length} total. There are always an even number (handshake lemma), so they can be matched. Without fixing them, $T$ has no Eulerian circuit.` : `**Paso 2.** Los vértices de grado impar de $T$ son ${odd.map((v) => LET[v]).join(', ')}: ${odd.length} en total. Siempre hay un número par (lema del apretón de manos) y por eso se pueden emparejar. Sin arreglarlos, $T$ no admite un circuito euleriano.`;
       case 3:
-        return `**Paso 3.** Emparejamiento perfecto de peso mínimo $M$ entre ellos: ${pair}, con $w(M) = ${fmt(run.matchLen)}$. El ciclo óptimo, atajado a esos ${odd.length} vértices, se parte en dos emparejamientos perfectos alternos y el mejor pesa como mucho la mitad: $w(M) \\le \\mathrm{OPT}/2 = ${fmt(run.optLen / 2)}$. Aquí $w(M)/\\mathrm{OPT} = ${(run.matchLen / run.optLen).toFixed(3)}$.`;
+        return en ? `**Step 3.** A minimum-weight perfect matching $M$ among them: ${pair}, with $w(M) = ${fmt(run.matchLen)}$. Shortcutting the optimal tour to those ${odd.length} vertices gives two alternating perfect matchings; the better weighs at most half: $w(M) \\le \\mathrm{OPT}/2 = ${fmt(run.optLen / 2)}$. Here $w(M)/\\mathrm{OPT} = ${(run.matchLen / run.optLen).toFixed(3)}$.` : `**Paso 3.** Emparejamiento perfecto de peso mínimo $M$ entre ellos: ${pair}, con $w(M) = ${fmt(run.matchLen)}$. El ciclo óptimo, atajado a esos ${odd.length} vértices, se parte en dos emparejamientos perfectos alternos y el mejor pesa como mucho la mitad: $w(M) \\le \\mathrm{OPT}/2 = ${fmt(run.optLen / 2)}$. Aquí $w(M)/\\mathrm{OPT} = ${(run.matchLen / run.optLen).toFixed(3)}$.`;
       case 4:
-        return `**Paso 4.** $T + M$ es un multigrafo conexo con todos los grados pares, y tiene un circuito euleriano de longitud $w(T) + w(M) = ${fmt(run.treeLen + run.matchLen)}$ (Hierholzer): ${euler.map((v) => LET[v]).join(' → ')}. Pasa por algunas ciudades más de una vez.`;
+        return en ? `**Step 4.** $T + M$ is a connected multigraph with all degrees even and an Eulerian circuit of length $w(T) + w(M) = ${fmt(run.treeLen + run.matchLen)}$ (Hierholzer): ${euler.map((v) => LET[v]).join(' → ')}. Some cities are visited more than once.` : `**Paso 4.** $T + M$ es un multigrafo conexo con todos los grados pares, y tiene un circuito euleriano de longitud $w(T) + w(M) = ${fmt(run.treeLen + run.matchLen)}$ (Hierholzer): ${euler.map((v) => LET[v]).join(' → ')}. Pasa por algunas ciudades más de una vez.`;
       case 5:
-        return `**Paso 5.** Se recorre el circuito y se salta toda ciudad ya visitada. Por la desigualdad triangular, cada atajo no alarga (trazos discontinuos): el ciclo hamiltoniano ${tour.map((v) => LET[v]).join(' → ')} mide $${fmt(run.tourLen)} \\le ${fmt(run.treeLen + run.matchLen)}$.`;
+        return en ? `**Step 5.** Traverse the circuit and skip every previously visited city. By the triangle inequality, each shortcut cannot increase length (dashed lines): Hamiltonian tour ${tour.map((v) => LET[v]).join(' → ')} has length $${fmt(run.tourLen)} \\le ${fmt(run.treeLen + run.matchLen)}$.` : `**Paso 5.** Se recorre el circuito y se salta toda ciudad ya visitada. Por la desigualdad triangular, cada atajo no alarga (trazos discontinuos): el ciclo hamiltoniano ${tour.map((v) => LET[v]).join(' → ')} mide $${fmt(run.tourLen)} \\le ${fmt(run.treeLen + run.matchLen)}$.`;
       default:
-        return `Christofides: $${fmt(run.tourLen)}$, es decir, $${ratioC.toFixed(3)}\\,\\mathrm{OPT}$, por debajo de $\\tfrac32\\,\\mathrm{OPT} = ${fmt(1.5 * run.optLen)}$. El árbol doblado (activa la comparación) da $${fmt(run.doubledLen)}$, o $${ratioD.toFixed(3)}\\,\\mathrm{OPT}$, con garantía 2. Arrastra ciudades para buscar el peor cociente que consigas: ni este ni el otro superan su cota.`;
+        return en ? `Christofides: $${fmt(run.tourLen)}$, or $${ratioC.toFixed(3)}\\,\\mathrm{OPT}$, below $\\tfrac32\\,\\mathrm{OPT} = ${fmt(1.5 * run.optLen)}$. The doubled tree (enable comparison) gives $${fmt(run.doubledLen)}$, or $${ratioD.toFixed(3)}\\,\\mathrm{OPT}$, with guarantee 2. Drag cities to seek the worst ratio: neither exceeds its bound.` : `Christofides: $${fmt(run.tourLen)}$, es decir, $${ratioC.toFixed(3)}\\,\\mathrm{OPT}$, por debajo de $\\tfrac32\\,\\mathrm{OPT} = ${fmt(1.5 * run.optLen)}$. El árbol doblado (activa la comparación) da $${fmt(run.doubledLen)}$, o $${ratioD.toFixed(3)}\\,\\mathrm{OPT}$, con garantía 2. Arrastra ciudades para buscar el peor cociente que consigas: ni este ni el otro superan su cota.`;
     }
   })();
 
@@ -91,38 +92,39 @@ export default function ChristofidesSteps() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra las ciudades; avanza por los pasos. En «óptimo» activa la comparación con el árbol doblado y busca el peor cociente."
+      hint={en ? "Drag the cities and advance through the steps. At “optimum”, enable comparison with the doubled tree and look for the worst ratio." : "Arrastra las ciudades; avanza por los pasos. En «óptimo» activa la comparación con el árbol doblado y busca el peor cociente."}
       controls={
         <>
           <Segmented<Preset>
-            label="Ciudades"
+            label={en ? "Cities" : "Ciudades"}
             value={preset}
             onChange={(p) => load(p, n, seed)}
             options={[
-              { value: 'azar', label: 'Al azar' },
-              { value: 'circulo', label: 'Círculo' },
-              { value: 'grupos', label: 'Dos grupos' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
+              { value: 'circulo', label: en ? 'Circle' : 'Círculo' },
+              { value: 'grupos', label: en ? 'Two clusters' : 'Dos grupos' },
             ]}
           />
-          <Slider label="Número de ciudades $n$" value={n} min={5} max={11} step={1} onChange={(k) => load(preset, k)} format={(v) => String(v)} />
-          <Button onClick={() => load('azar', n, seed + 1)}>Otra instancia</Button>
-          <Toggle label="Comparar con el árbol doblado" checked={showDoubled} onChange={setShowDoubled} color={VIZ(7)} />
+          <Slider label={en ? "Number of cities $n$" : "Número de ciudades $n$"} value={n} min={5} max={11} step={1} onChange={(k) => load(preset, k)} format={(v) => String(v)} />
+          <Button onClick={() => load('azar', n, seed + 1)}>{en ? 'Another instance' : 'Otra instancia'}</Button>
+          <Toggle label={en ? "Compare with doubled tree" : "Comparar con el árbol doblado"} checked={showDoubled} onChange={setShowDoubled} color={VIZ(7)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$w(T)$ frente a OPT" value={s >= 1 ? `${fmt(run.treeLen)} ≤ ${fmt(run.optLen)}` : '·'} color={VIZ(1)} />
-          <Readout label="$w(M) / \mathrm{OPT}$ (cota ½)" value={s >= 3 ? (run.matchLen / run.optLen).toFixed(3) : '·'} color={VIZ(2)} />
+          <Readout label={en ? "$w(T)$ versus OPT" : "$w(T)$ frente a OPT"} value={s >= 1 ? `${fmt(run.treeLen)} ≤ ${fmt(run.optLen)}` : '·'} color={VIZ(1)} />
+          <Readout label={en ? "$w(M) / \\mathrm{OPT}$ (bound ½)" : "$w(M) / \\mathrm{OPT}$ (cota ½)"} value={s >= 3 ? (run.matchLen / run.optLen).toFixed(3) : '·'} color={VIZ(2)} />
           <Readout label="Christofides" value={s >= 5 ? fmt(run.tourLen) : '·'} color={VIZ(5)} emphasis />
-          <Readout label="Christofides / OPT (cota 1.5)" value={s >= 5 ? ratioC.toFixed(3) : '·'} />
-          <Readout label="Árbol doblado / OPT (cota 2)" value={s >= 5 ? ratioD.toFixed(3) : '·'} color={VIZ(7)} />
-          <Readout label="Óptimo (Held-Karp)" value={fmt(run.optLen)} color="var(--ink-2)" />
+          <Readout label={en ? "Christofides / OPT (bound 1.5)" : "Christofides / OPT (cota 1.5)"} value={s >= 5 ? ratioC.toFixed(3) : '·'} />
+          <Readout label={en ? "Doubled tree / OPT (bound 2)" : "Árbol doblado / OPT (cota 2)"} value={s >= 5 ? ratioD.toFixed(3) : '·'} color={VIZ(7)} />
+          <Readout label={en ? "Optimum (Held–Karp)" : "Óptimo (Held-Karp)"} value={fmt(run.optLen)} color="var(--ink-2)" />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={[0, TSP_W]} y={[0, TSP_H]} grid={false} ticks={false} axes={false} ariaLabel="Ciudades en el plano con las etapas del algoritmo de Christofides">
+        <Plot x={[0, TSP_W]} y={[0, TSP_H]} grid={false} ticks={false} axes={false} ariaLabel={en ? "Cities in the plane with the stages of Christofides’ algorithm" : "Ciudades en el plano con las etapas del algoritmo de Christofides"}>
           <Layer>
             {({ sx, sy }) => {
               const P = (i: number): [number, number] => [px(sx(pts[i][0])), px(sy(pts[i][1]))];
@@ -201,20 +203,20 @@ export default function ChristofidesSteps() {
             }}
           </Layer>
           {pts.map((p, i) => (
-            <Draggable key={i} value={p} onChange={(v) => move(i, v)} constrain={clampTo} color={s >= 2 && s <= 3 && odd.includes(i) ? VIZ(2) : 'var(--ink)'} r={5.5} name={`ciudad ${label(i)}`} />
+            <Draggable key={i} value={p} onChange={(v) => move(i, v)} constrain={clampTo} color={s >= 2 && s <= 3 && odd.includes(i) ? VIZ(2) : 'var(--ink)'} r={5.5} name={`${en ? 'city' : 'ciudad'} ${label(i)}`} />
           ))}
         </Plot>
         <Legend
           items={[
-            { label: 'árbol generador mínimo', color: VIZ(1), kind: 'line' },
-            { label: 'grado impar y emparejamiento', color: VIZ(2), kind: 'line' },
-            { label: 'ciclo de Christofides', color: VIZ(5), kind: 'line' },
-            { label: 'óptimo', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'árbol doblado', color: VIZ(7), kind: 'dash' },
+            { label: en ? 'minimum spanning tree' : 'árbol generador mínimo', color: VIZ(1), kind: 'line' },
+            { label: en ? 'odd degree and matching' : 'grado impar y emparejamiento', color: VIZ(2), kind: 'line' },
+            { label: en ? 'Christofides tour' : 'ciclo de Christofides', color: VIZ(5), kind: 'line' },
+            { label: en ? 'optimum' : 'óptimo', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'doubled tree' : 'árbol doblado', color: VIZ(7), kind: 'dash' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }}>
-          <Player stepper={stepper} label={(k) => STEPS[k]} />
+          <Player locale={locale} stepper={stepper} label={(k) => en ? ['cities', 'spanning tree', 'odd degrees', 'matching', 'Eulerian circuit', 'shortcuts', 'optimum'][k] : STEPS[k]} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '7.2em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={explain} />

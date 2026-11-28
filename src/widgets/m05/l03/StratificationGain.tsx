@@ -143,7 +143,8 @@ function simulate(c: Cfg, pop: Pop, th: Theory, n: number, seed: number): Sim {
   return { srs, prop, ney, se: [Math.sqrt(varOf(srs)), Math.sqrt(varOf(prop)), Math.sqrt(varOf(ney))] };
 }
 
-export default function StratificationGain() {
+export default function StratificationGain({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState<PresetKey>('base');
   const [cfg, setCfg] = useState<Cfg>(PRESETS.base);
@@ -190,7 +191,7 @@ export default function StratificationGain() {
   /* ---------- panel B: afijación (barras apiladas) ---------- */
   const barW = wA - mA.l - mA.r;
   const allocRows: { label: string; alloc: number[] }[] = [
-    { label: 'Proporcional', alloc: th.nProp },
+    { label: en ? 'Proportional' : 'Proporcional', alloc: th.nProp },
     { label: 'Neyman', alloc: th.nNey },
   ];
 
@@ -210,56 +211,56 @@ export default function StratificationGain() {
   /* ---------- panel D: descomposición de la varianza ---------- */
   const T = th.within + th.between;
   const segs = [
-    { label: 'queda con Neyman', v: th.sbar2, color: C_NEY },
-    { label: 'Neyman sobre proporcional', v: Math.max(0, th.within - th.sbar2), color: C_EXTRA },
-    { label: 'entre estratos', v: th.between, color: C_PROP },
+    { label: en ? 'remains with Neyman' : 'queda con Neyman', v: th.sbar2, color: C_NEY },
+    { label: en ? 'Neyman over proportional' : 'Neyman sobre proporcional', v: Math.max(0, th.within - th.sbar2), color: C_EXTRA },
+    { label: en ? 'between strata' : 'entre estratos', v: th.between, color: C_PROP },
   ];
   let acc = 0;
 
   const callout =
     gainNey < 1.15
-      ? 'Los estratos son casi idénticos: estratificar no gana nada. Es un diseño correcto pero inútil.'
+      ? (en ? 'Strata are nearly identical: stratification gains nothing. The design is correct but unhelpful.' : 'Los estratos son casi idénticos: estratificar no gana nada. Es un diseño correcto pero inútil.')
       : th.between > 3 * Math.max(0, th.within - th.sbar2) && th.between > 0.3 * T
-        ? 'Casi toda la ganancia viene de que las medias difieren entre estratos: la afijación proporcional ya la captura y Neyman añade poco.'
+        ? (en ? 'Almost all the gain comes from differing stratum means: proportional allocation already captures it and Neyman adds little.' : 'Casi toda la ganancia viene de que las medias difieren entre estratos: la afijación proporcional ya la captura y Neyman añade poco.')
         : th.within - th.sbar2 > th.between
-          ? 'Las medias apenas difieren, pero las desviaciones sí: la proporcional no gana casi nada y toda la ganancia es de la afijación de Neyman.'
-          : 'Hay ganancia por las dos vías: medias distintas (la recoge cualquier afijación proporcional) y desviaciones distintas (solo Neyman).';
+          ? (en ? 'Means barely differ but deviations do: proportional allocation gains little and Neyman supplies the gain.' : 'Las medias apenas difieren, pero las desviaciones sí: la proporcional no gana casi nada y toda la ganancia es de la afijación de Neyman.')
+          : (en ? 'Both sources contribute: differing means (captured by proportional allocation) and differing deviations (only Neyman).' : 'Hay ganancia por las dos vías: medias distintas (la recoge cualquier afijación proporcional) y desviaciones distintas (solo Neyman).');
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Compara las cuatro poblaciones de partida. En «Solo desviaciones» la proporcional no gana nada y Neyman sí. Luego mueve $S_3$ en el preset base: observa cómo se reparte el presupuesto."
+      hint={en ? 'Compare the four starting populations. With only deviations, proportional allocation gains nothing but Neyman does. Then move $S_3$ in the base preset and watch the budget allocation.' : 'Compara las cuatro poblaciones de partida. En «Solo desviaciones» la proporcional no gana nada y Neyman sí. Luego mueve $S_3$ en el preset base: observa cómo se reparte el presupuesto.'}
       controls={
         <>
           <Segmented
-            label="Población de partida"
+            label={en ? 'Starting population' : 'Población de partida'}
             value={preset}
             options={[
               { value: 'base', label: 'Base' },
-              { value: 'iguales', label: 'Estratos iguales' },
-              { value: 'medias', label: 'Solo medias' },
-              { value: 'desv', label: 'Solo desviaciones' },
+              { value: 'iguales', label: en ? 'Equal strata' : 'Estratos iguales' },
+              { value: 'medias', label: en ? 'Means only' : 'Solo medias' },
+              { value: 'desv', label: en ? 'Deviations only' : 'Solo desviaciones' },
             ]}
             onChange={choose}
           />
-          <Slider label="Presupuesto $n$" value={n} min={20} max={600} step={5} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? 'Budget $n$' : 'Presupuesto $n$'} value={n} min={20} max={600} step={5} onChange={setN} format={(v) => String(v)} />
           {[0, 1, 2].map((h) => (
-            <ControlGroup key={h} title={`Estrato ${h + 1}`}>
+            <ControlGroup key={h} title={`${en ? 'Stratum' : 'Estrato'} ${h + 1}`}>
               <Slider label={`$N_${h + 1}$`} value={cfg.Nh[h]} min={100} max={2000} step={50} onChange={(v) => setField('Nh', h, v)} format={(v) => String(v)} color={STRATA_COLORS[h]} />
               <Slider label={`$\\mu_${h + 1}$`} value={cfg.mu[h]} min={0} max={100} step={1} onChange={(v) => setField('mu', h, v)} format={(v) => String(v)} color={STRATA_COLORS[h]} />
               <Slider label={`$S_${h + 1}$`} value={cfg.S[h]} min={1} max={60} step={1} onChange={(v) => setField('S', h, v)} format={(v) => String(v)} color={STRATA_COLORS[h]} />
             </ControlGroup>
           ))}
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras 2000 muestras</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another 2000 samples' : 'Otras 2000 muestras'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error típico MAS (teoría y simulación)" value={`${sig(seT[0])} y ${sig(sim.se[0])}`} color={C_SRS} />
-          <Readout label="Error típico proporcional (teoría y simulación)" value={`${sig(seT[1])} y ${sig(sim.se[1])}`} color={C_PROP} />
-          <Readout label="Error típico Neyman (teoría y simulación)" value={`${sig(seT[2])} y ${sig(sim.se[2])}`} color={C_NEY} emphasis />
-          <Readout label="Ganancia en varianza: proporcional y Neyman" value={`${num(gainProp, 2)}× y ${num(gainNey, 2)}×`} />
+          <Readout label={en ? 'SRS standard error (theory and simulation)' : 'Error típico MAS (teoría y simulación)'} value={`${sig(seT[0])} ${en ? 'and' : 'y'} ${sig(sim.se[0])}`} color={C_SRS} />
+          <Readout label={en ? 'Proportional standard error (theory and simulation)' : 'Error típico proporcional (teoría y simulación)'} value={`${sig(seT[1])} ${en ? 'and' : 'y'} ${sig(sim.se[1])}`} color={C_PROP} />
+          <Readout label={en ? 'Neyman standard error (theory and simulation)' : 'Error típico Neyman (teoría y simulación)'} value={`${sig(seT[2])} ${en ? 'and' : 'y'} ${sig(sim.se[2])}`} color={C_NEY} emphasis />
+          <Readout label={en ? 'Variance gain: proportional and Neyman' : 'Ganancia en varianza: proporcional y Neyman'} value={`${num(gainProp, 2)}× ${en ? 'and' : 'y'} ${num(gainNey, 2)}×`} />
           <Callout tone="info">
             <RichText text={callout} />
           </Callout>
@@ -269,10 +270,10 @@ export default function StratificationGain() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Los tres estratos: media, $\pm S_h$ y una muestra de sus unidades" />
+            <RichText text={en ? 'The three strata: mean, $\\pm S_h$ and a sample of units' : 'Los tres estratos: media, $\\pm S_h$ y una muestra de sus unidades'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={(v) => v} xTicks={linearTicks(ymin - padA, ymaxP + padA, narrow ? 4 : 6)} yTicks={[]} xLabel="valor de y" ariaLabel="Distribución de la variable en cada estrato">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={(v) => v} xTicks={linearTicks(ymin - padA, ymaxP + padA, narrow ? 4 : 6)} yTicks={[]} xLabel={en ? 'value of y' : 'valor de y'} ariaLabel={en ? 'Distribution of the variable in each stratum' : 'Distribución de la variable en cada estrato'}>
               {[0, 1, 2].map((h) => {
                 const yc = mA.t + h * rowA + 31;
                 const lo2 = cfg.mu[h] - cfg.S[h];
@@ -286,7 +287,7 @@ export default function StratificationGain() {
                     ))}
                     <line x1={sxA(cfg.mu[h])} x2={sxA(cfg.mu[h])} y1={yc - 12} y2={yc + 12} stroke={STRATA_COLORS[h]} strokeWidth={2.4} />
                     <SvgText x={mA.l + 2} y={yc - 17} size={10} color="var(--ink-2)">
-                      {`estrato ${h + 1}: ${num(100 * th.W[h], 0)} % de la población`}
+                      {`${en ? 'stratum' : 'estrato'} ${h + 1}: ${num(100 * th.W[h], 0)} % ${en ? 'of population' : 'de la población'}`}
                     </SvgText>
                   </g>
                 );
@@ -294,9 +295,9 @@ export default function StratificationGain() {
             </Frame>
           </div>
           <div style={panelTitle}>
-            <RichText text="Reparto del presupuesto $n_h$" />
+            <RichText text={en ? 'Budget allocation $n_h$' : 'Reparto del presupuesto $n_h$'} />
           </div>
-          <svg viewBox={`0 0 ${wA} ${2 * 42 + 4}`} width={wA} height={2 * 42 + 4} role="img" aria-label="Reparto de la muestra entre estratos con cada afijación" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wA} ${2 * 42 + 4}`} width={wA} height={2 * 42 + 4} role="img" aria-label={en ? 'Sample allocation among strata for each method' : 'Reparto de la muestra entre estratos con cada afijación'} style={{ display: 'block', maxWidth: '100%' }}>
             {allocRows.map((r, i) => {
               let x = mA.l;
               const y = 15 + i * 42;
@@ -328,10 +329,10 @@ export default function StratificationGain() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distribución de la media estimada en 2000 muestras" />
+            <RichText text={en ? 'Distribution of estimated mean in 2000 samples' : 'Distribución de la media estimada en 2000 muestras'} />
           </div>
           <div ref={refC} style={{ minWidth: 0 }}>
-            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel="estimación de la media poblacional" ariaLabel="Distribución del estimador con cada diseño">
+            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={en ? 'estimated population mean' : 'estimación de la media poblacional'} ariaLabel={en ? 'Estimator distribution under each design' : 'Distribución del estimador con cada diseño'}>
               {[0, 1, 2].map((d) => (
                 <g key={d}>
                   <path d={paths[d].area} fill={dCol[d]} opacity={d === 0 ? 0.12 : 0.2} />
@@ -343,16 +344,16 @@ export default function StratificationGain() {
           </div>
           <Legend
             items={[
-              { label: 'MAS', color: C_SRS, kind: 'line' },
-              { label: 'estratificado proporcional', color: C_PROP, kind: 'line' },
-              { label: 'estratificado de Neyman', color: C_NEY, kind: 'line' },
-              { label: 'media poblacional', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'SRS' : 'MAS', color: C_SRS, kind: 'line' },
+              { label: en ? 'proportional stratified' : 'estratificado proporcional', color: C_PROP, kind: 'line' },
+              { label: en ? 'Neyman stratified' : 'estratificado de Neyman', color: C_NEY, kind: 'line' },
+              { label: en ? 'population mean' : 'media poblacional', color: 'var(--ink)', kind: 'line' },
             ]}
           />
           <div style={panelTitle}>
-            <RichText text={`Varianza del MAS (por unidad de $n$), de dónde se gana: $S^2 \\approx ${num(T, 0)}$`} />
+            <RichText text={en ? `SRS variance (per unit of $n$), sources of gain: $S^2 \\approx ${num(T, 0)}$` : `Varianza del MAS (por unidad de $n$), de dónde se gana: $S^2 \\approx ${num(T, 0)}$`} />
           </div>
-          <svg viewBox={`0 0 ${wC} 32`} width={wC} height={32} role="img" aria-label="Descomposición de la varianza del MAS" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wC} 32`} width={wC} height={32} role="img" aria-label={en ? 'SRS variance decomposition' : 'Descomposición de la varianza del MAS'} style={{ display: 'block', maxWidth: '100%' }}>
             {segs.map((s, i) => {
               const w = (s.v / T) * (wC - 24);
               const x0 = 12 + (acc / T) * (wC - 24);
@@ -371,9 +372,9 @@ export default function StratificationGain() {
           </svg>
           <Legend
             items={[
-              { label: 'lo que queda con Neyman', color: C_NEY, kind: 'area' },
-              { label: 'lo que gana además Neyman', color: C_EXTRA, kind: 'area' },
-              { label: 'entre estratos: lo gana ya la proporcional', color: C_PROP, kind: 'area' },
+              { label: en ? 'remaining with Neyman' : 'lo que queda con Neyman', color: C_NEY, kind: 'area' },
+              { label: en ? 'additional gain from Neyman' : 'lo que gana además Neyman', color: C_EXTRA, kind: 'area' },
+              { label: en ? 'between strata: already gained by proportional allocation' : 'entre estratos: lo gana ya la proporcional', color: C_PROP, kind: 'area' },
             ]}
           />
         </div>

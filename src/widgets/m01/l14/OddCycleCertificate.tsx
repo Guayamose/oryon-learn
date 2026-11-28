@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Toggle, Readout, Callout, RichText, Legend, Player, useStepper, useWidth } from '@/widgets/kit';
 import { bfsLevelsAll, bipartiteSnaps, edgeGeom, r2, useMix, vname, type Edge, type Graph, type Pt } from './lib';
 
@@ -64,7 +65,9 @@ const PRESETS: Record<PKey, { label: string; pos: Pt[]; edges: Edge[] }> = {
 const COL = ['var(--viz-1)', 'var(--viz-2)'];
 const key = (u: number, v: number) => (u < v ? `${u}-${v}` : `${v}-${u}`);
 
-export default function OddCycleCertificate() {
+export default function OddCycleCertificate({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const noteText = (s: string) => !en ? s : s.replace('Nueva componente: raíz', 'New component: root').replace('Raíz', 'Root').replace('capa', 'level').replace('Sale ', 'Dequeue ').replace('recibe el color contrario', 'receives the opposite color').replace('colores distintos, bien', 'different colors, good').replace('¡mismo color! Las capas', 'same color! Levels').replace('tienen la misma paridad', 'have the same parity').replace('Se sube por el árbol desde', 'Move up the tree from').replace('y desde', 'and from').replace('hasta el primer antecesor común', 'to the first common ancestor').replace('ramas de', 'branches of').replace(' y ', ' and ').replace('aristas.', 'edges.').replace('Ciclo impar de longitud', 'Odd cycle of length').replace('Es el certificado de que no hay 2-coloración.', 'This certifies that there is no 2-coloring.').replace('Todas las aristas unen colores distintos: 2-coloración válida, certificado de bipartición.', 'All edges join different colors: a valid 2-coloring certifies bipartiteness.');
   const [pkey, setPkey] = useState<PKey | 'custom'>('casi');
   const [pos, setPos] = useState<Pt[]>(PRESETS.casi.pos);
   const [edges, setEdges] = useState<Edge[]>(PRESETS.casi.edges);
@@ -161,53 +164,54 @@ export default function OddCycleCertificate() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         load('casi');
         setLayered(false);
       }}
-      hint="Reproduce la coloración paso a paso. Pulsa dos vértices para poner o quitar una arista y ver cómo cambia el certificado."
+      hint={en ? 'Play the coloring step by step. Select two vertices to add or remove an edge and see how the certificate changes.' : 'Reproduce la coloración paso a paso. Pulsa dos vértices para poner o quitar una arista y ver cómo cambia el certificado.'}
       controls={
         <>
           <Select
-            label="Grafo"
+            label={en ? 'Graph' : 'Grafo'}
             value={pkey}
-            options={[...(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: PRESETS[k].label })), ...(pkey === 'custom' ? [{ value: 'custom' as const, label: 'Modificado por ti' }] : [])]}
+            options={[...(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: en ? ({ casi: 'Ladder with a shortcut', rejilla: '3 × 4 grid', cubo: 'Hypercube Q3', petersen: 'Petersen', dos: 'Two components' } as const)[k] : PRESETS[k].label })), ...(pkey === 'custom' ? [{ value: 'custom' as const, label: en ? 'Modified by you' : 'Modificado por ti' }] : [])]}
             onChange={(k) => {
               if (k !== 'custom') load(k);
             }}
           />
           <Select
-            label="Raíz del BFS"
+            label={en ? 'BFS root' : 'Raíz del BFS'}
             value={String(root)}
-            options={pos.map((_, v) => ({ value: String(v), label: `vértice ${vname(v)}` }))}
+            options={pos.map((_, v) => ({ value: String(v), label: `${en ? 'vertex' : 'vértice'} ${vname(v)}` }))}
             onChange={(v) => {
               setRoot(Number(v));
               stepper.reset();
             }}
           />
-          <Toggle label="Disponer por capas BFS" checked={layered} onChange={setLayered} />
+          <Toggle label={en ? 'Arrange by BFS levels' : 'Disponer por capas BFS'} checked={layered} onChange={setLayered} />
         </>
       }
       readouts={
         <>
-          <Readout label="Vértices coloreados" value={`${colored} / ${n}`} />
-          <Readout label="Aristas comprobadas" value={`${s.checked.size} / ${edges.length}`} />
-          {s.cycle.length > 0 && <Readout label="Longitud del ciclo" value={`${s.cycle.length} (impar)`} emphasis />}
+          <Readout label={en ? 'Colored vertices' : 'Vértices coloreados'} value={`${colored} / ${n}`} />
+          <Readout label={en ? 'Edges checked' : 'Aristas comprobadas'} value={`${s.checked.size} / ${edges.length}`} />
+          {s.cycle.length > 0 && <Readout label={en ? 'Cycle length' : 'Longitud del ciclo'} value={`${s.cycle.length} (${en ? 'odd' : 'impar'})`} emphasis />}
           {atEnd && verify.kind === 'cycle' && (
             <Callout tone="warn">
               <RichText
-                text={`**No bipartito.** Certificado: el ciclo ${verify.cyc.map(vname).join('-')}-${vname(verify.cyc[0])}. Comprobación: ${verify.present ? 'sus aristas existen' : 'falta una arista'}, ${verify.distinct ? 'vértices distintos' : 'repite vértices'}, longitud ${verify.len} impar ${verify.ok ? '✓' : '✗'}.`}
+                text={en ? `**Not bipartite.** Certificate: cycle ${verify.cyc.map(vname).join('-')}-${vname(verify.cyc[0])}. Check: ${verify.present ? 'its edges exist' : 'an edge is missing'}, ${verify.distinct ? 'distinct vertices' : 'repeated vertices'}, odd length ${verify.len} ${verify.ok ? '✓' : '✗'}.` : `**No bipartito.** Certificado: el ciclo ${verify.cyc.map(vname).join('-')}-${vname(verify.cyc[0])}. Comprobación: ${verify.present ? 'sus aristas existen' : 'falta una arista'}, ${verify.distinct ? 'vértices distintos' : 'repite vértices'}, longitud ${verify.len} impar ${verify.ok ? '✓' : '✗'}.`}
               />
             </Callout>
           )}
           {atEnd && verify.kind === 'col' && (
             <Callout tone="good">
-              <RichText text={`**Bipartito.** Certificado: A = {${verify.A.map(vname).join(', ')}}, B = {${verify.B.map(vname).join(', ')}}. Comprobación: las ${edges.length} aristas unen A con B ${verify.ok ? '✓' : '✗'}.`} />
+              <RichText text={en ? `**Bipartite.** Certificate: A = {${verify.A.map(vname).join(', ')}}, B = {${verify.B.map(vname).join(', ')}}. Check: all ${edges.length} edges join A to B ${verify.ok ? '✓' : '✗'}.` : `**Bipartito.** Certificado: A = {${verify.A.map(vname).join(', ')}}, B = {${verify.B.map(vname).join(', ')}}. Comprobación: las ${edges.length} aristas unen A con B ${verify.ok ? '✓' : '✗'}.`} />
             </Callout>
           )}
           {pending !== null && (
             <Callout tone="info">
-              <RichText text={`Vértice ${vname(pending)} elegido: pulsa otro para poner o quitar la arista.`} />
+              <RichText text={en ? `Vertex ${vname(pending)} selected: select another to add or remove the edge.` : `Vértice ${vname(pending)} elegido: pulsa otro para poner o quitar la arista.`} />
             </Callout>
           )}
         </>
@@ -215,9 +219,9 @@ export default function OddCycleCertificate() {
     >
       <div ref={wref} style={{ minWidth: 0 }}>
         <div style={{ marginBottom: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => `paso ${k + 1} / ${snaps.length}`} />
+          <Player locale={locale} stepper={stepper} label={(k) => `${en ? 'step' : 'paso'} ${k + 1} / ${snaps.length}`} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Grafo coloreado por capas BFS">
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label={en ? 'Graph colored by BFS levels' : 'Grafo coloreado por capas BFS'}>
           {/* capas: bandas horizontales cuando se dispone por capas */}
           {mix > 0.02 &&
             Array.from({ length: Math.max(...fullLevel) + 1 }, (_, l) => {
@@ -277,7 +281,7 @@ export default function OddCycleCertificate() {
                 style={{ cursor: 'pointer' }}
                 tabIndex={0}
                 role="button"
-                aria-label={`vértice ${vname(v)}${c >= 0 ? `, color ${c ? 'B' : 'A'}` : ''}`}
+                aria-label={`${en ? 'vertex' : 'vértice'} ${vname(v)}${c >= 0 ? `, color ${c ? 'B' : 'A'}` : ''}`}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -293,7 +297,7 @@ export default function OddCycleCertificate() {
                 </text>
                 {v === root && (
                   <text x={p[0]} y={r2(p[1] - R - 6)} textAnchor="middle" style={{ font: `600 ${r2(10 * fs)}px var(--font-sans)`, fill: 'var(--ink-2)', pointerEvents: 'none' }}>
-                    raíz
+                    {en ? 'root' : 'raíz'}
                   </text>
                 )}
               </g>
@@ -301,15 +305,15 @@ export default function OddCycleCertificate() {
           })}
         </svg>
         <div style={{ minHeight: 42, margin: '0.4rem 0 0.3rem', font: '0.86rem var(--font-sans)', color: 'var(--ink)' }}>
-          <RichText text={s.note} />
+          <RichText text={noteText(s.note)} />
         </div>
         <Legend
           items={[
             { label: 'color A', color: COL[0], kind: 'dot' },
             { label: 'color B', color: COL[1], kind: 'dot' },
-            { label: 'arista del árbol BFS', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'ramas hasta el antecesor común', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'arista en conflicto y ciclo impar', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'BFS tree edge' : 'arista del árbol BFS', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? 'paths to the common ancestor' : 'ramas hasta el antecesor común', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'conflicting edge and odd cycle' : 'arista en conflicto y ciclo impar', color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Play, Pencil, Trash2 } from 'lucide-react';
 import { Widget, Button, ControlGroup, Readout, Callout, RichText } from '@/widgets/kit';
@@ -261,7 +262,8 @@ function Badge({ color, children }: { color: string; children: ReactNode }) {
  * cada salida se marca como reproducible o no según la procedencia de lo que leyó (la definición de la lección).
  * «Reiniciar y ejecutar todo» enseña qué resultados no sobreviven a una ejecución limpia.
  */
-export default function HiddenStateNotebook() {
+export default function HiddenStateNotebook({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [s, setS] = useState<NbState>(initial);
 
   const clean = useMemo(() => cleanRun(s), [s]);
@@ -316,30 +318,40 @@ export default function HiddenStateNotebook() {
                 ? 'sin huecos, pero con ediciones'
                 : 'limpia';
 
+  const englishCounts: Record<string, string> = {
+    'sin ejecutar': 'unrun',
+    'de un kernel anterior': 'from a previous kernel',
+    'fuera de orden': 'out of order',
+    incompleta: 'incomplete',
+    'sin huecos, pero con ediciones': 'no gaps, with edits',
+    limpia: 'clean',
+  };
+  const hiddenExecutions = `${gaps} hidden ${gaps === 1 ? 'execution' : 'executions'}`;
+
   const execLabel = (t: number) => {
     const h = s.history[t] as ExecItem;
-    return `[${h.count}] celda ${CELL[h.cellId].label}${s.deleted.includes(h.cellId) ? ' (borrada)' : ''}`;
+    return `[${h.count}] ${en ? 'cell' : 'celda'} ${CELL[h.cellId].label}${s.deleted.includes(h.cellId) ? (en ? " (deleted)" : " (borrada)") : ''}`;
   };
 
   const visibleHistory = s.history.map((h, t) => ({ h, t })).filter(({ t }) => t > lastRestart);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Ejecuta celdas en cualquier orden (▶), cambia el texto de la celda 2 (✎) o borra alguna. Después pulsa «Reiniciar y ejecutar todo»."
+      hint={en ? "Run cells in any order (▶), edit cell 2 (✎), or delete a cell. Then select Restart and run all." : "Ejecuta celdas en cualquier orden (▶), cambia el texto de la celda 2 (✎) o borra alguna. Después pulsa «Reiniciar y ejecutar todo»."}
       onReset={() => setS(initial())}
       controls={
         <>
           <ControlGroup title="Kernel">
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-              <Button onClick={() => setS((p) => restart(p))} title="Vacía la memoria del kernel; las salidas siguen en pantalla">
-                Reiniciar kernel
+              <Button onClick={() => setS((p) => restart(p))} title={en ? "Clear kernel memory while keeping the displayed outputs" : "Vacía la memoria del kernel; las salidas siguen en pantalla"}>
+                {en ? 'Restart kernel' : 'Reiniciar kernel'}
               </Button>
               <Button variant="primary" onClick={() => setS((p) => restartRunAll(p))}>
-                Reiniciar y ejecutar todo
+                {en ? 'Restart and run all' : 'Reiniciar y ejecutar todo'}
               </Button>
               {s.deleted.length > 0 && (
-                <Button onClick={() => setS((p) => ({ ...p, deleted: [] }))}>Restaurar celdas borradas ({s.deleted.length})</Button>
+                <Button onClick={() => setS((p) => ({ ...p, deleted: [] }))}>{en ? 'Restore deleted cells' : 'Restaurar celdas borradas'} ({s.deleted.length})</Button>
               )}
             </div>
           </ControlGroup>
@@ -347,30 +359,30 @@ export default function HiddenStateNotebook() {
       }
       readouts={
         <>
-          <Readout label="Contadores de arriba abajo" value={countsText} />
+          <Readout label={en ? "Counters from top to bottom" : "Contadores de arriba abajo"} value={countsText} />
           <Readout
-            label="Lectura de los contadores"
-            value={countsReading}
+            label={en ? "What the counters show" : "Lectura de los contadores"}
+            value={en ? englishCounts[countsReading] ?? hiddenExecutions : countsReading}
             emphasis={shown.length > 0 && countsReading !== 'limpia' && countsReading !== 'incompleta'}
           />
-          <Readout label="Salidas no reproducibles" value={String(staleCells.length)} color={staleCells.length ? C_STALE : undefined} emphasis={staleCells.length > 0} />
+          <Readout label={en ? "Unreproducible outputs" : "Salidas no reproducibles"} value={String(staleCells.length)} color={staleCells.length ? C_STALE : undefined} emphasis={staleCells.length > 0} />
           {cleanFail ? (
             <Callout tone="warn">
-              <RichText text={`Una ejecución limpia falla en la celda ${CELL[cleanFail].label} (\`${clean.out[cleanFail]!.text}\`): tal como está escrito, el notebook no se puede reproducir.`} />
+              <RichText text={(en ? `A clean run fails in cell ${CELL[cleanFail].label} (\`${clean.out[cleanFail]!.text}\`). Reproducing the notebook as written is impossible.` : `Una ejecución limpia falla en la celda ${CELL[cleanFail].label} (\`${clean.out[cleanFail]!.text}\`): tal como está escrito, el notebook no se puede reproducir.`)} />
             </Callout>
           ) : sameState && staleCells.length === 0 ? (
             <Callout tone="good">
-              <RichText text="El kernel contiene exactamente lo que daría ejecutar el notebook de arriba abajo en un kernel limpio." />
+              <RichText text={en ? "Kernel state matches what a clean run of the notebook from top to bottom would produce." : "El kernel contiene exactamente lo que daría ejecutar el notebook de arriba abajo en un kernel limpio."} />
             </Callout>
           ) : (
             <Callout tone="warn">
               <RichText
                 text={
                   sameState
-                    ? 'Las variables coinciden con una ejecución limpia, pero hay salidas en pantalla que no se reproducirían.'
+                    ? (en ? "The variables match a clean run, while some displayed outputs cannot be reproduced." : "Las variables coinciden con una ejecución limpia, pero hay salidas en pantalla que no se reproducirían.")
                     : Object.keys(s.env).length === 0
-                      ? 'La memoria del kernel está vacía, pero las salidas siguen en pantalla: las produjo un kernel anterior y nada lo indica.'
-                      : 'El kernel guarda un estado que el texto del notebook no produce: estado oculto.'
+                      ? (en ? "Kernel memory is empty. The screen still shows the outputs from a previous kernel with no visible marker." : "La memoria del kernel está vacía, pero las salidas siguen en pantalla: las produjo un kernel anterior y nada lo indica.")
+                      : (en ? "The kernel contains hidden state that the notebook source does not reproduce." : "El kernel guarda un estado que el texto del notebook no produce: estado oculto.")
                 }
               />
             </Callout>
@@ -382,7 +394,7 @@ export default function HiddenStateNotebook() {
         {/* ---------------- el notebook ---------------- */}
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase', margin: '0 0 0.4rem' }}>
-            Notebook (lo que lees)
+            {en ? "Notebook (what you read)" : "Notebook (lo que lees)"}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
             {order.map((id) => {
@@ -436,25 +448,25 @@ export default function HiddenStateNotebook() {
                       </div>
                     )}
                     <div>
-                      {st === 'stale' && <Badge color={C_STALE}>{edited ? 'salida de un texto anterior' : 'no reproducible'}</Badge>}
-                      {edited && st !== 'stale' && <Badge color={C_STALE}>editada sin ejecutar</Badge>}
+                      {st === 'stale' && <Badge color={C_STALE}>{edited ? (en ? "output from earlier text" : "salida de un texto anterior") : (en ? "unreproducible" : "no reproducible")}</Badge>}
+                      {edited && st !== 'stale' && <Badge color={C_STALE}>{en ? "edited and unrun" : "editada sin ejecutar"}</Badge>}
                       {s.before[id] !== undefined && (
                         <Badge color="var(--viz-7)">
-                          antes: <span style={{ fontFamily: 'var(--font-mono)' }}>{s.before[id]}</span>
+                          {en ? 'before' : 'antes'}: <span style={{ fontFamily: 'var(--font-mono)' }}>{s.before[id]}</span>
                         </Badge>
                       )}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: '0.25rem' }}>
-                    <button type="button" style={iconBtn} aria-label={`Ejecutar la celda ${cell.label}`} title="Ejecutar" onClick={() => setS((p) => runCell(p, id))}>
+                    <button type="button" style={iconBtn} aria-label={(en ? `Run cell ${cell.label}` : `Ejecutar la celda ${cell.label}`)} title={en ? "Run" : "Ejecutar"} onClick={() => setS((p) => runCell(p, id))}>
                       <Play size={13} aria-hidden="true" />
                     </button>
                     {cell.versions.length > 1 && (
                       <button
                         type="button"
                         style={iconBtn}
-                        aria-label={`Cambiar el texto de la celda ${cell.label}`}
-                        title="Editar"
+                        aria-label={(en ? `Edit the source of cell ${cell.label}` : `Cambiar el texto de la celda ${cell.label}`)}
+                        title={en ? "Edit" : "Editar"}
                         onClick={() => setS((p) => ({ ...p, version: { ...p.version, [id]: (p.version[id] + 1) % cell.versions.length }, before: {} }))}
                       >
                         <Pencil size={13} aria-hidden="true" />
@@ -463,8 +475,8 @@ export default function HiddenStateNotebook() {
                     <button
                       type="button"
                       style={iconBtn}
-                      aria-label={`Borrar la celda ${cell.label}`}
-                      title="Borrar"
+                      aria-label={(en ? `Delete cell ${cell.label}` : `Borrar la celda ${cell.label}`)}
+                      title={en ? "Delete" : "Borrar"}
                       onClick={() => setS((p) => ({ ...p, deleted: [...p.deleted, id], before: {} }))}
                     >
                       <Trash2 size={13} aria-hidden="true" />
@@ -479,15 +491,15 @@ export default function HiddenStateNotebook() {
         {/* ---------------- el kernel ---------------- */}
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase', margin: '0 0 0.4rem' }}>
-            Kernel (lo que hay en memoria)
+            {en ? "Kernel (what is in memory)" : "Kernel (lo que hay en memoria)"}
           </div>
           <div style={{ border: '1px solid var(--line)', borderRadius: 8, overflow: 'hidden', background: 'var(--surface)' }}>
             <table style={{ display: 'table', width: '100%', margin: 0, borderCollapse: 'collapse', fontSize: '0.78rem', tableLayout: 'fixed' }}>
               <thead>
                 <tr style={{ background: 'var(--surface-2)', color: 'var(--ink-3)', textAlign: 'left' }}>
-                  <th style={{ padding: '0.3rem 0.45rem', fontWeight: 600, width: '24%' }}>nombre</th>
-                  <th style={{ padding: '0.3rem 0.45rem', fontWeight: 600 }}>valor</th>
-                  <th style={{ padding: '0.3rem 0.3rem', fontWeight: 600, width: '23%', textAlign: 'center', whiteSpace: 'nowrap' }}>¿limpio?</th>
+                  <th style={{ padding: '0.3rem 0.45rem', fontWeight: 600, width: '24%' }}>{en ? "name" : "nombre"}</th>
+                  <th style={{ padding: '0.3rem 0.45rem', fontWeight: 600 }}>{en ? "value" : "valor"}</th>
+                  <th style={{ padding: '0.3rem 0.3rem', fontWeight: 600, width: '23%', textAlign: 'center', whiteSpace: 'nowrap' }}>{en ? "clean?" : "¿limpio?"}</th>
                 </tr>
               </thead>
               <tbody>
@@ -502,14 +514,14 @@ export default function HiddenStateNotebook() {
                         {b ? (
                           <>
                             <div style={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>{b.repr}</div>
-                            <div style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>de {execLabel(s.envBy[k])}</div>
+                            <div style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>{en ? 'from' : 'de'} {execLabel(s.envBy[k])}</div>
                           </>
                         ) : (
-                          <span style={{ color: 'var(--ink-3)', fontStyle: 'italic' }}>no existe</span>
+                          <span style={{ color: 'var(--ink-3)', fontStyle: 'italic' }}>{en ? "missing" : "no existe"}</span>
                         )}
                         {!same && (
                           <div style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)' }}>
-                            limpio: <span style={{ fontFamily: 'var(--font-mono)' }}>{c ? c.repr : 'no existe'}</span>
+                            {en ? 'clean' : 'limpio'}: <span style={{ fontFamily: 'var(--font-mono)' }}>{c ? c.repr : en ? 'missing' : 'no existe'}</span>
                           </div>
                         )}
                       </td>
@@ -522,7 +534,7 @@ export default function HiddenStateNotebook() {
                 {names.length === 0 && (
                   <tr>
                     <td colSpan={3} style={{ padding: '0.5rem', color: 'var(--ink-3)', fontStyle: 'italic' }}>
-                      memoria vacía
+                      {en ? 'empty memory' : 'memoria vacía'}
                     </td>
                   </tr>
                 )}
@@ -530,17 +542,17 @@ export default function HiddenStateNotebook() {
             </table>
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase', margin: '0.8rem 0 0.35rem' }}>
-            Historial desde el último arranque
+            {en ? "History since the last restart" : "Historial desde el último arranque"}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
-            {visibleHistory.length === 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>ninguna ejecución</span>}
+            {visibleHistory.length === 0 && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>{en ? "no executions" : "ninguna ejecución"}</span>}
             {visibleHistory.map(({ h, t }) => {
               const e = h as ExecItem;
               const col = fresh[t] ? C_FRESH : C_STALE;
               return (
                 <span
                   key={t}
-                  title={fresh[t] ? 'ejecución fresca' : 'ejecución que no reproduce la ejecución limpia'}
+                  title={fresh[t] ? (en ? "reproducible execution" : "ejecución fresca") : (en ? "execution that differs from a clean run" : "ejecución que no reproduce la ejecución limpia")}
                   style={{
                     fontFamily: 'var(--font-mono)',
                     fontSize: '0.72rem',
@@ -564,7 +576,7 @@ export default function HiddenStateNotebook() {
             </span>
             <span>
               <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_STALE, marginRight: 4, verticalAlign: '-1px' }} />
-              no reproducible
+              {en ? 'unreproducible' : 'no reproducible'}
             </span>
             <span>
               <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_ERR, marginRight: 4, verticalAlign: '-1px' }} />

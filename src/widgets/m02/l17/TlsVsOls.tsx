@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, InfiniteLine, PointMark, Slider, Toggle, Button, Readout, Callout, RichText, Legend, ControlGroup, type Vec2 } from '@/widgets/kit';
 import { makeRng, nf, useMounted } from './lib';
@@ -17,9 +18,9 @@ const SLOPE = 0.8;
 const ICPT = 0.4;
 
 /** Interactivo de m02-l17: mínimos cuadrados ordinarios frente a mínimos cuadrados totales en 2D. */
-export default function TlsVsOls() {
+export default function TlsVsOls({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
 interface Fit {
@@ -57,7 +58,8 @@ function fit(pts: Vec2[]): Fit {
   return { mean: [mx, my], ols: sxx > 0 ? sxy / sxx : NaN, xony: Math.abs(sxy) > 1e-12 ? syy / sxy : NaN, tlsDir: dir, sxx, syy, sxy, s2: Math.max(0, lmin) };
 }
 
-function Inner() {
+function Inner({ locale }: { locale: Locale }) {
+  const en = locale === 'en';
   const [sx, setSx] = useState(0.9);
   const [sy, setSy] = useState(0.9);
   const [seed, setSeed] = useState(3);
@@ -119,56 +121,56 @@ function Inner() {
   };
 
   let note: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (Object.keys(edits).length > 0) note = { tone: 'info', text: 'Has movido puntos: ambas rectas pasan siempre por el centroide. Las dos minimizan sumas de cuadrados, así que un punto alejado de la nube tira de ambas; MCO solo mide su desvío vertical y MCT su distancia a la recta.' };
+  if (Object.keys(edits).length > 0) note = { tone: 'info', text: (en ? "You moved points. Both lines still pass through the centroid. A distant point pulls on both fits. OLS measures its vertical deviation and TLS measures the shortest distance to the line." : 'Has movido puntos: ambas rectas pasan siempre por el centroide. Las dos minimizan sumas de cuadrados, así que un punto alejado de la nube tira de ambas; MCO solo mide su desvío vertical y MCT su distancia a la recta.') };
   else if (sx < 0.05) note = { tone: 'good', text: 'Sin ruido en $x$, MCO es el estimador adecuado: el modelo $y = ax + b + \\varepsilon$ se cumple exactamente.' };
-  else if (Math.abs(sx - sy) < 0.051) note = { tone: 'good', text: 'Con $\\sigma_x = \\sigma_y$ el ruido es isótropo y MCT es consistente; MCO se atenúa hacia 0.' };
-  else if (sx < sy) note = { tone: 'warn', text: 'Con $\\sigma_x < \\sigma_y$, MCT trata el ruido como isótropo y sobrecorrige: su pendiente se pasa. Habría que reescalar los ejes por $\\sigma_y/\\sigma_x$.' };
-  else note = { tone: 'warn', text: 'Con mucho ruido en $x$, la pendiente de MCO se encoge por el factor $\\operatorname{Var}(x)/(\\operatorname{Var}(x) + \\sigma_x^2)$.' };
+  else if (Math.abs(sx - sy) < 0.051) note = { tone: 'good', text: (en ? "With $\\sigma_x = \\sigma_y$, the noise is isotropic and TLS is consistent, while the OLS slope shrinks toward zero." : 'Con $\\sigma_x = \\sigma_y$ el ruido es isótropo y MCT es consistente; MCO se atenúa hacia 0.') };
+  else if (sx < sy) note = { tone: 'warn', text: (en ? "With $\\sigma_x < \\sigma_y$, TLS treats the noise as isotropic and overcorrects the slope. Rescale the axes by $\\sigma_y/\\sigma_x$ first." : 'Con $\\sigma_x < \\sigma_y$, MCT trata el ruido como isótropo y sobrecorrige: su pendiente se pasa. Habría que reescalar los ejes por $\\sigma_y/\\sigma_x$.') };
+  else note = { tone: 'warn', text: (en ? "With substantial noise in $x$, the OLS slope shrinks by the factor $\\operatorname{Var}(x)/(\\operatorname{Var}(x) + \\sigma_x^2)$." : 'Con mucho ruido en $x$, la pendiente de MCO se encoge por el factor $\\operatorname{Var}(x)/(\\operatorname{Var}(x) + \\sigma_x^2)$.') };
 
   const legend = [
-    { label: 'datos', color: 'var(--viz-1)', kind: 'dot' as const },
-    { label: 'MCO (residuos verticales)', color: 'var(--viz-2)', kind: 'line' as const },
-    { label: 'MCT (residuos perpendiculares)', color: 'var(--viz-5)', kind: 'line' as const },
-    ...(showTrue ? [{ label: 'recta verdadera', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-    ...(showXY ? [{ label: 'MCO de x sobre y', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
+    { label: (en ? "data" : 'datos'), color: 'var(--viz-1)', kind: 'dot' as const },
+    { label: (en ? "OLS (vertical residuals)" : 'MCO (residuos verticales)'), color: 'var(--viz-2)', kind: 'line' as const },
+    { label: (en ? "TLS (perpendicular residuals)" : 'MCT (residuos perpendiculares)'), color: 'var(--viz-5)', kind: 'line' as const },
+    ...(showTrue ? [{ label: (en ? "true line" : 'recta verdadera'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+    ...(showXY ? [{ label: (en ? "OLS of x on y" : 'MCO de x sobre y'), color: 'var(--viz-7)', kind: 'dash' as const }] : []),
   ];
 
   return (
-    <Widget
-      hint="Arrastra los puntos o mueve el ruido. Compara las dos rectas y sus residuos."
+    <Widget locale={locale}
+      hint={en ? "Drag the points or adjust the noise. Compare both lines and their residuals." : "Arrastra los puntos o mueve el ruido. Compara las dos rectas y sus residuos."}
       onReset={reset}
       controls={
         <>
-          <ControlGroup title="Ruido">
-            <Slider label="Ruido en $x$: $\sigma_x$" value={sx} min={0} max={1.6} step={0.05} onChange={setSxR} format={(v) => v.toFixed(2)} />
-            <Slider label="Ruido en $y$: $\sigma_y$" value={sy} min={0} max={1.6} step={0.05} onChange={setSyR} format={(v) => v.toFixed(2)} />
+          <ControlGroup title={en ? "Noise" : "Ruido"}>
+            <Slider label={en ? "Noise in $x$: $\\sigma_x$" : "Ruido en $x$: $\\sigma_x$"} value={sx} min={0} max={1.6} step={0.05} onChange={setSxR} format={(v) => v.toFixed(2)} />
+            <Slider label={en ? "Noise in $y$: $\\sigma_y$" : "Ruido en $y$: $\\sigma_y$"} value={sy} min={0} max={1.6} step={0.05} onChange={setSyR} format={(v) => v.toFixed(2)} />
             <Button
               onClick={() => {
                 setSeed(seed + 1);
                 setEdits({});
               }}
             >
-              Nuevas muestras
+              {en ? 'New samples' : 'Nuevas muestras'}
             </Button>
           </ControlGroup>
-          <ControlGroup title="Capas">
-            <Toggle label="Residuos verticales (MCO)" checked={showV} onChange={setShowV} />
-            <Toggle label="Residuos perpendiculares (MCT)" checked={showP} onChange={setShowP} />
-            <Toggle label="Recta verdadera" checked={showTrue} onChange={setShowTrue} />
-            <Toggle label="Regresión de x sobre y" checked={showXY} onChange={setShowXY} />
+          <ControlGroup title={en ? "Layers" : "Capas"}>
+            <Toggle label={en ? "Vertical residuals (OLS)" : "Residuos verticales (MCO)"} checked={showV} onChange={setShowV} />
+            <Toggle label={en ? "Perpendicular residuals (TLS)" : "Residuos perpendiculares (MCT)"} checked={showP} onChange={setShowP} />
+            <Toggle label={en ? "True line" : "Recta verdadera"} checked={showTrue} onChange={setShowTrue} />
+            <Toggle label={en ? "Regression of x on y" : "Regresión de x sobre y"} checked={showXY} onChange={setShowXY} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="pendiente verdadera" value={nf(SLOPE, 3)} />
-          <Readout label="pendiente MCO" value={nf(f.ols, 3)} color="var(--viz-2)" emphasis />
-          <Readout label="pendiente MCT" value={Number.isFinite(tlsSlope) ? nf(tlsSlope, 3) : '∞'} color="var(--viz-5)" emphasis />
-          {showXY && <Readout label="pendiente de x sobre y" value={nf(f.xony, 3)} color="var(--viz-7)" />}
-          <Readout label="atenuación teórica de MCO" value={`× ${nf(atten, 2)}`} />
-          <Readout label="Σ distancias⊥² de MCT, $\sigma_2^2$" value={nf(f.s2, 2)} />
-          <Readout label="Σ distancias⊥² de la recta MCO" value={nf(perpOls, 2)} />
-          <Readout label="Σ residuos verticales² de MCO" value={nf(sseV, 2)} />
+          <Readout label={en ? "true slope" : "pendiente verdadera"} value={nf(SLOPE, 3)} />
+          <Readout label={en ? "OLS slope" : "pendiente MCO"} value={nf(f.ols, 3)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "TLS slope" : "pendiente MCT"} value={Number.isFinite(tlsSlope) ? nf(tlsSlope, 3) : '∞'} color="var(--viz-5)" emphasis />
+          {showXY && <Readout label={en ? "slope of x on y" : "pendiente de x sobre y"} value={nf(f.xony, 3)} color="var(--viz-7)" />}
+          <Readout label={en ? "theoretical OLS attenuation" : "atenuación teórica de MCO"} value={`× ${nf(atten, 2)}`} />
+          <Readout label={en ? "Σ squared perpendicular TLS distances, $\\sigma_2^2$" : "Σ distancias⊥² de MCT, $\\sigma_2^2$"} value={nf(f.s2, 2)} />
+          <Readout label={en ? "Σ squared perpendicular OLS distances" : "Σ distancias⊥² de la recta MCO"} value={nf(perpOls, 2)} />
+          <Readout label={en ? "Σ squared vertical OLS residuals" : "Σ residuos verticales² de MCO"} value={nf(sseV, 2)} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -178,7 +180,7 @@ function Inner() {
       <div style={{ marginBottom: 6 }}>
         <Legend items={legend} />
       </div>
-      <Plot x={[-5, 5]} y={[-4.2, 4.2]} grid axes ariaLabel="Nube de puntos con las rectas de MCO y MCT">
+      <Plot x={[-5, 5]} y={[-4.2, 4.2]} grid axes ariaLabel={en ? "Scatter plot with OLS and TLS lines" : "Nube de puntos con las rectas de MCO y MCT"}>
         {showTrue && <InfiniteLine point={[0, ICPT]} direction={[1, SLOPE]} color="var(--ink-2)" dashed width={1.5} />}
         {showXY && Number.isFinite(f.xony) && <InfiniteLine point={f.mean} direction={[1, f.xony]} color="var(--viz-7)" dashed width={1.5} />}
         {showV &&
@@ -189,11 +191,11 @@ function Inner() {
         <PointMark at={f.mean} color="var(--ink-2)" r={3.5} hollow />
         <Segment from={f.mean} to={[f.mean[0] + 0.9 * normal[0], f.mean[1] + 0.9 * normal[1]]} color="var(--viz-5)" width={1.25} dashed />
         {pts.map((p, i) => (
-          <Draggable key={i} value={p} onChange={(v) => setEdits({ ...edits, [i]: v })} color="var(--viz-1)" r={5.5} name={`punto ${i + 1}`} />
+          <Draggable key={i} value={p} onChange={(v) => setEdits({ ...edits, [i]: v })} color="var(--viz-1)" r={5.5} name={(en ? `point ${i + 1}` : `punto ${i + 1}`)} />
         ))}
       </Plot>
       <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', marginTop: 4 }}>
-        <RichText text="El segmento discontinuo magenta es la normal $\vb{v}_2$ de MCT: el último vector singular de los datos centrados." />
+        <RichText text={en ? "The dashed magenta segment is the TLS normal $\\vb{v}_2$, the last right singular vector of the centered data." : "El segmento discontinuo magenta es la normal $\\vb{v}_2$ de MCT: el último vector singular de los datos centrados."} />
       </div>
     </Widget>
   );

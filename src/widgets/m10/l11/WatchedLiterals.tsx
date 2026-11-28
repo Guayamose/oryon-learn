@@ -45,13 +45,15 @@ function fresh() {
   return { e, visits: r.visits, tally: { wl: r.visits.length, counters: r.counterVisits, moves: r.visits.filter((v) => v.outcome === 'mueve').length, lastUndo: null } as Tally, last: 'Decides x₁ = 1.' };
 }
 
-export default function WatchedLiterals() {
+export default function WatchedLiterals({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"el otro vigilado es verdadero: no hace nada":"the other watched literal is true: no action","mueve la vigilancia":"moves the watch","no hay sustituto: propaga":"no replacement: propagates","no hay sustituto y el otro es falso: conflicto":"no replacement and the other is false: conflict"};
   const init = useRef<ReturnType<typeof fresh> | null>(null);
   if (!init.current) init.current = fresh();
   const [eng, setEng] = useState(init.current.e);
   const [visits, setVisits] = useState<Visit[]>(init.current.visits);
   const [tally, setTally] = useState<Tally>(init.current.tally);
-  const [last, setLast] = useState(init.current.last);
+  const [last, setLast] = useState(tr(init.current.last, 'You decide x₁ = 1.'));
   const [, setTick] = useState(0);
   const narrow = useNarrow();
   const s = eng.s;
@@ -61,7 +63,7 @@ export default function WatchedLiterals() {
     const r = eng.decide(l);
     setVisits(r.visits);
     setTally((t) => ({ wl: t.wl + r.visits.length, counters: t.counters + r.counterVisits, moves: t.moves + r.visits.filter((v) => v.outcome === 'mueve').length, lastUndo: t.lastUndo }));
-    setLast(`Decides ${litName(l)}.`);
+    setLast((locale === 'en' ? `You decide ${litName(l)}.` : `Decides ${litName(l)}.`));
     setTick((x) => x + 1);
   };
   const undo = () => {
@@ -71,7 +73,7 @@ export default function WatchedLiterals() {
     const same = before === JSON.stringify(eng.s.watch);
     setVisits([]);
     setTally((t) => ({ ...t, counters: t.counters + c, lastUndo: c }));
-    setLast(`Deshaces el último nivel: ${same ? 'ninguna vigilancia cambia' : 'cambian vigilancias'} y no se visita ninguna cláusula; con contadores habría que actualizar ${c} apariciones.`);
+    setLast((locale === 'en' ? `You undo the last level: ${same ? 'no watch changes' : 'watches change'} and no clause is visited; counters would update ${c} occurrences.` : `Deshaces el último nivel: ${same ? 'ninguna vigilancia cambia' : 'cambian vigilancias'} y no se visita ninguna cláusula; con contadores habría que actualizar ${c} apariciones.`));
     setTick((x) => x + 1);
   };
   const reset = () => {
@@ -79,7 +81,7 @@ export default function WatchedLiterals() {
     setEng(f.e);
     setVisits(f.visits);
     setTally(f.tally);
-    setLast(f.last);
+    setLast(tr(f.last, 'You decide x₁ = 1.'));
   };
 
   const visitedBy = new Map<number, Visit[]>();
@@ -115,13 +117,13 @@ export default function WatchedLiterals() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Decide literales con los botones y deshaz niveles. Solo se visitan las cláusulas marcadas a la izquierda."
+      hint={tr("Decide literales con los botones y deshaz niveles. Solo se visitan las cláusulas marcadas a la izquierda.", "Decide literals with the buttons and undo levels. Only clauses marked on the left are visited.")}
       controls={
         <>
-          <div style={{ font: '600 13px var(--font-sans)', color: 'var(--ink-2)' }}>Decide un literal</div>
+          <div style={{ font: '600 13px var(--font-sans)', color: 'var(--ink-2)' }}>{tr("Decide un literal", "Decide a literal")}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 12px' }}>
             {Array.from({ length: N }, (_, i) => i + 1).map((v) => (
               <div key={v} style={{ display: 'inline-flex', gap: 4 }}>
@@ -135,27 +137,26 @@ export default function WatchedLiterals() {
             ))}
           </div>
           <Button variant="primary" onClick={undo} disabled={!s.lim.length}>
-            Deshacer el último nivel
-          </Button>
+            {tr(" Deshacer el último nivel ", " Undo last level ")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Visitas a cláusulas: vigilados" value={String(tally.wl)} color={VIZ(1)} emphasis />
-          <Readout label="Visitas: contadores por cláusula" value={String(tally.counters)} color={VIZ(8)} />
-          <Readout label="Vigilancias movidas" value={String(tally.moves)} />
-          <Readout label="Último deshacer: vigilados · contadores" value={tally.lastUndo === null ? 'sin deshacer aún' : `0 · ${tally.lastUndo}`} />
-          <Callout tone={s.conflict >= 0 ? 'warn' : 'info'}>{s.conflict >= 0 ? `Conflicto en C${s.conflict + 1}: deshaz el nivel para seguir.` : last}</Callout>
+          <Readout label={tr("Visitas a cláusulas: vigilados", "Clause visits: watched literals")} value={String(tally.wl)} color={VIZ(1)} emphasis />
+          <Readout label={tr("Visitas: contadores por cláusula", "Visits: per-clause counters")} value={String(tally.counters)} color={VIZ(8)} />
+          <Readout label={tr("Vigilancias movidas", "Watches moved")} value={String(tally.moves)} />
+          <Readout label={tr("Último deshacer: vigilados · contadores", "Last undo: watched · counters")} value={tally.lastUndo === null ? tr("sin deshacer aún", "no undo yet") : `0 · ${tally.lastUndo}`} />
+          <Callout tone={s.conflict >= 0 ? 'warn' : 'info'}>{s.conflict >= 0 ? (locale === 'en' ? `Conflict in C${s.conflict + 1}: undo the level to continue.` : `Conflicto en C${s.conflict + 1}: deshaz el nivel para seguir.`) : last}</Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
           <span style={{ fontWeight: 600 }}>Trail:</span>
-          {levels.length === 0 && <span>vacío</span>}
+          {levels.length === 0 && <span>{tr("vacío", "empty")}</span>}
           {levels.map((lv, i) => (
             <span key={i} style={{ border: '1px solid var(--ink-3)', borderRadius: 6, padding: '1px 6px', whiteSpace: 'nowrap' }}>
-              <span style={{ color: 'var(--ink-3)' }}>nivel {i + 1}: </span>
+              <span style={{ color: 'var(--ink-3)' }}>{tr("nivel ", "level ")}{i + 1}: </span>
               {lv.lits.map((l, j) => (
                 <span key={j} style={{ fontWeight: j === 0 ? 700 : 400, color: j === 0 ? 'var(--ink)' : VIZ(2) }}>
                   {j > 0 ? ', ' : ''}
@@ -192,7 +193,7 @@ export default function WatchedLiterals() {
                 ))}
                 {!narrow && (
                   <span style={{ font: '12px var(--font-sans)', color: lastV ? OUT_COLOR[lastV.outcome] : 'var(--ink-3)', marginLeft: 4 }}>
-                    {lastV ? vs!.map((v) => OUT_TEXT[v.outcome]).join('; ') : sat ? 'satisfecha' : ''}
+                    {lastV ? vs!.map((v) => tr(OUT_TEXT[v.outcome], globalsEn[OUT_TEXT[v.outcome]] ?? OUT_TEXT[v.outcome])).join('; ') : sat ? tr("satisfecha", "satisfied") : ''}
                   </span>
                 )}
               </div>
@@ -202,11 +203,11 @@ export default function WatchedLiterals() {
         <div style={{ marginTop: 10 }}>
           <Legend
             items={[
-              { label: 'literal vigilado (borde grueso)', color: 'var(--ink)', kind: 'line' },
-              { label: 'verdadero', color: VIZ(3), kind: 'area' },
-              { label: 'visitada: mueve la vigilancia', color: VIZ(1), kind: 'area' },
-              { label: 'visitada: propaga', color: VIZ(2), kind: 'area' },
-              { label: 'visitada: conflicto', color: VIZ(8), kind: 'area' },
+              { label: tr("literal vigilado (borde grueso)", "watched literal (thick border)"), color: 'var(--ink)', kind: 'line' },
+              { label: tr("verdadero", "true"), color: VIZ(3), kind: 'area' },
+              { label: tr("visitada: mueve la vigilancia", "visited: moves watch"), color: VIZ(1), kind: 'area' },
+              { label: tr("visitada: propaga", "visited: propagates"), color: VIZ(2), kind: 'area' },
+              { label: tr("visitada: conflicto", "visited: conflict"), color: VIZ(8), kind: 'area' },
             ]}
           />
         </div>

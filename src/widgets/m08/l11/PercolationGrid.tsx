@@ -27,7 +27,9 @@ const trials = (n: number, count: number, from: number) => Array.from({ length: 
 const N0 = 24;
 const SEED0 = 1;
 
-export default function PercolationGrid() {
+export default function PercolationGrid({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const heuristicLabel = (h: Heur) => en ? ({ none: 'none', rank: 'rank only', comp: 'compression only', both: 'rank and compression' } as Record<Heur, string>)[h] : HEUR[h].label;
   const [n, setN] = useState(N0);
   const [seed, setSeed] = useState(SEED0);
   const [heur, setHeur] = useState<Heur>('both');
@@ -117,11 +119,12 @@ export default function PercolationGrid() {
   const avgSteps = k > 0 ? sim.steps[k - 1] / k : 0;
 
   const status = percolates
-    ? { tone: 'good' as const, text: `La rejilla percola con ${sim.percolatedAt} celdas abiertas (fracción ${num((sim.percolatedAt as number) / N, 3)}). Las celdas en naranja forman el cúmulo que une el techo con el suelo. Con ${HEUR[heur].label}, cada apertura ha costado de media ${num(avgSteps, 2)} punteros.` }
-    : { tone: 'info' as const, text: `Todavía no hay camino del techo al suelo. Las celdas azules están conectadas al techo; esta rejilla percolará con ${full === null ? '?' : full} abiertas (fracción ${full === null ? '?' : num(full / N, 3)}).` };
+    ? { tone: 'good' as const, text: en ? `The grid percolates with ${sim.percolatedAt} open cells (fraction ${num((sim.percolatedAt as number) / N, 3)}). Orange cells form the cluster connecting top to bottom. With ${heuristicLabel(heur)}, each opening cost an average of ${num(avgSteps, 2)} pointers.` : `La rejilla percola con ${sim.percolatedAt} celdas abiertas (fracción ${num((sim.percolatedAt as number) / N, 3)}). Las celdas en naranja forman el cúmulo que une el techo con el suelo. Con ${HEUR[heur].label}, cada apertura ha costado de media ${num(avgSteps, 2)} punteros.` }
+    : { tone: 'info' as const, text: en ? `There is no top-to-bottom path yet. Blue cells are connected to the top; this grid will percolate with ${full === null ? '?' : full} open cells (fraction ${full === null ? '?' : num(full / N, 3)}).` : `Todavía no hay camino del techo al suelo. Las celdas azules están conectadas al techo; esta rejilla percolará con ${full === null ? '?' : full} abiertas (fracción ${full === null ? '?' : num(full / N, 3)}).` };
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setN(N0);
         setSeed(SEED0);
@@ -130,34 +133,34 @@ export default function PercolationGrid() {
         setK(s.percolatedAt ?? Math.round(0.6 * N0 * N0));
         setMc(trials(N0, 100, 0));
       }}
-      hint="La rejilla arranca justo en el instante en que percola. Arrastra «Celdas abiertas» hacia atrás y adelante. Añade 100 experimentos varias veces: la media se estabiliza cerca de 0.593. Abajo, el coste por apertura de las cuatro combinaciones sobre la misma rejilla."
+      hint={en ? "The grid starts at the point where it percolates. Move “Open cells” back and forth. Add 100 experiments several times: the mean stabilizes near 0.593. Below is the cost per opening for the four combinations on the same grid." : "La rejilla arranca justo en el instante en que percola. Arrastra «Celdas abiertas» hacia atrás y adelante. Añade 100 experimentos varias veces: la media se estabiliza cerca de 0.593. Abajo, el coste por apertura de las cuatro combinaciones sobre la misma rejilla."}
       controls={
         <>
-          <Slider label="Celdas abiertas" value={k} min={0} max={N} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => `${Math.round(v)} de ${N}`} />
-          <Slider label="Tamaño de la rejilla" value={n} min={10} max={40} step={2} onChange={(v) => setSize(Math.round(v))} format={(v) => `${Math.round(v)} × ${Math.round(v)}`} />
+          <Slider label={en ? "Open cells" : "Celdas abiertas"} value={k} min={0} max={N} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => `${Math.round(v)} ${en ? 'of' : 'de'} ${N}`} />
+          <Slider label={en ? "Grid size" : "Tamaño de la rejilla"} value={n} min={10} max={40} step={2} onChange={(v) => setSize(Math.round(v))} format={(v) => `${Math.round(v)} × ${Math.round(v)}`} />
           <Segmented<Heur>
-            label="Heurísticas en uso"
+            label={en ? "Heuristics in use" : "Heurísticas en uso"}
             value={heur}
-            options={HEURS.map((h) => ({ value: h, label: h === 'none' ? 'Ninguna' : h === 'rank' ? 'Rango' : h === 'comp' ? 'Compr.' : 'Ambas' }))}
+            options={HEURS.map((h) => ({ value: h, label: h === 'none' ? (en ? 'None' : 'Ninguna') : h === 'rank' ? (en ? 'Rank' : 'Rango') : h === 'comp' ? (en ? 'Compr.' : 'Compr.') : (en ? 'Both' : 'Ambas') }))}
             onChange={setHeur}
           />
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
             <Button variant="primary" onClick={() => setK(full ?? N)}>
-              Hasta percolar
+              {en ? 'Until percolation' : 'Hasta percolar'}
             </Button>
-            <Button onClick={nextSeed}>Otra rejilla</Button>
-            <Button onClick={() => setMc((m) => [...m, ...trials(n, 100, m.length)])}>+100 experimentos</Button>
-            <Button onClick={() => setMc([])}>Borrar experimentos</Button>
+            <Button onClick={nextSeed}>{en ? 'Another grid' : 'Otra rejilla'}</Button>
+            <Button onClick={() => setMc((m) => [...m, ...trials(n, 100, m.length)])}>{en ? '+100 experiments' : '+100 experimentos'}</Button>
+            <Button onClick={() => setMc([])}>{en ? 'Clear experiments' : 'Borrar experimentos'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Fracción abierta $p$" value={num(k / N, 3)} />
-          <Readout label="Punteros por apertura (con consulta)" value={k ? num(avgSteps, 2) : '·'} emphasis color={HCOL[heur]} />
-          <Readout label="Experimentos" value={String(mc.length)} />
-          <Readout label="Umbral medio" value={mc.length ? `${num(meanThr, 3)} ± ${num(se, 3)}` : '·'} emphasis color={C_MEAN} />
-          <Readout label="Valor conocido de $p_c$" value="≈ 0.593" color={C_REF} />
+          <Readout label={en ? "Open fraction $p$" : "Fracción abierta $p$"} value={num(k / N, 3)} />
+          <Readout label={en ? "Pointers per opening (with query)" : "Punteros por apertura (con consulta)"} value={k ? num(avgSteps, 2) : '·'} emphasis color={HCOL[heur]} />
+          <Readout label={en ? "Experiments" : "Experimentos"} value={String(mc.length)} />
+          <Readout label={en ? "Mean threshold" : "Umbral medio"} value={mc.length ? `${num(meanThr, 3)} ± ${num(se, 3)}` : '·'} emphasis color={C_MEAN} />
+          <Readout label={en ? "Known value of $p_c$" : "Valor conocido de $p_c$"} value="≈ 0.593" color={C_REF} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -165,9 +168,9 @@ export default function PercolationGrid() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Rejilla de percolación, coste por apertura y distribución del umbral" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Percolation grid, cost per opening and threshold distribution" : "Rejilla de percolación, coste por apertura y distribución del umbral"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={px(gx)} y={14} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            Techo (nodo virtual)
+            {en ? 'Top (virtual node)' : 'Techo (nodo virtual)'}
           </text>
           <rect x={px(gx)} y={gy - 4} width={px(S)} height={3} rx={1.5} fill="var(--viz-1)" opacity={0.8} />
           {Array.from({ length: N }, (_, c) => {
@@ -177,14 +180,14 @@ export default function PercolationGrid() {
           })}
           <rect x={px(gx)} y={gy + S + 1} width={px(S)} height={3} rx={1.5} fill="var(--viz-1)" opacity={0.8} />
           <text x={px(gx)} y={gy + S + 16} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            Suelo (nodo virtual)
+            {en ? 'Bottom (virtual node)' : 'Suelo (nodo virtual)'}
           </text>
           {/* leyenda de la rejilla */}
           {[
-            { c: C_CLOSED, t: 'cerrada' },
-            { c: C_OPEN, t: 'abierta' },
-            { c: C_TOP, t: W < 480 ? 'al techo' : 'unida al techo' },
-            { c: C_PERC, t: W < 480 ? 'percola' : 'une techo y suelo' },
+            { c: C_CLOSED, t: en ? 'closed' : 'cerrada' },
+            { c: C_OPEN, t: en ? 'open' : 'abierta' },
+            { c: C_TOP, t: W < 480 ? (en ? 'to top' : 'al techo') : (en ? 'connected to top' : 'unida al techo') },
+            { c: C_PERC, t: W < 480 ? (en ? 'percolates' : 'percola') : (en ? 'connects top and bottom' : 'une techo y suelo') },
           ].map((l, i) => {
             const lw = (W - 2 * mR) / 4;
             const lx = mR + i * lw;
@@ -200,7 +203,7 @@ export default function PercolationGrid() {
 
           {/* coste por apertura */}
           <text x={mL} y={yChart - 10} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            {W < 480 ? 'Punteros por apertura (media acumulada)' : 'Punteros seguidos por apertura (media acumulada) según las heurísticas'}
+            {W < 480 ? (en ? 'Pointers per opening (running mean)' : 'Punteros por apertura (media acumulada)') : (en ? 'Pointers followed per opening (running mean) by heuristic' : 'Punteros seguidos por apertura (media acumulada) según las heurísticas')}
           </text>
           <line x1={mL} x2={W - mR} y1={yChart + hChart} y2={yChart + hChart} stroke="var(--line-strong)" />
           <line x1={mL} x2={mL} y1={yChart} y2={yChart + hChart} stroke="var(--line-strong)" />
@@ -217,7 +220,7 @@ export default function PercolationGrid() {
             0
           </text>
           <text x={W - mR} y={yChart + hChart + 13} textAnchor="end" style={{ ...txt, fontSize: 9 }}>
-            {kPlot} celdas abiertas
+            {kPlot} {en ? 'open cells' : 'celdas abiertas'}
           </text>
           {/* leyenda del coste, en línea */}
           {HEURS.map((h, i) => {
@@ -226,7 +229,7 @@ export default function PercolationGrid() {
               <g key={`lg${h}`}>
                 <rect x={px(lx)} y={yChart + hChart + 19} width={9} height={3} rx={1.5} fill={HCOL[h]} />
                 <text x={px(lx + 13)} y={yChart + hChart + 24} style={{ ...txt, fontSize: 9, fill: h === heur ? 'var(--ink)' : 'var(--ink-3)', fontWeight: h === heur ? 700 : 500 }}>
-                  {W < 480 ? { none: 'ninguna', rank: 'rango', comp: 'compr.', both: 'ambas' }[h] : HEUR[h].label}
+                  {W < 480 ? (en ? { none: 'none', rank: 'rank', comp: 'compr.', both: 'both' }[h] : { none: 'ninguna', rank: 'rango', comp: 'compr.', both: 'ambas' }[h]) : heuristicLabel(h)}
                 </text>
               </g>
             );
@@ -234,7 +237,7 @@ export default function PercolationGrid() {
 
           {/* histograma del umbral */}
           <text x={mL} y={yHist - 10} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            Umbral observado en {mc.length} rejillas de {n} × {n}
+            {en ? `Threshold observed in ${mc.length} grids of ${n} × ${n}` : `Umbral observado en ${mc.length} rejillas de ${n} × ${n}`}
           </text>
           <line x1={mL} x2={W - mR} y1={yHist + hHist} y2={yHist + hHist} stroke="var(--line-strong)" />
           {bins.map((c, b) => {
@@ -249,7 +252,7 @@ export default function PercolationGrid() {
           <line x1={px(hx(0.593))} x2={px(hx(0.593))} y1={yHist - 2} y2={yHist + hHist} stroke={C_REF} strokeDasharray="4 3" strokeWidth={1.4} />
           {mc.length > 0 && <path d={`M ${px(hx(meanThr))} ${yHist + hHist + 2} l 5 -7 l -10 0 z`} fill={C_MEAN} stroke="var(--viz-surface)" strokeWidth={1} />}
           <text x={W - mR} y={yHist + hHist + 28} textAnchor="end" style={{ ...txt, fontSize: 9 }}>
-            fracción de celdas abiertas al percolar (línea: 0.593; triángulo: media)
+            {en ? 'fraction of open cells at percolation (line: 0.593; triangle: mean)' : 'fracción de celdas abiertas al percolar (línea: 0.593; triángulo: media)'}
           </text>
         </svg>
       </div>

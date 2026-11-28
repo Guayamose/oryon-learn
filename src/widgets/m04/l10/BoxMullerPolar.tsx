@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Curve, Polygon, Segment, Slider, Toggle, Button, Readout, Legend, RichText, usePlot, rng, clamp, type Vec2 } from '@/widgets/kit';
 import { panelTitle, fx, useNarrow, PlotText } from './lib';
@@ -38,7 +40,8 @@ function Dots({ pts, colors, r = 1.9, opacity = 0.7 }: { pts: Vec2[]; colors: st
   );
 }
 
-export default function BoxMullerPolar() {
+export default function BoxMullerPolar({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [c, setC] = useState<Vec2>([0.3, 0.35]);
   const [h, setH] = useState(0.05);
   const [count, setCount] = useState(600);
@@ -81,7 +84,7 @@ export default function BoxMullerPolar() {
   const ph = narrow ? 300 : 232;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setC([0.3, 0.35]);
@@ -90,38 +93,38 @@ export default function BoxMullerPolar() {
         setSeed(3);
         setGuides(true);
       }}
-      hint="Arrastra el cuadradito naranja por el cuadrado de la izquierda. Su área se estira en cada paso, pero la masa que encierra (densidad por área) es la misma en los tres espacios."
+      hint={en ? "Drag the orange square around the square on the left. Its area stretches at each step, but the mass it encloses (density times area) is the same in all three spaces." : "Arrastra el cuadradito naranja por el cuadrado de la izquierda. Su área se estira en cada paso, pero la masa que encierra (densidad por área) es la misma en los tres espacios."}
       controls={
         <>
-          <Slider label="Tamaño del cuadradito: semilado $h$" value={h} min={0.02} max={0.15} step={0.005} onChange={setH} />
-          <Slider label="Puntos $(U_1, U_2)$" value={count} min={100} max={1500} step={50} onChange={setCount} format={(v) => String(v)} />
-          <Toggle label="Mostrar círculos y rayos" checked={guides} onChange={setGuides} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de puntos</Button>
+          <Slider label={en ? "Small square size: half-side $h$" : "Tamaño del cuadradito: semilado $h$"} value={h} min={0.02} max={0.15} step={0.005} onChange={setH} />
+          <Slider label={en ? "Points $(U_1, U_2)$" : "Puntos $(U_1, U_2)$"} value={count} min={100} max={1500} step={50} onChange={setCount} format={(v) => String(v)} />
+          <Toggle label={en ? "Show circles and rays" : "Mostrar círculos y rayos"} checked={guides} onChange={setGuides} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another batch of points" : "Otra tanda de puntos"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Áreas: cuadrado → $(r, \theta)$ → plano" value={`${fx(aA, 4)} → ${fx(aB, 4)} → ${fx(aC, 4)}`} />
-          <Readout label="$\abs{\det J_1} = 2\pi/(r u_1)$ y $\abs{\det J_2} = r$" value={`${fx(det1, 2)} y ${fx(det2, 3)}`} />
-          <Readout label="Cociente de áreas (medido) frente a $\abs{\det J_1}\abs{\det J_2} = 2\pi e^{r^2/2}$" value={`${fx(aC / aA, 1)} frente a ${fx(det1 * det2, 1)}`} emphasis />
-          <Readout label="Densidad × área en cada espacio" value={`${fx(aA, 4)}, ${fx(pRT * aB, 4)}, ${fx(pXY * aC, 4)}`} />
+          <Readout label={en ? "Areas: square → $(r, \\theta)$ → plane" : "Áreas: cuadrado → $(r, \\theta)$ → plano"} value={`${fx(aA, 4)} → ${fx(aB, 4)} → ${fx(aC, 4)}`} />
+          <Readout label={en ? "$\\abs{\\det J_1} = 2\\pi/(r u_1)$ and $\\abs{\\det J_2} = r$" : "$\\abs{\\det J_1} = 2\\pi/(r u_1)$ y $\\abs{\\det J_2} = r$"} value={`${fx(det1, 2)} ${en ? "and" : "y"} ${fx(det2, 3)}`} />
+          <Readout label={en ? "Area ratio (measured) versus $\\abs{\\det J_1}\\abs{\\det J_2} = 2\\pi e^{r^2/2}$" : "Cociente de áreas (medido) frente a $\\abs{\\det J_1}\\abs{\\det J_2} = 2\\pi e^{r^2/2}$"} value={`${fx(aC / aA, 1)} ${en ? "versus" : "frente a"} ${fx(det1 * det2, 1)}`} emphasis />
+          <Readout label={en ? "Density × area in each space" : "Densidad × área en cada espacio"} value={`${fx(aA, 4)}, ${fx(pRT * aB, 4)}, ${fx(pXY * aC, 4)}`} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.5rem 0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="1. Cuadrado $(u_1, u_2)$: densidad 1" /></div>
-          <Plot x={[0, 1]} y={[0, 1]} equal={false} height={ph} grid={false} margin={margin} xStep={0.5} yStep={0.5} ariaLabel="Cuadrado unidad con el cuadradito">
+          <div style={panelTitle}><RichText text={en ? "1. Square $(u_1, u_2)$: density 1" : "1. Cuadrado $(u_1, u_2)$: densidad 1"} /></div>
+          <Plot x={[0, 1]} y={[0, 1]} equal={false} height={ph} grid={false} margin={margin} xStep={0.5} yStep={0.5} ariaLabel={en ? "Unit square with small square" : "Cuadrado unidad con el cuadradito"}>
             {guides && ring.map((r, i) => <Segment key={r} from={[U1_OF_R(r), 0]} to={[U1_OF_R(r), 1]} color={`var(--viz-${[4, 6, 7][i]})`} width={1.25} dashed />)}
             {guides && [0.25, 0.5, 0.75].map((u) => <Segment key={u} from={[0, u]} to={[1, u]} color="var(--ink-3)" width={1} dashed opacity={0.6} />)}
             <Dots pts={uPts} colors={cols} />
             <Polygon points={edge} fill="var(--viz-2)" fillOpacity={0.4} stroke="var(--viz-2)" width={2} />
-            <Draggable value={[cx, cy]} onChange={(p) => setC([clamp(p[0], h + 0.004, 1 - h), clamp(p[1], h, 1 - h)])} color="var(--viz-2)" r={6.5} name="centro del cuadradito" />
+            <Draggable value={[cx, cy]} onChange={(p) => setC([clamp(p[0], h + 0.004, 1 - h), clamp(p[1], h, 1 - h)])} color="var(--viz-2)" r={6.5} name={en ? "center of the small square" : "centro del cuadradito"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="2. Radio y ángulo: $r = \sqrt{-2\ln u_1}$, $\theta = 2\pi u_2$" /></div>
-          <Plot x={[0, RMAX]} y={[0, TAU]} equal={false} height={ph} grid={false} margin={margin} xStep={1} yStep={100} ariaLabel="Plano de radio y ángulo">
+          <div style={panelTitle}><RichText text={en ? "2. Radius and angle: $r = \\sqrt{-2\\ln u_1}$, $\\theta = 2\\pi u_2$" : "2. Radio y ángulo: $r = \\sqrt{-2\\ln u_1}$, $\\theta = 2\\pi u_2$"} /></div>
+          <Plot x={[0, RMAX]} y={[0, TAU]} equal={false} height={ph} grid={false} margin={margin} xStep={1} yStep={100} ariaLabel={en ? "Radius-angle plane" : "Plano de radio y ángulo"}>
             {[['π', Math.PI], ['2π', TAU]].map(([t, v]) => <PlotText key={t as string} at={[0.02, v as number]} anchor="start" offset={[0, t === '2π' ? 9 : -8]} style={{ fontWeight: 400, fontSize: 11 }}>{t as string}</PlotText>)}
             {guides && ring.map((r, i) => <Segment key={r} from={[r, 0]} to={[r, TAU]} color={`var(--viz-${[4, 6, 7][i]})`} width={1.25} dashed />)}
             {guides && [0.25, 0.5, 0.75].map((u) => <Segment key={u} from={[0, TAU * u]} to={[RMAX, TAU * u]} color="var(--ink-3)" width={1} dashed opacity={0.6} />)}
@@ -130,8 +133,8 @@ export default function BoxMullerPolar() {
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="3. Plano $(z_1, z_2) = (r\cos\theta, r\sin\theta)$" /></div>
-          <Plot x={[-3.6, 3.6]} y={[-3.6, 3.6]} height={ph} grid={false} margin={margin} xStep={1} yStep={1} ariaLabel="Plano de las dos normales">
+          <div style={panelTitle}><RichText text={en ? "3. Plane $(z_1, z_2) = (r\\cos\\theta, r\\sin\\theta)$" : "3. Plano $(z_1, z_2) = (r\\cos\\theta, r\\sin\\theta)$"} /></div>
+          <Plot x={[-3.6, 3.6]} y={[-3.6, 3.6]} height={ph} grid={false} margin={margin} xStep={1} yStep={1} ariaLabel={en ? "Plane of the two normals" : "Plano de las dos normales"}>
             {guides && ring.map((r, i) => <Curve key={r} points={Array.from({ length: 73 }, (_, k) => [r * Math.cos((TAU * k) / 72), r * Math.sin((TAU * k) / 72)] as Vec2)} color={`var(--viz-${[4, 6, 7][i]})`} width={1.25} dashed />)}
             {guides && [0.25, 0.5, 0.75, 1].map((u) => <Segment key={u} from={[0, 0]} to={[3.6 * Math.cos(TAU * u), 3.6 * Math.sin(TAU * u)]} color="var(--ink-3)" width={1} dashed opacity={0.6} />)}
             <Dots pts={pC} colors={cols} />
@@ -142,10 +145,10 @@ export default function BoxMullerPolar() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'cuadradito y los puntos que caen en él', color: 'var(--viz-2)', kind: 'area' },
+            { label: (en ? "small square and points falling inside it" : 'cuadradito y los puntos que caen en él'), color: 'var(--viz-2)', kind: 'area' },
             { label: '$r = 1$', color: 'var(--viz-4)', kind: 'dash' },
             { label: '$r = 2$', color: 'var(--viz-6)', kind: 'dash' },
-            { label: '$r = 3$ (círculos: líneas de nivel de $u_1 = e^{-r^2/2}$)', color: 'var(--viz-7)', kind: 'dash' },
+            { label: (en ? "$r = 3$ (circles: level sets of $u_1 = e^{-r^2/2}$)" : '$r = 3$ (círculos: líneas de nivel de $u_1 = e^{-r^2/2}$)'), color: 'var(--viz-7)', kind: 'dash' },
             { label: '$\\theta = 90°, 180°, 270°$', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />

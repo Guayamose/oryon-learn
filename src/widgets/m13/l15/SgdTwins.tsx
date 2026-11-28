@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -46,7 +48,10 @@ const C_MEAN = 'var(--viz-1)';
 const C_SAMPLE = 'var(--viz-3)';
 const C_BOUND = 'var(--ink-2)';
 
-export default function SgdTwins() {
+export default function SgdTwins({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [nOpt, setNOpt] = useState<NOpt>('100');
   const [la, setLa] = useState(0); // log2 α
   const [epochs, setEpochs] = useState(5);
@@ -79,35 +84,35 @@ export default function SgdTwins() {
   const ymin = Math.max(1e-4, Math.min(...series.mean.filter((p) => Number.isFinite(p[1])).map((p) => p[1])) / 2);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setNOpt('100');
         setLa(0);
         setEpochs(5);
       }}
-      hint="Sube el paso $\alpha$ por encima de $2/\beta = 8$ y mira la fracción de pasos expansivos. Cambia $n$ y el número de pasadas."
+      hint={tr("Sube el paso $\\alpha$ por encima de $2/\\beta = 8$ y mira la fracción de pasos expansivos. Cambia $n$ y el número de pasadas.", "Increase step $\\alpha$ above $2/\\beta = 8$ and observe the fraction of expansive steps. Change $n$ and the number of passes.")}
       controls={
         <>
-          <Slider label="Paso $\alpha$" value={la} min={-2} max={5} step={0.25} onChange={setLa} format={(v) => num(2 ** v, 2)} />
-          <Slider label="Pasadas por los datos" value={epochs} min={1} max={10} step={1} onChange={setEpochs} format={(v) => String(v)} />
-          <Segmented label="Tamaño $n$ de la muestra" value={nOpt} onChange={setNOpt} options={NS.map((v) => ({ value: v, label: v }))} />
+          <Slider label={tr("Paso $\\alpha$", "Step $\\alpha$")} value={la} min={-2} max={5} step={0.25} onChange={setLa} format={(v) => num(2 ** v, 2)} />
+          <Slider label={tr("Pasadas por los datos", "Passes over the data")} value={epochs} min={1} max={10} step={1} onChange={setEpochs} format={(v) => String(v)} />
+          <Segmented label={tr("Tamaño $n$ de la muestra", "Sample size $n$")} value={nOpt} onChange={setNOpt} options={NS.map((v) => ({ value: v, label: v }))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos $T$ = pasadas × $n$" value={String(T)} />
-          <Readout label="Cota $2L\alpha T/n$ para $\mathbb{E}[\delta_T]$" value={num(bT, 3)} color={C_BOUND} />
-          <Readout label="$\mathbb{E}[\delta_T]$ estimada (96 ejecuciones)" value={num(mT, 4)} emphasis color={C_MEAN} />
-          <Readout label="Medido / cota" value={num(mT / bT, 3)} />
-          <Readout label="Pasos con el mismo ejemplo en que $\delta$ creció" value={`${num(100 * res.expansiveFrac, 2)} %`} />
+          <Readout label={tr("Pasos $T$ = pasadas × $n$", "Steps $T$ = passes × $n$")} value={String(T)} />
+          <Readout label={tr("Cota $2L\\alpha T/n$ para $\\mathbb{E}[\\delta_T]$", "Bound $2L\\alpha T/n$ for $\\mathbb{E}[\\delta_T]$")} value={num(bT, 3)} color={C_BOUND} />
+          <Readout label={tr("$\\mathbb{E}[\\delta_T]$ estimada (96 ejecuciones)", "Estimated $\\mathbb{E}[\\delta_T]$ (96 runs)")} value={num(mT, 4)} emphasis color={C_MEAN} />
+          <Readout label={tr("Medido / cota", "Measured / bound")} value={num(mT / bT, 3)} />
+          <Readout label={tr("Pasos con el mismo ejemplo en que $\\delta$ creció", "Steps with the same example in which $\\delta$ increased")} value={`${num(100 * res.expansiveFrac, 2)} %`} />
           {alpha > 8 ? (
             <Callout tone="warn">
-              <RichText text="$\alpha > 2/\beta = 8$: la actualización ya no es no expansiva y $\delta_t$ puede crecer aunque las dos ejecuciones usen el mismo ejemplo. La demostración deja de valer." />
+              <RichText text={tr("$\\alpha > 2/\\beta = 8$: la actualización ya no es no expansiva y $\\delta_t$ puede crecer aunque las dos ejecuciones usen el mismo ejemplo. La demostración deja de valer.", "$\\alpha > 2/\\beta = 8$: the update is no longer nonexpansive and $\\delta_t$ can grow even when both runs use the same example. The proof no longer applies.")} />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text="$\alpha \le 2/\beta = 8$: con el mismo ejemplo, la actualización es no expansiva. $\delta_t$ solo sube cuando se elige el ejemplo distinto (los saltos de la curva verde)." />
+              <RichText text={tr("$\\alpha \\le 2/\\beta = 8$: con el mismo ejemplo, la actualización es no expansiva. $\\delta_t$ solo sube cuando se elige el ejemplo distinto (los saltos de la curva verde).", "$\\alpha \\le 2/\\beta = 8$: with the same example, the update is nonexpansive. $\\delta_t$ increases only when the differing example is selected (the jumps in the green curve).")} />
             </Callout>
           )}
         </>
@@ -118,12 +123,12 @@ export default function SgdTwins() {
         hover={false}
         endDots={false}
         series={[
-          { name: 'una ejecución: $\\delta_t = \\|\\vb{w}_t - \\vb{w}\'_t\\|$', points: series.sample, color: C_SAMPLE },
-          { name: 'media sobre 96 ejecuciones', points: series.mean, color: C_MEAN },
-          { name: 'cota $2L\\alpha t/n$', points: series.bound, color: C_BOUND, dashed: true },
+          { name: tr("una ejecución: $\\delta_t = \\|\\vb{w}_t - \\vb{w}'_t\\|$", "one run: $\\delta_t = \\|\\vb{w}_t - \\vb{w}'_t\\|$"), points: series.sample, color: C_SAMPLE },
+          { name: tr("media sobre 96 ejecuciones", "mean over 96 runs"), points: series.mean, color: C_MEAN },
+          { name: tr("cota $2L\\alpha t/n$", "bound $2L\\alpha t/n$"), points: series.bound, color: C_BOUND, dashed: true },
         ]}
-        x={{ label: 'paso t de SGD', domain: [0, T] }}
-        y={{ label: 'distancia entre gemelos', log: true, domain: [ymin, ymax] }}
+        x={{ label: tr("paso t de SGD", "SGD step t"), domain: [0, T] }}
+        y={{ label: tr("distancia entre gemelos", "distance between twins"), log: true, domain: [ymin, ymax] }}
       />
     </Widget>
   );

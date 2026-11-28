@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, rng, f2, pctf, linePath, ar1, ar1TrueSe, mbbSe, type Tick } from './lib';
@@ -20,7 +22,8 @@ const C_B = 'var(--viz-3)';
 const C_EST = 'var(--viz-7)';
 const C_TRUE = 'var(--ink)';
 
-export default function BlockLengthTradeoff() {
+export default function BlockLengthTradeoff({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [ph, setPh] = useState(0.6);
   const [l, setL] = useState(10);
@@ -130,7 +133,7 @@ export default function BlockLengthTradeoff() {
   const message = `Con $\\varphi = ${f2(ph, 2)}$, el bootstrap i.i.d. ($\\ell = 1$) da en promedio un error estándar ${pctf(ens.mean[0] / ens.truth, 0)} del verdadero. Con $\\ell = ${lc}$, el sesgo medio es ${pctf(bias, 0)} y la dispersión entre series (del 10 al 90 %) va de ${pctf(ens.p10[k] / ens.truth, 0)} a ${pctf(ens.p90[k] / ens.truth, 0)} del verdadero. El menor error cuadrático medio se alcanza con $\\ell \\approx ${ens.best}$.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setPh(0.6);
@@ -138,22 +141,22 @@ export default function BlockLengthTradeoff() {
         setNIdx(1);
         setSeed(1);
       }}
-      hint="Lleva $\ell$ a 1: el bootstrap i.i.d. se queda muy por debajo del error verdadero. Súbela: el sesgo desaparece, pero la banda se ensancha. Cambia $\varphi$ y mira cómo se mueve el óptimo."
+      hint={en ? "Set $\\ell$ to 1: the i.i.d. bootstrap falls well below the true error. Increase it: bias disappears, but the band widens. Change $\\varphi$ and watch the optimum move." : "Lleva $\\ell$ a 1: el bootstrap i.i.d. se queda muy por debajo del error verdadero. Súbela: el sesgo desaparece, pero la banda se ensancha. Cambia $\\varphi$ y mira cómo se mueve el óptimo."}
       controls={
         <>
-          <Slider label="Autocorrelación $\varphi$ del AR(1)" value={ph} min={-0.5} max={0.9} step={0.05} onChange={setPh} format={(v) => f2(v, 2)} />
-          <Slider label="Longitud del bloque $\ell$" value={lc} min={1} max={lmax} step={1} onChange={(v) => setL(Math.round(v))} format={(v) => String(Math.round(v))} color={C_EST} />
-          <Slider label="Longitud de la serie $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Button onClick={() => setSeed((v) => v + 1)}>Otra serie</Button>
+          <Slider label={en ? "AR(1) autocorrelation $\\varphi$" : "Autocorrelación $\\varphi$ del AR(1)"} value={ph} min={-0.5} max={0.9} step={0.05} onChange={setPh} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Block length $\\ell$" : "Longitud del bloque $\\ell$"} value={lc} min={1} max={lmax} step={1} onChange={(v) => setL(Math.round(v))} format={(v) => String(Math.round(v))} color={C_EST} />
+          <Slider label={en ? "Series length $n$" : "Longitud de la serie $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Button onClick={() => setSeed((v) => v + 1)}>{en ? "Another series" : "Otra serie"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="EE verdadero de la media" value={f2(ens.truth, 4)} color={C_TRUE} />
-          <Readout label="EE bootstrap de esta serie: $\ell = 1$ | $\ell$ elegida" value={`${f2(one.curve[0], 4)} | ${f2(one.curve[k], 4)}`} color={C_EST} />
-          <Readout label="Raíz del error cuadrático medio, relativa, en $\ell$ (200 series)" value={pctf(ens.rmse[k] / ens.truth, 1)} />
+          <Readout label={en ? "True standard error of the mean" : "EE verdadero de la media"} value={f2(ens.truth, 4)} color={C_TRUE} />
+          <Readout label={en ? "Bootstrap SE for this series: $\\ell = 1$ | selected $\\ell$" : "EE bootstrap de esta serie: $\\ell = 1$ | $\\ell$ elegida"} value={`${f2(one.curve[0], 4)} | ${f2(one.curve[k], 4)}`} color={C_EST} />
+          <Readout label={en ? "Relative root mean squared error at $\\ell$ (200 series)" : "Raíz del error cuadrático medio, relativa, en $\\ell$ (200 series)"} value={pctf(ens.rmse[k] / ens.truth, 1)} />
           <Callout tone="info">
-            <RichText text={message} />
+            <RichText text={en ? `With $\\varphi = ${f2(ph, 2)}$, the i.i.d. bootstrap ($\\ell = 1$) gives an average standard error of ${pctf(ens.mean[0] / ens.truth, 0)} of the true value. With $\\ell = ${lc}$, the average bias is ${pctf(bias, 0)} and variation across series (10th to 90th percentiles) ranges from ${pctf(ens.p10[k] / ens.truth, 0)} to ${pctf(ens.p90[k] / ens.truth, 0)} of the true value. The smallest mean squared error is reached at $\\ell \\approx ${ens.best}$.` : message} />
           </Callout>
         </>
       }
@@ -161,10 +164,10 @@ export default function BlockLengthTradeoff() {
       <div style={twoCols(narrow, 1.1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Serie observada en bloques de $\\ell = ${lc}$ (arriba) y una remuestra por bloques móviles (abajo)`} />
+            <RichText text={en ? `Observed series in blocks of $\\ell = ${lc}$ (above) and one moving-block resample (below)` : `Serie observada en bloques de $\\ell = ${lc}$ (arriba) y una remuestra por bloques móviles (abajo)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={sy1} xTicks={linearTicks(0, n, 4)} yTicks={[]} xLabel="t" ariaLabel="Serie AR(1) partida en bloques y una remuestra por bloques">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={sy1} xTicks={linearTicks(0, n, 4)} yTicks={[]} xLabel="t" ariaLabel={en ? "AR(1) series divided into blocks and a block resample" : "Serie AR(1) partida en bloques y una remuestra por bloques"}>
               {blocksObs}
               <line x1={mA.l} x2={wA - mA.r} y1={sy1(0)} y2={sy1(0)} stroke="var(--viz-axis)" strokeWidth={0.8} />
               <path d={linePath(ts, one.x, sxA, sy1)} fill="none" stroke={C_SER} strokeWidth={1.3} />
@@ -175,10 +178,10 @@ export default function BlockLengthTradeoff() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error estándar bootstrap de la media frente a $\ell$" />
+            <RichText text={en ? "Bootstrap standard error of the mean versus $\\ell$" : "Error estándar bootstrap de la media frente a $\\ell$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(1, lmax, 5).filter((t) => t.v >= 1)} yTicks={yTicksB} xLabel="longitud del bloque ℓ" ariaLabel="Error estándar bootstrap por bloques frente a la longitud del bloque">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(1, lmax, 5).filter((t) => t.v >= 1)} yTicks={yTicksB} xLabel={en ? "block length ℓ" : "longitud del bloque ℓ"} ariaLabel={en ? "Block bootstrap standard error versus block length" : "Error estándar bootstrap por bloques frente a la longitud del bloque"}>
               <path d={band} fill={C_EST} fillOpacity={0.14} stroke="none" />
               <path d={linePath(ls, ens.mean, sxB, syB)} fill="none" stroke={C_EST} strokeWidth={1.5} strokeDasharray="5 3" />
               <path d={linePath(ls, one.curve, sxB, syB)} fill="none" stroke={C_EST} strokeWidth={2.2} />
@@ -192,10 +195,10 @@ export default function BlockLengthTradeoff() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'EE verdadero', color: C_TRUE, kind: 'line' },
-            { label: 'esta serie', color: C_EST, kind: 'line' },
-            { label: 'media de 200 series', color: C_EST, kind: 'dash' },
-            { label: 'del 10 al 90 % de 200 series', color: C_EST, kind: 'area' },
+            { label: (en ? "True SE" : 'EE verdadero'), color: C_TRUE, kind: 'line' },
+            { label: (en ? "this series" : 'esta serie'), color: C_EST, kind: 'line' },
+            { label: (en ? "mean of 200 series" : 'media de 200 series'), color: C_EST, kind: 'dash' },
+            { label: (en ? "10th to 90th percentiles of 200 series" : 'del 10 al 90 % de 200 series'), color: C_EST, kind: 'area' },
           ]}
         />
       </div>

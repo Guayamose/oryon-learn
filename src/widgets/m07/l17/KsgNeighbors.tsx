@@ -18,7 +18,8 @@ const rhoOf = (I: number) => Math.sqrt(1 - Math.exp(-2 * I));
 const SEEDS = 4;
 const D = 3.4;
 
-export default function KsgNeighbors() {
+export default function KsgNeighbors({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mi, setMi] = useState(1);
   const rho = rhoOf(mi);
   const [k, setK] = useState(3);
@@ -116,32 +117,32 @@ export default function KsgNeighbors() {
     if (!est) return null;
     const b = est.mi - truth;
     if (mi > 2.8)
-      return { tone: 'warn' as const, text: `Con $I = ${num(mi, 1)}$ nats la nube es casi una recta ($\\rho = ${num(rho, 4)}$). Las cajas son diminutas, pero no lo bastante: la caja es cuadrada y la densidad, una cinta diagonal aún más estrecha, así que dentro de la caja no es uniforme, y la estimación se queda corta (sesgo ${num(b, 2)} nats). El número de muestras necesario crece como $e^{I}$.` };
-    if (mi < 0.03) return { tone: 'good' as const, text: 'Independencia: las franjas contienen los puntos que «tocan», los sesgos de los tres términos se cancelan y la estimación queda cerca de 0 (puede salir negativa).' };
-    return { tone: 'info' as const, text: 'La caja conjunta contiene $k$ vecinos; las franjas, muchos más si la nube es estrecha. Ese contraste es la información.' };
+      return { tone: 'warn' as const, text: en ? `With $I = ${num(mi, 1)}$ nats the cloud is almost a line ($\\rho = ${num(rho, 4)}$). Boxes are tiny but not tiny enough: each is square while density is an even narrower diagonal ribbon, so density inside is not uniform and the estimate falls short (bias ${num(b, 2)} nats). Required sample count grows as $e^{I}$.` : `Con $I = ${num(mi, 1)}$ nats la nube es casi una recta ($\\rho = ${num(rho, 4)}$). Las cajas son diminutas, pero no lo bastante: la caja es cuadrada y la densidad, una cinta diagonal aún más estrecha, así que dentro de la caja no es uniforme, y la estimación se queda corta (sesgo ${num(b, 2)} nats). El número de muestras necesario crece como $e^{I}$.` };
+    if (mi < 0.03) return { tone: 'good' as const, text: en ? 'Independence: the strips contain points they touch, the three biases cancel, and the estimate stays near 0 (it may be negative).' : 'Independencia: las franjas contienen los puntos que «tocan», los sesgos de los tres términos se cancelan y la estimación queda cerca de 0 (puede salir negativa).' };
+    return { tone: 'info' as const, text: en ? 'The joint box contains $k$ neighbors; the strips contain many more if the cloud is narrow. That contrast is the information.' : 'La caja conjunta contiene $k$ vecinos; las franjas, muchos más si la nube es estrecha. Ese contraste es la información.' };
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Pasa el puntero (o toca) por los puntos. Sube $I$ por encima de 3 nats y mira cómo la curva de abajo se separa de la diagonal; después sube $n$."
+      hint={en ? "Hover over or touch points. Raise $I$ above 3 nats and see the lower curve separate from the diagonal; then increase $n$." : "Pasa el puntero (o toca) por los puntos. Sube $I$ por encima de 3 nats y mira cómo la curva de abajo se separa de la diagonal; después sube $n$."}
       controls={
         <>
-          <Slider label="Información verdadera $I$ (nats)" value={mi} min={0} max={I_MAX} step={0.05} onChange={setMi} color="var(--viz-1)" />
-          <Slider label="Vecinos $k$" value={k} min={1} max={10} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-5)" />
-          <Slider label="Puntos $n$" value={n} min={50} max={400} step={10} onChange={setN} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+          <Slider label={en ? "True information $I$ (nats)" : "Información verdadera $I$ (nats)"} value={mi} min={0} max={I_MAX} step={0.05} onChange={setMi} color="var(--viz-1)" />
+          <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={k} min={1} max={10} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-5)" />
+          <Slider label={en ? "Points $n$" : "Puntos $n$"} value={n} min={50} max={400} step={10} onChange={setN} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New sample' : 'Nueva muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\varepsilon_i$ (semilado de la caja)" value={P ? num(P.eps, 3) : '…'} color="var(--viz-5)" />
-          <Readout label="$n_x(i)$ en la franja vertical" value={P ? String(P.nx) : '…'} color="var(--viz-2)" />
-          <Readout label="$n_y(i)$ en la franja horizontal" value={P ? String(P.ny) : '…'} color="var(--viz-3)" />
-          <Readout label="Contribución del punto $i$" value={P ? num(psi[k] + psi[n] - psi[P.nx + 1] - psi[P.ny + 1], 3) : '…'} />
-          <Readout label="KSG $\hat I$ (media de las $n$)" value={est ? num(est.mi, 3) : '…'} emphasis />
-          <Readout label="Exacta $-\tfrac12\log(1-\rho^2)$" value={num(truth, 3)} />
-          <Readout label="Correlación $\rho$" value={num(rho, rho > 0.999 ? 5 : 3)} />
+          <Readout label={en ? "$\\varepsilon_i$ (box half-side)" : "$\\varepsilon_i$ (semilado de la caja)"} value={P ? num(P.eps, 3) : '…'} color="var(--viz-5)" />
+          <Readout label={en ? "$n_x(i)$ in vertical strip" : "$n_x(i)$ en la franja vertical"} value={P ? String(P.nx) : '…'} color="var(--viz-2)" />
+          <Readout label={en ? "$n_y(i)$ in horizontal strip" : "$n_y(i)$ en la franja horizontal"} value={P ? String(P.ny) : '…'} color="var(--viz-3)" />
+          <Readout label={en ? "Point $i$ contribution" : "Contribución del punto $i$"} value={P ? num(psi[k] + psi[n] - psi[P.nx + 1] - psi[P.ny + 1], 3) : '…'} />
+          <Readout label={en ? "KSG $\\hat I$ (mean of $n$)" : "KSG $\\hat I$ (media de las $n$)"} value={est ? num(est.mi, 3) : '…'} emphasis />
+          <Readout label={en ? "Exact $-\\tfrac12\\log(1-\\rho^2)$" : "Exacta $-\\tfrac12\\log(1-\\rho^2)$"} value={num(truth, 3)} />
+          <Readout label={en ? "Correlation $\\rho$" : "Correlación $\\rho$"} value={num(rho, rho > 0.999 ? 5 : 3)} />
           {note && (
             <Callout tone={note.tone}>
               <RichText text={note.text} />
@@ -155,7 +156,7 @@ export default function KsgNeighbors() {
           width={w}
           height={side}
           role="img"
-          aria-label="Nube de puntos con la caja del k-ésimo vecino y las franjas marginales que cuenta KSG"
+          aria-label={en ? "Point cloud with kth-neighbor box and marginal strips counted by KSG" : "Nube de puntos con la caja del k-ésimo vecino y las franjas marginales que cuenta KSG"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'crosshair' }}
           onPointerMove={onMove}
           onPointerDown={onMove}
@@ -201,16 +202,16 @@ export default function KsgNeighbors() {
         </svg>
         <Legend
           items={[
-            { label: 'punto $i$', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'caja conjunta: $k$ vecinos', color: 'var(--viz-5)', kind: 'area' },
-            { label: 'franja $\\abs{x - x_i} < \\varepsilon_i$', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'franja $\\abs{y - y_i} < \\varepsilon_i$', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'point $i$' : 'punto $i$', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'joint box: $k$ neighbors' : 'caja conjunta: $k$ vecinos', color: 'var(--viz-5)', kind: 'area' },
+            { label: en ? 'strip $\\abs{x - x_i} < \\varepsilon_i$' : 'franja $\\abs{x - x_i} < \\varepsilon_i$', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'strip $\\abs{y - y_i} < \\varepsilon_i$' : 'franja $\\abs{y - y_i} < \\varepsilon_i$', color: 'var(--viz-3)', kind: 'area' },
           ]}
         />
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-          <RichText text={`Estimación KSG media (4 muestras de $n = ${n}$, $k = ${k}$) frente a la $I$ verdadera`} />
+          <RichText text={en ? `Mean KSG estimate (4 samples of $n = ${n}$, $k = ${k}$) versus true $I$` : `Estimación KSG media (4 muestras de $n = ${n}$, $k = ${k}$) frente a la $I$ verdadera`} />
         </div>
-        <svg width={w} height={ch} role="img" aria-label="Estimación KSG media frente a la información mutua exacta" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={ch} role="img" aria-label={en ? "Mean KSG estimate versus exact mutual information" : "Estimación KSG media frente a la información mutua exacta"} style={{ display: 'block', maxWidth: '100%' }}>
           {niceTicks(0, 5, 5).map((t) => (
             <g key={t}>
               <line x1={cm.l} x2={w - cm.r} y1={CY(t)} y2={CY(t)} stroke="var(--viz-grid)" />
@@ -225,7 +226,7 @@ export default function KsgNeighbors() {
             </text>
           ))}
           <text x={w - cm.r} y={ch - 2} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            I verdadera (nats)
+            {en ? 'True I (nats)' : 'I verdadera (nats)'}
           </text>
           <path d={exact} fill="none" stroke="var(--ink-2)" strokeWidth={1.75} strokeDasharray="5 4" />
           {curve && (
@@ -241,9 +242,9 @@ export default function KsgNeighbors() {
         </svg>
         <Legend
           items={[
-            { label: 'exacta', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'KSG, media de 4 muestras', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'la muestra de arriba', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'exact' : 'exacta', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'KSG, mean of 4 samples' : 'KSG, media de 4 muestras', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'sample above' : 'la muestra de arriba', color: 'var(--viz-1)', kind: 'dot' },
           ]}
         />
       </div>

@@ -118,7 +118,8 @@ const para = (M: Mat2): Vec2[] => {
 };
 
 /** Eliminación gaussiana de una 2×2 vista como cizallas y reflexiones del paralelogramo de las columnas. */
-export default function EliminationShears() {
+export default function EliminationShears({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [A, setA] = useState<Mat2>(INITIAL);
   const [pivot, setPivot] = useState(true);
   const dragging = useRef(false);
@@ -191,13 +192,26 @@ export default function EliminationShears() {
     desc = `Paso ${active}. Fila 2 menos $${tn(act.m ?? 0)}$ veces la fila 1: la cizalla vertical $(x, y) \\mapsto (x,\\, y ${(act.m ?? 0) >= 0 ? '-' : '+'} ${tn(Math.abs(act.m ?? 0))}\\,x)$. Cada segmento vertical se desliza a lo largo de sí mismo, así que el área no cambia (Cavalieri) y la primera columna cae sobre el eje $x$.`;
   else desc = `Paso ${active}, solo para leer el área (no forma parte de LU): una cizalla horizontal convierte el paralelogramo en un rectángulo de lados $\\abs{u_{11}} = ${tn(Math.abs(u11))}$ y $\\abs{u_{22}} = ${tn(Math.abs(u22))}$.`;
 
+
+  if (en) {
+    if (act.kind === 'start') desc = 'Step 0. The parallelogram of the columns of $\\mat{A}$, with area $\\abs{\\det \\mat{A}}$. Press play.';
+    else if (act.kind === 'swap')
+      desc = colZero
+        ? 'Row swap: reflection across the diagonal $y = x$ preserves area and reverses orientation ($\\det \\mat{P} = -1$).'
+        : `Step ${active}. ${Math.abs(A[0][0]) < 1e-12 ? 'The pivot $a_{11}$ is 0' : 'Partial pivoting: $\\abs{a_{21}} > \\abs{a_{11}}$'}, so the rows are swapped. In the plane this is reflection across $y = x$: it preserves area and reverses orientation ($\\det \\mat{P} = -1$).`;
+    else if (act.kind === 'elim')
+      desc = `Step ${active}. Row 2 minus $${tn(act.m ?? 0)}$ times row 1: the vertical shear $(x, y) \\mapsto (x,\\, y ${(act.m ?? 0) >= 0 ? '-' : '+'} ${tn(Math.abs(act.m ?? 0))}\\,x)$. Each vertical segment slides along itself, so area is unchanged (Cavalieri) and the first column falls onto the $x$ axis.`;
+    else desc = `Step ${active}, only to read area (not part of LU): a horizontal shear turns the parallelogram into a rectangle with sides $\\abs{u_{11}} = ${tn(Math.abs(u11))}$ and $\\abs{u_{22}} = ${tn(Math.abs(u22))}$.`;
+  }
+
   const elemTex = act.kind === 'swap' ? `\\mat{P} = ${texM(P, 0)}` : act.kind === 'elim' ? `\\mat{E} = ${texM(act.T)}` : act.kind === 'rect' ? `${texM(act.T)}` : '';
   const elemDet = act.kind === 'swap' ? -1 : 1;
-  const stepNames = steps.map((st) => (st.kind === 'start' ? 'A' : st.kind === 'swap' ? 'intercambio' : st.kind === 'elim' ? 'eliminación' : 'rectángulo'));
+  const stepNames = steps.map((st) => (st.kind === 'start' ? 'A' : st.kind === 'swap' ? (en ? 'swap' : 'intercambio') : st.kind === 'elim' ? (en ? 'elimination' : 'eliminación') : (en ? 'rectangle' : 'rectángulo')));
 
   return (
     <Widget
-      hint="Pulsa reproducir o avanza paso a paso. Arrastra las columnas (en el paso 0) o edita $\mat{A}$; prueba sin pivoteo."
+      locale={locale}
+      hint={en ? "Press play or advance step by step. Drag the columns (at step 0) or edit $\\mat{A}$; try without pivoting." : "Pulsa reproducir o avanza paso a paso. Arrastra las columnas (en el paso 0) o edita $\\mat{A}$; prueba sin pivoteo."}
       onReset={() => {
         setA(INITIAL);
         setPivot(true);
@@ -208,7 +222,7 @@ export default function EliminationShears() {
         <>
           <div>
             <span style={labelStyle}>
-              <RichText text="Matriz $\mat{A}$" />
+              <RichText text={en ? "Matrix $\\mat{A}$" : "Matriz $\\mat{A}$"} />
             </span>
             <MatrixInput
               value={A}
@@ -222,7 +236,7 @@ export default function EliminationShears() {
             />
           </div>
           <Toggle
-            label="Pivoteo parcial"
+            label={en ? "Partial pivoting" : "Pivoteo parcial"}
             checked={pivot}
             onChange={(v) => {
               setPivot(v);
@@ -230,7 +244,7 @@ export default function EliminationShears() {
               stepper.setStep(0);
             }}
           />
-          <Player stepper={stepper} label={(i) => stepNames[i] ?? ''} />
+          <Player locale={locale} stepper={stepper} label={(i) => stepNames[i] ?? ''} />
           <LiveTex tex={`${act.name} = ${texM(steps[active].M)}`} />
         </>
       }
@@ -238,26 +252,26 @@ export default function EliminationShears() {
         <>
           {act.kind !== 'start' && (
             <div style={{ textAlign: 'center', fontSize: '0.95em' }}>
-              <LiveTex tex={elemTex} caption={act.kind === 'rect' ? 'Cizalla horizontal del paso' : 'Matriz elemental del paso'} />
+              <LiveTex tex={elemTex} caption={act.kind === 'rect' ? (en ? 'Horizontal shear of this step' : 'Cizalla horizontal del paso') : (en ? 'Elementary matrix of this step' : 'Matriz elemental del paso')} />
             </div>
           )}
-          {act.kind !== 'start' && <Readout label="$\det$ de la matriz del paso" value={act.kind === 'rect' ? '+1' : signedNum(elemDet, 0)} />}
-          <Readout label="$\det$ de la figura actual" value={signedNum(dNow)} emphasis color={color} />
-          <Readout label="Área $= \abs{\det}$" value={num(Math.abs(dNow))} />
-          <Readout label="Intercambios $s$" value={String(swaps)} />
+          {act.kind !== 'start' && <Readout label={en ? "$\\det$ of the step matrix" : "$\\det$ de la matriz del paso"} value={act.kind === 'rect' ? '+1' : signedNum(elemDet, 0)} />}
+          <Readout label={en ? "$\\det$ of the current shape" : "$\\det$ de la figura actual"} value={signedNum(dNow)} emphasis color={color} />
+          <Readout label={en ? "Area $= \\abs{\\det}$" : "Área $= \\abs{\\det}$"} value={num(Math.abs(dNow))} />
+          <Readout label={en ? "Swaps $s$" : "Intercambios $s$"} value={String(swaps)} />
           {colZero ? (
             <Callout tone="warn">
-              <RichText text="La primera columna es nula: no hay pivote, las columnas son dependientes y $\det \mat{A} = 0$." />
+              <RichText text={en ? "The first column is zero: there is no pivot, the columns are dependent and $\\det \\mat{A} = 0$." : "La primera columna es nula: no hay pivote, las columnas son dependientes y $\\det \\mat{A} = 0$."} />
             </Callout>
           ) : Math.abs(u22) < 1e-12 ? (
             <Callout tone="warn">
-              <RichText text="$u_{22} = 0$: el paralelogramo queda aplastado sobre el eje $x$ y $\det \mat{A} = 0$." />
+              <RichText text={en ? "$u_{22} = 0$: the parallelogram is flattened onto the $x$ axis and $\\det \\mat{A} = 0$." : "$u_{22} = 0$: el paralelogramo queda aplastado sobre el eje $x$ y $\\det \\mat{A} = 0$."} />
             </Callout>
           ) : null}
         </>
       }
     >
-      <Plot x={dom.x} y={dom.y} ariaLabel="Paralelogramo de las columnas durante la eliminación gaussiana">
+      <Plot x={dom.x} y={dom.y} ariaLabel={en ? "Parallelogram of the columns during Gaussian elimination" : "Paralelogramo de las columnas durante la eliminación gaussiana"}>
         {act.kind === 'swap' && <InfiniteLine point={[0, 0]} direction={[1, 1]} color="var(--ink-2)" width={1.3} dashed />}
         {active > 0 && <Curve points={[...para(prevM), [0, 0]]} color="var(--ink-3)" width={1.2} dashed opacity={0.85} />}
         <RoundPolygon points={shape} fill={color} fillOpacity={0.18} stroke={color} width={1.7} />
@@ -270,8 +284,8 @@ export default function EliminationShears() {
         <Arrow to={c2} color={ROLE.e2} width={2.6} />
         {s < 1e-6 && (
           <>
-            <Draggable value={c1} onChange={(p) => setCol(0, p)} onDragStart={() => (dragging.current = true)} onDragEnd={() => (dragging.current = false)} color={ROLE.e1} r={6} label="\vb{a}_1" labelOffset={off1} name="columna a1" />
-            <Draggable value={c2} onChange={(p) => setCol(1, p)} onDragStart={() => (dragging.current = true)} onDragEnd={() => (dragging.current = false)} color={ROLE.e2} r={6} label="\vb{a}_2" labelOffset={off2} name="columna a2" />
+            <Draggable value={c1} onChange={(p) => setCol(0, p)} onDragStart={() => (dragging.current = true)} onDragEnd={() => (dragging.current = false)} color={ROLE.e1} r={6} label="\vb{a}_1" labelOffset={off1} name={en ? "column a1" : "columna a1"} />
+            <Draggable value={c2} onChange={(p) => setCol(1, p)} onDragStart={() => (dragging.current = true)} onDragEnd={() => (dragging.current = false)} color={ROLE.e2} r={6} label="\vb{a}_2" labelOffset={off2} name={en ? "column a2" : "columna a2"} />
           </>
         )}
       </Plot>

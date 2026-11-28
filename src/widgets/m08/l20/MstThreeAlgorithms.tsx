@@ -112,7 +112,8 @@ function GraphPanel({
   );
 }
 
-export default function MstThreeAlgorithms() {
+export default function MstThreeAlgorithms({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [n, setN] = useState(14);
   const [seed, setSeed] = useState(3);
   const [root, setRoot] = useState(0);
@@ -256,29 +257,38 @@ export default function MstThreeAlgorithms() {
     JSON.stringify([...pCur.tree].sort((a, b) => a - b)) === JSON.stringify(mst) &&
     JSON.stringify([...bCur.tree].sort((a, b) => a - b)) === JSON.stringify(mst);
 
+  if (en) {
+    kText = 'Edges are examined from lightest to heaviest. Each vertex starts alone.';
+    if (kCur) { const e = g.edges[kCur.edge]; kText = kCur.accepted ? `Edge ${num(e.w)}: joins two distinct fragments. It is the lightest edge leaving either, so it is safe and added.` : `Edge ${num(e.w)}: its endpoints are already joined by the red path. It would close a cycle where it is the heaviest edge, so it is discarded.`; if (kDone) kText += ` Tree complete after examining ${ktrace.length} of ${M} edges.`; }
+    pText = 'Start at the marked vertex (click another to change root). Dashed lines are edges leaving the tree.';
+    if (pIdx > 0) { const e = g.edges[pCur.via]; pText = `A vertex enters via edge ${num(e.w)}, the lightest leaving the tree.`; pText += !pDone ? ' The next one is dashed orange.' : ` Tree complete in ${g.n - 1} steps.`; }
+    bText = 'Each vertex is a fragment. At each phase, all fragments simultaneously choose their lightest outgoing edge.';
+    if (bCur.kind === 'select') bText = `Phase ${bCur.phase}: ${nFragBefore} fragments each choose their lightest outgoing edge. This produces ${bCur.chosen.length} distinct edges (some are chosen by two fragments).`;
+    else if (bCur.kind === 'merge') { bText = `Phase ${bCur.phase}: those ${bCur.chosen.length} edges are added, leaving ${nFragBefore} fragments.`; if (bDone) bText += ` Tree complete in ${nPhases} phases, with many edges added at once.`; }
+  }
   const panels = [
-    <GraphPanel key="k" g={g} w={pw} h={ph} title="Kruskal" weight={`${kTree.length}/${g.n - 1} · peso ${num(treeWeight(g, kTree))}`} edges={kEdges} nodes={kNodes} text={kText} label="Kruskal sobre el grafo" />,
-    <GraphPanel key="p" g={g} w={pw} h={ph} title="Prim" weight={`${pCur.tree.length}/${g.n - 1} · peso ${num(treeWeight(g, pCur.tree))}`} edges={pEdges} nodes={pNodes} text={pText} onNode={(v) => { setRoot(v); stepper.reset(); }} label="Prim sobre el grafo" />,
-    <GraphPanel key="b" g={g} w={pw} h={ph} title="Borůvka" weight={`${bCur.tree.length}/${g.n - 1} · peso ${num(treeWeight(g, bCur.tree))}`} edges={bEdges} nodes={bNodes} text={bText} label="Borůvka sobre el grafo" />,
+    <GraphPanel key="k" g={g} w={pw} h={ph} title="Kruskal" weight={`${kTree.length}/${g.n - 1} · ${en ? "weight" : "peso"} ${num(treeWeight(g, kTree))}`} edges={kEdges} nodes={kNodes} text={kText} label={en?"Kruskal on the graph":"Kruskal sobre el grafo"} />,
+    <GraphPanel key="p" g={g} w={pw} h={ph} title="Prim" weight={`${pCur.tree.length}/${g.n - 1} · ${en ? "weight" : "peso"} ${num(treeWeight(g, pCur.tree))}`} edges={pEdges} nodes={pNodes} text={pText} onNode={(v) => { setRoot(v); stepper.reset(); }} label={en?"Prim on the graph":"Prim sobre el grafo"} />,
+    <GraphPanel key="b" g={g} w={pw} h={ph} title="Borůvka" weight={`${bCur.tree.length}/${g.n - 1} · ${en ? "weight" : "peso"} ${num(treeWeight(g, bCur.tree))}`} edges={bEdges} nodes={bNodes} text={bText} label={en?"Borůvka on the graph":"Borůvka sobre el grafo"} />,
   ];
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Reproduce con el reloj común o avanza paso a paso. En cada título: aristas añadidas al árbol y peso acumulado. Haz clic en un vértice del panel de Prim para elegir su raíz, y cambia de grafo para comprobar que los tres coinciden siempre."
+      hint={en?"Play using the shared clock or step forward. Each title shows tree edges added and accumulated weight. Click a vertex in Prim’s panel to choose its root, and change the graph to check whether all three agree.":"Reproduce con el reloj común o avanza paso a paso. En cada título: aristas añadidas al árbol y peso acumulado. Haz clic en un vértice del panel de Prim para elegir su raíz, y cambia de grafo para comprobar que los tres coinciden siempre."}
       controls={
         <>
-          <Slider label="Vértices" value={n} min={8} max={22} step={1} onChange={(v) => newGraph(v, seed)} format={(v) => String(v)} />
-          <Button onClick={() => newGraph(n, seed + 1)}>Otro grafo</Button>
+          <Slider label={en?"Vertices":"Vértices"} value={n} min={8} max={22} step={1} onChange={(v) => newGraph(v, seed)} format={(v) => String(v)} />
+          <Button onClick={() => newGraph(n, seed + 1)}>{en?"Another graph":"Otro grafo"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Aristas del grafo" value={`${M} (árbol: ${g.n - 1})`} />
-          <Readout label="Peso del árbol mínimo" value={num(treeWeight(g, mst))} color={VIZ(1)} emphasis />
-          <Readout label="Pasos de Kruskal, Prim y Borůvka" value={`${ktrace.length} · ${ptrace.length - 1} · ${nPhases} fases`} />
-          <Readout label="¿Mismo árbol los tres?" value={allDone ? (sameTree ? 'sí, idéntico' : 'no') : 'al terminar'} color={allDone ? VIZ(6) : undefined} />
+          <Readout label={en?"Graph edges":"Aristas del grafo"} value={`${M} (${en ? "tree" : "árbol"}: ${g.n - 1})`} />
+          <Readout label={en?"Minimum tree weight":"Peso del árbol mínimo"} value={num(treeWeight(g, mst))} color={VIZ(1)} emphasis />
+          <Readout label={en?"Kruskal, Prim and Borůvka steps":"Pasos de Kruskal, Prim y Borůvka"} value={`${ktrace.length} · ${ptrace.length - 1} · ${nPhases} ${en ? "phases" : "fases"}`} />
+          <Readout label={en?"Same tree for all three?":"¿Mismo árbol los tres?"} value={allDone ? (sameTree ? (en?"yes, identical":"sí, idéntico") : 'no') : (en?"when finished":"al terminar")} color={allDone ? VIZ(6) : undefined} />
         </>
       }
     >
@@ -286,13 +296,13 @@ export default function MstThreeAlgorithms() {
         <div style={{ display: 'grid', gridTemplateColumns: wide ? 'repeat(3, minmax(0, 1fr))' : 'minmax(0, 1fr)', gap: `${wide ? 0.55 : 1}rem ${gap}px` }}>{panels}</div>
         <Legend
           items={[
-            { label: 'arista del árbol (color = fragmento)', color: VIZ(1), kind: 'line' },
-            { label: 'arista que se decide ahora', color: VIZ(2), kind: 'line' },
-            { label: 'descartada: cerraría un ciclo', color: VIZ(8), kind: 'dash' },
+            { label: (en?"tree edge (color = fragment)":"arista del árbol (color = fragmento)"), color: VIZ(1), kind: 'line' },
+            { label: (en?"edge currently considered":"arista que se decide ahora"), color: VIZ(2), kind: 'line' },
+            { label: (en?"discarded: would close a cycle":"descartada: cerraría un ciclo"), color: VIZ(8), kind: 'dash' },
           ]}
         />
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => `tic ${Math.min(k, total - 1)} / ${total - 1}`} />
+          <Player stepper={stepper} label={(k) => `${en ? "tick" : "tic"} ${Math.min(k, total - 1)} / ${total - 1}`} />
         </div>
       </div>
     </Widget>

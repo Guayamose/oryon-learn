@@ -36,7 +36,7 @@ function simulate(mesh:boolean,world:boolean) {
   return snapshots;
 }
 
-export default function ClothEdges(){
+export default function ClothEdges({locale='es'}:{locale?:'es'|'en'}) { const en=locale==='en';
   const [mesh,setMesh]=useState(true), [world,setWorld]=useState(true), [step,setStep]=useState(140), [view,setView]=useState(-0.7);
   const frames=useMemo(()=>simulate(mesh,world),[mesh,world]);
   const x=frames[step];
@@ -46,12 +46,12 @@ export default function ClothEdges(){
   };
   const p=x.map(project), origin=project([0,0,0]);
   const contacts=x.reduce((s,v)=>s+(norm(v)<radius?1:0),0);
-  return <Widget hint="Mueve el tiempo y desactiva cada interacción para observar el efecto en el modelo de resortes." onReset={()=>{setMesh(true);setWorld(true);setStep(140);setView(-0.7);}}
-    controls={<><Toggle label="Fuerzas de malla" checked={mesh} onChange={setMesh}/><Toggle label="Contacto con esfera" checked={world} onChange={setWorld}/>
-      <Slider label="Paso" value={step} min={0} max={240} step={1} onChange={setStep}/><Slider label="Giro de cámara" value={view} min={-3.1} max={3.1} step={0.05} onChange={setView}/></>}
-    readouts={<><Readout label="Tiempo simulado" value={`${num(step*dt,2)} s`}/><Readout label="Vértices dentro de la esfera" value={String(contacts)}/></>}>
-    <Legend items={[{label:'malla material',color:'var(--viz-1)',kind:'line'},{label:'contacto',color:'var(--viz-2)',kind:'line'}]}/>
-    <svg viewBox="0 0 420 340" style={{width:'100%',display:'block'}} role="img" aria-label="Tela de resortes que cae sobre una esfera">
+  return <Widget locale={locale} hint={en?"Move time and disable each interaction to observe its effect on the spring model.":"Mueve el tiempo y desactiva cada interacción para observar el efecto en el modelo de resortes."} onReset={()=>{setMesh(true);setWorld(true);setStep(140);setView(-0.7);}}
+    controls={<><Toggle label={en?"Mesh forces":"Fuerzas de malla"} checked={mesh} onChange={setMesh}/><Toggle label={en?"Sphere contact":"Contacto con esfera"} checked={world} onChange={setWorld}/>
+      <Slider label={en?"Step":"Paso"} value={step} min={0} max={240} step={1} onChange={setStep}/><Slider label={en?"Camera rotation":"Giro de cámara"} value={view} min={-3.1} max={3.1} step={0.05} onChange={setView}/></>}
+    readouts={<><Readout label={en?"Simulated time":"Tiempo simulado"} value={`${num(step*dt,2)} s`}/><Readout label={en?"Vertices inside sphere":"Vértices dentro de la esfera"} value={String(contacts)}/></>}>
+    <Legend items={[{label:en?'material mesh':'malla material',color:'var(--viz-1)',kind:'line'},{label:en?'contact':'contacto',color:'var(--viz-2)',kind:'line'}]}/>
+    <svg viewBox="0 0 420 340" style={{width:'100%',display:'block'}} role="img" aria-label={en?"Spring cloth falling onto a sphere":"Tela de resortes que cae sobre una esfera"}>
       <circle cx={origin[0]} cy={origin[1]} r={r2(radius*140)} fill="var(--brand-soft)" stroke="var(--viz-axis)"/>
       {mesh && edges.map(([a,b],i)=><line key={i} x1={p[a][0]} y1={p[a][1]} x2={p[b][0]} y2={p[b][1]} stroke="var(--viz-1)" strokeWidth="1.5"/>)}
       {world && x.map((v,i)=>norm(v)<radius?<line key={i} x1={p[i][0]} y1={p[i][1]} x2={origin[0]} y2={origin[1]} stroke="var(--viz-2)" strokeWidth="1"/>:null)}

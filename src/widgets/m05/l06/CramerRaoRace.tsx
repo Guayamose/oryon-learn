@@ -44,7 +44,9 @@ function simulate(fam: FamKey, seed: number): Record<Est, number[]> {
   return out;
 }
 
-export default function CramerRaoRace() {
+export default function CramerRaoRace({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const namesEn: Record<Est, string> = { mean: 'of mean', median: 'of median', trim: 'of 20 % trimmed mean', mle: 'of MLE' };
   const narrow = useNarrow();
   const [fam, setFam] = useState<FamKey>('laplace');
   const [ni, setNi] = useState(3);
@@ -101,24 +103,24 @@ export default function CramerRaoRace() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Todos los estimadores son insesgados por simetría. La cota es el suelo: la distancia vertical hasta ella es la pérdida de eficiencia. Cambia de familia: ¿quién la alcanza en cada una?"
+      hint={en ? 'All estimators are unbiased by symmetry. The bound is the floor: vertical distance to it is lost efficiency. Change family: which estimator reaches it?' : 'Todos los estimadores son insesgados por simetría. La cota es el suelo: la distancia vertical hasta ella es la pérdida de eficiencia. Cambia de familia: ¿quién la alcanza en cada una?'}
       controls={
         <>
-          <Segmented label="Familia de localización" value={fam} options={[{ value: 'normal', label: 'Normal' }, { value: 'laplace', label: 'Laplace' }, { value: 'logistic', label: 'Logística' }]} onChange={setFam} />
-          <Slider label="Tamaño muestral $n$ (marcador)" value={ni} min={0} max={NS.length - 1} step={1} onChange={setNi} format={(i) => String(NS[Math.round(i)])} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras {R} réplicas</Button>
+          <Segmented label={en ? 'Location family' : 'Familia de localización'} value={fam} options={[{ value: 'normal', label: 'Normal' }, { value: 'laplace', label: 'Laplace' }, { value: 'logistic', label: en ? 'Logistic' : 'Logística' }]} onChange={setFam} />
+          <Slider label={en ? 'Sample size $n$ (marker)' : 'Tamaño muestral $n$ (marcador)'} value={ni} min={0} max={NS.length - 1} step={1} onChange={setNi} format={(i) => String(NS[Math.round(i)])} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another' : 'Otras'} {R} {en ? 'replicates' : 'réplicas'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Cota $1/(nI)$ con $n=${n}$, $I=${fam === 'logistic' ? '1/3' : '1'}$`} value={f2(crlb[ni], 4)} emphasis color="var(--ink-2)" />
+          <Readout label={`${en ? 'Bound' : 'Cota'} $1/(nI)$ ${en ? 'with' : 'con'} $n=${n}$, $I=${fam === 'logistic' ? '1/3' : '1'}$`} value={f2(crlb[ni], 4)} emphasis color="var(--ink-2)" />
           {EST_KEYS.map((k) => (
             <Readout
               key={k}
-              label={`Eficiencia ${EST_OF[k]} (límite ${f2(asy[k], 2)})`}
+              label={en ? `Efficiency ${namesEn[k]} (limit ${f2(asy[k], 2)})` : `Eficiencia ${EST_OF[k]} (límite ${f2(asy[k], 2)})`}
               value={`${f2(eff[k][ni], 2)} ± ${f2(eff[k][ni] * ee, 2)}`}
               color={EST_COLOR[k]}
             />
@@ -129,10 +131,10 @@ export default function CramerRaoRace() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Varianza de cada estimador frente a $n$ (log-log)" />
+            <RichText text={en ? 'Variance of each estimator versus $n$ (log-log)' : 'Varianza de cada estimador frente a $n$ (log-log)'} />
           </div>
           <div ref={refL} style={{ minWidth: 0 }}>
-            <Frame width={wL} height={hP} m={mL} sx={sxL} sy={syL} xTicks={nTicks} yTicks={yTicksL} xLabel="n" yLabel="varianza" ariaLabel="Varianza simulada de los estimadores frente a n y cota de Cramér-Rao">
+            <Frame width={wL} height={hP} m={mL} sx={sxL} sy={syL} xTicks={nTicks} yTicks={yTicksL} xLabel="n" yLabel={en ? 'variance' : 'varianza'} ariaLabel={en ? 'Simulated estimator variance versus n and Cramér–Rao bound' : 'Varianza simulada de los estimadores frente a n y cota de Cramér-Rao'}>
               {EST_KEYS.map((k) => (
                 <path key={k} d={linePath(lx, logs(vars[k]), sxL, syL)} fill="none" stroke={EST_COLOR[k]} strokeWidth={k === 'mle' ? 3.2 : 2.2} strokeLinejoin="round" strokeOpacity={k === 'mle' ? 0.55 : 1} />
               ))}
@@ -142,17 +144,17 @@ export default function CramerRaoRace() {
               ))}
               <line x1={sxL(lx[ni])} x2={sxL(lx[ni])} y1={mL.t} y2={hP - mL.b} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 4" />
               <SvgText x={sxL(lx[1])} y={syL(Math.log10(crlb[1])) + 26} color="var(--ink)" size={10.5}>
-                cota 1/(nI)
+                {en ? 'bound 1/(nI)' : 'cota 1/(nI)'}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Eficiencia (cota / varianza)" />
+            <RichText text={en ? 'Efficiency (bound / variance)' : 'Eficiencia (cota / varianza)'} />
           </div>
           <div ref={refR} style={{ minWidth: 0 }}>
-            <Frame width={wR} height={hP} m={mR} sx={sxR} sy={syR} xTicks={nTicks} yTicks={linearTicks(0, 1.2, 6)} xLabel="n" ariaLabel="Eficiencia de los estimadores frente a n">
+            <Frame width={wR} height={hP} m={mR} sx={sxR} sy={syR} xTicks={nTicks} yTicks={linearTicks(0, 1.2, 6)} xLabel="n" ariaLabel={en ? 'Estimator efficiency versus n' : 'Eficiencia de los estimadores frente a n'}>
               <line x1={mR.l} x2={wR - mR.r} y1={syR(1)} y2={syR(1)} stroke="var(--ink)" strokeWidth={1.6} strokeDasharray="7 4" />
               {EST_KEYS.filter((k) => k !== 'mle' || fam === 'logistic').map((k) => (
                 <line key={`a${k}`} x1={mR.l} x2={wR - mR.r} y1={syR(asy[k])} y2={syR(asy[k])} stroke={EST_COLOR[k]} strokeWidth={1} strokeDasharray="1 4" strokeOpacity={0.9} />
@@ -168,7 +170,7 @@ export default function CramerRaoRace() {
                 </g>
               ))}
               <SvgText x={mR.l + 6} y={syR(1) - 6} color="var(--ink)" size={10.5}>
-                eficiencia 1 (alcanza la cota)
+                {en ? 'efficiency 1 (reaches bound)' : 'eficiencia 1 (alcanza la cota)'}
               </SvgText>
             </Frame>
           </div>
@@ -177,11 +179,11 @@ export default function CramerRaoRace() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'media', color: EST_COLOR.mean, kind: 'line' },
-            { label: 'mediana', color: EST_COLOR.median, kind: 'line' },
-            { label: 'recortada 20 %', color: EST_COLOR.trim, kind: 'line' },
-            { label: fam === 'normal' ? 'EMV (= media)' : fam === 'laplace' ? 'EMV (= mediana)' : 'EMV (Newton)', color: EST_COLOR.mle, kind: 'line' },
-            { label: 'cota de Cramér-Rao', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'mean' : 'media', color: EST_COLOR.mean, kind: 'line' },
+            { label: en ? 'median' : 'mediana', color: EST_COLOR.median, kind: 'line' },
+            { label: en ? '20 % trimmed' : 'recortada 20 %', color: EST_COLOR.trim, kind: 'line' },
+            { label: en ? (fam === 'normal' ? 'MLE (= mean)' : fam === 'laplace' ? 'MLE (= median)' : 'MLE (Newton)') : (fam === 'normal' ? 'EMV (= media)' : fam === 'laplace' ? 'EMV (= mediana)' : 'EMV (Newton)'), color: EST_COLOR.mle, kind: 'line' },
+            { label: en ? 'Cramér–Rao bound' : 'cota de Cramér-Rao', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

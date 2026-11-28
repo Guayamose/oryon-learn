@@ -1,0 +1,605 @@
+---
+lesson: m17-l17
+status: completa
+summary: Build recurrent encoder-decoder models for sequence transduction, examine teacher forcing and greedy decoding, and interpret BLEU, chrF, source reversal, and context bottlenecks.
+objectives:
+  - Implement encoder-decoder models with context in the initial state or every decoder input.
+  - Train with teacher forcing and masked loss and implement greedy decoding with end-token stopping.
+  - Compute BLEU and explain clipping, brevity penalty, and tokenization effects.
+  - Measure quality by input length and discuss the context-vector bottleneck.
+  - Reproduce source reversal and explain why it helped under particular assumptions.
+---
+
+import SequenceStepper from '@/widgets/m17/l17/SequenceStepper';
+import ReversedLags from '@/widgets/m17/l17/ReversedLags';
+import BleuPlayground from '@/widgets/m17/l17/BleuPlayground';
+import LocalTranslator from '@/widgets/m17/l17/LocalTranslator';
+
+## From one sequence to another
+
+Translating a sentence, normalizing a written date, or summarizing a document produces a sequence whose length can differ from its input. There is also no need to emit each output word when its input counterpart is read. Instead of forcing a step-by-step correspondence, encode the entire input first and then generate output.
+
+A recurrent <Concept id="m17.encoder-decoder">encoder-decoder</Concept> separates these operations. The encoder consumes $x_1,\dots,x_S$ and produces context $\vb{c}$; the decoder uses that context and previous outputs to generate $y_1,\dots,y_T$. Context is not a translation: it is a learned representation that must contain useful information for producing one.
+
+<Figure title="Two ways to feed the decoder" interactive caption="Step through encoder and decoder. Switch between reference and prediction to see how an error changes the next step's input. The table is an explicit hypothetical model, not a training result.">
+  <SequenceStepper locale="en" client:visible />
+</Figure>
+
+In the figure the decoder predicts the second word incorrectly. During training it next receives the correct reference word. During generation it receives its own prediction and, in this constructed example, emits the end prematurely. The difference comes from the feeding procedure; it does not itself establish how much a trained model will suffer.
+
+## The conditional model
+
+<Ref to="m17.autoregressive-factorization">Autoregressive factorization</Ref> now conditions on the entire source:
+
+$$
+p_\theta(\vb{y}\given\vb{x})=\prod_{t=1}^{T+1}p_\theta(y_t\given y_{<t},\vb{x}),\qquad y_{T+1}=\texttt{<eos>}.
+$$
+
+The end signal is part of the output sequence. A maximum length is practical protection during generation, not a substitute for learning that probability. <Concept id="m17.seq2seq-learning">Sequence-to-sequence learning</Concept> maximizes the conditional probability of complete paired sequences, summing each term's logarithm.
+
+The encoder updates $\vb{h}_s=f_\theta(\vb{h}_{s-1},\vb{e}(x_s))$ and in the simplest form returns $\vb{c}=\vb{h}_S$. The decoder computes $\vb{s}_t=g_\theta(\vb{s}_{t-1},\vb{e}(y_{t-1}),\vb{c})$ and a vocabulary distribution from its state. In the state-initialization-only variant, $\vb{s}_0$ comes from $\vb{c}$ and context is not concatenated to every input. An LSTM has both hidden and cell state: initialize both explicitly and do not confuse them.
+
+For batch size $B$, a stacked LSTM with $L$ layers and width $H$ returns hidden and cell states of shape $L\times B\times H$. If encoder and decoder shapes match, pass the pair directly. Otherwise explicit projections and a choice of which encoder layers feed which decoder layers are needed. In the lab's per-step context variant, the final layer's hidden state is concatenated to each target embedding: decoder input width becomes $2H$, though state width remains $H$.
+
+In either design the decoder can ignore context if gates and weights permit; feeding it repeatedly supplies a direct path but does not guarantee use. A bidirectional encoder may summarize the whole source because it is available initially. During generation, by contrast, the decoder cannot condition on future target tokens that do not exist yet.
+
+Phrase-based statistical translation combined translation proposals and scores with other components. [Kalchbrenner and Blunsom](https://aclanthology.org/D13-1176/) studied continuous recurrent models; [Cho and colleagues](https://arxiv.org/abs/1406.1078) used an encoder-decoder to score phrase pairs. [Sutskever and colleagues](https://arxiv.org/abs/1409.3215) applied deep LSTMs to complete-sequence translation and reversed the source. These are distinct historical relationships, not the same system renamed.
+
+Sutskever and colleagues used four LSTM layers of 1 000 cells each, 1 000-dimensional embeddings, and an 80 000-word output vocabulary. Their main WMT 2014 English-to-French result was 34.8 BLEU with an ensemble of five reversed-source models and beam width 12, penalizing out-of-vocabulary words. That number belongs to their system, data, and protocol, not this reduced lab. It is also insufficient to compare with BLEU computed using different segmentation or references.
+
+## Training and generation
+
+For reference `a b <eos>`, decoder inputs are `<bos> a b` and labels are `a b <eos>`. In <Ref to="m17.teacher-forcing">teacher forcing</Ref> the previous reference is used even if the prediction differed. With padded batch sequences, loss sums only valid label positions:
+
+$$
+\Loss=-\frac{\sum_{b,t}m_{bt}\log p_\theta(y_{bt}\given y_{b,<t},\vb{x}_b)}{\sum_{b,t}m_{bt}}.
+$$
+
+Here $m_{bt}$ is one for real tokens, including `<eos>`, and zero for padding. Dividing by valid-token count prevents loss magnitude depending on added padding. The encoder must know actual lengths to avoid using a state after padding as context.
+
+To see backpropagation, let $\vb{z}_{bt}$ be logits and $\vb{p}_{bt}=\softmax(\vb{z}_{bt})$. At a valid position the cross-entropy derivative is $\vb{p}_{bt}-\vb{e}_{y_{bt}}$; under the normalization above it is multiplied by $m_{bt}/\sum m$. Padding contributes zero gradient. The gradient crosses decoder recurrence toward $\vb{s}_0$ and then the entire encoder; if context also enters every step, each such input adds a direct contribution. The manual cell makes this path explicit for the first design.
+
+<Warning>
+
+Padding with `<pad>` and using the tensor's last position as context is not equivalent to selecting the last real state. Masking labels is insufficient if the encoder already processed padding. The PyTorch lab packs source lengths; the decoder can process right padding because loss ignores those positions and no later valid token depends on them.
+
+</Warning>
+
+<Concept id="m17.greedy-decoding">Greedy decoding</Concept> chooses the most likely token at each step given the generated prefix. Each batch row must stop growing upon `<eos>` while others may continue. A maximum length is also imposed. This optimizes each local choice, not the probability of the complete sequence.
+
+Reaching maximum length is not equivalent to emitting `<eos>`: the returned output is truncated. The lab figure distinguishes the two. In batched evaluation a finished row remains in the tensor to preserve shapes, but later emissions are ignored. Disable dropout and gradient computation during evaluation: measure the same inference rule used for translation.
+
+<Example title="A local choice can lose">
+
+Suppose after `<bos>` probabilities $0.6$ and $0.4$ are assigned to A and B. After A, the probability of `<eos>` is $0.4$; after B it is $0.9$. Greedy path A, `<eos>` has probability $0.24$, below $0.36$ for B, `<eos>`. Remaining mass must go to other tokens to complete the distributions; it suffices that no other token is more likely than A initially and `<eos>` is a maximum choice after A. The exercise checks the calculation.
+
+</Example>
+
+## BLEU and chrF
+
+<Concept id="m17.bleu">BLEU</Concept> compares hypothesis n-grams with references. Modified precision clips each n-gram's count to its maximum count in any reference. Repeating a word cannot create unlimited matches. For a corpus, sum matches and totals by order first; do not average sentence BLEU scores.
+
+<Example title="Clipping unigram by unigram">
+
+Hypothesis `a a a a b` contains four occurrences of `a` and one of `b`. If references are `a a b a c` and `a b b c a`, the maximum count of `a` is three and of `b` is two. Only three `a` and one `b` count, so unigram precision is $4/5$, not $5/5$ or the sum of matches against both references. Clip per n-gram, not by selecting one reference for the whole sentence.
+
+</Example>
+
+With precisions $p_1,\dots,p_4$, total candidate length $c$ and effective reference length $r$, unsmoothed BLEU is
+
+$$
+\mathrm{BLEU}=\mathrm{BP}\exp\!\left(\frac14\sum_{n=1}^4\log p_n\right),\qquad
+\mathrm{BP}=\begin{cases}1&c>r,\\ \exp(1-r/c)&0<c\le r.\end{cases}
+$$
+
+If any precision is zero, unsmoothed BLEU is zero. With multiple references each sentence's effective reference length is the closest to the hypothesis, choosing the shorter in a tie. The original paper is [Papineni and colleagues](https://aclanthology.org/P02-1040/). The metric depends on tokenization, case handling, and other decisions; [Post](https://arxiv.org/abs/1804.08771) explains why publishing the sacreBLEU signature with the value is essential for comparison.
+
+The brevity penalty prevents a hypothesis of only a few very safe words from obtaining misleadingly high precision. BLEU does not directly measure semantic completeness, however, and different valid translations can share few n-grams with a particular reference. In small corpora a single sentence can change the score greatly; the lab therefore shows example counts per bucket and it is wise to inspect outputs as well as the mean.
+
+[chrF](https://aclanthology.org/W15-3049/) compares character n-grams with precision and recall combined in an F-mean weighted toward recall. It can recognize morphological overlap without word segmentation, but does not itself decide whether translation preserves meaning. The figure allows multiple references and uses explicit educational rules; it does not implement the sacreBLEU signature.
+
+<Figure title="Overlap is not meaning" interactive caption="Edit hypothesis and reference. Repeat a word to observe clipping and try a paraphrase: BLEU and chrF measure matches, not semantic correctness.">
+  <BleuPlayground locale="en" client:visible />
+</Figure>
+
+```python run title="BLEU-4 with given precisions"
+import math
+precisions = [6/7, 4/6, 2/5, 1/4]
+bp = math.exp(1 - 9/7)
+bleu = 100 * bp * math.exp(sum(math.log(p) for p in precisions)/4)
+print('BP:', round(bp, 6), 'BLEU:', round(bleu, 6))
+```
+
+## One vector and source order
+
+The <Concept id="m17.context-vector-bottleneck">context-vector bottleneck</Concept> means all source information must pass through a fixed-dimensional state before output generation. This is not an impossibility proof for every length or numerical precision, but it is an architectural restriction that can make details hard to retain. [Cho and colleagues](https://arxiv.org/abs/1409.1259) observed degradation for long sentences and unknown words in the systems studied. Length and unknowns may vary together, so an observational curve alone does not prove one cause.
+
+Historical evidence also cautions against making this a universal law. [Sutskever and colleagues](https://arxiv.org/html/1409.3215), section 3.3, reported that reversing the source changed test perplexity from 5.8 to 4.7 and BLEU from 25.9 to 30.6 in their comparison. They proposed short dependencies as an explanation but said it was incomplete. In their deep-LSTM reversed-source configuration they also reported good behavior on long sentences. Read a length graph together with architecture, vocabulary, data, and decoding; it cannot alone identify the mechanism behind a difference.
+
+In a one-to-one toy alignment with $S$ words and an equal-length decoder, count recurrent transitions from reading source word $i$ to emitting its translation $i$. In normal order the distance is $S$; reversed, $2i-1$. The mean remains $S$, but the minimum changes from $S$ to $1$. This example explains short early paths, not a guarantee that real pairs align monotonically.
+
+<Figure title="Distances under reversal" interactive caption="Switch reading order. For this constructed monotonic alignment, compare minimum and mean temporal-path distances.">
+  <ReversedLags locale="en" client:visible />
+</Figure>
+
+## Laboratory: a toy GRU
+
+The next cell reuses the variant and backward pass of the previous lesson's <Ref to="m17.gru">GRU</Ref>. Each example has its own length, so no padding is needed here. The encoder receives one-hot vectors and its final state initializes the decoder. Loss sums over every target symbol and `<eos>`; its gradient crosses the decoder's initial state to the encoder. The two GRUs have separate parameters. To check the path without claiming learning, the visible run uses few updates; change `updates` for more training.
+
+```python run title="Encoder-decoder and manual backward"
+import numpy as np
+
+V, BOS, EOS, H = 16, 14, 15, 12
+eye = np.eye(V)
+
+def sigmoid(x):
+    return np.exp(-np.logaddexp(0, -x))
+
+def init_gru(rng):
+    return {'wx': rng.normal(0, .2, (V, 3*H)),
+            'wh': rng.normal(0, .2, (H, 3*H)),
+            'bi': np.zeros(3*H), 'bh': np.zeros(3*H)}
+
+def step(x, h, p):
+    xr, xz, xn = np.split(x @ p['wx'] + p['bi'], 3)
+    hr, hz, hn = np.split(h @ p['wh'] + p['bh'], 3)
+    r, z = sigmoid(xr+hr), sigmoid(xz+hz)
+    n = np.tanh(xn+r*hn)
+    return (1-z)*n+z*h, (x, h, r, z, n, hn, p)
+
+def step_back(dh, cache):
+    x, h, r, z, n, hn, p = cache
+    dan = dh*(1-z)*(1-n*n)
+    dar = dan*hn*r*(1-r)
+    daz = dh*(h-n)*z*(1-z)
+    di = np.concatenate((dar, daz, dan))
+    dr = np.concatenate((dar, daz, dan*r))
+    g = {'wx': np.outer(x, di), 'wh': np.outer(h, dr),
+         'bi': di, 'bh': dr}
+    return dh*z + dr @ p['wh'].T, g
+
+def blank(p):
+    return {k: np.zeros_like(v) for k, v in p.items()}
+
+def accumulate(total, part):
+    for key in total:
+        total[key] += part[key]
+
+def loss_and_grad(src, target, enc, dec, head):
+    h = np.zeros(H); ec = []
+    for token in src:
+        h, cache = step(eye[token], h, enc); ec.append(cache)
+    dc = []; states = []; probabilities = []
+    previous = BOS
+    for token in target:
+        h, cache = step(eye[previous], h, dec)
+        logits = h @ head['w'] + head['b']
+        exp = np.exp(logits - logits.max()); p = exp/exp.sum()
+        states.append(h); probabilities.append(p); dc.append(cache)
+        previous = token
+    loss = -sum(np.log(p[y]) for p, y in zip(probabilities, target))/len(target)
+    ge, gd, gh = blank(enc), blank(dec), blank(head)
+    dh = np.zeros(H)
+    for t in range(len(target)-1, -1, -1):
+        dlogits = probabilities[t].copy()
+        dlogits[target[t]] -= 1
+        dlogits /= len(target)
+        gh['w'] += np.outer(states[t], dlogits); gh['b'] += dlogits
+        dh += dlogits @ head['w'].T
+        dh, g = step_back(dh, dc[t]); accumulate(gd, g)
+    for cache in reversed(ec):
+        dh, g = step_back(dh, cache); accumulate(ge, g)
+    return loss, (ge, gd, gh)
+
+def decode(src, enc, dec, head, limit=12):
+    h = np.zeros(H)
+    for token in src:
+        h, _ = step(eye[token], h, enc)
+    previous = BOS; result = []
+    for _ in range(limit):
+        h, _ = step(eye[previous], h, dec)
+        previous = int(np.argmax(h @ head['w'] + head['b']))
+        if previous == EOS: break
+        result.append(previous)
+    return result
+
+def example(rng, task, length):
+    src = rng.integers(0, 5, size=length).tolist()
+    target = src[::-1] if task == 'invertir' else sorted(src)
+    return src, target + [EOS]
+
+def train_short(task, updates=30, seed=17):
+    rng = np.random.default_rng(seed)
+    enc, dec = init_gru(rng), init_gru(rng)
+    head = {'w': rng.normal(0, .2, (H, V)), 'b': np.zeros(V)}
+    first = last = 0.
+    for update in range(updates):
+        src, target = example(rng, task, int(rng.integers(2, 6)))
+        loss, gradients = loss_and_grad(src, target, enc, dec, head)
+        if update == 0: first = loss
+        last = loss
+        norm = np.sqrt(sum(np.sum(v*v) for g in gradients for v in g.values()))
+        scale = min(1., 1./max(norm, 1e-12))
+        for params, grad in zip((enc, dec, head), gradients):
+            for key in params: params[key] -= .1*scale*grad[key]
+    return enc, dec, head, first, last
+
+enc, dec, head, first, last = train_short('invertir')
+print('Pérdida inicial y última, ejemplos distintos:', round(first, 4), round(last, 4))
+print('Prueba de flujo:', decode([1, 2, 3], enc, dec, head))
+```
+
+The first and last losses come from different examples: they are neither a validation curve nor an accuracy estimate. To study generalization, generate fixed disjoint training and evaluation sets, evaluate by length without teacher forcing, and compare multiple seeds. The real translation experiment is measured by corpus and length bucket with constant references and tokenization.
+
+To turn that flow check into an experiment, the next local cell repeats the implementation for autonomy, constructs splits with no repeated sources, trains, and evaluates whole-sequence exact match including correct stopping. Numbers 0 through 4 are symbols for reversal and sorting. For dates, days 1 through 4, months January through March (5 through 7), and years 2024 and 2025 (8 and 9) have distinct identifiers; the input represents `día mes año` and target `año mes día`. This is a deliberately tiny vocabulary, not a general date normalizer. The long cell is excluded from automatic checks because of its budget; run it explicitly and compare seeds before concluding.
+
+For example `2 febrero 2024` is encoded as `[2, 6, 8]`; target `[8, 6, 2]` is interpreted as `2024-02-02`. Month and year identifiers are not literal date numbers: the mapping belongs to the vocabulary. To turn a prediction into a printable date, check its three tokens belong to the expected categories; an output failing that shape is an error, not a valid date.
+
+```python run runtime=local norun-test title="Train and evaluate three tasks"
+import numpy as np
+
+V, BOS, EOS, H = 16, 14, 15, 12
+eye = np.eye(V)
+
+def sigmoid(x):
+    return np.exp(-np.logaddexp(0, -x))
+
+def init_gru(rng):
+    return {'wx': rng.normal(0, .2, (V, 3*H)),
+            'wh': rng.normal(0, .2, (H, 3*H)),
+            'bi': np.zeros(3*H), 'bh': np.zeros(3*H)}
+
+def step(x, h, p):
+    xr, xz, xn = np.split(x @ p['wx'] + p['bi'], 3)
+    hr, hz, hn = np.split(h @ p['wh'] + p['bh'], 3)
+    r, z = sigmoid(xr+hr), sigmoid(xz+hz)
+    n = np.tanh(xn+r*hn)
+    return (1-z)*n+z*h, (x, h, r, z, n, hn, p)
+
+def step_back(dh, cache):
+    x, h, r, z, n, hn, p = cache
+    dan = dh*(1-z)*(1-n*n)
+    dar = dan*hn*r*(1-r)
+    daz = dh*(h-n)*z*(1-z)
+    di = np.concatenate((dar, daz, dan))
+    dr = np.concatenate((dar, daz, dan*r))
+    g = {'wx': np.outer(x, di), 'wh': np.outer(h, dr),
+         'bi': di, 'bh': dr}
+    return dh*z + dr @ p['wh'].T, g
+
+def blank(p):
+    return {k: np.zeros_like(v) for k, v in p.items()}
+
+def accumulate(total, part):
+    for key in total:
+        total[key] += part[key]
+
+def loss_and_grad(src, target, enc, dec, head):
+    h = np.zeros(H); ec = []
+    for token in src:
+        h, cache = step(eye[token], h, enc); ec.append(cache)
+    dc = []; states = []; probabilities = []
+    previous = BOS
+    for token in target:
+        h, cache = step(eye[previous], h, dec)
+        logits = h @ head['w'] + head['b']
+        exp = np.exp(logits - logits.max()); p = exp/exp.sum()
+        states.append(h); probabilities.append(p); dc.append(cache)
+        previous = token
+    loss = -sum(np.log(p[y]) for p, y in zip(probabilities, target))/len(target)
+    ge, gd, gh = blank(enc), blank(dec), blank(head)
+    dh = np.zeros(H)
+    for t in range(len(target)-1, -1, -1):
+        dlogits = probabilities[t].copy()
+        dlogits[target[t]] -= 1
+        dlogits /= len(target)
+        gh['w'] += np.outer(states[t], dlogits); gh['b'] += dlogits
+        dh += dlogits @ head['w'].T
+        dh, g = step_back(dh, dc[t]); accumulate(gd, g)
+    for cache in reversed(ec):
+        dh, g = step_back(dh, cache); accumulate(ge, g)
+    return loss, (ge, gd, gh)
+
+def decode(src, enc, dec, head, limit=12):
+    h = np.zeros(H)
+    for token in src:
+        h, _ = step(eye[token], h, enc)
+    previous = BOS; result = []
+    for _ in range(limit):
+        h, _ = step(eye[previous], h, dec)
+        previous = int(np.argmax(h @ head['w'] + head['b']))
+        if previous == EOS: break
+        result.append(previous)
+    return result
+
+def example(rng, task, length):
+    src = rng.integers(0, 5, size=length).tolist()
+    target = src[::-1] if task == 'invertir' else sorted(src)
+    return src, target + [EOS]
+
+def train_short(task, updates=30, seed=17):
+    rng = np.random.default_rng(seed)
+    enc, dec = init_gru(rng), init_gru(rng)
+    head = {'w': rng.normal(0, .2, (H, V)), 'b': np.zeros(V)}
+    first = last = 0.
+    for update in range(updates):
+        src, target = example(rng, task, int(rng.integers(2, 6)))
+        loss, gradients = loss_and_grad(src, target, enc, dec, head)
+        if update == 0: first = loss
+        last = loss
+        norm = np.sqrt(sum(np.sum(v*v) for g in gradients for v in g.values()))
+        scale = min(1., 1./max(norm, 1e-12))
+        for params, grad in zip((enc, dec, head), gradients):
+            for key in params: params[key] -= .1*scale*grad[key]
+    return enc, dec, head, first, last
+
+
+from itertools import product
+
+def make_split(task, seed=12):
+    rng = np.random.default_rng(seed)
+    if task == 'fecha':
+        sequences = [list(x) for x in product(range(1, 5), range(5, 8), range(8, 10))]
+    else:
+        sequences = [list(x) for length in range(2, 6) for x in product(range(5), repeat=length)]
+    order = rng.permutation(len(sequences))
+    cut = int(.8 * len(order))
+    def pairs(indices):
+        out = []
+        for i in indices:
+            src = sequences[i]
+            target = src[::-1] if task == 'invertir' else sorted(src) if task == 'ordenar' else [src[2], src[1], src[0]]
+            out.append((src, target + [EOS]))
+        return out
+    return pairs(order[:cut]), pairs(order[cut:])
+
+def fit_dataset(task, updates=20000, seed=17):
+    train, test = make_split(task)
+    assert not ({tuple(s) for s, _ in train} & {tuple(s) for s, _ in test})
+    rng = np.random.default_rng(seed)
+    enc, dec = init_gru(rng), init_gru(rng)
+    head = {'w': rng.normal(0, .2, (H, V)), 'b': np.zeros(V)}
+    for _ in range(updates):
+        src, target = train[int(rng.integers(len(train)))]
+        _, gradients = loss_and_grad(src, target, enc, dec, head)
+        norm = np.sqrt(sum(np.sum(v*v) for g in gradients for v in g.values()))
+        scale = min(1., 1./max(norm, 1e-12))
+        for params, grad in zip((enc, dec, head), gradients):
+            for key in params: params[key] -= .1*scale*grad[key]
+    for length in sorted({len(s) for s, _ in test}):
+        subset = [(s,t) for s,t in test if len(s) == length]
+        # Exige que el resultado haya terminado en eos: decode devuelve también un indicador.
+        correct = sum(decode_complete(s, enc, dec, head) == (t[:-1], True) for s,t in subset)
+        print(task, 'longitud', length, 'n', len(subset), 'exactitud', round(correct/len(subset), 4))
+
+def decode_complete(src, enc, dec, head, limit=12):
+    h = np.zeros(H)
+    for token in src: h, _ = step(eye[token], h, enc)
+    previous = BOS; result = []
+    for _ in range(limit):
+        h, _ = step(eye[previous], h, dec)
+        previous = int(np.argmax(h @ head['w'] + head['b']))
+        if previous == EOS: return result, True
+        result.append(previous)
+    return result, False
+
+for task in ('invertir', 'ordenar', 'fecha'):
+    fit_dataset(task)
+```
+
+In one local run with the cell's seeds and 20 000 updates per task, reversal got 487 of 611 length-5 sequences right, and sorting got all 611. Lengths 2 and 3 had only 4 and 32 examples; the date set had only 5, of which 2 were correct. These are results of this small run, not precise estimates or a general task comparison. Another seed can change them; also observe whether the model stops or reaches the limit.
+
+The implementation's finite-difference check uses scalar loss and perturbs every encoder, decoder, and head weight. Maximum absolute error observed in the review run was below $10^{-7}$; this checks backward for that example, not generalization.
+
+## Translation with PyTorch: preparation
+
+The next experiment needs PyTorch and `sacrebleu==2.5.1` locally. Download `spa-eng.zip` from [ManyThings, based on Tatoeba](https://www.manythings.org/anki/) into the working directory, or set its path in environment variable `SEQ_DATA`; preserve each row's attribution. Rows are grouped by Spanish source before splitting so one source cannot appear in training and evaluation. Vocabulary uses training only; unknown words become `<unk>`. English references may repeat across groups, so the split does not guarantee semantic independence.
+
+The short configuration runs five updates per condition to check the path, not establish quality. Long mode trains longer; results depend on corpus version, seed, and budget, so record its hash and metric signatures. Evaluate without teacher forcing, with per-row `<eos>` stopping and a maximum length. Because these strings are already segmented and lowercased, use `tok:none`: its BLEU is not directly comparable to one computed on unsegmented text with another signature.
+
+```python run runtime=local title="Seq2seq data and model in PyTorch"
+import hashlib, io, os, random, re, zipfile
+from pathlib import Path
+from collections import Counter
+import torch
+from torch import nn
+from torch.nn.utils.rnn import pad_sequence, pack_padded_sequence
+from sacrebleu.metrics import BLEU, CHRF
+
+torch.manual_seed(1717); random.seed(1717)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+archive = Path(os.environ.get('SEQ_DATA', 'spa-eng.zip')).read_bytes()
+print('SHA-256 del archivo:', hashlib.sha256(archive).hexdigest())
+with zipfile.ZipFile(io.BytesIO(archive)) as z:
+    rows = z.read('spa.txt').decode('utf-8').splitlines()
+def tokenize(s):
+    return re.findall(r'\w+|[^\w\s]', s.lower(), flags=re.UNICODE)
+groups = {}
+for row in rows:
+    parts = row.split('\t')
+    if len(parts) < 3: continue
+    en, es = tokenize(parts[0]), tokenize(parts[1])
+    if 2 <= len(es) <= 18 and 2 <= len(en) <= 18:
+        groups.setdefault(tuple(es), []).append(tuple(en))
+keys = list(groups); random.shuffle(keys)
+full = os.environ.get('SEQ2SEQ_FULL') == '1'
+ntrain, nval, ntest = (30000, 2000, 2000) if full else (512, 64, 64)
+assert len(keys) >= ntrain+nval+ntest
+train_keys = keys[:ntrain]
+val_keys = keys[ntrain:ntrain+nval]
+test_keys = keys[ntrain+nval:ntrain+nval+ntest]
+train = [(s, groups[s][0]) for s in train_keys]
+valid = [(s, groups[s][0]) for s in val_keys]
+test = [(s, groups[s][0]) for s in test_keys]
+special = ['<pad>', '<bos>', '<eos>', '<unk>']
+def vocab(seqs):
+    counts = Counter(token for seq in seqs for token in seq)
+    return special + sorted(token for token, count in counts.items() if count >= 2)
+sv = vocab(s for s, t in train); tv = vocab(t for s, t in train)
+si = {w:i for i,w in enumerate(sv)}; ti = {w:i for i,w in enumerate(tv)}
+PAD, BOS, EOS, UNK = range(4)
+def ids(seq, vocab): return [vocab.get(w, UNK) for w in seq]
+def batch(examples, reverse):
+    sources = [list(reversed(s)) if reverse else list(s) for s, _ in examples]
+    x = [torch.tensor(ids(s, si), dtype=torch.long) for s in sources]
+    y = [torch.tensor(ids(t, ti)+[EOS], dtype=torch.long) for _, t in examples]
+    lengths = torch.tensor([len(s) for s in x], dtype=torch.long)
+    return pad_sequence(x, batch_first=True, padding_value=PAD).to(device), lengths, pad_sequence(y, batch_first=True, padding_value=PAD).to(device)
+
+class Seq2Seq(nn.Module):
+    def __init__(self, hidden, context_each=False):
+        super().__init__()
+        self.context_each = context_each
+        self.src_emb = nn.Embedding(len(sv), hidden, padding_idx=PAD)
+        self.tgt_emb = nn.Embedding(len(tv), hidden, padding_idx=PAD)
+        self.encoder = nn.LSTM(hidden, hidden, 2, batch_first=True)
+        self.decoder = nn.LSTM(hidden*(2 if context_each else 1), hidden, 2, batch_first=True)
+        self.head = nn.Linear(hidden, len(tv))
+    def encode(self, x, lengths):
+        packed = pack_padded_sequence(self.src_emb(x), lengths.cpu(), batch_first=True, enforce_sorted=False)
+        _, state = self.encoder(packed)
+        return state
+    def forward(self, x, lengths, target):
+        state = self.encode(x, lengths); context = state[0][-1]
+        bos = torch.full((len(x), 1), BOS, dtype=torch.long, device=x.device)
+        shifted = torch.cat((bos, target[:, :-1]), dim=1)
+        inp = self.tgt_emb(shifted)
+        if self.context_each: inp = torch.cat((inp, context[:, None, :].expand(-1, inp.shape[1], -1)), dim=-1)
+        out, _ = self.decoder(inp, state)
+        return self.head(out)
+    @torch.no_grad()
+    def generate(self, x, lengths, limit=24, return_finished=False):
+        state = self.encode(x, lengths); context = state[0][-1]
+        token = torch.full((len(x),), BOS, dtype=torch.long, device=x.device)
+        done = torch.zeros(len(x), dtype=torch.bool, device=x.device)
+        result = [[] for _ in range(len(x))]
+        for _ in range(limit):
+            inp = self.tgt_emb(token)[:, None, :]
+            if self.context_each: inp = torch.cat((inp, context[:, None, :]), dim=-1)
+            out, state = self.decoder(inp, state)
+            token = self.head(out[:, 0]).argmax(-1)
+            token = torch.where(done, torch.full_like(token, EOS), token)
+            for i, k in enumerate(token.tolist()):
+                if not done[i] and k != EOS: result[i].append(k)
+            done |= token == EOS
+            if done.all(): break
+        return (result, done.tolist()) if return_finished else result
+
+def metrics(model, examples, reverse):
+    model.eval(); hypotheses = []; references = []
+    for start in range(0, len(examples), 32):
+        group = examples[start:start+32]; x, lengths, _ = batch(group, reverse)
+        predictions = model.generate(x, lengths)
+        hypotheses.extend(' '.join(tv[k] for k in p) for p in predictions)
+        references.extend(' '.join(t) for _, t in group)
+    bleu, chrf = BLEU(tokenize='none', force=True), CHRF()
+    b = bleu.corpus_score(hypotheses, [references])
+    c = chrf.corpus_score(hypotheses, [references])
+    return b.score, c.score, str(bleu.get_signature()), str(chrf.get_signature())
+
+length_results = {}
+def experiment(hidden, reverse, context_each=False):
+    torch.manual_seed(1717)
+    rng = random.Random(1717)
+    model = Seq2Seq(hidden, context_each).to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=.001)
+    steps = int(os.environ.get('SEQ_STEPS', '10000' if full else '5'))
+    model.train()
+    for step in range(steps):
+        examples = rng.sample(train, 32)
+        x, lengths, target = batch(examples, reverse)
+        logits = model(x, lengths, target)
+        loss = nn.functional.cross_entropy(logits.reshape(-1, len(tv)), target.reshape(-1), ignore_index=PAD)
+        opt.zero_grad(); loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), 1.)
+        opt.step()
+        if full and (step + 1) % 500 == 0:
+            print('estado', hidden, 'inversión', reverse, 'paso', step + 1, 'pérdida', round(loss.item(), 4), flush=True)
+    print('estado:', hidden, 'inversión:', reverse, 'pasos:', steps, 'pérdida final:', round(loss.item(), 4))
+    print('validación BLEU, chrF y firmas:', metrics(model, valid, reverse))
+    buckets = []
+    for low, high in [(2, 5), (6, 9), (10, 13), (14, 18)]:
+        subset = [(s,t) for s,t in test if low <= len(s) <= high]
+        if subset:
+            scores = metrics(model, subset, reverse)[:2]
+            buckets.append({'label': f'{low}-{high}', 'n': len(subset), 'bleu': scores[0], 'chrf': scores[1]})
+            print('test longitud', low, high, 'n=', len(subset), 'BLEU/chrF=', scores)
+    length_results[(hidden, reverse)] = buckets
+    return model
+
+models = {(h, rev): experiment(h, rev) for h in (128, 512) for rev in (False, True)}
+# Comprueba también la variante con contexto en cada paso, sin presentarla como entrenada.
+x, lengths, target = batch(train[:4], False)
+alternate = Seq2Seq(128, context_each=True).to(device)
+alternate_logits = alternate(x, lengths, target)
+assert alternate_logits.shape == (4, target.shape[1], len(tv))
+nn.functional.cross_entropy(alternate_logits.reshape(-1, len(tv)), target.reshape(-1), ignore_index=PAD).backward()
+assert alternate.encoder.weight_ih_l0.grad is not None
+print('Variante de contexto en cada paso: forma y backward comprobados')
+```
+
+<Figure title="Translation and quality by length" interactive caption="Run the local cell and inspect the four conditions trained in that session. Change sentence length and observe the translation; bars show corpus BLEU per bucket and example count. A short run does not establish a quality trend.">
+  <LocalTranslator locale="en" client:visible />
+</Figure>
+
+As reference for an intermediate run, four conditions trained for 1 000 updates on 30 000 training sources with one seed. For the 512-unit model without reversal, test BLEU went from 10.55 for sources of 2 to 5 tokens ($n=570$) to 2.90 for 14 to 18 ($n=41$). With reversal those buckets scored 11.33 and 4.43. These used sacreBLEU 2.5.1 and signature `tok:13a` on presegmented strings: the current cell deliberately uses `tok:none`, so do not compare its scores directly. The budget is smaller than long mode, the long group is small, and one seed cannot establish causality or that reversal always helps. Figure outputs come from your own run, not the numbers reported here.
+
+## Exercises
+
+<NumericExercise id="bleu-cuatro" question="A 7-word hypothesis and a 9-word reference have clipped matches 6, 4, 2, and 1 for orders 1 through 4. Compute unsmoothed BLEU-4 on a 0–100 scale." answer={36.74145494215667} rtol={0.001} hints={["There are 7, 6, 5, and 4 candidate n-grams, respectively.", "Apply the brevity penalty before scaling from 0 to 100."]} solution="The precisions are 6/7, 4/6, 2/5, and 1/4. The penalty is exp(1 - 9/7); multiplying the geometric mean by it and by 100 gives about 36.7415." />
+
+<Quiz id="direccion-decoder" question="Why can the encoder be bidirectional but not an autoregressive decoder during generation?" options={["The encoder can read the full source; a bidirectional decoder using future target tokens would leak information that does not yet exist during generation.", "A bidirectional RNN has no trainable parameters.", "The encoder must ignore the future source to compute context."]} answer={0} explanation="The full source is available initially; future output is not." optionNotes={["Correct: the source is available before generation, but future target tokens are not.", "Both directions have parameters and can be trained.", "The encoder can use the full source when it is already available."]} />
+
+<Quiz id="comparacion-bleu" question="A system improves by 0.5 BLEU, but the reference was tokenized differently. What conclusion is justified?" options={["The improvement proves the translation is better.", "This is not a controlled comparison; evaluate both outputs with the same references and configuration and publish the signature.", "BLEU does not depend on tokenization."]} answer={1} explanation="Metric configuration is part of the measurement." optionNotes={["The difference may come from reference preparation.", "A common configuration isolates that variation, though uncertainty and quality still merit analysis.", "Tokenization changes n-gram matches."]} />
+
+<ProofExercise id="voraz-no-global" statement="Greedy search does not necessarily maximize complete-sequence probability." setup="There are three tokens A, B, and end. Initially A has probability 0.6 and B 0.4; after A, end has 0.4 and A and B have 0.3 each; after B, end has 0.9." steps={[
+  { prompt: "Which first token does greedy search choose?", options: ["A", "B", "End"], answer: 0, optionNotes: ["0.6 is the largest local probability.", "0.4 is below 0.6.", "Initial mass already sums to one between A and B."] },
+  { prompt: "What probability does the greedy path ending at step two have?", options: ["0.24", "0.6", "0.9"], answer: 0, optionNotes: ["After A, end is the local maximum and the product is 0.6 × 0.4.", "The second step's conditional probability is missing.", "That is the probability of end after B, not the joint probability."] },
+  { prompt: "Which path shows that choice is not optimal?", options: ["B followed by end, probability 0.36", "A followed by end, probability 0.24", "B followed by end, probability 1.3"], answer: 0, optionNotes: ["0.4 × 0.9 exceeds 0.24.", "That is the greedy path itself.", "Conditional probabilities are multiplied, not added."] }
+]} conclusion="A complete path exists with greater probability than the greedy choice." />
+
+<CodeExercise id="greedy-lotes" prompt="Implement greedy_decode(encoder, decoder, src, max_len, bos, eos). encoder(src) returns the initial state; decoder(tokens, state) returns logits of shape (B, V) and the new state. Return an integer array (B, max_len), initialized to eos, containing predictions through the first eos inclusive; leave eos in subsequent positions. Do not call the decoder if all rows have finished. max_len may be zero." starter={`import numpy as np
+def greedy_decode(encoder, decoder, src, max_len, bos, eos):
+    pass`} tests={`import numpy as np
+def test_parada_individual():
+    "Cada fila termina al emitir eos"
+    calls = []
+    def encoder(src):
+        return 0
+    def decoder(tokens, state):
+        calls.append(tokens.copy())
+        logits = np.zeros((2, 4))
+        choices = [[3, 1], [2, 3]][min(state, 1)]
+        logits[np.arange(2), choices] = 1
+        return logits, state + 1
+    result = greedy_decode(encoder, decoder, np.zeros((2, 3)), 5, 0, 3)
+    assert result is not None
+    assert np.array_equal(result, [[3, 3, 3, 3, 3], [1, 3, 3, 3, 3]])
+    assert len(calls) == 2
+    assert np.array_equal(calls[1], [3, 1])
+def test_longitud_cero_y_limite():
+    "Respeta el límite incluso cuando no aparece eos"
+    def enc(src): return None
+    def dec(tokens, state): return np.tile([0., 2., 0.], (len(tokens), 1)), state
+    src = np.zeros((3, 2))
+    assert greedy_decode(enc, dec, src, 0, 0, 2).shape == (3, 0)
+    assert np.array_equal(greedy_decode(enc, dec, src, 2, 0, 2), np.ones((3, 2), dtype=int))
+`} solution={`import numpy as np
+def greedy_decode(encoder, decoder, src, max_len, bos, eos):
+    batch = len(src)
+    state = encoder(src)
+    result = np.full((batch, max_len), eos, dtype=int)
+    tokens = np.full(batch, bos, dtype=int)
+    finished = np.zeros(batch, dtype=bool)
+    for t in range(max_len):
+        logits, state = decoder(tokens, state)
+        pred = np.asarray(logits).argmax(axis=1)
+        pred = np.where(finished, eos, pred)
+        result[:, t] = pred
+        finished |= pred == eos
+        tokens = pred
+        if finished.all():
+            break
+    return result`} hints={["Keep a Boolean mask of finished rows and update it after each prediction.", "Finished rows remain in the batch, but their output is forced to eos."]} />
+
+<KeyIdea>An encoder-decoder transforms a variable source into context and generates output autoregressively. Training, decoding, and evaluation are distinct decisions: a good local score or high overlap does not guarantee the best sequence or a correct translation.</KeyIdea>

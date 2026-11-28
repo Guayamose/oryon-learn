@@ -69,15 +69,26 @@ const stages: Stage[] = [
   },
 ];
 
-export default function MatrixBackprop() {
+export default function MatrixBackprop({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const stepper = useStepper(stages.length, { interval: 1600 });
-  const stage = stages[stepper.step];
+  const source = stages[stepper.step];
+  const translations = [
+    ['1. Output error', 'No matrix product in this step.', 'The loss is an average over four examples; the factor 1/4 enters here once.'],
+    ['2. Output gradients', 'The batch of 4 examples is contracted.', 'Each entry of the weight gradient sums contributions from the four examples.'],
+    ['3. Propagate to the second hidden layer', 'The 2 outputs are contracted.', 'The mask acts elementwise and cancels the signal where preactivation is negative.'],
+    ['4. Second-layer gradients', 'The batch of 4 examples is contracted.', 'Rows of H¹ are examples; the transpose puts the batch in the inner dimension.'],
+    ['5. Propagate to the first hidden layer', 'The 3 units of the second hidden layer are contracted.', 'The first 4 in the result counts examples; the second counts neurons in this layer.'],
+    ['6. First-layer gradients', 'The batch of 4 examples is contracted.', 'Each parameter gradient retains its shape; do not divide by the batch again.'],
+  ];
+  const [title, contraction, note] = translations[stepper.step];
+  const stage = en ? { ...source, title, contraction, note, formula: source.formula.replace('suma de filas de', 'sum of rows of'), cards: source.cards.map(card => ({ ...card, name: card.name.replace('Probabilidades', 'Probabilities').replace('Etiquetas', 'Labels').replace('Máscara ReLU de', 'ReLU mask of').replace(', como fila', ', as a row') })) } : source;
   return <Widget
     layout="bottom"
-    hint="Avanza por la salida y las dos capas ocultas. En cada producto, busca las dimensiones interiores iguales y sigue la máscara ReLU."
+    hint={en ? 'Advance through the output and the two hidden layers. In each product, look for equal inner dimensions and follow the ReLU mask.' : 'Avanza por la salida y las dos capas ocultas. En cada producto, busca las dimensiones interiores iguales y sigue la máscara ReLU.'}
     onReset={stepper.reset}
     controls={<Player stepper={stepper} label={(step) => `${step + 1} / ${stages.length}`} />}
-    readouts={<><Readout label="Red" value="3 → 4 → 3 → 2" /><Readout label="Lote" value="4 ejemplos" /><Readout label="Entropía cruzada media" value={num(LOSS, 4)} /></>}
+    readouts={<><Readout label={en ? 'Network' : 'Red'} value="3 → 4 → 3 → 2" /><Readout label={en ? 'Batch' : 'Lote'} value={en ? '4 examples' : '4 ejemplos'} /><Readout label={en ? 'Mean cross-entropy' : 'Entropía cruzada media'} value={num(LOSS, 4)} /></>}
   >
     <div style={{ padding: '0.4rem', color: 'var(--ink-2)' }}>
       <strong style={{ color: 'var(--ink)' }}>{stage.title}</strong>
@@ -93,7 +104,7 @@ export default function MatrixBackprop() {
         </div>)}
       </div>
       <p style={{ marginBottom: 0 }}>{stage.note}</p>
-      <p style={{ fontSize: '0.8rem', marginBottom: 0 }}>Las entradas, pesos y bias del ejemplo son fijos y están definidos en el código; las matrices se calculan por forward y backward. Los valores se muestran redondeados a tres decimales. En ReLU se usa derivada cero en el origen.</p>
+      <p style={{ fontSize: '0.8rem', marginBottom: 0 }}>{en ? 'The example inputs, weights and biases are fixed and defined in the code; matrices are calculated by forward and backward passes. Values are rounded to three decimals. For ReLU, the derivative at the origin is taken as zero.' : 'Las entradas, pesos y bias del ejemplo son fijos y están definidos en el código; las matrices se calculan por forward y backward. Los valores se muestran redondeados a tres decimales. En ReLU se usa derivada cero en el origen.'}</p>
     </div>
   </Widget>;
 }

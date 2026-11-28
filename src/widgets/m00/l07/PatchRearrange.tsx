@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english, translateError } from './translations';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Widget, Select, ControlGroup, Readout, Callout, RichText, Button } from '@/widgets/kit';
 import { rearrange, parseSizes, prod, unravel, r2, shapeStr, clampN, useElementWidth, inputStyle, labelStyle, borderColorOf } from './lib';
@@ -46,7 +48,8 @@ function look(flat: number) {
 const entryStr = (e: string[]) => (e.length === 0 ? '1' : e.length === 1 ? e[0] : `(${e.join(' ')})`);
 const ease = (u: number) => (u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2);
 
-export default function PatchRearrange() {
+export default function PatchRearrange({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [preset, setPreset] = useState(DEFAULT);
   const [pattern, setPattern] = useState(PRESETS[DEFAULT].pattern);
   const [sizesTxt, setSizesTxt] = useState(PRESETS[DEFAULT].sizes);
@@ -207,7 +210,7 @@ export default function PatchRearrange() {
   }
 
   /* ------------------------------ lecturas ------------------------------ */
-  let hoverText = 'Pasa el puntero (o toca) un elemento de la entrada o de la salida.';
+  let hoverText = tr("Pasa el puntero (o toca) un elemento de la entrada o de la salida.");
   if (ok && hiIn >= 0 && hiOut >= 0) {
     const si = unravel(hiIn, IN_SHAPE);
     const so = unravel(hiOut, ok.outShape);
@@ -228,7 +231,7 @@ export default function PatchRearrange() {
             <span style={{ whiteSpace: 'nowrap' }}>
               <b style={{ color: 'var(--ink)' }}>{a}</b> {b}
             </span>
-            <span style={{ whiteSpace: 'nowrap', color: 'var(--ink-3)' }}>ejes {c}</span>
+            <span style={{ whiteSpace: 'nowrap', color: 'var(--ink-3)' }}>{""}{tr("ejes")}{" "}{c}</span>
           </div>
         ))}
         <div style={{ borderTop: '1px solid var(--line)', marginTop: '0.25rem', paddingTop: '0.25rem', overflowWrap: 'anywhere', color: 'var(--ink)' }}>y = {ok.code}</div>
@@ -236,30 +239,29 @@ export default function PatchRearrange() {
     );
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Escribe un patrón (o elige uno) y pulsa «Ver el movimiento». El tono dice de qué imagen y cuadrante viene cada elemento; la letra, su canal."
+      hint={tr("Escribe un patrón (o elige uno) y pulsa «Ver el movimiento». El tono dice de qué imagen y cuadrante viene cada elemento; la letra, su canal.")}
       onReset={() => choose(DEFAULT)}
       controls={
         <>
-          <ControlGroup title="Ejemplos">
-            <Select label="Patrón" value={preset} onChange={choose} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label })), { value: 'custom', label: 'Personalizado' }]} />
+          <ControlGroup title={tr("Ejemplos")}>
+            <Select label={tr("Patrón")} value={preset} onChange={choose} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: tr(v.label) })), { value: 'custom', label: tr("Personalizado") }]} />
           </ControlGroup>
-          <ControlGroup title="Animación">
+          <ControlGroup title={tr("Animación")}>
             <Button variant="primary" onClick={play} disabled={!ok}>
-              Ver el movimiento
-            </Button>
+              {""}{tr("Ver el movimiento")}{"\n            "}</Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Forma de la entrada" value={`${shapeStr(IN_SHAPE)} = b c h w`} />
-          <Readout label="Forma de la salida" value={ok ? shapeStr(ok.outShape) : 'error'} emphasis />
-          <Readout label="Tamaños deducidos" value={ok ? Object.entries(ok.sizes).map(([k, v]) => `${k}=${v}`).join(', ') : '·'} />
+          <Readout label={tr("Forma de la entrada")} value={`${shapeStr(IN_SHAPE)} = b c h w`} />
+          <Readout label={tr("Forma de la salida")} value={ok ? shapeStr(ok.outShape) : 'error'} emphasis />
+          <Readout label={tr("Tamaños deducidos")} value={ok ? Object.entries(ok.sizes).map(([k, v]) => `${k}=${v}`).join(', ') : '·'} />
           {err && (
             <Callout tone="warn">
-              <RichText text={err} />
+              <RichText text={en ? translateError(err) : err} />
             </Callout>
           )}
         </>
@@ -269,8 +271,7 @@ export default function PatchRearrange() {
         <div style={{ display: 'grid', gridTemplateColumns: W >= 560 ? 'minmax(0, 2.2fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.5rem 0.8rem', marginBottom: '0.4rem' }}>
           <div style={{ minWidth: 0 }}>
             <label htmlFor="rearr-pattern" style={labelStyle}>
-              Patrón
-            </label>
+              {""}{tr("Patrón")}{"\n            "}</label>
             <input
               id="rearr-pattern"
               style={{ ...inputStyle, ...(W < 420 ? { fontSize: '0.76rem', padding: '0 0.45rem' } : {}), ...borderColorOf(res && !res.ok && res.where !== 'sizes' ? 'var(--status-critical)' : 'var(--line-strong)') }}
@@ -286,8 +287,7 @@ export default function PatchRearrange() {
           </div>
           <div style={{ minWidth: 0 }}>
             <label htmlFor="rearr-sizes" style={labelStyle}>
-              Tamaños
-            </label>
+              {""}{tr("Tamaños")}{"\n            "}</label>
             <input
               id="rearr-sizes"
               style={{ ...inputStyle, ...borderColorOf(!parsedSizes.ok || (res && !res.ok && res.where === 'sizes') ? 'var(--status-critical)' : 'var(--line-strong)') }}
@@ -305,7 +305,7 @@ export default function PatchRearrange() {
         </div>
         <div style={{ fontFamily: mono, fontSize: W < 420 ? '0.68rem' : '0.78rem', color: 'var(--ink-2)', overflowWrap: 'anywhere', textAlign: 'center' }}>y = {call}</div>
         {steps}
-        <svg width={W} height={r2(svgH)} role="img" aria-label={`Entrada de forma (2, 3, 4, 4) y su reorganización ${ok ? shapeStr(ok.outShape) : ''}`} style={{ display: 'block', overflow: 'visible', marginTop: 6 }}>
+        <svg width={W} height={r2(svgH)} role="img" aria-label={`${en ? "Input of shape" : "Entrada de forma"} (2, 3, 4, 4) ${en ? "and its rearrangement" : "y su reorganización"} ${ok ? shapeStr(ok.outShape) : ''}`} style={{ display: 'block', overflow: 'visible', marginTop: 6 }}>
           {planeLabels}
           {inCells}
           <line x1={r2(W / 2)} x2={r2(W / 2)} y1={r2(inH + 0)} y2={r2(inH + 22)} stroke="var(--ink-3)" strokeWidth={1.2} markerEnd="url(#rearr-arrow)" />
@@ -320,7 +320,7 @@ export default function PatchRearrange() {
                 y {shapeStr(ok.outShape)}
               </text>
               <text x={r2(W - 6)} y={r2(outTop - 10)} fontSize={10.5} textAnchor="end" fill="var(--ink-3)">
-                {ok.outShape.length >= 2 ? `filas ${entryStr(ok.outEntries[ok.outEntries.length - 2])} · columnas ${entryStr(ok.outEntries[ok.outEntries.length - 1])}` : 'vector, dibujado en varias líneas'}
+                {ok.outShape.length >= 2 ? `${en ? "rows" : "filas"} ${entryStr(ok.outEntries[ok.outEntries.length - 2])} · ${en ? "columns" : "columnas"} ${entryStr(ok.outEntries[ok.outEntries.length - 1])}` : tr("vector, dibujado en varias líneas")}
               </text>
               {layout.tiles.map(
                 (tl, k) =>
@@ -334,8 +334,7 @@ export default function PatchRearrange() {
             </>
           ) : (
             <text x={r2(W / 2)} y={r2(outTop + 8)} textAnchor="middle" fontSize={11.5} fill="var(--danger-ink)">
-              EinopsError: el patrón no encaja (detalle en el aviso)
-            </text>
+              {""}{tr("EinopsError: el patrón no encaja (detalle en el aviso)")}{"\n            "}</text>
           )}
           {flyers}
         </svg>

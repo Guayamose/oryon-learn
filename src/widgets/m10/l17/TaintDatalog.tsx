@@ -20,7 +20,8 @@ const SRC = VIZ(1);
 const KCOL: Record<Kind, string> = { sql: SQL, html: HTML };
 const CYCLE: Kind[][] = [[], ['sql'], ['html'], ['sql', 'html']];
 
-export default function TaintDatalog() {
+export default function TaintDatalog({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [san, setSan] = useState<Record<string, Kind[]>>(DEFAULT_SAN);
   const [param, setParam] = useState<Set<string>>(new Set());
   const [msg, setMsg] = useState<string | null>(null);
@@ -66,7 +67,7 @@ export default function TaintDatalog() {
       setParam(p);
       setMsg(null);
     } else {
-      setMsg(n.role === 'source' ? `${n.label} es una fuente: el dato llega del cliente y no se puede limpiar aquí.` : `${n.label} es una constante de configuración: no es una fuente, y por eso sql1 solo se mancha a través de term.`);
+      setMsg(en ? (n.role === 'source' ? `${n.label} is a source: data comes from the client and cannot be sanitized here.` : `${n.label} is a configuration constant, not a source, so sql1 is tainted only through term.`) : (n.role === 'source' ? `${n.label} es una fuente: el dato llega del cliente y no se puede limpiar aquí.` : `${n.label} es una constante de configuración: no es una fuente, y por eso sql1 solo se mancha a través de term.`));
     }
   };
 
@@ -84,14 +85,15 @@ export default function TaintDatalog() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa un nodo intermedio para cambiar lo que limpia (nada, SQL, HTML, ambos) y un sumidero para parametrizarlo. Reproduce las iteraciones."
-      controls={<Player stepper={stepper} label={(k) => (k >= res.iterations ? 'alertas (estrato de alert)' : `iteración ${k} de taint`)} />}
+      hint={en ? 'Select an intermediate node to change what it sanitizes (nothing, SQL, HTML, both), or a sink to parameterize it. Play through the iterations.' : 'Pulsa un nodo intermedio para cambiar lo que limpia (nada, SQL, HTML, ambos) y un sumidero para parametrizarlo. Reproduce las iteraciones.'}
+      controls={<Player locale={locale} stepper={stepper} label={(k) => (k >= res.iterations ? (en ? 'alerts (alert stratum)' : 'alertas (estrato de alert)') : `${en ? 'taint iteration' : 'iteración'} ${k}${en ? '' : ' de taint'}`)} />}
       readouts={
         <>
           <div style={{ display: 'grid', gap: 2, minWidth: 0 }}>
-            <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)' }}>{showAlerts ? `Hallazgos: ${res.alerts.length}` : 'Hallazgos: se calculan en el último paso (estrato de alert)'}</div>
+            <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)' }}>{showAlerts ? `${en ? 'Findings' : 'Hallazgos'}: ${res.alerts.length}` : (en ? 'Findings: calculated in the last step (alert stratum)' : 'Hallazgos: se calculan en el último paso (estrato de alert)')}</div>
             {showAlerts &&
               res.alerts.map((a) => (
                 <div key={`${a.src}-${a.sink}-${a.kind}`} style={{ font: '600 12.5px var(--font-mono)', color: ALERT, overflowWrap: 'anywhere' }}>
@@ -99,14 +101,14 @@ export default function TaintDatalog() {
                 </div>
               ))}
           </div>
-          <Readout label="Hechos taint · iteraciones con hechos nuevos" value={`${res.facts.length} · ${res.iterations}`} />
+          <Readout label={en ? 'Taint facts · iterations with new facts' : 'Hechos taint · iteraciones con hechos nuevos'} value={`${res.facts.length} · ${res.iterations}`} />
           <Callout tone={msg ? 'info' : escapeLeak ? 'warn' : res.alerts.length ? 'warn' : 'good'}>
             {msg ??
               (escapeLeak
-                ? 'escape_html limpia el texto para HTML, no para SQL: c2 sigue manchado para el sumidero de la consulta. La regla lo ve porque el sanitizador lleva su clase.'
+                ? (en ? 'escape_html sanitizes text for HTML, not SQL: c2 remains tainted for the query sink. The rule detects this because the sanitizer has a kind.' : 'escape_html limpia el texto para HTML, no para SQL: c2 sigue manchado para el sumidero de la consulta. La regla lo ve porque el sanitizador lleva su clase.')
                 : res.alerts.length
-                  ? 'Cada alerta es un camino de una fuente a un sumidero de su clase sin un sanitizador de esa clase por medio.'
-                  : 'Sin hallazgos: ningún camino llega a un sumidero sin pasar por un sanitizador de su clase.')}
+                  ? (en ? 'Each alert is a path from a source to a sink of its kind without an intervening sanitizer of that kind.' : 'Cada alerta es un camino de una fuente a un sumidero de su clase sin un sanitizador de esa clase por medio.')
+                  : (en ? 'No findings: no path reaches a sink without a sanitizer of its kind.' : 'Sin hallazgos: ningún camino llega a un sumidero sin pasar por un sanitizador de su clase.'))}
           </Callout>
         </>
       }
@@ -117,7 +119,7 @@ export default function TaintDatalog() {
           <div>taint(S, W, K) :- taint(S, V, K), flow(V, W), not sanitizes(W, K).</div>
           <div>alert(S, T, K) :- taint(S, T, K), sink(T, K).</div>
         </div>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label="Grafo de flujo de datos de la aplicación con las manchas derivadas" style={{ display: 'block', userSelect: 'none' }}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={en ? 'Application data-flow graph with derived taints' : 'Grafo de flujo de datos de la aplicación con las manchas derivadas'} style={{ display: 'block', userSelect: 'none' }}>
           <defs>
             <marker id="tn-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M0,0 L8,4 L0,8 z" style={{ fill: 'var(--ink-3)' }} />
@@ -154,7 +156,7 @@ export default function TaintDatalog() {
             const isParam = param.has(n.id);
             const stroke = al.length ? ALERT : n.role === 'source' ? SRC : n.role === 'sink' && !isParam ? 'var(--ink-2)' : 'var(--ink-3)';
             return (
-              <g key={n.id} onClick={() => click(n.id)} style={{ cursor: 'pointer' }}>
+              <g key={n.id} onClick={() => click(n.id)} role="button" tabIndex={0} aria-label={en ? `Select ${n.label}` : `Seleccionar ${n.label}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); click(n.id); } }} style={{ cursor: 'pointer' }}>
                 <title>{n.label}</title>
                 <rect
                   x={x}
@@ -170,7 +172,7 @@ export default function TaintDatalog() {
                   }}
                 />
                 <text x={r2(x + bw / 2)} y={r2(y + bh / 2 + 4)} textAnchor="middle" style={{ font: `${narrow ? 600 : 500} ${narrow ? 11 : 10.5}px var(--font-mono)`, fill: 'var(--ink)', pointerEvents: 'none' }}>
-                  {isParam ? (narrow ? `${n.short}(?)` : n.sinkKind === 'sql' ? 'consulta parametrizada' : 'plantilla con autoescape') : label(n.id)}
+                  {isParam ? (narrow ? `${n.short}(?)` : n.sinkKind === 'sql' ? (en ? 'parameterized query' : 'consulta parametrizada') : (en ? 'autoescaping template' : 'plantilla con autoescape')) : label(n.id)}
                 </text>
                 {/* manchas: barra SQL y barra HTML bajo la caja */}
                 {(['sql', 'html'] as Kind[]).map((k, i) =>
@@ -178,17 +180,17 @@ export default function TaintDatalog() {
                 )}
                 {sanK.length > 0 && (
                   <text x={r2(x + 3)} y={r2(y - 4)} style={{ font: `600 ${narrow ? 9 : 10}px var(--font-sans)`, fill: SAN }}>
-                    {`limpia ${sanK.map((k) => k.toUpperCase()).join(' y ')}`}
+                    {`${en ? 'sanitizes' : 'limpia'} ${sanK.map((k) => k.toUpperCase()).join(en ? ' and ' : ' y ')}`}
                   </text>
                 )}
                 {n.role === 'sink' && !isParam && (
                   <text x={r2(x + bw - 3)} y={r2(y - 4)} textAnchor="end" style={{ font: `600 ${narrow ? 9 : 10}px var(--font-sans)`, fill: al.length ? ALERT : 'var(--viz-text)' }}>
-                    {al.length ? `alerta ${n.sinkKind?.toUpperCase()}` : `sumidero ${n.sinkKind?.toUpperCase()}`}
+                    {al.length ? `${en ? 'alert' : 'alerta'} ${n.sinkKind?.toUpperCase()}` : `${en ? 'sink' : 'sumidero'} ${n.sinkKind?.toUpperCase()}`}
                   </text>
                 )}
                 {n.role === 'source' && (
                   <text x={r2(x + 3)} y={r2(y - 4)} style={{ font: `600 ${narrow ? 9 : 10}px var(--font-sans)`, fill: SRC }}>
-                    fuente
+                    {en ? 'source' : 'fuente'}
                   </text>
                 )}
               </g>
@@ -198,10 +200,10 @@ export default function TaintDatalog() {
         <div style={{ marginTop: 4 }}>
           <Legend
             items={[
-              { label: 'manchado para SQL', color: SQL, kind: 'line' },
-              { label: 'manchado para HTML', color: HTML, kind: 'line' },
-              { label: 'sanitizador', color: SAN, kind: 'dot' },
-              { label: 'alerta', color: ALERT, kind: 'area' },
+              { label: en ? 'tainted for SQL' : 'manchado para SQL', color: SQL, kind: 'line' },
+              { label: en ? 'tainted for HTML' : 'manchado para HTML', color: HTML, kind: 'line' },
+              { label: en ? 'sanitizer' : 'sanitizador', color: SAN, kind: 'dot' },
+              { label: en ? 'alert' : 'alerta', color: ALERT, kind: 'area' },
             ]}
           />
         </div>

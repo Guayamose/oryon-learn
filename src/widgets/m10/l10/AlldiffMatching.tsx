@@ -30,7 +30,9 @@ const STYLE: Record<EdgeClass, { color: string; width: number; dash?: string; la
   pruned: { color: VIZ(8), width: 1.6, dash: '5 4', label: 'en ningún emparejamiento que cubra las variables: se poda' },
 };
 
-export default function AlldiffMatching() {
+export default function AlldiffMatching({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Conjunto de Hall":"Hall set","Palomar":"Pigeonhole","Fila de sudoku":"Sudoku row","en el emparejamiento":"in the matching","en un ciclo alternante par (misma componente fuerte)":"on an even alternating cycle (same strongly connected component)","en un camino alternante par desde un valor libre":"on an even alternating path from a free value","en ningún emparejamiento que cubra las variables: se poda":"in no matching covering the variables: pruned"};
   const [preset, setPreset] = useState<Preset>('regin');
   const [grid, setGrid] = useState<boolean[][]>(() => toGrid(PRESETS.regin.doms, PRESETS.regin.nVals));
   const [arrows, setArrows] = useState(false);
@@ -69,33 +71,33 @@ export default function AlldiffMatching() {
     .filter(Boolean);
 
   const message = !res.feasible
-    ? `No existe un emparejamiento que cubra las ${n} variables (el máximo tiene ${res.size}). Las variables ${res.hall!.map((x) => `$x_${x + 1}$`).join(', ')} solo pueden tomar ${new Set(res.hall!.flatMap((x) => grid[x].map((b, v) => (b ? v : -1)).filter((v) => v >= 0))).size} valores distintos entre todas: es un conjunto de Hall violado y la restricción falla sin buscar. La consistencia de arco binaria ${bin.wipe ? 'también lo detecta aquí' : 'no detecta nada'}.`
+    ? (locale === 'en' ? `No matching covers the ${n} variables (the maximum has ${res.size}). Variables ${res.hall!.map((x) => `$x_${x + 1}$`).join(', ')} can collectively take only ${new Set(res.hall!.flatMap((x) => grid[x].map((b, v) => (b ? v : -1)).filter((v) => v >= 0))).size} distinct values: this violates a Hall set and the constraint fails without search. Binary arc consistency ${bin.wipe ? 'also detects it here' : 'detects nothing'}.` : `No existe un emparejamiento que cubra las ${n} variables (el máximo tiene ${res.size}). Las variables ${res.hall!.map((x) => `$x_${x + 1}$`).join(', ')} solo pueden tomar ${new Set(res.hall!.flatMap((x) => grid[x].map((b, v) => (b ? v : -1)).filter((v) => v >= 0))).size} valores distintos entre todas: es un conjunto de Hall violado y la restricción falla sin buscar. La consistencia de arco binaria ${bin.wipe ? 'también lo detecta aquí' : 'no detecta nada'}.`)
     : res.prunedCount === 0
-      ? 'Todas las aristas están en algún emparejamiento que cubre las variables: alldifferent es arco-consistente y no poda nada.'
-      : `Régin poda ${res.prunedCount} valor${res.prunedCount > 1 ? 'es' : ''} (${prunedList.join('; ')}). La consistencia de arco sobre las ≠ binarias poda ${bin.removed}.`;
+      ? tr("Todas las aristas están en algún emparejamiento que cubre las variables: alldifferent es arco-consistente y no poda nada.", "Every edge belongs to a matching covering all variables: alldifferent is arc-consistent and prunes nothing.")
+      : (locale === 'en' ? `Régin prunes ${res.prunedCount} value(s) (${prunedList.join('; ')}). Arc consistency on binary ≠ prunes ${bin.removed}.` : `Régin poda ${res.prunedCount} valor${res.prunedCount > 1 ? 'es' : ''} (${prunedList.join('; ')}). La consistencia de arco sobre las ≠ binarias poda ${bin.removed}.`);
 
   const cellSize = narrow ? 26 : 28;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         load('regin');
         setArrows(false);
       }}
-      hint="Pulsa las casillas de la tabla, bajo el grafo, para quitar o devolver valores a los dominios. Prueba también los otros ejemplos."
+      hint={tr("Pulsa las casillas de la tabla, bajo el grafo, para quitar o devolver valores a los dominios. Prueba también los otros ejemplos.", "Select cells in the table below the graph to remove or restore domain values. Try the other examples too.")}
       controls={
         <>
-          <Segmented<Preset> label="Ejemplo" value={preset} onChange={load} options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: PRESETS[k].label }))} />
-          <Toggle label="Orientar las aristas (emparejamiento: variable → valor; resto: valor → variable)" checked={arrows} onChange={setArrows} />
+          <Segmented<Preset> label={tr("Ejemplo", "Example")} value={preset} onChange={load} options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: tr(PRESETS[k].label, globalsEn[PRESETS[k].label] ?? PRESETS[k].label) }))} />
+          <Toggle label={tr("Orientar las aristas (emparejamiento: variable → valor; resto: valor → variable)", "Orient edges (matching: variable → value; others: value → variable)")} checked={arrows} onChange={setArrows} />
         </>
       }
       readouts={
         <>
-          <Readout label="Emparejamiento máximo" value={`${res.size} de ${n} variables`} />
-          <Readout label="Valores podados por alldifferent (Régin)" value={res.feasible ? String(res.prunedCount) : 'falla'} emphasis />
-          <Readout label="Valores podados por AC sobre las ≠ binarias" value={bin.wipe ? `${bin.removed} y falla` : String(bin.removed)} />
-          <Readout label="Valores libres (sin emparejar)" value={res.freeVals.length ? res.freeVals.map((v) => v + 1).join(', ') : 'ninguno'} />
+          <Readout label={tr("Emparejamiento máximo", "Maximum matching")} value={(locale === 'en' ? `${res.size} of ${n} variables` : `${res.size} de ${n} variables`)} />
+          <Readout label={tr("Valores podados por alldifferent (Régin)", "Values pruned by alldifferent (Régin)")} value={res.feasible ? String(res.prunedCount) : tr("falla", "fails")} emphasis />
+          <Readout label={tr("Valores podados por AC sobre las ≠ binarias", "Values pruned by AC on binary ≠")} value={bin.wipe ? (locale === 'en' ? `${bin.removed} and fails` : `${bin.removed} y falla`) : String(bin.removed)} />
+          <Readout label={tr("Valores libres (sin emparejar)", "Free values (unmatched)")} value={res.freeVals.length ? res.freeVals.map((v) => v + 1).join(', ') : tr("ninguno", "none")} />
           <Callout tone={!res.feasible ? 'warn' : res.prunedCount > bin.removed ? 'good' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -103,7 +105,7 @@ export default function AlldiffMatching() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Grafo bipartito entre variables y valores">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={tr("Grafo bipartito entre variables y valores", "Bipartite graph between variables and values")}>
           <defs>
             {(Object.keys(STYLE) as EdgeClass[]).map((k) => (
               <marker key={k} id={`ad-arrow-${k}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -160,7 +162,7 @@ export default function AlldiffMatching() {
           })}
         </svg>
           <div style={{ minWidth: 0, overflowX: 'auto', margin: '0.2rem 0 0.4rem' }}>
-            <table style={{ margin: '0 auto', borderCollapse: 'collapse', font: '500 12px var(--font-sans)', color: 'var(--ink-2)' }} aria-label="Dominios: filas variables, columnas valores">
+            <table style={{ margin: '0 auto', borderCollapse: 'collapse', font: '500 12px var(--font-sans)', color: 'var(--ink-2)' }} aria-label={tr("Dominios: filas variables, columnas valores", "Domains: rows are variables, columns are values")}>
               <thead>
                 <tr>
                   <th style={{ padding: '0 6px 0 0', textAlign: 'left', fontWeight: 600 }}>D</th>
@@ -209,8 +211,8 @@ export default function AlldiffMatching() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              ...(Object.keys(STYLE) as EdgeClass[]).map((k) => ({ label: STYLE[k].label, color: STYLE[k].color, kind: (k === 'pruned' ? 'dash' : 'line') as 'dash' | 'line' })),
-              { label: 'valor libre', color: `color-mix(in srgb, ${VIZ(2)} 22%, var(--viz-surface))`, kind: 'area' as const },
+              ...(Object.keys(STYLE) as EdgeClass[]).map((k) => ({ label: tr(STYLE[k].label, globalsEn[STYLE[k].label] ?? STYLE[k].label), color: STYLE[k].color, kind: (k === 'pruned' ? 'dash' : 'line') as 'dash' | 'line' })),
+              { label: tr("valor libre", "free value"), color: `color-mix(in srgb, ${VIZ(2)} 22%, var(--viz-surface))`, kind: 'area' as const },
             ]}
           />
         </div>

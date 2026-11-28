@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Segmented, Slider, Widget, fmt, rng } from '@/widgets/kit';
 
@@ -68,7 +70,8 @@ function sampleCounts(joint: number[][]): number[][] {
   return counts;
 }
 
-function Heatmap({ title, matrix, counts = false }: { title: string; matrix: number[][]; counts?: boolean }) {
+function Heatmap({ title, matrix, counts = false, locale = 'es' }: { title: string; matrix: number[][]; counts?: boolean; locale?: Locale }) {
+ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{ fontWeight: 650, color: 'var(--ink)', fontSize: 'var(--text-sm)', marginBottom: '0.4rem' }}>{title}</div>
@@ -80,7 +83,7 @@ function Heatmap({ title, matrix, counts = false }: { title: string; matrix: num
             const p = counts ? value / SAMPLE_COUNT : value;
             const intensity = Math.min(70, Math.round(5 + 65 * p / 0.14));
             const label = counts ? String(value) : fmt(100 * value, 1);
-            return <div key={`${x}-${y}`} aria-label={`x ${x}, y ${y}: ${label}${counts ? ' muestras' : ' por ciento'}`} style={{
+            return <div key={`${x}-${y}`} aria-label={`x ${x}, y ${y}: ${label}${counts ? (en ? ' samples' : ' muestras') : (en ? ' percent' : ' por ciento')}`} style={{
               minWidth: 0, aspectRatio: '1 / 1', display: 'grid', placeItems: 'center',
               borderRadius: '0.2rem', border: '1px solid var(--line)',
               background: `color-mix(in srgb, var(--viz-1) ${intensity}%, var(--surface))`,
@@ -91,12 +94,14 @@ function Heatmap({ title, matrix, counts = false }: { title: string; matrix: num
         <span aria-hidden="true" />
         {X.map((x) => <span key={x} style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{x < 0 ? `−${-x}` : x}</span>)}
       </div>
-      <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.3rem' }}>Filas: y. Columnas: x. {counts ? 'Cada número cuenta muestras; más azul indica mayor frecuencia.' : 'Cada número es porcentaje de probabilidad; más azul indica más probabilidad.'}</div>
+      <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.3rem' }}>{tr("Filas: y. Columnas: x.")} {counts ? tr("Cada número cuenta muestras; más azul indica mayor frecuencia.") : tr("Cada número es porcentaje de probabilidad; más azul indica más probabilidad.")}</div>
     </div>
   );
 }
 
-export default function OrderingEffect() {
+export default function OrderingEffect({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [order, setOrder] = useState<Order>('xy');
   const [components, setComponents] = useState(1);
   const [view, setView] = useState<View>('modelo');
@@ -111,34 +116,32 @@ export default function OrderingEffect() {
   const divergence = Math.max(0, -entropy - expectedLog);
 
   return (
-    <Widget
-      hint="Compara los dos órdenes con un componente y después aumenta K. En «Muestras» observa la variación de 200 extracciones reproducibles."
+    <Widget locale={locale}
+      hint={tr("Compara los dos órdenes con un componente y después aumenta K. En «Muestras» observa la variación de 200 extracciones reproducibles.")}
       onReset={() => { setOrder('xy'); setComponents(1); setView('modelo'); }}
       controls={<>
-        <Segmented label="Orden" value={order} onChange={setOrder} options={[
-          { value: 'xy', label: 'X primero' }, { value: 'yx', label: 'Y primero' },
+        <Segmented label={tr("Orden")} value={order} onChange={setOrder} options={[
+          { value: 'xy', label: tr("X primero") }, { value: 'yx', label: tr("Y primero") },
         ]} />
-        <Slider label="Componentes de cada condicional K" value={components} min={1} max={7} step={1} onChange={setComponents} />
-        <Segmented label="Mostrar" value={view} onChange={setView} options={[
-          { value: 'modelo', label: 'Modelo' }, { value: 'muestras', label: 'Muestras' },
+        <Slider label={tr("Componentes de cada condicional K")} value={components} min={1} max={7} step={1} onChange={setComponents} />
+        <Segmented label={tr("Mostrar")} value={view} onChange={setView} options={[
+          { value: 'modelo', label: tr("Modelo") }, { value: 'muestras', label: tr("Muestras") },
         ]} />
       </>}
       readouts={<div style={{ display: 'grid', gap: '0.5rem', color: 'var(--ink)', fontSize: 'var(--text-sm)', minWidth: 0 }}>
-        <div><span style={{ color: 'var(--ink-2)' }}>Log-verosimilitud esperada</span><br /><strong>{fmt(expectedLog, 3)} nats por par</strong></div>
-        <div><span style={{ color: 'var(--ink-2)' }}>KL del objetivo al modelo</span><br /><strong>{fmt(divergence, 3)} nats</strong></div>
+        <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Log-verosimilitud esperada")}{""}</span><br /><strong>{fmt(expectedLog, 3)} {" "}{tr("nats por par")}{""}</strong></div>
+        <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("KL del objetivo al modelo")}{""}</span><br /><strong>{fmt(divergence, 3)} nats</strong></div>
       </div>}
     >
       <div style={{ padding: '0.25rem', minWidth: 0 }}>
         <p style={{ margin: '0 0 0.8rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          El objetivo elige X uniformemente de −3 a 3; después Y coincide con |X| con probabilidad 0.9 y es uniforme entre 0 y 3 con probabilidad 0.1.
-        </p>
+          {"\n          "}{tr("El objetivo elige X uniformemente de −3 a 3; después Y coincide con |X| con probabilidad 0.9 y es uniforme entre 0 y 3 con probabilidad 0.1.")}{"\n        "}</p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 14rem), 1fr))', gap: '1rem' }}>
-          <Heatmap title="Distribución objetivo" matrix={TARGET} />
-          <Heatmap title={view === 'modelo' ? 'Distribución ajustada' : '200 muestras del modelo'} matrix={view === 'modelo' ? model : samples} counts={view === 'muestras'} />
+          <Heatmap locale={locale} title={tr("Distribución objetivo")} matrix={TARGET} />
+          <Heatmap locale={locale} title={view === 'modelo' ? tr("Distribución ajustada") : tr("200 muestras del modelo")} matrix={view === 'modelo' ? model : samples} counts={view === 'muestras'} />
         </div>
         <p style={{ margin: '0.8rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
-          La primera marginal se ajusta exactamente. Cada condicional combina un fondo uniforme de peso 0.05 con hasta K átomos; elegimos los K valores más probables y optimizamos sus pesos sobre la distribución completa. El orden y la capacidad cambian la mejor distribución representable. Las cifras son expectativas exactas bajo este ejemplo, no resultados de entrenamiento ni de datos de test.
-        </p>
+          {"\n          "}{tr("La primera marginal se ajusta exactamente. Cada condicional combina un fondo uniforme de peso 0.05 con hasta K átomos; elegimos los K valores más probables y optimizamos sus pesos sobre la distribución completa. El orden y la capacidad cambian la mejor distribución representable. Las cifras son expectativas exactas bajo este ejemplo, no resultados de entrenamiento ni de datos de test.")}{"\n        "}</p>
       </div>
     </Widget>
   );

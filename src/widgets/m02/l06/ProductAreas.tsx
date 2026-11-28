@@ -79,7 +79,8 @@ function Times({ tex }: { tex: string }) {
  * Las áreas se multiplican: B y después A aplicados a una figura, con el área medida en cada instante y el registro
  * 1 → |det B| → |det A||det B|.
  */
-export default function ProductAreas() {
+export default function ProductAreas({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [A, setA] = useState<Mat2>(A0);
   const [B, setB] = useState<Mat2>(B0);
   const [order, setOrder] = useState<Order>('AB');
@@ -140,7 +141,7 @@ export default function ProductAreas() {
   const c2 = col2(Ms, 1);
   const color = signColor(dNow);
   const areaNow = Math.abs(polygonArea(cur)) * (areaTrue0 / area0);
-  const labels = ['figura inicial', `tras $\\mat{${fName}}$`, `tras $\\mat{${sName}}$`];
+  const labels = [en ? 'initial shape' : 'figura inicial', (en ? `after $\\mat{${fName}}$` : `tras $\\mat{${fName}}$`), (en ? `after $\\mat{${sName}}$` : `tras $\\mat{${sName}}$`)];
 
   const reset = () => {
     setA(A0);
@@ -154,25 +155,26 @@ export default function ProductAreas() {
 
   return (
     <Widget
-      hint="Pulsa reproducir o recorre las etapas. Cambia $\mat{A}$ y $\mat{B}$, el orden y la figura: el área final siempre es el producto."
+      locale={locale}
+      hint={en ? "Press play or step through the stages. Change $\\mat{A}$ and $\\mat{B}$, their order and the shape: the final area is always the product." : "Pulsa reproducir o recorre las etapas. Cambia $\\mat{A}$ y $\\mat{B}$, el orden y la figura: el área final siempre es el producto."}
       onReset={reset}
       controls={
         <>
           <div>
             <span style={labelStyle}>
-              <RichText text={order === 'AB' ? 'Primero se aplica $\\mat{B}$' : 'Después se aplica $\\mat{B}$'} />
+              <RichText text={order === 'AB' ? (en ? 'Apply $\\mat{B}$ first' : 'Primero se aplica $\\mat{B}$') : (en ? 'Apply $\\mat{B}$ next' : 'Después se aplica $\\mat{B}$')} />
             </span>
             <MatrixInput value={B} onChange={(m) => setB(m as Mat2)} name="B" />
           </div>
           <div>
             <span style={labelStyle}>
-              <RichText text={order === 'AB' ? 'Después se aplica $\\mat{A}$' : 'Primero se aplica $\\mat{A}$'} />
+              <RichText text={order === 'AB' ? (en ? 'Apply $\\mat{A}$ next' : 'Después se aplica $\\mat{A}$') : (en ? 'Apply $\\mat{A}$ first' : 'Primero se aplica $\\mat{A}$')} />
             </span>
             <MatrixInput value={A} onChange={(m) => setA(m as Mat2)} name="A" />
           </div>
-          <Player stepper={stepper} label={(k) => ['inicio', `tras ${fName}`, `tras ${sName}`][k] ?? ''} />
+          <Player locale={locale} stepper={stepper} label={(k) => [en ? 'start' : 'inicio', `${en ? 'after' : 'tras'} ${fName}`, `${en ? 'after' : 'tras'} ${sName}`][k] ?? ''} />
           <Segmented
-            label="Producto (actúa primero el factor de la derecha)"
+            label={en ? "Product (the right-hand factor acts first)" : "Producto (actúa primero el factor de la derecha)"}
             value={order}
             onChange={(o) => setOrder(o)}
             options={[
@@ -181,15 +183,15 @@ export default function ProductAreas() {
             ]}
           />
           <Segmented
-            label="Figura"
+            label={en ? "Shape" : "Figura"}
             value={shape}
             onChange={setShape}
             options={[
-              { value: 'cuadrado', label: 'Cuadrado' },
-              { value: 'disco', label: 'Disco' },
+              { value: 'cuadrado', label: en ? 'Square' : 'Cuadrado' },
+              { value: 'disco', label: en ? 'Disk' : 'Disco' },
             ]}
           />
-          <Toggle label="Comparar con el otro orden" checked={compare} onChange={setCompare} color="var(--ink-2)" />
+          <Toggle label={en ? "Compare with the other order" : "Comparar con el otro orden"} checked={compare} onChange={setCompare} color="var(--ink-2)" />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button
               type="button"
@@ -205,7 +207,7 @@ export default function ProductAreas() {
                 ]);
               }}
             >
-              Dos reflexiones
+              {en ? 'Two reflections' : 'Dos reflexiones'}
             </button>
             <button
               type="button"
@@ -226,20 +228,20 @@ export default function ProductAreas() {
         <>
           <Readout label={`$\\det \\mat{${fName}}$`} value={signedNum(dF)} color={signColor(dF)} />
           <Readout label={`$\\det \\mat{${sName}}$`} value={signedNum(dS)} color={signColor(dS)} />
-          <Readout label={`$\\det(\\mat{${sName}}\\mat{${fName}})$, calculado`} value={signedNum(dP)} emphasis color={signColor(dP)} />
+          <Readout label={en ? `$\\det(\\mat{${sName}}\\mat{${fName}})$, calculated` : `$\\det(\\mat{${sName}}\\mat{${fName}})$, calculado`} value={signedNum(dP)} emphasis color={signColor(dP)} />
           <Readout label={`$\\det \\mat{${sName}} \\cdot \\det \\mat{${fName}}$`} value={signedNum(dS * dF)} />
-          <Readout label="Área de la figura ahora" value={num(areaNow, 3)} />
+          <Readout label={en ? "Area of the shape now" : "Área de la figura ahora"} value={num(areaNow, 3)} />
           {compare && (
             <Callout tone="info">
               <RichText
-                text={`$\\mat{${sName}}\\mat{${fName}} = ${texShort(prod)}$ y $\\mat{${fName}}\\mat{${sName}} = ${texShort(other)}$ son distintas, pero $\\det = ${tn(dP)}$ en los dos órdenes.`}
+                text={en ? `$\\mat{${sName}}\\mat{${fName}} = ${texShort(prod)}$ and $\\mat{${fName}}\\mat{${sName}} = ${texShort(other)}$ differ, but $\\det = ${tn(dP)}$ in both orders.` : `$\\mat{${sName}}\\mat{${fName}} = ${texShort(prod)}$ y $\\mat{${fName}}\\mat{${sName}} = ${texShort(other)}$ son distintas, pero $\\det = ${tn(dP)}$ en los dos órdenes.`}
               />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={dom.x} y={dom.y} ariaLabel="Figura transformada primero por una matriz y después por otra">
+      <Plot x={dom.x} y={dom.y} ariaLabel={en ? "Shape transformed first by one matrix and then by another" : "Figura transformada primero por una matriz y después por otra"}>
         <LinearGrid matrix={Ms} color="var(--ink-3)" opacity={0.22} />
         <Curve points={[...base, base[0]]} color="var(--ink-3)" width={1.2} dashed opacity={0.9} />
         {s > 1.02 && <Curve points={[...S1, S1[0]]} color="var(--ink-2)" width={1.3} dashed opacity={0.8} />}
@@ -249,7 +251,7 @@ export default function ProductAreas() {
         <Arrow to={c2} color={ROLE.e2} width={2.2} headSize={8} />
       </Plot>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: narrow ? 4 : 10, flexWrap: 'wrap', padding: '0.6rem 0.25rem 0.1rem' }}>
-        <StageCard active={stage === 0} title="Área inicial" area={areaTrue0} d={1} />
+        <StageCard active={stage === 0} title={en ? "Initial area" : "Área inicial"} area={areaTrue0} d={1} />
         <Times tex={`\\times\\abs{\\det \\mat{${fName}}}`} />
         <StageCard active={stage === 1} title={labels[1]} area={areaTrue0 * Math.abs(dF)} d={dF} />
         <Times tex={`\\times\\abs{\\det \\mat{${sName}}}`} />
@@ -259,10 +261,10 @@ export default function ProductAreas() {
         <RichText
           text={
             stage === 2 && Math.sign(dF) * Math.sign(dS) > 0 && dF < 0
-              ? 'Dos inversiones de la orientación se cancelan: el producto vuelve a conservarla.'
+              ? (en ? 'Two orientation reversals cancel: the product preserves orientation again.' : 'Dos inversiones de la orientación se cancelan: el producto vuelve a conservarla.')
               : compare && stage === 2
-                ? `Contorno discontinuo grueso: la figura final con el otro orden, $\\mat{${fName}}\\mat{${sName}}$. Es distinta, pero tiene la misma área.`
-                : `Contorno discontinuo gris: la figura en las etapas anteriores. Relleno: ${dNow > 1e-9 ? 'orientación conservada' : dNow < -1e-9 ? 'orientación invertida' : 'figura aplastada'}.`
+                ? (en ? `Thick dashed outline: the final shape in the other order, $\\mat{${fName}}\\mat{${sName}}$. It differs, but has the same area.` : `Contorno discontinuo grueso: la figura final con el otro orden, $\\mat{${fName}}\\mat{${sName}}$. Es distinta, pero tiene la misma área.`)
+                : (en ? `Gray dashed outline: the shape in previous stages. Fill: ${dNow > 1e-9 ? 'orientation preserved' : dNow < -1e-9 ? 'orientation reversed' : 'flattened shape'}.` : `Contorno discontinuo gris: la figura en las etapas anteriores. Relleno: ${dNow > 1e-9 ? 'orientación conservada' : dNow < -1e-9 ? 'orientación invertida' : 'figura aplastada'}.`)
           }
         />
       </div>

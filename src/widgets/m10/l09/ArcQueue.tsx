@@ -73,7 +73,9 @@ interface RunState {
 }
 const fresh = (net: SmallNet): RunState => ({ D: net.names.map(() => net.values.map((_, k) => k)), queue: initialQueue(net), revisions: 0, removed: 0, last: null, wipe: -1 });
 
-export default function ArcQueue() {
+export default function ArcQueue({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Cuatro variables":"Four variables","Cadena A < B < C < D":"Chain A < B < C < D","Triángulo con dos colores":"Two-color triangle"};
   const [pk, setPk] = useState<PKey>('square');
   const net = PRESETS[pk];
   const [run, setRun] = useState<RunState>(() => fresh(PRESETS.square));
@@ -238,59 +240,56 @@ export default function ArcQueue() {
   });
 
   const lastText = (() => {
-    if (!run.last) return 'Elige un arco de la cola. Revisar $X_i \\to X_j$ tacha los valores de $X_i$ que no tienen ningún valor compatible en $X_j$.';
+    if (!run.last) return tr("Elige un arco de la cola. Revisar $X_i \\to X_j$ tacha los valores de $X_i$ que no tienen ningún valor compatible en $X_j$.", "Choose an arc from the queue. Revising $X_i \\to X_j$ removes values of $X_i$ that have no compatible value in $X_j$.");
     const { arc, gone, added } = run.last;
     const lab = (a: number) => (net.valueLabels ? net.valueLabels[a] : String(net.values[a]));
-    if (!gone.length) return `Revisado ${arcName(net, arc)}: todos los valores de ${net.names[arc[0]]} tienen soporte. No cambia nada y no se encola nada.`;
-    const add = added.length ? ` Se encolan ${added.map((q) => arcName(net, q)).join(', ')}, porque sus soportes en ${net.names[arc[0]]} pueden haber desaparecido.` : ' No hay arcos nuevos que encolar.';
-    return `Revisado ${arcName(net, arc)}: se tacha${gone.length > 1 ? 'n' : ''} ${gone.map(lab).join(', ')} de ${net.names[arc[0]]}.${run.wipe >= 0 ? ' ¡Dominio vacío: no hay solución!' : add}`;
+    if (!gone.length) return (locale === 'en' ? `Revised ${arcName(net, arc)}: all values of ${net.names[arc[0]]} have support. Nothing changes or is enqueued.` : `Revisado ${arcName(net, arc)}: todos los valores de ${net.names[arc[0]]} tienen soporte. No cambia nada y no se encola nada.`);
+    const add = added.length ? (locale === 'en' ? ` Enqueued: ${added.map((q) => arcName(net, q)).join(', ')}, because their supports in ${net.names[arc[0]]} may have disappeared.` : ` Se encolan ${added.map((q) => arcName(net, q)).join(', ')}, porque sus soportes en ${net.names[arc[0]]} pueden haber desaparecido.`) : tr(" No hay arcos nuevos que encolar.", " No new arcs to enqueue.");
+    return (locale === 'en' ? `Revised ${arcName(net, arc)}: remove ${gone.map(lab).join(', ')} from ${net.names[arc[0]]}.${run.wipe >= 0 ? ' Empty domain: there is no solution!' : add}` : `Revisado ${arcName(net, arc)}: se tacha${gone.length > 1 ? 'n' : ''} ${gone.map(lab).join(', ')} de ${net.names[arc[0]]}.${run.wipe >= 0 ? ' ¡Dominio vacío: no hay solución!' : add}`);
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => changePreset(pk)}
-      hint="Pulsa arcos de la cola en el orden que quieras; al vaciarla, compara con FIFO y LIFO."
+      hint={tr("Pulsa arcos de la cola en el orden que quieras; al vaciarla, compara con FIFO y LIFO.", "Select arcs from the queue in any order; when empty, compare FIFO and LIFO.")}
       controls={
         <>
-          <Select label="Red" value={pk} options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={changePreset} />
+          <Select label={tr("Red", "Network")} value={pk} options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: tr(PRESETS[k].label, globalsEn[PRESETS[k].label] ?? PRESETS[k].label) }))} onChange={changePreset} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => run.queue.length && revise(0)} disabled={finished}>
-              Primero
-            </Button>
+              {tr(" Primero ", " First ")}</Button>
             <Button onClick={() => run.queue.length && revise(run.queue.length - 1)} disabled={finished}>
-              Último
-            </Button>
+              {tr(" Último ", " Last ")}</Button>
             <Button variant="primary" onClick={runAll} disabled={finished}>
-              Vaciar (FIFO)
-            </Button>
+              {tr(" Vaciar (FIFO) ", " Empty queue (FIFO) ")}</Button>
           </div>
-          <Toggle label="Marcar valores que no están en ninguna solución" checked={showSol} onChange={setShowSol} />
+          <Toggle label={tr("Marcar valores que no están en ninguna solución", "Mark values not in any solution")} checked={showSol} onChange={setShowSol} />
         </>
       }
       readouts={
         <>
-          <Readout label="Revisiones hechas" value={String(run.revisions)} emphasis />
-          <Readout label="Valores tachados" value={`${run.removed} (quedan ${remaining})`} />
-          <Readout label="Arcos en la cola" value={String(run.queue.length)} />
-          <Readout label="Revisiones con FIFO · LIFO" value={`${fifo.revisions} · ${lifo.revisions}`} />
-          <Readout label="Soluciones (fuerza bruta)" value={String(sols.length)} />
-          {finished && run.wipe < 0 && <Readout label="¿Mismo resultado que FIFO?" value={sameAsFifo ? 'sí, idéntico' : 'no'} emphasis />}
-          {finished && run.wipe < 0 && <Readout label="Valores vivos sin solución" value={String(notInSol)} />}
-          {finished && run.wipe < 0 && <Readout label="Consistencia de camino" value={pc.empty ? 'deja un dominio vacío: no hay solución' : `borra ${pc.removedPairs} pares${notInSol ? ` y deja ${pc.D.reduce((s, d) => s + d.size, 0)} valores` : ''}`} />}
+          <Readout label={tr("Revisiones hechas", "Revisions completed")} value={String(run.revisions)} emphasis />
+          <Readout label={tr("Valores tachados", "Values removed")} value={(locale === 'en' ? `${run.removed} (remaining ${remaining})` : `${run.removed} (quedan ${remaining})`)} />
+          <Readout label={tr("Arcos en la cola", "Arcs in queue")} value={String(run.queue.length)} />
+          <Readout label={tr("Revisiones con FIFO · LIFO", "FIFO · LIFO revisions")} value={`${fifo.revisions} · ${lifo.revisions}`} />
+          <Readout label={tr("Soluciones (fuerza bruta)", "Solutions (brute force)")} value={String(sols.length)} />
+          {finished && run.wipe < 0 && <Readout label={tr("¿Mismo resultado que FIFO?", "Same result as FIFO?")} value={sameAsFifo ? tr("sí, idéntico", "yes, identical") : tr("no", "no")} emphasis />}
+          {finished && run.wipe < 0 && <Readout label={tr("Valores vivos sin solución", "Remaining values in no solution")} value={String(notInSol)} />}
+          {finished && run.wipe < 0 && <Readout label={tr("Consistencia de camino", "Path consistency")} value={pc.empty ? tr("deja un dominio vacío: no hay solución", "leaves an empty domain: no solution") : (locale === 'en' ? `removes ${pc.removedPairs} pairs${notInSol ? ` and leaves ${pc.D.reduce((s, d) => s + d.size, 0)} values` : ''}` : `borra ${pc.removedPairs} pares${notInSol ? ` y deja ${pc.D.reduce((s, d) => s + d.size, 0)} valores` : ''}`)} />}
           <Callout tone={run.wipe >= 0 ? 'warn' : finished ? 'good' : 'info'}>
-            <RichText text={finished && run.wipe < 0 && run.last ? `Cola vacía: la red es arco-consistente. ${lastText}` : lastText} />
+            <RichText text={finished && run.wipe < 0 && run.last ? (locale === 'en' ? `Empty queue: the network is arc-consistent. ${lastText}` : `Cola vacía: la red es arco-consistente. ${lastText}`) : lastText} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: W }} role="img" aria-label="Grafo de restricciones con los dominios como fichas">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: W }} role="img" aria-label={tr("Grafo de restricciones con los dominios como fichas", "Constraint graph with domains as chips")}>
           {edges}
           {arrow}
           {nodes}
         </svg>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.3rem' }}>
-          {finished ? 'Cola vacía' : `Cola (${run.queue.length} arcos; pulsa uno para revisarlo)`}
+          {finished ? tr("Cola vacía", "Empty queue") : (locale === 'en' ? `Queue (${run.queue.length} arcs; select one to revise it)` : `Cola (${run.queue.length} arcos; pulsa uno para revisarlo)`)}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: narrow ? '0.25rem' : '0.35rem' }}>
           {run.queue.map((arc, k) => {
@@ -318,10 +317,10 @@ export default function ArcQueue() {
         <div style={{ marginTop: '0.5rem' }}>
           <Legend
             items={[
-              { label: 'valor vivo', color: net.valueLabels ? VIZ(6) : VIZ(1), kind: 'area' },
-              { label: 'tachado en la última revisión', color: VIZ(8), kind: 'area' },
-              { label: 'último arco revisado (la flecha apunta a $X_j$)', color: 'var(--accent)', kind: 'line' },
-              ...(showSol ? [{ label: 'borde discontinuo: vivo pero en ninguna solución', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+              { label: tr("valor vivo", "remaining value"), color: net.valueLabels ? VIZ(6) : VIZ(1), kind: 'area' },
+              { label: tr("tachado en la última revisión", "removed in the last revision"), color: VIZ(8), kind: 'area' },
+              { label: tr("último arco revisado (la flecha apunta a $X_j$)", "last revised arc (arrow points to $X_j$)"), color: 'var(--accent)', kind: 'line' },
+              ...(showSol ? [{ label: tr("borde discontinuo: vivo pero en ninguna solución", "dashed border: remaining but in no solution"), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
             ]}
           />
         </div>

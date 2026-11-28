@@ -29,7 +29,8 @@ const C_EXC = 'var(--viz-8)';
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function MismatchCost() {
+export default function MismatchCost({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState<number[]>(PRESETS.base.p);
   const [q, setQ] = useState<number[]>(PRESETS.base.q);
   const [preset, setPreset] = useState<PresetKey | 'custom'>('base');
@@ -116,22 +117,22 @@ export default function MismatchCost() {
   const status = (() => {
     if (hasInf) {
       const j = p.findIndex((a, i) => a > 0 && q[i] <= 0);
-      return { tone: 'warn' as const, text: `$q$ da probabilidad 0 al símbolo **${LETTERS[j]}**, que la fuente sí produce: el código de $q$ no tiene palabra para él y el coste es $\\infty$. Sube un poco $q(${LETTERS[j]})$.` };
+      return { tone: 'warn' as const, text: en ? `$q$ assigns probability 0 to symbol **${LETTERS[j]}**, which the source produces: the $q$ code has no word for it and cost is $\\infty$. Raise $q(${LETTERS[j]})$ slightly.` : `$q$ da probabilidad 0 al símbolo **${LETTERS[j]}**, que la fuente sí produce: el código de $q$ no tiene palabra para él y el coste es $\\infty$. Sube un poco $q(${LETTERS[j]})$.` };
     }
-    if (same) return { tone: 'good' as const, text: '$q = p$: el exceso es 0. Con longitudes $-\\log p(x)$ no se puede pagar menos que la entropía $\\Ent(p)$.' };
-    if (D < 0.005) return { tone: 'good' as const, text: `$q$ es casi $p$: el exceso es solo ${num(D, 3)} bits. (Es 0 únicamente si $q = p$.)` };
-    return { tone: 'info' as const, text: `Pagas $H(p, q) = ${num(H, 3)} + ${num(D, 3)} = ${num(X, 3)}$ bits por símbolo. Los ${num(D, 3)} de más son el precio de usar las longitudes ideales de $q$ en lugar de las de $p$.` };
+    if (same) return { tone: 'good' as const, text: en ? '$q = p$: excess is 0. With lengths $-\\log p(x)$ one cannot pay less than entropy $\\Ent(p)$.' : '$q = p$: el exceso es 0. Con longitudes $-\\log p(x)$ no se puede pagar menos que la entropía $\\Ent(p)$.' };
+    if (D < 0.005) return { tone: 'good' as const, text: en ? `$q$ is nearly $p$: excess is only ${num(D, 3)} bits. (It is 0 only if $q = p$.)` : `$q$ es casi $p$: el exceso es solo ${num(D, 3)} bits. (Es 0 únicamente si $q = p$.)` };
+    return { tone: 'info' as const, text: en ? `You pay $H(p, q) = ${num(H, 3)} + ${num(D, 3)} = ${num(X, 3)}$ bits per symbol. The extra ${num(D, 3)} is the price of using ideal $q$ lengths instead of $p$ lengths.` : `Pagas $H(p, q) = ${num(H, 3)} + ${num(D, 3)} = ${num(X, 3)}$ bits por símbolo. Los ${num(D, 3)} de más son el precio de usar las longitudes ideales de $q$ en lugar de las de $p$.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => pick('base')}
-      hint="Arrastra las barras de $p$ (azul) y de $q$ (naranja): el resto se reescala para sumar 1. Baja $q$ a 0 en un símbolo que $p$ produce."
+      hint={en ? 'Drag the $p$ (blue) and $q$ (orange) bars: the others rescale to sum to 1. Lower $q$ to 0 for a symbol produced by $p$.' : 'Arrastra las barras de $p$ (azul) y de $q$ (naranja): el resto se reescala para sumar 1. Baja $q$ a 0 en un símbolo que $p$ produce.'}
       controls={
         <Select
-          label="Ejemplo"
+          label={en ? 'Example' : 'Ejemplo'}
           value={preset}
-          options={[...(preset === 'custom' ? [{ value: 'custom' as PresetKey | 'custom', label: 'Personalizado' }] : []), ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: PRESETS[k].label }))]}
+          options={[...(preset === 'custom' ? [{ value: 'custom' as PresetKey | 'custom', label: en ? 'Custom' : 'Personalizado' }] : []), ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: en ? ({ base: 'Uniform model', same: 'Correct model, q = p', reversed: 'Reversed model', zero: 'q(a) almost zero', exercise: 'Exercise (3 symbols)' } as const)[k] : PRESETS[k].label }))]}
           onChange={(k) => {
             if (k !== 'custom') pick(k);
           }}
@@ -139,10 +140,10 @@ export default function MismatchCost() {
       }
       readouts={
         <>
-          <Readout label="$\Ent(p)$ (modelo correcto)" value={`${num(H, 3)} bits`} color={C_P} />
-          <Readout label="$\KL(p\,\|\,q)$ (exceso)" value={`${num(D, 3)} bits`} color={C_EXC} emphasis />
+          <Readout label={en ? '$\\Ent(p)$ (correct model)' : '$\\Ent(p)$ (modelo correcto)'} value={`${num(H, 3)} bits`} color={C_P} />
+          <Readout label={en ? '$\\KL(p\\,\\|\\,q)$ (excess)' : '$\\KL(p\\,\\|\\,q)$ (exceso)'} value={`${num(D, 3)} bits`} color={C_EXC} emphasis />
           <Readout label="$H(p, q) = \Ent(p) + \KL(p\,\|\,q)$" value={`${num(X, 3)} bits`} emphasis />
-          <Readout label="Con longitudes enteras $\lceil -\log q \rceil$" value={`${num(Lint, 3)} bits`} />
+          <Readout label={en ? 'With integer lengths $\\lceil -\\log q \\rceil$' : 'Con longitudes enteras $\\lceil -\\log q \\rceil$'} value={`${num(Lint, 3)} bits`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -150,8 +151,8 @@ export default function MismatchCost() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}><RichText text="Fuente $p$ y modelo $q$ sobre 4 símbolos" /></div>
-        <svg ref={svgTop} width={w} height={H1} role="group" aria-label="Histogramas de p y q con las longitudes ideales de q" style={{ display: 'block', touchAction: 'none', maxWidth: '100%' }}>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}><RichText text={en ? 'Source $p$ and model $q$ over 4 symbols' : 'Fuente $p$ y modelo $q$ sobre 4 símbolos'} /></div>
+        <svg ref={svgTop} width={w} height={H1} role="group" aria-label={en ? 'Histograms of p and q with ideal q lengths' : 'Histogramas de p y q con las longitudes ideales de q'} style={{ display: 'block', touchAction: 'none', maxWidth: '100%' }}>
           {ticks1.map((t) => (
             <g key={t}>
               <line x1={padL} x2={w - padR} y1={px(y1(t))} y2={px(y1(t))} stroke="var(--viz-grid)" strokeWidth={t === 0 ? 1.25 : 1} />
@@ -172,7 +173,7 @@ export default function MismatchCost() {
                     key={s}
                     tabIndex={0}
                     role="slider"
-                    aria-label={`Probabilidad de ${s} en el símbolo ${LETTERS[i]}`}
+                    aria-label={en ? `Probability of ${s} at symbol ${LETTERS[i]}` : `Probabilidad de ${s} en el símbolo ${LETTERS[i]}`}
                     aria-valuemin={0}
                     aria-valuemax={1}
                     aria-valuenow={Math.round(v * 100) / 100}
@@ -215,9 +216,9 @@ export default function MismatchCost() {
         </svg>
 
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-          <RichText text="Longitud media por símbolo al describir datos de $p$ con el código de $q$ (bits)" />
+          <RichText text={en ? 'Mean length per symbol when describing $p$ data with the $q$ code (bits)' : 'Longitud media por símbolo al describir datos de $p$ con el código de $q$ (bits)'} />
         </div>
-        <svg width={w} height={H2} role="img" aria-label="Barra apilada: entropía más divergencia" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H2} role="img" aria-label={en ? 'Stacked bar: entropy plus divergence' : 'Barra apilada: entropía más divergencia'} style={{ display: 'block', maxWidth: '100%' }}>
           {tick2.map((t) => (
             <g key={t}>
               <line x1={px(sx(t))} x2={px(sx(t))} y1={barY - 4} y2={barY + barH + 4} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -254,9 +255,9 @@ export default function MismatchCost() {
           )}
         </svg>
         <div style={{ display: 'flex', gap: '1.1rem', flexWrap: 'wrap', margin: '0.1rem 0 0 0.25rem', font: '400 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_P, marginRight: 6 }} aria-hidden="true" />Lo que cuesta con el modelo correcto</span>
-          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_EXC, marginRight: 6 }} aria-hidden="true" />Exceso por usar el modelo q</span>
-          <span><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: 'var(--ink)', marginRight: 6 }} aria-hidden="true" />Coste con palabras de longitud entera</span>
+          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_P, marginRight: 6 }} aria-hidden="true" />{en ? 'Cost with the correct model' : 'Lo que cuesta con el modelo correcto'}</span>
+          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_EXC, marginRight: 6 }} aria-hidden="true" />{en ? 'Excess from using model q' : 'Exceso por usar el modelo q'}</span>
+          <span><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: 'var(--ink)', marginRight: 6 }} aria-hidden="true" />{en ? 'Cost with integer-length words' : 'Coste con palabras de longitud entera'}</span>
         </div>
       </div>
     </Widget>

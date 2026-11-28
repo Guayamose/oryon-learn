@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, Legend, RichText } from '@/widgets/kit';
 import { type SeedScheme, fx, hash32, panelTitle, pearson, piHat, r2, sci, seedPair, stream, sup, svgHalo, svgText, useNarrow, useWidth } from './lib';
@@ -51,7 +53,8 @@ function Scatter({ pts, W, label, lo, hi, diag, color }: { pts: [number, number]
   );
 }
 
-export default function SeedStreams() {
+export default function SeedStreams({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [scheme, setScheme] = useState<SeedScheme>('same');
   const [base, setBase] = useState(2024);
   const [lw, setLw] = useState(2); // log10 del número de procesos
@@ -106,10 +109,10 @@ export default function SeedStreams() {
   const pOverlap = (bits: number) => -Math.expm1(-(pairsN * 2 * L) / 2 ** bits);
 
   const status: Record<SeedScheme, { tone: 'info' | 'warn' | 'good'; text: string }> = {
-    same: { tone: 'warn', text: 'Los dos procesos generan exactamente los mismos números: $\\rho = 1$ en el desfase $0$ y los pares caen sobre la diagonal. Promediar sus estimaciones no reduce la varianza (cociente $\\approx 1$, en lugar de $1/2$).' },
-    consecutive: { tone: 'info', text: 'Con este generador, que mezcla bien su estado, dos semillas consecutivas dan flujos sin correlación visible. Pero eso es una propiedad del generador, no una garantía: en otros (por ejemplo, un congruencial lineal, donde los dos flujos difieren en cada paso en una cantidad fija y conocida) las semillas cercanas dan flujos fuertemente dependientes.' },
-    overlap: { tone: 'warn', text: 'El segundo flujo es el primero adelantado dos lugares: $B_k = A_{k+2}$. La nube de pares $(A_k, B_k)$ parece perfecta, pero la correlación cruzada tiene un pico $\\rho = 1$ en el desfase $-2$, y las estimaciones de $\\pi$ salen casi idénticas: el promedio no gana nada.' },
-    spawn: { tone: 'good', text: 'Las semillas se derivan mezclando semilla e índice con una función hash. No hay pico en ningún desfase, las estimaciones son independientes y el promedio de dos reduce la varianza a la mitad, que es lo que debe pasar con variables independientes.' },
+    same: { tone: 'warn', text: (en ? "Both processes generate exactly the same numbers: $\\rho = 1$ at lag $0$ and pairs fall on the diagonal. Averaging estimates does not reduce variance (ratio $\\approx 1$ rather than $1/2$)." : 'Los dos procesos generan exactamente los mismos números: $\\rho = 1$ en el desfase $0$ y los pares caen sobre la diagonal. Promediar sus estimaciones no reduce la varianza (cociente $\\approx 1$, en lugar de $1/2$).') },
+    consecutive: { tone: 'info', text: (en ? "With this generator, which mixes its state well, consecutive seeds yield streams with no visible correlation. This is a property of the generator, not a guarantee: in others (such as a linear congruential generator, whose streams differ at every step by a fixed known amount), nearby seeds give strongly dependent streams." : 'Con este generador, que mezcla bien su estado, dos semillas consecutivas dan flujos sin correlación visible. Pero eso es una propiedad del generador, no una garantía: en otros (por ejemplo, un congruencial lineal, donde los dos flujos difieren en cada paso en una cantidad fija y conocida) las semillas cercanas dan flujos fuertemente dependientes.') },
+    overlap: { tone: 'warn', text: (en ? "The second stream is the first advanced two positions: $B_k = A_{k+2}$. The cloud of pairs $(A_k, B_k)$ looks perfect, but cross-correlation peaks at $\\rho = 1$ at lag $-2$, and $\\pi$ estimates are almost identical: averaging gains nothing." : 'El segundo flujo es el primero adelantado dos lugares: $B_k = A_{k+2}$. La nube de pares $(A_k, B_k)$ parece perfecta, pero la correlación cruzada tiene un pico $\\rho = 1$ en el desfase $-2$, y las estimaciones de $\\pi$ salen casi idénticas: el promedio no gana nada.') },
+    spawn: { tone: 'good', text: (en ? "Seeds are derived by mixing seed and index with a hash function. There is no peak at any lag, estimates are independent, and their average halves the variance as expected for independent variables." : 'Las semillas se derivan mezclando semilla e índice con una función hash. No hay pico en ningún desfase, las estimaciones son independientes y el promedio de dos reduce la varianza a la mitad, que es lo que debe pasar con variables independientes.') },
   };
 
   const cw = Math.max(170, Math.min(colW, 300));
@@ -118,7 +121,7 @@ export default function SeedStreams() {
   const yb = (v: number) => 12 + (1 - (v + 0.3) / 1.3) * (cw - 12 - 30); // rango [−0.3, 1]
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setScheme('same');
@@ -126,23 +129,23 @@ export default function SeedStreams() {
         setLw(2);
         setLl(9);
       }}
-      hint="Prueba los cuatro esquemas y compara las tres vistas. La nube de puntos sola no basta: mira la correlación cruzada y las estimaciones de $\pi$."
+      hint={en ? "Try all four schemes and compare the three views. The point cloud alone is insufficient: inspect cross-correlation and estimates of $\\pi$." : "Prueba los cuatro esquemas y compara las tres vistas. La nube de puntos sola no basta: mira la correlación cruzada y las estimaciones de $\\pi$."}
       controls={
         <>
-          <Segmented<SeedScheme> label="Cómo se siembran los dos procesos" value={scheme} onChange={setScheme} options={SCHEMES} />
+          <Segmented<SeedScheme> label={en ? "How the two processes are seeded" : "Cómo se siembran los dos procesos"} value={scheme} onChange={setScheme} options={en ? SCHEMES.map((s) => ({ ...s, label: ({ same: 'same seed', consecutive: 's and s + 1', overlap: 's and s + 2 steps', spawn: 'hash (spawn)' } as Record<SeedScheme, string>)[s.value] })) : SCHEMES} />
           <Button onClick={() => setBase((b) => b + 1)}>Otra semilla base</Button>
-          <Slider label="Procesos en paralelo $W$" value={lw} min={1} max={5} step={0.25} onChange={setLw} format={(v) => String(Math.round(10 ** v))} color="var(--viz-3)" />
-          <Slider label="Números por proceso $L$" value={ll} min={3} max={15} step={0.5} onChange={setLl} format={(v) => (v % 1 === 0 ? `10${sup(v)}` : sci(10 ** v, 1))} color="var(--viz-2)" />
+          <Slider label={en ? "Parallel processes $W$" : "Procesos en paralelo $W$"} value={lw} min={1} max={5} step={0.25} onChange={setLw} format={(v) => String(Math.round(10 ** v))} color="var(--viz-3)" />
+          <Slider label={en ? "Numbers per process $L$" : "Números por proceso $L$"} value={ll} min={3} max={15} step={0.5} onChange={setLl} format={(v) => (v % 1 === 0 ? `10${sup(v)}` : sci(10 ** v, 1))} color="var(--viz-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Correlación de $(A_k, B_k)$ (desfase 0)" value={fx(data.cc[LAGS], 3)} />
-          <Readout label="Pico de la correlación cruzada" value={`${fx(peak.v, 2)} en el desfase ${peak.l}`.replace('-', '−')} emphasis />
-          <Readout label="Correlación de las dos estimaciones de $\pi$" value={fx(data.corrEst, 3)} />
-          <Readout label="$\Var$(promedio) / $\Var$(un proceso)" value={fx(data.ratio, 2)} emphasis />
-          <Readout label="Probabilidad de solape, estado de 32 bits (ciclo $2^{32}$)" value={pOverlap(32) > 0.9995 ? '≈ 1' : sci(pOverlap(32), 1)} color="var(--viz-8)" />
-          <Readout label="Probabilidad de solape, estado de 128 bits (como PCG64)" value={pOverlap(128) > 0.9995 ? '≈ 1' : sci(pOverlap(128), 1)} color="var(--viz-3)" />
+          <Readout label={en ? "Correlation of $(A_k, B_k)$ (lag 0)" : "Correlación de $(A_k, B_k)$ (desfase 0)"} value={fx(data.cc[LAGS], 3)} />
+          <Readout label={en ? "Cross-correlation peak" : "Pico de la correlación cruzada"} value={(en ? `${fx(peak.v, 2)} at lag ${peak.l}` : `${fx(peak.v, 2)} en el desfase ${peak.l}`).replace('-', '−')} emphasis />
+          <Readout label={en ? "Correlation of the two $\\pi$ estimates" : "Correlación de las dos estimaciones de $\\pi$"} value={fx(data.corrEst, 3)} />
+          <Readout label={en ? "$\\Var$(average) / $\\Var$(one process)" : "$\\Var$(promedio) / $\\Var$(un proceso)"} value={fx(data.ratio, 2)} emphasis />
+          <Readout label={en ? "Overlap probability, 32-bit state (cycle $2^{32}$)" : "Probabilidad de solape, estado de 32 bits (ciclo $2^{32}$)"} value={pOverlap(32) > 0.9995 ? '≈ 1' : sci(pOverlap(32), 1)} color="var(--viz-8)" />
+          <Readout label={en ? "Overlap probability, 128-bit state (like PCG64)" : "Probabilidad de solape, estado de 128 bits (como PCG64)"} value={pOverlap(128) > 0.9995 ? '≈ 1' : sci(pOverlap(128), 1)} color="var(--viz-3)" />
           <Callout tone={status[scheme].tone}>
             <RichText text={status[scheme].text} />
           </Callout>
@@ -152,15 +155,15 @@ export default function SeedStreams() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.4rem 0.8rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Pares $(A_k, B_k)$ de los dos flujos" />
+            <RichText text={en ? "Pairs $(A_k, B_k)$ from the two streams" : "Pares $(A_k, B_k)$ de los dos flujos"} />
           </div>
-          <Scatter pts={data.pairs} W={colW} label="Pares de números de los dos flujos" lo={0} hi={1} diag={scheme === 'same'} color="var(--viz-1)" />
+          <Scatter pts={data.pairs} W={colW} label={en ? "Pairs of numbers from the two streams" : "Pares de números de los dos flujos"} lo={0} hi={1} diag={scheme === 'same'} color="var(--viz-1)" />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Correlación cruzada $\mathrm{corr}(A_k, B_{k+\ell})$ por desfase $\ell$" />
+            <RichText text={en ? "Cross-correlation $\\mathrm{corr}(A_k, B_{k+\\ell})$ by lag $\\ell$" : "Correlación cruzada $\\mathrm{corr}(A_k, B_{k+\\ell})$ por desfase $\\ell$"} />
           </div>
-          <svg width="100%" viewBox={`0 0 ${r2(cw)} ${r2(cw)}`} role="img" aria-label="Correlación cruzada entre los dos flujos según el desfase" style={{ display: 'block', maxWidth: 300, margin: '0 auto' }}>
+          <svg width="100%" viewBox={`0 0 ${r2(cw)} ${r2(cw)}`} role="img" aria-label={en ? "Cross-correlation of the two streams by lag" : "Correlación cruzada entre los dos flujos según el desfase"} style={{ display: 'block', maxWidth: 300, margin: '0 auto' }}>
             {[0, 0.5, 1].map((t) => (
               <g key={t}>
                 <line x1={bx0} x2={r2(cw - 6)} y1={r2(yb(t))} y2={r2(yb(t))} stroke={t === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} />
@@ -195,16 +198,16 @@ export default function SeedStreams() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Estimaciones de $\pi$: proceso $A$ frente a $B$" />
+            <RichText text={en ? "$\\pi$ estimates: process $A$ versus $B$" : "Estimaciones de $\\pi$: proceso $A$ frente a $B$"} />
           </div>
-          <Scatter pts={data.est} W={colW} label="Estimaciones de pi de los dos procesos" lo={2.4} hi={3.9} diag color="var(--viz-5)" />
+          <Scatter pts={data.est} W={colW} label={en ? "Pi estimates from both processes" : "Estimaciones de pi de los dos procesos"} lo={2.4} hi={3.9} diag color="var(--viz-5)" />
         </div>
       </div>
       <Legend
         items={[
-          { label: 'correlación pequeña (ruido, $\\approx 1/\\sqrt{400}$)', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'correlación grande: solape', color: 'var(--viz-8)', kind: 'area' },
-          { label: `diagonal: estimaciones idénticas (${REPS} repeticiones de ${M} puntos)`, color: 'var(--ink-3)', kind: 'dash' },
+          { label: (en ? "small correlation (noise, $\\approx 1/\\sqrt{400}$)" : 'correlación pequeña (ruido, $\\approx 1/\\sqrt{400}$)'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? "large correlation: overlap" : 'correlación grande: solape'), color: 'var(--viz-8)', kind: 'area' },
+          { label: (en ? `diagonal: identical estimates (${REPS} repetitions of ${M} points)` : `diagonal: estimaciones idénticas (${REPS} repeticiones de ${M} puntos)`), color: 'var(--ink-3)', kind: 'dash' },
         ]}
       />
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Legend, Plot, PointMark, Readout, Segment, Segmented, Slider, Widget, num, pct, rng } from '@/widgets/kit';
 
@@ -46,7 +48,9 @@ function experiment(n: number, batchSize: number, a: number, seed: number): Repl
 }
 
 /** Muestra cómo la dependencia cambia la cobertura del promedio temporal estimada con réplicas reales. */
-export default function TimeAverageCI() {
+export default function TimeAverageCI({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [nOption, setNOption] = useState<SampleSize>('2000');
   const [batchOption, setBatchOption] = useState<BatchSize>('100');
   const [switchPercent, setSwitchPercent] = useState(2);
@@ -63,36 +67,36 @@ export default function TimeAverageCI() {
   const xMax = Math.max(1.03, ...displayed.map((r) => r.hi + 0.03));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Compara los dos intervalos, cambia la persistencia y el tamaño de lote. Una nueva semilla genera otras 200 réplicas."
+      hint={tr("Compara los dos intervalos, cambia la persistencia y el tamaño de lote. Una nueva semilla genera otras 200 réplicas.")}
       onReset={() => { setNOption('2000'); setBatchOption('100'); setSwitchPercent(2); setSeed(INITIAL_SEED); setMethod('ingenuo'); }}
       controls={
         <>
-          <Slider label="Probabilidad de cambiar de estado" value={switchPercent} min={1} max={25} step={1} onChange={setSwitchPercent} format={(v) => `${v} %`} />
-          <Segmented label="Observaciones por réplica" value={nOption} onChange={setNOption} options={[
+          <Slider label={tr("Probabilidad de cambiar de estado")} value={switchPercent} min={1} max={25} step={1} onChange={setSwitchPercent} format={(v) => `${v} %`} />
+          <Segmented label={tr("Observaciones por réplica")} value={nOption} onChange={setNOption} options={[
             { value: '1000', label: '1 000' }, { value: '2000', label: '2 000' }, { value: '4000', label: '4 000' },
           ]} />
-          <Segmented label="Observaciones por lote" value={batchOption} onChange={setBatchOption} options={[
+          <Segmented label={tr("Observaciones por lote")} value={batchOption} onChange={setBatchOption} options={[
             { value: '25', label: '25' }, { value: '50', label: '50' }, { value: '100', label: '100' },
           ]} />
-          <Segmented label="Intervalos dibujados" value={method} onChange={setMethod} options={[
-            { value: 'ingenuo', label: 'Ingenuo' }, { value: 'lotes', label: 'Por lotes' },
+          <Segmented label={tr("Intervalos dibujados")} value={method} onChange={setMethod} options={[
+            { value: 'ingenuo', label: tr("Ingenuo") }, { value: 'lotes', label: tr("Por lotes") },
           ]} />
-          <Button onClick={() => setSeed((current) => current + 1)}>Nueva semilla</Button>
+          <Button onClick={() => setSeed((current) => current + 1)}>{""}{tr("Nueva semilla")}{""}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Cobertura ingenua" value={`${count('ingenuo')} / ${REPLICATES} (${pct(count('ingenuo') / REPLICATES, 1)})`} />
-          <Readout label="Cobertura por lotes" value={`${count('lotes')} / ${REPLICATES} (${pct(count('lotes') / REPLICATES, 1)})`} />
-          <Readout label="Lotes por réplica" value={String(n / batchSize)} />
-          <Readout label="Semilla inicial" value={String(seed)} />
-          <Readout label="Autocorrelación de retardo 1" value={num(rho, 2)} />
+          <Readout label={tr("Cobertura ingenua")} value={`${count('ingenuo')} / ${REPLICATES} (${pct(count('ingenuo') / REPLICATES, 1)})`} />
+          <Readout label={tr("Cobertura por lotes")} value={`${count('lotes')} / ${REPLICATES} (${pct(count('lotes') / REPLICATES, 1)})`} />
+          <Readout label={tr("Lotes por réplica")} value={String(n / batchSize)} />
+          <Readout label={tr("Semilla inicial")} value={String(seed)} />
+          <Readout label={tr("Autocorrelación de retardo 1")} value={num(rho, 2)} />
         </>
       }
     >
-      <Plot x={[xMin, xMax]} y={[0, SHOWN + 1]} equal={false} height={310} margin={{ left: 38, right: 15, top: 10, bottom: 25 }} grid={false} yLabel="réplica" ariaLabel="Primeros veinte intervalos y valor estacionario verdadero">
+      <Plot x={[xMin, xMax]} y={[0, SHOWN + 1]} equal={false} height={310} margin={{ left: 38, right: 15, top: 10, bottom: 25 }} grid={false} yLabel={tr("réplica")} ariaLabel={tr("Primeros veinte intervalos y valor estacionario verdadero")}>
         <Segment from={[TRUTH, 0.4]} to={[TRUTH, SHOWN + 0.6]} color="var(--ink-2)" width={2} dashed />
         {displayed.map((item, i) => (
           <g key={i}>
@@ -101,18 +105,16 @@ export default function TimeAverageCI() {
           </g>
         ))}
       </Plot>
-      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Intervalo para la media</div>
+      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Intervalo para la media")}{""}</div>
       <Legend items={[
-        { label: 'Cubre la verdad', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'No cubre la verdad', color: 'var(--viz-8)', kind: 'line' },
-        { label: 'Media verdadera = 0.5', color: 'var(--ink-2)', kind: 'dash' },
+        { label: tr("Cubre la verdad"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("No cubre la verdad"), color: 'var(--viz-8)', kind: 'line' },
+        { label: tr("Media verdadera = 0.5"), color: 'var(--ink-2)', kind: 'dash' },
       ]} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.5rem 0' }}>
-        Se dibujan las primeras 20 de las 200 réplicas; la cobertura cuenta todas. Cada réplica comienza en la ley estacionaria uniforme de una cadena simétrica de dos estados. La función observada es el propio estado, por lo que su media verdadera es 0.5.
-      </p>
+        {"\n        "}{tr("Se dibujan las primeras 20 de las 200 réplicas; la cobertura cuenta todas. Cada réplica comienza en la ley estacionaria uniforme de una cadena simétrica de dos estados. La función observada es el propio estado, por lo que su media verdadera es 0.5.")}{"\n      "}</p>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem 0.5rem 0' }}>
-        Ambos intervalos usan el cuantil normal 1.96. El ingenuo trata los valores como independientes; el otro estima el error con la varianza muestral de las medias de lotes consecutivos. Su cobertura es una frecuencia simulada, no una garantía: lotes cortos conservan dependencia y pocos lotes estiman mal la varianza.
-      </p>
+        {"\n        "}{tr("Ambos intervalos usan el cuantil normal 1.96. El ingenuo trata los valores como independientes; el otro estima el error con la varianza muestral de las medias de lotes consecutivos. Su cobertura es una frecuencia simulada, no una garantía: lotes cortos conservan dependencia y pocos lotes estiman mal la varianza.")}{"\n      "}</p>
     </Widget>
   );
 }

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, num, rng } from '@/widgets/kit';
 
@@ -13,7 +14,8 @@ function bf16(x: number, random?: number) {
 }
 
 /** Repite una actualización escalar y compara tres formas explícitas de redondear. */
-export default function Updates() {
+export default function Updates({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [step,setStep] = useState(0.0001);
   const paths = useMemo(() => {
     const random = rng(17);
@@ -34,14 +36,14 @@ export default function Updates() {
     }
     return result;
   },[step]);
-  return <Widget hint="Cambia el paso. El compensador usa FP32 y la trayectoria estocástica emplea semilla fija; no es un entrenamiento." onReset={() => setStep(0.0001)}
-    controls={<Slider label="Magnitud de cada actualización" value={step} min={0.00001} max={0.0005} step={0.00001} onChange={setStep} format={v=>v.toFixed(5)} />}
-    readouts={<><Readout label="BF16 cercano al final" value={num(paths[1][100][1],4)} /><Readout label="BF16 compensado al final" value={num(paths[3][100][1],4)} /></>}>
+  return <Widget hint={en ? "Adjust the step in this scalar update example. The compensator uses FP32 and the stochastic trajectory uses a fixed seed." : "Cambia el paso. El compensador usa FP32 y la trayectoria estocástica emplea semilla fija; no es un entrenamiento."} onReset={() => setStep(0.0001)}
+    controls={<Slider label={en ? "Update magnitude" : "Magnitud de cada actualización"} value={step} min={0.00001} max={0.0005} step={0.00001} onChange={setStep} format={v=>v.toFixed(5)} />}
+    readouts={<><Readout label={en ? "Final round-to-nearest BF16" : "BF16 cercano al final"} value={num(paths[1][100][1],4)} /><Readout label={en ? "Final compensated BF16" : "BF16 compensado al final"} value={num(paths[3][100][1],4)} /></>}>
     <LineChart series={[
-      {name:'Referencia sin redondear cada paso',points:paths[0],color:'var(--ink-2)'},
-      {name:'BF16 cercano',points:paths[1],color:'var(--viz-1)'},
-      {name:'BF16 estocástico',points:paths[2],color:'var(--viz-2)'},
-      {name:'BF16 y compensador FP32',points:paths[3],color:'var(--viz-5)'}
-    ]} x={{label:'Actualización'}} y={{label:'Peso'}} height={260} />
+      {name:en ? "Reference without per-step rounding" : "Referencia sin redondear cada paso",points:paths[0],color:'var(--ink-2)'},
+      {name:en ? "Round-to-nearest BF16" : "BF16 cercano",points:paths[1],color:'var(--viz-1)'},
+      {name:en ? "Stochastic BF16" : "BF16 estocástico",points:paths[2],color:'var(--viz-2)'},
+      {name:en ? "BF16 with FP32 compensation" : "BF16 y compensador FP32",points:paths[3],color:'var(--viz-5)'}
+    ]} x={{label:en ? "Update" : "Actualización"}} y={{label:en ? "Weight" : "Peso"}} height={260} />
   </Widget>;
 }

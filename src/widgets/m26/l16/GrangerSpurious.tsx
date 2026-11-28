@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, rng, num, type Series } from '@/widgets/kit';
 
@@ -113,50 +115,49 @@ function granger(rows: ReturnType<typeof generate>, conditioned: boolean): Test 
   return Number.isFinite(p) ? { coefficient: full.coefficients[full.coefficients.length - 1], f, p: Math.max(0, Math.min(1, p)), df: full.df } : null;
 }
 
-export default function GrangerSpurious() {
+export default function GrangerSpurious({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [n, setN] = useState(200);
   const [noise, setNoise] = useState(0.8);
   const [seed, setSeed] = useState(1);
   const rows = useMemo(() => generate(n, noise, seed), [n, noise, seed]);
   const omitted = useMemo(() => granger(rows, false), [rows]);
   const conditioned = useMemo(() => granger(rows, true), [rows]);
-  const pvalue = (test: Test | null) => !test ? 'No definido' : test.p < 0.0001 ? '< 0.0001' : num(test.p, 4);
-  const decision = (test: Test | null) => !test ? 'No definido' : test.p < 0.05 ? 'Rechaza al 5 %' : 'No rechaza al 5 %';
+  const pvalue = (test: Test | null) => !test ? tr("No definido") : test.p < 0.0001 ? '< 0.0001' : num(test.p, 4);
+  const decision = (test: Test | null) => !test ? tr("No definido") : test.p < 0.05 ? tr("Rechaza al 5 %") : tr("No rechaza al 5 %");
   const series: Series[] = [
     { name: 'Yₜ', color: 'var(--viz-1)', points: rows.slice(0, 80).map((r, i) => [i + 1, r.y]) },
     { name: 'Xₜ₋₁', color: 'var(--viz-2)', points: rows.slice(0, 80).map((r, i) => [i + 1, r.lagX]) },
     { name: 'Zₜ₋₂', color: 'var(--viz-5)', points: rows.slice(0, 80).map((r, i) => [i + 1, r.lagZ]) },
   ];
 
-  return <Widget
-    hint="Compara ambos contrastes; cambia la semilla, n y el ruido para ver que una muestra no garantiza la misma conclusión."
+  return <Widget locale={locale}
+    hint={tr("Compara ambos contrastes; cambia la semilla, n y el ruido para ver que una muestra no garantiza la misma conclusión.")}
     onReset={() => { setN(200); setNoise(0.8); setSeed(1); }}
     controls={<>
-      <Slider label="Observaciones en la regresión" value={n} min={80} max={400} step={40} onChange={setN} />
-      <Slider label="Desviación típica del ruido" value={noise} min={0.3} max={2} step={0.1} onChange={setNoise} format={(v) => num(v, 1)} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={10} step={1} onChange={setSeed} />
+      <Slider label={tr("Observaciones en la regresión")} value={n} min={80} max={400} step={40} onChange={setN} />
+      <Slider label={tr("Desviación típica del ruido")} value={noise} min={0.3} max={2} step={0.1} onChange={setNoise} format={(v) => num(v, 1)} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={10} step={1} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="p sin Z" value={pvalue(omitted)} emphasis />
-      <Readout label="Contraste sin Z" value={decision(omitted)} />
-      <Readout label="p con Z" value={pvalue(conditioned)} emphasis />
-      <Readout label="Contraste con Z" value={decision(conditioned)} />
-      <Readout label="Coeficiente X sin / con Z" value={omitted && conditioned ? `${num(omitted.coefficient, 3)} / ${num(conditioned.coefficient, 3)}` : 'No definido'} />
-      <Readout label="F sin / con Z" value={omitted && conditioned ? `${num(omitted.f, 2)} / ${num(conditioned.f, 2)}` : 'No definido'} />
+      <Readout label={tr("p sin Z")} value={pvalue(omitted)} emphasis />
+      <Readout label={tr("Contraste sin Z")} value={decision(omitted)} />
+      <Readout label={tr("p con Z")} value={pvalue(conditioned)} emphasis />
+      <Readout label={tr("Contraste con Z")} value={decision(conditioned)} />
+      <Readout label={tr("Coeficiente X sin / con Z")} value={omitted && conditioned ? `${num(omitted.coefficient, 3)} / ${num(conditioned.coefficient, 3)}` : tr("No definido")} />
+      <Readout label={tr("F sin / con Z")} value={omitted && conditioned ? `${num(omitted.f, 2)} / ${num(conditioned.f, 2)}` : tr("No definido")} />
     </>}
   >
     <div style={{ minWidth: 0, padding: '0.25rem' }}>
-      <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Primeras 80 observaciones alineadas de Yₜ, Xₜ₋₁ y el factor común Zₜ₋₂.</p>
-      <LineChart series={series} x={{ label: 'fila de la regresión' }} height={230} endDots={false} hover={false} />
+      <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Primeras 80 observaciones alineadas de Yₜ, Xₜ₋₁ y el factor común Zₜ₋₂.")}{""}</p>
+      <LineChart series={series} x={{ label: tr("fila de la regresión") }} height={230} endDots={false} hover={false} />
       <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        El modelo simulado es Xₜ = Zₜ₋₁ + σuₜ y Yₜ = 0.35Yₜ₋₁ + Zₜ₋₂ + σvₜ. Z, u y v son ruidos normales estándar independientes y σ es el control de ruido. Se descartan 100 pasos iniciales. El retardo Xₜ₋₁ contiene información de Zₜ₋₂, que también interviene en Yₜ, aunque X no aparezca en la ecuación estructural de Y.
-      </p>
+        {"\n        "}{tr("El modelo simulado es Xₜ = Zₜ₋₁ + σuₜ y Yₜ = 0.35Yₜ₋₁ + Zₜ₋₂ + σvₜ. Z, u y v son ruidos normales estándar independientes y σ es el control de ruido. Se descartan 100 pasos iniciales. El retardo Xₜ₋₁ contiene información de Zₜ₋₂, que también interviene en Yₜ, aunque X no aparezca en la ecuación estructural de Y.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Cada contraste compara dos regresiones de Yₜ por mínimos cuadrados: ambas incluyen constante y Yₜ₋₁; la no restringida añade Xₜ₋₁. En la comparación con Z, ambas añaden Zₜ₋₂. La nula es que el coeficiente de Xₜ₋₁ vale cero. Se usa F = (RSS restringida − RSS completa)/(RSS completa/gl), con una restricción y gl = n − 3 sin Z o n − 4 con Z.
-      </p>
+        {"\n        "}{tr("Cada contraste compara dos regresiones de Yₜ por mínimos cuadrados: ambas incluyen constante y Yₜ₋₁; la no restringida añade Xₜ₋₁. En la comparación con Z, ambas añaden Zₜ₋₂. La nula es que el coeficiente de Xₜ₋₁ vale cero. Se usa F = (RSS restringida − RSS completa)/(RSS completa/gl), con una restricción y gl = n − 3 sin Z o n − 4 con Z.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Los valores p son colas de la distribución F(1, gl), la referencia habitual del contraste; con regresores dinámicos su calibración finita no es automática. La señal predictiva puede desaparecer al incluir el factor observado, pero los resultados varían entre muestras. Granger mide capacidad predictiva condicionada al conjunto de información, no demuestra causalidad estructural.
-      </p>
+        {"\n        "}{tr("Los valores p son colas de la distribución F(1, gl), la referencia habitual del contraste; con regresores dinámicos su calibración finita no es automática. La señal predictiva puede desaparecer al incluir el factor observado, pero los resultados varían entre muestras. Granger mide capacidad predictiva condicionada al conjunto de información, no demuestra causalidad estructural.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

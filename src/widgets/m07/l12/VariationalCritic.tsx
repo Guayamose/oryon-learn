@@ -41,7 +41,8 @@ function samples(seed: number, n: number, mu: number, sigma: number) {
   return { xp, xq };
 }
 
-export default function VariationalCritic() {
+export default function VariationalCritic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mu, setMu] = useState(1.5);
   const [sigma, setSigma] = useState(1);
   const [nKey, setNKey] = useState<NKey>('1000');
@@ -164,9 +165,9 @@ export default function VariationalCritic() {
   const clipV = (v: number) => Math.max(-1, Math.min(yTop, v));
   const series: Series[] = [
     // eje de iteraciones logarítmico: el punto de partida (T = 0) se dibuja en x = 1
-    { name: 'KL verdadera', points: [[1, KL], [MAX_IT, KL]], color: 'var(--ink-2)', dashed: true },
-    { name: 'NWJ (muestras)', points: [[1, clipV(boundValue('nwj', new Array(DIM[kind]).fill(0), batch))], ...state.hist.filter((h) => h.it > 1).map((h) => [h.it, clipV(h.n)] as [number, number])], color: C_N },
-    { name: 'DV (muestras)', points: [[1, 0], ...state.hist.filter((h) => h.it > 1).map((h) => [h.it, clipV(h.d)] as [number, number])], color: C_D },
+    { name: en ? 'True KL' : 'KL verdadera', points: [[1, KL], [MAX_IT, KL]], color: 'var(--ink-2)', dashed: true },
+    { name: en ? 'NWJ (samples)' : 'NWJ (muestras)', points: [[1, clipV(boundValue('nwj', new Array(DIM[kind]).fill(0), batch))], ...state.hist.filter((h) => h.it > 1).map((h) => [h.it, clipV(h.n)] as [number, number])], color: C_N },
+    { name: en ? 'DV (samples)' : 'DV (muestras)', points: [[1, 0], ...state.hist.filter((h) => h.it > 1).map((h) => [h.it, clipV(h.d)] as [number, number])], color: C_D },
   ];
 
   const stats = (v: number[]) => {
@@ -179,11 +180,11 @@ export default function VariationalCritic() {
   const overfit = state.it > 200 && Math.max(nwjTrain, dvTrain) > KL + 0.1 && Math.max(nwjEx, dvEx) < Math.max(nwjTrain, dvTrain) - 0.1;
   const status = (() => {
     if (overfit)
-      return { tone: 'warn' as const, text: 'Sobreajuste: la estimación con las muestras supera la KL, pero el valor exacto de la cota para ese crítico no. El crítico se ha ajustado al azar de estas muestras; con la familia flexible y pocas muestras, las memoriza.' };
-    if (state.it === 0) return { tone: 'info' as const, text: 'Pulsa «Entrenar». Los dos críticos empiezan en $T = 0$: la cota de DV vale 0 y la de NWJ, $-1/e$.' };
+      return { tone: 'warn' as const, text: en ? 'Overfitting: the sample estimate exceeds KL, but the exact bound value for that critic does not. The critic fitted random sample variation; with a flexible family and few samples it memorizes them.' : 'Sobreajuste: la estimación con las muestras supera la KL, pero el valor exacto de la cota para ese crítico no. El crítico se ha ajustado al azar de estas muestras; con la familia flexible y pocas muestras, las memoriza.' };
+    if (state.it === 0) return { tone: 'info' as const, text: en ? 'Select “Train”. Both critics start at $T = 0$: the DV bound is 0 and NWJ is $-1/e$.' : 'Pulsa «Entrenar». Los dos críticos empiezan en $T = 0$: la cota de DV vale 0 y la de NWJ, $-1/e$.' };
     if (state.it >= MAX_IT)
-      return { tone: 'good' as const, text: `Entrenamiento terminado. Error frente a la KL: NWJ ${fmt(nwjTrain - KL)}, DV ${fmt(dvTrain - KL)}. Repite con otras muestras para ver cuánto de eso es ruido.` };
-    return { tone: 'info' as const, text: 'Las cotas suben hacia la KL. La de DV ajusta sola la constante del crítico; la de NWJ tiene que aprenderla.' };
+      return { tone: 'good' as const, text: en ? `Training finished. Error versus KL: NWJ ${fmt(nwjTrain - KL)}, DV ${fmt(dvTrain - KL)}. Repeat with other samples to see how much is noise.` : `Entrenamiento terminado. Error frente a la KL: NWJ ${fmt(nwjTrain - KL)}, DV ${fmt(dvTrain - KL)}. Repite con otras muestras para ver cuánto de eso es ruido.` };
+    return { tone: 'info' as const, text: en ? 'Bounds rise toward KL. DV adjusts the critic constant automatically; NWJ must learn it.' : 'Las cotas suben hacia la KL. La de DV ajusta sola la constante del crítico; la de NWJ tiene que aprenderla.' };
   })();
 
   // diagrama de tiras de la repetición
@@ -197,50 +198,50 @@ export default function VariationalCritic() {
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa «Entrenar» y compara la velocidad de las dos cotas. Después baja n o usa el crítico flexible y pulsa «Repetir 20 veces»."
+      hint={en ? "Select “Train” and compare the two bounds' speed. Then lower n or use the flexible critic and select “Repeat 20 times”." : "Pulsa «Entrenar» y compara la velocidad de las dos cotas. Después baja n o usa el crítico flexible y pulsa «Repetir 20 veces»."}
       controls={
         <>
-          <Slider label="Media $\mu$ de $P$" value={mu} min={0} max={3} step={0.1} onChange={setMu} color={C_P} />
-          <Slider label="Desviación $\sigma$ de $P$" value={sigma} min={0.6} max={1.6} step={0.05} onChange={setSigma} color={C_P} />
+          <Slider label={en ? "Mean $\\mu$ of $P$" : "Media $\\mu$ de $P$"} value={mu} min={0} max={3} step={0.1} onChange={setMu} color={C_P} />
+          <Slider label={en ? "Deviation $\\sigma$ of $P$" : "Desviación $\\sigma$ de $P$"} value={sigma} min={0.6} max={1.6} step={0.05} onChange={setSigma} color={C_P} />
           <Segmented
-            label="Muestras por distribución"
+            label={en ? "Samples per distribution" : "Muestras por distribución"}
             value={nKey}
             onChange={setNKey}
             options={(['50', '200', '1000', '5000'] as NKey[]).map((k) => ({ value: k, label: k }))}
           />
           <Segmented
-            label="Familia del crítico"
+            label={en ? "Critic family" : "Familia del crítico"}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'lin', label: 'Lineal' },
-              { value: 'quad', label: 'Cuadrática' },
+              { value: 'lin', label: en ? 'Linear' : 'Lineal' },
+              { value: 'quad', label: en ? 'Quadratic' : 'Cuadrática' },
               { value: 'rbf', label: '10 RBF' },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => (state.it >= MAX_IT ? (restart(), setRunning(true)) : setRunning(!running))}>
-              {running ? 'Pausa' : state.it >= MAX_IT ? 'Otra vez' : 'Entrenar'}
+              {running ? (en ? 'Pause' : 'Pausa') : state.it >= MAX_IT ? (en ? 'Again' : 'Otra vez') : (en ? 'Train' : 'Entrenar')}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New samples' : 'Nuevas muestras'}</Button>
             <Button onClick={runRepeat} disabled={repBusy}>
-              {repBusy ? `Repitiendo… ${rep?.nwj.length ?? 0}/${REPS}` : 'Repetir 20 veces'}
+              {repBusy ? `${en ? 'Repeating' : 'Repitiendo'}… ${rep?.nwj.length ?? 0}/${REPS}` : (en ? 'Repeat 20 times' : 'Repetir 20 veces')}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="KL verdadera (nats)" value={fmt(KL)} emphasis />
-          <Readout label="Iteración" value={String(state.it)} />
-          <Readout label="NWJ con las muestras" value={fmt(nwjTrain)} color={C_N} />
-          <Readout label="DV con las muestras" value={fmt(dvTrain)} color={C_D} />
-          <Readout label="NWJ exacta del crítico" value={fmt(nwjEx)} color={C_N} />
-          <Readout label="DV exacta del crítico" value={fmt(dvEx)} color={C_D} />
+          <Readout label={en ? "True KL (nats)" : "KL verdadera (nats)"} value={fmt(KL)} emphasis />
+          <Readout label={en ? "Iteration" : "Iteración"} value={String(state.it)} />
+          <Readout label={en ? "NWJ on samples" : "NWJ con las muestras"} value={fmt(nwjTrain)} color={C_N} />
+          <Readout label={en ? "DV on samples" : "DV con las muestras"} value={fmt(dvTrain)} color={C_D} />
+          <Readout label={en ? "Exact critic NWJ" : "NWJ exacta del crítico"} value={fmt(nwjEx)} color={C_N} />
+          <Readout label={en ? "Exact critic DV" : "DV exacta del crítico"} value={fmt(dvEx)} color={C_D} />
           {rep && rep.nwj.length > 0 && (
             <>
-              <Readout label={`NWJ: media ± desv. (${rep.nwj.length})`} value={`${fmt(stats(rep.nwj).m)} ± ${fmt(stats(rep.nwj).s)}`} color={C_N} />
-              <Readout label={`DV: media ± desv. (${rep.dv.length})`} value={`${fmt(stats(rep.dv).m)} ± ${fmt(stats(rep.dv).s)}`} color={C_D} />
+              <Readout label={`NWJ: ${en ? 'mean ± sd' : 'media ± desv.'} (${rep.nwj.length})`} value={`${fmt(stats(rep.nwj).m)} ± ${fmt(stats(rep.nwj).s)}`} color={C_N} />
+              <Readout label={`DV: ${en ? 'mean ± sd' : 'media ± desv.'} (${rep.dv.length})`} value={`${fmt(stats(rep.dv).m)} ± ${fmt(stats(rep.dv).s)}`} color={C_D} />
             </>
           )}
           <Callout tone={status.tone}>
@@ -252,9 +253,9 @@ export default function VariationalCritic() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Densidades y muestras de $P$ (azul, arriba) y $Q$ (gris, abajo)" />
+            <RichText text={en ? "Densities and samples of $P$ (blue, above) and $Q$ (gray, below)" : "Densidades y muestras de $P$ (azul, arriba) y $Q$ (gris, abajo)"} />
           </div>
-          <Plot x={[-4, 6]} y={[-0.16, 0.72]} equal={false} height={narrow ? 120 : 130} grid={false} ticks={false} axes={false} ariaLabel="Densidades y muestras">
+          <Plot x={[-4, 6]} y={[-0.16, 0.72]} equal={false} height={narrow ? 120 : 130} grid={false} ticks={false} axes={false} ariaLabel={en ? "Densities and samples" : "Densidades y muestras"}>
             <Segment from={[-4, 0]} to={[6, 0]} color="var(--viz-axis)" width={1} />
             <FunctionGraph f={(x) => npdf(x, mu, sigma)} color={C_P} width={2.25} />
             <FunctionGraph f={(x) => npdf(x, 0, 1)} color={C_Q} width={2.25} />
@@ -266,9 +267,9 @@ export default function VariationalCritic() {
             ))}
           </Plot>
           <div style={panelTitle}>
-            <RichText text="Críticos aprendidos frente al óptimo $\log(p/q)$" />
+            <RichText text={en ? "Learned critics versus optimal $\\log(p/q)$" : "Críticos aprendidos frente al óptimo $\\log(p/q)$"} />
           </div>
-          <Plot x={[-4, 6]} y={[-6, 5]} equal={false} height={narrow ? 190 : 210} xStep={1} yStep={2} grid="major" ariaLabel="Críticos aprendidos y crítico óptimo">
+          <Plot x={[-4, 6]} y={[-6, 5]} equal={false} height={narrow ? 190 : 210} xStep={1} yStep={2} grid="major" ariaLabel={en ? "Learned critics and optimal critic" : "Críticos aprendidos y crítico óptimo"}>
             <FunctionGraph f={Tstar} color="var(--ink-2)" width={2} dashed />
             <FunctionGraph f={TN} color={C_N} width={2.5} samples={200} />
             <FunctionGraph f={TD} color={C_D} width={2.5} samples={200} />
@@ -282,12 +283,12 @@ export default function VariationalCritic() {
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Estimación de la KL durante el entrenamiento</div>
-          <LineChart series={series} x={{ label: 'iteración (escala logarítmica)', domain: [1, MAX_IT], log: true }} y={{ label: 'nats', domain: [-1, yTop] }} height={narrow ? 200 : 230} endDots />
+          <div style={panelTitle}>{en ? 'KL estimate during training' : 'Estimación de la KL durante el entrenamiento'}</div>
+          <LineChart series={series} x={{ label: en ? 'iteration (log scale)' : 'iteración (escala logarítmica)', domain: [1, MAX_IT], log: true }} y={{ label: 'nats', domain: [-1, yTop] }} height={narrow ? 200 : 230} endDots />
           <div style={panelTitle}>
-            {rep ? `${rep.nwj.length} repeticiones ajustadas hasta el máximo` : 'Repeticiones (pulsa «Repetir 20 veces»)'}
+            {rep ? `${rep.nwj.length} ${en ? 'repetitions trained to maximum' : 'repeticiones ajustadas hasta el máximo'}` : (en ? 'Repetitions (select “Repeat 20 times”)' : 'Repeticiones (pulsa «Repetir 20 veces»)')}
           </div>
-          <Plot x={[sLo - 0.05 * span, sHi + 0.05 * span]} y={[-0.9, 1.9]} equal={false} height={124} grid={false} ticks={false} axes={false} ariaLabel="Estimaciones en las repeticiones">
+          <Plot x={[sLo - 0.05 * span, sHi + 0.05 * span]} y={[-0.9, 1.9]} equal={false} height={124} grid={false} ticks={false} axes={false} ariaLabel={en ? "Estimates across repetitions" : "Estimaciones en las repeticiones"}>
             <Segment from={[sLo - span, -0.35]} to={[sHi + span, -0.35]} color="var(--viz-axis)" width={1} />
             {[sLo, (sLo + sHi) / 2, sHi].map((v) => (
               <PlotText key={v} at={[v, -0.35]} anchor={v === sLo ? 'start' : v === sHi ? 'end' : 'middle'} offset={[0, 11]} style={{ fontWeight: 400, fontSize: 10.5, fill: 'var(--viz-text)' }}>
@@ -319,7 +320,7 @@ export default function VariationalCritic() {
               DV
             </PlotText>
           </Plot>
-          <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.1rem 0.25rem 0' }}>Rellenos: valor con las muestras. Huecos: valor exacto de la cota para el crítico aprendido. Los que se salen de la escala (incluido −∞) se dibujan en el borde.</div>
+          <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.1rem 0.25rem 0' }}>{en ? 'Filled: sample value. Hollow: exact bound value for the learned critic. Values outside the scale (including −∞) are drawn at the edge.' : 'Rellenos: valor con las muestras. Huecos: valor exacto de la cota para el crítico aprendido. Los que se salen de la escala (incluido −∞) se dibujan en el borde.'}</div>
         </div>
       </div>
     </Widget>

@@ -1,0 +1,866 @@
+---
+lesson: m13-l20
+status: completa
+summary: "When deployment conditions are unknown, learn predictors that work across a family of distributions. Formulate out-of-distribution generalization with worst-case risk, develop f-divergence DRO, CVaR and group DRO, and study spurious correlations, invariant risk minimization and empirical regularities such as accuracy on the line."
+objectives:
+  - "Formulate out-of-distribution generalization as worst-case risk minimization over an uncertainty set."
+  - "Derive the DRO dual form of CVaR and relate χ²-ball DRO to variance penalization."
+  - "Implement group DRO and compare its worst-group error with ERM on a spurious-correlation problem."
+  - "Explain IRM and its IRMv1 relaxation, analyze Rosenfeld et al.’s failure cases, and connect IRM with invariant causal prediction."
+  - "Use DomainBed, WILDS and accuracy on the line to judge when well-tuned ERM is sufficient."
+---
+
+import SpuriousSandbox from '@/widgets/m13/l20/SpuriousSandbox';
+import DroBall from '@/widgets/m13/l20/DroBall';
+import IrmPenaltyLandscape from '@/widgets/m13/l20/IrmPenaltyLandscape';
+import AccuracyOnTheLine from '@/widgets/m13/l20/AccuracyOnTheLine';
+
+## Motivation: the model that learns the background
+
+Arjovsky, Bottou, Gulrajani, and Lopez-Paz open their IRM paper with a thought experiment: you label pictures of cows and camels, but selection bias puts almost every cow in a green meadow and almost every camel in a desert. Your trained network passes the test and fails as soon as it sees a cow on a beach: it learned to classify green and beige landscapes. Geirhos et al. (2020) collect many real cases of this pattern under the name **shortcut learning**. The most cited: a pneumonia classifier trained on radiographs from several hospitals performed much worse at new hospitals because it learned to recognize the hospital (for example, from a distinctive metal mark on the image) and used each hospital’s pneumonia prevalence to predict well while learning almost nothing about pneumonia.
+
+The problem is not exclusive to vision. A vulnerability detector trained on code from a few projects may rely on naming conventions or team style instead of the data flow that makes a function exploitable; a credit-risk model may rely on a variable predictive only in one interest-rate regime. In all three cases the feature predicts training data and stops doing so at deployment, and validation error does not reveal it because validation comes from the same distribution.
+
+The WILDS benchmark (Koh et al. 2021) quantifies the cost in real problems. In its table 1, an ERM-trained model on Camelyon17 (lymph-node tissue patches from five hospitals) achieves $93.2\,\%$ in seen hospitals and $70.3\,\%$ in a new hospital; in iWildCam (camera-trap photographs) macro F1 falls from $47.0$ to $31.0$ on unseen cameras; in CivilComments, worst-demographic-group accuracy is $56.0\,\%$ when the mean is $92.2\,\%$.
+
+The previous lesson covered <Ref to="m13.dataset-shift-taxonomy">distribution shift</Ref> when you know something about the target distribution: target samples let you estimate <Ref to="m13.importance-weighting">importance weights</Ref> or <Ref to="m13.label-shift-estimation">label shift</Ref>, and the <Ref to="m13.domain-adaptation-bound">domain-adaptation bound</Ref> says how much mismatch costs. Here you have nothing from the target. You can only learn predictors that work well across a family of possible distributions, and the question is which family makes sense and what protection against it costs.
+
+<Figure title="The spurious-correlation trap" interactive caption="Explicit model: $y = \pm 1$, spurious attribute $a$ matching $y$ with probability $p_e$ in environment $e$, causal feature $x_c = y + \varepsilon_1$, and spurious feature $x_s = a + 0.4\,\varepsilon_2$. Two training environments have $p_1 = \rho + \Delta$ and $p_2 = \rho - \Delta$; test has $p = 1 - \rho$. All three models are intercept-free logistic regressions trained by gradient descent on the exact distribution (Gaussian integrals by quadrature), so there is no sampling noise; group accuracies are exact. Arrows indicate weight-vector directions and lines decision boundaries. At right: worst $(y, a)$ group accuracy, test-environment accuracy, and training mean.">
+  <SpuriousSandbox client:visible locale="en" />
+</Figure>
+
+Three things the figure shows and the rest of the lesson formalizes:
+
+1. **ERM makes no mistake: it does exactly what you ask.** With $\rho = 0.9$, the spurious feature predicts the label better than the causal one (the sign of $x_s$ is correct $89.5\,\%$ of the time, $0.9\,\Phi(2.5) + 0.1\,(1 - \Phi(2.5))$, versus $84.1\,\%$ for the sign of $x_c$, which is $\Phi(1)$), so the average-risk minimizer uses it heavily: its weight on $x_s$ is comparable to that on $x_c$. In the minority group, where $a = -y$, the spurious feature pushes the wrong way, and in the test environment, where correlation reverses, the model falls below $60\,\%$.
+2. **Extra information is needed to avoid it.** Group DRO receives group labels $(y, a)$ and minimizes the worst group; IRMv1 receives environments and seeks what remains unchanged between them. With data from one environment and no groups there is no way to distinguish $x_c$ from $x_s$: both are predictive.
+3. **That information must be informative.** Move $\Delta$ to zero: the two environments are identical, IRMv1’s penalty vanishes at the ERM solution, and IRMv1 returns ERM. Even with $\Delta > 0$, if small, IRMv1 leaves appreciable spurious weight: you will see why when we study its penalty landscape.
+
+## Formalization: environments, uncertainty sets, and worst-case risk
+
+Fix a loss $\ell$ and predictor class $f_\theta$. Each **environment** $e$ is a distribution $P^e$ over $(X, Y)$ and its risk is $R^e(\theta) = \E_{(X, Y) \sim P^e}[\ell(f_\theta(X), Y)]$. Training environments $\mathcal{E}_{\text{tr}}$ are observed; deployment environments form an unseen set $\mathcal{E}_{\text{all}} \supseteq \mathcal{E}_{\text{tr}}$.
+
+<Definition title="Out-of-distribution generalization">
+<Concept id="m13.ood-generalization">Out-of-distribution generalization</Concept> aims to find a predictor with small risk in all deployment environments, formalized as worst-case risk
+$$
+R^{\text{OOD}}(\theta) = \sup_{e \in \mathcal{E}_{\text{all}}} R^e(\theta),
+$$
+or, if possible distributions are described by an **uncertainty set** $\mathcal{U}$, $\sup_{Q \in \mathcal{U}} \E_Q[\ell(f_\theta(X), Y)]$. Learning minimizes that quantity using only data from $\mathcal{E}_{\text{tr}}$.
+</Definition>
+
+Without assumptions on $\mathcal{E}_{\text{all}}$ the problem has no solution, and the argument is as short as for the <Ref to="m13.no-free-lunch-theorem">No Free Lunch theorem</Ref>.
+
+<Theorem title="Impossibility without assumptions">
+Let $S$ be the support of $X$ in training and let $Q_1, Q_2$ be two distributions with the same marginal $Q_X$ and deterministic labels $y = h_1(x)$ and $y = h_2(x)$ that agree with training on $S$ and are opposite outside $S$ (binary classification, 0–1 loss). Then for any predictor $f$,
+$$
+\max\big(R_{Q_1}(f), R_{Q_2}(f)\big) \ge \tfrac12\,Q_X(X \notin S).
+$$
+</Theorem>
+
+<Proof>
+At each $x \notin S$, $h_1(x) \neq h_2(x)$, so $f(x)$ is wrong under exactly one of the two distributions: $\ind[f(x) \neq h_1(x)] + \ind[f(x) \neq h_2(x)] = 1$. Integrating with $Q_X$ over $S^c$ gives $R_{Q_1}(f) + R_{Q_2}(f) \ge Q_X(S^c)$, and the maximum of two numbers is at least their mean. Training data cannot distinguish $Q_1$ from $Q_2$: any algorithm produces the same $f$ under both.
+</Proof>
+
+If deployment puts half its mass outside training support, no method gets below $25\,\%$ worst-case error. It is not necessary to leave support: if $\mathcal{E}_{\text{all}}$ permits freely changing $P(Y \given X)$ inside $S$, the same argument works with all of $S$. The theory in this lesson consists of choosing a restriction on $\mathcal{E}_{\text{all}}$ that is both credible and sufficient:
+
+| Deployment assumption | Method | Requirements |
+|---|---|---|
+| It is near the training distribution (in $f$-divergence or Wasserstein) | DRO | a radius |
+| It is a mixture of known groups in arbitrary proportions | Group DRO | training group labels |
+| It shares a mechanism $P(Y \given \Phi(X))$ with all environments | ICP, IRM | multiple training environments |
+| It behaves like observed shifts | Accuracy on the line | a population of models and an OOD dataset |
+
+The previous lesson’s <Ref to="m13.importance-weighting">reweighting</Ref> is the degenerate case where the uncertainty set has one element, the target, which can also be sampled; none of the four rows needs to see the target.
+
+## Distributionally robust optimization with $f$-divergences
+
+<Definition title="Distributionally robust optimization (DRO)">
+Given a sample with empirical distribution $\hat P_n$, an <Ref to="m07.f-divergence">$f$-divergence</Ref> $D_f$ (with convex $f$ and $f(1) = 0$) and radius $\rho > 0$, <Concept id="m13.distributionally-robust-optimization">distributionally robust optimization</Concept> solves
+$$
+\min_\theta\; \mathcal{R}_f(\theta) = \min_\theta \sup_{Q:\, D_f(Q \,\|\, \hat P_n) \le \rho} \E_Q[\ell(\theta; Z)].
+$$
+More generally, the uncertainty set may be a Wasserstein ball or a family of mixtures.
+</Definition>
+
+For the sample, $Q$ assigns probability $q_i$ to each point and is conveniently written with likelihood ratio $w_i = n q_i$, so $\hat P_n$ is $w \equiv 1$, $\E_Q[\ell] = \frac1n\sum_i w_i \ell_i$, and $D_f(Q \,\|\, \hat P_n) = \frac1n \sum_i f(w_i)$. The adversary chooses weights and you choose $\theta$: this is a <Ref to="m06.minimax-problem">min–max problem</Ref>.
+
+**The ball only reweights what you have seen.** For KL, $\chi^2$ or CVaR, $D_f(Q \,\|\, P) = \infty$ if $Q$ puts mass where $P$ does not (in all three, $f(t)/t \to \infty$ when $t \to \infty$, penalizing singular mass), and the usual formulation (Duchi and Namkoong, equation 3) directly optimizes over $L = \dd Q/\dd P$. With the empirical distribution, $Q$ lives on the sample’s $n$ points. $f$-divergence DRO protects against subpopulations already present, even if underrepresented; it cannot help with nighttime images absent from your data.
+
+### Duality: from the adversary to a minimization problem
+
+The supremum over $Q$ is linear in $L$ with convex constraints, and its dual is a problem in two scalars.
+
+<Theorem title="Dual of $f$-divergence DRO (Shapiro; Duchi and Namkoong, proposition 1)">
+Let $P$ be a probability, $\rho > 0$, $f$ convex with $f(1) = 0$, and $f^*(s) = \sup_{t \ge 0}\,(st - f(t))$ its conjugate over $t \ge 0$. Then
+$$
+\sup\big\{\E_P[L\ell] : L \ge 0,\ \E_P[L] = 1,\ \E_P[f(L)] \le \rho\big\} = \inf_{\lambda \ge 0,\ \eta \in \R}\Big\{\lambda\rho + \eta + \lambda\,\E_P\big[f^*\big(\tfrac{\ell - \eta}{\lambda}\big)\big]\Big\},
+$$
+with $\lambda f^*(s/\lambda)$ at $\lambda = 0$ defined as its limit. If the supremum is finite, the infimum is attained.
+</Theorem>
+
+<Proof>
+The inequality $\le$ is <Ref to="m06.weak-duality">weak duality</Ref> and is proved in one line. For admissible $L$, $\lambda \ge 0$, and $\eta \in \R$,
+$$
+\E[L\ell] \le \E[L\ell] - \lambda\big(\E[f(L)] - \rho\big) - \eta\big(\E[L] - 1\big) = \lambda\rho + \eta + \E\big[L(\ell - \eta) - \lambda f(L)\big],
+$$
+because the two subtracted terms are $\le 0$ and $= 0$. Inside the expectation, pointwise $L(\ell - \eta) - \lambda f(L) \le \sup_{t \ge 0}\big(t(\ell - \eta) - \lambda f(t)\big) = \lambda f^*\big((\ell - \eta)/\lambda\big)$ if $\lambda > 0$. Taking supremum over $L$ and infimum over $(\lambda, \eta)$ gives $\le$. Equality is <Ref to="m06.strong-duality">strong duality</Ref>: $L \equiv 1$ satisfies $\E[f(L)] = 0 < \rho$ strictly (this problem’s Slater condition), and Shapiro’s result extends it to this infinite-dimensional problem.
+</Proof>
+
+The dual turns the min–max problem into joint minimization in $(\theta, \lambda, \eta)$, convex if $\ell$ is convex in $\theta$: this is the practical path to training with DRO. Two special cases have closed forms explaining what the adversary does.
+
+### CVaR: the worst subpopulation of size $\alpha$
+
+Take $f(t) = 0$ if $0 \le t \le 1/\alpha$ and $f(t) = +\infty$ otherwise. Constraint $\E[f(L)] \le \rho$ says only $L \le 1/\alpha$: the adversary can multiply any point’s probability by at most $1/\alpha$. The conjugate is $f^*(s) = \sup_{0 \le t \le 1/\alpha} ts = s_+/\alpha$, positively homogeneous, so $\lambda f^*((\ell - \eta)/\lambda) = (\ell - \eta)_+/\alpha$ for every $\lambda > 0$ and term $\lambda\rho$ goes to zero. This gives the Rockafellar–Uryasev formula:
+$$
+\text{CVaR}_\alpha(\ell) = \inf_{\eta \in \R}\Big\{\eta + \tfrac{1}{\alpha}\,\E\big[(\ell - \eta)_+\big]\Big\} = \sup\Big\{\E_Q[\ell] : \tfrac{\dd Q}{\dd P} \le \tfrac{1}{\alpha}\Big\}.
+$$
+The infimum is attained at quantile $1 - \alpha$ of $\ell$ (VaR) and the supremum at $Q$ placing density $1/\alpha$ on the tail. Duchi and Namkoong read it this way: if $P = \alpha Q + (1 - \alpha)Q'$, then $\dd Q/\dd P \le 1/\alpha$, and conversely; the uncertainty set contains all subpopulations of mass at least $\alpha$, and CVaR is the average loss of the worst. This is the same risk measure as <Ref to="m28.expected-shortfall">expected shortfall</Ref> in quantitative finance, and minimizing it over portfolios is <Ref to="m28.cvar-optimization">CVaR optimization</Ref>. Exercises ask you to prove equality of the two expressions and calculate a case by hand.
+
+### The $\chi^2$ ball: mean plus standard deviation
+
+With $f(t) = \frac12(t - 1)^2$ the ball is $\{w \ge 0 : \bar w = 1,\ \frac1n\sum_i \frac12(w_i - 1)^2 \le r\}$, and the adversary has an explicit solution.
+
+<Theorem title="$\chi^2$ DRO is a variance penalty">
+Let $\ell_1, \dots, \ell_n$ be losses, $\bar\ell$ their mean, and $s^2 = \frac1n\sum_i(\ell_i - \bar\ell)^2$ their empirical variance (dividing by $n$). For all $r \ge 0$,
+$$
+\sup_{w \in \text{bola}} \frac1n\sum_i w_i\ell_i \le \bar\ell + \sqrt{2r}\,s,
+$$
+with equality if and only if $\bar\ell - s/\sqrt{2r} \le \min_i \ell_i$, meaning $r \le r^* = s^2 / \big(2(\bar\ell - \min_i\ell_i)^2\big)$.
+</Theorem>
+
+<Proof>
+Write $\frac1n\sum_i w_i\ell_i = \bar\ell + \frac1n\sum_i (w_i - 1)(\ell_i - \bar\ell)$, valid because $\bar w = 1$. By the <Ref to="m02.cauchy-schwarz">Cauchy–Schwarz inequality</Ref> with product $\frac1n\sum_i a_ib_i$,
+$$
+\tfrac1n\textstyle\sum_i (w_i - 1)(\ell_i - \bar\ell) \le \Big(\tfrac1n\sum_i(w_i - 1)^2\Big)^{1/2} s \le \sqrt{2r}\,s.
+$$
+Equality in Cauchy–Schwarz requires $w - 1$ proportional to $\ell - \bar\ell$ with positive constant, and equality in the constraint requires it to be active: $w_i = 1 + \sqrt{2r}\,(\ell_i - \bar\ell)/s$. Those weights have mean 1 and divergence exactly $r$, and are admissible if and only if all are $\ge 0$, the condition on $\min_i \ell_i$. Otherwise the maximum is strictly smaller: optimal weights (by <Ref to="m06.kkt-conditions">KKT conditions</Ref>) are $w_i \propto (\ell_i - \eta)_+$ and zero out the smallest losses.
+</Proof>
+
+With radius scaling as $r = \rho/n$, equality says $\mathcal{R}_f(\theta) = \bar\ell + \sqrt{2\rho\,s^2/n}$: $\chi^2$ DRO is empirical loss plus a penalty proportional to loss standard deviation. Namkoong and Duchi (2017) prove this expansion holds with high probability when loss variance is sufficient, and unlike directly penalizing variance (nonconvex in $\theta$), the robust objective is convex if $\ell$ is: a convex way to regularize by variance. Penalizing variance targets exactly what a model that succeeds for most and fails for a minority produces: widely dispersed losses.
+
+<Figure title="The adversary inside the ball" interactive caption="Twenty sorted logistic losses $\log(1 + e^{-m_i})$ with margins $m_i \sim \Normal(1.5, 1.5^2)$. Above: losses (bar opacity is adversarial weight); below: likelihood ratio $w_i = nQ_i$ for the exact worst case computed by KKT conditions. At right: worst-case value versus radius (or $\alpha$), compared with $\bar\ell + \sqrt{2r}\,s$. Move radius above $r^*$ and see small-loss weights reach zero and the variance formula become a bound. In CVaR mode weights can only be $0$ or $1/\alpha$ (except one at the boundary).">
+  <DroBall client:visible locale="en" />
+</Figure>
+
+Notice three things. Below $r^*$ the exact and variance curves coincide. Above it, the adversary zeros small losses and keeps moving mass to the tail, but never exceeds the sample maximum: it can reweight, not invent. CVaR is the extreme case of the same idea, with bounded weights instead of a quadratic penalty.
+
+Robustness has a statistical cost. Duchi and Namkoong prove minimax upper and lower bounds for the Cressie–Read family and conclude distributional robustness sometimes costs convergence speed: protection against large shifts requires more data for the same robust-objective estimation error.
+
+### Implementation from scratch: three paths to the same number
+
+The cell computes CVaR three ways (sorting, the Rockafellar–Uryasev formula, and a linear program with `scipy.optimize.linprog`) and worst-case $\chi^2$ three more ways (closed form, primal solved by SLSQP, and the theorem’s dual with Nelder–Mead), with radii on both sides of $r^*$.
+
+```python run title="CVaR and χ² ball: closed form, primal, and dual"
+import numpy as np
+from scipy.optimize import linprog, minimize
+
+rng = np.random.default_rng(7)
+l = np.logaddexp(0, -rng.normal(1.5, 1.5, 30))           # 30 pérdidas logísticas
+n = len(l)
+
+# ---- CVaR: tres caminos que deben coincidir
+def cvar_top(l, alpha):
+    """Media de la peor masa α: los pesos 1/α van a las pérdidas mayores (con un peso fraccionario en el borde)."""
+    s = np.sort(l)[::-1]
+    k = alpha * len(l)
+    full = int(np.floor(k))
+    return (s[:full].sum() + (k - full) * (s[full] if full < len(s) else 0)) / k
+
+def cvar_ru(l, alpha):
+    """Rockafellar-Uryasev: inf_η η + E(ℓ - η)₊/α. La función es convexa y lineal a trozos: basta probar η = ℓ_i."""
+    return min(eta + np.mean(np.maximum(l - eta, 0)) / alpha for eta in l)
+
+def cvar_lp(l, alpha):
+    """Primal como programa lineal: max Σ q_i ℓ_i con Σ q_i = 1 y 0 ≤ q_i ≤ 1/(α n)."""
+    res = linprog(-l, A_eq=np.ones((1, n)), b_eq=[1.0], bounds=[(0, 1 / (alpha * n))] * n)
+    return -res.fun
+
+for alpha in (0.1, 0.25, 0.5):
+    print(f'CVaR_{alpha}: ordenando {cvar_top(l, alpha):.6f}   Rockafellar-Uryasev {cvar_ru(l, alpha):.6f}   LP {cvar_lp(l, alpha):.6f}')
+
+# ---- bola χ²: forma cerrada, primal numérico y dual
+def chi2_closed(l, r):
+    return l.mean() + np.sqrt(2 * r) * l.std()
+
+def chi2_primal(l, r):
+    """max (1/n) Σ w_i ℓ_i con w ≥ 0, media(w) = 1 y media(½ (w - 1)²) ≤ r, resuelto con SLSQP."""
+    cons = [{'type': 'eq', 'fun': lambda w: w.mean() - 1},
+            {'type': 'ineq', 'fun': lambda w: r - np.mean(0.5 * (w - 1) ** 2)}]
+    res = minimize(lambda w: -np.mean(w * l), np.ones(n), bounds=[(0, None)] * n, constraints=cons, method='SLSQP')
+    return -res.fun
+
+def f_star(s):
+    """Conjugada de f(t) = ½(t - 1)² restringida a t ≥ 0."""
+    return np.where(s >= -1, s + 0.5 * s ** 2, -0.5)
+
+def chi2_dual(l, r):
+    obj = lambda v: np.exp(v[0]) * r + v[1] + np.exp(v[0]) * np.mean(f_star((l - v[1]) / np.exp(v[0])))
+    return minimize(obj, [0.0, l.mean()], method='Nelder-Mead', options={'xatol': 1e-10, 'fatol': 1e-12, 'maxiter': 4000}).fun
+
+r_star = l.var() / (2 * (l.mean() - l.min()) ** 2)
+print(f'media {l.mean():.4f}, desviación típica {l.std():.4f}, radio a partir del que se anulan pesos r* = {r_star:.4f}')
+for r in (0.5 * r_star, r_star, 3 * r_star):
+    print(f'r = {r:.4f}: media + √(2r)·s = {chi2_closed(l, r):.5f}   primal = {chi2_primal(l, r):.5f}   dual = {chi2_dual(l, r):.5f}')
+```
+
+The three CVaR methods agree to six decimal places at all three levels. In the $\chi^2$ ball, primal and dual always agree (strong duality), and formula $\bar\ell + \sqrt{2r}\,s$ agrees with them for $r = r^*/2$ and $r = r^*$, while with $r = 3r^*$ it overestimates them ($1.51094$ versus $1.49507$): exactly as the theorem predicts.
+
+## Wasserstein DRO as a concept
+
+$f$-divergence balls do not move mass to new places; <Ref to="m04.wasserstein-distance">Wasserstein</Ref> balls do. With transport cost $c(z, z')$, ball $\{Q : W_c(Q, \hat P_n) \le \varepsilon\}$ contains distributions moving each point slightly, and its worst case answers: how much does loss worsen if each example can move an average distance $\varepsilon$?
+
+For $W_1$ with $c(z, z') = \norm{z - z'}$ and loss $L$-<Ref to="m03.lipschitz-continuity">Lipschitz</Ref> in $z$, <Ref to="m04.kantorovich-rubinstein-duality">Kantorovich–Rubinstein duality</Ref> immediately gives $\E_Q[\ell] - \E_{\hat P_n}[\ell] \le L\,W_1(Q, \hat P_n)$, so
+$$
+\sup_{W_1(Q, \hat P_n) \le \varepsilon} \E_Q[\ell] \le \E_{\hat P_n}[\ell] + \varepsilon\,L.
+$$
+In logistic regression with $\ell = \log(1 + e^{-y\vb{w}\T\vb{x}})$ and transport only on $\vb{x}$ (labels do not move), the Lipschitz constant in $\vb{x}$ is $\norm{\vb{w}}_*$, the dual norm to the cost’s norm. Shafieezadeh-Abadeh, Mohajerin Esfahani, and Kuhn (2015, remark 1) prove Wasserstein DRO then reduces exactly to regularized logistic regression $\E_{\hat P_n}[\ell] + \varepsilon\norm{\vb{w}}_*$: norm regularization is robustness against input shifts.
+
+If instead of the constraint its Lagrangian relaxation with multiplier $\gamma$ is used, the inner problem is a per-example attack:
+$$
+\sup_Q\big\{\E_Q[\ell(\theta; Z)] - \gamma W_c(Q, P)\big\} = \E_P\Big[\sup_{z}\big\{\ell(\theta; z) - \gamma\, c(z, Z)\big\}\Big],
+$$
+This is Sinha, Namkoong, and Duchi’s (2018) formulation: training against Wasserstein worst case is training with distance-penalized <Ref to="m30.adversarial-example">adversarial examples</Ref>, with guarantees when $\gamma$ is large enough for the inner problem to be strongly concave. Adversarial robustness, encountered with <Ref to="m30.pgd-attack">PGD</Ref>, is thus DRO with a very local uncertainty set; the OOD generalization in this lesson seeks robustness against large but structured shifts.
+
+## Group DRO: the worst group
+
+Often you know which subpopulations concern you: image background combined with class, hospital, demographic group. If each example has a group label $g \in \{1, \dots, m\}$ with distributions $P_g$, the natural uncertainty set is mixtures $\{\sum_g q_g P_g : q \in \Delta_m\}$.
+
+<Definition title="Group DRO">
+<Concept id="m13.group-dro">Group DRO</Concept> (Sagawa, Koh, Hashimoto and Liang 2020) minimizes risk of the worst predefined group:
+$$
+\min_\theta\; \max_{q \in \Delta_m}\sum_{g=1}^m q_g\,\hat R_g(\theta) = \min_\theta\; \max_{g}\,\hat R_g(\theta), \qquad \hat R_g(\theta) = \E_{\hat P_g}[\ell(\theta; Z)].
+$$
+Equality holds because the maximum of a linear function over the simplex is attained at a vertex. Group labels are used in training, not test.
+</Definition>
+
+Optimizing $\max_g \hat R_g$ with stochastic gradients is awkward (the maximum changes groups between steps and its minibatch estimate is biased), so Sagawa et al. propose an online algorithm alternating one <Ref to="m06.exponentiated-gradient">exponentiated-gradient</Ref> step on $q$ and one descent step on $\theta$, an instance of <Ref to="m06.gradient-descent-ascent">gradient descent–ascent</Ref>:
+$$
+q_g \leftarrow \frac{q_g\, e^{\eta_q \hat R_g(\theta)}}{\sum_{g'} q_{g'}\, e^{\eta_q \hat R_{g'}(\theta)}}, \qquad \theta \leftarrow \theta - \eta\sum_g q_g \grad\hat R_g(\theta).
+$$
+The highest-loss group gains weight multiplicatively. Their proposition 2 gives, for nonnegative convex losses bounded by $B_\ell$ and $B_\nabla$-Lipschitz on a parameter set of radius $B_\Theta$, with a randomly selected group per step, expected error of the average iterate in the min–max problem at most $2m\sqrt{10\,(B_\Theta^2B_\nabla^2 + B_\ell^2\log m)/T}$: the usual $\bigO(1/\sqrt{T})$ order.
+
+**This is not the same as reweighting.** Giving each group a fixed weight inversely proportional to its size (importance reweighting toward a uniform group mixture) minimizes mean group risk, not the maximum. Sagawa et al. construct a two-loss toy example (figure 4) where no fixed weight vector reaches the group DRO optimum. In practice the difference appears when some groups are easier to fit than others.
+
+### The central finding: strong regularization is needed
+
+The paper’s title result is negative. With ResNet50 on Waterbirds (CUB birds pasted on Places backgrounds; $n = 4795$ training images, only 56 waterbirds on land), standard-regularization models interpolate: both ERM and group DRO reach $100\,\%$ accuracy on the worst training group. If the model already fits every group perfectly, worst-group and average objectives have the same minimizers and group DRO has nothing to correct. At test time ERM’s worst group remains at $60.0\,\%$ and group DRO’s at $76.9\,\%$; in CelebA both are $41.1\,\%$ (table 1).
+
+The cause is generalization, not training: the train–test gap is much larger in small groups. The solution is therefore to control that gap:
+
+| Regime (Sagawa et al. table 1) | Worst test group, ERM | Worst test group, group DRO |
+|---|---|---|
+| Waterbirds, standard regularization | 60.0 % | 76.9 % |
+| Waterbirds, $\ell_2$ strong ($\lambda = 1$) | 21.3 % | 84.6 % |
+| Waterbirds, early stopping | 6.7 % | 86.0 % |
+| CelebA, $\ell_2$ strong ($\lambda = 0.1$) | 37.8 % | 86.7 % |
+| CelebA, early stopping | 25.0 % | 88.3 % |
+
+With $\ell_2$ penalty four orders of magnitude above usual ($\lambda = 1$ versus $10^{-4}$), no model interpolates, ERM sacrifices the minority ($35.7\,\%$ worst-training-group accuracy on Waterbirds), and group DRO protects it ($97.5\,\%$); because the generalization gap is small, this transfers to test. Regularization does not help mean risk but is essential for worst-group risk. With wider hyperparameter search (table 3), Waterbirds worst group is $63.7\,\%$ for ERM, $88.0\,\%$ for reweighting, and $91.4\,\%$ for group DRO. Another adjustment, adding $C/\sqrt{n_g}$ to each group’s loss to compensate for poorer small-group generalization, raises Waterbirds worst group from $84.6$ to $90.5\,\%$ (table 2).
+
+Sagawa, Raghunathan, Koh, and Liang (2020) explain the mechanism with a synthetic model like the lab’s. In the overparameterized regime many zero-training-error solutions exist, and the one implicitly selected (recall <Ref to="m13.max-margin-implicit-bias">maximum-margin bias</Ref>) “memorizes” the fewest examples. Using the spurious feature requires memorizing only the minority; using the noisy causal feature requires memorizing many more points. In their model ($n = 3000$, majority $90\,\%$, core features a hundred times noisier than spurious), best worst-group test error, $28.5\,\%$, is achieved by an underparameterized model, while highly overparameterized ones plateau around $55\,\%$.
+
+**Retraining the last layer.** Kirichenko, Izmailov, and Wilson (2023) observe that an ERM-trained Waterbirds network often also learns core features; what fails is the final layer’s weighting. Retraining only the final linear layer on a small group-balanced set (from validation) raises Waterbirds worst group from the starting ERM’s $74.9\,\%$ to $92.9\,\%$, and CelebA’s from $46.9$ to $88.3\,\%$ (table 2), comparable to group DRO at a fraction of the cost. The practical lesson: group information is better used where the model cannot interpolate.
+
+### Lab: group DRO from scratch
+
+The lab model reduces Sagawa et al.’s to essentials: $y, a \in \{-1, +1\}$, the spurious attribute matches the label in $90\,\%$ of examples, the core feature is $x_{\text{core}} \sim \Normal(y, 1)$ and the spurious feature $x_{\text{spu}} \sim \Normal(a, 0.1^2)$, much cleaner. There are four groups $(y, a)$, two majority and two minority. You implement logistic regression by gradient descent with three objectives: ERM, group reweighting (each group weighs $1/4$), and online group DRO with the exponentiated step above. A test set balanced across all four groups evaluates the worst group.
+
+```python run title="Group DRO, reweighting, and ERM with spurious correlation"
+import numpy as np
+
+def make_groups(n, p_maj, d_noise, rng, balanced=False):
+    """y y a en {-1, +1}; a = y con probabilidad p_maj (o grupos equilibrados para evaluar).
+    x = [x_core ~ N(y, 1), x_spu ~ N(a, 0.1²), d_noise rasgos de ruido N(0, 9/d_noise)]."""
+    if balanced:
+        g = np.repeat(np.arange(4), n // 4)                 # 0: (y=-1, a=-1)  1: (-1, +1)  2: (+1, -1)  3: (+1, +1)
+    else:
+        y = rng.choice([-1, 1], n)
+        a = np.where(rng.random(n) < p_maj, y, -y)
+        g = 2 * (y > 0) + (a > 0)
+    y = np.where(g >= 2, 1.0, -1.0)
+    a = np.where(g % 2 == 1, 1.0, -1.0)
+    X = np.column_stack([y + rng.standard_normal(len(g)), a + 0.1 * rng.standard_normal(len(g)), np.ones(len(g))])
+    if d_noise:
+        X = np.hstack([X, rng.standard_normal((len(g), d_noise)) * np.sqrt(9.0 / d_noise)])
+    return X, y, g
+
+def sigmoid(z):
+    return 0.5 * (1 + np.tanh(0.5 * z))
+
+def train(X, y, g, method, lam=0.0, steps=1000, lr=1.0, eta_q=0.05):
+    """Regresión logística por descenso por gradiente con tres objetivos:
+    'erm' (media), 'rw' (cada grupo pesa 1/4: reponderación por importancia) y 'dro' (group DRO en línea)."""
+    n, d = X.shape
+    w = np.zeros(d)
+    cnt = np.bincount(g, minlength=4).astype(float)
+    q = np.full(4, 0.25)
+    for _ in range(steps):
+        m = y * (X @ w)
+        loss = np.logaddexp(0.0, -m)
+        dz = -y * sigmoid(-m)                           # derivada de la pérdida respecto a f(x)
+        if method == 'erm':
+            c = np.full(n, 1.0 / n)
+        elif method == 'rw':
+            c = (0.25 / cnt)[g]
+        else:
+            L_g = np.bincount(g, weights=loss, minlength=4) / cnt
+            q = q * np.exp(eta_q * L_g)                 # ascenso por gradiente exponenciado sobre q
+            q = q / q.sum()
+            c = (q / cnt)[g]                            # descenso sobre w con la mezcla de grupos q
+        w -= lr * (X.T @ (c * dz) + lam * w)
+    return w, q
+
+def group_acc(w, X, y, g):
+    pred = np.where(X @ w >= 0, 1.0, -1.0)
+    return np.array([np.mean(pred[g == k] == y[g == k]) for k in range(4)])
+
+rng = np.random.default_rng(0)
+X, y, g = make_groups(1000, 0.9, 0, rng)
+Xte, yte, gte = make_groups(4000, 0.9, 0, rng, balanced=True)
+print('ejemplos por grupo (y, a) = (-1,-1) (-1,+1) (+1,-1) (+1,+1):', np.bincount(g))
+p_train = np.bincount(g) / len(g)
+print(f"{'método':>6} {'w_core':>7} {'w_spu':>6} {'peor grupo (ent.)':>18} {'peor grupo (test)':>18} {'media (dist. de ent.)':>22}")
+for method in ('erm', 'rw', 'dro'):
+    w, q = train(X, y, g, method)
+    acc_tr, acc_te = group_acc(w, X, y, g), group_acc(w, Xte, yte, gte)
+    print(f'{method:>6} {w[0]:7.2f} {w[1]:6.2f} {acc_tr.min():18.3f} {acc_te.min():18.3f} {acc_te @ p_train:22.3f}')
+print('pesos finales de group DRO por grupo:', np.round(q, 3))
+```
+
+In low dimension the model cannot interpolate (the core feature is noisy), and the result is clear. ERM splits weight between both features ($w_{\text{core}} = 1.99$, $w_{\text{spu}} = 2.29$) and its worst group stays at $39.6\,\%$ on test; reweighting and group DRO almost zero the spurious weight ($-0.02$ and $0.01$) and raise the worst group to $81.6$ and $83.2\,\%$, near $84.1\,\%$ for the core-only classifier. The cost appears in the training-distribution mean: $93.3\,\%$ for ERM versus $83.5\,\%$ for group DRO, because ERM exploits a correlation real in training.
+
+Now add 600 pure-noise features with only 200 examples: the model has 603 parameters and can interpolate any labeling. This is the Waterbirds regime.
+
+```python run title="The interpolating regime: without regularization, group DRO does not help"
+rng = np.random.default_rng(1)
+Xh, yh, gh = make_groups(200, 0.9, 600, rng)            # 603 parámetros y 200 ejemplos: el modelo puede interpolar
+Xhte, yhte, ghte = make_groups(4000, 0.9, 600, rng, balanced=True)
+print('ejemplos por grupo:', np.bincount(gh))
+print(f"{'λ':>5} {'método':>6} {'w_core':>7} {'w_spu':>6} {'peor grupo (ent.)':>18} {'peor grupo (test)':>18}")
+for lam in (0.0, 0.1):
+    for method in ('erm', 'rw', 'dro'):
+        w, q = train(Xh, yh, gh, method, lam=lam)
+        print(f'{lam:5.1f} {method:>6} {w[0]:7.2f} {w[1]:6.2f} {group_acc(w, Xh, yh, gh).min():18.3f} '
+              f'{group_acc(w, Xhte, yhte, ghte).min():18.3f}')
+```
+
+Without regularization ($\lambda = 0$) all three methods fit $100\,\%$ of every training group, and on test the worst group is $52.8\,\%$ (ERM), $61.5\,\%$ (reweighting), and $61.1\,\%$ (group DRO): a small improvement, because once every group is fitted the worst-group objective no longer distinguishes solutions, and spurious weight stays large ($2.44$ for group DRO). The minority has been memorized using noise features that do not generalize. With $\lambda = 0.1$ no method interpolates; ERM sacrifices the minority ($27.3\,\%$ for worst training group and $48.1\,\%$ on test), while reweighting and group DRO reduce spurious weight to $0.07$ and $0.14$ and reach $79.2$ and $78.0\,\%$ on test. This is Sagawa et al.’s table 1 in miniature. It is unsurprising reweighting matches group DRO here: both minority groups are equally difficult, so fixed weight $1/4$ is already close to the adversary’s optimum.
+
+## Spurious correlations and shortcut learning
+
+<Definition title="Spurious correlations and shortcut learning">
+A <Concept id="m13.spurious-correlations">spurious correlation</Concept> is a relationship between an input feature and the label predictive in the training distribution but not caused by the mechanism generating the label (image background, annotation artifact, hospital mark), and therefore able to change or reverse on deployment. Geirhos et al. (2020) call decision rules that perform well on independent identically distributed tests but fail out of distribution **shortcuts**, and networks’ tendency to find them **shortcut learning**.
+</Definition>
+
+Why does the model learn them if the correct feature is also available? Three mutually reinforcing reasons.
+
+1. **They are predictive.** If the spurious feature is cleaner than the causal one, the average-risk minimizer uses it, as in the first figure and lab. Nothing in ERM penalizes using correlated information.
+2. **They are easy.** Geirhos et al. distinguish shortcut *opportunity* offered by the dataset from model preference for simple solutions. Image text or background color are much simpler pixel functions than animal shape, and gradient descent finds simple directions first (<Ref to="m13.spectral-bias">spectral bias</Ref> from lesson 18 is a version of this preference).
+3. **They are cheap to interpolate.** In the overparameterized regime, implicit regularization selects among many zero-error solutions, and the shortcut-using one must memorize fewer exceptions (Sagawa, Raghunathan, Koh and Liang 2020, above).
+
+The practical consequence is that diagnosis must come from outside the training distribution: evaluate by groups, build test sets breaking the correlation (as in the first figure’s test environment or waterbirds on land), and measure the worst group rather than the mean.
+
+## Invariance: invariant causal prediction, IRM, and their limits
+
+Group DRO needs someone to name the spurious attribute. The alternative is to exploit data coming from several environments and seek what remains unchanged across them.
+
+### Invariant causal prediction
+
+If data come from a <Ref to="m27.structural-causal-model">structural causal model</Ref> and environments are <Ref to="m27.do-operator">interventions</Ref> on variables other than $Y$, the structural equation of $Y$ given its causal parents does not change. Peters, Bühlmann, and Meinshausen (2016) turn that observation into an inference method. Their **assumption 1** (invariant prediction) is that there exists a set $S^*$ and coefficients $\gamma^*$ with support $S^*$ such that, in every environment $e$,
+$$
+Y^e = \mu + X^e\gamma^* + \varepsilon^e, \qquad \varepsilon^e \sim F,\quad \varepsilon^e \indep X^e_{S^*},
+$$
+with the same noise distribution $F$ in every environment and $X^e$ arbitrarily distributed. If $S^*$ are the parents of $Y$ in the structural model, the assumption holds.
+
+<Ref to="m27.invariant-causal-prediction">Invariant causal prediction</Ref> (ICP) tests, for each variable subset $S$, the null hypothesis that $S$ satisfies invariance, and returns the intersection of nonrejected sets, $\hat S = \bigcap_{S:\, H_{0,S}\ \text{no rechazada}} S$. Their theorem 1 gives coverage: if each test has level $\alpha$, then $\Pr(\hat S \subseteq S^*) \ge 1 - \alpha$. The proof is one line: $S^*$ satisfies the null, so is rejected only with probability $\le \alpha$, and if not rejected the intersection is contained in it. ICP is conservative by construction (few environments or weak interventions return a small or empty set) and traverses $2^p$ subsets, so it works only with few observed variables. For images, where causal factors are latent, a representation must be learned.
+
+### IRM: one classifier optimal in every environment
+
+<Definition title="Invariant risk minimization (IRM)">
+A representation $\Phi: \mathcal{X} \to \mathcal{H}$ **induces an invariant predictor** $w \circ \Phi$ in environments $\mathcal{E}$ if a classifier $w$ exists that is optimal in all simultaneously: $w \in \argmin_{\bar w} R^e(\bar w \circ \Phi)$ for every $e \in \mathcal{E}$. <Concept id="m13.invariant-risk-minimization">Invariant risk minimization</Concept> (Arjovsky, Bottou, Gulrajani and Lopez-Paz 2019) seeks the best such representation:
+$$
+\min_{\Phi,\, w}\; \sum_{e \in \mathcal{E}_{\text{tr}}} R^e(w \circ \Phi) \quad \text{sujeto a} \quad w \in \argmin_{\bar w} R^e(\bar w \circ \Phi)\ \ \text{para todo } e \in \mathcal{E}_{\text{tr}}.
+$$
+</Definition>
+
+With squared loss or cross-entropy, the optimal classifier is the conditional expectation, and the condition is equivalent to $\E[Y^e \given \Phi(X^e) = h]$ not depending on $e$. Arjovsky et al. illustrate this with example 1, the model of the interactive below:
+$$
+X_1 \sim \Normal(0, \sigma^2), \qquad Y = X_1 + \Normal(0, \sigma^2), \qquad X_2 = Y + \Normal(0, 1),
+$$
+with two training environments $\sigma^2 = 10$ and $\sigma^2 = 20$. $X_1$ causes $Y$ and $X_2$ is an effect. Regressing $Y$ on $X_1$ gives coefficient 1 in both environments: it is invariant. Regressing on $(X_1, X_2)$ gives $\big(1/(\sigma^2 + 1),\ \sigma^2/(\sigma^2 + 1)\big)$, which depends on environment: $X_2$ predicts better, but its relation to $Y$ is unstable. The invariant predictor $Y = X_1$ is the only one with bounded risk in all environments intervening on $X_2$.
+
+The IRM constraint is a bilevel problem. The practical relaxation has two steps. First, since $w \circ \Phi = (w \circ \Psi^{-1}) \circ (\Psi \circ \Phi)$ for any bijection $\Psi$, the classifier can be fixed: Arjovsky et al. prove (theorem 4) that for linear predictors a fixed scalar classifier $w = 1.0$ suffices, and a vector $v$ can be written as an invariant predictor if and only if $v\T\grad R^e(v) = 0$ in every environment. Second, optimality of $w = 1.0$ in each environment is measured with the squared derivative:
+
+$$
+\textbf{IRMv1:}\qquad \min_\Phi\; \sum_{e \in \mathcal{E}_{\text{tr}}} R^e(\Phi) + \lambda\,\big\|\grad_{w \,|\, w = 1.0} R^e(w \cdot \Phi)\big\|^2.
+$$
+
+In example 1 everything is calculable by hand. With $\Phi(\vb{x}) = \alpha_1x_1 + \alpha_2x_2$, $\mat{\Sigma}_e = \E_e[\vb{X}\vb{X}\T]$, and $\vb{c}_e = \E_e[\vb{X}Y]$, risk is $R^e(\alpha) = 2\sigma_e^2 - 2\alpha\T\vb{c}_e + \alpha\T\mat{\Sigma}_e\alpha$ and the derivative with respect to scale is
+$$
+G_e(\alpha) = \frac{\dd}{\dd w} R^e(w\,\alpha)\Big|_{w = 1} = 2\big(\alpha\T\mat{\Sigma}_e\alpha - \alpha\T\vb{c}_e\big), \qquad \mat{\Sigma}_e = \begin{bmatrix}\sigma_e^2 & \sigma_e^2 \\ \sigma_e^2 & 2\sigma_e^2 + 1\end{bmatrix},\quad \vb{c}_e = \begin{bmatrix}\sigma_e^2 \\ 2\sigma_e^2\end{bmatrix}.
+$$
+Each condition $G_e(\alpha) = 0$ is an ellipse passing through the origin and that environment’s least-squares regression. The zero set of penalty $\sum_e G_e^2$ is the intersection of the ellipses.
+
+<Figure title="The IRMv1 penalty landscape" interactive caption="Arjovsky et al. example 1 with two environments ($\sigma_1^2 = 1$ and $\sigma_2^2 = 4$ initially; the paper uses 10 and 20). The heatmap shows $\log_{10}$ of penalty $\sum_e G_e(\alpha)^2$ or the full IRMv1 objective; orange and aqua curves are ellipses $G_1 = 0$ and $G_2 = 0$. Points: invariant $(1, 0)$, degenerate $(0, 0)$ (hollow), ERM optimum, and global IRMv1 minimum for the selected $\lambda$, with its path as $\lambda$ varies from $10^{-2}$ to $10^5$ (dashed). The draggable blue point is the result of 2000 gradient-descent steps on IRMv1. Right: penalty along a slice.">
+  <IrmPenaltyLandscape client:visible locale="en" />
+</Figure>
+
+With the paper’s values $\sigma^2 = 10$ and $20$, the ellipses nearly coincide (for large $\sigma^2$, equation $G_e = 0$ barely depends on $\sigma^2$); the interactive starts with $\sigma_1^2 = 1$ and $\sigma_2^2 = 4$, which separates them, and following numbers use those values. Subtracting the two equations shows that if $\sigma_1^2 \neq \sigma_2^2$, they intersect only where $\alpha_2 = 0$ and $\alpha_1 \in \{0, 1\}$. The landscape shows three defects of the relaxation.
+
+- **Degenerate solutions and nonconvexity.** $\alpha = 0$ zeros the penalty in any problem: the constant predictor is trivially invariant. On slice $\alpha_2 = 0$ the penalty is $\sum_e 4\sigma_e^4\,\alpha_1^2(\alpha_1 - 1)^2$, with zeros at $0$ and $1$ and a hump between them (height $4.25$ with $\sigma^2 = 1$ and $4$): it is not convex, as the authors warn. The full objective has another local minimum besides the global one that is not invariant: with $\lambda = 10^2$ it is at $(-0.24, 0.14)$ and with $\lambda = 10^3$ at $(0.12, -0.06)$, progressively closer to the origin. Drag the gradient-descent output to the upper-left quadrant and it ends there instead of at the invariant.
+- **A flat penalty exactly where it matters.** In this example $\grad G_e(1, 0) = 2(2\mat{\Sigma}_e\alpha - \vb{c}_e) = (2\sigma_e^2, 0)$ for all environments: ellipses are tangent to each other and line $\alpha_1 = 1$ at the invariant. Thus along $\alpha_1 = 1$, $G_e(1, \alpha_2) = 2(2\sigma_e^2 + 1)\alpha_2^2$ and penalty grows as $\alpha_2^4$, while risk grows linearly away from the ERM optimum. The IRMv1 minimum approaches the invariant very slowly: its spurious weight is $\alpha_2 \approx 0.099$, $0.047$, and $0.022$ with $\lambda = 10^3$, $10^4$, and $10^5$, a factor near $10^{1/3} \approx 2.15$ per decade, the $\lambda^{-1/3}$ scale from balancing an order-1 term with an $\lambda\alpha_2^3$ term in the first-order condition. This is what you saw in the first figure with small $\Delta$.
+- **Without variation across environments there is no signal.** Set $\sigma_1^2 = \sigma_2^2$: the ellipses coincide, the penalty vanishes on an entire curve containing the ERM optimum, and IRMv1 returns ERM.
+
+In Colored MNIST, Arjovsky et al.’s experiment, the binary label (digit below 5 or not) is flipped with probability 0.25 and color matches the label except with probability $0.2$ and $0.1$ in the two training environments and $0.9$ in test. ERM achieves $87.4\,\%$ in training and $17.1\,\%$ in test because it classifies by color; IRM achieves $70.8\,\%$ and $66.9\,\%$; the hypothetical optimal invariant model achieves $75\,\%$ on both (table 1). This result made IRM popular, and the next section explains why it has not transferred to real benchmarks.
+
+### The risks of IRM
+
+Rosenfeld, Ravikumar, and Risteski (2021) analyze IRM in a latent-variable model: $y = \pm 1$, invariant features $z_c \sim \Normal(y\mu_c, \sigma_c^2\mat{I})$ in $\R^{d_c}$ with fixed parameters, environment features $z_e \sim \Normal(y\mu_e, \sigma_e^2\mat{I})$ in $\R^{d_e}$ with mean and variance changing by environment, and observation $x = f(z_c, z_e)$ with injective $f$. Their results concern classification with logistic loss:
+
+- **Linear case: a threshold on environment count** (theorem 5.1). If $E > d_e$, any linear IRM-feasible representation discards environment features (under nondegeneracy conditions) and the predictor is optimal invariant. If $E \le d_e$ and environment means are linearly independent, a feasible representation exists using environment features (with rank $d_e + 1 - E$ in that part) and has lower logistic and 0–1 risk than the invariant in training environments: IRM prefers it. You need more environments than spurious dimensions, and in images $d_e$ is enormous.
+- **Nonlinear case: failure even with many environments** (theorem 6.1). They construct a representation which, with the ERM classifier on top, has IRMv1 penalty exponentially small in $d_e$, agrees with the optimal invariant predictor on nearly all training data and with ERM elsewhere. In a test environment whose spurious-feature mean is sufficiently far from training means, it behaves like ERM on nearly all points, and if spurious correlation reverses, accuracy is nearly 0. The issue is not environment or data count: the penalty controls only behavior near training data. They conclude IRM and alternatives fundamentally do not improve on ERM unless training environments “cover” test environments, in which case ERM or DRO would work too.
+
+ICP has guarantees because it tests hypotheses about observed variables; IRM loses them when learning a representation with a soft penalty. This is the distance between the causal idea, which is correct, and its practical relaxation.
+
+## Empirical evidence: DomainBed, WILDS, and accuracy on the line
+
+### DomainBed: model selection decides
+
+Gulrajani and Lopez-Paz (2021) reimplement nine domain-generalization algorithms (ERM, IRM, group DRO, Mixup, MLDG, CORAL, MMD, DANN, and C-DANN) on seven datasets with the same architectures (ResNet-50, except a small CNN for two MNIST variants), same augmentation, and same random hyperparameter-search budget (20 configurations per algorithm and test domain), requiring hyperparameter selection to be declared. They compare three criteria:
+
+1. **Training-domain validation**: hold out part of each training domain and choose the model with best accuracy on combined validation.
+2. **Leave-one-domain-out cross-validation**: train leaving each training domain out in turn and choose what works best on the held-out domain.
+3. **Test-domain validation (oracle)**: choose using test-domain data, limited to 20 queries per algorithm and no early stopping. The authors call this invalid for comparing methods because it uses the target.
+
+With the first criterion (their table 4, arXiv version), mean out-of-domain accuracy is $67.0\,\%$ for ERM, $66.0\,\%$ for IRM, $65.5\,\%$ for group DRO, and $67.2\,\%$ for CORAL, the best: no method improves ERM’s mean by more than one point. The decisive detail is in Colored MNIST. With training-domain validation, ERM achieves $10.0\,\%$ and IRM $10.1\,\%$ in the test domain; with oracle selection ERM gets $30.0\,\%$ and IRM $65.2\,\%$. IRM’s advantage in Arjovsky et al.’s table appears only when choosing hyperparameters by looking at the test domain, because training data contain no signal preferring the invariant solution over the one using color. The authors attribute their ERM’s strength to four factors: a larger network, strong augmentation, careful hyperparameter tuning, and in Rotated MNIST using all training data instead of a 1000-image subset.
+
+### WILDS: real shifts, little help from methods
+
+WILDS (Koh et al. 2021) assembles ten datasets with real distribution shifts and compares ERM with CORAL, IRM, and group DRO (table 2). On Camelyon17, ERM obtains $70.3\,\%$ out of distribution, CORAL $59.5$, IRM $64.2$, and group DRO $68.4$; on iWildCam (macro F1), ERM $31.0$, CORAL $32.8$, IRM $15.1$, and group DRO $23.9$. The exception is CivilComments, a subpopulation shift with known groups, where worst group rises from $56.0\,\%$ with ERM to $70.0\,\%$ with group DRO, still far from mean $92.2\,\%$. This matches the preceding discussion: methods using group information help when deployment remixes known groups; none has shown general help against new domains.
+
+### Accuracy on the line
+
+If specialized methods barely improve ERM, what predicts out-of-distribution accuracy? Miller et al. (2021) train more than 3000 models (from nearest neighbors and kernel machines to high-performing convolutional networks), evaluate them on distribution pairs $(D, D')$, and find a surprising regularity.
+
+<Definition title="Accuracy on the line">
+**<Concept id="m13.accuracy-on-the-line">Accuracy on the line</Concept>** is the empirical regularity that, for many natural distribution shifts, out-of-distribution accuracy of a population trained on $D$ is an almost linear function of in-distribution accuracy after applying the probit transform $\Phi^{-1}$ to both axes:
+$$
+\Phi^{-1}(\text{acc}_{D'}) \approx a + b\,\Phi^{-1}(\text{acc}_D).
+$$
+A model’s **effective robustness** (Taori et al. 2020) is its accuracy on $D'$ minus that predicted by the line; an intervention provides effective robustness if its models lie above the line.
+</Definition>
+
+The probit scale matters: accuracy lies in $[0, 1]$ and can follow a straight line only on a bounded range, whereas $\Phi^{-1}$ maps $[0, 1]$ onto all $\R$; Miller et al. observe much more precise trends with probit (or logit) than linear axes. For CIFAR-10 versus CIFAR-10.1 (Recht et al.’s 2018 test-set reproduction, 2000 new images collected by the same procedure, where models lose 4–10 points), the fit with 1060 models has $R^2 = 0.995$; with CIFAR-10.2, $0.997$ (their table 1). The line persists across architecture, hyperparameters, training-set size, and training duration.
+
+Exceptions are equally instructive. In several synthetic CIFAR-10-C corruptions correlation is weak, especially with isotropic Gaussian noise. On Camelyon17, models with $95\,\%$ in distribution range from $50\,\%$ (chance) to $95\,\%$ outside: there is no line. And pretraining changes the relationship in some cases but not others: fine-tuned ImageNet-pretrained models stay on the same line on CIFAR-10.2 and FMoW but change the trend on iWildCam, and zero-shot models (CLIP) depart from the CIFAR-10.2 line. Miller et al. also propose a Gaussian model where shift changes data covariance: for linear classifiers independent of the shift’s random direction, probit accuracies have an approximately linear relationship with deviation of order $d^{-1/2}$ in dimension.
+
+### Lab: accuracy on the line on the GPU
+
+The lab reproduces the experiment on a small scale. It trains a population of CIFAR-10 classifiers (linear, one-hidden-layer perceptrons, and three-stage CNNs of widths 8 to 64), varying training size and epochs, plus four interventions: crop-and-flip augmentation, Gaussian-noise augmentation, group DRO using ten classes as groups, and an ImageNet-pretrained ResNet18 fine-tuned on images enlarged to $64\times 64$. Each model is evaluated on CIFAR-10 test, CIFAR-10.1 v6 (downloaded from Recht et al.’s repository at a pinned version), and three corruptions generated by the cell on test: Gaussian noise with standard deviation $0.08$, Gaussian blur of $\sigma = 1$ pixel, and contrast reduced to $30\,\%$. It then fits the probit line on baseline models and measures each model’s effective robustness. It uses the PyTorch <Ref to="m00.training-loop">training loop</Ref>, <Ref to="m00.nn-module">nn.Module</Ref>, and <Ref to="m00.optimizer-api">optimizer API</Ref>, with all data on GPU and mixed precision.
+
+The full configuration (28 baseline configurations with two seeds each, 20 interventions, up to 50,000 images and 30 epochs) is the one for you to run; `ORYON_VERIFY_SHORT=1` runs a short version checking the flow end to end. The cell is not run in automated checks due to duration.
+
+```python run runtime=local norun-test title="Accuracy on the line with a population of CIFAR-10 models"
+"""Accuracy on the line con una población de modelos entrenados en CIFAR-10.
+
+Se entrena una población de clasificadores (lineal, MLP y CNN de anchura k) con distintos tamaños de entrenamiento,
+épocas y semillas, y cuatro intervenciones: aumento de datos (recorte y volteo), aumento con ruido gaussiano,
+preentrenamiento en ImageNet (ResNet18 ajustada) y group DRO con las clases como grupos. Cada modelo se evalúa en el
+test de CIFAR-10 (en distribución), en CIFAR-10.1 v6 (cambio natural, Recht et al. 2018) y en tres corrupciones
+sintéticas generadas aquí sobre el test de CIFAR-10. Después se ajusta, para cada conjunto fuera de distribución,
+la recta probit(OOD) = a + b * probit(ID) con los modelos de base (sin intervención) y se mide la robustez efectiva
+de cada modelo: su exactitud OOD menos la que predice la recta.
+
+ORYON_VERIFY_SHORT=1 ejecuta una versión corta (menos modelos, datos y épocas) que comprueba el flujo.
+"""
+import io as _io
+import json
+import math
+import os
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import torch
+import torch.nn.functional as F
+from huggingface_hub import hf_hub_download
+from PIL import Image
+from scipy.stats import norm
+from torch import nn
+from torchvision.models import resnet18, ResNet18_Weights
+
+SHORT = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+OUT = Path(os.environ.get('ORYON_AOTL_OUTPUT', 'accuracy-on-the-line.json'))
+CACHE = Path.home() / '.cache' / 'oryon-learn' / 'cifar10.1'
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+torch.backends.cudnn.benchmark = True
+
+# ---------------------------------------------------------------- datos
+def load_cifar(split):
+    """CIFAR-10 desde la caché de Hugging Face (uoft-cs/cifar10, versión fijada), como uint8 N x 3 x 32 x 32."""
+    path = hf_hub_download('uoft-cs/cifar10', f'plain_text/{split}-00000-of-00001.parquet', repo_type='dataset',
+                           revision='0b2714987fa478483af9968de7c934580d0bb9a2')
+    t = pq.read_table(path)
+    X = np.stack([np.array(Image.open(_io.BytesIO(d['bytes'])).convert('RGB')) for d in t.column('img').to_pylist()])
+    return torch.tensor(X).permute(0, 3, 1, 2).contiguous(), torch.tensor(t.column('label').to_numpy())
+
+
+def load_cifar101():
+    """CIFAR-10.1 v6 (2000 imágenes), del repositorio de Recht et al. en una versión fijada; se guarda en caché."""
+    base = 'https://raw.githubusercontent.com/modestyachts/CIFAR-10.1/d9982abb0bfc4846b8d13a11e66b887d946205d0/datasets/'
+    CACHE.mkdir(parents=True, exist_ok=True)
+    arrs = []
+    for name in ('cifar10.1_v6_data.npy', 'cifar10.1_v6_labels.npy'):
+        f = CACHE / name
+        if not f.exists():
+            urllib.request.urlretrieve(base + name, f)
+        arrs.append(np.load(f))
+    X, y = arrs
+    return torch.tensor(X).permute(0, 3, 1, 2).contiguous(), torch.tensor(y.astype(np.int64))
+
+
+Xtr_all, ytr_all = load_cifar('train')
+Xte, yte = load_cifar('test')
+X101, y101 = load_cifar101()
+print(f'CIFAR-10: {len(Xtr_all)} de entrenamiento, {len(Xte)} de test; CIFAR-10.1 v6: {len(X101)} imágenes')
+
+MEAN = torch.tensor([0.4914, 0.4822, 0.4465]).view(1, 3, 1, 1)
+STD = torch.tensor([0.2470, 0.2435, 0.2616]).view(1, 3, 1, 1)
+
+
+def corrupt(X, kind, gen):
+    """Corrupciones sintéticas sobre imágenes en [0, 1] (versiones propias, en el espíritu de CIFAR-10-C)."""
+    if kind == 'ruido':
+        return (X + 0.08 * torch.randn(X.shape, generator=gen)).clamp(0, 1)
+    if kind == 'desenfoque':
+        r = torch.arange(-2, 3, dtype=torch.float32)
+        k = torch.exp(-r ** 2 / (2 * 1.0 ** 2))
+        k = (k / k.sum()).view(1, 1, 1, 5)
+        Y = F.conv2d(F.pad(X, (2, 2, 0, 0), mode='reflect'), k.repeat(3, 1, 1, 1), groups=3)
+        return F.conv2d(F.pad(Y, (0, 0, 2, 2), mode='reflect'), k.transpose(2, 3).repeat(3, 1, 1, 1), groups=3)
+    if kind == 'contraste':
+        m = X.mean(dim=(1, 2, 3), keepdim=True)
+        return (m + 0.3 * (X - m)).clamp(0, 1)
+    raise ValueError(kind)
+
+
+gen = torch.Generator().manual_seed(0)
+Xte_f = Xte.float() / 255
+EVAL = {'id': (Xte_f, yte), 'cifar10.1': (X101.float() / 255, y101)}
+for kind in ('ruido', 'desenfoque', 'contraste'):
+    EVAL[kind] = (corrupt(Xte_f, kind, gen), yte)
+EVAL = {k: (((v[0] - MEAN) / STD).half().to(device), v[1].to(device)) for k, v in EVAL.items()}
+del Xte_f
+
+# ---------------------------------------------------------------- modelos
+class CNN(nn.Module):
+    """Tres etapas conv-BN-ReLU (anchuras k, 2k, 4k) con max-pooling y una lineal tras el promedio global."""
+    def __init__(self, k):
+        super().__init__()
+        def block(ci, co):
+            return [nn.Conv2d(ci, co, 3, padding=1, bias=False), nn.BatchNorm2d(co), nn.ReLU(inplace=True)]
+        self.f = nn.Sequential(*block(3, k), *block(k, k), nn.MaxPool2d(2), *block(k, 2 * k), nn.MaxPool2d(2),
+                               *block(2 * k, 4 * k), nn.MaxPool2d(2), nn.AdaptiveAvgPool2d(1), nn.Flatten())
+        self.head = nn.Linear(4 * k, 10)
+
+    def forward(self, x):
+        return self.head(self.f(x))
+
+
+class Pretrained(nn.Module):
+    """ResNet18 preentrenada en ImageNet; las imágenes se amplían a 64 x 64 y se cambia la capa final."""
+    def __init__(self):
+        super().__init__()
+        self.net = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1)
+        self.net.fc = nn.Linear(512, 10)
+
+    def forward(self, x):
+        return self.net(F.interpolate(x, size=64, mode='bilinear', align_corners=False))
+
+
+def make(arch):
+    if arch == 'lineal':
+        return nn.Sequential(nn.Flatten(), nn.Linear(3 * 32 * 32, 10))
+    if arch == 'mlp':
+        return nn.Sequential(nn.Flatten(), nn.Linear(3 * 32 * 32, 512), nn.ReLU(), nn.Linear(512, 10))
+    if arch == 'resnet18-in':
+        return Pretrained()
+    return CNN(int(arch[3:]))
+
+
+def augment(x, kind, g):
+    """Aumento en la GPU: recorte aleatorio con relleno de 4 píxeles y volteo horizontal; o ruido gaussiano."""
+    n = x.shape[0]
+    if kind == 'ruido':   # ruido gaussiano de la misma intensidad que la corrupción, en la mitad de cada lote
+        sd = (0.08 / STD).to(x.device)
+        half = (torch.rand(n, device=x.device, generator=g) < 0.5).view(n, 1, 1, 1)
+        return x + half * sd * torch.randn(x.shape, device=x.device, generator=g)
+    flip = torch.rand(n, device=x.device, generator=g) < 0.5
+    x = torch.where(flip.view(n, 1, 1, 1), x.flip(3), x)
+    xp = F.pad(x, (4, 4, 4, 4))
+    dx = torch.randint(0, 9, (n,), device=x.device, generator=g)
+    dy = torch.randint(0, 9, (n,), device=x.device, generator=g)
+    ar = torch.arange(32, device=x.device)
+    rows = (dy.view(n, 1) + ar).view(n, 1, 32, 1)
+    cols = (dx.view(n, 1) + ar).view(n, 1, 1, 32)
+    return xp[torch.arange(n, device=x.device).view(n, 1, 1, 1), torch.arange(3, device=x.device).view(1, 3, 1, 1), rows, cols]
+
+
+@torch.no_grad()
+def accuracy(model, X, y):
+    model.eval()
+    hits = 0
+    for i in range(0, len(X), 1000):
+        with torch.autocast('cuda', dtype=torch.bfloat16, enabled=device.type == 'cuda'):
+            hits += (model(X[i:i + 1000].float()).argmax(1) == y[i:i + 1000]).sum().item()
+    model.train()
+    return hits / len(X)
+
+
+def train(cfg):
+    """Entrena un modelo con SGD con momento y tasa en coseno; cfg fija arquitectura, n, épocas, semilla e intervención."""
+    torch.manual_seed(cfg['seed'])
+    g = torch.Generator(device=device).manual_seed(cfg['seed'])
+    idx = torch.randperm(len(Xtr_all), generator=torch.Generator().manual_seed(cfg['seed']))[:cfg['n']]
+    X = ((Xtr_all[idx].float() / 255 - MEAN) / STD).half().to(device)
+    y = ytr_all[idx].to(device)
+    model = make(cfg['arch']).to(device).to(memory_format=torch.channels_last)
+    lr = 0.01 if cfg['arch'] == 'resnet18-in' else (0.02 if cfg['arch'] in ('lineal', 'mlp') else 0.05)
+    opt = torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9, nesterov=True, weight_decay=5e-4)
+    B = 256
+    steps = cfg['epochs'] * math.ceil(cfg['n'] / B)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps, pct_start=0.15)
+    q = torch.full((10,), 0.1, device=device)       # pesos de grupo de group DRO (grupos = clases)
+    for ep in range(cfg['epochs']):
+        perm = torch.randperm(cfg['n'], device=device, generator=g)
+        for i in range(0, cfg['n'], B):
+            b = perm[i:i + B]
+            xb = X[b].float()
+            if cfg['interv'] in ('aumento', 'ruido'):
+                xb = augment(xb, 'ruido' if cfg['interv'] == 'ruido' else 'crop', g)
+            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=device.type == 'cuda'):
+                losses = F.cross_entropy(model(xb), y[b], reduction='none').float()
+            if cfg['interv'] == 'groupdro':
+                # pérdida media de cada clase en el lote; gradiente exponenciado sobre q (Sagawa et al., algoritmo 1)
+                cnt = torch.bincount(y[b], minlength=10).float()
+                lg = torch.zeros(10, device=device).index_add_(0, y[b], losses.detach()) / cnt.clamp(min=1)
+                q = q * torch.exp(0.01 * lg * (cnt > 0))
+                q = q / q.sum()
+                loss = (q[y[b]] * losses / cnt[y[b]]).sum()
+            else:
+                loss = losses.mean()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            sched.step()
+    res = {k: accuracy(model, *v) for k, v in EVAL.items()}
+    del model, opt, X
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+    return res
+
+
+# ---------------------------------------------------------------- población
+def grid():
+    rng = np.random.default_rng(1)
+    if SHORT:
+        base = [('lineal', 10000, 10), ('mlp', 10000, 10), ('mlp', 25000, 15)]
+        base += [(f'cnn{k}', n, e) for k in (8, 16, 32, 64) for n, e in ((5000, 6), (20000, 10))]
+        base += [('cnn64', 50000, 10), ('cnn32', 5000, 2), ('cnn16', 2000, 4), ('cnn8', 20000, 3)]
+        interv = [(f'cnn{k}', 20000, e, 'aumento') for k, e in ((16, 10), (32, 10), (32, 20))]
+        interv += [(f'cnn{k}', 20000, 10, t) for k in (16, 32) for t in ('ruido', 'groupdro')]
+        interv += [('resnet18-in', n, 3, 'preentrenada') for n in (5000, 20000)]
+        seeds = [0]
+    else:
+        base = [('lineal', n, 20) for n in (10000, 50000)] + [('mlp', n, e) for n, e in ((10000, 20), (50000, 30))]
+        base += [(f'cnn{k}', n, e) for k in (8, 16, 32, 64) for n, e in ((2500, 10), (5000, 15), (10000, 20), (25000, 25), (50000, 30))]
+        base += [(f'cnn{k}', 50000, e) for k in (16, 64) for e in (2, 5)]
+        interv = [(f'cnn{k}', n, 30, t) for k in (16, 32, 64) for n in (10000, 50000) for t in ('aumento', 'ruido', 'groupdro')]
+        interv += [('resnet18-in', n, e, 'preentrenada') for n, e in ((10000, 5), (50000, 5))]
+        seeds = [0, 1]
+    cfgs = [dict(arch=a, n=n, epochs=e, interv='ninguna', seed=s) for a, n, e in base for s in seeds]
+    cfgs += [dict(arch=a, n=n, epochs=e, interv=t, seed=0) for a, n, e, t in interv]
+    return cfgs
+
+
+runs = []
+t0 = time.time()
+for cfg in grid():
+    acc = train(cfg)
+    runs.append({**cfg, 'acc': acc})
+    print(f"{cfg['arch']:>11} n={cfg['n']:5d} ép={cfg['epochs']:2d} {cfg['interv']:>12}  "
+          + '  '.join(f'{k} {v:.3f}' for k, v in acc.items()) + f'  [{time.time() - t0:.0f} s]', flush=True)
+
+# ---------------------------------------------------------------- rectas en escala probit
+def probit(p, n):
+    """Φ⁻¹ de una exactitud, recortada a [0.5/n, 1 - 0.5/n] para que sea finita."""
+    return norm.ppf(np.clip(p, 0.5 / n, 1 - 0.5 / n))
+
+n_id = len(EVAL['id'][1])
+POPS = {'todos': lambda r: True, 'cnn': lambda r: r['arch'].startswith('cnn')}   # población de referencia
+fits = {}
+for pop, keep in POPS.items():
+    base_runs = [r for r in runs if r['interv'] == 'ninguna' and keep(r)]
+    x = np.array([probit(r['acc']['id'], n_id) for r in base_runs])
+    for k in EVAL:
+        if k == 'id':
+            continue
+        nk = len(EVAL[k][1])
+        yk = np.array([probit(r['acc'][k], nk) for r in base_runs])
+        b, a = np.polyfit(x, yk, 1)
+        r2 = 1 - ((yk - (a + b * x)) ** 2).sum() / ((yk - yk.mean()) ** 2).sum()
+        fits.setdefault(pop, {})[k] = {'a': float(a), 'b': float(b), 'r2': float(r2)}
+        print(f'[{pop:>5}, {len(base_runs):2d} modelos] recta probit para {k:>10}: OOD = {a:+.3f} {b:+.3f}·ID   R² = {r2:.3f}')
+        for r in runs:   # robustez efectiva: exactitud OOD menos la que predice la recta
+            pred = norm.cdf(a + b * probit(r['acc']['id'], n_id))
+            r.setdefault('eff', {}).setdefault(pop, {})[k] = float(r['acc'][k] - pred)
+
+print('robustez efectiva media por intervención frente a la recta de las CNN (puntos de exactitud OOD):')
+for t in ('ninguna', 'aumento', 'ruido', 'groupdro', 'preentrenada'):
+    rs = [r for r in runs if r['interv'] == t and (t != 'ninguna' or r['arch'].startswith('cnn'))]
+    if rs:
+        print(f'  {t:>12} ({len(rs):2d} modelos): ' + '  '.join(
+            f"{k} {100 * np.mean([r['eff']['cnn'][k] for r in rs]):+.1f}" for k in fits['cnn']))
+OUT.write_text(json.dumps({'short': SHORT, 'fits': fits, 'runs': runs}), encoding='utf-8')
+print('guardado en', OUT)
+```
+
+The figure shows real output of the short run: 15 baseline models with one seed (up to 50,000 images and 10 epochs) and 9 interventions. It is a small run, one model per configuration, and should be read as such.
+
+<Figure title="Is your model on the line?" interactive caption="Actual output of the short lab run (ORYON_VERIFY_SHORT=1). Each point is a model: CIFAR-10 test accuracy (horizontal) versus accuracy on the selected OOD dataset (vertical), on probit scales with percentage ticks. Gray: baseline models (squares: linear and MLP); colors: interventions, with rings on the highlighted one. The line is fitted by the cell using baseline models (the 12 CNNs or all 15 models). Turn off probit scaling to see why it is needed.">
+  <AccuracyOnTheLine client:visible locale="en" />
+</Figure>
+
+Results. **On CIFAR-10.1 the line is almost perfect**: for the 12 baseline CNNs, $\Phi^{-1}(\text{acc}_{10.1}) = -0.280 + 0.832\,\Phi^{-1}(\text{acc}_{10})$ with $R^2 = 0.994$, and for all 15 models (including linear and MLP), $R^2 = 0.993$, on the order of Miller et al.’s $0.995$ with a thousand models. Models lose 6–14 points (for example, the widest CNN with 50,000 images drops from $82.8$ to $71.3\,\%$). No intervention departs from the line beyond statistical noise (with 2000 images, standard error for accuracy $70\,\%$ is one point): augmentation gets $-0.2$, $0.2$, and $0.0$ points of effective robustness, noise augmentation $-0.5$ and $0.1$, group DRO over classes $-1.9$ and $-0.7$, and pretrained ResNet18, by far the best model ($86.0\,\%$ in distribution), $1.7$ and $1.3$: its OOD advantage is almost entirely predicted by its in-distribution advantage, as Miller et al. found when fine-tuning pretrained models on CIFAR-10.2.
+
+**For synthetic corruptions there is no single line.** With 15 baseline models, $R^2 = 0.17$ (noise), $0.21$ (blur), and $0.36$ (contrast). The cause is linear and MLP models: they are worse in distribution but almost insensitive to noise and blur (the MLP with 25,000 images goes from $52.2\,\%$ to $51.2\,\%$ with noise and $53.3\,\%$ with blur), while CNNs lose enormously (the widest CNN with 50,000 images falls to $44.2\,\%$ with noise). Restricting the line to CNNs, blur does follow a line ($R^2 = 0.965$), contrast approximately ($0.875$), but noise does not ($0.48$), like Miller et al.’s Gaussian-noise exception. Effective robustness does appear here: training with Gaussian noise in half of each batch gives $23.3$ and $27.9$ points above the line on noise, at the cost of $2.4$ in-distribution points for the width-16 CNN ($65.3$ versus $67.7\,\%$), and does not improve CIFAR-10.1. Pretrained ResNet18 also lies above the CNN line for all three corruptions (between $3.4$ and $14.2$ points depending on model and corruption), although this run cannot separate pretraining from a different architecture seeing images enlarged to $64\times 64$; recall Miller et al. also find pretraining changes the relation for some shifts (iWildCam) but not others (CIFAR-10.2). An intervention targeted at a corruption buys robustness to that corruption; none of the nine buys effective robustness to the unknown natural shift CIFAR-10.1.
+
+### When well-tuned ERM suffices
+
+Putting the pieces together yields a decision guide:
+
+- **If you do not know deployment conditions**, the best documented bet is improving in-distribution accuracy with standard techniques (more data, larger models, pretraining, augmentation, hyperparameter tuning with training-domain validation). For shifts following the line, each in-distribution point translates to a predictable fraction outside, and DomainBed and WILDS find no method consistently exceeding this.
+- **If you know the groups that matter** and deployment remixes them, measure the worst group and use group DRO (or retrain the last layer on a balanced set), always with strong regularization or early stopping chosen by group validation.
+- **If you know the transformation** (sensor noise, compression, blur), augment with it: that intervention does leave the line, but only for that transformation.
+- **If you have environments with genuinely distinct mechanisms and few observed variables**, ICP gives guarantees; IRM and its variants do not in the nonlinear regime, and their empirical advantage depends on model selection.
+- **Always check whether your shift follows the line** with a model population and labeled out-of-distribution set: if it does, effective robustness is the number to inspect, not raw OOD accuracy; if it does not (Camelyon17 is an example), no in-distribution accuracy protects you.
+
+The same ideas recur elsewhere: <Ref to="m24.domain-randomization">domain randomization</Ref> to close the robotics <Ref to="m24.sim2real-gap">simulation-to-reality gap</Ref> augments training environments until deployment is covered; <Ref to="m28.cvar-optimization">CVaR portfolio optimization</Ref> applies this lesson’s DRO to returns; and <Ref to="m30.ood-detection-problem">out-of-distribution detection</Ref> and <Ref to="m30.corruption-robustness">corruption robustness</Ref> complete the picture from the reliability side.
+
+## Common mistakes
+
+<Warning title="Expecting $f$-divergence DRO to protect outside support">
+A KL, $\chi^2$, or CVaR ball only reweights training points: $\dd Q/\dd \hat P_n$ must exist. It can weight a rare subpopulation already in data more heavily, but offers no guarantee for new domains (another hospital, nighttime images). Moving mass requires a Wasserstein ball, which protects only against small shifts in the chosen metric.
+</Warning>
+
+<Warning title="Using group DRO without strong regularization in interpolating models">
+If the model fits all training groups to $100\,\%$, worst training group and mean have the same minimizers and group DRO does nothing (on Waterbirds, $76.9\,\%$ worst-group accuracy versus $84.6$ with strong $\ell_2$ and $86.0$ with early stopping). Regularize until the model stops interpolating, or retrain only the last layer.
+</Warning>
+
+<Warning title="Choosing hyperparameters with test-domain data">
+Choosing a model by accuracy in the deployment domain and presenting that accuracy as OOD generalization uses the target for training. In DomainBed, this separates IRM’s $65.2\,\%$ on Colored MNIST (oracle selection) from $10.1\,\%$ (training-domain validation). Declare the selection criterion, and say if you use the target.
+</Warning>
+
+<Warning title="Confusing OOD generalization with detecting OOD inputs">
+Out-of-distribution generalization means performing well at the target; <Ref to="m30.ood-detection-problem">out-of-distribution detection</Ref> warns that an input differs from training inputs so the system can abstain or request help. They are distinct objectives with different methods and metrics: a perfect detector does not make the model correct, and a robust model does not warn.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="cvar-dro" title="CVaR is DRO with bounded likelihood ratio" difficulty={3} statement="Let $\ell$ be an integrable random variable with distribution $P$ and $\alpha \in (0, 1]$. Then $\inf_{\eta \in \R}\{\eta + \E_P[(\ell - \eta)_+]/\alpha\} = \sup\{\E_Q[\ell] : Q \ll P,\ \dd Q/\dd P \le 1/\alpha\}$, and both are attained." setup="Write $L = \dd Q/\dd P$, so the right side is the supremum of $\E_P[L\ell]$ over measurable functions with $0 \le L \le 1/\alpha$ and $\E_P[L] = 1$. Call the infimum $I$ and supremum $S$." steps={[
+  { prompt: String.raw`How do you prove $S \le I$?`, options: [String.raw`Since $L \le 1/\alpha$, $\E[L\ell] \le \E[\ell]/\alpha$, and that bounds $S$ by $I$.`, String.raw`For any admissible $L$ and any $\eta$: $\E[L\ell] = \eta + \E[L(\ell - \eta)] \le \eta + \E[L(\ell - \eta)_+] \le \eta + \E[(\ell - \eta)_+]/\alpha$. Take the supremum over $L$ and infimum over $\eta$.`, String.raw`By Jensen’s inequality applied to convex function $t \mapsto t_+$.`], answer: 1, optionNotes: [String.raw`The inequality is false if $\ell$ takes negative values (with $L \le 1/\alpha$ you cannot bound $L\ell$ by $\ell/\alpha$ where $\ell < 0$), and even when true, $\E[\ell]/\alpha$ is generally greater than $I$: it is the bound with $\eta = 0$, not the infimum.`, String.raw`Correct. Equality uses $\E[L] = 1$; the first inequality, $L \ge 0$; the second, $L \le 1/\alpha$. This is weak duality in the special case.`, String.raw`Jensen gives $\E[(\ell - \eta)_+] \ge (\E\ell - \eta)_+$, a lower bound that does not relate $\E[L\ell]$ to anything.`] },
+  { prompt: String.raw`For the other inequality you need an admissible $L^*$ that attains $I$. Let $\eta^*$ be the $1 - \alpha$ quantile of $\ell$ (any $\eta^*$ with $P(\ell > \eta^*) \le \alpha \le P(\ell \ge \eta^*)$). Which $L^*$ do you choose?`, options: [String.raw`$L^* = 1/\alpha$ on $\{\ell \ge \eta^*\}$ and $0$ elsewhere.`, String.raw`$L^* \propto \ell$, normalized so $\E[L^*] = 1$.`, String.raw`$L^* = 1/\alpha$ on $\{\ell > \eta^*\}$, $L^* = 0$ on $\{\ell < \eta^*\}$ and on $\{\ell = \eta^*\}$ the constant $c \in [0, 1/\alpha]$ making $\E[L^*] = 1$.`], answer: 2, optionNotes: [String.raw`If $\ell$ has an atom at $\eta^*$, $P(\ell \ge \eta^*)$ can exceed $\alpha$ and then $\E[L^*] > 1$: it is not a density.`, String.raw`It can violate $L^* \le 1/\alpha$ and has no relation to the quantile. It also fails if $\ell$ takes negative values.`, String.raw`Correct. The missing mass, $1 - P(\ell > \eta^*)/\alpha$, lies between $0$ and $P(\ell = \eta^*)/\alpha$ by the quantile definition, so $c$ exists and lies in $[0, 1/\alpha]$.`] },
+  { prompt: String.raw`What is $\E[L^*\ell]$?`, options: [String.raw`$\E[L^*\ell] = \E[\ell \given \ell \ge \eta^*]$, which generally differs from $I$.`, String.raw`$\E[L^*\ell] = \eta^* + \E[L^*(\ell - \eta^*)] = \eta^* + \E[(\ell - \eta^*)_+]/\alpha$, because $L^*(\ell - \eta^*)$ equals $(\ell - \eta^*)/\alpha$ where $\ell > \eta^*$ and $0$ elsewhere.`, String.raw`It can only be calculated if $\ell$ has a continuous density.`], answer: 1, optionNotes: [String.raw`That expression overestimates the tail when there is an atom at $\eta^*$ with more mass than needed: precisely the error of the option rejected in the previous step.`, String.raw`Correct. On $\{\ell = \eta^*\}$ the factor $\ell - \eta^*$ vanishes whatever $c$; where $\ell < \eta^*$, $L^* = 0$.`, String.raw`The argument does not use densities: the atom at the quantile is handled with constant $c$.`] },
+  { prompt: "How do you conclude?", options: [String.raw`$S \ge \E[L^*\ell] = \eta^* + \E[(\ell - \eta^*)_+]/\alpha \ge I$; with the first step, $S = I$, the supremum is attained at $L^*$ and the infimum at $\eta^*$.`, String.raw`$S \ge I$ only for continuous distributions; discrete ones have a duality gap.`, String.raw`It remains to prove $\eta^*$ minimizes the function of $\eta$, which requires differentiation.`], answer: 0, optionNotes: [String.raw`Correct: the $1 - \alpha$ quantile is a minimizer because the chain of inequalities closes there.`, String.raw`There is no gap: the second step’s $L^*$ handles atoms.`, String.raw`That is unnecessary: $S \le I \le \eta^* + \E[(\ell - \eta^*)_+]/\alpha = \E[L^*\ell] \le S$ forces equality throughout, which already proves $\eta^*$ minimizes.`] }
+]} conclusion="Therefore CVaR is the value of DRO whose uncertainty set contains distributions with likelihood ratio bounded by $1/\alpha$, meaning subpopulations of mass at least $\alpha$. The optimal adversary places density $1/\alpha$ in the tail above VaR." />
+
+<NumericExercise id="cvar-diez-puntos" title="CVaR by hand" difficulty={1} question="Ten equally likely points have losses $0, 0, 0, 0, 0, 0, 0, 0, 1, 3$. Calculate $\text{CVaR}_{0.2}$." answer={2} hints={[String.raw`The adversary can multiply each point’s probability by at most $1/\alpha = 5$, and its distribution must sum to 1.`, String.raw`Or use the Rockafellar–Uryasev formula and try $\eta$ at sample values.`]} solution="Each point has weight $0.1$ and the adversary can increase it to $0.5$: it concentrates all mass on the two highest-loss points, $0.5 \cdot 1 + 0.5 \cdot 3 = 2$. With the dual formula, $\eta = 1$ gives $1 + (0 + 2 \cdot 0.1)/0.2 = 1 + 1 = 2$, whereas $\eta = 0$ gives $0 + 0.4/0.2 = 2$ too (the infimum is attained throughout $[0, 1]$, because the $0.8$ quantile is not unique) and $\eta = 3$ gives $3$. The mean is $0.4$." commonMistakes={{ "3": String.raw`That is the worst loss, the limit as $\alpha \to 0$. With $\alpha = 0.2$ the worst subpopulation has two points, not one.`, "0.4": String.raw`That is the mean, CVaR with $\alpha = 1$.`, "1": "That is VaR (the quantile where the tail begins), not the tail mean." }} />
+
+<NumericExercise id="chi2-cuatro-puntos" title="The χ² ball with four losses" difficulty={2} question="Four equally likely points have losses $1, 2, 3, 6$. Calculate the worst case $\sup \frac14\sum_i w_i\ell_i$ over the ball $\{w \ge 0 : \bar w = 1,\ \frac14\sum_i \frac12(w_i - 1)^2 \le 1/8\}$." answer={3.9354143466934854} rtol={1e-4} hints={["First check whether the variance formula is exact: would any optimal weight be negative?", "The standard deviation uses $1/n$, not $1/(n - 1)$."]} solution="$\bar\ell = 3$ and $s^2 = \frac14(4 + 1 + 0 + 9) = 3.5$, so $s = 1.8708$. The threshold is $r^* = s^2/(2(\bar\ell - \ell_{\min})^2) = 3.5/8 = 0.4375 > 1/8$: no weight vanishes and the formula is exact. The worst case equals $3 + \sqrt{2 \cdot 1/8}\cdot 1.8708 = 3 + 0.5 \cdot 1.8708 = 3.9354$, with weights $w = 1 + 0.5(\ell - 3)/1.8708 = (0.47, 0.73, 1, 1.80)$." commonMistakes={{ "4.0801234497": String.raw`You used standard deviation with $n - 1$ ($\sqrt{14/3} = 2.160$). In the ball, divergence and inner product are averaged with $1/n$.`, "3.6614378278": String.raw`You used $\sqrt{r}$ instead of $\sqrt{2r}$: divergence includes the factor $\tfrac12$.`, "6": "That is the sample maximum, the limit for a huge radius. With $r = 1/8$ the adversary only tilts weights slightly." }} />
+
+<Quiz id="dro-soporte" title="What the ball cannot see" difficulty={2} question="You train a skin-lesion classifier with DRO over a large-radius KL ball around the empirical distribution. All images are from dermatoscopes made by two manufacturers. Phone photos absent from the data appear at deployment. What does training guarantee about them?" options={["Nothing: the KL ball contains only distributions absolutely continuous with respect to the empirical one, which only reweights training images.", "A radius-dependent bound: if KL between phone photos and training data is below the radius, risk is controlled.", "The same as for any subpopulation: DRO protects against all with sufficient mass.", String.raw`Simply replace KL with $\chi^2$, which is larger and therefore covers more distributions.`]} answer={0} optionNotes={["Correct. KL from the phone-photo distribution to the empirical distribution is infinite, so no ball of any radius contains it. DRO protects against reweightings of what was seen.", "KL from a new continuous distribution to an empirical one with $n$ points is infinite: the condition never holds.", "Only against subpopulations of training data. Phone photos are not a subpopulation of those data.", String.raw`$\chi^2$ has the same problem: $D_{\chi^2}(Q \,\|\, P) = \infty$ if $Q$ is not absolutely continuous with respect to $P$. Moving mass requires a transport cost (Wasserstein).`]} explanation="$f$-divergence balls with $f(t)/t \to \infty$ (KL, $\chi^2$, CVaR) are reweightings. They usefully protect against underrepresented subpopulations and heavy loss tails, not new domains." />
+
+<Quiz id="group-dro-interpola" title="Group DRO that does nothing" difficulty={2} question="You train a ResNet50 on Waterbirds with group DRO and standard regularization for 300 epochs. The worst test group is nearly the same as with ERM. What explains this and what do you change?" options={[String.raw`The exponentiated-gradient rate $\eta_q$ is too small: raise it so $q$ concentrates on the minority.`, String.raw`The model interpolates: with zero training error in all groups, worst-group and mean training objectives have the same minimizers and failure is in generalization. Increase regularization (much larger $\ell_2$ or early stopping) until the model no longer interpolates.`, "Group DRO only works with linear models; deep networks require IRM.", "Minority-group test data are missing: worst group is a noisy estimate and the difference is insignificant."]} answer={1} optionNotes={[String.raw`With nearly zero training losses in every group, $q$ barely changes regardless of $\eta_q$, and even if concentrated, an already-fitted group’s gradient is nearly zero.`, String.raw`Correct. This is Sagawa et al.’s central finding: with strong $\ell_2$, worst test group rises from $21.3\,\%$ (ERM) to $84.6\,\%$ (group DRO), and with early stopping from $6.7$ to $86.0\,\%$.`, "Sagawa et al. apply it successfully to ResNet50 and BERT with sufficient regularization; IRM does not improve ERM in DomainBed or WILDS.", "The smallest Waterbirds group has 56 training examples, but the effect is large and systematic, not noise: the model interpolates all groups."]} explanation="Regularization is not needed for mean risk but is needed for worst-group risk: it transfers group DRO’s training benefit to test." />
+
+<NumericExercise id="irmv1-penalizacion" title="The IRMv1 penalty at a point" difficulty={2} question="In Arjovsky et al.’s example 1 with $\sigma^2 = 10$, calculate the environment’s IRMv1 penalty, $G(\alpha)^2$ with $G(\alpha) = \frac{\dd}{\dd w}R(w\alpha)\big|_{w = 1}$, at $\alpha = (0.5, 0.5)$." answer={20.25} rtol={1e-6} hints={[String.raw`$R(w\alpha) = 2\sigma^2 - 2w\,\alpha\T\vb{c} + w^2\alpha\T\mat{\Sigma}\alpha$.`, String.raw`$\mat{\Sigma} = \begin{bmatrix}10 & 10 \\ 10 & 21\end{bmatrix}$ and $\vb{c} = (10, 20)$.`]} solution="$G(\alpha) = 2(\alpha\T\mat{\Sigma}\alpha - \alpha\T\vb{c})$. With $\alpha = (0.5, 0.5)$: $\alpha\T\mat{\Sigma}\alpha = 0.25(10 + 2\cdot 10 + 21) = 12.75$ and $\alpha\T\vb{c} = 5 + 10 = 15$, so $G = 2(12.75 - 15) = -4.5$ and the penalty equals $20.25$. The negative sign says increasing the scale of $\alpha$ would reduce risk in this environment: the fixed classifier $w = 1$ is not optimal." commonMistakes={{ "-4.5": "That is $G$; the penalty is its square.", "5.0625": String.raw`You omitted the derivative’s factor 2: $G = 2(\alpha\T\mat{\Sigma}\alpha - \alpha\T\vb{c}) = -4.5$, not $\alpha\T\mat{\Sigma}\alpha - \alpha\T\vb{c} = -2.25$.`, "25": String.raw`You used $\Sigma_{22} = 2\sigma^2 = 20$ and omitted the $+1$: $X_2 = Y + \Normal(0, 1)$ has variance $2\sigma^2 + 1 = 21$.` }} />
+
+<Quiz id="rosenfeld-no-lineal" title="When IRM fails in the nonlinear regime" difficulty={3} question="According to Rosenfeld, Ravikumar, and Risteski (2021), when can IRM fail in the nonlinear regime?" options={[String.raw`Only when there are few training environments ($E \le d_e$); with more environments than spurious dimensions it recovers the invariant predictor, as in the linear case.`, "Only with little data per environment: with infinite data, the IRMv1 penalty vanishes only at the invariant predictor.", "When the test environment is far enough from training environments, even with many environments and near-zero penalty: a near-optimal objective solution matches the invariant predictor on almost all training data and ERM on almost all test data.", "Only when training environments are identical, because then the penalty adds no information."]} answer={2} optionNotes={["That threshold is the linear result (theorem 5.1). In the nonlinear case they construct the counterexample for any number of environments.", "The analysis is population-level: failure is due not to estimation but to the penalty constraining behavior only near training data.", "Correct (theorem 6.1). That solution’s penalty is exponentially small in $d_e$, and if spurious correlation reverses in test its accuracy is nearly 0. The only escape is for training environments to cover test environments, when ERM or DRO would work too.", "With identical environments IRM trivially reduces to ERM, but Rosenfeld et al.’s result is much stronger: it fails with many distinct environments."]} explanation="Training-environment invariance does not imply invariance elsewhere when representation is arbitrary: a network can be invariant exactly where data exist and use the shortcut everywhere else." />
+
+<Quiz id="domainbed-seleccion" title="The detail that decides DomainBed" difficulty={2} question="Gulrajani and Lopez-Paz find well-tuned ERM matches almost all domain-generalization methods. Which protocol detail is decisive for this conclusion?" options={["All methods use the same architecture, so differences between algorithms disappear.", String.raw`Each algorithm must include its own model-selection criterion without access to the test domain; with training-domain validation IRM gets $10.1\,\%$ in the Colored MNIST test environment and only with oracle selection reaches $65.2\,\%$.`, "Seven datasets are averaged, so improvements on one are diluted.", "They use strong augmentation, which alone solves domain shifts."]} answer={1} optionNotes={["Common architecture is necessary for comparison but does not explain the result: with the same network and oracle selection, IRM clearly beats ERM on Colored MNIST.", "Correct. Training data contain no signal favoring the invariant solution, so a criterion looking only at them chooses the color-using model. The authors consider an algorithm incomplete without a model-selection strategy.", "The conclusion holds dataset by dataset: no method improves ERM by more than one point on average, and the per-dataset table has no consistent winners.", "Strong augmentation is one reason their ERM exceeds published results, but it applies equally to all methods and does not explain why others fail to improve it."]} explanation="Choosing hyperparameters by looking at the target is training with the target. Any OOD generalization result must declare how the model was chosen." />
+
+<Quiz id="robustez-efectiva" title="Robust or merely better?" difficulty={2} question="A new method increases a model’s CIFAR-10 test accuracy from $70\,\%$ to $80\,\%$ and CIFAR-10.1 accuracy from $56\,\%$ to $66\,\%$ (2000 images). Baseline CNNs follow the probit line $\Phi^{-1}(\text{acc}_{10.1}) = -0.28 + 0.83\,\Phi^{-1}(\text{acc}_{10})$. Another method raises the same model to $72\,\%$ on CIFAR-10 and $63\,\%$ on CIFAR-10.1. What do you conclude?" options={["The first provides more robustness: it gains 10 OOD points and the second only 7.", "Neither provides effective robustness: both lie within one point of the line.", "They cannot be compared without evaluating both methods on CIFAR-10-C.", "The first lies on the line (which predicts 66.2%) and its OOD improvement is explained by its in-distribution improvement; the second lies about 5 points above (prediction 58.2%) and alone has effective robustness."]} answer={3} optionNotes={["Raw OOD improvement does not measure robustness: any better in-distribution model improves outside in the proportion set by the line. The first gains 10 points inside and outside, as the line predicts.", String.raw`For the second, $\Phi^{-1}(0.72) = 0.583$, $-0.28 + 0.83 \cdot 0.583 = 0.204$ and $\Phi(0.204) = 0.581$: the line predicts $58\,\%$ and it achieves $63\,\%$. Five points is about four or five times the standard error of $60\,\%$ accuracy on 2000 images, $1.1$ points.`, "Effective robustness is measured against the shift of interest; for CIFAR-10.1 its line suffices.", String.raw`Correct. $\Phi(-0.28 + 0.83\,\Phi^{-1}(0.8)) = \Phi(0.419) = 0.662$ and $\Phi(-0.28 + 0.83\,\Phi^{-1}(0.72)) = \Phi(0.204) = 0.581$. The first is a better model; the second is more robust.`]} explanation="Comparing raw OOD accuracies rewards any in-distribution improvement. The useful question is whether the model lies above its population line: that is Taori et al.’s effective robustness." />
+
+<CodeExercise id="group-dro-step" title="A stable group DRO step" difficulty={2} prompt="Implement `group_dro_step(losses_by_group, q, eta_q)`, taking mean losses for each group in the current batch (an array of length $m$, with `np.nan` for absent groups), current weights `q` (positive, summing to 1), and rate `eta_q`, and returning `(q_nuevo, perdida)` (new weights, loss): weights after an exponentiated-gradient step, $q_g \leftarrow q_g e^{\eta_q L_g}/\sum_{g'}q_{g'}e^{\eta_q L_{g'}}$, and weighted loss $\sum_g q^{\text{nuevo}}_g L_g$ over present groups, which is backpropagated. Absent groups are not updated (their $L_g$ counts as 0 in the exponent). Compute stably: losses in the thousands with $\eta_q = 1$ must not produce `nan` or `inf`." starter={`import numpy as np
+
+def group_dro_step(losses_by_group, q, eta_q):
+    """Un paso de gradiente exponenciado sobre q. Devuelve (q_nuevo, pérdida ponderada)."""
+    L = np.asarray(losses_by_group, dtype=float)
+    q = np.asarray(q, dtype=float)
+    # tu código: actualiza q en espacio logarítmico, normaliza y pondera las pérdidas presentes
+    return q, float(np.nanmean(L))`} tests={`import numpy as np
+
+def test_normaliza():
+    "q_nuevo es una distribución de probabilidad de la misma forma"
+    q, _ = group_dro_step([0.3, 1.2, 0.7, 0.1], [0.25, 0.25, 0.25, 0.25], 0.5)
+    q = np.asarray(q)
+    assert q.shape == (4,), f"forma {q.shape}"
+    assert np.all(q >= 0) and abs(q.sum() - 1) < 1e-12, f"q = {q}"
+
+def test_crece_el_peor():
+    "El grupo con mayor pérdida gana peso y el de menor pérdida lo pierde"
+    q0 = np.array([0.1, 0.2, 0.3, 0.4])
+    q, _ = group_dro_step([0.3, 1.2, 0.7, 0.1], q0, 0.5)
+    assert q[1] > q0[1], f"el grupo 1 tiene la mayor pérdida y su peso no crece: {q}"
+    assert q[3] < q0[3], f"el grupo 3 tiene la menor pérdida y su peso no baja: {q}"
+
+def test_formula():
+    "Coincide con la actualización multiplicativa"
+    L = np.array([0.3, 1.2, 0.7, 0.1]); q0 = np.array([0.1, 0.2, 0.3, 0.4])
+    q, _ = group_dro_step(L, q0, 0.5)
+    ref = q0 * np.exp(0.5 * L); ref /= ref.sum()
+    assert np.allclose(q, ref, atol=1e-12), f"{q} frente a {ref}"
+
+def test_perdida_ponderada():
+    "La pérdida devuelta es la suma de q_nuevo por las pérdidas presentes"
+    L = np.array([0.3, 1.2, 0.7, 0.1])
+    q, loss = group_dro_step(L, [0.25] * 4, 0.5)
+    assert abs(loss - float(np.dot(q, L))) < 1e-12, f"{loss} frente a {np.dot(q, L)}"
+
+def test_estable():
+    "Sin desbordamientos con pérdidas enormes"
+    q, loss = group_dro_step([1000.0, 999.0, 0.0], [1 / 3] * 3, 1.0)
+    q = np.asarray(q)
+    assert np.all(np.isfinite(q)) and np.isfinite(loss), f"q = {q}, pérdida = {loss}"
+    e = np.e
+    assert np.allclose(q, [e / (e + 1), 1 / (e + 1), 0.0], atol=1e-12), f"q = {q}"
+
+def test_grupo_ausente():
+    "Un grupo sin ejemplos en el lote no se actualiza y no entra en la pérdida"
+    q0 = np.array([0.2, 0.3, 0.5])
+    q, loss = group_dro_step([1.0, np.nan, 2.0], q0, 0.4)
+    q = np.asarray(q)
+    assert np.all(np.isfinite(q)), f"q = {q}"
+    assert abs(q[1] / q[0] - (0.3 / 0.2) * np.exp(-0.4)) < 1e-12, "el cociente entre el ausente y el grupo 0 no es el esperado"
+    assert abs(loss - (q[0] * 1.0 + q[2] * 2.0)) < 1e-12, f"pérdida {loss}"`} solution={`import numpy as np
+
+def group_dro_step(losses_by_group, q, eta_q):
+    L = np.asarray(losses_by_group, dtype=float)
+    q = np.asarray(q, dtype=float)
+    present = ~np.isnan(L)
+    logq = np.log(q) + eta_q * np.where(present, L, 0.0)
+    logq -= logq.max()                      # estabilidad: el mayor exponente pasa a ser 0
+    q_new = np.exp(logq)
+    q_new /= q_new.sum()
+    loss = float(np.sum(q_new[present] * L[present]))
+    return q_new, loss`} hints={[String.raw`Work with $\log q_g + \eta_q L_g$ and subtract the maximum before exponentiating: the ratio is unchanged and the largest term is $e^0 = 1$.`, "With `np.where(np.isnan(L), 0, L)` absent groups do not move in log space; they change only through renormalization."]} />
+
+## Summary
+
+<KeyIdea>Out-of-distribution generalization minimizes worst-case risk over a set of environments and is impossible without an assumption about that set. Each method makes a different assumption: DRO assumes deployment is a nearby reweighting of data, group DRO a remix of known groups, IRM a mechanism invariant across environments, and accuracy on the line a shift resembling those already observed.</KeyIdea>
+
+- $f$-divergence DRO has a two-scalar dual. CVaR is DRO with likelihood ratio bounded by $1/\alpha$, the mean loss of the worst subpopulation of mass $\alpha$; the $\chi^2$ ball equals the mean plus $\sqrt{2r}$ standard deviations while no weight vanishes. These balls only reweight data: they do not protect outside support. Wasserstein balls move mass and connect with norm regularization and adversarial training.
+- Group DRO minimizes the worst group with exponentiated-gradient updates to group weights. In interpolating models it does nothing without strong regularization or early stopping; with it, Waterbirds’ worst group rises from $21.3\,\%$ to $84.6\,\%$. Retraining only the last layer with balanced data achieves comparable results.
+- Spurious correlations are learned because they are predictive, simple, and cheap to interpolate. Diagnose them outside the training distribution with groups or environments where the correlation breaks.
+- ICP has coverage guarantees with observed variables. IRMv1 relaxes IRM with a derivative penalty on a fixed classifier, which vanishes at degenerate solutions, is nonconvex, may be flat near the invariant, and is uninformative if environments resemble each other. Rosenfeld et al. prove the linear case needs more environments than spurious dimensions and the nonlinear case can fail against any distant test.
+- In DomainBed and WILDS, well-tuned ERM matches specialized methods when hyperparameters are chosen without looking at the target. For many natural shifts OOD accuracy follows a probit-scale line against in-distribution accuracy; effective robustness, distance from that line, measures whether an intervention adds something. In your lab, CIFAR-10.1 follows the line with $R^2 = 0.994$ and no intervention departs from it; noise augmentation lies far above, but only for noise.

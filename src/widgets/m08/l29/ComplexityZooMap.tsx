@@ -180,6 +180,114 @@ const NODES: Record<Id, NodeInfo> = {
   },
 };
 
+const NODES_EN: Record<Id, Pick<NodeInfo, 'name' | 'what' | 'complete' | 'known' | 'open'>> = {
+  EXP: {
+    name: 'Exponential time',
+    what: String.raw`Problems decidable in time $2^{p(n)}$ for some polynomial $p$.`,
+    complete: 'Generalized $n \\times n$ chess (Fraenkel and Lichtenstein, 1981) and go with the Japanese ko rule (Robson, 1983): games that can last exponentially many moves.',
+    known: String.raw`$\mathsf{P} \subsetneq \mathsf{EXP}$ by the time hierarchy theorem: one of the few proven separations on the map.`,
+    open: String.raw`Is $\mathsf{PSPACE} = \mathsf{EXP}$? What about $\mathsf{NP} = \mathsf{EXP}$? Neither equality has been ruled out.`,
+  },
+  PSPACE: {
+    name: 'Polynomial space',
+    what: 'Problems decidable using polynomial memory, without a time limit (which is in fact at most exponential).',
+    complete: 'TQBF (quantified Boolean formulas), generalized geography, generalized Hex and, more generally, two-player games of polynomial length.',
+    known: String.raw`$\mathsf{PSPACE} = \mathsf{NPSPACE}$ (Savitch). $\mathsf{NL} \subsetneq \mathsf{PSPACE}$ by the space hierarchy. $\mathsf{PSPACE} \subseteq \mathsf{EXP}$ via the configuration graph.`,
+    open: String.raw`Is $\mathsf{P} = \mathsf{PSPACE}$? It is unknown, although the expected answer is no.`,
+  },
+  PSP: {
+    name: 'Polynomial time with a counting oracle',
+    what: 'What can be decided in polynomial time with free queries for the number of witnesses of an NP instance.',
+    complete: 'Computing the permanent of a 0/1 matrix (Valiant, 1979), counting satisfying assignments (#SAT), or counting perfect matchings: using any one as an oracle yields the class.',
+    known: String.raw`$\mathsf{PH} \subseteq \mathsf{P}^{\#\mathsf{P}}$ (Toda's theorem, 1991): counting is at least as powerful as any fixed number of alternations. $\mathsf{P}^{\#\mathsf{P}} \subseteq \mathsf{PSPACE}$ because witnesses can be counted one by one.`,
+    open: String.raw`Is $\mathsf{P}^{\#\mathsf{P}} = \mathsf{PSPACE}$? Is the inclusion of PH strict?`,
+  },
+  PH: {
+    name: 'Polynomial hierarchy',
+    what: String.raw`The union of all levels $\Sigma_k^p$ and $\Pi_k^p$: formulas with a fixed number $k$ of quantifier alternations over polynomial-length witnesses.`,
+    complete: String.raw`None is known, and if one existed the hierarchy would collapse: a PH-complete problem would lie in some $\Sigma_k^p$, so $\mathsf{PH} = \Sigma_k^p$.`,
+    known: String.raw`$\mathsf{PH} \subseteq \mathsf{PSPACE}$ (TQBF with $k$ alternations). If $\Sigma_k^p = \Pi_k^p$ for some $k$, the hierarchy collapses to that level.`,
+    open: 'Is it infinite? It is believed to be: each level would be strictly larger than the preceding one.',
+  },
+  S2: {
+    name: 'Second existential level',
+    what: String.raw`$x \in L \iff \exists y\, \forall z\; V(x, y, z)$, with polynomial-length $y, z$ and polynomial-time $V$. It equals $\mathsf{NP}^{\mathsf{NP}}$.`,
+    complete: String.raw`$\exists\forall$-SAT. A natural example is MIN-DNF: does this DNF have an equivalent DNF with $\le k$ terms? (Umans, 2001).`,
+    known: String.raw`$\mathsf{NP} \cup \mathsf{coNP} \subseteq \Sigma_2^p$. $\mathsf{BPP} \subseteq \Sigma_2^p \cap \Pi_2^p$ (Sipser, Gács and Lautemann, 1983).`,
+    open: String.raw`Is $\Sigma_2^p = \mathsf{NP}$? If $\mathsf{NP} \subseteq \mathsf{P/poly}$, the whole hierarchy collapses to $\Sigma_2^p$ (Karp and Lipton).`,
+  },
+  P2: {
+    name: 'Second universal level',
+    what: String.raw`$x \in L \iff \forall y\, \exists z\; V(x, y, z)$: the complement of $\Sigma_2^p$, equal to $\mathsf{coNP}^{\mathsf{NP}}$.`,
+    complete: String.raw`$\forall\exists$-SAT: for every assignment of some variables, is there an assignment of the others that satisfies the formula?`,
+    known: String.raw`$\mathsf{NP} \cup \mathsf{coNP} \cup \mathsf{BPP} \subseteq \Pi_2^p$.`,
+    open: String.raw`Is $\Sigma_2^p = \Pi_2^p$? This would be equivalent to PH collapsing to its second level.`,
+  },
+  NP: {
+    name: 'Nondeterministic polynomial time',
+    what: 'Problems whose yes instances have a short certificate verifiable in polynomial time.',
+    complete: 'SAT and the thousands of problems reducible to it: clique, 3-coloring, Hamiltonian cycle and subset sum.',
+    known: String.raw`$\mathsf{RP} \subseteq \mathsf{NP}$: a random seed leading to acceptance is a certificate.`,
+    open: String.raw`Is $\mathsf{P} = \mathsf{NP}$? Is $\mathsf{NP} = \mathsf{coNP}$? Is BPP contained in NP? These remain unknown.`,
+  },
+  BPP: {
+    name: 'Randomized with bounded error',
+    what: String.raw`Randomized polynomial-time algorithms correct with probability $\ge 2/3$ on every input (two-sided error).`,
+    complete: 'None is known: it is a semantic class (the bounded-error promise cannot be checked by inspecting the machine).',
+    known: String.raw`$\mathsf{BPP} \subseteq \Sigma_2^p \cap \Pi_2^p$ and $\mathsf{BPP} \subseteq \mathsf{P/poly}$ (Adleman). It is closed under complement.`,
+    open: String.raw`$\mathsf{BPP} = \mathsf{P}$ is conjectured; exponential circuit lower bounds imply it (Impagliazzo and Wigderson, 1997). Even $\mathsf{BPP} \subseteq \mathsf{NP}$ is unknown.`,
+  },
+  coNP: {
+    name: 'Complements of NP',
+    what: 'Problems whose no instances have short certificates: their yes instances are universal statements.',
+    complete: 'TAUT: is this formula a tautology? Equivalently, is its negation unsatisfiable?',
+    known: String.raw`$\mathsf{coRP} \subseteq \mathsf{coNP}$.`,
+    open: String.raw`Is $\mathsf{NP} = \mathsf{coNP}$? If so, PH would collapse to NP.`,
+  },
+  RP: {
+    name: 'Randomized with one-sided error',
+    what: String.raw`For a no instance the algorithm never accepts; for a yes instance it accepts with probability $\ge 1/2$.`,
+    complete: 'None is known. Example: is the polynomial computed by this arithmetic circuit nonzero? (Schwartz-Zippel).',
+    known: String.raw`$\mathsf{RP} \subseteq \mathsf{NP} \cap \mathsf{BPP}$.`,
+    open: String.raw`Is $\mathsf{RP} = \mathsf{P}$? Derandomizing polynomial identity testing would imply circuit lower bounds (Kabanets and Impagliazzo, 2004).`,
+  },
+  coRP: {
+    name: 'Complements of RP',
+    what: String.raw`For a yes instance the algorithm always accepts; for a no instance it rejects with probability $\ge 1/2$.`,
+    complete: 'None is known. Examples include polynomial identity testing (is this polynomial zero?) and, until 2002, primality with Miller-Rabin.',
+    known: String.raw`$\mathsf{coRP} \subseteq \mathsf{coNP} \cap \mathsf{BPP}$.`,
+    open: String.raw`Is $\mathsf{coRP} = \mathsf{P}$? Primality turned out to lie in P (Agrawal, Kayal and Saxena, 2002).`,
+  },
+  ZPP: {
+    name: 'Las Vegas in expected polynomial time',
+    what: 'Randomized algorithms that never err and have polynomial expected running time on every input.',
+    complete: 'None is known. Primality was in this class (Adleman and Huang, 1992) before it was shown to be in P.',
+    known: String.raw`$\mathsf{ZPP} = \mathsf{RP} \cap \mathsf{coRP}$: you will prove this in the exercises.`,
+    open: String.raw`Is $\mathsf{ZPP} = \mathsf{P}$?`,
+  },
+  P: {
+    name: 'Polynomial time',
+    what: String.raw`Problems decidable in time $\bigO(n^c)$ by a deterministic machine.`,
+    complete: 'Under logarithmic-space reductions: Boolean circuit evaluation (CVP) and linear programming. These are “inherently sequential” problems.',
+    known: String.raw`$\mathsf{NL} \subseteq \mathsf{P}$ via the configuration graph. $\mathsf{P} \subsetneq \mathsf{EXP}$ by the time hierarchy.`,
+    open: String.raw`Is $\mathsf{P} = \mathsf{NP}$? Is $\mathsf{P} = \mathsf{PSPACE}$? Is $\mathsf{L} = \mathsf{P}$? None is settled.`,
+  },
+  NL: {
+    name: 'Nondeterministic logarithmic space',
+    what: String.raw`Problems decidable by a nondeterministic machine with $\bigO(\log n)$ work cells (the input is read-only).`,
+    complete: 'Directed graph reachability (PATH) and 2-SAT, under logarithmic-space reductions.',
+    known: String.raw`$\mathsf{NL} \subseteq \mathsf{SPACE}(\log^2 n)$ (Savitch) and $\mathsf{NL} = \mathsf{coNL}$ (Immerman and Szelepcsényi).`,
+    open: String.raw`Is $\mathsf{L} = \mathsf{NL}$? This is equivalent to solving directed reachability in deterministic logarithmic space.`,
+  },
+  L: {
+    name: 'Logarithmic space',
+    what: String.raw`Problems decidable with a constant number of pointers into the input: $\bigO(\log n)$ bits of working memory.`,
+    complete: 'A celebrated example is undirected graph reachability (Reingold, 2005), previously known to be solvable only with randomness.',
+    known: String.raw`$\mathsf{L} \subseteq \mathsf{NL}$. $\mathsf{L} \subsetneq \mathsf{PSPACE}$ by the space hierarchy.`,
+    open: String.raw`Is $\mathsf{L} = \mathsf{NL}$? Is $\mathsf{L} = \mathsf{P}$?`,
+  },
+};
+
 // arista [a, b]: a ⊆ b (demostrado)
 const EDGES: Array<[Id, Id]> = [
   ['L', 'NL'],
@@ -226,6 +334,13 @@ const GROUPS: Record<Assume, { members: Id[]; label: string; text: string } | nu
     label: 'P = PSPACE',
     text: 'Colapsaría todo lo que hay entre P y PSPACE, contar incluido. Y obligaría a que $\\mathsf{L} \\neq \\mathsf{P}$, porque $\\mathsf{L} \\subsetneq \\mathsf{PSPACE}$: alguna de las dos inclusiones de abajo tendría que ser estricta.',
   },
+};
+
+const GROUP_TEXT_EN: Record<Exclude<Assume, 'none'>, string> = {
+  bpp: String.raw`A widely believed conjecture: it follows if some problem in $\mathsf{E} = \mathsf{TIME}(2^{\bigO(n)})$ requires circuits of size $2^{\Omega(n)}$. All bounded-error randomness could be removed at polynomial cost. NP and coNP do not move.`,
+  npconp: String.raw`If both yes and no instances had short certificates, the second quantifier could be absorbed into the first: $\Sigma_2^p = \mathsf{NP}$ and, by induction, the whole hierarchy collapses to its first level.`,
+  pnp: String.raw`If $\mathsf{P} = \mathsf{NP}$, each quantifier can be eliminated by the polynomial algorithm: $\Sigma_2^p = \mathsf{NP}^{\mathsf{NP}} = \mathsf{NP}^{\mathsf{P}} = \mathsf{P}$, and so on at every level. BPP also collapses, because it lies in $\Sigma_2^p$. EXP remains separate: $\mathsf{P} \neq \mathsf{EXP}$ is proven.`,
+  ppspace: String.raw`Everything between P and PSPACE would collapse, including counting. It would also imply $\mathsf{L} \neq \mathsf{P}$, because $\mathsf{L} \subsetneq \mathsf{PSPACE}$: at least one of the two inclusions below would have to be strict.`,
 };
 
 const IDS = Object.keys(NODES) as Id[];
@@ -292,7 +407,8 @@ function useMorph(target: Record<Id, [number, number]>, key: string): Record<Id,
   return disp;
 }
 
-export default function ComplexityZooMap() {
+export default function ComplexityZooMap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [assume, setAssume] = useState<Assume>('none');
   const [sel, setSel] = useState<Id>('NP');
   const [seps, setSeps] = useState(true);
@@ -387,8 +503,8 @@ export default function ComplexityZooMap() {
         </g>,
       );
     };
-    arc('P', 'EXP', 1, 'jerarquía de tiempo', 0.5, 'pexp');
-    arc('NL', 'PSPACE', -1, 'jerarquía de espacio', 0.3, 'nlpspace');
+    arc('P', 'EXP', 1, en ? 'time hierarchy' : 'jerarquía de tiempo', 0.5, 'pexp');
+    arc('NL', 'PSPACE', -1, en ? 'space hierarchy' : 'jerarquía de espacio', 0.3, 'nlpspace');
   }
 
   const nodeEl = (id: Id) => {
@@ -407,7 +523,7 @@ export default function ComplexityZooMap() {
         style={{ cursor: 'pointer' }}
         role="button"
         tabIndex={hidden ? -1 : 0}
-        aria-label={`Clase ${n.label}${n.sup ? ' con ' + n.sup : ''}: ${n.name}`}
+        aria-label={`${en ? 'Class' : 'Clase'} ${n.label}${n.sup ? (en ? ' with ' : ' con ') + n.sup : ''}: ${en ? NODES_EN[id].name : n.name}`}
         aria-pressed={isSel}
         onClick={() => setSel(id)}
         onKeyDown={(e) => {
@@ -452,7 +568,7 @@ export default function ComplexityZooMap() {
         style={{ cursor: 'pointer', transition: 'opacity 250ms' }}
         role="button"
         tabIndex={settled ? 0 : -1}
-        aria-label={`Clases fusionadas: ${label}`}
+        aria-label={`${en ? 'Merged classes' : 'Clases fusionadas'}: ${label}`}
         onClick={() => setSel(group.members[0])}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -469,7 +585,7 @@ export default function ComplexityZooMap() {
     );
   };
 
-  const info = NODES[sel];
+  const info = en ? { ...NODES[sel], ...NODES_EN[sel] } : NODES[sel];
   const distinct = IDS.length - (group ? group.members.length - 1 : 0);
   const nameOf = (id: Id) => PLAIN[id] ?? NODES[id].label;
   const texOf = (id: Id) => TEXNAME[id] ?? NODES[id].label;
@@ -487,7 +603,7 @@ export default function ComplexityZooMap() {
   };
   const upItems = itemsOf(up);
   const downItems = itemsOf(down);
-  const listOf = (items: string[]) => (items.length ? items.join(', ') : 'ninguna en el mapa');
+  const listOf = (items: string[]) => (items.length ? items.join(', ') : en ? 'none on the map' : 'ninguna en el mapa');
   const selTitle = inGroup(sel) && group ? group.label : nameOf(sel);
   const selTex = !(inGroup(sel) && group) && TEXNAME[sel] ? TEXNAME[sel]!.slice(1, -1) : null;
 
@@ -499,41 +615,42 @@ export default function ComplexityZooMap() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa una clase para ver qué la contiene, qué contiene y qué falta por saber. Cambia el supuesto para ver qué colapsa."
+      hint={en ? 'Select a class to see what contains it, what it contains, and what remains unknown. Change the assumption to see what collapses.' : 'Pulsa una clase para ver qué la contiene, qué contiene y qué falta por saber. Cambia el supuesto para ver qué colapsa.'}
       controls={
         <>
           <Segmented<Assume>
-            label="Supuesto"
+            label={en ? 'Assumption' : 'Supuesto'}
             value={assume}
             onChange={setAssume}
             options={[
-              { value: 'none', label: 'Solo lo demostrado' },
+              { value: 'none', label: en ? 'Only proven results' : 'Solo lo demostrado' },
               { value: 'bpp', label: 'BPP = P' },
               { value: 'npconp', label: 'NP = coNP' },
               { value: 'pnp', label: 'P = NP' },
               { value: 'ppspace', label: 'P = PSPACE' },
             ]}
           />
-          <Toggle label="Separaciones demostradas" checked={seps} onChange={setSeps} color={VIZ(8)} />
+          <Toggle label={en ? 'Proven separations' : 'Separaciones demostradas'} checked={seps} onChange={setSeps} color={VIZ(8)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Clase seleccionada" value={selTex ?? selTitle} tex={!!selTex} color={VIZ(5)} emphasis />
-          <Readout label="Clases que la contienen" value={String(upItems.length)} color={VIZ(1)} />
-          <Readout label="Clases que contiene" value={String(downItems.length)} color={VIZ(3)} />
-          <Readout label="Clases distintas en el mapa" value={`${distinct} de ${IDS.length}`} />
+          <Readout label={en ? 'Selected class' : 'Clase seleccionada'} value={selTex ?? selTitle} tex={!!selTex} color={VIZ(5)} emphasis />
+          <Readout label={en ? 'Classes containing it' : 'Clases que la contienen'} value={String(upItems.length)} color={VIZ(1)} />
+          <Readout label={en ? 'Classes it contains' : 'Clases que contiene'} value={String(downItems.length)} color={VIZ(3)} />
+          <Readout label={en ? 'Distinct classes on the map' : 'Clases distintas en el mapa'} value={`${distinct} ${en ? 'of' : 'de'} ${IDS.length}`} />
           {group && (
             <Callout tone="warn">
-              <RichText text={group.text} />
+              <RichText text={en && assume !== 'none' ? GROUP_TEXT_EN[assume] : group.text} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Diagrama de inclusiones entre clases de complejidad, de las más pequeñas (abajo) a las más grandes (arriba)" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Diagram of complexity-class inclusions, from smallest at the bottom to largest at the top' : 'Diagrama de inclusiones entre clases de complejidad, de las más pequeñas (abajo) a las más grandes (arriba)'} style={{ display: 'block', maxWidth: '100%' }}>
           {sepArcs}
           {edges}
           {IDS.map(nodeEl)}
@@ -541,10 +658,10 @@ export default function ComplexityZooMap() {
         </svg>
         <Legend
           items={[
-            { label: 'clase seleccionada', color: VIZ(5), kind: 'dot' },
-            { label: 'la contienen', color: VIZ(1), kind: 'line' },
-            { label: 'contenidas en ella', color: VIZ(3), kind: 'line' },
-            { label: 'inclusión estricta demostrada', color: VIZ(8), kind: 'dash' },
+            { label: en ? 'selected class' : 'clase seleccionada', color: VIZ(5), kind: 'dot' },
+            { label: en ? 'contain it' : 'la contienen', color: VIZ(1), kind: 'line' },
+            { label: en ? 'contained in it' : 'contenidas en ella', color: VIZ(3), kind: 'line' },
+            { label: en ? 'proven strict inclusion' : 'inclusión estricta demostrada', color: VIZ(8), kind: 'dash' },
           ]}
         />
         <div
@@ -566,21 +683,21 @@ export default function ComplexityZooMap() {
             <RichText text={info.what} />
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <span style={{ fontWeight: 650, color: VIZ(1) }}>La contienen: </span>
+            <span style={{ fontWeight: 650, color: VIZ(1) }}>{en ? 'Contained in: ' : 'La contienen: '}</span>
             <RichText text={listOf(upItems)} />
-            <span style={{ fontWeight: 650, color: VIZ(3) }}>{' '}· Contiene a: </span>
+            <span style={{ fontWeight: 650, color: VIZ(3) }}>{en ? ' · Contains: ' : ' · Contiene a: '}</span>
             <RichText text={listOf(downItems)} />
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <span style={{ fontWeight: 650, color: 'var(--ink)' }}>Problema representativo. </span>
+            <span style={{ fontWeight: 650, color: 'var(--ink)' }}>{en ? 'Representative problem. ' : 'Problema representativo. '}</span>
             <RichText text={info.complete} />
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <span style={{ fontWeight: 650, color: 'var(--ink)' }}>Demostrado. </span>
+            <span style={{ fontWeight: 650, color: 'var(--ink)' }}>{en ? 'Proven. ' : 'Demostrado. '}</span>
             <RichText text={info.known} />
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <span style={{ fontWeight: 650, color: 'var(--ink)' }}>Abierto. </span>
+            <span style={{ fontWeight: 650, color: 'var(--ink)' }}>{en ? 'Open. ' : 'Abierto. '}</span>
             <RichText text={info.open} />
           </div>
         </div>

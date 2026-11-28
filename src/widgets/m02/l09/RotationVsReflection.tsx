@@ -23,6 +23,8 @@ import {
   type LegendItem,
 } from '@/widgets/kit';
 import { HAND, UNIT_CIRCLE, tx, useElementWidth } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Rotar o reflejar.
@@ -86,7 +88,9 @@ function ArcArrow({ r, a0, a1, color, width = 1.5 }: { r: number; a0: number; a1
  * Interactivo de m02-l09: rotaciones y reflexiones del plano aplicadas a una mano, el signo del determinante,
  * el camino imposible de I a una reflexión y la composición de dos reflexiones.
  */
-export default function RotationVsReflection() {
+export default function RotationVsReflection({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [mode, setMode] = useState<'one' | 'two'>('one');
   const [kind, setKind] = useState<'rot' | 'ref'>('ref');
   const [theta, setTheta] = useState(100);
@@ -159,34 +163,35 @@ export default function RotationVsReflection() {
   })();
 
   const legend: LegendItem[] = [
-    { label: 'mano original', color: 'var(--ink-3)', kind: 'line' },
-    ...(mode === 'two' ? [{ label: 'tras el espejo 1', color: 'var(--viz-8)', kind: 'dash' as const }] : []),
-    { label: mode === 'two' ? 'tras los dos espejos' : 'mano transformada', color: 'var(--viz-1)', kind: 'area' },
+    { label: english ? 'original hand' : 'mano original', color: 'var(--ink-3)', kind: 'line' },
+    ...(mode === 'two' ? [{ label: english ? 'after mirror 1' : 'tras el espejo 1', color: 'var(--viz-8)', kind: 'dash' as const }] : []),
+    { label: mode === 'two' ? (english ? 'after both mirrors' : 'tras los dos espejos') : (english ? 'transformed hand' : 'mano transformada'), color: 'var(--viz-1)', kind: 'area' },
     { label: '$\\mat{Q}\\vb{e}_1$', color: ROLE.e1, kind: 'arrow' },
     { label: '$\\mat{Q}\\vb{e}_2$', color: ROLE.e2, kind: 'arrow' },
-    ...((mode === 'one' && kind === 'ref') || mode === 'two' ? [{ label: mode === 'two' ? 'espejos 1 y 2' : 'espejo', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+    ...((mode === 'one' && kind === 'ref') || mode === 'two' ? [{ label: mode === 'two' ? (english ? 'mirrors 1 and 2' : 'espejos 1 y 2') : (english ? 'mirror' : 'espejo'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
   ];
 
   let callout: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (midCollapse) callout = { tone: 'warn', text: 'A mitad del camino $\\det = 0$: la mano se aplasta sobre el espejo. De $\\mat{I}$ a una reflexión no se llega girando.' };
+  if (midCollapse) callout = { tone: 'warn', text: english ? 'Halfway along the path $\\det = 0$: the hand collapses onto the mirror. A reflection cannot be reached from $\\mat{I}$ by rotating.' : 'A mitad del camino $\\det = 0$: la mano se aplasta sobre el espejo. De $\\mat{I}$ a una reflexión no se llega girando.' };
   else if (animating && mode === 'one' && kind === 'ref')
-    callout = { tone: 'info', text: 'Camino recto $(1 - t)\\mat{I} + t\\mat{F}$: las matrices intermedias no son ortogonales y el determinante pasa de $1$ a $-1$.' };
-  else if (animating) callout = { tone: 'good', text: 'Camino por rotaciones $\\mat{R}_{t\\theta}$: todas ortogonales, con $\\det = 1$ en todo momento.' };
+    callout = { tone: 'info', text: english ? 'Straight path $(1 - t)\\mat{I} + t\\mat{F}$: intermediate matrices are not orthogonal and the determinant goes from $1$ to $-1$.' : 'Camino recto $(1 - t)\\mat{I} + t\\mat{F}$: las matrices intermedias no son ortogonales y el determinante pasa de $1$ a $-1$.' };
+  else if (animating) callout = { tone: 'good', text: english ? 'Rotation path $\\mat{R}_{t\\theta}$: all are orthogonal, with $\\det = 1$ throughout.' : 'Camino por rotaciones $\\mat{R}_{t\\theta}$: todas ortogonales, con $\\det = 1$ en todo momento.' };
   else if (mode === 'two')
-    callout = { tone: 'info', text: `Dos reflexiones componen una rotación de ángulo $2(\\beta - \\alpha) = ${wrapDeg(rotAngle)}°$: el doble del ángulo entre los espejos. La mano vuelve a ser derecha.` };
-  else if (kind === 'rot') callout = { tone: 'good', text: '$\\mat{Q}\\vb{e}_2$ va $90°$ por delante de $\\mat{Q}\\vb{e}_1$, como $\\vb{e}_2$ respecto a $\\vb{e}_1$: se conserva la orientación.' };
-  else callout = { tone: 'info', text: '$\\mat{Q}\\vb{e}_2$ va $90°$ por detrás de $\\mat{Q}\\vb{e}_1$: la orientación se invierte y la mano derecha sale izquierda. Ningún giro del plano la devuelve a su forma.' };
+    callout = { tone: 'info', text: english ? `Two reflections compose a rotation through $2(\\beta - \\alpha) = ${wrapDeg(rotAngle)}°$: twice the angle between mirrors. The hand is right-handed again.` : `Dos reflexiones componen una rotación de ángulo $2(\\beta - \\alpha) = ${wrapDeg(rotAngle)}°$: el doble del ángulo entre los espejos. La mano vuelve a ser derecha.` };
+  else if (kind === 'rot') callout = { tone: 'good', text: english ? '$\\mat{Q}\\vb{e}_2$ is $90°$ ahead of $\\mat{Q}\\vb{e}_1$, like $\\vb{e}_2$ relative to $\\vb{e}_1$: orientation is preserved.' : '$\\mat{Q}\\vb{e}_2$ va $90°$ por delante de $\\mat{Q}\\vb{e}_1$, como $\\vb{e}_2$ respecto a $\\vb{e}_1$: se conserva la orientación.' };
+  else callout = { tone: 'info', text: english ? '$\\mat{Q}\\vb{e}_2$ is $90°$ behind $\\mat{Q}\\vb{e}_1$: orientation reverses and the right hand becomes a left hand. No rotation of the plane restores its shape.' : '$\\mat{Q}\\vb{e}_2$ va $90°$ por detrás de $\\mat{Q}\\vb{e}_1$: la orientación se invierte y la mano derecha sale izquierda. Ningún giro del plano la devuelve a su forma.' };
 
   const typeText =
     mode === 'two'
-      ? `rotación de ${wrapDeg(rotAngle)}°`
+      ? `${english ? 'rotation by' : 'rotación de'} ${wrapDeg(rotAngle)}°`
       : kind === 'rot'
-        ? `rotación de ${theta}°`
-        : `reflexión (espejo a ${(theta / 2).toFixed(theta % 2 ? 1 : 0)}°)`;
+        ? `${english ? 'rotation by' : 'rotación de'} ${theta}°`
+        : `${english ? 'reflection (mirror at' : 'reflexión (espejo a'} ${(theta / 2).toFixed(theta % 2 ? 1 : 0)}°)`;
 
   return (
     <Widget
-      hint="Cambia entre rotación y reflexión, mueve el ángulo y pulsa «Animar desde I». Después prueba «Dos reflexiones»."
+      locale={locale}
+      hint={english ? 'Switch between rotation and reflection, change the angle, and click “Animate from I”. Then try “Two reflections”.' : 'Cambia entre rotación y reflexión, mueve el ángulo y pulsa «Animar desde I». Después prueba «Dos reflexiones».'}
       onReset={() => {
         setMode('one');
         setKind('ref');
@@ -197,36 +202,36 @@ export default function RotationVsReflection() {
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={english ? 'Mode' : 'Modo'}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'one', label: 'Una matriz' },
-              { value: 'two', label: 'Dos reflexiones' },
+              { value: 'one', label: english ? 'One matrix' : 'Una matriz' },
+              { value: 'two', label: english ? 'Two reflections' : 'Dos reflexiones' },
             ]}
           />
           {mode === 'one' ? (
             <>
               <Segmented
-                label="Matriz ortogonal"
+                label={english ? 'Orthogonal matrix' : 'Matriz ortogonal'}
                 value={kind}
                 onChange={setKind}
                 options={[
-                  { value: 'rot', label: 'Rotación $\\mat{R}_\\theta$' },
-                  { value: 'ref', label: 'Reflexión $\\mat{F}_\\theta$' },
+                  { value: 'rot', label: english ? 'Rotation $\\mat{R}_\\theta$' : 'Rotación $\\mat{R}_\\theta$' },
+                  { value: 'ref', label: english ? 'Reflection $\\mat{F}_\\theta$' : 'Reflexión $\\mat{F}_\\theta$' },
                 ]}
               />
-              <Slider label="Ángulo $\theta$" value={theta} min={-180} max={180} step={1} onChange={setTheta} format={(v) => `${v}°`} />
+              <Slider label={english ? 'Angle $\\theta$' : 'Ángulo $\\theta$'} value={theta} min={-180} max={180} step={1} onChange={setTheta} format={(v) => `${v}°`} />
               <div>
                 <Button onClick={play} variant="primary">
-                  Animar desde I
+                  {english ? 'Animate from I' : 'Animar desde I'}
                 </Button>
               </div>
             </>
           ) : (
             <>
-              <Slider label="Espejo 1: ángulo $\alpha$" value={alpha} min={0} max={180} step={1} onChange={setAlpha} format={(v) => `${v}°`} />
-              <Slider label="Espejo 2: ángulo $\beta$" value={beta} min={0} max={180} step={1} onChange={setBeta} format={(v) => `${v}°`} />
+              <Slider label={english ? 'Mirror 1: angle $\\alpha$' : 'Espejo 1: ángulo $\\alpha$'} value={alpha} min={0} max={180} step={1} onChange={setAlpha} format={(v) => `${v}°`} />
+              <Slider label={english ? 'Mirror 2: angle $\\beta$' : 'Espejo 2: ángulo $\\beta$'} value={beta} min={0} max={180} step={1} onChange={setBeta} format={(v) => `${v}°`} />
             </>
           )}
         </>
@@ -240,10 +245,10 @@ export default function RotationVsReflection() {
                 : `${animating ? '\\mat{M}(t)' : '\\mat{Q}'} = \\begin{bmatrix} ${tx(shown[0][0])} & ${tx(shown[0][1])} \\\\ ${tx(shown[1][0])} & ${tx(shown[1][1])} \\end{bmatrix}`
             }
           />
-          <Readout label="Tipo" value={animating ? (kind === 'rot' ? 'girando…' : 'camino recto…') : typeText} />
+          <Readout label={english ? 'Type' : 'Tipo'} value={animating ? (kind === 'rot' ? (english ? 'rotating…' : 'girando…') : (english ? 'straight path…' : 'camino recto…')) : typeText} />
           <Readout label={animating ? '$\\det \\mat{M}(t)$' : '$\\det \\mat{Q}$'} value={tx(d, 2).replace('-', '−')} emphasis />
-          <Readout label={animating ? '¿$\\mat{M}(t)\\T\\mat{M}(t) = \\mat{I}$?' : '¿$\\mat{Q}\\T\\mat{Q} = \\mat{I}$?'} value={orth ? 'sí' : 'no'} />
-          <Readout label="Orientación" value={animating ? '·' : flipped ? 'invertida' : 'conservada'} />
+          <Readout label={animating ? `${english ? '' : '¿'}$\\mat{M}(t)\\T\\mat{M}(t) = \\mat{I}$?` : `${english ? '' : '¿'}$\\mat{Q}\\T\\mat{Q} = \\mat{I}$?`} value={orth ? (english ? 'yes' : 'sí') : 'no'} />
+          <Readout label={english ? 'Orientation' : 'Orientación'} value={animating ? '·' : flipped ? (english ? 'reversed' : 'invertida') : (english ? 'preserved' : 'conservada')} />
           <Callout tone={callout.tone}>
             <RichText text={callout.text} />
           </Callout>
@@ -254,15 +259,15 @@ export default function RotationVsReflection() {
         <div style={{ padding: '0 2px 4px' }}>
           <Legend items={legend} />
         </div>
-        <Plot x={narrow ? [-2.25, 2.25] : [-2.7, 2.7]} y={[-2.2, 2.3]} height={narrow ? 380 : 430} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel="Una mano transformada por una rotación o una reflexión">
+        <Plot x={narrow ? [-2.25, 2.25] : [-2.7, 2.7]} y={[-2.2, 2.3]} height={narrow ? 380 : 430} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel={english ? 'A hand transformed by a rotation or reflection' : 'Una mano transformada por una rotación o una reflexión'}>
           <Curve points={UNIT_CIRCLE} color="var(--ink-3)" width={1} opacity={0.6} />
           {mode === 'one' && kind === 'ref' && <InfiniteLine point={[0, 0]} direction={[Math.cos(th / 2), Math.sin(th / 2)]} color="var(--ink-2)" width={1.6} dashed />}
           {mode === 'two' && (
             <>
               <InfiniteLine point={[0, 0]} direction={[Math.cos(alpha * deg), Math.sin(alpha * deg)]} color="var(--ink-2)" width={1.4} dashed />
               <InfiniteLine point={[0, 0]} direction={[Math.cos(beta * deg), Math.sin(beta * deg)]} color="var(--ink-2)" width={1.4} dashed />
-              <Label at={[2.0 * Math.cos(alpha * deg), 2.0 * Math.sin(alpha * deg)]} text="espejo 1" offset={[0, -12]} size={12} color="var(--ink-2)" />
-              <Label at={[2.0 * Math.cos(beta * deg), 2.0 * Math.sin(beta * deg)]} text="espejo 2" offset={[0, -12]} size={12} color="var(--ink-2)" />
+              <Label at={[2.0 * Math.cos(alpha * deg), 2.0 * Math.sin(alpha * deg)]} text={english ? 'mirror 1' : 'espejo 1'} offset={[0, -12]} size={12} color="var(--ink-2)" />
+              <Label at={[2.0 * Math.cos(beta * deg), 2.0 * Math.sin(beta * deg)]} text={english ? 'mirror 2' : 'espejo 2'} offset={[0, -12]} size={12} color="var(--ink-2)" />
               <ArcArrow r={0.55} a0={alpha * deg} a1={beta * deg} color="var(--ink-2)" width={1.25} />
               <Label at={[0.75 * Math.cos(((alpha + beta) / 2) * deg), 0.75 * Math.sin(((alpha + beta) / 2) * deg)]} tex="\beta - \alpha" size={12} />
             </>
@@ -273,7 +278,7 @@ export default function RotationVsReflection() {
           {!animating && (mode === 'two' || kind === 'rot') && Math.abs(wrapDeg(rotAngle)) > 3 && (
             <ArcArrow r={Math.hypot(HAND_C[0], HAND_C[1])} a0={Math.atan2(HAND_C[1], HAND_C[0])} a1={Math.atan2(HAND_C[1], HAND_C[0]) + wrapDeg(rotAngle) * deg} color="var(--viz-1)" width={1.2} />
           )}
-          {!animating && <Label at={imgCenter} text={flipped ? 'izquierda' : 'derecha'} offset={[0, 0]} size={11.5} color="var(--ink-2)" />}
+          {!animating && <Label at={imgCenter} text={flipped ? (english ? 'left' : 'izquierda') : (english ? 'right' : 'derecha')} offset={[0, 0]} size={11.5} color="var(--ink-2)" />}
           {Math.hypot(...c1) > 0.05 && Math.hypot(...c2) > 0.05 && <ArcArrow r={0.3} a0={ang1} a1={ang1 + (d >= 0 ? 1 : -1) * (Math.PI / 2)} color="var(--ink-2)" width={1.2} />}
           <Arrow to={c1} color={ROLE.e1} width={2.5} />
           <Arrow to={c2} color={ROLE.e2} width={2.5} />

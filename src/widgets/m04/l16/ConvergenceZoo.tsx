@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { createElement, useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, PointMark, Slider, Segmented, Select, Toggle, Player, useStepper, Readout, Callout, Legend, RichText, usePlot, type Vec2 } from '@/widgets/kit';
 import { PlotText, PlotRect, AxisTicks, panelTitle, normCdf, num, rng, range, useNarrow } from './lib';
@@ -191,6 +193,19 @@ function verdict(cfg: Cfg, p: number): Verdict {
   };
 }
 
+function verdictEn(cfg: Cfg, p: number): Verdict {
+  const base = verdict(cfg, p);
+  if (cfg.kind === 'typewriter') return { ...base, asWhy: 'every $\\omega$ falls in intervals $I_n$ at every level: $X_n(\\omega) = 1$ infinitely often.', LpWhy: '$\\E|X_n|^p = \\abs{I_n} \\to 0$ for every $p$.' };
+  if (cfg.kind === 'mean') return { ...base, asWhy: 'the strong law of large numbers (next lesson).', LpWhy: '$\\E|\\bar Z_n|^p \\propto n^{-p/2} \\to 0$.' };
+  const e = cfg.a * p - cfg.s;
+  return { ...base, asWhy: cfg.shared
+    ? 'a single $U$: $U > 0$ almost surely, so $U \\ge n^{-s}$ eventually and the path ends at $0$.'
+    : cfg.s > 1
+      ? `$\\sum_n n^{-s} < \\infty$ with $s = ${num(cfg.s, 2)} > 1$: Borel–Cantelli I, only finitely many spikes.`
+      : '$\\sum_n n^{-s} = \\infty$ with independent events: Borel–Cantelli II, infinitely many spikes almost surely.',
+    LpWhy: `$\\E|X_n|^p = n^{ap - s} = n^{${num(e, 2)}}$ ${e < 0 ? '$\\to 0$.' : e === 0 ? 'is constant $= 1$.' : 'does not tend to $0$.'}` };
+}
+
 const yTicksPos = (ymaxVal: number): [number, string][] => {
   const out: [number, string][] = [[0, '0']];
   [1, 10, 100, 1000, 10000].forEach((v, i) => {
@@ -199,7 +214,8 @@ const yTicksPos = (ymaxVal: number): [number, string][] => {
   return out;
 };
 
-export default function ConvergenceZoo() {
+export default function ConvergenceZoo({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const base = useBase();
   const narrow = useNarrow();
   const [cfg, setCfg] = useState<Cfg>(PRESETS[INIT]);
@@ -212,7 +228,7 @@ export default function ConvergenceZoo() {
 
   const sim = useMemo(() => simulate(base, cfg, eps, pn), [base, cfg, eps, pn]);
   const th = useMemo(() => range(NV).map((i) => theory(cfg, i + 1, eps, pn)), [cfg, eps, pn]);
-  const vd = verdict(cfg, pn);
+  const vd = en ? verdictEn(cfg, pn) : verdict(cfg, pn);
 
   const presetKey = Object.keys(PRESETS).find((k) => {
     const q = PRESETS[k];
@@ -256,51 +272,51 @@ export default function ConvergenceZoo() {
     stepper.setStep(K_STEPS - 1);
   };
   const isSpike = cfg.kind === 'spike';
-  const yesNo = (b: boolean) => (b ? 'sí' : 'no');
+  const yesNo = (b: boolean) => (b ? (en ? 'yes' : 'sí') : 'no');
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Elige una sucesión y recorre $n$ con el reproductor. Azul: trayectorias que ya no volverán a superar $\varepsilon$ (hasta el horizonte $2048$); naranja: las que aún saltarán. Compara los tres paneles."
+      hint={en ? "Choose a sequence and explore $n$ with the player. Blue: paths that will no longer exceed $\\varepsilon$ (up to horizon $2048$); orange: paths that will jump again. Compare the three panels." : "Elige una sucesión y recorre $n$ con el reproductor. Azul: trayectorias que ya no volverán a superar $\\varepsilon$ (hasta el horizonte $2048$); naranja: las que aún saltarán. Compara los tres paneles."}
       controls={
         <>
           <Select<string>
-            label="Sucesión"
+            label={en ? "Sequence" : "Sucesión"}
             value={presetKey ?? 'custom'}
             onChange={(k) => {
               if (k !== 'custom') setCfg(PRESETS[k]);
             }}
-            options={[...Object.keys(PRESETS).map((k) => ({ value: k, label: PRESETS[k].label })), ...(presetKey ? [] : [{ value: 'custom', label: 'Personalizada' }])]}
+            options={[...Object.keys(PRESETS).map((k) => ({ value: k, label: en ? ({ picoCompartido: "Spike, one U", picoIndep: "Independent spikes, prob. 1/n", picoIndep2: "Independent spikes, prob. 1/n²", maquina: "Typewriter", media: "Mean of normals" } as Record<string, string>)[k] : PRESETS[k].label })), ...(presetKey ? [] : [{ value: 'custom', label: (en ? "Custom" : 'Personalizada') }])]}
           />
-          <Slider label="Altura del pico $a$ ($n^a$)" value={cfg.a} min={0} max={1.6} step={0.05} onChange={(a) => set({ a })} disabled={!isSpike} color="var(--viz-2)" />
-          <Slider label="Exponente $s$ (prob. $n^{-s}$)" value={cfg.s} min={0.2} max={2.5} step={0.05} onChange={(s) => set({ s })} disabled={!isSpike} color="var(--viz-7)" />
-          <Toggle label="mismo $U$ para todos los $n$" checked={cfg.shared} onChange={(shared) => set({ shared })} disabled={!isSpike} />
-          <Segmented<'1' | '2'> label="Norma $L^p$" value={p} onChange={setP} options={[{ value: '1', label: '$p = 1$' }, { value: '2', label: '$p = 2$' }]} />
-          <Slider label="Umbral $\varepsilon$" value={eps} min={0.05} max={0.95} step={0.05} onChange={setEps} color="var(--viz-3)" />
-          <Player stepper={stepper} label={(s) => `n = ${nAt(s)}`} />
+          <Slider label={en ? "Spike height $a$ ($n^a$)" : "Altura del pico $a$ ($n^a$)"} value={cfg.a} min={0} max={1.6} step={0.05} onChange={(a) => set({ a })} disabled={!isSpike} color="var(--viz-2)" />
+          <Slider label={en ? "Exponent $s$ (prob. $n^{-s}$)" : "Exponente $s$ (prob. $n^{-s}$)"} value={cfg.s} min={0.2} max={2.5} step={0.05} onChange={(s) => set({ s })} disabled={!isSpike} color="var(--viz-7)" />
+          <Toggle label={en ? "same $U$ for every $n$" : "mismo $U$ para todos los $n$"} checked={cfg.shared} onChange={(shared) => set({ shared })} disabled={!isSpike} />
+          <Segmented<'1' | '2'> label={en ? "$L^p$ norm" : "Norma $L^p$"} value={p} onChange={setP} options={[{ value: '1', label: '$p = 1$' }, { value: '2', label: '$p = 2$' }]} />
+          <Slider label={en ? "Threshold $\\varepsilon$" : "Umbral $\\varepsilon$"} value={eps} min={0.05} max={0.95} step={0.05} onChange={setEps} color="var(--viz-3)" />
+          <Player locale={localeOverride} stepper={stepper} label={(s) => `n = ${nAt(s)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="converge casi seguro" value={yesNo(vd.as)} color={vd.as ? COL_OK : COL_NO} emphasis />
-          <Readout label="converge en probabilidad" value={yesNo(vd.P)} color={vd.P ? COL_OK : COL_NO} emphasis />
-          <Readout label={`converge en $L^{${p}}$`} value={yesNo(vd.Lp)} color={vd.Lp ? COL_OK : COL_NO} emphasis />
-          <Readout label="converge en distribución a $0$" value={yesNo(vd.P)} color={vd.P ? COL_OK : COL_NO} />
-          <Readout label={`$\\hat{\\Pr}(|X_n| > \\varepsilon)$ en $n = ${n}$`} value={num(Pcur, 3)} color={COL_EMP} />
-          <Readout label={`$\\hat{\\E}|X_n|^{${p}}$ en $n = ${n}$`} value={num(Ecur, 3)} color={COL_EMP} />
-          <Readout label="trayectorias estabilizadas" value={`${num(100 * Scur, 1)} %`} color={COL_EMP} />
+          <Readout label={en ? "converges almost surely" : "converge casi seguro"} value={yesNo(vd.as)} color={vd.as ? COL_OK : COL_NO} emphasis />
+          <Readout label={en ? "converges in probability" : "converge en probabilidad"} value={yesNo(vd.P)} color={vd.P ? COL_OK : COL_NO} emphasis />
+          <Readout label={`${en ? "converges in" : "converge en"} $L^{${p}}$`} value={yesNo(vd.Lp)} color={vd.Lp ? COL_OK : COL_NO} emphasis />
+          <Readout label={en ? "converges in distribution to $0$" : "converge en distribución a $0$"} value={yesNo(vd.P)} color={vd.P ? COL_OK : COL_NO} />
+          <Readout label={`$\\hat{\\Pr}(|X_n| > \\varepsilon)$ ${en ? "at" : "en"} $n = ${n}$`} value={num(Pcur, 3)} color={COL_EMP} />
+          <Readout label={`$\\hat{\\E}|X_n|^{${p}}$ ${en ? "at" : "en"} $n = ${n}$`} value={num(Ecur, 3)} color={COL_EMP} />
+          <Readout label={en ? "stabilized paths" : "trayectorias estabilizadas"} value={`${num(100 * Scur, 1)} %`} color={COL_EMP} />
           <Callout tone={vd.as && vd.Lp ? 'good' : 'warn'}>
-            <RichText text={`**Casi seguro: ${vd.as ? 'sí' : 'no'}.** Motivo: ${vd.asWhy} **En media de orden ${p}: ${vd.Lp ? 'sí' : 'no'}.** Motivo: ${vd.LpWhy}`} />
+            <RichText text={`**${en ? "Almost surely" : "Casi seguro"}: ${yesNo(vd.as)}.** ${en ? "Reason" : "Motivo"}: ${vd.asWhy} **${en ? "In order" : "En media de orden"} ${p}${en ? " mean" : ""}: ${yesNo(vd.Lp)}.** ${en ? "Reason" : "Motivo"}: ${vd.LpWhy}`} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Trayectorias $n \mapsto X_n(\omega)$ (eje $n$ logarítmico)" />
+          <RichText text={en ? "Paths $n \\mapsto X_n(\\omega)$ (logarithmic $n$ axis)" : "Trayectorias $n \\mapsto X_n(\\omega)$ (eje $n$ logarítmico)"} />
         </div>
-        <Plot x={[-0.04, LV + 0.04]} y={[yBot, yTop]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} margin={mg} ariaLabel="Trayectorias de la sucesión simulada">
+        <Plot x={[-0.04, LV + 0.04]} y={[yBot, yTop]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} margin={mg} ariaLabel={en ? "Paths of the simulated sequence" : "Trayectorias de la sucesión simulada"}>
           <AxisTicks xs={xTicks} ys={isPos ? yTicksPos(maxVal) : [[-2, '−2'], [0, '0'], [2, '2']]} xAt={yBot} />
           <Segment from={[0, 0]} to={[LV, 0]} color="var(--ink-3)" width={1} />
           {isPos ? <PlotRect x0={0} x1={LV} y0={0} y1={h(eps)} fill={COL_BAND} opacity={0.18} /> : <PlotRect x0={0} x1={LV} y0={-eps} y1={eps} fill={COL_BAND} opacity={0.18} />}
@@ -318,7 +334,7 @@ export default function ConvergenceZoo() {
           <div style={panelTitle}>
             <RichText text="$\Pr(|X_n| > \varepsilon)$" />
           </div>
-          <Plot x={[-0.04, LV + 0.04]} y={[-0.05, 1.05]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} margin={mg} ariaLabel="Probabilidad de superar el umbral">
+          <Plot x={[-0.04, LV + 0.04]} y={[-0.05, 1.05]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} margin={mg} ariaLabel={en ? "Probability of exceeding the threshold" : "Probabilidad de superar el umbral"}>
             <AxisTicks xs={xTicks} ys={[[0, '0'], [0.5, '0.5'], [1, '1']]} xAt={-0.05} />
             <Segment from={[0, 0]} to={[LV, 0]} color="var(--ink-3)" width={1} />
             <Curve points={pTh} color="var(--ink-2)" width={1.6} dashed />
@@ -329,9 +345,9 @@ export default function ConvergenceZoo() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`$\\E|X_n|^{${p}}$ (log-log: la pendiente es el exponente)`} />
+            <RichText text={`$\\E|X_n|^{${p}}$ ${en ? "(log-log: slope is the exponent)" : "(log-log: la pendiente es el exponente)"}`} />
           </div>
-          <Plot x={[-0.04, LV + 0.04]} y={[-3.2, 2.8]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} margin={mg} ariaLabel="Momento de orden p en escala log-log">
+          <Plot x={[-0.04, LV + 0.04]} y={[-3.2, 2.8]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} margin={mg} ariaLabel={en ? "Order-p moment on log-log axes" : "Momento de orden p en escala log-log"}>
             <AxisTicks xs={xTicks} ys={[[-3, '10⁻³'], [-2, '10⁻²'], [-1, '10⁻¹'], [0, '1'], [1, '10'], [2, '10²']]} xAt={-3.2} />
             <Segment from={[0, 0]} to={[LV, 0]} color="var(--viz-grid)" width={1} />
             <Curve points={eTh} color="var(--ink-2)" width={1.6} dashed />
@@ -342,9 +358,9 @@ export default function ConvergenceZoo() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="fracción de trayectorias estabilizadas" />
+            <RichText text={en ? "fraction of stabilized paths" : "fracción de trayectorias estabilizadas"} />
           </div>
-          <Plot x={[-0.04, LV + 0.04]} y={[-0.05, 1.05]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} margin={mg} ariaLabel="Fracción de trayectorias estabilizadas">
+          <Plot x={[-0.04, LV + 0.04]} y={[-0.05, 1.05]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} margin={mg} ariaLabel={en ? "Fraction of stabilized paths" : "Fracción de trayectorias estabilizadas"}>
             <AxisTicks xs={xTicks} ys={[[0, '0'], [0.5, '0.5'], [1, '1']]} xAt={-0.05} />
             <Segment from={[0, 0]} to={[LV, 0]} color="var(--ink-3)" width={1} />
             <Curve points={sEmp} color={COL_EMP} width={1.9} />
@@ -355,10 +371,10 @@ export default function ConvergenceZoo() {
       </div>
       <Legend
         items={[
-          { label: 'trayectoria ya estabilizada · estimación con $1000$ trayectorias', color: COL_EMP, kind: 'line' },
-          { label: 'trayectoria que aún saltará', color: COL_LATE, kind: 'line' },
-          { label: 'valor teórico', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'banda $\\abs{x} \\le \\varepsilon$', color: COL_BAND, kind: 'area' },
+          { label: (en ? "already stabilized path · estimate from $1000$ paths" : 'trayectoria ya estabilizada · estimación con $1000$ trayectorias'), color: COL_EMP, kind: 'line' },
+          { label: (en ? "path that will still jump" : 'trayectoria que aún saltará'), color: COL_LATE, kind: 'line' },
+          { label: (en ? "theoretical value" : 'valor teórico'), color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "band $\\abs{x} \\le \\varepsilon$" : 'banda $\\abs{x} \\le \\varepsilon$'), color: COL_BAND, kind: 'area' },
         ]}
       />
     </Widget>

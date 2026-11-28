@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english, translateError } from './translations';
 import { useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Widget, Select, Segmented, Button, Readout, Callout, RichText, Tex, Legend, ControlGroup, useWidth } from '@/widgets/kit';
 import { GraphView, NODE_NAMES, certify, evalF, freeVars, maxConst, parseFormula, quantDepth, structFromEdges, toTex, EvalError, type Struct } from './lib';
@@ -66,7 +68,9 @@ function build(k: GKey): Struct {
   return structFromEdges(GRAPHS[k].n, GRAPHS[k].edges);
 }
 
-export default function FiniteModelChecker() {
+export default function FiniteModelChecker({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+  const details = (text: string) => en ? text.replace(/^Verdadera:/, 'True:').replace(/^Falsa:/, 'False:').replace('con $', 'with $').replace('para cada valor de', 'for each value of').replace('ningún valor de', 'no value of').replace(' sirve', ' works').replace('\\text{todo }', '\\text{every }').replace('\\text{ cumple}', '\\text{ satisfies}').replace('\\text{ningún }', '\\text{no }').replace('\\text{ sirve}', '\\text{ works}') : text;
   const [gKey, setGKey] = useState<GKey | 'custom'>('ciclo');
   const [M, setM] = useState<Struct>(() => build('ciclo'));
   const [src, setSrc] = useState(PRESETS[0].src);
@@ -160,23 +164,23 @@ export default function FiniteModelChecker() {
   const gH = narrow ? 270 : 300;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Pulsa un nodo y después otro para poner o quitar la arista (dos veces el mismo: un bucle). Escribe la fórmula con los botones o en ASCII: forall, exists, ~, &, |, ->."
+      hint={tr("Pulsa un nodo y después otro para poner o quitar la arista (dos veces el mismo: un bucle). Escribe la fórmula con los botones o en ASCII: forall, exists, ~, &, |, ->.")}
       controls={
         <>
           <Select
-            label="Fórmula de ejemplo"
+            label={tr("Fórmula de ejemplo")}
             value={presetIdx >= 0 ? String(presetIdx) : 'own'}
-            options={[...PRESETS.map((p, i) => ({ value: String(i), label: p.label })), ...(presetIdx < 0 ? [{ value: 'own', label: 'La tuya' }] : [])]}
+            options={[...PRESETS.map((p, i) => ({ value: String(i), label: tr(p.label) })), ...(presetIdx < 0 ? [{ value: 'own', label: tr("La tuya") }] : [])]}
             onChange={(v) => {
               if (v !== 'own') setSrc(PRESETS[Number(v)].src);
             }}
           />
           <Select
-            label="Grafo de partida"
+            label={tr("Grafo de partida")}
             value={gKey}
-            options={[...(Object.keys(GRAPHS) as GKey[]).map((k) => ({ value: k, label: GRAPHS[k].label })), ...(gKey === 'custom' ? [{ value: 'custom' as const, label: 'Dibujado por ti' }] : [])]}
+            options={[...(Object.keys(GRAPHS) as GKey[]).map((k) => ({ value: k, label: tr(GRAPHS[k].label) })), ...(gKey === 'custom' ? [{ value: 'custom' as const, label: tr("Dibujado por ti") }] : [])]}
             onChange={(k) => {
               if (k === 'custom') return;
               setGKey(k);
@@ -184,22 +188,21 @@ export default function FiniteModelChecker() {
               setPending(null);
             }}
           />
-          <ControlGroup title="Nodos">
+          <ControlGroup title={tr("Nodos")}>
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-              <Button onClick={() => setN(Math.max(1, M.n - 1))} disabled={M.n <= 1}>Quitar nodo</Button>
-              <Button onClick={() => setN(Math.min(6, M.n + 1))} disabled={M.n >= 6}>Añadir nodo</Button>
+              <Button onClick={() => setN(Math.max(1, M.n - 1))} disabled={M.n <= 1}>{""}{tr("Quitar nodo")}{""}</Button>
+              <Button onClick={() => setN(Math.min(6, M.n + 1))} disabled={M.n >= 6}>{""}{tr("Añadir nodo")}{""}</Button>
               <Button
                 onClick={() => {
                   setM({ n: M.n, E: M.E.map((r) => r.map(() => false)) });
                   setGKey('custom');
                 }}
               >
-                Borrar aristas
-              </Button>
+                {""}{tr("Borrar aristas")}{"\n              "}</Button>
             </div>
           </ControlGroup>
           {fv.length > 0 && verdict !== null && (
-            <ControlGroup title="Valores de las variables libres">
+            <ControlGroup title={tr("Valores de las variables libres")}>
               {fv.map((v) => (
                 <Segmented
                   key={v}
@@ -215,19 +218,19 @@ export default function FiniteModelChecker() {
       }
       readouts={
         <>
-          <Readout label="Veredicto" value={verdict === null ? 'sin evaluar' : verdict ? 'verdadera' : 'falsa'} emphasis={verdict !== null} />
-          <Readout label="Variables libres" value={parsed.ok ? (fv.length ? `{${fv.join(', ')}}` : '∅ (es una sentencia)') : '...'} />
-          <Readout label="Profundidad de cuantificadores" value={parsed.ok ? String(depth) : '...'} />
-          <Readout label="Átomos evaluados" value={verdict === null ? '...' : String(atoms)} />
-          <Readout label="Asignaciones en el peor caso, $\abs{D}^k$" value={parsed.ok ? `${M.n}^{${depth}} = ${M.n ** depth}` : '\\dots'} tex />
+          <Readout label={tr("Veredicto")} value={verdict === null ? tr("sin evaluar") : verdict ? tr("verdadera") : tr("falsa")} emphasis={verdict !== null} />
+          <Readout label={tr("Variables libres")} value={parsed.ok ? (fv.length ? `{${fv.join(', ')}}` : tr("∅ (es una sentencia)")) : '...'} />
+          <Readout label={tr("Profundidad de cuantificadores")} value={parsed.ok ? String(depth) : '...'} />
+          <Readout label={tr("Átomos evaluados")} value={verdict === null ? '...' : String(atoms)} />
+          <Readout label={tr("Asignaciones en el peor caso, $\\abs{D}^k$")} value={parsed.ok ? `${M.n}^{${depth}} = ${M.n ** depth}` : '\\dots'} tex />
           {parsed.ok && fv.length > 0 && verdict !== null && (
             <Callout tone="info">
-              <RichText text={`Fórmula abierta: su valor depende de la asignación. Con ${fv.map((v) => `$${v} = \\mathsf{${NODE_NAMES[envFull[v]]}}$`).join(', ')} es ${verdict ? 'verdadera' : 'falsa'}; cambia los valores en el panel.`} />
+              <RichText text={`${en ? 'Open formula: its value depends on the assignment. With' : 'Fórmula abierta: su valor depende de la asignación. Con'} ${fv.map((v) => `$${v} = \\mathsf{${NODE_NAMES[envFull[v]]}}$`).join(', ')} ${en ? 'it is' : 'es'} ${verdict ? tr("verdadera") : tr("falsa")}; ${en ? 'change values in the panel' : 'cambia los valores en el panel'}.`} />
             </Callout>
           )}
           {evalErr && (
             <Callout tone="warn">
-              <RichText text={evalErr} />
+              <RichText text={en ? translateError(evalErr) : evalErr} />
             </Callout>
           )}
         </>
@@ -235,8 +238,7 @@ export default function FiniteModelChecker() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <label style={{ display: 'block', font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }} htmlFor="fmc-input">
-          Fórmula (firma: relación binaria E e igualdad; los nodos, de a a f, son constantes)
-        </label>
+          {""}{tr("Fórmula (firma: relación binaria E e igualdad; los nodos, de a a f, son constantes)")}{"\n        "}</label>
         <input
           id="fmc-input"
           ref={input}
@@ -264,7 +266,7 @@ export default function FiniteModelChecker() {
         />
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '0.4rem 0 0.5rem' }}>
           {PALETTE.map((p) => (
-            <button key={p.label} type="button" style={chip} onClick={() => insert(p.ins)} aria-label={`insertar ${p.label}`}>
+            <button key={p.label} type="button" style={chip} onClick={() => insert(p.ins)} aria-label={`${en ? "insert" : "insertar"} ${p.label}`}>
               {p.label}
             </button>
           ))}
@@ -272,14 +274,14 @@ export default function FiniteModelChecker() {
         <div style={{ minHeight: 34, marginBottom: '0.35rem', overflowX: 'auto' }}>
           {parsed.ok ? (
             <span style={{ display: 'inline-flex', gap: '0.5rem', alignItems: 'baseline', flexWrap: 'wrap' }}>
-              <span style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>Se lee</span>
+              <span style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>{""}{tr("Se lee")}{""}</span>
               <Tex>{toTex(parsed.f)}</Tex>
             </span>
           ) : (
             <span style={{ font: '0.85rem var(--font-sans)', color: 'var(--danger-ink)' }}>
               <code style={{ whiteSpace: 'pre' }}>{src.slice(0, parsed.pos)}</code>
               <span aria-hidden="true">▲ </span>
-              {parsed.error}
+              {en ? translateError(parsed.error) : parsed.error}
             </span>
           )}
         </div>
@@ -294,35 +296,34 @@ export default function FiniteModelChecker() {
               tags={tags}
               selected={pending}
               onNode={clickNode}
-              ariaLabel="Grafo editable: pulsa dos nodos para poner o quitar una arista"
+              ariaLabel={tr("Grafo editable: pulsa dos nodos para poner o quitar una arista")}
             />
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>Certificado</div>
+            <div style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{""}{tr("Certificado")}{""}</div>
             {cert && verdict !== null ? (
               <ul style={{ margin: 0, paddingLeft: '1.1rem', font: '0.86rem var(--font-sans)', color: 'var(--ink)', display: 'grid', gap: '0.2rem' }}>
                 {cert.lines.map((l, i) => (
                   <li key={i} style={{ overflowX: 'auto' }}>
-                    <RichText text={l} />
+                    <RichText text={details(l)} />
                   </li>
                 ))}
               </ul>
             ) : (
-              <div style={{ font: '0.86rem var(--font-sans)', color: 'var(--ink-3)' }}>Corrige la fórmula para evaluarla.</div>
+              <div style={{ font: '0.86rem var(--font-sans)', color: 'var(--ink-3)' }}>{""}{tr("Corrige la fórmula para evaluarla.")}{""}</div>
             )}
             {pending !== null && (
               <div style={{ marginTop: '0.5rem', font: '0.84rem var(--font-sans)', color: 'var(--accent)' }}>
-                Arista desde {NODE_NAMES[pending]}: pulsa el nodo de destino.
-              </div>
+                {""}{tr("Arista desde")}{" "}{NODE_NAMES[pending]}{""}{tr(": pulsa el nodo de destino.")}{"\n              "}</div>
             )}
           </div>
         </div>
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: 'arista que sostiene el veredicto', color: 'var(--viz-3)', kind: 'line' },
-              { label: 'arista cuya ausencia lo decide', color: 'var(--viz-8)', kind: 'dash' },
-              { label: 'etiqueta x, y, z...: nodo que toma esa variable (un color por variable)', color: 'var(--viz-1)', kind: 'dot' },
+              { label: tr("arista que sostiene el veredicto"), color: 'var(--viz-3)', kind: 'line' },
+              { label: tr("arista cuya ausencia lo decide"), color: 'var(--viz-8)', kind: 'dash' },
+              { label: tr("etiqueta x, y, z...: nodo que toma esa variable (un color por variable)"), color: 'var(--viz-1)', kind: 'dot' },
             ]}
           />
         </div>

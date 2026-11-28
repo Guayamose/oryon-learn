@@ -44,9 +44,21 @@ const PLAIN: Record<string, string> = {
   'lin-quad': 'f = 100 n,  g = n²',
 };
 
+const WHY_EN: Record<string, string> = {
+  poly: String.raw`The ratio is $3 + 10/n$, decreasing to $3$. Choose $c = 13$ with $n_0 = 1$, or any $c > 3$ with a sufficiently large $n_0$.`,
+  'nlogn-n2': String.raw`The ratio $\log_2 n / n$ tends to $0$ and never exceeds $0.53$ (its maximum, $0.528$, is at $n = 3$). Thus $c = 1$ and $n_0 = 1$ suffice. It is $O$ but not $\Theta$.`,
+  'n2-nlogn': String.raw`The ratio $n/\log_2 n$ tends to $\infty$: for every $c$ there is an $n$ beyond which $n^2 > c\, n\log_2 n$. No pair $(c, n_0)$ works.`,
+  'n2-2n': String.raw`For $c = 1$, choose $n_0 = 4$: $n^2 \le 2^n$ for $n \ge 4$ (at $n = 3$, $9 > 8$). By induction from $n = 4$, if $n^2 \le 2^n$, then $(n+1)^2 \le 2n^2 \le 2^{n+1}$ because $(n+1)^2 \le 2n^2$ for $n \ge 3$.`,
+  shift: String.raw`The ratio is exactly $2$ for every $n$: $c = 2$ and $n_0 = 1$ suffice. A constant factor is absorbed; adding a constant to an exponent is equivalent to multiplication by a constant.`,
+  double: String.raw`The ratio is $2^n$, which is unbounded. Given $c$, it breaks the bound as soon as $n > \log_2 c$. Multiplying the exponent by a constant changes the growth class.`,
+  slow: String.raw`The ratio $\log_2 n / 100$ tends to $\infty$ so slowly that it exceeds $c$ only when $n > 2^{100c}$. With $c = 1$, that $n$ has 31 digits and no real machine reaches it, yet $n\log n \notin O(n)$.`,
+  'lin-quad': String.raw`The ratio is $100/n$: $c = 1$ requires $n_0 = 100$, while $c = 10$ requires $n_0 = 10$. The constant and threshold trade off.`,
+};
+
 const fmtC = (c: number) => (c >= 100 ? String(Math.round(c)) : c >= 10 ? c.toFixed(1) : c.toFixed(2));
 
-export default function BigOWitness() {
+export default function BigOWitness({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [id, setId] = useState('poly');
   const [logc, setLogc] = useState(DEFAULTS.poly.logc);
   const [n0, setN0] = useState(DEFAULTS.poly.n0);
@@ -86,22 +98,30 @@ export default function BigOWitness() {
 
   const verdict = (() => {
     if (viol) {
-      const tail = P.truth ? 'Sube $c$ o $n_0$.' : 'Puedes subir $c$, pero siempre habrá un $n$ mayor que rompa la cota.';
+      const tail = P.truth
+        ? (english ? 'Increase $c$ or $n_0$.' : 'Sube $c$ o $n_0$.')
+        : (english ? 'You can increase $c$, but some larger $n$ will always break the bound.' : 'Puedes subir $c$, pero siempre habrá un $n$ mayor que rompa la cota.');
       if (viol.n !== null && viol.n >= n0) {
         const fv = P.f(viol.n);
         const gv = c * P.g(viol.n);
         return {
           tone: 'warn' as const,
-          text: `La desigualdad falla en $n = ${viol.n}$: $f(${viol.n}) = ${sci(fv, 2)}$ y $c\\,g(${viol.n}) = ${sci(gv, 2)}$. ${tail}`,
+          text: english
+            ? `The inequality fails at $n = ${viol.n}$: $f(${viol.n}) = ${sci(fv, 2)}$ and $c\\,g(${viol.n}) = ${sci(gv, 2)}$. ${tail}`
+            : `La desigualdad falla en $n = ${viol.n}$: $f(${viol.n}) = ${sci(fv, 2)}$ y $c\\,g(${viol.n}) = ${sci(gv, 2)}$. ${tail}`,
         };
       }
       return {
         tone: 'warn' as const,
-        text: `Con $c = ${fmtC(c)}$ el primer $n \\ge n_0$ que rompe la desigualdad es $n \\approx ${fmtN(viol)}$. ${tail}`,
+        text: english
+          ? `With $c = ${fmtC(c)}$, the first $n \\ge n_0$ breaking the inequality is $n \\approx ${fmtN(viol)}$. ${tail}`
+          : `Con $c = ${fmtC(c)}$ el primer $n \\ge n_0$ que rompe la desigualdad es $n \\approx ${fmtN(viol)}$. ${tail}`,
       };
     }
-    if (P.truth) return { tone: 'good' as const, text: `Testigo válido: $f(n) \\le ${fmtC(c)}\\, g(n)$ para todo $n \\ge ${n0}$. Cualquier $c$ mayor también sirve; el menor posible con este $n_0$ es $${sci(cmin, 3)}$.` };
-    return { tone: 'info' as const, text: 'En el rango explorado (hasta $n = e^{10^6}$) todavía no rompe, pero el cociente no está acotado: no existe ningún testigo.' };
+    if (P.truth) return { tone: 'good' as const, text: english
+      ? `Valid witness: $f(n) \\le ${fmtC(c)}\\, g(n)$ for every $n \\ge ${n0}$. Any larger $c$ works too; the smallest for this $n_0$ is $${sci(cmin, 3)}$.`
+      : `Testigo válido: $f(n) \\le ${fmtC(c)}\\, g(n)$ para todo $n \\ge ${n0}$. Cualquier $c$ mayor también sirve; el menor posible con este $n_0$ es $${sci(cmin, 3)}$.` };
+    return { tone: 'info' as const, text: english ? 'No violation appears in the explored range (up to $n = e^{10^6}$), but the ratio is unbounded: no witness exists.' : 'En el rango explorado (hasta $n = e^{10^6}$) todavía no rompe, pero el cociente no está acotado: no existe ningún testigo.' };
   })();
 
   const plotH = narrow ? 210 : 260;
@@ -112,27 +132,27 @@ export default function BigOWitness() {
     <Widget
       layout="bottom"
       onReset={() => choose(id)}
-      hint="Fija $c$ y $n_0$ (o arrastra $n_0$ por el eje). La definición exige que $f(n) \le c\,g(n)$ para TODOS los $n \ge n_0$."
+      hint={english ? 'Set $c$ and $n_0$ (or drag $n_0$ along the axis). The definition requires $f(n) \\le c\\,g(n)$ for EVERY $n \\ge n_0$.' : 'Fija $c$ y $n_0$ (o arrastra $n_0$ por el eje). La definición exige que $f(n) \\le c\\,g(n)$ para TODOS los $n \\ge n_0$.'}
       controls={
         <>
-          <Select<string> label="Pareja f, g" value={id} onChange={choose} options={WITNESS.map((w) => ({ value: w.id, label: PLAIN[w.id] ?? w.id }))} />
-          <Slider label="Constante $c$" value={logc} min={-1} max={3} step={0.01} onChange={setLogc} format={() => fmtC(c)} color={ROLE.v} />
-          <Slider label="Umbral $n_0$" value={n0} min={1} max={N} step={1} onChange={setN0} format={(v) => String(v)} color={ROLE.u} />
-          <Toggle label="Revelar el porqué" checked={reveal} onChange={setReveal} />
+          <Select<string> label={english ? 'Pair f, g' : 'Pareja f, g'} value={id} onChange={choose} options={WITNESS.map((w) => ({ value: w.id, label: PLAIN[w.id] ?? w.id }))} />
+          <Slider label={english ? 'Constant $c$' : 'Constante $c$'} value={logc} min={-1} max={3} step={0.01} onChange={setLogc} format={() => fmtC(c)} color={ROLE.v} />
+          <Slider label={english ? 'Threshold $n_0$' : 'Umbral $n_0$'} value={n0} min={1} max={N} step={1} onChange={setN0} format={(v) => String(v)} color={ROLE.u} />
+          <Toggle label={english ? 'Reveal why' : 'Revelar el porqué'} checked={reveal} onChange={setReveal} />
         </>
       }
       readouts={
         <>
           <Readout label="$f(n)$" value={P.fTex} tex />
           <Readout label="$g(n)$" value={P.gTex} tex />
-          <Readout label="¿Es $f = O(g)$?" value={reveal ? (P.truth ? 'sí' : 'no') : 'por descubrir'} emphasis={reveal} />
-          <Readout label="$c$ mínimo con este $n_0$" value={Number.isFinite(cmin) ? sci(cmin, 3) : 'no existe'} />
+          <Readout label={english ? 'Is $f = O(g)$?' : '¿Es $f = O(g)$?'} value={reveal ? (P.truth ? (english ? 'yes' : 'sí') : 'no') : (english ? 'to discover' : 'por descubrir')} emphasis={reveal} />
+          <Readout label={english ? 'Minimum $c$ for this $n_0$' : '$c$ mínimo con este $n_0$'} value={Number.isFinite(cmin) ? sci(cmin, 3) : (english ? 'none exists' : 'no existe')} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
           {reveal && (
             <Callout tone="info">
-              <RichText text={P.why} />
+              <RichText text={english ? WHY_EN[P.id] : P.why} />
             </Callout>
           )}
         </>
@@ -140,9 +160,9 @@ export default function BigOWitness() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text={`$f(n) = ${P.fTex}$ frente a $c\\,g(n) = ${fmtC(c)}\\,(${P.gTex})$`} />
+          <RichText text={english ? `$f(n) = ${P.fTex}$ versus $c\\,g(n) = ${fmtC(c)}\\,(${P.gTex})$` : `$f(n) = ${P.fTex}$ frente a $c\\,g(n) = ${fmtC(c)}\\,(${P.gTex})$`} />
         </div>
-        <Plot x={[0, N]} y={[0, ymax]} equal={false} height={plotH} grid="major" xStep={xStep} ticks={!narrow} margin={{ left: narrow ? 8 : 50, right: 10, top: 8, bottom: narrow ? 8 : 22 }} ariaLabel="La función f y el múltiplo c por g">
+        <Plot x={[0, N]} y={[0, ymax]} equal={false} height={plotH} grid="major" xStep={xStep} ticks={!narrow} margin={{ left: narrow ? 8 : 50, right: 10, top: 8, bottom: narrow ? 8 : 22 }} ariaLabel={english ? 'The function f and c times g' : 'La función f y el múltiplo c por g'}>
           <Polygon points={[[n0, 0], [N, 0], [N, ymax], [n0, ymax]]} fill="var(--accent)" fillOpacity={0.07} />
           <FunctionGraph f={(n) => c * P.g(n)} domain={[1, N]} color={ROLE.v} width={2.25} samples={300} />
           <FunctionGraph f={(n) => P.f(n)} domain={[1, N]} color={ROLE.u} width={2.5} samples={300} />
@@ -156,13 +176,13 @@ export default function BigOWitness() {
             r={8}
             label="n_0"
             labelOffset={[10, -14]}
-            name="umbral n0"
+            name={english ? 'threshold n0' : 'umbral n0'}
           />
         </Plot>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.25rem' }}>
-          <RichText text="Cociente $f(n)/g(n)$ frente a la altura $c$: debe quedar por debajo desde $n_0$" />
+          <RichText text={english ? 'Ratio $f(n)/g(n)$ versus height $c$: it must stay below from $n_0$ onward' : 'Cociente $f(n)/g(n)$ frente a la altura $c$: debe quedar por debajo desde $n_0$'} />
         </div>
-        <Plot x={[0, N]} y={[0, rmax]} equal={false} height={ratioH} grid="major" xStep={xStep} ticks={false} margin={{ left: narrow ? 8 : 50, right: 10, top: 6, bottom: 6 }} ariaLabel="El cociente f entre g y la constante c">
+        <Plot x={[0, N]} y={[0, rmax]} equal={false} height={ratioH} grid="major" xStep={xStep} ticks={false} margin={{ left: narrow ? 8 : 50, right: 10, top: 6, bottom: 6 }} ariaLabel={english ? 'The ratio f over g and the constant c' : 'El cociente f entre g y la constante c'}>
           <Polygon points={[[n0, 0], [N, 0], [N, rmax], [n0, rmax]]} fill="var(--accent)" fillOpacity={0.07} />
           <Segment from={[0, c]} to={[n0, c]} color={ROLE.v} width={1.25} dashed opacity={0.6} />
           <Segment from={[n0, c]} to={[N, c]} color={ROLE.v} width={2.25} />
@@ -175,10 +195,10 @@ export default function BigOWitness() {
           <Legend
             items={[
               { label: '$f(n)$', color: ROLE.u, kind: 'line' },
-              { label: '$c\\,g(n)$ y la altura $c$', color: ROLE.v, kind: 'line' },
+              { label: english ? '$c\\,g(n)$ and height $c$' : '$c\\,g(n)$ y la altura $c$', color: ROLE.v, kind: 'line' },
               { label: '$f(n)/g(n)$', color: ROLE.e2, kind: 'line' },
-              { label: 'primer $n \\ge n_0$ que rompe', color: ROLE.v, kind: 'dot' },
-              { label: 'zona $n \\ge n_0$', color: 'var(--accent)', kind: 'area' },
+              { label: english ? 'first $n \\ge n_0$ that fails' : 'primer $n \\ge n_0$ que rompe', color: ROLE.v, kind: 'dot' },
+              { label: english ? 'region $n \\ge n_0$' : 'zona $n \\ge n_0$', color: 'var(--accent)', kind: 'area' },
             ]}
           />
         </div>

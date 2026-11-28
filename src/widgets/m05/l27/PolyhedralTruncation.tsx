@@ -97,7 +97,9 @@ function truncationSet(polys: Poly[], z: Vec2, c: Vec2): Interval[] {
 
 const inSet = (t: number, S: Interval[]) => S.some(([a, b]) => t >= a && t <= b);
 
-export default function PolyhedralTruncation() {
+export default function PolyhedralTruncation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const regionNames: Record<RegionKey, string> = { max: 'Larger of the two', abs: 'Largest absolute value', signif: 'Only if significant', maxsig: 'Largest if significant' };
   const narrow = useNarrow();
   const [region, setRegion] = useState<RegionKey>('max');
   const [rho, setRho] = useState(0);
@@ -156,25 +158,30 @@ export default function PolyhedralTruncation() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el dato observado $(\bar x_1, \bar x_2)$. La recta discontinua fija todo lo que no es $\bar x_1$; su tramo dentro de la región es el truncamiento. Acerca el punto al borde y mira el intervalo selectivo."
+      hint={en ? "Drag the observed point $(\\bar x_1, \\bar x_2)$. The dashed line fixes everything except $\\bar x_1$; its segment inside the region is the truncation. Move the point toward the boundary and inspect the selective interval." : "Arrastra el dato observado $(\\bar x_1, \\bar x_2)$. La recta discontinua fija todo lo que no es $\\bar x_1$; su tramo dentro de la región es el truncamiento. Acerca el punto al borde y mira el intervalo selectivo."}
       controls={
         <>
-          <Select label="Regla de selección: se reporta $\mu_1$ si…" value={region} options={(Object.keys(REGIONS) as RegionKey[]).map((k) => ({ value: k, label: REGIONS[k].label }))} onChange={setRegion} />
-          <Slider label="Correlación $\rho$ entre las dos medias" value={rho} min={-0.8} max={0.8} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
+          <Select label={en ? "Selection rule: report $\\mu_1$ if…" : "Regla de selección: se reporta $\\mu_1$ si…"} value={region} options={(Object.keys(REGIONS) as RegionKey[]).map((k) => ({ value: k, label: en ? regionNames[k] : REGIONS[k].label }))} onChange={setRegion} />
+          <Slider label={en ? "Correlation $\\rho$ between the two means" : "Correlación $\\rho$ entre las dos medias"} value={rho} min={-0.8} max={0.8} step={0.05} onChange={setRho} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Conjunto de truncamiento de $\bar x_1$" value={selected ? S.map(([a, b]) => ivl(a, b)).join(' ∪ ') : 'sin selección'} />
-          <Readout label="Intervalo ingenuo 95 %" value={ivl(naive[0], naive[1])} color={C_NAIVE} />
-          <Readout label="Intervalo selectivo 95 %" value={ci ? ivl(ci[0], ci[1]) : 'no aplica'} color={C_SEL} emphasis />
-          <Readout label="Valor p de $\mu_1 = 0$: ingenuo | selectivo" value={selected ? `${f2(pNaive, 4)} | ${f2(pSel, 4)}` : f2(pNaive, 4)} />
+          <Readout label={en ? "Truncation set for $\\bar x_1$" : "Conjunto de truncamiento de $\\bar x_1$"} value={selected ? S.map(([a, b]) => ivl(a, b)).join(' ∪ ') : (en ? 'not selected' : 'sin selección')} />
+          <Readout label={en ? "Naive 95% interval" : "Intervalo ingenuo 95 %"} value={ivl(naive[0], naive[1])} color={C_NAIVE} />
+          <Readout label={en ? "Selective 95% interval" : "Intervalo selectivo 95 %"} value={ci ? ivl(ci[0], ci[1]) : (en ? 'not applicable' : 'no aplica')} color={C_SEL} emphasis />
+          <Readout label={en ? "p-value for $\\mu_1 = 0$: naive | selective" : "Valor p de $\\mu_1 = 0$: ingenuo | selectivo"} value={selected ? `${f2(pNaive, 4)} | ${f2(pSel, 4)}` : f2(pNaive, 4)} />
           <Callout tone={!selected ? 'info' : width > 8 ? 'warn' : 'good'}>
             <RichText
               text={
-                !selected
+                en ? (!selected
+                  ? 'With this observation $\\mu_1$ would not be reported: there is no selection to condition on. Move the point into the shaded region.'
+                  : width > 8
+                    ? `The point is ${f2(gapToEdge, 2)} from the boundary: almost any very negative $\\mu_1$ explains landing just inside, and the selective interval has width ${f2(width, 1)}.`
+                    : `At ${f2(gapToEdge, 2)} from the boundary truncation has little effect: the selective interval (${f2(width, 2)}) resembles the naive interval (3.92).`) : !selected
                   ? 'Con este dato no se reportaría $\\mu_1$: no hay selección a la que condicionar. Lleva el punto a la región sombreada.'
                   : width > 8
                     ? `El dato está a ${f2(gapToEdge, 2)} del borde: casi cualquier $\\mu_1$ muy negativo explica haber caído justo dentro, y el intervalo selectivo mide ${f2(width, 1)}.`
@@ -188,9 +195,9 @@ export default function PolyhedralTruncation() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Región de selección $${REGIONS[region].desc}$ y recta $\\vb{z} + \\vb{c}\\,t$`} />
+            <RichText text={en ? `Selection region $${REGIONS[region].desc}$ and line $\\vb{z} + \\vb{c}\\,t$` : `Región de selección $${REGIONS[region].desc}$ y recta $\\vb{z} + \\vb{c}\\,t$`} />
           </div>
-          <Plot x={[-BOX, BOX]} y={[-BOX, BOX]} height={narrow ? 300 : 340} grid="major" xStep={1} yStep={1} ticks ariaLabel="Plano de las dos medias con la región de selección, el dato observado y la recta de condicionamiento">
+          <Plot x={[-BOX, BOX]} y={[-BOX, BOX]} height={narrow ? 300 : 340} grid="major" xStep={1} yStep={1} ticks ariaLabel={en ? "Plane of both means with selection region, observed point and conditioning line" : "Plano de las dos medias con la región de selección, el dato observado y la recta de condicionamiento"}>
             {polys.map((P, i) => (
               <Polygon key={i} points={clipPoly(P)} fill={C_SEL} fillOpacity={0.13} stroke={C_SEL} width={1.2} />
             ))}
@@ -207,25 +214,25 @@ export default function PolyhedralTruncation() {
               r={7}
               label="\vb{y}"
               labelOffset={[10, -14]}
-              name="dato observado (media 1, media 2)"
+              name={en ? "observed point (mean 1, mean 2)" : "dato observado (media 1, media 2)"}
             />
           </Plot>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'se reporta $\\mu_1$', color: C_SEL, kind: 'area' },
-                { label: 'truncamiento sobre la recta', color: C_SEL, kind: 'line' },
-                { label: '$\\vb{z} = \\vb{y} - \\vb{c}\\,\\bar x_1$, fijo al condicionar', color: 'var(--ink-2)', kind: 'dot' },
+                { label: en ? '$\\mu_1$ is reported' : 'se reporta $\\mu_1$', color: C_SEL, kind: 'area' },
+                { label: en ? 'truncation along the line' : 'truncamiento sobre la recta', color: C_SEL, kind: 'line' },
+                { label: en ? '$\\vb{z} = \\vb{y} - \\vb{c}\\,\\bar x_1$, fixed by conditioning' : '$\\vb{z} = \\vb{y} - \\vb{c}\\,\\bar x_1$, fijo al condicionar', color: 'var(--ink-2)', kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Densidad de $\bar x_1$ condicionada, en los extremos del intervalo selectivo" />
+            <RichText text={en ? "Conditional density of $\\bar x_1$ at the selective interval endpoints" : "Densidad de $\\bar x_1$ condicionada, en los extremos del intervalo selectivo"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(T0, T1, 5)} yTicks={[]} yAxis={false} xLabel="valor de x̄₁" ariaLabel="Densidades de la normal truncada en los extremos del intervalo selectivo y el dato observado">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(T0, T1, 5)} yTicks={[]} yAxis={false} xLabel={en ? "x̄₁ value" : "valor de x̄₁"} ariaLabel={en ? "Truncated normal densities at selective interval endpoints and the observed point" : "Densidades de la normal truncada en los extremos del intervalo selectivo y el dato observado"}>
               {S.map(([a, b], i) => (
                 <rect key={i} x={sxB(clampT(a))} y={mB.t} width={Math.max(0, sxB(clampT(b)) - sxB(clampT(a)))} height={hB - mB.b - mB.t} fill={C_SEL} fillOpacity={0.08} />
               ))}
@@ -240,14 +247,14 @@ export default function PolyhedralTruncation() {
           </div>
           {ci && (
             <div style={{ ...panelTitle, fontWeight: 400 }}>
-              <RichText text={`Discontinua: $\\mu_1 = ${f2(ci[0], 2)}$, deja $2.5\\,\\%$ por encima de $\\bar x_1$. Continua: $\\mu_1 = ${f2(ci[1], 2)}$, deja $2.5\\,\\%$ por debajo.`} />
+              <RichText text={en ? `Dashed: $\\mu_1 = ${f2(ci[0], 2)}$, leaves $2.5\\,\\%$ above $\\bar x_1$. Solid: $\\mu_1 = ${f2(ci[1], 2)}$, leaves $2.5\\,\\%$ below.` : `Discontinua: $\\mu_1 = ${f2(ci[0], 2)}$, deja $2.5\\,\\%$ por encima de $\\bar x_1$. Continua: $\\mu_1 = ${f2(ci[1], 2)}$, deja $2.5\\,\\%$ por debajo.`} />
             </div>
           )}
-          <svg viewBox={`0 0 ${wB} 50`} width={wB} height={50} role="img" aria-label="Intervalos ingenuo y selectivo" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wB} 50`} width={wB} height={50} role="img" aria-label={en ? "Naive and selective intervals" : "Intervalos ingenuo y selectivo"} style={{ display: 'block', maxWidth: '100%' }}>
             <line x1={sxI(0)} x2={sxI(0)} y1={4} y2={46} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
             <line x1={sxI(clampT(naive[0]))} x2={sxI(clampT(naive[1]))} y1={barY[0]} y2={barY[0]} stroke={C_NAIVE} strokeWidth={4} />
             <SvgText x={mB.l} y={barY[0] - 5} color={C_NAIVE} size={10.5}>
-              ingenuo
+              {en ? 'naive' : 'ingenuo'}
             </SvgText>
             {ci && (
               <>
@@ -255,7 +262,7 @@ export default function PolyhedralTruncation() {
                 {ci[0] < T0 && <path d={`M${sxI(T0)},${barY[1]} l7,-5 l0,10 z`} fill={C_SEL} />}
                 {ci[1] > T1 && <path d={`M${sxI(T1)},${barY[1]} l-7,-5 l0,10 z`} fill={C_SEL} />}
                 <SvgText x={mB.l + 10} y={barY[1] + 13} color={C_SEL} size={10.5}>
-                  selectivo
+                  {en ? 'selective' : 'selectivo'}
                 </SvgText>
               </>
             )}

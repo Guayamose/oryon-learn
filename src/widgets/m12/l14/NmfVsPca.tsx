@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Widget, Slider, Readout, RichText } from '@/widgets/kit';
 import { TRAIN, TEST, TEST_LABELS } from './digitsData';
@@ -88,7 +89,8 @@ interface Term {
   j: number;
 }
 
-export default function NmfVsPca() {
+export default function NmfVsPca({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [kRaw, setK] = useState(16);
   const [m, setM] = useState(4);
   const [ti, setTi] = useState(13);
@@ -134,7 +136,7 @@ export default function NmfVsPca() {
             w={8}
             h={8}
             fill={(v) => (kind === 'nmf' ? grey(v / mx) : diverging(v / mx))}
-            label={`${kind === 'nmf' ? 'Átomo NMF' : 'Componente PCA'} ${j + 1}`}
+            label={`${kind === 'nmf' ? (en ? "NMF atom" : 'Átomo NMF') : (en ? "PCA component" : 'Componente PCA')} ${j + 1}`}
             ring={used.has(j) ? 'var(--viz-5)' : undefined}
           />
         );
@@ -149,7 +151,7 @@ export default function NmfVsPca() {
           const mx = Math.max(...t.img.map(Math.abs)) || 1;
           return (
             <figure key={i} style={{ margin: 0, minWidth: 0 }}>
-              <PixelImg vals={t.img} w={8} h={8} fill={(v) => (kind === 'nmf' ? grey(v / mx) : diverging(v / mx))} label={`Sumando ${i + 1}`} />
+              <PixelImg vals={t.img} w={8} h={8} fill={(v) => (kind === 'nmf' ? grey(v / mx) : diverging(v / mx))} label={(en ? `Term ${i + 1}` : `Sumando ${i + 1}`)} />
               <figcaption style={{ fontSize: '0.66rem', textAlign: 'center', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>{fx(t.coef, 1)}</figcaption>
             </figure>
           );
@@ -165,25 +167,25 @@ export default function NmfVsPca() {
     const y = isN ? R.yN : R.yP;
     return (
       <div style={{ minWidth: 0 }}>
-        <div style={{ ...panelTitle, color: isN ? 'var(--viz-3)' : 'var(--viz-2)', fontSize: '0.84rem' }}>{isN ? 'NMF: partes que solo suman' : 'PCA: patrones globales con signo'}</div>
+        <div style={{ ...panelTitle, color: isN ? 'var(--viz-3)' : 'var(--viz-2)', fontSize: '0.84rem' }}>{isN ? (en ? "NMF: additive parts" : 'NMF: partes que solo suman') : (en ? "PCA: global signed patterns" : 'PCA: patrones globales con signo')}</div>
         <div style={panelTitle}>
-          <RichText text={isN ? `Los ${k} átomos (filas de $\\mathbf{H}$, todos $\\ge 0$)` : `Las ${k} primeras componentes (naranja +, azul −)`} />
+          <RichText text={isN ? (en ? `The ${k} atoms (rows of $\\mathbf{H}$, all $\\ge 0$)` : `Los ${k} átomos (filas de $\\mathbf{H}$, todos $\\ge 0$)`) : (en ? `The first ${k} components (orange +, blue −)` : `Las ${k} primeras componentes (naranja +, azul −)`)} />
         </div>
         {atomGrid(isN ? F.atoms : PCA.comps.slice(0, k), kind, used)}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.5rem', maxWidth: 230, marginTop: '0.6rem' }}>
           <figure style={{ margin: 0, minWidth: 0 }}>
-            <PixelImg vals={x.map((v) => v / 16)} w={8} h={8} fill={grey} label="Dígito de prueba original" />
+            <PixelImg vals={x.map((v) => v / 16)} w={8} h={8} fill={grey} label={en ? "Original test digit" : "Dígito de prueba original"} />
             <figcaption style={{ ...panelTitle, textAlign: 'center', margin: '0.2rem 0 0' }}>original</figcaption>
           </figure>
           <figure style={{ margin: 0, minWidth: 0 }}>
-            <PixelImg vals={y.map((v) => v / 16)} w={8} h={8} fill={signedGrey} label={`Reconstrucción con ${mm} átomos`} />
+            <PixelImg vals={y.map((v) => v / 16)} w={8} h={8} fill={signedGrey} label={(en ? `Reconstruction with ${mm} atoms` : `Reconstrucción con ${mm} átomos`)} />
             <figcaption style={{ ...panelTitle, textAlign: 'center', margin: '0.2rem 0 0' }}>
-              <RichText text={`${isN ? '' : 'media + '}${mm} ${mm === 1 ? 'sumando' : 'sumandos'}`} />
+              <RichText text={`${isN ? '' : (en ? "mean + " : 'media + ')}${mm} ${mm === 1 ? (en ? "term" : 'sumando') : (en ? "terms" : 'sumandos')}`} />
             </figcaption>
           </figure>
         </div>
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-          {mm === 0 ? 'Sin sumandos todavía: sube el número de átomos activados.' : `Sumandos en orden de aporte (coeficiente debajo)${mm > cols ? `; se muestran ${cols} de ${mm}` : ''}`}
+          {mm === 0 ? (en ? "Increase the active atom count to see individual terms." : 'Sin sumandos todavía: sube el número de átomos activados.') : (en ? `Terms by contribution (coefficient below)${mm > cols ? `, showing ${cols} of ${mm}` : ''}` : `Sumandos en orden de aporte (coeficiente debajo)${mm > cols ? `; se muestran ${cols} de ${mm}` : ''}`)}
         </div>
         {terms(list, kind)}
       </div>
@@ -191,28 +193,28 @@ export default function NmfVsPca() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setK(16);
         setM(4);
         setTi(13);
       }}
-      hint="Sube los átomos activados de uno en uno y compara cómo se construye el mismo dígito: NMF añade trazos; PCA parte de la media y suma y resta patrones."
+      hint={en ? "Increase the active atom count one at a time and compare how each method reconstructs the same digit. NMF adds strokes. PCA starts with the mean and adds or subtracts patterns." : "Sube los átomos activados de uno en uno y compara cómo se construye el mismo dígito: NMF añade trazos; PCA parte de la media y suma y resta patrones."}
       controls={
         <>
-          <Slider label="Rango $k$ (número de átomos)" value={kRaw} min={2} max={25} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="Átomos activados" value={mm} min={0} max={k} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-5)" />
-          <Slider label="Dígito de prueba" value={ti} min={0} max={TESTV.length - 1} step={1} onChange={setTi} format={(v) => `n.º ${v + 1} (un ${TEST_LABELS[v]})`} />
+          <Slider label={en ? "Rank $k$ (number of atoms)" : "Rango $k$ (número de átomos)"} value={kRaw} min={2} max={25} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
+          <Slider label={en ? "Active atoms" : "Átomos activados"} value={mm} min={0} max={k} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-5)" />
+          <Slider label={en ? "Test digit" : "Dígito de prueba"} value={ti} min={0} max={TESTV.length - 1} step={1} onChange={setTi} format={(v) => (en ? `No. ${v + 1} (a ${TEST_LABELS[v]})` : `n.º ${v + 1} (un ${TEST_LABELS[v]})`)} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Error de este dígito con ${mm} sumandos: NMF`} value={fx(R.eN, 0)} color="var(--viz-3)" />
-          <Readout label={`Error de este dígito con ${mm} sumandos: PCA`} value={fx(R.eP, 0)} color="var(--viz-2)" />
-          <Readout label={`Error medio con los ${k} átomos (40 dígitos de prueba): NMF / PCA`} value={`${fx(F.errN, 0)} / ${fx(F.errP, 0)}`} />
-          <Readout label="Píxeles casi nulos en los átomos (< 5 % del máximo): NMF / PCA" value={`${pct(F.zeroN, 0)} / ${pct(F.zeroP, 0)}`} emphasis />
-          <Readout label="Coeficientes exactamente nulos de este dígito (NMF)" value={`${R.zeros} de ${k}`} />
+          <Readout label={(en ? `Error on this digit with ${mm} terms: NMF` : `Error de este dígito con ${mm} sumandos: NMF`)} value={fx(R.eN, 0)} color="var(--viz-3)" />
+          <Readout label={(en ? `Error on this digit with ${mm} terms: PCA` : `Error de este dígito con ${mm} sumandos: PCA`)} value={fx(R.eP, 0)} color="var(--viz-2)" />
+          <Readout label={(en ? `Mean error with all ${k} atoms (40 test digits): NMF / PCA` : `Error medio con los ${k} átomos (40 dígitos de prueba): NMF / PCA`)} value={`${fx(F.errN, 0)} / ${fx(F.errP, 0)}`} />
+          <Readout label={en ? "Near-zero pixels in the atoms (< 5% of the maximum): NMF / PCA" : "Píxeles casi nulos en los átomos (< 5 % del máximo): NMF / PCA"} value={`${pct(F.zeroN, 0)} / ${pct(F.zeroP, 0)}`} emphasis />
+          <Readout label={en ? "Exactly zero coefficients for this digit (NMF)" : "Coeficientes exactamente nulos de este dígito (NMF)"} value={(en ? `${R.zeros} of ${k}` : `${R.zeros} de ${k}`)} />
         </>
       }
     >
@@ -221,7 +223,7 @@ export default function NmfVsPca() {
         {panel('pca')}
       </div>
       <div style={{ ...panelTitle, marginTop: '0.6rem', fontWeight: 400 }}>
-        <RichText text="Errores: suma de cuadrados de los 64 píxeles (niveles 0 a 16). En las reconstrucciones, el azul marca píxeles por debajo de cero. Los átomos con borde magenta son los activados." />
+        <RichText text={en ? "Errors are sums of squares over the 64 pixels (levels 0 to 16). Blue marks pixels below zero in the reconstructions. The active atoms have magenta borders." : "Errores: suma de cuadrados de los 64 píxeles (niveles 0 a 16). En las reconstrucciones, el azul marca píxeles por debajo de cero. Los átomos con borde magenta son los activados."} />
       </div>
     </Widget>
   );

@@ -30,6 +30,14 @@ const OOD_LABEL: Record<OodKey, string> = {
   desenfoque: 'desenfoque (sintético)',
   contraste: 'contraste reducido (sintético)',
 };
+const OOD_LABEL_EN: Record<OodKey, string> = {
+  'cifar10.1': 'CIFAR-10.1 (natural shift)', ruido: 'Gaussian noise (synthetic)',
+  desenfoque: 'blur (synthetic)', contraste: 'reduced contrast (synthetic)',
+};
+const IV_LABEL_EN: Record<Iv, string> = {
+  aumento: 'augmentation (crop and flip)', ruido: 'Gaussian noise augmentation',
+  groupdro: 'group DRO over classes', preentrenada: 'ResNet18 pretrained on ImageNet',
+};
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const TICKS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
 const LO = 0.1;
@@ -50,7 +58,10 @@ function Dots({ pts }: { pts: { p: Vec2; color: string; r: number; square?: bool
   );
 }
 
-export default function AccuracyOnTheLine() {
+export default function AccuracyOnTheLine({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const oodLabel = en ? OOD_LABEL_EN : OOD_LABEL;
+  const ivLabel = (key: Iv) => en ? IV_LABEL_EN[key] : IV_INFO[key].label;
   const narrow = useNarrow();
   const [ood, setOod] = useState<OodKey>('cifar10.1');
   const [pop, setPop] = useState<Pop>('cnn');
@@ -83,6 +94,12 @@ export default function AccuracyOnTheLine() {
   else if (Math.abs(meanEff) < 0.02) status = { tone: 'info', text: `${cap(IV_INFO[iv].label)} queda sobre la línea (robustez efectiva media ${num(100 * meanEff, 1)} puntos): lo que gana fuera de distribución lo explica lo que gana dentro.` };
   else if (meanEff > 0) status = { tone: 'good', text: `${cap(IV_INFO[iv].label)} queda por encima de la línea: ${num(100 * meanEff, 1)} puntos de robustez efectiva media. Es robustez que no se explica por la exactitud en distribución.` };
   else status = { tone: 'warn', text: `${cap(IV_INFO[iv].label)} queda por debajo de la línea (${num(100 * meanEff, 1)} puntos): pierde fuera de distribución más de lo que su exactitud en distribución predice.` };
+  if (en) {
+    if (fit.r2 < 0.6) status = { tone: 'warn', text: `There is no line here: $R^2 = ${num(fit.r2, 2)}$. With ${pop === 'todos' ? 'all models' : 'CNNs only'}, in-distribution accuracy barely predicts accuracy under ${oodLabel[ood].split(' (')[0]}: “effective robustness” relative to this line means little.` };
+    else if (Math.abs(meanEff) < 0.02) status = { tone: 'info', text: `${cap(ivLabel(iv))} lies on the line (mean effective robustness ${num(100 * meanEff, 1)} points): out-of-distribution gains are explained by in-distribution gains.` };
+    else if (meanEff > 0) status = { tone: 'good', text: `${cap(ivLabel(iv))} lies above the line: ${num(100 * meanEff, 1)} points of mean effective robustness unexplained by in-distribution accuracy.` };
+    else status = { tone: 'warn', text: `${cap(ivLabel(iv))} lies below the line (${num(100 * meanEff, 1)} points): it loses more out of distribution than in-distribution accuracy predicts.` };
+  }
 
   return (
     <Widget
@@ -93,20 +110,20 @@ export default function AccuracyOnTheLine() {
         setIv('ruido');
         setUseProbit(true);
       }}
-      hint="Elige una intervención y mira si sus modelos (anillos) quedan por encima de la recta. Cambia el conjunto fuera de distribución: la línea de CIFAR-10.1 es casi perfecta; la del ruido, no."
+      hint={en ? "Choose an intervention and see whether its models (rings) lie above the line. Change the out-of-distribution set: the CIFAR-10.1 line is nearly perfect; the noise line is not." : "Elige una intervención y mira si sus modelos (anillos) quedan por encima de la recta. Cambia el conjunto fuera de distribución: la línea de CIFAR-10.1 es casi perfecta; la del ruido, no."}
       controls={
         <>
-          <Select label="Conjunto fuera de distribución" value={ood} onChange={setOod} options={(Object.keys(OOD_LABEL) as OodKey[]).map((k) => ({ value: k, label: OOD_LABEL[k] }))} />
-          <Select label="Intervención resaltada" value={iv} onChange={setIv} options={(Object.keys(IV_INFO) as Iv[]).map((k) => ({ value: k, label: IV_INFO[k].label }))} />
-          <Segmented label="Recta ajustada con" value={pop} onChange={setPop} options={[{ value: 'cnn', label: 'las 12 CNN' }, { value: 'todos', label: 'los 15 modelos' }]} />
-          <Toggle label="Ejes en escala probit" checked={useProbit} onChange={setUseProbit} />
+          <Select label={en ? "Out-of-distribution set" : "Conjunto fuera de distribución"} value={ood} onChange={setOod} options={(Object.keys(oodLabel) as OodKey[]).map((k) => ({ value: k, label: oodLabel[k] }))} />
+          <Select label={en ? "Highlighted intervention" : "Intervención resaltada"} value={iv} onChange={setIv} options={(Object.keys(IV_INFO) as Iv[]).map((k) => ({ value: k, label: ivLabel(k) }))} />
+          <Segmented label={en ? "Line fitted with" : "Recta ajustada con"} value={pop} onChange={setPop} options={[{ value: 'cnn', label: en ? 'the 12 CNNs' : 'las 12 CNN' }, { value: 'todos', label: en ? 'all 15 models' : 'los 15 modelos' }]} />
+          <Toggle label={en ? "Probit-scale axes" : "Ejes en escala probit"} checked={useProbit} onChange={setUseProbit} />
         </>
       }
       readouts={
         <>
-          <Readout label="Recta probit: $\Phi^{-1}(\text{OOD}) = a + b\,\Phi^{-1}(\text{ID})$" value={`a = ${num(fit.a, 3)}, b = ${num(fit.b, 3)}`} />
-          <Readout label="$R^2$ del ajuste (escala probit)" value={num(fit.r2, 3)} emphasis />
-          <Readout label="Robustez efectiva de cada modelo resaltado (puntos)" value={sel.map((r) => num(100 * eff(r), 1)).join('  ·  ')} color={IV_INFO[iv].color} />
+          <Readout label={en ? "Probit line: $\\Phi^{-1}(\\text{OOD}) = a + b\\,\\Phi^{-1}(\\text{ID})$" : "Recta probit: $\\Phi^{-1}(\\text{OOD}) = a + b\\,\\Phi^{-1}(\\text{ID})$"} value={`a = ${num(fit.a, 3)}, b = ${num(fit.b, 3)}`} />
+          <Readout label={en ? "$R^2$ of fit (probit scale)" : "$R^2$ del ajuste (escala probit)"} value={num(fit.r2, 3)} emphasis />
+          <Readout label={en ? "Effective robustness of each highlighted model (points)" : "Robustez efectiva de cada modelo resaltado (puntos)"} value={sel.map((r) => num(100 * eff(r), 1)).join('  ·  ')} color={IV_INFO[iv].color} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -114,7 +131,7 @@ export default function AccuracyOnTheLine() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={[lo, hi]} y={[lo, hi]} equal={false} height={narrow ? 300 : 380} grid={false} axes={false} margin={{ left: 44, bottom: 36, top: 8, right: 10 }} ariaLabel="Exactitud en distribución frente a fuera de distribución">
+        <Plot x={[lo, hi]} y={[lo, hi]} equal={false} height={narrow ? 300 : 380} grid={false} axes={false} margin={{ left: 44, bottom: 36, top: 8, right: 10 }} ariaLabel={en ? "In-distribution versus out-of-distribution accuracy" : "Exactitud en distribución frente a fuera de distribución"}>
           {TICKS.map((t) => (
             <g key={t}>
               <Segment from={[T(t), lo]} to={[T(t), hi]} color="var(--viz-grid)" width={1} />
@@ -128,16 +145,16 @@ export default function AccuracyOnTheLine() {
           <Dots pts={pts} />
         </Plot>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: 'var(--ink-2)', marginTop: 2, gap: 8, flexWrap: 'wrap' }}>
-          <span>Horizontal: exactitud en el test de CIFAR-10 (%)</span>
-          <span>Vertical: exactitud en {OOD_LABEL[ood]} (%)</span>
+          <span>{en ? 'Horizontal: CIFAR-10 test accuracy (%)' : 'Horizontal: exactitud en el test de CIFAR-10 (%)'}</span>
+          <span>{en ? 'Vertical: accuracy on' : 'Vertical: exactitud en'} {oodLabel[ood]} (%)</span>
         </div>
         <Legend
           items={[
-            { label: 'CNN de base', color: 'var(--ink-2)', kind: 'dot' },
-            { label: 'lineal y MLP (cuadrados)', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'recta ajustada', color: 'var(--ink)', kind: 'line' },
-            { label: 'diagonal (sin pérdida)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: IV_INFO[iv].label, color: IV_INFO[iv].color, kind: 'dot' },
+            { label: en ? 'baseline CNNs' : 'CNN de base', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'linear and MLP (squares)' : 'lineal y MLP (cuadrados)', color: 'var(--ink-3)', kind: 'area' },
+            { label: en ? 'fitted line' : 'recta ajustada', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'diagonal (no loss)' : 'diagonal (sin pérdida)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: ivLabel(iv), color: IV_INFO[iv].color, kind: 'dot' },
           ]}
         />
       </div>

@@ -17,6 +17,8 @@ import {
 } from '@/widgets/kit';
 import { Scene3D, Arrow3D, PlaneSpan, Label3D } from '@/widgets/kit/Scene3D';
 import { C, fixU, dot3, add3, sub3, scale3, norm3, orthonormalSpan, completeBasis, useElementWidth, type V3 } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Complemento ortogonal en R³ y los cuatro subespacios.
@@ -140,7 +142,9 @@ function Subspace({ basis, color, extent = 2.7 }: { basis: V3[]; color: string; 
   return null;
 }
 
-export default function ComplementR3() {
+export default function ComplementR3({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const t = useThemeTokens();
   const [k, setK] = useState<'1' | '2'>('2');
   const [rows, setRows] = useState<number[][]>(ROWS2);
@@ -181,42 +185,44 @@ export default function ComplementR3() {
   const cP = t.viz[7];
   const cV = t.viz[4];
   const rowColors = [t.viz[1], t.viz[1]];
-  const dimLabel = (d: number) => ['$\\{\\vb{0}\\}$', 'una recta', 'un plano', 'todo $\\R^3$'][d];
+  const dimLabel = (d: number) => ['$\\{\\vb{0}\\}$', english ? 'a line' : 'una recta', english ? 'a plane' : 'un plano', english ? 'all of $\\R^3$' : 'todo $\\R^3$'][d];
+  const dimensions = english ? ['point', 'line', 'plane', 'space'] : ['punto', 'recta', 'plano', 'espacio'];
   const off = (p: V3, s = 0.32): V3 => (norm3(p) > 1e-6 ? add3(p, scale3(p, s / norm3(p))) : p);
   // cámara a unos 55° de la normal del plano por defecto: se ven a la vez el plano W y la recta W⊥
   const cam: Vec3 = narrow ? [4.2, -11.8, 6.4] : [3.4, -9.6, 5.1];
 
   return (
     <Widget
-      hint="Gira la escena arrastrando el fondo; arrastra la punta de $\vb{v}$ o pulsa «Otro $\vb{v}$». Edita las filas de $\mat{A}$."
+      locale={locale}
+      hint={english ? 'Drag the background to rotate the scene; drag the tip of $\\vb{v}$ or click “Another $\\vb{v}$”. Edit the rows of $\\mat{A}$.' : 'Gira la escena arrastrando el fondo; arrastra la punta de $\\vb{v}$ o pulsa «Otro $\\vb{v}$». Edita las filas de $\\mat{A}$.'}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Filas de $\mat{A}$"
+            label={english ? 'Rows of $\\mat{A}$' : 'Filas de $\\mat{A}$'}
             value={k}
             onChange={changeK}
             options={[
-              { value: '1', label: 'Una fila' },
-              { value: '2', label: 'Dos filas' },
+              { value: '1', label: english ? 'One row' : 'Una fila' },
+              { value: '2', label: english ? 'Two rows' : 'Dos filas' },
             ]}
           />
           <MatrixInput value={rows} onChange={setRows} step={0.1} digits={1} name="A" />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <Button onClick={nextV}>
-              <RichText text="Otro $\vb{v}$" />
+              <RichText text={english ? 'Another $\\vb{v}$' : 'Otro $\\vb{v}$'} />
             </Button>
-            {k === '2' && <Button onClick={makeDependent}>Filas dependientes</Button>}
+            {k === '2' && <Button onClick={makeDependent}>{english ? 'Dependent rows' : 'Filas dependientes'}</Button>}
           </div>
         </>
       }
       readouts={
         <>
-          <ControlGroup title="Dimensiones">
-            <Readout label="$\dim W = \rank \mat{A}$" value={`${r} (${['punto', 'recta', 'plano', 'espacio'][r]})`} color={C.x} />
-            <Readout label="$\dim W^\perp$" value={`${3 - r} (${['punto', 'recta', 'plano', 'espacio'][3 - r]})`} color={C.y} />
+          <ControlGroup title={english ? 'Dimensions' : 'Dimensiones'}>
+            <Readout label="$\dim W = \rank \mat{A}$" value={`${r} (${dimensions[r]})`} color={C.x} />
+            <Readout label="$\dim W^\perp$" value={`${3 - r} (${dimensions[3 - r]})`} color={C.y} />
           </ControlGroup>
-          <ControlGroup title="Descomposición">
+          <ControlGroup title={english ? 'Decomposition' : 'Descomposición'}>
             <Readout label="$\inner{\vb{w}}{\vb{w}^\perp}$" value={fixU(dot3(w, wp), 3)} emphasis />
             <Readout label="$\norm{\vb{v}}^2$" value={fixU(dot3(vv, vv), 3)} color={C.result} />
             <Readout label="$\norm{\vb{w}}^2 + \norm{\vb{w}^\perp}^2$" value={fixU(dot3(w, w) + dot3(wp, wp), 3)} />
@@ -226,8 +232,8 @@ export default function ComplementR3() {
             <RichText
               text={
                 r < rows.length
-                  ? `Filas dependientes: $W$ es solo ${dimLabel(r)} y $W^\\perp = \\nullsp(\\mat{A})$ crece hasta ${dimLabel(3 - r)}.`
-                  : 'Cada fila de $\\mat{A}$ es perpendicular a $W^\\perp$: por eso $\\mat{A}\\vb{w}^\\perp = \\vb{0}$ y $\\nullsp(\\mat{A}) = \\col(\\mat{A}\\T)^\\perp$.'
+                  ? (english ? `Dependent rows: $W$ is only ${dimLabel(r)} and $W^\\perp = \\nullsp(\\mat{A})$ grows to ${dimLabel(3 - r)}.` : `Filas dependientes: $W$ es solo ${dimLabel(r)} y $W^\\perp = \\nullsp(\\mat{A})$ crece hasta ${dimLabel(3 - r)}.`)
+                  : (english ? 'Every row of $\\mat{A}$ is perpendicular to $W^\\perp$: therefore $\\mat{A}\\vb{w}^\\perp = \\vb{0}$ and $\\nullsp(\\mat{A}) = \\col(\\mat{A}\\T)^\\perp$.' : 'Cada fila de $\\mat{A}$ es perpendicular a $W^\\perp$: por eso $\\mat{A}\\vb{w}^\\perp = \\vb{0}$ y $\\nullsp(\\mat{A}) = \\col(\\mat{A}\\T)^\\perp$.')
               }
             />
           </Callout>
@@ -237,15 +243,15 @@ export default function ComplementR3() {
       <div style={{ padding: '0 2px 8px' }}>
         <Legend
           items={[
-            { label: '$W = \\col(\\mat{A}\\T)$, espacio fila', color: C.x, kind: 'area' },
+            { label: english ? '$W = \\col(\\mat{A}\\T)$, row space' : '$W = \\col(\\mat{A}\\T)$, espacio fila', color: C.x, kind: 'area' },
             { label: '$W^\\perp = \\nullsp(\\mat{A})$', color: C.y, kind: 'area' },
-            { label: 'filas de $\\mat{A}$', color: C.b1, kind: 'arrow' },
+            { label: english ? 'rows of $\\mat{A}$' : 'filas de $\\mat{A}$', color: C.b1, kind: 'arrow' },
             { label: '$\\vb{v} = \\vb{w} + \\vb{w}^\\perp$', color: C.result, kind: 'arrow' },
           ]}
         />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 380 : 440} extent={EXT} camera={cam} ariaLabel="Un subespacio de R3, su complemento ortogonal y la descomposición de un vector">
+        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 380 : 440} extent={EXT} camera={cam} ariaLabel={english ? 'A subspace of R3, its orthogonal complement, and the decomposition of a vector' : 'Un subespacio de R3, su complemento ortogonal y la descomposición de un vector'}>
           <WheelZoomWithModifier />
           <Subspace basis={qW} color={cW} />
           <Subspace basis={qPerp} color={cP} />

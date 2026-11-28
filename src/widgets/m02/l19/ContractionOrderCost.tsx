@@ -48,6 +48,12 @@ const PRESETS: Record<string, Preset> = {
     note: 'Sin softmax, $\\mat{Q}\\mat{K}\\T\\mat{V}\\mat{W}_O$ puede agruparse como $\\mat{Q}((\\mat{K}\\T\\mat{V})\\mat{W}_O)$: nunca aparece la matriz $T\\times T$. Con softmax, el primer paso está obligado ($\\mat{Q}\\mat{K}\\T$) y esa matriz es el cuello de botella de memoria de la atención.',
   },
 };
+const PRESETS_EN: Record<string, {label: string; note: string}> = {
+ chain: { label: 'Matrices times vector', note: 'Right to left uses only matrix–vector products ($3n^2$); starting with $\\mat{A}\\mat{B}$ builds entire matrices ($2n^3 + n^2$).' },
+ bil: { label: 'Batched bilinear form', note: 'Computes $\\vb{x}_b\\T\\mat{U}\\mat{V}\\vb{y}_b$ per example $b$. Contracting $X$ with $Y$ first (sharing only batch) creates a huge $(b, i, k)$ intermediate.' },
+ ring: { label: 'Ring: trace of a product', note: '$\\tr(\\mat{A}\\mat{B}\\mat{C}\\mat{D})$ with $\\mat{A}$ of size $4\\times 128$. Contract large indices first ($j$ and $l$); contracting tensors without common indices ($A$ and $C$) is an outer product.' },
+ attn: { label: 'Linear attention', note: 'Without softmax, $\\mat{Q}\\mat{K}\\T\\mat{V}\\mat{W}_O$ can group as $\\mat{Q}((\\mat{K}\\T\\mat{V})\\mat{W}_O)$: the $T\\times T$ matrix never appears. Softmax forces $\\mat{Q}\\mat{K}\\T$ first, producing attention’s memory bottleneck.' },
+};
 type PresetKey = keyof typeof PRESETS;
 
 // lienzo ancho y lienzo compacto (móvil): en el compacto los nodos están más juntos para no reducir el texto
@@ -63,12 +69,13 @@ function parseNet(spec: string, sizes: Record<string, number>): Network {
   return { terms: lhs.split(','), output: out, sizes };
 }
 
-export default function ContractionOrderCost() {
+export default function ContractionOrderCost({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('bil');
   const [sizes, setSizes] = useState<Record<string, number>>(PRESETS.bil.sizes);
   const [merges, setMerges] = useState<[number, number][]>([]);
@@ -183,11 +190,11 @@ function Inner() {
 
   const controls = (
     <>
-      <Select label="Red de tensores" value={preset} options={Object.entries(PRESETS).map(([value, v]) => ({ value: value as PresetKey, label: v.label }))} onChange={applyPreset} />
+      <Select label={en ? "Tensor network" : "Red de tensores"} value={preset} options={Object.entries(PRESETS).map(([value, v]) => ({ value: value as PresetKey, label: en ? PRESETS_EN[value].label : v.label }))} onChange={applyPreset} />
       {idxLetters.map((c) => (
         <Slider
           key={c}
-          label={`Tamaño de $${c}$`}
+          label={en ? `Size of $${c}$` : `Tamaño de $${c}$`}
           value={Math.log2(sizes[c])}
           min={1}
           max={12}
@@ -198,10 +205,10 @@ function Inner() {
       ))}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <Button onClick={() => setMerges((m) => m.slice(0, -1))} disabled={merges.length === 0}>
-          Deshacer
+          {en ? 'Undo' : 'Deshacer'}
         </Button>
         <Button variant="primary" onClick={showBest}>
-          Mostrar el óptimo
+          {en ? 'Show optimum' : 'Mostrar el óptimo'}
         </Button>
       </div>
     </>
@@ -209,22 +216,23 @@ function Inner() {
 
   const readouts = (
     <>
-      <Readout label={done ? 'tu camino: multiplicaciones' : 'tu camino hasta ahora'} value={intFmt(myMults)} emphasis />
-      <Readout label="tu mayor intermedio (elementos)" value={intFmt(myPeak)} />
-      <Readout label="óptimo (opt_einsum, «optimal»)" value={intFmt(best.mults)} color={BEST} />
-      <Readout label="peor orden posible" value={intFmt(trees[trees.length - 1].mults)} />
-      <Readout label="un solo bucle (einsum sin optimize)" value={intFmt(naiveCost(net))} />
-      {done && <Readout label="tu coste / óptimo" value={`${(myMults / best.mults).toFixed(myMults / best.mults < 10 ? 2 : 0)}×`} emphasis />}
+      <Readout label={done ? (en ? 'your path: multiplications' : 'tu camino: multiplicaciones') : (en ? 'your path so far' : 'tu camino hasta ahora')} value={intFmt(myMults)} emphasis />
+      <Readout label={en ? "your largest intermediate (elements)" : "tu mayor intermedio (elementos)"} value={intFmt(myPeak)} />
+      <Readout label={en ? "optimum (opt_einsum, “optimal”)" : "óptimo (opt_einsum, «optimal»)"} value={intFmt(best.mults)} color={BEST} />
+      <Readout label={en ? "worst possible order" : "peor orden posible"} value={intFmt(trees[trees.length - 1].mults)} />
+      <Readout label={en ? "single loop (einsum without optimize)" : "un solo bucle (einsum sin optimize)"} value={intFmt(naiveCost(net))} />
+      {done && <Readout label={en ? "your cost / optimum" : "tu coste / óptimo"} value={`${(myMults / best.mults).toFixed(myMults / best.mults < 10 ? 2 : 0)}×`} emphasis />}
     </>
   );
 
   const svgScale = Math.min(1, (width - 4) / W);
   return (
     <Widget
+      locale={locale}
       controls={controls}
       readouts={readouts}
       onReset={() => applyPreset('bil')}
-      hint="Arrastra un tensor sobre otro (o pulsa uno y luego otro) para contraerlos. Tres contracciones terminan la red."
+      hint={en ? "Drag one tensor onto another (or select them in sequence) to contract them. Three contractions complete the network." : "Arrastra un tensor sobre otro (o pulsa uno y luego otro) para contraerlos. Tres contracciones terminan la red."}
     >
       <div ref={ref} style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
         <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: 'var(--ink)', textAlign: 'center', fontVariantLigatures: 'none' }}>
@@ -236,7 +244,7 @@ function Inner() {
           width={Math.round(W * svgScale)}
           height={Math.round(H * svgScale)}
           role="img"
-          aria-label="Red de tensores"
+          aria-label={en ? "Tensor network" : "Red de tensores"}
           style={{ display: 'block', margin: '0 auto', touchAction: 'none', maxWidth: '100%' }}
           onPointerMove={(e) => {
             if (!drag) return;
@@ -321,7 +329,7 @@ function Inner() {
                   {gName(g)}
                 </text>
                 <text x={x} y={y < H / 2 - 10 ? y - r - 8 : y + r + 15} textAnchor="middle" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-2)" style={{ pointerEvents: 'none' }}>
-                  {kept ? `(${kept.split('').join(',')})` : 'escalar'}
+                  {kept ? `(${kept.split('').join(',')})` : (en ? 'scalar' : 'escalar')}
                 </text>
               </g>
             );
@@ -330,7 +338,7 @@ function Inner() {
 
         {/* pasos */}
         <div style={{ display: 'grid', gap: 4, fontSize: '0.82rem' }}>
-          {steps.length === 0 && <div style={{ color: 'var(--ink-3)', textAlign: 'center' }}>Ninguna contracción todavía.</div>}
+          {steps.length === 0 && <div style={{ color: 'var(--ink-3)', textAlign: 'center' }}>{en ? 'No contractions yet.' : 'Ninguna contracción todavía.'}</div>}
           {steps.map((s, i) => (
             <div key={i} style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px', alignItems: 'baseline', padding: '4px 8px', borderRadius: 6, background: 'var(--surface-2)' }}>
               <span style={{ fontWeight: 700 }}>{i + 1}.</span>
@@ -341,7 +349,7 @@ function Inner() {
               <span style={{ color: 'var(--ink-2)' }}>
                 {intFmt(s.mults)} mult. ({s.touched.split('').join('·')})
               </span>
-              <span style={{ color: 'var(--ink-3)' }}>intermedio de {intFmt(s.resultSize)}</span>
+              <span style={{ color: 'var(--ink-3)' }}>{en ? 'intermediate of' : 'intermedio de'} {intFmt(s.resultSize)}</span>
             </div>
           ))}
         </div>
@@ -350,7 +358,9 @@ function Inner() {
           <Callout tone={myTree.mults === best.mults ? 'good' : 'warn'}>
             <RichText
               text={
-                myTree.mults === best.mults
+                en ? (myTree.mults === best.mults
+                  ? `**Optimal.** Your order costs ${intFmt(myMults)} multiplications, equal to the best of ${trees.length} trees.`
+                  : `Your order costs ${intFmt(myMults)} multiplications: **${(myMults / best.mults).toFixed(1)} times** optimal (${intFmt(best.mults)}). Try another with “Undo”.`) : myTree.mults === best.mults
                   ? `**Óptimo.** Tu orden cuesta ${intFmt(myMults)} multiplicaciones, lo mismo que el mejor de los ${trees.length} árboles.`
                   : `Tu orden cuesta ${intFmt(myMults)} multiplicaciones: **${(myMults / best.mults).toFixed(1)} veces** el óptimo (${intFmt(best.mults)}). Prueba otro con «Deshacer».`
               }
@@ -359,7 +369,7 @@ function Inner() {
         )}
         {!done && merges.length > 0 && bestReach && (
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-            Con lo que llevas, lo mejor que puedes conseguir es {intFmt(bestReach.mults)} ({(bestReach.mults / best.mults).toFixed(bestReach.mults / best.mults < 10 ? 2 : 0)} veces el óptimo).
+            {en ? 'Given your choices, the best achievable is' : 'Con lo que llevas, lo mejor que puedes conseguir es'} {intFmt(bestReach.mults)} ({(bestReach.mults / best.mults).toFixed(bestReach.mults / best.mults < 10 ? 2 : 0)} {en ? 'times optimal' : 'veces el óptimo'}).
           </div>
         )}
 
@@ -367,12 +377,12 @@ function Inner() {
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
             <span style={{ fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-              <b style={{ color: 'var(--ink)' }}>Los {trees.length} órdenes posibles</b>, por multiplicaciones (escala logarítmica)
+              <b style={{ color: 'var(--ink)' }}>{en ? `All ${trees.length} possible orders` : `Los ${trees.length} órdenes posibles`}</b>, {en ? 'by multiplications (log scale)' : 'por multiplicaciones (escala logarítmica)'}
             </span>
             <Legend
               items={[
-                { label: 'alcanzable', color: NODE, kind: 'area' },
-                { label: 'óptimo', color: BEST, kind: 'area' },
+                { label: en ? 'reachable' : 'alcanzable', color: NODE, kind: 'area' },
+                { label: en ? 'optimal' : 'óptimo', color: BEST, kind: 'area' },
               ]}
             />
           </div>
@@ -408,7 +418,7 @@ function Inner() {
           </div>
         </div>
         <div style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.5 }}>
-          <RichText text={P0.note} />
+          <RichText text={en ? PRESETS_EN[preset].note : P0.note} />
         </div>
       </div>
     </Widget>

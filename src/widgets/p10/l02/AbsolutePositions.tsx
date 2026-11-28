@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Slider, Select, Readout, Legend, Callout, useWidth, r2 } from '@/widgets/kit';
 
@@ -40,7 +42,10 @@ const FILL: Record<Kind, string> = {
   blocked: 'var(--viz-surface)',
 };
 
-export default function AbsolutePositions() {
+export default function AbsolutePositions({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [S, setS] = useState(INITIAL.S);
   const [K, setK] = useState(INITIAL.K);
   const [mode, setMode] = useState<Mode>(INITIAL.mode);
@@ -79,41 +84,41 @@ export default function AbsolutePositions() {
   const aQ = cur.qRot * OMEGA;
   const aTrue = aK + cur.truth * OMEGA;
 
-  return <Widget
+  return <Widget locale={locale}
     layout="bottom"
     onReset={reset}
-    hint="Elige cada modo y busca las celdas de color. Pulsa una celda para ver el ángulo que RoPE pone entre esa consulta y esa clave."
+    hint={tr("Elige cada modo y busca las celdas de color. Pulsa una celda para ver el ángulo que RoPE pone entre esa consulta y esa clave.", "Choose each mode and find the colored cells. Select a cell to see the RoPE angle between that query and key.")}
     controls={<>
-      <Select label="Implementación" value={mode} onChange={setMode} options={[
-        { value: 'abs', label: 'Correcta: índices absolutos' },
-        { value: 'topleft', label: 'Error: triángulo alineado arriba a la izquierda' },
-        { value: 'nomask', label: 'Error: bloque nuevo sin máscara' },
-        { value: 'relpos', label: 'Error: RoPE reiniciada en cada llamada' },
+      <Select label={tr("Implementación", "Implementation")} value={mode} onChange={setMode} options={[
+        { value: 'abs', label: tr("Correcta: índices absolutos", "Correct: absolute indices") },
+        { value: 'topleft', label: tr("Error: triángulo alineado arriba a la izquierda", "Error: top-left aligned triangle") },
+        { value: 'nomask', label: tr("Error: bloque nuevo sin máscara", "Error: unmasked new block") },
+        { value: 'relpos', label: tr("Error: RoPE reiniciada en cada llamada", "Error: RoPE reset on every call") },
       ]} />
-      <Slider label="Posiciones ya en la caché $S$" value={S} min={0} max={9} step={1} onChange={setS} format={(v) => String(v)} />
-      <Slider label="Tokens nuevos en la llamada $K$" value={K} min={1} max={5} step={1} onChange={setK} format={(v) => String(v)} />
+      <Slider label={tr("Posiciones ya en la caché $S$", "Positions already in cache $S$")} value={S} min={0} max={9} step={1} onChange={setS} format={(v) => String(v)} />
+      <Slider label={tr("Tokens nuevos en la llamada $K$", "New tokens in call $K$")} value={K} min={1} max={5} step={1} onChange={setK} format={(v) => String(v)} />
     </>}
     readouts={<>
-      <Readout label="Claves futuras visibles" value={String(leaks)} color="var(--viz-2)" />
-      <Readout label="Claves pasadas ocultas" value={String(missing)} color="var(--viz-8)" />
-      <Readout label="Distancias de RoPE erróneas" value={String(wrong)} color="var(--viz-8)" />
-      <Readout label="Celda elegida" value={`q${cur.m} · k${sj}: ${cur.kind === 'blocked' || cur.kind === 'missing' ? 'oculta' : `vista ${cur.seen}, real ${cur.truth}`}`} />
+      <Readout label={tr("Claves futuras visibles", "Visible future keys")} value={String(leaks)} color="var(--viz-2)" />
+      <Readout label={tr("Claves pasadas ocultas", "Hidden past keys")} value={String(missing)} color="var(--viz-8)" />
+      <Readout label={tr("Distancias de RoPE erróneas", "Incorrect RoPE distances")} value={String(wrong)} color="var(--viz-8)" />
+      <Readout label={tr("Celda elegida", "Selected cell")} value={`q${cur.m} · k${sj}: ${cur.kind === 'blocked' || cur.kind === 'missing' ? tr("oculta", "hidden") : `${tr("vista ", "observed ")}${cur.seen}${tr(", real ", ", actual ")}${cur.truth}`}`} />
     </>}
   >
     <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'flex-start' }}>
       <div style={{ flex: '1 1 260px', minWidth: 0, overflowX: 'auto' }}>
         <svg width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} role="img" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
-          aria-label={`Máscara de ${K} consultas nuevas frente a ${cols} claves con ${S} posiciones en caché`}>
-          {S > 0 && <text x={r2(left + (S * cell) / 2)} y={11} textAnchor="middle" fill="var(--ink-2)" fontSize="10">caché</text>}
-          <text x={r2(left + S * cell + (K * cell) / 2)} y={11} textAnchor="middle" fill="var(--ink-2)" fontSize="10">bloque nuevo</text>
+          aria-label={`${tr("Máscara de ", "Mask for ")}${K}${tr(" consultas nuevas frente a ", " new queries against ")}${cols}${tr(" claves con ", " keys with ")}${S}${tr(" posiciones en caché", " cached positions")}`}>
+          {S > 0 && <text x={r2(left + (S * cell) / 2)} y={11} textAnchor="middle" fill="var(--ink-2)" fontSize="10">{tr("caché", "cache")}</text>}
+          <text x={r2(left + S * cell + (K * cell) / 2)} y={11} textAnchor="middle" fill="var(--ink-2)" fontSize="10">{tr("bloque nuevo", "new block")}</text>
           {Array.from({ length: cols }, (_, j) =>
             <text key={j} x={r2(left + j * cell + cell / 2)} y={top - 6} textAnchor="middle" fill="var(--ink-2)" fontSize="9">{j}</text>)}
-          <text x={left - 6} y={top - 6} textAnchor="end" fill="var(--ink-2)" fontSize="9">clave</text>
+          <text x={left - 6} y={top - 6} textAnchor="end" fill="var(--ink-2)" fontSize="9">{tr("clave", "key")}</text>
           {S > 0 && <line x1={r2(left + S * cell)} x2={r2(left + S * cell)} y1={14} y2={svgH - 4} stroke="var(--line-strong)" strokeDasharray="3 3" />}
           {Array.from({ length: K }, (_, i) => {
             const y = top + i * cell;
             return <g key={i}>
-              <text x={left - 6} y={r2(y + cell * 0.65)} textAnchor="end" fill="var(--ink-2)" fontSize="9">{`consulta ${S + i}`}</text>
+              <text x={left - 6} y={r2(y + cell * 0.65)} textAnchor="end" fill="var(--ink-2)" fontSize="9">{`${tr("consulta ", "query ")}${S + i}`}</text>
               {Array.from({ length: cols }, (_, j) => {
                 const c = classify(mode, S, i, j);
                 const isSel = i === si && j === sj;
@@ -133,7 +138,7 @@ export default function AbsolutePositions() {
         </svg>
       </div>
       <div style={{ flex: '0 0 150px', width: 150 }}>
-        <svg width={dialW} height={150} viewBox={`0 0 ${dialW} 150`} role="img" aria-label="Ángulo entre consulta y clave en una frecuencia de RoPE" style={{ display: 'block' }}>
+        <svg width={dialW} height={150} viewBox={`0 0 ${dialW} 150`} role="img" aria-label={tr("Ángulo entre consulta y clave en una frecuencia de RoPE", "Angle between query and key at one RoPE frequency")} style={{ display: 'block' }}>
           <circle cx={cx} cy={cy} r={R} fill="none" stroke="var(--line)" />
           {cur.kind !== 'blocked' && cur.kind !== 'missing' && <>
             <line x1={cx} y1={cy} x2={pt(aTrue)[0]} y2={pt(aTrue)[1]} stroke="var(--ink-2)" strokeWidth={1.5} strokeDasharray="4 3" />
@@ -142,27 +147,27 @@ export default function AbsolutePositions() {
             <line x1={cx} y1={cy} x2={pt(aQ)[0]} y2={pt(aQ)[1]} stroke="var(--viz-2)" strokeWidth={2.5} />
             <circle cx={pt(aQ)[0]} cy={pt(aQ)[1]} r={3.5} fill="var(--viz-2)" />
           </>}
-          <text x={cx} y={144} textAnchor="middle" fill="var(--ink-2)" fontSize="10">una frecuencia de RoPE</text>
+          <text x={cx} y={144} textAnchor="middle" fill="var(--ink-2)" fontSize="10">{tr("una frecuencia de RoPE", "one RoPE frequency")}</text>
         </svg>
       </div>
     </div>
     <Legend items={[
-      { label: 'Visible, distancia correcta (número: distancia vista)', color: 'var(--viz-1)', kind: 'area' },
-      { label: 'Clave futura visible', color: 'var(--viz-2)', kind: 'area' },
-      { label: 'Visible con distancia errónea', color: 'var(--viz-8)', kind: 'area' },
-      { label: 'Clave pasada oculta por error', color: 'var(--viz-8)', kind: 'dash' },
-      { label: 'Clave $\\vb{k}_n$ rotada', color: 'var(--viz-3)', kind: 'line' },
-      { label: 'Consulta $\\vb{q}_m$ rotada', color: 'var(--viz-2)', kind: 'line' },
-      { label: 'Donde debería estar la consulta', color: 'var(--ink-2)', kind: 'dash' },
+      { label: tr("Visible, distancia correcta (número: distancia vista)", "Visible, correct distance (number: observed distance)"), color: 'var(--viz-1)', kind: 'area' },
+      { label: tr("Clave futura visible", "Visible future key"), color: 'var(--viz-2)', kind: 'area' },
+      { label: tr("Visible con distancia errónea", "Visible with incorrect distance"), color: 'var(--viz-8)', kind: 'area' },
+      { label: tr("Clave pasada oculta por error", "Past key hidden in error"), color: 'var(--viz-8)', kind: 'dash' },
+      { label: tr("Clave $\\vb{k}_n$ rotada", "Rotated key $\\vb{k}_n$"), color: 'var(--viz-3)', kind: 'line' },
+      { label: tr("Consulta $\\vb{q}_m$ rotada", "Rotated query $\\vb{q}_m$"), color: 'var(--viz-2)', kind: 'line' },
+      { label: tr("Donde debería estar la consulta", "Where the query should be"), color: 'var(--ink-2)', kind: 'dash' },
     ]} />
     <Callout tone={fine ? 'good' : 'warn'}>
       {fine
-        ? `Contrato cumplido: la consulta de la posición S + i ve exactamente las claves 0 a S + i, y cada par se rota con sus posiciones absolutas.`
+        ? tr("Contrato cumplido: la consulta de la posición S + i ve exactamente las claves 0 a S + i, y cada par se rota con sus posiciones absolutas.", "Contract satisfied: the query at position S + i sees exactly keys 0 through S + i, and each pair is rotated with its absolute positions.")
         : mode === 'topleft'
-          ? `La máscara trata las consultas como si fueran las posiciones 0 a ${K - 1}: oculta ${missing} claves del pasado. Es lo que hace una máscara causal cuadrada recortada a un rectángulo.`
+          ? `${tr("La máscara trata las consultas como si fueran las posiciones 0 a ", "The mask treats queries as positions 0 through ")}${K - 1}${tr(": oculta ", ": hides ")}${missing}${tr(" claves del pasado. Es lo que hace una máscara causal cuadrada recortada a un rectángulo.", " past keys. This happens when a square causal mask is cropped to a rectangle.")}`
           : mode === 'nomask'
-            ? `Las primeras consultas del bloque ven ${leaks} claves de su futuro. Con un único token nuevo no pasaría: el error solo aparece con bloques de K > 1.`
-            : `Las consultas y las claves nuevas se rotan como si empezaran en 0: frente a la caché, la distancia vista es S = ${S} menos que la real.`}
+            ? `${tr("Las primeras consultas del bloque ven ", "The first queries in the block see ")}${leaks}${tr(" claves de su futuro. Con un único token nuevo no pasaría: el error solo aparece con bloques de K > 1.", " future keys. A single new token would not show this: the error occurs only for blocks with K > 1.")}`
+            : `${tr("Las consultas y las claves nuevas se rotan como si empezaran en 0: frente a la caché, la distancia vista es S = ", "Queries and new keys are rotated as if they started at 0: relative to the cache, the observed distance is S = ")}${S}${tr(" menos que la real.", " less than the actual distance.")}`}
     </Callout>
   </Widget>;
 }

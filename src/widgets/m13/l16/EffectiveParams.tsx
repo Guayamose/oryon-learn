@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Readout, Callout, RichText, LineChart, num, useNarrow } from '@/widgets/kit';
 import { getRF, evalRF, RF_PGRID, RF_N, type RFEngine } from './lib';
@@ -19,7 +21,10 @@ const C_OVER = 'var(--viz-7)';
 const SIGMA = 0.2;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export default function EffectiveParams() {
+export default function EffectiveParams({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const narrow = useNarrow();
   const [engine, setEngine] = useState<RFEngine | null>(null);
   const [pi, setPi] = useState(RF_PGRID.indexOf(100));
@@ -40,17 +45,17 @@ export default function EffectiveParams() {
   const over = pts ? pts.filter((q) => q.p >= RF_N).map((q) => [clamp(q.pTest, 1, 1e4), clamp(q.test, 0.05, 30)] as [number, number]) : [];
   // la serie de la rama sobreparametrizada se recorre de p = n hacia p grande: p̂ de test decrece
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setPi(RF_PGRID.indexOf(100));
         setRidge(false);
         setLogLam(-2);
       }}
-      hint="Mueve $p$ por encima de $n = 40$: el número bruto de parámetros sube, el efectivo en test baja. Activa ridge y mira cómo se aplana el pico de $\hat{p}$."
+      hint={tr("Mueve $p$ por encima de $n = 40$: el número bruto de parámetros sube, el efectivo en test baja. Activa ridge y mira cómo se aplana el pico de $\\hat{p}$.", "Move $p$ above $n = 40$: the raw parameter count rises while the effective test count falls. Enable ridge and see how the peak of $\\hat{p}$ flattens.")}
       controls={
         <>
-          <Slider label="Características $p$" value={pi} min={0} max={RF_PGRID.length - 1} step={1} onChange={(v) => setPi(Math.round(v))} format={(v) => String(RF_PGRID[Math.round(v)])} />
+          <Slider label={tr("Características $p$", "Features $p$")} value={pi} min={0} max={RF_PGRID.length - 1} step={1} onChange={(v) => setPi(Math.round(v))} format={(v) => String(RF_PGRID[Math.round(v)])} />
           <Toggle label="Ridge ($\lambda > 0$)" checked={ridge} onChange={setRidge} />
           <Slider label="$\log_{10}\lambda$" value={logLam} min={-6} max={1} step={0.25} onChange={setLogLam} format={(v) => `λ = ${(10 ** v).toExponential(0).replace('-', '−')}`} disabled={!ridge} />
         </>
@@ -58,18 +63,18 @@ export default function EffectiveParams() {
       readouts={
         cur ? (
           <>
-            <Readout label="Parámetros brutos $p$" value={String(p)} />
-            <Readout label="$\hat{p}$ en entrenamiento" value={num(cur.pTrain, 1)} color={C_TRAIN} />
-            <Readout label="$\hat{p}$ en test" value={cur.pTest > 1e4 ? cur.pTest.toExponential(1).replace('+', '') : num(cur.pTest, 1)} color={C_TEST} emphasis />
-            <Readout label="Error de test" value={cur.test > 1e3 ? cur.test.toExponential(1).replace('+', '') : num(cur.test, 3)} />
+            <Readout label={tr("Parámetros brutos $p$", "Raw parameters $p$")} value={String(p)} />
+            <Readout label={tr("$\\hat{p}$ en entrenamiento", "$\\hat{p}$ in training")} value={num(cur.pTrain, 1)} color={C_TRAIN} />
+            <Readout label={tr("$\\hat{p}$ en test", "$\\hat{p}$ on test")} value={cur.pTest > 1e4 ? cur.pTest.toExponential(1).replace('+', '') : num(cur.pTest, 1)} color={C_TEST} emphasis />
+            <Readout label={tr("Error de test", "Test error")} value={cur.test > 1e3 ? cur.test.toExponential(1).replace('+', '') : num(cur.test, 3)} />
             {p > RF_N && !ridge && (
               <Callout tone="info">
-                <RichText text={`En entrenamiento $\\hat{p} = n = ${RF_N}$: cada punto predice su propia etiqueta. En test, $\\hat{p}$ baja al subir $p$; el segundo descenso es un descenso de la complejidad efectiva.`} />
+                <RichText text={`${tr("En entrenamiento ", "In training ")}$\\hat{p} = n = ${RF_N}$${tr(": cada punto predice su propia etiqueta. En test, ", ": each point predicts its own label. On test, ")}$\\hat{p}$${tr(" baja al subir ", " falls as ")}$p$${tr("; el segundo descenso es un descenso de la complejidad efectiva.", " increases; the second descent is a decrease in effective complexity.")}`} />
               </Callout>
             )}
           </>
         ) : (
-          <Readout label="Estado" value="calculando…" />
+          <Readout label={tr("Estado", "Status")} value={tr("calculando…", "computing…")} />
         )
       }
     >
@@ -81,12 +86,12 @@ export default function EffectiveParams() {
               marker={p}
               endDots={false}
               series={[
-                { name: 'p̂ en test', points: pts.map((q) => [q.p, clamp(q.pTest, 0.5, 1e4)] as [number, number]), color: C_TEST },
-                { name: 'p̂ en entrenamiento', points: pts.map((q) => [q.p, clamp(q.pTrain, 0.5, 1e4)] as [number, number]), color: C_TRAIN },
+                { name: tr("p̂ en test", "p̂ on test"), points: pts.map((q) => [q.p, clamp(q.pTest, 0.5, 1e4)] as [number, number]), color: C_TEST },
+                { name: tr("p̂ en entrenamiento", "p̂ in training"), points: pts.map((q) => [q.p, clamp(q.pTrain, 0.5, 1e4)] as [number, number]), color: C_TRAIN },
                 { name: 'p̂ = p', points: [[1, 1], [160, 160]], color: 'var(--ink-3)', dashed: true },
               ]}
-              x={{ label: 'parámetros brutos p (log)', log: true, domain: [1, 160] }}
-              y={{ label: 'parámetros efectivos p̂ (log)', log: true, domain: [0.5, 1e4] }}
+              x={{ label: tr("parámetros brutos p (log)", "raw parameters p (log)"), log: true, domain: [1, 160] }}
+              y={{ label: tr("parámetros efectivos p̂ (log)", "effective parameters p̂ (log)"), log: true, domain: [0.5, 1e4] }}
             />
           )}
         </div>
@@ -97,10 +102,10 @@ export default function EffectiveParams() {
               marker={cur ? clamp(cur.pTest, 1, 1e4) : undefined}
               series={[
                 { name: 'p ≤ n', points: under, color: C_UNDER },
-                { name: 'p ≥ n (p crece hacia la izquierda)', points: over, color: C_OVER },
+                { name: tr("p ≥ n (p crece hacia la izquierda)", "p ≥ n (p increases to the left)"), points: over, color: C_OVER },
               ]}
-              x={{ label: 'p̂ en test (log)', log: true, domain: [1, 1e4] }}
-              y={{ label: 'error de test (log)', log: true, domain: [0.05, 30] }}
+              x={{ label: tr("p̂ en test (log)", "p̂ on test (log)"), log: true, domain: [1, 1e4] }}
+              y={{ label: tr("error de test (log)", "test error (log)"), log: true, domain: [0.05, 30] }}
             />
           )}
         </div>

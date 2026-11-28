@@ -83,7 +83,8 @@ function LookAt({ target }: { target: Vec3 }) {
   return null;
 }
 
-export default function BorelKolmogorov() {
+export default function BorelKolmogorov({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const t = useThemeTokens();
   const [mode, setMode] = useState<Mode>('banda');
   const [eps, setEps] = useState(EPS_INIT);
@@ -197,35 +198,36 @@ export default function BorelKolmogorov() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Cambia la forma del entorno y estréchalo con $\varepsilon$; gira la esfera arrastrando."
+      hint={tr("Cambia la forma del entorno y estréchalo con $\\varepsilon$; gira la esfera arrastrando.", "Change the neighborhood shape and narrow it with $\\varepsilon$; drag to rotate the sphere.")}
       controls={
         <>
           <Segmented
-            label="Entorno de $C$"
+            label={tr("Entorno de $C$", "Neighborhood of $C$")}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'banda', label: 'Banda de anchura constante' },
-              { value: 'cuna', label: 'Cuña entre meridianos' },
+              { value: 'banda', label: tr("Banda de anchura constante", "Constant-width band") },
+              { value: 'cuna', label: tr("Cuña entre meridianos", "Wedge between meridians") },
             ]}
           />
-          <Slider label="Anchura $\varepsilon$" value={eps} min={0.02} max={0.5} step={0.01} format={(v) => `${num(v * DEG, 1)}°`} onChange={setEps} color={setColor} />
+          <Slider label={tr("Anchura $\\varepsilon$", "Width $\\varepsilon$")} value={eps} min={0.02} max={0.5} step={0.01} format={(v) => `${num(v * DEG, 1)}°`} onChange={setEps} color={setColor} />
         </>
       }
       readouts={
         <>
-          <Readout label="Probabilidad del entorno" value={num(count / N, 4)} />
-          <Readout label="Teórica" value={num(pSetTheory, 4)} />
-          <Readout label="Puntos dentro" value={`${count} de ${N}`} />
-          <Readout label="$\Pr(\abs{\text{latitud}} < 30° \given \text{entorno})$" value={num(pNear, 3)} emphasis color={setColor} />
-          <Readout label="Límite: banda / cuña" value={`${num(1 / 3, 3)} / ${num(0.5, 3)}`} />
+          <Readout label={tr("Probabilidad del entorno", "Neighborhood probability")} value={num(count / N, 4)} />
+          <Readout label={tr("Teórica", "Theoretical")} value={num(pSetTheory, 4)} />
+          <Readout label={tr("Puntos dentro", "Points inside")} value={(locale === 'en' ? `${count} of ${N}` : `${count} de ${N}`)} />
+          <Readout label={tr("$\\Pr(\\abs{\\text{latitud}} < 30° \\given \\text{entorno})$", "$\\Pr(\\abs{\\text{latitude}} < 30° \\given \\text{neighborhood})$")} value={num(pNear, 3)} emphasis color={setColor} />
+          <Readout label={tr("Límite: banda / cuña", "Limit: band / wedge")} value={`${num(1 / 3, 3)} / ${num(0.5, 3)}`} />
           <Callout tone="info">
             <RichText
               text={
                 mode === 'banda'
-                  ? 'La banda tiene la misma anchura en todo $C$: cada arco de $C$ recibe masa proporcional a su longitud y la ley condicional es uniforme, $1/(2\\pi)$.'
-                  : 'La cuña es ancha en el ecuador y se estrecha hasta un punto en los polos: los arcos de $C$ cerca del ecuador reciben más masa y la densidad es $\\abs{\\cos\\psi}/4$.'
+                  ? tr("La banda tiene la misma anchura en todo $C$: cada arco de $C$ recibe masa proporcional a su longitud y la ley condicional es uniforme, $1/(2\\pi)$.", "The band has the same width throughout $C$: each arc of $C$ receives mass proportional to its length, and the conditional law is uniform, $1/(2\\pi)$.")
+                  : tr("La cuña es ancha en el ecuador y se estrecha hasta un punto en los polos: los arcos de $C$ cerca del ecuador reciben más masa y la densidad es $\\abs{\\cos\\psi}/4$.", "The wedge is wide at the equator and narrows to a point at the poles: arcs of $C$ near the equator receive more mass and the density is $\\abs{\\cos\\psi}/4$.")
               }
             />
           </Callout>
@@ -235,14 +237,14 @@ export default function BorelKolmogorov() {
       <div style={{ padding: '0 2px 6px' }}>
         <Legend
           items={[
-            { label: 'círculo máximo $C$', color: 'var(--viz-5)', kind: 'line' },
-            { label: mode === 'banda' ? 'puntos en la banda' : 'puntos en la cuña', color: setColor, kind: 'dot' },
-            { label: 'ecuador ($z = 0$)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: tr("círculo máximo $C$", "great circle $C$"), color: 'var(--viz-5)', kind: 'line' },
+            { label: mode === 'banda' ? tr("puntos en la banda", "points in the band") : tr("puntos en la cuña", "points in the wedge"), color: setColor, kind: 'dot' },
+            { label: tr("ecuador ($z = 0$)", "equator ($z = 0$)"), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 300 : 340} extent={1} grid={false} axes={false} camera={narrow ? [3.4, -2.2, 1.6] : [3.0, -1.9, 1.4]} ariaLabel="Puntos uniformes en la esfera y el entorno del círculo máximo C">
+        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 300 : 340} extent={1} grid={false} axes={false} camera={narrow ? [3.4, -2.2, 1.6] : [3.0, -1.9, 1.4]} ariaLabel={tr("Puntos uniformes en la esfera y el entorno del círculo máximo C", "Uniform points on the sphere and the neighborhood of great circle C")}>
           <LookAt target={[0, 0, 0]} />
           <mesh>
             <sphereGeometry args={[0.99, 48, 32]} />
@@ -259,9 +261,9 @@ export default function BorelKolmogorov() {
         </Scene3D>
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Ley condicional de la posición $\psi$ a lo largo de $C$ (densidad por radián)" />
+        <RichText text={tr("Ley condicional de la posición $\\psi$ a lo largo de $C$ (densidad por radián)", "Conditional law of position $\\psi$ along $C$ (density per radian)")} />
       </div>
-      <Plot x={[-180, 180]} y={[-0.05, 0.34]} equal={false} height={narrowPage ? 170 : 190} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel="Histograma de la posición a lo largo de C frente a las dos leyes límite">
+      <Plot x={[-180, 180]} y={[-0.05, 0.34]} equal={false} height={narrowPage ? 170 : 190} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 4 }} ariaLabel={tr("Histograma de la posición a lo largo de C frente a las dos leyes límite", "Histogram of position along C compared with the two limiting laws")}>
         {hist.map((d, k) => {
           const a = -180 + (k * 360) / BINS;
           return <PlotRect key={k} x0={a + 0.6} x1={a + 360 / BINS - 0.6} y0={0} y1={d} fill={setColor} opacity={0.55} />;
@@ -282,7 +284,7 @@ export default function BorelKolmogorov() {
         </PlotText>
       </Plot>
       <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.1rem 0.25rem 0' }}>
-        <RichText text="$\psi = 0°$ y $\pm 180°$: ecuador; $\pm 90°$: polos." />
+        <RichText text={tr("$\\psi = 0°$ y $\\pm 180°$: ecuador; $\\pm 90°$: polos.", "$\\psi = 0°$ and $\\pm 180°$: equator; $\\pm 90°$: poles.")} />
       </div>
     </Widget>
   );

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Arrow, Draggable, PointMark, Slider, Button, Readout, Legend, Callout, RichText, useTween, useNarrow, num, ROLE, type Vec2 } from '@/widgets/kit';
 
@@ -37,7 +38,8 @@ const angleDeg = (a: Vec2, b: Vec2) => {
   return (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI;
 };
 
-export default function CgVsSteepest() {
+export default function CgVsSteepest({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [kappa, setKappa] = useState(10);
   const [custom, setX0] = useState<Vec2 | null>(null);
@@ -123,35 +125,35 @@ export default function CgVsSteepest() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra $\vb{x}_0$ y sube $\kappa$. Después pulsa «Ver con la métrica de A»: las elipses se vuelven círculos."
+      hint={tr("Arrastra $\\vb{x}_0$ y sube $\\kappa$. Después pulsa «Ver con la métrica de A»: las elipses se vuelven círculos.", "Drag $\\vb{x}_0$ and raise $\\kappa$. Then press “View with A metric”: ellipses become circles.")}
       controls={
         <>
           <Slider label="$\kappa(\mat{A})$" value={kappa} min={1} max={60} step={0.5} onChange={setKappa} format={(v) => num(v, 1)} />
           <Button variant="primary" onClick={() => setDeform((d) => !d)}>
-            {deform ? 'Volver al plano original' : 'Ver con la métrica de A'}
+            {deform ? tr("Volver al plano original", "Return to original plane") : tr("Ver con la métrica de A", "View with A metric")}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Descenso: iteraciones hasta $10^{-6}$" value={sd.iters >= 20000 ? '> 20000' : String(sd.iters)} color={ROLE.v} />
-          <Readout label="Descenso: factor medio por paso" value={num(sd.rate, 3)} color={ROLE.v} />
-          <Readout label="Cota $(\kappa - 1)/(\kappa + 1)$" value={num(worst, 3)} />
+          <Readout label={tr("Descenso: iteraciones hasta $10^{-6}$", "Steepest descent: iterations to $10^{-6}$")} value={sd.iters >= 20000 ? '> 20000' : String(sd.iters)} color={ROLE.v} />
+          <Readout label={tr("Descenso: factor medio por paso", "Steepest descent: average factor per step")} value={num(sd.rate, 3)} color={ROLE.v} />
+          <Readout label={tr("Cota $(\\kappa - 1)/(\\kappa + 1)$", "Bound $(\\kappa - 1)/(\\kappa + 1)$")} value={num(worst, 3)} />
           <Readout label="CG: $\norm{\vb{e}_1}_A / \norm{\vb{e}_0}_A$, $\norm{\vb{e}_2}_A / \norm{\vb{e}_0}_A$" value={`${num(cg.e1, 3)}, ${cg.e2 < 1e-12 ? '0' : cg.e2.toExponential(1)}`} color={ROLE.u} />
-          <Readout label="$\vb{p}_0\T\mat{A}\vb{p}_1$ (normalizado)" value={num(Math.abs(cg.conj) < 5e-13 ? 0 : cg.conj, 3)} />
-          <Readout label="Ángulo en pantalla entre los pasos de CG" value={Math.hypot(...cgB) < 1e-9 ? 'un solo paso' : `${num(cgAngle, 1)}°`} color={ROLE.u} emphasis={tau > 0.99} />
-          <Readout label="Ángulo en pantalla entre los dos primeros pasos del descenso" value={Number.isFinite(sdAngle) ? `${num(sdAngle, 1)}°` : 'no hay'} color={ROLE.v} emphasis={tau < 0.01} />
+          <Readout label={tr("$\\vb{p}_0\\T\\mat{A}\\vb{p}_1$ (normalizado)", "$\\vb{p}_0\\T\\mat{A}\\vb{p}_1$ (normalized)")} value={num(Math.abs(cg.conj) < 5e-13 ? 0 : cg.conj, 3)} />
+          <Readout label={tr("Ángulo en pantalla entre los pasos de CG", "On-screen angle between CG steps")} value={Math.hypot(...cgB) < 1e-9 ? tr("un solo paso", "one step") : `${num(cgAngle, 1)}°`} color={ROLE.u} emphasis={tau > 0.99} />
+          <Readout label={tr("Ángulo en pantalla entre los dos primeros pasos del descenso", "On-screen angle between first two descent steps")} value={Number.isFinite(sdAngle) ? `${num(sdAngle, 1)}°` : tr("no hay", "none")} color={ROLE.v} emphasis={tau < 0.01} />
           {kappa === 1 && (
             <Callout tone="info">
-              <RichText text="Con $\kappa = 1$ las curvas de nivel son círculos: el gradiente apunta a la solución y los dos métodos llegan en un paso." />
+              <RichText text={tr("Con $\\kappa = 1$ las curvas de nivel son círculos: el gradiente apunta a la solución y los dos métodos llegan en un paso.", "With $\\kappa = 1$ contours are circles: the gradient points to the solution and both methods reach it in one step.")} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-3.2, 3.2]} y={[-2.1, 2.1]} height={narrow ? 300 : 400} grid={false} axes={false} ticks={false} ariaLabel="Curvas de nivel de la forma cuadrática con los caminos del descenso más pronunciado y del gradiente conjugado">
+      <Plot x={[-3.2, 3.2]} y={[-2.1, 2.1]} height={narrow ? 300 : 400} grid={false} axes={false} ticks={false} ariaLabel={tr("Curvas de nivel de la forma cuadrática con los caminos del descenso más pronunciado y del gradiente conjugado", "Quadratic contours with steepest-descent and conjugate-gradient paths")}>
         {levels.map((lev, j) => (
           <Curve key={j} points={ellipse(lev)} color="var(--ink-3)" width={1} opacity={0.55 - j * 0.04} closed />
         ))}
@@ -173,7 +175,7 @@ export default function CgVsSteepest() {
             r={7}
             label="\vb{x}_0"
             labelOffset={[10, -12]}
-            name="punto inicial x0"
+            name={tr("punto inicial x0", "initial point x0")}
           />
         ) : (
           <PointMark at={view(x0)} color={ROLE.u} r={6} label="\vb{x}_0" labelOffset={[10, -12]} />
@@ -182,9 +184,9 @@ export default function CgVsSteepest() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'descenso más pronunciado', color: ROLE.v, kind: 'line' },
-            { label: 'gradiente conjugado (2 pasos)', color: ROLE.u, kind: 'arrow' },
-            { label: 'curvas de nivel de $\\phi$', color: 'var(--ink-3)', kind: 'line' },
+            { label: tr("descenso más pronunciado", "steepest descent"), color: ROLE.v, kind: 'line' },
+            { label: tr("gradiente conjugado (2 pasos)", "conjugate gradient (2 steps)"), color: ROLE.u, kind: 'arrow' },
+            { label: tr('curvas de nivel de $\\phi$', 'contours of $\\phi$'), color: 'var(--ink-3)', kind: 'line' },
           ]}
         />
       </div>

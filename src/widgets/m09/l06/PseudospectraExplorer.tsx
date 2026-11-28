@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useCallback, useMemo, useState } from 'react';
 import { Widget, Plot, Contours, Parametric, PointMark, Slider, Segmented, Readout, Legend, Callout, RichText, useNarrow, usePlot, rng, num, r2, type Vec2 } from '@/widgets/kit';
 import { eigvalsComplex, sigminTriangular, svdJacobi, type C, type CMat, type Mat } from './lib';
@@ -58,7 +59,8 @@ const DOMAINS: Record<Kind, { x: [number, number]; y: [number, number] }> = {
   toeplitz: { x: [-1.6, 2.4], y: [-1.9, 1.9] },
 };
 
-export default function PseudospectraExplorer() {
+export default function PseudospectraExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [kind, setKind] = useState<Kind>('jordan');
   const [n, setN] = useState(8);
   const [logEps, setLogEps] = useState(-6);
@@ -116,18 +118,18 @@ export default function PseudospectraExplorer() {
   const fmtE = (v: number) => (v === 0 ? '0' : v >= 0.01 && v < 1000 ? num(v, 3) : v.toExponential(1).replace('-', '−').replace('e+', 'e'));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="side"
       onReset={() => {
         setKind('jordan');
         setN(8);
         setLogEps(-6);
       }}
-      hint="Mueve $\varepsilon$ y compara las cuatro matrices. Las curvas son las fronteras de los $\varepsilon$-pseudoespectros; la naranja, la del $\varepsilon$ elegido. Los puntos son autovalores de $\mat{A} + \mat{E}$ con $\|\mat{E}\| \le \varepsilon$."
+      hint={tr("Mueve $\\varepsilon$ y compara las cuatro matrices. Las curvas son las fronteras de los $\\varepsilon$-pseudoespectros; la naranja, la del $\\varepsilon$ elegido. Los puntos son autovalores de $\\mat{A} + \\mat{E}$ con $\\|\\mat{E}\\| \\le \\varepsilon$.", "Move $\\varepsilon$ and compare the four matrices. Curves are boundaries of $\\varepsilon$-pseudospectra; orange is the selected $\\varepsilon$. Points are eigenvalues of $\\mat{A} + \\mat{E}$ with $\\|\\mat{E}\\| \\le \\varepsilon$.")}
       controls={
         <>
           <Segmented<Kind>
-            label="Matriz"
+            label={tr("Matriz", "Matrix")}
             value={kind}
             onChange={setKind}
             options={[
@@ -137,33 +139,33 @@ export default function PseudospectraExplorer() {
               { value: 'toeplitz', label: 'Toeplitz' },
             ]}
           />
-          <Segmented<'4' | '8' | '12'> label="Tamaño $n$" value={String(n) as '4' | '8' | '12'} onChange={(v) => setN(Number(v))} options={[{ value: '4', label: '4' }, { value: '8', label: '8' }, { value: '12', label: '12' }]} />
+          <Segmented<'4' | '8' | '12'> label={tr("Tamaño $n$", "Size $n$")} value={String(n) as '4' | '8' | '12'} onChange={(v) => setN(Number(v))} options={[{ value: '4', label: '4' }, { value: '8', label: '8' }, { value: '12', label: '12' }]} />
           <Slider label="$\log_{10}\varepsilon$" value={logEps} min={-12} max={-1} step={0.25} onChange={setLogEps} format={(v) => num(v, 2)} color="var(--viz-2)" />
         </>
       }
-      readouts={!mounted ? <Readout label="Calculando" value="…" /> : 
+      readouts={!mounted ? <Readout label={tr("Calculando", "Computing")} value="…" /> :
         <>
           <Readout label="$\varepsilon$" value={fmtE(eps)} />
-          <Readout label="Mayor desplazamiento observado" value={fmtE(cloud.dmax)} color="var(--viz-1)" emphasis />
-          <Readout label="Desplazamiento / $\varepsilon$" value={fmtE(cloud.dmax / eps)} />
-          <Readout label="Bauer-Fike: $\kappa_2(\mat{V})\,\varepsilon$" value={defective ? 'no aplica' : fmtE(bfBound)} />
+          <Readout label={tr("Mayor desplazamiento observado", "Largest observed displacement")} value={fmtE(cloud.dmax)} color="var(--viz-1)" emphasis />
+          <Readout label={tr("Desplazamiento / $\\varepsilon$", "Displacement / $\\varepsilon$")} value={fmtE(cloud.dmax / eps)} />
+          <Readout label="Bauer-Fike: $\kappa_2(\mat{V})\,\varepsilon$" value={defective ? tr("no aplica", "not applicable") : fmtE(bfBound)} />
           <Readout label="$\kappa_2(\mat{V})$" value={defective ? '∞' : fmtE(kappaV)} />
-          {defective && <Readout label="Escala $\varepsilon^{1/n}$" value={fmtE(eps ** (1 / n))} />}
+          {defective && <Readout label={tr("Escala $\\varepsilon^{1/n}$", "Scale $\\varepsilon^{1/n}$")} value={fmtE(eps ** (1 / n))} />}
           {kind === 'normal' && (
             <Callout tone="good">
-              <RichText text="Normal: $\sigma_\varepsilon(\mat{A})$ es la unión de discos de radio $\varepsilon$ y ningún autovalor se mueve más que $\varepsilon$." />
+              <RichText text={tr("Normal: $\\sigma_\\varepsilon(\\mat{A})$ es la unión de discos de radio $\\varepsilon$ y ningún autovalor se mueve más que $\\varepsilon$.", "Normal: $\\sigma_\\varepsilon(\\mat{A})$ is the union of disks of radius $\\varepsilon$, and no eigenvalue moves more than $\\varepsilon$.")} />
             </Callout>
           )}
           {defective && (
             <Callout tone="warn">
-              <RichText text={kind === 'jordan' ? 'Un solo bloque de Jordan: una perturbación $\\varepsilon$ mueve los autovalores del orden de $\\varepsilon^{1/n}$.' : 'Nilpotente de rango $n - 1$: también es un solo bloque de Jordan, pero sus pseudoespectros siguen la forma de la curva símbolo.'} />
+              <RichText text={kind === 'jordan' ? tr('Un solo bloque de Jordan: una perturbación $\\varepsilon$ mueve los autovalores del orden de $\\varepsilon^{1/n}$.', 'A single Jordan block: an $\\varepsilon$ perturbation moves eigenvalues on the order of $\\varepsilon^{1/n}$.') : tr('Nilpotente de rango $n - 1$: también es un solo bloque de Jordan, pero sus pseudoespectros siguen la forma de la curva símbolo.', 'Nilpotent of rank $n - 1$: also a single Jordan block, but its pseudospectra follow the symbol curve.')} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ maxWidth: narrow ? 360 : undefined, margin: '0 auto' }}>
-        <Plot x={dom.x} y={dom.y} ticks grid="major" ariaLabel="Pseudoespectros y autovalores perturbados en el plano complejo">
+        <Plot x={dom.x} y={dom.y} ticks grid="major" ariaLabel={tr("Pseudoespectros y autovalores perturbados en el plano complejo", "Pseudospectra and perturbed eigenvalues in the complex plane")}>
           {mounted && <Contours f={fStable} levels={LEVELS} color="var(--ink-3)" width={0.8} resolution={narrow ? 70 : 90} />}
           {mounted && <Contours f={fStable} levels={selLevel} color="var(--viz-2)" width={2.4} resolution={narrow ? 70 : 90} />}
           {kind === 'toeplitz' && <Parametric f={(t) => [Math.cos(t) + Math.cos(2 * t), Math.sin(t) + Math.sin(2 * t)]} t={[0, 2 * Math.PI]} color="var(--ink-2)" width={1.2} dashed />}
@@ -176,11 +178,11 @@ export default function PseudospectraExplorer() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'autovalores de $\\mat{A}$', color: 'var(--ink)', kind: 'dot' },
-            { label: 'autovalores de $\\mat{A} + \\mat{E}$', color: 'var(--viz-1)', kind: 'dot' },
-            { label: `frontera de $\\sigma_\\varepsilon$, $\\varepsilon = 10^{${String(logEps)}}$`, color: 'var(--viz-2)', kind: 'line' },
+            { label: tr('autovalores de $\\mat{A}$', 'eigenvalues of $\\mat{A}$'), color: 'var(--ink)', kind: 'dot' },
+            { label: tr('autovalores de $\\mat{A} + \\mat{E}$', 'eigenvalues of $\\mat{A} + \\mat{E}$'), color: 'var(--viz-1)', kind: 'dot' },
+            { label: `${tr('frontera de', 'boundary of')} $\\sigma_\\varepsilon$, $\\varepsilon = 10^{${String(logEps)}}$`, color: 'var(--viz-2)', kind: 'line' },
             { label: '$\\varepsilon = 10^{-1}, \\dots, 10^{-12}$', color: 'var(--ink-3)', kind: 'line' },
-            ...(kind === 'toeplitz' ? [{ label: 'curva símbolo $e^{i\\theta} + e^{2i\\theta}$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            ...(kind === 'toeplitz' ? [{ label: tr('curva símbolo $e^{i\\theta} + e^{2i\\theta}$', 'symbol curve $e^{i\\theta} + e^{2i\\theta}$'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

@@ -28,6 +28,7 @@ export interface HeapFrame {
   cmp: number;
   swp: number;
   msg: string;
+  msgEn?: string;
   out: Item | null;
 }
 
@@ -43,7 +44,7 @@ function siftUpFrames(a: Item[], start: number, cmp0: number, swp0: number, fram
   let cmp = cmp0;
   let swp = swp0;
   if (i === 0) {
-    frames.push({ arr: a.slice(), cmpSlots: [], moved: [0], cmp, swp, msg: `${a[0].v} ya está en la raíz: no hay padre con el que compararlo.`, out });
+    frames.push({ arr: a.slice(), cmpSlots: [], moved: [0], cmp, swp, msg: `${a[0].v} ya está en la raíz: no hay padre con el que compararlo.`, msgEn: `${a[0].v} is already at the root: there is no parent to compare it with.`, out });
     return;
   }
   while (i > 0) {
@@ -54,13 +55,13 @@ function siftUpFrames(a: Item[], start: number, cmp0: number, swp0: number, fram
       const y = a[p].v;
       [a[i], a[p]] = [a[p], a[i]];
       swp++;
-      frames.push({ arr: a.slice(), cmpSlots: [i, p], moved: [i, p], cmp, swp, msg: `${x} < ${y} (su padre): se intercambian y ${x} sube a la posición ${p}.`, out });
+      frames.push({ arr: a.slice(), cmpSlots: [i, p], moved: [i, p], cmp, swp, msg: `${x} < ${y} (su padre): se intercambian y ${x} sube a la posición ${p}.`, msgEn: `${x} < ${y} (its parent): swap them and move ${x} up to position ${p}.`, out });
       i = p;
       if (i === 0) {
-        frames.push({ arr: a.slice(), cmpSlots: [], moved: [0], cmp, swp, msg: `${x} llegó a la raíz: es el nuevo mínimo.`, out });
+        frames.push({ arr: a.slice(), cmpSlots: [], moved: [0], cmp, swp, msg: `${x} llegó a la raíz: es el nuevo mínimo.`, msgEn: `${x} reached the root: it is the new minimum.`, out });
       }
     } else {
-      frames.push({ arr: a.slice(), cmpSlots: [i, p], moved: [], cmp, swp, msg: `${a[i].v} ≥ ${a[p].v} (su padre): el orden de montículo se cumple y la subida termina.`, out });
+      frames.push({ arr: a.slice(), cmpSlots: [i, p], moved: [], cmp, swp, msg: `${a[i].v} ≥ ${a[p].v} (su padre): el orden de montículo se cumple y la subida termina.`, msgEn: `${a[i].v} ≥ ${a[p].v} (its parent): heap order holds and the upward traversal ends.`, out });
       return;
     }
   }
@@ -71,7 +72,7 @@ export function insertOp(arr: Item[], item: Item): HeapOp {
   a.push(item);
   const i = a.length - 1;
   const frames: HeapFrame[] = [
-    { arr: a.slice(), cmpSlots: [], moved: [i], cmp: 0, swp: 0, msg: `Se añade ${item.v} en la primera posición libre (${i}): así el árbol sigue siendo completo. Ahora puede violar el orden con su padre.`, out: null },
+    { arr: a.slice(), cmpSlots: [], moved: [i], cmp: 0, swp: 0, msg: `Se añade ${item.v} en la primera posición libre (${i}): así el árbol sigue siendo completo. Ahora puede violar el orden con su padre.`, msgEn: `Add ${item.v} at the first free position (${i}) so the tree remains complete. It may now violate the order with its parent.`, out: null },
   ];
   siftUpFrames(a, i, 0, 0, frames, null);
   return { frames, kind: 'insert' };
@@ -82,7 +83,7 @@ export function decreaseOp(arr: Item[], idx: number, newV: number): HeapOp {
   const old = a[idx].v;
   a[idx] = { id: a[idx].id, v: newV };
   const frames: HeapFrame[] = [
-    { arr: a.slice(), cmpSlots: [], moved: [idx], cmp: 0, swp: 0, msg: `decrease-key: la clave de la posición ${idx} baja de ${old} a ${newV}. Solo puede estar mal respecto a su padre.`, out: null },
+    { arr: a.slice(), cmpSlots: [], moved: [idx], cmp: 0, swp: 0, msg: `decrease-key: la clave de la posición ${idx} baja de ${old} a ${newV}. Solo puede estar mal respecto a su padre.`, msgEn: `decrease-key: the key at position ${idx} drops from ${old} to ${newV}. Only its relationship to its parent can be wrong.`, out: null },
   ];
   siftUpFrames(a, idx, 0, 0, frames, null);
   return { frames, kind: 'decrease' };
@@ -92,13 +93,13 @@ export function extractOp(arr: Item[]): HeapOp {
   const n = arr.length;
   const out = arr[0];
   if (n === 1) {
-    return { kind: 'extract', frames: [{ arr: [], cmpSlots: [], moved: [], cmp: 0, swp: 0, msg: `Se extrae ${out.v}: el montículo queda vacío.`, out }] };
+    return { kind: 'extract', frames: [{ arr: [], cmpSlots: [], moved: [], cmp: 0, swp: 0, msg: `Se extrae ${out.v}: el montículo queda vacío.`, msgEn: `Extract ${out.v}: the heap is now empty.`, out }] };
   }
   const a = arr.slice(0, n - 1);
   a[0] = arr[n - 1];
   const m = n - 1;
   const frames: HeapFrame[] = [
-    { arr: a.slice(), cmpSlots: [], moved: [0], cmp: 0, swp: 0, msg: `Se extrae el mínimo ${out.v}. El último elemento, ${a[0].v}, pasa a la raíz para que el árbol siga siendo completo; ahora hay que hundirlo.`, out },
+    { arr: a.slice(), cmpSlots: [], moved: [0], cmp: 0, swp: 0, msg: `Se extrae el mínimo ${out.v}. El último elemento, ${a[0].v}, pasa a la raíz para que el árbol siga siendo completo; ahora hay que hundirlo.`, msgEn: `Extract the minimum ${out.v}. The last element, ${a[0].v}, moves to the root to keep the tree complete; now it must sift down.`, out },
   ];
   let i = 0;
   let cmp = 0;
@@ -107,7 +108,7 @@ export function extractOp(arr: Item[]): HeapOp {
     const l = 2 * i + 1;
     const r = l + 1;
     if (l >= m) {
-      frames.push({ arr: a.slice(), cmpSlots: [], moved: [], cmp, swp, msg: `${a[i].v} está en una hoja: la bajada termina.`, out });
+      frames.push({ arr: a.slice(), cmpSlots: [], moved: [], cmp, swp, msg: `${a[i].v} está en una hoja: la bajada termina.`, msgEn: `${a[i].v} is at a leaf: the downward traversal ends.`, out });
       return { frames, kind: 'extract' };
     }
     let c = l;
@@ -129,11 +130,12 @@ export function extractOp(arr: Item[]): HeapOp {
         cmp,
         swp,
         msg: r < m ? `El menor de los hijos de ${x} es ${y}; como ${y} < ${x}, se intercambian (2 comparaciones en este nivel).` : `${x} solo tiene un hijo, ${y}; como ${y} < ${x}, se intercambian (1 comparación).`,
+        msgEn: r < m ? `The smaller child of ${x} is ${y}; since ${y} < ${x}, swap them (2 comparisons at this level).` : `${x} has only one child, ${y}; since ${y} < ${x}, swap them (1 comparison).`,
         out,
       });
       i = c;
     } else {
-      frames.push({ arr: a.slice(), cmpSlots: slots, moved: [], cmp, swp, msg: `${a[i].v} ≤ el menor de sus hijos (${a[c].v}): el orden se cumple y la bajada termina.`, out });
+      frames.push({ arr: a.slice(), cmpSlots: slots, moved: [], cmp, swp, msg: `${a[i].v} ≤ el menor de sus hijos (${a[c].v}): el orden se cumple y la bajada termina.`, msgEn: `${a[i].v} ≤ its smaller child (${a[c].v}): heap order holds and the downward traversal ends.`, out });
       return { frames, kind: 'extract' };
     }
   }
@@ -343,14 +345,14 @@ function finish(h0: FHeap, w: FHeap, frames: FFrame[], actual: number, name: str
   return { heap: w, frames, name, actual, dPhi, amortized: actual + dPhi, summary };
 }
 
-export function fibInsert(h: FHeap, key: number): FOp {
+export function fibInsert(h: FHeap, key: number, en = false): FOp {
   const w = fibClone(h);
   const id = w.next++;
   w.nodes[id] = { id, key, parent: null, children: [], mark: false };
   w.roots.push(id);
   if (w.min === null || less(w.nodes[id], w.nodes[w.min])) w.min = id;
-  const frames = [snap(w, `Insertar ${key}: un árbol nuevo de un solo nodo en la lista de raíces. No se enlaza nada: el trabajo se aplaza hasta el próximo extract-min.`, [id])];
-  return finish(h, w, frames, 1, `insert(${key})`, 'un árbol más (t sube en 1)');
+  const frames = [snap(w, en ? `Insert ${key}: a new one-node tree in the root list. Nothing is linked: work is deferred until the next extract-min.` : `Insertar ${key}: un árbol nuevo de un solo nodo en la lista de raíces. No se enlaza nada: el trabajo se aplaza hasta el próximo extract-min.`, [id])];
+  return finish(h, w, frames, 1, `insert(${key})`, en ? 'one more tree (t increases by 1)' : 'un árbol más (t sube en 1)');
 }
 
 function cutNode(w: FHeap, x: number, p: number, frames: FFrame[], note: string) {
@@ -362,44 +364,44 @@ function cutNode(w: FHeap, x: number, p: number, frames: FFrame[], note: string)
   frames.push(snap(w, note, [x, p]));
 }
 
-export function fibDecrease(h: FHeap, id: number, newKey: number): FOp {
+export function fibDecrease(h: FHeap, id: number, newKey: number, en = false): FOp {
   const w = fibClone(h);
   const x = w.nodes[id];
   const old = x.key;
   x.key = newKey;
-  const frames: FFrame[] = [snap(w, `decrease-key: la clave del nodo ${old} baja a ${newKey}.`, [id])];
+  const frames: FFrame[] = [snap(w, en ? `decrease-key: node key ${old} decreases to ${newKey}.` : `decrease-key: la clave del nodo ${old} baja a ${newKey}.`, [id])];
   let cuts = 0;
   const p = x.parent;
   if (p !== null && less(x, w.nodes[p])) {
     cuts++;
-    cutNode(w, id, p, frames, `${newKey} es menor que su padre ${w.nodes[p].key}: se corta del padre y pasa a ser raíz (un árbol más).`);
+    cutNode(w, id, p, frames, en ? `${newKey} is less than its parent ${w.nodes[p].key}: cut it from its parent and make it a root (one more tree).` : `${newKey} es menor que su padre ${w.nodes[p].key}: se corta del padre y pasa a ser raíz (un árbol más).`);
     let y = p;
     for (;;) {
       const z = w.nodes[y].parent;
       if (z === null) {
-        frames.push(snap(w, `${w.nodes[y].key} es una raíz: las raíces nunca se marcan y la cascada termina.`, [y]));
+        frames.push(snap(w, en ? `${w.nodes[y].key} is a root: roots are never marked and the cascade ends.` : `${w.nodes[y].key} es una raíz: las raíces nunca se marcan y la cascada termina.`, [y]));
         break;
       }
       if (!w.nodes[y].mark) {
         w.nodes[y].mark = true;
-        frames.push(snap(w, `${w.nodes[y].key} acaba de perder un hijo y no estaba marcado: se marca (aviso de que ya ha perdido uno). La cascada termina.`, [y]));
+        frames.push(snap(w, en ? `${w.nodes[y].key} just lost a child and was unmarked: mark it to record the loss. The cascade ends.` : `${w.nodes[y].key} acaba de perder un hijo y no estaba marcado: se marca (aviso de que ya ha perdido uno). La cascada termina.`, [y]));
         break;
       }
       cuts++;
-      cutNode(w, y, z, frames, `${w.nodes[y].key} ya estaba marcado y pierde otro hijo: se corta también de su padre ${w.nodes[z].key} (corte en cascada).`);
+      cutNode(w, y, z, frames, en ? `${w.nodes[y].key} was already marked and lost another child: cut it from its parent ${w.nodes[z].key} too (cascading cut).` : `${w.nodes[y].key} ya estaba marcado y pierde otro hijo: se corta también de su padre ${w.nodes[z].key} (corte en cascada).`);
       y = z;
     }
   } else {
-    frames.push(snap(w, p === null ? 'El nodo es una raíz: basta actualizar su clave.' : `${newKey} ≥ ${w.nodes[p].key} (su padre): el orden de montículo se cumple y no hace falta cortar nada.`, [id]));
+    frames.push(snap(w, p === null ? (en ? 'The node is a root: simply update its key.' : 'El nodo es una raíz: basta actualizar su clave.') : (en ? `${newKey} ≥ ${w.nodes[p].key} (its parent): heap order holds and no cut is needed.` : `${newKey} ≥ ${w.nodes[p].key} (su padre): el orden de montículo se cumple y no hace falta cortar nada.`), [id]));
   }
   if (w.min !== null && less(w.nodes[id], w.nodes[w.min])) {
     w.min = id;
-    if (w.nodes[id].parent === null) frames.push(snap(w, `${newKey} es ahora el mínimo: el puntero de mínimo salta a esta raíz.`, [id]));
+    if (w.nodes[id].parent === null) frames.push(snap(w, en ? `${newKey} is now the minimum: the minimum pointer moves to this root.` : `${newKey} es ahora el mínimo: el puntero de mínimo salta a esta raíz.`, [id]));
   }
-  return finish(h, w, frames, 1 + cuts, `decrease-key(${old} → ${newKey})`, cuts === 0 ? 'sin cortes' : `${cuts} corte${cuts === 1 ? '' : 's'}`);
+  return finish(h, w, frames, 1 + cuts, `decrease-key(${old} → ${newKey})`, cuts === 0 ? (en ? 'no cuts' : 'sin cortes') : `${cuts} ${en ? 'cut' : 'corte'}${cuts === 1 ? '' : 's'}`);
 }
 
-export function fibExtract(h: FHeap): FOp | null {
+export function fibExtract(h: FHeap, en = false): FOp | null {
   if (h.min === null) return null;
   const w = fibClone(h);
   const zid = w.min as number;
@@ -413,7 +415,7 @@ export function fibExtract(h: FHeap): FOp | null {
   }
   delete w.nodes[zid];
   w.min = null;
-  const frames: FFrame[] = [snap(w, `Se retira el mínimo ${z.key}. Sus ${kids.length} hijo${kids.length === 1 ? '' : 's'} pasa${kids.length === 1 ? '' : 'n'} a la lista de raíces (y se desmarcan). Ahora hay ${w.roots.length} árbol${w.roots.length === 1 ? '' : 'es'}: toca consolidar.`, kids)];
+  const frames: FFrame[] = [snap(w, en ? `Remove minimum ${z.key}. Its ${kids.length} children move to the root list and are unmarked. There are now ${w.roots.length} trees: time to consolidate.` : `Se retira el mínimo ${z.key}. Sus ${kids.length} hijo${kids.length === 1 ? '' : 's'} pasa${kids.length === 1 ? '' : 'n'} a la lista de raíces (y se desmarcan). Ahora hay ${w.roots.length} árbol${w.roots.length === 1 ? '' : 'es'}: toca consolidar.`, kids)];
   const order = w.roots.slice();
   const table: (number | undefined)[] = [];
   let processed = 0;
@@ -430,7 +432,7 @@ export function fibExtract(h: FHeap): FOp | null {
       w.nodes[y].parent = x;
       w.nodes[y].mark = false;
       links++;
-      frames.push(snap(w, `Dos raíces de grado ${d}: ${w.nodes[y].key} cuelga de ${w.nodes[x].key} (la menor clave queda arriba) y esa raíz pasa a tener grado ${d + 1}.`, [x, y]));
+      frames.push(snap(w, en ? `Two roots of degree ${d}: ${w.nodes[y].key} becomes a child of ${w.nodes[x].key} (the smaller key stays above), and that root now has degree ${d + 1}.` : `Dos raíces de grado ${d}: ${w.nodes[y].key} cuelga de ${w.nodes[x].key} (la menor clave queda arriba) y esa raíz pasa a tener grado ${d + 1}.`, [x, y]));
       table[d] = undefined;
       d++;
     }
@@ -438,8 +440,8 @@ export function fibExtract(h: FHeap): FOp | null {
   }
   w.roots = table.filter((t): t is number => t !== undefined);
   recomputeMin(w);
-  frames.push(snap(w, `Consolidación terminada: queda una raíz por grado (${w.roots.length} árbol${w.roots.length === 1 ? '' : 'es'}) y el mínimo es ${w.min === null ? '-' : w.nodes[w.min].key}.`, w.min === null ? [] : [w.min]));
-  return finish(h, w, frames, 1 + processed, `extract-min() = ${z.key}`, `${processed} raíces procesadas, ${links} enlace${links === 1 ? '' : 's'}`);
+  frames.push(snap(w, en ? `Consolidation complete: one root remains per degree (${w.roots.length} trees), and the minimum is ${w.min === null ? '-' : w.nodes[w.min].key}.` : `Consolidación terminada: queda una raíz por grado (${w.roots.length} árbol${w.roots.length === 1 ? '' : 'es'}) y el mínimo es ${w.min === null ? '-' : w.nodes[w.min].key}.`, w.min === null ? [] : [w.min]));
+  return finish(h, w, frames, 1 + processed, `extract-min() = ${z.key}`, en ? `${processed} roots processed, ${links} link${links === 1 ? '' : 's'}` : `${processed} raíces procesadas, ${links} enlace${links === 1 ? '' : 's'}`);
 }
 
 /** Construye el montículo de partida: inserta las claves y extrae el mínimo (queda un bosque binomial). */

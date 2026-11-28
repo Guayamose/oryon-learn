@@ -16,7 +16,8 @@ const PER_ROW = 16;
 
 const parentOf = (i: number) => (i - 1) >> 1;
 
-export default function HeapArrayTree() {
+export default function HeapArrayTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [base, setBase] = useState<Item[]>(initialItems);
   const [frames, setFrames] = useState<HeapFrame[]>([]);
   const [nextId, setNextId] = useState(100);
@@ -117,45 +118,45 @@ export default function HeapArrayTree() {
   const nRead = frame ? frame.cmp : 0;
   const sRead = frame ? frame.swp : 0;
   const msg = frame
-    ? frame.msg
-    : `Montículo de mínimo con ${n} elementos. Elige una hoja (clic en un nodo o en una celda), baja su clave con decrease-key y mira la subida paso a paso. También puedes insertar o extraer el mínimo.`;
-  const ruta = n > 0 ? `${h} arista${h === 1 ? '' : 's'}` : '0';
+    ? (en ? frame.msgEn ?? frame.msg : frame.msg)
+    : (en ? `Min-heap with ${n} elements. Select a leaf (click a node or cell), decrease its key and watch it rise step by step. You can also insert or extract the minimum.` : `Montículo de mínimo con ${n} elementos. Elige una hoja (clic en un nodo o en una celda), baja su clave con decrease-key y mira la subida paso a paso. También puedes insertar o extraer el mínimo.`);
+  const ruta = n > 0 ? `${h} ${en ? 'edge' : 'arista'}${h === 1 ? '' : 's'}` : '0';
   const okNow = isHeap(arr);
 
   return (
     <Widget
       onReset={reset}
-      hint="Haz clic en un nodo (o en su celda) para elegirlo y baja su clave: el elemento sube por la ruta de padres. Fíjate en que cada intercambio mueve la misma ficha en el árbol y en el array."
+      hint={en ? "Click a node (or its cell) to select it and decrease its key: the element moves up the parent path. Each swap moves the same token in the tree and array." : "Haz clic en un nodo (o en su celda) para elegirlo y baja su clave: el elemento sube por la ruta de padres. Fíjate en que cada intercambio mueve la misma ficha en el árbol y en el array."}
       controls={
         <>
-          <Slider label="Valor a insertar" value={val} min={1} max={99} step={1} onChange={setVal} format={(v) => String(v)} color="var(--viz-1)" />
+          <Slider label={en ? "Value to insert" : "Valor a insertar"} value={val} min={1} max={99} step={1} onChange={setVal} format={(v) => String(v)} color="var(--viz-1)" />
           <Button variant="primary" onClick={doInsert} disabled={finalArr.length >= MAXN}>
-            Insertar
+            {en ? 'Insert' : 'Insertar'}
           </Button>
           <Button onClick={doExtract} disabled={finalArr.length === 0}>
-            Extraer mínimo
+            {en ? 'Extract minimum' : 'Extraer mínimo'}
           </Button>
-          <Slider label="Nueva clave" value={newKey} min={0} max={98} step={1} onChange={setNewKey} format={(v) => String(v)} color="var(--viz-2)" />
-          <Button onClick={doDecrease} disabled={!selItem || newKey >= selItem.v} title="Baja la clave del nodo elegido">
-            {selItem ? `decrease-key: ${selItem.v} → ${Math.min(newKey, Math.max(0, selItem.v))}` : 'decrease-key (elige un nodo)'}
+          <Slider label={en ? "New key" : "Nueva clave"} value={newKey} min={0} max={98} step={1} onChange={setNewKey} format={(v) => String(v)} color="var(--viz-2)" />
+          <Button onClick={doDecrease} disabled={!selItem || newKey >= selItem.v} title={en ? "Decrease the selected node's key" : "Baja la clave del nodo elegido"}>
+            {selItem ? `decrease-key: ${selItem.v} → ${Math.min(newKey, Math.max(0, selItem.v))}` : (en ? 'decrease-key (select a node)' : 'decrease-key (elige un nodo)')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Elementos $n$" value={String(n)} />
-          <Readout label="Altura $\lfloor \log_2 n \rfloor$" value={String(n > 0 ? h : 0)} color="var(--viz-1)" emphasis />
-          <Readout label="Ruta a la última hoja" value={ruta} color="var(--viz-1)" />
-          <Readout label="Comparaciones (operación)" value={String(nRead)} color="var(--viz-5)" />
-          <Readout label="Intercambios (operación)" value={String(sRead)} color="var(--viz-2)" />
-          <Readout label="Orden de montículo" value={okNow ? 'cumplido' : `roto en ${violated.size} arista${violated.size === 1 ? '' : 's'}`} />
+          <Readout label={en ? "Elements $n$" : "Elementos $n$"} value={String(n)} />
+          <Readout label={en ? "Height $\\lfloor \\log_2 n \\rfloor$" : "Altura $\\lfloor \\log_2 n \\rfloor$"} value={String(n > 0 ? h : 0)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Path to last leaf" : "Ruta a la última hoja"} value={ruta} color="var(--viz-1)" />
+          <Readout label={en ? "Comparisons (operation)" : "Comparaciones (operación)"} value={String(nRead)} color="var(--viz-5)" />
+          <Readout label={en ? "Swaps (operation)" : "Intercambios (operación)"} value={String(sRead)} color="var(--viz-2)" />
+          <Readout label={en ? "Heap order" : "Orden de montículo"} value={okNow ? (en ? 'satisfied' : 'cumplido') : (en ? `violated on ${violated.size} edge${violated.size === 1 ? '' : 's'}` : `roto en ${violated.size} arista${violated.size === 1 ? '' : 's'}`)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Montículo binario como árbol y como array, con las fichas moviéndose en cada intercambio" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Binary heap as a tree and array, with tokens moving on each swap" : "Montículo binario como árbol y como array, con las fichas moviéndose en cada intercambio"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={m.l} y={14} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Árbol completo
+            {en ? 'Complete tree' : 'Árbol completo'}
           </text>
           {/* aristas fijas */}
           {Array.from({ length: Math.max(0, n - 1) }, (_, k) => k + 1).map((i) => {
@@ -174,7 +175,7 @@ export default function HeapArrayTree() {
           {arr.map((it, i) => {
             const { x, y } = slotXY(i);
             return (
-              <g key={`t${it.id}`} style={{ ...tokStyle(x, y), cursor: 'pointer' }} onClick={() => setSelId(it.id)} role="button" aria-label={`Elemento ${it.v} en la posición ${i}`}>
+              <g key={`t${it.id}`} style={{ ...tokStyle(x, y), cursor: 'pointer' }} onClick={() => setSelId(it.id)} role="button" aria-label={en ? `Element ${it.v} at position ${i}` : `Elemento ${it.v} en la posición ${i}`}>
                 <circle r={R} fill={fillOf(i)} stroke={strokeOf(i, it.id)} strokeWidth={strokeW(i, it.id)} style={{ transition: 'fill 0.3s' }} />
                 <text textAnchor="middle" dominantBaseline="central" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: narrow ? 10 : 12, fill: 'var(--ink)', fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}>
                   {it.v}
@@ -187,7 +188,7 @@ export default function HeapArrayTree() {
             <g>
               <rect x={m.l} y={24} width={narrow ? 62 : 74} height={42} rx={8} fill="none" stroke="var(--viz-8)" strokeWidth={1.4} strokeDasharray="4 3" />
               <text x={m.l + (narrow ? 31 : 37)} y={37} textAnchor="middle" style={{ font: '600 9.5px var(--font-sans)', fill: 'var(--viz-8)' }}>
-                extraído
+                {en ? 'extracted' : 'extraído'}
               </text>
               <text x={m.l + (narrow ? 31 : 37)} y={59} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontWeight: 700, fontSize: 15, fill: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>
                 {out.v}
@@ -196,7 +197,7 @@ export default function HeapArrayTree() {
           )}
 
           <text x={m.l} y={arrTop - 12} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Array (la misma estructura, en memoria contigua)
+            {en ? 'Array (the same structure in contiguous memory)' : 'Array (la misma estructura, en memoria contigua)'}
           </text>
           {/* ranuras del array */}
           {Array.from({ length: Math.min(MAXN, Math.max(n, 1)) }, (_, i) => i).map((i) => {
@@ -214,7 +215,7 @@ export default function HeapArrayTree() {
           {arr.map((it, i) => {
             const { x, y } = cellXY(i);
             return (
-              <g key={`a${it.id}`} style={{ ...tokStyle(x, y), cursor: 'pointer' }} onClick={() => setSelId(it.id)} role="button" aria-label={`Celda ${i}: ${it.v}`}>
+              <g key={`a${it.id}`} style={{ ...tokStyle(x, y), cursor: 'pointer' }} onClick={() => setSelId(it.id)} role="button" aria-label={`${en ? 'Cell' : 'Celda'} ${i}: ${it.v}`}>
                 <rect x={1} y={0} width={px(cw - 2)} height={rowH} rx={4} fill={fillOf(i)} stroke={strokeOf(i, it.id)} strokeWidth={strokeW(i, it.id)} style={{ transition: 'fill 0.3s' }} />
                 <text x={px(cw / 2)} y={rowH / 2} textAnchor="middle" dominantBaseline="central" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: narrow ? 10 : 12, fill: 'var(--ink)', fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}>
                   {it.v}
@@ -225,21 +226,21 @@ export default function HeapArrayTree() {
         </svg>
         <Legend
           items={[
-            { label: 'ficha que se acaba de mover', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'comparada en este paso', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'elegida para decrease-key', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'arista que viola el orden', color: 'var(--viz-8)', kind: 'dash' },
-            { label: 'ruta raíz a la última hoja', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'token just moved' : 'ficha que se acaba de mover', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'compared in this step' : 'comparada en este paso', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'selected for decrease-key' : 'elegida para decrease-key', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'edge violating heap order' : 'arista que viola el orden', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'path from root to last leaf' : 'ruta raíz a la última hoja', color: 'var(--viz-1)', kind: 'area' },
           ]}
         />
         {frames.length > 1 && (
           <div style={{ marginTop: '0.5rem' }}>
-            <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${frames.length}`} />
+            <Player stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${frames.length}`} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '3.1em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={msg} />
-          {frame && frame.cmp > 0 && stepper.step === frames.length - 1 && <span style={{ color: 'var(--ink-3)' }}>{` Total: ${num(frame.cmp, 0)} comparaciones y ${num(frame.swp, 0)} intercambios.`}</span>}
+          {frame && frame.cmp > 0 && stepper.step === frames.length - 1 && <span style={{ color: 'var(--ink-3)' }}>{en ? ` Total: ${num(frame.cmp, 0)} comparisons and ${num(frame.swp, 0)} swaps.` : ` Total: ${num(frame.cmp, 0)} comparaciones y ${num(frame.swp, 0)} intercambios.`}</span>}
         </div>
       </div>
     </Widget>

@@ -58,13 +58,14 @@ function collect(t: TNode) {
   return { leaves, open };
 }
 
-function knownText(K: Know): string {
+function knownText(K: Know, en: boolean): string {
   const parts: string[] = [];
   for (let i = 0; i < K.length; i++) for (let j = 0; j < K.length; j++) if (i !== j && known(K, i, j) === 1) parts.push(`${LETTERS[i]}<${LETTERS[j]}`);
-  return parts.length ? parts.join(', ') : 'nada todavía';
+  return parts.length ? parts.join(', ') : (en ? 'nothing yet' : 'nada todavía');
 }
 
-export default function DecisionTreeSort() {
+export default function DecisionTreeSort({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState<3 | 4>(4);
   const [algo, setAlgo] = useState<AlgoKey>('binary');
   const [choice, setChoice] = useState<Record<string, Query>>({});
@@ -133,16 +134,16 @@ export default function DecisionTreeSort() {
       tone: 'info',
       text:
         stats.height > 0
-          ? `Con altura ${stats.height} caben como mucho $2^{${stats.height}} = ${cap}$ hojas, y hacen falta ${L}. ${cap < L ? 'Todavía falta altura.' : 'La altura actual no basta por sí sola: faltan decisiones.'}`
-          : `Elige una comparación en el nodo abierto (círculo punteado). Hacen falta ${L} hojas, una por orden posible.`,
+          ? (en ? `At height ${stats.height} there is room for at most $2^{${stats.height}} = ${cap}$ leaves, but ${L} are needed. ${cap < L ? 'More height is needed.' : 'Height alone is not enough: decisions remain.'}` : `Con altura ${stats.height} caben como mucho $2^{${stats.height}} = ${cap}$ hojas, y hacen falta ${L}. ${cap < L ? 'Todavía falta altura.' : 'La altura actual no basta por sí sola: faltan decisiones.'}`)
+          : (en ? `Choose a comparison at the open node (dotted circle). ${L} leaves are needed, one per possible ordering.` : `Elige una comparación en el nodo abierto (círculo punteado). Hacen falta ${L} hojas, una por orden posible.`),
     };
   } else if (stats.height === bound) {
-    msg = { tone: 'good', text: `Altura ${stats.height} = $\\lceil \\log_2 ${n}! \\rceil$: este árbol alcanza la cota, no se puede hacer mejor en el peor caso.` };
+    msg = { tone: 'good', text: en ? `Height ${stats.height} = $\\lceil \\log_2 ${n}! \\rceil$: this tree reaches the bound; no algorithm can do better in the worst case.` : `Altura ${stats.height} = $\\lceil \\log_2 ${n}! \\rceil$: este árbol alcanza la cota, no se puede hacer mejor en el peor caso.` };
   } else {
     const extra = stats.height - bound;
     msg = {
       tone: 'warn',
-      text: `Altura ${stats.height}: ${extra === 1 ? 'una comparación' : `${extra} comparaciones`} por encima de la cota $\\lceil \\log_2 ${n}! \\rceil = ${bound}$, porque ${algo === 'selection' ? 'hay comparaciones que repiten lo ya sabido' : 'alguna comparación no reparte las hojas a partes iguales'}. Ningún algoritmo baja de ${bound}.`,
+      text: en ? `Height ${stats.height}: ${extra} comparison${extra === 1 ? '' : 's'} above the bound $\\lceil \\log_2 ${n}! \\rceil = ${bound}$, because ${algo === 'selection' ? 'some comparisons repeat known information' : 'some comparison does not split the leaves evenly'}. No algorithm goes below ${bound}.` : `Altura ${stats.height}: ${extra === 1 ? 'una comparación' : `${extra} comparaciones`} por encima de la cota $\\lceil \\log_2 ${n}! \\rceil = ${bound}$, porque ${algo === 'selection' ? 'hay comparaciones que repiten lo ya sabido' : 'alguna comparación no reparte las hojas a partes iguales'}. Ningún algoritmo baja de ${bound}.`,
     };
   }
 
@@ -151,13 +152,13 @@ export default function DecisionTreeSort() {
   return (
     <Widget
       layout="bottom"
-      ariaLabel="Árbol de decisión de una ordenación"
-      hint="Pulsa una hoja para ver el camino de esa entrada. Con «Mi algoritmo», pulsa un círculo punteado y elige qué comparar; intenta bajar de la cota."
+      ariaLabel={en ? "Sorting decision tree" : "Árbol de decisión de una ordenación"}
+      hint={en ? "Select a leaf to see the path for that input. In “My algorithm”, select a dotted circle and choose what to compare; try to beat the bound." : "Pulsa una hoja para ver el camino de esa entrada. Con «Mi algoritmo», pulsa un círculo punteado y elige qué comparar; intenta bajar de la cota."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Elementos"
+            label={en ? "Elements" : "Elementos"}
             value={String(n)}
             onChange={(q) => {
               setN(Number(q) as 3 | 4);
@@ -168,9 +169,9 @@ export default function DecisionTreeSort() {
             options={[{ value: '3', label: '$n = 3$' }, { value: '4', label: '$n = 4$' }]}
           />
           <Select
-            label="Algoritmo"
+            label={en ? "Algorithm" : "Algoritmo"}
             value={algo}
-            options={ALGOS}
+            options={en ? ALGOS.map((x,i) => ({...x,label:['Insertion','Binary insertion','Mergesort','Selection','My algorithm'][i]})) : ALGOS}
             onChange={(q) => {
               setAlgo(q as AlgoKey);
               setSelLeaf(null);
@@ -178,12 +179,12 @@ export default function DecisionTreeSort() {
             }}
           />
           {algo === 'manual' ? (
-            <ControlGroup title="Mi algoritmo">
+            <ControlGroup title={en ? "My algorithm" : "Mi algoritmo"}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
                 <Button variant="primary" onClick={() => setChoice((c) => autoComplete(n, c, 'optimal'))}>
-                  Completar con la jugada óptima
+                  {en ? 'Complete with the optimal choice' : 'Completar con la jugada óptima'}
                 </Button>
-                <Button onClick={() => setChoice((c) => autoComplete(n, c, 'first'))}>Completar sin pensar</Button>
+                <Button onClick={() => setChoice((c) => autoComplete(n, c, 'first'))}>{en ? 'Complete without planning' : 'Completar sin pensar'}</Button>
                 <Button
                   onClick={() => {
                     setChoice({});
@@ -191,14 +192,14 @@ export default function DecisionTreeSort() {
                     setSelLeaf(null);
                   }}
                 >
-                  Vaciar
+                  {en ? 'Clear' : 'Vaciar'}
                 </Button>
               </div>
             </ControlGroup>
           ) : (
-            <ControlGroup title="Entrada">
+            <ControlGroup title={en ? "Input" : "Entrada"}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-                <Button onClick={() => setSelLeaf(null)}>Peor caso</Button>
+                <Button onClick={() => setSelLeaf(null)}>{en ? 'Worst case' : 'Peor caso'}</Button>
                 <Button
                   onClick={() => {
                     const r = rng(seed + 7);
@@ -206,7 +207,7 @@ export default function DecisionTreeSort() {
                     setSelLeaf(leaves[Math.floor(r.uniform() * leaves.length)].id);
                   }}
                 >
-                  Entrada al azar
+                  {en ? 'Random input' : 'Entrada al azar'}
                 </Button>
               </div>
             </ControlGroup>
@@ -215,15 +216,15 @@ export default function DecisionTreeSort() {
       }
       readouts={
         <>
-          <Readout label="Hojas" value={`${stats.leaves}${algo === 'manual' && stats.open ? ` (+${stats.open} abiertos)` : ''} de ${L} = ${n}!`} emphasis />
-          <Readout label="Altura (peor caso)" value={String(stats.height)} color={COL_WORST} />
-          <Readout label="Cota $\lceil \log_2 n! \rceil$" value={String(bound)} color={COL_BOUND} />
-          {stats.leaves > 0 && finished && <Readout label="Media" value={`${stats.avg.toFixed(3)} (cota ${avgBound.toFixed(3)})`} />}
-          {finished && stats.forced > 0 && <Readout label="Comparaciones repetidas" value={String(stats.forced)} />}
+          <Readout label={en ? "Leaves" : "Hojas"} value={`${stats.leaves}${algo === 'manual' && stats.open ? ` (+${stats.open} ${en ? 'open' : 'abiertos'})` : ''} ${en ? 'of' : 'de'} ${L} = ${n}!`} emphasis />
+          <Readout label={en ? "Height (worst case)" : "Altura (peor caso)"} value={String(stats.height)} color={COL_WORST} />
+          <Readout label={en ? "Bound $\\lceil \\log_2 n! \\rceil$" : "Cota $\\lceil \\log_2 n! \\rceil$"} value={String(bound)} color={COL_BOUND} />
+          {stats.leaves > 0 && finished && <Readout label={en ? "Mean" : "Media"} value={`${stats.avg.toFixed(3)} (${en ? 'bound' : 'cota'} ${avgBound.toFixed(3)})`} />}
+          {finished && stats.forced > 0 && <Readout label={en ? "Repeated comparisons" : "Comparaciones repetidas"} value={String(stats.forced)} />}
           {values && leaf && (
             <>
-              <Readout label="Entrada marcada" value={Array.from({ length: n }, (_, i) => `${LETTERS[i]}=${values[i]}`).join(' ')} color={COL_PATH} />
-              <Readout label="Sus comparaciones" value={String(leaf.depth)} />
+              <Readout label={en ? "Selected input" : "Entrada marcada"} value={Array.from({ length: n }, (_, i) => `${LETTERS[i]}=${values[i]}`).join(' ')} color={COL_PATH} />
+              <Readout label={en ? "Its comparisons" : "Sus comparaciones"} value={String(leaf.depth)} />
             </>
           )}
         </>
@@ -231,13 +232,13 @@ export default function DecisionTreeSort() {
     >
       <div ref={boxRef} style={{ minWidth: 0 }}>
         <div style={{ margin: '0 auto', width: svgW, maxWidth: '100%' }}>
-          <svg viewBox={`0 0 ${vbW} ${vbH}`} width={svgW} height={svgH} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`Árbol de decisión para ordenar ${n} elementos`}>
+          <svg viewBox={`0 0 ${vbW} ${vbH}`} width={svgW} height={svgH} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? `Decision tree for sorting ${n} elements` : `Árbol de decisión para ordenar ${n} elementos`}>
             {/* cabecera: profundidad y capacidad */}
             <text x={2} y={12} fontSize={9} fill="var(--ink-3)" textAnchor="start">
-              prof.
+              {en ? 'depth' : 'prof.'}
             </text>
             <text x={2} y={27} fontSize={9} fill="var(--ink-3)" textAnchor="start">
-              hojas ≤
+              {en ? 'leaves ≤' : 'hojas ≤'}
             </text>
             {Array.from({ length: maxCols + 1 }, (_, d) => (
               <g key={d}>
@@ -253,7 +254,7 @@ export default function DecisionTreeSort() {
             {/* cota */}
             <line x1={boxX} x2={boxX} y1={top - 8} y2={top + bodyH + 8} stroke={COL_BOUND} strokeWidth={1.6} strokeDasharray="5 3" />
             <text x={boxX + 4} y={top + bodyH + 20} fontSize={10} fill="var(--ink-2)" fontWeight={600}>
-              cota: {bound}
+              {en ? 'bound' : 'cota'}: {bound}
             </text>
 
             {/* aristas */}
@@ -299,7 +300,7 @@ export default function DecisionTreeSort() {
               if (nd.kind === 'open') {
                 const sel = curOpen?.id === nd.id;
                 return (
-                  <g key={nd.id || 'root'} role="button" tabIndex={0} aria-label="Nodo abierto: elegir comparación" style={{ cursor: 'pointer', outline: 'none' }} onClick={() => setSelOpen(nd.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSelOpen(nd.id)}>
+                  <g key={nd.id || 'root'} role="button" tabIndex={0} aria-label={en ? "Open node: choose comparison" : "Nodo abierto: elegir comparación"} style={{ cursor: 'pointer', outline: 'none' }} onClick={() => setSelOpen(nd.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSelOpen(nd.id)}>
                     <circle cx={x} cy={y} r={11} fill={sel ? `color-mix(in srgb, ${COL_OPEN} 30%, var(--surface))` : 'var(--surface)'} stroke={sel ? COL_OPEN : 'var(--ink-3)'} strokeWidth={sel ? 2.4 : 1.4} strokeDasharray="3 2.5" />
                     <text x={x} y={y + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill="var(--ink-2)">
                       ?
@@ -311,7 +312,7 @@ export default function DecisionTreeSort() {
               const lw = n === 3 ? 28 : 30;
               const tint = isWorst ? COL_WORST : COL_LEAF;
               return (
-                <g key={nd.id} role="button" tabIndex={0} aria-label={`Hoja ${orderLabel(nd.order ?? [])}`} style={{ cursor: 'pointer', outline: 'none' }} onClick={() => setSelLeaf(nd.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSelLeaf(nd.id)}>
+                <g key={nd.id} role="button" tabIndex={0} aria-label={`${en ? 'Leaf' : 'Hoja'} ${orderLabel(nd.order ?? [])}`} style={{ cursor: 'pointer', outline: 'none' }} onClick={() => setSelLeaf(nd.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSelLeaf(nd.id)}>
                   <rect x={x + 3} y={y - 8} width={lw} height={16} rx={4} fill={`color-mix(in srgb, ${tint} ${isWorst ? 20 : 16}%, var(--surface))`} stroke={onPath ? COL_PATH : `color-mix(in srgb, ${tint} 55%, transparent)`} strokeWidth={onPath ? 2.2 : 1.1} />
                   <text x={x + 3 + lw / 2} y={y + 3.6} textAnchor="middle" fontSize={9.5} fontFamily="var(--font-mono)" fill="var(--ink)" fontWeight={onPath ? 700 : 500}>
                     {orderLabel(nd.order ?? [])}
@@ -325,12 +326,12 @@ export default function DecisionTreeSort() {
         {algo === 'manual' && curOpen && curOpen.K && (
           <div style={{ margin: '0.5rem 0', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)' }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 6 }}>
-              <RichText text={`Nodo abierto seleccionado. Ya sabes: ${knownText(curOpen.K)}. ¿Qué comparas?`} />
+              <RichText text={en ? `Open node selected. You already know: ${knownText(curOpen.K, en)}. What do you compare?` : `Nodo abierto seleccionado. Ya sabes: ${knownText(curOpen.K, en)}. ¿Qué comparas?`} />
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
               {pairs.map((q) => (
                 <Button key={qLabel(q)} onClick={() => pick(curOpen.id, q)}>
-                  {`¿${qLabel(q)}?`}
+                  {`${en ? '' : '¿'}${qLabel(q)}?`}
                 </Button>
               ))}
             </div>
@@ -344,14 +345,14 @@ export default function DecisionTreeSort() {
         </div>
         <Legend
           items={[
-            { label: 'hoja: orden de menor a mayor', color: COL_LEAF, kind: 'dot' },
-            { label: 'hojas más profundas', color: COL_WORST, kind: 'dot' },
-            { label: 'cota $\\lceil \\log_2 n! \\rceil$', color: COL_BOUND, kind: 'dash' },
-            { label: 'camino de la entrada', color: COL_PATH, kind: 'line' },
+            { label: en ? 'leaf: ascending order' : 'hoja: orden de menor a mayor', color: COL_LEAF, kind: 'dot' },
+            { label: en ? 'deepest leaves' : 'hojas más profundas', color: COL_WORST, kind: 'dot' },
+            { label: en ? 'bound $\\lceil \\log_2 n! \\rceil$' : 'cota $\\lceil \\log_2 n! \\rceil$', color: COL_BOUND, kind: 'dash' },
+            { label: en ? 'input path' : 'camino de la entrada', color: COL_PATH, kind: 'line' },
           ]}
         />
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: 2 }}>
-          <RichText text="Cada nodo pregunta «¿x < y?»: la rama de arriba es el sí y la de abajo el no. Los nodos grises con trazo discontinuo repiten una comparación cuya respuesta ya se sabía." />
+          <RichText text={en ? "Each node asks “x < y?”: the upper branch is yes and the lower branch no. Gray dashed nodes repeat a comparison whose answer was already known." : "Cada nodo pregunta «¿x < y?»: la rama de arriba es el sí y la de abajo el no. Los nodos grises con trazo discontinuo repiten una comparación cuya respuesta ya se sabía."} />
         </div>
       </div>
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, InfiniteLine, PointMark, FunctionGraph, Region, Slider, Toggle, Readout, LiveTex, Legend, RichText, clamp, type Vec2 } from '@/widgets/kit';
 import { PointCloud, PlotText, Region2, Path2, panelTitle, smallNote, cols, useNarrow, num, chol2, eigSym2, ellipsePoints, bmat2, normPdf, stdSample2, mapply, type M2 } from './lib';
@@ -19,7 +21,8 @@ const MARG = 'var(--ink-2)';
 const SLICE = 'var(--viz-2)';
 const OTHER = 'var(--viz-3)';
 
-export default function GaussianSliceProject() {
+export default function GaussianSliceProject({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [s1, setS1] = useState(1.3);
   const [s2, setS2] = useState(1.1);
@@ -71,18 +74,18 @@ export default function GaussianSliceProject() {
   ]; // tangencia horizontal: está sobre x = γy
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra la recta naranja (o usa el deslizador $a$) y cambia $\rho$. Observa qué se mueve y qué no en el panel derecho."
+      hint={en ? "Drag the orange line (or use the $a$ slider) and change $\\rho$. Observe what moves and what does not in the right panel." : "Arrastra la recta naranja (o usa el deslizador $a$) y cambia $\\rho$. Observa qué se mueve y qué no en el panel derecho."}
       controls={
         <>
-          <Slider label="$a$ (valor observado de $X_1$)" value={a} min={-3} max={3} step={0.01} onChange={setA} format={(v) => num(v, 2)} color={SLICE} />
+          <Slider label={en ? "$a$ (observed value of $X_1$)" : "$a$ (valor observado de $X_1$)"} value={a} min={-3} max={3} step={0.01} onChange={setA} format={(v) => num(v, 2)} color={SLICE} />
           <Slider label="$\rho$" value={rho} min={-0.95} max={0.95} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />
           <Slider label="$\sigma_1$" value={s1} min={0.5} max={1.8} step={0.01} onChange={setS1} format={(v) => num(v, 2)} />
           <Slider label="$\sigma_2$" value={s2} min={0.5} max={1.5} step={0.01} onChange={setS2} format={(v) => num(v, 2)} />
-          <Toggle label="Nube de muestras" checked={cloud} onChange={setCloud} />
-          <Toggle label="Recta inversa y eje principal" checked={other} onChange={setOther} />
+          <Toggle label={en ? "Sample cloud" : "Nube de muestras"} checked={cloud} onChange={setCloud} />
+          <Toggle label={en ? "Inverse line and principal axis" : "Recta inversa y eje principal"} checked={other} onChange={setOther} />
         </>
       }
       readouts={
@@ -91,17 +94,17 @@ export default function GaussianSliceProject() {
           <Readout label="$\E[X_2 \given X_1 = a] = \beta a$" value={num(mc, 3)} color={COND} />
           <Readout label="$\Var(X_2 \given X_1 = a) = \sigma_2^2(1 - \rho^2)$" value={num(sc * sc, 3)} color={COND} emphasis />
           <Readout label="$\Var(X_2)$, marginal" value={num(s2 * s2, 3)} color={MARG} />
-          <Readout label="Pendiente $\beta = \Sigma_{21}/\Sigma_{11}$" value={num(beta, 3)} />
-          <Readout label="Área de la rebanada, $p_{X_1}(a)$" value={num(p1a, 4)} color={SLICE} />
+          <Readout label={en ? "Slope $\\beta = \\Sigma_{21}/\\Sigma_{11}$" : "Pendiente $\\beta = \\Sigma_{21}/\\Sigma_{11}$"} value={num(beta, 3)} />
+          <Readout label={en ? "Slice area, $p_{X_1}(a)$" : "Área de la rebanada, $p_{X_1}(a)$"} value={num(p1a, 4)} color={SLICE} />
         </>
       }
     >
       <div style={cols(narrow, 'minmax(0, 1.35fr) minmax(0, 1fr)')}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Densidad conjunta: la recta $x_1 = a$ corta, el borde izquierdo proyecta" />
+            <RichText text={en ? "Joint density: line $x_1 = a$ slices, the left edge projects" : "Densidad conjunta: la recta $x_1 = a$ corta, el borde izquierdo proyecta"} />
           </div>
-          <Plot x={[-XL, XL]} y={[-YL, YL]} height={narrow ? 280 : 330} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Elipses de una gaussiana bidimensional con una recta vertical de corte y las densidades marginal y condicional">
+          <Plot x={[-XL, XL]} y={[-YL, YL]} height={narrow ? 280 : 330} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={en ? "Ellipses of a two-dimensional Gaussian with vertical slice and marginal and conditional densities" : "Elipses de una gaussiana bidimensional con una recta vertical de corte y las densidades marginal y condicional"}>
             {[3, 2, 1].map((r) => (
               <Region2 key={r} points={ellipsePoints(L, r)} fill="var(--viz-1)" fillOpacity={0.05 + 0.04 * (3 - r)} stroke="var(--ink-3)" width={1} />
             ))}
@@ -140,14 +143,14 @@ export default function GaussianSliceProject() {
                 E[X₁ | X₂]
               </PlotText>
             )}
-            <Draggable value={[a, YL - 0.35]} onChange={(p) => setA(clamp(Math.round(p[0] * 100) / 100, -3, 3))} constrain={(p) => [p[0], YL - 0.35]} color={SLICE} r={6.5} name="recta de corte x₁ = a" />
+            <Draggable value={[a, YL - 0.35]} onChange={(p) => setA(clamp(Math.round(p[0] * 100) / 100, -3, 3))} constrain={(p) => [p[0], YL - 0.35]} color={SLICE} r={6.5} name={en ? "slice line x₁ = a" : "recta de corte x₁ = a"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Densidades de $X_2$: marginal frente a condicional" />
+            <RichText text={en ? "Densities of $X_2$: marginal versus conditional" : "Densidades de $X_2$: marginal frente a condicional"} />
           </div>
-          <Plot x={[-YL, YL]} y={[0, ymax]} equal={false} height={narrow ? 210 : 300} grid="major" xStep={1} yStep={ymax > 1.2 ? 0.5 : 0.2} ticks margin={{ left: 34, bottom: 22 }} ariaLabel="Densidad marginal de X2, rebanada sin normalizar y densidad condicional">
+          <Plot x={[-YL, YL]} y={[0, ymax]} equal={false} height={narrow ? 210 : 300} grid="major" xStep={1} yStep={ymax > 1.2 ? 0.5 : 0.2} ticks margin={{ left: 34, bottom: 22 }} ariaLabel={en ? "Marginal density of X2, unnormalized slice and conditional density" : "Densidad marginal de X2, rebanada sin normalizar y densidad condicional"}>
             <Region f={(y) => normPdf(y, 0, s2)} a={-YL} b={YL} color={MARG} opacity={0.16} />
             <FunctionGraph f={(y) => normPdf(y, 0, s2)} color={MARG} width={1.75} />
             <Region f={(y) => normPdf(y, mc, sc)} a={-YL} b={YL} color={COND} opacity={0.2} />
@@ -157,14 +160,14 @@ export default function GaussianSliceProject() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'marginal p(x₂): proyectar', color: MARG },
-                { label: 'rebanada p(a, x₂), sin normalizar', color: SLICE, kind: 'dash' },
-                { label: 'condicional p(x₂ | a): cortar y renormalizar', color: COND },
+                { label: (en ? "marginal p(x₂): project" : 'marginal p(x₂): proyectar'), color: MARG },
+                { label: (en ? "unnormalized slice p(a, x₂)" : 'rebanada p(a, x₂), sin normalizar'), color: SLICE, kind: 'dash' },
+                { label: (en ? 'conditional p(x₂ | a): slice and renormalize' : 'condicional p(x₂ | a): cortar y renormalizar'), color: COND },
               ]}
             />
           </div>
           <div style={{ ...smallNote, marginTop: '0.35rem' }}>
-            <RichText text={`La rebanada tiene área $p_{X_1}(a) = ${num(p1a, 3)}$; dividir por ella da la condicional. Su anchura $\\sigma_2\\sqrt{1-\\rho^2} = ${num(sc, 3)}$ no depende de $a$.`} />
+            <RichText text={en ? `The slice has area $p_{X_1}(a) = ${num(p1a, 3)}$; dividing by it gives the conditional. Its width $\\sigma_2\\sqrt{1-\\rho^2} = ${num(sc, 3)}$ does not depend on $a$.` : `La rebanada tiene área $p_{X_1}(a) = ${num(p1a, 3)}$; dividir por ella da la condicional. Su anchura $\\sigma_2\\sqrt{1-\\rho^2} = ${num(sc, 3)}$ no depende de $a$.`} />
           </div>
         </div>
       </div>

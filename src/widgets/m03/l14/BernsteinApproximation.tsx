@@ -115,7 +115,8 @@ function DrawLayer({ onStroke, onEnd }: { onStroke: (a: Vec2, b: Vec2) => void; 
   );
 }
 
-export default function BernsteinApproximation() {
+export default function BernsteinApproximation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('kink');
   const [free, setFree] = useState<Float64Array>(initialFree);
@@ -239,38 +240,39 @@ export default function BernsteinApproximation() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Dibuja sobre la gráfica para cambiar $f$. Sube $n$ y arrastra $x_0$: $B_n f(x_0)$ es la media de los puntos $f(k/n)$ con los pesos de abajo."
+      hint={en ? "Draw on the graph to change $f$. Increase $n$ and drag $x_0$: $B_n f(x_0)$ is the average of $f(k/n)$ points with the weights below." : "Dibuja sobre la gráfica para cambiar $f$. Sube $n$ y arrastra $x_0$: $B_n f(x_0)$ es la media de los puntos $f(k/n)$ con los pesos de abajo."}
       controls={
         <>
           <Select
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={key}
             options={[
-              ...(Object.keys(PRESETS) as Exclude<Key, 'free'>[]).map((k) => ({ value: k as Key, label: PRESETS[k].label })),
-              { value: 'free', label: 'Dibujo libre' },
+              ...(Object.keys(PRESETS) as Exclude<Key, 'free'>[]).map((k) => ({ value: k as Key, label: en ? PRESETS[k].label.replace('Suave:', 'Smooth:').replace('Pico:', 'Peak:').replace('Cúspide:', 'Cusp:').replace('Rampa:', 'Ramp:') : PRESETS[k].label })),
+              { value: 'free', label: en ? 'Free drawing' : 'Dibujo libre' },
             ]}
             onChange={(k) => setKey(k)}
           />
-          <Slider label="Grado $n$" value={t} min={0} max={9} step={0.05} onChange={setT} format={() => String(n)} color={ROLE.u} />
-          <Toggle label="Chebyshev del mismo grado" checked={cheb} onChange={setCheb} color={ROLE.e1} />
+          <Slider label={en ? "Degree $n$" : "Grado $n$"} value={t} min={0} max={9} step={0.05} onChange={setT} format={() => String(n)} color={ROLE.u} />
+          <Toggle label={en ? "Chebyshev of the same degree" : "Chebyshev del mismo grado"} checked={cheb} onChange={setCheb} color={ROLE.e1} />
         </>
       }
       readouts={
         <>
           <Readout label="$\norm{B_n f - f}_\infty$" value={sig(errNow.eb)} emphasis />
-          <Readout label="se alcanza en $x \approx$" value={num(errNow.at, 3)} />
-          <Readout label="Chebyshev, mismo grado" value={sig(errNow.ec)} />
-          <Readout label="Pendiente log-log ($n \ge 32$)" value={num(slope, 2)} />
+          <Readout label={en ? "attained at $x \\approx$" : "se alcanza en $x \\approx$"} value={num(errNow.at, 3)} />
+          <Readout label={en ? "Chebyshev, same degree" : "Chebyshev, mismo grado"} value={sig(errNow.ec)} />
+          <Readout label={en ? "Log-log slope ($n \\ge 32$)" : "Pendiente log-log ($n \\ge 32$)"} value={num(slope, 2)} />
           <Readout label="$B_n f(x_0)$" value={num(bx0, 4)} />
           <Readout label="$f(x_0)$" value={num(f(x0), 4)} />
           <Callout tone="info">
-            <RichText text={note} />
+            <RichText text={en ? ({ smooth: 'An analytic function, yet Bernstein gains only a factor of 2 when $n$ doubles: error $\\sim c/n$. Chebyshev at the same degree reaches machine rounding near $n = 20$.', kink: 'At the peak the error is $1.2\\,\\E\\abs{S/n - 1/2} \\approx 1.2/\\sqrt{2\\pi n}$: slope $-1/2$. Away from the peak the function is linear and the error is much smaller.', cusp: 'Hölder with exponent $1/2$ but not Lipschitz: error decreases as $n^{-1/4}$. To divide it by 10, multiply $n$ by $10^4$.', steep: 'Smooth but highly curved: at $n = 512$, Bernstein still errs by $0.025$. Chebyshev converges geometrically, although here it needs degree 83 to fall below $10^{-6}$.', free: 'Your drawing is piecewise linear: at each corner error behaves as at the peak ($\\sim 1/\\sqrt{n}$), and on straight segments it is much smaller.' } as const)[key] : note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.03, 1.03]} y={[-0.08, 1.08]} equal={false} height={plotH} grid="major" ticks ariaLabel="Función f, su polinomio de Bernstein de grado n y, opcionalmente, su interpolante de Chebyshev">
+      <Plot x={[-0.03, 1.03]} y={[-0.08, 1.08]} equal={false} height={plotH} grid="major" ticks ariaLabel={en ? "Function f, its degree-n Bernstein polynomial and optional Chebyshev interpolant" : "Función f, su polinomio de Bernstein de grado n y, opcionalmente, su interpolante de Chebyshev"}>
         <Curve points={fPts} color="var(--ink-2)" width={2} />
         {cPts && <Curve points={cPts} color={ROLE.e1} width={1.75} opacity={0.9} />}
         <Curve points={bPts} color={ROLE.u} width={2.75} />
@@ -289,14 +291,14 @@ export default function BernsteinApproximation() {
           r={6}
           label="x_0"
           labelOffset={x0 > 0.85 ? [-30, 16] : [10, 16]}
-          name="punto x0"
+          name={en ? "point x0" : "punto x0"}
         />
       </Plot>
       {/* pesos binomiales en x0 */}
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0 0.25rem' }}>
-        <RichText text={`Pesos $b_{n,k}(x_0)$ en $k/n$: la distribución de $S/n$ con $S \\sim \\operatorname{Bin}(n, x_0)$, desviación típica ${num(Math.sqrt((x0 * (1 - x0)) / n), 3)}`} />
+        <RichText text={en ? `Weights $b_{n,k}(x_0)$ at $k/n$: the distribution of $S/n$ with $S \\sim \\operatorname{Bin}(n, x_0)$, standard deviation ${num(Math.sqrt((x0 * (1 - x0)) / n), 3)}` : `Pesos $b_{n,k}(x_0)$ en $k/n$: la distribución de $S/n$ con $S \\sim \\operatorname{Bin}(n, x_0)$, desviación típica ${num(Math.sqrt((x0 * (1 - x0)) / n), 3)}`} />
       </div>
-      <Plot x={[-0.03, 1.03]} y={[0, 1.12]} equal={false} height={narrow ? 70 : 80} grid={false} axes={false} ticks={false} margin={{ top: 4, bottom: 4, left: 8, right: 8 }} ariaLabel="Pesos binomiales en x0">
+      <Plot x={[-0.03, 1.03]} y={[0, 1.12]} equal={false} height={narrow ? 70 : 80} grid={false} axes={false} ticks={false} margin={{ top: 4, bottom: 4, left: 8, right: 8 }} ariaLabel={en ? "Binomial weights at x0" : "Pesos binomiales en x0"}>
         <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-axis)" width={1} />
         {Array.from(w, (v, k) =>
           wMax > 0 && v / wMax > 0.003 ? (
@@ -310,14 +312,14 @@ export default function BernsteinApproximation() {
           items={[
             { label: '$f$', color: 'var(--ink-2)' },
             { label: '$B_n f$', color: ROLE.u },
-            ...(cheb ? [{ label: 'Chebyshev de grado $n$', color: ROLE.e1 }] : []),
-            ...(showNodes ? [{ label: 'muestras $f(k/n)$', color: ROLE.w, kind: 'dot' as const }] : []),
-            { label: 'error máximo', color: ROLE.v },
+            ...(cheb ? [{ label: en ? 'degree-$n$ Chebyshev' : 'Chebyshev de grado $n$', color: ROLE.e1 }] : []),
+            ...(showNodes ? [{ label: en ? 'samples $f(k/n)$' : 'muestras $f(k/n)$', color: ROLE.w, kind: 'dot' as const }] : []),
+            { label: en ? 'maximum error' : 'error máximo', color: ROLE.v },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0 0.25rem' }}>
-        <RichText text="Error uniforme $\norm{B_n f - f}_\infty$ (y el de Chebyshev) frente al grado $n$, en log-log" />
+        <RichText text={en ? "Uniform error $\\norm{B_n f - f}_\\infty$ (and Chebyshev error) versus degree $n$, on log-log axes" : "Error uniforme $\\norm{B_n f - f}_\\infty$ (y el de Chebyshev) frente al grado $n$, en log-log"} />
       </div>
       <div style={{ marginTop: '0.2rem' }}>
         <LineChart
@@ -328,7 +330,7 @@ export default function BernsteinApproximation() {
             { name: '$\\propto 1/n$', points: [[n1, ref1 / n1], [512, ref1 / 512]], color: 'var(--ink-3)', dashed: true },
             { name: '$\\propto 1/\\sqrt{n}$', points: [[nH, refH / Math.sqrt(nH)], [512, refH / Math.sqrt(512)]], color: 'var(--viz-6)', dashed: true },
           ]}
-          x={{ label: 'grado n', log: true, domain: [1, 512] }}
+          x={{ label: en ? 'degree n' : 'grado n', log: true, domain: [1, 512] }}
           y={{ log: true, domain: [yLo, yHi], format: (v) => `10${sup(Math.round(Math.log10(v)))}` }}
           marker={n}
           endDots={false}

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -52,7 +54,10 @@ function direction(mode: Mode): Vec2 {
   return [Math.sign(X[0]), Math.sign(X[1])];
 }
 
-export default function GdMinNormPath() {
+export default function GdMinNormPath({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [w0, setW0] = useState<Vec2>(W0);
   const [q, setQ] = useState(0.6); // contracción por paso del residuo: r ← (1 − q) r
   const [mode, setMode] = useState<Mode>('gd');
@@ -113,41 +118,41 @@ export default function GdMinNormPath() {
   const implicitDist = mode === 'gd' ? Math.hypot(dl[0], dl[1]) : mode === 'pre' ? Math.sqrt(dl[0] ** 2 / P[0] + dl[1] ** 2 / P[1]) : Math.max(Math.abs(dl[0]), Math.abs(dl[1]));
 
   let status: { tone: 'good' | 'info' | 'warn'; text: string } | null = null;
-  if (q > 1) status = { tone: 'info', text: 'Con $q > 1$ cada paso se pasa de la recta y rebota al otro lado, pero siempre sobre la misma dirección: el límite no cambia.' };
-  else if (mode === 'gd' && atOrigin) status = { tone: 'good', text: 'Desde el origen, GD termina en $\\mat{X}^{+}y = (0.8, 0.4)$: la solución de mínima norma.' };
-  else if (mode !== 'gd') status = { tone: 'warn', text: 'Mismo problema, mismas soluciones, otro algoritmo: otro límite. El sesgo implícito es del algoritmo, no de la pérdida.' };
+  if (q > 1) status = { tone: 'info', text: tr("Con $q > 1$ cada paso se pasa de la recta y rebota al otro lado, pero siempre sobre la misma dirección: el límite no cambia.", "With $q > 1$, every step overshoots the line and bounces to the other side, always along the same direction: the limit does not change.") };
+  else if (mode === 'gd' && atOrigin) status = { tone: 'good', text: tr("Desde el origen, GD termina en $\\mat{X}^{+}y = (0.8, 0.4)$: la solución de mínima norma.", "From the origin, GD ends at $\\mat{X}^{+}y = (0.8, 0.4)$: the minimum-norm solution.") };
+  else if (mode !== 'gd') status = { tone: 'warn', text: tr("Mismo problema, mismas soluciones, otro algoritmo: otro límite. El sesgo implícito es del algoritmo, no de la pérdida.", "Same problem, same solutions, different algorithm: different limit. Implicit bias belongs to the algorithm, not the loss.") };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setW0(W0);
         setQ(0.6);
         setMode('gd');
       }}
-      hint="Arrastra $\vb{w}_0$ (pulsa «Empezar en el origen» para ir a $\vb{0}$). Cambia de algoritmo y mira dónde termina cada uno."
+      hint={tr("Arrastra $\\vb{w}_0$ (pulsa «Empezar en el origen» para ir a $\\vb{0}$). Cambia de algoritmo y mira dónde termina cada uno.", "Drag $\\vb{w}_0$ (select “Start at the origin” to move to $\\vb{0}$). Change algorithms and see where each ends.")}
       controls={
         <>
           <Segmented
-            label="Algoritmo"
+            label={tr("Algoritmo", "Algorithm")}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'gd', label: 'GD' },
-              { value: 'pre', label: 'GD precond.' },
-              { value: 'sign', label: 'Signo' },
+              { value: 'pre', label: tr("GD precond.", "Preconditioned GD") },
+              { value: 'sign', label: tr("Signo", "Sign") },
             ]}
           />
-          <Slider label="Paso normalizado $q$" value={q} min={0.05} max={1.95} step={0.05} onChange={setQ} format={(v) => num(v, 2)} />
-          <Button onClick={() => setW0([0, 0])}>Empezar en el origen</Button>
+          <Slider label={tr("Paso normalizado $q$", "Normalized step $q$")} value={q} min={0.05} max={1.95} step={0.05} onChange={setQ} format={(v) => num(v, 2)} />
+          <Button onClick={() => setW0([0, 0])}>{tr("Empezar en el origen", "Start at the origin")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Límite $\vb{w}_\infty$" value={`(${num(limit[0], 3)}, ${num(limit[1], 3)})`} emphasis color={color} />
-          <Readout label="$\|\vb{w}_\infty\|_2$ (mínimo posible: 0.894)" value={num(Math.hypot(limit[0], limit[1]), 3)} />
-          <Readout label={`$\\|\\vb{w}_\\infty - \\vb{w}_0\\|$ en la norma ${normName}`} value={num(implicitDist, 3)} />
-          <Readout label="Componente en el núcleo: $\vb{w}_0$ → $\vb{w}_{40}$" value={`${num(nullComp(w0), 3)} → ${num(nullComp(last), 3)}`} />
-          <Readout label="Residuo $|\vb{x}\T\vb{w}_{40} - y|$" value={finalRes < 1e-4 && finalRes > 0 ? finalRes.toExponential(1).replace('-', '−') : num(finalRes, 4)} />
+          <Readout label={tr("Límite $\\vb{w}_\\infty$", "Limit $\\vb{w}_\\infty$")} value={`(${num(limit[0], 3)}, ${num(limit[1], 3)})`} emphasis color={color} />
+          <Readout label={tr("$\\|\\vb{w}_\\infty\\|_2$ (mínimo posible: 0.894)", "$\\|\\vb{w}_\\infty\\|_2$ (minimum possible: 0.894)")} value={num(Math.hypot(limit[0], limit[1]), 3)} />
+          <Readout label={`$\\|\\vb{w}_\\infty - \\vb{w}_0\\|$ ${tr("en la norma", "in the norm")} ${normName}`} value={num(implicitDist, 3)} />
+          <Readout label={tr("Componente en el núcleo: $\\vb{w}_0$ → $\\vb{w}_{40}$", "Null-space component: $\\vb{w}_0$ → $\\vb{w}_{40}$")} value={`${num(nullComp(w0), 3)} → ${num(nullComp(last), 3)}`} />
+          <Readout label={tr("Residuo $|\\vb{x}\\T\\vb{w}_{40} - y|$", "Residual $|\\vb{x}\\T\\vb{w}_{40} - y|$")} value={finalRes < 1e-4 && finalRes > 0 ? finalRes.toExponential(1).replace('-', '−') : num(finalRes, 4)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -156,7 +161,7 @@ export default function GdMinNormPath() {
         </>
       }
     >
-      <Plot x={[-2.6, 2.6]} y={[-1.3, 2.6]} ariaLabel="Plano de pesos con la recta de soluciones y la trayectoria del algoritmo">
+      <Plot x={[-2.6, 2.6]} y={[-1.3, 2.6]} ariaLabel={tr("Plano de pesos con la recta de soluciones y la trayectoria del algoritmo", "Weight plane with the solution line and algorithm trajectory")}>
         <InfiniteLine point={[1, 0]} direction={[1, -2]} color={C_LINE} width={2.5} />
         <InfiniteLine point={[0, 0]} direction={X} color="var(--ink-3)" width={1} dashed opacity={0.6} />
         <Curve points={ball} color={color} width={1.25} dashed opacity={0.7} />
@@ -168,15 +173,15 @@ export default function GdMinNormPath() {
         <PointMark at={minNorm} color={C_MIN} r={5} hollow label="\mat{X}^{+}y" labelOffset={[10, 6]} />
         <Arrow from={w0} to={[r2(w0[0] + 0.45 * (d[0] / Math.hypot(d[0], d[1]))), r2(w0[1] + 0.45 * (d[1] / Math.hypot(d[0], d[1])))]} color={color} width={2} headSize={8} />
         <PointMark at={[r2(limit[0]), r2(limit[1])]} color={color} r={6} label="\vb{w}_\infty" labelOffset={[10, -22]} />
-        <Draggable value={w0} onChange={setW0} snap={0.05} color="var(--ink-1)" r={7} label="\vb{w}_0" labelOffset={[-30, -24]} name="inicialización w0" />
+        <Draggable value={w0} onChange={setW0} snap={0.05} color="var(--ink-1)" r={7} label="\vb{w}_0" labelOffset={[-30, -24]} name={tr("inicialización w0", "initialization w0")} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'soluciones $\\{\\vb{w} : \\vb{x}\\T\\vb{w} = y\\}$', color: C_LINE, kind: 'line' },
-            { label: 'espacio de filas $\\spn\\{\\vb{x}\\}$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: `trayectoria y bola de ${normName} centrada en $\\vb{w}_0$`, color, kind: 'line' },
-            { label: 'mínima norma $\\mat{X}^{+}y$', color: C_MIN, kind: 'dot' },
+            { label: tr("soluciones $\\{\\vb{w} : \\vb{x}\\T\\vb{w} = y\\}$", "solutions $\\{\\vb{w} : \\vb{x}\\T\\vb{w} = y\\}$"), color: C_LINE, kind: 'line' },
+            { label: tr("espacio de filas $\\spn\\{\\vb{x}\\}$", "row space $\\spn\\{\\vb{x}\\}$"), color: 'var(--ink-3)', kind: 'dash' },
+            { label: `${tr("trayectoria y bola de", "path and ball of")} ${normName} ${tr("centrada en", "centered at")} $\\vb{w}_0$`, color, kind: 'line' },
+            { label: tr("mínima norma $\\mat{X}^{+}y$", "minimum norm $\\mat{X}^{+}y$"), color: C_MIN, kind: 'dot' },
           ]}
         />
       </div>

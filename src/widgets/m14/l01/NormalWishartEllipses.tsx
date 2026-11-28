@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -93,7 +95,8 @@ function cloud(m: Vec2, kappa: number, nu: number, Winv: Sym2): { mu: Vec2; Sigm
   });
 }
 
-export default function NormalWishartEllipses() {
+export default function NormalWishartEllipses({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [nu0, setNu0] = useState(3);
   const [k0, setK0] = useState(1);
   const [s0, setS0] = useState(1.0);
@@ -141,7 +144,7 @@ export default function NormalWishartEllipses() {
 
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={() => {
         setNu0(3);
         setK0(1);
@@ -151,7 +154,7 @@ export default function NormalWishartEllipses() {
         setUsed(4);
         setShowPrior(false);
       }}
-      hint="Haz clic en el plano para añadir puntos, o usa los botones (extraen de $\Normal(\vb{\mu}^*, \mat{\Sigma}^*)$ con semilla fija). Con pocos datos, compara la región del 95 % de la t (magenta) con la de la gaussiana con parámetros estimados (roja discontinua)."
+      hint={en ? "Click the plane to add points or use the buttons (which draw from $\\Normal(\\vb{\\mu}^*, \\mat{\\Sigma}^*)$ with a fixed seed). With few data, compare the 95 % t region (magenta) with the estimated Gaussian region (dashed red)." : "Haz clic en el plano para añadir puntos, o usa los botones (extraen de $\\Normal(\\vb{\\mu}^*, \\mat{\\Sigma}^*)$ con semilla fija). Con pocos datos, compara la región del 95 % de la t (magenta) con la de la gaussiana con parámetros estimados (roja discontinua)."}
       layout="side"
       controls={
         <>
@@ -165,7 +168,7 @@ export default function NormalWishartEllipses() {
                 }
               }}
             >
-              +1 punto
+              {en ? '+1 point' : '+1 punto'}
             </Button>
             <Button
               onClick={() => {
@@ -184,28 +187,28 @@ export default function NormalWishartEllipses() {
                 setUsed(0);
               }}
             >
-              Borrar datos
+              {en ? 'Clear data' : 'Borrar datos'}
             </Button>
           </div>
-          <Slider label="Pseudo-observaciones de covarianza $\nu_0$" value={nu0} min={2} max={30} step={1} onChange={setNu0} />
-          <Slider label="Pseudo-observaciones de la media $\kappa_0$" value={k0} min={0.1} max={10} step={0.1} onChange={setK0} />
-          <Slider label="Escala del prior $s$ ($\mat{\Sigma}_0 = s^2[\,1\ \rho_0;\ \rho_0\ 1\,]$)" value={s0} min={0.3} max={2.5} step={0.05} onChange={setS0} />
-          <Slider label="Correlación del prior $\rho_0$" value={rho0} min={-0.9} max={0.9} step={0.05} onChange={setRho0} />
-          <Toggle label="Mostrar también la nube del prior (gris)" checked={showPrior} onChange={setShowPrior} color="var(--ink-3)" />
+          <Slider label={en ? "Covariance pseudo-observations $\\nu_0$" : "Pseudo-observaciones de covarianza $\\nu_0$"} value={nu0} min={2} max={30} step={1} onChange={setNu0} />
+          <Slider label={en ? "Mean pseudo-observations $\\kappa_0$" : "Pseudo-observaciones de la media $\\kappa_0$"} value={k0} min={0.1} max={10} step={0.1} onChange={setK0} />
+          <Slider label={en ? "Prior scale $s$ ($\\mat{\\Sigma}_0 = s^2[\\,1\\ \\rho_0;\\ \\rho_0\\ 1\\,]$)" : "Escala del prior $s$ ($\\mat{\\Sigma}_0 = s^2[\\,1\\ \\rho_0;\\ \\rho_0\\ 1\\,]$)"} value={s0} min={0.3} max={2.5} step={0.05} onChange={setS0} />
+          <Slider label={en ? "Prior correlation $\\rho_0$" : "Correlación del prior $\\rho_0$"} value={rho0} min={-0.9} max={0.9} step={0.05} onChange={setRho0} />
+          <Toggle label={en ? "Also show the prior cloud (gray)" : "Mostrar también la nube del prior (gris)"} checked={showPrior} onChange={setShowPrior} color="var(--ink-3)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Datos $n$" value={String(n)} emphasis />
+          <Readout label={en ? "Data $n$" : "Datos $n$"} value={String(n)} emphasis />
           <Readout label="$\nu_n = \nu_0 + n$" value={String(post.nun)} />
-          <Readout label="Grados de la t: $\nu_n - d + 1$" value={String(dof)} color={ROLE.w} emphasis />
-          <Readout label="Cobertura real del 95 % (t)" value={pct(cover.t, 1)} color={ROLE.w} />
-          <Readout label="Cobertura real del 95 % (gaussiana estimada)" value={havePlug ? pct(cover.g, 1) : 'n ≥ 3'} color={ROLE.v} />
-          <Readout label="Área de la región: t / gaussiana" value={havePlug ? num(areaT / areaG, 2) : 'n ≥ 3'} />
-          <Readout label="$\mat{\Sigma}^*$ verdadera" value="1 · 0.6 · 0.8" />
-          <Readout label="$\E[\mat{\Sigma}]$ posterior" value={eSig ? `${num(eSig[0], 2)} · ${num(eSig[1], 2)} · ${num(eSig[2], 2)}` : 'requiere ν_n > 3'} />
+          <Readout label={en ? "t degrees of freedom: $\\nu_n - d + 1$" : "Grados de la t: $\\nu_n - d + 1$"} value={String(dof)} color={ROLE.w} emphasis />
+          <Readout label={en ? "Actual 95 % coverage (t)" : "Cobertura real del 95 % (t)"} value={pct(cover.t, 1)} color={ROLE.w} />
+          <Readout label={en ? "Actual 95 % coverage (estimated Gaussian)" : "Cobertura real del 95 % (gaussiana estimada)"} value={havePlug ? pct(cover.g, 1) : 'n ≥ 3'} color={ROLE.v} />
+          <Readout label={en ? "Region area: t / Gaussian" : "Área de la región: t / gaussiana"} value={havePlug ? num(areaT / areaG, 2) : 'n ≥ 3'} />
+          <Readout label={en ? "$\\mat{\\Sigma}^*$ true" : "$\\mat{\\Sigma}^*$ verdadera"} value="1 · 0.6 · 0.8" />
+          <Readout label="$\E[\mat{\Sigma}]$ posterior" value={eSig ? `${num(eSig[0], 2)} · ${num(eSig[1], 2)} · ${num(eSig[2], 2)}` : en ? 'requires ν_n > 3' : 'requiere ν_n > 3'} />
           <Callout tone="info">
-            <RichText text={`Las matrices se leen $\\Sigma_{11} \\cdot \\Sigma_{12} \\cdot \\Sigma_{22}$. La cobertura se mide con 3000 puntos nuevos de la distribución verdadera y con este único conjunto de datos: fluctúa de un conjunto a otro. El promedio sobre muchos conjuntos se calcula en la celda de calibración.`} />
+            <RichText text={en ? `Matrices are read as $\\Sigma_{11} \\cdot \\Sigma_{12} \\cdot \\Sigma_{22}$. Coverage uses 3000 new points from the true distribution and this one dataset, so it varies across datasets. The calibration cell calculates the average over many datasets.` : `Las matrices se leen $\\Sigma_{11} \\cdot \\Sigma_{12} \\cdot \\Sigma_{22}$. La cobertura se mide con 3000 puntos nuevos de la distribución verdadera y con este único conjunto de datos: fluctúa de un conjunto a otro. El promedio sobre muchos conjuntos se calcula en la celda de calibración.`} />
           </Callout>
         </>
       }
@@ -218,7 +221,7 @@ export default function NormalWishartEllipses() {
         xStep={1}
         yStep={1}
         onClick={(p) => setPts((q) => [...q, [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]])}
-        ariaLabel="Nube de elipses de covarianza muestreadas de la posterior Normal-Wishart, datos y regiones predictivas del 95 %"
+        ariaLabel={en ? "Covariance ellipses sampled from the Normal-Wishart posterior, data and 95 % predictive regions" : "Nube de elipses de covarianza muestreadas de la posterior Normal-Wishart, datos y regiones predictivas del 95 %"}
       >
         {priorCloud.map((c, i) => (
           <Curve key={`p${i}`} points={ellipsePoints(c.mu, c.Sigma, 1, 48)} color="var(--ink-3)" width={1} opacity={0.35} />
@@ -236,11 +239,11 @@ export default function NormalWishartEllipses() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'datos', color: ROLE.u, kind: 'dot' },
-            { label: 'elipses 1σ de covarianzas muestreadas de la posterior', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'región del 95 % de la predictiva t (trazo grueso)', color: ROLE.w, kind: 'line' },
-            { label: 'región del 95 % de la gaussiana con $\\bar{\\vb{x}}$ y $\\mat{S}/n$', color: ROLE.v, kind: 'dash' },
-            { label: 'covarianza verdadera $\\mat{\\Sigma}^*$ (1σ)', color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "data" : "datos"), color: ROLE.u, kind: 'dot' },
+            { label: (en ? "1σ ellipses of posterior-sampled covariances" : "elipses 1σ de covarianzas muestreadas de la posterior"), color: 'var(--viz-5)', kind: 'line' },
+            { label: (en ? "95 % t predictive region (thick line)" : "región del 95 % de la predictiva t (trazo grueso)"), color: ROLE.w, kind: 'line' },
+            { label: (en ? "95 % Gaussian region with $\\bar{\\vb{x}}$ and $\\mat{S}/n$" : "región del 95 % de la gaussiana con $\\bar{\\vb{x}}$ y $\\mat{S}/n$"), color: ROLE.v, kind: 'dash' },
+            { label: (en ? "true covariance $\\mat{\\Sigma}^*$ (1σ)" : "covarianza verdadera $\\mat{\\Sigma}^*$ (1σ)"), color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

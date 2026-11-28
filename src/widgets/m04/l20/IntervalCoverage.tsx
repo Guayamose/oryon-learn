@@ -123,7 +123,9 @@ function simulate(dist: DistKey, par: number, n: number, delta: number, seed: nu
 
 const roundPar = (dist: DistKey, v: number) => (dist === 'bern' ? Number((10 ** v).toPrecision(2)) : Math.round(v));
 
-export default function IntervalCoverage() {
+export default function IntervalCoverage({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"TCL: p̂ ± z·s/√n":"CLT: p̂ ± z·s/√n","Bernstein empírico (Maurer-Pontil)":"Empirical Bernstein (Maurer–Pontil)","Bernstein con varianza enchufada (sin garantía)":"Plug-in variance Bernstein (no guarantee)","TCL":"CLT","Bernstein emp.":"Empirical Bernstein","B. enchufado":"Plug-in Bernstein"};
   const narrow = useNarrow();
   const [dist, setDist] = useState<DistKey>('bern');
   const [lp, setLp] = useState(Math.log10(0.05));
@@ -177,13 +179,14 @@ export default function IntervalCoverage() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Con $p = 0.05$ y $n = 30$ el TCL falla una de cada cinco veces. Sube $n$, prueba $p = 0.025$ con $n = 100$ (mira el Bernstein enchufado) y la ley continua $U^k$."
+      hint={tr("Con $p = 0.05$ y $n = 30$ el TCL falla una de cada cinco veces. Sube $n$, prueba $p = 0.025$ con $n = 100$ (mira el Bernstein enchufado) y la ley continua $U^k$.", "With $p = 0.05$ and $n = 30$, the CLT fails one time in five. Increase $n$, try $p = 0.025$ with $n = 100$ (watch plug-in Bernstein), and the continuous law $U^k$.")}
       controls={
         <>
           <Segmented
-            label="Ley de cada observación"
+            label={tr("Ley de cada observación", "Law of each observation")}
             value={dist}
             options={[
               { value: 'bern', label: 'Bernoulli($p$)' },
@@ -192,11 +195,11 @@ export default function IntervalCoverage() {
             onChange={setDist}
           />
           {dist === 'bern' ? (
-            <Slider label="$p$ (escala logarítmica)" value={lp} min={Math.log10(0.005)} max={Math.log10(0.5)} step={0.01} onChange={setLp} format={() => String(par)} />
+            <Slider label={tr("$p$ (escala logarítmica)", "$p$ (logarithmic scale)")} value={lp} min={Math.log10(0.005)} max={Math.log10(0.5)} step={0.01} onChange={setLp} format={() => String(par)} />
           ) : (
-            <Slider label="Exponente $k$" value={k} min={1} max={20} step={1} onChange={setK} format={(v) => String(v)} />
+            <Slider label={tr("Exponente $k$", "Exponent $k$")} value={k} min={1} max={20} step={1} onChange={setK} format={(v) => String(v)} />
           )}
-          <Slider label="Tamaño de muestra $n$" value={ln} min={1} max={3} step={0.01} onChange={setLn} format={() => intFmt(n)} />
+          <Slider label={tr("Tamaño de muestra $n$", "Sample size $n$")} value={ln} min={1} max={3} step={0.01} onChange={setLn} format={() => intFmt(n)} />
           <Segmented
             label="$\delta$ nominal"
             value={dk}
@@ -207,26 +210,26 @@ export default function IntervalCoverage() {
             ]}
             onChange={setDk}
           />
-          <Select label="Intervalos dibujados" value={shown} options={METHODS.map((m) => ({ value: m.key, label: m.label }))} onChange={setShown} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros 2000 experimentos</Button>
+          <Select label={tr("Intervalos dibujados", "Displayed intervals")} value={shown} options={METHODS.map((m) => ({ value: m.key, label: tr(m.label, globalsEn[m.label] ?? m.label) }))} onChange={setShown} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otros 2000 experimentos", "Another 2000 experiments")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\mu$ y $\sigma^2$ de cada observación" value={`${sig(sim.mu)} y ${sig(sim.sigma2)}`} />
-          {dist === 'bern' && <Readout label="Experimentos con $\hat p = 0$" value={pct(sim.pZero, 1)} />}
-          <Readout label={`Fallos de ${meth.short} (de ${M})`} value={pct(sim.miss[shown], 1)} color={meth.color} emphasis />
-          <Readout label={`Anchura media de ${meth.short}`} value={num(sim.width[shown], 3)} />
+          <Readout label={tr("$\\mu$ y $\\sigma^2$ de cada observación", "$\\mu$ and $\\sigma^2$ for each observation")} value={(locale === 'en' ? `${sig(sim.mu)} and ${sig(sim.sigma2)}` : `${sig(sim.mu)} y ${sig(sim.sigma2)}`)} />
+          {dist === 'bern' && <Readout label={tr("Experimentos con $\\hat p = 0$", "Experiments with $\\hat p = 0$")} value={pct(sim.pZero, 1)} />}
+          <Readout label={(locale === 'en' ? `Failures of ${tr(meth.short, globalsEn[meth.short] ?? meth.short)} (of ${M})` : `Fallos de ${tr(meth.short, globalsEn[meth.short] ?? meth.short)} (de ${M})`)} value={pct(sim.miss[shown], 1)} color={meth.color} emphasis />
+          <Readout label={(locale === 'en' ? `Mean width of ${tr(meth.short, globalsEn[meth.short] ?? meth.short)}` : `Anchura media de ${tr(meth.short, globalsEn[meth.short] ?? meth.short)}`)} value={num(sim.width[shown], 3)} />
           <Callout tone={cltBad || plugBad ? 'warn' : 'good'}>
             <RichText
               text={
                 cltBad && plugBad
-                  ? `El TCL y el Bernstein enchufado fallan más que el $\\delta = ${delta}$ prometido. Los tres intervalos con garantía cumplen.`
+                  ? (locale === 'en' ? `CLT and plug-in Bernstein fail more often than the promised $\\delta = ${delta}$ level. The three guaranteed intervals meet it.` : `El TCL y el Bernstein enchufado fallan más que el $\\delta = ${delta}$ prometido. Los tres intervalos con garantía cumplen.`)
                   : cltBad
-                    ? `El TCL falla un ${pct(sim.miss.clt, 1)} de las veces, no un ${pct(delta, 0)}: con $n$ pequeño y asimetría su promesa es falsa. Hoeffding, Bernstein empírico y Chernoff-KL cumplen.`
+                    ? (locale === 'en' ? `CLT fails ${pct(sim.miss.clt, 1)} of the time, not ${pct(delta, 0)}: with small $n$ and skewness its promise fails. Hoeffding, empirical Bernstein and Chernoff-KL meet it.` : `El TCL falla un ${pct(sim.miss.clt, 1)} de las veces, no un ${pct(delta, 0)}: con $n$ pequeño y asimetría su promesa es falsa. Hoeffding, Bernstein empírico y Chernoff-KL cumplen.`)
                     : plugBad
-                      ? 'El Bernstein enchufado falla más que $\\delta$: tratar la varianza muestral como la verdadera rompe la garantía.'
-                      : 'Aquí todos cumplen aproximadamente su promesa; compara ahora las anchuras: la garantía no asintótica se paga en anchura.'
+                      ? tr("El Bernstein enchufado falla más que $\\delta$: tratar la varianza muestral como la verdadera rompe la garantía.", "Plug-in Bernstein fails more than $\\delta$: treating sample variance as the true variance breaks the guarantee.")
+                      : tr("Aquí todos cumplen aproximadamente su promesa; compara ahora las anchuras: la garantía no asintótica se paga en anchura.", "Here all approximately meet their promise; compare widths now: a non-asymptotic guarantee costs width.")
               }
             />
           </Callout>
@@ -236,10 +239,10 @@ export default function IntervalCoverage() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Los ${SHOW} primeros intervalos de ${meth.short}: ${shownMiss} no contienen $\\mu$`} />
+            <RichText text={(locale === 'en' ? `The first ${SHOW} intervals of ${tr(meth.short, globalsEn[meth.short] ?? meth.short)}: ${shownMiss} do not contain $\\mu$` : `Los ${SHOW} primeros intervalos de ${tr(meth.short, globalsEn[meth.short] ?? meth.short)}: ${shownMiss} no contienen $\\mu$`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={(v) => v} xTicks={linearTicks(0, xmax, narrow ? 4 : 5)} yTicks={[]} xLabel="valor de la media" ariaLabel="Intervalos de confianza de los primeros experimentos y la media verdadera">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={(v) => v} xTicks={linearTicks(0, xmax, narrow ? 4 : 5)} yTicks={[]} xLabel={tr("valor de la media", "mean value")} ariaLabel={tr("Intervalos de confianza de los primeros experimentos y la media verdadera", "Confidence intervals for the first experiments and the true mean")}>
               {Array.from({ length: SHOW }, (_, e) => {
                 const y = Math.round((mA.t + (e + 0.5) * rowA) * 100) / 100;
                 const l = sim.lo[shown][e];
@@ -262,20 +265,20 @@ export default function IntervalCoverage() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'contiene a μ', color: meth.color, kind: 'line' },
-                { label: 'no contiene a μ', color: MISS, kind: 'line' },
-                { label: 'media muestral', color: 'var(--ink)', kind: 'dot' },
-                { label: 'media verdadera μ', color: 'var(--ink)', kind: 'line' },
+                { label: tr("contiene a μ", "contains μ"), color: meth.color, kind: 'line' },
+                { label: tr("no contiene a μ", "does not contain μ"), color: MISS, kind: 'line' },
+                { label: tr("media muestral", "sample mean"), color: 'var(--ink)', kind: 'dot' },
+                { label: tr("media verdadera μ", "true mean μ"), color: 'var(--ink)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Tasa de fallo en ${M} experimentos frente a $\\delta = ${delta}$`} />
+            <RichText text={(locale === 'en' ? `Failure rate across ${M} experiments versus $\\delta = ${delta}$` : `Tasa de fallo en ${M} experimentos frente a $\\delta = ${delta}$`)} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${wB} ${hB}`} width={wB} height={hB} role="img" aria-label="Tasa de fallo de cada intervalo frente al nivel nominal" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${wB} ${hB}`} width={wB} height={hB} role="img" aria-label={tr("Tasa de fallo de cada intervalo frente al nivel nominal", "Failure rate of each interval versus nominal level")} style={{ display: 'block', maxWidth: '100%' }}>
               {linearTicks(0, xB, 4).map((t, i) => (
                 <g key={i}>
                   <line x1={sxB(t.v)} x2={sxB(t.v)} y1={mB.t} y2={hB - mB.b} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -291,7 +294,7 @@ export default function IntervalCoverage() {
                 return (
                   <g key={m.key} opacity={m.key === shown ? 1 : 0.85}>
                     <SvgText x={mB.l} y={y + 13} color="var(--ink-2)" size={10.5}>
-                      {`${m.short}: anchura ${num(sim.width[m.key], 3)}`}
+                      {(locale === 'en' ? `${tr(m.short, globalsEn[m.short] ?? m.short)}: width ${num(sim.width[m.key], 3)}` : `${tr(m.short, globalsEn[m.short] ?? m.short)}: anchura ${num(sim.width[m.key], 3)}`)}
                     </SvgText>
                     <rect x={sxB(0)} y={y + 19} width={Math.max(0, sxB(Math.min(v, xB)) - sxB(0))} height={16} fill={m.color} opacity={m.key === shown ? 0.95 : 0.7} />
                     <line x1={sxB(delta)} x2={sxB(delta)} y1={y + 16} y2={y + 38} stroke="var(--ink)" strokeWidth={1.6} strokeDasharray="4 2" />

@@ -110,7 +110,8 @@ function sample(gamma: number, beta: number) {
 const fmt = (v: number) => (v >= 0.01 ? num(v, 4) : v.toExponential(2).replace('-', '−'));
 const clampP = (p: [number, number]): [number, number] => [Math.max(-4.5, Math.min(4.5, p[0])), Math.max(-5, Math.min(8, p[1]))];
 
-export default function ScheduleFree() {
+export default function ScheduleFree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [gamma, setGamma] = useState(1.2);
   const [beta, setBeta] = useState(0.5);
   const [showConst, setShowConst] = useState(true);
@@ -145,37 +146,38 @@ export default function ScheduleFree() {
   const pts = (c: number[]) => c.map((v, i) => [i, v] as [number, number]).filter(([i]) => i >= 1);
   const series = [
     { name: 'schedule-free, $x_t$', color: 'var(--viz-5)', points: pts(sf) },
-    ...cos.map((c, i) => ({ name: `coseno, $T = ${c.T}$`, color: HCOL[i], dashed: true, points: pts(c.curve) })),
-    ...(showConst ? [{ name: 'SGD constante, $\\eta = \\gamma$', color: 'var(--ink-3)', points: pts(cst) }] : []),
+    ...cos.map((c, i) => ({ name: (en ? `cosine, $T = ${c.T}$` : `coseno, $T = ${c.T}$`), color: HCOL[i], dashed: true, points: pts(c.curve) })),
+    ...(showConst ? [{ name: (en ? "Constant SGD, $\\eta = \\gamma$" : 'SGD constante, $\\eta = \\gamma$'), color: 'var(--ink-3)', points: pts(cst) }] : []),
   ];
 
   const bestCos = Math.min(...cos.map((c) => c.curve[t]));
   const ratio = sf[t] / bestCos;
   const status =
     ratio < 1.25
-      ? { tone: 'good' as const, text: `En $t = ${t}$, el error de schedule-free es $\\times${num(ratio, 2)}$ el del mejor de los tres cosenos, sin haber fijado ningún horizonte.` }
-      : { tone: 'warn' as const, text: `En $t = ${t}$, el error de schedule-free es $\\times${num(ratio, 2)}$ el del mejor coseno. Con $\\gamma$ pequeño el promedio arrastra el punto de partida; con $\\beta \\to 1$ el gradiente se evalúa cerca de un promedio que se mueve despacio, $z_t$ se pasa de largo y la media oscila. En esta cuadrática funcionan $\\gamma$ grande y $\\beta$ moderado.` };
+      ? { tone: 'good' as const, text: (en ? `At $t = ${t}$, schedule-free error is $\\times${num(ratio, 2)}$ that of the best of the three cosines, without fixing any horizon.` : `En $t = ${t}$, el error de schedule-free es $\\times${num(ratio, 2)}$ el del mejor de los tres cosenos, sin haber fijado ningún horizonte.`) }
+      : { tone: 'warn' as const, text: (en ? `At $t = ${t}$, schedule-free error is $\\times${num(ratio, 2)}$ that of the best cosine. With $\\gamma$ small the average drags the starting point; with $\\beta \\to 1$ the gradient is evaluated near a slowly moving average, $z_t$ overshoots and the average oscillates. On this quadratic, $\\gamma$ large and $\\beta$ moderate work well.` : `En $t = ${t}$, el error de schedule-free es $\\times${num(ratio, 2)}$ el del mejor coseno. Con $\\gamma$ pequeño el promedio arrastra el punto de partida; con $\\beta \\to 1$ el gradiente se evalúa cerca de un promedio que se mueve despacio, $z_t$ se pasa de largo y la media oscila. En esta cuadrática funcionan $\\gamma$ grande y $\\beta$ moderado.`) };
 
   const k = traj ? t : 0;
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce y detén el entrenamiento en cualquier $t$: compara en las lecturas el error de cada método. Mueve $\gamma$ y $\beta$."
+      hint={en ? "Play and stop training at any $t$: compare the error of each method in the readouts. Move $\\gamma$ and $\\beta$." : "Reproduce y detén el entrenamiento en cualquier $t$: compara en las lecturas el error de cada método. Mueve $\gamma$ y $\beta$."}
       controls={
         <>
-          <Player stepper={stepper} label={() => `t = ${t}`} />
-          <Slider label="Paso $\gamma$" value={gamma} min={0.1} max={1.6} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Slider label="Interpolación $\beta$" value={beta} min={0} max={0.98} step={0.02} onChange={setBeta} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Toggle label="SGD con paso constante" checked={showConst} onChange={setShowConst} />
+          <Player locale={locale} stepper={stepper} label={() => `t = ${t}`} />
+          <Slider label={en ? "Step size $\\gamma$" : "Paso $\gamma$"} value={gamma} min={0.1} max={1.6} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Interpolation $\\beta$" : "Interpolación $\beta$"} value={beta} min={0} max={0.98} step={0.02} onChange={setBeta} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Toggle label={en ? "SGD with constant step size" : "SGD con paso constante"} checked={showConst} onChange={setShowConst} />
         </>
       }
       readouts={
         <>
           <Readout label={`Schedule-free: $\\E[f(x_t)] - f^\\star$`} value={fmt(sf[t])} color="var(--viz-5)" emphasis />
           {cos.map((c, i) => (
-            <Readout key={c.T} label={`Coseno $T = ${c.T}$`} value={fmt(c.curve[t])} color={HCOL[i]} />
+            <Readout key={c.T} label={(en ? `Cosine $T = ${c.T}$` : `Coseno $T = ${c.T}$`)} value={fmt(c.curve[t])} color={HCOL[i]} />
           ))}
-          {showConst && <Readout label="SGD constante" value={fmt(cst[t])} />}
+          {showConst && <Readout label={en ? "Constant SGD" : "SGD constante"} value={fmt(cst[t])} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -185,9 +187,9 @@ export default function ScheduleFree() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.8fr) minmax(0, 1.2fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-            <RichText text="Una realización: $z_t$ (gradiente), $y_t$ (evaluación), $x_t$ (promedio)" />
+            <RichText text={en ? "One realization: $z_t$ (gradient), $y_t$ (evaluation), $x_t$ (average)" : "Una realización: $z_t$ (gradiente), $y_t$ (evaluación), $x_t$ (promedio)"} />
           </div>
-          <Plot x={[-4.5, 4.5]} y={[-5, 8]} equal={false} height={narrow ? 240 : 300} grid={false} ticks={false} ariaLabel="Curvas de nivel de la cuadrática y las tres sucesiones de schedule-free">
+          <Plot x={[-4.5, 4.5]} y={[-5, 8]} equal={false} height={narrow ? 240 : 300} grid={false} ticks={false} ariaLabel={en ? "Quadratic contours and the three schedule-free sequences" : "Curvas de nivel de la cuadrática y las tres sucesiones de schedule-free"}>
             <Contours f={(a, b) => 0.5 * (H[0] * a * a + H[1] * b * b)} levels={[0.05, 0.2, 0.5, 1, 2, 4]} color="var(--ink-3)" width={0.8} />
             {traj && (
               <>
@@ -211,9 +213,9 @@ export default function ScheduleFree() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-            <RichText text="Error esperado $\E[f] - f^\star$ (exacto), escalas logarítmicas" />
+            <RichText text={en ? "Expected error $\\E[f] - f^\\star$ (exact), logarithmic scales" : "Error esperado $\E[f] - f^\star$ (exacto), escalas logarítmicas"} />
           </div>
-          <LineChart height={narrow ? 260 : 300} series={series} marker={t} endDots={false} x={{ label: 'paso t', log: true, domain: [1, TMAX] }} y={{ log: true, domain: [1e-3, 3] }} />
+          <LineChart height={narrow ? 260 : 300} series={series} marker={t} endDots={false} x={{ label: (en ? "step t" : 'paso t'), log: true, domain: [1, TMAX] }} y={{ log: true, domain: [1e-3, 3] }} />
         </div>
       </div>
     </Widget>

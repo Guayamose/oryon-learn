@@ -17,7 +17,8 @@ const fix = (x: number, d = 2) => x.toFixed(d).replace('-', '−');
  * probabilidad de que lo haga es 2/(j-i+1). Triángulo superior: lo observado (una ejecución o la frecuencia sobre
  * muchas); triángulo inferior: la teoría, reflejada.
  */
-export default function QuicksortComparisons() {
+export default function QuicksortComparisons({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<'single' | 'many'>('single');
   const [n, setN] = useState(14);
   const [kind, setKind] = useState<InputKind>('random');
@@ -103,9 +104,9 @@ export default function QuicksortComparisons() {
     const th = pairProbability(a, b);
     if (mode === 'many' && many) {
       const f = many.counts[a * (n + 1) + b] / runs;
-      return `(${a}, ${b}): comparados en ${fix(100 * f, 1)} % de ${runs} ejecuciones; teoría 2/${b - a + 1} = ${fix(100 * th, 1)} %`;
+      return en ? `(${a}, ${b}): compared in ${fix(100 * f, 1)} % of ${runs} runs; theory 2/${b - a + 1} = ${fix(100 * th, 1)} %` : `(${a}, ${b}): comparados en ${fix(100 * f, 1)} % de ${runs} ejecuciones; teoría 2/${b - a + 1} = ${fix(100 * th, 1)} %`;
     }
-    return `(${a}, ${b}): ${freq(a, b) ? 'comparados en esta ejecución' : 'no comparados (todavía)'}; teoría 2/${b - a + 1} = ${fix(100 * th, 1)} %`;
+    return en ? `(${a}, ${b}): ${freq(a, b) ? 'compared in this run' : 'not compared (yet)'}; theory 2/${b - a + 1} = ${fix(100 * th, 1)} %` : `(${a}, ${b}): ${freq(a, b) ? 'comparados en esta ejecución' : 'no comparados (todavía)'}; teoría 2/${b - a + 1} = ${fix(100 * th, 1)} %`;
   })();
 
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -165,13 +166,13 @@ export default function QuicksortComparisons() {
 
   const caption = (() => {
     if (mode !== 'single') return '';
-    if (st.kind === 'start') return `Entrada: ${n} valores distintos. Elegirá el pivote al azar en cada subproblema.`;
-    if (st.kind === 'end') return `Terminado: ${st.comps} comparaciones (esperadas ${fix(expected, 1)}).`;
+    if (st.kind === 'start') return en ? `Input: ${n} distinct values. A random pivot is chosen for each subproblem.` : `Entrada: ${n} valores distintos. Elegirá el pivote al azar en cada subproblema.`;
+    if (st.kind === 'end') return en ? `Finished: ${st.comps} comparisons (${fix(expected, 1)} expected).` : `Terminado: ${st.comps} comparaciones (esperadas ${fix(expected, 1)}).`;
     const pv = st.p >= 0 ? st.arr[st.p] : 0;
-    if (st.kind === 'pivot') return `Subproblema de ${st.hi - st.lo + 1} elementos: pivote al azar, el ${pv}, se coloca al final.`;
-    if (st.kind === 'place') return `El pivote ${pv} cae en su posición definitiva y parte el subproblema en dos.`;
+    if (st.kind === 'pivot') return en ? `Subproblem with ${st.hi - st.lo + 1} elements: random pivot ${pv} is moved to the end.` : `Subproblema de ${st.hi - st.lo + 1} elementos: pivote al azar, el ${pv}, se coloca al final.`;
+    if (st.kind === 'place') return en ? `Pivot ${pv} reaches its final position and splits the subproblem in two.` : `El pivote ${pv} cae en su posición definitiva y parte el subproblema en dos.`;
     const x = st.cmp ? st.cmp[0] : 0;
-    return `Compara ${x} con el pivote ${st.cmp ? st.cmp[1] : ''}: ${x < (st.cmp ? st.cmp[1] : 0) ? 'es menor, pasa a la izquierda' : 'es mayor, se queda a la derecha'}.`;
+    return en ? `Compare ${x} with pivot ${st.cmp ? st.cmp[1] : ''}: ${x < (st.cmp ? st.cmp[1] : 0) ? 'smaller, moves left' : 'larger, stays right'}.` : `Compara ${x} con el pivote ${st.cmp ? st.cmp[1] : ''}: ${x < (st.cmp ? st.cmp[1] : 0) ? 'es menor, pasa a la izquierda' : 'es mayor, se queda a la derecha'}.`;
   })();
 
   /* ------------------------ frecuencia por diagonal ------------------------ */
@@ -190,7 +191,7 @@ export default function QuicksortComparisons() {
   return (
     <Widget
       layout="bottom"
-      hint={mode === 'single' ? 'Pulsa reproducir y mira cómo se enciende la matriz. Cada pareja se enciende como mucho una vez. Pasa el cursor por la matriz.' : 'Sube el número de ejecuciones: el triángulo superior (lo observado) se parece cada vez más al inferior (la fórmula $2/(j-i+1)$).'}
+      hint={mode === 'single' ? (en ? 'Press play and watch the matrix light up. Each pair lights up at most once. Hover over the matrix.' : 'Pulsa reproducir y mira cómo se enciende la matriz. Cada pareja se enciende como mucho una vez. Pasa el cursor por la matriz.') : (en ? 'Increase the number of runs: the upper triangle (observed) approaches the lower one (the formula $2/(j-i+1)$).' : 'Sube el número de ejecuciones: el triángulo superior (lo observado) se parece cada vez más al inferior (la fórmula $2/(j-i+1)$).')}
       onReset={() => {
         setMode('single');
         setN(14);
@@ -202,7 +203,7 @@ export default function QuicksortComparisons() {
       }}
       controls={
         <>
-          <ControlGroup title="Experimento">
+          <ControlGroup title={en ? "Experiment" : "Experimento"}>
             <Segmented
               value={mode}
               onChange={(v) => {
@@ -210,27 +211,27 @@ export default function QuicksortComparisons() {
                 restart();
               }}
               options={[
-                { value: 'single', label: 'Una ejecución' },
-                { value: 'many', label: 'Muchas ejecuciones' },
+                { value: 'single', label: en ? 'One run' : 'Una ejecución' },
+                { value: 'many', label: en ? 'Many runs' : 'Muchas ejecuciones' },
               ]}
             />
             <Segmented
-              label="Entrada"
+              label={en ? "Input" : "Entrada"}
               value={kind}
               onChange={(v) => {
                 setKind(v);
                 restart();
               }}
               options={[
-                { value: 'random', label: 'Aleatoria' },
-                { value: 'sorted', label: 'Ordenada' },
-                { value: 'reversed', label: 'Inversa' },
+                { value: 'random', label: en ? 'Random' : 'Aleatoria' },
+                { value: 'sorted', label: en ? 'Sorted' : 'Ordenada' },
+                { value: 'reversed', label: en ? 'Reversed' : 'Inversa' },
               ]}
             />
           </ControlGroup>
-          <ControlGroup title="Tamaño">
+          <ControlGroup title={en ? "Size" : "Tamaño"}>
             <Slider
-              label="$n$, número de valores"
+              label={en ? "$n$, number of values" : "$n$, número de valores"}
               value={n}
               min={6}
               max={24}
@@ -243,7 +244,7 @@ export default function QuicksortComparisons() {
               }}
             />
             {mode === 'many' ? (
-              <Slider label="Ejecuciones" value={runsIdx} min={0} max={RUNS.length - 1} step={1} format={(i) => String(RUNS[Math.round(i)])} onChange={(x) => setRunsIdx(Math.round(x))} />
+              <Slider label={en ? "Runs" : "Ejecuciones"} value={runsIdx} min={0} max={RUNS.length - 1} step={1} format={(i) => String(RUNS[Math.round(i)])} onChange={(x) => setRunsIdx(Math.round(x))} />
             ) : (
               <Button
                 onClick={() => {
@@ -251,7 +252,7 @@ export default function QuicksortComparisons() {
                   restart();
                 }}
               >
-                Otra semilla
+                {en ? 'Another seed' : 'Otra semilla'}
               </Button>
             )}
           </ControlGroup>
@@ -260,14 +261,14 @@ export default function QuicksortComparisons() {
       readouts={
         <>
           {mode === 'single' ? (
-            <Readout label="Comparaciones hasta ahora" value={`${st.comps} de ${finalComps}`} emphasis />
+            <Readout label={en ? "Comparisons so far" : "Comparaciones hasta ahora"} value={`${st.comps} ${en ? 'of' : 'de'} ${finalComps}`} emphasis />
           ) : (
-            <Readout label={`Media de ${runs} ejecuciones`} value={`${fix(many ? many.mean : 0, 1)}  (desv. ${fix(many ? many.sd : 0, 1)})`} emphasis />
+            <Readout label={en ? `Mean of ${runs} runs` : `Media de ${runs} ejecuciones`} value={`${fix(many ? many.mean : 0, 1)}  (${en ? 'sd' : 'desv.'} ${fix(many ? many.sd : 0, 1)})`} emphasis />
           )}
-          <Readout label="Esperado $2(n+1)H_n - 4n$" value={fix(expected, 1)} />
-          <Readout label="Aproximación $2n\ln n$" value={fix(2 * n * Math.log(n), 1)} />
+          <Readout label={en ? "Expected $2(n+1)H_n - 4n$" : "Esperado $2(n+1)H_n - 4n$"} value={fix(expected, 1)} />
+          <Readout label={en ? "Approximation $2n\\ln n$" : "Aproximación $2n\\ln n$"} value={fix(2 * n * Math.log(n), 1)} />
           <Callout tone="info">
-            <RichText text={hoverInfo ?? 'Pasa el cursor por la matriz: cada celda es una pareja de valores $(i, j)$.'} />
+            <RichText text={hoverInfo ?? (en ? 'Hover over the matrix: each cell is a pair of values $(i, j)$.' : 'Pasa el cursor por la matriz: cada celda es una pareja de valores $(i, j)$.')} />
           </Callout>
         </>
       }
@@ -278,14 +279,14 @@ export default function QuicksortComparisons() {
             items={
               mode === 'single'
                 ? [
-                    { label: 'pivote', color: C_PIVOT, kind: 'area' },
-                    { label: 'menores', color: C_LOW, kind: 'area' },
-                    { label: 'mayores', color: C_HIGH, kind: 'area' },
-                    { label: 'comparados', color: C_CMP, kind: 'area' },
+                    { label: en ? 'pivot' : 'pivote', color: C_PIVOT, kind: 'area' },
+                    { label: en ? 'smaller' : 'menores', color: C_LOW, kind: 'area' },
+                    { label: en ? 'larger' : 'mayores', color: C_HIGH, kind: 'area' },
+                    { label: en ? 'compared' : 'comparados', color: C_CMP, kind: 'area' },
                   ]
                 : [
-                    { label: 'frecuencia observada (arriba a la derecha)', color: C_CMP, kind: 'area' },
-                    { label: 'teoría (abajo a la izquierda)', color: C_CMP, kind: 'dash' },
+                    { label: en ? 'observed frequency (top right)' : 'frecuencia observada (arriba a la derecha)', color: C_CMP, kind: 'area' },
+                    { label: en ? 'theory (bottom left)' : 'teoría (abajo a la izquierda)', color: C_CMP, kind: 'dash' },
                   ]
             }
           />
@@ -293,7 +294,7 @@ export default function QuicksortComparisons() {
         {mode === 'single' && (
           <div ref={refBars} style={{ minWidth: 0 }}>
             <div style={{ minHeight: '2.6em', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', padding: '0 0.1rem' }}>{caption}</div>
-            <svg width={W} height={bh + 16} role="img" aria-label="Estado del array durante quicksort" style={{ display: 'block', overflow: 'visible' }}>
+            <svg width={W} height={bh + 16} role="img" aria-label={en ? "Array state during quicksort" : "Estado del array durante quicksort"} style={{ display: 'block', overflow: 'visible' }}>
               <g>{bars}</g>
               {st.kind !== 'start' && st.kind !== 'end' && st.hi > st.lo && (
                 <path d={`M${rangeX1},${bh + 3} V${bh + 8} H${rangeX2} V${bh + 3}`} fill="none" stroke={C_PIVOT} strokeWidth={1.4} />
@@ -309,7 +310,7 @@ export default function QuicksortComparisons() {
               height={r2(MS)}
               style={{ display: 'block', maxWidth: '100%', height: 'auto', touchAction: 'none' }}
               role="img"
-              aria-label="Matriz de parejas comparadas"
+              aria-label={en ? "Matrix of compared pairs" : "Matriz de parejas comparadas"}
               onPointerMove={onMove}
               onPointerDown={onMove}
               onPointerLeave={() => setHover(null)}
@@ -336,23 +337,23 @@ export default function QuicksortComparisons() {
               )}
             </svg>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', padding: '0.1rem 0.2rem' }}>
-              <RichText text={mode === 'single' ? 'Arriba a la derecha: parejas comparadas. Abajo a la izquierda: $2/(j-i+1)$.' : 'Arriba a la derecha: frecuencia observada. Abajo a la izquierda: $2/(j-i+1)$.'} />
+              <RichText text={mode === 'single' ? (en ? 'Top right: compared pairs. Bottom left: $2/(j-i+1)$.' : 'Arriba a la derecha: parejas comparadas. Abajo a la izquierda: $2/(j-i+1)$.') : (en ? 'Top right: observed frequency. Bottom left: $2/(j-i+1)$.' : 'Arriba a la derecha: frecuencia observada. Abajo a la izquierda: $2/(j-i+1)$.')} />
             </div>
           </div>
           <div style={{ minWidth: 0 }}>
             <LineChart
               height={Math.round(Math.max(190, Math.min(MS, 300) - 40))}
-              x={{ label: 'distancia d = j − i', domain: [1, n - 1], ticks: 5, format: (v) => String(Math.round(v)) }}
-              y={{ label: 'prob. de comparar', domain: [0, 1.05], ticks: 5 }}
+              x={{ label: en ? 'distance d = j − i' : 'distancia d = j − i', domain: [1, n - 1], ticks: 5, format: (v) => String(Math.round(v)) }}
+              y={{ label: en ? 'comparison prob.' : 'prob. de comparar', domain: [0, 1.05], ticks: 5 }}
               endDots={false}
               series={[
-                { name: 'teoría 2/(d+1)', points: diag.th, color: 'var(--ink-2)', dashed: true },
-                { name: mode === 'many' ? 'observada' : 'esta ejecución', points: diag.emp, color: C_CMP },
+                { name: en ? 'theory 2/(d+1)' : 'teoría 2/(d+1)', points: diag.th, color: 'var(--ink-2)', dashed: true },
+                { name: mode === 'many' ? (en ? 'observed' : 'observada') : (en ? 'this run' : 'esta ejecución'), points: diag.emp, color: C_CMP },
               ]}
             />
           </div>
         </div>
-        {mode === 'single' && <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${steps.length}`} />}
+        {mode === 'single' && <Player stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${steps.length}`} />}
       </div>
     </Widget>
   );

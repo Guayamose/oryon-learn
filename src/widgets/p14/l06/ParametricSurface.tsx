@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import {
   Widget, Slider, Toggle, Readout, Legend, Plot, Curve, Segment, PointMark, num,
@@ -43,7 +44,8 @@ const sci = (c: number) => {
   return `${num(c / 10 ** e, 2)}·10${sup}`;
 };
 
-export default function ParametricSurface() {
+export default function ParametricSurface({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const narrow = useNarrow();
   const [k, setK] = useState(4);
@@ -83,30 +85,30 @@ export default function ParametricSurface() {
 
   return (
     <Widget
-      hint="Gira la superficie arrastrando. Mueve el presupuesto: el punto naranja es el mínimo de la superficie sobre la línea C = 6ND. En los cinco presupuestos medidos aparecen las ejecuciones y el vértice del enfoque 2."
+      hint={en ? "Drag to rotate the surface and vary the budget. The orange point marks the surface minimum along C = 6ND. At the five measured budgets the chart shows recorded runs and the vertex from Approach 2." : "Gira la superficie arrastrando. Mueve el presupuesto: el punto naranja es el mínimo de la superficie sobre la línea C = 6ND. En los cinco presupuestos medidos aparecen las ejecuciones y el vértice del enfoque 2."}
       onReset={() => { setK(4); setHold(false); }}
       controls={<>
-        <Slider label="k en C = 5·10¹⁰·2ᵏ" value={k} min={-2} max={6} step={0.25} onChange={setK}
+        <Slider label={en ? "k in C = 5·10¹⁰·2ᵏ" : "k en C = 5·10¹⁰·2ᵏ"} value={k} min={-2} max={6} step={0.25} onChange={setK}
           format={(v) => num(v, 2)} />
-        <Toggle label="Ajustar sin el presupuesto 8·10¹¹" checked={hold} onChange={setHold} />
+        <Toggle label={en ? "Fit without the 8·10¹¹ budget" : "Ajustar sin el presupuesto 8·10¹¹"} checked={hold} onChange={setHold} />
       </>}
       readouts={<>
         <Readout label="C (FLOPs)" value={sci(C)} />
-        <Readout label={String.raw`$N^\ast$ del ajuste`} value={int(nStar)} emphasis color="var(--viz-2)" />
-        <Readout label="Vértice del enfoque 2" value={measured >= 0 ? int(VERTEX2[measured]) : 'no medido'} color="var(--viz-3)" />
+        <Readout label={String.raw`$N^\ast$ ${en ? 'from the fit' : 'del ajuste'}`} value={int(nStar)} emphasis color="var(--viz-2)" />
+        <Readout label={en ? "Approach 2 vertex" : "Vértice del enfoque 2"} value={measured >= 0 ? int(VERTEX2[measured]) : (en ? "unmeasured" : "no medido")} color="var(--viz-3)" />
         <Readout label={String.raw`$D^\ast/N^\ast$`} value={num(dStar / nStar, 1)} />
-        <Readout label={String.raw`Pérdida en $N^\ast$`} value={num(lStar, 4)} />
-        <Readout label={String.raw`Exponente $a=\beta/(\alpha+\beta)$`} value={num(p[4] / (p[3] + p[4]), 3)} />
-        <Readout label="Presupuesto" value={extrap ? "extrapolación" : measured >= 0 ? "medido" : "entre medidos"} />
+        <Readout label={String.raw`${en ? 'Loss at' : 'Pérdida en'} $N^\ast$`} value={num(lStar, 4)} />
+        <Readout label={String.raw`${en ? 'Exponent' : 'Exponente'} $a=\beta/(\alpha+\beta)$`} value={num(p[4] / (p[3] + p[4]), 3)} />
+        <Readout label={en ? "Budget" : "Presupuesto"} value={extrap ? (en ? 'extrapolation' : 'extrapolación') : measured >= 0 ? (en ? 'measured' : 'medido') : (en ? 'between measured budgets' : 'entre medidos')} />
       </>}
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 1fr)', gap: 'var(--space-3)', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0 0 var(--space-1)' }}>
-            Altura y color: pérdida predicha. Puntos azules: medias de las 35 configuraciones; líneas grises: los cinco presupuestos medidos.
+            {en ? "Height and color show predicted loss. Blue points are the means of the 35 configurations, and gray lines show the five measured budgets." : "Altura y color: pérdida predicha. Puntos azules: medias de las 35 configuraciones; líneas grises: los cinco presupuestos medidos."}
           </p>
           <Scene3D height={narrow ? 300 : 340} extent={3} camera={narrow ? [3, -13, 8.6] : [2.5, -10.5, 7]} axes={false} grid={false}
-            ariaLabel="Superficie de pérdida ajustada sobre log N y log D con las ejecuciones y el corte isoFLOP">
+            ariaLabel={en ? "Fitted loss surface over log N and log D with recorded runs and the isoFLOP slice" : "Superficie de pérdida ajustada sobre log N y log D con las ejecuciones y el corte isoFLOP"}>
             <Surface f={surf} x={[-3, 3]} y={[-3, 3]} resolution={48} opacity={0.85} />
             {BUDGETS.map((b, i) => <Curve3D key={i} points={cut3d(p, Math.log10(b / 6))} color={t.ink3} width={1} />)}
             <Curve3D points={cut3d(p, lgCut)} color={t.viz[4]} width={3} />
@@ -119,8 +121,8 @@ export default function ParametricSurface() {
         </div>
         <div style={{ minWidth: 0 }}>
           <Plot x={[cutLo, cutHi]} y={[yLo, yHi]} equal={false} height={narrow ? 230 : 300}
-            xLabel="log₁₀ N" yLabel="pérdida (nats)" margin={{ left: 52, bottom: 34 }} yStep={0.01}
-            ariaLabel="Corte isoFLOP de la superficie: pérdida frente a log N a presupuesto fijo">
+            xLabel="log₁₀ N" yLabel={en ? "loss (nats)" : "pérdida (nats)"} margin={{ left: 52, bottom: 34 }} yStep={0.01}
+            ariaLabel={en ? "IsoFLOP slice through the loss surface versus log N at fixed compute" : "Corte isoFLOP de la superficie: pérdida frente a log N a presupuesto fijo"}>
             {hold && <Curve points={cut2d(FULL)} color="var(--ink-3)" width={1.5} dashed />}
             <Curve points={cut2d(p)} color="var(--viz-5)" width={2.5} />
             {rows.map((r, i) => {
@@ -136,14 +138,14 @@ export default function ParametricSurface() {
             <PointMark at={[lgN, lStar]} color="var(--viz-2)" r={5} />
           </Plot>
           <Legend items={[
-            { label: 'corte isoFLOP de la superficie', color: 'var(--viz-5)' },
-            ...(hold ? [{ label: 'ajuste con los cinco presupuestos', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
-            ...(measured >= 0 ? [{ label: hold && measured === 4 ? 'ejecuciones no usadas en el ajuste (media y rango de semillas)' : 'ejecuciones (media y rango de semillas)', color: hold && measured === 4 ? 'var(--viz-8)' : 'var(--viz-1)', kind: 'dot' as const }] : []),
-            { label: 'mínimo del ajuste', color: 'var(--viz-2)', kind: 'dot' },
-            ...(measured >= 0 ? [{ label: 'vértice del enfoque 2', color: 'var(--viz-3)', kind: 'dot' as const }] : []),
+            { label: (en ? "isoFLOP slice of the surface" : "corte isoFLOP de la superficie"), color: 'var(--viz-5)' },
+            ...(hold ? [{ label: (en ? "fit using all five budgets" : "ajuste con los cinco presupuestos"), color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+            ...(measured >= 0 ? [{ label: hold && measured === 4 ? (en ? "held-out runs (seed mean and range)" : "ejecuciones no usadas en el ajuste (media y rango de semillas)") : (en ? "runs (seed mean and range)" : "ejecuciones (media y rango de semillas)"), color: hold && measured === 4 ? 'var(--viz-8)' : 'var(--viz-1)', kind: 'dot' as const }] : []),
+            { label: (en ? "fitted minimum" : "mínimo del ajuste"), color: 'var(--viz-2)', kind: 'dot' },
+            ...(measured >= 0 ? [{ label: (en ? "Approach 2 vertex" : "vértice del enfoque 2"), color: 'var(--viz-3)', kind: 'dot' as const }] : []),
           ]} />
           {measured < 0 && <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: 'var(--space-2) 0 0' }}>
-            {extrap ? 'Presupuesto fuera del rango entrenado: el mínimo es una extrapolación de la superficie.' : 'Presupuesto entre dos medidos: no hay ejecuciones en este corte.'}
+            {extrap ? (en ? "Budget beyond the training range: the minimum comes from extrapolating the fitted surface." : "Presupuesto fuera del rango entrenado: el mínimo es una extrapolación de la superficie.") : (en ? "This slice falls between two budget levels with recorded runs." : "Presupuesto entre dos medidos: no hay ejecuciones en este corte.")}
           </p>}
         </div>
       </div>

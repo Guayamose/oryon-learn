@@ -80,7 +80,8 @@ function Bars({ counts, x0, w, color }: { counts: number[]; x0: number; w: numbe
   );
 }
 
-export default function NewtonSchulzSpectrum() {
+export default function NewtonSchulzSpectrum({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('muon');
   const [coef, setCoef] = useState<Coef>(PRESETS.muon.coef);
   const [norm, setNorm] = useState<NormKey>('frob');
@@ -124,15 +125,16 @@ export default function NewtonSchulzSpectrum() {
   const coefTex = `p(\\sigma) = ${num(coef[0], 4).replace('−', '-')}\\,\\sigma ${coef[1] < 0 ? '-' : '+'} ${num(Math.abs(coef[1]), 4)}\\,\\sigma^3 ${coef[2] < 0 ? '-' : '+'} ${num(Math.abs(coef[2]), 4)}\\,\\sigma^5`;
 
   const status = diverged
-    ? { tone: 'warn' as const, text: 'Algunos valores singulares se escapan: el polinomio solo los lleva a 1 si empiezan dentro de su cuenca. Normaliza la matriz antes de iterar.' }
+    ? { tone: 'warn' as const, text: (en ? "Some singular values escape: the polynomial takes them to 1 only if they start inside its basin. Normalize the matrix before iterating." : 'Algunos valores singulares se escapan: el polinomio solo los lleva a 1 si empiezan dentro de su cuenca. Normaliza la matriz antes de iterar.') }
     : negative
-      ? { tone: 'warn' as const, text: 'Hay valores que cruzan a negativo: el factor resultante deja de ser $\\mat{U}\\mat{V}\\T$ en esas direcciones.' }
+      ? { tone: 'warn' as const, text: (en ? "Some values cross into negative territory: the resulting factor is no longer $\\mat{U}\\mat{V}\\T$ in those directions." : 'Hay valores que cruzan a negativo: el factor resultante deja de ser $\\mat{U}\\mat{V}\\T$ en esas direcciones.') }
       : k > 0 && inBand === 1
-        ? { tone: 'good' as const, text: `Todos los valores singulares están en $[${1 - BAND}, ${1 + BAND}]$ tras ${k} pasos (${3 * k} productos de matrices).` }
+        ? { tone: 'good' as const, text: `${en ? "All singular values are in" : "Todos los valores singulares están en"} $[${1 - BAND}, ${1 + BAND}]$ ${en ? "after" : "tras"} ${k} ${en ? "steps" : "pasos"} (${3 * k} ${en ? "matrix products" : "productos de matrices"}).` }
         : null;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setPreset('muon');
@@ -142,19 +144,19 @@ export default function NewtonSchulzSpectrum() {
         stepper.setPlaying(false);
         stepper.setStep(K0);
       }}
-      hint="Pulsa reproducir y mira subir los puntos hacia la banda verde. Cambia a la cúbica clásica: ¿cuántos pasos necesita para los valores más pequeños?"
+      hint={en ? "Press play and watch the points rise toward the green band. Switch to the classical cubic: how many steps do the smallest values need?" : "Pulsa reproducir y mira subir los puntos hacia la banda verde. Cambia a la cúbica clásica: ¿cuántos pasos necesita para los valores más pequeños?"}
       controls={
         <>
               <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
-                <Player stepper={stepper} label={(s) => `k = ${s}`} />
+                <Player locale={locale} stepper={stepper} label={(s) => `k = ${s}`} />
               </div>
               <Select
-                label="Polinomio"
+                label={en ? "Polynomial" : "Polinomio"}
                 value={preset}
                 options={[
-                  { value: 'muon', label: PRESETS.muon.label },
-                  { value: 'cubic', label: PRESETS.cubic.label },
-                  { value: 'custom', label: 'Coeficientes propios' },
+                  { value: 'muon', label: en ? "Muon quintic" : PRESETS.muon.label },
+                  { value: 'cubic', label: en ? "Classical cubic" : PRESETS.cubic.label },
+                  { value: 'custom', label: (en ? "Custom coefficients" : 'Coeficientes propios') },
                 ]}
                 onChange={(v) => {
                   setPreset(v);
@@ -162,18 +164,18 @@ export default function NewtonSchulzSpectrum() {
                 }}
               />
               <Segmented
-                label="Normalización previa"
+                label={en ? "Prior normalization" : "Normalización previa"}
                 value={norm}
                 options={[
                   { value: 'frob', label: 'Frobenius' },
-                  { value: 'spec', label: 'Espectral' },
-                  { value: 'none', label: 'Ninguna' },
+                  { value: 'spec', label: (en ? "Spectral" : 'Espectral') },
+                  { value: 'none', label: (en ? "None" : 'Ninguna') },
                 ]}
                 onChange={setNorm}
               />
-              <Slider label="Decaimiento del espectro $\alpha$" value={alpha} min={0.3} max={2} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
+              <Slider label={en ? "Spectrum decay $\\alpha$" : "Decaimiento del espectro $\alpha$"} value={alpha} min={0.3} max={2} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
               {preset === 'custom' && (
-                <ControlGroup title="Coeficientes">
+                <ControlGroup title={en ? "Coefficients" : "Coeficientes"}>
                   <Slider label="$a$" value={coef[0]} min={0} max={4} step={0.05} onChange={(v) => setCoef([v, coef[1], coef[2]])} format={(v) => num(v, 2)} />
                   <Slider label="$b$" value={coef[1]} min={-6} max={1} step={0.05} onChange={(v) => setCoef([coef[0], v, coef[2]])} format={(v) => num(v, 2)} />
                   <Slider label="$c$" value={coef[2]} min={-1} max={4} step={0.05} onChange={(v) => setCoef([coef[0], coef[1], v])} format={(v) => num(v, 2)} />
@@ -186,11 +188,11 @@ export default function NewtonSchulzSpectrum() {
       }
       readouts={
         <>
-          <Readout label="Pasos $k$ (productos de matrices)" value={`${k} (${3 * k})`} />
-          <Readout label="$\sigma_{\min}$ actual" value={num(sMin, 4)} />
-          <Readout label="$\sigma_{\max}$ actual" value={Math.abs(sMax) >= 1e5 ? '∞' : num(sMax, 3)} />
-          <Readout label={`Fracción con $\\abs{\\sigma - 1} < ${BAND}$`} value={`${num(100 * inBand, 0)} %`} emphasis />
-          <Readout label="Pasos para meterlos todos" value={needed === null ? 'más de 40' : String(needed)} />
+          <Readout label={en ? "Steps $k$ (matrix products)" : "Pasos $k$ (productos de matrices)"} value={`${k} (${3 * k})`} />
+          <Readout label={en ? "Current $\\sigma_{\\min}$" : "$\sigma_{\min}$ actual"} value={num(sMin, 4)} />
+          <Readout label={en ? "Current $\\sigma_{\\max}$" : "$\sigma_{\max}$ actual"} value={Math.abs(sMax) >= 1e5 ? '∞' : num(sMax, 3)} />
+          <Readout label={`${en ? "Fraction with" : "Fracción con"} $\\abs{\\sigma - 1} < ${BAND}$`} value={`${num(100 * inBand, 0)} %`} emphasis />
+          <Readout label={en ? "Steps to bring all values into the band" : "Pasos para meterlos todos"} value={needed === null ? (en ? "more than 40" : 'más de 40') : String(needed)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -202,9 +204,9 @@ export default function NewtonSchulzSpectrum() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text={`Cada valor singular tras $k = ${k}$ pasos, frente a su valor inicial (escala logarítmica)`} />
+            <RichText text={`${en ? "Each singular value after" : "Cada valor singular tras"} $k = ${k}$ ${en ? "steps versus its initial value (log scale)" : "pasos, frente a su valor inicial (escala logarítmica)"}`} />
           </div>
-          <Plot x={[LOGMIN, LOGMAX]} y={[-0.15, 1.65]} equal={false} height={narrow ? 250 : 300} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 6, right: 8 }} ariaLabel="Valores singulares tras k pasos de Newton-Schulz frente a su valor inicial">
+          <Plot x={[LOGMIN, LOGMAX]} y={[-0.15, 1.65]} equal={false} height={narrow ? 250 : 300} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 6, right: 8 }} ariaLabel={en ? "Singular values after k Newton-Schulz steps versus their initial values" : "Valores singulares tras k pasos de Newton-Schulz frente a su valor inicial"}>
             <Polygon points={[[LOGMIN, 1 - BAND], [LOGMAX, 1 - BAND], [LOGMAX, 1 + BAND], [LOGMIN, 1 + BAND]]} fill={bandColor} fillOpacity={0.12} />
             {[0, 0.5, 1, 1.5].map((y) => (
               <g key={y}>
@@ -244,9 +246,9 @@ export default function NewtonSchulzSpectrum() {
         <div style={{ minWidth: 0, display: 'grid', gap: '0.5rem' }}>
           <div>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-              <RichText text={`Histograma de los $\\sigma$ tras $k = ${k}$ pasos`} />
+              <RichText text={`${en ? "Histogram of" : "Histograma de los"} $\\sigma$ ${en ? "after" : "tras"} $k = ${k}$ ${en ? "steps" : "pasos"}`} />
             </div>
-            <Plot x={[0, 1.6]} y={[-cmax * 0.22, cmax * 1.08]} equal={false} height={narrow ? 130 : 140} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel="Histograma de valores singulares">
+            <Plot x={[0, 1.6]} y={[-cmax * 0.22, cmax * 1.08]} equal={false} height={narrow ? 130 : 140} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel={en ? "Histogram of singular values" : "Histograma de valores singulares"}>
               <Polygon points={[[1 - BAND, 0], [1 + BAND, 0], [1 + BAND, cmax * 1.08], [1 - BAND, cmax * 1.08]]} fill={bandColor} fillOpacity={0.12} />
               <Bars counts={counts} x0={0} w={W} color={pointColor} />
               <Segment from={[0, 0]} to={[1.6, 0]} color="var(--viz-axis)" width={1.25} />
@@ -259,9 +261,9 @@ export default function NewtonSchulzSpectrum() {
           </div>
           <div>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-              <RichText text="Un paso: $\sigma \mapsto p(\sigma)$ junto a la diagonal" />
+              <RichText text={en ? "One step: $\\sigma \\mapsto p(\\sigma)$ alongside the diagonal" : "Un paso: $\sigma \mapsto p(\sigma)$ junto a la diagonal"} />
             </div>
-            <Plot x={[0, 2]} y={[-0.6, 1.8]} equal={false} height={narrow ? 150 : 160} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel="Polinomio de un paso de Newton-Schulz">
+            <Plot x={[0, 2]} y={[-0.6, 1.8]} equal={false} height={narrow ? 150 : 160} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel={en ? "One-step Newton-Schulz polynomial" : "Polinomio de un paso de Newton-Schulz"}>
               <Polygon points={[[0, 1 - BAND], [2, 1 - BAND], [2, 1 + BAND], [0, 1 + BAND]]} fill={bandColor} fillOpacity={0.12} />
               <Segment from={[0, 0]} to={[2, 0]} color="var(--viz-axis)" width={1.25} />
               <Segment from={[0, 0]} to={[1.8, 1.8]} color="var(--ink-3)" width={1} dashed />

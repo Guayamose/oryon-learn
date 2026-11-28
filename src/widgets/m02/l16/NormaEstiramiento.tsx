@@ -52,12 +52,13 @@ const P_OPTIONS: { value: NormKind; label: string }[] = [
 const P_TEX: Record<NormKind, string> = { '1': '1', '2': '2', inf: '\\infty' };
 
 /** Interactivo de m02-l16: la norma inducida ‖A‖_p como menor dilatación de la bola B_p que contiene a A(B_p). */
-export default function NormaEstiramiento() {
+export default function NormaEstiramiento({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState<NormKind>('1');
   const [preset, setPreset] = useState<PresetKey | 'custom'>('general');
   const [cols, setCols] = useState<[Vec2, Vec2]>(PRESETS.general.cols);
@@ -91,8 +92,8 @@ function Inner() {
   const span = narrow ? 2.3 : 2.7;
 
   const legend: LegendItem[] = [
-    { label: `bola unidad $B_{${P_TEX[p]}}$`, color: 'var(--ink-3)', kind: 'dash' },
-    { label: `imagen $\\mat{A}(B_{${P_TEX[p]}})$`, color: IMG_COLOR, kind: 'area' },
+    { label: (en ? `unit ball $B_{${P_TEX[p]}}$` : `bola unidad $B_{${P_TEX[p]}}$`), color: 'var(--ink-3)', kind: 'dash' },
+    { label: (en ? `image $\\mat{A}(B_{${P_TEX[p]}})$` : `imagen $\\mat{A}(B_{${P_TEX[p]}})$`), color: IMG_COLOR, kind: 'area' },
     { label: `$\\norm{\\mat{A}}_{${P_TEX[p]}}\\,B_{${P_TEX[p]}}$`, color: NORM_COLOR, kind: 'line' },
     { label: '$\\vb{a}_1$', color: ROLE.e1, kind: 'arrow' },
     { label: '$\\vb{a}_2$', color: ROLE.e2, kind: 'arrow' },
@@ -114,9 +115,22 @@ function Inner() {
     explain = `En $\\ell_2$ la imagen de la circunferencia es una elipse y el punto más lejano es el extremo del semieje mayor, $\\sigma_1\\vb{u}_1$: el máximo se alcanza en $\\vb{v}_1$ y vale $\\sigma_1 = ${tx(N)}$.`;
   }
 
+
+  if (en) {
+    if (p === '1') {
+      const j = cur.which;
+      explain = `In $\\ell_1$ the ball is a diamond and its image is the parallelogram with vertices $\\pm\\vb{a}_1, \\pm\\vb{a}_2$. The farthest point (in $\\ell_1$) is a vertex: the maximum occurs at $\\vb{e}_${j + 1}$ and equals column ${j + 1}'s sum: $${j === 0 ? `|${tx(a)}| + |${tx(c)}|` : `|${tx(b)}| + |${tx(d)}|`} = ${tx(N)}$.`;
+    } else if (p === 'inf') {
+      const i = cur.which;
+      const sign = xStar.map((v) => (v > 0 ? '+1' : '-1'));
+      explain = `In $\\ell_\\infty$ the ball is a square; its image has vertices $\\pm\\vb{a}_1 \\pm \\vb{a}_2$. The maximum is at corner $(${sign[0]}, ${sign[1]})$, whose signs match row ${i + 1}, and equals its absolute sum: $${tx(N)}$.`;
+    } else explain = `In $\\ell_2$ the image of the circle is an ellipse and its farthest point is the tip of the major semiaxis, $\\sigma_1\\vb{u}_1$: the maximum occurs at $\\vb{v}_1$ and equals $\\sigma_1 = ${tx(N)}$.`;
+  }
+
   return (
     <Widget
-      hint="Elige la norma y arrastra las columnas de $\mat{A}$ (naranja y aguamarina) y el punto $\vb{x}$ sobre la frontera de la bola."
+      locale={locale}
+      hint={en ? "Choose the norm and drag the columns of $\\mat{A}$ (orange and aqua) and the point $\\vb{x}$ along the ball boundary." : "Elige la norma y arrastra las columnas de $\\mat{A}$ (naranja y aguamarina) y el punto $\\vb{x}$ sobre la frontera de la bola."}
       onReset={() => {
         setP('1');
         setPreset('general');
@@ -125,26 +139,26 @@ function Inner() {
       }}
       controls={
         <>
-          <Segmented label="Norma vectorial" value={p} onChange={setP} options={P_OPTIONS} />
+          <Segmented label={en ? "Vector norm" : "Norma vectorial"} value={p} onChange={setP} options={P_OPTIONS} />
           <Select
-            label="Matriz de ejemplo"
+            label={en ? "Example matrix" : "Matriz de ejemplo"}
             value={preset}
             onChange={(k) => {
               setPreset(k);
               if (k !== 'custom') setCols(PRESETS[k].cols);
             }}
-            options={[...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: PRESETS[k].label })), { value: 'custom', label: 'Personalizada' }]}
+            options={[...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: en ? ({ general: 'Three distinct norms', shear: 'Shear [[1, 1], [0, 1]]', rot: '45° rotation', diag: 'Diagonal diag(1.5, 0.5)' } as const)[k] : PRESETS[k].label })), { value: 'custom', label: en ? 'Custom' : 'Personalizada' }]}
           />
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\mat{A} = \\begin{bmatrix} ${tx(a)} & ${tx(b)} \\\\ ${tx(c)} & ${tx(d)} \\end{bmatrix}`} />
-          <Readout label={`$\\norm{\\mat{A}}_{${P_TEX[p]}}$ (máximo estiramiento)`} value={nf(N, 3)} color={NORM_COLOR} emphasis />
-          <Readout label="$\norm{\mat{A}\vb{x}}_p / \norm{\vb{x}}_p$ en el punto $\vb{x}$" value={nf(ratio, 3)} />
-          <Readout label="$\norm{\mat{A}}_1$ (máx. suma de columna)" value={nf(all.one.value, 3)} />
+          <Readout label={(en ? `$\\norm{\\mat{A}}_{${P_TEX[p]}}$ (maximum stretch)` : `$\\norm{\\mat{A}}_{${P_TEX[p]}}$ (máximo estiramiento)`)} value={nf(N, 3)} color={NORM_COLOR} emphasis />
+          <Readout label={en ? "$\\norm{\\mat{A}\\vb{x}}_p / \\norm{\\vb{x}}_p$ at $\\vb{x}$" : "$\\norm{\\mat{A}\\vb{x}}_p / \\norm{\\vb{x}}_p$ en el punto $\\vb{x}$"} value={nf(ratio, 3)} />
+          <Readout label={en ? "$\\norm{\\mat{A}}_1$ (maximum column sum)" : "$\\norm{\\mat{A}}_1$ (máx. suma de columna)"} value={nf(all.one.value, 3)} />
           <Readout label="$\norm{\mat{A}}_2 = \sigma_1$" value={nf(all.two.value, 3)} />
-          <Readout label="$\norm{\mat{A}}_\infty$ (máx. suma de fila)" value={nf(all.inf.value, 3)} />
+          <Readout label={en ? "$\\norm{\\mat{A}}_\\infty$ (maximum row sum)" : "$\\norm{\\mat{A}}_\\infty$ (máx. suma de fila)"} value={nf(all.inf.value, 3)} />
           <Callout tone="info">
             <RichText text={explain} />
           </Callout>
@@ -155,7 +169,7 @@ function Inner() {
         <div style={{ padding: '0 2px 6px' }}>
           <Legend items={legend} />
         </div>
-        <Plot x={[-span, span]} y={[-2.25, 2.25]} height={narrow ? 330 : 400} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel="Bola unidad, su imagen por A y la menor bola que la contiene">
+        <Plot x={[-span, span]} y={[-2.25, 2.25]} height={narrow ? 330 : 400} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel={en ? "Unit ball, its image under A and the smallest ball containing it" : "Bola unidad, su imagen por A y la menor bola que la contiene"}>
           <Polygon points={ball} fill="var(--ink-3)" fillOpacity={0.06} stroke="none" />
           <Curve points={ball} color="var(--ink-3)" width={1.3} dashed />
           <Polygon points={image} fill={IMG_COLOR} fillOpacity={0.13} stroke={IMG_COLOR} width={1.8} />
@@ -177,7 +191,7 @@ function Inner() {
             }}
             constrain={(v) => clampLen(v)}
             color={ROLE.e1}
-            name="primera columna de A"
+            name={en ? "first column of A" : "primera columna de A"}
             width={2.4}
           />
           <DraggableVector
@@ -188,16 +202,16 @@ function Inner() {
             }}
             constrain={(v) => clampLen(v)}
             color={ROLE.e2}
-            name="segunda columna de A"
+            name={en ? "second column of A" : "segunda columna de A"}
             width={2.4}
           />
-          <Draggable value={x} onChange={(q) => setAlpha(Math.atan2(q[1], q[0]))} constrain={(q) => ballPoint(p, Math.atan2(q[1], q[0]))} color="var(--ink)" r={5.5} name="punto de prueba x en la frontera de la bola" />
+          <Draggable value={x} onChange={(q) => setAlpha(Math.atan2(q[1], q[0]))} constrain={(q) => ballPoint(p, Math.atan2(q[1], q[0]))} color="var(--ink)" r={5.5} name={en ? "test point x on the ball boundary" : "punto de prueba x en la frontera de la bola"} />
           <Label at={x} tex="\vb{x}" offset={outward(x, 12)} size={13} />
         </Plot>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', padding: '10px 4px 2px' }}>
-          <RichText text={`Estiramiento $\\norm{\\mat{A}\\vb{x}}_{${P_TEX[p]}}$ al recorrer la frontera de $B_{${P_TEX[p]}}$ (ángulo de $\\vb{x}$ de $0$ a $2\\pi$)`} />
+          <RichText text={(en ? `Stretch $\\norm{\\mat{A}\\vb{x}}_{${P_TEX[p]}}$ along the boundary of $B_{${P_TEX[p]}}$ (angle of $\\vb{x}$ from $0$ to $2\\pi$)` : `Estiramiento $\\norm{\\mat{A}\\vb{x}}_{${P_TEX[p]}}$ al recorrer la frontera de $B_{${P_TEX[p]}}$ (ángulo de $\\vb{x}$ de $0$ a $2\\pi$)`)} />
         </div>
-        <Plot x={[0, 2 * Math.PI]} y={[0, yTop]} equal={false} height={narrow ? 120 : 130} grid="major" xStep={Math.PI / 2} yStep={1} ticks={false} margin={{ left: 8, bottom: 22, top: 8, right: 8 }} ariaLabel="Cociente de estiramiento en función del ángulo">
+        <Plot x={[0, 2 * Math.PI]} y={[0, yTop]} equal={false} height={narrow ? 120 : 130} grid="major" xStep={Math.PI / 2} yStep={1} ticks={false} margin={{ left: 8, bottom: 22, top: 8, right: 8 }} ariaLabel={en ? "Stretch ratio versus angle" : "Cociente de estiramiento en función del ángulo"}>
           <Segment from={[0, N]} to={[2 * Math.PI, N]} color={NORM_COLOR} width={1.2} dashed />
           {maxAngles.map((ang) => (
             <Segment key={`m${r2(ang)}`} from={[ang, 0]} to={[ang, N]} color={NORM_COLOR} width={1} opacity={0.6} />

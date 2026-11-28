@@ -65,7 +65,8 @@ function cutGain(nd: TNode, pts: Pt[], f: 0 | 1, t: number) {
   return { gain: nd.imp - (nl * giniImp(n1l / nl) + nr * giniImp((nd.n1 - n1l) / nr)) / nd.n, nl, nr };
 }
 
-export default function TreeBuilder() {
+export default function TreeBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [model, setModel] = useState<ModelKey>('L');
@@ -166,10 +167,10 @@ export default function TreeBuilder() {
 
   const msg = (() => {
     if (rootFlat)
-      return `En la raíz, la mejor ganancia es solo ${num(best!.gain, 3)}: con el o exclusivo ningún corte aislado separa las clases. Corta tú en el centro y después cada mitad: con 4 hojas superarás al CART voraz.`;
-    if (stats.leaves === 1) return 'Elige la orientación y haz clic dentro del cuadrado para hacer el primer corte.';
-    if (beat) return `Tu árbol de ${stats.leaves} hojas iguala o mejora la Gini ponderada del CART voraz con las mismas hojas (${num(cart.gini, 3)}). La voracidad no garantiza el óptimo.`;
-    return `El CART voraz con ${stats.leaves} hojas deja una Gini ponderada de ${num(cart.gini, 3)}; la tuya es ${num(stats.gini, 3)}. Activa «Mostrar la elección de CART» para ver dónde corta.`;
+      return (en ? `At the root, the best gain is only ${num(best!.gain, 3)}: with XOR no single split separates the classes. Split in the middle and then each half: with 4 leaves you will beat greedy CART.` : `En la raíz, la mejor ganancia es solo ${num(best!.gain, 3)}: con el o exclusivo ningún corte aislado separa las clases. Corta tú en el centro y después cada mitad: con 4 hojas superarás al CART voraz.`);
+    if (stats.leaves === 1) return (en ? 'Choose an orientation and click inside the square to make the first split.' : 'Elige la orientación y haz clic dentro del cuadrado para hacer el primer corte.');
+    if (beat) return (en ? `Your ${stats.leaves}-leaf tree matches or improves greedy CART weighted Gini with the same leaves (${num(cart.gini, 3)}). Greediness does not guarantee the optimum.` : `Tu árbol de ${stats.leaves} hojas iguala o mejora la Gini ponderada del CART voraz con las mismas hojas (${num(cart.gini, 3)}). La voracidad no garantiza el óptimo.`);
+    return (en ? `Greedy CART with ${stats.leaves} leaves has weighted Gini ${num(cart.gini, 3)}; yours is ${num(stats.gini, 3)}. Enable “Show CART choice” to see where it splits.` : `El CART voraz con ${stats.leaves} hojas deja una Gini ponderada de ${num(cart.gini, 3)}; la tuya es ${num(stats.gini, 3)}. Activa «Mostrar la elección de CART» para ver dónde corta.`);
   })();
 
   // escalas del panel de la curva
@@ -180,9 +181,9 @@ export default function TreeBuilder() {
   const curvePanel = curve && cur && (
       <div style={{ marginTop: 6 }}>
         <div style={panelTitle}>
-          <RichText text={`Ganancia de Gini al cortar ${curK === selK && hoverK < 0 ? 'la hoja seleccionada' : 'la hoja bajo el puntero'} por $x_${f + 1} \\le t$`} />
+          <RichText text={en ? `Gini gain when splitting ${curK === selK && hoverK < 0 ? 'the selected leaf' : 'the leaf under the pointer'} by $x_${f + 1} \\le t$` : `Ganancia de Gini al cortar ${curK === selK && hoverK < 0 ? 'la hoja seleccionada' : 'la hoja bajo el puntero'} por $x_${f + 1} \\le t$`} />
         </div>
-        <svg viewBox={`0 0 ${cw} ${curveH}`} width={cw} height={curveH} role="img" aria-label="Curva de ganancia a lo largo del eje" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${cw} ${curveH}`} width={cw} height={curveH} role="img" aria-label={en ? "Gain curve along the axis" : "Curva de ganancia a lo largo del eje"} style={{ display: 'block', maxWidth: '100%' }}>
           <line x1={8} x2={r2(cw - 8)} y1={cy(0)} y2={cy(0)} stroke="var(--viz-axis)" strokeWidth={1.2} />
           {/* posiciones de los puntos de la hoja a lo largo del eje, por clase */}
           {curve.vals.map((v, i) => (
@@ -197,14 +198,14 @@ export default function TreeBuilder() {
                 <>
                   <circle cx={cx(sweep.t)} cy={cy(sweep.gain)} r={4.5} fill="var(--viz-6)" stroke="var(--viz-surface)" strokeWidth={1.2} />
                   <SvgText x={Math.min(cx(sweep.t) + 7, cw - 70)} y={Math.max(12, cy(sweep.gain) - 6)} size={10.5} color="var(--viz-6)">
-                    {`máx ${sweep.gain.toFixed(3)}`}
+                    {`${en ? 'max' : 'máx'} ${sweep.gain.toFixed(3)}`}
                   </SvgText>
                 </>
               )}
             </>
           ) : (
             <SvgText x={cw / 2} y={curveH / 2 - 4} anchor="middle" size={11} weight={500} color="var(--ink-3)">
-              Activa «Mostrar la elección de CART» para ver la curva
+              {en ? 'Enable “Show CART choice” to see the curve' : 'Activa «Mostrar la elección de CART» para ver la curva'}
             </SvgText>
           )}
           {prev && (
@@ -221,48 +222,48 @@ export default function TreeBuilder() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Haz clic dentro de una hoja para cortarla con la orientación elegida. Pasa el puntero para ver la ganancia antes de cortar."
+      hint={en ? "Click inside a leaf to split it in the selected orientation. Hover to preview gain before splitting." : "Haz clic dentro de una hoja para cortarla con la orientación elegida. Pasa el puntero para ver la ganancia antes de cortar."}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={model}
             onChange={loadModel}
             options={[
-              { value: 'L', label: 'En L' },
-              { value: 'xor', label: 'O exclusivo' },
+              { value: 'L', label: en ? "L-shaped" : "En L" },
+              { value: 'xor', label: en ? "Exclusive OR" : "O exclusivo" },
               { value: 'diag', label: 'Diagonal' },
             ]}
           />
           <Segmented
-            label="Orientación del corte"
+            label={en ? "Split orientation" : "Orientación del corte"}
             value={orient}
             onChange={setOrient}
             options={[
-              { value: '0', label: 'Vertical (x₁)' },
-              { value: '1', label: 'Horizontal (x₂)' },
+              { value: '0', label: en ? "Vertical (x₁)" : "Vertical (x₁)" },
+              { value: '1', label: en ? "Horizontal (x₂)" : "Horizontal (x₂)" },
             ]}
           />
-          <Toggle label="Mostrar la elección de CART" checked={reveal} onChange={setReveal} />
+          <Toggle label={en ? "Show CART choice" : "Mostrar la elección de CART"} checked={reveal} onChange={setReveal} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => best && selK >= 0 && commit(selK, best.f, best.t)} disabled={!best || selK < 0 || stats.leaves >= MAX_LEAVES}>
-              Que CART corte esta hoja
+              {en ? 'Let CART split this leaf' : 'Que CART corte esta hoja'}
             </Button>
             <Button onClick={() => setSplits(splits.slice(0, -1))} disabled={!splits.length}>
-              Deshacer
+              {en ? 'Undo' : 'Deshacer'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Hojas de tu árbol" value={`${stats.leaves}${stats.leaves >= MAX_LEAVES ? ' (máximo)' : ''}`} />
-          <Readout label="Gini ponderada $\sum_m \tfrac{n_m}{n} G_m$" value={num(stats.gini, 3)} emphasis />
-          <Readout label="Error de entrenamiento" value={pct(stats.err, 1)} />
-          <Readout label="CART voraz con las mismas hojas" value={`${num(cart.gini, 3)} · error ${pct(cart.err, 1)}`} color="var(--ink-2)" />
-          {cur && <Readout label={hoverK >= 0 ? 'Hoja bajo el puntero' : 'Hoja seleccionada'} value={`n = ${cur.n} (${cur.n - cur.n1} y ${cur.n1}) · G = ${num(cur.imp, 3)}`} />}
-          <Readout label="Tu corte: ganancia en la hoja" value={prev ? `${num(prev.gain, 3)}  (en total ${num((cur!.n / N) * prev.gain, 3)})` : '−'} color="var(--viz-5)" />
-          {reveal && best && cur && <Readout label="CART en esta hoja" value={`x${best.f === 0 ? '₁' : '₂'} ≤ ${num(best.t, 3)} · ganancia ${num(best.gain, 3)}`} color="var(--viz-6)" />}
+          <Readout label={en ? "Leaves in your tree" : "Hojas de tu árbol"} value={`${stats.leaves}${stats.leaves >= MAX_LEAVES ? (en ? ' (maximum)' : ' (máximo)') : ''}`} />
+          <Readout label={en ? "Weighted Gini $\\sum_m \\tfrac{n_m}{n} G_m$" : "Gini ponderada $\\sum_m \\tfrac{n_m}{n} G_m$"} value={num(stats.gini, 3)} emphasis />
+          <Readout label={en ? "Training error" : "Error de entrenamiento"} value={pct(stats.err, 1)} />
+          <Readout label={en ? "Greedy CART with same leaf count" : "CART voraz con las mismas hojas"} value={`${num(cart.gini, 3)} · error ${pct(cart.err, 1)}`} color="var(--ink-2)" />
+          {cur && <Readout label={hoverK >= 0 ? (en ? 'Leaf under pointer' : 'Hoja bajo el puntero') : (en ? 'Selected leaf' : 'Hoja seleccionada')} value={`n = ${cur.n} (${cur.n - cur.n1} ${en ? 'and' : 'y'} ${cur.n1}) · G = ${num(cur.imp, 3)}`} />}
+          <Readout label={en ? "Your split: gain in leaf" : "Tu corte: ganancia en la hoja"} value={prev ? `${num(prev.gain, 3)}  (${en ? 'overall' : 'en total'} ${num((cur!.n / N) * prev.gain, 3)})` : '−'} color="var(--viz-5)" />
+          {reveal && best && cur && <Readout label={en ? "CART in this leaf" : "CART en esta hoja"} value={`x${best.f === 0 ? '₁' : '₂'} ≤ ${num(best.t, 3)} · ${en ? 'gain' : 'ganancia'} ${num(best.gain, 3)}`} color="var(--viz-6)" />}
           <Callout tone={beat || rootFlat ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -271,14 +272,14 @@ export default function TreeBuilder() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: twoCol ? `${P}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: 16, alignItems: 'start', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Datos y partición (sombra: clase mayoritaria de cada hoja)</div>
+          <div style={panelTitle}>{en ? 'Data and partition (shading: majority class of each leaf)' : 'Datos y partición (sombra: clase mayoritaria de cada hoja)'}</div>
           <svg
             ref={svgRef}
             viewBox={`0 0 ${P} ${P}`}
             width={P}
             height={P}
             role="img"
-            aria-label="Partición del plano por el árbol"
+            aria-label={en ? "Partition of the plane by the tree" : "Partición del plano por el árbol"}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation', border: '1px solid var(--viz-grid)', borderRadius: 6 }}
           >
             <Partition nodes={nodes} pts={pts} W={P} H={P} selected={curK} pointR={narrow ? 3.4 : 3.8}>
@@ -326,16 +327,16 @@ export default function TreeBuilder() {
           {!twoCol && curvePanel}
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>El árbol (toca una hoja para seleccionarla)</div>
-          <TreeDiagram nodes={nodes} width={diagW} selected={curK} onSelect={(k) => setSel(k)} />
+          <div style={panelTitle}>{en ? 'The tree (click a leaf to select it)' : 'El árbol (toca una hoja para seleccionarla)'}</div>
+          <TreeDiagram locale={locale} nodes={nodes} width={diagW} selected={curK} onSelect={(k) => setSel(k)} />
           {twoCol && curvePanel}
           <div style={{ marginTop: 8 }}>
             <Legend
               items={[
-                { label: 'clase 0', color: CLASS_COLOR[0], kind: 'dot' },
-                { label: 'clase 1', color: CLASS_COLOR[1], kind: 'dot' },
-                { label: 'tu corte (vista previa)', color: 'var(--viz-5)', kind: 'dash' },
-                { label: 'mejor corte de CART', color: 'var(--viz-6)', kind: 'line' },
+                { label: en ? "class 0" : "clase 0", color: CLASS_COLOR[0], kind: 'dot' },
+                { label: en ? "class 1" : "clase 1", color: CLASS_COLOR[1], kind: 'dot' },
+                { label: en ? "your split (preview)" : "tu corte (vista previa)", color: 'var(--viz-5)', kind: 'dash' },
+                { label: en ? "best CART split" : "mejor corte de CART", color: 'var(--viz-6)', kind: 'line' },
               ]}
             />
           </div>

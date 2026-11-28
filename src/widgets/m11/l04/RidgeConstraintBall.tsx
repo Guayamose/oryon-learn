@@ -23,7 +23,8 @@ function eigR(rho: number) {
   return { e1: big, e2: small, v1: [a, sg * a] as Vec2, v2: [a, -sg * a] as Vec2 };
 }
 
-export default function RidgeConstraintBall() {
+export default function RidgeConstraintBall({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [b, setB] = useState<Vec2>(INIT_B);
   const [rho, setRho] = useState(INIT_RHO);
   const [s, setS] = useState(INIT_S);
@@ -91,13 +92,13 @@ export default function RidgeConstraintBall() {
 
   const strong = Math.abs(rho) >= 0.5 && f2 < 0.6 * f1;
   const msg = (() => {
-    if (lam === 0) return { tone: 'info' as const, text: 'Con $t \\ge \\norm{\\hat{\\vb{\\beta}}_{\\text{MCO}}}$ la restricción no actúa: la solución es la de mínimos cuadrados.' };
+    if (lam === 0) return { tone: 'info' as const, text: en ? 'With $t \\ge \\norm{\\hat{\\vb{\\beta}}_{\\text{MCO}}}$ the constraint is inactive: the solution is ordinary least squares.' : 'Con $t \\ge \\norm{\\hat{\\vb{\\beta}}_{\\text{MCO}}}$ la restricción no actúa: la solución es la de mínimos cuadrados.' };
     if (strong)
       return {
         tone: 'good' as const,
-        text: `La componente mal determinada (aguamarina) conserva el ${Math.round(100 * f2)} % y la bien determinada (naranja), el ${Math.round(100 * f1)} %: ridge encoge sobre todo donde los datos informan poco.`,
+        text: en ? `The poorly determined component (aqua) retains ${Math.round(100 * f2)} % and the well-determined one (orange), ${Math.round(100 * f1)} %: ridge shrinks most where the data are least informative.` : `La componente mal determinada (aguamarina) conserva el ${Math.round(100 * f2)} % y la bien determinada (naranja), el ${Math.round(100 * f1)} %: ridge encoge sobre todo donde los datos informan poco.`,
       };
-    if (Math.abs(rho) < 0.15) return { tone: 'info' as const, text: 'Sin correlación las elipses son casi círculos y ridge encoge las dos componentes casi por igual: el camino es casi una recta hacia el origen.' };
+    if (Math.abs(rho) < 0.15) return { tone: 'info' as const, text: en ? 'Without correlation the ellipses are nearly circles and ridge shrinks both components almost equally: the path is nearly straight toward the origin.' : 'Sin correlación las elipses son casi círculos y ridge encoge las dos componentes casi por igual: el camino es casi una recta hacia el origen.' };
     return null;
   })();
 
@@ -105,21 +106,21 @@ export default function RidgeConstraintBall() {
   return (
     <Widget
       onReset={reset}
-      hint="Reduce el radio $t$ y mira cómo el punto de tangencia se desliza hacia el origen. Sube la correlación y arrastra $\hat{\vb{\beta}}_{\text{MCO}}$."
+      hint={en ? "Reduce radius $t$ and watch the tangency point slide toward the origin. Increase correlation and drag $\\hat{\\vb{\\beta}}_{\\text{MCO}}$." : "Reduce el radio $t$ y mira cómo el punto de tangencia se desliza hacia el origen. Sube la correlación y arrastra $\\hat{\\vb{\\beta}}_{\\text{MCO}}$."}
       controls={
         <>
-          <Slider label="Radio $t$" value={s} min={0} max={1} step={0.01} onChange={setS} format={(v) => `${num(v * normB, 2)} (${Math.round(100 * v)} % de MCO)`} />
-          <Slider label="Correlación $\rho$" value={rho} min={-0.95} max={0.95} step={0.05} onChange={setRho} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Radius $t$" : "Radio $t$"} value={s} min={0} max={1} step={0.01} onChange={setS} format={(v) => `${num(v * normB, 2)} (${Math.round(100 * v)} % ${en ? 'of OLS' : 'de MCO'})`} />
+          <Slider label={en ? "Correlation $\\rho$" : "Correlación $\\rho$"} value={rho} min={-0.95} max={0.95} step={0.05} onChange={setRho} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\lambda$ que da ese radio (por observación)" value={lam === Infinity ? '∞' : lam === 0 ? '0' : num(lam, 3)} emphasis />
+          <Readout label={en ? "$\\lambda$ yielding that radius (per observation)" : "$\\lambda$ que da ese radio (por observación)"} value={lam === Infinity ? '∞' : lam === 0 ? '0' : num(lam, 3)} emphasis />
           <Readout label="$\hat{\vb{\beta}}_\lambda$" value={`(${num(br[0], 2)}, ${num(br[1], 2)})`} color={ROLE.w} />
-          <Readout label="Factor en la dirección bien determinada" value={pct(f1, 0)} color={ROLE.e1} />
-          <Readout label="Factor en la dirección mal determinada" value={pct(f2, 0)} color={ROLE.e2} />
-          <Readout label="Aumento del ECM de entrenamiento" value={num(qStar, 3)} />
-          <Readout label="Autovalores de $\mat{R}$" value={`${num(E.e1, 2)} y ${num(E.e2, 2)}`} />
+          <Readout label={en ? "Factor in the well-determined direction" : "Factor en la dirección bien determinada"} value={pct(f1, 0)} color={ROLE.e1} />
+          <Readout label={en ? "Factor in the poorly determined direction" : "Factor en la dirección mal determinada"} value={pct(f2, 0)} color={ROLE.e2} />
+          <Readout label={en ? "Increase in training MSE" : "Aumento del ECM de entrenamiento"} value={num(qStar, 3)} />
+          <Readout label={en ? "Eigenvalues of $\\mat{R}$" : "Autovalores de $\\mat{R}$"} value={`${num(E.e1, 2)} ${en ? 'and' : 'y'} ${num(E.e2, 2)}`} />
           {msg && (
             <Callout tone={msg.tone}>
               <RichText text={msg.text} />
@@ -128,7 +129,7 @@ export default function RidgeConstraintBall() {
         </>
       }
     >
-      <Plot x={[-1.3, R]} y={[-1.5, 2.6]} height={narrow ? 330 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Elipses de nivel de la pérdida en el plano (β1, β2) y disco de radio t">
+      <Plot x={[-1.3, R]} y={[-1.5, 2.6]} height={narrow ? 330 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Loss contours in the (β1, β2) plane and radius-t disk" : "Elipses de nivel de la pérdida en el plano (β1, β2) y disco de radio t"}>
         <InfiniteLine point={b} direction={E.v1} color={ROLE.e1} width={1.25} dashed opacity={0.55} />
         <InfiniteLine point={b} direction={E.v2} color={ROLE.e2} width={1.25} dashed opacity={0.55} />
         {lam !== 0 && <Polygon points={circle} fill="var(--viz-1)" fillOpacity={0.1} stroke="var(--viz-1)" width={1.5} />}
@@ -147,17 +148,17 @@ export default function RidgeConstraintBall() {
           r={7}
           label="\hat{\vb{\beta}}_{\text{MCO}}"
           labelOffset={[10, -22]}
-          name="solución de mínimos cuadrados"
+          name={en ? "least-squares solution" : "solución de mínimos cuadrados"}
         />
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'elipse de nivel que toca el disco', color: ROLE.w, kind: 'line' },
-            { label: 'disco $\\norm{\\vb{\\beta}} \\le t$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'camino de ridge al variar $\\lambda$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'eje bien determinado (autovalor $1 + \\abs{\\rho}$)', color: ROLE.e1, kind: 'dash' },
-            { label: 'eje mal determinado (autovalor $1 - \\abs{\\rho}$)', color: ROLE.e2, kind: 'dash' },
+            { label: en ? 'loss contour tangent to the disk' : 'elipse de nivel que toca el disco', color: ROLE.w, kind: 'line' },
+            { label: en ? 'disk $\\norm{\\vb{\\beta}} \\le t$' : 'disco $\\norm{\\vb{\\beta}} \\le t$', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'ridge path as $\\lambda$ varies' : 'camino de ridge al variar $\\lambda$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'well-determined axis (eigenvalue $1 + \\abs{\\rho}$)' : 'eje bien determinado (autovalor $1 + \\abs{\\rho}$)', color: ROLE.e1, kind: 'dash' },
+            { label: en ? 'poorly determined axis (eigenvalue $1 - \\abs{\\rho}$)' : 'eje mal determinado (autovalor $1 - \\abs{\\rho}$)', color: ROLE.e2, kind: 'dash' },
           ]}
         />
       </div>

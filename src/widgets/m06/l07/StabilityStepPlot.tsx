@@ -31,7 +31,8 @@ import { PlotText, fnum, rho, stepsTo } from './lib';
 const LAMS0 = [1, 3, 6, 10];
 const ETA0 = 0.15;
 
-export default function StabilityStepPlot() {
+export default function StabilityStepPlot({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lams, setLams] = useState<number[]>(LAMS0);
   const [count, setCount] = useState<'2' | '3' | '4'>('4');
   const [eta, setEta] = useState(ETA0);
@@ -63,6 +64,19 @@ export default function StabilityStepPlot() {
   const unstable = eta >= 2 / L;
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg: string;
+  if (en) {
+  if (unstable) {
+    tone = 'warn';
+    msg = `$\\eta \\ge 2/L = ${fnum(2 / L, 3)}$: the largest eigenvalue gives $\\abs{1 - \\eta L} \\ge 1$ and the error does not contract in that direction.`;
+  } else if (Math.abs(eta - etaOpt) < 0.02 * etaOpt) {
+    tone = 'good';
+    msg = `You are at the optimal step $2/(\\mu + L)$: the mode for $\\mu$ and that for $L$ contract by the same factor $${fnum(rhoOpt, 3)}$, one with sign $+$ and the other with $-$.`;
+  } else if (eta < etaOpt) {
+    msg = `To the left of the optimum, the slow mode dominates, $1 - \\eta\\mu$. Increasing $\\eta$ improves $\\rho$ up to $2/(\\mu + L) = ${fnum(etaOpt, 3)}$.`;
+  } else {
+    msg = `To the right of the optimum, the fast mode dominates, $\\eta L - 1$. Increasing $\\eta$ worsens $\\rho$ and from $2/L$ onward the method diverges.`;
+  }
+  } else {
   if (unstable) {
     tone = 'warn';
     msg = `$\\eta \\ge 2/L = ${fnum(2 / L, 3)}$: el autovalor mayor da $\\abs{1 - \\eta L} \\ge 1$ y el error no se contrae en esa dirección.`;
@@ -74,22 +88,24 @@ export default function StabilityStepPlot() {
   } else {
     msg = `A la derecha del óptimo manda el modo rápido, $\\eta L - 1$. Aumentar $\\eta$ empeora $\\rho$ y a partir de $2/L$ el método diverge.`;
   }
+  }
 
   const hMain = narrow ? 250 : 300;
   const hStrip = 84;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setLams(LAMS0);
         setCount('4');
         setEta(ETA0);
       }}
-      hint="Arrastra los autovalores sobre la recta de abajo y el punto grande sobre la curva gruesa. Acerca $\mu$ a $L$ y observa cómo el mínimo de la curva baja hasta cero."
+      hint={en ? "Drag the eigenvalues on the line below and the large point on the thick curve. Bring $\\mu$ closer to $L$ and watch the curve minimum fall to zero." : "Arrastra los autovalores sobre la recta de abajo y el punto grande sobre la curva gruesa. Acerca $\\mu$ a $L$ y observa cómo el mínimo de la curva baja hasta cero."}
       controls={
         <>
           <Segmented<'2' | '3' | '4'>
-            label="Número de autovalores"
+            label={en ? "Number of eigenvalues" : "Número de autovalores"}
             value={count}
             onChange={setCount}
             options={[
@@ -102,13 +118,13 @@ export default function StabilityStepPlot() {
       }
       readouts={
         <>
-          <Readout label="$\mu$ y $L$" value={`${fnum(mu, 3)} y ${fnum(L, 3)}`} />
+          <Readout label={en ? "$\\mu$ and $L$" : "$\\mu$ y $L$"} value={`${fnum(mu, 3)} ${en ? 'and' : 'y'} ${fnum(L, 3)}`} />
           <Readout label="$\kappa = L/\mu$" value={fnum(kappa, 3)} emphasis />
-          <Readout label="$2/L$ (límite)" value={fnum(2 / L, 3)} color="var(--viz-8)" />
-          <Readout label="$2/(\mu + L)$ (óptimo)" value={fnum(etaOpt, 3)} color="var(--viz-3)" />
+          <Readout label={en ? "$2/L$ (limit)" : "$2/L$ (límite)"} value={fnum(2 / L, 3)} color="var(--viz-8)" />
+          <Readout label={en ? "$2/(\\mu + L)$ (optimum)" : "$2/(\\mu + L)$ (óptimo)"} value={fnum(etaOpt, 3)} color="var(--viz-3)" />
           <Readout label="$(\kappa - 1)/(\kappa + 1)$" value={fnum(rhoOpt, 4)} color="var(--viz-3)" />
-          <Readout label="$\eta$ y $\rho(\eta)$" value={`${fnum(eta, 3)} y ${fnum(rhoEta, 4)}`} emphasis />
-          <Readout label="Pasos para $\times 10^{-6}$: con $\eta$, con $1/L$, óptimo" value={`${Number.isFinite(nEta) ? nEta : '∞'}, ${Number.isFinite(nInvL) ? nInvL : '∞'}, ${Number.isFinite(nOpt) ? nOpt : '∞'}`} />
+          <Readout label={en ? "$\\eta$ and $\\rho(\\eta)$" : "$\\eta$ y $\\rho(\\eta)$"} value={`${fnum(eta, 3)} ${en ? 'and' : 'y'} ${fnum(rhoEta, 4)}`} emphasis />
+          <Readout label={en ? "Steps to $\\times 10^{-6}$: with $\\eta$, with $1/L$, optimal" : "Pasos para $\\times 10^{-6}$: con $\\eta$, con $1/L$, óptimo"} value={`${Number.isFinite(nEta) ? nEta : '∞'}, ${Number.isFinite(nInvL) ? nInvL : '∞'}, ${Number.isFinite(nOpt) ? nOpt : '∞'}`} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -124,9 +140,9 @@ export default function StabilityStepPlot() {
             height={hMain}
             grid="major"
             margin={{ left: 34, bottom: 26, top: 8, right: 10 }}
-            xLabel="paso η"
+            xLabel={en ? "step η" : "paso η"}
             yLabel="factor ρ"
-            ariaLabel="Factor de contracción en función del paso"
+            ariaLabel={en ? "Contraction factor as a function of step size" : "Factor de contracción en función del paso"}
           >
             <Polygon points={[[2 / L, 0], [etaMax, 0], [etaMax, 2], [2 / L, 2]]} fill="var(--viz-8)" fillOpacity={0.1} />
             <InfiniteLine point={[0, 1]} direction={[1, 0]} color="var(--ink-3)" width={1.2} dashed />
@@ -138,7 +154,7 @@ export default function StabilityStepPlot() {
             <PointMark at={[etaOpt, rhoOpt]} color="var(--viz-3)" r={6} />
             <PlotText at={[2 / L, 1.85]} anchor="start" offset={[5, 0]} style={{ fill: 'var(--viz-8)' }}>2/L</PlotText>
             <PlotText at={[etaOpt, 0.12]} anchor="middle" offset={[0, 0]} style={{ fill: 'var(--viz-3)' }}>2/(μ+L)</PlotText>
-            <Draggable value={[eta, rhoEta]} onChange={(p) => setEta(clampEta(p)[0])} constrain={clampEta} color="var(--ink)" r={7} name="paso eta" />
+            <Draggable value={[eta, rhoEta]} onChange={(p) => setEta(clampEta(p)[0])} constrain={clampEta} color="var(--ink)" r={7} name={en ? "step eta" : "paso eta"} />
           </Plot>
           <div style={{ marginTop: 4 }}>
             <Plot
@@ -149,7 +165,7 @@ export default function StabilityStepPlot() {
               grid={false}
               margin={{ left: 34, bottom: 22, top: 4, right: 10 }}
               xStep={2}
-              ariaLabel="Autovalores de la hessiana sobre la recta real"
+              ariaLabel={en ? "Hessian eigenvalues on the real line" : "Autovalores de la hessiana sobre la recta real"}
             >
               <InfiniteLine point={[0, 0]} direction={[1, 0]} color="var(--ink-3)" width={1.5} />
               {act.map((l, i) => (
@@ -162,7 +178,7 @@ export default function StabilityStepPlot() {
                   r={7}
                   label={`λ${i + 1}`}
                   labelOffset={[0, -17]}
-                  name={`autovalor ${i + 1}`}
+                  name={`${en ? 'eigenvalue' : 'autovalor'} ${i + 1}`}
                 />
               ))}
             </Plot>
@@ -171,27 +187,27 @@ export default function StabilityStepPlot() {
         <div style={{ minWidth: 0 }}>
           <LineChart
             series={[
-              { name: 'paso óptimo $2/(\\mu+L)$', points: optSeries, color: 'var(--viz-3)' },
-              { name: 'paso $1/L$', points: invLSeries, color: 'var(--viz-2)' },
+              { name: en ? 'optimal step $2/(\\mu+L)$' : 'paso óptimo $2/(\\mu+L)$', points: optSeries, color: 'var(--viz-3)' },
+              { name: en ? 'step $1/L$' : 'paso $1/L$', points: invLSeries, color: 'var(--viz-2)' },
             ]}
-            x={{ label: 'número de condición κ', log: true, domain: [1, 1000] }}
-            y={{ label: 'pasos para ×10⁻⁶ (log)', log: true, domain: [1, 10000] }}
+            x={{ label: en ? 'condition number κ' : 'número de condición κ', log: true, domain: [1, 1000] }}
+            y={{ label: en ? 'steps to ×10⁻⁶ (log)' : 'pasos para ×10⁻⁶ (log)', log: true, domain: [1, 10000] }}
             height={narrow ? 250 : 300}
             marker={Math.min(1000, Math.max(1, kappa))}
             endDots={false}
           />
           <p style={{ margin: '0.35rem 0 0', fontSize: '0.82rem', color: 'var(--ink-3)' }}>
-            <RichText text="La barra vertical marca tu $\kappa$. Ambas curvas tienen pendiente 1 en escala log-log: el coste crece linealmente con $\kappa$." />
+            <RichText text={en ? "The vertical line marks your $\\kappa$. Both curves have slope 1 on the log-log scale: cost grows linearly with $\\kappa$." : "La barra vertical marca tu $\\kappa$. Ambas curvas tienen pendiente 1 en escala log-log: el coste crece linealmente con $\\kappa$."} />
           </p>
         </div>
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: '$\\abs{1 - \\eta\\lambda_i}$ de cada autovalor', color: 'var(--viz-1)', kind: 'line' },
-            { label: '$\\rho(\\eta)$ (máximo)', color: 'var(--ink)', kind: 'line' },
-            { label: 'óptimo', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'zona divergente ($\\eta > 2/L$)', color: 'var(--viz-8)', kind: 'area' },
+            { label: en ? '$\\abs{1 - \\eta\\lambda_i}$ for each eigenvalue' : '$\\abs{1 - \\eta\\lambda_i}$ de cada autovalor', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? '$\\rho(\\eta)$ (maximum)' : '$\\rho(\\eta)$ (máximo)', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'optimum' : 'óptimo', color: 'var(--viz-3)', kind: 'dot' },
+            { label: en ? 'divergent region ($\\eta > 2/L$)' : 'zona divergente ($\\eta > 2/L$)', color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
       </div>

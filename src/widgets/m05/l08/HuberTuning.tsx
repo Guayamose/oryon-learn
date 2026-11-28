@@ -42,7 +42,8 @@ const C_MEAN = 'var(--viz-8)';
 const C_MED = 'var(--viz-7)';
 const C_HUB = 'var(--viz-1)';
 
-export default function HuberTuning() {
+export default function HuberTuning({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [k, setK] = useState(1.345);
   const [eps, setEps] = useState(0.1);
@@ -132,38 +133,38 @@ export default function HuberTuning() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Lleva $k$ hacia 0 (mediana) y hacia 3 (casi la media) y mira cómo se mueven a la vez la eficiencia y el sesgo. Pulsa «k = 1.345» para la elección clásica."
+      hint={en ? 'Move $k$ toward 0 (median) and 3 (nearly the mean) and watch efficiency and bias change together. Press “k = 1.345” for the classical choice.' : 'Lleva $k$ hacia 0 (mediana) y hacia 3 (casi la media) y mira cómo se mueven a la vez la eficiencia y el sesgo. Pulsa «k = 1.345» para la elección clásica.'}
       controls={
         <>
-          <Slider label="Constante $k$ de Huber" value={k} min={0} max={3} step={0.005} onChange={setK} format={(v) => f2(v, 3)} />
-          <Slider label="Contaminación $\varepsilon$" value={eps} min={0} max={0.3} step={0.01} onChange={setEps} format={(v) => pctf(v, 0)} />
-          <Slider label="Posición $x_0$ de los datos contaminantes" value={x0} min={2} max={12} step={0.1} onChange={setX0} format={(v) => f2(v, 1)} />
+          <Slider label={en ? 'Huber constant $k$' : 'Constante $k$ de Huber'} value={k} min={0} max={3} step={0.005} onChange={setK} format={(v) => f2(v, 3)} />
+          <Slider label={en ? 'Contamination $\\varepsilon$' : 'Contaminación $\\varepsilon$'} value={eps} min={0} max={0.3} step={0.01} onChange={setEps} format={(v) => pctf(v, 0)} />
+          <Slider label={en ? 'Contaminant location $x_0$' : 'Posición $x_0$ de los datos contaminantes'} value={x0} min={2} max={12} step={0.1} onChange={setX0} format={(v) => f2(v, 1)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setK(1.345)}>
               k = 1.345
             </Button>
-            {Number.isFinite(kMinimax) && kMinimax <= 3 && <Button onClick={() => setK(Math.round(kMinimax * 1000) / 1000)}>{`k minimax para ε = ${pctf(eps, 0)}`}</Button>}
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            {Number.isFinite(kMinimax) && kMinimax <= 3 && <Button onClick={() => setK(Math.round(kMinimax * 1000) / 1000)}>{`minimax k ${en ? 'for' : 'para'} ε = ${pctf(eps, 0)}`}</Button>}
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Eficiencia bajo la normal" value={pctf(eff)} emphasis color={C_HUB} />
-          <Readout label="Sensibilidad a errores groseros $\gamma^*$" value={f2(ges, 3)} />
-          <Readout label="Sesgo asintótico: Huber | mediana | media" value={`${f2(bH, 3)} | ${f2(bMed, 3)} | ${f2(bMean, 3)}`} emphasis />
-          <Readout label="$k$ minimax para este $\varepsilon$" value={Number.isFinite(kMinimax) ? f2(kMinimax, 3) : '∞ (sin contaminación)'} />
-          <Readout label="Muestra: media | mediana | Huber" value={`${f2(est.mean, 3)} | ${f2(est.med, 3)} | ${f2(est.hub, 3)}`} />
+          <Readout label={en ? 'Efficiency under the normal' : 'Eficiencia bajo la normal'} value={pctf(eff)} emphasis color={C_HUB} />
+          <Readout label={en ? 'Gross-error sensitivity $\\gamma^*$' : 'Sensibilidad a errores groseros $\\gamma^*$'} value={f2(ges, 3)} />
+          <Readout label={en ? 'Asymptotic bias: Huber | median | mean' : 'Sesgo asintótico: Huber | mediana | media'} value={`${f2(bH, 3)} | ${f2(bMed, 3)} | ${f2(bMean, 3)}`} emphasis />
+          <Readout label={en ? 'Minimax $k$ for this $\\varepsilon$' : '$k$ minimax para este $\\varepsilon$'} value={Number.isFinite(kMinimax) ? f2(kMinimax, 3) : (en ? '∞ (no contamination)' : '∞ (sin contaminación)')} />
+          <Readout label={en ? 'Sample: mean | median | Huber' : 'Muestra: media | mediana | Huber'} value={`${f2(est.mean, 3)} | ${f2(est.med, 3)} | ${f2(est.hub, 3)}`} />
         </>
       }
     >
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Función de influencia $\mathrm{IF}(x)$ bajo $\mathcal{N}(0, 1)$" />
+            <RichText text={en ? 'Influence function $\\mathrm{IF}(x)$ under $\\mathcal{N}(0, 1)$' : 'Función de influencia $\\mathrm{IF}(x)$ bajo $\\mathcal{N}(0, 1)$'} />
           </div>
           <div ref={ref1} style={{ minWidth: 0 }}>
-            <Frame width={w1} height={h1} m={m1} sx={s1x} sy={s1y} xTicks={linearTicks(-5, 5, 5)} yTicks={linearTicks(-3, 3, 3)} xLabel="x" ariaLabel="Funciones de influencia de la media, la mediana y el estimador de Huber">
+            <Frame width={w1} height={h1} m={m1} sx={s1x} sy={s1y} xTicks={linearTicks(-5, 5, 5)} yTicks={linearTicks(-3, 3, 3)} xLabel="x" ariaLabel={en ? 'Influence functions of mean, median and Huber estimator' : 'Funciones de influencia de la media, la mediana y el estimador de Huber'}>
               <rect x={s1x(-k)} y={m1.t} width={Math.max(0, s1x(k) - s1x(-k))} height={h1 - m1.b - m1.t} fill={C_HUB} fillOpacity={0.07} />
               <line x1={s1x(-5)} x2={s1x(5)} y1={s1y(-5)} y2={s1y(5)} stroke={C_MEAN} strokeWidth={1.6} strokeOpacity={0.75} />
               <path d={`M${s1x(-5)},${s1y(-1.2533)}L${s1x(0)},${s1y(-1.2533)}M${s1x(0)},${s1y(1.2533)}L${s1x(5)},${s1y(1.2533)}`} stroke={C_MED} strokeWidth={1.6} strokeOpacity={0.75} fill="none" />
@@ -177,30 +178,30 @@ export default function HuberTuning() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Eficiencia asintótica frente a la media, bajo la normal" />
+            <RichText text={en ? 'Asymptotic efficiency versus the mean under normality' : 'Eficiencia asintótica frente a la media, bajo la normal'} />
           </div>
           <div ref={ref2} style={{ minWidth: 0 }}>
-            <Frame width={w2} height={h2} m={m2} sx={s2x} sy={s2y} xTicks={linearTicks(0, 3, 6)} yTicks={linearTicks(0.6, 1, 4)} xLabel="k" ariaLabel="Eficiencia del estimador de Huber en función de k">
+            <Frame width={w2} height={h2} m={m2} sx={s2x} sy={s2y} xTicks={linearTicks(0, 3, 6)} yTicks={linearTicks(0.6, 1, 4)} xLabel="k" ariaLabel={en ? 'Huber estimator efficiency versus k' : 'Eficiencia del estimador de Huber en función de k'}>
               <line x1={s2x(0)} x2={s2x(3)} y1={s2y(0.95)} y2={s2y(0.95)} stroke="var(--ink-3)" strokeDasharray="3 3" />
               <line x1={s2x(1.345)} x2={s2x(1.345)} y1={m2.t} y2={h2 - m2.b} stroke="var(--ink-3)" strokeDasharray="3 3" />
               <line x1={s2x(0)} x2={s2x(3)} y1={s2y(2 / Math.PI)} y2={s2y(2 / Math.PI)} stroke={C_MED} strokeDasharray="5 4" strokeOpacity={0.8} />
               <path d={linePath(KS, effCurve, s2x, s2y)} fill="none" stroke={C_HUB} strokeWidth={2.6} />
               <circle cx={s2x(k)} cy={s2y(eff)} r={5.5} fill={C_HUB} stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={s2x(3) - 4} y={s2y(2 / Math.PI) - 5} anchor="end" color={C_MED} size={10.5}>
-                mediana 2/π
+                {en ? 'median 2/π' : 'mediana 2/π'}
               </SvgText>
               <SvgText x={s2x(1.345) + 4} y={s2y(0.95) + 14} color="var(--ink-2)" size={10.5}>
-                95 % en k = 1.345
+                {en ? '95 % at k = 1.345' : '95 % en k = 1.345'}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Una muestra de ${NS} con el ${pctf(eps, 0)} contaminado en torno a $x_0 = ${f2(x0, 1)}$`} />
+            <RichText text={en ? `A sample of ${NS} with ${pctf(eps, 0)} contaminated around $x_0 = ${f2(x0, 1)}$` : `Una muestra de ${NS} con el ${pctf(eps, 0)} contaminado en torno a $x_0 = ${f2(x0, 1)}$`} />
           </div>
           <div ref={ref4} style={{ minWidth: 0 }}>
-            <Frame width={w4} height={h4} m={m4} sx={s4x} sy={s4y} xTicks={linearTicks(lo4, hi4, 6)} yTicks={[]} xLabel="x" ariaLabel="Muestra contaminada y estimaciones de media, mediana y Huber">
+            <Frame width={w4} height={h4} m={m4} sx={s4x} sy={s4y} xTicks={linearTicks(lo4, hi4, 6)} yTicks={[]} xLabel="x" ariaLabel={en ? 'Contaminated sample and mean, median and Huber estimates' : 'Muestra contaminada y estimaciones de media, mediana y Huber'}>
               <line x1={s4x(0)} x2={s4x(0)} y1={m4.t} y2={h4 - m4.b} stroke="var(--ink)" strokeWidth={1.2} strokeDasharray="2 3" />
               {sample.xs.map((v, i) => (
                 <circle key={i} cx={s4x(v)} cy={s4y(0.12 + 0.5 * sample.jit[i])} r={3.2} fill={sample.bad[i] ? 'var(--viz-5)' : 'var(--ink-3)'} fillOpacity={0.75} />
@@ -213,20 +214,20 @@ export default function HuberTuning() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'media', color: C_MEAN, kind: 'line' },
-                { label: 'mediana', color: C_MED, kind: 'line' },
-                { label: 'Huber (escala MAD)', color: C_HUB, kind: 'line' },
-                { label: 'datos contaminantes', color: 'var(--viz-5)', kind: 'dot' },
+                { label: en ? 'mean' : 'media', color: C_MEAN, kind: 'line' },
+                { label: en ? 'median' : 'mediana', color: C_MED, kind: 'line' },
+                { label: en ? 'Huber (MAD scale)' : 'Huber (escala MAD)', color: C_HUB, kind: 'line' },
+                { label: en ? 'contaminants' : 'datos contaminantes', color: 'var(--viz-5)', kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Sesgo asintótico con $\\varepsilon = ${pctf(eps, 0).replace(/\s%/, '\\,\\%')}$ en $x_0 = ${f2(x0, 1)}$`} />
+            <RichText text={`${en ? 'Asymptotic bias with' : 'Sesgo asintótico con'} $\\varepsilon = ${pctf(eps, 0).replace(/\s%/, '\\,\\%')}$ ${en ? 'at' : 'en'} $x_0 = ${f2(x0, 1)}$`} />
           </div>
           <div ref={ref3} style={{ minWidth: 0 }}>
-            <Frame width={w3} height={h3} m={m3} sx={s3x} sy={s3y} xTicks={linearTicks(0, 3, 6)} yTicks={linearTicks(0, bTop, 4)} xLabel="k" ariaLabel="Sesgo asintótico del estimador de Huber en función de k">
+            <Frame width={w3} height={h3} m={m3} sx={s3x} sy={s3y} xTicks={linearTicks(0, 3, 6)} yTicks={linearTicks(0, bTop, 4)} xLabel="k" ariaLabel={en ? 'Asymptotic bias of Huber estimator versus k' : 'Sesgo asintótico del estimador de Huber en función de k'}>
               {bMean <= bTop * 1.001 && <line x1={s3x(0)} x2={s3x(3)} y1={s3y(bMean)} y2={s3y(bMean)} stroke={C_MEAN} strokeDasharray="5 4" />}
               <line x1={s3x(0)} x2={s3x(3)} y1={s3y(bMed)} y2={s3y(bMed)} stroke={C_MED} strokeDasharray="5 4" strokeOpacity={0.8} />
               {Number.isFinite(kMinimax) && kMinimax <= 3 && <line x1={s3x(kMinimax)} x2={s3x(kMinimax)} y1={m3.t} y2={h3 - m3.b} stroke="var(--ink-3)" strokeDasharray="3 3" />}
@@ -238,10 +239,10 @@ export default function HuberTuning() {
               <path d={linePath(KS, biasCurve, s3x, s3y)} fill="none" stroke={C_HUB} strokeWidth={2.6} />
               <circle cx={s3x(k)} cy={s3y(bH)} r={5.5} fill={C_HUB} stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={s3x(3) - 4} y={s3y(bMed) + 14} anchor="end" color={C_MED} size={10.5}>
-                mediana
+                {en ? 'median' : 'mediana'}
               </SvgText>
               <SvgText x={s3x(3) - 4} y={bMean <= bTop * 1.001 ? s3y(bMean) - 5 : m3.t + 12} anchor="end" color={C_MEAN} size={10.5}>
-                {bMean <= bTop * 1.001 ? 'media' : `media: ${f2(bMean, 2)} (fuera de escala)`}
+                {en ? (bMean <= bTop * 1.001 ? 'mean' : `mean: ${f2(bMean, 2)} (off scale)`) : (bMean <= bTop * 1.001 ? 'media' : `media: ${f2(bMean, 2)} (fuera de escala)`)}
               </SvgText>
             </Frame>
           </div>

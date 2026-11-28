@@ -40,7 +40,8 @@ function Heat({ A, vmax, title }: { A: number[][]; vmax: number; title: string }
   );
 }
 
-export default function SingularValueThreshold() {
+export default function SingularValueThreshold({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [r, setR] = useState(3);
   const [noise, setNoise] = useState(0.5);
   const [tau, setTau] = useState(3);
@@ -107,6 +108,12 @@ export default function SingularValueThreshold() {
   });
   const ticks = [0, Math.round(smax / 2), smax];
 
+  const noteEn =
+    rank === r && errX < errY
+      ? { tone: 'good' as const, text: `The proximal retained exactly the $${r}$ singular values of the signal and the reconstruction ($${f(errX)}$) improves on the observation ($${f(errY)}$).` }
+      : rank > r
+        ? { tone: 'info' as const, text: `With $\\tau$ below the noise level, $${rank - r}$ spurious singular values survive: rank $${rank}$ exceeds the true rank, $${r}$.` }
+        : { tone: 'warn' as const, text: `With $\\tau$ too large, signal singular values are eliminated (rank $${rank} < ${r}$): thresholding erases information as well as noise.` };
   const note =
     rank === r && errX < errY
       ? { tone: 'good' as const, text: `El proximal ha dejado exactamente los $${r}$ valores singulares de la señal y la reconstrucción ($${f(errX)}$) mejora a la observación ($${f(errY)}$).` }
@@ -116,6 +123,7 @@ export default function SingularValueThreshold() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setR(3);
         setNoise(0.5);
@@ -123,46 +131,46 @@ export default function SingularValueThreshold() {
         setMode('soft');
         setSeed(5);
       }}
-      hint="Sube $\tau$: las barras claras son los valores singulares observados; las magentas, los que quedan tras restar $\tau$. Los círculos son los de la señal verdadera. Compara el umbral suave (el proximal) con el duro."
+      hint={en ? "Increase $\\tau$: light bars show observed singular values; magenta bars show those remaining after subtracting $\\tau$. Circles show the true signal. Compare soft thresholding (the proximal) with hard thresholding." : "Sube $\\tau$: las barras claras son los valores singulares observados; las magentas, los que quedan tras restar $\\tau$. Los círculos son los de la señal verdadera. Compara el umbral suave (el proximal) con el duro."}
       controls={
         <>
-          <Slider label="Umbral $\tau$" value={t} min={0} max={smax} step={0.05} onChange={setTau} format={(v) => f(v)} color={COL.res} />
-          <Slider label="Rango verdadero $r$" value={r} min={1} max={5} step={1} onChange={setR} format={(v) => String(v)} />
-          <Slider label="Ruido $\sigma$" value={noise} min={0.1} max={1.2} step={0.05} onChange={setNoise} format={(v) => f(v)} />
+          <Slider label={en ? "Threshold $\\tau$" : "Umbral $\\tau$"} value={t} min={0} max={smax} step={0.05} onChange={setTau} format={(v) => f(v)} color={COL.res} />
+          <Slider label={en ? "True rank $r$" : "Rango verdadero $r$"} value={r} min={1} max={5} step={1} onChange={setR} format={(v) => String(v)} />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={noise} min={0.1} max={1.2} step={0.05} onChange={setNoise} format={(v) => f(v)} />
           <Segmented<Mode>
-            label="Operación sobre los valores singulares"
+            label={en ? "Operation on singular values" : "Operación sobre los valores singulares"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'soft', label: 'Suave (proximal)' },
-              { value: 'hard', label: 'Dura (truncar)' },
+              { value: 'soft', label: en ? 'Soft (proximal)' : 'Suave (proximal)' },
+              { value: 'hard', label: en ? 'Hard (truncate)' : 'Dura (truncar)' },
             ]}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevo ruido</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New noise' : 'Nuevo ruido'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Rango tras el umbral" value={String(rank)} color={COL.res} emphasis />
-          <Readout label="$\norm{X}_*$ tras el umbral" value={f(nuc, 2)} />
-          <Readout label="Error de la observación $\norm{Y - X_0}_F$" value={f(errY, 2)} />
-          <Readout label="Error tras el umbral $\norm{X - X_0}_F$" value={f(errX, 2)} color={COL.res} emphasis />
-          <Readout label="Mejor $\tau$ (de la rejilla) y su error" value={`${f(curves.best.tau, 1)}  →  ${f(curves.best.err, 2)}`} />
-          <Callout tone={note.tone}>
-            <RichText text={note.text} />
+          <Readout label={en ? "Rank after thresholding" : "Rango tras el umbral"} value={String(rank)} color={COL.res} emphasis />
+          <Readout label={en ? "$\\norm{X}_*$ after thresholding" : "$\\norm{X}_*$ tras el umbral"} value={f(nuc, 2)} />
+          <Readout label={en ? "Observation error $\\norm{Y - X_0}_F$" : "Error de la observación $\\norm{Y - X_0}_F$"} value={f(errY, 2)} />
+          <Readout label={en ? "Error after thresholding $\\norm{X - X_0}_F$" : "Error tras el umbral $\\norm{X - X_0}_F$"} value={f(errX, 2)} color={COL.res} emphasis />
+          <Readout label={en ? "Best $\\tau$ (on grid) and its error" : "Mejor $\\tau$ (de la rejilla) y su error"} value={`${f(curves.best.tau, 1)}  →  ${f(curves.best.err, 2)}`} />
+          <Callout tone={(en ? noteEn : note).tone}>
+            <RichText text={(en ? noteEn : note).text} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: narrow ? '0.4rem' : '0.75rem', alignItems: 'start' }}>
-        <Heat A={noisy} vmax={vmax} title="Observada $Y$" />
-        <Heat A={X} vmax={vmax} title={mode === 'soft' ? '$\\operatorname{prox}_{\\tau\\norm{\\cdot}_*}(Y)$' : 'Truncada'} />
-        <Heat A={truth} vmax={vmax} title="Verdadera $X_0$" />
+        <Heat A={noisy} vmax={vmax} title={en ? "Observed $Y$" : "Observada $Y$"} />
+        <Heat A={X} vmax={vmax} title={mode === 'soft' ? '$\\operatorname{prox}_{\\tau\\norm{\\cdot}_*}(Y)$' : (en ? 'Truncated' : 'Truncada')} />
+        <Heat A={truth} vmax={vmax} title={en ? "True $X_0$" : "Verdadera $X_0$"} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start', marginTop: '0.9rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="Valores singulares de $Y$ y tras el umbral" /></div>
-          <svg viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Valores singulares antes y después del umbral">
+          <div style={panelTitle}><RichText text={en ? "Singular values of $Y$ and after thresholding" : "Valores singulares de $Y$ y tras el umbral"} /></div>
+          <svg viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Singular values before and after thresholding" : "Valores singulares antes y después del umbral"}>
             {ticks.map((tk) => (
               <g key={tk}>
                 <line x1={mL} x2={W - 8} y1={ys(tk)} y2={ys(tk)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -171,21 +179,21 @@ export default function SingularValueThreshold() {
             ))}
             {bars}
             <line x1={mL} x2={W - 8} y1={ys(edge < smax ? edge : smax)} y2={ys(edge < smax ? edge : smax)} stroke="var(--ink-3)" strokeWidth={1.25} strokeDasharray="2 3" />
-            <text x={W - 10} y={(ys(edge < smax ? edge : smax) as number) - 4} textAnchor="end" fontSize={9} fill="var(--ink-3)">borde del ruido</text>
+            <text x={W - 10} y={(ys(edge < smax ? edge : smax) as number) - 4} textAnchor="end" fontSize={9} fill="var(--ink-3)">{en ? 'noise edge' : 'borde del ruido'}</text>
             <line x1={mL} x2={W - 8} y1={ys(t)} y2={ys(t)} stroke={COL.cursor} strokeWidth={2} strokeDasharray="5 4" />
             <text x={mL + 4} y={(ys(t) as number) - 5} fontSize={10} fontWeight={600} fill={COL.cursor}>τ</text>
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="Error $\norm{X - X_0}_F$ frente a $\tau$" /></div>
+          <div style={panelTitle}><RichText text={en ? "Error $\\norm{X - X_0}_F$ versus $\\tau$" : "Error $\\norm{X - X_0}_F$ frente a $\\tau$"} /></div>
           <LineChart
             height={170}
             marker={t}
             series={[
-              { name: 'suave (proximal)', color: COL.res, points: curves.soft },
-              { name: 'dura (truncar)', color: 'var(--viz-1)', points: curves.hard, dashed: true },
+              { name: en ? 'soft (proximal)' : 'suave (proximal)', color: COL.res, points: curves.soft },
+              { name: en ? 'hard (truncate)' : 'dura (truncar)', color: 'var(--viz-1)', points: curves.hard, dashed: true },
             ]}
-            x={{ label: 'umbral τ', domain: [0, smax] }}
+            x={{ label: en ? 'threshold τ' : 'umbral τ', domain: [0, smax] }}
             y={{ label: 'error', domain: [0, yTop] }}
             endDots={false}
           />
@@ -193,11 +201,11 @@ export default function SingularValueThreshold() {
       </div>
       <Legend
         items={[
-          { label: 'valores singulares observados', color: 'var(--ink-3)', kind: 'area' },
-          { label: 'tras el umbral', color: COL.res, kind: 'area' },
-          { label: 'valores singulares de la señal', color: 'var(--ink)', kind: 'dot' },
-          { label: 'entrada positiva', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'entrada negativa', color: 'var(--viz-8)', kind: 'area' },
+          { label: en ? 'observed singular values' : 'valores singulares observados', color: 'var(--ink-3)', kind: 'area' },
+          { label: en ? 'after thresholding' : 'tras el umbral', color: COL.res, kind: 'area' },
+          { label: en ? 'signal singular values' : 'valores singulares de la señal', color: 'var(--ink)', kind: 'dot' },
+          { label: en ? 'positive entry' : 'entrada positiva', color: 'var(--viz-1)', kind: 'area' },
+          { label: en ? 'negative entry' : 'entrada negativa', color: 'var(--viz-8)', kind: 'area' },
         ]}
       />
     </Widget>

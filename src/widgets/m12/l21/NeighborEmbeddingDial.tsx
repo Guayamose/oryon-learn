@@ -44,7 +44,8 @@ function Marks({ data, Y, sx, sy, r }: { data: NeData; Y: Float64Array; sx: (v: 
   return <>{out}</>;
 }
 
-export default function NeighborEmbeddingDial() {
+export default function NeighborEmbeddingDial({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [si, setSi] = useState(SVALS.indexOf(0));
@@ -169,8 +170,8 @@ export default function NeighborEmbeddingDial() {
   const ly = (v: number) => p2(ch - padB - v * (ch - padB - 8));
   const done = SVALS.filter((v) => results.current[v]);
   const series = [
-    { key: 'recall' as const, color: 'var(--viz-1)', label: 'vecinos conservados (15)' },
-    { key: 'corr' as const, color: 'var(--viz-5)', label: 'correlación de distancias (global)' },
+    { key: 'recall' as const, color: 'var(--viz-1)', label: (en ? "neighbors preserved (15)" : 'vecinos conservados (15)') },
+    { key: 'corr' as const, color: 'var(--viz-5)', label: (en ? "distance correlation (global)" : 'correlación de distancias (global)') },
   ];
 
   return (
@@ -183,7 +184,7 @@ export default function NeighborEmbeddingDial() {
         setSi(SVALS.indexOf(0));
         setEpoch((e) => e + 1);
       }}
-      hint="Mueve el dial. Cada posición es una optimización de 600 iteraciones; mientras miras, el resto del dial se calcula en segundo plano y llena la gráfica de abajo."
+      hint={en ? "Move the dial. Each position is a 600-iteration optimization; the rest of the dial is calculated in the background and fills the graph below." : "Mueve el dial. Cada posición es una optimización de 600 iteraciones; mientras miras, el resto del dial se calcula en segundo plano y llena la gráfica de abajo."}
       controls={
         <>
           <Slider label="Dial $s$: $\bar Z = Z_{\mathrm{NCE}}^{1-s}\,Z_{\mathrm{UMAP}}^{s}$" value={si} min={0} max={SVALS.length - 1} step={1} onChange={(v) => setSi(Math.round(v))} format={(v) => num(SVALS[Math.round(v)], 2)} />
@@ -194,27 +195,27 @@ export default function NeighborEmbeddingDial() {
             }}
             disabled={sweep || nceRunning}
           >
-            {sweep ? 'Recorriendo…' : 'Recorrer el dial'}
+            {sweep ? (en ? "Sweeping…" : 'Recorriendo…') : (en ? "Sweep the dial" : 'Recorrer el dial')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label={nceRunning ? 'NCE aprendiendo $Z$, iteración' : 'Iteración'} value={`${it} / 600`} />
-          <Readout label="$Z_{\mathrm{NCE}}$ aprendida" value={zref.current !== null ? num(zref.current, 0) : '…'} />
-          <Readout label="$\bar Z$ fijada" value={Number.isFinite(Zb) ? `${num(Zb, 0)}  (${num(Zb / zU, 3)} · Z_UMAP)` : '…'} emphasis />
-          <Readout label="$Z(\mat{Y}) = \sum_{i<j}\varphi_{ij}$ al final" value={cur ? num(cur.sumPhi, 0) : '…'} />
-          <Readout label="Exageración equivalente $\bar Z / Z(\mat{Y})$" value={cur ? num(cur.Zbar / cur.sumPhi, 2) : '…'} />
-          <Readout label="Vecinos conservados (15)" value={cur ? num(cur.recall, 3) : '…'} />
-          <Readout label="Correlación de distancias" value={cur ? num(cur.corr, 3) : '…'} />
+          <Readout label={nceRunning ? (en ? "NCE learning $Z$, iteration" : 'NCE aprendiendo $Z$, iteración') : (en ? "Iteration" : 'Iteración')} value={`${it} / 600`} />
+          <Readout label={en ? "$Z_{\\mathrm{NCE}}$ learned" : "$Z_{\\mathrm{NCE}}$ aprendida"} value={zref.current !== null ? num(zref.current, 0) : '…'} />
+          <Readout label={en ? "$\\bar Z$ fixed" : "$\\bar Z$ fijada"} value={Number.isFinite(Zb) ? `${num(Zb, 0)}  (${num(Zb / zU, 3)} · Z_UMAP)` : '…'} emphasis />
+          <Readout label={en ? "$Z(\\mat{Y}) = \\sum_{i<j}\\varphi_{ij}$ at the end" : "$Z(\\mat{Y}) = \\sum_{i<j}\\varphi_{ij}$ al final"} value={cur ? num(cur.sumPhi, 0) : '…'} />
+          <Readout label={en ? "Equivalent exaggeration $\\bar Z / Z(\\mat{Y})$" : "Exageración equivalente $\\bar Z / Z(\\mat{Y})$"} value={cur ? num(cur.Zbar / cur.sumPhi, 2) : '…'} />
+          <Readout label={en ? "Neighbors preserved (15)" : "Vecinos conservados (15)"} value={cur ? num(cur.recall, 3) : '…'} />
+          <Readout label={en ? "Correlation de distancias" : "Correlación de distancias"} value={cur ? num(cur.corr, 3) : '…'} />
           {s > 1 && (
             <Callout tone="info">
-              <RichText text="Más allá de UMAP: con $\bar Z$ aún mayor la repulsión se debilita más, los subgrupos se pegan o se funden y la incrustación se acerca al extremo de atracción del espectro." />
+              <RichText text={en ? "Beyond UMAP: with $\\bar Z$ even larger, repulsion weakens further, subgroups stick together or merge, and the embedding approaches the attraction end of the spectrum." : "Más allá de UMAP: con $\\bar Z$ aún mayor la repulsión se debilita más, los subgrupos se pegan o se funden y la incrustación se acerca al extremo de atracción del espectro."} />
             </Callout>
           )}
           {s < 0 && (
             <Callout tone="info">
-              <RichText text="Más allá de t-SNE: con $\bar Z$ menor que la $Z$ aprendida, la repulsión es más fuerte que la de t-SNE y los grupos se separan y se expanden más." />
+              <RichText text={en ? "Beyond t-SNE: with $\\bar Z$ smaller than the $Z$ learned, repulsion is stronger than in t-SNE and groups separate and expand further." : "Más allá de t-SNE: con $\\bar Z$ menor que la $Z$ aprendida, la repulsión es más fuerte que la de t-SNE y los grupos se separan y se expanden más."} />
             </Callout>
           )}
         </>
@@ -224,36 +225,36 @@ export default function NeighborEmbeddingDial() {
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${mainW}fr) minmax(0, ${sideW}fr)`, gap: 10 }}>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text={nceRunning ? 'NCE con $Z$ aprendida (calculando el extremo $s = 0$…)' : `Muestreo negativo con $\\bar Z$ fija, $s = ${num(s, 2)}$${cur ? '' : ' (optimizando…)'}`} />
+              <RichText text={nceRunning ? (en ? 'NCE with learned $Z$ (computing the $s = 0$ endpoint…)' : 'NCE con $Z$ aprendida (calculando el extremo $s = 0$…)') : (en ? `Negative sampling with $\\bar Z$ fixed, $s = ${num(s, 2)}$${cur ? '' : ' (optimizing…)'}` : `Muestreo negativo con $\\bar Z$ fija, $s = ${num(s, 2)}$${cur ? '' : ' (optimizando…)'}`)} />
             </div>
-            {scatter(mainY, mainW, mainH, `Incrustación con s = ${s}`, narrow ? 2.2 : 2.6)}
+            {scatter(mainY, mainW, mainH, `${en ? 'Embedding with' : 'Incrustación con'} s = ${s}`, narrow ? 2.2 : 2.6)}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)', gap: 8, minWidth: 0 }}>
             <div style={{ minWidth: 0 }}>
-              <div style={panelTitle}>t-SNE exacto</div>
-              {scatter(R.tsneRes ? R.tsneRes.Y : null, sideW, sideH, 'Incrustación de t-SNE', 1.8)}
+              <div style={panelTitle}>{en ? 'Exact t-SNE' : 't-SNE exacto'}</div>
+              {scatter(R.tsneRes ? R.tsneRes.Y : null, sideW, sideH, (en ? "t-SNE embedding" : 'Incrustación de t-SNE'), 1.8)}
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={panelTitle}>
-                <RichText text="UMAP: muestreo negativo con $q = 1/d^2$" />
+                <RichText text={en ? "UMAP: negative sampling with $q = 1/d^2$" : "UMAP: muestreo negativo con $q = 1/d^2$"} />
               </div>
-              {scatter(R.umapRes ? R.umapRes.Y : null, sideW, sideH, 'Incrustación tipo UMAP', 1.8)}
+              {scatter(R.umapRes ? R.umapRes.Y : null, sideW, sideH, (en ? "UMAP-like embedding" : 'Incrustación tipo UMAP'), 1.8)}
             </div>
           </div>
         </div>
         <Legend
           items={[
-            { label: 'supergrupo A', color: SUP_COLORS[0], kind: 'dot' },
-            { label: 'supergrupo B', color: SUP_COLORS[1], kind: 'dot' },
-            { label: 'supergrupo C', color: SUP_COLORS[2], kind: 'dot' },
-            { label: 'puente de A a B', color: SUP_COLORS[3], kind: 'dot' },
+            { label: (en ? "supergroup A" : 'supergrupo A'), color: SUP_COLORS[0], kind: 'dot' },
+            { label: (en ? "supergroup B" : 'supergrupo B'), color: SUP_COLORS[1], kind: 'dot' },
+            { label: (en ? "supergroup C" : 'supergrupo C'), color: SUP_COLORS[2], kind: 'dot' },
+            { label: (en ? "bridge from A to B" : 'puente de A a B'), color: SUP_COLORS[3], kind: 'dot' },
           ]}
         />
-        <div style={{ ...panelTitle, fontWeight: 500 }}>Dentro de cada supergrupo, la forma (círculo, cuadrado, triángulo) distingue los tres subgrupos.</div>
+        <div style={{ ...panelTitle, fontWeight: 500 }}>{en ? 'Within each supergroup, shape (circle, square, triangle) distinguishes the three subgroups.' : 'Dentro de cada supergrupo, la forma (círculo, cuadrado, triángulo) distingue los tres subgrupos.'}</div>
         <div style={panelTitle}>
-          <RichText text="Lecturas frente a $s$, una marca por optimización terminada (rombos: t-SNE en $s = 0$ y UMAP en $s = 1$)" />
+          <RichText text={en ? "Readouts versus $s$, one mark per completed optimization (diamonds: t-SNE at $s = 0$ and UMAP at $s = 1$)" : "Lecturas frente a $s$, una marca por optimización terminada (rombos: t-SNE en $s = 0$ y UMAP en $s = 1$)"} />
         </div>
-        <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label="Vecinos conservados y correlación de distancias frente al dial" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label={en ? "Neighbors preserved y correlación de distancias frente al dial" : "Vecinos conservados y correlación de distancias frente al dial"} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 0.25, 0.5, 0.75, 1].map((v) => (
             <g key={v}>
               <line x1={padL} x2={cw - padR} y1={ly(v)} y2={ly(v)} stroke="var(--viz-grid)" />

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -53,7 +54,8 @@ const ellipse = (M: M2, lamRef: number): ((t: number) => Vec2) | null => {
 
 const quadForm = (M: M2, u: Vec) => u[0] * (M[0][0] * u[0] + M[0][1] * u[1]) + u[1] * (M[1][0] * u[0] + M[1][1] * u[1]);
 
-function BfgsEllipseLearningInner() {
+function BfgsEllipseLearningInner({ locale }: { locale: Locale }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('quad');
   const [kappa, setKappa] = useState(30);
   const [deg, setDeg] = useState(30);
@@ -138,14 +140,14 @@ function BfgsEllipseLearningInner() {
   let msg = '';
   if (last) {
     tone = 'good';
-    msg = `Terminó en la iteración ${k} con $\\norm{\\nabla f} = ${fnum(S.gn, 2)}$, tras ${S.evals} evaluaciones de $f$ y su gradiente. En ningún momento se calculó, ni se invirtió, el hessiano.${key === 'quad' && lsEff === 'exact' ? ' Con búsqueda exacta en una cuadrática de dimensión 2, $H_2 = A^{-1}$ exactamente: terminación finita.' : ''}`;
+    msg = en ? `Finished at iteration ${k} with $\\norm{\\nabla f} = ${fnum(S.gn, 2)}$, after ${S.evals} evaluations of $f$ and its gradient. The Hessian was never computed or inverted.${key === 'quad' && lsEff === 'exact' ? ' With exact line search on a two-dimensional quadratic, $H_2 = A^{-1}$ exactly: finite termination.' : ''}` : `Terminó en la iteración ${k} con $\\norm{\\nabla f} = ${fnum(S.gn, 2)}$, tras ${S.evals} evaluaciones de $f$ y su gradiente. En ningún momento se calculó, ni se invirtió, el hessiano.${key === 'quad' && lsEff === 'exact' ? ' Con búsqueda exacta en una cuadrática de dimensión 2, $H_2 = A^{-1}$ exactamente: terminación finita.' : ''}`;
   } else if (k === 0) {
-    msg = `Con $H_0 = I$ la dirección de BFGS es la de máxima pendiente (${fnum(angleG ?? 0, 3)}° respecto de Newton en este punto)${h0 === 'scaled' ? '. El escalado $\\gamma I$ se aplicará tras el primer par $(s, y)$' : ''}. La elipse azul es un círculo: no sabe nada de la curvatura.`;
+    msg = en ? `With $H_0 = I$ the BFGS direction is steepest descent (${fnum(angleG ?? 0, 3)}° from Newton at this point)${h0 === 'scaled' ? ' The scaling $\\gamma I$ is applied after the first $(s, y)$ pair' : ''}. The blue ellipse is a circle: it knows nothing about curvature.` : `Con $H_0 = I$ la dirección de BFGS es la de máxima pendiente (${fnum(angleG ?? 0, 3)}° respecto de Newton en este punto)${h0 === 'scaled' ? '. El escalado $\\gamma I$ se aplicará tras el primer par $(s, y)$' : ''}. La elipse azul es un círculo: no sabe nada de la curvatura.`;
   } else if (S.cond !== null && S.cond < 1.05) {
     tone = 'good';
-    msg = `$\\kappa(H_k\\hess f) = ${fnum(S.cond, 3)}$: BFGS ya se comporta como Newton (ángulo ${fnum(angle ?? 0, 2)}°) sin conocer $\\hess f$. Las dos elipses casi coinciden.`;
+    msg = en ? ` $\\kappa(H_k\\hess f) = ${fnum(S.cond, 3)}$: BFGS already behaves like Newton (angle ${fnum(angle ?? 0, 2)}°) without knowing $\\hess f$. The ellipses nearly coincide.` : `$\\kappa(H_k\\hess f) = ${fnum(S.cond, 3)}$: BFGS ya se comporta como Newton (ángulo ${fnum(angle ?? 0, 2)}°) sin conocer $\\hess f$. Las dos elipses casi coinciden.`;
   } else {
-    msg = `Tras ${k} ${k === 1 ? 'par' : 'pares'} $(s, y)$, la elipse azul se ha deformado${pairPt.length ? ': en la dirección del último paso (marcas rojas) coincide con la real, por la ecuación secante' : ''}. El ángulo con Newton baja a ${fnum(angle ?? 0, 2)}°.`;
+    msg = en ? `After ${k} $(s, y)$ ${k === 1 ? 'pair' : 'pairs'}, the blue ellipse has deformed${pairPt.length ? ': in the last-step direction (red marks) it matches the true ellipse, by the secant equation' : ''}. The angle to Newton falls to ${fnum(angle ?? 0, 2)}°.` : `Tras ${k} ${k === 1 ? 'par' : 'pares'} $(s, y)$, la elipse azul se ha deformado${pairPt.length ? ': en la dirección del último paso (marcas rojas) coincide con la real, por la ecuación secante' : ''}. El ángulo con Newton baja a ${fnum(angle ?? 0, 2)}°.`;
   }
 
   const plotH = narrow ? 300 : 340;
@@ -153,27 +155,28 @@ function BfgsEllipseLearningInner() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa ▶ para ver cómo aprende. Arrastra el punto de salida. Con la cuadrática, mueve el número de condición y el giro de los ejes, y compara H₀ = I con la versión escalada."
+      hint={en ? "Press ▶ to see it learn. Drag the starting point. For the quadratic, change the condition number and axis rotation, and compare H₀ = I with the scaled version." : "Pulsa ▶ para ver cómo aprende. Arrastra el punto de salida. Con la cuadrática, mueve el número de condición y el giro de los ejes, y compara H₀ = I con la versión escalada."}
       controls={
         <>
-          <Segmented<Key> label="Función" value={key} onChange={changeKey} options={[{ value: 'quad', label: 'Cuadrática' }, { value: 'rosen', label: 'Rosenbrock' }]} />
-          {key === 'quad' && <Slider label="Número de condición $\kappa$" value={kappa} min={2} max={200} step={1} onChange={setKappa} format={(v) => fnum(v, 3)} color="var(--viz-1)" />}
-          {key === 'quad' && <Slider label="Giro de los ejes (grados)" value={deg} min={0} max={90} step={1} onChange={setDeg} format={(v) => `${v}°`} color="var(--viz-1)" />}
-          {key === 'quad' && <Segmented<Ls> label="Búsqueda lineal" value={ls} onChange={setLs} options={[{ value: 'wolfe', label: 'Wolfe' }, { value: 'exact', label: 'Exacta' }]} />}
-          <Segmented<H0> label="Matriz inicial" value={h0} onChange={setH0} options={[{ value: 'I', label: 'Identidad' }, { value: 'scaled', label: 'Escalada' }]} />
+          <Segmented<Key> label={en ? "Function" : "Función"} value={key} onChange={changeKey} options={[{ value: 'quad', label: en ? 'Quadratic' : 'Cuadrática' }, { value: 'rosen', label: 'Rosenbrock' }]} />
+          {key === 'quad' && <Slider label={en ? "Condition number $\\kappa$" : "Número de condición $\\kappa$"} value={kappa} min={2} max={200} step={1} onChange={setKappa} format={(v) => fnum(v, 3)} color="var(--viz-1)" />}
+          {key === 'quad' && <Slider label={en ? "Axis rotation (degrees)" : "Giro de los ejes (grados)"} value={deg} min={0} max={90} step={1} onChange={setDeg} format={(v) => `${v}°`} color="var(--viz-1)" />}
+          {key === 'quad' && <Segmented<Ls> label={en ? "Line search" : "Búsqueda lineal"} value={ls} onChange={setLs} options={[{ value: 'wolfe', label: 'Wolfe' }, { value: 'exact', label: en ? 'Exact' : 'Exacta' }]} />}
+          <Segmented<H0> label={en ? "Initial matrix" : "Matriz inicial"} value={h0} onChange={setH0} options={[{ value: 'I', label: en ? 'Identity' : 'Identidad' }, { value: 'scaled', label: en ? 'Scaled' : 'Escalada' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $k$" value={`${k} de ${total - 1}`} emphasis />
-          <Readout label="$\kappa(H_k\,\hess f)$" value={S.cond === null ? 'no definido' : fnum(S.cond, 4)} color="var(--viz-1)" />
-          <Readout label="Ángulo BFGS-Newton" value={angle === null ? (angleG === null ? 'n.d.' : `${fnum(angleG, 3)}° (a la de máx. pendiente)`) : `${fnum(angle, 3)}°`} />
+          <Readout label={en ? "Iteration $k$" : "Iteración $k$"} value={`${k} ${en ? 'of' : 'de'} ${total - 1}`} emphasis />
+          <Readout label="$\kappa(H_k\,\hess f)$" value={S.cond === null ? (en ? 'undefined' : 'no definido') : fnum(S.cond, 4)} color="var(--viz-1)" />
+          <Readout label={en ? "BFGS–Newton angle" : "Ángulo BFGS-Newton"} value={angle === null ? (angleG === null ? 'n.d.' : `${fnum(angleG, 3)}° ${en ? '(to steepest descent)' : '(a la de máx. pendiente)'}`) : `${fnum(angle, 3)}°`} />
           <Readout label="$f(\vb{x}_k)$" value={fnum(S.f)} />
           <Readout label="$\norm{\nabla f(\vb{x}_k)}$" value={fnum(S.gn)} />
-          <Readout label="Evaluaciones acumuladas" value={String(S.evals)} />
-          {S.dB && <Readout label="Paso $\alpha_k$ y $s_k^\top y_k$" value={`${fnum(S.alpha, 3)} y ${fnum(S.sy, 3)}`} />}
+          <Readout label={en ? "Cumulative evaluations" : "Evaluaciones acumuladas"} value={String(S.evals)} />
+          {S.dB && <Readout label={en ? "Step $\\alpha_k$ and $s_k^\\top y_k$" : "Paso $\\alpha_k$ y $s_k^\\top y_k$"} value={`${fnum(S.alpha, 3)} ${en ? 'and' : 'y'} ${fnum(S.sy, 3)}`} />}
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -183,9 +186,9 @@ function BfgsEllipseLearningInner() {
       <div style={{ display: 'grid', gridTemplateColumns: cols, gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-            <RichText text="El problema: iterados y direcciones" />
+            <RichText text={en ? "The problem: iterates and directions" : "El problema: iterados y direcciones"} />
           </div>
-          <Plot x={win.x} y={win.y} height={plotH} grid="major" onClick={(p) => setStart(inWin(p))} ariaLabel="Curvas de nivel, trayectoria de BFGS y direcciones de máxima pendiente, BFGS y Newton">
+          <Plot x={win.x} y={win.y} height={plotH} grid="major" onClick={(p) => setStart(inWin(p))} ariaLabel={en ? "Contours, BFGS path and steepest descent, BFGS and Newton directions" : "Curvas de nivel, trayectoria de BFGS y direcciones de máxima pendiente, BFGS y Newton"}>
             <Contours f={(a, b) => prob.f([a, b])} levels={levels} color="var(--ink-3)" width={1.1} />
             <PointMark at={key === 'quad' ? [0, 0] : [1, 1]} color="var(--ink-2)" r={4} hollow />
             <Curve points={path} color="var(--viz-8)" width={2} />
@@ -197,14 +200,14 @@ function BfgsEllipseLearningInner() {
             {S.dB && <Arrow from={xk} to={tip(S.dB)} color="var(--viz-2)" width={3} />}
             {nextX && <PointMark at={nextX} color="var(--viz-8)" r={3.5} hollow />}
             <PointMark at={xk} color="var(--viz-8)" r={5.5} />
-            <Draggable value={start} onChange={(p) => setStart(inWin(p))} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name="punto de partida" />
+            <Draggable value={start} onChange={(p) => setStart(inWin(p))} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name={en ? "starting point" : "punto de partida"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-            <RichText text="Lo que aprende: elipse real frente a elipse de $B_k = H_k^{-1}$" />
+            <RichText text={en ? "What it learns: true ellipse versus ellipse of $B_k = H_k^{-1}$" : "Lo que aprende: elipse real frente a elipse de $B_k = H_k^{-1}$"} />
           </div>
-          <Plot x={[-1.45, 1.45]} y={[-1.15, 1.15]} height={plotH} grid="major" ariaLabel="Elipse del hessiano real frente a la elipse de la aproximación de BFGS">
+          <Plot x={[-1.45, 1.45]} y={[-1.15, 1.15]} height={plotH} grid="major" ariaLabel={en ? "True Hessian ellipse versus BFGS approximation ellipse" : "Elipse del hessiano real frente a la elipse de la aproximación de BFGS"}>
             {ellTrue && <Parametric f={ellTrue} color="var(--ink-2)" width={3} closed />}
             {ellB && <Parametric f={ellB} color="var(--viz-1)" width={2.6} closed />}
             {pairPt.map((p, i) => (
@@ -216,31 +219,31 @@ function BfgsEllipseLearningInner() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'máxima pendiente $-\\nabla f$', color: 'var(--viz-3)', kind: 'arrow' },
-            { label: 'dirección de BFGS $-H_k\\nabla f$', color: 'var(--viz-2)', kind: 'arrow' },
-            { label: 'dirección de Newton', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'iterados', color: 'var(--viz-8)', kind: 'line' },
-            { label: 'elipse del hessiano real', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'elipse de $B_k$', color: 'var(--viz-1)', kind: 'line' },
-            ...(pairPt.length ? [{ label: 'dirección de $s_{k-1}$ (secante)', color: 'var(--viz-8)', kind: 'dot' as const }] : []),
+            { label: en ? 'steepest descent $-\\nabla f$' : 'máxima pendiente $-\\nabla f$', color: 'var(--viz-3)', kind: 'arrow' },
+            { label: en ? 'BFGS direction $-H_k\\nabla f$' : 'dirección de BFGS $-H_k\\nabla f$', color: 'var(--viz-2)', kind: 'arrow' },
+            { label: en ? 'Newton direction' : 'dirección de Newton', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'iterates' : 'iterados', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'true Hessian ellipse' : 'elipse del hessiano real', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? '$B_k$ ellipse' : 'elipse de $B_k$', color: 'var(--viz-1)', kind: 'line' },
+            ...(pairPt.length ? [{ label: en ? '$s_{k-1}$ direction (secant)' : 'dirección de $s_{k-1}$ (secante)', color: 'var(--viz-8)', kind: 'dot' as const }] : []),
           ]}
         />
       </div>
       <div style={{ marginTop: '0.5rem' }}>
-        <Player stepper={stepper} label={(i) => `iteración ${i}`} />
+        <Player locale={locale} stepper={stepper} label={(i) => `${en ? 'iteration' : 'iteración'} ${i}`} />
       </div>
       <div style={{ marginTop: '0.6rem' }}>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-          <RichText text="Norma del gradiente por iteración, BFGS frente a descenso por gradiente (misma búsqueda de Wolfe)" />
+          <RichText text={en ? "Gradient norm by iteration, BFGS versus gradient descent (same Wolfe search)" : "Norma del gradiente por iteración, BFGS frente a descenso por gradiente (misma búsqueda de Wolfe)"} />
         </div>
         <LineChart
           height={narrow ? 200 : 210}
           marker={k}
-          x={{ label: 'iteración', domain: [0, xmax], format: (v) => String(Math.round(v)), ticks: 6 }}
+          x={{ label: en ? 'iteration' : 'iteración', domain: [0, xmax], format: (v) => String(Math.round(v)), ticks: 6 }}
           y={{ label: '‖∇f‖', log: true, format: expFmt, domain: [1e-13, Math.max(10, ...run.map((q) => q.gn), ...gd) * 3] }}
           series={[
             { name: 'BFGS', color: 'var(--viz-2)', points: run.map((q, i) => [i, clampG(q.gn)] as [number, number]) },
-            { name: 'Descenso por gradiente', color: 'var(--ink-3)', points: gd.slice(0, xmax + 1).map((v, i) => [i, clampG(v)] as [number, number]), dashed: true },
+            { name: en ? 'Gradient descent' : 'Descenso por gradiente', color: 'var(--ink-3)', points: gd.slice(0, xmax + 1).map((v, i) => [i, clampG(v)] as [number, number]), dashed: true },
           ]}
         />
       </div>
@@ -248,10 +251,10 @@ function BfgsEllipseLearningInner() {
   );
 }
 
-export default function BfgsEllipseLearning() {
+export default function BfgsEllipseLearning({ locale = 'es' }: { locale?: Locale }) {
   return (
     <ClientOnly minHeight={900}>
-      <BfgsEllipseLearningInner />
+      <BfgsEllipseLearningInner locale={locale} />
     </ClientOnly>
   );
 }

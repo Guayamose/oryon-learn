@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import { Widget, Plot, Curve, Segmented, Slider, Readout, Legend, num, type Vec2 } from '@/widgets/kit';
 import { call, delta, rng } from './math';
@@ -21,15 +22,16 @@ function experiment(n:number,market:Market,cost:number){
   const bins=Array(60).fill(0),width=.5;let excluded=0;for(const v of values){const i=Math.floor((v+15)/width);if(i>=0&&i<60)bins[i]++;else excluded++;}
   return {mean,sd,rmse:Math.sqrt(values.reduce((a,b)=>a+b*b,0)/count),excluded,curve:bins.map((x,i)=>[-15+(i+.5)*width,x/(count*width)] as Vec2)};
 }
-export default function HedgeDistribution(){
+export default function HedgeDistribution({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [market,setMarket]=useState<Market>('normal'),[bp,setBp]=useState(0);
   const [d,setD]=useState<ReturnType<typeof experiment>[]|null>(null);
   useEffect(()=>{setD(null);const timer=setTimeout(()=>setD([252,52,12].map(n=>experiment(n,market,bp/10000))),0);return ()=>clearTimeout(timer);},[market,bp]);
   const max=Math.max(.1,...(d??[]).flatMap(x=>x.curve.map(p=>p[1])));
-  return <Widget layout="bottom" hint="10 000 trayectorias por frecuencia, semillas fijas; se excluyen de la gráfica valores fuera de [−15,15], no de las estadísticas. Coste por operación, incluida apertura y cierre." onReset={()=>{setMarket('normal');setBp(0);}}
-    controls={<><Segmented label="Innovaciones" value={market} onChange={setMarket} options={[{value:'normal',label:'Normal'},{value:'jump',label:'Saltos'},{value:'student',label:'Student t₅'}]}/><Slider label="Coste por operación (pb)" value={bp} min={0} max={20} step={5} onChange={setBp}/></>}
-    readouts={d?<><Readout label="Diaria: media / desviación" value={`${num(d[0].mean,2)} / ${num(d[0].sd,2)}`}/><Readout label="Semanal: media / desviación" value={`${num(d[1].mean,2)} / ${num(d[1].sd,2)}`}/><Readout label="Mensual: media / desviación" value={`${num(d[2].mean,2)} / ${num(d[2].sd,2)}`}/><Readout label="RMSE diario / semanal / mensual" value={d.map(x=>num(x.rmse,2)).join(' / ')}/><Readout label="Fuera de gráfica (diaria/semanal/mensual)" value={d.map(x=>x.excluded).join(' / ')}/></>:<Readout label="Simulación" value="Calculando 30 000 trayectorias"/>}>
-    <Legend items={[{label:'Diaria: 252',color:'var(--viz-1)',kind:'line'},{label:'Semanal: 52',color:'var(--viz-2)',kind:'line'},{label:'Mensual: 12',color:'var(--viz-5)',kind:'line'}]}/>
-    <Plot x={[-20,16]} y={[-.03,1.2*max]} equal={false} height={280} xLabel="P&L de call vendida" yLabel="Densidad" ariaLabel="Distribución de error de cobertura">{d?.map((series,i)=><Curve key={i} points={series.curve} color={['var(--viz-1)','var(--viz-2)','var(--viz-5)'][i]} width={2}/>)}</Plot>
+  return <Widget locale={locale} layout="bottom" hint={en ? "Uses 10,000 paths per frequency with fixed seeds. Values outside [−15,15] still count in the statistics and are omitted from the chart. Trading costs apply to each trade, including opening and closing." : "10 000 trayectorias por frecuencia, semillas fijas; se excluyen de la gráfica valores fuera de [−15,15], no de las estadísticas. Coste por operación, incluida apertura y cierre."} onReset={()=>{setMarket('normal');setBp(0);}}
+    controls={<><Segmented label={en ? "Innovations" : "Innovaciones"} value={market} onChange={setMarket} options={[{value:'normal',label:'Normal'},{value:'jump',label:(en ? "Jumps" : "Saltos")},{value:'student',label:'Student t₅'}]}/><Slider label={en ? "Trading cost per trade (bp)" : "Coste por operación (pb)"} value={bp} min={0} max={20} step={5} onChange={setBp}/></>}
+    readouts={d?<><Readout label={en ? "Daily: mean / standard deviation" : "Diaria: media / desviación"} value={`${num(d[0].mean,2)} / ${num(d[0].sd,2)}`}/><Readout label={en ? "Weekly: mean / standard deviation" : "Semanal: media / desviación"} value={`${num(d[1].mean,2)} / ${num(d[1].sd,2)}`}/><Readout label={en ? "Monthly: mean / standard deviation" : "Mensual: media / desviación"} value={`${num(d[2].mean,2)} / ${num(d[2].sd,2)}`}/><Readout label={en ? "RMSE daily / weekly / monthly" : "RMSE diario / semanal / mensual"} value={d.map(x=>num(x.rmse,2)).join(' / ')}/><Readout label={en ? "Outside chart (daily / weekly / monthly)" : "Fuera de gráfica (diaria/semanal/mensual)"} value={d.map(x=>x.excluded).join(' / ')}/></>:<Readout label={en ? "Simulation" : "Simulación"} value={en ? "Calculating 30,000 paths" : "Calculando 30 000 trayectorias"}/>}>
+    <Legend items={[{label:(en ? "Daily: 252" : "Diaria: 252"),color:'var(--viz-1)',kind:'line'},{label:(en ? "Weekly: 52" : "Semanal: 52"),color:'var(--viz-2)',kind:'line'},{label:(en ? "Monthly: 12" : "Mensual: 12"),color:'var(--viz-5)',kind:'line'}]}/>
+    <Plot x={[-20,16]} y={[-.03,1.2*max]} equal={false} height={280} xLabel={en ? "Short-call P&L" : "P&L de call vendida"} yLabel={en ? "Density" : "Densidad"} ariaLabel={en ? "Hedging-error distribution" : "Distribución de error de cobertura"}>{d?.map((series,i)=><Curve key={i} points={series.curve} color={['var(--viz-1)','var(--viz-2)','var(--viz-5)'][i]} width={2}/>)}</Plot>
   </Widget>;
 }

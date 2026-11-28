@@ -15,7 +15,8 @@ import { fitAB } from './umapMath';
 
 type View = 'curve' | 'force';
 
-export default function LowDimCurve() {
+export default function LowDimCurve({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [md, setMd] = useState(0.1);
   const [spread, setSpread] = useState(1);
@@ -43,42 +44,42 @@ export default function LowDimCurve() {
         setView('curve');
         setMu(0.3);
       }}
-      hint="Mueve min_dist y mira cómo se aplana la curva cerca de 0. En «Fuerzas», cambia μ y sigue el punto de equilibrio."
+      hint={en ? "Adjust min_dist and see the curve flatten near 0. In “Forces”, change μ and follow the equilibrium point." : "Mueve min_dist y mira cómo se aplana la curva cerca de 0. En «Fuerzas», cambia μ y sigue el punto de equilibrio."}
       controls={
         <>
           <Segmented
-            label="Vista"
+            label={en ? "View" : "Vista"}
             value={view}
             options={[
-              { value: 'curve', label: 'Curva' },
-              { value: 'force', label: 'Fuerzas de un par' },
+              { value: 'curve', label: (en ? 'Curve' : 'Curva') },
+              { value: 'force', label: (en ? 'Pair forces' : 'Fuerzas de un par') },
             ]}
             onChange={setView}
           />
           <Slider label="min_dist" value={md} min={0} max={1} step={0.01} onChange={setMd} format={(v) => num(v, 2)} />
           <Slider label="spread" value={spread} min={0.5} max={3} step={0.05} onChange={setSpread} format={(v) => num(v, 2)} />
-          {view === 'force' && <Slider label="Peso $\mu$ del par" value={mu} min={0.02} max={0.98} step={0.01} onChange={setMu} format={(v) => num(v, 2)} />}
+          {view === 'force' && <Slider label={en ? "Pair weight $\\mu$" : "Peso $\\mu$ del par"} value={mu} min={0.02} max={0.98} step={0.01} onChange={setMu} format={(v) => num(v, 2)} />}
         </>
       }
       readouts={
         <>
           <Readout label="$a$" value={num(a, 3)} />
           <Readout label="$b$" value={num(b, 3)} />
-          <Readout label="Distancia con $\Phi = 1/2$" value={num(dHalf, 3)} />
-          {view === 'force' && <Readout label="Equilibrio $t^*$ con $\Phi(t^*) = \mu$" value={num(dStar, 3)} emphasis />}
+          <Readout label={en ? "Distance with $\\Phi = 1/2$" : "Distancia con $\\Phi = 1/2$"} value={num(dHalf, 3)} />
+          {view === 'force' && <Readout label={en ? "Equilibrium $t^*$ con $\\Phi(t^*) = \\mu$" : "Equilibrio $t^*$ con $\\Phi(t^*) = \\mu$"} value={num(dStar, 3)} emphasis />}
           <Callout tone="info">
             <RichText
               text={
                 view === 'curve'
-                  ? 'Con min_dist = 0.1 y spread = 1 sale $a \\approx 1.577$, $b \\approx 0.895$, los valores por defecto de umap-learn. Con $a = b = 1$ la curva es el núcleo de Cauchy de t-SNE (naranja). min_dist no toca el grafo de alta dimensión: solo decide cuánto se pueden apretar en el plano los puntos muy conectados.'
-                  : 'La atracción crece con la distancia y la repulsión estalla cerca de 0 (salvo por $\\varepsilon$). Se cortan justo donde $\\Phi(t) = \\mu$: la pérdida nominal, par a par, pide reproducir el peso. Sube μ a 0.9 y luego sube min_dist: el equilibrio se aleja de 0.'
+                  ? (en ? 'With min_dist = 0.1 and spread = 1 we obtain $a \\approx 1.577$, $b \\approx 0.895$, umap-learn defaults. With $a = b = 1$ the curve is the t-SNE Cauchy kernel (orange). min_dist does not change the high-dimensional graph: it controls how tightly connected points can pack in the plane.' : 'Con min_dist = 0.1 y spread = 1 sale $a \\approx 1.577$, $b \\approx 0.895$, los valores por defecto de umap-learn. Con $a = b = 1$ la curva es el núcleo de Cauchy de t-SNE (naranja). min_dist no toca el grafo de alta dimensión: solo decide cuánto se pueden apretar en el plano los puntos muy conectados.')
+                  : (en ? 'Attraction grows with distance and repulsion explodes near 0 (except for $\\varepsilon$). They cross at $\\Phi(t) = \\mu$: nominal pairwise loss reproduces the weight. Increase μ to 0.9 and then min_dist: equilibrium moves away from 0.' : 'La atracción crece con la distancia y la repulsión estalla cerca de 0 (salvo por $\\varepsilon$). Se cortan justo donde $\\Phi(t) = \\mu$: la pérdida nominal, par a par, pide reproducir el peso. Sube μ a 0.9 y luego sube min_dist: el equilibrio se aleja de 0.')
               }
             />
           </Callout>
         </>
       }
     >
-      <Plot x={[0, xMax]} y={[0, fMax]} equal={false} height={H} grid ticks margin={{ left: 40, bottom: 34, right: 10, top: 10 }} ariaLabel={view === 'curve' ? 'Curva objetivo y curva ajustada' : 'Fuerzas de atracción y repulsión de un par'}>
+      <Plot x={[0, xMax]} y={[0, fMax]} equal={false} height={H} grid ticks margin={{ left: 40, bottom: 34, right: 10, top: 10 }} ariaLabel={view === 'curve' ? (en ? 'Target and fitted curves' : 'Curva objetivo y curva ajustada') : (en ? 'Attractive and repulsive forces of a pair' : 'Fuerzas de atracción y repulsión de un par')}>
         {view === 'curve' ? (
           <>
             <FunctionGraph f={psi} color="var(--ink-2)" width={2} dashed samples={600} />
@@ -97,20 +98,20 @@ export default function LowDimCurve() {
         )}
       </Plot>
       <div style={{ fontSize: '0.75rem', color: 'var(--ink-3)', textAlign: 'right', margin: '0 0.4rem 0.2rem 0' }}>
-        <RichText text="Eje horizontal: distancia $t$ entre dos puntos del plano" />
+        <RichText text={en ? "Horizontal axis: distance $t$ between two points in the plane" : "Eje horizontal: distancia $t$ entre dos puntos del plano"} />
       </div>
       <Legend
         items={
           view === 'curve'
             ? [
-                { label: 'objetivo $\\psi(t)$', color: 'var(--ink-2)', kind: 'dash' },
-                { label: 'ajuste $\\Phi(t) = 1/(1 + a t^{2b})$', color: 'var(--viz-1)' },
+                { label: (en ? 'target $\\psi(t)$' : 'objetivo $\\psi(t)$'), color: 'var(--ink-2)', kind: 'dash' },
+                { label: (en ? 'fit $\\Phi(t) = 1/(1 + a t^{2b})$' : 'ajuste $\\Phi(t) = 1/(1 + a t^{2b})$'), color: 'var(--viz-1)' },
                 { label: 't-SNE: $1/(1 + t^2)$', color: 'var(--viz-2)' },
               ]
             : [
-                { label: 'atracción $\\mu\\,\\lvert\\partial_t(-\\log\\Phi)\\rvert$', color: 'var(--viz-3)' },
-                { label: 'repulsión $(1 - \\mu)\\,\\lvert\\partial_t(-\\log(1 - \\Phi))\\rvert$', color: 'var(--viz-8)' },
-                { label: 'equilibrio $\\Phi(t^*) = \\mu$', color: 'var(--accent)', kind: 'dot' },
+                { label: (en ? 'attraction $\\mu\\,\\lvert\\partial_t(-\\log\\Phi)\\rvert$' : 'atracción $\\mu\\,\\lvert\\partial_t(-\\log\\Phi)\\rvert$'), color: 'var(--viz-3)' },
+                { label: (en ? 'repulsion $(1 - \\mu)\\,\\lvert\\partial_t(-\\log(1 - \\Phi))\\rvert$' : 'repulsión $(1 - \\mu)\\,\\lvert\\partial_t(-\\log(1 - \\Phi))\\rvert$'), color: 'var(--viz-8)' },
+                { label: (en ? 'equilibrium $\\Phi(t^*) = \\mu$' : 'equilibrio $\\Phi(t^*) = \\mu$'), color: 'var(--accent)', kind: 'dot' },
               ]
         }
       />

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, LineChart, Player, Readout, Toggle, Widget, num, rng, useStepper, type Series } from '@/widgets/kit';
 
@@ -118,7 +120,8 @@ function ordered(snapshot: Snapshot, reorder: boolean): Snapshot {
   };
 }
 
-export default function EmLabelSwitching() {
+export default function EmLabelSwitching({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [seed, setSeed] = useState(INITIAL_SEED);
   const [reorder, setReorder] = useState(false);
   const stepper = useStepper(STEPS + 1, { interval: 250 });
@@ -127,34 +130,34 @@ export default function EmLabelSwitching() {
   const step = stepper.step;
   const best = runs.reduce((winner, run, i) => run[step].ll > runs[winner][step].ll ? i : winner, 0);
   const minDelta = Math.min(...runs.flatMap((run) => run.slice(1).map((value, i) => value.ll - run[i].ll)));
-  const curves: Series[] = runs.map((run, i) => ({ name: RUN_NAMES[i], color: COLORS[i], dashed: i === 1, points: run.map((value, iteration) => [iteration, value.ll]) }));
+  const curves: Series[] = runs.map((run, i) => ({ name: tr(RUN_NAMES[i]), color: COLORS[i], dashed: i === 1, points: run.map((value, iteration) => [iteration, value.ll]) }));
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' };
-  return <Widget layout="bottom" hint="Reproduce EM, compara los cuatro inicios y ordena las etiquetas por media." onReset={() => { setSeed(INITIAL_SEED); setReorder(false); stepper.reset(); }} controls={<>
-    <Toggle label="Ordenar etiquetas por media" checked={reorder} onChange={setReorder} />
-    <Button onClick={() => { setSeed((previous) => previous + 1); stepper.reset(); }}>Nueva muestra</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Reproduce EM, compara los cuatro inicios y ordena las etiquetas por media.")} onReset={() => { setSeed(INITIAL_SEED); setReorder(false); stepper.reset(); }} controls={<>
+    <Toggle label={tr("Ordenar etiquetas por media")} checked={reorder} onChange={setReorder} />
+    <Button onClick={() => { setSeed((previous) => previous + 1); stepper.reset(); }}>{""}{tr("Nueva muestra")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Iteración" value={`${step} / ${STEPS}`} />
-    <Readout label="Mejor entre estos inicios" value={RUN_NAMES[best]} />
-    <Readout label="Log-verosimilitud mejor" value={num(runs[best][step].ll, 2)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Iteración")} value={`${step} / ${STEPS}`} />
+    <Readout label={tr("Mejor entre estos inicios")} value={tr(RUN_NAMES[best])} />
+    <Readout label={tr("Log-verosimilitud mejor")} value={num(runs[best][step].ll, 2)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={paragraph}>Cuatro ajustes de un mismo HMM sobre las mismas {N} observaciones. Las curvas de A y A permutado coinciden porque solo intercambian nombres de estados.</p>
-    <LineChart series={curves} x={{ label: 'iteración EM' }} marker={step} height={230} hover={false} endDots={false} />
-    <Player stepper={stepper} label={(current) => `iteración ${current} / ${STEPS}`} />
+    <p style={paragraph}>{""}{tr("Cuatro ajustes de un mismo HMM sobre las mismas")}{" "}{N} {""}{tr("observaciones. Las curvas de A y A permutado coinciden porque solo intercambian nombres de estados.")}{""}</p>
+    <LineChart series={curves} x={{ label: tr("iteración EM") }} marker={step} height={230} hover={false} endDots={false} />
+    <Player locale={locale} stepper={stepper} label={(current) => `${en ? "iteration" : "iteración"} ${current} / ${STEPS}`} />
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.6rem', margin: '0.8rem 0.3rem' }}>
       {runs.map((run, i) => {
         const current = ordered(run[step], reorder); const m = current.model;
-        return <section key={RUN_NAMES[i]} style={{ border: '1px solid var(--line)', borderRadius: '0.35rem', padding: '0.5rem 0.6rem', minWidth: 0 }} aria-label={RUN_NAMES[i]}>
-          <div style={{ color: COLORS[i], fontWeight: 700, fontSize: 'var(--text-sm)' }}>{RUN_NAMES[i]} · log L = {num(current.ll, 2)}</div>
-          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Medias: {num(m.mu[0], 3)}, {num(m.mu[1], 3)} · σ: {num(m.sigma[0], 3)}, {num(m.sigma[1], 3)}</div>
-          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Ocupación esperada: {num(current.occupancy[0], 2)}, {num(current.occupancy[1], 2)} de {N}</div>
+        return <section key={RUN_NAMES[i]} style={{ border: '1px solid var(--line)', borderRadius: '0.35rem', padding: '0.5rem 0.6rem', minWidth: 0 }} aria-label={tr(RUN_NAMES[i])}>
+          <div style={{ color: COLORS[i], fontWeight: 700, fontSize: 'var(--text-sm)' }}>{tr(RUN_NAMES[i])} · log L = {num(current.ll, 2)}</div>
+          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Medias:")}{" "}{num(m.mu[0], 3)}, {num(m.mu[1], 3)} · σ: {num(m.sigma[0], 3)}, {num(m.sigma[1], 3)}</div>
+          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Ocupación esperada:")}{" "}{num(current.occupancy[0], 2)}, {num(current.occupancy[1], 2)} {en ? 'of' : 'de'} {N}</div>
           <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>π: ({num(m.pi[0], 3)}, {num(m.pi[1], 3)}) · P: [{num(m.transition[0][0], 3)}, {num(m.transition[0][1], 3)}; {num(m.transition[1][0], 3)}, {num(m.transition[1][1], 3)}]</div>
         </section>;
       })}
     </div>
-    <p style={paragraph}>La ocupación esperada es la suma de probabilidades suavizadas de cada estado; no es un conteo entero. Una ocupación cercana a cero o una σ en el mínimo señala una solución degenerada o débilmente identificada. El inicio simétrico puede permanecer en una solución sin separación; el extremo empieza con una media en el máximo observado. Los valores de los paneles están redondeados: una probabilidad mostrada como 0,000 puede ser positiva.</p>
-    <p style={paragraph}>El ajuste maximiza la verosimilitud de un HMM gaussiano con medias, varianzas, distribución inicial y transiciones libres. Se limita cada probabilidad a [{MIN_PROBABILITY}, 1 − {MIN_PROBABILITY}] y cada σ a ser al menos {MIN_SIGMA}; estas restricciones hacen explícita la frontera y evitan una varianza cero. La mayor caída entre iteraciones calculadas es {num(Math.max(0, -minDelta), 8)}: diferencias diminutas pueden deberse al redondeo numérico.</p>
-    <p style={paragraph}>Ordenar medias permuta también las probabilidades iniciales, las filas y columnas de P y las ocupaciones: es una convención de nombres, no una mejora del ajuste. El mejor de estos cuatro inicios no demuestra ser un máximo global; un punto fijo simétrico tampoco demuestra por sí mismo que sea un máximo local.</p>
-    <p style={paragraph}>La serie se genera con P = [0,95, 0,05; 0,08, 0,92], distribución inicial (2/3, 1/3), medias (−1, 1) y desviaciones (0,6, 0,6), mediante una semilla reproducible. Forward y backward se calculan en logaritmos; la actualización usa recuentos esperados del suavizador. Repetir con otra muestra puede producir resultados distintos.</p>
+    <p style={paragraph}>{""}{tr("La ocupación esperada es la suma de probabilidades suavizadas de cada estado; no es un conteo entero. Una ocupación cercana a cero o una σ en el mínimo señala una solución degenerada o débilmente identificada. El inicio simétrico puede permanecer en una solución sin separación; el extremo empieza con una media en el máximo observado. Los valores de los paneles están redondeados: una probabilidad mostrada como 0,000 puede ser positiva.")}{""}</p>
+    <p style={paragraph}>{""}{tr("El ajuste maximiza la verosimilitud de un HMM gaussiano con medias, varianzas, distribución inicial y transiciones libres. Se limita cada probabilidad a [")}{""}{MIN_PROBABILITY}, 1 − {MIN_PROBABILITY}{""}{tr("] y cada σ a ser al menos")}{" "}{MIN_SIGMA}{""}{tr("; estas restricciones hacen explícita la frontera y evitan una varianza cero. La mayor caída entre iteraciones calculadas es")}{" "}{num(Math.max(0, -minDelta), 8)}{""}{tr(": diferencias diminutas pueden deberse al redondeo numérico.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Ordenar medias permuta también las probabilidades iniciales, las filas y columnas de P y las ocupaciones: es una convención de nombres, no una mejora del ajuste. El mejor de estos cuatro inicios no demuestra ser un máximo global; un punto fijo simétrico tampoco demuestra por sí mismo que sea un máximo local.")}{""}</p>
+    <p style={paragraph}>{""}{tr("La serie se genera con P = [0,95, 0,05; 0,08, 0,92], distribución inicial (2/3, 1/3), medias (−1, 1) y desviaciones (0,6, 0,6), mediante una semilla reproducible. Forward y backward se calculan en logaritmos; la actualización usa recuentos esperados del suavizador. Repetir con otra muestra puede producir resultados distintos.")}{""}</p>
   </Widget>;
 }

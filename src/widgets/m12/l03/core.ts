@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 /*
   Motor numérico de los interactivos de m12-l03 (clustering jerárquico). Sin dependencias.
   Todo se calcula aquí, en el navegador, y se puede comprobar contra scipy.cluster.hierarchy:
@@ -34,6 +35,14 @@ export function euclid(pts: Pt[]): Float64Array {
   }
   return D;
 }
+
+export const ENGLISH_METHOD_LABEL: Record<Method, string> = {
+  single: 'Single',
+  complete: 'Complete',
+  average: 'Average',
+  ward: 'Ward',
+  centroid: 'Centroid',
+};
 
 export const METHOD_LABEL: Record<Method, string> = {
   single: 'Simple',
@@ -280,4 +289,8 @@ export function purity(labels: number[], truth: number[], use: boolean[]): numbe
 }
 
 /** Nombre del enlace dentro de una frase («el enlace simple», «el enlace de Ward»). */
-export const methodName = (m: Method): string => (m === 'ward' ? 'de Ward' : METHOD_LABEL[m].toLowerCase());
+export const methodName = (m: Method, locale: Locale = 'es'): string => {
+  if (m === 'ward') return locale === 'en' ? 'Ward' : 'de Ward';
+  const labels = locale === 'en' ? ENGLISH_METHOD_LABEL : METHOD_LABEL;
+  return labels[m].toLowerCase();
+};

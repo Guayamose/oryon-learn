@@ -58,7 +58,8 @@ function Segments({ pts, color, opacity }: { pts: Float32Array; color: string; o
 
 const ramp = (u: number) => `color-mix(in srgb, var(--viz-5) ${Math.round(u * 100)}%, var(--viz-1))`;
 
-export default function SwissRollIsomap() {
+export default function SwissRollIsomap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [k, setK] = useState(10);
   const [sB, setSB] = useState(60);
   const [hole, setHole] = useState(false);
@@ -159,6 +160,8 @@ export default function SwissRollIsomap() {
             ? 'El grafo no tiene atajos y la recta de la hoja entre $A$ y $B$ no cruza el hueco, así que el camino mínimo la sigue. Lleva $B$ al otro lado del agujero ($s$ mayor que 60) y compara.'
           : `Sin atajos, el camino mínimo del grafo (aguamarina) sigue la hoja y su longitud, ${num(stats.geo, 1)}, se acerca a la distancia real sobre ella, ${num(dSheet, 1)}. La recta del espacio, ${num(dEuc, 1)}, atraviesa varias capas.`;
 
+  const msgEn = stats.ncomp > 1 ? 'With k = ' + kk + ', the graph splits into ' + stats.ncomp + ' components and Isomap embeds only the largest (dropping ' + f.dropped + ' points).' : nb > 0 ? 'There are ' + nb + ' red bridge edges crossing between layers. Shortest paths use them as shortcuts, shortening estimated geodesics and damaging the unrolling (correlation ' + num(stats.corrTruth, 3) + ' with the true sheet).' : crosses ? 'There are no shortcuts, but the domain is nonconvex: the sheet line from A to B crosses the hole, so the shortest path goes around it and the geodesic is ' + num(ratioErr, 2) + ' times as long. In general no planar configuration preserves all these distances, and Isomap distorts the map around the hole.' : hole ? 'There are no shortcuts and the sheet line from A to B avoids the hole, so the shortest path follows it. Move B across the hole (s greater than 60) and compare.' : 'Without shortcuts, the shortest graph path follows the sheet and its length, ' + num(stats.geo, 1) + ', approaches the true sheet distance, ' + num(dSheet, 1) + '. The straight spatial line, ' + num(dEuc, 1) + ', crosses several layers.';
+
   return (
     <Widget
       onReset={() => {
@@ -168,35 +171,35 @@ export default function SwissRollIsomap() {
         setEdges(true);
         setTruth(false);
       }}
-      hint="Gira la escena arrastrando. Mueve $B$ para comparar la recta con la geodésica y sube $k$ hasta que aparezcan aristas rojas."
+      hint={en ? "Drag to rotate the scene. Move $B$ to compare straight-line and geodesic distances; increase $k$ until red edges appear." : "Gira la escena arrastrando. Mueve $B$ para comparar la recta con la geodésica y sube $k$ hasta que aparezcan aristas rojas."}
       controls={
         <>
-          <Slider label="Vecinos $k$ del grafo" value={k} min={4} max={30} step={1} onChange={setK} color="var(--viz-1)" format={(v) => String(v)} />
-          <Slider label="Posición de $B$ sobre la hoja (longitud de arco $s$)" value={sB} min={8} max={86} step={1} onChange={setSB} color="var(--viz-3)" format={(v) => String(v)} />
-          <Toggle label="Agujero en la hoja (dominio no convexo)" checked={hole} onChange={setHole} />
-          <Toggle label="Dibujar el grafo de vecinos" checked={edges} onChange={setEdges} />
-          <Toggle label="Superponer la hoja real desenrollada" checked={truth} onChange={setTruth} />
+          <Slider label={en ? "Graph neighbors $k$" : "Vecinos $k$ del grafo"} value={k} min={4} max={30} step={1} onChange={setK} color="var(--viz-1)" format={(v) => String(v)} />
+          <Slider label={en ? "Position of $B$ on the sheet (arc length $s$)" : "Posición de $B$ sobre la hoja (longitud de arco $s$)"} value={sB} min={8} max={86} step={1} onChange={setSB} color="var(--viz-3)" format={(v) => String(v)} />
+          <Toggle label={en ? "Hole in the sheet (nonconvex domain)" : "Agujero en la hoja (dominio no convexo)"} checked={hole} onChange={setHole} />
+          <Toggle label={en ? "Draw neighbor graph" : "Dibujar el grafo de vecinos"} checked={edges} onChange={setEdges} />
+          <Toggle label={en ? "Overlay the true unrolled sheet" : "Superponer la hoja real desenrollada"} checked={truth} onChange={setTruth} />
         </>
       }
       readouts={
         <>
-          <Readout label="Recta $\lVert A - B\rVert$ en $\R^3$" value={num(dEuc, 1)} />
-          <Readout label="Geodésica del grafo" value={num(stats.geo, 1)} emphasis />
-          <Readout label="Distancia real sobre la hoja" value={num(dSheet, 1)} />
-          <Readout label="Aristas puente · componentes" value={`${nb} · ${stats.ncomp}`} color={nb > 0 ? 'var(--viz-8)' : undefined} />
-          <Readout label="Correlación de distancias con la hoja" value={num(stats.corrTruth, 4)} />
-          <Readout label="Varianza residual $1 - R^2$ frente a la geodésica" value={num(1 - stats.corrGraph ** 2, 4)} />
+          <Readout label={en ? "Straight line $\\lVert A - B\\rVert$ en $\\R^3$" : "Recta $\\lVert A - B\\rVert$ en $\\R^3$"} value={num(dEuc, 1)} />
+          <Readout label={en ? "Graph geodesic" : "Geodésica del grafo"} value={num(stats.geo, 1)} emphasis />
+          <Readout label={en ? "True distance on sheet" : "Distancia real sobre la hoja"} value={num(dSheet, 1)} />
+          <Readout label={en ? "Bridge edges · components" : "Aristas puente · componentes"} value={`${nb} · ${stats.ncomp}`} color={nb > 0 ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "Distance correlation with the sheet" : "Correlación de distancias con la hoja"} value={num(stats.corrTruth, 4)} />
+          <Readout label={en ? "Residual variance $1 - R^2$ versus geodesic" : "Varianza residual $1 - R^2$ frente a la geodésica"} value={num(1 - stats.corrGraph ** 2, 4)} />
           <Callout tone={nb > 0 || stats.ncomp > 1 ? 'warn' : 'good'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panel}>
-          <RichText text={`Los ${n} puntos en $\\R^3$, coloreados por su posición a lo largo de la hoja`} />
+          <RichText text={en ? `The ${n} points in $\\R^3$, colored by position along the sheet` : `Los ${n} puntos en $\\R^3$, coloreados por su posición a lo largo de la hoja`} />
         </div>
-        <Scene3D height={narrow ? 300 : 360} camera={[7.2, -9.4, 5.6]} extent={4} grid={false} axes={false} ariaLabel="Swiss roll en tres dimensiones con su grafo de vecinos">
+        <Scene3D height={narrow ? 300 : 360} camera={[7.2, -9.4, 5.6]} extent={4} grid={false} axes={false} ariaLabel={en ? "Three-dimensional Swiss roll with neighbor graph" : "Swiss roll en tres dimensiones con su grafo de vecinos"}>
           <RollPoints P={P3} colors={colors} size={0.075} />
           {edges && <Segments pts={edgeBuf} color={tok.ink3} opacity={0.4} />}
           {nb > 0 && <Segments pts={bridgeBuf} color={tok.viz[7]} opacity={1} />}
@@ -215,16 +218,16 @@ export default function SwissRollIsomap() {
         </Scene3D>
         <Legend
           items={[
-            { label: 'recta entre $A$ y $B$ (a través del aire)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'camino mínimo del grafo', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'arista puente entre capas', color: 'var(--viz-8)', kind: 'line' },
+            { label: (en ? 'straight line between $A$ and $B$ (through air)' : 'recta entre $A$ y $B$ (a través del aire)'), color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? 'shortest graph path' : 'camino mínimo del grafo'), color: 'var(--viz-3)', kind: 'line' },
+            { label: (en ? 'bridge edge between layers' : 'arista puente entre capas'), color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
         <div style={{ ...panel, marginTop: '0.7rem' }}>
-          <RichText text={`Incrustación de Isomap en dos dimensiones (girada y reflejada para alinearla con la hoja real)${truth ? '; los aros son la hoja real' : ''}`} />
+          <RichText text={en ? `Two-dimensional Isomap embedding (rotated and reflected to align with the true sheet)${truth ? '; rings show the true sheet' : ''}` : `Incrustación de Isomap en dos dimensiones (girada y reflejada para alinearla con la hoja real)${truth ? '; los aros son la hoja real' : ''}`} />
         </div>
         <div ref={wRef} style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${W} ${H2}`} width={W} height={H2} role="img" aria-label="Incrustación de Isomap" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W} ${H2}`} width={W} height={H2} role="img" aria-label={en ? "Isomap embedding" : "Incrustación de Isomap"} style={{ display: 'block', maxWidth: '100%' }}>
             {truth &&
               f.keep.map((i, j) => (
                 <g key={`t${i}`}>

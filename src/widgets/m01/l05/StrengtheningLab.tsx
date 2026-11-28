@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, LiveTex, Legend, Callout, RichText, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { partialSums, ZETA2 } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 3 de m01-l05: laboratorio de hipótesis reforzadas.
@@ -32,7 +33,8 @@ function ratioOf(mode: Mode, c: number, n: number) {
   return ((n + 1) * (n + 1)) / ((n + 1) * (n + 1) - 0.25);
 }
 
-export default function StrengtheningLab() {
+export default function StrengtheningLab({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('orig');
   const [c, setC] = useState(1);
   const [a, setA] = useState(5 / 3);
@@ -116,8 +118,20 @@ export default function StrengtheningLab() {
           : `Inducción cerrada: $S(n) \\le ${num(a, 3)} - \\frac{1}{n + 1/2} < ${num(a, 3)}$ para todo $n \\ge ${n0}$. La cota real es $\\pi^2/6 \\approx 1.6449$.`,
     };
 
+  if (en) {
+    if (mode === 'orig') verdict = { tone: 'warn', text: 'The hypothesis $S(n) < 2$ allows $S(n)$ to be arbitrarily close to 2, so adding $\\frac{1}{(n+1)^2}$ may exceed 2. The step does not close for any $n$, even though the statement is true.' };
+    else if (!baseOk) verdict = { tone: 'warn', text: mode === 'c'
+      ? `The base case fails: $S(${n0}) > 2 - c/${n0}$. With $n_0 = ${n0}$ we need $c \\le ${num(n0 * (2 - S[n0]), 3)}$. A more ambitious bound requires starting later.`
+      : `The base case fails: we need $a \\ge S(${n0}) + \\frac{1}{${n0} + 1/2} = ${num(S[n0] + 1 / (n0 + 0.5), 4)}$.` };
+    else if (firstFail !== null) verdict = { tone: 'warn', text: `The base case holds, but the step fails at $n = ${firstFail}$: the bound increases by only $\\frac{c}{n(n+1)}$, which for $c < 1$ eventually becomes smaller than the term $\\frac{1}{(n+1)^2}$. The hypothesis is too weak to sustain itself.` };
+    else verdict = { tone: 'good', text: mode === 'c'
+      ? `Induction complete: $S(n) \\le 2 - ${num(c, 2)}/n < 2$ for every $n \\ge ${n0}$${n0 > 1 ? ` (and the cases $n < ${n0}$ are checked separately)` : ''}. The strengthened hypothesis is stronger than the statement, yet easier to prove.`
+      : `Induction complete: $S(n) \\le ${num(a, 3)} - \\frac{1}{n + 1/2} < ${num(a, 3)}$ for every $n \\ge ${n0}$. The true bound is $\\pi^2/6 \\approx 1.6449$.` };
+  }
+
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={() => {
         setMode('orig');
@@ -125,11 +139,11 @@ export default function StrengtheningLab() {
         setA(5 / 3);
         setN0(1);
       }}
-      hint="Elige una hipótesis y ajústala hasta que el caso base y todas las barras del paso queden en aguamarina."
+      hint={en ? 'Choose a hypothesis and adjust it until the base case and every step bar are teal.' : 'Elige una hipótesis y ajústala hasta que el caso base y todas las barras del paso queden en aguamarina.'}
       controls={
         <>
           <Segmented
-            label="Hipótesis candidata"
+            label={en ? 'Candidate hypothesis' : 'Hipótesis candidata'}
             options={[
               { value: 'orig', label: '$< 2$' },
               { value: 'c', label: '$2 - c/n$' },
@@ -140,16 +154,16 @@ export default function StrengtheningLab() {
           />
           {mode === 'c' && <Slider label="$c$" value={c} min={0.5} max={1.6} step={0.01} onChange={setC} format={(v) => num(v, 2)} color={BOUND} />}
           {mode === 'half' && <Slider label="$a$" value={a} min={1.6} max={2} step={0.001} onChange={setA} format={(v) => num(v, 3)} color={BOUND} />}
-          <Slider label="Caso base $n_0$" value={n0} min={1} max={8} step={1} onChange={setN0} format={(v) => String(v)} />
+          <Slider label={en ? 'Base case $n_0$' : 'Caso base $n_0$'} value={n0} min={1} max={8} step={1} onChange={setN0} format={(v) => String(v)} />
           <LiveTex tex={texBound} />
         </>
       }
       readouts={
         <>
-          <Readout label="Caso base" value={baseText} color={baseOk ? OK : BAD} />
-          <Readout label="Paso inductivo" value={firstFail === null ? 'se cierra' : `falla en n = ${firstFail}`} color={firstFail === null ? OK : BAD} emphasis />
+          <Readout label={en ? 'Base case' : 'Caso base'} value={baseText} color={baseOk ? OK : BAD} />
+          <Readout label={en ? 'Inductive step' : 'Paso inductivo'} value={firstFail === null ? (en ? 'closes' : 'se cierra') : `${en ? 'fails at' : 'falla en'} n = ${firstFail}`} color={firstFail === null ? OK : BAD} emphasis />
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-            <RichText text="Margen del paso (lo que sube la cota menos el término nuevo):" />
+            <RichText text={en ? 'Step margin (increase in the bound minus the new term):' : 'Margen del paso (lo que sube la cota menos el término nuevo):'} />
           </div>
           <LiveTex tex={texMargin} />
           <Callout tone={verdict.tone}>
@@ -159,10 +173,10 @@ export default function StrengtheningLab() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Sumas parciales frente a la cota candidata y margen del paso inductivo" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Partial sums against the candidate bound and the margin of the inductive step' : 'Sumas parciales frente a la cota candidata y margen del paso inductivo'} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
           {/* panel 1 */}
           <text x={ml} y={8} fontSize={11} fill="var(--ink-2)" dominantBaseline="middle">
-            Lo que es cierto: S(n) y la cota B(n)
+            {en ? 'What is true: S(n) and the bound B(n)' : 'Lo que es cierto: S(n) y la cota B(n)'}
           </text>
           {[1, 1.25, 1.5, 1.75, 2].map((v) => (
             <g key={v}>
@@ -191,7 +205,7 @@ export default function StrengtheningLab() {
 
           {/* panel 2 */}
           <text x={ml} y={top2 - 14} fontSize={11} fill="var(--ink-2)" dominantBaseline="middle">
-            El paso: lo que sube la cota / lo que suma 1/(n+1)²
+            {en ? 'The step: increase in bound / new term 1/(n+1)²' : 'El paso: lo que sube la cota / lo que suma 1/(n+1)²'}
           </text>
           {[0, 1, 2].map((v) => (
             <g key={v}>
@@ -231,9 +245,9 @@ export default function StrengtheningLab() {
         <Legend
           items={[
             { label: '$S(n) = \\sum_{k \\le n} 1/k^2$', color: SUM, kind: 'dot' },
-            { label: 'cota candidata $B(n)$', color: BOUND, kind: mode === 'orig' ? 'dash' : 'line' },
-            { label: 'paso cerrado', color: OK, kind: 'area' },
-            { label: 'paso abierto', color: BAD, kind: 'area' },
+            { label: en ? 'candidate bound $B(n)$' : 'cota candidata $B(n)$', color: BOUND, kind: mode === 'orig' ? 'dash' : 'line' },
+            { label: en ? 'step closes' : 'paso cerrado', color: OK, kind: 'area' },
+            { label: en ? 'step open' : 'paso abierto', color: BAD, kind: 'area' },
           ]}
         />
       </div>

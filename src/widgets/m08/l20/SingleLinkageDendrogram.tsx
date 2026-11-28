@@ -17,7 +17,8 @@ function firstLeaf(nd: DendroNode): number {
   return nd.leaf ? nd.id : firstLeaf(nd.left!);
 }
 
-export default function SingleLinkageDendrogram() {
+export default function SingleLinkageDendrogram({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [kind, setKind] = useState<SLKind>('tres');
   const [seed, setSeed] = useState(1);
   const [hOverride, setH] = useState<number | null>(null);
@@ -98,7 +99,13 @@ export default function SingleLinkageDendrogram() {
   const tickStep = maxH > 30 ? 10 : 5;
   const ticks = Array.from({ length: Math.floor(maxH / tickStep) + 1 }, (_, i) => i * tickStep);
 
-  let explain = `Con h = ${num(hUnits)} quedan ${k} clusters: ${sizeText}. Se ${k - 1 === 1 ? 'ha cortado 1 arista' : `han cortado ${k - 1} aristas`} del árbol.`;
+  let explain: string;
+  if (en) {
+    explain = `With h = ${num(hUnits)}, ${k} clusters remain: ${sizeText}. ${k - 1 === 1 ? 'One tree edge is cut' : `${k - 1} tree edges are cut`}.`;
+    if (kind === 'puente') explain += k === 1 ? ` Everything merges at height ${num(maxH)}, even though the two group centers are 60 apart: the row of points, with gaps of about 6 units, chains them together.` : k === 2 ? (Math.min(...sizes) === 1 ? ' With two clusters, the cut isolates a single point: the longest tree edge is not between groups because the bridge leaves no large gap.' : ' With two clusters, the cut falls on the longest tree edge, another chain link rather than a clear gap between groups.') : ' While h is below the bridge gaps (about 6 units), its points remain separate; raising h attaches them to one group or the other and the bridge eventually joins both well below 60, the distance between their centers.';
+    else if (kind === 'lunas') explain += ' Single linkage follows the elongated shape of each moon; a center-based method could not.';
+  } else {
+  explain = `Con h = ${num(hUnits)} quedan ${k} clusters: ${sizeText}. Se ${k - 1 === 1 ? 'ha cortado 1 arista' : `han cortado ${k - 1} aristas`} del árbol.`;
   if (kind === 'puente')
     explain +=
       k === 1
@@ -110,36 +117,39 @@ export default function SingleLinkageDendrogram() {
           : ' Mientras h sea menor que los saltos del puente (unas 6 unidades), sus puntos quedan sueltos; al subir h se pegan a un grupo u otro y el puente acaba uniendo los dos grupos muy por debajo de 60, la distancia entre sus centros.';
   else if (kind === 'lunas') explain += ' El enlace simple sigue la forma alargada de cada luna; un método de centros no podría.';
 
+
+  }
+
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Mueve el umbral con el deslizador o arrastrando sobre el dendrograma. «Mejor corte» busca el mayor salto entre dos fusiones consecutivas. Cambia a «Puente entre grupos» para ver el efecto cadena."
+      hint={en?"Move the threshold with the slider or by dragging on the dendrogram. “Best cut” finds the largest gap between consecutive merges. Choose “Bridge between groups” to see chaining.":"Mueve el umbral con el deslizador o arrastrando sobre el dendrograma. «Mejor corte» busca el mayor salto entre dos fusiones consecutivas. Cambia a «Puente entre grupos» para ver el efecto cadena."}
       controls={
         <>
           <Segmented<SLKind>
-            label="Datos"
+            label={en?"Data":"Datos"}
             value={kind}
             onChange={changeKind}
-            options={(['tres', 'lunas', 'puente'] as SLKind[]).map((v) => ({ value: v, label: SL_LABEL[v] }))}
+            options={(['tres', 'lunas', 'puente'] as SLKind[]).map((v) => ({ value: v, label: en ? ({tres:"Three groups",lunas:"Two moons",puente:"Bridge between groups"} as Record<SLKind,string>)[v] : SL_LABEL[v] }))}
           />
-          <Slider label="Umbral $h$" value={Math.min(hUnits, hMax)} min={0} max={hMax} step={0.1} onChange={(v) => setH(v)} format={(v) => num(v)} color={VIZ(2)} />
-          <Button onClick={() => setH(bestH)}>Mejor corte</Button>
-          <Button onClick={() => { setSeed((s) => s + 1); setH(null); }}>Otra muestra</Button>
+          <Slider label={en?"Threshold $h$":"Umbral $h$"} value={Math.min(hUnits, hMax)} min={0} max={hMax} step={0.1} onChange={(v) => setH(v)} format={(v) => num(v)} color={VIZ(2)} />
+          <Button onClick={() => setH(bestH)}>{en?"Best cut":"Mejor corte"}</Button>
+          <Button onClick={() => { setSeed((s) => s + 1); setH(null); }}>{en?"Another sample":"Otra muestra"}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="Clusters" value={String(k)} emphasis color={VIZ(1)} />
-          <Readout label="Tamaños" value={sizeText} />
-          <Readout label="Aristas cortadas" value={String(k - 1)} color={VIZ(8)} />
-          <Readout label="Mayor salto entre fusiones" value={`${num(bestGap.gap)} (a ${n - bestGap.i} clusters)`} />
+          <Readout label={en?"Sizes":"Tamaños"} value={sizeText} />
+          <Readout label={en?"Cut edges":"Aristas cortadas"} value={String(k - 1)} color={VIZ(8)} />
+          <Readout label={en?"Largest gap between merges":"Mayor salto entre fusiones"} value={en ? `${num(bestGap.gap)} (at ${n - bestGap.i} clusters)` : `${num(bestGap.gap)} (a ${n - bestGap.i} clusters)`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: wide ? `${pw}px ${dw}px` : 'minmax(0, 1fr)', gap: `0.8rem ${gapPx}px` }}>
-          <svg width={pw} height={ph} role="img" aria-label="Puntos en el plano con su árbol generador mínimo" style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 8, border: '1px solid var(--viz-grid)' }}>
+          <svg width={pw} height={ph} role="img" aria-label={en?"Points in the plane and their minimum spanning tree":"Puntos en el plano con su árbol generador mínimo"} style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 8, border: '1px solid var(--viz-grid)' }}>
             {mst.map((e, i) => {
               const kept = e.w * SCALE <= hUnits;
               return (
@@ -166,7 +176,7 @@ export default function SingleLinkageDendrogram() {
             width={dw}
             height={dh}
             role="img"
-            aria-label="Dendrograma de enlace simple con el umbral de corte"
+            aria-label={en?"Single-linkage dendrogram with cut threshold":"Dendrograma de enlace simple con el umbral de corte"}
             style={{ display: 'block', maxWidth: '100%', background: 'var(--viz-surface)', borderRadius: 8, border: '1px solid var(--viz-grid)', cursor: 'ns-resize', touchAction: 'none' }}
             onPointerDown={(e) => {
               dRef.current?.setPointerCapture(e.pointerId);
@@ -198,15 +208,15 @@ export default function SingleLinkageDendrogram() {
               </text>
             </g>
             <text x={dx0 - 8} y={dTop - 3} textAnchor="end" style={{ font: '500 9.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-              altura
+              {en ? "height" : "altura"}
             </text>
           </svg>
         </div>
         <Legend
           items={[
-            { label: 'cluster (color) por debajo del corte', color: VIZ(1), kind: 'line' },
-            { label: 'arista del árbol cortada', color: VIZ(8), kind: 'dash' },
-            { label: 'umbral $h$', color: VIZ(2), kind: 'dash' },
+            { label: (en?"cluster (color) below the cut":"cluster (color) por debajo del corte"), color: VIZ(1), kind: 'line' },
+            { label: (en?"cut tree edge":"arista del árbol cortada"), color: VIZ(8), kind: 'dash' },
+            { label: (en?"threshold $h$":"umbral $h$"), color: VIZ(2), kind: 'dash' },
           ]}
         />
         <div style={{ marginTop: '0.45rem', minHeight: '3.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">

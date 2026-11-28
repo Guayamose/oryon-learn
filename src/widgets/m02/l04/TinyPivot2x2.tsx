@@ -105,7 +105,7 @@ function Num({ s }: { s: string }) {
 }
 
 /** Barra logarítmica del error relativo entre 10⁻¹⁷ y 1. */
-function ErrBar({ err }: { err: number }) {
+function ErrBar({ err, locale }: { err: number; locale: 'es' | 'en' }) {
   const frac = err <= FLOOR ? 0 : Math.min(1, (Math.log10(err) + 17) / 17);
   const bad = err > 1e-8;
   return (
@@ -114,7 +114,7 @@ function ErrBar({ err }: { err: number }) {
         <span style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${frac * 100}%`, borderRadius: 3, background: bad ? 'var(--status-critical)' : 'var(--seq-400)', transition: 'width var(--dur-3) var(--ease-out)' }} />
       </span>
       <span style={{ minWidth: '6.2ch', textAlign: 'right', color: bad ? 'var(--danger-ink)' : 'var(--ink-2)', fontWeight: bad ? 650 : 400 }}><Num s={err === 0 ? '0' : sci(err, 1)} /></span>
-      {bad ? <AlertTriangle size={13} color="var(--status-critical)" aria-label="error grande" /> : <span style={{ width: 13 }} />}
+      {bad ? <AlertTriangle size={13} color="var(--status-critical)" aria-label={locale === "en" ? "large error" : "error grande"} /> : <span style={{ width: 13 }} />}
     </span>
   );
 }
@@ -123,7 +123,8 @@ function ErrBar({ err }: { err: number }) {
  * El sistema [[ε, 1], [1, 1]] x = (1, 2) resuelto con y sin pivoteo en doble precisión: cada operación con su error,
  * las dos rectas y la solución calculada, y el error frente a ε.
  */
-export default function TinyPivot2x2() {
+export default function TinyPivot2x2({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState(16);
   const [strategy, setStrategy] = useState<Strategy>('none');
   const [ref, width] = useElementWidth<HTMLDivElement>(700);
@@ -160,7 +161,7 @@ export default function TinyPivot2x2() {
 
   const plot = (
     <div style={{ flex: wide ? '0 0 40%' : '1 1 auto', minWidth: 0 }}>
-      <Plot x={[-0.7, 3.1]} y={[-0.5, 2.3]} ariaLabel="Las dos ecuaciones como rectas y la solución calculada">
+      <Plot x={[-0.7, 3.1]} y={[-0.5, 2.3]} ariaLabel={en ? "The two equations as lines and the computed solution" : "Las dos ecuaciones como rectas y la solución calculada"}>
         <InfiniteLine point={l1.point} direction={l1.direction} color={COL.eq1} width={2} />
         <InfiniteLine point={l2.point} direction={l2.direction} color={COL.eq2} width={2} />
         {showPerturbed && <InfiniteLine point={l2p.point} direction={l2p.direction} color={COL.eq2} width={1.6} dashed />}
@@ -172,9 +173,9 @@ export default function TinyPivot2x2() {
           items={[
             { label: '$\\eps x_1 + x_2 = 1$', color: COL.eq1, kind: 'line' },
             { label: '$x_1 + x_2 = 2$', color: COL.eq2, kind: 'line' },
-            ...(showPerturbed ? [{ label: 'ecuación 2 que se ha resuelto', color: COL.eq2, kind: 'dash' as const }] : []),
-            { label: '$\\vb{x}$ exacta', color: COL.truth, kind: 'dot' },
-            { label: '$\\hat{\\vb{x}}$ calculada', color: COL.comp, kind: 'dot' },
+            ...(showPerturbed ? [{ label: (en ? 'equation 2 actually solved' : 'ecuación 2 que se ha resuelto'), color: COL.eq2, kind: 'dash' as const }] : []),
+            { label: (en ? 'exact $\\vb{x}$' : '$\\vb{x}$ exacta'), color: COL.truth, kind: 'dot' },
+            { label: (en ? 'computed $\\hat{\\vb{x}}$' : '$\\hat{\\vb{x}}$ calculada'), color: COL.comp, kind: 'dot' },
           ]}
         />
       </div>
@@ -185,9 +186,9 @@ export default function TinyPivot2x2() {
   const table = (
     <div style={{ flex: '1 1 0', minWidth: 0 }}>
       <div style={{ display: 'grid', gridTemplateColumns: wide ? 'auto minmax(0, 1fr) auto' : 'minmax(0, 1fr) auto', columnGap: 12, rowGap: 2, alignItems: 'center', fontSize: 'var(--text-sm)' }}>
-        <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>operación</span>
-        {wide && <span style={{ fontSize: 11, color: 'var(--ink-3)', textAlign: 'right' }}>en doble precisión</span>}
-        <span style={{ fontSize: 11, color: 'var(--ink-3)', textAlign: 'right' }}>error relativo</span>
+        <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{en ? 'operation' : 'operación'}</span>
+        {wide && <span style={{ fontSize: 11, color: 'var(--ink-3)', textAlign: 'right' }}>{en ? 'in double precision' : 'en doble precisión'}</span>}
+        <span style={{ fontSize: 11, color: 'var(--ink-3)', textAlign: 'right' }}>{en ? 'relative error' : 'error relativo'}</span>
         {R.steps.map((st, i) => {
           const bad = st.err > 1e-8;
           const bg = bad ? 'color-mix(in srgb, var(--status-critical) 9%, transparent)' : undefined;
@@ -206,7 +207,7 @@ export default function TinyPivot2x2() {
               </span>
             ) : null,
             <span key={`e${i}`} style={{ ...cell, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
-              <ErrBar err={st.err} />
+              <ErrBar err={st.err} locale={locale} />
             </span>,
           ];
         })}
@@ -215,10 +216,10 @@ export default function TinyPivot2x2() {
         <RichText
           text={
             cancel
-              ? 'Las operaciones 1 a 4 son exactas hasta el redondeo. El desastre llega en la 5: $1 - x_2$ resta dos números casi iguales, lo que queda es el error de $x_2$, y al dividir por $\\eps$ se amplifica por $1/\\eps$.'
+              ? (en ? 'Operations 1 through 4 are accurate up to roundoff. Trouble arrives at step 5: $1 - x_2$ subtracts nearly equal numbers, leaving the error in $x_2$, amplified by $1/\\eps$ when divided by $\\eps$.' : 'Las operaciones 1 a 4 son exactas hasta el redondeo. El desastre llega en la 5: $1 - x_2$ resta dos números casi iguales, lo que queda es el error de $x_2$, y al dividir por $\\eps$ se amplifica por $1/\\eps$.')
               : strategy === 'none'
-                ? 'Filas 1 a 3: redondeo de esa operación. Filas 4 y 5: error respecto a la solución exacta. Baja $\\eps$ y mira cuándo se dispara la fila 5.'
-                : 'Con las filas intercambiadas, el multiplicador es $\\eps$ y $x_1 = 2 - x_2$ no divide por nada pequeño: todas las operaciones conservan la precisión.'
+                ? (en ? 'Rows 1 to 3: roundoff of that operation. Rows 4 and 5: error relative to the exact solution. Lower $\\eps$ and see when row 5 spikes.' : 'Filas 1 a 3: redondeo de esa operación. Filas 4 y 5: error respecto a la solución exacta. Baja $\\eps$ y mira cuándo se dispara la fila 5.')
+                : (en ? 'With rows swapped, the multiplier is $\\eps$ and $x_1 = 2 - x_2$ does not divide by a small number: all operations retain accuracy.' : 'Con las filas intercambiadas, el multiplicador es $\\eps$ y $x_1 = 2 - x_2$ no divide por nada pequeño: todas las operaciones conservan la precisión.')
           }
         />
       </div>
@@ -227,7 +228,8 @@ export default function TinyPivot2x2() {
 
   return (
     <Widget
-      hint="Mueve $p$ (el pivote es $\eps = 10^{-p}$) y cambia de estrategia."
+      locale={locale}
+      hint={en ? "Move $p$ (the pivot is $\\eps = 10^{-p}$) and change strategy." : "Mueve $p$ (el pivote es $\\eps = 10^{-p}$) y cambia de estrategia."}
       onReset={() => {
         setP(16);
         setStrategy('none');
@@ -235,24 +237,24 @@ export default function TinyPivot2x2() {
       controls={
         <>
           <Segmented
-            label="Estrategia"
+            label={en ? "Strategy" : "Estrategia"}
             value={strategy}
             onChange={setStrategy}
             options={[
-              { value: 'none', label: 'Sin pivoteo' },
-              { value: 'partial', label: 'Con pivoteo' },
+              { value: 'none', label: (en ? 'Without pivoting' : 'Sin pivoteo') },
+              { value: 'partial', label: (en ? 'With pivoting' : 'Con pivoteo') },
             ]}
           />
-          <Slider label="Pivote $\eps = 10^{-p}$" value={p} min={1} max={20} step={0.5} onChange={setP} format={(v) => `p = ${v}`} />
+          <Slider label={en ? "Pivot $\\eps = 10^{-p}$" : "Pivote $\\eps = 10^{-p}$"} value={p} min={1} max={20} step={0.5} onChange={setP} format={(v) => `p = ${v}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\kappa_2(\mat{A})$ (condición)" value={fmtSig(kappa, 3)} />
-          <Readout label="Crecimiento $\rho$" tex value={R.growth >= 1e4 ? sciTex(R.growth, 2) : String(Number(R.growth.toPrecision(3)))} />
+          <Readout label={en ? "$\\kappa_2(\\mat{A})$ (condition number)" : "$\\kappa_2(\\mat{A})$ (condición)"} value={fmtSig(kappa, 3)} />
+          <Readout label={en ? "Growth $\\rho$" : "Crecimiento $\\rho$"} tex value={R.growth >= 1e4 ? sciTex(R.growth, 2) : String(Number(R.growth.toPrecision(3)))} />
           <Readout label="$\hat{\vb{x}}$" value={`(${fmtSig(R.xh[0], 5)}, ${fmtSig(R.xh[1], 5)})`} />
-          <Readout label="Error hacia atrás $\eta$" tex value={R.eta === 0 ? '0' : sciTex(R.eta, 1)} />
-          <Readout label="Error relativo de $\hat{\vb{x}}$" tex value={R.err === 0 ? '0' : sciTex(R.err, 1)} emphasis />
+          <Readout label={en ? "Backward error $\\eta$" : "Error hacia atrás $\\eta$"} tex value={R.eta === 0 ? '0' : sciTex(R.eta, 1)} />
+          <Readout label={en ? "Relative error of $\\hat{\\vb{x}}$" : "Error relativo de $\\hat{\\vb{x}}$"} tex value={R.err === 0 ? '0' : sciTex(R.err, 1)} emphasis />
         </>
       }
     >
@@ -263,19 +265,19 @@ export default function TinyPivot2x2() {
         </div>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginBottom: 4 }}>
-            <RichText text="Error relativo de $\hat{\vb{x}}$ frente a $p$ (los errores nulos se dibujan en $10^{-17}$)" />
+            <RichText text={en ? "Relative error of $\\hat{\\vb{x}}$ against $p$ (zero errors plotted at $10^{-17}$)" : "Error relativo de $\\hat{\\vb{x}}$ frente a $p$ (los errores nulos se dibujan en $10^{-17}$)"} />
           </div>
           <LineChart
             height={wide ? 200 : 190}
             marker={p}
             endDots={false}
             series={[
-              { name: 'con pivoteo', points: curves.partial, color: 'var(--viz-1)' },
-              { name: 'sin pivoteo', points: curves.none, color: 'var(--viz-2)' },
-              { name: 'referencia u/ε', points: curves.ref, color: 'var(--ink-3)', dashed: true },
+              { name: (en ? 'with pivoting' : 'con pivoteo'), points: curves.partial, color: 'var(--viz-1)' },
+              { name: (en ? 'without pivoting' : 'sin pivoteo'), points: curves.none, color: 'var(--viz-2)' },
+              { name: (en ? 'reference u/ε' : 'referencia u/ε'), points: curves.ref, color: 'var(--ink-3)', dashed: true },
             ]}
-            x={{ label: 'p  (pivote ε = 10⁻ᵖ)', domain: [1, 20], format: (v) => String(v) }}
-            y={{ log: true, domain: [1e-17, 10], label: 'error relativo', ticks: 4, format: pow10Label }}
+            x={{ label: (en ? 'p  (pivot ε = 10⁻ᵖ)' : 'p  (pivote ε = 10⁻ᵖ)'), domain: [1, 20], format: (v) => String(v) }}
+            y={{ log: true, domain: [1e-17, 10], label: (en ? 'relative error' : 'error relativo'), ticks: 4, format: pow10Label }}
           />
         </div>
       </div>

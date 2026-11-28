@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, Legend, RichText } from '@/widgets/kit';
 import { clamp, fx, panelTitle, r2, svgHalo, svgText, useNarrow, useWidth } from './lib';
@@ -35,7 +37,8 @@ function partialTotal(order: Order, n: number, rho: number, abs: boolean): numbe
   return s;
 }
 
-export default function FubiniOrder() {
+export default function FubiniOrder({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [order, setOrder] = useState<Order>('rows');
   const [abs, setAbs] = useState<'val' | 'abs'>('val');
   const [n, setN] = useState(4);
@@ -62,10 +65,10 @@ export default function FubiniOrder() {
   const tBlock = partialTotal('block', n, rho, isAbs);
 
   const status = (() => {
-    if (exact && !isAbs) return { tone: 'warn' as const, text: 'Sumando por filas sale $0$ (cada fila suma $0$), por columnas sale $1$ (solo la primera columna suma algo) y por bloques $N \\times N$ sale $1$. La suma doble no está bien definida: no se puede intercambiar el orden.' };
-    if (exact && isAbs) return { tone: 'info' as const, text: 'Con valores absolutos todos los órdenes dan $+\\infty$ (Tonelli: con términos no negativos el orden no importa, aunque el resultado sea infinito). Como $\\sum \\abs{a_{ij}} = \\infty$, la función no es integrable y Fubini no se aplica.' };
-    if (!isAbs) return { tone: 'good' as const, text: `Ahora $\\sum \\abs{a_{ij}} = \\rho^2/(1 - \\rho) = ${fx(absTotal, 2)}$ es finita, Fubini se aplica y filas y columnas dan lo mismo: $\\rho^2/(1 + \\rho) = ${fx(limRows, 4)}$. Con $\\rho \\to 1$ tienden a $1/2$, no a $0$ ni a $1$.` };
-    return { tone: 'good' as const, text: `Con valores absolutos la suma es finita, $\\rho^2/(1 - \\rho) = ${fx(absTotal, 2)}$, y no depende del orden. Eso es lo que exige Fubini: integrabilidad de $\\abs{a}$.` };
+    if (exact && !isAbs) return { tone: 'warn' as const, text: (en ? "Summing by rows gives $0$ (each row sums to $0$), by columns $1$ (only the first column contributes), and by $N \\times N$ blocks $1$. The double sum is not well-defined: order cannot be exchanged." : 'Sumando por filas sale $0$ (cada fila suma $0$), por columnas sale $1$ (solo la primera columna suma algo) y por bloques $N \\times N$ sale $1$. La suma doble no está bien definida: no se puede intercambiar el orden.') };
+    if (exact && isAbs) return { tone: 'info' as const, text: (en ? "With absolute values every order gives $+\\infty$ (Tonelli: for nonnegative terms order does not matter, even if the result is infinite). Since $\\sum \\abs{a_{ij}} = \\infty$, the function is not integrable and Fubini does not apply." : 'Con valores absolutos todos los órdenes dan $+\\infty$ (Tonelli: con términos no negativos el orden no importa, aunque el resultado sea infinito). Como $\\sum \\abs{a_{ij}} = \\infty$, la función no es integrable y Fubini no se aplica.') };
+    if (!isAbs) return { tone: 'good' as const, text: (en ? `Now $\\sum \\abs{a_{ij}} = \\rho^2/(1 - \\rho) = ${fx(absTotal, 2)}$ is finite, Fubini applies and rows and columns give the same result: $\\rho^2/(1 + \\rho) = ${fx(limRows, 4)}$. As $\\rho \\to 1$ they tend to $1/2$, not $0$ or $1$.` : `Ahora $\\sum \\abs{a_{ij}} = \\rho^2/(1 - \\rho) = ${fx(absTotal, 2)}$ es finita, Fubini se aplica y filas y columnas dan lo mismo: $\\rho^2/(1 + \\rho) = ${fx(limRows, 4)}$. Con $\\rho \\to 1$ tienden a $1/2$, no a $0$ ni a $1$.`) };
+    return { tone: 'good' as const, text: (en ? `With absolute values the sum is finite, $\\rho^2/(1 - \\rho) = ${fx(absTotal, 2)}$, and does not depend on order. This is what Fubini requires: integrability of $\\abs{a}$.` : `Con valores absolutos la suma es finita, $\\rho^2/(1 - \\rho) = ${fx(absTotal, 2)}$, y no depende del orden. Eso es lo que exige Fubini: integrabilidad de $\\abs{a}$.`) };
   })();
 
   /* ------------------------- gráfico de totales parciales ------------------------- */
@@ -88,7 +91,7 @@ export default function FubiniOrder() {
   for (let v = Math.ceil(yMin / tickStep) * tickStep; v <= yMax; v += tickStep) ticks.push(Math.round(v * 100) / 100);
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setOrder('rows');
@@ -96,21 +99,21 @@ export default function FubiniOrder() {
         setN(4);
         setRho(1);
       }}
-      hint="Cambia el orden de suma con $N$ fijo y compara los totales. Activa $\abs{a_{ij}}$. Después baja $\rho$ por debajo de 1: ¿cuándo coinciden las dos sumas?"
+      hint={en ? "Change summation order with fixed $N$ and compare totals. Enable $\\abs{a_{ij}}$. Then lower $\\rho$ below 1: when do the two sums agree?" : "Cambia el orden de suma con $N$ fijo y compara los totales. Activa $\\abs{a_{ij}}$. Después baja $\\rho$ por debajo de 1: ¿cuándo coinciden las dos sumas?"}
       controls={
         <>
           <Segmented<Order>
-            label="Orden de suma"
+            label={en ? "Summation order" : "Orden de suma"}
             value={order}
             onChange={setOrder}
             options={[
-              { value: 'rows', label: 'por filas' },
-              { value: 'cols', label: 'por columnas' },
-              { value: 'block', label: 'por bloques' },
+              { value: 'rows', label: (en ? "by rows" : 'por filas') },
+              { value: 'cols', label: (en ? "by columns" : 'por columnas') },
+              { value: 'block', label: (en ? "by blocks" : 'por bloques') },
             ]}
           />
           <Segmented<'val' | 'abs'>
-            label="Qué se suma"
+            label={en ? "What is summed" : "Qué se suma"}
             value={abs}
             onChange={setAbs}
             options={[
@@ -118,16 +121,16 @@ export default function FubiniOrder() {
               { value: 'abs', label: '$\\abs{a_{ij}}$' },
             ]}
           />
-          <Slider label="Cuántas filas o columnas, $N$" value={n} min={1} max={K} step={1} onChange={setN} format={(v) => String(v)} color={COL[order]} />
-          <Slider label="Decaimiento $\rho$ (en $\rho = 1$, la matriz original)" value={rho} min={0.5} max={1} step={0.01} onChange={setRho} format={(v) => fx(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Number of rows or columns, $N$" : "Cuántas filas o columnas, $N$"} value={n} min={1} max={K} step={1} onChange={setN} format={(v) => String(v)} color={COL[order]} />
+          <Slider label={en ? "Decay $\\rho$ (at $\\rho = 1$, the original matrix)" : "Decaimiento $\\rho$ (en $\\rho = 1$, la matriz original)"} value={rho} min={0.5} max={1} step={0.01} onChange={setRho} format={(v) => fx(v, 2)} color="var(--viz-5)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Suma de todas las sumas por filas" value={fx(limRows, 3)} color={COL.rows} emphasis />
-          <Readout label="Suma de todas las sumas por columnas" value={fx(limCols, 3)} color={COL.cols} emphasis />
+          <Readout label={en ? "Sum of all row sums" : "Suma de todas las sumas por filas"} value={fx(limRows, 3)} color={COL.rows} emphasis />
+          <Readout label={en ? "Sum of all column sums" : "Suma de todas las sumas por columnas"} value={fx(limCols, 3)} color={COL.cols} emphasis />
           <Readout label="$\sum_{i,j} \abs{a_{ij}}$" value={fx(absTotal, 3)} />
-          <Readout label={`Total parcial con $N = ${n}$ (${NAME[order]})`} value={fx(order === 'rows' ? tRows : order === 'cols' ? tCols : tBlock, 3)} color={COL[order]} />
+          <Readout label={(en ? `Partial total with $N = ${n}$ (${en ? ({ rows: 'whole rows first', cols: 'whole columns first', block: 'N × N blocks' } as Record<Order, string>)[order] : NAME[order]})` : `Total parcial con $N = ${n}$ (${NAME[order]})`)} value={fx(order === 'rows' ? tRows : order === 'cols' ? tCols : tBlock, 3)} color={COL[order]} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -137,9 +140,9 @@ export default function FubiniOrder() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.4rem 0.8rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`La matriz $a_{ij}$ (primeras ${K} filas y columnas de infinitas)`} />
+            <RichText text={(en ? `The matrix $a_{ij}$ (first ${K} rows and columns of infinitely many)` : `La matriz $a_{ij}$ (primeras ${K} filas y columnas de infinitas)`)} />
           </div>
-          <svg width="100%" viewBox={`0 0 ${r2(wM)} ${r2(hM)}`} role="img" aria-label="Matriz infinita con unos en la diagonal y menos unos encima, con las sumas de cada fila y de cada columna" style={{ display: 'block', maxWidth: 430, margin: '0 auto' }}>
+          <svg width="100%" viewBox={`0 0 ${r2(wM)} ${r2(hM)}`} role="img" aria-label={en ? "Infinite matrix with ones on the diagonal and minus ones above, with row and column sums" : "Matriz infinita con unos en la diagonal y menos unos encima, con las sumas de cada fila y de cada columna"} style={{ display: 'block', maxWidth: 430, margin: '0 auto' }}>
             <text x={mx} y={13} style={{ ...svgText, fontSize: 10.5, fill: 'var(--ink-3)' }}>
               columnas j = 1, 2, 3 …
             </text>
@@ -187,9 +190,7 @@ export default function FubiniOrder() {
             <text x={r2(wM - 2)} y={r2(my - 8)} textAnchor="end" style={{ ...svgText, fontSize: 10, fill: 'var(--ink-3)' }}>
               suma fila
             </text>
-            <text x={mx} y={r2(my + K * cell + 29)} style={{ ...svgText, fontSize: 10, fill: 'var(--ink-3)' }}>
-              suma de la columna entera (la serie continúa hasta el infinito)
-            </text>
+            <text x={mx} y={r2(my + K * cell + 29)} style={{ ...svgText, fontSize: 10, fill: 'var(--ink-3)' }}>{en ? "sum of the whole column (the series continues to infinity)" : "\n              suma de la columna entera (la serie continúa hasta el infinito)\n            "}</text>
             {/* marco de la región sumada */}
             {order === 'rows' && <rect x={mx} y={my} width={r2(K * cell + 52)} height={r2(n * cell)} rx={4} fill={COL.rows} fillOpacity={0.1} stroke={COL.rows} strokeWidth={2} strokeDasharray="5 3" />}
             {order === 'cols' && <rect x={mx} y={my} width={r2(n * cell)} height={r2(K * cell + 20)} rx={4} fill={COL.cols} fillOpacity={0.1} stroke={COL.cols} strokeWidth={2} strokeDasharray="5 3" />}
@@ -198,9 +199,9 @@ export default function FubiniOrder() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={isAbs ? 'Total parcial de $\\abs{a_{ij}}$ al sumar las primeras $N$ filas o columnas' : 'Total parcial de $a_{ij}$ al sumar las primeras $N$ filas o columnas'} />
+            <RichText text={isAbs ? (en ? "Partial total of $\\abs{a_{ij}}$ when summing the first $N$ rows or columns" : 'Total parcial de $\\abs{a_{ij}}$ al sumar las primeras $N$ filas o columnas') : (en ? "Partial total of $a_{ij}$ when summing the first $N$ rows or columns" : 'Total parcial de $a_{ij}$ al sumar las primeras $N$ filas o columnas')} />
           </div>
-          <svg width="100%" viewBox={`0 0 ${r2(cW)} ${cH}`} role="img" aria-label="Totales parciales según el orden de suma" style={{ display: 'block', maxWidth: 430, margin: '0 auto' }}>
+          <svg width="100%" viewBox={`0 0 ${r2(cW)} ${cH}`} role="img" aria-label={en ? "Partial totals by summation order" : "Totales parciales según el orden de suma"} style={{ display: 'block', maxWidth: 430, margin: '0 auto' }}>
             {ticks.map((v) => (
               <g key={v}>
                 <line x1={m.l} x2={r2(cW - m.r)} y1={r2(py(v))} y2={r2(py(v))} stroke={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} />
@@ -239,9 +240,9 @@ export default function FubiniOrder() {
       </div>
       <Legend
         items={[
-          { label: 'filas enteras primero', color: COL.rows, kind: 'line' },
-          { label: 'columnas enteras primero', color: COL.cols, kind: 'line' },
-          { label: 'bloques $N \\times N$', color: COL.block, kind: 'dash' },
+          { label: (en ? "whole rows first" : 'filas enteras primero'), color: COL.rows, kind: 'line' },
+          { label: (en ? "whole columns first" : 'columnas enteras primero'), color: COL.cols, kind: 'line' },
+          { label: (en ? "$N \\times N$ blocks" : 'bloques $N \\times N$'), color: COL.block, kind: 'dash' },
         ]}
       />
     </Widget>

@@ -20,7 +20,8 @@ const C_TYP = 'var(--viz-1)';
 type Init = 'gauss' | 'orth';
 
 /** Interactivo de m02-l16: cota del producto de normas espectrales frente a la amplificación real de una red lineal. */
-export default function LipschitzPila() {
+export default function LipschitzPila({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [L, setL] = useState(12);
   const [c, setC] = useState(1);
   const [init, setInit] = useState<Init>('gauss');
@@ -70,10 +71,10 @@ export default function LipschitzPila() {
   const gap = last.bound / last.worst;
 
   const series = [
-    { name: 'cota Π‖Wᵢ‖₂', color: C_BOUND, dashed: true, points: data.rows.map((r) => [r.l, r.bound] as [number, number]) },
-    { name: 'peor dirección (σ₁ del producto)', color: C_WORST, points: data.rows.map((r) => [r.l, r.worst] as [number, number]) },
+    { name: (en ? 'bound Π‖Wᵢ‖₂' : 'cota Π‖Wᵢ‖₂'), color: C_BOUND, dashed: true, points: data.rows.map((r) => [r.l, r.bound] as [number, number]) },
+    { name: (en ? 'worst direction (σ₁ of product)' : 'peor dirección (σ₁ del producto)'), color: C_WORST, points: data.rows.map((r) => [r.l, r.worst] as [number, number]) },
     {
-      name: 'direcciones aleatorias (mediana y rango)',
+      name: (en ? 'random directions (median and range)' : 'direcciones aleatorias (mediana y rango)'),
       color: C_TYP,
       points: data.rows.map((r) => [r.l, r.med] as [number, number]),
       band: data.rows.map((r) => [r.l, r.lo, r.hi] as [number, number, number]),
@@ -88,10 +89,18 @@ export default function LipschitzPila() {
   else
     msg = `Con matrices gaussianas $\\norm{\\mat{W}_i}_2 \\approx 1.85c$ (en $d = 16$; tiende a $2c$ al crecer $d$) pero una dirección típica solo se estira $\\approx c$. La cota supera a la peor dirección real en un factor ${sci(gap, 1)} y crece exponencialmente con la profundidad.`;
 
+
+  if (en) {
+    if (init === 'orth') msg = 'With orthogonal matrices every singular value equals $c$: each direction stretches equally and the bound $\\prod\\norm{\\mat{W}_i}_2 = c^\\ell$ is exact.';
+    else if (sn) msg = 'With spectral normalization each layer has $\\norm{\\mat{W}_i}_2 = 1$, so the network is guaranteed 1-Lipschitz. Actual amplification nevertheless decreases with depth: singular vectors of successive layers do not align.';
+    else msg = `With Gaussian matrices $\\norm{\\mat{W}_i}_2 \\approx 1.85c$ (at $d = 16$; tending to $2c$ as $d$ grows), but a typical direction stretches only $\\approx c$. The bound exceeds the actual worst direction by a factor ${sci(gap, 1)} and grows exponentially with depth.`;
+  }
+
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Mueve la profundidad y la escala de inicialización; activa la normalización espectral o cambia a matrices ortogonales."
+      hint={en ? "Move the depth and initialization scale; enable spectral normalization or switch to orthogonal matrices." : "Mueve la profundidad y la escala de inicialización; activa la normalización espectral o cambia a matrices ortogonales."}
       onReset={() => {
         setL(12);
         setC(1);
@@ -101,22 +110,22 @@ export default function LipschitzPila() {
       }}
       controls={
         <>
-          <Slider label="Profundidad $L$" value={L} min={1} max={24} step={1} onChange={setL} format={(v) => String(v)} />
-          <Slider label="Escala de inicialización $c$" value={c} min={0.5} max={1.5} step={0.01} onChange={setC} format={(v) => v.toFixed(2)} />
-          <Segmented label="Matrices" value={init} onChange={setInit} options={[{ value: 'gauss', label: 'Gaussianas' }, { value: 'orth', label: 'Ortogonales' }]} />
+          <Slider label={en ? "Depth $L$" : "Profundidad $L$"} value={L} min={1} max={24} step={1} onChange={setL} format={(v) => String(v)} />
+          <Slider label={en ? "Initialization scale $c$" : "Escala de inicialización $c$"} value={c} min={0.5} max={1.5} step={0.01} onChange={setC} format={(v) => v.toFixed(2)} />
+          <Segmented label="Matrices" value={init} onChange={setInit} options={[{ value: 'gauss', label: (en ? 'Gaussian' : 'Gaussianas') }, { value: 'orth', label: (en ? 'Orthogonal' : 'Ortogonales') }]} />
           <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Toggle label="Normalización espectral" checked={sn} onChange={setSn} />
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas matrices</Button>
+            <Toggle label={en ? "Spectral normalization" : "Normalización espectral"} checked={sn} onChange={setSn} />
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New matrices' : 'Nuevas matrices'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label={`cota $\\prod_{i \\le ${L}}\\norm{\\mat{W}_i}_2$`} value={sci(last.bound, 2)} color={C_BOUND} emphasis />
-          <Readout label="peor dirección $\sigma_1(\mat{W}_L\cdots\mat{W}_1)$" value={sci(last.worst, 2)} color={C_WORST} emphasis />
-          <Readout label="dirección aleatoria típica (mediana)" value={sci(last.med, 2)} color={C_TYP} />
-          <Readout label="holgura de la cota (cota / peor)" value={sci(gap, 2)} />
-          <Readout label="media de $\norm{\mat{W}_i}_2$ por capa" value={nf(data.meanLayer, 3)} />
+          <Readout label={(en ? `bound $\\prod_{i \\le ${L}}\\norm{\\mat{W}_i}_2$` : `cota $\\prod_{i \\le ${L}}\\norm{\\mat{W}_i}_2$`)} value={sci(last.bound, 2)} color={C_BOUND} emphasis />
+          <Readout label={en ? "worst direction $\\sigma_1(\\mat{W}_L\\cdots\\mat{W}_1)$" : "peor dirección $\\sigma_1(\\mat{W}_L\\cdots\\mat{W}_1)$"} value={sci(last.worst, 2)} color={C_WORST} emphasis />
+          <Readout label={en ? "typical random direction (median)" : "dirección aleatoria típica (mediana)"} value={sci(last.med, 2)} color={C_TYP} />
+          <Readout label={en ? "bound looseness (bound / worst)" : "holgura de la cota (cota / peor)"} value={sci(gap, 2)} />
+          <Readout label={en ? "mean $\\norm{\\mat{W}_i}_2$ per layer" : "media de $\\norm{\\mat{W}_i}_2$ por capa"} value={nf(data.meanLayer, 3)} />
           <Callout tone={init === 'gauss' && !sn && gap > 100 ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -125,9 +134,9 @@ export default function LipschitzPila() {
     >
       <div>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', padding: '0 4px 6px' }}>
-          <RichText text={`Amplificación $\\norm{\\mat{W}_\\ell\\cdots\\mat{W}_1\\vb{x}}_2 / \\norm{\\vb{x}}_2$ tras $\\ell$ capas ($d = ${D}$, escala logarítmica)`} />
+          <RichText text={(en ? `Amplification $\\norm{\\mat{W}_\\ell\\cdots\\mat{W}_1\\vb{x}}_2 / \\norm{\\vb{x}}_2$ after $\\ell$ layers ($d = ${D}$, log scale)` : `Amplificación $\\norm{\\mat{W}_\\ell\\cdots\\mat{W}_1\\vb{x}}_2 / \\norm{\\vb{x}}_2$ tras $\\ell$ capas ($d = ${D}$, escala logarítmica)`)} />
         </div>
-        <LineChart series={series} x={{ label: 'capa ℓ', domain: [1, Math.max(2, L)] }} y={{ label: 'amplificación', domain: [yLo, yHi], log: true }} height={320} />
+        <LineChart series={series} x={{ label: (en ? 'layer ℓ' : 'capa ℓ'), domain: [1, Math.max(2, L)] }} y={{ label: (en ? 'amplification' : 'amplificación'), domain: [yLo, yHi], log: true }} height={320} />
       </div>
     </Widget>
   );

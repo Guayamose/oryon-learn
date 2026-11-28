@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, usePlot, Slider, Segmented, Readout, Callout, RichText, Legend, rng } from '@/widgets/kit';
 import { useWidth, num, pct, r2, Frame, SvgText, scaleOf, linearTicks, panelTitle } from './lib';
@@ -105,7 +106,8 @@ function Solution({ C, X, cov }: { C: Float64Array; X: Float64Array; cov: { owne
   );
 }
 
-export default function InitLottery() {
+export default function InitLottery({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [sigma, setSigma] = useState(0.5);
   const [m, setM] = useState(1);
@@ -149,40 +151,40 @@ export default function InitLottery() {
   const covered = cov.count.filter((v) => v > 0).length;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setSigma(0.5);
         setM(1);
         setMethod('rand');
         setWhich('worst');
       }}
-      hint="Mira el histograma de la inercia final de 200 ejecuciones de cada método. Abre la peor solución de la siembra al azar y compárala con la de k-means++. Después sube $n_{\text{init}}$ y aumenta la dispersión."
+      hint={en ? "Compare the final inertia distributions from 200 runs per method. Show the worst result from random seeding and compare with k-means++. Then increase $n_{\\text{init}}$ and the spread." : "Mira el histograma de la inercia final de 200 ejecuciones de cada método. Abre la peor solución de la siembra al azar y compárala con la de k-means++. Después sube $n_{\\text{init}}$ y aumenta la dispersión."}
       controls={
         <>
-          <Slider label="Dispersión de cada grupo $\sigma$" value={sigma} min={0.4} max={1.4} step={0.05} onChange={setSigma} />
-          <Slider label="Reinicios $n_{\text{init}}$ (se queda la mejor)" value={m} min={1} max={10} step={1} onChange={setM} />
-          <Segmented label="Abrir una solución de" value={method} onChange={setMethod} options={[{ value: 'rand', label: 'Siembra al azar' }, { value: 'pp', label: 'k-means++' }]} />
-          <Segmented label="La" value={which} onChange={setWhich} options={[{ value: 'best', label: 'mejor' }, { value: 'median', label: 'mediana' }, { value: 'worst', label: 'peor' }]} />
+          <Slider label={en ? "Cluster spread $\\sigma$" : "Dispersión de cada grupo $\\sigma$"} value={sigma} min={0.4} max={1.4} step={0.05} onChange={setSigma} />
+          <Slider label={en ? "Restarts $n_{\\text{init}}$ (keep the best)" : "Reinicios $n_{\\text{init}}$ (se queda la mejor)"} value={m} min={1} max={10} step={1} onChange={setM} />
+          <Segmented label={en ? "Show a solution from" : "Abrir una solución de"} value={method} onChange={setMethod} options={[{ value: 'rand', label: (en ? "Random seeding" : 'Siembra al azar') }, { value: 'pp', label: 'k-means++' }]} />
+          <Segmented label={en ? "Run to show" : "La"} value={which} onChange={setWhich} options={[{ value: 'best', label: (en ? "best" : 'mejor') }, { value: 'median', label: (en ? "median" : 'mediana') }, { value: 'worst', label: (en ? "worst" : 'peor') }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Acierto al azar (1 → $n_{\text{init}}$)" value={`${pct(sr.p, 1)} → ${pct(sr.pm, 1)}`} color="var(--viz-8)" />
-          <Readout label="Acierto k-means++ (1 → $n_{\text{init}}$)" value={`${pct(sp.p, 1)} → ${pct(sp.pm, 1)}`} color="var(--viz-1)" emphasis />
-          <Readout label="$J/J_{\min}$ mediana y peor, al azar" value={`${num(sr.med, 2)} y ${num(sr.worst, 2)}`} />
-          <Readout label="$J/J_{\min}$ mediana y peor, k-means++" value={`${num(sp.med, 2)} y ${num(sp.worst, 2)}`} />
-          <Readout label="Iteraciones medias, al azar y k-means++" value={`${num(sr.iters, 1)} y ${num(sp.iters, 1)}`} />
+          <Readout label={en ? "Random seeding success (1 → $n_{\\text{init}}$)" : "Acierto al azar (1 → $n_{\\text{init}}$)"} value={`${pct(sr.p, 1)} → ${pct(sr.pm, 1)}`} color="var(--viz-8)" />
+          <Readout label={en ? "k-means++ success (1 → $n_{\\text{init}}$)" : "Acierto k-means++ (1 → $n_{\\text{init}}$)"} value={`${pct(sp.p, 1)} → ${pct(sp.pm, 1)}`} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "$J/J_{\\min}$ median and worst, random" : "$J/J_{\\min}$ mediana y peor, al azar"} value={(en ? `${num(sr.med, 2)} and ${num(sr.worst, 2)}` : `${num(sr.med, 2)} y ${num(sr.worst, 2)}`)} />
+          <Readout label={en ? "$J/J_{\\min}$ median and worst, k-means++" : "$J/J_{\\min}$ mediana y peor, k-means++"} value={(en ? `${num(sp.med, 2)} and ${num(sp.worst, 2)}` : `${num(sp.med, 2)} y ${num(sp.worst, 2)}`)} />
+          <Readout label={en ? "Mean iterations, random and k-means++" : "Iteraciones medias, al azar y k-means++"} value={(en ? `${num(sr.iters, 1)} and ${num(sp.iters, 1)}` : `${num(sr.iters, 1)} y ${num(sp.iters, 1)}`)} />
           <Callout tone={covered === K ? 'good' : 'warn'}>
-            <RichText text={`Acierto: inercia final hasta 1.03 veces la mínima. La flecha va de una ejecución a la mejor de $n_{\\text{init}} = ${m}$, con probabilidad $1 - (1 - p)^{${m}}$ de que acierte alguna. La solución abierta (${method === 'rand' ? 'al azar' : 'k-means++'}, ${which === 'best' ? 'mejor' : which === 'median' ? 'mediana' : 'peor'}) tiene $J/J_{\\min} = ${num(sel.J / Jbest, 2)}$ y cubre ${covered} de ${K} grupos${covered < K ? '; los círculos rojos marcan los grupos que se han quedado sin centroide' : ''}.`} />
+            <RichText text={(en ? `Success means final inertia within 1.03 times the minimum. The arrow goes from one run to the best of $n_{\\text{init}} = ${m}$ runs, with probability $1 - (1 - p)^{${m}}$ that at least one succeeds. The selected result (${method === "rand" ? "random" : "k-means++"}, ${which === "best" ? "best" : which === "median" ? "median" : "worst"}) has $J/J_{\\min} = ${num(sel.J / Jbest, 2)}$ and covers ${covered} of ${K} clusters${covered < K ? ". Red circles mark the clusters left without a centroid" : ""}.` : `Acierto: inercia final hasta 1.03 veces la mínima. La flecha va de una ejecución a la mejor de $n_{\\text{init}} = ${m}$, con probabilidad $1 - (1 - p)^{${m}}$ de que acierte alguna. La solución abierta (${method === 'rand' ? (en ? "random" : 'al azar') : 'k-means++'}, ${which === 'best' ? (en ? "best" : 'mejor') : which === 'median' ? (en ? "median" : 'mediana') : (en ? "worst" : 'peor')}) tiene $J/J_{\\min} = ${num(sel.J / Jbest, 2)}$ y cubre ${covered} de ${K} grupos${covered < K ? '; los círculos rojos marcan los grupos que se han quedado sin centroide' : ''}.`)} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Inercia final de 200 ejecuciones de Lloyd por método, dividida entre la mejor de las 400" />
+        <RichText text={en ? "Final inertia of 200 Lloyd runs per method, divided by the best among all 400" : "Inercia final de 200 ejecuciones de Lloyd por método, dividida entre la mejor de las 400"} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(lo / Jbest, (lo + NB * bw) / Jbest, 6, (v) => num(v, 2))} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel="J final / J mínimo observado" yLabel="ejecuciones" ariaLabel="Histograma de la inercia final por método de siembra">
+        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(lo / Jbest, (lo + NB * bw) / Jbest, 6, (v) => num(v, 2))} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel={en ? "final J / minimum observed J" : "J final / J mínimo observado"} yLabel={en ? "runs" : "ejecuciones"} ariaLabel={en ? "Final inertia histogram by seeding method" : "Histograma de la inercia final por método de siembra"}>
           {hr.map((c, b) => (
             <rect key={`r${b}`} x={r2(mg.l + b * bpx + 0.5)} y={sy(c)} width={r2(Math.max(0.5, bpx / 2 - 0.5))} height={r2(Math.max(0, H - mg.b - sy(c)))} fill="var(--viz-8)" opacity={0.85} />
           ))}
@@ -191,20 +193,20 @@ export default function InitLottery() {
           ))}
           <line x1={sx(TOL)} x2={sx(TOL)} y1={mg.t} y2={H - mg.b} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
           <SvgText x={r2(Math.max(sx(TOL), mg.l + bpx) + 5)} y={mg.t + 24} size={10.5}>
-            óptimo bueno: hasta 1.03
+            {en ? 'good solution: up to 1.03' : 'óptimo bueno: hasta 1.03'}
           </SvgText>
         </Frame>
       </div>
       <Legend
         items={[
-          { label: 'siembra al azar', color: 'var(--viz-8)', kind: 'area' },
+          { label: (en ? "random seeding" : 'siembra al azar'), color: 'var(--viz-8)', kind: 'area' },
           { label: 'k-means++', color: 'var(--viz-1)', kind: 'area' },
         ]}
       />
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="La solución abierta: centroides verdes (un grupo, un centroide), rojos (grupo compartido) y naranjas (entre dos grupos, no cubren ninguno)" />
+        <RichText text={en ? "Selected solution. Green centroids uniquely cover a cluster, red centroids share a cluster, and orange centroids fall between clusters and cover neither." : "La solución abierta: centroides verdes (un grupo, un centroide), rojos (grupo compartido) y naranjas (entre dos grupos, no cubren ninguno)"} />
       </div>
-      <Plot x={[-7.5, 7.5]} y={[-7.5, 7.5]} height={290} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel="Puntos y centroides de la solución abierta">
+      <Plot x={[-7.5, 7.5]} y={[-7.5, 7.5]} height={290} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel={en ? "Points and centroids of the selected solution" : "Puntos y centroides de la solución abierta"}>
         <Solution C={sel.C} X={X} cov={cov} />
       </Plot>
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, PointMark, Readout, Segment, Segmented, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -155,7 +157,9 @@ function SpreadLabels({ maximum }: { maximum: number }) {
 }
 
 /** Compara fluctuación, sesgo y suavizado espectral en simulaciones reproducibles. */
-export default function PeriodogramVariance() {
+export default function PeriodogramVariance({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [model, setModel] = useState<Model>('white');
   const [power, setPower] = useState(8);
   const [segmentPower, setSegmentPower] = useState(2);
@@ -171,21 +175,21 @@ export default function PeriodogramVariance() {
   const spectrumMax = Math.max(...[...sample.raw, ...sample.welch, ...sample.multi, ...sample.truth].map((point) => point[1])) * 1.08;
   const rangeMax = Math.max(truth, ...summaries.map((s) => s.high)) * 1.15;
   const colors = ['var(--viz-1)', 'var(--viz-3)', 'var(--viz-8)'];
-  return <Widget layout="bottom" hint="Aumenta n; después cambia segmentos y tapers y compara dispersión y sesgo en f = 1/8." onReset={() => { setModel('white'); setPower(8); setSegmentPower(2); setTapers(4); setSeed(INITIAL_SEED); }} controls={<>
-    <Segmented label="Proceso" value={model} onChange={setModel} options={[{ value: 'white', label: 'Ruido blanco' }, { value: 'ar', label: 'AR(1)' }]} />
-    <Slider label="Tamaño de la serie n" value={power} min={7} max={14} step={1} onChange={setPower} format={(v) => String(2 ** v)} />
-    <Slider label="Segmentos Welch" value={segmentPower} min={0} max={3} step={1} onChange={setSegmentPower} format={(v) => String(2 ** v)} />
-    <Slider label="Tapers seno" value={tapers} min={1} max={8} step={1} onChange={setTapers} />
-    <Button onClick={() => setSeed((value) => value + 1)}>Nuevas réplicas</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Aumenta n; después cambia segmentos y tapers y compara dispersión y sesgo en f = 1/8.")} onReset={() => { setModel('white'); setPower(8); setSegmentPower(2); setTapers(4); setSeed(INITIAL_SEED); }} controls={<>
+    <Segmented label={tr("Proceso")} value={model} onChange={setModel} options={[{ value: 'white', label: tr("Ruido blanco") }, { value: 'ar', label: 'AR(1)' }]} />
+    <Slider label={tr("Tamaño de la serie n")} value={power} min={7} max={14} step={1} onChange={setPower} format={(v) => String(2 ** v)} />
+    <Slider label={tr("Segmentos Welch")} value={segmentPower} min={0} max={3} step={1} onChange={setSegmentPower} format={(v) => String(2 ** v)} />
+    <Slider label={tr("Tapers seno")} value={tapers} min={1} max={8} step={1} onChange={setTapers} />
+    <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevas réplicas")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Espectro verdadero en f = 1/8" value={num(truth, 3)} />
-    <Readout label="Periodograma: media · desviación" value={`${num(summaries[0].mean, 3)} · ${num(summaries[0].sd, 3)}`} />
-    <Readout label="Welch: media · desviación" value={`${num(summaries[1].mean, 3)} · ${num(summaries[1].sd, 3)}`} />
-    <Readout label="Senos: media · desviación" value={`${num(summaries[2].mean, 3)} · ${num(summaries[2].sd, 3)}`} />
-    <Readout label="Réplicas y semilla" value={`${REPLICATES} · ${seed}`} />
+    <Readout label={tr("Espectro verdadero en f = 1/8")} value={num(truth, 3)} />
+    <Readout label={tr("Periodograma: media · desviación")} value={`${num(summaries[0].mean, 3)} · ${num(summaries[0].sd, 3)}`} />
+    <Readout label={tr("Welch: media · desviación")} value={`${num(summaries[1].mean, 3)} · ${num(summaries[1].sd, 3)}`} />
+    <Readout label={tr("Senos: media · desviación")} value={`${num(summaries[2].mean, 3)} · ${num(summaries[2].sd, 3)}`} />
+    <Readout label={tr("Réplicas y semilla")} value={`${REPLICATES} · ${seed}`} />
   </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.3rem 0.4rem' }}>Una realización: estimaciones espectrales en frecuencias comunes a los segmentos</p>
-    <Plot x={[-0.055, 0.515]} y={[-0.17 * spectrumMax, 1.04 * spectrumMax]} equal={false} height={220} grid="major" axes={false} margin={{ left: 8, right: 10, top: 8, bottom: 8 }} ariaLabel="Estimaciones espectrales de una trayectoria">
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.3rem 0.4rem' }}>{""}{tr("Una realización: estimaciones espectrales en frecuencias comunes a los segmentos")}{""}</p>
+    <Plot x={[-0.055, 0.515]} y={[-0.17 * spectrumMax, 1.04 * spectrumMax]} equal={false} height={220} grid="major" axes={false} margin={{ left: 8, right: 10, top: 8, bottom: 8 }} ariaLabel={tr("Estimaciones espectrales de una trayectoria")}>
       <SpectrumLabels maximum={spectrumMax} />
       <Segment from={[FOCUS, 0]} to={[FOCUS, spectrumMax]} color="var(--ink-2)" width={1} dashed />
       <Curve points={sample.raw} color="var(--viz-1)" width={1.3} />
@@ -193,23 +197,20 @@ export default function PeriodogramVariance() {
       <Curve points={sample.multi} color="var(--viz-8)" width={1.8} />
       <Curve points={sample.truth} color="var(--ink-2)" width={1.8} dashed />
     </Plot>
-    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>Frecuencia en ciclos por observación; línea vertical en 1/8</div>
-    <Legend items={[{ label: 'Periodograma', color: 'var(--viz-1)' }, { label: 'Welch', color: 'var(--viz-3)' }, { label: 'Multitaper de senos', color: 'var(--viz-8)' }, { label: 'Espectro verdadero', color: 'var(--ink-2)', kind: 'dash' }]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.8rem 0.4rem 0.2rem' }}>En f = 1/8: barras del percentil 10 al 90 y puntos en la media de {REPLICATES} réplicas</p>
-    <Plot x={[-0.43 * rangeMax, 1.06 * rangeMax]} y={[0.15, 3.7]} equal={false} height={160} axes={false} grid="major" margin={{ left: 8, right: 15, top: 8, bottom: 8 }} ariaLabel="Dispersión de estimaciones en una frecuencia interior">
+    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>{""}{tr("Frecuencia en ciclos por observación; línea vertical en 1/8")}{""}</div>
+    <Legend items={[{ label: 'Periodograma', color: 'var(--viz-1)' }, { label: 'Welch', color: 'var(--viz-3)' }, { label: tr("Multitaper de senos"), color: 'var(--viz-8)' }, { label: tr("Espectro verdadero"), color: 'var(--ink-2)', kind: 'dash' }]} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.8rem 0.4rem 0.2rem' }}>{""}{tr("En f = 1/8: barras del percentil 10 al 90 y puntos en la media de")}{" "}{REPLICATES} {" "}{tr("réplicas")}{""}</p>
+    <Plot x={[-0.43 * rangeMax, 1.06 * rangeMax]} y={[0.15, 3.7]} equal={false} height={160} axes={false} grid="major" margin={{ left: 8, right: 15, top: 8, bottom: 8 }} ariaLabel={tr("Dispersión de estimaciones en una frecuencia interior")}>
       <SpreadLabels maximum={rangeMax} />
       <Segment from={[truth, 0.6]} to={[truth, 3.45]} color="var(--ink-2)" width={1.2} dashed />
       {summaries.map((summary, i) => <g key={i}><Segment from={[summary.low, 3 - i]} to={[summary.high, 3 - i]} color={colors[i]} width={5} /><PointMark at={[summary.mean, 3 - i]} color={colors[i]} r={4} /></g>)}
     </Plot>
-    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>Estimación de densidad; línea discontinua = valor verdadero</div>
+    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>{""}{tr("Estimación de densidad; línea discontinua = valor verdadero")}{""}</div>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      Todas las series tienen varianza marginal 1. En el AR(1), Xₜ = 0.8Xₜ₋₁ + 0.6εₜ, con inicio estacionario y εₜ normales independientes. Usamos densidad bilateral S(f), en ciclos por observación, cuya integral de −1/2 a 1/2 es la varianza: S = 1 para ruido blanco. No duplicamos las frecuencias positivas ni restamos la media conocida, cero.
-    </p>
+      {"\n      "}{tr("Todas las series tienen varianza marginal 1. En el AR(1), Xₜ = 0.8Xₜ₋₁ + 0.6εₜ, con inicio estacionario y εₜ normales independientes. Usamos densidad bilateral S(f), en ciclos por observación, cuya integral de −1/2 a 1/2 es la varianza: S = 1 para ruido blanco. No duplicamos las frecuencias positivas ni restamos la media conocida, cero.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Welch promedia {segments} segmentos disjuntos de longitud {setup.length}, con Hann periódica y normalización por la suma de cuadrados de la ventana. Multitaper promedia {tapers} ventanas seno ortonormales hₖ(t) = √(2/(n+1)) sen(πk(t+1)/(n+1)), t = 0,…,n−1. Son tapers sinusoidales, no DPSS de Thomson. Las dos alternativas ensanchan la ventana espectral y pueden sesgar picos o valles: usa AR(1) para verlo.
-    </p>
+      {"\n      "}{tr("Welch promedia")}{" "}{segments} {" "}{tr("segmentos disjuntos de longitud")}{" "}{setup.length}{""}{tr(", con Hann periódica y normalización por la suma de cuadrados de la ventana. Multitaper promedia")}{" "}{tapers} {" "}{tr("ventanas seno ortonormales hₖ(t) = √(2/(n+1)) sen(πk(t+1)/(n+1)), t = 0,…,n−1. Son tapers sinusoidales, no DPSS de Thomson. Las dos alternativas ensanchan la ventana espectral y pueden sesgar picos o valles: usa AR(1) para verlo.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Para ruido blanco gaussiano y esta frecuencia interior de Fourier, la ordenada cruda tiene distribución exponencial de media y desviación 1 para cada n: aumentar n no la hace consistente. Welch con un número fijo de segmentos tampoco elimina su variación; bajo condiciones regulares se necesita que crezcan tanto segmentos como longitud. Para multitaper de senos, el suavizado consistente requiere también más tapers y una banda relativa K/n que tienda a cero. Las {REPLICATES} réplicas son finitas y sus resúmenes fluctúan con la semilla.
-    </p>
+      {"\n      "}{tr("Para ruido blanco gaussiano y esta frecuencia interior de Fourier, la ordenada cruda tiene distribución exponencial de media y desviación 1 para cada n: aumentar n no la hace consistente. Welch con un número fijo de segmentos tampoco elimina su variación; bajo condiciones regulares se necesita que crezcan tanto segmentos como longitud. Para multitaper de senos, el suavizado consistente requiere también más tapers y una banda relativa K/n que tienda a cero. Las")}{" "}{REPLICATES} {" "}{tr("réplicas son finitas y sus resúmenes fluctúan con la semilla.")}{"\n    "}</p>
   </Widget>;
 }

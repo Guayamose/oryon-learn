@@ -41,7 +41,8 @@ const NB = 54;
 /** Dispersión vertical pseudoaleatoria y determinista (hash entero: idéntica en el servidor y en el navegador). */
 const jit = (i: number) => Math.round(((Math.imul(i + 1, 2654435761) >>> 0) / 4294967296) * 100) / 100;
 
-export default function BiasVarianceDartboard() {
+export default function BiasVarianceDartboard({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [law, setLaw] = useState<LawKey>('normal');
   const [n, setN] = useState(10);
@@ -138,44 +139,44 @@ export default function BiasVarianceDartboard() {
   const preset = (v: number) => setK(Math.round(v * 10) / 10);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cada disparo es $\hat\sigma^2 = \sum(X_i - \bar X)^2/d$ con una muestra nueva. El divisor $n - 1$ apunta al centro pero dispersa; mueve $d$ y busca el mínimo de la curva gruesa del ECM."
+      hint={en ? 'Each shot is $\\hat\\sigma^2 = \\sum(X_i - \\bar X)^2/d$ from a new sample. Divisor $n - 1$ aims at the center but spreads out; move $d$ and find the thick MSE curve’s minimum.' : 'Cada disparo es $\\hat\\sigma^2 = \\sum(X_i - \\bar X)^2/d$ con una muestra nueva. El divisor $n - 1$ apunta al centro pero dispersa; mueve $d$ y busca el mínimo de la curva gruesa del ECM.'}
       controls={
         <>
-          <Segmented label="Ley de los datos" value={law} options={LAW_OPTS} onChange={setLaw} />
-          <Slider label="Tamaño muestral $n$" value={n} min={3} max={40} step={1} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Divisor $d = n + k$" value={k} min={-1} max={8} step={0.1} onChange={setK} format={(v) => `n ${v < 0 ? '−' : '+'} ${Math.abs(v).toFixed(1)} = ${f2(n + v, 1)}`} />
+          <Segmented label={en ? 'Data distribution' : 'Ley de los datos'} value={law} options={en ? LAW_OPTS.map((o) => ({ ...o, label: ({ normal: 'Normal', laplace: 'Laplace', expo: 'Exponential', unif: 'Uniform' } as Record<LawKey, string>)[o.value] })) : LAW_OPTS} onChange={setLaw} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={n} min={3} max={40} step={1} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? 'Divisor $d = n + k$' : 'Divisor $d = n + k$'} value={k} min={-1} max={8} step={0.1} onChange={setK} format={(v) => `n ${v < 0 ? '−' : '+'} ${Math.abs(v).toFixed(1)} = ${f2(n + v, 1)}`} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button onClick={() => preset(-1)}>n − 1 (Bessel)</Button>
-            <Button onClick={() => preset(0)}>n (EMV)</Button>
+            <Button onClick={() => preset(0)}>n ({en ? 'MLE' : 'EMV'})</Button>
             <Button onClick={() => preset(1)}>n + 1</Button>
             <Button onClick={() => preset(Math.min(8, Math.max(-1, dStar - n)))} variant="primary">
-              Óptimo
+              {en ? 'Optimum' : 'Óptimo'}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de {R}</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another batch of' : 'Otra tanda de'} {R}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Sesgo (simulado)" value={`${f2(stats.m - 1, 3)} ± ${f2(stats.mcseBias, 3)}`} />
-          <Readout label="Sesgo exacto" value={f2((n - 1) / d - 1, 3)} />
-          <Readout label="Varianza (simulada | exacta)" value={`${f2(stats.v, 3)} | ${f2(exact.variance, 3)}`} />
-          <Readout label="ECM (simulado)" value={`${f2(stats.ecm, 3)} ± ${f2(stats.mcseEcm, 3)}`} emphasis color="var(--viz-1)" />
-          <Readout label="ECM exacto = sesgo² + varianza" value={`${f2(exact.bias2, 3)} + ${f2(exact.variance, 3)} = ${f2(exact.ecm, 3)}`} emphasis />
-          <Readout label={`Divisor óptimo $n + 1 + \\kappa(n-1)/n$ ($\\kappa = ${L.kappa}$)`} value={`${f2(dStar, 2)}, ECM ${f2(best.ecm, 3)}`} />
+          <Readout label={en ? 'Bias (simulated)' : 'Sesgo (simulado)'} value={`${f2(stats.m - 1, 3)} ± ${f2(stats.mcseBias, 3)}`} />
+          <Readout label={en ? 'Exact bias' : 'Sesgo exacto'} value={f2((n - 1) / d - 1, 3)} />
+          <Readout label={en ? 'Variance (simulated | exact)' : 'Varianza (simulada | exacta)'} value={`${f2(stats.v, 3)} | ${f2(exact.variance, 3)}`} />
+          <Readout label={en ? 'MSE (simulated)' : 'ECM (simulado)'} value={`${f2(stats.ecm, 3)} ± ${f2(stats.mcseEcm, 3)}`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'Exact MSE = bias² + variance' : 'ECM exacto = sesgo² + varianza'} value={`${f2(exact.bias2, 3)} + ${f2(exact.variance, 3)} = ${f2(exact.ecm, 3)}`} emphasis />
+          <Readout label={en ? `Optimal divisor $n + 1 + \\kappa(n-1)/n$ ($\\kappa = ${L.kappa}$)` : `Divisor óptimo $n + 1 + \\kappa(n-1)/n$ ($\\kappa = ${L.kappa}$)`} value={`${f2(dStar, 2)}, ${en ? 'MSE' : 'ECM'} ${f2(best.ecm, 3)}`} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Los disparos: $\\hat\\sigma^2$ en ${R} muestras de tamaño $n = ${n}$ (diana en $\\sigma^2 = 1$)`} />
+            <RichText text={en ? `Shots: $\\hat\\sigma^2$ in ${R} samples of size $n = ${n}$ (target $\\sigma^2 = 1$)` : `Los disparos: $\\hat\\sigma^2$ en ${R} muestras de tamaño $n = ${n}$ (diana en $\\sigma^2 = 1$)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, XMAX, 6)} yTicks={[]} xLabel="estimación de σ²" ariaLabel="Histograma y disparos del estimador de la varianza">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, XMAX, 6)} yTicks={[]} xLabel={en ? 'estimate of σ²' : 'estimación de σ²'} ariaLabel={en ? 'Histogram and shots of the variance estimator' : 'Histograma y disparos del estimador de la varianza'}>
               {Array.from(stats.dens).map((dn, i) => (
                 <rect key={i} x={sxA(i * stats.bw)} y={syA(dn)} width={Math.max(0.5, sxA((i + 1) * stats.bw) - sxA(i * stats.bw) - 0.6)} height={Math.max(0, syA(0) - syA(dn))} fill="var(--viz-1)" fillOpacity={0.34} />
               ))}
@@ -188,7 +189,7 @@ export default function BiasVarianceDartboard() {
               {/* desviación típica */}
               <line x1={sxA(Math.max(0, stats.m - sd))} x2={sxA(Math.min(XMAX, stats.m + sd))} y1={mA.t + 20} y2={mA.t + 20} stroke="var(--viz-1)" strokeWidth={3} strokeLinecap="round" />
               <SvgText x={Math.min(Math.max(sxA(stats.m), mA.l + 52), wA - mA.r - 52)} y={mA.t + 14} anchor="middle" color="var(--viz-1)" size={10.5}>
-                {`dispersión ±${f2(sd, 2)}`}
+                {`${en ? 'spread' : 'dispersión'} ±${f2(sd, 2)}`}
               </SvgText>
               {/* verdad y centro */}
               <line x1={sxA(1)} x2={sxA(1)} y1={mA.t + 26} y2={hA - mA.b} stroke="var(--ink)" strokeWidth={1.6} />
@@ -197,16 +198,16 @@ export default function BiasVarianceDartboard() {
                 <g>
                   <line x1={sxA(1)} x2={sxA(stats.m)} y1={mA.t + 36} y2={mA.t + 36} stroke="var(--viz-2)" strokeWidth={2.4} />
                   <SvgText x={sxA((1 + stats.m) / 2)} y={mA.t + 50} anchor="middle" color="var(--viz-2)" size={10.5}>
-                    sesgo
+                    {en ? 'bias' : 'sesgo'}
                   </SvgText>
                 </g>
               )}
               <SvgText x={sxA(1) + (stats.m < 1 ? 6 : -6)} y={yBase - 8} anchor={stats.m < 1 ? 'start' : 'end'} color="var(--ink)" size={10.5}>
-                verdad
+                {en ? 'truth' : 'verdad'}
               </SvgText>
               {stats.outside > 0.001 && (
                 <SvgText x={wA - mA.r - 4} y={yBase + stripH - 4} anchor="end" color="var(--ink-3)" size={10}>
-                  {`${f2(100 * stats.outside, 1)} % fuera de la ventana`}
+                  {`${f2(100 * stats.outside, 1)} % ${en ? 'outside window' : 'fuera de la ventana'}`}
                 </SvgText>
               )}
             </Frame>
@@ -214,19 +215,19 @@ export default function BiasVarianceDartboard() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'disparos', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'centro de los disparos', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'verdad $\\sigma^2$', color: 'var(--ink)', kind: 'line' },
+                { label: en ? 'shots' : 'disparos', color: 'var(--viz-1)', kind: 'area' },
+                { label: en ? 'center of shots' : 'centro de los disparos', color: 'var(--viz-2)', kind: 'line' },
+                { label: en ? 'truth $\\sigma^2$' : 'verdad $\\sigma^2$', color: 'var(--ink)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`ECM exacto frente al divisor, en unidades de $\\sigma^4$ ($n = ${n}$)`} />
+            <RichText text={en ? `Exact MSE versus divisor, in units of $\\sigma^4$ ($n = ${n}$)` : `ECM exacto frente al divisor, en unidades de $\\sigma^4$ ($n = ${n}$)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(dLo, dHi, 6)} yTicks={linearTicks(0, ymaxB, 4)} xLabel="divisor d" ariaLabel="ECM exacto descompuesto en sesgo al cuadrado y varianza según el divisor">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(dLo, dHi, 6)} yTicks={linearTicks(0, ymaxB, 4)} xLabel="divisor d" ariaLabel={en ? 'Exact MSE decomposed into squared bias and variance versus divisor' : 'ECM exacto descompuesto en sesgo al cuadrado y varianza según el divisor'}>
               <path d={bandPath(dGrid, zero, varC, sxB, syB)} fill="var(--viz-1)" fillOpacity={0.3} />
               <path d={bandPath(dGrid, varC, totC, sxB, syB)} fill="var(--viz-2)" fillOpacity={0.34} />
               <path d={linePath(dGrid, varC, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={1.8} />
@@ -248,7 +249,7 @@ export default function BiasVarianceDartboard() {
                 <g>
                   <circle cx={sxB(dStar)} cy={syB(best.ecm)} r={5.5} fill="var(--viz-3)" stroke="var(--viz-surface)" strokeWidth={1.5} />
                   <SvgText x={sxB(dStar)} y={syB(best.ecm) + 20} anchor="middle" color="var(--viz-3)" size={10.5}>
-                    {`mínimo d = ${f2(dStar, 1)}`}
+                    {`${en ? 'minimum' : 'mínimo'} d = ${f2(dStar, 1)}`}
                   </SvgText>
                 </g>
               )}
@@ -257,10 +258,10 @@ export default function BiasVarianceDartboard() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'varianza', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'sesgo²', color: 'var(--viz-2)', kind: 'area' },
-                { label: 'ECM = sesgo² + varianza', color: 'var(--ink)', kind: 'line' },
-                { label: 'ECM simulado', color: 'var(--viz-1)', kind: 'dot' },
+                { label: en ? 'variance' : 'varianza', color: 'var(--viz-1)', kind: 'area' },
+                { label: en ? 'bias²' : 'sesgo²', color: 'var(--viz-2)', kind: 'area' },
+                { label: en ? 'MSE = bias² + variance' : 'ECM = sesgo² + varianza', color: 'var(--ink)', kind: 'line' },
+                { label: en ? 'simulated MSE' : 'ECM simulado', color: 'var(--viz-1)', kind: 'dot' },
               ]}
             />
           </div>

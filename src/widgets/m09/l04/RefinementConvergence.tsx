@@ -56,7 +56,8 @@ function run(logK: number) {
   return { mixed, single, e64 };
 }
 
-export default function RefinementConvergence() {
+export default function RefinementConvergence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [logK, setLogK] = useState(4);
@@ -87,37 +88,38 @@ export default function RefinementConvergence() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => setLogK(4)}
-      hint="Sube κ despacio y mira cómo se frena la curva azul hasta que deja de converger."
+      hint={english ? 'Increase κ slowly and watch the blue curve slow until it stops converging.' : 'Sube κ despacio y mira cómo se frena la curva azul hasta que deja de converger.'}
       controls={
         <>
-          <Slider label="Número de condición $\kappa_2(\mat{A})$" value={logK} min={0} max={9} step={0.25} onChange={setLogK} format={(v) => sci(10 ** v, 2)} />
+          <Slider label={english ? 'Condition number $\\kappa_2(\\mat{A})$' : 'Número de condición $\\kappa_2(\\mat{A})$'} value={logK} min={0} max={9} step={0.25} onChange={setLogK} format={(v) => sci(10 ** v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Contracción predicha $\approx \kappa\, u_{32}$" value={sci(contraction, 2)} />
-          <Readout label="Contracción observada (media por iteración)" value={Number.isFinite(observed) ? sci(observed, 2) : '…'} emphasis />
-          <Readout label="Error tras 10 iteraciones (mixto)" value={data ? sci(final, 2) : '…'} />
-          <Readout label="Eliminación con pivoteo en float64" value={data ? sci(data.e64, 2) : '…'} />
-          <Readout label="Iteraciones hasta el nivel de float64" value={data ? (reached >= 0 ? String(reached) : 'no lo alcanza') : '…'} />
+          <Readout label={english ? 'Predicted contraction $\\approx \\kappa\\, u_{32}$' : 'Contracción predicha $\\approx \\kappa\\, u_{32}$'} value={sci(contraction, 2)} />
+          <Readout label={english ? 'Observed contraction (average per iteration)' : 'Contracción observada (media por iteración)'} value={Number.isFinite(observed) ? sci(observed, 2) : '…'} emphasis />
+          <Readout label={english ? 'Error after 10 iterations (mixed)' : 'Error tras 10 iteraciones (mixto)'} value={data ? sci(final, 2) : '…'} />
+          <Readout label={english ? 'Pivoted elimination in float64' : 'Eliminación con pivoteo en float64'} value={data ? sci(data.e64, 2) : '…'} />
+          <Readout label={english ? 'Iterations to float64 level' : 'Iteraciones hasta el nivel de float64'} value={data ? (reached >= 0 ? String(reached) : (english ? 'not reached' : 'no lo alcanza')) : '…'} />
           {data && reached < 0 && (
             <Callout tone="warn">
-              <RichText text="En 10 pasos no llega al nivel de float64: la LU de float32 ya no es una aproximación útil de $\mat{A}$ y la iteración se estanca o diverge." />
+              <RichText text={english ? 'In 10 steps it does not reach float64 level: the float32 LU is no longer a useful approximation of $\\mat{A}$ and iteration stagnates or diverges.' : 'En 10 pasos no llega al nivel de float64: la LU de float32 ya no es una aproximación útil de $\\mat{A}$ y la iteración se estanca o diverge.'} />
             </Callout>
           )}
           {data && reached >= 0 && contraction > 1 && (
             <Callout tone="info">
-              <RichText text={String.raw`$\kappa u_{32} > 1$ y aun así converge: $\kappa u_{32}$ es una cota de peor caso, y en estas matrices la contracción real es unas ${Math.round(contraction / observed)} veces menor.`} />
+              <RichText text={english ? String.raw`$\kappa u_{32} > 1$ and it still converges: $\kappa u_{32}$ is a worst-case bound, and for these matrices the real contraction is about ${Math.round(contraction / observed)} times smaller.` : String.raw`$\kappa u_{32} > 1$ y aun así converge: $\kappa u_{32}$ es una cota de peor caso, y en estas matrices la contracción real es unas ${Math.round(contraction / observed)} veces menor.`} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="Error relativo $\norm{\vb{x}_k - \vb{x}}_\infty/\norm{\vb{x}}_\infty$ en cada iteración ($n = 40$)" />
+        <RichText text={english ? 'Relative error $\\norm{\\vb{x}_k - \\vb{x}}_\\infty/\\norm{\\vb{x}}_\\infty$ at each iteration ($n = 40$)' : 'Error relativo $\\norm{\\vb{x}_k - \\vb{x}}_\\infty/\\norm{\\vb{x}}_\\infty$ en cada iteración ($n = 40$)'} />
       </div>
-      <Plot x={[narrow ? -1.8 : -0.9, ITERS + 0.4]} y={[yMin - 2.8, yMax + 0.4]} equal={false} height={narrow ? 280 : 340} grid={false} axes={false} ticks={false} margin={{ left: 36, right: 8, top: 6, bottom: 4 }} ariaLabel="Convergencia del refinamiento iterativo">
+      <Plot x={[narrow ? -1.8 : -0.9, ITERS + 0.4]} y={[yMin - 2.8, yMax + 0.4]} equal={false} height={narrow ? 280 : 340} grid={false} axes={false} ticks={false} margin={{ left: 36, right: 8, top: 6, bottom: 4 }} ariaLabel={english ? 'Iterative refinement convergence' : 'Convergencia del refinamiento iterativo'}>
         {[-16, -12, -8, -4, 0, 4].map((e) => (
           <g key={e}>
             <Segment from={[0, e]} to={[ITERS, e]} color="var(--viz-grid)" width={1} />
@@ -155,17 +157,17 @@ export default function RefinementConvergence() {
             ))}
           </>
         )}
-        {!data && <PlotText at={[ITERS / 2, -8]}>calculando…</PlotText>}
+        {!data && <PlotText at={[ITERS / 2, -8]}>{english ? 'calculating…' : 'calculando…'}</PlotText>}
         <PlotText at={[ITERS / 2, yMin - 2.2]} style={{ ...axisText, fontSize: 10 }}>
-          iteración k
+          {english ? 'iteration k' : 'iteración k'}
         </PlotText>
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'LU en float32, residuo y suma en float64 (mixto)', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'todo en float32', color: 'var(--viz-2)', kind: 'line' },
-            { label: '$u_{64}$ y $\\kappa u_{64}$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: english ? 'LU in float32, residual and update in float64 (mixed)' : 'LU en float32, residuo y suma en float64 (mixto)', color: 'var(--viz-1)', kind: 'dot' },
+            { label: english ? 'all in float32' : 'todo en float32', color: 'var(--viz-2)', kind: 'line' },
+            { label: english ? '$u_{64}$ and $\\kappa u_{64}$' : '$u_{64}$ y $\\kappa u_{64}$', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

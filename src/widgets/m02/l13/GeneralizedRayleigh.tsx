@@ -41,13 +41,14 @@ const TOL = 1e-9;
 const quad = (m: Abc, x: Vec2) => m[0] * x[0] * x[0] + 2 * m[1] * x[0] * x[1] + m[2] * x[1] * x[1];
 
 /** Interactivo de m02-l13: cociente de Rayleigh generalizado y reducción por Cholesky. */
-export default function GeneralizedRayleigh() {
+export default function GeneralizedRayleigh({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   // solo en el cliente: las funciones trigonométricas pueden diferir en el último bit entre servidor y navegador
   const mounted = useMounted();
-  return mounted ? <Rayleigh /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Rayleigh locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Rayleigh() {
+function Rayleigh({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [A, setA] = useState<Abc>(A0);
   const [B, setB] = useState<Abc>(B0);
   const [edit, setEdit] = useState<'A' | 'B'>('A');
@@ -135,7 +136,8 @@ function Rayleigh() {
 
   return (
     <Widget
-      hint="Arrastra el punto $\vb{x}$ por la elipse de $\mat{B}$ y busca el máximo y el mínimo del cociente. Luego activa las coordenadas $\vb{y} = \mat{L}\T\vb{x}$."
+      locale={locale}
+      hint={en ? "Drag the point $\\vb{x}$ around the ellipse of $\\mat{B}$ and find the maximum and minimum quotient. Then enable the coordinates $\\vb{y} = \\mat{L}\\T\\vb{x}$." : "Arrastra el punto $\\vb{x}$ por la elipse de $\\mat{B}$ y busca el máximo y el mínimo del cociente. Luego activa las coordenadas $\\vb{y} = \\mat{L}\\T\\vb{x}$."}
       onReset={() => {
         setA(A0);
         setB(B0);
@@ -145,9 +147,9 @@ function Rayleigh() {
       }}
       controls={
         <>
-          <Toggle label="Coordenadas $\vb{y} = \mat{L}\T\vb{x}$" checked={white} onChange={setWhite} />
+          <Toggle label={en ? "Coordinates $\\vb{y} = \\mat{L}\\T\\vb{x}$" : "Coordenadas $\\vb{y} = \\mat{L}\\T\\vb{x}$"} checked={white} onChange={setWhite} />
           <Segmented
-            label="Editas"
+            label={en ? "Editing" : "Editas"}
             value={edit}
             onChange={setEdit}
             options={[
@@ -163,24 +165,24 @@ function Rayleigh() {
       readouts={
         bOk && red ? (
           <>
-            <Readout label="$\dfrac{\vb{x}\T\mat{A}\vb{x}}{\vb{x}\T\mat{B}\vb{x}}$ en $\vb{x}$" value={fmt(Rq, 3)} emphasis />
-            <Readout label="$\lambda_1,\ \lambda_2$ generalizados" value={`${fmt(lam1, 3)}, ${fmt(lam2, 3)}`} />
-            <Readout label="Ángulo entre $\vb{v}_1$ y $\vb{v}_2$" value={`${fmt(ang(red.v1, red.v2), 1)}°`} emphasis={!white} />
-            <Readout label="Ángulo entre $\mat{L}\T\vb{v}_1$ y $\mat{L}\T\vb{v}_2$" value={`${fmt(ang(apply2(red.LT, red.v1), apply2(red.LT, red.v2)), 1)}°`} emphasis={white} />
+            <Readout label={en ? "$\\dfrac{\\vb{x}\\T\\mat{A}\\vb{x}}{\\vb{x}\\T\\mat{B}\\vb{x}}$ at $\\vb{x}$" : "$\\dfrac{\\vb{x}\\T\\mat{A}\\vb{x}}{\\vb{x}\\T\\mat{B}\\vb{x}}$ en $\\vb{x}$"} value={fmt(Rq, 3)} emphasis />
+            <Readout label={en ? "generalized $\\lambda_1,\\ \\lambda_2$" : "$\\lambda_1,\\ \\lambda_2$ generalizados"} value={`${fmt(lam1, 3)}, ${fmt(lam2, 3)}`} />
+            <Readout label={en ? "Angle between $\\vb{v}_1$ and $\\vb{v}_2$" : "Ángulo entre $\\vb{v}_1$ y $\\vb{v}_2$"} value={`${fmt(ang(red.v1, red.v2), 1)}°`} emphasis={!white} />
+            <Readout label={en ? "Angle between $\\mat{L}\\T\\vb{v}_1$ and $\\mat{L}\\T\\vb{v}_2$" : "Ángulo entre $\\mat{L}\\T\\vb{v}_1$ y $\\mat{L}\\T\\vb{v}_2$"} value={`${fmt(ang(apply2(red.LT, red.v1), apply2(red.LT, red.v2)), 1)}°`} emphasis={white} />
             <Readout label="$\vb{v}_1\T\mat{B}\vb{v}_2$" value={fmt(bInner(red.v1, red.v2), 3)} />
             <Callout tone="info">
               <RichText
                 text={
                   white
-                    ? `En $\\vb{y} = \\mat{L}\\T\\vb{x}$ la elipse de $\\mat{B}$ es el círculo unidad y los autovectores son perpendiculares: es el problema ordinario de $\\mat{C} = \\mat{L}\\inv\\mat{A}\\mat{L}^{-\\top}$.`
-                    : 'Los autovectores generalizados no son perpendiculares, pero sí $\\mat{B}$-ortogonales. En ellos las curvas de nivel de $\\mat{A}$ y de $\\mat{B}$ tienen tangentes paralelas.'
+                    ? (en ? `In $\\vb{y} = \\mat{L}\\T\\vb{x}$ the ellipse of $\\mat{B}$ is the unit circle and the eigenvectors are perpendicular: this is the ordinary problem for $\\mat{C} = \\mat{L}\\inv\\mat{A}\\mat{L}^{-\\top}$.` : `En $\\vb{y} = \\mat{L}\\T\\vb{x}$ la elipse de $\\mat{B}$ es el círculo unidad y los autovectores son perpendiculares: es el problema ordinario de $\\mat{C} = \\mat{L}\\inv\\mat{A}\\mat{L}^{-\\top}$.`)
+                    : (en ? 'The generalized eigenvectors are not perpendicular, but they are $\\mat{B}$-orthogonal. At them, the level curves of $\\mat{A}$ and $\\mat{B}$ have parallel tangents.' : 'Los autovectores generalizados no son perpendiculares, pero sí $\\mat{B}$-ortogonales. En ellos las curvas de nivel de $\\mat{A}$ y de $\\mat{B}$ tienen tangentes paralelas.')
                 }
               />
             </Callout>
           </>
         ) : (
           <Callout tone="warn">
-            <RichText text="$\mat{B}$ no es definida positiva: el cociente no está bien definido (el denominador se anula) y no hay Cholesky que lo reduzca." />
+            <RichText text={en ? "$\\mat{B}$ is not positive definite: the quotient is not well-defined (the denominator vanishes), and Cholesky cannot reduce it." : "$\\mat{B}$ no es definida positiva: el cociente no está bien definido (el denominador se anula) y no hay Cholesky que lo reduzca."} />
           </Callout>
         )
       }
@@ -190,11 +192,11 @@ function Rayleigh() {
           items={[
             { label: '$\\vb{x}\\T\\mat{B}\\vb{x} = 1$', color: colB, kind: 'line' },
             { label: '$\\vb{x}\\T\\mat{A}\\vb{x} = 1$', color: colA, kind: 'line' },
-            { label: 'autovectores generalizados', color: colV, kind: 'arrow' },
+            { label: (en ? 'generalized eigenvectors' : 'autovectores generalizados'), color: colV, kind: 'arrow' },
           ]}
         />
       </div>
-      <Plot x={[-ext, ext]} y={[-1.75, 1.75]} height={330} ticks={false} ariaLabel="Elipses de A y B y autovectores generalizados">
+      <Plot x={[-ext, ext]} y={[-1.75, 1.75]} height={330} ticks={false} ariaLabel={en ? "Ellipses of A and B and generalized eigenvectors" : "Elipses de A y B y autovectores generalizados"}>
         {bOk && red && (
           <>
             <Curve points={level(A)} color={colA} width={2} />
@@ -226,7 +228,7 @@ function Rayleigh() {
               color="var(--ink)"
               r={7}
               label="\vb{x}"
-              name="punto x sobre la elipse de B"
+              name={en ? "point x on the ellipse of B" : "punto x sobre la elipse de B"}
             />
           </>
         )}
@@ -234,9 +236,9 @@ function Rayleigh() {
       {bOk && red && (
         <div style={{ borderTop: '1px solid var(--line)', marginTop: 'var(--s-2)', paddingTop: 'var(--s-2)' }}>
           <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', textAlign: 'center' }}>
-            <RichText text="Cociente de Rayleigh generalizado según la dirección de $\vb{x}$ (grados)" />
+            <RichText text={en ? "Generalized Rayleigh quotient by direction of $\\vb{x}$ (degrees)" : "Cociente de Rayleigh generalizado según la dirección de $\\vb{x}$ (grados)"} />
           </div>
-          <Plot x={[0, 180]} y={[Math.min(lam2, 0) - pad, lam1 + pad]} equal={false} height={150} xStep={30} margin={{ left: 34, bottom: 20 }} ariaLabel="Cociente de Rayleigh generalizado en función del ángulo">
+          <Plot x={[0, 180]} y={[Math.min(lam2, 0) - pad, lam1 + pad]} equal={false} height={150} xStep={30} margin={{ left: 34, bottom: 20 }} ariaLabel={en ? "Generalized Rayleigh quotient as a function of angle" : "Cociente de Rayleigh generalizado en función del ángulo"}>
             <InfiniteLine point={[0, lam1]} direction={[1, 0]} color={colV} dashed width={1.2} />
             <InfiniteLine point={[0, lam2]} direction={[1, 0]} color={colV} dashed width={1.2} />
             <FunctionGraph f={Rf} domain={[0, 180]} color="var(--ink)" width={2} />
@@ -245,7 +247,7 @@ function Rayleigh() {
             <PointMark at={[deg, Rf(deg)]} color="var(--ink)" r={5} />
           </Plot>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center' }}>
-            <RichText text={`Máximo $\\lambda_1 = ${tnc(lam1, 3)}$ y mínimo $\\lambda_2 = ${tnc(lam2, 3)}$ (rectas discontinuas): los autovalores de $\\mat{A}\\vb{v} = \\lambda\\mat{B}\\vb{v}$.`} />
+            <RichText text={(en ? `Maximum $\\lambda_1 = ${tnc(lam1, 3)}$ and minimum $\\lambda_2 = ${tnc(lam2, 3)}$ (dashed lines): the eigenvalues of $\\mat{A}\\vb{v} = \\lambda\\mat{B}\\vb{v}$.` : `Máximo $\\lambda_1 = ${tnc(lam1, 3)}$ y mínimo $\\lambda_2 = ${tnc(lam2, 3)}$ (rectas discontinuas): los autovalores de $\\mat{A}\\vb{v} = \\lambda\\mat{B}\\vb{v}$.`)} />
           </div>
         </div>
       )}

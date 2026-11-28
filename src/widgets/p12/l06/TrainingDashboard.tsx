@@ -145,6 +145,35 @@ const SIGNALS: Record<Key, { title: string; short: string; unit: string; series:
 
 const KEYS = Object.keys(SIGNALS) as Key[];
 
+const SIGNALS_EN: typeof SIGNALS = {
+  acierto: { ...SIGNALS.acierto, title: 'Accuracy against the solver (validation)', short: 'Accuracy',
+    series: SIGNALS.acierto.series.map((s, i) => ({ ...s, name: i === 0 ? `Network + ${RUN.valSims} simulations` : 'Network alone' })),
+    refs: [{ y: RUN.randomVal, label: 'random column' }],
+    text: `Fraction of the ${VALN} validation positions where the chosen move preserves theoretical value. This is the only curve measuring absolute quality. Bands are 95% Wilson intervals; overlapping bands do not necessarily order two generations.` },
+  elo: { ...SIGNALS.elo, title: 'Elo against fixed opponents',
+    series: SIGNALS.elo.series.map((s, i) => ({ ...s, name: i === 0 ? 'Elo against fixed ladder (95% CI)' : 'Chained Elo against previous generation', label: i === 0 ? 'Fixed Elo' : 'Chained Elo' })),
+    refs: LADDER.map((l, i) => ({ y: l.elo, label: i === 0 ? 'random' : `depth ${[0, 2, 4, 8, 12][i]}` })),
+    text: 'Horizontal lines are fixed opponents, with Elo calculated once in their tournament. Chained Elo sums each generation’s differences against its predecessor: it has no fixed anchor and accumulates noise and intransitivity at each link.' },
+  politica: { ...SIGNALS.politica, title: 'Policy loss and its lower bound', short: 'Policy loss',
+    series: SIGNALS.politica.series.map((s, i) => ({ ...s, name: i === 0 ? 'Cross-entropy $H(\\pi, p_\\theta)$' : 'Target entropy $H(\\pi)$', label: i === 0 ? 'Cross-entropy' : 'Floor H(π)' })),
+    text: 'Cross-entropy never falls below target entropy: the gap between the curves is $\\KL(\\pi \\,\\|\\, p_\\theta)$, the only part the network can reduce. If search concentrates visits, the bound and loss fall even if the network has learned nothing new.' },
+  valor: { ...SIGNALS.valor, title: 'Value loss versus constant predictor', short: 'Value loss',
+    series: SIGNALS.valor.series.map((s, i) => ({ ...s, name: i === 0 ? 'Mean squared error of $v_\\theta$' : '$\\Var(z)$: always predict the mean', label: i === 0 ? 'Network squared error' : 'Var(z), ceiling' })),
+    text: 'A predictor ignoring the board and returning mean $z$ obtains exactly $\\Var(z)$. The distance between curves is the outcome variance explained by the network; if loss sticks to the dashed line, the value head is not learning (or $z$ has the wrong sign).' },
+  entropia: { ...SIGNALS.entropia, title: 'Normalized policy entropy', short: 'Entropy',
+    series: SIGNALS.entropia.series.map((s, i) => ({ ...s, name: ['Network on training batches', 'Root prior during self-play', 'Root visits (target)'][i] })),
+    text: 'Entropy divided by the $\\log$ of the number of legal moves: 1 is uniform and 0 is one move. It should decline gradually. A plunge toward 0 in early generations, with frozen game length, is a signature of exploration collapse.' },
+  longitud: { ...SIGNALS.longitud, title: 'Mean self-play game length', short: 'Length', unit: 'moves',
+    series: SIGNALS.longitud.series.map((s) => ({ ...s, name: 'Moves per game' })), refs: [{ y: 42, label: 'full board' }],
+    text: 'With random weights games end early because nobody blocks. As the network learns to defend they lengthen. A sudden shortening often indicates that one color stopped defending, frequently due to a perspective error in the sign of $z$ or propagated value.' },
+  resultados: { ...SIGNALS.resultados, title: 'Self-play outcomes', short: 'Outcomes',
+    series: SIGNALS.resultados.series.map((s, i) => ({ ...s, name: ['First player wins', 'Second player wins', 'Draws'][i] })),
+    text: 'Perfect play by both sides gives the first player a win, but self-play begins with temperature 1 for the first moves and not all random openings are winning for that player. The useful signal is the trend and consistency with other measures, not a target value.' },
+  kl: { ...SIGNALS.kl, title: 'Policy change between generations', short: 'KL between generations',
+    series: SIGNALS.kl.series.map((s) => ({ ...s, name: '$\\KL(p_{k-1} \\,\\|\\, p_k)$ on validation', label: 'KL versus previous' })),
+    text: 'How much network policy changes between generations on fixed positions. It should decrease as training settles; isolated spikes indicate overly large learning steps or a suddenly changing buffer.' },
+};
+
 function extent(series: S[], refs: { y: number }[] = []): [number, number] {
   const ys = [...series.flatMap((s) => [...s.pts.map((p) => p[1]), ...(s.band ?? []).flatMap((b) => [b[1], b[2]])]), ...refs.map((r) => r.y)];
   let lo = Math.min(...ys);
@@ -183,8 +212,7 @@ function Spark({ s, sel }: { s: S[]; sel: boolean }) {
   );
 }
 
-function Chart({ k, gen, onPick }: { k: Key; gen: number; onPick: (g: number) => void }) {
-  const sig = SIGNALS[k];
+function Chart({ sig, gen, onPick, en }: { sig: typeof SIGNALS[Key]; gen: number; onPick: (g: number) => void; en: boolean }) {
   const [ref, width] = useWidth<HTMLDivElement>(560, 260);
   const H = 250;
   const m = { l: 50, r: 12, t: 12, b: 30 };
@@ -208,7 +236,7 @@ function Chart({ k, gen, onPick }: { k: Key; gen: number; onPick: (g: number) =>
         height={H}
         style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'pan-y', cursor: 'pointer' }}
         role="img"
-        aria-label={`${sig.title} por generación`}
+        aria-label={`${sig.title} ${en ? 'by generation' : 'por generación'}`}
         onPointerDown={(e) => {
           const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
           pickAt(((e.clientX - r.left) * width) / r.width);
@@ -245,14 +273,16 @@ function Chart({ k, gen, onPick }: { k: Key; gen: number; onPick: (g: number) =>
         )}
         <line x1={xs(gen)} x2={xs(gen)} y1={m.t} y2={H - m.b} stroke="var(--ink)" strokeWidth={1} opacity={0.5} />
       </svg>
-      <div style={{ textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginTop: 2 }}>generación</div>
+      <div style={{ textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginTop: 2 }}>{en ? 'generation' : 'generación'}</div>
     </div>
   );
 }
 
 const RESULT = (r: number | null) => (r === 1 ? 'gana el primer jugador (azul)' : r === -1 ? 'gana el segundo jugador (naranja)' : r === 0 ? 'tablas' : '');
 
-export default function TrainingDashboard() {
+export default function TrainingDashboard({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const signals = en ? SIGNALS_EN : SIGNALS;
   const [k, setK] = useState<Key>('acierto');
   const [gen, setGen] = useState(LAST);
   const row = GENS.find((r) => r.g === gen) ?? GENS[GENS.length - 1];
@@ -265,7 +295,7 @@ export default function TrainingDashboard() {
     setPlaying(false);
     setStep(moves.length);
   }, [gameRow.g, moves.length, setStep, setPlaying]);
-  const sig = SIGNALS[k];
+  const sig = signals[k];
   const elo = ELO.find((e) => e.g === gen);
   const values = useMemo(
     () =>
@@ -282,30 +312,30 @@ export default function TrainingDashboard() {
   return (
     <Widget
       layout="bottom"
-      ariaLabel="Panel de entrenamiento por generación"
+      ariaLabel={en ? 'Training dashboard by generation' : 'Panel de entrenamiento por generación'}
       onReset={() => {
         setK('acierto');
         setGen(LAST);
         stepper.setStep(moves.length);
       }}
-      hint="Elige una señal en las miniaturas y pulsa sobre la curva para cambiar de generación. Junto a la curva, una partida de autojuego de esa fase, jugada a jugada."
+      hint={en ? 'Choose a signal in the thumbnails and click the curve to change generation. Beside it is a self-play game from that phase, move by move.' : 'Elige una señal en las miniaturas y pulsa sobre la curva para cambiar de generación. Junto a la curva, una partida de autojuego de esa fase, jugada a jugada.'}
       readouts={
         <>
-          <Readout label="Generación" value={String(gen)} emphasis />
+          <Readout label={en ? 'Generation' : 'Generación'} value={String(gen)} emphasis />
           {values.map((v) => (
-            <Readout key={v.name} label={v.name.replace(/\$[^$]*\$/g, '').replace(/\s+/g, ' ').trim() || sig.short} value={v.v === null ? 'sin dato' : `${sig.fmt(v.v)}${sig.unit && sig.unit !== '%' ? ` ${sig.unit}` : ''}`} color={v.color} />
+            <Readout key={v.name} label={v.name.replace(/\$[^$]*\$/g, '').replace(/\s+/g, ' ').trim() || sig.short} value={v.v === null ? (en ? 'no data' : 'sin dato') : `${sig.fmt(v.v)}${sig.unit && sig.unit !== '%' ? ` ${sig.unit}` : ''}`} color={v.color} />
           ))}
-          {k === 'politica' && row.pl !== null && row.te !== null && <Readout label="Hueco KL" value={`${fx(row.pl - row.te, 3)} nats`} />}
-          {k === 'valor' && row.vl !== null && row.zv !== null && <Readout label="Varianza explicada" value={pc(1 - row.vl / row.zv, 0)} />}
-          {k === 'elo' && elo &&<Readout label="Intervalo bootstrap al 95 %" value={`${fx(elo.lo, 0)} a ${fx(elo.hi, 0)}`} />}
-          {k === 'elo' && elo?.prevScore !== null && elo?.prevScore !== undefined && <Readout label={`Puntuación contra la generación ${elo.prev}`} value={pc(elo.prevScore, 1)} />}
-          {row.pos !== null && <Readout label="Posiciones nuevas en el búfer" value={row.pos.toLocaleString('es-ES')} />}
+          {k === 'politica' && row.pl !== null && row.te !== null && <Readout label={en ? 'KL gap' : 'Hueco KL'} value={`${fx(row.pl - row.te, 3)} nats`} />}
+          {k === 'valor' && row.vl !== null && row.zv !== null && <Readout label={en ? 'Explained variance' : 'Varianza explicada'} value={pc(1 - row.vl / row.zv, 0)} />}
+          {k === 'elo' && elo &&<Readout label={en ? '95% bootstrap interval' : 'Intervalo bootstrap al 95 %'} value={`${fx(elo.lo, 0)} ${en ? 'to' : 'a'} ${fx(elo.hi, 0)}`} />}
+          {k === 'elo' && elo?.prevScore !== null && elo?.prevScore !== undefined && <Readout label={en ? `Score against generation ${elo.prev}` : `Puntuación contra la generación ${elo.prev}`} value={pc(elo.prevScore, 1)} />}
+          {row.pos !== null && <Readout label={en ? 'New positions in buffer' : 'Posiciones nuevas en el búfer'} value={row.pos.toLocaleString(en ? 'en-US' : 'es-ES')} />}
         </>
       }
     >
-      <div style={{ display: 'grid', gridTemplateColumns: narrowGrid, gap: 6, marginBottom: 12 }} role="tablist" aria-label="Señales">
+      <div style={{ display: 'grid', gridTemplateColumns: narrowGrid, gap: 6, marginBottom: 12 }} role="tablist" aria-label={en ? 'Signals' : 'Señales'}>
         {KEYS.map((key) => {
-          const s = SIGNALS[key];
+          const s = signals[key];
           const on = key === k;
           return (
             <button
@@ -333,14 +363,14 @@ export default function TrainingDashboard() {
         })}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1rem 1.25rem', alignItems: 'start' }}>
-        <section style={{ minWidth: 0, gridColumn: 'span 1' }} aria-label="Curva de la señal">
+        <section style={{ minWidth: 0, gridColumn: 'span 1' }} aria-label={en ? 'Signal curve' : 'Curva de la señal'}>
           <div style={{ font: '650 0.85rem var(--font-sans)', marginBottom: 4 }}>{sig.title}</div>
           {sig.series.length > 1 && (
             <div style={{ marginBottom: 4 }}>
               <Legend items={sig.series.map((s) => ({ label: s.name, color: s.color, kind: s.dashed ? 'dash' : 'line' }))} />
             </div>
           )}
-          <Chart k={k} gen={gen} onPick={setGen} />
+          <Chart sig={sig} gen={gen} onPick={setGen} en={en} />
           <input
             type="range"
             min={0}
@@ -348,7 +378,7 @@ export default function TrainingDashboard() {
             step={1}
             value={gen}
             onChange={(e) => setGen(Number(e.target.value))}
-            aria-label="Generación"
+            aria-label={en ? 'Generation' : 'Generación'}
             style={{ width: '100%', accentColor: 'var(--accent)', marginTop: 4 }}
           />
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginTop: 6 }}>
@@ -356,28 +386,28 @@ export default function TrainingDashboard() {
           </div>
           {first && last && (
             <Callout tone="info">
-              <RichText text={`En esta ejecución, ${sig.series[0].name.replace(/\(IC 95 %\)/, '').trim()}: ${sig.fmt(first[1])} en la generación ${first[0]} y ${sig.fmt(last[1])} en la ${last[0]}.`} />
+              <RichText text={en ? `In this run, ${sig.series[0].name.replace(/\(95% CI\)/, '').trim()}: ${sig.fmt(first[1])} in generation ${first[0]} and ${sig.fmt(last[1])} in generation ${last[0]}.` : `En esta ejecución, ${sig.series[0].name.replace(/\(IC 95 %\)/, '').trim()}: ${sig.fmt(first[1])} en la generación ${first[0]} y ${sig.fmt(last[1])} en la ${last[0]}.`} />
             </Callout>
           )}
         </section>
-        <section style={{ minWidth: 0 }} aria-label="Partida de autojuego">
+        <section style={{ minWidth: 0 }} aria-label={en ? 'Self-play game' : 'Partida de autojuego'}>
           <div style={{ font: '650 0.85rem var(--font-sans)', marginBottom: 4 }}>
-            {gameRow.g === gen ? `Una partida de autojuego de la fase ${gen}` : 'La generación 0 no ha jugado: partida de la fase 1'}
+            {gameRow.g === gen ? (en ? `One self-play game from phase ${gen}` : `Una partida de autojuego de la fase ${gen}`) : (en ? 'Generation 0 has not played: game from phase 1' : 'La generación 0 no ha jugado: partida de la fase 1')}
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginBottom: 6 }}>
-            Jugada por la red {gameRow.g - 1} con {RUN.sims} simulaciones, ruido de Dirichlet y temperatura 1 en las {RUN.tempPlies} primeras jugadas. Una sola partida varía mucho; la media de las {RUN.gamesPerGen} de la fase está en «Longitud».
+            {en ? `Played by network ${gameRow.g - 1} with ${RUN.sims} simulations, Dirichlet noise, and temperature 1 for the first ${RUN.tempPlies} moves. One game varies considerably; the phase’s ${RUN.gamesPerGen}-game average is in “Length.”` : `Jugada por la red ${gameRow.g - 1} con ${RUN.sims} simulaciones, ruido de Dirichlet y temperatura 1 en las ${RUN.tempPlies} primeras jugadas. Una sola partida varía mucho; la media de las ${RUN.gamesPerGen} de la fase está en «Longitud».`}
           </div>
-          <svg viewBox="0 0 290 252" style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label={`Tablero tras ${stepper.step} jugadas`}>
+          <svg viewBox="0 0 290 252" style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label={en ? `Board after ${stepper.step} moves` : `Tablero tras ${stepper.step} jugadas`}>
             <BoardSVG moves={moves.slice(0, stepper.step)} x0={5} y0={6} cell={40} numbered />
           </svg>
-          <Player stepper={stepper} label={(s) => `${s} de ${moves.length}`} />
+          <Player stepper={stepper} label={(s) => `${s} ${en ? 'of' : 'de'} ${moves.length}`} />
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginTop: 4 }} role="status">
-            {stepper.step === moves.length ? `Final: ${RESULT(gameRow.res)} en ${moves.length} jugadas${gameRow.res ? '; el anillo verde marca el cuatro en línea' : ''}.` : `Jugada ${stepper.step} de ${moves.length}.`}
+            {stepper.step === moves.length ? (en ? `Final: ${gameRow.res === 1 ? 'first player wins (blue)' : gameRow.res === -1 ? 'second player wins (orange)' : 'draw'} in ${moves.length} moves${gameRow.res ? '; the green ring marks four in a row' : ''}.` : `Final: ${RESULT(gameRow.res)} en ${moves.length} jugadas${gameRow.res ? '; el anillo verde marca el cuatro en línea' : ''}.`) : (en ? `Move ${stepper.step} of ${moves.length}.` : `Jugada ${stepper.step} de ${moves.length}.`)}
           </div>
         </section>
       </div>
       <p style={{ margin: '0.75rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-        Datos reales de la ejecución corta de verificación del laboratorio (preset «corta»: {RUN.generations} generaciones de {RUN.gamesPerGen} partidas con {RUN.sims} simulaciones, red de {RUN.blocks} bloques y {RUN.channels} canales, {RUN.minutes} minutos en una RTX 4060 de portátil). Las partidas de muestra se jugaron después con el punto de control de cada fase y los mismos ajustes. El entrenamiento completo del laboratorio hace más de cien veces más evaluaciones de la red; estas curvas muestran la dinámica, no el resultado final.
+        {en ? `Real data from the lab’s short verification run (preset “corta”: ${RUN.generations} generations of ${RUN.gamesPerGen} games with ${RUN.sims} simulations, ${RUN.blocks} blocks and ${RUN.channels} channels, ${RUN.minutes} minutes on a laptop RTX 4060). Sample games were played afterward with each phase’s checkpoint and the same settings. Full lab training performs over one hundred times as many network evaluations; these curves show dynamics, not the final result.` : `Datos reales de la ejecución corta de verificación del laboratorio (preset «corta»: ${RUN.generations} generaciones de ${RUN.gamesPerGen} partidas con ${RUN.sims} simulaciones, red de ${RUN.blocks} bloques y ${RUN.channels} canales, ${RUN.minutes} minutos en una RTX 4060 de portátil). Las partidas de muestra se jugaron después con el punto de control de cada fase y los mismos ajustes. El entrenamiento completo del laboratorio hace más de cien veces más evaluaciones de la red; estas curvas muestran la dinámica, no el resultado final.`}
       </p>
     </Widget>
   );

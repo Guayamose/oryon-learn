@@ -66,7 +66,9 @@ function densPath(L: SumLaw, ys: ArrayLike<number>, lattice: boolean, sx: (v: nu
   return d;
 }
 
-export default function CLTConvolutionMorph() {
+export default function CLTConvolutionMorph({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Uniforme(0, 1)":"Uniform(0, 1)","Exponencial(1)":"Exponential(1)","Bimodal discreta":"Discrete bimodal"};
   const narrow = useNarrow();
   const [key, setKey] = useState<BaseKey>('exp');
   const [view, setView] = useState<'dens' | 'resid'>('dens');
@@ -151,35 +153,36 @@ export default function CLTConvolutionMorph() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa reproducir, o mueve $n$, y cambia de ley base. Mira cuáles se parecen a la campana con pocos sumandos y cuáles no. Pasa a «Residuo» para ver la corrección que queda."
+      hint={tr("Pulsa reproducir, o mueve $n$, y cambia de ley base. Mira cuáles se parecen a la campana con pocos sumandos y cuáles no. Pasa a «Residuo» para ver la corrección que queda.", "Press play or move $n$ and change the base law. See which sums resemble the bell curve with few summands. Switch to “Residual” to see the remaining correction.")}
       controls={
         <>
-          <Select label="Ley de $X_i$" value={key} options={OPTIONS} onChange={(v) => setKey(v)} />
+          <Select label={tr("Ley de $X_i$", "Law of $X_i$")} value={key} options={OPTIONS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={(v) => setKey(v)} />
           <Segmented
-            label="Vista"
+            label={tr("Vista", "View")}
             value={mode}
-            options={base.heavy ? [{ value: 'dens', label: 'Densidad' }] : [{ value: 'dens', label: 'Densidad' }, { value: 'resid', label: 'Residuo' }]}
+            options={base.heavy ? [{ value: 'dens', label: tr("Densidad", "Density") }] : [{ value: 'dens', label: tr("Densidad", "Density") }, { value: 'resid', label: tr("Residuo", "Residual") }]}
             onChange={setView}
           />
-          <Toggle label="Corrección de Edgeworth" checked={edge && !base.heavy} onChange={setEdge} disabled={base.heavy} />
+          <Toggle label={tr("Corrección de Edgeworth", "Edgeworth correction")} checked={edge && !base.heavy} onChange={setEdge} disabled={base.heavy} />
         </>
       }
       readouts={
         <>
-          <Readout label="$n$ (número de sumandos)" value={String(n)} />
-          <Readout label="Distancia de Kolmogorov $D_n$" value={num(law.ks, 4)} emphasis />
-          <Readout label="Cota de Berry-Esseen ($C = 0.4748$)" value={be === null ? 'no existe (ρ = ∞)' : num(be, 4)} />
-          <Readout label="Cota / $D_n$" value={be === null ? '-' : num(be / law.ks, 1)} />
-          <Readout label="Asimetría $\gamma$" value={base.skew === null ? 'no existe' : num(gamma, 2)} />
-          <Readout label="Término de asimetría $0.0665\,|\gamma|/\sqrt{n}$" value={skewTerm === null ? '-' : num(skewTerm, 4)} />
-          {jumpTerm !== null && <Readout label="Salto de la red, mitad: $0.1995/(\sigma\sqrt{n})$" value={num(jumpTerm, 4)} />}
+          <Readout label={tr("$n$ (número de sumandos)", "$n$ (number of summands)")} value={String(n)} />
+          <Readout label={tr("Distancia de Kolmogorov $D_n$", "Kolmogorov distance $D_n$")} value={num(law.ks, 4)} emphasis />
+          <Readout label={tr("Cota de Berry-Esseen ($C = 0.4748$)", "Berry–Esseen bound ($C = 0.4748$)")} value={be === null ? tr("no existe (ρ = ∞)", "undefined (ρ = ∞)") : num(be, 4)} />
+          <Readout label={tr("Cota / $D_n$", "Bound / $D_n$")} value={be === null ? '-' : num(be / law.ks, 1)} />
+          <Readout label={tr("Asimetría $\\gamma$", "Skewness $\\gamma$")} value={base.skew === null ? tr("no existe", "undefined") : num(gamma, 2)} />
+          <Readout label={tr("Término de asimetría $0.0665\\,|\\gamma|/\\sqrt{n}$", "Skewness term $0.0665\\,|\\gamma|/\\sqrt{n}$")} value={skewTerm === null ? '-' : num(skewTerm, 4)} />
+          {jumpTerm !== null && <Readout label={tr("Salto de la red, mitad: $0.1995/(\\sigma\\sqrt{n})$", "Half lattice jump: $0.1995/(\\sigma\\sqrt{n})$")} value={num(jumpTerm, 4)} />}
         </>
       }
     >
       <div style={{ marginBottom: '0.4rem' }}>
-        <Player stepper={stepper} label={(s) => `n = ${MORPH_NS[s]}`} />
+        <Player locale={locale} stepper={stepper} label={(s) => `n = ${MORPH_NS[s]}`} />
       </div>
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
@@ -188,14 +191,14 @@ export default function CLTConvolutionMorph() {
               text={
                 mode === 'dens'
                   ? base.heavy
-                    ? `Densidad de $S_n$ estandarizada con la mediana y el rango intercuartílico (no hay $\\sigma$)`
-                    : `Densidad de $S_n^* = (S_n - n\\mu)/(\\sigma\\sqrt{n})$ frente a $\\Normal(0, 1)$`
-                  : `Residuo $\\sqrt{n}\\,\\big(f_n(z) - \\phi(z)\\big)$ y su predicción $\\tfrac{\\gamma}{6}(z^3 - 3z)\\phi(z)$`
+                    ? tr("Densidad de $S_n$ estandarizada con la mediana y el rango intercuartílico (no hay $\\sigma$)", "Density of $S_n$ standardized by the median and interquartile range (there is no $\\sigma$)")
+                    : tr("Densidad de $S_n^* = (S_n - n\\mu)/(\\sigma\\sqrt{n})$ frente a $\\Normal(0, 1)$", "Density of $S_n^* = (S_n - n\\mu)/(\\sigma\\sqrt{n})$ versus $\\Normal(0, 1)$")
+                  : tr("Residuo $\\sqrt{n}\\,\\big(f_n(z) - \\phi(z)\\big)$ y su predicción $\\tfrac{\\gamma}{6}(z^3 - 3z)\\phi(z)$", "Residual $\\sqrt{n}\\,\\big(f_n(z) - \\phi(z)\\big)$ and prediction $\\tfrac{\\gamma}{6}(z^3 - 3z)\\phi(z)$")
               }
             />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={Z_TICKS} yTicks={yTicksA} xLabel="z" yLabel={mode === 'dens' ? 'densidad' : 'residuo × √n'} ariaLabel={`Densidad de la suma estandarizada de ${n} variables ${base.label}`}>
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={Z_TICKS} yTicks={yTicksA} xLabel="z" yLabel={mode === 'dens' ? tr("densidad", "density") : tr("residuo × √n", "residual × √n")} ariaLabel={(locale === 'en' ? `Density of the standardized sum of ${n} variables ${tr(base.label, globalsEn[base.label] ?? base.label)}` : `Densidad de la suma estandarizada de ${n} variables ${tr(base.label, globalsEn[base.label] ?? base.label)}`)}>
               {mode === 'dens' && <path d={areaPath(law.z, law.dens, 0, sxA, syA)} fill="var(--viz-1)" fillOpacity={lat ? 0.16 : 0.2} stroke="none" />}
               {mode === 'resid' && <line x1={sxA(-4.5)} x2={sxA(4.5)} y1={syA(0)} y2={syA(0)} stroke="var(--ink-3)" strokeWidth={1} />}
               {mode === 'dens' && <path d={linePath(zNorm, nrm, sxA, syA)} fill="none" stroke="var(--ink)" strokeWidth={2} strokeDasharray="6 4" />}
@@ -208,19 +211,19 @@ export default function CLTConvolutionMorph() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: `$S_n^*$ exacta (convolución)`, color: 'var(--viz-1)', kind: 'line' },
+                { label: tr("$S_n^*$ exacta (convolución)", "exact $S_n^*$ (convolution)"), color: 'var(--viz-1)', kind: 'line' },
                 ...(mode === 'dens' ? [{ label: '$\\Normal(0, 1)$', color: 'var(--ink)', kind: 'dash' as const }] : []),
-                ...(edge && !base.heavy ? [{ label: mode === 'dens' ? 'con el término de asimetría' : 'predicción de Edgeworth', color: 'var(--viz-2)', kind: 'line' as const }] : []),
+                ...(edge && !base.heavy ? [{ label: mode === 'dens' ? tr("con el término de asimetría", "with skewness term") : tr("predicción de Edgeworth", "Edgeworth prediction"), color: 'var(--viz-2)', kind: 'line' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distancia de Kolmogorov $D_n = \\sup_x |F_n(x) - \\Phi(x)|$ frente a $n$`} />
+            <RichText text={tr("Distancia de Kolmogorov $D_n = \\sup_x |F_n(x) - \\Phi(x)|$ frente a $n$", "Kolmogorov distance $D_n = \\sup_x |F_n(x) - \\Phi(x)|$ versus $n$")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={X_TICKS} yTicks={KS_TICKS} xLabel="n (escala logarítmica)" ariaLabel={`Distancia de Kolmogorov frente a n para ${base.label}`}>
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={X_TICKS} yTicks={KS_TICKS} xLabel={tr("n (escala logarítmica)", "n (logarithmic scale)")} ariaLabel={(locale === 'en' ? `Kolmogorov distance versus n for ${tr(base.label, globalsEn[base.label] ?? base.label)}` : `Distancia de Kolmogorov frente a n para ${tr(base.label, globalsEn[base.label] ?? base.label)}`)}>
               {beLine && <path d={linePath([0, Math.log10(400)], beLine, sxB, syB)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="6 4" />}
               {skLine && <path d={linePath([0, Math.log10(400)], skLine, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={1.5} strokeDasharray="2 3" />}
               {jpLine && <path d={linePath([0, Math.log10(400)], jpLine, sxB, syB)} fill="none" stroke="var(--viz-7)" strokeWidth={1.5} strokeDasharray="2 3" />}
@@ -232,18 +235,17 @@ export default function CLTConvolutionMorph() {
               <circle cx={sxB(lns[i0])} cy={syB(lcur[i0])} r={5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
               {base.heavy && (
                 <SvgText x={mB.l + 8} y={mB.t + 14} color="var(--ink)">
-                  no hay cota: E|X|³ = ∞
-                </SvgText>
+                  {tr(" no hay cota: E|X|³ = ∞ ", " no bound: E|X|³ = ∞ ")}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$D_n$ exacta', color: 'var(--viz-1)', kind: 'line' },
-                ...(beLine ? [{ label: 'cota de Berry-Esseen', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-                ...(skLine ? [{ label: 'término de asimetría', color: 'var(--viz-2)', kind: 'dash' as const }] : []),
-                ...(jpLine ? [{ label: 'salto de la red', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
+                { label: tr("$D_n$ exacta", "exact $D_n$"), color: 'var(--viz-1)', kind: 'line' },
+                ...(beLine ? [{ label: tr("cota de Berry-Esseen", "Berry–Esseen bound"), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+                ...(skLine ? [{ label: tr("término de asimetría", "skewness term"), color: 'var(--viz-2)', kind: 'dash' as const }] : []),
+                ...(jpLine ? [{ label: tr("salto de la red", "lattice jump"), color: 'var(--viz-7)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>

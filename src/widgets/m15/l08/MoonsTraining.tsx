@@ -104,7 +104,8 @@ function trainStep(model: Model, config: Config) {
   model.step++;
 }
 
-export default function MoonsTraining() {
+export default function MoonsTraining({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [config, setConfig] = useState(INITIAL);
   const model = useRef<Model | null>(null);
   if (!model.current) model.current = makeModel(INITIAL);
@@ -147,29 +148,29 @@ export default function MoonsTraining() {
   const f = (x: number, y: number) => predict(view, x, y);
   const maxLoss = Math.max(1, ...view.history.map(p => p[1]));
   return <Widget
-    hint="Entrena y observa cómo cambian la frontera y el error de prueba. Cambiar un hiperparámetro reinicia la red."
+    hint={en ? 'Train and observe how the boundary and test error change. Changing a hyperparameter resets the network.' : 'Entrena y observa cómo cambian la frontera y el error de prueba. Cambiar un hiperparámetro reinicia la red.'}
     onReset={() => reset(INITIAL)}
     controls={<>
-      <Slider label="Anchura de capas ocultas" min={4} max={12} step={2} value={config.width} onChange={width => reset({ ...config, width })} />
-      <Slider label="Número de capas ocultas" min={1} max={3} step={1} value={config.depth} onChange={depth => reset({ ...config, depth })} />
-      <Slider label="Tasa de aprendizaje" min={0.01} max={0.2} step={0.01} value={config.rate} onChange={rate => reset({ ...config, rate })} />
-      <Slider label="Regularización L2" min={0} max={0.01} step={0.001} value={config.decay} format={value => num(value, 3)} onChange={decay => reset({ ...config, decay })} />
-      <button type="button" disabled={busy} onClick={run} style={{ padding: '0.5rem 0.8rem', border: '1px solid var(--line)', borderRadius: '0.4rem', background: 'var(--surface)', color: 'var(--ink)', cursor: busy ? 'wait' : 'pointer' }}>{busy ? 'Entrenando…' : 'Entrenar 500 pasos'}</button>
+      <Slider label={en ? 'Hidden layer width' : 'Anchura de capas ocultas'} min={4} max={12} step={2} value={config.width} onChange={width => reset({ ...config, width })} />
+      <Slider label={en ? 'Number of hidden layers' : 'Número de capas ocultas'} min={1} max={3} step={1} value={config.depth} onChange={depth => reset({ ...config, depth })} />
+      <Slider label={en ? 'Learning rate' : 'Tasa de aprendizaje'} min={0.01} max={0.2} step={0.01} value={config.rate} onChange={rate => reset({ ...config, rate })} />
+      <Slider label={en ? 'L2 regularization' : 'Regularización L2'} min={0} max={0.01} step={0.001} value={config.decay} format={value => num(value, 3)} onChange={decay => reset({ ...config, decay })} />
+      <button type="button" disabled={busy} onClick={run} style={{ padding: '0.5rem 0.8rem', border: '1px solid var(--line)', borderRadius: '0.4rem', background: 'var(--surface)', color: 'var(--ink)', cursor: busy ? 'wait' : 'pointer' }}>{busy ? (en ? 'Training…' : 'Entrenando…') : (en ? 'Train 500 steps' : 'Entrenar 500 pasos')}</button>
     </>}
-    readouts={<><Readout label="Pasos" value={String(view.step)} /><Readout label="Acierto en entrenamiento" value={`${num(100 * accuracy(view, TRAIN), 1)} %`} /><Readout label="Acierto en prueba" value={`${num(100 * accuracy(view, TEST), 1)} %`} /></>}
+    readouts={<><Readout label={en ? 'Steps' : 'Pasos'} value={String(view.step)} /><Readout label={en ? 'Training accuracy' : 'Acierto en entrenamiento'} value={`${num(100 * accuracy(view, TRAIN), 1)} %`} /><Readout label={en ? 'Test accuracy' : 'Acierto en prueba'} value={`${num(100 * accuracy(view, TEST), 1)} %`} /></>}
   >
-    <Plot x={[-1.5, 2.5]} y={[-1.1, 1.6]} equal={false} height={narrow ? 290 : 360} grid="major" ariaLabel="Dos lunas, entrenamiento y prueba, y frontera de decisión">
+    <Plot x={[-1.5, 2.5]} y={[-1.1, 1.6]} equal={false} height={narrow ? 290 : 360} grid="major" ariaLabel={en ? 'Two moons, training and test data, and decision boundary' : 'Dos lunas, entrenamiento y prueba, y frontera de decisión'}>
       <Contours f={f} levels={LEVEL} color="var(--ink)" width={2} resolution={70} />
       {(moons as Sample[]).map((p, i) => <PointMark key={i} at={[p.x, p.y]} color={p.label ? 'var(--viz-2)' : 'var(--viz-1)'} r={p.train ? 3.2 : 5} hollow={!p.train} />)}
     </Plot>
-    <Legend items={[{ label: 'Clase 0', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Clase 1', color: 'var(--viz-2)', kind: 'dot' }, { label: 'Frontera: salida = 0', color: 'var(--ink)', kind: 'line' }]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: '0.8rem' }}>Círculos llenos: entrenamiento; círculos huecos: prueba. La frontera se aproxima en una rejilla.</p>
-    <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem' }}>Pérdida hinge media sobre entrenamiento, sin L2 · eje horizontal: pasos</div>
-    <Plot x={[0, Math.max(100, view.step)]} y={[0, maxLoss * 1.1]} equal={false} height={160} grid="major" margin={{ left: 35, right: 10, bottom: 25, top: 10 }} ariaLabel="Curva de pérdida de entrenamiento">
+    <Legend items={[{ label: en ? 'Class 0' : 'Clase 0', color: 'var(--viz-1)', kind: 'dot' }, { label: en ? 'Class 1' : 'Clase 1', color: 'var(--viz-2)', kind: 'dot' }, { label: en ? 'Boundary: output = 0' : 'Frontera: salida = 0', color: 'var(--ink)', kind: 'line' }]} />
+    <p style={{ color: 'var(--ink-2)', fontSize: '0.8rem' }}>{en ? 'Filled circles: training; hollow circles: test. The boundary is approximated on a grid.' : 'Círculos llenos: entrenamiento; círculos huecos: prueba. La frontera se aproxima en una rejilla.'}</p>
+    <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem' }}>{en ? 'Mean training hinge loss, without L2 · horizontal axis: steps' : 'Pérdida hinge media sobre entrenamiento, sin L2 · eje horizontal: pasos'}</div>
+    <Plot x={[0, Math.max(100, view.step)]} y={[0, maxLoss * 1.1]} equal={false} height={160} grid="major" margin={{ left: 35, right: 10, bottom: 25, top: 10 }} ariaLabel={en ? 'Training loss curve' : 'Curva de pérdida de entrenamiento'}>
       <Curve points={view.history} color="var(--viz-3)" width={2.5} />
     </Plot>
     <p style={{ color: 'var(--ink-2)', fontSize: '0.8rem', lineHeight: 1.5 }}>
-      Las 100 muestras proceden de make_moons con ruido 0.08 y semilla 7; una partición estratificada con semilla 42 reserva 20 para prueba. El MLP usa tanh, salida lineal y pérdida hinge media con L2 en los pesos. Cada actualización usa ocho ejemplos consecutivos de entrenamiento, SGD y un grafo nuevo de escalares; la inicialización uniforme usa semilla 31. El acierto cambia con la configuración y no garantiza generalización.
+      {en ? 'The 100 samples come from make_moons with noise 0.08 and seed 7; a stratified split with seed 42 reserves 20 for testing. The MLP uses tanh, a linear output and mean hinge loss with L2 on weights. Each update uses eight consecutive training examples, SGD and a new scalar graph; uniform initialization uses seed 31. Accuracy changes with the configuration and does not guarantee generalization.' : 'Las 100 muestras proceden de make_moons con ruido 0.08 y semilla 7; una partición estratificada con semilla 42 reserva 20 para prueba. El MLP usa tanh, salida lineal y pérdida hinge media con L2 en los pesos. Cada actualización usa ocho ejemplos consecutivos de entrenamiento, SGD y un grafo nuevo de escalares; la inicialización uniforme usa semilla 31. El acierto cambia con la configuración y no garantiza generalización.'}
     </p>
   </Widget>;
 }

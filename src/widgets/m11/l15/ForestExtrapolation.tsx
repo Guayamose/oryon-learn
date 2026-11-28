@@ -26,7 +26,9 @@ const COLOR: Record<Key, string> = { tree: 'var(--ink-3)', bag: 'var(--viz-5)', 
 const LABEL: Record<Key, string> = { tree: 'un árbol', bag: 'bagging', et: 'Extra Trees', ols: 'recta MCO', lin: 'interpolación lineal' };
 const LEAF0 = 3;
 
-export default function ForestExtrapolation() {
+export default function ForestExtrapolation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<Key, string> = en ? { tree: 'one tree', bag: 'bagging', et: 'Extra Trees', ols: 'OLS line', lin: 'linear interpolation' } : LABEL;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [sigma, setSigma] = useState(0.25);
@@ -136,40 +138,40 @@ export default function ForestExtrapolation() {
   };
 
   const st = models.stats;
-  const extrap = `En $x = ${XHI}$ la tendencia vale ${sn(f1D(XHI), 2)}, pero bagging predice ${sn(st.bag.end, 2)} y Extra Trees ${sn(st.et.end, 2)}: nunca más que la mayor etiqueta vista (${sn(ymax, 2)}).`;
+  const extrap = (en ? `At $x = ${XHI}$ the trend is ${sn(f1D(XHI), 2)}, but bagging predicts ${sn(st.bag.end, 2)} and Extra Trees ${sn(st.et.end, 2)}: never above the largest observed label (${sn(ymax, 2)}).` : `En $x = ${XHI}$ la tendencia vale ${sn(f1D(XHI), 2)}, pero bagging predice ${sn(st.bag.end, 2)} y Extra Trees ${sn(st.et.end, 2)}: nunca más que la mayor etiqueta vista (${sn(ymax, 2)}).`);
   const smooth =
     minLeaf === 1
-      ? `Con hojas de una fila, cada árbol de Extra Trees pasa por todos los puntos y el bosque es casi la interpolación lineal de los datos (activa su curva): continuo, pero copia el ruido. Variación total en $[0, 1]$: ${num(st.et.tv, 2)} frente a ${num(st.bag.tv, 2)} de bagging y ${num(tvTrue, 2)} de la verdadera.`
+      ? (en ? `With single-row leaves each Extra Trees tree passes through every point and the forest nearly linearly interpolates the data (enable its curve): continuous, but copies noise. Total variation on $[0, 1]$: ${num(st.et.tv, 2)} versus ${num(st.bag.tv, 2)} for bagging and ${num(tvTrue, 2)} for truth.` : `Con hojas de una fila, cada árbol de Extra Trees pasa por todos los puntos y el bosque es casi la interpolación lineal de los datos (activa su curva): continuo, pero copia el ruido. Variación total en $[0, 1]$: ${num(st.et.tv, 2)} frente a ${num(st.bag.tv, 2)} de bagging y ${num(tvTrue, 2)} de la verdadera.`)
       : st.et.tv < st.bag.tv
-        ? `Dentro de $[0, 1]$, Extra Trees es la curva más suave: variación total ${num(st.et.tv, 2)} frente a ${num(st.bag.tv, 2)} de bagging (verdadera: ${num(tvTrue, 2)}) y mayor salto ${num(st.et.jump, 3)} frente a ${num(st.bag.jump, 3)}.`
-        : `Variación total en $[0, 1]$: Extra Trees ${num(st.et.tv, 2)}, bagging ${num(st.bag.tv, 2)}, verdadera ${num(tvTrue, 2)}.`;
+        ? (en ? `Within $[0, 1]$, Extra Trees is smoother: total variation ${num(st.et.tv, 2)} versus ${num(st.bag.tv, 2)} for bagging (truth: ${num(tvTrue, 2)}) and largest jump ${num(st.et.jump, 3)} versus ${num(st.bag.jump, 3)}.` : `Dentro de $[0, 1]$, Extra Trees es la curva más suave: variación total ${num(st.et.tv, 2)} frente a ${num(st.bag.tv, 2)} de bagging (verdadera: ${num(tvTrue, 2)}) y mayor salto ${num(st.et.jump, 3)} frente a ${num(st.bag.jump, 3)}.`)
+        : (en ? `Total variation on $[0, 1]$: Extra Trees ${num(st.et.tv, 2)}, bagging ${num(st.bag.tv, 2)}, truth ${num(tvTrue, 2)}.` : `Variación total en $[0, 1]$: Extra Trees ${num(st.et.tv, 2)}, bagging ${num(st.bag.tv, 2)}, verdadera ${num(tvTrue, 2)}.`);
   const msg = `${extrap} ${smooth}`;
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Compara las curvas dentro y fuera del rango sombreado. Baja el tamaño mínimo de hoja a 1 y activa la interpolación lineal; prueba también con más ruido."
+      hint={en ? "Compare curves inside and outside the shaded range. Lower minimum leaf size to 1 and enable linear interpolation; also try more noise." : "Compara las curvas dentro y fuera del rango sombreado. Baja el tamaño mínimo de hoja a 1 y activa la interpolación lineal; prueba también con más ruido."}
       controls={
         <>
-          <ControlGroup title="Curvas">
+          <ControlGroup title={en ? "Curves" : "Curvas"}>
             {(Object.keys(LABEL) as Key[]).map((k) => (
-              <Toggle key={k} label={LABEL[k]} checked={show[k]} color={COLOR[k]} onChange={(v) => setShow({ ...show, [k]: v })} />
+              <Toggle key={k} label={labels[k]} checked={show[k]} color={COLOR[k]} onChange={(v) => setShow({ ...show, [k]: v })} />
             ))}
           </ControlGroup>
-          <Slider label="Tamaño mínimo de hoja" value={minLeaf} min={1} max={15} step={1} onChange={setMinLeaf} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.05} max={0.6} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros datos</Button>
+          <Slider label={en ? "Minimum leaf size" : "Tamaño mínimo de hoja"} value={minLeaf} min={1} max={15} step={1} onChange={setMinLeaf} />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0.05} max={0.6} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other data' : 'Otros datos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`$f(${XHI})$, la tendencia`} value={sn(f1D(XHI), 2)} color="var(--ink-2)" />
-          <Readout label="Mayor etiqueta de entrenamiento" value={sn(ymax, 2)} />
-          <Readout label={`Predicción en $x = ${XHI}$: bagging / Extra Trees`} value={`${sn(st.bag.end, 2)} / ${sn(st.et.end, 2)}`} emphasis />
-          <Readout label="ECM frente a $f$ en $[0, 1]$: árbol / bagging / ET" value={`${num(st.tree.ise, 3)} / ${num(st.bag.ise, 3)} / ${num(st.et.ise, 3)}`} />
-          <Readout label="Variación total en $[0, 1]$: bagging / ET ($f$)" value={`${num(st.bag.tv, 2)} / ${num(st.et.tv, 2)} (${num(tvTrue, 2)})`} />
-          <Readout label="Mayor salto ($\Delta x = 0.001$): bagging / ET ($f$)" value={`${num(st.bag.jump, 3)} / ${num(st.et.jump, 3)} (${num(jumpTrue, 3)})`} />
+          <Readout label={en ? `$f(${XHI})$, trend` : `$f(${XHI})$, la tendencia`} value={sn(f1D(XHI), 2)} color="var(--ink-2)" />
+          <Readout label={en ? "Largest training label" : "Mayor etiqueta de entrenamiento"} value={sn(ymax, 2)} />
+          <Readout label={en ? `Prediction at $x = ${XHI}$: bagging / Extra Trees` : `Predicción en $x = ${XHI}$: bagging / Extra Trees`} value={`${sn(st.bag.end, 2)} / ${sn(st.et.end, 2)}`} emphasis />
+          <Readout label={en ? "MSE against $f$ on $[0, 1]$: tree / bagging / ET" : "ECM frente a $f$ en $[0, 1]$: árbol / bagging / ET"} value={`${num(st.tree.ise, 3)} / ${num(st.bag.ise, 3)} / ${num(st.et.ise, 3)}`} />
+          <Readout label={en ? "Total variation on $[0, 1]$: bagging / ET ($f$)" : "Variación total en $[0, 1]$: bagging / ET ($f$)"} value={`${num(st.bag.tv, 2)} / ${num(st.et.tv, 2)} (${num(tvTrue, 2)})`} />
+          <Readout label={en ? "Largest jump ($\\Delta x = 0.001$): bagging / ET ($f$)" : "Mayor salto ($\\Delta x = 0.001$): bagging / ET ($f$)"} value={`${num(st.bag.jump, 3)} / ${num(st.et.jump, 3)} (${num(jumpTrue, 3)})`} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -178,9 +180,9 @@ export default function ForestExtrapolation() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`$n = ${N}$ puntos en $[0, 1]$ (sombreado); bosques de ${B} árboles. Discontinua: la tendencia $f$`} />
+          <RichText text={en ? `$n = ${N}$ points in $[0, 1]$ (shaded); forests of ${B} trees. Dashed: trend $f$` : `$n = ${N}$ puntos en $[0, 1]$ (sombreado); bosques de ${B} árboles. Discontinua: la tendencia $f$`} />
         </div>
-        <Frame width={W} height={H} m={mg} sx={sxs} sy={sys} xTicks={linearTicks(XLO, XHI, 6)} yTicks={linearTicks(lo, hi, 5)} xLabel="x" ariaLabel="Predicciones de un árbol, bagging y Extra Trees dentro y fuera del rango de entrenamiento">
+        <Frame width={W} height={H} m={mg} sx={sxs} sy={sys} xTicks={linearTicks(XLO, XHI, 6)} yTicks={linearTicks(lo, hi, 5)} xLabel="x" ariaLabel={en ? "Tree, bagging and Extra Trees predictions inside and outside the training range" : "Predicciones de un árbol, bagging y Extra Trees dentro y fuera del rango de entrenamiento"}>
           <rect x={sxs(0)} y={mg.t} width={sxs(1) - sxs(0)} height={H - mg.b - mg.t} fill="var(--viz-1)" opacity={0.07} />
           <line x1={mg.l} x2={W - mg.r} y1={sys(ymax)} y2={sys(ymax)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
           <path d={truth} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="6 4" />
@@ -201,9 +203,9 @@ export default function ForestExtrapolation() {
         </Frame>
         <Legend
           items={[
-            ...(Object.keys(LABEL) as Key[]).filter((k) => show[k]).map((k) => ({ label: LABEL[k], color: COLOR[k], kind: (k === 'lin' ? 'dash' : 'line') as 'dash' | 'line' })),
-            { label: 'tendencia $f$', color: 'var(--ink-2)', kind: 'dash' as const },
-            { label: 'datos', color: 'var(--viz-1)', kind: 'dot' as const },
+            ...(Object.keys(LABEL) as Key[]).filter((k) => show[k]).map((k) => ({ label: labels[k], color: COLOR[k], kind: (k === 'lin' ? 'dash' : 'line') as 'dash' | 'line' })),
+            { label: en ? 'trend $f$' : 'tendencia $f$', color: 'var(--ink-2)', kind: 'dash' as const },
+            { label: en ? 'data' : 'datos', color: 'var(--viz-1)', kind: 'dot' as const },
           ]}
         />
       </div>

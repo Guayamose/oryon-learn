@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Toggle, Readout, Legend, RichText, Callout, Button } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, linePath, rng, f2, pctf, gammaSample, tQuantile, type Gen } from './lib';
@@ -138,7 +140,8 @@ function cross(xs: number[], ps: number[], level: number): number {
   return NaN;
 }
 
-export default function AreHeavyTails() {
+export default function AreHeavyTails({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [fam, setFam] = useState<Fam>('laplace');
   const [nIdx, setNIdx] = useState(1);
@@ -181,8 +184,14 @@ export default function AreHeavyTails() {
         ? `Con una logística (colas algo más pesadas que la normal) ya empata y gana un poco: $\\pi^2/9 \\approx 1.10$.`
         : `Con colas pesadas Wilcoxon necesita ${pctf(1 - 1 / F.areW, 0)} menos datos que el $t$ para la misma potencia (eficiencia ${f2(F.areW, 2)}). El $t$ mide el desplazamiento con el ruido de $\\sigma$, que inflan los valores extremos; los rangos lo miden con la masa del centro.`;
 
+  const shortEn: Record<Fam, string> = { normal: "normal", logistic: "logistic", laplace: "Laplace", t3: "t with 3 df", contam: "contaminated" };
+  const msgEn = F.areW < 1
+    ? `With normal data Wilcoxon loses little: asymptotic efficiency is $3/\\pi \\approx 0.955$, so it needs 4.7% more data than $t$ for the same power. The sign test loses considerably more ($2/\\pi \\approx 0.64$).`
+    : F.areW < 1.2
+      ? `With a logistic (somewhat heavier tails than normal), it already matches and slightly beats $t$: $\\pi^2/9 \\approx 1.10$.`
+      : `With heavy tails Wilcoxon needs ${pctf(1 - 1 / F.areW, 0)} fewer observations than $t$ for the same power (efficiency ${f2(F.areW, 2)}). The $t$ measures shift against noise $\\sigma$, inflated by extremes; ranks use central mass.`;
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setFam('laplace');
@@ -190,25 +199,25 @@ export default function AreHeavyTails() {
         setSeed(1);
         setShowSign(false);
       }}
-      hint="Recorre las cinco familias con $n$ fijo y fíjate en dónde corta cada curva el 80 %. Con la normal, el $t$ queda apenas por encima. Al cambiar de familia, la curva del $t$ casi no se mueve (en unidades de $\sigma$ su potencia depende poco de la forma); es la de Wilcoxon la que se desplaza a la izquierda. Comprueba también el nivel: con $\delta = 0$ los tres deben rechazar cerca del 5 %."
+      hint={en ? "Explore the five families at fixed $n$ and note where each curve crosses 80%. Under normality $t$ is just above. Changing families barely moves the $t$ curve (in $\\sigma$ units its power depends little on shape); Wilcoxon shifts left. Also check size: with $\\delta = 0$ all three should reject about 5%." : "Recorre las cinco familias con $n$ fijo y fíjate en dónde corta cada curva el 80 %. Con la normal, el $t$ queda apenas por encima. Al cambiar de familia, la curva del $t$ casi no se mueve (en unidades de $\\sigma$ su potencia depende poco de la forma); es la de Wilcoxon la que se desplaza a la izquierda. Comprueba también el nivel: con $\\delta = 0$ los tres deben rechazar cerca del 5 %."}
       controls={
         <>
-          <Segmented label="Distribución de los datos" value={fam} options={FAM_KEYS.map((k) => ({ value: k, label: FAMS[k].label }))} onChange={(v) => setFam(v as Fam)} />
-          <Segmented label="Tamaño de la muestra $n$" value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => setNIdx(Number(v))} />
-          <Toggle label="Mostrar el test de signos" checked={showSign} onChange={setShowSign} />
+          <Segmented label={en ? "Data distribution" : "Distribución de los datos"} value={fam} options={FAM_KEYS.map((k) => ({ value: k, label: en ? ({ normal: "Normal", logistic: "Logistic", laplace: "Laplace", t3: "$t$ with 3 df", contam: "90 % N(0,1) + 10 % N(0,25)" } as Record<Fam, string>)[k] : FAMS[k].label }))} onChange={(v) => setFam(v as Fam)} />
+          <Segmented label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => setNIdx(Number(v))} />
+          <Toggle label={en ? "Show sign test" : "Mostrar el test de signos"} checked={showSign} onChange={setShowSign} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas {R} simulaciones</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New" : "Nuevas"} {R} {en ? "simulations" : "simulaciones"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Nivel simulado con $\delta = 0$: $t$ | Wilcoxon | signos" value={`${pctf(sizeT, 1)} | ${pctf(sizeW, 1)} | ${pctf(sizeS, 1)}`} />
-          <Readout label="Eficiencia teórica de Wilcoxon frente a $t$ (asintótica)" value={f2(F.areW, 3)} emphasis color={C_W} />
-          <Readout label="Eficiencia simulada $(\delta_{80}^t/\delta_{80}^W)^2$ con este $n$" value={Number.isFinite(areEmp) ? f2(areEmp, 2) : 'sin cruce'} emphasis />
-          <Readout label="Eficiencia teórica de signos frente a $t$" value={f2(F.areS, 3)} color={C_S} />
+          <Readout label={en ? "Simulated size at $\\delta = 0$: $t$ | Wilcoxon | sign" : "Nivel simulado con $\\delta = 0$: $t$ | Wilcoxon | signos"} value={`${pctf(sizeT, 1)} | ${pctf(sizeW, 1)} | ${pctf(sizeS, 1)}`} />
+          <Readout label={en ? "Theoretical Wilcoxon efficiency versus $t$ (asymptotic)" : "Eficiencia teórica de Wilcoxon frente a $t$ (asintótica)"} value={f2(F.areW, 3)} emphasis color={C_W} />
+          <Readout label={en ? "Simulated efficiency $(\\delta_{80}^t/\\delta_{80}^W)^2$ at this $n$" : "Eficiencia simulada $(\\delta_{80}^t/\\delta_{80}^W)^2$ con este $n$"} value={Number.isFinite(areEmp) ? f2(areEmp, 2) : (en ? "no crossing" : 'sin cruce')} emphasis />
+          <Readout label={en ? "Theoretical sign-test efficiency versus $t$" : "Eficiencia teórica de signos frente a $t$"} value={f2(F.areS, 3)} color={C_S} />
           <Callout tone="info">
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -216,10 +225,10 @@ export default function AreHeavyTails() {
       <div style={twoCols(narrow, 1.25)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Potencia frente al desplazamiento (datos ${SHORT[fam]}, $n = ${n}$, ${R} simulaciones por punto)`} />
+            <RichText text={`${en ? "Power versus shift" : "Potencia frente al desplazamiento"} (${en ? "data" : "datos"} ${en ? shortEn[fam] : SHORT[fam]}, $n = ${n}$, ${R} ${en ? "simulations per point" : "simulaciones por punto"})`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, xmax, 5)} yTicks={pctTicks} xLabel="desplazamiento δ en unidades de la desviación típica σ" ariaLabel="Curvas de potencia simuladas del test t, del de Wilcoxon y del de signos frente al desplazamiento de la media">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, xmax, 5)} yTicks={pctTicks} xLabel={en ? "shift δ in standard deviation σ units" : "desplazamiento δ en unidades de la desviación típica σ"} ariaLabel={en ? "Simulated power curves of t, Wilcoxon and sign tests versus mean shift" : "Curvas de potencia simuladas del test t, del de Wilcoxon y del de signos frente al desplazamiento de la media"}>
               <line x1={sxA(0)} x2={sxA(xmax)} y1={syA(0.05)} y2={syA(0.05)} stroke="var(--ink-3)" strokeDasharray="3 3" />
               <line x1={sxA(0)} x2={sxA(xmax)} y1={syA(0.8)} y2={syA(0.8)} stroke="var(--viz-6)" strokeDasharray="4 3" />
               {showSign && <path d={linePath(sim.xs, sim.ps, sxA, syA)} fill="none" stroke={C_S} strokeWidth={2} strokeDasharray="5 3" />}
@@ -238,20 +247,20 @@ export default function AreHeavyTails() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 't de Student', color: C_T, kind: 'line' },
-                { label: 'Wilcoxon de rangos con signo', color: C_W, kind: 'line' },
-                ...(showSign ? [{ label: 'signos', color: C_S, kind: 'dash' as const }] : []),
-                { label: 'nivel de potencia 80 % (los puntos marcan el cruce)', color: 'var(--viz-6)', kind: 'dash' as const },
+                { label: (en ? "Student's t" : 't de Student'), color: C_T, kind: 'line' },
+                { label: (en ? "Wilcoxon signed-rank" : 'Wilcoxon de rangos con signo'), color: C_W, kind: 'line' },
+                ...(showSign ? [{ label: (en ? "sign test" : 'signos'), color: C_S, kind: 'dash' as const }] : []),
+                { label: (en ? "80% power level (points mark crossings)" : 'nivel de potencia 80 % (los puntos marcan el cruce)'), color: 'var(--viz-6)', kind: 'dash' as const },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Eficiencia relativa asintótica de Wilcoxon frente a $t$" />
+            <RichText text={en ? "Asymptotic relative efficiency of Wilcoxon versus $t$" : "Eficiencia relativa asintótica de Wilcoxon frente a $t$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={() => 0} xTicks={[0, 0.5, 1, 1.5, 2, 2.5].map((v) => ({ v, label: String(v) }))} yTicks={[]} overlay={<g>{FAM_KEYS.map((k, i) => (<text key={k} x={mB.l - 8} y={yRow(i) + rowH * 0.58} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11, fontWeight: k === fam ? 700 : 500, fill: k === fam ? 'var(--ink)' : 'var(--ink-2)' }}>{SHORT[k]}</text>))}</g>} xLabel="eficiencia (n del t / n de Wilcoxon)" ariaLabel="Eficiencia relativa asintótica de Wilcoxon frente al t en cinco familias de distribuciones">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={() => 0} xTicks={[0, 0.5, 1, 1.5, 2, 2.5].map((v) => ({ v, label: String(v) }))} yTicks={[]} overlay={<g>{FAM_KEYS.map((k, i) => (<text key={k} x={mB.l - 8} y={yRow(i) + rowH * 0.58} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11, fontWeight: k === fam ? 700 : 500, fill: k === fam ? 'var(--ink)' : 'var(--ink-2)' }}>{en ? shortEn[k] : SHORT[k]}</text>))}</g>} xLabel={en ? "efficiency (t sample size / Wilcoxon sample size)" : "eficiencia (n del t / n de Wilcoxon)"} ariaLabel={en ? "Asymptotic relative efficiency of Wilcoxon versus t across five distribution families" : "Eficiencia relativa asintótica de Wilcoxon frente al t en cinco familias de distribuciones"}>
               <rect x={sxB(0)} y={mB.t} width={sxB(0.864) - sxB(0)} height={hB - mB.t - mB.b} fill="var(--viz-8)" fillOpacity={0.1} />
               <line x1={sxB(1)} x2={sxB(1)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
               {FAM_KEYS.map((k, i) => {
@@ -277,9 +286,9 @@ export default function AreHeavyTails() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'teoría $12\\sigma^2(\\int f^2)^2$', color: C_W, kind: 'area' },
-                { label: 'simulada con este $n$', color: 'var(--ink)', kind: 'dot' },
-                { label: 'cota de Hodges y Lehmann 0.864', color: 'var(--viz-8)', kind: 'area' },
+                { label: (en ? "theory $12\\sigma^2(\\int f^2)^2$" : 'teoría $12\\sigma^2(\\int f^2)^2$'), color: C_W, kind: 'area' },
+                { label: (en ? "simulated at this $n$" : 'simulada con este $n$'), color: 'var(--ink)', kind: 'dot' },
+                { label: (en ? "Hodges–Lehmann bound 0.864" : 'cota de Hodges y Lehmann 0.864'), color: 'var(--viz-8)', kind: 'area' },
               ]}
             />
           </div>

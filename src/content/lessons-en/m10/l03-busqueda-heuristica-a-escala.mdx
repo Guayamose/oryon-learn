@@ -1,0 +1,1179 @@
+---
+lesson: m10-l03
+status: completa
+summary: "A* runs out of memory long before time. Study specialist responses: linear-memory IDA* and RBFS, weighted A* and anytime search with suboptimality guarantees, and abstraction-based precomputed heuristics (additive pattern databases) that solve the 15-puzzle and Rubik’s cube optimally."
+objectives:
+  - "Implement IDA* and analyze its iteration count with integer and real costs."
+  - "Prove the w·C* bound for weighted A* and use ARA* to obtain anytime solutions."
+  - "Build pattern databases by backward search in an abstraction and index them by permutation ranking."
+  - "Combine disjoint PDBs additively while preserving admissibility."
+  - "Choose between linear memory, bounded suboptimality and precomputed heuristics for available resources."
+---
+
+import IdaThresholds from '@/widgets/m10/l03/IdaThresholds';
+import WeightedAstarPareto from '@/widgets/m10/l03/WeightedAstarPareto';
+import PatternDbBuilder from '@/widgets/m10/l03/PatternDbBuilder';
+
+## The memory wall
+
+<Ref to="m10.a-star">A*</Ref> with a <Ref to="m10.consistent-heuristic">consistent heuristic</Ref> is optimal and, among algorithms using the same information, expands nothing it does not have to. Its problem is memory rather than time: it stores every node it generates because it needs them to detect duplicates and reconstruct the path. In a real problem the node table grows with the clock, and memory runs out long before patience.
+
+The 15-puzzle makes this tangible. It has $16!/2 \approx 1.05\times 10^{13}$ reachable states, and a random instance requires 52.552 moves on average. Felner, Korf and Hanan (2004) measured that IDA* with Manhattan distance generates 401 189 630 nodes on average to solve a random instance (1000 instances). A* would save repeated nodes, but would have to store every distinct state it generates at once. The next cell measures the storage cost in Python: it runs A* with Manhattan on a hard instance, stops at 20 000 expansions and measures memory with `tracemalloc`.
+
+```python run title="The memory wall"
+import heapq, random, time, tracemalloc
+
+# 15-puzzle: casillas 0..15 fila a fila; la ficha t va en la casilla t y el hueco (0) arriba a la izquierda
+NBRS = [[q for q, ok in ((p - 4, p >= 4), (p + 4, p < 12), (p - 1, p % 4 > 0), (p + 1, p % 4 < 3)) if ok] for p in range(16)]
+MD = [[abs(p // 4 - t // 4) + abs(p % 4 - t % 4) for t in range(16)] for p in range(16)]
+META = tuple(range(16))
+
+def manhattan(s):
+    return sum(MD[p][t] for p, t in enumerate(s) if t)
+
+def paseo(n, semilla):
+    """Estado a n movimientos aleatorios de la meta (sin deshacer el anterior)."""
+    rng = random.Random(semilla)
+    s, b, prev = list(META), 0, -1
+    for _ in range(n):
+        q = rng.choice([q for q in NBRS[b] if q != prev])
+        s[b], s[q] = s[q], 0
+        prev, b = b, q
+    return tuple(s)
+
+def astar_hasta(s0, max_exp):
+    """A* con Manhattan, cortado tras max_exp expansiones. Devuelve (expandidos, estados guardados)."""
+    g = {s0: 0}
+    abiertos = [(manhattan(s0), 0, s0)]
+    cerrados = set()
+    while abiertos and len(cerrados) < max_exp:
+        _, _, s = heapq.heappop(abiertos)
+        if s in cerrados:
+            continue
+        cerrados.add(s)
+        b = s.index(0)
+        for q in NBRS[b]:
+            l = list(s)
+            l[b], l[q] = l[q], 0
+            c = tuple(l)
+            if g[s] + 1 < g.get(c, 1 << 30):
+                g[c] = g[s] + 1
+                heapq.heappush(abiertos, (g[c] + manhattan(c), -g[c], c))
+    return len(cerrados), len(g)
+
+def ida_hasta(s0, max_gen):
+    """IDA* con Manhattan sobre un único tablero que se modifica en el sitio, cortado tras max_gen nodos."""
+    s = list(s0)
+    gen = prof_max = 0
+    def dfs(b, g, umbral, prev):
+        nonlocal gen, prof_max
+        prof_max = max(prof_max, g)
+        f = g + manhattan(s)
+        if f > umbral or gen >= max_gen:
+            return f
+        minimo = 1 << 30
+        for q in NBRS[b]:
+            if q == prev:
+                continue
+            gen += 1
+            s[b], s[q] = s[q], 0
+            minimo = min(minimo, dfs(q, g + 1, umbral, b))
+            s[q], s[b] = s[b], 0
+        return minimo
+    umbral = manhattan(s0)
+    while gen < max_gen:
+        umbral = dfs(s.index(0), 0, umbral, -1)
+    return gen, prof_max
+
+s0 = paseo(400, 7)
+print("instancia:", s0, "  Manhattan:", manhattan(s0))
+
+t = time.perf_counter()
+exp, guardados = astar_hasta(s0, 20000)
+dt = time.perf_counter() - t
+tracemalloc.start()
+astar_hasta(s0, 20000)
+pico_astar = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+por_estado = pico_astar / guardados
+print(f"A*:   {exp} expansiones, {guardados} estados guardados ({guardados / exp:.2f} por expansión)")
+print(f"      memoria pico {pico_astar / 1e6:.1f} MB = {por_estado:.0f} bytes por estado guardado")
+print(f"      ritmo: {exp / dt:,.0f} expansiones/s  ->  {exp / dt * guardados / exp * por_estado / 1e6:.1f} MB/s")
+print(f"      8 GB se llenarían en {8e9 / (exp / dt * guardados / exp * por_estado) / 60:.0f} minutos")
+
+gen, prof = ida_hasta(s0, 60000)
+print(f"IDA*: {gen} nodos generados guardando a la vez como mucho {prof + 1} estados (el camino actual)")
+```
+
+A* stores around 1.9 states per expansion and each costs on the order of 160 bytes in Python (the tuple, the cost-dictionary entry and the heap entry). At its rate, tens of MB per second, 8 GB runs out in minutes while the instance is still far from solved. A C program uses fewer bytes per node but also generates nodes tens of times faster (Felner, Korf and Hanan measured 7.5 million nodes per second with Manhattan on a 500 MHz PC): memory runs out just as soon. IDA*, in contrast, traverses the same nodes while storing only its current path, a few dozen states.
+
+This lesson studies three responses to the wall, which can be combined:
+
+1. **Linear memory.** IDA* and RBFS search depth-first with the same guarantee as A*, paying in time for what they save in memory.
+2. **Bounded suboptimality.** Weighted A* and ARA* accept a worse solution with a provable bound on how much worse, in exchange for orders of magnitude fewer expanded nodes.
+3. **Precomputed heuristics.** Pattern databases spend memory once, before searching, to make the heuristic good enough for search to fit any budget.
+
+## IDA*: iterative deepening over f
+
+<Ref to="m10.iterative-deepening-search">Iterative deepening</Ref> repeated depth-first searches with an increasing depth limit. IDA* (Korf, 1985) does the same with a limit on $f = g + h$.
+
+<Definition title="IDA*">
+<Concept id="m10.ida-star">IDA*</Concept> (iterative deepening A*) repeats depth-first searches from initial state $s_0$. Each iteration has a **threshold** $\theta$ and prunes every node with $f(n) = g(n) + h(n) > \theta$. The first threshold is $\theta_0 = h(s_0)$; the next iteration's is the smallest $f$ among nodes pruned in the current one,
+
+$$
+\theta_{i+1} = \min\{\, f(n) : n \text{ generado en la iteración } i,\ f(n) > \theta_i \,\}.
+$$
+
+Search ends when it visits a goal with $f \le \theta_i$, or when no pruned node remains ($\theta_{i+1} = \infty$: no solution).
+</Definition>
+
+Each iteration is pure depth-first search: memory is the current path, $\bigO(d)$ states, or $\bigO(bd)$ if siblings are stored for iteration. Choosing the smallest pruned $f$ as the next threshold gives optimality.
+
+<Theorem title="Optimality of IDA*">
+Assume finite branching factor, edge costs at least some $\eps > 0$ and admissible $h$. If a solution exists, IDA* terminates and returns one of cost $C^*$.
+</Theorem>
+
+<Proof>
+First, thresholds never exceed $C^*$. Let $P$ be an optimal path. While $\theta_i < C^*$, the goal at the end of $P$ has $f = C^* > \theta_i$, so some node of $P$ is pruned in iteration $i$: the first on $P$ with $f > \theta_i$ (all previous ones have $f \le \theta_i$ and are expanded). Since $h$ is admissible, that node $n$ has $f(n) = g^*(n) + h(n) \le g^*(n) + h^*(n) = C^*$, so $\theta_{i+1} \le f(n) \le C^*$.
+
+Second, thresholds strictly increase and every iteration is finite: with threshold $\theta$, no path with more than $\theta/\eps$ edges has $g \le \theta$, and finite branching gives only finitely many such paths. Between $h(s_0)$ and $C^*$ there are only finitely many $f$ values reachable by paths of cost $\le C^*$, so after finitely many iterations $\theta_i = C^*$ (or a goal with $f \le \theta_i < C^*$ is found earlier, impossible because every goal has $f = g \ge C^*$).
+
+Finally, in the iteration with $\theta_i = C^*$ all nodes on $P$ have $f \le C^*$ and none is pruned, so depth-first search reaches a goal. The first it visits has $g = f \le C^*$, hence cost exactly $C^*$.
+</Proof>
+
+Memory is linear, but time depends on how many iterations there are and how much each grows relative to the previous one. The figure shows both in a toy tree.
+
+<Figure title="IDA* thresholds" interactive caption="A tree of 22 nodes with admissible $h$; each node shows its $f = g + h$. Optimal goal G∗ costs $C^* = 9$ and goal G′, farther left, costs 10. Each player step is one iteration: expanded nodes are blue ($f \le$ threshold), generated and pruned nodes have dashed orange borders, and the pruned node with smallest $f$, setting the next threshold, has a thick orange border. The lower bar places all tree $f$ values on a line, with the current threshold, the next (dashed) and $C^*$. Integer costs give 6 iterations; switch to real costs (each edge gets 0.02 to 0.24 more expensive) and count them. Then increase $\delta$: when does IDA∗ stop returning G∗?">
+  <IdaThresholds client:visible locale="en" />
+</Figure>
+
+### How many iterations
+
+With integer costs and integer $h$, all $f$ values are integers, so the thresholds are distinct integers between $h(s_0)$ and $C^*$:
+
+$$
+\#\text{iteraciones} \le C^* - h(s_0) + 1.
+$$
+
+In the figure's tree there are exactly $9 - 4 + 1 = 6$. In the 15-puzzle with Manhattan the count is better still: each move changes $g$ by 1 and the moved tile's Manhattan distance by $\pm 1$, so $f$ changes by 0 or 2 and preserves parity. Thresholds advance by two and there are at most $(C^* - h(s_0))/2 + 1$ iterations.
+
+Total time is controlled too. If the number of nodes with $f \le \theta$ grows geometrically with the threshold, by ratio $\beta > 1$ per iteration, the final iteration dominates and all earlier ones together cost at most a fraction $1/(\beta - 1)$ of it: the same argument that made iterative deepening cheap. Korf (1997) observed for Rubik's cube that this ratio between consecutive iterations is very stable and approximately the search tree's branching factor, 13.34847: repeating previous iterations adds only 8%, which is $1/(\beta - 1)$ with that $\beta$.
+
+### Real costs: the worst case
+
+The preceding argument breaks down with real costs. If almost no two nodes have the same $f$, each iteration raises the threshold just to the next $f$ and adds one or very few new nodes. In the worst case, if A* expands $N$ nodes with distinct $f$, IDA* performs $N$ iterations and the $i$-th expands $i$ nodes: $N(N+1)/2 = \bigO(N^2)$ expansions in total, versus A*'s $N$. In the figure's tree, real costs yield 16 distinct $f \le C^*$ values and 16 iterations.
+
+The next cell measures this on the 8-puzzle with two cost sets: all moves cost 1, or moving tile $t$ costs $c_t = 1 + 0.5\cdot\operatorname{frac}(t\varphi)$, a different number between 1 and 1.5 for each tile. The heuristic is $h(s) = \sum_t c_t\,\mathrm{MD}_t(s)$, admissible because each tile must move at least its Manhattan distance and each move costs $c_t$.
+
+```python run title="IDA* from scratch, with integer and real costs"
+import math
+
+def ida_star(s0, h, sucesores, es_meta, delta=0.0):
+    """IDA* genérico. sucesores(s) -> [(hijo, coste)]. El umbral siguiente es max(menor f podado, umbral + delta)."""
+    camino = [s0]
+    st = {"generados": 1, "iteraciones": 0, "umbrales": []}
+    def dfs(g, umbral):
+        s = camino[-1]
+        f = g + h(s)
+        if f > umbral + 1e-12:
+            return f
+        if es_meta(s):
+            return -1.0                          # señal de éxito (las f nunca son negativas)
+        minimo = math.inf
+        for c, coste in sucesores(s):
+            if len(camino) > 1 and c == camino[-2]:
+                continue                         # no deshacer el último movimiento
+            st["generados"] += 1
+            camino.append(c)
+            r = dfs(g + coste, umbral)
+            if r == -1.0:
+                return r
+            camino.pop()
+            minimo = min(minimo, r)
+        return minimo
+    umbral = h(s0)
+    while True:
+        st["iteraciones"] += 1
+        st["umbrales"].append(umbral)
+        r = dfs(0.0, umbral)
+        if r == -1.0:
+            return list(camino), st
+        if r == math.inf:
+            return None, st
+        umbral = max(r, umbral + delta)
+
+# 8-puzzle con el hueco arriba a la izquierda; mover la ficha t cuesta c[t]
+N3 = [[q for q, ok in ((p - 3, p >= 3), (p + 3, p < 6), (p - 1, p % 3 > 0), (p + 1, p % 3 < 2)) if ok] for p in range(9)]
+MD3 = [[abs(p // 3 - t // 3) + abs(p % 3 - t % 3) for t in range(9)] for p in range(9)]
+
+def puzzle8(costes):
+    def suc(s):
+        b = s.index(0)
+        out = []
+        for q in N3[b]:
+            l = list(s)
+            l[b], l[q] = l[q], 0
+            out.append((tuple(l), costes[s[q]]))
+        return out
+    h = lambda s: sum(costes[t] * MD3[p][t] for p, t in enumerate(s) if t)   # admisible: cada ficha se mueve >= MD veces
+    return suc, h
+
+def coste_camino(camino, costes):
+    return sum(costes[a[b.index(0)]] for a, b in zip(camino, camino[1:]))
+
+s8 = (8, 6, 7, 2, 5, 4, 3, 0, 1)
+enteros = [0] + [1] * 8
+phi = (1 + 5 ** 0.5) / 2
+reales = [0] + [1 + 0.5 * ((t * phi) % 1) for t in range(1, 9)]   # entre 1 y 1.5, sin empates
+es_meta = lambda s: s == tuple(range(9))
+
+for nombre, c in (("enteros", enteros), ("reales", reales)):
+    suc, h = puzzle8(c)
+    camino, st = ida_star(s8, h, suc, es_meta)
+    print(f"costes {nombre:8s}: h(s0) = {h(s8):6.3f}, C* = {coste_camino(camino, c):7.3f} ({len(camino) - 1} movimientos), "
+          f"{st['iteraciones']:3d} iteraciones, {st['generados']:8,d} nodos")
+    print("   primeros umbrales:", [round(u, 3) for u in st["umbrales"][:6]])
+```
+
+With unit costs, $h(s_0) = 19$ and $C^* = 27$: thresholds are $19, 21, 23, 25, 27$, five iterations, exactly $(27 - 19)/2 + 1$. With real costs the optimal solution still has 27 moves, but IDA* needs 45 iterations and generates 13 times more nodes (150 541 versus 11 598). Thresholds advance in hundredths.
+
+### The remedy: minimum threshold jumps
+
+If losing a little quality is acceptable, the solution is to force the threshold to increase by at least $\delta$ each iteration:
+
+$$
+\theta_{i+1} = \max\big(\min\{f(n) : f(n) > \theta_i\},\ \theta_i + \delta\big).
+$$
+
+<Theorem title="Bounded loss with fixed jumps">
+With admissible $h$, IDA* with minimum jump $\delta \ge 0$ returns a solution costing $C \le C^* + \delta$.
+</Theorem>
+
+<Proof>
+Let $\theta_k$ be the threshold of the iteration finding the goal. The visited goal has $h = 0$, hence $C = f \le \theta_k$. If $k = 0$, $\theta_0 = h(s_0) \le C^*$ and we are done. Otherwise, iteration $k - 1$ found no goal, which by the preceding proof's argument implies $\theta_{k-1} < C^*$ (with $\theta_{k-1} \ge C^*$ the entire optimal path has $f \le C^*$ and none of it is pruned) and that the smallest pruned $f$ is $\le C^*$. Therefore $\theta_k = \max(\text{menor } f \text{ podado},\ \theta_{k-1} + \delta) \le \max(C^*,\ C^* + \delta) = C^* + \delta$.
+</Proof>
+
+```python run title="The fixed-jump remedy"
+suc, h = puzzle8(reales)
+c_opt = None
+print(" delta  iteraciones     nodos     coste   cota C*+delta")
+for d in (0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0):
+    camino, st = ida_star(s8, h, suc, es_meta, delta=d)
+    c = coste_camino(camino, reales)
+    c_opt = c if d == 0 else c_opt
+    print(f"{d:6.2f} {st['iteraciones']:11d} {st['generados']:10,d} {c:9.3f} {c_opt + d:12.3f}")
+```
+
+With $\delta = 0.5$, iterations fall from 45 to 16 and nodes from 150 541 to 31 480, while the solution remains optimal. This is typical: bound $C^* + \delta$ is a worst case, and depth-first search returns a worse solution only if it encounters that one before the optimum in the last iteration. Here that occurs with $\delta = 4$: cost 36.408, within the 38.318 bound. More refined variants choose the next threshold from the distribution of pruned $f$ values so each iteration grows by a preset factor, such as IDA*\_CR (Sarkar, Chakrabarti, Ghose and De Sarkar, 1991).
+
+### The weakness: transpositions
+
+IDA* does not remember which states it has seen. In a tree that makes no difference, but in a graph with many distinct paths to the same state (transpositions), each path is explored separately. Removing the inverse move, as the preceding cells do, eliminates length-2 cycles but not equivalent paths: on a grid, going two right and one down reaches the same place by three paths.
+
+```python run title="Transpositions: IDA* on a grid"
+def rejilla(ancho, alto, muro):
+    """Rejilla 4-conexa con un muro vertical en la columna ancho//2 (hueco solo en la fila de abajo)."""
+    libre = {(x, y) for x in range(ancho) for y in range(alto) if not (x == ancho // 2 and y < alto - 1 and muro)}
+    def suc(p):
+        x, y = p
+        return [((x + dx, y + dy), 1) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)) if (x + dx, y + dy) in libre]
+    return libre, suc
+
+for n in (5, 6, 7, 8):
+    libre, suc = rejilla(n, n, True)
+    meta = (n - 1, 0)
+    h = lambda p, meta=meta: abs(p[0] - meta[0]) + abs(p[1] - meta[1])
+    camino, st = ida_star((0, 0), h, suc, lambda p, meta=meta: p == meta)
+    print(f"rejilla {n}x{n}: {len(libre):3d} casillas, C* = {len(camino) - 1:2d}, "
+          f"IDA* genera {st['generados']:10,d} nodos en {st['iteraciones']} iteraciones (A* expande como mucho {len(libre)})")
+```
+
+With 57 cells, IDA* generates 206 149 nodes: the wall forces it down to the last row, Manhattan does not know this, and every iteration enumerates all equivalent paths up to the threshold. A* expands at most 57. That is why IDA* shines on the 15-puzzle and Rubik's cube, whose graphs resemble trees when undoing moves are forbidden, and fails on grid maps, where graph search with a state table is indispensable (you can add a bounded transposition table, as in <Ref to="m10-l06">game engines</Ref>).
+
+## RBFS and SMA*: remembering the best alternative
+
+IDA* forgets everything between iterations. Recursive best-first search (Korf, 1993) keeps a little more information while retaining linear memory.
+
+<Definition title="RBFS">
+<Concept id="m10.recursive-best-first-search">Recursive best-first search</Concept> (RBFS) always explores depth-first via the child with smallest $F$, where $F(n)$ starts as $f(n)$ and then stores the best $f$ found below $n$ (the **backed-up value**). Each call receives a limit: the $F$ of the best alternative available at an ancestor. If the best child exceeds that limit, the call backtracks and returns its $F$, recorded by the parent. Memory is the current path plus each path node's siblings: $\bigO(bd)$.
+</Definition>
+
+With admissible $h$, RBFS is optimal (Korf, 1993). Its cost is changing its mind: when it abandons a branch for a better one and later returns, it regenerates the entire branch. With real costs it has the same problem as IDA*: if $f$ ties are rare, each change advances little and regenerations multiply.
+
+```python run title="RBFS versus IDA* and A*"
+def rbfs(s0, h, sucesores, es_meta):
+    """Recursive best-first search (Korf 1993). Memoria: los hermanos de cada nodo del camino actual."""
+    st = {"generados": 1, "guardados_max": 0, "expansiones": 0}
+    guardados = [0]
+    def rec(camino, g, F, limite):
+        s = camino[-1]
+        if es_meta(s):
+            return list(camino), F
+        st["expansiones"] += 1
+        hijos = []
+        for c, coste in sucesores(s):
+            if len(camino) > 1 and c == camino[-2]:
+                continue
+            st["generados"] += 1
+            # el hijo hereda el valor respaldado del padre si este ya se había explorado (F > f)
+            hijos.append([max(g + coste + h(c), F), g + coste, c])
+        if not hijos:
+            return None, math.inf
+        guardados[0] += len(hijos)
+        st["guardados_max"] = max(st["guardados_max"], guardados[0])
+        while True:
+            hijos.sort(key=lambda x: x[0])
+            mejor = hijos[0]
+            if mejor[0] > limite:
+                guardados[0] -= len(hijos)
+                return None, mejor[0]
+            alternativa = hijos[1][0] if len(hijos) > 1 else math.inf
+            camino.append(mejor[2])
+            res, mejor[0] = rec(camino, mejor[1], mejor[0], min(limite, alternativa))
+            camino.pop()
+            if res is not None:
+                guardados[0] -= len(hijos)
+                return res, mejor[0]
+    camino, _ = rec([s0], 0.0, h(s0), math.inf)
+    return camino, st
+
+def astar(s0, h, sucesores, es_meta):
+    g = {s0: 0.0}
+    padre = {s0: None}
+    abiertos = [(h(s0), 0.0, 0, s0)]
+    cerrados = set()
+    n = 0
+    while abiertos:
+        _, ng, _, s = heapq.heappop(abiertos)
+        gs = -ng
+        if s in cerrados:
+            continue
+        if es_meta(s):
+            camino = []
+            while s is not None:
+                camino.append(s)
+                s = padre[s]
+            return camino[::-1], {"generados": len(g), "guardados_max": len(g)}
+        cerrados.add(s)
+        for c, coste in sucesores(s):
+            if gs + coste < g.get(c, math.inf):
+                g[c] = gs + coste
+                padre[c] = s
+                n += 1
+                heapq.heappush(abiertos, (g[c] + h(c), -g[c], n, c))
+
+suc, h = puzzle8(enteros)
+print("instancia             C*  |  A*: generados  guardados  |  IDA*: generados  |  RBFS: generados  guardados")
+for semilla in range(5):
+    rng = random.Random(semilla)
+    s, b, prev = list(range(9)), 0, -1
+    for _ in range(60):
+        q = rng.choice([q for q in N3[b] if q != prev])
+        s[b], s[q] = s[q], 0
+        prev, b = b, q
+    s = tuple(s)
+    ca, sa = astar(s, h, suc, es_meta)
+    ci, si = ida_star(s, h, suc, es_meta)
+    cr, sr = rbfs(s, h, suc, es_meta)
+    assert len(ca) == len(ci) == len(cr)
+    print(f"{''.join(map(str, s))}  {len(ca) - 1:3d}  | {sa['generados']:14,d} {sa['guardados_max']:10,d} |"
+          f" {si['generados']:15,d}  | {sr['generados']:15,d} {sr['guardados_max']:9d}")
+```
+
+All three find the same cost (the assertion checks it). A* stores hundreds of states; RBFS, a few dozen, on the order of $b$ per level. In generated nodes RBFS falls between A* and IDA* on three of five instances, but not always: on the second (5628 versus 2203) and fourth (2105 versus 1957), its changes of mind cost more than IDA*'s iterations.
+
+IDA* and RBFS share the problem that they use **too little** memory: even with gigabytes free, they cannot exploit them. **SMA*** (simplified memory-bounded A*, Russell, 1992) is A* with a node cap: when memory fills, it discards the leaf with largest $f$ and backs up its value to the parent, regenerating it only if everything else proves worse. It is complete if the path to the shallowest goal fits in available memory, and optimal if a path to some optimal solution fits; otherwise it returns the best solution it can reach with that memory. It degrades gracefully: with abundant memory it behaves like A*, and with little, like a search that regenerates often.
+
+## Weighted A*: the price of haste
+
+The second response to the wall is to give up optimality, but in a controlled way. Pohl (1970) proposed inflating the heuristic.
+
+<Definition title="Weighted A*">
+<Concept id="m10.weighted-a-star">Weighted A*</Concept> (WA*) is A* with evaluation function
+
+$$
+f_w(n) = g(n) + w\,h(n), \qquad w \ge 1.
+$$
+
+With $w = 1$ it is A*; as $w \to \infty$ it approaches greedy search, which orders only by $h$. Some texts write $f = (1 - \lambda)g + \lambda h$ with $\lambda \in [1/2, 1)$, which orders identically with $w = \lambda/(1 - \lambda)$.
+</Definition>
+
+By weighting $h$ more heavily, search prefers nodes that appear close to the goal even if they were costly to reach, and plunges deep along the path indicated by the heuristic. Surprisingly, quality is not lost without bound.
+
+<Theorem title="Weighted A* bound (Pohl, 1970)">
+Assume finite branching, costs $\ge \eps > 0$, admissible $h$ and $w \ge 1$, and that WA* reopens closed nodes when it finds a cheaper path to them. Then its returned solution costs $C \le w\,C^*$.
+</Theorem>
+
+<Proof>
+Let $P = (s_0 = n_0, n_1, \dots, n_k)$ be an optimal path. **Lemma:** while WA* has not terminated, some $n_j$ on $P$ is in OPEN with $g(n_j) = g^*(n_j)$. If $s_0$ is in OPEN, $j = 0$ suffices. Otherwise let $j$ be the largest index such that $n_j$ has been expanded with $g(n_j) = g^*(n_j)$; on expansion $n_{j+1}$ received $g(n_{j+1}) = g^*(n_{j+1})$ (it cannot be smaller) and entered or returned to OPEN, because closed nodes are reopened. By maximality of $j$, $n_{j+1}$ has not since been expanded with that $g$, so remains in OPEN.
+
+When WA* selects a goal $G$ to expand, it has the smallest $f_w$ in OPEN. Using the lemma's $n_j$ and $h(G) = 0$,
+
+$$
+C = g(G) = f_w(G) \le f_w(n_j) = g^*(n_j) + w\,h(n_j) \le w\,g^*(n_j) + w\,h^*(n_j) = w\,C^*,
+$$
+
+where $w \ge 1$ is used in the first term, admissibility $h(n_j) \le h^*(n_j)$ in the second, and $n_j$ lies on an optimal path, $g^*(n_j) + h^*(n_j) = C^*$. Termination follows as in A*: OPEN's $f_w$ values cannot remain below $w\,C^*$ indefinitely with costs $\ge \eps$ and finite branching.
+</Proof>
+
+In practice almost nobody reopens: if $h$ is consistent, WA* without reopening closed nodes still satisfies $C \le w\,C^*$ (Likhachev, Gordon and Thrun prove this in the ARA* paper, 2003), avoiding re-expansions. This is the version used in the next figure.
+
+<Figure title="The price of haste: weighted A*" interactive caption="200 instances of the 15-puzzle solved with weighted A∗ and Manhattan, without reopening, for 11 values of $w$. Top: each point is an instance, with nodes expanded (logarithmic scale) versus cost divided by optimum, the bound line $w$ and median nodes. Bottom: the frontier, median nodes versus mean cost (solid line) and worst cost (dashed) for all $w$; click a point to select it. Instances are random walks of 40 to 70 moves from the goal (mean $C^*$ 35.8), easier than Korf's so A∗ with $w = 1$ fits in memory; data are generated by `gen_wastar.py` in this lesson's interactive folder.">
+  <WeightedAstarPareto client:visible locale="en" />
+</Figure>
+
+Two lessons emerge from the figure. First, **the bound is almost never reached**. With $w = 2$ mean cost is 1.156 times optimal and the worst of 200 cases 1.615; with $w = 5$, mean 1.694 and worst case 2.5, half what the bound allows. The bound is what you can **guarantee** someone; what you observe is much better. Second, **the first increases of $w$ save the most**. Going from $w = 1$ to $w = 1.5$ divides median expanded nodes by 4.3 (26 870 to 6220) for 4.7% more mean cost; going from 2 to 5 divides it by only 2.4 (4524 to 1862) and worsens mean cost by over 50 points. The frontier quickly flattens: beyond $w \approx 2$ you pay much quality for little time.
+
+<MarginNote label="With PDB">The same pattern recurs with better heuristics: the more accurate $h$ is, the less $w$ changes expansion order and the less is saved. WA* works best when the heuristic is good but imperfect and the space is huge.</MarginNote>
+
+Beware a counterintuitive consequence: increasing $w$ does not always reduce nodes on a particular instance. On the first instance in the set, $w = 2$ expands 2797 nodes and $w = 2.5$, 16 517: search rushes down a branch overvalued by the heuristic and must escape it. The median is monotone; individual instances need not be.
+
+## Anytime search with ARA*
+
+Often you do not know how much time you have: a robot must move now, but given another half second it can improve its plan. An anytime algorithm gives a solution quickly and improves it for as long as allowed.
+
+<Definition title="Anytime search">
+An <Concept id="m10.anytime-search">anytime search</Concept> produces a sequence of solutions with nonincreasing cost, each with a suboptimality bound, and can be interrupted at any time to return the best so far. Given enough time it reaches the optimum.
+</Definition>
+
+The naive approach runs weighted A* with $w = 3$, then $w = 2.5$, and so on to 1, starting from scratch each time. ARA* (anytime repairing A*, Likhachev, Gordon and Thrun, 2003) reuses work between searches. The idea is **local inconsistency**: a state whose $g$ has decreased since it was last expanded has not yet propagated that improvement to successors.
+
+1. Each search (`ImprovePath`) is WA* without reopening with $f(s) = g(s) + w\,h(s)$. If the $g$ of an already closed state decreases, it is not reopened: it is recorded in an INCONS list.
+2. When a search ends, lower $w$, move INCONS states to OPEN, reorder OPEN with the new $w$, empty CLOSED and search again. The entire already calculated $g$ tree is preserved: only inconsistent nodes are re-expanded.
+3. `ImprovePath` stops when $f(\text{meta}) \le \min_{s \in \text{OPEN}} f(s)$, not when it removes the goal (the goal may not re-enter OPEN).
+
+Besides bound $w$, ARA* calculates a tighter a posteriori bound,
+
+$$
+\eps' = \min\Big(w,\ \frac{g(\text{meta})}{\min_{s \in \text{OPEN} \cup \text{INCONS}} \big(g(s) + h(s)\big)}\Big),
+$$
+
+because the numerator is the cost of the solution at hand and the denominator, the smallest unweighted $f$ of a locally inconsistent state, is according to the authors a lower bound on optimal cost. Their paper evaluates it on simulated robotic arms: with 6 degrees of freedom, the authors report up to a 6-fold speedup for ARA* over successive searches from scratch; on the same arm with nonuniform costs, it reaches bound 4.5 after about 59 000 expansions, versus 12.5 million for repeated weighted A*. In a simpler setting, lowering $w$ from 3 to 1 in steps of 0.02 until certifying optimality cost only 4% more than a single optimal A*. Anytime planners of this family are common in robots with real-time constraints, as you will see in <Ref to="m24-l07">motion planning</Ref>.
+
+### Lab: weighted A* and ARA* on grid maps
+
+The maps are caves generated by a cellular automaton, as in many dungeon video games: the map is randomly filled with 45% walls and smoothed five times (a cell is a wall if 5 or more cells in its $3\times 3$ block are walls). Movement is in 8 directions, with cost 1 horizontally and vertically and $\sqrt 2$ diagonally, without cutting corners; the heuristic is octile distance, consistent for that movement model.
+
+```python run title="Lab 2: cave maps and weighted A*"
+import numpy as np, heapq, math, time
+
+def cueva(n, semilla, relleno=0.45, pasos=5):
+    """Mapa de cuevas por autómata celular: True = muro. Se queda con la componente libre más grande."""
+    rng = np.random.default_rng(semilla)
+    m = rng.random((n, n)) < relleno
+    m[0, :] = m[-1, :] = m[:, 0] = m[:, -1] = True
+    for _ in range(pasos):
+        p = np.pad(m, 1, constant_values=True)
+        vecinos = sum(p[1 + dy:n + 1 + dy, 1 + dx:n + 1 + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+        m = vecinos >= 5                         # muro si hay 5 o más muros en su bloque 3x3
+        m[0, :] = m[-1, :] = m[:, 0] = m[:, -1] = True
+    libres = list(zip(*np.nonzero(~m)))
+    comp, mejor = {}, []
+    for c in libres:                             # componentes 4-conexas por inundación
+        if c in comp:
+            continue
+        pila, actual = [c], []
+        comp[c] = len(mejor)
+        while pila:
+            y, x = pila.pop()
+            actual.append((y, x))
+            for v in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if not m[v] and v not in comp:
+                    comp[v] = 0
+                    pila.append(v)
+        if len(actual) > len(mejor):
+            mejor = actual
+    m[:] = True
+    for c in mejor:
+        m[c] = False
+    return m
+
+R2 = math.sqrt(2)
+MOV = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, R2), (1, -1, R2), (-1, 1, R2), (-1, -1, R2)]
+
+def vecinos(m, c):
+    y, x = c
+    out = []
+    for dy, dx, k in MOV:
+        if m[y + dy, x + dx]:
+            continue
+        if dy and dx and (m[y + dy, x] or m[y, x + dx]):
+            continue                             # sin cortar esquinas en diagonal
+        out.append(((y + dy, x + dx), k))
+    return out
+
+def octil(a, b):
+    dy, dx = abs(a[0] - b[0]), abs(a[1] - b[1])
+    return dx + dy + (R2 - 2) * min(dx, dy)      # consistente con movimientos de coste 1 y raíz de 2
+
+def wastar(m, s, t, w):
+    """A* ponderado sin reapertura: f = g + w h. Devuelve (coste, expansiones)."""
+    g = {s: 0.0}
+    abiertos = [(w * octil(s, t), 0.0, s)]
+    cerrados = set()
+    while abiertos:
+        _, gs, c = heapq.heappop(abiertos)
+        if c in cerrados or gs > g[c]:
+            continue
+        if c == t:
+            return gs, len(cerrados)
+        cerrados.add(c)
+        for v, k in vecinos(m, c):
+            if v not in cerrados and gs + k < g.get(v, math.inf):
+                g[v] = gs + k
+                heapq.heappush(abiertos, (g[v] + w * octil(v, t), g[v], v))
+    return math.inf, len(cerrados)
+
+mapa = cueva(120, 1)
+libres = np.argwhere(~mapa)
+d = libres[:, 1] - libres[:, 0]
+inicio = tuple(int(v) for v in libres[np.argmax(d)])      # la casilla libre más cercana a la esquina superior derecha
+meta = tuple(int(v) for v in libres[np.argmin(d)])        # y a la inferior izquierda
+print(f"mapa {mapa.shape}, {len(libres)} casillas libres, de {inicio} a {meta}")
+c_opt, n_opt = wastar(mapa, inicio, meta, 1.0)
+print(f"A* (w = 1): coste óptimo {c_opt:.2f}, {n_opt} expansiones")
+for w in (1.25, 1.5, 2.0, 3.0, 5.0):
+    c, n = wastar(mapa, inicio, meta, w)
+    print(f"w = {w:4}: coste {c:8.2f} = {c / c_opt:.3f}·C*   {n:6d} expansiones ({n / n_opt:.2f} de las de A*)")
+```
+
+On this map of 9302 free cells, A* expands 6216 to find the optimal path, cost 192.41. With $w = 1.5$, 30% of those expansions suffice and the path is 2.3% longer; with $w = 3$, 16% of expansions and 8% longer. Again, the bounds (50% and 200% longer) are far away.
+
+Now ARA*, with weight sequence $3, 2.5, 2, 1.5, 1.25, 1.1, 1$, compared against repeating weighted A* from scratch at each weight.
+
+```python run title="ARA*: reusing search as w decreases"
+def ara(m, s, t, pesos):
+    """ARA* (Likhachev, Gordon y Thrun, 2003). Devuelve por iteración (w, coste, cota eps', expansiones acumuladas)."""
+    g = {s: 0.0, t: math.inf}
+    h = lambda c: octil(c, t)
+    abiertos = {s}                               # OPEN (como conjunto; el montículo admite entradas obsoletas)
+    incons = set()
+    expansiones = 0
+    salida = []
+    for w in pesos:
+        abiertos |= incons                       # INCONS vuelve a OPEN
+        incons = set()
+        cola = [(g[c] + w * h(c), g[c], c) for c in abiertos]
+        heapq.heapify(cola)
+        cerrados = set()
+        # ImprovePath: mientras f(meta) = g(meta) supere el menor f de OPEN
+        while cola and g[t] > cola[0][0] - 1e-12:
+            _, gc, c = heapq.heappop(cola)
+            if c not in abiertos or gc > g[c]:
+                continue                         # entrada obsoleta
+            abiertos.discard(c)
+            cerrados.add(c)
+            expansiones += 1
+            for v, k in vecinos(m, c):
+                if g[c] + k < g.get(v, math.inf):
+                    g[v] = g[c] + k
+                    if v not in cerrados:
+                        abiertos.add(v)
+                        heapq.heappush(cola, (g[v] + w * h(v), g[v], v))
+                    else:
+                        incons.add(v)            # localmente inconsistente y ya expandido en esta iteración
+        cota_inf = min((g[c] + h(c) for c in abiertos | incons), default=math.inf)
+        eps = min(w, g[t] / cota_inf) if cota_inf > 0 else w
+        salida.append((w, g[t], eps, expansiones))
+    return salida
+
+pesos = [3.0, 2.5, 2.0, 1.5, 1.25, 1.1, 1.0]
+res_ara = ara(mapa, inicio, meta, pesos)
+print("   w     coste   coste/C*   cota eps'   expansiones acumuladas")
+for w, c, e, n in res_ara:
+    print(f"{w:5.2f} {c:9.2f} {c / c_opt:9.3f} {e:10.3f} {n:12d}")
+reinicios, acum = [], 0
+for w in pesos:
+    c, n = wastar(mapa, inicio, meta, w)
+    acum += n
+    reinicios.append((w, c, acum))
+print(f"\nrepetir A* ponderado desde cero para cada w: {acum} expansiones; ARA*: {res_ara[-1][3]} "
+      f"({acum / res_ara[-1][3]:.1f} veces menos)")
+```
+
+```python run title="The anytime curve"
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(6.4, 3.6))
+xa = [n for *_, n in res_ara]
+ax.step(xa, [c / c_opt for _, c, _, _ in res_ara], where="post", marker="o", label="ARA*: coste / C*")
+ax.step(xa, [e for _, _, e, _ in res_ara], where="post", linestyle="--", label="ARA*: cota ε'")
+ax.step([n for *_, n in reinicios], [c / c_opt for _, c, _ in reinicios], where="post", marker="s",
+        label="A* ponderado desde cero")
+ax.axhline(1, color="gray", lw=0.8)
+ax.set_xscale("log")
+ax.set_xlabel("expansiones acumuladas")
+ax.set_ylabel("coste / C*")
+ax.legend()
+plt.tight_layout()
+plt.show()
+```
+
+Read the table from top to bottom: each row is a later moment. After 969 expansions ARA* already has a path costing 207.76 (8% above optimal) and **knows** it is at most 32.6% worse ($\eps' = 1.326$, much better than bound $w = 3$). Searches with $w = 2.5$ and $w = 2$ expand nothing: the stopping condition already holds with the same OPEN. With $w = 1.25$ the path improves to 1% and with $w = 1$ reaches optimal, with $\eps' = 1$ as certificate. In total ARA* makes 14 473 expansions versus 19 617 for seven searches from scratch: 1.4 times fewer, far from the robotic arm's factor 6, because here each search from scratch is cheap compared with the last. Notice the price of anytime: a single A* with $w = 1$ costs 6216 expansions, less than half the full sequence, whereas on Likhachev, Gordon and Thrun's arm the overhead was 4%. The table shows why: the last two searches, with $w = 1.1$ and $w = 1$, expand $9209 - 4571 = 4638$ and $14\,473 - 9209 = 5264$ states, each nearly as many as a complete A*. With $w$ near 1, search no longer rushes toward the goal and must revisit almost the entire region A* explores; on this map that region is small and the quick initial searches save none of it. ARA* pays off when a quick first answer is worth more than a late optimal one; if only the optimum matters, direct A* is cheaper.
+
+## Abstractions and pattern databases
+
+The third response changes the problem: if the heuristic were almost perfect, A* or IDA* would go almost straight to the goal. The previous lesson's <Ref to="m10.relaxed-problem-heuristic">relaxed-problem heuristics</Ref> were computed on the fly. An **abstraction** enables much stronger heuristics in exchange for precomputing and storing them.
+
+<Definition title="Homomorphic abstraction">
+Let a state space $S$ have edges $(u, v)$ costing $c(u, v) \ge 0$ and goal set $G$. An **abstraction** is a map $\phi: S \to S'$ to another space $S'$ with costs $c'$ and goals $G'$ such that
+
+1. for every edge $(u, v)$ of $S$, either $\phi(u) = \phi(v)$, or $(\phi(u), \phi(v))$ is an edge of $S'$ with $c'(\phi(u), \phi(v)) \le c(u, v)$;
+2. $\phi(G) \subseteq G'$.
+
+The abstraction heuristic is $h_\phi(s) = d'(\phi(s), G')$, the shortest distance in $S'$ from the image of $s$ to an abstract goal.
+</Definition>
+
+Condition 1 says every path of $S$ projects to a path in $S'$ that is no more expensive. This suffices for everything we need, as you will prove in a guided exercise: **$h_\phi$ is admissible and consistent**. The previous lesson's relaxation is the case of identity $\phi = $ with more or cheaper edges; abstraction also **merges** states.
+
+In the 15-puzzle, the abstraction of a **pattern** $T$ (a set of tiles) erases the identity of the others: an abstract state is the position of $T$ tiles and the blank, and the other tiles are indistinguishable. Moving any tile remains a cost-1 edge (or 0 if endpoints coincide, which does not happen because the blank moves). The abstract space of a pattern of $k$ tiles has $16!/(15 - k)!$ states rather than $16!/2$, and for $k = 5$ there are $5\,765\,760$: it can be traversed completely.
+
+<Definition title="Pattern database">
+A <Concept id="m10.pattern-database">pattern database</Concept> (PDB; Culberson and Schaeffer, 1998) is a table containing $h_\phi(s')$ for **all** abstract states $s'$. It is computed once using breadth-first search (or Dijkstra for non-unit costs) **backward** from abstract goals with inverse operators. During search a state's heuristic is a lookup: $h(s) = \mathrm{PDB}[\operatorname{índice}(\phi(s))]$.
+</Definition>
+
+One backward search solves all subproblems at once, and its cost is amortized over all instances sharing the goal. What remains is the index: a function mapping each abstract state to a gapless array slot.
+
+### Indexing the table: ranking partial permutations
+
+An abstract state of a pattern of $k$ tiles is a tuple $(p_1, \dots, p_k)$ of distinct cells from $\{0, \dots, n - 1\}$ (with $n = 16$): an **$k$-permutation** of $n$ elements, and there are $P(n, k) = n!/(n - k)!$ (<Ref to="m01.permutations-combinations">permutations without repetition</Ref>). The optimal table has exactly $P(n, k)$ entries, and we need a quickly computed bijection between $k$-permutations and $\{0, \dots, P(n, k) - 1\}$. The natural one is lexicographic position:
+
+$$
+\operatorname{rank}(p_1, \dots, p_k) = \sum_{i=1}^{k} \big(p_i - \#\{j < i : p_j < p_i\}\big)\cdot P(n - i,\ k - i).
+$$
+
+Factor $p_i - \#\{j < i : p_j < p_i\}$ counts how many still-free cells are smaller than $p_i$: how many lexicographically earlier choices existed at position $i$, each leaving $P(n - i, k - i)$ ways to complete the rest. For $n = 16$ and $k = 5$, the multipliers are $P(15, 4) = 32\,760$, $P(14, 3) = 2184$, $P(13, 2) = 156$, $P(12, 1) = 12$ and $1$. The inverse, `unrank`, reverses the count with successive integer divisions; you will implement it in a coding exercise.
+
+This is <Ref to="m08.perfect-hashing">minimal perfect hashing</Ref>: each key goes to a different slot and none is left over. A faster alternative to compute is the **sparse** index $\sum_i p_i\,16^{i-1}$, which uses only bit shifts but wastes combinations with repeated cells: $16^5 = 1\,048\,576$ entries for $524\,160$ states, twice as many. Felner, Korf and Hanan used sparse indexing for the 5-5-5 partition (3 145 728 bytes, “3 megabytes”) and compact indexing for 7-8, where sparse would not fit in memory. What is never advisable is a general-purpose dictionary or hash table (with <Ref to="m08.hash-table-chaining">chaining</Ref> or <Ref to="m08.open-addressing">open addressing</Ref>): storing the key alongside the value multiplies memory, as the lab shows.
+
+## Additive pattern databases
+
+With multiple PDBs you can combine values. The maximum is always admissible because each is. The sum would be much stronger, but is generally **not** admissible: if both tables count blank moves or tiles that are not theirs, the same real move is counted twice. Culberson and Schaeffer combined their two 15-puzzle tables by maximum for that reason.
+
+<Definition title="Additive PDBs">
+Let the tiles be partitioned into disjoint groups $T_1, \dots, T_m$. <Concept id="m10.additive-pattern-databases">Additive pattern databases</Concept> (Korf and Felner, 2002; Felner, Korf and Hanan, 2004) use, for each group, the pattern abstraction $T_i$ with a **different** cost: a move costs 1 if it moves a tile in $T_i$ and 0 if it moves any other (that is, moves the blank through a cell occupied by no pattern tile). The heuristic is the sum
+
+$$
+h(s) = \sum_{i=1}^{m} \mathrm{PDB}_i\big[\phi_i(s)\big].
+$$
+</Definition>
+
+<Theorem title="Admissibility of the sum">
+With disjoint groups and costs counting only moves of the group's own tiles, $h = \sum_i h_i$ is admissible and consistent.
+</Theorem>
+
+<Proof>
+Define $c_i(u, v) = 1$ if move $(u, v)$ moves a tile in $T_i$ and 0 otherwise. Each real move moves exactly one tile, and that tile belongs to exactly one group (tiles outside all groups are treated as one-tile groups whose PDB is their Manhattan distance), so $\sum_i c_i(u, v) = 1 = c(u, v)$. Abstraction $\phi_i$ with costs $c_i$ satisfies condition 1 of the abstraction definition, so $h_i(s) = d_i(\phi_i(s))$ is admissible and consistent **with respect to $c_i$**: $h_i(u) \le c_i(u, v) + h_i(v)$ and $h_i(s) \le c_i(\pi)$ for every path $\pi$ from $s$ to the goal. Summing over $i$, $h(u) \le \sum_i c_i(u, v) + h(v) = c(u, v) + h(v)$, and for optimal path $\pi^*$, $h(s) \le \sum_i c_i(\pi^*) = c(\pi^*) = C^*$.
+</Proof>
+
+The proof uses disjointness at a single point, $\sum_i c_i = c$: if two groups shared a tile, its moves would be counted twice; if the tables counted blank moves, all groups would simultaneously count every move shifting the blank without moving their tiles. Manhattan distance is the extreme case: fifteen one-tile groups whose tables are each tile's distance to its cell.
+
+To save memory, the table does not store the blank's position: it stores the minimum over all its positions. Felner, Korf and Hanan did this, and the value remains admissible because it is no greater than the value with the blank in its place.
+
+<Figure title="Pattern database builder" interactive caption="Click a tile on the goal board to move it to pattern 1, 2, 3 or none. For each pattern, the table gives entries $16!/(16 - k)!$ and the states visited by backward search, $16!/(15 - k)!$ (tiles and blank); your browser really builds tables of up to 5 tiles in the background and measures time and mean $h$. Below, IDA∗ solves five fixed instances ($C^* = 31$ to $43$) with Manhattan, the first PDB and the sum, counting generated nodes. Tiles without a pattern contribute their Manhattan distance to the sum. Turn off the switch: the tables also count blank moves. What happens to the sum and solutions?">
+  <PatternDbBuilder client:visible locale="en" />
+</Figure>
+
+With the 5-5-5 partition, the sum of PDBs reduces IDA* nodes generated across five instances from 3 042 553 with Manhattan to 160 104: about 19 times fewer, using 1.5 MB of tables. With one 5-tile PDB and Manhattan for the rest, the reduction is much smaller: 1 520 661 nodes, only half of Manhattan. A table captures interactions among its five tiles; Manhattan still governs the rest of the board. Turning off the switch makes the sum of three tables exceed $C^*$ on all five instances and IDA* returns longer-than-optimal solutions: an overestimating heuristic silently breaks optimality. With those tables the only valid combination is maximum.
+
+### Lab: IDA* with an additive 5-5-5 PDB
+
+We build the figure's three tables, 524 160 entries each, by backward 0-1 breadth-first search on NumPy arrays. The abstract state (five tiles and the blank) is encoded in an integer with 4 bits per position, so reading the cell of tile $i$ is `(s >> 4*i) & 15`. Each search level has two phases: first the **cost-0 closure**, in which the blank slides through free cells without changing distance, and then cost-1 moves, in which a pattern tile adjacent to the blank slides into it. Everything operates on the entire frontier at once, without Python loops per state.
+
+```python run title="Lab 1: the first pattern database"
+import numpy as np
+
+def pdb_dispersa(patron):
+    """Búsqueda hacia atrás 0-1 en el espacio abstracto (fichas del patrón + hueco).
+
+    Índice disperso del estado: hueco·16^k + sum(p_i·16^i), con p_i la casilla de la i-ésima ficha del patrón.
+    Mover el hueco a una casilla libre cuesta 0; mover una ficha del patrón cuesta 1. Devuelve, para cada
+    colocación de las fichas, el mínimo sobre las posiciones del hueco (127 si la colocación es imposible).
+    """
+    k = len(patron)
+    SH = 4 * k
+    dist = np.full(16 << SH, -1, dtype=np.int8)
+    inicio = sum(t << (4 * i) for i, t in enumerate(patron))   # meta abstracta: hueco en la casilla 0
+    dist[inicio] = 0
+    frontera = np.array([inicio], dtype=np.int64)
+    nivel = 0
+    while frontera.size:
+        capa, cur = [frontera], frontera
+        while cur.size:                          # cierre a coste 0: el hueco recorre las casillas libres
+            b = cur >> SH
+            ocupada = np.zeros((cur.size, 16), bool)
+            filas = np.arange(cur.size)
+            for i in range(k):
+                ocupada[filas, (cur >> (4 * i)) & 15] = True
+            nuevos = []
+            for d, ok in ((-4, b >= 4), (4, b < 12), (-1, (b & 3) > 0), (1, (b & 3) < 3)):
+                m = ok.copy()
+                m[m] = ~ocupada[filas[m], b[m] + d]
+                n = cur[m] + (d << SH)
+                n = n[dist[n] < 0]
+                dist[n] = nivel
+                nuevos.append(n)
+            cur = np.concatenate(nuevos)
+            capa.append(cur)
+        todos = np.concatenate(capa)
+        b = todos >> SH
+        sig = []
+        for i in range(k):                       # coste 1: la ficha i, vecina del hueco, se desliza a él
+            p = (todos >> (4 * i)) & 15
+            for d in (-4, 4, -1, 1):
+                m = p == b + d
+                if d == -1:
+                    m &= (b & 3) > 0
+                if d == 1:
+                    m &= (b & 3) < 3
+                n = todos[m] + (d << SH) - (d << (4 * i))
+                sig.append(n[dist[n] < 0])
+        frontera = np.unique(np.concatenate(sig))
+        dist[frontera] = nivel + 1
+        nivel += 1
+    d2 = dist.reshape(16, -1)                    # fila = posición del hueco
+    return np.where(d2 < 0, 127, d2).min(axis=0).astype(np.int8)
+
+# multiplicadores del rango lexicográfico de una 5-permutación de {0..15}: P(15,4), P(14,3), P(13,2), P(12,1), 1
+MULT = np.array([32760, 2184, 156, 12, 1])
+
+def compactar(dispersa, k=5):
+    """De la tabla dispersa (16^k entradas) a la compacta (16!/(16-k)! entradas) indexada por el rango."""
+    idx = np.arange(dispersa.size)
+    P = np.stack([(idx >> (4 * i)) & 15 for i in range(k)], axis=1)
+    validas = dispersa < 127
+    P = P[validas]
+    r = np.zeros(len(P), dtype=np.int64)
+    for i in range(k):
+        menores = (P[:, :i] < P[:, i:i + 1]).sum(axis=1)   # casillas ya usadas por fichas anteriores
+        r += (P[:, i] - menores) * MULT[i]
+    tabla = np.full(len(P), -1, dtype=np.int8)
+    tabla[r] = dispersa[validas]
+    assert (tabla >= 0).all()                    # el rango cubre exactamente [0, 524160)
+    return tabla
+
+GRUPOS = [(1, 2, 3, 5, 6), (4, 8, 12, 9, 13), (7, 10, 11, 14, 15)]
+t = time.perf_counter()
+disp = [pdb_dispersa(GRUPOS[0])]
+pdb = [compactar(disp[0])]
+print(f"patrón {GRUPOS[0]}: {pdb[0].size:,d} entradas en {time.perf_counter() - t:.2f} s")
+print(f"  h media {pdb[0].mean():.3f}, máxima {pdb[0].max()}, histograma:", np.bincount(pdb[0]))
+```
+
+```python run title="The second table"
+t = time.perf_counter()
+disp.append(pdb_dispersa(GRUPOS[1]))
+pdb.append(compactar(disp[-1]))
+print(f"patrón {GRUPOS[1]} en {time.perf_counter() - t:.2f} s")
+```
+
+```python run title="The third table and memory"
+t = time.perf_counter()
+disp.append(pdb_dispersa(GRUPOS[2]))
+pdb.append(compactar(disp[-1]))
+print(f"patrón {GRUPOS[2]} en {time.perf_counter() - t:.2f} s")
+for g, tab in zip(GRUPOS, pdb):
+    md_media = sum(np.mean([MD[p][t] for p in range(16)]) for t in g)   # cada ficha, uniforme en las 16 casillas
+    print(f"  {g}: media {tab.mean():.3f} (Manhattan de esas fichas: {md_media:.3f}), máxima {tab.max()}")
+print(f"compactas: {sum(t.nbytes for t in pdb):,d} bytes   dispersas (16^5 por tabla): {sum(d.size for d in disp):,d} bytes")
+```
+
+Each table has $P(16, 5) = 524\,160$ entries and the `compactar` assertion confirms the rank covers all without collisions. The first has mean 13.149 versus 12.000 for the Manhattan distance of the same five tiles: the PDB adds the cost of their interactions (linear conflicts, tiles obstructing one another). The three compact tables occupy 1 572 480 bytes; sparse tables twice that. What about a dictionary?
+
+```python run title="Dictionary versus array"
+import itertools
+tracemalloc.start()
+como_dict = {perm: int(v) for perm, v in zip(itertools.permutations(range(16), 5), pdb[0])}
+pico_dict = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+print(f"dict de tuplas: {len(como_dict):,d} entradas, {pico_dict / 1e6:.1f} MB")
+print(f"array compacto: {pdb[0].nbytes / 1e6:.2f} MB  ->  el dict ocupa {pico_dict / pdb[0].nbytes:.0f} veces más")
+del como_dict
+```
+
+`itertools.permutations` generates 5-permutations in exact lexicographic order, so array entry $r$ and the $r$-th dictionary key are the same state. The dictionary occupies 68 times more: each entry stores a tuple of five integers and its hash, versus one byte in the array. With the 7-8 partition the difference separates what fits in memory from what does not.
+
+Finally, IDA* with the sum of the three tables. Each move moves one tile, so only its group's table changes: the code updates that group's cells, recalculates its rank and looks up one entry.
+
+```python run title="IDA* with the additive 5-5-5 PDB"
+GRUPO_DE, PUESTO = [0] * 16, [0] * 16
+for gi, g in enumerate(GRUPOS):
+    for s, t in enumerate(g):
+        GRUPO_DE[t], PUESTO[t] = gi, s
+MULT_L = [int(m) for m in MULT]
+
+def rango(ps):
+    """Rango lexicográfico de la 5-permutación ps (casillas de las fichas del patrón, en su orden)."""
+    r = 0
+    for i, p in enumerate(ps):
+        r += (p - sum(q < p for q in ps[:i])) * MULT_L[i]
+    return r
+
+def ida_15(tablero, usar_pdb=True, max_nodos=10**7):
+    """IDA* para el 15-puzzle con la PDB aditiva o con Manhattan. Devuelve (C*, nodos generados)."""
+    s = list(tablero)
+    pos = {t: p for p, t in enumerate(s)}
+    casillas = [[pos[t] for t in g] for g in GRUPOS]          # casillas de las fichas de cada patrón
+    hp = [int(pdb[i][rango(casillas[i])]) for i in range(3)]
+    md = manhattan(s)
+    nodos = 0
+    def dfs(b, g, umbral, prev):
+        nonlocal nodos, md
+        h = hp[0] + hp[1] + hp[2] if usar_pdb else md
+        if g + h > umbral:
+            return g + h
+        if md == 0:
+            return -1
+        minimo = 1 << 30
+        for q in NBRS[b]:
+            if q == prev:
+                continue
+            nodos += 1
+            if nodos > max_nodos:
+                raise RuntimeError("demasiados nodos")
+            t = s[q]
+            gi, k = GRUPO_DE[t], PUESTO[t]
+            dm = MD[b][t] - MD[q][t]
+            s[b], s[q] = t, 0
+            md += dm
+            viejo = hp[gi]
+            casillas[gi][k] = b
+            hp[gi] = int(pdb[gi][rango(casillas[gi])])
+            r = dfs(q, g + 1, umbral, b)
+            s[q], s[b] = t, 0
+            md -= dm
+            casillas[gi][k] = q
+            hp[gi] = viejo
+            if r == -1:
+                return -1
+            minimo = min(minimo, r)
+        return minimo
+    umbral = hp[0] + hp[1] + hp[2] if usar_pdb else md
+    while True:
+        r = dfs(s.index(0), 0, umbral, -1)
+        if r == -1:
+            return umbral, nodos
+        umbral = r
+
+INSTANCIAS = [
+    (5, 1, 2, 3, 9, 11, 6, 7, 13, 4, 12, 15, 0, 8, 14, 10),
+    (6, 5, 3, 7, 10, 0, 8, 11, 13, 4, 2, 9, 12, 14, 1, 15),
+    (7, 0, 5, 2, 1, 6, 12, 8, 4, 13, 15, 3, 14, 9, 10, 11),
+    (5, 3, 11, 14, 7, 2, 4, 0, 8, 1, 15, 6, 12, 10, 13, 9),
+    (1, 0, 5, 11, 4, 3, 10, 2, 15, 9, 6, 14, 12, 7, 13, 8),
+]
+res_pdb = []
+for tab in INSTANCIAS:
+    c, n = ida_15(tab)
+    res_pdb.append((c, n))
+    h_pdb = sum(int(pdb[i][rango([tab.index(x) for x in g])]) for i, g in enumerate(GRUPOS))
+    print(f"C* = {c}   h0: Manhattan {manhattan(tab)}, PDB {h_pdb}   IDA*+PDB: {n:8,d} nodos")
+```
+
+```python run title="The same search with Manhattan"
+t_md = t_pdb = 0.0
+n_md = n_pd = 0
+for tab, (c_pdb, n_pdb) in zip(INSTANCIAS[:3], res_pdb):
+    t = time.perf_counter()
+    c, n = ida_15(tab, usar_pdb=False)
+    t_md += time.perf_counter() - t
+    t = time.perf_counter()
+    ida_15(tab)                                  # la misma búsqueda con la PDB, cronometrada aparte
+    t_pdb += time.perf_counter() - t
+    n_md, n_pd = n_md + n, n_pd + n_pdb
+    assert c == c_pdb
+    print(f"C* = {c}   IDA*+Manhattan: {n:9,d} nodos   frente a {n_pdb:7,d} con la PDB  ({n / n_pdb:5.1f} veces más)")
+print(f"tiempo de las tres: Manhattan {t_md:.2f} s, PDB {t_pdb:.3f} s  ({t_md / t_pdb:.0f} veces menos con la PDB)")
+print(f"nodos por segundo: Manhattan {n_md / t_md:,.0f}, PDB {n_pd / t_pdb:,.0f}")
+```
+
+These are the figure's five instances, and node counts exactly match the interactive (which uses sparse indexing in JavaScript): two different implementations of the same search. The PDB raises $h(s_0)$ by 2 to 6 moves relative to Manhattan in four of five instances, and since nodes grow exponentially with $C^* - h$, this translates to factors of 10 to 80 in the three compared by the cell. In the fourth, the PDB does not increase $h(s_0)$ (30 in both cases), but does increase interior tree values, and nodes still fall from 283 623 to 65 816 according to the interactive's table.
+
+Here time falls in the same proportion as nodes (about 50 times in the three instances), and nodes per second are almost equal for both heuristics. This is no accident: `ida_15` updates both Manhattan distance **and** the PDB entry at every move, whichever it uses, so per-node cost is the same. An implementation that only added integers for Manhattan would be faster per node, as in the paper, where 5-5-5 generates 5.7 million nodes per second versus Manhattan's 7.5 million. Memory: tables take 1.5 MB and search stores the current path.
+
+<Note>
+**To run on your computer: the full experiment.** The five instances are random walks from the goal, easier than a random permutation. To reproduce the reference experiment, use the classic set of 100 instances Korf published in 1985 with IDA* (in the paper and many heuristic-search repositories; check that the downloaded copy uses the blank at cell 0 in the goal, as here), or generate 100 random solvable permutations (half of permutations are solvable: permutation parity plus the blank's row decides) and solve them with `ida_15` in CPython or, better, by translating `dfs` to Numba or C. First calculate the budget: reflected 5-5-5 averages about 3 million nodes per instance (next table), and unreflected more; measure nodes per second of your version on the five instances above and multiply.
+</Note>
+
+### Published results: the 15-puzzle and Rubik's cube
+
+Felner, Korf and Hanan (2004, table 1) solved 1000 random 15-puzzle instances (mean optimal cost 52.552) with IDA* and different heuristics. In static partitions the heuristic is the maximum of the partition sum and the sum of the same partition reflected across the main diagonal, looked up in the same tables.
+
+| Heuristic | Mean $h(s_0)$ | Generated nodes (mean) | Seconds | Memory |
+|---|---|---|---|---|
+| Manhattan | 36.940 | 401 189 630 | 53 | 0 |
+| Additive PDB 5-5-5 | 41.560 | 3 090 405 | 0.540 | 3 145 kB |
+| Additive PDB 6-6-3 | 42.924 | 617 555 | 0.163 | 33 554 kB |
+| Additive PDB 7-8 | 45.630 | 36 710 | 0.028 | 576 575 kB |
+
+Every move of mean $h(s_0)$ is valuable: from Manhattan to 7-8 the heuristic rises 8.7 moves and nodes fall by a factor of 10 900. Time falls less, from 53 s to 28 ms (about 1900 times using the table's rounded values; “over 2000,” according to the paper), because each node costs more: its nodes-per-second column gives 7.5 million with Manhattan, 5.7 million with 5-5-5 and 1.4 million with 7-8. Korf (1997) summarized this in a conjecture: IDA* time with a PDB is approximately $n/m$, space size divided by table memory.
+
+Rubik's cube is the other classic example and shows the limits of additivity. Korf (1997) found the first optimal solutions of random cubes with IDA* and three PDBs: the 8 corners, with $8!\cdot 3^7 = 88\,179\,840$ states (values 0 to 11 stored in 4 bits: 44 089 920 bytes, mean $h$ 8.764), and two groups of 6 edges, with $12!/6!\cdot 2^6 = 42\,577\,920$ states each (mean $h$ 7.668). They **cannot** be added: each turn moves four corners and four edges at once, so a real move is counted by the corner table and at least one edge table. Korf used the maximum, with mean $h$ 8.878 and 82 MB total. He solved 10 cubes generated with 100 random turns: one in 16 moves, three in 17 and six in 18 (median 18), generating between 3.7 billion and 1.02 trillion nodes at about 700 000 per second.
+
+## Heuristic bidirectional search: meeting in the middle
+
+<Ref to="m10.bidirectional-search">Bidirectional search</Ref> without a heuristic naturally met in the middle: if each side advances by layers, neither goes beyond $C^*/2$. With a heuristic the story was worse: classical bidirectional algorithms guided by $h$ guarantee nothing similar, and in a Barker and Korf experiment on Towers of Hanoi, BS* often expanded nodes at depth 13 in each direction with solutions costing at most 16. Holte, Felner, Sharon and Sturtevant (2016) presented MM, the first heuristic bidirectional algorithm guaranteed to meet in the middle.
+
+MM maintains two searches, forward from $s$ with $h_F$ (estimating distance to the goal) and backward from the goal with $h_B$ (estimating distance to $s$), always expanding the node of least **priority**
+
+$$
+pr_F(n) = \max\big(f_F(n),\ 2\,g_F(n)\big), \qquad pr_B(n) = \max\big(f_B(n),\ 2\,g_B(n)\big).
+$$
+
+Term $2g$ is key: a node more than $C^*/2$ from its origin has $pr > C^*$, while optimal-path nodes near each end have $pr \le C^*$, so they are expanded first. If $U$ is the cost of the best solution found (whenever one side generates a node open on the other), MM stops when
+
+$$
+U \le \max\big(C,\ f\min_F,\ f\min_B,\ g\min_F + g\min_B + \eps\big),
+$$
+
+where $C$ is the minimum priority of the two OPEN sets and $\eps$ the cheapest edge cost. The authors prove that with admissible $h$, MM returns $C^*$, never expands a node with $f > C^*$ and its forward (backward) search never expands a state more than $C^*/2$ from the start (goal). MM0 is the $h \equiv 0$ case.
+
+```python run title="MM: bidirectional search meeting in the middle"
+def mm(m, s, t, h_activa=True, eps=1.0):
+    """MM (Holte, Felner, Sharon y Sturtevant, 2016), con heurística octil hacia el extremo opuesto."""
+    lados = []
+    for origen, destino in ((s, t), (t, s)):
+        h = (lambda c, d=destino: octil(c, d)) if h_activa else (lambda c: 0.0)
+        lados.append({"g": {origen: 0.0}, "h": h, "abiertos": {origen}, "cerrados": set(),
+                      "pr": [(max(h(origen), 0.0), 0.0, origen)], "f": [(h(origen), origen)], "gm": [(0.0, origen)],
+                      "expandidos": []})
+    U = math.inf
+    def cima(L, nombre):
+        cola = L[nombre]
+        while cola and (cola[0][-1] not in L["abiertos"] or
+                        (nombre == "pr" and cola[0][1] > L["g"][cola[0][-1]]) or
+                        (nombre == "f" and cola[0][0] > L["g"][cola[0][-1]] + L["h"](cola[0][-1]) + 1e-9) or
+                        (nombre == "gm" and cola[0][0] > L["g"][cola[0][-1]] + 1e-9)):
+            heapq.heappop(cola)
+        return cola[0][0] if cola else math.inf
+    while lados[0]["abiertos"] and lados[1]["abiertos"]:
+        prF, prB = cima(lados[0], "pr"), cima(lados[1], "pr")
+        C = min(prF, prB)
+        if U <= max(C, cima(lados[0], "f"), cima(lados[1], "f"), cima(lados[0], "gm") + cima(lados[1], "gm") + eps):
+            return U, lados
+        L, O = (lados[0], lados[1]) if prF <= prB else (lados[1], lados[0])
+        _, gn, n = heapq.heappop(L["pr"])
+        L["abiertos"].discard(n)
+        L["cerrados"].add(n)
+        L["expandidos"].append(n)
+        for v, k in vecinos(m, n):
+            gv = L["g"][n] + k
+            if gv >= L["g"].get(v, math.inf):
+                continue
+            L["g"][v] = gv
+            L["cerrados"].discard(v)
+            L["abiertos"].add(v)
+            hv = L["h"](v)
+            heapq.heappush(L["pr"], (max(gv + hv, 2 * gv), gv, v))
+            heapq.heappush(L["f"], (gv + hv, v))
+            heapq.heappush(L["gm"], (gv, v))
+            if v in O["abiertos"]:
+                U = min(U, gv + O["g"][v])
+    return U, lados
+
+def dijkstra(m, s):
+    d = {s: 0.0}
+    cola = [(0.0, s)]
+    while cola:
+        dc, c = heapq.heappop(cola)
+        if dc > d[c]:
+            continue
+        for v, k in vecinos(m, c):
+            if dc + k < d.get(v, math.inf):
+                d[v] = dc + k
+                heapq.heappush(cola, (d[v], v))
+    return d
+
+dS, dT = dijkstra(mapa, inicio), dijkstra(mapa, meta)
+for nombre, activa in (("MM ", True), ("MM0", False)):
+    U, lados = mm(mapa, inicio, meta, activa)
+    lejosF = sum(dS[c] > c_opt / 2 + 1e-9 for c in lados[0]["expandidos"])
+    lejosB = sum(dT[c] > c_opt / 2 + 1e-9 for c in lados[1]["expandidos"])
+    print(f"{nombre}: coste {U:.2f} (C* = {c_opt:.2f}), expande {len(lados[0]['expandidos'])} hacia delante "
+          f"y {len(lados[1]['expandidos'])} hacia atrás; más allá de C*/2 de su origen: {lejosF} y {lejosB}")
+print(f"A*:  {n_opt} expansiones; Dijkstra desde el inicio: {sum(d <= c_opt for d in dS.values())} casillas con d <= C*")
+```
+
+On the lab 2 cave map, the cell checks the guarantee with exact Dijkstra distances: neither MM nor MM0 expands any cell more than $C^*/2$ from its origin. MM expands 5325 cells across both sides, fewer than A*'s 6216; MM0 expands 7100. This is not a rule: the same authors show that the heuristic can make MM expand more than MM0 (up to 4 times more in one pancake-puzzle experiment) and that, depending on heuristic, A*, MM0 or MM can win. The most cited practical rule is Barker and Korf's (2015) conjecture: unidirectional heuristic search expands fewer nodes than bidirectional if more than half of its expanded nodes have $g \le C^*/2$. Holte and coauthors analyze it with their state-space region framework and show it can fail because it ignores nodes backward search expands near the goal and far from the start; they provide sufficient conditions for it to hold. On this map MM wins; on another, with another heuristic, it may not.
+
+## Choosing for your resources
+
+The three families address different resources and can be combined: IDA* with an additive PDB uses linear search memory plus large heuristic memory, and DeepCubeA solved Rubik's cube by combining a learned heuristic with batched weighted A* (covered in <Ref to="m10.learned-heuristics-search">the last lesson of this topic</Ref>).
+
+| Situation | Choice | Why |
+|---|---|---|
+| Huge space, few transpositions (puzzles, Rubik), integer costs | IDA* | $\bigO(d)$ memory, few iterations, no memory management |
+| Same case, but free memory and many queries with the same goal | IDA* + additive PDB (or maximum without a valid partition) | memory is spent once and improves all searches |
+| Graph with many transpositions (maps, grids) | A* or variants with a state table; SMA* if memory is the limit | IDA* would re-explore equivalent paths exponentially many times |
+| Real costs, linear memory required | IDA* with minimum jump $\delta$, or RBFS | avoid $\bigO(N^2)$ iterations; with $\delta$, cost $\le C^* + \delta$ |
+| Immediate answer and quality guarantee needed | Weighted A* with $w$ between 1.2 and 2 | most savings come from the first increases in $w$ |
+| Unknown time, interruptible | ARA* | increasingly better solutions with bound $\eps'$, reusing work |
+| One isolated query between distant points, good heuristic | A*; try MM if most of A*'s expansions are far from the start | MM does not go beyond $C^*/2$ on each side |
+
+## Common mistakes
+
+<Warning title="Adding PDBs that are not disjoint or count other moves">
+If two patterns share a tile, or tables count blank moves or tiles outside the pattern (as in Culberson and Schaeffer's classic PDB), the sum counts the same real move twice and ceases to be admissible: the interactive shows suboptimal solutions. Build each table counting only its own tiles' moves, with disjoint groups; otherwise combine by maximum.
+</Warning>
+
+<Warning title="Using IDA* where there are many transpositions">
+IDA* stores no states. On a 57-cell grid it generated 206 149 nodes by enumerating equivalent paths. If the graph has many paths to one state, use A* with a closed table, or at least IDA* with a fixed-size transposition table.
+</Warning>
+
+<Warning title="Taking the $w\,C^*$ bound as the actual suboptimality factor">
+The bound is worst case. Across 200 15-puzzle instances, $w = 2$ gave 15.6% average overhead, not 100%, and on the lab map $w = 3$ gave 8%. To report actual quality, measure it or use ARA*'s a posteriori bound $\eps'$, which in the lab was 1.326 with $w = 3$.
+</Warning>
+
+<Warning title="Building PDBs with dictionaries">
+A tuple dictionary occupied 68 times more than the same table's compact array. Index by rank (compact) or bit shifts (sparse, twice as many entries but no rank calculation) in a byte array, or half-byte if values fit in 4 bits.
+</Warning>
+
+<Warning title="Expecting a larger $w$ always to expand fewer nodes">
+Median nodes fall with $w$, but not for each instance: on the first in the set, $w = 2.5$ expanded six times more nodes than $w = 2$. When selecting $w$ for a production system, inspect the distribution across many instances, not one case.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="pdb-seis-fichas" title="A six-tile PDB" difficulty={1} question="A pattern database for 6 tiles of the 15-puzzle stores one byte per possible placement of those 6 tiles in 16 cells (compact index, without storing the blank). How many megabytes does it occupy? (1 MB = $10^6$ bytes.)" answer={5.76576} rtol={0.002} hints={["Count ways to place 6 distinct tiles in 16 distinct cells: order matters because tiles are distinguishable.", String.raw`There are $P(16, 6) = 16!/10!$.`]} solution="$P(16, 6) = 16\cdot 15\cdot 14\cdot 13\cdot 12\cdot 11 = 5\,765\,760$ entries, one byte each: 5.77 MB. At 4 bits per entry it would be 2.88 MB. The backward search building it also traverses blank positions: $P(16, 7) = 57\,657\,600$ states." commonMistakes={{ "16.777216": String.raw`That is the sparse index $16^6$, which includes placements with two tiles in the same cell.`, "0.008008": String.raw`$\binom{16}{6} = 8008$ counts sets of cells, but tiles are distinguishable: order must be counted.`, "57.6576": String.raw`Those are search states including the blank, $P(16, 7)$; the table stores the minimum over the blank.`, "2.88288": "That would use 4 bits per entry; the question asks for one byte." }} />
+
+<NumericExercise id="rubik-esquinas" title="The corner table" difficulty={2} question="In Rubik’s cube, the orientation of the last corner is fixed by the other seven. How many bytes does the 8-corner PDB occupy if each entry uses 4 bits?" answer={44089920} rtol={1e-9} hints={["Count permutations of the 8 corners and their orientations (3 per corner).", String.raw`There are $8!\cdot 3^7$ states; each byte stores two entries.`]} solution="$8! = 40\,320$ permutations times $3^7 = 2187$ free orientations give $88\,179\,840$ states. At 4 bits per entry, $88\,179\,840/2 = 44\,089\,920$ bytes, Korf’s (1997) “42 megabytes” (of $2^{20}$ bytes). Four bits suffice because values range from 0 to 11." commonMistakes={{ "88179840": "That is the number of entries; at 4 bits each byte stores two.", "132269760": String.raw`You used $3^8$: the last corner’s orientation is determined by the others.`, "352719360": "Those are bits: 88 179 840 entries times 4 bits. Divide by 8 to get bytes.", "264539520": String.raw`With $3^8$ orientations and one byte per entry: an extra factor 3 in orientations and 2 in entry size.` }} />
+
+<NumericExercise id="iteraciones-paridad" title="IDA* iterations on the 15-puzzle" difficulty={2} question="IDA* with Manhattan distance solves a 15-puzzle instance with $h(s_0) = 36$ and $C^* = 54$. How many iterations does it perform?" answer={10} hints={[String.raw`Each move changes $g$ by 1 and the moved tile’s Manhattan distance by $\pm 1$. How much can $f$ change?`, String.raw`Thresholds are $h(s_0), h(s_0) + 2, \dots$ up to $C^*$.`]} solution="Each move changes $f = g + h$ by $1 \pm 1 \in \{0, 2\}$, so all nodes have $f$ with the parity of $h(s_0)$. Also, a node pruned at threshold $\theta$ is the child of one with $f \le \theta$ and has at most 2 more, so its $f$ is exactly $\theta + 2$: thresholds advance by 2 without skipping any, $36, 38, \dots, 54$. There are $(54 - 36)/2 + 1 = 10$ iterations." commonMistakes={{ "19": String.raw`$C^* - h(s_0) + 1$ is the general bound for integer costs; with Manhattan thresholds advance by 2.`, "9": "The initial iteration is missing: threshold 36 is searched too.", "18": String.raw`$C^* - h(s_0)$ counts unit increments and also omits the first iteration.` }} />
+
+<NumericExercise id="ara-cota" title="ARA*’s a posteriori bound" difficulty={2} question="ARA* finishes a search with $w = 2$ and finds a path costing $g(\text{meta}) = 120$. The smallest $g(s) + h(s)$ among states in OPEN and INCONS is 100. What suboptimality bound $\eps'$ can it report?" answer={1.2} rtol={1e-6} hints={[String.raw`$\eps' = \min\big(w,\ g(\text{meta})/\min_{\text{OPEN} \cup \text{INCONS}}(g + h)\big)$.`]} solution="The denominator is a lower bound on $C^*$, so $C^* \ge 100$ and the path is at most $120/100 = 1.2$ times the optimum. Since $1.2 < w = 2$, $\eps' = 1.2$: the a posteriori bound is much tighter than the a priori bound." commonMistakes={{ "2": "That is the a priori bound, $w$; the a posteriori bound takes the minimum with the ratio.", "0.8333333333": "You inverted the ratio: the bound is found cost divided by lower bound, and never less than 1.", "60": String.raw`$g(\text{meta})/w$ is not a bound on anything: the lower bound on $C^*$ is the minimum unweighted $g + h$.` }} />
+
+<Quiz id="pdb-hueco" title="Why they cannot be added" difficulty={2} question="You build three PDBs for the 15-puzzle’s 5-5-5 partition with breadth-first search where **every** move costs 1 (including moves that only shift the blank among tiles outside the pattern), and use their sum as a heuristic. What happens and how can it be fixed?" options={[
+  "The sum is admissible: because groups are disjoint, each tile appears in one table and each table is separately admissible. It is only slightly weaker than the additive version.",
+  "The sum may overestimate: a move of a group 2 tile is also charged by tables 1 and 3. Fix it by charging each table only for moves of its own group’s tiles.",
+  "The sum may overestimate because all three tables charge the same blank moves. Fix it by dividing the sum by the number of groups, distributing the shared cost.",
+  "The sum is admissible but inconsistent because a table may fall several units in one move. Fix it by taking the maximum of the sum and Manhattan at each state."
+]} answer={1} optionNotes={[
+  "Disjoint groups are not enough: each real move must cost in only one table. Here every table charges every move, including those moving tiles of other groups.",
+  String.raw`Correct. Each move moves a tile from one group but costs 1 in all three tables, so the sum counts each move up to three times. With costs $c_i$ equal to 1 only for group $i$ tiles, $\sum_i c_i = c$ and the sum is admissible. In the interactive, the sum of nonadditive tables exceeds $C^*$ on all five instances.`,
+  String.raw`Dividing by 3 restores admissibility (each table is individually admissible, as is their mean), but destroys most information: it is below the maximum, which was already admissible.`,
+  "It is not admissible: on all five initial states in the interactive, the sum exceeds optimal cost. Taking the maximum with Manhattan does not correct overestimation: if the sum overestimates, so does the maximum."
+]} explanation="Additivity is a condition on costs, not just tile sets: each move’s abstract costs must sum to at most its real cost." />
+
+<Quiz id="wastar-cota-real" title="What weighted A* guarantees" difficulty={2} question="You use weighted A* with $w = 2$ and a consistent heuristic, without reopening closed nodes. Which statement is correct?" options={[
+  String.raw`The solution costs exactly $2C^*$ in the worst case and, on average, about $1.5\,C^*$.`,
+  String.raw`The solution costs at most $2C^*$; observed overhead is usually much smaller, and it expands fewer nodes than A* on every instance.`,
+  String.raw`The solution costs at most $2C^*$; observed overhead is usually much smaller, but on a particular instance it may expand more nodes than with a smaller $w$.`,
+  String.raw`Without reopening nodes the bound is lost: reopening is required to guarantee $2C^*$.`
+]} answer={2} optionNotes={[
+  "The bound says nothing about the average. On the interactive’s 200 instances, with $w = 2$ mean cost was 1.156 times optimal and worst 1.615.",
+  "The second part is false: the median decreases with $w$, but individual instances may worsen (in the interactive set, $w = 2.5$ expanded six times as many as $w = 2$ on the first instance), and on 67 of 200 instances some $w > 1$ expands more nodes than A* itself.",
+  String.raw`Correct. The $wC^*$ bound is a worst-case guarantee; in practice overhead is much smaller, and node count is not monotone in $w$ on every instance.`,
+  String.raw`With consistent $h$ the bound holds without reopening (Likhachev, Gordon and Thrun, 2003); reopening is only needed in the general proof with admissible $h$.`
+]} explanation="Always distinguish the guarantee (worst-case bound) from observations (distribution across instances)." />
+
+<Quiz id="elegir-algoritmo" title="Choosing for available resources" difficulty={3} question="A warehouse robot plans on a $10^6$-cell grid with 8 connections, costs 1 and $\sqrt 2$, and octile heuristic. It must start moving in 50 ms, but the plan can keep improving while moving. What is most suitable?" options={[
+  "IDA*: it uses linear memory, so it cannot run out of memory on a million-cell map.",
+  "ARA* with a decreasing sequence of weights: publish the first path as soon as available, with its bound, and improve it by reusing search.",
+  "A* with an additive PDB precomputed on the map, making the heuristic almost perfect and search go straight.",
+  "Weighted A* with w = 5: it expands the fewest nodes and the bound guarantees a path no more than 5 times optimal."
+]} answer={1} optionNotes={[
+  String.raw`A grid has many transpositions: IDA* re-explores equivalent paths exponentially many times, and with costs $\sqrt 2$ it also performs many iterations. One million cells easily fit in memory.`,
+  String.raw`Correct. Available time is uncertain and improvement has value: this is an anytime-search use case. ARA* reuses OPEN and INCONS across iterations and publishes a bound $\eps'$ at each one.`,
+  "PDBs help when many queries share a goal in a well-abstractable space; on a map octile is already good and the goal changes with each order.",
+  "It gives one solution without later improvement and with a poor bound; also going from $w = 2$ to $w = 5$ saves little and greatly worsens quality, as the interactive frontier shows."
+]} explanation="Memory, time and required guarantees determine the family: here memory is plentiful, time is short and improvement is valuable." />
+
+<Quiz id="rbfs-memoria" title="IDA*, RBFS and SMA*" difficulty={2} question="Which statement about memory-limited searches is correct?" options={[
+  "RBFS stores the best f value found under each abandoned branch, so it never regenerates nodes.",
+  "SMA* uses all available memory and, if the shallowest optimal path fits, finds an optimal solution.",
+  "IDA* requires integer costs to be optimal.",
+  "All three use O(bd) memory."
+]} answer={1} optionNotes={[
+  "RBFS does regenerate: returning to an abandoned branch reconstructs it from scratch. It stores the backed-up value, preventing premature return.",
+  "Correct. SMA* is A* with a memory cap: it discards the worst leaf and backs its value up to the parent. It is complete and optimal while the shallowest optimal path fits.",
+  "IDA* is optimal with any positively lower-bounded cost and admissible h; real costs only multiply its iterations.",
+  "IDA* and RBFS do; SMA* uses all memory assigned to it, precisely its advantage."
+]} explanation="IDA* and RBFS use too little memory; SMA* uses all it has and degrades gracefully." />
+
+<ProofExercise id="cota-wastar" title="The weighted A* bound" difficulty={2} statement="With finite branching, costs $\ge \eps > 0$, $h$ admissible, $w \ge 1$ and reopening of closed nodes, weighted A* returns a solution of cost $C \le w\,C^*$." setup="Let $P = (s_0 = n_0, \dots, n_k)$ be an optimal path and suppose WA* has just selected a goal $G$ for expansion, with $f_w(G) = g(G)$." steps={[
+  { prompt: "What fact about OPEN do you need?", options: [String.raw`That some $n_j$ on $P$ is in OPEN with $g(n_j) = g^*(n_j)$ when $G$ is selected.`, String.raw`That all nodes of $P$ were expanded before $G$.`, String.raw`That $G$ is the last node of $P$.`], answer: 0, optionNotes: [String.raw`Correct. Prove it using the largest $j$ for which $n_j$ was expanded with optimal $g$: its successor on $P$ received $g^*$ and, thanks to reopening, is in OPEN.`, String.raw`That occurs only if WA* returns an optimal solution, which is precisely what cannot be assumed.`, String.raw`$G$ may be a goal on another, more expensive path; that is the interesting case.`] },
+  { prompt: String.raw`What is the relation between $f_w(G)$ and $f_w(n_j)$?`, options: [String.raw`$f_w(G) \le f_w(n_j)$, because WA* selects the node with smallest $f_w$ in OPEN and $n_j$ is in OPEN.`, String.raw`$f_w(G) \ge f_w(n_j)$, because $G$ is farther from the start.`, String.raw`$f_w(G) = f_w(n_j)$, because both are on paths to the goal.`], answer: 0, optionNotes: ["Correct: this is the selection rule.", "WA* orders by $f_w$, not distance from the start.", "Nothing forces equality."] },
+  { prompt: String.raw`How do you bound $f_w(n_j) = g^*(n_j) + w\,h(n_j)$?`, options: [String.raw`$g^*(n_j) + w\,h(n_j) \le w\,g^*(n_j) + w\,h^*(n_j) = w\,C^*$, using $w \ge 1$, $h \le h^*$ and the fact that $n_j$ is on an optimal path.`, String.raw`$g^*(n_j) + w\,h(n_j) \le g^*(n_j) + h^*(n_j) = C^*$, because $h$ is admissible.`, String.raw`$g^*(n_j) + w\,h(n_j) \le w\,g^*(n_j) + h^*(n_j) \le w\,C^*$, putting the weight on cost already traveled.`], answer: 0, optionNotes: [String.raw`Correct. For $n_j$ on an optimal path, $g^*(n_j) + h^*(n_j) = C^*$.`, String.raw`The weight is missing: $w\,h(n_j)$ can exceed $h^*(n_j)$ when $w > 1$. That inequality holds only with $w = 1$.`, String.raw`The first step is false in general: with $h = h^*$ and $n_j = s_0$ it would say $w\,h^*(s_0) \le h^*(s_0)$, false for $w > 1$. The factor $w$ to absorb is in $h$, not $g$.`] },
+  { prompt: "How do you conclude?", options: [String.raw`$C = g(G) = f_w(G) \le f_w(n_j) \le w\,C^*$, because $h(G) = 0$.`, String.raw`$C = f_w(G)/w \le C^*$.`, String.raw`$C \le w\,C^* + w\,h(G)$, which cannot be simplified further.`], answer: 0, optionNotes: [String.raw`Exactly: at a goal $h = 0$ (by admissibility), so $f_w(G)$ is path cost.`, String.raw`At the goal $f_w(G) = g(G)$ without dividing by $w$; that calculation would give optimality WA* does not have.`, String.raw`An admissible heuristic is 0 at the goal, so the term vanishes.`] }
+]} conclusion="Therefore $C \le w\,C^*$. With consistent $h$, the bound holds even without reopening closed nodes (Likhachev, Gordon and Thrun, 2003)." />
+
+<ProofExercise id="abstraccion-admisible" title="Abstraction heuristics are admissible and consistent" difficulty={3} statement="If $\phi: S \to S'$ is an abstraction (each edge $(u, v)$ of $S$ satisfies $\phi(u) = \phi(v)$ or is an edge of $S'$ with $c'(\phi(u), \phi(v)) \le c(u, v)$, y $\phi(G) \subseteq G'$), then $h(s) = d'(\phi(s), G')$ is admissible and consistent." setup="Write $d'$ for shortest distance in $S'$ and let $d'(x, x) = 0$." steps={[
+  { prompt: "How do you prove admissibility?", options: [String.raw`Project an optimal path $s = u_0, \dots, u_m \in G$ using $\phi$: this gives a path in $S'$ (removing steps with $\phi(u_i) = \phi(u_{i+1})$) from $\phi(s)$ to $\phi(u_m) \in G'$ and cost $\le C^*(s)$, hence $d'(\phi(s), G') \le C^*(s)$.`, String.raw`Since $S'$ has fewer states than $S$, its distances are smaller.`, String.raw`Since $\phi$ is surjective, every abstract goal is the image of a real goal.`], answer: 0, optionNotes: [String.raw`Correct. Each edge projects to an edge no more expensive or a null step, so projected path cost does not exceed original cost.`, String.raw`Fewer states do not imply smaller distances: what matters is that each edge projects to something no more expensive.`, String.raw`Surjectivity of $\phi$ is neither used nor needed; what is used is $\phi(G) \subseteq G'$, the opposite direction.`] },
+  { prompt: String.raw`For consistency, take an edge $(u, v)$. Which inequality do you seek?`, options: [String.raw`$h(u) \le c(u, v) + h(v)$.`, String.raw`$h(u) \le h(v)$.`, String.raw`$h(u) + h(v) \le c(u, v)$.`], answer: 0, optionNotes: ["Correct: this defines consistency (the triangle inequality with respect to the goal).", String.raw`No: $h$ can decrease along an edge, but cannot decrease by more than the edge cost.`, "That inequality has nothing to do with consistency and is false in general."] },
+  { prompt: "How do you prove it?", options: [String.raw`By the triangle inequality for distances in $S'$: $d'(\phi(u), G') \le d'(\phi(u), \phi(v)) + d'(\phi(v), G') \le c(u, v) + d'(\phi(v), G')$, because $d'(\phi(u), \phi(v))$ is 0 or at most $c'(\phi(u), \phi(v)) \le c(u, v)$.`, String.raw`Because $h$ is admissible and every admissible heuristic is consistent.`, String.raw`Because backward search assigns $\phi(u)$ and $\phi(v)$ consecutive levels.`], answer: 0, optionNotes: [String.raw`Correct. Shortest distances always satisfy the triangle inequality, and the abstract edge is no more expensive than the real one.`, String.raw`False in general: an admissible heuristic may decrease by more than an edge cost. For example, $h(u) = 5$ and $h(v) = 0$ with $c(u, v) = 1$ is admissible if $h^*(u) \ge 5$, and violates $h(u) \le c(u, v) + h(v)$.`, String.raw`It may be that $\phi(u) = \phi(v)$, or the abstract edge may cost less than the real one: levels need not be consecutive.`] },
+  { prompt: String.raw`We still need $h$ at goals. What is $h(g)$ for $g \in G$?`, options: [String.raw`$0$, because $\phi(g) \in G'$ and $d'(\phi(g), G') = 0$.`, String.raw`It depends on the abstraction: it may be positive.`, String.raw`1, because at least one move is needed.`], answer: 0, optionNotes: ["Correct: this is condition 2 of the abstraction definition.", String.raw`With $\phi(G) \subseteq G'$ it cannot: the image of a goal is an abstract goal.`, "No move is needed at a goal."] }
+]} conclusion="Thus every PDB built as exact distance in an abstraction is an admissible and consistent heuristic. Compression taking the minimum over blank positions preserves admissibility because it can only lower the value." />
+
+<CodeExercise id="rank-unrank" title="Rank and unrank partial permutations" difficulty={3} prompt="Implement `rank(perm, n)` and `unrank(r, n, k)` for $k$-permutations of $\{0, \dots, n-1\}$ in lexicographic order: `rank` takes a tuple of $k$ distinct elements and returns its position in $[0, n!/(n-k)!)$, and `unrank` is its inverse (returning a tuple). The order must match `itertools.permutations(range(n), k)`. Do not use `itertools` within the functions." starter={`from math import perm as P   # P(n, k) = n!/(n-k)!
+
+def rank(perm, n):
+    """Posición lexicográfica de la k-permutación perm de {0..n-1}."""
+    k = len(perm)
+    r = 0
+    # tu código
+    return r
+
+def unrank(r, n, k):
+    """k-permutación de {0..n-1} que ocupa la posición r en orden lexicográfico."""
+    # tu código
+    return tuple()`} tests={`import itertools, random
+from math import perm as P
+
+def test_extremos():
+    "Primera y última de las 5-permutaciones de 16"
+    assert rank((0, 1, 2, 3, 4), 16) == 0
+    assert rank((15, 14, 13, 12, 11), 16) == P(16, 5) - 1, rank((15, 14, 13, 12, 11), 16)
+    assert unrank(0, 16, 5) == (0, 1, 2, 3, 4)
+
+def test_orden_lexicografico():
+    "Coincide con itertools.permutations para n = 6, k = 3"
+    for i, p in enumerate(itertools.permutations(range(6), 3)):
+        assert rank(p, 6) == i, f"rank{p} = {rank(p, 6)}, esperaba {i}"
+        assert unrank(i, 6, 3) == p, f"unrank({i}) = {unrank(i, 6, 3)}, esperaba {p}"
+
+def test_biyeccion():
+    "rank y unrank son inversas en todo el rango para n = 7, k = 4"
+    vistos = set()
+    for r in range(P(7, 4)):
+        p = unrank(r, 7, 4)
+        assert len(p) == 4 and len(set(p)) == 4 and all(0 <= x < 7 for x in p), p
+        assert rank(p, 7) == r
+        vistos.add(p)
+    assert len(vistos) == P(7, 4)
+
+def test_quince_puzzle():
+    "Ida y vuelta en 2000 colocaciones aleatorias de 5 fichas en 16 casillas"
+    rng = random.Random(0)
+    for _ in range(2000):
+        p = tuple(rng.sample(range(16), 5))
+        r = rank(p, 16)
+        assert 0 <= r < P(16, 5) and unrank(r, 16, 5) == p
+`} solution={`from math import perm as P
+
+def rank(perm, n):
+    k = len(perm)
+    r = 0
+    for i, p in enumerate(perm):
+        menores_usados = sum(q < p for q in perm[:i])
+        r += (p - menores_usados) * P(n - i - 1, k - i - 1)
+    return r
+
+def unrank(r, n, k):
+    libres = list(range(n))
+    out = []
+    for i in range(k):
+        bloque = P(n - i - 1, k - i - 1)
+        q, r = divmod(r, bloque)
+        out.append(libres.pop(q))
+    return tuple(out)`} hints={[String.raw`For element $i$ (starting at 0), choices before $p_i$ are free cells smaller than it: $p_i$ minus already used smaller ones.`, String.raw`Each choice at position $i$ leaves $P(n - i - 1, k - i - 1)$ ways to complete the rest (with zero-based indices).`, "For unrank, divide r by the same block: the quotient identifies which free cell, in order, goes at position i."]} />
+
+## Summary
+
+<KeyIdea>When A* runs out of memory, three approaches can be combined: depth-first search with thresholds on $f$ (IDA*, RBFS), accepting a worse solution with a provable bound (weighted A*, ARA*), or spending memory before search on a heuristic precomputed by abstraction (pattern databases, additive when each move is counted by one table).</KeyIdea>
+
+- IDA* repeats depth-first searches with threshold $f \le \theta$; the next threshold is the smallest pruned $f$. It is optimal with admissible $h$ and uses $\bigO(d)$ memory. With integer costs it takes at most $C^* - h(s_0) + 1$ iterations (half with Manhattan, by parity); with real costs it may take one per node, and a minimum jump $\delta$ fixes this at the price of $C \le C^* + \delta$. It does not detect transpositions.
+- RBFS stores the backed-up value of each alternative and uses $\bigO(bd)$ memory; SMA* uses all available memory by discarding the worst leaf.
+- Weighted A*, $f = g + w\,h$, guarantees $C \le w\,C^*$; in practice overhead is much smaller than the bound and the first $w$ increases give almost all the savings.
+- ARA* lowers $w$ while reusing search (OPEN and INCONS), publishing at each step an a posteriori bound $\eps'$ tighter than $w$.
+- A homomorphic abstraction gives an admissible, consistent heuristic. A PDB precomputes it by backward search and indexes it by partial-permutation rank, in an array of $n!/(n-k)!$ bytes.
+- PDBs can be added if groups are disjoint and each table counts only its own tiles' moves; if one move affects several (Rubik's cube), only the maximum is admissible.
+- MM, with priority $\max(f, 2g)$, is heuristic bidirectional search guaranteed not to pass $C^*/2$ in either direction.

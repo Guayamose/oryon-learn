@@ -1,0 +1,887 @@
+---
+lesson: m03-l10
+status: completa
+summary: "When an equation F(x, θ) = 0 locally defines x as a differentiable function of θ, and how to differentiate that function without solving it explicitly. The inverse function theorem is proved using Banach's fixed point theorem, the implicit function theorem is derived from it, and both are applied at today's practical frontier: differentiation through solutions of equations and optimization problems (equilibrium layers, hypergradients, implicit meta-learning)."
+objectives:
+  - "Prove the inverse function theorem using Banach's fixed point theorem and derive the implicit function theorem."
+  - "Compute derivatives of implicitly defined functions and solutions of nonlinear systems."
+  - "Derive argmin sensitivity, dx*/dθ = -[∇²ₓₓg]⁻¹∇²ₓθg, and apply it without matrix inversion using an adjoint linear system."
+  - "Describe regular level sets as submanifolds and compute their tangent and normal spaces."
+  - "Implement hypergradients using implicit differentiation and an equilibrium layer with implicit backward pass."
+---
+
+import ImplicitCurveTracker from '@/widgets/m03/l10/ImplicitCurveTracker';
+import LocalInversePatch from '@/widgets/m03/l10/LocalInversePatch';
+import HypergradientRidge from '@/widgets/m03/l10/HypergradientRidge';
+import DeqFixedPointLayer from '@/widgets/m03/l10/DeqFixedPointLayer';
+
+## Motivation: layers as equations
+
+A neural network layer is usually a formula: $\vb{z} = \tanh(\mat{W}\vb{x} + \vb{b})$. Given $\vb{x}$, it is evaluated; for training, autograd saves intermediates and applies the <Ref to="m03.multivariable-chain-rule">chain rule</Ref>. But increasingly, parts of modern systems are not formulas but **solutions** of something:
+
+- **Equilibrium layers.** A deep equilibrium model (DEQ) defines its output as a layer's fixed point $\vb{z}^* = f_\theta(\vb{z}^*, \vb{x})$, as if stacking infinitely many copies with the same weights. Nobody writes $\vb{z}^*$ as a formula: it is computed iteratively.
+- **Optimization layers.** OptNet returns the solution of a quadratic problem whose coefficients depend on the input. A projector onto a set, an optimal-transport problem or a physical system at equilibrium work the same way.
+- **Hyperparameters.** Ridge regression weights are $\vb{w}^*(\lambda) = \argmin_{\vb{w}} \Loss_{\text{tr}}(\vb{w}, \lambda)$. To tune $\lambda$ by gradient, you need $d\vb{w}^*/d\lambda$, the derivative of an argmin.
+- **Meta-learning.** In implicit MAML, the model adapted to a task is the minimum of a regularized loss, and the meta-gradient passes through that minimum.
+- **Robotics and inverse problems.** Inverse kinematics solves $f(\vb{q}) = \vb{x}$ for joints $\vb{q}$ taking the end effector to position $\vb{x}$; tomography solves a system of equations yielding physical parameters.
+
+In every case an equation $F(\vb{x}, \theta) = \vb{0}$ determines unknown $\vb{x}$ as a function of parameters $\theta$, and there are two questions. When does the equation actually define a differentiable function $\theta \mapsto \vb{x}(\theta)$? And how do we compute its derivative without knowing a formula or backpropagating through the hundred iterations of the method solving it? The answers are the **implicit function theorem** and its practical consequence, **implicit differentiation**. Both rest on the inverse function theorem, which we will prove using the <Ref to="m03.banach-fixed-point">Banach fixed point theorem</Ref>: the proof is literally an algorithm.
+
+## Intuition: when a curve is a graph
+
+Start with the smallest case: one equation in two unknowns, $F(x, y) = 0$. Its solution set is a plane curve, a <Ref to="m03.level-set">level set</Ref> of $F$. The question “does this equation define $y$ as a function of $x$?” is geometric: near a point, is the curve a function's graph?
+
+Globally, almost never. Circle $x^2 + y^2 = 1$ is not a function's graph because each $x \in (-1, 1)$ has two heights. But locally, almost always: near $(0.6, 0.8)$ the circle is the graph of $g(x) = \sqrt{1 - x^2}$. Only two points fail, $(\pm 1, 0)$, where the tangent is vertical. There, on one side of the point the curve has two heights and on the other none.
+
+<Figure title="Where a curve is a function" interactive caption="Drag the blue point along the curve or use the slider. The orange branch is the segment $y = g(x)$ guaranteed by the implicit function theorem when $F_y \neq 0$, extended while it remains a graph; the dashed line is the tangent with slope $-F_x/F_y$. Move the point to a vertical tangent (hollow turquoise circle): the branch becomes $x = h(y)$. On the lemniscate and folium, move the point to the crossing (red circle, $\nabla F = \vb{0}$): neither exists. Cubic $y^3 = x$ shows the theorem's condition is sufficient, not necessary.">
+  <ImplicitCurveTracker locale="en" client:visible />
+</Figure>
+
+The key in the figure is what controls the change. The orange branch dies exactly where $F_y = 0$, and the slope readout explodes there. The reason fits on one line: if $y = g(x)$ is differentiable and $F(x, g(x)) = 0$ for all $x$, differentiation by the chain rule gives
+
+$$
+F_x(x, g(x)) + F_y(x, g(x))\, g'(x) = 0 \quad\Longrightarrow\quad g'(x) = -\frac{F_x}{F_y}.
+$$
+
+Where $F_y \neq 0$, the formula gives slope without solving for anything: we need not even know how to write $g$. Where $F_y = 0$ but $F_x \neq 0$, the roles switch and the curve is locally $x = h(y)$ with $h' = -F_y/F_x$. And where $\nabla F = \vb{0}$, as at the lemniscate crossing, neither formula makes sense and in fact two branches pass through the origin. In every regular case the tangent is perpendicular to $\nabla F$, as you already knew from level sets.
+
+The general version replaces “$F_y \neq 0$” with “matrix $\partial F/\partial\vb{x}$ is invertible”. To get there, first understand when a map $\R^n \to \R^n$ can be inverted.
+
+## The inverse function theorem
+
+In one variable the answer seems easy: if $f'(a) \neq 0$ and $f'$ is continuous, $f'$ has constant sign near $a$, $f$ is strictly monotone there and therefore injective, with differentiable inverse of derivative $1/f'$. Continuity of $f'$ is not a detail. Function $f(x) = x + 2x^2\sin(1/x)$, with $f(0) = 0$, is differentiable everywhere and $f'(0) = 1$, but $f'(x) = 1 + 4x\sin(1/x) - 2\cos(1/x)$ takes negative values arbitrarily close to 0. So $f$ is not injective in any neighborhood of the origin, however small.
+
+In several variables monotonicity does not exist and another idea is needed. The idea is the lesson's central one: <Ref to="m03.frechet-derivative">the differential</Ref> $Df(\vb{a})$ is the best linear approximation of $f$ near $\vb{a}$. If that linear map is invertible, nonlinearity is a small perturbation of something invertible, and a small perturbation of an isomorphism remains invertible. Banach's fixed point theorem turns this into a theorem.
+
+<Theorem title="Inverse function theorem">
+Let $U \subseteq \R^n$ be open, $f: U \to \R^n$ of class <Ref to="m03.c1-differentiability">$C^1$</Ref> and $\vb{a} \in U$ such that the <Ref to="m03.jacobian-matrix">Jacobian</Ref> $Df(\vb{a})$ is <Ref to="m02.matrix-inverse">invertible</Ref>. Then open sets $U_0 \ni \vb{a}$ and $V_0 \ni f(\vb{a})$ exist such that:
+
+1. $f$ restricted to $U_0$ is a bijection from $U_0$ to $V_0$;
+2. its inverse $g = f^{-1}: V_0 \to U_0$ is of class $C^1$, with
+$$
+Dg(\vb{y}) = \big[Df(g(\vb{y}))\big]^{-1} \qquad \text{para todo } \vb{y} \in V_0;
+$$
+3. if $f$ is of class $C^k$, so is $g$.
+</Theorem>
+
+This is the <Concept id="m03.inverse-function-theorem">inverse function theorem</Concept>. A bijective map $C^1$ with inverse $C^1$ is called a **diffeomorphism**; the theorem says $\det Df(\vb{a}) \neq 0$ suffices for $f$ to be a **local** diffeomorphism around $\vb{a}$. The formula for $Dg$ is what you would guess: if $g(f(\vb{x})) = \vb{x}$, the chain rule gives $Dg(f(\vb{x}))\,Df(\vb{x}) = \mat{I}$. What is not automatic is that $g$ exists and is differentiable, which is what the proof shows.
+
+### Proof using a contraction
+
+<Proof>
+Write $\mat{A} = Df(\vb{a})$ and $\vb{b} = f(\vb{a})$, and use the matrix <Ref to="m02.operator-norm">operator norm</Ref>.
+
+**Step 1: a working radius.** Since $Df$ is continuous, there exists $r > 0$ such that closed ball $\bar B(\vb{a}, r)$ lies in $U$ and
+$$
+\norm{Df(\vb{x}) - \mat{A}} \le \frac{1}{2\norm{\mat{A}\inv}} \qquad \text{para todo } \vb{x} \in \bar B(\vb{a}, r).
+$$
+
+**Step 2: solving $f(\vb{x}) = \vb{y}$ means finding a fixed point.** For each $\vb{y} \in \R^n$ define
+$$
+\varphi_{\vb{y}}(\vb{x}) = \vb{x} + \mat{A}\inv\big(\vb{y} - f(\vb{x})\big).
+$$
+Its fixed points are exactly the solutions of $f(\vb{x}) = \vb{y}$, because $\mat{A}\inv$ is injective. Its differential is $D\varphi_{\vb{y}}(\vb{x}) = \mat{I} - \mat{A}\inv Df(\vb{x}) = \mat{A}\inv\big(\mat{A} - Df(\vb{x})\big)$, of norm $\le \norm{\mat{A}\inv}\cdot\frac{1}{2\norm{\mat{A}\inv}} = \frac12$ on the ball. Since the ball is convex, the <Ref to="m03.mean-value-inequality">mean value inequality</Ref> gives
+$$
+\norm{\varphi_{\vb{y}}(\vb{x}_1) - \varphi_{\vb{y}}(\vb{x}_2)} \le \tfrac12\norm{\vb{x}_1 - \vb{x}_2} \qquad \text{para } \vb{x}_1, \vb{x}_2 \in \bar B(\vb{a}, r).
+$$
+
+**Step 3: quantitative injectivity.** Write $\vb{x}_1 - \vb{x}_2 = \big(\varphi_{\vb{0}}(\vb{x}_1) - \varphi_{\vb{0}}(\vb{x}_2)\big) + \mat{A}\inv\big(f(\vb{x}_1) - f(\vb{x}_2)\big)$. With the previous bound,
+$$
+\norm{\vb{x}_1 - \vb{x}_2} \le \tfrac12\norm{\vb{x}_1 - \vb{x}_2} + \norm{\mat{A}\inv}\norm{f(\vb{x}_1) - f(\vb{x}_2)}, \quad\text{es decir,}\quad \norm{\vb{x}_1 - \vb{x}_2} \le 2\norm{\mat{A}\inv}\,\norm{f(\vb{x}_1) - f(\vb{x}_2)}. \tag{$\ast$}
+$$
+In particular, $f$ is injective on $\bar B(\vb{a}, r)$.
+
+**Step 4: surjectivity onto a ball.** Let $\rho = r/(2\norm{\mat{A}\inv})$ and $V_0 = B(\vb{b}, \rho)$. If $\vb{y} \in V_0$ and $\vb{x} \in \bar B(\vb{a}, r)$,
+$$
+\norm{\varphi_{\vb{y}}(\vb{x}) - \vb{a}} \le \norm{\varphi_{\vb{y}}(\vb{x}) - \varphi_{\vb{y}}(\vb{a})} + \norm{\varphi_{\vb{y}}(\vb{a}) - \vb{a}} \le \tfrac{r}{2} + \norm{\mat{A}\inv}\norm{\vb{y} - \vb{b}} < \tfrac{r}{2} + \tfrac{r}{2} = r.
+$$
+Thus $\varphi_{\vb{y}}$ maps the closed ball, a <Ref to="m03.complete-metric-space">complete metric space</Ref> because it is closed in $\R^n$, into itself and is a contraction with constant $\frac12$. By Banach it has a unique fixed point, also in open ball $B(\vb{a}, r)$. Define $U_0 = B(\vb{a}, r) \cap f^{-1}(V_0)$, open by continuity of $f$ and with $\vb{a} \in U_0$. Then $f: U_0 \to V_0$ is bijective, and its inverse $g$ maps each $\vb{y}$ to the fixed point of $\varphi_{\vb{y}}$.
+
+**Step 5: $g$ is Lipschitz.** Applying $(\ast)$ to $\vb{x}_i = g(\vb{y}_i)$, $\norm{g(\vb{y}_1) - g(\vb{y}_2)} \le 2\norm{\mat{A}\inv}\norm{\vb{y}_1 - \vb{y}_2}$. In particular, $g$ is continuous.
+
+**Step 6: $g$ is differentiable.** For $\vb{x} \in U_0$, $Df(\vb{x}) = \mat{A}\big(\mat{I} - \mat{A}\inv(\mat{A} - Df(\vb{x}))\big)$, and the parenthesis is invertible because $\norm{\mat{A}\inv(\mat{A} - Df(\vb{x}))} \le \frac12 < 1$ (Neumann series). Fix $\vb{y} \in V_0$, write $\vb{x} = g(\vb{y})$ and, for small $\vb{k}$, $\vb{h} = g(\vb{y} + \vb{k}) - \vb{x}$, tending to $\vb{0}$ with $\vb{k}$ by step 5. By differentiability of $f$ at $\vb{x}$,
+$$
+\vb{k} = f(\vb{x} + \vb{h}) - f(\vb{x}) = Df(\vb{x})\vb{h} + R(\vb{h}), \qquad \frac{\norm{R(\vb{h})}}{\norm{\vb{h}}} \to 0,
+$$
+so $\vb{h} = Df(\vb{x})\inv\vb{k} - Df(\vb{x})\inv R(\vb{h})$. Since $\norm{\vb{h}} \le 2\norm{\mat{A}\inv}\norm{\vb{k}}$, relative error satisfies
+$$
+\frac{\norm{Df(\vb{x})\inv R(\vb{h})}}{\norm{\vb{k}}} \le \norm{Df(\vb{x})\inv}\,\frac{\norm{R(\vb{h})}}{\norm{\vb{h}}}\,2\norm{\mat{A}\inv} \longrightarrow 0,
+$$
+so $g$ is differentiable at $\vb{y}$ with $Dg(\vb{y}) = Df(g(\vb{y}))\inv$.
+
+**Step 7: regularity.** $Dg = \operatorname{inv} \circ Df \circ g$, composition of $g$ (continuous), $Df$ (continuous), and matrix inversion, which is continuous, indeed $C^\infty$, on the open set of invertible matrices because its entries are ratios of polynomials (Cramer's rule). Hence $g \in C^1$. If $f \in C^k$, induction gives $g \in C^k$: if $g \in C^j$ with $j < k$, then $Dg$ is $C^j$, that is, $g \in C^{j+1}$.
+</Proof>
+
+Two observations make the proof a tool. First, **the contraction is an algorithm**. Iterating $\vb{x}_{k+1} = \vb{x}_k + \mat{A}\inv(\vb{y} - f(\vb{x}_k))$ is Newton's method with Jacobian frozen at $\vb{a}$ (the *chord method*). It converges linearly with asymptotic rate $\rho\big(\mat{I} - \mat{A}\inv Df(\vb{x}^*)\big)$, bounded by norm $\norm{\mat{I} - \mat{A}\inv Df(\vb{x}^*)}$, whereas Newton, updating the Jacobian each step, converges quadratically (see <Ref to="m09.newton-systems">Newton for systems</Ref>). Second, radii $r$ and $\rho$ are explicit. For $f(x, y) = (x^2 - y^2, 2xy)$ we have $Df(\vb{x}) - Df(\vb{a}) = 2\begin{bmatrix} x - a_1 & -(y - a_2) \\ y - a_2 & x - a_1 \end{bmatrix}$, of norm $2\norm{\vb{x} - \vb{a}}$, and $\norm{Df(\vb{a})\inv} = 1/(2\norm{\vb{a}})$. Step 1 asks $2r \le \norm{\vb{a}}$: the proof guarantees an inverse on the ball of radius $\norm{\vb{a}}/2$ onto the ball of radius $\rho = \norm{\vb{a}}^2/2$ around $f(\vb{a})$. The closer to the origin, where $Df$ is singular, the smaller both neighborhoods.
+
+### Local, not global
+
+That $f$ is the complex map $z \mapsto z^2$ written in real coordinates, the best laboratory for seeing what “local” means. Its Jacobian has determinant $4(x^2 + y^2)$, vanishing only at the origin. Thus $f$ is a local diffeomorphism around every point except the origin. Yet it is not injective on any open set containing two opposite points, because $f(-\vb{z}) = f(\vb{z})$.
+
+<Figure title="Local inverse of z ↦ z²" interactive caption="Drag the patch center $\vb{c}$. Cells are translucent: where the image darkens, they cover it twice. Far from the origin the image is a distorted copy of the patch, nearly equal to its linear approximation (dashed): a rotation by $\arg\vb{c}$ and scaling by $2\norm{\vb{c}}$, with determinant $4\norm{\vb{c}}^2$. Approach the origin: the linear approximation no longer resembles the image, which bends around $\vb{0}$, and when the patch contains a point $\vb{q}$ and its opposite $-\vb{q}$ both land at the same $\vb{q}^2$. Enlarge $h$ far from the origin: the image becomes increasingly distorted, but does it fold before the patch contains the origin?">
+  <LocalInversePatch locale="en" client:visible />
+</Figure>
+
+The figure shows both sides of the theorem. Near a point with $\det Df \neq 0$, $f$ behaves like its invertible differential and the patch transforms bijectively. The size of the neighborhood depends on how long nonlinearity takes to dominate the linear part: the remainder of $f(\vb{c} + \vb{\delta}) = \vb{c}^2 + 2\vb{c}\vb{\delta} + \vb{\delta}^2$ is $\vb{\delta}^2$, of size $\norm{\vb{\delta}}^2$, versus the linear part of size $2\norm{\vb{c}}\norm{\vb{\delta}}$. Once $\norm{\vb{\delta}}$ is comparable to $\norm{\vb{c}}$, linearization no longer dominates. This does not mean $f$ ceases to be injective: $\vb{z}_1^2 = \vb{z}_2^2$ only if $\vb{z}_2 = \pm\vb{z}_1$, and a convex set containing $\vb{q}$ and $-\vb{q}$ contains their midpoint, the origin. Thus $f$ is injective on any convex patch not containing the origin in its interior, however large: the answer to the figure's question is no. Radius $\norm{\vb{a}}/2$ from the proof is a guarantee, not the actual neighborhood size. At the origin, $\det Df = 0$ and no neighborhood has an inverse, large or small.
+
+Global failure can occur even without singular points. The map $(x, y) \mapsto (e^x\cos y, e^x\sin y)$, which is $z \mapsto e^z$, has $\det Df = e^{2x} > 0$ everywhere in the plane and is not injective because it is periodic in $y$. The global theorem that does exist (Hadamard) requires another hypothesis: a $f \in C^1(\R^n, \R^n)$ is a diffeomorphism from $\R^n$ to $\R^n$ if and only if $\det Df(\vb{x}) \neq 0$ everywhere and $\norm{f(\vb{x})} \to \infty$ when $\norm{\vb{x}} \to \infty$. The complex exponential fails the second condition: along the imaginary axis, $\abs{e^{iy}} = 1$.
+
+<Connection>
+A robot's <Ref to="m24.differential-inverse-kinematics">differential inverse kinematics</Ref> is this theorem in action. If the arm's Jacobian, from joints to end-effector position, is invertible in a configuration, there is a neighborhood of reachable positions with joints depending smoothly on target position, and joint velocity is $\dot{\vb{q}} = Df(\vb{q})\inv\dot{\vb{x}}$. At a singularity (the arm fully extended) the determinant vanishes and joint velocities needed for certain movements explode.
+</Connection>
+
+## The implicit function theorem
+
+Now separate variables into unknowns $\vb{x} \in \R^n$ and parameters $\theta \in \R^p$, with as many equations as unknowns: $F: \R^n \times \R^p \to \R^n$. The Jacobian of $F$ splits into two blocks,
+$$
+DF = \Big[\, \pd{F}{\vb{x}} \;\Big|\; \pd{F}{\theta} \,\Big], \qquad \pd{F}{\vb{x}} \in \R^{n\times n}, \quad \pd{F}{\theta} \in \R^{n\times p}.
+$$
+
+<Theorem title="Implicit function theorem">
+Let $W \subseteq \R^n \times \R^p$ be open, $F: W \to \R^n$ of class $C^1$ and $(\vb{x}_0, \theta_0) \in W$ with $F(\vb{x}_0, \theta_0) = \vb{0}$ and $\pd{F}{\vb{x}}(\vb{x}_0, \theta_0)$ invertible. Then open sets $X \ni \vb{x}_0$ and $\Theta \ni \theta_0$ and a function $\vb{x}: \Theta \to X$ exist such that, for each $\theta \in \Theta$, $\vb{x}(\theta)$ is the unique solution in $X$ of $F(\vb{x}, \theta) = \vb{0}$. Function $\vb{x}$ is of class $C^1$ (class $C^k$ if $F$ is) and
+$$
+D\vb{x}(\theta) = -\Big[\pd{F}{\vb{x}}\big(\vb{x}(\theta), \theta\big)\Big]^{-1}\pd{F}{\theta}\big(\vb{x}(\theta), \theta\big).
+$$
+</Theorem>
+
+This is the <Concept id="m03.implicit-function-theorem">implicit function theorem</Concept>. It follows from the inverse function theorem applied to augmented map $G(\vb{x}, \theta) = (F(\vb{x}, \theta), \theta)$, which leaves parameters alone and has block-triangular Jacobian: the complete proof is the first guided exercise. Once $\vb{x}(\theta)$ is known to be differentiable, the derivative formula is the chain rule applied to identity $F(\vb{x}(\theta), \theta) = \vb{0}$:
+$$
+\pd{F}{\vb{x}}\,D\vb{x}(\theta) + \pd{F}{\theta} = \mat{0}.
+$$
+
+<MarginNote label="History">Its roots lie with Newton and Lagrange, and Cauchy gave a version for analytic functions. Ulisse Dini formulated it for real functions in his Pisa lectures in the 1870s. Krantz and Parks devote an entire book to the theorem's history and variants.</MarginNote>
+
+Three readings of the statement, each with a lesson:
+
+- **Count dimensions.** $n$ equations fix $n$ unknowns and leave $p$ parameters free: the solution set near $(\vb{x}_0, \theta_0)$ is a “surface” of dimension $p$, the graph of $\vb{x}(\cdot)$. Invertibility of $\partial F/\partial\vb{x}$ says the equations are independent in the unknown directions.
+- **Linearize.** If $F$ were linear, $F = \mat{A}\vb{x} + \mat{B}\theta$, the solution would be $\vb{x} = -\mat{A}\inv\mat{B}\theta$, exactly the derivative formula. The theorem says that near a solution the nonlinear case behaves like its linearization.
+- **Local.** Like the inverse function theorem, the theorem says nothing about how far $\Theta$ extends. Branch $\vb{x}(\theta)$ may end at a point where $\partial F/\partial\vb{x}$ becomes singular, or merge with another branch.
+
+### Plane curves: the lemniscate and folium
+
+With $n = p = 1$ and $(x, y)$ instead of $(\theta, \vb{x})$, the theorem says: if $F(x_0, y_0) = 0$ and $F_y(x_0, y_0) \neq 0$, near the point the curve is the graph of a differentiable $g$ with $g' = -F_x/F_y$. Return to the curves in the opening figure with this lens.
+
+<Example title="Bernoulli's lemniscate">
+For $F(x, y) = (x^2 + y^2)^2 - x^2 + y^2$, the partial derivatives are
+$$
+F_x = 2x\big(2(x^2 + y^2) - 1\big), \qquad F_y = 2y\big(2(x^2 + y^2) + 1\big).
+$$
+The second factor of $F_y$ is always positive, so $F_y = 0$ if and only if $y = 0$. On the curve, $y = 0$ forces $x^4 = x^2$, that is, $x \in \{-1, 0, 1\}$. At $(\pm 1, 0)$, $F_x = \pm 2 \neq 0$: vertical tangent, and the curve is locally $x = h(y)$. At $(0, 0)$, $\nabla F = \vb{0}$. Near the origin, $F \approx y^2 - x^2$, which vanishes on lines $y = \pm x$: two branches cross through the origin, and no neighborhood contains a single graph.
+</Example>
+
+<Example title="Descartes' folium">
+For $F(x, y) = x^3 + y^3 - 3xy$, $F_x = 3(x^2 - y)$ and $F_y = 3(y^2 - x)$. Singular points satisfy $y = x^2$ and $x = y^2$, so $x^4 = x$: $x = 0$ or $x = 1$, and point $(1, 1)$ is not on the curve ($1 + 1 \neq 3$). The only singular point is the origin, where the folium intersects itself with tangents $x = 0$ and $y = 0$. Vertical tangents satisfy $x = y^2$ on the curve: $y^6 + y^3 = 3y^3$, so $y^3 = 2$ and the point is $(2^{2/3}, 2^{1/3}) \approx (1.587, 1.260)$, the loop's rightmost point.
+</Example>
+
+<Warning title="Sufficient, not necessary">
+If $F_y = 0$, the theorem says nothing; it does not say $y = g(x)$ does not exist. Curve $y^3 = x$ has $F_y = 3y^2 = 0$ at the origin and is nevertheless the graph of $g(x) = \sqrt[3]{x}$ on the whole line. What fails is differentiability: $g'(0) = \infty$. What the theorem does guarantee there is $x = h(y) = y^3$, because $F_x = -1 \neq 0$.
+</Warning>
+
+## Implicit differentiation
+
+The theorem's formula is the part used daily. Let $\vb{x}^*(\theta)$ be the solution of $F(\vb{x}, \theta) = \vb{0}$, computed by any method (Newton, fixed point, a commercial solver), and abbreviate $\mat{F}_{\vb{x}} = \partial F/\partial\vb{x}$ and $\mat{F}_\theta = \partial F/\partial\theta$, evaluated at the solution. <Concept id="m03.implicit-differentiation">Implicit differentiation</Concept> obtains derivatives of $\vb{x}^*$ without solving explicitly:
+
+$$
+\frac{\partial\vb{x}^*}{\partial\theta} = -\mat{F}_{\vb{x}}^{-1}\mat{F}_\theta.
+$$
+
+Nobody forms this matrix $n \times p$, just as nobody forms a network's Jacobian to train it. What is needed is one of its two products, both reducible to solving a <Ref to="m02.linear-system">linear system</Ref> with $\mat{F}_{\vb{x}}$:
+
+- **Tangent mode** (the <Ref to="m03.jacobian-vector-product">JVP</Ref>). For parameter direction $\vb{v} \in \R^p$, $\dot{\vb{x}} = (\partial\vb{x}^*/\partial\theta)\vb{v}$ solves
+$$
+\mat{F}_{\vb{x}}\,\dot{\vb{x}} = -\mat{F}_\theta\vb{v}.
+$$
+One system per direction: useful when $p$ is small.
+- **Adjoint mode** (the <Ref to="m03.vector-jacobian-product">VJP</Ref>). For scalar loss $L(\vb{x}^*(\theta))$, $\nabla_\theta L = (\partial\vb{x}^*/\partial\theta)\T\nabla_{\vb{x}}L = -\mat{F}_\theta\T\mat{F}_{\vb{x}}^{-\mathsf{T}}\nabla_{\vb{x}}L$. Grouping from the right,
+$$
+\mat{F}_{\vb{x}}\T\vb{u} = \nabla_{\vb{x}}L, \qquad \nabla_\theta L = -\mat{F}_\theta\T\vb{u}.
+$$
+**One linear system**, regardless of $p$, followed by a VJP with $\mat{F}_\theta$.
+
+Vector $\vb{u}$ is called the **adjoint variable** and is the exact analog of the gradient backpropagated by autograd. If $L$ also depends directly on $\theta$, add $\partial L/\partial\theta$. This cost is what matters in machine learning: with millions of parameters and a scalar loss, adjoint mode costs one $n \times n$ system and two VJPs, no more and no less.
+
+| | Cost | Memory |
+|---|---|---|
+| Finite differences | $p + 1$ complete nonlinear problem solves | one solve |
+| Unroll solver with autograd | a backward pass through all iterations | proportional to the number of iterations |
+| Implicit, tangent mode | one linear system per direction | one system |
+| Implicit, adjoint mode | one linear system with $\mat{F}_{\vb{x}}\T$ and one VJP | one system |
+
+Two practical details. The adjoint system does not need $\mat{F}_{\vb{x}}$ in memory: an iterative method such as <Ref to="m09.conjugate-gradient">conjugate gradient</Ref> (if $\mat{F}_{\vb{x}}$ is symmetric positive definite) or GMRES only needs products $\mat{F}_{\vb{x}}\T\vb{u}$, provided by autograd as VJPs. And when $F(\vb{z}, \theta) = \vb{z} - f(\vb{z}, \theta)$ is a fixed-point equation, $\mat{F}_{\vb{z}} = \mat{I} - \mat{J}$ with $\mat{J} = \partial f/\partial\vb{z}$, the adjoint system $(\mat{I} - \mat{J}\T)\vb{u} = \vb{g}$ is solved using the same iteration $\vb{u} \leftarrow \mat{J}\T\vb{u} + \vb{g}$, converging at the forward rate $\rho(\mat{J})$.
+
+<Example title="Kepler's equation">
+A planet's position in its elliptical orbit of eccentricity $e \in [0, 1)$ is obtained from eccentric anomaly $E$, which solves $F(E; M, e) = E - e\sin E - M = 0$, where $M$ is mean anomaly, proportional to time. There is no closed formula for $E(M, e)$. But $\partial F/\partial E = 1 - e\cos E \ge 1 - e > 0$, so the theorem applies everywhere and
+$$
+\pd{E}{M} = \frac{1}{1 - e\cos E}, \qquad \pd{E}{e} = \frac{\sin E}{1 - e\cos E}.
+$$
+With $M = 1$ and $e = 0.6$, Newton gives $E = 1.59975$ and the two derivatives are $0.98293$ and $0.98252$, differing from finite differences by about $10^{-10}$, the differences' inherent error (you will check this in a cell). At $M = 0$, $\partial E/\partial M = 1/(1 - e)$, exploding as the orbit tends to a parabola: sensitivity is determined by $\partial F/\partial E$.
+</Example>
+
+The formula uses only **the solution**, not the path to it. Whether $E$ comes from Newton, bisection or a table, the derivative is the same. This algorithm independence makes implicit differentiation modular, and is also its weakness, because it assumes you have the exact solution.
+
+<Warning title="With inexact solutions, the gradient is biased">
+If the solver stops at $\hat{\vb{x}}$ with $\norm{\hat{\vb{x}} - \vb{x}^*} = \delta$, the formula evaluated at $\hat{\vb{x}}$ is not the derivative of anything you calculated. If $\mat{F}_{\vb{x}}$, $\mat{F}_\theta$ and $\nabla L$ are Lipschitz near the solution and $\mat{F}_{\vb{x}}$ is invertible there, each factor changes by $\bigO(\delta)$ and so does the inverse, so the estimated hypergradient deviates by $\bigO(\delta)$, with a constant growing with $\norm{\mat{F}_{\vb{x}}^{-1}}$. Blondel et al. (2022) prove such a bound. Practical consequence: forward tolerance determines backward bias, and ill-conditioning amplifies it.
+</Warning>
+
+## Argmin sensitivity
+
+The most important case in learning is when $\vb{x}^*(\theta)$ solves not an arbitrary equation but an optimization problem: $\vb{x}^*(\theta) = \argmin_{\vb{x}} g(\vb{x}, \theta)$. The idea is to view the first-order condition as an equation. At an interior minimum, $\grad_{\vb{x}} g(\vb{x}^*, \theta) = \vb{0}$: this is $F(\vb{x}, \theta) = \grad_{\vb{x}} g(\vb{x}, \theta)$, and its Jacobian with respect to $\vb{x}$ is the <Ref to="m03.hessian-matrix">Hessian</Ref> $\grad^2_{\vb{x}\vb{x}}g$.
+
+<Theorem title="Argmin sensitivity">
+Let $g: \R^n \times \R^p \to \R$ be of class $C^2$ and $\vb{x}_0$ a local minimum of $g(\cdot, \theta_0)$ with $\grad^2_{\vb{x}\vb{x}}g(\vb{x}_0, \theta_0)$ positive definite. Then a function $C^1$, $\vb{x}^*(\theta)$, exists in a neighborhood of $\theta_0$, with $\vb{x}^*(\theta_0) = \vb{x}_0$, such that $\vb{x}^*(\theta)$ is a strict local minimum of $g(\cdot, \theta)$, and
+$$
+\frac{\partial\vb{x}^*}{\partial\theta} = -\big[\grad^2_{\vb{x}\vb{x}}g\big]^{-1}\grad^2_{\vb{x}\theta}g, \qquad \big(\grad^2_{\vb{x}\theta}g\big)_{ij} = \frac{\partial^2 g}{\partial x_i\,\partial\theta_j},
+$$
+with derivatives evaluated at $(\vb{x}^*(\theta), \theta)$.
+</Theorem>
+
+This <Concept id="m03.argmin-differentiation">argmin sensitivity</Concept> formula underlies bilevel optimization and optimization layers. Its proof—apply the implicit function theorem to $\grad_{\vb{x}}g$ and verify that the resulting branch remains a branch of minima—is the second guided exercise. Two hypotheses do all the work: the positive-definite Hessian provides both the invertibility required by the theorem and that the branch consists of minima (by continuity, the Hessian remains positive definite nearby). If the Hessian is singular or there are multiple minimizers, the formula does not make sense; a final exercise gives an explicit example.
+
+<Note>
+**Envelope theorem.** Optimal value $v(\theta) = g(\vb{x}^*(\theta), \theta)$ has an even simpler derivative: by the chain rule, $\grad v = (\partial\vb{x}^*/\partial\theta)\T\grad_{\vb{x}}g + \grad_\theta g = \grad_\theta g$, because $\grad_{\vb{x}}g = \vb{0}$ at the optimum. The value of an optimization problem is differentiated as if $\vb{x}^*$ did not move. What is not free is differentiating **another** function of $\vb{x}^*$, such as validation loss.
+</Note>
+
+### Hypergradients: ridge without magic formulas
+
+<Ref to="m11.ridge-regression">Ridge</Ref> regression with training data $(\mat{X}, \vb{y})$ minimizes
+$$
+\Loss_{\text{tr}}(\vb{w}, \lambda) = \tfrac12\norm{\mat{X}\vb{w} - \vb{y}}^2 + \tfrac{\lambda}{2}\norm{\vb{w}}^2,
+$$
+and the choice of $\lambda$ is judged by validation loss $\Loss_{\text{val}}(\vb{w})$ on other data. This is <Ref to="m06.bilevel-optimization">bilevel optimization</Ref>: minimize $\Loss_{\text{val}}(\vb{w}^*(\lambda))$ subject to $\vb{w}^*(\lambda)$ minimizing $\Loss_{\text{tr}}(\cdot, \lambda)$. The outer function's gradient, $d\Loss_{\text{val}}/d\lambda$, is called a **hypergradient**.
+
+With $\mat{H} = \mat{X}\T\mat{X}$ and $\vb{b} = \mat{X}\T\vb{y}$, the first-order condition is the normal equations $(\mat{H} + \lambda\mat{I})\vb{w} = \vb{b}$. Hessian $\mat{H} + \lambda\mat{I}$ is positive definite for $\lambda > 0$, and the cross-derivative is $\grad^2_{\vb{w}\lambda}\Loss_{\text{tr}} = \vb{w}$. The argmin formula gives
+$$
+\frac{d\vb{w}^*}{d\lambda} = -(\mat{H} + \lambda\mat{I})^{-1}\vb{w}^*,
+$$
+and the hypergradient in adjoint mode,
+$$
+(\mat{H} + \lambda\mat{I})\,\vb{v} = \grad\Loss_{\text{val}}(\vb{w}^*), \qquad \frac{d\Loss_{\text{val}}}{d\lambda} = \Big\langle \grad\Loss_{\text{val}}(\vb{w}^*), \frac{d\vb{w}^*}{d\lambda}\Big\rangle = -\vb{v}\T\vb{w}^*.
+$$
+Note the intermediate form: the hypergradient is the inner product of the validation gradient and the **path velocity** $\lambda \mapsto \vb{w}^*(\lambda)$. It vanishes when the path is tangent to a validation level curve.
+
+<Figure title="Regularization hypergradient" interactive caption="Ridge regression with two weights and synthetic data (12 training and 400 validation examples; generation described in the code). Left, path $\vb{w}^*(\lambda)$ goes from least squares ($\lambda \to 0$) to the origin ($\lambda \to \infty$) among validation level curves; the orange arrow is path velocity from implicit differentiation, and magenta is $-\nabla\Loss_{\text{val}}$. Right, validation loss with tangent whose slope is the hypergradient. Compare implicit and finite-difference readouts, and press ‘Descent in log λ’: the method stops where the orange arrow and magenta level curve are tangent.">
+  <HypergradientRidge locale="en" client:visible />
+</Figure>
+
+The path does not pass through the validation minimum (gray circle): a single parameter cannot reach every point in the plane, and the best $\lambda$ offers is the path point touching the lowest level curve. With one scalar hyperparameter, a grid search would suffice. Implicit differentiation becomes indispensable with many: one regularization coefficient per weight, per-training-example weights, parameters of a network generating data augmentations. Lorraine, Vicol and Duvenaud (2020) tune millions of hyperparameters this way, approximating the inverse-Hessian product with a truncated Neumann series; the gradient-free alternative is <Ref to="m14.bayesian-optimization">Bayesian optimization</Ref>.
+
+## Regular level sets
+
+The implicit function theorem has a geometric interpretation beyond solving for variables. A sphere $\{\vb{x} \in \R^3 : \norm{\vb{x}}^2 = 1\}$, the rotation group, the set of fixed-rank matrices or the manifold of permitted positions of a constrained robot are level sets $F^{-1}(\vb{c})$, and what enables calculus on them is that near each point they are graphs of smooth functions.
+
+<Definition title="Regular value and submanifold">
+Let $U \subseteq \R^n$ be open and $F: U \to \R^m$ of class $C^1$ with $m < n$. A value $\vb{c} \in \R^m$ is **regular** if $DF(\vb{x})$ has <Ref to="m02.rank">rank</Ref> $m$ (is surjective) at every $\vb{x}$ with $F(\vb{x}) = \vb{c}$. A set $M \subseteq \R^n$ is a **submanifold of dimension $k$** if each point of $M$ has an open neighborhood $W$ such that $M \cap W$, after reordering coordinates, is the graph of a function $C^1$ of $k$ of them defined on an open subset of $\R^k$. The **tangent space** $T_{\vb{p}}M$ is the set of velocities $\gamma'(0)$ of curves $C^1$, $\gamma: (-\eps, \eps) \to M$, with $\gamma(0) = \vb{p}$.
+</Definition>
+
+<Theorem title="Regular level sets are submanifolds">
+If $\vb{c}$ is a regular value of $F: U \to \R^m$, then $M = F^{-1}(\vb{c})$ is a submanifold of dimension $n - m$, and for each $\vb{p} \in M$
+$$
+T_{\vb{p}}M = \nullsp DF(\vb{p}), \qquad (T_{\vb{p}}M)^\perp = \col\big(DF(\vb{p})\T\big) = \spn\{\grad F_1(\vb{p}), \dots, \grad F_m(\vb{p})\}.
+$$
+</Theorem>
+
+<Proof>
+Since $DF(\vb{p}) \in \R^{m\times n}$ has rank $m$, it has $m$ linearly independent columns. Reorder coordinates to make them first and write $\vb{x} = (\vb{u}, \vb{v})$ with $\vb{u} \in \R^m$ and $\vb{v} \in \R^{n-m}$: block $\partial F/\partial\vb{u}(\vb{p})$ is invertible. The implicit function theorem applied to $F(\vb{u}, \vb{v}) - \vb{c} = \vb{0}$, with $\vb{u}$ as unknown and $\vb{v}$ as parameter, gives a neighborhood where $M$ is the graph $\vb{u} = \phi(\vb{v})$ of a function $C^1$. Thus $M$ is a submanifold of dimension $n - m$.
+
+If $\gamma$ is a curve in $M$ with $\gamma(0) = \vb{p}$, then $F(\gamma(t)) = \vb{c}$ for all $t$ and, differentiating at $t = 0$, $DF(\vb{p})\gamma'(0) = \vb{0}$: $T_{\vb{p}}M \subseteq \nullsp DF(\vb{p})$. Conversely, for each $\vb{w} \in \R^{n-m}$, curve $t \mapsto (\phi(\vb{v}_0 + t\vb{w}), \vb{v}_0 + t\vb{w})$ lies in $M$ and has velocity $(D\phi(\vb{v}_0)\vb{w}, \vb{w})$. These velocities form a subspace of dimension $n - m$ (the second component already spans all $\R^{n-m}$) contained in $T_{\vb{p}}M \subseteq \nullsp DF(\vb{p})$, and by the <Ref to="m02.rank-nullity-theorem">rank-nullity theorem</Ref> $\dim\nullsp DF(\vb{p}) = n - m$. Equality holds throughout. The final assertion is that the <Ref to="m02.orthogonal-complement">orthogonal complement</Ref> of a matrix's <Ref to="m02.null-space">null space</Ref> is the <Ref to="m02.column-space">column space</Ref> of its transpose, whose columns are gradients $\grad F_i(\vb{p})$.
+</Proof>
+
+This result, <Concept id="m03.regular-level-set">regular level sets as submanifolds</Concept>, is the gateway to calculus on manifolds. Three examples clarify:
+
+- **The sphere.** $F(\vb{x}) = \norm{\vb{x}}^2$ has $DF(\vb{x}) = 2\vb{x}\T \neq \vb{0}$ on the unit sphere: $S^{n-1}$ is a submanifold of dimension $n - 1$, with $T_{\vb{p}}S^{n-1} = \{\vb{v} : \vb{p}\T\vb{v} = 0\}$ and normal generated by $\vb{p}$.
+- **The orthogonal group.** $F(\mat{Q}) = \mat{Q}\T\mat{Q}$ maps $\R^{n\times n}$ to the space of symmetric matrices, dimension $n(n+1)/2$, and $DF(\mat{Q})\mat{H} = \mat{Q}\T\mat{H} + \mat{H}\T\mat{Q}$. It is surjective at each orthogonal $\mat{Q}$: given symmetric $\mat{S}$, $\mat{H} = \mat{Q}\mat{S}/2$ satisfies $DF(\mat{Q})\mat{H} = \mat{S}$. Thus $O(n) = F^{-1}(\mat{I})$ has dimension $n^2 - n(n+1)/2 = n(n-1)/2$, and its tangent at $\mat{I}$ consists of skew-symmetric matrices, $\mat{H} + \mat{H}\T = \mat{0}$. These are infinitesimal rotation generators used in robotics.
+- **A counterexample.** Cone $x^2 + y^2 - z^2 = 0$ is not a submanifold at its vertex, where the gradient vanishes. Again the condition is only sufficient: $(x^2 + y^2 - 1)^2 = 0$ describes the circle, which is a submanifold, although the gradient of that $F$ vanishes everywhere on it.
+
+Spheres, rotation groups and robot configuration manifolds, all regular level sets, are the spaces on which geometric learning works; they generalize there to <Ref to="m25.smooth-manifolds-tangent">abstract manifolds and their tangent spaces</Ref>.
+
+<Connection>
+If $\vb{p}$ is a local extremum of $f$ restricted to regular $M = F^{-1}(\vb{c})$, then $(f\circ\gamma)'(0) = \grad f(\vb{p})\T\gamma'(0) = 0$ for every curve $\gamma$ in $M$ through $\vb{p}$, that is, $\grad f(\vb{p}) \perp T_{\vb{p}}M$. By the theorem, $\grad f(\vb{p}) = \sum_i \mu_i\grad F_i(\vb{p})$ for certain $\mu_i$: these are <Ref to="m06.lagrange-multipliers">Lagrange multipliers</Ref>, generalized in optimization to <Ref to="m06.kkt-conditions">KKT conditions</Ref>. The regular-value hypothesis is what optimization calls constraint qualification.
+</Connection>
+
+## Frontier: implicit layers
+
+All of the above has become a way to design networks in which the forward pass solves a problem and the backward pass applies the implicit function theorem.
+
+**Deep equilibrium models.** Bai, Kolter and Koltun (2019) observed that a network with the same weights in every layer, $\vb{z}_{k+1} = f_\theta(\vb{z}_k, \vb{x})$, often converges to a fixed point, and proposed defining output directly as $\vb{z}^* = f_\theta(\vb{z}^*, \vb{x})$, computed using a root-finding method (Broyden in the original paper). With $F(\vb{z}, \theta) = \vb{z} - f_\theta(\vb{z}, \vb{x})$, adjoint mode gives
+$$
+(\mat{I} - \mat{J}\T)\,\vb{u} = \grad_{\vb{z}}L, \qquad \grad_\theta L = \Big(\pd{f_\theta}{\theta}\Big)\T\vb{u}, \qquad \mat{J} = \pd{f_\theta}{\vb{z}}(\vb{z}^*, \vb{x}).
+$$
+Backward memory does not depend on forward iteration count: it is that of a single layer. The paper reports memory reductions of up to 88% with the same quality as similarly sized explicit language models.
+
+<Figure title="A layer as a fixed point" interactive caption="Layer $\vb{z}^* = \tanh(\mat{W}\vb{z}^* + \vb{x})$ in dimension 2, with $\mat{W} = s\,\mat{W}_0$ and $\norm{\mat{W}_0}_2 = 1$. Play iteration from $\vb{z}_0 = \vb{0}$ and drag input $\vb{x}$. The logarithmic plot shows forward error $\norm{\vb{z}_k - \vb{z}^*}$ and relative gradient error $dL/d\vb{x}$ (with $L = \vb{c}\T\vb{z}^*$) obtained by unrolling $K$ iterations versus implicit: both fall with the same slope, $\log\rho(\mat{J})$, while unrolling memory grows with $K$. Increase $s$ above 1: the contraction guarantee is lost, but iteration still converges until $\rho(\mat{J})$ crosses 1 (around $s \approx 1.25$ with the initial input). Beyond this, the fixed point exists but iteration does not find it.">
+  <DeqFixedPointLayer locale="en" client:visible />
+</Figure>
+
+The figure isolates two distinct conditions needed by a DEQ. For the **implicit gradient** to exist, it suffices that $\mat{I} - \mat{J}$ be invertible, i.e. 1 is not an eigenvalue of $\mat{J}$. For the **iterative forward pass** to work, more is needed: $\rho(\mat{J}) < 1$ at the fixed point for local convergence, and something like $\norm{\mat{W}}_2 < 1$ for global contraction, because $\tanh$ is 1-Lipschitz. Practical DEQs therefore control weight norms (with <Ref to="m19.spectral-normalization">spectral normalization</Ref> or Jacobian regularization) and use more robust root-finding methods than simple iteration, such as Anderson acceleration.
+
+**Optimization layers.** OptNet (Amos and Kolter, 2017) uses as a layer the solution of a quadratic problem with linear constraints, $\vb{z}^* = \argmin_{\vb{z}}\ \frac12\vb{z}\T\mat{Q}\vb{z} + \vb{q}\T\vb{z}$ subject to $\mat{A}\vb{z} = \vb{b}$ and $\mat{G}\vb{z} \le \vb{h}$, with coefficients depending on the preceding layer. The backward pass implicitly differentiates the KKT system at the solution, which is $F(\vb{z}, \vb{\lambda}, \vb{\nu}; \theta) = \vb{0}$, using a batched GPU interior-point solver. In one experiment the network learns rules of $4\times 4$ sudoku solely from examples.
+
+**Implicit meta-learning.** iMAML (Rajeswaran, Finn, Kakade and Levine, 2019) adapts meta-parameters $\theta$ to each task using regularized problem $\phi^*(\theta) = \argmin_\phi \hat{\Loss}(\phi) + \frac{\lambda}{2}\norm{\phi - \theta}^2$. The argmin formula gives $d\phi^*/d\theta = \big(\mat{I} + \frac1\lambda\grad^2\hat{\Loss}(\phi^*)\big)^{-1}$, and the meta-gradient is computed using conjugate gradients and Hessian-vector products. Memory does not depend on the number of inner-loop steps, precisely what limited MAML.
+
+**Modular implicit differentiation.** Blondel et al. (2022) show that specifying the optimality condition $F$ (zero gradient, a proximal-step fixed point, KKT) suffices for a library to differentiate any solver with adjoint mode and autograd on $F$; their JAX implementation was JAXopt.
+
+<Note>
+The same two modes arise in every problem differentiating through the solution of an equation: the <Ref to="m03.adjoint-method">ODE adjoint method</Ref> for Neural ODEs, the <Ref to="m29.adjoint-gradient-pde">PDE adjoint gradient</Ref> in inverse problems and engineering optimal design are implicit differentiation applied to a discretized differential equation.
+</Note>
+
+## Implementation from scratch
+
+First, the inverse function theorem proof as an algorithm, for $f(z) = z^2$ around $\vb{a} = (1, 0.5)$: contraction $\varphi_{\vb{y}}$ versus Newton, and verification that the inverse derivative is the inverse of the derivative.
+
+```python run title="The contraction from the proof"
+import numpy as np
+
+def f(p):
+    x, y = p
+    return np.array([x * x - y * y, 2 * x * y])
+
+def Df(p):
+    x, y = p
+    return np.array([[2 * x, -2 * y], [2 * y, 2 * x]])
+
+a = np.array([1.0, 0.5])
+A = Df(a)
+nA_inv = np.linalg.norm(np.linalg.inv(A), 2)          # solo para imprimir la constante
+r = 1 / (4 * nA_inv)                                  # paso 1: ‖Df(x) − A‖ = 2‖x − a‖ ≤ 1/(2‖A⁻¹‖)
+print(f"‖A⁻¹‖ = {nA_inv:.4f}   radio r = {r:.4f} (= |a|/2)   radio de V = {r / (2 * nA_inv):.4f} (= |a|²/2)")
+
+def inversa_local(y, x0, A, tol=1e-14, max_iter=100):
+    """Punto fijo de φ(x) = x + A⁻¹(y − f(x)): la contracción de la demostración."""
+    x, hist = x0.copy(), []
+    for _ in range(max_iter):
+        x = x + np.linalg.solve(A, y - f(x))
+        hist.append(np.linalg.norm(f(x) - y))
+        if hist[-1] < tol:
+            break
+    return x, hist
+
+def newton(y, x0, tol=1e-14, max_iter=50):
+    x, hist = x0.copy(), []
+    for _ in range(max_iter):
+        x = x + np.linalg.solve(Df(x), y - f(x))
+        hist.append(np.linalg.norm(f(x) - y))
+        if hist[-1] < tol:
+            break
+    return x, hist
+
+y = f(a) + np.array([0.3, -0.2])                      # un punto de V: ‖y − f(a)‖ = 0.36 < 0.625
+x_c, h_c = inversa_local(y, a, A)
+x_n, h_n = newton(y, a)
+print("preimagen (contracción):", x_c, "  iteraciones:", len(h_c))
+print("preimagen (Newton):     ", x_n, "  iteraciones:", len(h_n))
+print("cocientes de errores sucesivos (contracción):", np.round(np.array(h_c[1:6]) / np.array(h_c[:5]), 3))
+print("residuos de Newton:", ["%.1e" % e for e in h_n])
+print("‖I − A⁻¹Df(x*)‖ =", round(np.linalg.norm(np.eye(2) - np.linalg.solve(A, Df(x_c)), 2), 4), "(tasa asintótica)")
+
+# la derivada de la inversa es la inversa de la derivada
+g = lambda yy: inversa_local(yy, a, A)[0]
+h = 1e-6
+Dg_fd = np.column_stack([(g(y + h * e) - g(y - h * e)) / (2 * h) for e in np.eye(2)])
+print("Dg(y) por diferencias:\n", np.round(Dg_fd, 6))
+print("Df(g(y))⁻¹:\n", np.round(np.linalg.inv(Df(x_c)), 6))
+```
+
+Contraction needs 16 iterations and Newton 4, with Newton residuals squaring at each step. The ratio of successive contraction errors stabilizes at $0.143$, exactly $\norm{\mat{I} - \mat{A}\inv Df(\vb{x}^*)}$ (here norm equals spectral radius because the matrix is a multiple of a rotation): the rate the proof bounds by $\frac12$ throughout the ball is much better near $\vb{a}$. The inverse Jacobian, measured with finite differences on the algorithm itself, matches $Df(g(\vb{y}))\inv$ to all six printed digits. Note that the matrix is a multiple of a rotation, as befits the inverse of $z \mapsto z^2$, a complex square root.
+
+Now Kepler's equation: implicit derivative versus finite differences and algorithm independence.
+
+```python run title="Kepler: differentiate without solving explicitly"
+import numpy as np
+
+def kepler_newton(M, e, tol=1e-15):
+    """Resuelve E − e·sin E = M por Newton (0 ≤ e < 1)."""
+    E = M if e < 0.8 else np.pi
+    for _ in range(50):
+        dE = (E - e * np.sin(E) - M) / (1 - e * np.cos(E))
+        E -= dE
+        if abs(dE) < tol:
+            break
+    return E
+
+def kepler_biseccion(M, e):
+    """El mismo problema con otro algoritmo: bisección en [M − e, M + e]."""
+    lo, hi = M - e, M + e
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if mid - e * np.sin(mid) - M > 0:
+            hi = mid
+        else:
+            lo = mid
+    return 0.5 * (lo + hi)
+
+M, e = 1.0, 0.6
+E = kepler_newton(M, e)
+F_E = 1 - e * np.cos(E)                   # ∂F/∂E
+dE_dM = 1 / F_E                           # −(∂F/∂E)⁻¹ ∂F/∂M, con ∂F/∂M = −1
+dE_de = np.sin(E) / F_E                   # con ∂F/∂e = −sin E
+h = 1e-6
+fd_M = (kepler_newton(M + h, e) - kepler_newton(M - h, e)) / (2 * h)
+fd_e = (kepler_newton(M, e + h) - kepler_newton(M, e - h)) / (2 * h)
+print(f"E = {E:.12f}   (bisección: {kepler_biseccion(M, e):.12f})")
+print(f"dE/dM: implícita {dE_dM:.10f}   diferencias {fd_M:.10f}")
+print(f"dE/de: implícita {dE_de:.10f}   diferencias {fd_e:.10f}")
+
+# la fórmula solo usa la solución: da lo mismo con qué algoritmo se haya obtenido
+Eb = kepler_biseccion(M, e)
+print(f"dE/de con la solución de bisección: {np.sin(Eb) / (1 - e * np.cos(Eb)):.10f}")
+```
+
+The ridge hypergradient, now with 30 correlated features and 40 examples. There is still only one hyperparameter, so a fine grid will provide an optimum reference. Compare with finite differences and the alternative without this theorem: unroll $T$ gradient-descent steps on training loss and differentiate through them (here in forward mode, propagating $d\vb{w}_t/d\lambda$ together with $\vb{w}_t$).
+
+```python run title="Ridge hypergradient from scratch"
+import numpy as np
+
+rng = np.random.default_rng(0)
+n, n_val, d = 40, 400, 30
+w_true = rng.normal(size=d) * (rng.random(d) < 0.3)          # pocos coeficientes no nulos
+Sigma = 0.7 ** np.abs(np.subtract.outer(np.arange(d), np.arange(d)))   # características correladas
+Lc = np.linalg.cholesky(Sigma)
+X = rng.normal(size=(n, d)) @ Lc.T
+Xv = rng.normal(size=(n_val, d)) @ Lc.T
+y = X @ w_true + 1.0 * rng.normal(size=n)
+yv = Xv @ w_true + 1.0 * rng.normal(size=n_val)
+H, b = X.T @ X, X.T @ y
+
+def w_star(lam):
+    return np.linalg.solve(H + lam * np.eye(d), b)
+
+def val_loss(w):
+    r = Xv @ w - yv
+    return 0.5 * r @ r / n_val
+
+def hipergradiente(lam):
+    """dL_val/dλ con un único sistema adjunto: (H + λI) v = ∇L_val(w*), dL/dλ = −vᵀw*."""
+    w = w_star(lam)
+    g = Xv.T @ (Xv @ w - yv) / n_val
+    v = np.linalg.solve(H + lam * np.eye(d), g)
+    return -v @ w, w
+
+lam = 3.0
+hg, w = hipergradiente(lam)
+eps = 1e-5 * lam
+fd = (val_loss(w_star(lam + eps)) - val_loss(w_star(lam - eps))) / (2 * eps)
+print(f"λ = {lam}:  hipergradiente implícito {hg:.10f}   diferencias finitas {fd:.10f}")
+
+# desenrollar T pasos de descenso por gradiente sobre la pérdida de entrenamiento (modo directo)
+def hipergradiente_desenrollado(lam, T):
+    A = H + lam * np.eye(d)
+    alpha = 1.0 / np.linalg.eigvalsh(A)[-1]
+    w, dw = np.zeros(d), np.zeros(d)
+    for _ in range(T):
+        w, dw = w - alpha * (A @ w - b), dw - alpha * (A @ dw + w)   # derivada de la recurrencia
+    g = Xv.T @ (Xv @ w - yv) / n_val
+    return g @ dw
+
+ev = np.linalg.eigvalsh(H + lam * np.eye(d))
+print(f"número de condición de H + λI: {ev[-1] / ev[0]:.0f}   tasa de GD 1 − μ/L = {1 - ev[0] / ev[-1]:.4f}")
+for T in [10, 100, 1000, 5000]:
+    hu = hipergradiente_desenrollado(lam, T)
+    print(f"T = {T:5d}:  desenrollado {hu: .8f}   error relativo {abs(hu - hg) / abs(hg):.1e}")
+
+# optimizar log λ con el hipergradiente
+t, pasos = np.log(1e-2), 0
+for it in range(100):
+    g, _ = hipergradiente(np.exp(t))
+    paso = np.clip(3.0 * np.exp(t) * g, -0.5, 0.5)    # dL/d log λ = λ dL/dλ, paso acotado
+    t -= paso
+    pasos += 1
+    if abs(paso) < 1e-8:
+        break
+lam_opt = np.exp(t)
+print(f"descenso en log λ: {pasos} pasos")
+grid = np.logspace(-3, 3, 601)
+lam_grid = grid[np.argmin([val_loss(w_star(l)) for l in grid])]
+print(f"λ por hipergradiente: {lam_opt:.4f}   λ por rejilla de 601 valores: {lam_grid:.4f}")
+print(f"pérdida de validación: λ = 0.01 → {val_loss(w_star(1e-2)):.4f},  óptimo → {val_loss(w_star(lam_opt)):.4f}")
+```
+
+The implicit hypergradient agrees with finite differences except for the final printed digit (relative error $4\cdot 10^{-9}$, that of the differences themselves). Unrolling is instructive: with 10 steps the hypergradient has the wrong **sign**, and with 100 it has the right sign but is almost ten times too small, because it differentiates $\vb{w}_T$, which for small $T$ has barely begun to move, not $\vb{w}^*$. With condition number 90, descent rate is $0.989$ per step, and roughly a thousand steps are needed for unrolling to resemble implicit, which costs one linear system. Descent in $\log\lambda$ reaches the optimum in 44 hypergradient evaluations and matches the 601-point grid within its resolution.
+
+Finally, a fixed-point layer $\vb{z}^* = \tanh(\mat{W}\vb{z}^* + \mat{U}\vb{x} + \vb{b})$ with hidden dimension 40, its implicit backward pass (by linear system and adjoint iteration), and comparison with backpropagation through $K$ unrolled iterations.
+
+```python run title="Equilibrium layer with implicit backward pass"
+import numpy as np
+
+rng = np.random.default_rng(1)
+d, p = 40, 10                                    # dimensión oculta y de entrada
+W = rng.normal(size=(d, d))
+W *= 0.9 / np.linalg.norm(W, 2)                  # ‖W‖₂ = 0.9: contracción garantizada
+U = rng.normal(size=(d, p)) / np.sqrt(p)
+bias = 0.1 * rng.normal(size=d)
+x = rng.normal(size=p)
+target = rng.normal(size=d) * 0.5
+
+def f(z, W, x):
+    return np.tanh(W @ z + U @ x + bias)
+
+def forward(W, x, tol=1e-12, max_iter=1000):
+    z = np.zeros(d)
+    for k in range(max_iter):
+        z_new = f(z, W, x)
+        if np.linalg.norm(z_new - z) < tol:
+            return z_new, k + 1
+        z = z_new
+    return z, max_iter
+
+def loss(z):
+    return 0.5 * np.sum((z - target) ** 2)
+
+def backward_implicito(z, W, gz, metodo="solve", tol=1e-12):
+    """u = (I − Jᵀ)⁻¹ gz con J = diag(1 − z²) W; devuelve dL/dW, dL/dx y las iteraciones usadas."""
+    Dg = 1 - z ** 2
+    J = Dg[:, None] * W
+    if metodo == "solve":
+        u, its = np.linalg.solve(np.eye(d) - J.T, gz), 0
+    else:                                         # punto fijo u ← Jᵀu + gz, misma tasa que el forward
+        u, its = gz.copy(), 0
+        while True:
+            u_new = J.T @ u + gz
+            its += 1
+            if np.linalg.norm(u_new - u) < tol:
+                u = u_new
+                break
+            u = u_new
+    a = Dg * u                                    # gradiente respecto de la preactivación
+    return np.outer(a, z), U.T @ a, its
+
+z, k_fw = forward(W, x)
+gW, gx, _ = backward_implicito(z, W, z - target)
+_, gx_fp, k_bw = backward_implicito(z, W, z - target, metodo="punto fijo")
+print(f"forward: {k_fw} iteraciones   backward por punto fijo: {k_bw} iteraciones")
+print(f"|gx(solve) − gx(punto fijo)| = {np.linalg.norm(gx - gx_fp):.1e}")
+
+# comprobación con diferencias finitas (re-resolviendo el punto fijo)
+h = 1e-6
+fd_x = np.array([(loss(forward(W, x + h * e)[0]) - loss(forward(W, x - h * e)[0])) / (2 * h) for e in np.eye(p)])
+E = np.zeros_like(W); E[3, 7] = 1
+fd_W37 = (loss(forward(W + h * E, x)[0]) - loss(forward(W - h * E, x)[0])) / (2 * h)
+print(f"dL/dx: error relativo frente a diferencias {np.linalg.norm(gx - fd_x) / np.linalg.norm(fd_x):.1e}")
+print(f"dL/dW[3, 7]: implícito {gW[3, 7]:.10f}   diferencias {fd_W37:.10f}")
+
+# desenrollar K iteraciones y retropropagar a través de todas ellas
+def desenrollado(W, x, K):
+    zs = [np.zeros(d)]
+    for _ in range(K):
+        zs.append(f(zs[-1], W, x))                # guarda K activaciones de tamaño d
+    gz, gx = zs[-1] - target, np.zeros(p)
+    for k in range(K, 0, -1):
+        a = gz * (1 - zs[k] ** 2)
+        gx += U.T @ a
+        gz = W.T @ a
+    return gx, K * d
+
+rho = max(abs(np.linalg.eigvals((1 - z ** 2)[:, None] * W)))
+print(f"radio espectral de J en z*: {rho:.3f}")
+for K in [5, 10, 20, 40, 80]:
+    g_u, mem = desenrollado(W, x, K)
+    print(f"K = {K:3d}: error relativo {np.linalg.norm(g_u - gx) / np.linalg.norm(gx):.1e}   activaciones guardadas {mem:5d}   (implícito: {d})")
+```
+
+Forward and adjoint iteration need almost the same number of iterations (27 and 29), as predicted by both converging at rate $\rho(\mat{J}) = 0.37$, and give the same gradient as the linear system to $10^{-13}$. Finite differences confirm it. Unrolling converges to the implicit gradient at the same rate, but stores $K\cdot d$ activations instead of $d$; here $\rho$ is small and 30 iterations suffice to reach $10^{-13}$, but near the stability edge, with $\rho = 0.95$, about 600 would be needed ($0.95^{600} \approx 4\cdot 10^{-14}$).
+
+## With libraries: a DEQ layer in PyTorch
+
+In PyTorch the pattern is a <Ref to="m00.custom-autograd-function">custom autograd function</Ref>. Forward solves the fixed point **without a graph** (`torch.no_grad`), so the <Ref to="m00.autograd-dynamic-graph">dynamic graph</Ref> stores no iterations. Backward reconstructs one layer application with a graph and solves adjoint system $\vb{u} = \vb{g} + \mat{J}\T\vb{u}$ by fixed point, obtaining each $\mat{J}\T\vb{u}$ as an autograd VJP without ever forming $\mat{J}$. Finally another VJP carries $\vb{u}$ to parameters. The cell checks backward with `gradcheck`, compares memory with unrolling 60 iterations, and trains the model on a synthetic classification problem.
+
+```python run runtime=local title="DEQ layer with implicit backward pass in PyTorch"
+import math
+import time
+import warnings
+import numpy as np
+import torch
+import torch.nn as nn
+
+warnings.filterwarnings("ignore", message="Attempting to run cuBLAS")
+torch.manual_seed(0)
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+def solve_punto_fijo(g, z0, tol=1e-6, max_iter=200):
+    """Itera z ← g(z) hasta que el residuo relativo baja de tol."""
+    z = z0
+    for k in range(max_iter):
+        z_new = g(z)
+        if (z_new - z).norm() <= tol * (1e-8 + z_new.norm()):
+            return z_new, k + 1
+        z = z_new
+    return z, max_iter
+
+ITERS = []                                            # iteraciones de cada forward y cada backward
+
+class PuntoFijo(torch.autograd.Function):
+    """z* = tanh(z* Wᵀ + inj): forward sin grafo, backward implícito resolviendo u = g + Jᵀu."""
+
+    @staticmethod
+    def forward(ctx, inj, W):
+        with torch.no_grad():
+            z, k = solve_punto_fijo(lambda z: torch.tanh(z @ W.T + inj), torch.zeros_like(inj))
+        ctx.save_for_backward(z, inj, W)
+        ITERS.append(k)
+        return z
+
+    @staticmethod
+    def backward(ctx, grad_z):
+        z, inj, W = ctx.saved_tensors
+        with torch.enable_grad():
+            z = z.detach().requires_grad_()
+            inj_ = inj.detach().requires_grad_()
+            W_ = W.detach().requires_grad_()
+            fz = torch.tanh(z @ W_.T + inj_)           # una sola aplicación de la capa, con grafo
+            # u = grad_z + Jᵀu, con Jᵀu calculado como VJP de f respecto de z
+            vjp = lambda u: torch.autograd.grad(fz, z, u, retain_graph=True)[0]
+            u, k = solve_punto_fijo(lambda u: grad_z + vjp(u), grad_z)
+            ITERS.append(k)
+            g_inj, g_W = torch.autograd.grad(fz, (inj_, W_), u)
+        return g_inj, g_W
+
+class DEQ(nn.Module):
+    def __init__(self, d_in, d, n_cls, implicito=True, K=None):
+        super().__init__()
+        self.U = nn.Linear(d_in, d)
+        self.W = nn.Parameter(torch.randn(d, d) * 0.5 / math.sqrt(d))
+        self.head = nn.Linear(d, n_cls)
+        self.implicito, self.K = implicito, K
+
+    def capa(self, x):
+        inj = self.U(x)
+        if self.implicito:
+            return PuntoFijo.apply(inj, self.W)
+        z = torch.zeros_like(inj)
+        for _ in range(self.K):                       # desenrollado: autograd guarda las K iteraciones
+            z = torch.tanh(z @ self.W.T + inj)
+        return z
+
+    def forward(self, x):
+        return self.head(self.capa(x))
+
+    @torch.no_grad()
+    def proyectar(self, cota=0.9):
+        """Mantiene ‖W‖₂ ≤ cota para que la capa siga siendo una contracción."""
+        s = torch.linalg.matrix_norm(self.W, ord=2)
+        if s > cota:
+            self.W.mul_(cota / s)
+
+# 1) el backward implícito pasa gradcheck (en doble precisión)
+m = DEQ(2, 16, 3).double().to(dev)
+x = torch.randn(8, 2, dtype=torch.double, device=dev)
+inj = m.U(x).detach().requires_grad_()
+W = m.W.detach().clone().requires_grad_()
+ok = torch.autograd.gradcheck(lambda a, b: PuntoFijo.apply(a, b), (inj, W), eps=1e-6, atol=1e-4)
+print("gradcheck del backward implícito:", ok)
+
+# 2) memoria: implícito frente a desenrollar K = 60 iteraciones (lote 1024, d = 1024)
+def pico_memoria(implicito):
+    torch.manual_seed(0)
+    net = DEQ(64, 1024, 10, implicito=implicito, K=60).to(dev)
+    xb = torch.randn(1024, 64, device=dev)
+    yb = torch.randint(0, 10, (1024,), device=dev)
+    torch.cuda.synchronize(); torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    t0 = time.perf_counter()
+    loss = nn.functional.cross_entropy(net(xb), yb)
+    loss.backward()
+    torch.cuda.synchronize()
+    dt = time.perf_counter() - t0
+    pico = (torch.cuda.max_memory_allocated() - base) / 2**20
+    return pico, dt, net.W.grad.clone()
+
+if dev.type == "cuda":
+    pico_memoria(True)                                 # calentamiento
+    mem_i, t_i, g_i = pico_memoria(True)
+    mem_u, t_u, g_u = pico_memoria(False)
+    cos = torch.nn.functional.cosine_similarity(g_i.flatten(), g_u.flatten(), dim=0).item()
+    print(f"memoria pico: implícito {mem_i:.0f} MiB   desenrollado K=60 {mem_u:.0f} MiB")
+    print(f"tiempo forward+backward: implícito {t_i*1e3:.0f} ms   desenrollado {t_u*1e3:.0f} ms")
+    print(f"similitud coseno entre los dos gradientes de W: {cos:.6f}")
+else:
+    print("sin GPU: se omite la medida de memoria")
+
+# 3) entrenar en tres espirales entrelazadas (datos sintéticos)
+def espirales(n, ruido=0.15, seed=0):
+    g = np.random.default_rng(seed)
+    X, Y = [], []
+    for c in range(3):
+        t = np.sqrt(g.random(n)) * 3.5
+        ang = t + 2 * np.pi * c / 3
+        X.append(np.c_[t * np.cos(ang), t * np.sin(ang)] + ruido * g.normal(size=(n, 2)))
+        Y.append(np.full(n, c))
+    return torch.tensor(np.vstack(X), dtype=torch.float32), torch.tensor(np.concatenate(Y))
+
+Xtr, Ytr = espirales(400, seed=0)
+Xte, Yte = espirales(400, seed=1)
+Xtr, Ytr, Xte, Yte = Xtr.to(dev), Ytr.to(dev), Xte.to(dev), Yte.to(dev)
+torch.manual_seed(0)
+net = DEQ(2, 64, 3).to(dev)
+opt = torch.optim.Adam(net.parameters(), lr=1e-2)
+t0 = time.perf_counter()
+ITERS.clear()
+for it in range(300):
+    opt.zero_grad()
+    loss = nn.functional.cross_entropy(net(Xtr), Ytr)
+    loss.backward()
+    opt.step()
+    net.proyectar()
+iters = ITERS[::2]                                    # forward y backward se registran alternados
+with torch.no_grad():
+    acc = (net(Xte).argmax(1) == Yte).float().mean().item()
+    s = torch.linalg.matrix_norm(net.W, ord=2).item()
+print(f"300 pasos en {time.perf_counter() - t0:.1f} s   iteraciones del forward: {iters[0]} al principio, {iters[-1]} al final")
+print(f"pérdida final {loss.item():.3f}   exactitud en test {acc:.3f}   ‖W‖₂ = {s:.3f}")
+```
+
+Three things to observe in the output. Peak memory for unrolling is around 60 times one activation ($1024 \times 1024$ four-byte numbers, 4 MiB each), whereas implicit memory does not depend on iteration count. The two gradients agree (cosine similarity 1 to six digits), because with small $\norm{\mat{W}}_2$ 60 iterations are more than enough. During training forward goes from about 15 iterations to about 40, because the optimizer pushes $\norm{\mat{W}}_2$ against the projection bound: the layer becomes more expressive and simultaneously slower to solve, the tension real DEQs manage by regularizing the Jacobian.
+
+<Note>
+In practice, for a small nonlinear problem, `scipy.optimize.root` solves forward and the adjoint formula gives the gradient: this is what you will do in the coding exercise. In JAX, `jax.lax.custom_root` and `jax.lax.custom_linear_solve` implement exactly this pattern (forward with any solver, backward by the implicit function theorem), and in PyTorch the `torch.autograd.Function` above is standard.
+</Note>
+
+## Common mistakes
+
+<Warning title="Forgetting that the theorems are local">
+The implicit function theorem gives a branch $\vb{x}(\theta)$ in **some** neighborhood of $\theta_0$ without saying how large. The branch may end at a point with singular $\partial F/\partial\vb{x}$ (a vertical tangent, a bifurcation) or jump to another solution if the solver starts elsewhere. If forward changes branch between training steps, one step's implicit gradient does not describe the next.
+</Warning>
+
+<Warning title="Inverting the Jacobian instead of solving a system">
+`np.linalg.inv(Fx) @ g` costs about $2n^3$ operations and is less accurate than `np.linalg.solve(Fx, g)`, which factors with <Ref to="m02.lu-decomposition">LU</Ref> in about $\frac23 n^3$ and solves in $\bigO(n^2)$. In adjoint mode there is only one right-hand side: forming the inverse pays for $n$ systems to use one. For large $n$, even $\mat{F}_{\vb{x}}$ is not formed: iterative methods only requiring VJPs solve the system.
+</Warning>
+
+<Warning title="Confusing J with its transpose">
+Tangent mode solves with $\mat{F}_{\vb{x}}$ and adjoint mode with $\mat{F}_{\vb{x}}\T$. In a fixed-point layer backward is $(\mat{I} - \mat{J}\T)\vb{u} = \vb{g}$, not $(\mat{I} - \mat{J})\vb{u} = \vb{g}$. For nonsymmetric matrices the difference is not small, and the error raises no exception: the gradient is simply wrong. Always compare with finite differences on a small case, as the cells above do.
+</Warning>
+
+<Warning title="Differentiating unconverged solutions">
+The implicit gradient assumes $F(\vb{x}^*, \theta) = \vb{0}$ exactly. If forward stops at a large residual to save time, the hypergradient has bias proportional to solution error and amplified by $\norm{\mat{F}_{\vb{x}}^{-1}}$. Record the forward residual and do not treat it as an implementation detail.
+</Warning>
+
+<Warning title="Applying the argmin formula with a singular Hessian or multiple minima">
+Formula $-[\grad^2_{\vb{x}\vb{x}}g]^{-1}\grad^2_{\vb{x}\theta}g$ requires an isolated minimizer with invertible Hessian. With zero regularization and collinear features, the least-squares Hessian is singular and the argmin is an entire subspace: the “derivative” depends on which solution the solver chooses. And if the problem is nonconvex and the solver jumps between minima, the argmin is not even continuous in $\theta$.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="pendiente-folium" title="Slope of the folium" difficulty={1} question="Descartes' folium $x^3 + y^3 = 3xy$ passes through $(3/2, 3/2)$. Calculate the curve's slope $dy/dx$ there." answer={-1} hints={[String.raw`Use $dy/dx = -F_x/F_y$ with $F(x, y) = x^3 + y^3 - 3xy$.`, String.raw`$F_x = 3x^2 - 3y$ and $F_y = 3y^2 - 3x$; at the point both are equal.`]} solution="First check that the point is on the curve: $27/8 + 27/8 = 27/4 = 3\cdot\frac32\cdot\frac32$. Then $F_x = 3\cdot\frac94 - \frac92 = \frac94$ and $F_y = \frac94$, so $dy/dx = -F_x/F_y = -1$. It is the only loop point on the diagonal apart from the origin, and the curve's symmetry $x \leftrightarrow y$ forces its tangent to be perpendicular to the diagonal." commonMistakes={{ "1": "You dropped the minus sign in $-F_x/F_y$.", "0": String.raw`Slope 0 would be a horizontal tangent, requiring $F_x = 0$; here $F_x = 9/4$.` }} />
+
+<Quiz id="lemniscata-graficas" title="Where y = g(x) fails on the lemniscate" difficulty={2} question="At which points of lemniscate $(x^2 + y^2)^2 = x^2 - y^2$ can the curve not be expressed as graph $y = g(x)$ in any neighborhood?" options={[String.raw`Only at the origin, where $\nabla F = \vb{0}$.`, String.raw`At $(\pm 1, 0)$ and at the origin.`, String.raw`Only at $(\pm 1, 0)$, where $F_y = 0$.`, String.raw`At the four points of maximum height $(\pm\sqrt{3}/(2\sqrt2), \pm 1/(2\sqrt2))$.`]} answer={1} optionNotes={[String.raw`It fails at the origin, but that is not the only point: at $(\pm 1, 0)$ the tangent is vertical. On one side of $x = 1$ the curve has two heights, $\pm y$, and on the other none.`, String.raw`Correct. $F_y = 2y(2(x^2 + y^2) + 1)$ vanishes only when $y = 0$, and on the curve this gives $x \in \{-1, 0, 1\}$. At $(\pm 1, 0)$ the tangent is vertical ($x = h(y)$ does hold there), and at the origin two branches cross with tangents $y = \pm x$, so neither $y = g(x)$ nor $x = h(y)$ works.`, String.raw`The origin is missing. There $F_y = 0$ too, and two branches pass through it: every neighborhood contains points approximately $(x, x)$ and $(x, -x)$ with the same $x$.`, String.raw`At those points the tangent is horizontal, $F_x = 0$ and $F_y \neq 0$: the theorem gives $y = g(x)$ without trouble. What cannot be solved for there is $x = h(y)$.`]} explanation="The theorem says where $y = g(x)$ is guaranteed ($F_y \neq 0$). At points with $F_y = 0$ inspect the curve: on the lemniscate the function does not exist at all three. Recall counterexample $y^3 = x$, where $F_y = 0$ and the function does exist." />
+
+<NumericExercise id="det-inversa-cuadrado" title="Determinant of the local inverse" difficulty={1} question="Let $f(x, y) = (x^2 - y^2, 2xy)$ and $g$ be the local inverse of $f$ defined near $f(1, 2) = (-3, 4)$ with $g(-3, 4) = (1, 2)$. Calculate $\det Dg(-3, 4)$." answer={0.05} rtol={1e-6} hints={[String.raw`The inverse function theorem gives $Dg(\vb{y}) = [Df(g(\vb{y}))]^{-1}$.`, String.raw`$\det Df(x, y) = 4(x^2 + y^2)$.`]} solution="$Dg(-3, 4) = Df(1, 2)\inv$, and $\det Df(1, 2) = 4(1 + 4) = 20$, so $\det Dg(-3, 4) = 1/20 = 0.05$. The other local inverse, which takes $(-3, 4)$ to $(-1, -2)$, has the same determinant: $z \mapsto z^2$ has two square-root branches around every nonzero point." commonMistakes={{ "20": String.raw`That is $\det Df(1, 2)$. The inverse derivative is the inverse of the derivative, and its determinant is reciprocal.`, "0.2": String.raw`You used $\det Df = x^2 + y^2$; the factor 4 is missing, obtained by multiplying the two diagonal derivatives $2x$ and $2y$.`, "0.01": String.raw`You evaluated $\det Df$ at $(-3, 4)$, where it is $4\cdot 25 = 100$, instead of at preimage $(1, 2)$: the Jacobian of $f$ is evaluated at $g(\vb{y})$, not $\vb{y}$.` }} />
+
+<NumericExercise id="ridge-escalar" title="Derivative of scalar ridge" difficulty={2} question="A ridge regression with one feature has $\sum_i x_i^2 = 4$ and $\sum_i x_iy_i = 6$, so $w^*(\lambda) = 6/(4 + \lambda)$. Calculate $dw^*/d\lambda$ at $\lambda = 2$ using the argmin formula, without differentiating the closed form." answer={-0.16666666666666666} rtol={1e-4} hints={[String.raw`The loss is $\frac12\sum_i(x_iw - y_i)^2 + \frac{\lambda}{2}w^2$: its second derivative in $w$ is $\sum_i x_i^2 + \lambda$ and its cross-derivative in $(w, \lambda)$ is $w$.`, String.raw`$dw^*/d\lambda = -w^*/(\sum_i x_i^2 + \lambda)$.`]} solution="The Hessian is $4 + \lambda = 6$ and the cross-derivative $\partial^2\Loss/\partial w\,\partial\lambda = w^* = 6/6 = 1$. By the argmin formula, $dw^*/d\lambda = -1/6 \approx -0.1667$. Differentiating the closed form gives $-6/(4 + \lambda)^2 = -6/36$, the same. Regularization always shrinks: $w^*$ decreases as $\lambda$ increases." commonMistakes={{ "0.16666666666666666": "The sign is missing: increasing regularization shrinks the weight toward 0.", "-1": String.raw`That is $-w^*$; divide by Hessian $4 + \lambda = 6$.`, "-0.25": String.raw`You divided by $\sum x_i^2 = 4$ and forgot to add $\lambda$ to the Hessian.` }} />
+
+<ProofExercise id="implicita-desde-inversa" title="The implicit function from the inverse" difficulty={3} statement="Let $F: \R^n \times \R^p \to \R^n$ be of class $C^1$ with $F(\vb{x}_0, \theta_0) = \vb{0}$ and $\partial F/\partial\vb{x}(\vb{x}_0, \theta_0)$ invertible. Then a function $C^1$, $\vb{x}(\theta)$, exists near $\theta_0$, with $\vb{x}(\theta_0) = \vb{x}_0$, $F(\vb{x}(\theta), \theta) = \vb{0}$, unique near $\vb{x}_0$, and $D\vb{x} = -[\partial F/\partial\vb{x}]^{-1}\partial F/\partial\theta$." setup="Consider augmented map $G: \R^n \times \R^p \to \R^n \times \R^p$, $G(\vb{x}, \theta) = (F(\vb{x}, \theta), \theta)$." steps={[
+  { prompt: String.raw`Why can the inverse function theorem be applied to $G$ at $(\vb{x}_0, \theta_0)$?`, options: [String.raw`Because $DG = \begin{bmatrix} \partial F/\partial\vb{x} & \partial F/\partial\theta \\ \mat{0} & \mat{I}_p \end{bmatrix}$ is block triangular and $\det DG = \det(\partial F/\partial\vb{x}) \neq 0$.`, String.raw`Because $G$ is injective on all $\R^n \times \R^p$.`, String.raw`Because $\partial F/\partial\theta$ is invertible.`], answer: 0, optionNotes: [String.raw`Correct. $G$ is $C^1$ because its components are, and the determinant of a block-triangular matrix is the product of its diagonal-block determinants.`, String.raw`That is unnecessary and generally false: $G$ inherits every noninjectivity of $F$ in $\vb{x}$. The theorem only requires an invertible Jacobian at one point.`, String.raw`$\partial F/\partial\theta$ is $n\times p$ and is not even square if $n \neq p$. The hypothesis concerns the unknowns block.`] },
+  { prompt: String.raw`The theorem gives open sets $U_0 \ni (\vb{x}_0, \theta_0)$ and $V_0 \ni (\vb{0}, \theta_0)$ and inverse $C^1$, $H: V_0 \to U_0$. What form does $H$ take?`, options: [String.raw`$H(\vb{w}, \theta) = (h(\vb{w}, \theta), \theta)$ for some $h$ of class $C^1$, because $G$ does not change the second component and neither can $H$.`, String.raw`$H(\vb{w}, \theta) = (F^{-1}(\vb{w}), \theta)$.`, String.raw`$H(\vb{w}, \theta) = (\vb{w}, h(\theta))$.`], answer: 0, optionNotes: [String.raw`Exactly: if $H(\vb{w}, \theta) = (\vb{x}, \theta')$, applying $G$ gives $(F(\vb{x}, \theta'), \theta') = (\vb{w}, \theta)$, so $\theta' = \theta$. And $h$ is the first component of $H$, so it is $C^1$.`, String.raw`$F$ is not invertible: it maps $\R^{n+p}$ to $\R^n$. What is inverted is the equation in $\vb{x}$ for each fixed $\theta$, which is $h(\cdot, \theta)$.`, String.raw`The first component of $G$ is $F$, mixing $\vb{x}$ and $\theta$; its inverse cannot leave $\vb{w}$ unchanged.`] },
+  { prompt: String.raw`How do you define $\vb{x}(\theta)$ and why is it the desired solution?`, options: [String.raw`$\vb{x}(\theta) = h(\vb{0}, \theta)$ for $\theta$ with $(\vb{0}, \theta) \in V_0$ (an open set containing $\theta_0$). Since $G(H(\vb{0}, \theta)) = (\vb{0}, \theta)$, we have $F(\vb{x}(\theta), \theta) = \vb{0}$, and it is $C^1$ because $h$ is.`, String.raw`$\vb{x}(\theta) = h(\theta, \vb{0})$.`, String.raw`$\vb{x}(\theta) = \vb{x}_0 - [\partial F/\partial\vb{x}]^{-1}\partial F/\partial\theta\,(\theta - \theta_0)$.`], answer: 0, optionNotes: [String.raw`Correct. Also $\vb{x}(\theta_0) = \vb{x}_0$ because $H(\vb{0}, \theta_0) = (\vb{x}_0, \theta_0)$.`, String.raw`The arguments are reversed: the first component of $H$ receives the value of $F$, which we want to be $\vb{0}$, and the second receives $\theta$.`, String.raw`That is the linearization of the solution, agreeing with $\vb{x}(\theta)$ only to first order. For nonlinear $F$ it does not satisfy $F(\vb{x}, \theta) = \vb{0}$.`] },
+  { prompt: String.raw`Where does uniqueness near $\vb{x}_0$ come from?`, options: [String.raw`From injectivity of $G$ on $U_0$: if $(\vb{x}, \theta) \in U_0$ satisfies $F(\vb{x}, \theta) = \vb{0}$, then $G(\vb{x}, \theta) = (\vb{0}, \theta) = G(\vb{x}(\theta), \theta)$, hence $\vb{x} = \vb{x}(\theta)$.`, String.raw`From $F$ being strictly monotone in $\vb{x}$.`, String.raw`From Banach's fixed point being unique on all $\R^n$.`], answer: 0, optionNotes: [String.raw`Exactly. Taking open sets $X \ni \vb{x}_0$ and $\Theta \ni \theta_0$ with $X \times \Theta \subseteq U_0$ and $\vb{x}(\Theta) \subseteq X$ (by continuity), the solution is unique in $X$.`, String.raw`Monotonicity makes no sense for $F: \R^{n+p} \to \R^n$ with $n > 1$ and was not used.`, String.raw`Banach gives uniqueness of the fixed point in the proof's ball, not all $\R^n$; the equation may have other solutions far from $\vb{x}_0$.`] },
+  { prompt: String.raw`How do you obtain the formula for $D\vb{x}$?`, options: [String.raw`Differentiate identity $F(\vb{x}(\theta), \theta) = \vb{0}$ using the chain rule: $\frac{\partial F}{\partial\vb{x}}D\vb{x} + \frac{\partial F}{\partial\theta} = \mat{0}$, and solve using the inverse of $\partial F/\partial\vb{x}$, invertible near $(\vb{x}_0, \theta_0)$ by continuity of the determinant.`, String.raw`Differentiate $F$ with respect to $\theta$ holding $\vb{x}$ fixed: $D\vb{x} = \partial F/\partial\theta$.`, String.raw`Using finite differences on $h$.`], answer: 0, optionNotes: [String.raw`Correct. It can also be read from the upper-right block of $DH = (DG)^{-1}$, which is $-(\partial F/\partial\vb{x})^{-1}\partial F/\partial\theta$.`, String.raw`Holding $\vb{x}$ fixed ignores that the solution moves when $\theta$ changes, precisely what we want to measure.`, String.raw`That approximates the derivative, not proves it. The chain rule applies because we already know $\vb{x}(\cdot)$ is $C^1$.`] }
+]} conclusion="The implicit function theorem is the inverse function theorem applied to a map leaving parameters unchanged. It therefore inherits its local nature: open sets $X$ and $\Theta$ are those allowed by the proof's contraction, and may be very small if $\partial F/\partial\vb{x}$ is nearly singular." />
+
+<ProofExercise id="sensibilidad-argmin" title="The argmin derivative" difficulty={3} statement="Let $g: \R^n \times \R^p \to \R$ be of class $C^2$ and $\vb{x}^*(\theta)$ a minimizer of $g(\cdot, \theta)$ with $\grad^2_{\vb{x}\vb{x}}g(\vb{x}^*(\theta_0), \theta_0)$ positive definite. Then, near $\theta_0$, $d\vb{x}^*/d\theta = -[\grad^2_{\vb{x}\vb{x}}g]^{-1}\grad^2_{\vb{x}\theta}g$." setup="Write $\vb{x}_0 = \vb{x}^*(\theta_0)$." steps={[
+  { prompt: "Which equation does the minimizer satisfy?", options: [String.raw`The first-order condition $\grad_{\vb{x}}g(\vb{x}^*(\theta), \theta) = \vb{0}$, because it is an interior minimum of a differentiable function.`, String.raw`$g(\vb{x}^*(\theta), \theta) = 0$.`, String.raw`$\grad_\theta g(\vb{x}^*(\theta), \theta) = \vb{0}$.`], answer: 0, optionNotes: [String.raw`Correct. This is equation $F(\vb{x}, \theta) = \grad_{\vb{x}}g(\vb{x}, \theta) = \vb{0}$, with $F: \R^n \times \R^p \to \R^n$ of class $C^1$ because $g$ is $C^2$.`, String.raw`The minimum value need not be 0; what vanishes is the gradient with respect to the variable being minimized.`, String.raw`$\theta$ is not optimized: it is a parameter. The optimal gradient in $\theta$ is given by the envelope theorem, not an optimality condition.`] },
+  { prompt: String.raw`Why can the implicit function theorem be applied to $F = \grad_{\vb{x}}g$ at $(\vb{x}_0, \theta_0)$?`, options: [String.raw`Because $\partial F/\partial\vb{x} = \grad^2_{\vb{x}\vb{x}}g(\vb{x}_0, \theta_0)$ is positive definite and therefore invertible.`, String.raw`Because $g$ is convex in $\theta$.`, String.raw`Because $\grad^2_{\vb{x}\theta}g$ is invertible.`], answer: 0, optionNotes: [String.raw`Exactly: a positive-definite matrix has positive eigenvalues and determinant. The theorem gives a branch $C^1$ of critical points $\vb{x}(\theta)$ with $\vb{x}(\theta_0) = \vb{x}_0$.`, String.raw`No convexity in $\theta$ is needed, nor even globally in $\vb{x}$: a positive-definite Hessian at the point suffices.`, String.raw`$\grad^2_{\vb{x}\theta}g$ is $n\times p$; the theorem's hypothesis concerns the unknowns block, $\grad^2_{\vb{x}\vb{x}}g$.`] },
+  { prompt: String.raw`Why is the branch $\vb{x}(\theta)$ from the theorem a branch of minima, not saddle points?`, options: [String.raw`Because $\theta \mapsto \grad^2_{\vb{x}\vb{x}}g(\vb{x}(\theta), \theta)$ is continuous and the set of positive-definite matrices is open: near $\theta_0$ the Hessian remains positive definite, and a critical point with positive-definite Hessian is a strict local minimum.`, String.raw`Because every critical point of a $C^2$ function is a minimum.`, String.raw`Because $\vb{x}(\theta)$ is unique on all $\R^n$.`], answer: 0, optionNotes: [String.raw`Correct. If in addition global minimizer $\vb{x}^*(\theta)$ is unique and depends continuously on $\theta$, it coincides with this branch near $\theta_0$ by the theorem's local uniqueness.`, String.raw`False: $x^3$ has a critical point at 0 that is not a minimum, and $-x^2$ has a maximum.`, String.raw`The theorem only gives uniqueness in a neighborhood of $\vb{x}_0$; other critical points may exist far away.`] },
+  { prompt: "How is the formula obtained?", options: [String.raw`Differentiate $\grad_{\vb{x}}g(\vb{x}^*(\theta), \theta) = \vb{0}$ with respect to $\theta$: $\grad^2_{\vb{x}\vb{x}}g\,\frac{d\vb{x}^*}{d\theta} + \grad^2_{\vb{x}\theta}g = \mat{0}$, and multiply by the inverse Hessian.`, String.raw`Differentiate $g(\vb{x}^*(\theta), \theta)$ with respect to $\theta$ and use the chain rule.`, String.raw`Apply Schwarz's theorem to $g$.`], answer: 0, optionNotes: [String.raw`Exactly. This is the implicit function theorem formula with $\partial F/\partial\vb{x} = \grad^2_{\vb{x}\vb{x}}g$ and $\partial F/\partial\theta = \grad^2_{\vb{x}\theta}g$.`, String.raw`That gives the derivative of optimal value $\grad_\theta g$ (envelope theorem), in which $d\vb{x}^*/d\theta$ disappears because it multiplies $\grad_{\vb{x}}g = \vb{0}$. It cannot be used to solve for it.`, String.raw`Schwarz says cross-derivatives commute, allowing $\grad^2_{\vb{x}\theta}g$ to be written in either order, but does not give sensitivity.`] }
+]} conclusion="Argmin sensitivity is the implicit function theorem applied to the optimality condition. The positive-definite Hessian does two jobs: it gives the invertibility the theorem requires and ensures the solution branch remains a branch of minima." />
+
+<Quiz id="argmin-degenerado" title="When the Hessian vanishes" difficulty={2} question="Let $g(x, \theta) = \frac{x^4}{4} - \frac{\theta x^2}{2}$. For $\theta < 0$ the unique minimizer is $x^* = 0$. What happens on crossing $\theta = 0$?" options={[String.raw`Nothing special: $x^*(\theta) = 0$ for all $\theta$ and the formula gives $dx^*/d\theta = 0$.`, String.raw`For $\theta > 0$, $x = 0$ becomes a local maximum and two minimizers $\pm\sqrt{\theta}$ appear; the argmin ceases to be a function and each branch's sensitivity, $1/(2\sqrt{\theta})$ in magnitude, explodes at $\theta \to 0^+$.`, String.raw`The minimizer becomes $x^* = \theta$, with derivative 1.`, String.raw`The argmin formula still holds at $\theta = 0$ because $g$ is $C^\infty$.`]} answer={1} optionNotes={[String.raw`For $\theta > 0$, $g_{xx}(0, \theta) = -\theta < 0$: the origin is a local maximum, not a minimum. Remaining a critical point $x = 0$ does not make it the argmin.`, String.raw`Correct. $g_x = x^3 - \theta x = x(x^2 - \theta)$ and, at $x = \pm\sqrt\theta$, $g_{xx} = 3x^2 - \theta = 2\theta > 0$. The formula gives $dx^*/d\theta = -g_{x\theta}/g_{xx} = x/(3x^2 - \theta) = \pm 1/(2\sqrt\theta)$. At $\theta = 0$, $g_{xx}(0, 0) = 0$: this is a pitchfork bifurcation.`, String.raw`$x = \theta$ does not make $g_x = x(x^2 - \theta)$ vanish except at $\theta \in \{0, 1\}$.`, String.raw`Smoothness of $g$ is insufficient: the formula needs $g_{xx} \neq 0$ at the solution, and at $(0, 0)$ it is 0.`]} explanation="The argmin formula holds while the Hessian is invertible. Where it vanishes, minimizers may appear or merge, and each branch's derivative tends to infinity: the optimization version of a curve's vertical tangent." />
+
+<Quiz id="deq-backward" title="Backward pass of an equilibrium layer" difficulty={2} question="A layer computes $\vb{z}^* = f_\theta(\vb{z}^*, \vb{x})$ and training uses the implicit gradient. Which statements are correct?" options={["Implicit backward needs to save every forward iteration.", "If forward stops with a large residual, the implicit gradient remains exact because the formula is solver-independent.", String.raw`Backward solves $(\mat{I} - \mat{J}\T)\vb{u} = \nabla_{\vb{z}}L$, and may do so with iteration $\vb{u} \leftarrow \mat{J}\T\vb{u} + \nabla_{\vb{z}}L$, converging if $\rho(\mat{J}) < 1$.`, String.raw`If the same $\vb{z}^*$ is reached, the implicit gradient is the same whether forward used simple iteration, Broyden or Anderson.`, String.raw`Backpropagating through $K$ unrolled iterations gives the exact equilibrium layer gradient for any $K$.`]} answer={[2, 3]} optionNotes={[String.raw`False: only $\vb{z}^*$ and one layer application are needed for VJPs. This is its memory advantage.`, String.raw`False: the formula is solver-independent but assumes the point is a solution. With an inexact solution the gradient has bias proportional to the error.`, String.raw`Correct: this is adjoint mode with $\mat{F}_{\vb{z}} = \mat{I} - \mat{J}$, and the iteration is the Neumann series of $(\mat{I} - \mat{J}\T)^{-1}$, converging at rate $\rho(\mat{J}\T) = \rho(\mat{J})$.`, String.raw`Correct: the implicit gradient depends only on point $\vb{z}^*$ and Jacobians there.`, String.raw`False: it differentiates the $K$-step approximation, not the fixed point. It converges to the implicit gradient when $K \to \infty$, with error on the order of $\rho(\mat{J})^K$.`]} explanation="Implicit backward trades memory proportional to depth for a linear system at the solution and inherits forward accuracy: what matters is how close $\vb{z}$ is to the fixed point, not how it was reached." />
+
+<NumericExercise id="dimension-ortogonal" title="The dimension of O(4)" difficulty={2} question="Orthogonal group $O(n) = \{\mat{Q} \in \R^{n\times n} : \mat{Q}\T\mat{Q} = \mat{I}\}$ is a regular level set of $F(\mat{Q}) = \mat{Q}\T\mat{Q}$, with values in symmetric matrices. What is the dimension of $O(4)$ as a submanifold of $\R^{16}$?" answer={6} hints={[String.raw`Dimension is $n^2$ minus the dimension of the codomain.`, String.raw`Symmetric matrices $n\times n$ have $n(n+1)/2$ independent entries.`]} solution="$F$ maps $\R^{16}$ to symmetric $4\times 4$, of dimension $4\cdot 5/2 = 10$, and its differential is surjective at every orthogonal matrix. By the theorem, $\dim O(4) = 16 - 10 = 6$, also the tangent-space dimension at $\mat{I}$: skew-symmetric matrices $4\times 4$, with $4\cdot 3/2 = 6$ free entries. For $n = 3$ there are 3 dimensions: the three angles of a spatial rotation." commonMistakes={{ "16": String.raw`That is the ambient dimension; the 10 independent equations of $\mat{Q}\T\mat{Q} = \mat{I}$ reduce it.`, "10": "10 is the number of independent equations (dimension of the symmetric matrices), not that of the solution set.", "0": String.raw`Counting all 16 equations of $\mat{Q}\T\mat{Q} = \mat{I}$ as independent would give 0. But $\mat{Q}\T\mat{Q}$ is always symmetric: only 10 equations are distinct.`, "4": "That is the number of column vectors. Each is unit length and orthogonal to previous ones: $3 + 2 + 1 + 0 = 6$ degrees of freedom." }} />
+
+<CodeExercise id="implicit-grad" title="Implicit gradient with an adjoint system" difficulty={3} prompt="Implement `implicit_grad(F, x_star, theta, dL_dx)`. `F(x, theta)` returns an array of shape `(n,)`, `x_star` (shape `(n,)`) satisfies `F(x_star, theta) = 0`, and `dL_dx` is the gradient of a scalar loss with respect to `x`. Return $dL/d\theta$ (shape `(p,)`) for implicit function $\vb{x}^*(\theta)$, computing Jacobians $\partial F/\partial\vb{x}$ and $\partial F/\partial\theta$ by centered finite differences and solving **one** adjoint linear system without inverting matrices. Tests compare with finite differences of loss obtained by re-solving the system with `scipy.optimize.root`, in linear and nonlinear systems with $p \neq n$." starter={`import numpy as np
+
+def implicit_grad(F, x_star, theta, dL_dx):
+    """dL/dθ para x*(θ) definido por F(x*, θ) = 0, con un único sistema lineal adjunto."""
+    x_star = np.asarray(x_star, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    # tu código: jacobianos numéricos ∂F/∂x (n×n) y ∂F/∂θ (n×p), sistema adjunto y VJP
+    return np.zeros_like(theta)`} tests={`import inspect
+import numpy as np
+from scipy.optimize import root
+
+def _resolver(F, theta, x0):
+    sol = root(lambda x: F(x, theta), x0, method="hybr", tol=1e-13)
+    assert sol.success, "scipy.optimize.root no convergió en el test"
+    return sol.x
+
+def _fd_total(F, L, theta, x0, h=1e-6):
+    g = np.zeros_like(theta)
+    for j in range(theta.size):
+        e = np.zeros_like(theta); e[j] = h
+        g[j] = (L(_resolver(F, theta + e, x0)) - L(_resolver(F, theta - e, x0))) / (2 * h)
+    return g
+
+def _grad_num(L, x, h=1e-7):
+    return np.array([(L(x + h * e) - L(x - h * e)) / (2 * h) for e in np.eye(x.size)])
+
+def test_lineal():
+    "Sistema lineal A x = B θ: dL/dθ = Bᵀ A⁻ᵀ ∇L"
+    A = np.array([[3.0, 1.0], [0.5, 2.0]])
+    B = np.array([[1.0, 0.0, 2.0], [0.0, 1.0, -1.0]])
+    F = lambda x, t: A @ x - B @ t
+    theta = np.array([0.3, -0.2, 0.5])
+    x = np.linalg.solve(A, B @ theta)
+    c = np.array([1.0, -2.0])
+    g = np.asarray(implicit_grad(F, x, theta, c))
+    ref = B.T @ np.linalg.solve(A.T, c)
+    assert g.shape == (3,), f"la salida debe tener la forma de θ, (3,), y tiene {g.shape}"
+    assert np.allclose(g, ref, atol=1e-6), f"esperaba {ref}, obtuve {g}"
+
+def test_no_lineal():
+    "Sistema no lineal 2×2 con tres parámetros, frente a diferencias finitas re-resolviendo"
+    def F(x, t):
+        return np.array([x[0] ** 3 + t[0] * x[1] - t[1], np.sin(x[0]) + x[1] ** 2 + t[2] * x[1] - 1.0])
+    theta = np.array([0.7, 1.3, 0.4])
+    x = _resolver(F, theta, np.array([1.0, 0.5]))
+    L = lambda x: np.sum(x ** 2) + x[0] * x[1]
+    g = np.asarray(implicit_grad(F, x, theta, _grad_num(L, x)))
+    ref = _fd_total(F, L, theta, x)
+    assert np.allclose(g, ref, rtol=1e-4, atol=1e-6), f"esperaba {ref}, obtuve {g}"
+
+def test_tres_por_tres():
+    "Sistema 3×3 con un solo parámetro"
+    def F(x, t):
+        a = t[0]
+        return np.array([x[0] - a * np.exp(-x[1]), x[1] - 0.5 * np.tanh(x[2] + x[0]), x[2] - 0.3 * x[0] * x[1] - 0.1])
+    theta = np.array([0.8])
+    x = _resolver(F, theta, np.array([0.5, 0.2, 0.1]))
+    L = lambda x: x[2] - 0.5 * x[0] ** 2
+    g = np.asarray(implicit_grad(F, x, theta, _grad_num(L, x)))
+    ref = _fd_total(F, L, theta, x)
+    assert g.shape == (1,), f"la salida debe tener forma (1,), tiene {g.shape}"
+    assert np.allclose(g, ref, rtol=1e-4, atol=1e-7), f"esperaba {ref}, obtuve {g}"
+
+def test_sin_invertir():
+    "Resuelve un sistema lineal en lugar de invertir el jacobiano"
+    src = inspect.getsource(implicit_grad)
+    assert "inv(" not in src and "pinv" not in src, "no inviertas ∂F/∂x: resuelve el sistema adjunto con np.linalg.solve"
+`} solution={`import numpy as np
+
+def _jac(fun, v, h=1e-6):
+    """Jacobiana por diferencias centradas, con paso relativo a la escala de cada componente."""
+    v = np.asarray(v, dtype=float)
+    f0 = np.asarray(fun(v), dtype=float)
+    J = np.empty((f0.size, v.size))
+    for j in range(v.size):
+        e = np.zeros_like(v)
+        e[j] = h * max(1.0, abs(v[j]))
+        J[:, j] = (np.asarray(fun(v + e)) - np.asarray(fun(v - e))) / (2 * e[j])
+    return J
+
+def implicit_grad(F, x_star, theta, dL_dx):
+    x_star = np.asarray(x_star, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    Fx = _jac(lambda x: F(x, theta), x_star)        # n × n
+    Ft = _jac(lambda t: F(x_star, t), theta)        # n × p
+    u = np.linalg.solve(Fx.T, np.asarray(dL_dx, dtype=float))   # sistema adjunto
+    return -Ft.T @ u`} hints={[String.raw`Write a helper function calculating a vector function Jacobian by columns: column $j$ is $(F(\vb{v} + h\vb{e}_j) - F(\vb{v} - h\vb{e}_j))/(2h)$.`, String.raw`El sistema adjunto is $\mat{F}_{\vb{x}}\T\vb{u} = \nabla_{\vb{x}}L$ and the result, $-\mat{F}_\theta\T\vb{u}$.`, String.raw`Mind the transpose: solving with $\mat{F}_{\vb{x}}$ instead of $\mat{F}_{\vb{x}}\T$ falla en cuanto la jacobiana no is simétrica, como en el test no lineal.`]} />
+
+## Summary
+
+<KeyIdea>If the linear part of an equation is invertible, the equation can be solved locally and its solution differentiated by solving a linear system with that same linear part: $\partial\vb{x}^*/\partial\theta = -\mat{F}_{\vb{x}}^{-1}\mat{F}_\theta$, which in adjoint mode is one system $\mat{F}_{\vb{x}}\T\vb{u} = \nabla L$, regardless of how the solution was obtained or how many parameters there are.</KeyIdea>
+
+- **Inverse function.** If $f$ is $C^1$ and $Df(\vb{a})$ invertible, $f$ is a local diffeomorphism around $\vb{a}$ with $Dg = (Df\circ g)^{-1}$. The proof is a contraction, $\vb{x} \mapsto \vb{x} + Df(\vb{a})^{-1}(\vb{y} - f(\vb{x}))$, also Newton's method with a frozen Jacobian. The result is local: $z \mapsto z^2$ and $z \mapsto e^z$ show this.
+- **Implicit function.** If $F(\vb{x}_0, \theta_0) = \vb{0}$ and $\partial F/\partial\vb{x}$ is invertible, the equation defines a unique $\vb{x}(\theta)$ of class $C^1$ near $(\vb{x}_0, \theta_0)$. It follows from the previous theorem applied to $(\vb{x}, \theta) \mapsto (F, \theta)$. In the plane, curve $F = 0$ is locally $y = g(x)$ where $F_y \neq 0$, with slope $-F_x/F_y$; the condition is sufficient, not necessary.
+- **Implicit differentiation.** Tangent mode solves with $\mat{F}_{\vb{x}}$ and adjoint mode with $\mat{F}_{\vb{x}}\T$. The matrix is never inverted or formed: Jacobian-vector products suffice, and solutions must converge or the gradient is biased.
+- **Argmin.** Applied to $\nabla_{\vb{x}}g = \vb{0}$ with positive-definite Hessian: $d\vb{x}^*/d\theta = -[\grad^2_{\vb{x}\vb{x}}g]^{-1}\grad^2_{\vb{x}\theta}g$. This is the hypergradient of ridge, iMAML and bilevel optimization; optimal value is even easier to differentiate (envelope).
+- **Regular level sets.** If $DF$ has maximal rank on $F = \vb{c}$, the set is a submanifold of dimension $n - m$ with tangent $\nullsp DF$ and normal generated by gradients: the basis of Lagrange multipliers.
+- **Implicit layers.** DEQ, OptNet and hypergradients trade iteration-proportional memory for a linear system at the solution. Gradient existence requires $\mat{I} - \mat{J}$ invertible; iterative forward convergence also requires $\rho(\mat{J}) < 1$.

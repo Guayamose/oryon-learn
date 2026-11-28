@@ -16,7 +16,8 @@ function Layer({ children }: { children: (c: ReturnType<typeof usePlot>) => Reac
   return <>{children(usePlot())}</>;
 }
 
-export default function GonzalezKCenter() {
+export default function GonzalezKCenter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<KCKind>('grupos');
   const [seed, setSeed] = useState(2);
   const [k, setK] = useState(3);
@@ -45,45 +46,46 @@ export default function GonzalezKCenter() {
   };
 
   const ratio = run.radius / opt.radius;
-  const explain = `Con $k = ${k}$ el radio de Gonzalez es $r = ${run.radius.toFixed(1)}$. Los ${k} centros y el punto más lejano (anillo negro) están separados al menos por $${bound.sep.toFixed(1)} \\ge r$. Un óptimo tiene solo $${k}$ bolas, así que alguna contiene dos de esos ${k + 1} puntos, que distan como mucho $2\\,\\mathrm{OPT}$: $\\mathrm{OPT} \\ge r/2 = ${(run.radius / 2).toFixed(1)}$. El óptimo con centros entre los puntos mide $${opt.radius.toFixed(1)}$: el cociente es $${ratio.toFixed(2)} \\le 2$.`;
+  const explain = en ? `With $k = ${k}$ the Gonzalez radius is $r = ${run.radius.toFixed(1)}$. The ${k} centers and farthest point (black ring) are separated by at least $${bound.sep.toFixed(1)} \\ge r$. An optimum has only $${k}$ balls, so one must contain two of those ${k + 1} points, whose distance is at most $2\\,\\mathrm{OPT}$: $\\mathrm{OPT} \\ge r/2 = ${(run.radius / 2).toFixed(1)}$. The optimum with centers among the data points is $${opt.radius.toFixed(1)}$: the ratio is $${ratio.toFixed(2)} \\le 2$.` : `Con $k = ${k}$ el radio de Gonzalez es $r = ${run.radius.toFixed(1)}$. Los ${k} centros y el punto más lejano (anillo negro) están separados al menos por $${bound.sep.toFixed(1)} \\ge r$. Un óptimo tiene solo $${k}$ bolas, así que alguna contiene dos de esos ${k + 1} puntos, que distan como mucho $2\\,\\mathrm{OPT}$: $\\mathrm{OPT} \\ge r/2 = ${(run.radius / 2).toFixed(1)}$. El óptimo con centros entre los puntos mide $${opt.radius.toFixed(1)}$: el cociente es $${ratio.toFixed(2)} \\le 2$.`;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Sube k para ver cómo se añade siempre el punto más lejano. Cambia el primer centro y el tipo de datos: el cociente nunca pasa de 2."
+      hint={en ? "Increase k to see the farthest point added each time. Change the first center and data type: the ratio never exceeds 2." : "Sube k para ver cómo se añade siempre el punto más lejano. Cambia el primer centro y el tipo de datos: el cociente nunca pasa de 2."}
       controls={
         <>
           <Segmented<KCKind>
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={kind}
             onChange={(v) => {
               setKind(v);
               setStart(0);
             }}
             options={[
-              { value: 'grupos', label: 'Tres grupos' },
-              { value: 'uniforme', label: 'Uniforme' },
-              { value: 'atipico', label: 'Con un atípico' },
+              { value: 'grupos', label: en ? 'Three clusters' : 'Tres grupos' },
+              { value: 'uniforme', label: en ? 'Uniform' : 'Uniforme' },
+              { value: 'atipico', label: en ? 'With an outlier' : 'Con un atípico' },
             ]}
           />
-          <Slider label="Centros $k$" value={k} min={1} max={KMAX} step={1} onChange={setK} format={(v) => String(v)} />
-          <Button onClick={() => setStart((s) => s + 1)}>Otro primer centro</Button>
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros puntos</Button>
-          <Toggle label="Mostrar la cota (k + 1 puntos)" checked={showBound} onChange={setShowBound} color="var(--ink)" />
-          <Toggle label="Mostrar un óptimo" checked={showOpt} onChange={setShowOpt} color="var(--ink-2)" />
+          <Slider label={en ? "Centers $k$" : "Centros $k$"} value={k} min={1} max={KMAX} step={1} onChange={setK} format={(v) => String(v)} />
+          <Button onClick={() => setStart((s) => s + 1)}>{en ? 'Another first center' : 'Otro primer centro'}</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other points' : 'Otros puntos'}</Button>
+          <Toggle label={en ? "Show bound (k + 1 points)" : "Mostrar la cota (k + 1 puntos)"} checked={showBound} onChange={setShowBound} color="var(--ink)" />
+          <Toggle label={en ? "Show an optimum" : "Mostrar un óptimo"} checked={showOpt} onChange={setShowOpt} color="var(--ink-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Radio de Gonzalez $r$" value={run.radius.toFixed(1)} emphasis color={VIZ(1)} />
-          <Readout label="Cota inferior $r/2 \le \mathrm{OPT}$" value={(run.radius / 2).toFixed(1)} />
-          <Readout label="Óptimo (centros en los puntos)" value={opt.radius.toFixed(1)} color="var(--ink-2)" />
-          <Readout label="Cociente $r/\mathrm{OPT}$" value={ratio.toFixed(2)} color={ratio > 2 + 1e-9 ? VIZ(8) : undefined} />
+          <Readout label={en ? "Gonzalez radius $r$" : "Radio de Gonzalez $r$"} value={run.radius.toFixed(1)} emphasis color={VIZ(1)} />
+          <Readout label={en ? "Lower bound $r/2 \\le \\mathrm{OPT}$" : "Cota inferior $r/2 \\le \\mathrm{OPT}$"} value={(run.radius / 2).toFixed(1)} />
+          <Readout label={en ? "Optimum (centers at data points)" : "Óptimo (centros en los puntos)"} value={opt.radius.toFixed(1)} color="var(--ink-2)" />
+          <Readout label={en ? "Ratio $r/\\mathrm{OPT}$" : "Cociente $r/\\mathrm{OPT}$"} value={ratio.toFixed(2)} color={ratio > 2 + 1e-9 ? VIZ(8) : undefined} />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={[0, TSP_W]} y={[0, TSP_H]} grid={false} ticks={false} axes={false} ariaLabel="Puntos del plano con los centros de Gonzalez y sus bolas de radio r">
+        <Plot x={[0, TSP_W]} y={[0, TSP_H]} grid={false} ticks={false} axes={false} ariaLabel={en ? "Plane points with Gonzalez centers and their radius-r balls" : "Puntos del plano con los centros de Gonzalez y sus bolas de radio r"}>
           <Layer>
             {({ sx, sy }) => {
               const rp = px(sx(run.radius) - sx(0));
@@ -122,9 +124,9 @@ export default function GonzalezKCenter() {
         </Plot>
         <Legend
           items={[
-            { label: 'centro (numerado por orden) y su bola de radio $r$', color: VIZ(1), kind: 'line' },
-            { label: 'punto más lejano: el centro $k + 1$', color: 'var(--ink)', kind: 'line' },
-            { label: 'un óptimo (radio $\\mathrm{OPT}$)', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'center (numbered by order) and its radius-$r$ ball' : 'centro (numerado por orden) y su bola de radio $r$', color: VIZ(1), kind: 'line' },
+            { label: en ? 'farthest point: center $k + 1$' : 'punto más lejano: el centro $k + 1$', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'an optimum (radius $\\mathrm{OPT}$)' : 'un óptimo (radio $\\mathrm{OPT}$)', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
         <div style={{ marginTop: '0.45rem', minHeight: '6.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">

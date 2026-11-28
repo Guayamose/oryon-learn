@@ -33,7 +33,8 @@ export function projectCEF(values: number[], asymmetry: number) {
 }
 
 /** Dibuja una CEF poligonal y cambia la distribución que pondera su proyección. */
-export default function CefLinearProjection() {
+export default function CefLinearProjection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [values, setValues] = useState<number[]>(quadratic);
   const [asymmetry, setAsymmetry] = useState(0);
   const [locked, setLocked] = useState<[number, number] | null>(null);
@@ -77,26 +78,26 @@ export default function CefLinearProjection() {
   const drawEnd = () => { pen.current = null; setLocked(null); };
   const curve = xs.map((x, i) => `${r2(sx(x))},${r2(sy(values[i]))}`).join(' ');
   const density: Vec2[] = xs.map((x) => [x, (1 + asymmetry * x) / 2]);
-  return <Widget layout="bottom" hint="Dibuja la CEF y desplaza la asimetría para comprobar cómo cambia su proyección."
+  return <Widget layout="bottom" hint={english ? "Draw the CEF and change the asymmetry to see how its projection changes." : "Dibuja la CEF y desplaza la asimetría para comprobar cómo cambia su proyección."}
     onReset={() => { setValues(quadratic()); setAsymmetry(0); setLocked(null); pen.current = null; }}
     controls={<>
-      <Slider label="Asimetría a" value={asymmetry} min={-0.9} max={0.9} step={0.05} onChange={setAsymmetry} format={(v) => num(v, 2)} />
-      <Button onClick={() => setValues(quadratic())}>CEF cuadrática</Button>
-      <Button onClick={() => setValues(wave())}>CEF ondulada</Button>
+      <Slider label={english ? "Asymmetry a" : "Asimetría a"} value={asymmetry} min={-0.9} max={0.9} step={0.05} onChange={setAsymmetry} format={(v) => num(v, 2)} />
+      <Button onClick={() => setValues(quadratic())}>{english ? 'Quadratic CEF' : 'CEF cuadrática'}</Button>
+      <Button onClick={() => setValues(wave())}>{english ? 'Wavy CEF' : 'CEF ondulada'}</Button>
     </>}
     readouts={<>
-      <Readout label="Intercepto α" value={num(projection.intercept, 4)} />
-      <Readout label="Pendiente β" value={num(projection.slope, 4)} />
-      <Readout label="Distancia cuadrática a CEF" value={num(projection.error, 5)} />
-      <Readout label="E[residuo]" value={num(projection.orthConstant, 6)} />
-      <Readout label="E[X · residuo]" value={num(projection.orthX, 6)} />
+      <Readout label={english ? "Intercept α" : "Intercepto α"} value={num(projection.intercept, 4)} />
+      <Readout label={english ? "Slope β" : "Pendiente β"} value={num(projection.slope, 4)} />
+      <Readout label={english ? "Squared distance to CEF" : "Distancia cuadrática a CEF"} value={num(projection.error, 5)} />
+      <Readout label={english ? "E[residual]" : "E[residuo]"} value={num(projection.orthConstant, 6)} />
+      <Readout label={english ? "E[X · residual]" : "E[X · residuo]"} value={num(projection.orthX, 6)} />
       <Readout label="E[X]" value={num(projection.ex, 3)} />
       <Readout label="Var(X)" value={num(projection.variance, 4)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Arrastra con el ratón o el dedo sobre el recuadro para dibujar una función. La curva poligonal representa g(x)=E[Y|X=x]; la recta minimiza su distancia cuadrática ponderada por la distribución de X.</p>
-    <Legend items={[{ label: 'CEF g(x)', color: 'var(--viz-1)', kind: 'line' }, { label: 'Proyección lineal', color: 'var(--viz-2)', kind: 'line' }]} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{english ? "Drag with a mouse or finger over the canvas to draw a function. The polyline represents g(x)=E[Y|X=x]; the line minimizes its squared distance weighted by the distribution of X." : <> Arrastra con el ratón o el dedo sobre el recuadro para dibujar una función. La curva poligonal representa g(x)=E[Y|X=x]; la recta minimiza su distancia cuadrática ponderada por la distribución de X.</>}</p>
+    <Legend items={[{ label: 'CEF g(x)', color: 'var(--viz-1)', kind: 'line' }, { label: english ? 'Linear projection' : 'Proyección lineal', color: 'var(--viz-2)', kind: 'line' }]} />
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Lienzo para dibujar una función de esperanza condicional" style={{ display: 'block', touchAction: 'none', cursor: 'crosshair', border: '1px solid var(--line)', borderRadius: '0.5rem' }} onPointerDown={drawStart} onPointerMove={drawMove} onPointerUp={drawEnd} onPointerCancel={drawEnd}>
+      <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={english ? "Canvas for drawing a conditional expectation function" : "Lienzo para dibujar una función de esperanza condicional"} style={{ display: 'block', touchAction: 'none', cursor: 'crosshair', border: '1px solid var(--line)', borderRadius: '0.5rem' }} onPointerDown={drawStart} onPointerMove={drawMove} onPointerUp={drawEnd} onPointerCancel={drawEnd}>
         <defs><clipPath id={clipId}><rect x={r2(left)} y={r2(top)} width={r2(right-left)} height={r2(bottom-top)} /></clipPath></defs>
         {[-1, 0, 1].map((y) => <g key={y}>
           <line x1={r2(left)} x2={r2(right)} y1={r2(sy(y))} y2={r2(sy(y))} stroke="var(--line)" />
@@ -109,9 +110,9 @@ export default function CefLinearProjection() {
         </g>
       </svg>
     </div>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Densidad fₐ(x)=(1+ax)/2 en [−1,1]. El control cambia su peso hacia un extremo sin alterar la CEF dibujada.</p>
-    <LineChart series={[{ name: 'Densidad de X', points: density, color: 'var(--viz-3)' }]} x={{ label: 'X', domain: [-1, 1] }} y={{ label: 'Densidad', domain: [0, 1] }} height={180} hover={false} endDots={false} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>α=E[g(X)]−βE[X] y β=Cov(X,g(X))/Var(X). La curva se integra por tramos con cuadratura de dos nodos, exacta para los polinomios que aparecen aquí. La función cuadrática del botón se aproxima mediante {N} puntos: sus cifras son las de esa poligonal.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El error indicado es E[(g(X)−α−βX)²], no el error total de predicción de Y si existe ruido condicional. La ortogonalidad con 1 y X caracteriza esta proyección; no implica que el residuo tenga esperanza condicional cero ni demuestra causalidad.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{english ? "Density fₐ(x)=(1+ax)/2 on [−1,1]. The control shifts weight toward one end without changing the drawn CEF." : <> Densidad fₐ(x)=(1+ax)/2 en [−1,1]. El control cambia su peso hacia un extremo sin alterar la CEF dibujada.</>}</p>
+    <LineChart series={[{ name: english ? 'Density of X' : 'Densidad de X', points: density, color: 'var(--viz-3)' }]} x={{ label: 'X', domain: [-1, 1] }} y={{ label: english ? 'Density' : 'Densidad', domain: [0, 1] }} height={180} hover={false} endDots={false} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{english ? <> α=E[g(X)]−βE[X] and β=Cov(X,g(X))/Var(X). The curve is integrated piecewise using two-node quadrature, exact for the polynomials here. The button’s quadratic function is approximated by {N} points: its figures correspond to that polyline.</> : <> α=E[g(X)]−βE[X] y β=Cov(X,g(X))/Var(X). La curva se integra por tramos con cuadratura de dos nodos, exacta para los polinomios que aparecen aquí. La función cuadrática del botón se aproxima mediante {N} puntos: sus cifras son las de esa poligonal.</>}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{english ? "The error shown is E[(g(X)−α−βX)²], not total Y prediction error when there is conditional noise. Orthogonality to 1 and X characterizes this projection; it does not imply zero conditional mean residual or prove causality." : <> El error indicado es E[(g(X)−α−βX)²], no el error total de predicción de Y si existe ruido condicional. La ortogonalidad con 1 y X caracteriza esta proyección; no implica que el residuo tenga esperanza condicional cero ni demuestra causalidad.</>}</p>
   </Widget>;
 }

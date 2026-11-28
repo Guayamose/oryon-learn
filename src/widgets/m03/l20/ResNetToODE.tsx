@@ -134,7 +134,8 @@ const proj = (x: number, y: number, a: number): Vec2 => [x * Math.cos(PHI) - y *
 const LIFT = 0.55;
 const liftRate = (x: number, y: number) => LIFT * Math.tanh(1.2 * (1 - x * x - y * y));
 
-export default function ResNetToODE() {
+export default function ResNetToODE({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('depth');
   const [li, setLi] = useState(5);
   const [field, setField] = useState<FieldKey>('push');
@@ -215,16 +216,17 @@ export default function ResNetToODE() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint={mode === 'depth' ? 'Sube el número de bloques $L$: cada capa es un paso de Euler y las trayectorias por capas se pegan a las curvas del campo.' : 'Reproduce el flujo y cambia de campo: el anillo siempre rodea al disco. Después añade una dimensión.'}
+      hint={mode === 'depth' ? (en ? 'Increase the number of blocks $L$: each layer is an Euler step and layer trajectories approach the field curves.' : 'Sube el número de bloques $L$: cada capa es un paso de Euler y las trayectorias por capas se pegan a las curvas del campo.') : (en ? 'Play the flow and change the field: the ring always surrounds the disk. Then add a dimension.' : 'Reproduce el flujo y cambia de campo: el anillo siempre rodea al disco. Después añade una dimensión.')}
       controls={
         <>
           <Segmented
-            label="Experimento"
+            label={en ? "Experiment" : "Experimento"}
             value={mode}
             options={[
-              { value: 'depth', label: 'Profundidad' },
-              { value: 'rings', label: 'Anillos' },
+              { value: 'depth', label: en ? 'Depth' : 'Profundidad' },
+              { value: 'rings', label: en ? 'Rings' : 'Anillos' },
             ]}
             onChange={(m) => {
               setMode(m);
@@ -233,12 +235,12 @@ export default function ResNetToODE() {
             }}
           />
           {mode === 'depth' ? (
-            <Slider label={`Bloques residuales $L = ${L}$`} value={li} min={0} max={LS.length - 1} step={1} onChange={(v) => setLi(Math.round(v))} format={() => `h = ${fixed(h, 3)}`} color={ROLE.u} />
+            <Slider label={`${en ? 'Residual blocks' : 'Bloques residuales'} $L = ${L}$`} value={li} min={0} max={LS.length - 1} step={1} onChange={(v) => setLi(Math.round(v))} format={() => `h = ${fixed(h, 3)}`} color={ROLE.u} />
           ) : (
             <>
-              {!aug && <Segmented label="Campo $f$ en el plano" value={field} options={(Object.keys(FIELDS) as FieldKey[]).map((key) => ({ value: key, label: FIELDS[key].label }))} onChange={(v) => { setField(v); stepper.setStep(FRAMES - 1); }} />}
-              <Toggle label="Añadir una dimensión (ANODE)" checked={aug} onChange={setAug} />
-              <Player stepper={stepper} label={() => `t = ${fixed(t, 1)}`} />
+              {!aug && <Segmented label={en ? "Field $f$ in the plane" : "Campo $f$ en el plano"} value={field} options={(Object.keys(FIELDS) as FieldKey[]).map((key) => ({ value: key, label: en ? ({ radial: 'Radial', push: 'Push the disk', twist: 'Twist' } as const)[key] : FIELDS[key].label }))} onChange={(v) => { setField(v); stepper.setStep(FRAMES - 1); }} />}
+              <Toggle label={en ? "Add a dimension (ANODE)" : "Añadir una dimensión (ANODE)"} checked={aug} onChange={setAug} />
+              <Player locale={locale} stepper={stepper} label={() => `t = ${fixed(t, 1)}`} />
             </>
           )}
         </>
@@ -246,26 +248,26 @@ export default function ResNetToODE() {
       readouts={
         mode === 'depth' ? (
           <>
-            <Readout label="Paso por bloque $h = T/L$" value={fixed(h, 4)} />
-            <Readout label="Error final máximo frente al flujo exacto" value={sci(err, 2)} emphasis />
-            <Readout label="$L \times$ error (casi constante: orden 1)" value={fixed(L * err, 3)} />
+            <Readout label={en ? "Step per block $h = T/L$" : "Paso por bloque $h = T/L$"} value={fixed(h, 4)} />
+            <Readout label={en ? "Maximum final error versus exact flow" : "Error final máximo frente al flujo exacto"} value={sci(err, 2)} emphasis />
+            <Readout label={en ? "$L \\times$ error (nearly constant: order 1)" : "$L \\times$ error (casi constante: orden 1)"} value={fixed(L * err, 3)} />
             <Callout tone="info">
-              <RichText text={`Un bloque residual es un paso de Euler: $\\vb{z}_{\\ell+1} = \\vb{z}_\\ell + h\\,f(\\vb{z}_\\ell)$. Con $L = ${L}$ bloques, ${L === 1 ? 'la red da un único salto' : `la red recorre ${L} segmentos`}.`} />
+              <RichText text={en ? `A residual block is an Euler step: $\\vb{z}_{\\ell+1} = \\vb{z}_\\ell + h\\,f(\\vb{z}_\\ell)$. With $L = ${L}$ blocks, ${L === 1 ? 'the network takes one jump' : `the network traverses ${L} segments`}.` : `Un bloque residual es un paso de Euler: $\\vb{z}_{\\ell+1} = \\vb{z}_\\ell + h\\,f(\\vb{z}_\\ell)$. Con $L = ${L}$ bloques, ${L === 1 ? 'la red da un único salto' : `la red recorre ${L} segmentos`}.`} />
             </Callout>
           </>
         ) : (
           <>
-            <Readout label="Tiempo $t$" value={fixed(t, 2)} />
-            {!aug && <Readout label="Vueltas del borde del anillo alrededor del disco" value={String(wind)} emphasis />}
-            <Readout label={aug ? 'Margen lineal en $\\R^3$' : 'Margen lineal en $\\R^2$'} value={margin > 0 ? fixed(margin, 3) : 'no separables'} emphasis={aug} />
+            <Readout label={en ? "Time $t$" : "Tiempo $t$"} value={fixed(t, 2)} />
+            {!aug && <Readout label={en ? "Turns of the ring boundary around the disk" : "Vueltas del borde del anillo alrededor del disco"} value={String(wind)} emphasis />}
+            <Readout label={aug ? (en ? 'Linear margin in $\\R^3$' : 'Margen lineal en $\\R^3$') : (en ? 'Linear margin in $\\R^2$' : 'Margen lineal en $\\R^2$')} value={margin > 0 ? fixed(margin, 3) : (en ? 'not separable' : 'no separables')} emphasis={aug} />
             <Callout tone={aug ? (margin > 0 ? 'good' : 'info') : 'warn'}>
               <RichText
                 text={
                   aug
                     ? margin > 0
-                      ? 'Con una coordenada más, el flujo levanta el disco por encima del plano $a = 0$ y baja el anillo: ahora un plano los separa.'
-                      : 'El flujo en $\\R^3$ va separando las alturas; aún no hay plano que los divida.'
-                    : 'El flujo de una EDO es un homeomorfismo: el borde del anillo es siempre una curva cerrada que rodea al disco. Ninguna recta puede separarlos, para ningún campo.'
+                      ? (en ? 'With one extra coordinate, the flow lifts the disk above the $a = 0$ plane and lowers the ring: a plane now separates them.' : 'Con una coordenada más, el flujo levanta el disco por encima del plano $a = 0$ y baja el anillo: ahora un plano los separa.')
+                      : (en ? 'The flow in $\\R^3$ separates their heights; no plane divides them yet.' : 'El flujo en $\\R^3$ va separando las alturas; aún no hay plano que los divida.')
+                    : (en ? 'An ODE flow is a homeomorphism: the ring boundary is always a closed curve surrounding the disk. No line can separate them for any field.' : 'El flujo de una EDO es un homeomorfismo: el borde del anillo es siempre una curva cerrada que rodea al disco. Ninguna recta puede separarlos, para ningún campo.')
                 }
               />
             </Callout>
@@ -276,7 +278,7 @@ export default function ResNetToODE() {
       {mode === 'depth' ? (
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'center' }}>
           <div style={{ minWidth: 0 }}>
-            <Plot x={[-2.5, 2.8]} y={[-2.3, 2.9]} height={narrow ? 330 : 400} grid={false} ticks={false} ariaLabel="Trayectorias por capas de una ResNet y curvas integrales del campo">
+            <Plot x={[-2.5, 2.8]} y={[-2.3, 2.9]} height={narrow ? 330 : 400} grid={false} ticks={false} ariaLabel={en ? "ResNet layer trajectories and integral curves of the field" : "Trayectorias por capas de una ResNet y curvas integrales del campo"}>
               <VectorField f={(p) => fDepth(p, 0)} step={0.5} scale={0.28} color="var(--viz-grid)" />
               {exact.map((p, i) => (
                 <Curve key={`e${i}`} points={p} color="var(--ink-3)" width={1.5} />
@@ -299,8 +301,8 @@ export default function ResNetToODE() {
             </Plot>
             <Legend
               items={[
-                { label: `ResNet: salidas de los ${L} bloques`, color: ROLE.u, kind: 'line' },
-                { label: 'curva integral exacta y su punto final', color: 'var(--ink-3)', kind: 'line' },
+                { label: en ? `ResNet: outputs of ${L} blocks` : `ResNet: salidas de los ${L} bloques`, color: ROLE.u, kind: 'line' },
+                { label: en ? 'exact integral curve and endpoint' : 'curva integral exacta y su punto final', color: 'var(--ink-3)', kind: 'line' },
               ]}
             />
           </div>
@@ -309,17 +311,17 @@ export default function ResNetToODE() {
               height={narrow ? 210 : 260}
               marker={L}
               series={[
-                { name: 'error final máximo', points: errCurve, color: ROLE.u },
-                { name: 'pendiente −1 (referencia)', points: LS.map((Lv) => [Lv, (errCurve[3][1] * 4) / Lv] as [number, number]), color: 'var(--ink-2)', dashed: true },
+                { name: en ? 'maximum final error' : 'error final máximo', points: errCurve, color: ROLE.u },
+                { name: en ? 'slope −1 (reference)' : 'pendiente −1 (referencia)', points: LS.map((Lv) => [Lv, (errCurve[3][1] * 4) / Lv] as [number, number]), color: 'var(--ink-2)', dashed: true },
               ]}
-              x={{ label: 'bloques L', log: true, domain: [1, 64] }}
+              x={{ label: en ? 'blocks L' : 'bloques L', log: true, domain: [1, 64] }}
               y={{ label: 'error', log: true }}
             />
           </div>
         </div>
       ) : !aug ? (
         <div>
-          <Plot x={[-R, R + 0.6]} y={[-R, R]} height={narrow ? 340 : 420} grid={false} ticks={false} ariaLabel="Disco y anillo transportados por el flujo">
+          <Plot x={[-R, R + 0.6]} y={[-R, R]} height={narrow ? 340 : 420} grid={false} ticks={false} ariaLabel={en ? "Disk and ring transported by the flow" : "Disco y anillo transportados por el flujo"}>
             <VectorField f={(p) => FIELDS[field].f(p, 0)} step={0.5} scale={0.22} color="var(--viz-grid)" normalize />
             <Curve points={flows.bOut[k]} color={cB} width={1.25} opacity={0.6} dashed />
             <Curve points={flows.bIn[k]} color={cB} width={2.25} />
@@ -329,14 +331,14 @@ export default function ResNetToODE() {
           </Plot>
           <Legend
             items={[
-              { label: 'disco (clase A) y su borde', color: cA, kind: 'dot' },
-              { label: 'anillo (clase B) y su borde interior', color: cB, kind: 'dot' },
+              { label: en ? 'disk (class A) and boundary' : 'disco (clase A) y su borde', color: cA, kind: 'dot' },
+              { label: en ? 'ring (class B) and inner boundary' : 'anillo (clase B) y su borde interior', color: cB, kind: 'dot' },
             ]}
           />
         </div>
       ) : (
         <div>
-          <Plot x={[-3, 3]} y={[-2.3, 2.6]} height={narrow ? 340 : 420} grid={false} axes={false} ticks={false} ariaLabel="Disco y anillo en tres dimensiones tras el flujo aumentado">
+          <Plot x={[-3, 3]} y={[-2.3, 2.6]} height={narrow ? 340 : 420} grid={false} axes={false} ticks={false} ariaLabel={en ? "Disk and ring in three dimensions after augmented flow" : "Disco y anillo en tres dimensiones tras el flujo aumentado"}>
             <Polygon points={[proj(-2.2, -2.2, 0), proj(2.2, -2.2, 0), proj(2.2, 2.2, 0), proj(-2.2, 2.2, 0)]} fill={margin > 0 ? 'var(--viz-3)' : 'var(--ink-3)'} fillOpacity={margin > 0 ? 0.16 : 0.08} stroke={margin > 0 ? 'var(--viz-3)' : 'var(--ink-3)'} width={1.25} />
             <Segment from={proj(0, 0, 0)} to={proj(0, 0, 2.2)} color="var(--viz-axis)" width={1.25} />
             {ring3.map((p, i) => (
@@ -356,9 +358,9 @@ export default function ResNetToODE() {
           </Plot>
           <Legend
             items={[
-              { label: 'disco: $a\' = 0.55\\tanh(1.2\\,(1 - r^2)) > 0$', color: cA, kind: 'dot' },
-              { label: 'anillo: $a\' < 0$', color: cB, kind: 'dot' },
-              { label: margin > 0 ? 'plano a = 0: separa las clases' : 'plano a = 0: aún no separa', color: margin > 0 ? 'var(--viz-3)' : 'var(--ink-3)', kind: 'area' },
+              { label: en ? 'disk: $a\' = 0.55\\tanh(1.2\\,(1 - r^2)) > 0$' : 'disco: $a\' = 0.55\\tanh(1.2\\,(1 - r^2)) > 0$', color: cA, kind: 'dot' },
+              { label: en ? 'ring: $a\' < 0$' : 'anillo: $a\' < 0$', color: cB, kind: 'dot' },
+              { label: margin > 0 ? (en ? 'plane a = 0: separates classes' : 'plano a = 0: separa las clases') : (en ? 'plane a = 0: does not yet separate' : 'plano a = 0: aún no separa'), color: margin > 0 ? 'var(--viz-3)' : 'var(--ink-3)', kind: 'area' },
             ]}
           />
         </div>

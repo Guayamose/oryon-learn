@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Toggle, Button, Readout, Callout, RichText, Legend, Player, useWidth, r2, rng } from '@/widgets/kit';
 import { matchingFrames, type Bip, type MatchFrame } from './lib';
 import { useStepperAt } from './hooks';
@@ -48,8 +49,17 @@ function randomBip(seed: number): Bip {
 
 const setText = (a: number[], f: (i: number) => string) => (a.length ? `\\{${a.map(f).join(', ')}\\}` : '\\varnothing');
 
-function describe(fr: MatchFrame, g: Bip, size: number): string {
+function describe(fr: MatchFrame, g: Bip, size: number, en: boolean): string {
   const pathStr = fr.path.map((v, i) => (i % 2 === 0 ? XL(v) : YL(v))).join(' - ');
+  if (en) {
+    switch (fr.phase) {
+      case 'inicio': return 'Empty matching. Each free candidate, in order, searches for an alternating path (outside $M$, inside $M$, outside...) ending at a free position.';
+      case 'camino': return fr.path.length === 2 ? `${XL(fr.root)} has a free position adjacent: the augmenting path ${pathStr} has one edge.` : `From ${XL(fr.root)}, the search (purple) finds augmenting path ${pathStr}: it alternates edges outside and inside $M$ and both endpoints are free.`;
+      case 'aumento': return `Invert the path: edges outside $M$ enter and those inside leave. Nobody loses a position and $|M| = ${size}$.`;
+      case 'bloqueo': return `There is no augmenting path from ${XL(fr.root)}. The reached candidates $S = ${setText(fr.S, XL)}$ only know positions $N(S) = ${setText(fr.NS, YL)}$, all occupied by $S$: $|N(S)| = ${fr.NS.length} < ${fr.S.length} = |S|$.`;
+      case 'final': return size === g.nx ? `Maximum matching with $|M| = ${size} = |X|$: every candidate has a position. The matching $M$ certifies yes.` : `Maximum: $|M| = ${size} < ${g.nx} = |X|$. A no certificate: $S = ${setText(fr.S, XL)}$ has ${fr.S.length} candidates and only ${fr.NS.length} positions in $N(S)$. Its deficit, ${fr.S.length - fr.NS.length}, is exactly what $M$ lacks.`;
+    }
+  }
   switch (fr.phase) {
     case 'inicio':
       return 'Emparejamiento vacío. Cada candidato libre, por orden, busca un camino alternante (fuera de $M$, dentro de $M$, fuera...) que acabe en un puesto libre.';
@@ -69,7 +79,8 @@ function describe(fr: MatchFrame, g: Bip, size: number): string {
   return '';
 }
 
-export default function HallViolator() {
+export default function HallViolator({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey | 'custom'>('cadena');
   const [g, setG] = useState<Bip>(PRESETS.cadena.g);
   const [seed, setSeed] = useState(3);
@@ -136,7 +147,8 @@ export default function HallViolator() {
 
   return (
     <Widget
-      hint="Pulsa un candidato y después un puesto para poner o quitar esa arista. Reproduce la búsqueda paso a paso."
+      locale={locale}
+      hint={en ? 'Select a candidate and then a position to add or remove that edge. Play the search step by step.' : 'Pulsa un candidato y después un puesto para poner o quitar esa arista. Reproduce la búsqueda paso a paso.'}
       onReset={() => {
         setPreset('cadena');
         setShowCover(false);
@@ -145,7 +157,7 @@ export default function HallViolator() {
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={preset}
             onChange={(p) => {
               if (p === 'custom') return;
@@ -154,9 +166,9 @@ export default function HallViolator() {
               else load(PRESETS[p].g, p === 'cadena' ? false : true);
             }}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Personalizado' }] : []),
-              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'aleatorio'>[]).map((k) => ({ value: k as PresetKey | 'custom', label: PRESETS[k].label })),
-              { value: 'aleatorio', label: 'Aleatorio' },
+              ...(preset === 'custom' ? [{ value: 'custom' as const, label: en ? 'Custom' : 'Personalizado' }] : []),
+              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'aleatorio'>[]).map((k) => ({ value: k as PresetKey | 'custom', label: en ? ({ cadena: 'Everyone is reassigned', cuello: 'Bottleneck', pocos: 'Six candidates for five positions', blanco: 'Blank' } as const)[k] : PRESETS[k].label })),
+              { value: 'aleatorio', label: en ? 'Random' : 'Aleatorio' },
             ]}
           />
           {preset === 'aleatorio' && (
@@ -166,42 +178,42 @@ export default function HallViolator() {
                 load(randomBip(seed + 1));
               }}
             >
-              Otro grafo aleatorio
+              {en ? 'Another random graph' : 'Otro grafo aleatorio'}
             </Button>
           )}
-          <Toggle label="Cubrimiento de König (al final)" checked={showCover} onChange={setShowCover} color={COVER} />
+          <Toggle label={en ? 'König cover (at the end)' : 'Cubrimiento de König (al final)'} checked={showCover} onChange={setShowCover} color={COVER} />
         </>
       }
       readouts={
         <>
-          <Readout label="$|M|$, tamaño del emparejamiento" value={`${size} de ${g.nx}`} emphasis color={MATCH} />
-          {showS && <Readout label="$|S|$ frente a $|N(S)|$" value={`${fr.S.length} > ${fr.NS.length}`} color={SCOL} />}
-          {final && <Readout label="Cubrimiento de König, $|C|$" value={String(fr.coverX.length + fr.coverY.length)} color={COVER} />}
+          <Readout label={en ? '$|M|$, matching size' : '$|M|$, tamaño del emparejamiento'} value={`${size} ${en ? 'of' : 'de'} ${g.nx}`} emphasis color={MATCH} />
+          {showS && <Readout label={en ? '$|S|$ versus $|N(S)|$' : '$|S|$ frente a $|N(S)|$'} value={`${fr.S.length} > ${fr.NS.length}`} color={SCOL} />}
+          {final && <Readout label={en ? 'König cover, $|C|$' : 'Cubrimiento de König, $|C|$'} value={String(fr.coverX.length + fr.coverY.length)} color={COVER} />}
           {final && size === g.nx && (
             <Callout tone="good">
-              <RichText text="$M$ satura $X$: la condición de Hall se cumple y el emparejamiento lo demuestra." />
+              <RichText text={en ? '$M$ saturates $X$: Hall’s condition holds, as the matching demonstrates.' : '$M$ satura $X$: la condición de Hall se cumple y el emparejamiento lo demuestra.'} />
             </Callout>
           )}
           {final && size < g.nx && (
             <Callout tone="warn">
-              <RichText text={`Ningún emparejamiento satura $X$: lo impide $S$, que cualquiera puede comprobar mirando solo sus aristas.`} />
+              <RichText text={en ? 'No matching saturates $X$: $S$ prevents it, which anyone can check by inspecting its edges.' : 'Ningún emparejamiento satura $X$: lo impide $S$, que cualquiera puede comprobar mirando solo sus aristas.'} />
             </Callout>
           )}
           {final && cover && (
             <Callout tone="info">
-              <RichText text={`Las ${fr.coverX.length + fr.coverY.length} marcas verdes tocan todas las aristas, y cada arista de $M$ necesita una marca propia: no cabe un emparejamiento mayor que ${size}.`} />
+              <RichText text={en ? `The ${fr.coverX.length + fr.coverY.length} green marks touch every edge, and each edge in $M$ needs its own mark: no matching larger than ${size} exists.` : `Las ${fr.coverX.length + fr.coverY.length} marcas verdes tocan todas las aristas, y cada arista de $M$ necesita una marca propia: no cabe un emparejamiento mayor que ${size}.`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Grafo bipartito de candidatos y puestos" style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Bipartite graph of candidates and positions' : 'Grafo bipartito de candidatos y puestos'} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
           <text x={xX} y={16} textAnchor="middle" style={{ font: '600 12px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Candidatos X
+            {en ? 'Candidates X' : 'Candidatos X'}
           </text>
           <text x={xY} y={16} textAnchor="middle" style={{ font: '600 12px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Puestos Y
+            {en ? 'Positions Y' : 'Puestos Y'}
           </text>
           {/* aristas: base, árbol de búsqueda, conjunto violador, emparejamiento y camino */}
           {edges.map(([x, y]) => {
@@ -238,7 +250,7 @@ export default function HallViolator() {
             const isSel = sel === x;
             const reached = reachX.has(x) && !final;
             return (
-              <g key={`x${x}`} onClick={() => setSel(sel === x ? null : x)} style={{ cursor: 'pointer' }} role="button" aria-label={`candidato ${XL(x)}`}>
+              <g key={`x${x}`} onClick={() => setSel(sel === x ? null : x)} style={{ cursor: 'pointer' }} role="button" aria-label={`${en ? 'candidate' : 'candidato'} ${XL(x)}`}>
                 <circle cx={cx} cy={cy} r={20} fill="transparent" />
                 {cover && coverX.has(x) && <circle cx={cx} cy={cy} r={20} fill="none" stroke={COVER} strokeWidth={4} />}
                 {isSel && <circle cx={cx} cy={cy} r={20} fill="none" stroke="var(--accent)" strokeWidth={2} strokeDasharray="4 3" />}
@@ -271,7 +283,7 @@ export default function HallViolator() {
                 }}
                 style={{ cursor: sel !== null ? 'pointer' : 'default' }}
                 role="button"
-                aria-label={`puesto ${YL(y)}`}
+                aria-label={`${en ? 'position' : 'puesto'} ${YL(y)}`}
               >
                 <rect x={cx - 20} y={cy - 20} width={40} height={40} fill="transparent" />
                 {cover && coverY.has(y) && <rect x={cx - 19} y={cy - 19} width={38} height={38} rx={9} fill="none" stroke={COVER} strokeWidth={4} />}
@@ -293,20 +305,20 @@ export default function HallViolator() {
           })}
         </svg>
         <div style={{ width: '100%', minWidth: 0, minHeight: '4.6em', padding: '0.35rem 0.25rem 0.2rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', lineHeight: 1.45 }}>
-          <RichText text={sel !== null && fr.phase === 'final' && !g.adj[sel].length ? `${XL(sel)} no tiene aristas: pulsa un puesto para añadir una.` : describe(fr, g, size)} />
+          <RichText text={sel !== null && fr.phase === 'final' && !g.adj[sel].length ? (en ? `${XL(sel)} has no edges: select a position to add one.` : `${XL(sel)} no tiene aristas: pulsa un puesto para añadir una.`) : describe(fr, g, size, en)} />
         </div>
         <div style={{ width: '100%', minWidth: 0 }}>
-          <Player stepper={stepper} label={(s) => `${s + 1} / ${frames.length}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${s + 1} / ${frames.length}`} />
         </div>
       </div>
       <Legend
         items={[
-          { label: 'emparejamiento $M$', color: MATCH, kind: 'line' },
-          { label: 'camino aumentante', color: PATH, kind: 'line' },
-          { label: 'búsqueda alternante', color: TREE, kind: 'dash' },
-          { label: '$S$ y sus aristas', color: SCOL, kind: 'dot' },
+          { label: en ? 'matching $M$' : 'emparejamiento $M$', color: MATCH, kind: 'line' },
+          { label: en ? 'augmenting path' : 'camino aumentante', color: PATH, kind: 'line' },
+          { label: en ? 'alternating search' : 'búsqueda alternante', color: TREE, kind: 'dash' },
+          { label: en ? '$S$ and its edges' : '$S$ y sus aristas', color: SCOL, kind: 'dot' },
           { label: '$N(S)$', color: NCOL, kind: 'dot' },
-          ...(showCover ? [{ label: 'cubrimiento de König', color: COVER, kind: 'dot' as const }] : []),
+          ...(showCover ? [{ label: en ? 'König cover' : 'cubrimiento de König', color: COVER, kind: 'dot' as const }] : []),
         ]}
       />
     </Widget>

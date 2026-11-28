@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useRef, useState, type PointerEvent } from 'react';
 import { Button, Readout, Segmented, Toggle, Widget, num, r2, useWidth, type Vec2 } from '@/widgets/kit';
 
@@ -51,7 +53,8 @@ function Labels({ values, dimension, level }: { values: number[]; dimension: num
 }
 
 /** Dibuja una poligonal y explora su firma, su orientación y un canal temporal. */
-export default function SignatureLevels() {
+export default function SignatureLevels({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [points, setPoints] = useState<Vec2[]>(TRIANGLE);
   const [includeTime, setIncludeTime] = useState(false);
   const [timing, setTiming] = useState<Timing>('segmentos');
@@ -84,26 +87,26 @@ export default function SignatureLevels() {
   const d = signature.dimension;
   const area = (signature.two[1] - signature.two[d]) / 2;
   const display = points.map(([x, y]) => `${px(x)},${py(y)}`).join(' ');
-  return <Widget layout="bottom" hint="Dibuja una trayectoria o elige un ejemplo, inviértela y añade el tiempo para comparar sus firmas."
+  return <Widget locale={locale} layout="bottom" hint={tr("Dibuja una trayectoria o elige un ejemplo, inviértela y añade el tiempo para comparar sus firmas.")}
     onReset={() => { setPoints(TRIANGLE); setIncludeTime(false); setTiming('segmentos'); }}
     controls={<>
-      <Button onClick={() => setPoints(TRIANGLE)}>Triángulo</Button>
-      <Button onClick={() => setPoints(ZIGZAG)}>Zigzag</Button>
-      <Button onClick={() => setPoints((old) => [...old].reverse())}>Invertir recorrido</Button>
-      <Toggle label="Añadir tiempo como tercer canal" checked={includeTime} onChange={setIncludeTime} />
-      <Segmented label="Ritmo entre puntos" value={timing} onChange={setTiming} options={[
-        { value: 'segmentos', label: 'Tiempo uniforme' }, { value: 'longitud', label: 'Velocidad uniforme' },
+      <Button onClick={() => setPoints(TRIANGLE)}>{""}{tr("Triángulo")}{""}</Button>
+      <Button onClick={() => setPoints(ZIGZAG)}>{""}{tr("Zigzag")}{""}</Button>
+      <Button onClick={() => setPoints((old) => [...old].reverse())}>{""}{tr("Invertir recorrido")}{""}</Button>
+      <Toggle label={tr("Añadir tiempo como tercer canal")} checked={includeTime} onChange={setIncludeTime} />
+      <Segmented label={tr("Ritmo entre puntos")} value={timing} onChange={setTiming} options={[
+        { value: 'segmentos', label: tr("Tiempo uniforme") }, { value: 'longitud', label: tr("Velocidad uniforme") },
       ]} />
     </>}
     readouts={<>
-      <Readout label="Puntos dibujados" value={String(points.length)} />
-      <Readout label="Dimensión del camino" value={String(d)} />
-      <Readout label="Área orientada" value={num(area, 4)} />
-      <Readout label="Coordenadas de niveles 1 a 3" value={String(d + d*d + d*d*d)} />
+      <Readout label={tr("Puntos dibujados")} value={String(points.length)} />
+      <Readout label={tr("Dimensión del camino")} value={String(d)} />
+      <Readout label={tr("Área orientada")} value={num(area, 4)} />
+      <Readout label={tr("Coordenadas de niveles 1 a 3")} value={String(d + d*d + d*d*d)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Arrastra el ratón o el dedo en el recuadro para dibujar una nueva poligonal. Los botones ofrecen dos ejemplos y permiten invertir su orden; el punto inicial es el círculo y el final es el cuadrado.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Arrastra el ratón o el dedo en el recuadro para dibujar una nueva poligonal. Los botones ofrecen dos ejemplos y permiten invertir su orden; el punto inicial es el círculo y el final es el cuadrado.")}{""}</p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width="100%" height={h} viewBox={`0 0 ${width} ${h}`} role="img" aria-label="Lienzo de dibujo de una trayectoria bidimensional" style={{ display: 'block', touchAction: 'none', cursor: 'crosshair', border: '1px solid var(--line)', borderRadius: '0.5rem' }} onPointerDown={drawStart} onPointerMove={drawMove} onPointerUp={drawEnd} onPointerCancel={drawEnd}>
+      <svg width="100%" height={h} viewBox={`0 0 ${width} ${h}`} role="img" aria-label={tr("Lienzo de dibujo de una trayectoria bidimensional")} style={{ display: 'block', touchAction: 'none', cursor: 'crosshair', border: '1px solid var(--line)', borderRadius: '0.5rem' }} onPointerDown={drawStart} onPointerMove={drawMove} onPointerUp={drawEnd} onPointerCancel={drawEnd}>
         <line x1={px(-1)} x2={px(1)} y1={py(0)} y2={py(0)} stroke="var(--viz-axis)" strokeWidth="1" />
         <line x1={px(0)} x2={px(0)} y1={py(-1)} y2={py(1)} stroke="var(--viz-axis)" strokeWidth="1" />
         {points.length >= 3 && <polygon points={display} fill="var(--viz-2)" fillOpacity="0.16" />}
@@ -113,14 +116,14 @@ export default function SignatureLevels() {
         {points.length > 1 && <rect x={r2(px(points[points.length-1][0]) - 3)} y={r2(py(points[points.length-1][1]) - 3)} width="6" height="6" fill="var(--viz-2)" />}
       </svg>
     </div>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El sombreado cierra el trazo con la cuerda discontinua. El área orientada es (S(xy)−S(yx))/2: cambia de signo al invertir el recorrido. En cruces propios las regiones contribuyen con signos y pueden cancelarse; el relleno muestra la forma, no su área absoluta.</p>
-    <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 600 }}>Nivel 1: incremento</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El sombreado cierra el trazo con la cuerda discontinua. El área orientada es (S(xy)−S(yx))/2: cambia de signo al invertir el recorrido. En cruces propios las regiones contribuyen con signos y pueden cancelarse; el relleno muestra la forma, no su área absoluta.")}{""}</p>
+    <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 600 }}>{""}{tr("Nivel 1: incremento")}{""}</p>
     <Labels values={signature.one} dimension={d} level={1} />
-    <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 600 }}>Nivel 2: pares ordenados</p>
+    <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 600 }}>{""}{tr("Nivel 2: pares ordenados")}{""}</p>
     <Labels values={signature.two} dimension={d} level={2} />
-    <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 600 }}>Nivel 3: ternas ordenadas</p>
+    <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 600 }}>{""}{tr("Nivel 3: ternas ordenadas")}{""}</p>
     <Labels values={signature.three} dimension={d} level={3} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La firma espacial no cambia si recorres la misma poligonal con otra velocidad. Con el canal temporal, cambiar el ritmo modifica el camino aumentado (x,y,t), y sus componentes mixtas sí pueden cambiar. Al invertir con tiempo activado se invierte el trazo espacial, pero el reloj sigue avanzando de 0 a 1.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La firma se calcula por la identidad de Chen con las integrales iteradas exactas de cada segmento, hasta nivel 3. Se conservan como máximo {LIMIT} puntos del trazo: es una representación finita y depende de la poligonal capturada, no de lo que pudo ocurrir entre puntos.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La firma espacial no cambia si recorres la misma poligonal con otra velocidad. Con el canal temporal, cambiar el ritmo modifica el camino aumentado (x,y,t), y sus componentes mixtas sí pueden cambiar. Al invertir con tiempo activado se invierte el trazo espacial, pero el reloj sigue avanzando de 0 a 1.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La firma se calcula por la identidad de Chen con las integrales iteradas exactas de cada segmento, hasta nivel 3. Se conservan como máximo")}{" "}{LIMIT} {""}{tr("puntos del trazo: es una representación finita y depende de la poligonal capturada, no de lo que pudo ocurrir entre puntos.")}{""}</p>
   </Widget>;
 }

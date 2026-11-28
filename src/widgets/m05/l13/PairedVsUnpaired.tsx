@@ -70,7 +70,8 @@ function analyse(x: Float64Array, y: Float64Array) {
 
 const evid = (p: number) => Math.min(8, -Math.log10(Math.max(p, 1e-12)));
 
-export default function PairedVsUnpaired() {
+export default function PairedVsUnpaired({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rho, setRho] = useState(0.8);
   const [delta, setDelta] = useState(5);
@@ -145,36 +146,36 @@ export default function PairedVsUnpaired() {
   const sigUnp = cur.pUnp < 0.05;
   const message =
     sigPair && !sigUnp
-      ? `Los mismos datos: no significativos como grupos independientes ($p = ${pText(cur.pUnp)}$) y significativos como pares ($p = ${pText(cur.pPair)}$). La diferencia entre las dos conclusiones es solo el modelo: el pareado conoce que cada sujeto se compara consigo mismo.`
+      ? (en ? `The same data: not significant as independent groups ($p = ${pText(cur.pUnp)}$) and significant as pairs ($p = ${pText(cur.pPair)}$). The only difference is the model: the paired test knows each subject is compared with themselves.` : `Los mismos datos: no significativos como grupos independientes ($p = ${pText(cur.pUnp)}$) y significativos como pares ($p = ${pText(cur.pPair)}$). La diferencia entre las dos conclusiones es solo el modelo: el pareado conoce que cada sujeto se compara consigo mismo.`)
       : sigPair && sigUnp
-        ? `Los dos tests rechazan, pero el pareado lo hace con ${f2(evid(cur.pPair) - evid(cur.pUnp), 1)} órdenes de magnitud más de evidencia. Baja $\\rho$ y observa cómo se acercan.`
+        ? (en ? `Both tests reject, but the paired test does so with ${f2(evid(cur.pPair) - evid(cur.pUnp), 1)} more orders of magnitude of evidence. Lower $\\rho$ and watch them converge.` : `Los dos tests rechazan, pero el pareado lo hace con ${f2(evid(cur.pPair) - evid(cur.pUnp), 1)} órdenes de magnitud más de evidencia. Baja $\\rho$ y observa cómo se acercan.`)
         : rho < 0.15
-          ? `Con $\\rho \\approx 0$ el emparejamiento no aporta nada: los dos errores estándar coinciden. Emparejar no cuesta apenas nada, pero tampoco ayuda si las medidas no están correlacionadas.`
-          : `Ninguno de los dos llega a significación con este efecto y este $n$. Sube $\\delta$ o $n$ y ve cuál cruza antes el umbral.`;
+          ? (en ? `With $\\rho \\approx 0$ pairing adds nothing: the two standard errors agree. Pairing costs little, but does not help when measurements are uncorrelated.` : `Con $\\rho \\approx 0$ el emparejamiento no aporta nada: los dos errores estándar coinciden. Emparejar no cuesta apenas nada, pero tampoco ayuda si las medidas no están correlacionadas.`)
+          : (en ? `Neither test reaches significance at this effect and $n$. Increase $\\delta$ or $n$ and see which crosses the threshold first.` : `Ninguno de los dos llega a significación con este efecto y este $n$. Sube $\\delta$ o $n$ y ve cuál cruza antes el umbral.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube la correlación intrasujeto $\rho$: los segmentos se vuelven casi paralelos, el error estándar pareado se desploma y el valor p cae varios órdenes de magnitud, mientras el no pareado casi no se mueve."
+      hint={en ? "Increase within-subject correlation $\\rho$: the segments become almost parallel, the paired standard error drops and the p value falls several orders of magnitude, while the unpaired value barely moves." : "Sube la correlación intrasujeto $\\rho$: los segmentos se vuelven casi paralelos, el error estándar pareado se desploma y el valor p cae varios órdenes de magnitud, mientras el no pareado casi no se mueve."}
       controls={
         <>
-          <Slider label="Correlación intrasujeto $\rho$" value={rho} min={0} max={0.985} step={0.005} onChange={setRho} format={(v) => f2(v, 2)} color={C_PAIR} />
-          <Slider label="Efecto $\delta$ (puntos)" value={delta} min={0} max={15} step={0.5} onChange={setDelta} format={(v) => f2(v, 1)} />
-          <Slider label="Sujetos $n$" value={n} min={6} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Toggle label="Unir cada sujeto con un segmento" checked={segs} onChange={setSegs} />
+          <Slider label={en ? "Within-subject correlation $\\rho$" : "Correlación intrasujeto $\\rho$"} value={rho} min={0} max={0.985} step={0.005} onChange={setRho} format={(v) => f2(v, 2)} color={C_PAIR} />
+          <Slider label={en ? "Effect $\\delta$ (points)" : "Efecto $\\delta$ (puntos)"} value={delta} min={0} max={15} step={0.5} onChange={setDelta} format={(v) => f2(v, 1)} />
+          <Slider label={en ? "Subjects $n$" : "Sujetos $n$"} value={n} min={6} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Toggle label={en ? "Connect each subject with a segment" : "Unir cada sujeto con un segmento"} checked={segs} onChange={setSegs} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Diferencia media $\bar d$" value={f2(cur.dbar, 2)} />
-          <Readout label="Correlación muestral $r$ (antes, después)" value={f2(cur.r, 2)} />
-          <Readout label="Error estándar no pareado | pareado" value={`${f2(cur.seUnp, 2)} | ${f2(cur.sePair, 2)} (×${f2(ratio, 1)})`} />
-          <Readout label="Valor p no pareado" value={pText(cur.pUnp)} emphasis color={C_UNP} />
-          <Readout label="Valor p pareado" value={pText(cur.pPair)} emphasis color={C_PAIR} />
+          <Readout label={en ? "Mean difference $\\bar d$" : "Diferencia media $\\bar d$"} value={f2(cur.dbar, 2)} />
+          <Readout label={en ? "Sample correlation $r$ (before, after)" : "Correlación muestral $r$ (antes, después)"} value={f2(cur.r, 2)} />
+          <Readout label={en ? "Unpaired | paired standard error" : "Error estándar no pareado | pareado"} value={`${f2(cur.seUnp, 2)} | ${f2(cur.sePair, 2)} (×${f2(ratio, 1)})`} />
+          <Readout label={en ? "Unpaired p value" : "Valor p no pareado"} value={pText(cur.pUnp)} emphasis color={C_UNP} />
+          <Readout label={en ? "Paired p value" : "Valor p pareado"} value={pText(cur.pPair)} emphasis color={C_PAIR} />
           <Callout tone={sigPair && !sigUnp ? 'warn' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -184,10 +185,10 @@ export default function PairedVsUnpaired() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`${n} sujetos medidos antes y después (cada segmento es un sujeto)`} />
+            <RichText text={en ? `${n} subjects measured before and after (each segment is a subject)` : `${n} sujetos medidos antes y después (cada segmento es un sujeto)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={[{ v: 0, label: 'antes' }, { v: 1, label: 'después' }]} yTicks={yTicksA} yLabel="puntuación" ariaLabel="Medidas de cada sujeto antes y después, unidas por segmentos">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={[{ v: 0, label: en ? 'before' : 'antes' }, { v: 1, label: en ? 'after' : 'después' }]} yTicks={yTicksA} yLabel={en ? "score" : "puntuación"} ariaLabel={en ? "Each subject's measurements before and after, connected by segments" : "Medidas de cada sujeto antes y después, unidas por segmentos"}>
               {segs &&
                 Array.from({ length: n }, (_, i) => (
                   <line key={`s${i}`} x1={sxA(0)} y1={syA(cur.x[i])} x2={sxA(1)} y2={syA(cur.y[i])} stroke={cur.y[i] >= cur.x[i] ? C_UP : C_DOWN} strokeWidth={1.6} strokeOpacity={0.6} />
@@ -202,26 +203,26 @@ export default function PairedVsUnpaired() {
               <circle cx={sxA(0)} cy={syA(meanX)} r={6.5} fill="var(--viz-surface)" stroke="var(--ink)" strokeWidth={2.6} />
               <circle cx={sxA(1)} cy={syA(meanY)} r={6.5} fill="var(--viz-surface)" stroke="var(--ink)" strokeWidth={2.6} />
               <SvgText x={sxA(0.5)} y={syA((meanX + meanY) / 2) - 10} anchor="middle" color="var(--ink)" size={11}>
-                {`media: ${cur.dbar >= 0 ? '+' : ''}${f2(cur.dbar, 1)}`}
+                {`${en ? 'mean' : 'media'}: ${cur.dbar >= 0 ? '+' : ''}${f2(cur.dbar, 1)}`}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'sujeto que sube', color: C_UP, kind: 'dot' },
-                { label: 'sujeto que baja', color: C_DOWN, kind: 'dot' },
-                { label: 'media del grupo', color: 'var(--ink)', kind: 'line' },
+                { label: en ? 'subject increases' : 'sujeto que sube', color: C_UP, kind: 'dot' },
+                { label: en ? 'subject decreases' : 'sujeto que baja', color: C_DOWN, kind: 'dot' },
+                { label: en ? 'group mean' : 'media del grupo', color: 'var(--ink)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Evidencia $-\log_{10} p$ de cada test al variar $\rho$ (mismas perturbaciones)" />
+            <RichText text={en ? "Evidence $-\\log_{10} p$ for each test as $\\rho$ varies (same perturbations)" : "Evidencia $-\\log_{10} p$ de cada test al variar $\\rho$ (mismas perturbaciones)"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: String(v) }))} yTicks={yTicksB} xLabel="correlación intrasujeto ρ" yLabel="valor p" ariaLabel="Evidencia del test pareado y del no pareado según la correlación intrasujeto">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, label: String(v) }))} yTicks={yTicksB} xLabel={en ? "within-subject correlation ρ" : "correlación intrasujeto ρ"} yLabel={en ? "p value" : "valor p"} ariaLabel={en ? "Evidence of paired and unpaired tests versus within-subject correlation" : "Evidencia del test pareado y del no pareado según la correlación intrasujeto"}>
               <line x1={mB.l} x2={wB - mB.r} y1={syB(1.301)} y2={syB(1.301)} stroke="var(--ink)" strokeWidth={1.3} strokeDasharray="5 3" />
               <path d={linePath(curve.rs, curve.pu, sxB, syB)} fill="none" stroke={C_UNP} strokeWidth={2.4} />
               <path d={linePath(curve.rs, curve.pp, sxB, syB)} fill="none" stroke={C_PAIR} strokeWidth={2.4} />
@@ -233,8 +234,8 @@ export default function PairedVsUnpaired() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'pareado', color: C_PAIR, kind: 'line' },
-                { label: 'no pareado', color: C_UNP, kind: 'line' },
+                { label: en ? 'paired' : 'pareado', color: C_PAIR, kind: 'line' },
+                { label: en ? 'unpaired' : 'no pareado', color: C_UNP, kind: 'line' },
                 { label: '$p = 0.05$', color: 'var(--ink)', kind: 'dash' },
               ]}
             />

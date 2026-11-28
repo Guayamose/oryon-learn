@@ -119,7 +119,10 @@ const DISTS: Record<DistId, Dist> = {
 const COL_PSI = 'var(--viz-1)';
 const COL_TILT = 'var(--viz-5)';
 
-export default function CumulantShape() {
+export default function CumulantShape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const notesEn: Record<string, string> = {"Con $X \\sim \\Normal(1, 1)$, $\\psi$ es una parábola: $\\kappa_3 = \\kappa_4 = \\cdots = 0$. Inclinar una normal solo la desplaza, $\\psi'(\\lambda) = 1 + \\lambda$, y deja la varianza en $1$.":"For $X \\sim \\Normal(1, 1)$, $\\psi$ is a parabola: $\\kappa_3 = \\kappa_4 = \\cdots = 0$. Tilting a normal only shifts it, $\\psi'(\\lambda) = 1 + \\lambda$, leaving variance $1$.","Para $X \\sim \\operatorname{Exp}(1)$, $\\psi(\\lambda) = -\\log(1 - \\lambda)$ tiene una asíntota vertical en la tasa, $\\lambda = 1$: $M(\\lambda) = \\infty$ si $\\lambda \\ge 1$. La inclinación es otra exponencial, de tasa $1 - \\lambda$.":"For $X \\sim \\operatorname{Exp}(1)$, $\\psi(\\lambda) = -\\log(1 - \\lambda)$ has a vertical asymptote at rate $\\lambda = 1$: $M(\\lambda) = \\infty$ for $\\lambda \\ge 1$. The tilted law is another exponential, with rate $1 - \\lambda$.","Para $\\operatorname{Poisson}(2)$, $\\psi(\\lambda) = 2(e^\\lambda - 1)$ y todos los cumulantes valen $2$. Inclinar una Poisson$(2)$ da una Poisson$(2e^\\lambda)$.":"For $\\operatorname{Poisson}(2)$, $\\psi(\\lambda) = 2(e^\\lambda - 1)$ and all cumulants equal $2$. Tilting Poisson$(2)$ gives Poisson$(2e^\\lambda)$.","La uniforme en $(-1, 1)$ tiene soporte acotado: $\\psi$ existe en todo $\\mathbb{R}$ y crece con pendiente asintótica $1$, el extremo del soporte. La media inclinada $\\psi'(\\lambda)$ se acerca a $\\pm 1$ sin alcanzarlo.":"The uniform on $(-1, 1)$ has bounded support: $\\psi$ exists on all $\\mathbb{R}$ and grows with asymptotic slope $1$, the support endpoint. Tilted mean $\\psi'(\\lambda)$ approaches $\\pm 1$ without reaching it.","Con cola polinómica, $\\Pr(X > x) = x^{-3}$, $M(\\lambda) = \\infty$ para todo $\\lambda > 0$: $\\psi$ solo existe a la izquierda y la región $\\lambda > 0$ es un muro. Solo puedes inclinar la ley hacia el origen.":"With polynomial tail $\\Pr(X > x) = x^{-3}$, $M(\\lambda) = \\infty$ for every $\\lambda > 0$: $\\psi$ exists only to the left and $\\lambda > 0$ is a wall. You can tilt the law only toward the origin.","La log-normal tiene todos los momentos finitos y, aun así, $M(\\lambda) = \\infty$ para todo $\\lambda > 0$: los momentos $e^{k^2/2}$ crecen tan deprisa que la serie $\\sum_k \\E[X^k]\\lambda^k/k!$ diverge para todo $\\lambda > 0$. Es el caso extremo de la última sección de esta lección.":"The log-normal has all finite moments yet $M(\\lambda) = \\infty$ for every $\\lambda > 0$: moments $e^{k^2/2}$ grow so fast that $\\sum_k \\E[X^k]\\lambda^k/k!$ diverges for every $\\lambda > 0$. This is the extreme case in the last section."};
+  const labelsEn: Record<string, string> = {"Exponencial":"Exponential","Uniforme":"Uniform"};
   const [id, setId] = useState<DistId>('exp');
   const [lam0, setLam0] = useState(DISTS.exp.lam0);
   const [showCurv, setShowCurv] = useState(true);
@@ -148,7 +151,7 @@ export default function CumulantShape() {
   const orig = xs.map((x) => d.pdf(x));
   const tilt = xs.map((x, i) => orig[i] * Math.exp(l0 * x - psi0));
   const yMax = 1.12 * Math.max(...orig, ...tilt.map((v) => (Number.isFinite(v) ? v : 0)), 1e-9);
-  const tiltTail = l0 >= 0 ? 'cola derecha $\\Pr(X \\ge a)$' : 'cola izquierda $\\Pr(X \\le a)$';
+  const tiltTail = l0 >= 0 ? tr("cola derecha $\\Pr(X \\ge a)$", "right tail $\\Pr(X \\ge a)$") : tr("cola izquierda $\\Pr(X \\le a)$", "left tail $\\Pr(X \\le a)$");
 
   const lamLo = d.lamView[0];
   const lamHi = d.lamView[1];
@@ -171,33 +174,34 @@ export default function CumulantShape() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Elige una ley y mueve $\lambda_0$ (con el deslizador o pulsando en la gráfica de $\psi$). A la derecha ves cómo la inclinación exponencial mueve la masa."
+      hint={tr("Elige una ley y mueve $\\lambda_0$ (con el deslizador o pulsando en la gráfica de $\\psi$). A la derecha ves cómo la inclinación exponencial mueve la masa.", "Choose a law and move $\\lambda_0$ (using the slider or by clicking the $\\psi$ graph). On the right, exponential tilting moves the mass.")}
       controls={
         <>
           <Segmented<DistId>
-            label="Ley de $X$"
+            label={tr("Ley de $X$", "Law of $X$")}
             value={id}
             onChange={change}
-            options={(Object.keys(DISTS) as DistId[]).map((k) => ({ value: k, label: DISTS[k].plain }))}
+            options={(Object.keys(DISTS) as DistId[]).map((k) => ({ value: k, label: tr(DISTS[k].plain, labelsEn[DISTS[k].plain] ?? DISTS[k].plain) }))}
           />
-          <Slider label="Punto de inclinación $\lambda_0$" value={l0} min={d.slider[0]} max={d.slider[1]} step={0.01} onChange={setLam0} format={(v) => num(v, 2)} color={COL_TILT} />
+          <Slider label={tr("Punto de inclinación $\\lambda_0$", "Tilt point $\\lambda_0$")} value={l0} min={d.slider[0]} max={d.slider[1]} step={0.01} onChange={setLam0} format={(v) => num(v, 2)} color={COL_TILT} />
           <ControlGroup>
-            <Toggle label="Parábola de curvatura $\psi''(\lambda_0)$" checked={showCurv} onChange={setShowCurv} />
+            <Toggle label={tr("Parábola de curvatura $\\psi''(\\lambda_0)$", "Curvature parabola $\\psi''(\\lambda_0)$")} checked={showCurv} onChange={setShowCurv} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
           <Readout label="$\psi(\lambda_0)$" value={num(psi0, 3)} />
-          <Readout label="$\psi'(\lambda_0)$, media inclinada" value={num(m1, 3)} color={COL_TILT} emphasis />
-          <Readout label="$\psi''(\lambda_0)$, varianza inclinada" value={num(v1, 3)} color={COL_TILT} />
+          <Readout label={tr("$\\psi'(\\lambda_0)$, media inclinada", "$\\psi'(\\lambda_0)$, tilted mean")} value={num(m1, 3)} color={COL_TILT} emphasis />
+          <Readout label={tr("$\\psi''(\\lambda_0)$, varianza inclinada", "$\\psi''(\\lambda_0)$, tilted variance")} value={num(v1, 3)} color={COL_TILT} />
           <Readout label="$\psi'(0) = \E[X]$, $\psi''(0) = \Var(X)$" value={`${num(d.mean, 3)}, ${num(d.variance, 3)}`} />
           <Readout label="$\kappa_1, \dots, \kappa_4$" value={d.kappas} />
           <Readout label="$I = \lambda_0\psi'(\lambda_0) - \psi(\lambda_0)$" value={num(I, 3)} />
           <Callout tone="info">
-            <RichText text={d.note} />
+            <RichText text={tr(d.note, notesEn[d.note] ?? d.note)} />
           </Callout>
         </>
       }
@@ -205,7 +209,7 @@ export default function CumulantShape() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: 2 }}>
-            <RichText text="Cumulante $\psi(\lambda) = \log \E[e^{\lambda X}]$" />
+            <RichText text={tr("Cumulante $\\psi(\\lambda) = \\log \\E[e^{\\lambda X}]$", "Cumulant function $\\psi(\\lambda) = \\log \\E[e^{\\lambda X}]$")} />
           </div>
           <Plot
             x={d.lamView}
@@ -216,7 +220,7 @@ export default function CumulantShape() {
             xLabel="λ"
             margin={{ bottom: 18, left: 20 }}
             onClick={(p) => setLam0(clamp(Math.round(p[0] * 100) / 100, d.slider[0], d.slider[1]))}
-            ariaLabel="Función generadora de cumulantes con su tangente y su parábola de curvatura"
+            ariaLabel={tr("Función generadora de cumulantes con su tangente y su parábola de curvatura", "Cumulant generating function with its tangent and curvature parabola")}
           >
             {wall && d.hi > 0 && <Segment from={[d.hi, d.yView[0]]} to={[d.hi, d.yView[1]]} color="var(--viz-8)" width={1.6} dashed />}
             {wall && d.hi === 0 && <PlotRect x0={0} x1={d.lamView[1]} y0={d.yView[0]} y1={d.yView[1]} fill="var(--viz-8)" opacity={0.1} />}
@@ -239,17 +243,17 @@ export default function CumulantShape() {
           <Legend
             items={[
               { label: '$\\psi(\\lambda)$', color: COL_PSI, kind: 'line' },
-              { label: 'tangente en $\\lambda_0$', color: 'var(--ink-2)', kind: 'dash' },
-              { label: 'tangente en $0$, pendiente $\\E[X]$', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 'parábola de curvatura', color: COL_TILT, kind: 'dash' },
+              { label: tr("tangente en $\\lambda_0$", "tangent at $\\lambda_0$"), color: 'var(--ink-2)', kind: 'dash' },
+              { label: tr("tangente en $0$, pendiente $\\E[X]$", "tangent at $0$, slope $\\E[X]$"), color: 'var(--ink-3)', kind: 'dash' },
+              { label: tr("parábola de curvatura", "curvature parabola"), color: COL_TILT, kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: 2 }}>
-            <RichText text="Ley original y ley inclinada $p_{\lambda_0}(x) = p(x)\,e^{\lambda_0 x - \psi(\lambda_0)}$" />
+            <RichText text={tr("Ley original y ley inclinada $p_{\\lambda_0}(x) = p(x)\\,e^{\\lambda_0 x - \\psi(\\lambda_0)}$", "Original and tilted laws $p_{\\lambda_0}(x) = p(x)\\,e^{\\lambda_0 x - \\psi(\\lambda_0)}$")} />
           </div>
-          <Plot x={d.xView} y={[-0.06 * yMax, yMax]} equal={false} height={narrow ? 230 : 270} grid={false} axes={false} margin={{ bottom: 26, right: 14, left: 12 }} ariaLabel="Densidad original e inclinada exponencialmente">
+          <Plot x={d.xView} y={[-0.06 * yMax, yMax]} equal={false} height={narrow ? 230 : 270} grid={false} axes={false} margin={{ bottom: 26, right: 14, left: 12 }} ariaLabel={tr("Densidad original e inclinada exponencialmente", "Original and exponentially tilted density")}>
             <Segment from={[d.xView[0], 0]} to={[d.xView[1], 0]} color="var(--ink-3)" width={1} />
             {d.discrete
               ? xs.map((k, i) => (
@@ -270,12 +274,12 @@ export default function CumulantShape() {
           </Plot>
           <Legend
             items={[
-              { label: '$p(x)$ y su media $\\E[X]$', color: COL_PSI, kind: 'area' },
+              { label: tr("$p(x)$ y su media $\\E[X]$", "$p(x)$ and its mean $\\E[X]$"), color: COL_PSI, kind: 'area' },
               { label: `$p_{\\lambda_0}(x)$ y su media $\\psi'(\\lambda_0)$`, color: COL_TILT, kind: 'area' },
             ]}
           />
           <div style={{ font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0.1rem 0' }}>
-            <RichText text={`Con $a = \\psi'(\\lambda_0) = ${num(m1, 2)}$, la cota de Chernoff de la ${tiltTail} es $e^{-I} = ${num(Math.exp(-I), 3)}$. En la gráfica de $\\psi$, la tangente corta el eje $\\lambda = 0$ en $-I = ${num(-I, 2)}$.`} />
+            <RichText text={(locale === 'en' ? `With $a = \\psi'(\\lambda_0) = ${num(m1, 2)}$, the Chernoff bound on the ${tiltTail} is $e^{-I} = ${num(Math.exp(-I), 3)}$. On the graph of $\\psi$, the tangent intersects the axis $\\lambda = 0$ at $-I = ${num(-I, 2)}$.` : `Con $a = \\psi'(\\lambda_0) = ${num(m1, 2)}$, la cota de Chernoff de la ${tiltTail} es $e^{-I} = ${num(Math.exp(-I), 3)}$. En la gráfica de $\\psi$, la tangente corta el eje $\\lambda = 0$ en $-I = ${num(-I, 2)}$.`)} />
           </div>
         </div>
       </div>

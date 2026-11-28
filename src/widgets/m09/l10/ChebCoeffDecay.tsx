@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Curve, Segment, PointMark, Parametric, Polygon, Select, Slider, Readout, Callout, RichText, Legend, useNarrow, num, r2 } from '@/widgets/kit';
 import { chebCoeffs, clenshaw, sci, PlotText, AxisText, useMounted } from './lib';
@@ -40,7 +41,8 @@ const fOf = (key: Key, d: number) => {
   }
 };
 
-export default function ChebCoeffDecay() {
+export default function ChebCoeffDecay({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [key, setKey] = useState<Key>('pole');
   const [delta, setDelta] = useState(0.3);
   const [n, setN] = useState(10);
@@ -109,6 +111,12 @@ export default function ChebCoeffDecay() {
   };
 
   const status = (() => {
+    if (locale === 'en') {
+      if (key === 'pole') return { tone: 'info' as const, text: `Analytic in $E_\\rho$ with $\\rho = \\delta + \\sqrt{1 + \\delta^2} = ${num(rho, 3)}$: the coefficient envelope is divided by ${num(rho, 2)} per degree (odd coefficients vanish because $f$ is even), until rounding floor.` };
+      if (key === 'entire') return { tone: 'good' as const, text: 'Entire: decay is faster than any $\\rho^{-k}$ (the plot bends down), reaching machine precision at degree about 30.' };
+      const note = key === 'abs3' ? "f''' jumps at 0" : key === 'abs' ? "f' jumps at 0" : 'f itself jumps at 0';
+      return { tone: 'warn' as const, text: `Singular at $x = 0$ (${note}): decay is algebraic, $\\abs{a_k} = \\bigO(k^{-${(info.nu ?? 0) + 1}})$, with no plateau in the first ${N / 2} coefficients.` };
+    }
     if (key === 'pole') return { tone: 'info' as const, text: `Analítica en $E_\\rho$ con $\\rho = \\delta + \\sqrt{1 + \\delta^2} = ${num(rho, 3)}$: la envolvente de los coeficientes se divide por ${num(rho, 2)} en cada grado (los impares son nulos: $f$ es par), hasta el suelo del redondeo.` };
     if (key === 'entire') return { tone: 'good' as const, text: 'Entera: la caída es más rápida que cualquier $\\rho^{-k}$ (la gráfica se curva hacia abajo) y con grado ~30 ya se llega a la precisión de la máquina.' };
     return { tone: 'warn' as const, text: `Singular en $x = 0$ (${info.note}): la caída es algebraica, $\\abs{a_k} = \\bigO(k^{-${(info.nu ?? 0) + 1}})$, y no hay meseta en los ${N / 2} primeros coeficientes.` };
@@ -117,22 +125,22 @@ export default function ChebCoeffDecay() {
   const topH = narrow ? 170 : 200;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Elige la función y mueve $n$. Con los polos, acerca $\delta$ al intervalo y mira cómo la elipse encoge y la pendiente se suaviza."
+      hint={tr("Elige la función y mueve $n$. Con los polos, acerca $\\delta$ al intervalo y mira cómo la elipse encoge y la pendiente se suaviza.", "Choose a function and move $n$. With poles, bring $\\delta$ closer to the interval and see the ellipse shrink and the slope flatten.")}
       controls={
         <>
-          <Select label="Función" value={key} options={(Object.keys(FUNCS) as Key[]).map((k) => ({ value: k, label: FUNCS[k].label }))} onChange={setKey} />
-          {key === 'pole' && <Slider label="Distancia de los polos $\delta$" value={delta} min={0.15} max={1.5} step={0.01} onChange={setDelta} color="var(--viz-8)" />}
-          <Slider label="Grado de truncado $n$" value={n} min={0} max={120} step={1} onChange={setN} color="var(--viz-2)" format={(v) => String(v)} />
+          <Select label={tr("Función", "Function")} value={key} options={(Object.keys(FUNCS) as Key[]).map((k) => ({ value: k, label: locale === 'en' ? ({ pole: 'Poles at ±iδ', entire: 'Entire: eˣ sin 5x', abs3: '|x|³', abs: '|x|', sign: 'Jump: sign(x)' })[k] : FUNCS[k].label }))} onChange={setKey} />
+          {key === 'pole' && <Slider label={tr("Distancia de los polos $\\delta$", "Pole distance $\\delta$")} value={delta} min={0.15} max={1.5} step={0.01} onChange={setDelta} color="var(--viz-8)" />}
+          <Slider label={tr("Grado de truncado $n$", "Truncation degree $n$")} value={n} min={0} max={120} step={1} onChange={setN} color="var(--viz-2)" format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\rho$ de la elipse" value={isFinite(rho) ? num(rho, 3) : '∞'} />
+          <Readout label={tr("$\\rho$ de la elipse", "Ellipse $\\rho$")} value={isFinite(rho) ? num(rho, 3) : '∞'} />
           <Readout label="$\norm{f - f_n}_\infty$" value={sci(err)} emphasis />
-          <Readout label="$\sum_{k > n}\abs{a_k}$ (cota)" value={sci(tail)} />
-          <Readout label="Grado adaptativo (1e−14)" value={plateau ? String(adaptive) : `> ${N / 2}`} />
+          <Readout label={tr("$\\sum_{k > n}\\abs{a_k}$ (cota)", "$\\sum_{k > n}\\abs{a_k}$ (bound)")} value={sci(tail)} />
+          <Readout label={tr("Grado adaptativo (1e−14)", "Adaptive degree (1e−14)")} value={plateau ? String(adaptive) : `> ${N / 2}`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -142,18 +150,18 @@ export default function ChebCoeffDecay() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: '0.5rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text={`$${info.tex}$ y su truncada $f_n$`} />
+            <RichText text={`$${info.tex}$ ${tr('y su truncada', 'and its truncation')} $f_n$`} />
           </div>
-          <Plot x={[-1, 1]} y={fr} equal={false} height={topH} grid="major" xStep={0.5} ticks margin={{ left: 34, bottom: 22 }} ariaLabel="La función y su serie de Chebyshev truncada">
+          <Plot x={[-1, 1]} y={fr} equal={false} height={topH} grid="major" xStep={0.5} ticks margin={{ left: 34, bottom: 22 }} ariaLabel={tr("La función y su serie de Chebyshev truncada", "Function and truncated Chebyshev series")}>
             <FunctionGraph f={f} color="var(--ink-2)" width={2.5} samples={500} />
             <FunctionGraph f={(x) => clenshaw(c, x, n)} color="var(--viz-2)" width={1.75} samples={500} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text="Plano complejo: $[-1, 1]$, singularidades y $E_\rho$" />
+            <RichText text={tr("Plano complejo: $[-1, 1]$, singularidades y $E_\\rho$", "Complex plane: $[-1, 1]$, singularities and $E_\\rho$")} />
           </div>
-          <Plot x={[-2.2, 2.2]} y={[-1.7, 1.7]} grid={false} axes ticks={false} ariaLabel="Elipse de Bernstein en el plano complejo">
+          <Plot x={[-2.2, 2.2]} y={[-1.7, 1.7]} grid={false} axes ticks={false} ariaLabel={tr("Elipse de Bernstein en el plano complejo", "Bernstein ellipse in the complex plane")}>
             {key === 'pole' && (
               <Polygon
                 points={Array.from({ length: 121 }, (_, i) => {
@@ -176,15 +184,15 @@ export default function ChebCoeffDecay() {
             <PlotText at={[1, 0]} offset={[4, 10]} anchor="start">1</PlotText>
             <PlotText at={[-1, 0]} offset={[-4, 10]} anchor="end">−1</PlotText>
             {key === 'pole' && <PlotText at={[0, delta]} offset={[8, -8]} anchor="start">{`iδ`}</PlotText>}
-            {key === 'entire' && <PlotText at={[0, 1.2]}>{'sin singularidades: ρ = ∞'}</PlotText>}
-            {key !== 'pole' && key !== 'entire' && <PlotText at={[0, 0.5]}>{'singularidad en [−1, 1]'}</PlotText>}
+            {key === 'entire' && <PlotText at={[0, 1.2]}>{tr("sin singularidades: ρ = ∞", "no singularities: ρ = ∞")}</PlotText>}
+            {key !== 'pole' && key !== 'entire' && <PlotText at={[0, 0.5]}>{tr("singularidad en [−1, 1]", "singularity in [−1, 1]")}</PlotText>}
           </Plot>
         </div>
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text="$\log_{10}\abs{a_k}$ frente a $k$ (los ceros exactos caen al suelo de ruido)" />
+        <RichText text={tr("$\\log_{10}\\abs{a_k}$ frente a $k$ (los ceros exactos caen al suelo de ruido)", "$\\log_{10}\\abs{a_k}$ versus $k$ (exact zeros fall to the noise floor)")} />
       </div>
-      <Plot x={[0, KMAX]} y={[FLOOR, 1]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} margin={{ left: 40, bottom: 22, top: 6, right: 8 }} ariaLabel="Coeficientes de Chebyshev en escala logarítmica">
+      <Plot x={[0, KMAX]} y={[FLOOR, 1]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} margin={{ left: 40, bottom: 22, top: 6, right: 8 }} ariaLabel={tr("Coeficientes de Chebyshev en escala logarítmica", "Chebyshev coefficients on a log scale")}>
         {[0, -4, -8, -12, -16].map((y) => (
           <g key={y}>
             <Segment from={[0, y]} to={[KMAX, y]} color="var(--viz-grid)" width={1} />
@@ -195,7 +203,7 @@ export default function ChebCoeffDecay() {
           <AxisText key={k} at={[k, FLOOR]} offset={[0, 12]}>{String(k)}</AxisText>
         ))}
         <Segment from={[0, Math.log10(2.2e-16)]} to={[KMAX, Math.log10(2.2e-16)]} color="var(--ink-3)" width={1} dashed />
-        <PlotText at={[KMAX, Math.log10(2.2e-16)]} offset={[-2, -8]} anchor="end">ε de la máquina</PlotText>
+        <PlotText at={[KMAX, Math.log10(2.2e-16)]} offset={[-2, -8]} anchor="end">{tr("ε de la máquina", "machine ε")}</PlotText>
         {guide && <Curve points={guide.pts} color="var(--viz-8)" width={1.5} dashed />}
         <Dots logs={logs} n={n} />
         <Segment from={[n, FLOOR]} to={[n, 1]} color="var(--viz-2)" width={1.5} />
@@ -204,9 +212,9 @@ export default function ChebCoeffDecay() {
         <Legend
           items={[
             { label: '$f$', color: 'var(--ink-2)', kind: 'line' },
-            { label: '$f_n$ (truncada en grado $n$)', color: 'var(--viz-2)', kind: 'line' },
-            { label: '$\\abs{a_k}$ (en gris, los descartados)', color: 'var(--viz-1)', kind: 'dot' },
-            ...(guide ? [{ label: `pendiente teórica $${guide.label}$`, color: 'var(--viz-8)', kind: 'dash' as const }] : []),
+            { label: tr("$f_n$ (truncada en grado $n$)", "$f_n$ (truncated at degree $n$)"), color: 'var(--viz-2)', kind: 'line' },
+            { label: tr('$\\abs{a_k}$ (en gris, los descartados)', '$\\abs{a_k}$ (discarded in grey)'), color: 'var(--viz-1)', kind: 'dot' },
+            ...(guide ? [{ label: `${tr('pendiente teórica', 'theoretical slope')} $${guide.label}$`, color: 'var(--viz-8)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

@@ -34,7 +34,9 @@ const fmtPct = (p: number) => {
   return `${num(v, v < 0.1 ? 3 : v < 1 ? 2 : 1)} %`;
 };
 
-export default function CovarianceEllipseSculptor() {
+export default function CovarianceEllipseSculptor({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const presetEn: Record<string, string> = {"Correlación positiva":"Positive correlation","Correlación negativa":"Negative correlation","Alineada con los ejes":"Axis-aligned","Casi degenerada":"Nearly degenerate","Redonda (Σ = σ²I)":"Round (Σ = σ²I)"};
   const narrow = useNarrow();
   const [preset, setPreset] = useState('pos');
   const [shape, setShape] = useState<Shape>(PRESETS.pos.shape);
@@ -78,6 +80,7 @@ export default function CovarianceEllipseSculptor() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         load('pos');
@@ -86,14 +89,14 @@ export default function CovarianceEllipseSculptor() {
         setShowAxes(true);
         setShowShells(true);
       }}
-      hint="Arrastra los extremos de los dos ejes para esculpir $\mat{\Sigma}$. Cambia la dimensión $d$ del panel derecho y compara con la regla 68-95-99.7 de una dimensión."
+      hint={tr("Arrastra los extremos de los dos ejes para esculpir $\\mat{\\Sigma}$. Cambia la dimensión $d$ del panel derecho y compara con la regla 68-95-99.7 de una dimensión.", "Drag the endpoints of both axes to sculpt $\\mat{\\Sigma}$. Change dimension $d$ in the right panel and compare with the one-dimensional 68-95-99.7 rule.")}
       controls={
         <>
-          <Select label="Covarianza" value={preset} options={Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: p.label }))} onChange={load} />
-          <Segmented label="Dimensión $d$ de la cobertura" value={dim} options={(['1', '2', '3', '5', '10'] as const).map((v) => ({ value: v, label: v }))} onChange={setDim} />
-          <Toggle label="Ejes principales" checked={showAxes} onChange={setShowAxes} />
-          <Toggle label="Colorear por anillo" checked={showShells} onChange={setShowShells} />
-          <Button onClick={() => setSeed((v) => v + 1)}>Otra muestra</Button>
+          <Select label={tr("Covarianza", "Covariance")} value={preset} options={Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: tr(p.label, presetEn[p.label] ?? p.label) }))} onChange={load} />
+          <Segmented label={tr("Dimensión $d$ de la cobertura", "Coverage dimension $d$")} value={dim} options={(['1', '2', '3', '5', '10'] as const).map((v) => ({ value: v, label: v }))} onChange={setDim} />
+          <Toggle label={tr("Ejes principales", "Principal axes")} checked={showAxes} onChange={setShowAxes} />
+          <Toggle label={tr("Colorear por anillo", "Color by ring")} checked={showShells} onChange={setShowShells} />
+          <Button onClick={() => setSeed((v) => v + 1)}>{tr("Otra muestra", "Another sample")}</Button>
         </>
       }
       readouts={
@@ -102,17 +105,17 @@ export default function CovarianceEllipseSculptor() {
           <Readout label="$\lambda_1,\ \lambda_2$" value={`${num(eig.l1, 3)},  ${num(eig.l2, 3)}`} />
           <Readout label="$\rho = \Sigma_{12}/\sqrt{\Sigma_{11}\Sigma_{22}}$" value={num(rho, 3)} />
           <Readout label="$\det\mat{\Sigma}$" value={num(S[0] * S[3] - S[1] * S[2], 3)} />
-          <Readout label={`Radio de Mahalanobis que cubre el 95 % (d = ${d})`} value={num(r95, 3)} emphasis />
-          <Readout label={`Radio típico $\\sqrt{d}$`} value={num(Math.sqrt(mean2), 3)} />
+          <Readout label={(locale === 'en' ? `Mahalanobis radius covering 95 % (d = ${d})` : `Radio de Mahalanobis que cubre el 95 % (d = ${d})`)} value={num(r95, 3)} emphasis />
+          <Readout label={tr("Radio típico $\\sqrt{d}$", "Typical radius $\\sqrt{d}$")} value={num(Math.sqrt(mean2), 3)} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Nube de $\mathcal{N}(\vb{0}, \mat{\Sigma})$ y elipses de Mahalanobis de radio 1, 2 y 3" />
+            <RichText text={tr("Nube de $\\mathcal{N}(\\vb{0}, \\mat{\\Sigma})$ y elipses de Mahalanobis de radio 1, 2 y 3", "$\\mathcal{N}(\\vb{0}, \\mat{\\Sigma})$ cloud and Mahalanobis ellipses of radii 1, 2 and 3")} />
           </div>
-          <Plot x={[-LIM, LIM]} y={[-LIM * 0.78, LIM * 0.78]} height={plotH} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Nube gaussiana bidimensional con sus elipses de Mahalanobis de radio 1, 2 y 3">
+          <Plot x={[-LIM, LIM]} y={[-LIM * 0.78, LIM * 0.78]} height={plotH} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={tr("Nube gaussiana bidimensional con sus elipses de Mahalanobis de radio 1, 2 y 3", "Two-dimensional Gaussian cloud with Mahalanobis ellipses of radii 1, 2 and 3")}>
             <Region2 points={ellipsePoints(L, 3)} fill={R_COLORS[2]} fillOpacity={0.07} stroke={R_COLORS[2]} width={1.5} />
             <Region2 points={ellipsePoints(L, 2)} fill={R_COLORS[1]} fillOpacity={0.1} stroke={R_COLORS[1]} width={1.75} />
             <Region2 points={ellipsePoints(L, 1)} fill={R_COLORS[0]} fillOpacity={0.16} stroke={R_COLORS[0]} width={2.25} />
@@ -137,7 +140,7 @@ export default function CovarianceEllipseSculptor() {
               onChange={(p) => setShape((sh) => ({ ...sh, phi: Math.atan2(p[1], p[0]), s1: clamp(Math.hypot(p[0], p[1]), Math.max(sh.s2, 0.3), 1.7) }))}
               color="var(--ink)"
               r={6.5}
-              name="extremo del eje mayor"
+              name={tr("extremo del eje mayor", "major axis endpoint")}
             />
             <Draggable
               value={[-s2 * s, s2 * c]}
@@ -148,23 +151,23 @@ export default function CovarianceEllipseSculptor() {
               }}
               color="var(--ink)"
               r={6.5}
-              name="extremo del eje menor"
+              name={tr("extremo del eje menor", "minor axis endpoint")}
             />
           </Plot>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'dentro del radio 1', color: R_COLORS[0], kind: 'dot' },
-                { label: 'entre 1 y 2', color: R_COLORS[1], kind: 'dot' },
-                { label: 'entre 2 y 3', color: R_COLORS[2], kind: 'dot' },
-                { label: 'fuera del radio 3', color: OUT_COLOR, kind: 'dot' },
+                { label: tr("dentro del radio 1", "within radius 1"), color: R_COLORS[0], kind: 'dot' },
+                { label: tr("entre 1 y 2", "between 1 and 2"), color: R_COLORS[1], kind: 'dot' },
+                { label: tr("entre 2 y 3", "between 2 and 3"), color: R_COLORS[2], kind: 'dot' },
+                { label: tr("fuera del radio 3", "outside radius 3"), color: OUT_COLOR, kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Cobertura de la elipse de radio $r$ en dimensión $d = ${d}$`} />
+            <RichText text={(locale === 'en' ? `Coverage of radius-$r$ ellipse in dimension $d = ${d}$` : `Cobertura de la elipse de radio $r$ en dimensión $d = ${d}$`)} />
           </div>
           <div style={{ display: 'grid', gap: '0.85rem', padding: '0.4rem 0.25rem 0.2rem' }}>
             {[1, 2, 3].map((r, i) => (
@@ -175,10 +178,10 @@ export default function CovarianceEllipseSculptor() {
                     <RichText text={`$r = ${r}$`} />
                   </span>
                   <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                    <b style={{ color: 'var(--ink)' }}>{fmtPct(theo[i])}</b> <span style={{ color: 'var(--ink-3)' }}>(muestra {fmtPct(emp[i])})</span>
+                    <b style={{ color: 'var(--ink)' }}>{fmtPct(theo[i])}</b> <span style={{ color: 'var(--ink-3)' }}>({tr('muestra', 'sample')} {fmtPct(emp[i])})</span>
                   </span>
                 </div>
-                <div style={{ position: 'relative', height: 16, background: 'var(--viz-grid)', borderRadius: 4, overflow: 'hidden' }} role="img" aria-label={`Cobertura teórica del radio ${r} en dimensión ${d}: ${fmtPct(theo[i])}`}>
+                <div style={{ position: 'relative', height: 16, background: 'var(--viz-grid)', borderRadius: 4, overflow: 'hidden' }} role="img" aria-label={(locale === 'en' ? `Theoretical coverage for radius ${r} in dimension ${d}: ${fmtPct(theo[i])}` : `Cobertura teórica del radio ${r} en dimensión ${d}: ${fmtPct(theo[i])}`)}>
                   <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${Math.max(0.4, 100 * theo[i])}%`, background: R_COLORS[i], opacity: 0.88 }} />
                   <div style={{ position: 'absolute', top: 0, bottom: 0, left: `calc(${100 * emp[i]}% - 1px)`, width: 2, background: 'var(--ink)' }} />
                   <div style={{ position: 'absolute', top: 2, bottom: 2, left: `calc(${100 * ONE_D[i]}% - 1px)`, width: 0, borderLeft: '2px dashed var(--ink)', opacity: 0.55 }} />
@@ -186,7 +189,7 @@ export default function CovarianceEllipseSculptor() {
               </div>
             ))}
             <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.74rem', color: 'var(--ink-3)', lineHeight: 1.45 }}>
-              <RichText text="Barra: $P(\chi^2_d \le r^2)$. Raya sólida: fracción de la muestra. Raya discontinua: la regla 68.3 / 95.4 / 99.7 de $d = 1$." />
+              <RichText text={tr("Barra: $P(\\chi^2_d \\le r^2)$. Raya sólida: fracción de la muestra. Raya discontinua: la regla 68.3 / 95.4 / 99.7 de $d = 1$.", "Bar: $P(\\chi^2_d \\le r^2)$. Solid line: sample fraction. Dashed line: the 68.3 / 95.4 / 99.7 rule for $d = 1$.")} />
             </div>
           </div>
         </div>

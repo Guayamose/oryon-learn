@@ -66,11 +66,11 @@ function build(seed: number, T: number, bug: Record<Bug, boolean>): Row[] {
   return rows;
 }
 
-function Strip({ k, kind, small }: { k: Key; kind: 'mask' | 'unif'; small: boolean }) {
+function Strip({ k, kind, small, english }: { k: Key; kind: 'mask' | 'unif'; small: boolean; english: boolean }) {
   const u = uniform(k, 8);
   const sz = small ? 11 : 13;
   return (
-    <span style={{ display: 'inline-flex', gap: 2, verticalAlign: 'middle' }} aria-label={kind === 'mask' ? `máscara ${u.map((x) => (x < 0.5 ? 1 : 0)).join('')}` : `uniformes ${u.map((x) => x.toFixed(2)).join(' ')}`}>
+    <span style={{ display: 'inline-flex', gap: 2, verticalAlign: 'middle' }} aria-label={kind === 'mask' ? `${english ? 'mask' : 'máscara'} ${u.map((x) => (x < 0.5 ? 1 : 0)).join('')}` : `${english ? 'uniform values' : 'uniformes'} ${u.map((x) => x.toFixed(2)).join(' ')}`}>
       {u.map((x, i) => (
         <span
           key={i}
@@ -88,7 +88,10 @@ function Strip({ k, kind, small }: { k: Key; kind: 'mask' | 'unif'; small: boole
   );
 }
 
-export default function PrngKeyTree() {
+export default function PrngKeyTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const bugEn: Record<Bug, string> = { layers: 'Same key for all three layers', dropout: 'Same key for dropout in both layers', step: 'Do not derive a key at each step', parent: 'Use the parent key after splitting' };
+  const consumerName = (s: string) => english ? s.replace('barajar, paso', 'shuffle, step').replace('dropout capa', 'dropout layer').replace(', paso', ', step') : s;
   const [seed, setSeed] = useState(0);
   const [T, setT] = useState(2);
   const [bug, setBug] = useState<Record<Bug, boolean>>({ layers: false, dropout: true, step: false, parent: false });
@@ -131,7 +134,7 @@ export default function PrngKeyTree() {
 
   return (
     <Widget
-      hint="Pulsa las líneas marcadas (o los conmutadores) para introducir o quitar errores. Busca las letras: cada una marca consumidores que reciben los mismos números de una clave usada más de una vez."
+      hint={english ? 'Select marked lines (or toggles) to introduce or remove mistakes. Each letter marks consumers receiving the same numbers from a reused key.' : 'Pulsa las líneas marcadas (o los conmutadores) para introducir o quitar errores. Busca las letras: cada una marca consumidores que reciben los mismos números de una clave usada más de una vez.'}
       onReset={() => {
         setSeed(0);
         setT(2);
@@ -139,32 +142,32 @@ export default function PrngKeyTree() {
       }}
       controls={
         <>
-          <Slider label="Semilla" value={seed} min={0} max={20} step={1} onChange={setSeed} format={(x) => String(x)} />
-          <Slider label="Pasos de entrenamiento" value={T} min={1} max={3} step={1} onChange={setT} format={(x) => String(x)} />
-          <ControlGroup title="Errores">
+          <Slider label={english ? 'Seed' : 'Semilla'} value={seed} min={0} max={20} step={1} onChange={setSeed} format={(x) => String(x)} />
+          <Slider label={english ? 'Training steps' : 'Pasos de entrenamiento'} value={T} min={1} max={3} step={1} onChange={setT} format={(x) => String(x)} />
+          <ControlGroup title={english ? 'Mistakes' : 'Errores'}>
             {(Object.keys(BUG_TEXT) as Bug[]).map((k) => (
-              <Toggle key={k} label={BUG_TEXT[k]} checked={bug[k]} onChange={() => toggle(k)} color="var(--viz-8)" />
+              <Toggle key={k} label={english ? bugEn[k] : BUG_TEXT[k]} checked={bug[k]} onChange={() => toggle(k)} color="var(--viz-8)" />
             ))}
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Claves en el árbol" value={String(rows.length)} />
-          <Readout label="Consumos" value={String(nConsumers)} />
-          <Readout label="Claves consumidas dos veces o más" value={String(nReused)} emphasis color={nReused ? 'var(--viz-8)' : undefined} />
+          <Readout label={english ? 'Keys in tree' : 'Claves en el árbol'} value={String(rows.length)} />
+          <Readout label={english ? 'Consumptions' : 'Consumos'} value={String(nConsumers)} />
+          <Readout label={english ? 'Keys consumed at least twice' : 'Claves consumidas dos veces o más'} value={String(nReused)} emphasis color={nReused ? 'var(--viz-8)' : undefined} />
           {nReused === 0 ? (
             <Callout tone="good">
-              <RichText text="Cada clave se consume una sola vez: todos los flujos son independientes y el programa es reproducible por construcción." />
+              <RichText text={english ? 'Each key is consumed once: all streams are independent and the program is reproducible by construction.' : 'Cada clave se consume una sola vez: todos los flujos son independientes y el programa es reproducible por construcción.'} />
             </Callout>
           ) : reused.length === 0 ? null : (
             <Callout tone="warn">
-              <RichText text={`Ningún error ni aviso, pero ${reused.map(([, e], i) => `**${LETTERS[i]}**: ${e.labels.join(', ')}`).join('; ')} reciben exactamente los mismos números.`} />
+              <RichText text={english ? `No error or warning, but ${reused.map(([, e], i) => `**${LETTERS[i]}**: ${e.labels.map(consumerName).join(', ')}`).join('; ')} receive exactly the same numbers.` : `Ningún error ni aviso, pero ${reused.map(([, e], i) => `**${LETTERS[i]}**: ${e.labels.join(', ')}`).join('; ')} reciben exactamente los mismos números.`} />
             </Callout>
           )}
           {bug.parent && (
             <Callout tone="warn">
-              <RichText text={`La clave madre se consume dos veces (\`split\` y \`uniform\`): los bits de las tres primeras posiciones de \`uniform(clave)\` son el XOR de las dos palabras de cada hija (${xorOk ? 'se cumple' : 'no se cumple'} para las tres). El ruido queda ligado a k_init, k_datos y k_drop. Este sí lo detecta \`jax_debug_key_reuse\`.`} />
+              <RichText text={english ? `The parent key is consumed twice (\`split\` and \`uniform\`): bits in the first three positions of \`uniform(clave)\` are the XOR of the two words of each child (${xorOk ? 'holds' : 'does not hold'} for all three). Noise is tied to k_init, k_datos and k_drop. \`jax_debug_key_reuse\` does detect this.` : `La clave madre se consume dos veces (\`split\` y \`uniform\`): los bits de las tres primeras posiciones de \`uniform(clave)\` son el XOR de las dos palabras de cada hija (${xorOk ? 'se cumple' : 'no se cumple'} para las tres). El ruido queda ligado a k_init, k_datos y k_drop. Este sí lo detecta \`jax_debug_key_reuse\`.`} />
             </Callout>
           )}
         </>
@@ -181,7 +184,7 @@ export default function PrngKeyTree() {
                 tabIndex={ln.bug ? 0 : undefined}
                 onClick={ln.bug ? () => toggle(ln.bug!) : undefined}
                 onKeyDown={ln.bug ? (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggle(ln.bug!)) : undefined}
-                title={ln.bug ? 'Pulsa para cambiar esta línea' : undefined}
+                title={ln.bug ? (english ? 'Select to change this line' : 'Pulsa para cambiar esta línea') : undefined}
                 style={{
                   ...mono,
                   whiteSpace: 'pre',
@@ -194,13 +197,13 @@ export default function PrngKeyTree() {
                   outline: ln.bug ? `1px dashed color-mix(in srgb, ${on ? 'var(--viz-8)' : 'var(--accent)'} 45%, transparent)` : undefined,
                 }}
               >
-                {ln.text}
+                {english ? ln.text.replace('# la clave madre ya no se usa', '# the parent key is no longer used') : ln.text}
               </div>
             );
           })}
         </div>
 
-        <div style={{ minWidth: 0 }} role="tree" aria-label="Árbol de claves derivadas">
+        <div style={{ minWidth: 0 }} role="tree" aria-label={english ? 'Derived key tree' : 'Árbol de claves derivadas'}>
           {rows.map((r, i) => {
             const h = keyHex(r.key);
             const g = r.consumers.length ? groupOf(h) : -1;
@@ -230,16 +233,16 @@ export default function PrngKeyTree() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, paddingLeft: narrow ? r.depth * 12 + 14 : 0 }}>
                   {r.consumers.map((c, j) => (
                     <div key={j} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
-                      <Strip k={r.key} kind={c.kind} small={narrow} />
-                      <span style={{ fontSize: '0.72rem', color: 'var(--ink)' }}>{c.label}</span>
+                      <Strip k={r.key} kind={c.kind} small={narrow} english={english} />
+                      <span style={{ fontSize: '0.72rem', color: 'var(--ink)' }}>{consumerName(c.label)}</span>
                       {g >= 0 && (
                         <span style={{ font: '700 0.66rem/1 var(--font-sans)', color: 'var(--ink)', border: `1.5px solid ${GROUP[g % GROUP.length]}`, background: `color-mix(in srgb, ${GROUP[g % GROUP.length]} 20%, transparent)`, borderRadius: 4, padding: '2px 4px' }}>
                           {LETTERS[g]}
                         </span>
                       )}
                       {r.depth === 0 && bug.parent && (
-                        <span title="La clave madre ya se dividió con split" style={{ font: '700 0.66rem/1 var(--font-sans)', color: 'var(--ink)', border: '1.5px solid var(--viz-8)', background: 'color-mix(in srgb, var(--viz-8) 20%, transparent)', borderRadius: 4, padding: '2px 4px' }}>
-                          ya dividida
+                        <span title={english ? 'The parent key was already split' : 'La clave madre ya se dividió con split'} style={{ font: '700 0.66rem/1 var(--font-sans)', color: 'var(--ink)', border: '1.5px solid var(--viz-8)', background: 'color-mix(in srgb, var(--viz-8) 20%, transparent)', borderRadius: 4, padding: '2px 4px' }}>
+                          {english ? 'already split' : 'ya dividida'}
                         </span>
                       )}
                     </div>
@@ -251,9 +254,9 @@ export default function PrngKeyTree() {
         </div>
         <Legend
           items={[
-            { label: 'máscara de dropout (relleno = se conserva)', color: 'var(--viz-1)', kind: 'area' },
-            { label: '8 primeros uniformes de la clave', color: 'var(--seq-700)', kind: 'area' },
-            { label: 'clave reutilizada', color: 'var(--viz-8)', kind: 'area' },
+            { label: english ? 'dropout mask (filled = retained)' : 'máscara de dropout (relleno = se conserva)', color: 'var(--viz-1)', kind: 'area' },
+            { label: english ? 'first 8 uniform values from key' : '8 primeros uniformes de la clave', color: 'var(--seq-700)', kind: 'area' },
+            { label: english ? 'reused key' : 'clave reutilizada', color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
       </div>

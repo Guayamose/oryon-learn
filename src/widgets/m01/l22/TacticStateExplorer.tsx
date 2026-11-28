@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { Widget, Select, Button, Readout, Callout, RichText } from '@/widgets/kit';
 import s from './l22.module.css';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 2 de m01-l22: explorador de estados de tácticas al estilo de Lean 4.
@@ -304,6 +306,64 @@ const THMS: Thm[] = [
   },
 ];
 
+const EN: Record<string, { label: string; done: string; goals: Record<string, { messages?: Record<string, string>; errors?: Partial<Record<Tac, string>>; stuck?: string }> }> = {
+  contra: {
+    label: 'Contrapositive',
+    done: 'Three intros followed by apply, apply, and exact (or one exact with the whole term): in both cases the term is fun hpq hnq hp => hnq (hpq hp), exactly the λ-term from the Curry–Howard section.',
+    goals: {
+      g0: { messages: { 'intro hpq': 'intro introduces the antecedent as a hypothesis: this is the →I rule and a λ in the term.' }, errors: { exact: 'exact failed: there is no term of type (p → q) → ¬q → ¬p at hand. Introduce the hypotheses first.', apply: 'apply failed: the context contains only p q : Prop, which conclude nothing.' } },
+      g1: { errors: { apply: 'apply hpq failed: hpq concludes q, but the goal is ¬q → ¬p.' } },
+      g2: { messages: { 'intro hp': 'By definition ¬p is p → False: intro treats it like any other implication.' }, errors: { apply: 'apply hnq failed: hnq : ¬q concludes False, but the goal is ¬p. Introduce p first.' } },
+      g3: { messages: { 'apply hnq': 'hnq : q → False concludes False: apply leaves its premise q as the goal. This is →E read backwards.', 'apply hpq': 'apply hpq failed: hpq concludes q, but the goal is False; they do not unify.', 'exact hnq (hpq hp)': 'exact receives the whole term: applying hpq to hp gives q, and applying hnq to that gives False.', 'exact hp': 'exact hp failed: hp has type p; expected False.' }, errors: { intro: 'intro failed: False is not an implication; there is nothing to introduce.' } },
+      g4: { messages: { 'exact hp': 'exact hp failed: hp has type p; expected q.' } },
+      g5: { errors: { apply: 'apply hpq failed: hpq concludes q, not p. The goal p is already among the hypotheses: use exact.' } },
+    },
+  },
+  orswap: {
+    label: 'Swap a disjunction',
+    done: 'cases h generates the match in the term: one branch per constructor of Or. Order mattered: first distinguish cases, then choose a side.',
+    goals: {
+      g1: { messages: { 'cases h with': 'cases splits h by constructor: Or.inl with hp : p or Or.inr with hq : q. This is the ∨E rule.' }, errors: { exact: 'exact h failed: h has type p ∨ q; expected q ∨ p.' } },
+      g1l: { stuck: 'Dead end: h : p ∨ q cannot prove q (if h comes from p, there is no q). The side was chosen before knowing the case. Undo and use cases h first.' },
+      g1r: { stuck: 'Dead end: h : p ∨ q cannot prove p (if h comes from q, there is no p). Undo and distinguish the cases of h first.' },
+      g2l: { stuck: 'With hp : p there is no way to prove q. Undo and choose the other side.' },
+      g3r: { stuck: 'With hq : q there is no way to prove p. Undo and choose the other side.' },
+    },
+  },
+  sum: {
+    label: 'Sum from 1 to n (induction on ℕ)',
+    done: 'induction applied the Nat.rec recursor: the proof is a recursive function that constructs the equality for each n from that for n − 1. ring handled the algebra, and the induction hypothesis supplied what ring could not know.',
+    goals: {
+      g0: { messages: { 'induction n with': 'induction applies the Nat.rec recursor: one goal per constructor of ℕ, with induction hypothesis ih in the succ case.' }, errors: { rfl: 'rfl failed: with variable n, S n cannot be unfolded (the definition distinguishes 0 and n + 1), so the sides do not reduce to the same term.', simp: 'simp only [S] makes no progress: no equation for S matches S n while n is a variable.', ring: 'ring failed: S n is an atom to ring, and 2 * S n = n * (n + 1) is not a polynomial identity.', cases: 'cases n would split 0 and k + 1 without an induction hypothesis; in the k + 1 case you would need to know something about S k. Use induction.' } },
+      gz: { messages: { rfl: 'This is a calculation: S 0 = 0, so both sides are 0 and equal by definition.', 'simp [S]': 'simp unfolds S 0 = 0 and simplifies 2 * 0 and 0 * 1.' } },
+      gs: { messages: { 'simp only [S]': 'Unfold the second equation of S: S (k + 1) = S k + (k + 1).', 'rw [ih]': 'rw [ih] failed: it cannot find 2 * S k; the goal refers to S (k + 1). Unfold S first.' }, errors: { ring: 'ring failed: S (k + 1) is an atom to ring and it cannot relate it to S k.', rfl: 'rfl failed: with variable k, the sides do not reduce to the same term.' } },
+      gs1: { messages: { 'rw [Nat.mul_add 2, ih]': 'Nat.mul_add 2 distributes: 2 * (S k + (k + 1)) = 2 * S k + 2 * (k + 1). Then ih replaces 2 * S k.', 'rw [ih]': 'rw [ih] failed: it cannot find 2 * S k; the goal contains 2 * (S k + (k + 1)). Distribute first with Nat.mul_add.' }, errors: { ring: 'ring failed: without ih, S k is an atom and the equality is not a polynomial identity. ring first needs the induction hypothesis to do its work.' } },
+      gs1b: { errors: { ring: 'ring failed: 2 * S k remains, and ring knows nothing about S. Rewrite using ih.' } },
+      gs2: { messages: { ring: 'ring normalizes both sides to the same polynomial, k² + 3k + 2, and closes the goal.' }, errors: { rfl: 'rfl failed: with variable k the expressions do not reduce to the same term; algebra (ring) is needed.' } },
+    },
+  },
+  lemma: {
+    label: 'Auxiliary lemma: rev (l ++ [a])',
+    done: 'Lemma proved. You can now use rev_append_single in rev_rev.',
+    goals: {
+      g0: { messages: { 'induction l with': 'Structural induction on the list: the [] case and the h :: t case with the hypothesis for t.' }, errors: { rfl: 'rfl failed: with variable l, neither l ++ [a] nor rev l can be computed.', simp: 'simp only [rev] makes no progress: l is not a constructor.' } },
+      gn: { messages: { rfl: 'Calculation: [] ++ [a] = [a] and rev [a] = rev [] ++ [a] = [a]; on the right, a :: rev [] = [a].' } },
+      gc: { messages: { 'simp only [List.cons_append, rev]': 'List.cons_append pulls out h: (h :: t) ++ [a] = h :: (t ++ [a]); then rev unfolds on both sides.', 'rw [ih]': 'rw [ih] failed: it cannot find rev (t ++ [a]). The goal has rev (h :: t ++ [a]), read as rev ((h :: t) ++ [a]).' } },
+      gc1: { messages: { 'rw [ih, List.cons_append]': 'ih changes the left side to (a :: rev t) ++ [h], and List.cons_append to a :: (rev t ++ [h]): both sides match and rw closes with rfl.', 'simp only [ih, List.cons_append]': 'simp performs the same two rewrites and closes the goal.' } },
+    },
+  },
+  revrev: {
+    label: 'rev (rev l) = l',
+    done: 'The key step was in the lemma, not the induction: rev (rev t ++ [h]) simplifies only when we know how rev acts on a list ending in [h].',
+    goals: {
+      gn: { messages: { rfl: 'rev [] = [] twice: pure calculation.' } },
+      gc: { messages: { 'simp only [rev]': 'Unfold the inner rev: rev (h :: t) = rev t ++ [h]. The outer one cannot be unfolded because rev t ++ [h] does not start with a constructor.', 'rw [ih]': 'rw [ih] failed: it cannot find rev (rev t); the goal has rev (rev (h :: t)).' } },
+      gc1: { messages: { 'rw [ih]': 'rw [ih] failed: the pattern rev (rev t) does not appear. Instead there is rev (rev t ++ [h]): we need to know what rev does to a list ending in [h].', 'rw [rev_append_single]': 'The auxiliary lemma with l := rev t and a := h: rev (rev t ++ [h]) = h :: rev (rev t).', 'rw [rev_append_single, ih]': 'The lemma and then ih leave h :: t = h :: t, which rw closes with rfl.' }, errors: { simp: 'simp only [rev, ih] makes no progress: no rev equation matches rev (rev t ++ [h]), and the ih pattern does not appear.', induction: 'A new induction on t does not help: the obstacle is rev (_ ++ [h]), which needs its own lemma, proved separately by induction.' } },
+      gc2: { messages: { 'rw [ih]': 'After rewriting, h :: t = h :: t remains, and rw closes it with rfl.' } },
+    },
+  },
+};
+
 const GENERIC: Record<Tac, string> = {
   intro: 'intro falló: el objetivo no es una implicación, una negación ni un ∀.',
   exact: 'exact falló: no hay a mano ningún término con exactamente el tipo del objetivo.',
@@ -316,6 +376,20 @@ const GENERIC: Record<Tac, string> = {
   simp: 'simp no progresa: ninguna regla de reescritura se aplica al objetivo.',
   rfl: 'rfl falló: los dos lados no son iguales por definición (o el objetivo no es una igualdad).',
   ring: 'ring falló: el objetivo no es una identidad entre polinomios.',
+  sorry: '',
+};
+const GENERIC_EN: Record<Tac, string> = {
+  intro: 'intro failed: the goal is not an implication, negation, or ∀.',
+  exact: 'exact failed: there is no term at hand with exactly the type of the goal.',
+  apply: 'apply failed: no hypothesis has a conclusion that unifies with the goal.',
+  left: 'left failed: the goal is not a disjunction.',
+  right: 'right failed: the goal is not a disjunction.',
+  cases: 'cases: no disjunctive hypothesis is worth splitting here.',
+  induction: 'induction: no variable of an inductive type is suitable for induction here.',
+  rw: 'rw failed: no available equality has a left side occurring in the goal.',
+  simp: 'simp makes no progress: no rewrite rule applies to the goal.',
+  rfl: 'rfl failed: the sides are not equal by definition (or the goal is not an equality).',
+  ring: 'ring failed: the goal is not an identity between polynomials.',
   sorry: '',
 };
 
@@ -391,14 +465,32 @@ function Highlighted({ text }: { text: string }) {
   );
 }
 
-export default function TacticStateExplorer() {
+export default function TacticStateExplorer({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [tid, setTid] = useState('revrev');
   const [hist, setHist] = useState<PS[]>(() => startHist(THMS[4]));
   const [variants, setVariants] = useState<{ tac: Tac; list: number[] } | null>(null);
   const [msg, setMsg] = useState<{ tone: 'info' | 'warn'; text: string } | null>({ tone: 'info', text: START_MSG });
   const [lemmaDone, setLemmaDone] = useState(false);
 
-  const thm = THMS.find((t) => t.id === tid)!;
+  const original = THMS.find((t) => t.id === tid)!;
+  const translation = EN[tid];
+  const thm: Thm = english ? {
+    ...original, label: translation.label, done: translation.done,
+    goals: Object.fromEntries(Object.entries(original.goals).map(([id, goal]) => {
+      const g = translation.goals[id];
+      return [id, {
+        ...goal,
+        stuck: g?.stuck ?? goal.stuck,
+        errors: g?.errors ?? goal.errors,
+        moves: goal.moves.map((m) => {
+          const message = g?.messages?.[m.code];
+          return { ...m, ...(message ? (m.err ? { err: message } : { msg: message }) : {}) };
+        }),
+      }];
+    })),
+  } : original;
   const ps = hist[hist.length - 1];
   const curId = ps.open[0];
   const cur = curId ? thm.goals[curId] : null;
@@ -411,7 +503,7 @@ export default function TacticStateExplorer() {
     setTid(id);
     setHist(startHist(t));
     setVariants(null);
-    setMsg(id === 'revrev' ? { tone: 'info', text: START_MSG } : null);
+    setMsg(id === 'revrev' ? { tone: 'info', text: english ? 'State after induction l, rfl in the nil case, and simp only [rev] in the cons case. Try rw [ih]: why does it not match? Undo to see earlier steps.' : START_MSG } : null);
   };
 
   const commit = (mi: number) => {
@@ -424,7 +516,7 @@ export default function TacticStateExplorer() {
     }
     const next: PS = { open: [...(m.sub ?? []), ...ps.open.slice(1)], closed: { ...ps.closed, [curId]: { mi } }, fresh: curId };
     setHist([...hist, next]);
-    const extra = m.needs === 'lemma' && !lemmaDone ? ' Ojo: rev_append_single aún no está demostrado en esta sesión (elige «Lema auxiliar» en el selector de teorema).' : '';
+    const extra = m.needs === 'lemma' && !lemmaDone ? (english ? ' Note: rev_append_single has not yet been proved in this session (select “Auxiliary lemma” in the theorem selector).' : ' Ojo: rev_append_single aún no está demostrado en esta sesión (elige «Lema auxiliar» en el selector de teorema).') : '';
     setMsg(m.msg || extra ? { tone: 'info', text: (m.msg ?? '') + extra } : null);
     if (next.open.length === 0 && thm.id === 'lemma' && !Object.values(next.closed).some((c) => c === 'sorry')) setLemmaDone(true);
   };
@@ -434,13 +526,13 @@ export default function TacticStateExplorer() {
     if (tac === 'sorry') {
       setVariants(null);
       setHist([...hist, { open: ps.open.slice(1), closed: { ...ps.closed, [curId]: 'sorry' }, fresh: curId }]);
-      setMsg({ tone: 'warn', text: 'sorry cierra el objetivo sin demostrarlo. Lean acepta el archivo con un aviso («declaration uses sorry»), y #print axioms del teorema muestra sorryAx.' });
+      setMsg({ tone: 'warn', text: english ? 'sorry closes the goal without proving it. Lean accepts the file with a warning (“declaration uses sorry”), and #print axioms for the theorem shows sorryAx.' : 'sorry cierra el objetivo sin demostrarlo. Lean acepta el archivo con un aviso («declaration uses sorry»), y #print axioms del teorema muestra sorryAx.' });
       return;
     }
     const list = cur.moves.map((m, i) => (m.tac === tac ? i : -1)).filter((i) => i >= 0);
     if (!list.length) {
       setVariants(null);
-      setMsg({ tone: 'warn', text: cur.errors?.[tac] ?? GENERIC[tac] });
+      setMsg({ tone: 'warn', text: cur.errors?.[tac] ?? (english ? GENERIC_EN[tac] : GENERIC[tac]) });
       return;
     }
     if (list.length === 1) {
@@ -480,10 +572,10 @@ export default function TacticStateExplorer() {
                 case <code>{caseName}</code>
               </>
             ) : (
-              `objetivo ${i + 1}`
+              `${english ? 'goal' : 'objetivo'} ${i + 1}`
             )}
           </span>
-          <span>{i === 0 ? 'en curso' : 'pendiente'}</span>
+          <span>{i === 0 ? (english ? 'current' : 'en curso') : (english ? 'pending' : 'pendiente')}</span>
         </div>
         <div className={s.goalBody}>
           {g.hyps.map(([n, ty]) => (
@@ -502,13 +594,14 @@ export default function TacticStateExplorer() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => pick(tid)}
-      hint="Pulsa una táctica: si tiene varias formas, elige una. El panel muestra el estado como el de Lean; debajo, el guion y el término de prueba que se va rellenando."
+      hint={english ? 'Click a tactic; if it has several forms, choose one. The panel shows the state as Lean does, with the script and the proof term being filled in below.' : 'Pulsa una táctica: si tiene varias formas, elige una. El panel muestra el estado como el de Lean; debajo, el guion y el término de prueba que se va rellenando.'}
       controls={
         <>
-          <Select label="Teorema" value={tid} onChange={pick} options={THMS.map((t) => ({ value: t.id, label: t.label }))} />
+          <Select label={english ? 'Theorem' : 'Teorema'} value={tid} onChange={pick} options={THMS.map((t) => ({ value: t.id, label: english ? EN[t.id].label : t.label }))} />
           <div>
-            <span className={s.label}>Tácticas</span>
+            <span className={s.label}>{english ? 'Tactics' : 'Tácticas'}</span>
             <div className={s.palette}>
               {PALETTE.map((t) => (
                 <button key={t} type="button" className={s.tac} data-sorry={t === 'sorry' || undefined} disabled={done} onClick={() => press(t)}>
@@ -518,7 +611,7 @@ export default function TacticStateExplorer() {
             </div>
             {variants && (
               <div className={s.variants}>
-                <span className={s.label}>Formas de {variants.tac}</span>
+                <span className={s.label}>{english ? 'Forms of' : 'Formas de'} {variants.tac}</span>
                 {variants.list.map((mi) => (
                   <button key={mi} type="button" className={s.variant} onClick={() => commit(mi)}>
                     {cur!.moves[mi].code}
@@ -535,16 +628,16 @@ export default function TacticStateExplorer() {
             }}
             disabled={hist.length <= 1}
           >
-            Deshacer
+            {english ? 'Undo' : 'Deshacer'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Objetivos abiertos" value={String(ps.open.length)} emphasis />
-          <Readout label="Tácticas aplicadas" value={String(hist.length - 1)} />
-          <Readout label="#print axioms" value={usedSorry ? 'sorryAx' : 'sin sorryAx'} color={usedSorry ? 'var(--danger-ink)' : 'var(--success-ink)'} />
-          {thm.id === 'revrev' && <Readout label="Lema auxiliar" value={lemmaDone ? 'demostrado' : 'pendiente'} color={lemmaDone ? 'var(--success-ink)' : 'var(--viz-2)'} />}
+          <Readout label={english ? 'Open goals' : 'Objetivos abiertos'} value={String(ps.open.length)} emphasis />
+          <Readout label={english ? 'Tactics applied' : 'Tácticas aplicadas'} value={String(hist.length - 1)} />
+          <Readout label="#print axioms" value={usedSorry ? 'sorryAx' : (english ? 'no sorryAx' : 'sin sorryAx')} color={usedSorry ? 'var(--danger-ink)' : 'var(--success-ink)'} />
+          {thm.id === 'revrev' && <Readout label={english ? 'Auxiliary lemma' : 'Lema auxiliar'} value={lemmaDone ? (english ? 'proved' : 'demostrado') : (english ? 'pending' : 'pendiente')} color={lemmaDone ? 'var(--success-ink)' : 'var(--viz-2)'} />}
         </>
       }
     >
@@ -553,12 +646,12 @@ export default function TacticStateExplorer() {
         <div className={s.cols} data-even>
           <div className={s.card}>
             <div className={s.cardTitle}>
-              <span>Estado de la prueba</span>
-              <span>{done ? 'sin objetivos' : ps.open.length === 1 ? '1 objetivo' : `${ps.open.length} objetivos`}</span>
+              <span>{english ? 'Proof state' : 'Estado de la prueba'}</span>
+              <span>{done ? (english ? 'no goals' : 'sin objetivos') : ps.open.length === 1 ? (english ? '1 goal' : '1 objetivo') : `${ps.open.length} ${english ? 'goals' : 'objetivos'}`}</span>
             </div>
             {done ? (
               <div className={s.closed} data-warn={usedSorry || (needLemma && !lemmaDone) || undefined}>
-                {usedSorry ? 'Sin objetivos, pero con sorry: hay huecos' : needLemma && !lemmaDone ? 'Sin objetivos, pendiente del lema' : 'Sin objetivos ∎'}
+                {usedSorry ? (english ? 'No goals, but sorry leaves holes' : 'Sin objetivos, pero con sorry: hay huecos') : needLemma && !lemmaDone ? (english ? 'No goals; lemma pending' : 'Sin objetivos, pendiente del lema') : (english ? 'No goals ∎' : 'Sin objetivos ∎')}
               </div>
             ) : (
               ps.open.map((g, i) => renderGoal(g, i))
@@ -573,7 +666,7 @@ export default function TacticStateExplorer() {
             {msg && (
               <div className={s.msg}>
                 <Callout tone={msg.tone}>
-                  <span className={msg.tone === 'warn' ? s.errBox : undefined}>{msg.text}</span>
+                  <span className={msg.tone === 'warn' ? s.errBox : undefined}>{english && msg.text === START_MSG ? 'State after induction l, rfl in the nil case, and simp only [rev] in the cons case. Try rw [ih]: why does it not match? Undo to see earlier steps.' : msg.text}</span>
                 </Callout>
               </div>
             )}
@@ -581,9 +674,9 @@ export default function TacticStateExplorer() {
               <div className={s.msg}>
                 <Callout tone={usedSorry || (needLemma && !lemmaDone) ? 'warn' : 'good'}>
                   {usedSorry
-                    ? 'Lean compila el archivo, pero avisa: «declaration uses sorry». El teorema depende de sorryAx: no está demostrado.'
+                    ? (english ? 'Lean compiles the file but warns “declaration uses sorry”. The theorem depends on sorryAx: it is not proved.' : 'Lean compila el archivo, pero avisa: «declaration uses sorry». El teorema depende de sorryAx: no está demostrado.')
                     : needLemma && !lemmaDone
-                      ? 'La prueba es correcta si rev_append_single lo es, pero ese lema aún no está demostrado aquí. Demuéstralo en «Lema auxiliar»; si lo dejaras con sorry, rev_rev heredaría sorryAx.'
+                      ? (english ? 'The proof is correct if rev_append_single is, but that lemma is not yet proved here. Prove it under “Auxiliary lemma”; if left with sorry, rev_rev would inherit sorryAx.' : 'La prueba es correcta si rev_append_single lo es, pero ese lema aún no está demostrado aquí. Demuéstralo en «Lema auxiliar»; si lo dejaras con sorry, rev_rev heredaría sorryAx.')
                       : thm.done}
                 </Callout>
               </div>
@@ -591,19 +684,19 @@ export default function TacticStateExplorer() {
           </div>
           <div className={s.card}>
             <div className={s.cardTitle}>
-              <span>Guion</span>
-              <span>lo que escribirías en Lean</span>
+              <span>{english ? 'Script' : 'Guion'}</span>
+              <span>{english ? 'what you would write in Lean' : 'lo que escribirías en Lean'}</span>
             </div>
             <pre className={s.code}>
               {script.map((l, i) => (
                 <div key={i} className={l.kind === 'open' ? s.cm : undefined}>
-                  {l.kind === 'sorry' ? <Highlighted text={l.text} /> : l.text}
+                  {l.kind === 'sorry' ? <Highlighted text={l.text} /> : (english && l.kind === 'open' ? l.text.replace('objetivo abierto', 'open goal') : l.text)}
                 </div>
               ))}
             </pre>
             <div className={s.cardTitle} style={{ marginTop: 'var(--s-3)' }}>
-              <span>Término de prueba</span>
-              <span>?_ = hueco, ⋯ = oculto</span>
+              <span>{english ? 'Proof term' : 'Término de prueba'}</span>
+              <span>{english ? '?_ = hole, ⋯ = hidden' : '?_ = hueco, ⋯ = oculto'}</span>
             </div>
             <pre className={s.code} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
               <Highlighted text={term} />

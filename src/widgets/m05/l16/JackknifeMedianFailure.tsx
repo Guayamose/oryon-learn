@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, rng, f2, POPS, drawSample, bootReps, sdOf, sortedCopy, quantSorted, type Tick } from './lib';
@@ -52,7 +54,8 @@ const jackSE = (loo: Float64Array) => {
 
 const statOf = (sorted: Float64Array, stat: St) => (stat === 'mean' ? sorted.reduce((a, b) => a + b, 0) / sorted.length : quantSorted(sorted, sorted.length, 0.5));
 
-export default function JackknifeMedianFailure() {
+export default function JackknifeMedianFailure({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [stat, setStat] = useState<St>('median');
   const [nIdx, setNIdx] = useState(3);
@@ -150,27 +153,27 @@ export default function JackknifeMedianFailure() {
       : `Con la media, el jackknife no falla: sus pseudo-valores son los propios datos centrados y el error estándar jackknife es exactamente $S/\\sqrt n$. La razón con el verdadero va de ${f2(jLo, 2)} a ${f2(jHi, 2)} (percentiles 10 y 90) y converge a 1, igual que la del bootstrap.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Con la mediana, observa en la izquierda cómo los pseudo-valores se agrupan en dos niveles (más un punto aislado, el del dato central), y en la derecha cómo la nube roja (jackknife) no se estrecha al subir $n$, mientras la azul (bootstrap) sí. Cambia a la media para ver el contraste."
+      hint={en ? "For the median, observe on the left how pseudovalues cluster at two levels (plus one isolated point, the central observation), and on the right how the red cloud (jackknife) does not narrow as $n$ grows, while the blue cloud (bootstrap) does. Switch to the mean to see the contrast." : "Con la mediana, observa en la izquierda cómo los pseudo-valores se agrupan en dos niveles (más un punto aislado, el del dato central), y en la derecha cómo la nube roja (jackknife) no se estrecha al subir $n$, mientras la azul (bootstrap) sí. Cambia a la media para ver el contraste."}
       controls={
         <>
-          <Segmented label="Estadístico" value={stat} options={[{ value: 'mean', label: 'media' }, { value: 'median', label: 'mediana' }]} onChange={(v) => setStat(v as St)} />
-          <Slider label="Tamaño $n$ de la muestra del panel izquierdo" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Segmented label={en ? "Statistic" : "Estadístico"} value={stat} options={[{ value: 'mean', label: (en ? "mean" : 'media') }, { value: 'median', label: (en ? "median" : 'mediana') }]} onChange={(v) => setStat(v as St)} />
+          <Slider label={en ? "Sample size $n$ in the left panel" : "Tamaño $n$ de la muestra del panel izquierdo"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
           <div>
-            <Button onClick={() => setSeedA((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeedA((s) => s + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Valores distintos entre los $n$ estimadores «dejando uno fuera»" value={`${one.distinct} de ${n}`} emphasis color={C_J} />
-          <Readout label="Esta muestra: EE jackknife | EE bootstrap | EE verdadero" value={`${f2(one.seJ, 3)} | ${f2(one.seB, 3)} | ${f2(row.seT, 3)}`} />
-          <Readout label={`Razón EE/EE verdadero, ${R} muestras con $n = ${n}$: jackknife`} value={`${f2(jMed, 2)} (${f2(jLo, 2)} a ${f2(jHi, 2)})`} color={C_J} />
-          <Readout label="Razón EE/EE verdadero: bootstrap" value={`${f2(bMed, 2)} (${f2(bLo, 2)} a ${f2(bHi, 2)})`} color={C_B} />
+          <Readout label={en ? "Distinct values among the $n$ leave-one-out estimates" : "Valores distintos entre los $n$ estimadores «dejando uno fuera»"} value={en ? `${one.distinct} of ${n}` : `${one.distinct} de ${n}`} emphasis color={C_J} />
+          <Readout label={en ? "This sample: jackknife SE | bootstrap SE | true SE" : "Esta muestra: EE jackknife | EE bootstrap | EE verdadero"} value={`${f2(one.seJ, 3)} | ${f2(one.seB, 3)} | ${f2(row.seT, 3)}`} />
+          <Readout label={en ? `Estimated SE / true SE, ${R} samples with $n = ${n}$: jackknife` : `Razón EE/EE verdadero, ${R} muestras con $n = ${n}$: jackknife`} value={`${f2(jMed, 2)} (${f2(jLo, 2)} ${en ? 'to' : 'a'} ${f2(jHi, 2)})`} color={C_J} />
+          <Readout label={en ? "Estimated SE / true SE: bootstrap" : "Razón EE/EE verdadero: bootstrap"} value={`${f2(bMed, 2)} (${f2(bLo, 2)} ${en ? 'to' : 'a'} ${f2(bHi, 2)})`} color={C_B} />
           <Callout tone={stat === 'median' ? 'warn' : 'good'}>
-            <RichText text={msg} />
+            <RichText text={en ? (stat === 'median' ? `With $n = ${n}$, the ${n} leave-one-out estimates take only ${one.distinct} distinct values, and the jackknife standard error of this sample is ${f2(one.seJ, 3)} versus the true ${f2(row.seT, 3)}. Across samples, the jackknife-to-true ratio ranges from ${f2(jLo, 2)} to ${f2(jHi, 2)} (10th and 90th percentiles) and does not narrow as $n$ grows; the bootstrap ratio ranges from ${f2(bLo, 2)} to ${f2(bHi, 2)}.` : `For the mean, the jackknife succeeds: its pseudovalues are the centered data themselves, and its standard error is exactly $S/\\sqrt n$. The ratio to the true value ranges from ${f2(jLo, 2)} to ${f2(jHi, 2)} (10th and 90th percentiles) and converges to 1, as does the bootstrap ratio.`) : msg} />
           </Callout>
         </>
       }
@@ -178,10 +181,10 @@ export default function JackknifeMedianFailure() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Pseudo-valores centrados $\\tilde\\theta_i - \\hat\\theta$ de una muestra con $n = ${n}$ (en unidades de $\\sqrt n\\,\\mathrm{EE}$)`} />
+            <RichText text={en ? `Centered pseudovalues $\\tilde\\theta_i - \\hat\\theta$ from a sample with $n = ${n}$ (in units of $\\sqrt n\\,\\mathrm{SE}$)` : `Pseudo-valores centrados $\\tilde\\theta_i - \\hat\\theta$ de una muestra con $n = ${n}$ (en unidades de $\\sqrt n\\,\\mathrm{EE}$)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, n, narrow ? 3 : 5).filter((t) => t.v > 0)} yTicks={linearTicks(-YA, YA, 5)} xLabel="observación quitada (posición en la muestra ordenada)" ariaLabel="Pseudo-valores jackknife de una muestra, ordenados por la observación eliminada">
+            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, n, narrow ? 3 : 5).filter((t) => t.v > 0)} yTicks={linearTicks(-YA, YA, 5)} xLabel={en ? "removed observation (position in the sorted sample)" : "observación quitada (posición en la muestra ordenada)"} ariaLabel={en ? "Jackknife pseudovalues from a sample, ordered by the removed observation" : "Pseudo-valores jackknife de una muestra, ordenados por la observación eliminada"}>
               <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--ink-2)" strokeDasharray="4 3" />
               {dotsA}
             </Frame>
@@ -189,16 +192,14 @@ export default function JackknifeMedianFailure() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Razón error estándar estimado / verdadero, en 60 muestras por cada $n$" />
+            <RichText text={en ? "Estimated / true standard error ratio, in 60 samples for each $n$" : "Razón error estándar estimado / verdadero, en 60 muestras por cada $n$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hP} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel="tamaño de la muestra n" ariaLabel="Razón entre el error estándar jackknife o bootstrap y el verdadero para distintos tamaños de muestra">
+            <Frame width={wB} height={hP} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel={en ? "sample size n" : "tamaño de la muestra n"} ariaLabel={en ? "Ratio of jackknife or bootstrap standard error to the true value for different sample sizes" : "Razón entre el error estándar jackknife o bootstrap y el verdadero para distintos tamaños de muestra"}>
               <rect x={sxB(nIdx)} y={mB.t} width={sxB(1) - sxB(0)} height={hP - mB.b - mB.t} fill="var(--ink-3)" fillOpacity={0.1} />
               <line x1={mB.l} x2={wB - mB.r} y1={syB(0)} y2={syB(0)} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
               {dotsB}
-              <SvgText x={mB.l + 4} y={syB(0) - 6} color="var(--ink)" size={10}>
-                EE verdadero
-              </SvgText>
+              <SvgText x={mB.l + 4} y={syB(0) - 6} color="var(--ink)" size={10}>{en ? "True SE" : "\n                EE verdadero\n              "}</SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>

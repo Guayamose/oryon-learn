@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, LineChart, num, useNarrow, useWidth, r2 } from '@/widgets/kit';
 import { makeSpectrum, effectiveRanks, simulateRisk } from './lib';
@@ -29,7 +30,8 @@ const C_BIAS = 'var(--viz-7)';
 const C_VAR = 'var(--viz-3)';
 const C_TOT = 'var(--viz-5)';
 
-function RiskBars({ bias, variance, theory, sigma2 }: { bias: number; variance: number; theory: number | null; sigma2: number }) {
+function RiskBars({ bias, variance, theory, sigma2, locale }: { bias: number; variance: number; theory: number | null; sigma2: number; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useWidth<HTMLDivElement>(420);
   const lo = -3;
   const hi = 2;
@@ -37,21 +39,21 @@ function RiskBars({ bias, variance, theory, sigma2 }: { bias: number; variance: 
   const R = 14;
   const X = (v: number) => r2(L + ((Math.log10(Math.min(Math.max(v, 10 ** lo), 10 ** hi)) - lo) / (hi - lo)) * (width - L - R));
   const rows = [
-    { label: 'sesgo', v: bias, c: C_BIAS },
-    { label: 'varianza', v: variance, c: C_VAR },
-    { label: 'riesgo en exceso', v: bias + variance, c: C_TOT },
+    { label: (en ? "bias" : 'sesgo'), v: bias, c: C_BIAS },
+    { label: (en ? "variance" : 'varianza'), v: variance, c: C_VAR },
+    { label: (en ? "excess risk" : 'riesgo en exceso'), v: bias + variance, c: C_TOT },
   ];
   const H = 178;
   const y0 = 18;
   const bh = 26;
   const gap = 18;
   const refs = [
-    { v: sigma2, label: 'σ² (ruido)', dash: '5 4', top: true },
-    { v: 1, label: 'riesgo nulo', dash: '2 3', top: false },
+    { v: sigma2, label: (en ? "σ² (noise)" : 'σ² (ruido)'), dash: '5 4', top: true },
+    { v: 1, label: (en ? "zero-predictor risk" : 'riesgo nulo'), dash: '2 3', top: false },
   ];
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto', overflow: 'visible' }} role="img" aria-label="Sesgo, varianza y riesgo en exceso en escala logarítmica">
+      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto', overflow: 'visible' }} role="img" aria-label={en ? "Bias, variance and excess risk on a log scale" : "Sesgo, varianza y riesgo en exceso en escala logarítmica"}>
         {[-3, -2, -1, 0, 1, 2].map((e) => (
           <g key={e}>
             <line x1={X(10 ** e)} x2={X(10 ** e)} y1={y0 - 6} y2={y0 + 3 * (bh + gap) - gap + 4} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -75,7 +77,7 @@ function RiskBars({ bias, variance, theory, sigma2 }: { bias: number; variance: 
           <g>
             <line x1={X(theory)} x2={X(theory)} y1={y0 + (bh + gap) - 4} y2={y0 + (bh + gap) + bh + 4} stroke="var(--ink)" strokeWidth={2} />
             <text x={X(theory)} y={y0 + (bh + gap) - 7} textAnchor="middle" fontSize={10} fill="var(--ink)">
-              teoría
+              {en ? 'theory' : 'teoría'}
             </text>
           </g>
         )}
@@ -92,7 +94,8 @@ function RiskBars({ bias, variance, theory, sigma2 }: { bias: number; variance: 
   );
 }
 
-export default function SpikeTailCovariance() {
+export default function SpikeTailCovariance({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState<Preset | 'propio'>('benigno');
   const [k, setK] = useState(5);
@@ -138,49 +141,49 @@ export default function SpikeTailCovariance() {
   };
   const verdict =
     sim.bias + variance < 0.25 * s2 + 0.02
-      ? 'El interpolador ajusta el ruido y aun así su riesgo en exceso es pequeño frente a $\\sigma^2$: interpolación benigna para este $n$.'
+      ? (en ? "The interpolator fits the noise and keeps excess risk small relative to $\\sigma^2$. This is benign at the selected $n$." : 'El interpolador ajusta el ruido y aun así su riesgo en exceso es pequeño frente a $\\sigma^2$: interpolación benigna para este $n$.')
       : variance > s2
-        ? 'La varianza supera a $\\sigma^2$: la cola no tiene dimensiones suficientes (o es demasiado empinada) para absorber el ruido.'
+        ? (en ? "Variance exceeds $\\sigma^2$. The tail is too short or too steep to absorb noise effectively." : 'La varianza supera a $\\sigma^2$: la cola no tiene dimensiones suficientes (o es demasiado empinada) para absorber el ruido.')
         : sim.bias > variance
-          ? 'Domina el sesgo: la cola pesa tanto que actúa como una regularización enorme y aplasta también la señal.'
-          : 'Ni benigno ni catastrófico para este $n$: la varianza absorbida por la cola es apreciable.';
+          ? (en ? "Bias dominates. The large tail mass regularizes so strongly that it suppresses signal." : 'Domina el sesgo: la cola pesa tanto que actúa como una regularización enorme y aplasta también la señal.')
+          : (en ? "The tail still contributes appreciable variance at this $n$." : 'Ni benigno ni catastrófico para este $n$: la varianza absorbida por la cola es apreciable.');
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         apply('benigno');
         setN(50);
         setSigma(0.5);
       }}
-      hint="Empieza por los cuatro espectros de muestra y después ajusta la cola a mano. Mira dónde cae $k^*$ y qué término del riesgo cambia."
+      hint={en ? "Compare the four spectra and adjust the tail. Check where $k^*$ falls and which risk terms change." : "Empieza por los cuatro espectros de muestra y después ajusta la cola a mano. Mira dónde cae $k^*$ y qué término del riesgo cambia."}
       controls={
         <>
           <Segmented
             value={preset === 'propio' ? ('benigno' as Preset) : preset}
             options={[
-              { value: 'benigno', label: 'Benigno' },
-              { value: 'corta', label: 'Cola corta' },
-              { value: 'pesada', label: 'Cola pesada' },
-              { value: 'empinada', label: 'Cola empinada' },
+              { value: 'benigno', label: (en ? "Benign" : 'Benigno') },
+              { value: 'corta', label: (en ? "Short tail" : 'Cola corta') },
+              { value: 'pesada', label: (en ? "Heavy tail" : 'Cola pesada') },
+              { value: 'empinada', label: (en ? "Steep tail" : 'Cola empinada') },
             ]}
             onChange={(v) => apply(v as Preset)}
           />
-          <Slider label="Direcciones de señal $k$ (autovalor 1)" value={k} min={1} max={10} step={1} onChange={custom((v: number) => setK(Math.round(v)))} />
-          <Slider label="Longitud de la cola $p_t$" value={logPt} min={Math.log10(50)} max={5} step={0.05} onChange={custom(setLogPt)} format={(v) => Math.round(10 ** v).toLocaleString('es-ES')} />
-          <Slider label="Masa de la cola $\sum_{i>k}\lambda_i$" value={logMass} min={-1} max={3} step={0.05} onChange={custom(setLogMass)} format={(v) => num(10 ** v, 2)} />
-          <Slider label="Caída $\alpha$ de la cola" value={alpha} min={0} max={2} step={0.05} onChange={custom(setAlpha)} format={(v) => num(v, 2)} />
-          <Slider label="Muestras $n$" value={n} min={25} max={150} step={25} onChange={(v) => setN(Math.round(v))} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.1} max={1} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Signal directions $k$ (eigenvalue 1)" : "Direcciones de señal $k$ (autovalor 1)"} value={k} min={1} max={10} step={1} onChange={custom((v: number) => setK(Math.round(v)))} />
+          <Slider label={en ? "Tail length $p_t$" : "Longitud de la cola $p_t$"} value={logPt} min={Math.log10(50)} max={5} step={0.05} onChange={custom(setLogPt)} format={(v) => Math.round(10 ** v).toLocaleString(en ? 'en-US' : 'es-ES')} />
+          <Slider label={en ? "Tail mass $\\sum_{i>k}\\lambda_i$" : "Masa de la cola $\\sum_{i>k}\\lambda_i$"} value={logMass} min={-1} max={3} step={0.05} onChange={custom(setLogMass)} format={(v) => num(10 ** v, 2)} />
+          <Slider label={en ? "Tail decay $\\alpha$" : "Caída $\\alpha$ de la cola"} value={alpha} min={0} max={2} step={0.05} onChange={custom(setAlpha)} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Sample count $n$" : "Muestras $n$"} value={n} min={25} max={150} step={25} onChange={(v) => setN(Math.round(v))} />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0.1} max={1} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
           <Readout label="$r_0(\Sigma)/n$" value={num(ranks.r0 / n, 3)} />
-          <Readout label="$k^*$ (con $b = 1$)" value={ranks.kStar === null ? 'no existe' : String(ranks.kStar)} />
-          <Readout label="$r_{k^*}/n$ y $R_{k^*}/n$" value={ranks.rK === null || ranks.RK === null ? 'no definidos' : `${num(ranks.rK / n, 2)} y ${num(ranks.RK / n, 2)}`} />
-          <Readout label="$\sigma^2(k^*/n + n/R_{k^*})$" value={theory === null ? 'no definido' : num(theory, 4)} />
-          <Readout label="Riesgo en exceso simulado / $\sigma^2$" value={num((sim.bias + variance) / s2, 3)} color={C_TOT} emphasis />
+          <Readout label={en ? "$k^*$ (with $b = 1$)" : "$k^*$ (con $b = 1$)"} value={ranks.kStar === null ? (en ? "none" : 'no existe') : String(ranks.kStar)} />
+          <Readout label={en ? "$r_{k^*}/n$ and $R_{k^*}/n$" : "$r_{k^*}/n$ y $R_{k^*}/n$"} value={ranks.rK === null || ranks.RK === null ? (en ? "undefined" : 'no definidos') : `${num(ranks.rK / n, 2)} ${en ? 'and' : 'y'} ${num(ranks.RK / n, 2)}`} />
+          <Readout label="$\sigma^2(k^*/n + n/R_{k^*})$" value={theory === null ? (en ? "undefined" : 'no definido') : num(theory, 4)} />
+          <Readout label={en ? "Simulated excess risk / $\\sigma^2$" : "Riesgo en exceso simulado / $\\sigma^2$"} value={num((sim.bias + variance) / s2, 3)} color={C_TOT} emphasis />
           <Callout tone={sim.bias + variance < 0.25 * s2 + 0.02 ? 'good' : 'warn'}>
             <RichText text={verdict} />
           </Callout>
@@ -195,17 +198,17 @@ export default function SpikeTailCovariance() {
             endDots={false}
             marker={ranks.kStar !== null ? ranks.kStar + 1 : undefined}
             series={[
-              { name: 'señal', points: sig, color: C_SIG },
-              { name: 'cola', points: tail, color: C_TAIL },
+              { name: (en ? "signal" : 'señal'), points: sig, color: C_SIG },
+              { name: (en ? "tail" : 'cola'), points: tail, color: C_TAIL },
             ]}
-            x={{ label: 'índice i (log); la línea vertical es k* + 1', log: true, domain: [1, k + pT] }}
-            y={{ label: 'autovalor λᵢ (log)', log: true, domain: [yMin, 2] }}
+            x={{ label: (en ? "index i (log), with k* + 1 marked" : 'índice i (log); la línea vertical es k* + 1'), log: true, domain: [1, k + pT] }}
+            y={{ label: (en ? "eigenvalue λᵢ (log)" : 'autovalor λᵢ (log)'), log: true, domain: [yMin, 2] }}
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <RiskBars bias={sim.bias} variance={variance} theory={theory} sigma2={s2} />
+          <RiskBars bias={sim.bias} variance={variance} theory={theory} sigma2={s2} locale={locale} />
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginTop: 6 }}>
-            <RichText text={`Media de 6 muestras exactas con $n = ${n}$; la marca «teoría» es el término de varianza del teorema sin sus constantes.`} />
+            <RichText text={(en ? `Mean over six exact samples with $n = ${n}$. The theory marker is the theorem’s variance term up to constants.` : `Media de 6 muestras exactas con $n = ${n}$; la marca «teoría» es el término de varianza del teorema sin sus constantes.`)} />
           </div>
         </div>
       </div>

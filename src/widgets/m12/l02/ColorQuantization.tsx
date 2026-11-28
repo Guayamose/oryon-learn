@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend, rng } from '@/widgets/kit';
 import { useWidth, num, r2, Frame, SvgText, scaleOf, linearTicks, panelTitle } from './lib';
@@ -16,7 +17,8 @@ import { KS, UNIFORM_L, kmeansCodebook, uniformCodebook, type Quantized } from '
 
 const DB_PER_BIT_3D = 6.02 / 3;
 
-function Canvas({ img, q, uniform }: { img: Img; q: Quantized | null; uniform?: boolean }) {
+function Canvas({ img, q, uniform, locale }: { img: Img; q: Quantized | null; uniform?: boolean; locale: Locale }) {
+  const en = locale === 'en';
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const cv = ref.current;
@@ -30,10 +32,11 @@ function Canvas({ img, q, uniform }: { img: Img; q: Quantized | null; uniform?: 
     }
     ctx.putImageData(id, 0, 0);
   }, [img, q]);
-  return <canvas ref={ref} width={img.w} height={img.h} style={{ width: '100%', height: 'auto', display: 'block', imageRendering: 'pixelated', borderRadius: 6, border: '1px solid var(--viz-grid)' }} aria-label={q ? (uniform ? 'Imagen con rejilla uniforme' : 'Imagen cuantizada con k-means') : 'Imagen original'} role="img" />;
+  return <canvas ref={ref} width={img.w} height={img.h} style={{ width: '100%', height: 'auto', display: 'block', imageRendering: 'pixelated', borderRadius: 6, border: '1px solid var(--viz-grid)' }} aria-label={q ? (uniform ? (en ? "Uniform grid image" : 'Imagen con rejilla uniforme') : (en ? "Image quantized with k-means" : 'Imagen cuantizada con k-means')) : (en ? "Original image" : 'Imagen original')} role="img" />;
 }
 
-export default function ColorQuantization() {
+export default function ColorQuantization({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const base = useMemo(() => scene(rng(4401)), []);
   const [custom, setCustom] = useState<Img | null>(null);
@@ -95,35 +98,35 @@ export default function ColorQuantization() {
   const order = Array.from({ length: k }, (_, i) => i).sort((a, b) => shown.share[b] - shown.share[a]);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setCustom(null);
         setKi(6);
         setMode('km');
       }}
-      hint="Sube $k$ y mira dónde la imagen deja de mejorar. Compara con la rejilla uniforme (8, 27 y 64 colores) y prueba con una imagen tuya."
+      hint={en ? "Increase $k$ and see when the image stops improving. Compare with the uniform grid at 8, 27 and 64 colors, or try your own image." : "Sube $k$ y mira dónde la imagen deja de mejorar. Compara con la rejilla uniforme (8, 27 y 64 colores) y prueba con una imagen tuya."}
       controls={
         <>
-          <Slider label="Colores $k$ del codebook" value={ki} min={0} max={KS.length - 1} step={1} onChange={setKi} format={(i) => String(KS[i])} />
+          <Slider label={en ? "Codebook colors $k$" : "Colores $k$ del codebook"} value={ki} min={0} max={KS.length - 1} step={1} onChange={setKi} format={(i) => String(KS[i])} />
           {u ? (
-            <Segmented label="Cuantizador" value={mode} onChange={setMode} options={[{ value: 'km', label: 'k-means' }, { value: 'un', label: `Rejilla uniforme (${UNIFORM_L[k]} niveles por canal)` }]} />
+            <Segmented label={en ? "Quantizer" : "Cuantizador"} value={mode} onChange={setMode} options={[{ value: 'km', label: 'k-means' }, { value: 'un', label: (en ? `Uniform grid (${UNIFORM_L[k]} levels per channel)` : `Rejilla uniforme (${UNIFORM_L[k]} niveles por canal)`) }]} />
           ) : (
-            <RichText text="La rejilla uniforme necesita $k = L^3$: elige $k = 8$, $27$ o $64$ para compararla." />
+            <RichText text={en ? "Uniform grids require $k = L^3$. Select $k = 8$, $27$ or $64$ to compare." : "La rejilla uniforme necesita $k = L^3$: elige $k = 8$, $27$ o $64$ para compararla."} />
           )}
           <label style={{ fontSize: '0.8rem', display: 'block' }}>
-            <RichText text="Probar con tu imagen (se queda en tu navegador)" />
+            <RichText text={en ? "Try your own image (it stays in your browser)" : "Probar con tu imagen (se queda en tu navegador)"} />
             <input type="file" accept="image/*" onChange={onFile} style={{ display: 'block', marginTop: 4, maxWidth: '100%' }} />
           </label>
         </>
       }
       readouts={
         <>
-          <Readout label="Colores y bits por píxel $\log_2 k$" value={`${k} y ${num(bits, 2)}`} />
-          <Readout label="PSNR de lo que ves" value={`${num(shown.psnr, 2)} dB`} emphasis color="var(--viz-1)" />
-          <Readout label="Error eficaz por canal (0 a 255)" value={num(Math.sqrt(shown.mse), 1)} />
-          <Readout label="Ganancia por bit desde el tamaño anterior" value={slope === null ? 'n/d' : `${num(slope, 2)} dB/bit`} />
+          <Readout label={en ? "Colors and bits per pixel $\\log_2 k$" : "Colores y bits por píxel $\\log_2 k$"} value={(en ? `${k} and ${num(bits, 2)}` : `${k} y ${num(bits, 2)}`)} />
+          <Readout label={en ? "Displayed image PSNR" : "PSNR de lo que ves"} value={`${num(shown.psnr, 2)} dB`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "RMS error per channel (0 to 255)" : "Error eficaz por canal (0 a 255)"} value={num(Math.sqrt(shown.mse), 1)} />
+          <Readout label={en ? "Gain per bit over the previous size" : "Ganancia por bit desde el tamaño anterior"} value={slope === null ? (en ? "n/a" : 'n/d') : `${num(slope, 2)} dB/bit`} />
           <Callout tone="info">
-            <RichText text={`En alta resolución y con $m$ grados de libertad, cada bit por píxel debería dar $6.02/m$ dB: ${num(DB_PER_BIT_3D, 2)} dB/bit si el color llenara el cubo RGB ($m = 3$). Si mides más, es una señal de que los colores ocupan menos de tres dimensiones.`} />
+            <RichText text={(en ? `At high resolution with $m$ degrees of freedom, each bit per pixel should gain $6.02/m$ dB. If colors filled the RGB cube ($m = 3$), this would be ${num(DB_PER_BIT_3D, 2)} dB/bit. A larger measured gain suggests the colors occupy fewer than three dimensions.` : `En alta resolución y con $m$ grados de libertad, cada bit por píxel debería dar $6.02/m$ dB: ${num(DB_PER_BIT_3D, 2)} dB/bit si el color llenara el cubo RGB ($m = 3$). Si mides más, es una señal de que los colores ocupan menos de tres dimensiones.`)} />
           </Callout>
         </>
       }
@@ -131,28 +134,28 @@ export default function ColorQuantization() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>Original</div>
-          <Canvas img={img} q={null} />
+          <Canvas locale={locale} img={img} q={null} />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={showU ? `Rejilla uniforme, $k = ${k}$` : `k-means, $k = ${k}$`} />
+            <RichText text={showU ? (en ? `Uniform grid, $k = ${k}$` : `Rejilla uniforme, $k = ${k}$`) : `k-means, $k = ${k}$`} />
           </div>
-          <Canvas img={img} q={shown} uniform={showU} />
+          <Canvas locale={locale} img={img} q={shown} uniform={showU} />
         </div>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-        <RichText text="Codebook, de más a menos frecuente" />
+        <RichText text={en ? "Codebook, most to least frequent" : "Codebook, de más a menos frecuente"} />
       </div>
-      <div style={{ display: 'flex', minWidth: 0, borderRadius: 4, overflow: 'hidden', border: '1px solid var(--viz-grid)' }} role="img" aria-label="Colores del codebook">
+      <div style={{ display: 'flex', minWidth: 0, borderRadius: 4, overflow: 'hidden', border: '1px solid var(--viz-grid)' }} role="img" aria-label={en ? "Codebook colors" : "Colores del codebook"}>
         {order.map((c) => (
-          <div key={c} title={`${num(100 * shown.share[c], 1)} % de los píxeles`} style={{ flex: '1 1 0', minWidth: 0, height: 24, background: `rgb(${shown.codebook[3 * c]},${shown.codebook[3 * c + 1]},${shown.codebook[3 * c + 2]})` }} />
+          <div key={c} title={(en ? `${num(100 * shown.share[c], 1)}% of pixels` : `${num(100 * shown.share[c], 1)} % de los píxeles`)} style={{ flex: '1 1 0', minWidth: 0, height: 24, background: `rgb(${shown.codebook[3 * c]},${shown.codebook[3 * c + 1]},${shown.codebook[3 * c + 2]})` }} />
         ))}
       </div>
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="Distorsión frente a tasa: PSNR (dB) frente a bits por píxel $\log_2 k$" />
+        <RichText text={en ? "Distortion versus rate: PSNR (dB) versus bits per pixel $\\log_2 k$" : "Distorsión frente a tasa: PSNR (dB) frente a bits por píxel $\\log_2 k$"} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(1, 6, 5, (v) => String(Math.round(v)))} yTicks={linearTicks(ylo, yhi, 4, (v) => String(Math.round(v)))} xLabel="bits por píxel (log2 k)" yLabel="PSNR (dB)" ariaLabel="Curva de distorsión frente a tasa">
+        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(1, 6, 5, (v) => String(Math.round(v)))} yTicks={linearTicks(ylo, yhi, 4, (v) => String(Math.round(v)))} xLabel={en ? "bits per pixel (log2 k)" : "bits por píxel (log2 k)"} yLabel="PSNR (dB)" ariaLabel={en ? "Distortion–rate curve" : "Curva de distorsión frente a tasa"}>
           <line x1={sx(refLine[0].b)} y1={sy(refLine[0].p)} x2={sx(refLine[1].b)} y2={sy(refLine[1].p)} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 4" />
           <SvgText x={sx(1.1)} y={sy(refLine[0].p) - 6} size={10.5}>
             {`${num(DB_PER_BIT_3D, 1)} dB/bit (m = 3)`}
@@ -170,9 +173,9 @@ export default function ColorQuantization() {
       </div>
       <Legend
         items={[
-          { label: 'codebook k-means', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'rejilla uniforme', color: 'var(--viz-8)', kind: 'dot' },
-          { label: 'pendiente de alta resolución con $m = 3$', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "k-means codebook" : 'codebook k-means'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "uniform grid" : 'rejilla uniforme'), color: 'var(--viz-8)', kind: 'dot' },
+          { label: (en ? "high-resolution slope at $m = 3$" : 'pendiente de alta resolución con $m = 3$'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

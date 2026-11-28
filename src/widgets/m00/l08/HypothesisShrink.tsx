@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Select, Button, Readout, Callout, RichText, Player, useStepper } from '@/widgets/kit';
 import { PROPS, runHypothesis, fval, r2, useElementWidth, type PropId, type HStep } from './lib';
@@ -35,7 +37,9 @@ function Chip({ x, y, w, h, text, fill, stroke, sw = 1, dim = false }: { x: numb
   );
 }
 
-export default function HypothesisShrink() {
+export default function HypothesisShrink({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+  const what = (text: string) => en ? text.replace('borrar ', 'delete ').replace('cambiar el signo', 'change sign').replace('quitar decimales', 'remove decimals') : text;
   const [pid, setPid] = useState<PropId>('softmax');
   const [seed, setSeed] = useState(1);
   const prop = PROPS[pid];
@@ -73,7 +77,7 @@ export default function HypothesisShrink() {
   };
 
   // 1. ejemplos generados
-  title('Ejemplos generados', `${gens.length} de ${res.examples}`);
+  title(tr("Ejemplos generados"), `${gens.length} ${en ? "of" : "de"} ${res.examples}`);
   const dot = narrow ? 11 : 13;
   const perRow = Math.max(8, Math.floor((W - 2 * pad) / (dot + 4)));
   res.steps
@@ -90,13 +94,13 @@ export default function HypothesisShrink() {
   // 2. el ejemplo actual
   const arr = done && res.minimal ? res.minimal : cur ? cur.x : [];
   const label = done && res.minimal
-    ? (narrow ? "Ninguna simplificación sigue fallando." : "Ninguna simplificación sigue fallando: este es el contraejemplo que se informa.")
+    ? (narrow ? tr("Ninguna simplificación sigue fallando.") : tr("Ninguna simplificación sigue fallando: este es el contraejemplo que se informa."))
     : !cur
-      ? 'Pulsa reproducir para ver la búsqueda desde el principio.'
+      ? tr("Pulsa reproducir para ver la búsqueda desde el principio.")
       : cur.phase === 'gen'
-        ? `Ejemplo ${cur.index + 1}: ${cur.ok ? 'pasa' : 'falla, empieza la reducción'}`
-        : `Intento «${cur.what}»: ${cur.accepted ? 'sigue fallando, se acepta' : 'ya no falla, se descarta'}`;
-  title(done && res.minimal ? 'Contraejemplo mínimo' : cur?.phase === 'shrink' ? 'Reducción' : 'Ejemplo actual');
+        ? `${en ? "Example" : "Ejemplo"} ${cur.index + 1}: ${cur.ok ? tr("pasa") : tr("falla, empieza la reducción")}`
+        : `${en ? "Attempt" : "Intento"} «${what(cur.what)}»: ${cur.accepted ? tr("sigue fallando, se acepta") : tr("ya no falla, se descarta")}`;
+  title(done && res.minimal ? tr("Contraejemplo mínimo") : cur?.phase === 'shrink' ? tr("Reducción") : tr("Ejemplo actual"));
   nodes.push(
     <text key="lab" x={pad} y={y + 4} fontSize={11.5} fill={cur && (cur.phase === 'shrink' ? cur.accepted : !cur.ok) ? C_FAIL : 'var(--ink-2)'} fontWeight={550}>
       {label}
@@ -117,14 +121,14 @@ export default function HypothesisShrink() {
   if (rd) {
     nodes.push(
       <text key="rd" x={pad + 30} y={y + ch + 16} fontFamily={mono} fontSize={11.5} fill="var(--ink-2)">
-        {`${rd.reading}  →  ${rd.ok ? 'la propiedad se cumple' : 'la propiedad falla'}`}
+        {`${rd.reading}  →  ${rd.ok ? tr("la propiedad se cumple") : tr("la propiedad falla")}`}
       </text>,
     );
   }
   y += ch + 30;
 
   // 3. mapa de la propiedad sobre la recta real (arrays de un elemento)
-  title('Dónde falla para un array de un elemento', narrow ? '' : 'recta real en doble escala logarítmica');
+  title(tr("Dónde falla para un array de un elemento"), narrow ? '' : tr("recta real en doble escala logarítmica"));
   const axL = pad + 6;
   const axR = W - pad - 6;
   const mid = (axL + axR) / 2;
@@ -168,7 +172,7 @@ export default function HypothesisShrink() {
     const bx = X(toP(best[0]));
     nodes.push(
       <text key="best" x={r2(Math.min(axR - 4, Math.max(axL + 4, bx)))} y={axY - 16} textAnchor={bx > axR - 60 ? 'end' : bx < axL + 60 ? 'start' : 'middle'} fontSize={11} fontWeight={700} fill={C_FAIL} stroke="var(--viz-surface)" strokeWidth={3} paintOrder="stroke">
-        {`mejor: ${fval(best[0])}`}
+        {`${en ? "best" : "mejor"}: ${fval(best[0])}`}
       </text>,
     );
   }
@@ -177,14 +181,14 @@ export default function HypothesisShrink() {
   // 4. registro de la reducción
   const log = shr.slice(-5) as Extract<HStep, { phase: 'shrink' }>[];
   if (log.length) {
-    title('Últimos intentos', `${shr.filter((t) => (t as Extract<HStep, { phase: 'shrink' }>).accepted).length} aceptados de ${shr.length}`);
+    title(tr("Últimos intentos"), `${shr.filter((t) => (t as Extract<HStep, { phase: 'shrink' }>).accepted).length} ${en ? "accepted of" : "aceptados de"} ${shr.length}`);
     log.forEach((t, i) => {
       nodes.push(
         <text key={`lg${i}`} x={pad} y={y + 4 + i * 17} fontFamily={mono} fontSize={11} fill={t === cur ? 'var(--ink)' : 'var(--ink-3)'} fontWeight={t === cur ? 650 : 400}>
           <tspan fill={t.accepted ? C_FAIL : C_OK} fontWeight={700}>{t.accepted ? '✓' : '✗'}</tspan>
-          <tspan x={pad + 16}>{t.what}</tspan>
+          <tspan x={pad + 16}>{what(t.what)}</tspan>
           {!narrow && <tspan x={pad + 290}>{`x = [${t.x.map(fval).join(', ')}]`}</tspan>}
-          {!narrow && <tspan x={W - pad} textAnchor="end" fill={t.accepted ? C_FAIL : C_OK}>{t.accepted ? 'sigue fallando' : 'ya pasa'}</tspan>}
+          {!narrow && <tspan x={W - pad} textAnchor="end" fill={t.accepted ? C_FAIL : C_OK}>{t.accepted ? tr("sigue fallando") : tr("ya pasa")}</tspan>}
         </text>,
       );
     });
@@ -192,19 +196,19 @@ export default function HypothesisShrink() {
   }
 
   const stepLabel = (st: number) => {
-    if (st === 0) return 'inicio';
-    if (st > res.steps.length) return 'informe';
+    if (st === 0) return tr("inicio");
+    if (st > res.steps.length) return tr("informe");
     const t = res.steps[st - 1];
-    return t.phase === 'gen' ? `generación ${t.index + 1}` : `reducción ${st - res.examples}`;
+    return t.phase === 'gen' ? `${en ? "generation" : "generación"} ${t.index + 1}` : `${en ? "shrink" : "reducción"} ${st - res.examples}`;
   };
 
   const shrinkTotal = res.steps.length - res.examples;
   const accepted = res.steps.filter((t) => t.phase === 'shrink' && t.accepted).length;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Pulsa reproducir para ver la búsqueda entera, o recorre los pasos uno a uno. Cambia la semilla: el primer fallo cambia, el mínimo no."
+      hint={tr("Pulsa reproducir para ver la búsqueda entera, o recorre los pasos uno a uno. Cambia la semilla: el primer fallo cambia, el mínimo no.")}
       onReset={() => {
         setPid('softmax');
         setSeed(1);
@@ -214,14 +218,14 @@ export default function HypothesisShrink() {
       controls={
         <>
           <Select
-            label="Función con un bug"
+            label={tr("Función con un bug")}
             value={pid}
             onChange={(v) => {
               setPid(v);
               stepper.setPlaying(false);
               stepper.setStep(Number.MAX_SAFE_INTEGER);
             }}
-            options={(Object.keys(PROPS) as PropId[]).map((k) => ({ value: k, label: PROPS[k].label }))}
+            options={(Object.keys(PROPS) as PropId[]).map((k) => ({ value: k, label: tr(PROPS[k].label) }))}
           />
           <Button
             onClick={() => {
@@ -230,19 +234,19 @@ export default function HypothesisShrink() {
               stepper.setStep(Number.MAX_SAFE_INTEGER);
             }}
           >
-            Otra semilla ({seed})
+            {""}{tr("Otra semilla (")}{""}{seed})
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Ejemplos hasta el primer fallo" value={String(res.examples)} />
-          <Readout label="Primer fallo" value={res.firstFail ? `[${(narrow && res.firstFail.length > 3 ? [...res.firstFail.slice(0, 3).map(fval), '…'] : res.firstFail.map(fval)).join(', ')}]` : 'ninguno'} color={C_FAIL} />
-          <Readout label="Intentos de reducción" value={`${accepted} aceptados de ${shrinkTotal}`} />
-          <Readout label="Contraejemplo mínimo" value={done && res.minimal ? `[${res.minimal.map(fval).join(', ')}]` : '…'} emphasis color={C_FAIL} />
+          <Readout label={tr("Ejemplos hasta el primer fallo")} value={String(res.examples)} />
+          <Readout label={tr("Primer fallo")} value={res.firstFail ? `[${(narrow && res.firstFail.length > 3 ? [...res.firstFail.slice(0, 3).map(fval), '…'] : res.firstFail.map(fval)).join(', ')}]` : tr("ninguno")} color={C_FAIL} />
+          <Readout label={tr("Intentos de reducción")} value={`${accepted} ${en ? "accepted of" : "aceptados de"} ${shrinkTotal}`} />
+          <Readout label={tr("Contraejemplo mínimo")} value={done && res.minimal ? `[${res.minimal.map(fval).join(', ')}]` : '…'} emphasis color={C_FAIL} />
           {done && res.minimal && (
             <Callout tone="warn">
-              <RichText text={`Lo que verías en pytest: \`Falsifying example: x=array([${res.minimal.map(fval).join(', ')}])\`. ${pid === 'softmax' ? '$e^{710}$ no cabe en float64 (el máximo es $e^{709.78}$): $\\infty/\\infty$ = NaN.' : 'Con el vector nulo, $\\norm{\\vb{x}} = 0$ y $0/0$ = NaN.'}`} />
+              <RichText text={`${en ? 'What pytest would show:' : 'Lo que verías en pytest:'} \`Falsifying example: x=array([${res.minimal.map(fval).join(', ')}])\`. ${pid === 'softmax' ? (en ? '$e^{710}$ does not fit in float64 (the maximum is $e^{709.78}$): $\\infty/\\infty$ = NaN.' : '$e^{710}$ no cabe en float64 (el máximo es $e^{709.78}$): $\\infty/\\infty$ = NaN.') : (en ? 'For the zero vector, $\\norm{\\vb{x}} = 0$ and $0/0$ = NaN.' : 'Con el vector nulo, $\\norm{\\vb{x}} = 0$ y $0/0$ = NaN.')}`} />
             </Callout>
           )}
         </>
@@ -250,11 +254,11 @@ export default function HypothesisShrink() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ font: '500 0.78rem var(--font-mono)', color: 'var(--ink-2)', background: 'var(--surface-2)', borderRadius: 6, padding: '0.4rem 0.6rem', marginBottom: '0.5rem', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{prop.code}</div>
-        <svg width={W} height={r2(y)} role="img" aria-label="Generación de ejemplos y reducción del contraejemplo" style={{ display: 'block', overflow: 'visible' }}>
+        <svg width={W} height={r2(y)} role="img" aria-label={tr("Generación de ejemplos y reducción del contraejemplo")} style={{ display: 'block', overflow: 'visible' }}>
           {nodes}
         </svg>
         <div style={{ marginTop: '0.4rem' }}>
-          <Player stepper={stepper} label={stepLabel} />
+          <Player locale={locale} stepper={stepper} label={stepLabel} />
         </div>
       </div>
     </Widget>

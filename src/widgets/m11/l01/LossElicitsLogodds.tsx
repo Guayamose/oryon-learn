@@ -27,7 +27,11 @@ const LINK: Record<Loss, string> = {
   square: String.raw`(1 + f^\star)/2 = p`,
 };
 
-export default function LossElicitsLogodds() {
+export default function LossElicitsLogodds({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<Loss, string> = { logistic: 'Logistic', exponential: 'Exponential', hinge: 'Hinge', square: 'Squared' };
+  const presetLabels: Record<string, string> = { smooth: 'Two regions and a transition', sharp: 'Almost deterministic', noisy: 'High overlap' };
+  const lossLabel = (l: Loss) => en ? labels[l] : MARGIN[l].label;
   const narrow = useNarrow();
   const [preset, setPreset] = useState('smooth');
   const [ps, setPs] = useState<number[]>(PRESETS.smooth.p);
@@ -68,7 +72,7 @@ export default function LossElicitsLogodds() {
   const fStar = marginMinimizer(loss, p0);
   const naive = sigmoid(fStar);
 
-  const message =
+  const messageEs =
     loss === 'logistic'
       ? 'La logística recupera exactamente los log-odds: $\\sigma(f^\\star)$ es la probabilidad.'
       : loss === 'exponential'
@@ -77,6 +81,13 @@ export default function LossElicitsLogodds() {
           ? `La bisagra solo conserva el signo: $f^\\star = ${p0 > 0.5 ? '+1' : '-1'}$ tanto si $p = 0.51$ como si $p = 0.99$. Ninguna transformación devuelve $p$.`
           : 'La cuadrática estima $2p - 1 = \\E[Y \\mid x]$: invertible con $p = (1 + f^\\star)/2$, pero un modelo lineal ajustado así puede salirse de $[-1, 1]$.';
 
+  const message = !en ? messageEs : loss === 'logistic'
+    ? 'Logistic loss recovers the exact log-odds: $\\sigma(f^\\star)$ is the probability.'
+    : loss === 'exponential'
+      ? `Exponential loss recovers half the log-odds. Read through the sigmoid it gives ${num(naive, 3)} instead of ${num(p0, 3)}: use $\\sigma(2f)$.`
+      : loss === 'hinge'
+        ? `Hinge keeps only the sign: $f^\\star = ${p0 > 0.5 ? '+1' : '-1'}$ for both $p = 0.51$ and $p = 0.99$. No transformation recovers $p$.`
+        : 'Squared loss estimates $2p - 1 = \\E[Y \\mid x]$: invertible with $p = (1 + f^\\star)/2$, but a linear model fitted this way can leave $[-1, 1]$.';
   return (
     <Widget
       onReset={() => {
@@ -86,21 +97,21 @@ export default function LossElicitsLogodds() {
         setScale('f');
         setX0(1.5);
       }}
-      hint="Arrastra los puntos de control de $P(Y = 1 \mid x)$ y cambia de pérdida. Abajo, lo que estima cada una."
+      hint={en ? 'Drag the control points of $P(Y = 1 \\mid x)$ and change the loss. Below is what each estimates.' : 'Arrastra los puntos de control de $P(Y = 1 \\mid x)$ y cambia de pérdida. Abajo, lo que estima cada una.'}
       controls={
         <>
           <Select
-            label="Forma de $P(Y = 1 \mid x)$"
+            label={en ? 'Shape of $P(Y = 1 \\mid x)$' : 'Forma de $P(Y = 1 \\mid x)$'}
             value={preset}
-            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label }))}
+            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? presetLabels[k] : v.label }))}
             onChange={(k) => {
               setPreset(k);
               setPs(PRESETS[k].p);
             }}
           />
-          <Select label="Pérdida" value={loss} options={LOSSES.map((l) => ({ value: l, label: MARGIN[l].label }))} onChange={setLoss} />
+          <Select label={en ? 'Loss' : 'Pérdida'} value={loss} options={LOSSES.map((l) => ({ value: l, label: lossLabel(l) }))} onChange={setLoss} />
           <Segmented
-            label="Escala del panel inferior"
+            label={en ? 'Lower panel scale' : 'Escala del panel inferior'}
             value={scale}
             options={[
               { value: 'f', label: '$f^\\star(x)$' },
@@ -108,7 +119,7 @@ export default function LossElicitsLogodds() {
             ]}
             onChange={setScale}
           />
-          <Slider label="Punto de lectura $x$" value={x0} min={-3} max={3} step={0.01} onChange={setX0} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Readout point $x$' : 'Punto de lectura $x$'} value={x0} min={-3} max={3} step={0.01} onChange={setX0} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
@@ -116,9 +127,9 @@ export default function LossElicitsLogodds() {
           <Readout label="$p(x) = P(Y = 1 \mid x)$" value={num(p0, 3)} />
           <Readout label="log-odds $\log\frac{p}{1 - p}$" value={num(logit(p0), 3)} />
           {LOSSES.map((l) => (
-            <Readout key={l} label={`$f^\\star$ ${MARGIN[l].label}`} value={num(marginMinimizer(l, p0), 3)} color={MARGIN[l].color} emphasis={l === loss} />
+            <Readout key={l} label={`$f^\\star$ ${lossLabel(l)}`} value={num(marginMinimizer(l, p0), 3)} color={MARGIN[l].color} emphasis={l === loss} />
           ))}
-          <Readout label="Cómo recuperar $p$" value={LINK[loss]} tex />
+          <Readout label={en ? 'How to recover $p$' : 'Cómo recuperar $p$'} value={en && loss === 'hinge' ? String.raw`\text{none: } f^\star \text{ gives only the sign}` : LINK[loss]} tex />
           <Callout tone={loss === 'hinge' ? 'warn' : loss === 'logistic' ? 'good' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -126,9 +137,9 @@ export default function LossElicitsLogodds() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Probabilidad verdadera $p(x) = P(Y = 1 \mid x)$ (arrastra los puntos)" />
+        <RichText text={en ? 'True probability $p(x) = P(Y = 1 \\mid x)$ (drag the points)' : 'Probabilidad verdadera $p(x) = P(Y = 1 \\mid x)$ (arrastra los puntos)'} />
       </div>
-      <Plot x={[-3.6, 3.2]} y={[-0.12, 1.04]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 8, bottom: 2 }} ariaLabel="Probabilidad condicional editable">
+      <Plot x={[-3.6, 3.2]} y={[-0.12, 1.04]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 8, bottom: 2 }} ariaLabel={en ? 'Editable conditional probability' : 'Probabilidad condicional editable'}>
         {[0, 0.5, 1].map((v) => (
           <g key={v}>
             <Segment from={[-3, v]} to={[3, v]} color={v === 0.5 ? 'var(--viz-axis)' : 'var(--viz-grid)'} width={1} dashed={v === 0.5} />
@@ -156,15 +167,15 @@ export default function LossElicitsLogodds() {
             constrain={(q) => [x, clamp(q[1], 0.01, 0.99)]}
             color="var(--ink-2)"
             r={6}
-            name={`probabilidad en x = ${x}`}
+            name={`${en ? 'probability at' : 'probabilidad en'} x = ${x}`}
           />
         ))}
       </Plot>
       <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-        <RichText text={scale === 'f' ? 'Minimizador poblacional $f^\\star(x)$ de cada pérdida y log-odds verdaderos' : 'Salida leída como probabilidad, $\\sigma(f^\\star(x))$, frente a $p(x)$'} />
+        <RichText text={scale === 'f' ? (en ? 'Population minimizer $f^\\star(x)$ of each loss and true log-odds' : 'Minimizador poblacional $f^\\star(x)$ de cada pérdida y log-odds verdaderos') : (en ? 'Output read as probability, $\\sigma(f^\\star(x))$, against $p(x)$' : 'Salida leída como probabilidad, $\\sigma(f^\\star(x))$, frente a $p(x)$')} />
       </div>
       {scale === 'f' ? (
-        <Plot x={[-3.6, 3.2]} y={[-FMAX, FMAX]} equal={false} height={narrow ? 200 : 230} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 2 }} ariaLabel="Minimizadores poblacionales frente a los log-odds">
+        <Plot x={[-3.6, 3.2]} y={[-FMAX, FMAX]} equal={false} height={narrow ? 200 : 230} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 2 }} ariaLabel={en ? 'Population minimizers against log-odds' : 'Minimizadores poblacionales frente a los log-odds'}>
           {[-4, -2, -1, 0, 1, 2, 4].map((v) => (
             <g key={v}>
               <Segment from={[-3, v]} to={[3, v]} color="var(--viz-grid)" width={1} />
@@ -182,7 +193,7 @@ export default function LossElicitsLogodds() {
           {Math.abs(fStar) <= FMAX && <PointMark at={[x0, fStar]} color={MARGIN[loss].color} r={6} />}
         </Plot>
       ) : (
-        <Plot x={[-3.6, 3.2]} y={[-0.12, 1.04]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 2 }} ariaLabel="Probabilidades leídas con la sigmoide frente a la verdadera">
+        <Plot x={[-3.6, 3.2]} y={[-0.12, 1.04]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 26, right: 8, top: 6, bottom: 2 }} ariaLabel={en ? 'Sigmoid-read probabilities against the true probability' : 'Probabilidades leídas con la sigmoide frente a la verdadera'}>
           {[0, 0.5, 1].map((v) => (
             <g key={v}>
               <Segment from={[-3, v]} to={[3, v]} color={v === 0.5 ? 'var(--viz-axis)' : 'var(--viz-grid)'} width={1} dashed={v === 0.5} />
@@ -207,8 +218,8 @@ export default function LossElicitsLogodds() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: scale === 'f' ? 'log-odds verdaderos' : 'probabilidad verdadera $p(x)$', color: 'var(--ink-2)', kind: 'dash' },
-            ...LOSSES.map((l) => ({ label: MARGIN[l].label, color: MARGIN[l].color, kind: 'line' as const })),
+            { label: scale === 'f' ? (en ? 'true log-odds' : 'log-odds verdaderos') : (en ? 'true probability $p(x)$' : 'probabilidad verdadera $p(x)$'), color: 'var(--ink-2)', kind: 'dash' },
+            ...LOSSES.map((l) => ({ label: lossLabel(l), color: MARGIN[l].color, kind: 'line' as const })),
           ]}
         />
       </div>

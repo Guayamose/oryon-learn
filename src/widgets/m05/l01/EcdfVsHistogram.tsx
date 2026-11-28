@@ -25,7 +25,8 @@ const modeColor = ['', 'var(--viz-3)', 'var(--viz-1)', 'var(--viz-7)', 'var(--vi
 const phi = (x: number, m: number, s: number) => Math.exp(-0.5 * ((x - m) / s) ** 2) / (s * Math.sqrt(2 * Math.PI));
 const truth = (x: number) => 0.5 * phi(x, -1.1, 0.75) + 0.5 * phi(x, 1.2, 0.85);
 
-export default function EcdfVsHistogram() {
+export default function EcdfVsHistogram({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [h, setH] = useState(0.75);
   const [o, setO] = useState(0.25);
   const [p, setP] = useState(0.9);
@@ -73,10 +74,10 @@ export default function EcdfVsHistogram() {
   const stepsA = useMemo(() => ecdfSteps(sA, X0, X1), [sA]);
   const stepsB = useMemo(() => ecdfSteps(sB, X0, X1), [sB]);
 
-  const modeText = peaks === 1 ? 'una sola moda' : peaks === 2 ? 'dos modas' : `${peaks} modas`;
+  const modeText = en ? (peaks === 1 ? 'one mode' : `${peaks} modes`) : peaks === 1 ? 'una sola moda' : peaks === 2 ? 'dos modas' : `${peaks} modas`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setH(0.75);
         setO(0.25);
@@ -85,34 +86,34 @@ export default function EcdfVsHistogram() {
         setWithB(false);
         setShiftB(0.8);
       }}
-      hint="Mueve el ancho y el origen de las clases: el histograma cambia, la ECDF de debajo no. Pulsa una casilla del mapa de modas para saltar a esa elección."
+      hint={en ? 'Move bin width and origin: the histogram changes, but the ECDF below does not. Click a cell in the mode map to select it.' : 'Mueve el ancho y el origen de las clases: el histograma cambia, la ECDF de debajo no. Pulsa una casilla del mapa de modas para saltar a esa elección.'}
       controls={
         <>
-          <Slider label="Ancho de clase $h$" value={h} min={H_MIN} max={H_MAX} step={0.05} onChange={setH} />
-          <Slider label="Origen de las clases (fracción de $h$)" value={o} min={0} max={0.95} step={0.05} onChange={setO} />
-          <Slider label="Nivel $p$ para leer un cuantil" value={p} min={0.01} max={0.99} step={0.01} onChange={setP} />
-          <Toggle label="Mostrar la densidad verdadera" checked={showTruth} onChange={setShowTruth} />
-          <Toggle label="Añadir una segunda muestra B" checked={withB} onChange={setWithB} color="var(--viz-2)" />
-          {withB && <Slider label="Desplazamiento de B" value={shiftB} min={-1.5} max={3} step={0.1} onChange={setShiftB} color="var(--viz-2)" />}
+          <Slider label={en ? 'Bin width $h$' : 'Ancho de clase $h$'} value={h} min={H_MIN} max={H_MAX} step={0.05} onChange={setH} />
+          <Slider label={en ? 'Bin origin (fraction of $h$)' : 'Origen de las clases (fracción de $h$)'} value={o} min={0} max={0.95} step={0.05} onChange={setO} />
+          <Slider label={en ? 'Quantile level $p$' : 'Nivel $p$ para leer un cuantil'} value={p} min={0.01} max={0.99} step={0.01} onChange={setP} />
+          <Toggle label={en ? 'Show true density' : 'Mostrar la densidad verdadera'} checked={showTruth} onChange={setShowTruth} />
+          <Toggle label={en ? 'Add a second sample B' : 'Añadir una segunda muestra B'} checked={withB} onChange={setWithB} color="var(--viz-2)" />
+          {withB && <Slider label={en ? 'Shift of B' : 'Desplazamiento de B'} value={shiftB} min={-1.5} max={3} step={0.1} onChange={setShiftB} color="var(--viz-2)" />}
         </>
       }
       readouts={
         <>
-          <Readout label="Modas del histograma" value={String(peaks)} emphasis={peaks !== 2} />
-          <Readout label={`Cuantil $Q(${num(p, 2)})$, inversa de la ECDF`} value={num(q1, 2)} color={ROLE.data} />
-          <Readout label="Cuantil con interpolación lineal" value={num(q7, 2)} />
+          <Readout label={en ? 'Histogram modes' : 'Modas del histograma'} value={String(peaks)} emphasis={peaks !== 2} />
+          <Readout label={en ? `Quantile $Q(${num(p, 2)})$, inverse ECDF` : `Cuantil $Q(${num(p, 2)})$, inversa de la ECDF`} value={num(q1, 2)} color={ROLE.data} />
+          <Readout label={en ? 'Quantile with linear interpolation' : 'Cuantil con interpolación lineal'} value={num(q7, 2)} />
           {ks && <Readout label="$D = \sup_x \abs{F_A - F_B}$" value={num(ks.d, 3)} color="var(--viz-7)" emphasis />}
-          {ks && <Readout label="$\sqrt{nm/(n+m)}\,D$ (umbral 5 %: 1.358)" value={num(ksScaled, 2)} />}
+          {ks && <Readout label={en ? '$\\sqrt{nm/(n+m)}\\,D$ (5 % threshold: 1.358)' : '$\\sqrt{nm/(n+m)}\\,D$ (umbral 5 %: 1.358)'} value={num(ksScaled, 2)} />}
           <Callout tone={peaks === 2 ? 'good' : 'warn'}>
-            <RichText text={`Con $h = ${num(h, 2)}$ y origen ${num(o, 2)}$h$ el histograma muestra ${modeText}. Los datos son los mismos: la ECDF no cambia.`} />
+            <RichText text={en ? `With $h = ${num(h, 2)}$ and origin ${num(o, 2)}$h$, the histogram shows ${modeText}. The data are unchanged: so is the ECDF.` : `Con $h = ${num(h, 2)}$ y origen ${num(o, 2)}$h$ el histograma muestra ${modeText}. Los datos son los mismos: la ECDF no cambia.`} />
           </Callout>
         </>
       }
     >
       <PlotTitle>
-        <RichText text="Histograma (densidad) con los datos como marcas" />
+        <RichText text={en ? 'Histogram (density) with data marks' : 'Histograma (densidad) con los datos como marcas'} />
       </PlotTitle>
-      <Plot x={[X0, X1]} y={[yLoH, maxDensity]} equal={false} height={histH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel="Histograma de una muestra bimodal">
+      <Plot x={[X0, X1]} y={[yLoH, maxDensity]} equal={false} height={histH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel={en ? 'Histogram of a bimodal sample' : 'Histograma de una muestra bimodal'}>
         <XAxis at={0} grid top={maxDensity} />
         {histA.counts.map((c, j) => (
           <Box key={j} x0={histA.edges[j]} x1={histA.edges[j] + h} y0={0} y1={dens(c, NA)} fill={ROLE.data} fillOpacity={0.5} stroke={ROLE.data} strokeWidth={1.25} />
@@ -126,9 +127,9 @@ export default function EcdfVsHistogram() {
         <Segment from={[q1, 0]} to={[q1, maxDensity]} color="var(--ink-3)" width={1.5} dashed />
       </Plot>
       <PlotTitle>
-        <RichText text="ECDF de la misma muestra: sin anchos ni orígenes" />
+        <RichText text={en ? 'ECDF of the same sample: no widths or origins' : 'ECDF de la misma muestra: sin anchos ni orígenes'} />
       </PlotTitle>
-      <Plot x={[X0, X1]} y={[yLoE, 1.12]} equal={false} height={ecdfH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel="Función de distribución empírica de la muestra">
+      <Plot x={[X0, X1]} y={[yLoE, 1.12]} equal={false} height={ecdfH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel={en ? 'Empirical distribution function of the sample' : 'Función de distribución empírica de la muestra'}>
         <XAxis at={0} grid top={1.12} />
         {[0.25, 0.5, 0.75, 1].map((v) => (
           <g key={v}>
@@ -153,9 +154,9 @@ export default function EcdfVsHistogram() {
         <PointMark at={[q1, p]} color="var(--ink)" r={4.5} />
       </Plot>
       <PlotTitle>
-        <RichText text="Número de modas según el ancho $h$ (horizontal) y el origen, en fracción de $h$ (vertical)" />
+        <RichText text={en ? 'Number of modes by width $h$ (horizontal) and origin as a fraction of $h$ (vertical)' : 'Número de modas según el ancho $h$ (horizontal) y el origen, en fracción de $h$ (vertical)'} />
       </PlotTitle>
-      <Plot x={[H_MIN - 0.06, H_MAX + 0.06]} y={[0, 1]} equal={false} height={narrow ? 120 : 130} grid={false} margin={{ left: 30, bottom: 22, top: 4, right: 8 }} xStep={0.5} yStep={0.25} ariaLabel="Mapa del número de modas según el ancho y el origen de las clases">
+      <Plot x={[H_MIN - 0.06, H_MAX + 0.06]} y={[0, 1]} equal={false} height={narrow ? 120 : 130} grid={false} margin={{ left: 30, bottom: 22, top: 4, right: 8 }} xStep={0.5} yStep={0.25} ariaLabel={en ? 'Mode-count map by bin width and origin' : 'Mapa del número de modas según el ancho y el origen de las clases'}>
         {heat.hs.map((hh, i) =>
           heat.os.map((oo, j) => {
             const w = H_STEP;
@@ -171,7 +172,7 @@ export default function EcdfVsHistogram() {
                 fillOpacity={0.8}
                 stroke="var(--viz-surface)"
                 strokeWidth={0.75}
-                title={`h = ${num(hh, 2)}, origen ${num(oo, 2)}: ${heat.cells[i][j]} modas`}
+                title={`h = ${num(hh, 2)}, ${en ? 'origin' : 'origen'} ${num(oo, 2)}: ${heat.cells[i][j]} ${en ? 'modes' : 'modas'}`}
                 onClick={() => {
                   setH(hh);
                   setO(oo);
@@ -185,12 +186,12 @@ export default function EcdfVsHistogram() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'muestra A (ECDF y barras)', color: ROLE.data, kind: 'line' },
-            ...(withB ? [{ label: 'muestra B', color: 'var(--viz-2)', kind: 'line' as const }] : []),
-            { label: 'mapa: 1 moda', color: modeColor[1], kind: 'area' as const },
+            { label: en ? 'sample A (ECDF and bars)' : 'muestra A (ECDF y barras)', color: ROLE.data, kind: 'line' },
+            ...(withB ? [{ label: en ? 'sample B' : 'muestra B', color: 'var(--viz-2)', kind: 'line' as const }] : []),
+            { label: en ? 'map: 1 mode' : 'mapa: 1 moda', color: modeColor[1], kind: 'area' as const },
             { label: '2', color: modeColor[2], kind: 'area' as const },
             { label: '3', color: modeColor[3], kind: 'area' as const },
-            { label: '4 o más', color: modeColor[4], kind: 'area' as const },
+            { label: en ? '4 or more' : '4 o más', color: modeColor[4], kind: 'area' as const },
           ]}
         />
       </div>

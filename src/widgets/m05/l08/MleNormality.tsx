@@ -104,7 +104,8 @@ function simulate(model: Model, n: number, theta: number, seed: number): Sim {
   return { z, cover, atBoundary: atB, sd, lattice };
 }
 
-export default function MleNormality() {
+export default function MleNormality({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [model, setModel] = useState<Model>('expo');
   const [nIdx, setNIdx] = useState(1);
@@ -207,6 +208,11 @@ export default function MleNormality() {
   const mcErr = Math.sqrt((0.95 * 0.05) / shown);
   const status = (() => {
     if (shown < 500) return null;
+    if (en) {
+      if (stats.cov < 0.95 - 3 * mcErr) return { tone: 'warn' as const, text: `The nominal 95 % Wald interval covers only ${pctf(stats.cov)} of the time: the normal approximation is not yet good at $n = ${n}$.` };
+      if (Math.abs(stats.skew) > 0.3) return { tone: 'info' as const, text: 'Coverage is acceptable, but the histogram remains skewed: the two interval endpoints fail at different rates.' };
+      return { tone: 'good' as const, text: 'Mean, standard deviation, skewness and coverage nearly match the limiting normal prediction.' };
+    }
     if (stats.cov < 0.95 - 3 * mcErr)
       return { tone: 'warn' as const, text: `El intervalo de Wald nominal del 95 % solo cubre el ${pctf(stats.cov)} de las veces: la normal todavía no es una buena aproximación con $n = ${n}$.` };
     if (Math.abs(stats.skew) > 0.3)
@@ -218,27 +224,27 @@ export default function MleNormality() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Pulsa reproducir para ver cómo se acumulan las réplicas. Empieza con la exponencial y $n = 10$; sube $n$; después prueba la Poisson con $\lambda$ cerca de 0."
+      hint={en ? 'Press play to watch replicates accumulate. Start with exponential and $n = 10$; increase $n$; then try Poisson with $\\lambda$ near 0.' : 'Pulsa reproducir para ver cómo se acumulan las réplicas. Empieza con la exponencial y $n = 10$; sube $n$; después prueba la Poisson con $\\lambda$ cerca de 0.'}
       controls={
         <>
-          <Segmented label="Modelo" value={model} options={MODEL_OPTS} onChange={(v) => restartWith(() => setModel(v))} />
-          <Slider label="Tamaño muestral $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => restartWith(() => setNIdx(Math.round(v)))} format={(v) => String(NS[Math.round(v)])} />
-          {model === 'pois' && <Slider label="Media $\lambda$ de la Poisson" value={lam} min={0.02} max={5} step={0.01} onChange={(v) => restartWith(() => setLam(v))} format={(v) => f2(v, 2)} />}
-          {model === 'gamma' && <Slider label="Forma $\alpha$ de la gamma" value={alpha} min={0.2} max={5} step={0.05} onChange={(v) => restartWith(() => setAlpha(v))} format={(v) => f2(v, 2)} />}
-          <Player stepper={st} label={(s) => `${(s + 1) * BATCH} réplicas`} />
+          <Segmented label={en ? 'Model' : 'Modelo'} value={model} options={en ? MODEL_OPTS.map((o) => ({ ...o, label: o.value === 'expo' ? 'Exponential' : o.value === 'gamma' ? 'Gamma (shape)' : 'Poisson' })) : MODEL_OPTS} onChange={(v) => restartWith(() => setModel(v))} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => restartWith(() => setNIdx(Math.round(v)))} format={(v) => String(NS[Math.round(v)])} />
+          {model === 'pois' && <Slider label={en ? 'Poisson mean $\\lambda$' : 'Media $\\lambda$ de la Poisson'} value={lam} min={0.02} max={5} step={0.01} onChange={(v) => restartWith(() => setLam(v))} format={(v) => f2(v, 2)} />}
+          {model === 'gamma' && <Slider label={en ? 'Gamma shape $\\alpha$' : 'Forma $\\alpha$ de la gamma'} value={alpha} min={0.2} max={5} step={0.05} onChange={(v) => restartWith(() => setAlpha(v))} format={(v) => f2(v, 2)} />}
+          <Player stepper={st} label={(s) => `${(s + 1) * BATCH} ${en ? 'replicates' : 'réplicas'}`} />
           <div>
-            <Button onClick={() => restartWith(() => setSeed((s) => s + 1))}>Otra simulación</Button>
+            <Button onClick={() => restartWith(() => setSeed((s) => s + 1))}>{en ? 'Another simulation' : 'Otra simulación'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Réplicas" value={String(shown)} />
-          <Readout label={`Media de $\\sqrt{n}(\\hat${SYMB[model]} - ${SYMB[model]})$`} value={`${f2(stats.mean, 3)}   (límite 0)`} />
-          <Readout label="Desviación típica: real | asintótica" value={`${f2(stats.sd, 3)} | ${f2(sim.sd, 3)}`} />
-          <Readout label="Asimetría (la normal tiene 0)" value={f2(stats.skew, 2)} />
-          <Readout label="Cobertura del Wald al 95 %" value={`${pctf(stats.cov)} ± ${f2(196 * mcErr, 1)}`} emphasis color={stats.cov < 0.95 - 3 * mcErr ? 'var(--viz-8)' : undefined} />
-          {model === 'pois' && <Readout label="Réplicas con $\hat\lambda = 0$" value={pctf(stats.bnd)} />}
+          <Readout label={en ? 'Replicates' : 'Réplicas'} value={String(shown)} />
+          <Readout label={`${en ? 'Mean' : 'Media'} $\\sqrt{n}(\\hat${SYMB[model]} - ${SYMB[model]})$`} value={`${f2(stats.mean, 3)}   (${en ? 'limit' : 'límite'} 0)`} />
+          <Readout label={en ? 'Standard deviation: actual | asymptotic' : 'Desviación típica: real | asintótica'} value={`${f2(stats.sd, 3)} | ${f2(sim.sd, 3)}`} />
+          <Readout label={en ? 'Skewness (normal is 0)' : 'Asimetría (la normal tiene 0)'} value={f2(stats.skew, 2)} />
+          <Readout label={en ? '95 % Wald coverage' : 'Cobertura del Wald al 95 %'} value={`${pctf(stats.cov)} ± ${f2(196 * mcErr, 1)}`} emphasis color={stats.cov < 0.95 - 3 * mcErr ? 'var(--viz-8)' : undefined} />
+          {model === 'pois' && <Readout label={en ? 'Replicates with $\\hat\\lambda = 0$' : 'Réplicas con $\\hat\\lambda = 0$'} value={pctf(stats.bnd)} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -248,30 +254,30 @@ export default function MleNormality() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Histograma de $\\sqrt{n}(\\hat${SYMB[model]} - ${SYMB[model]})$ con $n = ${n}$ y la normal límite $\\mathcal{N}(0, I(${SYMB[model]})^{-1})$, $\\sigma = ${f2(sim.sd, 3)}$`} />
+        <RichText text={en ? `Histogram of $\\sqrt{n}(\\hat${SYMB[model]} - ${SYMB[model]})$ with $n = ${n}$ and limiting normal $\\mathcal{N}(0, I(${SYMB[model]})^{-1})$, $\\sigma = ${f2(sim.sd, 3)}$` : `Histograma de $\\sqrt{n}(\\hat${SYMB[model]} - ${SYMB[model]})$ con $n = ${n}$ y la normal límite $\\mathcal{N}(0, I(${SYMB[model]})^{-1})$, $\\sigma = ${f2(sim.sd, 3)}$`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={w} height={h} m={m} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel="√n (θ̂ − θ), en unidades de la desviación típica asintótica σ" ariaLabel="Histograma de la distribución del EMV centrado y escalado, con la densidad normal límite">
+        <Frame width={w} height={h} m={m} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={en ? '√n (θ̂ − θ), in asymptotic standard deviation σ units' : '√n (θ̂ − θ), en unidades de la desviación típica asintótica σ'} ariaLabel={en ? 'Histogram of centered and scaled MLE with limiting normal density' : 'Histograma de la distribución del EMV centrado y escalado, con la densidad normal límite'}>
           <path d={histPath(hist.dens, hist.lo, hist.bw, sx, sy)} fill="var(--viz-1)" fillOpacity={0.35} stroke="var(--viz-1)" strokeWidth={1} />
           <path d={linePath(xs, ys, sx, sy)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
           <line x1={sx(0)} x2={sx(0)} y1={m.t} y2={h - m.b} stroke="var(--ink-3)" strokeDasharray="3 3" />
           <line x1={sx(stats.mean)} x2={sx(stats.mean)} y1={m.t} y2={h - m.b} stroke="var(--viz-2)" strokeWidth={2} />
           <SvgText x={Math.min(w - m.r - 4, sx(stats.mean) + 6)} y={m.t + 12} color="var(--viz-2)" anchor={sx(stats.mean) > w - 120 ? 'end' : 'start'}>
-            media de las réplicas
+            {en ? 'replicate mean' : 'media de las réplicas'}
           </SvgText>
         </Frame>
       </div>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'réplicas del EMV', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'normal límite', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'media de las réplicas', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'MLE replicates' : 'réplicas del EMV', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'limiting normal' : 'normal límite', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? 'replicate mean' : 'media de las réplicas', color: 'var(--viz-2)', kind: 'line' },
           ]}
         />
       </div>
       {stats.out > 0.002 && (
-        <div style={{ ...panelTitle, fontWeight: 400, marginTop: '0.2rem' }}>{`Fuera del dibujo (más de 4.5σ): ${pctf(stats.out)} de las réplicas.`}</div>
+        <div style={{ ...panelTitle, fontWeight: 400, marginTop: '0.2rem' }}>{en ? `Outside the plot (over 4.5σ): ${pctf(stats.out)} of replicates.` : `Fuera del dibujo (más de 4.5σ): ${pctf(stats.out)} de las réplicas.`}</div>
       )}
     </Widget>
   );

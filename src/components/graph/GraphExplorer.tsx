@@ -5,19 +5,20 @@ import { ModuleDetail } from './ModuleDetail';
 import { useHydrated, useProgress } from '@/lib/progress/store';
 import { prerequisiteClosure, studyOrder, type GraphData } from '@/lib/graph-types';
 import styles from './graph.module.css';
+import type { Locale } from '@/lib/i18n';
 
 const norm = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 
 type Target = { kind: 'module' | 'lesson' | 'concept'; id: string; label: string; sub: string; lessons: string[] };
 type Status = (lessonId: string) => 'done' | 'started' | 'none';
 
-function useGraph() {
+function useGraph(locale: Locale) {
   const [data, setData] = useState<GraphData | null>(null);
   useEffect(() => {
-    fetch('/graph.json')
+    fetch(locale === 'en' ? '/en/graph.json' : '/graph.json')
       .then((r) => r.json())
       .then(setData);
-  }, []);
+  }, [locale]);
   return data;
 }
 
@@ -27,8 +28,9 @@ function formatHours(min: number) {
 }
 
 /** Explorador del mapa de conocimiento: el itinerario con sus dependencias y el planificador de rutas. */
-export default function GraphExplorer() {
-  const data = useGraph();
+export default function GraphExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const data = useGraph(locale);
   const hydrated = useHydrated();
   const progress = useProgress((s) => s.lessons);
   const [tab, setTab] = useState<'mapa' | 'ruta'>('mapa');
@@ -44,12 +46,12 @@ export default function GraphExplorer() {
     if (mod && data.modules.some((x) => x.id === mod)) setSelected(mod);
     const h = params.get('ruta');
     if (!h) return;
-    const t = buildTargets(data).find((x) => x.id === h);
+    const t = buildTargets(data, locale).find((x) => x.id === h);
     if (t) {
       setTarget(t);
       setTab('ruta');
     }
-  }, [data]);
+  }, [data, locale]);
 
   // Esc cierra la ficha
   useEffect(() => {
@@ -66,15 +68,15 @@ export default function GraphExplorer() {
   const head = (
     <div className={styles.toolbar}>
       <div>
-        <p className="eyebrow">Mapa de conocimiento</p>
-        <h1 className={styles.title}>Cómo se conecta todo</h1>
+        <p className="eyebrow">{en ? 'Knowledge map' : 'Mapa de conocimiento'}</p>
+        <h1 className={styles.title}>{en ? 'How everything connects' : 'Cómo se conecta todo'}</h1>
       </div>
       <div className={styles.tabs} role="tablist">
         <button role="tab" aria-selected={tab === 'mapa'} data-active={tab === 'mapa' || undefined} onClick={() => setTab('mapa')}>
-          <Network size={15} aria-hidden="true" /> Mapa de módulos
+          <Network size={15} aria-hidden="true" /> {en ? 'Module map' : 'Mapa de módulos'}
         </button>
         <button role="tab" aria-selected={tab === 'ruta'} data-active={tab === 'ruta' || undefined} onClick={() => setTab('ruta')}>
-          <Route size={15} aria-hidden="true" /> Ruta hacia un objetivo
+          <Route size={15} aria-hidden="true" /> {en ? 'Route to a goal' : 'Ruta hacia un objetivo'}
         </button>
       </div>
     </div>
@@ -84,7 +86,7 @@ export default function GraphExplorer() {
     return (
       <div className={styles.explorer}>
         {head}
-        <div className={styles.loading}>Cargando el mapa…</div>
+        <div className={styles.loading}>{en ? 'Loading map…' : 'Cargando el mapa…'}</div>
       </div>
     );
 
@@ -96,7 +98,7 @@ export default function GraphExplorer() {
   };
 
   const toRoute = (m: GraphData['modules'][number]) => {
-    setTarget({ kind: 'module', id: m.id, label: m.title, sub: `Módulo ${m.code}`, lessons: m.lessons });
+    setTarget({ kind: 'module', id: m.id, label: m.title, sub: `${en ? 'Module' : 'Módulo'} ${m.code}`, lessons: m.lessons });
     setTab('ruta');
     window.scrollTo({ top: 0 });
     history.replaceState(null, '', `#ruta=${m.id}`);
@@ -106,7 +108,7 @@ export default function GraphExplorer() {
     return (
       <div className={styles.explorer} data-tab={tab}>
         {head}
-        <RoutePlanner data={data} target={target} setTarget={setTarget} status={status} progress={modProgress} hideDone={hideDone} setHideDone={setHideDone} />
+        <RoutePlanner locale={locale} data={data} target={target} setTarget={setTarget} status={status} progress={modProgress} hideDone={hideDone} setHideDone={setHideDone} />
       </div>
     );
 
@@ -116,23 +118,24 @@ export default function GraphExplorer() {
       <div className={styles.screen}>
         {head}
         <div className={styles.mapArea}>
-          <ModuleMap data={data} progress={modProgress} selected={selected} onSelect={setSelected} fit panel={<Legend />} />
+          <ModuleMap locale={locale} data={data} progress={modProgress} selected={selected} onSelect={setSelected} fit panel={<Legend locale={locale} />} />
         </div>
       </div>
-      {selected && <ModuleDetail data={data} id={selected} status={status} onSelect={setSelected} onRoute={toRoute} />}
+      {selected && <ModuleDetail locale={locale} data={data} id={selected} status={status} onSelect={setSelected} onRoute={toRoute} />}
     </div>
   );
 }
 
-function buildTargets(data: GraphData): Target[] {
+function buildTargets(data: GraphData, locale: Locale): Target[] {
+  const en = locale === 'en';
   const lessonById = new Map(data.lessons.map((l) => [l.id, l]));
   const modById = new Map(data.modules.map((m) => [m.id, m]));
   return [
-    ...data.modules.map((m) => ({ kind: 'module' as const, id: m.id, label: m.title, sub: `Módulo ${m.code}`, lessons: m.lessons })),
+    ...data.modules.map((m) => ({ kind: 'module' as const, id: m.id, label: m.title, sub: `${en ? 'Module' : 'Módulo'} ${m.code}`, lessons: m.lessons })),
     ...data.lessons.map((l) => ({ kind: 'lesson' as const, id: l.id, label: l.title, sub: `${modById.get(l.module)?.code}.${l.order} · ${modById.get(l.module)?.title}`, lessons: [l.id] })),
     ...data.concepts.map((c) => {
       const l = lessonById.get(c.lesson);
-      return { kind: 'concept' as const, id: c.id, label: c.name, sub: `Concepto · ${l ? `${modById.get(l.module)?.code}.${l.order} ${l.title}` : ''}`, lessons: [c.lesson] };
+      return { kind: 'concept' as const, id: c.id, label: c.name, sub: `${en ? 'Concept' : 'Concepto'} · ${l ? `${modById.get(l.module)?.code}.${l.order} ${l.title}` : ''}`, lessons: [c.lesson] };
     }),
   ];
 }
@@ -140,29 +143,29 @@ function buildTargets(data: GraphData): Target[] {
 /* ------------------------------------------------------------------ */
 
 /** Leyenda del mapa, en el hueco libre de abajo a la izquierda. */
-function Legend() {
+function Legend({ locale }: { locale: Locale }) {
+  const en = locale === 'en';
   return (
     <div className={styles.legend}>
       <p>
-        La línea recorre el <a href="/#itinerario">itinerario</a> en orden. Señala un módulo para ver lo que necesita (
-        <span className={styles.needsText}>azul</span>) y lo que abre (<span className={styles.opensText}>negro</span>); púlsalo y su explicación aparece
-        debajo del mapa.
+        {en ? 'The line follows the ' : 'La línea recorre el '}<a href={en ? '/en/#itinerario' : '/#itinerario'}>{en ? 'itinerary' : 'itinerario'}</a>{en ? ' in order. Hover over a module to see what it needs (' : ' en orden. Señala un módulo para ver lo que necesita ('}
+        <span className={styles.needsText}>{en ? 'blue' : 'azul'}</span>{en ? ') and what it unlocks (' : ') y lo que abre ('}<span className={styles.opensText}>{en ? 'black' : 'negro'}</span>{en ? '). Select it for details below the map.' : '); púlsalo y su explicación aparece debajo del mapa.'}
       </p>
       <ul className={styles.legendKeys}>
         <li>
-          <span className={styles.keyMark} data-avail="disponible" /> Disponible
+          <span className={styles.keyMark} data-avail="disponible" /> {en ? 'Available' : 'Disponible'}
         </li>
         <li>
-          <span className={styles.keyMark} data-avail="parcial" /> En parte
+          <span className={styles.keyMark} data-avail="parcial" /> {en ? 'Partial' : 'En parte'}
         </li>
         <li>
-          <span className={styles.keyMark} data-avail="pendiente" /> En preparación
+          <span className={styles.keyMark} data-avail="pendiente" /> {en ? 'Coming soon' : 'En preparación'}
         </li>
         <li>
-          <span className={styles.keyMark} data-project /> Proyecto
+          <span className={styles.keyMark} data-project /> {en ? 'Project' : 'Proyecto'}
         </li>
         <li>
-          <span className={styles.keyMark} data-avail="disponible" style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
+          <span className={styles.keyMark} data-avail="disponible" style={{ '--frac': 0.6 } as React.CSSProperties} /> {en ? 'Fill: your progress' : 'Relleno: tu progreso'}
         </li>
       </ul>
     </div>
@@ -172,6 +175,7 @@ function Legend() {
 /* ------------------------------------------------------------------ */
 
 function RoutePlanner({
+  locale,
   data,
   target,
   setTarget,
@@ -180,6 +184,7 @@ function RoutePlanner({
   hideDone,
   setHideDone,
 }: {
+  locale: Locale;
   data: GraphData;
   target: Target | null;
   setTarget: (t: Target | null) => void;
@@ -188,15 +193,16 @@ function RoutePlanner({
   hideDone: boolean;
   setHideDone: (v: boolean) => void;
 }) {
+  const en = locale === 'en';
   const [q, setQ] = useState('');
-  const targets = useMemo(() => buildTargets(data).map((t) => ({ ...t, n: norm(`${t.label} ${t.sub}`) })), [data]);
+  const targets = useMemo(() => buildTargets(data, locale).map((t) => ({ ...t, n: norm(`${t.label} ${t.sub}`) })), [data, locale]);
   const results = useMemo(() => {
     const terms = norm(q).split(/\s+/).filter(Boolean);
     if (!terms.length) return [];
     return targets.filter((t) => terms.every((x) => t.n.includes(x))).slice(0, 12);
   }, [q, targets]);
-  const lessonById = useMemo(() => new Map(data.lessons.map((l) => [l.id, l])), [data]);
-  const modById = useMemo(() => new Map(data.modules.map((m) => [m.id, m])), [data]);
+  const lessonById = useMemo(() => new Map(data.lessons.map((l) => [l.id, l])), [data, locale]);
+  const modById = useMemo(() => new Map(data.modules.map((m) => [m.id, m])), [data, locale]);
 
   const plan = useMemo(() => {
     if (!target) return null;
@@ -221,9 +227,9 @@ function RoutePlanner({
     <div className={styles.route}>
       <div className={styles.searchBox}>
         <Search size={17} aria-hidden="true" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="¿Adónde quieres llegar? (por ejemplo: atención, PPO, Black-Scholes, SVD)" aria-label="Objetivo" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={en ? 'Where do you want to go? (e.g. attention, PPO, Black-Scholes, SVD)' : '¿Adónde quieres llegar? (por ejemplo: atención, PPO, Black-Scholes, SVD)'} aria-label={en ? 'Goal' : 'Objetivo'} />
         {q && (
-          <button type="button" onClick={() => setQ('')} aria-label="Borrar">
+          <button type="button" onClick={() => setQ('')} aria-label={en ? 'Clear' : 'Borrar'}>
             <X size={15} />
           </button>
         )}
@@ -240,7 +246,7 @@ function RoutePlanner({
                   history.replaceState(null, '', `#ruta=${r.id}`);
                 }}
               >
-                <span className={styles.kind}>{r.kind === 'module' ? 'Módulo' : r.kind === 'lesson' ? 'Lección' : 'Concepto'}</span>
+                <span className={styles.kind}>{r.kind === 'module' ? (en ? 'Module' : 'Módulo') : r.kind === 'lesson' ? (en ? 'Lesson' : 'Lección') : (en ? 'Concept' : 'Concepto')}</span>
                 <span className={styles.rTitle}>{r.label}</span>
                 <span className={styles.muted}>{r.sub}</span>
               </button>
@@ -253,18 +259,17 @@ function RoutePlanner({
         <>
           <div className={styles.planHead}>
             <div>
-              <span className="eyebrow">Objetivo</span>
+              <span className="eyebrow">{en ? 'Goal' : 'Objetivo'}</span>
               <h3>{target.label}</h3>
               <p className={styles.muted}>
-                {plan.all.length} lecciones en {plan.modules.size} {plan.modules.size === 1 ? 'módulo' : 'módulos'} · {plan.all.filter((id) => status(id) === 'done').length} ya
-                dominadas · <Clock size={13} aria-hidden="true" /> {formatHours(remainingMin)} pendientes
+                {en ? 'Lessons' : 'Lecciones'}: {plan.all.length} · {en ? 'Modules' : 'Módulos'}: {plan.modules.size} · {en ? 'Completed' : 'Dominadas'}: {plan.all.filter((id) => status(id) === 'done').length} · <Clock size={13} aria-hidden="true" /> {formatHours(remainingMin)} {en ? 'remaining' : 'pendientes'}
               </p>
             </div>
             <label className={styles.check}>
-              <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Ocultar lo ya dominado
+              <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> {en ? 'Hide completed lessons' : 'Ocultar lo ya dominado'}
             </label>
           </div>
-          <ModuleMap data={data} progress={progress} selected={null} onSelect={(id) => id && (window.location.href = modById.get(id)!.url)} route={plan.modules} />
+          <ModuleMap locale={locale} data={data} progress={progress} selected={null} onSelect={(id) => id && (window.location.href = modById.get(id)!.url)} route={plan.modules} />
           <ol className={styles.planGroups}>
             {plan.groups.map((g, gi) => {
               const m = modById.get(g.module)!;
@@ -286,7 +291,7 @@ function RoutePlanner({
                             </span>{' '}
                             {l.title}
                           </a>
-                          <span className={styles.muted}>{l.ready ? `${l.minutes} min` : 'en preparación'}</span>
+                          <span className={styles.muted}>{l.ready ? `${l.minutes} min` : (en ? 'coming soon' : 'en preparación')}</span>
                         </li>
                       );
                     })}
@@ -299,7 +304,7 @@ function RoutePlanner({
       ) : (
         <div className={styles.empty}>
           <Route size={28} aria-hidden="true" />
-          <p>Elige un objetivo (un concepto, una lección o un módulo) y verás todas las lecciones que necesitas antes, en un orden de estudio válido.</p>
+          <p>{en ? 'Choose a goal (a concept, lesson, or module) to see its prerequisite lessons in a valid study order.' : 'Elige un objetivo (un concepto, una lección o un módulo) y verás todas las lecciones que necesitas antes, en un orden de estudio válido.'}</p>
         </div>
       )}
     </div>

@@ -48,7 +48,8 @@ const getTable = (n: number) => {
   return t;
 };
 
-export default function CoverageSawtooth() {
+export default function CoverageSawtooth({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [nIdx, setNIdx] = useState(3);
   const [range, setRange] = useState<RangeKey>('half');
@@ -118,21 +119,21 @@ export default function CoverageSawtooth() {
   const wald = stats.wald;
   const status =
     wald.min < 0.5
-      ? { tone: 'warn' as const, text: `Wald llega a cubrir solo el ${pctf(wald.min)} para algún $p$ del rango y baja del 93 % en el ${pctf(wald.low, 0)} de los valores de $p$ del rango. Clopper-Pearson no baja del ${pctf(stats.cp.min)}.` }
-      : { tone: 'info' as const, text: `Con $n = ${n}$, Wald baja del 93 % en el ${pctf(wald.low, 0)} de los valores de $p$ del rango, Wilson en el ${pctf(stats.wilson.low, 0)} y Clopper-Pearson en el ${pctf(stats.cp.low, 0)}.` };
+      ? { tone: 'warn' as const, text: en ? `Wald coverage falls to ${pctf(wald.min)} for some $p$ in the range and below 93% for ${pctf(wald.low, 0)} of $p$ values. Clopper-Pearson stays at or above ${pctf(stats.cp.min)}.` : `Wald llega a cubrir solo el ${pctf(wald.min)} para algún $p$ del rango y baja del 93 % en el ${pctf(wald.low, 0)} de los valores de $p$ del rango. Clopper-Pearson no baja del ${pctf(stats.cp.min)}.` }
+      : { tone: 'info' as const, text: en ? `With $n = ${n}$, coverage falls below 93% for ${pctf(wald.low, 0)} of $p$ values with Wald, ${pctf(stats.wilson.low, 0)} with Wilson, and ${pctf(stats.cp.low, 0)} with Clopper-Pearson.` : `Con $n = ${n}$, Wald baja del 93 % en el ${pctf(wald.low, 0)} de los valores de $p$ del rango, Wilson en el ${pctf(stats.wilson.low, 0)} y Clopper-Pearson en el ${pctf(stats.cp.low, 0)}.` };
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Empieza con $n = 50$ y baja el rango de $p$ a $[0, 0.1]$. Sube $n$ a 1000: Wald sigue hundiéndose cerca de 0, y la sierra de Wilson se estrecha pero no desaparece. Pasa la escala a «0 a 100 %» para ver la caída entera de Wald y mueve $p$ para ver quién lo contiene."
+      hint={en ? "Start with $n = 50$ and reduce the $p$ range to $[0, 0.1]$. Raise $n$ to 1000: Wald still drops near 0, and Wilson's sawtooth narrows but does not disappear. Switch the scale to 0–100% to see Wald's full drop, and move $p$ to see which intervals contain it." : "Empieza con $n = 50$ y baja el rango de $p$ a $[0, 0.1]$. Sube $n$ a 1000: Wald sigue hundiéndose cerca de 0, y la sierra de Wilson se estrecha pero no desaparece. Pasa la escala a «0 a 100 %» para ver la caída entera de Wald y mueve $p$ para ver quién lo contiene."}
       controls={
         <>
-          <Slider label="Tamaño muestral $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Segmented label="Rango de $p$" value={range} options={[{ value: 'half', label: '0 a 0.5' }, { value: 'tenth', label: '0 a 0.1' }]} onChange={(v) => setRange(v)} />
-          <Segmented label="Escala vertical" value={zoom ? 'z' : 'f'} options={[{ value: 'z', label: '80 a 100 %' }, { value: 'f', label: '0 a 100 %' }]} onChange={(v) => setZoom(v === 'z')} />
-          <Slider label="Valor marcado de $p$" value={pMark} min={pLo} max={pHi} step={range === 'half' ? 0.0005 : 0.0002} onChange={setPm} format={(v) => f2(v, range === 'half' ? 3 : 4)} />
-          <Slider label="Éxitos observados $x$ (abajo)" value={x} min={0} max={n} step={1} onChange={(v) => setXObs(Math.round(v))} format={(v) => `${Math.round(v)} de ${n}`} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Segmented label={en ? "Range of $p$" : "Rango de $p$"} value={range} options={[{ value: 'half', label: en ? '0 to 0.5' : '0 a 0.5' }, { value: 'tenth', label: en ? '0 to 0.1' : '0 a 0.1' }]} onChange={(v) => setRange(v)} />
+          <Segmented label={en ? "Vertical scale" : "Escala vertical"} value={zoom ? 'z' : 'f'} options={[{ value: 'z', label: en ? '80 to 100%' : '80 a 100 %' }, { value: 'f', label: en ? '0 to 100%' : '0 a 100 %' }]} onChange={(v) => setZoom(v === 'z')} />
+          <Slider label={en ? "Marked value of $p$" : "Valor marcado de $p$"} value={pMark} min={pLo} max={pHi} step={range === 'half' ? 0.0005 : 0.0002} onChange={setPm} format={(v) => f2(v, range === 'half' ? 3 : 4)} />
+          <Slider label={en ? "Observed successes $x$ (below)" : "Éxitos observados $x$ (abajo)"} value={x} min={0} max={n} step={1} onChange={(v) => setXObs(Math.round(v))} format={(v) => en ? `${Math.round(v)} of ${n}` : `${Math.round(v)} de ${n}`} />
           {METHODS.map((m) => (
             <Toggle key={m} label={METHOD_LABEL[m]} checked={on[m]} color={METHOD_COLOR[m]} onChange={(v) => setOn({ ...on, [m]: v })} />
           ))}
@@ -141,7 +142,7 @@ export default function CoverageSawtooth() {
       readouts={
         <>
           {METHODS.map((m) => (
-            <ReadRow key={m} label={METHOD_LABEL[m]} color={METHOD_COLOR[m]} value={`en p: ${pctf(atMark[m][0])} · mín ${pctf(stats[m].min)} · media ${pctf(stats[m].mean)}`} />
+            <ReadRow key={m} label={METHOD_LABEL[m]} color={METHOD_COLOR[m]} value={en ? `at p: ${pctf(atMark[m][0])} · min ${pctf(stats[m].min)} · mean ${pctf(stats[m].mean)}` : `en p: ${pctf(atMark[m][0])} · mín ${pctf(stats[m].min)} · media ${pctf(stats[m].mean)}`} />
           ))}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
@@ -150,10 +151,10 @@ export default function CoverageSawtooth() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Cobertura exacta al 95 % en función de $p$, con $n = ${n}$ (cada valor se lee: en el $p$ marcado, mínima en el rango, media en el rango)`} />
+        <RichText text={en ? `Exact 95% coverage versus $p$, with $n = ${n}$ (values show coverage at marked $p$, minimum and mean over the range)` : `Cobertura exacta al 95 % en función de $p$, con $n = ${n}$ (cada valor se lee: en el $p$ marcado, mínima en el rango, media en el rango)`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={w} height={h1} m={m1} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel="proporción verdadera p" yLabel="cobertura (%)" ariaLabel="Cobertura exacta de los intervalos de Wald, Wilson, Agresti-Coull y Clopper-Pearson en función de p">
+        <Frame width={w} height={h1} m={m1} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "true proportion p" : "proporción verdadera p"} yLabel={en ? "coverage (%)" : "cobertura (%)"} ariaLabel={en ? "Exact coverage of Wald, Wilson, Agresti-Coull and Clopper-Pearson intervals versus p" : "Cobertura exacta de los intervalos de Wald, Wilson, Agresti-Coull y Clopper-Pearson en función de p"}>
           <line x1={m1.l} x2={w - m1.r} y1={sy(0.95)} y2={sy(0.95)} stroke="var(--ink-2)" strokeDasharray="5 4" strokeWidth={1.4} />
           {METHODS.filter((m) => on[m]).map((m) => (
             <path key={m} d={linePath(ps, cov[m], sx, sy)} fill="none" stroke={METHOD_COLOR[m]} strokeWidth={1.5} strokeLinejoin="round" opacity={0.95} />
@@ -165,9 +166,9 @@ export default function CoverageSawtooth() {
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-        <RichText text={`Los cuatro intervalos para $x = ${x}$ de $n = ${n}$ ($\\hat p = ${f2(x / n, 3)}$); se atenúan si no contienen el $p$ marcado`} />
+        <RichText text={en ? `The four intervals for $x = ${x}$ of $n = ${n}$ ($\\hat p = ${f2(x / n, 3)}$); dimmed if they do not contain the marked $p$` : `Los cuatro intervalos para $x = ${x}$ de $n = ${n}$ ($\\hat p = ${f2(x / n, 3)}$); se atenúan si no contienen el $p$ marcado`} />
       </div>
-      <Frame width={w} height={h2} m={m2} sx={sx2} sy={(v) => v} xTicks={xTicks2} yTicks={[]} xLabel="p" ariaLabel="Los cuatro intervalos de confianza para el número de éxitos elegido">
+      <Frame width={w} height={h2} m={m2} sx={sx2} sy={(v) => v} xTicks={xTicks2} yTicks={[]} xLabel="p" ariaLabel={en ? "The four confidence intervals for the selected number of successes" : "Los cuatro intervalos de confianza para el número de éxitos elegido"}>
         {ivs.map((v, i) => {
           const covers = v.lo <= pMark && pMark <= v.hi;
           const y = rowY(i);
@@ -187,9 +188,9 @@ export default function CoverageSawtooth() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'nivel nominal 95 %', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'valor marcado de p', color: 'var(--ink)', kind: 'line' },
-            { label: 'estimación $\\hat p = x/n$', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'nominal level 95%' : 'nivel nominal 95 %', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? 'marked value of p' : 'valor marcado de p', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'estimate $\\hat p = x/n$' : 'estimación $\\hat p = x/n$', color: 'var(--ink-3)', kind: 'line' },
           ]}
         />
       </div>

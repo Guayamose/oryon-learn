@@ -27,10 +27,10 @@ function niceTicks(max: number): number[] {
   return out;
 }
 
-function Buffers({ w, cap, n, mig, capMax, active }: { w: number; cap: number; n: number; mig: { newCap: number; ptr: number } | null; capMax: number; active: boolean }) {
+function Buffers({ w, cap, n, mig, capMax, active, en }: { w: number; cap: number; n: number; mig: { newCap: number; ptr: number } | null; capMax: number; active: boolean; en: boolean }) {
   const unit = w / capMax;
-  const rows: { y: number; label: string; cap: number; filled: number; color: string; copied?: boolean }[] = [{ y: 0, label: `Buffer viejo: ${n} de ${cap}`, cap, filled: n, color: C_OLD }];
-  if (mig) rows.push({ y: 46, label: `Buffer nuevo (${mig.newCap}): ${mig.ptr} copiados`, cap: mig.newCap, filled: mig.ptr, color: C_INC, copied: true });
+  const rows: { y: number; label: string; cap: number; filled: number; color: string; copied?: boolean }[] = [{ y: 0, label: en ? `Old buffer: ${n} of ${cap}` : `Buffer viejo: ${n} de ${cap}`, cap, filled: n, color: C_OLD }];
+  if (mig) rows.push({ y: 46, label: en ? `New buffer (${mig.newCap}): ${mig.ptr} copied` : `Buffer nuevo (${mig.newCap}): ${mig.ptr} copiados`, cap: mig.newCap, filled: mig.ptr, color: C_INC, copied: true });
   return (
     <g>
       {rows.map((r) => {
@@ -52,14 +52,14 @@ function Buffers({ w, cap, n, mig, capMax, active }: { w: number; cap: number; n
       })}
       {!mig && active && (
         <text x={0} y={56} style={{ ...txt, fontSize: 10 }}>
-          Sin migración en curso
+          {en ? 'No migration in progress' : 'Sin migración en curso'}
         </text>
       )}
     </g>
   );
 }
 
-function Lat({ steps, s, W, mL, mR, y0, h, ymax, color, title, bound }: { steps: LatencyStep[]; s: number; W: number; mL: number; mR: number; y0: number; h: number; ymax: number; color: string; title: string; bound?: number }) {
+function Lat({ steps, s, W, mL, mR, y0, h, ymax, color, title, bound, en }: { steps: LatencyStep[]; s: number; W: number; mL: number; mR: number; y0: number; h: number; ymax: number; color: string; title: string; bound?: number; en: boolean }) {
   const N = steps.length;
   const bw = (W - mL - mR) / N;
   const X = (i: number) => mL + (i - 0.5) * bw;
@@ -87,7 +87,7 @@ function Lat({ steps, s, W, mL, mR, y0, h, ymax, color, title, bound }: { steps:
         <g>
           <line x1={mL} x2={W - mR} y1={px(Y(bound))} y2={px(Y(bound))} stroke="var(--viz-5)" strokeWidth={1.8} strokeDasharray="6 4" />
           <text x={W - mR - 2} y={px(Y(bound) - 5)} textAnchor="end" style={{ ...txt, fill: 'var(--ink)', fontWeight: 600, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3.5, strokeLinejoin: 'round' }}>
-            cota de peor caso 1 + k = {bound}
+            {en ? 'worst-case bound' : 'cota de peor caso'} 1 + k = {bound}
           </text>
         </g>
       )}
@@ -97,7 +97,8 @@ function Lat({ steps, s, W, mL, mR, y0, h, ymax, color, title, bound }: { steps:
   );
 }
 
-export default function Deamortize() {
+export default function Deamortize({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [k, setK] = useState(2);
   const [N, setN] = useState(70);
   const [wrapRef, W] = useWidth<HTMLDivElement>(560, 280);
@@ -126,9 +127,9 @@ export default function Deamortize() {
   const stripW = W - 16;
 
   const status = (() => {
-    if (s === 0) return { tone: 'info' as const, text: 'Los dos arrays empiezan con capacidad 2. El de abajo no espera a llenarse: cuando quedan pocos huecos reserva el buffer doble y empieza a mudarse.' };
-    if (curB.cost > 8) return { tone: 'warn' as const, text: `En el append ${s}, el array «de golpe» estaba lleno y copió ${curB.cost - 1} elementos de una vez: latencia ${curB.cost}. El incremental tardó ${curI.cost}.` };
-    return { tone: 'good' as const, text: `Append ${s}: de golpe, ${curB.cost}; incremental, ${curI.cost} (1 de escribir${curI.cost > 1 ? ` y ${curI.cost - 1} de mudar elementos` : ''}).` };
+    if (s === 0) return { tone: 'info' as const, text: en ? 'Both arrays start with capacity 2. The lower one does not wait until full: when few spaces remain it allocates a buffer twice as large and starts migrating.' : 'Los dos arrays empiezan con capacidad 2. El de abajo no espera a llenarse: cuando quedan pocos huecos reserva el buffer doble y empieza a mudarse.' };
+    if (curB.cost > 8) return { tone: 'warn' as const, text: en ? `At append ${s}, the all-at-once array was full and copied ${curB.cost - 1} elements at once: latency ${curB.cost}. The incremental array took ${curI.cost}.` : `En el append ${s}, el array «de golpe» estaba lleno y copió ${curB.cost - 1} elementos de una vez: latencia ${curB.cost}. El incremental tardó ${curI.cost}.` };
+    return { tone: 'good' as const, text: en ? `Append ${s}: all at once, ${curB.cost}; incremental, ${curI.cost} (1 write${curI.cost > 1 ? ` and ${curI.cost - 1} element copies` : ''}).` : `Append ${s}: de golpe, ${curB.cost}; incremental, ${curI.cost} (1 de escribir${curI.cost > 1 ? ` y ${curI.cost - 1} de mudar elementos` : ''}).` };
   })();
 
   return (
@@ -139,12 +140,12 @@ export default function Deamortize() {
         stepper.setPlaying(false);
         stepper.setStep(70);
       }}
-      hint="Pulsa ▶. Arriba, un pico cada vez que se llena el array; abajo, la mudanza reparte el trabajo y ninguna operación pasa de 1 + k. Sube k: la migración empieza más tarde y la latencia máxima crece."
+      hint={en ? "Press ▶. Above, there is a spike whenever the array fills; below, migration spreads the work and no operation exceeds 1 + k. Increase k: migration starts later and maximum latency rises." : "Pulsa ▶. Arriba, un pico cada vez que se llena el array; abajo, la mudanza reparte el trabajo y ninguna operación pasa de 1 + k. Sube k: la migración empieza más tarde y la latencia máxima crece."}
       controls={
         <>
-          <Slider label="Copias por operación $k$" value={k} min={2} max={6} step={1} onChange={setK} format={(v) => String(v)} color={C_INC} />
+          <Slider label={en ? "Copies per operation $k$" : "Copias por operación $k$"} value={k} min={2} max={6} step={1} onChange={setK} format={(v) => String(v)} color={C_INC} />
           <Slider
-            label="Operaciones $N$"
+            label={en ? "Operations $N$" : "Operaciones $N$"}
             value={N}
             min={20}
             max={200}
@@ -159,11 +160,11 @@ export default function Deamortize() {
       }
       readouts={
         <>
-          <Readout label="Latencia máxima, de golpe" value={String(maxBlock)} color={C_BLOCK} emphasis />
-          <Readout label="Latencia máxima, incremental" value={String(maxInc)} color={C_INC} emphasis />
-          <Readout label="Trabajo total, de golpe" value={String(totBlock)} />
-          <Readout label="Trabajo total, incremental" value={`${totInc} (${num(totInc / totBlock, 2)}×)`} />
-          <Readout label="Coste por operación (media)" value={`${num(totBlock / N, 2)} y ${num(totInc / N, 2)}`} />
+          <Readout label={en ? "Maximum latency, all at once" : "Latencia máxima, de golpe"} value={String(maxBlock)} color={C_BLOCK} emphasis />
+          <Readout label={en ? "Maximum latency, incremental" : "Latencia máxima, incremental"} value={String(maxInc)} color={C_INC} emphasis />
+          <Readout label={en ? "Total work, all at once" : "Trabajo total, de golpe"} value={String(totBlock)} />
+          <Readout label={en ? "Total work, incremental" : "Trabajo total, incremental"} value={`${totInc} (${num(totInc / totBlock, 2)}×)`} />
+          <Readout label={en ? "Cost per operation (mean)" : "Coste por operación (media)"} value={`${num(totBlock / N, 2)} ${en ? 'and' : 'y'} ${num(totInc / N, 2)}`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -171,24 +172,24 @@ export default function Deamortize() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={104} role="img" aria-label="Buffers del array incremental en el paso actual" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={104} role="img" aria-label={en ? "Incremental array buffers at the current step" : "Buffers del array incremental en el paso actual"} style={{ display: 'block', maxWidth: '100%' }}>
           <g transform="translate(8 0)">
-            <Buffers w={stripW} cap={curI.cap} n={curI.n} mig={curI.migrating} capMax={capMax} active={s > 0} />
+            <Buffers w={stripW} cap={curI.cap} n={curI.n} mig={curI.migrating} capMax={capMax} active={s > 0} en={en} />
           </g>
         </svg>
-        <svg width={W} height={H} role="img" aria-label="Latencia de cada append, de golpe frente a incremental, con la misma escala" style={{ display: 'block', maxWidth: '100%' }}>
-          <Lat steps={block} s={s} W={W} mL={mL} mR={mR} y0={yA} h={hA} ymax={ymax} color={C_BLOCK} title="Latencia por append: copiar todo de golpe" />
-          <Lat steps={inc} s={s} W={W} mL={mL} mR={mR} y0={yB} h={hA} ymax={ymax} color={C_INC} title={`Latencia por append: mudanza incremental, k = ${k}`} bound={1 + k} />
+        <svg width={W} height={H} role="img" aria-label={en ? "Append latency, all at once versus incremental, on the same scale" : "Latencia de cada append, de golpe frente a incremental, con la misma escala"} style={{ display: 'block', maxWidth: '100%' }}>
+          <Lat steps={block} s={s} W={W} mL={mL} mR={mR} y0={yA} h={hA} ymax={ymax} color={C_BLOCK} title={en ? "Latency per append: copy all at once" : "Latencia por append: copiar todo de golpe"} en={en} />
+          <Lat steps={inc} s={s} W={W} mL={mL} mR={mR} y0={yB} h={hA} ymax={ymax} color={C_INC} title={en ? `Latency per append: incremental migration, k = ${k}` : `Latencia por append: mudanza incremental, k = ${k}`} bound={1 + k} en={en} />
         </svg>
         <div style={{ margin: '0.1rem 0 0.3rem 0.25rem' }}>
-          <Player stepper={stepper} label={(q) => (q === 0 ? 'Inicio' : `Append ${q} de ${N}`)} />
+          <Player stepper={stepper} label={(q) => (q === 0 ? (en ? 'Start' : 'Inicio') : `Append ${q} ${en ? 'of' : 'de'} ${N}`)} />
         </div>
         <div style={{ margin: '0 0 0 0.25rem' }}>
           <Legend
             items={[
-              { label: 'de golpe', color: C_BLOCK, kind: 'area' },
+              { label: en ? 'all at once' : 'de golpe', color: C_BLOCK, kind: 'area' },
               { label: 'incremental', color: C_INC, kind: 'area' },
-              { label: 'buffer viejo', color: C_OLD, kind: 'area' },
+              { label: en ? 'old buffer' : 'buffer viejo', color: C_OLD, kind: 'area' },
             ]}
           />
         </div>

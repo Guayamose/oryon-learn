@@ -9,7 +9,8 @@ const icpLabel = (mask: number) => {
 };
 const icpP = (p: number) => p < .001 ? '< 0,001' : num(p, 3);
 
-export default function ICPInvariantEnvironments() {
+export default function ICPInvariantEnvironments({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [strength, setStrength] = useState(1);
   const [n, setN] = useState(150);
   const [alpha, setAlpha] = useState(.05);
@@ -23,23 +24,23 @@ export default function ICPInvariantEnvironments() {
   const intersection = accepted.length ? accepted.reduce((mask, test) => mask & test.mask, 7) : 0;
   const chosen = tests[selected];
   const textStyle = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', lineHeight: 1.5 };
-  return <Widget layout="bottom" onReset={() => { setStrength(1); setN(150); setAlpha(.05); setSeed(272601); setSelected(3); }}
-    hint="Cambia los entornos y examina qué subconjuntos mantienen una relación compatible con invariancia."
+  return <Widget locale={locale} layout="bottom" onReset={() => { setStrength(1); setN(150); setAlpha(.05); setSeed(272601); setSelected(3); }}
+    hint={en ? "Change environments and inspect which subsets retain a relationship compatible with invariance." : "Cambia los entornos y examina qué subconjuntos mantienen una relación compatible con invariancia."}
     controls={<>
-      <Slider label="Intensidad de las intervenciones" min={0} max={1} step={.1} value={strength} onChange={setStrength} />
-      <Segmented label="Observaciones por entorno" value={String(n)} onChange={value => setN(Number(value))} options={[60, 150, 300].map(value => ({ value: String(value), label: String(value) }))} />
-      <Segmented label="Nivel α" value={String(alpha)} onChange={value => setAlpha(Number(value))} options={[.01, .05, .1].map(value => ({ value: String(value), label: num(value, 2) }))} />
-      <Button onClick={() => setSeed(value => value + 1)}>Nueva muestra</Button>
+      <Slider label={en ? "Intervention strength" : "Intensidad de las intervenciones"} min={0} max={1} step={.1} value={strength} onChange={setStrength} />
+      <Segmented label={en ? "Observations per environment" : "Observaciones por entorno"} value={String(n)} onChange={value => setN(Number(value))} options={[60, 150, 300].map(value => ({ value: String(value), label: String(value) }))} />
+      <Segmented label={en ? "Level α" : "Nivel α"} value={String(alpha)} onChange={value => setAlpha(Number(value))} options={[.01, .05, .1].map(value => ({ value: String(value), label: num(value, 2) }))} />
+      <Button onClick={() => setSeed(value => value + 1)}>{en ? 'New sample' : 'Nueva muestra'}</Button>
     </>}
     readouts={<>
-      <Readout label="Conjuntos no rechazados" value={valid ? `${accepted.length} de 8` : 'No disponible'} />
-      <Readout label="Intersección ICP" value={valid ? icpLabel(intersection) : 'No disponible'} emphasis />
-      <Readout label="Padres en este modelo" value="{X₁, X₂}" />
+      <Readout label={en ? "Non-rejected sets" : "Conjuntos no rechazados"} value={valid ? `${accepted.length} ${en ? 'of' : 'de'} 8` : (en ? 'Unavailable' : 'No disponible')} />
+      <Readout label={en ? "ICP intersection" : "Intersección ICP"} value={valid ? icpLabel(intersection) : (en ? 'Unavailable' : 'No disponible')} emphasis />
+      <Readout label={en ? "Parents in this model" : "Padres en este modelo"} value="{X₁, X₂}" />
     </>}>
-    <p style={textStyle}>Tres entornos con {n} observaciones cada uno. El modelo es Y = 1,4X₁ − X₂ + ε y D = 0,8Y + U + desplazamiento. Los ruidos son normales independientes; X₁ y X₂ son causas de Y y D es un descendiente. Con intensidad cero, los tres entornos tienen la misma distribución.</p>
-    {!valid ? <p style={textStyle}>No se puede calcular el contraste por falta de rango o varianza residual. Cambia la muestra.</p> : <>
-      <p style={textStyle}><strong>Ocho subconjuntos candidatos.</strong> La longitud indica el p-valor combinado, limitado a uno. Selecciona una fila para ver los dos contrastes. El umbral es α = {num(alpha, 2)}.</p>
-      <div style={{ display: 'grid', gap: '0.35rem' }} role="group" aria-label="Contrastes de invariancia por subconjunto">
+    <p style={textStyle}>{en ? <>Three environments with {n} observations each. The model is Y = 1.4X₁ − X₂ + ε and D = 0.8Y + U + shift. Noises are independent normal; X₁ and X₂ cause Y and D is a descendant. At zero strength all three environments have the same distribution.</> : <>Tres entornos con {n} observaciones cada uno. El modelo es Y = 1,4X₁ − X₂ + ε y D = 0,8Y + U + desplazamiento. Los ruidos son normales independientes; X₁ y X₂ son causas de Y y D es un descendiente. Con intensidad cero, los tres entornos tienen la misma distribución.</>}</p>
+    {!valid ? <p style={textStyle}>{en ? "The test cannot be computed due to insufficient rank or residual variance. Change the sample." : "No se puede calcular el contraste por falta de rango o varianza residual. Cambia la muestra."}</p> : <>
+      <p style={textStyle}>{en ? <><strong>Eight candidate subsets.</strong> Length indicates the combined p-value, capped at one. Select a row for both tests. Threshold is α = {num(alpha, 2)}.</> : <><strong>Ocho subconjuntos candidatos.</strong> La longitud indica el p-valor combinado, limitado a uno. Selecciona una fila para ver los dos contrastes. El umbral es α = {num(alpha, 2)}.</>}</p>
+      <div style={{ display: 'grid', gap: '0.35rem' }} role="group" aria-label={en ? "Invariance tests by subset" : "Contrastes de invariancia por subconjunto"}>
         {tests.map(test => {
           if (!test) return null;
           const keep = test.pCombined > alpha;
@@ -54,9 +55,9 @@ export default function ICPInvariantEnvironments() {
           </button>;
         })}
       </div>
-      {chosen && <p style={textStyle}><strong>{icpLabel(chosen.mask)}:</strong> p de coeficientes {icpP(chosen.pCoefficients)}; p de varianzas {icpP(chosen.pVariances)}; combinado {icpP(chosen.pCombined)}. {chosen.pCombined > alpha ? 'No se rechaza este conjunto.' : 'Se rechaza este conjunto.'}</p>}
-      <p style={textStyle}>Se contrasta una media lineal común con una F global y la igualdad de varianzas con dos F; Bonferroni combina sus p-valores. Bajo errores normales independientes y las demás hipótesis del modelo, la intersección controla la inclusión de falsos padres al nivel indicado. No rechazar no demuestra invariancia; la intersección puede ser vacía o contener errores en una muestra. Si todos los conjuntos se rechazan, se devuelve ∅ por convenio.</p>
-      <p style={textStyle}>En el modelo simulado la relación de Y se mantiene, mientras las intervenciones afectan a X₁, X₂ y D. Semilla {seed}. Los resultados cambian con la muestra y no garantizan recuperar todos los padres.</p>
+      {chosen && <p style={textStyle}><strong>{icpLabel(chosen.mask)}:</strong> {en ? 'coefficient p' : 'p de coeficientes'} {icpP(chosen.pCoefficients)}; {en ? 'variance p' : 'p de varianzas'} {icpP(chosen.pVariances)}; {en ? 'combined' : 'combinado'} {icpP(chosen.pCombined)}. {chosen.pCombined > alpha ? (en ? 'This set is not rejected.' : 'No se rechaza este conjunto.') : (en ? 'This set is rejected.' : 'Se rechaza este conjunto.')}</p>}
+      <p style={textStyle}>{en ? "A global F tests a common linear mean and two F tests compare variances; Bonferroni combines their p-values. Under independent normal errors and the other model assumptions, the intersection controls inclusion of false parents at the stated level. Non-rejection does not prove invariance; the intersection may be empty or contain errors in a sample. If every set is rejected, ∅ is returned by convention." : "Se contrasta una media lineal común con una F global y la igualdad de varianzas con dos F; Bonferroni combina sus p-valores. Bajo errores normales independientes y las demás hipótesis del modelo, la intersección controla la inclusión de falsos padres al nivel indicado. No rechazar no demuestra invariancia; la intersección puede ser vacía o contener errores en una muestra. Si todos los conjuntos se rechazan, se devuelve ∅ por convenio."}</p>
+      <p style={textStyle}>{en ? <>In the simulated model Y’s relationship is maintained while interventions affect X₁, X₂ and D. Seed {seed}. Results change with the sample and do not guarantee recovery of all parents.</> : <>En el modelo simulado la relación de Y se mantiene, mientras las intervenciones afectan a X₁, X₂ y D. Semilla {seed}. Los resultados cambian con la muestra y no garantizan recuperar todos los padres.</>}</p>
     </>}
   </Widget>;
 }

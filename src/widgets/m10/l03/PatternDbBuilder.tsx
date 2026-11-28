@@ -44,7 +44,9 @@ interface Built {
   states: number;
 }
 
-export default function PatternDbBuilder() {
+export default function PatternDbBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetsEn: Record<PresetKey, string> = { '555': '5-5-5 (laboratory partition)', '444': '4-4-4 and three loose tiles', one5: 'one group of 5', '663': '6-6-3 (too large here)' };
   const [preset, setPreset] = useState<PresetKey>('555');
   const [assign, setAssign] = useState<number[]>(() => toAssign(PRESETS['555'].groups));
   const [additive, setAdditive] = useState(true);
@@ -107,9 +109,9 @@ export default function PatternDbBuilder() {
   const totalEntries = groups.reduce((s, g) => s + falling(16, g.length), 0);
   const kindLabel: Record<HeuristicKind, string> = {
     manhattan: 'Manhattan',
-    one: 'primera PDB + Manhattan del resto',
-    max: 'máximo de las PDB y Manhattan',
-    sum: additive ? 'suma de las PDB' + (loose.length ? ' + Manhattan de las sueltas' : '') : 'suma de las PDB (no admisible)',
+    one: en ? 'first PDB + Manhattan for remainder' : 'primera PDB + Manhattan del resto',
+    max: en ? 'maximum of PDBs and Manhattan' : 'máximo de las PDB y Manhattan',
+    sum: additive ? (en ? 'sum of PDBs' + (loose.length ? ' + Manhattan for loose tiles' : '') : 'suma de las PDB' + (loose.length ? ' + Manhattan de las sueltas' : '')) : (en ? 'sum of PDBs (not admissible)' : 'suma de las PDB (no admisible)'),
   };
   const totalNodes = (k: HeuristicKind) => solved[k]?.reduce((s, r) => s + r.nodes, 0);
   const meanH0 = (k: HeuristicKind) => (solved[k] ? solved[k]!.reduce((s, r) => s + r.h0, 0) / INSTANCES.length : undefined);
@@ -124,64 +126,65 @@ export default function PatternDbBuilder() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPreset('555');
         setAssign(toAssign(PRESETS['555'].groups));
         setAdditive(true);
       }}
-      hint="Pulsa una ficha para cambiarla de patrón (gris: en ninguno). Las tablas se construyen de verdad en tu navegador."
+      hint={en ? 'Select a tile to change its pattern (gray: none). The tables are actually built in your browser.' : 'Pulsa una ficha para cambiarla de patrón (gris: en ninguno). Las tablas se construyen de verdad en tu navegador.'}
       controls={
         <>
           <Select
-            label="Partición"
+            label={en ? 'Partition' : 'Partición'}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? presetsEn[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setPreset(k);
               setAssign(toAssign(PRESETS[k].groups));
             }}
           />
-          <Toggle label="Contar solo los movimientos de las fichas del patrón" checked={additive} onChange={setAdditive} color={VIZ(3)} />
+          <Toggle label={en ? 'Count only moves of pattern tiles' : 'Contar solo los movimientos de las fichas del patrón'} checked={additive} onChange={setAdditive} color={VIZ(3)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Entradas en total (1 byte cada una)" value={`${fmtCount(totalEntries)} = ${fmtBytes(totalEntries)}`} />
-          {mNodes !== undefined && sNodes !== undefined && additive && <Readout label="Nodos: Manhattan / suma de PDB" value={`${num(mNodes / Math.max(sNodes, 1), 1)}×`} emphasis />}
-          {running && <Callout tone="info">Construyendo las tablas y resolviendo las cinco instancias…</Callout>}
+          <Readout label={en ? 'Total entries (1 byte each)' : 'Entradas en total (1 byte cada una)'} value={`${fmtCount(totalEntries)} = ${fmtBytes(totalEntries)}`} />
+          {mNodes !== undefined && sNodes !== undefined && additive && <Readout label={en ? 'Nodes: Manhattan / sum of PDBs' : 'Nodos: Manhattan / suma de PDB'} value={`${num(mNodes / Math.max(sNodes, 1), 1)}×`} emphasis />}
+          {running && <Callout tone="info">{en ? 'Building the tables and solving five instances…' : 'Construyendo las tablas y resolviendo las cinco instancias…'}</Callout>}
           {tooBig && (
             <Callout tone="warn">
-              <RichText text={`Un patrón de ${Math.max(...groups.map((g) => g.length))} fichas tiene ${fmtCount(falling(16, Math.max(...groups.map((g) => g.length))))} entradas, pero su búsqueda hacia atrás recorre ${fmtCount(falling(16, Math.max(...groups.map((g) => g.length)) + 1))} estados con el hueco: aquí solo se construyen patrones de hasta ${MAX_K} fichas.`} />
+              <RichText text={en ? `A ${Math.max(...groups.map((g) => g.length))}-tile pattern has ${fmtCount(falling(16, Math.max(...groups.map((g) => g.length))))} entries, but backward search visits ${fmtCount(falling(16, Math.max(...groups.map((g) => g.length)) + 1))} states with the blank: only patterns of up to ${MAX_K} tiles are built here.` : `Un patrón de ${Math.max(...groups.map((g) => g.length))} fichas tiene ${fmtCount(falling(16, Math.max(...groups.map((g) => g.length))))} entradas, pero su búsqueda hacia atrás recorre ${fmtCount(falling(16, Math.max(...groups.map((g) => g.length)) + 1))} estados con el hueco: aquí solo se construyen patrones de hasta ${MAX_K} fichas.`} />
             </Callout>
           )}
           {badSum && (
             <Callout tone="warn">
-              <RichText text="Las tablas cuentan también los movimientos del hueco, que comparten todas: la suma de $h$ en el estado inicial supera a $C^*$ y IDA∗ devuelve soluciones más largas que la óptima. Con estas tablas solo vale el máximo." />
+              <RichText text={en ? 'The tables also count blank moves, shared by all: the sum of $h$ in the initial state exceeds $C^*$ and IDA* returns solutions longer than optimal. Only the maximum is valid with these tables.' : 'Las tablas cuentan también los movimientos del hueco, que comparten todas: la suma de $h$ en el estado inicial supera a $C^*$ y IDA∗ devuelve soluciones más largas que la óptima. Con estas tablas solo vale el máximo.'} />
             </Callout>
           )}
           {additive && !running && sNodes !== undefined && (
             <Callout tone="good">
-              <RichText text={`Grupos disjuntos que solo cuentan sus propios movimientos: la suma es admisible y las ${INSTANCES.length} soluciones son óptimas.`} />
+              <RichText text={en ? `Disjoint groups counting only their own moves: the sum is admissible and all ${INSTANCES.length} solutions are optimal.` : `Grupos disjuntos que solo cuentan sus propios movimientos: la suma es admisible y las ${INSTANCES.length} soluciones son óptimas.`} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', alignItems: 'flex-start' }}>
-        <div role="group" aria-label="Tablero meta: pulsa una ficha para cambiar su patrón" style={{ display: 'grid', gridTemplateColumns: `repeat(4, ${cell}px)`, gap: 4, flex: '0 0 auto' }}>
+        <div role="group" aria-label={en ? 'Goal board: select a tile to change its pattern' : 'Tablero meta: pulsa una ficha para cambiar su patrón'} style={{ display: 'grid', gridTemplateColumns: `repeat(4, ${cell}px)`, gap: 4, flex: '0 0 auto' }}>
           {Array.from({ length: 16 }, (_, t) => {
             const gi = assign[t];
             const col = gi >= 0 ? GCOL[gi] : 'var(--ink-3)';
             return t === 0 ? (
               <div key={t} style={{ height: cell, border: '1px dashed var(--line-strong)', borderRadius: 6, display: 'grid', placeItems: 'center', color: 'var(--ink-3)', fontSize: 11 }}>
-                hueco
+                {en ? 'blank' : 'hueco'}
               </div>
             ) : (
               <button
                 key={t}
                 type="button"
                 onClick={() => cycle(t)}
-                aria-label={`ficha ${t}: ${gi >= 0 ? `patrón ${gi + 1}` : 'en ningún patrón'}`}
+                aria-label={en ? `tile ${t}: ${gi >= 0 ? `pattern ${gi + 1}` : 'no pattern'}` : `ficha ${t}: ${gi >= 0 ? `patrón ${gi + 1}` : 'en ningún patrón'}`}
                 style={{
                   height: cell,
                   borderRadius: 6,
@@ -201,12 +204,12 @@ export default function PatternDbBuilder() {
           <table style={{ borderCollapse: 'collapse', fontSize: narrow ? 12 : 13, width: '100%' }}>
             <thead>
               <tr>
-                <th style={{ ...th, textAlign: 'left' }}>patrón</th>
+                <th style={{ ...th, textAlign: 'left' }}>{en ? 'pattern' : 'patrón'}</th>
                 <th style={th}>k</th>
-                <th style={th}>entradas</th>
-                {!narrow && <th style={th}>estados BFS</th>}
-                <th style={th}>tiempo</th>
-                <th style={th}>h media</th>
+                <th style={th}>{en ? 'entries' : 'entradas'}</th>
+                {!narrow && <th style={th}>{en ? 'BFS states' : 'estados BFS'}</th>}
+                <th style={th}>{en ? 'time' : 'tiempo'}</th>
+                <th style={th}>{en ? 'mean h' : 'h media'}</th>
               </tr>
             </thead>
             <tbody>
@@ -226,15 +229,15 @@ export default function PatternDbBuilder() {
             </tbody>
           </table>
           <div style={{ font: '400 0.72rem var(--font-sans)', color: 'var(--ink-3)', margin: '4px 0 10px' }}>
-            {`entradas = 16!/(16 − k)!; ${narrow ? `la búsqueda hacia atrás recorre 16!/(15 − k)! estados (${groups.map((g) => fmtCount(falling(16, g.length + 1))).join(', ')})` : 'estados BFS = 16!/(15 − k)! (las fichas del patrón y el hueco)'}; h media sobre todas las entradas${loose.length ? `; sueltas (cuentan su Manhattan): ${loose.join(' ')}` : ''}`}
+            {en ? `entries = 16!/(16 − k)!; ${narrow ? `backward search visits 16!/(15 − k)! states (${groups.map((g) => fmtCount(falling(16, g.length + 1))).join(', ')})` : 'BFS states = 16!/(15 − k)! (pattern tiles and blank)'}; mean h over all entries${loose.length ? `; loose (count their Manhattan): ${loose.join(' ')}` : ''}` : `entradas = 16!/(16 − k)!; ${narrow ? `la búsqueda hacia atrás recorre 16!/(15 − k)! estados (${groups.map((g) => fmtCount(falling(16, g.length + 1))).join(', ')})` : 'estados BFS = 16!/(15 − k)! (las fichas del patrón y el hueco)'}; h media sobre todas las entradas${loose.length ? `; sueltas (cuentan su Manhattan): ${loose.join(' ')}` : ''}`}
           </div>
           <table style={{ borderCollapse: 'collapse', fontSize: narrow ? 12 : 13, width: '100%' }}>
             <thead>
               <tr>
-                <th style={{ ...th, textAlign: 'left' }}>heurística</th>
-                <th style={th}>h(s₀) media</th>
-                <th style={th}>nodos IDA*</th>
-                <th style={th}>óptimas</th>
+                <th style={{ ...th, textAlign: 'left' }}>{en ? 'heuristic' : 'heurística'}</th>
+                <th style={th}>{en ? 'mean h(s₀)' : 'h(s₀) media'}</th>
+                <th style={th}>{en ? 'IDA* nodes' : 'nodos IDA*'}</th>
+                <th style={th}>{en ? 'optimal' : 'óptimas'}</th>
               </tr>
             </thead>
             <tbody>
@@ -253,17 +256,17 @@ export default function PatternDbBuilder() {
             </tbody>
           </table>
           <div style={{ font: '400 0.72rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 4 }}>
-            {`cinco instancias fijas con C* = ${INSTANCES.map((i) => i.opt).join(', ')} (C* medio ${num(INSTANCES.reduce((s, i) => s + i.opt, 0) / INSTANCES.length, 1)}); nodos = suma de los generados en las cinco`}
+            {en ? `five fixed instances with C* = ${INSTANCES.map((i) => i.opt).join(', ')} (mean C* ${num(INSTANCES.reduce((s, i) => s + i.opt, 0) / INSTANCES.length, 1)}); nodes = total generated over all five` : `cinco instancias fijas con C* = ${INSTANCES.map((i) => i.opt).join(', ')} (C* medio ${num(INSTANCES.reduce((s, i) => s + i.opt, 0) / INSTANCES.length, 1)}); nodos = suma de los generados en las cinco`}
           </div>
         </div>
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'patrón 1', color: GCOL[0], kind: 'area' },
-            { label: 'patrón 2', color: GCOL[1], kind: 'area' },
-            { label: 'patrón 3', color: GCOL[2], kind: 'area' },
-            { label: 'en ningún patrón', color: 'var(--ink-3)', kind: 'area' },
+            { label: en ? 'pattern 1' : 'patrón 1', color: GCOL[0], kind: 'area' },
+            { label: en ? 'pattern 2' : 'patrón 2', color: GCOL[1], kind: 'area' },
+            { label: en ? 'pattern 3' : 'patrón 3', color: GCOL[2], kind: 'area' },
+            { label: en ? 'no pattern' : 'en ningún patrón', color: 'var(--ink-3)', kind: 'area' },
           ]}
         />
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, LineChart, Readout, Slider, Widget, num, rng, type Vec2 } from '@/widgets/kit';
 
@@ -64,7 +66,8 @@ function slope(meshes: MeshResult[], method: 'euler' | 'milstein') {
 }
 
 /** Compara errores fuertes de Euler y Milstein sobre brownianos anidados. */
-export default function EulerMilsteinPaths() {
+export default function EulerMilsteinPaths({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [power, setPower] = useState(4);
   const [sigma, setSigma] = useState(0.5);
   const [seed, setSeed] = useState(INITIAL_SEED);
@@ -73,29 +76,29 @@ export default function EulerMilsteinPaths() {
   const mesh = result.meshes[power - 3];
   const slopes = { euler: slope(result.meshes, 'euler'), milstein: slope(result.meshes, 'milstein') };
   const errorSeries = (key: 'euler' | 'milstein'): Vec2[] => result.meshes.map((m) => [Math.log10(1 / m.n), Math.log10(m[key])]);
-  return <Widget layout="bottom" hint="Refina la misma trayectoria y compara la raíz del error cuadrático medio de ambos métodos en las seis mallas."
+  return <Widget locale={locale} layout="bottom" hint={tr("Refina la misma trayectoria y compara la raíz del error cuadrático medio de ambos métodos en las seis mallas.")}
     onReset={() => { setPower(4); setSigma(0.5); setSeed(INITIAL_SEED); }}
     controls={<>
-      <Slider label="Resolución: n=2ᵏ" value={power} min={3} max={8} step={1} onChange={setPower} />
-      <Slider label="Volatilidad σ" value={sigma} min={0.2} max={0.8} step={0.1} onChange={setSigma} format={(v) => num(v, 1)} />
-      <Button onClick={() => setSeed((old) => old + 1)}>Nuevos brownianos</Button>
+      <Slider label={tr("Resolución: n=2ᵏ")} value={power} min={3} max={8} step={1} onChange={setPower} />
+      <Slider label={tr("Volatilidad σ")} value={sigma} min={0.2} max={0.8} step={0.1} onChange={setSigma} format={(v) => num(v, 1)} />
+      <Button onClick={() => setSeed((old) => old + 1)}>{""}{tr("Nuevos brownianos")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Intervalos n" value={String(mesh.n)} />
-      <Readout label="Paso Δt" value={num(1 / mesh.n, 5)} />
-      <Readout label="RMS Euler" value={num(mesh.euler, 5)} />
-      <Readout label="Error estándar RMS Euler" value={num(mesh.eulerSe, 5)} />
-      <Readout label="RMS Milstein" value={num(mesh.milstein, 5)} />
-      <Readout label="Error estándar RMS Milstein" value={num(mesh.milsteinSe, 5)} />
-      <Readout label="Pendiente Euler observada" value={num(slopes.euler, 3)} />
-      <Readout label="Pendiente Milstein observada" value={num(slopes.milstein, 3)} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Intervalos n")} value={String(mesh.n)} />
+      <Readout label={tr("Paso Δt")} value={num(1 / mesh.n, 5)} />
+      <Readout label={tr("RMS Euler")} value={num(mesh.euler, 5)} />
+      <Readout label={tr("Error estándar RMS Euler")} value={num(mesh.eulerSe, 5)} />
+      <Readout label={tr("RMS Milstein")} value={num(mesh.milstein, 5)} />
+      <Readout label={tr("Error estándar RMS Milstein")} value={num(mesh.milsteinSe, 5)} />
+      <Readout label={tr("Pendiente Euler observada")} value={num(slopes.euler, 3)} />
+      <Readout label={tr("Pendiente Milstein observada")} value={num(slopes.milstein, 3)} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>GBM con X₀=1, dX=0,2Xdt+σXdB y horizonte T=1. La solución exacta es X(t)=exp[(0,2−σ²/2)t+σB(t)]. Las tres curvas usan el mismo browniano; la exacta se dibuja en 256 intervalos y los métodos en la malla seleccionada. Los segmentos entre nodos son interpolaciones.</p>
-    <LineChart series={[{ name: 'GBM exacto en nodos', points: result.exampleExact, color: 'var(--ink-2)' }, { name: 'Euler-Maruyama', points: mesh.exampleEuler, color: 'var(--viz-1)' }, { name: 'Milstein', points: mesh.exampleMilstein, color: 'var(--viz-2)' }]} x={{ label: 'Tiempo', domain: [0, 1] }} height={240} hover={false} endDots={false} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Errores finales sobre {REPLICAS} trayectorias: cada valor es √(media de |X aproximado − X exacto|²). Ambas coordenadas son logaritmos decimales; la pendiente de la recta de regresión aproxima el orden fuerte.</p>
-    <LineChart series={[{ name: 'RMS Euler', points: errorSeries('euler'), color: 'var(--viz-1)' }, { name: 'RMS Milstein', points: errorSeries('milstein'), color: 'var(--viz-2)' }]} x={{ label: 'log₁₀(Δt)' }} y={{ label: 'log₁₀(RMS)' }} height={230} hover={false} endDots={false} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Euler multiplica el estado por 1+0,2Δt+σΔB. Milstein añade σ²((ΔB)²−Δt)/2 al factor. Los incrementos de cada malla gruesa son sumas de los mismos incrementos finos; el error se calcula contra la solución con ese mismo camino, no contra un browniano independiente.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>En este modelo los órdenes fuertes teóricos son 1/2 para Euler y 1 para Milstein. Las pendientes de seis puntos y los errores estándar aproximados por método delta fluctúan con la muestra y no garantizan esos valores en cada ejecución. Una trayectoria aislada no demuestra convergencia. Véase <a href="https://doi.org/10.1137/S0036144500378302" target="_blank" rel="noopener noreferrer">Higham, 2001</a>.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("GBM con X₀=1, dX=0,2Xdt+σXdB y horizonte T=1. La solución exacta es X(t)=exp[(0,2−σ²/2)t+σB(t)]. Las tres curvas usan el mismo browniano; la exacta se dibuja en 256 intervalos y los métodos en la malla seleccionada. Los segmentos entre nodos son interpolaciones.")}{""}</p>
+    <LineChart series={[{ name: tr("GBM exacto en nodos"), points: result.exampleExact, color: 'var(--ink-2)' }, { name: 'Euler-Maruyama', points: mesh.exampleEuler, color: 'var(--viz-1)' }, { name: 'Milstein', points: mesh.exampleMilstein, color: 'var(--viz-2)' }]} x={{ label: tr("Tiempo"), domain: [0, 1] }} height={240} hover={false} endDots={false} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Errores finales sobre")}{" "}{REPLICAS} {""}{tr("trayectorias: cada valor es √(media de |X aproximado − X exacto|²). Ambas coordenadas son logaritmos decimales; la pendiente de la recta de regresión aproxima el orden fuerte.")}{""}</p>
+    <LineChart series={[{ name: tr("RMS Euler"), points: errorSeries('euler'), color: 'var(--viz-1)' }, { name: tr("RMS Milstein"), points: errorSeries('milstein'), color: 'var(--viz-2)' }]} x={{ label: 'log₁₀(Δt)' }} y={{ label: 'log₁₀(RMS)' }} height={230} hover={false} endDots={false} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Euler multiplica el estado por 1+0,2Δt+σΔB. Milstein añade σ²((ΔB)²−Δt)/2 al factor. Los incrementos de cada malla gruesa son sumas de los mismos incrementos finos; el error se calcula contra la solución con ese mismo camino, no contra un browniano independiente.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("En este modelo los órdenes fuertes teóricos son 1/2 para Euler y 1 para Milstein. Las pendientes de seis puntos y los errores estándar aproximados por método delta fluctúan con la muestra y no garantizan esos valores en cada ejecución. Una trayectoria aislada no demuestra convergencia. Véase")}{" "}<a href="https://doi.org/10.1137/S0036144500378302" target="_blank" rel="noopener noreferrer">Higham, 2001</a>.</p>
   </Widget>;
 }

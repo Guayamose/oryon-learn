@@ -24,7 +24,18 @@ const EST: { value: PlaneEstimator; label: string }[] = [
 const LAYERS = ['capa 1 (10)', 'capa 2 (7)', 'capa 3 (5)', 'capa 4 (4)', 'capa 5 (3)'];
 const LCOL = [VIZ(1), VIZ(3), VIZ(4), VIZ(7), VIZ(8)];
 
-function message(act: Act, est: PlaneEstimator, comp: number) {
+function message(act: Act, est: PlaneEstimator, comp: number, en: boolean) {
+  if (en) {
+    if (est === 'exact') return act === 'relu'
+      ? { tone: 'warn' as const, text: 'Exact value: with ReLU the 4096 inputs produce 4096 distinct vectors in all layers (apart from a few collisions in early epochs). Everything lies at $(12, H(Y))$: the plane is trivial, with neither fitting nor compression.' }
+      : { tone: 'warn' as const, text: `Even “exact” shows deep-layer compression (${num(comp, 1)} bits in layer 5), but not from the ideal network: tanh saturates and many float32 inputs yield exactly the same $\\pm 1$ vector. Floating-point arithmetic does the discretization.` };
+    if (act === 'tanh') return comp > 1
+      ? { tone: 'info' as const, text: `Layer 5 rises to its maximum then loses ${num(comp, 1)} bits: the “compression phase”. With tanh, activations saturate as weights grow and fall into fewer bins. Change the estimator and see how its size changes.` }
+      : { tone: 'info' as const, text: `With this estimator layer-5 compression is only ${num(comp, 1)} bits.` };
+    return est.startsWith('kde')
+      ? { tone: 'good' as const, text: `With ReLU and added noise there is no appreciable compression (${num(comp, 2)} bits in layer 5), yet the network generalizes: ${num(100 * PLANE.relu.acc[PLANE.relu.acc.length - 1][1], 1)}% test accuracy. This is the central Saxe et al. (2018) argument: generalization does not require compression.` }
+      : { tone: 'info' as const, text: `With ReLU, bins reach the layer's maximum activation, which grows during training: bins widen and an apparent ${num(comp, 1)}-bit compression appears that the noise estimator does not see.` };
+  }
   const big = comp > 1;
   if (est === 'exact')
     return act === 'relu'
@@ -39,7 +50,8 @@ function message(act: Act, est: PlaneEstimator, comp: number) {
     : { tone: 'info' as const, text: `Con ReLU el binning usa intervalos que llegan hasta la activación máxima de la capa, que crece al entrenar: los intervalos se ensanchan y aparece una compresión aparente de ${num(comp, 1)} bits que el estimador con ruido no ve.` };
 }
 
-export default function InformationPlane() {
+export default function InformationPlane({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [act, setAct] = useState<Act>('tanh');
   const [est, setEst] = useState<PlaneEstimator>('bin30');
@@ -58,17 +70,17 @@ export default function InformationPlane() {
     stepper.setPlaying(false);
     stepper.setStep(T - 1);
   };
-  const msg = message(act, est, Math.max(...deep) - deep[T - 1]);
+  const msg = message(act, est, Math.max(...deep) - deep[T - 1], en);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Elige activación y estimador, y recorre las épocas con el reproductor. Cada color es una capa; el punto grande es la época actual."
+      hint={en ? "Choose activation and estimator, and play through epochs. Each color is a layer; the large point is the current epoch." : "Elige activación y estimador, y recorre las épocas con el reproductor. Cada color es una capa; el punto grande es la época actual."}
       controls={
         <>
           <Segmented
-            label="Activación"
+            label={en ? "Activation" : "Activación"}
             value={act}
             onChange={(a) => setAct(a)}
             options={[
@@ -76,25 +88,25 @@ export default function InformationPlane() {
               { value: 'relu', label: 'ReLU' },
             ]}
           />
-          <Select label="Estimador de la información" value={est} options={EST} onChange={setEst} />
-          <Slider label="Época" value={k} min={0} max={T - 1} step={1} onChange={(v) => stepper.setStep(Math.round(v))} format={(i) => String(run.epochs[Math.round(i)])} />
-          <Player stepper={stepper} label={(i) => `época ${run.epochs[i]}`} />
+          <Select label={en ? "Information estimator" : "Estimador de la información"} value={est} options={en ? EST.map((o) => ({ ...o, label: ({bin30:'Binning, 30 bins (2017)',bin8:'Binning, 8 bins',bin100:'Binning, 100 bins','kde0.1':'Added noise, σ = 0.1','kde0.01':'Added noise, σ = 0.01',exact:'Exact (distinct float32 vectors)'} as Record<PlaneEstimator,string>)[o.value] })) : EST} onChange={setEst} />
+          <Slider label={en ? "Epoch" : "Época"} value={k} min={0} max={T - 1} step={1} onChange={(v) => stepper.setStep(Math.round(v))} format={(i) => String(run.epochs[Math.round(i)])} />
+          <Player stepper={stepper} label={(i) => `${en ? 'epoch' : 'época'} ${run.epochs[i]}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Época" value={String(run.epochs[k])} />
-          <Readout label="Exactitud (entrenamiento / test)" value={`${num(100 * run.acc[k][0], 1)} % / ${num(100 * run.acc[k][1], 1)} %`} />
-          <Readout label="Capa 5: $I(X;T)$ medida" value={`${num(deep[k], 2)} bits`} color={LCOL[4]} />
-          <Readout label="Capa 5: $I(T;Y)$ medida" value={`${num(traj[k][4][1], 3)} bits`} color={LCOL[4]} />
-          <Readout label="Compresión medida hasta ahora (capa 5)" value={`${num(comp, 2)} bits`} emphasis />
+          <Readout label={en ? "Epoch" : "Época"} value={String(run.epochs[k])} />
+          <Readout label={en ? "Accuracy (training / test)" : "Exactitud (entrenamiento / test)"} value={`${num(100 * run.acc[k][0], 1)} % / ${num(100 * run.acc[k][1], 1)} %`} />
+          <Readout label={en ? "Layer 5: measured $I(X;T)$" : "Capa 5: $I(X;T)$ medida"} value={`${num(deep[k], 2)} bits`} color={LCOL[4]} />
+          <Readout label={en ? "Layer 5: measured $I(T;Y)$" : "Capa 5: $I(T;Y)$ medida"} value={`${num(traj[k][4][1], 3)} bits`} color={LCOL[4]} />
+          <Readout label={en ? "Compression measured so far (layer 5)" : "Compresión medida hasta ahora (capa 5)"} value={`${num(comp, 2)} bits`} emphasis />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[0, 12.6]} y={[0, 1.08]} equal={false} height={narrow ? 300 : 380} grid="major" margin={{ left: 46, bottom: 38, top: 10, right: 12 }} xLabel="I(X;T) (bits)" yLabel="I(T;Y) (bits)" ariaLabel="Plano de información: trayectorias de las capas durante el entrenamiento">
+      <Plot x={[0, 12.6]} y={[0, 1.08]} equal={false} height={narrow ? 300 : 380} grid="major" margin={{ left: 46, bottom: 38, top: 10, right: 12 }} xLabel="I(X;T) (bits)" yLabel="I(T;Y) (bits)" ariaLabel={en ? "Information plane: layer trajectories during training" : "Plano de información: trayectorias de las capas durante el entrenamiento"}>
         <Segment from={[12, 0.12]} to={[12, 1.08]} color="var(--ink-3)" width={1} dashed />
         <Segment from={[0, PLANE_HY]} to={[12.6, PLANE_HY]} color="var(--ink-2)" width={1.25} dashed />
         <PlotText at={[12, 0.5]} anchor="end" offset={[-6, 0]} style={{ fontSize: 11 }}>
@@ -119,8 +131,8 @@ export default function InformationPlane() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            ...LAYERS.map((l, i) => ({ label: l, color: LCOL[i], kind: 'line' as const })),
-            { label: '$H(Y)$: techo de $I(T;Y)$', color: 'var(--ink-2)', kind: 'dash' as const },
+            ...LAYERS.map((l, i) => ({ label: en ? l.replace('capa', 'layer') : l, color: LCOL[i], kind: 'line' as const })),
+            { label: en ? '$H(Y)$: ceiling of $I(T;Y)$' : '$H(Y)$: techo de $I(T;Y)$', color: 'var(--ink-2)', kind: 'dash' as const },
           ]}
         />
       </div>

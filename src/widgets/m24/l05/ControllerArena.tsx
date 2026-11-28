@@ -27,7 +27,8 @@ function contact(s:State,wall:boolean){
   return x>1.2?Math.max(0,100*(x-1.2)+3*vx):0;
 }
 /** Compara seguimiento, par y contacto en el mismo modelo explícito de dos barras. */
-export default function ControllerArena(){
+export default function ControllerArena({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [mode,setMode]=useState<Mode>('gravity'),[gain,setGain]=useState(20),[mass,setMass]=useState(1),[wall,setWall]=useState(true),[push,setPush]=useState(false);
   const result=useMemo(()=>{
     const dt=0.01,err:[number,number][]=[],torque:[number,number][]=[],force:[number,number][]=[];let s:State=[0.6,-0.5,0,0],maxForce=0;
@@ -39,11 +40,11 @@ export default function ControllerArena(){
     }
     return {err,torque,force,maxForce};
   },[mode,gain,mass,wall,push]);
-  return <Widget layout="bottom" hint="Elige controlador y cambia masa estimada o pared. Un empujón es un par externo breve; el modelo está calculado con RK4." onReset={()=>{setMode('gravity');setGain(20);setMass(1);setWall(true);setPush(false)}}
-    controls={<><Segmented label="Control" value={mode} onChange={setMode} options={[{value:'pd',label:'PD'},{value:'gravity',label:'PD + gravedad'},{value:'computed',label:'Par calculado'},{value:'impedance',label:'Impedancia'}]}/><Slider label="Ganancia" value={gain} min={5} max={40} step={5} onChange={setGain}/><Slider label="Masa estimada del segundo enlace" value={mass} min={0.5} max={1.5} step={0.1} onChange={setMass}/><Toggle label="Pared elástica" checked={wall} onChange={setWall}/><Toggle label="Empujón en t=2 s" checked={push} onChange={setPush}/></>}
-    readouts={<><Readout label="Error final de punta (m)" value={num(result.err[result.err.length-1][1],2)}/><Readout label="Fuerza máxima de pared (N)" value={num(result.maxForce,2)}/></>}>
-    <LineChart series={[{name:'Error de punta',points:result.err,color:'var(--viz-1)'}]} x={{label:'tiempo (s)'}} y={{label:'error (m)'}} height={180}/>
-    <LineChart series={[{name:'Norma del par',points:result.torque,color:'var(--viz-2)'}]} x={{label:'tiempo (s)'}} y={{label:'par (N m)'}} height={180}/>
-    <LineChart series={[{name:'Fuerza de contacto',points:result.force,color:'var(--viz-5)'}]} x={{label:'tiempo (s)'}} y={{label:'fuerza (N)'}} height={180}/>
+  return <Widget layout="bottom" hint={english ? 'Choose a controller and change estimated mass or wall. A push is a brief external torque; the model uses RK4.' : 'Elige controlador y cambia masa estimada o pared. Un empujón es un par externo breve; el modelo está calculado con RK4.'} onReset={()=>{setMode('gravity');setGain(20);setMass(1);setWall(true);setPush(false)}}
+    controls={<><Segmented label="Control" value={mode} onChange={setMode} options={[{value:'pd',label:'PD'},{value:'gravity',label:(english ? 'PD + gravity' : 'PD + gravedad')},{value:'computed',label:(english ? 'Computed torque' : 'Par calculado')},{value:'impedance',label:(english ? 'Impedance' : 'Impedancia')}]}/><Slider label={english ? 'Gain' : 'Ganancia'} value={gain} min={5} max={40} step={5} onChange={setGain}/><Slider label={english ? 'Estimated second-link mass' : 'Masa estimada del segundo enlace'} value={mass} min={0.5} max={1.5} step={0.1} onChange={setMass}/><Toggle label={english ? 'Elastic wall' : 'Pared elástica'} checked={wall} onChange={setWall}/><Toggle label={english ? 'Push at t=2 s' : 'Empujón en t=2 s'} checked={push} onChange={setPush}/></>}
+    readouts={<><Readout label={english ? 'Final tip error (m)' : 'Error final de punta (m)'} value={num(result.err[result.err.length-1][1],2)}/><Readout label={english ? 'Maximum wall force (N)' : 'Fuerza máxima de pared (N)'} value={num(result.maxForce,2)}/></>}>
+    <LineChart series={[{name:(english ? 'Tip error' : 'Error de punta'),points:result.err,color:'var(--viz-1)'}]} x={{label:(english ? 'time (s)' : 'tiempo (s)')}} y={{label:'error (m)'}} height={180}/>
+    <LineChart series={[{name:(english ? 'Torque norm' : 'Norma del par'),points:result.torque,color:'var(--viz-2)'}]} x={{label:(english ? 'time (s)' : 'tiempo (s)')}} y={{label:(english ? 'torque (N m)' : 'par (N m)')}} height={180}/>
+    <LineChart series={[{name:(english ? 'Contact force' : 'Fuerza de contacto'),points:result.force,color:'var(--viz-5)'}]} x={{label:(english ? 'time (s)' : 'tiempo (s)')}} y={{label:(english ? 'force (N)' : 'fuerza (N)')}} height={180}/>
   </Widget>;
 }

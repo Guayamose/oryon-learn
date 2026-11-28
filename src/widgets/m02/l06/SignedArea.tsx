@@ -63,7 +63,7 @@ const sinAngle = (a: Vec2, b: Vec2) => {
 };
 
 /** Recta numérica del determinante: barra desde 0 hasta det A con el color del signo. */
-function SignMeter({ d }: { d: number }) {
+function SignMeter({ d, locale }: { d: number; locale: 'es' | 'en' }) {
   const [ref, w] = useElementWidth<HTMLDivElement>();
   const R = 8;
   const left = 46;
@@ -78,7 +78,7 @@ function SignMeter({ d }: { d: number }) {
   const ticks = [-8, -6, -4, -2, 0, 2, 4, 6, 8];
   return (
     <div ref={ref} style={{ width: '100%', padding: '0.4rem 0.25rem 0' }}>
-      <svg width={W} height={50} viewBox={`0 0 ${W} 50`} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label={`det A = ${num(d)} en la recta numérica`}>
+      <svg width={W} height={50} viewBox={`0 0 ${W} 50`} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label={locale === 'en' ? `det A = ${num(d)} on the number line` : `det A = ${num(d)} en la recta numérica`}>
         <text x={4} y={y0 + 4} fontSize={12} fontWeight={600} fill="var(--ink-2)" fontFamily="var(--font-sans)">
           det A
         </text>
@@ -106,7 +106,8 @@ function SignMeter({ d }: { d: number }) {
  * Área con signo: arrastrar las columnas de A muestra que |det A| es el área del paralelogramo que generan y que el
  * signo de det A es la orientación del par (a₁, a₂).
  */
-export default function SignedArea() {
+export default function SignedArea({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [A, setA] = useState<Mat2>(INITIAL);
   const [shear, setShear] = useState(false);
   const [guides, setGuides] = useState(true);
@@ -166,12 +167,13 @@ export default function SignedArea() {
   const hLabelAt: Vec2 = [(a2[0] + foot[0]) / 2, (a2[1] + foot[1]) / 2];
   const away: Vec2 = n1 > 1e-9 ? [(-a1[0] / n1) * 12, (a1[1] / n1) * 12] : [10, 0];
 
-  const orientation = flat ? 'ninguna: está aplastado' : d > 0 ? 'antihoraria (+)' : 'horaria (−)';
+  const orientation = flat ? (en ? 'none: flattened' : 'ninguna: está aplastado') : d > 0 ? (en ? 'counterclockwise (+)' : 'antihoraria (+)') : (en ? 'clockwise (−)' : 'horaria (−)');
   const entry = (v: number) => `(${tn(v)})`;
 
   return (
     <Widget
-      hint="Arrastra las puntas de $\vb{a}_1$ y $\vb{a}_2$. Lleva $\vb{a}_2$ al otro lado de la recta de $\vb{a}_1$; después activa la cizalla."
+      locale={locale}
+      hint={en ? "Drag the tips of $\\vb{a}_1$ and $\\vb{a}_2$. Move $\\vb{a}_2$ across the line through $\\vb{a}_1$; then enable the shear." : "Arrastra las puntas de $\\vb{a}_1$ y $\\vb{a}_2$. Lleva $\\vb{a}_2$ al otro lado de la recta de $\\vb{a}_1$; después activa la cizalla."}
       onReset={() => {
         setA(INITIAL);
         setShear(false);
@@ -181,17 +183,17 @@ export default function SignedArea() {
         <>
           <div>
             <span style={labelStyle}>
-              <RichText text="Matriz $\mat{A} = [\,\vb{a}_1\;\; \vb{a}_2\,]$" />
+              <RichText text={en ? "Matrix $\\mat{A} = [\\,\\vb{a}_1\\;\\; \\vb{a}_2\\,]$" : "Matriz $\\mat{A} = [\\,\\vb{a}_1\\;\\; \\vb{a}_2\\,]$"} />
             </span>
             <MatrixInput value={A} onChange={(m) => setA(m as Mat2)} columnColors={[ROLE.e1, ROLE.e2]} name="A" />
           </div>
-          <Toggle label="Cizalla: deslizar en paralelo" checked={shear} onChange={setShear} />
-          <Toggle label="Altura y recta de $\vb{a}_1$" checked={guides} onChange={setGuides} color="var(--ink-2)" />
+          <Toggle label={en ? "Shear: slide in parallel" : "Cizalla: deslizar en paralelo"} checked={shear} onChange={setShear} />
+          <Toggle label={en ? "Height and line through $\\vb{a}_1$" : "Altura y recta de $\\vb{a}_1$"} checked={guides} onChange={setGuides} color="var(--ink-2)" />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <Button onClick={() => setA(fromCols2(a2, a1))} title="Intercambiar las dos columnas">
+            <Button onClick={() => setA(fromCols2(a2, a1))} title={en ? "Swap the two columns" : "Intercambiar las dos columnas"}>
               <RichText text="$\vb{a}_1 \leftrightarrow \vb{a}_2$" />
             </Button>
-            <Button onClick={() => setA(fromCols2([-a1[0], -a1[1]], a2))} title="Cambiar el signo de la primera columna">
+            <Button onClick={() => setA(fromCols2([-a1[0], -a1[1]], a2))} title={en ? "Change the sign of the first column" : "Cambiar el signo de la primera columna"}>
               <RichText text="$\vb{a}_1 \to -\vb{a}_1$" />
             </Button>
           </div>
@@ -200,26 +202,26 @@ export default function SignedArea() {
       readouts={
         <>
           <Readout label="$\det \mat{A}$" value={signedNum(d)} emphasis color={color} />
-          <Readout label="Área $= \abs{\det \mat{A}}$" value={num(Math.abs(d))} />
-          <Readout label="Base × altura" value={`${num(n1)} × ${num(h)}`} />
-          <Readout label="Giro $\vb{a}_1 \to \vb{a}_2$" value={orientation} />
+          <Readout label={en ? "Area $= \\abs{\\det \\mat{A}}$" : "Área $= \\abs{\\det \\mat{A}}$"} value={num(Math.abs(d))} />
+          <Readout label={en ? "Base × height" : "Base × altura"} value={`${num(n1)} × ${num(h)}`} />
+          <Readout label={en ? "Rotation $\\vb{a}_1 \\to \\vb{a}_2$" : "Giro $\\vb{a}_1 \\to \\vb{a}_2$"} value={orientation} />
           {flat ? (
             <Callout tone="warn">
-              <RichText text="$\vb{a}_2$ está sobre la recta de $\vb{a}_1$: el paralelogramo se aplasta, $\det \mat{A} = 0$ y $\mat{A}$ no es invertible." />
+              <RichText text={en ? "$\\vb{a}_2$ lies on the line through $\\vb{a}_1$: the parallelogram collapses, $\\det \\mat{A} = 0$ and $\\mat{A}$ is not invertible." : "$\\vb{a}_2$ está sobre la recta de $\\vb{a}_1$: el paralelogramo se aplasta, $\\det \\mat{A} = 0$ y $\\mat{A}$ no es invertible."} />
             </Callout>
           ) : d < 0 ? (
             <Callout tone="info">
-              <RichText text="Orientación invertida: para ir de $\vb{a}_1$ a $\vb{a}_2$ por el camino corto se gira en sentido horario, al revés que de $\vb{e}_1$ a $\vb{e}_2$." />
+              <RichText text={en ? "Reversed orientation: the shortest turn from $\\vb{a}_1$ to $\\vb{a}_2$ is clockwise, opposite to the turn from $\\vb{e}_1$ to $\\vb{e}_2$." : "Orientación invertida: para ir de $\\vb{a}_1$ a $\\vb{a}_2$ por el camino corto se gira en sentido horario, al revés que de $\\vb{e}_1$ a $\\vb{e}_2$."} />
             </Callout>
           ) : shear ? (
             <Callout tone="good">
-              <RichText text="Desliza una columna: la base y la altura no cambian, así que el área y el signo tampoco." />
+              <RichText text={en ? "Slide a column: base and height stay fixed, so area and sign do too." : "Desliza una columna: la base y la altura no cambian, así que el área y el signo tampoco."} />
             </Callout>
           ) : null}
         </>
       }
     >
-      <Plot x={narrow ? [-2.3, 3.3] : [-3.2, 3.9]} y={narrow ? [-1.5, 3.1] : [-1.75, 3.15]} ariaLabel="Paralelogramo generado por las columnas de A">
+      <Plot x={narrow ? [-2.3, 3.3] : [-3.2, 3.9]} y={narrow ? [-1.5, 3.1] : [-1.75, 3.15]} ariaLabel={en ? "Parallelogram generated by the columns of A" : "Paralelogramo generado por las columnas de A"}>
         {/* cuadrado unidad de referencia (área 1) */}
         <Curve points={[...UNIT_SQUARE, UNIT_SQUARE[0]]} color="var(--ink-3)" width={1.1} dashed opacity={0.8} />
         {guides && n1 > 1e-6 && <InfiniteLine point={[0, 0]} direction={a1} color="var(--ink-3)" width={1.1} dashed opacity={0.7} />}
@@ -241,10 +243,10 @@ export default function SignedArea() {
         <OrientationArc from={a1} to={a2} r={34} color={flat ? SIGN.zero : color} />
         <Arrow to={a1} color={ROLE.e1} width={2.75} />
         <Arrow to={a2} color={ROLE.e2} width={2.75} />
-        <Draggable value={a1} onChange={(p) => setCol(0, p)} onDragStart={startDrag(0)} onDragEnd={endDrag} color={ROLE.e1} r={6} label="\vb{a}_1" labelOffset={off1} name="columna a1" />
-        <Draggable value={a2} onChange={(p) => setCol(1, p)} onDragStart={startDrag(1)} onDragEnd={endDrag} color={ROLE.e2} r={6} label="\vb{a}_2" labelOffset={off2} name="columna a2" />
+        <Draggable value={a1} onChange={(p) => setCol(0, p)} onDragStart={startDrag(0)} onDragEnd={endDrag} color={ROLE.e1} r={6} label="\vb{a}_1" labelOffset={off1} name={en ? "column a1" : "columna a1"} />
+        <Draggable value={a2} onChange={(p) => setCol(1, p)} onDragStart={startDrag(1)} onDragEnd={endDrag} color={ROLE.e2} r={6} label="\vb{a}_2" labelOffset={off2} name={en ? "column a2" : "columna a2"} />
       </Plot>
-      <SignMeter d={d} />
+      <SignMeter d={d} locale={locale} />
       <div style={{ padding: '0.35rem 0.25rem 0.1rem', overflowX: 'auto', overflowY: 'hidden', textAlign: 'center' }}>
         <Tex>{`\\det\\mat{A} = a_{11}a_{22} - a_{12}a_{21} = ${entry(A[0][0])}${entry(A[1][1])} - ${entry(A[0][1])}${entry(A[1][0])} = ${tn(d)}`}</Tex>
       </div>

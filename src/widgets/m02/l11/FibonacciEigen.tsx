@@ -50,12 +50,13 @@ const unit = (v: Vec2): Vec2 => {
 };
 
 /** Interactivo de m02-l11: la matriz de Fibonacci, su autovector dominante y la fórmula de Binet. */
-export default function FibonacciEigen() {
+export default function FibonacciEigen({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Fib /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
+  return mounted ? <Fib locale={locale} /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
 }
 
-function Fib() {
+function Fib({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [start, setStart] = useState<Start>('fib');
   const [free, setFree] = useState<Vec2>(unit([-0.55, 1]));
   const stepper = useStepper(KMAX + 1, { interval: 750 });
@@ -99,7 +100,8 @@ function Fib() {
 
   return (
     <Widget
-      hint="Reproduce y mira la dirección de $\vb{x}_k$ pegarse al autovector de $\varphi$. Prueba «Libre» y arrastra $\vb{x}_0$ cerca de la recta de $\psi$."
+      locale={locale}
+      hint={en ? "Play and watch the direction of $\\vb{x}_k$ approach the eigenvector of $\\varphi$. Try “Free” and drag $\\vb{x}_0$ near the line of $\\psi$." : "Reproduce y mira la dirección de $\\vb{x}_k$ pegarse al autovector de $\\varphi$. Prueba «Libre» y arrastra $\\vb{x}_0$ cerca de la recta de $\\psi$."}
       onReset={() => {
         setStart('fib');
         setFree(unit([-0.55, 1]));
@@ -109,7 +111,7 @@ function Fib() {
       controls={
         <>
           <Segmented<Start>
-            label="Vector inicial $\vb{x}_0$"
+            label={en ? "Initial vector $\\vb{x}_0$" : "Vector inicial $\\vb{x}_0$"}
             value={start}
             onChange={(v) => {
               setStart(v);
@@ -118,25 +120,25 @@ function Fib() {
             options={[
               { value: 'fib', label: 'Fibonacci' },
               { value: 'lucas', label: 'Lucas' },
-              { value: 'free', label: 'Libre' },
+              { value: 'free', label: (en ? 'Free' : 'Libre') },
             ]}
           />
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            <RichText text={start === 'fib' ? '$\\vb{x}_0 = (F_1, F_0) = (1, 0)$' : start === 'lucas' ? '$\\vb{x}_0 = (L_1, L_0) = (1, 2)$' : 'Arrastra $\\vb{x}_0$ por la circunferencia.'} />
+            <RichText text={start === 'fib' ? '$\\vb{x}_0 = (F_1, F_0) = (1, 0)$' : start === 'lucas' ? '$\\vb{x}_0 = (L_1, L_0) = (1, 2)$' : (en ? 'Drag $\\vb{x}_0$ around the circle.' : 'Arrastra $\\vb{x}_0$ por la circunferencia.')} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Paso $k$" value={String(k)} />
-          <Readout label="$c_1$ (peso de $\varphi$)" value={fmtG(c1, 4)} color={ROLE.e1} />
-          <Readout label="$c_2$ (peso de $\psi$)" value={fmtG(c2, 4)} color={ROLE.e2} />
-          <Readout label="Razón $x_{k,1} / x_{k,2}$" value={Number.isFinite(ratio) ? ratio.toFixed(10) : '∞'} emphasis />
-          <Readout label="$\abs{\text{razón} - \varphi}$" value={Number.isFinite(err) ? fmtG(err, 2) : '∞'} />
-          <Readout label="Ángulo con $\vb{v}_1$" value={`${fmtG(angle, 3)}°`} />
+          <Readout label={en ? "Step $k$" : "Paso $k$"} value={String(k)} />
+          <Readout label={en ? "$c_1$ (weight of $\\varphi$)" : "$c_1$ (peso de $\\varphi$)"} value={fmtG(c1, 4)} color={ROLE.e1} />
+          <Readout label={en ? "$c_2$ (weight of $\\psi$)" : "$c_2$ (peso de $\\psi$)"} value={fmtG(c2, 4)} color={ROLE.e2} />
+          <Readout label={en ? "Ratio $x_{k,1} / x_{k,2}$" : "Razón $x_{k,1} / x_{k,2}$"} value={Number.isFinite(ratio) ? ratio.toFixed(10) : '∞'} emphasis />
+          <Readout label={en ? "$\\abs{\\text{ratio} - \\varphi}$" : "$\\abs{\\text{razón} - \\varphi}$"} value={Number.isFinite(err) ? fmtG(err, 2) : '∞'} />
+          <Readout label={en ? "Angle with $\\vb{v}_1$" : "Ángulo con $\\vb{v}_1$"} value={`${fmtG(angle, 3)}°`} />
           {Math.abs(c1) < 0.04 && (
             <Callout tone="warn">
-              <RichText text="$\vb{x}_0$ está casi sobre la recta de $\psi$: con $c_1 \approx 0$ el término dominante tarda mucho en mandar." />
+              <RichText text={en ? "$\\vb{x}_0$ is almost on the line of $\\psi$: with $c_1 \\approx 0$ the dominant term takes a long time to take over." : "$\\vb{x}_0$ está casi sobre la recta de $\\psi$: con $c_1 \\approx 0$ el término dominante tarda mucho en mandar."} />
             </Callout>
           )}
         </>
@@ -145,15 +147,15 @@ function Fib() {
       <div style={{ padding: '0 2px 8px' }}>
         <Legend
           items={[
-            { label: 'dirección de $\\vb{x}_k$', color: ROLE.u, kind: 'arrow' },
-            { label: 'autovector de $\\varphi \\approx 1.618$', color: ROLE.e1, kind: 'dash' },
-            { label: 'autovector de $\\psi \\approx -0.618$', color: ROLE.e2, kind: 'dash' },
+            { label: (en ? 'direction of $\\vb{x}_k$' : 'dirección de $\\vb{x}_k$'), color: ROLE.u, kind: 'arrow' },
+            { label: (en ? 'eigenvector of $\\varphi \\approx 1.618$' : 'autovector de $\\varphi \\approx 1.618$'), color: ROLE.e1, kind: 'dash' },
+            { label: (en ? 'eigenvector of $\\psi \\approx -0.618$' : 'autovector de $\\psi \\approx -0.618$'), color: ROLE.e2, kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' }}>
         <div style={{ flex: '1 1 230px', minWidth: 0, maxWidth: 330 }}>
-          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} grid={false} xStep={1} yStep={1} ariaLabel="Dirección del vector de Fibonacci sobre la circunferencia unidad">
+          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} grid={false} xStep={1} yStep={1} ariaLabel={en ? "Direction of the Fibonacci vector on the unit circle" : "Dirección del vector de Fibonacci sobre la circunferencia unidad"}>
             <Curve points={circle(1)} color="var(--ink-3)" width={1} opacity={0.6} />
             <InfiniteLine point={[0, 0]} direction={V1} color={ROLE.e1} width={1.5} dashed />
             <InfiniteLine point={[0, 0]} direction={V2} color={ROLE.e2} width={1.5} dashed />
@@ -164,13 +166,13 @@ function Fib() {
             <Label at={unit(V1)} tex="\varphi" offset={[8, -18]} />
             <Label at={[-unit(V2)[0], -unit(V2)[1]]} tex="\psi" offset={[6, 0]} />
             {start === 'free' && (
-              <Draggable value={free} onChange={(p) => setFree(unit(p))} color={ROLE.u} r={6} label="\vb{x}_0" name="Dirección inicial x0" />
+              <Draggable value={free} onChange={(p) => setFree(unit(p))} color={ROLE.u} r={6} label="\vb{x}_0" name={en ? "Initial direction x0" : "Dirección inicial x0"} />
             )}
           </Plot>
         </div>
         <div ref={tableRef} style={{ flex: '1 1 260px', minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', marginBottom: 6 }}>
-            <RichText text={`Segunda coordenada: $x_{k,2} = c_1\\varphi^k + c_2\\psi^k$${integer ? (start === 'fib' ? ' $= F_k$' : ' $= L_k$') : ''}`} />
+            <RichText text={`${en ? "Second coordinate" : "Segunda coordenada"}: $x_{k,2} = c_1\\varphi^k + c_2\\psi^k$${integer ? (start === 'fib' ? ' $= F_k$' : ' $= L_k$') : ''}`} />
           </div>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums', fontSize: narrow ? 12 : 13 }}>
             <thead>
@@ -208,13 +210,13 @@ function Fib() {
           </table>
           {start === 'fib' && (
             <div style={{ marginTop: 8, fontSize: 'var(--text-xs)', color: 'var(--ink-3)', lineHeight: 1.5 }}>
-              <RichText text="Aquí $c_1 = -c_2 = 1/\sqrt{5}$ y $\abs{c_2\psi^k} < 1/2$: redondear el sumando naranja ya da $F_k$." />
+              <RichText text={en ? "Here $c_1 = -c_2 = 1/\\sqrt{5}$ and $\\abs{c_2\\psi^k} < 1/2$: rounding the orange term already gives $F_k$." : "Aquí $c_1 = -c_2 = 1/\\sqrt{5}$ y $\\abs{c_2\\psi^k} < 1/2$: redondear el sumando naranja ya da $F_k$."} />
             </div>
           )}
         </div>
       </div>
       <div style={{ marginTop: 10 }}>
-        <Player stepper={stepper} label={(s) => `k = ${s}`} />
+        <Player locale={locale} stepper={stepper} label={(s) => `k = ${s}`} />
       </div>
       <div style={{ marginTop: 10 }}>
         <LineChart
@@ -222,11 +224,11 @@ function Fib() {
           marker={k}
           endDots={false}
           series={[
-            { name: 'error de la razón', points: errSeries.pts, color: ROLE.u },
-            { name: 'pendiente (|ψ|/φ)ᵏ ≈ 0.382ᵏ', points: errSeries.ref, color: 'var(--ink-3)', dashed: true },
+            { name: (en ? 'ratio error' : 'error de la razón'), points: errSeries.pts, color: ROLE.u },
+            { name: (en ? 'slope (|ψ|/φ)ᵏ ≈ 0.382ᵏ' : 'pendiente (|ψ|/φ)ᵏ ≈ 0.382ᵏ'), points: errSeries.ref, color: 'var(--ink-3)', dashed: true },
           ]}
           x={{ label: 'k', domain: [0, KMAX] }}
-          y={{ label: '|razón − φ|', log: true, domain: [1e-10, 10], format: (v) => `10${supExp(Math.round(Math.log10(v)))}` }}
+          y={{ label: (en ? '|ratio − φ|' : '|razón − φ|'), log: true, domain: [1e-10, 10], format: (v) => `10${supExp(Math.round(Math.log10(v)))}` }}
         />
       </div>
     </Widget>

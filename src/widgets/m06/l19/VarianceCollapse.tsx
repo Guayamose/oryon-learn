@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -48,14 +49,15 @@ const LEVELS = [0.02, 0.08, 0.25, 0.6, 1.2, 2.5, 5, 9, 15];
 type VrKind = 'svrg' | 'saga';
 type Axis = 'passes' | 'iters';
 
-function CloudPlot({ pts, mean, variance, color, title, narrow, G }: { pts: P2[]; mean: P2; variance: number; color: string; title: string; narrow: boolean; G: number }) {
+function CloudPlot({ pts, mean, variance, color, title, narrow, G, locale }: { pts: P2[]; mean: P2; variance: number; color: string; title: string; narrow: boolean; G: number; locale: Locale }) {
+  const en = locale === 'en';
   const r = Math.sqrt(variance);
   const cl = (p: P2): P2 => [clamp(p[0], -G, G), clamp(p[1], -G, G)];
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
         <RichText text={title} />
-        <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}>{`ventana ±${num(G, G < 2 ? 1 : 0)}`}</span>
+        <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}>{`${en ? 'window' : 'ventana'} ±${num(G, G < 2 ? 1 : 0)}`}</span>
       </div>
       <Plot x={[-G, G]} y={[-G, G]} height={narrow ? 170 : 210} grid="major" xStep={G / 2} yStep={G / 2} ticks={false} ariaLabel={title}>
         <PointMark at={[0, 0]} color="var(--ink-3)" r={2} />
@@ -69,7 +71,8 @@ function CloudPlot({ pts, mean, variance, color, title, narrow, G }: { pts: P2[]
   );
 }
 
-export default function VarianceCollapse() {
+export default function VarianceCollapse({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [etaFrac, setEtaFrac] = useState(0.7);
   const [mFrac, setMFrac] = useState(1);
   const [kind, setKind] = useState<VrKind>('svrg');
@@ -102,7 +105,7 @@ export default function VarianceCollapse() {
   const lipBound = VR.Lmax * VR.Lmax * dist2(xSvrg, xt);
 
   const series = (['sgd', 'svrg', 'saga', 'gd'] as const).map((m) => ({
-    name: m === 'gd' ? 'GD (paso 1/L)' : m.toUpperCase(),
+    name: m === 'gd' ? (en ? 'GD (step 1/L)' : 'GD (paso 1/L)') : m.toUpperCase(),
     color: COL[m],
     dashed: m === 'gd',
     points: thin(
@@ -128,45 +131,46 @@ export default function VarianceCollapse() {
   const ratio = cVr.variance / Math.max(cSgd.variance, 1e-30);
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
   if (axis === 'iters') {
-    status = { tone: 'warn', text: 'Contando iteraciones, SVRG parece mejor de lo que es (cada iteración suya evalúa dos gradientes y cada época añade un gradiente completo de $n$ evaluaciones) y GD, que gasta una pasada entera por iteración, parece imbatible. Vuelve al eje de pasadas para la comparación justa.' };
+    status = { tone: 'warn', text: (en ? "Counting iterations makes SVRG look better than it is (each iteration evaluates two gradients and each epoch adds a full gradient of $n$ evaluations), while GD spends a full pass per iteration and looks unbeatable. Return to the passes axis for a fair comparison." : 'Contando iteraciones, SVRG parece mejor de lo que es (cada iteración suya evalúa dos gradientes y cada época añade un gradiente completo de $n$ evaluaciones) y GD, que gasta una pasada entera por iteración, parece imbatible. Vuelve al eje de pasadas para la comparación justa.') };
   } else if (passes < 3) {
     status =
       kind === 'svrg'
-        ? { tone: 'info', text: 'Justo después de renovar la referencia, $\\vb{x} = \\tilde{\\vb{x}}$ y la nube de SVRG es un solo punto; se abre a medida que el iterado se separa de la referencia. La de SGD es ancha desde el principio. Reproduce y mira qué pasa al acercarse a $\\vb{x}^\\star$.' }
-        : { tone: 'info', text: 'En SAGA cada ejemplo tiene su propia referencia: el punto donde se evaluó por última vez. La nube se encoge a medida que la tabla se llena de gradientes calculados cerca del iterado actual. La de SGD es ancha desde el principio.' };
+        ? { tone: 'info', text: (en ? "Immediately after refreshing the reference, $\\vb{x} = \\tilde{\\vb{x}}$ and the SVRG cloud is a single point; it spreads as the iterate moves away. SGD is broad from the start. Play and see what happens near $\\vb{x}^\\star$." : 'Justo después de renovar la referencia, $\\vb{x} = \\tilde{\\vb{x}}$ y la nube de SVRG es un solo punto; se abre a medida que el iterado se separa de la referencia. La de SGD es ancha desde el principio. Reproduce y mira qué pasa al acercarse a $\\vb{x}^\\star$.') }
+        : { tone: 'info', text: (en ? "In SAGA each example has its own reference: the point where it was last evaluated. The cloud shrinks as the table fills with gradients computed near the current iterate. SGD is broad from the start." : 'En SAGA cada ejemplo tiene su propia referencia: el punto donde se evaluó por última vez. La nube se encoge a medida que la tabla se llena de gradientes calculados cerca del iterado actual. La de SGD es ancha desde el principio.') };
   } else if (ratio < 1e-3) {
-    status = { tone: 'good', text: `La varianza del estimador de ${kind.toUpperCase()} es ${sci(ratio, 2)} veces la de SGD. La nube roja no se encoge nunca: en $\\vb{x}^\\star$ sigue siendo $\\frac{1}{n}\\sum_i \\norm{\\grad f_i(\\vb{x}^\\star)}^2$.` };
+    status = { tone: 'good', text: en ? `The ${kind.toUpperCase()} estimator variance is ${sci(ratio, 2)} times that of SGD. The red cloud never shrinks: at $\\vb{x}^\\star$ it remains $\\frac{1}{n}\\sum_i \\norm{\\grad f_i(\\vb{x}^\\star)}^2$.` : `La varianza del estimador de ${kind.toUpperCase()} es ${sci(ratio, 2)} veces la de SGD. La nube roja no se encoge nunca: en $\\vb{x}^\\star$ sigue siendo $\\frac{1}{n}\\sum_i \\norm{\\grad f_i(\\vb{x}^\\star)}^2$.` };
   } else {
     status = {
       tone: 'info',
       text:
         kind === 'svrg'
-          ? 'La nube de SVRG se encoge cada vez que se renueva el punto de referencia $\\tilde{\\vb{x}}$; la de SGD, no.'
-          : 'La nube de SAGA se encoge a medida que la tabla se renueva con gradientes cada vez más cercanos al óptimo; la de SGD, no.',
+          ? (en ? "The SVRG cloud shrinks whenever the reference point $\\tilde{\\vb{x}}$ is refreshed; the SGD cloud does not." : 'La nube de SVRG se encoge cada vez que se renueva el punto de referencia $\\tilde{\\vb{x}}$; la de SGD, no.')
+          : (en ? "The SAGA cloud shrinks as its table refreshes with gradients closer to the optimum; the SGD cloud does not." : 'La nube de SAGA se encoge a medida que la tabla se renueva con gradientes cada vez más cercanos al óptimo; la de SGD, no.'),
     };
   }
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce y mira las dos nubes de estimadores. Cambia el paso y la longitud del bucle interno de SVRG."
+      hint={en ? "Play and watch the two estimator clouds. Change the step and the length of the SVRG inner loop." : "Reproduce y mira las dos nubes de estimadores. Cambia el paso y la longitud del bucle interno de SVRG."}
       controls={
         <>
-          <Player stepper={stepper} label={() => `${num(passes, 1)} pasadas`} />
-          <Slider label="Paso $\eta$ en unidades de $1/L_{\max}$" value={etaFrac} min={0.05} max={1.5} step={0.01} onChange={setEtaFrac} format={(v) => num(v, 2)} color="var(--viz-1)" />
-          <Slider label="Bucle interno de SVRG, $m/n$" value={mFrac} min={0.25} max={4} step={0.25} onChange={setMFrac} format={(v) => `${num(v, 2)}`} />
-          <Segmented<VrKind> label="Nube de la derecha" value={kind} onChange={setKind} options={[{ value: 'svrg', label: 'SVRG' }, { value: 'saga', label: 'SAGA' }]} />
-          <Segmented<Axis> label="Eje horizontal" value={axis} onChange={setAxis} options={[{ value: 'passes', label: 'Pasadas' }, { value: 'iters', label: 'Iteraciones' }]} />
+          <Player locale={locale} stepper={stepper} label={() => `${num(passes, 1)} ${en ? 'passes' : 'pasadas'}`} />
+          <Slider label={en ? "Step $\\eta$ in units of $1/L_{\\max}$" : "Paso $\\eta$ en unidades de $1/L_{\\max}$"} value={etaFrac} min={0.05} max={1.5} step={0.01} onChange={setEtaFrac} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "SVRG inner loop, $m/n$" : "Bucle interno de SVRG, $m/n$"} value={mFrac} min={0.25} max={4} step={0.25} onChange={setMFrac} format={(v) => `${num(v, 2)}`} />
+          <Segmented<VrKind> label={en ? "Right-hand cloud" : "Nube de la derecha"} value={kind} onChange={setKind} options={[{ value: 'svrg', label: 'SVRG' }, { value: 'saga', label: 'SAGA' }]} />
+          <Segmented<Axis> label={en ? "Horizontal axis" : "Eje horizontal"} value={axis} onChange={setAxis} options={[{ value: 'passes', label: en ? 'Passes' : 'Pasadas' }, { value: 'iters', label: en ? 'Iterations' : 'Iteraciones' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Varianza del estimador de SGD" value={sci(cSgd.variance)} color={COL.sgd} />
-          <Readout label={`Varianza del estimador de ${kind.toUpperCase()}`} value={sci(cVr.variance)} color={COL[kind]} emphasis />
-          {kind === 'svrg' && <Readout label="Cota $L_{\max}^2\norm{\vb{x} - \tilde{\vb{x}}}^2$" value={sci(lipBound)} />}
+          <Readout label={en ? "SGD estimator variance" : "Varianza del estimador de SGD"} value={sci(cSgd.variance)} color={COL.sgd} />
+          <Readout label={en ? `${kind.toUpperCase()} estimator variance` : `Varianza del estimador de ${kind.toUpperCase()}`} value={sci(cVr.variance)} color={COL[kind]} emphasis />
+          {kind === 'svrg' && <Readout label={en ? "Bound $L_{\\max}^2\\norm{\\vb{x} - \\tilde{\\vb{x}}}^2$" : "Cota $L_{\\max}^2\\norm{\\vb{x} - \\tilde{\\vb{x}}}^2$"} value={sci(lipBound)} />}
           <Readout label="$\norm{\vb{x} - \vb{x}^\star}^2$: SGD" value={sci(dist2(xSgd, VR.xs))} color={COL.sgd} />
           <Readout label={`$\\norm{\\vb{x} - \\vb{x}^\\star}^2$: ${kind.toUpperCase()}`} value={sci(dist2(xVr, VR.xs))} color={COL[kind]} />
-          <Readout label="$L_{\max}$, $\mu$ y $\kappa = L_{\max}/\mu$" value={`${num(VR.Lmax, 1)}, ${num(VR.mu, 2)} y ${num(VR.Lmax / VR.mu, 0)}`} />
+          <Readout label={en ? "$L_{\\max}$, $\\mu$ and $\\kappa = L_{\\max}/\\mu$" : "$L_{\\max}$, $\\mu$ y $\\kappa = L_{\\max}/\\mu$"} value={`${num(VR.Lmax, 1)}, ${num(VR.mu, 2)} ${en ? 'and' : 'y'} ${num(VR.Lmax / VR.mu, 0)}`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -174,7 +178,7 @@ export default function VarianceCollapse() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={[-3.2, 2.4]} y={[-1.7, 2.5]} height={narrow ? 210 : 250} grid={false} ticks={false} ariaLabel="Curvas de nivel de f y trayectorias de SGD, SVRG y SAGA">
+        <Plot x={[-3.2, 2.4]} y={[-1.7, 2.5]} height={narrow ? 210 : 250} grid={false} ticks={false} ariaLabel={en ? "Contours of f and SGD, SVRG and SAGA paths" : "Curvas de nivel de f y trayectorias de SGD, SVRG y SAGA"}>
           <Contours f={(a, b) => vrGap([a, b])} levels={LEVELS} color="var(--viz-4)" width={1} />
           <Curve points={pathOf('sgd')} color={COL.sgd} width={1.4} opacity={0.8} />
           <Curve points={pathOf(kind)} color={COL[kind]} width={1.8} />
@@ -189,22 +193,22 @@ export default function VarianceCollapse() {
           <Legend
             items={[
               { label: 'SGD', color: COL.sgd, kind: 'dot' },
-              { label: kind === 'svrg' ? 'SVRG (círculo: referencia $\\tilde{\\vb{x}}$)' : 'SAGA', color: COL[kind], kind: 'dot' },
-              { label: '$\\grad f(\\vb{x})$, la media de la nube', color: 'var(--viz-5)', kind: 'arrow' },
+              { label: kind === 'svrg' ? (en ? 'SVRG (circle: reference $\\tilde{\\vb{x}}$)' : 'SVRG (círculo: referencia $\\tilde{\\vb{x}}$)') : 'SAGA', color: COL[kind], kind: 'dot' },
+              { label: en ? '$\\grad f(\\vb{x})$, the cloud mean' : '$\\grad f(\\vb{x})$, la media de la nube', color: 'var(--viz-5)', kind: 'arrow' },
             ]}
           />
         </div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem', minWidth: 0 }}>
-        <CloudPlot pts={cSgd.pts} mean={cSgd.mean} variance={cSgd.variance} color={COL.sgd} title="Estimadores de SGD" narrow={narrow} G={G} />
-        <CloudPlot pts={cVr.pts} mean={cVr.mean} variance={cVr.variance} color={COL[kind]} title={`Estimadores de ${kind.toUpperCase()}`} narrow={narrow} G={G} />
+        <CloudPlot locale={locale} pts={cSgd.pts} mean={cSgd.mean} variance={cSgd.variance} color={COL.sgd} title={en ? "SGD estimators" : "Estimadores de SGD"} narrow={narrow} G={G} />
+        <CloudPlot locale={locale} pts={cVr.pts} mean={cVr.mean} variance={cVr.variance} color={COL[kind]} title={en ? `${kind.toUpperCase()} estimators` : `Estimadores de ${kind.toUpperCase()}`} narrow={narrow} G={G} />
       </div>
       <div style={{ minWidth: 0, marginTop: '0.5rem' }}>
         <LineChart
           height={narrow ? 200 : 220}
           marker={axis === 'passes' ? passes : undefined}
           series={series}
-          x={{ label: axis === 'passes' ? 'gradientes evaluados / n (pasadas)' : 'iteraciones', domain: [0, axis === 'passes' ? E / VR_N : maxIter] }}
+          x={{ label: axis === 'passes' ? (en ? 'gradients evaluated / n (passes)' : 'gradientes evaluados / n (pasadas)') : (en ? 'iterations' : 'iteraciones'), domain: [0, axis === 'passes' ? E / VR_N : maxIter] }}
           y={{ label: '‖x − x*‖²', log: true, domain: [1e-12, 30] }}
         />
       </div>

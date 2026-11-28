@@ -17,7 +17,9 @@ const NPTS = 81;
 const LOG_LO = -3;
 const LOG_HI = 2.5;
 
-export default function FDivergenceZoo() {
+export default function FDivergenceZoo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const genName = (id: GenId) => en ? ({kl:'KL', rkl:'Reverse KL', tv:'Total variation', h2:'Hellinger²', chi2:'Pearson χ²', js:'Jensen-Shannon'} as Record<GenId,string>)[id] : GENS[id].name;
   const [gen, setGen] = useState<GenId>('kl');
   const [delta, setDelta] = useState(1.5);
   const [s, setS] = useState(1);
@@ -73,13 +75,13 @@ export default function FDivergenceZoo() {
 
   const status = (() => {
     if (!Number.isFinite(vpq))
-      return { tone: 'warn' as const, text: `$${G.sym}(P\\,\\|\\,Q) = \\infty$: la cola de $q$ cae tan deprisa que $\\int p^2/q$ diverge. En la otra dirección vale ${fmt(vqp)}.` };
+      return { tone: 'warn' as const, text: en ? `$${G.sym}(P\\,\\|\\,Q) = \\infty$: the $q$ tail falls so quickly that $\\int p^2/q$ diverges. In the other direction it is ${fmt(vqp)}.` : `$${G.sym}(P\\,\\|\\,Q) = \\infty$: la cola de $q$ cae tan deprisa que $\\int p^2/q$ diverge. En la otra dirección vale ${fmt(vqp)}.` };
     if (Number.isFinite(G.bound) && vpq > 0.95 * G.bound)
-      return { tone: 'warn' as const, text: `Saturada: ${G.name} está a menos de un 5 % de su máximo (${gen === 'js' ? '$\\log 2$' : G.bound}). Separar más las gaussianas apenas la cambia.` };
+      return { tone: 'warn' as const, text: en ? `Saturated: ${genName(gen)} is within 5% of its maximum (${gen === 'js' ? '$\\log 2$' : G.bound}). Separating the Gaussians further barely changes it.` : `Saturada: ${G.name} está a menos de un 5 % de su máximo (${gen === 'js' ? '$\\log 2$' : G.bound}). Separar más las gaussianas apenas la cambia.` };
     if (Math.abs(vpq - vqp) > 1e-3 * Math.max(1, Math.abs(vpq)))
-      return { tone: 'info' as const, text: `Asimétrica: con $\\sigma \\neq 1$, $${G.sym}(P\\,\\|\\,Q) \\neq ${G.sym}(Q\\,\\|\\,P)$. Prueba Hellinger, TV o Jensen-Shannon: no cambian al intercambiar.` };
-    if (gen === 'tv') return { tone: 'info' as const, text: 'La TV no es derivable en $t = 1$: cerca de $\\Delta = 0$ crece linealmente, no como $\\Delta^2$. Compruébalo en escala logarítmica.' };
-    return { tone: 'info' as const, text: 'El área sombreada (con signo) es la divergencia. Activa la forma no negativa: el integrando cambia, el área no.' };
+      return { tone: 'info' as const, text: en ? `Asymmetric: with $\\sigma \\neq 1$, $${G.sym}(P\\,\\|\\,Q) \\neq ${G.sym}(Q\\,\\|\\,P)$. Try Hellinger, TV or Jensen-Shannon: they are unchanged by swapping.` : `Asimétrica: con $\\sigma \\neq 1$, $${G.sym}(P\\,\\|\\,Q) \\neq ${G.sym}(Q\\,\\|\\,P)$. Prueba Hellinger, TV o Jensen-Shannon: no cambian al intercambiar.` };
+    if (gen === 'tv') return { tone: 'info' as const, text: en ? 'TV is not differentiable at $t = 1$: near $\\Delta = 0$ it grows linearly, not as $\\Delta^2$. Check on a logarithmic scale.' : 'La TV no es derivable en $t = 1$: cerca de $\\Delta = 0$ crece linealmente, no como $\\Delta^2$. Compruébalo en escala logarítmica.' };
+    return { tone: 'info' as const, text: en ? 'The shaded (signed) area is the divergence. Enable the nonnegative form: the integrand changes, the area does not.' : 'El área sombreada (con signo) es la divergencia. Activa la forma no negativa: el integrando cambia, el área no.' };
   })();
 
   const hDens = narrow ? 170 : 190;
@@ -88,22 +90,22 @@ export default function FDivergenceZoo() {
   return (
     <Widget
       onReset={reset}
-      hint="Elige un generador y separa las gaussianas. Mira qué curvas se aplanan y cuáles se disparan; cambia σ para romper la simetría."
+      hint={en ? "Choose a generator and separate the Gaussians. See which curves flatten and which explode; change σ to break symmetry." : "Elige un generador y separa las gaussianas. Mira qué curvas se aplanan y cuáles se disparan; cambia σ para romper la simetría."}
       controls={
         <>
-          <Select label="Generador f" value={gen} options={GEN_IDS.map((id) => ({ value: id, label: GENS[id].name }))} onChange={setGen} />
-          <Slider label="Separación $\Delta$" value={delta} min={0} max={DMAX} step={0.05} onChange={setDelta} color="var(--viz-2)" />
-          <Slider label="Desviación $\sigma$ de $Q$" value={s} min={0.75} max={2} step={0.05} onChange={setS} color="var(--viz-2)" />
+          <Select label={en ? "Generator f" : "Generador f"} value={gen} options={GEN_IDS.map((id) => ({ value: id, label: genName(id) }))} onChange={setGen} />
+          <Slider label={en ? "Separation $\\Delta$" : "Separación $\\Delta$"} value={delta} min={0} max={DMAX} step={0.05} onChange={setDelta} color="var(--viz-2)" />
+          <Slider label={en ? "Deviation $\\sigma$ of $Q$" : "Desviación $\\sigma$ de $Q$"} value={s} min={0.75} max={2} step={0.05} onChange={setS} color="var(--viz-2)" />
           <Segmented
-            label="Escala vertical"
+            label={en ? "Vertical scale" : "Escala vertical"}
             value={scale}
             onChange={setScale}
             options={[
-              { value: 'lin', label: 'Lineal' },
-              { value: 'log', label: 'Logarítmica' },
+              { value: 'lin', label: en ? 'Linear' : 'Lineal' },
+              { value: 'log', label: en ? 'Logarithmic' : 'Logarítmica' },
             ]}
           />
-          <Toggle label="Forma no negativa $f(t) - f'(1)(t - 1)$" checked={shift} onChange={setShift} />
+          <Toggle label={en ? "Nonnegative form $f(t) - f'(1)(t - 1)$" : "Forma no negativa $f(t) - f'(1)(t - 1)$"} checked={shift} onChange={setShift} />
         </>
       }
       readouts={
@@ -111,9 +113,9 @@ export default function FDivergenceZoo() {
           <LiveTex tex={`f(t) = ${G.tex}${shift && G.d1 !== 0 ? (G.d1 > 0 ? ' - (t - 1)' : ' + (t - 1)') : ''}`} />
           <Readout label={`$${G.sym}(P\\,\\|\\,Q)$`} value={fmt(vpq)} emphasis color={G.color} />
           <Readout label={`$${G.sym}(Q\\,\\|\\,P)$`} value={fmt(vqp)} />
-          <Readout label="Cota superior" value={Number.isFinite(G.bound) ? (gen === 'js' ? `log 2 = ${fmt(LN2)}` : fmt(G.bound, 0)) : 'ninguna'} />
-          <Readout label="$f''(1)$" value={Number.isFinite(G.d2) ? fmt(G.d2, 2) : 'no existe'} />
-          <Readout label="$D_f \,/\, \tfrac{f''(1)}{2}\chi^2$" value={Number.isFinite(localRatio) ? fmt(localRatio) : 'no aplica'} />
+          <Readout label={en ? "Upper bound" : "Cota superior"} value={Number.isFinite(G.bound) ? (gen === 'js' ? `log 2 = ${fmt(LN2)}` : fmt(G.bound, 0)) : (en ? 'none' : 'ninguna')} />
+          <Readout label="$f''(1)$" value={Number.isFinite(G.d2) ? fmt(G.d2, 2) : (en ? 'does not exist' : 'no existe')} />
+          <Readout label="$D_f \,/\, \tfrac{f''(1)}{2}\chi^2$" value={Number.isFinite(localRatio) ? fmt(localRatio) : (en ? 'n/a' : 'no aplica')} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -123,9 +125,9 @@ export default function FDivergenceZoo() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.8fr) minmax(0, 1.2fr)', gap: '0.5rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="El generador $f(t)$, con $t = p/q$" />
+            <RichText text={en ? "Generator $f(t)$ with $t = p/q$" : "El generador $f(t)$, con $t = p/q$"} />
           </div>
-          <Plot x={[0, 4]} y={[-1.2, 2.6]} equal={false} height={hF} xStep={1} yStep={1} ariaLabel="Gráfica del generador f">
+          <Plot x={[0, 4]} y={[-1.2, 2.6]} equal={false} height={hF} xStep={1} yStep={1} ariaLabel={en ? "Graph of generator f" : "Gráfica del generador f"}>
             {!shift && G.d1 !== 0 && <FunctionGraph f={(t) => G.d1 * (t - 1)} color="var(--ink-3)" width={1.25} dashed />}
             <FunctionGraph f={fShown} domain={[0.001, 4]} color={G.color} width={2.75} samples={300} />
             <PointMark at={[1, 0]} color="var(--ink)" r={4.5} />
@@ -136,9 +138,9 @@ export default function FDivergenceZoo() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Densidades $p$, $q$ y el integrando $q\,f(p/q)$: su área es $D_f$" />
+            <RichText text={en ? "Densities $p$, $q$ and integrand $q\\,f(p/q)$: its area is $D_f$" : "Densidades $p$, $q$ y el integrando $q\\,f(p/q)$: su área es $D_f$"} />
           </div>
-          <Plot x={[-5, 9]} y={[yMinDens, yMaxDens]} equal={false} height={hDens} xStep={2} ticks ariaLabel="Densidades de P y Q y el integrando de la divergencia">
+          <Plot x={[-5, 9]} y={[yMinDens, yMaxDens]} equal={false} height={hDens} xStep={2} ticks ariaLabel={en ? "P and Q densities and divergence integrand" : "Densidades de P y Q y el integrando de la divergencia"}>
             <Region f={(x) => Math.max(yMinDens, Math.min(yMaxDens, integ(x)))} a={-5} b={9} color={G.color} opacity={0.3} samples={280} />
             <FunctionGraph f={(x) => Math.exp(lp(x))} color="var(--viz-1)" width={2} samples={240} />
             <FunctionGraph f={(x) => Math.exp(lq(x))} color="var(--viz-2)" width={2} samples={240} />
@@ -154,9 +156,9 @@ export default function FDivergenceZoo() {
         </div>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-        <RichText text={`Las seis divergencias $D_f(P\\,\\|\\,Q)$ frente a la separación $\\Delta$ (en nats${scale === 'log' ? ', eje logarítmico' : ''})`} />
+        <RichText text={en ? `The six divergences $D_f(P\\,\\|\\,Q)$ versus separation $\\Delta$ (in nats${scale === 'log' ? ', logarithmic axis' : ''})` : `Las seis divergencias $D_f(P\\,\\|\\,Q)$ frente a la separación $\\Delta$ (en nats${scale === 'log' ? ', eje logarítmico' : ''})`} />
       </div>
-      <Plot x={[0, DMAX]} y={yDomC} equal={false} height={narrow ? 210 : 240} xStep={1} yStep={scale === 'lin' ? 0.5 : 1} ticks={scale === 'lin'} grid="major" margin={{ left: 34 }} ariaLabel="Divergencias frente a la separación">
+      <Plot x={[0, DMAX]} y={yDomC} equal={false} height={narrow ? 210 : 240} xStep={1} yStep={scale === 'lin' ? 0.5 : 1} ticks={scale === 'lin'} grid="major" margin={{ left: 34 }} ariaLabel={en ? "Divergences versus separation" : "Divergencias frente a la separación"}>
         {scale === 'log' &&
           [-3, -2, -1, 0, 1, 2].map((e) => (
             <PlotText key={e} at={[0, e]} anchor="start" offset={[4, -7]} style={{ fontWeight: 400, fontSize: 10.5, fill: 'var(--viz-text)' }}>
@@ -187,7 +189,7 @@ export default function FDivergenceZoo() {
         })}
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
-        <Legend items={GEN_IDS.map((id) => ({ label: GENS[id].name, color: GENS[id].color, kind: 'line' as const }))} />
+        <Legend items={GEN_IDS.map((id) => ({ label: genName(id), color: GENS[id].color, kind: 'line' as const }))} />
       </div>
     </Widget>
   );

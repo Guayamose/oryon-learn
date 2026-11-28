@@ -1,0 +1,808 @@
+---
+lesson: m09-l09
+status: completa
+summary: "Use the barycentric formula for efficient, stable polynomial interpolation and Chebyshev nodes to avoid the Runge phenomenon. Build cubic splines and PCHIP for tasks such as yield curves, trajectories and tabulated data."
+objectives:
+  - "Derive the polynomial interpolation error and interpret the nodal polynomial."
+  - "Implement barycentric interpolation at Chebyshev nodes and evaluate it in O(n) per point."
+  - "Use the Lebesgue constant to explain and avoid Runge’s phenomenon."
+  - "Construct natural and not-a-knot cubic splines by solving a tridiagonal system and compare them with PCHIP."
+  - "Choose an interpolation method based on smoothness, monotonicity and extrapolation."
+---
+
+import RungePlayground from '@/widgets/m09/l09/RungePlayground';
+import DragTheNodes from '@/widgets/m09/l09/DragTheNodes';
+import SplineVsPolynomial from '@/widgets/m09/l09/SplineVsPolynomial';
+import BilinearCell from '@/widgets/m09/l09/BilinearCell';
+
+## Motivation: filling gaps between data
+
+Interpolation constructs a function passing exactly through data $(x_j, f_j)$ and uses it between them. It seems like numerical computation's most innocent problem and arises whenever a table lacks a needed value:
+
+- **Interest-rate curves.** Markets quote bonds at 1, 2, 3, 5, 7, 10, 20 and 30 years. Discounting a cash flow at 4.3 years requires that maturity's rate, and pricing a forward contract needs the **forward rate** $f(t) = r(t) + t\,r'(t)$, depending on the interpolated curve's **derivative**. Two methods passing through the same points can give entirely different, even negative forwards; the second lab uses real U.S. Treasury data. This underlies the <Ref to="m28.discount-factors-zero-curve">zero-coupon curve</Ref>.
+- **Robot trajectories.** A planner gives a few waypoints per joint. Straight segments produce discontinuous velocities, hence infinite acceleration at corners. A cubic spline gives continuous position, velocity and acceleration, needed for <Ref to="m24.time-parameterization">trajectory time parameterization</Ref>.
+- **Tables of expensive functions.** If evaluating $f$ costs an entire simulation, evaluate at a few well-chosen nodes and interpolate. With suitable nodes, a degree-160 polynomial reproduces Runge's function to $10^{-14}$ (we will measure it); this is the idea behind Chebfun.
+
+This quick review corrects three common misconceptions. First, Lagrange's formula is not “just theoretical”: its **barycentric form** is stable and costs $\bigO(n)$ per point. Second, the **Runge phenomenon** comes from **nodes**, not degree: with Chebyshev nodes degree 1000 works perfectly. Third, for data whose locations cannot be chosen (interest rates, experimental tables), use a **cubic spline** or, when shape matters, **PCHIP**, rather than a global polynomial.
+
+## Existence, uniqueness and the Vandermonde matrix
+
+<Definition title="Polynomial interpolation problem">
+Given $n + 1$ distinct nodes $x_0, \dots, x_n$ and values $f_0, \dots, f_n$, <Concept id="m09.polynomial-interpolation">polynomial interpolation</Concept> seeks $p \in \mathcal{P}_n$ (degree $\le n$) with
+
+$$
+p(x_j) = f_j, \qquad j = 0, \dots, n.
+$$
+
+If $f_j = f(x_j)$ for a function $f$, we say $p$ interpolates $f$ and write $p = I_n f$.
+</Definition>
+
+<Theorem title="Existence and uniqueness">
+If nodes are distinct, exactly one $p \in \mathcal{P}_n$ interpolates the data.
+</Theorem>
+
+<Proof>
+Uniqueness: if $p$ and $q$ interpolate, $p - q \in \mathcal{P}_n$ vanishes at $n + 1$ distinct points, and a nonzero degree-$\le n$ polynomial has at most $n$ roots; hence $p = q$. Existence: the problem is linear in coefficients and map $\mathcal{P}_n \to \R^{n+1}$, $p \mapsto (p(x_0), \dots, p(x_n))$, is linear between spaces of equal dimension $n + 1$. It is injective as just shown, hence bijective.
+</Proof>
+
+Writing $p(x) = c_0 + c_1 x + \cdots + c_n x^n$ in the monomial basis turns the conditions into system $\mat{V}\vb{c} = \vb{f}$ with **Vandermonde matrix** $v_{jk} = x_j^k$, determinant $\prod_{i < j}(x_j - x_i) \neq 0$. Algebra courses suggest this route, but numerically it is poor: columns $1, x, x^2, \dots$ increasingly resemble one another on $[-1, 1]$ (high even powers are all nearly $0$ in the center and $1$ at the edges), and $\mat{V}$ is severely ill-conditioned. Beckermann (2000) proved that for **any** real nodes, $\kappa_2(\mat{V})$ grows at least exponentially with $n$.
+
+Be careful with the conclusion. Ill-conditioning of $\mat{V}$ is a defect of the **basis**, not the problem. Interpolation has its own <Ref to="m09.problem-conditioning">condition number</Ref>, the Lebesgue constant $\Lambda_n$ as we will see, which is tiny for good nodes. The cell compares both.
+
+```python run title="Vandermonde versus actual problem conditioning"
+import numpy as np
+
+def cheb_points(n):
+    """n + 1 puntos de Chebyshev (extremos de T_n), con la fórmula del seno: simétricos y con el 0 exacto."""
+    return np.sin(np.pi * (n - 2 * np.arange(n + 1)) / (2 * n))
+
+def equi_points(n):
+    return np.linspace(-1.0, 1.0, n + 1)
+
+def lebesgue_function(x, t):
+    """lambda(t) = sum_j |l_j(t)| = |omega(t)| sum_j |w_j| / |t - x_j|: sin restas, sin cancelación."""
+    w = np.array([1.0 / np.prod(xj - np.delete(x, j)) for j, xj in enumerate(x)])
+    D = t[:, None] - x[None, :]
+    hit = (D == 0).any(axis=1)
+    D[hit] = 1.0                                   # en un nodo, lambda = 1
+    lam = np.abs(np.prod(D, axis=1)) * (np.abs(w) / np.abs(D)).sum(axis=1)
+    lam[hit] = 1.0
+    return lam
+
+t = np.linspace(-1, 1, 20001)
+print(" n   cond(V) equi   cond(V) Cheb    Λ_n equi    Λ_n Cheb")
+for n in [5, 10, 20, 30, 40]:
+    kv = [np.linalg.cond(np.vander(pts(n), increasing=True)) for pts in (equi_points, cheb_points)]
+    lam_e = lebesgue_function(equi_points(n), t).max()
+    lam_c = lebesgue_function(cheb_points(n), t).max()
+    print(f"{n:2d}   {kv[0]:11.2e}   {kv[1]:11.2e}   {lam_e:10.3e}   {lam_c:7.3f}")
+```
+
+The table separates two often-confused problems. With 41 Chebyshev points $\kappa(\mat{V}) \approx 7.8\times 10^{14}$, yet those nodes' Lebesgue constant is $3.31$: the problem is well conditioned and the monomial basis spoils it. With 41 equally spaced nodes both fail: $\kappa(\mat{V})$ is of order $10^{18}$ (numerically singular, making the exact figure meaningless), and $\Lambda_{40} \approx 4.7\times 10^{9}$, so the problem itself amplifies data errors billions of times. Change basis to fix the first, nodes to fix the second.
+
+Function `lebesgue_function` already uses the next section's idea: write $\lambda(t) = \abs{\omega(t)}\sum_j \abs{w_j}/\abs{t - x_j}$, a sum of positive terms without subtraction, evaluable accurately even when $\lambda$ equals $10^{20}$.
+
+## Lagrange and the barycentric formula
+
+The Lagrange basis makes interpolation trivial. For each node, polynomial
+
+$$
+\ell_j(x) = \prod_{k \neq j} \frac{x - x_k}{x_j - x_k}
+$$
+
+equals 1 at $x_j$ and 0 at all other nodes, so $p(x) = \sum_j f_j\,\ell_j(x)$ interpolates without solving a system: the problem matrix in that basis is identity. Evaluated directly it costs $\bigO(n^2)$ per point and everything must be recomputed on adding a node. Textbooks therefore present it as a theoretical curiosity and recommend Newton divided differences. Berrut and Trefethen (2004) showed rewriting suffices.
+
+Call $\omega(x) = \prod_{k=0}^{n}(x - x_k)$, of degree $n + 1$, the **nodal polynomial**, and define **barycentric weights** as
+
+$$
+w_j = \frac{1}{\prod_{k \neq j}(x_j - x_k)}, \qquad j = 0, \dots, n.
+$$
+
+Then $\ell_j(x) = \omega(x)\,\dfrac{w_j}{x - x_j}$ and, factoring out the common factor,
+
+$$
+p(x) = \omega(x) \sum_{j=0}^{n} \frac{w_j}{x - x_j}\, f_j \qquad \text{(primera forma)}.
+$$
+
+Weights are computed once in $\bigO(n^2)$, and each evaluation costs $\bigO(n)$. Adding a node only updates weights in $\bigO(n)$. An even better second form exists. Interpolating constant 1 gives exactly 1, so $1 = \omega(x)\sum_j w_j/(x - x_j)$. Dividing the first form by this identity eliminates $\omega(x)$:
+
+<Definition title="Barycentric formula">
+The interpolant's <Concept id="m09.barycentric-interpolation">barycentric formula</Concept> (second, or true form) is
+
+$$
+p(x) = \frac{\displaystyle\sum_{j=0}^{n} \frac{w_j}{x - x_j}\, f_j}{\displaystyle\sum_{j=0}^{n} \frac{w_j}{x - x_j}}, \qquad x \neq x_j, \qquad p(x_j) = f_j.
+$$
+</Definition>
+
+Three properties make this the working form:
+
+- **Weights matter only up to a common factor**, which cancels between numerator and denominator. Classical families have closed formulas in $\bigO(n)$: equally spaced nodes, $w_j = (-1)^j\binom{n}{j}$; $n + 1$ Chebyshev points $x_j = \cos(j\pi/n)$, $w_j = (-1)^j\delta_j$ with $\delta_j = 1/2$ at both ends and $1$ elsewhere.
+- **It always interpolates, even with weight errors.** For any $w_j \neq 0$ the expression is rational and equals $f_j$ at $x_j$ (as $x \to x_j$, term $j$ dominates numerator and denominator). Weight rounding errors do not destroy interpolation.
+- **Evaluation near a node is safe.** When $x$ is very close to $x_j$, term $w_j/(x - x_j)$ is huge and computed with relative error from subtraction $x - x_j$; the same factor appears above and below and cancels. Only exact $x = x_j$ needs separate handling, as it would give $0/0$. The final coding exercise asks you to do this.
+
+### Stability: Higham's result
+
+Higham (2004) analyzed rounding in both forms. The first is **backward stable**: the computed value is the exact interpolant of data $f_j(1 + \eta_j)$ with $\abs{\eta_j}$ of order $n\,u$, where $u$ is unit roundoff from <Ref to="m09-l01">lesson 1</Ref>. The second is not backward stable, but is **forward stable** with a bound proportional to Lebesgue constant $\Lambda_n$: for nodes with small $\Lambda_n$, such as Chebyshev nodes, its error is of the same order as unavoidable error. This is <Ref to="m09-l03">lesson 3</Ref>'s backward/forward error distinction, and Higham concludes the second form can be appreciably worse than the first only with poor nodes. One practical exception: outside the node interval, when **extrapolating**, the second form loses this guarantee and the first is preferable (Webb, Trefethen and Gonnet, 2012).
+
+## Interpolation error
+
+If data come from a smooth function, how far does $p$ deviate between nodes? The answer is one of numerical analysis's most useful formulas.
+
+<Theorem title="Polynomial interpolation error">
+Let $f \in C^{n+1}[a, b]$, let $x_0, \dots, x_n \in [a, b]$ be distinct, and let $p \in \mathcal{P}_n$ be their interpolant. For each $x \in [a, b]$ there exists $\xi$ in the smallest interval containing $x$ and the nodes such that
+
+$$
+f(x) - p(x) = \frac{f^{(n+1)}(\xi)}{(n + 1)!}\,\omega(x), \qquad \omega(x) = \prod_{k=0}^{n}(x - x_k).
+$$
+</Theorem>
+
+The proof repeats a one-line argument $n + 1$ times: construct an auxiliary function with $n + 2$ zeros and repeatedly apply <Ref to="m03.mean-value-theorem">Rolle's theorem</Ref>. You will reconstruct it in the guided exercise. Notice the resemblance to <Ref to="m03.taylor-remainder">Taylor's Lagrange remainder</Ref>, $f^{(n+1)}(\xi)(x - x_0)^{n+1}/(n + 1)!$: the limiting case as all nodes merge at $x_0$.
+
+The formula separates error into two very different factors:
+
+1. $f^{(n+1)}(\xi)/(n + 1)!$ depends on the **function**: how fast its derivatives grow. You do not control it.
+2. $\omega(x)$ depends only on **nodes**. You do control those, and its shape is revealing.
+
+Taking maxima gives $\norm{f - p}_\infty \le \norm{f^{(n+1)}}_\infty \norm{\omega}_\infty / (n + 1)!$. With equally spaced nodes $\abs{\omega}$ is tiny in the center and huge near the ends: with 21 nodes, the end hump is tens of thousands of times the central one (the cell below gives the exact number). This difference contains the Runge phenomenon in embryo. Try reducing it.
+
+<Figure title="Move the nodes" interactive caption="Drag the $m$ nodes along the axis to minimize the maximum of $\abs{\omega(x)}$. They start equally spaced: end humps are much higher than central ones, and the highest is red. Which way should nodes move? What do humps look like once you cannot improve further? When ready, select Reveal Chebyshev.">
+  <DragTheNodes locale="en" client:visible />
+</Figure>
+
+You may discover two things. **Move nodes toward the ends**, since each node flattens neighboring humps and edge humps have neighbors on only one side. The minimum occurs when **all humps have equal height**: if one were higher, move a node toward it. This balanced distribution has a name and exact solution.
+
+## Runge, Lebesgue and Chebyshev
+
+### The Runge phenomenon
+
+In 1901 Carl Runge published his eponymous example: $f(x) = 1/(1 + 25x^2)$ on $[-1, 1]$, an analytic, innocent-looking function interpolated at equally spaced nodes. As degree rises, the interpolant converges in the center and **diverges** near the ends with growing oscillations. This is the <Concept id="m09.runge-phenomenon">Runge phenomenon</Concept>: equally spaced polynomial interpolation can diverge for smooth functions, even analytic throughout the interval.
+
+<Figure title="The Runge lab" interactive caption="Interpolation of $f(x) = 1/(1 + 25x^2)$ with $n + 1$ nodes. Below, log-scale error $\abs{f - p}$ and Lebesgue function $\lambda(x)$. Increase degree with equally spaced nodes: where does error grow? Switch to Chebyshev at the same degree. Try random nodes too. Then enable data noise: compare measured amplification with $\Lambda_n$ for each node family and see which curve error follows.">
+  <RungePlayground locale="en" client:visible />
+</Figure>
+
+The error formula alone cannot explain it. $f$ has poles at $\pm i/5$, so $\norm{f^{(n+1)}}_\infty$ grows like $(n + 1)!\,5^{n+1}$, and bound $\norm{f^{(n+1)}}_\infty\norm{\omega}_\infty/(n + 1)! \approx 5^{n+1}\norm{\omega}_\infty$ diverges for **both** node types: even Chebyshev, where $\norm{\omega}_\infty = 2^{-n}$ and $5^{n+1}2^{-n}$ grows like $2.5^n$. The bound takes the worst derivative over the whole interval, is too pessimistic and does not distinguish nodes. The precise explanation uses Hermite's integral formula and potential theory (Trefethen 2019, chapters 11–13): each node family has a complex-plane region that $f$ must leave singularity-free for interpolation to converge throughout $[-1, 1]$. For Chebyshev nodes the region is the interval itself: $f$ need only be analytic in some neighborhood (quantified by the Bernstein ellipse theorem below). For equally spaced nodes it extends to $\pm 0.526i$ on the imaginary axis, beyond Runge's poles at $\pm 0.2i$.
+
+There is a second reason, more serious in practice because it affects **any** function, illustrated by noise in the lab.
+
+### The Lebesgue constant
+
+<Definition title="Lebesgue function and constant">
+For nodes $x_0, \dots, x_n \in [-1, 1]$, the **Lebesgue function** is $\lambda(x) = \sum_{j=0}^{n} \abs{\ell_j(x)}$ and the **Lebesgue constant** is $\Lambda_n = \max_{x \in [-1,1]} \lambda(x)$.
+</Definition>
+
+$\Lambda_n$ is the infinity norm of linear operator $I_n$ mapping data to interpolant: perturb data by $\delta_j$ with $\abs{\delta_j} \le \eps$, and the interpolant changes by $\sum_j \delta_j \ell_j(x)$, of magnitude at most $\eps\,\lambda(x) \le \eps\Lambda_n$. The bound **is attained**: choose $\delta_j = \eps\,\operatorname{signo}(\ell_j(x^\ast))$ at point $x^\ast$ where $\lambda$ is maximal. Thus $\Lambda_n$ is exactly interpolation's absolute condition number with respect to data. It also controls approximation error:
+
+<Theorem title="Lebesgue inequality">
+For every $f \in C[-1, 1]$, if $p^\ast \in \mathcal{P}_n$ is the best infinity-norm approximation of $f$,
+
+$$
+\norm{f - I_n f}_\infty \le (1 + \Lambda_n)\,\norm{f - p^\ast}_\infty.
+$$
+</Theorem>
+
+<Proof>
+Since $I_n$ reproduces degree-$\le n$ polynomials, $I_n p^\ast = p^\ast$. Then $f - I_n f = (f - p^\ast) - I_n(f - p^\ast)$, and by the triangle inequality and $\norm{I_n g}_\infty \le \Lambda_n \norm{g}_\infty$,
+$\norm{f - I_n f}_\infty \le \norm{f - p^\ast}_\infty + \Lambda_n\norm{f - p^\ast}_\infty$.
+</Proof>
+
+The implication matters: the interpolant is almost as good as the best polynomial, up to factor $1 + \Lambda_n$. If $\Lambda_n$ grows slowly, interpolation is nearly optimal. If it grows like $2^n$, that factor overwhelms convergence and amplifies any data error by $2^n$, including rounding $u \approx 1.1\times 10^{-16}$ of each $f_j$. How does it grow? Classical theory in Trefethen (2019), chapter 15, gives
+
+$$
+\Lambda_n^{\text{equi}} \sim \frac{2^{n+1}}{e\,n\log n}, \qquad \Lambda_n^{\text{Cheb}} \le \frac{2}{\pi}\log(n + 1) + 1,
+$$
+
+and for any choice of nodes $\Lambda_n$ grows at least like $\tfrac{2}{\pi}\log n$: Chebyshev nodes are within a constant of optimal. The cell checks this and measures noise amplification.
+
+```python run title="Lebesgue constants and noise amplification"
+rng = np.random.default_rng(0)
+runge = lambda x: 1 / (1 + 25 * x**2)
+
+print(" n    Λ_n equi    2^(n+1)/(e n ln n)   Λ_n Cheb   (2/π)ln(n+1)+1   Λ_n aleatorios")
+for n in [10, 20, 30, 40]:
+    le = lebesgue_function(equi_points(n), t).max()
+    lc = lebesgue_function(cheb_points(n), t).max()
+    lr = lebesgue_function(np.sort(rng.uniform(-1, 1, n + 1)), t).max()
+    print(f"{n:2d}   {le:9.3e}      {2**(n + 1) / (np.e * n * np.log(n)):9.3e}        {lc:6.3f}        {2 / np.pi * np.log(n + 1) + 1:6.3f}          {lr:9.3e}")
+
+def interp(x, f, tt):
+    """Segunda forma baricéntrica con pesos generales (en el laboratorio la construirás con calma)."""
+    w = np.array([1.0 / np.prod(xj - np.delete(x, j)) for j, xj in enumerate(x)])
+    D = tt[:, None] - x[None, :]
+    hit = (D == 0)
+    D[hit] = 1.0
+    C = w / D
+    p = (C @ f) / C.sum(axis=1)
+    fila, col = np.nonzero(hit)
+    p[fila] = f[col]
+    return p
+
+eps = 1e-8
+print(f"\nruido uniforme de amplitud {eps:.0e} en los datos de 1/(1 + 25x²):")
+for n in [10, 20, 30, 40]:
+    for nombre, pts in [("equi", equi_points), ("Cheb", cheb_points)]:
+        x = pts(n)
+        p0 = interp(x, runge(x), t)
+        p1 = interp(x, runge(x) + eps * rng.uniform(-1, 1, n + 1), t)
+        print(f"  n = {n:2d} {nombre}:  ‖f - p‖ = {np.abs(runge(t) - p0).max():8.1e}   ‖p_ruido - p‖/ε = {np.abs(p1 - p0).max() / eps:9.2e}")
+
+# la cota se alcanza: delta_j = eps * signo(l_j(t*)) en el punto t* donde lambda es máxima
+n = 20
+x = equi_points(n)
+lam = lebesgue_function(x, t)
+ts = np.array([t[np.argmax(lam)]])
+ell = np.array([interp(x, np.eye(n + 1)[j], ts)[0] for j in range(n + 1)])
+print(f"\nn = 20 equi: Λ_n = {lam.max():.4e};  con el ruido en contra, |p_ruido(t*) - p(t*)|/ε = "
+      f"{abs(interp(x, eps * np.sign(ell), ts)[0]) / eps:.4e}  en t* = {ts[0]:.4f}")
+```
+
+All three claims hold. With equally spaced nodes $\Lambda_n$ multiplies by 368 to 711 every 10 degrees (the formula predicts factor $2^{10} = 1024$ apart from the ratio of $n\log n$) and reaches 86 % of the asymptotic formula at $n = 40$ (factor $\log n$ makes approximation improve slowly). With Chebyshev, $\Lambda_{40} = 3.31$, below bound $3.36$. Uniform random nodes are worse than equally spaced ones ($\Lambda_{10} \approx 9.8\times 10^3$ in this sample): they leave large gaps, often near endpoints, with nothing clustering them where needed.
+
+Noise amplification follows $\Lambda_n$: with equally spaced nodes it rises from $10$ at $n = 10$ to $6.6\times 10^{8}$ at $n = 40$, always below $\Lambda_n$ because random noise is not aligned with the worst case; with Chebyshev it stays between $1.1$ and $1.5$. Adversarial noise $\delta_j = \eps\,\operatorname{signo}(\ell_j(t^\ast))$ gives amplification at $t^\ast = -0.9749$ exactly $\Lambda_{20} = 1.0987\times 10^4$: the bound is attainable. Runge error with exact data tells the same story: it rises from $1.9$ to $10^5$ for equally spaced nodes and falls from $0.13$ to $3.4\times 10^{-4}$ for Chebyshev.
+
+### Chebyshev nodes
+
+<Concept id="m09.chebyshev-nodes">Chebyshev nodes</Concept> are projections onto $[-1, 1]$ of equally spaced points on the unit semicircle. Two families are common:
+
+- **Roots** of $T_{m}(x) = \cos(m \arccos x)$: $x_k = \cos\big((2k + 1)\pi/(2m)\big)$, $k = 0, \dots, m - 1$. They exclude endpoints.
+- **Chebyshev points** (extrema of $T_n$): $x_j = \cos(j\pi/n)$, $j = 0, \dots, n$. They include $\pm 1$, have barycentric weights $(-1)^j\delta_j$, and are used by Chebfun.
+
+Both cluster near endpoints with density proportional to $1/\sqrt{1 - x^2}$, discovered by moving nodes, and both have logarithmic Lebesgue constants. Roots also exactly solve the figure's problem.
+
+<Theorem title="Chebyshev minimax property">
+Among all monic polynomials of degree $m \ge 1$, the smallest infinity norm on $[-1, 1]$ belongs to $2^{1-m}T_m$, with $\norm{2^{1-m}T_m}_\infty = 2^{1-m}$. Consequently the $m$ nodes minimizing $\max_{[-1,1]}\abs{\omega(x)}$ are roots of $T_m$, and the minimum is $2^{1-m}$.
+</Theorem>
+
+<Proof>
+By recurrence $T_{m+1} = 2xT_m - T_{m-1}$, $T_m$ has leading coefficient $2^{m-1}$, so $\tilde T = 2^{1-m}T_m$ is monic. Since $T_m(\cos\theta) = \cos(m\theta)$, $\tilde T$ alternately reaches $\pm 2^{1-m}$ at $m + 1$ points $y_k = \cos(k\pi/m)$, $k = 0, \dots, m$. Suppose monic $q$ of degree $m$ had $\norm{q}_\infty < 2^{1-m}$. Then $r = \tilde T - q$ has degree $\le m - 1$ (terms $x^m$ cancel) and at each $y_k$ has the sign of $\tilde T(y_k)$ because $\abs{q(y_k)} < \abs{\tilde T(y_k)}$. Thus $r$ changes sign $m$ times and has $m$ roots, which with degree $\le m - 1$ forces $r \equiv 0$ and $q = \tilde T$, a contradiction. If $\norm{q}_\infty = 2^{1-m}$, the same argument with non-strict inequalities, counting zeros of $r$ with multiplicity, also gives $m$ zeros and $r \equiv 0$: the optimum is unique. Since $\omega$ is monic of degree $m$, $\max\abs{\omega} \ge 2^{1-m}$, with equality exactly when $\omega = \tilde T$, meaning nodes are roots of $T_m$.
+</Proof>
+
+The proof explains the figure: the optimum **equioscillates**, all humps having equal height. The gain is huge:
+
+```python run title="Nodal polynomial: equally spaced versus Chebyshev"
+for m in [11, 21]:
+    xe = np.linspace(-1, 1, m)
+    xc = np.cos((2 * np.arange(m) + 1) * np.pi / (2 * m))          # raíces de T_m
+    om_e = np.abs(np.prod(t[:, None] - xe[None, :], axis=1))
+    om_c = np.abs(np.prod(t[:, None] - xc[None, :], axis=1))
+    centro = np.abs(t) <= 0.1
+    print(f"{m} nodos: max|ω| equi = {om_e.max():.3e} (extremos/centro = {om_e.max() / om_e[centro].max():.0f});  "
+          f"raíces de T_{m}: {om_c.max():.4e};  2^(1-{m}) = {2.0**(1 - m):.4e}")
+```
+
+With 21 nodes, roots of $T_{21}$ attain exactly $2^{-20} \approx 9.54\times 10^{-7}$, while equally spaced nodes give $2.34\times 10^{-4}$: 245 times more. For equally spaced nodes the end hump is 54411 times the central one. In the error formula this means excellent interpolation in the center and poor at the edges, exactly as in the Runge lab.
+
+### Smoothness determines speed
+
+Chebyshev-node interpolation converges for any minimally regular function, with speed determined by smoothness of $f$. Two central theorems from Trefethen (2019):
+
+- **Functions with $\nu$ derivatives.** If $f, f', \dots, f^{(\nu-1)}$ are absolutely continuous and $f^{(\nu)}$ has finite total variation $V$, degree-$n > \nu$ Chebyshev interpolant error is at most $\dfrac{4V}{\pi\nu(n - \nu)^{\nu}}$: **algebraic** convergence $\bigO(n^{-\nu})$ (Theorem 7.2).
+- **Analytic functions.** If $f$ is analytic inside Bernstein ellipse $E_\rho$, with foci $\pm 1$ and semiaxes summing to $\rho > 1$, and $\abs{f} \le M$ there, error is at most $\dfrac{4M\rho^{-n}}{\rho - 1}$: **geometric** convergence (Theorem 8.2).
+
+For Runge's function, the largest ellipse avoiding poles $\pm i/5$ has minor semiaxis $1/5$, and since Bernstein ellipse semiaxes are $(\rho \pm \rho^{-1})/2$ this gives $\rho = 1/5 + \sqrt{1 + 1/25} = (1 + \sqrt{26})/5 \approx 1.2198$. Each additional degree divides error by about $1.22$. The first lab checks both theorems.
+
+## Lab 1: barycentric Chebyshev interpolation
+
+Implement weights for arbitrary nodes, the closed Chebyshev formula and evaluation in $\bigO(n)$ per point, comparing against the Vandermonde approach.
+
+```python run title="The barycentric formula from scratch"
+from scipy.interpolate import BarycentricInterpolator
+
+def bary_weights(x):
+    """Pesos w_j = 1 / prod_{k != j} (x_j - x_k): O(n²), una sola vez por conjunto de nodos."""
+    x = np.asarray(x, dtype=float)
+    return np.array([1.0 / np.prod(xj - np.delete(x, j)) for j, xj in enumerate(x)])
+
+def cheb_weights(n):
+    """Pesos de los n + 1 puntos de Chebyshev en O(n): (-1)^j, con 1/2 en los extremos."""
+    w = (-1.0) ** np.arange(n + 1)
+    w[0] *= 0.5
+    w[-1] *= 0.5
+    return w
+
+def bary_eval(x, w, f, tt):
+    """Segunda forma baricéntrica: O(n) por punto. En un nodo devuelve el dato."""
+    tt = np.atleast_1d(np.asarray(tt, dtype=float))
+    D = tt[:, None] - x[None, :]
+    hit = (D == 0)
+    D[hit] = 1.0                       # evita 0/0; esas filas se corrigen abajo
+    C = w / D
+    p = (C @ f) / C.sum(axis=1)
+    fila, col = np.nonzero(hit)
+    p[fila] = f[col]
+    return p
+
+f = lambda x: 1 / (1 + 25 * x**2)
+tt = np.linspace(-1, 1, 5001)
+rho = (1 + np.sqrt(26)) / 5
+print("  n    Vandermonde   baricéntrica    rho^-n    residuo de V c = f")
+for n in [20, 40, 60, 80, 100]:
+    x = cheb_points(n)
+    V = np.vander(x, increasing=True)
+    c = np.linalg.solve(V, f(x))
+    err_v = np.abs(np.polynomial.polynomial.polyval(tt, c) - f(tt)).max()
+    err_b = np.abs(bary_eval(x, cheb_weights(n), f(x), tt) - f(tt)).max()
+    print(f"{n:4d}    {err_v:9.2e}     {err_b:9.2e}     {rho**-n:8.2e}    {np.abs(V @ c - f(x)).max():8.2e}")
+
+x = cheb_points(40)
+w_gen, w_cheb = bary_weights(x), cheb_weights(40)
+print("\nn = 40: max |desde cero - scipy| =", np.abs(bary_eval(x, w_cheb, f(x), tt) - BarycentricInterpolator(x, f(x))(tt)).max())
+print("pesos generales / pesos de Chebyshev: entre", (w_gen / w_cheb).min(), "y", (w_gen / w_cheb).max())
+
+with np.errstate(all="ignore"):
+    w_ing = bary_weights(500 + 500 * cheb_points(299))       # 300 nodos en [0, 1000]
+print("300 nodos en [0, 1000]: pesos calculados como 0:", int(np.sum(w_ing == 0)), "de", w_ing.size)
+```
+
+Through $n = 40$ both approaches have the same error because approximation error dominates, closely following $\rho^{-n}$. From $n = 60$ Vandermonde stagnates around $3\times 10^{-3}$ while barycentric error keeps falling to $2.3\times 10^{-9}$ at $n = 100$. The last column is more troubling: the Vandermonde polynomial **does not even pass through the data** (residual $2.8\times 10^{-3}$ at $n = 100$). `np.linalg.solve` is backward stable, so residual is of order $u\,\norm{\mat{V}}\norm{\vb{c}}$, and resulting coefficients $\vb{c}$ are huge and cancel each other.
+
+The scratch implementation matches SciPy to $10^{-15}$. General and Chebyshev-formula weights differ by constant factor $1.374\times 10^{10} = 2^{39}/40$, the common factor $2^{n-1}/n$ of exact Chebyshev-point weights, which cancels in the second form. The last line warns: with 300 nodes on $[0, 1000]$, products $\prod_{k\neq j}(x_j - x_k)$ overflow to `inf` and all 300 weights become zero. Scale is the cause: on an interval of length $L$, those products grow like $(L/4)^n$. Fixing it is part of the coding exercise.
+
+Now convergence for three functions of decreasing smoothness: analytic, once continuously differentiable ($x\abs{x}$, whose second derivative jumps at 0), and discontinuous.
+
+```python run title="Convergence by smoothness"
+import matplotlib.pyplot as plt
+
+funcs = {
+    "1/(1 + 25x²): analítica": lambda x: 1 / (1 + 25 * x**2),
+    "x|x|: una derivada continua": lambda x: x * np.abs(x),
+    "signo(x): un salto": np.sign,
+}
+ns = np.array([10, 20, 40, 80, 160, 320, 640])
+lejos = np.abs(tt) >= 0.1
+for nombre, g in funcs.items():
+    errs, errs_lejos = [], []
+    for n in ns:
+        x = cheb_points(n)
+        e = np.abs(bary_eval(x, cheb_weights(n), g(x), tt) - g(tt))
+        errs.append(e.max())
+        errs_lejos.append(e[lejos].max())
+    errs = np.array(errs)
+    print(f"{nombre:30s}", " ".join(f"{v:.1e}" for v in errs))
+    if "salto" in nombre:
+        print(f"{'   lejos del salto (|x| ≥ 0.1)':30s}", " ".join(f"{v:.1e}" for v in errs_lejos))
+        plt.loglog(ns, errs_lejos, "o-", label="signo(x), solo |x| ≥ 0.1")
+    else:
+        plt.loglog(ns, np.maximum(errs, 1e-17), "o-", label=nombre)
+    if "x|x|" in nombre:
+        print(f"   pendiente log-log: {np.polyfit(np.log(ns), np.log(errs), 1)[0]:.3f}")
+    if "analítica" in nombre:
+        print(f"   error dividido por grado, de n = 20 a 80: {(errs[1] / errs[3]) ** (1 / 60):.4f};  rho = {rho:.4f}")
+plt.xlabel("grado n"); plt.ylabel("error máximo"); plt.legend(); plt.show()
+
+n = 1000
+x = cheb_points(n)
+print(f"\n|x| con grado {n}: error máximo {np.abs(bary_eval(x, cheb_weights(n), np.abs(x), tt) - np.abs(tt)).max():.2e}")
+```
+
+The three regimes are clear in the graph:
+
+- **Analytic:** geometric convergence. Between $n = 20$ and $n = 80$, each extra degree divides error by $1.2195$ versus theoretical $\rho = 1.2198$. At $n = 160$ error is already $1.5\times 10^{-14}$ and then stays at $3\times 10^{-15}$: it does not grow with degree, Higham stability in action.
+- **$x\abs{x}$:** $f$ and $f'$ are absolutely continuous and $f'' = 2\operatorname{signo}(x)$ has bounded variation, so the theorem gives $\bigO(n^{-2})$, and measured slope is $-2.003$.
+- **Jump:** maximum error cannot fall below 1: a polynomial is continuous while the function jumps from $-1$ to $1$, so near the jump it misses by at least 1. Away from the jump it converges, from $0.57$ to $3.8\times 10^{-4}$, but much more slowly than for the analytic function.
+
+The final line interpolates $\abs{x}$ at degree 1000 and obtains error $6\times 10^{-4}$, consistent with $\bigO(1/n)$ predicted by the theorem with $\nu = 1$. Degree 1000 causes no numerical problem; only the corner of $\abs{x}$ limits accuracy.
+
+## Piecewise interpolation
+
+Sometimes nodes are fixed: bond maturities, experimental times or image pixels are usually equally spaced or irregular. The answer is **piecewise** interpolation: a low-degree polynomial in each interval $[x_i, x_{i+1}]$, joined with some smoothness. Error depends on spacing $h = \max_i (x_{i+1} - x_i)$ rather than degree.
+
+### Linear and cubic Hermite
+
+**Piecewise linear interpolation** joins data by line segments. Applying the error formula with $n = 1$ on each interval, and since $\abs{(x - x_i)(x - x_{i+1})} \le h^2/4$,
+
+$$
+\norm{f - s}_\infty \le \frac{h^2}{8}\norm{f''}_\infty.
+$$
+
+It is robust (never outside the data range), local (each datum affects only its two intervals), and only $C^0$: the derivative jumps at each node.
+
+If derivatives $f'(x_i)$ are also known, **cubic Hermite interpolation** uses the unique cubic matching endpoint values and slopes on each interval. It is $C^1$ and the error formula, counting each node twice, gives $f^{(4)}(\xi)(x - x_i)^2(x - x_{i+1})^2/4!$, hence $\norm{f - s}_\infty \le \tfrac{h^4}{384}\norm{f^{(4)}}_\infty$. With $t = (x - x_i)/h$ the cubic is
+
+$$
+s(x) = h_{00}(t)\,y_i + h_{10}(t)\,h\,d_i + h_{01}(t)\,y_{i+1} + h_{11}(t)\,h\,d_{i+1},
+$$
+
+with $h_{00} = (1 + 2t)(1 - t)^2$, $h_{10} = t(1 - t)^2$, $h_{01} = t^2(3 - 2t)$ and $h_{11} = t^2(t - 1)$. Derivatives are rarely known; the question is **where to get them**. Splines choose them for smoothness; PCHIP to preserve shape.
+
+### Cubic splines
+
+<Definition title="Interpolating cubic spline">
+Given $a = x_0 < x_1 < \cdots < x_n = b$ and values $y_i$, an interpolating <Concept id="m09.cubic-splines">cubic spline</Concept> is a function $s \in C^2[a, b]$ that on each $[x_i, x_{i+1}]$ is a polynomial of degree $\le 3$ and satisfies $s(x_i) = y_i$.
+</Definition>
+
+Count conditions: $n$ cubics have $4n$ unknowns; interpolating both ends of each interval gives $2n$ equations, and continuity of $s'$ and $s''$ at the $n - 1$ interior nodes gives $2(n - 1)$ more. **Two** remain, one per endpoint:
+
+- **Natural:** $s''(a) = s''(b) = 0$.
+- **Clamped:** $s'(a)$ and $s'(b)$ given.
+- **Not-a-knot:** $s'''$ continuous at $x_1$ and $x_{n-1}$, so the first two segments are the same cubic and $x_1$ is no longer a true knot (likewise at the other end). Default for SciPy's `CubicSpline` and MATLAB's `spline`.
+- **Periodic:** $s'$ and $s''$ match at both ends.
+
+For computation, convenient unknowns are **moments** $M_i = s''(x_i)$. On each interval $s''$ is linear, so with $h_i = x_{i+1} - x_i$,
+
+$$
+s''(x) = M_i\,\frac{x_{i+1} - x}{h_i} + M_{i+1}\,\frac{x - x_i}{h_i}.
+$$
+
+Integrating twice and imposing $s(x_i) = y_i$ and $s(x_{i+1}) = y_{i+1}$,
+
+$$
+s(x) = \frac{M_i (x_{i+1} - x)^3 + M_{i+1}(x - x_i)^3}{6h_i} + \Big(\frac{y_i}{h_i} - \frac{M_i h_i}{6}\Big)(x_{i+1} - x) + \Big(\frac{y_{i+1}}{h_i} - \frac{M_{i+1}h_i}{6}\Big)(x - x_i).
+$$
+
+This $s$ already interpolates and has continuous $s''$ by construction. $s'$ must still be continuous at each interior node. Differentiating, with $\delta_i = (y_{i+1} - y_i)/h_i$ the data slope,
+
+$$
+s'(x_i^+) = \delta_i - \frac{h_i}{3}M_i - \frac{h_i}{6}M_{i+1}, \qquad s'(x_i^-) = \delta_{i-1} + \frac{h_{i-1}}{6}M_{i-1} + \frac{h_{i-1}}{3}M_i,
+$$
+
+and equating,
+
+$$
+h_{i-1}M_{i-1} + 2(h_{i-1} + h_i)M_i + h_i M_{i+1} = 6(\delta_i - \delta_{i-1}), \qquad i = 1, \dots, n - 1.
+$$
+
+With natural conditions $M_0 = M_n = 0$ this is a **tridiagonal, symmetric, strictly diagonally dominant** system ($2(h_{i-1} + h_i) > h_{i-1} + h_i$), hence positive definite, and lesson 4's <Ref to="m09.banded-tridiagonal-solvers">Thomas algorithm</Ref> solves it stably without pivoting in $\bigO(n)$. The not-a-knot condition at $x_1$ is $(M_1 - M_0)/h_0 = (M_2 - M_1)/h_1$, a three-entry row eliminable to recover a tridiagonal system.
+
+Why this smoothness? The name comes from draftsmen's flexible rulers, wooden strips held by weights at waypoints; I. J. Schoenberg adopted it for these functions in 1946. The strip assumes minimum bending energy, and the natural spline does likewise with its linear approximation, $\int (s'')^2$:
+
+<Theorem title="Minimum curvature (Holladay, 1957)">
+If $s$ is the natural cubic spline interpolating the data and $g \in C^2[a, b]$ any other function interpolating them, then $\int_a^b (s'')^2 \le \int_a^b (g'')^2$.
+</Theorem>
+
+<Proof>
+Let $e = g - s$, vanishing at every node. Then $\int (g'')^2 = \int (s'')^2 + 2\int s''e'' + \int (e'')^2$, and it suffices to show the cross term vanishes. Integrating by parts on each interval, $\int_{x_i}^{x_{i+1}} s''e'' = \big[s''e'\big]_{x_i}^{x_{i+1}} - \int_{x_i}^{x_{i+1}} s'''e'$. Summing over $i$ telescopes boundary terms (because $s''$ and $e'$ are continuous), leaving $s''(b)e'(b) - s''(a)e'(a) = 0$ by natural conditions. On each interval $s'''$ is constant $c_i$, so $\int_{x_i}^{x_{i+1}} s'''e' = c_i\big(e(x_{i+1}) - e(x_i)\big) = 0$. Hence $\int (g'')^2 = \int(s'')^2 + \int (e'')^2 \ge \int (s'')^2$.
+</Proof>
+
+For accuracy, clamped and not-a-knot splines of $f \in C^4$ have error $\bigO(h^4)$ (constant $5/384$ for clamped, Hall and Meyer 1976), Hermite's order without requiring derivatives. Natural splines instead impose $s''(a) = s''(b) = 0$, false for almost any $f$, paying for this at endpoints where convergence is only $\bigO(h^2)$. The lab measures it.
+
+### Spline versus global polynomial
+
+What changes when one datum moves? For methods linear in data (polynomial and splines), response to $y_k \to y_k + 1$ is **cardinal function** $C_k$: the interpolant of data $(0, \dots, 1, \dots, 0)$. For the global polynomial it is $\ell_k$, not small anywhere. For splines, moments of $C_k$ far from $k$ satisfy homogeneous recurrence $M_{i-1} + 4M_i + M_{i+1} = 0$ (equally spaced nodes), whose bounded solution decays geometrically with alternating sign. An exercise computes the factor.
+
+<Figure title="Spline versus global polynomial" interactive caption="Eight vertically draggable data points and four interpolants: degree-7 polynomial, natural spline, not-a-knot spline and PCHIP; gray bands mark extrapolation. Below, on a logarithmic scale, the influence of the last moved datum on each interval. Move a central point: how far does its effect reach for each method? Inspect overshoot readings with monotone, step and peak data. Which method always respects data shape and what does it cost for smooth data?">
+  <SplineVsPolynomial locale="en" client:visible />
+</Figure>
+
+Three conclusions from the figure. Polynomial influence does not decay: moving data at one end changes the other, and step data produce Runge oscillations (nodes are equally spaced). Spline influence decays by roughly a fixed factor per interval: initially the influence of $y_4$ on $[0, 1]$ is $0.012$ for natural versus $1.21$ for polynomial. It is **almost local**, but not local (not-a-knot decays somewhat less near boundaries). PCHIP influence is exactly zero beyond the third interval because $y_k$ enters only slopes $d_{k-1}$, $d_k$ and $d_{k+1}$. Both splines **overshoot**: in the monotone table, segment $[2, 3]$ just before the jump drops almost to 0 although data rise from $0.05$ to $0.1$ (overshoot $0.046$ for natural and $0.047$ for not-a-knot), because continuity of $s''$ forces a “run-up”. Their derivative reaches $-0.11$, and not-a-knot also drops below 0 and rises above 1 at the ends. If these were distribution data both would give negative density, and not-a-knot probabilities outside $[0, 1]$.
+
+### PCHIP: preserving shape
+
+Fritsch and Carlson (1980) addressed monotone data requiring a monotone interpolant. Their answer is piecewise cubic Hermite (therefore only $C^1$), choosing slopes $d_i$ to preserve shape. With $\alpha_i = d_i/\delta_i$ and $\beta_i = d_{i+1}/\delta_i$ on an interval with $\delta_i \neq 0$, they proved the cubic is monotone if $\alpha_i, \beta_i \ge 0$ and pair $(\alpha_i, \beta_i)$ lies in a region containing square $[0, 3]^2$. Their recipe:
+
+1. If $\delta_{i-1}$ and $\delta_i$ have opposite signs or either is 0, datum $i$ is a local extremum (or flat segment): $d_i = 0$.
+2. Otherwise $d_i$ averages the two neighboring slopes, never exceeding three times the smaller. Fritsch and Butland's version (1984), used by `scipy.interpolate.PchipInterpolator`, takes the **weighted harmonic mean**
+$$
+\frac{w_1 + w_2}{d_i} = \frac{w_1}{\delta_{i-1}} + \frac{w_2}{\delta_i}, \qquad w_1 = 2h_i + h_{i-1}, \quad w_2 = h_i + 2h_{i-1}.
+$$
+3. At endpoints, use a three-point formula corrected to avoid the wrong sign or exceeding $3\delta$.
+
+The resulting Piecewise Cubic Hermite Interpolating Polynomial satisfies **the curve lies between $y_i$ and $y_{i+1}$ on each interval**: on monotone intervals by Fritsch and Carlson's theorem, around local extrema because the slope is 0. It never overshoots data. It pays twice: it is only $C^1$, and for smooth data is less accurate than splines ($\bigO(h^3)$ versus $\bigO(h^4)$ in the lab) and flattens extrema. In the smooth-data figure PCHIP visibly flattens peaks. It suits tabulated distribution functions, discount curves, concentration profiles and quantities that must not oscillate; <Ref to="m19.neural-spline-flow">neural spline flows</Ref> use the same idea, splines monotone by construction, for invertibility.
+
+## Lab 2: splines from scratch and a yield curve
+
+First, the natural spline with Thomas's algorithm versus `CubicSpline`, and convergence of the four piecewise methods on $f(x) = e^x$ over $[0, 1]$.
+
+```python run title="Natural cubic spline from scratch"
+from scipy.interpolate import CubicSpline, PchipInterpolator
+
+def thomas(a, b, c, d):
+    """Sistema tridiagonal (lección 4): a subdiagonal (n-1), b diagonal (n), c superdiagonal (n-1)."""
+    n = len(b)
+    cp, dp = np.zeros(n), np.zeros(n)
+    cp[0], dp[0] = (c[0] / b[0] if n > 1 else 0.0), d[0] / b[0]
+    for i in range(1, n):
+        piv = b[i] - a[i - 1] * cp[i - 1]
+        cp[i] = c[i] / piv if i < n - 1 else 0.0
+        dp[i] = (d[i] - a[i - 1] * dp[i - 1]) / piv
+    x = np.zeros(n)
+    x[-1] = dp[-1]
+    for i in range(n - 2, -1, -1):
+        x[i] = dp[i] - cp[i] * x[i + 1]
+    return x
+
+def natural_spline(x, y):
+    """Momentos M_i = s''(x_i) del spline natural: M_0 = M_n = 0 y el sistema tridiagonal interior."""
+    h = np.diff(x)
+    delta = np.diff(y) / h
+    M = np.zeros(len(x))
+    M[1:-1] = thomas(h[1:-1], 2 * (h[:-1] + h[1:]), h[1:-1], 6 * np.diff(delta))
+    return M
+
+def spline_eval(x, y, M, t):
+    i = np.clip(np.searchsorted(x, t, side="right") - 1, 0, len(x) - 2)
+    h = x[i + 1] - x[i]
+    a, b = x[i + 1] - t, t - x[i]
+    return (M[i] * a**3 + M[i + 1] * b**3) / (6 * h) + (y[i] / h - M[i] * h / 6) * a + (y[i + 1] / h - M[i + 1] * h / 6) * b
+
+rng = np.random.default_rng(1)
+x = np.sort(np.r_[0.0, rng.uniform(0, 10, 18), 10.0])        # nodos no equiespaciados
+y = np.sin(x) + 0.1 * x
+t10 = np.linspace(0, 10, 3001)
+print(f"max |desde cero - CubicSpline(natural)| = {np.abs(spline_eval(x, y, natural_spline(x, y), t10) - CubicSpline(x, y, bc_type='natural')(t10)).max():.1e}")
+
+f = np.exp
+t01 = np.linspace(0, 1, 20001)
+print("\n  N      lineal     natural   not-a-knot     PCHIP")
+prev = None
+for N in [10, 20, 40, 80, 160]:
+    x = np.linspace(0, 1, N + 1)
+    e = [np.abs(np.interp(t01, x, f(x)) - f(t01)).max(),
+         np.abs(spline_eval(x, f(x), natural_spline(x, f(x)), t01) - f(t01)).max(),
+         np.abs(CubicSpline(x, f(x))(t01) - f(t01)).max(),
+         np.abs(PchipInterpolator(x, f(x))(t01) - f(t01)).max()]
+    print(f"{N:4d}   " + "   ".join(f"{v:9.2e}" for v in e))
+    if prev is not None:
+        print("       orden " + "   ".join(f"{np.log2(p / q):9.2f}" for p, q in zip(prev, e)))
+    prev = e
+
+x = np.linspace(0, 1, 41)
+err = np.abs(spline_eval(x, f(x), natural_spline(x, f(x)), t01) - f(t01))
+centro = (t01 > 0.25) & (t01 < 0.75)
+print(f"\nnatural, N = 40: error en [0.25, 0.75] = {err[centro].max():.1e};  error máximo (junto a los extremos) = {err.max():.1e}")
+```
+
+The scratch spline matches `CubicSpline(bc_type="natural")` to $9\times 10^{-16}$ on irregular nodes. Measured orders match theory: 2 for linear, 4 for not-a-knot and 3 for PCHIP. Natural remains order 2; the last line explains why: at $[0.25, 0.75]$ its error is $2.1\times 10^{-9}$, on par with not-a-knot, but near endpoints reaches $8.3\times 10^{-5}$. This boundary layer comes from imposing $s''(0) = s''(1) = 0$ on a function with $f'' = e^x$.
+
+Now the yield curve. Data are U.S. Treasury yields for December 2, 2021, published at [home.treasury.gov](https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve&field_tdr_date_value=2021), maturities 1 month to 30 years. They are *par* yields, not zero-coupon rates; to focus on interpolation we treat them as continuously compounded zero rates $r(t)$, a simplification (conversion is bootstrapping the <Ref to="m28.discount-factors-zero-curve">zero-coupon curve</Ref>). Discount factor is $P(t) = e^{-r(t)t}$ and instantaneous forward $f(t) = -\tfrac{\dd}{\dd t}\log P(t) = r(t) + t\,r'(t)$. A negative forward means paying to lend between $t$ and $t + \dd t$; nothing like that occurred that day: all rates were positive and the average 20-to-30-year forward, ratio $(30\,r_{30} - 20\,r_{20})/10$, was too.
+
+```python run title="Implied forwards from a real yield curve"
+# Curva del Tesoro de EE. UU., 2 de diciembre de 2021 (rendimientos en %), home.treasury.gov
+plazos = np.array([1/12, 2/12, 3/12, 6/12, 1, 2, 3, 5, 7, 10, 20, 30])
+tipos = np.array([0.05, 0.05, 0.05, 0.09, 0.27, 0.63, 0.90, 1.21, 1.38, 1.44, 1.87, 1.76]) / 100
+T = np.linspace(plazos[0], 30, 6001)
+
+metodos = {
+    "spline natural sobre r(t)": CubicSpline(plazos, tipos, bc_type="natural"),
+    "spline not-a-knot sobre r(t)": CubicSpline(plazos, tipos),
+    "PCHIP sobre r(t)": PchipInterpolator(plazos, tipos),
+}
+print("forward instantáneo f(t) = r(t) + t r'(t)")
+for nombre, s in metodos.items():
+    fwd = s(T) + T * s(T, 1)
+    k = np.argmin(fwd)
+    plt.plot(T, 100 * fwd, label=nombre)
+    print(f"  {nombre:30s} mínimo {100 * fwd[k]:7.3f} % en t = {T[k]:5.2f};  f(30) = {100 * fwd[-1]:7.3f} %")
+
+# lineal en t r(t) = -log P(t): forward constante en cada tramo, el cociente de la tabla
+fwd_tramos = np.diff(plazos * tipos) / np.diff(plazos)
+print(f"  lineal en -log P(t), por tramos: mínimo {100 * fwd_tramos.min():.3f} %;  de 20 a 30 años {100 * fwd_tramos[-1]:.3f} %")
+plt.step(plazos, 100 * np.r_[fwd_tramos, fwd_tramos[-1]], where="post", color="gray", label="lineal en -log P (por tramos)")
+plt.axhline(0, color="black", lw=0.8)
+plt.xlabel("plazo t (años)"); plt.ylabel("forward instantáneo (%)"); plt.legend(); plt.show()
+```
+
+All three interpolants pass through the same twelve points and are barely distinguishable when plotting $r(t)$. Their forwards differ. The key datum is the 20-year yield (1.87 %) exceeds the 30-year yield (1.76 %). Not-a-knot joins segments $[10, 20]$ and $[20, 30]$ into one cubic, arriving at 30 years with such a negative slope that instantaneous forward is $-1.104\,\%$ while the 20-to-30-year average is $+1.540\,\%$. Natural gives $0.846\,\%$ at 30 years and PCHIP $0.770\,\%$; both stay positive throughout, with minima $0.048\,\%$ and $0.050\,\%$ at short maturities. Linear interpolation of $-\log P$ gives piecewise-constant forwards, positive whenever $t\,r(t)$ grows, but jumping at each node.
+
+The lesson is that a forward is a **derivative**, and differentiation amplifies differences between interpolants invisible in their values. Curve construction therefore uses methods designed for positive, reasonable forwards, such as Hagan and West's *monotone convex* (2006), rather than a library's default spline, and extrapolates beyond the last maturity using an explicit rule.
+
+## Grid interpolation: bilinear
+
+Many tables have two or more inputs: a volatility surface by strike and maturity, an image by row and column, a thermodynamic table by pressure and temperature. On a grid $x_0 < \cdots < x_m$ by $y_0 < \cdots < y_n$ the simplest interpolation uses a **tensor product**: linearly in $x$ along two rows, then linearly in $y$ between results (order does not matter). In cell $[x_i, x_{i+1}]\times[y_j, y_{j+1}]$ with local coordinates $s, t \in [0, 1]$,
+
+$$
+p(s, t) = (1 - s)(1 - t)\,f_{00} + s(1 - t)\,f_{10} + (1 - s)\,t\,f_{01} + s\,t\,f_{11}.
+$$
+
+This is <Concept id="m09.bilinear-interpolation">bilinear interpolation</Concept>. Each weight is the area of the rectangle **opposite** its corner; all four are nonnegative and sum to 1, so the result is a weighted average, never outside the corner range. Expanding gives $p = a + bs + ct + d\,st$ with $d = f_{00} - f_{10} - f_{01} + f_{11}$: linear along either axis but **not linear** overall. Along diagonal $s = t$ it is a parabola, and contours are hyperbolas.
+
+<Figure title="The bilinear cell" interactive caption="Drag $P$ across the cell. Each corner's weight is the area of the opposite rectangle, shown in its color. The background shows interpolant contours. At the center of the dashed diagonal, compare the bilinear value with the average of its endpoints. What must the four values satisfy for contours to be straight lines?">
+  <BilinearCell locale="en" client:visible />
+</Figure>
+
+Error is $\bigO(h^2)$, as for one-variable linear interpolation; the interpolant is continuous but not differentiable across cell boundaries. This underlies bilinear image resizing, `torch.nn.functional.interpolate(mode="bilinear")` and `grid_sample`, and feature sampling in <Ref to="m16.roi-align">RoIAlign</Ref>. In $d$ dimensions multilinear interpolation combines $2^d$ cell vertices: cheap in 2 or 3 dimensions, infeasible in 20, an aspect of the curse of dimensionality. Bicubic interpolation uses a grid of $4\times 4$ neighbors and gains an order of smoothness.
+
+```python run title="Bilinear and cubic on a grid"
+from scipy.interpolate import RegularGridInterpolator
+
+pts = np.random.default_rng(2).uniform([0, -1], [2, 1], size=(1000, 2))
+gx, gy = np.linspace(0, 2, 5), np.linspace(-1, 1, 9)
+X, Y = np.meshgrid(gx, gy, indexing="ij")
+g = lambda x, y: 1 + 2 * x - 3 * y + 0.5 * x * y
+print("bilineal sobre a + bx + cy + dxy, error máximo:",
+      np.abs(RegularGridInterpolator((gx, gy), g(X, Y))(pts) - g(pts[:, 0], pts[:, 1])).max())
+
+h2 = lambda x, y: np.sin(3 * x) * np.cos(2 * y)
+print("\n celdas      lineal    cúbica (por defecto)   cúbica (rtol = 1e-12)")
+for k in [8, 16, 32, 64]:
+    gx, gy = np.linspace(0, 2, k + 1), np.linspace(-1, 1, k + 1)
+    X, Y = np.meshgrid(gx, gy, indexing="ij")
+    exacto = h2(pts[:, 0], pts[:, 1])
+    e_lin = np.abs(RegularGridInterpolator((gx, gy), h2(X, Y))(pts) - exacto).max()
+    e_cub = np.abs(RegularGridInterpolator((gx, gy), h2(X, Y), method="cubic")(pts) - exacto).max()
+    e_cub2 = np.abs(RegularGridInterpolator((gx, gy), h2(X, Y), method="cubic", solver_args={"rtol": 1e-12})(pts) - exacto).max()
+    print(f"{k:3d} x {k:<3d}   {e_lin:9.2e}      {e_cub:9.2e}             {e_cub2:9.2e}")
+```
+
+Bilinear exactly reproduces $a + bx + cy + dxy$ (error $2\times 10^{-15}$), and for a smooth function error falls by about 4 whenever resolution doubles: order 2. Cubic gains two orders, but the table hides a trap: with 64 cells per side and default settings its error ($1.77\times 10^{-5}$) is worse than at 32. For `method="cubic"`, `RegularGridInterpolator` solves coefficients iteratively, and default tolerance eventually dominates error; requesting `solver_args={"rtol": 1e-12}` reduces error to $7.1\times 10^{-7}$ and restores order 4. If a convergence table flattens, check tolerances first.
+
+## The professional version
+
+| Need | Tool | Notes |
+|---|---|---|
+| Polynomial at chosen nodes | `BarycentricInterpolator(x, y)` | second barycentric form; use Chebyshev nodes |
+| Approximate a function to machine precision | Chebfun (MATLAB), `numpy.polynomial.Chebyshev.interpolate` | Chebyshev interpolation; Chebfun chooses degree adaptively, NumPy uses the requested degree |
+| Smooth curve through fixed data | `CubicSpline(x, y, bc_type=...)` | `'not-a-knot'` default; `'natural'`, `'clamped'`, `'periodic'` |
+| Data that must not oscillate | `PchipInterpolator(x, y)` | piecewise monotone, $C^1$; `Akima1DInterpolator` is a local alternative without monotonicity guarantee |
+| Splines of any degree | `make_interp_spline(x, y, k)` | B-spline basis (de Boor) |
+| Fast 1D linear | `np.interp(t, x, y)` | returns endpoint value outside range, no extrapolation |
+| $d$-dimensional grids | `RegularGridInterpolator(puntos, valores, method=...)` | `'linear'`, `'nearest'`, `'cubic'`, `'pchip'`... |
+| Scattered data | `griddata`, `RBFInterpolator` | triangulation or radial functions |
+
+Two SciPy documentation details matter. `interp1d` is marked a **legacy API**: it will not receive improvements and the classes above are recommended. Most classes **extrapolate by default** (`extrapolate=True`), extending the last segment's polynomial, while `interp1d` raises an out-of-range error unless `fill_value="extrapolate"` is requested and `np.interp` retains the endpoint value. Three functions with the same purpose and three different out-of-data behaviors:
+
+```python run title="Outside the data range"
+from scipy.interpolate import interp1d
+
+x = np.linspace(0, 10, 11)
+y = np.sin(x)
+ts = [11.0, 12.0, 15.0]
+print("t              ", "  ".join(f"{v:8.2f}" for v in ts))
+print("sin(t)         ", "  ".join(f"{v:8.3f}" for v in np.sin(ts)))
+print("CubicSpline    ", "  ".join(f"{v:8.3f}" for v in CubicSpline(x, y)(ts)))
+print("Pchip          ", "  ".join(f"{v:8.3f}" for v in PchipInterpolator(x, y)(ts)))
+print("np.interp      ", "  ".join(f"{v:8.3f}" for v in np.interp(ts, x, y)))
+try:
+    interp1d(x, y, kind="cubic")(11.0)
+except ValueError as err:
+    print("interp1d cúbico:", err)
+```
+
+Inside the range the three methods resemble one another; outside, 5 units beyond the last datum, `CubicSpline` returns $13.97$ for a function bounded by 1, PCHIP returns $-3.99$, `np.interp` repeats the last value and `interp1d` refuses. None knows what lies beyond the data.
+
+## Common mistakes
+
+<Warning title="High-degree polynomial interpolation at equally spaced nodes">
+The Lebesgue constant grows like $2^n$: with 41 equally spaced nodes, data error $10^{-8}$ can become 47 in the worst case ($\Lambda_{40}\,\eps$), and the Lebesgue-constant cell already produced $6.6$ from random noise of that size. Even functions as smooth as Runge's diverge. Degree is not the issue: with Chebyshev nodes degree 1000 works. If nodes are fixed and equally spaced, use piecewise interpolation (splines, PCHIP) or a least-squares fit of degree much lower than the data count.
+</Warning>
+
+<Warning title="Solving the Vandermonde system in the monomial basis">
+`np.polyfit(x, y, len(x) - 1)` or `np.linalg.solve(np.vander(x), y)` uses a matrix with exponentially growing condition number even at Chebyshev nodes: with 101 Chebyshev points, the Runge interpolant from a Vandermonde solve has error $2.6\times 10^{-3}$ where barycentric gives $2.3\times 10^{-9}$, and does not even pass through the data. Use barycentric evaluation, or the Chebyshev basis when coefficients are needed.
+</Warning>
+
+<Warning title="Extrapolating with a spline or polynomial">
+Outside the data interval, a degree-$n$ polynomial grows like $\abs{x}^n$ and a spline extends its final cubic, which knows nothing about what lies beyond: in the previous cell, $\sin$ spline gives $14$ at $t = 15$. Interpolation does not model the phenomenon. If extrapolation is needed (a yield curve beyond 30 years, a trajectory beyond the last point), explicitly choose the rule, such as constant forward, instead of letting a library default decide.
+</Warning>
+
+<Warning title="Using interp1d without checking options">
+`interp1d` is SciPy's legacy API; its `kind="cubic"` is a not-a-knot spline (not PCHIP or Akima), and outside the range it raises `ValueError` unless `bounds_error=False` is requested (then it fills with `NaN`) or `fill_value="extrapolate"`. For new code use `CubicSpline`, `PchipInterpolator` or `make_interp_spline`, whose names describe their behavior, and set `extrapolate` deliberately.
+</Warning>
+
+## Connections and further reading
+
+- **The next lesson**, <Ref to="m09-l10">function approximation</Ref>, turns the Chebyshev interpolant into a <Ref to="m09.chebyshev-series">Chebyshev series</Ref> computable by FFT, and studies best minimax approximation from the Lebesgue inequality. <Ref to="m09-l11">Quadrature</Ref> integrates interpolants: Newton–Cotes integrates equally spaced ones (inheriting their problems), Clenshaw–Curtis Chebyshev ones.
+- **Finance.** Yield curves and volatility surfaces interpolate under no-arbitrage constraints (positive forwards, option prices convex in strike); Hagan and West (2006) compare common yield-curve methods.
+- **Robotics.** Joint trajectories use cubic or quintic splines for continuous velocity and acceleration.
+- **Vision.** Image resizing, region alignment (<Ref to="m16.roi-align">RoIAlign</Ref>) and adapting ViT position embeddings to another resolution (<Ref to="m16.vit-position-interpolation">position interpolation</Ref>) use bilinear or bicubic interpolation.
+- **Machine learning.** Noiseless <Ref to="m14.gaussian-process">Gaussian process</Ref> regression interpolates with a kernel rather than polynomials, and overparameterized models' interpolation regime (<Ref to="m13.benign-overfitting">benign overfitting</Ref>) poses another version of when exactly fitting data is appropriate.
+- **Reading.** Berrut and Trefethen (2004) on barycentric interpolation; Trefethen, *Approximation Theory and Approximation Practice* (2019), chapters 5–15, for theory with code; de Boor (2001) on splines; Fritsch and Carlson (1980) on PCHIP.
+
+## Exercises
+
+<ProofExercise id="error-interpolacion-rolle" title="The error formula via Rolle's theorem" difficulty={2} statement="Let $f \in C^{n+1}[a, b]$, distinct $x_0, \dots, x_n \in [a, b]$, interpolant $p \in \mathcal{P}_n$ and $\omega(t) = \prod_{k=0}^{n}(t - x_k)$. For every $x \in [a, b]$ there exists $\xi$ in the smallest interval $J$ containing $x$ and the nodes such that $f(x) - p(x) = f^{(n+1)}(\xi)\,\omega(x)/(n + 1)!$." setup="If $x$ is a node, both sides are 0 and any $\xi$ works. Assume $x$ is not a node, so $\omega(x) \neq 0$." steps={[
+  { prompt: "What auxiliary function do you construct?", options: [String.raw`$g(t) = f(t) - p(t) - K\,\omega(t)$, with constant $K$ chosen so $g(x) = 0$, namely $K = (f(x) - p(x))/\omega(x)$.`, String.raw`$g(t) = f(t) - p(t)$, already zero at the $n + 1$ nodes.`, String.raw`The degree-$n$ Taylor polynomial of $f$ at $x_0$, comparing its remainder with $f - p$.`], answer: 0, optionNotes: [String.raw`Correct. Term $K\omega$ preserves zeros at nodes (where $\omega = 0$) and adds one at $x$. This is possible since $\omega(x) \neq 0$.`, String.raw`With $n + 1$ zeros, Rolle reaches a zero of $g^{(n)}$, and $g^{(n)} = f^{(n)} - p^{(n)}$ with unknown constant $p^{(n)}$: it does not relate $f(x) - p(x)$ to anything. One more zero tying in $x$ is needed.`, String.raw`$p$ is not a Taylor polynomial: it matches $f$ at $n + 1$ distinct points, not $n + 1$ derivatives at one point. Taylor's remainder says nothing about $f - p$.`] },
+  { prompt: String.raw`How many distinct zeros does $g$ have in $J$?`, options: [String.raw`At least $n + 2$: the $n + 1$ nodes and point $x$.`, String.raw`Exactly $n + 1$, the nodes, because $g(x) = 0$ is an imposed condition rather than a zero.`, String.raw`At least $2n + 2$, because $f - p$ and $\omega$ vanish at nodes.`], answer: 0, optionNotes: [String.raw`Correct, and they are distinct because $x$ is not a node.`, String.raw`Imposing $g(x) = 0$ creates another zero: $x$ is a zero of $g$ like any other.`, "Two functions vanishing at the same point give one zero of their difference, not two."] },
+  { prompt: String.raw`What does repeated Rolle give?`, options: [String.raw`Between consecutive zeros of $g$ is a zero of $g'$: $g'$ has at least $n + 1$ distinct zeros in $J$, $g''$ at least $n$, ..., and $g^{(n+1)}$ at least one, $\xi \in J$. We need $g \in C^{n+1}$, true because $f$ is.`, String.raw`$g^{(n+1)}$ has at least $n + 2$ zeros, one per zero of $g$.`, String.raw`$g'$ has a zero between $x$ and the nearest node, and that suffices.`], answer: 0, optionNotes: [String.raw`Correct. Each differentiation loses at most one zero: $n + 2$ zeros of $g$ leave $n + 2 - k$ of $g^{(k)}$, and with $k = n + 1$ one remains.`, String.raw`The reverse: each application of Rolle guarantees one fewer zero. After $n + 1$ derivatives only one is guaranteed.`, String.raw`One zero of $g'$ is insufficient: $g' = f' - p' - K\omega'$ still contains unknown $p'$ and $\omega'$. Reach the derivative where $p$ disappears.`] },
+  { prompt: String.raw`What is $g^{(n+1)}(t)$?`, options: [String.raw`$f^{(n+1)}(t) - K\,(n + 1)!$, because $p$ has degree $\le n$ and $\omega$ is monic of degree $n + 1$.`, String.raw`$f^{(n+1)}(t) - K\,n!$, because $\omega$ has degree $n$.`, String.raw`$f^{(n+1)}(t) - p^{(n+1)}(t)$, because $\omega^{(n+1)} = 0$.`], answer: 0, optionNotes: [String.raw`Correct. Setting it to 0 at $\xi$ gives $K = f^{(n+1)}(\xi)/(n + 1)!$, and $g(x) = 0$ gives the formula.`, String.raw`$\omega$ has $n + 1$ factors $(t - x_k)$, $k = 0, \dots, n$: degree $n + 1$ and $(n + 1)$st derivative $(n + 1)!$.`, String.raw`The reverse: $p^{(n+1)}$ vanishes because $p$ has degree $\le n$; the derivative of $\omega$ is constant $(n + 1)!$.`] }
+]} conclusion="Therefore $f(x) - p(x) = K\omega(x) = \dfrac{f^{(n+1)}(\xi)}{(n + 1)!}\,\omega(x)$ with $\xi \in J$. The same proof counting nodes with multiplicity gives Hermite interpolation error." />
+
+<NumericExercise id="omega-chebyshev-10" title="The Chebyshev nodal polynomial" difficulty={1} question="Choose the 10 roots of $T_{10}$ as nodes on $[-1, 1]$. What is $\max_{x \in [-1,1]} \abs{\omega(x)} = \max \prod_{k=1}^{10}\abs{x - x_k}$?" answer={0.001953125} rtol={1e-3} hints={[String.raw`$\omega$ is monic and has the same roots as $T_{10}$.`, String.raw`What is the leading coefficient of $T_m$ and what is $\max\abs{T_m}$ on $[-1, 1]$?`]} solution="$\omega$ is monic of degree 10 with roots of $T_{10}$, so $\omega = T_{10}/2^{9}$, since the leading coefficient of $T_m$ is $2^{m-1}$. As $\abs{T_{10}} \le 1$ with equality at $\cos(k\pi/10)$, the maximum is $2^{-9} = 0.001953125$. With 10 equally spaced nodes it would be $0.0126$, over six times larger, and the advantage grows exponentially with node count." commonMistakes={{ "0.0009765625": String.raw`That is $2^{-10}$. With $m$ nodes, $\omega$ has degree $m$ and is $T_m/2^{m-1}$: its maximum is $2^{1-m} = 2^{-9}$.`, "0.00390625": "That is $2^{-8}$: you used $2^{2-m}$. The leading coefficient of $T_{10}$ is $2^9$.", "1": String.raw`That is the maximum of $\abs{T_{10}}$, but $\omega$ is monic: divide by leading coefficient $2^9$.`, "0.0126": "That is the maximum with 10 equally spaced nodes, not roots of $T_{10}$." }} />
+
+<CodeExercise id="baricentrica-robusta" title="Robust barycentric interpolation" difficulty={3} prompt="Implement `barycentric_weights(x)` and `barycentric_eval(x, w, f, t)`. Weights may have any common factor but must be finite and nonzero even for 300 nodes on $[0, 1000]$, where the naive product exceeds float64 range. `barycentric_eval` uses the second form, accepts scalar `t` (returning a scalar) or an array, returns exactly `f[j]` when `t` equals a node, and must not divide by zero or produce `nan`. The starter code is the naive version: it passes some tests but not all." starter={`import numpy as np
+
+def barycentric_weights(x):
+    """Pesos baricéntricos w_j = 1 / prod_{k != j} (x_j - x_k), salvo un factor común."""
+    x = np.asarray(x, dtype=float)
+    return np.array([1.0 / np.prod(xj - np.delete(x, j)) for j, xj in enumerate(x)])
+
+def barycentric_eval(x, w, f, t):
+    """Interpolante en t (escalar o array) por la segunda forma baricéntrica."""
+    x, w, f = (np.asarray(v, dtype=float) for v in (x, w, f))
+    t = np.atleast_1d(np.asarray(t, dtype=float))
+    C = w / (t[:, None] - x[None, :])
+    return (C @ f) / C.sum(axis=1)`} tests={`import numpy as np
+from scipy.interpolate import BarycentricInterpolator
+
+def test_pesos_pequenos():
+    "Pesos de los nodos 0, 1, 3, salvo un factor común"
+    w = np.asarray(barycentric_weights([0.0, 1.0, 3.0]), dtype=float)
+    r = w / np.array([1 / 3, -1 / 2, 1 / 6])
+    assert np.all(np.isfinite(r)), f"pesos no finitos: {w}"
+    assert np.ptp(r) <= 1e-12 * np.abs(r).max(), f"los pesos {w} no son proporcionales a [1/3, -1/2, 1/6]"
+
+def test_nodos_exactos():
+    "En los nodos devuelve los datos exactamente, sin divisiones por cero"
+    rng = np.random.default_rng(3)
+    x = np.sort(rng.uniform(-1, 2, 12))
+    f = rng.normal(size=12)
+    w = barycentric_weights(x)
+    with np.errstate(divide="raise", invalid="raise"):
+        p = np.asarray(barycentric_eval(x, w, f, x))
+        assert np.array_equal(p, f), "en los nodos debe devolver f exactamente"
+        mezcla = np.asarray(barycentric_eval(x, w, f, np.array([x[3], 0.5 * (x[3] + x[4]), x[7]])))
+        assert mezcla[0] == f[3] and mezcla[2] == f[7] and np.isfinite(mezcla[1]), f"mezcla de nodos y no nodos: {mezcla}"
+
+def test_escalar():
+    "Con t escalar devuelve un escalar"
+    x = np.linspace(-1, 1, 7)
+    f = np.cos(3 * x)
+    w = barycentric_weights(x)
+    v = barycentric_eval(x, w, f, 0.3)
+    assert np.ndim(v) == 0, f"con t escalar debe devolver un escalar, no forma {np.shape(v)}"
+    assert abs(float(v) - BarycentricInterpolator(x, f)(0.3)) < 1e-12
+    v2 = barycentric_eval(x, w, f, x[2])
+    assert np.ndim(v2) == 0 and float(v2) == f[2], "en un nodo, con t escalar, debe devolver el dato"
+
+def test_cerca_de_un_nodo():
+    "Estable a 1e-14 de un nodo"
+    x = np.linspace(0, 1, 9)
+    f = np.exp(x)
+    w = barycentric_weights(x)
+    v = float(np.squeeze(barycentric_eval(x, w, f, x[4] + 1e-14)))
+    assert abs(v - f[4]) < 1e-10, f"a 1e-14 del nodo, {v} frente a {f[4]}"
+
+def test_frente_a_scipy():
+    "Coincide con BarycentricInterpolator en nodos arbitrarios"
+    rng = np.random.default_rng(7)
+    x = np.sort(rng.uniform(-2, 5, 15))
+    f = np.cos(x)
+    t = rng.uniform(-2, 5, 300)
+    p = np.asarray(barycentric_eval(x, barycentric_weights(x), f, t))
+    ref = BarycentricInterpolator(x, f)(t)
+    assert np.allclose(p, ref, rtol=1e-8, atol=1e-8 * np.abs(ref).max()), f"diferencia máxima {np.abs(p - ref).max():.2e}"
+
+def test_intervalo_grande():
+    "300 nodos de Chebyshev en [0, 1000] sin desbordamiento"
+    x = 500 + 500 * np.cos(np.pi * np.arange(300) / 299)
+    w = np.asarray(barycentric_weights(x), dtype=float)
+    assert np.all(np.isfinite(w)) and np.all(w != 0), "los pesos deben ser finitos y no nulos"
+    t = np.linspace(0, 1000, 777)
+    err = np.abs(np.asarray(barycentric_eval(x, w, np.sin(x / 100), t)) - np.sin(t / 100)).max()
+    assert err < 1e-9, f"error máximo {err:.2e} interpolando sin(x/100)"
+`} solution={`import numpy as np
+
+def barycentric_weights(x):
+    """Pesos con logaritmos: w_j = signo_j * exp(-(L_j - min L)), con L_j = sum_k log|x_j - x_k|."""
+    x = np.asarray(x, dtype=float)
+    n = len(x)
+    L = np.empty(n)
+    s = np.empty(n)
+    for j in range(n):
+        d = x[j] - np.delete(x, j)
+        L[j] = np.log(np.abs(d)).sum()
+        s[j] = np.prod(np.sign(d))
+    return s * np.exp(-(L - L.min()))
+
+def barycentric_eval(x, w, f, t):
+    x, w, f = (np.asarray(v, dtype=float) for v in (x, w, f))
+    escalar = np.ndim(t) == 0
+    t = np.atleast_1d(np.asarray(t, dtype=float))
+    D = t[:, None] - x[None, :]
+    exacto = D == 0
+    D[exacto] = 1.0
+    C = w / D
+    p = (C @ f) / C.sum(axis=1)
+    fila, col = np.nonzero(exacto)
+    p[fila] = f[col]
+    return float(p[0]) if escalar else p`} hints={[String.raw`Only ratios of weights matter. If the product exceeds range, sum logarithms and subtract the minimum before exponentiating, or multiply each difference by $4/(b - a)$.`, "For exact nodes: locate positions with $t = x_j$, replace those differences with any nonzero number before division, then correct those rows with the datum."]} />
+
+<Quiz id="polyfit-grado-20" title="Why not degree-20 polyfit?" difficulty={2} question="You have 21 equally spaced measurements of a smooth quantity on $[-1, 1]$ and someone proposes interpolation with `np.polyfit(x, y, 20)`. What reasons argue against it? Select all correct answers." options={[String.raw`With 21 equally spaced nodes the Lebesgue constant is order $10^4$: measurement or rounding errors may be amplified by that factor, and functions with complex singularities near $[-1, 1]$ diverge (Runge).`, String.raw`It uses the monomial basis, whose Vandermonde matrix on these nodes has condition number near $10^9$, much worse if $x$ is not centered and scaled.`, "`polyfit` uses least squares and never passes exactly through points.", String.raw`A degree-20 polynomial cannot approximate a smooth function well on $[-1, 1]$.`, String.raw`Quadruple precision alone would ensure a good result.`]} answer={[0, 1]} optionNotes={[String.raw`True: the first Lebesgue-constant cell gives $\Lambda_{20} \approx 1.1\times 10^4$ for equally spaced nodes versus $2.87$ for Chebyshev.`, String.raw`True: a basis defect independent of the previous issue; the Vandermonde table gives $\kappa(\mat{V}) \approx 8\times 10^8$ for $n = 20$ equally spaced nodes.`, String.raw`When degree equals data count minus one, least squares is square and its solution interpolates up to rounding. That is not the reason.`, String.raw`False: with 21 Chebyshev nodes, the degree-20 Runge interpolant already has error $1.8\times 10^{-2}$, and for an entire function nearly machine precision. Nodes, not degree, are the issue.`, String.raw`Higher precision addresses conditioning of $\mat{V}$ but not the exact interpolant: with equally spaced Runge data the exact polynomial already oscillates, and measurement-noise amplification is independent of arithmetic.`]} explanation="Two independent issues: the problem (equally spaced nodes make it ill-conditioned, $\Lambda_n \sim 2^n$) and the algorithm (monomial basis). Barycentric form fixes the second; changing nodes or using a piecewise method fixes the first." />
+
+<Quiz id="cdf-monotona" title="Interpolating a distribution function" difficulty={2} question="A distribution function $F$ is tabulated at 15 unequally spaced points, strictly increasing in the data. You need intermediate values and a continuous nonnegative density $F'$ throughout. Which method guarantees this for any such data?" options={["Not-a-knot cubic spline.", "Natural cubic spline minimizing curvature.", "Piecewise linear interpolation.", "PCHIP.", "Degree-14 polynomial evaluated by the barycentric formula."]} answer={3} optionNotes={["Continuity of $s''$ forces spline overshoot near abrupt slope changes; in the monotone figure its derivative becomes negative before the jump and near the ends drops below 0 and rises above 1.", String.raw`Minimizing $\int (s'')^2$ does not prevent overshoot: in the figure's monotone data the natural spline stops increasing before the jump and derivative reaches $-0.11$.`, "It is monotone, but its derivative is piecewise constant and jumps at each node: density is discontinuous.", "Correct: on each increasing interval PCHIP chooses nonnegative slopes within the Fritsch–Carlson region, making each cubic monotone, and as it is $C^1$ density $F'$ is continuous and nonnegative.", "A degree-14 polynomial at fixed nodes has no shape control and oscillates between data, especially near endpoints."]} explanation="Monotonicity and a continuous derivative are exactly what cubic Hermite with shape-preserving slopes provides. Continuous $F''$ would require higher-degree monotone or tension splines." />
+
+<NumericExercise id="lineal-a-trozos-sin" title="How many intervals?" difficulty={2} question="You interpolate $\sin x$ on $[0, \pi]$ piecewise linearly with $N$ equal intervals. Using the linear interpolation error bound, what is the smallest $N$ guaranteeing maximum error $\le 10^{-6}$?" answer={1111} rtol={1e-9} hints={[String.raw`The bound is $\norm{f - s}_\infty \le \tfrac{h^2}{8}\norm{f''}_\infty$, with $h = \pi/N$.`]} solution="Since $\abs{\sin''} \le 1$, $h^2/8 \le 10^{-6}$ suffices, meaning $h \le \sqrt{8}\times 10^{-3} \approx 2.828\times 10^{-3}$. With $h = \pi/N$, $N \ge \pi/(2.828\times 10^{-3}) \approx 1110.7$, so $N = 1111$. A cubic spline with error $\bigO(h^4)$ achieves this with a few dozen intervals." commonMistakes={{ "1571": String.raw`You used $h^2/4$, the maximum of $\abs{(x - x_i)(x - x_{i+1})}$, without dividing by $2!$ in the error formula.`, "3142": String.raw`You required $h^2 \le 10^{-6}$: factor $1/8$ is missing.`, "1110": String.raw`$N = 1110$ gives $h^2/8 \approx 1.0012\times 10^{-6}$, still above: round upward.`, "1112": "That is the number of points; the question asks for intervals." }} />
+
+<Quiz id="spline-natural-extremos" title="The natural spline boundary" difficulty={2} question="You interpolate $e^x$ on $[0, 1]$ with a natural spline and 41 equally spaced nodes. Error is order $10^{-9}$ on $[0.25, 0.75]$ but nearly $10^{-4}$ near endpoints. Which changes restore $\bigO(h^4)$ error throughout? Select all correct answers." options={["Use not-a-knot conditions.", "Use a clamped spline with $s'(0) = 1$ and $s'(1) = e$.", "Impose $s''(0) = 1$ and $s''(1) = e$ instead of zeros.", "Double the number of nodes.", "Solve the tridiagonal system with partial pivoting instead of Thomas."]} answer={[0, 1, 2]} optionNotes={["Correct: not-a-knot imposes nothing false about $f$; the lab measures order 4.", String.raw`Correct: with exact endpoint derivatives, clamped spline error is $\bigO(h^4)$ (constant $5/384$).`, "Correct: natural spline's problem is not specifying second derivatives but specifying wrong values. Exact endpoint $s''$ restores order 4.", "Boundary error falls only by 4, not 16: order stays 2 there. It costs more and does not fix the cause.", "The system is strictly diagonally dominant and Thomas is stable without pivoting; error is truncation, not rounding."]} explanation="Natural conditions impose $s''(0) = s''(1) = 0$, but $f'' = e^x$ equals 1 and $e$ there. This modeling error propagates inward, attenuating by a fixed factor per interval, so it appears only in a boundary layer." />
+
+<NumericExercise id="decaimiento-spline" title="How local is a spline?" difficulty={3} question="With integer nodes and many data, move one datum $y_k$. Far from $k$, change moments satisfy $M_{i-1} + 4M_i + M_{i+1} = 0$, and the non-exploding solution is geometric. By what absolute factor is the influence of $y_k$ multiplied from one interval to the next?" answer={0.2679491924311228} rtol={1e-3} hints={[String.raw`Try $M_i = r^i$ in the recurrence.`, "Only one of the two roots has magnitude below 1."]} solution="With $M_i = r^i$, the recurrence gives $r^2 + 4r + 1 = 0$, roots $r = -2 \pm \sqrt{3}$. The root with magnitude above 1, $-3.732$, would explode far from $k$; the bounded one is $r = -2 + \sqrt 3 \approx -0.2679$. Influence is multiplied by $2 - \sqrt 3 \approx 0.268$ each interval and changes sign: after three intervals it is $2\%$, after eight less than $3\times 10^{-5}$. Almost local, though not exactly like PCHIP." commonMistakes={{ "3.7320508076": "That root has magnitude above 1: influence would grow with distance.", "0.25": String.raw`You ignored neighbors: assuming $M_{i+1} \approx -M_i/4$ ignores $M_{i-1}$; solve the characteristic equation.`, "0.5": "That does not follow from the recurrence: try $M_i = r^i$." }} />
+
+## Summary
+
+<KeyIdea>Polynomial interpolation is stable and cheap with barycentric evaluation and Chebyshev nodes; Runge’s disaster comes from equally spaced nodes, whose Lebesgue constant grows like $2^n$. When nodes are fixed, use piecewise methods: cubic splines for smoothness, PCHIP to preserve shape.</KeyIdea>
+
+- The degree-$\le n$ interpolant through $n + 1$ distinct nodes exists and is unique. Computing it with a Vandermonde matrix is poor because of the basis, not the problem.
+- Barycentric formula: weights in $\bigO(n^2)$ (or $\bigO(n)$ with closed forms), evaluation in $\bigO(n)$; the first form is backward stable and the second forward stable for nodes with small $\Lambda_n$.
+- Error: $f(x) - p(x) = f^{(n+1)}(\xi)\,\omega(x)/(n + 1)!$. The node factor $\omega$ is minimized by roots of $T_m$, equioscillating at height $2^{1-m}$.
+- $\Lambda_n = \max\sum_j\abs{\ell_j}$ is interpolation’s condition number and the factor in Lebesgue’s inequality: $\sim 2^{n+1}/(e\,n\log n)$ with equally spaced nodes, $\le \tfrac{2}{\pi}\log(n + 1) + 1$ with Chebyshev.
+- With Chebyshev, smoothness sets speed: $\bigO(n^{-\nu})$ with $\nu$ derivatives and $\bigO(\rho^{-n})$ for analytic functions.
+- Cubic splines: $C^2$, tridiagonal moment system, error $\bigO(h^4)$ for not-a-knot or clamped and $\bigO(h^2)$ near natural-spline boundaries. PCHIP: $C^1$, never overshoots data. Bilinear: weighted average of four corners with area weights.

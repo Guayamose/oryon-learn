@@ -16,7 +16,8 @@ function probabilities(n: number, p: number): number[] {
 }
 
 /** Intervalos ilustrativos y probabilidad exacta de invertir el orden de dos proporciones. */
-export default function SuccessConfidence() {
+export default function SuccessConfidence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+ const english = locale === 'en';
   const [a, setA] = useState(.8), [b, setB] = useState(.65), [n, setN] = useState(20);
   const result = useMemo(() => {
     const pa = probabilities(n, a), pb = probabilities(n, b);
@@ -27,15 +28,15 @@ export default function SuccessConfidence() {
     }
     return { wrong, ties, wa: wilson(Math.round(n * a), n), wb: wilson(Math.round(n * b), n) };
   }, [a, b, n]);
-  return <Widget hint="Cambia tasas y episodios. Los intervalos muestran conteos redondeados; la probabilidad suma todas las muestras posibles."
+  return <Widget hint={english ? "Change rates and episodes. Intervals show rounded counts; the probability sums all possible samples." : "Cambia tasas y episodios. Los intervalos muestran conteos redondeados; la probabilidad suma todas las muestras posibles."}
     onReset={() => { setA(.8); setB(.65); setN(20); }}
-    controls={<><Slider label="Éxito verdadero A" min={.05} max={.95} step={.05} value={a} onChange={setA} />
-      <Slider label="Éxito verdadero B" min={.05} max={.95} step={.05} value={b} onChange={setB} />
-      <Slider label="Episodios por política" min={10} max={200} step={10} value={n} onChange={setN} /></>}
-    readouts={<><Readout label="Orden invertido" value={a === b ? 'No hay peor política' : pct(result.wrong)} emphasis />
-      <Readout label="Empate en éxitos" value={pct(result.ties)} /></>}>
+    controls={<><Slider label={english ? "True success A" : "Éxito verdadero A"} min={.05} max={.95} step={.05} value={a} onChange={setA} />
+      <Slider label={english ? "True success B" : "Éxito verdadero B"} min={.05} max={.95} step={.05} value={b} onChange={setB} />
+      <Slider label={english ? "Episodes per policy" : "Episodios por política"} min={10} max={200} step={10} value={n} onChange={setN} /></>}
+    readouts={<><Readout label={english ? "Reversed order" : "Orden invertido"} value={a === b ? (english ? "No worse policy" : "No hay peor política") : pct(result.wrong)} emphasis />
+      <Readout label={english ? "Tied successes" : "Empate en éxitos"} value={pct(result.ties)} /></>}>
     <Legend items={[{label:'A',color:'var(--viz-1)',kind:'line'},{label:'B',color:'var(--viz-2)',kind:'line'}]} />
-    <Plot x={[0,1]} y={[0,3]} equal={false} height={180} xLabel="Proporción" ariaLabel="Intervalos de Wilson de dos políticas">
+    <Plot x={[0,1]} y={[0,3]} equal={false} height={180} xLabel={english ? "Proportion" : "Proporción"} ariaLabel={english ? "Wilson intervals for two policies" : "Intervalos de Wilson de dos políticas"}>
       <Segment from={[result.wa[0],2]} to={[result.wa[1],2]} color="var(--viz-1)" width={4} />
       <PointMark at={[Math.round(n*a)/n,2]} color="var(--viz-1)" r={5} />
       <Segment from={[result.wb[0],1]} to={[result.wb[1],1]} color="var(--viz-2)" width={4} />

@@ -29,7 +29,8 @@ interface Run {
   b0: number;
 }
 
-export default function IdentifiabilityRidge() {
+export default function IdentifiabilityRidge({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<'ab' | 'c'>('ab');
   const [c0, setC0] = useState(1.5);
@@ -153,39 +154,39 @@ export default function IdentifiabilityRidge() {
   const lam1 = 2 * sxx * (lastA * lastA + lastB * lastB);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pincha en el plano $(a, b)$ para lanzar otro descenso de gradiente (se conservan los últimos cinco). Todos acaban en la cresta, en sitios distintos. Cambia a «Parámetro $c = ab$» y la cresta se vuelve un punto."
+      hint={en ? 'Click the $(a, b)$ plane to start another gradient descent (the last five are kept). All end on the ridge at different locations. Switch to parameter $c = ab$ and the ridge becomes a point.' : 'Pincha en el plano $(a, b)$ para lanzar otro descenso de gradiente (se conservan los últimos cinco). Todos acaban en la cresta, en sitios distintos. Cambia a «Parámetro $c = ab$» y la cresta se vuelve un punto.'}
       controls={
         <>
-          <Segmented label="Parametrización del modelo" value={mode} options={[{ value: 'ab', label: 'Parámetros $(a, b)$' }, { value: 'c', label: 'Parámetro $c = ab$' }]} onChange={setMode} />
-          <Slider label="Pendiente verdadera $c_0$" value={c0} min={1} max={3} step={0.1} onChange={setC0} format={(v) => num(v, 1)} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.2} max={1.5} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Segmented label={en ? 'Model parameterization' : 'Parametrización del modelo'} value={mode} options={[{ value: 'ab', label: en ? 'Parameters $(a, b)$' : 'Parámetros $(a, b)$' }, { value: 'c', label: en ? 'Parameter $c = ab$' : 'Parámetro $c = ab$' }]} onChange={setMode} />
+          <Slider label={en ? 'True slope $c_0$' : 'Pendiente verdadera $c_0$'} value={c0} min={1} max={3} step={0.1} onChange={setC0} format={(v) => num(v, 1)} />
+          <Slider label={en ? 'Noise $\\sigma$' : 'Ruido $\\sigma$'} value={sigma} min={0.2} max={1.5} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setRuns(DEFAULT_STARTS.map(([a0, b0]) => ({ a0, b0 })))}>Cinco descensos</Button>
-            <Button onClick={() => setRuns([])}>Borrar</Button>
+            <Button onClick={() => setRuns(DEFAULT_STARTS.map(([a0, b0]) => ({ a0, b0 })))}>{en ? 'Five descents' : 'Cinco descensos'}</Button>
+            <Button onClick={() => setRuns([])}>{en ? 'Clear' : 'Borrar'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Producto estimado $\hat c = \hat a\hat b$" value={num(ch, 3)} emphasis />
-          <Readout label="Error estándar de $\hat c$" value={num(se, 3)} />
-          <Readout label="Hessiano de la SSE en el óptimo: autovalores" value={mode === 'ab' ? (last ? `${num(lam1, 1)} y 0` : 'n/d') : `${num(2 * sxx, 1)} (único)`} />
-          <Readout label="Último descenso: $a$, $b$, $ab$" value={last ? `${num(lastA, 2)}, ${num(lastB, 2)}, ${num(lastA * lastB, 3)}` : 'n/d'} />
-          <Readout label="Último descenso: $a^2 - b^2$ (invariante)" value={last ? num(lastA * lastA - lastB * lastB, 3) : 'n/d'} />
+          <Readout label={en ? 'Estimated product $\\hat c = \\hat a\\hat b$' : 'Producto estimado $\\hat c = \\hat a\\hat b$'} value={num(ch, 3)} emphasis />
+          <Readout label={en ? 'Standard error of $\\hat c$' : 'Error estándar de $\\hat c$'} value={num(se, 3)} />
+          <Readout label={en ? 'SSE Hessian eigenvalues at optimum' : 'Hessiano de la SSE en el óptimo: autovalores'} value={mode === 'ab' ? (last ? `${num(lam1, 1)} ${en ? 'and' : 'y'} 0` : en ? 'n/a' : 'n/d') : `${num(2 * sxx, 1)} (${en ? 'only one' : 'único'})`} />
+          <Readout label={en ? 'Last descent: $a$, $b$, $ab$' : 'Último descenso: $a$, $b$, $ab$'} value={last ? `${num(lastA, 2)}, ${num(lastB, 2)}, ${num(lastA * lastB, 3)}` : en ? 'n/a' : 'n/d'} />
+          <Readout label={en ? 'Last descent: $a^2 - b^2$ (invariant)' : 'Último descenso: $a^2 - b^2$ (invariante)'} value={last ? num(lastA * lastA - lastB * lastB, 3) : en ? 'n/a' : 'n/d'} />
         </>
       }
     >
       <div style={twoCols(narrow, 1.25)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={mode === 'ab' ? 'Suma de cuadrados $\\mathrm{SSE}(a, b)$: bandas de $1$, $2$ y $3$ errores estándar alrededor de la cresta' : 'Suma de cuadrados en función de $c = ab$: un solo mínimo'} />
+            <RichText text={mode === 'ab' ? (en ? 'Sum of squares $\\mathrm{SSE}(a, b)$: bands of $1$, $2$ and $3$ standard errors around the ridge' : 'Suma de cuadrados $\\mathrm{SSE}(a, b)$: bandas de $1$, $2$ y $3$ errores estándar alrededor de la cresta') : (en ? 'Sum of squares versus $c = ab$: one minimum' : 'Suma de cuadrados en función de $c = ab$: un solo mínimo')} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             {mode === 'ab' ? (
-              <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-LIM, LIM, 8)} yTicks={linearTicks(-LIM, LIM, 8)} xLabel="a" yLabel="b" ariaLabel="Mapa de la suma de cuadrados sobre los parámetros a y b con la cresta hiperbólica">
+              <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-LIM, LIM, 8)} yTicks={linearTicks(-LIM, LIM, 8)} xLabel="a" yLabel="b" ariaLabel={en ? 'Sum-of-squares map over parameters a and b with hyperbolic ridge' : 'Mapa de la suma de cuadrados sobre los parámetros a y b con la cresta hiperbólica'}>
                 <rect x={mA.l} y={mA.t} width={wA - mA.l - mA.r} height={hA - mA.t - mA.b} fill="transparent" style={{ cursor: 'crosshair' }} onPointerDown={onClick} />
                 <g style={{ pointerEvents: 'none' }}>
                   {[3, 2, 1].map((j, k) => {
@@ -207,7 +208,7 @@ export default function IdentifiabilityRidge() {
                 </g>
               </Frame>
             ) : (
-              <Frame width={wA} height={hA} m={mA} sx={sxCc} sy={syCc} xTicks={linearTicks(cLo, cHi, 6)} yTicks={linearTicks(sse * 0.8, yCmax, 4)} xLabel="c = a·b" yLabel="SSE" ariaLabel="Suma de cuadrados frente al producto c">
+              <Frame width={wA} height={hA} m={mA} sx={sxCc} sy={syCc} xTicks={linearTicks(cLo, cHi, 6)} yTicks={linearTicks(sse * 0.8, yCmax, 4)} xLabel="c = a·b" yLabel="SSE" ariaLabel={en ? 'Sum of squares versus product c' : 'Suma de cuadrados frente al producto c'}>
                 <rect x={sxCc(ch - 1.96 * se)} y={mA.t} width={Math.max(1.5, sxCc(ch + 1.96 * se) - sxCc(ch - 1.96 * se))} height={hA - mA.t - mA.b} fill="var(--viz-2)" fillOpacity={0.16} />
                 <path d={linePath(cx, cyv, sxCc, syCc)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
                 {paths.map((p, i) => {
@@ -232,8 +233,8 @@ export default function IdentifiabilityRidge() {
               items={
                 mode === 'ab'
                   ? [
-                      { label: 'cresta $ab = \\hat c$ (todos con la misma SSE mínima)', color: 'var(--viz-2)', kind: 'line' },
-                      { label: 'inicio (hueco) y final (lleno) de cada descenso', color: 'var(--viz-1)', kind: 'dot' },
+                      { label: en ? 'ridge $ab = \\hat c$ (all with the same minimum SSE)' : 'cresta $ab = \\hat c$ (todos con la misma SSE mínima)', color: 'var(--viz-2)', kind: 'line' },
+                      { label: en ? 'start (hollow) and end (filled) of each descent' : 'inicio (hueco) y final (lleno) de cada descenso', color: 'var(--viz-1)', kind: 'dot' },
                     ]
                   : [
                       { label: '$\\mathrm{SSE}(c)$', color: 'var(--viz-1)', kind: 'line' },
@@ -245,13 +246,13 @@ export default function IdentifiabilityRidge() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Dónde acaba cada descenso" />
+            <RichText text={en ? 'Where each descent ends' : 'Dónde acaba cada descenso'} />
           </div>
           <div style={{ overflowX: 'auto' }}>
             <table style={{ borderCollapse: 'collapse', width: '100%', fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)' }}>
               <thead>
                 <tr style={{ color: 'var(--ink-2)', textAlign: 'right' }}>
-                  <th style={{ textAlign: 'left', padding: '0.2rem 0.3rem' }}>inicio</th>
+                  <th style={{ textAlign: 'left', padding: '0.2rem 0.3rem' }}>{en ? 'start' : 'inicio'}</th>
                   <th style={{ padding: '0.2rem 0.3rem', opacity: mode === 'c' ? 0.45 : 1 }}>a final</th>
                   <th style={{ padding: '0.2rem 0.3rem', opacity: mode === 'c' ? 0.45 : 1 }}>b final</th>
                   <th style={{ padding: '0.2rem 0.3rem', color: 'var(--viz-2)' }}>c = ab</th>
@@ -277,7 +278,7 @@ export default function IdentifiabilityRidge() {
                 {!paths.length && (
                   <tr>
                     <td colSpan={5} style={{ padding: '0.5rem 0.3rem', color: 'var(--ink-3)' }}>
-                      Pincha en el plano para lanzar un descenso.
+                      {en ? 'Click the plane to start a descent.' : 'Pincha en el plano para lanzar un descenso.'}
                     </td>
                   </tr>
                 )}
@@ -288,8 +289,8 @@ export default function IdentifiabilityRidge() {
             <RichText
               text={
                 mode === 'ab'
-                  ? 'El optimizador devuelve una pareja $(a, b)$ distinta en cada ejecución, pero siempre el mismo producto. Las columnas $a$ y $b$ no son estimaciones de nada: dependen del punto de partida.'
-                  : 'Con $c$ como parámetro, todos los descensos terminan en el mismo número, y la curvatura de la SSE es positiva: $c$ está identificado y tiene un error estándar.'
+                  ? (en ? 'The optimizer returns a different pair $(a, b)$ on each run but always the same product. Columns $a$ and $b$ do not estimate anything: they depend on the starting point.' : 'El optimizador devuelve una pareja $(a, b)$ distinta en cada ejecución, pero siempre el mismo producto. Las columnas $a$ y $b$ no son estimaciones de nada: dependen del punto de partida.')
+                  : (en ? 'With $c$ as parameter, all descents end at the same value and SSE curvature is positive: $c$ is identifiable and has a standard error.' : 'Con $c$ como parámetro, todos los descensos terminan en el mismo número, y la curvatura de la SSE es positiva: $c$ está identificado y tiene un error estándar.')
               }
             />
           </div>

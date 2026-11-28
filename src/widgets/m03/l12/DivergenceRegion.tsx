@@ -97,7 +97,8 @@ function rectFlux(F: F2, x0: number, x1: number, y0: number, y1: number, nodes =
   return s;
 }
 
-export default function DivergenceRegion() {
+export default function DivergenceRegion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fk, setFk] = useState<FKey>('wavy');
   const [shape, setShape] = useState<Shape>('rect');
   const [c, setC] = useState<Vec2>([0.4, 0.2]);
@@ -182,6 +183,7 @@ export default function DivergenceRegion() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setFk('wavy');
         setShape('rect');
@@ -190,47 +192,47 @@ export default function DivergenceRegion() {
         setCells(false);
         setK(4);
       }}
-      hint="Arrastra el centro y la esquina de la región. Con el rectángulo, activa las celdas. Prueba la fuente puntual: lleva el origen dentro y fuera."
+      hint={en ? "Drag the center and corner of the region. For the rectangle, turn on cells. Try the point source: move the origin inside and outside." : "Arrastra el centro y la esquina de la región. Con el rectángulo, activa las celdas. Prueba la fuente puntual: lleva el origen dentro y fuera."}
       controls={
         <>
-          <Select label="Campo" value={fk} options={(Object.keys(FIELDS) as FKey[]).map((q) => ({ value: q, label: FIELDS[q].label }))} onChange={setFk} />
+          <Select label={en ? "Field" : "Campo"} value={fk} options={(Object.keys(FIELDS) as FKey[]).map((q) => ({ value: q, label: en ? ({ wavy: 'Wavy: (sin 1.1x + 0.3y, cos 0.9y − 0.2x)', quad: 'Quadratic: (0.4x² − 0.2, 0.6xy), div = 1.4x', score: 'Gaussian mixture score, ∇log p', rot: 'Rotation (−y, x): div = 0', source: 'Point source (x, y)/(x² + y²): div = 0 except at origin' } as const)[q] : FIELDS[q].label }))} onChange={setFk} />
           <Segmented
-            label="Región"
+            label={en ? "Region" : "Región"}
             value={shape}
             options={[
-              { value: 'rect', label: 'Rectángulo' },
-              { value: 'ellipse', label: 'Elipse' },
+              { value: 'rect', label: en ? 'Rectangle' : 'Rectángulo' },
+              { value: 'ellipse', label: en ? 'Ellipse' : 'Elipse' },
             ]}
             onChange={(v) => {
               setShape(v);
               if (v === 'ellipse') setCells(false);
             }}
           />
-          <Toggle label="Subdividir en celdas" checked={cells && shape === 'rect'} disabled={shape !== 'rect'} onChange={setCells} />
-          <Slider label="Celdas por lado" value={k} min={2} max={8} step={1} onChange={setK} disabled={!(cells && shape === 'rect')} format={(v) => `${v} × ${v}`} />
+          <Toggle label={en ? "Subdivide into cells" : "Subdividir en celdas"} checked={cells && shape === 'rect'} disabled={shape !== 'rect'} onChange={setCells} />
+          <Slider label={en ? "Cells per side" : "Celdas por lado"} value={k} min={2} max={8} step={1} onChange={setK} disabled={!(cells && shape === 'rect')} format={(v) => `${v} × ${v}`} />
         </>
       }
       readouts={
         <>
-          <Readout label={'Flujo $\\oint_{\\partial\\Omega} \\vb{F}\\cdot\\vb{n}\\,\\dd s$'} value={num(res.flux, 5)} emphasis />
+          <Readout label={(en ? 'Flux $\\oint_{\\partial\\Omega} \\vb{F}\\cdot\\vb{n}\\,\\dd s$' : 'Flujo $\\oint_{\\partial\\Omega} \\vb{F}\\cdot\\vb{n}\\,\\dd s$')} value={num(res.flux, 5)} emphasis />
           <Readout label={'$\\iint_{\\Omega} \\operatorname{div}\\vb{F}\\,\\dd A$'} value={num(res.inner, 5)} emphasis />
-          <Readout label="Diferencia" value={num(diff, 5)} />
-          <Readout label={'Área de $\\Omega$'} value={num(res.area, 3)} />
-          <Readout label={'$\\operatorname{div}\\vb{F}$ medio (flujo / área)'} value={num(res.flux / res.area, 3)} />
-          {cells && shape === 'rect' && <Readout label={'$\\sum$ de las salidas de las celdas'} value={num(res.cellSum, 5)} />}
+          <Readout label={en ? "Difference" : "Diferencia"} value={num(diff, 5)} />
+          <Readout label={(en ? 'Area of $\\Omega$' : 'Área de $\\Omega$')} value={num(res.area, 3)} />
+          <Readout label={(en ? 'Mean $\\operatorname{div}\\vb{F}$ (flux / area)' : '$\\operatorname{div}\\vb{F}$ medio (flujo / área)')} value={num(res.flux / res.area, 3)} />
+          {cells && shape === 'rect' && <Readout label={(en ? '$\\sum$ of cell outflows' : '$\\sum$ de las salidas de las celdas')} value={num(res.cellSum, 5)} />}
           <Callout tone={sing ? 'warn' : 'good'}>
             <RichText
               text={
                 sing
-                  ? 'El origen está dentro: $\\operatorname{div}\\vb{F} = 0$ en todos los puntos donde $\\vb{F}$ está definido, pero el flujo es $2\\pi$. El campo no es $C^1$ en el origen y el teorema no se aplica. Si lo sacas de la región, las dos cifras vuelven a coincidir.'
-                  : 'Las dos cifras coinciden: lo que sale por el borde es exactamente lo que se crea dentro.'
+                  ? (en ? 'The origin is inside: $\\operatorname{div}\\vb{F} = 0$ wherever $\\vb{F}$ is defined, but the flux is $2\\pi$. The field is not $C^1$ at the origin and the theorem does not apply. Move it outside the region and the two values agree again.' : 'El origen está dentro: $\\operatorname{div}\\vb{F} = 0$ en todos los puntos donde $\\vb{F}$ está definido, pero el flujo es $2\\pi$. El campo no es $C^1$ en el origen y el teorema no se aplica. Si lo sacas de la región, las dos cifras vuelven a coincidir.')
+                  : (en ? 'The values agree: what exits through the boundary is exactly what is created inside.' : 'Las dos cifras coinciden: lo que sale por el borde es exactamente lo que se crea dentro.')
               }
             />
           </Callout>
         </>
       }
     >
-      <Plot x={[-LX, LX]} y={[-LY, LY]} ticks={false} grid={false} axes={false} ariaLabel="Región en un campo vectorial con las normales de flujo">
+      <Plot x={[-LX, LX]} y={[-LY, LY]} ticks={false} grid={false} axes={false} ariaLabel={en ? "Region in a vector field with flux normals" : "Región en un campo vectorial con las normales de flujo"}>
         <HeatmapImage f={heatF} color={heat} resolution={narrow ? 70 : 100} opacity={0.6} />
         <SafeField f={FIELDS[fk].F} step={0.72} scale={0.4} color="var(--ink-3)" />
         {shape === 'rect' && !cells && <Polygon points={rectPts} fill="var(--viz-surface)" fillOpacity={0.18} stroke="var(--ink)" width={2.5} />}
@@ -253,22 +255,22 @@ export default function DivergenceRegion() {
           return <Arrow key={i} from={q.p} to={[q.p[0] + q.n[0] * len, q.p[1] + q.n[1] * len]} color={q.fn > 0 ? 'var(--div-pos)' : 'var(--div-neg)'} width={2.4} headSize={7} />;
         })}
         {fk === 'source' && <PointMark at={[0, 0]} color="var(--ink)" r={4.5} />}
-        <Draggable value={c} onChange={(p) => setC([Math.max(-LX + a, Math.min(LX - a, p[0])), Math.max(-LY + b, Math.min(LY - b, p[1]))])} color="var(--ink)" r={7} name="Centro de la región" snap={0.05} />
+        <Draggable value={c} onChange={(p) => setC([Math.max(-LX + a, Math.min(LX - a, p[0])), Math.max(-LY + b, Math.min(LY - b, p[1]))])} color="var(--ink)" r={7} name={en ? "Region center" : "Centro de la región"} snap={0.05} />
         <Draggable
           value={[c[0] + a, c[1] + b]}
           onChange={(p) => setAb([Math.max(0.3, Math.min(LX - Math.abs(c[0]), p[0] - c[0])), Math.max(0.3, Math.min(LY - Math.abs(c[1]), p[1] - c[1]))])}
           color="var(--viz-1)"
           r={6}
-          name="Esquina de la región"
+          name={en ? "Region corner" : "Esquina de la región"}
           snap={0.05}
         />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'flecha roja: sale ($\\vb{F}\\cdot\\vb{n} > 0$)', color: 'var(--div-pos)', kind: 'arrow' },
-            { label: 'flecha azul: entra', color: 'var(--div-neg)', kind: 'arrow' },
-            { label: 'fondo: $\\operatorname{div}\\vb{F}$', color: 'var(--div-pos)', kind: 'area' },
+            { label: en ? 'red arrow: outward ($\\vb{F}\\cdot\\vb{n} > 0$)' : 'flecha roja: sale ($\\vb{F}\\cdot\\vb{n} > 0$)', color: 'var(--div-pos)', kind: 'arrow' },
+            { label: en ? 'blue arrow: inward' : 'flecha azul: entra', color: 'var(--div-neg)', kind: 'arrow' },
+            { label: en ? 'background: $\\operatorname{div}\\vb{F}$' : 'fondo: $\\operatorname{div}\\vb{F}$', color: 'var(--div-pos)', kind: 'area' },
           ]}
         />
       </div>

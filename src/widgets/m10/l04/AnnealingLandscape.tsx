@@ -32,7 +32,8 @@ function initPositions(n: number, r: Rng) {
   return Array.from({ length: n }, () => Math.floor(r.uniform() * NS));
 }
 
-export default function AnnealingLandscape() {
+export default function AnnealingLandscape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('deceptive');
   const [handles, setHandles] = useState<number[]>(PRESETS.deceptive.h);
   const [ripple, setRipple] = useState(0.16);
@@ -149,6 +150,15 @@ export default function AnnealingLandscape() {
   const stepsTo = Math.log(0.01 / T0) / Math.log(alpha);
 
   const callout = (() => {
+    if (en) {
+      if (mode === 'fixed') {
+        if (tv < 0.05) return { tone: 'good' as const, text: `At $T = ${num(Tfixed, 3)}$, mean occupancy now matches Boltzmann (distance ${num(tv, 3)}): particles have forgotten their starting positions. But at this temperature Boltzmann puts only ${pct(piGlobal, 0)} of mass in the global minimum basin. Lower $T$.` };
+        if (Tfixed < 0.06) return { tone: 'warn' as const, text: `At $T = ${num(Tfixed, 3)}$, Boltzmann puts ${pct(piGlobal, 0)} of mass in the global minimum basin, but crossing barriers is so unlikely that occupancy still reflects the starting point: Boltzmann is stationary but takes a very long time to reach.` };
+        return { tone: 'info' as const, text: 'The time average approaches Boltzmann, more slowly as $T$ decreases: compare the distance with that at $T = 0.2$.' };
+      }
+      if (frozen) return { tone: fracSA > fracHC + 0.15 ? ('good' as const) : ('warn' as const), text: `Frozen after ${S.k} steps: ${pct(fracSA, 0)} of annealing particles and ${pct(fracHC, 0)} of hill-climbing particles end in the global minimum basin.` };
+      return null;
+    }
     if (mode === 'fixed') {
       if (tv < 0.05)
         return { tone: 'good' as const, text: `A $T = ${num(Tfixed, 3)}$ la ocupación media ya coincide con Boltzmann (distancia ${num(tv, 3)}): las partículas han olvidado dónde empezaron. Pero a esta temperatura Boltzmann solo pone un ${pct(piGlobal, 0)} de la masa en la cuenca del mínimo global. Baja $T$.` };
@@ -162,6 +172,7 @@ export default function AnnealingLandscape() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPreset('deceptive');
         setHandles(PRESETS.deceptive.h);
@@ -173,46 +184,46 @@ export default function AnnealingLandscape() {
         setSpeed(SPEED0);
         setRunning(true);
       }}
-      hint="Arrastra las asas para cambiar la forma global. A temperatura fija, compara las barras con la curva de Boltzmann; después pasa a «Enfriamiento» y prueba un ritmo brusco y uno lento."
+      hint={en ? 'Drag the handles to change the global shape. At fixed temperature, compare bars with the Boltzmann curve; then switch to cooling and try fast and slow rates.' : 'Arrastra las asas para cambiar la forma global. A temperatura fija, compara las barras con la curva de Boltzmann; después pasa a «Enfriamiento» y prueba un ritmo brusco y uno lento.'}
       controls={
         <>
-          <Segmented label="Modo" value={mode} onChange={setMode} options={[{ value: 'fixed', label: 'Temperatura fija' }, { value: 'cool', label: 'Enfriamiento' }]} />
+          <Segmented label={en ? 'Mode' : 'Modo'} value={mode} onChange={setMode} options={[{ value: 'fixed', label: en ? 'Fixed temperature' : 'Temperatura fija' }, { value: 'cool', label: en ? 'Cooling' : 'Enfriamiento' }]} />
           {mode === 'fixed' ? (
-            <Slider label="Temperatura $T$" value={logT} min={-2.3} max={0} step={0.01} onChange={setLogT} format={(v) => num(10 ** v, 3)} />
+            <Slider label={en ? 'Temperature $T$' : 'Temperatura $T$'} value={logT} min={-2.3} max={0} step={0.01} onChange={setLogT} format={(v) => num(10 ** v, 3)} />
           ) : (
             <>
-              <Slider label="Temperatura inicial $T_0$" value={logT0} min={-1.5} max={0.3} step={0.01} onChange={setLogT0} format={(v) => num(10 ** v, 2)} />
-              <Slider label="Ritmo $1 - \alpha$ por paso" value={logRate} min={-4} max={-1} step={0.05} onChange={setLogRate} format={(v) => (10 ** v).toExponential(1).replace('e-', 'e−')} />
+              <Slider label={en ? 'Initial temperature $T_0$' : 'Temperatura inicial $T_0$'} value={logT0} min={-1.5} max={0.3} step={0.01} onChange={setLogT0} format={(v) => num(10 ** v, 2)} />
+              <Slider label={en ? String.raw`Rate $1 - \alpha$ per step` : String.raw`Ritmo $1 - \alpha$ por paso`} value={logRate} min={-4} max={-1} step={0.05} onChange={setLogRate} format={(v) => (10 ** v).toExponential(1).replace('e-', 'e−')} />
             </>
           )}
-          <Slider label="Rugosidad (altura de las ondas)" value={ripple} min={0} max={0.3} step={0.01} onChange={setRipple} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Roughness (wave height)' : 'Rugosidad (altura de las ondas)'} value={ripple} min={0} max={0.3} step={0.01} onChange={setRipple} format={(v) => num(v, 2)} />
           <Select
-            label="Forma global"
+            label={en ? 'Global shape' : 'Forma global'}
             value={preset}
-            options={Object.keys(PRESETS).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={Object.keys(PRESETS).map((k) => ({ value: k, label: en ? ({ funnel: 'Rough funnel', deceptive: 'Deceptive broad valley', twin: 'Two nearly equal valleys' } as Record<string, string>)[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setPreset(k);
               setHandles(PRESETS[k].h);
             }}
           />
-          <Slider label="Pasos por fotograma" value={speed} min={1} max={60} step={1} onChange={setSpeed} format={(v) => String(v)} />
+          <Slider label={en ? 'Steps per frame' : 'Pasos por fotograma'} value={speed} min={1} max={60} step={1} onChange={setSpeed} format={(v) => String(v)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setRunning(!running)}>
-              {running && !frozen ? 'Pausa' : 'Seguir'}
+              {running && !frozen ? (en ? 'Pause' : 'Pausa') : (en ? 'Continue' : 'Seguir')}
             </Button>
-            <Button onClick={restart}>Soltar de nuevo</Button>
+            <Button onClick={restart}>{en ? 'Release again' : 'Soltar de nuevo'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Paso $k$" value={String(S.k)} />
-          <Readout label="Temperatura actual" value={num(Tnow, 4)} emphasis={mode === 'cool'} />
-          {mode === 'cool' && <Readout label="Pasos hasta $T = 0.01$" value={stepsTo > 0 ? String(Math.ceil(stepsTo)) : '0'} />}
-          <Readout label={mode === 'fixed' ? 'Distancia TV a Boltzmann (media temporal)' : 'Distancia TV a Boltzmann (instantánea)'} value={num(tv, 3)} emphasis={mode === 'fixed'} />
-          <Readout label="En la cuenca del mínimo global: recocido" value={pct(fracSA, 0)} color={VIZ(1)} />
-          <Readout label="En la cuenca del mínimo global: hill climbing" value={pct(fracHC, 0)} color={VIZ(2)} />
-          <Readout label="Lo mismo según Boltzmann a esta $T$" value={pct(piGlobal, 0)} />
+          <Readout label={en ? 'Step $k$' : 'Paso $k$'} value={String(S.k)} />
+          <Readout label={en ? 'Current temperature' : 'Temperatura actual'} value={num(Tnow, 4)} emphasis={mode === 'cool'} />
+          {mode === 'cool' && <Readout label={en ? 'Steps until $T = 0.01$' : 'Pasos hasta $T = 0.01$'} value={stepsTo > 0 ? String(Math.ceil(stepsTo)) : '0'} />}
+          <Readout label={en ? (mode === 'fixed' ? 'TV distance to Boltzmann (time average)' : 'TV distance to Boltzmann (instantaneous)') : (mode === 'fixed' ? 'Distancia TV a Boltzmann (media temporal)' : 'Distancia TV a Boltzmann (instantánea)')} value={num(tv, 3)} emphasis={mode === 'fixed'} />
+          <Readout label={en ? 'In global minimum basin: annealing' : 'En la cuenca del mínimo global: recocido'} value={pct(fracSA, 0)} color={VIZ(1)} />
+          <Readout label={en ? 'In global minimum basin: hill climbing' : 'En la cuenca del mínimo global: hill climbing'} value={pct(fracHC, 0)} color={VIZ(2)} />
+          <Readout label={en ? 'Same according to Boltzmann at this $T$' : 'Lo mismo según Boltzmann a esta $T$'} value={pct(piGlobal, 0)} />
           {callout && (
             <Callout tone={callout.tone}>
               <RichText text={callout.text} />
@@ -227,7 +238,7 @@ export default function AnnealingLandscape() {
           viewBox={`0 0 ${W} ${H1}`}
           style={{ display: 'block', touchAction: 'none' }}
           role="img"
-          aria-label="Paisaje de energía con partículas de hill climbing y de recocido"
+          aria-label={en ? 'Energy landscape with hill-climbing and annealing particles' : 'Paisaje de energía con partículas de hill climbing y de recocido'}
           onPointerMove={onMove}
           onPointerUp={() => (dragging.current = null)}
           onPointerLeave={() => (dragging.current = null)}
@@ -236,7 +247,7 @@ export default function AnnealingLandscape() {
           <polyline points={curve} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} />
           <line x1={px(gmin)} x2={px(gmin)} y1={py(E[gmin]) + 4} y2={H1 - 6} stroke={VIZ(5)} strokeWidth={1.5} strokeDasharray="3 3" />
           <text x={gmin > NS * 0.85 ? r2(px(gmin) - 12) : gmin < NS * 0.15 ? r2(px(gmin) + 12) : px(gmin)} y={H1 - 1} textAnchor={gmin > NS * 0.85 ? 'end' : gmin < NS * 0.15 ? 'start' : 'middle'} style={{ font: '500 10.5px var(--font-sans)', fill: 'var(--viz-text)' }}>
-            mínimo global
+            {en ? 'global minimum' : 'mínimo global'}
           </text>
           {hcDots.map((d, i) => (
             <circle key={`h${i}`} cx={d.x} cy={d.y} r={2.3} fill="var(--viz-surface)" stroke={VIZ(2)} strokeWidth={1.3} />
@@ -256,7 +267,9 @@ export default function AnnealingLandscape() {
               strokeDasharray="2 2"
               style={{ cursor: 'ns-resize' }}
               role="slider"
-              aria-label={`asa ${k + 1} de la forma global`}
+              aria-label={en ? `global shape handle ${k + 1}` : `asa ${k + 1} de la forma global`}
+              aria-valuemin={0}
+              aria-valuemax={1.1}
               aria-valuenow={r2(h)}
               tabIndex={0}
               onKeyDown={(e) => {
@@ -274,16 +287,16 @@ export default function AnnealingLandscape() {
           ))}
         </svg>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.25rem' }}>
-          {mode === 'fixed' ? `Ocupación media de las partículas de recocido desde el paso ${BURN_IN} frente a Boltzmann` : 'Posición actual de las partículas de recocido frente a Boltzmann a la T actual'}
+          {en ? (mode === 'fixed' ? `Mean annealing-particle occupancy since step ${BURN_IN} versus Boltzmann` : 'Current annealing-particle positions versus Boltzmann at current T') : (mode === 'fixed' ? `Ocupación media de las partículas de recocido desde el paso ${BURN_IN} frente a Boltzmann` : 'Posición actual de las partículas de recocido frente a Boltzmann a la T actual')}
         </div>
-        <svg width="100%" viewBox={`0 0 ${W} ${H2}`} style={{ display: 'block' }} role="img" aria-label="Histograma de ocupación frente a la distribución de Boltzmann">
+        <svg width="100%" viewBox={`0 0 ${W} ${H2}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Occupancy histogram versus Boltzmann distribution' : 'Histograma de ocupación frente a la distribución de Boltzmann'}>
           {empBin.map((v, b) => (
             <rect key={b} x={r2(padL + b * bw + 0.5)} y={hy(v)} width={r2(Math.max(0.5, bw - 1))} height={r2(H2 - 18 - hy(v))} fill={VIZ(1)} opacity={0.55} />
           ))}
           <polyline points={piLine} fill="none" stroke="var(--ink)" strokeWidth={1.8} />
           <line x1={padL} x2={W - padR} y1={H2 - 18} y2={H2 - 18} stroke="var(--viz-axis)" strokeWidth={1} />
           <text x={padL} y={H2 - 4} style={{ font: '400 10.5px var(--font-sans)', fill: 'var(--viz-text)' }}>
-            estado s = 0
+            {en ? 'state s = 0' : 'estado s = 0'}
           </text>
           <text x={W - padR} y={H2 - 4} textAnchor="end" style={{ font: '400 10.5px var(--font-sans)', fill: 'var(--viz-text)' }}>
             s = {NS - 1}
@@ -293,10 +306,10 @@ export default function AnnealingLandscape() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'recocido (Metropolis)', color: VIZ(1), kind: 'dot' },
-            { label: 'hill climbing (solo bajadas)', color: VIZ(2), kind: 'dot' },
-            { label: 'Boltzmann exacta, $\\pi_T(s) \\propto e^{-E(s)/T}$', color: 'var(--ink)', kind: 'line' },
-            { label: 'asas de la forma global', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'annealing (Metropolis)' : 'recocido (Metropolis)', color: VIZ(1), kind: 'dot' },
+            { label: en ? 'hill climbing (downhill only)' : 'hill climbing (solo bajadas)', color: VIZ(2), kind: 'dot' },
+            { label: en ? 'exact Boltzmann, $\\pi_T(s) \\propto e^{-E(s)/T}$' : 'Boltzmann exacta, $\\pi_T(s) \\propto e^{-E(s)/T}$', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'global shape handles' : 'asas de la forma global', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

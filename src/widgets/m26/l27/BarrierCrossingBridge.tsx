@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, LineChart, Readout, Slider, Widget, num, pct, rng, type Series } from '@/widgets/kit';
 
@@ -83,7 +85,8 @@ export function evaluate(paths: Float64Array[], p: Params): Summary {
   };
 }
 
-export default function BarrierCrossingBridge() {
+export default function BarrierCrossingBridge({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [mu, setMu] = useState(INITIAL_MU);
   const [sigma, setSigma] = useState(INITIAL_SIGMA);
   const [barrier, setBarrier] = useState(INITIAL_BARRIER);
@@ -102,34 +105,34 @@ export default function BarrierCrossingBridge() {
   // El dominio redondeado evita diferencias de precisión entre SSR y navegador en las marcas SVG.
   const plotMin = Math.floor((lower - margin) * 4) / 4, plotMax = Math.ceil((upper + margin) * 4) / 4;
   const series: Series[] = [
-    { name: 'Malla fina', color: 'var(--viz-1)', points: finePoints },
-    { name: 'Malla gruesa', color: 'var(--viz-3)', points: coarsePoints, dashed: true },
-    { name: 'Barrera', color: 'var(--ink-2)', points: [[0, barrier], [1, barrier]], dashed: true },
+    { name: tr("Malla fina"), color: 'var(--viz-1)', points: finePoints },
+    { name: tr("Malla gruesa"), color: 'var(--viz-3)', points: coarsePoints, dashed: true },
+    { name: tr("Barrera"), color: 'var(--ink-2)', points: [[0, barrier], [1, barrier]], dashed: true },
   ];
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.3rem' };
-  return <Widget layout="bottom" hint="Cambia la barrera, la deriva y la malla. Compara los nodos con los puentes, usando las mismas trayectorias." onReset={() => { setMu(INITIAL_MU); setSigma(INITIAL_SIGMA); setBarrier(INITIAL_BARRIER); setPower(INITIAL_POWER); setSeed(INITIAL_SEED); }} controls={<>
-    <Slider label="Barrera logarítmica b" value={barrier} min={0.5} max={2} step={0.1} onChange={setBarrier} />
-    <Slider label="Deriva logarítmica μ" value={mu} min={-0.6} max={0.6} step={0.1} onChange={setMu} />
-    <Slider label="Volatilidad σ" value={sigma} min={0.4} max={1.4} step={0.1} onChange={setSigma} />
-    <Slider label="Intervalos de la malla gruesa, 2ᵏ" value={power} min={2} max={5} step={1} onChange={setPower} format={(value) => String(2 ** value)} />
-    <Button onClick={() => setSeed((previous) => previous + 1)}>Nueva muestra</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia la barrera, la deriva y la malla. Compara los nodos con los puentes, usando las mismas trayectorias.")} onReset={() => { setMu(INITIAL_MU); setSigma(INITIAL_SIGMA); setBarrier(INITIAL_BARRIER); setPower(INITIAL_POWER); setSeed(INITIAL_SEED); }} controls={<>
+    <Slider label={tr("Barrera logarítmica b")} value={barrier} min={0.5} max={2} step={0.1} onChange={setBarrier} />
+    <Slider label={tr("Deriva logarítmica μ")} value={mu} min={-0.6} max={0.6} step={0.1} onChange={setMu} />
+    <Slider label={tr("Volatilidad σ")} value={sigma} min={0.4} max={1.4} step={0.1} onChange={setSigma} />
+    <Slider label={tr("Intervalos de la malla gruesa, 2ᵏ")} value={power} min={2} max={5} step={1} onChange={setPower} format={(value) => String(2 ** value)} />
+    <Button onClick={() => setSeed((previous) => previous + 1)}>{""}{tr("Nueva muestra")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Cruce en nodos gruesos" value={probabilityText(result.coarse)} />
-    <Readout label="Cruce en nodos finos" value={probabilityText(result.fine)} />
-    <Readout label="Puentes, malla gruesa" value={probabilityText(result.bridge)} />
-    <Readout label="Probabilidad continua teórica" value={probabilityText(theory)} />
-    <Readout label="Error estándar gruesa" value={pct(result.coarseSe, 2)} />
-    <Readout label="Error estándar fina" value={pct(result.fineSe, 2)} />
-    <Readout label="Error estándar puentes" value={pct(result.bridgeSe, 2)} />
-    <Readout label="Puentes menos fina" value={pct(result.pairedDifference, 2)} />
-    <Readout label="Error estándar de diferencia" value={pct(result.pairedSe, 2)} />
-    <Readout label="Trayectorias" value={String(PATHS)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Cruce en nodos gruesos")} value={probabilityText(result.coarse)} />
+    <Readout label={tr("Cruce en nodos finos")} value={probabilityText(result.fine)} />
+    <Readout label={tr("Puentes, malla gruesa")} value={probabilityText(result.bridge)} />
+    <Readout label={tr("Probabilidad continua teórica")} value={probabilityText(theory)} />
+    <Readout label={tr("Error estándar gruesa")} value={pct(result.coarseSe, 2)} />
+    <Readout label={tr("Error estándar fina")} value={pct(result.fineSe, 2)} />
+    <Readout label={tr("Error estándar puentes")} value={pct(result.bridgeSe, 2)} />
+    <Readout label={tr("Puentes menos fina")} value={pct(result.pairedDifference, 2)} />
+    <Readout label={tr("Error estándar de diferencia")} value={pct(result.pairedSe, 2)} />
+    <Readout label={tr("Trayectorias")} value={String(PATHS)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={paragraph}>{result.exampleMissed ? 'La figura elige la primera trayectoria que cruza en un nodo fino y no en uno grueso: es un ejemplo seleccionado, no una muestra típica.' : 'En esta muestra no hay una trayectoria que cruce solo en nodos finos; se muestra la primera trayectoria simulada.'} Las líneas entre nodos son interpolaciones: incluso la malla fina puede perder cruces.</p>
-    <LineChart series={series} x={{ domain: [0, 1], label: 'tiempo t' }} y={{ domain: [plotMin, plotMax] }} height={250} hover={false} endDots={false} />
-    <p style={paragraph}>Simulamos {PATHS} caminos con X₀ = 0 y Xₜ = μt + σBₜ en [0,1]. Equivale a log(Sₜ/S₀) para un GBM de parámetros constantes: si su deriva de precio es m, entonces μ = m − σ²/2. La barrera de precio correspondiente es S₀eᵇ. La malla fina tiene {FINE_STEPS} intervalos y la gruesa toma {coarseSteps} de sus mismos subintervalos agrupados.</p>
-    <p style={paragraph}>Si ambos extremos x,y están por debajo de b, la probabilidad de que el puente cruce entre nodos es exp[−2(b−x)(b−y)/(σ²Δt)]; si algún extremo alcanza b, es 1. La deriva constante desaparece al condicionar en los extremos. Multiplicamos probabilidades de no cruce y promediamos la probabilidad condicional de cruce sobre las mismas trayectorias. El estimador con puentes elimina el sesgo de monitorización para este modelo y esta barrera, pero conserva error Monte Carlo.</p>
-    <p style={paragraph}>La referencia continua es Φ((μ−b)/σ) + exp(2μb/σ²) Φ((−μ−b)/σ). Φ se calcula por integración numérica de la cola normal. Los errores estándar son muestrales; la diferencia entre puentes y nodos finos usa errores emparejados. Si no se observa ningún cruce, un error estándar estimado cero no demuestra que el evento sea imposible. El conteo fino no es menor que el grueso porque las mallas están anidadas; la cercanía de cada estimación a la teoría varía con la muestra.</p>
+    <p style={paragraph}>{result.exampleMissed ? tr("La figura elige la primera trayectoria que cruza en un nodo fino y no en uno grueso: es un ejemplo seleccionado, no una muestra típica.") : tr("En esta muestra no hay una trayectoria que cruce solo en nodos finos; se muestra la primera trayectoria simulada.")} {""}{tr("Las líneas entre nodos son interpolaciones: incluso la malla fina puede perder cruces.")}{""}</p>
+    <LineChart series={series} x={{ domain: [0, 1], label: tr("tiempo t") }} y={{ domain: [plotMin, plotMax] }} height={250} hover={false} endDots={false} />
+    <p style={paragraph}>{""}{tr("Simulamos")}{" "}{PATHS} {""}{tr("caminos con X₀ = 0 y Xₜ = μt + σBₜ en [0,1]. Equivale a log(Sₜ/S₀) para un GBM de parámetros constantes: si su deriva de precio es m, entonces μ = m − σ²/2. La barrera de precio correspondiente es S₀eᵇ. La malla fina tiene")}{" "}{FINE_STEPS} {""}{tr("intervalos y la gruesa toma")}{" "}{coarseSteps} {""}{tr("de sus mismos subintervalos agrupados.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Si ambos extremos x,y están por debajo de b, la probabilidad de que el puente cruce entre nodos es exp[−2(b−x)(b−y)/(σ²Δt)]; si algún extremo alcanza b, es 1. La deriva constante desaparece al condicionar en los extremos. Multiplicamos probabilidades de no cruce y promediamos la probabilidad condicional de cruce sobre las mismas trayectorias. El estimador con puentes elimina el sesgo de monitorización para este modelo y esta barrera, pero conserva error Monte Carlo.")}{""}</p>
+    <p style={paragraph}>{""}{tr("La referencia continua es Φ((μ−b)/σ) + exp(2μb/σ²) Φ((−μ−b)/σ). Φ se calcula por integración numérica de la cola normal. Los errores estándar son muestrales; la diferencia entre puentes y nodos finos usa errores emparejados. Si no se observa ningún cruce, un error estándar estimado cero no demuestra que el evento sea imposible. El conteo fino no es menor que el grueso porque las mallas están anidadas; la cercanía de cada estimación a la teoría varía con la muestra.")}{""}</p>
   </Widget>;
 }

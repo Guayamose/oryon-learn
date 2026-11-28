@@ -33,7 +33,7 @@ const SIGNALS: Record<SigKey, { label: string; f: () => number[] }> = {
 const GROUPS: number[][] = [[0], ...Array.from({ length: N / 2 - 1 }, (_, i) => [i + 1, N - i - 1]), [N / 2]];
 
 /** Gráfico de barras del espectro de energía, con clic para elegir cuántos armónicos se conservan. */
-function Spectrum({ energy, kept, onPick, height }: { energy: number[]; kept: Set<number>; onPick: (m: number) => void; height: number }) {
+function Spectrum({ energy, kept, onPick, height, english }: { energy: number[]; kept: Set<number>; onPick: (m: number) => void; height: number; english: boolean }) {
   const [wrap, W] = useElementWidth<HTMLDivElement>(300);
   const padL = 30;
   const padR = 6;
@@ -47,7 +47,7 @@ function Spectrum({ energy, kept, onPick, height }: { energy: number[]; kept: Se
   const ticks = [0, top / 2, top];
   return (
     <div ref={wrap} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={W} height={height} viewBox={`0 0 ${W} ${height}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Espectro de energía de la señal: una barra por frecuencia">
+      <svg width={W} height={height} viewBox={`0 0 ${W} ${height}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={english ? 'Signal energy spectrum: one bar per frequency' : 'Espectro de energía de la señal: una barra por frecuencia'}>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={padL} x2={W - padR} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -67,7 +67,7 @@ function Spectrum({ energy, kept, onPick, height }: { energy: number[]; kept: Se
               onClick={() => onPick(m)}
               tabIndex={0}
               role="button"
-              aria-label={`Frecuencia ${m}, energía ${num(e, 3)}`}
+              aria-label={english ? `Frequency ${m}, energy ${num(e, 3)}` : `Frecuencia ${m}, energía ${num(e, 3)}`}
               onKeyDown={(ev) => {
                 if (ev.key === 'Enter' || ev.key === ' ') {
                   ev.preventDefault();
@@ -89,7 +89,9 @@ function Spectrum({ energy, kept, onPick, height }: { energy: number[]; kept: Se
   );
 }
 
-export default function FourierBasisExplorer() {
+export default function FourierBasisExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const signalNames: Record<SigKey, string> = { square: 'Square wave', saw: 'Sawtooth', tones: 'Two tones', pulse: 'Isolated pulse', window: 'Window', noise: 'Noise' };
   const [sig, setSig] = useState<SigKey>('square');
   const [x, setX] = useState<number[]>(SIGNALS.square.f());
   const [K, setK] = useState(3);
@@ -213,47 +215,47 @@ export default function FourierBasisExplorer() {
   return (
     <Widget
       onReset={reset}
-      hint="Dibuja la señal arrastrando las barras azules, o elige una de las preparadas. Sube o baja $K$, o pulsa una barra del espectro, para conservar más o menos armónicos."
+      hint={english ? 'Draw the signal by dragging the blue bars, or choose a preset. Raise or lower $K$, or select a spectrum bar, to retain more or fewer harmonics.' : 'Dibuja la señal arrastrando las barras azules, o elige una de las preparadas. Sube o baja $K$, o pulsa una barra del espectro, para conservar más o menos armónicos.'}
       controls={
         <>
-          <Select label="Señal" value={sig} options={(Object.keys(SIGNALS) as SigKey[]).map((k) => ({ value: k, label: SIGNALS[k].label }))} onChange={setSigKey} />
-          <Slider label="Armónicos $K$" value={K} min={0} max={GROUPS.length} step={1} onChange={setK} format={(v) => `${v} / ${GROUPS.length}`} color={ROLE.w} />
-          <Slider label="Instante $t$" value={t} min={0} max={N} step={0.05} onChange={setT} format={(v) => num(v, 2)} color="var(--accent)" />
-          <Toggle label="Animar el instante" checked={animate} onChange={setAnimate} />
+          <Select label={english ? 'Signal' : 'Señal'} value={sig} options={(Object.keys(SIGNALS) as SigKey[]).map((k) => ({ value: k, label: english ? signalNames[k] : SIGNALS[k].label }))} onChange={setSigKey} />
+          <Slider label={english ? 'Harmonics $K$' : 'Armónicos $K$'} value={K} min={0} max={GROUPS.length} step={1} onChange={setK} format={(v) => `${v} / ${GROUPS.length}`} color={ROLE.w} />
+          <Slider label={english ? 'Time $t$' : 'Instante $t$'} value={t} min={0} max={N} step={0.05} onChange={setT} format={(v) => num(v, 2)} color="var(--accent)" />
+          <Toggle label={english ? 'Animate time' : 'Animar el instante'} checked={animate} onChange={setAnimate} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\norm{\vb{x}}^2$ (en el tiempo)" value={num(eTotal, 4)} />
-          <Readout label="$\norm{\vb{c}}^2$ (en las frecuencias)" value={num(eFreq, 4)} emphasis />
-          <Readout label="Energía conservada" value={`${num((eKept / (eTotal || 1)) * 100, 1)} %`} />
-          <Readout label="Error $\norm{\vb{x} - \hat{\vb{x}}}^2$ medido en el tiempo" value={num(errTime, 4)} />
-          <Readout label="Energía descartada (suma de $\abs{c_m}^2$)" value={num(errFreq, 4)} emphasis />
+          <Readout label={english ? String.raw`$\norm{\vb{x}}^2$ (in time)` : String.raw`$\norm{\vb{x}}^2$ (en el tiempo)`} value={num(eTotal, 4)} />
+          <Readout label={english ? String.raw`$\norm{\vb{c}}^2$ (in frequency)` : String.raw`$\norm{\vb{c}}^2$ (en las frecuencias)`} value={num(eFreq, 4)} emphasis />
+          <Readout label={english ? 'Energy retained' : 'Energía conservada'} value={`${num((eKept / (eTotal || 1)) * 100, 1)} %`} />
+          <Readout label={english ? String.raw`Error $\norm{\vb{x} - \hat{\vb{x}}}^2$ measured in time` : String.raw`Error $\norm{\vb{x} - \hat{\vb{x}}}^2$ medido en el tiempo`} value={num(errTime, 4)} />
+          <Readout label={english ? String.raw`Discarded energy (sum of $\abs{c_m}^2$)` : String.raw`Energía descartada (suma de $\abs{c_m}^2$)`} value={num(errFreq, 4)} emphasis />
           <Callout tone={full ? 'good' : 'info'}>
-            <RichText text={full ? 'Con **todos** los armónicos la reconstrucción pasa por las 16 muestras: el cambio de base no pierde nada.' : 'El error **es** la energía de los coeficientes descartados: Parseval, porque la DFT (con $1/\\sqrt{n}$) es unitaria.'} />
+            <RichText text={english ? (full ? 'With **all** harmonics the reconstruction passes through all 16 samples: the basis change loses nothing.' : 'The error **is** the energy of discarded coefficients: Parseval, because the DFT (with $1/\\sqrt{n}$) is unitary.') : (full ? 'Con **todos** los armónicos la reconstrucción pasa por las 16 muestras: el cambio de base no pierde nada.' : 'El error **es** la energía de los coeficientes descartados: Parseval, porque la DFT (con $1/\\sqrt{n}$) es unitaria.')} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Señal $\vb{x}$ (arrastra las barras), reconstrucción $\hat{\vb{x}}$ con $K$ armónicos y cursor en el instante $t$" />
+        <RichText text={english ? String.raw`Signal $\vb{x}$ (drag the bars), reconstruction $\hat{\vb{x}}$ with $K$ harmonics, and cursor at time $t$` : String.raw`Señal $\vb{x}$ (arrastra las barras), reconstrucción $\hat{\vb{x}}$ con $K$ armónicos y cursor en el instante $t$`} />
       </div>
-      <BarEditor values={x} onChange={setX} domain={[-1.6, 1.6]} step={0.1} height={narrow ? 150 : 170} color={ROLE.u} tickLabel={(i) => String(i)} ariaLabel="Señal de 16 muestras" front={front} />
+      <BarEditor locale={locale} values={x} onChange={setX} domain={[-1.6, 1.6]} step={0.1} height={narrow ? 150 : 170} color={ROLE.u} tickLabel={(i) => String(i)} ariaLabel={english ? '16-sample signal' : 'Señal de 16 muestras'} front={front} />
       <div style={{ ...grid, marginTop: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Energía $\abs{c_m}^2$ por frecuencia $m$ (rosa: conservada; pulsa para elegir)" />
+            <RichText text={english ? String.raw`Energy $\abs{c_m}^2$ by frequency $m$ (pink: retained; select to choose)` : String.raw`Energía $\abs{c_m}^2$ por frecuencia $m$ (rosa: conservada; pulsa para elegir)`} />
           </div>
-          <Spectrum energy={energy} kept={kept} onPick={pickFreq} height={plotH - 10} />
+          <Spectrum energy={energy} kept={kept} onPick={pickFreq} height={plotH - 10} english={english} />
           <div style={{ ...panelTitle, marginTop: '0.2rem' }}>
-            <RichText text="Para una señal real, $\abs{c_{n-m}} = \abs{c_m}$: las frecuencias $m$ y $n-m$ van juntas." />
+            <RichText text={english ? String.raw`For a real signal, $\abs{c_{n-m}} = \abs{c_m}$: frequencies $m$ and $n-m$ come together.` : String.raw`Para una señal real, $\abs{c_{n-m}} = \abs{c_m}$: las frecuencias $m$ y $n-m$ van juntas.`} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Epiciclos: cada coeficiente es una flecha que gira $m$ vueltas por periodo" />
+            <RichText text={english ? 'Epicycles: each coefficient is an arrow turning $m$ times per period' : 'Epiciclos: cada coeficiente es una flecha que gira $m$ vueltas por periodo'} />
           </div>
-          <Plot x={[-Rview, Rview]} y={[-Rview, Rview]} height={plotH} grid={false} axes ticks={false} ariaLabel="Flechas giratorias encadenadas cuya punta recorre la señal">
+          <Plot x={[-Rview, Rview]} y={[-Rview, Rview]} height={plotH} grid={false} axes ticks={false} ariaLabel={english ? 'Chained rotating arrows with tip tracing the signal' : 'Flechas giratorias encadenadas cuya punta recorre la señal'}>
             {chain.arrows.map((a, i) => (
               <Parametric key={`c${i}`} f={(s) => [a.from[0] + a.r * Math.cos(s), a.from[1] + a.r * Math.sin(s)]} t={[0, TWO_PI]} color="var(--ink-3)" width={0.75} opacity={0.35} />
             ))}
@@ -267,10 +269,10 @@ export default function FourierBasisExplorer() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'señal $\\vb{x}$', color: ROLE.u, kind: 'line' },
-            { label: 'reconstrucción $\\hat{\\vb{x}}$', color: ROLE.w, kind: 'line' },
-            { label: 'giro antihorario ($+m$)', color: ROLE.u, kind: 'arrow' },
-            { label: 'giro horario ($-m$)', color: ROLE.e1, kind: 'arrow' },
+            { label: english ? 'signal $\\vb{x}$' : 'señal $\\vb{x}$', color: ROLE.u, kind: 'line' },
+            { label: english ? 'reconstruction $\\hat{\\vb{x}}$' : 'reconstrucción $\\hat{\\vb{x}}$', color: ROLE.w, kind: 'line' },
+            { label: english ? 'counterclockwise ($+m$)' : 'giro antihorario ($+m$)', color: ROLE.u, kind: 'arrow' },
+            { label: english ? 'clockwise ($-m$)' : 'giro horario ($-m$)', color: ROLE.e1, kind: 'arrow' },
           ]}
         />
       </div>

@@ -19,7 +19,8 @@ const SHOW = 40;
 const loglik = (p: number, k: number, n: number) => xlogy(k, p) + xlogy(n - k, 1 - p);
 const sci = (x: number) => (x === 0 ? '0' : x >= 0.01 ? f2(x, 4) : x.toExponential(2).replace('e-', 'e−'));
 
-export default function LikelihoodCoin() {
+export default function LikelihoodCoin({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [tosses, setTosses] = useState<number[]>(START);
   const [trueP, setTrueP] = useState(0.7);
@@ -71,40 +72,40 @@ export default function LikelihoodCoin() {
   const rr = Math.min(5.2, step * 0.42);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cada lanzamiento multiplica $L(p)$ por $p$ (cara) o por $1 - p$ (cruz). Añade 100 lanzamientos con $p$ verdadero $0.7$ y observa cómo se estrecha la curva."
+      hint={en ? 'Each toss multiplies $L(p)$ by $p$ (heads) or $1 - p$ (tails). Add 100 tosses with true $p$ of $0.7$ and watch the curve narrow.' : 'Cada lanzamiento multiplica $L(p)$ por $p$ (cara) o por $1 - p$ (cruz). Añade 100 lanzamientos con $p$ verdadero $0.7$ y observa cómo se estrecha la curva.'}
       controls={
         <>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button onClick={() => add(1, 'h')}>+ Cara</Button>
-            <Button onClick={() => add(1, 't')}>+ Cruz</Button>
-            <Button onClick={() => add(10, 'rand')}>+ 10 sorteadas</Button>
+            <Button onClick={() => add(1, 'h')}>+ {en ? 'Heads' : 'Cara'}</Button>
+            <Button onClick={() => add(1, 't')}>+ {en ? 'Tails' : 'Cruz'}</Button>
+            <Button onClick={() => add(10, 'rand')}>+ 10 {en ? 'random tosses' : 'sorteadas'}</Button>
             <Button onClick={() => add(100, 'rand')} variant="primary">
-              + 100 sorteadas
+              + 100 {en ? 'random tosses' : 'sorteadas'}
             </Button>
-            <Button onClick={() => setTosses([])}>Empezar de cero</Button>
+            <Button onClick={() => setTosses([])}>{en ? 'Start over' : 'Empezar de cero'}</Button>
           </div>
-          <Slider label="$p$ verdadero de la moneda (para las sorteadas)" value={trueP} min={0.05} max={0.95} step={0.01} onChange={setTrueP} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? 'True coin $p$ (for random tosses)' : '$p$ verdadero de la moneda (para las sorteadas)'} value={trueP} min={0.05} max={0.95} step={0.01} onChange={setTrueP} format={(v) => v.toFixed(2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Lanzamientos $n$ | caras $k$" value={`${n} | ${k}`} />
-          <Readout label="Máximo $\hat p = k/n$" value={n > 0 ? f2(phat, 3) : 'sin datos'} emphasis color="var(--viz-2)" />
-          <Readout label="Región con $L/\hat L \ge 0.15$" value={n > 0 ? `[${f2(lo, 3)}, ${f2(hi, 3)}]` : '[0, 1]'} />
-          <Readout label="Anchura de la región" value={f2(hi - lo, 3)} />
-          <Readout label="Curvatura $-\ell''(\hat p) = n/(\hat p(1-\hat p))$" value={Number.isFinite(fisher) ? f2(fisher, 1) : 'no definida'} emphasis color="var(--viz-1)" />
-          <Readout label="Área bajo $L(p)$ (¡no es 1!)" value={sci(area)} />
+          <Readout label={en ? 'Tosses $n$ | heads $k$' : 'Lanzamientos $n$ | caras $k$'} value={`${n} | ${k}`} />
+          <Readout label={en ? 'Maximum $\\hat p = k/n$' : 'Máximo $\\hat p = k/n$'} value={n > 0 ? f2(phat, 3) : en ? 'no data' : 'sin datos'} emphasis color="var(--viz-2)" />
+          <Readout label={en ? 'Region with $L/\\hat L \\ge 0.15$' : 'Región con $L/\\hat L \\ge 0.15$'} value={n > 0 ? `[${f2(lo, 3)}, ${f2(hi, 3)}]` : '[0, 1]'} />
+          <Readout label={en ? 'Region width' : 'Anchura de la región'} value={f2(hi - lo, 3)} />
+          <Readout label={en ? "Curvature $-\\ell''(\\hat p) = n/(\\hat p(1-\\hat p))$" : "Curvatura $-\\ell''(\\hat p) = n/(\\hat p(1-\\hat p))$"} value={Number.isFinite(fisher) ? f2(fisher, 1) : en ? 'undefined' : 'no definida'} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'Area under $L(p)$ (not 1!)' : 'Área bajo $L(p)$ (¡no es 1!)'} value={sci(area)} />
         </>
       }
     >
       <div style={{ minWidth: 0, marginBottom: '0.4rem' }}>
         <div style={panelTitle}>
-          <RichText text={`Los datos: ${n > SHOW ? `últimos ${SHOW} de ${n} lanzamientos` : `${n} lanzamientos`} (círculo lleno = cara, vacío = cruz)`} />
+          <RichText text={en ? `Data: ${n > SHOW ? `last ${SHOW} of ${n} tosses` : `${n} tosses`} (filled circle = heads, hollow = tails)` : `Los datos: ${n > SHOW ? `últimos ${SHOW} de ${n} lanzamientos` : `${n} lanzamientos`} (círculo lleno = cara, vacío = cruz)`} />
         </div>
-        <svg viewBox={`0 0 ${stripW} 26`} width="100%" style={{ display: 'block', maxWidth: stripW, minHeight: 26 }} role="img" aria-label="Secuencia de lanzamientos observados">
+        <svg viewBox={`0 0 ${stripW} 26`} width="100%" style={{ display: 'block', maxWidth: stripW, minHeight: 26 }} role="img" aria-label={en ? 'Sequence of observed tosses' : 'Secuencia de lanzamientos observados'}>
           {shown.map((t, i) =>
             t === 1 ? (
               <circle key={i} cx={Math.round((8 + i * step) * 100) / 100} cy={13} r={Math.round(rr * 100) / 100} fill="var(--viz-1)" />
@@ -117,10 +118,10 @@ export default function LikelihoodCoin() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Verosimilitud relativa $L(p)/L(\hat p)$" />
+            <RichText text={en ? 'Relative likelihood $L(p)/L(\\hat p)$' : 'Verosimilitud relativa $L(p)/L(\\hat p)$'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mP} sx={sxA} sy={syA} xTicks={xT} yTicks={linearTicks(0, 1, 4)} xLabel="probabilidad de cara p" ariaLabel="Verosimilitud relativa de la probabilidad de cara">
+            <Frame width={wA} height={hP} m={mP} sx={sxA} sy={syA} xTicks={xT} yTicks={linearTicks(0, 1, 4)} xLabel={en ? 'heads probability p' : 'probabilidad de cara p'} ariaLabel={en ? 'Relative likelihood of heads probability' : 'Verosimilitud relativa de la probabilidad de cara'}>
               {n > 0 && inside.length > 0 && (
                 <path
                   d={bandPath(
@@ -140,7 +141,7 @@ export default function LikelihoodCoin() {
               </SvgText>
               <line x1={sxA(trueP)} x2={sxA(trueP)} y1={mP.t} y2={hP - mP.b} stroke="var(--ink-2)" strokeDasharray="5 4" strokeWidth={1.4} />
               <SvgText x={sxA(trueP) + (trueP > 0.5 ? -5 : 5)} y={mP.t + 11} anchor={trueP > 0.5 ? 'end' : 'start'} color="var(--ink-2)" size={10}>
-                p verdadero
+                {en ? 'true p' : 'p verdadero'}
               </SvgText>
               <path d={linePath(grid, rel, sxA, syA)} fill="none" stroke="var(--viz-1)" strokeWidth={2.6} />
               {n > 0 && <line x1={sxA(phat)} x2={sxA(phat)} y1={syA(0)} y2={syA(1)} stroke="var(--viz-2)" strokeWidth={2.2} />}
@@ -150,10 +151,10 @@ export default function LikelihoodCoin() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Log-verosimilitud $\ell(p) - \ell(\hat p)$ y su parábola en el máximo" />
+            <RichText text={en ? 'Log likelihood $\\ell(p) - \\ell(\\hat p)$ and its parabola at the maximum' : 'Log-verosimilitud $\\ell(p) - \\ell(\\hat p)$ y su parábola en el máximo'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hP} m={mP} sx={sxB} sy={syB} xTicks={xT} yTicks={linearTicks(LOWER, 0, 3)} xLabel="probabilidad de cara p" ariaLabel="Log-verosimilitud relativa y su aproximación parabólica">
+            <Frame width={wB} height={hP} m={mP} sx={sxB} sy={syB} xTicks={xT} yTicks={linearTicks(LOWER, 0, 3)} xLabel={en ? 'heads probability p' : 'probabilidad de cara p'} ariaLabel={en ? 'Relative log likelihood and parabolic approximation' : 'Log-verosimilitud relativa y su aproximación parabólica'}>
               <line x1={mP.l} x2={wB - mP.r} y1={syB(CUT)} y2={syB(CUT)} stroke="var(--ink-3)" strokeDasharray="3 3" />
               <SvgText x={mP.l + 6} y={syB(CUT) - 5} anchor="start" color="var(--ink-3)" size={10}>
                 log 0.15 = −1.90
@@ -170,11 +171,11 @@ export default function LikelihoodCoin() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'verosimilitud', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'máximo $\\hat p$', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'región $\\ge 0.15$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'parábola con la curvatura del máximo', color: 'var(--viz-1)', kind: 'dash' },
-            { label: '$p$ verdadero', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'likelihood' : 'verosimilitud', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'maximum $\\hat p$' : 'máximo $\\hat p$', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'region $\\ge 0.15$' : 'región $\\ge 0.15$', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'parabola with curvature at maximum' : 'parábola con la curvatura del máximo', color: 'var(--viz-1)', kind: 'dash' },
+            { label: en ? 'true $p$' : '$p$ verdadero', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

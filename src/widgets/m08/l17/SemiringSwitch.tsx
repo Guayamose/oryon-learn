@@ -31,7 +31,11 @@ const N = DAG_NODES.length;
 const FLOW = 'var(--viz-1)';
 const STEP = 'var(--viz-2)';
 
-export default function SemiringSwitch() {
+export default function SemiringSwitch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<SrKey, string> = { bool: 'Boolean (∨, ∧)', minplus: 'Tropical (min, +)', maxplus: 'Arctic (max, +)', count: 'Counting (+, ×)', prob: 'Probability (+, ×)', viterbi: 'Viterbi (max, ×)', widest: 'Bottleneck (max, min)', logsum: 'Logarithmic (log-sum-exp, +)' };
+  const meanings: Record<SrKey, string> = { bool: 'is there a path?', minplus: 'shortest path length', maxplus: 'longest path length (critical path)', count: 'number of distinct paths', prob: 'probability that the random walk visits the node', viterbi: 'probability of the most likely path', widest: 'capacity of the widest path', logsum: 'soft maximum $T \\log \\sum e^{\\text{length}/T}$ of paths' };
+  const edges: Record<SrKey, string> = { bool: 'each active edge is true', minplus: 'each edge is its length $w$', maxplus: 'each edge is its duration $w$', count: 'each edge is 1', prob: 'each edge is $p = w / \\sum w_{\\text{outgoing}}$', viterbi: 'each edge is $p = w / \\sum w_{\\text{outgoing}}$', widest: 'each edge is its capacity $w$', logsum: 'each edge is its score $w$' };
   const [srKey, setSrKey] = useState<SrKey>('minplus');
   const [T, setT] = useState(1);
   const [weights, setWeights] = useState<number[]>(() => DAG_EDGES.map((e) => e.w));
@@ -43,6 +47,7 @@ export default function SemiringSwitch() {
   const narrow = useNarrow();
 
   const sr = SEMIRINGS[srKey];
+  const fmt = (v: number) => en && srKey === 'bool' ? (v ? 'T' : 'F') : sr.fmt(v);
   const res = useMemo(() => runDag(sr, weights, active, target, T), [sr, weights, active, target, T]);
   const all = useMemo(() => SR_ORDER.map((k) => ({ k, r: runDag(SEMIRINGS[k], weights, active, target, T) })), [weights, active, target, T]);
 
@@ -96,7 +101,7 @@ export default function SemiringSwitch() {
   const edgeLabel = (k: number) => {
     if (!active[k]) return '×';
     const v = res.lifted[k];
-    if (srKey === 'bool') return 'V';
+    if (srKey === 'bool') return en ? 'T' : 'V';
     if (srKey === 'prob' || srKey === 'viterbi') return v.toFixed(2);
     return String(Math.round(v));
   };
@@ -106,14 +111,15 @@ export default function SemiringSwitch() {
   const name = (i: number) => DAG_NODES[i].id;
   let formula: string;
   if (focus === 0) {
-    formula = `V(s) = \\bar{1} = ${sr.fmt(sr.one).replace('∞', '\\infty')}`;
+    formula = `V(s) = \\bar{1} = ${fmt(sr.one).replace('∞', '\\infty')}`;
   } else if (incoming.length === 0) {
-    formula = `V(${name(focus)}) = \\bar{0} = ${sr.fmt(sr.zero).replace('−∞', '-\\infty').replace('∞', '\\infty')}`;
+    formula = `V(${name(focus)}) = \\bar{0} = ${fmt(sr.zero).replace('−∞', '-\\infty').replace('∞', '\\infty')}`;
   } else {
     const sym = incoming.map(({ e }) => `V(${name(e.u)}) \\otimes w_{${name(e.u)}${name(e.v)}}`).join(' \\oplus ');
     const terms = incoming.map(({ e, k }) => [res.val[e.u], res.lifted[k]] as [number, number]);
-    const value = sr.fmt(res.val[focus]).replace('−∞', '-\\infty').replace('∞', '\\infty');
-    const numeric = `${sr.numTex(terms, T).replace(/Infinity/g, '\\infty')} = ${value}`;
+    const value = fmt(res.val[focus]).replace('−∞', '-\\infty').replace('∞', '\\infty');
+    const numbers = sr.numTex(terms, T).replace(/Infinity/g, '\\infty');
+    const numeric = `${en && srKey === 'bool' ? numbers.replace(/\bV\b/g, 'T') : numbers} = ${value}`;
     // en pantallas estrechas solo cabe la línea numérica
     formula = narrow ? `V(${name(focus)}) = ${numeric}` : `\\begin{aligned} V(${name(focus)}) &= ${sym} \\\\ &= ${numeric} \\end{aligned}`;
   }
@@ -140,8 +146,8 @@ export default function SemiringSwitch() {
   };
 
   const status = sr.selective
-    ? `$\\oplus$ es selectivo: en cada nodo gana una arista y el resultado lo da un único camino, resaltado desde $s$ hasta $${name(target)}$.`
-    : `$\\oplus$ acumula: todos los caminos cuentan. El grosor de cada arista es la fracción de la masa de caminos de $s$ a $${name(target)}$ que pasa por ella (forward-backward).`;
+    ? en ? `$\\oplus$ is selective: one edge wins at each node, and a single path gives the result, highlighted from $s$ to $${name(target)}$.` : `$\\oplus$ es selectivo: en cada nodo gana una arista y el resultado lo da un único camino, resaltado desde $s$ hasta $${name(target)}$.`
+    : en ? `$\\oplus$ accumulates: all paths count. Edge thickness is the fraction of path mass from $s$ to $${name(target)}$ passing through it (forward-backward).` : `$\\oplus$ acumula: todos los caminos cuentan. El grosor de cada arista es la fracción de la masa de caminos de $s$ a $${name(target)}$ que pasa por ella (forward-backward).`;
 
   const maxplusVal = all.find((a) => a.k === 'maxplus')!.r.val[target];
 
@@ -149,24 +155,24 @@ export default function SemiringSwitch() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Cambia el semianillo y observa que el recorrido es idéntico. Pulsa un nodo para ver su recurrencia; pulsa una arista para editar su peso o quitarla."
+      hint={en ? 'Change the semiring and observe that traversal is identical. Click a node for its recurrence; click an edge to edit its weight or remove it.' : 'Cambia el semianillo y observa que el recorrido es idéntico. Pulsa un nodo para ver su recurrencia; pulsa una arista para editar su peso o quitarla.'}
       controls={
         <>
-          <Select label="Semianillo" value={srKey} options={SR_ORDER.map((k) => ({ value: k, label: SEMIRINGS[k].label }))} onChange={onPickSr} />
-          {srKey === 'logsum' && <Slider label="Temperatura $T$" value={T} min={0.05} max={3} step={0.05} onChange={setT} format={(v) => v.toFixed(2)} />}
-          <ControlGroup title="Orden topológico">
-            <Player stepper={stepper} label={(s) => (s < N - 1 ? `nodo ${name(s)}` : 'completo')} />
+          <Select label={en ? 'Semiring' : 'Semianillo'} value={srKey} options={SR_ORDER.map((k) => ({ value: k, label: en ? labels[k] : SEMIRINGS[k].label }))} onChange={onPickSr} />
+          {srKey === 'logsum' && <Slider label={en ? 'Temperature $T$' : 'Temperatura $T$'} value={T} min={0.05} max={3} step={0.05} onChange={setT} format={(v) => v.toFixed(2)} />}
+          <ControlGroup title={en ? 'Topological order' : 'Orden topológico'}>
+            <Player stepper={stepper} label={(s) => (s < N - 1 ? `${en ? 'node' : 'nodo'} ${name(s)}` : en ? 'complete' : 'completo')} />
           </ControlGroup>
-          <ControlGroup title="Arista seleccionada">
+          <ControlGroup title={en ? 'Selected edge' : 'Arista seleccionada'}>
             {selEdge === null ? (
-              <div style={{ fontSize: '0.8rem', color: 'var(--ink-3)' }}>Ninguna: pulsa una arista del grafo.</div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--ink-3)' }}>{en ? 'None: click an edge in the graph.' : 'Ninguna: pulsa una arista del grafo.'}</div>
             ) : (
               <>
                 <div style={{ fontSize: '0.85rem', color: 'var(--ink-2)' }}>
-                  <RichText text={`De $${name(DAG_EDGES[selEdge].u)}$ a $${name(DAG_EDGES[selEdge].v)}$`} />
+                  <RichText text={en ? `From $${name(DAG_EDGES[selEdge].u)}$ to $${name(DAG_EDGES[selEdge].v)}$` : `De $${name(DAG_EDGES[selEdge].u)}$ a $${name(DAG_EDGES[selEdge].v)}$`} />
                 </div>
                 <Slider
-                  label="Peso $w$"
+                  label={en ? 'Weight $w$' : 'Peso $w$'}
                   value={weights[selEdge]}
                   min={1}
                   max={9}
@@ -174,7 +180,7 @@ export default function SemiringSwitch() {
                   onChange={(v) => setWeights((ws) => ws.map((x, k) => (k === selEdge ? v : x)))}
                   format={(v) => String(v)}
                 />
-                <Toggle label="Arista activa" checked={active[selEdge]} onChange={(v) => setActive((as) => as.map((x, k) => (k === selEdge ? v : x)))} />
+                <Toggle label={en ? 'Active edge' : 'Arista activa'} checked={active[selEdge]} onChange={(v) => setActive((as) => as.map((x, k) => (k === selEdge ? v : x)))} />
               </>
             )}
           </ControlGroup>
@@ -182,12 +188,12 @@ export default function SemiringSwitch() {
       }
       readouts={
         <>
-          <Readout label={`Valor en $${name(target)}$`} value={sr.fmt(res.val[target])} emphasis />
+          <Readout label={`${en ? 'Value at' : 'Valor en'} $${name(target)}$`} value={fmt(res.val[target])} emphasis />
           <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', lineHeight: 1.4 }}>
-            <RichText text={`Significa: ${sr.meaning}. Aristas: ${sr.edgeMeaning}.`} />
+            <RichText text={en ? `Meaning: ${meanings[srKey]}. Edges: ${edges[srKey]}.` : `Significa: ${sr.meaning}. Aristas: ${sr.edgeMeaning}.`} />
           </div>
-          <Readout label="Operaciones $\otimes$ / $\oplus$" value={`${res.timesOps} / ${res.plusOps}`} />
-          {srKey === 'logsum' && <Readout label="Exceso sobre el máximo (max, +)" value={(res.val[target] - maxplusVal).toFixed(2)} />}
+          <Readout label={en ? String.raw`Operations $\otimes$ / $\oplus$` : String.raw`Operaciones $\otimes$ / $\oplus$`} value={`${res.timesOps} / ${res.plusOps}`} />
+          {srKey === 'logsum' && <Readout label={en ? 'Excess over maximum (max, +)' : 'Exceso sobre el máximo (max, +)'} value={(res.val[target] - maxplusVal).toFixed(2)} />}
           <Callout tone="info">
             <RichText text={status} />
           </Callout>
@@ -195,7 +201,7 @@ export default function SemiringSwitch() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Grafo acíclico con los valores de la programación dinámica en cada nodo" style={{ display: 'block', touchAction: 'manipulation' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Acyclic graph with dynamic programming values at each node' : 'Grafo acíclico con los valores de la programación dinámica en cada nodo'} style={{ display: 'block', touchAction: 'manipulation' }}>
           {/* aristas */}
           {DAG_EDGES.map((e, k) => {
             const g = edgeGeom[k];
@@ -235,11 +241,11 @@ export default function SemiringSwitch() {
             const isFocus = i === focus;
             const isTarget = i === target && !animating;
             return (
-              <g key={nd.id} style={{ cursor: 'pointer' }} onClick={() => pickNode(i)} role="button" aria-label={`nodo ${nd.id}`}>
+              <g key={nd.id} style={{ cursor: 'pointer' }} onClick={() => pickNode(i)} role="button" aria-label={`${en ? 'node' : 'nodo'} ${nd.id}`}>
                 {isTarget && <circle cx={x} cy={y} r={R + 5} fill="none" stroke={FLOW} strokeWidth={2} opacity={0.6} />}
                 <circle cx={x} cy={y} r={R} fill={done ? 'var(--surface-2)' : 'var(--viz-surface)'} stroke={isFocus && animating ? STEP : 'var(--ink-2)'} strokeWidth={isFocus ? 2.5 : 1.4} />
                 <text x={x} y={px(y + 4)} textAnchor="middle" style={{ font: `650 ${narrow ? 10 : 11.5}px var(--font-mono)`, fill: done ? 'var(--ink)' : 'var(--ink-3)' }}>
-                  {done ? sr.fmt(res.val[i]) : '?'}
+                  {done ? fmt(res.val[i]) : '?'}
                 </text>
                 <text
                   x={nd.id === 's' ? px(x - R - 5) : nd.id === 't' ? px(x + R + 5) : x}
@@ -256,13 +262,13 @@ export default function SemiringSwitch() {
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text={`Recurrencia en $${name(focus)}$${animating ? ' (paso actual)' : ''}, en el semianillo $${sr.pair}$:`} />
+          <RichText text={en ? `Recurrence at $${name(focus)}$${animating ? ' (current step)' : ''}, in semiring $${sr.pair}$:` : `Recurrencia en $${name(focus)}$${animating ? ' (paso actual)' : ''}, en el semianillo $${sr.pair}$:`} />
         </div>
         <LiveTex tex={formula} />
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.25rem' }}>
-          <RichText text={`El mismo recorrido en los ocho semianillos: valor en $${name(target)}$`} />
+          <RichText text={en ? `The same traversal in all eight semirings: value at $${name(target)}$` : `El mismo recorrido en los ocho semianillos: valor en $${name(target)}$`} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))', gap: '0.35rem' }}>
           {all.map(({ k, r }) => {
@@ -286,8 +292,8 @@ export default function SemiringSwitch() {
                 }}
                 aria-pressed={cur}
               >
-                <div style={{ fontSize: '0.74rem', color: 'var(--ink-2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{S.label.split(' (')[0]}</div>
-                <div style={{ font: '650 0.95rem var(--font-mono)' }}>{S.fmt(r.val[target])}</div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--ink-2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{(en ? labels[k] : S.label).split(' (')[0]}</div>
+                <div style={{ font: '650 0.95rem var(--font-mono)' }}>{en && k === 'bool' ? (r.val[target] ? 'T' : 'F') : S.fmt(r.val[target])}</div>
               </button>
             );
           })}
@@ -296,9 +302,9 @@ export default function SemiringSwitch() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: sr.selective ? 'camino ganador' : 'masa de caminos que usa la arista (grosor)', color: FLOW, kind: 'line' },
-            { label: 'aristas que entran en el nodo del paso actual', color: STEP, kind: 'line' },
-            { label: 'arista quitada', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? (sr.selective ? 'winning path' : 'path mass using edge (thickness)') : (sr.selective ? 'camino ganador' : 'masa de caminos que usa la arista (grosor)'), color: FLOW, kind: 'line' },
+            { label: en ? 'edges entering current-step node' : 'aristas que entran en el nodo del paso actual', color: STEP, kind: 'line' },
+            { label: en ? 'removed edge' : 'arista quitada', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

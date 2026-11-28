@@ -20,6 +20,8 @@ npm run dev
 
 Abre `http://localhost:4321`. El laboratorio GPU es opcional para navegar y se configura como explica [CONTINUAR.md](docs/migration/CONTINUAR.md).
 
+El selector ES / EN abre la misma página en el otro idioma. La edición en inglés está bajo `/en/` y utiliza el mismo progreso. Las lecciones publicadas cuya traducción está pendiente enlazan con la edición española.
+
 ## Trabajo y comprobaciones
 
 Las instrucciones de producción están en [AGENTS.md](AGENTS.md), el reparto en `scripts/production/claims.json` y los diseños en `src/content/modules/`.
@@ -27,6 +29,7 @@ Las instrucciones de producción están en [AGENTS.md](AGENTS.md), el reparto en
 ```powershell
 node scripts/production/next-batch.mjs --status
 npm run validate:curriculum
+npm run validate:translations
 npm test
 ```
 

@@ -34,7 +34,8 @@ const hash = (i: number, k: number) => {
 const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
-export default function RaoBlackwellLive() {
+export default function RaoBlackwellLive({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [lambda, setLambda] = useState(2);
   const [n, setN] = useState(10);
@@ -119,7 +120,7 @@ export default function RaoBlackwellLive() {
   const sxR = scaleOf(0, bMax / R, mR.l, wR - mR.r - 4);
   const sdNow = Math.sqrt(vals.v);
 
-  const stage = st.step === 0 ? 'δ₀ = 1{X₁ = 0}' : st.step === FRAMES - 1 ? 'δ₁ = E[δ₀ | S] = ((n−1)/n)^S' : 'mezcla (1 − t)δ₀ + t δ₁';
+  const stage = st.step === 0 ? 'δ₀ = 1{X₁ = 0}' : st.step === FRAMES - 1 ? 'δ₁ = E[δ₀ | S] = ((n−1)/n)^S' : (en ? 'mixture (1 − t)δ₀ + t δ₁' : 'mezcla (1 − t)δ₀ + t δ₁');
 
   const reset = () => {
     setLambda(2);
@@ -129,36 +130,36 @@ export default function RaoBlackwellLive() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce: cada réplica se desliza hasta la media de su columna $S$. Observa que el centro no se mueve y la dispersión se desploma."
+      hint={en ? 'Play: each replicate slides to the mean of its $S$ column. Watch the center stay fixed as spread collapses.' : 'Reproduce: cada réplica se desliza hasta la media de su columna $S$. Observa que el centro no se mueve y la dispersión se desploma.'}
       controls={
         <>
-          <Player stepper={st} label={(s) => `t = ${(ease(s / (FRAMES - 1))).toFixed(2)}`} />
-          <Slider label="$\lambda$ verdadero" value={lambda} min={0.5} max={4} step={0.1} onChange={(v) => setLambda(Math.round(v * 10) / 10)} format={(v) => v.toFixed(1)} />
-          <Slider label="Tamaño muestral $n$" value={n} min={2} max={30} step={1} onChange={setN} format={(v) => String(v)} />
+          <Player locale={locale} stepper={st} label={(s) => `t = ${(ease(s / (FRAMES - 1))).toFixed(2)}`} />
+          <Slider label={en ? 'True $\\lambda$' : '$\\lambda$ verdadero'} value={lambda} min={0.5} max={4} step={0.1} onChange={(v) => setLambda(Math.round(v * 10) / 10)} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={n} min={2} max={30} step={1} onChange={setN} format={(v) => String(v)} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otras {R} réplicas</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another' : 'Otras'} {R} {en ? 'replicates' : 'réplicas'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Estimador mostrado" value={stage} />
-          <Readout label="Media de las réplicas | $g(\lambda) = e^{-\lambda}$" value={`${f2(vals.m, 4)} | ${f2(g, 4)}`} color={COL_MEAN} />
-          <Readout label="Varianza de las réplicas" value={fsig(vals.v, 4)} emphasis />
+          <Readout label={en ? 'Estimator shown' : 'Estimador mostrado'} value={stage} />
+          <Readout label={en ? 'Mean of replicates | $g(\\lambda) = e^{-\\lambda}$' : 'Media de las réplicas | $g(\\lambda) = e^{-\\lambda}$'} value={`${f2(vals.m, 4)} | ${f2(g, 4)}`} color={COL_MEAN} />
+          <Readout label={en ? 'Variance of replicates' : 'Varianza de las réplicas'} value={fsig(vals.v, 4)} emphasis />
           <Readout label="$\Var(\delta_0) = e^{-\lambda}(1 - e^{-\lambda})$" value={fsig(var0, 4)} />
           <Readout label="$\Var(\delta_1) = e^{-2\lambda}(e^{\lambda/n} - 1)$" value={fsig(var1, 4)} />
-          <Readout label="Cota de Cramér-Rao $\lambda e^{-2\lambda}/n$" value={fsig(crlb, 4)} />
-          <Readout label="Reducción $\Var(\delta_0)/\Var(\delta_1)$ | eficiencia de $\delta_1$" value={`×${f2(var0 / var1, 1)} | ${f2((100 * crlb) / var1, 1)} %`} emphasis />
+          <Readout label={en ? 'Cramér–Rao bound $\\lambda e^{-2\\lambda}/n$' : 'Cota de Cramér-Rao $\\lambda e^{-2\\lambda}/n$'} value={fsig(crlb, 4)} />
+          <Readout label={en ? 'Reduction $\\Var(\\delta_0)/\\Var(\\delta_1)$ | efficiency of $\\delta_1$' : 'Reducción $\\Var(\\delta_0)/\\Var(\\delta_1)$ | eficiencia de $\\delta_1$'} value={`×${f2(var0 / var1, 1)} | ${f2((100 * crlb) / var1, 1)} %`} emphasis />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2.3fr) minmax(0, 1fr)', gap: '0.4rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`${SHOW} de ${R} réplicas: valor del estimador frente a $S = \\sum X_i$`} />
+            <RichText text={en ? `${SHOW} of ${R} replicates: estimator value versus $S = \\sum X_i$` : `${SHOW} de ${R} réplicas: valor del estimador frente a $S = \\sum X_i$`} />
           </div>
           <div ref={refL} style={{ minWidth: 0 }}>
             <Frame
@@ -170,7 +171,7 @@ export default function RaoBlackwellLive() {
               xTicks={linearTicks(sLo, sHi, narrow ? 4 : 6)}
               yTicks={linearTicks(0, 1, 4)}
               xLabel="S = ΣXᵢ"
-              ariaLabel="Réplicas del estimador frente a la suma S; los puntos se deslizan hasta la media condicional"
+              ariaLabel={en ? 'Estimator replicates versus sum S; points slide to conditional mean' : 'Réplicas del estimador frente a la suma S; los puntos se deslizan hasta la media condicional'}
             >
               <line x1={mL.l} x2={wL - mL.r} y1={sy(g)} y2={sy(g)} stroke={COL_MEAN} strokeWidth={1.4} strokeDasharray="5 4" />
               {Array.from({ length: SHOW }, (_, r) => {
@@ -193,9 +194,9 @@ export default function RaoBlackwellLive() {
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Su distribución</div>
+          <div style={panelTitle}>{en ? 'Its distribution' : 'Su distribución'}</div>
           <div ref={refR} style={{ minWidth: 0 }}>
-            <Frame width={wR} height={H} m={mR} sx={sxR} sy={sy} xTicks={[]} yTicks={[]} ariaLabel="Histograma horizontal del valor del estimador" xLabel="frecuencia">
+            <Frame width={wR} height={H} m={mR} sx={sxR} sy={sy} xTicks={[]} yTicks={[]} ariaLabel={en ? 'Horizontal histogram of estimator value' : 'Histograma horizontal del valor del estimador'} xLabel={en ? 'frequency' : 'frecuencia'}>
               {Array.from(vals.bins).map((b, i) =>
                 b > 0 ? <rect key={i} x={mR.l} y={sy((i + 1) / NB)} width={Math.max(0.6, sxR(b / R) - mR.l)} height={Math.max(0.6, sy(i / NB) - sy((i + 1) / NB) - 0.5)} fill={COL_PT} fillOpacity={0.5} /> : null,
               )}
@@ -208,11 +209,11 @@ export default function RaoBlackwellLive() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'réplicas', color: COL_PT, kind: 'dot' },
+            { label: en ? 'replicates' : 'réplicas', color: COL_PT, kind: 'dot' },
             { label: '$\\E[\\delta_0 \\given S = s] = ((n-1)/n)^s$', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'rombos: media empírica de cada columna', color: COL_COND, kind: 'dot' },
-            { label: 'media del estimador', color: COL_MEAN, kind: 'line' },
-            { label: '±1 desviación típica', color: 'var(--viz-3)', kind: 'line' },
+            { label: en ? 'diamonds: empirical mean of each column' : 'rombos: media empírica de cada columna', color: COL_COND, kind: 'dot' },
+            { label: en ? 'estimator mean' : 'media del estimador', color: COL_MEAN, kind: 'line' },
+            { label: en ? '±1 standard deviation' : '±1 desviación típica', color: 'var(--viz-3)', kind: 'line' },
           ]}
         />
       </div>

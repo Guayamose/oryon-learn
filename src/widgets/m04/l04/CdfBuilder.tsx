@@ -1,3 +1,11 @@
+import type { Locale } from '@/lib/i18n';
+const LABEL_EN: Record<string, string> = {
+  "Continua (campana)": "Continuous (bell)",
+  "Discreta (escalera)": "Discrete (staircase)",
+  "Mixta: rampa, átomo, hueco": "Mixed: ramp, atom, gap",
+  "Con un hueco (tramo plano)": "With a gap (flat stretch)"
+};
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -68,7 +76,8 @@ function toPieces(ks: Knots): Piece[] {
   return out;
 }
 
-export default function CdfBuilder() {
+export default function CdfBuilder({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [preset, setPreset] = useState('mixed');
   const [knots, setKnots] = useState<Knots>(PRESETS.mixed.knots);
   const [fixed, setFixed] = useState(false);
@@ -155,57 +164,57 @@ export default function CdfBuilder() {
   const Fx = law.F(xs);
   const Fxl = law.Fl(xs);
   const qu = law.Q(us);
-  const atomsText = law.atoms.length ? law.atoms.map((a) => `${fx(a.x, 2)} (${fx(a.p, 2)})`).join(',  ') : 'ninguno';
+  const atomsText = law.atoms.length ? law.atoms.map((a) => `${fx(a.x, 2)} (${fx(a.p, 2)})`).join(',  ') : (en ? "none" : 'ninguno');
   const dens = pieces.filter((p): p is Extract<Piece, { type: 'ramp' }> => p.type === 'ramp').map((p) => fx(p.m / (p.b - p.a), 2));
 
   const hF = narrow ? 250 : 300;
   const margin = { left: 34, right: 12, top: 10, bottom: 24 };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => reset()}
-      hint="Arrastra los nudos azules. Pon dos a la misma altura para abrir un hueco y dos a la misma $x$ para crear un átomo. Las sondas naranja y gris leen $F^{-1}(u)$ y $F(x)$."
+      hint={en ? "Drag the blue knots. Put two at the same height to create a gap, or at the same $x$ to create an atom. The orange and gray probes read $F^{-1}(u)$ and $F(x)$." : "Arrastra los nudos azules. Pon dos a la misma altura para abrir un hueco y dos a la misma $x$ para crear un átomo. Las sondas naranja y gris leen $F^{-1}(u)$ y $F(x)$."}
       controls={
         <>
           <Select
-            label="Punto de partida"
+            label={en ? "Starting point" : "Punto de partida"}
             value={preset}
-            options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label })), ...(preset === 'custom' ? [{ value: 'custom', label: 'Tu dibujo' }] : [])]}
+            options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? (LABEL_EN[v.label] ?? v.label) : v.label })), ...(preset === 'custom' ? [{ value: 'custom', label: (en ? "Your drawing" : 'Tu dibujo') }] : [])]}
             onChange={(k) => k !== 'custom' && reset(k)}
           />
-          <Slider label="Sonda $x^*$" value={xs} min={XMIN} max={XMAX} step={0.01} onChange={setXs} />
-          <Slider label="Sonda $u^*$" value={us} min={0.01} max={0.99} step={0.01} onChange={setUs} color="var(--viz-2)" />
-          <Segmented label="Muestras" value={n} options={[{ value: '200', label: '200' }, { value: '2000', label: '2000' }, { value: '20000', label: '20 000' }]} onChange={setN} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+          <Slider label={en ? "Probe $x^*$" : "Sonda $x^*$"} value={xs} min={XMIN} max={XMAX} step={0.01} onChange={setXs} />
+          <Slider label={en ? "Probe $u^*$" : "Sonda $u^*$"} value={us} min={0.01} max={0.99} step={0.01} onChange={setUs} color="var(--viz-2)" />
+          <Segmented label={en ? "Samples" : "Muestras"} value={n} options={[{ value: '200', label: '200' }, { value: '2000', label: '2000' }, { value: '20000', label: '20 000' }]} onChange={setN} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New samples" : "Nuevas muestras"}</Button>
         </>
       }
       readouts={
         <>
           {fixed && (
             <Callout tone="warn">
-              <RichText text="Trazo corregido: $F$ no puede decrecer ni cruzar a sus vecinos. Queda continua por la derecha." />
+              <RichText text={en ? "Curve corrected: $F$ cannot decrease or cross its neighbors. It remains right-continuous." : "Trazo corregido: $F$ no puede decrecer ni cruzar a sus vecinos. Queda continua por la derecha."} />
             </Callout>
           )}
-          <Readout label="Masa de los átomos" value={fx(atomMass, 2)} />
-          <Readout label="Masa con densidad" value={fx(rampMass, 2)} />
-          <Readout label="Masa singular" value="0.00" />
-          <Readout label="$F(x^*)$ y $F(x^{*}-)$" value={`${fx(Fx, 3)}  y  ${fx(Fxl, 3)}`} />
+          <Readout label={en ? "Mass of the atoms" : "Masa de los átomos"} value={fx(atomMass, 2)} />
+          <Readout label={en ? "Mass with a density" : "Masa con densidad"} value={fx(rampMass, 2)} />
+          <Readout label={en ? "Singular mass" : "Masa singular"} value="0.00" />
+          <Readout label={en ? "$F(x^*)$ and $F(x^{*}-)$" : "$F(x^*)$ y $F(x^{*}-)$"} value={`${fx(Fx, 3)}  ${en ? "and" : "y"}  ${fx(Fxl, 3)}`} />
           <Readout label="$\Pr(X = x^*)$" value={fx(Fx - Fxl, 3)} emphasis={Fx - Fxl > 1e-9} />
           <Readout label="$F^{-1}(u^*)$" value={fx(qu, 3)} color="var(--viz-2)" />
-          <Readout label="$F(F^{-1}(u^*))$ frente a $u^*$" value={`${fx(law.F(qu), 3)} ≥ ${fx(us, 3)}`} />
+          <Readout label={en ? "$F(F^{-1}(u^*))$ versus $u^*$" : "$F(F^{-1}(u^*))$ frente a $u^*$"} value={`${fx(law.F(qu), 3)} ≥ ${fx(us, 3)}`} />
           <Readout label="$\sup_x \abs{F_n - F}$" value={`${fx(ks, 4)}  (1/√n = ${fx(1 / Math.sqrt(count), 4)})`} />
-          <Readout label="Átomos (masa)" value={atomsText} />
-          <Readout label="Densidad de cada rampa, de izquierda a derecha" value={dens.length ? dens.join('  ·  ') : 'ninguna'} />
+          <Readout label={en ? "Atoms (mass)" : "Átomos (masa)"} value={atomsText} />
+          <Readout label={en ? "Density of each ramp, from left to right" : "Densidad de cada rampa, de izquierda a derecha"} value={dens.length ? dens.join('  ·  ') : (en ? "none" : 'ninguna')} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$F(x) = \Pr(X \le x)$: arrastra los nudos" />
+            <RichText text={en ? "$F(x) = \\Pr(X \\le x)$: drag the knots" : "$F(x) = \\Pr(X \\le x)$: arrastra los nudos"} />
           </div>
-          <Plot x={[XMIN, XMAX]} y={[0, 1.06]} equal={false} height={hF} grid="major" xStep={1} yStep={0.25} margin={margin} ariaLabel="Función de distribución dibujada por el lector">
+          <Plot x={[XMIN, XMAX]} y={[0, 1.06]} equal={false} height={hF} grid="major" xStep={1} yStep={0.25} margin={margin} ariaLabel={en ? "Distribution function drawn by the reader" : "Función de distribución dibujada por el lector"}>
             <Segment from={[XMIN, 1]} to={[XMAX, 1]} color="var(--ink-3)" width={1} dashed opacity={0.6} />
             <MonoCurve f={law.F} breaks={cdfBreaks(law)} t0={XMIN} t1={XMAX} color={ROLE.u} />
             {/* sonda en x */}
@@ -217,15 +226,15 @@ export default function CdfBuilder() {
             <Segment from={[qu, us]} to={[qu, 0]} color="var(--viz-2)" width={1.5} dashed />
             <PointMark at={[qu, us]} color="var(--viz-2)" r={5} />
             {knots.map((k, i) => (
-              <Draggable key={i} value={k} onChange={(p) => move(i, p)} color={ROLE.u} r={5.5} name={`nudo ${i + 1} de la poligonal`} />
+              <Draggable key={i} value={k} onChange={(p) => move(i, p)} color={ROLE.u} r={5.5} name={en ? `curve knot ${i + 1}` : `nudo ${i + 1} de la poligonal`} />
             ))}
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$F^{-1}(u) = \inf\{x : F(x) \ge u\}$: el reflejo de $F$" />
+            <RichText text={en ? "$F^{-1}(u) = \\inf\\{x : F(x) \\ge u\\}$: the reflection of $F$" : "$F^{-1}(u) = \\inf\\{x : F(x) \\ge u\\}$: el reflejo de $F$"} />
           </div>
-          <Plot x={[0, 1]} y={[XMIN, XMAX]} equal={false} height={hF} grid="major" xStep={0.25} yStep={1} margin={margin} ariaLabel="Inversa generalizada de la función de distribución">
+          <Plot x={[0, 1]} y={[XMIN, XMAX]} equal={false} height={hF} grid="major" xStep={0.25} yStep={1} margin={margin} ariaLabel={en ? "Generalized inverse of the distribution function" : "Inversa generalizada de la función de distribución"}>
             <MonoCurve f={(u) => law.Q(Math.min(1 - 1e-9, Math.max(1e-9, u)))} breaks={quantileBreaks(law)} t0={0} t1={1} color="var(--viz-5)" />
             <Segment from={[us, XMIN]} to={[us, qu]} color="var(--viz-2)" width={1.5} dashed />
             <Segment from={[0, qu]} to={[us, qu]} color="var(--viz-2)" width={1.5} dashed />
@@ -235,9 +244,9 @@ export default function CdfBuilder() {
       </div>
       <div style={{ marginTop: '0.4rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Frecuencia de $F^{-1}(U_1), \dots, F^{-1}(U_n)$ por casilla (barras) frente a la masa que dice $F$ (marcas)" />
+          <RichText text={en ? "Frequency of $F^{-1}(U_1), \\dots, F^{-1}(U_n)$ per bin (bars) versus the mass given by $F$ (marks)" : "Frecuencia de $F^{-1}(U_1), \\dots, F^{-1}(U_n)$ por casilla (barras) frente a la masa que dice $F$ (marcas)"} />
         </div>
-        <Plot x={[XMIN, XMAX]} y={[0, yMax]} equal={false} height={narrow ? 150 : 170} grid={false} xStep={1} margin={margin} ariaLabel="Histograma de las muestras y masa teórica">
+        <Plot x={[XMIN, XMAX]} y={[0, yMax]} equal={false} height={narrow ? 150 : 170} grid={false} xStep={1} margin={margin} ariaLabel={en ? "Sample histogram and theoretical mass" : "Histograma de las muestras y masa teórica"}>
           <Bars x0s={hist.emp.map((_, b) => XMIN + b * h)} x1s={hist.emp.map((_, b) => XMIN + (b + 1) * h)} hs={hist.emp} color="var(--viz-3)" />
           {hist.th.map((m, b) => m > 0 && <Segment key={b} from={[XMIN + b * h + 0.15 * h, m]} to={[XMIN + (b + 0.85) * h, m]} color="var(--ink)" width={2} />)}
           {law.atoms.map((a, i) => (
@@ -254,9 +263,9 @@ export default function CdfBuilder() {
           items={[
             { label: '$F$', color: ROLE.u, kind: 'line' },
             { label: '$F^{-1}$', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'sonda $u^*$', color: 'var(--viz-2)', kind: 'dash' },
-            { label: 'muestras', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'masa exacta', color: 'var(--ink)', kind: 'line' },
+            { label: (en ? "probe $u^*$" : 'sonda $u^*$'), color: 'var(--viz-2)', kind: 'dash' },
+            { label: (en ? "samples" : 'muestras'), color: 'var(--viz-3)', kind: 'area' },
+            { label: (en ? "exact mass" : 'masa exacta'), color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

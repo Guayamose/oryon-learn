@@ -19,6 +19,8 @@ import {
 } from '@/widgets/kit';
 import LogChart from './LogChart';
 import { householder2, makeArith, fmtSci, texSci, tx, sup, useMounted, useElementWidth, type HouseSign } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   El espejo de Householder.
@@ -54,12 +56,14 @@ function fmtDeg(rad: number) {
  * Interactivo de m02-l09: el espejo de Householder que envía x a ±‖x‖e₁, la elección del signo y la cancelación
  * catastrófica de la elección ingenua, medida con aritméticas de 2, 3 y 4 cifras y en doble precisión.
  */
-export default function HouseholderMirror() {
+export default function HouseholderMirror({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
   const mounted = useMounted();
-  return mounted ? <Mirror /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
+  return mounted ? <Mirror locale={locale} /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
 }
 
-function Mirror() {
+function Mirror({ locale }: { locale: Locale }) {
+  const english = locale === 'en';
   const [x, setX] = useState<Vec2>(X0);
   const [sign, setSign] = useState<HouseSign>('stable');
   const [prec, setPrec] = useState<Prec>('d');
@@ -118,14 +122,15 @@ function Mirror() {
 
   const legend = [
     { label: '$\\vb{x}$', color: 'var(--viz-1)', kind: 'arrow' as const },
-    { label: '$\\vb{v}$ = $\\vb{x}$ − destino', color: 'var(--viz-7)', kind: 'arrow' as const },
-    { label: 'espejo $\\vb{v}^\\perp$', color: 'var(--ink-2)', kind: 'dash' as const },
-    { label: '$\\mat{H}\\vb{x}$ calculado', color: 'var(--viz-5)', kind: 'arrow' as const },
+    { label: english ? '$\\vb{v}$ = $\\vb{x}$ − target' : '$\\vb{v}$ = $\\vb{x}$ − destino', color: 'var(--viz-7)', kind: 'arrow' as const },
+    { label: english ? 'mirror $\\vb{v}^\\perp$' : 'espejo $\\vb{v}^\\perp$', color: 'var(--ink-2)', kind: 'dash' as const },
+    { label: english ? 'computed $\\mat{H}\\vb{x}$' : '$\\mat{H}\\vb{x}$ calculado', color: 'var(--viz-5)', kind: 'arrow' as const },
   ];
 
   return (
     <Widget
-      hint="Arrastra $\vb{x}$. Elige «Siempre $+\norm{\vb{x}}\vb{e}_1$», acerca $\vb{x}$ al eje con el deslizador y baja a 2 o 3 cifras."
+      locale={locale}
+      hint={english ? 'Drag $\\vb{x}$. Choose “Always $+\\norm{\\vb{x}}\\vb{e}_1$”, move $\\vb{x}$ toward the axis with the slider, and reduce precision to 2 or 3 digits.' : 'Arrastra $\\vb{x}$. Elige «Siempre $+\\norm{\\vb{x}}\\vb{e}_1$», acerca $\\vb{x}$ al eje con el deslizador y baja a 2 o 3 cifras.'}
       onReset={() => {
         setX(X0);
         setSign('stable');
@@ -134,35 +139,35 @@ function Mirror() {
       controls={
         <>
           <Segmented
-            label="Destino de $\vb{x}$"
+            label={english ? 'Target of $\\vb{x}$' : 'Destino de $\\vb{x}$'}
             value={sign}
             onChange={setSign}
             options={[
-              { value: 'stable', label: 'Estable' },
-              { value: 'plus', label: 'Siempre $+\\norm{\\vb{x}}\\vb{e}_1$' },
+              { value: 'stable', label: english ? 'Stable' : 'Estable' },
+              { value: 'plus', label: english ? 'Always $+\\norm{\\vb{x}}\\vb{e}_1$' : 'Siempre $+\\norm{\\vb{x}}\\vb{e}_1$' },
             ]}
           />
-          <Segmented label="Cifras significativas" value={prec} onChange={setPrec} options={PRECS} />
-          <Slider label="Ángulo $\theta$ entre $\vb{x}$ y $\vb{e}_1$" value={logTheta} min={-6} max={Math.log10(Math.PI)} step={0.02} onChange={setTheta} format={() => fmtDeg(theta)} />
+          <Segmented label={english ? 'Significant digits' : 'Cifras significativas'} value={prec} onChange={setPrec} options={PRECS.map(item => ({ ...item, label: item.value === 'd' && english ? 'double' : item.label }))} />
+          <Slider label={english ? 'Angle $\\theta$ between $\\vb{x}$ and $\\vb{e}_1$' : 'Ángulo $\\theta$ entre $\\vb{x}$ y $\\vb{e}_1$'} value={logTheta} min={-6} max={Math.log10(Math.PI)} step={0.02} onChange={setTheta} format={() => fmtDeg(theta)} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\vb{v} = \\begin{bmatrix} ${tx(res.v[0], 3)} \\\\ ${tx(res.v[1], 3)} \\end{bmatrix}`} />
           <Readout label="$\norm{\vb{v}}/\norm{\vb{x}}$" value={fmtSci(vRel, 1, [1e-2, 1e4])} />
-          <Readout label="Entrada que debía anularse, $\abs{(\mat{H}\vb{x})_2}/\norm{\vb{x}}$" value={fmtSci(zeroErr, 1, [1e-2, 1e4])} emphasis />
-          <Readout label="Unidad de redondeo $u$" value={fmtSci(ar.u, 1, [1e-2, 1e4])} />
+          <Readout label={english ? 'Entry to be zeroed, $\\abs{(\\mat{H}\\vb{x})_2}/\\norm{\\vb{x}}$' : 'Entrada que debía anularse, $\\abs{(\\mat{H}\\vb{x})_2}/\\norm{\\vb{x}}$'} value={fmtSci(zeroErr, 1, [1e-2, 1e4])} emphasis />
+          <Readout label={english ? 'Unit roundoff $u$' : 'Unidad de redondeo $u$'} value={fmtSci(ar.u, 1, [1e-2, 1e4])} />
           {cancel && theta < 0.35 ? (
             <Callout tone="warn">
-              <RichText text={`$\\vb{x}$ está cerca de su destino: $v_1 = x_1 - \\norm{\\vb{x}}$ resta dos números casi iguales y se cancela. El espejo sigue siendo ortogonal, pero ya no es el que anula $x_2$: error relativo $${texSci(totalErr, 1)}$, frente a $u = ${texSci(ar.u, 1)}$.`} />
+              <RichText text={english ? `$\\vb{x}$ is near its target: $v_1 = x_1 - \\norm{\\vb{x}}$ subtracts nearly equal numbers and suffers cancellation. The mirror remains orthogonal but no longer zeros $x_2$: relative error $${texSci(totalErr, 1)}$, versus $u = ${texSci(ar.u, 1)}$.` : `$\\vb{x}$ está cerca de su destino: $v_1 = x_1 - \\norm{\\vb{x}}$ resta dos números casi iguales y se cancela. El espejo sigue siendo ortogonal, pero ya no es el que anula $x_2$: error relativo $${texSci(totalErr, 1)}$, frente a $u = ${texSci(ar.u, 1)}$.`} />
             </Callout>
           ) : sign === 'stable' ? (
             <Callout tone="good">
-              <RichText text="Destino en el lado opuesto: $v_1 = x_1 + \sgn(x_1)\norm{\vb{x}}$ suma dos números del mismo signo y no puede cancelarse." />
+              <RichText text={english ? 'Target on the opposite side: $v_1 = x_1 + \\sgn(x_1)\\norm{\\vb{x}}$ adds numbers of the same sign and cannot cancel.' : 'Destino en el lado opuesto: $v_1 = x_1 + \\sgn(x_1)\\norm{\\vb{x}}$ suma dos números del mismo signo y no puede cancelarse.'} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text={x[0] <= 0 ? 'Con $x_1 \\le 0$ las dos elecciones coinciden: el destino ya está en el lado opuesto.' : 'Lejos de $\\vb{e}_1$ la elección ingenua aún funciona. Acerca $\\vb{x}$ al eje.'} />
+              <RichText text={x[0] <= 0 ? (english ? 'With $x_1 \\le 0$ both choices agree: the target is already on the opposite side.' : 'Con $x_1 \\le 0$ las dos elecciones coinciden: el destino ya está en el lado opuesto.') : (english ? 'Far from $\\vb{e}_1$ the naive choice still works. Move $\\vb{x}$ toward the axis.' : 'Lejos de $\\vb{e}_1$ la elección ingenua aún funciona. Acerca $\\vb{x}$ al eje.')} />
             </Callout>
           )}
         </>
@@ -172,7 +177,7 @@ function Mirror() {
         <div style={{ padding: '0 2px 4px' }}>
           <Legend items={legend} />
         </div>
-        <Plot x={narrow ? [-2.3, 2.3] : [-2.7, 2.7]} y={[-2.1, 2.1]} height={narrow ? 360 : 400} xStep={1} yStep={1} ticks={false} ariaLabel="Reflexión de Householder de x sobre un múltiplo de e1">
+        <Plot x={narrow ? [-2.3, 2.3] : [-2.7, 2.7]} y={[-2.1, 2.1]} height={narrow ? 360 : 400} xStep={1} yStep={1} ticks={false} ariaLabel={english ? 'Householder reflection of x onto a multiple of e1' : 'Reflexión de Householder de x sobre un múltiplo de e1'}>
           <Curve points={Array.from({ length: 121 }, (_, i) => [nx * Math.cos((i * Math.PI) / 60), nx * Math.sin((i * Math.PI) / 60)] as Vec2)} color="var(--ink-3)" width={1} dashed opacity={0.7} />
           <InfiniteLine point={[0, 0]} direction={mirrorDir} color="var(--ink-2)" width={1.75} dashed />
           <PointMark at={other} r={4} color="var(--ink-3)" hollow />
@@ -184,29 +189,29 @@ function Mirror() {
           <DraggableVector value={x} onChange={(p) => setX(Math.hypot(p[0], p[1]) < 0.3 ? x : p)} color="var(--viz-1)" label="\vb{x}" snap={0.01} name="vector x" />
         </Plot>
         <div style={{ marginTop: 10, fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center' }}>
-          <RichText text={`Error relativo de $\\mat{H}\\vb{x}$ según el ángulo entre $\\vb{x}$ y $\\vb{e}_1$ (${prec === 'd' ? 'doble precisión' : `${prec} cifras`}):`} />
+          <RichText text={english ? `Relative error of $\\mat{H}\\vb{x}$ by angle between $\\vb{x}$ and $\\vb{e}_1$ (${prec === 'd' ? 'double precision' : `${prec} digits`}):` : `Error relativo de $\\mat{H}\\vb{x}$ según el ángulo entre $\\vb{x}$ y $\\vb{e}_1$ (${prec === 'd' ? 'doble precisión' : `${prec} cifras`}):`} />
         </div>
         <div style={{ padding: '4px 2px 0' }}>
           <Legend
             items={[
-              { label: 'destino estable', color: 'var(--viz-3)', kind: 'line' },
-              { label: 'siempre $+\\norm{\\vb{x}}\\vb{e}_1$', color: 'var(--viz-8)', kind: 'line' },
-              { label: 'referencias $u$, $u/\\theta$', color: 'var(--ink-3)', kind: 'dash' },
+              { label: english ? 'stable target' : 'destino estable', color: 'var(--viz-3)', kind: 'line' },
+              { label: english ? 'always $+\\norm{\\vb{x}}\\vb{e}_1$' : 'siempre $+\\norm{\\vb{x}}\\vb{e}_1$', color: 'var(--viz-8)', kind: 'line' },
+              { label: english ? 'references $u$, $u/\\theta$' : 'referencias $u$, $u/\\theta$', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
         </div>
         <LogChart
-          ariaLabel="Error de la reflexión de Householder frente al ángulo, para las dos elecciones del signo"
-          x={{ domain: [1e-10, 4], label: 'ángulo θ entre x y e₁ (radianes)', step: narrow ? 4 : 2 }}
-          y={{ domain: [1e-17, 1], label: 'error relativo', step: 4 }}
+          ariaLabel={english ? 'Householder reflection error versus angle for both sign choices' : 'Error de la reflexión de Householder frente al ángulo, para las dos elecciones del signo'}
+          x={{ domain: [1e-10, 4], label: english ? 'angle θ between x and e₁ (radians)' : 'ángulo θ entre x y e₁ (radianes)', step: narrow ? 4 : 2 }}
+          y={{ domain: [1e-17, 1], label: english ? 'relative error' : 'error relativo', step: 4 }}
           height={narrow ? 200 : 220}
           guides={[
             { label: 'u/θ', points: THETAS.filter((t) => t <= 1).map((t) => [t, ar.u / t] as [number, number]), anchor: 'start' },
             { label: 'u', points: THETAS.map((t) => [t, ar.u] as [number, number]) },
           ]}
           series={[
-            { name: 'destino estable', color: 'var(--viz-3)', points: curves.stable },
-            { name: 'siempre +‖x‖e₁', color: 'var(--viz-8)', points: curves.plus },
+            { name: english ? 'stable target' : 'destino estable', color: 'var(--viz-3)', points: curves.stable },
+            { name: english ? 'always +‖x‖e₁' : 'siempre +‖x‖e₁', color: 'var(--viz-8)', points: curves.plus },
           ]}
           marker={{ x: Math.max(theta, 1e-10), values: [{ color: sign === 'stable' ? 'var(--viz-3)' : 'var(--viz-8)', y: Math.max(totalErr, 1e-17) }] }}
         />

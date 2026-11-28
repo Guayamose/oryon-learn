@@ -33,7 +33,7 @@ const REFS = [
 const lg = Math.log2;
 
 /** Esquema de bloques de J = I_{d_out} ⊗ X: d_out × d_out bloques de n × d_in, solo los diagonales no nulos. */
-function KroneckerSketch({ dims }: { dims: Dims }) {
+function KroneckerSketch({ dims, english }: { dims: Dims; english: boolean }) {
   const shown = Math.min(dims.dout, 5);
   const more = dims.dout > shown;
   const ratio = Math.min(2.2, Math.max(0.45, dims.n / dims.din));
@@ -45,9 +45,9 @@ function KroneckerSketch({ dims }: { dims: Dims }) {
   const padL = 18;
   const padT = 18;
   return (
-    <svg viewBox={`0 0 ${W + padL + 6} ${r2(H + padT + 6)}`} width="100%" style={{ maxWidth: 250, display: 'block', margin: '0 auto' }} role="img" aria-label="Estructura por bloques del jacobiano: solo los bloques diagonales, copias de X, son no nulos">
+    <svg viewBox={`0 0 ${W + padL + 6} ${r2(H + padT + 6)}`} width="100%" style={{ maxWidth: 250, display: 'block', margin: '0 auto' }} role="img" aria-label={english ? 'Jacobian block structure: only diagonal blocks, copies of X, are nonzero' : 'Estructura por bloques del jacobiano: solo los bloques diagonales, copias de X, son no nulos'}>
       <text x={padL + W / 2} y={11} textAnchor="middle" fontSize={10.5} fill="var(--ink-3)" fontFamily="var(--font-mono)">
-        {more ? `${dims.dout} bloques (se ven ${shown})` : `${dims.dout} × ${dims.dout} bloques`}
+        {english ? (more ? `${dims.dout} blocks (${shown} shown)` : `${dims.dout} × ${dims.dout} blocks`) : (more ? `${dims.dout} bloques (se ven ${shown})` : `${dims.dout} × ${dims.dout} bloques`)}
       </text>
       {Array.from({ length: shown }, (_, i) =>
         Array.from({ length: shown }, (_, j) => {
@@ -72,13 +72,16 @@ function KroneckerSketch({ dims }: { dims: Dims }) {
         }),
       )}
       <text x={10} y={r2(padT + H / 2)} textAnchor="middle" fontSize={10} fill="var(--ink-3)" transform={`rotate(-90 10 ${r2(padT + H / 2)})`}>
-        filas: n·d_out
+        {english ? 'rows: n·d_out' : 'filas: n·d_out'}
       </text>
     </svg>
   );
 }
 
-export default function JacobianSize() {
+export default function JacobianSize({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const names = ['Toy', 'Exercise', 'GPT-2 MLP', '7B MLP'];
+  const notes = [String.raw`With $n = 4$, $d_{\text{in}} = 3$ and $d_{\text{out}} = 2$, the Jacobian is an $8\times 6$ matrix that can be formed and inspected.`, String.raw`The numerical exercise dimensions: $\mat{X}$ is $512\times 1024$ and $\mat{W}$ is $1024\times 4096$.`, String.raw`The first GPT-2 small MLP layer ($768 \to 3072$) over one 1024-token sequence.`, String.raw`The up projection of a roughly 7-billion-parameter model ($4096 \to 11008$) over 4096 tokens.`];
   // exponentes en base 2 para que los deslizadores recorran órdenes de magnitud
   const [e, setE] = useState({ n: lg(DEFAULT.n), din: lg(DEFAULT.din), dout: lg(DEFAULT.dout) });
   const [dtype, setDtype] = useState<Dtype>('4');
@@ -88,12 +91,12 @@ export default function JacobianSize() {
   const { n, din, dout } = dims;
 
   const rows = [
-    { key: 'W', label: 'Pesos $\\mat{W}$', entries: din * dout, color: 'var(--viz-1)' },
-    { key: 'X', label: 'Entrada $\\mat{X}$', entries: n * din, color: 'var(--ink-3)' },
-    { key: 'G', label: 'Gradiente que llega, $\\grad_{\\mat{Y}} L$', entries: n * dout, color: 'var(--viz-5)' },
+    { key: 'W', label: english ? 'Weights $\\mat{W}$' : 'Pesos $\\mat{W}$', entries: din * dout, color: 'var(--viz-1)' },
+    { key: 'X', label: english ? 'Input $\\mat{X}$' : 'Entrada $\\mat{X}$', entries: n * din, color: 'var(--ink-3)' },
+    { key: 'G', label: english ? 'Incoming gradient, $\\grad_{\\mat{Y}} L$' : 'Gradiente que llega, $\\grad_{\\mat{Y}} L$', entries: n * dout, color: 'var(--viz-5)' },
     { key: 'V', label: 'VJP: $\\grad_{\\mat{W}} L = \\mat{X}\\T\\grad_{\\mat{Y}} L$', entries: din * dout, color: 'var(--viz-3)' },
-    { key: 'S', label: 'Jacobiano, solo los no nulos ($d_{\\text{out}}$ copias de $\\mat{X}$)', entries: dout * n * din, color: 'var(--viz-4)' },
-    { key: 'J', label: 'Jacobiano completo $\\partial\\operatorname{vec}\\mat{Y}/\\partial\\operatorname{vec}\\mat{W}$', entries: n * dout * din * dout, color: 'var(--viz-8)' },
+    { key: 'S', label: english ? 'Jacobian, nonzero entries only ($d_{\\text{out}}$ copies of $\\mat{X}$)' : 'Jacobiano, solo los no nulos ($d_{\\text{out}}$ copias de $\\mat{X}$)', entries: dout * n * din, color: 'var(--viz-4)' },
+    { key: 'J', label: english ? 'Full Jacobian $\\partial\\operatorname{vec}\\mat{Y}/\\partial\\operatorname{vec}\\mat{W}$' : 'Jacobiano completo $\\partial\\operatorname{vec}\\mat{Y}/\\partial\\operatorname{vec}\\mat{W}$', entries: n * dout * din * dout, color: 'var(--viz-8)' },
   ];
   const Jbytes = n * dout * din * dout * bpe;
   const Wbytes = din * dout * bpe;
@@ -109,23 +112,23 @@ export default function JacobianSize() {
   return (
     <Widget
       layout="bottom"
-      hint="Elige un ejemplo o mueve las dimensiones. El eje es logarítmico: entre dos marcas hay un factor 1000."
+      hint={english ? 'Choose an example or adjust dimensions. The axis is logarithmic: successive ticks differ by a factor of 1000.' : 'Elige un ejemplo o mueve las dimensiones. El eje es logarítmico: entre dos marcas hay un factor 1000.'}
       onReset={() => {
         setDims(DEFAULT, PRESETS[2].note);
         setDtype('4');
       }}
       controls={
         <>
-          <ControlGroup title="Ejemplos">
+          <ControlGroup title={english ? 'Examples' : 'Ejemplos'}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-              {PRESETS.map((p) => (
+              {PRESETS.map((p, i) => (
                 <Button key={p.label} onClick={() => setDims(p.dims, p.note)} variant={p.dims.n === n && p.dims.din === din && p.dims.dout === dout ? 'primary' : 'default'}>
-                  {p.label}
+                  {english ? names[i] : p.label}
                 </Button>
               ))}
             </div>
             <Segmented
-              label="Precisión"
+              label={english ? 'Precision' : 'Precisión'}
               value={dtype}
               onChange={setDtype}
               options={[
@@ -135,8 +138,8 @@ export default function JacobianSize() {
               ]}
             />
           </ControlGroup>
-          <ControlGroup title="Dimensiones de $\mat{Y} = \mat{X}\mat{W}$">
-            <Slider label="$n$ (filas del lote, tokens)" value={e.n} min={0} max={16} step={0.05} format={() => intFmt(n)} onChange={(v) => { setE({ ...e, n: v }); setNote(''); }} />
+          <ControlGroup title={english ? String.raw`Dimensions of $\mat{Y} = \mat{X}\mat{W}$` : String.raw`Dimensiones de $\mat{Y} = \mat{X}\mat{W}$`}>
+            <Slider label={english ? '$n$ (batch rows, tokens)' : '$n$ (filas del lote, tokens)'} value={e.n} min={0} max={16} step={0.05} format={() => intFmt(n)} onChange={(v) => { setE({ ...e, n: v }); setNote(''); }} />
             <Slider label="$d_{\text{in}}$" value={e.din} min={1} max={14} step={0.05} format={() => intFmt(din)} onChange={(v) => { setE({ ...e, din: v }); setNote(''); }} />
             <Slider label="$d_{\text{out}}$" value={e.dout} min={1} max={15} step={0.05} format={() => intFmt(dout)} onChange={(v) => { setE({ ...e, dout: v }); setNote(''); }} />
           </ControlGroup>
@@ -144,18 +147,18 @@ export default function JacobianSize() {
       }
       readouts={
         <>
-          <Readout label="Jacobiano completo" value={fmtBytes(Jbytes)} color="var(--viz-8)" emphasis />
-          <Readout label="VJP, igual que $\mat{W}$" value={fmtBytes(Wbytes)} color="var(--viz-3)" />
-          <Readout label="Jacobiano / pesos $= n\,d_{\text{out}}$" value={`${intFmt(n * dout)} ×`} />
-          <Readout label="Ceros del jacobiano $= 1 - 1/d_{\text{out}}$" value={`${(100 * (1 - 1 / dout)).toFixed(dout > 1000 ? 3 : dout > 10 ? 2 : 1)} %`} />
-          <Readout label="Solo leerlo a 3 TB/s" value={fmtTime(Jbytes / 3e12)} />
+          <Readout label={english ? 'Full Jacobian' : 'Jacobiano completo'} value={fmtBytes(Jbytes)} color="var(--viz-8)" emphasis />
+          <Readout label={english ? String.raw`VJP, same as $\mat{W}$` : String.raw`VJP, igual que $\mat{W}$`} value={fmtBytes(Wbytes)} color="var(--viz-3)" />
+          <Readout label={english ? String.raw`Jacobian / weights $= n\,d_{\text{out}}$` : String.raw`Jacobiano / pesos $= n\,d_{\text{out}}$`} value={`${intFmt(n * dout)} ×`} />
+          <Readout label={english ? String.raw`Jacobian zeros $= 1 - 1/d_{\text{out}}$` : String.raw`Ceros del jacobiano $= 1 - 1/d_{\text{out}}$`} value={`${(100 * (1 - 1 / dout)).toFixed(dout > 1000 ? 3 : dout > 10 ? 2 : 1)} %`} />
+          <Readout label={english ? 'Reading alone at 3 TB/s' : 'Solo leerlo a 3 TB/s'} value={english ? fmtTime(Jbytes / 3e12).replace('días', 'days') : fmtTime(Jbytes / 3e12)} />
         </>
       }
     >
       <div style={{ padding: '0.25rem 0.25rem 0' }}>
         {note && (
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginBottom: '0.6rem' }}>
-            <RichText text={note} />
+            <RichText text={english ? notes[PRESETS.findIndex((p) => p.note === note)] ?? note : note} />
           </div>
         )}
         <div style={{ position: 'relative', paddingBottom: '1.6rem' }}>
@@ -195,30 +198,30 @@ export default function JacobianSize() {
           </div>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 1rem', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', margin: '0.15rem 0 0.75rem' }}>
-          <span>Líneas discontinuas:</span>
+          <span>{english ? 'Dashed lines:' : 'Líneas discontinuas:'}</span>
           {REFS.map((r) => (
-            <span key={r.label}>{r.label}</span>
+            <span key={r.label}>{english && r.bytes === 16e9 ? 'laptop, 16 GB' : r.label}</span>
           ))}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.75rem 1.25rem', alignItems: 'center', borderTop: '1px solid var(--line)', paddingTop: '0.75rem' }}>
           <div style={{ minWidth: 0 }}>
-            <KroneckerSketch dims={dims} />
+            <KroneckerSketch dims={dims} english={english} />
           </div>
           <div style={{ minWidth: 0, fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
             <div style={{ textAlign: 'center', marginBottom: '0.4rem', overflowX: 'auto' }}>
               <Tex>{`\\operatorname{vec}\\mat{Y} = (\\mat{I}_{${dout}} \\otimes \\mat{X})\\operatorname{vec}\\mat{W}`}</Tex>
             </div>
-            <RichText text={`El jacobiano tiene $${intFmt(n * dout)}$ filas y $${intFmt(din * dout)}$ columnas. Casi todo son ceros, y lo que no es cero son $${intFmt(dout)}$ copias de $\\mat{X}$: toda su información cabe en $\\mat{X}$. El VJP la usa sin copiarla.`} />
+            <RichText text={english ? `The Jacobian has ${intFmt(n * dout)} rows and ${intFmt(din * dout)} columns. Almost all are zero; the nonzeros are ${intFmt(dout)} copies of $\\mat{X}$. The VJP uses the information without copying it.` : `El jacobiano tiene $${intFmt(n * dout)}$ filas y $${intFmt(din * dout)}$ columnas. Casi todo son ceros, y lo que no es cero son $${intFmt(dout)}$ copias de $\\mat{X}$: toda su información cabe en $\\mat{X}$. El VJP la usa sin copiarla.`} />
           </div>
         </div>
         <div style={{ marginTop: '0.6rem' }}>
           {Jbytes > 80e9 ? (
             <Callout tone="warn">
-              <RichText text={`El jacobiano completo ocupa ${fmtBytes(Jbytes)}, ${intFmt(n * dout)} veces lo que ocupan los pesos. El VJP, ${fmtBytes(Wbytes)}.`} />
+              <RichText text={english ? `The full Jacobian occupies ${fmtBytes(Jbytes)}, ${intFmt(n * dout)} times the weights. The VJP occupies ${fmtBytes(Wbytes)}.` : `El jacobiano completo ocupa ${fmtBytes(Jbytes)}, ${intFmt(n * dout)} veces lo que ocupan los pesos. El VJP, ${fmtBytes(Wbytes)}.`} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text={`Aquí el jacobiano todavía cabe (${fmtBytes(Jbytes)}), pero ya es $n\\,d_{\\text{out}} = ${intFmt(n * dout)}$ veces mayor que $\\mat{W}$. Prueba los ejemplos grandes.`} />
+              <RichText text={english ? `The Jacobian still fits (${fmtBytes(Jbytes)}), but is already $n\\,d_{\\text{out}} = ${intFmt(n * dout)}$ times larger than $\\mat{W}$. Try the larger examples.` : `Aquí el jacobiano todavía cabe (${fmtBytes(Jbytes)}), pero ya es $n\\,d_{\\text{out}} = ${intFmt(n * dout)}$ veces mayor que $\\mat{W}$. Prueba los ejemplos grandes.`} />
             </Callout>
           )}
         </div>

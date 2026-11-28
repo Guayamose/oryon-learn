@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Plot, Draggable, PointMark, Segment, Curve, Parametric, Slider, Select, Segmented, Readout, Callout, Legend, RichText, usePlot, useNarrow, useThemeName, ROLE, type Vec2 } from '@/widgets/kit';
 import { num, PlotText, cabs, cdiv, cmul, csqrt, csub, cpow, cadd, type C } from './lib';
 
@@ -154,7 +155,8 @@ function PhasePortrait({ f, dark }: { f: (z: C) => C; dark: boolean }) {
   );
 }
 
-export default function DominantSingularity() {
+export default function DominantSingularity({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('fib');
   const [st, setSt] = useState<State>(PRESETS.fib.s);
   const [n, setN] = useState(30);
@@ -189,10 +191,10 @@ export default function DominantSingularity() {
   const pred = predict(n);
 
   let kind: string;
-  if (branchDominant) kind = `punto de ramificación de tipo raíz cuadrada en $x = ${num(st.branch, 3)}$`;
-  else if (dominantPoles.length === 1) kind = `polo simple real ${dominantPoles[0][0] > 0 ? 'positivo' : 'negativo'} en $x = ${num(dominantPoles[0][0], 3).replace('−', '-')}$`;
-  else if (dominantPoles.length === 2 && dominantPoles[0][1] !== 0) kind = 'par de polos complejos conjugados';
-  else kind = `${dominantPoles.length} polos a la misma distancia`;
+  if (branchDominant) kind = `${en ? 'square-root branch point at' : 'punto de ramificación de tipo raíz cuadrada en'} $x = ${num(st.branch, 3)}$`;
+  else if (dominantPoles.length === 1) kind = en ? `${dominantPoles[0][0] > 0 ? 'positive' : 'negative'} real simple pole at $x = ${num(dominantPoles[0][0], 3).replace('−', '-')}$` : `polo simple real ${dominantPoles[0][0] > 0 ? 'positivo' : 'negativo'} en $x = ${num(dominantPoles[0][0], 3).replace('−', '-')}$`;
+  else if (dominantPoles.length === 2 && dominantPoles[0][1] !== 0) kind = en ? 'conjugate pair of complex poles' : 'par de polos complejos conjugados';
+  else kind = en ? `${dominantPoles.length} equidistant poles` : `${dominantPoles.length} polos a la misma distancia`;
 
   const ratio = (k: number) => a[k] / a[k - 1];
   const root = (k: number) => Math.abs(a[k]) ** (1 / k);
@@ -227,58 +229,59 @@ export default function DominantSingularity() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         apply(preset);
         setN(30);
       }}
-      hint="Arrastra los polos (puntos) o el punto de ramificación (punto magenta sobre el eje real). Si separas un polo del eje real aparece su conjugado."
+      hint={en ? 'Drag the poles (points) or the branch point (magenta point on the real axis). Moving a pole off the real axis reveals its conjugate.' : 'Arrastra los polos (puntos) o el punto de ramificación (punto magenta sobre el eje real). Si separas un polo del eje real aparece su conjugado.'}
       controls={
         <>
           <Segmented
-            label="Singularidades"
+            label={en ? 'Singularities' : 'Singularidades'}
             value={st.mode}
             options={[
-              { value: 'poles', label: 'Polos' },
-              { value: 'sqrt', label: 'Raíz cuadrada + polo' },
+              { value: 'poles', label: en ? 'Poles' : 'Polos' },
+              { value: 'sqrt', label: en ? 'Square root + pole' : 'Raíz cuadrada + polo' },
             ]}
             onChange={setMode}
           />
-          <Select label="Ejemplo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).filter((k) => PRESETS[k].s.mode === st.mode).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={apply} />
+          <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).filter((k) => PRESETS[k].s.mode === st.mode).map((k) => ({ value: k, label: en ? ({ fib: 'Fibonacci: 1/(1 − x − x²)', neg: 'Dominant negative pole', pair: 'Dominant complex pair', near: 'Two poles at nearly equal distance', cat: 'Catalan (square root) and a distant pole', catpole: 'Square root at 0.6 and a closer pole' } as Record<string, string>)[k] ?? PRESETS[k].label : PRESETS[k].label }))} onChange={apply} />
           <Slider label="$n$" value={n} min={2} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Radio de convergencia $R$" value={num(R, 4)} />
+          <Readout label={en ? 'Radius of convergence $R$' : 'Radio de convergencia $R$'} value={num(R, 4)} />
           <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-2)', lineHeight: 1.35 }}>
-            <RichText text={`Domina: ${kind}.`} />
+            <RichText text={`${en ? 'Dominant' : 'Domina'}: ${kind}.`} />
           </div>
           <Readout label="$1/R$" value={num(1 / R, 4)} emphasis />
           <Readout label={`$a_{${n}}/a_{${n - 1}}$`} value={num(ratio(n), 4)} color={ROLE.u} />
           <Readout label={`$\\lvert a_{${n}}\\rvert^{1/${n}}$`} value={num(root(n), 4)} color={ROLE.e1} />
           <Readout label={`$a_{${n}}$`} value={num(a[n], 3)} />
           {pred !== null ? (
-            <Readout label="$a_n$ / predicción de la singularidad" value={num(a[n] / pred, 4)} />
+            <Readout label={en ? '$a_n$ / singularity prediction' : '$a_n$ / predicción de la singularidad'} value={num(a[n] / pred, 4)} />
           ) : (
-            <Readout label="Predicción" value="polo casi doble: crece como n·R^(−n)" />
+            <Readout label={en ? 'Prediction' : 'Predicción'} value={en ? 'near-double pole: grows as n·R^(−n)' : 'polo casi doble: crece como n·R^(−n)'} />
           )}
           {dominantPoles.length >= 2 && !branchDominant && (
             <Callout tone="warn">
-              <RichText text="Varias singularidades a la misma distancia: el cociente $a_n/a_{n-1}$ no converge, pero $\limsup \lvert a_n\rvert^{1/n} = 1/R$ sigue valiendo (Cauchy-Hadamard)." />
+              <RichText text={en ? 'Several singularities at the same distance: the ratio $a_n/a_{n-1}$ does not converge, but $\\limsup \\lvert a_n\\rvert^{1/n} = 1/R$ still holds (Cauchy-Hadamard).' : 'Varias singularidades a la misma distancia: el cociente $a_n/a_{n-1}$ no converge, pero $\\limsup \\lvert a_n\\rvert^{1/n} = 1/R$ sigue valiendo (Cauchy-Hadamard).'} />
             </Callout>
           )}
           {branchDominant && (
             <Callout tone="info">
-              <RichText text="Raíz cuadrada: el cociente se acerca a $1/R$ como $1 - \tfrac{3}{2n}$, mucho más despacio que con un polo. Es el factor $n^{-3/2}$." />
+              <RichText text={en ? 'Square root: the ratio approaches $1/R$ as $1 - \\tfrac{3}{2n}$, much more slowly than with a pole. This is the $n^{-3/2}$ factor.' : 'Raíz cuadrada: el cociente se acerca a $1/R$ como $1 - \\tfrac{3}{2n}$, mucho más despacio que con un polo. Es el factor $n^{-3/2}$.'} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.1rem' }}>
-        <RichText text="Retrato de fase de $f$ en el plano complejo: color = argumento de $f(x)$, anillos = escala de $\lvert f(x)\rvert$" />
+        <RichText text={en ? 'Phase portrait of $f$ in the complex plane: color = argument of $f(x)$, rings = scale of $\\lvert f(x)\\rvert$' : 'Retrato de fase de $f$ en el plano complejo: color = argumento de $f(x)$, anillos = escala de $\\lvert f(x)\\rvert$'} />
       </div>
-      <Plot x={XR} y={YR} height={narrow ? 300 : 360} grid={false} axes={false} ariaLabel="Retrato de fase de la función generatriz">
+      <Plot x={XR} y={YR} height={narrow ? 300 : 360} grid={false} axes={false} ariaLabel={en ? 'Generating function phase portrait' : 'Retrato de fase de la función generatriz'}>
         <PhasePortrait f={f} dark={dark} />
         {[-2, -1, 1, 2].filter((t) => Math.abs(t) < XR[1] - 0.25).map((t) => (
           <g key={`t${t}`}>
@@ -303,7 +306,7 @@ export default function DominantSingularity() {
           <>
             <Segment from={[st.branch, 0]} to={[XR[1], 0]} color="var(--ink)" width={3.5} />
             <PlotText at={[Math.min(st.branch + 0.6, 1.6), 0]} offset={[0, -12]} style={{ fill: 'var(--ink)' }}>
-              corte
+              {en ? 'branch cut' : 'corte'}
             </PlotText>
           </>
         )}
@@ -313,7 +316,7 @@ export default function DominantSingularity() {
             <PointMark key={`g${i}`} at={p} color="var(--ink)" r={5} hollow />
           ))}
         {st.poles.map((h, i) => (
-          <Draggable key={`h${i}`} value={h} onChange={(p) => moveHandle(i, p)} color="var(--ink)" r={6.5} name={`polo ${i + 1}`} label={`\\rho_${i + 1}`} labelOffset={[10, -16]} />
+          <Draggable key={`h${i}`} value={h} onChange={(p) => moveHandle(i, p)} color="var(--ink)" r={6.5} name={`${en ? 'pole' : 'polo'} ${i + 1}`} label={`\\rho_${i + 1}`} labelOffset={[10, -16]} />
         ))}
         {st.mode === 'sqrt' && (
           <Draggable
@@ -322,16 +325,16 @@ export default function DominantSingularity() {
             constrain={(p) => [p[0], 0]}
             color={ROLE.w}
             r={7}
-            name="punto de ramificación"
+            name={en ? 'branch point' : 'punto de ramificación'}
             label="\rho_{\surd}"
             labelOffset={[-6, 14]}
           />
         )}
       </Plot>
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.25rem 0.1rem' }}>
-        <RichText text="Cociente $a_n/a_{n-1}$ y raíz $\lvert a_n\rvert^{1/n}$ frente a $n$; la línea discontinua es $1/R$" />
+        <RichText text={en ? 'Ratio $a_n/a_{n-1}$ and root $\\lvert a_n\\rvert^{1/n}$ against $n$; the dashed line is $1/R$' : 'Cociente $a_n/a_{n-1}$ y raíz $\\lvert a_n\\rvert^{1/n}$ frente a $n$; la línea discontinua es $1/R$'} />
       </div>
-      <Plot x={[0, NMAX]} y={[yBot, yTop]} equal={false} height={narrow ? 170 : 200} grid="major" xStep={10} margin={{ left: 34, bottom: 20, top: 8, right: 8 }} ariaLabel="Convergencia del cociente de coeficientes">
+      <Plot x={[0, NMAX]} y={[yBot, yTop]} equal={false} height={narrow ? 170 : 200} grid="major" xStep={10} margin={{ left: 34, bottom: 20, top: 8, right: 8 }} ariaLabel={en ? 'Convergence of coefficient ratios' : 'Convergencia del cociente de coeficientes'}>
         <Segment from={[0, 1 / R]} to={[NMAX, 1 / R]} color="var(--ink-2)" width={1.5} dashed />
         {anyNeg && <Segment from={[0, -1 / R]} to={[NMAX, -1 / R]} color="var(--ink-2)" width={1} dashed opacity={0.6} />}
         <Segment from={[n, yBot]} to={[n, yTop]} color="var(--ink-3)" width={1} />
@@ -345,7 +348,7 @@ export default function DominantSingularity() {
           items={[
             { label: '$a_n/a_{n-1}$', color: ROLE.u, kind: 'line' },
             { label: '$\\lvert a_n\\rvert^{1/n}$', color: ROLE.e1, kind: 'line' },
-            { label: '$\\pm 1/R$ y disco de convergencia', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? '$\\pm 1/R$ and convergence disk' : '$\\pm 1/R$ y disco de convergencia', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

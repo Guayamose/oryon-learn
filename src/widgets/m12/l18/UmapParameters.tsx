@@ -38,7 +38,9 @@ const NOTES: Record<DS, string> = {
   digits: 'En 64 dimensiones no hay coordenadas verdaderas: mira el compromiso. Los vecinos conservados son máximos hacia $k = 15$ y la correlación global sube con $k$. Con min_dist = 0.99 las clases se ensanchan y se tocan, aunque el grafo de alta dimensión es exactamente el mismo que con min_dist = 0.',
 };
 
-export default function UmapParameters() {
+export default function UmapParameters({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const notesEn: Record<DS, string> = { roll: 'At k = 3 the graph and embedding split into dozens of pieces. With 5–15 neighbors UMAP unrolls the sheet (high correlation with unrolled coordinates). At 50 or more, shortcuts connect roll layers and global structure is lost: more neighbors do not mean more global structure under sparse sampling.', groups: 'Cloud 1 has radius 0.3 times that of cloud 2, but the embedding ratio is 0.46–0.91 for k ≥ 5: UMAP equalizes densities because each point normalizes distances using its own σᵢ. min_dist does not change which clouds are together, but changes how tightly they pack.', digits: 'There are no true coordinates in 64 dimensions: compare the tradeoff. Preserved neighbors peak near k = 15 and global correlation rises with k. At min_dist = 0.99 classes widen and touch, although the high-dimensional graph is exactly the same as at min_dist = 0.' };
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [ds, setDs] = useState<DS>('roll');
@@ -130,22 +132,22 @@ export default function UmapParameters() {
         setNi(2);
         setMi(1);
       }}
-      hint="Mueve un parámetro cada vez. Las tablas resumen las 20 combinaciones: pulsa una casilla para verla."
+      hint={en ? "Change one parameter at a time. Tables summarize 20 combinations: click a cell to view it." : "Mueve un parámetro cada vez. Las tablas resumen las 20 combinaciones: pulsa una casilla para verla."}
       controls={
         <>
-          <Segmented label="Datos" value={ds} options={DS_OPTS} onChange={setDs} />
+          <Segmented label={en ? "Data" : "Datos"} value={ds} options={en ? DS_OPTS.map((o) => ({ ...o, label: o.value === 'groups' ? 'Clouds' : o.value === 'digits' ? 'Digits' : o.label })) : DS_OPTS} onChange={setDs} />
           <Slider label="n_neighbors" value={ni} min={0} max={NN.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(NN[Math.round(v)])} />
           <Slider label="min_dist" value={mi} min={0} max={MD.length - 1} step={1} onChange={(v) => setMi(Math.round(v))} format={(v) => String(MD[Math.round(v)])} />
         </>
       }
       readouts={
         <>
-          <Readout label="Vecinos conservados (10)" value={num(e.knn, 3)} />
-          <Readout label={ds === 'roll' ? 'Spearman frente a las coordenadas desenrolladas' : 'Spearman de las distancias'} value={num(e.rs, 3)} />
-          <Readout label="Componentes del grafo" value={String(set.comps[String(NN[ni])])} emphasis={set.comps[String(NN[ni])] > 1} />
-          {ds === 'groups' && <Readout label="Tamaño nube 1 / nube 2 (datos: 0.30)" value={num(e.ab ?? NaN, 2)} />}
+          <Readout label={en ? "Neighbors preserved (10)" : "Vecinos conservados (10)"} value={num(e.knn, 3)} />
+          <Readout label={ds === 'roll' ? (en ? 'Spearman versus unrolled coordinates' : 'Spearman frente a las coordenadas desenrolladas') : (en ? 'Distance Spearman' : 'Spearman de las distancias')} value={num(e.rs, 3)} />
+          <Readout label={en ? "Graph components" : "Componentes del grafo"} value={String(set.comps[String(NN[ni])])} emphasis={set.comps[String(NN[ni])] > 1} />
+          {ds === 'groups' && <Readout label={en ? "Cloud 1 / cloud 2 size (data: 0.30)" : "Tamaño nube 1 / nube 2 (datos: 0.30)"} value={num(e.ab ?? NaN, 2)} />}
           <Callout tone="info">
-            <RichText text={NOTES[ds]} />
+            <RichText text={en ? notesEn[ds] : NOTES[ds]} />
           </Callout>
         </>
       }
@@ -154,31 +156,31 @@ export default function UmapParameters() {
         <div style={{ display: 'grid', gridTemplateColumns: twoCols ? `minmax(0, ${pw}fr) minmax(0, ${ew}fr)` : 'minmax(0, 1fr)', gap: 10 }}>
           {showData && view && (
             <div style={{ minWidth: 0 }}>
-              <div style={panelTitle}>Datos en 3D (vista oblicua)</div>
-              {scatter(view, pw, narrow ? 200 : eh, 'Datos originales en 3D')}
+              <div style={panelTitle}>{en ? "3D data (oblique view)" : "Datos en 3D (vista oblicua)"}</div>
+              {scatter(view, pw, narrow ? 200 : eh, (en ? 'Original 3D data' : 'Datos originales en 3D'))}
             </div>
           )}
           <div style={{ minWidth: 0 }}>
-            <div style={panelTitle}>{`UMAP con n_neighbors = ${NN[ni]} y min_dist = ${MD[mi]}`}</div>
-            {scatter(Y, ew, eh, 'Incrustación de UMAP')}
+            <div style={panelTitle}>{`UMAP ${en ? "with" : "con"} n_neighbors = ${NN[ni]} ${en ? "and" : "y"} min_dist = ${MD[mi]}`}</div>
+            {scatter(Y, ew, eh, (en ? 'UMAP embedding' : 'Incrustación de UMAP'))}
           </div>
         </div>
         {ds === 'roll' ? (
           <Legend
             items={[
-              { label: 'inicio de la espiral', color: 'var(--viz-7)', kind: 'dot' },
-              { label: 'mitad', color: 'var(--viz-3)', kind: 'dot' },
-              { label: 'final', color: 'var(--viz-4)', kind: 'dot' },
+              { label: (en ? 'spiral start' : 'inicio de la espiral'), color: 'var(--viz-7)', kind: 'dot' },
+              { label: (en ? 'middle' : 'mitad'), color: 'var(--viz-3)', kind: 'dot' },
+              { label: (en ? 'end' : 'final'), color: 'var(--viz-4)', kind: 'dot' },
             ]}
           />
         ) : ds === 'groups' ? (
-          <Legend items={['nube 1 (densa)', 'nube 2 (dispersa)', 'nube 3', 'nube 4', 'nube 5'].map((l, c) => ({ label: l, color: GROUP_COLORS[c], kind: 'dot' as const }))} />
+          <Legend items={[(en ? 'cloud 1 (dense)' : 'nube 1 (densa)'), (en ? 'cloud 2 (sparse)' : 'nube 2 (dispersa)'), (en ? 'cloud 3' : 'nube 3'), (en ? 'cloud 4' : 'nube 4'), (en ? 'cloud 5' : 'nube 5')].map((l, c) => ({ label: l, color: GROUP_COLORS[c], kind: 'dot' as const }))} />
         ) : (
           <Legend items={Array.from({ length: 10 }, (_, c) => ({ label: String(c), color: GROUP_COLORS[c], kind: 'dot' as const }))} />
         )}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.5rem', marginTop: '0.4rem' }}>
-          {heat('knn', 'Local: vecinos conservados (filas min_dist, columnas n_neighbors)')}
-          {heat('rs', 'Global: correlación de Spearman')}
+          {heat('knn', (en ? 'Local: neighbors preserved (rows min_dist, columns n_neighbors)' : 'Local: vecinos conservados (filas min_dist, columnas n_neighbors)'))}
+          {heat('rs', (en ? 'Global: Spearman correlation' : 'Global: correlación de Spearman'))}
         </div>
       </div>
     </Widget>

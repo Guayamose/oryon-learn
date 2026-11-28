@@ -21,7 +21,9 @@ const STAT_LABEL: Record<Stat, string> = { mean: 'media', median: 'mediana', min
 
 const INIT = { delta: 0, nIdx: 1, cv: 0.02, warm: true, outliers: true, drift: true, order: 'seq' as const, dropWarm: false, stat: 'mean' as Stat };
 
-export default function BenchmarkNoise() {
+export default function BenchmarkNoise({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const statLabel = english ? { mean: 'mean', median: 'median', min: 'minimum' } : STAT_LABEL;
   const [delta, setDelta] = useState(INIT.delta);
   const [nIdx, setNIdx] = useState(INIT.nIdx);
   const [cv, setCv] = useState(INIT.cv);
@@ -92,6 +94,13 @@ export default function BenchmarkNoise() {
   const hy = (c: number) => px(H2 - M.b - ((H2 - M.t - M.b) * c) / cMax);
 
   const status = (() => {
+    if (english) {
+      if (delta === 0) return spurious > 0.2
+        ? { tone: 'warn' as const, text: `The two versions are identical, yet ${pct(spurious, 0)} of sessions “see” a difference over 2%${Math.abs(med) > 0.01 ? `, and the typical difference is ${spct(med)}: bias rather than noise` : ''}.` }
+        : { tone: 'good' as const, text: `With this method only ${pct(spurious, 0)} of sessions see an apparent difference over 2% between identical versions.` };
+      if (Math.abs(med - delta) > 0.015) return { tone: 'warn' as const, text: `Bias: the actual improvement is ${spct(delta)}, but the typical estimate is ${spct(med)}. More repetitions do not fix it.` };
+      return okErr >= 0.95 ? { tone: 'good' as const, text: `${pct(okErr, 0)} of sessions measure improvement within 2.5 percentage points.` } : { tone: 'info' as const, text: `Only ${pct(okErr, 0)} of sessions measure improvement within 2.5 percentage points: there are too few repetitions or too much noise.` };
+    }
     if (delta === 0)
       return spurious > 0.2
         ? { tone: 'warn' as const, text: `Las dos versiones son idénticas, pero el ${pct(spurious, 0)} de las sesiones «ve» una diferencia de más del 2 %${Math.abs(med) > 0.01 ? `, y la típica es de ${spct(med)}: un sesgo, no ruido` : ''}.` }
@@ -117,15 +126,15 @@ export default function BenchmarkNoise() {
         setStat(INIT.stat);
         setSeed(3);
       }}
-      hint="Empiezas con dos versiones idénticas. Cambia el estadístico, el orden y el número de repeticiones hasta que la diferencia aparente desaparezca."
+      hint={english ? 'Start with two identical versions. Change the statistic, order and repetition count until the apparent difference disappears.' : 'Empiezas con dos versiones idénticas. Cambia el estadístico, el orden y el número de repeticiones hasta que la diferencia aparente desaparezca.'}
       controls={
         <>
-          <Slider label="Mejora real de B, $\delta$" value={delta} min={0} max={0.1} step={0.005} onChange={setDelta} format={(v) => pct(v, 1)} color="var(--viz-2)" />
-          <Slider label="Repeticiones por versión, $n$" value={nIdx} min={0} max={N_OPTS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(N_OPTS[Math.round(v)])} />
-          <Slider label="Ruido (coef. de variación)" value={cv} min={0.005} max={0.1} step={0.005} onChange={setCv} format={(v) => pct(v, 1)} />
-          <Segmented label="Estadístico" value={stat} options={(['mean', 'median', 'min'] as Stat[]).map((s) => ({ value: s, label: STAT_LABEL[s] }))} onChange={setStat} />
+          <Slider label={english ? String.raw`Actual improvement of B, $\delta$` : String.raw`Mejora real de B, $\delta$`} value={delta} min={0} max={0.1} step={0.005} onChange={setDelta} format={(v) => pct(v, 1)} color="var(--viz-2)" />
+          <Slider label={english ? 'Repetitions per version, $n$' : 'Repeticiones por versión, $n$'} value={nIdx} min={0} max={N_OPTS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(N_OPTS[Math.round(v)])} />
+          <Slider label={english ? 'Noise (coefficient of variation)' : 'Ruido (coef. de variación)'} value={cv} min={0.005} max={0.1} step={0.005} onChange={setCv} format={(v) => pct(v, 1)} />
+          <Segmented label={english ? 'Statistic' : 'Estadístico'} value={stat} options={(['mean', 'median', 'min'] as Stat[]).map((s) => ({ value: s, label: statLabel[s] }))} onChange={setStat} />
           <Segmented
-            label="Orden de las medidas"
+            label={english ? 'Measurement order' : 'Orden de las medidas'}
             value={order}
             options={[
               { value: 'seq', label: 'A…A B…B' },
@@ -133,26 +142,26 @@ export default function BenchmarkNoise() {
             ]}
             onChange={setOrder}
           />
-          <Toggle label="Calentamiento" checked={warm} onChange={setWarm} color="var(--viz-7)" />
-          <Toggle label={`Descartar las ${WARM_N} primeras`} checked={dropWarm} onChange={setDropWarm} color="var(--viz-7)" />
-          <Toggle label="Atípicos (interrupciones)" checked={outliers} onChange={setOutliers} color="var(--viz-8)" />
-          <Toggle label="Deriva térmica" checked={drift} onChange={setDrift} color="var(--viz-5)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra sesión</Button>
+          <Toggle label={english ? 'Warm-up' : 'Calentamiento'} checked={warm} onChange={setWarm} color="var(--viz-7)" />
+          <Toggle label={english ? `Discard first ${WARM_N}` : `Descartar las ${WARM_N} primeras`} checked={dropWarm} onChange={setDropWarm} color="var(--viz-7)" />
+          <Toggle label={english ? 'Outliers (interruptions)' : 'Atípicos (interrupciones)'} checked={outliers} onChange={setOutliers} color="var(--viz-8)" />
+          <Toggle label={english ? 'Thermal drift' : 'Deriva térmica'} checked={drift} onChange={setDrift} color="var(--viz-5)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'Another session' : 'Otra sesión'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Esta sesión: ${STAT_LABEL[stat]} de A y de B`} value={`${num(est.a, 2)} y ${num(est.b, 2)} ms`} />
-          <Readout label="Esta sesión: mejora estimada" value={spct(est.d)} emphasis />
-          <Readout label="400 sesiones: mejora típica (mediana)" value={spct(med)} />
-          <Readout label="400 sesiones: el 90 % central" value={`${spct(q05)} a ${spct(q95)}`} />
+          <Readout label={english ? `This session: ${statLabel[stat]} of A and B` : `Esta sesión: ${statLabel[stat]} de A y de B`} value={`${num(est.a, 2)} ${english ? 'and' : 'y'} ${num(est.b, 2)} ms`} />
+          <Readout label={english ? 'This session: estimated improvement' : 'Esta sesión: mejora estimada'} value={spct(est.d)} emphasis />
+          <Readout label={english ? '400 sessions: typical improvement (median)' : '400 sesiones: mejora típica (mediana)'} value={spct(med)} />
+          <Readout label={english ? '400 sessions: central 90%' : '400 sesiones: el 90 % central'} value={`${spct(q05)} ${english ? 'to' : 'a'} ${spct(q95)}`} />
           {delta === 0 ? (
-            <Readout label="Sesiones con diferencia aparente > 2 %" value={pct(spurious, 0)} emphasis />
+            <Readout label={english ? 'Sessions with apparent difference > 2%' : 'Sesiones con diferencia aparente > 2 %'} value={pct(spurious, 0)} emphasis />
           ) : (
-            <Readout label="Sesiones que eligen bien la más rápida" value={pct(okSign, 0)} emphasis />
+            <Readout label={english ? 'Sessions selecting the faster version correctly' : 'Sesiones que eligen bien la más rápida'} value={pct(okSign, 0)} emphasis />
           )}
-          <Readout label="$n$ necesario para medir un 5 % con error < 2.5 puntos (95 %)" value={needed === null ? 'más de 500' : String(needed)} />
-          {ideal && gauss !== null && <Readout label="Predicción gaussiana de ese $n$" value={String(gauss)} />}
+          <Readout label={english ? '$n$ needed to measure 5% within 2.5 points (95%)' : '$n$ necesario para medir un 5 % con error < 2.5 puntos (95 %)'} value={needed === null ? (english ? 'more than 500' : 'más de 500') : String(needed)} />
+          {ideal && gauss !== null && <Readout label={english ? 'Gaussian prediction for $n$' : 'Predicción gaussiana de ese $n$'} value={String(gauss)} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -160,8 +169,8 @@ export default function BenchmarkNoise() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>Una sesión: cada punto es una medida, en el orden en que se tomó (▲: fuera de escala)</div>
-        <svg width={W} height={H1} viewBox={`0 0 ${W} ${H1}`} role="img" aria-label="Medidas de A y B en orden" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>{english ? 'One session: each point is a measurement in chronological order (▲: off scale)' : 'Una sesión: cada punto es una medida, en el orden en que se tomó (▲: fuera de escala)'}</div>
+        <svg width={W} height={H1} viewBox={`0 0 ${W} ${H1}`} role="img" aria-label={english ? 'A and B measurements in order' : 'Medidas de A y B en orden'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {yTicks.map((t) => (
             <g key={t}>
               <line x1={M.l} x2={W - M.r} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" />
@@ -175,7 +184,7 @@ export default function BenchmarkNoise() {
           </text>
           <line x1={M.l} x2={W - M.r} y1={H1 - M.b} y2={H1 - M.b} stroke="var(--viz-axis)" />
           <text x={(M.l + W - M.r) / 2} y={H1 - 5} fontSize={10.5} textAnchor="middle" fill="var(--viz-text)">
-            orden de medida (0 a {2 * n - 1})
+            {english ? 'measurement order' : 'orden de medida'} (0 {english ? 'to' : 'a'} {2 * n - 1})
           </text>
           {/* estadísticos */}
           {[
@@ -199,9 +208,9 @@ export default function BenchmarkNoise() {
           })}
         </svg>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.15rem 0.2rem' }}>
-          <RichText text={`Mejora estimada $1 - S(B)/S(A)$ en 400 sesiones, con $S$ = ${STAT_LABEL[stat]}`} />
+          <RichText text={english ? `Estimated improvement $1 - S(B)/S(A)$ over 400 sessions, with $S$ = ${statLabel[stat]}` : `Mejora estimada $1 - S(B)/S(A)$ en 400 sesiones, con $S$ = ${statLabel[stat]}`} />
         </div>
-        <svg width={W} height={H2} viewBox={`0 0 ${W} ${H2}`} role="img" aria-label="Histograma de la mejora estimada" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={W} height={H2} viewBox={`0 0 ${W} ${H2}`} role="img" aria-label={english ? 'Histogram of estimated improvement' : 'Histograma de la mejora estimada'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           <rect x={hx(Math.max(lo, delta - 0.025))} y={M.t} width={px(hx(Math.min(hi, delta + 0.025)) - hx(Math.max(lo, delta - 0.025)))} height={H2 - M.t - M.b} fill="var(--viz-6)" opacity={0.12} />
           {counts.map((c, i) =>
             c > 0 ? <rect key={i} x={hx(lo + i * bw) + 0.5} y={hy(c)} width={Math.max(0.5, px(hx(lo + (i + 1) * bw) - hx(lo + i * bw) - 1))} height={px(H2 - M.b - hy(c))} fill="var(--viz-5)" opacity={0.75} /> : null,
@@ -232,10 +241,10 @@ export default function BenchmarkNoise() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'versión A', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'versión B', color: 'var(--viz-2)', kind: 'dot' },
-            { label: `${STAT_LABEL[stat]} de cada versión`, color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'error < 2.5 puntos', color: 'var(--viz-6)', kind: 'area' },
+            { label: english ? 'version A' : 'versión A', color: 'var(--viz-1)', kind: 'dot' },
+            { label: english ? 'version B' : 'versión B', color: 'var(--viz-2)', kind: 'dot' },
+            { label: english ? `${statLabel[stat]} of each version` : `${statLabel[stat]} de cada versión`, color: 'var(--ink-2)', kind: 'dash' },
+            { label: english ? 'error < 2.5 points' : 'error < 2.5 puntos', color: 'var(--viz-6)', kind: 'area' },
           ]}
         />
       </div>

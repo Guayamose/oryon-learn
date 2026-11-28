@@ -169,7 +169,8 @@ function colWidths(mats: Mat[], fractions: boolean, uniform = false): number[] {
  * Eliminación gaussiana paso a paso sobre una matriz aumentada 4×4: matriz elemental de cada paso,
  * L rellenándose con los multiplicadores, permutación acumulada e invariante P A = L A⁽ˢ⁾.
  */
-export default function EliminationStepper() {
+export default function EliminationStepper({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetId>('tb');
   const [strategy, setStrategy] = useState<Strategy>('none');
   const [p, setP] = useState(14);
@@ -285,18 +286,36 @@ export default function EliminationStepper() {
   else
     banner = `**Sustitución hacia atrás** sobre $[\\mat{U} \\mid \\vb{y}]$: primero $x_4 = y_4/u_{44}$, después $x_3$, $x_2$ y $x_1$. La última columna ya es $\\vb{y} = \\mat{L}\\inv\\mat{P}\\vb{b}$: eliminar sobre la matriz aumentada hace a la vez la sustitución hacia delante.${err !== null ? ` Error relativo de $\\hat{\\vb{x}}$: $${err === 0 ? '0' : sciTex(err, 2)}$.` : ''}`;
 
+
+  if (en) {
+    if (f.kind === 'start')
+      banner = strategy === 'none'
+        ? 'Augmented matrix $[\\mat{A} \\mid \\vb{b}]$. Each step left-multiplies by an elementary matrix $\\mat{E}$ and stores its multiplier in $\\mat{L}$. Press ▶ or advance step by step.'
+        : 'Augmented matrix $[\\mat{A} \\mid \\vb{b}]$. With partial pivoting, before eliminating each column, move its largest absolute entry at or below the diagonal onto the diagonal. Press ▶ or advance step by step.';
+    else if (f.kind === 'swap')
+      banner = `**Swap** $R_{${k1}} \\leftrightarrow R_{${f.r + 1}}$: $${texCell(Math.abs(f.M[f.k][f.k]))}$ is the largest absolute value in column ${k1} from row ${k1} down. $\\mat{P}_{${k1}${f.r + 1}}$ is the identity with those rows swapped, and multipliers already stored in $\\mat{L}$ are swapped with them.`;
+    else if (f.kind === 'elim')
+      banner = `$R_{${i1}} \\leftarrow R_{${i1}} - \\ell_{${i1}${k1}}\\,R_{${k1}}$, with $\\ell_{${i1}${k1}} = \\dfrac{${texCell(f.num)}}{${texCell(f.den)}} = ${texCell(f.ell)}$. The elementary matrix $\\mat{E}_{${i1}${k1}} = \\mat{I} - \\ell_{${i1}${k1}}\\,\\vb{e}_{${i1}}\\vb{e}_{${k1}}\\T$ eliminates entry $(${i1}, ${k1})$, and $\\ell_{${i1}${k1}}$ is stored in $\\mat{L}$ with its sign.`;
+    else if (f.kind === 'zero')
+      banner = preset === 'diminuto'
+        ? `**Zero pivot due to roundoff** at $(${k1}, ${k1})$. It is not zero in exact arithmetic, but with $a_{11} = 10^{-${p}}$ the updated rows lost the information in $\\mat{A}$: subtracting enormous multiples of row 1 made them proportional to it, stopping elimination.`
+        : `**Zero pivot** at $(${k1}, ${k1})$. Division by $0$ is impossible, so elimination stops without a row swap, even though $\\mat{A}$ is invertible. Switch to partial pivoting.`;
+    else
+      banner = `**Back substitution** on $[\\mat{U} \\mid \\vb{y}]$: first $x_4 = y_4/u_{44}$, then $x_3$, $x_2$ and $x_1$. The last column is already $\\vb{y} = \\mat{L}\\inv\\mat{P}\\vb{b}$: elimination on the augmented matrix performs forward substitution at the same time.${err !== null ? ` Relative error of $\\hat{\\vb{x}}$: $${err === 0 ? '0' : sciTex(err, 2)}$.` : ''}`;
+  }
+
   const opName = f.kind === 'elim' ? `$\\mat{E}_{${i1}${k1}}$` : f.kind === 'swap' ? `$\\mat{P}_{${k1}${f.r + 1}}$` : '$\\mat{E}$';
-  const opSub = f.kind === 'elim' ? 'matriz elemental del paso' : f.kind === 'swap' ? 'permutación del paso' : f.kind === 'zero' ? 'ningún paso posible' : 'ningún paso todavía';
+  const opSub = f.kind === 'elim' ? (en ? 'elementary matrix for the step' : 'matriz elemental del paso') : f.kind === 'swap' ? (en ? 'step permutation' : 'permutación del paso') : f.kind === 'zero' ? (en ? 'no step possible' : 'ningún paso posible') : (en ? 'no step yet' : 'ningún paso todavía');
   // con números en notación científica las matrices se ensanchan: letra algo menor y L sobre P
   const wideNums = Math.max(...widths.M) > 5;
   const fs = narrow ? (wideNums ? 11 : 12) : wideNums ? 12.5 : 14;
 
   const solutionBlock =
     f.kind === 'solve' && f.x ? (
-      <Block caption="$\hat{\vb{x}}$ frente a $\vb{x}$" sub="calculada, exacta y error relativo por componente">
+      <Block caption={en ? "$\\hat{\\vb{x}}$ versus $\\vb{x}$" : "$\\hat{\\vb{x}}$ frente a $\\vb{x}$"} sub={en ? "computed, exact and relative error per component" : "calculada, exacta y error relativo por componente"}>
         <div style={{ display: 'grid', gridTemplateColumns: 'auto auto auto', columnGap: 14, rowGap: 3, fontFamily: 'var(--font-mono)', fontSize: fs, fontVariantNumeric: 'tabular-nums' }}>
-          <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: 11 }}>calculada</span>
-          <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: 11, textAlign: 'right' }}>exacta</span>
+          <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: 11 }}>{en ? 'computed' : 'calculada'}</span>
+          <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: 11, textAlign: 'right' }}>{en ? 'exact' : 'exacta'}</span>
           <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: 11, textAlign: 'right' }}>error</span>
           {f.x.map((v, i) => {
             const e = Math.abs(v - X_TRUE[i]) / Math.abs(X_TRUE[i]);
@@ -319,39 +338,40 @@ export default function EliminationStepper() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Avanza con ▶ o paso a paso. Cambia la matriz y la estrategia; con «Pivote diminuto», mueve $p$ al final de la traza."
+      hint={en ? "Play with ▶ or advance step by step. Change the matrix and strategy; with Tiny pivot, move $p$ at the end of the trace." : "Avanza con ▶ o paso a paso. Cambia la matriz y la estrategia; con «Pivote diminuto», mueve $p$ al final de la traza."}
       onReset={reset}
       controls={
         <>
-          <Select label="Matriz" value={preset} onChange={choosePreset} options={(Object.keys(PRESETS) as PresetId[]).map((id) => ({ value: id, label: PRESETS[id].label }))} />
+          <Select label={en ? "Matrix" : "Matriz"} value={preset} onChange={choosePreset} options={(Object.keys(PRESETS) as PresetId[]).map((id) => ({ value: id, label: en ? ({ tb: 'Trefethen and Bau', cero: 'Zero pivot at step 2', diminuto: 'Tiny pivot', wilkinson: 'Wilkinson' } as const)[id] : PRESETS[id].label }))} />
           <Segmented
-            label="Estrategia"
+            label={en ? "Strategy" : "Estrategia"}
             value={strategy}
             onChange={chooseStrategy}
             options={[
-              { value: 'none', label: 'Sin pivoteo' },
-              { value: 'partial', label: 'Pivoteo parcial' },
+              { value: 'none', label: (en ? 'No pivoting' : 'Sin pivoteo') },
+              { value: 'partial', label: (en ? 'Partial pivoting' : 'Pivoteo parcial') },
             ]}
           />
-          {preset === 'diminuto' && <Slider label="Pivote $a_{11} = 10^{-p}$" value={p} min={0} max={20} step={1} onChange={setP} format={(v) => `p = ${v}`} />}
+          {preset === 'diminuto' && <Slider label={en ? "Pivot $a_{11} = 10^{-p}$" : "Pivote $a_{11} = 10^{-p}$"} value={p} min={0} max={20} step={1} onChange={setP} format={(v) => `p = ${v}`} />}
         </>
       }
       readouts={
         <>
-          <Readout label="Paso" value={`${s} de ${frames.length - 1}`} />
-          <Readout label="Crecimiento $\rho$" tex value={f.growth >= 1e4 ? sciTex(f.growth, 2) : String(Number(f.growth.toPrecision(3)))} />
-          <Readout label="Invariante $\lVert \mat{P}\mat{A} - \mat{L}\mat{A}^{(s)} \rVert / \lVert \mat{A} \rVert$" tex value={invariant === 0 ? '0' : sciTex(invariant, 1)} />
+          <Readout label={en ? "Step" : "Paso"} value={(en ? `${s} of ${frames.length - 1}` : `${s} de ${frames.length - 1}`)} />
+          <Readout label={en ? "Growth $\\rho$" : "Crecimiento $\\rho$"} tex value={f.growth >= 1e4 ? sciTex(f.growth, 2) : String(Number(f.growth.toPrecision(3)))} />
+          <Readout label={en ? "Invariant $\\lVert \\mat{P}\\mat{A} - \\mat{L}\\mat{A}^{(s)} \\rVert / \\lVert \\mat{A} \\rVert$" : "Invariante $\\lVert \\mat{P}\\mat{A} - \\mat{L}\\mat{A}^{(s)} \\rVert / \\lVert \\mat{A} \\rVert$"} tex value={invariant === 0 ? '0' : sciTex(invariant, 1)} />
           {err === null ? (
-            <Readout label="Error relativo de $\hat{\vb{x}}$" value={last.kind === 'zero' && f.kind === 'zero' ? 'no calculada' : 'al final'} emphasis />
+            <Readout label={en ? "Relative error of $\\hat{\\vb{x}}$" : "Error relativo de $\\hat{\\vb{x}}$"} value={last.kind === 'zero' && f.kind === 'zero' ? (en ? 'not computed' : 'no calculada') : (en ? 'at the end' : 'al final')} emphasis />
           ) : (
-            <Readout label="Error relativo de $\hat{\vb{x}}$" tex value={err === 0 ? '0' : sciTex(err, 1)} emphasis />
+            <Readout label={en ? "Relative error of $\\hat{\\vb{x}}$" : "Error relativo de $\\hat{\\vb{x}}$"} tex value={err === 0 ? '0' : sciTex(err, 1)} emphasis />
           )}
         </>
       }
     >
       <div ref={wrapRef} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '2px 2px 4px' }}>
-        <Player stepper={stepper} label={(st) => `paso ${st} de ${frames.length - 1}`} />
+        <Player locale={locale} stepper={stepper} label={(st) => (en ? `step ${st} of ${frames.length - 1}` : `paso ${st} de ${frames.length - 1}`)} />
         <div style={{ minHeight: narrow ? '6.6em' : '4.4em', fontSize: 'var(--text-sm)', lineHeight: 1.55, color: 'var(--ink-2)', display: 'flex', alignItems: 'center' }}>
           <RichText text={banner} />
         </div>
@@ -361,14 +381,14 @@ export default function EliminationStepper() {
               <MatrixView data={f.E ?? f.L.map((r, i) => r.map((_, j) => (i === j ? 1 : 0)))} widths={widths.E} styleOf={eStyle} fontSize={fs} fractions={fractions} />
             </Block>
           )}
-          <Block caption={`$[\\mat{A}^{(${s})} \\mid \\vb{b}^{(${s})}]$`} sub={s === 0 ? 'la matriz aumentada de partida' : `tras ${s} ${s === 1 ? 'operación' : 'operaciones'}`}>
+          <Block caption={`$[\\mat{A}^{(${s})} \\mid \\vb{b}^{(${s})}]$`} sub={s === 0 ? (en ? 'the initial augmented matrix' : 'la matriz aumentada de partida') : (en ? `after ${s} ${s === 1 ? 'operation' : 'operations'}` : `tras ${s} ${s === 1 ? 'operación' : 'operaciones'}`)}>
             <MatrixView data={f.M} widths={widths.M} styleOf={mStyle} augmented fontSize={fs} fractions={fractions} />
           </Block>
           <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: narrow ? '16px 18px' : '14px 26px', justifyContent: 'center', alignItems: 'center' }}>
-            <Block caption="$\mat{L}$" sub="multiplicadores guardados">
+            <Block caption="$\mat{L}$" sub={en ? "stored multipliers" : "multiplicadores guardados"}>
               <MatrixView data={f.L} widths={widths.L} styleOf={lStyle} fontSize={fs} fractions={fractions} />
             </Block>
-            <Block caption="$\mat{P}$" sub={strategy === 'none' ? 'sin pivoteo, siempre $\\mat{I}$' : 'filas de $\\mat{A}$ en su orden actual'}>
+            <Block caption="$\mat{P}$" sub={strategy === 'none' ? (en ? 'without pivoting, always $\\mat{I}$' : 'sin pivoteo, siempre $\\mat{I}$') : (en ? 'rows of $\\mat{A}$ in their current order' : 'filas de $\\mat{A}$ en su orden actual')}>
               <MatrixView data={P} widths={[1, 1, 1, 1]} styleOf={pStyle} fontSize={fs} />
             </Block>
           </div>
@@ -376,15 +396,20 @@ export default function EliminationStepper() {
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <Legend
             items={[
-              { label: 'pivote', color: C.pivot, kind: 'area' },
-              { label: 'fila que cambia', color: C.row, kind: 'area' },
-              { label: 'multiplicador $\\ell_{ik}$', color: C.mult, kind: 'area' },
-              { label: 'intercambio', color: C.swap, kind: 'area' },
+              { label: (en ? 'pivot' : 'pivote'), color: C.pivot, kind: 'area' },
+              { label: (en ? 'row being changed' : 'fila que cambia'), color: C.row, kind: 'area' },
+              { label: (en ? 'multiplier $\\ell_{ik}$' : 'multiplicador $\\ell_{ik}$'), color: C.mult, kind: 'area' },
+              { label: (en ? 'swap' : 'intercambio'), color: C.swap, kind: 'area' },
             ]}
           />
         </div>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', lineHeight: 1.5 }}>
-          <RichText text={PRESETS[preset].note} />
+          <RichText text={en ? ({
+  tb: 'Without pivoting, the multipliers are integers and $\\mat{U}$ has pivots $2, 1, 2, 2$. Partial pivoting changes the rows, the multipliers satisfy $\\abs{\\ell_{ik}} \\le 1$, and the factorization is different: $\\mat{P}\\mat{A} = \\mat{L}\\mat{U}$.',
+  cero: 'No diagonal entry of $\\mat{A}$ is zero and $\\mat{A}$ is invertible ($\\det\\mat{A} = -125$), yet after the first step entry $(2, 2)$ is exactly $0$.',
+  diminuto: 'The matrix is well conditioned for every $p$ ($\\kappa_2(\\mat{A}) < 25$): any failure comes from the algorithm, not the problem.',
+  wilkinson: 'Partial pivoting swaps no rows here (ties retain the first row), and the last column doubles at each step: $1, 2, 4, 8$. With $n = 60$, $2^{59} \\approx 6 \\times 10^{17}$ and the solution is lost.',
+})[preset] : PRESETS[preset].note} />
         </div>
       </div>
     </Widget>

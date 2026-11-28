@@ -76,7 +76,8 @@ function lineInBox(b: number[], c: number, X: number): [number, number, number, 
   return [pts[0][0], pts[0][1], pts[1][0], pts[1][1]];
 }
 
-export default function IrlsStepper() {
+export default function IrlsStepper({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [dk, setDk] = useState<DataKey>('overlap');
@@ -146,6 +147,11 @@ export default function IrlsStepper() {
     : irlsHit >= 0
       ? `IRLS lleva la puntuación por debajo de $10^{-6}$ en ${irlsHit} pasos; ${gd.hit >= 0 ? `el descenso por gradiente con paso ${lr} necesita ${gd.hit}` : `con paso ${lr}, el descenso por gradiente no llega en ${GD_MAX} iteraciones: el paso es demasiado largo para la curvatura y oscila`}. Cerca del óptimo, IRLS dobla las cifras correctas en cada paso (convergencia cuadrática).`
       : 'IRLS aún no ha convergido en las iteraciones mostradas.';
+  const msgEn = sep
+    ? `Separable data: deviance tends to 0 and $\\lVert\\hat{\\vb{\\beta}}\\rVert$ grows without bound (step ${t}: ${f2(Math.hypot(S.beta[1], S.beta[2]), 1)}). The MLE does not exist; weights vanish and $(\\mat{X}\\T\\mat{W}\\mat{X})^{-1}$ explodes. The score also tends to 0, so a stopping rule based only on it or on deviance declares convergence; the coefficients reveal the problem.`
+    : irlsHit >= 0
+      ? `IRLS takes the score below $10^{-6}$ in ${irlsHit} steps; ${gd.hit >= 0 ? `gradient descent with step size ${lr} needs ${gd.hit}` : `with step size ${lr}, gradient descent does not reach it in ${GD_MAX} iterations: the step is too large for the curvature and oscillates`}. Near the optimum, IRLS doubles the correct digits at each step (quadratic convergence).`
+      : 'IRLS has not yet converged in the iterations shown.';
 
   const ghost = path.slice(0, t).map((s, i) => {
     const seg = boundary(s.beta, 0);
@@ -157,36 +163,37 @@ export default function IrlsStepper() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setDk('overlap');
         setLrIdx(2);
         stepper.reset();
       }}
-      hint="Avanza paso a paso. El tamaño de cada punto es su peso $w_i = \mu_i(1-\mu_i)$: los puntos bien clasificados y lejos de la frontera apenas cuentan."
+      hint={en ? 'Advance step by step. Each point’s size is its weight $w_i = \\mu_i(1-\\mu_i)$: well-classified points far from the boundary barely count.' : 'Avanza paso a paso. El tamaño de cada punto es su peso $w_i = \\mu_i(1-\\mu_i)$: los puntos bien clasificados y lejos de la frontera apenas cuentan.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `iteración ${s}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => en ? `iteration ${s}` : `iteración ${s}`} />
           <Segmented
-            label="Datos"
+            label={en ? 'Data' : 'Datos'}
             value={dk}
-            options={(Object.keys(DATASETS) as DataKey[]).map((k) => ({ value: k, label: DATASETS[k].label }))}
+            options={(Object.keys(DATASETS) as DataKey[]).map((k) => ({ value: k, label: en ? ({ overlap: 'overlapping', nearsep: 'nearly separable', sep: 'separable' } as Record<DataKey, string>)[k] : DATASETS[k].label }))}
             onChange={(k) => {
               setDk(k);
               stepper.reset();
             }}
           />
-          <Slider label="Paso del descenso por gradiente" value={lrIdx} min={0} max={LRS.length - 1} step={1} onChange={(v) => setLrIdx(Math.round(v))} format={(v) => String(LRS[Math.round(v)])} color={C_GD} />
+          <Slider label={en ? 'Gradient descent step size' : 'Paso del descenso por gradiente'} value={lrIdx} min={0} max={LRS.length - 1} step={1} onChange={(v) => setLrIdx(Math.round(v))} format={(v) => String(LRS[Math.round(v)])} color={C_GD} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Iteración ${t}: $\\hat\\beta_0, \\hat\\beta_1, \\hat\\beta_2$`} value={`${f2(S.beta[0], 3)},  ${f2(S.beta[1], 3)},  ${f2(S.beta[2], 3)}`} />
-          <Readout label="Desviación $D$" value={f2(S.deviance, 4)} />
+          <Readout label={en ? `Iteration ${t}: $\\hat\\beta_0, \\hat\\beta_1, \\hat\\beta_2$` : `Iteración ${t}: $\\hat\\beta_0, \\hat\\beta_1, \\hat\\beta_2$`} value={`${f2(S.beta[0], 3)},  ${f2(S.beta[1], 3)},  ${f2(S.beta[2], 3)}`} />
+          <Readout label={en ? 'Deviance $D$' : 'Desviación $D$'} value={f2(S.deviance, 4)} />
           <Readout label="$\lVert\mat{X}\T(\vb{y}-\vb{\mu})\rVert / n$" value={sci(S.grad, 1)} color={C_IRLS} />
-          <Readout label="Iteraciones hasta $10^{-6}$: IRLS | gradiente" value={`${sep ? 'β diverge' : irlsHit >= 0 ? irlsHit : 'no converge'} | ${gd.hit >= 0 ? gd.hit : `> ${GD_MAX}`}`} />
+          <Readout label={en ? 'Iterations to $10^{-6}$: IRLS | gradient' : 'Iteraciones hasta $10^{-6}$: IRLS | gradiente'} value={`${sep ? (en ? 'β diverges' : 'β diverge') : irlsHit >= 0 ? irlsHit : (en ? 'not converged' : 'no converge')} | ${gd.hit >= 0 ? gd.hit : `> ${GD_MAX}`}`} />
           <Callout tone={sep ? 'warn' : 'good'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -194,10 +201,10 @@ export default function IrlsStepper() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Datos, pesos $w_i$ (tamaño) y frontera $\\hat\\mu = 0.5$ en la iteración ${t}`} />
+            <RichText text={en ? `Data, weights $w_i$ (size), and boundary $\\hat\\mu = 0.5$ at iteration ${t}` : `Datos, pesos $w_i$ (tamaño) y frontera $\\hat\\mu = 0.5$ en la iteración ${t}`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(CX - XH, CX + XH, narrow ? 4 : 6)} yTicks={linearTicks(CY - 3, CY + 3, 6)} xLabel="x₁" yLabel="x₂" ariaLabel="Datos de dos clases con la frontera de cada iteración de IRLS">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(CX - XH, CX + XH, narrow ? 4 : 6)} yTicks={linearTicks(CY - 3, CY + 3, 6)} xLabel="x₁" yLabel="x₂" ariaLabel={en ? 'Two-class data with the boundary at each IRLS iteration' : 'Datos de dos clases con la frontera de cada iteración de IRLS'}>
               {ghost}
               {c10 && <line x1={sxA(c10[0])} y1={syA(c10[1])} x2={sxA(c10[2])} y2={syA(c10[3])} stroke={C_IRLS} strokeWidth={1.2} strokeDasharray="5 4" strokeOpacity={0.7} />}
               {c90 && <line x1={sxA(c90[0])} y1={syA(c90[1])} x2={sxA(c90[2])} y2={syA(c90[3])} stroke={C_IRLS} strokeWidth={1.2} strokeDasharray="5 4" strokeOpacity={0.7} />}
@@ -212,16 +219,16 @@ export default function IrlsStepper() {
               items={[
                 { label: 'y = 1', color: C1, kind: 'dot' },
                 { label: 'y = 0', color: C0, kind: 'dot' },
-                { label: 'frontera actual', color: C_IRLS, kind: 'line' },
-                { label: '$\\hat\\mu = 0.1$ y $0.9$', color: C_IRLS, kind: 'dash' },
-                { label: 'iteraciones previas', color: 'var(--ink-3)', kind: 'line' },
+                { label: en ? 'current boundary' : 'frontera actual', color: C_IRLS, kind: 'line' },
+                { label: en ? '$\\hat\\mu = 0.1$ and $0.9$' : '$\\hat\\mu = 0.1$ y $0.9$', color: C_IRLS, kind: 'dash' },
+                { label: en ? 'previous iterations' : 'iteraciones previas', color: 'var(--ink-3)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }} ref={refB}>
           <div style={panelTitle}>
-            <RichText text={`Regresión de trabajo: $z_i$ frente al nuevo $\\eta_i$ (tamaño $\\propto \\sqrt{w_i}$)`} />
+            <RichText text={en ? 'Working regression: $z_i$ versus the new $\\eta_i$ (size $\\propto \\sqrt{w_i}$)' : 'Regresión de trabajo: $z_i$ frente al nuevo $\\eta_i$ (tamaño $\\propto \\sqrt{w_i}$)'} />
           </div>
           <Frame
             width={wB}
@@ -231,8 +238,8 @@ export default function IrlsStepper() {
             sy={syB}
             xTicks={linearTicks(eLo, eHi, narrow ? 4 : 5)}
             yTicks={linearTicks(-zR, zR, 4)}
-            xLabel={`η de la iteración ${t + 1}`}
-            ariaLabel="Respuesta de trabajo frente al predictor lineal ajustado por mínimos cuadrados ponderados"
+            xLabel={en ? `η at iteration ${t + 1}` : `η de la iteración ${t + 1}`}
+            ariaLabel={en ? 'Working response versus linear predictor fitted by weighted least squares' : 'Respuesta de trabajo frente al predictor lineal ajustado por mínimos cuadrados ponderados'}
           >
             <line x1={sxB(eLo)} y1={syB(eLo)} x2={sxB(eHi)} y2={syB(eHi)} stroke={C_IRLS} strokeWidth={2} />
             {Array.from({ length: N }, (_, i) => {
@@ -242,13 +249,13 @@ export default function IrlsStepper() {
               return <circle key={i} cx={sxB(Math.max(eLo, Math.min(eHi, next.eta[i])))} cy={syB(zz)} r={p2r(clipped ? 1.6 : 0.6 + 0.85 * rOf(S.w[i]))} fill={data.y[i] > 0.5 ? C1 : C0} fillOpacity={clipped ? 0.35 : 0.75} />;
             })}
             <SvgText x={wB - mB.r - 4} y={mB.t + 12} anchor="end" size={10.5} color="var(--ink-3)">
-              {`z = η (ajuste ponderado)`}
+              {en ? 'z = η (weighted fit)' : 'z = η (ajuste ponderado)'}
             </SvgText>
           </Frame>
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text="Norma de la puntuación media frente a la iteración (log-log)" />
+            <RichText text={en ? 'Mean score norm versus iteration (log-log)' : 'Norma de la puntuación media frente a la iteración (log-log)'} />
           </div>
-          <Frame width={wB} height={hC} m={mC} sx={sxC} sy={syC} xTicks={xTicksC} yTicks={yTicksC} xLabel="iteración" ariaLabel="Convergencia de IRLS y del descenso por gradiente">
+          <Frame width={wB} height={hC} m={mC} sx={sxC} sy={syC} xTicks={xTicksC} yTicks={yTicksC} xLabel={en ? 'iteration' : 'iteración'} ariaLabel={en ? 'Convergence of IRLS and gradient descent' : 'Convergencia de IRLS y del descenso por gradiente'}>
             <line x1={mC.l} x2={wB - mC.r} y1={syC(TOL)} y2={syC(TOL)} stroke="var(--ink-3)" strokeDasharray="4 3" />
             {mounted && <path d={linePath(ks, gs, sxC, syC)} fill="none" stroke={C_GD} strokeWidth={2.2} />}
             {mounted && <path d={linePath(irK, irG, sxC, syC)} fill="none" stroke={C_IRLS} strokeWidth={2.2} />}
@@ -259,8 +266,8 @@ export default function IrlsStepper() {
             <Legend
               items={[
                 { label: 'IRLS', color: C_IRLS, kind: 'line' },
-                { label: `gradiente (paso ${lr})`, color: C_GD, kind: 'line' },
-                { label: 'tolerancia $10^{-6}$', color: 'var(--ink-3)', kind: 'dash' },
+                { label: en ? `gradient (step ${lr})` : `gradiente (paso ${lr})`, color: C_GD, kind: 'line' },
+                { label: en ? 'tolerance $10^{-6}$' : 'tolerancia $10^{-6}$', color: 'var(--ink-3)', kind: 'dash' },
               ]}
             />
           </div>

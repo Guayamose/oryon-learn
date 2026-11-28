@@ -79,7 +79,8 @@ const FIBER_T = [-1.2, 1.3, 2.4];
  * P² = P y que solo las proyecciones (y los escalados por 0) no se pueden deshacer: rectas enteras (traslaciones
  * del núcleo) van a un único punto.
  */
-export default function TransformationGallery() {
+export default function TransformationGallery({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<Kind>('reflection');
   const [p, setP] = useState(30);
   const [mode, setMode] = useState<Mode>('T');
@@ -133,20 +134,21 @@ export default function TransformationGallery() {
         ? `\\mat{T}^2 = ${texM(T2)}`
         : Tinv
           ? `\\mat{T}\\inv = ${texM(Tinv)}`
-          : `\\mat{T}\\inv \\text{ no existe}`;
+          : (en ? `\\mat{T}\\inv \\text{ does not exist}` : `\\mat{T}\\inv \\text{ no existe}`);
 
   const legend: LegendItem[] = [
     { label: 'F original', color: 'var(--ink-3)', kind: 'line' },
-    ...(mode === 'T2' ? [{ label: 'F tras aplicar $\\mat{T}$ una vez', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
-    { label: mode === 'T2' ? 'F tras aplicar $\\mat{T}$ dos veces' : mode === 'inv' && Tinv ? 'F tras deshacer' : 'F transformada', color: 'var(--viz-7)', kind: 'area' },
-    { label: 'imagen del círculo unidad', color: 'var(--ink-2)', kind: 'line' },
-    ...(hasLine ? [{ label: 'recta de ángulo $\\varphi$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-    ...(showFibers ? [{ label: 'rectas que caen enteras en un punto', color: 'var(--viz-5)', kind: 'dash' as const }] : []),
+    ...(mode === 'T2' ? [{ label: (en ? 'F after applying $\\mat{T}$ once' : 'F tras aplicar $\\mat{T}$ una vez'), color: 'var(--viz-7)', kind: 'dash' as const }] : []),
+    { label: mode === 'T2' ? (en ? 'F after applying $\\mat{T}$ twice' : 'F tras aplicar $\\mat{T}$ dos veces') : mode === 'inv' && Tinv ? (en ? 'F after undoing' : 'F tras deshacer') : (en ? 'Transformed F' : 'F transformada'), color: 'var(--viz-7)', kind: 'area' },
+    { label: (en ? 'image of the unit circle' : 'imagen del círculo unidad'), color: 'var(--ink-2)', kind: 'line' },
+    ...(hasLine ? [{ label: (en ? 'line at angle $\\varphi$' : 'recta de ángulo $\\varphi$'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+    ...(showFibers ? [{ label: (en ? 'lines mapping entirely to one point' : 'rectas que caen enteras en un punto'), color: 'var(--viz-5)', kind: 'dash' as const }] : []),
   ];
 
   return (
     <Widget
-      hint="Elige una transformación y pulsa «Dos veces» y «Deshacer». ¿Cuál no se deja deshacer?"
+      locale={locale}
+      hint={en ? "Choose a transformation and press Twice and Undo. Which cannot be undone?" : "Elige una transformación y pulsa «Dos veces» y «Deshacer». ¿Cuál no se deja deshacer?"}
       onReset={() => {
         setKind('reflection');
         setP(30);
@@ -155,23 +157,23 @@ export default function TransformationGallery() {
       controls={
         <>
           <Select
-            label="Transformación"
+            label={en ? "Transformation" : "Transformación"}
             value={kind}
             onChange={(k) => {
               setKind(k);
               setP(KINDS[k].def);
             }}
-            options={KIND_ORDER.map((k) => ({ value: k, label: KINDS[k].label }))}
+            options={KIND_ORDER.map((k) => ({ value: k, label: en ? ({ rotation: 'Rotation', shear: 'Horizontal shear', shearV: 'Vertical shear', scale: 'Horizontal scaling', uniform: 'Uniform scaling', reflection: 'Reflection', projection: 'Projection' } as const)[k] : KINDS[k].label }))}
           />
-          <Slider label={`Parámetro $${spec.param}$`} value={p} min={spec.min} max={spec.max} step={spec.step} format={spec.fmt} onChange={setP} />
+          <Slider label={(en ? `Parameter $${spec.param}$` : `Parámetro $${spec.param}$`)} value={p} min={spec.min} max={spec.max} step={spec.step} format={spec.fmt} onChange={setP} />
           <Segmented
-            label="Ver"
+            label={en ? "View" : "Ver"}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'T', label: '$\\mat{T}$' },
-              { value: 'T2', label: 'Dos veces' },
-              { value: 'inv', label: 'Deshacer' },
+              { value: 'T2', label: (en ? 'Twice' : 'Dos veces') },
+              { value: 'inv', label: (en ? 'Undo' : 'Deshacer') },
             ]}
           />
         </>
@@ -180,22 +182,38 @@ export default function TransformationGallery() {
         <>
           <LiveTex tex={matrixTex} />
           <Readout label="$\det \mat{T}$" value={fmt(d, 2)} />
-          <Readout label="¿Invertible?" value={Tinv ? 'sí' : 'no'} emphasis />
-          <Readout label="¿Conserva longitudes?" value={isometry ? 'sí' : 'no'} />
+          <Readout label={en ? "Invertible?" : "¿Invertible?"} value={Tinv ? (en ? 'yes' : 'sí') : 'no'} emphasis />
+          <Readout label={en ? "Preserves lengths?" : "¿Conserva longitudes?"} value={isometry ? (en ? 'yes' : 'sí') : 'no'} />
           <Callout tone={stuck ? 'warn' : 'info'}>
             <RichText
               text={
                 !Tinv && kind === 'scale'
                   ? mode === 'inv'
-                    ? 'Con $a = 0$ cada recta horizontal cae entera en un punto del eje $y$: viendo el resultado no se sabe de dónde venía, y no hay inversa.'
+                    ? (en ? 'With $a = 0$ each horizontal line maps entirely to a point on the $y$ axis: the result does not reveal its origin, and there is no inverse.' : 'Con $a = 0$ cada recta horizontal cae entera en un punto del eje $y$: viendo el resultado no se sabe de dónde venía, y no hay inversa.')
                     : mode === 'T'
-                      ? 'Con $a = 0$ todo el plano cae sobre el eje $y$: cada recta horizontal va a un único punto.'
-                      : PROPS[kind][mode]
+                      ? (en ? 'With $a = 0$ the whole plane maps to the $y$ axis: each horizontal line maps to one point.' : 'Con $a = 0$ todo el plano cae sobre el eje $y$: cada recta horizontal va a un único punto.')
+                      : (en ? ({
+rotation: { T: 'Rotates the whole plane by $\\theta$: lengths, angles and orientation are preserved.', T2: 'Rotating twice adds angles: $\\mat{R}_\\theta^2 = \\mat{R}_{2\\theta}$.', inv: 'Undo by rotating backward: $\\mat{R}_\\theta\\inv = \\mat{R}_{-\\theta} = \\mat{R}_\\theta\\T$.' },
+shear: { T: 'Slides each horizontal line in proportion to height: area is preserved, angles are not.', T2: 'Two shears of parameter $k$ form a shear of parameter $2k$.', inv: 'Undo with a shear of parameter $-k$.' },
+shearV: { T: 'Slides each vertical line in proportion to its horizontal coordinate: area is preserved, angles are not.', T2: 'Two shears of parameter $k$ form a shear of parameter $2k$.', inv: 'Undo with a shear of parameter $-k$.' },
+scale: { T: 'Stretches or shrinks only horizontally; $a < 0$ also reflects.', T2: 'Applying twice scales by $a^2$.', inv: 'Undo by scaling by $1/a$, which exists only if $a \\neq 0$.' },
+uniform: { T: 'Multiplies everything by $c$: this is $c\\,\\mat{I}$, which commutes with any matrix.', T2: 'Applying twice scales by $c^2$.', inv: 'Undo with $\\tfrac{1}{c}\\mat{I}$, which exists only if $c \\neq 0$.' },
+reflection: { T: 'Reflects across the line at angle $\\varphi$: lengths are preserved but orientation reverses (the F is mirrored).', T2: 'Reflecting twice returns every point: $\\mat{H}^2 = \\mat{I}$.', inv: 'It is its own inverse: $\\mat{H}\\inv = \\mat{H}$.' },
+projection: { T: 'Flattens the plane onto the line at angle $\\varphi$: every dashed perpendicular line maps entirely to its filled point.', T2: 'Projecting an already projected point changes nothing: $\\mat{P}^2 = \\mat{P}$ (idempotent).', inv: 'There is no way back: each dashed line maps to one point, so the result does not reveal which point it came from. $\\mat{P}$ has no inverse.' },
+})[kind][mode] : PROPS[kind][mode])
                   : !Tinv && kind === 'uniform'
                     ? mode === 'inv'
-                      ? 'Con $c = 0$ todo el plano va al origen y no hay inversa.'
-                      : 'Con $c = 0$ todo el plano va al origen: es la aplicación nula.'
-                    : PROPS[kind][mode]
+                      ? (en ? 'With $c = 0$ the whole plane maps to the origin and there is no inverse.' : 'Con $c = 0$ todo el plano va al origen y no hay inversa.')
+                      : (en ? 'With $c = 0$ the whole plane maps to the origin: this is the zero map.' : 'Con $c = 0$ todo el plano va al origen: es la aplicación nula.')
+                    : (en ? ({
+rotation: { T: 'Rotates the whole plane by $\\theta$: lengths, angles and orientation are preserved.', T2: 'Rotating twice adds angles: $\\mat{R}_\\theta^2 = \\mat{R}_{2\\theta}$.', inv: 'Undo by rotating backward: $\\mat{R}_\\theta\\inv = \\mat{R}_{-\\theta} = \\mat{R}_\\theta\\T$.' },
+shear: { T: 'Slides each horizontal line in proportion to height: area is preserved, angles are not.', T2: 'Two shears of parameter $k$ form a shear of parameter $2k$.', inv: 'Undo with a shear of parameter $-k$.' },
+shearV: { T: 'Slides each vertical line in proportion to its horizontal coordinate: area is preserved, angles are not.', T2: 'Two shears of parameter $k$ form a shear of parameter $2k$.', inv: 'Undo with a shear of parameter $-k$.' },
+scale: { T: 'Stretches or shrinks only horizontally; $a < 0$ also reflects.', T2: 'Applying twice scales by $a^2$.', inv: 'Undo by scaling by $1/a$, which exists only if $a \\neq 0$.' },
+uniform: { T: 'Multiplies everything by $c$: this is $c\\,\\mat{I}$, which commutes with any matrix.', T2: 'Applying twice scales by $c^2$.', inv: 'Undo with $\\tfrac{1}{c}\\mat{I}$, which exists only if $c \\neq 0$.' },
+reflection: { T: 'Reflects across the line at angle $\\varphi$: lengths are preserved but orientation reverses (the F is mirrored).', T2: 'Reflecting twice returns every point: $\\mat{H}^2 = \\mat{I}$.', inv: 'It is its own inverse: $\\mat{H}\\inv = \\mat{H}$.' },
+projection: { T: 'Flattens the plane onto the line at angle $\\varphi$: every dashed perpendicular line maps entirely to its filled point.', T2: 'Projecting an already projected point changes nothing: $\\mat{P}^2 = \\mat{P}$ (idempotent).', inv: 'There is no way back: each dashed line maps to one point, so the result does not reveal which point it came from. $\\mat{P}$ has no inverse.' },
+})[kind][mode] : PROPS[kind][mode])
               }
             />
           </Callout>
@@ -205,7 +223,7 @@ export default function TransformationGallery() {
       <div style={{ padding: '0 0.25rem 0.4rem' }}>
         <Legend items={legend} />
       </div>
-      <Plot x={narrow ? [-2.5, 2.5] : [-3.4, 3.4]} y={narrow ? [-2.4, 2.5] : [-2.6, 2.9]} xStep={1} yStep={1} ariaLabel="Galería de transformaciones del plano aplicadas a una letra F">
+      <Plot x={narrow ? [-2.5, 2.5] : [-3.4, 3.4]} y={narrow ? [-2.4, 2.5] : [-2.6, 2.9]} xStep={1} yStep={1} ariaLabel={en ? "Gallery of plane transformations applied to a letter F" : "Galería de transformaciones del plano aplicadas a una letra F"}>
         <LinearGrid matrix={M} color="var(--viz-1)" opacity={theme === 'dark' ? 0.42 : 0.24} />
         {hasLine && <InfiniteLine point={[0, 0]} direction={lineDir} color="var(--ink-2)" width={1.5} dashed />}
         {showFibers &&
@@ -222,7 +240,7 @@ export default function TransformationGallery() {
         {mode === 'T2' && <Curve points={[...once, once[0]]} color="var(--viz-7)" width={1.5} dashed opacity={0.9} />}
         <Polygon points={applyPts(M, F_SHAPE)} fill="var(--viz-7)" fillOpacity={0.22} stroke="var(--viz-7)" width={1.75} />
         {showFibers && fiberQ.map((q, i) => <PointMark key={`q${i}`} at={q} r={4} color="var(--viz-5)" />)}
-        {showFibers && stuck && <Label at={fiberQ[1]} text="¿de cuál vino?" offset={askOffset} size={12} color="var(--viz-5)" />}
+        {showFibers && stuck && <Label at={fiberQ[1]} text={en ? "which did it come from?" : "¿de cuál vino?"} offset={askOffset} size={12} color="var(--viz-5)" />}
         <Arrow to={c1} color={ROLE.e1} width={2.5} label={Math.hypot(...c1) > 0.05 ? colLabel(1) : undefined} labelOffset={off1} />
         <Arrow to={c2} color={ROLE.e2} width={2.5} label={Math.hypot(...c2) > 0.05 ? colLabel(2) : undefined} labelOffset={off2} />
       </Plot>

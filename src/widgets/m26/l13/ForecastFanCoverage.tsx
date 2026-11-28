@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, PointMark, Polygon, Readout, Segment, Segmented, Slider, Toggle, Widget, num, pct, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -101,7 +103,9 @@ function Axes({ window, low, high, labelY }: { window: number; low: number; high
 }
 
 /** Abanico gaussiano simulado y cobertura al evaluar orígenes móviles. */
-export default function ForecastFanCoverage() {
+export default function ForecastFanCoverage({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [window, setWindow] = useState(20);
   const [horizon, setHorizon] = useState(1);
   const [noise, setNoise] = useState<Noise>('normal');
@@ -121,21 +125,21 @@ export default function ForecastFanCoverage() {
   const low = Math.min(...all); const high = Math.max(...all); const pad = Math.max((high - low) * 0.12, 0.4);
   const denom = SERIES * ORIGINS;
   const intervalText = (index: number) => `${pct(result.intervals[index][0], 1)} a ${pct(result.intervals[index][1], 1)}`;
-  return <Widget layout="bottom" hint="Cambia el tamaño de ajuste, las colas y la incertidumbre de deriva; compara cobertura y niveles nominales." onReset={() => { setWindow(20); setHorizon(1); setNoise('normal'); setParameter(false); setSeed(INITIAL_SEED); }} controls={<>
-    <Segmented label="Innovaciones reales" value={noise} onChange={setNoise} options={[{ value: 'normal', label: 'Normales' }, { value: 'heavy', label: 'Colas t(3)' }]} />
-    <Slider label="Incrementos en cada ajuste m" value={window} min={8} max={80} step={4} onChange={setWindow} />
-    <Slider label="Horizonte de cobertura h" value={horizon} min={1} max={MAX_HORIZON} step={1} onChange={setHorizon} />
-    <Toggle label="Incluir incertidumbre de deriva" checked={parameter} onChange={setParameter} />
-    <Button onClick={() => setSeed((value) => value + 1)}>Nuevas trayectorias</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia el tamaño de ajuste, las colas y la incertidumbre de deriva; compara cobertura y niveles nominales.")} onReset={() => { setWindow(20); setHorizon(1); setNoise('normal'); setParameter(false); setSeed(INITIAL_SEED); }} controls={<>
+    <Segmented label={tr("Innovaciones reales")} value={noise} onChange={setNoise} options={[{ value: 'normal', label: tr("Normales") }, { value: 'heavy', label: tr("Colas t(3)") }]} />
+    <Slider label={tr("Incrementos en cada ajuste m")} value={window} min={8} max={80} step={4} onChange={setWindow} />
+    <Slider label={tr("Horizonte de cobertura h")} value={horizon} min={1} max={MAX_HORIZON} step={1} onChange={setHorizon} />
+    <Toggle label={tr("Incluir incertidumbre de deriva")} checked={parameter} onChange={setParameter} />
+    <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevas trayectorias")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Cobertura 80 %" value={`${result.counts[0]} / ${denom} · ${pct(result.counts[0] / denom, 1)}`} />
-    <Readout label="Bootstrap por trayectoria, 80 %" value={intervalText(0)} />
-    <Readout label="Cobertura 95 %" value={`${result.counts[1]} / ${denom} · ${pct(result.counts[1] / denom, 1)}`} />
-    <Readout label="Bootstrap por trayectoria, 95 %" value={intervalText(1)} />
-    <Readout label="Deriva y desviación estimadas en la trayectoria mostrada" value={`${num(trial.fit.mean, 3)} · ${num(trial.fit.sd, 3)}`} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Cobertura 80 %")} value={`${result.counts[0]} / ${denom} · ${pct(result.counts[0] / denom, 1)}`} />
+    <Readout label={tr("Bootstrap por trayectoria, 80 %")} value={intervalText(0)} />
+    <Readout label={tr("Cobertura 95 %")} value={`${result.counts[1]} / ${denom} · ${pct(result.counts[1] / denom, 1)}`} />
+    <Readout label={tr("Bootstrap por trayectoria, 95 %")} value={intervalText(1)} />
+    <Readout label={tr("Deriva y desviación estimadas en la trayectoria mostrada")} value={`${num(trial.fit.mean, 3)} · ${num(trial.fit.sd, 3)}`} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <Plot x={[-window - Math.max(5, window * 0.15), MAX_HORIZON + 2]} y={[low - 2 * pad, high + pad]} equal={false} height={260} grid="major" axes={false} margin={{ left: 8, right: 10, top: 10, bottom: 8 }} ariaLabel="Abanico de predicción y futuro observado">
+    <Plot x={[-window - Math.max(5, window * 0.15), MAX_HORIZON + 2]} y={[low - 2 * pad, high + pad]} equal={false} height={260} grid="major" axes={false} margin={{ left: 8, right: 10, top: 10, bottom: 8 }} ariaLabel={tr("Abanico de predicción y futuro observado")}>
       <Axes window={window} low={low} high={high} labelY={low - 1.2 * pad} />
       <Polygon points={[...lo95, ...hi95.slice().reverse()]} fill="var(--viz-1)" fillOpacity={0.15} stroke="var(--viz-1)" width={0.7} />
       <Polygon points={[...lo80, ...hi80.slice().reverse()]} fill="var(--viz-3)" fillOpacity={0.24} stroke="var(--viz-3)" width={0.7} />
@@ -145,16 +149,13 @@ export default function ForecastFanCoverage() {
       <Curve points={actual} color="var(--viz-8)" width={2} />
       <PointMark at={[horizon, trial.future[horizon - 1]]} color="var(--viz-8)" r={4} />
     </Plot>
-    <div style={{ color: 'var(--ink-2)', textAlign: 'center', fontSize: 'var(--text-sm)' }}>Tiempo relativo al origen; el punto marca el horizonte evaluado</div>
-    <Legend items={[{ label: 'Historia de ajuste', color: 'var(--viz-1)' }, { label: 'Intervalo 95 %', color: 'var(--viz-1)', kind: 'area' }, { label: 'Intervalo 80 % y predicción', color: 'var(--viz-3)', kind: 'area' }, { label: 'Futuro observado', color: 'var(--viz-8)' }]} />
+    <div style={{ color: 'var(--ink-2)', textAlign: 'center', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo relativo al origen; el punto marca el horizonte evaluado")}{""}</div>
+    <Legend items={[{ label: tr("Historia de ajuste"), color: 'var(--viz-1)' }, { label: tr("Intervalo 95 %"), color: 'var(--viz-1)', kind: 'area' }, { label: tr("Intervalo 80 % y predicción"), color: 'var(--viz-3)', kind: 'area' }, { label: tr("Futuro observado"), color: 'var(--viz-8)' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      La serie cumple ΔXₜ = 0.12 + εₜ, con varianza de innovación 1. La opción t(3) usa t de tres grados de libertad dividida por √3 para conservar esa varianza. En cada origen ajustamos la media y la desviación muestral de los últimos m incrementos. La figura muestra la primera trayectoria y su último origen; el futuro observado se genera aparte del ajuste.
-    </p>
+      {"\n      "}{tr("La serie cumple ΔXₜ = 0.12 + εₜ, con varianza de innovación 1. La opción t(3) usa t de tres grados de libertad dividida por √3 para conservar esa varianza. En cada origen ajustamos la media y la desviación muestral de los últimos m incrementos. La figura muestra la primera trayectoria y su último origen; el futuro observado se genera aparte del ajuste.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Para ambos tipos de innovación, el abanico supone errores gaussianos con la desviación estimada y usa {FAN_DRAWS} simulaciones compartidas entre orígenes para obtener cuantiles marginales en cada horizonte, no una banda simultánea para toda la trayectoria. Al incluir incertidumbre de deriva, la varianza de ese error se aproxima por σ̂²(h + h²/m), sumando a las innovaciones una perturbación normal de desviación σ̂/√m en la deriva. Es una aproximación plug-in: no integra la incertidumbre de σ ni garantiza cobertura exacta, especialmente con colas gruesas.
-    </p>
+      {"\n      "}{tr("Para ambos tipos de innovación, el abanico supone errores gaussianos con la desviación estimada y usa")}{" "}{FAN_DRAWS} {" "}{tr("simulaciones compartidas entre orígenes para obtener cuantiles marginales en cada horizonte, no una banda simultánea para toda la trayectoria. Al incluir incertidumbre de deriva, la varianza de ese error se aproxima por σ̂²(h + h²/m), sumando a las innovaciones una perturbación normal de desviación σ̂/√m en la deriva. Es una aproximación plug-in: no integra la incertidumbre de σ ni garantiza cobertura exacta, especialmente con colas gruesas.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      La cobertura evalúa {SERIES} trayectorias independientes y {ORIGINS} orígenes consecutivos por trayectoria a un mismo horizonte. Las ventanas de ajuste se solapan y, si h &gt; 1, los periodos futuros también; por eso los {denom} casos no son independientes. Los intervalos del contador usan {BOOTSTRAPS} remuestreos de trayectorias completas y describen variación Monte Carlo aproximada, condicionada a los cuantiles simulados del abanico. Una ejecución finita puede superar o quedar por debajo del nivel nominal.
-    </p>
+      {"\n      "}{tr("La cobertura evalúa")}{" "}{SERIES} {" "}{tr("trayectorias independientes y")}{" "}{ORIGINS} {" "}{tr("orígenes consecutivos por trayectoria a un mismo horizonte. Las ventanas de ajuste se solapan y, si h > 1, los periodos futuros también; por eso los")}{" "}{denom} {" "}{tr("casos no son independientes. Los intervalos del contador usan")}{" "}{BOOTSTRAPS} {" "}{tr("remuestreos de trayectorias completas y describen variación Monte Carlo aproximada, condicionada a los cuantiles simulados del abanico. Una ejecución finita puede superar o quedar por debajo del nivel nominal.")}{"\n    "}</p>
   </Widget>;
 }

@@ -50,7 +50,8 @@ function niceStep(span: number) {
 
 const SUPS = ['', '', '²', '³', '⁴'];
 
-export default function RiemannRearrangement() {
+export default function RiemannRearrangement({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<SeriesKind>('conditional');
   const [strategy, setStrategy] = useState<Strategy>('greedy');
   const [target, setTarget] = useState(Math.PI);
@@ -154,12 +155,12 @@ export default function RiemannRearrangement() {
     strategy === 'greedy' && kind === 'absolute' && stuck
       ? {
           tone: 'warn' as const,
-          text: `El voraz se atasca: todos los positivos juntos solo suman $\\pi^2/8 \\approx ${fx(P, 3)}$ y todos los negativos $\\pi^2/24 \\approx ${fx(Nn, 3)}$. A partir de cierto punto ya solo usa términos de un signo, deja fuera infinitos del otro y no es una reordenación. Su límite no es $T$.`,
+          text: en ? `The greedy algorithm gets stuck: positives sum to only $\\pi^2/8 \\approx ${fx(P, 3)}$ and negatives to $\\pi^2/24 \\approx ${fx(Nn, 3)}$. Eventually it uses terms of only one sign, omitting infinitely many of the other, so this is not a rearrangement and its limit is not $T$.` : `El voraz se atasca: todos los positivos juntos solo suman $\\pi^2/8 \\approx ${fx(P, 3)}$ y todos los negativos $\\pi^2/24 \\approx ${fx(Nn, 3)}$. A partir de cierto punto ya solo usa términos de un signo, deja fuera infinitos del otro y no es una reordenación. Su límite no es $T$.`,
         }
       : strategy === 'greedy' && kind === 'conditional'
-        ? { tone: 'good' as const, text: `Las sumas de positivos y de negativos divergen por separado: siempre queda reserva para cruzar $T$ otra vez, y el error queda acotado por el último término usado.` }
+        ? { tone: 'good' as const, text: en ? 'Positive and negative sums diverge separately: there are always terms left to cross $T$ again, and error is bounded by the last term used.' : `Las sumas de positivos y de negativos divergen por separado: siempre queda reserva para cruzar $T$ otra vez, y el error queda acotado por el último término usado.` }
         : strategy === 'blocks' && kind === 'absolute'
-          ? { tone: 'good' as const, text: `Convergencia absoluta: cualquier reordenación suma $\\pi^2/12 \\approx ${fx(natural, 4)}$, sea cual sea el patrón.` }
+          ? { tone: 'good' as const, text: en ? `Absolute convergence: every rearrangement sums to $\\pi^2/12 \\approx ${fx(natural, 4)}$, whatever the pattern.` : `Convergencia absoluta: cualquier reordenación suma $\\pi^2/12 \\approx ${fx(natural, 4)}$, sea cual sea el patrón.` }
           : null;
 
   const reset = () => {
@@ -178,13 +179,14 @@ export default function RiemannRearrangement() {
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={reset}
-      hint="Elige un objetivo $T$ y reproduce. Compara los positivos usados por cada negativo con $e^{2(T - \ln 2)}$; después cambia a la serie absolutamente convergente."
+      hint={en ? 'Choose target $T$ and play. Compare positives used per negative with $e^{2(T - \\ln 2)}$; then switch to the absolutely convergent series.' : 'Elige un objetivo $T$ y reproduce. Compara los positivos usados por cada negativo con $e^{2(T - \\ln 2)}$; después cambia a la serie absolutamente convergente.'}
       controls={
         <>
           <Segmented
-            label="Serie"
+            label={en ? 'Series' : 'Serie'}
             value={kind}
             onChange={(v) => {
               setKind(v);
@@ -196,20 +198,20 @@ export default function RiemannRearrangement() {
             ]}
           />
           <Segmented
-            label="Reordenación"
+            label={en ? 'Rearrangement' : 'Reordenación'}
             value={strategy}
             onChange={(v) => {
               setStrategy(v);
               restart();
             }}
             options={[
-              { value: 'greedy', label: 'Voraz hacia $T$' },
-              { value: 'blocks', label: 'Bloques $p{:}q$' },
+              { value: 'greedy', label: en ? 'Greedy toward $T$' : 'Voraz hacia $T$' },
+              { value: 'blocks', label: en ? 'Blocks $p{:}q$' : 'Bloques $p{:}q$' },
             ]}
           />
           {strategy === 'greedy' ? (
             <>
-              <Slider label="Objetivo $T$" value={target} min={-3} max={3.5} step={0.01} onChange={(v) => setTarget(v)} format={(v) => fx(v, 2)} color="var(--ink-2)" />
+              <Slider label={en ? 'Target $T$' : 'Objetivo $T$'} value={target} min={-3} max={3.5} step={0.01} onChange={(v) => setTarget(v)} format={(v) => fx(v, 2)} color="var(--ink-2)" />
               <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                 <Button onClick={() => { setTarget(Math.PI); restart(); }}>π</Button>
                 <Button onClick={() => { setTarget(-2); restart(); }}>−2</Button>
@@ -219,23 +221,23 @@ export default function RiemannRearrangement() {
             </>
           ) : (
             <>
-              <Slider label="Positivos por bloque $p$" value={p} min={1} max={5} step={1} onChange={(v) => setP(Math.round(v))} format={(v) => String(Math.round(v))} color={POS} />
-              <Slider label="Negativos por bloque $q$" value={q} min={1} max={5} step={1} onChange={(v) => setQ(Math.round(v))} format={(v) => String(Math.round(v))} color={NEG} />
+              <Slider label={en ? 'Positives per block $p$' : 'Positivos por bloque $p$'} value={p} min={1} max={5} step={1} onChange={(v) => setP(Math.round(v))} format={(v) => String(Math.round(v))} color={POS} />
+              <Slider label={en ? 'Negatives per block $q$' : 'Negativos por bloque $q$'} value={q} min={1} max={5} step={1} onChange={(v) => setQ(Math.round(v))} format={(v) => String(Math.round(v))} color={NEG} />
             </>
           )}
-          <Player stepper={stepper} label={() => `n = ${int(n)}`} />
+          <Player locale={locale} stepper={stepper} label={() => `n = ${int(n)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Suma parcial $S_n$" value={fx(Sn, 5)} emphasis />
-          {strategy === 'greedy' ? <Readout label="$|S_n - T|$" value={sciTex(err)} tex /> : <Readout label="Límite previsto" value={fx(predicted, 5)} />}
-          {strategy === 'blocks' && <Readout label="$|S_n - \text{límite}|$" value={sciTex(err)} tex />}
-          <Readout label="Positivos / negativos usados" value={`${int(ip)} / ${int(iq)}`} />
+          <Readout label={en ? 'Partial sum $S_n$' : 'Suma parcial $S_n$'} value={fx(Sn, 5)} emphasis />
+          {strategy === 'greedy' ? <Readout label="$|S_n - T|$" value={sciTex(err)} tex /> : <Readout label={en ? 'Predicted limit' : 'Límite previsto'} value={fx(predicted, 5)} />}
+          {strategy === 'blocks' && <Readout label={en ? '$|S_n - \\text{limit}|$' : '$|S_n - \\text{límite}|$'} value={sciTex(err)} tex />}
+          <Readout label={en ? 'Positives / negatives used' : 'Positivos / negativos usados'} value={`${int(ip)} / ${int(iq)}`} />
           {strategy === 'greedy' && kind === 'conditional' && (
-            <Readout label="Positivos por negativo (previsto $e^{2(T-\ln 2)}$)" value={`${sciTex(ratio, 3)}\\ \\ (${sciTex(ratioPred, 3)})`} tex />
+            <Readout label={en ? 'Positives per negative (predicted $e^{2(T-\\ln 2)}$)' : 'Positivos por negativo (previsto $e^{2(T-\\ln 2)}$)'} value={`${sciTex(ratio, 3)}\\ \\ (${sciTex(ratioPred, 3)})`} tex />
           )}
-          <Readout label="Último positivo / negativo" value={`${Number.isNaN(lastPos) ? '\\text{ninguno}' : sciTex(lastPos)} \\,/\\, ${Number.isNaN(lastNeg) ? '\\text{ninguno}' : sciTex(lastNeg)}`} tex />
+          <Readout label={en ? 'Last positive / negative' : 'Último positivo / negativo'} value={`${Number.isNaN(lastPos) ? (en ? '\\text{none}' : '\\text{ninguno}') : sciTex(lastPos)} \\,/\\, ${Number.isNaN(lastNeg) ? (en ? '\\text{none}' : '\\text{ninguno}') : sciTex(lastNeg)}`} tex />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -246,7 +248,7 @@ export default function RiemannRearrangement() {
     >
       <LiveTex tex={headTex(kind, data.sign, narrow ? 7 : 10)} />
       <div ref={wrapRef} style={{ width: '100%', minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Sumas parciales de la serie reordenada frente al número de términos, en escala logarítmica">
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? 'Partial sums of the rearranged series versus term count, logarithmic scale' : 'Sumas parciales de la serie reordenada frente al número de términos, en escala logarítmica'}>
           <g aria-hidden="true">
             {yTicks.map((v) => (
               <g key={`y${v.toFixed(4)}`}>
@@ -266,7 +268,7 @@ export default function RiemannRearrangement() {
             ))}
             <line x1={M.left} x2={W - M.right} y1={H - M.bottom} y2={H - M.bottom} stroke="var(--viz-axis)" strokeWidth={1.25} />
             <text x={M.left + iw / 2} y={H - 4} textAnchor="middle" style={{ fill: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 560 }}>
-              términos usados n (escala logarítmica)
+              {en ? 'terms used n (logarithmic scale)' : 'términos usados n (escala logarítmica)'}
             </text>
           </g>
           {/* suma en el orden natural */}
@@ -283,10 +285,10 @@ export default function RiemannRearrangement() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'paso positivo', color: POS, kind: 'line' },
-            { label: 'paso negativo', color: NEG, kind: 'line' },
-            ...(Math.abs(predicted - natural) > 1e-9 ? [{ label: strategy === 'greedy' ? 'objetivo $T$' : 'límite previsto', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-            { label: kind === 'conditional' ? 'orden natural: $\\ln 2$' : 'orden natural: $\\pi^2/12$', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'positive step' : 'paso positivo', color: POS, kind: 'line' },
+            { label: en ? 'negative step' : 'paso negativo', color: NEG, kind: 'line' },
+            ...(Math.abs(predicted - natural) > 1e-9 ? [{ label: strategy === 'greedy' ? (en ? 'target $T$' : 'objetivo $T$') : (en ? 'predicted limit' : 'límite previsto'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            { label: kind === 'conditional' ? (en ? 'natural order: $\\ln 2$' : 'orden natural: $\\ln 2$') : (en ? 'natural order: $\\pi^2/12$' : 'orden natural: $\\pi^2/12$'), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

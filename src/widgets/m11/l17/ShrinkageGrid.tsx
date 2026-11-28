@@ -41,7 +41,8 @@ const nearestIdx = (M: number) => {
   return b;
 };
 
-export default function ShrinkageGrid() {
+export default function ShrinkageGrid({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [depthK, setDepthK] = useState('3');
@@ -110,31 +111,31 @@ export default function ShrinkageGrid() {
   const tone = vSel <= run.bestVal * 1.02 ? 'good' : 'warn';
   const msg =
     vSel <= run.bestVal * 1.02
-      ? `Estás a menos de un 2 % del mínimo de validación de esta fila. Fíjate en $\\nu M = ${num(nu * Msel, 0)}$ y compáralo con el de otras filas buenas.`
+      ? (en ? `You are within 2% of this row’s validation minimum. Note $\\nu M = ${num(nu * Msel, 0)}$ and compare it with other good rows.` : `Estás a menos de un 2 % del mínimo de validación de esta fila. Fíjate en $\\nu M = ${num(nu * Msel, 0)}$ y compáralo con el de otras filas buenas.`)
       : Msel < run.bestM
-        ? `Faltan árboles: con $\\nu = ${nu}$ el mínimo de validación llega en $M^\\star = ${run.bestM}$.`
-        : `Sobran árboles: con $\\nu = ${nu}$ el mínimo de validación fue en $M^\\star = ${run.bestM}$ y desde ahí el error sube (sobreajuste).`;
+        ? (en ? `More trees are needed: with $\\nu = ${nu}$ validation reaches its minimum at $M^\\star = ${run.bestM}$.` : `Faltan árboles: con $\\nu = ${nu}$ el mínimo de validación llega en $M^\\star = ${run.bestM}$.`)
+        : (en ? `Too many trees: with $\\nu = ${nu}$ validation reached its minimum at $M^\\star = ${run.bestM}$ and error rises afterward (overfitting).` : `Sobran árboles: con $\\nu = ${nu}$ el mínimo de validación fue en $M^\\star = ${run.bestM}$ y desde ahí el error sube (sobreajuste).`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa una casilla del mapa (o usa las flechas sobre él) para elegir $\nu$ y $M$. Busca la frontera diagonal de la zona intensa y cambia la profundidad y el submuestreo."
+      hint={en ? "Click a heatmap cell (or use arrow keys) to choose $\\nu$ and $M$. Find the diagonal edge of the intense region and change depth and subsampling." : "Pulsa una casilla del mapa (o usa las flechas sobre él) para elegir $\\nu$ y $M$. Busca la frontera diagonal de la zona intensa y cambia la profundidad y el submuestreo."}
       controls={
         <>
-          <Segmented label="Profundidad de los árboles" value={depthK} onChange={setDepthK} options={DATA.depths.map((d) => ({ value: String(d), label: String(d) }))} />
-          <Segmented label="Submuestreo de filas" value={subK} onChange={setSubK} options={[{ value: '1', label: '1 (todas)' }, { value: '0.5', label: '0.5' }]} />
-          <Slider label="Tasa $\nu$" value={nuIdx} min={0} max={NUS.length - 1} step={1} onChange={setNuIdx} format={(i) => String(NUS[i])} />
-          <Slider label="Árboles $M$" value={mIdx} min={0} max={MS.length - 1} step={1} onChange={setMIdx} format={(k) => String(MS[k])} />
+          <Segmented label={en ? "Tree depth" : "Profundidad de los árboles"} value={depthK} onChange={setDepthK} options={DATA.depths.map((d) => ({ value: String(d), label: String(d) }))} />
+          <Segmented label={en ? "Row subsampling" : "Submuestreo de filas"} value={subK} onChange={setSubK} options={[{ value: '1', label: en ? '1 (all)' : '1 (todas)' }, { value: '0.5', label: '0.5' }]} />
+          <Slider label={en ? "Rate $\\nu$" : "Tasa $\\nu$"} value={nuIdx} min={0} max={NUS.length - 1} step={1} onChange={setNuIdx} format={(i) => String(NUS[i])} />
+          <Slider label={en ? "Trees $M$" : "Árboles $M$"} value={mIdx} min={0} max={MS.length - 1} step={1} onChange={setMIdx} format={(k) => String(MS[k])} />
         </>
       }
       readouts={
         <>
-          <Readout label="ECM de validación en $(\nu, M)$" value={num(vSel, 3)} color="var(--viz-5)" emphasis />
-          <Readout label="$M^\star$ (mínimo de validación) y $\nu M^\star$" value={`${run.bestM} y ${num(nu * run.bestM, 0)}`} />
-          <Readout label="Primer $M$ a menos del 2 % del mínimo, y $\nu M$" value={`${run.M2} y ${num(nu * run.M2, 0)}`} />
-          <Readout label="ECM de validación en $M^\star$" value={num(run.bestVal, 3)} />
-          <Readout label="ECM de test en $M^\star$ (honesto)" value={num(run.testAtBest, 3)} color="var(--ink-2)" />
-          <Readout label="Mínimo de test (elegido mirando el test)" value={`${num(run.bestTest, 3)} en M = ${run.bestTestM}`} />
+          <Readout label={en ? "Validation MSE at $(\\nu, M)$" : "ECM de validación en $(\\nu, M)$"} value={num(vSel, 3)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "$M^\\star$ (validation minimum) and $\\nu M^\\star$" : "$M^\\star$ (mínimo de validación) y $\\nu M^\\star$"} value={`${run.bestM} ${en ? 'and' : 'y'} ${num(nu * run.bestM, 0)}`} />
+          <Readout label={en ? "First $M$ within 2% of minimum, and $\\nu M$" : "Primer $M$ a menos del 2 % del mínimo, y $\\nu M$"} value={`${run.M2} ${en ? 'and' : 'y'} ${num(nu * run.M2, 0)}`} />
+          <Readout label={en ? "Validation MSE at $M^\\star$" : "ECM de validación en $M^\\star$"} value={num(run.bestVal, 3)} />
+          <Readout label={en ? "Test MSE at $M^\\star$ (honest)" : "ECM de test en $M^\\star$ (honesto)"} value={num(run.testAtBest, 3)} color="var(--ink-2)" />
+          <Readout label={en ? "Test minimum (chosen by inspecting test)" : "Mínimo de test (elegido mirando el test)"} value={`${num(run.bestTest, 3)} ${en ? 'at' : 'en'} M = ${run.bestTestM}`} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -143,7 +144,7 @@ export default function ShrinkageGrid() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`ECM de validación sobre la rejilla $(\\nu, M)$; profundidad ${depth}, submuestreo ${sub}. Círculos: $M^\\star$ de cada fila; líneas: $\\nu M$ constante`} />
+          <RichText text={en ? `Validation MSE over grid $(\\nu, M)$; depth ${depth}, subsampling ${sub}. Circles: $M^\\star$ for each row; lines: $\\nu M$ constant` : `ECM de validación sobre la rejilla $(\\nu, M)$; profundidad ${depth}, submuestreo ${sub}. Círculos: $M^\\star$ de cada fila; líneas: $\\nu M$ constante`} />
         </div>
         <svg
           viewBox={`0 0 ${W} ${H1}`}
@@ -151,7 +152,7 @@ export default function ShrinkageGrid() {
           height={H1}
           style={{ display: 'block', maxWidth: '100%', outline: 'none' }}
           role="img"
-          aria-label="Mapa de calor del error de validación; flechas para moverse"
+          aria-label={en ? "Validation error heatmap; use arrow keys to move" : "Mapa de calor del error de validación; flechas para moverse"}
           tabIndex={0}
           onKeyDown={onKey}
         >
@@ -223,9 +224,9 @@ export default function ShrinkageGrid() {
           ))}
         </div>
         <div style={panelTitle}>
-          <RichText text={`Curvas de la fila $\\nu = ${nu}$: error frente a $M$`} />
+          <RichText text={en ? `Curves for row $\\nu = ${nu}$: error versus $M$` : `Curvas de la fila $\\nu = ${nu}$: error frente a $M$`} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx2} sy={sy2} xTicks={mTicks} yTicks={logTicks125(eMin, eMax)} xLabel="M (árboles)" ariaLabel="Errores de entrenamiento, validación y test frente al número de árboles">
+        <Frame width={W} height={H2} m={mg} sx={sx2} sy={sy2} xTicks={mTicks} yTicks={logTicks125(eMin, eMax)} xLabel={en ? "M (trees)" : "M (árboles)"} ariaLabel={en ? "Training, validation and test errors versus number of trees" : "Errores de entrenamiento, validación y test frente al número de árboles"}>
           <path d={curve(run.train)} fill="none" stroke="var(--viz-7)" strokeWidth={2} />
           <path d={curve(run.test)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 4" />
           <path d={curve(run.val)} fill="none" stroke="var(--viz-5)" strokeWidth={2.2} />
@@ -239,10 +240,10 @@ export default function ShrinkageGrid() {
       </div>
       <Legend
         items={[
-          { label: 'entrenamiento (500)', color: 'var(--viz-7)', kind: 'line' },
-          { label: 'validación (2000); círculo: $M^\\star$', color: 'var(--viz-5)', kind: 'line' },
+          { label: en ? 'training (500)' : 'entrenamiento (500)', color: 'var(--viz-7)', kind: 'line' },
+          { label: en ? 'validation (2000); circle: $M^\\star$' : 'validación (2000); círculo: $M^\\star$', color: 'var(--viz-5)', kind: 'line' },
           { label: 'test (2000)', color: 'var(--ink-2)', kind: 'dash' },
-          { label: '$M$ elegido', color: 'var(--viz-2)', kind: 'line' },
+          { label: en ? 'chosen $M$' : '$M$ elegido', color: 'var(--viz-2)', kind: 'line' },
         ]}
       />
     </Widget>

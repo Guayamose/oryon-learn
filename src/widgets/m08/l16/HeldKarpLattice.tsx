@@ -32,7 +32,8 @@ const CITIES0: Vec2[] = [
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 10, fill: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' as const };
 const members = (S: number, n: number) => Array.from({ length: n }, (_, i) => i).filter((i) => S & (1 << i));
 
-export default function HeldKarpLattice() {
+export default function HeldKarpLattice({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [cities, setCities] = useState<Vec2[]>(CITIES0);
   const [sel, setSel] = useState<{ S: number; j: number } | null>(null);
   const [hoverS, setHoverS] = useState<number | null>(null);
@@ -125,7 +126,7 @@ export default function HeldKarpLattice() {
 
   return (
     <Widget
-      hint="Arrastra las ciudades o pulsa en el fondo del mapa para añadir una. Elige un subconjunto en el retículo y, debajo, la ciudad en la que termina el camino."
+      hint={en ? 'Drag cities or click the map background to add one. Choose a subset in the lattice and, below, the city where the path ends.' : 'Arrastra las ciudades o pulsa en el fondo del mapa para añadir una. Elige un subconjunto en el retículo y, debajo, la ciudad en la que termina el camino.'}
       onReset={() => {
         setCities(CITIES0);
         setSel(null);
@@ -143,7 +144,7 @@ export default function HeldKarpLattice() {
               }}
               disabled={n >= MAXN}
             >
-              Añadir ciudad
+              {en ? 'Add city' : 'Añadir ciudad'}
             </Button>
             <Button
               onClick={() => {
@@ -153,22 +154,22 @@ export default function HeldKarpLattice() {
               }}
               disabled={n <= MINN}
             >
-              Quitar la última
+              {en ? 'Remove last' : 'Quitar la última'}
             </Button>
-            <Button onClick={() => setSel(null)}>Recorrido completo</Button>
+            <Button onClick={() => setSel(null)}>{en ? 'Full tour' : 'Recorrido completo'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Ciudades n" value={String(n)} />
-          <Readout label="Ciclo óptimo" value={hk.tour.toFixed(2)} emphasis color={C_PATH} />
-          <Readout label="Estados (S, j): (n−1)·2ⁿ⁻²" value={thousands(states)} />
-          <Readout label="Trabajo de Held-Karp ≈ 2ⁿn²" value={thousands(ops)} emphasis color={C_HK} />
-          <Readout label="Ciclos distintos (n−1)!/2" value={thousands(tours)} />
+          <Readout label={en ? 'Cities n' : 'Ciudades n'} value={String(n)} />
+          <Readout label={en ? 'Optimal tour' : 'Ciclo óptimo'} value={hk.tour.toFixed(2)} emphasis color={C_PATH} />
+          <Readout label={en ? 'States (S, j): (n−1)·2ⁿ⁻²' : 'Estados (S, j): (n−1)·2ⁿ⁻²'} value={thousands(states)} />
+          <Readout label={en ? 'Held–Karp work ≈ 2ⁿn²' : 'Trabajo de Held-Karp ≈ 2ⁿn²'} value={thousands(ops)} emphasis color={C_HK} />
+          <Readout label={en ? 'Distinct tours (n−1)!/2' : 'Ciclos distintos (n−1)!/2'} value={thousands(tours)} />
           <Readout label="n!" value={thousands(factorial(n))} color={C_FACT} />
           <Callout tone="info">
-            <RichText text="Con $n = 20$: $2^{20}\cdot 20^2 \approx 4.19\cdot 10^{8}$ operaciones frente a $19!/2 \approx 6.08\cdot 10^{16}$ ciclos distintos." />
+            <RichText text={en ? String.raw`With $n = 20$: $2^{20}\cdot 20^2 \approx 4.19\cdot 10^{8}$ operations versus $19!/2 \approx 6.08\cdot 10^{16}$ distinct tours.` : String.raw`Con $n = 20$: $2^{20}\cdot 20^2 \approx 4.19\cdot 10^{8}$ operaciones frente a $19!/2 \approx 6.08\cdot 10^{16}$ ciclos distintos.`} />
           </Callout>
         </>
       }
@@ -181,7 +182,7 @@ export default function HeldKarpLattice() {
           grid={false}
           axes={false}
           ticks={false}
-          ariaLabel="Mapa de ciudades con el mejor camino del estado elegido"
+          ariaLabel={en ? 'City map with the best path for the selected state' : 'Mapa de ciudades con el mejor camino del estado elegido'}
           onClick={(p) => {
             if (n >= MAXN) return;
             setCities([...cities, [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]]);
@@ -213,18 +214,18 @@ export default function HeldKarpLattice() {
               }}
               color={i === j ? C_END : i === 0 || S & (1 << i) ? C_IN : 'var(--ink-3)'}
               r={7}
-              label={i === 0 ? '0\\ \\text{(salida)}' : String(i)}
+              label={i === 0 ? (en ? '0\\ \\text{(start)}' : '0\\ \\text{(salida)}') : String(i)}
               labelOffset={[10, -11]}
-              name={`ciudad ${i}`}
+              name={`${en ? 'city' : 'ciudad'} ${i}`}
             />
           ))}
         </Plot>
         <div style={{ margin: '0.35rem 0 0.2rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
           <RichText
-            text={`Estado $(S, j)$ con $S = \\{${members(S, n).join(', ')}\\}$, $j = ${j}$: el mejor camino $${path.join(' \\to ')}$ mide $${val.toFixed(2)}$${isFull ? `; al cerrar el ciclo con $d(${j}, 0) = ${D[j][0].toFixed(2)}$ queda $${(val + D[j][0]).toFixed(2)}$.` : '.'}`}
+            text={en ? `State $(S, j)$ with $S = \\{${members(S, n).join(', ')}\\}$, $j = ${j}$: the best path $${path.join(' \\to ')}$ has length $${val.toFixed(2)}$${isFull ? `; closing the tour with $d(${j}, 0) = ${D[j][0].toFixed(2)}$ yields $${(val + D[j][0]).toFixed(2)}$.` : '.'}` : `Estado $(S, j)$ con $S = \\{${members(S, n).join(', ')}\\}$, $j = ${j}$: el mejor camino $${path.join(' \\to ')}$ mide $${val.toFixed(2)}$${isFull ? `; al cerrar el ciclo con $d(${j}, 0) = ${D[j][0].toFixed(2)}$ queda $${(val + D[j][0]).toFixed(2)}$.` : '.'}`}
           />
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', margin: '0.2rem 0 0.4rem' }} role="group" aria-label="Ciudad final j">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', margin: '0.2rem 0 0.4rem' }} role="group" aria-label={en ? 'Final city j' : 'Ciudad final j'}>
           {members(S, n).map((k) => {
             const v = hk.dp[S * n + k] + (isFull ? D[k][0] : 0);
             const on = k === j;
@@ -249,11 +250,11 @@ export default function HeldKarpLattice() {
               </button>
             );
           })}
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', alignSelf: 'center' }}>{isFull ? '(longitud del ciclo cerrado)' : '(longitud del camino)'}</span>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', alignSelf: 'center' }}>{en ? (isFull ? '(closed tour length)' : '(path length)') : (isFull ? '(longitud del ciclo cerrado)' : '(longitud del camino)')}</span>
         </div>
-        <svg width={W} height={H} role="img" aria-label="Retículo de subconjuntos y crecimiento de 2 elevado a n por n cuadrado frente a n factorial" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Subset lattice and growth of 2 to the n times n squared versus n factorial' : 'Retículo de subconjuntos y crecimiento de 2 elevado a n por n cuadrado frente a n factorial'} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={mX} y={12} style={{ ...txt, fontWeight: 600, fontSize: 10.5 }}>
-            {W < 470 ? `Subconjuntos S por tamaño (${2 ** (n - 1) - 1})` : `Retículo de subconjuntos S ⊆ {1, …, ${n - 1}} por tamaño: ${2 ** (n - 1) - 1} subconjuntos, ${thousands(states)} estados (S, j)`}
+            {en ? (W < 470 ? `Subsets S by size (${2 ** (n - 1) - 1})` : `Lattice of subsets S ⊆ {1, …, ${n - 1}} by size: ${2 ** (n - 1) - 1} subsets, ${thousands(states)} states (S, j)`) : (W < 470 ? `Subconjuntos S por tamaño (${2 ** (n - 1) - 1})` : `Retículo de subconjuntos S ⊆ {1, …, ${n - 1}} por tamaño: ${2 ** (n - 1) - 1} subconjuntos, ${thousands(states)} estados (S, j)`)}
           </text>
           {/* aristas de Hasse */}
           {rows.map((row) =>
@@ -298,7 +299,7 @@ export default function HeldKarpLattice() {
                   key={`s${m}`}
                   role="button"
                   tabIndex={0}
-                  aria-label={`Subconjunto ${sLabel(m)}`}
+                  aria-label={`${en ? 'Subset' : 'Subconjunto'} ${sLabel(m)}`}
                   onClick={() => pickS(m)}
                   onMouseEnter={() => setHoverS(m)}
                   onMouseLeave={() => setHoverS(null)}
@@ -325,12 +326,12 @@ export default function HeldKarpLattice() {
             }),
           )}
           <text x={W - mX} y={px(latH - 2)} textAnchor="end" style={{ ...txt, fontSize: 9.5, fill: 'var(--ink-3)' }}>
-            {hoverS !== null ? `S = ${sLabel(shownS)}` : `elegido: S = ${sLabel(S)}, j = ${j}`}
+            {hoverS !== null ? `S = ${sLabel(shownS)}` : `${en ? 'selected' : 'elegido'}: S = ${sLabel(S)}, j = ${j}`}
           </text>
 
           {/* crecimiento */}
           <text x={mX} y={px(chTop - 10)} style={{ ...txt, fontWeight: 600, fontSize: 10.5 }}>
-            {W < 470 ? 'Operaciones, escala log₁₀' : 'Operaciones (escala logarítmica): fuerza bruta n! frente a Held-Karp 2ⁿn²'}
+            {en ? (W < 470 ? 'Operations, log₁₀ scale' : 'Operations (log scale): brute force n! versus Held–Karp 2ⁿn²') : (W < 470 ? 'Operaciones, escala log₁₀' : 'Operaciones (escala logarítmica): fuerza bruta n! frente a Held-Karp 2ⁿn²')}
           </text>
           {[0, 10, 20, 30, 40].map((l) => (
             <g key={`gy${l}`}>
@@ -342,7 +343,7 @@ export default function HeldKarpLattice() {
           ))}
           {[
             { l: 9, t: '10⁹ ≈ 1 s', at: 17 },
-            { l: Math.log10(8.64e13), t: '≈ 1 día', at: 24 },
+            { l: Math.log10(8.64e13), t: en ? '≈ 1 day' : '≈ 1 día', at: 24 },
           ].map((g) => (
             <g key={g.t}>
               <line x1={chL} x2={chR} y1={gy(g.l)} y2={gy(g.l)} stroke="var(--ink-3)" strokeDasharray="4 3" strokeWidth={0.9} />

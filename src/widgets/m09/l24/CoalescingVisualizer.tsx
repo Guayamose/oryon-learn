@@ -14,7 +14,8 @@ import { warpAccess } from './lib';
 
 type Mode = 'array' | 'aos';
 
-export default function CoalescingVisualizer() {
+export default function CoalescingVisualizer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [mode, setMode] = useState<Mode>('array');
   const [stride, setStride] = useState(2);
   const [offset, setOffset] = useState(0);
@@ -73,25 +74,26 @@ export default function CoalescingVisualizer() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint={mode === 'array' ? 'Mueve el stride y el desplazamiento: mira cuántos sectores (naranja) hay que traer para los 32 accesos (azul).' : 'Lee un solo campo de cada partícula con AoS y con SoA. Después lee todos los campos: ¿qué recupera la caché?'}
+      hint={english ? mode === 'array' ? 'Adjust stride and offset: see how many sectors (orange) are fetched for the 32 accesses (blue).' : 'Read one field of each particle with AoS and SoA. Then read all fields: what can the cache reuse?' : mode === 'array' ? 'Mueve el stride y el desplazamiento: mira cuántos sectores (naranja) hay que traer para los 32 accesos (azul).' : 'Lee un solo campo de cada partícula con AoS y con SoA. Después lee todos los campos: ¿qué recupera la caché?'}
       controls={
         <>
           <Segmented
-            label="Patrón"
+            label={english ? 'Pattern' : 'Patrón'}
             value={mode}
             options={[
               { value: 'array', label: 'x[o + t·s]' },
-              { value: 'aos', label: 'AoS frente a SoA' },
+              { value: 'aos', label: english ? 'AoS versus SoA' : 'AoS frente a SoA' },
             ]}
             onChange={setMode}
           />
           {mode === 'array' ? (
             <>
-              <Slider label="Stride s (elementos)" value={stride} min={1} max={32} step={1} onChange={(v) => setStride(Math.round(v))} format={(v) => `${Math.round(v)}`} />
-              <Slider label="Desplazamiento o (elementos)" value={offset} min={0} max={31} step={1} onChange={(v) => setOffset(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+              <Slider label={english ? 'Stride s (elements)' : 'Stride s (elementos)'} value={stride} min={1} max={32} step={1} onChange={(v) => setStride(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+              <Slider label={english ? 'Offset o (elements)' : 'Desplazamiento o (elementos)'} value={offset} min={0} max={31} step={1} onChange={(v) => setOffset(Math.round(v))} format={(v) => `${Math.round(v)}`} />
               <Segmented
-                label="Tamaño del elemento"
+                label={english ? 'Element size' : 'Tamaño del elemento'}
                 value={String(elem)}
                 options={[
                   { value: '4', label: '4 B (float)' },
@@ -104,16 +106,16 @@ export default function CoalescingVisualizer() {
           ) : (
             <>
               <Segmented
-                label="Disposición"
+                label={english ? 'Layout' : 'Disposición'}
                 value={layout}
                 options={[
-                  { value: 'aos', label: 'Array de estructuras' },
-                  { value: 'soa', label: 'Estructura de arrays' },
+                  { value: 'aos', label: english ? 'Array of structures' : 'Array de estructuras' },
+                  { value: 'soa', label: english ? 'Structure of arrays' : 'Estructura de arrays' },
                 ]}
                 onChange={setLayout}
               />
               <Segmented
-                label="Campos float por partícula"
+                label={english ? 'Float fields per particle' : 'Campos float por partícula'}
                 value={String(fields)}
                 options={[
                   { value: '2', label: '2' },
@@ -126,24 +128,24 @@ export default function CoalescingVisualizer() {
                   setUsed((u) => Math.min(u, k));
                 }}
               />
-              <Slider label="Campos que lee el kernel" value={used} min={1} max={fields} step={1} onChange={(v) => setUsed(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+              <Slider label={english ? 'Fields read by the kernel' : 'Campos que lee el kernel'} value={used} min={1} max={fields} step={1} onChange={(v) => setUsed(Math.round(v))} format={(v) => `${Math.round(v)}`} />
             </>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Bytes útiles" value={`${useful} B`} />
-          <Readout label={loads.length > 1 ? 'Sectores pedidos (suma por instrucción)' : 'Sectores de 32 B pedidos'} value={loads.length > 1 ? `${perInstr.join(' + ')} = ${perInstr.reduce((a, b) => a + b, 0)}` : `${perInstr[0]}`} />
-          {loads.length > 1 && <Readout label="Sectores distintos (si la caché los retiene)" value={`${union.size}`} />}
-          <Readout label="Eficiencia" value={loads.length > 1 ? `${pct(effInstr, 1)} por instrucción · ${pct(effUnion, 1)} con caché` : pct(effUnion, 1)} emphasis />
-          <Readout label="Líneas de 128 B tocadas" value={`${new Set([...union].map((s) => Math.floor(s / 4))).size}`} />
+          <Readout label={english ? 'Useful bytes' : 'Bytes útiles'} value={`${useful} B`} />
+          <Readout label={loads.length > 1 ? (english ? 'Requested sectors (sum per instruction)' : 'Sectores pedidos (suma por instrucción)') : (english ? 'Requested 32 B sectors' : 'Sectores de 32 B pedidos')} value={loads.length > 1 ? `${perInstr.join(' + ')} = ${perInstr.reduce((a, b) => a + b, 0)}` : `${perInstr[0]}`} />
+          {loads.length > 1 && <Readout label={english ? 'Distinct sectors (if cached)' : 'Sectores distintos (si la caché los retiene)'} value={`${union.size}`} />}
+          <Readout label={english ? 'Efficiency' : 'Eficiencia'} value={loads.length > 1 ? `${pct(effInstr, 1)} ${english ? 'per instruction' : 'por instrucción'} · ${pct(effUnion, 1)} ${english ? 'with cache' : 'con caché'}` : pct(effUnion, 1)} emphasis />
+          <Readout label={english ? '128 B lines touched' : 'Líneas de 128 B tocadas'} value={`${new Set([...union].map((s) => Math.floor(s / 4))).size}`} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label="Los 32 hilos de un warp y los sectores de memoria que pide su instrucción de carga" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
-          <text x={padL} y={12} fontSize={10.5} fill="var(--viz-text)">carriles del warp (0 a 31)</text>
+        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label={english ? 'The 32 threads of a warp and memory sectors requested by its load instruction' : 'Los 32 hilos de un warp y los sectores de memoria que pide su instrucción de carga'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+          <text x={padL} y={12} fontSize={10.5} fill="var(--viz-text)">{english ? 'warp lanes (0 to 31)' : 'carriles del warp (0 a 31)'}</text>
           {Array.from({ length: 32 }, (_, t) => (
             <rect key={`l${t}`} x={r2(padL + t * laneW + 0.5)} y={laneY} width={r2(Math.max(laneW - 1, 1))} height={laneH} rx={2} fill="var(--surface)" stroke="var(--line)" />
           ))}
@@ -176,20 +178,27 @@ export default function CoalescingVisualizer() {
           ))}
           <text x={padL} y={r2(memY + memH + 18)} fontSize={10.5} fill="var(--viz-text)">byte 0</text>
           <text x={r2(w - padR)} y={r2(memY + memH + 18)} textAnchor="end" fontSize={10.5} fill="var(--viz-text)">{`byte ${span}`}</text>
-          <text x={r2(w / 2)} y={r2(memY + memH + 18)} textAnchor="middle" fontSize={10.5} fill="var(--viz-text)">{`memoria global (marcas cada 128 B)`}</text>
+          <text x={r2(w / 2)} y={r2(memY + memH + 18)} textAnchor="middle" fontSize={10.5} fill="var(--viz-text)">{english ? 'global memory (marks every 128 B)' : 'memoria global (marcas cada 128 B)'}</text>
         </svg>
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: loads.length > 1 ? 'bytes útiles (un color por campo)' : 'bytes útiles', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'sector de 32 B traído', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'frontera de línea de 128 B', color: 'var(--ink-2)', kind: 'line' },
+            { label: loads.length > 1 ? (english ? 'useful bytes (one color per field)' : 'bytes útiles (un color por campo)') : (english ? 'useful bytes' : 'bytes útiles'), color: 'var(--viz-1)', kind: 'area' },
+            { label: english ? '32 B sector fetched' : 'sector de 32 B traído', color: 'var(--viz-2)', kind: 'area' },
+            { label: english ? '128 B line boundary' : 'frontera de línea de 128 B', color: 'var(--ink-2)', kind: 'line' },
           ]}
         />
       </div>
       <Callout tone={verdict}>
-        {mode === 'array'
+        {english ? mode === 'array'
+          ? effUnion >= 0.999
+            ? `Coalesced: ${union.size} contiguous sectors and all their bytes are useful.`
+            : `${fetchedUnion} B are fetched to use ${useful} B. ${stride * elem >= 32 ? 'Each lane falls in a different sector: the warp requests 32 sectors.' : offset > 0 && stride === 1 ? 'The offset misaligns the access: one extra sector is needed at an end.' : 'Each sector is shared by few lanes.'}`
+          : layout === 'aos'
+            ? `With AoS each load instruction skips ${fields * 4} B between lanes. ${used < fields ? `The kernel uses only ${used} of ${fields} fields: the other bytes of each sector are transferred unnecessarily.` : 'If it reads all fields, the cache reuses sectors between instructions and what travels from DRAM becomes useful again.'}`
+            : `With SoA each field is contiguous: each instruction requests ${perInstr[0]} full sectors, regardless of the number of fields.`
+        : mode === 'array'
           ? effUnion >= 0.999
             ? `Coalescido: ${union.size} sectores contiguos y todos sus bytes sirven.`
             : `Se traen ${fetchedUnion} B para usar ${useful} B. ${stride * elem >= 32 ? 'Cada carril cae en un sector distinto: el warp pide 32 sectores.' : offset > 0 && stride === 1 ? 'El desplazamiento desalinea el acceso: hace falta un sector más en un extremo.' : 'Cada sector se comparte entre pocos carriles.'}`

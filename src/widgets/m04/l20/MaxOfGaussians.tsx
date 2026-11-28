@@ -45,7 +45,9 @@ interface SimState {
   z0: Float64Array;
 }
 
-export default function MaxOfGaussians() {
+export default function MaxOfGaussians({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const narrow = useNarrow();
   const [mode, setMode] = useState<Mode>('iid');
   const [ci, setCi] = useState(START); // n = 1000
@@ -155,38 +157,39 @@ export default function MaxOfGaussians() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Mueve $n$ en escala logarítmica: el máximo sube despacio, siempre por debajo de $\sqrt{2\log n}$, y el cociente media/cota se acerca a 1 muy lentamente. Después introduce correlación y mira cuánto baja el «$n$ efectivo»."
+      hint={tr("Mueve $n$ en escala logarítmica: el máximo sube despacio, siempre por debajo de $\\sqrt{2\\log n}$, y el cociente media/cota se acerca a 1 muy lentamente. Después introduce correlación y mira cuánto baja el «$n$ efectivo».", "Move $n$ on a logarithmic scale: the maximum rises slowly, below $\\sqrt{2\\log n}$, and the mean-to-bound ratio approaches 1 very slowly. Add correlation and see how far the effective $n$ drops.")}
       controls={
         <>
-          <Slider label="Número de variables $n$" value={ci} min={0} max={MAX_CPS.length - 1} step={1} onChange={setCi} format={() => intFmt(n)} />
+          <Slider label={tr("Número de variables $n$", "Number of variables $n$")} value={ci} min={0} max={MAX_CPS.length - 1} step={1} onChange={setCi} format={() => intFmt(n)} />
           <Segmented
-            label="Dependencia"
+            label={tr("Dependencia", "Dependence")}
             value={mode}
             options={[
-              { value: 'iid', label: 'Independientes' },
-              { value: 'equi', label: 'Equicorrelación' },
-              { value: 'window', label: 'Medias móviles' },
+              { value: 'iid', label: tr("Independientes", "Independent") },
+              { value: 'equi', label: tr("Equicorrelación", "Equicorrelation") },
+              { value: 'window', label: tr("Medias móviles", "Moving averages") },
             ]}
             onChange={setMode}
           />
-          {mode === 'equi' && <Slider label="Correlación $\rho$" value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />}
-          {mode === 'window' && <Slider label="Ventana $w$" value={wi} min={0} max={WINDOWS.length - 1} step={1} onChange={setWi} format={() => String(w)} />}
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras 100 réplicas</Button>
+          {mode === 'equi' && <Slider label={tr("Correlación $\\rho$", "Correlation $\\rho$")} value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => num(v, 2)} />}
+          {mode === 'window' && <Slider label={tr("Ventana $w$", "Window $w$")} value={wi} min={0} max={WINDOWS.length - 1} step={1} onChange={setWi} format={() => String(w)} />}
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otras 100 réplicas", "Another 100 replicas")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media del máximo (100 réplicas)" value={data ? num(mean, 3) : 'simulando…'} emphasis color="var(--viz-1)" />
-          <Readout label="Cota $\sqrt{2\log n}$" value={num(bound, 3)} />
-          <Readout label="$\E[\max]$ exacto si son independientes" value={num(exact, 3)} />
-          <Readout label="Media / cota" value={data && bound > 0 ? num(mean / bound, 3) : '…'} />
-          <Readout label="Desviación típica del máximo" value={data ? num(sd, 3) : '…'} />
-          <Readout label="$n$ efectivo (aprox.: independientes con la misma media)" value={data ? (neff >= 1e6 ? '> 10⁶' : intFmt(neff)) : '…'} />
+          <Readout label={tr("Media del máximo (100 réplicas)", "Mean maximum (100 replicas)")} value={data ? num(mean, 3) : tr("simulando…", "simulating…")} emphasis color="var(--viz-1)" />
+          <Readout label={tr("Cota $\\sqrt{2\\log n}$", "Bound $\\sqrt{2\\log n}$")} value={num(bound, 3)} />
+          <Readout label={tr("$\\E[\\max]$ exacto si son independientes", "Exact $\\E[\\max]$ if independent")} value={num(exact, 3)} />
+          <Readout label={tr("Media / cota", "Mean / bound")} value={data && bound > 0 ? num(mean / bound, 3) : '…'} />
+          <Readout label={tr("Desviación típica del máximo", "Standard deviation of maximum")} value={data ? num(sd, 3) : '…'} />
+          <Readout label={tr("$n$ efectivo (aprox.: independientes con la misma media)", "Effective $n$ (approx.: independent variables with same mean)")} value={data ? (neff >= 1e6 ? '> 10⁶' : intFmt(neff)) : '…'} />
           {mode === 'window' && data && (
             <Callout tone="info">
-              <RichText text={`Con ventana $w = ${w}$, $n/w = ${intFmt(Math.max(1, n / w)).replace(/ /g, '\\,')}$: las variables a menos de $w$ posiciones se parecen demasiado para contar por separado.`} />
+              <RichText text={(locale === 'en' ? `With window $w = ${w}$, $n/w = ${intFmt(Math.max(1, n / w)).replace(/ /g, '\\,')}$: variables fewer than $w$ positions apart are too similar to count separately.` : `Con ventana $w = ${w}$, $n/w = ${intFmt(Math.max(1, n / w)).replace(/ /g, '\\,')}$: las variables a menos de $w$ posiciones se parecen demasiado para contar por separado.`)} />
             </Callout>
           )}
         </>
@@ -195,10 +198,10 @@ export default function MaxOfGaussians() {
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Máximo de $X_1, \dots, X_n$, cada una $\Normal(0, 1)$" />
+            <RichText text={tr("Máximo de $X_1, \\dots, X_n$, cada una $\\Normal(0, 1)$", "Maximum of $X_1, \\dots, X_n$, each $\\Normal(0, 1)$")} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={linearTicks(yLo, yHi, 6)} xLabel="n (escala logarítmica)" ariaLabel="Máximo de n gaussianas frente a la cota raíz de dos log n">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={linearTicks(yLo, yHi, 6)} xLabel={tr("n (escala logarítmica)", "n (logarithmic scale)")} ariaLabel={tr("Máximo de n gaussianas frente a la cota raíz de dos log n", "Maximum of n Gaussians versus square root of two log n bound")}>
               {data && <path d={bandPath(LOGN, data.q10, data.q90, sxA, syA)} fill="var(--viz-1)" fillOpacity={0.14} />}
               <path d={linePath(LOGN, boundCurve, sxA, syA)} fill="none" stroke="var(--ink-2)" strokeWidth={1.8} strokeDasharray="6 4" />
               <path d={linePath(LOGN, exactCurve, sxA, syA)} fill="none" stroke="var(--ink-3)" strokeWidth={1.3} />
@@ -211,29 +214,28 @@ export default function MaxOfGaussians() {
               </SvgText>
               {!data && (
                 <SvgText x={(mA.l + wA - mA.r) / 2} y={hA / 2} anchor="middle" color="var(--ink-3)">
-                  simulando 10⁷ normales…
-                </SvgText>
+                  {tr(" simulando 10⁷ normales… ", " simulating 10⁷ normal variables… ")}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'media simulada del máximo', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'banda del 10 al 90 %', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'cota $\\sqrt{2\\log n}$ (sin independencia)', color: 'var(--ink-2)', kind: 'dash' },
-                { label: 'exacto para independientes', color: 'var(--ink-3)', kind: 'line' },
-                ...(equiTheory ? [{ label: '$\\sqrt{1-\\rho}$ por el exacto', color: 'var(--viz-2)', kind: 'dash' as const }] : []),
+                { label: tr("media simulada del máximo", "simulated mean maximum"), color: 'var(--viz-1)', kind: 'line' },
+                { label: tr("banda del 10 al 90 %", "10–90% band"), color: 'var(--viz-1)', kind: 'area' },
+                { label: tr("cota $\\sqrt{2\\log n}$ (sin independencia)", "bound $\\sqrt{2\\log n}$ (without independence)"), color: 'var(--ink-2)', kind: 'dash' },
+                { label: tr("exacto para independientes", "exact for independent variables"), color: 'var(--ink-3)', kind: 'line' },
+                ...(equiTheory ? [{ label: tr("$\\sqrt{1-\\rho}$ por el exacto", "$\\sqrt{1-\\rho}$ times exact value"), color: 'var(--viz-2)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución del máximo con $n = ${intFmt(n).replace(/ /g, '\\,')}$ (100 réplicas)`} />
+            <RichText text={(locale === 'en' ? `Distribution of the maximum with $n = ${intFmt(n).replace(/ /g, '\\,')}$ (100 replicas)` : `Distribución del máximo con $n = ${intFmt(n).replace(/ /g, '\\,')}$ (100 réplicas)`)} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(hx0, hx1, 6)} yTicks={linearTicks(0, cMax * 1.1, 4)} xLabel="valor del máximo" ariaLabel="Histograma del máximo en las réplicas">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(hx0, hx1, 6)} yTicks={linearTicks(0, cMax * 1.1, 4)} xLabel={tr("valor del máximo", "maximum value")} ariaLabel={tr("Histograma del máximo en las réplicas", "Histogram of maximum across replicas")}>
               {counts.map((c, k) => {
                 const x0 = sxB(hx0 + ((hx1 - hx0) * k) / BINS);
                 const x1 = sxB(hx0 + ((hx1 - hx0) * (k + 1)) / BINS);
@@ -242,8 +244,7 @@ export default function MaxOfGaussians() {
               <line x1={sxB(bound)} x2={sxB(bound)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink-2)" strokeWidth={1.8} strokeDasharray="6 4" />
               {data && <line x1={sxB(mean)} x2={sxB(mean)} y1={mB.t} y2={hB - mB.b} stroke="var(--viz-1)" strokeWidth={2} />}
               <SvgText x={sxB(bound) + 4} y={mB.t + 12} color="var(--ink-2)">
-                cota
-              </SvgText>
+                {tr(" cota ", " bound ")}</SvgText>
             </Frame>
           </div>
         </div>

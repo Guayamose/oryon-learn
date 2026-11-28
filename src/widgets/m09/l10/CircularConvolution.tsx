@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, PointMark, Polygon, Slider, Readout, Callout, RichText, Legend, useNarrow, num } from '@/widgets/kit';
 import { dft, sci, PlotText, AxisText } from './lib';
@@ -14,7 +15,8 @@ import { dft, sci, PlotText, AxisText } from './lib';
 const NX = 48;
 const x = Array.from({ length: NX }, (_, i) => (i >= 32 && i <= 43 ? 1 : 0) + 0.45 * Math.exp(-(((i - 7) / 2.5) ** 2)));
 
-export default function CircularConvolution() {
+export default function CircularConvolution({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [m, setM] = useState(16);
   const [P, setP] = useState(0);
   const narrow = useNarrow();
@@ -50,28 +52,28 @@ export default function CircularConvolution() {
   const xmaxPlot = NX + 24 + 30;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setM(16);
         setP(0);
       }}
-      hint="Sube el relleno $P$ hasta que la convolución circular coincida con la lineal en todas las muestras."
+      hint={tr("Sube el relleno $P$ hasta que la convolución circular coincida con la lineal en todas las muestras.", "Increase padding $P$ until circular convolution matches linear convolution at every sample.")}
       controls={
         <>
-          <Slider label="Longitud del filtro $m$" value={m} min={2} max={24} step={1} onChange={setM} color="var(--viz-2)" format={(v) => String(v)} />
-          <Slider label="Ceros de relleno $P$" value={P} min={0} max={32} step={1} onChange={setP} color="var(--viz-1)" format={(v) => `${v}  (L = ${NX + v})`} />
+          <Slider label={tr("Longitud del filtro $m$", "Filter length $m$")} value={m} min={2} max={24} step={1} onChange={setM} color="var(--viz-2)" format={(v) => String(v)} />
+          <Slider label={tr("Ceros de relleno $P$", "Padding zeros $P$")} value={P} min={0} max={32} step={1} onChange={setP} color="var(--viz-1)" format={(v) => `${v}  (L = ${NX + v})`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Necesario: $L \ge n + m - 1$" value={`${need}`} />
-          <Readout label="Muestras contaminadas" value={`${bad}`} emphasis />
-          <Readout label="Error máximo frente a la lineal" value={sci(errAll, 1)} />
-          <Readout label="Potencia de 2 que usarías" value={`${nextPow2}`} />
+          <Readout label={tr("Necesario: $L \\ge n + m - 1$", "Required: $L \\ge n + m - 1$")} value={`${need}`} />
+          <Readout label={tr("Muestras contaminadas", "Contaminated samples")} value={`${bad}`} emphasis />
+          <Readout label={tr("Error máximo frente a la lineal", "Maximum error versus linear")} value={sci(errAll, 1)} />
+          <Readout label={tr("Potencia de 2 que usarías", "Power of 2 to use")} value={`${nextPow2}`} />
           <Callout tone={bad === 0 ? 'good' : 'warn'}>
             <RichText
               text={
-                bad === 0
+                locale === 'en' ? (bad === 0 ? `With $L = ${L} \\ge ${need}$ there is no wraparound: circular **equals** linear except for rounding (${sci(errAll, 0)}).` : `With $L = ${L}$ the output tail (indices ${L} to ${need - 1}) wraps around and adds to the first ${bad} samples. ${bad} zeros are missing.`) : bad === 0
                   ? `Con $L = ${L} \\ge ${need}$ no hay vuelta: la circular **es** la lineal salvo redondeo (${sci(errAll, 0)}).`
                   : `Con $L = ${L}$ la cola de la salida (índices ${L} a ${need - 1}) da la vuelta y se suma a las ${bad} primeras muestras. Faltan ${bad} ceros.`
               }
@@ -81,9 +83,9 @@ export default function CircularConvolution() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="Entrada $x$ ($n = 48$) y filtro $h$ (abajo a la izquierda, escalado)" />
+        <RichText text={tr("Entrada $x$ ($n = 48$) y filtro $h$ (abajo a la izquierda, escalado)", "Input $x$ ($n = 48$) and filter $h$ (bottom left, scaled)")} />
       </div>
-      <Plot x={[-2, xmaxPlot]} y={[-0.15, ymax]} equal={false} height={narrow ? 100 : 120} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, bottom: 4 }} ariaLabel="Señal de entrada y filtro">
+      <Plot x={[-2, xmaxPlot]} y={[-0.15, ymax]} equal={false} height={narrow ? 100 : 120} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, bottom: 4 }} ariaLabel={tr("Señal de entrada y filtro", "Input signal and filter")}>
         <Segment from={[-2, 0]} to={[xmaxPlot, 0]} color="var(--viz-axis)" width={1} />
         <Curve points={x.map((v, i) => [i, v] as [number, number])} color="var(--viz-1)" width={1.75} />
         {x.map((v, i) => <PointMark key={i} at={[i, v]} r={2} color="var(--viz-1)" />)}
@@ -91,9 +93,9 @@ export default function CircularConvolution() {
         <PlotText at={[m, 0.3]} anchor="start" offset={[4, 0]}>{'h (×' + num(0.35 / h[0], 1) + ')'}</PlotText>
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.45rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Salida: convolución lineal exacta frente a la circular de tamaño $L$" />
+        <RichText text={tr("Salida: convolución lineal exacta frente a la circular de tamaño $L$", "Output: exact linear convolution versus circular convolution of size $L$")} />
       </div>
-      <Plot x={[-2, xmaxPlot]} y={[-0.1, ymax * 0.95]} equal={false} height={narrow ? 190 : 230} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, bottom: 18 }} ariaLabel="Convolución lineal y circular">
+      <Plot x={[-2, xmaxPlot]} y={[-0.1, ymax * 0.95]} equal={false} height={narrow ? 190 : 230} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, bottom: 18 }} ariaLabel={tr("Convolución lineal y circular", "Linear and circular convolution")}>
         {bad > 0 && <Polygon points={[[-0.5, -0.1], [bad - 0.5, -0.1], [bad - 0.5, ymax * 0.9], [-0.5, ymax * 0.9]]} fill="var(--viz-8)" fillOpacity={0.12} stroke="none" />}
         {bad > 0 && <Polygon points={[[L - 0.5, -0.1], [need - 0.5, -0.1], [need - 0.5, ymax * 0.9], [L - 0.5, ymax * 0.9]]} fill="var(--ink-3)" fillOpacity={0.12} stroke="none" />}
         <Segment from={[-2, 0]} to={[xmaxPlot, 0]} color="var(--viz-axis)" width={1} />
@@ -110,10 +112,10 @@ export default function CircularConvolution() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'lineal exacta (longitud $n + m - 1$)', color: 'var(--ink-2)', kind: 'line' },
+            { label: tr("lineal exacta (longitud $n + m - 1$)", "exact linear (length $n + m - 1$)"), color: 'var(--ink-2)', kind: 'line' },
             { label: 'circular, $\\mathrm{IDFT}(\\mathrm{DFT}(x)\\cdot\\mathrm{DFT}(h))$', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'muestras contaminadas por la vuelta', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'cola que da la vuelta (se pierde)', color: 'var(--ink-3)', kind: 'area' },
+            { label: tr("muestras contaminadas por la vuelta", "samples contaminated by wraparound"), color: 'var(--viz-8)', kind: 'dot' },
+            { label: tr("cola que da la vuelta (se pierde)", "tail that wraps around (lost)"), color: 'var(--ink-3)', kind: 'area' },
           ]}
         />
       </div>

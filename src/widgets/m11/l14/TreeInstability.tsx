@@ -61,7 +61,8 @@ function boundary(t: TNode[]): [number, number, number, number][] {
   return segs;
 }
 
-export default function TreeInstability() {
+export default function TreeInstability({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const tokens = useThemeTokens();
@@ -152,16 +153,16 @@ export default function TreeInstability() {
 
   const msg =
     B === 1
-      ? 'Con un solo árbol no hay nada que comparar: sube $B$.'
-      : `La raíz corta por $x_1$ en ${n1} árboles y por $x_2$ en ${n2}. Error verdadero medio de un árbol: ${pct(meanRisk, 1)}; del voto de los ${B}: ${pct(fits.riskBag, 1)} (Bayes: 10 %).`;
+      ? (en ? 'With one tree there is nothing to compare: increase $B$.' : 'Con un solo árbol no hay nada que comparar: sube $B$.')
+      : (en ? `The root splits on $x_1$ in ${n1} trees and $x_2$ in ${n2}. Mean true error of one tree: ${pct(meanRisk, 1)}; of the ${B}-tree vote: ${pct(fits.riskBag, 1)} (Bayes: 10%).` : `La raíz corta por $x_1$ en ${n1} árboles y por $x_2$ en ${n2}. Error verdadero medio de un árbol: ${pct(meanRisk, 1)}; del voto de los ${B}: ${pct(fits.riskBag, 1)} (Bayes: 10 %).`);
 
   const thumbs = (
     <div style={{ minWidth: 0 }}>
-      <div style={panelTitle}>Los primeros árboles (en color, el corte raíz)</div>
+      <div style={panelTitle}>{en ? 'First trees (root split in color)' : 'Los primeros árboles (en color, el corte raíz)'}</div>
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(${thumbCols}, minmax(0, ${thumb}px))`, gap: 8 }}>
         {fits.trees.slice(0, 6).map((t, i) => (
           <div key={i} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${thumb} ${thumb}`} width={thumb} height={thumb} role="img" aria-label={`Árbol ${i + 1}`} style={{ display: 'block', maxWidth: '100%', border: '1px solid var(--viz-grid)', borderRadius: 4 }}>
+            <svg viewBox={`0 0 ${thumb} ${thumb}`} width={thumb} height={thumb} role="img" aria-label={`${en ? 'Tree' : 'Árbol'} ${i + 1}`} style={{ display: 'block', maxWidth: '100%', border: '1px solid var(--viz-grid)', borderRadius: 4 }}>
               <Partition nodes={t} pts={[]} W={thumb} H={thumb} />
               {t[0].f === 0 ? (
                 <line x1={r2(t[0].t * thumb)} x2={r2(t[0].t * thumb)} y1={0} y2={thumb} stroke={ROOT_COL} strokeWidth={3} />
@@ -182,29 +183,29 @@ export default function TreeInstability() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube el número de árboles y la profundidad. Cambia a «Quitar un 5 %» para ver que basta muy poco para cambiar la estructura."
+      hint={en ? "Increase the number of trees and depth. Switch to “Remove 5%” to see how little it takes to change the structure." : "Sube el número de árboles y la profundidad. Cambia a «Quitar un 5 %» para ver que basta muy poco para cambiar la estructura."}
       controls={
         <>
-          <Slider label="Árboles $B$" value={B} min={1} max={50} step={1} onChange={setB} />
-          <Slider label="Profundidad máxima" value={depth} min={1} max={9} step={1} onChange={setDepth} format={(v) => (v >= 9 ? 'sin límite' : String(v))} />
+          <Slider label={en ? "Trees $B$" : "Árboles $B$"} value={B} min={1} max={50} step={1} onChange={setB} />
+          <Slider label={en ? "Maximum depth" : "Profundidad máxima"} value={depth} min={1} max={9} step={1} onChange={setDepth} format={(v) => (v >= 9 ? (en ? 'unlimited' : 'sin límite') : String(v))} />
           <Segmented
-            label="Perturbación"
+            label={en ? "Perturbation" : "Perturbación"}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'boot', label: 'Bootstrap' },
-              { value: 'drop', label: 'Quitar un 5 %' },
+              { value: 'drop', label: en ? "Remove 5%" : "Quitar un 5 %" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Raíz en $x_1$ / en $x_2$" value={`${n1} / ${n2}`} emphasis />
-          <Readout label="Hojas por árbol" value={minL === maxL ? String(minL) : `de ${minL} a ${maxL}`} />
-          <Readout label="Error verdadero medio de un árbol" value={pct(meanRisk, 1)} color="var(--ink-2)" />
-          <Readout label="Error verdadero del voto" value={pct(fits.riskBag, 1)} color="var(--viz-5)" />
-          <Readout label="Desacuerdo medio entre dos árboles" value={B > 1 ? pct(fits.disagree, 1) : '−'} />
+          <Readout label={en ? "Root on $x_1$ / on $x_2$" : "Raíz en $x_1$ / en $x_2$"} value={`${n1} / ${n2}`} emphasis />
+          <Readout label={en ? "Leaves per tree" : "Hojas por árbol"} value={minL === maxL ? String(minL) : `${en ? 'from' : 'de'} ${minL} ${en ? 'to' : 'a'} ${maxL}`} />
+          <Readout label={en ? "Mean true error of one tree" : "Error verdadero medio de un árbol"} value={pct(meanRisk, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "True error of the vote" : "Error verdadero del voto"} value={pct(fits.riskBag, 1)} color="var(--viz-5)" />
+          <Readout label={en ? "Mean disagreement between two trees" : "Desacuerdo medio entre dos árboles"} value={B > 1 ? pct(fits.disagree, 1) : '−'} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -215,11 +216,11 @@ export default function TreeInstability() {
         {!side && thumbs}
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Fronteras de los ${B} árboles superpuestas sobre el voto medio; discontinua: la frontera de Bayes $x_1 + x_2 = 1$`} />
+            <RichText text={en ? `Boundaries of ${B} trees overlaid on the mean vote; dashed: Bayes boundary $x_1 + x_2 = 1$` : `Fronteras de los ${B} árboles superpuestas sobre el voto medio; discontinua: la frontera de Bayes $x_1 + x_2 = 1$`} />
           </div>
           <div style={{ position: 'relative', width: P, height: P, maxWidth: '100%' }}>
             <canvas ref={canvasRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: P, height: P, imageRendering: 'pixelated', borderRadius: 6 }} />
-            <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ position: 'absolute', inset: 0 }} role="img" aria-label="Fronteras superpuestas de los árboles">
+            <svg viewBox={`0 0 ${P} ${P}`} width={P} height={P} style={{ position: 'absolute', inset: 0 }} role="img" aria-label={en ? "Overlaid tree boundaries" : "Fronteras superpuestas de los árboles"}>
               {fits.segs.flatMap((ss, b) =>
                 ss.map((s, j) => (
                   <line key={`${b}-${j}`} x1={r2(s[0] * P)} y1={r2((1 - s[1]) * P)} x2={r2(s[2] * P)} y2={r2((1 - s[3]) * P)} stroke="var(--ink)" strokeWidth={1.6} strokeOpacity={segOpacity} strokeLinecap="square" />
@@ -236,10 +237,10 @@ export default function TreeInstability() {
           </div>
           <Legend
             items={[
-              { label: 'clase 0 (voto medio)', color: 'var(--viz-1)', kind: 'area' },
-              { label: 'clase 1 (voto medio)', color: 'var(--viz-2)', kind: 'area' },
-              { label: 'frontera de cada árbol', color: 'var(--ink)', kind: 'line' },
-              { label: 'corte raíz', color: ROOT_COL, kind: 'line' },
+              { label: en ? "class 0 (mean vote)" : "clase 0 (voto medio)", color: 'var(--viz-1)', kind: 'area' },
+              { label: en ? "class 1 (mean vote)" : "clase 1 (voto medio)", color: 'var(--viz-2)', kind: 'area' },
+              { label: en ? "each tree boundary" : "frontera de cada árbol", color: 'var(--ink)', kind: 'line' },
+              { label: en ? "root split" : "corte raíz", color: ROOT_COL, kind: 'line' },
             ]}
           />
         </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Legend, Callout, RichText, rng } from '@/widgets/kit';
 import { ChartFrame, pathOf, useChart } from './chart';
@@ -56,7 +57,8 @@ const cosine = (a: number[], b: number[]) => {
 
 const GRID = Array.from({ length: 33 }, (_, i) => (i === 0 ? 0.02 : (8 * i) / 32));
 
-export default function FaVsPcaNoise() {
+export default function FaVsPcaNoise({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [psi5, setPsi5] = useState(3);
   const [mode, setMode] = useState<'cov' | 'corr'>('cov');
   const narrow = useNarrow();
@@ -92,42 +94,42 @@ export default function FaVsPcaNoise() {
   const cf = cosine(cur.fa, cur.truth);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setPsi5(3);
         setMode('cov');
       }}
-      hint="La quinta variable casi no depende del factor ($w_5 = 0.35$), pero su ruido propio crece. Sube $\psi_5$: PCA se la lleva a la primera componente porque sigue la varianza; el análisis factorial separa lo común de lo propio."
+      hint={en ? "Variable five depends only weakly on the factor ($w_5 = 0.35$), but its own noise increases. Raise $\\psi_5$. PCA follows variance and promotes it to the first component. Factor analysis separates common from unique variation." : "La quinta variable casi no depende del factor ($w_5 = 0.35$), pero su ruido propio crece. Sube $\\psi_5$: PCA se la lleva a la primera componente porque sigue la varianza; el análisis factorial separa lo común de lo propio."}
       controls={
         <>
-          <Slider label="Varianza propia de la quinta variable $\psi_5$" value={psi5} min={0.02} max={8} step={0.02} onChange={setPsi5} format={(v) => num(v, 2)} color="var(--viz-8)" />
+          <Slider label={en ? "Unique variance of variable five $\\psi_5$" : "Varianza propia de la quinta variable $\\psi_5$"} value={psi5} min={0.02} max={8} step={0.02} onChange={setPsi5} format={(v) => num(v, 2)} color="var(--viz-8)" />
           <Segmented<'cov' | 'corr'>
-            label="Escala de las variables"
+            label={en ? "Variable scale" : "Escala de las variables"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'cov', label: 'Sin estandarizar' },
-              { value: 'corr', label: 'Estandarizadas' },
+              { value: 'cov', label: (en ? "Unstandardized" : 'Sin estandarizar') },
+              { value: 'corr', label: (en ? "Standardized" : 'Estandarizadas') },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Carga de $X_5$ en la 1.ª componente de PCA" value={fx(wPca, 2)} tex color="var(--viz-2)" />
-          <Readout label="Carga de $X_5$ en el análisis factorial" value={fx(wFa, 2)} tex color="var(--viz-1)" />
-          <Readout label={`Valor verdadero (${std ? 'estandarizado' : 'sin estandarizar'})`} value={fx(cur.truth[4], 2)} />
-          <Readout label="Coseno con las cargas verdaderas: PCA" value={fx(cp, 3)} color="var(--viz-2)" />
-          <Readout label="Coseno con las cargas verdaderas: AF" value={fx(cf, 3)} color="var(--viz-1)" emphasis />
-          <Readout label="Unicidad estimada $\hat\psi_5$" value={fx(cur.psiFa[4], 2)} tex />
+          <Readout label={en ? "$X_5$ loading in the first principal component" : "Carga de $X_5$ en la 1.ª componente de PCA"} value={fx(wPca, 2)} tex color="var(--viz-2)" />
+          <Readout label={en ? "$X_5$ loading in factor analysis" : "Carga de $X_5$ en el análisis factorial"} value={fx(wFa, 2)} tex color="var(--viz-1)" />
+          <Readout label={(en ? `True value (${std ? "standardized" : "unstandardized"})` : `Valor verdadero (${std ? 'estandarizado' : 'sin estandarizar'})`)} value={fx(cur.truth[4], 2)} />
+          <Readout label={en ? "Cosine with true loadings: PCA" : "Coseno con las cargas verdaderas: PCA"} value={fx(cp, 3)} color="var(--viz-2)" />
+          <Readout label={en ? "Cosine with true loadings: factor analysis" : "Coseno con las cargas verdaderas: AF"} value={fx(cf, 3)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Estimated uniqueness $\\hat\\psi_5$" : "Unicidad estimada $\\hat\\psi_5$"} value={fx(cur.psiFa[4], 2)} tex />
           <Callout tone={cp < 0.85 ? 'warn' : 'info'}>
             <RichText
               text={
                 cp < 0.85
-                  ? `PCA ha convertido la quinta variable en la protagonista de la primera componente (carga ${num(wPca, 2)} frente a ${num(cur.truth[4], 2)} verdadero). El análisis factorial la estima en ${num(wFa, 2)}: atribuye su varianza al ruido propio.`
+                  ? (en ? `PCA makes variable five dominate the first component (loading ${num(wPca, 2)} versus true ${num(cur.truth[4], 2)}). Factor analysis estimates ${num(wFa, 2)}, treating its unique variance as noise.` : `PCA ha convertido la quinta variable en la protagonista de la primera componente (carga ${num(wPca, 2)} frente a ${num(cur.truth[4], 2)} verdadero). El análisis factorial la estima en ${num(wFa, 2)}: atribuye su varianza al ruido propio.`)
                   : std && wPca > cur.truth[4] + 0.03
-                    ? `Estandarizadas, la variable ruidosa pesa como las demás y PCA vuelve a parecerse a la verdad (coseno ${num(cp, 3)}). Pero sigue sobrestimando su carga (${num(wPca, 2)} frente a ${num(cur.truth[4], 2)}), porque intenta explicar también la diagonal; el AF da ${num(wFa, 2)}.`
-                    : `Con $\\psi_5 = ${num(psi5, 2)}$ las dos soluciones siguen cerca de las cargas verdaderas. Sube $\\psi_5$ y observa cuándo se separa PCA.`
+                    ? (en ? `Standardizing gives the noisy variable the same scale as the others, and PCA recovers loadings closer to the truth (cosine ${num(cp, 3)}). PCA still overestimates the loading (${num(wPca, 2)} versus ${num(cur.truth[4], 2)}) because it also fits the diagonal. Factor analysis gives ${num(wFa, 2)}.` : `Estandarizadas, la variable ruidosa pesa como las demás y PCA vuelve a parecerse a la verdad (coseno ${num(cp, 3)}). Pero sigue sobrestimando su carga (${num(wPca, 2)} frente a ${num(cur.truth[4], 2)}), porque intenta explicar también la diagonal; el AF da ${num(wFa, 2)}.`)
+                    : (en ? `At $\\psi_5 = ${num(psi5, 2)}$, both solutions are close to the true loadings. Increase $\\psi_5$ and see when PCA diverges.` : `Con $\\psi_5 = ${num(psi5, 2)}$ las dos soluciones siguen cerca de las cargas verdaderas. Sube $\\psi_5$ y observa cuándo se separa PCA.`)
               }
             />
           </Callout>
@@ -137,9 +139,9 @@ export default function FaVsPcaNoise() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cargas de cada variable en un solo factor" />
+            <RichText text={en ? "Loadings of each variable on one factor" : "Cargas de cada variable en un solo factor"} />
           </div>
-          <ChartFrame c={c1} xTicks={[1, 2, 3, 4, 5]} yTicks={std ? [0, 0.25, 0.5, 0.75, 1] : [0, 1, 2, 3]} ariaLabel="Cargas verdaderas, de PCA y del análisis factorial para cada variable" xLabel="variable (X1 a X5)">
+          <ChartFrame c={c1} xTicks={[1, 2, 3, 4, 5]} yTicks={std ? [0, 0.25, 0.5, 0.75, 1] : [0, 1, 2, 3]} ariaLabel={en ? "True, PCA and factor analysis loadings for each variable" : "Cargas verdaderas, de PCA y del análisis factorial para cada variable"} xLabel={en ? "variable (X1 to X5)" : "variable (X1 a X5)"}>
             {series.map((s) =>
               s.vals.map((v, j) => (
                 <rect key={`${s.color}${j}`} x={r2(c1.sx(j + 1) + s.dx - bw / 2)} y={r2(Math.min(c1.sy(v), c1.sy(0)))} width={r2(bw)} height={r2(Math.abs(c1.sy(0) - c1.sy(v)))} fill={s.color} opacity={s.color === 'var(--ink-2)' ? 0.55 : 0.95} />
@@ -148,17 +150,17 @@ export default function FaVsPcaNoise() {
           </ChartFrame>
           <Legend
             items={[
-              { label: 'verdad ($w_j$)', color: 'var(--ink-2)' },
+              { label: (en ? "truth ($w_j$)" : 'verdad ($w_j$)'), color: 'var(--ink-2)' },
               { label: 'PCA ($\\sqrt{\\lambda_1}\\,\\mathbf{v}_1$)', color: 'var(--viz-2)' },
-              { label: 'análisis factorial ($\\hat w_j$)', color: 'var(--viz-1)' },
+              { label: (en ? "factor analysis ($\\hat w_j$)" : 'análisis factorial ($\\hat w_j$)'), color: 'var(--viz-1)' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Parecido con las cargas verdaderas al subir $\psi_5$ (coseno)" />
+            <RichText text={en ? "Cosine similarity to true loadings as $\\psi_5$ increases" : "Parecido con las cargas verdaderas al subir $\\psi_5$ (coseno)"} />
           </div>
-          <ChartFrame c={c2} xTicks={[0, 2, 4, 6, 8]} yTicks={[0, 0.25, 0.5, 0.75, 1]} ariaLabel="Coseno entre las cargas estimadas y las verdaderas en función de la varianza propia de la quinta variable" xLabel="ψ5 (varianza propia de X5)">
+          <ChartFrame c={c2} xTicks={[0, 2, 4, 6, 8]} yTicks={[0, 0.25, 0.5, 0.75, 1]} ariaLabel={en ? "Cosine similarity of estimated and true loadings versus unique variance of variable five" : "Coseno entre las cargas estimadas y las verdaderas en función de la varianza propia de la quinta variable"} xLabel={en ? "ψ5 (unique variance of X5)" : "ψ5 (varianza propia de X5)"}>
             <path d={pathOf(cosPca, c2.sx, c2.sy)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
             <path d={pathOf(cosFa, c2.sx, c2.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
             <line x1={c2.sx(psi5)} x2={c2.sx(psi5)} y1={c2.sy(0)} y2={c2.sy(1.02)} stroke="var(--viz-8)" strokeWidth={1.4} strokeDasharray="4 3" />
@@ -168,8 +170,8 @@ export default function FaVsPcaNoise() {
           <Legend
             items={[
               { label: 'PCA', color: 'var(--viz-2)' },
-              { label: 'análisis factorial', color: 'var(--viz-1)' },
-              { label: '$\\psi_5$ actual', color: 'var(--viz-8)' },
+              { label: (en ? "factor analysis" : 'análisis factorial'), color: 'var(--viz-1)' },
+              { label: (en ? "current $\\psi_5$" : '$\\psi_5$ actual'), color: 'var(--viz-8)' },
             ]}
           />
         </div>

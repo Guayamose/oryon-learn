@@ -56,7 +56,8 @@ const PRESETS: { label: string; n1: number; n2: number; ratio: number }[] = [
   { label: 'Grande y variable', n1: 5, n2: 1, ratio: 7 },
 ];
 
-export default function WelchVsStudentSize() {
+export default function WelchVsStudentSize({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [i1, setI1] = useState(1);
   const [i2, setI2] = useState(5);
@@ -114,15 +115,15 @@ export default function WelchVsStudentSize() {
         sy={sy}
         xTicks={showX ? xTicksH : xTicksH.map((t) => ({ v: t.v }))}
         yTicks={yTicks}
-        xLabel={showX ? 'valor p' : undefined}
-        ariaLabel={`Histograma de los valores p del test ${name} bajo la hipótesis nula`}
+        xLabel={showX ? (en ? 'p value' : 'valor p') : undefined}
+        ariaLabel={en ? `Histogram of ${name} test p values under the null hypothesis` : `Histograma de los valores p del test ${name} bajo la hipótesis nula`}
       >
         {Array.from({ length: NB }, (_, b) => (
           <rect key={`${key}${b}`} x={sxH(b / NB) + bw * 0.06} y={sy(h[b])} width={Math.max(0.5, bw * 0.88)} height={Math.max(0, sy(0) - sy(h[b]))} fill={b === 0 ? C_REJ : c} fillOpacity={b === 0 ? 0.92 : 0.75} />
         ))}
         <line x1={mH.l} x2={wA - mH.r} y1={sy(0.05)} y2={sy(0.05)} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
         <SvgText x={wA - mH.r - 4} y={mH.t + 10} anchor="end" color={size > 0.075 || size < 0.03 ? C_REJ : 'var(--ink-2)'} size={11.5}>
-          {`${name}: rechaza ${pctf(size, 1)}`}
+          {`${name}: ${en ? 'rejects' : 'rechaza'} ${pctf(size, 1)}`}
         </SvgText>
       </Frame>
     );
@@ -147,10 +148,10 @@ export default function WelchVsStudentSize() {
   const tone = sim.sizeS > 0.075 ? 'warn' : 'good';
   const message =
     sim.sizeS > 0.075
-      ? `Con $n_1 = ${n1}$, $n_2 = ${n2}$ y $\\sigma_1/\\sigma_2 = ${RATIO_LABEL[ir]}$, el $t$ de Student rechaza ${pctf(sim.sizeS, 1)} de las veces cuando no hay efecto, ${f2(sim.sizeS / 0.05, 1)} veces lo nominal: supone un error estándar ${f2(se, 2)} veces menor que el real. Welch se mantiene en ${pctf(sim.sizeW, 1)}.`
+      ? (en ? `With $n_1 = ${n1}$, $n_2 = ${n2}$ and $\\sigma_1/\\sigma_2 = ${RATIO_LABEL[ir]}$, Student's $t$ rejects ${pctf(sim.sizeS, 1)} of the time when there is no effect, ${f2(sim.sizeS / 0.05, 1)} times nominal: its assumed standard error is ${f2(se, 2)} times smaller than the true one. Welch stays at ${pctf(sim.sizeW, 1)}.` : `Con $n_1 = ${n1}$, $n_2 = ${n2}$ y $\\sigma_1/\\sigma_2 = ${RATIO_LABEL[ir]}$, el $t$ de Student rechaza ${pctf(sim.sizeS, 1)} de las veces cuando no hay efecto, ${f2(sim.sizeS / 0.05, 1)} veces lo nominal: supone un error estándar ${f2(se, 2)} veces menor que el real. Welch se mantiene en ${pctf(sim.sizeW, 1)}.`)
       : sim.sizeS < 0.03
-        ? `Aquí Student es conservador (${pctf(sim.sizeS, 1)}): el grupo grande es el más variable y el error estándar común lo sobrestima. No es un favor, porque pierde potencia. Welch mantiene ${pctf(sim.sizeW, 1)}.`
-        : `En este reparto los dos tests rechazan cerca del 5 %. Con tamaños iguales o varianzas parecidas, Student no se equivoca; la ventaja de Welch es que tampoco lo hace cuando eso cambia.`;
+        ? (en ? `Student is conservative here (${pctf(sim.sizeS, 1)}): the larger group is more variable and the pooled standard error overestimates it. This loses power. Welch stays at ${pctf(sim.sizeW, 1)}.` : `Aquí Student es conservador (${pctf(sim.sizeS, 1)}): el grupo grande es el más variable y el error estándar común lo sobrestima. No es un favor, porque pierde potencia. Welch mantiene ${pctf(sim.sizeW, 1)}.`)
+        : (en ? `With this allocation both tests reject close to 5%. With equal sizes or similar variances Student works; Welch's advantage is that it also works when these change.` : `En este reparto los dos tests rechazan cerca del 5 %. Con tamaños iguales o varianzas parecidas, Student no se equivoca; la ventaja de Welch es que tampoco lo hace cuando eso cambia.`);
 
   const active = PRESETS.findIndex((p) => p.n1 === i1 && p.n2 === i2 && p.ratio === ir);
 
@@ -158,12 +159,12 @@ export default function WelchVsStudentSize() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Parte de $n_1 = 10$ (variable) frente a $n_2 = 40$, el caso de la motivación: la primera casilla roja de Student se dispara. Prueba a igualar los tamaños, o a poner el grupo grande como el más variable, y observa cómo cambia el signo del error."
+      hint={en ? "Start with $n_1 = 10$ (variable) versus $n_2 = 40$: Student's first red bin rises sharply. Try equal sizes or make the larger group more variable, and see how the direction of the error changes." : "Parte de $n_1 = 10$ (variable) frente a $n_2 = 40$, el caso de la motivación: la primera casilla roja de Student se dispara. Prueba a igualar los tamaños, o a poner el grupo grande como el más variable, y observa cómo cambia el signo del error."}
       controls={
         <>
-          <Slider label="Tamaño del grupo 1, $n_1$" value={i1} min={0} max={NS.length - 1} step={1} onChange={(v) => setI1(Math.round(v))} format={(v) => String(NS[Math.round(v)])} color={C_STU} />
-          <Slider label="Tamaño del grupo 2, $n_2$" value={i2} min={0} max={NS.length - 1} step={1} onChange={(v) => setI2(Math.round(v))} format={(v) => String(NS[Math.round(v)])} color={C_WEL} />
-          <Slider label="Cociente de desviaciones $\sigma_1/\sigma_2$" value={ir} min={0} max={RATIOS.length - 1} step={1} onChange={(v) => setIr(Math.round(v))} format={(v) => RATIO_LABEL[Math.round(v)]} />
+          <Slider label={en ? "Group 1 size, $n_1$" : "Tamaño del grupo 1, $n_1$"} value={i1} min={0} max={NS.length - 1} step={1} onChange={(v) => setI1(Math.round(v))} format={(v) => String(NS[Math.round(v)])} color={C_STU} />
+          <Slider label={en ? "Group 2 size, $n_2$" : "Tamaño del grupo 2, $n_2$"} value={i2} min={0} max={NS.length - 1} step={1} onChange={(v) => setI2(Math.round(v))} format={(v) => String(NS[Math.round(v)])} color={C_WEL} />
+          <Slider label={en ? "Standard deviation ratio $\\sigma_1/\\sigma_2$" : "Cociente de desviaciones $\\sigma_1/\\sigma_2$"} value={ir} min={0} max={RATIOS.length - 1} step={1} onChange={(v) => setIr(Math.round(v))} format={(v) => RATIO_LABEL[Math.round(v)]} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             {PRESETS.map((p, k) => (
               <Button
@@ -175,19 +176,19 @@ export default function WelchVsStudentSize() {
                   setIr(p.ratio);
                 }}
               >
-                {p.label}
+                {en ? ['Equal sizes', 'Small and variable', 'Large and variable'][k] : p.label}
               </Button>
             ))}
-            <Button onClick={() => setSeed((s) => s + 1)}>Otras réplicas</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'More replicates' : 'Otras réplicas'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Tamaño real de Student (nominal 5 %)" value={`${pctf(sim.sizeS, 1)} ± ${f2(100 * mc, 1)}`} emphasis color={C_STU} />
-          <Readout label="Tamaño real de Welch" value={`${pctf(sim.sizeW, 1)} ± ${f2(100 * mc, 1)}`} emphasis color={C_WEL} />
-          <Readout label="Error estándar real / el que supone Student" value={f2(se, 2)} />
-          <Readout label="Grados de libertad: Student | Welch (media)" value={`${n1 + n2 - 2} | ${f2(sim.dfW, 1)} (teórico ${f2(dfTh, 1)})`} />
+          <Readout label={en ? "Actual Student size (nominal 5%)" : "Tamaño real de Student (nominal 5 %)"} value={`${pctf(sim.sizeS, 1)} ± ${f2(100 * mc, 1)}`} emphasis color={C_STU} />
+          <Readout label={en ? "Actual Welch size" : "Tamaño real de Welch"} value={`${pctf(sim.sizeW, 1)} ± ${f2(100 * mc, 1)}`} emphasis color={C_WEL} />
+          <Readout label={en ? "True standard error / Student's assumed error" : "Error estándar real / el que supone Student"} value={f2(se, 2)} />
+          <Readout label={en ? "Degrees of freedom: Student | Welch (mean)" : "Grados de libertad: Student | Welch (media)"} value={`${n1 + n2 - 2} | ${f2(sim.dfW, 1)} (${en ? 'theoretical' : 'teórico'} ${f2(dfTh, 1)})`} />
           <Callout tone={tone}>
             <RichText text={message} />
           </Callout>
@@ -197,7 +198,7 @@ export default function WelchVsStudentSize() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Valores p de ${R_MAIN} comparaciones sin efecto (la línea es el 5 % que cada casilla debería tener)`} />
+            <RichText text={en ? `P values from ${R_MAIN} comparisons without an effect (line is the 5% each bin should have)` : `Valores p de ${R_MAIN} comparaciones sin efecto (la línea es el 5 % que cada casilla debería tener)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             {histPanel(sim.hS, C_STU, 'Student', sim.sizeS, 's', false)}
@@ -206,20 +207,20 @@ export default function WelchVsStudentSize() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'Student (varianza común)', color: C_STU, kind: 'area' },
+                { label: en ? 'Student (pooled variance)' : 'Student (varianza común)', color: C_STU, kind: 'area' },
                 { label: 'Welch', color: C_WEL, kind: 'area' },
-                { label: 'región de rechazo $p < 0.05$', color: C_REJ, kind: 'area' },
-                { label: 'uniforme ideal', color: 'var(--ink)', kind: 'dash' },
+                { label: en ? 'rejection region $p < 0.05$' : 'región de rechazo $p < 0.05$', color: C_REJ, kind: 'area' },
+                { label: en ? 'ideal uniform' : 'uniforme ideal', color: 'var(--ink)', kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Tamaño real frente a $\\sigma_1/\\sigma_2$ con $n_1 = ${n1}$ y $n_2 = ${n2}$`} />
+            <RichText text={en ? `Actual size versus $\\sigma_1/\\sigma_2$ with $n_1 = ${n1}$ and $n_2 = ${n2}$` : `Tamaño real frente a $\\sigma_1/\\sigma_2$ con $n_1 = ${n1}$ y $n_2 = ${n2}$`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel="σ₁ / σ₂ (escala logarítmica)" ariaLabel="Tamaño real de los tests de Student y de Welch frente al cociente de desviaciones típicas">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel={en ? "σ₁ / σ₂ (log scale)" : "σ₁ / σ₂ (escala logarítmica)"} ariaLabel={en ? "Actual size of Student and Welch tests versus standard deviation ratio" : "Tamaño real de los tests de Student y de Welch frente al cociente de desviaciones típicas"}>
               <rect x={mB.l} y={syB(0.05 + mcCurve)} width={wB - mB.l - mB.r} height={Math.max(0, syB(0.05 - mcCurve) - syB(0.05 + mcCurve))} fill="var(--ink-2)" fillOpacity={0.12} />
               <line x1={mB.l} x2={wB - mB.r} y1={syB(0.05)} y2={syB(0.05)} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
               <line x1={sxB(ratio)} x2={sxB(ratio)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
@@ -238,7 +239,7 @@ export default function WelchVsStudentSize() {
                 { label: 'Student', color: C_STU, kind: 'line' },
                 { label: 'Welch', color: C_WEL, kind: 'line' },
                 { label: 'nominal', color: 'var(--ink)', kind: 'dash' },
-                { label: `error de Monte Carlo (${R_CURVE} réplicas por punto)`, color: 'var(--ink-2)', kind: 'area' },
+                { label: en ? `Monte Carlo error (${R_CURVE} replicates per point)` : `error de Monte Carlo (${R_CURVE} réplicas por punto)`, color: 'var(--ink-2)', kind: 'area' },
               ]}
             />
           </div>

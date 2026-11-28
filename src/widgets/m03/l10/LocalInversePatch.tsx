@@ -20,7 +20,8 @@ const PRESETS: Record<Preset, { label: string; c: Vec2; h: number }> = {
   origin: { label: 'Encima', c: [0, 0], h: 0.3 },
 };
 
-export default function LocalInversePatch() {
+export default function LocalInversePatch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [c, setC] = useState<Vec2>(PRESETS.far.c);
   const [h, setH] = useState(PRESETS.far.h);
   const [preset, setPreset] = useState<Preset>('far');
@@ -104,30 +105,31 @@ export default function LocalInversePatch() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => choose('far')}
-      hint="Arrastra el centro del parche hacia el origen. Donde la imagen se oscurece, cada punto tiene dos preimágenes dentro del parche."
+      hint={en ? "Drag the patch center toward the origin. Where the image darkens, each point has two preimages within the patch." : "Arrastra el centro del parche hacia el origen. Donde la imagen se oscurece, cada punto tiene dos preimágenes dentro del parche."}
       controls={
         <>
-          <Segmented label="Parche" value={preset} options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
-          <Slider label="Semilado $h$" value={h} min={0.05} max={0.7} step={0.01} onChange={setH} format={(v) => num(v, 2)} />
-          <Toggle label="Aproximación lineal $f(\vb{c}) + Df(\vb{c})(\vb{p} - \vb{c})$" checked={showLin} onChange={setShowLin} />
+          <Segmented label={en ? "Patch" : "Parche"} value={preset} options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: en ? ({ far: 'Far', near: 'Near', origin: 'Over origin' } as const)[k] : PRESETS[k].label }))} onChange={choose} />
+          <Slider label={en ? "Half-side $h$" : "Semilado $h$"} value={h} min={0.05} max={0.7} step={0.01} onChange={setH} format={(v) => num(v, 2)} />
+          <Toggle label={en ? "Linear approximation $f(\\vb{c}) + Df(\\vb{c})(\\vb{p} - \\vb{c})$" : "Aproximación lineal $f(\\vb{c}) + Df(\\vb{c})(\\vb{p} - \\vb{c})$"} checked={showLin} onChange={setShowLin} />
         </>
       }
       readouts={
         <>
-          <Readout label="Centro $\vb{c}$" value={`(${num(c[0], 2)}, ${num(c[1], 2)})`} />
+          <Readout label={en ? "Center $\\vb{c}$" : "Centro $\\vb{c}$"} value={`(${num(c[0], 2)}, ${num(c[1], 2)})`} />
           <Readout label="$\det Df(\vb{c}) = 4\|\vb{c}\|^2$" value={num(detJ, 3)} emphasis />
-          <Readout label="Inyectiva en el parche" value={folded ? 'no' : 'sí'} emphasis={folded} />
-          <Readout label="Fracción del parche con dos preimágenes" value={`${num(100 * foldFrac, 1)} %`} />
-          <Readout label="Resto $2h^2$ frente a parte lineal $2\sqrt2\,\|\vb{c}\|h$" value={`${num(linErr, 3)} frente a ${num(linSize, 3)}`} />
+          <Readout label={en ? "Injective on the patch" : "Inyectiva en el parche"} value={folded ? 'no' : (en ? 'yes' : 'sí')} emphasis={folded} />
+          <Readout label={en ? "Fraction of the patch with two preimages" : "Fracción del parche con dos preimágenes"} value={`${num(100 * foldFrac, 1)} %`} />
+          <Readout label={en ? "Remainder $2h^2$ versus linear part $2\\sqrt2\\,\\|\\vb{c}\\|h$" : "Resto $2h^2$ frente a parte lineal $2\\sqrt2\\,\\|\\vb{c}\\|h$"} value={`${num(linErr, 3)} ${en ? 'versus' : 'frente a'} ${num(linSize, 3)}`} />
           {folded ? (
             <Callout tone="warn">
-              <RichText text={`El parche contiene $\\vb{q} = (${num(qPt[0], 2)}, ${num(qPt[1], 2)})$ y $-\\vb{q}$, y los dos van a $\\vb{q}^2 = (${num(qImg[0], 2)}, ${num(qImg[1], 2)})$. Ningún entorno del origen es inyectivo: allí $\\det Df = 0$.`} />
+              <RichText text={en ? `The patch contains $\\vb{q} = (${num(qPt[0], 2)}, ${num(qPt[1], 2)})$ and $-\\vb{q}$, both mapping to $\\vb{q}^2 = (${num(qImg[0], 2)}, ${num(qImg[1], 2)})$. No neighborhood of the origin is injective: there $\\det Df = 0$.` : `El parche contiene $\\vb{q} = (${num(qPt[0], 2)}, ${num(qPt[1], 2)})$ y $-\\vb{q}$, y los dos van a $\\vb{q}^2 = (${num(qImg[0], 2)}, ${num(qImg[1], 2)})$. Ningún entorno del origen es inyectivo: allí $\\det Df = 0$.`} />
             </Callout>
           ) : detJ < 0.25 ? (
             <Callout tone="info">
-              <RichText text="Aún inyectiva, pero $Df(\vb{c})$ casi singular: el parche se encoge y la aproximación lineal ya no se parece a la imagen. El entorno donde hay inversa es cada vez más pequeño." />
+              <RichText text={en ? "Still injective, but $Df(\\vb{c})$ is nearly singular: the patch shrinks and the linear approximation no longer resembles the image. The neighborhood with an inverse becomes smaller." : "Aún inyectiva, pero $Df(\\vb{c})$ casi singular: el parche se encoge y la aproximación lineal ya no se parece a la imagen. El entorno donde hay inversa es cada vez más pequeño."} />
             </Callout>
           ) : null}
         </>
@@ -136,9 +138,9 @@ export default function LocalInversePatch() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Dominio: el parche y su centro $\vb{c}$" />
+            <RichText text={en ? "Domain: the patch and its center $\\vb{c}$" : "Dominio: el parche y su centro $\\vb{c}$"} />
           </div>
-          <Plot x={[-R, R]} y={[-R, R]} height={H} grid="major" ticks={!narrow} xStep={0.5} yStep={0.5} ariaLabel="Parche cuadrado en el dominio">
+          <Plot x={[-R, R]} y={[-R, R]} height={H} grid="major" ticks={!narrow} xStep={0.5} yStep={0.5} ariaLabel={en ? "Square patch in the domain" : "Parche cuadrado en el dominio"}>
             {folded && <FillPath points={corners.map((p) => [-p[0], -p[1]] as Vec2)} fill="var(--ink-3)" opacity={0.08} stroke="var(--ink-3)" width={1} />}
             {cells.map((cl, i) => (
               <FillPath key={i} points={cl.dom} fill={cl.k ? cellB : cellA} opacity={0.22} />
@@ -172,15 +174,15 @@ export default function LocalInversePatch() {
               r={6.5}
               label="\vb{c}"
               labelOffset={[10, 4]}
-              name="centro del parche"
+              name={en ? "patch center" : "centro del parche"}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Imagen por $f(x, y) = (x^2 - y^2,\ 2xy)$" />
+            <RichText text={en ? "Image under $f(x, y) = (x^2 - y^2,\\ 2xy)$" : "Imagen por $f(x, y) = (x^2 - y^2,\\ 2xy)$"} />
           </div>
-          <Plot x={[-RI, RI]} y={[-RI, RI]} height={H} grid="major" ticks={!narrow} ariaLabel="Imagen del parche por z al cuadrado">
+          <Plot x={[-RI, RI]} y={[-RI, RI]} height={H} grid="major" ticks={!narrow} ariaLabel={en ? "Image of the patch under z squared" : "Imagen del parche por z al cuadrado"}>
             {cells.map((cl, i) => (
               <FillPath key={i} points={cl.img} fill={cl.k ? cellB : cellA} opacity={0.22} />
             ))}
@@ -200,14 +202,14 @@ export default function LocalInversePatch() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'líneas horizontales del parche y sus imágenes', color: ROLE.e1, kind: 'line' },
-            { label: 'líneas verticales', color: ROLE.e2, kind: 'line' },
-            { label: 'aproximación lineal', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'origen ($\\det Df = 0$)', color: ROLE.v, kind: 'dot' },
+            { label: en ? 'horizontal patch lines and their images' : 'líneas horizontales del parche y sus imágenes', color: ROLE.e1, kind: 'line' },
+            { label: en ? 'vertical lines' : 'líneas verticales', color: ROLE.e2, kind: 'line' },
+            { label: en ? 'linear approximation' : 'aproximación lineal', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'origin ($\\det Df = 0$)' : 'origen ($\\det Df = 0$)', color: ROLE.v, kind: 'dot' },
             ...(folded
               ? [
-                  { label: 'parche reflejado $-S$: lo que comparte con el parche se pliega', color: 'var(--ink-3)', kind: 'area' as const },
-                  { label: '$\\vb{q}$, $-\\vb{q}$ y su imagen común $\\vb{q}^2$', color: ROLE.w, kind: 'dot' as const },
+                  { label: en ? 'reflected patch $-S$: its overlap with the patch folds' : 'parche reflejado $-S$: lo que comparte con el parche se pliega', color: 'var(--ink-3)', kind: 'area' as const },
+                  { label: en ? '$\\vb{q}$, $-\\vb{q}$ and their common image $\\vb{q}^2$' : '$\\vb{q}$, $-\\vb{q}$ y su imagen común $\\vb{q}^2$', color: ROLE.w, kind: 'dot' as const },
                 ]
               : []),
           ]}

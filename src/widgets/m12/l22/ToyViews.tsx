@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Widget, Slider, Button, Readout, Legend, RichText, useAnimationFrame } from '@/widgets/kit';
 import { ViewsLab, now, num, minus, panelTitle, SvgText, useNarrow, useWidth, scaleOf, linearTicks, rng } from './lib';
@@ -75,7 +76,8 @@ function Plane({ title, F, sigma, W, H, noiseOff }: { title: string; F: Float64A
   );
 }
 
-export default function ToyViews() {
+export default function ToyViews({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(520, 260);
   const [sc, setSc] = useState(PRESETS[0].sc);
@@ -150,54 +152,54 @@ export default function ToyViews() {
 
   const diag =
     sc <= 0.25 && ss > 0.5
-      ? 'Los aumentos cambian el estilo: la representación conserva el contenido.'
+      ? (en ? "Augmentations change style, so the representation retains content." : 'Los aumentos cambian el estilo: la representación conserva el contenido.')
       : ss <= 0.25 && sc > 0.5
-        ? 'Los aumentos cambian el contenido: la representación conserva el estilo.'
+        ? (en ? "Augmentations change content, so the representation retains style." : 'Los aumentos cambian el contenido: la representación conserva el estilo.')
         : sc > 0.4 && ss > 0.4
-          ? 'Los aumentos cambian los dos factores: queda poco de cada uno.'
-          : 'Casi no hay aumentos: el codificador puede quedarse con lo que le resulte más fácil.';
+          ? (en ? "Augmentations change both factors, leaving little of either." : 'Los aumentos cambian los dos factores: queda poco de cada uno.')
+          : (en ? "With almost no augmentation, the encoder may retain whichever factor is easiest." : 'Casi no hay aumentos: el codificador puede quedarse con lo que le resulte más fácil.');
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => choose(PRESETS[0])}
-      hint="Cada color es un ejemplo; el círculo lleno y el vacío son sus dos vistas. Mira en qué plano se separan las vistas y qué línea de abajo sube. Mueve los deslizadores con el entrenamiento en marcha."
+      hint={en ? "Each color represents one example. The filled and hollow circles are its two views. See which plane separates the views and which line rises below. Move the sliders while training runs." : "Cada color es un ejemplo; el círculo lleno y el vacío son sus dos vistas. Mira en qué plano se separan las vistas y qué línea de abajo sube. Mueve los deslizadores con el entrenamiento en marcha."}
       controls={
         <>
-          <Slider label="Perturbación del contenido $\sigma_c$" value={sc} min={0} max={1.5} step={0.05} onChange={setSc} format={(v) => num(v, 2)} />
-          <Slider label="Perturbación del estilo $\sigma_s$" value={ss} min={0} max={1.5} step={0.05} onChange={setSs} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Content perturbation $\\sigma_c$" : "Perturbación del contenido $\\sigma_c$"} value={sc} min={0} max={1.5} step={0.05} onChange={setSc} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Style perturbation $\\sigma_s$" : "Perturbación del estilo $\\sigma_s$"} value={ss} min={0} max={1.5} step={0.05} onChange={setSs} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            {PRESETS.map((p) => (
-              <Button key={p.label} onClick={() => choose(p)}>
-                {p.label}
+            {PRESETS.map((p, i) => (
+              <Button key={en ? ['Perturb style', 'Perturb content', 'Perturb both', 'No augmentations'][i] : p.label} onClick={() => choose(p)}>
+                {en ? ['Perturb style', 'Perturb content', 'Perturb both', 'No augmentations'][i] : p.label}
               </Button>
             ))}
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setRunning((r) => !r)} disabled={L.step >= 3000 && !running}>
-              {running ? 'Pausa' : 'Entrenar'}
+              {running ? (en ? "Pause" : 'Pausa') : (en ? "Train" : 'Entrenar')}
             </Button>
-            <Button onClick={() => restart(par.current.sc, par.current.ss)}>Reiniciar red</Button>
+            <Button onClick={() => restart(par.current.sc, par.current.ss)}>{en ? 'Reset network' : 'Reiniciar red'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos de entrenamiento" value={`${L.step}`} />
-          <Readout label="Contenido retenido ($R^2$)" value={minus(num(last.content, 2))} emphasis color="var(--viz-1)" />
-          <Readout label="Estilo retenido ($R^2$)" value={minus(num(last.style, 2))} emphasis color="var(--viz-2)" />
+          <Readout label={en ? "Training steps" : "Pasos de entrenamiento"} value={`${L.step}`} />
+          <Readout label={en ? "Content retained ($R^2$)" : "Contenido retenido ($R^2$)"} value={minus(num(last.content, 2))} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Style retained ($R^2$)" : "Estilo retenido ($R^2$)"} value={minus(num(last.style, 2))} emphasis color="var(--viz-2)" />
           <RichText text={diag} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
-          <Plane title="Plano del **contenido** $c$: las dos vistas de cada ejemplo" F={L.C} sigma={sc} W={PW} H={PH} noiseOff={0} />
-          <Plane title="Plano del **estilo** $s$: las dos vistas de cada ejemplo" F={L.S} sigma={ss} W={PW} H={PH} noiseOff={4} />
+          <Plane title={en ? "**Content** plane $c$: both views of each example" : "Plano del **contenido** $c$: las dos vistas de cada ejemplo"} F={L.C} sigma={sc} W={PW} H={PH} noiseOff={0} />
+          <Plane title={en ? "**Style** plane $s$: both views of each example" : "Plano del **estilo** $s$: las dos vistas de cada ejemplo"} F={L.S} sigma={ss} W={PW} H={PH} noiseOff={4} />
         </div>
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-          <RichText text="Cuánto de cada factor se puede leer de la incrustación (regresión de vecinos, datos retenidos)" />
+          <RichText text={en ? "How much of each factor the embedding retains (nearest-neighbor regression, held-out data)" : "Cuánto de cada factor se puede leer de la incrustación (regresión de vecinos, datos retenidos)"} />
         </div>
-        <svg viewBox={`0 0 ${TW} ${TH}`} width={TW} height={TH} role="img" aria-label="Retención de contenido y de estilo durante el entrenamiento" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${TW} ${TH}`} width={TW} height={TH} role="img" aria-label={en ? "Content and style retained during training" : "Retención de contenido y de estilo durante el entrenamiento"} style={{ display: 'block', maxWidth: '100%' }}>
           {xt.map((t) => (
             <g key={`x${t.v}`}>
               <line x1={sx(t.v)} x2={sx(t.v)} y1={m.t} y2={TH - m.b} stroke="var(--viz-grid)" />
@@ -214,13 +216,13 @@ export default function ToyViews() {
           <polyline points={pathOf('style')} fill="none" stroke="var(--viz-2)" strokeWidth={2} strokeLinejoin="round" />
           <circle cx={sx(last.step)} cy={sy(Math.max(-0.4, last.content))} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={2} />
           <circle cx={sx(last.step)} cy={sy(Math.max(-0.4, last.style))} r={4.5} fill="var(--viz-2)" stroke="var(--viz-surface)" strokeWidth={2} />
-          <SvgText x={(m.l + TW - m.r) / 2} y={TH - 3} anchor="middle" size={10} weight={500}>pasos de entrenamiento</SvgText>
+          <SvgText x={(m.l + TW - m.r) / 2} y={TH - 3} anchor="middle" size={10} weight={500}>{en ? 'training steps' : 'pasos de entrenamiento'}</SvgText>
         </svg>
         <Legend
           items={[
-            { label: 'contenido $c$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'estilo $s$', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'vista 1 (lleno) y vista 2 (vacío)', color: 'var(--ink-2)', kind: 'dot' },
+            { label: (en ? "content $c$" : 'contenido $c$'), color: 'var(--viz-1)', kind: 'line' },
+            { label: (en ? "style $s$" : 'estilo $s$'), color: 'var(--viz-2)', kind: 'line' },
+            { label: (en ? "view 1 (filled) and view 2 (hollow)" : 'vista 1 (lleno) y vista 2 (vacío)'), color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>

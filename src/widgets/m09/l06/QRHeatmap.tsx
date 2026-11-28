@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Legend, Callout, RichText, Player, useStepper, useNarrow, useWidth, rng, num, r2 } from '@/widgets/kit';
 import { randomOrthogonal, matmul, transpose, hessenberg, qrStepTridiag, wilkinsonShift, copy, type Mat } from './lib';
@@ -95,11 +96,12 @@ const cellColor = (v: number) => {
   return BINS.find((b) => l >= b.min)!.color;
 };
 
-function Heat({ f, size }: { f: Frame; size: number }) {
+function Heat({ f, size, locale }: { f: Frame; size: number; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const pad = 4;
   const c = (size - 2 * pad) / N;
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Mapa de calor de |t_ij|" style={{ display: 'block', margin: '0 auto' }}>
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={tr("Mapa de calor de |t_ij|", "Heatmap of |t_ij|")} style={{ display: 'block', margin: '0 auto' }}>
       {f.T.map((row, i) =>
         row.map((v, j) => (
           <rect key={`${i}-${j}`} x={r2(pad + j * c)} y={r2(pad + i * c)} width={r2(c - 1.5)} height={r2(c - 1.5)} rx={2} fill={cellColor(v)} stroke="var(--viz-grid)" strokeWidth={v === 0 ? 1 : 0} />
@@ -116,7 +118,8 @@ function Heat({ f, size }: { f: Frame; size: number }) {
   );
 }
 
-function SubdiagChart({ frames, k, width, height }: { frames: Frame[]; k: number; width: number; height: number }) {
+function SubdiagChart({ frames, k, width, height, locale }: { frames: Frame[]; k: number; width: number; height: number; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const h = height;
   const m = { l: 58, r: 10, t: 10, b: 34 };
   const n = frames.length - 1;
@@ -148,7 +151,7 @@ function SubdiagChart({ frames, k, width, height }: { frames: Frame[]; k: number
     return out;
   })();
   return (
-    <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} role="img" aria-label="Elementos subdiagonales en escala logarítmica" style={{ display: 'block' }}>
+    <svg width={width} height={h} viewBox={`0 0 ${width} ${h}`} role="img" aria-label={tr("Elementos subdiagonales en escala logarítmica", "Subdiagonal entries on a log scale")} style={{ display: 'block' }}>
       {ticksY.map((t) => (
         <g key={t}>
           <line x1={m.l} x2={width - m.r} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -163,7 +166,7 @@ function SubdiagChart({ frames, k, width, height }: { frames: Frame[]; k: number
         </text>
       ))}
       <text x={m.l + W / 2} y={h - 4} textAnchor="middle" fontSize={11} fill="var(--ink-2)">
-        pasos QR tras la reducción
+        {tr("pasos QR tras la reducción", "QR steps after reduction")}
       </text>
       <text x={12} y={r2(m.t + H / 2)} textAnchor="middle" fontSize={11} fill="var(--ink-2)" transform={`rotate(-90 12 ${r2(m.t + H / 2)})`}>
         |t(k+1, k)|
@@ -179,7 +182,8 @@ function SubdiagChart({ frames, k, width, height }: { frames: Frame[]; k: number
   );
 }
 
-export default function QRHeatmap() {
+export default function QRHeatmap({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [which, setWhich] = useState<Which>('pos');
   const [mode, setMode] = useState<Mode>('wilkinson');
   const frames = useMemo(() => simulate(which, mode), [which, mode]);
@@ -204,8 +208,8 @@ export default function QRHeatmap() {
   const gained = prevSub && sub > 0 ? Math.log10(prevSub / sub) : null;
   const eigFound = f.phase === 'orig' ? [] : f.T.map((r, i) => r[i]).filter((_, i) => i > f.hi || (f.done && i === 0));
 
-  const phaseText = f.phase === 'orig' ? 'matriz original' : f.phase === 'hess' ? 'tras la reducción a tridiagonal' : `paso QR ${k - 1}`;
-  const status =
+  const phaseText = f.phase === 'orig' ? tr("matriz original", "original matrix") : f.phase === 'hess' ? tr("tras la reducción a tridiagonal", "after tridiagonal reduction") : `${tr('paso QR', 'QR step')} ${k - 1}`;
+  const status = locale === 'en' ? (!finished && mode === 'none' && which === 'pm' ? 'Eigenvalues come in $\\pm\\sigma_i$ pairs of equal magnitude: entries separating distinct pairs vanish, but not those inside a pair, and the final $2\\times 2$ block never converges.' : !finished && mode === 'rayleigh' && which === 'pm' ? 'The diagonal is zero and remains so: the Rayleigh shift is always 0, equivalent to no shift, and the final $2\\times 2$ block does not advance.' : !finished ? `It does not finish in ${MAX_STEPS} steps: unshifted convergence is linear, with factors $|\\lambda_{j+1}/\\lambda_j|$ near 1.` : null) :
     !finished && mode === 'none' && which === 'pm'
       ? 'Los autovalores van por pares $\\pm\\sigma_i$ del mismo módulo: se apagan los elementos que separan pares distintos, pero no los de dentro de un par, y el bloque $2\\times 2$ final no converge nunca.'
       : !finished && mode === 'rayleigh' && which === 'pm'
@@ -215,7 +219,7 @@ export default function QRHeatmap() {
           : null;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setWhich('pos');
@@ -223,48 +227,48 @@ export default function QRHeatmap() {
         stepper.setPlaying(false);
         stepper.setStep(frames.length - 1);
       }}
-      hint="Reproduce desde el principio. Cambia el desplazamiento y mira la curva rosa: una recta (lineal) o un desplome que triplica las cifras (cúbica). Prueba después el espectro ±."
+      hint={tr("Reproduce desde el principio. Cambia el desplazamiento y mira la curva rosa: una recta (lineal) o un desplome que triplica las cifras (cúbica). Prueba después el espectro ±.", "Play from the beginning. Change the shift and watch the pink curve: a straight line (linear) or a plunge tripling the digits (cubic). Then try the ± spectrum.")}
       controls={
         <>
           <Segmented<Which>
-            label="Matriz"
+            label={tr("Matriz", "Matrix")}
             value={which}
             onChange={(v) => {
               setWhich(v);
               stepper.setPlaying(false);
             }}
             options={[
-              { value: 'pos', label: 'Espectro 8 … 0.5' },
-              { value: 'pm', label: 'Espectro $\\pm\\sigma_i$' },
+              { value: 'pos', label: tr("Espectro 8 … 0.5", "Spectrum 8 … 0.5") },
+              { value: 'pm', label: tr('Espectro $\\pm\\sigma_i$', 'Spectrum $\\pm\\sigma_i$') },
             ]}
           />
           <Segmented<Mode>
-            label="Desplazamiento"
+            label={tr("Desplazamiento", "Shift")}
             value={mode}
             onChange={(v) => {
               setMode(v);
               stepper.setPlaying(false);
             }}
             options={[
-              { value: 'none', label: 'Ninguno' },
+              { value: 'none', label: tr("Ninguno", "None") },
               { value: 'rayleigh', label: 'Rayleigh' },
               { value: 'wilkinson', label: 'Wilkinson' },
             ]}
           />
-          <Player stepper={stepper} label={(s) => (s === 0 ? 'original' : s === 1 ? 'Householder' : `paso ${s - 1}`)} />
+          <Player stepper={stepper} label={(s) => (s === 0 ? 'original' : s === 1 ? 'Householder' : `${tr('paso', 'step')} ${s - 1}`)} />
         </>
       }
-      readouts={!mounted ? <Readout label="Calculando" value="…" /> : 
+      readouts={!mounted ? <Readout label={tr("Calculando", "Computing")} value="…" /> :
         <>
-          <Readout label="Fotograma" value={phaseText} />
-          <Readout label="Desplazamiento $\mu$ de este paso" value={f.mu === null ? '−' : num(f.mu, 6)} />
-          <Readout label="$|t_{m,m-1}|$ del bloque activo" value={f.hi > 0 ? (sub === 0 ? '0' : sub.toExponential(1).replace('-', '−')) : '−'} color="var(--viz-5)" />
-          <Readout label="Cifras ganadas en este paso" value={gained === null ? '−' : num(gained, 1)} />
-          <Readout label="Autovalores deflactados" value={`${f.phase === 'orig' ? 0 : eigFound.length} de ${N}`} emphasis />
-          <Readout label="Pasos QR en total" value={finished ? String(qrSteps) : `más de ${MAX_STEPS}`} />
+          <Readout label={tr("Fotograma", "Frame")} value={phaseText} />
+          <Readout label={tr("Desplazamiento $\\mu$ de este paso", "Shift $\\mu$ at this step")} value={f.mu === null ? '−' : num(f.mu, 6)} />
+          <Readout label={tr("$|t_{m,m-1}|$ del bloque activo", "$|t_{m,m-1}|$ of active block")} value={f.hi > 0 ? (sub === 0 ? '0' : sub.toExponential(1).replace('-', '−')) : '−'} color="var(--viz-5)" />
+          <Readout label={tr("Cifras ganadas en este paso", "Digits gained this step")} value={gained === null ? '−' : num(gained, 1)} />
+          <Readout label={tr("Autovalores deflactados", "Deflated eigenvalues")} value={`${f.phase === 'orig' ? 0 : eigFound.length} ${tr('de', 'of')} ${N}`} emphasis />
+          <Readout label={tr("Pasos QR en total", "Total QR steps")} value={finished ? String(qrSteps) : `${tr('más de', 'more than')} ${MAX_STEPS}`} />
           {eigFound.length > 0 && (
             <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>
-              Encontrados: {eigFound.map((x) => num(x, 4)).join(' · ')}
+              {tr('Encontrados', 'Found')}: {eigFound.map((x) => num(x, 4)).join(' · ')}
             </div>
           )}
           {status && (
@@ -277,10 +281,10 @@ export default function QRHeatmap() {
     >
       <div ref={ref} style={{ display: 'flex', flexDirection: narrow ? 'column' : 'row', gap: 16, alignItems: 'center', minWidth: 0 }}>
         <div style={{ flex: '0 0 auto' }}>
-          <Heat f={f} size={heatSize} />
+          <Heat locale={locale} f={f} size={heatSize} />
         </div>
         <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-          <SubdiagChart frames={frames} k={k} width={chartW} height={narrow ? 210 : Math.max(220, heatSize - 10)} />
+          <SubdiagChart locale={locale} frames={frames} k={k} width={chartW} height={narrow ? 210 : Math.max(220, heatSize - 10)} />
         </div>
       </div>
       <div style={{ marginTop: '0.5rem', display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.9rem', alignItems: 'center', fontSize: '0.8rem', color: 'var(--ink-2)' }}>
@@ -293,15 +297,15 @@ export default function QRHeatmap() {
         ))}
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           <span style={{ width: 12, height: 12, borderRadius: 2, background: 'var(--viz-surface)', border: '1px solid var(--viz-grid)', display: 'inline-block' }} />
-          0 exacto
+          0 {tr('exacto', 'exact')}
         </span>
       </div>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'bloque activo y su último elemento subdiagonal', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'resto de elementos subdiagonales', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'deflación (autovalor aislado)', color: 'var(--ink)', kind: 'dot' },
+            { label: tr("bloque activo y su último elemento subdiagonal", "active block and its last subdiagonal entry"), color: 'var(--viz-5)', kind: 'line' },
+            { label: tr("resto de elementos subdiagonales", "other subdiagonal entries"), color: 'var(--viz-1)', kind: 'line' },
+            { label: tr("deflación (autovalor aislado)", "deflation (isolated eigenvalue)"), color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

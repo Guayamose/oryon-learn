@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, PointMark, Select, Slider, Segmented, Readout, LiveTex, Callout, RichText, ControlGroup, Legend, Player, useStepper, useNarrow, num, VIZ, type Vec2 } from '@/widgets/kit';
 import { ODES, forward, discreteAdjoint, continuousAdjoint, fdProgram, type OdeKey } from './lib';
@@ -39,7 +40,8 @@ const range = (vals: number[]) => {
   return [lo - pad, hi + pad] as [number, number];
 };
 
-export default function AdjointOdeFlow() {
+export default function AdjointOdeFlow({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [key, setKey] = useState<OdeKey>('rigido');
   const o = ODES[key];
@@ -90,19 +92,19 @@ export default function AdjointOdeFlow() {
   const ph = narrow ? 170 : 200;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setSystem('rigido');
         setMode('rec');
       }}
-      hint="Elige el sistema y el modo, y reproduce la pasada hacia atrás. Compara los gradientes de las lecturas: el discreto coincide con las diferencias del programa; el continuo, solo si el estado reconstruido sigue a la trayectoria."
+      hint={tr("Elige el sistema y el modo, y reproduce la pasada hacia atrás. Compara los gradientes de las lecturas: el discreto coincide con las diferencias del programa; el continuo, solo si el estado reconstruido sigue a la trayectoria.", "Choose the system and mode, and play the backward pass. Compare the gradient readouts: the discrete one matches differences of the program; the continuous one does so only if the reconstructed state follows the trajectory.")}
       controls={
         <>
-          <ControlGroup title="Sistema">
-            <Select label="EDO" value={key} options={(Object.keys(ODES) as OdeKey[]).map((k) => ({ value: k, label: ODES[k].label }))} onChange={setSystem} />
+          <ControlGroup title={tr("Sistema", "System")}>
+            <Select label={tr("EDO", "ODE")} value={key} options={(Object.keys(ODES) as OdeKey[]).map((k) => ({ value: k, label: locale === 'en' ? ({ rigido: 'Stiff (dissipative)', lv: 'Oscillatory (Lotka–Volterra)', lorenz: 'Chaotic (Lorenz)' })[k] : ODES[k].label }))} onChange={setSystem} />
             <Slider
-              label={`pasos de RK4 $N$ ($h = ${num(h, 4)}$)`}
+              label={`${tr('pasos de RK4', 'RK4 steps')} $N$ ($h = ${num(h, 4)}$)`}
               value={N}
               min={o.Nrange[0]}
               max={o.Nrange[1]}
@@ -114,16 +116,16 @@ export default function AdjointOdeFlow() {
               }}
               format={(x) => String(x)}
             />
-            {key === 'lorenz' && <Slider label="horizonte $T$" value={T} min={0.25} max={3} step={0.25} onChange={setT} />}
+            {key === 'lorenz' && <Slider label={tr("horizonte $T$", "time horizon $T$")} value={T} min={0.25} max={3} step={0.25} onChange={setT} />}
           </ControlGroup>
-          <ControlGroup title="Gradiente">
+          <ControlGroup title={tr("Gradiente", "Gradient")}>
             <Segmented
               value={mode}
               onChange={setMode}
               options={[
-                { value: 'rec', label: 'continuo, z reconstruida' },
-                { value: 'stored', label: 'continuo, z guardada' },
-                { value: 'disc', label: 'discreto' },
+                { value: 'rec', label: tr("continuo, z reconstruida", "continuous, reconstructed z") },
+                { value: 'stored', label: tr("continuo, z guardada", "continuous, stored z") },
+                { value: 'disc', label: tr("discreto", "discrete") },
               ]}
             />
           </ControlGroup>
@@ -133,27 +135,27 @@ export default function AdjointOdeFlow() {
       readouts={
         <>
           <LiveTex tex={o.tex} />
-          <LiveTex tex={o.thetaTex} caption="el parámetro respecto al que se deriva" />
-          <Readout label="$dL/d\theta$ adjunto discreto" value={num(gDisc, 6)} color="var(--ink-2)" />
-          <Readout label="diferencia central del programa" value={`${num(data.fd, 6)}  (error rel. ${relErr(data.fd).toExponential(1)})`} />
-          <Readout label="continuo, $z$ guardada" value={`${num(data.sto.g, 6)}  (${relErr(data.sto.g).toExponential(1)})`} />
-          <Readout label="continuo, $z$ reconstruida" value={Number.isFinite(data.rec.g) ? `${num(data.rec.g, 6)}  (${relErr(data.rec.g).toExponential(1)})` : 'NaN: la reconstrucción desbordó'} emphasis={mode === 'rec'} />
-          <Readout label={`$\\max\\norm{z_{\\mathrm{rec}} - z}$ en $[${num(t(nStop), 2)}, T]$`} value={Number.isFinite(recErr) ? recErr.toExponential(1) : 'desbordado'} />
+          <LiveTex tex={o.thetaTex} caption={tr("el parámetro respecto al que se deriva", "the parameter being differentiated with respect to")} />
+          <Readout label={tr("$dL/d\\theta$ adjunto discreto", "$dL/d\\theta$ discrete adjoint")} value={num(gDisc, 6)} color="var(--ink-2)" />
+          <Readout label={tr("diferencia central del programa", "central difference of the program")} value={`${num(data.fd, 6)}  (${tr('error rel.', 'rel. error')} ${relErr(data.fd).toExponential(1)})`} />
+          <Readout label={tr("continuo, $z$ guardada", "continuous, stored $z$")} value={`${num(data.sto.g, 6)}  (${relErr(data.sto.g).toExponential(1)})`} />
+          <Readout label={tr("continuo, $z$ reconstruida", "continuous, reconstructed $z$")} value={Number.isFinite(data.rec.g) ? `${num(data.rec.g, 6)}  (${relErr(data.rec.g).toExponential(1)})` : tr("NaN: la reconstrucción desbordó", "NaN: reconstruction overflowed")} emphasis={mode === 'rec'} />
+          <Readout label={`$\\max\\norm{z_{\\mathrm{rec}} - z}$ ${tr('en', 'on')} $[${num(t(nStop), 2)}, T]$`} value={Number.isFinite(recErr) ? recErr.toExponential(1) : tr("desbordado", "overflowed")} />
           {mode === 'rec' && (!Number.isFinite(data.rec.g) || relErr(data.rec.g) > 1e-2) && (
             <Callout tone="warn">
-              <RichText text="La reconstrucción hacia atrás se separa de la trayectoria: hacia atrás, los modos que hacia delante se amortiguan crecen exponencialmente, y el adjunto se evalúa en estados equivocados." />
+              <RichText text={tr("La reconstrucción hacia atrás se separa de la trayectoria: hacia atrás, los modos que hacia delante se amortiguan crecen exponencialmente, y el adjunto se evalúa en estados equivocados.", "Backward reconstruction diverges from the trajectory: modes that decay forward grow exponentially backward, so the adjoint is evaluated at incorrect states.")} />
             </Callout>
           )}
           {mode === 'disc' && (
             <Callout tone="good">
-              <RichText text="El adjunto discreto es la retropropagación del propio RK4: coincide con las diferencias del programa hasta el error de estas, sea cual sea el sistema." />
+              <RichText text={tr("El adjunto discreto es la retropropagación del propio RK4: coincide con las diferencias del programa hasta el error de estas, sea cual sea el sistema.", "The discrete adjoint is backpropagation through RK4 itself: it matches program differences up to their error, regardless of the system.")} />
             </Callout>
           )}
         </>
       }
     >
-      <Caption text="Estado: trayectoria hacia delante (continua) y estado reconstruido hacia atrás (discontinua)" />
-      <Plot x={[0, T]} y={zWin} equal={false} height={ph} grid ticks margin={{ left: 40 }} ariaLabel="Trayectoria del estado hacia delante y reconstrucción hacia atrás">
+      <Caption text={tr("Estado: trayectoria hacia delante (continua) y estado reconstruido hacia atrás (discontinua)", "State: forward trajectory (solid) and backward reconstructed state (dashed)")} />
+      <Plot x={[0, T]} y={zWin} equal={false} height={ph} grid ticks margin={{ left: 40 }} ariaLabel={tr("Trayectoria del estado hacia delante y reconstrucción hacia atrás", "Forward state trajectory and backward reconstruction")}>
         <Segment from={[t(nStop), zWin[0]]} to={[t(nStop), zWin[1]]} color="var(--ink-3)" width={1} dashed />
         {Array.from({ length: o.dim }, (_, i) => (
           <Curve key={`f${i}`} points={data.zs.map((z, n) => [t(n), z[i]] as Vec2)} color={COLS[i]} width={1.75} opacity={0.85} />
@@ -164,8 +166,8 @@ export default function AdjointOdeFlow() {
           )}
         {mode === 'rec' && Array.from({ length: o.dim }, (_, i) => Number.isFinite(data.rec.zr[nStop][i]) && data.rec.zr[nStop][i] >= zWin[0] && data.rec.zr[nStop][i] <= zWin[1] && <PointMark key={`p${i}`} at={[t(nStop), data.rec.zr[nStop][i]]} color={COLS[i]} r={4} />)}
       </Plot>
-      <Caption text="Adjunto $a(t) = \partial L/\partial z(t)$ del modo elegido (color) y adjunto discreto (gris)" />
-      <Plot x={[0, T]} y={aWin} equal={false} height={ph} grid ticks margin={{ left: 40 }} ariaLabel="Adjunto integrado hacia atrás">
+      <Caption text={tr("Adjunto $a(t) = \\partial L/\\partial z(t)$ del modo elegido (color) y adjunto discreto (gris)", "Adjoint $a(t) = \\partial L/\\partial z(t)$ of the selected mode (color) and discrete adjoint (grey)")} />
+      <Plot x={[0, T]} y={aWin} equal={false} height={ph} grid ticks margin={{ left: 40 }} ariaLabel={tr("Adjunto integrado hacia atrás", "Adjoint integrated backward")}>
         {Array.from({ length: o.dim }, (_, i) => (
           <Curve key={`d${i}`} points={data.disc.as.map((a, n) => [t(n), a[i]] as Vec2)} color="var(--ink-3)" width={3} opacity={0.45} />
         ))}
@@ -176,9 +178,9 @@ export default function AdjointOdeFlow() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            ...o.names.map((nm, i) => ({ label: `componente $${nm}$`, color: COLS[i], kind: 'line' as const })),
-            { label: 'reconstrucción hacia atrás', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'adjunto discreto (referencia)', color: 'var(--ink-3)', kind: 'line' },
+            ...o.names.map((nm, i) => ({ label: `${tr('componente', 'component')} $${nm}$`, color: COLS[i], kind: 'line' as const })),
+            { label: tr("reconstrucción hacia atrás", "backward reconstruction"), color: 'var(--ink-2)', kind: 'dash' },
+            { label: tr("adjunto discreto (referencia)", "discrete adjoint (reference)"), color: 'var(--ink-3)', kind: 'line' },
           ]}
         />
       </div>

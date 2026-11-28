@@ -19,7 +19,8 @@ interface St {
   hist: number[]; // θ tras cada paso M (empieza con θ0)
 }
 
-export default function EmBoundClimb() {
+export default function EmBoundClimb({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [sep, setSep] = useState(3);
   const [th0, setTh0] = useState(-0.4);
   const [st, setSt] = useState<St>({ th: -0.4, t: -0.4, hist: [-0.4] });
@@ -90,6 +91,13 @@ export default function EmBoundClimb() {
   else
     msg = `$\\theta$ salta al máximo de la parábola. $\\ell$ sube ${num(last!.dl, 3)}: lo que sube la cota (${num(last!.db, 3)}) más la KL que se abre (${num(gap!, 3)}).`;
 
+  if (en) {
+    if (st.t === null) msg = 'There is no bound yet. Press E-step to construct the lower bound with q equal to the posterior at the current θ.';
+    else if (tight && !converged) msg = 'After the E-step the bound touches ℓ at θ = ' + fx(st.th, 2) + ' and stays below it elsewhere. It is a parabola of curvature Σrᵢ = ' + num(bound!.curv, 1) + '. Press M-step.';
+    else if (converged) msg = frac < 1 ? 'Fixed point at θ* = ' + fx(st.th, 3) + ': the bound touches ℓ at its maximum. Is it global? Inspect the blue curve.' : 'Fixed point at θ = ' + fx(st.th, 3) + ', but it is a minimum of ℓ: EM remains here only if initialized exactly here.';
+    else msg = 'θ jumps to the parabola maximum. ℓ rises by ' + num(last!.dl, 3) + ': the bound increase (' + num(last!.db, 3) + ') plus the KL gap (' + num(gap!, 3) + ').';
+  }
+
   return (
     <Widget
       onReset={() => {
@@ -97,36 +105,36 @@ export default function EmBoundClimb() {
         setTh0(-0.4);
         restart(-0.4);
       }}
-      hint="Alterna «Paso E» y «Paso M». Cambia el punto de partida o la separación de los grupos para ver otros máximos."
+      hint={en ? "Alternate “E-step” and “M-step”. Change the starting point or group separation to see other maxima." : "Alterna «Paso E» y «Paso M». Cambia el punto de partida o la separación de los grupos para ver otros máximos."}
       controls={
         <>
-          <Slider label="Separación de los grupos $s$" value={sep} min={1.5} max={4.5} step={0.1} onChange={(v) => { setSep(v); restart(th0); }} format={(v) => num(v, 1)} />
-          <Slider label="Punto de partida $\theta_0$" value={th0} min={-5.5} max={5.5} step={0.05} onChange={(v) => { setTh0(v); restart(v); }} format={(v) => fx(v, 2)} />
+          <Slider label={en ? "Group separation $s$" : "Separación de los grupos $s$"} value={sep} min={1.5} max={4.5} step={0.1} onChange={(v) => { setSep(v); restart(th0); }} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Starting point $\\theta_0$" : "Punto de partida $\\theta_0$"} value={th0} min={-5.5} max={5.5} step={0.05} onChange={(v) => { setTh0(v); restart(v); }} format={(v) => fx(v, 2)} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button variant="primary" onClick={eStep} disabled={tight}>
-              Paso E
+              {en ? "E-step" : "Paso E"}
             </Button>
             <Button variant="primary" onClick={mStep} disabled={!tight || converged}>
-              Paso M
+              {en ? "M-step" : "Paso M"}
             </Button>
             <Button onClick={() => iterate(1)} disabled={converged}>
-              Iteración E + M
+              {en ? "E + M iteration" : "Iteración E + M"}
             </Button>
             <Button onClick={() => iterate(500)} disabled={converged}>
-              Hasta converger
+              {en ? "Until convergence" : "Hasta converger"}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $k$" value={String(k)} />
+          <Readout label={en ? "Iteration $k$" : "Iteración $k$"} value={String(k)} />
           <Readout label="$\theta_k$" value={fx(st.th, 4)} emphasis color="var(--viz-1)" />
           <Readout label="$\ell(\theta_k)$" value={fx(ll, 3)} />
-          <Readout label="Cota $\mathcal{L}(q, \theta_k)$" value={L === null ? 'n/d' : fx(L, 3)} color="var(--viz-2)" />
-          <Readout label="Hueco: KL entre $q$ y la posterior en $\theta_k$" value={gap === null ? 'n/d' : num(gap, 4)} color="var(--viz-5)" />
-          <Readout label="Mayor bajada de $\ell$ entre iteraciones" value={k > 0 ? num(Math.min(0, ...lls.slice(1).map((v, i) => v - lls[i])), 6) : 'n/d'} />
-          <Readout label="Tasa lineal en el punto fijo, $1 - I_{\mathrm{obs}}/I_c$" value={converged ? num(frac, 3) : 'n/d'} />
+          <Readout label={en ? "Bound $\\mathcal{L}(q, \\theta_k)$" : "Cota $\\mathcal{L}(q, \\theta_k)$"} value={L === null ? (en ? 'n/a' : 'n/d') : fx(L, 3)} color="var(--viz-2)" />
+          <Readout label={en ? "Gap: KL between $q$ and posterior at $\\theta_k$" : "Hueco: KL entre $q$ y la posterior en $\\theta_k$"} value={gap === null ? (en ? 'n/a' : 'n/d') : num(gap, 4)} color="var(--viz-5)" />
+          <Readout label={en ? "Largest decrease in $\\ell$ between iterations" : "Mayor bajada de $\\ell$ entre iteraciones"} value={k > 0 ? num(Math.min(0, ...lls.slice(1).map((v, i) => v - lls[i])), 6) : (en ? 'n/a' : 'n/d')} />
+          <Readout label={en ? "Linear rate at the fixed point, $1 - I_{\\mathrm{obs}}/I_c$" : "Tasa lineal en el punto fijo, $1 - I_{\\mathrm{obs}}/I_c$"} value={converged ? num(frac, 3) : (en ? 'n/a' : 'n/d')} />
           <Callout tone={converged ? (frac < 1 ? 'good' : 'warn') : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -134,9 +142,9 @@ export default function EmBoundClimb() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Log-verosimilitud $\ell(\theta)$ y cota inferior $\mathcal{L}(q, \theta)$" />
+        <RichText text={en ? "Log-likelihood $\\ell(\\theta)$ and lower bound $\\mathcal{L}(q, \\theta)$" : "Log-verosimilitud $\\ell(\\theta)$ y cota inferior $\\mathcal{L}(q, \\theta)$"} />
       </div>
-      <ChartFrame c={c} xLabel="θ" ariaLabel="Log-verosimilitud y cota inferior de EM">
+      <ChartFrame c={c} xLabel="θ" ariaLabel={en ? "EM log-likelihood and lower bound" : "Log-verosimilitud y cota inferior de EM"}>
         <path d={pathOf(llCurve, c.sx, c.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
         {bound && <path d={pathOf(bound.pts, c.sx, c.sy)} fill="none" stroke="var(--viz-2)" strokeWidth={2} />}
         {gap !== null && gap > 1e-6 && <line x1={c.sx(st.th)} x2={c.sx(st.th)} y1={c.sy(L!)} y2={c.sy(ll)} stroke="var(--viz-5)" strokeWidth={3} />}
@@ -149,22 +157,22 @@ export default function EmBoundClimb() {
       <Legend
         items={[
           { label: '$\\ell(\\theta) = \\log p(x \\mid \\theta)$', color: 'var(--viz-1)' },
-          { label: 'cota $\\mathcal{L}(q, \\theta)$ con $q = p(z \\mid x, t)$', color: 'var(--viz-2)' },
-          { label: 'hueco = KL', color: 'var(--viz-5)' },
-          { label: 'iterados anteriores', color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? 'bound $\\mathcal{L}(q, \\theta)$ with $q = p(z \\mid x, t)$' : 'cota $\\mathcal{L}(q, \\theta)$ con $q = p(z \\mid x, t)$'), color: 'var(--viz-2)' },
+          { label: (en ? 'gap = KL' : 'hueco = KL'), color: 'var(--viz-5)' },
+          { label: (en ? 'previous iterates' : 'iterados anteriores'), color: 'var(--ink-3)', kind: 'dot' },
         ]}
       />
       {k > 0 && (
         <>
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text="$\ell(\theta_k)$ en cada iteración: nunca baja" />
+            <RichText text={en ? "$\\ell(\\theta_k)$ at each iteration: never decreases" : "$\\ell(\\theta_k)$ en cada iteración: nunca baja"} />
           </div>
           <LineChart
             height={150}
             endDots
             hover={false}
             series={[{ name: 'ℓ(θ_k)', points: lls.map((v, i) => [i, v] as [number, number]), color: 'var(--viz-1)' }]}
-            x={{ label: 'iteración k', domain: [0, Math.max(4, k)] }}
+            x={{ label: (en ? 'iteration k' : 'iteración k'), domain: [0, Math.max(4, k)] }}
             y={{ label: 'ℓ' }}
           />
         </>

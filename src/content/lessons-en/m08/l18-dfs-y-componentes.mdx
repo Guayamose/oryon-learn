@@ -1,0 +1,1410 @@
+---
+lesson: m08-l18
+status: completa
+summary: "Build linear graph traversals, topological orders, strongly connected components, bridges and articulation points, with proofs and practical representations."
+objectives:
+  - "Choose graph representations based on density and required operations, including CSR."
+  - "Prove the parenthesis theorem and classify DFS edges."
+  - "Implement Kahn and DFS topological sorting and detect cycles with a certificate."
+  - "Implement iterative Tarjan strongly connected components and build the condensation graph."
+  - "Detect bridges and articulation points using low values."
+---
+
+import CsrView from '@/widgets/m08/l18/CsrView';
+import MemoryScale from '@/widgets/m08/l18/MemoryScale';
+import DfsTimeline from '@/widgets/m08/l18/DfsTimeline';
+import TarjanScc from '@/widgets/m08/l18/TarjanScc';
+import DependencyCycles from '@/widgets/m08/l18/DependencyCycles';
+import BridgesLow from '@/widgets/m08/l18/BridgesLow';
+
+## Motivation: ordering dependencies
+
+A build system receives four hundred modules and a list of who imports whom. Before compiling a module, everything it imports must already be compiled. The first question is whether an order respects that; the second is which order; and if none exists, the useful message is not merely “there is a cycle” but “these three modules import each other in a circle, and this import closes it”. All three questions can be answered in linear time with the same tool: **depth-first search** recording when each vertex is discovered and finished.
+
+That structure appears in very different places:
+
+- **Software builds.** `make`, `cargo` or a package manager's dependency resolver orders a dependency graph. Cycles are Python's `ImportError: cannot import name ... (most likely due to a circular import)`.
+- **Autograd.** A network's computational graph is acyclic: the backward pass (<Ref to="m15.backpropagation">backpropagation</Ref>) can compute a node's gradient only after all consumers have contributed theirs, traversing nodes in reverse topological order.
+- **Mutual recursion.** In a program's call graph, cycles are functions calling each other. A compiler or static analyzer groups definitions into strongly connected components and processes each group after everything it depends on. Haskell uses this for type inference (the *Haskell Report* calls it *dependency analysis*).
+- **Logic.** Deciding a formula with two-literal clauses (<Ref to="m01.two-sat">2-SAT</Ref>) reduces to strongly connected components of an implication graph, as proved below.
+- **Networks.** Which link or node, if removed, splits a network in two: bridges and articulation points.
+
+The lesson follows that order: first graph storage and operation costs, then depth-first search and its theory (the parenthesis and white-path theorems), and on that foundation topological order, strongly connected components with Kosaraju and Tarjan, and bridges. Basic graph vocabulary (<Ref to="m01.graph-basics">definitions</Ref>, <Ref to="m01.paths-connectivity">paths and connectivity</Ref>, <Ref to="m01.dag">directed acyclic graphs</Ref>) is assumed from discrete mathematics; algorithms and analysis are new here. We use $G = (V, E)$ with $n = \abs{V}$ vertices numbered $0, \dots, n-1$, and $m = \abs{E}$ edges; the graph is directed unless stated otherwise.
+
+## Graph representations and their costs
+
+Mathematics does not distinguish ways of storing a graph; algorithms do. What matters is which operations are needed and how often.
+
+<Definition title="Cost of a representation">
+A representation of $G$ is judged by four costs: **memory** occupied, time to **traverse neighbors** of a vertex $u$, to **decide whether $(u, v) \in E$**, and to **add or remove an edge**. The <Concept id="m08.graph-representation-cost">cost of a representation</Concept> is that table. Costs are measured in the <Ref to="m08.ram-model">RAM model</Ref> as memory cells read or written.
+</Definition>
+
+Three representations cover almost everything:
+
+- **Adjacency matrix.** $\mat{A} \in \{0, 1\}^{n \times n}$ with $a_{uv} = 1$ if $(u, v) \in E$. It occupies $\Theta(n^2)$ cells even with few edges.
+- **Adjacency lists.** For each $u$, a list of outgoing neighbors. Occupies $\Theta(n + m)$.
+- **CSR** (*compressed sparse row*, the `scipy.sparse` format). All lists concatenated in one array `indices` of length $m$, plus array `indptr` of length $n + 1$ such that neighbors of $u$ are `indices[indptr[u]:indptr[u+1]]`. Slice length is the out-degree of $u$.
+
+| Representation | Memory | Neighbors of $u$ | Is $(u,v) \in E$? | Add edge |
+|---|---|---|---|---|
+| Matrix | $\Theta(n^2)$ | $\Theta(n)$ | $\bigO(1)$ | $\bigO(1)$ |
+| Adjacency lists | $\Theta(n + m)$ | $\Theta(\deg u)$ | $\bigO(\deg u)$ | amortized $\bigO(1)$ (with a <Ref to="m08.dynamic-array">dynamic array</Ref>) |
+| Lists with sets | $\Theta(n + m)$, large constant | $\Theta(\deg u)$ | expected $\bigO(1)$ | expected $\bigO(1)$ |
+| CSR | $\Theta(n + m)$, compact | $\Theta(\deg u)$, contiguous | $\bigO(\log \deg u)$ if row sorted | $\bigO(n + m)$: rebuild |
+
+CSR gives up modifications for compactness and locality: a vertex's neighbors are consecutive in memory and traversal is a sequential read the processor can prefetch; Python's list of lists follows pointers to scattered objects. The RAM model misses this difference (it counts reads, not cache misses), but in practice it matters as much as any constant. An undirected graph stores each edge twice, once per direction; a weighted graph adds array `data` parallel to `indices`, exactly what `scipy.sparse.csr_matrix` stores.
+
+Building CSR from an edge list costs $\Theta(n + m)$ with <Ref to="m08.counting-radix-sort">counting sort</Ref> by source: count degrees, a prefix sum gives `indptr`, and one pass places each edge. The figure shows what each structure reads for two operations.
+
+<Figure title="One graph, three representations" interactive caption="A directed graph of 7 vertices and 8 edges in the matrix (top left), adjacency lists (aligned with matrix rows), and CSR (bottom, with its two arrays). Initial state: ‘Neighbors of u’ with u = 0. The matrix reads its entire row (7 cells), while lists read 2 neighbors and CSR reads the contiguous indices slice between indptr[0] = 0 and indptr[1] = 2 (plus two indptr reads). Switch to ‘Does u→v exist?’ with v = 4: the matrix reads one cell, the list is traversed to 4 and CSR uses binary search with numbered probes. Click matrix cells to draw your graph and switch to the dense graph: to traverse neighbors lists read 4 versus 7 row cells and CSR 6, so the advantage nearly disappears, while the matrix still wins edge queries with one read.">
+  <CsrView client:visible locale="en" />
+</Figure>
+
+Memory matters too. A byte matrix for $n = 10^6$ vertices occupies a terabyte even with only 16 neighbors per vertex; the same graph's CSR uses 68 MB. The bit matrix ($n^2/8$ bytes) beats CSR with 32-bit indices, $4(n + 1 + m)$ bytes, when $n^2/8 < 4(n + 1 + m)$, that is, when $m$ exceeds approximately $n^2/32$: average degree $n/32$. For millions of vertices this never happens; for a thousand vertices and degree 32 it already does.
+
+<Figure title="Memory by size and density" interactive caption="Bytes per representation for a graph of n vertices and average degree d, on a logarithmic scale (each tick is a thousand times the previous). Initially n = 1 million and d = 16: the byte matrix occupies 1 TB, bit matrix 125 GB, Python lists 640 MB (model of 64 bytes per vertex and 36 per edge) and CSR 68 MB. Only the latter two fit within the dashed 16 GB line. Lower n to 1 000 and raise degree: at d = 16 CSR (68 KB) beats the bit matrix (125 KB), but at d = 32 the bit matrix (125 KB) is smaller than CSR (132 KB), the crossover at d ≈ n/32 predicted by the formula.">
+  <MemoryScale client:visible locale="en" />
+</Figure>
+
+The Python-list model counts per edge an 8-byte pointer inside the list and a 28-byte `int` object (integers above 256 are not shared), and per vertex a list header. This is a model, not a measurement: below we measure a real graph, and in 32-bit Pyodide absolute figures are smaller. The expected conclusion holds: CSR is chosen because a graph of $10^8$ edges fits in 0.4 GB instead of several.
+
+## Breadth-first traversal: BFS in linear time
+
+<Ref to="m10.breadth-first-search">Breadth-first search</Ref> (BFS) visits vertices in increasing distance layers from source $s$ using a queue: remove a vertex, inspect each neighbor, and label previously unlabeled ones with the vertex's label plus one and enqueue them.
+
+<Theorem title="BFS correctness and cost">
+Let $s$ be a vertex and $\operatorname{dist}(s, v)$ the minimum number of edges on a path from $s$ to $v$ ($\infty$ if no path exists). BFS assigns each reachable $v$ label $\operatorname{dist}(s, v)$ and leaves others unlabeled. With adjacency lists or CSR it costs $\bigO(n + m)$ (exactly $\Theta(n + m)$ if everything is reachable from $s$); with an adjacency matrix, $\bigO(n^2)$.
+</Theorem>
+
+<Proof>
+Induct on $k$ that vertices at distance $k$ receive label $k$ and enter the queue after all at distance $k - 1$ and before any at distance $k + 1$. For $k = 0$ there is only $s$. Assume true through $k$. A vertex $v$ at distance $k + 1$ has a predecessor $u$ at distance $k$ and none at a shorter distance (otherwise its own distance would be shorter). Since those at distance $k$ leave the queue before those at $k + 1$, no vertex farther than $k + 1$ can yet be discovered, because its predecessors are at distance at least $k + 1$; when the first predecessor $u$ of $v$ leaves the queue, $v$ receives label $k + 1$ if not already labeled (and could not have a smaller label by induction). Thus $v$'s label is $k + 1$ and it enters after all vertices at distance $k$. Each vertex enters at most once and its list is examined once: $\bigO(n + m)$, including label initialization. With a matrix, one row of $n$ cells is scanned per dequeued vertex. $\blacksquare$
+</Proof>
+
+BFS also returns a shortest-path tree in edges (parent of $v$ is its discoverer). The queue needs `popleft` in $\bigO(1)$: with a Python list, `cola.pop(0)` shifts every element and makes traversal quadratic, a classic error measured in the lab. Search in implicit state spaces, where the graph is generated instead of stored, is covered in the <Ref to="m10.tree-vs-graph-search">search lesson</Ref>; here graphs are in memory. BFS does not handle **weighted shortest paths**: use <Ref to="m08.dijkstra">Dijkstra</Ref>, replacing the queue with a priority queue.
+
+## Depth-first search: times, parentheses and edges
+
+Depth-first search (DFS) replaces the queue with the recursion stack: follow an edge as far as possible, backtracking only when a vertex is exhausted. What matters is not visit order but two numbers recorded per vertex, with a clock ticking once per event.
+
+```text
+DFS(G):                                    VISITAR(u):
+  para cada vértice u: color[u] = blanco     reloj += 1;  d[u] = reloj;  color[u] = gris
+  reloj = 0                                   para cada v en Adj[u]:
+  para cada vértice u:                          si color[v] == blanco:  padre[v] = u;  VISITAR(v)
+    si color[u] == blanco: VISITAR(u)         color[u] = negro;  reloj += 1;  f[u] = reloj
+```
+
+A vertex is **white** until discovered, **gray** while its call is open (discovered but not finished examining neighbors), and **black** when finished. Numbers $d[u]$ (discovery) and $f[u]$ (finish) are all distinct and range from $1$ to $2n$. Calls started by the main loop are roots of a **search forest**, and `padre` gives its tree edges. Each vertex is visited once and each adjacency list traversed once, costing $\Theta(n + m)$ with lists or CSR.
+
+<Figure title="DFS with a timeline" interactive caption="Initial state: completed search on a six-vertex graph exhibiting all four edge types. Press ⏮ then ▶ and watch the bars below: each vertex draws interval [d, f]; while gray its bar grows to the clock. When finished, click u's bar: v, y and x are contained within its interval (orange), while w and z are disjoint (dimmed); none partly overlaps. Letters T, R, A and C denote tree, back, forward and cross edges: this graph has 4, 2, 1 and 1. Change neighbor order to ‘Reverse’: times change and edge u→v becomes forward instead of tree, but intervals remain nested or disjoint. Choose ‘No cycles’ (no R) and draw an edge closing a cycle: an R appears.">
+  <DfsTimeline client:visible locale="en" />
+</Figure>
+
+What the figure shows is a theorem.
+
+<Theorem title="Parenthesis theorem">
+In any depth-first search, for two distinct vertices $u$ and $v$ exactly one of three cases holds:
+
+1. intervals $[d[u], f[u]]$ and $[d[v], f[v]]$ are **disjoint** and neither is a descendant of the other in the forest;
+2. $[d[v], f[v]] \subset [d[u], f[u]]$ and $v$ is a descendant of $u$;
+3. $[d[u], f[u]] \subset [d[v], f[v]]$ and $u$ is a descendant of $v$.
+
+In particular $v$ is a proper descendant of $u$ if and only if $d[u] < d[v] < f[v] < f[u]$. This is the <Concept id="m08.dfs-parenthesis-theorem">parenthesis theorem</Concept>: if “(u” is written when $u$ is discovered and “u)” when it finishes, the resulting string is properly parenthesized.
+</Theorem>
+
+<Proof>
+Without loss of generality let $d[u] < d[v]$. There are two cases because all times differ.
+
+If $d[v] < f[u]$, then $v$ is discovered while $u$ is gray, inside $u$'s open call. Everything discovered while a call is open hangs below it in the forest, so $v$ is a descendant of $u$. Moreover $v$'s call finishes before $u$'s (calls nest like a stack), so $f[v] < f[u]$ and $v$'s interval is contained in $u$'s.
+
+If $f[u] < d[v]$, intervals are disjoint. Neither is the other's descendant: a descendant is discovered while its ancestor is gray, and here $v$ is discovered after $u$ finishes. The three cases are mutually exclusive because their time conditions are. $\blacksquare$
+</Proof>
+
+The theorem describes times, but not when a vertex becomes another's descendant. The second result answers that, relating graph structure to forest structure.
+
+<Theorem title="White-path theorem">
+In a DFS forest, $v$ is a descendant of $u$ if and only if at time $d[u]$ there is a path from $u$ to $v$ consisting only of white vertices (except $u$, which has just turned gray).
+</Theorem>
+
+<Proof>
+($\Rightarrow$) If $v$ is a descendant of $u$, tree path $u = w_0, w_1, \dots, w_k = v$ has every $w_i$ with $i \ge 1$ as a descendant of $u$, so they are discovered after $u$: at $d[u]$ they are white.
+
+($\Leftarrow$) Let $u = w_0 \to w_1 \to \dots \to w_k = v$ be a white path at time $d[u]$, and suppose some $w_i$ is not a descendant of $u$. Take the first, $w_i$, with $i \ge 1$. Then $w_{i-1}$ is a descendant of $u$ (or is $u$), hence $f[w_{i-1}] \le f[u]$. When edge $w_{i-1} \to w_i$ is examined, $w_i$ is either white (then becomes a child of $w_{i-1}$, contradicting the assumption) or already discovered; either way it is discovered before $w_{i-1}$ finishes. Since it was white at $d[u]$, $d[u] < d[w_i] < f[w_{i-1}] \le f[u]$, and by the parenthesis theorem $w_i$ is a descendant of $u$. Contradiction. $\blacksquare$
+</Proof>
+
+### Edge classification
+
+Each edge $(u, v)$ is examined exactly once, when $u$ reaches it in its list, and $v$'s color then classifies it:
+
+| Color of $v$ when examining $(u,v)$ | Type | Intervals | What $v$ is to $u$ |
+|---|---|---|---|
+| white | **tree** | $v$ nested in $u$ | child |
+| gray | **back** | $u$ nested in $v$ (or $v = u$) | ancestor |
+| black, with $d[u] < d[v]$ | **forward** | $v$ nested in $u$ | non-child descendant |
+| black, with $d[v] < d[u]$ | **cross** | disjoint, $f[v] < d[u]$ | neither |
+
+The table follows from the parenthesis theorem. If $v$ is gray, its call remains open and contains $u$'s: $v$ is an ancestor of $u$ (or $u$ itself for a loop). If $v$ is black and discovered after $u$, its interval lies inside $u$'s. If black and discovered earlier, it cannot contain $u$ (because $v$ already finished and $u$ remains open), so the intervals are disjoint and $f[v] < d[u]$. Classification depends on the search (vertex and neighbor order), not just the graph; what does not depend on it is what we prove using it.
+
+<Theorem title="Undirected graphs">
+In DFS of an undirected graph, every edge is a tree or back edge: there are no forward or cross edges. (Each edge is classified the first time it is examined, from either endpoint.)
+</Theorem>
+
+<Proof>
+Let $\{u, v\}$ be an edge and $u$ the endpoint from which it is first examined. If $v$ were black then, $v$ would have finished and examined all its edges, including $\{v, u\}$: the edge would already have been examined, contradicting the assumption. Thus $v$ is white (tree) or gray (back). $\blacksquare$
+</Proof>
+
+This absence of cross edges makes the structure of undirected graphs so clean in the final sections: everything that is not a tree edge connects a vertex to an ancestor.
+
+## Topological order
+
+<Definition title="Topological order">
+A <Concept id="m08.topological-sort">topological order</Concept> of directed graph $G$ is an ordering $v_1, \dots, v_n$ of all vertices such that every edge $v_i \to v_j$ satisfies $i < j$. It is a linear extension of the <Ref to="m01.partial-order">partial order</Ref> defined by a <Ref to="m01.dag">directed acyclic graph</Ref> (DAG).
+</Definition>
+
+<Theorem title="Existence">
+A directed graph has a topological order if and only if it is acyclic.
+</Theorem>
+
+<Proof>
+If there is a cycle $v_1 \to v_2 \to \dots \to v_k \to v_1$, a topological order gives positions with $\sigma(v_1) < \sigma(v_2) < \dots < \sigma(v_k) < \sigma(v_1)$, absurd. Conversely, a DAG with $n \ge 1$ vertices has one **without incoming edges**: if every vertex had a predecessor, walking backward from any vertex would chain $n + 1$ vertices and, by the pigeonhole principle, one repeats, closing a cycle. Place that vertex first, remove it, and induct on the remaining graph, still acyclic. $\blacksquare$
+</Proof>
+
+The proof is already an algorithm, the first of two.
+
+### Kahn: remove sources
+
+Kahn's algorithm stores each vertex's **in-degree**, maintains a queue of those with degree $0$ and repeats: remove one, append it to the order and decrement its successors' degrees; those reaching $0$ enter the queue. Cost $\Theta(n + m)$ with lists or CSR.
+
+<Theorem title="Kahn and cycles">
+If the graph is acyclic, Kahn places its $n$ vertices in topological order. Otherwise it stops with a nonempty set $R$ of unplaced vertices, every vertex of $R$ has a predecessor in $R$; walking backward within $R$ finds a cycle.
+</Theorem>
+
+<Proof>
+A vertex enters the order when all its predecessors already have, so edges always point forward. If the algorithm stops with $R \ne \emptyset$, no vertex of $R$ has remaining degree $0$, and $v$'s remaining degree counts predecessors of $v$ still unplaced, namely those in $R$. Each vertex of $R$ therefore has at least one predecessor in $R$, and the preceding pigeonhole argument yields a cycle within $R$. If the graph is acyclic, $R \ne \emptyset$ cannot happen. $\blacksquare$
+</Proof>
+
+This gives a **certificate**: the algorithm does not merely say “yes” or “no” but returns something independently checkable with less work than the original computation. Verify an order in $\bigO(n + m)$ by checking every edge points forward, and a cycle in $\bigO(\text{longitud})$ by checking every step is an edge. This is the difference between “this cannot be ordered” and “this cannot be ordered, and here is the proof”.
+
+### DFS: order by finish time
+
+The second algorithm follows from the parenthesis theorem. The idea: if edge $u \to v$ exists, vertex $v$ must finish **before** $u$, because $u$ cannot close while $v$ remains pending.
+
+<Theorem label="Lemma" title="Non-back edges decrease in f">
+If $(u, v)$ is a tree, forward or cross edge, then $f[v] < f[u]$.
+</Theorem>
+
+<Proof>
+For a tree or forward edge, $v$ descends from $u$ and its interval lies inside $u$'s, hence $f[v] < f[u]$. For a cross edge, intervals are disjoint and $f[v] < d[u] < f[u]$. $\blacksquare$
+</Proof>
+
+<Theorem title="Topological order by DFS">
+If DFS finds no back edge, ordering vertices by decreasing $f$ gives a topological order. If it finds back edge $(u, v)$, the graph has a cycle: the tree path from $v$ to $u$ plus that edge.
+</Theorem>
+
+<Proof>
+Without back edges, the lemma says every edge $u \to v$ satisfies $f[v] < f[u]$, so $u$ precedes $v$ in decreasing $f$ order. With back edge $(u, v)$, $v$ is gray, hence an ancestor of $u$ (or $u = v$): the tree path from $v$ to $u$ and edge $u \to v$ form a cycle. $\blacksquare$
+</Proof>
+
+Together these theorems also show that a directed graph is acyclic if and only if its DFS has no back edges; “cycle implies back edge” has a more direct proof using the white-path theorem, requested in the first exercise. Decreasing $f$ order needs no sorting: append each vertex to a list when it finishes and read it backward. The stated cycle comes from following `padre` from $u$ to $v$.
+
+Both algorithms are linear and yield similar results, but differ in character. Kahn works in waves (vertices freed simultaneously form a wave and can run in parallel, so the wave count is longest-path length plus one, the **critical path**); it underlies schedulers and can use a priority queue for, say, the lexicographically smallest order. DFS needs neither in-degrees nor the transpose and leads into components and bridges. Topological order is unique if and only if Kahn never has two vertices in its queue simultaneously, that is, if the graph has a path visiting every vertex.
+
+### A network's backward pass as an example
+
+An expression such as $y = \tanh((a b + c)(a b \cdot c))$ defines a graph: each operation is a node with edges to operands. To propagate gradients, visit each node **after** all consumers; a DFS postorder starting at $y$ and descending to operands puts operands before consumers, so reversing it is valid. The lab builds minimal autograd exactly this way and shows what happens using preorder (discovery order) instead of reverse postorder: the gradient is wrong because a node with two consumers propagates its gradient before receiving all of the second's contribution. Karpathy's `micrograd` implementation constructs the order with DFS; PyTorch autograd keeps a pending-dependency count per node and executes it at zero, which is Kahn.
+
+## Strongly connected components
+
+In an undirected graph, “reachable from” is symmetric and connected components are its equivalence classes. In a directed graph we require both directions.
+
+<Definition title="Strongly connected components">
+Vertices $u$ and $v$ are **strongly connected**, $u \sim v$, if there is a path from $u$ to $v$ and another from $v$ to $u$. This is an <Ref to="m01.equivalence-relation">equivalence relation</Ref> (reflexive, symmetric and transitive by composing paths), and its classes are the <Concept id="m08.strongly-connected-components">strongly connected components</Concept> (SCCs) of $G$. The **condensation graph** $G^{\mathrm{SCC}}$ has one vertex per component and edge $C \to C'$ if an edge of $G$ goes from a vertex in $C$ to one in $C'$.
+</Definition>
+
+<Theorem title="The condensation is a DAG">
+$G^{\mathrm{SCC}}$ has no cycles. Consequently every directed graph decomposes into topologically orderable components, and $G$ is acyclic if and only if every component is a single vertex without a loop.
+</Theorem>
+
+<Proof>
+A cycle $C_1 \to C_2 \to \dots \to C_k \to C_1$ with $k \ge 2$ distinct components would give paths both ways between all vertices of all $C_i$ (within each component by definition and between them via edges), so they would be one component. $\blacksquare$
+</Proof>
+
+Do not confuse strongly connected components with **connected** components of the underlying undirected graph (ignoring direction): graph $a \to b \to c$ is connected and has three strongly connected components. Condensation solves the opening problem generally: even with cycles, compile modules in mutually dependent groups, topologically ordered.
+
+### Kosaraju: two searches and the transpose graph
+
+For a component $C$, let $f(C) = \max_{v \in C} f[v]$ and $d(C) = \min_{v \in C} d[v]$.
+
+<Theorem label="Lemma" title="Edges between components decrease in f">
+Let $C \ne C'$ be two components and $u \to v$ an edge with $u \in C$ and $v \in C'$. In any DFS, $f(C) > f(C')$.
+</Theorem>
+
+<Proof>
+First case, $d(C) < d(C')$. Let $x$ be the first discovered vertex of $C$. At time $d[x]$ all vertices of $C$ and $C'$ are white, with a white path from $x$ to each: within $C$ by strong connectivity, and to $C'$ across edge $u \to v$ and within $C'$. By the white-path theorem, all descend from $x$, so $f[x] \ge f[w]$ for every $w \in C \cup C'$, in particular $f(C) = f[x] > f(C')$.
+
+Second case, $d(C') < d(C)$. Let $y$ be the first discovered vertex of $C'$. At $d[y]$, every $C'$ is white and becomes a descendant of $y$. From $y$ no vertex of $C$ is reachable: otherwise, since $C$ reaches $C'$, they would be the same component. Thus all vertices of $C$ are white at $d[y]$ and not descendants of $y$, so they are discovered after $y$ finishes. Thus $f(C') = f[y] < d(C) \le f(C)$. $\blacksquare$
+</Proof>
+
+The lemma says ordering components by decreasing $f(C)$ gives a topological order of the condensation: if an edge goes from $C$ to $C'$, the greater $f$ is $C$. (Vertices ordered by decreasing $f$ are not grouped by component, but the first vertex of each marks $f(C)$.) Kosaraju's algorithm (also published independently by Sharir) exploits this:
+
+1. DFS on $G$ to obtain finish times.
+2. Build the **transpose graph** $G^{\mathsf T}$ (same edges reversed). It has the same strongly connected components as $G$.
+3. DFS on $G^{\mathsf T}$, choosing roots by decreasing $f$ (those of $G$). Each resulting forest tree is one component.
+
+<Theorem title="Kosaraju correctness">
+Each tree built by the second search is exactly one strongly connected component of $G$. The algorithm costs $\Theta(n + m)$.
+</Theorem>
+
+<Proof>
+Induct on trees, assuming each earlier tree was a complete component, so components are entirely visited or entirely unvisited. Let $x$ be the unvisited vertex with greatest $f$ and $C = C(x)$ its component: because $C$ is entirely unvisited and $x$ has greatest $f$ among unvisited vertices, $f[x] = f(C)$. Inside $C$ everything is reachable from $x$ in $G^{\mathsf T}$, so the tree contains $C$. It remains to show it cannot leave. An edge of $G^{\mathsf T}$ from a vertex of $C$ to one in component $C' \ne C$ is an edge of $G$ from $C'$ to $C$, and the lemma gives $f(C') > f(C)$; but $C$ contains the unvisited vertex of greatest $f$, so $C'$ must already be visited, and search does not enter visited vertices. Cost is two DFS traversals plus transpose construction (counting sort). $\blacksquare$
+</Proof>
+
+An immediate consequence of the lemma, to prove in an exercise, is that the vertex of greatest $f$ belongs to a **source** component of the condensation (no incoming edge from another component). Kosaraju is easy to remember and prove. Its cost is the transpose and a second pass; Tarjan solves it in one.
+
+### Tarjan: one pass with a stack
+
+Tarjan (1972) computes components in one DFS without a transpose, using two numbers per vertex and an explicit stack of discovered vertices not yet assigned to a component.
+
+- $\mathrm{idx}[v]$: discovery order ($0, 1, 2, \dots$).
+- $\mathrm{low}[v]$: the smallest index reachable from $v$'s subtree following tree edges and at most **one** edge to a vertex still on the stack.
+
+When examining edge $v \to w$: if $w$ is new, descend and on return $\mathrm{low}[v] \gets \min(\mathrm{low}[v], \mathrm{low}[w])$; if $w$ is still on the stack, $\mathrm{low}[v] \gets \min(\mathrm{low}[v], \mathrm{idx}[w])$; if $w$ has left the stack, ignore it. When $v$ exhausts its edges and $\mathrm{low}[v] = \mathrm{idx}[v]$, **$v$ is a component root**: pop through $v$ inclusive; the popped vertices are the component.
+
+<Figure title="Tarjan step by step" interactive caption="Initially the algorithm has finished on an eight-vertex graph with four components. Press ⏮ then ▶, or step forward. Each vertex shows index/low: low below index (orange) means an older stack entry is reachable. Watch the stack below and wait for b to return from e with low 0: b and e do not close a component because low ≠ index; only when a finishes with low = index = 0 are all three popped. Components emerge in order #1 = {h}, #2 = {f, g}, #3 = {c, d}, #4 = {a, b, e}: the first is a sink. At the end press ‘Condensation’: the contracted graph is a DAG and descending numbers #4 → #3 → #2 → #1 give a topological order. Switch to ‘Two rings and a bridge’ or ‘No cycles’, or edit edges with two clicks, and check that low = index occurs only at roots.">
+  <TarjanScc client:visible locale="en" />
+</Figure>
+
+<Theorem title="Tarjan correctness">
+When vertex $v$ finishes with $\mathrm{low}[v] = \mathrm{idx}[v]$, what is popped through $v$ is exactly the strongly connected component of $v$. A vertex is first discovered in its component if and only if it finishes with $\mathrm{low}[v] = \mathrm{idx}[v]$. The algorithm costs $\Theta(n + m)$ and numbers components in reverse topological order of the condensation.
+</Theorem>
+
+<Proof>
+Let $\rho(w)$ be the **first discovered vertex** of $w$'s component. By the white-path theorem all vertices of $\rho(w)$'s component descend from it (at its discovery they are white and connected to $\rho$ by paths within the component). Induct over successive finish events, assuming all earlier pops were complete components. This implies invariant (I): *a discovered vertex is on the stack if and only if $\rho(w)$ has not yet finished*.
+
+($\Rightarrow$) Show $v = \rho(v)$ implies $\mathrm{low}[v] = \mathrm{idx}[v]$. If $\mathrm{low}[v] < \mathrm{idx}[v]$, there would be an edge $y \to x$ with $y$ in $v$'s subtree, $x$ on the stack then, and $\mathrm{idx}[x] < \mathrm{idx}[v]$. By (I), $\rho(x)$ was open, hence gray, an ancestor of $y$; since $\mathrm{idx}[\rho(x)] \le \mathrm{idx}[x] < \mathrm{idx}[v]$ it is a proper ancestor of $v$. Then $\rho(x)$ reaches $v$ by the tree, $v$ reaches $y$ by the tree, $y \to x$, and $x$ reaches $\rho(x)$ within its component: $v$ belongs to $\rho(x)$'s component and was discovered before $v$, contradicting $v = \rho(v)$.
+
+($\Leftarrow$) Show $\mathrm{low}[v] = \mathrm{idx}[v]$ implies $v = \rho(v)$. If $v \ne \rho(v)$, $r = \rho(v)$ is an ancestor of $v$ and remains open. Let $y \to x$ be the first edge on a path from $v$ to $r$ within the component that leaves $v$'s subtree (it exists because $r$ is outside it). When examined, $x$ had already been discovered (if white, it would have become a descendant of $y$, hence of $v$), and since it is not a descendant of $v$ and was discovered before $v$ finished, $\mathrm{idx}[x] < \mathrm{idx}[v]$. Also $x$ belongs to $r$'s still-open component, so by (I) it was on the stack. Examining $y \to x$ gives $\mathrm{low}[y] \le \mathrm{idx}[x] < \mathrm{idx}[v]$, and that value propagates up the tree to $v$: $\mathrm{low}[v] < \mathrm{idx}[v]$.
+
+It remains to see what is popped when root $v = \rho(v)$ finishes. All of $v$'s component is on the stack above $v$ (descendants discovered later, and not yet popped by (I)). A vertex $w$ above $v$ on the stack descends from $v$ and its $\rho(w)$ remains open: it is $v$ or a proper ancestor of $v$; in the latter case $\rho(w)$ reaches $v$ by the tree, $v$ reaches $w$, and $w$ reaches $\rho(w)$, so $v$ would belong to $\rho(w)$'s component with $\rho(w) \ne v$, a contradiction. Thus exactly $v$'s component is popped.
+
+Components emerge in reverse topological order: if an edge goes from $C$ to $C'$, Kosaraju's lemma gives $f(C') < f(C)$, so $C'$'s root finishes and is popped before $C$'s. Each vertex is pushed and popped once and each edge examined once: $\Theta(n + m)$. $\blacksquare$
+</Proof>
+
+Two observations. First, what closes a component is not the $\mathrm{low}$ value of an arbitrary vertex but its **root**: other component vertices have $\mathrm{low} < \mathrm{idx}$, as shown for $b$ and $e$. Second, output numbering already gives a topological order of the condensation (read backward), for free: 2-SAT below uses this, avoiding construction and sorting of the condensation.
+
+### Recursion: why iteration is needed
+
+Recursive DFS uses one call per vertex of the active path. On a path of one hundred thousand vertices, the search descends one hundred thousand levels; recursion that deep exceeds Python's limit (1000 calls by default, and raising it with `sys.setrecursionlimit` can crash the interpreter by overflowing the C stack). The solution already seen above is an **explicit stack** with, for every open vertex, a pointer to the next edge to inspect. With CSR the pointer is an integer traversing `indices[indptr[u]:indptr[u+1]]`. The iterative version performs exactly the same operations and is implemented in the lab.
+
+### 2-SAT with strongly connected components
+
+A **2-SAT** formula is a conjunction of two-literal clauses $(\ell_1 \lor \ell_2)$ (<Ref to="m01.two-sat">2-SAT</Ref>). Each clause is equivalent to two implications, $\lnot \ell_1 \Rightarrow \ell_2$ and $\lnot \ell_2 \Rightarrow \ell_1$. The **implication graph** has one vertex per literal (thus $2k$ vertices for $k$ variables) and one edge per implication. It is **skew-symmetric under negation** (not to be confused with an antisymmetric relation): there is an edge $\ell \to \ell'$ if and only if there is $\lnot \ell' \to \lnot \ell$.
+
+<Theorem title="2-SAT in linear time">
+The formula is satisfiable if and only if no variable shares a strongly connected component with its negation. In that case, assigning each literal “true” if its component comes **after** its negation's in a topological order of the condensation satisfies the formula. It is solved in $\Theta(k + c)$ for $c$ clauses.
+</Theorem>
+
+<Proof>
+If $x$ and $\lnot x$ share a component, implication paths $x \Rightarrow \dots \Rightarrow \lnot x$ and $\lnot x \Rightarrow \dots \Rightarrow x$ exist, and no value of $x$ satisfies them all. Conversely, assume no variable shares a component with its negation and let $\mathrm{pos}(\ell)$ be the position of $\ell$'s component in a condensation topological order. Since $\mathrm{pos}(x) \ne \mathrm{pos}(\lnot x)$, the rule “$\ell$ is true iff $\mathrm{pos}(\ell) > \mathrm{pos}(\lnot \ell)$” consistently assigns each variable. Suppose it violates a clause, meaning an implication $\ell \to \ell'$ has $\ell$ true and $\ell'$ false. Then $\mathrm{pos}(\lnot \ell) < \mathrm{pos}(\ell)$ and $\mathrm{pos}(\ell') < \mathrm{pos}(\lnot \ell')$. Since $\ell \to \ell'$ is an edge, $\mathrm{pos}(\ell) \le \mathrm{pos}(\ell')$, and by symmetry $\lnot \ell' \to \lnot \ell$ gives $\mathrm{pos}(\lnot \ell') \le \mathrm{pos}(\lnot \ell)$. Chaining them gives $\mathrm{pos}(\lnot \ell) < \mathrm{pos}(\ell) \le \mathrm{pos}(\ell') < \mathrm{pos}(\lnot \ell') \le \mathrm{pos}(\lnot \ell)$, absurd. $\blacksquare$
+</Proof>
+
+With Tarjan numbering, already reverse topological order, the rule needs no extra computation: the variable is true if its literal's component number is **smaller** than its negation's.
+
+### Module dependencies
+
+Everything comes together in the opening problem. The figure uses eleven modules of a fictional project: edge $u \to v$ means “$u$ must be ready before $v$”, i.e. $v$ depends on $u$.
+
+<Figure title="Cycles in a dependency graph" interactive caption="Initially the project has a circular import among models, schemas and api. Kahn places only 5 of 11 modules and stalls on the other 6 (the cycle and its dependents); the strongly connected component is {models, schemas, auth, api} and the shortest cycle, the certificate, is red. One edge marked ‘suffices’ breaks all cycles: api → models. Click it to remove it; the graph becomes ‘acyclic’ with a build order and 8 waves. Enable ‘Level layout’ to see build levels as columns. Try ‘Two cycles’: now two components have cycles and no single edge suffices. Draw your own dependencies with two clicks.">
+  <DependencyCycles client:visible locale="en" />
+</Figure>
+
+The shortest cycle is shown to the developer. It has the fewest edges among cycles passing through a component vertex: find it with BFS from each component vertex (distance back to the source), costing $\bigO(s (s + m_s))$ for a component with $s$ vertices and $m_s$ internal edges. Finding the smallest set of edges whose removal breaks all cycles (a **feedback arc set**) is NP-hard in general; the figure's check that one edge suffices is polynomial, testing each edge with an acyclicity test.
+
+## Bridges, articulation points and biconnected components
+
+For undirected graphs, a robustness question is which elements disconnect the graph when removed.
+
+<Definition title="Bridges and articulation points">
+In an undirected graph, a **bridge** is an edge whose removal increases the number of connected components; an **articulation point** (or cut vertex) is a vertex whose removal with its edges increases that number. A <Concept id="m08.bridges-articulation-points">biconnected component</Concept> (or block) is a maximal connected subgraph with no articulation points of its own.
+</Definition>
+
+Testing each element separately (remove it and count components) would cost $\bigO((n + m)^2)$. DFS solves it in one pass because, in an undirected graph, **everything that is not a tree edge is a back edge** to an ancestor. Let $\mathrm{low}(v)$ be the smallest $d[w]$ reachable from $v$'s subtree with **one** back edge:
+
+$$
+\mathrm{low}(v) = \min\bigl(\{d[v]\} \cup \{\, d[w] : (x, w) \text{ es de retroceso con } x \text{ en el subárbol de } v \,\}\bigr).
+$$
+
+Compute it as each vertex finishes, as in Tarjan, as the minimum of three things: its own $d[v]$, the $d[w]$ values of back edges leaving $v$, and the $\mathrm{low}(c)$ values of its tree children $c$. One detail is essential: the tree edge used to reach $v$ does **not** count as a back edge to its parent (otherwise no edge would be a bridge). Identify it by edge ID, not endpoint, which also handles parallel edges correctly.
+
+<Theorem title="Bridge and articulation-point criterion">
+Consider DFS of an undirected graph.
+
+1. A back edge is never a bridge. A tree edge $(p, c)$, with $p$ parent of $c$, is a bridge if and only if $\mathrm{low}(c) > d[p]$ (equivalently $\mathrm{low}(c) = d[c]$).
+2. A non-root vertex $v$ is an articulation point if and only if it has a child $c$ with $\mathrm{low}(c) \ge d[v]$.
+3. The root is an articulation point if and only if it has at least two tree children.
+</Theorem>
+
+<Proof>
+Everything leaving $c$'s subtree is tree edge $(p, c)$ or a back edge to an ancestor of $c$ (there are no cross edges: an edge between $c$'s subtree and an outside vertex connects ancestor to descendant).
+
+(1) A back edge closes a cycle with the tree path, so removing it disconnects nothing. For $(p, c)$: the only vertices with $d < d[c]$ on $c$'s ancestor path are $p$ and those above it, with $d \le d[p]$. If $\mathrm{low}(c) \le d[p]$ there is a back edge from $c$'s subtree to $p$ or above, and the subtree remains connected to the rest without edge $(p, c)$. If $\mathrm{low}(c) > d[p]$, no such back edge exists and $(p, c)$ is the only edge between $c$'s subtree and the rest: removing it disconnects it.
+
+(2) If a child $c$ satisfies $\mathrm{low}(c) \ge d[v]$, $c$'s subtree connects outside only through $v$ (its back edges reach at most $v$), and removing $v$ isolates it from $p(v)$, which exists because $v$ is not the root. If all children satisfy $\mathrm{low}(c) < d[v]$, each child subtree has a back edge to a proper ancestor of $v$; the tree without $v$'s subtree remains connected (it contains the root), and every child subtree joins it, so $G - v$ is connected.
+
+(3) Without the root, its children's subtrees have no edges between them (they would be cross edges), so at least two remain separate; one forms a single connected block. $\blacksquare$
+</Proof>
+
+Biconnected components emerge from the same traversal with an **edge** stack: when child $c$ of $v$ finishes with $\mathrm{low}(c) \ge d[v]$, pop edges through $(v, c)$ and those form a block. Articulation points are vertices belonging to multiple blocks. Removing all bridges leaves **2-edge-connected components**, which, contracted to one vertex each, form a tree if the graph is connected (the bridge tree).
+
+<Figure title="Bridges and articulation points with low" interactive caption="Initial state (‘Two communities’): a triangle, a square and a tail joined by edges, with search finished. Press ⏮ then ▶ to repeat: each vertex shows d/low, and when a child finishes with low > d[parent] its edge turns red (bridge); with low ≥ d[parent] the parent receives a ring (articulation point), except the root receives it only with at least two children. Finally there are 3 bridges (c-d, g-h and h-i) and 4 articulation points (c, d, g and h). Switch to ‘Test by removal’ and click an edge or vertex: brute-force component counting always agrees with low. Try ‘One ring’: the ring has no bridges, only tail (i-e) does, and e is the only articulation point. In ‘A tree’ all edges are bridges and the 5 internal vertices are articulation points.">
+  <BridgesLow client:visible locale="en" />
+</Figure>
+
+## Implementation from scratch
+
+Five cells build a small CSR-based library, all iterative, each part checked against `networkx` on random graphs. They share a session: later cells use earlier definitions.
+
+First cell: CSR using counting sort, BFS with `deque`, and iterative DFS with a pointer per vertex, computing $d$, $f$, parent, finish order and edge classification. The parenthesis theorem is checked on each result and the `list.pop(0)` queue error measured.
+
+```python run title="CSR, BFS and DFS with times and edge classification"
+import random
+import time
+from collections import deque
+
+import networkx as nx
+import numpy as np
+
+
+class CSR:
+    """Grafo dirigido en formato CSR: indptr (n + 1 posiciones) e indices (m posiciones)."""
+
+    def __init__(self, n, aristas):
+        indptr = [0] * (n + 1)
+        for u, _ in aristas:                  # 1) grados de salida, desplazados una posición
+            indptr[u + 1] += 1
+        for i in range(n):                    # 2) suma de prefijos: indptr[u] es dónde empieza la fila u
+            indptr[i + 1] += indptr[i]
+        siguiente = indptr[:-1]               # una copia: la próxima posición libre de cada fila
+        indices = [0] * len(aristas)
+        for u, v in aristas:                  # 3) colocación: cada arista va a su hueco
+            indices[siguiente[u]] = v
+            siguiente[u] += 1
+        self.n, self.m = n, len(aristas)
+        self.indptr, self.indices = indptr, indices
+
+    def vecinos(self, u):
+        return self.indices[self.indptr[u]:self.indptr[u + 1]]
+
+    def traspuesto(self):
+        return CSR(self.n, [(v, u) for u in range(self.n) for v in self.vecinos(u)])
+
+    def bytes_numpy(self):
+        """Lo que ocuparía con índices de 32 bits en arrays de NumPy."""
+        return np.array(self.indptr, dtype=np.int32).nbytes + np.array(self.indices, dtype=np.int32).nbytes
+
+
+def bfs(g, origen):
+    """Distancias (en aristas) desde el origen; -1 si no es alcanzable. O(n + m)."""
+    ip, ix = g.indptr, g.indices
+    dist = [-1] * g.n
+    dist[origen] = 0
+    cola = deque([origen])                    # deque: popleft en O(1); list.pop(0) sería O(n)
+    while cola:
+        u = cola.popleft()
+        for k in range(ip[u], ip[u + 1]):
+            v = ix[k]
+            if dist[v] < 0:
+                dist[v] = dist[u] + 1
+                cola.append(v)
+    return dist
+
+
+def dfs(g):
+    """DFS iterativa con tiempos d y f, padres, orden de finalización y clasificación de aristas."""
+    n, ip, ix = g.n, g.indptr, g.indices
+    d, f, padre = [0] * n, [0] * n, [-1] * n
+    siguiente = ip[:-1]                       # puntero a la próxima arista de cada vértice
+    tipos = {"arbol": 0, "retroceso": 0, "avance": 0, "cruzada": 0}
+    fin, reloj = [], 0
+    for s in range(n):
+        if d[s]:
+            continue
+        reloj += 1
+        d[s] = reloj
+        pila = [s]
+        while pila:
+            u = pila[-1]
+            if siguiente[u] < ip[u + 1]:
+                v = ix[siguiente[u]]
+                siguiente[u] += 1
+                if not d[v]:                  # blanco
+                    tipos["arbol"] += 1
+                    padre[v] = u
+                    reloj += 1
+                    d[v] = reloj
+                    pila.append(v)
+                elif not f[v]:                # gris: sigue abierto
+                    tipos["retroceso"] += 1
+                elif d[u] < d[v]:             # negro y descubierto después
+                    tipos["avance"] += 1
+                else:                         # negro y descubierto antes
+                    tipos["cruzada"] += 1
+            else:
+                reloj += 1
+                f[u] = reloj
+                fin.append(u)
+                pila.pop()
+    return d, f, padre, fin, tipos
+
+
+def aleatorio(n, m, semilla):
+    r = random.Random(semilla)
+    return [(r.randrange(n), r.randrange(n)) for _ in range(m)]
+
+
+# el ejemplo de la figura: u v w x y z = 0..5
+ej = CSR(6, [(0, 1), (0, 3), (1, 4), (2, 4), (2, 5), (3, 1), (4, 3), (5, 5)])
+d, f, padre, fin, tipos = dfs(ej)
+print("intervalos [d, f]:", {"uvwxyz"[v]: (d[v], f[v]) for v in range(6)})
+print("aristas por tipo:", tipos)
+
+
+def parentesis_ok(d, f):
+    """Teorema del paréntesis: dos intervalos son disjuntos o uno contiene al otro, nunca se cruzan."""
+    n = len(d)
+    for u in range(n):
+        for v in range(u + 1, n):
+            disjuntos = f[u] < d[v] or f[v] < d[u]
+            anidados = (d[u] < d[v] < f[v] < f[u]) or (d[v] < d[u] < f[u] < f[v])
+            if not (disjuntos or anidados):
+                return False
+    return True
+
+
+# contraste con networkx: orden de descubrimiento, orden de finalización y distancias de BFS
+desacuerdos = 0
+for semilla in range(60):
+    n = random.Random(semilla).randint(2, 40)
+    aristas = list(dict.fromkeys(aleatorio(n, random.Random(semilla + 1000).randint(0, 3 * n), semilla)))
+    g = CSR(n, aristas)
+    d, f, padre, fin, tipos = dfs(g)
+    G = nx.DiGraph()
+    G.add_nodes_from(range(n))
+    G.add_edges_from(aristas)
+    ok = sorted(range(n), key=lambda v: d[v]) == list(nx.dfs_preorder_nodes(G))
+    ok = ok and fin == list(nx.dfs_postorder_nodes(G)) and parentesis_ok(d, f)
+    dist, ref = bfs(g, 0), nx.single_source_shortest_path_length(G, 0)
+    ok = ok and all(dist[v] == ref.get(v, -1) for v in range(n))
+    desacuerdos += not ok
+print("grafos aleatorios con algún desacuerdo frente a networkx:", desacuerdos, "de 60")
+
+
+def bfs_lista(g, origen):
+    """BFS con list.pop(0): el error típico."""
+    ip, ix = g.indptr, g.indices
+    dist = [-1] * g.n
+    dist[origen] = 0
+    cola = [origen]
+    while cola:
+        u = cola.pop(0)                       # O(longitud de la cola)
+        for k in range(ip[u], ip[u + 1]):
+            v = ix[k]
+            if dist[v] < 0:
+                dist[v] = dist[u] + 1
+                cola.append(v)
+    return dist
+
+
+for n in (10000, 20000, 40000):
+    estrella = CSR(n, [(0, v) for v in range(1, n)])  # el origen tiene n - 1 vecinos: la cola llega a medir n - 1
+    t0 = time.perf_counter(); bfs(estrella, 0); t1 = time.perf_counter(); bfs_lista(estrella, 0); t2 = time.perf_counter()
+    print(f"n = {n:6d}: deque {1000 * (t1 - t0):7.1f} ms   list.pop(0) {1000 * (t2 - t1):8.1f} ms")
+```
+
+The figure example yields the intervals and classifications seen above (4 tree, 2 back, 1 forward and 1 cross edge). Discovery and finish orders match `networkx` across random graphs, the parenthesis theorem holds throughout, and BFS distances match too. The final test quantifies the queue error: in a star the queue reaches $n - 1$ elements and each `pop(0)` shifts all of them.
+
+Second cell: both topological sorting algorithms, their certificates and verifiers, on random graphs with and without cycles.
+
+```python run title="Topological order with certificates: Kahn and DFS"
+def kahn(g):
+    """Orden topológico por grados de entrada. Devuelve (orden, grado_restante): hay ciclo si len(orden) < n."""
+    n, ip, ix = g.n, g.indptr, g.indices
+    grado = [0] * n
+    for v in ix:
+        grado[v] += 1
+    cola = deque(v for v in range(n) if grado[v] == 0)
+    orden = []
+    while cola:
+        u = cola.popleft()
+        orden.append(u)
+        for k in range(ip[u], ip[u + 1]):
+            v = ix[k]
+            grado[v] -= 1
+            if grado[v] == 0:
+                cola.append(v)
+    return orden, grado
+
+
+def ciclo_de_los_restantes(g, orden):
+    """Certificado de ciclo a partir de lo que Kahn no pudo colocar: todo vértice restante tiene un predecesor restante."""
+    resto = set(range(g.n)) - set(orden)
+    gt = g.traspuesto()
+    v = next(iter(resto))
+    visto, camino = {}, []
+    while v not in visto:                     # caminar hacia atrás: tarde o temprano se repite un vértice
+        visto[v] = len(camino)
+        camino.append(v)
+        v = next(w for w in gt.vecinos(v) if w in resto)
+    return camino[visto[v]:][::-1]            # el ciclo, ya en el sentido de las aristas
+
+
+def topologico_dfs(g):
+    """Orden por tiempo de finalización decreciente; si la DFS ve una arista de retroceso devuelve su ciclo."""
+    n, ip, ix = g.n, g.indptr, g.indices
+    color, padre, siguiente, fin = [0] * n, [-1] * n, ip[:-1], []
+    for s in range(n):
+        if color[s]:
+            continue
+        color[s] = 1
+        pila = [s]
+        while pila:
+            u = pila[-1]
+            if siguiente[u] < ip[u + 1]:
+                v = ix[siguiente[u]]
+                siguiente[u] += 1
+                if color[v] == 0:
+                    color[v], padre[v] = 1, u
+                    pila.append(v)
+                elif color[v] == 1:           # arista de retroceso u -> v: el camino de árbol v ... u la cierra
+                    ciclo, x = [u], u
+                    while x != v:
+                        x = padre[x]
+                        ciclo.append(x)
+                    return "ciclo", ciclo[::-1]
+            else:
+                color[u] = 2
+                fin.append(u)
+                pila.pop()
+    return "orden", fin[::-1]
+
+
+def verificar_orden(g, orden):
+    """Un certificado de orden se comprueba en O(n + m): cada arista debe ir hacia delante."""
+    pos = {v: i for i, v in enumerate(orden)}
+    return len(pos) == g.n and all(pos[u] < pos[v] for u in range(g.n) for v in g.vecinos(u))
+
+
+def verificar_ciclo(g, ciclo):
+    """Un certificado de ciclo se comprueba en O(longitud): cada paso debe ser una arista."""
+    return len(ciclo) >= 1 and all(ciclo[(i + 1) % len(ciclo)] in g.vecinos(c) for i, c in enumerate(ciclo))
+
+
+rnd = random.Random(7)
+resumen = {"acíclicos": 0, "cíclicos": 0}
+for _ in range(200):
+    n = rnd.randint(2, 30)
+    perm = list(range(n))
+    rnd.shuffle(perm)
+    aristas = [tuple(sorted((rnd.randrange(n), rnd.randrange(n)))) for _ in range(rnd.randint(0, 2 * n))]
+    aristas = [(perm[a], perm[b]) for a, b in aristas if a != b]      # un DAG con los vértices barajados
+    if rnd.random() < 0.5 and aristas:
+        aristas.append((rnd.randrange(n), rnd.randrange(n)))          # con probabilidad 1/2, una arista que puede cerrar un ciclo
+    g = CSR(n, aristas)
+    G = nx.DiGraph(aristas)
+    G.add_nodes_from(range(n))
+    orden, _ = kahn(g)
+    tipo, cert = topologico_dfs(g)
+    if nx.is_directed_acyclic_graph(G):
+        resumen["acíclicos"] += 1
+        assert len(orden) == n and verificar_orden(g, orden)
+        assert tipo == "orden" and verificar_orden(g, cert)
+    else:
+        resumen["cíclicos"] += 1
+        assert len(orden) < n and verificar_ciclo(g, ciclo_de_los_restantes(g, orden))
+        assert tipo == "ciclo" and verificar_ciclo(g, cert)
+print("200 grafos aleatorios:", resumen, "- todos los certificados verifican")
+
+# el proyecto de la figura, con y sin el import circular models <- api
+modulos = ["config", "logging", "utils", "db", "cache", "models", "schemas", "auth", "api", "cli", "app"]
+nombres = {m: i for i, m in enumerate(modulos)}
+dep = [("config", "logging"), ("config", "db"), ("config", "cache"), ("logging", "db"), ("utils", "db"), ("utils", "cache"),
+       ("utils", "schemas"), ("db", "models"), ("models", "schemas"), ("models", "auth"), ("cache", "auth"), ("schemas", "api"),
+       ("auth", "api"), ("api", "cli"), ("api", "app"), ("cli", "app")]
+aristas = [(nombres[a], nombres[b]) for a, b in dep]
+orden, _ = kahn(CSR(len(modulos), aristas))
+print("orden de compilación:", " -> ".join(modulos[v] for v in orden))
+g2 = CSR(len(modulos), aristas + [(nombres["api"], nombres["models"])])
+orden2, _ = kahn(g2)
+ciclo = ciclo_de_los_restantes(g2, orden2)
+print("con el import circular, Kahn coloca", len(orden2), "de", len(modulos), "y el certificado es:", " -> ".join(modulos[v] for v in ciclo + ciclo[:1]))
+tipo, cert = topologico_dfs(g2)
+print("la DFS encuentra otro ciclo:", " -> ".join(modulos[v] for v in cert + cert[:1]))
+```
+
+Both algorithms agree with `networkx` about cycle existence, and both certificates pass verification. In the project figure Kahn places 5 of 11 modules and stalls, and both methods return the same three-module cycle (from a different starting point). But it is not the only one: the component also contains the cycle models, auth, api. Certificates are not unique; each algorithm gives the first it finds.
+
+Third cell: minimal autograd with topological order in action. The gradient uses DFS reverse postorder and is compared with finite differences and preorder, which is not topological.
+
+```python run title="Minimal autograd and topological order of the backward pass"
+import math
+
+
+class Valor:
+    """Un escalar con historia: sabe de qué operandos viene y cómo reparte el gradiente entre ellos."""
+
+    def __init__(self, dato, operandos=()):
+        self.dato, self.grad, self.operandos = dato, 0.0, operandos
+        self.repartir = lambda: None
+
+    def __add__(self, o):
+        r = Valor(self.dato + o.dato, (self, o))
+        def repartir():
+            self.grad += r.grad
+            o.grad += r.grad
+        r.repartir = repartir
+        return r
+
+    def __mul__(self, o):
+        r = Valor(self.dato * o.dato, (self, o))
+        def repartir():
+            self.grad += o.dato * r.grad
+            o.grad += self.dato * r.grad
+        r.repartir = repartir
+        return r
+
+    def tanh(self):
+        t = math.tanh(self.dato)
+        r = Valor(t, (self,))
+        def repartir():
+            self.grad += (1 - t * t) * r.grad
+        r.repartir = repartir
+        return r
+
+    def recorrido(self):
+        """DFS iterativa desde este nodo hacia sus operandos. Devuelve (preorden, postorden)."""
+        visto, pre, post, pila = {id(self)}, [self], [], [(self, 0)]
+        while pila:
+            nodo, i = pila.pop()
+            if i < len(nodo.operandos):
+                pila.append((nodo, i + 1))
+                h = nodo.operandos[i]
+                if id(h) not in visto:
+                    visto.add(id(h))
+                    pre.append(h)
+                    pila.append((h, 0))
+            else:
+                post.append(nodo)             # todos sus operandos ya han terminado: van antes en el postorden
+        return pre, post
+
+    def backward(self, orden="topologico"):
+        pre, post = self.recorrido()
+        secuencia = post[::-1] if orden == "topologico" else pre    # reverso del postorden, o el preorden (incorrecto)
+        self.grad = 1.0
+        for nodo in secuencia:
+            nodo.repartir()
+
+
+def funcion(a, b, c):
+    s = a * b                                 # s lo usan dos nodos distintos: un rombo en el grafo
+    u = s + c
+    w = s * c
+    return (u * w).tanh()
+
+
+x0 = (0.7, -1.3, 0.4)
+
+
+def gradientes(orden):
+    a, b, c = (Valor(t) for t in x0)
+    funcion(a, b, c).backward(orden)
+    return [a.grad, b.grad, c.grad]
+
+
+h = 1e-6
+numerico = []
+for i in range(3):
+    mas, menos = list(x0), list(x0)
+    mas[i] += h
+    menos[i] -= h
+    numerico.append((funcion(*[Valor(t) for t in mas]).dato - funcion(*[Valor(t) for t in menos]).dato) / (2 * h))
+print("diferencias finitas   :", np.round(numerico, 6))
+print("orden topológico (f)  :", np.round(gradientes("topologico"), 6))
+print("preorden (d)          :", np.round(gradientes("preorden"), 6))
+```
+
+With reverse postorder all three gradients match finite differences. With preorder (here $y$, $u w$, $u$, $s$, $a$, $b$, $c$, $w$), gradients of $a$ and $b$ are wrong: node $s = a b$ is used by $u$ and $w$, and preorder visits $s$ immediately after $u$, before $w$ has sent its contribution. $c$'s gradient is correct, but not because the order is valid: $c$ is a leaf propagating nothing, and the two nodes sending it gradients, $u$ and $w$, each have one consumer, so already have their full gradients when propagating.
+
+Fourth cell: iterative Tarjan, Kosaraju and 2-SAT, checked against `networkx` and `scipy`, and failure of the recursive version.
+
+```python run title="Iterative Tarjan, Kosaraju and 2-SAT"
+import sys
+from itertools import product
+
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
+
+
+def tarjan(g):
+    """Componentes fuertemente conexas, iterativo. comp[v] numera las componentes en el orden en que se cierran:
+    toda arista u -> v cumple comp[u] >= comp[v] (la primera componente es un sumidero)."""
+    n, ip, ix = g.n, g.indptr, g.indices
+    idx, low, comp = [-1] * n, [0] * n, [-1] * n
+    siguiente, pila, llamadas = ip[:-1], [], []
+    contador = nc = 0
+    for s in range(n):
+        if idx[s] >= 0:
+            continue
+        idx[s] = low[s] = contador
+        contador += 1
+        pila.append(s)
+        llamadas.append(s)
+        while llamadas:
+            u = llamadas[-1]
+            if siguiente[u] < ip[u + 1]:
+                v = ix[siguiente[u]]
+                siguiente[u] += 1
+                if idx[v] < 0:                # vértice nuevo: arista de árbol
+                    idx[v] = low[v] = contador
+                    contador += 1
+                    pila.append(v)
+                    llamadas.append(v)
+                elif comp[v] < 0 and idx[v] < low[u]:   # sigue en la pila: puede volver a él
+                    low[u] = idx[v]
+            else:
+                llamadas.pop()
+                if low[u] == idx[u]:          # u es la raíz de una componente: se desapila hasta u
+                    while True:
+                        w = pila.pop()
+                        comp[w] = nc
+                        if w == u:
+                            break
+                    nc += 1
+                if llamadas and low[u] < low[llamadas[-1]]:
+                    low[llamadas[-1]] = low[u]
+    return comp, nc
+
+
+def tarjan_recursivo(g):
+    """La versión de manual, recursiva. Solo para ver cómo falla."""
+    n, ip, ix = g.n, g.indptr, g.indices
+    idx, low, comp, pila = [-1] * n, [0] * n, [-1] * n, []
+    estado = {"c": 0, "nc": 0}
+
+    def visitar(u):
+        idx[u] = low[u] = estado["c"]
+        estado["c"] += 1
+        pila.append(u)
+        for k in range(ip[u], ip[u + 1]):
+            v = ix[k]
+            if idx[v] < 0:
+                visitar(v)
+                low[u] = min(low[u], low[v])
+            elif comp[v] < 0:
+                low[u] = min(low[u], idx[v])
+        if low[u] == idx[u]:
+            while True:
+                w = pila.pop()
+                comp[w] = estado["nc"]
+                if w == u:
+                    break
+            estado["nc"] += 1
+
+    for s in range(n):
+        if idx[s] < 0:
+            visitar(s)
+    return comp, estado["nc"]
+
+
+def kosaraju(g):
+    """Dos DFS: una sobre G para el orden de finalización y otra sobre el traspuesto, en orden de f decreciente."""
+    _, _, _, fin, _ = dfs(g)
+    gt = g.traspuesto()
+    comp, nc = [-1] * g.n, 0
+    for s in reversed(fin):
+        if comp[s] >= 0:
+            continue
+        comp[s] = nc
+        pila = [s]
+        while pila:
+            u = pila.pop()
+            for v in gt.vecinos(u):
+                if comp[v] < 0:
+                    comp[v] = nc
+                    pila.append(v)
+        nc += 1
+    return comp, nc
+
+
+def particion(comp):
+    grupos = {}
+    for v, c in enumerate(comp):
+        grupos.setdefault(c, set()).add(v)
+    return {frozenset(s) for s in grupos.values()}
+
+
+# el ejemplo de la figura: a..h
+g = CSR(8, [(0, 1), (1, 2), (1, 4), (1, 5), (2, 3), (2, 6), (3, 2), (3, 7), (4, 0), (4, 5), (5, 6), (6, 5), (6, 7), (7, 7)])
+comp, nc = tarjan(g)
+print("componentes de Tarjan, en orden de cierre:", [["abcdefgh"[v] for v in range(8) if comp[v] == c] for c in range(nc)])
+
+# contraste con networkx, scipy y Kosaraju
+rnd = random.Random(3)
+desacuerdos = 0
+for _ in range(300):
+    n = rnd.randint(1, 40)
+    aristas = [(rnd.randrange(n), rnd.randrange(n)) for _ in range(rnd.randint(0, 2 * n))]
+    g = CSR(n, aristas)
+    G = nx.DiGraph(aristas)
+    G.add_nodes_from(range(n))
+    ref = {frozenset(c) for c in nx.strongly_connected_components(G)}
+    comp_t, _ = tarjan(g)
+    comp_k, _ = kosaraju(g)
+    M = csr_matrix((np.ones(len(aristas)), ([a for a, _ in aristas], [b for _, b in aristas])), shape=(n, n))
+    _, lab_s = connected_components(M, directed=True, connection="strong")
+    ok = particion(comp_t) == ref and particion(comp_k) == ref and particion(list(lab_s)) == ref
+    ok = ok and all(comp_t[u] >= comp_t[v] for u, v in aristas)    # Tarjan: orden topológico inverso
+    ok = ok and all(comp_k[u] <= comp_k[v] for u, v in aristas)    # Kosaraju: orden topológico directo
+    desacuerdos += not ok
+print("desacuerdos entre Tarjan, Kosaraju, networkx y scipy en 300 grafos:", desacuerdos)
+
+# recursión frente a iteración: un camino de miles de vértices
+n = 20000
+camino = CSR(n, [(i, i + 1) for i in range(n - 1)])
+print("límite de recursión de este intérprete:", sys.getrecursionlimit())
+try:
+    tarjan_recursivo(camino)
+    print("la versión recursiva terminó")
+except RecursionError:
+    print(f"versión recursiva con n = {n}: RecursionError")
+print(f"versión iterativa con n = {n}: {tarjan(camino)[1]} componentes (cada vértice, la suya)")
+anillo = CSR(n, [(i, (i + 1) % n) for i in range(n)])
+print("anillo del mismo tamaño:", tarjan(anillo)[1], "componente")
+
+
+def dos_sat(nvars, clausulas):
+    """Cláusulas (a o b) con literales +i / -i (variables 1..nvars). Devuelve una asignación o None."""
+    lit = lambda x: 2 * (abs(x) - 1) + (x < 0)          # 2i = x_i verdadera, 2i + 1 = x_i falsa
+    neg = lambda l: l ^ 1
+    aristas = []
+    for a, b in clausulas:
+        aristas += [(neg(lit(a)), lit(b)), (neg(lit(b)), lit(a))]   # la cláusula (a o b): no a implica b, y no b implica a
+    comp, _ = tarjan(CSR(2 * nvars, aristas))
+    if any(comp[2 * i] == comp[2 * i + 1] for i in range(nvars)):
+        return None
+    return [comp[2 * i] < comp[2 * i + 1] for i in range(nvars)]    # verdadera si su componente se cierra antes (va después en topológico)
+
+
+def satisface(asig, clausulas):
+    val = lambda x: asig[abs(x) - 1] == (x > 0)
+    return all(val(a) or val(b) for a, b in clausulas)
+
+
+rnd = random.Random(5)
+resultados = {"sat": 0, "unsat": 0}
+for _ in range(400):
+    nv = rnd.randint(2, 7)
+    cl = [(rnd.choice([-1, 1]) * rnd.randint(1, nv), rnd.choice([-1, 1]) * rnd.randint(1, nv)) for _ in range(rnd.randint(1, 3 * nv))]
+    fuerza_bruta = any(satisface(a, cl) for a in product([False, True], repeat=nv))
+    sol = dos_sat(nv, cl)
+    assert (sol is not None) == fuerza_bruta
+    if sol is not None:
+        assert satisface(sol, cl)
+    resultados["sat" if fuerza_bruta else "unsat"] += 1
+print("2-SAT frente a fuerza bruta en 400 fórmulas:", resultados)
+```
+
+The four components emerge in the figure's order. Tarjan, Kosaraju, `networkx` and `scipy` give the same partition on every random graph; Tarjan numbers components in reverse topological order and Kosaraju forward, as theory predicts. The recursive version fails on a twenty-thousand-vertex path, the iterative one does not, and component-based 2-SAT agrees with brute force on four hundred formulas using the proof's assignment.
+
+Fifth cell: bridges and articulation points in iterative DFS, with edge IDs, checked against `networkx`.
+
+```python run title="Bridges and articulation points using low"
+def puentes_y_articulaciones(n, aristas):
+    """Puentes (como índices de arista) y puntos de articulación de un grafo no dirigido, en una DFS iterativa.
+    Las aristas llevan identificador para tratar bien las paralelas: solo se salta la arista por la que se llegó."""
+    inc = [[] for _ in range(n)]
+    for i, (u, v) in enumerate(aristas):
+        inc[u].append((v, i))
+        inc[v].append((u, i))
+    d, low, padre_arista = [0] * n, [0] * n, [-1] * n
+    siguiente = [0] * n
+    puentes, articulacion, reloj = [], [False] * n, 0
+    for s in range(n):
+        if d[s]:
+            continue
+        reloj += 1
+        d[s] = low[s] = reloj
+        pila, hijos_raiz = [s], 0
+        while pila:
+            u = pila[-1]
+            if siguiente[u] < len(inc[u]):
+                v, i = inc[u][siguiente[u]]
+                siguiente[u] += 1
+                if i == padre_arista[u]:
+                    continue                  # la arista por la que llegamos a u no cuenta como retroceso
+                if not d[v]:                  # arista de árbol
+                    reloj += 1
+                    d[v] = low[v] = reloj
+                    padre_arista[v] = i
+                    pila.append(v)
+                    if u == s:
+                        hijos_raiz += 1
+                else:                         # arista de retroceso (o su copia vista desde el ascendiente)
+                    low[u] = min(low[u], d[v])
+            else:
+                pila.pop()
+                if pila:
+                    p = pila[-1]
+                    low[p] = min(low[p], low[u])
+                    if low[u] > d[p]:
+                        puentes.append(padre_arista[u])
+                    if p != s and low[u] >= d[p]:
+                        articulacion[p] = True
+        if hijos_raiz >= 2:
+            articulacion[s] = True
+    return puentes, [v for v in range(n) if articulacion[v]]
+
+
+# el grafo de la figura: a..i
+aristas = [(0, 1), (1, 2), (2, 0), (2, 3), (3, 4), (4, 5), (5, 6), (6, 3), (6, 7), (7, 8)]
+pu, ar = puentes_y_articulaciones(9, aristas)
+print("puentes:", [("abcdefghi"[aristas[i][0]] + "-" + "abcdefghi"[aristas[i][1]]) for i in sorted(pu)],
+      " articulaciones:", ["abcdefghi"[v] for v in ar])
+
+# contraste con networkx, con aristas paralelas incluidas
+rnd = random.Random(2)
+desacuerdos = 0
+for _ in range(400):
+    n = rnd.randint(2, 30)
+    aristas = []
+    for _ in range(rnd.randint(0, int(1.4 * n))):
+        a, b = rnd.randrange(n), rnd.randrange(n)
+        if a != b:
+            aristas.append((a, b))
+    pu, ar = puentes_y_articulaciones(n, aristas)
+    clave = lambda a, b: frozenset((a, b))
+    veces = {}
+    for a, b in aristas:
+        veces[clave(a, b)] = veces.get(clave(a, b), 0) + 1
+    mios = {clave(*aristas[i]) for i in pu}
+    G = nx.Graph(aristas)
+    G.add_nodes_from(range(n))
+    ref = {clave(a, b) for a, b in nx.bridges(G) if veces[clave(a, b)] == 1}      # networkx ve el grafo simple; una arista doble no es puente
+    desacuerdos += mios != ref or set(ar) != set(nx.articulation_points(G))
+print("desacuerdos con networkx en 400 grafos (con aristas repetidas):", desacuerdos)
+```
+
+The cell reproduces the figure's three bridges and four articulation points, and agrees with `networkx` on random graphs including parallel edges (a duplicated edge is not a bridge, so the comparison excludes those appearing more than once). Skipping only the arrival edge, not every edge to the parent, achieves this.
+
+Sixth cell: actual cost. First, memory for a real graph of $2 \cdot 10^4$ vertices and $2 \cdot 10^5$ edges in Python lists and CSR; then time to build CSR, perform DFS and run Tarjan as edge count grows.
+
+```python run title="Actual memory and linear scaling"
+import struct
+
+n, m = 20000, 200000
+r = np.random.default_rng(0)
+pares = list(zip(r.integers(0, n, m).tolist(), r.integers(0, n, m).tolist()))
+listas = [[] for _ in range(n)]
+for u, v in pares:
+    listas[u].append(v)
+en_listas = sys.getsizeof(listas) + sum(sys.getsizeof(l) for l in listas) + sum(sys.getsizeof(v) for l in listas for v in l)
+en_csr = CSR(n, pares).bytes_numpy()
+print(f"puntero de este intérprete: {8 * struct.calcsize('P')} bits")
+print(f"listas de Python: {en_listas / 1e6:.2f} MB   CSR con int32: {en_csr / 1e6:.2f} MB   cociente: {en_listas / en_csr:.1f}")
+
+print(f"\n{'aristas':>9}  {'CSR (ms)':>9}  {'DFS (ms)':>9}  {'Tarjan (ms)':>11}  {'µs por arista (Tarjan)':>23}")
+for m in (25000, 50000, 100000, 200000):
+    n = m // 4
+    r = np.random.default_rng(m)
+    pares = list(zip(r.integers(0, n, m).tolist(), r.integers(0, n, m).tolist()))
+    t0 = time.perf_counter(); g = CSR(n, pares)
+    t1 = time.perf_counter(); dfs(g)
+    t2 = time.perf_counter(); tarjan(g)
+    t3 = time.perf_counter()
+    print(f"{m:9d}  {1000 * (t1 - t0):9.1f}  {1000 * (t2 - t1):9.1f}  {1000 * (t3 - t2):11.1f}  {1e6 * (t3 - t2) / m:23.2f}")
+```
+
+In 32-bit Pyodide, with smaller pointers and objects, lists occupy 4.92 MB and CSR 0.88 MB, ratio 5.6. On 64-bit CPython, measured outside the browser on the same graph, lists occupied 9.04 MB and the ratio was 10.3, the order of the memory figure's model. In scaling, Tarjan cost per edge stays around 0.4 µs as edge count grows eightfold (with variation from coarse timing and cache): the proved $\Theta(n + m)$.
+
+## With libraries
+
+For large static graphs none of this needs to be written from scratch. `scipy.sparse.csgraph` operates on CSR matrices (the same format as above): `connected_components(M, directed=True, connection="strong")` returns strongly connected components, `breadth_first_order` and `depth_first_order` give traversals, all in C. It lacks topological sorting: `networkx` handles that (`topological_sort`, `topological_generations` for waves, `condensation`, `strongly_connected_components`, `bridges`, `articulation_points`), at the cost of being much slower with dictionaries of dictionaries.
+
+The lab applies the same operations used on toy graphs to a real one: the import graph of a Python package. Read modules of `networkx`, parse each file with `ast` and store edge $d \to m$ when $m$ imports $d$ at module level (the edge means, as in the figure, “$d$ must be ready before $m$”).
+
+```python run title="The import graph of a real package"
+import ast
+import importlib
+import importlib.util
+import pkgutil
+
+
+def listar_modulos(paquete):
+    """Todos los módulos y subpaquetes de un paquete instalado: nombre -> es_paquete."""
+    raiz = importlib.import_module(paquete)
+    info = {paquete: True}
+    for m in pkgutil.walk_packages(raiz.__path__, paquete + "."):
+        info[m.name] = m.ispkg
+    return info
+
+
+def fuente(nombre):
+    return importlib.util.find_spec(nombre).loader.get_source(nombre) or ""
+
+
+def importados(nombre, es_paquete, conocidos):
+    """Módulos del propio paquete que `nombre` importa a nivel de módulo (sin mirar dentro de funciones)."""
+    base = nombre if es_paquete else nombre.rpartition(".")[0]
+    pila, destinos = list(ast.parse(fuente(nombre)).body), set()
+    while pila:
+        nodo = pila.pop()
+        if isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(nodo, ast.Import):
+            for a in nodo.names:
+                partes = a.name.split(".")
+                for i in range(1, len(partes) + 1):       # importar a.b.c ejecuta también a y a.b
+                    destinos.add(".".join(partes[:i]))
+        elif isinstance(nodo, ast.ImportFrom):
+            origen = nodo.module or ""
+            if nodo.level:                                 # import relativo
+                subir = base.split(".")[: len(base.split(".")) - (nodo.level - 1)]
+                origen = ".".join(subir + ([origen] if origen else []))
+            partes = origen.split(".")
+            for i in range(1, len(partes) + 1):
+                destinos.add(".".join(partes[:i]))
+            for a in nodo.names:                           # from p import m puede importar el módulo p.m
+                destinos.add(origen + "." + a.name)
+        pila.extend(ast.iter_child_nodes(nodo))
+    destinos.discard(nombre)
+    return destinos & conocidos
+
+
+t0 = time.perf_counter()
+info = listar_modulos("networkx")
+nombres = sorted(m for m in info if ".tests" not in m)          # sin los módulos de pruebas
+indice = {m: i for i, m in enumerate(nombres)}
+conocidos = set(nombres)
+pares = sorted({(indice[d], indice[m]) for m in nombres for d in importados(m, info[m], conocidos)})
+t1 = time.perf_counter()
+print(f"{len(nombres)} módulos, {len(pares)} aristas de importación (leído y analizado en {t1 - t0:.1f} s)")
+```
+
+Second practice cell: components and ordering with all three implementations, with a surprise about the graph itself.
+
+```python run title="Components and order: custom implementation, scipy and networkx"
+from scipy.sparse.csgraph import breadth_first_order, depth_first_order
+
+n_mod = len(nombres)
+g = CSR(n_mod, pares)
+M = csr_matrix((np.ones(len(pares), dtype=np.int8), ([a for a, _ in pares], [b for _, b in pares])), shape=(n_mod, n_mod))
+print("el CSR de scipy tiene los mismos indptr e indices (como conjuntos por fila):",
+      list(M.indptr) == g.indptr and all(set(M.indices[M.indptr[u]:M.indptr[u + 1]]) == set(g.vecinos(u)) for u in range(n_mod)))
+
+t0 = time.perf_counter(); comp, nc = tarjan(g)
+t1 = time.perf_counter(); nc_s, lab_s = connected_components(M, directed=True, connection="strong")
+t2 = time.perf_counter(); G = nx.DiGraph(pares); nc_x = len(list(nx.strongly_connected_components(G)))
+t3 = time.perf_counter()
+tam = np.bincount(comp)
+print(f"componentes fuertemente conexas: Tarjan {nc}, scipy {nc_s}, networkx {nc_x}; mayor componente: {tam.max()} módulos")
+print(f"tiempos: propio {1000 * (t1 - t0):.2f} ms, scipy {1000 * (t2 - t1):.2f} ms, networkx (con construir el grafo) {1000 * (t3 - t2):.2f} ms")
+
+# la sorpresa: un ciclo gigante que viene del mecanismo de los paquetes. Quitando las aristas hacia paquetes ascendientes
+# (el «import networkx as nx» de un submódulo, que solo se usa en tiempo de ejecución), el grafo se queda sin ciclos.
+def es_ascendiente(a, b):
+    return nombres[b].startswith(nombres[a] + ".")
+
+sin_asc = [(a, b) for a, b in pares if not es_ascendiente(a, b)]
+g2 = CSR(n_mod, sin_asc)
+orden, _ = kahn(g2)
+print(f"sin aristas hacia ascendientes: {len(sin_asc)} aristas, Kahn coloca {len(orden)} de {n_mod} módulos")
+G2 = nx.DiGraph(sin_asc)
+G2.add_nodes_from(range(n_mod))
+olas = list(nx.topological_generations(G2))
+print(f"orden válido: {verificar_orden(g2, orden)}; olas de compilación (camino crítico + 1): {len(olas)}, la más ancha tiene {max(map(len, olas))} módulos")
+print("primeros módulos del orden:", [nombres[v] for v in orden[:4]])
+
+# recorridos de scipy contra los propios
+alc_scipy = set(breadth_first_order(M, 0, directed=True, return_predecessors=False))
+alc_mio = {v for v, dv in enumerate(bfs(g, 0)) if dv >= 0}
+alc_dfs = set(depth_first_order(M, 0, directed=True, return_predecessors=False))
+print("alcanzables desde el paquete raíz: BFS de scipy == BFS propia:", alc_scipy == alc_mio, "; DFS de scipy == BFS propia:", alc_dfs == alc_mio, f"({len(alc_mio)} módulos)")
+```
+
+Three lessons from practice. First, `scipy`'s CSR is the one built by hand: `indptr` and `indices` are the same arrays (rows possibly in a different order), so `csgraph` routines can consume what was implemented here. Second, Python package structure itself creates a giant cycle: in the version of `networkx` loaded by Pyodide, 277 of 287 modules lie in one strongly connected component. This is because `import networkx as nx` inside a submodule is an edge to the root package, and the package's `__init__` imports every submodule. It is a “harmless” cycle (`import` is used at execution, not load time), and removing edges to ancestor packages makes the graph acyclic with a ten-wave compilation order, the widest containing 118 modules that could run in parallel. Third, timing: in this run `scipy` is the fastest implementation and `networkx` the slowest (also including graph construction), though with only a few hundred vertices all take milliseconds or less and the difference matters for millions of edges, not here.
+
+## Common mistakes
+
+<Warning title="Recursive Python DFS on large graphs">
+Python recursion stops at 1000 calls, and raising the limit with `sys.setrecursionlimit` can crash the interpreter. A graph where search descends more than roughly a thousand levels (long dependency chain, linked list, large grid) breaks recursive DFS. Use an explicit stack with a pointer per vertex, as in the lab.
+</Warning>
+
+<Warning title="list.pop(0) as a queue">
+`list.pop(0)` is $\bigO(n)$ because it shifts all elements. BFS using a list becomes quadratic in graphs with high-degree vertices, as measured on the star. Use `collections.deque` and `popleft`.
+</Warning>
+
+<Warning title="Confusing the two component types">
+**Connected** components of the underlying undirected graph and **strongly connected** components differ: $a \to b \to c$ is connected with three strong components. In an undirected graph they coincide, but `connected_components` of `scipy` with `directed=True` needs `connection="strong"` for strong components, while the default (`"weak"`) yields connected ones.
+</Warning>
+
+<Warning title="Returning a topological order without checking cycles">
+A cyclic graph has no topological order. DFS sorted by decreasing $f$ gives **some** order even with cycles, but it is wrong (some edge points backward). The algorithm must detect a back edge, or Kahn must check it placed all $n$ vertices and otherwise return a cycle certificate.
+</Warning>
+
+<Warning title="A stack DFS that pushes every neighbor">
+Pushing all neighbors at once and popping individually visits the same vertices, but does **not** compute correct finish times or edge classifications, because a vertex is marked seen before its reaching source is known. For $f$, $\mathrm{low}$ or topological order, keep a pointer to the next edge for each open vertex.
+</Warning>
+
+<Warning title="Forgetting the arrival edge is not a back edge">
+When detecting bridges, counting edge $(p, c)$ as a back edge from $c$ to $p$ makes $\mathrm{low}(c) \le d[p]$ always, so no edge is a bridge. Skip the edge by ID (not endpoint, which fails for parallel edges that are not bridges).
+</Warning>
+
+## Exercises
+
+<ProofExercise id="dag-sin-retroceso" title="Acyclic if and only if no back edges" difficulty={3} statement="A directed graph is acyclic if and only if no depth-first search produces a back edge." setup="Use the white-path theorem: $v$ is a descendant of $u$ if and only if at time $d[u]$ there is a path of white vertices from $u$ to $v$. A loop $v \to v$ counts as a back edge and a cycle of length 1." steps={[
+  { prompt: String.raw`($\Rightarrow$, by contrapositive) Suppose there is a back edge $(u, v)$. How do you obtain a cycle?`, options: [String.raw`Since $v$ is gray, it is an ancestor of $u$ (or $v = u$): the tree path from $v$ to $u$ plus edge $u \to v$ is a cycle.`, String.raw`Since $v$ is black, $v$ has finished and edge $u \to v$ returns to an earlier vertex: that is a cycle.`, String.raw`The tree has no cycles, so the back edge must form one with any other non-tree edge.`], answer: 0, optionNotes: [String.raw`Correct: a gray vertex is open, and open vertices form the tree path from the root to the current vertex. The edge itself closes the cycle.`, String.raw`An edge to a black vertex is forward or cross, not back; going “backward in time” is not enough to form a cycle (a cross edge goes backward without closing one).`, String.raw`No other non-tree edges are needed: the tree path between endpoints already exists in the forest.`] },
+  { prompt: String.raw`($\Leftarrow$, by contrapositive) Suppose there is a cycle and $v$ is the first vertex of the cycle discovered; let $u$ be its predecessor in the cycle. What holds at time $d[v]$?`, options: [String.raw`Every other cycle vertex is white, and the cycle path from $v$ to $u$ is white.`, String.raw`Vertex $u$ is already black because it was discovered before $v$.`, String.raw`All cycle vertices are gray because they form a cycle.`], answer: 0, optionNotes: [String.raw`Correct: $v$ is the cycle's first discovered vertex, so the rest are not discovered yet.`, String.raw`$v$ is discovered first among cycle vertices, so $u$ is discovered after $v$ and cannot be black at $d[v]$.`, String.raw`At $d[v]$ only $v$ is gray among cycle vertices; the rest are white.`] },
+  { prompt: String.raw`Apply the white-path theorem to the white path from $v$ to $u$. What follows about cycle edge $u \to v$?`, options: [String.raw`$u$ is a descendant of $v$, so $v$ remains gray when $u \to v$ is examined: it is a back edge.`, String.raw`$u$ is an ancestor of $v$, so $u \to v$ is a tree edge.`, String.raw`$u$ and $v$ are in different trees and $u \to v$ is a cross edge.`], answer: 0, optionNotes: [String.raw`Correct: since $u$ descends from $v$, its call is inside $v$'s, which remains open (gray) when $u$ examines $u \to v$.`, String.raw`The white path goes from $v$ to $u$, so $u$ is the descendant. A tree edge to an already gray vertex is impossible: tree edges go to white vertices.`, String.raw`The white path from $v$ to $u$ ensures $u$ lies in $v$'s tree.`] },
+  { prompt: "What follows from both directions?", options: [String.raw`A cycle exists iff a back edge exists: a graph is a DAG exactly when DFS finds none.`, String.raw`One direction suffices: whether back edges exist is independent of whether cycles exist.`, String.raw`Cycles exist iff cross edges exist.`], answer: 0, optionNotes: [String.raw`Correct. The first direction extracts the cycle from the forest; the second shows DFS misses none.`, String.raw`Both directions are necessary: one says DFS invents no cycles, the other that it misses none.`, String.raw`Cross edges occur in acyclic graphs (a DAG with two paths has cross edges) and say nothing about cycles.`] }
+]} conclusion="A back edge $(u, v)$ closes the cycle consisting of the tree path from $v$ to $u$ plus that edge. If a cycle exists, its first discovered vertex $v$ has a white path to its predecessor $u$, which therefore descends from $v$, making $u \to v$ a back edge. Thus a directed graph is a DAG iff its DFS has no back edges." />
+
+<ProofExercise id="kosaraju-fuente" title="The greatest f lies in a source component" difficulty={3} statement="In any DFS of a directed graph $G$, the strongly connected component of vertex $x$ with greatest finish time $f[x]$ is a source of the condensation graph (no edge enters from another component). Use the lemma: if an edge goes from $C$ to $C'$ with $C \ne C'$, then $f(C) > f(C')$, where $f(C) = \max_{v \in C} f[v]$." setup="Let $C = C(x)$ be $x$'s component, so $f(C) = f[x] = \max_v f[v]$." steps={[
+  { prompt: String.raw`Reasoning by contradiction, what do you assume?`, options: [String.raw`An edge enters $C$ from another component $C' \ne C$.`, String.raw`An edge goes from $C$ to another component $C'$.`, String.raw`$C$ contains more than one vertex.`], answer: 0, optionNotes: [String.raw`Correct: being a source means no edge enters from outside, and its negation is an incoming edge.`, String.raw`That negates being a sink, not a source. The statement requires no incoming edge.`, String.raw`The size of $C$ is irrelevant: a source can be a single vertex.`] },
+  { prompt: String.raw`With an edge from $C'$ to $C$, what does the lemma give?`, options: [String.raw`$f(C') > f(C)$: the source component finishes later than the destination.`, String.raw`$f(C') < f(C)$: the source component finishes earlier.`, String.raw`Nothing, because the lemma only concerns components with the same root.`], answer: 0, optionNotes: [String.raw`Correct: the lemma gives larger $f$ to the component from which the edge leaves.`, String.raw`The reverse: if the source finished earlier, the edge would go from smaller to larger $f$, violating the lemma.`, String.raw`The lemma applies to any distinct components joined by an edge, regardless of root.`] },
+  { prompt: String.raw`Where is the contradiction?`, options: [String.raw`$f(C') > f(C) = f[x]$ means some vertex of $C'$ has $f$ greater than the maximum over all vertices, $f[x]$.`, String.raw`We would have $C' = C$, so the edge would not be between distinct components.`, String.raw`Vertex $x$ would not have been discovered.`], answer: 0, optionNotes: [String.raw`Correct: $f(C')$ is the maximum $f$ in $C'$, which would exceed $f[x]$, contradicting the choice of $x$.`, String.raw`$C' \ne C$ is an initial assumption; $C' = C$ does not follow.`, String.raw`$x$ is discovered like any vertex; the contradiction concerns finish times.`] },
+  { prompt: String.raw`How is this useful in Kosaraju's algorithm?`, options: [String.raw`In the transpose graph $C(x)$ is a sink: the second search starting at $x$ cannot escape $C(x)$ and its tree is exactly the component.`, String.raw`It guarantees the first DFS traverses the transpose without cycles.`, String.raw`It lets us skip the second search: components are already in $f$ order.`], answer: 0, optionNotes: [String.raw`Correct: reversing edges makes a source a sink, and search from a sink remains inside. Remove $C(x)$ and repeat with the next largest $f$.`, String.raw`The first DFS is on $G$, not its transpose, and no absence of cycles is guaranteed.`, String.raw`$f$ order only orders components compatibly; separating their vertices requires the second search.`] }
+]} conclusion="If an edge entered $C(x)$ from another component $C'$, the lemma would give $f(C') > f(C(x)) = f[x]$, and a vertex of $C'$ would have $f$ above the maximum. Thus $C(x)$ is a source. In the transpose it is a sink, so Kosaraju's second search starting at the greatest unvisited $f$ traverses exactly its component." />
+
+<CodeExercise id="tarjan-iterativo" title="Iterative Tarjan" difficulty={4} prompt="Implement `componentes(n, aristas)`: receive a vertex count and directed edges `(u, v)` (loops and repeated edges are allowed) and return a list `comp` of length `n` with each vertex's strongly connected component number. Numbering must be reverse topological: every edge `u -> v` must satisfy `comp[u] >= comp[v]`, and components must use numbers `0, 1, 2, ...` without gaps. It must be **iterative**: tests include a path and a ring of 100000 vertices that would overflow Python recursion." starter={`def componentes(n, aristas):
+    """comp[v] = número de la componente fuertemente conexa de v, con comp[u] >= comp[v] para toda arista u -> v."""
+    return []   # tu código`} tests={`import random
+
+def alcanzables(n, aristas):
+    adj = [[] for _ in range(n)]
+    for u, v in aristas:
+        adj[u].append(v)
+    reach = []
+    for s in range(n):
+        vistos = {s}
+        pila = [s]
+        while pila:
+            u = pila.pop()
+            for v in adj[u]:
+                if v not in vistos:
+                    vistos.add(v)
+                    pila.append(v)
+        reach.append(vistos)
+    return reach
+
+def particion(comp):
+    grupos = {}
+    for v, c in enumerate(comp):
+        grupos.setdefault(c, set()).add(v)
+    return {frozenset(s) for s in grupos.values()}
+
+def test_ejemplo_de_la_leccion():
+    "El grafo de ocho vértices de la figura tiene las componentes {a,b,e}, {c,d}, {f,g}, {h}"
+    aristas = [(0, 1), (1, 2), (1, 4), (1, 5), (2, 3), (2, 6), (3, 2), (3, 7), (4, 0), (4, 5), (5, 6), (6, 5), (6, 7), (7, 7)]
+    comp = componentes(8, aristas)
+    assert particion(comp) == {frozenset({0, 1, 4}), frozenset({2, 3}), frozenset({5, 6}), frozenset({7})}, "partición incorrecta"
+    assert all(comp[u] >= comp[v] for u, v in aristas), "la numeración no es un orden topológico inverso"
+
+def test_contra_fuerza_bruta():
+    "En grafos aleatorios pequeños coincide con la definición (alcanzabilidad en ambos sentidos)"
+    rnd = random.Random(1)
+    for _ in range(80):
+        n = rnd.randint(1, 18)
+        aristas = [(rnd.randrange(n), rnd.randrange(n)) for _ in range(rnd.randint(0, 3 * n))]
+        reach = alcanzables(n, aristas)
+        esperado = {frozenset(v for v in range(n) if v in reach[u] and u in reach[v]) for u in range(n)}
+        comp = componentes(n, aristas)
+        assert len(comp) == n
+        assert particion(comp) == esperado, "partición distinta de la de la definición"
+        assert all(comp[u] >= comp[v] for u, v in aristas), "la numeración no es un orden topológico inverso"
+        assert set(comp) == set(range(len(set(comp)))), "los números de componente deben ser 0, 1, 2, ... sin saltos"
+
+def test_casos_limite():
+    "Sin vértices, sin aristas y con un bucle"
+    assert componentes(0, []) == []
+    assert sorted(componentes(3, [])) == [0, 1, 2]
+    assert len(set(componentes(2, [(0, 0), (0, 1), (1, 0), (1, 1)]))) == 1
+
+def test_camino_y_anillo_largos():
+    "Un camino de 100000 vértices (todas las componentes unitarias) y un anillo (una sola); sin recursión"
+    n = 100000
+    camino = [(i, i + 1) for i in range(n - 1)]
+    comp = componentes(n, camino)
+    assert len(set(comp)) == n and all(comp[u] > comp[v] for u, v in camino), "camino mal resuelto"
+    anillo = camino + [(n - 1, 0)]
+    assert len(set(componentes(n, anillo))) == 1, "el anillo debe ser una sola componente"
+`} solution={`def componentes(n, aristas):
+    """comp[v] = número de la componente fuertemente conexa de v, con comp[u] >= comp[v] para toda arista u -> v."""
+    adj = [[] for _ in range(n)]
+    for u, v in aristas:
+        adj[u].append(v)
+    idx = [-1] * n
+    low = [0] * n
+    comp = [-1] * n
+    puntero = [0] * n
+    pila = []
+    llamadas = []
+    contador = 0
+    nc = 0
+    for s in range(n):
+        if idx[s] >= 0:
+            continue
+        idx[s] = low[s] = contador
+        contador += 1
+        pila.append(s)
+        llamadas.append(s)
+        while llamadas:
+            u = llamadas[-1]
+            if puntero[u] < len(adj[u]):
+                v = adj[u][puntero[u]]
+                puntero[u] += 1
+                if idx[v] < 0:
+                    idx[v] = low[v] = contador
+                    contador += 1
+                    pila.append(v)
+                    llamadas.append(v)
+                elif comp[v] < 0:
+                    low[u] = min(low[u], idx[v])
+            else:
+                llamadas.pop()
+                if low[u] == idx[u]:
+                    while True:
+                        w = pila.pop()
+                        comp[w] = nc
+                        if w == u:
+                            break
+                    nc += 1
+                if llamadas:
+                    p = llamadas[-1]
+                    low[p] = min(low[p], low[u])
+    return comp`} hints={["Avoid recursion by keeping a call stack of open vertices and a pointer per vertex to the next edge. Each loop iteration examines an edge of the top vertex or, if exhausted, closes it.", "Three cases when examining an edge from $u$ to $v$: $v$ unvisited (push and descend), $v$ not yet assigned (still on Tarjan’s stack: `low[u] = min(low[u], idx[v])`), and $v$ already assigned (ignore).", "On closing $u$ (no edges left): if `low[u] == idx[u]`, pop through $u$ and assign the component number. Then, whether or not a component closed, propagate `low[padre] = min(low[padre], low[u])`."]} />
+
+<CodeExercise id="orden-con-certificado" title="Topological order with cycle certificate" difficulty={3} prompt="Implement `ordenar(n, aristas)`: return `('orden', lista)` with a topological order of the `n` vertices if the directed graph is acyclic, or `('ciclo', lista)` with a cycle otherwise. A cycle is a vertex list `[v0, v1, ..., vk]` with edges `v0 -> v1`, `v1 -> v2`, ..., `vk -> v0` (a loop `v -> v` is cycle `[v]`). It must be iterative: tests include a path of 100000 vertices." starter={`def ordenar(n, aristas):
+    """('orden', lista) si el grafo es acíclico; ('ciclo', lista) con un ciclo si no."""
+    return ("orden", [])   # tu código`} tests={`import random
+
+def es_orden(n, aristas, orden):
+    pos = {v: i for i, v in enumerate(orden)}
+    return len(orden) == n and len(pos) == n and all(pos[u] < pos[v] for u, v in aristas)
+
+def es_ciclo(aristas, ciclo):
+    arist = set(aristas)
+    return len(ciclo) >= 1 and all((ciclo[i], ciclo[(i + 1) % len(ciclo)]) in arist for i in range(len(ciclo)))
+
+def acicl(n, aristas):
+    # Kahn de referencia
+    grado = [0] * n
+    adj = [[] for _ in range(n)]
+    for u, v in aristas:
+        grado[v] += 1
+        adj[u].append(v)
+    cola = [v for v in range(n) if grado[v] == 0]
+    visto = 0
+    while cola:
+        u = cola.pop()
+        visto += 1
+        for v in adj[u]:
+            grado[v] -= 1
+            if grado[v] == 0:
+                cola.append(v)
+    return visto == n
+
+def test_dag_pequeno():
+    "Un DAG de seis vértices escrito a mano"
+    aristas = [(5, 2), (5, 0), (4, 0), (4, 1), (2, 3), (3, 1)]
+    tipo, res = ordenar(6, aristas)
+    assert tipo == "orden", "es acíclico y debe devolver un orden"
+    assert es_orden(6, aristas, res), "el orden devuelto no respeta todas las aristas"
+
+def test_ciclos_con_certificado():
+    "Con ciclos devuelve un ciclo cuyas aristas existen (también bucles)"
+    for n, aristas in [(3, [(0, 1), (1, 2), (2, 0)]), (2, [(0, 0)]), (5, [(0, 1), (1, 2), (2, 3), (3, 1), (3, 4)])]:
+        tipo, res = ordenar(n, aristas)
+        assert tipo == "ciclo", "el grafo tiene un ciclo"
+        assert es_ciclo(aristas, res), f"el certificado {res} no es un ciclo del grafo"
+
+def test_aleatorios():
+    "Decide bien y los certificados verifican en grafos aleatorios"
+    rnd = random.Random(4)
+    for _ in range(150):
+        n = rnd.randint(1, 25)
+        aristas = list({(rnd.randrange(n), rnd.randrange(n)) for _ in range(rnd.randint(0, 2 * n))})
+        tipo, res = ordenar(n, aristas)
+        if acicl(n, aristas):
+            assert tipo == "orden" and es_orden(n, aristas, res), "debía dar un orden válido"
+        else:
+            assert tipo == "ciclo" and es_ciclo(aristas, res), "debía dar un ciclo válido"
+
+def test_camino_largo():
+    "Un camino de 100000 vértices: sin recursión"
+    n = 100000
+    aristas = [(i + 1, i) for i in range(n - 1)]
+    tipo, res = ordenar(n, aristas)
+    assert tipo == "orden" and es_orden(n, aristas, res)
+`} solution={`def ordenar(n, aristas):
+    """('orden', lista) si el grafo es acíclico; ('ciclo', lista) con un ciclo si no."""
+    adj = [[] for _ in range(n)]
+    for u, v in aristas:
+        adj[u].append(v)
+    color = [0] * n
+    padre = [-1] * n
+    puntero = [0] * n
+    fin = []
+    for s in range(n):
+        if color[s]:
+            continue
+        color[s] = 1
+        pila = [s]
+        while pila:
+            u = pila[-1]
+            if puntero[u] < len(adj[u]):
+                v = adj[u][puntero[u]]
+                puntero[u] += 1
+                if color[v] == 0:
+                    color[v] = 1
+                    padre[v] = u
+                    pila.append(v)
+                elif color[v] == 1:
+                    ciclo = [u]
+                    x = u
+                    while x != v:
+                        x = padre[x]
+                        ciclo.append(x)
+                    return ("ciclo", ciclo[::-1])
+            else:
+                color[u] = 2
+                fin.append(u)
+                pila.pop()
+    return ("orden", fin[::-1])`} hints={["Use iterative DFS with colors (white, gray, black). Add each vertex to a list when it finishes.", "An edge from $u$ to $v$ with $v$ gray is a back edge: a cycle exists. Reconstruct it by following `padre` from $u$ to $v$.", "Without back edges, the desired order is the reversed finish list."]} />
+
+<Quiz id="clasificar-aristas" title="Classify DFS edges" difficulty={3} question="Run DFS on the directed graph with vertices $a, b, c, d, e, f$ and edges $a \to b$, $a \to c$, $a \to d$, $b \to d$, $c \to b$, $c \to e$, $d \to a$, $e \to d$, $e \to f$, $f \to a$. Search starts at $a$ and visits each vertex's neighbors alphabetically; resulting times are $a[1,12]$, $b[2,5]$, $d[3,4]$, $c[6,11]$, $e[7,10]$, $f[8,9]$. Which statements are true?" options={[String.raw`$a \to d$ is a forward edge.`, String.raw`$c \to b$ is a tree edge.`, String.raw`$f \to a$ is a back edge.`, String.raw`$e \to d$ is a cross edge.`, "There are exactly 5 tree edges.", String.raw`If neighbors were visited in reverse alphabetical order, $a \to d$ would become a tree edge.`]} answer={[0, 2, 3, 4, 5]} optionNotes={[String.raw`True: $d$ is discovered inside $a$ (via $b$), so it is a non-child descendant; when $a \to d$ is examined, $d$ is already black and $d[a] < d[d]$.`, String.raw`False: when $c \to b$ is examined, $b$ has finished ($b[2,5]$ and $c$ is discovered at 6). It is black and discovered before $c$: cross.`, String.raw`True: when $f \to a$ is examined, $a$ remains gray (it is the open root), an ancestor of $f$.`, String.raw`True: $d$ is black (finished at 4) and was discovered before $e$ (7). Their intervals are disjoint.`, String.raw`True: all vertices are reachable from $a$, so the forest is a single tree of $6$ vertices with $5$ edges.`, String.raw`True: in reverse order, $a$ first visits $d$, making it its child (and $a \to b$ becomes forward). Classification depends on search order.`]} explanation="The destination color when the edge is examined determines type: white, tree; gray, back; black, forward if discovered after the source and cross if before. Intervals [d, f] tell the story: nested inward is tree or forward, outward is back, disjoint is cross." />
+
+<Quiz id="tipos-no-dirigido" title="Edges in an undirected graph" difficulty={2} question="In DFS of an **undirected** graph (each edge classified when first examined), which edge types can appear?" options={["Only tree.", "Tree and back.", "Tree, back and forward.", "All four, as in directed graphs."]} answer={1} optionNotes={["False: whenever there is a cycle at least one back edge appears (in a forest all would be tree edges).", "Correct: if $v$ were black when the edge was first examined, it would have finished and already examined that edge from its endpoint, contradicting ‘first time’. Thus $v$ is white (tree) or gray (back).", "A forward edge would point from an ancestor to a black descendant, which would already have examined it as a back edge before finishing.", "Cross and forward edges require a black vertex when first examined, impossible in an undirected graph."]} explanation="This property enables the low criterion: every non-tree edge connects a vertex to an ancestor." />
+
+<Quiz id="orden-de-descubrimiento" title="Is preorder topological?" difficulty={2} question="A colleague proposes ordering a DAG by **increasing discovery time** $d[v]$ of a DFS and claims it is topological. What does a reviewer say?" options={["Correct: a vertex is always discovered before its successors.", "Incorrect in general: an edge from $u$ to $v$ can have $d[v] < d[u]$. The correct order is decreasing $f$.", "Incorrect because discovery order gives reverse topological order.", "Correct if DFS starts at a source (a vertex without incoming edges)."]} answer={1} optionNotes={["False: an edge from $u$ to $v$ can point to an already discovered black vertex (cross), with $d[v] < d[u]$.", "Correct: for example, in the DAG with edges from $a$ to $b$, $a$ to $c$ and $c$ to $b$, DFS from $a$ in alphabetical order discovers $b$ before $c$, and cross edge $c$ to $b$ points backward in $d$. In decreasing $f$, however, every non-back edge goes from greater to smaller $f$.", "Not that either: tree and forward edges go from smaller to larger $d$, so reverse order breaks them, and forward order breaks cross edges. Neither is generally valid.", "False: in a DAG with edges from $a$ to $b$, $a$ to $c$ and $c$ to $b$, DFS from source $a$ discovers $b$ before $c$, and $c$ to $b$ is cross."]} explanation="Discovery time does not account for dependency order; finish time does: a vertex does not finish until all its successors have finished." />
+
+<Quiz id="que-algoritmo" title="Which algorithm for which problem?" difficulty={2} question="Which problem–tool pairings are correct?" options={["Minimum distance (in edges) from one vertex to all others in an unweighted graph: BFS.", "Group mutually recursive program functions: strongly connected components of the call graph.", "Decide whether a computer network splits when a single link fails: strongly connected components.", "Compute a build order and report the exact cycle if none exists: topological order with certificate (Kahn or DFS).", "Shortest paths with arbitrary positive weights: BFS with an ordinary queue."]} answer={[0, 1, 3]} optionNotes={["Correct: BFS visits distance layers in time linear in graph size.", "Correct: call-graph cycles represent mutual recursion, and strong components are groups to analyze together.", "False: that asks for bridges (or, for vertices, articulation points) in an undirected graph, using low; strong components concern directed graphs.", "Correct: Kahn returns a cycle from vertices it could not place; DFS from a back edge.", "False: weights require Dijkstra (priority queue). BFS counts edges, not weights."]} explanation="BFS for edge distances; DFS for times, cycles and components; Kahn and DFS for topological order; Tarjan and Kosaraju for strong components; low for bridges and articulation points." />
+
+<NumericExercise id="memoria-csr" title="A large graph in CSR" difficulty={1} question="A graph with $n = 10^7$ vertices and $m = 10^8$ directed edges is stored in CSR using 32-bit indices (4 bytes per integer): an `indptr` array of $n + 1$ integers and an `indices` array of $m$ integers. How many bytes total?" answer={440000004} rtol={1e-6} hints={["How many integers are in `indptr` and how many in `indices`?", "Multiply the total integer count by 4 bytes."]} solution="`indptr` has $n + 1 = 10^7 + 1$ integers and `indices` has $m = 10^8$. In total $4\,(10^7 + 1 + 10^8) = 440\,000\,004$ bytes, about 440 MB: it fits in a laptop's memory." commonMistakes={{ "400000000": "Only `indices` was counted (400 million bytes): the 4(n + 1) bytes of `indptr` are missing.", "880000008": "That would be 64-bit indices (8 bytes); the question specifies 32-bit.", "110000001": "You forgot to multiply by 4 bytes per integer: these are integers, not bytes." }} />
+
+<NumericExercise id="memoria-listas" title="The same graph in Python lists" difficulty={2} question="For the same graph ($n = 10^7$, $m = 10^8$) in a Python list of lists, use the lesson's model: each vertex costs 8 bytes (its pointer in the outer list) plus 56 bytes (its list header), and each edge costs 8 bytes (list pointer) plus 28 bytes (the `int` object, distinct per edge). How many times as much memory does it use as the previous exercise's 32-bit CSR? Answer to two decimals." answer={9.64} rtol={0.002} hints={["List memory: $(8 + 56) n + (8 + 28) m$ bytes.", "Divide by $4(n + 1 + m)$."]} solution="Lists: $64 \cdot 10^7 + 36 \cdot 10^8 = 4.24 \cdot 10^9$ bytes. CSR: $4.40000004 \cdot 10^8$ bytes. Ratio $\approx 9.64$. This is a model; real lists overallocate and approach 10 times more (a real measurement of 20 000 vertices and 200 000 edges gave 10.3 on a 64-bit interpreter)." commonMistakes={{ "4.24": "This is list memory in GB, not the ratio to CSR.", "9.6": "Close: the question asks for two decimals, 9.64.", "36": "This is list cost per edge in bytes, not the ratio to CSR." }} />
+
+<NumericExercise id="ordenes-topologicos" title="Count topological orders" difficulty={3} question="The DAG has vertices $1, \dots, 7$ and edges $1 \to 4$, $2 \to 4$, $3 \to 5$, $4 \to 6$, $5 \to 6$, $6 \to 7$. How many distinct topological orders does it have?" answer={20} hints={["Vertex 7 is last and 6 immediately before it. What remains to order?", "Among vertices 1, 2, 3, 4 and 5, 1 and 2 must precede 4, and 3 must precede 5. Count positions or reason using probabilities in a random ordering."]} solution="$7$ is last and $6$ precedes it, since every other vertex reaches $6$. Remaining $1, 2, 3, 4, 5$ must put $1$ and $2$ before $4$ and $3$ before $5$. Unrestricted there are $5! = 120$ orders; $4$ follows $1$ and $2$ (probability $1/3$ of being last among the three), and $5$ follows $3$ (probability $1/2$). These restrictions concern disjoint vertex sets and are independent, yielding $120 \cdot (1/3) \cdot (1/2) = 20$. Checked by brute force over $7!$ permutations." commonMistakes={{ "120": "This is unrestricted 5!: the edges are missing.", "60": "Only the 3-before-5 restriction was applied (divide by 2): 1 and 2 must also precede 4 (divide by 3).", "40": "Only the 1-and-2-before-4 restriction was applied (divide by 3): 3 must also precede 5 (divide by 2)." }} />
+
+<NumericExercise id="articulaciones" title="Articulation points" difficulty={3} question="An undirected graph has 11 vertices and edges $\{1,2\}, \{2,3\}, \{3,1\}, \{3,4\}, \{4,5\}, \{5,6\}, \{6,4\}, \{6,7\}, \{7,8\}, \{8,9\}, \{9,7\}, \{1,10\}, \{10,11\}$. How many articulation points does it have?" answer={6} hints={["Draw the three triangles formed by vertices 1, 2, 3; 4, 5, 6; and 7, 8, 9, and the paths joining them.", "A vertex is an articulation point if removing it disconnects the graph. Consider bridge endpoints that are not leaves."]} solution="Bridges are 3-4, 6-7, 1-10 and 10-11. A bridge endpoint is an articulation point if not a leaf: these are $3, 4, 6, 7, 1$ and $10$. Vertices $11, 2, 5, 8, 9$ disconnect nothing. Total: 6 (checked with `networkx.articulation_points`)." commonMistakes={{ "4": "That is the number of bridges, not articulation points.", "5": "A bridge endpoint that is not a leaf is missing: $1$ and $10$ count too.", "8": "You counted bridge endpoints that are leaves ($11$) or triangle vertices that do not disconnect." }} />
+
+## Summary
+
+<KeyIdea>Depth-first search records when each vertex opens and closes, and these intervals, nested like parentheses, suffice to classify edges, topologically order, split a directed graph into strong components and find bridges, all in $\Theta(n + m)$.</KeyIdea>
+
+- **Representation.** Matrix $\Theta(n^2)$, lists $\Theta(n + m)$, CSR $\Theta(n + m)$ compact and static; choose by density and operations. Build CSR by counting sort; it is the format of `scipy.sparse`.
+- **BFS** with `deque` gives edge distances in $\Theta(n + m)$; with `list.pop(0)` it becomes quadratic.
+- **DFS.** Times $d$ and $f$; parenthesis theorem (disjoint or nested intervals) and white-path theorem; tree, back, forward and cross edges by destination color; undirected graphs have only tree and back edges.
+- **Topological order.** Exists iff the graph is acyclic. Kahn (in-degrees, waves, cycle certificate from remaining vertices) and DFS (decreasing $f$; a back edge gives a cycle). Both return verifiable certificates.
+- **Strong components.** The condensation is a DAG. Kosaraju: two DFS traversals and the transpose, with the lemma that inter-component edges decrease in $f$. Tarjan: one pass with stack and $\mathrm{low}$; a component closes when $\mathrm{low} = \mathrm{idx}$, numbered in reverse topological order. Applications: 2-SAT, mutual recursion, dependency analysis.
+- **Bridges and articulation points.** $(p, c)$ is a bridge iff $\mathrm{low}(c) > d[p]$; a vertex is an articulation point if a child satisfies $\mathrm{low}(c) \ge d[v]$, or it is a root with two children. Always use iteration and skip the arrival edge by ID.
+
+These traversals underpin what follows. <Ref to="m08.dag-shortest-paths">Shortest paths in a DAG</Ref> from the shortest-path lesson are dynamic programming in topological order (the same structure as <Ref to="m08.subproblem-dag">subproblems as a DAG</Ref>), and <Ref to="m08.dijkstra">Dijkstra</Ref> and maximum-flow algorithms reuse BFS and DFS with other data structures. In <Ref to="m10.stratified-negation">Datalog with stratified negation</Ref> rule evaluation follows a topological order of dependency-graph components, and <Ref to="m15.backpropagation">backpropagation</Ref> engines traverse the computation graph in reverse topological order.

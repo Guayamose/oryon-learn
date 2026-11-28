@@ -55,12 +55,13 @@ const condV = (eps: number) => {
 };
 
 /** Interactivo de m02-l11: sensibilidad √ε de los autovalores, κ(V) y el límite de Jordan. */
-export default function DefectiveLimit() {
+export default function DefectiveLimit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Limit /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Limit locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Limit() {
+function Limit({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logE, setLogE] = useState(-8);
   const [jordan, setJordan] = useState(false);
   const [lam, setLam] = useState(0.9);
@@ -113,7 +114,8 @@ function Limit() {
 
   return (
     <Widget
-      hint="Baja $\varepsilon$: los autovalores se separan como $2\sqrt{\varepsilon}$, $\kappa(\mat{V})$ crece como $1/\sqrt{\varepsilon}$ y la diagonalización pierde cifras. Activa $\varepsilon = 0$ para ver el bloque de Jordan."
+      locale={locale}
+      hint={en ? "Lower $\\varepsilon$: eigenvalues separate like $2\\sqrt{\\varepsilon}$, $\\kappa(\\mat{V})$ grows like $1/\\sqrt{\\varepsilon}$, and diagonalization loses digits. Set $\\varepsilon = 0$ to see the Jordan block." : "Baja $\\varepsilon$: los autovalores se separan como $2\\sqrt{\\varepsilon}$, $\\kappa(\\mat{V})$ crece como $1/\\sqrt{\\varepsilon}$ y la diagonalización pierde cifras. Activa $\\varepsilon = 0$ para ver el bloque de Jordan."}
       onReset={() => {
         setLogE(-8);
         setJordan(false);
@@ -121,24 +123,24 @@ function Limit() {
       }}
       controls={
         <>
-          <Slider label="Perturbación $\varepsilon$" value={logE} min={-14} max={-1} step={0.25} onChange={(v) => { setLogE(v); setJordan(false); }} format={(v) => `10${supN(v)}`} />
-          <Toggle label="ε = 0 (bloque de Jordan)" checked={jordan} onChange={setJordan} />
-          <Slider label="Autovalor $\lambda$" value={lam} min={0.5} max={0.98} step={0.01} onChange={setLam} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? "Perturbation $\\varepsilon$" : "Perturbación $\\varepsilon$"} value={logE} min={-14} max={-1} step={0.25} onChange={(v) => { setLogE(v); setJordan(false); }} format={(v) => `10${supN(v)}`} />
+          <Toggle label={en ? "ε = 0 (Jordan block)" : "ε = 0 (bloque de Jordan)"} checked={jordan} onChange={setJordan} />
+          <Slider label={en ? "Eigenvalue $\\lambda$" : "Autovalor $\\lambda$"} value={lam} min={0.5} max={0.98} step={0.01} onChange={setLam} format={(v) => v.toFixed(2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Autovalores $\lambda \pm \sqrt{\varepsilon}$" value={jordan ? `${lam.toFixed(2)} (doble)` : `${lam.toFixed(2)} ± ${fmtG(s, 2)}`} />
-          <Readout label="Ángulo entre autovectores" value={jordan ? '0° (solo hay uno)' : `${fmtG(angle, 2)}°`} />
+          <Readout label={en ? "Eigenvalues $\\lambda \\pm \\sqrt{\\varepsilon}$" : "Autovalores $\\lambda \\pm \\sqrt{\\varepsilon}$"} value={jordan ? `${lam.toFixed(2)} (${en ? "double" : "doble"})` : `${lam.toFixed(2)} ± ${fmtG(s, 2)}`} />
+          <Readout label={en ? "Angle between eigenvectors" : "Ángulo entre autovectores"} value={jordan ? (en ? '0° (only one exists)' : '0° (solo hay uno)') : `${fmtG(angle, 2)}°`} />
           <Readout label="$\kappa(\mat{V})$" value={jordan ? '∞' : fmtG(condV(eps), 2)} color={ROLE.e1} />
-          <Readout label={`Error relativo de $\\mat{V}\\mat{\\Lambda}^{${K_ERR}}\\mat{V}^{-1}$`} value={jordan ? 'no existe V' : fmtG(err, 2)} color="var(--viz-5)" emphasis />
+          <Readout label={`${en ? "Relative error of" : "Error relativo de"} $\\mat{V}\\mat{\\Lambda}^{${K_ERR}}\\mat{V}^{-1}$`} value={jordan ? (en ? 'V does not exist' : 'no existe V') : fmtG(err, 2)} color="var(--viz-5)" emphasis />
           <Readout label="$\max_k\, (\mat{A}^k)_{12}$" value={fmtG(peak, 3)} color={ROLE.u} />
           <Callout tone={jordan ? 'warn' : 'info'}>
             <RichText
               text={
                 jordan
-                  ? '$\\varepsilon = 0$: autovalor doble con un solo autovector. $\\mat{A}$ no es diagonalizable y $(\\mat{A}^k)_{12} = k\\lambda^{k-1}$ exactamente.'
-                  : `Una perturbación de tamaño $\\varepsilon = ${texG(eps, 2)}$ ha movido los autovalores $\\sqrt{\\varepsilon} = ${texG(s, 2)}$: un factor $1/\\sqrt{\\varepsilon} = ${texG(1 / s, 2)}$ más.`
+                  ? (en ? '$\\varepsilon = 0$: double eigenvalue with one eigenvector. $\\mat{A}$ is not diagonalizable and $(\\mat{A}^k)_{12} = k\\lambda^{k-1}$ exactly.' : '$\\varepsilon = 0$: autovalor doble con un solo autovector. $\\mat{A}$ no es diagonalizable y $(\\mat{A}^k)_{12} = k\\lambda^{k-1}$ exactamente.')
+                  : (en ? `A perturbation of size $\\varepsilon = ${texG(eps, 2)}$ moved the eigenvalues by $\\sqrt{\\varepsilon} = ${texG(s, 2)}$: a factor $1/\\sqrt{\\varepsilon} = ${texG(1 / s, 2)}$ larger.` : `Una perturbación de tamaño $\\varepsilon = ${texG(eps, 2)}$ ha movido los autovalores $\\sqrt{\\varepsilon} = ${texG(s, 2)}$: un factor $1/\\sqrt{\\varepsilon} = ${texG(1 / s, 2)}$ más.`)
               }
             />
           </Callout>
@@ -146,7 +148,7 @@ function Limit() {
       }
     >
       <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 6px 4px' }}>
-        <RichText text="Sensibilidad frente a $\varepsilon$ (escala log-log)" />
+        <RichText text={en ? "Sensitivity versus $\\varepsilon$ (log-log scale)" : "Sensibilidad frente a $\\varepsilon$ (escala log-log)"} />
       </div>
       <LineChart
         height={250}
@@ -154,17 +156,17 @@ function Limit() {
         hover={false}
         marker={jordan ? undefined : eps}
         series={[
-          { name: 'perturbación ε', points: sweep.pert, color: 'var(--ink-3)', dashed: true },
-          { name: 'separación 2√ε', points: sweep.gap, color: ROLE.u },
+          { name: (en ? 'perturbation ε' : 'perturbación ε'), points: sweep.pert, color: 'var(--ink-3)', dashed: true },
+          { name: (en ? 'separation 2√ε' : 'separación 2√ε'), points: sweep.gap, color: ROLE.u },
           { name: 'κ(V) = 1/√ε', points: sweep.kap, color: ROLE.e1 },
-          { name: `error de VΛ${supN(K_ERR)}V⁻¹`, points: sweep.err, color: 'var(--viz-5)' },
+          { name: `${en ? "error of" : "error de"} VΛ${supN(K_ERR)}V⁻¹`, points: sweep.err, color: 'var(--viz-5)' },
           { name: 'u/√ε', points: sweep.pert.map(([e]) => [e, U / Math.sqrt(e)]), color: 'var(--ink-2)', dashed: true },
         ]}
         x={{ label: 'ε', log: true, domain: [1e-14, 1e-1], format: fmtPowX }}
-        y={{ label: 'magnitud', log: true, domain: [1e-17, 1e8], format: fmtPow }}
+        y={{ label: (en ? 'magnitude' : 'magnitud'), log: true, domain: [1e-17, 1e8], format: fmtPow }}
       />
       <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', margin: '14px 0 6px 4px' }}>
-        <RichText text={jordan ? 'Entrada $(1, 2)$ de las potencias del bloque de Jordan: exactamente $k\\lambda^{k-1}$' : 'Entrada $(1, 2)$ de $\\mat{A}_\\varepsilon^k$ frente a la de Jordan, $k\\lambda^{k-1}$'} />
+        <RichText text={jordan ? (en ? 'Entry $(1, 2)$ of powers of the Jordan block: exactly $k\\lambda^{k-1}$' : 'Entrada $(1, 2)$ de las potencias del bloque de Jordan: exactamente $k\\lambda^{k-1}$') : (en ? 'Entry $(1, 2)$ of $\\mat{A}_\\varepsilon^k$ versus the Jordan value, $k\\lambda^{k-1}$' : 'Entrada $(1, 2)$ de $\\mat{A}_\\varepsilon^k$ frente a la de Jordan, $k\\lambda^{k-1}$')} />
       </div>
       <LineChart
         height={200}
@@ -174,8 +176,8 @@ function Limit() {
           { name: 'kλᵏ⁻¹ (Jordan)', points: powers.poly, color: 'var(--viz-5)', dashed: true },
           { name: 'λᵏ (diagonal)', points: powers.ref, color: ROLE.truth, dashed: true },
         ]}
-        x={{ label: 'paso k', domain: [0, 60] }}
-        y={{ label: 'valor' }}
+        x={{ label: (en ? 'step k' : 'paso k'), domain: [0, 60] }}
+        y={{ label: (en ? 'value' : 'valor') }}
       />
     </Widget>
   );

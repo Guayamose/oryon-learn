@@ -52,7 +52,8 @@ const VIEW: Record<Key, { x: [number, number]; y: [number, number]; levels: numb
 const P0: Vec2 = [0.35, 0.2];
 const TH0 = 0.35;
 
-export default function DirectionalDial() {
+export default function DirectionalDial({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('smooth');
   const [p, setP] = useState<Vec2>(P0);
   const [theta, setTheta] = useState(TH0);
@@ -92,11 +93,11 @@ export default function DirectionalDial() {
     if (key === 'nondiff')
       return {
         tone: 'warn' as const,
-        text: 'Aquí $\\grad f(\\vb{0}) = \\vb{0}$, así que $\\grad f \\cdot \\vb{u} = 0$ en todas las direcciones, pero $D_{\\vb{u}} f(\\vb{0}) = u_1^2 u_2$ no es cero. La curva magenta no es un círculo: $D_{\\vb{u}} f$ no es lineal en $\\vb{u}$.',
+        text: en ? 'Here $\\grad f(\\vb{0}) = \\vb{0}$, so $\\grad f \\cdot \\vb{u} = 0$ in every direction, but $D_{\\vb{u}} f(\\vb{0}) = u_1^2 u_2$ is not zero. The magenta curve is not a circle: $D_{\\vb{u}} f$ is not linear in $\\vb{u}$.' : 'Aquí $\\grad f(\\vb{0}) = \\vb{0}$, así que $\\grad f \\cdot \\vb{u} = 0$ en todas las direcciones, pero $D_{\\vb{u}} f(\\vb{0}) = u_1^2 u_2$ no es cero. La curva magenta no es un círculo: $D_{\\vb{u}} f$ no es lineal en $\\vb{u}$.',
       };
-    if (alpha !== null && Math.abs(alpha - 90) < 1.2) return { tone: 'info' as const, text: '$\\vb{u}$ es tangente a la curva de nivel: $D_{\\vb{u}} f = 0$.' };
-    if (alpha !== null && alpha < 1.2) return { tone: 'good' as const, text: '$\\vb{u}$ apunta como $\\grad f$: la pendiente es la máxima, $\\norm{\\grad f}$.' };
-    if (alpha !== null && alpha > 178.8) return { tone: 'good' as const, text: '$\\vb{u}$ apunta como $-\\grad f$: la pendiente es la mínima, $-\\norm{\\grad f}$.' };
+    if (alpha !== null && Math.abs(alpha - 90) < 1.2) return { tone: 'info' as const, text: en ? '$\\vb{u}$ is tangent to the level curve: $D_{\\vb{u}} f = 0$.' : '$\\vb{u}$ es tangente a la curva de nivel: $D_{\\vb{u}} f = 0$.' };
+    if (alpha !== null && alpha < 1.2) return { tone: 'good' as const, text: en ? '$\\vb{u}$ points along $\\grad f$: slope is maximal, $\\norm{\\grad f}$.' : '$\\vb{u}$ apunta como $\\grad f$: la pendiente es la máxima, $\\norm{\\grad f}$.' };
+    if (alpha !== null && alpha > 178.8) return { tone: 'good' as const, text: en ? '$\\vb{u}$ points along $-\\grad f$: slope is minimal, $-\\norm{\\grad f}$.' : '$\\vb{u}$ apunta como $-\\grad f$: la pendiente es la mínima, $-\\norm{\\grad f}$.' };
     return null;
   })();
 
@@ -113,32 +114,33 @@ export default function DirectionalDial() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setP(P0);
         setTheta(TH0);
       }}
-      hint="Gira $\vb{u}$ arrastrando su punta por el dial (o con el deslizador). En la función suave también puedes mover $\vb{p}$."
+      hint={en ? 'Rotate $\\vb{u}$ by dragging its tip around the dial (or with the slider). For the smooth function you can also move $\\vb{p}$.' : 'Gira $\\vb{u}$ arrastrando su punta por el dial (o con el deslizador). En la función suave también puedes mover $\\vb{p}$.'}
       controls={
         <>
           <Segmented
-            label="Función"
-            options={OPTS}
+            label={en ? 'Function' : 'Función'}
+            options={en ? OPTS.map((o) => ({ ...o, label: o.value === 'smooth' ? 'Smooth' : 'Nondifferentiable' })) : OPTS}
             value={key}
             onChange={(k) => {
               setKey(k);
               setTheta(TH0);
             }}
           />
-          <Slider label="Ángulo de $\vb{u}$" value={deg} min={0} max={359} step={1} onChange={(v) => setTheta(snap(v / DEG))} format={(v) => `${v.toFixed(0)}°`} />
+          <Slider label={en ? 'Angle of $\\vb{u}$' : 'Ángulo de $\\vb{u}$'} value={deg} min={0} max={359} step={1} onChange={(v) => setTheta(snap(v / DEG))} format={(v) => `${v.toFixed(0)}°`} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={key === 'smooth' ? 'f(x, y) = \\tfrac12(x^2 + 3y^2) + \\sin(x + y)' : 'f(x, y) = \\dfrac{x^2 y}{x^2 + y^2},\\ f(\\vb{0}) = 0'} />
-          <Readout label="$D_{\vb{u}} f$ (cociente incremental)" value={num(du, 4)} color={ROLE.w} emphasis />
+          <Readout label={en ? '$D_{\\vb{u}} f$ (difference quotient)' : '$D_{\\vb{u}} f$ (cociente incremental)'} value={num(du, 4)} color={ROLE.w} emphasis />
           <Readout label="$\grad f \cdot \vb{u}$" value={num(gu, 4)} color={ROLE.u} />
           <Readout label="$\norm{\grad f}$" value={num(gn, 4)} />
-          {alpha !== null && <Readout label="Ángulo $\alpha$ entre $\vb{u}$ y $\grad f$" value={`${num(alpha, 1)}°`} />}
+          {alpha !== null && <Readout label={en ? 'Angle $\\alpha$ between $\\vb{u}$ and $\\grad f$' : 'Ángulo $\\alpha$ entre $\\vb{u}$ y $\\grad f$'} value={`${num(alpha, 1)}°`} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -148,7 +150,7 @@ export default function DirectionalDial() {
       }
     >
       <div ref={ref}>
-        <Plot x={V.x} y={V.y} height={narrow ? 320 : 380} grid={false} ticks={!narrow} ariaLabel="Dial de direcciones alrededor de p con la curva de las derivadas direccionales">
+        <Plot x={V.x} y={V.y} height={narrow ? 320 : 380} grid={false} ticks={!narrow} ariaLabel={en ? 'Direction dial around p with directional-derivative curve' : 'Dial de direcciones alrededor de p con la curva de las derivadas direccionales'}>
           <Contours f={f} levels={V.levels} color="var(--ink-3)" width={0.85} resolution={130} />
           {gn > 1e-9 && <Segment from={[pc[0] - 1.6 * tang[0], pc[1] - 1.6 * tang[1]]} to={[pc[0] + 1.6 * tang[0], pc[1] + 1.6 * tang[1]]} color="var(--accent)" width={1.5} dashed />}
           <Parametric f={(t) => [pc[0] + V.R * Math.cos(t), pc[1] + V.R * Math.sin(t)]} color="var(--ink-3)" width={1} dashed />
@@ -158,7 +160,7 @@ export default function DirectionalDial() {
           <Arrow from={pc} to={[pc[0] + V.R * u[0], pc[1] + V.R * u[1]]} color={ROLE.v} width={2.4} />
           <Segment from={pc} to={proj} color={ROLE.w} width={4} opacity={0.35} />
           <PointMark at={proj} color={ROLE.w} r={5.5} />
-          {key === 'smooth' && <Draggable value={p} onChange={(q) => setP([Math.max(-1.2, Math.min(1.6, q[0])), Math.max(-1.2, Math.min(1.4, q[1]))])} color="var(--ink)" r={6} label="\vb{p}" labelOffset={[-22, 14]} name="punto p" />}
+          {key === 'smooth' && <Draggable value={p} onChange={(q) => setP([Math.max(-1.2, Math.min(1.6, q[0])), Math.max(-1.2, Math.min(1.4, q[1]))])} color="var(--ink)" r={6} label="\vb{p}" labelOffset={[-22, 14]} name={en ? 'point p' : 'punto p'} />}
           {key === 'nondiff' && <PointMark at={[0, 0]} color="var(--ink)" r={5} />}
           <Draggable
             value={[pc[0] + V.R * u[0], pc[1] + V.R * u[1]]}
@@ -172,23 +174,23 @@ export default function DirectionalDial() {
             r={7}
             label="\vb{u}"
             labelOffset={u[0] >= 0 ? [10, -12] : [-26, -12]}
-            name="dirección u"
+            name={en ? 'direction u' : 'dirección u'}
           />
         </Plot>
         <div style={{ marginTop: 6 }}>
           <Legend
             items={[
-              { label: 'dirección unitaria $\\vb{u}$', color: ROLE.v, kind: 'arrow' },
+              { label: en ? 'unit direction $\\vb{u}$' : 'dirección unitaria $\\vb{u}$', color: ROLE.v, kind: 'arrow' },
               { label: `$${K}\\,\\grad f$`, color: ROLE.u, kind: 'arrow' },
-              { label: `$${K}\\,(D_{\\vb{u}} f)\\,\\vb{u}$ al girar $\\vb{u}$`, color: ROLE.w, kind: 'line' },
-              { label: 'tangente a la curva de nivel', color: 'var(--accent)', kind: 'dash' },
+              { label: en ? `$${K}\\,(D_{\\vb{u}} f)\\,\\vb{u}$ as $\\vb{u}$ rotates` : `$${K}\\,(D_{\\vb{u}} f)\\,\\vb{u}$ al girar $\\vb{u}$`, color: ROLE.w, kind: 'line' },
+              { label: en ? 'tangent to level curve' : 'tangente a la curva de nivel', color: 'var(--accent)', kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-          <RichText text="$D_{\vb{u}} f$ (magenta) y $\grad f \cdot \vb{u}$ (azul, discontinua) según el ángulo de $\vb{u}$" />
+          <RichText text={en ? '$D_{\\vb{u}} f$ (magenta) and $\\grad f \\cdot \\vb{u}$ (blue dashed) versus angle of $\\vb{u}$' : '$D_{\\vb{u}} f$ (magenta) y $\\grad f \\cdot \\vb{u}$ (azul, discontinua) según el ángulo de $\\vb{u}$'} />
         </div>
-        <Plot x={[0, 360]} y={[-yMax, yMax]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 10, right: 10, top: 6, bottom: 4 }} ariaLabel="Derivada direccional en función del ángulo">
+        <Plot x={[0, 360]} y={[-yMax, yMax]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 10, right: 10, top: 6, bottom: 4 }} ariaLabel={en ? 'Directional derivative versus angle' : 'Derivada direccional en función del ángulo'}>
           {[0, 90, 180, 270, 360].map((d) => (
             <g key={d}>
               <Segment from={[d, -yMax * 0.82]} to={[d, yMax]} color="var(--viz-grid)" width={1} />

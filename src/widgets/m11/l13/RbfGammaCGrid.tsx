@@ -85,7 +85,8 @@ function accuracy(f: Fit, X: P2[], y: number[]) {
   return X.length ? ok / X.length : NaN;
 }
 
-export default function RbfGammaCGrid() {
+export default function RbfGammaCGrid({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const tokens = useThemeTokens();
@@ -229,52 +230,52 @@ export default function RbfGammaCGrid() {
   const darkText = (a: number) => (a - accLo) / (1 - accLo) > 0.55;
 
   const regime = (() => {
-    if (!fit) return { tone: 'warn' as const, text: 'Hacen falta puntos de las dos clases.' };
+    if (!fit) return { tone: 'warn' as const, text: (en ? 'Points from both classes are required.' : 'Hacen falta puntos de las dos clases.') };
     const nsv = fit.sv.length + fit.bound.length;
     if (accTr > 0.985 && accVa < (grid ? best.a : 1) - 0.05 && lg > 0.6)
-      return { tone: 'warn' as const, text: `Memorización: $\\gamma$ grande hace de cada punto una isla. Entrenamiento ${pct(accTr, 0)}, validación ${pct(accVa, 0)}, ${nsv} de ${X.length} puntos son vectores soporte.` };
+      return { tone: 'warn' as const, text: (en ? `Memorization: large $\\gamma$ makes each point an island. Training ${pct(accTr, 0)}, validation ${pct(accVa, 0)}, ${nsv} of ${X.length} points are support vectors.` : `Memorización: $\\gamma$ grande hace de cada punto una isla. Entrenamiento ${pct(accTr, 0)}, validación ${pct(accVa, 0)}, ${nsv} de ${X.length} puntos son vectores soporte.`) };
     if (lg <= -0.9 && accVa < (grid ? best.a : 1) - 0.03)
-      return { tone: 'info' as const, text: `Subajuste: con $\\gamma$ pequeño el kernel es casi constante a la escala de los datos y la frontera es casi la de un SVM lineal con $\\tilde C = 2\\gamma C = ${(2 * g * C).toPrecision(2)}$.` };
-    if (grid && accVa >= best.a - 0.015) return { tone: 'good' as const, text: `En la diagonal de buenos valores: validación ${pct(accVa, 1)} (el máximo de la rejilla es ${pct(best.a, 1)}).` };
-    return { tone: 'info' as const, text: `Validación ${pct(accVa, 1)}; el máximo de la rejilla es ${pct(best.a, 1)}.` };
+      return { tone: 'info' as const, text: (en ? `Underfitting: with small $\\gamma$ the kernel is nearly constant at the data scale and the boundary resembles a linear SVM with $\\tilde C = 2\\gamma C = ${(2 * g * C).toPrecision(2)}$.` : `Subajuste: con $\\gamma$ pequeño el kernel es casi constante a la escala de los datos y la frontera es casi la de un SVM lineal con $\\tilde C = 2\\gamma C = ${(2 * g * C).toPrecision(2)}$.`) };
+    if (grid && accVa >= best.a - 0.015) return { tone: 'good' as const, text: (en ? `On the diagonal of good values: validation ${pct(accVa, 1)} (grid maximum ${pct(best.a, 1)}).` : `En la diagonal de buenos valores: validación ${pct(accVa, 1)} (el máximo de la rejilla es ${pct(best.a, 1)}).`) };
+    return { tone: 'info' as const, text: (en ? `Validation ${pct(accVa, 1)}; grid maximum ${pct(best.a, 1)}.` : `Validación ${pct(accVa, 1)}; el máximo de la rejilla es ${pct(best.a, 1)}.`) };
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Mueve $\gamma$ y $C$, o haz clic en una celda de la rejilla. Añade puntos con clics (o bórralos) y observa qué celdas cambian."
+      hint={en ? "Move $\\gamma$ and $C$, or click a grid cell. Click to add points (or erase them) and observe which cells change." : "Mueve $\\gamma$ y $C$, o haz clic en una celda de la rejilla. Añade puntos con clics (o bórralos) y observa qué celdas cambian."}
       controls={
         <>
-          <Slider label="$\gamma$ (escala logarítmica)" value={lg} min={-2} max={2} step={0.05} onChange={setLg} format={fmtPow} color="var(--viz-5)" />
-          <Slider label="$C$ (escala logarítmica)" value={lc} min={-2} max={3} step={0.05} onChange={setLc} format={fmtPow} color="var(--viz-7)" />
+          <Slider label={en ? "$\\gamma$ (log scale)" : "$\\gamma$ (escala logarítmica)"} value={lg} min={-2} max={2} step={0.05} onChange={setLg} format={fmtPow} color="var(--viz-5)" />
+          <Slider label={en ? "$C$ (log scale)" : "$C$ (escala logarítmica)"} value={lc} min={-2} max={3} step={0.05} onChange={setLc} format={fmtPow} color="var(--viz-7)" />
           <Segmented
-            label="Al hacer clic"
+            label={en ? "On click" : "Al hacer clic"}
             value={brush}
             onChange={setBrush}
             options={[
-              { value: 'pos', label: 'Clase +1' },
-              { value: 'neg', label: 'Clase −1' },
-              { value: 'borrar', label: 'Borrar' },
+              { value: 'pos', label: en ? "Class +1" : "Clase +1" },
+              { value: 'neg', label: en ? "Class −1" : "Clase −1" },
+              { value: 'borrar', label: en ? "Erase" : "Borrar" },
             ]}
           />
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={preset}
             onChange={loadPreset}
             options={[
-              { value: 'lunas', label: 'Lunas' },
-              { value: 'anillos', label: 'Anillos' },
+              { value: 'lunas', label: en ? "Moons" : "Lunas" },
+              { value: 'anillos', label: en ? "Rings" : "Anillos" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Vectores soporte: libres y en la cota $C$" value={fit ? `${fit.sv.length} y ${fit.bound.length} (de ${X.length})` : '−'} />
-          <Readout label="Exactitud de entrenamiento" value={fit ? pct(accTr, 1) : '−'} color="var(--ink-2)" />
-          <Readout label="Exactitud de validación" value={fit ? pct(accVa, 1) : '−'} color="var(--viz-5)" emphasis />
-          <Readout label="Mejor celda $(\gamma, C)$" value={grid ? `(${fmtPow(LG[best.j])}, ${fmtPow(LC[best.i])})` : '−'} />
-          <Readout label="Su exactitud de validación" value={grid ? pct(best.a, 1) : '−'} />
+          <Readout label={en ? "Support vectors: free and at bound $C$" : "Vectores soporte: libres y en la cota $C$"} value={fit ? `${fit.sv.length} ${en ? 'and' : 'y'} ${fit.bound.length} (${en ? 'of' : 'de'} ${X.length})` : '−'} />
+          <Readout label={en ? "Training accuracy" : "Exactitud de entrenamiento"} value={fit ? pct(accTr, 1) : '−'} color="var(--ink-2)" />
+          <Readout label={en ? "Validation accuracy" : "Exactitud de validación"} value={fit ? pct(accVa, 1) : '−'} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Best cell $(\\gamma, C)$" : "Mejor celda $(\\gamma, C)$"} value={grid ? `(${fmtPow(LG[best.j])}, ${fmtPow(LC[best.i])})` : '−'} />
+          <Readout label={en ? "Its validation accuracy" : "Su exactitud de validación"} value={grid ? pct(best.a, 1) : '−'} />
           <Callout tone={regime.tone}>
             <RichText text={regime.text} />
           </Callout>
@@ -282,11 +283,11 @@ export default function RbfGammaCGrid() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Frontera $f(\\vb{x}) = 0$ y márgenes $f(\\vb{x}) = \\pm 1$ del SVM con kernel RBF, $\\gamma = ${fmtPow(lg)}$, $C = ${fmtPow(lc)}$`} />
+        <RichText text={en ? `Boundary $f(\\vb{x}) = 0$ and margins $f(\\vb{x}) = \\pm 1$ of the RBF-kernel SVM, $\\gamma = ${fmtPow(lg)}$, $C = ${fmtPow(lc)}$` : `Frontera $f(\\vb{x}) = 0$ y márgenes $f(\\vb{x}) = \\pm 1$ del SVM con kernel RBF, $\\gamma = ${fmtPow(lg)}$, $C = ${fmtPow(lc)}$`} />
       </div>
       <div ref={ref} style={{ position: 'relative', minWidth: 0, width: '100%', height: H, touchAction: 'none' }}>
         <canvas ref={canvasRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: W, height: H, imageRendering: 'auto', borderRadius: 6 }} />
-        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img" aria-label="Frontera de decisión del SVM con kernel RBF y sus vectores soporte">
+        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img" aria-label={en ? "RBF-kernel SVM decision boundary and support vectors" : "Frontera de decisión del SVM con kernel RBF y sus vectores soporte"}>
           <rect x={0} y={0} width={W} height={H} fill="transparent" onPointerDown={onBg} style={{ cursor: brush === 'borrar' ? 'not-allowed' : 'crosshair' }} />
           {mounted && paths && (
             <g pointerEvents="none">
@@ -310,19 +311,19 @@ export default function RbfGammaCGrid() {
       </div>
       <Legend
         items={[
-          { label: 'clase +1', color: CLS.pos, kind: 'dot' },
-          { label: 'clase −1', color: CLS.neg, kind: 'dot' },
+          { label: en ? "class +1" : "clase +1", color: CLS.pos, kind: 'dot' },
+          { label: en ? "class −1" : "clase −1", color: CLS.neg, kind: 'dot' },
           { label: '$f = 0$', color: 'var(--ink)', kind: 'line' },
           { label: '$f = \\pm 1$', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'vector soporte: anillo continuo libre, discontinuo en la cota $C$', color: 'var(--ink)', kind: 'dot' },
+          { label: en ? "support vector: solid ring if free, dashed at bound $C$" : "vector soporte: anillo continuo libre, discontinuo en la cota $C$", color: 'var(--ink)', kind: 'dot' },
         ]}
       />
       <div style={{ marginTop: '0.5rem' }}>
         <div style={panelTitle}>
-          <RichText text="Exactitud en 400 puntos de validación para cada $(\gamma, C)$; el círculo es la posición actual" />
+          <RichText text={en ? "Accuracy on 400 validation points for each $(\\gamma, C)$; the circle marks the current position" : "Exactitud en 400 puntos de validación para cada $(\\gamma, C)$; el círculo es la posición actual"} />
         </div>
         {grid && (
-          <svg viewBox={`0 0 ${HW} ${HH}`} width={HW} height={HH} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Mapa de calor de la exactitud de validación sobre la rejilla de gamma y C">
+          <svg viewBox={`0 0 ${HW} ${HH}`} width={HW} height={HH} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? "Validation accuracy heatmap over the gamma and C grid" : "Mapa de calor de la exactitud de validación sobre la rejilla de gamma y C"}>
             {grid.map((row, i) =>
               row.map((a, j) => {
                 const x0 = r2(hx(LG[j]) - cw / 2);

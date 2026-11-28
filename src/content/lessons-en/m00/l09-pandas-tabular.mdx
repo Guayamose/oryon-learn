@@ -1,0 +1,898 @@
+---
+lesson: m00-l09
+status: completa
+summary: "pandas as table algebra: indexes and automatic alignment, selection with loc and iloc under Copy-on-Write, types (categorical, nullable, str, Arrow), split-apply-combine with groupby, joins, and reshaping. Focus on the mental model (everything aligns by labels), validating joins, and writing chained, fast, verifiable transformations saved in columnar format."
+objectives:
+  - "Explain how index alignment determines the result of operations on two Series or DataFrames."
+  - "Select and modify data unambiguously with loc and iloc and reason about pandas 3 Copy-on-Write semantics."
+  - "Solve split-apply-combine problems with groupby (agg, transform, filter) and choose between transform and apply."
+  - "Join and reshape tables with merge, concat, pivot_table, and melt, validating join cardinality."
+  - "Choose efficient dtypes and columnar storage (Parquet) for tables with millions of rows."
+---
+
+import IndexAlignment from '@/widgets/m00/l09/IndexAlignment';
+import GroupbyThreeActs from '@/widgets/m00/l09/GroupbyThreeActs';
+import MergeCardinality from '@/widgets/m00/l09/MergeCardinality';
+
+## Motivation: a log that no longer fits in a spreadsheet
+
+You run a hyperparameter sweep: three architectures, four learning rates, twenty-five seeds per combination, and twenty epochs per run. That is 6000 rows of metrics, each mixing types: configuration identifier (text), learning rate (real), seed and epoch (integers), accuracy (real). Important questions belong to the same family:
+
+- Which configuration is best **on average across seeds**, and with how much dispersion? A configuration winning with seed 0 and losing with the other 24 is not better.
+- Which runs failed midway, and am I comparing their epoch 6 metrics with epoch 20 metrics of the others?
+- How do I join this table with the configuration table storing the complete architecture of each `cfg` without duplicating rows?
+
+In finance the problem has the same shape: prices by (date, asset), transactions by (date, asset, account), an asset table with sectors. In any machine-learning project, tabular features, labels, and each example's metadata live in such tables before becoming a tensor.
+
+A spreadsheet quickly becomes insufficient, as does an `ndarray`: it requires one dtype for the whole matrix and does not know which row represents which run. pandas adds exactly those two things: columns with different dtypes and **labels** on rows and columns. Everything below uses pandas 3 semantics. In the browser, the first import takes a few seconds:
+
+```python run title="pandas in the browser"
+import numpy as np
+import pandas as pd
+
+print("pandas", pd.__version__, "| numpy", np.__version__)
+```
+
+The next cell builds the log and answers the first question in four lines:
+
+```python run title="A sweep of 300 runs"
+rng = np.random.default_rng(0)
+C, S, E = 12, 25, 20                                        # configuraciones, semillas, épocas
+arch = np.repeat(["mlp", "cnn", "vit"], 4)
+lr = np.tile([3e-4, 1e-3, 3e-3, 1e-2], 3)
+techo = np.select([arch == "mlp", arch == "cnn"], [0.86, 0.91], 0.89) - 0.04 * np.abs(np.log10(lr / 1e-3))
+c, s, e = (m.ravel() for m in np.meshgrid(np.arange(C), np.arange(S), np.arange(1, E + 1), indexing="ij"))
+acc = techo[c] * (1 - np.exp(-e / 4)) + rng.normal(0, 0.012, (C, S))[c, s] + rng.normal(0, 0.004, c.size)
+log = pd.DataFrame({"cfg": np.array([f"c{i:02d}" for i in range(C)])[c], "arch": arch[c], "lr": lr[c],
+                    "seed": s, "epoch": e, "val_acc": acc})
+print(log.shape)
+print(log.head(3))
+
+# ¿qué configuración es mejor, y con cuánta dispersión entre semillas?
+resumen = (log[log["epoch"] == 20]
+           .groupby(["arch", "lr"])["val_acc"]
+           .agg(media="mean", std="std", n="size")
+           .sort_values("media", ascending=False))
+print(resumen.head(4).round(4))
+```
+
+Each line of that last expression hides a decision: which rows remain (a mask), how groups are formed, what is calculated in each, and what index the result has. This lesson builds the mental model making those decisions predictable. The central idea fits in one sentence: **in pandas, everything matches by labels, not position**. Almost everything good about pandas follows from this, and almost all its silent errors too.
+
+## Series and DataFrame: labeled arrays
+
+A `Series` is a pair consisting of a one-dimensional array of values with one dtype and an `Index` of the same length: the label for each position. A `DataFrame` is an ordered collection of columns sharing **the same row index**, plus a second `Index` of column names. Each column is a `Series` with its own dtype and internally a contiguous array: pandas stores tables **by column**, making whole-column operations fast and row-by-row traversal slow.
+
+```python run title="Values, index, and dtypes"
+s = pd.Series([0.91, 0.87, 0.89], index=["cnn", "mlp", "vit"], name="val_acc")
+print(s)
+print("valores:", s.to_numpy(), "| índice:", s.index)
+print("posición de 'vit':", s.index.get_loc("vit"), "| único:", s.index.is_unique, "| creciente:", s.index.is_monotonic_increasing)
+
+df = log.head(4)
+print(df.dtypes)
+col = df["val_acc"]                       # una columna es una Series con el índice de la tabla
+print(type(col).__name__, col.index.equals(df.index))
+```
+
+The `Index` is central, not decoration. It is an immutable sequence of labels with a lookup structure: when a label is requested, pandas builds a hash table on demand (label to position), so locating it costs expected $\bigO(1)$, as in a dictionary (<Ref to="m08.hash-table-chaining">hash tables</Ref> are covered in algorithms). Labels **can repeat**: then `get_loc` returns a `slice` if the index is monotonic or a Boolean mask otherwise, and everything that follows (alignment, joining, grouping) must decide what to do with repeats. Properties `is_unique` and `is_monotonic_increasing` determine which algorithm pandas uses internally and sometimes what result you obtain.
+
+Also notice column `cfg`: its dtype is `str`. Since pandas 3.0 text has its own dtype rather than being stored as generic `object`. We return to this in the dtypes section because it determines table memory use.
+
+## Automatic alignment: the index rules
+
+With NumPy arrays, `x + y` adds position by position and requires shapes compatible by <Ref to="m00.broadcasting-rules">broadcasting</Ref>. With Series, the rule differs.
+
+<Definition title="Alignment by labels">
+
+Let $a$ and $b$ be Series with indexes $I_a$ and $I_b$, and $\circ$ an elementwise binary arithmetic operation (addition, subtraction, product, division, power...). <Concept id="m00.pandas-index-alignment">Automatic alignment</Concept> calculates $a \circ b$ as follows:
+
+1. If both indexes are **identical** (same labels in the same order), operate position by position and retain that index.
+2. Otherwise, calculate the **outer join** of the indexes: labels of $I_a \cup I_b$, sorted when possible, and for each label $\ell$ the values $a[\ell]$ and $b[\ell]$. If $\ell$ is missing from either, the result at $\ell$ is missing (`NaN`). If $\ell$ appears $m$ times in $a$ and $n \ge 1$ times in $b$, all $mn$ pairs appear.
+
+In a DataFrame both rows (by index) and columns (by name) align at once.
+
+</Definition>
+
+Comparison operators (`==`, `<`...) are the exception: between two Series or two DataFrames they **do not align**, require identical labels, and otherwise raise `ValueError: Can only compare identically-labeled Series objects`. Their method forms (`a.eq(b)`, `a.lt(b)`) do align and give `False` at labels missing from either side.
+
+<Theorem label="Proposition" title="Size and gaps of an aligned operation">
+
+If $I_a$ and $I_b$ have no repeated labels and are not identical, $a \circ b$ has exactly $\abs{I_a \cup I_b}$ rows and is missing at the $\abs{I_a \mathbin{\triangle} I_b}$ symmetric-difference labels (those in only one index), as well as where $a$ or $b$ were missing. With repeated labels, a label $\ell$ appearing $m_\ell$ times in $a$ and $n_\ell$ in $b$ contributes $m_\ell n_\ell$ rows if both are positive, and $\max(m_\ell, n_\ell)$ if one is zero.
+
+</Theorem>
+
+<Proof>
+
+In case 2 of the definition, the result index traverses each label in $I_a \cup I_b$. For label $\ell$ present on both sides all occurrence pairs form, $m_\ell n_\ell$; if absent on one side, each occurrence on the other pairs with a gap, yielding $\max(m_\ell, n_\ell)$ missing rows. Without repeats, $m_\ell, n_\ell \in \{0, 1\}$, each label contributes one row, missing exactly when $m_\ell + n_\ell = 1$, that is, when $\ell \in I_a \mathbin{\triangle} I_b$.
+
+</Proof>
+
+Case 1 deserves attention: with identical indexes, **neither sorting nor pairing occurs**, even with repeats. `a + b` with two indexes `[b, a, a]` gives three rows in that order; if the second were `[a, a, b]`, the same labels in another order, the result would have five rows. Check it in the interactive.
+
+<Figure title="Alignment by labels" interactive caption="The two Series are added by label: press play and see the result index constructed first (the sorted union), then each row, with a line from each contributing value. Click a label of $a$ or $b$ to change it. Explore the examples and change operation: `fill_value=0` treats missing values as zero, `to_numpy()` adds by position without looking at labels, and `reset_index(drop=True)` discards labels and matches by position. In ‘Filtered column’, which of the four silently gives the wrong result? Enable `Int64` to see what happens to dtype.">
+  <IndexAlignment client:visible locale="en" />
+</Figure>
+
+What you should have seen:
+
+- **NaNs are information, not an error.** In ‘Unordered and overlapping’, `a + b` has five rows: labels `a`, `d` and `e` appear in only one operand, and the proposition predicts three gaps. With `fill_value=0` none remain because each gap counts as zero; if both Series had a gap at the same label, it would remain NaN.
+- **Labels and positions coincide only by chance.** In ‘Same labels, different order’, `a + b` gives 21, 32 and 13, whereas positional addition gives 11, 22 and 33: perfectly plausible numbers, all wrong if the intent was adding the same configuration.
+- **The most dangerous case raises no error.** In ‘Filtered column’, `b` results from keeping some rows of a table, retaining labels 1, 3 and 4. NumPy fails because lengths differ, the best outcome. `reset_index(drop=True)` on both operands renumbers both indexes 0, 1, 2... and matches position 0 of `b` (from row 1) with row 0 of `a`: no warning, wrong numbers.
+- **Repeated labels multiply rows.** In ‘Repeated labels’, `a` appears twice in the first operand and once in the second: two rows. Twice in each would yield four.
+- **A gap changes dtype.** NumPy has no missing integer, so one NaN makes an `int64` column become `float64`. With nullable integers `Int64`, the gap is `<NA>` and integers remain integers.
+
+The dtype change is not cosmetic. A `float64` represents integers exactly only up to $2^{53}$, and 64-bit identifiers, nanosecond timestamps, or hashes exceed that. This is NumPy <Ref to="m00.numpy-dtypes-promotion">type promotion</Ref> acting through the back door:
+
+```python run title="Aligning Series and DataFrames"
+a = pd.Series([1, 2, 3, 4], index=["d", "b", "a", "c"])
+b = pd.Series([10, 20, 30], index=["c", "b", "e"])
+print("a + b:\n", a + b, sep="")
+print("con fill_value=0:", a.add(b, fill_value=0).to_dict())
+
+c = pd.Series([1, 2, 3], index=["a", "b", "c"])
+d = pd.Series([10, 20, 30], index=["c", "a", "b"])
+print("por etiquetas:", (c + d).to_dict(), "| por posición:", c.to_numpy() + d.to_numpy())
+
+X = pd.DataFrame({"x": [1.0, 2.0, 3.0], "y": [10.0, 20.0, 30.0]})
+print("media por columna restada:\n", X - X.mean(), sep="")
+print("columnas tras X - X.mean(axis=1):", list((X - X.mean(axis=1)).columns))
+print("bien hecho, con sub(axis=0):\n", X.sub(X.mean(axis=1), axis=0), sep="")
+
+ids = pd.Series([2**53 + 1, 7], index=["p", "q"])
+print(ids.reindex(["p", "q", "r"]).dtype, int(ids.reindex(["p", "q", "r"])["p"]) - 2**53)
+print(ids.astype("Int64").reindex(["p", "q", "r"]).tolist())
+```
+
+The DataFrame part is the most frequent trap in the lesson. `X - X.mean()` works because `X.mean()` is a Series indexed by **column names**, and a DataFrame minus a Series aligns the Series index with columns. But `X.mean(axis=1)` is indexed by **rows** 0, 1 and 2; when subtracting it, pandas seeks columns named 0, 1 and 2, finds none, and returns a five-column table full of NaN. Explicitly state the axis to align against: `X.sub(m, axis=0)`.
+
+The last line is promotion in action: identifier $2^{53} + 1$ becomes `float64` when a gap appears and returns as $2^{53}$ without error. With `Int64` it survives intact.
+
+<Intuition>
+
+Think of each Series as an ordered dictionary from label to value. Adding dictionaries by key is the reasonable operation, and NaN is the honest answer to “what is `b['e']` if `b` has no `e`?” When you want positions, say so: `to_numpy()`. When you want another rule for gaps, say that too: `fill_value`, `reindex`, `align(join="inner")`.
+
+</Intuition>
+
+## Selection: loc, iloc, and Copy-on-Write
+
+There are two ways to specify rows and columns; avoid mixing them:
+
+| Accessor | Selects by | Slice `a:b` | Example |
+|---|---|---|---|
+| `df.loc[filas, cols]` | labels | **includes** endpoint `b` | `log.loc[log["seed"] == 0, ["cfg", "val_acc"]]` |
+| `df.iloc[filas, cols]` | integer positions | excludes `b`, as in Python | `log.iloc[:5, -1]` |
+| `df[mask]` | Boolean row mask | | `log[log["epoch"] == 20]` |
+| `df.query("...")` | text expression over columns | | `log.query("lr > 1e-3 and arch == 'vit'")` |
+
+`loc` including the right endpoint is not arbitrary: labels have no “next” value, and `s.loc["b":"d"]` should mean “from `b` through `d`.” A <Ref to="m00.boolean-masking">Boolean mask</Ref> that is a Series also **aligns by index** before selection, so a mask calculated on another table in a different order selects the correct rows (with `df[mascara]`, pandas emits a `UserWarning` that it reordered it). Mask labels absent from the table are ignored, but if the mask lacks a table label, pandas raises `IndexingError` rather than deciding whether to include that row.
+
+The classic ambiguity is bare brackets with integers. If the index consists of unordered integers, `t.loc[0]` is the row with **label** 0 and `t.iloc[0]` the **first** row: different things. pandas 3 also removed the last positional fallback: `s[0]` on a Series with text labels no longer returns the first element; it raises `KeyError`.
+
+### Copy-on-Write
+
+For years, “does this return a view or a copy?” was pandas' greatest source of confusion, because the answer depended on internal dtype and table-shape details. pandas 3.0 resolved it by changing the rules.
+
+<Definition title="Copy-on-Write">
+
+With <Concept id="m00.pandas-selection-cow">Copy-on-Write</Concept> (CoW), pandas' only mode since version 3.0, every DataFrame or Series obtained from another **always behaves like a copy**: modifying one never modifies the other. Internally, the result shares the original's memory while neither is written (a lazy copy), and the actual copy occurs on the first write to shared data.
+
+</Definition>
+
+Three direct consequences:
+
+1. **Chained assignment never works.** In `df[df["a"] > 0]["b"] = 1`, the first brackets produce a new object behaving like a copy; assignment modifies that copy, immediately discarded. pandas 3 emits `ChainedAssignmentError` as a warning and `df` does not change. The same applies to `df["b"][mascara] = 1` and `df.loc[0]["a"] = 5`. The correct way is **one call** to the indexer: `df.loc[mascara, "b"] = 1`.
+2. **`SettingWithCopyWarning` disappears.** No guessing is needed: `sub = df[mascara]` followed by `sub["b"] = 1` modifies `sub` and never `df`, without warnings, exactly as the rules say.
+3. **Defensive copies are unnecessary.** `reset_index`, `rename`, `set_index`, or column selection no longer copy data until someone writes, so chaining transformations costs little memory. In exchange, `to_numpy()` and `.values` return **read-only** arrays when sharing memory with the table: writing to them raises `ValueError` rather than silently corrupting the DataFrame.
+
+```python run title="loc, iloc, and Copy-on-Write"
+import warnings
+
+s = pd.Series([10, 20, 30, 40], index=["a", "b", "c", "d"])
+print(s.loc["b":"c"].tolist(), s.iloc[1:3].tolist())
+t = pd.Series([1.0, 2.0, 3.0], index=[2, 0, 1])
+print("t.loc[0] =", t.loc[0], "| t.iloc[0] =", t.iloc[0])
+try:
+    s[0]
+except KeyError as e:
+    print("s[0] -> KeyError", e)
+
+df = pd.DataFrame({"a": [1, -1, 2], "b": [0, 0, 0]})
+with warnings.catch_warnings(record=True) as w:
+    warnings.simplefilter("always")
+    df[df["a"] > 0]["b"] = 1                                # asignación encadenada
+print("encadenada:", df["b"].tolist(), "|", type(w[0].message).__name__)
+df.loc[df["a"] > 0, "b"] = 1                                # una sola llamada a loc
+print("con loc:   ", df["b"].tolist())
+
+col = df["a"]                                               # copia perezosa: comparte memoria
+print("comparten memoria:", np.shares_memory(col.to_numpy(), df["a"].to_numpy()))
+col.iloc[0] = 99                                            # la primera escritura copia
+print("tras escribir: df['a'] =", df["a"].tolist(), "| col =", col.tolist(),
+      "| comparten:", np.shares_memory(col.to_numpy(), df["a"].to_numpy()))
+print("to_numpy() escribible:", df["a"].to_numpy().flags.writeable)
+```
+
+The output shows the full mechanism: `col` and `df["a"]` share memory until `col` is written; at that moment `col` receives its own copy and `df` remains intact.
+
+<Connection>
+
+This is the same question asked of <Ref to="m00.views-vs-copies">NumPy views and copies</Ref>, with the opposite answer. In NumPy a slice **is** a view and writing to it modifies the original; this low-level contract is designed for memory control. pandas chooses a high-level contract: value semantics (each object is independent), with view efficiency while nobody writes. PyTorch follows NumPy, as seen with <Ref to="m00.tensor-view-semantics">tensor views</Ref>.
+
+</Connection>
+
+## groupby: split, apply, combine
+
+You already built group aggregation from scratch in the <Ref to="m00-l06">advanced-indexing lab</Ref>: factorize keys into integer codes, scatter with `bincount`, and collect. pandas generalizes it to a named pattern formulated by Hadley Wickham in 2011.
+
+<Definition title="Split-apply-combine">
+
+Given a table with $n$ rows and a key taking $K$ distinct values, <Concept id="m00.split-apply-combine">split-apply-combine</Concept> **splits** it into groups $G_1, \dots, G_K$ (rows for each key value), **applies** a function to each group separately, and **combines** results into a new object. In pandas, `df.groupby(clave)` splits, and the method called afterward sets the function contract and output shape:
+
+| Method | The function receives a group and returns | Output | Output index |
+|---|---|---|---|
+| `agg` | a scalar | $K$ rows | keys |
+| `transform` | something the same length as the group (or a scalar, repeated) | $n$ rows | **the original table's** |
+| `filter` | a Boolean | rows from groups returning `True` | original, without reordering |
+| `apply` | anything | what pandas infers | depends |
+
+</Definition>
+
+By default groups come out sorted by key (`sort=True`), missing keys (`NaN`) are **discarded** (`dropna=True`), and with categorical keys only observed categories appear (`observed=True`, the default since pandas 3.0).
+
+<Figure title="groupby in three acts" interactive caption="Eight runs of three configurations. Press play: rows are reordered by group (split), each group calculates its result (apply), and results are recombined (combine). Switch between `agg`, `transform`, and `filter` and notice output shape and index: `agg` returns one row per group with key as index, `transform` returns one row per original row and, in the last act, rows return to position carrying their value. Click a `cfg` cell to change a row's group: what happens to standard deviation and z-score when a group has only one row?">
+  <GroupbyThreeActs client:visible locale="en" />
+</Figure>
+
+The distinction between `agg` and `transform` matters most in practice. `agg` answers questions about groups (“what is each configuration's mean accuracy?”), and its result cannot be pasted as an original-table column because it has another index. `transform` answers questions about each row **in its group's context** (“how far is this run from its configuration mean?”), and its result has exactly the table's index, so `df["centrada"] = df["acc"] - g.transform("mean")` works by alignment. They are related by an identity connecting to <Ref to="m00.gather-scatter">gather and scatter</Ref>:
+
+<Theorem label="Proposition" title="transform is agg followed by gather">
+
+Assume the key has no missing values. Let $c_i \in \{0, \dots, K-1\}$ be the group code of row $i$ and $f$ reduce each group to a scalar. If $\vb{r} \in \R^K$ is the result of `agg(f)`, with $r_k = f(G_k)$, then `transform(f)` at row $i$ is $r_{c_i}$. Likewise, if $\vb{p} \in \{0, 1\}^K$ indicates groups passing the filter, `filter` returns rows $i$ with $p_{c_i} = 1$ in original order.
+
+</Theorem>
+
+<Proof>
+
+By definition, `transform(f)` assigns each row the value of $f$ on its own group, $G_{c_i}$, so it is $f(G_{c_i}) = r_{c_i}$. In code this is gather, `r[codigos]`. For `filter`, row $i$ is retained exactly if its group passes, i.e. $p_{c_i} = 1$: Boolean mask `p[codigos]` applied to the table, and a mask does not reorder.
+
+</Proof>
+
+In other words: `agg` with a reduction is scatter (each row contributes to its group cell), and `transform` and `filter` gather back. If keys are missing (with default `dropna=True`), those rows belong to no group: `transform` gives them NaN and `filter` discards them. That is why `transform` output aligns with the original at no extra cost.
+
+```python run title="Named agg, transform, filter, and apply"
+final = log[log["epoch"] == 20]
+g = final.groupby("cfg")["val_acc"]
+
+por_cfg = final.groupby("cfg").agg(media=("val_acc", "mean"), std=("val_acc", "std"), n=("seed", "nunique"))
+print(por_cfg.head(3).round(4), por_cfg.shape)
+
+print("transform:", g.transform("mean").shape, "| índice igual al de final:", g.transform("mean").index.equals(final.index))
+
+codigos, grupos = pd.factorize(final["cfg"], sort=True)
+print("transform == agg[códigos]:", np.allclose(g.transform("mean").to_numpy(), g.mean().to_numpy()[codigos]))
+
+estables = final.groupby("cfg").filter(lambda d: d["val_acc"].std() < 0.0125)
+print("filter:", final.shape, "->", estables.shape, "| configuraciones que quedan:", estables["cfg"].nunique())
+
+mejor = final.groupby("cfg")[["seed", "val_acc"]].apply(lambda d: d.loc[d["val_acc"].idxmax()])
+print(mejor.head(2))
+```
+
+Syntax `agg(media=("val_acc", "mean"), ...)` is **named aggregation**: each argument creates an output column from an input column and function, avoiding the two-level column names produced by `agg({"val_acc": ["mean", "std"]})`. Notice `std`: pandas defaults to sample standard deviation with $n - 1$ in the denominator (`ddof=1`, the <Ref to="m05.estimator-bias">unbiased</Ref> variance version), while `np.std` uses $n$ (`ddof=0`). With 25 seeds the difference is 2%; for a one-row group pandas returns NaN and NumPy 0.
+
+### When to use transform and when apply
+
+`apply` is the most general and slowest tool: it calls your Python function once per group and then must guess how to combine returns. Use it only when the operation cannot be expressed otherwise (such as “the row with best accuracy per group,” although even that has vectorized `df.loc[g.idxmax()]`). String-named functions (`"mean"`, `"std"`, `"max"`, `"cumsum"`, `"rank"`...) have compiled implementations traversing the table once, like `bincount` in the indexing lesson:
+
+```python run title="The cost of calling Python per group"
+import time
+
+def medir(f, rep=3):
+    t = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); t.append(time.perf_counter() - t0)
+    return min(t)
+
+rng = np.random.default_rng(5)
+grande = pd.DataFrame({"g": rng.integers(0, 2_000, 40_000), "x": rng.normal(size=40_000)})
+gb = grande.groupby("g")["x"]
+cod = pd.factorize(grande["g"])[0]
+x = grande["x"].to_numpy()
+for nombre, f in [("transform('mean')", lambda: gb.transform("mean")),
+                  ("transform(lambda)", lambda: gb.transform(lambda s: s.mean())),
+                  ("apply por grupo", lambda: gb.apply(lambda s: s - s.mean())),
+                  ("bincount + gather", lambda: (np.bincount(cod, x) / np.bincount(cod))[cod])]:
+    print(f"{nombre:20s} {medir(f, rep=2) * 1e3:8.2f} ms")
+```
+
+With 2000 groups, passing a `lambda` costs two orders of magnitude more than the string name even when calculating the same thing: time is dominated by the Python call per group, not arithmetic. The `bincount` and gather version confirms the proposition and marks the performance limit. Rule of thumb: if a string name exists for what you want, use it; otherwise try composing several (`(x - g.transform("mean")) / g.transform("std")`); `apply` is the last resort.
+
+## Lab: a minimal Series from scratch
+
+To check the mental model is complete, implement it. `MiniSeries` stores lists of values and labels, builds a hash table from label to positions, and adds with alignment exactly following the definition, including two often-forgotten cases: identical indexes (position by position, no sorting) and repeated labels (Cartesian product). We also add one-pass `groupby_sum` using a dictionary.
+
+```python run title="MiniSeries: alignment and groupby from scratch"
+class MiniSeries:
+    """Array con etiquetas: valores, índice y operaciones alineadas, como una Series."""
+
+    def __init__(self, values, index):
+        assert len(values) == len(index)
+        self.values = [float(v) for v in values]
+        self.index = list(index)
+
+    def __repr__(self):
+        return "\n".join(f"{k!s:>4}  {v}" for k, v in zip(self.index, self.values))
+
+    def _posiciones(self):
+        pos = {}
+        for p, k in enumerate(self.index):
+            pos.setdefault(k, []).append(p)          # el índice como tabla hash: etiqueta -> posiciones
+        return pos
+
+    def _binaria(self, other, f, fill=None):
+        if self.index == other.index:               # índices idénticos: posición a posición
+            return MiniSeries([f(x, y) for x, y in zip(self.values, other.values)], self.index)
+        pa, pb = self._posiciones(), other._posiciones()
+        nan = float("nan")
+        vals, idx = [], []
+        for k in sorted(pa.keys() | pb.keys()):       # unión ordenada de las etiquetas
+            for i in pa.get(k, [None]):
+                for j in pb.get(k, [None]):         # producto cartesiano de las repetidas
+                    x = self.values[i] if i is not None else fill
+                    y = other.values[j] if j is not None else fill
+                    vals.append(nan if x is None or y is None else f(x, y))
+                    idx.append(k)
+        return MiniSeries(vals, idx)
+
+    def __add__(self, other):
+        return self._binaria(other, lambda x, y: x + y)
+
+    def add(self, other, fill_value=None):
+        return self._binaria(other, lambda x, y: x + y, fill=fill_value)
+
+    def groupby_sum(self, keys):
+        acc = {}
+        for k, v in zip(keys, self.values):         # split y apply en una pasada
+            acc[k] = acc.get(k, 0.0) + v
+        ks = sorted(acc)                             # combine: una fila por clave, ordenadas
+        return MiniSeries([acc[k] for k in ks], ks)
+
+a = MiniSeries([1, 2, 3, 4], ["d", "b", "a", "c"])
+b = MiniSeries([10, 20, 30], ["c", "b", "e"])
+print(a + b)
+```
+
+Now compare with pandas, the reference implementation, on random cases with repeated and missing labels:
+
+```python run title="MiniSeries versus pandas"
+def iguales(mini, ser):
+    return (mini.index == list(ser.index)
+            and np.allclose(mini.values, ser.to_numpy(dtype=float), equal_nan=True))
+
+rng = np.random.default_rng(1)
+casos = 0
+for _ in range(200):
+    la = list(rng.choice(list("abcd"), size=rng.integers(1, 6)))
+    lb = list(rng.choice(list("abcd"), size=rng.integers(1, 6)))
+    va, vb = rng.integers(0, 9, len(la)), rng.integers(0, 9, len(lb))
+    m = MiniSeries(va, la) + MiniSeries(vb, lb)
+    p = pd.Series(va, index=la, dtype=float) + pd.Series(vb, index=lb, dtype=float)
+    mf = MiniSeries(va, la).add(MiniSeries(vb, lb), fill_value=0)
+    pf = pd.Series(va, index=la, dtype=float).add(pd.Series(vb, index=lb, dtype=float), fill_value=0)
+    casos += iguales(m, p) and iguales(mf, pf)
+print(f"coinciden con pandas en {casos} de 200 casos aleatorios")
+
+dup = MiniSeries([1, 2], ["a", "a"]) + MiniSeries([10, 20, 30], ["a", "a", "b"])
+print(dup)
+claves = ["x", "y", "x", "z", "y"]
+v = MiniSeries([1, 2, 3, 4, 5], range(5))
+print("groupby_sum:", v.groupby_sum(claves).values,
+      "| pandas:", pd.Series([1, 2, 3, 4, 5.0]).groupby(claves).sum().tolist())
+```
+
+They match in every case, including row order: within a repeated label, pandas traverses occurrences of the left operand first, as `dup` output (11, 21, 12, 22) shows. Differences from the real implementation are scale rather than semantics: pandas factorizes labels with a compiled hash table, operates on NumPy arrays instead of lists, and if both indexes are monotonic uses a sorted-list merge algorithm needing no hash table.
+
+## Tidy data and reshaping
+
+Before joining and pivoting tables, establish the desired shape.
+
+<Definition title="Tidy data">
+
+A table is <Concept id="m00.tidy-data-reshaping">tidy data</Concept> (Wickham, 2014) if each **variable** is a column, each **observation** a row, and each type of observational unit a table. A format with one row per observation is **long**; one spreading a variable's values across several columns is **wide**.
+
+</Definition>
+
+The motivation's log is long and tidy: one row per (run, epoch). The accuracy table with one column per learning rate is wide: convenient to inspect, inconvenient to group or join. Configurations are a different observational unit (one row per `cfg`, not per epoch) and belong in their own table. Repeating the complete architecture in each of 6000 rows wastes memory and, worse, permits two rows of the same configuration to contradict each other. That is why multiple tables are joined when needed.
+
+### merge: cardinality decides
+
+`L.merge(R, on="cfg", how=...)` matches each row of `L` to **all** rows of `R` with the same key, like an SQL join. Join type decides what happens to unmatched keys: `inner` discards them, `left` keeps those of `L` (filling with NaN), `right` those of `R`, and `outer` those on both sides. Result row count can be computed in advance.
+
+<Theorem title="Join size">
+
+For each key value $k$, let $m_k$ and $n_k$ be the counts of rows in $L$ and $R$ with key $k$, and $K$ the set of keys appearing in either table. Then
+
+$$
+\abs{L \bowtie_{\text{inner}} R} = \sum_{k \in K} m_k n_k, \qquad \abs{L \bowtie_{\text{left}} R} = \sum_{k \in K} m_k \max(n_k, 1),
+$$
+
+$$
+\abs{L \bowtie_{\text{outer}} R} = \sum_{k \in K} \max(m_k, 1)\max(n_k, 1),
+$$
+
+and the `right` join is `left` with roles reversed. In particular, $\abs{L \bowtie_{\text{left}} R} = \abs{L}$ if and only if $n_k \le 1$ for every key $k$ appearing in $L$.
+
+</Theorem>
+
+<Proof>
+
+Rows with different keys do not interact, so the result is the disjoint union of key-wise results. For key $k$ with $m_k, n_k \ge 1$, each of the $m_k$ rows of $L$ matches each of the $n_k$ rows of $R$: $m_k n_k$ rows for every join type. If $n_k = 0$, `inner` produces nothing, while `left` and `outer` retain the $m_k$ rows of $L$ with gaps, which is $m_k \max(0, 1)$; symmetrically for $m_k = 0$. Summing over $k$ yields the three formulas. For the final equivalence, $\abs{L} = \sum_k m_k$, and difference $\sum_k m_k(\max(n_k, 1) - 1)$ is a sum of nonnegative terms, zero exactly when every key of $L$ (those with $m_k \ge 1$) has $n_k \le 1$.
+
+</Proof>
+
+The practical consequence is serious. If runs are joined to configurations and someone registered `c03` twice, every `c03` run is duplicated: the table has more rows than runs, and any later mean weights `c03` twice. There is no error or warning. In the worst case, one key with $m$ and $n$ rows produces $mn$: two million-row tables with one constant key yield $10^{12}$ rows, and the join never finishes. Detect this with `validate`: using `"one_to_one"`, `"one_to_many"`, or `"many_to_one"`, pandas checks **before joining** that the corresponding side's keys are unique and otherwise raises `MergeError`.
+
+<Figure title="The join that multiplied rows" interactive caption="Left, five runs with their configuration; right, the configuration table, where `B` appears twice with different learning rates. Each line is a result row. Look at rows per key: with `inner`, 5 runs give 6 rows because `B` contributes $2 \cdot 2$ and unmatched `C` disappears. Choose `validate='many_to_one'` to see pandas detect it before joining. Click keys to change them, try all four join types, and enable `indicator=True`: `_merge` says where each row comes from. Hover over a result row to see its match.">
+  <MergeCardinality client:visible locale="en" />
+</Figure>
+
+Two further details the interactive reveals. First, row order: `inner` and `left` traverse `L` in order and, for each row, its matches in `R`; `outer` sorts keys. Second, `indicator=True` adds categorical column `_merge`, with values `both`, `left_only`, and `right_only`: a clean way to find **orphans**, runs whose configuration does not exist or configurations never run.
+
+```python run title="merge with validate and indicator"
+runs = (log[["cfg", "arch", "lr", "seed"]].drop_duplicates(["cfg", "seed"])
+        .assign(run_id=lambda d: d["cfg"] + "-s" + d["seed"].astype(str)))
+configs = runs[["cfg", "arch", "lr"]].drop_duplicates("cfg").reset_index(drop=True)
+mala = pd.concat([configs, configs.iloc[[3]].assign(lr=0.5)], ignore_index=True)   # c03 registrada dos veces
+
+ok = runs[["run_id", "cfg"]].merge(configs, on="cfg", how="left", validate="many_to_one")
+print(len(runs), "->", len(ok))
+print(len(runs), "->", len(runs[["run_id", "cfg"]].merge(mala, on="cfg", how="left")), "filas sin validar")
+try:
+    runs[["run_id", "cfg"]].merge(mala, on="cfg", how="left", validate="many_to_one")
+except pd.errors.MergeError as e:
+    print("MergeError:", str(e).splitlines()[0])
+
+huerfanas = pd.DataFrame({"run_id": ["c99-s0", "c00-s0"], "cfg": ["c99", "c00"]})
+m = huerfanas.merge(configs, on="cfg", how="left", indicator=True)
+print(m[["run_id", "_merge"]])
+```
+
+The 25 runs of `c03` become 50, and the total rises from 300 to 325, exactly as the theorem predicts: $25 \cdot 2 + 275 \cdot 1$. With `validate="many_to_one"` the join does not even begin.
+
+### concat, pivot_table, melt, stack, and unstack
+
+`pd.concat` stacks tables. With `axis=0` (one below another) it **aligns columns** by name: if one table has a column the other lacks, the result includes it with gaps where missing. With `axis=1` (side by side) it aligns row indexes under the same automatic-alignment rules. `ignore_index=True` discards input indexes and renumbers, usually desired when stacking row batches.
+
+To change between long and wide format there are four operations, two in each direction:
+
+- **Long to wide:** `pivot(index, columns, values)` requires each (row, column) pair to appear once and fails otherwise; `pivot_table` accepts repeats and **aggregates** them, by mean by default (`aggfunc="mean"`).
+- **Wide to long:** `melt(id_vars, var_name, value_name)` turns columns into rows.
+- **With hierarchical indexes:** `stack` moves the column level to the row index (a `MultiIndex`) and `unstack` does the reverse. A `MultiIndex` has tuple labels such as (architecture, rate) or (entity, date).
+
+```python run title="Reshaping: pivot_table, melt, stack, and unstack"
+ancha = final.pivot_table(index="arch", columns="lr", values="val_acc", aggfunc="mean")
+print(ancha.round(3))
+larga = ancha.reset_index().melt(id_vars="arch", var_name="lr", value_name="val_acc")
+print(larga.shape, "| ida y vuelta:", np.allclose(larga.pivot(index="arch", columns="lr", values="val_acc"), ancha))
+apilada = ancha.stack()                                     # columnas -> nivel interior del índice
+print(apilada.index.names, apilada.shape, "| unstack devuelve la ancha:", apilada.unstack().equals(ancha))
+try:
+    final.pivot(index="arch", columns="lr", values="val_acc")
+except ValueError as e:
+    print("pivot:", e)
+```
+
+The last line is the crucial difference: `final` has 25 rows per (architecture, rate) pair, one per seed, and `pivot` refuses to choose. `pivot_table` does not refuse: it silently averages. If you expected one row per pair, that average hides a duplicate you should have seen; otherwise at least specify `aggfunc` explicitly so readers know aggregation occurs.
+
+<Connection>
+
+Panel data, with many entities observed over time, is represented just like this: a long-format `MultiIndex` (entity, date), widened with `unstack` when a dates-by-assets matrix is needed. This is the structure of models with <Ref to="m27.unobserved-heterogeneity-panel">unobserved heterogeneity</Ref> in causality and of prices and positions in a backtest; in the <Ref to="m00-l10">next lesson</Ref> the index will be dates.
+
+</Connection>
+
+## dtypes: what each column occupies
+
+Each column has a dtype, which determines three things: what values fit, how a missing value is represented, and how much memory the column occupies. pandas 3 combines three type families, and choosing well can determine whether a table fits in memory.
+
+<Definition title="pandas dtypes and storage">
+
+<Concept id="m00.pandas-dtypes-storage">pandas dtypes and their storage</Concept> form three families:
+
+- **NumPy dtypes:** `int64`, `float64`, `bool`, `datetime64[ns]`... A contiguous fixed-size-per-element array. Floating types have `NaN` and dates `NaT`, but integers and Booleans have no missing value.
+- **pandas extension dtypes:** **nullable** integers, floats, and Booleans (`Int64`, `Float64`, `boolean`), storing values plus a missing mask (`<NA>`); `category`, storing an array of integer **codes** and distinct categories; and `str`, the default text dtype since pandas 3.0.
+- **Arrow dtypes** (`int64[pyarrow]`, `string[pyarrow]`...): columns in Apache Arrow memory format, with missing values in a validity bitmap. With `dtype_backend="pyarrow"` in read functions, the entire table uses this format.
+
+</Definition>
+
+A categorical column's memory can be calculated mentally. With $n$ rows and $K$ categories, codes occupy $n \cdot b$ bytes, where $b$ is the smallest integer size pandas considers sufficient (1 byte with $K \le 126$, 2 with $K \le 32\,766$, 4 above that), and categories are stored once. Code $-1$ is reserved for missing. Text such as `"efficientnet_b0"`, by contrast, occupies a CPython object with a header of several dozen bytes (40 on a 64-bit machine) plus one byte per character and one terminator, and the column additionally stores a pointer per row: 8 bytes on a 64-bit machine and 4 in the browser, which runs Python compiled to 32-bit WebAssembly. The difference is tens of times:
+
+```python run title="Memory by dtype"
+n = 300_000
+rng = np.random.default_rng(2)
+nombres = np.array(["resnet18", "vit_small", "mlp_mixer", "convnext_t", "efficientnet_b0"])
+x = nombres[rng.integers(0, 5, n)]
+for dt in [object, "str", "category"]:
+    col = pd.Series(x, dtype=dt)
+    print(f"{str(dt):>22s}  dtype={str(col.dtype):9s} {col.memory_usage(deep=True, index=False) / 1e6:7.2f} MB "
+          f"(sin deep: {col.memory_usage(index=False) / 1e6:5.2f} MB)")
+cat = pd.Series(x, dtype="category")
+print("códigos:", cat.cat.codes.dtype, cat.cat.codes.nbytes / 1e6, "MB | categorías:", list(cat.cat.categories))
+print("dtype de str:", repr(pd.Series(["a"]).dtype))
+for k in (126, 127, 40_000):
+    print(k, "categorías -> códigos", pd.Series(np.arange(k).astype(str)).astype("category").cat.codes.dtype)
+```
+
+Three readings of the output:
+
+- **`memory_usage()` without `deep=True` misleads on text.** For `object` it counts only pointers, one per row; Python object contents, almost everything, appear only with `deep=True`.
+- **The `str` dtype depends on whether pyarrow is installed.** In the browser it is not, and `str` stores Python objects: it occupies the same as `object`, though it knows all elements are text (and missing is `NaN`). On your machine, with pyarrow, `str` stores characters consecutively in one buffer plus an offset array, and the same column occupies about 5.5 MB, three times less.
+- **`category` wins decisively with few categories:** 300 000 bytes of `int8` codes and five strings. With many distinct categories (a unique identifier per row), the advantage disappears because categories occupy as much as the original column.
+
+Nullable integers cost one more byte per row than NumPy integers (the mask is a Boolean array), and Arrow integers one bit. In return they lose neither precision nor type when a gap appears, as with identifier $2^{53} + 1$.
+
+<Note>
+
+`category` is not just about memory. Grouping by a categorical column skips factorization, already done (codes **are** group codes), and categories can be ordered (`pd.CategoricalDtype(["bajo", "medio", "alto"], ordered=True)`), so `<` and `sort_values` respect that order rather than alphabetical order. It is also the preliminary step in <Ref to="m11.categorical-encoding">categorical variable encoding</Ref> for a model.
+
+</Note>
+
+## Lab: a real experiment log
+
+Real logs are not as clean as the motivation's. This lab starts from a CSV of 27 configurations (architecture, learning rate, and weight decay) with 40 seeds each, 1080 runs and 10 epochs per run, with typical flaws: architecture names with inconsistent capitalization and spaces, runs failing midway (their final epochs have missing metrics), and a duplicate row caused by a logging retry.
+
+```python run title="A CSV with typical flaws"
+import io
+
+rng = np.random.default_rng(3)
+cfgs = [(a, l, w) for a in ["MLP", " cnn", "ViT "] for l in [3e-4, 1e-3, 3e-3] for w in [0.0, 0.01, 0.1]]
+lineas = ["run_id,arch,lr,weight_decay,seed,epoch,val_loss,val_acc"]
+base = {"mlp": 0.86, "cnn": 0.91, "vit": 0.89}
+for c, (a, l, w) in enumerate(cfgs):
+    for seed in range(40):
+        rid = f"r{c:02d}{seed:02d}"
+        techo = base[a.strip().lower()] - 0.03 * abs(np.log10(l / 1e-3)) - 0.2 * w + rng.normal(0, 0.01)
+        fallo = rng.random() < 0.03                         # un 3 % de las ejecuciones se cae en la época 7
+        for ep in range(1, 11):
+            acc = techo * (1 - np.exp(-ep / 3)) + rng.normal(0, 0.003)
+            loss = -np.log(max(acc, 1e-3))
+            if fallo and ep > 6:
+                lineas.append(f"{rid},{a},{l},{w},{seed},{ep},nan,NA")
+            else:
+                lineas.append(f"{rid},{a},{l},{w},{seed},{ep},{loss:.4f},{acc:.4f}")
+lineas.append(lineas[1234])                                 # reintento del registro: fila duplicada
+csv = "\n".join(lineas)
+print(f"{len(lineas) - 1} filas, {len(csv) / 1e6:.2f} MB de texto")
+```
+
+The first step is read, inspect, and type. Write cleaning as **method chaining**: each step receives the preceding table and returns a new one, without intermediate variables or in-place modifications. With Copy-on-Write the chain does not copy data unnecessarily, and `assign` with a `lambda` can refer to the table as it stands at that point in the chain.
+
+```python run title="Cleaning and typing"
+crudo = pd.read_csv(io.StringIO(csv))
+print(crudo.dtypes.to_dict())
+print("arch distintos:", sorted(crudo["arch"].unique()))
+
+limpio = (crudo
+          .drop_duplicates()
+          .assign(arch=lambda d: d["arch"].str.strip().str.lower().astype("category"),
+                  run_id=lambda d: d["run_id"].astype("category"),
+                  seed=lambda d: d["seed"].astype("int16"),
+                  epoch=lambda d: d["epoch"].astype("int8")))
+print(len(crudo), "->", len(limpio), "filas | arch:", list(limpio["arch"].cat.categories))
+mem = lambda d: d.memory_usage(deep=True).sum() / 1e6
+print(f"memoria: {mem(crudo):.2f} MB -> {mem(limpio):.2f} MB")
+
+con_huecos = limpio["val_acc"].isna().groupby(limpio["run_id"], observed=True).any()
+print("ejecuciones con métricas ausentes:", int(con_huecos.sum()), "de", len(con_huecos))
+```
+
+`read_csv` recognized `nan` and `NA` as missing without being asked, and read `arch` with three values that are the same text inconsistently spelled: grouping now would treat `" cnn"` and `"cnn"` as different configurations. After cleaning and typing, the table occupies two to three times less in the browser; on your machine with pyarrow, input text is already more compact and the reduction is half. The last line is groupby without `apply`: a Boolean mask grouped by run and reduced with `any`.
+
+Now the real question: which configuration is best on average across seeds? It is tempting to take each run's **last valid epoch** and average. But failed runs have their last valid epoch at 6, halfway along the learning curve, and comparing them with those reaching 10 mixes different things:
+
+```python run title="Aggregating across seeds, with and without failed runs"
+validas = limpio.dropna(subset=["val_acc"])
+ultima = validas.loc[validas.groupby("run_id", observed=True)["epoch"].idxmax()]   # última época válida
+completa = ultima["epoch"] == limpio["epoch"].max()
+claves = ["arch", "lr", "weight_decay"]
+resumir = lambda d: d.groupby(claves, observed=True)["val_acc"].agg(media="mean", std="std", n="size")
+
+comparacion = resumir(ultima).join(resumir(ultima[completa]), lsuffix="_todas", rsuffix="_completas")
+cols = ["media_todas", "media_completas", "std_todas", "std_completas", "n_completas"]
+print(comparacion.sort_values("media_completas", ascending=False)[cols].head(4).round(4).to_string())
+
+tabla = resumir(ultima[completa])["media"].unstack("lr").xs(0.0, level="weight_decay")
+print(tabla.round(3))
+```
+
+The first row tells the story. With all runs, configuration `cnn` with `lr = 1e-3` and no weight decay has mean 0.8714 and deviation 0.026, ranking **behind** the same configuration with `weight_decay = 0.01`. With only completed runs, its mean rises to 0.8780, deviation falls to 0.0107, matching the others, and it becomes best. Three failed runs out of 40 sufficed to reverse the order. Discarding failures is not innocent either: if a configuration fails more than others (a divergent learning rate, for example), keeping survivors favors it. Report both the metric among completed runs and the failure rate per configuration. This is the same problem as financial-data <Ref to="m28.survivorship-bias">survivorship bias</Ref>; evaluation with several seeds has its own lesson in <Ref to="m00.multi-seed-evaluation">multi-seed evaluation</Ref>.
+
+The final table is wide format for inspection: architectures in rows, rates in columns, using `xs` to fix one `MultiIndex` level.
+
+## Performance: vectorize, chain, and store by column
+
+pandas is fast when each operation traverses whole columns in compiled code, and slow when Python code runs once per row. This is the same lesson as NumPy <Ref to="m00.vectorization">vectorization</Ref>, with an extra complication: each DataFrame row does not exist as an object, and constructing it costs time.
+
+```python run title="Four ways to calculate signed amount"
+m = 10_000
+tabla = pd.DataFrame({"precio": rng.uniform(1, 100, m), "cantidad": rng.integers(1, 50, m),
+                      "lado": rng.choice(["compra", "venta"], m)})
+
+def con_iterrows(d):
+    out = []
+    for _, fila in d.iterrows():                            # cada fila se convierte en una Series
+        signo = 1 if fila["lado"] == "compra" else -1
+        out.append(signo * fila["precio"] * fila["cantidad"])
+    return np.array(out)
+
+def con_itertuples(d):
+    return np.array([(1 if f.lado == "compra" else -1) * f.precio * f.cantidad for f in d.itertuples(index=False)])
+
+def con_apply(d):
+    return d.apply(lambda f: (1 if f["lado"] == "compra" else -1) * f["precio"] * f["cantidad"], axis=1).to_numpy()
+
+def vectorizado(d):
+    return np.where(d["lado"] == "compra", 1, -1) * d["precio"].to_numpy() * d["cantidad"].to_numpy()
+
+ref = vectorizado(tabla)
+for f in (con_iterrows, con_itertuples, con_apply, vectorizado):
+    t = medir(lambda: f(tabla), rep=1 if f is not vectorizado else 5)
+    print(f"{f.__name__:15s} {t * 1e3:8.1f} ms   {t / m * 1e6:7.2f} µs por fila   correcto: {np.allclose(f(tabla), ref)}")
+```
+
+`iterrows` constructs a Series per row with its index and dtype. Since a Series has one dtype, a row with an integer, float, and text becomes `object`, and a row with only integers and floats becomes `float64`: integers are converted along the way. `itertuples` is an order of magnitude cheaper because it returns named tuples, and `apply(axis=1)` is a Python loop with a nicer interface. The vectorized version is two to three orders of magnitude faster than `iterrows`, depending on machine: with ten million rows, the difference between one second and several minutes.
+
+Three habits complete the picture:
+
+- **Chain methods.** A transformation written as a chain (`.query(...)`, `.assign(...)`, `.groupby(...)`, `.pipe(f)`) reads top to bottom, leaves no half-built variables, and is tested as a function. `inplace=True` saves neither memory nor time in almost any case and breaks the chain; Copy-on-Write has removed the little sense it had.
+- **Store in Parquet, not CSV.** CSV is text: every number needs conversion on read, dtypes are not stored (categories and small integers return as text and `int64`), and one column cannot be read without all others. Parquet is a binary **columnar** format compressed by column with types in metadata; read only needed columns and skip row blocks failing a filter, because each block stores each column's minimum and maximum.
+- **Know when to look at polars.** pandas runs almost everything on one thread and evaluates each step immediately. polars, built on Arrow format, parallelizes by default and has a lazy API optimizing the whole query before execution (for example, pushing filters into the Parquet read). For tens-of-millions-row tables with many aggregations it can be considerably faster. It has no index: everything is positional or by columns, eliminating automatic alignment, for better and worse.
+
+The CSV versus Parquet comparison needs actual files and a large table, so it runs on your machine:
+
+```python run runtime=local title="CSV versus Parquet with a million rows"
+import os, tempfile, time
+import numpy as np
+import pandas as pd
+
+n = 1_000_000
+rng = np.random.default_rng(0)
+df = pd.DataFrame({
+    "run_id": pd.Categorical.from_codes(rng.integers(0, 10_000, n), [f"r{i:05d}" for i in range(10_000)]),
+    "arch": pd.Categorical.from_codes(rng.integers(0, 3, n), ["cnn", "mlp", "vit"]),
+    "epoch": rng.integers(1, 101, n).astype("int16"),
+    "lr": rng.choice([3e-4, 1e-3, 3e-3], n),
+    "val_loss": rng.gamma(2.0, 0.3, n),
+    "val_acc": rng.uniform(0.5, 0.95, n),
+})
+print(f"{n:,} filas, {df.memory_usage(deep=True).sum() / 1e6:.0f} MB en memoria")
+
+def mejor_de(f, rep=3):
+    t = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); out = f(); t.append(time.perf_counter() - t0)
+    return out, min(t)
+
+with tempfile.TemporaryDirectory() as d:
+    csv, pq = os.path.join(d, "log.csv"), os.path.join(d, "log.parquet")
+    _, t_wc = mejor_de(lambda: df.to_csv(csv, index=False), rep=1)
+    _, t_wp = mejor_de(lambda: df.to_parquet(pq, index=False), rep=1)
+    df_c, t_rc = mejor_de(lambda: pd.read_csv(csv))
+    df_p, t_rp = mejor_de(lambda: pd.read_parquet(pq))
+    _, t_r2 = mejor_de(lambda: pd.read_parquet(pq, columns=["arch", "val_acc"]))
+    print(f"CSV:     {os.path.getsize(csv) / 1e6:6.1f} MB  escribir {t_wc:5.2f} s  leer {t_rc:5.2f} s")
+    print(f"Parquet: {os.path.getsize(pq) / 1e6:6.1f} MB  escribir {t_wp:5.2f} s  leer {t_rp:5.2f} s")
+    print(f"Parquet, solo 2 columnas: {t_r2:.3f} s")
+    print("dtypes tras CSV:    ", df_c.dtypes.astype(str).to_dict())
+    print("dtypes tras Parquet:", df_p.dtypes.astype(str).to_dict())
+    print("Parquet devuelve exactamente la tabla:", df_p.equals(df))
+```
+
+The robust part of the comparison is not full-read times, which depend heavily on CSV reader and disk, but the rest. CSV occupies about three times more and takes much longer to write because each float is formatted as text with all its digits. Reading returns `str` and `int64` where there were categories and `int16`, requiring retyping on each read. Parquet returns exactly the same table with its dtypes, and when only two columns are requested it does not read the rest from disk: savings grow with the number and size of skipped columns.
+
+## Common mistakes
+
+<Warning>
+
+**Operating on misaligned Series while thinking in positions.** `a + b` matches labels. If `b` comes from filtering or reordering another table, the result has NaN at missing labels or unexpected matched values. Using `reset_index(drop=True)` to “fix” NaNs is dangerous: it removes the symptom and leaves mismatched numbers. Check `a.index.equals(b.index)` when positions matter.
+
+</Warning>
+
+<Warning>
+
+**Subtracting a row statistic with the operator.** `X - X.mean(axis=1)` aligns the Series row labels with **columns** of `X` and returns a table full of NaN. Use `X.sub(X.mean(axis=1), axis=0)`.
+
+</Warning>
+
+<Warning>
+
+**Chained assignment.** `df[df["a"] > 0]["b"] = 1` and `df["b"][mascara] = 1` do not modify `df` under Copy-on-Write; they only emit `ChainedAssignmentError`. Use one call: `df.loc[df["a"] > 0, "b"] = 1`. To modify a subset as a separate table, `sub = df[mascara]` followed by `sub["b"] = 1` is correct and never touches `df`.
+
+</Warning>
+
+<Warning>
+
+**Joins with duplicate keys.** A repeated key in a lookup table silently multiplies rows, and a key repeated on both sides produces a Cartesian product. Always specify `validate`: `many_to_one` when adding attributes to a fact table, `one_to_one` when matching entity tables. pandas also matches missing keys to each other (`NaN` with `NaN`), unlike SQL: clean or discard null keys before joining.
+
+</Warning>
+
+<Warning>
+
+**`pivot_table` and `groupby` hiding things.** `pivot_table` silently averages duplicates, and `groupby` defaults to dropping rows whose key is NaN (`dropna=True`): if 5% of runs lack a registered `cfg`, they disappear from all aggregations. Use `pivot` when expecting uniqueness and `dropna=False` when missing keys mean something.
+
+</Warning>
+
+<Warning>
+
+**`iterrows` and `apply(axis=1)` on millions of rows.** These are Python loops with fixed microsecond cost per row. There is almost always a version using column operations, `np.where`, `np.select`, `map`, or `merge`. `iterrows` also changes each row's dtypes.
+
+</Warning>
+
+<Warning>
+
+**Losing integers when NaN appears.** A `reindex`, `merge` with `how="left"`, or `shift` inserts gaps and converts an `int64` column to `float64`. With large identifiers or timestamps this changes values, not just type. Use `Int64` (or the Arrow backend) on integer columns that may have missing values.
+
+</Warning>
+
+## Exercises
+
+<Quiz id="prediccion-alineacion" title="Predict the sum" difficulty={1} question="With `a = pd.Series([5, 1, 2], index=['y', 'x', 'z'])` and `b = pd.Series([10, 20, 30, 40], index=['x', 'w', 'y', 'x'])`, what does `a + b` return?" options={["`w: NaN, x: 11.0, x: 41.0, y: 35.0, z: NaN`", "`y: 15, x: 21, z: 32`", "`x: 11.0, y: 35.0`", "`w: NaN, x: 51.0, y: 35.0, z: NaN`", "An error because lengths differ."]} answer={0} optionNotes={["Correct: sorted union of labels; `x` occurs once in `a` and twice in `b`, yielding two rows (1 + 10 and 1 + 40); `w` and `z` occur on one side only.", "This is positional addition of the first three values, what NumPy would do if lengths matched. pandas does not look at positions.", "That would be an inner join, `a.align(b, join='inner')`. The operator uses the outer join and keeps `w` and `z` with NaN.", "pandas does not add repeated occurrences: it forms a row per pair.", "Different lengths are a problem only for NumPy. pandas aligns by labels."]} explanation="Indexes are not identical, so take the sorted union of labels $\{w, x, y, z\}$. Label $x$ contributes $1 \cdot 2 = 2$ rows and labels on only one side contribute one row with NaN, as the proposition says: 5 rows total, and dtype becomes float64 due to gaps." />
+
+<Quiz id="cow-patrones" title="What modifies df?" difficulty={2} question="Under Copy-on-Write (pandas 3), starting each time from `df = pd.DataFrame({'lr': [3e-3, 1e-4, 1e-2], 'seed': [0, 1, 2]})`, which instructions modify `df`?" options={["`df.loc[df['lr'] > 1e-3, 'lr'] = 1e-3`", "`df[df['lr'] > 1e-3]['lr'] = 1e-3`", "`df['lr'][0] = 0.1`", "`s = df['lr']` then `s.iloc[0] = 0.1`", "`df['lr'] = df['lr'].clip(upper=1e-3)`", "`df.iloc[0, df.columns.get_loc('lr')] = 0.1`", "`arr = df['lr'].to_numpy()` then `arr[0] = 0.1`"]} answer={[0, 4, 5]} optionNotes={["Yes: one indexer call on `df`.", "No: chained assignment. The first brackets return a new object and assignment is lost with it; pandas emits `ChainedAssignmentError`.", "No: also chained (`df['lr']` then `[0] = ...`).", "No: `s` behaves like a copy. Writing copies `s` data and leaves `df` intact.", "Yes: reassigning a whole `df` column operates on `df`.", "Yes: one `iloc` call with row and column positions.", "No, and it fails: the array shares memory with `df`, so is read-only and assignment raises `ValueError`."]} explanation="Copy-on-Write rule: only an operation applied directly to `df` modifies `df` (one `loc` or `iloc` call, or column assignment). Every object derived from `df` behaves like a copy." />
+
+<Quiz id="formas-groupby" title="How many rows?" difficulty={1} question="`df` has 1000 rows, with 40 distinct configurations in `cfg` and 25 rows per configuration. Which expressions return exactly 1000 rows?" options={["`df.groupby('cfg')['acc'].mean()`", "`df.groupby('cfg')['acc'].transform('mean')`", "`df.groupby('cfg')['acc'].rank()`", "`df.groupby('cfg').filter(lambda g: len(g) >= 25)`", "`df.groupby('cfg')['acc'].agg(['mean', 'std'])`", "`df.groupby('cfg').head(1)`"]} answer={[1, 2, 3]} optionNotes={["40 rows: one reduction per group.", "1000 rows: `transform` returns one row per original row, with `df`'s index.", "1000 rows: `rank` within each group is a transformation, not a reduction.", "1000 rows: all 40 groups have 25 rows and pass the filter. With `> 25` the result would be 0.", "40 rows and 2 columns.", "40 rows: the first of each group."]} explanation="The contract determines shape: reductions give one row per group, transformations one per row, and `filter` and `head` select a subset of original rows." />
+
+<Quiz id="restar-media-fila" title="Center each row" difficulty={2} question="`X` is a DataFrame of 3 rows and 2 float columns, `x` and `y`. Which expressions subtract each row's own mean and return a 3 by 2 table?" options={["`X - X.mean(axis=1)`", "`X.sub(X.mean(axis=1), axis=0)`", "`(X.T - X.mean(axis=1)).T`", "`X - X.mean(axis=1).to_numpy()[:, None]`", "`X - X.mean(axis=1).to_numpy()`"]} answer={[1, 2, 3]} optionNotes={["Returns a 3 by 5 table full of NaN: the Series has labels 0, 1, 2, aligned with columns `x` and `y`.", "Correct: `axis=0` aligns the Series with the row index.", "Correct: transposing makes rows columns and column alignment does what you want.", "Correct: a NumPy array has no labels, and shape (3, 1) broadcasts across columns.", "Fails: shape (3,) is interpreted as a row with one entry per column, and there are 2 columns."]} explanation="A DataFrame minus a Series aligns the Series index with columns. To operate by rows specify it (`axis=0`) or leave the world of labels with an appropriately shaped array." />
+
+<NumericExercise id="memoria-categoria" title="Memory for codes" difficulty={1} question="A 10-million-row column with 5 distinct values is stored as `category`. How many MB ($10^6$ bytes) do its codes occupy?" answer={10} hints={["Which integer does pandas use for codes when categories are few?"]} solution="With $K = 5 \le 126$ categories, codes are `int8`: 1 byte per row, $10^7$ bytes $= 10$ MB. The five categories are stored once and occupy a few hundred bytes. As text with one Python object per row (`object`, or `str` without pyarrow), the same column would occupy about 60 bytes per row with names about ten characters long, on the order of 600 MB; with `int64` codes, 80 MB." commonMistakes={{ "80": "You assumed 8-byte `int64` codes. pandas chooses the smallest sufficient integer.", "40": "You assumed `int32` codes. With 5 categories `int8` suffices.", "1.25": "You calculated 1 bit per row. Codes are whole integers, not bits." }} />
+
+<NumericExercise id="filas-outer" title="Count before joining" difficulty={2} question="`L` has keys `A, A, A, B, B, C` and `R` has `A, A, A, B, D, D, D, D`. How many rows does `L.merge(R, on='k', how='outer')` return?" answer={16} hints={[String.raw`Apply the theorem key by key: $\max(m_k, 1)\max(n_k, 1)$.`, "Keys: A with (3, 3), B with (2, 1), C with (1, 0), and D with (0, 4)."]} solution="Key by key: A gives $3 \cdot 3 = 9$, B gives $2 \cdot 1 = 2$, C (only in L) gives 1 and D (only in R) gives 4. Total $9 + 2 + 1 + 4 = 16$, more than the $6 + 8 = 14$ rows of both tables combined. As a check, `inner` gives 11, `left` 12, and `right` 15." commonMistakes={{ "11": "That is the `inner` join: you forgot unmatched keys.", "12": "That is the `left` join: D's 4 rows, only in R, are missing.", "15": "That is the `right` join: C's row, only in L, is missing.", "13": "You counted D once: each of its 4 R rows appears in the result.", "14": "You added table sizes as if the join stacked them. Rows with the same key multiply: A alone gives 9 rows, 3 by 3." }} />
+
+<ProofExercise id="cardinalidad-inner" title="The size of an inner join" difficulty={2} statement="With $m_k$ and $n_k$ the number of rows with key $k$ in $L$ and $R$, $\abs{L \bowtie_{\text{inner}} R} = \sum_k m_k n_k$. In particular, if keys in $R$ are unique, the inner join never has more rows than $L$." setup="The inner join has one row per pair $(i, j)$ of a row $i$ of $L$ and row $j$ of $R$ with the same key." steps={[
+  { prompt: "How do you organize the pair count?", options: ["Partition pairs by key value: pairs with different keys are distinct, and every pair has exactly one key.", "Count and add the rows of $L$ and $R$.", "Sort both tables by key."], answer: 0, optionNotes: ["Correct: it is a partition, so the total is the sum of part sizes.", "Rows are not added: one row of $L$ may appear several times in the result.", "Sorting is a way to calculate the join, not count its rows."] },
+  { prompt: String.raw`How many pairs have key $k$?`, options: [String.raw`$m_k + n_k$`, String.raw`$m_k n_k$, because each of the $m_k$ rows of $L$ with key $k$ matches each of the $n_k$ rows of $R$.`, String.raw`$\max(m_k, n_k)$`], answer: 1, optionNotes: ["That counts rows, not pairs.", "Correct: the Cartesian product of two sets.", "Only if one of the two equals 1."] },
+  { prompt: String.raw`If $R$ keys are unique, what bound follows?`, options: [String.raw`$n_k \le 1$ for every $k$, so $\sum_k m_k n_k \le \sum_k m_k = \abs{L}$.`, String.raw`$m_k \le 1$, so the join has at most $\abs{R}$ rows.`, String.raw`The join has exactly $\abs{L}$ rows.`], answer: 0, optionNotes: ["Correct. Equality holds when every $L$ key appears in $R$.", "Uniqueness is in $R$, not $L$.", String.raw`No: $L$ rows whose key is absent from $R$ disappear in an inner join. Exactly $\abs{L}$ is the left join with unique $R$ keys.`] }
+]} conclusion="Thus $\abs{L \bowtie_{\text{inner}} R} = \sum_k m_k n_k \le \abs{L}$ when $R$ keys are unique. `validate='many_to_one'` checks exactly that assumption before joining." />
+
+<CodeExercise id="zscore-grupo" title="z-score within each group" difficulty={2} prompt="Implement `zscore_por_grupo(df, clave, col)`, returning a Series with `df`'s index and, in each row, the z-score of `df[col]` within its `df[clave]` group: $(x - \bar{x}_g) / s_g$, with $s_g$ the group's sample standard deviation (`ddof=1`, pandas' version). In one-row groups or where all values are equal, the deviation is unusable: return `0.0`. No Python loops or `apply`: tests include 5000 groups and an unordered index, and `df` must not be modified." starter={`import numpy as np
+import pandas as pd
+
+def zscore_por_grupo(df, clave, col):
+    # devuelve una Series con el índice de df: (x - media del grupo) / std del grupo (ddof=1)
+    # en grupos de una sola fila o con desviación nula, el z-score es 0.0
+    pass`} tests={`import numpy as np
+import pandas as pd
+
+def _df():
+    return pd.DataFrame({"cfg": ["a", "b", "a", "c", "b", "a"],
+                         "acc": [0.80, 0.70, 0.90, 0.60, 0.74, 0.85]},
+                        index=[13, 2, 7, 40, 5, 21])
+
+def test_devuelve_series():
+    "Devuelve una Series con el mismo índice que df"
+    z = zscore_por_grupo(_df(), "cfg", "acc")
+    assert isinstance(z, pd.Series), "debe devolver una Series"
+    assert z.index.equals(_df().index), "el índice debe ser el de df, en el mismo orden"
+
+def test_valores():
+    "Coincide con la definición en los grupos con más de una fila"
+    df = _df()
+    z = zscore_por_grupo(df, "cfg", "acc")
+    a = df.loc[df["cfg"] == "a", "acc"]
+    esperado = (a - a.mean()) / a.std(ddof=1)
+    assert np.allclose(z.loc[a.index], esperado), f"grupo a: esperaba {esperado.round(4).tolist()}, obtuve {z.loc[a.index].round(4).tolist()}"
+    b = df.loc[df["cfg"] == "b", "acc"]
+    assert np.allclose(z.loc[b.index], [-1 / np.sqrt(2), 1 / np.sqrt(2)]), "grupo b: con dos filas el z-score (ddof=1) es ±1/√2"
+
+def test_grupo_de_una_fila():
+    "Un grupo de tamaño uno da 0.0, no NaN"
+    z = zscore_por_grupo(_df(), "cfg", "acc")
+    assert not z.isna().any(), "hay NaN: ¿has tratado el grupo de una sola fila, cuya std es NaN?"
+    assert z.loc[40] == 0.0, f"el grupo c tiene una fila: esperaba 0.0, obtuve {z.loc[40]}"
+
+def test_grupo_constante():
+    "Un grupo con todos los valores iguales da 0.0"
+    df = pd.DataFrame({"k": ["x", "x", "y", "y"], "v": [3.0, 3.0, 1.0, 2.0]})
+    z = zscore_por_grupo(df, "k", "v")
+    assert np.allclose(z.to_numpy(), [0.0, 0.0, -1 / np.sqrt(2), 1 / np.sqrt(2)]), f"obtuve {z.round(4).tolist()}"
+
+def test_no_modifica_df():
+    "No modifica el DataFrame de entrada"
+    df = _df()
+    copia = df.copy()
+    zscore_por_grupo(df, "cfg", "acc")
+    assert df.equals(copia), "el DataFrame de entrada ha cambiado"
+
+def test_grande():
+    "Tabla de 50 000 filas y 5000 grupos, comparada con NumPy"
+    rng = np.random.default_rng(0)
+    k = rng.integers(0, 5000, 50_000)
+    v = rng.normal(size=50_000)
+    df = pd.DataFrame({"k": k, "v": v}, index=rng.permutation(50_000))
+    z = zscore_por_grupo(df, "k", "v")
+    n = np.bincount(k, minlength=5000)
+    m = np.bincount(k, v, minlength=5000) / np.maximum(n, 1)
+    var = np.bincount(k, (v - m[k]) ** 2, minlength=5000) / np.maximum(n - 1, 1)
+    sd = np.sqrt(var)
+    ok = (n[k] > 1) & (sd[k] > 0)
+    ref = np.where(ok, (v - m[k]) / np.where(ok, sd[k], 1.0), 0.0)
+    assert np.allclose(z.to_numpy(), ref), "no coincide con el cálculo de referencia"
+`} solution={`import numpy as np
+import pandas as pd
+
+def zscore_por_grupo(df, clave, col):
+    g = df.groupby(clave, observed=True)[col]
+    media = g.transform("mean")                 # una fila por fila de df, alineada con su índice
+    std = g.transform("std")                    # ddof=1; NaN en grupos de una fila
+    z = (df[col] - media) / std
+    return z.where(std > 0, 0.0)                # std NaN o 0: la comparación da False y se pone 0`} hints={["`transform` returns a Series with `df`'s index: use it to calculate each row's mean and deviation.", "A one-row group's standard deviation is NaN, and a constant group's is 0. `Series.where(cond, otro)` retains values where `cond` is true and puts `otro` elsewhere; note that `NaN > 0` is `False`."]} />
+
+<CodeExercise id="union-huerfanas" title="Validate a join and find orphans" difficulty={2} prompt="Implement `unir_validando(runs, configs)`. `runs` has one row per run with key `cfg`; `configs` has one row per configuration with key `cfg` and hyperparameters. Return a tuple `(unidas, huerfanas)`: `unidas` is the `left` join of `runs` with `configs`, with all runs in order and no auxiliary columns; `huerfanas` contains rows of `runs` (only its columns, in original order) whose `cfg` does not exist in `configs`. If `configs` has a repeated key, the function must raise `pandas.errors.MergeError` instead of multiplying rows. Use `validate` and `indicator`." starter={`import pandas as pd
+
+def unir_validando(runs, configs):
+    # 1. une cada ejecución con su configuración (how="left") y valida que configs tenga claves únicas
+    # 2. devuelve (unidas, huerfanas): unidas sin columna auxiliar; huerfanas, las filas de runs
+    #    (solo sus columnas, en su orden original) cuya cfg no aparece en configs
+    pass`} tests={`import pandas as pd
+
+def _datos():
+    runs = pd.DataFrame({"run_id": ["r0", "r1", "r2", "r3", "r4", "r5"],
+                         "cfg": ["A", "B", "Z", "A", "Y", "B"],
+                         "acc": [0.8, 0.7, 0.6, 0.85, 0.5, 0.72]})
+    configs = pd.DataFrame({"cfg": ["A", "B", "C"], "lr": [1e-3, 3e-4, 1e-2]})
+    return runs, configs
+
+def test_devuelve_par():
+    "Devuelve una tupla (unidas, huerfanas) de DataFrames"
+    out = unir_validando(*_datos())
+    assert isinstance(out, tuple) and len(out) == 2, "debe devolver una tupla de dos DataFrames"
+    assert all(isinstance(x, pd.DataFrame) for x in out), "los dos elementos deben ser DataFrames"
+
+def test_unidas():
+    "La unión conserva todas las ejecuciones, en orden, y añade lr"
+    runs, configs = _datos()
+    unidas, _ = unir_validando(runs, configs)
+    assert len(unidas) == len(runs), f"esperaba {len(runs)} filas, obtuve {len(unidas)}"
+    assert unidas["run_id"].tolist() == runs["run_id"].tolist(), "el orden de las ejecuciones ha cambiado"
+    assert "lr" in unidas.columns and "_merge" not in unidas.columns, "debe tener lr y no la columna auxiliar _merge"
+    assert unidas["lr"].isna().sum() == 2, "las dos ejecuciones huérfanas deben quedar con lr ausente"
+
+def test_huerfanas():
+    "Las huérfanas son las ejecuciones con una cfg que no existe"
+    runs, configs = _datos()
+    _, h = unir_validando(runs, configs)
+    assert h["run_id"].tolist() == ["r2", "r4"], f"esperaba ['r2', 'r4'], obtuve {h['run_id'].tolist()}"
+    assert list(h.columns) == list(runs.columns), f"columnas {list(h.columns)}, esperaba las de runs"
+
+def test_sin_huerfanas():
+    "Sin huérfanas devuelve un DataFrame vacío con las columnas de runs"
+    runs, configs = _datos()
+    runs = runs[runs["cfg"].isin(["A", "B"])]
+    _, h = unir_validando(runs, configs)
+    assert len(h) == 0 and list(h.columns) == list(runs.columns), "esperaba un DataFrame vacío con las columnas de runs"
+
+def test_clave_duplicada():
+    "Una configuración duplicada lanza MergeError en lugar de multiplicar filas"
+    runs, configs = _datos()
+    mala = pd.concat([configs, pd.DataFrame({"cfg": ["B"], "lr": [0.5]})], ignore_index=True)
+    try:
+        unidas, _ = unir_validando(runs, mala)
+    except pd.errors.MergeError:
+        return
+    raise AssertionError(f"no se ha detectado la clave duplicada: la unión devolvió {len(unidas)} filas a partir de {len(runs)}")
+`} solution={`import pandas as pd
+
+def unir_validando(runs, configs):
+    m = runs.merge(configs, on="cfg", how="left", validate="many_to_one", indicator=True)
+    huerfanas = m.loc[m["_merge"] == "left_only", list(runs.columns)].reset_index(drop=True)
+    return m.drop(columns="_merge"), huerfanas`} hints={["`validate='many_to_one'` requires unique keys in the right table and raises `MergeError` otherwise.", "With `indicator=True`, column `_merge` appears; orphans are rows with `'left_only'`. Keep only `runs` columns and remove `_merge` from the joined table."]} />
+
+## Summary
+
+<KeyIdea>In pandas everything matches by label: arithmetic operations align indexes (sorted union, NaN where missing, Cartesian product with repeats), `transform` returns results aligned to the original table, and `merge` matches rows by key, with $m_k n_k$ rows per key. Most silent errors are unexpected alignments; most solutions make the desired alignment explicit.</KeyIdea>
+
+- **Series and DataFrame** are labeled arrays stored by column, each with its own dtype. The `Index` is a lookup structure (hash table) permitting repeats.
+- **Alignment:** identical indexes operate by position; otherwise by outer union of labels. `fill_value`, `reindex`, `align`, and `to_numpy()` make another rule explicit. In a DataFrame, a Series aligns with columns unless you specify `axis=0`.
+- **Selection:** `loc` by labels (inclusive slices), `iloc` by positions. With **Copy-on-Write**, every derived object behaves like a copy: chained assignment does not work and correct modification uses one call to `loc` or `iloc`.
+- **groupby:** `agg` gives one row per group, `transform` one per row aligned with the table (a gather of aggregates), `filter` a subset. Prefer string-named functions to `lambda` and `apply`.
+- **Tidy data and joins:** one observation per row, one table per unit. A join has $\sum_k m_k n_k$ matched rows; `validate` checks uniqueness before joining and `indicator` finds orphans. `pivot_table` and `melt` switch between wide and long formats.
+- **dtypes and storage:** `category` for text with few distinct values, nullable integers with gaps, `memory_usage(deep=True)` to measure, and Parquet to store typed, compressed tables readable by column.

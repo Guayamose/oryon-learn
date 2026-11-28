@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Widget, Select, Segmented, Readout, Callout, RichText, useWidth } from '@/widgets/kit';
 import { r2 } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 3 de m01-l21: cadena de reducciones hacia Rice.
@@ -104,20 +106,36 @@ const INST: Record<InstKey, { label: string; M: string; w: string; halts: boolea
   },
 };
 
-export default function ReductionChain() {
+export default function ReductionChain({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [pk, setPk] = useState<PropKey>('sink');
   const [ik, setIk] = useState<InstKey>('collatz');
   const [view, setView] = useState<'inst' | 'gen'>('inst');
   const [wref, width] = useWidth<HTMLDivElement>(620);
   const narrow = width < 520;
-  const P = PROPS[pk];
-  const I = INST[ik];
+  const propertiesEn: Record<PropKey, Partial<Prop>> = {
+    sink: { label: 'Reaches sink with user data', short: 'SINK', verdict: 'Undecidable. It is semidecidable: run M′ on all inputs in parallel, and if it reaches sink you will eventually see it.' },
+    nonempty: { label: 'Accepts some input (L(M) nonempty)', short: 'NONEMPTY', verdict: 'Undecidable and semidecidable (search for an accepted input in parallel).' },
+    total: { label: 'Halts on every input', verdict: 'Undecidable. In fact it is neither semidecidable nor co-semidecidable: it is harder than halting.' },
+    equiv: { label: 'Computes the same as reference version R', verdict: 'Undecidable: no tool can generally verify that a refactoring preserves behavior.' },
+    nolog: { label: 'Never writes the secret to the log', short: 'NOLEAK', verdict: 'Undecidable and not even semidecidable: it is reduced from the complement of halting. It is co-semidecidable: a leak, if present, can be found by running it.' },
+    text: { label: 'The code contains the string eval', short: 'TEXT', verdict: 'Decidable: search for the substring. Rice does not apply.', why: 'This is a property of text, not behavior: two programs that compute the same function can differ in it. The template fails because M′ contains eval or not depending on the text of M and Q, regardless of what M does.' },
+    steps: { label: 'Halts in fewer than 1,000 steps on input 0', short: 'FAST', verdict: 'Decidable: simulate 1,000 steps and inspect the result. Rice does not apply.', why: 'It concerns resources, not the function computed: adding a useless loop changes the answer without changing the result. The finite budget also ensures the simulation always ends.' },
+  };
+  const instanceEn: Record<InstKey, { label: string; note: string }> = {
+    collatz: { label: 'Collatz from 27', note: 'M halts on w: the sequence from 27 reaches 1 in 111 steps.' },
+    loop: { label: 'Infinite loop', note: 'M does not halt on w: the string \"x\" is always true.' },
+    perfect: { label: 'Search for an odd perfect number', note: 'M halts if and only if an odd perfect number exists: this problem has been open for over two thousand years.' },
+  };
+  const P = english ? { ...PROPS[pk], ...propertiesEn[pk] } : PROPS[pk];
+  const I = english ? { ...INST[ik], ...instanceEn[ik] } : INST[ik];
   const comp = !!P.emptyHas; // se reduce desde el complemento
 
-  const Mtxt = view === 'inst' ? I.M : 'def M(w):\n    ...               # cualquier programa';
+  const Mtxt = view === 'inst' ? I.M : english ? 'def M(w):\n    ...               # any program' : 'def M(w):\n    ...               # cualquier programa';
   const wtxt = view === 'inst' ? I.w : 'w';
   const mprime = P.semantic
-    ? `${Mtxt}\n\n${P.witness}\n\ndef M_prima(x):\n    # 1. simula M con w (puede no terminar)\n    M(${wtxt})\n    # 2. si termina, se comporta como Q\n    return Q(x)`
+    ? `${Mtxt}\n\n${english ? P.witness?.replace('la referencia', 'the reference').replace('SECRETO', 'SECRET') : P.witness}\n\ndef M_prima(x):\n    # ${english ? '1. simulate M on w (may not terminate)' : '1. simula M con w (puede no terminar)'}\n    M(${wtxt})\n    # ${english ? '2. if it terminates, behave like Q' : '2. si termina, se comporta como Q'}\n    return Q(x)`
     : '';
   const flen = mprime.length;
 
@@ -131,13 +149,13 @@ export default function ReductionChain() {
   const nodes = narrow
     ? [
         { x: 6, y: 18, label: 'Diagonal', sub: 'Turing, 1936' },
-        { x: 134, y: 18, label: comp ? 'co-PARADA' : 'PARADA', sub: comp ? 'no semidecidible' : 'indecidible' },
-        { x: 262, y: 18, label: P.short, sub: P.semantic ? 'indecidible' : 'decidible' },
+        { x: 134, y: 18, label: comp ? (english ? 'co-HALT' : 'co-PARADA') : (english ? 'HALT' : 'PARADA'), sub: comp ? (english ? 'not semidecidable' : 'no semidecidible') : (english ? 'undecidable' : 'indecidible') },
+        { x: 262, y: 18, label: P.short, sub: P.semantic ? (english ? 'undecidable' : 'indecidible') : (english ? 'decidable' : 'decidible') },
       ]
     : [
         { x: 8, y: 22, label: 'Diagonal', sub: 'Turing, 1936' },
-        { x: 224, y: 22, label: comp ? 'co-PARADA' : 'PARADA', sub: comp ? 'no semidecidible' : 'indecidible' },
-        { x: 442, y: 22, label: P.short, sub: P.semantic ? 'indecidible' : 'decidible' },
+        { x: 224, y: 22, label: comp ? (english ? 'co-HALT' : 'co-PARADA') : (english ? 'HALT' : 'PARADA'), sub: comp ? (english ? 'not semidecidable' : 'no semidecidible') : (english ? 'undecidable' : 'indecidible') },
+        { x: 442, y: 22, label: P.short, sub: P.semantic ? (english ? 'undecidable' : 'indecidible') : (english ? 'decidable' : 'decidible') },
       ];
   const nh = 54;
   const arrow = (a: number, b: number, label: string, ok: boolean) => {
@@ -163,34 +181,35 @@ export default function ReductionChain() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPk('sink');
         setIk('collatz');
         setView('inst');
       }}
-      hint="Elige una propiedad y una instancia de la parada. La reducción solo construye texto: nunca ejecuta M."
+      hint={english ? 'Choose a property and a halting instance. The reduction only constructs text: it never runs M.' : 'Elige una propiedad y una instancia de la parada. La reducción solo construye texto: nunca ejecuta M.'}
       controls={
         <>
-          <Select label="Propiedad P del programa" value={pk} options={(Object.keys(PROPS) as PropKey[]).map((k) => ({ value: k, label: PROPS[k].label.replace('($L(M) \\neq \\varnothing$)', '(L(M) no vacío)') }))} onChange={setPk} />
-          <Select label="Instancia de la parada (M, w)" value={ik} options={(Object.keys(INST) as InstKey[]).map((k) => ({ value: k, label: INST[k].label }))} onChange={setIk} />
-          <Segmented label="Código" value={view} options={[{ value: 'inst', label: 'Instancia' }, { value: 'gen', label: 'Plantilla general' }]} onChange={setView} />
+          <Select label={english ? 'Program property P' : 'Propiedad P del programa'} value={pk} options={(Object.keys(PROPS) as PropKey[]).map((k) => ({ value: k, label: english ? propertiesEn[k].label! : PROPS[k].label.replace('($L(M) \\neq \\varnothing$)', '(L(M) no vacío)') }))} onChange={setPk} />
+          <Select label={english ? 'Halting instance (M, w)' : 'Instancia de la parada (M, w)'} value={ik} options={(Object.keys(INST) as InstKey[]).map((k) => ({ value: k, label: english ? instanceEn[k].label : INST[k].label }))} onChange={setIk} />
+          <Segmented label={english ? 'Code' : 'Código'} value={view} options={[{ value: 'inst', label: english ? 'Instance' : 'Instancia' }, { value: 'gen', label: english ? 'General template' : 'Plantilla general' }]} onChange={setView} />
         </>
       }
       readouts={
         <>
-          <Readout label="¿Semántica? (depende solo de lo que calcula)" value={P.semantic ? 'sí' : 'no'} emphasis={!P.semantic} />
-          {P.semantic && <Readout label="¿No trivial? (Q la tiene y el que nunca para no, o al revés)" value="sí" />}
-          {P.semantic && <Readout label="Programa que nunca para ($M_\varnothing$)" value={P.emptyHas ? 'tiene P' : 'no tiene P'} />}
-          {P.semantic && <Readout label="$f(\langle M, w\rangle)$ construido sin ejecutar $M$" value={`${flen} caracteres`} />}
-          {P.semantic && <Readout label="Esta instancia: ¿$M'$ tiene $P$?" value={has === null ? 'nadie lo sabe' : has ? 'sí' : 'no'} emphasis />}
+          <Readout label={english ? 'Semantic? (depends only on what it computes)' : '¿Semántica? (depende solo de lo que calcula)'} value={P.semantic ? (english ? 'yes' : 'sí') : 'no'} emphasis={!P.semantic} />
+          {P.semantic && <Readout label={english ? 'Nontrivial? (Q has it and the never-halting program does not, or vice versa)' : '¿No trivial? (Q la tiene y el que nunca para no, o al revés)'} value={english ? 'yes' : 'sí'} />}
+          {P.semantic && <Readout label={english ? 'Never-halting program ($M_\\varnothing$)' : 'Programa que nunca para ($M_\\varnothing$)'} value={P.emptyHas ? (english ? 'has P' : 'tiene P') : (english ? 'does not have P' : 'no tiene P')} />}
+          {P.semantic && <Readout label={english ? '$f(\\langle M, w\\rangle)$ constructed without running $M$' : '$f(\\langle M, w\\rangle)$ construido sin ejecutar $M$'} value={`${flen} ${english ? 'characters' : 'caracteres'}`} />}
+          {P.semantic && <Readout label={english ? 'This instance: does $M\\prime$ have $P$?' : "Esta instancia: ¿$M'$ tiene $P$?"} value={has === null ? (english ? 'unknown' : 'nadie lo sabe') : has ? (english ? 'yes' : 'sí') : 'no'} emphasis />}
           <Callout tone={P.semantic ? 'warn' : 'good'}>
-            <RichText text={`**Conclusión.** ${P.verdict}`} />
+            <RichText text={`**${english ? 'Conclusion' : 'Conclusión'}.** ${P.verdict}`} />
           </Callout>
         </>
       }
     >
       <div ref={wref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${Hh}`} width="100%" style={{ display: 'block', maxWidth: W, margin: '0 auto' }} role="img" aria-label="Cadena de reducciones desde la diagonal hasta la propiedad elegida">
+        <svg viewBox={`0 0 ${W} ${Hh}`} width="100%" style={{ display: 'block', maxWidth: W, margin: '0 auto' }} role="img" aria-label={english ? 'Chain of reductions from diagonalization to the chosen property' : 'Cadena de reducciones desde la diagonal hasta la propiedad elegida'}>
           {nodes.map((nd, i) => {
             const bad = i < 2 || P.semantic;
             const col = i === 2 ? (P.semantic ? 'var(--viz-8)' : 'var(--viz-3)') : 'var(--viz-8)';
@@ -206,15 +225,15 @@ export default function ReductionChain() {
               </g>
             );
           })}
-          {arrow(0, 1, narrow ? 'diagonalización' : 'diagonalización (§ parada)', true)}
-          {arrow(1, 2, P.semantic ? (narrow ? '≤ₘ con f' : '≤ₘ con f(⟨M, w⟩) = ⟨M′⟩') : 'no hay reducción', P.semantic)}
+          {arrow(0, 1, english ? (narrow ? 'diagonalization' : 'diagonalization (§ halting)') : (narrow ? 'diagonalización' : 'diagonalización (§ parada)'), true)}
+          {arrow(1, 2, P.semantic ? (narrow ? (english ? '≤ₘ with f' : '≤ₘ con f') : (english ? '≤ₘ with f(⟨M, w⟩) = ⟨M′⟩' : '≤ₘ con f(⟨M, w⟩) = ⟨M′⟩')) : (english ? 'no reduction' : 'no hay reducción'), P.semantic)}
         </svg>
 
         {P.semantic ? (
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: '0.8rem', marginTop: '0.4rem', alignItems: 'start' }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>
-                <RichText text={`El programa $M'$ que fabrica $f$${comp ? ' (con un $Q$ que **no** tiene $P$)' : ' (con un $Q$ que tiene $P$)'}`} />
+                <RichText text={english ? `The program $M'$ constructed by $f$${comp ? ' (with a $Q$ that does **not** have $P$)' : ' (with a $Q$ that has $P$)'}` : `El programa $M'$ que fabrica $f$${comp ? ' (con un $Q$ que **no** tiene $P$)' : ' (con un $Q$ que tiene $P$)'}`} />
               </div>
               <pre style={{ margin: 0, padding: '0.55rem 0.7rem', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8, fontFamily: 'var(--font-mono)', fontSize: narrow ? 11 : 12, lineHeight: 1.45, color: 'var(--ink)', overflowX: 'auto', whiteSpace: 'pre', fontVariantLigatures: 'none' }}>
                 {mprime.split('\n').map((ln, i) => (
@@ -226,8 +245,8 @@ export default function ReductionChain() {
             </div>
             <div style={{ minWidth: 0, display: 'grid', gap: '0.45rem' }}>
               {[
-                { cond: 'Si M para con w', then: 'M′ hace lo mismo que Q con cualquier x', res: comp ? 'M′ no tiene P' : 'M′ tiene P', on: I.halts === true },
-                { cond: 'Si M no para con w', then: 'M′ no para con ninguna x: se comporta como el programa que nunca para', res: comp ? 'M′ tiene P' : 'M′ no tiene P', on: I.halts === false },
+                { cond: english ? 'If M halts on w' : 'Si M para con w', then: english ? 'M′ does the same as Q on any x' : 'M′ hace lo mismo que Q con cualquier x', res: comp ? (english ? 'M′ does not have P' : 'M′ no tiene P') : (english ? 'M′ has P' : 'M′ tiene P'), on: I.halts === true },
+                { cond: english ? 'If M does not halt on w' : 'Si M no para con w', then: english ? 'M′ never halts on any x: it behaves like the never-halting program' : 'M′ no para con ninguna x: se comporta como el programa que nunca para', res: comp ? (english ? 'M′ has P' : 'M′ tiene P') : (english ? 'M′ does not have P' : 'M′ no tiene P'), on: I.halts === false },
               ].map((r, i) => (
                 <div key={i} style={{ padding: '0.5rem 0.6rem', borderRadius: 8, border: `1.5px solid ${r.on ? 'var(--accent)' : 'var(--line)'}`, background: r.on ? 'color-mix(in srgb, var(--accent) 10%, var(--viz-surface))' : 'var(--viz-surface)', font: '0.84rem/1.4 var(--font-sans)', color: 'var(--ink)' }}>
                   <div style={{ fontWeight: 700, color: i === 0 ? 'var(--viz-2)' : 'var(--ink-2)' }}>{r.cond}</div>
@@ -237,14 +256,14 @@ export default function ReductionChain() {
               ))}
               <div style={{ font: '0.82rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }}>
                 <RichText
-                  text={`${I.note} Por tanto, $M' \\in$ ${P.short} $\\iff$ M ${comp ? '**no** para' : 'para'} con w. Un decisor de ${P.short} decidiría la parada: \`para(M, w) = ${comp ? 'not ' : ''}decide_P(f(M, w))\`.`}
+                  text={english ? `${I.note} Therefore $M' \\in$ ${P.short} $\\iff$ M ${comp ? 'does **not** halt' : 'halts'} on w. A decider for ${P.short} would decide halting: \`halts(M, w) = ${comp ? 'not ' : ''}decide_P(f(M, w))\`.` : `${I.note} Por tanto, $M' \\in$ ${P.short} $\\iff$ M ${comp ? '**no** para' : 'para'} con w. Un decisor de ${P.short} decidiría la parada: \`para(M, w) = ${comp ? 'not ' : ''}decide_P(f(M, w))\`.`}
                 />
               </div>
             </div>
           </div>
         ) : (
           <div style={{ marginTop: '0.4rem', padding: '0.6rem 0.75rem', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--viz-surface)', font: '0.88rem/1.5 var(--font-sans)', color: 'var(--ink)' }}>
-            <RichText text={`**Rice no se aplica.** ${P.why}`} />
+            <RichText text={`**${english ? 'Rice does not apply' : 'Rice no se aplica'}.** ${P.why}`} />
           </div>
         )}
       </div>

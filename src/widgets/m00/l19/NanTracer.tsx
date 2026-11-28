@@ -24,10 +24,21 @@ const ST_COLOR: Record<St, string> = {
   nan: 'var(--status-critical)',
 };
 const ST_LABEL: Record<St, string> = { pend: '·', ok: 'finito', inf: '±∞', nan: 'NaN' };
+const GRAPH_EN = ['the input', 'linear layer 1', 'LayerNorm', 'the activation', 'linear layer 2', 'softmax', 'the logarithm', 'the loss'];
+const SCENARIOS_EN: Record<ScenarioKey, { label: string; why: { fwd: string; bwd: string; step: string; next: string } }> = {
+  var0: { label: 'Zero variance, no ε', why: { fwd: String.raw`A padding row is constant: its variance is 0 and LayerNorm without $\varepsilon$ computes $0/0$. Only that row is NaN, but the batch mean is already NaN.`, bwd: String.raw`The loss gradient is finite until the log; dividing by $p$ (NaN) contaminates it. Each $\nabla \mat{W}$ sums over the batch, so one bad row suffices.`, step: 'All three parameters receive NaN gradients and the optimizer turns them into NaN.', next: 'On the next step the first layer already produces NaN from clean data: the origin is hidden.' } },
+  log0: { label: 'log of probability 0', why: { fwd: String.raw`A logit 110 below the maximum gives $e^{-110} = 0$ in float32. Softmax is finite, but $\log 0 = -\infty$: the loss is $+\infty$, not NaN.`, bwd: String.raw`The log backward gives $-1/p = -\infty$, not yet NaN, and softmax backward multiplies $0 \cdot \infty$: the first NaN appears in the logits gradient, below the log where forward had Inf.`, step: 'All parameter gradients are NaN and the step propagates them into the weights.', next: 'With NaN weights, the next forward is NaN from the first layer.' } },
+  fp16: { label: 'float16 overflow', why: { fwd: String.raw`An unnormalized input takes a preactivation above 65504, the float16 maximum: Inf. LayerNorm subtracts the mean, $\infty - \infty$, turning it into NaN one node later.`, bwd: 'Every gradient passing through NaN values is NaN.', step: 'All three parameters become NaN.', next: 'The next step is NaN from beginning to end.' } },
+  where: { label: 'Square root inside where', why: { fwd: String.raw`The activation is $\texttt{where}(h > 0, \sqrt{h}, 0)$. Forward is clean: the $\sqrt{h}$ branch for negatives is computed (NaN), but where discards it.`, bwd: String.raw`The where backward sends zero gradient to the discarded branch; square-root backward multiplies by $1/(2\sqrt{h}) = $ NaN: $0 \cdot \text{NaN} = \text{NaN}$. It begins in backward.`, step: String.raw`$\mat{W}_2$ is downstream of the fault and stays finite; $\gamma$ and $\mat{W}_1$ become NaN.`, next: 'Although the loss at step $t$ was finite, step $t + 1$ is NaN from the first layer.' } },
+};
 
 const RUN_MIN = 40; // minutos hasta reproducir el fallo en cada ejecución de la caza
 
-export default function NanTracer() {
+export default function NanTracer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const layers = english ? HUNT_LAYERS.map((name) => name.replace('entrada', 'input').replace('suma', 'sum')) : HUNT_LAYERS;
+  const stLabel = english ? { ...ST_LABEL, ok: 'finite' } : ST_LABEL;
+  const graphName = (i: number) => english ? GRAPH_EN[i] : GRAPH[i].long;
   const [mode, setMode] = useState<Mode>('phase');
   const [scKey, setScKey] = useState<ScenarioKey>('var0');
   // empieza al final: lo primero que se ve es el paso entero ya contaminado
@@ -47,11 +58,11 @@ export default function NanTracer() {
   const origin = useMemo(() => {
     const r = makeRng(1000 + seed * 7919);
     r.uniform();
-    return r.int(HUNT_LAYERS.length);
+    return r.int(layers.length);
   }, [seed]);
   /** posición que una sonda ve como la primera no finita (un paso tarde, la primera capa con pesos) */
   const apparent = late ? Math.min(origin, 1) : origin;
-  const nL = HUNT_LAYERS.length;
+  const nL = layers.length;
   let lo = 0;
   let hi = nL - 1;
   for (const [k, bad] of Object.entries(probes)) {
@@ -105,13 +116,21 @@ export default function NanTracer() {
   const nb = firstBad(snap.next, fOrder);
   const pBad = snap.pval.filter((s) => s !== 'ok').length;
   const stageLabel = (s: number) => {
-    if (s === 0) return 'inicio';
+    if (s === 0) return english ? 'start' : 'inicio';
     if (s <= L) return `forward t · ${s}/${L}`;
     if (s <= 2 * L) return `backward t · ${s - L}/${L}`;
-    if (s === 2 * L + 1) return 'paso del optimizador';
+    if (s === 2 * L + 1) return english ? 'optimizer step' : 'paso del optimizador';
     return `forward t + 1 · ${s - 2 * L - 1}/${L}`;
   };
   const whyText = (() => {
+    if (english) {
+      const why = SCENARIOS_EN[scKey].why;
+      if (snap.phase === 'inicio') return 'Play the training step phase by phase. Each row is a tensor; each column a point in the step.';
+      if (snap.phase === 'forward') return fb >= 0 ? why.fwd : 'All forward tensors are finite so far.';
+      if (snap.phase === 'backward') return bb >= 0 ? why.bwd : 'Gradients computed so far are finite.';
+      if (snap.phase === 'paso') return why.step;
+      return why.next;
+    }
     if (snap.phase === 'inicio') return 'Reproduce el paso de entrenamiento fase a fase. Cada fila es un tensor; cada columna, un momento del paso.';
     if (snap.phase === 'forward') return fb >= 0 ? sc.why.fwd : 'Por ahora todos los tensores del forward son finitos.';
     if (snap.phase === 'backward') return bb >= 0 ? sc.why.bwd : 'Los gradientes calculados hasta aquí son finitos.';
@@ -127,14 +146,14 @@ export default function NanTracer() {
   const colX = (c: number) => labelW + c * cw;
   const cy = (i: number) => px(headH + i * rowH + rowH / 2);
   const dotX = (c: number) => px(colX(c) + (narrow ? 10 : 18));
-  const heads = narrow ? ['forward t', 'backward t', 'parámetro', 'forward t+1'] : ['forward, paso t', 'gradiente, paso t', 'parámetro', 'forward, paso t + 1'];
+  const heads = english ? (narrow ? ['forward t', 'backward t', 'parameter', 'forward t+1'] : ['forward, step t', 'gradient, step t', 'parameter', 'forward, step t + 1']) : (narrow ? ['forward t', 'backward t', 'parámetro', 'forward t+1'] : ['forward, paso t', 'gradiente, paso t', 'parámetro', 'forward, paso t + 1']);
 
   const cell = (c: number, i: number, st: St, active: boolean, text?: string) => (
     <g key={`${c}-${i}`}>
       {active && <circle cx={dotX(c)} cy={cy(i)} r={11} fill="none" stroke="var(--accent)" strokeWidth={2} />}
       <circle cx={dotX(c)} cy={cy(i)} r={st === 'pend' ? 4 : 6.5} fill={ST_COLOR[st]} stroke={st === 'pend' ? 'var(--viz-axis)' : 'none'} />
       <text x={px(dotX(c) + 15)} y={cy(i)} dominantBaseline="middle" fontSize={narrow ? 10.5 : 11.5} fill={st === 'pend' ? 'var(--ink-3)' : 'var(--ink-2)'} fontWeight={st === 'nan' || st === 'inf' ? 650 : 400}>
-        {text ?? ST_LABEL[st]}
+        {text ?? stLabel[st]}
       </text>
     </g>
   );
@@ -155,7 +174,7 @@ export default function NanTracer() {
 
   const phaseView = (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Estado de cada tensor del paso de entrenamiento" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={english ? 'State of each tensor in the training step' : 'Estado de cada tensor del paso de entrenamiento'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
         {heads.map((h, c) => (
           <text key={h} x={px(colX(c) + 2)} y={narrow ? 14 : 16} fontSize={narrow ? 10 : 11} fontWeight={650} fill="var(--ink-2)">
             {narrow ? (
@@ -187,7 +206,7 @@ export default function NanTracer() {
               </text>
               {!narrow && (
                 <text x={labelW - 14} y={cy(i)} dominantBaseline="middle" textAnchor="end" fontSize={10.5} fill="var(--ink-3)">
-                  {n.id === 'act' && sc.actShort ? 'where + √' : n.long.replace(/^la |^el /, '')}
+                  {n.id === 'act' && sc.actShort ? 'where + √' : graphName(i).replace(english ? /^the / : /^la |^el /, '')}
                 </text>
               )}
             </g>
@@ -215,9 +234,9 @@ export default function NanTracer() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'finito', color: ST_COLOR.ok, kind: 'dot' },
-            { label: 'contiene ±Inf', color: ST_COLOR.inf, kind: 'dot' },
-            { label: 'contiene NaN', color: ST_COLOR.nan, kind: 'dot' },
+            { label: english ? 'finite' : 'finito', color: ST_COLOR.ok, kind: 'dot' },
+            { label: english ? 'contains ±Inf' : 'contiene ±Inf', color: ST_COLOR.inf, kind: 'dot' },
+            { label: english ? 'contains NaN' : 'contiene NaN', color: ST_COLOR.nan, kind: 'dot' },
           ]}
         />
       </div>
@@ -255,12 +274,12 @@ export default function NanTracer() {
     };
   };
   const badge = (i: number) => {
-    if (!(i in probes)) return <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: '0.68rem' }}>sondear</span>;
+    if (!(i in probes)) return <span style={{ color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', fontSize: '0.68rem' }}>{english ? 'probe' : 'sondear'}</span>;
     const bad = probes[i];
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font-sans)', fontSize: '0.68rem', color: 'var(--ink-2)', fontWeight: 650 }}>
         <span style={{ width: 8, height: 8, borderRadius: 8, background: bad ? ST_COLOR.nan : ST_COLOR.ok }} />
-        {bad ? 'NaN' : 'finito'}
+        {bad ? 'NaN' : english ? 'finite' : 'finito'}
       </span>
     );
   };
@@ -268,14 +287,14 @@ export default function NanTracer() {
   const huntView = (
     <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.15rem' }}>
-        El paso {late ? 't + 1' : 't'} da una pérdida NaN. Pulsa una posición para volver a ejecutar hasta ese paso con una sonda isfinite en su salida.
+        {english ? `Step ${late ? 't + 1' : 't'} gives a NaN loss. Select a position to rerun to that step with an isfinite probe on its output.` : `El paso ${late ? 't + 1' : 't'} da una pérdida NaN. Pulsa una posición para volver a ejecutar hasta ese paso con una sonda isfinite en su salida.`}
       </div>
       {blocks.map((row, r) => (
         <div key={r} style={{ display: 'grid', gridTemplateColumns: r === 0 ? 'minmax(0, 1fr)' : `${narrow ? '1.6rem' : '3.2rem'} repeat(4, minmax(0, 1fr))`, gap: narrow ? 4 : 6, alignItems: 'center' }}>
-          {r > 0 && <span style={{ font: `600 ${narrow ? '0.68rem' : '0.75rem'} var(--font-sans)`, color: 'var(--ink-3)' }}>{narrow ? `b${r}` : `bloque ${r}`}</span>}
+          {r > 0 && <span style={{ font: `600 ${narrow ? '0.68rem' : '0.75rem'} var(--font-sans)`, color: 'var(--ink-3)' }}>{narrow ? `b${r}` : `${english ? 'block' : 'bloque'} ${r}`}</span>}
           {row.map((i) => (
-            <button key={i} type="button" style={cellStyle(i)} onClick={() => probe(i)} aria-label={`Sondear ${HUNT_LAYERS[i]}`} disabled={found}>
-              <span>{r === 0 ? 'entrada (datos del lote)' : HUNT_LAYERS[i].replace(/^b\d\./, '').replace(/suma(\d)/, 'suma $1')}</span>
+            <button key={i} type="button" style={cellStyle(i)} onClick={() => probe(i)} aria-label={`${english ? 'Probe' : 'Sondear'} ${layers[i]}`} disabled={found}>
+              <span>{r === 0 ? (english ? 'input (batch data)' : 'entrada (datos del lote)') : layers[i].replace(/^b\d\./, '').replace(/suma(\d)/, english ? 'sum $1' : 'suma $1')}</span>
               {badge(i)}
             </button>
           ))}
@@ -284,9 +303,9 @@ export default function NanTracer() {
       <div style={{ marginTop: '0.2rem' }}>
         <Legend
           items={[
-            { label: 'sonda: salida finita', color: ST_COLOR.ok, kind: 'dot' },
-            { label: 'sonda: salida con NaN', color: ST_COLOR.nan, kind: 'dot' },
-            { label: 'descartada por las sondas', color: 'var(--ink-3)', kind: 'area' },
+            { label: english ? 'probe: finite output' : 'sonda: salida finita', color: ST_COLOR.ok, kind: 'dot' },
+            { label: english ? 'probe: NaN output' : 'sonda: salida con NaN', color: ST_COLOR.nan, kind: 'dot' },
+            { label: english ? 'excluded by probes' : 'descartada por las sondas', color: 'var(--ink-3)', kind: 'area' },
           ]}
         />
       </div>
@@ -294,41 +313,47 @@ export default function NanTracer() {
   );
 
   const huntStatus = (() => {
+    if (english) {
+      if (!found) return { tone: 'info' as const, text: nProbes === 0 ? `${hi - lo + 1} candidates remain. The final block output is NaN, known because the loss is NaN.` : `${hi - lo + 1} candidates remain, from ${layers[lo]} to ${layers[hi]}. ${suggest && hi - lo + 1 > 2 ? `The most informative probe is the middle one: ${layers[mid]}.` : ''}` };
+      if (late && origin > 1) return { tone: 'warn' as const, text: `Probes point to ${layers[lo]}, but that is a false origin: at step $t + 1$ weights are already NaN and the first weighted layer fails for any input. The real origin was ${layers[origin]}. Probe the step where NaN first appeared.` };
+      if (nProbes === nL) return { tone: 'good' as const, text: `Origin: ${layers[lo]}. Hooks at every position require only one run: if reproducing the failure is expensive, probe everything at once.` };
+      return runs <= optimal ? { tone: 'good' as const, text: `Origin: ${layers[lo]}, with ${runs} probe${runs === 1 ? '' : 's'}. Bisection guarantees ${optimal} = ⌈log₂ ${nL}⌉ in the worst case.` } : { tone: 'warn' as const, text: `Origin: ${layers[lo]}, with ${runs} probes. Halving the candidate interval each time needs at most ${optimal}, regardless of origin.` };
+    }
     if (!found)
       return {
         tone: 'info' as const,
-        text: nProbes === 0 ? `Quedan ${hi - lo + 1} candidatas. La salida del último bloque es NaN: lo sabes porque la pérdida lo es.` : `Quedan ${hi - lo + 1} candidatas, de ${HUNT_LAYERS[lo]} a ${HUNT_LAYERS[hi]}. ${suggest && hi - lo + 1 > 2 ? `La sonda más informativa es la del medio: ${HUNT_LAYERS[mid]}.` : ''}`,
+        text: nProbes === 0 ? `Quedan ${hi - lo + 1} candidatas. La salida del último bloque es NaN: lo sabes porque la pérdida lo es.` : `Quedan ${hi - lo + 1} candidatas, de ${layers[lo]} a ${layers[hi]}. ${suggest && hi - lo + 1 > 2 ? `La sonda más informativa es la del medio: ${layers[mid]}.` : ''}`,
       };
     if (late && origin > 1)
-      return { tone: 'warn' as const, text: `Las sondas señalan ${HUNT_LAYERS[lo]}, pero es un falso origen: en el paso $t + 1$ los pesos ya son NaN y la primera capa con pesos falla con cualquier entrada. El origen real era ${HUNT_LAYERS[origin]}. Sondea el paso en el que apareció el NaN por primera vez.` };
+      return { tone: 'warn' as const, text: `Las sondas señalan ${layers[lo]}, pero es un falso origen: en el paso $t + 1$ los pesos ya son NaN y la primera capa con pesos falla con cualquier entrada. El origen real era ${layers[origin]}. Sondea el paso en el que apareció el NaN por primera vez.` };
     const n = runs;
-    if (nProbes === nL) return { tone: 'good' as const, text: `Origen: ${HUNT_LAYERS[lo]}. Con hooks en todas las posiciones basta una ejecución: si reproducir el fallo es lo caro, sondea todo a la vez.` };
+    if (nProbes === nL) return { tone: 'good' as const, text: `Origen: ${layers[lo]}. Con hooks en todas las posiciones basta una ejecución: si reproducir el fallo es lo caro, sondea todo a la vez.` };
     return n <= optimal
-      ? { tone: 'good' as const, text: `Origen: ${HUNT_LAYERS[lo]}, con ${n} ${n === 1 ? 'sonda' : 'sondas'}. La bisección garantiza ${optimal} = ⌈log₂ ${nL}⌉ en el peor caso.` }
-      : { tone: 'warn' as const, text: `Origen: ${HUNT_LAYERS[lo]}, con ${n} sondas. Partiendo siempre el intervalo de candidatas por la mitad bastan ${optimal}, sea cual sea el origen.` };
+      ? { tone: 'good' as const, text: `Origen: ${layers[lo]}, con ${n} ${n === 1 ? 'sonda' : 'sondas'}. La bisección garantiza ${optimal} = ⌈log₂ ${nL}⌉ en el peor caso.` }
+      : { tone: 'warn' as const, text: `Origen: ${layers[lo]}, con ${n} sondas. Partiendo siempre el intervalo de candidatas por la mitad bastan ${optimal}, sea cual sea el origen.` };
   })();
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint={mode === 'phase' ? 'Reproduce el paso fase a fase y cambia de fallo. Fíjate en qué columna aparece el primer rojo.' : 'Encuentra la primera posición no finita con el menor número de sondas. Prueba después a sondear un paso tarde.'}
+      hint={english ? (mode === 'phase' ? 'Play the step phase by phase and change the fault. Notice which column first turns red.' : 'Find the first nonfinite position with as few probes as possible. Then try probing one step late.') : (mode === 'phase' ? 'Reproduce el paso fase a fase y cambia de fallo. Fíjate en qué columna aparece el primer rojo.' : 'Encuentra la primera posición no finita con el menor número de sondas. Prueba después a sondear un paso tarde.')}
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={english ? 'Mode' : 'Modo'}
             value={mode}
             options={[
-              { value: 'phase', label: 'Fase a fase' },
-              { value: 'hunt', label: 'Caza con sondas' },
+              { value: 'phase', label: english ? 'Phase by phase' : 'Fase a fase' },
+              { value: 'hunt', label: english ? 'Probe hunt' : 'Caza con sondas' },
             ]}
             onChange={setMode}
           />
           {mode === 'phase' ? (
             <Select
-              label="Fallo escondido"
+              label={english ? 'Hidden fault' : 'Fallo escondido'}
               value={scKey}
-              options={(Object.keys(SCENARIOS) as ScenarioKey[]).map((k) => ({ value: k, label: SCENARIOS[k].label }))}
+              options={(Object.keys(SCENARIOS) as ScenarioKey[]).map((k) => ({ value: k, label: english ? SCENARIOS_EN[k].label : SCENARIOS[k].label }))}
               onChange={(k) => {
                 setScKey(k);
                 stepper.setPlaying(false);
@@ -339,14 +364,14 @@ export default function NanTracer() {
             <>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <Button variant="primary" onClick={() => newCase()}>
-                  Nuevo caso
+                  {english ? 'New case' : 'Nuevo caso'}
                 </Button>
                 <Button onClick={hookAll} disabled={found}>
-                  Hooks en todas (1 ejecución)
+                  {english ? 'Hooks everywhere (1 run)' : 'Hooks en todas (1 ejecución)'}
                 </Button>
               </div>
               <Toggle
-                label="Sondear en el paso $t + 1$ (un paso tarde)"
+                label={english ? 'Probe at step $t + 1$ (one step late)' : 'Sondear en el paso $t + 1$ (un paso tarde)'}
                 checked={late}
                 onChange={(v) => {
                   setLate(v);
@@ -355,7 +380,7 @@ export default function NanTracer() {
                 }}
                 color="var(--status-serious)"
               />
-              <Toggle label="Sugerir la sonda del medio" checked={suggest} onChange={setSuggest} />
+              <Toggle label={english ? 'Suggest the middle probe' : 'Sugerir la sonda del medio'} checked={suggest} onChange={setSuggest} />
             </>
           )}
         </>
@@ -363,21 +388,21 @@ export default function NanTracer() {
       readouts={
         mode === 'phase' ? (
           <>
-            <Readout label="Fase" value={stageLabel(stepper.step)} />
-            <Readout label="Primer no finito, forward $t$" value={fb >= 0 ? `${GRAPH[fb].long} (${ST_LABEL[snap.fwd[fb]]})` : snap.fwd.every((s) => s !== 'pend') ? 'ninguno' : '…'} emphasis={fb >= 0} />
-            <Readout label="Primer no finito, backward $t$" value={bb >= 0 ? `gradiente de ${GRAPH[bb].long} (${ST_LABEL[snap.bwd[bb]]})` : snap.bwd.every((s) => s !== 'pend') ? 'ninguno' : '…'} emphasis={bb >= 0} />
-            <Readout label="Parámetros en NaN tras el paso" value={snap.phase === 'paso' || snap.phase === 'siguiente' ? `${pBad} de ${PARAMS.length}` : '…'} />
-            <Readout label="Primer no finito, forward $t + 1$" value={nb >= 0 ? GRAPH[nb].long : '…'} emphasis={nb >= 0} />
+            <Readout label={english ? 'Phase' : 'Fase'} value={stageLabel(stepper.step)} />
+            <Readout label={english ? 'First nonfinite, forward $t$' : 'Primer no finito, forward $t$'} value={fb >= 0 ? `${graphName(fb)} (${stLabel[snap.fwd[fb]]})` : snap.fwd.every((s) => s !== 'pend') ? (english ? 'none' : 'ninguno') : '…'} emphasis={fb >= 0} />
+            <Readout label={english ? 'First nonfinite, backward $t$' : 'Primer no finito, backward $t$'} value={bb >= 0 ? `${english ? 'gradient of' : 'gradiente de'} ${graphName(bb)} (${stLabel[snap.bwd[bb]]})` : snap.bwd.every((s) => s !== 'pend') ? (english ? 'none' : 'ninguno') : '…'} emphasis={bb >= 0} />
+            <Readout label={english ? 'NaN parameters after step' : 'Parámetros en NaN tras el paso'} value={snap.phase === 'paso' || snap.phase === 'siguiente' ? `${pBad} ${english ? 'of' : 'de'} ${PARAMS.length}` : '…'} />
+            <Readout label={english ? 'First nonfinite, forward $t + 1$' : 'Primer no finito, forward $t + 1$'} value={nb >= 0 ? graphName(nb) : '…'} emphasis={nb >= 0} />
             <Callout tone={snap.phase === 'siguiente' ? 'warn' : 'info'}>
               <RichText text={whyText} />
             </Callout>
           </>
         ) : (
           <>
-            <Readout label="Ejecuciones hasta el fallo" value={String(runs)} emphasis />
-            <Readout label="Tiempo invertido (40 min cada una)" value={`${Math.floor((runs * RUN_MIN) / 60)} h ${(runs * RUN_MIN) % 60} min`} />
-            <Readout label="Candidatas restantes" value={found ? '1' : String(hi - lo + 1)} />
-            <Readout label="Peor caso con bisección" value={`⌈log₂ ${nL}⌉ = ${optimal} sondas`} />
+            <Readout label={english ? 'Runs to failure' : 'Ejecuciones hasta el fallo'} value={String(runs)} emphasis />
+            <Readout label={english ? 'Time spent (40 min each)' : 'Tiempo invertido (40 min cada una)'} value={`${Math.floor((runs * RUN_MIN) / 60)} h ${(runs * RUN_MIN) % 60} min`} />
+            <Readout label={english ? 'Remaining candidates' : 'Candidatas restantes'} value={found ? '1' : String(hi - lo + 1)} />
+            <Readout label={english ? 'Worst case with bisection' : 'Peor caso con bisección'} value={`⌈log₂ ${nL}⌉ = ${optimal} ${english ? 'probes' : 'sondas'}`} />
             <Callout tone={huntStatus.tone}>
               <RichText text={huntStatus.text} />
             </Callout>

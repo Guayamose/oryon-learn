@@ -1,0 +1,984 @@
+---
+lesson: m02-l04
+status: completa
+summary: "Review solving Ax = b with computation in mind: elimination is a product of elementary matrices, recorded as an LU factorization, and pivoting is essential. Derive reduced row echelon form to describe the general solution and explain why an inverse is not calculated to solve a system."
+objectives:
+  - Classify a linear system as having no, one or infinitely many solutions from reduced row echelon form.
+  - Express Gaussian elimination as a product of elementary matrices and obtain PA = LU.
+  - Implement LU with partial pivoting and solve systems by forward and backward substitution.
+  - Estimate factorization and solve costs and justify reusing the factorization for many right-hand sides.
+  - Explain with a concrete example why pivoting is needed even for a well-conditioned matrix.
+---
+
+import PlanesIntersection3D from '@/widgets/m02/l04/PlanesIntersection3D';
+import EliminationStepper from '@/widgets/m02/l04/EliminationStepper';
+import TinyPivot2x2 from '@/widgets/m02/l04/TinyPivot2x2';
+import FactorOnceSolveMany from '@/widgets/m02/l04/FactorOnceSolveMany';
+
+## Motivation: the system underneath everything
+
+Solving $\mat{A}\vb{x} = \vb{b}$ is by far the most frequently performed operation in scientific computing. Few serious algorithms put it in the foreground, but nearly all have it in their inner loop:
+
+- **Least squares.** Fitting a linear model leads to the <Ref to="m02.normal-equations">normal equations</Ref> $\mat{X}\T\mat{X}\,\vb{w} = \mat{X}\T\vb{y}$: one system $d \times d$ per fit.
+- **Newton's method.** Each iteration of <Ref to="m06.newton-method">Newton's method</Ref> solves $\hess f(\vb{x}_t)\,\Delta = -\grad f(\vb{x}_t)$, and in a nonlinear system of $n$ equations, $\mat{J}(\vb{x}_t)\,\Delta = -\vb{F}(\vb{x}_t)$. A linear system provides the step.
+- **Kalman filter.** Gain $\mat{K} = \mat{P}\mat{H}\T\mat{S}\inv$ of the <Ref to="m14.kalman-filter">Kalman filter</Ref> is calculated not by inverting $\mat{S}$ but by solving a system with it at every time step.
+- **Simulated physics.** An implicit Euler step for stiff system $\dot{\vb{x}} = \mat{J}\vb{x}$ is $(\mat{I} - h\mat{J})\,\vb{x}_{t+1} = \vb{x}_t$. If step $h$ and $\mat{J}$ do not change, it is **the same system** with different right-hand sides, thousands of times in succession.
+
+This lesson reviews the algorithm beneath `np.linalg.solve` with computation in mind. Three ideas structure what follows. Gaussian elimination is a product of elementary matrices, not just a blackboard procedure. Its record is a factorization, $\mat{P}\mat{A} = \mat{L}\mat{U}$, costing $\tfrac{2}{3}n^3$ operations once and solving each new system in $2n^2$. Pivoting is not optional: without it the algorithm can return nonsense on perfectly healthy matrices. We also see why $\mat{A}\inv$ is never calculated to solve a system, and how to describe infinitely many solutions.
+
+<MarginNote label="Fact">The TOP500 supercomputer ranking is based on the HPL (High-Performance LINPACK) benchmark, which measures how fast a machine solves a dense linear system using LU with partial pivoting: exactly this lesson's algorithm.</MarginNote>
+
+## Three possible outcomes
+
+<Definition title="System of linear equations">
+
+A <Concept id="m02.linear-system">system of linear equations</Concept> of $m$ equations with $n$ unknowns is
+
+$$
+a_{i1}x_1 + a_{i2}x_2 + \dots + a_{in}x_n = b_i, \qquad i = 1, \dots, m,
+$$
+
+that is, $\mat{A}\vb{x} = \vb{b}$ with $\mat{A} \in \R^{m\times n}$, $\vb{b} \in \R^m$ and $\vb{x} \in \R^n$. It is **homogeneous** if $\vb{b} = \vb{0}$ and **consistent** if it has at least one solution. Matrix $[\mat{A} \mid \vb{b}] \in \R^{m\times(n+1)}$ is the system's **augmented matrix**.
+
+</Definition>
+
+In the <Ref to="m02-l01">first lesson</Ref> you saw two readings of the system. By rows, each equation $\tilde{\vb{a}}_i\T\vb{x} = b_i$ is a hyperplane in $\R^n$ and solutions are their intersection. By columns, $\mat{A}\vb{x} = x_1\vb{a}_1 + \dots + x_n\vb{a}_n$, so solving means finding weights combining columns to reach $\vb{b}$: a solution exists if and only if $\vb{b}$ lies in the <Ref to="m02.span">span</Ref> of the columns. The column reading also gives the solution set's complete structure.
+
+<Theorem title="Structure of the solution set">
+
+Let $\mathcal{S} = \{\vb{x} \in \R^n : \mat{A}\vb{x} = \vb{b}\}$ and $\nullsp(\mat{A}) = \{\vb{z} : \mat{A}\vb{z} = \vb{0}\}$. If $\vb{x}_p$ is any solution, then
+
+$$
+\mathcal{S} = \vb{x}_p + \nullsp(\mat{A}) = \{\vb{x}_p + \vb{z} : \vb{z} \in \nullsp(\mat{A})\}.
+$$
+
+Consequently, a linear system has no solutions, exactly one, or infinitely many. Never exactly two.
+
+</Theorem>
+
+<Proof>
+
+If $\mat{A}\vb{x} = \vb{b}$, then $\mat{A}(\vb{x} - \vb{x}_p) = \vb{b} - \vb{b} = \vb{0}$, hence $\vb{x} - \vb{x}_p \in \nullsp(\mat{A})$. Conversely, $\mat{A}(\vb{x}_p + \vb{z}) = \vb{b} + \vb{0} = \vb{b}$. Set $\nullsp(\mat{A})$ is a subspace: either it is $\{\vb{0}\}$, giving a unique solution, or it contains some $\vb{z} \ne \vb{0}$, in which case all $\vb{x}_p + t\vb{z}$ with $t \in \R$ are distinct solutions.
+
+</Proof>
+
+The theorem separates two questions. **Existence** depends on $\vb{b}$: a solution exists exactly when $\vb{b}$ lies in the <Ref to="m02.column-space">column space</Ref> of $\mat{A}$. **Uniqueness** depends only on $\mat{A}$: the solution, if it exists, is unique exactly when $\nullsp(\mat{A}) = \{\vb{0}\}$, meaning columns are <Ref to="m02.linear-independence">linearly independent</Ref>. For square $\mat{A}$ both occur exactly when $\mat{A}$ is invertible, as in the <Ref to="m02.matrix-inverse">invertible matrix theorem</Ref>. If $\mat{A}$ is square and singular, the system never has a unique solution: depending on $\vb{b}$, it has none or infinitely many.
+
+In $\R^3$ with three equations, each equation is a plane and the cases are visible. If the three normals $\tilde{\vb{a}}_1, \tilde{\vb{a}}_2, \tilde{\vb{a}}_3$ are independent, the planes meet at a point. If coplanar but not all parallel, all three planes are parallel to one direction and two outcomes are possible: they share a line in that direction (a pencil of planes, infinitely many solutions), or have no common point, either intersecting pairwise in three parallel lines (a prism) or having two distinct parallel planes. If all three normals are parallel, so are the planes: if all coincide, solutions form an entire plane; otherwise none exist.
+
+<Figure title="Three planes and their solutions" interactive caption="Each equation of $\mat{A}\vb{x} = \vb{b}$ is a plane in $\R^3$, and solutions are points common to all three. Move $a_{33}$ toward $1$ with $b_3 = 1$: the intersection point moves away and disappears at $a_{33} = 1$. Repeat with $b_3 = 2$: the point stays fixed and becomes a whole line at $a_{33} = 1$. When normals are coplanar, “Look along the common direction” shows the prism as a triangle and the pencil as three concurrent lines. Below, the reduced row echelon form of $[\mat{A} \mid \vb{b}]$, built later, marks pivots (boxes), free variables (gray column) and the contradictory row $0 = 1$ (red).">
+  <PlanesIntersection3D client:visible locale="en" />
+</Figure>
+
+What you should have seen:
+
+- **While $a_{33} \ne 1$, exactly one solution exists regardless of $b_3$.** The matrix has $\det\mat{A} = 2(1 - a_{33}) \ne 0$: columns are independent, guaranteeing existence and uniqueness.
+- **At $a_{33} = 1$, the third row of $\mat{A}$ is the sum of the first two** and $\mat{A}$ is singular. The outcome depends only on $b_3$: if $b_3 = b_1 + b_2 = 2$, the third equation is redundant and a line of solutions remains; otherwise it is contradictory and none remain. Same $\mat{A}$, opposite outcomes.
+- **Near singularity, a solution exists but is fragile.** It satisfies $x_1 = x_2 = (b_3 - 2a_{33})/(2 - 2a_{33})$: with $b_3 = 1$ and $a_{33} = 0.9$ it already equals $-4$, and diverges as $a_{33} \to 1$. Small data changes move the solution greatly: this is ill-conditioning, measured by the <Ref to="m02.condition-number">condition number</Ref>.
+
+## Gaussian elimination as a matrix product
+
+Gauss's idea is to subtract multiples of one equation from the others, eliminating unknowns until reaching a triangular system solved bottom up. For a three-equation example:
+
+$$
+\begin{aligned}
+2x_1 + x_2 + x_3 &= 5 \\
+4x_1 - 6x_2 \phantom{{}+x_3} &= -2 \\
+-2x_1 + 7x_2 + 2x_3 &= 9
+\end{aligned}
+$$
+
+The first **pivot** is $a_{11} = 2$. Subtract row 1 multiplied by $\ell_{21} = 4/2 = 2$ from row 2, and row 1 multiplied by $\ell_{31} = -2/2 = -1$ from row 3:
+
+$$
+\begin{aligned}
+2x_1 + x_2 + x_3 &= 5 \\
+-8x_2 - 2x_3 &= -12 \\
+8x_2 + 3x_3 &= 14
+\end{aligned}
+$$
+
+The second pivot is $-8$. With $\ell_{32} = 8/(-8) = -1$, subtracting $\ell_{32}$ times row 2 from row 3 leaves $x_3 = 2$. The system is now upper triangular, $\mat{U}\vb{x} = \vb{c}$ with
+
+$$
+\mat{U} = \begin{bmatrix} 2 & 1 & 1 \\ 0 & -8 & -2 \\ 0 & 0 & 1 \end{bmatrix}, \qquad \vb{c} = \begin{bmatrix} 5 \\ -12 \\ 2 \end{bmatrix},
+$$
+
+and **back substitution** solves it bottom up: $x_3 = 2$, then $x_2 = (-12 + 2\cdot 2)/(-8) = 1$ and $x_1 = (5 - 1 - 2)/2 = 1$. The pivots are $2, -8, 1$ and their product, $-16$, is $\det\mat{A}$: row subtraction does not change the <Ref to="m02.determinant">determinant</Ref>, and a triangular determinant is the product of its diagonal.
+
+<Definition title="Gaussian elimination">
+
+Let $\mat{A} \in \R^{n\times n}$ and $\mat{A}^{(1)} = \mat{A}$. At step $k = 1, \dots, n - 1$, if **pivot** $a^{(k)}_{kk}$ is nonzero, for each row $i > k$ calculate **multiplier** $\ell_{ik} = a^{(k)}_{ik}/a^{(k)}_{kk}$ and perform $R_i \leftarrow R_i - \ell_{ik}R_k$, zeroing entry $(i, k)$. The result, $\mat{U} = \mat{A}^{(n)}$, is upper triangular with pivots on its diagonal. This procedure is <Concept id="m02.gaussian-elimination">Gaussian elimination</Concept>.
+
+</Definition>
+
+<MarginNote label="History">The method appears in chapter 8, “Fangcheng,” of *The Nine Chapters on the Mathematical Art*, a Chinese text compiled about two thousand years ago, where systems are solved by operating on columns of a counting board.</MarginNote>
+
+### Elementary matrices
+
+Each row operation is literally left multiplication by a matrix. This observation turns the algorithm into algebra, from which everything else follows.
+
+<Definition title="Elementary matrix">
+
+An <Concept id="m02.elementary-matrix">elementary matrix</Concept> is obtained by applying one row operation to identity $\mat{I}_n$. There are three types:
+
+- **Replacement:** $\mat{E}_{ik}(\ell) = \mat{I} - \ell\,\vb{e}_i\vb{e}_k\T$ with $i \ne k$, subtracting from row $i$ row $k$ multiplied by $\ell$.
+- **Swap:** $\mat{P}_{ik}$, identity with rows $i$ and $k$ exchanged.
+- **Scaling:** $\mat{D}_i(c) = \mat{I} + (c - 1)\,\vb{e}_i\vb{e}_i\T$ with $c \ne 0$, multiplying row $i$ by $c$.
+
+</Definition>
+
+<Theorem label="Proposition" title="Elementary matrices perform and undo row operations">
+
+For any $\mat{A}$ with $n$ rows, $\mat{E}\mat{A}$ is $\mat{A}$ with the row operation of $\mat{E}$ applied. Every elementary matrix is also invertible with an elementary inverse of the same type: $\mat{E}_{ik}(\ell)\inv = \mat{E}_{ik}(-\ell)$, $\mat{P}_{ik}\inv = \mat{P}_{ik}$ and $\mat{D}_i(c)\inv = \mat{D}_i(1/c)$.
+
+</Theorem>
+
+<Proof>
+
+For replacement, $\mat{E}_{ik}(\ell)\,\mat{A} = \mat{A} - \ell\,\vb{e}_i(\vb{e}_k\T\mat{A})$. Factor $\vb{e}_k\T\mat{A}$ is row $k$ of $\mat{A}$, and $\vb{e}_i$ places it in row $i$: only row $i$ changes, with $\ell$ times row $k$ subtracted. For the inverse,
+
+$$
+(\mat{I} - \ell\,\vb{e}_i\vb{e}_k\T)(\mat{I} + \ell\,\vb{e}_i\vb{e}_k\T) = \mat{I} - \ell^2\,\vb{e}_i(\vb{e}_k\T\vb{e}_i)\vb{e}_k\T = \mat{I},
+$$
+
+because $\vb{e}_k\T\vb{e}_i = 0$ when $i \ne k$. The other two types are immediate: swapping the same rows twice leaves everything unchanged, and scaling by $c$ is undone by scaling by $1/c$.
+
+</Proof>
+
+Two consequences. First, because each $\mat{E}$ is invertible, $\mat{A}\vb{x} = \vb{b}$ and $\mat{E}\mat{A}\vb{x} = \mat{E}\vb{b}$ have exactly the same solutions, justifying the method. Second, multiplication on the **right** operates on **columns**. Since $\mat{A}\,\mat{E}_{ik}(\ell) = \mat{A} - \ell\,(\mat{A}\vb{e}_i)\vb{e}_k\T$, the product subtracts from column $k$ column $i$ multiplied by $\ell$ (the roles of $i$ and $k$ reverse), and $\mat{A}\mat{P}_{ik}$ swaps columns $i$ and $k$; you will use this with complete pivoting.
+
+In the example, the entire elimination is $\mat{E}_{32}\mat{E}_{31}\mat{E}_{21}\mat{A} = \mat{U}$, with
+
+$$
+\mat{E}_{21} = \begin{bmatrix} 1 & 0 & 0 \\ -2 & 1 & 0 \\ 0 & 0 & 1 \end{bmatrix}, \quad \mat{E}_{31} = \begin{bmatrix} 1 & 0 & 0 \\ 0 & 1 & 0 \\ 1 & 0 & 1 \end{bmatrix}, \quad \mat{E}_{32} = \begin{bmatrix} 1 & 0 & 0 \\ 0 & 1 & 0 \\ 0 & 1 & 1 \end{bmatrix}.
+$$
+
+Their product, $\mat{M} = \mat{E}_{32}\mat{E}_{31}\mat{E}_{21}$, is lower triangular with ones on the diagonal, but is not very revealing:
+
+$$
+\mat{M} = \begin{bmatrix} 1 & 0 & 0 \\ -2 & 1 & 0 \\ -1 & 1 & 1 \end{bmatrix}.
+$$
+
+Entry $(3, 1)$ equals $-1$, not $-\ell_{31} = 1$: in composition, the operation from row 2 to row 3 carries along part of the operation from row 1 to row 2. Remember this; in the LU section you will see that the inverse of $\mat{M}$ has no such problem.
+
+## Reduced row echelon form and the general solution
+
+If the matrix is singular or rectangular, a step may have no available pivot in the column: all its entries from the current row down are zero. Elimination does not stop; it moves to the next column without advancing the row, yielding a staircase.
+
+<Definition title="Row echelon and reduced row echelon forms">
+
+A matrix is in **row echelon form** if zero rows are at the bottom and the first nonzero entry in each row, its **pivot**, is strictly to the right of the preceding row's pivot. It is in <Concept id="m02.reduced-row-echelon-form">reduced row echelon form</Concept>, $\operatorname{rref}(\mat{A})$, if each pivot is also $1$ and the only nonzero entry in its column. Columns with pivots are **pivot columns**; variables associated with other columns are **free variables**.
+
+</Definition>
+
+From echelon form, reach reduced form by dividing each row by its pivot and eliminating **above** pivots too. Doing everything at once, above and below, is Gauss–Jordan elimination. Echelon form is not unique (it depends on chosen operations), but reduced form is; this uniqueness lets us speak of “the” free variables of a system.
+
+<Theorem title="Uniqueness of reduced row echelon form">
+
+Every matrix $\mat{A}$ can be transformed by row operations into reduced row echelon form, which is unique: it does not depend on the operations used.
+
+</Theorem>
+
+<Proof>
+
+Existence follows from the algorithm. For uniqueness, if $\mat{R} = \mat{E}\mat{A}$ with invertible $\mat{E}$, then $\mat{A}\vb{x} = \vb{0} \iff \mat{R}\vb{x} = \vb{0}$: columns of $\mat{A}$ and $\mat{R}$ satisfy exactly the same linear dependence relations. In reduced echelon form those relations are directly readable. Column $j$ of $\mat{R}$ is a pivot column if and only if it is not a combination of earlier columns (it has $1$ in a row where all earlier columns have $0$); then it is standard vector $\vb{e}_t$, with $t$ the number of pivot columns up to it. If it is not a pivot column, its entries are precisely the coefficients expressing it as a combination of preceding pivot columns, which are standard vectors. Thus pivot locations and other entries are determined by dependence relations among columns of $\mat{A}$, independent of the path. Two reduced echelon forms of $\mat{A}$ agree column by column.
+
+</Proof>
+
+The augmented matrix's reduced form reveals the entire system. If $[\mat{R} \mid \vb{d}] = \operatorname{rref}([\mat{A} \mid \vb{b}])$, each nonzero row says “pivot variable $+$ combination of free variables $=$ number.”
+
+<Theorem title="Reading the solution from reduced row echelon form">
+
+Let $[\mat{R} \mid \vb{d}] = \operatorname{rref}([\mat{A} \mid \vb{b}])$, with $\mat{A} \in \R^{m\times n}$ and $r$ pivots in $\mat{R}$.
+
+1. The system is consistent if and only if the last column is not a pivot column, meaning no row $[\,0\ \cdots\ 0 \mid 1\,]$ appears.
+2. If consistent, the **particular solution** $\vb{x}_p$ obtained by setting free variables to $0$, together with **special solutions** $\vb{s}_1, \dots, \vb{s}_{n-r}$ (one per free variable: that variable is $1$, other free variables $0$, and the constant term $0$), describes all solutions: $\mathcal{S} = \{\vb{x}_p + t_1\vb{s}_1 + \dots + t_{n-r}\vb{s}_{n-r}\}$.
+3. The special solutions form a <Ref to="m02.basis">basis</Ref> of $\nullsp(\mat{A})$, so $\dim\nullsp(\mat{A}) = n - r$, the number of free variables. In particular, the solution is unique if and only if the system is consistent and $r = n$.
+
+</Theorem>
+
+<Proof>
+
+Row operations preserve the solution set, so study $\mat{R}\vb{x} = \vb{d}$. A row $[\,0 \cdots 0 \mid 1\,]$ is equation $0 = 1$: inconsistent. Without one, each nonzero row solves its pivot variable in terms of free variables, and zero rows say $0 = 0$. Free variables can take any value and pivots are determined: exactly $\vb{x}_p + \sum_j t_j\vb{s}_j$, where $t_j$ is the value of the $j$-th free variable, because pivot dependence on free variables is linear. The $\vb{s}_j$ are independent: at the coordinate of free variable $j$, only $\vb{s}_j$ has $1$ and the others have $0$, so $\sum_j t_j\vb{s}_j = \vb{0}$ forces $t_j = 0$. They span $\nullsp(\mat{A})$: applying the above to the homogeneous system ($\vb{d} = \vb{0}$, $\vb{x}_p = \vb{0}$), every $\vb{z} \in \nullsp(\mat{A})$ is $\sum_j z_{f_j}\vb{s}_j$, where $f_j$ is the position of free variable $j$.
+
+</Proof>
+
+<Example title="A system with two free variables">
+
+For
+
+$$
+\mat{A} = \begin{bmatrix} 1 & 2 & 1 & 1 \\ 2 & 4 & 0 & 6 \\ 1 & 2 & 2 & -1 \end{bmatrix}, \qquad \vb{b} = \begin{bmatrix} 4 \\ 2 \\ 7 \end{bmatrix},
+$$
+
+Gauss–Jordan elimination on the augmented matrix gives
+
+$$
+\operatorname{rref}([\mat{A} \mid \vb{b}]) = \left[\begin{array}{cccc|c} 1 & 2 & 0 & 3 & 1 \\ 0 & 0 & 1 & -2 & 3 \\ 0 & 0 & 0 & 0 & 0 \end{array}\right].
+$$
+
+Pivots are in columns 1 and 3, so $r = 2$ and free variables are $x_2$ and $x_4$. The equations say $x_1 = 1 - 2x_2 - 3x_4$ and $x_3 = 3 + 2x_4$, that is,
+
+$$
+\vb{x} = \underbrace{\begin{bmatrix} 1 \\ 0 \\ 3 \\ 0 \end{bmatrix}}_{\vb{x}_p} + x_2\underbrace{\begin{bmatrix} -2 \\ 1 \\ 0 \\ 0 \end{bmatrix}}_{\vb{s}_1} + x_4\underbrace{\begin{bmatrix} -3 \\ 0 \\ 2 \\ 1 \end{bmatrix}}_{\vb{s}_2}.
+$$
+
+The solution set is a two-dimensional affine plane within $\R^4$. The zero row reflects that the third row of $\mat{A}$ is $2\tilde{\vb{a}}_1 - \tfrac{1}{2}\tilde{\vb{a}}_2$; the system is consistent because $\vb{b}$ satisfies the same relation, $7 = 2\cdot 4 - \tfrac{1}{2}\cdot 2$. With $b_3 = 8$ the last row would be $[\,0\ 0\ 0\ 0 \mid 1\,]$ and no solution would exist.
+
+</Example>
+
+The number of pivots $r$ is the <Ref to="m02.rank">rank</Ref> of $\mat{A}$, studied in depth next lesson. With it, every case for system $m \times n$ fits in a table:
+
+| Pivots | Shape of $\mat{A}$ | Solutions |
+|---|---|---|
+| $r = m = n$ | square and invertible | exactly one, for every $\vb{b}$ |
+| $r = n < m$ | tall, independent columns | none or one, depending on $\vb{b}$ |
+| $r = m < n$ | wide, independent rows | infinitely many, for every $\vb{b}$ ($n - r$ free variables) |
+| $r < \min(m, n)$ | rank-deficient | none or infinitely many, depending on $\vb{b}$ |
+
+Return to the planes figure: in the pencil preset, reduced form has two pivots and one gray column, that of $x_3$, and the solution line is $\vb{x}_p + t\,\vb{s}$ with $\vb{s} = (-\tfrac12, -\tfrac12, 1)$; in the prism, the third pivot is in the column of $\vb{b}$.
+
+<Note>
+
+Reduced row echelon form is a conceptual tool: it canonically describes the solution set and works perfectly in exact arithmetic. In floating point it is fragile because every “this entry is zero” decision involves rounding error; the lab checks this. LU solves square systems, and the <Ref to="m02.svd">SVD</Ref> determines numerical ranks.
+
+</Note>
+
+## LU: elimination stores its multipliers
+
+Suppose elimination needs no swaps. Then $\mat{M}\mat{A} = \mat{U}$ with $\mat{M}$ the product of elementary replacement matrices, and $\mat{A} = \mat{M}\inv\mat{U}$. Crucially, $\mat{M}\inv$, unlike $\mat{M}$, can be written without calculation.
+
+<Theorem title="L stores multipliers in place">
+
+For each step $k$, let $\boldsymbol{\ell}_k = (0, \dots, 0, \ell_{k+1,k}, \dots, \ell_{nk})\T$ be the vector of multipliers in column $k$, with zeros in its first $k$ positions. Replacements at step $k$ are grouped in the **Gauss transformation** $\mat{L}_k = \mat{I} - \boldsymbol{\ell}_k\vb{e}_k\T$, and
+
+$$
+\mat{L} = (\mat{L}_{n-1}\cdots\mat{L}_2\mat{L}_1)\inv = \mat{L}_1\inv\mat{L}_2\inv\cdots\mat{L}_{n-1}\inv = \mat{I} + \sum_{k=1}^{n-1}\boldsymbol{\ell}_k\vb{e}_k\T,
+$$
+
+that is, $\mat{L}$ is lower triangular with diagonal ones and $L_{ik} = \ell_{ik}$ for $i > k$.
+
+</Theorem>
+
+<Proof>
+
+Within one step, $\mat{E}_{nk}\cdots\mat{E}_{k+1,k} = \mat{I} - \boldsymbol{\ell}_k\vb{e}_k\T$ because cross products contain $\vb{e}_k\T\vb{e}_i = 0$ with $i > k$. Its inverse is $\mat{I} + \boldsymbol{\ell}_k\vb{e}_k\T$: multiplication produces $\boldsymbol{\ell}_k(\vb{e}_k\T\boldsymbol{\ell}_k)\vb{e}_k\T$, and $\vb{e}_k\T\boldsymbol{\ell}_k$ is component $k$ of $\boldsymbol{\ell}_k$, which is zero. In the product of inverses in order $\mat{L}_1\inv\mat{L}_2\inv\cdots$, each cross term has form $\boldsymbol{\ell}_j(\vb{e}_j\T\boldsymbol{\ell}_k)\vb{e}_k\T$ with $j < k$, and $\vb{e}_j\T\boldsymbol{\ell}_k = 0$ because $\boldsymbol{\ell}_k$ is zero in its first $k$ positions. Only $\mat{I}$ and terms $\boldsymbol{\ell}_k\vb{e}_k\T$ survive, each in its own column.
+
+</Proof>
+
+In reverse order, that of $\mat{M} = \mat{L}_2\mat{L}_1$, the cross term is $\boldsymbol{\ell}_2(\vb{e}_2\T\boldsymbol{\ell}_1)\vb{e}_1\T$ and $\vb{e}_2\T\boldsymbol{\ell}_1 = \ell_{21}$ is not zero: this mixed entries of $\mat{M}$ in the example, where $M_{31} = -\ell_{31} + \ell_{32}\ell_{21} = 1 - 2 = -1$.
+
+<Definition title="LU factorization">
+
+An <Concept id="m02.lu-decomposition">LU factorization</Concept> of $\mat{A} \in \R^{n\times n}$ is an expression $\mat{A} = \mat{L}\mat{U}$ with $\mat{L}$ lower triangular with diagonal ones (unit lower triangular) and $\mat{U}$ upper triangular. With row pivoting, it is $\mat{P}\mat{A} = \mat{L}\mat{U}$ with $\mat{P}$ a permutation matrix.
+
+</Definition>
+
+In the three-equation example,
+
+$$
+\underbrace{\begin{bmatrix} 2 & 1 & 1 \\ 4 & -6 & 0 \\ -2 & 7 & 2 \end{bmatrix}}_{\mat{A}} = \underbrace{\begin{bmatrix} 1 & 0 & 0 \\ 2 & 1 & 0 \\ -1 & -1 & 1 \end{bmatrix}}_{\mat{L}} \underbrace{\begin{bmatrix} 2 & 1 & 1 \\ 0 & -8 & -2 \\ 0 & 0 & 1 \end{bmatrix}}_{\mat{U}},
+$$
+
+with multipliers $\ell_{21} = 2$, $\ell_{31} = -1$ and $\ell_{32} = -1$ exactly where calculated. In code, $\mat{L}$ and $\mat{U}$ do not even need separate memory: each multiplier is stored in the position it just zeroed, and the resulting matrix contains $\mat{U}$ in the upper triangle and the strict part of $\mat{L}$ below. This is LAPACK's return format.
+
+There is a second, more structural reading. By the column-by-row rule of <Ref to="m02.matrix-multiplication">matrix multiplication</Ref>, $\mat{A} = \mat{L}\mat{U} = \sum_k \vb{l}_k\vb{u}_k\T$, where $\vb{l}_k$ is column $k$ of $\mat{L}$ and $\vb{u}_k\T$ is row $k$ of $\mat{U}$: a sum of rank-one matrices. Each elimination step subtracts one. After the first, the remaining lower-right block is $\mat{A}_{22} - \vb{a}_{21}\vb{a}_{12}\T/a_{11}$, the <Ref to="m02.schur-complement">Schur complement</Ref> of $a_{11}$, and the algorithm continues recursively on it. [Strang and Moler (2022)](https://math.mit.edu/~gs/linearalgebra/ila6/lucr.pdf) develop this view of elimination as successive extraction of rank-one matrices.
+
+<Theorem title="Existence and uniqueness of LU without pivoting">
+
+Let $\mat{A} \in \R^{n\times n}$ be invertible and $\mat{A}_{[k]}$ its leading principal submatrix $k \times k$ (the first $k$ rows and columns). $\mat{A}$ admits a factorization $\mat{A} = \mat{L}\mat{U}$ without swaps if and only if $\det\mat{A}_{[k]} \ne 0$ for $k = 1, \dots, n$. It is then unique, with pivots $u_{kk} = \det\mat{A}_{[k]}/\det\mat{A}_{[k-1]}$ and $\det\mat{A}_{[0]} = 1$.
+
+</Theorem>
+
+<Proof>
+
+Since $\mat{L}$ is lower triangular and $\mat{U}$ upper triangular, the upper-left $k \times k$ block of $\mat{L}\mat{U}$ depends only on blocks $k \times k$ of $\mat{L}$ and $\mat{U}$: $\mat{A}_{[k]} = \mat{L}_{[k]}\mat{U}_{[k]}$, hence $\det\mat{A}_{[k]} = u_{11}\cdots u_{kk}$. If the factorization exists, $\det\mat{A} = u_{11}\cdots u_{nn} \ne 0$, all pivots are nonzero and each $\det\mat{A}_{[k]} \ne 0$. Conversely, suppose the first $k - 1$ pivots are nonzero. Restricted to $\mat{A}_{[k]}$, these steps only subtract multiples of previous rows, preserving determinant: $\det\mat{A}_{[k]} = u_{11}\cdots u_{k-1,k-1}\,a^{(k)}_{kk}$. If $\det\mat{A}_{[k]} \ne 0$, pivot $k$ is nonzero too, and induction takes the algorithm to the end. For uniqueness, if $\mat{L}\mat{U} = \mat{L}'\mat{U}'$, then $\mat{L}'^{-1}\mat{L} = \mat{U}'\mat{U}\inv$. The left side is unit lower triangular (proved in the next exercise) and the right upper triangular (the transposed argument applies to invertible upper-triangular matrices). A matrix that is both is diagonal, and its diagonal is that of the left side: identity.
+
+</Proof>
+
+<ProofExercise id="unitriangulares" title="Unit lower-triangular matrices form a group" difficulty={2} statement="If $\mat{S}, \mat{T} \in \R^{n\times n}$ are lower triangular with diagonal ones, so is $\mat{S}\mat{T}$; moreover $\mat{S}$ is invertible and $\mat{S}\inv$ is lower triangular with diagonal ones." setup="A matrix $\mat{T}$ is lower triangular if $t_{ij} = 0$ whenever $i < j$." steps={[
+  { prompt: String.raw`Write entry $(i, j)$ of the product, $\sum_k s_{ik}t_{kj}$. Which terms can be nonzero?`, options: [String.raw`Only $j \le k \le i$: $s_{ik} = 0$ if $k > i$ and $t_{kj} = 0$ if $k < j$.`, String.raw`Only $k = i = j$.`, String.raw`Those with $k \le \min(i, j)$.`], answer: 0, optionNotes: ["Correct: each factor bounds $k$.", String.raw`That occurs only on the diagonal. Outside it all $k$ between $j$ and $i$ survive.`, String.raw`The condition on $\mat{T}$ goes the other way: $t_{kj} \ne 0$ requires $k \ge j$, not $k \le j$.`] },
+  { prompt: String.raw`What happens if $i < j$?`, options: [String.raw`The sum is $s_{ij}$.`, String.raw`No $k$ satisfies $j \le k \le i$: the sum is empty and equals $0$, so $\mat{S}\mat{T}$ is lower triangular.`, String.raw`$\mat{S}$ and $\mat{T}$ must commute.`], answer: 1, optionNotes: [String.raw`$s_{ij} = 0$ when $i < j$, but the argument is different: no terms remain.`, "Correct.", "Commutativity is not used: this is an index argument."] },
+  { prompt: String.raw`What about the diagonal, $i = j$?`, options: [String.raw`It depends on entries below the diagonal.`, String.raw`It equals $2$, the sum of the diagonals.`, String.raw`Only $k = i$ remains: $s_{ii}t_{ii} = 1 \cdot 1 = 1$.`], answer: 2, optionNotes: [String.raw`With $j = i$, condition $j \le k \le i$ leaves one term.`, "Matrix multiplication does not add diagonals.", "Correct: the product is unit lower triangular."] },
+  { prompt: String.raw`For the inverse, which system defines column $j$ of $\mat{S}\inv$?`, options: [String.raw`$\vb{x} = \mat{S}\vb{e}_j$, column $j$ of $\mat{S}$.`, String.raw`$\mat{S}\vb{x} = \vb{e}_j$, uniquely solvable by forward substitution since diagonal entries are $1 \ne 0$.`, String.raw`$\mat{S}\T\vb{x} = \vb{e}_j$.`], answer: 1, optionNotes: [String.raw`That is $\mat{S}$, not its inverse.`, "Correct: existence and uniqueness of the inverse follow from substitution.", String.raw`That system gives row $j$ of $\mat{S}\inv$ (column $j$ of $(\mat{S}\inv)\T$), and $\mat{S}\T$ is upper triangular.`] },
+  { prompt: String.raw`Solve $\mat{S}\vb{x} = \vb{e}_j$ forward. What are components $1, \dots, j$?`, options: [String.raw`$x_1 = \dots = x_{j-1} = 0$, because the first $j - 1$ equations are homogeneous and triangular, and equation $j$ gives $x_j = 1 - \sum_{k<j}s_{jk}x_k = 1$.`, String.raw`All equal $1$.`, String.raw`This cannot be determined without entries of $\mat{S}$.`], answer: 0, optionNotes: [String.raw`Correct: column $j$ of $\mat{S}\inv$ has zeros above the diagonal and a $1$ on it.`, String.raw`Only $x_j = 1$; earlier entries are zero.`, "It can: zeros and one do not depend on entries below the diagonal."] },
+  { prompt: String.raw`Why does this show factor $\mat{L}$ in $\mat{A} = \mat{L}\mat{U}$ is unit lower triangular?`, options: [String.raw`Because $\mat{L} = \mat{L}_{n-1}\cdots\mat{L}_1$.`, String.raw`Because every invertible matrix is unit lower triangular.`, String.raw`Because $\mat{L} = \mat{L}_1\inv\cdots\mat{L}_{n-1}\inv$ is a product of inverses of Gauss transformations, which are unit lower triangular.`], answer: 2, optionNotes: [String.raw`That product is $\mat{M} = \mat{L}\inv$, the elimination matrix.`, "False: identity with swapped rows is invertible and not triangular.", "Correct: by the proof, each inverse and their product have that form."] }
+]} conclusion="Unit lower-triangular matrices are closed under multiplication and inversion: they form a group. Therefore $\mat{L}$ and $\mat{L}\inv$ have the same form, and in the uniqueness proof $\mat{L}'^{-1}\mat{L}$ is unit lower triangular." />
+
+The next figure shows all of this in a system $4 \times 4$, using the Trefethen–Bau matrix.
+
+<Figure title="Elimination step by step with its elementary matrix" interactive caption="Each frame is an elementary operation. Left: matrix $\mat{E}$ or $\mat{P}$ performing it; center: the augmented matrix after application; right: $\mat{L}$ with stored multipliers and accumulated permutation $\mat{P}$. Step through and check each multiplier appears with a minus in $\mat{E}_{ik}$ and a plus in the same position in $\mat{L}$. The “invariant” readout measures $\mat{P}\mat{A} - \mat{L}\mat{A}^{(s)}$: it is zero at every step in exact arithmetic. Then try “Zero pivot at step 2” and “Tiny pivot,” with and without pivoting.">
+  <EliminationStepper client:visible locale="en" />
+</Figure>
+
+### Solve with LU: two triangular substitutions
+
+With $\mat{A} = \mat{L}\mat{U}$, system $\mat{A}\vb{x} = \vb{b}$ splits into two triangular systems: $\mat{L}\vb{y} = \vb{b}$ and $\mat{U}\vb{x} = \vb{y}$. Both are solved by substitution, the first top down (forward substitution), the second bottom up (see <Ref to="m09.triangular-solve">forward and backward substitution</Ref>):
+
+$$
+\begin{aligned}
+y_i &= b_i - \sum_{j<i}\ell_{ij}\,y_j, & i &= 1, \dots, n, \\
+x_i &= \frac{1}{u_{ii}}\Big(y_i - \sum_{j>i}u_{ij}\,x_j\Big), & i &= n, \dots, 1.
+\end{aligned}
+$$
+
+When eliminating on augmented matrix $[\mat{A} \mid \vb{b}]$, column $\vb{b}$ undergoes the same operations as $\mat{L}\inv$, and ends up containing $\vb{y}$: hand elimination performs factorization and forward substitution together. The advantage of separating phases appears with more than one right-hand side; to see it, count.
+
+### How much it costs
+
+Measure cost in **flops**: floating-point additions, subtractions, multiplications or divisions (see <Ref to="m09.flop-count">flop counting</Ref>). At step $k$ there are $n - k$ rows below the pivot, and each requires a multiplier (one division) and updating $n - k$ active entries (one multiplication and subtraction per entry). Try predicting each step:
+
+<Derivation steps={[
+  { tex: String.raw`\text{step } k: \quad (n - k)\,\big(2(n - k) + 1\big) \text{ flops}`, note: String.raw`$n - k$ rows, each with one division and $n - k$ multiplication–subtraction pairs.` },
+  { tex: String.raw`\sum_{k=1}^{n-1}(n-k)\big(2(n-k)+1\big) = \sum_{j=1}^{n-1}\big(2j^2 + j\big)`, note: String.raw`Change index $j = n - k$.` },
+  { tex: String.raw`= \frac{(n-1)n(2n-1)}{3} + \frac{n(n-1)}{2}`, note: String.raw`$\sum_{j=1}^{m} j^2 = m(m+1)(2m+1)/6$ and $\sum_{j=1}^{m} j = m(m+1)/2$ with $m = n - 1$.` },
+  { tex: String.raw`= \frac{2}{3}n^3 - \frac{1}{2}n^2 - \frac{1}{6}n`, note: String.raw`Expand. The cubic term dominates: for $n = 1000$, the other two total less than $0.1\,\%$.` },
+  { tex: String.raw`\text{substitutions: } \underbrace{n^2 - n}_{\mat{L}\vb{y} = \vb{b}} + \underbrace{n^2}_{\mat{U}\vb{x} = \vb{y}} \approx 2n^2`, note: String.raw`Row $i$ of forward substitution costs $2(i-1)$ flops; backward substitution costs $2(n - i) + 1$.` }
+]} />
+
+In <Ref to="m08.asymptotic-notation">asymptotic notation</Ref>, factorization is $\Theta(n^3)$ and solving with the factorization is $\Theta(n^2)$. A reference table of dominant terms:
+
+| Operation | Flops |
+|---|---|
+| LU factorization | $\tfrac{2}{3}n^3$ |
+| Two triangular substitutions | $2n^2$ |
+| Cholesky (if $\mat{A}$ is symmetric positive definite) | $\tfrac{1}{3}n^3$ |
+| Gauss–Jordan for one system | $n^3$ |
+| Explicit inverse $\mat{A}\inv$ | $2n^3$ |
+| Product $\mat{A}\inv\vb{b}$, with the inverse already calculated | $2n^2$ |
+| Product of two matrices $n \times n$ | $2n^3$ |
+
+The practical consequence is in the ratio: once factorized, each new right-hand side costs $2n^2$ versus $\tfrac{2}{3}n^3$ for factorization, roughly $n/3$ times less. With $n = 3000$, solving a new system is a thousand times cheaper than the first. Libraries therefore separate `lu_factor` from `lu_solve`, and an implicit simulation step with constant matrix or Newton's method with frozen Jacobian factors once and reuses it.
+
+<Note>
+
+Cost $\tfrac{2}{3}n^3$ does not say how long execution takes. LAPACK organizes elimination in blocks so nearly all flops are matrix products (level-3 BLAS operations), reusing cached data many times and approaching processor peak (see <Ref to="m09.blas-lapack-stack">BLAS, LAPACK and the SciPy stack</Ref>). In theory factorization is no harder than multiplication: LU and inversion reduce to matrix products, inheriting the <Ref to="m08.matrix-multiplication-exponent">exponent ω</Ref> of fast multiplication.
+
+</Note>
+
+## Partial pivoting: PA = LU
+
+So far the only obstacle seemed an **exactly** zero pivot, solved by swapping rows. In floating point that is insufficient. The canonical Trefethen–Bau example has $\eps = 10^{-20}$:
+
+$$
+\mat{A} = \begin{bmatrix} \eps & 1 \\ 1 & 1 \end{bmatrix}, \qquad \vb{b} = \begin{bmatrix} 1 \\ 2 \end{bmatrix}, \qquad \vb{x} = \begin{bmatrix} 1/(1 - \eps) \\ (1 - 2\eps)/(1 - \eps) \end{bmatrix} \approx \begin{bmatrix} 1 \\ 1 \end{bmatrix}.
+$$
+
+The matrix is as harmless as it looks: $\kappa_2(\mat{A}) \approx 2.62$, and the two lines meet at an angle of about $45°$. In exact arithmetic elimination gives $\ell_{21} = 10^{20}$ and $u_{22} = 1 - 10^{20}$. In double precision, with unit roundoff $u = 2^{-53} \approx 1.1 \times 10^{-16}$ (see <Ref to="m09.machine-epsilon">machine epsilon</Ref>), number $1 - 10^{20}$ is not representable and rounds to $-10^{20}$: the $1$ of $a_{22}$ disappears. The computed factors are
+
+$$
+\hat{\mat{L}} = \begin{bmatrix} 1 & 0 \\ 10^{20} & 1 \end{bmatrix}, \quad \hat{\mat{U}} = \begin{bmatrix} 10^{-20} & 1 \\ 0 & -10^{20} \end{bmatrix}, \quad \hat{\mat{L}}\hat{\mat{U}} = \begin{bmatrix} 10^{-20} & 1 \\ 1 & 0 \end{bmatrix} \ne \mat{A}.
+$$
+
+They exactly factor **another** matrix, differing from $\mat{A}$ in one entry by $1$. Substitution finishes the job: $y_2 = \operatorname{fl}(2 - 10^{20}) = -10^{20}$, $\hat{x}_2 = 1$ and $\hat{x}_1 = (1 - \hat{x}_2)/\eps = 0$. The first component has error $100\,\%$.
+
+The issue is not only the extreme case: accuracy loss is gradual. For any pivot $\eps$, multiplier $1/\eps$ amplifies rounding error of $\hat{x}_2$ when computing $\hat{x}_1 = (1 - \hat{x}_2)/\eps$, a subtraction of nearly equal numbers followed by division by a small number: relative error is on the order of $u/\eps$. A pivot of $10^{-8}$ raises no alarm but loses half the digits.
+
+<Figure title="The tiny pivot, operation by operation" interactive caption="System $\eps x_1 + x_2 = 1$, $x_1 + x_2 = 2$ solved in real double precision with $\eps = 10^{-p}$. The table measures error in each elimination operation. Without pivoting, increase $p$ gradually and watch the curve: error in $\hat{\vb{x}}$ follows $u/\eps$, so each order of magnitude of pivot costs one digit, and at $p = 16$ the computed solution no longer satisfies the second equation. The dashed line is the equation the algorithm actually solved. Switch to “With pivoting”: the multiplier becomes $\eps$ and every operation retains precision. The lines always meet at a healthy angle, so the algorithm is responsible, not the problem.">
+  <TinyPivot2x2 client:visible locale="en" />
+</Figure>
+
+### Backward error and stability
+
+Understand the example by changing the question. Instead of asking how close $\hat{\vb{x}}$ is to $\vb{x}$ (**forward error**), ask which nearby system has $\hat{\vb{x}}$ as its exact solution: the smallest $\delta\mat{A}$ with $(\mat{A} + \delta\mat{A})\hat{\vb{x}} = \vb{b}$, measured relative to $\mat{A}$, is **backward error**. For linear systems it has a closed formula in terms of the residual:
+
+$$
+\eta(\hat{\vb{x}}) = \min\Big\{\frac{\norm{\delta\mat{A}}_2}{\norm{\mat{A}}_2} : (\mat{A} + \delta\mat{A})\hat{\vb{x}} = \vb{b}\Big\} = \frac{\norm{\vb{b} - \mat{A}\hat{\vb{x}}}_2}{\norm{\mat{A}}_2\norm{\hat{\vb{x}}}_2},
+$$
+
+and the minimum perturbation is $\delta\mat{A} = \vb{r}\hat{\vb{x}}\T/\norm{\hat{\vb{x}}}_2^2$ with $\vb{r} = \vb{b} - \mat{A}\hat{\vb{x}}$. An algorithm is **backward stable** if its backward error is always on the order of $u$: it gives the exact solution of a problem differing from the original only by data rounding noise. The two errors are related by problem conditioning, $\text{error hacia delante} \lesssim \kappa(\mat{A}) \cdot \text{error hacia atrás}$ (see <Ref to="m09.forward-error-bound">forward error bound</Ref>). With $\kappa(\mat{A}) \approx 2.6$, the example's disaster can only come from enormous backward error, measured by figure readout $\eta$: elimination without pivoting is unstable.
+
+### The partial-pivoting algorithm
+
+The cure is to choose as pivot at every step the largest absolute entry in the column from the diagonal down, and move its row up. In the example, swapping rows makes the multiplier $\eps$, $u_{22} = 1 - \eps$, and everything is benign. In general:
+
+- **Partial pivoting**: at step $k$ choose $r = \argmax_{i \ge k}\abs{a^{(k)}_{ik}}$ and exchange rows $k$ and $r$ before elimination.
+- Immediate consequence: all multipliers satisfy $\abs{\ell_{ik}} \le 1$, so no row is added multiplied by a large number.
+
+With swaps, elimination is $\mat{L}_{n-1}\mat{P}_{n-1}\cdots\mat{L}_2\mat{P}_2\mat{L}_1\mat{P}_1\mat{A} = \mat{U}$, with interleaved permutations. The next theorem moves them all to the right.
+
+<Theorem title="PA = LU factorization">
+
+For every $\mat{A} \in \R^{n\times n}$ there exist a permutation $\mat{P}$, a unit lower-triangular matrix $\mat{L}$ with $\abs{\ell_{ij}} \le 1$, and an upper-triangular matrix $\mat{U}$ such that $\mat{P}\mat{A} = \mat{L}\mat{U}$. Matrix $\mat{A}$ is invertible if and only if all pivots $u_{kk}$ are nonzero.
+
+</Theorem>
+
+<Proof>
+
+Partial pivoting produces $\mat{L}_{n-1}\mat{P}_{n-1}\cdots\mat{L}_1\mat{P}_1\mat{A} = \mat{U}$; if at some step the column is zero from the diagonal downward, take $\mat{L}_k = \mat{I}$, leaving $u_{kk} = 0$. Define $\mat{L}'_k = \mat{P}_{n-1}\cdots\mat{P}_{k+1}\,\mat{L}_k\,\mat{P}_{k+1}\cdots\mat{P}_{n-1}$. Since each $\mat{P}_j$ is its own inverse, the telescoping product gives $\mat{L}'_{n-1}\cdots\mat{L}'_1(\mat{P}_{n-1}\cdots\mat{P}_1)\mat{A} = \mat{U}$. Each $\mat{P}_j$ with $j > k$ swaps only rows with index greater than $k$, so it fixes $\vb{e}_k$ and, being symmetric, $\mat{P}_j(\mat{I} - \boldsymbol{\ell}_k\vb{e}_k\T)\mat{P}_j = \mat{I} - (\mat{P}_j\boldsymbol{\ell}_k)\vb{e}_k\T$. Thus $\mat{L}'_k$ is another Gauss transformation with the same multipliers permuted, and the preceding theorem gives $\mat{P}\mat{A} = \mat{L}\mat{U}$ with $\mat{P} = \mat{P}_{n-1}\cdots\mat{P}_1$. Finally, $\det(\mat{P})\det(\mat{A}) = u_{11}\cdots u_{nn}$ with $\det\mat{P} = \pm 1$.
+
+</Proof>
+
+The proof has an operational reading, visible in the step-by-step figure: **when two rows are exchanged, multipliers already stored in those rows are exchanged with them**. A useful consequence: $\det\mat{A} = (-1)^s\,u_{11}\cdots u_{nn}$, where $s$ is the swap count. This is a stable way to compute determinants, as seen in the <Ref to="m02-l06">determinants lesson</Ref>.
+
+### What pivoting guarantees, and what it does not
+
+Wilkinson's elimination error analysis centers on the **growth factor**
+
+$$
+\rho = \frac{\max_{i,j,k}\abs{a^{(k)}_{ij}}}{\max_{i,j}\abs{a_{ij}}},
+$$
+
+which measures how entries grow during the process. The central result (Trefethen and Bau, lecture 22) says factors computed with partial pivoting satisfy $\hat{\mat{L}}\hat{\mat{U}} = \hat{\mat{P}}\mat{A} + \delta\mat{A}$ with $\norm{\delta\mat{A}}/\norm{\mat{A}} = \bigO(\rho\,u)$. Everything therefore depends on $\rho$:
+
+- **Without pivoting**, $\rho$ is unbounded: in the example it equals $1/\eps$. There is no guarantee.
+- **With partial pivoting**, $\abs{\ell_{ik}} \le 1$ implies each step at most doubles entries, so $\rho \le 2^{n-1}$. The bound is attained: the **Wilkinson matrix** (ones on the diagonal and last column, $-1$ below the diagonal) causes no swaps and its last column doubles each step. With $n = 60$, $\rho = 2^{59} \approx 6 \times 10^{17}$ and the solution is lost even though $\kappa(\mat{W}) \approx 27$; the lab checks this.
+- **In practice**, such matrices do not arise. For random matrices observed growth is on the order of $\sqrt{n}$, and partial-pivoting elimination behaves as a backward-stable algorithm. This is the default in LAPACK, NumPy and PyTorch; detailed analysis belongs to numerical methods (see <Ref to="m09.gaussian-elimination-error-analysis">elimination error analysis</Ref>).
+
+Some matrices need no pivoting. If $\mat{A}$ is symmetric positive definite, <Ref to="m02.cholesky-decomposition">Cholesky factorization</Ref> is stable without swaps and costs half as much. If $\mat{A}$ is invertible and column-diagonally dominant, $\abs{a_{jj}} \ge \sum_{i \ne j}\abs{a_{ij}}$, partial pivoting performs no swaps and $\rho \le 2$. Tridiagonal matrices from partial differential equations often fall into one of these cases, which is why the Thomas algorithm, LU without pivoting in $\bigO(n)$, works (see <Ref to="m09.banded-tridiagonal-solvers">banded systems</Ref>). At the other extreme, **complete pivoting** selects the largest element of the entire active submatrix, swapping rows and columns ($\mat{P}\mat{A}\mat{Q} = \mat{L}\mat{U}$), with much less growth but $\bigO(n^3)$ comparisons: rarely worthwhile.
+
+<MarginNote label="History">James H. Wilkinson developed backward error analysis in the 1950s and 1960s, explaining why partial-pivoting elimination works so well in practice despite its exponential bound.</MarginNote>
+
+## Factor once and never invert
+
+### Gauss–Jordan and the inverse
+
+If elimination reaches reduced row echelon form on $[\mat{A} \mid \mat{I}]$ with $\mat{A}$ invertible, the result is $[\mat{I} \mid \mat{A}\inv]$. Elementary-matrix algebra explains why: product $\mat{E} = \mat{E}_N\cdots\mat{E}_1$ of all operations satisfies $\mat{E}\mat{A} = \mat{I}$, hence $\mat{E} = \mat{A}\inv$, and the right half, initially $\mat{I}$, ends as $\mat{E}\mat{I} = \mat{A}\inv$. For example,
+
+$$
+\begin{aligned}
+\left[\begin{array}{cc|cc} 2 & 1 & 1 & 0 \\ 1 & 1 & 0 & 1 \end{array}\right] &\xrightarrow{R_2 - \frac12 R_1} \left[\begin{array}{cc|cc} 2 & 1 & 1 & 0 \\ 0 & \tfrac12 & -\tfrac12 & 1 \end{array}\right] \\
+&\xrightarrow{R_1 - 2R_2} \left[\begin{array}{cc|cc} 2 & 0 & 2 & -2 \\ 0 & \tfrac12 & -\tfrac12 & 1 \end{array}\right] \xrightarrow{\frac12 R_1,\ 2R_2} \left[\begin{array}{cc|cc} 1 & 0 & 1 & -1 \\ 0 & 1 & -1 & 2 \end{array}\right].
+\end{aligned}
+$$
+
+Rearranging $\mat{E}_N\cdots\mat{E}_1\mat{A} = \mat{I}$ also yields $\mat{A} = \mat{E}_1\inv\cdots\mat{E}_N\inv$: **every invertible matrix is a product of elementary matrices**. This is the algebraic version of “elimination can be undone step by step.”
+
+### Why A⁻¹ is not calculated to solve
+
+The fact that $\mat{A}\inv$ can be calculated does not mean it should be. To solve $\mat{A}\vb{x} = \vb{b}$, route $\vb{x} = \mat{A}\inv\vb{b}$ loses for three reasons.
+
+1. **Cost.** Forming the inverse costs $2n^3$ flops, three times factorization. With many right-hand sides, cost per system equalizes ($2n^2$ in both), but factorization is never worse.
+2. **Accuracy.** LU with partial pivoting is backward stable in practice: $\hat{\vb{x}}$ solves a nearby system exactly and relative residual is on the order of $u$. With the inverse, $\vb{b} - \mat{A}\hat{\vb{x}} \approx (\mat{I} - \mat{A}\hat{\mat{X}})\,\vb{b}$, and since each column of computed inverse $\hat{\mat{X}}$ has its own error, that residual can reach the order of $\kappa(\mat{A})\,u\,\norm{\vb{b}}$. Forward error is on the order of $\kappa(\mat{A})u$ in both, but the inverse is usually worse.
+3. **Structure.** Real matrices are often sparse or banded, as are their LU factors to a similar degree. Their inverses are dense. Tridiagonal matrix $\operatorname{tridiag}(-1, 2, -1)$ of the one-dimensional heat equation has bidiagonal factors computed and applied in $\bigO(n)$, whereas every inverse entry is nonzero: $(\mat{A}\inv)_{ij} = \min(i,j)\,\big(n + 1 - \max(i,j)\big)/(n+1)$. With a million unknowns, factorization takes a few million numbers and the inverse a trillion.
+
+<Figure title="Factor once, solve many times" interactive caption="Top: flop cost of solving $k$ systems with the same $n \times n$ matrix by three routes: repeat elimination ($k$ times $\tfrac23 n^3 + 2n^2$), factor once and reuse LU ($\tfrac23 n^3 + 2kn^2$), or compute the explicit inverse ($2n^3 + 2kn^2$). Move $k$: inversion initially costs three times LU and converges toward it; repeated elimination separates from both. Bottom: a real double-precision experiment with $50 \times 50$ matrices of prescribed condition number: LU relative residual stays near $10^{-16}$ for any $\kappa(\mat{A})$, the residual of $\mat{A}\inv\vb{b}$ grows with $\kappa(\mat{A})$, and both errors follow reference $\kappa(\mat{A})u$.">
+  <FactorOnceSolveMany client:visible locale="en" />
+</Figure>
+
+When is computing an inverse legitimate? When you need its **entries**, rather than its product with a vector. For example, the diagonal of $(\mat{X}\T\mat{X})\inv$ gives linear-regression coefficient variances. Even then calculate through factorization, solving with columns of $\mat{I}$ (or Cholesky if symmetric positive definite). For tiny fixed dimensions, such as $3 \times 3$ inverses in graphics or robotics, closed formulas are reasonable when the matrix is well conditioned.
+
+<Connection>
+
+For enormous sparse systems, such as those from discretized partial differential equations (see <Ref to="m29.finite-difference-stencil">finite-difference stencils</Ref>), even factorization may be infeasible because of fill-in. Iterative methods such as <Ref to="m09.conjugate-gradient">conjugate gradient</Ref> need only products $\mat{A}\vb{v}$. Factorization reappears as a preconditioner. Reusing an expensive factorization reaches its extreme in <Ref to="m09.mixed-precision-iterative-refinement">mixed-precision iterative refinement</Ref>, which closes the lesson.
+
+</Connection>
+
+## Implementation from scratch
+
+The first lab implements $\mat{P}\mat{A} = \mat{L}\mat{U}$ with partial pivoting and both substitutions. The loop over $k$ performs elimination; inside it, active-block updating is one vectorized operation, subtracting a rank-one matrix, and the permutation is stored as an index vector.
+
+```python run title="LU with partial pivoting from scratch"
+import numpy as np
+
+def lu_parcial(A):
+    """Factorización PA = LU con pivoteo parcial. Devuelve (P, L, U)."""
+    U = np.array(A, dtype=float)
+    n = U.shape[0]
+    L = np.eye(n)
+    perm = np.arange(n)          # perm[i]: fila original en la posición i
+    for k in range(n - 1):
+        # pivote: la mayor |u_ik| con i >= k
+        r = k + int(np.argmax(np.abs(U[k:, k])))
+        if r != k:
+            # se intercambian la parte activa de U, los multiplicadores
+            # ya guardados en L y la permutación
+            U[[k, r], k:] = U[[r, k], k:]
+            L[[k, r], :k] = L[[r, k], :k]
+            perm[[k, r]] = perm[[r, k]]
+        if U[k, k] == 0.0:       # columna ya nula: A es singular
+            continue
+        ell = U[k + 1:, k] / U[k, k]                     # |ell| <= 1
+        L[k + 1:, k] = ell
+        U[k + 1:, k + 1:] -= np.outer(ell, U[k, k + 1:])   # rango 1
+        U[k + 1:, k] = 0.0
+    return np.eye(n)[perm], L, U
+
+def sust_adelante(L, b):
+    """Resuelve L y = b con L unitriangular inferior."""
+    y = np.array(b, dtype=float)
+    for i in range(len(y)):
+        y[i] -= L[i, :i] @ y[:i]
+    return y
+
+def sust_atras(U, y):
+    """Resuelve U x = y con U triangular superior invertible."""
+    x = np.array(y, dtype=float)
+    for i in range(len(x) - 1, -1, -1):
+        x[i] = (x[i] - U[i, i + 1:] @ x[i + 1:]) / U[i, i]
+    return x
+
+def resolver(A, b):
+    P, L, U = lu_parcial(A)
+    return sust_atras(U, sust_adelante(L, P @ b))
+
+A = np.array([[2., 1, 1, 0], [4, 3, 3, 1], [8, 7, 9, 5], [6, 7, 9, 8]])
+P, L, U = lu_parcial(A)
+np.set_printoptions(precision=4, suppress=True)
+print("P =\n", P, "\nL =\n", L, "\nU =\n", U)
+print("PA = LU:", np.allclose(P @ A, L @ U))
+print("x =", resolver(A, np.array([3., 8, 24, 25])))
+```
+
+These are the factors seen at the end of the step-by-step figure with partial pivoting: multipliers $\tfrac34, \tfrac12, \tfrac14, -\tfrac27, -\tfrac37, \tfrac13$, all with absolute value at most $1$. Now compare with SciPy. Watch its convention: `scipy.linalg.lu` returns `p, l, u` with $\mat{A} = \mat{p}\,\mat{l}\,\mat{u}$, so our $\mat{P}$ is its $\mat{p}\T$.
+
+```python run title="Comparison with SciPy"
+import scipy.linalg as sla
+
+rng = np.random.default_rng(0)
+for n in [5, 50, 300]:
+    A = rng.standard_normal((n, n))
+    b = rng.standard_normal(n)
+    P, L, U = lu_parcial(A)
+    p, l, u = sla.lu(A)                 # convención de SciPy: A = p @ l @ u
+    x = resolver(A, b)
+    res = np.linalg.norm(P @ A - L @ U) / np.linalg.norm(A)
+    igual = np.allclose(P, p.T) and np.allclose(L, l) and np.allclose(U, u)
+    err = np.linalg.norm(x - np.linalg.solve(A, b)) / np.linalg.norm(x)
+    print(f"n = {n:3d}   ‖PA − LU‖/‖A‖ = {res:.1e}   igual que SciPy: {igual}"
+          f"   ‖x − solve‖/‖x‖ = {err:.1e}")
+```
+
+Factorization residual $\norm{\mat{P}\mat{A} - \mat{L}\mat{U}}/\norm{\mat{A}}$ stays at rounding level (between $u$ and a few tens of $u$, growing slowly with $n$), and factors match LAPACK. Now reproduce the failure without pivoting:
+
+```python run title="The 1e-20 pivot"
+def lu_sin_pivoteo(A):
+    U = np.array(A, dtype=float)
+    n = U.shape[0]
+    L = np.eye(n)
+    for k in range(n - 1):
+        ell = U[k + 1:, k] / U[k, k]
+        L[k + 1:, k] = ell
+        U[k + 1:, k + 1:] -= np.outer(ell, U[k, k + 1:])
+        U[k + 1:, k] = 0.0
+    return L, U
+
+np.set_printoptions(precision=4, suppress=False)
+A = np.array([[1e-20, 1.0], [1.0, 1.0]])
+b = np.array([1.0, 2.0])
+L, U = lu_sin_pivoteo(A)
+print("L =\n", L, "\nU =\n", U)
+print("L @ U =\n", L @ U, "\n¿L @ U == A?", np.array_equal(L @ U, A))
+print("sin pivoteo:", sust_atras(U, sust_adelante(L, b)))
+print("con pivoteo:", resolver(A, b), "   cond(A) =", round(np.linalg.cond(A), 3))
+```
+
+And the gradual dependence on pivot size, with reference $u/\eps$:
+
+```python run title="How many digits a small pivot costs"
+u = 2.0 ** -53
+print(" p   error sin pivoteo   error con pivoteo      u/ε")
+for p in range(2, 20, 2):
+    eps = 10.0 ** -p
+    A = np.array([[eps, 1.0], [1.0, 1.0]])
+    x = np.array([1 + eps / (1 - eps), 1 - eps / (1 - eps)])
+    L, U = lu_sin_pivoteo(A)
+    x_sin = sust_atras(U, sust_adelante(L, b))
+    e_sin = np.linalg.norm(x_sin - x) / np.linalg.norm(x)
+    e_con = np.linalg.norm(resolver(A, b) - x) / np.linalg.norm(x)
+    print(f"{p:2d}   {e_sin:15.1e}   {e_con:17.1e}   {u / eps:9.1e}")
+```
+
+Error without pivoting tracks $u/\eps$ until it saturates on the order of $1$, while pivoting remains at rounding level. Partial pivoting is not an absolute guarantee, however, as the Wilkinson matrix shows. Also measure growth on random matrices as a lower bound on $\rho$ from $\max\abs{u_{ij}}$:
+
+```python run title="Growth: Wilkinson versus random matrices"
+def wilkinson(n):
+    W = np.eye(n) - np.tril(np.ones((n, n)), -1)
+    W[:, -1] = 1.0
+    return W
+
+rng = np.random.default_rng(1)
+print("Matriz de Wilkinson (pivoteo parcial):")
+for n in [10, 30, 45, 60]:
+    W = wilkinson(n)
+    P, L, U = lu_parcial(W)
+    x = rng.standard_normal(n)
+    xh = resolver(W, W @ x)
+    swaps = not np.array_equal(P, np.eye(n))
+    err = np.linalg.norm(xh - x) / np.linalg.norm(x)
+    print(f"  n = {n:2d}   intercambios: {swaps}   max|U| = {np.abs(U).max():8.1e}"
+          f"   κ(W) = {np.linalg.cond(W):5.1f}   error relativo = {err:.1e}")
+print("Matrices gaussianas aleatorias:")
+for n in [50, 100, 200, 400]:
+    A = rng.standard_normal((n, n))
+    P, L, U = lu_parcial(A)
+    rho = np.abs(U).max() / np.abs(A).max()
+    print(f"  n = {n:3d}   max|U| / max|A| = {rho:5.2f}   √n = {np.sqrt(n):5.1f}")
+```
+
+With $n = 60$ relative error is on the order of $1$ on a matrix with $\kappa(\mat{W}) \approx 27$: growth $2^{59}$ has consumed all 53 mantissa bits. Random matrices, by contrast, grow little and below $\sqrt{n}$.
+
+The second lab implements reduced row echelon form and the general solution. Tolerance is the central choice: an entry is treated as zero if it does not exceed $\max(m, n)\,\eps_{\text{máq}}\,\max\abs{a_{ij}}$, the order of accumulated rounding noise. This is relative tolerance: multiplying the matrix by $10^{-6}$ must not change its rank.
+
+```python run title="Reduced row echelon form and the general solution"
+def rref(M, tol=None):
+    """Forma escalonada reducida; las entradas con |a| <= tol cuentan como 0."""
+    R = np.array(M, dtype=float)
+    m, n = R.shape
+    if tol is None:
+        tol = max(m, n) * np.finfo(float).eps * np.abs(R).max()
+    pivotes = []
+    fila = 0
+    for col in range(n):
+        if fila == m:
+            break
+        p = fila + int(np.argmax(np.abs(R[fila:, col])))
+        if abs(R[p, col]) <= tol:          # sin pivote en esta columna
+            R[fila:, col] = 0.0
+            continue
+        R[[fila, p]] = R[[p, fila]]
+        R[fila] /= R[fila, col]            # pivote = 1
+        otras = [i for i in range(m) if i != fila]
+        R[otras] -= np.outer(R[otras, col], R[fila])   # ceros arriba y abajo
+        pivotes.append(col)
+        fila += 1
+    return R, pivotes
+
+def solucion_general(A, b, tol=None):
+    """(x_p, N): solución particular y base del núcleo (por columnas).
+    Devuelve (None, None) si el sistema es incompatible."""
+    A = np.asarray(A, dtype=float)
+    n = A.shape[1]
+    R, piv = rref(np.column_stack([A, b]), tol)
+    if n in piv:                 # pivote en la columna de b: la fila dice 0 = 1
+        return None, None
+    libres = [j for j in range(n) if j not in piv]
+    xp = np.zeros(n)
+    N = np.zeros((n, len(libres)))
+    for fila, col in enumerate(piv):
+        xp[col] = R[fila, n]
+    for c, f in enumerate(libres):
+        N[f, c] = 1.0            # esta variable libre vale 1, las demás 0
+        for fila, col in enumerate(piv):
+            N[col, c] = -R[fila, f] + 0.0
+    return xp, N
+
+np.set_printoptions(precision=4, suppress=True)
+A = np.array([[1., 2, 1, 1], [2, 4, 0, 6], [1, 2, 2, -1]])
+b = np.array([4., 2, 7])
+R, piv = rref(np.column_stack([A, b]))
+print("rref([A | b]) =\n", R, "\ncolumnas pivote:", piv)
+xp, N = solucion_general(A, b)
+print("x_p =", xp, "\nN =\n", N)
+t = np.random.default_rng(2).standard_normal(N.shape[1])
+print("A (x_p + N t) = b:", np.allclose(A @ (xp + N @ t), b))
+print("A N = 0:", np.allclose(A @ N, 0))
+print("con b3 = 8:", solucion_general(A, np.array([4., 2, 8])))
+```
+
+This is the reduced-form section's example, with $\vb{x}_p$ and the two special solutions as columns of $\mat{N}$. For comparison with exact arithmetic, SymPy computes reduced form over rationals. An innocent-looking matrix shows why tolerance is not optional: with entries $0.1, 0.2, \dots, 0.9$, not exactly representable in binary, the matrix has rational rank $2$, but floating-point elimination with zero tolerance finds three pivots. The first cell run can take five to fifteen seconds, mostly downloading and importing SymPy in the browser.
+
+```python run title="Exact versus floating point"
+import sympy as sp
+
+Rs, pivs = sp.Matrix(np.column_stack([A, b]).astype(int)).rref()
+print("rref exacto (SymPy):", Rs.tolist(), "pivotes", pivs)
+
+D = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9]])
+Ds = sp.Matrix(3, 3, lambda i, j: sp.Rational(i * 3 + j + 1, 10))
+print("rango exacto (SymPy):", Ds.rank())
+print("pivotes en coma flotante con tol = 0:", len(rref(D, tol=0.0)[1]))
+print("pivotes con la tolerancia por defecto:", len(rref(D)[1]))
+```
+
+## The professional version
+
+In practice use `scipy.linalg.lu_factor` and `lu_solve`, which call LAPACK routines `getrf` and `getrs`. Factorization returns in compact form, $\mat{U}$ in the upper triangle and the strict part of $\mat{L}$ below, with the permutation in a format worth understanding: `piv[k]` says which row was swapped with row `k` **at step** `k`. It is a sequence of swaps, not a permutation.
+
+<MarginNote label="LAPACK">LAPACK names have parts: in `dgetrf`, `d` means double precision, `ge` general matrix and `trf` triangular factorization; `dgetrs` solves using it and `dgesv` does both. This is what `np.linalg.solve` calls.</MarginNote>
+
+```python run title="lu_factor y lu_solve"
+A = np.array([[2., 1, 1, 0], [4, 3, 3, 1], [8, 7, 9, 5], [6, 7, 9, 8]])
+lu, piv = sla.lu_factor(A)
+print("lu =\n", lu)
+print("piv =", piv)
+perm = np.arange(4)
+for k, pk in enumerate(piv):             # aplicar los intercambios en orden
+    perm[[k, pk]] = perm[[pk, k]]
+print("permutación:", perm)
+print("igual que la nuestra:", np.array_equal(np.eye(4)[perm], lu_parcial(A)[0]))
+
+b = np.array([3., 8, 24, 25])
+x = sla.lu_solve((lu, piv), b)            # A x = b
+z = sla.lu_solve((lu, piv), b, trans=1)   # Aᵀ z = b, misma factorización
+print("x =", x, "  z =", z, "  Aᵀz = b:", np.allclose(A.T @ z, b))
+
+signo = (-1) ** np.sum(piv != np.arange(4))
+print("det A =", signo * np.prod(np.diag(lu)), "  np.linalg.det:", np.linalg.det(A))
+```
+
+Notice two benefits. With `trans=1`, the same factorization solves $\mat{A}\T\vb{x} = \vb{b}$ because $\mat{A}\T = \mat{U}\T\mat{L}\T\mat{P}$: two more triangular substitutions, without refactorization (needed by adjoint methods and some optimization steps). The determinant also comes for free from the diagonal and swap count. Now measure reuse in this browser:
+
+```python run title="Factor once versus factor every time"
+import time
+
+rng = np.random.default_rng(3)
+n, k = 200, 50
+A = rng.standard_normal((n, n))
+B = rng.standard_normal((n, k))
+t0 = time.perf_counter()
+# factoriza k veces
+X1 = np.column_stack([np.linalg.solve(A, B[:, j]) for j in range(k)])
+t1 = time.perf_counter()
+# factoriza una vez y hace k pares de sustituciones
+f = sla.lu_factor(A)
+X2 = np.column_stack([sla.lu_solve(f, B[:, j]) for j in range(k)])
+t2 = time.perf_counter()
+# factoriza una vez y sustituye las k columnas en una sola llamada
+X3 = sla.lu_solve(sla.lu_factor(A), B)
+t3 = time.perf_counter()
+print(f"solve {k} veces (factoriza {k} veces):    {1e3 * (t1 - t0):7.1f} ms")
+print(f"lu_factor + {k} lu_solve:                 {1e3 * (t2 - t1):7.1f} ms")
+print(f"lu_factor + un lu_solve con {k} columnas: {1e3 * (t3 - t2):7.1f} ms")
+print("mismo resultado:", np.allclose(X1, X2) and np.allclose(X2, X3))
+```
+
+Reusing the factorization is already several times faster, and passing $k$ columns in one call multiplies the gain: versus refactoring each time, the difference exceeds an order of magnitude. The second and third lines differ by each call's fixed overhead (entering SciPy, checking arguments, calling LAPACK), which with $k$ calls is paid $k$ times and is more significant in Pyodide without optimized BLAS. If all $k$ columns are available at once, `np.linalg.solve(A, B)` with matrix $\mat{B}$ does exactly that: one factorization and block substitution.
+
+Structure matters as much as the algorithm. The heat equation's tridiagonal matrix needs no pivoting, has bidiagonal factors and a dense inverse:
+
+```python run title="Sparse factors, dense inverse"
+n = 8
+T = 2 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1)
+P, L, U = lu_parcial(T)
+Tinv = np.linalg.inv(T)
+print("intercambios:", not np.array_equal(P, np.eye(n)))
+print("no nulos en L:", np.count_nonzero(L), "  en U:", np.count_nonzero(U),
+      "  en T⁻¹:", np.count_nonzero(np.abs(Tinv) > 1e-14), "de", n * n)
+print("(n + 1) T⁻¹ =\n", np.round((n + 1) * Tinv).astype(int))
+```
+
+For banded matrices, `scipy.linalg.solve_banded` exploits structure without forming the dense matrix, and `scipy.sparse.linalg.splu` does likewise for general sparse matrices, reordering rows and columns to limit fill-in.
+
+The final idea reuses factorization most economically. Factoring in **single precision**, much faster on a GPU, gives at most about 7 correct digits and roughly $\log_{10}\kappa(\mat{A})$ fewer if the matrix is ill-conditioned (in the next cell, with $\kappa(\mat{A}) = 10^4$, about 4). But residual $\vb{r} = \vb{b} - \mat{A}\hat{\vb{x}}$, computed in double precision, can correct it by solving $\mat{A}\vb{d} = \vb{r}$ **with the same cheap factorization**: <Ref to="m09.iterative-refinement">iterative refinement</Ref>. As long as $\kappa(\mat{A})$ is not too large for single precision, each iteration gains several digits:
+
+```python run title="Mixed-precision iterative refinement"
+rng = np.random.default_rng(4)
+n = 300
+Q1, _ = np.linalg.qr(rng.standard_normal((n, n)))
+Q2, _ = np.linalg.qr(rng.standard_normal((n, n)))
+A = Q1 @ np.diag(np.logspace(0, -4, n)) @ Q2.T     # κ(A) = 10⁴
+x = rng.standard_normal(n)
+b = A @ x
+rel = lambda v: np.linalg.norm(v - x) / np.linalg.norm(x)
+
+f32 = sla.lu_factor(A.astype(np.float32))       # LU en precisión simple
+xk = sla.lu_solve(f32, b.astype(np.float32)).astype(np.float64)
+for it in range(5):
+    print(f"iteración {it}: error relativo {rel(xk):.1e}")
+    r = b - A @ xk                               # residuo en doble precisión
+    xk = xk + sla.lu_solve(f32, r.astype(np.float32))   # MISMA factorización
+print(f"np.linalg.solve en doble: {rel(np.linalg.solve(A, b)):.1e}")
+```
+
+In three iterations the solution reaches the accuracy of double-precision factorization, here limited by $\kappa(\mat{A})u \approx 10^{-12}$. On your GPU the speed difference between precisions is real, and PyTorch exposes the same pieces, `torch.linalg.lu_factor` and `torch.linalg.lu_solve`, which also batch matrices of shape $B \times n \times n$. The next cell needs the local lab:
+
+```python run runtime=local title="LU on CPU and GPU, and GPU refinement"
+import time
+import numpy as np
+import scipy.linalg as sla
+import torch
+
+n = 4000
+rng = np.random.default_rng(0)
+A = rng.standard_normal((n, n))
+x = rng.standard_normal(n)
+b = A @ x
+gflops = lambda t: 2 * n**3 / 3 / t / 1e9
+
+sla.lu_factor(A[:500, :500])                      # calentamiento
+t = time.perf_counter()
+sla.lu_factor(A)
+t_cpu = time.perf_counter() - t
+print(f"CPU  float64 (LAPACK): {t_cpu:6.3f} s  {gflops(t_cpu):7.1f} GFLOP/s")
+
+if torch.cuda.is_available():
+    for dtype in (torch.float32, torch.float64):
+        At = torch.tensor(A, dtype=dtype, device="cuda")
+        torch.linalg.lu_factor(At[:500, :500])    # calentamiento
+        torch.cuda.synchronize()
+        t = time.perf_counter()
+        torch.linalg.lu_factor(At)
+        torch.cuda.synchronize()                  # esperar a que acabe la GPU
+        t_gpu = time.perf_counter() - t
+        name = str(dtype).replace("torch.", "")
+        print(f"GPU  {name:17s}: {t_gpu:6.3f} s  {gflops(t_gpu):7.1f} GFLOP/s")
+
+    # precisión mixta: LU en float32 en la GPU; residuos y correcciones en float64
+    A64 = torch.tensor(A, device="cuda")
+    b64 = torch.tensor(b, device="cuda")
+    LU, piv = torch.linalg.lu_factor(A64.float())
+    xk = torch.linalg.lu_solve(LU, piv, b64.float()[:, None])[:, 0].double()
+    for it in range(4):
+        err = np.linalg.norm(xk.cpu().numpy() - x) / np.linalg.norm(x)
+        print(f"iteración {it}: error relativo {err:.1e}")
+        r = b64 - A64 @ xk
+        xk = xk + torch.linalg.lu_solve(LU, piv, r.float()[:, None])[:, 0].double()
+    x64 = np.linalg.solve(A, b)
+    print(f"float64 directo:  {np.linalg.norm(x64 - x) / np.linalg.norm(x):.1e}")
+else:
+    print("No hay GPU con CUDA disponible.")
+```
+
+Consumer GPUs devote much less hardware to double than single precision, so factorization in `float32` is faster than in `float64`. The exact factor depends on size and implementation; check the cell output: on the reference laptop, with $n = 4000$, it is about twice as fast. Refinement combines the first's speed with the second's accuracy: this is the strategy of mixed-precision LAPACK routines and modern supercomputing benchmarks.
+
+## Common mistakes
+
+<Warning>
+
+**Calculating `inv(A) @ b`.** It costs three times factor-and-solve, its residual can be $\kappa(\mat{A})$ times greater, and it destroys sparsity of $\mat{A}$. Use `np.linalg.solve(A, b)`, or `lu_factor` and `lu_solve` if the matrix repeats. To solve with many columns, pass them all at once as a matrix.
+
+</Warning>
+
+<Warning>
+
+**Forgetting pivoting.** The problem is not just an exactly zero pivot, which at least produces a visible error, but a small one: pivot $\eps$ costs on the order of $\log_{10}(1/\eps)$ digits even with a perfectly conditioned matrix. If you write elimination yourself (a GPU kernel, a language without LAPACK, an interview exercise), partial pivoting is not optional unless the matrix is known to be positive definite or diagonally dominant.
+
+</Warning>
+
+<Warning>
+
+**Determining rank by checking for an exactly zero pivot.** In floating point a singular matrix almost never produces an exactly zero pivot: it produces one on the order of $u\norm{\mat{A}}$, as in the lab matrix with entries $0.1, \dots, 0.9$. A tolerance is needed. Even then LU is unreliable at revealing rank: nearly singular matrices can have no small pivots. The right tool is SVD and its <Ref to="m02.numerical-rank">numerical rank</Ref>.
+
+</Warning>
+
+<Warning>
+
+**Confusing “no solution” with “infinitely many.”** Both have a singular matrix, and in both `np.linalg.solve` raises the same error (or returns nonsense for numerical singularity). $\vb{b}$ distinguishes them: if it lies in the column space there are infinitely many; otherwise none. For a singular or rectangular system, a well-posed problem is often different: <Ref to="m02.least-squares">least squares</Ref> or a minimum-norm solution.
+
+</Warning>
+
+<Warning>
+
+**Mixing permutation conventions.** Our factorization is $\mat{P}\mat{A} = \mat{L}\mat{U}$; `scipy.linalg.lu` returns $\mat{A} = \mat{p}\,\mat{l}\,\mat{u}$, with $\mat{p} = \mat{P}\T$. The `piv` of `lu_factor` (and of `torch.linalg.lu_factor`, which also counts from 1) is a sequence of swaps, not a permutation: for the Trefethen–Bau matrix it is `[2, 3, 3, 3]`, not even a permutation of `[0, 1, 2, 3]`. Using it to index rows silently gives incorrect results.
+
+</Warning>
+
+## Exercises
+
+<Quiz id="rref-3x5" title="Read reduced row echelon form" difficulty={1} question="A system of 3 equations in 5 unknowns has $\operatorname{rref}([\mat{A} \mid \vb{b}]) = \left[\begin{array}{ccccc|c} 1 & 2 & 0 & 0 & -1 & 3 \\ 0 & 0 & 1 & 0 & 2 & -1 \\ 0 & 0 & 0 & 1 & 1 & 4 \end{array}\right]$. How many solutions and free variables does it have?" options={["None: there are more unknowns than equations.", "Exactly one: there is a pivot in every row.", String.raw`Infinitely many, with 2 free variables ($x_2$ and $x_5$).`, "Infinitely many, with 3 free variables.", String.raw`Infinitely many, with 1 free variable ($x_5$).`]} answer={2} optionNotes={[String.raw`More unknowns than equations never prevents a solution; a row $[\,0 \cdots 0 \mid c\,]$ with $c \ne 0$ does, and there is none here.`, String.raw`One pivot per row guarantees a solution for every $\vb{b}$, not uniqueness: that requires a pivot in every column.`, String.raw`Correct: pivots in columns 1, 3 and 4 give $r = 3$ and $5 - 3 = 2$ free variables.`, String.raw`There are 5 unknowns and 3 pivots: $5 - 3 = 2$. You may have counted the $\vb{b}$ column as a variable.`, String.raw`$x_2$ is also free: its column has no pivot despite a $2$ in its first row.`]} explanation="The general solution is $\vb{x} = (3, 0, -1, 4, 0) + x_2(-2, 1, 0, 0, 0) + x_5(1, 0, -2, -1, 1)$: a two-dimensional affine plane in $\R^5$. Since each row of $\mat{A}$ has a pivot, a solution exists for every right-hand side." />
+
+<Quiz id="singular-con-solucion" title="Singular but solvable" difficulty={1} question="$\mat{A} \in \R^{3\times 3}$ is singular and $\mat{A}\vb{x} = \vb{b}$ is known to have solution $\vb{x} = (1, 2, 3)$. How many solutions does the system have?" options={["Exactly one, the known one.", "No others: a singular system cannot have a unique solution, so this solution is an error.", String.raw`Infinitely many: $\nullsp(\mat{A})$ contains some $\vb{z} \ne \vb{0}$, and all $(1, 2, 3) + t\vb{z}$ are solutions.`, String.raw`Cannot tell without knowing $\vb{b}$.`]} answer={2} optionNotes={["A singular square matrix has nontrivial kernel, so its solution is never unique.", "A singular system can have a solution; it cannot have exactly one.", String.raw`Correct: this is the structure theorem, $\mathcal{S} = \vb{x}_p + \nullsp(\mat{A})$.`, String.raw`$\vb{b}$ determines existence. Here a solution is already known, and singularity forces infinitely many.`]} explanation="For singular $\mat{A}$, $\vb{b}$ decides between no solutions and infinitely many; uniqueness is impossible." />
+
+<NumericExercise id="multiplicador-l32" title="A multiplier" difficulty={1} question="Apply Gaussian elimination without swaps to $\mat{A} = \begin{bmatrix} 1 & 2 & 1 \\ 3 & 8 & 1 \\ 0 & 4 & 1 \end{bmatrix}$. What is multiplier $\ell_{32}$, entry $(3, 2)$ of $\mat{L}$?" answer={2} hints={[String.raw`First eliminate column 1: $\ell_{21} = 3$ and $\ell_{31} = 0$.`, String.raw`The second pivot is entry $(2, 2)$ **after** the first step, not that of $\mat{A}$.`]} solution="With $\ell_{21} = 3$, row 2 becomes $(0, 2, -2)$; with $\ell_{31} = 0$, row 3 remains $(0, 4, 1)$. The second pivot is $2$ and $\ell_{32} = 4/2 = 2$, leaving row 3 as $(0, 0, 5)$. Thus $\mat{L} = \begin{bmatrix} 1 & 0 & 0 \\ 3 & 1 & 0 \\ 0 & 2 & 1 \end{bmatrix}$, $\mat{U} = \begin{bmatrix} 1 & 2 & 1 \\ 0 & 2 & -2 \\ 0 & 0 & 5 \end{bmatrix}$ and $\det\mat{A} = 1 \cdot 2 \cdot 5 = 10$." commonMistakes={{ "0.5": String.raw`You divided by $a_{22} = 8$ in the original matrix; the pivot is the updated entry, $8 - 3 \cdot 2 = 2$.`, "-2": String.raw`Sign: $\ell_{32}$ multiplies row 2 before subtraction. In $\mat{E}_{32}$ it appears as $-\ell_{32}$; in $\mat{L}$ as $+\ell_{32}$.`, "4": String.raw`That is $a_{32}$; divide by the pivot.` }} />
+
+<Quiz id="orden-inversas-elementales" title="Inverse of an elimination chain" difficulty={2} question="$\mat{E}_{21}$ subtracts twice row 1 from row 2, and $\mat{E}_{32}$ subtracts three times row 2 from row 3 (all $3 \times 3$). What is $(\mat{E}_{32}\mat{E}_{21})\inv$?" options={[String.raw`$\begin{bmatrix} 1 & 0 & 0 \\ 2 & 1 & 0 \\ 0 & 3 & 1 \end{bmatrix}$`, String.raw`$\begin{bmatrix} 1 & 0 & 0 \\ 2 & 1 & 0 \\ 6 & 3 & 1 \end{bmatrix}$`, String.raw`$\begin{bmatrix} 1 & 0 & 0 \\ -2 & 1 & 0 \\ 6 & -3 & 1 \end{bmatrix}$`, String.raw`$\begin{bmatrix} 1 & 0 & 0 \\ -2 & 1 & 0 \\ 0 & -3 & 1 \end{bmatrix}$`]} answer={0} optionNotes={[String.raw`Correct: $(\mat{E}_{32}\mat{E}_{21})\inv = \mat{E}_{21}\inv\mat{E}_{32}\inv$, the order of $\mat{L}$, and in this order multipliers land in place without interaction.`, String.raw`This is $\mat{E}_{32}\inv\mat{E}_{21}\inv$: each factor was inverted but not the product order. That order introduces cross term $3 \cdot 2 = 6$.`, String.raw`This is $\mat{E}_{32}\mat{E}_{21}$, the elimination matrix $\mat{M}$, not its inverse. Notice cross term $6$.`, String.raw`The multipliers are in place but have the sign of $\mat{E}$ rather than its inverse.`]} explanation="This is the LU theorem in miniature: $\mat{M} = \mat{E}_{32}\mat{E}_{21}$ mixes multipliers, and its inverse $\mat{L}$ stores them cleanly in position." />
+
+<NumericExercise id="gflop-lu" title="Factorization cost" difficulty={1} question="Estimate in GFLOP ($10^9$ operations) the dominant cost term for LU factorization of a dense $3000 \times 3000$ matrix." answer={18} rtol={1e-3} hints={[String.raw`The dominant term is $\tfrac{2}{3}n^3$.`]} solution="$\tfrac{2}{3}\cdot 3000^3 = \tfrac{2}{3}\cdot 2.7 \times 10^{10} = 1.8 \times 10^{10}$ flops, or 18 GFLOP. Each additional right-hand side costs $2n^2 = 1.8 \times 10^7$ flops, a thousand times less. At sustained 100 GFLOP/s, factorization takes about 0.18 s." commonMistakes={{ "54": String.raw`That is $2n^3$, the cost of computing the inverse.`, "27": String.raw`That is $n^3$: the factor $\tfrac{2}{3}$ is missing.`, "9": String.raw`That is $\tfrac{1}{3}n^3$, the cost of Cholesky.`, "18000": "This answer is in MFLOP, not GFLOP." }} />
+
+<NumericExercise id="wilkinson-u66" title="Wilkinson growth" difficulty={2} question="The Wilkinson matrix $\mat{W}_6 \in \R^{6\times 6}$ has ones on its diagonal and last column, $-1$ below the diagonal and zeros elsewhere. Apply elimination with partial pivoting. What is the final pivot $u_{66}$?" answer={32} hints={["Are there swaps? In each column the pivot and entries below all have absolute value 1, and partial pivoting keeps the first.", "Follow only the last column: at each step the pivot row is added to each row below it."]} solution="There are no swaps. All multipliers are $-1$, so at step $k$ row $k$ is added to each row $i > k$. The last column starts with ones; after step 1 its entries in rows 2–6 are 2; after step 2 those in rows 3–6 are 4, and so on. After 5 steps, $u_{66} = 2^5 = 32$. Generally $u_{nn} = 2^{n-1}$, the maximum growth bound for partial pivoting." commonMistakes={{ "64": "That is $2^6$: there are $n - 1 = 5$ elimination steps, not 6.", "16": String.raw`That is $2^4$, the value of entry $(5, 6)$; the last step is missing.`, "1": String.raw`The last column changes: each step adds the pivot row.` }} />
+
+<Quiz id="pivote-casi-cero" title="A near-zero pivot" difficulty={2} question="You factor a $6 \times 6$ matrix with entries on the order of 1 using partial pivoting in double precision. Absolute pivot values are $2.05,\ 0.57,\ 1.33,\ 1.31,\ 4.4 \times 10^{-16}$ and $2.2 \times 10^{-16}$. What do you conclude?" options={[String.raw`$\mat{A}$ is invertible because no pivot is exactly zero.`, "The algorithm failed: partial pivoting cannot produce such small pivots.", String.raw`$\mat{A}$ is singular or within rounding distance of singularity: those two pivots are of size $u\norm{\mat{A}}$ and indistinguishable from zero in floating point. With a tolerance, numerical rank is 4; use SVD to decide reliably.`, String.raw`$\mat{A}$ definitely has exact rank 4.`]} answer={2} optionNotes={["This is the usual mistake: a singular matrix almost never produces an exactly zero floating-point pivot.", "Partial-pivot pivots can be arbitrarily small: pivoting only guarantees no larger entry in the column.", String.raw`Correct. This occurs, for example, for a $6 \times 4$ matrix times a $4 \times 6$ matrix, of rank 4 in exact arithmetic.`, "Most likely, but not certain: rank-6 matrices lie within $10^{-16}$ of a rank-4 matrix, and LU cannot distinguish them."]} explanation="Pivots at the level of $u\norm{\mat{A}}$ indicate numerical singularity. LU does not reliably reveal rank (nearly singular matrices can have no small pivots); SVD does." />
+
+<Quiz id="inversa-o-factorizacion" title="Why not inv(A) @ b?" difficulty={2} question="You will solve $\mat{A}\vb{x} = \vb{b}$ with dense $\mat{A}$ of size $n \times n$. Why is `np.linalg.inv(A) @ b` worse than `np.linalg.solve(A, b)`?" options={[String.raw`Only cost: forming the inverse costs $2n^3$ versus $\tfrac23 n^3$, but the result is equally accurate.`, String.raw`Only accuracy: both routes are $\bigO(n^3)$ and cost the same.`, String.raw`Both: it costs roughly three times more and its residual can be of order $\kappa(\mat{A})u$ instead of $u$.`, String.raw`Neither: with many right-hand sides, $\mat{A}\inv\vb{b}$ costs $2n^2$ per system, like two substitutions.`]} answer={2} optionNotes={[String.raw`The cost is correct, but accuracy differs: the inverse route is not backward stable and its residual grows with $\kappa(\mat{A})$.`, "Same asymptotic order is not same cost: the constant is triple, and accuracy is worse too.", String.raw`Correct. The section's figure measured this: with $\kappa(\mat{A}) = 10^{10}$ the inverse residual is orders of magnitude greater.`, "Per-system costs equalize, but the inverse still costs three times more upfront and is less accurate. Reusing the factorization achieves the same per-system cost without either drawback."]} explanation="Cost: $2n^3$ versus $\tfrac23 n^3$. Accuracy: pivoted LU gives relative residual on the order of $u$; the inverse on the order of $\kappa(\mat{A})u$. For sparse $\mat{A}$ add a third reason: the inverse is dense." />
+
+<CodeExercise id="lu-solve-many" title="Factor once, solve many times" difficulty={2} prompt="Implement `lu_solve_many(A, B)`: factor `A` ($n \times n$) **once** with partial pivoting and solve $\mat{A}\mat{X} = \mat{B}$ for all columns of `B` ($n \times k$), using forward and backward substitution (preferably vectorized across $k$ columns). Return `X` with the shape of `B`. Do not use `np.linalg.solve`, `np.linalg.inv` or SciPy. Tests include matrices requiring pivoting." starter={`import numpy as np
+
+def lu_solve_many(A, B):
+    A = np.array(A, dtype=float)
+    B = np.array(B, dtype=float)
+    n = A.shape[0]
+    # 1. factoriza PA = LU con pivoteo parcial (una sola vez)
+    # 2. permuta las filas de B
+    # 3. sustitución hacia delante (L Y = P B) y hacia atrás (U X = Y)
+    pass`} tests={`import numpy as np
+
+def _check(A, B, tol=1e-10):
+    X = lu_solve_many(A, B)
+    assert X is not None, "la función no devuelve nada"
+    X = np.asarray(X, dtype=float)
+    B = np.asarray(B, dtype=float)
+    assert X.shape == B.shape, f"forma {X.shape}, esperaba {B.shape}"
+    R = np.asarray(A, dtype=float) @ X - B
+    rel = np.linalg.norm(R) / (np.linalg.norm(A) * np.linalg.norm(X) + np.linalg.norm(B))
+    assert rel < tol, f"residuo relativo {rel:.2e}: X no resuelve A X = B"
+    return X
+
+def test_aleatoria():
+    "Matriz aleatoria 6×6 con 4 lados derechos"
+    rng = np.random.default_rng(0)
+    A = rng.standard_normal((6, 6))
+    B = rng.standard_normal((6, 4))
+    X = _check(A, B)
+    assert np.allclose(X, np.linalg.solve(A, B)), "no coincide con la solución de referencia"
+
+def test_pivote_nulo():
+    "Pivote nulo en la primera columna: hay que intercambiar filas"
+    A = np.array([[0.0, 2.0, 1.0], [1.0, 1.0, 1.0], [2.0, 1.0, 3.0]])
+    X = _check(A, np.eye(3))
+    assert np.allclose(A @ X, np.eye(3)), "con B = I, X debería ser la inversa de A"
+
+def test_pivote_nulo_tardio():
+    "Ningún cero en la diagonal, pero el segundo pivote sale 0"
+    A = np.array([[4.0, 2, 1, 1], [2, 1, 3, 1], [-2, 3, 1, 2], [1, 1, 2, 4]])
+    x = np.array([1.0, -1, 2, 1])
+    X = _check(A, (A @ x)[:, None])
+    assert np.allclose(X[:, 0], x), f"esperaba {x}, obtuve {X[:, 0]}"
+
+def test_pivote_diminuto():
+    "Pivote 1e-20: sin pivoteo la primera componente sale 0 en lugar de 1"
+    A = np.array([[1e-20, 1.0], [1.0, 1.0]])
+    X = _check(A, np.array([[1.0], [2.0]]))
+    assert abs(X[0, 0] - 1) < 1e-12 and abs(X[1, 0] - 1) < 1e-12, f"esperaba (1, 1), obtuve {X[:, 0]}: ¿has pivotado?"
+
+def test_muchos_lados_derechos():
+    "n = 40 con k = 100 lados derechos"
+    rng = np.random.default_rng(1)
+    A = rng.standard_normal((40, 40))
+    B = rng.standard_normal((40, 100))
+    _check(A, B, tol=1e-12)
+
+def test_sin_atajos():
+    "No usa np.linalg.solve ni np.linalg.inv"
+    originales = (np.linalg.solve, np.linalg.inv)
+    def prohibido(*args, **kwargs):
+        raise AssertionError("no uses np.linalg.solve ni np.linalg.inv: factoriza tú")
+    np.linalg.solve = prohibido
+    np.linalg.inv = prohibido
+    try:
+        rng = np.random.default_rng(2)
+        A = rng.standard_normal((5, 5))
+        B = rng.standard_normal((5, 2))
+        X = lu_solve_many(A, B)
+        assert X is not None, "la función no devuelve nada"
+    finally:
+        np.linalg.solve, np.linalg.inv = originales
+    assert np.allclose(A @ np.asarray(X), B), "X no resuelve A X = B"
+`} solution={`import numpy as np
+
+def lu_solve_many(A, B):
+    A = np.array(A, dtype=float)
+    B = np.array(B, dtype=float)
+    n = A.shape[0]
+    U = A.copy()
+    L = np.eye(n)
+    perm = np.arange(n)
+    for k in range(n - 1):
+        r = k + int(np.argmax(np.abs(U[k:, k])))
+        if r != k:
+            U[[k, r], :] = U[[r, k], :]
+            L[[k, r], :k] = L[[r, k], :k]
+            perm[[k, r]] = perm[[r, k]]
+        if U[k, k] == 0.0:
+            continue
+        ell = U[k + 1:, k] / U[k, k]
+        L[k + 1:, k] = ell
+        U[k + 1:, k:] -= np.outer(ell, U[k, k:])
+    Y = B[perm].copy()
+    for i in range(n):                      # L Y = P B, con unos en la diagonal
+        Y[i] -= L[i, :i] @ Y[:i]
+    X = np.zeros_like(Y)
+    for i in range(n - 1, -1, -1):          # U X = Y
+        X[i] = (Y[i] - U[i, i + 1:] @ X[i + 1:]) / U[i, i]
+    return X`} hints={["Reuse the lab's `lu_parcial` structure, but store the permutation as vector `perm` and apply it to rows of `B` using `B[perm]`.", "Substitutions work the same with `Y` of shape $(n, k)$: `Y[i] -= L[i, :i] @ Y[:i]` updates row $i$ across all $k$ columns at once.", String.raw`When exchanging rows $k$ and $r$ of $\mat{U}$, also swap columns $0, \dots, k-1$ of those rows in $\mat{L}$.`]} />
+
+## Summary
+
+<KeyIdea>Solving $\mat{A}\vb{x} = \vb{b}$ means factorizing: Gaussian elimination is a product of elementary matrices recorded as $\mat{P}\mat{A} = \mat{L}\mat{U}$, costing $\tfrac{2}{3}n^3$ once and $2n^2$ per right-hand side, requiring pivoting for stability and making calculation of $\mat{A}\inv$ unnecessary and inadvisable.</KeyIdea>
+
+- **Three outcomes.** Solutions form $\vb{x}_p + \nullsp(\mat{A})$: none, one or infinitely many. Existence is determined by $\vb{b}$ (is it in the column space?); uniqueness only by $\mat{A}$ (independent columns?). A singular square matrix never gives a unique solution, and $\vb{b}$ decides between none and infinitely many.
+- **Reduced row echelon form.** It is unique and reveals everything: pivots, free variables, row $0 = 1$ of inconsistent systems, and the general solution as a particular solution plus a combination of special solutions. It is an exact tool; floating point requires tolerances.
+- **LU.** Each row operation is an elementary matrix; those at step $k$ form a Gauss transformation, and the product of their inverses places each multiplier in position in $\mat{L}$. With the factorization, solving takes two triangular substitutions.
+- **Pivoting.** A small pivot destroys the solution even for a well-conditioned matrix because it increases growth factor and backward error. Partial pivoting ($\abs{\ell_{ik}} \le 1$) gives $\mat{P}\mat{A} = \mat{L}\mat{U}$ and, barring pathological matrices such as Wilkinson's, a backward-stable algorithm.
+- **Do not invert.** The inverse costs three times more, can leave residuals $\kappa(\mat{A})$ times larger and is dense even if $\mat{A}$ is not. Factor once, reuse for each right-hand side and, if speed matters, factor at low precision and refine at high precision.

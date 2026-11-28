@@ -17,7 +17,8 @@ const C_OUT = 'var(--viz-2)';
 const C_IN = 'var(--viz-1)';
 const C_TRUE = 'var(--ink-2)';
 
-export default function SelectionLeak() {
+export default function SelectionLeak({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [signal, setSignal] = useState<'none' | 'info'>('none');
@@ -65,9 +66,9 @@ export default function SelectionLeak() {
   const mg1 = { l: narrow ? 70 : 92, r: 14, t: 14, b: 32 };
   const sx1 = scaleOf(0.3, 1, mg1.l, w - mg1.r);
   const rows = [
-    { key: 'out', label: narrow ? 'fuera' : 'selección fuera', vals: out, color: C_OUT, hollow: false },
-    { key: 'in', label: narrow ? 'dentro' : 'selección dentro', vals: ins, color: C_IN, hollow: false },
-    { key: 'tru', label: narrow ? 'real' : 'exactitud real', vals: tru, color: C_TRUE, hollow: true },
+    { key: 'out', label: english ? (narrow ? 'outside' : 'selection outside') : narrow ? 'fuera' : 'selección fuera', vals: out, color: C_OUT, hollow: false },
+    { key: 'in', label: english ? (narrow ? 'inside' : 'selection inside') : narrow ? 'dentro' : 'selección dentro', vals: ins, color: C_IN, hollow: false },
+    { key: 'tru', label: english ? (narrow ? 'true' : 'true accuracy') : narrow ? 'real' : 'exactitud real', vals: tru, color: C_TRUE, hollow: true },
   ];
   const rowY = (i: number) => r2(mg1.t + 4 + ((i + 0.5) * (H1 - mg1.t - mg1.b - 4)) / 3);
 
@@ -88,6 +89,10 @@ export default function SelectionLeak() {
 
   const gap = 100 * (mOut - mTr);
   const status = (() => {
+    if (english && res) {
+      if (signal === 'none') return { tone: 'warn' as const, text: `There is nothing to learn: true accuracy of any model is 50%. Choosing ${k} of ${p} features on all rows and then validating gives ${num(100 * mOut, 0)}%; the largest absolute t among the ${p} noise features averages ${num(bestT, 1)}, which would be notable for one feature. With selection inside each fold: ${num(100 * mIn, 0)}%.` };
+      return { tone: 'info' as const, text: `With ${Q_INFO} true features (mean difference δ = ${DELTA}) the model learns, yet selecting outside CV gives ${num(100 * mOut, 0)}% when the procedure achieves ${num(100 * mTr, 0)}% on new data: optimism of ${num(gap, 0)} points. CV with selection inside gives ${num(100 * mIn, 0)}%, ${mIn < mTr - 0.015 ? 'slightly below the true result because it trains on 80% of rows' : 'almost the true result: an honest estimate'}.` };
+    }
     if (!res) return null;
     if (signal === 'none')
       return { tone: 'warn' as const, text: `No hay nada que aprender: el acierto real de cualquier modelo es el 50 %. Elegir ${k} de ${p} variables con todas las filas y validar después da ${num(100 * mOut, 0)} %; el mayor $\\abs{t}$ entre las ${p} variables de ruido es de media ${num(bestT, 1)}, que sobre una sola variable sería un hallazgo. Con la selección dentro de cada pliegue, ${num(100 * mIn, 0)} %.` };
@@ -98,29 +103,29 @@ export default function SelectionLeak() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Empieza sin señal, sube $p$ hasta 10 000 y recorre $k$. Después activa la señal moderada y compara la fila de «fuera» con la «real». El panel inferior muestra todas las $k$ a la vez."
+      hint={english ? "Start without signal, raise $p$ to 10,000 and vary $k$. Then enable moderate signal and compare the outside-selection row with the true result. The bottom panel shows all $k$ at once." : "Empieza sin señal, sube $p$ hasta 10 000 y recorre $k$. Después activa la señal moderada y compara la fila de «fuera» con la «real». El panel inferior muestra todas las $k$ a la vez."}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={english ? "Data" : "Datos"}
             value={signal}
             onChange={setSignal}
             options={[
-              { value: 'none', label: 'Sin ninguna señal' },
-              { value: 'info', label: `Señal: ${Q_INFO} variables reales` },
+              { value: 'none', label: english ? 'No signal' : 'Sin ninguna señal' },
+              { value: 'info', label: english ? `Signal: ${Q_INFO} true features` : `Señal: ${Q_INFO} variables reales` },
             ]}
           />
-          <Slider label="Variables $p$" value={pIdx} min={0} max={P_STEPS.length - 1} step={1} onChange={setPIdx} format={() => String(p)} />
-          <Slider label="Ejemplos $n$" value={nIdx} min={0} max={N_STEPS.length - 1} step={1} onChange={setNIdx} format={() => String(n)} />
-          <Slider label="Variables que se conservan $k$" value={ki} min={0} max={grid.length - 1} step={1} onChange={setKIdx} format={() => String(k)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras {reps} repeticiones</Button>
+          <Slider label={english ? "Features $p$" : "Variables $p$"} value={pIdx} min={0} max={P_STEPS.length - 1} step={1} onChange={setPIdx} format={() => String(p)} />
+          <Slider label={english ? "Examples $n$" : "Ejemplos $n$"} value={nIdx} min={0} max={N_STEPS.length - 1} step={1} onChange={setNIdx} format={() => String(n)} />
+          <Slider label={english ? "Features retained $k$" : "Variables que se conservan $k$"} value={ki} min={0} max={grid.length - 1} step={1} onChange={setKIdx} format={() => String(k)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{english ? `Another ${reps} repetitions` : `Otras ${reps} repeticiones`}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="CV con la selección fuera del bucle" value={res ? `${num(100 * mOut, 1)} % ± ${num(100 * sd(out), 1)}` : '…'} color={C_OUT} emphasis />
-          <Readout label="CV con la selección dentro del pipeline" value={res ? `${num(100 * mIn, 1)} % ± ${num(100 * sd(ins), 1)}` : '…'} color={C_IN} />
-          <Readout label="Exactitud real del procedimiento (1000 ejemplos nuevos)" value={res ? `${num(100 * mTr, 1)} % ± ${num(100 * sd(tru), 1)}` : '…'} color={C_TRUE} />
+          <Readout label={english ? "CV with selection outside the loop" : "CV con la selección fuera del bucle"} value={res ? `${num(100 * mOut, 1)} % ± ${num(100 * sd(out), 1)}` : '…'} color={C_OUT} emphasis />
+          <Readout label={english ? "CV with selection inside the pipeline" : "CV con la selección dentro del pipeline"} value={res ? `${num(100 * mIn, 1)} % ± ${num(100 * sd(ins), 1)}` : '…'} color={C_IN} />
+          <Readout label={english ? "True procedure accuracy (1000 new examples)" : "Exactitud real del procedimiento (1000 ejemplos nuevos)"} value={res ? `${num(100 * mTr, 1)} % ± ${num(100 * sd(tru), 1)}` : '…'} color={C_TRUE} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -130,13 +135,13 @@ export default function SelectionLeak() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Exactitud con $k = ${k}$ variables en ${reps} conjuntos de datos distintos ($n = ${n}$, $p = ${p}$, CV estratificada de 5 pliegues)${busy ? ' · calculando…' : ''}`} />
+        <RichText text={english ? `Accuracy with $k = ${k}$ features in ${reps} distinct datasets ($n = ${n}$, $p = ${p}$, stratified 5-fold CV)${busy ? " · calculating…" : ""}` : `Exactitud con $k = ${k}$ variables en ${reps} conjuntos de datos distintos ($n = ${n}$, $p = ${p}$, CV estratificada de 5 pliegues)${busy ? ' · calculando…' : ''}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, opacity: busy ? 0.55 : 1, transition: 'opacity 120ms' }}>
-        <Frame width={w} height={H1} m={mg1} sx={sx1} sy={(v) => v} xTicks={linearTicks(0.3, 1, narrow ? 4 : 7, (v) => `${Math.round(100 * v)} %`)} yTicks={[]} xLabel="exactitud" ariaLabel="Exactitud de CV con selección fuera y dentro del bucle y exactitud real, por conjunto de datos" clip={false}>
+        <Frame width={w} height={H1} m={mg1} sx={sx1} sy={(v) => v} xTicks={linearTicks(0.3, 1, narrow ? 4 : 7, (v) => `${Math.round(100 * v)} %`)} yTicks={[]} xLabel={english ? "accuracy" : "exactitud"} ariaLabel={english ? "CV accuracy with selection outside and inside the loop, and true accuracy, per dataset" : "Exactitud de CV con selección fuera y dentro del bucle y exactitud real, por conjunto de datos"} clip={false}>
           <line x1={sx1(0.5)} x2={sx1(0.5)} y1={mg1.t} y2={H1 - mg1.b} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
           <SvgText x={sx1(0.5) + 4} y={mg1.t + 2} size={10.5} weight={500}>
-            azar
+            {english ? 'chance' : 'azar'}
           </SvgText>
           {rows.map((row, ri) => {
             const yy = rowY(ri);
@@ -155,9 +160,9 @@ export default function SelectionLeak() {
           })}
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-          <RichText text={`Media de las ${reps} repeticiones según cuántas variables conservas (la línea vertical marca $k = ${k}$)`} />
+          <RichText text={english ? `Mean of ${reps} repetitions versus features retained (vertical line marks $k = ${k}$)` : `Media de las ${reps} repeticiones según cuántas variables conservas (la línea vertical marca $k = ${k}$)`} />
         </div>
-        <Frame width={w} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={kTicks} yTicks={linearTicks(0.4, 1, 6, (v) => `${Math.round(100 * v)} %`)} xLabel="variables conservadas k (escala logarítmica)" ariaLabel="Exactitud media frente al número de variables conservadas" clip>
+        <Frame width={w} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={kTicks} yTicks={linearTicks(0.4, 1, 6, (v) => `${Math.round(100 * v)} %`)} xLabel={english ? "features retained k (log scale)" : "variables conservadas k (escala logarítmica)"} ariaLabel={english ? "Mean accuracy versus number of features retained" : "Exactitud media frente al número de variables conservadas"} clip>
           <line x1={mg2.l} x2={w - mg2.r} y1={sy2(0.5)} y2={sy2(0.5)} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
           <line x1={sx2(k)} x2={sx2(k)} y1={mg2.t} y2={H2 - mg2.b} stroke="var(--ink-3)" strokeWidth={1.4} />
           {series.map((s) => (
@@ -172,10 +177,10 @@ export default function SelectionLeak() {
       </div>
       <Legend
         items={[
-          { label: 'selección con todas las filas, luego CV', color: C_OUT, kind: 'dot' },
-          { label: 'selección dentro de cada pliegue', color: C_IN, kind: 'dot' },
-          { label: 'exactitud real (datos nuevos)', color: C_TRUE, kind: 'dash' },
-          { label: 'azar (50 %)', color: 'var(--ink-3)', kind: 'dash' },
+          { label: english ? 'selection using all rows, then CV' : 'selección con todas las filas, luego CV', color: C_OUT, kind: 'dot' },
+          { label: english ? 'selection inside each fold' : 'selección dentro de cada pliegue', color: C_IN, kind: 'dot' },
+          { label: english ? 'true accuracy (new data)' : 'exactitud real (datos nuevos)', color: C_TRUE, kind: 'dash' },
+          { label: english ? 'chance (50%)' : 'azar (50 %)', color: 'var(--ink-3)', kind: 'dash' },
         ]}
       />
     </Widget>

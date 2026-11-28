@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, ControlGroup, Segmented, Select, Slider, Readout, Callout, Legend, Player, useStepper, RichText } from '@/widgets/kit';
 import { SERIES, seriesBuffer, fmtAny, tup, r2, useNarrow } from './lib';
@@ -23,7 +24,8 @@ const correctRows = (k: number, s: number) => Math.floor((SERIES.length - k) / s
  * Con sliding_window_view la forma se calcula y se comprueba; con as_strided el lector elige forma y
  * strides a mano y ve leer bytes desalineados o fuera del buffer (valores reales de un buffer float64).
  */
-export default function SlidingWindowStrides() {
+export default function SlidingWindowStrides({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('swv');
   const [k, setK] = useState(4);
   const [s, setS] = useState(2);
@@ -113,9 +115,9 @@ export default function SlidingWindowStrides() {
   const code = mode === 'swv' ? `W = sliding_window_view(x, ${k})[::${s}]` : `W = as_strided(x, shape=(${m}, ${k}), strides=(${sr}, ${sc}))`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Reproduce para ver construirse la matriz fila a fila. Toca una celda de la matriz para ver qué bytes lee."
+      hint={en ? "Play the sequence to build the matrix one row at a time. Select a cell to see the bytes it reads." : "Reproduce para ver construirse la matriz fila a fila. Toca una celda de la matriz para ver qué bytes lee."}
       onReset={() => {
         setMode('swv');
         setK(4);
@@ -130,9 +132,9 @@ export default function SlidingWindowStrides() {
       }}
       controls={
         <>
-          <ControlGroup title="Construcción">
+          <ControlGroup title={en ? "Construction" : "Construcción"}>
             <Segmented
-              label="Función"
+              label={en ? "Function" : "Función"}
               value={mode}
               onChange={(v) => {
                 setMode(v);
@@ -148,7 +150,7 @@ export default function SlidingWindowStrides() {
               ]}
             />
             <Slider
-              label="Tamaño de ventana $k$"
+              label={en ? "Window size $k$" : "Tamaño de ventana $k$"}
               value={k}
               min={1}
               max={12}
@@ -160,56 +162,56 @@ export default function SlidingWindowStrides() {
               }}
               color={C_ROW}
             />
-            {mode === 'swv' && <Slider label="Paso entre ventanas $s$" value={s} min={1} max={6} step={1} onChange={(v) => { setS(v); stepper.setStep(9999); }} color={C_OK} />}
+            {mode === 'swv' && <Slider label={en ? "Step between windows $s$" : "Paso entre ventanas $s$"} value={s} min={1} max={6} step={1} onChange={(v) => { setS(v); stepper.setStep(9999); }} color={C_OK} />}
           </ControlGroup>
           {mode === 'as' && (
-            <ControlGroup title="as_strided a mano">
+            <ControlGroup title={en ? "Manual as_strided" : "as_strided a mano"}>
               <Select
-                label="Ejemplos"
+                label={en ? "Examples" : "Ejemplos"}
                 value={preset}
                 onChange={(p) => p !== 'custom' && applyPreset(p)}
                 options={[
-                  ...(preset === 'custom' ? [{ value: 'custom' as Preset, label: 'Personalizado' }] : []),
-                  { value: 'ok', label: 'Correcto: strides (16, 8)' },
-                  { value: 'elem', label: 'Strides en elementos: (2, 1)' },
-                  { value: 'extra', label: 'Una fila de más' },
-                  { value: 'zero', label: 'Stride de fila 0' },
+                  ...(preset === 'custom' ? [{ value: 'custom' as Preset, label: (en ? "Custom" : "Personalizado") }] : []),
+                  { value: 'ok', label: (en ? "Correct: strides (16, 8)" : "Correcto: strides (16, 8)") },
+                  { value: 'elem', label: (en ? "Strides in elements: (2, 1)" : "Strides en elementos: (2, 1)") },
+                  { value: 'extra', label: (en ? "One extra row" : "Una fila de más") },
+                  { value: 'zero', label: (en ? "Row stride 0" : "Stride de fila 0") },
                 ]}
               />
-              <Slider label="Filas $m$" value={m} min={1} max={14} step={1} onChange={(v) => { setM(v); setPreset('custom'); stepper.setStep(9999); }} />
-              <Slider label="Stride de fila (bytes)" value={sr} min={0} max={40} step={1} onChange={(v) => { setSr(v); setPreset('custom'); stepper.setStep(9999); }} />
-              <Slider label="Stride de columna (bytes)" value={sc} min={0} max={16} step={1} onChange={(v) => { setSc(v); setPreset('custom'); stepper.setStep(9999); }} />
+              <Slider label={en ? "Rows $m$" : "Filas $m$"} value={m} min={1} max={14} step={1} onChange={(v) => { setM(v); setPreset('custom'); stepper.setStep(9999); }} />
+              <Slider label={en ? "Row stride (bytes)" : "Stride de fila (bytes)"} value={sr} min={0} max={40} step={1} onChange={(v) => { setSr(v); setPreset('custom'); stepper.setStep(9999); }} />
+              <Slider label={en ? "Column stride (bytes)" : "Stride de columna (bytes)"} value={sc} min={0} max={16} step={1} onChange={(v) => { setSc(v); setPreset('custom'); stepper.setStep(9999); }} />
             </ControlGroup>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="forma de `W`" value={tup([rows, k])} />
+          <Readout label={en ? "shape of `W`" : "forma de `W`"} value={tup([rows, k])} />
           <Readout label="strides (bytes)" value={tup([rs, cs])} emphasis />
-          <Readout label="memoria nueva de la vista" value="0 B (usa los 96 B de x)" color={C_OK} />
-          <Readout label="una copia ocuparía" value={`${rows * k * 8} B`} />
-          {mode === 'as' && <Readout label="lecturas desalineadas · fuera" value={`${nMis} · ${nOut}`} color={nOut ? C_OUT : nMis ? C_MIS : undefined} />}
+          <Readout label={en ? "new memory for the view" : "memoria nueva de la vista"} value={en ? "0 B (uses the 96 B of x)" : "0 B (usa los 96 B de x)"} color={C_OK} />
+          <Readout label={en ? "memory required for a copy" : "una copia ocuparía"} value={`${rows * k * 8} B`} />
+          {mode === 'as' && <Readout label={en ? "misaligned · out-of-bounds reads" : "lecturas desalineadas · fuera"} value={`${nMis} · ${nOut}`} color={nOut ? C_OUT : nMis ? C_MIS : undefined} />}
           {selRead && sel && (
             <Readout
-              label={`$W[${sel[0]}, ${sel[1]}]$ lee el byte ${sel[0]}·${rs} + ${sel[1]}·${cs}`}
-              value={`${selRead.b} → ${selRead.kind === 'out' ? 'fuera del buffer' : fmtAny(selRead.v as number)}`}
+              label={`$W[${sel[0]}, ${sel[1]}]$ ${en ? 'reads byte' : 'lee el byte'} ${sel[0]}·${rs} + ${sel[1]}·${cs}`}
+              value={`${selRead.b} → ${selRead.kind === 'out' ? (en ? "outside the buffer" : "fuera del buffer") : fmtAny(selRead.v as number)}`}
               color={colorOf(selRead)}
             />
           )}
           {mode === 'swv' ? (
             <Callout tone="info">
-              <RichText text={`Filas: $m = \\lfloor (12 - ${k}) / ${s} \\rfloor + 1 = ${rows}$. El elemento más compartido aparece en ${Math.max(...coverage)} ventanas (nunca más de $\\lceil k/s \\rceil = ${Math.ceil(k / s)}$) sin estar repetido en memoria.`} />
+              <RichText text={(en ? `Rows: $m = \\lfloor (12 - ${k}) / ${s} \\rfloor + 1 = ${rows}$. The most shared element appears in ${Math.max(...coverage)} windows, at most $\\lceil k/s \\rceil = ${Math.ceil(k / s)}$, with one copy in memory.` : `Filas: $m = \\lfloor (12 - ${k}) / ${s} \\rfloor + 1 = ${rows}$. El elemento más compartido aparece en ${Math.max(...coverage)} ventanas (nunca más de $\\lceil k/s \\rceil = ${Math.ceil(k / s)}$) sin estar repetido en memoria.`)} />
             </Callout>
           ) : nOut || nMis ? (
             <Callout tone="warn">
               <RichText
-                text={`${nOut ? `${nOut} lecturas caen fuera de los 96 bytes de \`x\`: NumPy leería lo que haya en esa memoria, o el proceso moriría. ` : ''}${nMis ? `${nMis} lecturas empiezan a mitad de un float64 y mezclan bytes de dos elementos: valores basura. ` : ''}\`as_strided\` no comprueba nada.`}
+                text={`${nOut ? (en ? `${nOut} reads fall outside the 96 bytes of \`x\`. In NumPy these reads could return unrelated data or crash the process. ` : `${nOut} lecturas caen fuera de los 96 bytes de \`x\`: NumPy leería lo que haya en esa memoria, o el proceso moriría. `) : ''}${nMis ? (en ? `${nMis} reads start in the middle of a float64 and mix bytes from two elements, producing garbage values. ` : `${nMis} lecturas empiezan a mitad de un float64 y mezclan bytes de dos elementos: valores basura. `) : ''}${en ? '`as_strided` does not perform these checks.' : '`as_strided` no comprueba nada.'}`}
               />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text="Todas las lecturas son válidas y alineadas." />
+              <RichText text={en ? "All reads are valid and aligned." : "Todas las lecturas son válidas y alineadas."} />
             </Callout>
           )}
         </>
@@ -218,14 +220,14 @@ export default function SlidingWindowStrides() {
       <div style={{ padding: '0 0.25rem 0.4rem', minWidth: 0 }}>
         <code style={{ fontSize: '0.95em', overflowWrap: 'anywhere' }}>{code}</code>
       </div>
-      <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: `${Math.round(width * 1.15)}px`, margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label="Serie en memoria y matriz de ventanas">
+      <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: `${Math.round(width * 1.15)}px`, margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label={en ? "Series in memory and window matrix" : "Serie en memoria y matriz de ventanas"}>
         <defs>
           <pattern id="swv-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <line x1="0" y1="0" x2="0" y2="6" stroke="var(--viz-8)" strokeWidth="1.5" opacity="0.45" />
           </pattern>
         </defs>
         <text x={sx} y={r2(12 * fs)} fontSize={11.5 * fs} fontWeight={600} fill="var(--ink-2)">
-          {curRow >= 0 && curRow < rows ? `x en memoria · barras: bytes que lee la fila ${curRow} de W` : 'x en memoria (float64, 8 bytes por elemento)'}
+          {curRow >= 0 && curRow < rows ? (en ? `x in memory · bars show the bytes read by row ${curRow} of W` : `x en memoria · barras: bytes que lee la fila ${curRow} de W`) : (en ? "x in memory (float64, 8 bytes per element)" : "x en memoria (float64, 8 bytes por elemento)")}
         </text>
         {/* barras de lectura de la fila actual */}
         {curReads.map((r, j) => (
@@ -258,14 +260,14 @@ export default function SlidingWindowStrides() {
         })}
         <line x1={r2(xb(NB))} x2={r2(xb(NB))} y1={r2(stripY - 6)} y2={r2(stripY + CW + 4)} stroke={C_OUT} strokeWidth={2} />
         <text x={r2(xb(NB) + 4)} y={r2(stripY - 10)} fontSize={10 * fs} fill={C_OUT} fontWeight={600}>
-          fin del buffer
+          {en ? 'end of buffer' : 'fin del buffer'}
         </text>
         {/* matriz de ventanas */}
         <text x={r2(mx)} y={r2(matY)} fontSize={11.5 * fs} fontWeight={600} fill="var(--ink-2)">
-          W, forma {tup([rows, k])}
+          W, {en ? 'shape' : 'forma'} {tup([rows, k])}
         </text>
         <text x={r2(mx + 22 + k * MW + meanW / 2)} y={r2(matY)} textAnchor="middle" fontSize={10.5 * fs} fill="var(--ink-3)">
-          media
+          {en ? 'mean' : 'media'}
         </text>
         {reads.map((row, i) => {
           const visible = allShown || i <= step;
@@ -296,13 +298,13 @@ export default function SlidingWindowStrides() {
         })}
       </svg>
       <div style={{ padding: '0.4rem 0.25rem 0', display: 'grid', gap: '0.45rem', minWidth: 0 }}>
-        <Player stepper={stepper} label={(st) => (st >= rows ? 'completa' : `fila ${st}`)} />
+        <Player locale={locale} stepper={stepper} label={(st) => (st >= rows ? (en ? "complete" : "completa") : `${en ? 'row' : 'fila'} ${st}`)} />
         <Legend
           items={[
-            { label: 'lectura alineada', color: C_OK, kind: 'area' },
-            { label: 'desalineada (basura)', color: C_MIS, kind: 'area' },
-            { label: 'fuera del buffer', color: C_OUT, kind: 'area' },
-            { label: '×n: ventanas que comparten ese elemento', color: C_ROW, kind: 'dot' },
+            { label: (en ? "aligned read" : "lectura alineada"), color: C_OK, kind: 'area' },
+            { label: (en ? "misaligned (garbage)" : "desalineada (basura)"), color: C_MIS, kind: 'area' },
+            { label: (en ? "outside the buffer" : "fuera del buffer"), color: C_OUT, kind: 'area' },
+            { label: (en ? "×n: windows sharing the element" : "×n: ventanas que comparten ese elemento"), color: C_ROW, kind: 'dot' },
           ]}
         />
       </div>

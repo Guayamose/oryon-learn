@@ -89,7 +89,8 @@ const CAM_WIDE: { position: Vec3; target: Vec3 } = { position: [3.9, -3.9, 3.0],
 const CAM_NARROW: { position: Vec3; target: Vec3 } = { position: [4.6, -4.6, 3.5], target: [0.85, 0.75, 0.45] };
 
 /** Cubo unidad y su imagen por A, con λ para aplastar la tercera columna sobre el plano de las otras dos. */
-export default function CubeImage3D() {
+export default function CubeImage3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [M, setM] = useState<M3>(PRESETS.inicial.m);
   const [preset, setPreset] = useState('inicial');
@@ -140,19 +141,20 @@ export default function CubeImage3D() {
     setView('imagen');
   };
 
-  const orient = flat ? 'ninguna (plano)' : dShown > 0 ? 'se conserva' : 'se invierte';
+  const orient = flat ? (en ? 'none (flat)' : 'ninguna (plano)') : dShown > 0 ? (en ? 'preserved' : 'se conserva') : (en ? 'reversed' : 'se invierte');
   const density = flat ? `${N} → ∞` : `${N} → ${num(N / Math.abs(dShown), 0)}`;
   const moving = s > 0.001 && s < 0.999;
 
   return (
     <Widget
-      hint="Gira la escena arrastrando el fondo (Ctrl + rueda acerca). Arrastra los números de $\mat{A}$ y lleva $\lambda$ hasta 1 y más allá."
+      locale={locale}
+      hint={en ? "Rotate the scene by dragging the background (Ctrl + wheel zooms). Drag the numbers in $\\mat{A}$ and move $\\lambda$ to 1 and beyond." : "Gira la escena arrastrando el fondo (Ctrl + rueda acerca). Arrastra los números de $\\mat{A}$ y lleva $\\lambda$ hasta 1 y más allá."}
       onReset={reset}
       controls={
         <>
           <div>
             <span style={labelStyle}>
-              <RichText text="Matriz $\mat{A} = [\,\vb{a}_1\;\vb{a}_2\;\vb{a}_3\,]$" />
+              <RichText text={en ? "Matrix $\\mat{A} = [\\,\\vb{a}_1\\;\\vb{a}_2\\;\\vb{a}_3\\,]$" : "Matriz $\\mat{A} = [\\,\\vb{a}_1\\;\\vb{a}_2\\;\\vb{a}_3\\,]$"} />
             </span>
             <MatrixInput
               value={M}
@@ -169,7 +171,7 @@ export default function CubeImage3D() {
             />
           </div>
           <Select
-            label="Ejemplos"
+            label={en ? "Examples" : "Ejemplos"}
             value={preset}
             onChange={(p) => {
               if (p === 'custom') return;
@@ -178,18 +180,18 @@ export default function CubeImage3D() {
               setLambda(0);
             }}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom', label: 'Personalizada' }] : []),
-              ...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label })),
+              ...(preset === 'custom' ? [{ value: 'custom', label: en ? 'Custom' : 'Personalizada' }] : []),
+              ...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? ({ inicial: 'Initial matrix', cizalla: 'Shear (det = 1)', escalado: 'Scaling diag(2, 1, 0.5)', intercambio: 'Swap x and y', reflexion: 'Reflection z → −z', singular: 'Coplanar columns' } as Record<string, string>)[k] : v.label })),
             ]}
           />
-          <Slider label="Aplastar $\vb{a}_3$ hacia el plano de $\vb{a}_1, \vb{a}_2$: $\lambda$" value={lambda} min={0} max={1.6} step={0.01} onChange={setLambda} color={ROLE.e3} />
+          <Slider label={en ? "Flatten $\\vb{a}_3$ toward the plane of $\\vb{a}_1, \\vb{a}_2$: $\\lambda$" : "Aplastar $\\vb{a}_3$ hacia el plano de $\\vb{a}_1, \\vb{a}_2$: $\\lambda$"} value={lambda} min={0} max={1.6} step={0.01} onChange={setLambda} color={ROLE.e3} />
           <Segmented
-            label="Mostrar"
+            label={en ? "Show" : "Mostrar"}
             value={view}
             onChange={setView}
             options={[
-              { value: 'cubo', label: 'Cubo $[0,1]^3$' },
-              { value: 'imagen', label: 'Su imagen por $\\mat{A}$' },
+              { value: 'cubo', label: en ? 'Cube $[0,1]^3$' : 'Cubo $[0,1]^3$' },
+              { value: 'imagen', label: en ? 'Its image under $\\mat{A}$' : 'Su imagen por $\\mat{A}$' },
             ]}
           />
         </>
@@ -197,17 +199,17 @@ export default function CubeImage3D() {
       readouts={
         <>
           <Readout label="$\det \mat{A}$" value={signedNum(dShown, 3)} emphasis color={signColor(dShown)} />
-          <Readout label="Volumen $= \abs{\det \mat{A}}$" value={num(Math.abs(dShown), 3)} />
+          <Readout label={en ? "Volume $= \\abs{\\det \\mat{A}}$" : "Volumen $= \\abs{\\det \\mat{A}}$"} value={num(Math.abs(dShown), 3)} />
           {lambda > 0 && <Readout label="$(1 - \lambda)\det \mat{A}_{\lambda = 0}$" value={`${num(1 - lambda)} × ${num(d0, 3)}`} />}
-          <Readout label="Orientación" value={orient} />
-          <Readout label="Puntos por unidad³" value={density} />
+          <Readout label={en ? "Orientation" : "Orientación"} value={orient} />
+          <Readout label={en ? "Points per unit³" : "Puntos por unidad³"} value={density} />
           {flat ? (
             <Callout tone="warn">
-              <RichText text="$\det \mat{A} = 0$: las tres columnas están en un plano y el cubo se aplasta sobre él. Puntos distintos van al mismo sitio y $\mat{A}$ no se puede invertir." />
+              <RichText text={en ? "$\\det \\mat{A} = 0$: the three columns lie in a plane and the cube is flattened onto it. Distinct points map to the same place and $\\mat{A}$ is not invertible." : "$\\det \\mat{A} = 0$: las tres columnas están en un plano y el cubo se aplasta sobre él. Puntos distintos van al mismo sitio y $\\mat{A}$ no se puede invertir."} />
             </Callout>
           ) : dShown < 0 ? (
             <Callout tone="info">
-              <RichText text="$\det \mat{A} < 0$: la terna $(\vb{a}_1, \vb{a}_2, \vb{a}_3)$ es levógira y la imagen es una versión en espejo del cubo, como una mano izquierda frente a una derecha." />
+              <RichText text={en ? "$\\det \\mat{A} < 0$: the triple $(\\vb{a}_1, \\vb{a}_2, \\vb{a}_3)$ is left-handed and the image is a mirror image of the cube, like a left hand versus a right hand." : "$\\det \\mat{A} < 0$: la terna $(\\vb{a}_1, \\vb{a}_2, \\vb{a}_3)$ es levógira y la imagen es una versión en espejo del cubo, como una mano izquierda frente a una derecha."} />
             </Callout>
           ) : null}
         </>
@@ -216,15 +218,15 @@ export default function CubeImage3D() {
       <div style={{ padding: '0 2px 6px' }}>
         <Legend
           items={[
-            { label: 'cubo unidad (volumen 1)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'imagen, $\\det > 0$', color: SIGN.pos, kind: 'area' },
-            { label: 'imagen, $\\det < 0$', color: SIGN.neg, kind: 'area' },
-            { label: 'puntos uniformes', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'unit cube (volume 1)' : 'cubo unidad (volumen 1)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'image, $\\det > 0$' : 'imagen, $\\det > 0$', color: SIGN.pos, kind: 'area' },
+            { label: en ? 'image, $\\det < 0$' : 'imagen, $\\det < 0$', color: SIGN.neg, kind: 'area' },
+            { label: en ? 'uniform points' : 'puntos uniformes', color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 360 : 410} extent={2} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel="Cubo unidad, sus puntos y su imagen por la matriz A">
+        <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 360 : 410} extent={2} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel={en ? "Unit cube, its points and their image under matrix A" : "Cubo unidad, sus puntos y su imagen por la matriz A"}>
           <WheelZoomWithModifier />
           <OrbitTarget target={narrow ? CAM_NARROW.target : CAM_WIDE.target} />
           <Parallelepiped a={[1, 0, 0]} b={[0, 1, 0]} c={[0, 0, 1]} color={t.ink2} faceOpacity={0} edgeOpacity={0.9} edgeWidth={1.4} dashed />
@@ -254,12 +256,12 @@ export default function CubeImage3D() {
         <RichText
           text={
             moving
-              ? `Transición: se dibuja $(1-s)\\mat{I} + s\\mat{A}$, con $\\det = ${num(dNow, 3).replace('−', '-')}$ en este instante.`
+              ? (en ? `Transition: drawing $(1-s)\\mat{I} + s\\mat{A}$, with $\\det = ${num(dNow, 3).replace('−', '-')}$ at this instant.` : `Transición: se dibuja $(1-s)\\mat{I} + s\\mat{A}$, con $\\det = ${num(dNow, 3).replace('−', '-')}$ en este instante.`)
               : s >= 0.999
                 ? flat
-                  ? `Los ${N} puntos han caído sobre un plano: volumen 0.`
-                  : `Los mismos ${N} puntos ocupan ahora un volumen $${num(Math.abs(dShown), 3)}$: su densidad se ha dividido por $\\abs{\\det \\mat{A}}$.`
-                : `${N} puntos uniformes en el cubo unidad, de volumen 1.`
+                  ? (en ? `The ${N} points have fallen onto a plane: volume 0.` : `Los ${N} puntos han caído sobre un plano: volumen 0.`)
+                  : (en ? `The same ${N} points now occupy a volume $${num(Math.abs(dShown), 3)}$: their density has been divided by $\\abs{\\det \\mat{A}}$.` : `Los mismos ${N} puntos ocupan ahora un volumen $${num(Math.abs(dShown), 3)}$: su densidad se ha dividido por $\\abs{\\det \\mat{A}}$.`)
+                : (en ? `${N} uniform points in the unit cube, of volume 1.` : `${N} puntos uniformes en el cubo unidad, de volumen 1.`)
           }
         />
       </div>

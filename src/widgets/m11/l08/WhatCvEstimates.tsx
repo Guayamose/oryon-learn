@@ -114,7 +114,8 @@ const quantile = (a: number[], q: number) => {
   return s[Math.min(s.length - 1, Math.max(0, Math.floor(q * (s.length - 1))))];
 };
 
-export default function WhatCvEstimates() {
+export default function WhatCvEstimates({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [n, setN] = useState(40);
   const [d, setD] = useState(10);
@@ -156,34 +157,34 @@ export default function WhatCvEstimates() {
     <Widget
       layout="side"
       onReset={reset}
-      hint="Cada punto es un conjunto de datos. Si la CV estimara el error de tu modelo, la nube caería sobre la diagonal. Cambia $k$, $n$ y $d$: ¿se alinea alguna vez?"
+      hint={en ? "Each point is a dataset. If CV estimated your model’s error, the cloud would fall on the diagonal. Change $k$, $n$ and $d$: does it ever line up?" : "Cada punto es un conjunto de datos. Si la CV estimara el error de tu modelo, la nube caería sobre la diagonal. Cambia $k$, $n$ y $d$: ¿se alinea alguna vez?"}
       controls={
         <>
-          <Segmented label="Pliegues $k$" value={kOpt} onChange={setKOpt} options={[{ value: '2', label: '2' }, { value: '5', label: '5' }, { value: '10', label: '10' }, { value: 'loo', label: 'LOO' }]} />
-          <Slider label="Tamaño $n$" value={n} min={20} max={200} step={5} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Dimensión $d$" value={dd} min={1} max={dMax} step={1} onChange={setD} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros {R} conjuntos</Button>
+          <Segmented label={en ? "Folds $k$" : "Pliegues $k$"} value={kOpt} onChange={setKOpt} options={[{ value: '2', label: '2' }, { value: '5', label: '5' }, { value: '10', label: '10' }, { value: 'loo', label: 'LOO' }]} />
+          <Slider label={en ? "Size $n$" : "Tamaño $n$"} value={n} min={20} max={200} step={5} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? "Dimension $d$" : "Dimensión $d$"} value={dd} min={1} max={dMax} step={1} onChange={setD} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another' : 'Otros'} {R} {en ? 'datasets' : 'conjuntos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Correlación entre CV y $\mathrm{Err}_{XY}$" value={num(rho, 2).replace('-', '−')} emphasis />
-          <Readout label="Media de la CV" value={num(mean(sim.cv), 3)} color="var(--viz-1)" />
-          <Readout label={`$\\mathrm{Err}$ entrenando con $n(1 - 1/k) = ${nTrS}$`} value={num(errTr, 3)} color="var(--viz-2)" />
-          <Readout label="Media de $\mathrm{Err}_{XY}$ y $\mathrm{Err}(n)$" value={`${num(mean(sim.errXY), 3)} y ${num(errN, 3)}`} color="var(--viz-5)" />
-          <Readout label="Desv. típica de la CV y de $\mathrm{Err}_{XY}$" value={`${num(sd(sim.cv), 3)} y ${num(sd(sim.errXY), 3)}`} />
-          <Readout label="Cobertura del IC ingenuo del 95 %: de $\mathrm{Err}_{XY}$ / de $\mathrm{Err}(n)$" value={`${pct(covXY, 0)} / ${pct(covN, 0)}`} />
+          <Readout label={en ? "Correlation between CV and $\\mathrm{Err}_{XY}$" : "Correlación entre CV y $\\mathrm{Err}_{XY}$"} value={num(rho, 2).replace('-', '−')} emphasis />
+          <Readout label={en ? "Mean CV" : "Media de la CV"} value={num(mean(sim.cv), 3)} color="var(--viz-1)" />
+          <Readout label={`$\\mathrm{Err}$ ${en ? 'training on' : 'entrenando con'} $n(1 - 1/k) = ${nTrS}$`} value={num(errTr, 3)} color="var(--viz-2)" />
+          <Readout label={en ? "Mean $\\mathrm{Err}_{XY}$ and $\\mathrm{Err}(n)$" : "Media de $\\mathrm{Err}_{XY}$ y $\\mathrm{Err}(n)$"} value={`${num(mean(sim.errXY), 3)} ${en ? 'and' : 'y'} ${num(errN, 3)}`} color="var(--viz-5)" />
+          <Readout label={en ? "Standard deviation of CV and $\\mathrm{Err}_{XY}$" : "Desv. típica de la CV y de $\\mathrm{Err}_{XY}$"} value={`${num(sd(sim.cv), 3)} ${en ? 'and' : 'y'} ${num(sd(sim.errXY), 3)}`} />
+          <Readout label={en ? "Naive 95% CI coverage: $\\mathrm{Err}_{XY}$ / $\\mathrm{Err}(n)$" : "Cobertura del IC ingenuo del 95 %: de $\\mathrm{Err}_{XY}$ / de $\\mathrm{Err}(n)$"} value={`${pct(covXY, 0)} / ${pct(covN, 0)}`} />
           <Callout tone="info">
-            <RichText text={`La correlación es ${num(rho, 2).replace('-', '−')}: saber la CV de tus datos casi no dice nada del error del modelo que vas a entregar. Lo que la CV acierta en media es el error esperado del procedimiento, ${num(errTr, 3)} para muestras de $${nTrS}$ datos.`} />
+            <RichText text={en ? `The correlation is ${num(rho, 2).replace('-', '−')}: knowing the CV of your data tells you very little about the error of the model you will deliver. What CV estimates correctly on average is the expected error of the procedure, ${num(errTr, 3)} for samples of $${nTrS}$ observations.` : `La correlación es ${num(rho, 2).replace('-', '−')}: saber la CV de tus datos casi no dice nada del error del modelo que vas a entregar. Lo que la CV acierta en media es el error esperado del procedimiento, ${num(errTr, 3)} para muestras de $${nTrS}$ datos.`} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text={`CV de ${kOpt === 'loo' ? 'LOO' : `${k} pliegues`} frente al error real del modelo ajustado con los $n$ datos`} />
+        <RichText text={en ? `CV with ${kOpt === 'loo' ? 'LOO' : `${k} folds`} versus the true error of the model fitted on all $n$ observations` : `CV de ${kOpt === 'loo' ? 'LOO' : `${k} pliegues`} frente al error real del modelo ajustado con los $n$ datos`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={side} height={H} m={mg} sx={sx} sy={sy} xTicks={ticks} yTicks={ticks} xLabel="Err_XY: error real del modelo ajustado" yLabel="estimación de CV" ariaLabel="Nube de estimaciones de CV frente al error condicional">
+        <Frame width={side} height={H} m={mg} sx={sx} sy={sy} xTicks={ticks} yTicks={ticks} xLabel={en ? "Err_XY: true error of fitted model" : "Err_XY: error real del modelo ajustado"} yLabel={en ? "CV estimate" : "estimación de CV"} ariaLabel={en ? "Scatterplot of CV estimates against conditional error" : "Nube de estimaciones de CV frente al error condicional"}>
           <line x1={sx(lo)} y1={sy(lo)} x2={sx(hi)} y2={sy(hi)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="5 4" />
           <line x1={mg.l} x2={side - mg.r} y1={sy(errTr)} y2={sy(errTr)} stroke="var(--viz-2)" strokeWidth={1.6} />
           <line x1={sx(errN)} x2={sx(errN)} y1={mg.t} y2={H - mg.b} stroke="var(--viz-5)" strokeWidth={1.6} />
@@ -203,10 +204,10 @@ export default function WhatCvEstimates() {
       </div>
       <Legend
         items={[
-          { label: 'un conjunto de datos', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'diagonal: CV = error real', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'error esperado con $n(1-1/k)$ datos', color: 'var(--viz-2)', kind: 'line' },
-          { label: 'error esperado con $n$ datos', color: 'var(--viz-5)', kind: 'line' },
+          { label: en ? "one dataset" : "un conjunto de datos", color: 'var(--viz-1)', kind: 'dot' },
+          { label: en ? "diagonal: CV = true error" : "diagonal: CV = error real", color: 'var(--ink-2)', kind: 'dash' },
+          { label: en ? "expected error with $n(1-1/k)$ observations" : "error esperado con $n(1-1/k)$ datos", color: 'var(--viz-2)', kind: 'line' },
+          { label: en ? "expected error with $n$ observations" : "error esperado con $n$ datos", color: 'var(--viz-5)', kind: 'line' },
         ]}
       />
     </Widget>

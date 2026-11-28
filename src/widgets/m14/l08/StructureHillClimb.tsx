@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, Legend, RichText, Player, useStepper, rng, num, r2, useNarrow, useWidth } from '@/widgets/kit';
 import { ASIA, sampleBN, makeScorer, hillClimb, applyMove, cpdag, shd, type ScoreKind, type Move } from './lib';
@@ -31,15 +33,16 @@ const orderOf = (o: string, seed: number): number[] => {
   return a;
 };
 
-const moveText = (m: Move) => {
+const moveText = (m: Move, en = false) => {
   const A = ASIA.labels[m.a];
   const B = ASIA.labels[m.b];
-  return m.op === 'add' ? `añadir ${A} → ${B}` : m.op === 'del' ? `quitar ${A} → ${B}` : `invertir ${A} → ${B}`;
+  return m.op === 'add' ? `${en?'add':'añadir'} ${A} → ${B}` : m.op === 'del' ? `${en?'remove':'quitar'} ${A} → ${B}` : `${en?'reverse':'invertir'} ${A} → ${B}`;
 };
 
 const truthC = cpdag(ASIA.parents);
 
-export default function StructureHillClimb() {
+export default function StructureHillClimb({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [ni, setNi] = useState(INIT.ni);
   const [seed, setSeed] = useState(INIT.seed);
   const [kind, setKind] = useState<ScoreKind>(INIT.kind);
@@ -113,7 +116,7 @@ export default function StructureHillClimb() {
   const xS = (i: number) => r2(cl + (T === 1 ? 0 : (i / (T - 1)) * cw));
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={() => {
         setNi(INIT.ni);
         setSeed(INIT.seed);
@@ -121,34 +124,34 @@ export default function StructureHillClimb() {
         setOrder(INIT.order);
         stepper.reset();
       }}
-      hint="Avanza paso a paso con el reproductor. Compara con la estructura verdadera (verde: arista correcta; naranja: orientación contraria a la de la clase de equivalencia; rojo: sobra; gris discontinuo: falta). Cambia el orden de las variables: decide quién gana los empates."
+      hint={en ? "Step through with the player. Compare with the true structure (green: correct edge; orange: orientation contrary to the equivalence class; red: extra; dashed gray: missing). Change variable order to decide tie-breaking." : "Avanza paso a paso con el reproductor. Compara con la estructura verdadera (verde: arista correcta; naranja: orientación contraria a la de la clase de equivalencia; rojo: sobra; gris discontinuo: falta). Cambia el orden de las variables: decide quién gana los empates."}
       controls={
         <>
-          <Slider label="Filas de datos, $n$" value={ni} min={0} max={N_VALUES.length - 1} step={1} onChange={(v) => { setNi(Math.round(v)); stepper.reset(); }} format={(v) => String(N_VALUES[Math.round(v)])} />
-          <Segmented label="Puntuación" options={[{ value: 'bic', label: 'BIC' }, { value: 'bdeu', label: 'BDeu, $\\alpha = 1$' }]} value={kind} onChange={(v) => { setKind(v as ScoreKind); stepper.reset(); }} />
-          <Segmented label="Orden de las columnas (decide los empates)" options={[{ value: 'topo', label: 'Topológico' }, { value: 'rev', label: 'Inverso' }, { value: 'shuf', label: 'Mezclado' }]} value={order} onChange={(v) => { setOrder(v); stepper.reset(); }} />
-          <Button onClick={() => { setSeed(seed + 1); stepper.reset(); }}>Otro conjunto de datos</Button>
+          <Slider label={en ? "Data rows, $n$" : "Filas de datos, $n$"} value={ni} min={0} max={N_VALUES.length - 1} step={1} onChange={(v) => { setNi(Math.round(v)); stepper.reset(); }} format={(v) => String(N_VALUES[Math.round(v)])} />
+          <Segmented label={en ? "Score" : "Puntuación"} options={[{ value: 'bic', label: 'BIC' }, { value: 'bdeu', label: 'BDeu, $\\alpha = 1$' }]} value={kind} onChange={(v) => { setKind(v as ScoreKind); stepper.reset(); }} />
+          <Segmented label={en ? "Column order (breaks ties)" : "Orden de las columnas (decide los empates)"} options={[{ value: 'topo', label: (en ? "Topological" : "Topológico") }, { value: 'rev', label: (en ? "Reverse" : "Inverso") }, { value: 'shuf', label: (en ? "Shuffled" : "Mezclado") }]} value={order} onChange={(v) => { setOrder(v); stepper.reset(); }} />
+          <Button onClick={() => { setSeed(seed + 1); stepper.reset(); }}>{en?'Another dataset':'Otro conjunto de datos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Semilla del conjunto" value={String(seed)} />
-          <Readout label="Paso" value={`${t} de ${T - 1}`} />
-          <Readout label="Último movimiento" value={st.move ? moveText(st.move) : 'estructura vacía'} />
-          <Readout label="Mejora de la puntuación" value={st.move ? `+${num(st.delta, 1)}` : '0'} emphasis />
-          <Readout label="Puntuación de la estructura" value={num(st.total, 1)} color="var(--viz-1)" />
-          <Readout label="Puntuación de la estructura verdadera" value={num(run.trueTotal, 1)} color="var(--ink-2)" />
-          <Readout label="SHD a la clase verdadera (CPDAG)" value={String(dist)} emphasis color="var(--viz-5)" />
-          <Readout label="Aristas: correctas / contrarias / sobran / faltan" value={`${nOk} / ${nWrong} / ${nExtra} / ${missing.length}`} />
+          <Readout label={en ? "Dataset seed" : "Semilla del conjunto"} value={String(seed)} />
+          <Readout label={en ? "Step" : "Paso"} value={`${t} ${en?'of':'de'} ${T - 1}`} />
+          <Readout label={en ? "Last move" : "Último movimiento"} value={st.move ? moveText(st.move,en) : (en?'empty structure':'estructura vacía')} />
+          <Readout label={en ? "Score improvement" : "Mejora de la puntuación"} value={st.move ? `+${num(st.delta, 1)}` : '0'} emphasis />
+          <Readout label={en ? "Structure score" : "Puntuación de la estructura"} value={num(st.total, 1)} color="var(--viz-1)" />
+          <Readout label={en ? "True structure score" : "Puntuación de la estructura verdadera"} value={num(run.trueTotal, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "SHD to true class (CPDAG)" : "SHD a la clase verdadera (CPDAG)"} value={String(dist)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Edges: correct / reversed / extra / missing" : "Aristas: correctas / contrarias / sobran / faltan"} value={`${nOk} / ${nWrong} / ${nExtra} / ${missing.length}`} />
           {final && (
             <Callout tone={dist === 0 ? 'good' : 'warn'}>
               <RichText
                 text={
                   dist === 0
-                    ? 'Óptimo local: ningún movimiento mejora. Has recuperado exactamente la clase de equivalencia verdadera.'
+                    ? (en?'Local optimum: no move improves the score. You have recovered the exact true equivalence class.':'Óptimo local: ningún movimiento mejora. Has recuperado exactamente la clase de equivalencia verdadera.')
                     : run.steps[T - 1].total < run.trueTotal - 1e-6
-                      ? 'Óptimo local por debajo de la estructura verdadera: la puntuación de esta es mayor, pero ningún movimiento de una arista llega a ella. Prueba otro orden o más filas.'
-                      : 'Óptimo local: ningún movimiento mejora. Su puntuación no es menor que la de la estructura verdadera en esta muestra; eso no prueba que la estructura aprendida sea verdadera.'
+                      ? (en?'Local optimum below the true structure: its score is higher, but no single-edge move reaches it. Try another order or more rows.':'Óptimo local por debajo de la estructura verdadera: la puntuación de esta es mayor, pero ningún movimiento de una arista llega a ella. Prueba otro orden o más filas.')
+                      : (en?'Local optimum: no move improves the score. Its score is at least that of the true structure in this sample; that does not prove the learned structure is true.':'Óptimo local: ningún movimiento mejora. Su puntuación no es menor que la de la estructura verdadera en esta muestra; eso no prueba que la estructura aprendida sea verdadera.')
                 }
               />
             </Callout>
@@ -157,9 +160,9 @@ export default function StructureHillClimb() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <Player stepper={stepper} label={(s) => `Paso ${s} de ${T - 1}`} />
+        <Player locale={localeOverride} stepper={stepper} label={(s) => `${en?'Step':'Paso'} ${s} ${en?'of':'de'} ${T - 1}`} />
         <div style={{ display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.5rem', marginTop: '0.4rem' }}>
-          <svg width={colW} height={gH} viewBox={`0 0 ${colW} ${gH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Estructura aprendida frente a la verdadera">
+          <svg width={colW} height={gH} viewBox={`0 0 ${colW} ${gH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Learned versus true structure" : "Estructura aprendida frente a la verdadera"}>
             {missing.map(([a, b]) => (
               <Edge key={`m${a}-${b}`} a={pos[a]} b={pos[b]} ra={NR} rb={NR} color="var(--ink-3)" width={1.5} head={0} dashed opacity={0.8} />
             ))}
@@ -180,7 +183,7 @@ export default function StructureHillClimb() {
           </svg>
           <div style={{ minWidth: 0 }}>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.1rem' }}>
-              <RichText text={final ? 'Sin candidatos que mejoren: fin' : `Mejores candidatos desde este estado (${st.nTied > 1 ? `${st.nTied} empatan` : 'sin empate'})`} />
+              <RichText text={final ? (en?'No improving candidates: finished':'Sin candidatos que mejoren: fin') : (en?`Best candidates from this state (${st.nTied > 1 ? `${st.nTied} tied` : 'no ties'})`:`Mejores candidatos desde este estado (${st.nTied > 1 ? `${st.nTied} empatan` : 'sin empate'})`)} />
             </div>
             <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '0.15rem' }}>
               {st.cands.slice(0, 6).map((c, i) => (
@@ -201,8 +204,8 @@ export default function StructureHillClimb() {
                 >
                   <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {i === st.chosen ? '▶ ' : ''}
-                    {moveText(c.move)}
-                    {c.tied ? (candInfo[i] ? ' · equivalente' : ' · empate') : ''}
+                    {moveText(c.move,en)}
+                    {c.tied ? (candInfo[i] ? (en?' · equivalent':' · equivalente') : (en?' · tie':' · empate')) : ''}
                   </span>
                   <span style={{ fontVariantNumeric: 'tabular-nums' }}>{c.delta >= 0 ? '+' : '−'}{num(Math.abs(c.delta), 1)}</span>
                 </li>
@@ -210,15 +213,15 @@ export default function StructureHillClimb() {
             </ul>
             {st.nTied > 1 && (
               <div style={{ font: '500 0.74rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0.1rem 0' }}>
-                <RichText text="«Equivalente»: el grafo resultante está en la misma clase de Markov que el elegido, así que su puntuación coincide exactamente. Gana el primero en el orden de las columnas." />
+                <RichText text={en ? "“Equivalent”: the resulting graph is in the same Markov class as the chosen graph, so its score matches exactly. The first in column order wins." : "«Equivalente»: el grafo resultante está en la misma clase de Markov que el elegido, así que su puntuación coincide exactamente. Gana el primero en el orden de las columnas."} />
               </div>
             )}
           </div>
         </div>
-        <svg width={W} height={cH} viewBox={`0 0 ${W} ${cH}`} style={{ display: 'block', width: '100%', height: 'auto', marginTop: '0.4rem' }} role="img" aria-label="Puntuación a lo largo de la búsqueda">
+        <svg width={W} height={cH} viewBox={`0 0 ${W} ${cH}`} style={{ display: 'block', width: '100%', height: 'auto', marginTop: '0.4rem' }} role="img" aria-label={en ? "Score throughout the search" : "Puntuación a lo largo de la búsqueda"}>
           <line x1={cl} y1={yS(run.trueTotal)} x2={cl + cw} y2={yS(run.trueTotal)} stroke="var(--ink-2)" strokeDasharray="4 3" />
           <text x={cl + cw} y={r2(yS(run.trueTotal) - 4)} textAnchor="end" fontSize={10} style={{ ...nodeFont, fill: 'var(--ink-2)', fontWeight: 500 }}>
-            estructura verdadera
+            {en?'true structure':'estructura verdadera'}
           </text>
           <polyline points={scores.map((v, i) => `${xS(i)},${yS(v)}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
           {scores.map((v, i) => (
@@ -226,14 +229,14 @@ export default function StructureHillClimb() {
           ))}
           <text x={4} y={14} fontSize={10} style={{ ...nodeFont, fill: 'var(--ink-3)', fontWeight: 500 }}>{num(hi, 0)}</text>
           <text x={4} y={cH - 24} fontSize={10} style={{ ...nodeFont, fill: 'var(--ink-3)', fontWeight: 500 }}>{num(lo, 0)}</text>
-          <text x={cl} y={cH - 6} fontSize={10.5} style={{ ...nodeFont, fill: 'var(--ink-3)', fontWeight: 500 }}>paso de la búsqueda (puntuación total de la estructura)</text>
+          <text x={cl} y={cH - 6} fontSize={10.5} style={{ ...nodeFont, fill: 'var(--ink-3)', fontWeight: 500 }}>{en?'search step (total structure score)':'paso de la búsqueda (puntuación total de la estructura)'}</text>
         </svg>
         <Legend
           items={[
-            { label: 'arista correcta', color: OK, kind: 'line' },
-            { label: 'orientación contraria a la clase verdadera', color: WRONG, kind: 'line' },
-            { label: 'arista que sobra', color: EXTRA, kind: 'line' },
-            { label: 'arista verdadera que falta', color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? "correct edge" : "arista correcta"), color: OK, kind: 'line' },
+            { label: (en ? "orientation contrary to true class" : "orientación contraria a la clase verdadera"), color: WRONG, kind: 'line' },
+            { label: (en ? "extra edge" : "arista que sobra"), color: EXTRA, kind: 'line' },
+            { label: (en ? "missing true edge" : "arista verdadera que falta"), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

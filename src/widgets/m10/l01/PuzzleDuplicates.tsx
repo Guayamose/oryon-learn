@@ -17,10 +17,10 @@ const ROOT = '123405678';
 const KMAX = 30;
 const COL = { new: VIZ(1), cycle: VIZ(8), transposition: VIZ(2) } as const;
 
-function MiniBoard({ s, size }: { s: string; size: number }) {
+function MiniBoard({ s, size, en }: { s: string; size: number; en: boolean }) {
   const c = size / 3;
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`tablero ${s}`}>
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${en ? "board" : "tablero"} ${s}`}>
       {[...s].map((ch, i) => {
         const x = (i % 3) * c;
         const y = Math.floor(i / 3) * c;
@@ -39,7 +39,8 @@ function MiniBoard({ s, size }: { s: string; size: number }) {
   );
 }
 
-export default function PuzzleDuplicates() {
+export default function PuzzleDuplicates({locale = 'es'}: {locale?: 'es' | 'en'} = {}) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<TreeMode>('tree');
   const [D, setD] = useState(7);
   const [hover, setHover] = useState<number | null>(null);
@@ -100,9 +101,9 @@ export default function PuzzleDuplicates() {
     return a.map((x, k) => [k, (s += x)] as [number, number]);
   };
   const series = [
-    { name: 'árbol completo', points: cum(tree), color: VIZ(8) },
-    { name: 'árbol sin deshacer', points: cum(noundo), color: VIZ(2) },
-    ...(layers ? [{ name: 'grafo: estados distintos', points: cum(layers).slice(0, KMAX + 1), color: VIZ(1) }] : []),
+    { name: (en ? "full tree" : "árbol completo"), points: cum(tree), color: VIZ(8) },
+    { name: (en ? "tree without undo" : "árbol sin deshacer"), points: cum(noundo), color: VIZ(2) },
+    ...(layers ? [{ name: (en ? "graph: distinct states" : "grafo: estados distintos"), points: cum(layers).slice(0, KMAX + 1), color: VIZ(1) }] : []),
     { name: '9!/2 = 181 440', points: [[0, 181440], [KMAX, 181440]] as [number, number][], color: 'var(--ink-2)', dashed: true },
   ];
   const total = nodes.length;
@@ -110,46 +111,46 @@ export default function PuzzleDuplicates() {
   const dupFrac = total ? 1 - distinct / total : 0;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setMode('tree');
         setD(7);
         setHover(null);
       }}
-      hint="Pasa el ratón (o toca) un sector: se resaltan todas las copias de ese estado. Cambia de modo y de profundidad."
+      hint={en ? "Hover over (or tap) a sector to highlight every copy of that state. Change mode and depth." : "Pasa el ratón (o toca) un sector: se resaltan todas las copias de ese estado. Cambia de modo y de profundidad."}
       controls={
         <>
           <Segmented
-            label="Búsqueda"
+            label={en ? "Search" : "Búsqueda"}
             value={mode}
             onChange={(v) => {
               setMode(v);
               setHover(null);
             }}
             options={[
-              { value: 'tree', label: 'Árbol' },
-              { value: 'noundo', label: 'Sin deshacer' },
-              { value: 'graph', label: 'Grafo' },
+              { value: 'tree', label: (en ? "Tree" : "Árbol") },
+              { value: 'noundo', label: (en ? "No undo" : "Sin deshacer") },
+              { value: 'graph', label: (en ? "Graph" : "Grafo") },
             ]}
           />
-          <Slider label="Profundidad dibujada" value={D} min={1} max={8} step={1} onChange={(v) => { setD(v); setHover(null); }} format={(v) => String(v)} />
+          <Slider label={en ? "Drawn depth" : "Profundidad dibujada"} value={D} min={1} max={8} step={1} onChange={(v) => { setD(v); setHover(null); }} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos del árbol hasta esta profundidad" value={fmtCount(total)} emphasis />
-          <Readout label="Estados distintos" value={fmtCount(distinct)} color={COL.new} />
-          <Readout label="Repetidos: ciclos" value={fmtCount(counts.cycle)} color={COL.cycle} />
-          <Readout label="Repetidos: transposiciones" value={fmtCount(counts.transposition)} color={COL.transposition} />
-          <Readout label="Fracción de nodos repetidos" value={pct(dupFrac, 1)} />
+          <Readout label={en ? "Tree nodes through this depth" : "Nodos del árbol hasta esta profundidad"} value={fmtCount(total)} emphasis />
+          <Readout label={en ? "Distinct states" : "Estados distintos"} value={fmtCount(distinct)} color={COL.new} />
+          <Readout label={en ? "Repeated: cycles" : "Repetidos: ciclos"} value={fmtCount(counts.cycle)} color={COL.cycle} />
+          <Readout label={en ? "Repeated: transpositions" : "Repetidos: transposiciones"} value={fmtCount(counts.transposition)} color={COL.transposition} />
+          <Readout label={en ? "Fraction of repeated nodes" : "Fracción de nodos repetidos"} value={pct(dupFrac, 1)} />
           {mode === 'noundo' && D <= 5 && (
             <Callout tone="good">
-              <RichText text="Sin deshacer el último movimiento, no hay ni un duplicado hasta profundidad 5: el ciclo más corto del 8-puzzle, aparte de ir y volver, tiene 12 movimientos." />
+              <RichText text={en ? "Without undoing the last move, there are no duplicates through depth 5: the shortest 8-puzzle cycle other than going back and forth has 12 moves." : "Sin deshacer el último movimiento, no hay ni un duplicado hasta profundidad 5: el ciclo más corto del 8-puzzle, aparte de ir y volver, tiene 12 movimientos."} />
             </Callout>
           )}
           {mode === 'tree' && D >= 4 && (
             <Callout tone="warn">
-              <RichText text={`El ${pct(dupFrac, 0)} del árbol son estados repetidos, casi todos por deshacer movimientos.`} />
+              <RichText text={en ? `${pct(dupFrac, 0)} of the tree consists of repeated states, mostly from undoing moves.` : `El ${pct(dupFrac, 0)} del árbol son estados repetidos, casi todos por deshacer movimientos.`} />
             </Callout>
           )}
         </>
@@ -164,7 +165,7 @@ export default function PuzzleDuplicates() {
                 height={side}
                 viewBox={`0 0 ${r2(side)} ${r2(side)}`}
                 role="img"
-                aria-label="Árbol de búsqueda del 8-puzzle en anillos"
+                aria-label={en ? "8-puzzle search tree in rings" : "Árbol de búsqueda del 8-puzzle en anillos"}
                 style={{ display: 'block', touchAction: 'manipulation' }}
                 onPointerMove={(e) => {
                   const t = e.target as Element;
@@ -199,18 +200,18 @@ export default function PuzzleDuplicates() {
           <div style={{ minWidth: 0, font: '400 0.85rem var(--font-sans)', color: 'var(--ink-2)' }}>
             {hovered ? (
               <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', flexWrap: narrow ? 'nowrap' : 'wrap' }}>
-                <MiniBoard s={hovered.state} size={narrow ? 84 : 104} />
+                <MiniBoard en={en} s={hovered.state} size={narrow ? 84 : 104} />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 600, color: 'var(--ink)' }}>
-                    {hovered.depth === 0 ? 'Estado inicial' : hovered.kind === 'new' ? 'Primera aparición' : hovered.kind === 'cycle' ? 'Repetido: ya salió más arriba' : 'Repetido: otro camino de la misma longitud'}
+                    {hovered.depth === 0 ? (en ? "Initial state" : "Estado inicial") : hovered.kind === 'new' ? (en ? "First occurrence" : "Primera aparición") : hovered.kind === 'cycle' ? (en ? "Repeated: already appeared above" : "Repetido: ya salió más arriba") : (en ? "Repeated: another path of the same length" : "Repetido: otro camino de la misma longitud")}
                   </div>
-                  <div>{`Profundidad ${hovered.depth}. Copias en el árbol dibujado: ${copies.length}, a profundidades ${[...new Set(copies.map((c) => c.depth))].join(', ')}.`}</div>
+                  <div>{en ? `Depth ${hovered.depth}. Copies in the drawn tree: ${copies.length}, at depths ${[...new Set(copies.map((c) => c.depth))].join(', ')}.` : `Profundidad ${hovered.depth}. Copias en el árbol dibujado: ${copies.length}, a profundidades ${[...new Set(copies.map((c) => c.depth))].join(', ')}.`}</div>
                 </div>
               </div>
             ) : (
               <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
-                <MiniBoard s={ROOT} size={narrow ? 84 : 104} />
-                <div>Raíz: el hueco en el centro. Cada anillo es un nivel del árbol; el ángulo de un sector es proporcional a sus descendientes en el último anillo.</div>
+                <MiniBoard en={en} s={ROOT} size={narrow ? 84 : 104} />
+                <div>{en ? 'Root: the blank is in the center. Each ring is one tree level; a sector’s angle is proportional to its descendants in the last ring.' : 'Raíz: el hueco en el centro. Cada anillo es un nivel del árbol; el ángulo de un sector es proporcional a sus descendientes en el último anillo.'}</div>
               </div>
             )}
           </div>
@@ -218,9 +219,9 @@ export default function PuzzleDuplicates() {
         <div style={{ marginTop: '0.5rem' }}>
           <Legend
             items={[
-              { label: 'estado nuevo', color: COL.new, kind: 'area' },
-              { label: 'repetido de un nivel anterior (ciclo)', color: COL.cycle, kind: 'area' },
-              { label: 'repetido en el mismo nivel (transposición)', color: COL.transposition, kind: 'area' },
+              { label: (en ? "new state" : "estado nuevo"), color: COL.new, kind: 'area' },
+              { label: (en ? "repeated from an earlier level (cycle)" : "repetido de un nivel anterior (ciclo)"), color: COL.cycle, kind: 'area' },
+              { label: (en ? "repeated at the same level (transposition)" : "repetido en el mismo nivel (transposición)"), color: COL.transposition, kind: 'area' },
             ]}
           />
         </div>
@@ -229,8 +230,8 @@ export default function PuzzleDuplicates() {
             height={narrow ? 210 : 240}
             marker={D}
             series={series}
-            x={{ label: 'profundidad máxima', domain: [0, KMAX] }}
-            y={{ label: 'nodos generados (acumulado)', log: true, domain: [1, 1e14] }}
+            x={{ label: (en ? "maximum depth" : "profundidad máxima"), domain: [0, KMAX] }}
+            y={{ label: (en ? "generated nodes (cumulative)" : "nodos generados (acumulado)"), log: true, domain: [1, 1e14] }}
           />
         </div>
       </div>

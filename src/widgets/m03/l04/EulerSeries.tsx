@@ -44,7 +44,8 @@ const cfmt = (z: Cx, d = 3) => {
   return im === 0 ? num(z[0], d) : `${num(z[0], d)} ${im < 0 ? '−' : '+'} ${num(Math.abs(im), d)}i`;
 };
 
-export default function EulerSeries() {
+export default function EulerSeries({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [z, setZ] = useState<Vec2>([0, Math.PI]);
   const [pure, setPure] = useState(true);
   const stepper = useStepper(NMAX + 1, { interval: 520 });
@@ -74,20 +75,21 @@ export default function EulerSeries() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setZ([0, Math.PI]);
         setPure(true);
         stepper.setPlaying(false);
         stepper.setStep(12);
       }}
-      hint="Pulsa reproducir para añadir términos uno a uno. Arrastra $z$ (el punto gris) por el eje imaginario o, sin la restricción, por el plano."
+      hint={en ? 'Press play to add terms one by one. Drag $z$ (the gray point) along the imaginary axis or, without the restriction, around the plane.' : 'Pulsa reproducir para añadir términos uno a uno. Arrastra $z$ (el punto gris) por el eje imaginario o, sin la restricción, por el plano.'}
       controls={
         <>
-          <Slider label="Términos $N$" value={N} min={0} max={NMAX} step={1} onChange={(v) => { stepper.setPlaying(false); stepper.setStep(v); }} format={(v) => String(v)} />
-          <Player stepper={stepper} label={(s) => `N = ${s}`} />
+          <Slider label={en ? 'Terms $N$' : 'Términos $N$'} value={N} min={0} max={NMAX} step={1} onChange={(v) => { stepper.setPlaying(false); stepper.setStep(v); }} format={(v) => String(v)} />
+          <Player locale={locale} stepper={stepper} label={(s) => `N = ${s}`} />
           <Slider label="$\operatorname{Im} z = \theta$" value={z[1]} min={-3.6} max={3.6} step={0.01} onChange={(v) => setZ([z[0], v])} format={(v) => num(v, 2)} />
           <Toggle
-            label="$z$ imaginario puro ($z = i\theta$)"
+            label={en ? 'Purely imaginary $z$ ($z = i\\theta$)' : '$z$ imaginario puro ($z = i\\theta$)'}
             checked={pure}
             onChange={(v) => {
               setPure(v);
@@ -101,19 +103,19 @@ export default function EulerSeries() {
         <>
           <LiveTex tex={`\\frac{z^k}{k!} = \\frac{z^{k-1}}{(k-1)!}\\cdot\\frac{z}{k}`} />
           <Readout label="$z$" value={cfmt([z[0], z[1]], 3)} />
-          <Readout label="Cada paso gira $\arg z$" value={`${num(arg, 1)}°`} />
-          <Readout label="y escala por $|z|/k$" value={`${num(mod, 2)}/k`} />
-          <Readout label={`Suma parcial $S_{${N}}$`} value={cfmt(SN, 4)} />
-          <Readout label="Destino $e^z$" value={cfmt(ez, 4)} color={TARGET} emphasis />
+          <Readout label={en ? 'Each step rotates by $\\arg z$' : 'Cada paso gira $\\arg z$'} value={`${num(arg, 1)}°`} />
+          <Readout label={en ? 'and scales by $|z|/k$' : 'y escala por $|z|/k$'} value={`${num(mod, 2)}/k`} />
+          <Readout label={`${en ? 'Partial sum' : 'Suma parcial'} $S_{${N}}$`} value={cfmt(SN, 4)} />
+          <Readout label={en ? 'Target $e^z$' : 'Destino $e^z$'} value={cfmt(ez, 4)} color={TARGET} emphasis />
           <Readout label={`$|S_{${N}} - e^z|$`} value={sci(err)} />
-          <Readout label={`Último término $|z|^{${N}}/${N}!$`} value={sci(Math.hypot(...terms[N]))} />
+          <Readout label={`${en ? 'Last term' : 'Último término'} $|z|^{${N}}/${N}!$`} value={sci(Math.hypot(...terms[N]))} />
           {pure && (
             <Callout tone={isEulerId ? 'good' : 'info'}>
               <RichText
                 text={
                   isEulerId
-                    ? '$\\theta = \\pi$: la espiral acaba en $-1$. Es $e^{i\\pi} + 1 = 0$.'
-                    : 'Los tramos naranjas (horizontales) suman $\\cos\\theta$; los aguamarina (verticales), $\\sin\\theta$.'
+                    ? (en ? '$\\theta = \\pi$: the spiral ends at $-1$. This is $e^{i\\pi} + 1 = 0$.' : '$\\theta = \\pi$: la espiral acaba en $-1$. Es $e^{i\\pi} + 1 = 0$.')
+                    : (en ? 'Orange horizontal segments sum to $\\cos\\theta$; aqua vertical segments sum to $\\sin\\theta$.' : 'Los tramos naranjas (horizontales) suman $\\cos\\theta$; los aguamarina (verticales), $\\sin\\theta$.')
                 }
               />
             </Callout>
@@ -121,7 +123,7 @@ export default function EulerSeries() {
         </>
       }
     >
-      <Plot x={X} y={Y} height={500} grid="major" ariaLabel="Sumas parciales de la serie exponencial en el plano complejo">
+      <Plot x={X} y={Y} height={500} grid="major" ariaLabel={en ? 'Partial sums of the exponential series in the complex plane' : 'Sumas parciales de la serie exponencial en el plano complejo'}>
         <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.25} dashed />
         {sums.slice(1, N + 2).map((s, k) => {
           const from = sums[k];
@@ -140,15 +142,15 @@ export default function EulerSeries() {
         <PlotText at={[0, Y[1]]} anchor="start" offset={[8, 10]}>
           Im
         </PlotText>
-        <Draggable value={z} onChange={(p) => setZ(constrain(p))} constrain={constrain} color="var(--ink-3)" r={6.5} label="z" labelOffset={[10, -6]} name="exponente z" />
+        <Draggable value={z} onChange={(p) => setZ(constrain(p))} constrain={constrain} color="var(--ink-3)" r={6.5} label="z" labelOffset={[10, -6]} name={en ? 'exponent z' : 'exponente z'} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'términos con $k$ par', color: EVEN, kind: 'line' },
-            { label: 'términos con $k$ impar', color: ODD, kind: 'line' },
+            { label: en ? 'terms with even $k$' : 'términos con $k$ par', color: EVEN, kind: 'line' },
+            { label: en ? 'terms with odd $k$' : 'términos con $k$ impar', color: ODD, kind: 'line' },
             { label: '$e^z$', color: TARGET, kind: 'dot' },
-            { label: 'círculo unidad', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'unit circle' : 'círculo unidad', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

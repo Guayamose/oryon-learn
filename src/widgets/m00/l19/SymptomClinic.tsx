@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Widget, Toggle, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { CURVES, CURVE_BIN, CURVE_H, num, px, useNarrow, useWidth } from './lib';
+import { CASES_EN } from './symptomClinicEnglish';
 
 /*
   Interactivo 2 de m00-l19: consulta de síntomas.
@@ -213,7 +214,8 @@ const CASES: Case[] = [
   },
 ];
 
-export default function SymptomClinic() {
+export default function SymptomClinic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [ci, setCi] = useState(0);
   const [pick, setPick] = useState<Record<number, { d?: number; t?: number }>>({});
   const [showFix, setShowFix] = useState(false);
@@ -221,7 +223,7 @@ export default function SymptomClinic() {
   const narrow = useNarrow();
   const [ref, W] = useWidth<HTMLDivElement>(560);
 
-  const c = CASES[ci];
+  const c: Case = english ? { ...CASES[ci], ...CASES_EN[ci] } : CASES[ci];
   const cur = CURVES[c.key];
   const fx = CURVES[c.fixed];
   const st = pick[ci] ?? {};
@@ -290,25 +292,25 @@ export default function SymptomClinic() {
         setShowFix(false);
         setShowRef(true);
       }}
-      hint="Elige un caso, lee la curva contra las referencias $\log 10$ y $H(Y)$, diagnostica y elige la prueba que lo confirmaría."
+      hint={english ? String.raw`Choose a case, read its curve against $\log 10$ and $H(Y)$, diagnose it and choose a confirming test.` : String.raw`Elige un caso, lee la curva contra las referencias $\log 10$ y $H(Y)$, diagnostica y elige la prueba que lo confirmaría.`}
       controls={
         <>
-          <Toggle label="Referencias $\log 10$ y $H(Y)$" checked={showRef} onChange={setShowRef} />
-          <Toggle label="Superponer la curva corregida" checked={showFix} onChange={setShowFix} color="var(--ink-2)" />
+          <Toggle label={english ? String.raw`References $\log 10$ and $H(Y)$` : String.raw`Referencias $\log 10$ y $H(Y)$`} checked={showRef} onChange={setShowRef} />
+          <Toggle label={english ? 'Overlay corrected curve' : 'Superponer la curva corregida'} checked={showFix} onChange={setShowFix} color="var(--ink-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Entrenamiento, 5 primeros pasos" value={num(cur.tr[0], 2)} />
-          <Readout label="$\log 10$ y $H(Y)$" value={`${num(LOGK, 2)} y ${num(CURVE_H, 2)}`} />
-          <Readout label="Final: entrenamiento / validación" value={`${num(fin(cur.tr), 2)} / ${num(fin(cur.va), 2)}`} />
-          {showFix && <Readout label="Corregida: entrenamiento / validación" value={`${num(fin(fixTr), 2)} / ${num(fin(fx.va), 2)}`} emphasis />}
-          <Readout label="Casos diagnosticados" value={`${solved} de ${CASES.length}`} />
+          <Readout label={english ? 'Training, first 5 steps' : 'Entrenamiento, 5 primeros pasos'} value={num(cur.tr[0], 2)} />
+          <Readout label={english ? String.raw`$\log 10$ and $H(Y)$` : String.raw`$\log 10$ y $H(Y)$`} value={`${num(LOGK, 2)} ${english ? 'and' : 'y'} ${num(CURVE_H, 2)}`} />
+          <Readout label={english ? 'Final: training / validation' : 'Final: entrenamiento / validación'} value={`${num(fin(cur.tr), 2)} / ${num(fin(cur.va), 2)}`} />
+          {showFix && <Readout label={english ? 'Corrected: training / validation' : 'Corregida: entrenamiento / validación'} value={`${num(fin(fixTr), 2)} / ${num(fin(fx.va), 2)}`} emphasis />}
+          <Readout label={english ? 'Cases diagnosed' : 'Casos diagnosticados'} value={`${solved} ${english ? 'of' : 'de'} ${CASES.length}`} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <div role="radiogroup" aria-label="Caso" style={{ display: 'grid', gridTemplateColumns: 'repeat(8, minmax(0, 1fr))', gap: 4, marginBottom: '0.5rem' }}>
+        <div role="radiogroup" aria-label={english ? 'Case' : 'Caso'} style={{ display: 'grid', gridTemplateColumns: 'repeat(8, minmax(0, 1fr))', gap: 4, marginBottom: '0.5rem' }}>
           {CASES.map((k, i) => {
             const done = pick[i]?.d === k.diagOk;
             const on = i === ci;
@@ -318,7 +320,7 @@ export default function SymptomClinic() {
                 type="button"
                 role="radio"
                 aria-checked={on}
-                title={k.title}
+                title={english ? CASES_EN[i].title : k.title}
                 onClick={() => {
                   setCi(i);
                   setShowFix(false);
@@ -342,9 +344,9 @@ export default function SymptomClinic() {
         </div>
         <div style={{ font: '650 0.9rem var(--font-sans)', color: 'var(--ink)', margin: '0 0 0.15rem 0.1rem' }}>{c.title}</div>
         <div style={{ font: '400 0.86rem/1.4 var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.35rem 0.1rem' }}>
-          <RichText text={`**Caso ${ci + 1}.** ${c.story}`} />
+          <RichText text={`**${english ? 'Case' : 'Caso'} ${ci + 1}.** ${c.story}`} />
         </div>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Curvas de entrenamiento del caso ${ci + 1}`} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={english ? `Training curves for case ${ci + 1}` : `Curvas de entrenamiento del caso ${ci + 1}`} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {yTicks.map((v) => (
             <g key={v}>
               <line x1={M.l} x2={W - M.r} y1={sy(v)} y2={sy(v)} stroke="var(--viz-grid)" />
@@ -360,7 +362,7 @@ export default function SymptomClinic() {
           ))}
           <line x1={M.l} x2={W - M.r} y1={H - M.b} y2={H - M.b} stroke="var(--viz-axis)" />
           <text x={W - M.r} y={H - 0.5} fontSize={10} textAnchor="end" fill="var(--ink-3)">
-            paso
+            {english ? 'step' : 'paso'}
           </text>
           {c.key === 'sorted' &&
             [50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550].map((s) => (
@@ -390,17 +392,17 @@ export default function SymptomClinic() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'entrenamiento (media de 5 pasos)', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'validación (modo eval)', color: 'var(--viz-2)', kind: 'line' },
-              ...(showFix ? [{ label: `corregida: ${c.fixedLabel}`, color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+              { label: english ? 'training (5-step mean)' : 'entrenamiento (media de 5 pasos)', color: 'var(--viz-1)', kind: 'line' },
+              { label: english ? 'validation (eval mode)' : 'validación (modo eval)', color: 'var(--viz-2)', kind: 'line' },
+              ...(showFix ? [{ label: `${english ? 'corrected' : 'corregida'}: ${c.fixedLabel}`, color: 'var(--ink-2)', kind: 'dash' as const }] : []),
             ]}
           />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, marginTop: '0.6rem' }}>
-          <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>¿Causa más probable?</div>
+          <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>{english ? 'Most likely cause?' : '¿Causa más probable?'}</div>
           {c.diag.map((o, k) => optBtn(o, k, 'd'))}
           {note('d')}
-          <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginTop: '0.35rem' }}>¿Qué prueba lo confirmaría más deprisa?</div>
+          <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginTop: '0.35rem' }}>{english ? 'Which test would confirm it fastest?' : '¿Qué prueba lo confirmaría más deprisa?'}</div>
           {c.test.map((o, k) => optBtn(o, k, 't'))}
           {note('t')}
           {showFix && (

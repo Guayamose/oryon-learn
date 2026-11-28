@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, f2, pctf, rng, partialShuffle } from './lib';
@@ -83,7 +85,8 @@ const PRESETS = [
   { label: 'Pequeño y silencioso', n1: 10, n0: 40, s1: 0.33 },
 ];
 
-export default function BehrensFisherFailure() {
+export default function BehrensFisherFailure({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [n1, setN1] = useState(10);
   const [n0, setN0] = useState(40);
@@ -147,39 +150,39 @@ export default function BehrensFisherFailure() {
 
   const verdict =
     ratio > 1.25
-      ? `El grupo pequeño es el más disperso: la verdadera varianza de $D$ es ${f2(ratio, 2)} veces la que supone la permutación. Rechaza de más (${pctf(stats.rD, 1)} en lugar de 5 %).`
+      ? en ? `The smaller group is more dispersed: the true variance of $D$ is ${f2(ratio, 2)} times the permutation variance. It over-rejects (${pctf(stats.rD, 1)} instead of 5%).` : `El grupo pequeño es el más disperso: la verdadera varianza de $D$ es ${f2(ratio, 2)} veces la que supone la permutación. Rechaza de más (${pctf(stats.rD, 1)} en lugar de 5 %).`
       : ratio < 0.8
-        ? `El grupo grande es el más disperso: la permutación sobrestima la varianza (razón ${f2(ratio, 2)}) y el test se vuelve demasiado conservador (${pctf(stats.rD, 1)}).`
-        : 'Con tamaños iguales, o varianzas parecidas, la varianza de permutación coincide (casi) con la real: aunque los grupos no sean intercambiables, los dos tests quedan cerca del 5 % con datos normales.';
+        ? en ? `The larger group is more dispersed: permutation overestimates variance (ratio ${f2(ratio, 2)}) and the test becomes overly conservative (${pctf(stats.rD, 1)}).` : `El grupo grande es el más disperso: la permutación sobrestima la varianza (razón ${f2(ratio, 2)}) y el test se vuelve demasiado conservador (${pctf(stats.rD, 1)}).`
+        : (en ? "With equal sizes or similar variances, permutation variance nearly matches the true variance: although groups are not exchangeable, both tests stay near 5% with normal data." : 'Con tamaños iguales, o varianzas parecidas, la varianza de permutación coincide (casi) con la real: aunque los grupos no sean intercambiables, los dos tests quedan cerca del 5 % con datos normales.');
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Prueba los ajustes: «Pequeño y ruidoso» destroza el nivel de la permutación de $D$; la versión estudentizada lo aguanta. Con tamaños iguales no hay problema. Pasa a datos asimétricos: estudentizar arregla la varianza, no la forma."
+      hint={en ? "Try the presets: “Small and noisy” breaks the level of the $D$ permutation test; the studentized version holds up. Equal sizes avoid the problem. Try skewed data: studentization fixes variance, not shape." : "Prueba los ajustes: «Pequeño y ruidoso» destroza el nivel de la permutación de $D$; la versión estudentizada lo aguanta. Con tamaños iguales no hay problema. Pasa a datos asimétricos: estudentizar arregla la varianza, no la forma."}
       controls={
         <>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             {PRESETS.map((p) => (
               <Button key={p.label} onClick={() => { setN1(p.n1); setN0(p.n0); setS1i(S1_LIST.indexOf(p.s1)); }}>
-                {p.label}
+                {en ? ({ "Equilibrado": "Balanced", "Pequeño y ruidoso": "Small and noisy", "Grande y ruidoso": "Large and noisy", "Pequeño y silencioso": "Small and quiet" } as Record<string, string>)[p.label] : p.label}
               </Button>
             ))}
           </div>
-          <Slider label="Tamaño del grupo 1 $n_1$" value={n1} min={5} max={60} step={1} onChange={(v) => setN1(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Tamaño del grupo 0 $n_0$" value={n0} min={5} max={60} step={1} onChange={(v) => setN0(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Desviación del grupo 1, $\sigma_1$ (el grupo 0 tiene $\sigma_0 = 1$)" value={s1i} min={0} max={S1_LIST.length - 1} step={1} onChange={(v) => setS1i(Math.round(v))} format={(v) => f2(S1_LIST[Math.round(v)], 2)} />
-          <Segmented label="Forma de los datos" value={shape} options={[{ value: 'normal', label: 'Normal' }, { value: 'skew', label: 'Asimétrica' }]} onChange={(v) => setShape(v as Shape)} />
+          <Slider label={en ? "Group 1 size $n_1$" : "Tamaño del grupo 1 $n_1$"} value={n1} min={5} max={60} step={1} onChange={(v) => setN1(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Group 0 size $n_0$" : "Tamaño del grupo 0 $n_0$"} value={n0} min={5} max={60} step={1} onChange={(v) => setN0(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Group 1 standard deviation $\\sigma_1$ (group 0 has $\\sigma_0 = 1$)" : "Desviación del grupo 1, $\\sigma_1$ (el grupo 0 tiene $\\sigma_0 = 1$)"} value={s1i} min={0} max={S1_LIST.length - 1} step={1} onChange={(v) => setS1i(Math.round(v))} format={(v) => f2(S1_LIST[Math.round(v)], 2)} />
+          <Segmented label={en ? "Data shape" : "Forma de los datos"} value={shape} options={[{ value: 'normal', label: 'Normal' }, { value: 'skew', label: (en ? "Skewed" : 'Asimétrica') }]} onChange={(v) => setShape(v as Shape)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Varianza real de $D$: $\sigma_1^2/n_1 + \sigma_0^2/n_0$" value={f2(trueVar, 3)} />
-          <Readout label="Varianza de la distribución de permutación $\approx \sigma_1^2/n_0 + \sigma_0^2/n_1$" value={f2(permVar, 3)} />
-          <Readout label="Cociente real / permutación" value={`×${f2(ratio, 2)}`} emphasis color={ratio > 1.25 || ratio < 0.8 ? C_D : undefined} />
-          <Readout label={`Tamaño real, permutación de $D$ (${R_SIM} estudios)`} value={stale ? '…' : pctf(stats.rD, 1)} emphasis color={C_D} />
-          <Readout label="Tamaño real, permutación de $T$ estudentizado" value={stale ? '…' : pctf(stats.rT, 1)} emphasis color={C_T} />
-          <Readout label="Margen de Monte Carlo (95 %) en torno al 5 %" value={`±${f2(100 * mcErr, 1)} puntos`} />
+          <Readout label={en ? "True variance of $D$: $\\sigma_1^2/n_1 + \\sigma_0^2/n_0$" : "Varianza real de $D$: $\\sigma_1^2/n_1 + \\sigma_0^2/n_0$"} value={f2(trueVar, 3)} />
+          <Readout label={en ? "Permutation distribution variance $\\approx \\sigma_1^2/n_0 + \\sigma_0^2/n_1$" : "Varianza de la distribución de permutación $\\approx \\sigma_1^2/n_0 + \\sigma_0^2/n_1$"} value={f2(permVar, 3)} />
+          <Readout label={en ? "True / permutation ratio" : "Cociente real / permutación"} value={`×${f2(ratio, 2)}`} emphasis color={ratio > 1.25 || ratio < 0.8 ? C_D : undefined} />
+          <Readout label={`${en ? "Actual size, permutation of" : "Tamaño real, permutación de"} $D$ (${R_SIM} ${en ? "studies" : "estudios"})`} value={stale ? '…' : pctf(stats.rD, 1)} emphasis color={C_D} />
+          <Readout label={en ? "Actual size, permutation of studentized $T$" : "Tamaño real, permutación de $T$ estudentizado"} value={stale ? '…' : pctf(stats.rT, 1)} emphasis color={C_T} />
+          <Readout label={en ? "Monte Carlo margin (95%) around 5%" : "Margen de Monte Carlo (95 %) en torno al 5 %"} value={`±${f2(100 * mcErr, 1)} ${en ? "points" : "puntos"}`} />
           <Callout tone={ratio > 1.25 || ratio < 0.8 ? 'warn' : 'good'}>
             <RichText text={verdict} />
           </Callout>
@@ -190,10 +193,10 @@ export default function BehrensFisherFailure() {
         <div style={twoCols(narrow, 1)}>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text="Tasa de rechazo con la nula cierta (nominal 5 %)" />
+              <RichText text={en ? "Rejection rate under the true null (nominal 5%)" : "Tasa de rechazo con la nula cierta (nominal 5 %)"} />
             </div>
             <div ref={refA} style={{ minWidth: 0 }}>
-              <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={[]} yTicks={ticksA} ariaLabel="Tasa de rechazo de los dos tests de permutación frente al nivel nominal del 5 por ciento" overlay={<g><SvgText x={sxA(0.5)} y={hA - mA.b + 18} anchor="middle" color={C_D} size={11}>Dif. de medias</SvgText><SvgText x={sxA(1.5)} y={hA - mA.b + 18} anchor="middle" color={C_T} size={11}>Estudentizado</SvgText><SvgText x={sxA(1)} y={hA - 6} anchor="middle" color="var(--ink-2)" size={11} weight={500}>estadístico permutado</SvgText></g>}>
+              <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={[]} yTicks={ticksA} ariaLabel={en ? "Rejection rates of the two permutation tests versus nominal 5 percent level" : "Tasa de rechazo de los dos tests de permutación frente al nivel nominal del 5 por ciento"} overlay={<g><SvgText x={sxA(0.5)} y={hA - mA.b + 18} anchor="middle" color={C_D} size={11}>{en ? "Mean difference" : "Dif. de medias"}</SvgText><SvgText x={sxA(1.5)} y={hA - mA.b + 18} anchor="middle" color={C_T} size={11}>{en ? "Studentized" : "Estudentizado"}</SvgText><SvgText x={sxA(1)} y={hA - 6} anchor="middle" color="var(--ink-2)" size={11} weight={500}>{en ? "permuted statistic" : "estadístico permutado"}</SvgText></g>}>
                 <rect x={mA.l} y={syA(ALPHA + mcErr)} width={wA - mA.l - mA.r} height={Math.max(0, syA(ALPHA - mcErr) - syA(ALPHA + mcErr))} fill="var(--viz-6)" fillOpacity={0.14} />
                 <line x1={mA.l} x2={wA - mA.r} y1={syA(ALPHA)} y2={syA(ALPHA)} stroke="var(--viz-6)" strokeWidth={1.8} strokeDasharray="5 3" />
                 {[
@@ -210,15 +213,15 @@ export default function BehrensFisherFailure() {
               </Frame>
             </div>
             <div style={{ marginTop: '0.3rem' }}>
-              <Legend items={[{ label: 'nivel nominal 5 %', color: 'var(--viz-6)', kind: 'dash' }, { label: 'margen de Monte Carlo', color: 'var(--viz-6)', kind: 'area' }]} />
+              <Legend items={[{ label: (en ? "nominal 5% level" : 'nivel nominal 5 %'), color: 'var(--viz-6)', kind: 'dash' }, { label: (en ? "Monte Carlo margin" : 'margen de Monte Carlo'), color: 'var(--viz-6)', kind: 'area' }]} />
 </div>
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text="Histograma del valor p: si el test es válido, es plano (10 % por barra)" />
+              <RichText text={en ? "P-value histogram: if the test is valid, it is flat (10% per bar)" : "Histograma del valor p: si el test es válido, es plano (10 % por barra)"} />
             </div>
             <div ref={refB} style={{ minWidth: 0 }}>
-              <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: String(v) }))} yTicks={ticksB} xLabel="valor p de permutación" ariaLabel="Histogramas de los valores p de los dos tests de permutación bajo la nula">
+              <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: String(v) }))} yTicks={ticksB} xLabel={en ? "permutation p-value" : "valor p de permutación"} ariaLabel={en ? "P-value histograms for both permutation tests under the null" : "Histogramas de los valores p de los dos tests de permutación bajo la nula"}>
                 {stats.hD.map((v, k) => {
                   const x0 = sxB(k / 10);
                   const w = (sxB(1) - sxB(0)) / 10;
@@ -233,7 +236,7 @@ export default function BehrensFisherFailure() {
               </Frame>
             </div>
             <div style={{ marginTop: '0.3rem' }}>
-              <Legend items={[{ label: 'permutación de $D$ (diferencia de medias)', color: C_D, kind: 'area' }, { label: 'permutación de $T$ (estudentizada)', color: C_T, kind: 'area' }, { label: 'uniforme (test exacto)', color: 'var(--viz-6)', kind: 'dash' }]} />
+              <Legend items={[{ label: (en ? "permutation of $D$ (mean difference)" : 'permutación de $D$ (diferencia de medias)'), color: C_D, kind: 'area' }, { label: (en ? "permutation of $T$ (studentized)" : 'permutación de $T$ (estudentizada)'), color: C_T, kind: 'area' }, { label: (en ? "uniform (exact test)" : 'uniforme (test exacto)'), color: 'var(--viz-6)', kind: 'dash' }]} />
             </div>
           </div>
         </div>

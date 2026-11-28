@@ -46,7 +46,7 @@ function run(P: TrapParams, seed: number) {
   return { q, share, discard: last >= TOP ? null : last + 1, finalQ: tNode >= 0 ? m.W[tNode] / m.N[tNode] : NaN };
 }
 
-function Diagram({ P, narrow }: { P: TrapParams; narrow: boolean }) {
+function Diagram({ P, narrow, en }: { P: TrapParams; narrow: boolean; en: boolean }) {
   const W = narrow ? 300 : 200;
   const shown = Math.min(P.k, 3);
   const rowH = 46;
@@ -59,9 +59,9 @@ function Diagram({ P, narrow }: { P: TrapParams; narrow: boolean }) {
   // raíz
   items.push(tri(cx, 16, true, 'root'));
   items.push(<line key="ls" x1={cx} y1={22} x2={r2(cx + 62)} y2={44} stroke={C_S} strokeWidth={2} />);
-  items.push(<text key="ts" x={r2(cx + 66)} y={50} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink)' }}>segura: ½</text>);
+  items.push(<text key="ts" x={r2(cx + 66)} y={50} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink)' }}>{en ? "safe: ½" : "segura: ½"}</text>);
   items.push(<line key="lt" x1={cx} y1={24} x2={cx} y2={52} stroke={C_T} strokeWidth={2} />);
-  items.push(<text key="tt" x={r2(cx - 8)} y={42} textAnchor="end" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink)' }}>trampa</text>);
+  items.push(<text key="tt" x={r2(cx - 8)} y={42} textAnchor="end" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink)' }}>{en ? "trap" : "trampa"}</text>);
   let y = 60;
   for (let j = 1; j <= shown; j++) {
     items.push(tri(cx, y, false, `min${j}`));
@@ -74,7 +74,7 @@ function Diagram({ P, narrow }: { P: TrapParams; narrow: boolean }) {
     const last = j === P.k;
     items.push(<line key={`r${j}`} x1={cx} y1={y + 9} x2={cx} y2={y + rowH - 9} stroke={C_T} strokeWidth={2.5} strokeDasharray="5 3" />);
     if (last) {
-      items.push(<text key="end" x={cx} y={y + rowH + 4} textAnchor="middle" style={{ font: '700 12px var(--font-sans)', fill: 'var(--ink)' }}>0: gana MIN</text>);
+      items.push(<text key="end" x={cx} y={y + rowH + 4} textAnchor="middle" style={{ font: '700 12px var(--font-sans)', fill: 'var(--ink)' }}>{en ? "0: MIN wins" : "0: gana MIN"}</text>);
       y += rowH + 20;
       break;
     }
@@ -88,19 +88,20 @@ function Diagram({ P, narrow }: { P: TrapParams; narrow: boolean }) {
     y = ym + rowH;
     if (j === shown && P.k > shown) {
       items.push(<text key="dots" x={cx} y={y + 2} textAnchor="middle" style={{ font: '700 14px var(--font-sans)', fill: 'var(--ink-2)' }}>⋮</text>);
-      items.push(<text key="more" x={cx + 14} y={y + 2} style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-2)' }}>{`hasta el nivel ${P.k}`}</text>);
-      items.push(<text key="end2" x={cx} y={y + 22} textAnchor="middle" style={{ font: '700 12px var(--font-sans)', fill: 'var(--ink)' }}>0: gana MIN</text>);
+      items.push(<text key="more" x={cx + 14} y={y + 2} style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-2)' }}>{`${en ? 'through level' : 'hasta el nivel'} ${P.k}`}</text>);
+      items.push(<text key="end2" x={cx} y={y + 22} textAnchor="middle" style={{ font: '700 12px var(--font-sans)', fill: 'var(--ink)' }}>{en ? "0: MIN wins" : "0: gana MIN"}</text>);
       y += 30;
     }
   }
   return (
-    <svg width={W} height={Math.max(H, y + 8)} role="img" aria-label="Esquema del árbol con la trampa">
+    <svg width={W} height={Math.max(H, y + 8)} role="img" aria-label={en ? "Tree diagram with trap" : "Esquema del árbol con la trampa"}>
       {items}
     </svg>
   );
 }
 
-export default function MctsTrap() {
+export default function MctsTrap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const mounted = useMounted();
   const narrow = useNarrow();
   const [k, setK] = useState(4);
@@ -124,10 +125,10 @@ export default function MctsTrap() {
 
   const series = res
     ? [
-        { name: 'Q(trampa): media que ve MCTS', color: C_T, points: res.q },
-        { name: 'valor de la jugada segura (½)', color: C_S, dashed: true, points: [[2, 0.5], [TOP, 0.5]] as [number, number][] },
-        { name: 'visitas de la raíz que van a la trampa', color: C_SH, points: res.share },
-        { name: 'valor minimax de la trampa (0)', color: 'var(--ink-2)', dashed: true, points: [[2, 0], [TOP, 0]] as [number, number][] },
+        { name: (en ? "Q(trap): mean seen by MCTS" : 'Q(trampa): media que ve MCTS'), color: C_T, points: res.q },
+        { name: (en ? "safe move value (½)" : 'valor de la jugada segura (½)'), color: C_S, dashed: true, points: [[2, 0.5], [TOP, 0.5]] as [number, number][] },
+        { name: (en ? "root visits going to the trap" : 'visitas de la raíz que van a la trampa'), color: C_SH, points: res.share },
+        { name: (en ? "trap minimax value (0)" : 'valor minimax de la trampa (0)'), color: 'var(--ink-2)', dashed: true, points: [[2, 0], [TOP, 0]] as [number, number][] },
       ]
     : [];
 
@@ -135,30 +136,30 @@ export default function MctsTrap() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube la profundidad k de la refutación y mira cuántas iteraciones tarda MCTS en preferir las tablas. Después mejora la simulación con ρ."
+      hint={en ? "Increase refutation depth k and see how many iterations MCTS takes to prefer a draw. Then improve the rollout with ρ." : "Sube la profundidad k de la refutación y mira cuántas iteraciones tarda MCTS en preferir las tablas. Después mejora la simulación con ρ."}
       controls={
         <>
-          <Slider label="Profundidad de la refutación $k$ (niveles de MIN)" value={k} min={1} max={6} step={1} onChange={(x) => setK(Math.round(x))} format={(x) => String(Math.round(x))} />
-          <Segmented label="Jugadas por nodo $b$" value={b} onChange={setB} options={[{ value: '2', label: '2' }, { value: '3', label: '3' }, { value: '4', label: '4' }]} />
-          <Toggle label="MAX elige entre $b$ jugadas en la línea (si no, su respuesta es forzada)" checked={maxChoices} onChange={setMaxChoices} />
-          <Slider label="Simulación con conocimiento $\rho$" value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(x) => num(x, 2)} />
-          <Segmented label="Semilla" value={String(seed) as '1' | '2' | '3'} onChange={(x) => setSeed(Number(x))} options={[{ value: '1', label: '1' }, { value: '2', label: '2' }, { value: '3', label: '3' }]} />
+          <Slider label={en ? "Refutation depth $k$ (MIN levels)" : "Profundidad de la refutación $k$ (niveles de MIN)"} value={k} min={1} max={6} step={1} onChange={(x) => setK(Math.round(x))} format={(x) => String(Math.round(x))} />
+          <Segmented label={en ? "Moves per node $b$" : "Jugadas por nodo $b$"} value={b} onChange={setB} options={[{ value: '2', label: '2' }, { value: '3', label: '3' }, { value: '4', label: '4' }]} />
+          <Toggle label={en ? "MAX chooses among $b$ moves on the line (otherwise its response is forced)" : "MAX elige entre $b$ jugadas en la línea (si no, su respuesta es forzada)"} checked={maxChoices} onChange={setMaxChoices} />
+          <Slider label={en ? "Knowledge-based rollout $\\rho$" : "Simulación con conocimiento $\\rho$"} value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(x) => num(x, 2)} />
+          <Segmented label={en ? "Seed" : "Semilla"} value={String(seed) as '1' | '2' | '3'} onChange={(x) => setSeed(Number(x))} options={[{ value: '1', label: '1' }, { value: '2', label: '2' }, { value: '3', label: '3' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Valor esperado de una simulación desde la trampa" value={num(v, 3)} />
-          <Readout label="Valor minimax de la trampa" value="0" />
-          <Readout label="MCTS prefiere las tablas desde la iteración" value={res ? (res.discard === null ? `más de ${num(TOP, 0)}` : num(res.discard, 0)) : '…'} emphasis />
-          <Readout label="Nodos del árbol completo bajo la trampa" value={num(size, 0)} />
-          {res && <Readout label={`Q(trampa) tras ${num(TOP, 0)} iteraciones`} value={num(res.finalQ, 3)} />}
+          <Readout label={en ? "Expected rollout value from the trap" : "Valor esperado de una simulación desde la trampa"} value={num(v, 3)} />
+          <Readout label={en ? "Trap minimax value" : "Valor minimax de la trampa"} value="0" />
+          <Readout label={en ? "MCTS prefers the draw from iteration" : "MCTS prefiere las tablas desde la iteración"} value={res ? (res.discard === null ? `${en ? 'more than' : 'más de'} ${num(TOP, 0)}` : num(res.discard, 0)) : '…'} emphasis />
+          <Readout label={en ? "Nodes in full tree under the trap" : "Nodos del árbol completo bajo la trampa"} value={num(size, 0)} />
+          {res && <Readout label={`${en ? 'Q(trap) after' : 'Q(trampa) tras'} ${num(TOP, 0)} ${en ? 'iterations' : 'iteraciones'}`} value={num(res.finalQ, 3)} />}
           {res && (
             <Callout tone={res.discard === null || res.discard > 1000 ? 'warn' : 'info'}>
               <RichText
                 text={
                   res.discard === null
-                    ? `Tras ${num(TOP, 0)} iteraciones MCTS sigue prefiriendo la trampa. Minimax la refuta recorriendo ${num(size, 0)} nodos.`
-                    : `MCTS necesita ${num(res.discard, 0)} iteraciones para dejar de preferir la trampa; un recorrido minimax completo de su subárbol son ${num(size, 0)} nodos.`
+                    ? en ? `After ${num(TOP, 0)} iterations MCTS still prefers the trap. Minimax refutes it by traversing ${num(size, 0)} nodes.` : `Tras ${num(TOP, 0)} iteraciones MCTS sigue prefiriendo la trampa. Minimax la refuta recorriendo ${num(size, 0)} nodos.`
+                    : en ? `MCTS needs ${num(res.discard, 0)} iterations to stop preferring the trap; a complete minimax traversal of its subtree takes ${num(size, 0)} nodes.` : `MCTS necesita ${num(res.discard, 0)} iteraciones para dejar de preferir la trampa; un recorrido minimax completo de su subárbol son ${num(size, 0)} nodos.`
                 }
               />
             </Callout>
@@ -168,15 +169,15 @@ export default function MctsTrap() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 13rem) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: narrow ? 'center' : 'flex-start' }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>El árbol (▲ MAX, ▼ MIN; hojas: recompensa de MAX)</div>
-          <Diagram P={P} narrow={narrow} />
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? "The tree (▲ MAX, ▼ MIN; leaves: MAX reward)" : "El árbol (▲ MAX, ▼ MIN; hojas: recompensa de MAX)"}</div>
+          <Diagram P={P} narrow={narrow} en={en} />
           <div style={{ font: '400 0.72rem var(--font-sans)', color: 'var(--ink-2)', marginTop: 2 }}>
-            Discontinua: la refutación. Una partida al azar la sigue hasta el final con probabilidad {num(1 - v, 3)}.
+            {en ? 'Dashed: the refutation. A random game follows it to the end with probability ' : 'Discontinua: la refutación. Una partida al azar la sigue hasta el final con probabilidad '}{num(1 - v, 3)}.
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           {res ? (
-            <LineChart series={series} x={{ label: 'iteraciones', log: true, domain: [2, TOP], format: fmtIt }} y={{ domain: [0, 1], format: (x) => num(x, 1) }} height={narrow ? 260 : 320} marker={res.discard ?? undefined} endDots={false} />
+            <LineChart series={series} x={{ label: (en ? "iterations" : 'iteraciones'), log: true, domain: [2, TOP], format: fmtIt }} y={{ domain: [0, 1], format: (x) => num(x, 1) }} height={narrow ? 260 : 320} marker={res.discard ?? undefined} endDots={false} />
           ) : (
             <div style={{ height: 320 }} />
           )}

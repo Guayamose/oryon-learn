@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import {useState} from 'react';
 import {Widget,Slider,Readout,num} from '@/widgets/kit';
 type Node={seq:string;raw:number;ended:boolean;status:string};
@@ -14,11 +16,13 @@ function simulate(width:number,alpha:number){
  }
  return {levels,winner:finished[0]};
 }
-export default function Beam(){
+export default function Beam({ locale = 'es' }: { locale?: Locale } = {}){
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
  const [width,W]=useState(2),[alpha,A]=useState(.6),[depth,D]=useState(2),r=simulate(width,alpha);
- return <Widget hint="Cada fila expande las hipótesis vivas de la anterior. Las terminadas se guardan aparte; se fuerza EOS en el tercer paso para acotar el ejemplo." onReset={()=>{W(2);A(.6);D(2);}}
- controls={<><Slider label="Ancho del haz" value={width} min={1} max={6} step={1} onChange={W}/><Slider label="Normalización α" value={alpha} min={0} max={2} step={.2} onChange={A}/><Slider label="Profundidad visible" value={depth} min={1} max={3} step={1} onChange={D}/></>}
- readouts={<><Readout label="Mejor terminada al final" value={r.winner?.seq??'—'}/><Readout label="Log-probabilidad" value={r.winner?num(r.winner.raw,3):'—'}/></>}>
- <div style={{padding:'1rem'}}>{r.levels.slice(0,depth).map((nodes,i)=><div key={i} style={{marginBottom:12}}><strong>Paso {i+1}</strong><div style={{display:'flex',flexWrap:'wrap',gap:5,marginTop:6}}>{nodes.map(n=><div key={n.seq} style={{padding:'.45rem',borderLeft:`4px solid ${n.status==='viva'?'var(--viz-1)':n.status==='terminada'?'var(--viz-3)':'var(--viz-axis)'}`,background:'var(--surface-2)',opacity:n.status==='podada'?.65:1}}><strong>{n.seq}</strong><br/><small>{n.status} · logp {num(n.raw,2)}</small></div>)}</div></div>)}<p>El prefijo identifica el padre. Azul: viva; verde: terminada; gris: podada. El ganador se ordena por logp / ((5 + longitud)/6)^α, contando EOS; se muestra el resultado tras completar los tres pasos.</p></div>
+ return <Widget locale={locale} hint={tr("Cada fila expande las hipótesis vivas de la anterior. Las terminadas se guardan aparte; se fuerza EOS en el tercer paso para acotar el ejemplo.")} onReset={()=>{W(2);A(.6);D(2);}}
+ controls={<><Slider label={tr("Ancho del haz")} value={width} min={1} max={6} step={1} onChange={W}/><Slider label={tr("Normalización α")} value={alpha} min={0} max={2} step={.2} onChange={A}/><Slider label={tr("Profundidad visible")} value={depth} min={1} max={3} step={1} onChange={D}/></>}
+ readouts={<><Readout label={tr("Mejor terminada al final")} value={r.winner?.seq??'—'}/><Readout label={tr("Log-probabilidad")} value={r.winner?num(r.winner.raw,3):'—'}/></>}>
+ <div style={{padding:'1rem'}}>{r.levels.slice(0,depth).map((nodes,i)=><div key={i} style={{marginBottom:12}}><strong>{""}{tr("Paso")}{" "}{i+1}</strong><div style={{display:'flex',flexWrap:'wrap',gap:5,marginTop:6}}>{nodes.map(n=><div key={n.seq} style={{padding:'.45rem',borderLeft:`4px solid ${n.status==='viva'?'var(--viz-1)':n.status==='terminada'?'var(--viz-3)':'var(--viz-axis)'}`,background:'var(--surface-2)',opacity:n.status==='podada'?.65:1}}><strong>{n.seq}</strong><br/><small>{tr(n.status)} · logp {num(n.raw,2)}</small></div>)}</div></div>)}<p>{""}{tr("El prefijo identifica el padre. Azul: viva; verde: terminada; gris: podada. El ganador se ordena por logp / ((5 + longitud)/6)^α, contando EOS; se muestra el resultado tras completar los tres pasos.")}{""}</p></div>
  </Widget>;
 }

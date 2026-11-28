@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Legend, Plot, Slider, Widget, num, r2, usePlot } from '@/widgets/kit';
 
@@ -26,23 +27,24 @@ function Geometry({r,t}:{r:number,t:number}){
   </>;
 }
 
-export default function MeanVsInstantVelocity(){
+export default function MeanVsInstantVelocity({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [rStep,setRStep]=useState(20),[tStep,setTStep]=useState(80);
   const r=rStep/100,t=tStep/100,start=position(t),end=position(r),v=velocity(t);
   const mean:Vec=[(start[0]-end[0])/(t-r),(start[1]-end[1])/(t-r)];
   const euler:Vec=[start[0]-(t-r)*v[0],start[1]-(t-r)*v[1]];
   const error=Math.hypot(euler[0]-end[0],euler[1]-end[1]);
   const extent=Math.max(2,Math.ceil(1.1*Math.max(...start.map(Math.abs),...end.map(Math.abs),...euler.map(Math.abs))));
-  return <Widget layout="bottom" hint="Mueve r y t: compara el salto medio con una extrapolación instantánea." onReset={()=>{setRStep(20);setTStep(80)}}
-    controls={<><Slider label="Inicio r × 100" value={rStep} min={0} max={95} step={5} onChange={v=>{setRStep(v);if(v>=tStep)setTStep(v+5)}}/>
-      <Slider label="Final t × 100" value={tStep} min={5} max={100} step={5} onChange={v=>{setTStep(v);if(v<=rStep)setRStep(v-5)}}/></>}
-    readouts={<><div><span style={{color:'var(--ink-2)'}}>Intervalo</span><br/><strong>{num(r,2)} → {num(t,2)}</strong></div>
-      <div><span style={{color:'var(--ink-2)'}}>Error de Euler</span><br/><strong>{num(error,4)}</strong></div>
-      <div><span style={{color:'var(--ink-2)'}}>Error del salto medio</span><br/><strong>0</strong></div></>}>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0 0 .5rem'}}>Desde zₜ retrocedemos hasta r. La cuerda azul usa la velocidad media; la línea discontinua usa la velocidad instantánea en t.</p>
-    <div style={{maxWidth:520,margin:'0 auto'}}><Plot x={[-extent,extent]} y={[-extent,extent]} height={330} equal xLabel="x₁" yLabel="x₂" ariaLabel="Trayectoria curva y saltos con velocidad media e instantánea"><Geometry r={r} t={t}/></Plot></div>
-    <Legend items={[{label:'Trayectoria exacta',color:'var(--ink-3)'},{label:'Salto con velocidad media',color:'var(--viz-1)'},{label:'Euler instantáneo',color:'var(--viz-2)'},{label:'Estado zₜ',color:'var(--ink)'}]}/>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.7rem 0 0'}}>Velocidad media = ({num(mean[0],3)}; {num(mean[1],3)}); instantánea = ({num(v[0],3)}; {num(v[1],3)}). El salto medio es zₜ−(t−r)u(zₜ,r,t)=zᵣ por definición; Euler sustituye u por v(zₜ,t).</p>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.5rem 0 0'}}>Modelo explícito del laboratorio: zₜ=R(1,25·t²)(1,5; 0), con R una rotación. La trayectoria, la derivada y ambos extremos se calculan directamente; el ejemplo ilustra la identidad sin usar una red entrenada. Los controles mantienen r&lt;t, de modo que el cociente está definido.</p>
+  return <Widget locale={locale} layout="bottom" hint={en ? "Change r and t to compare the mean-velocity step with extrapolation using instantaneous velocity." : "Mueve r y t: compara el salto medio con una extrapolación instantánea."} onReset={()=>{setRStep(20);setTStep(80)}}
+    controls={<><Slider label={en ? "Start r × 100" : "Inicio r × 100"} value={rStep} min={0} max={95} step={5} onChange={v=>{setRStep(v);if(v>=tStep)setTStep(v+5)}}/>
+      <Slider label={en ? "End t × 100" : "Final t × 100"} value={tStep} min={5} max={100} step={5} onChange={v=>{setTStep(v);if(v<=rStep)setRStep(v-5)}}/></>}
+    readouts={<><div><span style={{color:'var(--ink-2)'}}>{en ? <>Interval</> : <>Intervalo</>}</span><br/><strong>{num(r,2)} → {num(t,2)}</strong></div>
+      <div><span style={{color:'var(--ink-2)'}}>{en ? <>Euler error</> : <>Error de Euler</>}</span><br/><strong>{num(error,4)}</strong></div>
+      <div><span style={{color:'var(--ink-2)'}}>{en ? <>Mean-velocity step error</> : <>Error del salto medio</>}</span><br/><strong>0</strong></div></>}>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0 0 .5rem'}}>{en ? <>Step backward from zₜ to r. The blue chord uses mean velocity, and the dashed line uses instantaneous velocity at t.</> : <>Desde zₜ retrocedemos hasta r. La cuerda azul usa la velocidad media; la línea discontinua usa la velocidad instantánea en t.</>}</p>
+    <div style={{maxWidth:520,margin:'0 auto'}}><Plot x={[-extent,extent]} y={[-extent,extent]} height={330} equal xLabel="x₁" yLabel="x₂" ariaLabel={en ? "Curved trajectory and steps using mean and instantaneous velocity" : "Trayectoria curva y saltos con velocidad media e instantánea"}><Geometry r={r} t={t}/></Plot></div>
+    <Legend items={[{label:(en ? "Exact trajectory" : 'Trayectoria exacta'),color:'var(--ink-3)'},{label:(en ? "Mean-velocity step" : 'Salto con velocidad media'),color:'var(--viz-1)'},{label:(en ? "Euler with instantaneous velocity" : 'Euler instantáneo'),color:'var(--viz-2)'},{label:(en ? "State zₜ" : 'Estado zₜ'),color:'var(--ink)'}]}/>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.7rem 0 0'}}>{en ? <>Mean velocity = ({num(mean[0],3)}, {num(mean[1],3)}). Instantaneous velocity = ({num(v[0],3)}, {num(v[1],3)}). By definition, the mean-velocity step gives zₜ−(t−r)u(zₜ,r,t)=zᵣ. Euler uses v(zₜ,t) in place of u.</> : <>Velocidad media = ({num(mean[0],3)}; {num(mean[1],3)}); instantánea = ({num(v[0],3)}; {num(v[1],3)}). El salto medio es zₜ−(t−r)u(zₜ,r,t)=zᵣ por definición; Euler sustituye u por v(zₜ,t).</>}</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.5rem 0 0'}}>{en ? <>The lab uses zₜ=R(1.25·t²)(1.5, 0), with rotation R. The trajectory, derivative and both endpoints are obtained directly. The controls keep r&lt;t so the quotient is defined.</> : <>Modelo explícito del laboratorio: zₜ=R(1,25·t²)(1,5; 0), con R una rotación. La trayectoria, la derivada y ambos extremos se calculan directamente; el ejemplo ilustra la identidad sin usar una red entrenada. Los controles mantienen r&lt;t, de modo que el cociente está definido.</>}</p>
   </Widget>;
 }

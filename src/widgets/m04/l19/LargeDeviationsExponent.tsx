@@ -30,7 +30,9 @@ function simulate(p: number, seed: number): Uint16Array {
   return out;
 }
 
-export default function LargeDeviationsExponent() {
+export default function LargeDeviationsExponent({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const narrow = useNarrow();
   const [p, setP] = useState(0.3);
   const [a, setA] = useState(0.5);
@@ -144,36 +146,37 @@ export default function LargeDeviationsExponent() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="La curva negra baja hacia la línea azul $I(a)$, pero despacio: va por encima siempre y la brecha decae como $\ln n / (2n)$. Los puntos naranjas son una simulación (huecos: menos de 10 aciertos); cuando $\Pr$ baja de $1/3000$ dejan de ver el suceso. Prueba $a$ cerca de $p$ y $a$ lejos."
+      hint={tr("La curva negra baja hacia la línea azul $I(a)$, pero despacio: va por encima siempre y la brecha decae como $\\ln n / (2n)$. Los puntos naranjas son una simulación (huecos: menos de 10 aciertos); cuando $\\Pr$ baja de $1/3000$ dejan de ver el suceso. Prueba $a$ cerca de $p$ y $a$ lejos.", "The black curve approaches blue $I(a)$ slowly: it stays above it, with a gap decaying like $\\ln n / (2n)$. Orange points are simulated (hollow: fewer than 10 hits); when $\\Pr$ falls below $1/3000$ they stop seeing the event. Try $a$ close to and far from $p$.")}
       controls={
         <>
-          <Slider label="$p$ (probabilidad de éxito)" value={p} min={0.05} max={0.9} step={0.01} onChange={(v) => setP(v)} format={(v) => v.toFixed(2)} color={COL.exact} />
-          <Slider label="$a$ (umbral de la media)" value={aEff} min={Math.min(0.97, p + 0.02)} max={0.98} step={0.01} onChange={setA} format={(v) => v.toFixed(2)} color={COL.chernoff} />
-          <Toggle label="Simulación de 3000 trayectorias" checked={showMC} onChange={setShowMC} />
-          <Toggle label="Corrección de Bahadur-Rao" checked={showBR} onChange={setShowBR} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra simulación</Button>
+          <Slider label={tr("$p$ (probabilidad de éxito)", "$p$ (success probability)")} value={p} min={0.05} max={0.9} step={0.01} onChange={(v) => setP(v)} format={(v) => v.toFixed(2)} color={COL.exact} />
+          <Slider label={tr("$a$ (umbral de la media)", "$a$ (mean threshold)")} value={aEff} min={Math.min(0.97, p + 0.02)} max={0.98} step={0.01} onChange={setA} format={(v) => v.toFixed(2)} color={COL.chernoff} />
+          <Toggle label={tr("Simulación de 3000 trayectorias", "Simulation of 3000 paths")} checked={showMC} onChange={setShowMC} />
+          <Toggle label={tr("Corrección de Bahadur-Rao", "Bahadur–Rao correction")} checked={showBR} onChange={setShowBR} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otra simulación", "Another simulation")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Función de tasa $I(a) = \mathrm{KL}(a \,\|\, p)$" value={`${I.toFixed(4)} nats`} color={COL.chernoff} emphasis />
-          <Readout label={`Exponente exacto en $n = ${N}$`} value={`${exN.toFixed(4)}  (+${(((exN - I) / I) * 100).toFixed(1)} %)`} emphasis />
-          <Readout label={`$\\Pr(\\bar X_{${N}} \\ge a)$ exacta`} value={sci(Math.exp(exact.lnP[N]))} />
-          <Readout label="Cota de Chernoff $e^{-nI(a)}$" value={sci(Math.exp(-N * I))} color={COL.chernoff} />
-          <Readout label="Aciertos de la simulación en $n = 600$" value={`${hitsN} de ${M}`} />
-          <Readout label="$n$ con $e^{-nI(a)} \le 10^{-6}$" value={String(nSix)} />
+          <Readout label={tr("Función de tasa $I(a) = \\mathrm{KL}(a \\,\\|\\, p)$", "Rate function $I(a) = \\mathrm{KL}(a \\,\\|\\, p)$")} value={`${I.toFixed(4)} nats`} color={COL.chernoff} emphasis />
+          <Readout label={(locale === 'en' ? `Exact exponent at $n = ${N}$` : `Exponente exacto en $n = ${N}$`)} value={`${exN.toFixed(4)}  (+${(((exN - I) / I) * 100).toFixed(1)} %)`} emphasis />
+          <Readout label={(locale === 'en' ? `$\\Pr(\\bar X_{${N}} \\ge a)$ exact` : `$\\Pr(\\bar X_{${N}} \\ge a)$ exacta`)} value={sci(Math.exp(exact.lnP[N]))} />
+          <Readout label={tr("Cota de Chernoff $e^{-nI(a)}$", "Chernoff bound $e^{-nI(a)}$")} value={sci(Math.exp(-N * I))} color={COL.chernoff} />
+          <Readout label={tr("Aciertos de la simulación en $n = 600$", "Simulation hits at $n = 600$")} value={(locale === 'en' ? `${hitsN} of ${M}` : `${hitsN} de ${M}`)} />
+          <Readout label={tr("$n$ con $e^{-nI(a)} \\le 10^{-6}$", "$n$ with $e^{-nI(a)} \\le 10^{-6}$")} value={String(nSix)} />
         </>
       }
     >
       <div style={twoCols(narrow, 1.35)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Exponente $-\frac{1}{n}\ln\Pr(\bar X_n \ge a)$ frente a $n$" />
+            <RichText text={tr("Exponente $-\\frac{1}{n}\\ln\\Pr(\\bar X_n \\ge a)$ frente a $n$", "Exponent $-\\frac{1}{n}\\ln\\Pr(\\bar X_n \\ge a)$ versus $n$")} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel="n (número de sumandos)" ariaLabel="Exponente exacto, límite y simulación">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel={tr("n (número de sumandos)", "n (number of summands)")} ariaLabel={tr("Exponente exacto, límite y simulación", "Exact exponent, limit and simulation")}>
               {nOne <= N && <rect x={sxA(nOne)} y={mA.t} width={Math.max(0, wA - mA.r - sxA(nOne))} height={hA - mA.t - mA.b} fill="var(--ink-3)" opacity={0.1} />}
               <line x1={mA.l} x2={wA - mA.r} y1={syA(I)} y2={syA(I)} stroke={COL.chernoff} strokeWidth={2} strokeDasharray="7 4" />
               {smooth ? (
@@ -197,7 +200,7 @@ export default function LargeDeviationsExponent() {
               </SvgText>
               {nOne <= N && (
                 <SvgText x={Math.min(wA - mA.r - 4, sxA(nOne) + (wA - mA.r - sxA(nOne)) / 2)} y={mA.t + 14} anchor="middle" color="var(--ink-2)" size={10.5}>
-                  {sxA(nOne) < wA - mA.r - 120 ? 'la simulación ya no ve el suceso' : ''}
+                  {sxA(nOne) < wA - mA.r - 120 ? tr("la simulación ya no ve el suceso", "simulation no longer sees the event") : ''}
                 </SvgText>
               )}
             </Frame>
@@ -205,21 +208,21 @@ export default function LargeDeviationsExponent() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: smooth ? `exponente exacto ($n$ múltiplo de ${d}, $na$ entero)` : 'exponente exacto', color: COL.exact, kind: 'line' },
-                ...(smooth ? [{ label: 'resto de $n$ (redondeo de $na$)', color: 'var(--ink-3)', kind: 'line' as const }] : []),
-                { label: '$I(a)$, el límite', color: COL.chernoff, kind: 'dash' },
+                { label: smooth ? (locale === 'en' ? `exact exponent ($n$ multiple of ${d}, $na$ integer)` : `exponente exacto ($n$ múltiplo de ${d}, $na$ entero)`) : tr("exponente exacto", "exact exponent"), color: COL.exact, kind: 'line' },
+                ...(smooth ? [{ label: tr("resto de $n$ (redondeo de $na$)", "other $n$ (rounding $na$)"), color: 'var(--ink-3)', kind: 'line' as const }] : []),
+                { label: tr("$I(a)$, el límite", "$I(a)$, the limit"), color: COL.chernoff, kind: 'dash' },
                 ...(showBR ? [{ label: 'Bahadur-Rao', color: COL.tilt, kind: 'dash' as const }] : []),
-                ...(showMC ? [{ label: 'simulación (hueco: menos de 10 aciertos)', color: COL.cheb, kind: 'dot' as const }] : []),
+                ...(showMC ? [{ label: tr("simulación (hueco: menos de 10 aciertos)", "simulation (hollow: fewer than 10 hits)"), color: COL.cheb, kind: 'dot' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La función de tasa $I(a)$ y la parábola del TCL" />
+            <RichText text={tr("La función de tasa $I(a)$ y la parábola del TCL", "Rate function $I(a)$ and the CLT parabola")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel="a" ariaLabel="Función de tasa de Bernoulli y su aproximación parabólica">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={yTicksB} xLabel="a" ariaLabel={tr("Función de tasa de Bernoulli y su aproximación parabólica", "Bernoulli rate function and its parabolic approximation")}>
               <path d={linePath(aGrid, quad, sxB, syB)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 4" />
               <path d={linePath(aGrid, IGrid, sxB, syB)} fill="none" stroke={COL.chernoff} strokeWidth={2.6} strokeLinejoin="round" />
               <line x1={sxB(p)} x2={sxB(p)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1} strokeDasharray="2 3" opacity={0.6} />
@@ -235,7 +238,7 @@ export default function LargeDeviationsExponent() {
             <Legend
               items={[
                 { label: '$I(a) = \\mathrm{KL}(a\\,\\|\\,p)$', color: COL.chernoff, kind: 'line' },
-                { label: '$(a-p)^2/(2p(1-p))$ (TCL)', color: 'var(--ink-2)', kind: 'dash' },
+                { label: tr("$(a-p)^2/(2p(1-p))$ (TCL)", "$(a-p)^2/(2p(1-p))$ (CLT)"), color: 'var(--ink-2)', kind: 'dash' },
               ]}
             />
           </div>

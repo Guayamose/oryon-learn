@@ -25,7 +25,9 @@ interface Sweep {
   rows: { n: number; greedy: number[]; random: number[]; c0: number[] }[];
 }
 
-export default function MillionQueens() {
+export default function MillionQueens({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [prob, setProb] = useState<Prob>('queens');
   const [nIdx, setNIdx] = useState(6);
   const [init, setInit] = useState<Init>('greedy');
@@ -212,24 +214,24 @@ export default function MillionQueens() {
   const mean = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : NaN);
   const sweepSeries = sweep
     ? [
-        { name: 'voraz (pasos de reparación)', color: VIZ(1), points: sweep.rows.filter((r) => r.greedy.length).map((r) => [r.n, mean(r.greedy)] as [number, number]) },
-        { name: 'aleatoria (pasos de reparación)', color: VIZ(2), points: sweep.rows.filter((r) => r.random.length).map((r) => [r.n, mean(r.random)] as [number, number]) },
+        { name: tr("voraz (pasos de reparación)", "greedy (repair steps)"), color: VIZ(1), points: sweep.rows.filter((r) => r.greedy.length).map((r) => [r.n, mean(r.greedy)] as [number, number]) },
+        { name: tr("aleatoria (pasos de reparación)", "random (repair steps)"), color: VIZ(2), points: sweep.rows.filter((r) => r.random.length).map((r) => [r.n, mean(r.random)] as [number, number]) },
       ].filter((s) => s.points.length)
     : [];
 
   const callout = (() => {
     if (state === 'solved')
       return prob === 'queens'
-        ? `Resuelto en ${fmtCount(steps)} pasos con ${fmtCount(n)} reinas. La asignación ${effInit === 'greedy' ? 'voraz empezó con solo ' + init0 + ' reinas en conflicto' : 'aleatoria empezó con ' + fmtCount(init0) + ' reinas en conflicto'}.`
-        : `Coloración encontrada en ${fmtCount(steps)} pasos.`;
-    if (state === 'stuck') return `**Mínimo local estricto** con ${conf} vértices en conflicto: cada vértice en conflicto tiene ya su color de menos conflictos y es el único. Sin ruido, min-conflicts no se moverá nunca de aquí. Sube el ruido.`;
-    if (state === 'cap') return `Sin solución tras ${fmtCount(cap)} pasos: quedan ${conf} variables en conflicto.`;
-    if (prob === 'queens' && init === 'random' && n > RANDOM_MAX) return `Con ${fmtCount(n)} reinas la inicialización aleatoria necesitaría del orden de n pasos de coste n cada uno; se usa la voraz.`;
-    return prob === 'queens' ? 'Pulsa «Resolver». Prueba a subir n hasta 100 000 y compara las dos inicializaciones.' : 'Pulsa «Resolver» con ruido 0 y mira si llega a 0 conflictos. Después sube el ruido.';
+        ? (locale === 'en' ? `Solved in ${fmtCount(steps)} steps with ${fmtCount(n)} queens. The ${effInit === 'greedy' ? 'greedy assignment began with only ' + init0 + ' conflicting queens' : 'random assignment began with ' + fmtCount(init0) + ' conflicting queens'}.` : `Resuelto en ${fmtCount(steps)} pasos con ${fmtCount(n)} reinas. La asignación ${effInit === 'greedy' ? 'voraz empezó con solo ' + init0 + ' reinas en conflicto' : 'aleatoria empezó con ' + fmtCount(init0) + ' reinas en conflicto'}.`)
+        : (locale === 'en' ? `Coloring found in ${fmtCount(steps)} steps.` : `Coloración encontrada en ${fmtCount(steps)} pasos.`);
+    if (state === 'stuck') return (locale === 'en' ? `**Strict local minimum** with ${conf} conflicting vertices: each conflicting vertex already has its unique least-conflicting color. Without noise, min-conflicts cannot move from here. Increase noise.` : `**Mínimo local estricto** con ${conf} vértices en conflicto: cada vértice en conflicto tiene ya su color de menos conflictos y es el único. Sin ruido, min-conflicts no se moverá nunca de aquí. Sube el ruido.`);
+    if (state === 'cap') return (locale === 'en' ? `No solution after ${fmtCount(cap)} steps: ${conf} variables remain in conflict.` : `Sin solución tras ${fmtCount(cap)} pasos: quedan ${conf} variables en conflicto.`);
+    if (prob === 'queens' && init === 'random' && n > RANDOM_MAX) return (locale === 'en' ? `With ${fmtCount(n)} queens, random initialization would need on the order of n steps each costing n; greedy is used.` : `Con ${fmtCount(n)} reinas la inicialización aleatoria necesitaría del orden de n pasos de coste n cada uno; se usa la voraz.`);
+    return prob === 'queens' ? tr("Pulsa «Resolver». Prueba a subir n hasta 100 000 y compara las dos inicializaciones.", "Select “Solve”. Try increasing n to 100,000 and compare the two initializations.") : tr("Pulsa «Resolver» con ruido 0 y mira si llega a 0 conflictos. Después sube el ruido.", "Select “Solve” with zero noise and see whether conflicts reach zero. Then increase noise.");
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="side"
       onReset={() => {
         setProb('queens');
@@ -240,50 +242,50 @@ export default function MillionQueens() {
         setSeed(1);
         setSweep(null);
       }}
-      hint="Resuelve, cambia n, la inicialización y el ruido. «Barrido en n» repite el experimento de Minton et al. con 3 semillas por tamaño."
+      hint={tr("Resuelve, cambia n, la inicialización y el ruido. «Barrido en n» repite el experimento de Minton et al. con 3 semillas por tamaño.", "Solve, change n, initialization and noise. “Sweep n” repeats the Minton et al. experiment with 3 seeds per size.")}
       controls={
         <>
           <Segmented<Prob>
-            label="Problema"
+            label={tr("Problema", "Problem")}
             value={prob}
             onChange={(p) => {
               setProb(p);
               setSweep(null);
             }}
             options={[
-              { value: 'queens', label: 'n reinas' },
-              { value: 'color', label: '3-coloración dispersa' },
+              { value: 'queens', label: tr("n reinas", "n queens") },
+              { value: 'color', label: tr("3-coloración dispersa", "sparse 3-coloring") },
             ]}
           />
           {prob === 'queens' ? (
-            <Slider label="Número de reinas n" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => fmtCount(NS[Math.round(v)])} />
+            <Slider label={tr("Número de reinas n", "Number of queens n")} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => fmtCount(NS[Math.round(v)])} />
           ) : (
-            <Slider label="Grado medio del grafo (n = 200)" value={deg} min={2.5} max={5} step={0.1} onChange={setDeg} format={(v) => num(v, 1)} />
+            <Slider label={tr("Grado medio del grafo (n = 200)", "Average graph degree (n = 200)")} value={deg} min={2.5} max={5} step={0.1} onChange={setDeg} format={(v) => num(v, 1)} />
           )}
           <Segmented<Init>
-            label="Asignación inicial"
+            label={tr("Asignación inicial", "Initial assignment")}
             value={init}
             onChange={setInit}
             options={[
-              { value: 'greedy', label: 'Voraz' },
-              { value: 'random', label: 'Aleatoria' },
+              { value: 'greedy', label: tr("Voraz", "Greedy") },
+              { value: 'random', label: tr("Aleatoria", "Random") },
             ]}
           />
-          <Slider label="Ruido p (paso aleatorio)" value={noise} min={0} max={0.3} step={0.01} onChange={setNoise} format={(v) => num(v, 2)} />
+          <Slider label={tr("Ruido p (paso aleatorio)", "Noise p (random step)")} value={noise} min={0} max={0.3} step={0.01} onChange={setNoise} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setRunning(!running)} disabled={state === 'solved' || state === 'stuck' || state === 'cap'}>
-              {running ? 'Pausa' : 'Resolver'}
+              {running ? tr("Pausa", "Pause") : tr("Resolver", "Solve")}
             </Button>
-            <Button onClick={() => setSeed(seed + 1)}>Otra semilla</Button>
-            {prob === 'queens' && <Button onClick={runSweep}>Barrido en n</Button>}
+            <Button onClick={() => setSeed(seed + 1)}>{tr("Otra semilla", "Another seed")}</Button>
+            {prob === 'queens' && <Button onClick={runSweep}>{tr("Barrido en n", "Sweep n")}</Button>}
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos de reparación" value={fmtCount(steps)} emphasis />
-          <Readout label={prob === 'queens' ? 'Reinas en conflicto: al inicio · ahora' : 'Vértices en conflicto: al inicio · ahora'} value={`${fmtCount(init0)} · ${fmtCount(conf)}`} />
-          {e instanceof QueensMC && effInit === 'greedy' && <Readout label="Columnas de la voraz que recorrieron las n filas" value={fmtCount(e.fullScans)} />}
+          <Readout label={tr("Pasos de reparación", "Repair steps")} value={fmtCount(steps)} emphasis />
+          <Readout label={prob === 'queens' ? tr("Reinas en conflicto: al inicio · ahora", "Queens in conflict: initial · current") : tr("Vértices en conflicto: al inicio · ahora", "Vertices in conflict: initial · current")} value={`${fmtCount(init0)} · ${fmtCount(conf)}`} />
+          {e instanceof QueensMC && effInit === 'greedy' && <Readout label={tr("Columnas de la voraz que recorrieron las n filas", "Greedy columns that scanned all n rows")} value={fmtCount(e.fullScans)} />}
           <Callout tone={state === 'solved' ? 'good' : state === 'stuck' || state === 'cap' ? 'warn' : 'info'}>
             <RichText text={callout} />
           </Callout>
@@ -292,37 +294,37 @@ export default function MillionQueens() {
     >
       <div ref={wrapRef} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'center' }}>
-          <canvas ref={canvasRef} style={{ width: S, height: S, display: 'block', borderRadius: 6, border: '1px solid var(--viz-grid)' }} aria-label={prob === 'queens' ? 'Tablero: una reina por columna; en rojo las que están en conflicto' : 'Vértices del grafo coloreados; en rojo los conflictos'} />
+          <canvas ref={canvasRef} style={{ width: S, height: S, display: 'block', borderRadius: 6, border: '1px solid var(--viz-grid)' }} aria-label={prob === 'queens' ? tr("Tablero: una reina por columna; en rojo las que están en conflicto", "Board: one queen per column; conflicting queens in red") : tr("Vértices del grafo coloreados; en rojo los conflictos", "Colored graph vertices; conflicts in red")} />
         </div>
         <Legend
           items={
             prob === 'queens'
               ? [
-                  { label: n <= 64 ? 'reina sin conflicto' : 'reina (columna, fila) a escala', color: VIZ(1), kind: 'dot' },
-                  { label: 'reina en conflicto', color: VIZ(8), kind: 'dot' },
+                  { label: n <= 64 ? tr("reina sin conflicto", "queen without conflict") : tr("reina (columna, fila) a escala", "queen (column, row), scaled"), color: VIZ(1), kind: 'dot' },
+                  { label: tr("reina en conflicto", "queen in conflict"), color: VIZ(8), kind: 'dot' },
                 ]
               : [
-                  { label: 'tres colores', color: VIZ(1), kind: 'dot' },
-                  { label: 'arista con los dos extremos del mismo color', color: VIZ(8), kind: 'line' },
+                  { label: tr("tres colores", "three colors"), color: VIZ(1), kind: 'dot' },
+                  { label: tr("arista con los dos extremos del mismo color", "edge with both endpoints the same color"), color: VIZ(8), kind: 'line' },
                 ]
           }
         />
         <LineChart
           height={170}
           endDots={false}
-          series={[{ name: prob === 'queens' ? 'reinas en conflicto' : 'vértices en conflicto', color: VIZ(8), points: hist.length > 1 ? hist : [[0, conf], [1, conf]] }]}
-          x={{ label: 'paso de reparación', format: (v) => fmtCount(Math.round(v)) }}
-          y={{ label: 'en conflicto' }}
+          series={[{ name: prob === 'queens' ? tr("reinas en conflicto", "queens in conflict") : tr("vértices en conflicto", "vertices in conflict"), color: VIZ(8), points: hist.length > 1 ? hist : [[0, conf], [1, conf]] }]}
+          x={{ label: tr("paso de reparación", "repair step"), format: (v) => fmtCount(Math.round(v)) }}
+          y={{ label: tr("en conflicto", "in conflict") }}
         />
         {sweep && (
           <div style={{ marginTop: '0.5rem' }}>
-            <LineChart height={190} series={sweepSeries} x={{ label: 'n (escala logarítmica)', log: true, domain: [10, 100000] }} y={{ label: 'pasos medios', log: true }} />
+            <LineChart height={190} series={sweepSeries} x={{ label: tr("n (escala logarítmica)", "n (log scale)"), log: true, domain: [10, 100000] }} y={{ label: tr("pasos medios", "mean steps"), log: true }} />
             <p style={{ font: '500 12px var(--font-sans)', color: 'var(--ink-2)', margin: '0.2rem 0 0' }}>
               {sweep.rows
                 .filter((r) => r.greedy.length)
-                .map((r) => `n = ${fmtCount(r.n)}: voraz ${num(mean(r.greedy), 0)} pasos (empieza con ${num(mean(r.c0), 1)} en conflicto)${r.random.length ? `, aleatoria ${fmtCount(Math.round(mean(r.random)))}` : ''}`)
+                .map((r) => (locale === 'en' ? `n = ${fmtCount(r.n)}: greedy ${num(mean(r.greedy), 0)} steps (starts with ${num(mean(r.c0), 1)} in conflict)${r.random.length ? `, random ${fmtCount(Math.round(mean(r.random)))}` : ''}` : `n = ${fmtCount(r.n)}: voraz ${num(mean(r.greedy), 0)} pasos (empieza con ${num(mean(r.c0), 1)} en conflicto)${r.random.length ? `, aleatoria ${fmtCount(Math.round(mean(r.random)))}` : ''}`))
                 .join(' · ')}
-              {sweep.done ? '' : ' · calculando…'}
+              {sweep.done ? '' : tr(" · calculando…", " · computing…")}
             </p>
           </div>
         )}

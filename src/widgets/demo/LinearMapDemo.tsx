@@ -48,7 +48,8 @@ const PRESETS: Record<string, Mat2> = {
  * El usuario arrastra las columnas o edita la matriz y ve la cuadrícula deformada, el área (determinante)
  * y el cambio de orientación.
  */
-export default function LinearMapDemo() {
+export default function LinearMapDemo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [m, setM] = useState<Mat2>([
     [2, 1],
     [0.5, 1.5],
@@ -78,7 +79,8 @@ export default function LinearMapDemo() {
 
   return (
     <Widget
-      hint="Arrastra las puntas de los vectores o edita la matriz (también puedes arrastrar los números)."
+      locale={locale}
+      hint={en ? "Drag the vector tips or edit the matrix (you can also drag the numbers)." : "Arrastra las puntas de los vectores o edita la matriz (también puedes arrastrar los números)."}
       onReset={() => setM([
         [2, 1],
         [0.5, 1.5],
@@ -87,19 +89,19 @@ export default function LinearMapDemo() {
         <>
           <MatrixInput value={m} onChange={(v) => setM(v as Mat2)} columnColors={[ROLE.e1, ROLE.e2]} name="A" />
           <Segmented
-            label="Mostrar"
+            label={en ? "Show" : "Mostrar"}
             value={animate}
             onChange={setAnimate}
             options={[
-              { value: 'identidad', label: 'Antes' },
-              { value: 'final', label: 'Después' },
+              { value: 'identidad', label: en ? 'Before' : 'Antes' },
+              { value: 'final', label: en ? 'After' : 'Después' },
             ]}
           />
-          <Toggle label="Círculo unidad" checked={showCircle} onChange={setShowCircle} />
+          <Toggle label={en ? "Unit circle" : "Círculo unidad"} checked={showCircle} onChange={setShowCircle} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {Object.entries(PRESETS).map(([k, v]) => (
               <button key={k} type="button" onClick={() => setM(v)} style={{ fontSize: 12, padding: '2px 8px', borderRadius: 6, border: '1px solid var(--line-strong)', background: 'var(--viz-surface)' }}>
-                {k}
+                {en ? ({ identidad: 'identity', cizalla: 'shear', rotación: 'rotation', singular: 'singular' } as Record<string, string>)[k] : k}
               </button>
             ))}
           </div>
@@ -108,21 +110,21 @@ export default function LinearMapDemo() {
       readouts={
         <>
           <LiveTex tex={`\\mat{A} = ${texMatrix(m, 1)}`} />
-          <Readout label="$\det \mat{A}$ (área con signo)" value={fmt(d, 2)} emphasis />
+          <Readout label={en ? "$\\det \\mat{A}$ (signed area)" : "$\\det \\mat{A}$ (área con signo)"} value={fmt(d, 2)} emphasis />
           {Math.abs(d) < 1e-9 ? (
-            <Callout tone="warn">Matriz singular: el plano se aplasta sobre una recta.</Callout>
+            <Callout tone="warn">{en ? 'Singular matrix: the plane is flattened onto a line.' : 'Matriz singular: el plano se aplasta sobre una recta.'}</Callout>
           ) : d < 0 ? (
-            <Callout tone="info">Determinante negativo: la orientación se invierte.</Callout>
+            <Callout tone="info">{en ? 'Negative determinant: the orientation is reversed.' : 'Determinante negativo: la orientación se invierte.'}</Callout>
           ) : null}
         </>
       }
     >
-      <Plot x={[-4, 4]} y={[-3, 3]} ariaLabel="Plano transformado por la matriz A">
+      <Plot x={[-4, 4]} y={[-3, 3]} ariaLabel={en ? "Plane transformed by matrix A" : "Plano transformado por la matriz A"}>
         <TransformedGrid matrix={shown} color="var(--viz-1)" opacity={0.28} />
         <Polygon points={square} fill={d >= 0 ? 'var(--viz-4)' : 'var(--viz-8)'} fillOpacity={0.22} width={1.5} />
         {showCircle && <Parametric f={(s) => matVec2(shown, [Math.cos(s), Math.sin(s)])} color="var(--viz-7)" width={2} />}
-        <DraggableVector value={c1} onChange={(v) => setCol(0, v)} color={ROLE.e1} label="\mat{A}\vb{e}_1" snap={0.1} name="primera columna" />
-        <DraggableVector value={c2} onChange={(v) => setCol(1, v)} color={ROLE.e2} label="\mat{A}\vb{e}_2" snap={0.1} name="segunda columna" />
+        <DraggableVector value={c1} onChange={(v) => setCol(0, v)} color={ROLE.e1} label="\mat{A}\vb{e}_1" snap={0.1} name={en ? "first column" : "primera columna"} />
+        <DraggableVector value={c2} onChange={(v) => setCol(1, v)} color={ROLE.e2} label="\mat{A}\vb{e}_2" snap={0.1} name={en ? "second column" : "segunda columna"} />
       </Plot>
     </Widget>
   );

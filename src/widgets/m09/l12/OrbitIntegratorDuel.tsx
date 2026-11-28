@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Parametric, PointMark, Slider, Segmented, Readout, Callout, RichText, LineChart, Legend, Player, useStepper, useNarrow, num, fmtCount, type Series } from '@/widgets/kit';
 import { integrateKepler, keplerOrbitFrom, type FixedKey, sci } from './lib';
@@ -20,7 +21,8 @@ const METHODS: { key: FixedKey; label: string; color: string }[] = [
 const FRAMES = 200;
 const TWO_PI = 2 * Math.PI;
 
-export default function OrbitIntegratorDuel() {
+export default function OrbitIntegratorDuel({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [e, setE] = useState(0.5);
   const [logN, setLogN] = useState(Math.log10(100));
@@ -61,6 +63,12 @@ export default function OrbitIntegratorDuel() {
   const lf = Math.abs(runs.leapfrog.finalRel);
   const rk = Math.abs(runs.rk4.finalRel);
   const status = (() => {
+    if (locale === 'en') {
+      const eu = runs.euler.escapedAt !== null ? `Euler gains energy each orbit until the orbit opens (energy $\\ge 0$) at orbit ${num(runs.euler.escapedAt, 1)}. ` : '';
+      if (runs.rk4.escapedAt !== null) return `${eu}With so few steps per orbit, RK4 also loses the orbit.`;
+      if (lf < rk) return `${eu}At the end, leapfrog conserves energy better than RK4 (${sci(lf, 2)} versus ${sci(rk, 2)}): its error does not grow over time, while RK4’s does.`;
+      return `${eu}For now RK4 conserves energy better (${sci(rk, 2)} versus ${sci(lf, 2)}), but its error grows linearly with orbit count, unlike leapfrog’s. Extend the integration.`;
+    }
     const eu = runs.euler.escapedAt !== null ? `Euler gana energía en cada vuelta hasta que la órbita se abre (energía $\\ge 0$) en la vuelta ${num(runs.euler.escapedAt, 1)}. ` : '';
     if (runs.rk4.escapedAt !== null) return `${eu}Con tan pocos pasos por vuelta, también RK4 pierde la órbita.`;
     if (lf < rk) return `${eu}Al final, leapfrog conserva mejor la energía que RK4 (${sci(lf, 2)} frente a ${sci(rk, 2)}): su error no crece con el tiempo y el de RK4 sí.`;
@@ -68,7 +76,7 @@ export default function OrbitIntegratorDuel() {
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setE(0.5);
         setLogN(2);
@@ -77,43 +85,43 @@ export default function OrbitIntegratorDuel() {
         stepper.setPlaying(false);
         stepper.setStep(FRAMES);
       }}
-      hint="Reproduce la animación o arrastra el reproductor: arriba ves la vuelta que recorre cada método en ese instante. Cambia a «mismo coste» para dar a todos el mismo número de evaluaciones de la fuerza."
+      hint={tr("Reproduce la animación o arrastra el reproductor: arriba ves la vuelta que recorre cada método en ese instante. Cambia a «mismo coste» para dar a todos el mismo número de evaluaciones de la fuerza.", "Play the animation or drag the player: above is the orbit each method traces at that instant. Switch to “same cost” to give each the same number of force evaluations.")}
       controls={
         <>
-          <Slider label="Excentricidad $e$" value={e} min={0} max={0.9} step={0.01} onChange={setE} format={(v) => num(v, 2)} />
-          <Slider label="Pasos de RK4 por vuelta" value={logN} min={Math.log10(25)} max={Math.log10(400)} step={0.01} onChange={setLogN} format={(v) => String(Math.round(10 ** v))} />
-          <Slider label="Vueltas" value={logOrbits} min={1} max={3} step={0.01} onChange={setLogOrbits} format={(v) => String(Math.round(10 ** v))} />
+          <Slider label={tr("Excentricidad $e$", "Eccentricity $e$")} value={e} min={0} max={0.9} step={0.01} onChange={setE} format={(v) => num(v, 2)} />
+          <Slider label={tr("Pasos de RK4 por vuelta", "RK4 steps per orbit")} value={logN} min={Math.log10(25)} max={Math.log10(400)} step={0.01} onChange={setLogN} format={(v) => String(Math.round(10 ** v))} />
+          <Slider label={tr("Vueltas", "Orbits")} value={logOrbits} min={1} max={3} step={0.01} onChange={setLogOrbits} format={(v) => String(Math.round(10 ** v))} />
           <Segmented
-            label="Comparación"
+            label={tr("Comparación", "Comparison")}
             value={mode}
             options={[
-              { value: 'paso', label: 'mismo paso' },
-              { value: 'coste', label: 'mismo coste' },
+              { value: 'paso', label: tr("mismo paso", "same step") },
+              { value: 'coste', label: tr("mismo coste", "same cost") },
             ]}
             onChange={setMode}
           />
-          <Player stepper={stepper} label={(s) => `vuelta ${num((Math.min(s, FRAMES) / FRAMES) * orbits, 0)} de ${orbits}`} />
+          <Player stepper={stepper} label={(s) => `${tr('vuelta', 'orbit')} ${num((Math.min(s, FRAMES) / FRAMES) * orbits, 0)} ${tr('de', 'of')} ${orbits}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Paso: RK4 / los otros" value={`${sci(hRK, 3)} / ${sci(hOf('leapfrog'), 3)}`} />
+          <Readout label={tr("Paso: RK4 / los otros", "Step: RK4 / others")} value={`${sci(hRK, 3)} / ${sci(hOf('leapfrog'), 3)}`} />
           {METHODS.map((m) => (
             <Readout
               key={m.key}
               label={`${m.label}: $\\abs{\\Delta E / E_0}$`}
-              value={runs[m.key].escapedAt !== null && tNow >= runs[m.key].escapedAt! ? 'escapa' : sci(energyAt(m.key), 2)}
+              value={runs[m.key].escapedAt !== null && tNow >= runs[m.key].escapedAt! ? tr("escapa", "escapes") : sci(energyAt(m.key), 2)}
               color={m.color}
             />
           ))}
-          <Readout label="Evaluaciones de la fuerza: RK4 / leapfrog" value={`${fmtCount(runs.rk4.evals)} / ${fmtCount(runs.leapfrog.evals)}`} />
+          <Readout label={tr("Evaluaciones de la fuerza: RK4 / leapfrog", "Force evaluations: RK4 / leapfrog")} value={`${fmtCount(runs.rk4.evals)} / ${fmtCount(runs.leapfrog.evals)}`} />
           <Callout tone="info">
             <RichText text={status} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-2.7, 1.5]} y={[-1.55, 1.55]} height={narrow ? 250 : 320} grid={false} axes={false} ticks={false} ariaLabel="Órbitas de Kepler integradas con tres métodos">
+      <Plot x={[-2.7, 1.5]} y={[-1.55, 1.55]} height={narrow ? 250 : 320} grid={false} axes={false} ticks={false} ariaLabel={tr("Órbitas de Kepler integradas con tres métodos", "Kepler orbits integrated by three methods")}>
         <Parametric f={(t) => [Math.cos(t) - e, b * Math.sin(t)]} t={[0, TWO_PI]} color="var(--ink-2)" width={1.4} dashed />
         {orbitsNow.map(({ m, path }) => (
           <Curve key={m.key} points={path} color={m.color} width={m.key === 'euler' ? 1.6 : 2} opacity={0.9} />
@@ -124,14 +132,14 @@ export default function OrbitIntegratorDuel() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'órbita exacta', color: 'var(--ink-2)', kind: 'dash' },
+            { label: tr("órbita exacta", "exact orbit"), color: 'var(--ink-2)', kind: 'dash' },
             ...METHODS.map((m) => ({ label: m.label, color: m.color })),
-            { label: 'Sol (foco)', color: 'var(--viz-4)', kind: 'dot' as const },
+            { label: tr("Sol (foco)", "Sun (focus)"), color: 'var(--viz-4)', kind: 'dot' as const },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.5rem' }}>
-        <LineChart height={narrow ? 220 : 240} series={series} marker={tNow} x={{ label: 'vueltas', domain: [0, orbits] }} y={{ label: '|ΔE / E₀|', log: true, domain: [1e-12, 10] }} />
+        <LineChart height={narrow ? 220 : 240} series={series} marker={tNow} x={{ label: tr("vueltas", "orbits"), domain: [0, orbits] }} y={{ label: '|ΔE / E₀|', log: true, domain: [1e-12, 10] }} />
       </div>
     </Widget>
   );

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Cpu } from 'lucide-react';
 import { readLabConfig, useRuntime, writeLabConfig } from '@/lib/runtime/store';
 import { probeLab } from '@/lib/runtime/jupyter-session';
+import { localizedPath, type Locale } from '@/lib/i18n';
 import styles from './LabConnector.module.css';
 
 /**
@@ -10,7 +11,7 @@ import styles from './LabConnector.module.css';
  * Lee el enlace de conexión (#lab=...&token=...), lo guarda y comprueba periódicamente que el servidor responde.
  * Muestra un indicador en la cabecera.
  */
-export default function LabConnector() {
+export default function LabConnector({ locale = 'es' }: { locale?: Locale }) {
   const lab = useRuntime((s) => s.lab);
   const setLab = useRuntime((s) => s.setLab);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -47,13 +48,17 @@ export default function LabConnector() {
   // Astro reconoce el fragmento como React y evita probar este componente con MDX durante SSR.
   if (!slot || !lab.config) return <></>;
   const connected = lab.state === 'connected';
-  const label = connected ? (lab.kernel === 'busy' ? 'GPU ocupada' : 'GPU local') : 'Lab desconectado';
+  const label = locale === 'en'
+    ? (connected ? (lab.kernel === 'busy' ? 'GPU busy' : 'Local GPU') : 'Lab disconnected')
+    : (connected ? (lab.kernel === 'busy' ? 'GPU ocupada' : 'GPU local') : 'Lab desconectado');
   return createPortal(
     <a
-      href="/laboratorio/"
+      href={localizedPath('/laboratorio/', locale)}
       className={styles.pill}
       data-state={connected ? (lab.kernel === 'busy' ? 'busy' : 'on') : 'off'}
-      title={connected ? 'Laboratorio local conectado (PyTorch + CUDA)' : 'El laboratorio local no responde. Arráncalo con npm run lab'}
+      title={locale === 'en'
+        ? (connected ? 'Local lab connected (PyTorch + CUDA)' : 'The local lab is not responding. Start it with npm run lab')
+        : (connected ? 'Laboratorio local conectado (PyTorch + CUDA)' : 'El laboratorio local no responde. Arráncalo con npm run lab')}
     >
       <Cpu size={14} strokeWidth={2} aria-hidden="true" />
       <span className={styles.dot} aria-hidden="true" />

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactElement } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Select, Readout, LiveTex, Callout, RichText, Player, useStepper, useWidth, ROLE } from '@/widgets/kit';
 import { px, svgText, bigFmt, bigTex, tn } from './lib';
 
@@ -24,7 +25,8 @@ const PRESETS: Record<Exclude<Preset, 'libre'>, { a: number; b: number; c: numbe
 const INNER = ROLE.u;
 const LEAF = ROLE.e1;
 
-export default function RecursionTreeBuilder() {
+export default function RecursionTreeBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [a, setA] = useState(2);
   const [b, setB] = useState(2);
   const [c, setC] = useState(1);
@@ -83,31 +85,35 @@ export default function RecursionTreeBuilder() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => apply('mergesort')}
-      hint="Elige un caso o mueve $a$, $b$ y $c$, y reproduce el árbol nivel a nivel: ¿qué barras dominan?"
+      hint={en ? 'Choose a case or adjust $a$, $b$ and $c$, and play the tree level by level: which bars dominate?' : 'Elige un caso o mueve $a$, $b$ y $c$, y reproduce el árbol nivel a nivel: ¿qué barras dominan?'}
       controls={
         <>
-          <Select label="Caso" value={preset} onChange={apply} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k as Preset, label: v.label })), { value: 'libre', label: 'Libre' }]} />
-          <Slider label="Subproblemas $a$" value={a} min={1} max={8} step={1} onChange={(v) => free(() => setA(v))} format={(v) => String(v)} />
-          <Slider label="Factor de reducción $b$" value={b} min={2} max={4} step={1} onChange={(v) => free(() => { setB(v); setL((l) => Math.min(l, v === 2 ? 7 : v === 3 ? 5 : 4)); })} format={(v) => String(v)} />
-          <Slider label="Exponente $c$ del trabajo $n^c$" value={c} min={0} max={3} step={0.05} onChange={(v) => free(() => setC(v))} format={(v) => v.toFixed(2)} />
-          <Slider label="Profundidad $L$ ($n = b^L$)" value={L} min={1} max={b === 2 ? 7 : b === 3 ? 5 : 4} step={1} onChange={(v) => { setL(v); stepper.setStep(v); }} format={(v) => String(v)} />
-          <Player stepper={stepper} label={(s) => `nivel ${Math.min(s, L)}`} />
+          <Select label={en ? 'Case' : 'Caso'} value={preset} onChange={apply} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k as Preset, label: en ? v.label.replace('Búsqueda binaria', 'Binary search').replace('Manda la raíz', 'Root dominates').replace('Mandan las hojas', 'Leaves dominate') : v.label })), { value: 'libre', label: en ? 'Custom' : 'Libre' }]} />
+          <Slider label={en ? 'Subproblems $a$' : 'Subproblemas $a$'} value={a} min={1} max={8} step={1} onChange={(v) => free(() => setA(v))} format={(v) => String(v)} />
+          <Slider label={en ? 'Reduction factor $b$' : 'Factor de reducción $b$'} value={b} min={2} max={4} step={1} onChange={(v) => free(() => { setB(v); setL((l) => Math.min(l, v === 2 ? 7 : v === 3 ? 5 : 4)); })} format={(v) => String(v)} />
+          <Slider label={en ? 'Exponent $c$ of work $n^c$' : 'Exponente $c$ del trabajo $n^c$'} value={c} min={0} max={3} step={0.05} onChange={(v) => free(() => setC(v))} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? 'Depth $L$ ($n = b^L$)' : 'Profundidad $L$ ($n = b^L$)'} value={L} min={1} max={b === 2 ? 7 : b === 3 ? 5 : 4} step={1} onChange={(v) => { setL(v); stepper.setStep(v); }} format={(v) => String(v)} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'level' : 'nivel'} ${Math.min(s, L)}`} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={`T(n) = ${a === 1 ? '' : a}\\,T(n/${b}) + ${nc},\\quad r = \\frac{a}{b^{c}} = \\frac{${a}}{${b}^{${tn(c)}}} = ${tn(r, 3)}`} />
-          <Readout label="$\log_b a$ frente a $c$" value={`${logba.toFixed(3)} ${Math.abs(logba - c) < 1e-9 ? '=' : logba > c ? '>' : '<'} ${c.toFixed(2)}`} emphasis />
-          <Readout label={`$T(n)$ con $n = ${b}^{${L}} = ${bigTex(n)}$`} value={bigFmt(total)} />
-          <Readout label={`Suma de los niveles 0 a ${shown}`} value={bigFmt(partial)} />
-          <Readout label="Peso de la raíz / de las hojas" value={`${(100 * rootShare).toFixed(1)} % / ${(100 * leafShare).toFixed(1)} %`} />
+          <Readout label={en ? '$\\log_b a$ versus $c$' : '$\\log_b a$ frente a $c$'} value={`${logba.toFixed(3)} ${Math.abs(logba - c) < 1e-9 ? '=' : logba > c ? '>' : '<'} ${c.toFixed(2)}`} emphasis />
+          <Readout label={`$T(n)$ ${en ? 'with' : 'con'} $n = ${b}^{${L}} = ${bigTex(n)}$`} value={bigFmt(total)} />
+          <Readout label={en ? `Sum of levels 0 to ${shown}` : `Suma de los niveles 0 a ${shown}`} value={bigFmt(partial)} />
+          <Readout label={en ? 'Root / leaf share' : 'Peso de la raíz / de las hojas'} value={`${(100 * rootShare).toFixed(1)} % / ${(100 * leafShare).toFixed(1)} %`} />
           <LiveTex tex={`T(n) = \\Theta\\big(${theta}\\big)`} />
           <Callout tone="info">
             <RichText
               text={
-                regime === 'root'
+                en ? (regime === 'root'
+                  ? '$r < 1$: cost per level decreases geometrically and the root takes a fixed fraction of the total.'
+                  : regime === 'equal' ? '$r = 1$: all levels cost the same and the total is one level’s cost times the number of levels, $\\log_b n + 1$.'
+                    : '$r > 1$: cost increases downward and the leaves dominate, $a^L = n^{\\log_b a}$.') : regime === 'root'
                   ? '$r < 1$: el coste por nivel decrece geométricamente y la raíz se lleva una fracción fija del total.'
                   : regime === 'equal'
                     ? '$r = 1$: todos los niveles cuestan lo mismo y el total es el coste de uno por el número de niveles, $\\log_b n + 1$.'
@@ -119,12 +125,12 @@ export default function RecursionTreeBuilder() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Árbol de recursión con el coste de cada nivel" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={en ? 'Recursion tree with cost at each level' : 'Árbol de recursión con el coste de cada nivel'} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={px(leftPad)} y={12} style={{ ...svgText, fontSize: 11.5 }} dominantBaseline="middle">
-            {narrow ? 'árbol' : 'árbol: aʲ subproblemas de tamaño n/bʲ'}
+            {en ? (narrow ? 'tree' : 'tree: aʲ subproblems of size n/bʲ') : narrow ? 'árbol' : 'árbol: aʲ subproblemas de tamaño n/bʲ'}
           </text>
           <text x={px(barX)} y={12} style={{ ...svgText, fontSize: 11.5 }} dominantBaseline="middle">
-            {narrow ? 'coste del nivel' : 'coste del nivel: aʲ (n/bʲ)ᶜ'}
+            {en ? (narrow ? 'level cost' : 'level cost: aʲ (n/bʲ)ᶜ') : narrow ? 'coste del nivel' : 'coste del nivel: aʲ (n/bʲ)ᶜ'}
           </text>
           {levels.map((lv) => {
             const j = lv.j;
@@ -161,7 +167,7 @@ export default function RecursionTreeBuilder() {
               }
               nodes.push(
                 <text key="lbl" x={px(leftPad + treeW / 2)} y={px(y)} textAnchor="middle" dominantBaseline="middle" style={{ ...svgText, fontSize: 10.5, fill: 'var(--ink)' }}>
-                  {`${bigFmt(lv.count)} nodos`}
+                  {`${bigFmt(lv.count)} ${en ? 'nodes' : 'nodos'}`}
                 </text>,
               );
             }

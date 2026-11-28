@@ -21,7 +21,8 @@ const LS_MAX = 1.1;
 type Mode = 'equal' | 'free';
 const INIT = { m1: 0, m2: 3, s1: 1, s2: 1, p1: 0.5, x0: 1 };
 
-export default function PosteriorShape() {
+export default function PosteriorShape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [mode, setMode] = useState<Mode>('equal');
@@ -78,33 +79,41 @@ export default function PosteriorShape() {
   else if (m.roots.length === 2) msg = `Con varianzas distintas $L(x)$ es una parábola y la frontera tiene dos cortes, ${inDom.length === 2 ? `$x = ${fmt(inDom[0], 2)}$ y $x = ${fmt(inDom[1], 2)}$` : 'uno de ellos fuera del dibujo'}: la componente más ancha vuelve a ganar en las dos colas. Una frontera de decisión de un solo corte no puede reproducir esto.`;
   else msg = 'La parábola $L(x)$ no corta el cero: la componente ancha gana en todas partes, también junto a la media de la estrecha, porque el peso de esta no compensa. Sube el peso de la estrecha o separa las medias para que vuelvan los dos cortes.';
 
+  if (en) {
+    if (mode === 'equal' && m.roots.length === 0) msg = String.raw`With equal variances and means, the components differ only in weight: $L(x) = \log(\pi_1/\pi_2)$ is constant, $r_1 = \pi_1$ everywhere, and there is no boundary. Separate the means.`;
+    else if (mode === 'equal') msg = String.raw`With equal variances the quadratic term cancels ($a = 0$) and $L(x)$ is linear: $r_1$ is a sigmoid, exactly the logistic-regression form, with one intersection` + (inDom.length ? ' at $x = ' + fmt(inDom[0], 2) + '$' : ' outside the plot') + String.raw`. Move $\pi_1$: it only shifts the sigmoid.`;
+    else if (Math.abs(m.a) < 1e-3) msg = 'Variances are nearly equal: the quadratic term nearly vanishes and the posterior becomes a sigmoid again. Separate them.';
+    else if (m.roots.length === 2) msg = 'With different variances, $L(x)$ is a parabola and the boundary has two intersections, ' + (inDom.length === 2 ? '$x = ' + fmt(inDom[0], 2) + '$ and $x = ' + fmt(inDom[1], 2) + '$' : 'one outside the plot') + ': the wider component wins in both tails. A single-threshold boundary cannot reproduce this.';
+    else msg = 'The parabola $L(x)$ does not cross zero: the wide component wins everywhere, even near the narrow mean, because its weight is insufficient. Increase its weight or separate the means to restore two crossings.';
+  }
+
   const dom: [number, number] = [LO, HI];
   const xTicks = [-6, -4, -2, 0, 2, 4, 6, 8, 10].map((v) => ({ v, label: minus(String(v)) }));
 
   return (
     <Widget
       onReset={reset}
-      hint="Mueve las medias, las desviaciones y el peso. Cambia a «Varianzas distintas» para liberar la desviación de la segunda componente. El punto de prueba x muestra el reparto de responsabilidad en un punto."
+      hint={en ? "Adjust means, standard deviations and weight. Switch to “Different variances” to free the second component’s deviation. Test point x shows how responsibility is shared." : "Mueve las medias, las desviaciones y el peso. Cambia a «Varianzas distintas» para liberar la desviación de la segunda componente. El punto de prueba x muestra el reparto de responsabilidad en un punto."}
       controls={
         <>
           <Segmented<Mode>
-            label="Varianzas"
+            label={en ? "Variances" : "Varianzas"}
             value={mode}
             onChange={(v) => {
               setMode(v);
               if (v === 'free' && Math.abs(s2f - s1) < 0.05) setS2(Math.min(3, s1 * 2.2));
             }}
             options={[
-              { value: 'equal', label: 'Iguales' },
-              { value: 'free', label: 'Distintas' },
+              { value: 'equal', label: (en ? 'Equal' : 'Iguales') },
+              { value: 'free', label: (en ? 'Different' : 'Distintas') },
             ]}
           />
-          <Slider label="Media $\mu_1$" value={m1} min={-4} max={4} step={0.1} onChange={setM1} format={(v) => fmt(v, 1)} color={COMP[0]} />
-          <Slider label="Media $\mu_2$" value={m2} min={-2} max={8} step={0.1} onChange={setM2} format={(v) => fmt(v, 1)} color={COMP[1]} />
-          <Slider label={mode === 'equal' ? 'Desviación común $\\sigma$' : 'Desviación $\\sigma_1$'} value={Math.log(s1)} min={LS_MIN} max={LS_MAX} step={0.01} onChange={(v) => setS1(Math.exp(v))} format={(v) => num(Math.exp(v), 2)} color={COMP[0]} />
-          {mode === 'free' && <Slider label="Desviación $\sigma_2$" value={Math.log(s2f)} min={LS_MIN} max={LS_MAX} step={0.01} onChange={(v) => setS2(Math.exp(v))} format={(v) => num(Math.exp(v), 2)} color={COMP[1]} />}
-          <Slider label="Peso $\pi_1$" value={p1} min={0.05} max={0.95} step={0.01} onChange={setP1} format={(v) => num(v, 2)} />
-          <Slider label="Punto de prueba $x$" value={x0} min={LO} max={HI} step={0.05} onChange={setX0} format={(v) => fmt(v, 2)} />
+          <Slider label={en ? "Mean $\\mu_1$" : "Media $\\mu_1$"} value={m1} min={-4} max={4} step={0.1} onChange={setM1} format={(v) => fmt(v, 1)} color={COMP[0]} />
+          <Slider label={en ? "Mean $\\mu_2$" : "Media $\\mu_2$"} value={m2} min={-2} max={8} step={0.1} onChange={setM2} format={(v) => fmt(v, 1)} color={COMP[1]} />
+          <Slider label={mode === 'equal' ? (en ? 'Common deviation $\\sigma$' : 'Desviación común $\\sigma$') : (en ? 'Deviation $\\sigma_1$' : 'Desviación $\\sigma_1$')} value={Math.log(s1)} min={LS_MIN} max={LS_MAX} step={0.01} onChange={(v) => setS1(Math.exp(v))} format={(v) => num(Math.exp(v), 2)} color={COMP[0]} />
+          {mode === 'free' && <Slider label={en ? "Standard deviation $\\sigma_2$" : "Desviación $\\sigma_2$"} value={Math.log(s2f)} min={LS_MIN} max={LS_MAX} step={0.01} onChange={(v) => setS2(Math.exp(v))} format={(v) => num(Math.exp(v), 2)} color={COMP[1]} />}
+          <Slider label={en ? "Weight $\\pi_1$" : "Peso $\\pi_1$"} value={p1} min={0.05} max={0.95} step={0.01} onChange={setP1} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Test point $x$" : "Punto de prueba $x$"} value={x0} min={LO} max={HI} step={0.05} onChange={setX0} format={(v) => fmt(v, 2)} />
         </>
       }
       readouts={
@@ -112,7 +121,7 @@ export default function PosteriorShape() {
           <LiveTex tex={String.raw`\log\frac{r_1(x)}{r_2(x)} = ${texA}\,x^2${sgn(m.b, 2)}\,x${sgn(m.c, 2)}`} caption="Razón de log-verosimilitudes: cuadrática en $x$" />
           <Readout label={`$r_1(${fmt(x0, 2)})$`} value={num(r0, 3)} emphasis color={COMP[0]} />
           <Readout label={`$r_2(${fmt(x0, 2)})$`} value={num(1 - r0, 3)} color={COMP[1]} />
-          <Readout label="Cortes de $r_1 = 1/2$" value={m.roots.length === 0 ? 'ninguno' : m.roots.map((r) => fmt(r, 2)).join(' y ')} />
+          <Readout label={en ? "Intersections of $r_1 = 1/2$" : "Cortes de $r_1 = 1/2$"} value={m.roots.length === 0 ? (en ? 'none' : 'ninguno') : m.roots.map((r) => fmt(r, 2)).join(en ? ' and ' : ' y ')} />
           <Callout tone={mode === 'free' && m.roots.length === 2 && Math.abs(m.a) > 1e-3 ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -121,9 +130,9 @@ export default function PosteriorShape() {
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.5rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Densidades ponderadas $\pi_k\,\mathcal N(x;\mu_k,\sigma_k^2)$ y su suma" />
+          <RichText text={en ? "Weighted densities $\\pi_k\\,\\mathcal N(x;\\mu_k,\\sigma_k^2)$ and their sum" : "Densidades ponderadas $\\pi_k\\,\\mathcal N(x;\\mu_k,\\sigma_k^2)$ y su suma"} />
         </div>
-        <Chart width={w} height={H1} x={{ domain: dom, ticks: xTicks }} y={{ domain: [0, ymax] }} ariaLabel="Densidades ponderadas de las dos componentes">
+        <Chart width={w} height={H1} x={{ domain: dom, ticks: xTicks }} y={{ domain: [0, ymax] }} ariaLabel={en ? "Weighted densities of both components" : "Densidades ponderadas de las dos componentes"}>
           {(c) => (
             <g>
               <path d={`${pathOf(XS, m.f1, c)}L${c.sx(HI)},${c.sy(0)}L${c.sx(LO)},${c.sy(0)}Z`} fill={COMP[0]} fillOpacity={0.18} stroke="none" />
@@ -139,9 +148,9 @@ export default function PosteriorShape() {
           )}
         </Chart>
         <div style={panelTitle}>
-          <RichText text="Responsabilidad $r_1(x) = p(z = 1 \mid x)$ (curva; área azul bajo ella) y $r_2 = 1 - r_1$ (área naranja)" />
+          <RichText text={en ? "Responsibility $r_1(x) = p(z = 1 \\mid x)$ (curve; blue area below) and $r_2 = 1 - r_1$ (orange area)" : "Responsabilidad $r_1(x) = p(z = 1 \\mid x)$ (curva; área azul bajo ella) y $r_2 = 1 - r_1$ (área naranja)"} />
         </div>
-        <Chart width={w} height={H2} x={{ domain: dom, ticks: xTicks, label: 'x' }} y={{ domain: [0, 1], ticks: [0, 0.5, 1].map((v) => ({ v, label: String(v) })) }} ariaLabel="Probabilidad posterior de la componente 1">
+        <Chart width={w} height={H2} x={{ domain: dom, ticks: xTicks, label: 'x' }} y={{ domain: [0, 1], ticks: [0, 0.5, 1].map((v) => ({ v, label: String(v) })) }} ariaLabel={en ? "Posterior probability of component 1" : "Probabilidad posterior de la componente 1"}>
           {(c) => (
             <g>
               <path d={`${pathOf(XS, m.post, c)}L${c.sx(HI)},${c.sy(0)}L${c.sx(LO)},${c.sy(0)}Z`} fill={COMP[0]} fillOpacity={0.16} stroke="none" />
@@ -162,11 +171,11 @@ export default function PosteriorShape() {
       </div>
       <Legend
         items={[
-          { label: 'componente 1', color: COMP[0], kind: 'line' },
-          { label: 'componente 2', color: COMP[1], kind: 'line' },
-          { label: 'mezcla', color: 'var(--ink)', kind: 'dash' },
-          { label: 'cortes $r_1 = 1/2$', color: 'var(--ink)', kind: 'dot' },
-          { label: 'punto de prueba', color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? 'component 1' : 'componente 1'), color: COMP[0], kind: 'line' },
+          { label: (en ? 'component 2' : 'componente 2'), color: COMP[1], kind: 'line' },
+          { label: (en ? 'mixture' : 'mezcla'), color: 'var(--ink)', kind: 'dash' },
+          { label: (en ? 'intersections $r_1 = 1/2$' : 'cortes $r_1 = 1/2$'), color: 'var(--ink)', kind: 'dot' },
+          { label: (en ? 'test point' : 'punto de prueba'), color: 'var(--viz-5)', kind: 'line' },
         ]}
       />
     </Widget>

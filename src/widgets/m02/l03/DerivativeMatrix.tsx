@@ -150,7 +150,8 @@ function FnAxes({ xStep, yStep, labels = false }: { xStep: number; yStep: number
  * Legendre) el polinomio no cambia, pero sus coordenadas y la matriz de D sí: en xᵏ/k! la derivada es un desplazamiento
  * puro y en Legendre deja de ser bidiagonal.
  */
-export default function DerivativeMatrix() {
+export default function DerivativeMatrix({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState<number[]>(DEFAULT_A);
   const [basis, setBasis] = useState<BasisKey>('mono');
   const B = BASES[basis].cols;
@@ -187,7 +188,8 @@ export default function DerivativeMatrix() {
 
   return (
     <Widget
-      hint="Mueve las coordenadas de $p$. Después cambia de base: el polinomio es el mismo; sus coordenadas y la matriz de $D$, no."
+      locale={locale}
+      hint={en ? "Move the coordinates of $p$. Then change basis: the polynomial stays the same; its coordinates and the matrix of $D$ do not." : "Mueve las coordenadas de $p$. Después cambia de base: el polinomio es el mismo; sus coordenadas y la matriz de $D$, no."}
       onReset={() => {
         setA(DEFAULT_A);
         setBasis('mono');
@@ -195,7 +197,7 @@ export default function DerivativeMatrix() {
       controls={
         <>
           <Segmented
-            label="Base de $\mathcal{P}_3$"
+            label={en ? "Basis of $\\mathcal{P}_3$" : "Base de $\\mathcal{P}_3$"}
             value={basis}
             onChange={setBasis}
             options={(Object.keys(BASES) as BasisKey[]).map((k) => ({ value: k, label: BASES[k].label }))}
@@ -203,7 +205,7 @@ export default function DerivativeMatrix() {
           {[0, 1, 2, 3].map((k) => (
             <Slider
               key={`${basis}-${k}`}
-              label={`$c_${k}$, coordenada sobre $${BASES[basis].tex[k]}$`}
+              label={(en ? `$c_${k}$, coordinate along $${BASES[basis].tex[k]}$` : `$c_${k}$, coordenada sobre $${BASES[basis].tex[k]}$`)}
               value={coords[k]}
               min={-max[k]}
               max={max[k]}
@@ -229,7 +231,7 @@ export default function DerivativeMatrix() {
           ]}
         />
       </div>
-      <Plot x={[-2.2, 2.2]} y={[-3.2, 4.8]} equal={false} height={260} grid={false} axes={false} ariaLabel="Gráficas de p y de su derivada">
+      <Plot x={[-2.2, 2.2]} y={[-3.2, 4.8]} equal={false} height={260} grid={false} axes={false} ariaLabel={en ? "Graphs of p and its derivative" : "Gráficas de p y de su derivada"}>
         <FnAxes xStep={0.5} yStep={1} />
         <FunctionGraph f={f} color={ROLE.u} width={2.25} />
         <FunctionGraph f={fp} color={ROLE.w} width={2.25} />
@@ -238,7 +240,11 @@ export default function DerivativeMatrix() {
       <div style={{ textAlign: 'center', padding: '0.6rem 0 0', overflowX: 'auto', overflowY: 'hidden' }}>
         <Tex>{`\\displaystyle \\underbrace{${intTex(D)}}_{\\textstyle [D]_{\\mathcal{B}}}\\,\\underbrace{${vecTex(coords)}}_{\\textstyle [p]_{\\mathcal{B}}} = \\underbrace{${vecTex(dcoords)}}_{\\textstyle [p']_{\\mathcal{B}}}`}</Tex>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '0.25rem' }}>
-          <RichText text={NOTE[basis]} />
+          <RichText text={en ? ({
+  mono: 'Column $j+1$ ($j = 0, \\dots, 3$): coordinates of $D(x^j) = j\\,x^{j-1}$. Thus the superdiagonal is $1, 2, 3$.',
+  taylor: 'For $j \\ge 1$, $D(x^j/j!) = x^{j-1}/(j-1)!$ is the preceding basis vector, and $D(1) = 0$. $D$ simply shifts coordinates.',
+  legendre: "Column $j+1$: coordinates of $P_j'$ in the Legendre basis. Since $P_3' = 5P_2 + P_0$, the last column is $(1, 0, 5, 0)$.",
+})[basis] : NOTE[basis]} />
         </div>
       </div>
     </Widget>

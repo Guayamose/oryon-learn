@@ -1,0 +1,1100 @@
+---
+lesson: m00-l24
+status: completa
+summary: "Optional introduction to pure programs transformed by grad, jit and vmap and compiled with XLA: tracing rules, static and traced values, pytrees, explicit PRNG keys and comparison with PyTorch. On native Windows JAX uses CPU; NVIDIA GPU requires experimental WSL2 support."
+objectives:
+  - "Write pure functions and compose grad, jit and vmap transformations."
+  - "Explain jit tracing, distinguish static from traced values and avoid recompilation and concretization errors."
+  - "Manipulate parameters as pytrees using jax.tree_util."
+  - "Manage randomness with explicit keys, split and fold_in, relating them to counter-based generators."
+  - "Compare the same training in JAX and PyTorch and explain when each is useful."
+---
+
+import TransformComposition from '@/widgets/m00/l24/TransformComposition';
+import TracingStaticVsTraced from '@/widgets/m00/l24/TracingStaticVsTraced';
+import PrngKeyTree from '@/widgets/m00/l24/PrngKeyTree';
+
+## Motivation: write one example, transform the function
+
+You want the gradient norm of **each** batch example: to clip per example (differential privacy), estimate gradient variance or find examples pushing the model most. In PyTorch, `loss.backward()` gives the sum or mean of those gradients, never each separately. Options are a loop of $B$ backwards or rewriting the network to preserve the batch axis in backward. In JAX it is one line:
+
+```python
+gradientes_por_ejemplo = jax.vmap(jax.grad(perdida_de_un_ejemplo), in_axes=(None, 0, 0))
+```
+
+Read inside out. `perdida_de_un_ejemplo(params, x, y)` is a normal Python function knowing only **one** example. `jax.grad` turns it into another returning its gradient with respect to parameters. `jax.vmap` turns that into another accepting a whole batch and applying the prior function to each example without a Python loop. And `jax.jit` on top would compile the result with XLA into one program. None of the three knows anything about neural networks: they take a function and return a function. Thus they compose like Lego pieces, and much research is written in JAX:
+
+- **Higher-order optimization.** Hessians, Hessian-vector products and derivatives through an entire training loop (meta-learning) are compositions of `grad`, `jvp` and `vjp`.
+- **Vectorize what is not a batch.** With `vmap`, train ten seeds or a hundred hyperparameters in parallel by writing code for one run; in RL, vectorize thousands of simulated environments. DeepMind's reference tree-search implementations ([mctx](https://github.com/google-deepmind/mctx), with AlphaZero and MuZero) and differentiable physical simulators like [Brax](https://github.com/google/brax) use JAX for this reason.
+- **One program, one compiler.** Output of `jit` is a complete XLA program: fusion, no Python interpreter in the hot loop, and the same code on CPU, GPU or TPU.
+
+The price is a stricter programming model: pure functions, immutable arrays, explicit randomness and tracing rules to know. This lesson is optional. The rest of the course uses PyTorch, and you have seen its version of these ideas with <Ref to="m00.higher-order-autograd">torch.func</Ref>. But understanding JAX changes how you think about PyTorch and lets you read (and write) half the research code you encounter. A practical notice up front: on native Windows JAX works only on CPU; NVIDIA GPU requires WSL2, with support marked experimental. All JAX code in this lesson was run with JAX 0.12 on the lab laptop's CPU, and output appears in comments.
+
+## Pure functions and jax.numpy
+
+`jax.numpy` reproduces almost all NumPy API: `jnp.dot`, `jnp.where`, `jnp.linalg.solve`, broadcasting and indexing work as expected. The difference is what you **cannot** do.
+
+<Definition title="Pure function">
+
+A function is pure if its result depends only on its arguments and calling it has no externally observable effects: it neither reads nor modifies globals, mutates arguments, prints, writes files nor consumes a stateful random generator. Two calls with the same arguments yield the same result, and a call whose result is unused can be eliminated without changing anything.
+
+</Definition>
+
+JAX transformations need pure functions because they do not execute your function as you would: they reinterpret it. To differentiate, traverse it with values carrying derivatives; to vectorize, with values carrying a batch axis; to compile, with values having no value, only shape. What a function does outside its arguments and result (printing, appending to a list, reading a counter) cannot be reinterpreted, and occurs once at a time you do not control, or never.
+
+The first visible consequence is that JAX arrays are **immutable**. Instead of assigning, request a modified copy:
+
+```python
+import jax
+import jax.numpy as jnp
+
+x = jnp.arange(5.0)
+x[0] = 10.0                 # TypeError: JAX arrays are immutable and do not support in-place item assignment
+y = x.at[0].set(10.0)       # [10.  1.  2.  3.  4.], y x sigue siendo [0. 1. 2. 3. 4.]
+z = x.at[1:3].add(1.0)      # [0. 2. 3. 3. 4.]
+jnp.zeros(4).at[jnp.array([0, 2, 2])].add(1.0)   # [1. 0. 2. 0.]: los índices repetidos se acumulan
+```
+
+`x.at[idx]` supports `set`, `add`, `multiply`, `min`, `max` and `get`, with NumPy indexing. The last line is scatter-add like <Ref to="m00.gather-scatter">scatter operations</Ref>: unlike `a[idx] += 1` in NumPy, which adds only once with repeated indices, here contributions accumulate. Copy cost? Inside `jit`, XLA sees the original array is no longer used and updates in place: immutability is a programming-model property, not an execution property.
+
+<Definition title="Function transformation">
+
+A <Concept id="m00.jax-function-transformations">function transformation</Concept> is a higher-order function $T$ taking a pure function $f$ and returning another $T(f)$ related to $f$ by a precise mathematical property, itself transformable again. JAX's four main ones are:
+
+| Transformation | Takes | Returns |
+|---|---|---|
+| `grad(f)` | $f: \R^n \to \R$ | $\vb{x} \mapsto \grad f(\vb{x}) \in \R^n$ |
+| `jacfwd(f)`, `jacrev(f)` | $f: \R^n \to \R^m$ | $\vb{x} \mapsto \mat{J}_f(\vb{x}) \in \R^{m \times n}$ |
+| `vmap(f)` | $f: A \to C$ | $(a_1, \dots, a_B) \mapsto (f(a_1), \dots, f(a_B))$, stacked |
+| `jit(f)` | $f$ | the same function compiled with XLA |
+
+</Definition>
+
+All are implemented alike: JAX calls $f$ with special objects, **tracers**, that record or reinterpret each primitive operation $f$ performs on them. Composing transformations stacks interpreters: in `vmap(grad(f))`, each primitive of $f$ is first seen by the `grad` interpreter and its output by `vmap`. [Autodidax](https://docs.jax.dev/en/latest/autodidax.html) builds that core from scratch in a few hundred lines; here you will build toy versions of `jit` and `vmap`.
+## Composing transformations: shapes and equivalences
+
+Before studying each transformation separately, get the overall picture, and the picture lies in shapes. Take the single-example function
+
+$$
+f(\vb{w}, \vb{x}) = \tanh(\vb{x}\T\vb{w}), \qquad \vb{w}, \vb{x} \in \R^d,
+$$
+
+a neuron. Derivatives are with respect to $\vb{w}$ and `vmap` traverses $\vb{x}$. Each transformation changes signature predictably: `grad` requires scalar output and returns something shaped like $\vb{w}$; `jacfwd` and `jacrev` append the shape of $\vb{w}$ to output; `vmap` adds a leading batch axis to traversed input and output; `jit` changes nothing.
+
+<Figure title="Composing transformations" interactive caption="Stack up to three transformations over $f(\vb{w}, \vb{x}) = \tanh(\vb{x}\T\vb{w})$; the last added is outermost. Each layer shows signature changes, and below is the jaxpr JAX 0.12 traces for that composition. Start with `vmap(grad(f))`, per-example gradients. Then try `grad(vmap(f))`: why does it fail? Load `jacrev(vmap(f))`, which computes the same numbers, and compare intermediates with $B = 256$. Finish with per-example Hessians written both ways.">
+  <TransformComposition client:visible locale="en" />
+</Figure>
+
+What you should have seen:
+
+- **`vmap(grad(f))` gives per-example gradients**, a $B \times d$ matrix, with a five-equation jaxpr: the same as `grad(f)` with an extra axis per variable.
+- **`grad(vmap(f))` does not exist.** `vmap(f)` returns a vector of $B$ outputs and `grad` differentiates scalar functions only. Transformation order matters, as with matrices.
+- **`jacrev(vmap(f))` and `vmap(grad(f))` are the same function**, but the former differentiates the whole batch as a function from $\R^d$ to $\R^B$. Its jaxpr constructs a $B \times B$ identity with `iota` and `eq`, and with $B = 256$ handles over two hundred times more intermediate elements.
+- **Per-example Hessians** come from `vmap(jacfwd(grad(f)))` with shape $B \times d \times d$. Written as `jacrev(jacrev(vmap(f)))` they are the same numbers, with quadratic memory explosion in $B$.
+- **`jit` inside a composition** only nests a `jit[...]` call in the jaxpr: neither shapes nor values change.
+
+The third observation is a simple theorem, with a cost consequence worth understanding before writing research code.
+
+<ProofExercise id="por-ejemplo-jacobiana" title="Per-example gradients and batch Jacobian" difficulty={2} statement="Let $\ell(\vb{w}; \vb{x})$ be a differentiable scalar loss and $\vb{L}(\vb{w}) = (\ell(\vb{w}; \vb{x}_1), \dots, \ell(\vb{w}; \vb{x}_B))$ the unaveraged batch loss. Row $i$ of Jacobian $\mat{J}_{\vb{L}}(\vb{w}) \in \R^{B \times d}$ is $\grad_{\vb{w}} \ell(\vb{w}; \vb{x}_i)\T$, so `jacrev(vmap(l))` and `vmap(grad(l))` agree; the first costs $\bigO(B^2 d)$ and the second $\bigO(B d)$." setup="Assume evaluating $\ell$ on one example costs $\bigO(d)$ and a VJP costs the same up to a constant." steps={[
+  { prompt: String.raw`What is row $i$ of $\mat{J}_{\vb{L}}(\vb{w})$?`, options: [String.raw`The gradient of component $i$: $(\partial L_i / \partial w_1, \dots, \partial L_i / \partial w_d) = \grad_{\vb{w}} \ell(\vb{w}; \vb{x}_i)\T$, because $L_i(\vb{w}) = \ell(\vb{w}; \vb{x}_i)$.`, String.raw`The derivative of the whole batch with respect to $w_i$.`, String.raw`The mean loss gradient, because all rows are equal.`], answer: 0, optionNotes: ["Exactly: by definition of Jacobian, row $i$ collects derivatives of output $i$.", String.raw`That is column $i$: $\partial \vb{L} / \partial w_i \in \R^B$.`, String.raw`Rows differ because each uses its own $\vb{x}_i$; their mean is the mean-loss gradient.`] },
+  { prompt: "What does `jacrev` do to construct the batch Jacobian?", options: [String.raw`One VJP per basis vector of $\R^B$: $\vb{e}_i\T \mat{J}_{\vb{L}}$ is row $i$.`, String.raw`One JVP per basis vector of $\R^d$.`, "One backward of summed losses."], answer: 0, optionNotes: ["Correct: reverse mode gives rows, and there are $B$ outputs, so $B$ VJPs are needed (`jacrev` vectorizes with `vmap`, but work is the same).", "That is `jacfwd`, giving columns: $d$ JVPs.", String.raw`Backward of the sum gives $\sum_i \grad \ell_i$: individual example contributions are lost.`] },
+  { prompt: String.raw`What does each of those VJPs on $\vb{L}$ cost?`, options: [String.raw`$\bigO(d)$, because only example $i$ contributes to row $i$.`, String.raw`$\bigO(Bd)$: the VJP traverses the $\vb{L}$ program, evaluating $B$ examples, even though cotangent $\vb{e}_i$ zeros all but one.`, String.raw`$\bigO(B^2 d)$.`], answer: 1, optionNotes: ["The result depends only on example $i$, but the differentiated program does not know that: it multiplies the other $B - 1$ by zero.", "Exactly. You see it in jaxpr: the $B$-by-$B$ identity constructed by `iota` and `eq` is the cotangent batch, the $B$ canonical basis vectors.", String.raw`That is the total of $B$ VJPs, not each one.`] },
+  { prompt: "Conclude.", options: [String.raw`Both functions return the same matrix; the batch Jacobian performs $B$ VJPs costing $\bigO(Bd)$ each, total $\bigO(B^2 d)$, whereas vectorized gradients do one $\bigO(d)$ VJP per example, $\bigO(Bd)$ total.`, "They are the same function and cost the same because XLA eliminates zeros.", "`vmap(grad(l))` is cheaper because it computes an approximation."], answer: 0, optionNotes: ["That is the complete argument. Example independence is information `vmap(grad)` exploits and the batch Jacobian does not.", String.raw`XLA does not prove the matrix is block diagonal: products with the identity are performed. The next cell measures it.`, "Both are exact: they agree up to rounding."] }
+]} conclusion="Per-example gradients: `vmap(grad(l))`. The batch Jacobian only makes sense when outputs truly depend on multiple examples, as in batch normalization." />
+
+You can measure it without installing JAX, because `torch.func` offers exactly the same transformations under the same names:
+
+```python run runtime=local title="The same function, two costs (torch.func)"
+import time, torch
+from torch.func import grad, jacrev, jacfwd, vmap
+
+def f(w, x):                      # un ejemplo: w y x en R^d
+    return torch.tanh(x @ w)
+
+def medir(fn, *args, rep=5):
+    fn(*args)
+    t0 = time.perf_counter()
+    for _ in range(rep):
+        fn(*args)
+    return (time.perf_counter() - t0) / rep
+
+torch.manual_seed(0)
+for B in [512, 2048, 8192]:
+    w, X = torch.randn(64), torch.randn(B, 64)
+    por_ejemplo = vmap(grad(f), in_dims=(None, 0))           # vmap(grad(f))
+    jac_lote = jacrev(vmap(f, in_dims=(None, 0)))             # jacrev(vmap(f))
+    iguales = torch.allclose(por_ejemplo(w, X), jac_lote(w, X), atol=1e-6)
+    t1, t2 = medir(por_ejemplo, w, X), medir(jac_lote, w, X)
+    print(f"B = {B:5d}: iguales {iguales}, vmap(grad) {t1 * 1e3:6.2f} ms, jacrev(vmap) {t2 * 1e3:6.2f} ms ({t2 / t1:4.0f} veces)")
+
+G = vmap(grad(f), in_dims=(None, 0))(w, X)
+print("contra la fórmula (1 - tanh²) x:", torch.allclose(G, (1 - torch.tanh(X @ w) ** 2)[:, None] * X, atol=1e-6))
+H = vmap(jacfwd(grad(f)), in_dims=(None, 0))(w, X[:8])
+print("hessianas por ejemplo:", tuple(H.shape))
+```
+
+On the lab laptop, `vmap(grad)` takes about a millisecond for all three sizes, while `jacrev(vmap)` goes from about twice as slow at $B = 512$ to a factor of dozens or more than a hundred (depending on run) at $B = 8192$, where the $B \times B$ identity occupies 256 MiB. With small batches fixed overhead hides everything; quadratic cost appears when batch grows, precisely when it matters.
+
+## grad, value_and_grad, jacfwd and jacrev
+
+`jax.grad(f)` requires $f$ to return a scalar (an array of shape `()`) and differentiates with respect to the first argument; `argnums=(0, 2)` selects others, and gradient has the same structure as the argument, whether an array or dictionary of arrays. `jax.value_and_grad(f)` returns the (value, gradient) pair in one pass, desirable in a training loop, and `has_aux=True` lets $f$ additionally return metrics that are not differentiated.
+
+```python
+f = lambda w: jnp.sum(jnp.tanh(w) ** 2)
+w = jnp.array([0.5, -1.0, 2.0])
+jax.grad(f)(w)                       # [ 0.72686195 -0.63969994  0.13621868]
+jax.value_and_grad(f)(w)             # (1.7229271, el mismo gradiente)
+
+F = lambda w: jnp.tanh(w) * jnp.sum(w)          # de R^3 en R^3
+jax.jacfwd(F)(w).shape                          # (3, 3), y jnp.allclose(jacfwd(F)(w), jacrev(F)(w)) es True
+jax.hessian(f)(w)                               # igual a jax.jacfwd(jax.grad(f))(w)
+jax.grad(jax.grad(jax.grad(jnp.tanh)))(0.5)     # -0.56520915
+```
+
+The first line's gradient is $2\tanh(w_i)(1 - \tanh^2 w_i)$, and the last is the third derivative of $\tanh$ at $0.5$, which by hand is $-2(1 - t^2)^2 + 4t^2(1 - t^2)$ with $t = \tanh 0.5$: also $-0.5652$. No special function is needed to differentiate three times: `grad` returns a pure Python function that can be transformed again. This differs from PyTorch autograd, where a second derivative requires `create_graph=True` and manual graph management.
+
+The <Ref to="m03.gradient">gradient</Ref> is the scalar case of the <Ref to="m03.jacobian-matrix">Jacobian matrix</Ref>, and JAX computes it in two ways differing in chain-rule traversal: <Ref to="m09.forward-mode-ad">forward mode</Ref>, propagating an input direction forward (JVP, Jacobian-vector product), and <Ref to="m09.reverse-mode-ad">reverse mode</Ref>, propagating an output cotangent backward (VJP, vector-Jacobian product). `jax.jvp` and `jax.vjp` expose these primitives, and everything else is built by composing them.
+
+<Theorem label="Proposition" title="Jacobians as vmap of JVP or VJP">
+
+Let $f: \R^n \to \R^m$ be differentiable at $\vb{x}$, $\operatorname{jvp}(\vb{v}) = \mat{J}_f(\vb{x})\vb{v}$ and $\operatorname{vjp}(\vb{u}) = \mat{J}_f(\vb{x})\T\vb{u}$. Then
+
+$$
+\mat{J}_f(\vb{x}) = \big[\operatorname{jvp}(\vb{e}_1) \;\cdots\; \operatorname{jvp}(\vb{e}_n)\big] = \big[\operatorname{vjp}(\vb{e}_1) \;\cdots\; \operatorname{vjp}(\vb{e}_m)\big]\T.
+$$
+
+`jacfwd` computes the first expression with `vmap` over the $n$ basis directions of $\R^n$, and `jacrev` the second with `vmap` over the $m$ basis cotangents of $\R^m$. If a JVP and VJP each cost the same as $f$ up to a constant, `jacfwd` costs $\bigO(n)$ evaluations and `jacrev` $\bigO(m)$.
+
+</Theorem>
+
+<Proof>
+
+$\mat{J}\vb{e}_j$ is column $j$ of $\mat{J}$ and $\mat{J}\T\vb{e}_i$ is row $i$ written as a column; both equalities read a matrix by columns and rows. `vmap` computing the $n$ (or $m$) products at once does not change the result: by the `vmap` definition you will see next, output is the stack of individual results.
+
+</Proof>
+
+In code, the proposition is literally the implementation:
+
+```python
+x0 = jnp.array([1.0, 2.0, 3.0])
+J_cols = jax.vmap(lambda v: jax.jvp(F, (x0,), (v,))[1], out_axes=1)(jnp.eye(3))   # columnas
+_, vjp = jax.vjp(F, x0)
+J_filas = jax.vmap(lambda u: vjp(u)[0])(jnp.eye(3))                                # filas
+jnp.allclose(jax.jacfwd(F)(x0), J_cols), jnp.allclose(jax.jacfwd(F)(x0), J_filas)  # (True, True)
+```
+
+The practical rule follows costs: `jacrev` when few outputs (one loss, $m = 1$, is the extreme and why `grad` uses reverse mode) and `jacfwd` when few inputs. For a loss <Ref to="m03.hessian-matrix">Hessian</Ref>, `jacfwd(grad(f))`: gradient has as many outputs as inputs and forward over reverse avoids saving the gradient graph. Fine analysis of these strategies is in <Ref to="m09.jacobian-computation-strategies">Jacobian computation strategies</Ref>.
+## jit: tracing with abstract values
+
+`jax.jit(f)` returns a function that, on its first call with arguments of given shape and dtype, executes $f$ with tracers, obtains an intermediate program called **jaxpr**, compiles it with XLA and caches the executable. Later calls with the same shape and dtype do not execute Python: they call the executable.
+
+```python
+def f(x):
+    return jnp.sin(x) * 2 + 1
+
+print(jax.make_jaxpr(f)(jnp.ones(3)))
+# { lambda ; a:f32[3]. let
+#     b:f32[3] = sin a
+#     c:f32[3] = mul b 2.0:f32[]
+#     d:f32[3] = add c 1.0:f32[]
+#   in (d,) }
+```
+
+jaxpr is an SSA-form program (each variable assigned once) with explicit types: `a:f32[3]` is a float32 array of shape `(3,)`, and each equation applies a primitive (`sin`, `mul`, `add`, `dot_general`, `cond`...). Transformations see it and XLA receives it.
+
+<Definition title="jit tracing">
+
+<Concept id="m00.jit-tracing">jit tracing</Concept> executes a Python function with each **traced** argument replaced by a tracer knowing only its abstract value: shape, dtype and whether its type is weak (Python scalars like `2` or `0.5` are weakly typed and adapt to the other operand's dtype). JAX operations on tracers add equations to jaxpr and return tracers; Python code not touching tracers runs normally. **Static** arguments (`static_argnums`, `static_argnames`) arrive as Python values and form part of the cache key. A call reuses an executable when traced arguments' abstract values and static arguments' values (by equality and hash) match; otherwise it retraces and recompiles.
+
+</Definition>
+
+The definition yields three rules governing everything inside `jit`:
+
+1. **Python control flow on traced values is impossible.** `if x.sum() > 0:` needs `True` or `False` during tracing, which the tracer lacks: `TracerBoolConversionError`. Likewise `float(x)`, `int(x)` or Boolean indexing `x[x > 0]`, whose output shape depends on values. This is a **concretization error**.
+2. **Control flow on shapes, dtypes and statics is permitted and resolved while tracing.** `if x.shape[0] > 2:` or `for _ in range(k):` with static `k` are evaluated in Python, and jaxpr contains only the taken path or unrolled loop. Each distinct value means another trace and compilation.
+3. **Python effects happen once per trace.** `print` prints tracers on the first call and nothing on later ones; `append` to a global list stores a tracer that, used outside, raises `UnexpectedTracerError`; `np.random.rand()` is evaluated once and becomes a constant in the compiled program.
+
+<Figure title="What jit sees while tracing" interactive caption="The same function with four ways to write the condition on `n`. Replay the first call's trace: watch `x` and `n` become tracers, what `print` prints and what equations each line adds. With ‘Python if’, tracing dies at the `if`. Switch to `static_argnums` and traverse seven calls: each `n` value is a compilation, even `1.0` versus `1`. With `lax.cond` or `jnp.where`, only shape or dtype changes recompile. Click a ‘cache’ call: no tracing occurs and `print` prints nothing. JAX 0.12 data.">
+  <TracingStaticVsTraced client:visible locale="en" />
+</Figure>
+
+The four variants tell the same story from different sides. With `static_argnums=1`, the `if` works because `n` is a Python number, but every `n` value is a different program: 6 compilations in 7 calls. With `lax.cond`, jaxpr contains both branches as subprograms and primitive `cond` chooses at runtime; `n` becomes data and only shape or dtype changes recompile: 4 compilations. `jnp.where` also avoids recompilation, but calculates both branches and selects elementwise (`select_n`), sometimes faster (no branches, and what `cond` does inside `vmap`) and sometimes wasteful (if one branch is expensive).
+
+Comparison with <Ref to="m00.graph-capture-dynamo">TorchDynamo capture</Ref> is instructive. Dynamo reads Python bytecode and, when encountering something it cannot capture, breaks the graph and returns to Python: never fails, sometimes slow. `jit` executes the function with tracers and has nowhere to return: what cannot be traced is an error. In exchange, what is traced is always a complete program, and recompilation rules are simple: Dynamo guards become a cache key of shapes, dtypes and static values. A bound follows directly from that key.
+
+<Theorem label="Proposition" title="Maximum number of compilations">
+
+If in a sequence of calls to a `jit` function static arguments take $s$ distinct value combinations and traced arguments $a$ distinct abstract-value combinations (shapes and dtypes), compilation count is at most $s \cdot a$, and exactly the number of distinct (static, abstract) pairs appearing.
+
+</Theorem>
+
+<Proof>
+
+By definition, the cache key is the pair (static values, abstract values). A call compiles if and only if its key has not appeared before, so compilation count equals distinct sequence keys, a subset of the product of both value sets.
+
+</Proof>
+### A toy jit
+
+The best way to internalize rules is to implement them. A tracer is an object with shape and dtype overloading operators to record equations; `__bool__` raises concretization error. This is the same technique as the <Ref to="m00-l18">toy torch.compile tracer</Ref>, with one crucial difference: here abstract values have no concrete value behind them.
+
+```python run title="Tracers and jaxprs from scratch"
+import numpy as np
+
+class ErrorDeConcretizacion(Exception):
+    pass
+
+def aval(a):
+    """Valor abstracto (forma, dtype). Los escalares de Python son de tipo débil (~), como en JAX."""
+    if isinstance(a, bool):
+        return (), "bool"
+    if isinstance(a, int):
+        return (), "~int32"
+    if isinstance(a, float):
+        return (), "~float32"
+    a = np.asarray(a)
+    return a.shape, a.dtype.name
+
+def promover(d1, d2):
+    if d1 == d2:
+        return d1
+    if d1.startswith("~") != d2.startswith("~"):           # el débil se adapta al fuerte...
+        fuerte, debil = (d2, d1) if d1.startswith("~") else (d1, d2)
+        return "float32" if "int" in fuerte and "float" in debil else fuerte   # ...salvo int con float
+    return np.result_type(d1.strip("~"), d2.strip("~")).name
+
+class Tracer:
+    """Solo conoce forma y dtype, y apunta a la traza que registra lo que se hace con él."""
+    def __init__(self, traza, forma, dtype, nombre):
+        self.traza, self.shape, self.dtype, self.nombre = traza, tuple(forma), dtype, nombre
+
+    def __repr__(self):
+        return f"Tracer({self.dtype}{list(self.shape)})"
+
+    def _binaria(self, prim, otro, fn):
+        forma2, dtype2 = (otro.shape, otro.dtype) if isinstance(otro, Tracer) else aval(otro)
+        dtype = "bool" if prim == "gt" else promover(self.dtype, dtype2)
+        return self.traza.emitir(prim, fn, [self, otro], np.broadcast_shapes(self.shape, forma2), dtype)
+
+    __add__ = __radd__ = lambda s, o: s._binaria("add", o, np.add)
+    __mul__ = __rmul__ = lambda s, o: s._binaria("mul", o, np.multiply)
+    __gt__ = lambda s, o: s._binaria("gt", o, np.greater)
+
+    def __bool__(self):
+        raise ErrorDeConcretizacion(f"conversión a bool de un tracer {self}: durante la traza no tiene valor")
+
+class Traza:
+    def __init__(self):
+        self.ecuaciones, self.n = [], 0
+
+    def nuevo(self, forma, dtype):
+        self.n += 1
+        return Tracer(self, forma, dtype, "abcdefghijklmnopqrstuvwxyz"[self.n - 1])
+
+    def emitir(self, prim, fn, args, forma, dtype):
+        sal = self.nuevo(forma, dtype)
+        self.ecuaciones.append((sal, prim, fn, args))
+        return sal
+
+def sin(x):
+    if not isinstance(x, Tracer):
+        return np.sin(x)
+    return x.traza.emitir("sin", np.sin, [x], x.shape, "float32" if "int" in x.dtype else x.dtype)
+
+def suma(x):
+    return x.traza.emitir("reduce_sum", np.sum, [x], (), x.dtype) if isinstance(x, Tracer) else np.sum(x)
+
+def mostrar(entradas, salida, ecuaciones):
+    nom = lambda a: a.nombre if isinstance(a, Tracer) else repr(a)
+    tipo = lambda t: f"{t.nombre}:{t.dtype}{list(t.shape)}"
+    lineas = [f"{{ lambda {' '.join(tipo(e) for e in entradas)}. let"]
+    lineas += [f"    {tipo(s)} = {p} {' '.join(nom(a) for a in args)}" for s, p, _, args in ecuaciones]
+    return "\n".join(lineas + [f"  in ({salida.nombre},) }}"])
+```
+
+With that, `jit` is a cache indexed by the definition's key: on a miss, trace and save the equation list; on any call evaluate those equations with NumPy without calling the function again. A “compiler” optimizing nothing, but with exactly JAX's cache semantics.
+
+```python run title="Toy jit: cache, statics and concretization error"
+def jit(f, static_argnums=()):
+    cache = {}
+
+    def envuelta(*args):
+        clave = tuple(("estático", type(a).__name__, a) if i in static_argnums else aval(a) for i, a in enumerate(args))
+        if clave not in cache:                             # fallo de caché: trazar y "compilar"
+            traza = Traza()
+            entradas, args_traza = [], []
+            for i, a in enumerate(args):
+                if i in static_argnums:
+                    args_traza.append(a)
+                else:
+                    t = traza.nuevo(*aval(a))
+                    entradas.append(t)
+                    args_traza.append(t)
+            salida = f(*args_traza)                        # Python se ejecuta aquí, y solo aquí
+            cache[clave] = (entradas, salida, list(traza.ecuaciones))
+        entradas, salida, ecuaciones = cache[clave]
+        # el "ejecutable": evaluar las ecuaciones registradas con NumPy, sin volver a llamar a f
+        valores = {id(t): a for t, a in zip(entradas, [a for i, a in enumerate(args) if i not in static_argnums])}
+        for s, _, fn, ops in ecuaciones:
+            valores[id(s)] = fn(*[valores[id(o)] if isinstance(o, Tracer) else o for o in ops])
+        return valores[id(salida)]
+
+    envuelta.cache = cache
+    envuelta.jaxpr = lambda k: mostrar(*list(cache.values())[k])
+    return envuelta
+
+def f(x, n):
+    print("  trazando con", x, n)
+    y = 2 * x
+    if n > 0:
+        y = y + 1
+    return suma(sin(y))
+
+x3, x5, x3i = np.arange(3, dtype=np.float32), np.arange(5, dtype=np.float32), np.arange(3, dtype=np.int32)
+llamadas = [(x3, 1), (x3, 1), (x3, 2), (x5, 2), (x3, -1), (x3, 1.0), (x3i, 1)]
+
+print("1) n trazado: el if pide un valor que no existe")
+try:
+    jit(f)(x3, 1)
+except ErrorDeConcretizacion as e:
+    print("  ErrorDeConcretizacion:", e)
+
+print("2) static_argnums=1: n llega como valor de Python")
+f_est = jit(f, static_argnums=(1,))
+for x, n in llamadas:
+    f_est(x, n)
+print("  compilaciones:", len(f_est.cache))
+print("jaxpr de la llamada f(x3, 1):")
+print(f_est.jaxpr(0))
+print("jaxpr de la llamada f(x3, -1): la suma no existe")
+print(f_est.jaxpr(3))
+```
+
+These are the same 6 compilations JAX counts in the interactive, with the same `print` output: only tracing calls print. The key includes the static's Python type, so `1.0` compiles separately from `1`, as in JAX. Missing is rule 1's way out, a `cond` recording both branches and choosing at execution:
+
+```python run title="A toy lax.cond"
+def cond(pred, si, no, x):
+    """lax.cond de juguete: si pred es un tracer, la elección queda para la ejecución."""
+    if not isinstance(pred, Tracer):
+        return si(x) if pred else no(x)
+    return pred.traza.emitir("cond", lambda p, v: si(v) if p else no(v), [pred, x], x.shape, x.dtype)
+
+def f_cond(x, n):
+    y = 2 * x
+    y = cond(n > 0, lambda y: y + 1, lambda y: y, y)
+    return suma(sin(y))
+
+f_c = jit(f_cond)
+for x, n in llamadas:
+    f_c(x, n)
+print("compilaciones:", len(f_c.cache))
+for clave in f_c.cache:
+    print("  ", clave)
+print("f_cond(x3, 1) =", round(float(f_c(x3, 1)), 4), "  f_cond(x3, -1) =", round(float(f_c(x3, -1)), 4))
+print(f_c.jaxpr(0))
+```
+
+Four keys: two `x` shapes, float-typed `n` and integer `x`. Both results, $0.0237$ and $0.1525$, match `jax.jit` with `lax.cond`. Real `cond` truly traces both branches into subjaxprs (ours stores them as Python functions), hence requires the same return shape and dtype.
+
+### Loops: fori_loop, while_loop and scan
+
+A Python `for` inside `jit` is unrolled: a thousand iterations mean a thousand copies of the body in jaxpr and slow compilation. For long loops or traced iteration counts, `jax.lax` offers three primitives:
+
+| Primitive | Python semantics | Reverse-mode differentiable |
+|---|---|---|
+| `lax.fori_loop(a, b, cuerpo, x)` | `for i in range(a, b): x = cuerpo(i, x)` | yes, if `a` and `b` are static |
+| `lax.while_loop(cond, cuerpo, x)` | `while cond(x): x = cuerpo(x)` | no (forward mode only) |
+| `lax.scan(f, c, xs)` | `for x in xs: c, y = f(c, x)`; returns `c` and stacked `y` | yes |
+
+```python
+from jax import lax
+lax.fori_loop(0, 10, lambda i, s: s + i, 0)                  # 45
+def paso(c, x):
+    c = c + x
+    return c, c ** 2
+lax.scan(paso, 0.0, jnp.arange(1.0, 5.0))                    # (10., [  1.,   9.,  36., 100.])
+```
+
+`lax.scan` is JAX's natural training loop: state (`c`) is parameters and optimizer state, each step's input (`xs`) is step index or minibatch, and stacked output metrics. The body is traced once and XLA compiles the whole loop. `while_loop` cannot be reverse-mode differentiated because iteration count is unknown until execution and reverse mode needs to save them all; JAX says so with an explicit error and suggests `scan`.
+
+An easily forgotten `jit` timing detail: as in <Ref to="m00.cuda-async-execution">CUDA</Ref>, execution is **asynchronous**. The call returns once work is queued, with an array whose value does not yet exist. Measured without waiting, the final section's 3000-step training “takes” 0.09 ms; with `.block_until_ready()`, nearly half a second. Any JAX measurement follows <Ref to="m00.benchmarking-methodology">benchmarking methodology</Ref> with that addition: warm up (first call compiles) and wait for the result.
+
+## vmap: write one example, execute the batch
+
+`jax.vmap(f, in_axes=0, out_axes=0)` is the vectorization transformation. `in_axes` says for each argument which axis to traverse (`None` for an argument shared by all batch elements), and `out_axes` where to put the output batch axis. Its semantics is one equation:
+
+$$
+\operatorname{vmap}(f)(X)[i] = f(X[i]), \qquad i = 0, \dots, B - 1,
+$$
+
+with indices applied on indicated axes. It is exactly `np.stack([f(x) for x in X])` without the loop: the <Ref to="m00.vectorization">vectorization</Ref> done manually in NumPy by rewriting `f` to accept another axis is done here by the transformation.
+
+```python
+A = jnp.arange(6.0).reshape(2, 3)
+v = jnp.array([1.0, 0.0, -1.0])
+jax.vmap(jnp.dot, in_axes=(0, None))(A, v)                    # [-2. -2.]: un producto escalar por fila
+jax.vmap(lambda x: x.sum(), in_axes=1)(A)                     # [3. 5. 7.]: recorre las columnas
+jax.vmap(lambda x: jnp.outer(x, x), out_axes=2)(jnp.ones((5, 3))).shape   # (3, 3, 5)
+producto = jax.vmap(jax.vmap(lambda a, b: a * b, in_axes=(None, 0)), in_axes=(0, None))
+producto(jnp.arange(3.0), jnp.arange(4.0)).shape              # (3, 4): un vmap por eje
+print(jax.make_jaxpr(jax.vmap(lambda x, w: jnp.tanh(x @ w), in_axes=(0, None)))(jnp.ones((8, 3)), jnp.ones(3)))
+# { lambda ; a:f32[8,3] b:f32[3]. let
+#     c:f32[8] = dot_general[
+#       dimension_numbers=(([1], [0]), ([], []))
+#       preferred_element_type=float32
+#     ] a b
+#     d:f32[8] = tanh c
+#   in (d,) }
+```
+
+The last jaxpr is key: there is no loop. `vmap` does not execute $f$ $B$ times; it executes it **once** with tracers carrying a batch axis, and each primitive has a **batching rule** saying how to apply it to operands with that axis. One example's dot product, `dot_general` over $(3,) \cdot (3,)$, becomes matrix-vector multiplication over $(8, 3) \cdot (3,)$.
+
+<Derivation steps={[
+  { tex: String.raw`f_i = \vb{x}_i\T\vb{w}, \quad i = 1, \dots, B`, note: "What the user writes: one example's dot product, with batch on examples and shared weights (`in_axes=(0, None)`)." },
+  { tex: String.raw`(f_1, \dots, f_B) = \mat{X}\vb{w}, \quad \mat{X} = [\vb{x}_1 \cdots \vb{x}_B]\T \in \R^{B \times d}`, note: String.raw`Stacking $B$ results is multiplying the matrix whose rows are examples: the operand's batch axis becomes a free axis of the product.` },
+  { tex: String.raw`(f_1, \dots, f_B) = \Big(\textstyle\sum_k X_{ik} W_{ik}\Big)_i`, note: "If weights are also batched (`in_axes=(0, 0)`, a set of $B$ neurons), the batch axis appears in both operands and becomes a batch dimension of `dot_general`: a different dot product per row." },
+  { tex: String.raw`\operatorname{vmap}(\tanh)(\vb{f}) = \tanh(\vb{f})`, note: "Elementwise operations have the trivial rule: apply them to the array with the batch axis. Reductions merely shift their reduced axis by one." }
+]} />
+
+### A toy vmap
+
+The definition's version, a loop and stack, is the reference against which any implementation is checked:
+
+```python run title="vmap by definition: loop and stack"
+import time
+
+def vmap_bucle(f, in_axes=0):
+    """vmap por definición: recorrer el eje de lote, llamar a f con cada rebanada y apilar."""
+    def g(*args):
+        ejes = in_axes if isinstance(in_axes, tuple) else (in_axes,) * len(args)
+        B = {a.shape[e] for a, e in zip(args, ejes) if e is not None}
+        assert len(B) == 1, f"tamaños de lote distintos: {B}"
+        B = B.pop()
+        salidas = [f(*[a if e is None else np.take(a, i, axis=e) for a, e in zip(args, ejes)]) for i in range(B)]
+        return np.stack(salidas)
+    return g
+
+def neurona(w, x):                     # un solo ejemplo: w (d,), x (d,)
+    return np.tanh(x @ w)
+
+rng = np.random.default_rng(0)
+w, X = rng.normal(size=8), rng.normal(size=(4000, 8))
+y_bucle = vmap_bucle(neurona, in_axes=(None, 0))(w, X)
+print(y_bucle.shape, np.allclose(y_bucle, np.tanh(X @ w)))
+```
+
+The real version propagates batch axis. A `Lote` object wraps an array with batch axis at position 0, and primitives receiving a `Lote` apply their rule: elementwise operations align operands by inserting size-1 axes after batch, matrix multiplication distinguishes which operands carry batch, and reductions shift their axis.
+
+```python run title="vmap with batching rules"
+class Lote:
+    """Un array con un eje de lote, siempre en la posición 0. `v.shape[1:]` es la forma de un ejemplo."""
+    def __init__(self, v):
+        self.v = v
+
+    @property
+    def ndim_ej(self):
+        return self.v.ndim - 1
+
+def _alinear(a, b):
+    """Lleva los dos operandos a arrays de NumPy con el lote en el eje 0 y el mismo número de ejes."""
+    if isinstance(a, Lote) and isinstance(b, Lote):
+        va, vb, n = a.v, b.v, max(a.ndim_ej, b.ndim_ej)
+        # broadcasting por ejemplo: rellenar con ejes de tamaño 1 justo después del eje de lote
+        va = va.reshape(va.shape[:1] + (1,) * (n - a.ndim_ej) + va.shape[1:])
+        vb = vb.reshape(vb.shape[:1] + (1,) * (n - b.ndim_ej) + vb.shape[1:])
+        return va, vb
+    if isinstance(a, Lote):                  # b no tiene lote: el broadcasting normal ya es correcto
+        b = np.asarray(b)
+        return a.v.reshape(a.v.shape[:1] + (1,) * max(0, b.ndim - a.ndim_ej) + a.v.shape[1:]), b
+    va, vb = _alinear(b, a)
+    return vb, va
+
+def regla_elemento(fn):
+    def r(a, b):
+        return Lote(fn(*_alinear(a, b)))
+    return r
+
+def regla_matmul(a, b):
+    if not isinstance(b, Lote):                  # (B, ..., k) @ b: matmul ya trata el eje 0 como lote
+        return Lote(a.v @ b)
+    if not isinstance(a, Lote):
+        a = np.asarray(a)
+        return Lote(b.v @ a.T if b.ndim_ej == 1 else a @ b.v)   # a @ b_i para cada i
+    # los dos con lote: un producto distinto por ejemplo
+    if b.ndim_ej == 1:
+        return Lote(np.einsum("b...k,bk->b...", a.v, b.v))
+    return Lote(np.einsum("bk,bkn->bn", a.v, b.v) if a.ndim_ej == 1 else a.v @ b.v)
+
+def regla_suma(a, eje=None):
+    if eje is None:
+        return Lote(a.v.reshape(a.v.shape[0], -1).sum(1))
+    return Lote(a.v.sum(axis=eje + 1 if eje >= 0 else eje))   # el eje de un ejemplo se desplaza uno
+
+Lote.__add__ = lambda a, b: regla_elemento(np.add)(a, b)
+Lote.__radd__ = lambda a, b: regla_elemento(np.add)(b, a)
+Lote.__mul__ = lambda a, b: regla_elemento(np.multiply)(a, b)
+Lote.__rmul__ = lambda a, b: regla_elemento(np.multiply)(b, a)
+Lote.__matmul__ = regla_matmul
+Lote.__rmatmul__ = lambda a, b: regla_matmul(b, a)
+
+# primitivas "de la librería": despachan a la regla de lote si reciben un Lote
+tanh = lambda x: Lote(np.tanh(x.v)) if isinstance(x, Lote) else np.tanh(x)
+suma_ = lambda x, eje=None: regla_suma(x, eje) if isinstance(x, Lote) else np.sum(x, axis=eje)
+
+def vmap(f, in_axes=0, out_axes=0):
+    def g(*args):
+        ejes = in_axes if isinstance(in_axes, tuple) else (in_axes,) * len(args)
+        entr = [a if e is None else Lote(np.moveaxis(a, e, 0)) for a, e in zip(args, ejes)]
+        sal = f(*entr)
+        return np.moveaxis(sal.v, 0, out_axes) if isinstance(sal, Lote) else sal
+    return g
+
+def neurona2(w, x):
+    return tanh(x @ w)
+
+def mlp(params, x):                    # un ejemplo: x (d,)
+    W1, b1, W2 = params
+    h = tanh(x @ W1 + b1)
+    return h @ W2
+
+params = (rng.normal(size=(8, 16)), rng.normal(size=16), rng.normal(size=16))
+for nombre, fn, a in [("neurona", neurona2, w), ("mlp", mlp, params)]:
+    t0 = time.perf_counter(); yb = vmap_bucle(fn, in_axes=(None, 0))(a, X); t1 = time.perf_counter()
+    yr = vmap(fn, in_axes=(None, 0))(a, X); t2 = time.perf_counter()
+    print(f"{nombre}: iguales {np.allclose(yb, yr)}, bucle {1e3*(t1-t0):.1f} ms, reglas {1e3*(t2-t1):.2f} ms")
+
+# dos argumentos con lote: un conjunto (ensemble) de 4000 neuronas, cada una con su ejemplo
+Ws = rng.normal(size=(4000, 8))
+print("ensemble:", np.allclose(vmap(neurona2, in_axes=(0, 0))(Ws, X), np.tanh((Ws * X).sum(1))))
+# el lote puede entrar por cualquier eje: in_axes=1 recorre las columnas
+print("in_axes=1:", np.allclose(vmap(lambda x: suma_(x * x), in_axes=1)(X.T), (X ** 2).sum(1)))
+```
+
+Functions `neurona2` and `mlp` are written for **one** example and know nothing of batch; the same `neurona2` works for an example batch and a neuron set depending on `in_axes`. The rule-based version is much faster than a loop because it makes one NumPy call per primitive rather than per example. What this toy lacks to be JAX is composition: a `Lote` inside another `Lote` (two nested `vmap`s) or a `Lote` whose content is a `grad` tracer. JAX solves it by assigning each transformation a **level** and making each primitive consult the highest-level interpreter first; Autodidax explains in detail.
+## Pytrees: parameters as nested structures
+
+Network parameters are not one array: they are a list of layers, each with matrix and bias, perhaps with a dictionary of normalization statistics. JAX has no `nn.Module` in core; instead all transformations accept nested structures.
+
+<Definition title="Pytree">
+
+A <Concept id="m00.pytrees">pytree</Concept> is a Python value recursively constructed from registered containers (by default `list`, `tuple`, `dict`, `None` and `namedtuple`, plus any registered class) whose terminal elements, **leaves**, are arrays or other unregistered objects. Flattening a pytree gives a list of leaves in fixed order (dictionary keys sorted) and its **structure** (treedef), the shape of the tree without leaves. Flattening and reconstruction are inverses, and two pytrees have the same structure if their treedefs are equal.
+
+</Definition>
+
+```python
+params = {"capa1": {"W": jnp.ones((2, 3)), "b": jnp.zeros(3)}, "capa2": [jnp.ones(3), None, (1.0, 2)]}
+hojas, estructura = jax.tree.flatten(params)
+[getattr(h, "shape", h) for h in hojas]    # [(2, 3), (3,), (3,), 1.0, 2]
+estructura                                 # PyTreeDef({'capa1': {'W': *, 'b': *}, 'capa2': [*, None, (*, *)]})
+jax.tree.map(lambda h: h * 2, params)["capa2"]   # [Array([2., 2., 2.]), None, (2.0, 4)]
+
+p = {"W": jnp.ones((2, 3)), "b": jnp.zeros(3)}
+g = jax.tree.map(jnp.ones_like, p)
+jax.tree.map(lambda p, g: p - 0.1 * g, p, g)["b"]            # [-0.1 -0.1 -0.1]: SGD en una línea
+jax.tree.map(lambda a, b: a + b, {"W": 1.0, "b": 2.0}, {"W": 1.0})
+# ValueError: pytree structure error: different numbers of pytree children at key path
+```
+
+Three things make pytrees the piece connecting everything:
+
+- **Gradient has parameter structure.** `grad(perdida)(params, X, Y)` returns a pytree identical to `params` with gradients in leaves, and SGD update is `tree.map` over both trees. That is why `tree.map` with several trees requires matching structure: it makes accidentally adding one layer's gradient to another impossible.
+- **`in_axes` is also a pytree**, a prefix of the argument tree: `in_axes=(None, 0, 0)` shares the entire parameter tree and traverses data, and `in_axes=({"W": 0, "b": None},)` would vectorize matrices only.
+- **Optimizer state is a pytree.** In [optax](https://github.com/google-deepmind/optax), `opt = optax.adam(1e-3)`, `estado = opt.init(params)` and `actualizacion, estado = opt.update(grads, estado, params)` are pure functions; Adam state is tuple `(ScaleByAdamState(count, mu, nu), EmptyState())` where `mu` and `nu` are pytrees shaped like parameters. Compared with the <Ref to="m00.optimizer-api">PyTorch optimizer API</Ref>, nothing mutates: state enters and exits and can be saved, vectorized or differentiated like any other value.
+
+For your own classes, `@jax.tree_util.register_dataclass` on a `@dataclass` registers fields as children. What lies behind `jax.tree` fits in a cell:
+
+```python run title="Pytrees from scratch"
+def aplanar(arbol):
+    """Devuelve (hojas, estructura). Nodos internos: dict (claves ordenadas), list, tuple y None (sin hojas)."""
+    if arbol is None:
+        return [], ("None",)
+    if isinstance(arbol, dict):
+        claves = sorted(arbol)
+        partes = [aplanar(arbol[k]) for k in claves]
+        return [h for p in partes for h in p[0]], ("dict", tuple(claves), tuple(p[1] for p in partes))
+    if isinstance(arbol, (list, tuple)):
+        partes = [aplanar(x) for x in arbol]
+        return [h for p in partes for h in p[0]], (type(arbol).__name__, len(arbol), tuple(p[1] for p in partes))
+    return [arbol], ("*",)                                # cualquier otra cosa es una hoja
+
+def contar(est):
+    return 1 if est[0] == "*" else 0 if est[0] == "None" else sum(contar(e) for e in est[-1])
+
+def reconstruir(est, hojas):
+    it = iter(hojas)
+    def r(e):
+        if e[0] == "*":
+            return next(it)
+        if e[0] == "None":
+            return None
+        hijos = [r(x) for x in e[-1]]
+        return dict(zip(e[1], hijos)) if e[0] == "dict" else list(hijos) if e[0] == "list" else tuple(hijos)
+    return r(est)
+
+def tree_map(f, arbol, *otros):
+    hojas, est = aplanar(arbol)
+    resto = []
+    for o in otros:
+        h, e = aplanar(o)
+        if e != est:
+            raise ValueError(f"estructuras distintas: {e} frente a {est}")
+        resto.append(h)
+    return reconstruir(est, [f(*hs) for hs in zip(hojas, *resto)])
+
+params = {"capa2": {"W": np.ones((16, 1)), "b": np.zeros(1)}, "capa1": {"W": np.ones((2, 16)), "b": np.zeros(16)}}
+hojas, est = aplanar(params)
+print("hojas:", [h.shape for h in hojas])          # capa1 antes que capa2, W antes que b
+print("estructura:", est)
+print("parámetros:", sum(h.size for h in hojas), " hojas según la estructura:", contar(est))
+grads = tree_map(np.ones_like, params)
+nuevos = tree_map(lambda p, g: p - 0.1 * g, params, grads)   # SGD sobre todo el árbol en una línea
+print("b de capa1 tras un paso:", nuevos["capa1"]["b"][:3])
+try:
+    tree_map(lambda a, b: a + b, params, {"capa1": params["capa1"]})
+except ValueError as e:
+    print("ValueError:", str(e)[:70], "...")
+```
+
+Leaf order (`capa1` before `capa2` even if written in reverse) matches JAX and matters: when `jit` flattens arguments, leaves are jaxpr's traced arguments and structure forms part of cache key. Changing parameter structure (add a layer, change list to tuple) recompiles.
+
+## Explicit randomness: keys instead of state
+
+A global-state generator like `torch.manual_seed` or `np.random` is incompatible with pure functions: every call reads and modifies hidden state. Inside `jit`, `np.random.rand()` is evaluated once during tracing and becomes constant; inside `vmap`, there would be no way to say which number belongs to each batch element. JAX removes state.
+
+<Definition title="JAX explicit PRNG">
+
+In the <Concept id="m00.jax-explicit-prng">JAX explicit PRNG</Concept>, a **key** is an immutable value (by default 64 bits for Threefry-2x32) and every random function is a pure function of key and requested shape: `jax.random.normal(k, (3,))` always returns the same thing for the same `k`. New keys are deterministically derived: `split(k, n)` gives $n$ child keys and `fold_in(k, d)` a child associated with integer $d$ (a step, layer index, process ID). Usage rule: **consume each key once**: either pass it to a random function or split it; never both, nor either twice. `fold_in` is the controlled exception: folding the same key with different data gives a family of children indexed by data (the `fold_in(k_drop, t)` loop pattern), but a key used this way is not split or consumed for anything else.
+
+</Definition>
+
+```python
+clave = jax.random.key(0)                   # Array((), dtype=key<fry>), datos [0 0]
+k1, k2 = jax.random.split(clave)            # datos [1797259609 2579123966] y [928981903 3453687069]
+jax.random.normal(k1, (3,))                 # [ 1.0040143 -0.9063372 -0.7481722], y otra vez lo mismo
+jax.random.fold_in(clave, 1)                # datos [928981903 3453687069]: ¡es k2!
+claves = jax.random.split(clave, 4)
+jax.vmap(lambda k: jax.random.normal(k, ()))(claves)   # [ 1.0040143 -2.4424558  1.2956359 -0.6219436]
+```
+
+Threefry is a **counter-based** generator, in the same family as <Ref to="m00.prng-generators-streams">Philox</Ref> used by PyTorch on GPU: a 64-bit-to-64-bit bijection $T_k$, built like a block cipher with 20 rounds of addition, rotation and XOR, applied to a counter. With JAX's default configuration (`jax_threefry_partitionable`), all operations are $T_k$ applied to counters $(0, i)$, giving exact properties worth knowing because they explain subtler errors.
+
+<Theorem label="Proposition" title="What split, fold_in and bits share">
+
+Let $T_k(c) = (a_c, b_c)$ be the 64-bit block Threefry-2x32 produces with key $k$ on counter $c = (0, i)$. In JAX 0.12 with default configuration:
+
+1. $\operatorname{split}(k, n)[i] = T_k(0, i)$ for all $n > i$: child $i$ does not depend on how many you request.
+2. $\operatorname{fold\_in}(k, i) = T_k(0, i) = \operatorname{split}(k, n)[i]$.
+3. The 32 random bits consumed by `uniform(k, ...)` at flat position $i$ are $a_i \oplus b_i$, and `uniform`, `normal` and `bernoulli` each transform them separately: first $m$ values of shape $(m,)$ prefix those of any shape with more elements.
+
+</Theorem>
+
+All three are checked in the following Threefry cell against JAX values. They imply silent errors: mixing `split` and `fold_in` on one key repeats keys (`fold_in(k, 1)` was `k2`); consuming an already split key produces numbers that are XOR of its children's words; and reusing a key with two different shapes does not give different numbers but the same stream of another length. None raises an error. Debug check `jax.config.update("jax_debug_key_reuse", True)` raises `KeyReuseError` when a key is consumed twice (two random functions, or a split then random function), catching the second and third; it misses the first because the checker does not count `fold_in` as consumption: `split(k)` followed by `fold_in(k, t)` passes silently (checked in JAX 0.12). Against that, only discipline works: dedicate a child key to `fold_in` and use it for nothing else.
+
+<Figure title="The key tree" interactive caption="Training distributes randomness from one key: initialization of three layers, data shuffling and dropout in two layers at each step. Each row is a derived key (with two 32-bit words) and to its right what each consumer obtains: dropout mask or first eight uniform values. Initial state has an error: both dropout layers use the same key. Find the letter revealing it and fix it by clicking the line. Then enable other errors one by one. With ‘use parent key’, compare the XOR reading with the proposition. Numbers are JAX's.">
+  <PrngKeyTree client:visible locale="en" />
+</Figure>
+
+The initial identical masks are the error nobody sees: dropout keeps “working”, loss falls, and both layers always switch off the same neurons, so <Ref to="m15.dropout">dropout</Ref> regularization loses independence between layers. Without deriving the key by step it is worse: mask is identical throughout training and dropout becomes fixed network pruning. The correct version is error-free state, with a property worth emphasizing: step $t$'s key is `fold_in(k_drop, t)`, a function of $t$ independent of prior events. Resuming training at step 5000 requires restoring no generator state: just know you are at step 5000. This is <Ref to="m00.exact-resumption">exact resumption</Ref> by construction, and <Ref to="m00.seeding-strategy">seeding strategy</Ref> reduces to one root seed and a named derivation tree.
+
+The generator fits in one NumPy cell and reproduces JAX bit for bit:
+
+```python run title="Threefry-2x32 from scratch, compared with JAX"
+U32 = np.uint32
+
+def rotl(x, r):
+    return (x << U32(r)) | (x >> U32(32 - r))
+
+def threefry2x32(clave, x0, x1):
+    """Threefry-2x32 con 20 rondas: cifra los contadores (x0, x1) con la clave de 64 bits."""
+    k0, k1 = U32(clave[0]), U32(clave[1])
+    ks = [k0, k1, k0 ^ k1 ^ U32(0x1BD11BDA)]
+    x = [np.asarray(x0, np.uint32) + ks[0], np.asarray(x1, np.uint32) + ks[1]]
+    for i in range(5):                                       # 5 bloques de 4 rondas
+        for r in ((13, 15, 26, 6), (17, 29, 16, 24))[i % 2]:
+            x[0] = x[0] + x[1]
+            x[1] = rotl(x[1], r) ^ x[0]
+        x[0] = x[0] + ks[(i + 1) % 3]                        # inyección de la clave
+        x[1] = x[1] + ks[(i + 2) % 3] + U32(i + 1)
+    return x
+
+def key(semilla):
+    return np.array([0, semilla], np.uint32)
+
+def split(clave, n=2):
+    a, b = threefry2x32(clave, np.zeros(n, np.uint32), np.arange(n, dtype=np.uint32))
+    return np.stack([a, b], axis=-1)
+
+def fold_in(clave, dato):
+    a, b = threefry2x32(clave, np.zeros(1, np.uint32), np.array([dato], np.uint32))
+    return np.array([a[0], b[0]], np.uint32)
+
+def bits(clave, n):
+    a, b = threefry2x32(clave, np.zeros(n, np.uint32), np.arange(n, dtype=np.uint32))
+    return a ^ b
+
+def uniform(clave, n):
+    """Los 23 bits altos como mantisa de un float32 en [1, 2), menos 1."""
+    return ((bits(clave, n) >> U32(9)) | U32(0x3F800000)).view(np.float32) - np.float32(1)
+
+# valores que da jax.random en JAX 0.12 con las mismas llamadas
+jax_split = [[1832780943, 270669613], [64467757, 2916123636], [2465931498, 255383827]]
+jax_fold = [2547012911, 1371500959]
+jax_unif = [0.48870957, 0.6797972, 0.6162715, 0.5610161, 0.4506446]
+print("split(key(42), 3) como en JAX:", (split(key(42), 3) == np.array(jax_split, np.uint32)).all())
+print("fold_in(key(42), 7) como en JAX:", (fold_in(key(42), 7) == np.array(jax_fold, np.uint32)).all())
+print("uniform(key(42), 5):", uniform(key(42), 5), np.allclose(uniform(key(42), 5), jax_unif, atol=0, rtol=1e-7))
+print("fold_in(k, 1) == split(k)[1]:", (fold_in(key(0), 1) == split(key(0))[1]).all())
+
+# el error más común: la misma clave para el dropout de dos capas
+k_t = fold_in(key(0), 3)
+m1, m2 = uniform(k_t, 10_000) < 0.5, uniform(k_t, 10_000) < 0.5
+print("misma clave: las dos máscaras coinciden en", (m1 == m2).mean(), "de las posiciones")
+kd1, kd2 = split(k_t)
+m1, m2 = uniform(kd1, 10_000) < 0.5, uniform(kd2, 10_000) < 0.5
+print("con split:   coinciden en", (m1 == m2).mean(), "(independientes: 0.5 en media)")
+```
+
+`uniform` uses a classic trick: with exponent 127 and sign 0, the 23 mantissa bits uniformly traverse $[1, 2)$ in $2^{-23}$ steps; subtracting 1 gives $[0, 1)$ without division. Counter-based design makes randomness commute with transformations: `vmap` over a batch of keys yields an independent stream per element, and `jit` compiles a pure key function like any other.
+
+## A pure JAX MLP, and the same in PyTorch
+
+With the four pieces (transformations, `jit`, pytrees and keys), write complete training without a neural-network library. The task: classify two interleaved spirals of 4096 points with a $2 \to 64 \to 64 \to 1$ MLP with $\tanh$, binary cross-entropy and SGD in minibatches of 256.
+
+```python
+import numpy as np
+import jax, jax.numpy as jnp
+from jax import lax
+
+def espirales(n, ruido=0.08, semilla=0):
+    rng = np.random.default_rng(semilla)
+    t = np.sqrt(rng.uniform(0, 1, n)) * 3 * np.pi
+    y = rng.integers(0, 2, n)
+    r, ang = t / (3 * np.pi), t + np.pi * y
+    X = np.stack([r * np.cos(ang), r * np.sin(ang)], 1) + ruido * rng.normal(size=(n, 2))
+    return X.astype(np.float32), y.astype(np.float32)
+
+X, Y = map(jnp.asarray, espirales(4096))
+
+def init_mlp(clave, tamaños):
+    claves = jax.random.split(clave, len(tamaños) - 1)          # una clave por capa
+    return [{"W": jax.random.normal(k, (m, n)) * jnp.sqrt(1.0 / m), "b": jnp.zeros(n)}
+            for k, m, n in zip(claves, tamaños[:-1], tamaños[1:])]
+
+def logit(params, x):                       # un solo ejemplo: x tiene forma (2,)
+    for capa in params[:-1]:
+        x = jnp.tanh(x @ capa["W"] + capa["b"])
+    return (x @ params[-1]["W"] + params[-1]["b"])[0]
+
+def perdida_ej(params, x, y):               # entropía cruzada binaria, estable
+    z = logit(params, x)
+    return jnp.logaddexp(0.0, z) - y * z
+
+def perdida(params, X, Y):
+    return jax.vmap(perdida_ej, in_axes=(None, 0, 0))(params, X, Y).mean()
+
+@jax.jit
+def paso(params, Xb, Yb):
+    l, g = jax.value_and_grad(perdida)(params, Xb, Yb)
+    return jax.tree.map(lambda p, gp: p - 0.5 * gp, params, g), l
+
+def entrenar(params, clave, pasos, B=256):
+    def cuerpo(params, t):
+        idx = jax.random.randint(jax.random.fold_in(clave, t), (B,), 0, X.shape[0])
+        return paso(params, X[idx], Y[idx])
+    return lax.scan(cuerpo, params, jnp.arange(pasos))
+entrenar = jax.jit(entrenar, static_argnums=(2, 3))
+
+clave_init, clave_datos = jax.random.split(jax.random.key(0))
+params = init_mlp(clave_init, [2, 64, 64, 1])
+[h.shape for h in jax.tree.leaves(params)]     # [(2, 64), (64,), (64, 64), (64,), (64, 1), (1,)]: 4417 parámetros
+perdida(params, X, Y)                          # 0.7707
+params, perdidas = entrenar(params, clave_datos, 3000)
+perdidas.block_until_ready()                   # 1.ª llamada: 0.75 s (compila); 2.ª: 0.47 s, unos 160 µs por paso
+perdida(params, X, Y)                          # 0.0794, con una exactitud del 97.0 %
+
+g_ej = jax.vmap(jax.grad(perdida_ej), in_axes=(None, 0, 0))(params, X[:8], Y[:8])
+[h.shape for h in jax.tree.leaves(g_ej)][:2]   # [(8, 2, 64), (8, 64)]: el árbol de parámetros con un eje de lote
+jnp.sqrt(sum(jnp.sum(h.reshape(8, -1) ** 2, axis=1) for h in jax.tree.leaves(g_ej)))
+# [0.0431 0.7228 1.4449 0.338  0.0058 0.0828 0.0675 0.4171]: normas de los gradientes por ejemplo
+```
+
+Notice what is absent: no class, mutable state or `zero_grad`. The model is a function, parameters a pytree, optimization step a function from (parameters, batch) to (new parameters, loss), and entire training a compiled `scan`. Two runs yield bitwise-identical losses, and the same network trained with a Python loop calling `paso` yields exactly the same weights. Time changes. On the laptop CPU, with 3000 steps inside a compiled `scan`, each costs about 160 µs; a Python loop calling a `jit` function including minibatch selection takes 180 to 240 µs depending on run; and if `fold_in`, `randint` and indexing remain outside `jit`, about 1.3 ms, because each separate JAX operation pays Python dispatch. Absolute numbers change with machine load (other processes can double them); ordering remains: compiled `scan`, then `jit` loop, then far behind individual operations.
+
+The course's PyTorch version, with <Ref to="m00.nn-module">nn.Module</Ref>, an optimizer and the usual <Ref to="m00.training-loop">training loop</Ref>, and per-example gradients with `torch.func`:
+
+```python run runtime=local title="The same MLP in PyTorch and per-example gradients with torch.func"
+import time, numpy as np, torch
+from torch import nn
+from torch.func import functional_call, grad, vmap
+
+def espirales(n, ruido=0.08, semilla=0):
+    rng = np.random.default_rng(semilla)
+    t = np.sqrt(rng.uniform(0, 1, n)) * 3 * np.pi
+    y = rng.integers(0, 2, n)
+    r, ang = t / (3 * np.pi), t + np.pi * y
+    X = np.stack([r * np.cos(ang), r * np.sin(ang)], 1) + ruido * rng.normal(size=(n, 2))
+    return X.astype(np.float32), y.astype(np.float32)
+
+def entrenar_torch(dispositivo, pasos=3000, B=256):
+    X, Y = (torch.from_numpy(a).to(dispositivo) for a in espirales(4096))
+    torch.manual_seed(0)
+    modelo = nn.Sequential(nn.Linear(2, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1)).to(dispositivo)
+    opt = torch.optim.SGD(modelo.parameters(), lr=0.5)
+    gen = torch.Generator(device=dispositivo).manual_seed(0)
+    def paso():
+        idx = torch.randint(0, X.shape[0], (B,), generator=gen, device=dispositivo)
+        perdida = nn.functional.binary_cross_entropy_with_logits(modelo(X[idx]).squeeze(-1), Y[idx])
+        opt.zero_grad(set_to_none=True)
+        perdida.backward()
+        opt.step()
+        return perdida
+    for _ in range(50):                      # calentamiento
+        paso()
+    if dispositivo == "cuda":
+        torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(pasos):
+        l = paso()
+    if dispositivo == "cuda":
+        torch.cuda.synchronize()
+    dt = (time.perf_counter() - t0) / pasos
+    with torch.no_grad():
+        acc = ((modelo(X).squeeze(-1) > 0) == (Y > 0.5)).float().mean().item()
+    return modelo, X, Y, dt, acc
+
+modelo, X, Y, dt, acc = entrenar_torch("cpu")
+print(f"PyTorch eager, CPU: {dt * 1e6:.0f} µs por paso, exactitud {acc:.3f}")
+if torch.cuda.is_available():
+    *_, dtg, accg = entrenar_torch("cuda")
+    print(f"PyTorch eager, GPU: {dtg * 1e6:.0f} µs por paso, exactitud {accg:.3f}")
+
+# gradientes por ejemplo: el mismo vmap(grad(...)) que en JAX
+params = {k: v.detach() for k, v in modelo.named_parameters()}
+def perdida_ej(params, x, y):
+    z = functional_call(modelo, params, (x.unsqueeze(0),)).squeeze()
+    return nn.functional.binary_cross_entropy_with_logits(z, y)
+por_ejemplo = vmap(grad(perdida_ej), in_dims=(None, 0, 0))
+g_ej = por_ejemplo(params, X[:256], Y[:256])
+print("formas por ejemplo:", {k: tuple(v.shape) for k, v in list(g_ej.items())[:2]})
+normas = torch.sqrt(sum((g.reshape(g.shape[0], -1) ** 2).sum(1) for g in g_ej.values()))
+bucle = []
+for i in range(4):                           # comprobación: backward ejemplo a ejemplo
+    modelo.zero_grad()
+    perdida_ej(dict(modelo.named_parameters()), X[i], Y[i]).backward()
+    bucle.append(torch.sqrt(sum((p.grad ** 2).sum() for p in modelo.parameters())))
+print("normas con vmap:", normas[:4].numpy().round(4), " con un bucle:", torch.stack(bucle).numpy().round(4))
+t0 = time.perf_counter()
+for _ in range(50):
+    por_ejemplo(params, X[:256], Y[:256])
+t_vmap = (time.perf_counter() - t0) / 50
+t0 = time.perf_counter()
+for i in range(256):
+    modelo.zero_grad()
+    perdida_ej(dict(modelo.named_parameters()), X[i], Y[i]).backward()
+print(f"256 gradientes por ejemplo, CPU: vmap {t_vmap * 1e3:.1f} ms, bucle {(time.perf_counter() - t0) * 1e3:.0f} ms")
+```
+
+On the lab laptop, eager PyTorch step takes 1.1 to 1.4 ms on an unloaded CPU (much longer with other processes), seven to over ten times the JAX `scan` in the same conditions, with the same final accuracy (the two networks start from different initializations). GPU does not help a 4417-parameter network: step is dominated by tiny kernel launches, not computation. The 256 per-example gradients with `vmap` cost 5 to 10 ms versus 150 to 300 ms for a backward loop, and in JAX with `jit`, 1 to 3 ms. The difference is not computation, which is the same, but who organizes it: eager PyTorch dispatches each forward, backward and optimizer operation from Python; JAX compiles the entire step, or all 3000, into one program. `torch.compile` (<Ref to="m00-l18">the earlier lesson</Ref> on compilation) closes much of that gap; the programming model remains different.
+
+### When each is useful
+
+| | JAX | PyTorch |
+|---|---|---|
+| Model | pure functions and transformations | stateful objects (`nn.Module`, optimizers) and tensor autograd |
+| Compilation | `jit` whole programs; untraceable code is an error | eager by default; `torch.compile` with graph breaks and return to Python |
+| Higher-order and per-example derivatives | natural composition of `grad`, `jacfwd`, `vmap` | `torch.func` with same API, less integrated with rest of ecosystem |
+| Randomness | explicit keys, reproducible by construction | stateful generators per device |
+| Debugging | harder: inside `jit` no values (`jax.debug.print`, `jax.disable_jit()`) | `print` and debugger on any line |
+| Ecosystem | Flax, optax, orbax, Equinox; dominant on TPU and in some Google research | industry standard, published models and almost all libraries |
+| Windows | native CPU; NVIDIA GPU only with WSL2 (experimental) | native CPU and GPU |
+
+The table's rule: PyTorch by default, used by the rest of the course and where reusable models live; JAX when the problem **is** a composition of transformations (higher-order derivatives, vectorizing seeds, environments or hyperparameters, differentiable simulation) or reference code you want to reproduce is written in it. `torch.func` covers many such cases without changing stack.
+
+For installation in the lab, `uv add jax` suffices for CPU on native Windows, what this lesson used. For GPU, inside WSL2 with a recent driver, `pip install "jax[cuda13]"` (or `cuda12`); according to the [installation guide](https://docs.jax.dev/en/latest/installation.html), those packages do not work on native Windows and can silently fail. Above the core, [Flax](https://github.com/google/flax) provides network modules (its NNX API restores object style), optax optimizers and [Equinox](https://github.com/patrick-kidger/equinox) an alternative where models are pytrees.
+
+## Common mistakes
+
+<Warning title="Reusing a key">
+
+The same key in two places gives the same numbers without error: identical dropout masks in two layers, identical initialization in several matrices, the same minibatch every step. By the Threefry proposition, so does mixing `split` and `fold_in` on the same key or consuming an already split key. Always split before use, derive each step's key with `fold_in(k_paso, paso)` on a dedicated child used for nothing else, and during development enable `jax_debug_key_reuse`, detecting double consumption but not mixing `split` and `fold_in`.
+
+</Warning>
+
+<Warning title="Side effects inside jit">
+
+`print`, appending to a global list, incrementing a counter or calling `np.random` happen only when tracing, i.e. on the first call for each shape. To print runtime values, `jax.debug.print("{x}", x=x)`; to collect metrics, return them from the step or stack with `scan`.
+
+</Warning>
+
+<Warning title="Python if and while on traced values">
+
+A condition depending on a traced array value raises `TracerBoolConversionError` or `ConcretizationTypeError`. Use `jnp.where` if both branches are cheap, `lax.cond` otherwise, and `lax.while_loop` or `lax.scan` for loops. Marking an argument static only works when it takes few values: each distinct value compiles.
+
+</Warning>
+
+<Warning title="Measuring without block_until_ready">
+
+Execution is asynchronous: without `.block_until_ready()` you measure work enqueue time (0.09 ms instead of nearly half a second in the lesson's training). The first call includes compilation: warm it separately.
+
+</Warning>
+
+<Warning title="Expecting GPU on native Windows">
+
+On native Windows, `jax.devices()` returns `[CpuDevice(id=0)]` even with an NVIDIA GPU. GPU requires WSL2, marked experimental in documentation; design JAX experiments around CPU or WSL2 from the start.
+
+</Warning>
+
+## Exercises
+
+<Quiz id="que-falla-bajo-jit" title="What fails under jit?" difficulty={1} question="Each option is a line inside a function decorated with `@jax.jit` whose argument `x` is an array of shape `(3,)` (and `registro = []` is a global list). Which cause the call to fail with an error?" options={["`if x.sum() > 0: x = -x`", "`print('x vale', x)`", "`registro.append(x)`", "`if x.shape[0] > 2: x = x * 2`", "`n = int(x.sum())`", "`x = x + np.random.rand()`", "`s = x[x > 0.5].sum()`", "`x = x.at[0].set(5.0)`"]} answer={[0, 4, 6]} optionNotes={["Fails: `TracerBoolConversionError`. The condition depends on `x` value; use `jnp.where(x.sum() > 0, -x, x)`.", "Does not fail, but does not do what it appears: prints `JitTracer(float32[3])` on the first call and nothing later. To see values, `jax.debug.print`.", "Does not fail on call, but saves a tracer in the list once per trace. Using it later outside raises `UnexpectedTracerError`.", "Works as without jit: shape is static, `if` resolves while tracing and jaxpr only contains the taken branch.", "Fails: `ConcretizationTypeError`. `int()` needs a concrete value, which the tracer lacks.", "Does not fail, but the random number is evaluated once during tracing and fixed: all calls add the same constant.", "Fails: `NonConcreteBooleanIndexError`. Result shape would depend on values; use `jnp.where(x > 0.5, x, 0).sum()`.", "Works the same: this is the pure way to update an element, and inside jit XLA does it in place."]} explanation="What needs a concrete value during tracing fails (Boolean, integer or data-dependent shape). What does not touch values works, and Python effects execute only during tracing: traps that do not warn." />
+
+<NumericExercise id="compilaciones-estaticas" title="Counting compilations" difficulty={1} question="The function `@partial(jax.jit, static_argnums=1) def h(x, modo): ...` is called many times in an experiment: static argument `modo` takes 5 distinct integer values and `x` arrives in 3 distinct shapes (all float32), in any combination. What is the maximum number of compilations?" answer={15} hints={["The cache key is the pair (static values, traced shapes and dtypes)."]} solution="Each distinct (mode, shape) pair is a new cache key: at most $5 \cdot 3 = 15$ compilations, and exactly 15 if every combination occurs (checked with `h._cache_size()` in JAX 0.12). Repeating combinations does not compile again." commonMistakes={{ "8": "You added instead of multiplying: each `modo` value needs its own executable for every shape.", "5": "`x` shapes also form part of the key, even though `x` is not static.", "3": "`modo` value is part of the key because it is static." }} />
+
+<Quiz id="misma-clave-dropout" title="One key for two layers" difficulty={2} question="In a training step you write `h1 = dropout(k_t, h1, 0.5)` and `h2 = dropout(k_t, h2, 0.5)` with the same key `k_t`, where `dropout` uses `jax.random.bernoulli(k, 0.5, h.shape)`. Both activations have shape `(256, 512)`. What happens?" options={["JAX raises an error because a key cannot be used twice.", "Both masks are identical: the same neurons are switched off in both layers without warning. With different shapes they would not be independent either: the shorter would prefix the other.", "Masks are independent because each call consumes a different generator number.", "Only first-step masks coincide; afterwards the generator advances."]} answer={1} optionNotes={["By default there is no error. Only `jax.config.update('jax_debug_key_reuse', True)` raises `KeyReuseError`.", "Correct. `bernoulli` is a pure function of key and shape. With counter-based Threefry, value at flat position $i$ depends only on $i$, so two shapes share the start of the stream.", "That would be a stateful generator. JAX has no state: the same key always gives the same numbers.", "There is no advancing generator: if `k_t` comes from `fold_in(k_drop, t)`, each step has a key, but within the step both layers still share it."]} explanation="Split before use: `kd1, kd2 = jax.random.split(k_t)`. One key per consumer." />
+
+<Quiz id="split-y-fold-in" title="Mixing split and fold_in" difficulty={3} question="At the start you do `k_init, k_drop = jax.random.split(clave)`. Later in the loop you write `k_paso = jax.random.fold_in(clave, t)` for $t = 0, 1, 2, \dots$ What happens?" options={["Nothing: `split` and `fold_in` are different operations giving different keys.", "Step 0's key is `k_init` and step 1's is `k_drop`: two steps repeat initialization and dropout randomness.", "Step keys are independent of `k_init` and `k_drop` but correlated with each other.", "JAX detects the conflict because `clave` has already been split."]} answer={1} optionNotes={["With JAX default configuration, `fold_in(k, i)` and `split(k, n)[i]` encrypt the same counter $(0, i)$ with the same key: they are the same key.", "Correct (checked in JAX 0.12): `fold_in(clave, 1)` has the same data as the second child of `split(clave)`. The error is using `clave` twice: once to split and once to fold.", "Step keys are as independent of each other as those of any `split`; the problem is two coincide with `k_init` and `k_drop`.", "By default there is no warning, and even `jax_debug_key_reuse` does not detect it: the checker does not count `fold_in` as consumption, so `split(clave)` followed by `fold_in(clave, t)` passes without error (checked in JAX 0.12)."]} explanation="Single-consumption rule: after `split(clave)`, do not use `clave` again. Derive step keys from a dedicated child, `fold_in(k_drop, t)`." />
+
+<NumericExercise id="pasadas-jacobiana" title="The cheaper mode" difficulty={2} question="A function $f: \R^{1000} \to \R^{10}$ costs $c$ to evaluate, and a JVP or VJP costs about $3c$. You want its full Jacobian. How many products (JVPs or VJPs) does the cheaper option between `jacfwd` and `jacrev` perform?" answer={10} hints={["`jacfwd` obtains one column per JVP; `jacrev`, one row per VJP."]} solution="`jacrev` performs one VJP per output: 10 VJPs, about $30c$. `jacfwd` would perform one JVP per input: 1000 JVPs, about $3000c$. With more inputs than outputs reverse mode wins, which is why `grad` ($m = 1$) uses it." commonMistakes={{ "1000": "That is the JVP count of `jacfwd`, the expensive mode here: one column per input.", "30": "That is cost in evaluations of $f$, not product count." }} />
+
+<CodeExercise id="gradientes-por-ejemplo" title="Per-example gradients of logistic regression" difficulty={2} runtime="local" prompt="One example’s logistic regression loss is $\ell(\vb{w}; \vb{x}, y) = \log(1 + e^{z}) - y z$ with $z = \vb{x}\T\vb{w}$. Implement `grads_por_ejemplo(w, X, Y)`, returning a $B \times d$ matrix of each example’s loss gradient with respect to `w`, and `normas(w, X, Y)`, with each Euclidean norm. Use `torch.func`, whose API matches JAX (`vmap(grad(f), in_dims=...)` instead of `jax.vmap(jax.grad(f), in_axes=...)`). Starter code does the usual PyTorch operation: differentiate mean loss and repeat it in each row. Tests compare with formula $(\sigma(z_i) - y_i)\,\vb{x}_i$." starter={`import torch
+from torch.func import grad, vmap
+
+def perdida_ej(w, x, y):
+    z = x @ w
+    return torch.nn.functional.softplus(z) - y * z     # log(1 + e^z) - y z
+
+def grads_por_ejemplo(w, X, Y):
+    # gradiente de la pérdida de cada ejemplo respecto a w: forma (B, d)
+    g = grad(lambda w: perdida_ej(w, X, Y).mean())(w)
+    return g.expand(X.shape[0], -1)
+
+def normas(w, X, Y):
+    ...
+`} tests={`import torch
+torch.manual_seed(0)
+_X = torch.randn(64, 5, dtype=torch.float64)
+_w = torch.randn(5, dtype=torch.float64)
+_Y = (torch.rand(64, dtype=torch.float64) < torch.sigmoid(_X @ _w)).to(torch.float64)
+
+def test_forma():
+    "grads_por_ejemplo devuelve una fila por ejemplo"
+    G = grads_por_ejemplo(_w, _X, _Y)
+    assert tuple(G.shape) == (64, 5), f"forma {tuple(G.shape)}, esperaba (64, 5)"
+
+def test_analitico():
+    "Coincide con la fórmula (σ(x·w) − y) x"
+    G = grads_por_ejemplo(_w, _X, _Y)
+    A = (torch.sigmoid(_X @ _w) - _Y)[:, None] * _X
+    assert torch.allclose(G, A, atol=1e-10), f"error máximo {(G - A).abs().max().item():.2e}"
+
+def test_media():
+    "La media de los gradientes por ejemplo es el gradiente de la pérdida media"
+    w = _w.clone().requires_grad_(True)
+    perdida_ej(w, _X, _Y).mean().backward()
+    assert torch.allclose(grads_por_ejemplo(_w, _X, _Y).mean(0), w.grad, atol=1e-10)
+
+def test_normas():
+    "normas devuelve la norma euclídea de cada gradiente"
+    N = normas(_w, _X, _Y)
+    A = ((torch.sigmoid(_X @ _w) - _Y).abs() * _X.norm(dim=1))
+    assert N is not None and tuple(N.shape) == (64,), "normas debe devolver un tensor de forma (64,)"
+    assert torch.allclose(N, A, atol=1e-10), f"error máximo {(N - A).abs().max().item():.2e}"
+`} solution={`import torch
+from torch.func import grad, vmap
+
+def perdida_ej(w, x, y):
+    z = x @ w
+    return torch.nn.functional.softplus(z) - y * z     # log(1 + e^z) - y z
+
+def grads_por_ejemplo(w, X, Y):
+    return vmap(grad(perdida_ej), in_dims=(None, 0, 0))(w, X, Y)
+
+def normas(w, X, Y):
+    return torch.linalg.vector_norm(grads_por_ejemplo(w, X, Y), dim=1)
+`} hints={["`grad(perdida_ej)` differentiates the first argument; `vmap` with `in_dims=(None, 0, 0)` shares `w` and traverses `X` and `Y`.","Notice starter code passes the mean test: exactly the only thing `backward` on mean loss gives."]} />
+
+<CodeExercise id="scan-fold-in" title="Bitwise reproducible training with scan" difficulty={2} prompt="Run the Threefry cell first: this exercise uses its `key`, `fold_in` and `uniform`. Implement `scan(f, carry, xs)` with `lax.scan` semantics (return final state and outputs stacked with `np.stack`) and fix `entrenar`, linear-regression SGD whose step `t` chooses a minibatch of 8 indices with `uniform`. Starter code uses the same key every step, so minibatch never changes. Step `t` key must be `fold_in(clave, t)`: this makes the trajectory bitwise reproducible and lets it stop and resume at any step without saving generator state." starter={`def scan(f, carry, xs):
+    # devuelve (carry final, ys apilados)
+    ...
+
+def entrenar(clave, w0, X, Y, ts, eta=0.1, B=8):
+    n = X.shape[0]
+    def paso(w, t):
+        idx = (uniform(clave, B) * n).astype(np.int64)       # ¿qué clave debe usar el paso t?
+        Xb, Yb = X[idx], Y[idx]
+        r = Xb @ w - Yb
+        return w - eta * (2 / B) * (Xb.T @ r), np.mean(r ** 2)
+    return scan(paso, w0, ts)
+`} tests={`import numpy as np
+_rng = np.random.default_rng(0)
+_X = _rng.normal(size=(64, 3)).astype(np.float32)
+_Y = (_X @ np.array([1.0, -2.0, 0.5], np.float32) + 0.1 * _rng.normal(size=64)).astype(np.float32)
+_w0 = np.zeros(3, np.float32)
+
+def _referencia(clave, w0, ts, eta=0.1, B=8):
+    w, ls = w0, []
+    for t in ts:
+        idx = (uniform(fold_in(clave, int(t)), B) * 64).astype(np.int64)
+        r = _X[idx] @ w - _Y[idx]
+        ls.append(np.mean(r ** 2))
+        w = w - eta * (2 / B) * (_X[idx].T @ r)
+    return w, np.array(ls)
+
+def test_scan():
+    "scan acumula el estado y apila las salidas"
+    c, ys = scan(lambda c, x: (c + x, c * x), 0, np.arange(1, 5))
+    assert c == 10, f"estado final {c}, esperaba 10"
+    assert np.array_equal(ys, [0, 2, 9, 24]), f"salidas {ys}, esperaba [0, 2, 9, 24]"
+
+def test_referencia():
+    "La trayectoria coincide con la de referencia (clave del paso t = fold_in(clave, t))"
+    w, ls = entrenar(key(0), _w0, _X, _Y, np.arange(30))
+    wr, lr = _referencia(key(0), _w0, np.arange(30))
+    assert np.array_equal(ls, lr), "las pérdidas no coinciden con la referencia: ¿usas fold_in(clave, t) en cada paso?"
+    assert np.array_equal(w, wr)
+
+def test_bit_a_bit():
+    "Dos ejecuciones con la misma clave son idénticas bit a bit"
+    a = entrenar(key(3), _w0, _X, _Y, np.arange(20))
+    b = entrenar(key(3), _w0, _X, _Y, np.arange(20))
+    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+
+def test_reanudar():
+    "Parar en el paso 10 y reanudar da exactamente la misma trayectoria"
+    w_full, l_full = entrenar(key(1), _w0, _X, _Y, np.arange(20))
+    w_mitad, l1 = entrenar(key(1), _w0, _X, _Y, np.arange(10))
+    w_fin, l2 = entrenar(key(1), w_mitad, _X, _Y, np.arange(10, 20))
+    assert np.array_equal(np.concatenate([l1, l2]), l_full), "la reanudación cambia las pérdidas"
+    assert np.array_equal(w_fin, w_full)
+
+def test_pasos_distintos():
+    "Cada paso usa un minilote distinto"
+    _, ls = entrenar(key(0), _w0, _X, _Y, np.arange(5))
+    assert len(set(np.round(ls, 6))) == 5, "hay pasos con la misma pérdida: ¿se repite el minilote?"
+`} solution={`def scan(f, carry, xs):
+    ys = []
+    for x in xs:
+        carry, y = f(carry, x)
+        ys.append(y)
+    return carry, np.stack(ys)
+
+def entrenar(clave, w0, X, Y, ts, eta=0.1, B=8):
+    n = X.shape[0]
+    def paso(w, t):
+        idx = (uniform(fold_in(clave, int(t)), B) * n).astype(np.int64)
+        Xb, Yb = X[idx], Y[idx]
+        r = Xb @ w - Yb
+        return w - eta * (2 / B) * (Xb.T @ r), np.mean(r ** 2)
+    return scan(paso, w0, ts)
+`} hints={["`scan` is a loop: `carry, y = f(carry, x)` for each `x`, saving the `y` values.","Resumption works because step 10’s key depends only on `clave` and 10, not previous steps."]} />
+
+## Summary
+
+- **JAX transforms pure functions.** `grad`, `jacfwd`, `jacrev`, `vmap` and `jit` take and return functions and compose: `vmap(grad(f))` gives per-example gradients, `jacfwd(grad(f))` the Hessian. Order matters, and compositions with equal values can have very different costs (`jacrev(vmap(f))` is quadratic in batch).
+- **Purity.** Immutable arrays with `.at[]`, no side effects; what the function does outside arguments and result does not survive transformations.
+- **jit traces abstract values.** Traced arguments have only shape and dtype; Python control flow on them causes concretization error, while on shapes or statics it resolves during tracing. Cache is indexed by (statics, abstract values): compilation count is distinct keys. `lax.cond`, `fori_loop`, `while_loop` and `scan` bring control flow into the program.
+- **vmap** executes the function once with a batch axis and applies each primitive's batching rule: vectorization manually written in NumPy.
+- **Pytrees** connect parameters, gradients and optimizer states: same structure, `tree.map` for everything.
+- **Explicit keys.** All randomness is a pure key function; `split` and `fold_in` derive keys, each key is consumed once and the key folded with `fold_in` is used for nothing else. With counter-based Threefry, reuse (including mixing `split` and `fold_in`) yields identical numbers without warning.
+- **JAX versus PyTorch.** The same MLP, compiled whole with `scan`, runs on CPU almost an order of magnitude faster per step than eager PyTorch; PyTorch remains standard, `torch.func` brings transformations and on Windows JAX is native CPU or GPU with WSL2.
+
+<KeyIdea>In JAX you write one example's case as a pure function and obtain the rest by transforming it: gradients with `grad`, batches with `vmap`, compiled programs with `jit`. It all works because transformations reinterpret the function with tracers, which also explains every rule: no effects, no control flow on traced values and randomness entering as one more argument, a key used once.</KeyIdea>

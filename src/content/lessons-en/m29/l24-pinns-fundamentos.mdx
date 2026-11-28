@@ -1,0 +1,816 @@
+---
+lesson: m29-l24
+status: completa
+title: "Physics-informed neural networks I: formulation, forward and inverse problems"
+summary: "A physics-informed neural network represents the solution of a PDE and trains on its residual, boundary conditions and data. Implement forward and inverse PINNs and compare their cost and accuracy with classical solvers."
+objectives:
+  - Formulate a PINN loss for a PDE with initial and boundary conditions and data.
+  - Calculate higher-order input derivatives with autograd and understand their cost.
+  - Impose boundary conditions strongly with distance functions and weakly with penalties.
+  - Solve an inverse problem by estimating physical parameters and the solution from sparse noisy data.
+  - Compare a PINN against finite differences or FEM in error, time and dimensional scaling.
+---
+
+import BurgersTraining from '@/widgets/m29/l24/BurgersTraining';
+import ResidualMap from '@/widgets/m29/l24/ResidualMap';
+import InverseTrajectory from '@/widgets/m29/l24/InverseTrajectory';
+
+## An equation is not a collection of points
+
+Imagine a bar where five sensors record temperature. You know the boundary conditions and the diffusion equation, but not the diffusion coefficient. A network can represent both temperature and coefficient and fit data and equation simultaneously. You do not need to build a mesh to evaluate the network, although you must choose where to evaluate the equation and where to check the solution. Not needing a mesh does not mean the result has been verified.
+
+To understand the difference, consider the heat equation $u_t-\nu u_{xx}=0$ on $0<x<1$ and $t>0$, with $\nu>0$ and positive integer $n$. Candidate function $u(x,t)=t\sin(n\pi x)$ has residual
+
+$$
+r(x,t)=(1+\nu n^2\pi^2t)\sin(n\pi x).
+$$
+
+At every point $x=k/n$ the residual is zero, but not between them. Zero loss on those particular points does not prove the equation has been solved. This distinction between discrete fit and solution error runs through the lesson.
+
+<Figure title="What the points miss" interactive caption="The map shows the preceding analytical residual with $\nu=0.02$. The points are nodes $x=k/n$ at $t=0.5$; add another between nodes. Changing $n$ also changes the counterexample function, so this does not simulate retraining a network.">
+  <ResidualMap client:visible locale="en" />
+</Figure>
+
+<Figure title="Learning a Burgers front" interactive caption="Browse the saved states of a run of the lab cell. The reference is the exact traveling wave; losses correspond to training points, while error is evaluated on an independent fixed grid.">
+  <BurgersTraining client:visible locale="en" />
+</Figure>
+
+This example uses $\nu=0.1$ and smooth front $u(x,t)=[1-\tanh((x-t/2)/(4\nu))]/2$ on $x\in[-1,1]$ and $t\in[0,1]$. Initial and boundary conditions come from that expression. The figure contains saved values from a real Adam run with seed 24, 256 fixed interior points, 64 initial and 128 boundary points. The evaluation grid has 41 positions by 21 times. In that run discrete relative error was approximately 0.957 at the start and 0.00715 after 1000 steps. The result depends on training and point distribution: it is no accuracy guarantee for other problems.
+
+## Network, equation and data
+
+A <Concept id="m29.physics-informed-neural-network">physics-informed neural network</Concept> (PINN) represents an unknown function $u$ by a network $u_\theta(x,t)$ and uses network derivatives in the objective. The equation may be completely known, a forward problem, or contain parameters estimated together with $\theta$, an inverse problem. The formulation of [Raissi, Perdikaris and Karniadakis](https://doi.org/10.1016/j.jcp.2018.10.045) combines data and equation residual using automatic differentiation.
+
+<Definition title="Collocation loss">
+
+For $\mathcal N_\lambda[u]=0$ in domain $\Omega\times(0,T]$, boundary condition $\mathcal B[u]=g$, initial condition $u(\cdot,0)=u_0$ and observations $y_j$ at $(x_j,t_j)$, define
+
+$$
+\begin{aligned}
+\Loss(\theta,\lambda)={}&w_r\frac1{N_r}\sum_{i=1}^{N_r}|\mathcal N_\lambda[u_\theta](x_i,t_i)|^2 \\
+&+w_b\frac1{N_b}\sum_{i=1}^{N_b}|\mathcal B[u_\theta](x_i,t_i)-g_i|^2 \\
+&+w_0\frac1{N_0}\sum_{i=1}^{N_0}|u_\theta(x_i,0)-u_0(x_i)|^2
++w_d\frac1{N_d}\sum_{j=1}^{N_d}|u_\theta(x_j,t_j)-y_j|^2.
+\end{aligned}
+$$
+
+The first term is the <Concept id="m29.pinn-residual-loss">residual loss</Concept>. Points $(x_i,t_i)$ in the first summand are interior collocation points. Weights $w_r,w_b,w_0,w_d$ express the relative scale assigned to each discrepancy; they are not probabilities by themselves.
+
+</Definition>
+
+Equation, temperature and coordinates may have different units. Thus one should not simply add their residuals in physical units without thought: first nondimensionalize, or divide each component by a characteristic scale and record the weights. Changing scales changes the optimization problem unless weights are adjusted too. Unlike the <Ref to="m29.weak-formulation">weak formulation</Ref>, here a strong differential equation is evaluated pointwise; a weak solution with discontinuities need not satisfy it classically at the shock. For conservation laws, see also the <Ref to="m29.entropy-condition">entropy condition</Ref>.
+
+The viscous Burgers equation is
+
+$$
+u_t+u\,u_x-\nu u_{xx}=0, \qquad \nu>0.
+$$
+
+If $\nu$ is known, seek $\theta$ to satisfy the equation and its initial and boundary data. If unknown, a parameter $\alpha$ can be included and $\nu=\operatorname{softplus}(\alpha)$ written to ensure positivity. An optimizer returning a number does not prove the sensors identify $\nu$: two different values can yield similar observations within the noise.
+
+## Network derivatives
+
+To calculate $u_x$ and $u_t$, PyTorch records the computation of the output from coordinates. Calling `autograd.grad` with `create_graph=True` builds a graph for the derivative, needed both to differentiate it again and to backpropagate residual loss to parameters. Memory cost grows because intermediate operations are retained. API details are in the [PyTorch documentation](https://docs.pytorch.org/docs/stable/generated/torch.autograd.grad.html).
+
+The derivative of a sum of outputs with respect to a matrix of inputs equals the desired derivatives row by row only if each output depends on its own row. An MLP applied independently to points satisfies this assumption; an architecture mixing points within a batch need not. The following snippet assumes that independence and inputs of shape `(N, 2)`, with columns $x,t$:
+
+```python
+import torch
+
+def residual_burgers(model, xt, nu):
+    xt = xt.detach().clone().requires_grad_(True)
+    u = model(xt)
+    du = torch.autograd.grad(u, xt, torch.ones_like(u), create_graph=True)[0]
+    ux, ut = du[:, :1], du[:, 1:2]
+    dux = torch.autograd.grad(ux, xt, torch.ones_like(ux), create_graph=True)[0]
+    uxx = dux[:, :1]
+    return ut + u * ux - nu * uxx
+```
+
+For multiple inputs, `torch.func.hessian` combined with `vmap` can express each point’s Hessian; it does not eliminate the cost of its components. The exact Laplacian is the trace of the spatial Hessian. A Hutchinson estimator uses Hessian-vector products but introduces variance: for a random vector $z$ with $\E[zz\T]=I$, $\E[z\T H z]=\operatorname{tr}H$. Samples must be independent of the evaluation where this identity is used, or conditioning must be justified.
+
+```python run runtime=local title="Per-point Hessians with torch.func"
+import torch
+from torch.func import hessian, vmap
+
+def scalar(z):
+    return z[0]**2 + 3*z[1]**2
+
+points = torch.tensor([[0.2, 0.4], [0.7, 0.1]], dtype=torch.float64)
+H = vmap(hessian(scalar))(points)
+print('forma', tuple(H.shape), 'diagonal del primer punto', H[0].diagonal().tolist())
+```
+
+Here the first dimension of `H` enumerates points and the other two are input coordinates. For a time-dependent PDE, sum only spatial diagonal entries, not the time derivative. In a real network measure memory and cost, because vectorization does not make higher-order derivatives free.
+
+A network with <Ref to="m15.tanh-activation">tanh</Ref> activation has smooth derivatives. In contrast, a piecewise ReLU network is piecewise affine and its classical second derivatives are zero almost everywhere, so a strong second-order loss does not represent the desired curvature well. The ansatz choice is part of the method, not cosmetic.
+
+## Scales and optimization
+
+If characteristic length is $L$, diffusive time is $L^2/\nu$. With $\xi=x/L$ and $\tau=\nu t/L^2$, the heat equation becomes $u_\tau-u_{\xi\xi}=0$. This transformation makes scales explicit before choosing weights and points. For an output with characteristic amplitude $U$, also use $v=u/U$; the chain rule introduces corresponding factors in each original equation term. Normalizing data without transforming the operator changes the problem.
+
+A common practice is to start with <Ref to="m06.adam">Adam</Ref> and refine with <Ref to="m06.l-bfgs">L-BFGS</Ref>. The latter evaluates the function several times per step and needs a closure that recalculates both loss and gradients; points and loss must remain fixed during a line search. Neither guarantees a global minimum. Total loss, its components and an independent error measure should be recorded separately.
+
+For heat on $0<x<1$, with zero endpoints and $u(x,0)=\sin(\pi x)$, the exact solution is $e^{-\nu\pi^2t}\sin(\pi x)$. An ansatz imposing both data simultaneously is $\sin(\pi x)+t\,x(1-x)N_\theta(x,t)$. The initial extension is compatible with endpoints; if initial and boundary data disagree at their intersections, both cannot be satisfied there without clarifying the problem. The [official DeepXDE demonstration](https://deepxde.readthedocs.io/en/latest/demos/pinn_forward/heat.html) uses the same equation and checks against that exact solution.
+
+## Laboratory: reproducible traveling front
+
+The following local cell builds a network and repeats the figure’s experiment from scratch. The exact solution allows error to be calculated without confusing it with training loss. The example checks the mechanism on a particular problem: it does not measure scaling or replace the pending comparison with finite volumes and finite elements. Initialization, points and optimizer are fixed; device differences can slightly change the result.
+
+```python run runtime=local title="PINN for a Burgers traveling wave"
+import torch
+from torch import nn
+import time
+
+torch.manual_seed(24)
+torch.set_num_threads(1)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+dtype = torch.float64
+nu = 0.1
+
+def exact(xt):
+    return 0.5 * (1 - torch.tanh((xt[:, :1] - 0.5 * xt[:, 1:2]) / (4 * nu)))
+
+def residual(model, coords, nu=nu):
+    xt = coords.detach().clone().requires_grad_(True)
+    u = model(xt)
+    first = torch.autograd.grad(u, xt, torch.ones_like(u), create_graph=True)[0]
+    second = torch.autograd.grad(first[:, :1], xt, torch.ones_like(first[:, :1]), create_graph=True)[0]
+    return first[:, 1:2] + u * first[:, :1] - nu * second[:, :1]
+
+model = nn.Sequential(nn.Linear(2, 32), nn.Tanh(), nn.Linear(32, 32), nn.Tanh(), nn.Linear(32, 1)).to(device=device, dtype=dtype)
+gen = torch.Generator(device=device).manual_seed(24)
+interior = torch.rand((256, 2), generator=gen, device=device, dtype=dtype)
+interior[:, 0] = 2 * interior[:, 0] - 1
+initial = torch.rand((64, 2), generator=gen, device=device, dtype=dtype)
+initial[:, 0] = 2 * initial[:, 0] - 1
+initial[:, 1] = 0
+boundary = torch.rand((128, 2), generator=gen, device=device, dtype=dtype)
+boundary[:64, 0], boundary[64:, 0] = -1, 1
+optimizer = torch.optim.Adam(model.parameters(), lr=0.002)
+x = torch.linspace(-1, 1, 41, device=device, dtype=dtype)
+t = torch.linspace(0, 1, 21, device=device, dtype=dtype)
+T, X = torch.meshgrid(t, x, indexing='ij')
+grid = torch.stack([X.flatten(), T.flatten()], dim=1)
+truth = exact(grid)
+if device.type == 'cuda':
+    torch.cuda.synchronize()
+train_start = time.perf_counter()
+for step in range(1001):
+    optimizer.zero_grad(set_to_none=True)
+    lr = residual(model, interior).square().mean()
+    li = (model(initial) - exact(initial)).square().mean()
+    lb = (model(boundary) - exact(boundary)).square().mean()
+    if step in (0, 100, 500, 1000):
+        with torch.no_grad():
+            err = torch.linalg.vector_norm(model(grid) - truth) / torch.linalg.vector_norm(truth)
+        print(step, 'error relativo', round(err.item(), 6), 'residuo', round(lr.item(), 6))
+    if step < 1000:
+        (lr + li + lb).backward()
+        optimizer.step()
+if device.type == 'cuda':
+    torch.cuda.synchronize()
+train_seconds = time.perf_counter() - train_start
+```
+
+### Finite-volume control
+
+As an independent control for this front, approximate conservative flux $f(u)=u^2/2$ with a Rusanov flux and diffusion with centered differences. The following cell uses exact ghost-cell values for time-varying boundaries and compares both methods at the same centers at final time. The mesh solves a different discrete problem; repeat at higher resolution to study convergence. PINN timing includes training steps and a final evaluation, while solver timing includes time stepping. Network setup is outside the timer: the figure is illustrative, not a general hardware or method benchmark.
+
+```python run runtime=local title="Burgers comparison with finite volumes"
+import numpy as np
+
+def exact_np(x, t):
+    return 0.5 * (1 - np.tanh((x - 0.5*t) / (4*nu)))
+
+N = 100
+dx = 2 / N
+centers = -1 + (np.arange(N) + 0.5)*dx
+u_fv = exact_np(centers, 0)
+steps = int(np.ceil(1 / min(0.4*dx, 0.4*dx**2/nu)))
+dt = 1 / steps
+start_fv = time.perf_counter()
+for k in range(steps):
+    tk = k*dt
+    padded = np.r_[exact_np(-1-dx/2, tk), u_fv, exact_np(1+dx/2, tk)]
+    left, right = padded[:-1], padded[1:]
+    flux = 0.25*(left**2+right**2) - 0.5*np.maximum(np.abs(left), np.abs(right))*(right-left) - nu*(right-left)/dx
+    u_fv = u_fv - dt/dx*np.diff(flux)
+fv_seconds = time.perf_counter() - start_fv
+coords = torch.tensor(np.column_stack([centers, np.ones(N)]), device=device, dtype=dtype)
+if device.type == 'cuda':
+    torch.cuda.synchronize()
+start_prediction = time.perf_counter()
+with torch.no_grad():
+    u_pinn = model(coords).cpu().numpy().ravel()
+if device.type == 'cuda':
+    torch.cuda.synchronize()
+pinn_seconds = train_seconds + time.perf_counter() - start_prediction
+u_true = exact_np(centers, 1)
+scale = np.linalg.norm(u_true)
+print('errores relativos: PINN', round(np.linalg.norm(u_pinn-u_true)/scale, 6),
+      'volúmenes finitos', round(np.linalg.norm(u_fv-u_true)/scale, 6))
+print('dispositivo PINN', device, '; volúmenes finitos en CPU')
+print('tiempo medido, s: PINN entrenamiento y evaluación', round(pinn_seconds, 3),
+      'volúmenes finitos avance', round(fv_seconds, 3))
+```
+
+Final-time error alone does not characterize error across the entire space-time domain. Also, comparing CPU and GPU mixes implementation and hardware. For a production comparison, measure the same norm at several resolutions and error targets and include setup, boundary conditions and evaluations required by the application.
+
+### Adapting the previous solver
+
+The <Ref to="m29-l08">finite-volume</Ref> implementation provides `fv_rhs` for a hyperbolic flux and periodic or outflow boundaries. The next block copies that function and its limiters from the previous lesson; it adds centered diffusion and ghost cells with time-varying exact averages. The SSP-RK3 integrator evaluates the boundary at each stage. The adaptation and its limitations belong to this lesson, not features claimed by the original solver. Compare cell averages of both methods with the integrated exact solution; the network is integrated using four-point Gaussian quadrature per cell.
+
+```python run runtime=local title="Viscous Burgers with the m29-l08 flux"
+def minmod(a, b):
+    return np.where(a*b > 0, np.sign(a)*np.minimum(np.abs(a), np.abs(b)), 0.0)
+
+
+def slope_limited(left, u, right, limiter):
+    dl, dr = u-left, right-u
+    if limiter == 'first':
+        return np.zeros_like(u)
+    if limiter == 'minmod':
+        return minmod(dl, dr)
+    if limiter == 'mc':
+        return minmod((dl+dr)/2, minmod(2*dl,2*dr))
+    if limiter == 'superbee':
+        p, q = minmod(2*dl,dr), minmod(dl,2*dr)
+        return np.where(np.abs(p)>=np.abs(q),p,q)
+    raise ValueError('limitador desconocido')
+
+def fv_rhs(u, dx, flux, speed, limiter='mc', bc='periodic', numerical_flux=None):
+    """Derivada semidiscreta conservativa. Frontera periódica o salida libre."""
+    u=np.asarray(u,dtype=float)
+    if u.ndim != 1 or len(u)<3 or dx<=0:
+        raise ValueError('u debe ser vector de al menos tres celdas y dx positivo')
+    if bc not in ('periodic','outflow'):
+        raise ValueError('frontera desconocida')
+    left=np.roll(u,1); right=np.roll(u,-1)
+    if bc == 'outflow':
+        left[0]=u[0]; right[-1]=u[-1]
+    slope=slope_limited(left,u,right,limiter)
+    L=np.empty(len(u)+1); R=np.empty(len(u)+1)
+    L[1:-1]=u[:-1]+slope[:-1]/2; R[1:-1]=u[1:]-slope[1:]/2
+    if bc == 'periodic':
+        L[0]=L[-1]=u[-1]+slope[-1]/2
+        R[0]=R[-1]=u[0]-slope[0]/2
+    else:
+        L[0]=R[0]=u[0]; L[-1]=R[-1]=u[-1]
+    if numerical_flux is None:
+        alpha=np.maximum(np.asarray(speed(L)),np.asarray(speed(R)))
+        faces=(flux(L)+flux(R))/2-alpha*(R-L)/2
+    else:
+        faces=numerical_flux(L,R)
+    return -(faces[1:]-faces[:-1])/dx
+
+nu = 0.1
+def exact_average(x, dx, t):
+    left = (x-dx/2-0.5*t)/(4*nu)
+    right = (x+dx/2-0.5*t)/(4*nu)
+    return 0.5 - 2*nu/dx*(np.log(np.cosh(right))-np.log(np.cosh(left)))
+
+def solve_viscous_l08(n):
+    dx = 2/n
+    centers = -1 + (np.arange(n)+0.5)*dx
+    u = exact_average(centers, dx, 0)
+    def rhs_viscous(v, t):
+        padded = np.r_[exact_average(-1-dx/2,dx,t), v, exact_average(1+dx/2,dx,t)]
+        transport = fv_rhs(padded, dx, lambda z: z*z/2, lambda z: np.abs(z),
+                           limiter='first', bc='outflow')[1:-1]
+        diffusion = nu*(padded[2:]-2*v+padded[:-2])/dx**2
+        return transport + diffusion
+    steps = int(np.ceil(1/min(0.2*dx, 0.2*dx**2/nu)))
+    dt = 1/steps
+    for k in range(steps):
+        t = k*dt
+        u1 = u + dt*rhs_viscous(u,t)
+        u2 = 0.75*u + 0.25*(u1 + dt*rhs_viscous(u1,t+dt))
+        u = u/3 + (2/3)*(u2 + dt*rhs_viscous(u2,t+dt/2))
+    return centers, u, dx
+
+start_l08 = time.perf_counter()
+centers_l08, u_l08, dx_l08 = solve_viscous_l08(100)
+elapsed_l08 = time.perf_counter()-start_l08
+nodes, weights = np.polynomial.legendre.leggauss(4)
+xq = centers_l08[:,None] + dx_l08*nodes[None,:]/2
+inputs = torch.tensor(np.column_stack((xq.ravel(), np.ones(xq.size))), device=device, dtype=dtype)
+if device.type == 'cuda':
+    torch.cuda.synchronize()
+start_eval = time.perf_counter()
+with torch.no_grad():
+    values = model(inputs).cpu().numpy().reshape(len(centers_l08),-1)
+if device.type == 'cuda':
+    torch.cuda.synchronize()
+elapsed_pinn = train_seconds + time.perf_counter()-start_eval
+pinn_average = values @ weights / 2
+truth_average = exact_average(centers_l08, dx_l08, 1)
+norm = np.linalg.norm(truth_average)
+print('errores relativos de medias de celda: PINN', round(np.linalg.norm(pinn_average-truth_average)/norm, 6),
+      'adaptación l08', round(np.linalg.norm(u_l08-truth_average)/norm, 6))
+print('dispositivos: PINN', device, '; adaptación l08 CPU')
+print('tiempo en s: PINN entrenamiento y evaluación', round(elapsed_pinn, 3), 'adaptación l08', round(elapsed_l08, 3))
+```
+
+A first-order limiter was used for this control. The exact ghost-cell reference is useful in a manufactured problem; a real application requires implementation of the available physical condition. This run’s cost includes adaptation and stepping, while the PINN includes training and quadrature; network setup is excluded. Repeat at different resolutions and tolerances before drawing efficiency conclusions.
+
+
+The next refinement keeps the same collocation points fixed. L-BFGS must be able to call the closure several times: each call zeros gradients and recalculates the three terms. The figure state and preceding comparison correspond to Adam, before this refinement.
+
+```python run runtime=local title="Burgers refinement with L-BFGS"
+optimizer_lbfgs = torch.optim.LBFGS(model.parameters(), max_iter=100, line_search_fn='strong_wolfe')
+def burgers_closure():
+    optimizer_lbfgs.zero_grad(set_to_none=True)
+    loss = (residual(model, interior).square().mean()
+            + (model(initial)-exact(initial)).square().mean()
+            + (model(boundary)-exact(boundary)).square().mean())
+    loss.backward()
+    return loss
+optimizer_lbfgs.step(burgers_closure)
+with torch.no_grad():
+    err = torch.linalg.vector_norm(model(grid)-truth) / torch.linalg.vector_norm(truth)
+print('error relativo tras L-BFGS', round(err.item(), 6))
+```
+
+## Exact and penalized boundaries
+
+<Definition title="Hard constraint">
+
+Let $g$ extend Dirichlet values to the domain and let $d$ vanish on the boundary. The ansatz
+
+$$
+u_\theta(x)=g(x)+d(x)N_\theta(x)
+$$
+
+imposes the <Concept id="m29.pinn-hard-constraints">boundary condition strongly</Concept>: at every boundary point, $d=0$ and hence $u_\theta=g$, for any $\theta$. The extension must be compatible with the boundary data and sufficiently regular for the derivatives required by the equation.
+
+</Definition>
+
+On an interval with homogeneous endpoint values, $d(x)=x(1-x)$ is a simple choice. For a domain with holes, $d$ must vanish on both the outer boundary and each hole; multiplying factors can produce gradients at very different scales. A penalty-imposed condition permits finite discrepancy in exchange for flexibility, while the hard construction removes that discrepancy by design and changes the function class explored by the optimizer.
+
+### Poisson on an annulus
+
+The <Ref to="m29.method-of-manufactured-solutions">method of manufactured solutions</Ref> verifies a problem with a hole without needing an external measurement. Consider annulus $a<\sqrt{x^2+y^2}<b$ with $a=0.3$ and $b=1$. Let $q=x^2+y^2$ and choose
+
+$$
+u_\star=(q-a^2)(b^2-q)(1+x), \qquad f=-\Delta u_\star.
+$$
+
+Dirichlet data are zero on both circles. The cell constructs $u_\theta=(q-a^2)(b^2-q)N_\theta$ and minimizes residual $-\Delta u=f$. It samples uniformly in area with $q$ uniform between $a^2$ and $b^2$. Test points are new and relative error compares with $u_\star$, not training residuals. Adam precedes L-BFGS; the L-BFGS closure must recalculate loss and gradients on every evaluation.
+
+```python run runtime=local title="Poisson on an annulus with hard boundary"
+import math
+
+torch.manual_seed(7)
+generator = torch.Generator(device=device).manual_seed(7)
+a, b = 0.3, 1.0
+def sample_annulus(n):
+    q = a*a + (b*b-a*a) * torch.rand((n, 1), generator=generator, device=device, dtype=dtype)
+    angle = 2 * math.pi * torch.rand((n, 1), generator=generator, device=device, dtype=dtype)
+    return torch.cat([q.sqrt() * angle.cos(), q.sqrt() * angle.sin()], dim=1)
+
+class AnnulusNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(2, 32), nn.Tanh(), nn.Linear(32, 32), nn.Tanh(), nn.Linear(32, 1))
+    def forward(self, z):
+        q = z.square().sum(dim=1, keepdim=True)
+        return (q-a*a) * (b*b-q) * self.net(z)
+
+def annulus_source(z):
+    q = z.square().sum(dim=1, keepdim=True)
+    return -(1 + z[:, :1]) * (4*(a*a+b*b) - 16*q) - 4*z[:, :1]*(a*a+b*b-2*q)
+
+def poisson_loss(net, points):
+    z = points.detach().clone().requires_grad_(True)
+    u = net(z)
+    du = torch.autograd.grad(u, z, torch.ones_like(u), create_graph=True)[0]
+    uxx = torch.autograd.grad(du[:, :1], z, torch.ones_like(du[:, :1]), create_graph=True)[0][:, :1]
+    uyy = torch.autograd.grad(du[:, 1:2], z, torch.ones_like(du[:, 1:2]), create_graph=True)[0][:, 1:2]
+    return (-uxx - uyy - annulus_source(z)).square().mean()
+
+net = AnnulusNet().to(device=device, dtype=dtype)
+points = sample_annulus(512)
+adam = torch.optim.Adam(net.parameters(), lr=0.002)
+for _ in range(800):
+    adam.zero_grad(set_to_none=True)
+    loss = poisson_loss(net, points)
+    loss.backward()
+    adam.step()
+lbfgs = torch.optim.LBFGS(net.parameters(), max_iter=100, line_search_fn='strong_wolfe')
+def closure():
+    lbfgs.zero_grad(set_to_none=True)
+    loss = poisson_loss(net, points)
+    loss.backward()
+    return loss
+lbfgs.step(closure)
+test = sample_annulus(2048)
+with torch.no_grad():
+    q = test.square().sum(dim=1, keepdim=True)
+    exact_poisson = (q-a*a)*(b*b-q)*(1+test[:, :1])
+    error = torch.linalg.vector_norm(net(test)-exact_poisson) / torch.linalg.vector_norm(exact_poisson)
+print('error relativo en puntos nuevos', round(error.item(), 6))
+```
+
+The next cell literally reuses P1 assembly from the <Ref to="m29-l09">finite-element lesson</Ref> and applies it to the same manufactured source. It measures FEM and PINN on the same nodes and refines the mesh. FEM boundaries are inscribed polygons whose vertices lie on the circles: the discrete domain differs from the exact annulus and zero data are imposed at vertices and interpolated on edges. Errors are discrete nodal norms, not an exact $L^2$ integral or a timing comparison. Refinement also reduces geometric error; this test does not prove the same budget works for arbitrary geometries.
+
+```python run runtime=local title="Polygonal annulus with P1 and PINN"
+from scipy.sparse.linalg import spsolve
+
+"""Ensamblaje P1 triangular para difusión-reacción y condiciones de borde.
+
+Índices desde cero; nodos (n,2), triángulos (m,3). k y c son constantes
+por elemento o escalares. f(x,y), g(x,y), alpha(x,y), r(x,y) son funciones
+vectorizadas o escalares. Se admiten triángulos en ambas orientaciones.
+"""
+import numpy as np
+from scipy.sparse import coo_matrix, csr_matrix
+
+
+def _field(value, x, y):
+    result=value(x,y) if callable(value) else value
+    return np.broadcast_to(np.asarray(result,dtype=float),np.shape(x))
+
+
+def element_geometry(nodes, triangles):
+    nodes=np.asarray(nodes,dtype=float); tri=np.asarray(triangles,dtype=int)
+    if nodes.ndim!=2 or nodes.shape[1]!=2 or tri.ndim!=2 or tri.shape[1]!=3 or len(tri)==0 or not np.all(np.isfinite(nodes)):
+        raise ValueError('nodos (n,2), triángulos (m,3)')
+    if np.any(tri<0) or np.any(tri>=len(nodes)):
+        raise ValueError('índice de nodo fuera de rango')
+    p=nodes[tri]
+    J=np.stack((p[:,1]-p[:,0],p[:,2]-p[:,0]),axis=-1)
+    det=np.linalg.det(J)
+    scale=np.max(np.abs(J),axis=(1,2))
+    if np.any(np.abs(det)<=np.finfo(float).eps*scale*scale):
+        raise ValueError('triángulo degenerado')
+    ref=np.array([[-1.,-1.],[1.,0.],[0.,1.]])
+    gradients=np.einsum('ij,ejk->eik',ref,np.linalg.inv(J))
+    return p,np.abs(det)/2,gradients
+
+
+def assemble_p1(nodes, triangles, k_elem=1.0, c_elem=0.0, f=0.0):
+    """Devuelve (K,C,b): rigidez, masa ponderada y carga volumétrica.
+
+    K_ij = integral k grad(phi_i).grad(phi_j), C_ij = integral c phi_i phi_j.
+    k,c son constantes por elemento; la carga usa cuadratura triangular de
+    grado 2. No incorpora automáticamente condiciones de contorno.
+    """
+    nodes=np.asarray(nodes,dtype=float); tri=np.asarray(triangles,dtype=int)
+    p,area,grad=element_geometry(nodes,tri); m=len(tri); n=len(nodes)
+    k=np.broadcast_to(np.asarray(k_elem,dtype=float),(m,))
+    c=np.broadcast_to(np.asarray(c_elem,dtype=float),(m,))
+    if np.any(k<=0) or np.any(c<0) or not np.all(np.isfinite(k)) or not np.all(np.isfinite(c)):
+        raise ValueError('se requiere k positivo y c no negativo y finitos')
+    klocal=area[:,None,None]*k[:,None,None]*np.einsum('eik,ejk->eij',grad,grad)
+    mass=np.ones((3,3))+np.eye(3)
+    clocal=(area*c)[:,None,None]*mass[None,:,:]/12
+    rows=np.broadcast_to(tri[:,:,None],(m,3,3)).ravel()
+    cols=np.broadcast_to(tri[:,None,:],(m,3,3)).ravel()
+    K=coo_matrix((klocal.ravel(),(rows,cols)),shape=(n,n)).tocsr()
+    C=coo_matrix((clocal.ravel(),(rows,cols)),shape=(n,n)).tocsr()
+    bary=np.array([[2/3,1/6,1/6],[1/6,2/3,1/6],[1/6,1/6,2/3]])
+    points=np.einsum('qi,eid->eqd',bary,p)
+    values=_field(f,points[:,:,0],points[:,:,1])
+    local=(area[:,None]/3)*np.einsum('eq,qi->ei',values,bary)
+    b=np.zeros(n); np.add.at(b,tri.ravel(),local.ravel())
+    return K,C,b
+
+
+def assemble_boundary(nodes, edges, g=0.0, alpha=0.0, r=0.0):
+    """Retorna (R,b): Neumann g y Robin k du/dn+alpha*u=r.
+
+    Los bordes deben ser disjuntos si no se desea sumar ambas contribuciones.
+    Cuadratura Gauss de dos puntos por arista.
+    """
+    nodes=np.asarray(nodes,dtype=float); edges=np.asarray(edges,dtype=int)
+    if edges.ndim!=2 or edges.shape[1]!=2 or np.any(edges<0) or np.any(edges>=len(nodes)):
+        raise ValueError('aristas (m,2) con índices válidos')
+    p=nodes[edges]; length=np.linalg.norm(p[:,1]-p[:,0],axis=1)
+    if np.any(length<=0): raise ValueError('arista degenerada')
+    z=np.array([(1-1/np.sqrt(3))/2,(1+1/np.sqrt(3))/2])
+    basis=np.stack((1-z,z),axis=1)
+    points=np.einsum('qi,eid->eqd',basis,p); x,y=points[:,:,0],points[:,:,1]
+    ga=_field(g,x,y); ra=_field(r,x,y); aa=_field(alpha,x,y)
+    local_b=(length[:,None]/2)*np.einsum('eq,qi->ei',ga+ra,basis)
+    local_R=(length[:,None,None]/2)*np.einsum('eq,qi,qj->eij',aa,basis,basis)
+    m=len(edges); rows=np.broadcast_to(edges[:,:,None],(m,2,2)).ravel()
+    cols=np.broadcast_to(edges[:,None,:],(m,2,2)).ravel()
+    R=coo_matrix((local_R.ravel(),(rows,cols)),shape=(len(nodes),len(nodes))).tocsr()
+    b=np.zeros(len(nodes));np.add.at(b,edges.ravel(),local_b.ravel())
+    return R,b
+
+
+def apply_dirichlet(A, b, ids, values):
+    """Devuelve (A_ff,b_f,free,lift); b_f incluye -A_fD u_D."""
+    A=csr_matrix(A); b=np.asarray(b,dtype=float); ids=np.asarray(ids,dtype=int)
+    if A.shape[0]!=A.shape[1] or b.shape!=(A.shape[0],): raise ValueError('formas incompatibles')
+    if ids.ndim!=1 or np.any(ids<0) or np.any(ids>=len(b)) or len(np.unique(ids))!=len(ids):
+        raise ValueError('índices Dirichlet inválidos o repetidos')
+    values=np.broadcast_to(np.asarray(values,dtype=float),ids.shape)
+    lift=np.zeros(len(b));lift[ids]=values
+    mask=np.ones(len(b),dtype=bool);mask[ids]=False;free=np.flatnonzero(mask)
+    return A[free][:,free],(b-A@lift)[free],free,lift
+
+
+def reconstruct(u_free, free, lift):
+    """Inserta la solución reducida en el levantamiento y devuelve todos los nodos."""
+    out=np.asarray(lift,dtype=float).copy();out[np.asarray(free,dtype=int)]=u_free
+    return out
+
+def annulus_mesh(nr,nt):
+    radii=np.linspace(.3,1,nr+1)
+    theta=2*np.pi*np.arange(nt)/nt
+    nodes=np.array([(r*np.cos(t),r*np.sin(t)) for r in radii for t in theta])
+    tri=[]
+    for j in range(nr):
+        for k in range(nt):
+            a=j*nt+k; b=j*nt+(k+1)%nt; c=(j+1)*nt+k; d=(j+1)*nt+(k+1)%nt
+            tri.extend(((a,c,d),(a,d,b)))
+    boundary=np.r_[np.arange(nt),nr*nt+np.arange(nt)]
+    return nodes,np.array(tri),boundary
+
+def exact_annulus_nodes(x,y):
+    q=x*x+y*y
+    return (q-.3**2)*(1-q)*(1+x)
+
+def forcing(x,y):
+    q=x*x+y*y
+    return -(1+x)*(4*(.3**2+1)-16*q)-4*x*(.3**2+1-2*q)
+
+for nr,nt in [(8,48),(16,96),(32,192)]:
+    nodes,tri,boundary=annulus_mesh(nr,nt)
+    K,_,load=assemble_p1(nodes,tri,f=forcing)
+    A,rhs,free,lift=apply_dirichlet(K,load,boundary,0.)
+    u=reconstruct(spsolve(A,rhs),free,lift)
+    true=exact_annulus_nodes(nodes[:,0],nodes[:,1])
+    with torch.no_grad():
+        predicted = net(torch.tensor(nodes, device=device, dtype=dtype)).cpu().numpy().ravel()
+    print(nr, nt, 'nodos', len(nodes), 'error FEM', np.linalg.norm(u-true)/np.linalg.norm(true),
+          'error PINN en los mismos nodos', np.linalg.norm(predicted-true)/np.linalg.norm(true))
+```
+
+## Identification and comparison
+
+In a <Concept id="m29.pinn-inverse-problem">PINN inverse problem</Concept>, observations constrain a solution and equation parameters simultaneously. For spatially varying diffusion, the correct conservative equation is $u_t-\partial_x(a(x)u_x)=0$, not $u_t-a(x)u_{xx}=0$ unless $a$ is constant. Differentiating the flux introduces $a'(x)u_x$. A second network can represent $a(x)>0$, but with few sensors recovery may be unstable. <Ref to="m29.tikhonov-regularization">Tikhonov regularization</Ref> expresses a preference for stable solutions; its strength must be chosen without using test data. An adjoint method computes gradients of the same objective constrained by a PDE discretization, as in <Ref to="m29.pde-constrained-optimization">PDE-constrained optimization</Ref>.
+
+<Figure title="Unknown viscosity" interactive caption="Compare four runs of the following synthetic experiment. The dashed reference line is $\nu=0.1$; the blue trajectory is the estimate actually obtained with Adam.">
+  <InverseTrajectory client:visible locale="en" />
+</Figure>
+
+The four trajectories use the same architecture and exact wave as before, with true viscosity 0.1 and initial parameter $\operatorname{softplus}(-2)$. Each run receives 3 or 10 interior observations, noiseless or with Gaussian noise of standard deviation 0.03, as well as the same types of initial and boundary data. Those initial and boundary data also contain information about the solution. One seed per configuration cannot establish that more sensors always improve the result or quantify uncertainty. Studying identifiability requires multiple positions, noise realizations and comparison of fits obtained with alternative parameters.
+
+A local way to study this is to write the sensor prediction vector as $F(\lambda)$ and calculate its Jacobian $J=\partial F/\partial\lambda$. If a direction $v$ satisfies $Jv=0$, a small change in that direction does not alter predictions to first order. With known positive-definite noise covariance $\Sigma$, $J\T\Sigma^{-1}J$ summarizes local noise-weighted sensitivity. Full column rank of $J$ avoids first-order null directions, but does not prove global uniqueness or protect against ill-conditioning. This distinction matters especially when an entire network represents the coefficient: the effective parameter count can greatly exceed the number of sensors.
+
+The next cell reproduces the trajectories. It uses `exact`, `residual`, `device` and `dtype` from the preceding cell; it reinitializes the network and generators for each configuration. The residual also accepts viscosity calculated from a trainable parameter.
+
+```python run runtime=local title="Four viscosity estimates"
+for count in (3, 10):
+    for noise in (0.0, 0.03):
+        torch.manual_seed(24)
+        gen = torch.Generator(device=device).manual_seed(42)
+        net = nn.Sequential(nn.Linear(2, 32), nn.Tanh(), nn.Linear(32, 32), nn.Tanh(), nn.Linear(32, 1)).to(device=device, dtype=dtype)
+        alpha = nn.Parameter(torch.tensor(-2.0, device=device, dtype=dtype))
+        opt = torch.optim.Adam([*net.parameters(), alpha], lr=0.002)
+        inner = torch.rand((256, 2), generator=gen, device=device, dtype=dtype)
+        inner[:, 0] = 2 * inner[:, 0] - 1
+        start = torch.rand((64, 2), generator=gen, device=device, dtype=dtype)
+        start[:, 0] = 2 * start[:, 0] - 1
+        start[:, 1] = 0
+        edge = torch.rand((128, 2), generator=gen, device=device, dtype=dtype)
+        edge[:64, 0], edge[64:, 0] = -1, 1
+        sensors = torch.rand((count, 2), generator=gen, device=device, dtype=dtype)
+        sensors[:, 0] = 2 * sensors[:, 0] - 1
+        y = exact(sensors) + noise * torch.randn((count, 1), generator=gen, device=device, dtype=dtype)
+        for step in range(1001):
+            opt.zero_grad(set_to_none=True)
+            viscosity = torch.nn.functional.softplus(alpha)
+            loss = (residual(net, inner, viscosity).square().mean()
+                    + (net(start) - exact(start)).square().mean()
+                    + (net(edge) - exact(edge)).square().mean()
+                    + (net(sensors) - y).square().mean())
+            if step < 1000:
+                loss.backward()
+                opt.step()
+        print('sensores', count, 'ruido', noise, 'viscosidad', round(viscosity.item(), 6))
+```
+
+### An unknown diffusion field
+
+Now study a stationary problem $-(a(x)u_x)_x=f$ on $[0,1]$, with $u(0)=u(1)=0$. To generate control data, set $a_\star=1+0.3\sin(2\pi x)$ and $u_\star=\sin(\pi x)$; calculate $f$ from the equation and add noise to nine interior observations of $u_\star$. In a real application $a_\star$ would be unavailable and coefficient error could not be measured this way.
+
+The first reconstruction uses a discrete adjoint: discretize flux at interfaces, solve $A(a)u=f$, and compute $A(a)\T p=\partial J/\partial u$. The second uses two networks, $u_\theta=x(1-x)N_\theta$ and $a_\phi=0.1+\operatorname{softplus}(N_\phi)$. Both use the same data and coefficient smoothness penalty. The PINN also penalizes residual, whereas the adjoint solves the discrete equation: they are not exactly the same optimization problem and do not have the same parameter space. The comparison aims to reveal these differences, not declare a speed winner.
+
+```python run runtime=local title="Variable diffusion: adjoint and PINN"
+import numpy as np
+import scipy.linalg as la
+from scipy.optimize import minimize
+
+n, weight, reg = 99, 100.0, 0.001
+h = 1 / (n + 1)
+xi = np.arange(1, n + 1) * h
+edges = (np.arange(n + 1) + 0.5) * h
+truth_a = 1 + 0.3 * np.sin(2 * np.pi * edges)
+forcing = (np.pi**2 * (1 + 0.3 * np.sin(2*np.pi*xi)) * np.sin(np.pi*xi)
+           - 0.6*np.pi**2*np.cos(2*np.pi*xi)*np.cos(np.pi*xi))
+idx = np.arange(9, 99, 10)
+rng = np.random.default_rng(24)
+observed = np.sin(np.pi * xi[idx]) + 0.005 * rng.standard_normal(len(idx))
+
+def solve_diffusion(a, rhs):
+    ab = np.zeros((3, n))
+    ab[1] = (a[:-1] + a[1:]) / h**2
+    ab[0, 1:] = ab[2, :-1] = -a[1:-1] / h**2
+    return la.solve_banded((1, 1), ab, rhs)
+
+def inverse_objective(a):
+    u = solve_diffusion(a, forcing)
+    difference = u[idx] - observed
+    rhs = np.zeros(n)
+    rhs[idx] = 2 * weight * difference / len(idx)
+    p = solve_diffusion(a, rhs)  # A es simétrica
+    up, pp = np.r_[0., u, 0.], np.r_[0., p, 0.]
+    d = np.diff(a)
+    gradient = -np.diff(up)*np.diff(pp)/h**2
+    gradient[:-1] -= 2 * reg * d / h
+    gradient[1:] += 2 * reg * d / h
+    return weight*np.mean(difference**2) + reg*np.sum(d*d)/h, gradient
+
+a0 = np.ones(n+1)
+direction = rng.standard_normal(n+1)
+direction /= np.linalg.norm(direction)
+eps = 1e-5
+fd = (inverse_objective(a0+eps*direction)[0]-inverse_objective(a0-eps*direction)[0])/(2*eps)
+adj = inverse_objective(a0)[1] @ direction
+print('gradiente direccional: adjunto', round(adj, 8), 'diferencia centrada', round(fd, 8))
+fit = minimize(inverse_objective, a0, jac=True, bounds=[(0.1, 3)]*(n+1),
+               method='L-BFGS-B', options={'maxiter': 500, 'ftol': 1e-12})
+print('adjunto:', fit.message, 'error relativo de a', round(np.linalg.norm(fit.x-truth_a)/np.linalg.norm(truth_a), 6))
+
+torch.manual_seed(24)
+def field_net():
+    return nn.Sequential(nn.Linear(1,32), nn.Tanh(), nn.Linear(32,32), nn.Tanh(), nn.Linear(32,1)).to(device=device, dtype=dtype)
+u_net, a_net = field_net(), field_net()
+collocation = torch.linspace(0.005, 0.995, 200, device=device, dtype=dtype)[:, None]
+sensor = torch.tensor(xi[idx, None], device=device, dtype=dtype)
+obs = torch.tensor(observed[:, None], device=device, dtype=dtype)
+def field_loss():
+    x = collocation.detach().clone().requires_grad_(True)
+    u = x*(1-x)*u_net(x)
+    a = torch.nn.functional.softplus(a_net(x)) + 0.1
+    ux = torch.autograd.grad(u, x, torch.ones_like(u), create_graph=True)[0]
+    flux = a*ux
+    flux_x = torch.autograd.grad(flux, x, torch.ones_like(flux), create_graph=True)[0]
+    ax = torch.autograd.grad(a, x, torch.ones_like(a), create_graph=True)[0]
+    f = (torch.pi**2*(1+0.3*torch.sin(2*torch.pi*x))*torch.sin(torch.pi*x)
+         - 0.6*torch.pi**2*torch.cos(2*torch.pi*x)*torch.cos(torch.pi*x))
+    prediction = sensor*(1-sensor)*u_net(sensor)
+    return (-flux_x-f).square().mean() + weight*(prediction-obs).square().mean() + reg*ax.square().mean()
+
+optim = torch.optim.Adam([*u_net.parameters(), *a_net.parameters()], lr=0.002)
+for _ in range(2000):
+    optim.zero_grad(set_to_none=True)
+    loss = field_loss()
+    loss.backward()
+    optim.step()
+with torch.no_grad():
+    xedge = torch.tensor(edges[:, None], device=device, dtype=dtype)
+    predicted_a = (torch.nn.functional.softplus(a_net(xedge))+0.1).cpu().numpy().ravel()
+print('PINN: error relativo de a', round(np.linalg.norm(predicted_a-truth_a)/np.linalg.norm(truth_a), 6))
+```
+
+The directional gradient test checks the adjoint implementation at one point; it does not prove the inverse is identifiable. Vary noise, sensors and regularization weight, reserve observations for evaluation and compare reconstructions with their uncertainties before trusting a physical field.
+
+The <Ref to="m29-l19">calibration lesson</Ref> uses a two-dimensional P1 adjoint and checks its Taylor remainders. This problem is a one-dimensional flux with interface coefficients, not that P1 implementation: its gradient uses state and adjoint differences at each interface. We apply the same test to the previous objective and direction. Under smoothness assumptions, corrected remainders should decrease at second order before the roundoff limit.
+
+```python run runtime=local title="Taylor test of the 1D adjoint"
+value, gradient = inverse_objective(a0)
+errors = []
+for eps in (2.5e-2, 1.25e-2, 6.25e-3, 3.125e-3):
+    errors.append(abs(inverse_objective(a0+eps*direction)[0]-value-eps*gradient@direction))
+print('restos Taylor:', errors, 'tasas:', np.log2(np.array(errors[:-1])/errors[1:]))
+```
+
+Observed rates for this direction are close to two. The test checks the implementation locally; it does not prove identifiability or replace repetition in other directions and points.
+
+The adjoint’s discrete penalty matches the convention of the <Ref to="m29-l18">Tikhonov lesson</Ref>. If $D\vb{a}$ contains consecutive differences between interfaces and $h$ is their separation, then $L=D/\sqrt h$ and $\lambda=\sqrt{\texttt{reg}}$ give $\lambda^2\norm{L\vb{a}}_2^2=\texttt{reg}\sum_i(a_{i+1}-a_i)^2/h$. That lesson’s `tikhonov_general` function solves an augmented linear problem. Here map $\vb{a}\mapsto u$ is nonlinear: sensors cannot simply be passed to it as if the map were a fixed matrix. It could be used in a linearized substep with a sensitivity matrix and consistent penalty, but that would be another algorithm requiring validation.
+
+### The same inverse problem with DeepXDE
+
+In [DeepXDE](https://deepxde.readthedocs.io/en/stable/) geometry, residual and boundary data are declared separately. The two outputs of this network represent $u$ and an unconstrained parameter transformed to obtain $a>0.1$. Boundary conditions are penalized instead of imposed by construction, and the network shares layers between outputs; this implementation is therefore not identical to the previous two networks. The second residual implements the smoothness penalty and the last weight corresponds to observations.
+
+The local environment needs DeepXDE with the PyTorch backend. The environment variable is set before importing the library; run cells in order in a new session so another backend is not loaded first. This run uses `xi`, `idx`, `observed` and `truth_a` from the preceding cell.
+
+```python run runtime=local title="Variable diffusion with DeepXDE"
+import os
+os.environ['DDE_BACKEND'] = 'pytorch'
+import deepxde as dde
+
+dde.config.set_default_float('float64')
+dde.config.set_random_seed(24)
+def dde_pde(x, y):
+    a = torch.nn.functional.softplus(y[:, 1:2]) + 0.1
+    ux = dde.grad.jacobian(y, x, i=0, j=0)
+    flux_x = dde.grad.jacobian(a * ux, x, i=0, j=0)
+    ax = dde.grad.jacobian(a, x, i=0, j=0)
+    f = (torch.pi**2*(1+0.3*torch.sin(2*torch.pi*x))*torch.sin(torch.pi*x)
+         - 0.6*torch.pi**2*torch.cos(2*torch.pi*x)*torch.cos(torch.pi*x))
+    return [-flux_x - f, np.sqrt(0.001)*ax]
+
+geometry = dde.geometry.Interval(0, 1)
+bc = dde.icbc.DirichletBC(geometry, lambda x: 0, lambda _, on: on, component=0)
+observation = dde.icbc.PointSetBC(xi[idx, None], observed[:, None], component=0)
+data = dde.data.PDE(geometry, dde_pde, [bc, observation], num_domain=200, num_boundary=2)
+net = dde.nn.FNN([1, 32, 32, 2], 'tanh', 'Glorot normal')
+model = dde.Model(data, net)
+model.compile('adam', lr=0.002, loss_weights=[1, 1, 1, 100])
+model.train(iterations=2000, display_every=2000)
+prediction = model.predict(edges[:, None])
+estimated_a = torch.nn.functional.softplus(torch.from_numpy(prediction[:, 1])).numpy() + 0.1
+print('DeepXDE: error relativo de a', round(np.linalg.norm(estimated_a-truth_a)/np.linalg.norm(truth_a), 6))
+```
+
+Collocation points, representation and boundary enforcement affect the result. In one run of this protocol the coefficient relative error at interfaces was approximately 0.241 after 2000 steps. This is one run, not evidence of library superiority. DeepXDE displays a loss called test loss, but no separate test set was requested in this configuration. The cell compares the coefficient to manufactured truth on a grid without guaranteeing all points are new; reserve independent points to evaluate generalization. A controlled comparison would align these choices and repeat across seeds.
+
+If the unknown is a free source $f(x)$ in $-u''=f$, point sensors alone do not determine an arbitrary function either. For distinct interior positions $x_1,\ldots,x_m$, add to any compatible solution the term
+
+$$
+c\,x(1-x)\prod_{j=1}^{m}(x-x_j).
+$$
+
+It vanishes at endpoints and every sensor for any $c$, but changes $-u''$ and therefore the source. Restricting the source family, adding observations or regularizing can select a solution, always under assumptions that must be stated. A small loss does not remove this structural ambiguity.
+
+A <Concept id="m29.pinn-vs-classical-solvers">comparison with classical solvers</Concept> must fix equation, domain, conditions, accuracy, hardware and budget. Error must be measured at independent points and, when available, against an exact solution or refined reference. For a low-dimensional forward problem, a well-implemented finite-difference or finite-element method is an essential reference. In high dimension a tensor mesh cost grows rapidly, but that does not guarantee a PINN will train or generalize well. An inverse problem with sparse data is plausible, not a guarantee of superiority.
+
+For example, a Burgers comparison must include the same viscosity, initial and boundary conditions, and space-time norm. The <Ref to="m29.finite-volume-method">finite-volume method</Ref> approximates fluxes between cells; a PINN evaluates a continuous ansatz at points. Their costs are not directly comparable by point count: training includes many evaluations and derivatives, while a solver also pays setup and time steps. For a single query count training cost; for many, state how many and amortize training explicitly. Without these decisions, a timing ratio can answer a different question from the apparent one.
+
+On GPU synchronize before and after the measured interval, because operations may launch asynchronously. Record numerical precision, point count, stopping criterion and out-of-sample errors; repeat with several budgets to obtain a cost–accuracy curve. Do not compare one network run with one mesh without a convergence study and conclude one method family is better. On complex domains, building geometry and its conditions is also part of total work.
+
+To see what changes with dimension, take a tensor mesh with $m$ nodes per axis: it has $m^d$ nodes in $d$ dimensions. A PINN with $N$ collocation points avoids storing that full mesh, but the $N$ needed for fixed accuracy is not universal and can grow with $d$ and solution difficulty. With the most direct nested reverse procedure, the exact Laplacian of a scalar output requires one pass for the gradient and $d$ for diagonals; a trace estimator with $r$ Hessian-vector products changes that count to an initial pass and $r$ products, at the cost of sampling error. The following count is a cost model, not measured time or a guarantee of comparable accuracy.
+
+```python run title="Counting nodes and derivatives as dimension grows"
+m, r = 10, 8
+for d in (1, 2, 5, 10):
+    print('dimensión', d, 'nodos tensoriales', m**d,
+          'pasadas exactas', 1+d, 'pasadas con productos', 1+r)
+```
+
+Choosing between methods also requires measurement at a specific tolerance and domain. The node count excludes solver sparsity and adaptivity; the derivative count also excludes cost per pass, optimization, error between points and sample count required for the estimator.
+
+<Warning>
+
+A small loss on the collocation sample is not an automatic bound on global error. Check residual and error out of sample, conditions, units and sensitivity to seed and point distribution. Before attributing a time advantage, synchronize CUDA and compare at similar accuracy, including training, setup and evaluation.
+
+</Warning>
+
+## Exercises
+
+<ProofExercise id="contorno-fuerte" statement="Prove that the ansatz satisfies the Dirichlet data on the entire boundary." setup="Let $g$ extend the data and $d=0$ on the boundary. Define $u_\theta=g+dN_\theta$." steps={[
+  { prompt: "What happens at a boundary point?", options: ["Factor d vanishes and g remains.", "The network N must vanish.", "The gradient of d must vanish."], answer: 0, optionNotes: ["Vanishing d suffices for the value.", "The condition holds for any finite network.", "The derivative of d does not enter the Dirichlet value."] },
+  { prompt: "What condition must g satisfy?", options: ["Match the prescribed data there.", "Be zero throughout the domain.", "Satisfy the interior PDE on its own."], answer: 0, optionNotes: ["Then the remaining value is the data.", "That is unnecessary for nonhomogeneous data.", "The network corrects the interior; g need not solve the PDE."] }
+]} conclusion="On the boundary, $u_\theta=g$, independently of network parameters." />
+
+<Quiz id="escenario-pinn" question="In which scenario is a PINN especially worth investigating as a candidate, without assuming superiority?" options={["An inverse problem with few sensors and a known equation, compared with a regularized adjoint.", "Any direct 2D Poisson problem, because a network always beats FEM.", "Any strong shock, because the classical residual automatically selects the entropy solution.", "Any 50-dimensional PDE, because the absence of a mesh guarantees convergence."]} answer={0} explanation="Combining an equation and sparse data may help, but requires measuring identifiability, accuracy and cost against alternatives." optionNotes={["A plausible application, conditional on comparison and validation.", "An advantage is not guaranteed and an efficient classical solver is a strong reference.", "A discontinuous solution requires appropriate formulation and selection.", "Avoiding a tensor mesh does not guarantee optimization or generalization success."]} />
+
+<NumericExercise id="pasadas-laplaciano" question="For a scalar output in d = 20 dimensions, count one reverse pass for the gradient and one for each Hessian diagonal component. How many reverse passes are needed for the exact Laplacian, excluding the later parameter update?" answer={21} solution="One pass produces the gradient and another 20 its diagonal components: 1 + 20 = 21. With Hessian-vector products, a Hutchinson estimator with r samples uses the gradient and r products; specific implementations may have different costs." />
+
+<CodeExercise id="residuo-burgers" runtime="local" prompt="Implement `pde_residual(model, xt, nu)` for a model evaluating each row of `xt` independently. `xt` has columns x and t and the result must have shape (N, 1)." starter={`import torch
+
+def pde_residual(model, xt, nu):
+    pass`} tests={`import torch
+
+def test_onda():
+    "El frente viajero exacto tiene residuo nulo"
+    class Wave(torch.nn.Module):
+        def forward(self, z):
+            return 0.5 * (1 - torch.tanh((z[:, :1] - 0.5 * z[:, 1:2]) / 0.4))
+    xt = torch.tensor([[-0.7, 0.1], [0.0, 0.5], [0.8, 0.9]], dtype=torch.float64)
+    r = pde_residual(Wave(), xt, 0.1)
+    assert r is not None and r.shape == (3, 1)
+    assert torch.max(torch.abs(r)).item() < 1e-10
+
+def test_parametro():
+    "Una viscosidad incorrecta deja un residuo no nulo"
+    class Wave(torch.nn.Module):
+        def forward(self, z):
+            return 0.5 * (1 - torch.tanh((z[:, :1] - 0.5 * z[:, 1:2]) / 0.4))
+    xt = torch.tensor([[0.3, 0.1], [0.5, 0.3]], dtype=torch.float64)
+    assert torch.max(torch.abs(pde_residual(Wave(), xt, 0.2))).item() > 1e-3
+`} solution={`import torch
+
+def pde_residual(model, xt, nu):
+    z = xt.detach().clone().requires_grad_(True)
+    u = model(z)
+    first = torch.autograd.grad(u, z, torch.ones_like(u), create_graph=True)[0]
+    ux, ut = first[:, :1], first[:, 1:2]
+    second = torch.autograd.grad(ux, z, torch.ones_like(ux), create_graph=True)[0]
+    return ut + u * ux - nu * second[:, :1]`} hints={["Differentiate u once with respect to both columns, then differentiate the column corresponding to x.", "Use create_graph=True so the second derivative and training can build their graph."]} />
+
+## Summary
+
+<KeyIdea>A PINN turns equation, boundary and data into an optimization task, but its discrete loss does not replace solution verification or identification of the physical parameter.</KeyIdea>
+
+- The residual is differentiated from the network using automatic differentiation; for higher-order derivatives, ansatz regularity and the graph matter.
+- A hard constraint satisfies the boundary by construction, provided the extension and boundary-vanishing function are compatible and regular.
+- In an inverse problem, available information and regularization determine which parameter variations can be distinguished; a single-seed run does not quantify uncertainty.
+- Compare methods on the same problem and at comparable accuracy, including full costs and independent evaluation points.

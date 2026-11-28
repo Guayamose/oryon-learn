@@ -32,7 +32,8 @@ function barrier(L: number[], LA: number, LB: number) {
   return { b, at };
 }
 
-export default function ModeConnectivityPath() {
+export default function ModeConnectivityPath({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [which, setWhich] = useState<Which>('raw');
   const [P, setP] = useState<Vec2>([0.5, 0]);
   const tk = useThemeTokens();
@@ -60,6 +61,12 @@ export default function ModeConnectivityPath() {
 
   const clampP = (p: Vec2): Vec2 => [Math.min(u1 - 0.02, Math.max(D.u0 + 0.02, p[0])), Math.min(v1 - 0.02, Math.max(D.v0 + 0.02, p[1]))];
 
+  const statusEn = (() => {
+    if (which === 'perm')
+      return { tone: 'good' as const, text: `Permuted B computes exactly the same function as B, but its hidden neurons are reordered to align with A. The straight segment’s barrier falls from ${num(MODE.raw.lin.reduce((m, v, i) => Math.max(m, v - ((1 - TS[i]) * LA + TS[i] * MODE.raw.LB)), -1), 3)} to ${num(bLin.b, 3)}: much of the mountain came from a symmetry.` };
+    if (bUser.b < bLin.b * 0.25) return { tone: 'good' as const, text: `Your path lowers the barrier from ${num(bLin.b, 3)} to ${num(bUser.b, 3)}: both solutions lie in the same valley, which is curved.` };
+    return { tone: 'info' as const, text: 'The straight segment between A and B crosses a mountain. Drag control point P to curve the path and find the valley.' };
+  })();
   const status = (() => {
     if (which === 'perm')
       return { tone: 'good' as const, text: `B permutado calcula exactamente la misma función que B, pero con sus neuronas ocultas reordenadas para alinearse con las de A. El segmento recto pasa de una barrera de ${num(MODE.raw.lin.reduce((m, v, i) => Math.max(m, v - ((1 - TS[i]) * LA + TS[i] * MODE.raw.LB)), -1), 3)} a ${num(bLin.b, 3)}: buena parte de la montaña era una simetría.` };
@@ -72,46 +79,47 @@ export default function ModeConnectivityPath() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setWhich('raw');
         setP([0.5, 0]);
       }}
-      hint="Arrastra el punto de control $P$: el camino es la curva de Bézier $\varphi(t) = (1-t)^2 A + 2t(1-t) P + t^2 B$. Abajo, la pérdida a lo largo de cada camino."
+      hint={en ? "Drag control point $P$: the path is the Bézier curve $\\varphi(t) = (1-t)^2 A + 2t(1-t) P + t^2 B$. Below is the loss along each path." : "Arrastra el punto de control $P$: el camino es la curva de Bézier $\\varphi(t) = (1-t)^2 A + 2t(1-t) P + t^2 B$. Abajo, la pérdida a lo largo de cada camino."}
       controls={
         <>
           <Segmented<Which>
-            label="Segunda solución"
+            label={en ? "Second solution" : "Segunda solución"}
             value={which}
             onChange={(w) => {
               setWhich(w);
               setP([0.5, 0]);
             }}
             options={[
-              { value: 'raw', label: 'B tal cual' },
-              { value: 'perm', label: 'B permutado' },
+              { value: 'raw', label: en ? 'Original B' : 'B tal cual' },
+              { value: 'perm', label: en ? 'Permuted B' : 'B permutado' },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setP(C)}>P en el óptimo</Button>
-            <Button onClick={() => setP([0.5, 0])}>Segmento recto</Button>
+            <Button onClick={() => setP(C)}>{en ? 'P at optimum' : 'P en el óptimo'}</Button>
+            <Button onClick={() => setP([0.5, 0])}>{en ? 'Straight segment' : 'Segmento recto'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Barrera del segmento" value={num(bLin.b, 3)} color="var(--ink-2)" />
-          <Readout label="Barrera de la curva entrenada" value={num(bOpt.b, 3)} color="var(--viz-3)" />
-          <Readout label="Barrera de tu curva" value={num(bUser.b, 3)} color="var(--viz-1)" emphasis />
-          <Readout label="Test en $t = 1/2$: recta / curva" value={`${num(100 * D.accMidLin, 1)} / ${num(100 * D.accMidCur, 1)} %`} />
-          <Readout label="Test de A / B" value={`${num(100 * MODE.accA, 1)} / ${num(100 * D.accB, 1)} %`} />
+          <Readout label={en ? "Segment barrier" : "Barrera del segmento"} value={num(bLin.b, 3)} color="var(--ink-2)" />
+          <Readout label={en ? "Trained curve barrier" : "Barrera de la curva entrenada"} value={num(bOpt.b, 3)} color="var(--viz-3)" />
+          <Readout label={en ? "Your curve barrier" : "Barrera de tu curva"} value={num(bUser.b, 3)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Test at $t = 1/2$: line / curve" : "Test en $t = 1/2$: recta / curva"} value={`${num(100 * D.accMidLin, 1)} / ${num(100 * D.accMidCur, 1)} %`} />
+          <Readout label={en ? "Test of A / B" : "Test de A / B"} value={`${num(100 * MODE.accA, 1)} / ${num(100 * D.accB, 1)} %`} />
           <Readout label="$\norm{B - A}_2$" value={num(D.scale, 1)} />
-          <Callout tone={status.tone}>
-            <RichText text={status.text} />
+          <Callout tone={(en ? statusEn : status).tone}>
+            <RichText text={(en ? statusEn : status).text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[D.u0, u1]} y={[D.v0, v1]} height={h} grid={false} ticks={false} axes={false} ariaLabel="Pérdida de entrenamiento en el plano que contiene las dos soluciones y el punto de control">
+      <Plot x={[D.u0, u1]} y={[D.v0, v1]} height={h} grid={false} ticks={false} axes={false} ariaLabel={en ? "Training loss in the plane containing both solutions and the control point" : "Pérdida de entrenamiento en el plano que contiene las dos soluciones y el punto de control"}>
         {mounted && <HeatmapImage f={fLog} color={color} resolution={130} />}
         <Contours f={fL} levels={LEVELS} color="var(--viz-surface)" width={0.8} resolution={100} />
         <Segment from={[0, 0]} to={[1, 0]} color="var(--ink-2)" width={2} dashed />
@@ -124,17 +132,17 @@ export default function ModeConnectivityPath() {
         <PointMark at={[1, 0]} color="var(--viz-8)" r={6} />
         <PlotText at={[0, 0]} offset={[-16, 0]} anchor="end">A</PlotText>
         <PlotText at={[1, 0]} offset={[16, 0]} anchor="start">{which === 'perm' ? 'B′' : 'B'}</PlotText>
-        <Draggable value={P} onChange={(p) => setP(clampP(p))} constrain={clampP} color="var(--viz-1)" r={7} label="P" labelOffset={[10, -14]} name="punto de control de la curva" />
+        <Draggable value={P} onChange={(p) => setP(clampP(p))} constrain={clampP} color="var(--viz-1)" r={7} label="P" labelOffset={[10, -14]} name={en ? "curve control point" : "punto de control de la curva"} />
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
         <LineChart
           series={[
-            { name: 'segmento recto', points: D.lin.map((v, i) => [TS[i], v] as [number, number]), color: 'var(--ink-2)', dashed: true },
-            { name: 'curva entrenada (control $C$)', points: D.cur.map((v, i) => [TS[i], v] as [number, number]), color: 'var(--viz-3)' },
-            { name: 'tu curva (control $P$)', points: userL.map((v, i) => [TS[i], Math.min(yMax, v)] as [number, number]), color: 'var(--viz-1)' },
+            { name: en ? 'straight segment' : 'segmento recto', points: D.lin.map((v, i) => [TS[i], v] as [number, number]), color: 'var(--ink-2)', dashed: true },
+            { name: en ? 'trained curve (control $C$)' : 'curva entrenada (control $C$)', points: D.cur.map((v, i) => [TS[i], v] as [number, number]), color: 'var(--viz-3)' },
+            { name: en ? 'your curve (control $P$)' : 'tu curva (control $P$)', points: userL.map((v, i) => [TS[i], Math.min(yMax, v)] as [number, number]), color: 'var(--viz-1)' },
           ]}
           x={{ label: 't', domain: [0, 1] }}
-          y={{ label: 'pérdida', domain: [0, yMax], format: (v) => (v === 0 ? '0' : String(Number(v.toPrecision(2)))) }}
+          y={{ label: en ? 'loss' : 'pérdida', domain: [0, yMax], format: (v) => (v === 0 ? '0' : String(Number(v.toPrecision(2)))) }}
           height={200}
           endDots={false}
         />

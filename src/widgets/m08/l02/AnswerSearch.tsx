@@ -21,7 +21,8 @@ const ROW_H = 17;
 
 type Strategy = 'binary' | 'exp';
 
-export default function AnswerSearch() {
+export default function AnswerSearch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState(23);
   const [strategy, setStrategy] = useState<Strategy>('exp');
   const [hole, setHole] = useState(false);
@@ -84,32 +85,32 @@ export default function AnswerSearch() {
   return (
     <Widget
       layout="bottom"
-      ariaLabel="Búsqueda binaria y exponencial sobre un predicado"
-      hint="Arrastra sobre la tira para mover la transición, o usa el deslizador. Cambia de estrategia y activa el hueco para romper la monotonía."
+      ariaLabel={en ? "Binary and exponential search on a predicate" : "Búsqueda binaria y exponencial sobre un predicado"}
+      hint={en ? "Drag along the strip to move the transition, or use the slider. Change strategy and enable the gap to break monotonicity." : "Arrastra sobre la tira para mover la transición, o usa el deslizador. Cambia de estrategia y activa el hueco para romper la monotonía."}
       onReset={reset}
       controls={
         <>
-          <Slider label="Primer índice donde $P$ es cierto" value={p} min={1} max={N - 1} step={1} onChange={setP} format={(q) => String(q)} />
+          <Slider label={en ? "First index where $P$ is true" : "Primer índice donde $P$ es cierto"} value={p} min={1} max={N - 1} step={1} onChange={setP} format={(q) => String(q)} />
           <Segmented
-            label="Estrategia"
+            label={en ? "Strategy" : "Estrategia"}
             value={strategy}
             onChange={(q) => setStrategy(q as Strategy)}
             options={[
-              { value: 'binary', label: 'Binaria en [0, N)' },
-              { value: 'exp', label: 'Exponencial (galope)' },
+              { value: 'binary', label: en ? 'Binary on [0, N)' : 'Binaria en [0, N)' },
+              { value: 'exp', label: en ? 'Exponential (galloping)' : 'Exponencial (galope)' },
             ]}
           />
-          <Toggle label={`Predicado no monótono (hueco en [${VALLEY[0]}, ${VALLEY[1]}))`} checked={hole} onChange={setHole} color="var(--viz-8)" />
+          <Toggle label={en ? `Non-monotone predicate (gap in [${VALLEY[0]}, ${VALLEY[1]}))` : `Predicado no monótono (hueco en [${VALLEY[0]}, ${VALLEY[1]}))`} checked={hole} onChange={setHole} color="var(--viz-8)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Evaluaciones" value={`${shown} de ${k}`} emphasis />
-          <Readout label="Devuelve" value={finished ? String(run.result) : '…'} color={finished ? (correct ? 'var(--viz-3)' : C_BAD) : undefined} />
-          <Readout label="Primer cierto" value={String(first)} />
-          <Readout label="Cota binaria $\lfloor \log_2 N \rfloor + 1$" value={String(Math.floor(log2(N)) + 1)} />
-          <Readout label="Con $N = 2^{30}$: binaria" value={`${30} evaluaciones`} />
-          <Readout label="Con $N = 2^{30}$: galope" value={`${gallopBound(first)} (2⌊log₂ ${Math.max(first, 1)}⌋ + 3)`} />
+          <Readout label={en ? "Evaluations" : "Evaluaciones"} value={`${shown} ${en ? 'of' : 'de'} ${k}`} emphasis />
+          <Readout label={en ? "Returns" : "Devuelve"} value={finished ? String(run.result) : '…'} color={finished ? (correct ? 'var(--viz-3)' : C_BAD) : undefined} />
+          <Readout label={en ? "First true" : "Primer cierto"} value={String(first)} />
+          <Readout label={en ? "Binary bound $\\lfloor \\log_2 N \\rfloor + 1$" : "Cota binaria $\\lfloor \\log_2 N \\rfloor + 1$"} value={String(Math.floor(log2(N)) + 1)} />
+          <Readout label={en ? "With $N = 2^{30}$: binary" : "Con $N = 2^{30}$: binaria"} value={`${30} ${en ? 'evaluations' : 'evaluaciones'}`} />
+          <Readout label={en ? "With $N = 2^{30}$: galloping" : "Con $N = 2^{30}$: galope"} value={`${gallopBound(first)} (2⌊log₂ ${Math.max(first, 1)}⌋ + 3)`} />
         </>
       }
     >
@@ -129,10 +130,10 @@ export default function AnswerSearch() {
           onPointerUp={() => setDrag(false)}
           onPointerCancel={() => setDrag(false)}
           role="img"
-          aria-label={`Predicado sobre ${N} candidatos con el primer cierto en ${first}`}
+          aria-label={en ? `Predicate over ${N} candidates with first true at ${first}` : `Predicado sobre ${N} candidatos con el primer cierto en ${first}`}
         >
           <text x={pad} y={12} fontSize={10.5} fill="var(--ink-3)">
-            candidatos 0 a {N - 1}: azul = falso, naranja = cierto
+            {en ? 'candidates 0 to' : 'candidatos 0 a'} {N - 1}: {en ? 'blue = false, orange = true' : 'azul = falso, naranja = cierto'}
           </text>
           {Array.from({ length: N }, (_, i) => (
             <rect key={i} x={xOf(i)} y={top} width={r2(cw + 0.3)} height={stripH} fill={P(i) ? C_T : C_F} opacity={P(i) ? 0.85 : 0.5} />
@@ -158,7 +159,7 @@ export default function AnswerSearch() {
                   <circle cx={xc(pr.at)} cy={y} r={5.3} fill={pr.value ? C_T : C_F} stroke="var(--surface)" strokeWidth={1.2} />
                 )}
                 <text x={right ? xc(pr.at) - 9 : xc(pr.at) + 9} y={y + 3.4} textAnchor={right ? 'end' : 'start'} fontSize={10} fontFamily="var(--font-mono)" fill="var(--ink-2)">
-                  {r + 1}: P({pr.at}) = {pr.value ? 'V' : 'F'}
+                  {r + 1}: P({pr.at}) = {pr.value ? (en ? 'T' : 'V') : 'F'}
                 </text>
               </g>
             );
@@ -167,7 +168,7 @@ export default function AnswerSearch() {
             <g>
               <line x1={xc(run.result)} x2={xc(run.result)} y1={rowsTop - 2} y2={rowsTop + Math.max(1, k) * ROW_H + 2} stroke={correct ? 'var(--viz-3)' : C_BAD} strokeWidth={1.6} opacity={0.6} />
               <text x={xc(run.result)} y={rowsTop + Math.max(1, k) * ROW_H + 14} textAnchor={xc(run.result) > w * 0.85 ? 'end' : 'middle'} fontSize={10.5} fontWeight={700} fill={correct ? 'var(--success-ink)' : 'var(--danger-ink)'}>
-                devuelve {run.result}
+                {en ? 'returns' : 'devuelve'} {run.result}
               </text>
             </g>
           )}
@@ -178,19 +179,19 @@ export default function AnswerSearch() {
             <RichText
               text={
                 finished && !correct
-                  ? `Con un predicado no monótono, la búsqueda devuelve **una** transición: ${run.result}, no la primera (${first}). Ninguna garantía sobre cuál. Prueba la otra estrategia o mueve la transición.`
+                  ? (en ? `With a non-monotone predicate, the search returns **a** transition: ${run.result}, not the first (${first}). There is no guarantee which one. Try the other strategy or move the transition.` : `Con un predicado no monótono, la búsqueda devuelve **una** transición: ${run.result}, no la primera (${first}). Ninguna garantía sobre cuál. Prueba la otra estrategia o mueve la transición.`)
                   : strategy === 'binary'
-                    ? `Cada evaluación parte el intervalo (la banda) por la mitad: ${k} evaluaciones aquí, y con ${N} candidatos siempre 7 u 8, sea cual sea la respuesta. Necesita conocer el tope $N$.`
-                    : `El galope duplica el paso (cuadrados) hasta que $P$ es cierta y después bisecta en el último tramo (círculos): ${k} evaluaciones para una respuesta en ${first}, sin conocer $N$.`
+                    ? (en ? `Each evaluation halves the interval (the band): ${k} evaluations here, and with ${N} candidates always 7 or 8 regardless of the answer. It requires knowing the limit $N$.` : `Cada evaluación parte el intervalo (la banda) por la mitad: ${k} evaluaciones aquí, y con ${N} candidatos siempre 7 u 8, sea cual sea la respuesta. Necesita conocer el tope $N$.`)
+                    : (en ? `Galloping doubles the step (squares) until $P$ is true, then bisects the last interval (circles): ${k} evaluations for an answer at ${first}, without knowing $N$.` : `El galope duplica el paso (cuadrados) hasta que $P$ es cierta y después bisecta en el último tramo (círculos): ${k} evaluaciones para una respuesta en ${first}, sin conocer $N$.`)
               }
             />
           </Callout>
         </div>
         <Legend
           items={[
-            { label: '$P$ falsa', color: C_F, kind: 'dot' },
-            { label: '$P$ cierta', color: C_T, kind: 'dot' },
-            { label: 'intervalo que aún contiene la transición', color: 'var(--accent-softer)', kind: 'area' },
+            { label: en ? '$P$ false' : '$P$ falsa', color: C_F, kind: 'dot' },
+            { label: en ? '$P$ true' : '$P$ cierta', color: C_T, kind: 'dot' },
+            { label: en ? 'interval still containing the transition' : 'intervalo que aún contiene la transición', color: 'var(--accent-softer)', kind: 'area' },
           ]}
         />
       </div>

@@ -25,6 +25,8 @@ import {
   type Mat2,
 } from '@/widgets/kit';
 import { RightAngleMark, MathCircle, texMat } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Proyección oblicua frente a ortogonal.
@@ -40,7 +42,9 @@ const THETA0 = (20 * Math.PI) / 180;
 const PHI0 = -35;
 const B0: Vec2 = [0.25, 2.0];
 
-export default function ProyeccionOblicua() {
+export default function ProyeccionOblicua({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [theta, setTheta] = useState(THETA0);
   const [phiDeg, setPhiDeg] = useState(PHI0);
   const [b, setB] = useState<Vec2>(B0);
@@ -116,17 +120,18 @@ export default function ProyeccionOblicua() {
 
   return (
     <Widget
-      hint="Mueve la inclinación $\varphi$ de la luz hasta $0$. Arrastra $\vb{b}$ y el asa gris de la recta."
+      locale={locale}
+      hint={english ? 'Move the light angle $\\varphi$ to $0$. Drag $\\vb{b}$ and the gray handle on the line.' : 'Mueve la inclinación $\\varphi$ de la luz hasta $0$. Arrastra $\\vb{b}$ y el asa gris de la recta.'}
       onReset={reset}
       controls={
         <>
-          <Slider label="Inclinación de la luz $\varphi$" value={phiDeg} min={-75} max={75} step={1} onChange={setPhiDeg} format={(v) => `${fmt(v, 0)}°`} color="var(--viz-7)" />
+          <Slider label={english ? 'Light angle $\\varphi$' : 'Inclinación de la luz $\\varphi$'} value={phiDeg} min={-75} max={75} step={1} onChange={setPhiDeg} format={(v) => `${fmt(v, 0)}°`} color="var(--viz-7)" />
           <Button variant="primary" onClick={() => setPhiDeg(0)} disabled={isOrtho}>
-            Luz perpendicular (φ = 0)
+            {english ? 'Perpendicular light (φ = 0)' : 'Luz perpendicular (φ = 0)'}
           </Button>
-          <Toggle label="Rayos de luz" checked={rays} onChange={setRays} />
-          <Toggle label="Círculo centrado en $\vb{b}$" checked={circle} onChange={setCircle} />
-          <Toggle label="Proyección ortogonal $\vb{p}$" checked={ortho} onChange={setOrtho} />
+          <Toggle label={english ? 'Light rays' : 'Rayos de luz'} checked={rays} onChange={setRays} />
+          <Toggle label={english ? 'Circle centered at $\\vb{b}$' : 'Círculo centrado en $\\vb{b}$'} checked={circle} onChange={setCircle} />
+          <Toggle label={english ? 'Orthogonal projection $\\vb{p}$' : 'Proyección ortogonal $\\vb{p}$'} checked={ortho} onChange={setOrtho} />
         </>
       }
       readouts={
@@ -134,17 +139,17 @@ export default function ProyeccionOblicua() {
           <LiveTex tex={`\\mat{P} = ${texMat(P, 2)}`} />
           <Readout label="$\norm{\mat{P}^2 - \mat{P}}_F$" value={fmt(idem, 3)} />
           <Readout label="$\norm{\mat{P} - \mat{P}\T}_F$" value={fmt(asym, 3)} emphasis />
-          <Readout label="Distancia a la sombra $\norm{\vb{b} - \mat{P}\vb{b}}$" value={fmt(eObl, 3)} color={ROLE.v} />
-          <Readout label="Distancia mínima $\norm{\vb{b} - \vb{p}}$" value={fmt(eMin, 3)} color="var(--ink-2)" />
+          <Readout label={english ? 'Distance to shadow $\\norm{\\vb{b} - \\mat{P}\\vb{b}}$' : 'Distancia a la sombra $\\norm{\\vb{b} - \\mat{P}\\vb{b}}$'} value={fmt(eObl, 3)} color={ROLE.v} />
+          <Readout label={english ? 'Minimum distance $\\norm{\\vb{b} - \\vb{p}}$' : 'Distancia mínima $\\norm{\\vb{b} - \\vb{p}}$'} value={fmt(eMin, 3)} color="var(--ink-2)" />
           <Readout label="$\norm{\mat{P}}_2 = 1/\cos\varphi$" value={fmt(opNorm, 3)} />
           {isOrtho ? (
             <Callout tone="good">
-              <RichText text="$\mat{P} = \mat{P}\T$: la luz cae perpendicular, la sombra es la proyección ortogonal y el círculo es tangente a la recta." />
+              <RichText text={english ? '$\\mat{P} = \\mat{P}\\T$: light falls perpendicularly, the shadow is the orthogonal projection, and the circle is tangent to the line.' : '$\\mat{P} = \\mat{P}\\T$: la luz cae perpendicular, la sombra es la proyección ortogonal y el círculo es tangente a la recta.'} />
             </Callout>
           ) : (
             <Callout tone="warn">
               <RichText
-                text={`$\\mat{P}^2 = \\mat{P}$, pero $\\mat{P} \\neq \\mat{P}\\T$: proyección oblicua. Los puntos de la recta dentro del círculo están más cerca de $\\vb{b}$ que su sombra.${longer ? ' Además $\\norm{\\mat{P}\\vb{b}} > \\norm{\\vb{b}}$: la sombra es más larga que el vector.' : ''}`}
+                text={english ? `$\\mat{P}^2 = \\mat{P}$, but $\\mat{P} \\neq \\mat{P}\\T$: oblique projection. Points on the line inside the circle are closer to $\\vb{b}$ than its shadow.${longer ? ' Also $\\norm{\\mat{P}\\vb{b}} > \\norm{\\vb{b}}$: the shadow is longer than the vector.' : ''}` : `$\\mat{P}^2 = \\mat{P}$, pero $\\mat{P} \\neq \\mat{P}\\T$: proyección oblicua. Los puntos de la recta dentro del círculo están más cerca de $\\vb{b}$ que su sombra.${longer ? ' Además $\\norm{\\mat{P}\\vb{b}} > \\norm{\\vb{b}}$: la sombra es más larga que el vector.' : ''}`}
               />
             </Callout>
           )}
@@ -155,15 +160,15 @@ export default function ProyeccionOblicua() {
         <Legend
           items={[
             { label: '$\\vb{b}$', color: ROLE.u, kind: 'arrow' },
-            { label: 'sombra $\\mat{P}\\vb{b}$', color: ROLE.w, kind: 'arrow' },
+            { label: english ? 'shadow $\\mat{P}\\vb{b}$' : 'sombra $\\mat{P}\\vb{b}$', color: ROLE.w, kind: 'arrow' },
             { label: '$\\vb{b} - \\mat{P}\\vb{b}$', color: ROLE.v, kind: 'line' },
-            { label: 'recta $\\col(\\mat{P})$', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'dirección de la luz $\\nullsp(\\mat{P})$', color: 'var(--viz-7)', kind: 'dash' },
-            { label: 'proyección ortogonal $\\vb{p}$', color: 'var(--ink-2)', kind: 'dot' },
+            { label: english ? 'line $\\col(\\mat{P})$' : 'recta $\\col(\\mat{P})$', color: 'var(--ink-2)', kind: 'line' },
+            { label: english ? 'light direction $\\nullsp(\\mat{P})$' : 'dirección de la luz $\\nullsp(\\mat{P})$', color: 'var(--viz-7)', kind: 'dash' },
+            { label: english ? 'orthogonal projection $\\vb{p}$' : 'proyección ortogonal $\\vb{p}$', color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>
-      <Plot x={[-2.6, 4.4]} y={[-1.5, 4.4]} grid="major" ariaLabel="Proyección de b sobre una recta a lo largo de una dirección inclinada">
+      <Plot x={[-2.6, 4.4]} y={[-1.5, 4.4]} grid="major" ariaLabel={english ? 'Projection of b onto a line along an oblique direction' : 'Proyección de b sobre una recta a lo largo de una dirección inclinada'}>
         {rays && rayLines.map((pt, i) => <InfiniteLine key={i} point={pt} direction={d} color="var(--viz-7)" width={1} opacity={0.16} />)}
         <InfiniteLine point={[0, 0]} direction={d} color="var(--viz-7)" width={1.5} dashed opacity={0.9} />
         <InfiniteLine point={[0, 0]} direction={s} color="var(--ink-2)" width={2} />
@@ -194,7 +199,7 @@ export default function ProyeccionOblicua() {
           }}
           color="var(--ink-2)"
           r={6}
-          name="dirección de la recta"
+          name={english ? 'line direction' : 'dirección de la recta'}
         />
       </Plot>
     </Widget>

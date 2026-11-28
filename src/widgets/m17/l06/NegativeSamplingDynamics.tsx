@@ -55,7 +55,9 @@ export function simulate(steps: number, k: number, rate: number, power: number) 
   return { points, last };
 }
 
-export default function NegativeSamplingDynamics() {
+export default function NegativeSamplingDynamics({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [steps, setSteps] = useState(20), [k, setK] = useState(2), [rate, setRate] = useState(.15);
   const [power, setPower] = useState<Power>('0.75');
   const simulation = useMemo(() => simulate(steps, k, rate, Number(power)), [steps, k, rate, power]);
@@ -65,18 +67,17 @@ export default function NegativeSamplingDynamics() {
   const colors = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-4)', 'var(--viz-5)'];
   const reset = () => { setSteps(20); setK(2); setRate(.15); setPower('0.75'); };
   const last = simulation.last;
-  return <Widget layout="bottom" ariaLabel="Trayectoria de entrenamiento SGNS en dos dimensiones" onReset={reset}
-    hint="Cambia el número de pasos, los negativos, el exponente o la tasa y compara las trayectorias.
-    El ejemplo usa una semilla fija y se recalcula desde la misma inicialización."
+  return <Widget locale={locale} layout="bottom" ariaLabel={tr("Trayectoria de entrenamiento SGNS en dos dimensiones", "Two-dimensional SGNS training trajectory")} onReset={reset}
+    hint={tr("Cambia el número de pasos, los negativos, el exponente o la tasa y compara las trayectorias.\n    El ejemplo usa una semilla fija y se recalcula desde la misma inicialización.", "Change the number of steps, negatives, exponent or rate and compare trajectories. The example uses a fixed seed and recomputes from the same initialization.")}
     controls={<>
-      <Slider label="Pasos de entrenamiento" min={0} max={60} step={1} value={steps} onChange={setSteps} />
-      <Slider label="Negativos por par" min={1} max={5} step={1} value={k} onChange={setK} />
-      <Slider label="Tasa de aprendizaje" min={0} max={0.4} step={0.01} value={rate} onChange={setRate} format={v => num(v, 2)} />
-      <Segmented<Power> label="Exponente del ruido" value={power} onChange={setPower} options={[{value:'0',label:'0'},{value:'0.75',label:'0,75'},{value:'1',label:'1'}]} />
+      <Slider label={tr("Pasos de entrenamiento", "Training steps")} min={0} max={60} step={1} value={steps} onChange={setSteps} />
+      <Slider label={tr("Negativos por par", "Negatives per pair")} min={1} max={5} step={1} value={k} onChange={setK} />
+      <Slider label={tr("Tasa de aprendizaje", "Learning rate")} min={0} max={0.4} step={0.01} value={rate} onChange={setRate} format={v => num(v, 2)} />
+      <Segmented<Power> label={tr("Exponente del ruido", "Noise exponent")} value={power} onChange={setPower} options={[{value:'0',label:'0'},{value:'0.75',label:'0,75'},{value:'1',label:'1'}]} />
     </>}
-    readouts={<><Readout label="Pasos" value={String(steps)} /><Readout label="Pérdida del último par, antes del paso" value={last ? num(last.loss, 3) : 'Sin pasos'} /></>}>
-    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Hay dos vectores de entrada y tres de salida. Los cuatro pares positivos posibles son (gato, pelaje), (perro, pelaje), (gato, maúlla) y (perro, ladra), elegidos uniformemente. Es un modelo explícito de juguete, no un corpus ni una medición de Word2Vec.</p>
-    <svg viewBox="0 0 420 380" role="img" aria-label={`Trayectorias de cinco vectores después de ${steps} pasos; las coordenadas exactas aparecen en la tabla`} style={{display:'block',width:'100%',maxWidth:560,height:'auto'}}>
+    readouts={<><Readout label={tr("Pasos", "Steps")} value={String(steps)} /><Readout label={tr("Pérdida del último par, antes del paso", "Last pair loss before the step")} value={last ? num(last.loss, 3) : tr("Sin pasos", "No steps")} /></>}>
+    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{tr("Hay dos vectores de entrada y tres de salida. Los cuatro pares positivos posibles son (gato, pelaje), (perro, pelaje), (gato, maúlla) y (perro, ladra), elegidos uniformemente. Es un modelo explícito de juguete, no un corpus ni una medición de Word2Vec.", "There are two input and three output vectors. The four possible positive pairs are (gato, pelaje), (perro, pelaje), (gato, maúlla) and (perro, ladra), chosen uniformly. This is an explicit toy model, not a corpus or measurement of Word2Vec.")}</p>
+    <svg viewBox="0 0 420 380" role="img" aria-label={(locale === 'en' ? `Trajectories of five vectors after ${steps} steps; exact coordinates are in the table` : `Trayectorias de cinco vectores después de ${steps} pasos; las coordenadas exactas aparecen en la tabla`)} style={{display:'block',width:'100%',maxWidth:560,height:'auto'}}>
       <line x1="45" x2="375" y1="190" y2="190" stroke="var(--line)" />
       <line x1="210" x2="210" y1="25" y2="355" stroke="var(--line)" />
       {simulation.points.map((p, i) => <g key={p.name}>
@@ -86,11 +87,11 @@ export default function NegativeSamplingDynamics() {
       <text x="370" y="206" textAnchor="end" fill="var(--ink-2)" fontSize="11">x</text><text x="218" y="33" fill="var(--ink-2)" fontSize="11">y</text>
     </svg>
     <div style={{overflowX:'auto'}}><table style={{width:'100%',minWidth:300,borderCollapse:'collapse',fontSize:'var(--text-sm)',fontVariantNumeric:'tabular-nums'}}>
-      <caption style={{textAlign:'left',fontWeight:600}}>Coordenadas actuales: círculos llenos, centros; vacíos, contextos</caption>
-      <thead><tr><th scope="col" style={{textAlign:'left'}}>Vector</th><th scope="col">Tabla</th><th scope="col">x</th><th scope="col">y</th></tr></thead>
-      <tbody>{simulation.points.map((p, i) => <tr key={p.name} style={{borderTop:'1px solid var(--line)'}}><th scope="row" style={{textAlign:'left',padding:'5px 0'}}><span aria-hidden="true" style={{display:'inline-block',width:10,height:10,borderRadius:'50%',background:colors[i],marginRight:6}} />{p.name}</th><td style={{textAlign:'center'}}>{p.kind}</td><td style={{textAlign:'center'}}>{num(p.value[0],3)}</td><td style={{textAlign:'center'}}>{num(p.value[1],3)}</td></tr>)}</tbody>
+      <caption style={{textAlign:'left',fontWeight:600}}>{tr("Coordenadas actuales: círculos llenos, centros; vacíos, contextos", "Current coordinates: filled circles are centers; empty circles are contexts")}</caption>
+      <thead><tr><th scope="col" style={{textAlign:'left'}}>Vector</th><th scope="col">{tr("Tabla", "Table")}</th><th scope="col">x</th><th scope="col">y</th></tr></thead>
+      <tbody>{simulation.points.map((p, i) => <tr key={p.name} style={{borderTop:'1px solid var(--line)'}}><th scope="row" style={{textAlign:'left',padding:'5px 0'}}><span aria-hidden="true" style={{display:'inline-block',width:10,height:10,borderRadius:'50%',background:colors[i],marginRight:6}} />{p.name}</th><td style={{textAlign:'center'}}>{tr(p.kind, p.kind === 'centro' ? 'center' : 'context')}</td><td style={{textAlign:'center'}}>{num(p.value[0],3)}</td><td style={{textAlign:'center'}}>{num(p.value[1],3)}</td></tr>)}</tbody>
     </table></div>
-    <p aria-live="polite" style={{fontSize:'var(--text-sm)'}}>{last ? `Último ejemplo: (${names[last.center]}, ${names[last.positive]}); negativos: ${last.negatives.map(i => names[i]).join(', ')}.` : 'En el paso cero se ven los vectores iniciales.'}</p>
-    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Los recuentos para el ruido son pelaje: 4, maúlla: 1 y ladra: 1. Para cada positivo se renormaliza q ∝ frecuencia elevada al exponente, excluyendo ese positivo; los negativos pueden repetirse. La pérdida suma un término positivo y k negativos; las contribuciones repetidas se acumulan y todas las filas se actualizan simultáneamente. La semilla es 17061. La escala del gráfico se ajusta a todas las posiciones de la trayectoria. Cambiar k también cambia la secuencia de sorteos posteriores. El producto escalar impulsa la pérdida, por lo que la distancia entre puntos o la aparición de grupos no tienen una dirección garantizada.</p>
+    <p aria-live="polite" style={{fontSize:'var(--text-sm)'}}>{last ? (locale === 'en' ? `Last example: (${names[last.center]}, ${names[last.positive]}); negatives: ${last.negatives.map(i => names[i]).join(', ')}.` : `Último ejemplo: (${names[last.center]}, ${names[last.positive]}); negativos: ${last.negatives.map(i => names[i]).join(', ')}.`) : tr("En el paso cero se ven los vectores iniciales.", "At step zero the initial vectors are shown.")}</p>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{tr("Los recuentos para el ruido son pelaje: 4, maúlla: 1 y ladra: 1. Para cada positivo se renormaliza q ∝ frecuencia elevada al exponente, excluyendo ese positivo; los negativos pueden repetirse. La pérdida suma un término positivo y k negativos; las contribuciones repetidas se acumulan y todas las filas se actualizan simultáneamente. La semilla es 17061. La escala del gráfico se ajusta a todas las posiciones de la trayectoria. Cambiar k también cambia la secuencia de sorteos posteriores. El producto escalar impulsa la pérdida, por lo que la distancia entre puntos o la aparición de grupos no tienen una dirección garantizada.", "Noise counts are pelaje: 4, maúlla: 1 and ladra: 1. For each positive q ∝ frequency raised to the exponent is renormalized, excluding that positive; negatives may repeat. Loss sums one positive and k negative terms; repeated contributions accumulate and all rows update simultaneously. The seed is 17061. The chart scale fits every position along the trajectory. Changing k also changes the sequence of subsequent draws. The dot product drives loss, so distances between points or the appearance of clusters have no guaranteed direction.")}</p>
   </Widget>;
 }

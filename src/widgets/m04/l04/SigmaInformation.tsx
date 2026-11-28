@@ -1,3 +1,19 @@
+import type { Locale } from '@/lib/i18n';
+const LABEL_EN: Record<string, string> = {
+  "X = 0 (constante)": "X = 0 (constant)",
+  "X = primer lanzamiento": "X = first toss",
+  "X = caras en los 2 primeros": "X = heads in the first 2 tosses",
+  "X = número de caras": "X = number of heads",
+  "X = paridad de las caras": "X = parity of heads",
+  "X = la tirada completa": "X = all three tosses",
+  "Y = 1[al menos 2 caras]": "Y = 1[at least 2 heads]",
+  "Y = primer lanzamiento": "Y = first toss",
+  "Y = último lanzamiento": "Y = last toss",
+  "Y = número de caras": "Y = number of heads",
+  "Y = paridad de las caras": "Y = parity of heads",
+  "Y = 1[los tres iguales]": "Y = 1[all three equal]"
+};
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Readout, Callout, RichText } from '@/widgets/kit';
 import { fx, useNarrow } from './lib';
@@ -33,7 +49,8 @@ const YS: Record<string, { label: string; f: (w: string) => string }> = {
 const listar = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
 const COLORS = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-5)', 'var(--viz-7)', 'var(--viz-8)', 'var(--viz-4)', 'var(--viz-6)'];
 
-export default function SigmaInformation() {
+export default function SigmaInformation({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [xk, setXk] = useState('heads');
   const [yk, setYk] = useState('atleast2');
   const narrow = useNarrow();
@@ -54,31 +71,31 @@ export default function SigmaInformation() {
   const k = info.atoms.length;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setXk('heads');
         setYk('atleast2');
       }}
-      hint="Cambia $X$ para ver cómo se parte $\Omega$ en átomos, y cambia $Y$ para comprobar si se puede calcular a partir de $X$."
+      hint={en ? "Change $X$ to see how $\\Omega$ is partitioned into atoms, and change $Y$ to check whether it can be calculated from $X$." : "Cambia $X$ para ver cómo se parte $\\Omega$ en átomos, y cambia $Y$ para comprobar si se puede calcular a partir de $X$."}
       controls={
         <>
-          <Select label="Lo que conoces: $X$" value={xk} options={Object.keys(XS).map((key) => ({ value: key, label: XS[key].label }))} onChange={setXk} />
-          <Select label="Lo que quieres calcular: $Y$" value={yk} options={Object.keys(YS).map((key) => ({ value: key, label: YS[key].label }))} onChange={setYk} />
+          <Select label={en ? "What you know: $X$" : "Lo que conoces: $X$"} value={xk} options={Object.keys(XS).map((key) => ({ value: key, label: en ? (LABEL_EN[XS[key].label] ?? XS[key].label) : XS[key].label }))} onChange={setXk} />
+          <Select label={en ? "What you want to calculate: $Y$" : "Lo que quieres calcular: $Y$"} value={yk} options={Object.keys(YS).map((key) => ({ value: key, label: en ? (LABEL_EN[YS[key].label] ?? YS[key].label) : YS[key].label }))} onChange={setYk} />
         </>
       }
       readouts={
         <>
-          <Readout label="Átomos de $\sigma(X)$" value={String(k)} />
-          <Readout label="Sucesos de $\sigma(X)$" value={`2${'⁰¹²³⁴⁵⁶⁷⁸⁹'[k]} = ${2 ** k}`} />
-          <Readout label="Entropía de $X$"value={`${fx(info.entropy, 2)} de 3 bits`} />
-          <Readout label="$\sigma(Y) \subseteq \sigma(X)$" value={info.ok ? 'sí' : 'no'} emphasis />
+          <Readout label={en ? "Atoms of $\\sigma(X)$" : "Átomos de $\\sigma(X)$"} value={String(k)} />
+          <Readout label={en ? "Events of $\\sigma(X)$" : "Sucesos de $\\sigma(X)$"} value={`2${'⁰¹²³⁴⁵⁶⁷⁸⁹'[k]} = ${2 ** k}`} />
+          <Readout label={en ? "Entropy of $X$" : "Entropía de $X$"}value={`${fx(info.entropy, 2)} ${en ? "of" : "de"} 3 bits`} />
+          <Readout label="$\sigma(Y) \subseteq \sigma(X)$" value={info.ok ? (en ? "yes" : 'sí') : 'no'} emphasis />
           <Callout tone={info.ok ? 'good' : 'warn'}>
             <RichText
               text={
                 info.ok
-                  ? '$Y$ es constante en cada átomo: es $\\sigma(X)$-medible y vale $Y = g(X)$ con la tabla $g$ que muestran las cajas.'
-                  : `Dos tiradas con el mismo $X = ${info.bad!.x}$ dan $Y$ distinto (${listar(info.bad!.ws.filter((w, i, a) => a.findIndex((v) => YS[yk].f(v) === YS[yk].f(w)) === i))}): $X$ no basta para decidir $Y$.`
+                  ? (en ? "$Y$ is constant on each atom: it is $\\sigma(X)$-measurable and equals $Y = g(X)$, with $g$ given by the boxes." : '$Y$ es constante en cada átomo: es $\\sigma(X)$-medible y vale $Y = g(X)$ con la tabla $g$ que muestran las cajas.')
+                  : en ? `Two outcomes with the same $X = ${info.bad!.x}$ give different $Y$ values (${listar(info.bad!.ws.filter((w, i, a) => a.findIndex((v) => YS[yk].f(v) === YS[yk].f(w)) === i)).replace(" y ", " and ")}): $X$ is not enough to determine $Y$.` : `Dos tiradas con el mismo $X = ${info.bad!.x}$ dan $Y$ distinto (${listar(info.bad!.ws.filter((w, i, a) => a.findIndex((v) => YS[yk].f(v) === YS[yk].f(w)) === i))}): $X$ no basta para decidir $Y$.`
               }
             />
           </Callout>
@@ -87,7 +104,7 @@ export default function SigmaInformation() {
     >
       <div style={{ minWidth: 0, padding: '0.35rem 0.2rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.5rem 0.1rem' }}>
-          <RichText text="$\Omega = \{000, \dots, 111\}$ (1 = cara), con $\Pr$ uniforme. Cada caja es un átomo $\{X = x\}$; bajo cada tirada, el valor de $Y$" />
+          <RichText text={en ? "$\\Omega = \\{000, \\dots, 111\\}$ (1 = heads), with uniform $\\Pr$. Each box is an atom $\\{X = x\\}$; the value of $Y$ appears below each outcome" : "$\\Omega = \\{000, \\dots, 111\\}$ (1 = cara), con $\\Pr$ uniforme. Cada caja es un átomo $\\{X = x\\}$; bajo cada tirada, el valor de $Y$"} />
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
           {info.atoms.map((a, i) => {
@@ -109,7 +126,7 @@ export default function SigmaInformation() {
               >
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>
                   X = {a.x}
-                  {a.ws.length > 1 ? `  (${a.ws.length} tiradas)` : ''}
+                  {a.ws.length > 1 ? `  (${a.ws.length} ${en ? "outcomes" : "tiradas"})` : ''}
                 </div>
                 <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
                   {a.ws.map((w) => (
@@ -120,7 +137,7 @@ export default function SigmaInformation() {
                   ))}
                 </div>
                 <div style={{ fontSize: '0.72rem', marginTop: '0.3rem', color: bad ? 'var(--danger-ink)' : 'var(--ink-2)', fontWeight: 600 }}>
-                  {bad ? `Y toma ${a.ys.join(' y ')}` : `g(${a.x}) = ${a.ys[0]}`}
+                  {bad ? en ? `Y takes ${a.ys.join(' and ')}` : `Y toma ${a.ys.join(' y ')}` : `g(${a.x}) = ${a.ys[0]}`}
                 </div>
               </div>
             );

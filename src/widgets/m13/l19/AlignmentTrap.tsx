@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Polygon, Segment, Segmented, Slider, Readout, Callout, RichText, Legend, LineChart, num, pct, useNarrow, type Vec2 } from '@/widgets/kit';
 import { normCdf, normPdf, invert } from './lib';
@@ -28,7 +29,8 @@ const js2 = (p: number, q: number) => {
 const alignedT = (c: number, q: number) => invert((x) => cdf(x, q), cdf(c, P));
 const QS = Array.from({ length: 49 }, (_, i) => 0.02 + i * 0.02);
 
-export default function AlignmentTrap() {
+export default function AlignmentTrap({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [q, setQ] = useState(0.15);
   const [c, setC] = useState(0);
@@ -83,41 +85,41 @@ export default function AlignmentTrap() {
   );
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setQ(0.15);
         setC(0);
         setRep('aligned');
       }}
-      hint="Compara las dos representaciones. Con la alineada, mueve el umbral: lo que ganas en origen lo pierdes en destino."
+      hint={en ? "Compare the representations. With alignment on, move the threshold and compare source and target errors." : "Compara las dos representaciones. Con la alineada, mueve el umbral: lo que ganas en origen lo pierdes en destino."}
       controls={
         <>
           <Segmented
-            label="Representación en destino"
+            label={en ? "Target representation" : "Representación en destino"}
             value={rep}
             options={[
               { value: 'raw', label: '$z = x$' },
-              { value: 'aligned', label: 'Alineada' },
+              { value: 'aligned', label: (en ? "Aligned" : 'Alineada') },
             ]}
             onChange={(v) => setRep(v as 'raw' | 'aligned')}
           />
           <Slider label="$P_T(y = 1) = q$" value={q} min={0.02} max={0.98} step={0.01} onChange={setQ} format={(v) => num(v, 2)} />
-          <Slider label="Umbral del clasificador en $z$" value={c} min={-2} max={2} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Classifier threshold in $z$" : "Umbral del clasificador en $z$"} value={c} min={-2} max={2} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\epsilon_S$ (origen)" value={pct(eS)} />
-          <Readout label="$\epsilon_T$ (destino)" value={pct(eT)} emphasis />
+          <Readout label={en ? "$\\epsilon_S$ (source)" : "$\\epsilon_S$ (origen)"} value={pct(eS)} />
+          <Readout label={en ? "$\\epsilon_T$ (target)" : "$\\epsilon_T$ (destino)"} value={pct(eT)} emphasis />
           <Readout label="$\epsilon_S + \epsilon_T$" value={pct(eS + eT)} />
-          <Readout label="Cota inferior de Zhao et al. (z alineada)" value={pct(lb)} />
-          <Readout label="Error de Bayes en destino" value={pct(eB)} />
+          <Readout label={en ? "Zhao et al.’s lower bound (aligned z)" : "Cota inferior de Zhao et al. (z alineada)"} value={pct(lb)} />
+          <Readout label={en ? "Target Bayes error" : "Error de Bayes en destino"} value={pct(eB)} />
           <Callout tone={rep === 'aligned' && eTal > eTraw + 0.02 ? 'warn' : 'info'}>
             <RichText
               text={
                 rep === 'aligned'
-                  ? `Las marginales de $z$ coinciden, pero en destino hay ${pct(q, 0)} de positivos frente a ${pct(P, 0)} en origen: la alineación empuja negativos al otro lado del umbral. Sin alinear, el destino tendría ${pct(eTraw)} de error.`
-                  : 'Sin alinear, cada clase conserva su posición: el error por clase de la regla no cambia, solo su mezcla.'
+                  ? (en ? `The $z$ marginals match. Positives are ${pct(q, 0)} of the target and ${pct(P, 0)} of the source. Alignment can shift class mass across the threshold. Without alignment, target error would be ${pct(eTraw)}.` : `Las marginales de $z$ coinciden, pero en destino hay ${pct(q, 0)} de positivos frente a ${pct(P, 0)} en origen: la alineación empuja negativos al otro lado del umbral. Sin alinear, el destino tendría ${pct(eTraw)} de error.`)
+                  : (en ? "Without alignment, each class stays in place. Class-conditional error remains the same, while the class mix changes." : 'Sin alinear, cada clase conserva su posición: el error por clase de la regla no cambia, solo su mezcla.')
               }
             />
           </Callout>
@@ -125,13 +127,13 @@ export default function AlignmentTrap() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.25rem' }}>
-        {panel(comps.s0, comps.s1, 'Origen: $p_y\\, p(z \\mid y)$ por clase')}
-        {panel(comps.t0, comps.t1, rep === 'aligned' ? 'Destino, representación alineada' : 'Destino, $z = x$')}
+        {panel(comps.s0, comps.s1, (en ? "Source: $p_y\\, p(z \\mid y)$ by class" : 'Origen: $p_y\\, p(z \\mid y)$ por clase'))}
+        {panel(comps.t0, comps.t1, rep === 'aligned' ? (en ? "Target, aligned representation" : 'Destino, representación alineada') : (en ? "Target, $z = x$" : 'Destino, $z = x$'))}
         <Legend
           items={[
-            { label: 'clase $y = 0$', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'clase $y = 1$', color: 'var(--viz-5)', kind: 'area' },
-            { label: 'umbral $c$', color: 'var(--ink)', kind: 'line' },
+            { label: (en ? "class $y = 0$" : 'clase $y = 0$'), color: 'var(--viz-3)', kind: 'area' },
+            { label: (en ? "class $y = 1$" : 'clase $y = 1$'), color: 'var(--viz-5)', kind: 'area' },
+            { label: (en ? "threshold $c$" : 'umbral $c$'), color: 'var(--ink)', kind: 'line' },
           ]}
         />
         <LineChart
@@ -139,9 +141,9 @@ export default function AlignmentTrap() {
           endDots={false}
           marker={q}
           series={[
-            { name: 'ε_S + ε_T alineada', points: curves.al, color: 'var(--viz-8)' },
-            { name: 'ε_S + ε_T con z = x', points: curves.raw, color: 'var(--viz-1)' },
-            { name: 'cota de Zhao et al. (alineada)', points: curves.lb, color: 'var(--viz-7)', dashed: true },
+            { name: (en ? "ε_S + ε_T, aligned" : 'ε_S + ε_T alineada'), points: curves.al, color: 'var(--viz-8)' },
+            { name: (en ? "ε_S + ε_T with z = x" : 'ε_S + ε_T con z = x'), points: curves.raw, color: 'var(--viz-1)' },
+            { name: (en ? "Zhao et al.’s bound (aligned)" : 'cota de Zhao et al. (alineada)'), points: curves.lb, color: 'var(--viz-7)', dashed: true },
           ]}
           x={{ label: 'q = P_T(y = 1)', domain: [0, 1] }}
           y={{ label: 'ε_S + ε_T', domain: [0, 0.8] }}

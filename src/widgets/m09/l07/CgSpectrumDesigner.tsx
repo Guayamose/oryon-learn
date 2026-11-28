@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, Draggable, Label, Slider, Segmented, Toggle, Readout, Legend, Callout, RichText, LineChart, useNarrow, num, fmtCount, ROLE, type Vec2 } from '@/widgets/kit';
 import { cgDiag, residualPoly, cgBound, cgBoundIters, poissonEigs } from './lib';
@@ -26,7 +27,8 @@ const DEFAULT_OUT = [2, 3, 3.5, 4];
 
 const log10 = (v: number) => Math.log(v) / Math.LN10;
 
-export default function CgSpectrumDesigner() {
+export default function CgSpectrumDesigner({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [mode, setMode] = useState<Mode>('grupos');
   const [k, setK] = useState(3);
@@ -93,7 +95,7 @@ export default function CgSpectrumDesigner() {
   const series = [
     { name: 'CG: ‖e_k‖_A / ‖e_0‖_A', points: run.errA.map((e, i) => [i, Math.max(e, 1e-13)] as [number, number]), color: ROLE.u },
     {
-      name: 'cota 2((√κ−1)/(√κ+1))^k',
+      name: tr("cota 2((√κ−1)/(√κ+1))^k", "bound 2((√κ−1)/(√κ+1))^k"),
       points: Array.from({ length: 61 }, (_, j) => {
         const it = (xMax * j) / 60;
         return [it, Math.max(1e-13, Math.min(2, cgBound(kappa, it)))] as [number, number];
@@ -121,6 +123,12 @@ export default function CgSpectrumDesigner() {
   const supTex = (e: number) => (e === 0 ? '1' : e === 1 ? '10' : `10^{${e}}`);
 
   const status = (() => {
+    if (locale === 'en') {
+      if (run.iters === null) return { tone: 'warn' as const, text: `CG does not reach $10^{-8}$ in 600 iterations; the $\\sqrt{\\kappa}$ bound requires ${boundIt}. Try a preconditioner.` };
+      if (run.iters * 4 < boundIt) return { tone: 'good' as const, text: `CG needs ${run.iters} iterations; the $\\sqrt{\\kappa}$ bound predicts ${boundIt}. Spectrum shape matters more than $\\kappa$.` };
+      if (run.iters >= 0.9 * boundIt) return { tone: 'info' as const, text: `CG needs ${run.iters} iterations and the bound predicts ${boundIt}: with the spectrum spread across the interval, the $\\sqrt{\\kappa}$ bound is nearly right.` };
+      return { tone: 'info' as const, text: `CG needs ${run.iters} iterations and the $\\sqrt{\\kappa}$ bound predicts ${boundIt}.` };
+    }
     if (run.iters === null) return { tone: 'warn' as const, text: `CG no llega a $10^{-8}$ en 600 iteraciones; la cota en $\\sqrt{\\kappa}$ pide ${boundIt}. Prueba un precondicionador.` };
     if (run.iters * 4 < boundIt) return { tone: 'good' as const, text: `CG necesita ${run.iters} iteraciones; la cota en $\\sqrt{\\kappa}$ predice ${boundIt}. La forma del espectro importa más que $\\kappa$.` };
     if (run.iters >= 0.9 * boundIt) return { tone: 'info' as const, text: `CG necesita ${run.iters} iteraciones y la cota predice ${boundIt}: con el espectro repartido por todo el intervalo, la cota en $\\sqrt{\\kappa}$ casi acierta.` };
@@ -128,19 +136,19 @@ export default function CgSpectrumDesigner() {
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra los tiradores de los grupos (o de los atípicos) y mueve el paso $k$: el polinomio residual pone sus raíces donde están los autovalores."
+      hint={tr("Arrastra los tiradores de los grupos (o de los atípicos) y mueve el paso $k$: el polinomio residual pone sus raíces donde están los autovalores.", "Drag the cluster (or outlier) handles and move step $k$: the residual polynomial places its roots where the eigenvalues are.")}
       controls={
         <>
           <Segmented
-            label="Espectro"
+            label={tr("Espectro", "Spectrum")}
             value={mode}
             options={[
-              { value: 'grupos', label: 'Grupos' },
-              { value: 'repartido', label: 'Repartido' },
-              { value: 'atipicos', label: 'Atípicos' },
+              { value: 'grupos', label: tr("Grupos", "Clusters") },
+              { value: 'repartido', label: tr("Repartido", "Spread") },
+              { value: 'atipicos', label: tr("Atípicos", "Outliers") },
               { value: 'poisson', label: 'Poisson 2D' },
             ]}
             onChange={(m) => {
@@ -150,36 +158,36 @@ export default function CgSpectrumDesigner() {
           />
           {mode === 'grupos' && (
             <>
-              <Slider label="Número de grupos" value={k} min={1} max={5} step={1} onChange={(v) => { setK(v); setStep(2 * v); }} format={(v) => String(v)} />
-              <Slider label="Anchura de cada grupo (décadas)" value={spread} min={0} max={0.5} step={0.01} onChange={setSpread} format={(v) => `± ${num(v, 2)}`} />
+              <Slider label={tr("Número de grupos", "Number of clusters")} value={k} min={1} max={5} step={1} onChange={(v) => { setK(v); setStep(2 * v); }} format={(v) => String(v)} />
+              <Slider label={tr("Anchura de cada grupo (décadas)", "Width of each cluster (decades)")} value={spread} min={0} max={0.5} step={0.01} onChange={setSpread} format={(v) => `± ${num(v, 2)}`} />
             </>
           )}
-          {mode === 'repartido' && <Slider label="$\kappa$ (500 autovalores en los nodos de Chebyshev de $[1, \kappa]$)" value={logKappa} min={1} max={3} step={0.1} onChange={setLogKappa} format={(v) => fmtCount(10 ** v)} />}
-          {mode === 'atipicos' && <Slider label="Atípicos sobre 200 autovalores en $[1, 2]$" value={nOut} min={0} max={4} step={1} onChange={setNOut} format={(v) => String(v)} />}
+          {mode === 'repartido' && <Slider label={tr("$\\kappa$ (500 autovalores en los nodos de Chebyshev de $[1, \\kappa]$)", "$\\kappa$ (500 eigenvalues at Chebyshev nodes of $[1, \\kappa]$)")} value={logKappa} min={1} max={3} step={0.1} onChange={setLogKappa} format={(v) => fmtCount(10 ** v)} />}
+          {mode === 'atipicos' && <Slider label={tr("Atípicos sobre 200 autovalores en $[1, 2]$", "Outliers above 200 eigenvalues in $[1, 2]$")} value={nOut} min={0} max={4} step={1} onChange={setNOut} format={(v) => String(v)} />}
           {mode === 'poisson' && (
             <>
               <Segmented
-                label="Precondicionador"
+                label={tr("Precondicionador", "Preconditioner")}
                 value={prec}
                 options={[
-                  { value: 'ninguno', label: 'Ninguno' },
+                  { value: 'ninguno', label: tr("Ninguno", "None") },
                   { value: 'jacobi', label: 'Jacobi' },
                   { value: 'ic0', label: 'IC(0)' },
                 ]}
                 onChange={setPrec}
               />
-              <Toggle label="Matriz mal escalada $\mat{S}\mat{A}\mat{S}$" checked={scaled} onChange={setScaled} />
+              <Toggle label={tr("Matriz mal escalada $\\mat{S}\\mat{A}\\mat{S}$", "Poorly scaled matrix $\\mat{S}\\mat{A}\\mat{S}$")} checked={scaled} onChange={setScaled} />
             </>
           )}
-          <Slider label="Paso $k$ del polinomio" value={kShow} min={0} max={Math.max(1, Math.min(60, run.alphas.length))} step={1} onChange={setStep} format={(v) => String(v)} />
+          <Slider label={tr("Paso $k$ del polinomio", "Polynomial step $k$")} value={kShow} min={0} max={Math.max(1, Math.min(60, run.alphas.length))} step={1} onChange={setStep} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$n$ autovalores" value={String(lams.length)} />
+          <Readout label={tr("$n$ autovalores", "$n$ eigenvalues")} value={String(lams.length)} />
           <Readout label="$\kappa = \lambda_{\max}/\lambda_{\min}$" value={kappa < 1e4 ? num(kappa, 1) : kappa.toExponential(2).replace('e+', '·10^')} />
-          <Readout label="CG: iteraciones hasta $10^{-8}$" value={run.iters === null ? 'más de 600' : String(run.iters)} color={ROLE.u} emphasis />
-          <Readout label="Cota en $\sqrt{\kappa}$: iteraciones" value={String(boundIt)} />
+          <Readout label={tr("CG: iteraciones hasta $10^{-8}$", "CG: iterations to $10^{-8}$")} value={run.iters === null ? tr("más de 600", "more than 600") : String(run.iters)} color={ROLE.u} emphasis />
+          <Readout label={tr("Cota en $\\sqrt{\\kappa}$: iteraciones", "$\\sqrt{\\kappa}$ bound: iterations")} value={String(boundIt)} />
           <Readout label="$\max_i \abs{R_k(\lambda_i)}$" value={maxOnSpec < 1e-3 ? maxOnSpec.toExponential(1) : num(maxOnSpec, 3)} />
           {status && (
             <Callout tone={status.tone}>
@@ -189,7 +197,7 @@ export default function CgSpectrumDesigner() {
         </>
       }
     >
-      <Plot x={[XMIN, XMAX]} y={[-1.45, 1.35]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} ariaLabel="Autovalores en escala logarítmica y polinomio residual de CG">
+      <Plot x={[XMIN, XMAX]} y={[-1.45, 1.35]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} ariaLabel={tr("Autovalores en escala logarítmica y polinomio residual de CG", "Eigenvalues on a log scale and CG residual polynomial")}>
         {ticks.map((t) => (
           <g key={t}>
             <Segment from={[t, -1.3]} to={[t, 1.3]} color="var(--viz-grid)" width={1} />
@@ -213,7 +221,7 @@ export default function CgSpectrumDesigner() {
               constrain={(p) => [p[0], handleY]}
               color={ROLE.u}
               r={7}
-              name={`centro del grupo ${i + 1}`}
+              name={`${tr('centro del grupo', 'cluster center')} ${i + 1}`}
             />
           ))}
         {mode === 'atipicos' &&
@@ -225,15 +233,15 @@ export default function CgSpectrumDesigner() {
               constrain={(p) => [p[0], handleY]}
               color={ROLE.v}
               r={7}
-              name={`autovalor atípico ${i + 1}`}
+              name={`${tr('autovalor atípico', 'outlier eigenvalue')} ${i + 1}`}
             />
           ))}
         <Label at={[XMIN, 1.3]} tex={`R_{${kShow}}(\\lambda)`} offset={[4, -2]} size={12} color={ROLE.w} />
       </Plot>
       <Legend
         items={[
-          { label: 'autovalores $\\lambda_i$ (escala logarítmica)', color: ROLE.u, kind: 'line' },
-          { label: `polinomio residual $R_k(\\lambda)$, $R_k(0) = 1$`, color: ROLE.w, kind: 'line' },
+          { label: tr('autovalores $\\lambda_i$ (escala logarítmica)', 'eigenvalues $\\lambda_i$ (log scale)'), color: ROLE.u, kind: 'line' },
+          { label: `${tr('polinomio residual', 'residual polynomial')} $R_k(\\lambda)$, $R_k(0) = 1$`, color: ROLE.w, kind: 'line' },
         ]}
       />
       <div style={{ marginTop: '0.5rem' }}>
@@ -241,8 +249,8 @@ export default function CgSpectrumDesigner() {
           series={series}
           height={narrow ? 210 : 240}
           marker={kShow}
-          x={{ label: 'iteración k', domain: [0, xMax] }}
-          y={{ label: 'error relativo en norma A', log: true, domain: [1e-12, 2] }}
+          x={{ label: tr("iteración k", "iteration k"), domain: [0, xMax] }}
+          y={{ label: tr("error relativo en norma A", "relative error in A-norm"), log: true, domain: [1e-12, 2] }}
         />
       </div>
     </Widget>

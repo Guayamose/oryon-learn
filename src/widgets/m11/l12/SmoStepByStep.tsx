@@ -19,7 +19,8 @@ const XR: [number, number] = [-2.4, 2.6];
 const YR: [number, number] = [-1.8, 2.2];
 type CKey = '0.1' | '1' | '10';
 
-export default function SmoStepByStep() {
+export default function SmoStepByStep({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [cKey, setCKey] = useState<CKey>('1');
   const [rule, setRule] = useState<PairRule>('mvp');
@@ -47,7 +48,7 @@ export default function SmoStepByStep() {
 
   const dualSeries: [number, number][] = run.duals.map((d, t) => [t, d]);
   const gapSeries: [number, number][] = run.gaps.map((g, t) => [t, Math.max(g, 1e-4)]);
-  const kindName = (a: number) => (alphaKind(a, C) === 0 ? '0' : alphaKind(a, C) === 2 ? 'C' : 'libre');
+  const kindName = (a: number) => (alphaKind(a, C) === 0 ? '0' : alphaKind(a, C) === 2 ? 'C' : (en ? 'free' : 'libre'));
 
   return (
     <Widget
@@ -57,31 +58,31 @@ export default function SmoStepByStep() {
         setRule('mvp');
         stepper.reset();
       }}
-      hint="Reproduce o avanza paso a paso. En cada paso SMO solo mueve dos multiplicadores, por la recta que conserva $\sum_i \alpha_i y_i = 0$."
+      hint={en ? "Play or advance step by step. Each SMO step moves only two multipliers along the line preserving $\\sum_i \\alpha_i y_i = 0$." : "Reproduce o avanza paso a paso. En cada paso SMO solo mueve dos multiplicadores, por la recta que conserva $\\sum_i \\alpha_i y_i = 0$."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `paso ${Math.min(s, total - 1) + 1} de ${total}`} />
+          <Player stepper={stepper} label={(s) => `${en ? 'step' : (en ? "step" : 'paso')} ${Math.min(s, total - 1) + 1} ${en ? 'of' : 'de'} ${total}`} />
           <Segmented label="C" value={cKey} options={[{ value: '0.1', label: '0.1' }, { value: '1', label: '1' }, { value: '10', label: '10' }]} onChange={(v) => { setCKey(v); stepper.reset(); }} />
-          <Segmented label="Elección del par" value={rule} options={[{ value: 'mvp', label: 'Máxima violación' }, { value: 'random', label: 'Al azar' }]} onChange={(v) => { setRule(v); stepper.reset(); }} />
+          <Segmented label={en ? "Pair selection" : "Elección del par"} value={rule} options={[{ value: 'mvp', label: en ? "Maximum violation" : "Máxima violación" }, { value: 'random', label: en ? "Random" : "Al azar" }]} onChange={(v) => { setRule(v); stepper.reset(); }} />
         </>
       }
       readouts={
         <>
-          <Readout label="Par $(i, j)$ e $y_i y_j$" value={`(${st.i + 1}, ${st.j + 1}),  ${sgn > 0 ? '+1' : '−1'}`} />
-          <Readout label="$E_i - E_j$ y $\eta$" value={`${num(st.Ei - st.Ej, 3)} y ${num(st.eta, 3)}`} />
-          <Readout label="$[L, H]$ para $\alpha_j$" value={`[${num(st.L, 3)}, ${num(st.H, 3)}]`} />
-          <Readout label="$\alpha_j$: sin caja → recortado" value={`${num(st.ajUnc, 3)} → ${num(st.aj, 3)}`} emphasis={clipped} />
-          <Readout label="$\alpha_i$ y $\alpha_j$ quedan" value={`${kindName(st.ai)} y ${kindName(st.aj)}`} />
-          <Readout label="Ganancia dual $\Delta D$" value={num(st.dAfter - st.dBefore, 4)} />
-          <Readout label="Violación de KKT antes del paso" value={num(st.gap, 4)} />
+          <Readout label={en ? "Pair $(i, j)$ and $y_i y_j$" : "Par $(i, j)$ e $y_i y_j$"} value={`(${st.i + 1}, ${st.j + 1}),  ${sgn > 0 ? '+1' : '−1'}`} />
+          <Readout label={en ? "$E_i - E_j$ and $\\eta$" : "$E_i - E_j$ y $\\eta$"} value={`${num(st.Ei - st.Ej, 3)} ${en ? 'and' : 'y'} ${num(st.eta, 3)}`} />
+          <Readout label={en ? "$[L, H]$ for $\\alpha_j$" : "$[L, H]$ para $\\alpha_j$"} value={`[${num(st.L, 3)}, ${num(st.H, 3)}]`} />
+          <Readout label={en ? "$\\alpha_j$: unconstrained → clipped" : "$\\alpha_j$: sin caja → recortado"} value={`${num(st.ajUnc, 3)} → ${num(st.aj, 3)}`} emphasis={clipped} />
+          <Readout label={en ? "$\\alpha_i$ and $\\alpha_j$ become" : "$\\alpha_i$ y $\\alpha_j$ quedan"} value={`${kindName(st.ai)} ${en ? 'and' : 'y'} ${kindName(st.aj)}`} />
+          <Readout label={en ? "Dual gain $\\Delta D$" : "Ganancia dual $\\Delta D$"} value={num(st.dAfter - st.dBefore, 4)} />
+          <Readout label={en ? "KKT violation before the step" : "Violación de KKT antes del paso"} value={num(st.gap, 4)} />
           <Callout tone={k === total - 1 ? 'good' : 'info'}>
             <RichText
               text={
                 k === total - 1
-                  ? `Tras ${total} pasos la violación es ${num(run.gap, 5)} < $10^{-3}$: KKT se cumple con la tolerancia de LIBSVM y $D = ${num(run.duals[run.duals.length - 1], 4)}$ (óptimo ${num(dStar, 4)}).${rule === 'random' ? ` Con la regla de máxima violación bastan ${mvpIters} pasos.` : ''}`
+                  ? (en ? `After ${total} steps the violation is ${num(run.gap, 5)} < $10^{-3}$: KKT holds at LIBSVM tolerance and $D = ${num(run.duals[run.duals.length - 1], 4)}$ (optimum ${num(dStar, 4)}).${rule === 'random' ? ` The maximum-violation rule needs ${mvpIters} steps.` : ''}` : `Tras ${total} pasos la violación es ${num(run.gap, 5)} < $10^{-3}$: KKT se cumple con la tolerancia de LIBSVM y $D = ${num(run.duals[run.duals.length - 1], 4)}$ (óptimo ${num(dStar, 4)}).${rule === 'random' ? ` Con la regla de máxima violación bastan ${mvpIters} pasos.` : ''}`)
                   : clipped
-                    ? 'El óptimo sin restricciones se sale de la caja: SMO lo recorta al extremo del segmento factible y uno de los dos α queda en una cota.'
-                    : 'El óptimo de la parábola cae dentro del segmento: el paso es exacto y no hace falta recortar.'
+                    ? (en ? "The unconstrained optimum lies outside the box: SMO clips it to the feasible segment endpoint and one α reaches a bound." : "El óptimo sin restricciones se sale de la caja: SMO lo recorta al extremo del segmento factible y uno de los dos α queda en una cota.")
+                    : (en ? "The parabola optimum lies inside the segment: the step is exact and no clipping is needed." : "El óptimo de la parábola cae dentro del segmento: el paso es exacto y no hace falta recortar.")
               }
             />
           </Callout>
@@ -90,7 +91,7 @@ export default function SmoStepByStep() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 0.8fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={XR} y={YR} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Datos, frontera actual de SMO y par elegido">
+          <Plot x={XR} y={YR} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Data, current SMO boundary and selected pair" : "Datos, frontera actual de SMO y par elegido"}>
             <Corridor w={st.w} b={st.b} xr={XR} yr={YR} />
             <InfiniteLine {...levelLine(best.w, best.b, 0)} color="var(--ink-3)" width={1.25} dashed opacity={0.7} />
             {SMO_X.map((p, t) => (alphaKind(st.alpha[t], C) > 0 ? <Ring key={`r${t}`} at={p} r={8} dashed={alphaKind(st.alpha[t], C) === 2} /> : null))}
@@ -109,7 +110,7 @@ export default function SmoStepByStep() {
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={sq} y={sq} height={narrow ? 240 : 250} grid={false} axes={false} ticks={false} margin={{ left: 22, bottom: 18, top: 6, right: 6 }} ariaLabel="Cuadrado de los dos multiplicadores con la recta de la restricción">
+          <Plot x={sq} y={sq} height={narrow ? 240 : 250} grid={false} axes={false} ticks={false} margin={{ left: 22, bottom: 18, top: 6, right: 6 }} ariaLabel={en ? "Square of the two multipliers with constraint line" : "Cuadrado de los dos multiplicadores con la recta de la restricción"}>
             <Polygon points={[[0, 0], [C, 0], [C, C], [0, C]]} fill="var(--viz-7)" fillOpacity={0.07} stroke="var(--ink-3)" width={1.25} />
             <InfiniteLine point={[st.aiOld, st.ajOld]} direction={[-sgn, 1]} color="var(--ink-3)" width={1} dashed />
             <Segment from={[aiAt(st.L), st.L]} to={[aiAt(st.H), st.H]} color="var(--viz-7)" width={3.5} />
@@ -122,9 +123,9 @@ export default function SmoStepByStep() {
             <PlotText at={[0, 0]} offset={[-8, 10]}>{'0'}</PlotText>
           </Plot>
           <div style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.2rem 0 0 0.25rem' }}>
-            <RichText text="Ganancia $\Delta D$ a lo largo de la recta, frente a $\alpha_j$" />
+            <RichText text={en ? "Gain $\\Delta D$ along the line versus $\\alpha_j$" : "Ganancia $\\Delta D$ a lo largo de la recta, frente a $\\alpha_j$"} />
           </div>
-          <Plot x={sq} y={[gMin * 1.1, gMax * 1.35]} equal={false} height={narrow ? 120 : 115} grid={false} axes={false} ticks={false} margin={{ left: 22, bottom: 6, top: 6, right: 6 }} ariaLabel="Ganancia del objetivo dual a lo largo de la recta">
+          <Plot x={sq} y={[gMin * 1.1, gMax * 1.35]} equal={false} height={narrow ? 120 : 115} grid={false} axes={false} ticks={false} margin={{ left: 22, bottom: 6, top: 6, right: 6 }} ariaLabel={en ? "Dual objective gain along the line" : "Ganancia del objetivo dual a lo largo de la recta"}>
             <Polygon points={[[sq[0], gMin * 1.1], [st.L, gMin * 1.1], [st.L, gMax * 1.35], [sq[0], gMax * 1.35]]} fill="var(--ink-3)" fillOpacity={0.1} width={0} />
             <Polygon points={[[st.H, gMin * 1.1], [sq[1], gMin * 1.1], [sq[1], gMax * 1.35], [st.H, gMax * 1.35]]} fill="var(--ink-3)" fillOpacity={0.1} width={0} />
             <Segment from={[sq[0], 0]} to={[sq[1], 0]} color="var(--viz-axis)" width={1} />
@@ -136,20 +137,20 @@ export default function SmoStepByStep() {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', marginTop: '0.4rem' }}>
         <div style={{ minWidth: 0 }}>
-          <LineChart height={150} marker={k} endDots={false} series={[{ name: 'D(α)', color: 'var(--viz-7)', points: dualSeries }, { name: 'óptimo D*', color: 'var(--ink-3)', dashed: true, points: [[0, dStar], [total, dStar]] }]} x={{ label: 'paso', domain: [0, total] }} y={{ label: 'objetivo dual' }} />
+          <LineChart height={150} marker={k} endDots={false} series={[{ name: 'D(α)', color: 'var(--viz-7)', points: dualSeries }, { name: (en ? "optimum D*" : 'óptimo D*'), color: 'var(--ink-3)', dashed: true, points: [[0, dStar], [total, dStar]] }]} x={{ label: (en ? "step" : 'paso'), domain: [0, total] }} y={{ label: (en ? "dual objective" : 'objetivo dual') }} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <LineChart height={150} marker={k} endDots={false} series={[{ name: 'máxima violación', color: 'var(--viz-8)', points: gapSeries }, { name: 'tolerancia 10⁻³', color: 'var(--ink-3)', dashed: true, points: [[0, 1e-3], [total, 1e-3]] }]} x={{ label: 'paso', domain: [0, total] }} y={{ label: 'm(α) − M(α)', log: true, domain: [5e-4, 20] }} />
+          <LineChart height={150} marker={k} endDots={false} series={[{ name: (en ? "maximum violation" : 'máxima violación'), color: 'var(--viz-8)', points: gapSeries }, { name: (en ? "tolerance 10⁻³" : 'tolerancia 10⁻³'), color: 'var(--ink-3)', dashed: true, points: [[0, 1e-3], [total, 1e-3]] }]} x={{ label: (en ? "step" : 'paso'), domain: [0, total] }} y={{ label: 'm(α) − M(α)', log: true, domain: [5e-4, 20] }} />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'par elegido $(i, j)$', color: 'var(--viz-7)', kind: 'dot' },
-            { label: 'segmento factible', color: 'var(--viz-7)', kind: 'line' },
-            { label: 'óptimo sin caja', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'frontera final', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'anillo: soporte (discontinuo si $\\alpha = C$)', color: 'var(--ink)', kind: 'line' },
+            { label: (en ? "selected pair $(i, j)$" : 'par elegido $(i, j)$'), color: 'var(--viz-7)', kind: 'dot' },
+            { label: (en ? "feasible segment" : 'segmento factible'), color: 'var(--viz-7)', kind: 'line' },
+            { label: (en ? "unconstrained optimum" : 'óptimo sin caja'), color: 'var(--viz-8)', kind: 'dot' },
+            { label: (en ? "final boundary" : 'frontera final'), color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'ring: support vector (dashed if $\\alpha = C$)' : 'anillo: soporte (discontinuo si $\\alpha = C$)', color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

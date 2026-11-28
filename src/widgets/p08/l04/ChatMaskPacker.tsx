@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Readout, Segmented, Legend, Callout, r2, useWidth } from '@/widgets/kit';
 import data from './chatTokens.json';
@@ -24,10 +25,12 @@ const ROLE_STYLE: Record<Role, { bg: string; label: string }> = {
   u: { bg: 'color-mix(in srgb, var(--viz-1) 22%, transparent)', label: 'usuario' },
   a: { bg: 'color-mix(in srgb, var(--viz-2) 38%, transparent)', label: 'asistente' },
 };
+const EN_ROLE_LABELS: Record<Role, string> = { s: 'system (template default)', t: 'template markers', u: 'user', a: 'assistant' };
 const LEGEND_COLOR: Record<Role, string> = { s: 'var(--ink-3)', t: 'var(--viz-axis)', u: 'var(--viz-1)', a: 'var(--viz-2)' };
 const show = (t: string) => t.replace(/\n/g, '⏎').replace(/ /g, '·');
 
-export default function ChatMaskPacker() {
+export default function ChatMaskPacker({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('ingenuo');
   const [loss, setLoss] = useState<LossMode>('asistente');
   // token elegido: ejemplo 2, primer token del asistente
@@ -72,7 +75,7 @@ export default function ChatMaskPacker() {
   return (
     <Widget
       layout="bottom"
-      hint="Pulsa cualquier token para ver a qué tokens puede atender. Prueba el empaquetado ingenuo con un token del segundo o tercer ejemplo."
+      hint={en ? "Click a token to see what it can attend to. Try naive packing with a token from the second or third example." : "Pulsa cualquier token para ver a qué tokens puede atender. Prueba el empaquetado ingenuo con un token del segundo o tercer ejemplo."}
       onReset={() => {
         setMode('ingenuo');
         setLoss('asistente');
@@ -81,34 +84,34 @@ export default function ChatMaskPacker() {
       controls={
         <>
           <Segmented
-            label="Pérdida en"
+            label={en ? "Compute loss on" : "Pérdida en"}
             value={loss}
             onChange={setLoss}
             options={[
-              { value: 'todo', label: 'Todos los tokens' },
-              { value: 'asistente', label: 'Solo el asistente' },
+              { value: 'todo', label: (en ? "All tokens" : "Todos los tokens") },
+              { value: 'asistente', label: (en ? "Assistant only" : "Solo el asistente") },
             ]}
           />
           <Segmented
-            label="Lote"
+            label={en ? "Batch" : "Lote"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'relleno', label: 'Relleno' },
-              { value: 'ingenuo', label: 'Empaquetado ingenuo' },
-              { value: 'bloques', label: 'Empaquetado por bloques' },
+              { value: 'relleno', label: (en ? "Padding" : "Relleno") },
+              { value: 'ingenuo', label: (en ? "Naive packing" : "Empaquetado ingenuo") },
+              { value: 'bloques', label: (en ? "Block-diagonal packing" : "Empaquetado por bloques") },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Tokens con pérdida" value={`${lossCount} de ${flat.length}`} emphasis />
-          <Readout label="Casillas útiles del lote" value={`${flat.length} de ${slots} (${Math.round((100 * flat.length) / slots)} %)`} />
-          <Readout label="Pares de atención entre ejemplos" value={String(cross)} color={cross ? 'var(--viz-8)' : undefined} />
-          <Readout label="Token elegido" value={`«${show(query.text)}», ejemplo ${query.ex + 1}`} />
-          <Readout label="Posición que recibe" value={String(position)} />
-          <Readout label="Tokens visibles de otros ejemplos" value={String(leaked)} color={leaked ? 'var(--viz-8)' : undefined} emphasis={leaked > 0} />
+          <Readout label={en ? "Tokens contributing to loss" : "Tokens con pérdida"} value={(en ? `${lossCount} of ${flat.length}` : `${lossCount} de ${flat.length}`)} emphasis />
+          <Readout label={en ? "Occupied batch slots" : "Casillas útiles del lote"} value={(en ? `${flat.length} of ${slots} (${Math.round((100 * flat.length) / slots)} %)` : `${flat.length} de ${slots} (${Math.round((100 * flat.length) / slots)} %)`)} />
+          <Readout label={en ? "Cross-example attention pairs" : "Pares de atención entre ejemplos"} value={String(cross)} color={cross ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "Selected token" : "Token elegido"} value={(en ? `“${show(query.text)}”, example ${query.ex + 1}` : `«${show(query.text)}», ejemplo ${query.ex + 1}`)} />
+          <Readout label={en ? "Assigned position" : "Posición que recibe"} value={String(position)} />
+          <Readout label={en ? "Visible tokens from other examples" : "Tokens visibles de otros ejemplos"} value={String(leaked)} color={leaked ? 'var(--viz-8)' : undefined} emphasis={leaked > 0} />
         </>
       }
     >
@@ -117,10 +120,10 @@ export default function ChatMaskPacker() {
           {rows.map((row, ri) => (
             <div key={ri} style={{ display: 'flex', flexWrap: 'wrap', gap: 2, marginBottom: 8, padding: 6, borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface)' }}>
               <span style={{ fontSize: 10, color: 'var(--ink-3)', width: '100%', marginBottom: 2 }}>
-                {mode === 'relleno' ? `fila ${ri + 1}: ejemplo ${ri + 1} y relleno` : 'una sola fila: los tres ejemplos seguidos'}
+                {mode === 'relleno' ? (en ? `row ${ri + 1}: example ${ri + 1} and padding` : `fila ${ri + 1}: ejemplo ${ri + 1} y relleno`) : (en ? "single row: all three examples in order" : "una sola fila: los tres ejemplos seguidos")}
               </span>
               {row.map((t, i) => {
-                if (!t) return <span key={'p' + i} title="relleno" style={{ width: 9, height: 20, borderRadius: 3, background: 'repeating-linear-gradient(45deg, var(--surface-3), var(--surface-3) 2px, transparent 2px, transparent 4px)' }} />;
+                if (!t) return <span key={'p' + i} title={en ? "padding" : "relleno"} style={{ width: 9, height: 20, borderRadius: 3, background: 'repeating-linear-gradient(45deg, var(--surface-3), var(--surface-3) 2px, transparent 2px, transparent 4px)' }} />;
                 const isQ = t.ex === query.ex && t.local === query.local;
                 const vis = sees(query, t);
                 const leak = vis && t.ex !== query.ex;
@@ -131,7 +134,7 @@ export default function ChatMaskPacker() {
                     <button
                       type="button"
                       onClick={() => setSel({ ex: t.ex, local: t.local })}
-                      title={`ejemplo ${t.ex + 1}, token ${t.local}`}
+                      title={(en ? `example ${t.ex + 1}, token ${t.local}` : `ejemplo ${t.ex + 1}, token ${t.local}`)}
                       style={{
                         font: 'inherit',
                         fontFamily: 'var(--font-mono)',
@@ -160,15 +163,15 @@ export default function ChatMaskPacker() {
           ))}
           <Legend
             items={[
-              ...(['s', 't', 'u', 'a'] as Role[]).map((r) => ({ label: ROLE_STYLE[r].label, color: LEGEND_COLOR[r], kind: 'area' as const })),
-              { label: 'con pérdida (barra inferior)', color: 'var(--viz-5)', kind: 'line' as const },
-              { label: 'visible desde otro ejemplo', color: 'var(--viz-8)', kind: 'line' as const },
+              ...(['s', 't', 'u', 'a'] as Role[]).map((r) => ({ label: en ? EN_ROLE_LABELS[r] : ROLE_STYLE[r].label, color: LEGEND_COLOR[r], kind: 'area' as const })),
+              { label: (en ? "contributes to loss (bottom bar)" : "con pérdida (barra inferior)"), color: 'var(--viz-5)', kind: 'line' as const },
+              { label: (en ? "visible across examples" : "visible desde otro ejemplo"), color: 'var(--viz-8)', kind: 'line' as const },
             ]}
           />
         </div>
         <div style={{ minWidth: 0, justifySelf: 'center' }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4, textAlign: 'center' }}>Atención permitida (fila: consulta)</div>
-          <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label="Matriz de atención permitida" style={{ display: 'block', border: '1px solid var(--line)', background: 'var(--viz-surface)' }}>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4, textAlign: 'center' }}>{en ? "Allowed attention (row: query)" : "Atención permitida (fila: consulta)"}</div>
+          <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label={en ? "Allowed attention matrix" : "Matriz de atención permitida"} style={{ display: 'block', border: '1px solid var(--line)', background: 'var(--viz-surface)' }}>
             {mode === 'ingenuo' ? (
               <polygon points={tri(0, N)} fill="var(--viz-1)" opacity={0.35} />
             ) : (
@@ -187,13 +190,13 @@ export default function ChatMaskPacker() {
             <line x1={0} x2={S} y1={r2(sc(qRow) + 0.5)} y2={r2(sc(qRow) + 0.5)} stroke="var(--ink)" strokeWidth={1.5} />
           </svg>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: 4, maxWidth: S }}>
-            {mode === 'ingenuo' ? 'Rojo: atención de un ejemplo al anterior.' : mode === 'bloques' ? 'Tres triángulos: cada ejemplo solo se ve a sí mismo.' : 'Con relleno cada fila es independiente.'}
+            {mode === 'ingenuo' ? (en ? "Red indicates attention from one example to the preceding example." : "Rojo: atención de un ejemplo al anterior.") : mode === 'bloques' ? (en ? "The three triangles let each example attend only to itself." : "Tres triángulos: cada ejemplo solo se ve a sí mismo.") : (en ? "With padding, each row is independent." : "Con relleno cada fila es independiente.")}
           </div>
         </div>
       </div>
       {mode === 'ingenuo' && leaked > 0 && (
         <Callout tone="warn">
-          El token elegido condiciona su predicción en {leaked} tokens de otros ejemplos, y su posición ({position}) no es la que tendría en inferencia ({query.local}).
+          {en ? <>The selected token bases its prediction on {leaked} tokens from other examples. Its packed position is {position}, while its inference position would be {query.local}.</> : <>El token elegido condiciona su predicción en {leaked} tokens de otros ejemplos, y su posición ({position}) no es la que tendría en inferencia ({query.local}).</>}
         </Callout>
       )}
     </Widget>

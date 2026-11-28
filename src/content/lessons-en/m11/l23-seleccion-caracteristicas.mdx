@@ -1,0 +1,879 @@
+---
+lesson: m11-l23
+status: completa
+summary: "Systematize selection of useful feature subsets: filters (univariate statistics, mutual information, mRMR), wrappers (sequential selection, recursive elimination) and embedded methods (lasso, tree importance). Focus on two errors invalidating results—selection outside validation and unstable subsets—and their controls: stability measures and stability selection, with a bridge to m05 knockoffs for false-discovery-rate control."
+objectives:
+  - "Apply and compare filter, wrapper and embedded methods on the same problem."
+  - "Estimate mutual information between continuous features and target and use mRMR to avoid redundancy."
+  - "Implement recursive feature elimination with cross-validation."
+  - "Place selection inside the pipeline and empirically demonstrate the bias of selecting outside it."
+  - "Measure selection stability with Jaccard and Nogueira indices, apply stability selection and position m05 knockoffs as an alternative controlling the false discovery rate."
+---
+
+import XorRelevance from '@/widgets/m11/l23/XorRelevance';
+import SelectionLeak from '@/widgets/m11/l23/SelectionLeak';
+import StabilityPaths from '@/widgets/m11/l23/StabilityPaths';
+
+## Motivation: when features are plentiful
+
+For each alert a threat-detection team has hundreds of candidate signals: network counts, process anomalies, domain reputation, time and geography. A quantitative finance team has hundreds of possible factors explaining an asset's returns. A genomics lab has twenty thousand genes and sixty patients. In each case only a few features contribute; the practical question is which.
+
+Features are removed for four reasons that do not always align. **Cost**: measuring, storing and computing signals costs resources and adds production latency. **Variance**: with small $n$ and large $d$ every useless feature is another direction in which a model fits noise (nearest-neighbor <Ref to="m11.curse-of-dimensionality">curse of dimensionality</Ref> is an extreme). **Interpretability**: an eight-feature model can be read, audited and explained. **Maintenance**: each feature is a dependency that can break, drift or disappear. Guyon and Elisseeff (2003) emphasize these goals differ, and the best subset for one may not be best for another: minimum prediction error does not necessarily explain best.
+
+Feature selection is not a cleaning step before modeling. It is **part of fitting**: it decides from data and thus spends data. Choosing $k$ features among $p$ makes on the order of $p$ comparisons, with the resulting <Ref to="m05.multiple-testing-problem">multiple testing</Ref> problem. Two mistakes invalidate many published results and organize this lesson:
+
+- **Selection outside validation.** If validation labels helped choose features, validation measures something else. The lab shows pure noise $n = 60$ and $p = 1000$ where choosing 20 features on all rows and then validating yields CV accuracy $0.899$ although any model's true accuracy is $0.5$.
+- **Unstable subsets.** Different data from the same phenomenon lead to different selections. A subset changing every resample is not a finding; it is one of many equally good explanations.
+
+First clarify relevance, then three method families, and finally both errors and tools to control them.
+
+## Relevance, redundancy and interaction
+
+Let $X_1, \dots, X_p$ be features, $Y$ the response and $X_S$ the vector of features in subset $S \subseteq \{1, \dots, p\}$.
+
+<Definition title="Relevance, redundancy and selection families">
+Feature $X_j$ is **marginally relevant** if $X_j \not\indep Y$ and **conditionally relevant given $S$** (with $j \notin S$) if $X_j \not\indep Y \given X_S$. It is **redundant given $S$** if marginally relevant but $X_j \indep Y \given X_S$: what it knows about $Y$ is already known by $S$. In mutual information terms conditional relevance is $I(X_j; Y \given X_S) > 0$.
+
+The <Concept id="m11.feature-selection-taxonomy">feature selection taxonomy</Concept> distinguishes three families by how relevance is measured: **filters** score features using a model-independent statistic; **wrappers** evaluate subsets with the model itself; **embedded** methods select during fitting, like lasso.
+</Definition>
+
+The distinction between marginal and conditional relevance makes the problem hard. Three behaviors a good method must distinguish:
+
+1. **Useless alone, essential together.** The limiting case is XOR.
+2. **Useful alone, redundant together.** Several tumor-size measures (radius, perimeter, area) say the same thing; once one is known the rest add little.
+3. **Useful alone and synergistic with another.** Common in real data: some information is marginal and some joint.
+
+<Theorem title="XOR: joint relevance without marginal relevance">
+Let $X_1, X_2 \iid \Bern(1/2)$ and $Y = X_1 \oplus X_2$ (addition modulo 2). Then $Y \indep X_1$, $Y \indep X_2$ and yet $I(X_1, X_2; Y) = \ln 2$.
+</Theorem>
+
+<Proof>
+Given $X_1 = a$, $Y = a \oplus X_2$ is Bernoulli with parameter $1/2$ because $X_2$ is, and does not depend on $a$: $Y \indep X_1$. By symmetry $Y \indep X_2$. But $Y$ is a function of $(X_1, X_2)$, hence $H(Y \given X_1, X_2) = 0$ and $I(X_1, X_2; Y) = H(Y) - H(Y \given X_1, X_2) = \ln 2 - 0$. Also $Y \sim \Bern(1/2)$, so $H(Y) = \ln 2$: the pair explains everything, each feature alone nothing.
+</Proof>
+
+This is maximal separation but illustrates something general. Cover (1974) proved the two best individual features need not form the best pair even when conditionally independent given class; Cover and Van Campenhout (1977) proved any subset ordering by Bayes error is possible for some distribution subject only to monotonicity (a subset never has lower error than a superset). Thus for fixed size $k$, no search examining fewer than $\binom{p}{k}$ subsets can guarantee the optimum without structural assumptions. All methods here are shortcuts, each failing on some data. The first interactive shows the filter's failure.
+
+<Figure title="Useless separately, decisive together" interactive caption="Four Gaussian groups centered at $(\pm 1, \pm 1)$ with deviation $s$; class (blue circle or orange square) is XOR of signs $x_1$ and $x_2$. $x_3$ is pure noise at the same scale. Above, class distribution of $x_1$; right, $x_2$: at $\tau = 0$ they match. The table gives each feature's absolute class correlation, ANOVA $F$ and neighbor-estimated mutual information, plus joint $(x_1, x_2)$ information. The tree (CART depth 5) trains on enabled features and is evaluated on 2000 new examples; shading shows predicted regions. Disable $x_2$ and reenable; enable $x_3$ and change sample; raise $\tau$ until $x_1$ gains marginal signal and see that equally essential $x_2$ still does not.">
+  <XorRelevance client:visible locale="en" />
+</Figure>
+
+With initial sample ($n = 400$, $s = 0.45$), univariate scores of $x_1$ and $x_2$ are indistinguishable from noise feature $x_3$: $F = 0.9$ and $2.2$ versus $0.6$, all below 5% critical value $3.9$, with mutual information of a few hundredths of a nat. Yet the two-feature tree gets $97\,\%$ on new data and pair information is $0.63$ nats, near maximum $\ln 2 = 0.693$ of nonoverlapping XOR. A filter with $k = 2$ picks two of three almost randomly and changes choice with sample.
+
+The interactive suggests several observations revisited later:
+
+- **Univariate filters miss interactions.** Removing features for low marginal correlation is the table's error.
+- **Forward selection misses them on its first step too**: from empty, neither $x_1$ nor $x_2$ improves the model. If it stops without improvement it chooses nothing; if it continues the first choice is random among three and finds the pair only if lucky. A wrapper evaluating the **pair** finds it, as does backward selection starting from all features.
+- **Trees are not immune.** With $x_3$ active, all three root gains are nearly zero and sample randomness decides the split. On the initial sample accuracy falls $96.6\,\%$ to $93.6\,\%$; other samples lose nothing or fall below $80\,\%$ (press 'Otra muestra' twice), depending on whether the first split spends itself on $x_3$.
+- **Noise also passes filters.** Change sample: sometimes $F$ of $x_3$ exceeds the 5% critical value while $x_1$ and $x_2$ remain below. With three features this is anecdotal; with a thousand it is normal and causes selection bias.
+
+## Filters
+
+<Definition title="Filter methods">
+A <Concept id="m11.filter-methods">filter method</Concept> assigns each feature or pair a score computed without fitting the final model, retaining the best $k$ or those above threshold. They are cheapest: $\bigO(p)$ statistic evaluations and classifier-independent.
+</Definition>
+
+### Classical statistics
+
+For binary response and continuous features, the natural filter is Pearson label correlation (**point-biserial**) or equivalently one-way <Ref to="m05.anova">ANOVA</Ref> $F$ test, checking whether feature means differ by class. For categorical features against a class, Pearson's $\chi^2$ <Ref to="m05.pearson-chi-squared-tests">test</Ref> on contingency tables (scikit-learn `chi2`, requiring nonnegative values such as counts). With two classes $F$ and $r$ are the same criterion.
+
+$$
+F = \frac{(n - 2)\, r^2}{1 - r^2}, \qquad r = \Corr(X_j, Y).
+$$
+
+(You prove this in exercises.) This equivalence explains why `SelectKBest(f_classif)` and ranking by $\abs{r}$ select identically with two classes.
+
+Two cautions on these tests' $p$ values. First, ranking by $p$ value equals ranking by $F$, and choosing the $k$ smallest controls nothing; to claim “these features associate with class,” $p$ tests require controlling the <Ref to="m05.false-discovery-rate">false discovery rate</Ref>, e.g., <Ref to="m05.benjamini-hochberg">Benjamini–Hochberg</Ref>. Second, even then the test is **marginal independence**: “associated with class” does not mean “useful for prediction given others.”
+
+### Mutual information
+
+Mutual information <Ref to="m07.mutual-information">$I(X; Y)$</Ref> is Kullback–Leibler divergence between the joint distribution and product of marginals: zero exactly when $X \indep Y$, capturing any dependence, not just linear. For continuous $X$ and discrete class $Y$ every histogram depends on grid choice; the standard estimator uses nearest neighbors, following Kraskov, Stögbauer and Grassberger (2004) and for mixed data Ross (2014), implemented in `mutual_info_classif`. Its version follows (the information lesson's <Ref to="m07.knn-entropy-estimators">neighbor entropy estimators</Ref> derive details).
+
+For each example $i$, class $y_i$ and $N_{y_i}$ examples of that class:
+
+1. $d_i$ is the Chebyshev distance from $x_i$ to its $k$-th nearest neighbor **of the same class**; $k_i = \min(k, N_{y_i} - 1)$.
+2. $m_i$ counts examples **of any class** at distance at most $d_i$ from $x_i$, excluding itself.
+
+$$
+\hat I(X; Y) = \psi(n) + \frac{1}{n}\sum_{i=1}^{n}\Big[\psi(k_i) - \psi(N_{y_i}) - \psi(m_i)\Big],
+$$
+
+where $\psi$ is digamma. Intuition comes from density ratios: near $x_i$, $p(x \given y_i) \approx k_i/(N_{y_i} V)$ and $p(x) \approx m_i/(n V)$ share ball volume $V$; ratio $k_i n/(N_{y_i} m_i)$ and $I = \E \ln\frac{p(X \given Y)}{p(X)}$ is its mean log. If $X$ says nothing about $Y$, neighbors of $x_i$ have all classes in size proportion and $m_i \approx k_i n/N_{y_i}$: ratio 1, information 0. If classes separate, the $k$ same-class neighbors are nearly all within that radius, $m_i \approx k_i$ and ratio $n/N_{y_i}$. Digammas replace logarithms to correct small-$k$ bias. With $k = 3$ (usual) variance is moderate; raising $k$ reduces variance and increases bias toward 0 for highly localized dependence. For two continuous variables Kraskov algorithm 1 counts marginal neighbors within the ball containing $k$ joint-space neighbors.
+
+### Redundancy and mRMR
+
+Keeping the $k$ highest mutual-information features has the earlier flaw: features can repeat information. The question is how much a new feature adds to those selected, exactly measured by conditional mutual information.
+
+<Theorem title="What a new feature adds">
+For random variables with finite mutual information,
+
+$$
+I(X_j; Y \given X_S) = I(X_j; Y) - I(X_j; X_S) + I(X_j; X_S \given Y).
+$$
+
+Moreover, by the chain rule $I(X_{S \cup \{j\}}; Y) = I(X_S; Y) + I(X_j; Y \given X_S)$: forward-adding the feature maximizing the left side is the optimal greedy step for joint information.
+</Theorem>
+
+<Proof>
+Expand information of $X_j$ with pair $(X_S, Y)$ in two ways using the <Ref to="m07.mutual-information-chain-rule">chain rule</Ref>. First $Y$ then $X_S$: $I(X_j; X_S, Y) = I(X_j; Y) + I(X_j; X_S \given Y)$. First $X_S$ then $Y$: $I(X_j; X_S, Y) = I(X_j; X_S) + I(X_j; Y \given X_S)$. Equating and rearranging yields the identity. The second claim applies the chain rule to $(X_S, X_j)$ and $Y$.
+</Proof>
+
+The three terms have names. $I(X_j; Y)$ is **relevance**; $I(X_j; X_S)$ **redundancy** with selected features, subtracted; $I(X_j; X_S \given Y)$ **interaction**: what $X_j$ and $X_S$ share **once class is known**. It adds, not subtracts, and in XOR is everything: with $S = \{1\}$ and $j = 2$, $I(X_2; Y) = 0$, $I(X_2; X_1) = 0$ and $I(X_2; X_1 \given Y) = \ln 2$, because given $Y$, $X_2 = X_1 \oplus Y$ is determined by $X_1$.
+
+Estimating $I(X_j; X_S \given Y)$ for large $S$ is hard. **mRMR** (minimum redundancy, maximum relevance; Peng, Long and Ding, 2005) simplifies cheaply: replace joint redundancy by **mean pairwise redundancy** and **drop the interaction term**. The greedy step selects
+
+$$
+j^\star = \argmax_{j \notin S}\ \Big[\, I(X_j; Y) - \frac{1}{\abs{S}} \sum_{s \in S} I(X_j; X_s) \Big].
+$$
+
+This filter takes order $\bigO(p\, m)$ information estimates to choose $m$ features. It beats pure mutual information with redundancy and cannot improve on synergy by construction: in XOR its $x_2$ score is 0, like the filter.
+
+## Wrappers
+
+<Definition title="Wrapper methods">
+A <Concept id="m11.wrapper-methods">wrapper method</Concept> treats the model as a black box, evaluates feature subsets by performance (usually cross-validation), and searches heuristically. This family sees interactions because it evaluates features **together**.
+</Definition>
+
+With $2^p$ subsets, search is heuristic:
+
+- **Forward sequential selection.** Start empty and add the feature maximizing CV score improvement. Reaching $k$ features among $p$ evaluates $\sum_{i=0}^{k-1}(p - i) = kp - k(k-1)/2$ subsets, each with $K$ fits in $K$-fold CV. With $p = 100$ and $k = 10$ this is $955$ subsets and $4775$ fits at five folds.
+- **Backward selection.** Start with all features and remove the least damaging at each step. It sees interactions but costs $\bigO(p^2)$ full-model fits and requires fitting with $p$ features (not always possible with $p > n$).
+- **Recursive feature elimination** (RFE; Guyon, Weston, Barnhill and Vapnik, 2002, for linear SVMs on cancer genes). Fit on remaining features, rank by $\abs{w_j}$, discard the `step` smallest and repeat. Costs $\bigO(p/\text{step})$ fits: a cheap wrapper because the model itself indicates what to remove without trying all subsets.
+
+RFE has three traps. **Units**: $\abs{w_j}$ compares features only if standardized. **Correlation**: near-duplicate features share weight, so each seems unimportant. With large `step`, the whole group may be removed at once despite essential information; with `step = 1`, refitting after removing one transfers its weight to others. Guyon et al. describe one-at-a-time removal and use larger blocks only to save computation with thousands of genes. **Size**: how many features to keep is a hyperparameter chosen using **RFECV**, which runs RFE in each fold, measures validation accuracy for each size $m$ and maximizes the mean.
+
+The last sentence hides wrapper risk: the winning subset's CV score is the maximum of many noisy scores. This is “best of $N$” bias from <Ref to="m11.nested-cross-validation">nested cross-validation</Ref>, corrected likewise: honest estimation of “search best subset and fit” needs an outer loop unseen by search.
+
+## Embedded methods
+
+<Definition title="Embedded selection">
+In <Concept id="m11.embedded-selection">embedded feature selection</Concept>, selection is part of fitting: penalty or structure causes the model to stop using features. The canonical example is <Ref to="m11.lasso">lasso</Ref>, which with large enough $\lambda$ sets coefficients of features not worth their penalty to 0; <Ref to="m11.elastic-net">elastic net</Ref> adds an $\ell_2$ component sharing weight among correlated features. Another is thresholding forest or GBDT importance (`SelectFromModel`).
+</Definition>
+
+Lasso performs in one fit what wrappers do with hundreds, using a linear model on all features and thus seeing conditional relevance **within linearity**: linear lasso misses XOR like a filter because no linear combination of $x_1$ and $x_2$ separates it. With objective $\frac{1}{2n}\norm{\vb{y} - \mat{X}\vb{\beta}}^2 + \lambda\norm{\vb{\beta}}_1$ and standardized features, <Ref to="m11.lasso-optimality-conditions">optimality conditions</Ref> say a feature enters when $\abs{\vb{x}_j\T\vb{r}}/n$, its covariance with residuals, reaches $\lambda$. Two theoretical cautions. Exact recovery of true set $S$ requires **irrepresentability** (Zhao and Yu, 2006): with $\mat{C} = \mat{X}\T\mat{X}/n$ partitioned into $S$ and complement $N$ blocks, $\norm{\mat{C}_{NS}\mat{C}_{SS}^{-1}\operatorname{sign}(\vb{\beta}_S)}_\infty \le 1 - \eta$ must hold for some $\eta > 0$. Each component regresses a noise feature on true ones weighted by coefficient signs: no noise feature can be too well represented by true features. Zhao and Yu show the condition is sufficient and, in weak form ($\eta = 0$), necessary for consistent signed-support recovery: if it fails no $\lambda$ choice achieves it, and lasso includes noise or removes true features. Second, near duplicates are selected (or share weight) according to tiny noise differences, so choices change across samples. The third interactive shows correlation's effect.
+
+Trees usually use mean decrease impurity (MDI) importance. As you know it is <Ref to="m11.impurity-importance-bias">biased</Ref> toward features with many distinct values: more split candidates make chance training impurity reduction more likely. Selection inherits this, and the lab shows an MDI threshold retaining **only** continuous noise and dropping the sole informative feature. **Permutation importance** on unseen data lacks this problem; its interpretation is covered in <Ref to="m30.permutation-feature-importance">another lesson</Ref> and here serves only as selection criterion.
+
+## Selection bias
+
+<Definition title="Feature selection bias">
+<Concept id="m11.selection-bias">Selection bias</Concept> occurs when CV or holdout error estimation uses data that helped select features. It estimates not the complete “select and fit” procedure, but a model whose features were chosen using labels now used to evaluate it. Optimism grows with candidate count $p$ and retained count $k$ (more noise fitted) until $k$ approaches $p$ and selection vanishes; it decreases with $n$.
+</Definition>
+
+You saw this as <Ref to="m11.data-leakage">data leakage</Ref>. Here we quantify it. With response independent of all features, each sample correlation with $Y$ is approximately $\Normal(0, 1/n)$, and by the <Ref to="m04.maximal-inequality">maximal inequality</Ref> the expected maximum of $p$ absolute values is at most $\sqrt{2\ln(2p)/n}$: with $n = 60$, $0.50$ for $p = 1000$ and $0.57$ for $p = 10\,000$. The bound grows with $\sqrt{\ln p}$ slowly but indefinitely. In the interactive it appears on test $t$ scale: with $n = 60$ and $p = 1000$, maximum noise-feature $\abs{t}$ averages $3.7$, corresponding to $p$ value below $10^{-3}$ for a feature chosen in advance. Selected using all rows, features carry those rows' noise, and subsequent CV evaluates them on those same rows.
+
+Ambroise and McLachlan (2002) measured this in the setting behind published near-zero classification errors with a few genes. On colon cancer data (62 tissues, 2000 genes), they randomly permuted labels 20 times, eliminating signal, and chose genes using SVM recursive elimination. With selection **outside** leave-one-out CV, mean estimated error was almost zero with 128 genes and 10% with only 8. Selection inside 10-fold CV and .632+ bootstrap yielded 40–45%, consistent with learning nothing. The interactive reproduces this with a controllable model.
+
+<Figure title="Selection leakage" interactive caption="Explicit model: $p$ independent $\Normal(0, 1)$ features and balanced class. Without signal none depends on class. With signal, 10 features have means separated by $\delta = 1$ standard deviation. Selector chooses $k$ highest Welch $\abs{t}$ features and classifier is diagonal LDA. For each dataset (one point) compute 5-fold CV with selection before CV on all rows (orange), CV repeating selection within each fold (blue), and true accuracy of the procedure trained on $n$ rows on 1000 new examples (gray). Below are means over $k$. Without signal raise $p$ to 10 000 and vary $k$. With signal compare orange and gray: optimism persists when there is something to learn.">
+  <SelectionLeak client:visible locale="en" />
+</Figure>
+
+Three observations confirmed by the scikit-learn lab. **Without signal**, outside-CV selection yields far above chance accuracy, with gap increasing in $p$ and $k$ (each feature brings a small spurious label correlation and the classifier sums them): with $n = 60$ and $k = 20$, $76\,\%$ with $p = 100$, $92\,\%$ with $p = 1000$ and $97\,\%$ with $p = 10\,000$. Inside-CV selection averages $50\,\%$, the correct answer. **With signal**, outside selection still inflates estimates above new-data accuracy: optimism about 4–8 points for $k$ from 1 to 12, rising to 25 with $k = 200$ when nearly all selected features are noise. **Inside-CV selection** matches true accuracy for small $k$ and is 2–3.5 points below for $k \ge 5$: it trains on $80\,\%$ rather than $100\,\%$ of rows, the usual CV pessimism.
+
+The rule is mechanical: **everything looking at labels belongs inside validation**. This includes choosing top $k$, how many to keep ($k$ is a hyperparameter: CV selection is search and its winning score optimistic, requiring nested CV), importance thresholds and supervised transformations. Operations not looking at $y$ (scaling, imputation) leak less but remain procedural errors. In scikit-learn use a `Pipeline` whose first supervised step is the selector and CV fitting the whole pipeline in each fold (the CV <Ref to="m11.preprocessing-pipeline">pipeline section</Ref> builds this from scratch).
+
+## Stability
+
+Even with correct validation, a feature set is a statistical result that changes with sample. Two sources: small $n$ relative to $p$ (score noise comparable to feature differences), and correlation (if $x_a$ and $x_b$ say the same thing, small sample changes decide which remains). Measure stability using $M$ selections $\hat S_1, \dots, \hat S_M$ from resamples.
+
+**Jaccard.** The simplest is mean pairwise Jaccard similarity,
+
+$$
+\hat\Phi_J = \frac{1}{\binom{M}{2}}\sum_{a < b}\frac{\abs{\hat S_a \cap \hat S_b}}{\abs{\hat S_a \cup \hat S_b}}.
+$$
+
+It is 1 if all selections match and 0 if none share features. Its flaw is that it is **not chance-corrected**, and baseline depends on $k$ and $p$: two random $k$-feature subsets among $p$ have $\E\abs{A \cap B} = k^2/p$ and typical Jaccard around $k/(2p - k)$. With $p = 60$, chance gives $0.05$ for $k = 5$ and $0.33$ for $k = 30$. Whether $0.4$ is good depends on $k$.
+
+**Nogueira measure.** Nogueira, Sechidis and Brown (2018) require five properties (defined for different subset sizes, strictly monotonic in agreement, bounded, maximal exactly for identical selections, and chance-corrected), show no common measure has all, and propose one that does, with confidence intervals and tests. Let $\hat p_f$ be selection frequency of feature $f$ across $M$ selections and $\bar k$ mean size. With $s_f^2 = \frac{M}{M-1}\hat p_f(1 - \hat p_f)$ unbiased variance of the “$f$ selected” indicator,
+
+$$
+\hat\Phi = 1 - \frac{\frac{1}{p}\sum_{f=1}^{p} s_f^2}{\frac{\bar k}{p}\left(1 - \frac{\bar k}{p}\right)}.
+$$
+
+The numerator is mean feature-indicator variance; denominator is that under independent feature selection with probability $\bar k/p$, as in random selection. It is 1 for identical selections and has expectation 0 for random fixed-size selections, regardless of $k$ (checked in the cell).
+
+A lab warning: **stable does not mean correct**. A filter can always select the same wrong features, e.g., neighbors highly correlated with true ones.
+
+### Stability selection
+
+Meinshausen and Bühlmann (2010) suggest looking at how **frequently** each feature is selected rather than trusting one selection, keeping those chosen almost always.
+
+<Definition title="Stability selection">
+Let $\hat S^\lambda(I)$ be the set a method (lasso with penalty $\lambda$) selects on subsample $I$ of size $\lceil n/2 \rceil$ without replacement. <Concept id="m11.stability-selection">Stability selection</Concept> estimates each feature's **selection probability** $\hat\pi_k^\lambda = \Pr^*(k \in \hat S^\lambda(I))$ (with $B$ random subsamples, $\Pr^*$ is over subsamples with data fixed) and returns the **stable set**
+
+$$
+\hat S^{\text{estable}} = \Big\{ k : \max_{\lambda \in \Lambda} \hat\pi_k^\lambda \ge \pi_{\text{thr}} \Big\}, \qquad \tfrac12 < \pi_{\text{thr}} \le 1,
+$$
+
+where $\Lambda$ is a penalty range. It wraps any selection method rather than introducing a new one.
+</Definition>
+
+Its value is **false-positive control**. Let $\hat S^\Lambda(I) = \bigcup_{\lambda \in \Lambda}\hat S^\lambda(I)$ and $q_\Lambda = \E\abs{\hat S^\Lambda(I)}$ be expected selected count. Let $S$ be true features, $N = S^c$ noise and $V = \abs{N \cap \hat S^{\text{estable}}}$ false positives.
+
+<Theorem title="Meinshausen–Bühlmann bound">
+Suppose (H1) indicators $\{\ind[k \in \hat S^\Lambda(I)]\}_{k \in N}$ are **exchangeable** and (H2) the procedure is no worse than random: $\E\abs{S \cap \hat S^\Lambda}/\abs{S} \ge \E\abs{N \cap \hat S^\Lambda}/\abs{N}$. Then for $\tfrac12 < \pi_{\text{thr}} \le 1$ and even $n$,
+
+$$
+\E[V] \le \frac{1}{2\pi_{\text{thr}} - 1}\cdot\frac{q_\Lambda^2}{p}.
+$$
+
+Expectation is over iid data and subsampling. This also holds for the $\max_\lambda$ set, because $\max_\lambda \hat\pi_k^\lambda \le \hat\pi_k^\Lambda$ and the first is contained in the union-based stable set.
+</Theorem>
+
+<Proof>
+Write $\hat S(I)$ for $\hat S^\Lambda(I)$ and $\hat\pi_k = \Pr^*(k \in \hat S(I))$.
+
+*Step 1: noise features are selected with probability at most $q/p$.* By (H1), $\theta = \Pr(k \in \hat S(I))$ is equal for all $k \in N$, and $\E\abs{N \cap \hat S} = \abs{N}\theta$. By (H2), $\E\abs{S \cap \hat S} \ge \abs{S}\theta$. Summing gives $q \ge (\abs{S} + \abs{N})\theta = p\theta$.
+
+*Step 2: frequent selection implies selection in both halves.* If $I$ is a uniform subsample of size $n/2$, complement $I^c$ is too, so $\Pr^*(k \in \hat S(I^c)) = \hat\pi_k$ and by Bonferroni $\Pr^*\big(k \in \hat S(I) \cap \hat S(I^c)\big) \ge 2\hat\pi_k - 1$.
+
+*Step 3: Markov.* If $\hat\pi_k \ge \pi_{\text{thr}}$ then $2\hat\pi_k - 1 \ge 2\pi_{\text{thr}} - 1 > 0$, hence $\ind[\hat\pi_k \ge \pi_{\text{thr}}] \le \Pr^*\big(k \in \hat S(I) \cap \hat S(I^c)\big)/(2\pi_{\text{thr}} - 1)$.
+
+*Step 4: expectation over data.* $I$ and $I^c$ are disjoint and data iid, so $\hat S(I)$ and $\hat S(I^c)$ are independent identically distributed: $\E\,\Pr^*\big(k \in \hat S(I) \cap \hat S(I^c)\big) = \theta^2$. Summing over $k \in N$,
+
+$$
+\E[V] \le \frac{\abs{N}\theta^2}{2\pi_{\text{thr}} - 1} \le \frac{\abs{N}}{2\pi_{\text{thr}} - 1}\cdot\frac{q^2}{p^2} \le \frac{q^2}{(2\pi_{\text{thr}} - 1)\,p}. \qquad \blacksquare
+$$
+</Proof>
+
+Two readings. **This is a guarantee, not an estimate**: the bound is conservative and requires exchangeable noise. Noise features strongly correlated with true ones violate the assumption and invalidate the bound. **It replaces choosing $\lambda$ with choosing $\pi_{\text{thr}}$ and $q$**, much easier: authors report little change with $\pi_{\text{thr}}$ between $0.6$ and $0.9$, and suggest fixing $q$ (hence $\Lambda$) and $\pi_{\text{thr}}$ to reach the desired false-positive bound. With $q = 10$, $p = 1000$ and $\pi_{\text{thr}} = 0.9$ the bound is $100/(0.8 \cdot 1000) = 0.125$.
+
+<Figure title="Stability paths" interactive caption="Explicit model: $n = 100$, $p = 60$, AR(1) correlation between neighboring features ($\rho$), $y = \vb{x}\T\vb{\beta} + \sigma\eps$ with five true features (colored) and 55 noise (gray). For each $\lambda$ each curve is lasso selection frequency across 80 half-data subsamples. Red line is $\pi_{\text{thr}}$ (drag it or use slider); shading is $\Lambda$, maximum $\lambda$ to $\lambda_{\min}$. Features whose curves touch the line within $\Lambda$ form the stable set (dots). Below are bound and actual false positives. Start with $\rho = 0.6$ and $\sigma = 1.5$: full-data lasso with $\lambda_{\min}$ includes noise, stable set does not. Raise threshold, then $\rho$ and $\sigma$, and observe losses.">
+  <StabilityPaths client:visible locale="en" />
+</Figure>
+
+Initially full-data lasso at $\lambda_{\min}$ chooses 8 features, 3 noise. With $\pi_{\text{thr}} = 0.8$ the stable set is exactly the 5 true features; $q_\Lambda \approx 10.5$ and bound $3.1$: expected false positives at most 3.1, here 0. The bound is true and uninformative because it holds over an entire problem class. Raising $\rho$ to $0.9$ or noise to $\sigma = 3$ makes the stable set lose true features at $\pi_{\text{thr}} = 0.9$: selection probabilities split with correlated neighbors or fall under noise. Stability selection thus trades power for fewer false positives. Range $\Lambda$ matters: take $\lambda_{\min}$ to $0.04\,\lambda_{\max}$ and full-data lasso selects 24 features (19 noise), $q_\Lambda$ rises to 28 and bound to 21.8, guaranteeing nothing; yet at $\pi_{\text{thr}} = 0.8$ only one noise feature enters. Thus Meinshausen and Bühlmann recommend fixing $\Lambda$ from desired $q$, not vice versa.
+
+### Knockoffs: controlling false discovery rate
+
+The bound controls the expected **number** of false positives. Often the desired quantity is their **proportion**: false discovery rate $\mathrm{FDR} = \E[V/\max(R, 1)]$, with $R$ selected features, which <Ref to="m05.benjamini-hochberg">Benjamini–Hochberg</Ref> controls using $p$ values. **Knockoffs** (Barber and Candès, 2015) achieve feature-selection control in regression without $p$ values: for each feature $X_j$ construct a copy $\tilde X_j$ mimicking original correlation structure ($\tilde{\mat{X}}\T\tilde{\mat{X}} = \mat{X}\T\mat{X}$ and each copy's same correlation with other originals) without looking at $\vb{y}$, adding no response information beyond originals. Compute statistic $W_j$ comparing importance of $X_j$ and its copy (e.g., lasso entry $\lambda$), then threshold $W_j$ so copies, known false discoveries, estimate false discoveries among originals. In a Gaussian-noise linear model with $n \ge p$, Barber–Candès knockoff+ controls FDR exactly in finite samples without design, coefficient-size or noise-level assumptions (basic knockoff controls the weaker variant $\E[V/(R + 1/\alpha)]$ with target $\alpha$). Construction and proof are in <Ref to="m05.knockoff-filter">knockoffs</Ref>; in practice stability selection suits robustness with any base method, knockoffs a guarantee on false-discovery proportion.
+
+A reminder connecting the sections: both stability selection and knockoffs identify features **associated with response** with few false positives. Neither establishes **causes**. Predictive selection differs from identifying what acts on $Y$; that is <Ref to="m27-l01">causality</Ref>, including post-selection inference ($p$ values from a model fitted on features chosen using the same data lack their nominal distribution).
+
+## Lab 1: feature selection from scratch
+
+First mutual information. Implement both nearest-neighbor estimators (continuous feature with discrete class, and two continuous variables), compare with `mutual_info_classif`, and test XOR.
+
+```python run title="Nearest-neighbor mutual information from scratch"
+import numpy as np
+from scipy.special import digamma
+from sklearn.datasets import load_breast_cancer
+from sklearn.feature_selection import mutual_info_classif
+
+def mi_cd(X, y, k=3, seed=0):
+    """I(X; Y) con X continuo (n, d) e Y discreta: estimador de Ross (2014), variante de KSG."""
+    rng = np.random.default_rng(seed)
+    X = np.asarray(X, dtype=float).reshape(len(y), -1)
+    X = X / X.std(axis=0)
+    X = X + 1e-10 * np.abs(X).mean() * rng.standard_normal(X.shape)   # rompe los empates
+    n = len(y)
+    radio, k_i, n_y = np.empty(n), np.empty(n), np.empty(n)
+    for c in np.unique(y):
+        idx = np.flatnonzero(y == c)
+        kc = min(k, len(idx) - 1)
+        D = np.abs(X[idx][:, None, :] - X[idx][None, :, :]).max(axis=2)       # distancia de Chebyshev
+        np.fill_diagonal(D, np.inf)
+        radio[idx] = np.partition(D, kc - 1, axis=1)[:, kc - 1]               # distancia al k-ésimo vecino de su clase
+        k_i[idx], n_y[idx] = kc, len(idx)
+    D = np.abs(X[:, None, :] - X[None, :, :]).max(axis=2)
+    m = (D <= radio[:, None]).sum(axis=1) - 1                                  # vecinos de cualquier clase dentro de ese radio
+    return max(0.0, digamma(n) + digamma(k_i).mean() - digamma(n_y).mean() - digamma(m).mean())
+
+def mi_cc(x, z, k=3, seed=0):
+    """I(X; Z) entre dos variables continuas: KSG, algoritmo 1."""
+    rng = np.random.default_rng(seed)
+    x = x / x.std() + 1e-10 * rng.standard_normal(len(x))
+    z = z / z.std() + 1e-10 * rng.standard_normal(len(z))
+    n = len(x)
+    dx, dz = np.abs(x[:, None] - x[None, :]), np.abs(z[:, None] - z[None, :])
+    dj = np.maximum(dx, dz)
+    np.fill_diagonal(dj, np.inf)
+    eps = np.partition(dj, k - 1, axis=1)[:, k - 1]                            # distancia al k-ésimo vecino en el espacio conjunto
+    nx, nz = (dx < eps[:, None]).sum(axis=1) - 1, (dz < eps[:, None]).sum(axis=1) - 1
+    return max(0.0, digamma(k) + digamma(n) - (digamma(nx + 1) + digamma(nz + 1)).mean())
+
+datos = load_breast_cancer()
+X, y, nombres = datos.data, datos.target, np.array(datos.feature_names)
+propia = np.array([mi_cd(X[:, j], y) for j in range(X.shape[1])])
+sk = mutual_info_classif(X, y, n_neighbors=3, random_state=0)
+print(f"Breast cancer (n = {len(y)}, p = {X.shape[1]}): diferencia máxima con mutual_info_classif = {np.abs(propia - sk).max():.4f}")
+for j in np.argsort(-propia)[:4]:
+    print(f"  {nombres[j]:22s} propia {propia[j]:.4f}   sklearn {sk[j]:.4f}")
+
+# XOR: cada variable por separado no dice nada; el par sí
+rng = np.random.default_rng(0)
+c = rng.integers(0, 2, (400, 2))
+Z = (2 * c - 1) + 0.5 * rng.standard_normal((400, 2))
+yx = c[:, 0] ^ c[:, 1]
+print(f"XOR (n = 400): I(x1; y) = {mi_cd(Z[:, 0], yx):.3f}   I(x2; y) = {mi_cd(Z[:, 1], yx):.3f}   I((x1, x2); y) = {mi_cd(Z, yx):.3f}   (ln 2 = {np.log(2):.3f})")
+```
+
+Differences from scikit-learn, a few thousandths (largest $0.0055$), come from noise both add to break ties (data are rounded). For XOR the estimator reproduces theory: each feature alone is a few hundredths of a nat, pair $0.58$, below $\ln 2$ because groups overlap slightly.
+
+Now filters against redundancy. Split train/test, compute using training only and compare top five by $F$, top five by mutual information and mRMR, with mean absolute correlation among selected features measuring redundancy. (Selection happens **once** on training and evaluation uses untouched test: no leakage.)
+
+```python run title="Filters and greedy mRMR"
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+from sklearn.feature_selection import f_classif
+
+def mrmr(X, y, m, k=3):
+    """mRMR voraz (criterio de la diferencia): máx. I(Xj; Y) menos la media de I(Xj; Xs) sobre las ya elegidas."""
+    p = X.shape[1]
+    rel = np.array([mi_cd(X[:, j], y, k) for j in range(p)])
+    red = np.zeros(p)                              # suma de I(Xj; Xs) sobre las elegidas
+    elegidas = [int(np.argmax(rel))]
+    while len(elegidas) < m:
+        s = elegidas[-1]
+        for j in range(p):
+            if j not in elegidas:
+                red[j] += mi_cc(X[:, j], X[:, s], k)
+        puntuacion = rel - red / len(elegidas)
+        puntuacion[elegidas] = -np.inf
+        elegidas.append(int(np.argmax(puntuacion)))
+    return elegidas, rel
+
+Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.3, stratify=y, random_state=0)
+mu, sd = Xtr.mean(0), Xtr.std(0)
+Ztr, Zte = (Xtr - mu) / sd, (Xte - mu) / sd          # estandarizado con el entrenamiento
+elegidas_mrmr, rel = mrmr(Ztr, ytr, 5)
+F, _ = f_classif(Ztr, ytr)
+conjuntos = {"ANOVA F": np.argsort(-F)[:5], "información mutua": np.argsort(-rel)[:5], "mRMR": np.array(elegidas_mrmr)}
+
+def evalua(idx):
+    modelo = LogisticRegression(max_iter=1000).fit(Ztr[:, idx], ytr)
+    C = np.abs(np.corrcoef(Ztr[:, idx].T))
+    redundancia = (C.sum() - len(idx)) / (len(idx) * (len(idx) - 1))
+    return modelo.score(Zte[:, idx], yte), redundancia
+
+for nombre, idx in conjuntos.items():
+    acc, red = evalua(idx)
+    print(f"{nombre:18s} |corr| media entre las elegidas {red:.2f}   exactitud en test {acc:.3f}   {', '.join(nombres[idx])}")
+print(f"las 30 variables: exactitud en test {LogisticRegression(max_iter=1000).fit(Ztr, ytr).score(Zte, yte):.3f}   (171 ejemplos de test: un acierto de diferencia = {1/len(yte):.3f})")
+```
+
+Both filters choose five features with mean correlation $0.88$: perimeters, radii and areas of the same tumor, measuring the same thing. mRMR lowers this to $0.41$ by selecting other types (texture, smoothness). But test accuracies $0.936$, $0.930$ and $0.947$ differ by one to three correct out of 171 and establish nothing. Choices and redundancy are robust: five of 30 features capture nearly everything all 30 provide ($0.959$), because the problem is easy. Redundancy matters when $k$ is small and data difficult.
+
+Wrappers. Implement RFE with scikit-learn's rule (`ranking_` is 1 for retained features, larger for earlier removal), and RFECV evaluating each feature count in each fold using one-at-a-time removal.
+
+```python run title="RFE and RFECV from scratch"
+from sklearn.feature_selection import RFE, RFECV
+from sklearn.model_selection import StratifiedKFold
+
+def rfe(factory, X, y, n_features, step=1):
+    """Eliminación recursiva: ajusta, descarta las `step` variables de menor |coef| y repite. ranking_ = 1 para las que quedan."""
+    soporte = np.ones(X.shape[1], dtype=bool)
+    ranking = np.ones(X.shape[1], dtype=int)
+    while soporte.sum() > n_features:
+        n_quitar = min(step, soporte.sum() - n_features)
+        idx = np.flatnonzero(soporte)
+        modelo = factory().fit(X[:, idx], y)
+        importancia = np.linalg.norm(np.atleast_2d(modelo.coef_), axis=0)
+        soporte[idx[np.argsort(importancia)[:n_quitar]]] = False
+        ranking[~soporte] += 1
+    return soporte, ranking
+
+def rfecv(factory, X, y, cv):
+    """RFE con un paso de una variable en cada pliegue; la exactitud de validación se mide en cada tamaño."""
+    p = X.shape[1]
+    puntuacion = np.zeros(p + 1)                     # puntuacion[m] = exactitud media con las m variables que quedan
+    for tr, va in cv.split(X, y):
+        soporte = np.ones(p, dtype=bool)
+        while True:
+            idx = np.flatnonzero(soporte)
+            modelo = factory().fit(X[tr][:, idx], y[tr])
+            puntuacion[len(idx)] += modelo.score(X[va][:, idx], y[va]) / cv.get_n_splits()
+            if len(idx) == 1:
+                break
+            soporte[idx[np.argmin(np.linalg.norm(np.atleast_2d(modelo.coef_), axis=0))]] = False
+    mejor = int(np.argmax(puntuacion[1:])) + 1       # empate: el menor número de variables
+    return mejor, puntuacion[1:]
+
+fabrica = lambda: LogisticRegression(max_iter=1000)
+soporte, ranking = rfe(fabrica, Ztr, ytr, 5)
+ref = RFE(fabrica(), n_features_to_select=5).fit(Ztr, ytr)
+print("RFE propio == sklearn:", np.array_equal(soporte, ref.support_) and np.array_equal(ranking, ref.ranking_))
+print("  elegidas:", ", ".join(nombres[soporte]))
+print("  exactitud en test:", round(fabrica().fit(Ztr[:, soporte], ytr).score(Zte[:, soporte], yte), 3))
+
+cv = StratifiedKFold(5, shuffle=True, random_state=0)
+m_estrella, curva = rfecv(fabrica, Ztr, ytr, cv)
+ref_cv = RFECV(fabrica(), step=1, cv=cv, scoring="accuracy").fit(Ztr, ytr)
+print(f"RFECV propio: {m_estrella} variables; sklearn: {ref_cv.n_features_}")
+print("  exactitud de CV con 1, 2, 3, 5, 10, 20, 30 variables:", ", ".join(f"{curva[m-1]:.3f}" for m in (1, 2, 3, 5, 10, 20, 30)))
+se = np.sqrt(curva.max() * (1 - curva.max()) / len(ytr))
+print(f"  error típico binomial de esa exactitud: {se:.3f}; el menor tamaño dentro de una desviación típica del máximo es {int(np.argmax(curva >= curva.max() - se)) + 1}")
+```
+
+Our RFE exactly reproduces scikit-learn support and ranking, and RFECV chooses the same feature count. The curve rises fast to five features ($0.972$), then slowly to $0.987$ at 30. Its maximum at 18 selects “best of 30” noisy scores; the one-standard-error rule (smallest model within one standard error of maximum, proposed by Breiman et al. for tree pruning) keeps 6, with binomial standard error $0.006$ (underestimating real noise since folds share data). Best size depends on feature cost; the curve maximum cannot be reported as final-model accuracy.
+
+Embedded methods and stability. First lasso coordinate descent across many subsamples at once (NumPy vectors over subsamples), and stability selection on top, with the third interactive's model (different concrete data because random generator differs).
+
+```python run title="Lasso and stability selection from scratch"
+from sklearn.linear_model import LassoCV
+
+def datos_dispersos(n=100, p=60, rho=0.6, sigma=1.5, seed=0):
+    """X con correlación AR(1) entre variables vecinas; 5 variables reales (posiciones 4, 16, 28, 40, 52)."""
+    rng = np.random.default_rng(seed)
+    E = rng.standard_normal((n, p))
+    X = E.copy()
+    for j in range(1, p):
+        X[:, j] = rho * X[:, j - 1] + np.sqrt(1 - rho**2) * E[:, j]
+    beta = np.zeros(p)
+    beta[[4, 16, 28, 40, 52]] = [2.0, -1.5, 1.2, -1.0, 0.8]
+    return X, X @ beta + sigma * rng.standard_normal(n), beta
+
+def lasso_lote(Xb, yb, lam, beta, r, barridos=200, tol=1e-5):
+    """Descenso por coordenadas para B lassos a la vez. Xb: (B, p, m) estandarizado; beta y r se actualizan en sitio."""
+    B, p, m = Xb.shape
+    for _ in range(barridos):
+        cambio = 0.0
+        for j in range(p):
+            xj = Xb[:, j, :]
+            rho = (xj * r).sum(axis=1) / m + beta[:, j]
+            nuevo = np.sign(rho) * np.maximum(np.abs(rho) - lam, 0.0)      # umbral suave
+            d = nuevo - beta[:, j]
+            r -= xj * d[:, None]
+            beta[:, j] = nuevo
+            cambio = max(cambio, np.abs(d).max())
+        if cambio < tol:
+            break
+
+def seleccion_estable(X, y, q=10, B=100, seed=0):
+    """Stability selection: frecuencia de selección del lasso en B submuestras de la mitad, para λ >= λ_q (|S| medio ≈ q)."""
+    rng = np.random.default_rng(seed)
+    n, p = X.shape
+    Xc, yc = (X - X.mean(0)) / X.std(0), y - y.mean()
+    lam_max = np.abs(Xc.T @ yc).max() / n
+    idx = np.stack([rng.permutation(n)[: n // 2] for _ in range(B)])
+    Xs = X[idx] - X[idx].mean(axis=1, keepdims=True)
+    Xs = np.ascontiguousarray((Xs / Xs.std(axis=1, keepdims=True)).transpose(0, 2, 1))   # (B, p, n/2)
+    ys = y[idx] - y[idx].mean(axis=1, keepdims=True)
+    beta, r = np.zeros((B, p)), ys.copy()
+    visto = np.zeros((B, p), dtype=bool)                      # unión de las variables elegidas con λ >= λ actual
+    frec = np.zeros(p)
+    for lam in lam_max * np.logspace(0, np.log10(0.04), 24):
+        lasso_lote(Xs, ys, lam, beta, r)
+        sel = beta != 0
+        visto |= sel
+        frec = np.maximum(frec, sel.mean(axis=0))              # máx. sobre λ de la frecuencia de selección
+        if sel.sum(axis=1).mean() >= q:
+            break
+    qL = visto.sum(axis=1).mean()
+    return frec, qL, lam / lam_max
+
+def cota_falsos_positivos(q, p, umbral):
+    return q**2 / ((2 * umbral - 1) * p)
+
+X, y, beta = datos_dispersos()
+n, p = X.shape
+real = beta != 0
+frec, qL, razon = seleccion_estable(X, y, q=10)
+print(f"Λ llega hasta λ/λmáx = {razon:.3f}; q_Λ = {qL:.1f} variables por submuestra (de p = {p})")
+Xc, yc = (X - X.mean(0)) / X.std(0), y - y.mean()
+lasso = LassoCV(cv=5, random_state=0).fit(Xc, yc)
+sel = lasso.coef_ != 0
+print(f"LassoCV (λ elegido por CV): {sel.sum()} variables, {(sel & real).sum()} reales y {(sel & ~real).sum()} falsas")
+print(f"frecuencia de selección: reales {np.round(frec[real], 2)}   las 5 mayores de ruido {np.round(np.sort(frec[~real])[::-1][:5], 2)}")
+for umbral in (0.6, 0.8, 0.9):
+    est = frec >= umbral
+    print(f"π_thr = {umbral}: {est.sum()} variables, {(est & real).sum()} reales y {(est & ~real).sum()} falsas;  cota E[V] <= {cota_falsos_positivos(qL, p, umbral):.2f}")
+```
+
+CV-selected lasso retains 14 features, 9 false. Stability selection puts three of five true features at frequency 1 and the other two at $0.89$ and $0.61$: weakest ($\beta = 0.8$) is **below** the top two noise ($0.66$ and $0.63$), so no threshold separates it. Thus $\pi_{\text{thr}} = 0.6$ includes five true and 2 false, while $0.8$ and $0.9$ admit no false but lose one or two true. Bounds ($9.12$, $3.04$ and $2.28$ expected false positives) greatly exceed observed (2, 0, 0): worst-case guarantees. Bound $\pi_{\text{thr}} = 0.6$ exceeds stable set size (7 features), and $0.9$ (2.28 for a set of 3) is little better: as bound is $q_\Lambda^2/p$ times a factor above 1, it informs only if $q_\Lambda$ is small relative to $\sqrt{p}$, here $q_\Lambda = 10.5$ versus $\sqrt{60} \approx 7.7$. With $p = 1000$ and $q = 10$ as before it does inform.
+
+Stability measures: the two functions, also two coding exercises below, and their random-selection baseline.
+
+```python run title="Jaccard and Nogueira and their baselines"
+from itertools import combinations
+
+def jaccard_estabilidad(selecciones):
+    """Media de |A ∩ B| / |A ∪ B| sobre todos los pares de subconjuntos (índices de variables)."""
+    conj = [set(map(int, s)) for s in selecciones]
+    valores = [len(a & b) / len(a | b) if a | b else 1.0 for a, b in combinations(conj, 2)]
+    return float(np.mean(valores))
+
+def nogueira(Z):
+    """Medida de Nogueira, Sechidis y Brown (2018). Z: matriz (M, p) de 0 y 1, una fila por selección."""
+    Z = np.asarray(Z, dtype=float)
+    M, p = Z.shape
+    pf = Z.mean(axis=0)                                  # frecuencia de selección de cada variable
+    k_medio = Z.sum(axis=1).mean()
+    var_insesgada = M / (M - 1) * pf * (1 - pf)
+    return 1 - var_insesgada.mean() / ((k_medio / p) * (1 - k_medio / p))
+
+def a_matriz(selecciones, p):
+    Z = np.zeros((len(selecciones), p))
+    for i, s in enumerate(selecciones):
+        Z[i, list(s)] = 1
+    return Z
+
+# Línea base: subconjuntos de tamaño k elegidos al azar entre p = 60
+rng = np.random.default_rng(0)
+for k in (5, 12, 30):
+    azar = [rng.choice(p, k, replace=False) for _ in range(300)]
+    print(f"k = {k:2d} al azar: Jaccard medio {jaccard_estabilidad(azar):.3f} (aprox. k/(2p - k) = {k / (2 * p - k):.3f})   Nogueira {nogueira(a_matriz(azar, p)):+.3f}")
+```
+
+Random Jaccard rises $0.05$ to $0.34$ going from $k = 5$ to $k = 30$, while Nogueira gives zero ($-0.001$ to $0.000$) in all three: chance-corrected. Now three selectors across ten $80\,\%$ subsamples of the same data. Measure stability and correctness, since true features are known here.
+
+```python run title="Which selector is stable? Which is correct?"
+from sklearn.feature_selection import f_regression
+
+M = 10
+sub = np.stack([rng.permutation(n)[: int(0.8 * n)] for _ in range(M)])
+sel_f, sel_lasso = [], []
+for i in range(M):
+    Xi, yi = X[sub[i]], y[sub[i]]
+    F_i, _ = f_regression(Xi, yi)
+    sel_f.append(np.argsort(-F_i)[:5])
+    c = LassoCV(cv=5, random_state=0).fit((Xi - Xi.mean(0)) / Xi.std(0), yi - yi.mean())
+    sel_lasso.append(np.flatnonzero(c.coef_))
+print(f"{M} submuestras del 80 %: top-5 por F y lasso con λ por CV calculados")
+```
+
+```python run title="Stability selection on the same subsamples"
+sel_estable = [np.flatnonzero(seleccion_estable(X[sub[i]], y[sub[i]], q=10, B=20, seed=i)[0] >= 0.8) for i in range(M)]
+for nombre, S in [("top-5 por F de regresión", sel_f), ("lasso con λ por CV", sel_lasso), ("stability selection (π_thr = 0.8)", sel_estable)]:
+    tam = np.mean([len(s) for s in S])
+    print(f"{nombre:36s} tamaño medio {tam:5.1f}   Jaccard {jaccard_estabilidad(S):.3f}   Nogueira {nogueira(a_matriz(S, p)):.3f}   reales {np.mean([real[s].sum() for s in S]):.1f}/5   falsas {np.mean([(~real[s]).sum() for s in S]):.1f}")
+```
+
+Three profiles. Lasso with CV $\lambda$ recovers all five true features in every subsample but selects about 19 total and is least stable (Nogueira $0.42$). Stability selection is most stable ($0.86$) and admits least noise, losing one or two true features. Top five by $F$ is fairly stable ($0.75$) and consistently wrong: fewer than 3 of 5 true, over 2 false on average, correlated neighbors. Stable is not correct. (Ten subsamples and 20 inner subsamples give noisy figures; retain method ordering.)
+
+Finally tree importance: a forest with one informative binary and four noise features (three continuous, one 10-level categorical), comparing MDI threshold with permutation importance on test data.
+
+```python run title="MDI versus permutation as selection criterion"
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.inspection import permutation_importance
+from sklearn.feature_selection import SelectFromModel
+
+rng = np.random.default_rng(0)
+n = 600
+x_info = rng.integers(0, 2, n)                                    # binaria, informativa
+y_c = (rng.random(n) < np.where(x_info == 1, 0.70, 0.30)).astype(int)
+ruido = {"continua A": rng.standard_normal(n), "continua B": rng.standard_normal(n), "continua C": rng.standard_normal(n),
+         "categórica (10 niveles)": rng.integers(0, 10, n).astype(float)}
+Xc_ = np.column_stack([x_info] + list(ruido.values()))
+nom = ["binaria informativa"] + list(ruido)
+Xa, Xb, ya, yb = train_test_split(Xc_, y_c, test_size=0.4, random_state=0)
+bosque = RandomForestClassifier(100, random_state=0).fit(Xa, ya)
+perm = permutation_importance(bosque, Xb, yb, n_repeats=10, random_state=0).importances_mean
+print(f"{'variable':26s}{'MDI (entrenamiento)':>22s}{'permutación (test)':>22s}")
+for j in np.argsort(-bosque.feature_importances_):
+    print(f"{nom[j]:26s}{bosque.feature_importances_[j]:22.3f}{perm[j]:22.3f}")
+sfm = SelectFromModel(bosque, prefit=True)
+print("SelectFromModel (umbral = media de las importancias MDI) conserva:", [nom[j] for j in np.flatnonzero(sfm.get_support())])
+```
+
+The forest has deep trees and continuous features offer hundreds of splits fitting training noise, rewarded by MDI. The sole informative binary ranks fourth behind three continuous noise features, and `SelectFromModel`'s mean-importance threshold keeps **only three noise features**. On test, permutation puts binary far ahead and others near zero. Do not use MDI to choose across differing cardinalities.
+
+## Lab 2: selection within a scikit-learn pipeline
+
+The goal is fair-CV procedure comparison and using scikit-learn to see outside versus inside selection. Start where this is clearest, high dimensions. A function generates second-interactive data; for each dataset calculate outside-selection CV, CV with `SelectKBest` in a `Pipeline`, and true accuracy on 2000 new examples.
+
+```python run title="Selection outside or inside the loop"
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+
+def generar(n, p, q, delta, rng):
+    """Etiqueta equilibrada; p variables N(0, 1); las q primeras desplazadas ±delta/2 según la clase."""
+    y = np.repeat([0, 1], n // 2)
+    X = rng.standard_normal((n, p))
+    X[:, :q] += (y[:, None] - 0.5) * delta
+    return X, y
+
+def una_repeticion(n, p, q, delta, k, rng):
+    X, y = generar(n, p, q, delta, rng)
+    cv = StratifiedKFold(5, shuffle=True, random_state=int(rng.integers(1 << 30)))
+    clf = LogisticRegression(max_iter=1000)
+    # Fuera: se eligen las k variables con todas las filas y después se valida
+    Xk = SelectKBest(f_classif, k=k).fit_transform(X, y)
+    fuera = cross_val_score(clf, Xk, y, cv=cv).mean()
+    # Dentro: el selector es un paso del pipeline y se reajusta en cada pliegue
+    tuberia = make_pipeline(SelectKBest(f_classif, k=k), LogisticRegression(max_iter=1000))
+    dentro = cross_val_score(tuberia, X, y, cv=cv).mean()
+    # Real: el procedimiento entrenado con las n filas, en 2000 ejemplos nuevos del mismo modelo
+    Xn, yn = generar(2000, p, q, delta, rng)
+    real = tuberia.fit(X, y).score(Xn, yn)
+    return fuera, dentro, real
+
+rng = np.random.default_rng(0)
+print("n = 60, p = 1000, k = 20, 12 repeticiones")
+for etiqueta, q in [("sin señal", 0), ("10 variables reales (delta = 1)", 10)]:
+    res = np.array([una_repeticion(60, 1000, q, 1.0, 20, rng) for _ in range(12)])
+    m, s = res.mean(axis=0), res.std(axis=0)
+    print(f"  {etiqueta:33s} fuera {m[0]:.3f} ± {s[0]:.3f}   dentro {m[1]:.3f} ± {s[1]:.3f}   real {m[2]:.3f} ± {s[2]:.3f}")
+```
+
+With no signal, outside selection yields CV accuracy $0.899$ against true $0.503$; inside the pipeline $0.497$, chance, though with large dataset-to-dataset deviation $0.083$: honest estimation with $n = 60$ is noisy. With ten true features outside says $0.965$ when the procedure achieves $0.848$ on new data; inside says $0.829$, slightly pessimistic as expected.
+
+Choosing $k$ by CV is another search and must be nested. On pure noise with $k$ chosen among $\{2, 10, 50, 200\}$ by `GridSearchCV`, the search's best reported score is optimistic and nested CV corrects it:
+
+```python run title="Choosing k also belongs inside the loop (nested CV)"
+from sklearn.model_selection import GridSearchCV
+
+def una_repeticion_k(n, p, rng):
+    X, y = generar(n, p, 0, 0.0, rng)                                  # ruido puro: el acierto real es 0.5
+    sem = int(rng.integers(1 << 30))
+    interna = StratifiedKFold(3, shuffle=True, random_state=sem)
+    externa = StratifiedKFold(4, shuffle=True, random_state=sem + 1)
+    tuberia = make_pipeline(SelectKBest(f_classif), LogisticRegression(max_iter=1000))
+    busqueda = GridSearchCV(tuberia, {"selectkbest__k": [2, 10, 50, 200]}, cv=interna)
+    anidada = cross_val_score(busqueda, X, y, cv=externa).mean()      # elegir k también va dentro del bucle externo
+    return busqueda.fit(X, y).best_score_, anidada
+
+rng = np.random.default_rng(1)
+res = np.array([una_repeticion_k(60, 500, rng) for _ in range(6)])
+print("Ruido puro, n = 60, p = 500, k elegido por CV entre {2, 10, 50, 200}; 6 repeticiones, el acierto real es 0.5")
+print(f"  best_score_ de GridSearchCV: {res[:, 0].mean():.3f}     CV anidada: {res[:, 1].mean():.3f}")
+```
+
+Search congratulates itself with $0.572$ on a problem with nothing to learn; nested CV gives $0.508$. Six repetitions are too few to quantify the gap, but direction matches “best of $N$” theory.
+
+Forward sequential selection in a scikit-learn pipeline on the first ten breast cancer features (means). The wrapper is expensive (each candidate takes $K$ fits), so reduce the problem to three of ten features.
+
+```python run title="SequentialFeatureSelector inside a pipeline"
+from sklearn.datasets import load_breast_cancer
+from sklearn.feature_selection import SequentialFeatureSelector
+
+datos = load_breast_cancer()
+X, y, nombres = datos.data, datos.target, np.array(datos.feature_names)
+Z10 = (X[:, :10] - X[:, :10].mean(0)) / X[:, :10].std(0)          # las 10 variables «mean»
+cv5 = StratifiedKFold(5, shuffle=True, random_state=0)
+sfs = SequentialFeatureSelector(LogisticRegression(max_iter=1000), n_features_to_select=3, direction="forward", cv=3)
+fuera = cross_val_score(LogisticRegression(max_iter=1000), sfs.fit_transform(Z10, y), y, cv=cv5).mean()
+dentro = cross_val_score(make_pipeline(sfs, LogisticRegression(max_iter=1000)), Z10, y, cv=cv5).mean()
+print("elegidas con todos los datos:", ", ".join(nombres[:10][sfs.fit(Z10, y).get_support()]))
+print(f"forward, 3 de 10 variables: CV con la selección fuera {fuera:.3f}, dentro del pipeline {dentro:.3f}")
+```
+
+There is no appreciable difference here ($0.917$ versus $0.919$): with $n = 569$ and just 10 candidates, selection cannot learn noise at that rate. This does not justify leakage: bias grows with $p/n$ and $k$, and the pipeline is free. Finally compare all three families in scikit-learn, all inside pipelines with identical CV:
+
+```python run title="Filter, wrapper and embedded with the same API"
+from sklearn.preprocessing import StandardScaler
+from sklearn.feature_selection import SelectFromModel, mutual_info_classif, RFE
+
+def con_escalado(*pasos):
+    return make_pipeline(StandardScaler(), *pasos, LogisticRegression(max_iter=1000))
+
+familias = {
+    "sin selección": con_escalado(),
+    "filtro: SelectKBest(F), k = 5": con_escalado(SelectKBest(f_classif, k=5)),
+    "filtro: SelectKBest(MI), k = 5": con_escalado(SelectKBest(lambda a, b: mutual_info_classif(a, b, random_state=0), k=5)),
+    "envoltura: RFE, 5 variables": con_escalado(RFE(LogisticRegression(max_iter=1000), n_features_to_select=5)),
+    "embebido: L1 (SelectFromModel)": con_escalado(SelectFromModel(LogisticRegression(l1_ratio=1, solver="liblinear", C=0.1))),
+}
+for nombre, modelo in familias.items():
+    puntuaciones = cross_val_score(modelo, X, y, cv=cv5)
+    n_elegidas = modelo.fit(X, y)[1].get_support().sum() if len(modelo) > 2 else X.shape[1]
+    print(f"{nombre:34s} exactitud de CV {puntuaciones.mean():.3f} ± {puntuaciones.std():.3f}   variables en el ajuste final: {n_elegidas}")
+```
+
+On this easy 30-feature problem no family beats no selection ($0.979$): removing features saves cost and shrinks the model, not improves accuracy. With 5 features wrapper (RFE, $0.968$) loses less than filters (both $0.947$), which pick redundant features; L1 embedded picks 8 and reaches $0.977$. The filter–no-selection difference ($0.032$) is about one fold standard deviation ($0.03$); the comparison shows pattern, not a winner.
+
+## Common mistakes
+
+<Warning title="Selecting on the entire dataset before validation">
+The most historical error in genomics, finance and detection: choose top $k$ using every row, then CV. In the lab pure noise $n = 60$ and $p = 1000$ gives CV $0.899$ but true accuracy $0.503$. Selector (and $k$ choice and any threshold) must be a `Pipeline` step refitted inside each fold or nested CV.
+</Warning>
+
+<Warning title="Discarding features for low marginal correlation">
+A feature can be useless alone and essential with another. In XOR each feature's $F$ and mutual information resemble noise, but together the tree reaches $97\,\%$. A univariate filter says only “no marginal association”; if interactions are plausible use a subset-evaluating wrapper or interaction-capable model.
+</Warning>
+
+<Warning title="Treating the selected subset as causes">
+A selector chooses **predictors**; among correlated features it picks one arbitrarily and may choose a proxy instead of the mechanism. In the third interactive with $\rho = 0.9$, stability selection with false-positive guarantees loses true features at $\pi_{\text{thr}} = 0.9$. A stable set with few false positives is associated with response, not necessarily causal (see causality module).
+</Warning>
+
+<Warning title="Using MDI to select across different cardinalities">
+Impurity importance favors continuous or many-level features because they offer more splits fitting training noise. In the lab an MDI threshold retained only three continuous noise features and dropped the only informative one. Use permutation importance on unseen data or a selector without this bias.
+</Warning>
+
+<Warning title="Trusting one subset or equating stability with correctness">
+With large $p$ and correlated features, selected subsets change with sample: in the lab CV-$\lambda$ lasso has Nogueira stability $0.42$ across subsamples. Use a chance-corrected measure (not Jaccard alone). The reverse is also false: top five by $F$ is stable ($0.75$) and consistently wrong on the same features.
+</Warning>
+
+## Exercises
+
+<Quiz id="xor-detectar" title="Who sees XOR?" difficulty={1} question="Two features $x_1$, $x_2$ form XOR with class: each alone is independent. Which method can detect their joint relevance?" options={["Class-correlation filter.", String.raw`Univariate $\chi^2$ filter.`, String.raw`Wrapper evaluating subset $\{x_1, x_2\}$ with a tree.`, "Each feature's ANOVA $F$."]} answer={2} optionNotes={["Each feature's expected class correlation is zero: the filter sees nothing.", String.raw`$\chi^2$ (like $F$ and marginal mutual information) tests each feature's class independence, which holds here; it misses the pair.`, "Correct: a wrapper evaluates features **together**, and a tree with both is nearly always right. Caveat: forward selection from empty does not guarantee this, since neither $x_1$ nor $x_2$ helps alone at first and choice is random; use backward selection or evaluate pairs.", "ANOVA $F$ compares feature means across classes; symmetric XOR has equal means."]} explanation="Univariate filters test marginal independence; interaction is visible only to methods evaluating features jointly." />
+
+<Quiz id="sesgo-genes" title="Twenty genes among twenty thousand" difficulty={1} question="A paper reports 95% accuracy with 20 genes selected among 20 000 using all data, then cross-validates. What follows?" options={["Reliable: cross-validation is the standard.", "The estimate is upward biased because selection occurred outside validation.", "The model underfits.", "A statistical significance test is missing."]} answer={1} optionNotes={["CV estimates a procedure reliably only if the entire procedure, including selection, repeats in every fold.", "Correct: validation labels helped choose genes, and among 20 000 candidates some correlate by chance. Signal-free data give high CV accuracy under this protocol.", "Choosing 20 genes with labels overfits rather than underfits; the issue is estimation.", "A test of the biased estimate inherits bias. Repeat selection within each fold or validate independently."]} explanation="Cross-validation estimates the complete procedure; leaving part outside the loop estimates something else." />
+
+<NumericExercise id="cota-estabilidad" title="Stability-selection bound" difficulty={1} question="In stability selection the method selects $q = 10$ features per subsample on average, there are $p = 1000$ features and $\pi_{\text{thr}} = 0.9$. What Meinshausen–Bühlmann bound applies to expected noise features in the stable set?" answer={0.125} rtol={1e-3} hints={[String.raw`The bound grows with square of $q$, falls with $p$, and explodes as $\pi_{\text{thr}}$ approaches $1/2$.`, String.raw`$q^2/((2\pi_{\text{thr}} - 1)\,p)$, with $2\pi_{\text{thr}} - 1 = 0.8$.`]} solution="$q^2 = 100$ and $(2 \cdot 0.9 - 1)\,p = 0.8 \cdot 1000 = 800$, so bound $100/800 = 0.125$: at most 0.125 expected noise features in the stable set. With $\pi_{\text{thr}} = 0.6$ it would be $100/(0.2 \cdot 1000) = 0.5$." commonMistakes={{ "100": String.raw`That is $q^2$ without dividing by $(2\pi_{\text{thr}} - 1)\,p$.`, "0.1111": String.raw`You used $\pi_{\text{thr}}$ instead of $2\pi_{\text{thr}} - 1$ in the denominator: $100/(0.9 \cdot 1000)$.`, "0.0125": String.raw`That is $10/800$: you used $q$ rather than $q^2$ in the numerator, or lost a factor 10.`, "1": String.raw`You used $1 - \pi_{\text{thr}} = 0.1$ in the denominator: $100/(0.1 \cdot 1000)$. The factor is $2\pi_{\text{thr}} - 1$, from requiring selection in both complementary halves.`, "0.5": String.raw`That is the bound with $\pi_{\text{thr}} = 0.6$. With $0.9$ the denominator is $0.8 \cdot 1000$, not $0.2 \cdot 1000$.` }} />
+
+<NumericExercise id="coste-forward" title="Forward selection fits" difficulty={2} question="With $p = 100$ features and five-fold CV, how many model fits does forward sequential selection use to reach $k = 10$ features? (Count search fits, not final fit.)" answer={4775} rtol={1e-6} hints={[String.raw`At step $i = 0, 1, \dots$ there are $p - i$ candidates.`, "Each candidate takes 5 fits."]} solution="At step $i$ (with $i$ already chosen) there are $100 - i$ candidates: $\sum_{i=0}^{9}(100 - i) = 1000 - 45 = 955$ subsets. Each takes 5 fits: $955 \cdot 5 = 4775$. RFE with step 1 takes 90 fits from 100 to 10 features." commonMistakes={{ "955": "That is subset count; each costs 5 CV fits.", "5000": String.raw`You counted $100$ candidates in each of 10 steps: $100 \cdot 10 \cdot 5$. Fewer remain each step.`, "500": "You multiplied $k$ by folds and forgot $p$ candidates at each step.", "4500": String.raw`You counted $90$ candidates each step ($10 \cdot 90 \cdot 5$): first has 100, last 91.` }} />
+
+<NumericExercise id="nogueira-calculo" title="Stability of four selections" difficulty={2} question="With $p = 6$ features, four resamples select $\{1, 2\}$, $\{1, 2\}$, $\{1, 3\}$ and $\{1, 2\}$. What is Nogueira, Sechidis and Brown stability?" answer={0.625} rtol={1e-3} hints={[String.raw`Selection frequencies are $\hat p = (1, 3/4, 1/4, 0, 0, 0)$ and mean size $\bar k = 2$.`, String.raw`$s_f^2 = \frac{M}{M-1}\hat p_f(1 - \hat p_f)$ with $M = 4$; sum across 6 features is $0.5$.`]} solution="Only $x_2$ ($\hat p = 3/4$) and $x_3$ ($\hat p = 1/4$) have variance: $s^2 = \frac43 \cdot \frac{3}{16} = 0.25$ each; sum $0.5$ and mean over $p = 6$ is $0.0833$. Denominator $\frac{\bar k}{p}(1 - \frac{\bar k}{p}) = \frac13 \cdot \frac23 = 0.2222$. Thus $\hat\Phi = 1 - 0.0833/0.2222 = 0.625$. (Mean pairwise Jaccard is $2/3$.)" commonMistakes={{ "0.6667": "That is mean pairwise Jaccard, not chance-corrected Nogueira, which gives slightly less.", "0.71875": String.raw`You used biased variance $\hat p(1 - \hat p)$ instead of unbiased $\frac{M}{M-1}\hat p(1 - \hat p)$.`, "0.375": "That is mean-to-reference variance ratio without subtracting from 1; stability is 1 minus it.", "0.75": "That is $x_2$'s frequency, not global stability." }} />
+
+<Quiz id="mdi-cardinalidad" title="Which importances can guide selection?" difficulty={2} question="You train Random Forest with one informative binary feature and several noise features, continuous and categorical. Which statements about selection importance are true?" options={["A training MDI threshold can retain continuous noise and drop the informative binary feature.", "Permutation importance on test data lacks this bias toward continuous features.", "MDI bias vanishes with many trees.", "Training-data permutation importance is as reliable as test importance."]} answer={[0, 1]} optionNotes={["True: continuous features offer many splits and deep trees use them to fit training noise. In the lab SelectFromModel retained only three noise features.", "True: shuffling on unseen data hurts only if a feature helps predict; memorized training noise is useless on test.", "False: averaging many trees reduces importance variance, not shared bias.", "False: on training the model used noise to memorize, so shuffling hurts; test permutation avoids this bias."]} explanation="Useful selection importance measures predictive ability on new data." />
+
+<Quiz id="mrmr-xor" title="Why mRMR misses XOR" difficulty={3} question="On XOR, with $S = \{1\}$ already selected, mRMR scores $x_2$ as $I(X_2; Y) - I(X_2; X_1)$. Why can it not distinguish it from noise?" options={[String.raw`That value is $0 - 0 = 0$: $x_2$ relevance and redundancy with $x_1$ are zero; interaction $I(X_2; X_1 \given Y) = \ln 2$, all $x_2$ contributes given $x_1$, is absent from the criterion.`, String.raw`Because $x_2$ is redundant with $x_1$: their mutual information is $\ln 2$.`, "Because mRMR estimates mutual information with neighbors, which cannot detect interactions.", "Because mRMR only works with continuous features."]} answer={0} optionNotes={[String.raw`Correct. By identity $I(X_j; Y \given X_S) = I(X_j; Y) - I(X_j; X_S) + I(X_j; X_S \given Y)$, $x_2$ contributes $\ln 2$ given $x_1$, while mRMR keeps only the first two terms.`, String.raw`False: $X_1 \indep X_2$, hence $I(X_2; X_1) = 0$. They become dependent **given class**, which differs.`, "Estimators are not the issue: exact mutual information yields the same 0 mRMR score. The criterion drops interaction.", "mRMR works with any feature type given a suitable mutual-information estimator."]} explanation={String.raw`Synergy lies in $I(X_j; X_S \given Y)$, discarded by mRMR because it is expensive to estimate.`} />
+
+<Quiz id="hipotesis-cota" title="When does the bound fail?" difficulty={3} question="Stability-selection bound $\E[V] \le q_\Lambda^2/((2\pi_{\text{thr}} - 1)\,p)$ requires assumptions. In which situations is it not guaranteed?" options={["Each noise feature is highly correlated with a different true feature (noise is not exchangeable).", "Selection probabilities are approximated using $B = 50$ subsamples rather than exactly.", "The base method systematically prefers noise over true features (worse than random).", String.raw`$\pi_{\text{thr}} = 0.4$.`]} answer={[0, 2, 3]} optionNotes={["Noise exchangeability fails, and with it the proof (step 1 requires equal noise selection probabilities).", "The theorem uses random-subsample probabilities; finite $B$ adds Monte Carlo error but violates no assumptions, and raising $B$ reduces it. With $B = 50$ typical frequency error can be $0.07$ near threshold.", String.raw`H2 fails: without it $\theta \le q/p$ does not follow and step 1 fails.`, String.raw`Denominator $2\pi_{\text{thr}} - 1$ is negative: theorem requires $\pi_{\text{thr}} > 1/2$.`]} explanation="The guarantee requires exchangeable noise, a method no worse than random, and threshold above $1/2$." />
+
+<Quiz id="jaccard-linea-base" title="A Jaccard of 0.4" difficulty={2} question="Two methods select subsets of sizes $k = 5$ and $k = 30$ from $p = 60$ features, both with mean resample Jaccard $0.4$. What can be said?" options={["They are equally stable.", "The $k = 5$ method is much more stable: chance gives about $0.05$ for $k = 5$ and $0.33$ for $k = 30$.", "The $k = 30$ method is more stable because it selects more features.", "Nothing: Jaccard does not measure stability."]} answer={1} optionNotes={["The same number does not mean the same thing: random Jaccard grows with $k$.", "Correct: its baseline is approximately $k/(2p - k)$. $0.4$ is nearly chance for $k = 30$ and far above it for $k = 5$. Nogueira corrects for chance.", "Selecting more makes chance agreement likelier, not the method more stable.", "It measures stability without correcting chance agreement, so cannot compare different sizes."]} explanation="A stability measure comparing methods must discount chance selection of the same size." />
+
+<ProofExercise id="f-correlacion" title="ANOVA F is correlation" difficulty={2} statement="For feature $x$ and binary class with $n$ examples, let $r$ be Pearson correlation between $x$ and the class indicator. One-way two-group ANOVA $F$ equals $F = (n - 2)\,r^2/(1 - r^2)$." setup="Let $\mathrm{SST} = \sum_i (x_i - \bar x)^2$ be total sum of squares, $\mathrm{SSB}$ between-group sum and $\mathrm{SSW}$ within-group sum, with $\mathrm{SST} = \mathrm{SSB} + \mathrm{SSW}$. Two-group ANOVA $F$ is $F = \mathrm{SSB}/(\mathrm{SSW}/(n - 2))$." steps={[
+  { prompt: "What is the relation between $r^2$ and sums of squares?", options: [String.raw`$r^2 = \mathrm{SSB}/\mathrm{SST}$: the part of $x$ variability explained by class.`, String.raw`$r^2 = \mathrm{SSW}/\mathrm{SST}$.`, String.raw`$r^2 = \mathrm{SSB}/\mathrm{SSW}$.`], answer: 0, optionNotes: [String.raw`Correct: regression of $x$ on the class indicator fits each group mean; explained sum of squares is $\mathrm{SSB}$ and $R^2 = r^2$ with one regressor.`, String.raw`That is $1 - r^2$: unexplained variability.`, String.raw`That ratio is not bounded by 1, whereas $r^2$ is.`] },
+  { prompt: String.raw`With $\mathrm{SSW} = \mathrm{SST} - \mathrm{SSB}$, how do you write $F$ in terms of $r^2$?`, options: [String.raw`$F = \dfrac{(n - 2)\,\mathrm{SSB}}{\mathrm{SST} - \mathrm{SSB}} = \dfrac{(n - 2)\,r^2}{1 - r^2}$, dividing numerator and denominator by $\mathrm{SST}$.`, String.raw`$F = \dfrac{r^2}{(n - 2)(1 - r^2)}$.`, String.raw`$F = (n - 2)(1 - r^2)/r^2$.`], answer: 0, optionNotes: [String.raw`Correct: $\mathrm{SSB}/\mathrm{SST} = r^2$ and $\mathrm{SSW}/\mathrm{SST} = 1 - r^2$.`, String.raw`The $n - 2$ degrees of freedom multiply $\mathrm{SSB}/\mathrm{SSW}$, not divide it.`, String.raw`That is inverted: $F$ must increase with $r^2$ (more association, larger $F$).`] },
+  { prompt: String.raw`With $n = 100$ and $r = 0.3$, what is $F$ and what does a threshold-3.94 filter say (5% critical value with 98 degrees of freedom)?`, options: [String.raw`$F = 0.09 \cdot 98/0.91 \approx 9.69 > 3.94$: marginal association is significant at 5%.`, String.raw`$F = 0.3 \cdot 98/0.7 = 42$: highly significant.`, String.raw`$F = 0.09/0.91 \approx 0.099$: not significant.`], answer: 0, optionNotes: [String.raw`Correct. With 1000 noise features, however, about 50 should exceed 3.94: per-feature threshold controls nothing across $p$.`, String.raw`You used $r$ instead of $r^2$.`, String.raw`The degrees-of-freedom factor $n - 2 = 98$ is missing.`] }
+]} conclusion="With two classes ANOVA F increases with $\abs{r}$: ranking features by $F$ or class correlation is equivalent, and both filters select the same subsets." />
+
+<CodeExercise id="rfe-propio" title="Recursive feature elimination" difficulty={2} prompt="Implement `rfe(estimator_factory, X, y, n_features, step=1)`: fit `estimator_factory()` on remaining features, discard the `step` with smallest absolute coefficient (column norm of `coef_` if multiple rows), and repeat until `n_features` remain; on the last iteration remove only the excess. Return `(soporte, ranking)`: `soporte` is a boolean array of length $p$ marking retained features, and `ranking` an integer array with 1 for retained and larger values for earlier removal (same-step removals share rank). Tests compare with `sklearn.feature_selection.RFE`." starter={`import numpy as np
+
+def rfe(estimator_factory, X, y, n_features, step=1):
+    """Devuelve (soporte, ranking) como RFE de scikit-learn."""
+    p = X.shape[1]
+    soporte = np.ones(p, dtype=bool)
+    ranking = np.ones(p, dtype=int)
+    # tu código
+    return soporte, ranking`} tests={`import numpy as np
+from sklearn.datasets import load_breast_cancer
+from sklearn.feature_selection import RFE
+from sklearn.linear_model import LogisticRegression
+
+def _datos():
+    X, y = load_breast_cancer(return_X_y=True)
+    return (X - X.mean(0)) / X.std(0), y
+
+def _fab():
+    return LogisticRegression(max_iter=1000)
+
+def test_forma_y_tipos():
+    "Soporte booleano de longitud p con n_features verdaderos"
+    X, y = _datos()
+    soporte, ranking = rfe(_fab, X, y, 7, 1)
+    assert np.asarray(soporte).dtype == bool and len(soporte) == X.shape[1], "soporte debe ser un array booleano de longitud p"
+    assert int(np.sum(soporte)) == 7, f"debe quedar 7 variables, quedan {int(np.sum(soporte))}"
+    assert np.all(np.asarray(ranking)[np.asarray(soporte)] == 1), "las variables que quedan tienen ranking 1"
+
+def test_igual_que_sklearn_paso_1():
+    "Mismo soporte y ranking que RFE con step=1"
+    X, y = _datos()
+    soporte, ranking = rfe(_fab, X, y, 5, 1)
+    ref = RFE(_fab(), n_features_to_select=5, step=1).fit(X, y)
+    assert np.array_equal(soporte, ref.support_), f"soporte distinto: {np.flatnonzero(soporte)} frente a {np.flatnonzero(ref.support_)}"
+    assert np.array_equal(ranking, ref.ranking_), "ranking distinto del de sklearn"
+
+def test_igual_que_sklearn_paso_mayor():
+    "Con step=4 las descartadas en un mismo paso comparten rango; el último paso solo quita las que sobran"
+    X, y = _datos()
+    soporte, ranking = rfe(_fab, X, y, 6, 4)
+    ref = RFE(_fab(), n_features_to_select=6, step=4).fit(X, y)
+    assert np.array_equal(soporte, ref.support_), "soporte distinto con step=4"
+    assert np.array_equal(ranking, ref.ranking_), "ranking distinto con step=4"
+
+def test_no_modifica_X():
+    "La función no debe modificar los datos de entrada"
+    X, y = _datos()
+    X0 = X.copy()
+    rfe(_fab, X, y, 10, 3)
+    assert np.array_equal(X, X0), "X ha cambiado"
+`} solution={`import numpy as np
+
+def rfe(estimator_factory, X, y, n_features, step=1):
+    p = X.shape[1]
+    soporte = np.ones(p, dtype=bool)
+    ranking = np.ones(p, dtype=int)
+    while soporte.sum() > n_features:
+        n_quitar = min(step, int(soporte.sum()) - n_features)
+        idx = np.flatnonzero(soporte)
+        modelo = estimator_factory().fit(X[:, idx], y)
+        importancia = np.linalg.norm(np.atleast_2d(modelo.coef_), axis=0)
+        soporte[idx[np.argsort(importancia)[:n_quitar]]] = False
+        ranking[~soporte] += 1
+    return soporte, ranking`} hints={["In each iteration fit columns in `soporte` and sort importances with `np.argsort`.", "Remove `min(step, soporte.sum() - n_features)` features to avoid overshooting in the last step.", "For ranking, after each removal add 1 to ranks of **all** features already discarded; retained features stay at 1."]} />
+
+<CodeExercise id="jaccard-estabilidad" title="Jaccard stability" difficulty={1} prompt="Implement `jaccard_stability(selections)`: receive a list of $M \ge 2$ selections (each a list, tuple or array of feature indices) and return the mean over all pairs $a < b$ of $|S_a \cap S_b| / |S_a \cup S_b|$. If both sets in a pair are empty, similarity is 1." starter={`def jaccard_stability(selections):
+    """Media de la similitud de Jaccard entre todos los pares de selecciones."""
+    return 0.0`} tests={`def test_identicas():
+    "Selecciones idénticas: estabilidad 1"
+    assert abs(jaccard_stability([[0, 1], [1, 0], [0, 1]]) - 1.0) < 1e-12, "tres selecciones iguales deben dar 1"
+
+def test_disjuntas():
+    "Selecciones disjuntas: estabilidad 0"
+    assert abs(jaccard_stability([[0, 1], [2, 3], [4, 5]])) < 1e-12, "tres selecciones disjuntas deben dar 0"
+
+def test_ejemplo():
+    "{0,1}, {0,1}, {0,2}, {0,1} da 2/3"
+    v = jaccard_stability([[0, 1], [0, 1], [0, 2], [0, 1]])
+    assert abs(v - 2 / 3) < 1e-12, f"esperaba 0.6667, obtuve {v:.4f}"
+
+def test_tamanos_distintos():
+    "Tamaños distintos: |{0,1,2} ∩ {2}| / |{0,1,2} ∪ {2}| = 1/3"
+    v = jaccard_stability([[0, 1, 2], [2]])
+    assert abs(v - 1 / 3) < 1e-12, f"esperaba 0.3333, obtuve {v:.4f}"
+
+def test_tipos_y_vacios():
+    "Acepta tuplas y arrays; dos vacíos valen 1"
+    import numpy as np
+    v = jaccard_stability([(0, 1), np.array([1, 2])])
+    assert abs(v - 1 / 3) < 1e-12, f"esperaba 0.3333, obtuve {v:.4f}"
+    assert abs(jaccard_stability([[], []]) - 1.0) < 1e-12, "dos conjuntos vacíos tienen similitud 1"
+`} solution={`from itertools import combinations
+
+def jaccard_stability(selections):
+    conj = [set(int(i) for i in s) for s in selections]
+    valores = []
+    for a, b in combinations(conj, 2):
+        union = a | b
+        valores.append(len(a & b) / len(union) if union else 1.0)
+    return sum(valores) / len(valores)`} hints={["Convert each selection to a Python set to use intersection and union operators.", "itertools.combinations(conjuntos, 2) iterates over all pairs a < b."]} />
+
+<CodeExercise id="nogueira-estabilidad" title="Nogueira measure" difficulty={2} prompt="Implement `nogueira_stability(Z)`: `Z` is a 0/1 matrix with $M$ rows (one selection each) and $p$ columns. Return $\hat\Phi = 1 - \frac{\frac1p\sum_f s_f^2}{\frac{\bar k}{p}(1 - \frac{\bar k}{p})}$, with $s_f^2 = \frac{M}{M-1}\hat p_f(1 - \hat p_f)$, $\hat p_f$ the frequency of column $f$ and $\bar k$ the mean ones per row. Assume $0 < \bar k < p$." starter={`import numpy as np
+
+def nogueira_stability(Z):
+    """Medida de estabilidad de Nogueira, Sechidis y Brown (2018)."""
+    Z = np.asarray(Z, dtype=float)
+    return 0.0`} tests={`import numpy as np
+
+def test_identicas():
+    "Selecciones idénticas: 1"
+    Z = np.array([[1, 1, 0, 0, 0, 0]] * 5)
+    assert abs(nogueira_stability(Z) - 1.0) < 1e-12, "selecciones idénticas deben dar 1"
+
+def test_ejemplo():
+    "Cuatro selecciones de 6 variables: 0.625"
+    Z = np.zeros((4, 6))
+    for i, s in enumerate([[0, 1], [0, 1], [0, 2], [0, 1]]):
+        Z[i, s] = 1
+    v = nogueira_stability(Z)
+    assert abs(v - 0.625) < 1e-9, f"esperaba 0.625, obtuve {v:.4f}"
+
+def test_azar_cerca_de_cero():
+    "Selecciones al azar de tamaño fijo: valor esperado 0"
+    rng = np.random.default_rng(0)
+    Z = np.zeros((400, 60))
+    for i in range(400):
+        Z[i, rng.choice(60, 12, replace=False)] = 1
+    v = nogueira_stability(Z)
+    assert abs(v) < 0.02, f"con selecciones al azar esperaba ≈ 0, obtuve {v:.4f}"
+
+def test_menos_estable_que_identicas():
+    "Menos acuerdo, menos estabilidad"
+    Z1 = np.array([[1, 1, 0, 0], [1, 1, 0, 0], [1, 0, 1, 0]], dtype=float)
+    Z2 = np.array([[1, 1, 0, 0], [0, 0, 1, 1], [1, 0, 1, 0]], dtype=float)
+    assert nogueira_stability(Z1) > nogueira_stability(Z2), "la estabilidad debe bajar al disminuir el acuerdo"
+`} solution={`import numpy as np
+
+def nogueira_stability(Z):
+    Z = np.asarray(Z, dtype=float)
+    M, p = Z.shape
+    pf = Z.mean(axis=0)
+    k_medio = Z.sum(axis=1).mean()
+    s2 = M / (M - 1) * pf * (1 - pf)
+    return 1 - s2.mean() / ((k_medio / p) * (1 - k_medio / p))`} hints={[String.raw`Z.mean(axis=0) gives frequencies $\hat p_f$ and Z.sum(axis=1).mean() gives $\bar k$.`, "Unbiased variance includes factor $M/(M-1)$."]} />
+
+## Summary
+
+<KeyIdea>Feature selection is part of fitting: it decides from data and is evaluated and validated as part of the procedure. Filters see marginal relevance, wrappers and embedded methods joint relevance, and two invalidating risks are selection outside validation and trusting an unstable subset.</KeyIdea>
+
+- **Relevance.** Marginal relevance, conditional relevance and redundancy differ. XOR demonstrates $Y \indep X_1$, $Y \indep X_2$ and $I(X_1, X_2; Y) = \ln 2$. Two good individual features need not form a good pair (Cover), and exhaustive search costs $2^p$.
+- **Filters.** $F$, $\chi^2$ and neighbor mutual information (Ross, KSG), cheap and model-free. They miss interactions. With two classes $F = (n - 2)r^2/(1 - r^2)$. mRMR subtracts mean pairwise redundancy but drops identity $I(X_j; Y \given X_S) = I(X_j; Y) - I(X_j; X_S) + I(X_j; X_S \given Y)$'s $I(X_j; X_S \given Y)$ term.
+- **Wrappers.** Sequential selection ($kp - k(k-1)/2$ subsets with $K$ fits each), RFE ($\bigO(p/\text{step})$ fits) and RFECV. They see interactions when evaluating sets, and the winning score is a maximum of noisy scores: nested CV is needed.
+- **Embedded.** Lasso and elastic net select while fitting; support recovery requires conditions (irrepresentability). MDI favors continuous or many-level features; select using test-data permutation importance.
+- **Selection bias.** Choosing on all rows and validating afterward inflates estimates with or without signal. Everything looking at labels belongs in the CV-refitted `Pipeline`, including $k$ selection.
+- **Stability.** Use chance-corrected Nogueira, not Jaccard alone. Stability selection uses half-data selection frequency, threshold $\pi_{\text{thr}}$ and guarantee $\E[V] \le q_\Lambda^2/((2\pi_{\text{thr}} - 1)p)$ under noise exchangeability and a method no worse than chance. Knockoffs control false discovery rate. Stable is not correct, and association is not causation.

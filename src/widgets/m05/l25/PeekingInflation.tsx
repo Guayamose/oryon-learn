@@ -22,7 +22,8 @@ const THEORY = [0.05, 0.0831, 0.1073, 0.1417, 0.1934, 0.2479, 0.3066, 0.3738, 0.
 const RHO = bestRho(N, 1);
 const DEFAULTS = { ki: 6, stop: true, anytime: false };
 
-export default function PeekingInflation() {
+export default function PeekingInflation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ki, setKi] = useState(DEFAULTS.ki);
   const [stop, setStop] = useState(DEFAULTS.stop);
@@ -152,7 +153,13 @@ export default function PeekingInflation() {
   const syB = scaleOf(0, 0.6, hB - mB.b, mB.t);
   const yTicksB = linearTicks(0, 0.6, 6).map((t) => ({ ...t, label: `${Math.round(t.v * 100)} %` }));
 
-  const verdict = !stop
+  const verdict = en
+    ? !stop
+      ? { tone: 'good' as const, text: `**Only the final analysis counts.** Looking without acting costs nothing: the rate is nominal, ${pctf(sim.rateFinal, 1)} in this simulation. The issue is **stopping** based on what is seen.` }
+      : K === 1
+        ? { tone: 'good' as const, text: 'With one final look, the test has its nominal size of 5 %.' }
+        : { tone: 'warn' as const, text: `With **${K} looks** and stopping at the first $p < 0.05$, the actual rate is **${pctf(THEORY[ki], 1)}**, ${f2(THEORY[ki] / 0.05, 1)} times nominal. ${pctf(sim.early / Math.max(1, sim.rejStop), 0)} of rejections in this simulation occur early; many paths would have returned to the band.` }
+    : !stop
     ? { tone: 'good' as const, text: `**Solo cuenta el análisis final.** Mirar sin actuar no cuesta nada: la tasa es la nominal, ${pctf(sim.rateFinal, 1)} en esta simulación. El problema no es mirar, es **parar** según lo que se ve.` }
     : K === 1
       ? { tone: 'good' as const, text: 'Con una sola mirada al final, el test tiene su tamaño nominal del 5 %.' }
@@ -167,21 +174,21 @@ export default function PeekingInflation() {
         setAnytime(DEFAULTS.anytime);
         setSeed(0);
       }}
-      hint="Sube el número de miradas: cada mirada es otra oportunidad de que el paseo aleatorio salga de la banda $\pm 1.96$. Desactiva la parada: con las mismas trayectorias, la tasa vuelve al 5 %."
+      hint={en ? 'Increase the number of looks: each is another chance for the random walk to leave the $\\pm 1.96$ band. Disable stopping: with the same paths, the rate returns to 5 %.' : 'Sube el número de miradas: cada mirada es otra oportunidad de que el paseo aleatorio salga de la banda $\\pm 1.96$. Desactiva la parada: con las mismas trayectorias, la tasa vuelve al 5 %.'}
       controls={
         <>
-          <Slider label="Número de miradas $K$ (equiespaciadas)" value={ki} min={0} max={KS.length - 1} step={1} onChange={(v) => setKi(Math.round(v))} format={(v) => String(KS[Math.round(v)])} />
-          <Toggle label="Parar en cuanto $p < 0.05$" checked={stop} onChange={setStop} color={COL.bad} />
-          <Toggle label="Frontera válida en cualquier momento (mezcla normal)" checked={anytime} onChange={setAnytime} color={COL.bound} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros 400 experimentos</Button>
+          <Slider label={en ? 'Number of equally spaced looks $K$' : 'Número de miradas $K$ (equiespaciadas)'} value={ki} min={0} max={KS.length - 1} step={1} onChange={(v) => setKi(Math.round(v))} format={(v) => String(KS[Math.round(v)])} />
+          <Toggle label={en ? 'Stop as soon as $p < 0.05$' : 'Parar en cuanto $p < 0.05$'} checked={stop} onChange={setStop} color={COL.bad} />
+          <Toggle label={en ? 'Anytime-valid boundary (normal mixture)' : 'Frontera válida en cualquier momento (mezcla normal)'} checked={anytime} onChange={setAnytime} color={COL.bound} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another 400 experiments' : 'Otros 400 experimentos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Falsos positivos en 400 A/B tests sin efecto" value={`${pctf(rate, 1)} ± ${pctf(1.96 * mcErr, 1)}`} emphasis={stop && K > 1} />
-          <Readout label={stop ? `Tasa exacta con ${K} ${K === 1 ? 'mirada' : 'miradas'}` : 'Tasa exacta (solo el análisis final)'} value={pctf(stop ? THEORY[ki] : 0.05, 1)} />
-          {anytime && <Readout label="Frontera de mezcla, mirando tras cada observación" value={pctf(sim.rateMix, 1)} emphasis />}
-          {anytime && <Readout label="Umbral en escala z al final ($n = N$)" value={`${f2(bound[N - 1] / Math.sqrt(N), 2)} frente a 1.96`} />}
+          <Readout label={en ? 'False positives in 400 A/B tests with no effect' : 'Falsos positivos en 400 A/B tests sin efecto'} value={`${pctf(rate, 1)} ± ${pctf(1.96 * mcErr, 1)}`} emphasis={stop && K > 1} />
+          <Readout label={en ? (stop ? `Exact rate with ${K} ${K === 1 ? 'look' : 'looks'}` : 'Exact rate (final analysis only)') : (stop ? `Tasa exacta con ${K} ${K === 1 ? 'mirada' : 'miradas'}` : 'Tasa exacta (solo el análisis final)')} value={pctf(stop ? THEORY[ki] : 0.05, 1)} />
+          {anytime && <Readout label={en ? 'Mixture boundary, looking after every observation' : 'Frontera de mezcla, mirando tras cada observación'} value={pctf(sim.rateMix, 1)} emphasis />}
+          {anytime && <Readout label={en ? 'Final z-scale threshold ($n = N$)' : 'Umbral en escala z al final ($n = N$)'} value={`${f2(bound[N - 1] / Math.sqrt(N), 2)} ${en ? 'versus' : 'frente a'} 1.96`} />}
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -191,7 +198,7 @@ export default function PeekingInflation() {
       <div style={twoCols(narrow, 1.55)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Estadístico $Z_n$ de ${DRAW} de los 400 experimentos (bajo $H_0$)`} />
+            <RichText text={en ? `$Z_n$ statistic for ${DRAW} of 400 experiments (under $H_0$)` : `Estadístico $Z_n$ de ${DRAW} de los 400 experimentos (bajo $H_0$)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -202,8 +209,8 @@ export default function PeekingInflation() {
               sy={syA}
               xTicks={linearTicks(0, N, narrow ? 4 : 5)}
               yTicks={[-4, -2, 0, 2, 4].map((v) => ({ v, label: v < 0 ? `−${-v}` : String(v) }))}
-              xLabel="observaciones n (N = 1000 previstas)"
-              ariaLabel="Trayectorias del estadístico z de experimentos sin efecto y la banda de rechazo"
+              xLabel={en ? 'observations n (N = 1000 planned)' : 'observaciones n (N = 1000 previstas)'}
+              ariaLabel={en ? 'Z-statistic paths for experiments without effect and rejection band' : 'Trayectorias del estadístico z de experimentos sin efecto y la banda de rechazo'}
               overlay={
                 <SvgText x={wA - mA.r - 4} y={syA(Z975) - 5} anchor="end" color={COL.bad} size={10.5}>
                   {'p < 0.05'}
@@ -239,7 +246,7 @@ export default function PeekingInflation() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Tasa real de falsos positivos según el número de miradas" />
+            <RichText text={en ? 'Actual false-positive rate by number of looks' : 'Tasa real de falsos positivos según el número de miradas'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
             <Frame
@@ -250,8 +257,8 @@ export default function PeekingInflation() {
               sy={syB}
               xTicks={logTicks(1, 1000, !narrow)}
               yTicks={yTicksB}
-              xLabel="miradas K (escala logarítmica)"
-              ariaLabel="Tasa de falsos positivos en función del número de miradas"
+              xLabel={en ? 'looks K (log scale)' : 'miradas K (escala logarítmica)'}
+              ariaLabel={en ? 'False-positive rate by number of looks' : 'Tasa de falsos positivos en función del número de miradas'}
               overlay={
                 <SvgText x={mB.l + 6} y={syB(0.05) - 6} color="var(--ink-2)" size={10.5}>
                   nominal 5 %
@@ -277,11 +284,11 @@ export default function PeekingInflation() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'sin rechazo', color: COL.path, kind: 'line' },
-            { label: 'rechaza en una mirada (y para)', color: COL.bad, kind: 'line' },
-            { label: 'lo que habría pasado sin parar', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'simulación actual (IC al 95 %)', color: COL.path, kind: 'dot' },
-            ...(anytime ? [{ label: 'frontera de mezcla (válida siempre)', color: COL.bound, kind: 'line' as const }] : []),
+            { label: en ? 'no rejection' : 'sin rechazo', color: COL.path, kind: 'line' },
+            { label: en ? 'rejects at a look (and stops)' : 'rechaza en una mirada (y para)', color: COL.bad, kind: 'line' },
+            { label: en ? 'what would happen without stopping' : 'lo que habría pasado sin parar', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'current simulation (95 % CI)' : 'simulación actual (IC al 95 %)', color: COL.path, kind: 'dot' },
+            ...(anytime ? [{ label: en ? 'mixture boundary (anytime-valid)' : 'frontera de mezcla (válida siempre)', color: COL.bound, kind: 'line' as const }] : []),
           ]}
         />
       </div>

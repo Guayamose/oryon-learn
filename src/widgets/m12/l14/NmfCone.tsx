@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Polygon, Curve, Draggable, PointMark, Segmented, Toggle, Readout, Legend, RichText, Callout, Button, rng } from '@/widgets/kit';
 import { fx, panelTitle, useNarrow } from './lib';
@@ -98,7 +99,8 @@ const INIT: Record<Sc, V2[]> = {
 };
 const ALT: V2[] = [toXY([0.86, 0.14, 0]), toXY([0, 0.9, 0.1]), toXY([0.08, 0, 0.92])];
 
-export default function NmfCone() {
+export default function NmfCone({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [sc, setSc] = useState<Sc>('interior');
   const [T, setT] = useState<V2[]>(INIT.interior);
   const [showTrue, setShowTrue] = useState(true);
@@ -113,43 +115,43 @@ export default function NmfCone() {
   const hRows = T.map((v) => toBary(v).map((x) => Math.max(0, x)));
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setSc('interior');
         setT(INIT.interior);
         setShowTrue(true);
       }}
-      hint="Arrastra los tres vértices: cualquier triángulo que contenga todos los puntos y quepa en Δ es una factorización exacta. Prueba «otra solución». Después pasa a «datos hasta los bordes»."
+      hint={en ? "Drag the three vertices. Any triangle that contains every point and fits inside Δ is an exact factorization. Try “Another solution”, then switch to “Data reaching the edges”." : "Arrastra los tres vértices: cualquier triángulo que contenga todos los puntos y quepa en Δ es una factorización exacta. Prueba «otra solución». Después pasa a «datos hasta los bordes»."}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={sc}
-            options={(Object.keys(SCEN) as Sc[]).map((k) => ({ value: k, label: SCEN[k].label }))}
+            options={(Object.keys(SCEN) as Sc[]).map((k) => ({ value: k, label: en ? (k === 'interior' ? 'Interior data' : 'Data reaching the edges') : SCEN[k].label }))}
             onChange={(v) => {
               setSc(v);
               setT(INIT[v]);
             }}
           />
-          <Toggle label="Mostrar los átomos verdaderos" checked={showTrue} onChange={setShowTrue} />
-          <Button onClick={() => setT(ALT)}>Otra solución</Button>
+          <Toggle label={en ? "Show the true atoms" : "Mostrar los átomos verdaderos"} checked={showTrue} onChange={setShowTrue} />
+          <Button onClick={() => setT(ALT)}>{en ? 'Another solution' : 'Otra solución'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Puntos fuera del triángulo" value={`${outside.length} de ${data.length}`} color={exact ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
-          <Readout label="Distancia² total de los de fuera al triángulo" value={fx(err, 4)} />
+          <Readout label={en ? "Points outside the triangle" : "Puntos fuera del triángulo"} value={(en ? `${outside.length} of ${data.length}` : `${outside.length} de ${data.length}`)} color={exact ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
+          <Readout label={en ? "Total squared distance from outside points to the triangle" : "Distancia² total de los de fuera al triángulo"} value={fx(err, 4)} />
           {hRows.map((h, i) => (
-            <Readout key={i} label={`Fila ${i + 1} de $\\mathbf{H}$`} value={`(${h.map((v) => fx(v, 2)).join(', ')})`} />
+            <Readout key={i} label={(en ? `Row ${i + 1} of $\\mathbf{H}$` : `Fila ${i + 1} de $\\mathbf{H}$`)} value={`(${h.map((v) => fx(v, 2)).join(', ')})`} />
           ))}
           <Callout tone={exact ? 'good' : 'warn'}>
-            <RichText text={exact ? 'Factorización exacta: $\\mathbf{X} = \\mathbf{W}\\mathbf{H}$ con $\\mathbf{W}, \\mathbf{H} \\ge 0$ (las filas de $\\mathbf{W}$ son las coordenadas baricéntricas de cada punto).' : 'Algún punto queda fuera: necesitaría un peso negativo, así que con estos átomos no hay factorización no negativa exacta.'} />
+            <RichText text={exact ? (en ? "Exact factorization: $\\mathbf{X} = \\mathbf{W}\\mathbf{H}$ with $\\mathbf{W}, \\mathbf{H} \\ge 0$ (the rows of $\\mathbf{W}$ are each point's barycentric coordinates)." : 'Factorización exacta: $\\mathbf{X} = \\mathbf{W}\\mathbf{H}$ con $\\mathbf{W}, \\mathbf{H} \\ge 0$ (las filas de $\\mathbf{W}$ son las coordenadas baricéntricas de cada punto).') : (en ? "An outside point would need a negative weight, so these atoms cannot give an exact nonnegative factorization." : 'Algún punto queda fuera: necesitaría un peso negativo, así que con estos átomos no hay factorización no negativa exacta.')} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="El símplex $\Delta$ (triángulo gris), los datos (puntos) y el triángulo de los átomos $\mathbf{h}_1, \mathbf{h}_2, \mathbf{h}_3$ (arrastrables)" />
+        <RichText text={en ? "Simplex $\\Delta$ (gray triangle), data points, and the triangle of draggable atoms $\\mathbf{h}_1, \\mathbf{h}_2, \\mathbf{h}_3$" : "El símplex $\\Delta$ (triángulo gris), los datos (puntos) y el triángulo de los átomos $\\mathbf{h}_1, \\mathbf{h}_2, \\mathbf{h}_3$ (arrastrables)"} />
       </div>
       <Plot x={[-0.08, 1.08]} y={[-0.09, 0.95]} height={narrow ? 300 : 360} axes={false} grid={false} ticks={false}>
         <Polygon points={[toXY([1, 0, 0]), toXY([0, 1, 0]), toXY([0, 0, 1])]} fill="var(--ink-3)" fillOpacity={0.08} stroke="var(--ink-3)" width={1.5} />
@@ -163,14 +165,14 @@ export default function NmfCone() {
         <PointMark at={toXY([0, 1, 0])} r={0.01} color="var(--ink-3)" label="\mathbf{e}_2" labelOffset={[8, 14]} />
         <PointMark at={toXY([0, 0, 1])} r={0.01} color="var(--ink-3)" label="\mathbf{e}_3" labelOffset={[10, -6]} />
         {T.map((v, i) => (
-          <Draggable key={i} value={v} onChange={setV(i)} color="var(--viz-5)" label={`h${'₁₂₃'[i]}`} name={`átomo h${i + 1}`} />
+          <Draggable key={i} value={v} onChange={setV(i)} color="var(--viz-5)" label={`h${'₁₂₃'[i]}`} name={(en ? `atom h${i + 1}` : `átomo h${i + 1}`)} />
         ))}
       </Plot>
       <Legend
         items={[
-          { label: 'datos', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'triángulo de los átomos (arrastrable)', color: 'var(--viz-5)', kind: 'dot' },
-          ...(showTrue ? [{ label: 'átomos con los que se generaron los datos', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+          { label: (en ? "data" : 'datos'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "triangle of atoms (draggable)" : 'triángulo de los átomos (arrastrable)'), color: 'var(--viz-5)', kind: 'dot' },
+          ...(showTrue ? [{ label: (en ? "atoms used to generate the data" : 'átomos con los que se generaron los datos'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
         ]}
       />
     </Widget>

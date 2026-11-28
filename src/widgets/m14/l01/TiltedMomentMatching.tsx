@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -40,7 +42,8 @@ const DEFAULTS: Record<Kind, { c: number; s: number; nu: number }> = {
 const XS = grid(-12, 12, 2401);
 const DX = 0.01;
 
-export default function TiltedMomentMatching() {
+export default function TiltedMomentMatching({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [kind, setKind] = useState<Kind>('probit');
   const [mu0, setMu0] = useState(0);
   const [sd0, setSd0] = useState(1);
@@ -156,14 +159,14 @@ export default function TiltedMomentMatching() {
   };
 
   const status = (() => {
-    if (kind === 'step' && !R.lap) return 'Con el escalón y $\\mu_0 \\le c$, el máximo de $p$ está en el borde $x = c$, donde $\\log p$ salta desde $-\\infty$: no hay entorno del modo en el que desarrollar por Taylor y la aproximación de Laplace no está definida.';
-    if (kind === 'step' && R.lap) return 'Con el escalón y $\\mu_0 > c$, el modo es el del prior y Laplace devuelve exactamente el prior: ignora el truncamiento. Su $\\mathrm{KL}(p \\,\\|\\, q)$ es $-\\log Z$.';
-    if (kind === 'student' && R.lap) return 'Con la t, $p$ puede tener dos modos (el prior y la observación se contradicen). Laplace se queda con uno; la gaussiana de momentos cubre los dos.';
+    if (kind === 'step' && !R.lap) return en ? 'With a step and $\\mu_0 \\le c$, the maximum of $p$ lies at boundary $x = c$, where $\\log p$ jumps from $-\\infty$: there is no mode neighborhood for a Taylor expansion, so the Laplace approximation is undefined.' : 'Con el escalón y $\\mu_0 \\le c$, el máximo de $p$ está en el borde $x = c$, donde $\\log p$ salta desde $-\\infty$: no hay entorno del modo en el que desarrollar por Taylor y la aproximación de Laplace no está definida.';
+    if (kind === 'step' && R.lap) return en ? 'With a step and $\\mu_0 > c$, the mode is the prior mode and Laplace returns the prior exactly: it ignores truncation. Its $\\mathrm{KL}(p \\,\\|\\, q)$ is $-\\log Z$.' : 'Con el escalón y $\\mu_0 > c$, el modo es el del prior y Laplace devuelve exactamente el prior: ignora el truncamiento. Su $\\mathrm{KL}(p \\,\\|\\, q)$ es $-\\log Z$.';
+    if (kind === 'student' && R.lap) return en ? 'With t, $p$ can have two modes when prior and observation conflict. Laplace keeps one; the moment-matched Gaussian covers both.' : 'Con la t, $p$ puede tener dos modos (el prior y la observación se contradicen). Laplace se queda con uno; la gaussiana de momentos cubre los dos.';
     return null;
   })();
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={() => {
         setKind('probit');
         setMu0(0);
@@ -175,42 +178,42 @@ export default function TiltedMomentMatching() {
         setDm(0.6);
         setDs(0);
       }}
-      hint="Cambia de factor, arrastra el punto naranja (o el deslizador) y afila el factor. Activa «q a mano» y busca el mínimo de $\mathrm{KL}(p\,\|\,q)$: está en la gaussiana de momentos."
+      hint={en ? "Change factor, drag the orange point (or slider) and sharpen the factor. Enable manual q and find the minimum of $\\mathrm{KL}(p\\,\\|\\,q)$: it is at the moment-matched Gaussian." : "Cambia de factor, arrastra el punto naranja (o el deslizador) y afila el factor. Activa «q a mano» y busca el mínimo de $\\mathrm{KL}(p\\,\\|\\,q)$: está en la gaussiana de momentos."}
       controls={
         <>
           <Segmented<Kind>
-            label="Factor de verosimilitud"
+            label={en ? "Likelihood factor" : "Factor de verosimilitud"}
             value={kind}
             options={[
               { value: 'probit', label: 'Probit' },
-              { value: 'step', label: 'Escalón' },
-              { value: 'student', label: 't de Student' },
+              { value: 'step', label: (en ? "Step" : "Escalón") },
+              { value: 'student', label: (en ? "Student t" : "t de Student") },
             ]}
             onChange={setKindAndDefaults}
           />
-          <Slider label="Media del prior $\mu_0$" value={mu0} min={-2} max={2} step={0.05} onChange={setMu0} />
-          <Slider label="Desviación del prior $\sigma_0$" value={sd0} min={0.5} max={2} step={0.05} onChange={setSd0} />
-          <Slider label={kind === 'student' ? 'Observación $c$' : 'Posición del factor $c$'} value={c} min={-3} max={3.5} step={0.05} onChange={setC} color="var(--viz-2)" />
-          {kind !== 'step' && <Slider label="Anchura $s$ (más pequeña = más afilado)" value={s} min={0.05} max={2} step={0.05} onChange={setS} color="var(--viz-2)" />}
-          {kind === 'student' && <Slider label="Grados de libertad $\nu$" value={nu} min={1} max={10} step={1} onChange={setNu} color="var(--viz-2)" />}
-          <Toggle label="Ajustar una gaussiana $q$ a mano" checked={hand} onChange={setHand} color="var(--viz-3)" />
+          <Slider label={en ? "Prior mean $\\mu_0$" : "Media del prior $\\mu_0$"} value={mu0} min={-2} max={2} step={0.05} onChange={setMu0} />
+          <Slider label={en ? "Prior standard deviation $\\sigma_0$" : "Desviación del prior $\\sigma_0$"} value={sd0} min={0.5} max={2} step={0.05} onChange={setSd0} />
+          <Slider label={kind === 'student' ? (en ? 'Observation $c$' : 'Observación $c$') : (en ? 'Factor position $c$' : 'Posición del factor $c$')} value={c} min={-3} max={3.5} step={0.05} onChange={setC} color="var(--viz-2)" />
+          {kind !== 'step' && <Slider label={en ? "Width $s$ (smaller = sharper)" : "Anchura $s$ (más pequeña = más afilado)"} value={s} min={0.05} max={2} step={0.05} onChange={setS} color="var(--viz-2)" />}
+          {kind === 'student' && <Slider label={en ? "Degrees of freedom $\\nu$" : "Grados de libertad $\\nu$"} value={nu} min={1} max={10} step={1} onChange={setNu} color="var(--viz-2)" />}
+          <Toggle label={en ? "Fit a Gaussian $q$ by hand" : "Ajustar una gaussiana $q$ a mano"} checked={hand} onChange={setHand} color="var(--viz-3)" />
           {hand && (
             <>
-              <Slider label="Desplazar la media (en desviaciones de $p$)" value={dm} min={-2} max={2} step={0.02} onChange={setDm} color="var(--viz-3)" />
-              <Slider label="Escalar la desviación (factor)" value={ds} min={-1} max={1} step={0.02} onChange={setDs} format={(v) => `×${Math.exp(v).toFixed(2)}`} color="var(--viz-3)" />
+              <Slider label={en ? "Shift mean (in standard deviations of $p$)" : "Desplazar la media (en desviaciones de $p$)"} value={dm} min={-2} max={2} step={0.02} onChange={setDm} color="var(--viz-3)" />
+              <Slider label={en ? "Scale standard deviation (factor)" : "Escalar la desviación (factor)"} value={ds} min={-1} max={1} step={0.02} onChange={setDs} format={(v) => `×${Math.exp(v).toFixed(2)}`} color="var(--viz-3)" />
             </>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Constante $Z = \int \Normal(x\mid\mu_0,\sigma_0^2)\, f(x)\,\dd x$" value={num(Math.exp(R.logZ), 4)} />
-          <Readout label={R.closed ? 'Media y varianza de $p$ (forma cerrada)' : 'Media y varianza de $p$ (cuadratura)'} value={`${num(R.mean, 3)} y ${num(R.vari, 3)}`} color="var(--ink-2)" />
-          <Readout label="Gaussiana de momentos: $\mathrm{KL}(p\,\|\,q)$" value={num(klMM, 4)} color={ROLE.u} emphasis />
-          <Readout label="Laplace: modo y varianza" value={R.lap ? `${num(R.lap.m, 3)} y ${num(R.lap.v, 3)}` : `modo ${num(R.modeX, 2)}, indefinida`} color={ROLE.v} />
-          <Readout label="Laplace: $\mathrm{KL}(p\,\|\,q)$" value={R.lap ? num(klLap, 4) : 'no existe'} color={ROLE.v} emphasis />
-          {hand && <Readout label="$q$ a mano: $\mathrm{KL}(p\,\|\,q)$" value={num(klFwd(hm, hv), 4)} color="var(--viz-3)" emphasis />}
-          {hand && <Readout label="$q$ a mano: $\mathrm{KL}(q\,\|\,p)$" value={num(klRev(hm, hv), 4)} color="var(--viz-3)" />}
+          <Readout label={en ? "Constant $Z = \\int \\Normal(x\\mid\\mu_0,\\sigma_0^2)\\, f(x)\\,\\dd x$" : "Constante $Z = \\int \\Normal(x\\mid\\mu_0,\\sigma_0^2)\\, f(x)\\,\\dd x$"} value={num(Math.exp(R.logZ), 4)} />
+          <Readout label={R.closed ? (en ? 'Mean and variance of $p$ (closed form)' : 'Media y varianza de $p$ (forma cerrada)') : (en ? 'Mean and variance of $p$ (quadrature)' : 'Media y varianza de $p$ (cuadratura)')} value={`${num(R.mean, 3)} ${en ? 'and' : 'y'} ${num(R.vari, 3)}`} color="var(--ink-2)" />
+          <Readout label={en ? "Moment-matched Gaussian: $\\mathrm{KL}(p\\,\\|\\,q)$" : "Gaussiana de momentos: $\\mathrm{KL}(p\\,\\|\\,q)$"} value={num(klMM, 4)} color={ROLE.u} emphasis />
+          <Readout label={en ? "Laplace: mode and variance" : "Laplace: modo y varianza"} value={R.lap ? `${num(R.lap.m, 3)} ${en ? 'and' : 'y'} ${num(R.lap.v, 3)}` : `${en ? 'mode' : 'modo'} ${num(R.modeX, 2)}, ${en ? 'undefined' : 'indefinida'}`} color={ROLE.v} />
+          <Readout label="Laplace: $\mathrm{KL}(p\,\|\,q)$" value={R.lap ? num(klLap, 4) : en ? 'does not exist' : 'no existe'} color={ROLE.v} emphasis />
+          {hand && <Readout label={en ? "Manual $q$: $\\mathrm{KL}(p\\,\\|\\,q)$" : "$q$ a mano: $\\mathrm{KL}(p\\,\\|\\,q)$"} value={num(klFwd(hm, hv), 4)} color="var(--viz-3)" emphasis />}
+          {hand && <Readout label={en ? "Manual $q$: $\\mathrm{KL}(q\\,\\|\\,p)$" : "$q$ a mano: $\\mathrm{KL}(q\\,\\|\\,p)$"} value={num(klRev(hm, hv), 4)} color="var(--viz-3)" />}
           {status && (
             <Callout tone="warn">
               <RichText text={status} />
@@ -219,7 +222,7 @@ export default function TiltedMomentMatching() {
         </>
       }
     >
-      <Plot x={[-5, 6]} y={[-ymax * 0.06, ymax]} equal={false} height={narrow ? 300 : 400} grid={false} ticks xStep={1} ariaLabel="Distribución inclinada exacta, gaussiana de momentos, aproximación de Laplace y factor de verosimilitud">
+      <Plot x={[-5, 6]} y={[-ymax * 0.06, ymax]} equal={false} height={narrow ? 300 : 400} grid={false} ticks xStep={1} ariaLabel={en ? "Exact tilted distribution, moment-matched Gaussian, Laplace approximation and likelihood factor" : "Distribución inclinada exacta, gaussiana de momentos, aproximación de Laplace y factor de verosimilitud"}>
         <FunctionGraph f={(x) => npdf(x, mu0, v0)} color="var(--ink-3)" width={1.5} dashed />
         <FunctionGraph f={fScaled} color="var(--viz-2)" width={1.5} opacity={0.9} samples={kind === 'step' ? 1200 : 400} />
         <Region f={pExact} a={-5} b={6} color="var(--ink-2)" opacity={0.18} samples={400} />
@@ -228,18 +231,18 @@ export default function TiltedMomentMatching() {
         {R.lap && <FunctionGraph f={(x) => npdf(x, R.lap!.m, R.lap!.v)} color={ROLE.v} width={2.25} />}
         {hand && <FunctionGraph f={(x) => npdf(x, hm, hv)} color="var(--viz-3)" width={2.25} dashed />}
         {kind === 'step' && <Segment from={[c, 0]} to={[c, ymax * 0.8]} color="var(--viz-2)" width={1.25} dashed />}
-        <Draggable value={[c, 0]} color="var(--viz-2)" r={7} name="Posición c del factor" constrain={(p) => [clamp(Math.round(p[0] * 20) / 20, -3, 3.5), 0]} onChange={(p) => setC(p[0])} />
+        <Draggable value={[c, 0]} color="var(--viz-2)" r={7} name={en ? "Factor position c" : "Posición c del factor"} constrain={(p) => [clamp(Math.round(p[0] * 20) / 20, -3, 3.5), 0]} onChange={(p) => setC(p[0])} />
         <Label at={[c, 0]} text="c" offset={[0, 20]} />
       </Plot>
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
             { label: 'prior $\\Normal(\\mu_0, \\sigma_0^2)$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'factor $f(x)$ (reescalado)', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'distribución inclinada exacta $p$', color: 'var(--ink-2)', kind: 'area' },
-            { label: 'gaussiana de momentos', color: ROLE.u, kind: 'line' },
+            { label: (en ? "factor $f(x)$ (rescaled)" : "factor $f(x)$ (reescalado)"), color: 'var(--viz-2)', kind: 'line' },
+            { label: (en ? "exact tilted distribution $p$" : "distribución inclinada exacta $p$"), color: 'var(--ink-2)', kind: 'area' },
+            { label: (en ? "moment-matched Gaussian" : "gaussiana de momentos"), color: ROLE.u, kind: 'line' },
             { label: 'Laplace', color: ROLE.v, kind: 'line' },
-            ...(hand ? [{ label: '$q$ a mano', color: 'var(--viz-3)', kind: 'dash' as const }] : []),
+            ...(hand ? [{ label: (en ? "manual $q$" : "$q$ a mano"), color: 'var(--viz-3)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

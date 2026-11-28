@@ -7,6 +7,7 @@ export interface GraphData {
     id: string;
     code: string;
     title: string;
+    translated?: boolean;
     /** nombre corto para el mapa */
     short: string;
     block: string;

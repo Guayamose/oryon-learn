@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, Player, useStepper, LineChart } from '@/widgets/kit';
 import { makeToy, trainBarlow, effRank, num, panelTitle, SvgText, divColor, useWidth, useNarrow, p2 } from './lib';
@@ -14,7 +15,8 @@ const LAMS = ['0', '0.005', '0.05', '0.5', '2'] as const;
 type Lam = (typeof LAMS)[number];
 const TOYDATA = makeToy();
 
-export default function BarlowCorrelation() {
+export default function BarlowCorrelation({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [lam, setLam] = useState<Lam>('0.05');
   const [dim, setDim] = useState<'4' | '6'>('4');
@@ -50,12 +52,12 @@ export default function BarlowCorrelation() {
   const maxSpec = Math.max(d, ...S.spec);
 
   const terms = [
-    { name: 'invarianza', color: 'var(--viz-1)', points: snaps.map((s) => [s.t, Math.max(1e-4, s.inv)] as [number, number]) },
-    { name: 'redundancia', color: 'var(--viz-8)', points: snaps.map((s) => [s.t, Math.max(1e-4, s.red)] as [number, number]) },
+    { name: (en ? "invariance" : 'invarianza'), color: 'var(--viz-1)', points: snaps.map((s) => [s.t, Math.max(1e-4, s.inv)] as [number, number]) },
+    { name: (en ? "redundancy" : 'redundancia'), color: 'var(--viz-8)', points: snaps.map((s) => [s.t, Math.max(1e-4, s.red)] as [number, number]) },
   ];
 
   const spectrum = (
-    <svg viewBox={`0 0 ${p2(specBoxW)} ${specH}`} width={p2(specBoxW)} height={specH} role="img" aria-label="Espectro de la matriz de correlación de una vista" style={{ display: 'block', maxWidth: '100%' }}>
+    <svg viewBox={`0 0 ${p2(specBoxW)} ${specH}`} width={p2(specBoxW)} height={specH} role="img" aria-label={en ? "Spectrum of the correlation matrix for one view" : "Espectro de la matriz de correlación de una vista"} style={{ display: 'block', maxWidth: '100%' }}>
       <line x1={0} x2={p2(specBoxW)} y1={specH - 20} y2={specH - 20} stroke="var(--viz-axis)" />
       {/* nivel 1: espectro de una representación blanqueada */}
       <line x1={0} x2={p2(specBoxW)} y1={p2(specH - 20 - (1 / maxSpec) * (specH - 40))} y2={p2(specH - 20 - (1 / maxSpec) * (specH - 40))} stroke="var(--ink-3)" strokeDasharray="4 3" />
@@ -78,39 +80,39 @@ export default function BarlowCorrelation() {
   );
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Cambia λ y la dimensión de salida, y reproduce el entrenamiento. Azul es correlación positiva y rojo, negativa."
+      hint={en ? "Change λ and the output dimension, then replay training. Blue indicates positive correlation and red indicates negative correlation." : "Cambia λ y la dimensión de salida, y reproduce el entrenamiento. Azul es correlación positiva y rojo, negativa."}
       controls={
         <>
-          <Segmented label="Peso de la redundancia $\lambda$" value={lam} onChange={setLam} options={LAMS.map((l) => ({ value: l, label: l }))} />
+          <Segmented label={en ? "Redundancy weight $\\lambda$" : "Peso de la redundancia $\\lambda$"} value={lam} onChange={setLam} options={LAMS.map((l) => ({ value: l, label: l }))} />
           <Segmented
-            label="Dimensión de salida $d$"
+            label={en ? "Output dimension $d$" : "Dimensión de salida $d$"}
             value={dim}
             onChange={setDim}
             options={[
-              { value: '4', label: '4 (= direcciones invariantes)' },
-              { value: '6', label: '6 (sobran 2)' },
+              { value: '4', label: (en ? "4 (= invariant directions)" : '4 (= direcciones invariantes)') },
+              { value: '6', label: (en ? "6 (2 extra)" : '6 (sobran 2)') },
             ]}
           />
-          <Player stepper={stepper} label={(s) => `paso ${snaps[Math.min(s, snaps.length - 1)].t}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => (en ? `step ${snaps[Math.min(s, snaps.length - 1)].t}` : `paso ${snaps[Math.min(s, snaps.length - 1)].t}`)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Invarianza $\sum_i (1 - C_{ii})^2$" value={num(S.inv, 3)} />
-          <Readout label="Redundancia $\sum_{i \neq j} C_{ij}^2$" value={num(S.red, 3)} />
-          <Readout label="Diagonal $C_{ii}$: mínimo / máximo" value={`${num(Math.min(...diag), 2)} / ${num(Math.max(...diag), 2)}`} />
-          <Readout label="Mayor $|C_{ij}|$ fuera de la diagonal" value={num(maxOff, 2)} emphasis />
-          <Readout label="Rango efectivo de una vista" value={`${num(er, 2)} de ${d}`} />
+          <Readout label={en ? "Invariance $\\sum_i (1 - C_{ii})^2$" : "Invarianza $\\sum_i (1 - C_{ii})^2$"} value={num(S.inv, 3)} />
+          <Readout label={en ? "Redundancy $\\sum_{i \\neq j} C_{ij}^2$" : "Redundancia $\\sum_{i \\neq j} C_{ij}^2$"} value={num(S.red, 3)} />
+          <Readout label={en ? "Diagonal $C_{ii}$: minimum / maximum" : "Diagonal $C_{ii}$: mínimo / máximo"} value={`${num(Math.min(...diag), 2)} / ${num(Math.max(...diag), 2)}`} />
+          <Readout label={en ? "Largest off-diagonal $|C_{ij}|$" : "Mayor $|C_{ij}|$ fuera de la diagonal"} value={num(maxOff, 2)} emphasis />
+          <Readout label={en ? "Effective rank of one view" : "Rango efectivo de una vista"} value={(en ? `${num(er, 2)} of ${d}` : `${num(er, 2)} de ${d}`)} />
           {maxOff > 0.6 && (
             <Callout tone="warn">
-              <RichText text="Las componentes están muy correlacionadas: varias dimensiones repiten la misma característica. Es colapso dimensional aunque la diagonal esté cerca de 1." />
+              <RichText text={en ? "The components are highly correlated because several dimensions repeat the same feature. This is dimensional collapse even with a diagonal close to 1." : "Las componentes están muy correlacionadas: varias dimensiones repiten la misma característica. Es colapso dimensional aunque la diagonal esté cerca de 1."} />
             </Callout>
           )}
           {maxOff <= 0.6 && nHigh < d && (
             <Callout tone="info">
-              <RichText text={`Solo ${nHigh} de ${d} componentes tienen $C_{ii} > 0.9$: no hay más direcciones invariantes que repartir, y las demás pagan en invarianza.`} />
+              <RichText text={(en ? `Only ${nHigh} of ${d} components have $C_{ii} > 0.9$. With no more invariant directions available, the remaining ones incur an invariance penalty.` : `Solo ${nHigh} de ${d} componentes tienen $C_{ii} > 0.9$: no hay más direcciones invariantes que repartir, y las demás pagan en invarianza.`)} />
             </Callout>
           )}
         </>
@@ -120,9 +122,9 @@ export default function BarlowCorrelation() {
         <div style={{ display: 'flex', gap: 24, alignItems: 'flex-start', flexWrap: 'wrap' }}>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text={`Correlación cruzada $\\mat{C}$ entre vistas (paso ${S.t})`} />
+              <RichText text={(en ? `Cross-correlation $\\mat{C}$ between views (step ${S.t})` : `Correlación cruzada $\\mat{C}$ entre vistas (paso ${S.t})`)} />
             </div>
-            <svg viewBox={`0 0 ${p2(side)} ${p2(side)}`} width={p2(side)} height={p2(side)} role="img" aria-label="Mapa de calor de la matriz de correlación cruzada" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${p2(side)} ${p2(side)}`} width={p2(side)} height={p2(side)} role="img" aria-label={en ? "Cross-correlation matrix heatmap" : "Mapa de calor de la matriz de correlación cruzada"} style={{ display: 'block', maxWidth: '100%' }}>
               {S.C.map((row, i) =>
                 row.map((v, j) => (
                   <g key={`${i}-${j}`}>
@@ -143,15 +145,15 @@ export default function BarlowCorrelation() {
           </div>
           <div style={{ minWidth: 0, flex: showSpecRight ? '1 1 0' : '1 1 100%' }}>
             <div style={panelTitle}>
-              <RichText text="Espectro de la correlación de la vista A, $\tfrac1B\hat{\mat{Z}}_A^\top\hat{\mat{Z}}_A$. Línea discontinua: 1." />
+              <RichText text={en ? "Correlation spectrum of view A, $\\tfrac1B\\hat{\\mat{Z}}_A^\\top\\hat{\\mat{Z}}_A$. The dashed line marks 1." : "Espectro de la correlación de la vista A, $\\tfrac1B\\hat{\\mat{Z}}_A^\\top\\hat{\\mat{Z}}_A$. Línea discontinua: 1."} />
             </div>
             {spectrum}
           </div>
         </div>
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-          <RichText text="Las dos partes de la pérdida durante el entrenamiento (escala logarítmica)" />
+          <RichText text={en ? "The two loss terms during training (log scale)" : "Las dos partes de la pérdida durante el entrenamiento (escala logarítmica)"} />
         </div>
-        <LineChart series={terms} height={170} marker={S.t} x={{ label: 'paso de Adam', domain: [0, snaps[snaps.length - 1].t] }} y={{ label: 'valor', log: true, domain: [1e-3, 20] }} />
+        <LineChart series={terms} height={170} marker={S.t} x={{ label: (en ? "Adam step" : 'paso de Adam'), domain: [0, snaps[snaps.length - 1].t] }} y={{ label: (en ? "value" : 'valor'), log: true, domain: [1e-3, 20] }} />
       </div>
     </Widget>
   );

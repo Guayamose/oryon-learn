@@ -28,7 +28,8 @@ function applyT(ky: number[], x: number) {
   return 1;
 }
 
-export default function AucVsCalibration() {
+export default function AucVsCalibration({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ky, setKy] = useState<number[]>(PRESETS.sobreconfianza);
   const data = useMemo(() => {
@@ -78,25 +79,25 @@ export default function AucVsCalibration() {
     <Widget
       layout="bottom"
       onReset={() => setKy(PRESETS.sobreconfianza)}
-      hint="Arrastra los nudos de la izquierda para deformar las probabilidades sin cambiar su orden. Mira qué lecturas se mueven y cuáles no; después prueba el escalón, que sí crea empates."
+      hint={english ? "Drag the knots on the left to change probabilities without changing their order. Observe which readings change, then try the step, which creates ties." : "Arrastra los nudos de la izquierda para deformar las probabilidades sin cambiar su orden. Mira qué lecturas se mueven y cuáles no; después prueba el escalón, que sí crea empates."}
       controls={
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <Button onClick={() => setKy(PRESETS.identidad)}>Identidad</Button>
-          <Button onClick={() => setKy(PRESETS.sobreconfianza)}>Sobreconfiada</Button>
-          <Button onClick={() => setKy(PRESETS.infraconfianza)}>Infraconfiada</Button>
-          <Button onClick={() => setKy(PRESETS.escalon)}>Escalón</Button>
+          <Button onClick={() => setKy(PRESETS.identidad)}>{english ? 'Identity' : 'Identidad'}</Button>
+          <Button onClick={() => setKy(PRESETS.sobreconfianza)}>{english ? 'Overconfident' : 'Sobreconfiada'}</Button>
+          <Button onClick={() => setKy(PRESETS.infraconfianza)}>{english ? 'Underconfident' : 'Infraconfiada'}</Button>
+          <Button onClick={() => setKy(PRESETS.escalon)}>{english ? 'Step' : 'Escalón'}</Button>
         </div>
       }
       readouts={
         <>
-          <Readout label="AUC: original → transformado" value={`${num(base.auc, 4)} → ${num(cur.auc, 4)}`} emphasis />
-          <Readout label="Pares (positivo, negativo) empatados" value={cur.tiedPairs.toLocaleString('es-ES')} />
+          <Readout label={english ? "AUC: original → transformed" : "AUC: original → transformado"} value={`${num(base.auc, 4)} → ${num(cur.auc, 4)}`} emphasis />
+          <Readout label={english ? "Tied (positive, negative) pairs" : "Pares (positivo, negativo) empatados"} value={cur.tiedPairs.toLocaleString(english ? 'en-US' : 'es-ES')} />
           <Readout label="ECE (10 bins)" value={`${num(base.ece, 3)} → ${num(cur.ece, 3)}`} color={C_GAP} emphasis />
           <Readout label="Brier" value={`${num(base.brier, 4)} → ${num(cur.brier, 4)}`} />
           <Readout label="Log-loss" value={`${num(base.logloss, 4)} → ${Number.isFinite(cur.logloss) ? num(cur.logloss, 4) : '∞'}`} />
           {flat && (
             <Callout tone="warn">
-              <RichText text="La transformación tiene tramos planos: casos que estaban ordenados pasan a empatar, y el AUC baja." />
+              <RichText text={english ? "The transformation has flat segments: previously ordered cases become tied, and AUC decreases." : "La transformación tiene tramos planos: casos que estaban ordenados pasan a empatar, y el AUC baja."} />
             </Callout>
           )}
         </>
@@ -104,8 +105,8 @@ export default function AucVsCalibration() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="Transformación $T$: probabilidad original → reportada" /></div>
-          <Plot x={[-0.1, 1.06]} y={[-0.1, 1.03]} equal grid={false} axes={false} ticks={false} margin={{ left: 2, right: 2, top: 2, bottom: 2 }} ariaLabel="Transformación monótona de las probabilidades">
+          <div style={panelTitle}><RichText text={english ? "Transformation $T$: original → reported probability" : "Transformación $T$: probabilidad original → reportada"} /></div>
+          <Plot x={[-0.1, 1.06]} y={[-0.1, 1.03]} equal grid={false} axes={false} ticks={false} margin={{ left: 2, right: 2, top: 2, bottom: 2 }} ariaLabel={english ? "Monotonic probability transformation" : "Transformación monótona de las probabilidades"}>
             {frame}
             <Curve points={curve} color={C_MODEL} width={2.5} />
             {KX.map((x, k) => (
@@ -121,14 +122,14 @@ export default function AucVsCalibration() {
                 constrain={(v) => [x, v[1]]}
                 color={C_MODEL}
                 r={7}
-                name={`nudo ${k + 1} de la transformación`}
+                name={english ? `transformation knot ${k + 1}` : `nudo ${k + 1} de la transformación`}
               />
             ))}
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="Diagrama de fiabilidad de $T(p)$" /></div>
-          <Plot x={[-0.1, 1.06]} y={[-0.1, 1.03]} equal grid={false} axes={false} ticks={false} margin={{ left: 2, right: 2, top: 2, bottom: 2 }} ariaLabel="Diagrama de fiabilidad de las probabilidades transformadas">
+          <div style={panelTitle}><RichText text={english ? "Reliability diagram for $T(p)$" : "Diagrama de fiabilidad de $T(p)$"} /></div>
+          <Plot x={[-0.1, 1.06]} y={[-0.1, 1.03]} equal grid={false} axes={false} ticks={false} margin={{ left: 2, right: 2, top: 2, bottom: 2 }} ariaLabel={english ? "Reliability diagram for transformed probabilities" : "Diagrama de fiabilidad de las probabilidades transformadas"}>
             {frame}
             {nonEmpty.map((s, k) => (
               <Segment key={`g${k}`} from={[s.conf, s.conf]} to={[s.conf, s.freq]} color={C_GAP} width={2.5} />
@@ -143,9 +144,9 @@ export default function AucVsCalibration() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'transformación y bins', color: C_MODEL, kind: 'line' },
-            { label: 'hueco de calibración', color: C_GAP, kind: 'line' },
-            { label: 'diagonal (calibración perfecta)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: english ? 'transformation and bins' : 'transformación y bins', color: C_MODEL, kind: 'line' },
+            { label: english ? 'calibration gap' : 'hueco de calibración', color: C_GAP, kind: 'line' },
+            { label: english ? 'diagonal (perfect calibration)' : 'diagonal (calibración perfecta)', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

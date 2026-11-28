@@ -178,7 +178,8 @@ const MAPS: Record<string, { label: string; make: () => Pt[] }> = {
   },
 };
 
-function TourPanel({ P, snap, title, color, sub, onAdd }: { P: Pt[]; snap: Snap; title: string; color: string; sub: string; onAdd: (p: Pt) => void }) {
+function TourPanel({ P, snap, title, color, sub, onAdd, locale = 'es' }: { P: Pt[]; snap: Snap; title: string; color: string; sub: string; onAdd: (p: Pt) => void; locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const S = 300;
   const cr = crossings(snap.tour, P);
   const n = snap.tour.length;
@@ -193,9 +194,9 @@ function TourPanel({ P, snap, title, color, sub, onAdd }: { P: Pt[]; snap: Snap;
         <span>{title}</span>
       </div>
       <div style={{ font: '400 0.72rem var(--font-sans)', color: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums', marginBottom: 2 }}>
-        L = {num(snap.cost, 3)} · {cr.count} cruces{sub ? ` · ${sub}` : ''}
+        L = {num(snap.cost, 3)} · {cr.count} {en ? 'crossings' : 'cruces'}{sub ? ` · ${sub}` : ''}
       </div>
-      <svg width="100%" viewBox={`0 0 ${S} ${S}`} onClick={onClick} role="img" aria-label={`${title}: longitud ${num(snap.cost, 3)}, ${cr.count} cruces`} style={{ display: 'block', cursor: 'crosshair', background: 'var(--viz-surface)', outline: '1px solid var(--viz-grid)', borderRadius: 4 }}>
+      <svg width="100%" viewBox={`0 0 ${S} ${S}`} onClick={onClick} role="img" aria-label={`${title}: ${en ? 'length' : 'longitud'} ${num(snap.cost, 3)}, ${cr.count} ${en ? 'crossings' : 'cruces'}`} style={{ display: 'block', cursor: 'crosshair', background: 'var(--viz-surface)', outline: '1px solid var(--viz-grid)', borderRadius: 4 }}>
         {snap.tour.map((c, k) => {
           const a = P[c];
           const b = P[snap.tour[(k + 1) % n]];
@@ -210,7 +211,8 @@ function TourPanel({ P, snap, title, color, sub, onAdd }: { P: Pt[]; snap: Snap;
   );
 }
 
-export default function TwoOptLive() {
+export default function TwoOptLive({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mapKey, setMapKey] = useState('random');
   const [P, setP] = useState<Pt[]>(() => MAPS.random.make());
   const [seed, setSeed] = useState(1);
@@ -218,6 +220,8 @@ export default function TwoOptLive() {
   const [tenure, setTenure] = useState(0);
   const [it, setIt] = useState(120);
   const [playing, setPlaying] = useState(false);
+  const [cityX, setCityX] = useState(0.5);
+  const [cityY, setCityY] = useState(0.5);
   const narrow = useNarrow();
 
   const n = P.length;
@@ -254,8 +258,8 @@ export default function TwoOptLive() {
   const evals = (k: number) => (k * M) / 1000;
   const series = [
     { name: 'hill climbing', color: COLORS.hc, points: hc.snaps.slice(0, it + 1).map((s, k) => [evals(k), s.cost] as [number, number]) },
-    { name: 'recocido', color: COLORS.sa, points: sa.snaps.slice(0, it + 1).map((s, k) => [evals(k), s.cost] as [number, number]) },
-    { name: `tabú (tenencia ${tenure})`, color: COLORS.tabu, points: tb.snaps.slice(0, it + 1).map((s, k) => [evals(k), s.cost] as [number, number]) },
+    { name: en ? 'annealing' : 'recocido', color: COLORS.sa, points: sa.snaps.slice(0, it + 1).map((s, k) => [evals(k), s.cost] as [number, number]) },
+    { name: en ? `tabu (tenure ${tenure})` : `tabú (tenencia ${tenure})`, color: COLORS.tabu, points: tb.snaps.slice(0, it + 1).map((s, k) => [evals(k), s.cost] as [number, number]) },
   ];
   const yAll = [...hc.snaps, ...sa.snaps, ...tb.snaps].map((s) => s.cost);
   const yHi = Math.min(Math.max(...yAll), 2.2 * Math.min(...yAll));
@@ -265,11 +269,11 @@ export default function TwoOptLive() {
     if (cyc.period > 0)
       return {
         tone: 'warn' as const,
-        text: `Desde la iteración ${cyc.since} el tabú repite los mismos ${cyc.period} recorridos una y otra vez: sin memoria, el mejor movimiento desde el vecino deshace el anterior. Sube la tenencia.`,
+        text: en ? `Since iteration ${cyc.since}, tabu repeats the same ${cyc.period} tours: without memory, the best move from the neighbor undoes the previous one. Increase tenure.` : `Desde la iteración ${cyc.since} el tabú repite los mismos ${cyc.period} recorridos una y otra vez: sin memoria, el mejor movimiento desde el vecino deshace el anterior. Sube la tenencia.`,
       };
     const bestOther = Math.min(hc.snaps[it].cost, sa.snaps[it].cost);
     if (tenure > 0 && tb.best < hc.snaps[it].cost - 1e-9)
-      return { tone: 'good' as const, text: `Con tenencia ${tenure} el tabú no cicla y su mejor recorrido (${num(tb.best, 3)}) mejora el óptimo local de hill climbing (${num(hc.snaps[it].cost, 3)}).${tb.best < bestOther - 1e-9 ? ' Aquí también al recocido.' : ''}` };
+      return { tone: 'good' as const, text: en ? `With tenure ${tenure}, tabu does not cycle and its best tour (${num(tb.best, 3)}) improves on hill climbing's local optimum (${num(hc.snaps[it].cost, 3)}).${tb.best < bestOther - 1e-9 ? ' Here it also improves on annealing.' : ''}` : `Con tenencia ${tenure} el tabú no cicla y su mejor recorrido (${num(tb.best, 3)}) mejora el óptimo local de hill climbing (${num(hc.snaps[it].cost, 3)}).${tb.best < bestOther - 1e-9 ? ' Aquí también al recocido.' : ''}` };
     return null;
   })();
 
@@ -277,6 +281,7 @@ export default function TwoOptLive() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setMapKey('random');
@@ -285,21 +290,23 @@ export default function TwoOptLive() {
         setIters(120);
         setTenure(0);
       }}
-      hint="Haz clic en cualquier panel para añadir una ciudad. Pulsa «Reproducir» para ver la búsqueda desde el recorrido aleatorio y cambia la tenencia del tabú."
+      hint={en ? 'Click a panel or use the coordinate controls to add a city. Press Play to see the search from the random tour and adjust tabu tenure.' : 'Haz clic en un panel o usa los controles de coordenadas para añadir una ciudad. Pulsa «Reproducir» para ver la búsqueda desde el recorrido aleatorio y cambia la tenencia del tabú.'}
       controls={
         <>
           <Select
-            label="Mapa"
+            label={en ? 'Map' : 'Mapa'}
             value={mapKey}
-            options={Object.keys(MAPS).map((k) => ({ value: k, label: MAPS[k].label }))}
+            options={Object.keys(MAPS).map((k) => ({ value: k, label: en ? ({ random: '30 random cities', random2: '45 random cities', clusters: 'Three clusters' } as Record<string, string>)[k] : MAPS[k].label }))}
             onChange={(k) => {
               setMapKey(k);
               setP(MAPS[k].make());
             }}
           />
-          <Slider label="Tenencia tabú" value={tenure} min={0} max={30} step={1} onChange={setTenure} format={(v) => `${v} iteraciones`} />
-          <Slider label="Presupuesto (iteraciones de M movimientos)" value={iters} min={20} max={300} step={10} onChange={setIters} format={(v) => String(v)} />
-          <Slider label="Instante" value={it} min={0} max={iters} step={1} onChange={(v) => { setPlaying(false); setIt(v); }} format={(v) => `${v} / ${iters}`} />
+          <Slider label={en ? 'Tabu tenure' : 'Tenencia tabú'} value={tenure} min={0} max={30} step={1} onChange={setTenure} format={(v) => `${v} ${en ? 'iterations' : 'iteraciones'}`} />
+          <Slider label={en ? 'Budget (iterations of M moves)' : 'Presupuesto (iteraciones de M movimientos)'} value={iters} min={20} max={300} step={10} onChange={setIters} format={(v) => String(v)} />
+          <Slider label={en ? 'Time' : 'Instante'} value={it} min={0} max={iters} step={1} onChange={(v) => { setPlaying(false); setIt(v); }} format={(v) => `${v} / ${iters}`} />
+          <Slider label={en ? 'New city X coordinate' : 'Coordenada X de la nueva ciudad'} value={cityX} min={0.02} max={0.98} step={0.01} onChange={setCityX} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'New city Y coordinate' : 'Coordenada Y de la nueva ciudad'} value={cityY} min={0.02} max={0.98} step={0.01} onChange={setCityY} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
               variant="primary"
@@ -308,21 +315,22 @@ export default function TwoOptLive() {
                 setPlaying(!playing);
               }}
             >
-              {playing ? 'Pausa' : 'Reproducir'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Play' : 'Reproducir')}
             </Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otro recorrido inicial</Button>
-            <Button onClick={() => setP((q) => (q.length > 5 ? q.slice(0, -1) : q))}>Quitar la última ciudad</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another initial tour' : 'Otro recorrido inicial'}</Button>
+            <Button onClick={() => addCity([cityX, cityY])} disabled={n >= 60}>{en ? 'Add city at coordinates' : 'Añadir ciudad en las coordenadas'}</Button>
+            <Button onClick={() => setP((q) => (q.length > 5 ? q.slice(0, -1) : q))}>{en ? 'Remove last city' : 'Quitar la última ciudad'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Ciudades $n$ / vecindario $M = n(n-3)/2$" value={`${n} / ${M}`} />
-          <Readout label="Movimientos evaluados por cada método" value={`${num(evals(it), 1)} mil`} />
-          <Readout label="Mejor longitud: hill climbing" value={num(Math.min(...hc.snaps.slice(0, it + 1).map((s) => s.cost)), 3)} color={COLORS.hc} />
-          <Readout label="Mejor longitud: recocido" value={num(Math.min(...sa.snaps.slice(0, it + 1).map((s) => s.cost)), 3)} color={COLORS.sa} />
-          <Readout label="Mejor longitud: tabú" value={num(Math.min(...tb.snaps.slice(0, it + 1).map((s) => s.cost)), 3)} color={COLORS.tabu} />
-          <Readout label="Ciclo del tabú al final" value={cyc.period ? `periodo ${cyc.period}` : 'ninguno'} emphasis={cyc.period > 0} />
+          <Readout label={en ? 'Cities $n$ / neighborhood $M = n(n-3)/2$' : 'Ciudades $n$ / vecindario $M = n(n-3)/2$'} value={`${n} / ${M}`} />
+          <Readout label={en ? 'Moves evaluated by each method' : 'Movimientos evaluados por cada método'} value={`${num(evals(it), 1)} ${en ? 'thousand' : 'mil'}`} />
+          <Readout label={en ? 'Best length: hill climbing' : 'Mejor longitud: hill climbing'} value={num(Math.min(...hc.snaps.slice(0, it + 1).map((s) => s.cost)), 3)} color={COLORS.hc} />
+          <Readout label={en ? 'Best length: annealing' : 'Mejor longitud: recocido'} value={num(Math.min(...sa.snaps.slice(0, it + 1).map((s) => s.cost)), 3)} color={COLORS.sa} />
+          <Readout label={en ? 'Best length: tabu' : 'Mejor longitud: tabú'} value={num(Math.min(...tb.snaps.slice(0, it + 1).map((s) => s.cost)), 3)} color={COLORS.tabu} />
+          <Readout label={en ? 'Tabu cycle at end' : 'Ciclo del tabú al final'} value={cyc.period ? `${en ? 'period' : 'periodo'} ${cyc.period}` : (en ? 'none' : 'ninguno')} emphasis={cyc.period > 0} />
           {callout && (
             <Callout tone={callout.tone}>
               <RichText text={callout.text} />
@@ -332,15 +340,15 @@ export default function TwoOptLive() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: narrow ? 10 : 12 } as CSSProperties}>
-        <TourPanel P={P} snap={hc.snaps[it]} title="Hill climbing (mayor pendiente)" color={COLORS.hc} sub={hcStop ? `óptimo local en la iteración ${hc.stopAt}` : ''} onAdd={addCity} />
-        <TourPanel P={P} snap={sa.snaps[it]} title="Recocido simulado" color={COLORS.sa} sub={`T₀ = ${num(sa.T0, 3)}`} onAdd={addCity} />
-        <TourPanel P={P} snap={tb.snaps[it]} title="Búsqueda tabú" color={COLORS.tabu} sub={`tenencia ${tenure}`} onAdd={addCity} />
+        <TourPanel locale={locale} P={P} snap={hc.snaps[it]} title={en ? 'Hill climbing (steepest)' : 'Hill climbing (mayor pendiente)'} color={COLORS.hc} sub={hcStop ? `${en ? 'local optimum at iteration' : 'óptimo local en la iteración'} ${hc.stopAt}` : ''} onAdd={addCity} />
+        <TourPanel locale={locale} P={P} snap={sa.snaps[it]} title={en ? 'Simulated annealing' : 'Recocido simulado'} color={COLORS.sa} sub={`T₀ = ${num(sa.T0, 3)}`} onAdd={addCity} />
+        <TourPanel locale={locale} P={P} snap={tb.snaps[it]} title={en ? 'Tabu search' : 'Búsqueda tabú'} color={COLORS.tabu} sub={`${en ? 'tenure' : 'tenencia'} ${tenure}`} onAdd={addCity} />
       </div>
       <div style={{ marginTop: '0.6rem' }}>
-        <LineChart series={series} x={{ label: 'movimientos 2-opt evaluados (miles)', domain: [0, evals(iters)] }} y={{ label: 'longitud', domain: [Math.min(...yAll) * 0.97, yHi] }} height={narrow ? 200 : 230} endDots />
+        <LineChart series={series} x={{ label: en ? '2-opt moves evaluated (thousands)' : 'movimientos 2-opt evaluados (miles)', domain: [0, evals(iters)] }} y={{ label: en ? 'length' : 'longitud', domain: [Math.min(...yAll) * 0.97, yHi] }} height={narrow ? 200 : 230} endDots />
       </div>
       <div style={{ marginTop: '0.3rem' }}>
-        <Legend items={[{ label: 'par de aristas que se cruzan', color: VIZ(8), kind: 'line' }]} />
+        <Legend items={[{ label: en ? 'pair of crossing edges' : 'par de aristas que se cruzan', color: VIZ(8), kind: 'line' }]} />
       </div>
     </Widget>
   );

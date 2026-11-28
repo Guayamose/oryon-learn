@@ -59,7 +59,8 @@ function ModalBars({ b, t, kappa }: { b: number[]; t: number; kappa: number }) {
   );
 }
 
-export default function WaveVsHeat() {
+export default function WaveVsHeat({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<WaveKey>('pulse');
   const [a, setA] = useState(1.1);
   const [kappa, setKappa] = useState(0.25);
@@ -139,31 +140,32 @@ export default function WaveVsHeat() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce el tiempo. La misma condición inicial, el mismo intervalo con extremos fijos, dos ecuaciones. Arrastra la sonda amarilla hasta una zona a la que todavía no ha llegado nada."
+      hint={en ? "Play time. Same initial condition, same interval with fixed endpoints, two equations. Drag the yellow probe to an area where nothing has arrived yet." : "Reproduce el tiempo. La misma condición inicial, el mismo intervalo con extremos fijos, dos ecuaciones. Arrastra la sonda amarilla hasta una zona a la que todavía no ha llegado nada."}
       controls={
         <>
-          <Select label="Condición inicial $u(x, 0)$" value={preset} options={WAVE_PRESETS} onChange={setPreset} />
-          <Slider label={preset === 'pluck' ? 'Posición del pico' : 'Posición del centro'} value={a} min={preset === 'pluck' ? 0.3 : 0.9} max={preset === 'pluck' ? Math.PI - 0.3 : Math.PI - 0.9} step={0.01} onChange={setA} format={(v) => num(v, 2)} disabled={preset === 'mode3'} />
-          <Slider label="Tiempo $t$ (con $c = 1$)" value={t} min={0} max={TMAX} step={0.005} onChange={(v) => { setT(v); setPlaying(false); }} format={(v) => num(v, 2)} color={ROLE.u} />
+          <Select label={en ? "Initial condition $u(x, 0)$" : "Condición inicial $u(x, 0)$"} value={preset} options={en ? WAVE_PRESETS.map((v) => ({ ...v, label: ({ pulse: 'Local pulse', pluck: 'Plucked string', square: 'Rectangular pulse', mode3: 'Pure mode: sin 3x' } as const)[v.value] })) : WAVE_PRESETS} onChange={setPreset} />
+          <Slider label={preset === 'pluck' ? (en ? 'Peak position' : 'Posición del pico') : (en ? 'Center position' : 'Posición del centro')} value={a} min={preset === 'pluck' ? 0.3 : 0.9} max={preset === 'pluck' ? Math.PI - 0.3 : Math.PI - 0.9} step={0.01} onChange={setA} format={(v) => num(v, 2)} disabled={preset === 'mode3'} />
+          <Slider label={en ? "Time $t$ (with $c = 1$)" : "Tiempo $t$ (con $c = 1$)"} value={t} min={0} max={TMAX} step={0.005} onChange={(v) => { setT(v); setPlaying(false); }} format={(v) => num(v, 2)} color={ROLE.u} />
           <Button variant="primary" onClick={() => setPlaying((p) => !p)}>
-            {playing ? 'Pausa' : 'Reproducir'}
+            {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Play' : 'Reproducir')}
           </Button>
-          <Slider label="Difusividad $\kappa$ del calor" value={kappa} min={0.03} max={1} step={0.01} onChange={setKappa} format={(v) => num(v, 2)} color={ROLE.w} />
-          <Toggle label="Mostrar las dos ondas viajeras" checked={travel} onChange={setTravel} color={ROLE.e1} />
+          <Slider label={en ? "Heat diffusivity $\\kappa$" : "Difusividad $\\kappa$ del calor"} value={kappa} min={0.03} max={1} step={0.01} onChange={setKappa} format={(v) => num(v, 2)} color={ROLE.w} />
+          <Toggle label={en ? "Show both traveling waves" : "Mostrar las dos ondas viajeras"} checked={travel} onChange={setTravel} color={ROLE.e1} />
         </>
       }
       readouts={
         <>
-          <Readout label={'Sonda en la onda: $u(x_0, t)$'} value={uW === 0 ? '0 (exacto)' : sci(uW, 2)} color={ROLE.u} />
-          <Readout label={'Sonda en el calor: $u(x_0, t)$'} value={uH === 0 ? '0' : sci(uH, 2)} color={ROLE.w} emphasis />
-          <Readout label={'Energía de la onda $\\tfrac12\\int(u_t^2 + u_x^2)\\,\\dd x$'} value={preset === 'square' ? '∞ (el dato tiene saltos)' : num(eW, 4)} />
-          <Readout label={'Calor: $\\int u^2\\,\\dd x$ (decrece)'} value={num(eH, 4)} />
-          <Readout label={'Altura máxima del calor'} value={num(hot, 3)} />
+          <Readout label={(en ? 'Wave probe: $u(x_0, t)$' : 'Sonda en la onda: $u(x_0, t)$')} value={uW === 0 ? (en ? '0 (exact)' : '0 (exacto)') : sci(uW, 2)} color={ROLE.u} />
+          <Readout label={(en ? 'Heat probe: $u(x_0, t)$' : 'Sonda en el calor: $u(x_0, t)$')} value={uH === 0 ? '0' : sci(uH, 2)} color={ROLE.w} emphasis />
+          <Readout label={(en ? 'Wave energy $\\tfrac12\\int(u_t^2 + u_x^2)\\,\\dd x$' : 'Energía de la onda $\\tfrac12\\int(u_t^2 + u_x^2)\\,\\dd x$')} value={preset === 'square' ? (en ? '∞ (initial data has jumps)' : '∞ (el dato tiene saltos)') : num(eW, 4)} />
+          <Readout label={(en ? 'Heat: $\\int u^2\\,\\dd x$ (decreases)' : 'Calor: $\\int u^2\\,\\dd x$ (decrece)')} value={num(eH, 4)} />
+          <Readout label={(en ? 'Maximum heat height' : 'Altura máxima del calor')} value={num(hot, 3)} />
         </>
       }
     >
-      <Plot {...common} y={[-1.25, 1.25]} height={170} xLabel="x" yLabel="onda u" ariaLabel="Cuerda vibrante">
+      <Plot {...common} y={[-1.25, 1.25]} height={170} xLabel="x" yLabel={en ? "wave u" : "onda u"} ariaLabel={en ? "Vibrating string" : "Cuerda vibrante"}>
         <Curve points={f0} color="var(--ink-3)" width={1.4} dashed />
         <Curve points={wave} color={ROLE.u} width={travel ? 3.6 : 3} opacity={travel ? 0.5 : 1} />
         {travel && <Curve points={right} color={ROLE.e1} width={2.2} />}
@@ -171,10 +173,10 @@ export default function WaveVsHeat() {
         <PointMark at={[0, 0]} color="var(--ink)" r={3.5} />
         <PointMark at={[Math.PI, 0]} color="var(--ink)" r={3.5} />
         <Segment from={[xp, -1.25]} to={[xp, 1.25]} color="var(--viz-4)" width={1.2} dashed opacity={0.8} />
-        <Draggable value={[xp, uW]} onChange={(p) => setProbe(clamp(p[0], 0.1, Math.PI - 0.1))} color="var(--viz-4)" r={6} name="Sonda x0" />
+        <Draggable value={[xp, uW]} onChange={(p) => setProbe(clamp(p[0], 0.1, Math.PI - 0.1))} color="var(--viz-4)" r={6} name={en ? "Probe x0" : "Sonda x0"} />
       </Plot>
       <div style={{ marginTop: '0.3rem' }}>
-        <Plot {...common} y={[-1.25, 1.25]} height={170} xLabel="x" yLabel="calor u" ariaLabel="Barra con calor">
+        <Plot {...common} y={[-1.25, 1.25]} height={170} xLabel="x" yLabel={en ? "heat u" : "calor u"} ariaLabel={en ? "Heated bar" : "Barra con calor"}>
           <Curve points={f0} color="var(--ink-3)" width={1.4} dashed />
           <Curve points={heat} color={ROLE.w} width={3} />
           <PointMark at={[0, 0]} color="var(--ink)" r={3.5} />
@@ -184,24 +186,24 @@ export default function WaveVsHeat() {
         </Plot>
       </div>
       <div style={{ marginTop: '0.3rem' }}>
-        <Plot x={[0.3, NB + 0.7]} y={[-bmax, bmax]} equal={false} height={140} grid={false} ticks={false} margin={{ left: 44, bottom: 24, right: 12, top: 6 }} ariaLabel="Coeficientes de los modos">
+        <Plot x={[0.3, NB + 0.7]} y={[-bmax, bmax]} equal={false} height={140} grid={false} ticks={false} margin={{ left: 44, bottom: 24, right: 12, top: 6 }} ariaLabel={en ? "Mode coefficients" : "Coeficientes de los modos"}>
           <ModalBars b={b} t={t} kappa={kappa} />
           <Segment from={[0.3, 0]} to={[NB + 0.7, 0]} color="var(--ink-2)" width={1} />
           {Array.from({ length: NB }, (_, i) => (
             <PlotText key={i} at={[i + 1, -bmax]} offset={[0, -9]} style={{ fontSize: 11 }}>{String(i + 1)}</PlotText>
           ))}
-          <PlotText at={[NB + 0.65, bmax * 0.82]} anchor="end">{preset === 'mode3' ? 'modo m (solo m = 3)' : 'modo m = 1, ..., 10'}</PlotText>
+          <PlotText at={[NB + 0.65, bmax * 0.82]} anchor="end">{preset === 'mode3' ? (en ? 'mode m (only m = 3)' : 'modo m (solo m = 3)') : (en ? 'mode m = 1, ..., 10' : 'modo m = 1, ..., 10')}</PlotText>
         </Plot>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
             { label: '$u(x, 0)$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'onda $u_{tt} = u_{xx}$', color: ROLE.u, kind: 'line' },
-            { label: 'viajera hacia la derecha: $\\tfrac12 f_{\\text{impar}}(x - t)$', color: ROLE.e1, kind: 'line' },
-            { label: 'viajera hacia la izquierda: $\\tfrac12 f_{\\text{impar}}(x + t)$', color: ROLE.e2, kind: 'line' },
-            { label: 'calor $u_t = \\kappa u_{xx}$', color: ROLE.w, kind: 'line' },
-            { label: 'barras: $b_m$ inicial (gris), $b_m\\cos mt$ (azul), $b_m e^{-\\kappa m^2 t}$ (magenta)', color: ROLE.u, kind: 'area' },
+            { label: en ? 'wave $u_{tt} = u_{xx}$' : 'onda $u_{tt} = u_{xx}$', color: ROLE.u, kind: 'line' },
+            { label: en ? 'right-traveling: $\\tfrac12 f_{\\text{odd}}(x - t)$' : 'viajera hacia la derecha: $\\tfrac12 f_{\\text{impar}}(x - t)$', color: ROLE.e1, kind: 'line' },
+            { label: en ? 'left-traveling: $\\tfrac12 f_{\\text{odd}}(x + t)$' : 'viajera hacia la izquierda: $\\tfrac12 f_{\\text{impar}}(x + t)$', color: ROLE.e2, kind: 'line' },
+            { label: en ? 'heat $u_t = \\kappa u_{xx}$' : 'calor $u_t = \\kappa u_{xx}$', color: ROLE.w, kind: 'line' },
+            { label: en ? 'bars: initial $b_m$ (gray), $b_m\\cos mt$ (blue), $b_m e^{-\\kappa m^2 t}$ (magenta)' : 'barras: $b_m$ inicial (gris), $b_m\\cos mt$ (azul), $b_m e^{-\\kappa m^2 t}$ (magenta)', color: ROLE.u, kind: 'area' },
           ]}
         />
       </div>

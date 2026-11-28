@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, num, rng, symEig, covariance, gaussMatrix, orthonormal, mpEdges, bbpLimit, logScaleOf, scaleOf, logTicks, panelTitle, TXT, SvgText } from './lib';
@@ -74,7 +75,8 @@ function simulate(n: number, d: number, b1: number, b3: number, noise: 'homo' | 
   return { lam, mean, max, betas };
 }
 
-export default function ParallelAnalysis() {
+export default function ParallelAnalysis({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [n, setN] = useState(INIT.n);
@@ -118,37 +120,37 @@ export default function ParallelAnalysis() {
   let msg: string;
   let tone: 'info' | 'good' | 'warn' = 'info';
   if (params.noise === 'hetero' && kMP > kPAmax) {
-    msg = `Con varianzas de columna distintas, el borde de Marchenko-Pastur con $\\sigma^2 = 1$ ya no es el borde del ruido: cuenta ${kMP} componentes. La permutación conserva la varianza de cada columna y la referencia se adapta: el análisis paralelo cuenta ${kPAmax}.`;
+    msg = (en ? `With unequal column variances, the Marchenko–Pastur edge for $\\sigma^2 = 1$ no longer matches the noise edge and counts ${kMP} components. Permutation preserves each column variance, so the reference adapts. Parallel analysis counts ${kPAmax}.` : `Con varianzas de columna distintas, el borde de Marchenko-Pastur con $\\sigma^2 = 1$ ya no es el borde del ruido: cuenta ${kMP} componentes. La permutación conserva la varianza de cada columna y la referencia se adapta: el análisis paralelo cuenta ${kPAmax}.`);
     tone = 'warn';
   } else if (kPAmax < Math.min(kMP, detect)) {
-    msg = `Sombra: el factor dominante ($\\beta_1 = ${num(params.b1, 0)}$) se reparte por todas las columnas y la permutación lo conserva como varianza, así que la referencia sube. El análisis paralelo cuenta ${kPAmax} y el borde de Marchenko-Pastur ${kMP}.`;
+    msg = (en ? `Shadowing. The dominant factor ($\\beta_1 = ${num(params.b1, 0)}$) contributes across columns, and permutation preserves that added variance, raising the reference. Parallel analysis counts ${kPAmax} versus ${kMP} at the Marchenko–Pastur edge.` : `Sombra: el factor dominante ($\\beta_1 = ${num(params.b1, 0)}$) se reparte por todas las columnas y la permutación lo conserva como varianza, así que la referencia sube. El análisis paralelo cuenta ${kPAmax} y el borde de Marchenko-Pastur ${kMP}.`);
     tone = 'warn';
   } else if (params.b3 > 0 && params.b3 <= Math.sqrt(g)) {
-    msg = `El tercer factor existe ($\\beta_3 = ${num(params.b3, 2)}$) pero está por debajo del umbral BBP $\\sqrt{\\gamma} = ${num(Math.sqrt(g), 2)}$: su autovalor se queda en el bulk y ningún criterio espectral puede verlo.`;
+    msg = (en ? `The third factor exists ($\\beta_3 = ${num(params.b3, 2)}$) but lies below the BBP threshold $\\sqrt{\\gamma} = ${num(Math.sqrt(g), 2)}$. Its eigenvalue stays inside the bulk and is undetectable by these spectral criteria.` : `El tercer factor existe ($\\beta_3 = ${num(params.b3, 2)}$) pero está por debajo del umbral BBP $\\sqrt{\\gamma} = ${num(Math.sqrt(g), 2)}$: su autovalor se queda en el bulk y ningún criterio espectral puede verlo.`);
   } else if (detect === 3 && kPAmax === 3) {
     msg = `Los tres factores superan $\\sqrt{\\gamma} = ${num(Math.sqrt(g), 2)}$ y asoman sobre el bulk: los tres criterios los encuentran.`;
     tone = 'good';
   } else {
-    msg = `Factores por encima de $\\sqrt{\\gamma}$: ${detect}. El análisis paralelo cuenta ${kPAmax} y el borde de Marchenko-Pastur ${kMP}.`;
+    msg = (en ? `Factors above $\\sqrt{\\gamma}$: ${detect}. Parallel analysis counts ${kPAmax} and the Marchenko–Pastur edge counts ${kMP}.` : `Factores por encima de $\\sqrt{\\gamma}$: ${detect}. El análisis paralelo cuenta ${kPAmax} y el borde de Marchenko-Pastur ${kMP}.`);
   }
-  if (kPAmean > Math.max(detect, kPAmax)) msg += ` La regla de Horn con la media cuenta ${kPAmean}: compara el ruido que queda tras los factores con autovalores permutados de índice mayor, y sobrestima.`;
+  if (kPAmean > Math.max(detect, kPAmax)) msg += (en ? ` Horn’s mean rule counts ${kPAmean}. It compares residual noise after the factors with higher-index permuted eigenvalues and overestimates the count.` : ` La regla de Horn con la media cuenta ${kPAmean}: compara el ruido que queda tras los factores con autovalores permutados de índice mayor, y sobrestima.`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Baja $\beta_3$ hasta que su autovalor se hunda en el bulk; después sube $\beta_1$ hasta 60 y mira la banda gris. Prueba también el ruido heterocedástico."
+      hint={en ? "Reduce $\\beta_3$ until its eigenvalue sinks into the bulk. Then increase $\\beta_1$ to 60 and watch the gray band. Try heteroscedastic noise too." : "Baja $\\beta_3$ hasta que su autovalor se hunda en el bulk; después sube $\\beta_1$ hasta 60 y mira la banda gris. Prueba también el ruido heterocedástico."}
       controls={
         <>
-          <Slider label="Observaciones $n$" value={n} min={100} max={NMAX} step={50} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Variables $d$" value={d} min={20} max={DMAX} step={10} onChange={setD} format={(v) => String(v)} />
-          <Slider label="Factor dominante $\beta_1$" value={b1} min={2} max={60} step={1} onChange={setB1} format={(v) => num(v, 0)} color="var(--viz-1)" />
-          <Slider label="Factor débil $\beta_3$" value={b3} min={0} max={3} step={0.05} onChange={setB3} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Observations $n$" : "Observaciones $n$"} value={n} min={100} max={NMAX} step={50} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? "Variables $d$" : "Variables $d$"} value={d} min={20} max={DMAX} step={10} onChange={setD} format={(v) => String(v)} />
+          <Slider label={en ? "Dominant factor $\\beta_1$" : "Factor dominante $\\beta_1$"} value={b1} min={2} max={60} step={1} onChange={setB1} format={(v) => num(v, 0)} color="var(--viz-1)" />
+          <Slider label={en ? "Weak factor $\\beta_3$" : "Factor débil $\\beta_3$"} value={b3} min={0} max={3} step={0.05} onChange={setB3} format={(v) => num(v, 2)} color="var(--viz-2)" />
           <Segmented
-            label="Ruido"
+            label={en ? "Noise" : "Ruido"}
             value={noise}
             options={[
-              { value: 'homo', label: 'homogéneo' },
-              { value: 'hetero', label: 'heterocedástico' },
+              { value: 'homo', label: (en ? "homoscedastic" : 'homogéneo') },
+              { value: 'hetero', label: (en ? "heteroscedastic" : 'heterocedástico') },
             ]}
             onChange={(v) => setNoise(v as 'homo' | 'hetero')}
           />
@@ -156,11 +158,11 @@ export default function ParallelAnalysis() {
       }
       readouts={
         <>
-          <Readout label="$\gamma = d/n$ y umbral $\sqrt{\gamma}$" value={`${num(g, 2)} y ${num(Math.sqrt(g), 2)}`} />
-          <Readout label="Factores con $\beta_k > \sqrt\gamma$" value={`${detect} de 3`} />
-          <Readout label="Análisis paralelo (máximo)" value={String(kPAmax)} color="var(--viz-1)" emphasis />
-          <Readout label="Análisis paralelo (media, Horn)" value={String(kPAmean)} />
-          <Readout label="Borde MP con $\sigma^2 = 1$" value={`${kMP}  (borde ${num(edge, 2)})`} color="var(--viz-8)" />
+          <Readout label={en ? "$\\gamma = d/n$ and threshold $\\sqrt{\\gamma}$" : "$\\gamma = d/n$ y umbral $\\sqrt{\\gamma}$"} value={(en ? `${num(g, 2)} and ${num(Math.sqrt(g), 2)}` : `${num(g, 2)} y ${num(Math.sqrt(g), 2)}`)} />
+          <Readout label={en ? "Factors with $\\beta_k > \\sqrt\\gamma$" : "Factores con $\\beta_k > \\sqrt\\gamma$"} value={(en ? `${detect} of 3` : `${detect} de 3`)} />
+          <Readout label={en ? "Parallel analysis (maximum)" : "Análisis paralelo (máximo)"} value={String(kPAmax)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Parallel analysis (mean, Horn)" : "Análisis paralelo (media, Horn)"} value={String(kPAmean)} />
+          <Readout label={en ? "MP edge with $\\sigma^2 = 1$" : "Borde MP con $\\sigma^2 = 1$"} value={(en ? `${kMP} (edge ${num(edge, 2)})` : `${kMP}  (borde ${num(edge, 2)})`)} color="var(--viz-8)" />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -169,9 +171,9 @@ export default function ParallelAnalysis() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Los ${SHOW} mayores autovalores de $\\hat{\\mat{\\Sigma}}$ (escala logarítmica)`} />
+          <RichText text={(en ? `The ${SHOW} largest eigenvalues of $\\hat{\\mat{\\Sigma}}$ (log scale)` : `Los ${SHOW} mayores autovalores de $\\hat{\\mat{\\Sigma}}$ (escala logarítmica)`)} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Gráfico de sedimentación con la referencia del análisis paralelo y el borde de Marchenko-Pastur" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Scree plot with the parallel-analysis reference and Marchenko–Pastur edge" : "Gráfico de sedimentación con la referencia del análisis paralelo y el borde de Marchenko-Pastur"} style={{ display: 'block', maxWidth: '100%' }}>
           <g aria-hidden="true">
             {ticks.map((t) => (
               <g key={t.v}>
@@ -188,7 +190,7 @@ export default function ParallelAnalysis() {
               </text>
             ))}
             <text x={(mg.l + W - mg.r) / 2} y={H - 4} textAnchor="middle" style={{ ...TXT, fill: 'var(--ink-2)' }}>
-              índice k del autovalor
+              {en ? 'eigenvalue index k' : 'índice k del autovalor'}
             </text>
           </g>
           <path d={band} fill="var(--ink-3)" fillOpacity={0.22} stroke="none" />
@@ -210,10 +212,10 @@ export default function ParallelAnalysis() {
         </svg>
         <Legend
           items={[
-            { label: 'autovalores de los datos (azul: los que retiene el análisis paralelo)', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'datos permutados: media (discontinua) y máximo de 10', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'borde de Marchenko-Pastur', color: 'var(--viz-8)', kind: 'line' },
-            ...(params.noise === 'homo' ? [{ label: 'límite BBP de cada factor detectable (círculo hueco; naranja: el débil)', color: 'var(--viz-2)', kind: 'dot' as const }] : []),
+            { label: (en ? "data eigenvalues (blue: retained by parallel analysis)" : 'autovalores de los datos (azul: los que retiene el análisis paralelo)'), color: 'var(--viz-1)', kind: 'dot' },
+            { label: (en ? "permuted data: mean (dashed) and maximum over 10" : 'datos permutados: media (discontinua) y máximo de 10'), color: 'var(--ink-2)', kind: 'line' },
+            { label: (en ? "Marchenko–Pastur edge" : 'borde de Marchenko-Pastur'), color: 'var(--viz-8)', kind: 'line' },
+            ...(params.noise === 'homo' ? [{ label: (en ? "BBP limit of each detectable factor (hollow circle, orange for the weak factor)" : 'límite BBP de cada factor detectable (círculo hueco; naranja: el débil)'), color: 'var(--viz-2)', kind: 'dot' as const }] : []),
           ]}
         />
       </div>

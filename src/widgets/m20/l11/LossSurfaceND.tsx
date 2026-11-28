@@ -1,8 +1,12 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import {useMemo,useRef,useState} from 'react';
 import {Slider,Widget,num,type Vec3} from '@/widgets/kit';
 import {loss,optimal} from './scaling-model';
 
-export default function LossSurfaceND(){
+export default function LossSurfaceND({ locale = 'es' }: { locale?: Locale } = {}){
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
  const [E,setE]=useState(1.69),[A,setA]=useState(406.4),[B,setB]=useState(410.7),[alpha,setAlpha]=useState(.34),[beta,setBeta]=useState(.28),[compute,setCompute]=useState(22),[azimuth,setAzimuth]=useState(-30),[elevation,setElevation]=useState(35);
  const drag=useRef<{x:number;y:number}|null>(null);
  const law=useMemo(()=>({E,A,B,alpha,beta}),[E,A,B,alpha,beta]),C=10**compute,opt=optimal(law,C);
@@ -14,18 +18,18 @@ export default function LossSurfaceND(){
  const projected=line.map(project),projectedOpt=inside?project([px,py,surface(px,py)+.08]):null;
  const origin=project([-2,-2.5,-1.5]),nEnd=project([2,-2.5,-1.5]),dEnd=project([-2,2.5,-1.5]);
  const reset=()=>{setE(1.69);setA(406.4);setB(410.7);setAlpha(.34);setBeta(.28);setCompute(22);setAzimuth(-30);setElevation(35)};
- return <Widget layout="bottom" hint="Gira la superficie, cambia los exponentes y observa la restricción de cómputo." onReset={reset} controls={<>
-  <Slider label="Pérdida irreducible E" value={E} min={0} max={4} step={.01} onChange={setE} format={x=>num(x,2)}/>
-  <Slider label="Coeficiente A" value={A} min={50} max={1000} step={.1} onChange={setA} format={x=>num(x,1)}/>
-  <Slider label="Coeficiente B" value={B} min={50} max={1000} step={.1} onChange={setB} format={x=>num(x,1)}/>
-  <Slider label="Exponente α" value={alpha} min={.1} max={.8} step={.01} onChange={setAlpha} format={x=>num(x,2)}/>
-  <Slider label="Exponente β" value={beta} min={.1} max={.8} step={.01} onChange={setBeta} format={x=>num(x,2)}/>
-  <Slider label="Cómputo log₁₀ C" value={compute} min={19} max={24} step={.25} onChange={setCompute} format={x=>num(x,2)}/>
-  <Slider label="Giro horizontal" value={azimuth} min={-180} max={180} step={1} onChange={setAzimuth} format={x=>`${num(x,0)}°`}/>
-  <Slider label="Elevación" value={elevation} min={10} max={80} step={1} onChange={setElevation} format={x=>`${num(x,0)}°`}/>
- </>} readouts={<><div><span>Óptimo N</span><br/><strong>{opt.N.toExponential(3)}</strong></div><div><span>Óptimo D</span><br/><strong>{opt.D.toExponential(3)}</strong></div><div><span>Pérdida óptima</span><br/><strong>{num(opt.L,3)}</strong></div></>}>
-  <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Ejes horizontales: log₁₀ N de 7 a 11 y log₁₀ D de 8 a 13. La altura representa L(N,D), reescalada linealmente entre los extremos de la superficie actual; el color también se reescala al cambiar parámetros. Arrastra o usa los controles para girar. La línea proyectada marca C=6ND y el punto marca el óptimo cuando está dentro del dominio; la línea se dibuja encima para que no quede oculta.</p>
-  <svg viewBox="0 0 600 400" role="img" aria-label="Proyección girable de la superficie tridimensional y la curva de cómputo constante" style={{width:'100%',maxWidth:'680px',display:'block',margin:'0 auto',touchAction:'none',cursor:'grab'}} onPointerDown={e=>{drag.current={x:e.clientX,y:e.clientY};e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{if(!drag.current)return;const dx=e.clientX-drag.current.x,dy=e.clientY-drag.current.y;drag.current={x:e.clientX,y:e.clientY};setAzimuth(v=>Math.max(-180,Math.min(180,v+dx*.6)));setElevation(v=>Math.max(10,Math.min(80,v-dy*.3)))}} onPointerUp={()=>{drag.current=null}} onPointerCancel={()=>{drag.current=null}}>
+ return <Widget locale={locale} layout="bottom" hint={tr("Gira la superficie, cambia los exponentes y observa la restricción de cómputo.")} onReset={reset} controls={<>
+  <Slider label={tr("Pérdida irreducible E")} value={E} min={0} max={4} step={.01} onChange={setE} format={x=>num(x,2)}/>
+  <Slider label={tr("Coeficiente A")} value={A} min={50} max={1000} step={.1} onChange={setA} format={x=>num(x,1)}/>
+  <Slider label={tr("Coeficiente B")} value={B} min={50} max={1000} step={.1} onChange={setB} format={x=>num(x,1)}/>
+  <Slider label={tr("Exponente α")} value={alpha} min={.1} max={.8} step={.01} onChange={setAlpha} format={x=>num(x,2)}/>
+  <Slider label={tr("Exponente β")} value={beta} min={.1} max={.8} step={.01} onChange={setBeta} format={x=>num(x,2)}/>
+  <Slider label={tr("Cómputo log₁₀ C")} value={compute} min={19} max={24} step={.25} onChange={setCompute} format={x=>num(x,2)}/>
+  <Slider label={tr("Giro horizontal")} value={azimuth} min={-180} max={180} step={1} onChange={setAzimuth} format={x=>`${num(x,0)}°`}/>
+  <Slider label={tr("Elevación")} value={elevation} min={10} max={80} step={1} onChange={setElevation} format={x=>`${num(x,0)}°`}/>
+ </>} readouts={<><div><span>{""}{tr("Óptimo N")}{""}</span><br/><strong>{opt.N.toExponential(3)}</strong></div><div><span>{""}{tr("Óptimo D")}{""}</span><br/><strong>{opt.D.toExponential(3)}</strong></div><div><span>{""}{tr("Pérdida óptima")}{""}</span><br/><strong>{num(opt.L,3)}</strong></div></>}>
+  <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{""}{tr("Ejes horizontales: log₁₀ N de 7 a 11 y log₁₀ D de 8 a 13. La altura representa L(N,D), reescalada linealmente entre los extremos de la superficie actual; el color también se reescala al cambiar parámetros. Arrastra o usa los controles para girar. La línea proyectada marca C=6ND y el punto marca el óptimo cuando está dentro del dominio; la línea se dibuja encima para que no quede oculta.")}{""}</p>
+  <svg viewBox="0 0 600 400" role="img" aria-label={tr("Proyección girable de la superficie tridimensional y la curva de cómputo constante")} style={{width:'100%',maxWidth:'680px',display:'block',margin:'0 auto',touchAction:'none',cursor:'grab'}} onPointerDown={e=>{drag.current={x:e.clientX,y:e.clientY};e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{if(!drag.current)return;const dx=e.clientX-drag.current.x,dy=e.clientY-drag.current.y;drag.current={x:e.clientX,y:e.clientY};setAzimuth(v=>Math.max(-180,Math.min(180,v+dx*.6)));setElevation(v=>Math.max(10,Math.min(80,v-dy*.3)))}} onPointerUp={()=>{drag.current=null}} onPointerCancel={()=>{drag.current=null}}>
    {mesh.map(cell=><polygon key={cell.key} points={cell.points} fill={`color-mix(in srgb, var(--viz-1) ${cell.shade}%, var(--viz-3))`} stroke="var(--surface)" strokeWidth=".35"/>)}
    {projected.length>1&&<polyline points={projected.map(p=>`${Number(p.x.toFixed(2))},${Number(p.y.toFixed(2))}`).join(' ')} fill="none" stroke="var(--viz-2)" strokeWidth="3"/>}
    {projectedOpt&&<circle cx={projectedOpt.x} cy={projectedOpt.y} r="6" fill="var(--viz-2)" stroke="var(--surface)" strokeWidth="2"/>}
@@ -34,7 +38,7 @@ export default function LossSurfaceND(){
    <text x={nEnd.x} y={nEnd.y+20} textAnchor="middle" fill="var(--ink)" fontSize="20" fontWeight="600">log₁₀ N → 11</text>
    <text x={dEnd.x} y={dEnd.y+20} textAnchor="middle" fill="var(--ink)" fontSize="20" fontWeight="600">log₁₀ D → 13</text>
   </svg>
-  {!inside&&<p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>El óptimo no restringido está fuera de la región visible; las lecturas siguen describiéndolo.</p>}
-  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Modelo L=E+A/Nᵅ+B/Dᵝ, con N y D en unidades individuales. Inicialización del <a href="https://arxiv.org/html/2203.15556">ajuste paramétrico de Hoffmann y colaboradores, apéndice D.2</a>: E=1,69, A=406,4, B=410,7, α=0,34 y β=0,28. Bajo C≈6ND, el óptimo interior satisface N*=[αA(C/6)ᵝ/(βB)]¹⁄⁽ᵅ⁺ᵝ⁾ y D*=C/(6N*). Algunas zonas son extrapolación de ese ajuste, no resultados observados; modificar E no cambia la posición óptima.</p>
+  {!inside&&<p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{""}{tr("El óptimo no restringido está fuera de la región visible; las lecturas siguen describiéndolo.")}{""}</p>}
+  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{""}{tr("Modelo L=E+A/Nᵅ+B/Dᵝ, con N y D en unidades individuales. Inicialización del")}{" "}<a href="https://arxiv.org/html/2203.15556">{""}{tr("ajuste paramétrico de Hoffmann y colaboradores, apéndice D.2")}{""}</a>{""}{tr(": E=1,69, A=406,4, B=410,7, α=0,34 y β=0,28. Bajo C≈6ND, el óptimo interior satisface N*=[αA(C/6)ᵝ/(βB)]¹⁄⁽ᵅ⁺ᵝ⁾ y D*=C/(6N*). Algunas zonas son extrapolación de ese ajuste, no resultados observados; modificar E no cambia la posición óptima.")}{""}</p>
  </Widget>;
 }

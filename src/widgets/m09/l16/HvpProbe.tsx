@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Plot, Arrow, Draggable, Contours, InfiniteLine, PointMark, FunctionGraph, Segment, Select, Button, Toggle, Slider, Readout, LiveTex, Callout, RichText, ControlGroup, Legend, useNarrow, num, ROLE, type Vec2 } from '@/widgets/kit';
 import { SURFACES, gradHv, hessian, eigSym2, fval, type SurfKey } from './lib';
@@ -20,7 +21,8 @@ const unit = (v: Vec2): Vec2 => {
   return [v[0] / n, v[1] / n];
 };
 
-export default function HvpProbe() {
+export default function HvpProbe({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [k, setK] = useState<SurfKey>('valle');
   const S = SURFACES[k];
@@ -93,23 +95,23 @@ export default function HvpProbe() {
   const vTip: Vec2 = [p[0] + 0.55 * v[0], p[1] + 0.55 * v[1]];
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => setSurface('valle')}
-      hint="Arrastra $\vb{p}$ y la punta de $\vb{v}$. Pulsa «Paso de potencia» o «Iterar» y mira cómo $\vb{v}$ gira hacia la dirección de mayor curvatura."
+      hint={tr("Arrastra $\\vb{p}$ y la punta de $\\vb{v}$. Pulsa «Paso de potencia» o «Iterar» y mira cómo $\\vb{v}$ gira hacia la dirección de mayor curvatura.", "Drag $\\vb{p}$ and the tip of $\\vb{v}$. Press “Power step” or “Iterate” and watch $\\vb{v}$ rotate toward the direction of greatest curvature.")}
       controls={
         <>
-          <ControlGroup title="Función">
-            <Select label="f" value={k} options={(Object.keys(SURFACES) as SurfKey[]).map((key) => ({ value: key, label: SURFACES[key].label }))} onChange={setSurface} />
+          <ControlGroup title={tr("Función", "Function")}>
+            <Select label="f" value={k} options={(Object.keys(SURFACES) as SurfKey[]).map((key) => ({ value: key, label: locale === 'en' ? ({ valle: 'Curved valley', elipse: 'Rotated quadratic', silla: 'Saddle', ondas: 'Wavy' })[key] : SURFACES[key].label }))} onChange={setSurface} />
           </ControlGroup>
-          <ControlGroup title="Diferencia de gradientes">
-            <Slider label="paso $\delta$" value={DELTA} min={0.02} max={0.6} step={0.01} onChange={setDelta} color={G_COL} />
+          <ControlGroup title={tr("Diferencia de gradientes", "Difference of gradients")}>
+            <Slider label={tr("paso $\\delta$", "step $\\delta$")} value={DELTA} min={0.02} max={0.6} step={0.01} onChange={setDelta} color={G_COL} />
           </ControlGroup>
-          <ControlGroup title="Iteración de potencia con HVPs">
+          <ControlGroup title={tr("Iteración de potencia con HVPs", "Power iteration with HVPs")}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <Button onClick={powerStep}>Paso de potencia</Button>
+              <Button onClick={powerStep}>{tr("Paso de potencia", "Power step")}</Button>
               <Button variant="primary" onClick={() => setRunning(true)} disabled={running}>
-                Iterar
+                {tr("Iterar", "Iterate")}
               </Button>
               <Button
                 onClick={() => {
@@ -121,28 +123,28 @@ export default function HvpProbe() {
                 v = e₁
               </Button>
             </div>
-            <Toggle label="Mostrar los autovectores de H" checked={showEig} onChange={setShowEig} />
+            <Toggle label={tr("Mostrar los autovectores de H", "Show the eigenvectors of H")} checked={showEig} onChange={setShowEig} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
           <LiveTex tex={S.tex} />
-          <Readout label="Pendiente $\nabla f\cdot\vb{v}$" value={num(slope, 3)} />
-          <Readout label="Curvatura $\vb{v}\T\mat{H}\vb{v}$" value={num(curv, 3)} color={HV_COL} emphasis />
-          <Readout label="$\mat{H}\vb{v}$ (hiperduales)" value={`(${num(Hv[0], 3)}, ${num(Hv[1], 3)})`} color={HV_COL} />
+          <Readout label={tr("Pendiente $\\nabla f\\cdot\\vb{v}$", "Slope $\\nabla f\\cdot\\vb{v}$")} value={num(slope, 3)} />
+          <Readout label={tr("Curvatura $\\vb{v}\\T\\mat{H}\\vb{v}$", "Curvature $\\vb{v}\\T\\mat{H}\\vb{v}$")} value={num(curv, 3)} color={HV_COL} emphasis />
+          <Readout label={tr("$\\mat{H}\\vb{v}$ (hiperduales)", "$\\mat{H}\\vb{v}$ (hyperduals)")} value={`(${num(Hv[0], 3)}, ${num(Hv[1], 3)})`} color={HV_COL} />
           <Readout label="$(\nabla f(\vb{p} + \delta\vb{v}) - \nabla f(\vb{p}))/\delta$" value={`(${num(secant[0], 3)}, ${num(secant[1], 3)})`} color={G_COL} />
-          <Readout label="Pasos de potencia" value={String(iters)} />
-          <Readout label="Ángulo de $\vb{v}$ con el autovector de mayor $\abs{\lambda}$" value={`${num(angle, 1)}°`} />
-          {showEig && <Readout label="Autovalores de $\mat{H}(\vb{p})$" value={`${num(E.l1, 3)},  ${num(E.l2, 3)}`} />}
+          <Readout label={tr("Pasos de potencia", "Power steps")} value={String(iters)} />
+          <Readout label={tr("Ángulo de $\\vb{v}$ con el autovector de mayor $\\abs{\\lambda}$", "Angle between $\\vb{v}$ and eigenvector with largest $\\abs{\\lambda}$")} value={`${num(angle, 1)}°`} />
+          {showEig && <Readout label={tr("Autovalores de $\\mat{H}(\\vb{p})$", "Eigenvalues of $\\mat{H}(\\vb{p})$")} value={`${num(E.l1, 3)},  ${num(E.l2, 3)}`} />}
           {iters >= 3 && angle < 1 && (
             <Callout tone="good">
-              <RichText text={`Convergido: $\\vb{v}\\T\\mat{H}\\vb{v} = ${num(curv, 3)}$ es el autovalor de mayor módulo, sin haber formado $\\mat{H}$. Cada paso costó un HVP.`} />
+              <RichText text={locale === 'en' ? `Converged: $\\vb{v}\\T\\mat{H}\\vb{v} = ${num(curv, 3)}$ is the eigenvalue with largest magnitude, without forming $\\mat{H}$. Each step cost one HVP.` : `Convergido: $\\vb{v}\\T\\mat{H}\\vb{v} = ${num(curv, 3)}$ es el autovalor de mayor módulo, sin haber formado $\\mat{H}$. Cada paso costó un HVP.`} />
             </Callout>
           )}
           {curv < 0 && (
             <Callout tone="warn">
-              <RichText text="Curvatura negativa a lo largo de $\vb{v}$: el modelo cuadrático es una parábola hacia abajo y un paso de Newton en esta dirección subiría. Newton-CG lo detecta con este mismo número." />
+              <RichText text={tr("Curvatura negativa a lo largo de $\\vb{v}$: el modelo cuadrático es una parábola hacia abajo y un paso de Newton en esta dirección subiría. Newton-CG lo detecta con este mismo número.", "Negative curvature along $\\vb{v}$: the quadratic model is a downward parabola and a Newton step in this direction would go uphill. Newton-CG detects this using the same number.")} />
             </Callout>
           )}
         </>
@@ -150,8 +152,8 @@ export default function HvpProbe() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.6rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <Caption text="Curvas de nivel, $\nabla f$ en $\vb{p}$ y en $\vb{p} + \delta\vb{v}$, y $\delta\,\mat{H}\vb{v}$" />
-          <Plot x={S.x} y={S.y} height={ph} grid={false} ticks={!narrow} ariaLabel="Curvas de nivel con el punto p, la dirección v, los gradientes y el HVP">
+          <Caption text={tr("Curvas de nivel, $\\nabla f$ en $\\vb{p}$ y en $\\vb{p} + \\delta\\vb{v}$, y $\\delta\\,\\mat{H}\\vb{v}$", "Contours, $\\nabla f$ at $\\vb{p}$ and $\\vb{p} + \\delta\\vb{v}$, and $\\delta\\,\\mat{H}\\vb{v}$")} />
+          <Plot x={S.x} y={S.y} height={ph} grid={false} ticks={!narrow} ariaLabel={tr("Curvas de nivel con el punto p, la dirección v, los gradientes y el HVP", "Contours with point p, direction v, gradients and HVP")}>
             <Contours f={(x, y) => fval(k, [x, y])} levels={S.levels} color="var(--ink-3)" width={0.9} />
             {showEig && (
               <>
@@ -165,7 +167,7 @@ export default function HvpProbe() {
             <Arrow from={tipG} to={[tipG[0] + sigma * DELTA * Hv[0], tipG[1] + sigma * DELTA * Hv[1]]} color={HV_COL} width={2.5} label="\delta\mat{H}\vb{v}" labelOffset={[10, 4]} />
             <Arrow from={p} to={vTip} color={V_COL} width={2.75} />
             <PointMark at={q} color={G_COL} r={3.5} hollow />
-            <Draggable value={p} onChange={(z) => setP([Math.min(S.x[1], Math.max(S.x[0], z[0])), Math.min(S.y[1], Math.max(S.y[0], z[1]))])} color="var(--ink)" r={7} label="\vb{p}" labelOffset={[-24, 10]} name="punto p" />
+            <Draggable value={p} onChange={(z) => setP([Math.min(S.x[1], Math.max(S.x[0], z[0])), Math.min(S.y[1], Math.max(S.y[0], z[1]))])} color="var(--ink)" r={7} label="\vb{p}" labelOffset={[-24, 10]} name={tr("punto p", "point p")} />
             <Draggable
               value={vTip}
               onChange={(z) => {
@@ -176,13 +178,13 @@ export default function HvpProbe() {
               r={6}
               label="\vb{v}"
               labelOffset={[8, -10]}
-              name="punta de la dirección v"
+              name={tr("punta de la dirección v", "tip of direction v")}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Caption text="Corte $\varphi(t) = f(\vb{p} + t\vb{v})$ y su parábola local" />
-          <Plot x={[-1, 1]} y={yr} equal={false} height={narrow ? 200 : ph} grid ticks ariaLabel="Corte de f a lo largo de v y su aproximación cuadrática">
+          <Caption text={tr("Corte $\\varphi(t) = f(\\vb{p} + t\\vb{v})$ y su parábola local", "Slice $\\varphi(t) = f(\\vb{p} + t\\vb{v})$ and its local parabola")} />
+          <Plot x={[-1, 1]} y={yr} equal={false} height={narrow ? 200 : ph} grid ticks ariaLabel={tr("Corte de f a lo largo de v y su aproximación cuadrática", "Slice of f along v and its quadratic approximation")}>
             <FunctionGraph f={phi} color="var(--ink-2)" width={2} />
             <FunctionGraph f={quad} color={HV_COL} width={2} dashed />
             <PointMark at={[0, f]} color="var(--ink)" r={4.5} />
@@ -193,11 +195,11 @@ export default function HvpProbe() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'dirección $\\vb{v}$ (unitaria)', color: V_COL, kind: 'arrow' },
-            { label: '$\\nabla f$ en $\\vb{p}$ (fuerte) y en $\\vb{p} + \\delta\\vb{v}$ (tenue)', color: G_COL, kind: 'arrow' },
-            { label: '$\\delta\\,\\mat{H}\\vb{v}$ desde la punta de $\\nabla f(\\vb{p})$', color: HV_COL, kind: 'arrow' },
-            { label: 'corte $\\varphi(t)$', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'parábola $\\varphi(0) + t\\,\\nabla f\\cdot\\vb{v} + \\tfrac12 t^2\\,\\vb{v}\\T\\mat{H}\\vb{v}$', color: HV_COL, kind: 'dash' },
+            { label: tr('dirección $\\vb{v}$ (unitaria)', 'direction $\\vb{v}$ (unit length)'), color: V_COL, kind: 'arrow' },
+            { label: tr('$\\nabla f$ en $\\vb{p}$ (fuerte) y en $\\vb{p} + \\delta\\vb{v}$ (tenue)', '$\\nabla f$ at $\\vb{p}$ (strong) and $\\vb{p} + \\delta\\vb{v}$ (faint)'), color: G_COL, kind: 'arrow' },
+            { label: tr('$\\delta\\,\\mat{H}\\vb{v}$ desde la punta de $\\nabla f(\\vb{p})$', '$\\delta\\,\\mat{H}\\vb{v}$ from the tip of $\\nabla f(\\vb{p})$'), color: HV_COL, kind: 'arrow' },
+            { label: tr('corte $\\varphi(t)$', 'slice $\\varphi(t)$'), color: 'var(--ink-2)', kind: 'line' },
+            { label: tr('parábola $\\varphi(0) + t\\,\\nabla f\\cdot\\vb{v} + \\tfrac12 t^2\\,\\vb{v}\\T\\mat{H}\\vb{v}$', 'parabola $\\varphi(0) + t\\,\\nabla f\\cdot\\vb{v} + \\tfrac12 t^2\\,\\vb{v}\\T\\mat{H}\\vb{v}$'), color: HV_COL, kind: 'dash' },
           ]}
         />
       </div>

@@ -34,7 +34,9 @@ const clean = (m: Mass): Mass => {
   return out;
 };
 
-export default function DempsterCombination() {
+export default function DempsterCombination({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetEn: Record<Preset, string> = { zadeh: 'Zadeh example', acuerdo: 'Compatible sources', ignorante: 'An ignorant source', bayes: 'Two Bayesian sources' };
   const [preset, setPreset] = useState<Preset>('zadeh');
   const [m1, setM1] = useState<Mass>(clean(PRESETS.zadeh.m1));
   const [m2, setM2] = useState<Mass>(clean(PRESETS.zadeh.m2));
@@ -80,7 +82,7 @@ export default function DempsterCombination() {
   const rows = [
     { key: 'm1', label: '$m_1$', m: m1 },
     { key: 'm2', label: '$m_2$', m: m2 },
-    { key: 'm12', label: rule === 'dempster' ? '$m_1 \\oplus m_2$' : rule === 'yager' ? 'Yager' : 'sin normalizar', m: res.m },
+    { key: 'm12', label: rule === 'dempster' ? '$m_1 \\oplus m_2$' : rule === 'yager' ? 'Yager' : (en ? 'unnormalized' : 'sin normalizar'), m: res.m },
   ];
 
   const focalList = SUBSETS.filter((A) => (res.m[A] ?? 0) > 5e-5)
@@ -89,46 +91,47 @@ export default function DempsterCombination() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => load('zadeh')}
-      hint="Elige una fuente y reparte su masa entre los subconjuntos; lo que no repartas va a $\Theta$ (ignorancia). Las celdas rojas del cuadrado son el conflicto $K$."
+      hint={en ? String.raw`Choose a source and distribute its mass among subsets; the remainder goes to $\Theta$ (ignorance). Red cells in the square are conflict $K$.` : String.raw`Elige una fuente y reparte su masa entre los subconjuntos; lo que no repartas va a $\Theta$ (ignorancia). Las celdas rojas del cuadrado son el conflicto $K$.`}
       controls={
         <>
-          <Select label="Caso" value={preset} options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={load} />
+          <Select label={en ? 'Case' : 'Caso'} value={preset} options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: en ? presetEn[k] : PRESETS[k].label }))} onChange={load} />
           <Segmented
-            label="Regla"
+            label={en ? 'Rule' : 'Regla'}
             value={rule}
             onChange={setRule}
             options={[
               { value: 'dempster', label: 'Dempster' },
               { value: 'yager', label: 'Yager' },
-              { value: 'smets', label: 'Sin normalizar' },
+              { value: 'smets', label: en ? 'Unnormalized' : 'Sin normalizar' },
             ]}
           />
-          <Segmented label="Editar" value={edit} onChange={setEdit} options={[{ value: '1', label: 'Fuente 1' }, { value: '2', label: 'Fuente 2' }]} />
+          <Segmented label={en ? 'Edit' : 'Editar'} value={edit} onChange={setEdit} options={[{ value: '1', label: en ? 'Source 1' : 'Fuente 1' }, { value: '2', label: en ? 'Source 2' : 'Fuente 2' }]} />
           <div style={{ gridColumn: '1 / -1', display: 'grid', gap: '4px 18px', gridTemplateColumns: 'repeat(auto-fill, minmax(11rem, 1fr))', minWidth: 0 }}>
             {SUBSETS.filter((A) => A !== 7).map((A) => (
               <Slider key={`${edit}-${A}`} label={`$m_${edit}(${subsetLabel(A, names).replace(/[{}]/g, (s) => (s === '{' ? '\\{' : '\\}'))})$`} value={cur[A] ?? 0} min={0} max={1} step={0.01} onChange={(v) => setMass(A, v)} format={(v) => num(v, 2)} color={COLOR[A]} />
             ))}
             <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-2)', alignSelf: 'center' }}>
-              <RichText text={`$m_${edit}(\\Theta) = ${num(cur[7] ?? 0, 2)}$ (lo que queda)`} />
+              <RichText text={`$m_${edit}(\\Theta) = ${num(cur[7] ?? 0, 2)}$ ${en ? '(remainder)' : '(lo que queda)'}`} />
             </div>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Conflicto $K$" value={num(res.K, 4)} color={CONFLICT} emphasis />
-          <Readout label="Masa combinada" value={res.defined ? focalList || 'ninguna' : 'indefinida (K = 1)'} />
-          {rule === 'smets' && <Readout label="Masa en el vacío $m(\emptyset)$" value={num(res.empty, 4)} color={CONFLICT} />}
+          <Readout label={en ? 'Conflict $K$' : 'Conflicto $K$'} value={num(res.K, 4)} color={CONFLICT} emphasis />
+          <Readout label={en ? 'Combined mass' : 'Masa combinada'} value={res.defined ? focalList || (en ? 'none' : 'ninguna') : (en ? 'undefined (K = 1)' : 'indefinida (K = 1)')} />
+          {rule === 'smets' && <Readout label={en ? String.raw`Mass on the empty set $m(\emptyset)$` : String.raw`Masa en el vacío $m(\emptyset)$`} value={num(res.empty, 4)} color={CONFLICT} />}
           {res.K > 0.5 && rule === 'dempster' && (
             <Callout tone="warn">
-              <RichText text={`Las fuentes se contradicen en el ${num(100 * res.K, 2)} % de la masa. Dempster tira ese conflicto y reparte el ${num(100 * (1 - res.K), 2)} % restante como si fuera todo: el resultado no refleja a ninguna de las dos.`} />
+              <RichText text={en ? `The sources contradict each other on ${num(100 * res.K, 2)} % of the mass. Dempster discards that conflict and distributes the remaining ${num(100 * (1 - res.K), 2)} % as if it were all: the result reflects neither source.` : `Las fuentes se contradicen en el ${num(100 * res.K, 2)} % de la masa. Dempster tira ese conflicto y reparte el ${num(100 * (1 - res.K), 2)} % restante como si fuera todo: el resultado no refleja a ninguna de las dos.`} />
             </Callout>
           )}
           {rule === 'yager' && res.K > 0.5 && (
             <Callout tone="info">
-              <RichText text="Yager manda el conflicto a $\Theta$: la combinación confiesa ignorancia en lugar de inventarse certeza." />
+              <RichText text={en ? String.raw`Yager sends conflict to $\Theta$: the combination admits ignorance rather than inventing certainty.` : String.raw`Yager manda el conflicto a $\Theta$: la combinación confiesa ignorancia en lugar de inventarse certeza.`} />
             </Callout>
           )}
         </>
@@ -136,7 +139,7 @@ export default function DempsterCombination() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `${side + pad + 8}px minmax(0, 1fr)`, gap: 16, minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <svg viewBox={`0 -9 ${r2(side + pad + 10)} ${r2(side + pad + 10)}`} width="100%" style={{ maxWidth: side + pad + 10 }} role="img" aria-label="Cuadrado de la suma ortogonal de las dos funciones de masa">
+          <svg viewBox={`0 -9 ${r2(side + pad + 10)} ${r2(side + pad + 10)}`} width="100%" style={{ maxWidth: side + pad + 10 }} role="img" aria-label={en ? 'Orthogonal-sum square for the two mass functions' : 'Cuadrado de la suma ortogonal de las dos funciones de masa'}>
             <defs>
               <pattern id="ds-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                 <rect width="6" height="6" fill={CONFLICT} fillOpacity={0.18} />
@@ -205,13 +208,13 @@ export default function DempsterCombination() {
             })()}
           </svg>
           <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-2)', marginTop: 2 }}>
-            <RichText text="Columnas: focales de $m_1$. Filas: focales de $m_2$. Área = producto de masas; color = intersección." />
+            <RichText text={en ? 'Columns: focal sets of $m_1$. Rows: focal sets of $m_2$. Area = product of masses; color = intersection.' : 'Columnas: focales de $m_1$. Filas: focales de $m_2$. Área = producto de masas; color = intersección.'} />
           </div>
         </div>
 
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 6 }}>
-            <RichText text="Intervalo $[\mathrm{Bel}, \mathrm{Pl}]$ de cada hipótesis" />
+            <RichText text={en ? String.raw`$[\mathrm{Bel}, \mathrm{Pl}]$ interval for each hypothesis` : String.raw`Intervalo $[\mathrm{Bel}, \mathrm{Pl}]$ de cada hipótesis`} />
           </div>
           {[1, 2, 4].map((A) => (
             <div key={A} style={{ marginBottom: 10 }}>
@@ -232,14 +235,14 @@ export default function DempsterCombination() {
                         </>
                       )}
                     </div>
-                    <span style={{ font: '11px var(--font-mono)', color: 'var(--ink-2)', textAlign: 'right', whiteSpace: 'nowrap' }}>{Number.isFinite(b) ? `[${num(b, 2)}, ${num(p, 2)}]` : 'indefinido'}</span>
+                    <span style={{ font: '11px var(--font-mono)', color: 'var(--ink-2)', textAlign: 'right', whiteSpace: 'nowrap' }}>{Number.isFinite(b) ? `[${num(b, 2)}, ${num(p, 2)}]` : (en ? 'undefined' : 'indefinido')}</span>
                   </div>
                 );
               })}
             </div>
           ))}
           <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-2)' }}>
-            Tramo sólido: creencia (masa que implica la hipótesis). Tramo claro: lo que además es compatible con ella.
+            {en ? 'Solid segment: belief (mass implying the hypothesis). Light segment: additional mass compatible with it.' : 'Tramo sólido: creencia (masa que implica la hipótesis). Tramo claro: lo que además es compatible con ella.'}
           </div>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, Legend, Callout, RichText, Player, useStepper, useWidth, useNarrow, r2, num, pct } from '@/widgets/kit';
 import { REF, fmtNs } from './lib';
@@ -38,40 +39,41 @@ const tArr = (n: number, idx: 0 | 1) => {
 };
 const pos = (x: number) => Math.max(0, x);
 
-function segments(mode: Mode, n: number, nuevo: boolean): Seg[] {
+function segments(mode: Mode, n: number, nuevo: boolean, locale: Locale): Seg[] {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const a = REF.anat;
   const disp: Seg = {
     key: 'disp',
-    label: 'Despacho de bytecode',
+    label: t("Despacho de bytecode", "Bytecode dispatch"),
     ns: pos(a.carga - a.bucle),
     color: 'var(--viz-1)',
-    what: 'LOAD_FAST x y STORE_FAST z: por cada instrucción el intérprete lee el código, salta a su manejador y mueve punteros a objetos por la pila, ajustando contadores de referencias.',
+    what: t("LOAD_FAST x y STORE_FAST z: por cada instrucción el intérprete lee el código, salta a su manejador y mueve punteros a objetos por la pila, ajustando contadores de referencias.", "LOAD_FAST x and STORE_FAST z: for each instruction the interpreter reads code, jumps to its handler and moves object pointers on the stack while adjusting reference counts."),
   };
   if (mode === 'array') {
     const segs: Seg[] = [
       {
         key: 'call',
-        label: 'Llamada a la ufunc',
+        label: t("Llamada a la ufunc", "ufunc call"),
         ns: a.t0,
         color: 'var(--viz-1)',
-        what: 'Bytecode de la llamada, análisis de argumentos, comprobación de __array_ufunc__, resolución de tipos (float64, float64 → float64), búsqueda del bucle en C y preparación del iterador. No depende de n.',
+        what: t("Bytecode de la llamada, análisis de argumentos, comprobación de __array_ufunc__, resolución de tipos (float64, float64 → float64), búsqueda del bucle en C y preparación del iterador. No depende de n.", "Call bytecode, argument parsing, __array_ufunc__ checks, type resolution (float64, float64 → float64), C loop lookup and iterator setup. Independent of n."),
       },
     ];
     const loop = pos(tArr(n, 0) - a.t0);
     if (nuevo)
       segs.push({
         key: 'alloc',
-        label: 'Reservar el resultado',
+        label: t("Reservar el resultado", "Allocate result"),
         ns: pos(tArr(n, 1) - tArr(n, 0)),
         color: 'var(--viz-5)',
-        what: `np.add(a, b) crea un ndarray nuevo: cabecera del objeto, buffer y su contabilidad. Con el tercer argumento (out) se reutiliza un array existente y esta parte desaparece.${n >= 1e5 ? ' Con arrays grandes cuesta más: la memoria recién pedida al sistema hay que tocarla por primera vez.' : ''}`,
+        what: t(`np.add(a, b) crea un ndarray nuevo: cabecera del objeto, buffer y su contabilidad. Con el tercer argumento (out) se reutiliza un array existente y esta parte desaparece.${n >= 1e5 ? ' Con arrays grandes cuesta más: la memoria recién pedida al sistema hay que tocarla por primera vez.' : ''}`, `np.add(a, b) creates a new ndarray: object header, buffer and bookkeeping. With the third argument (out), an existing array is reused and this part disappears.${n >= 1e5 ? ' Large arrays cost more because newly requested memory must be touched for the first time.' : ''}`),
       });
     segs.push({
       key: 'loop',
-      label: 'Bucle compilado',
+      label: t("Bucle compilado", "Compiled loop"),
       ns: loop,
       color: 'var(--viz-3)',
-      what: `El único trabajo útil: un bucle en C, vectorizado con SIMD, que suma ${num(n, 0)} pares de float64 a unos ${num(loop / n, 2)} ns por elemento${n > 1e5 ? ' (los tres arrays ya no caben en la L2: limitado por la memoria)' : ''}.`,
+      what: t(`El único trabajo útil: un bucle en C, vectorizado con SIMD, que suma ${num(n, 0)} pares de float64 a unos ${num(loop / n, 2)} ns por elemento${n > 1e5 ? ' (los tres arrays ya no caben en la L2: limitado por la memoria)' : ''}.`, `The only useful work: an SIMD-vectorized C loop adding ${num(n, 0)} float64 pairs at about ${num(loop / n, 2)} ns per element${n > 1e5 ? ' (the three arrays no longer fit in L2: memory-bound)' : ''}.`),
     });
     return segs;
   }
@@ -80,21 +82,21 @@ function segments(mode: Mode, n: number, nuevo: boolean): Seg[] {
       disp,
       {
         key: 'op',
-        label: 'Cargar y, comprobar tipos y sumar',
+        label: t("Cargar y, comprobar tipos y sumar", "Load y, check types and add"),
         ns: pos(a.int_peq - a.carga),
         color: 'var(--viz-2)',
-        what: 'LOAD_FAST y y BINARY_OP especializado para int (el intérprete adaptativo lo reescribe tras unas ejecuciones): comprueba que los dos operandos siguen siendo int pequeños y suma sus dígitos.',
+        what: t("LOAD_FAST y y BINARY_OP especializado para int (el intérprete adaptativo lo reescribe tras unas ejecuciones): comprueba que los dos operandos siguen siendo int pequeños y suma sus dígitos.", "LOAD_FAST y and BINARY_OP specialized for int (rewritten by the adaptive interpreter after a few runs): checks both operands remain small ints and adds their digits."),
       },
     ];
     segs.push({
       key: 'alloc',
-      label: 'Crear el objeto resultado',
+      label: t("Crear el objeto resultado", "Create result object"),
       ns: mode === 'int_grande' ? pos(a.int_grande - a.int_peq) : 0,
       color: 'var(--viz-5)',
       what:
         mode === 'int_grande'
-          ? '3000000 no está precreado: hay que reservar en el montón un objeto int nuevo (cabecera, contador de referencias, dígitos) y liberar el anterior al reasignar z.'
-          : '7 está entre los enteros precreados (de −5 a 256): no se reserva nada. Con 3000000 + 2000000 sí habría que crear un objeto.',
+          ? t("3000000 no está precreado: hay que reservar en el montón un objeto int nuevo (cabecera, contador de referencias, dígitos) y liberar el anterior al reasignar z.", "3000000 is not preallocated: a new heap int object (header, reference count, digits) must be allocated and the previous one freed when z is reassigned.")
+          : t("7 está entre los enteros precreados (de −5 a 256): no se reserva nada. Con 3000000 + 2000000 sí habría que crear un objeto.", "7 is among preallocated integers (−5 to 256): nothing is allocated. 3000000 + 2000000 would create an object."),
     });
     return segs;
   }
@@ -103,17 +105,17 @@ function segments(mode: Mode, n: number, nuevo: boolean): Seg[] {
     mode === 'float'
       ? {
           key: 'op',
-          label: 'Tipos, suma y float nuevo',
+          label: t("Tipos, suma y float nuevo", "Types, addition and new float"),
           ns: pos(a.float - a.carga),
           color: 'var(--viz-2)',
-          what: 'Comprueba que los dos operandos son float, desempaqueta los dos double, suma y empaqueta el resultado en un objeto float nuevo (de una lista de objetos libres, sin llamar a malloc). Estas medidas no permiten separar las dos cosas.',
+          what: t("Comprueba que los dos operandos son float, desempaqueta los dos double, suma y empaqueta el resultado en un objeto float nuevo (de una lista de objetos libres, sin llamar a malloc). Estas medidas no permiten separar las dos cosas.", "Checks both operands are float, unpacks both doubles, adds and packs the result into a new float object (from a free list, without malloc). These measurements cannot separate the two costs."),
         }
       : {
           key: 'op',
-          label: 'Maquinaria de NumPy',
+          label: t("Maquinaria de NumPy", "NumPy machinery"),
           ns: pos(a.np_escalar - a.carga),
           color: 'var(--viz-2)',
-          what: 'np.float64 + np.float64 pasa por la aritmética de escalares de NumPy: averigua el tipo común, comprueba subclases y crea un objeto np.float64 nuevo. Más del doble que un float de Python para la misma suma de 8 bytes.',
+          what: t("np.float64 + np.float64 pasa por la aritmética de escalares de NumPy: averigua el tipo común, comprueba subclases y crea un objeto np.float64 nuevo. Más del doble que un float de Python para la misma suma de 8 bytes.", "np.float64 + np.float64 goes through NumPy scalar arithmetic: finds the common type, checks subclasses and creates a new np.float64 object. Over twice the Python float cost for the same 8-byte addition."),
         },
   ];
 }
@@ -126,14 +128,15 @@ const MODES: { value: Mode; label: string }[] = [
   { value: 'array', label: 'array de n' },
 ];
 
-export default function OverheadAnatomy() {
+export default function OverheadAnatomy({ locale = 'es' }: { locale?: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const [mode, setMode] = useState<Mode>('array');
   const [logn, setLogn] = useState(3);
   const [nuevo, setNuevo] = useState(true);
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 280);
   const n = Math.round(10 ** logn);
-  const segs = segments(mode, n, nuevo);
+  const segs = segments(mode, n, nuevo, locale);
   const stepper = useStepper(segs.length, { interval: 1300, startAtEnd: true });
   const step = Math.min(stepper.step, segs.length - 1);
   const total = segs.reduce((s, x) => s + x.ns, 0);
@@ -165,43 +168,43 @@ export default function OverheadAnatomy() {
   const cruce = pts.find((p) => perElem(p) < pyFloat);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setMode('array');
         setLogn(3);
         setNuevo(true);
         stepper.setStep(segs.length - 1);
       }}
-      hint="Elige la operación y reproduce la animación etapa a etapa. En «array de n», mueve n y mira cuándo deja de importar el coste fijo."
+      hint={t("Elige la operación y reproduce la animación etapa a etapa. En «array de n», mueve n y mira cuándo deja de importar el coste fijo.", "Choose an operation and replay the animation stage by stage. For “array of n”, change n and see when fixed cost stops mattering.")}
       controls={
         <>
-          <Segmented label="Operación" value={mode} options={MODES} onChange={(v) => { setMode(v); stepper.setStep(0); stepper.setPlaying(true); }} />
+          <Segmented label={t("Operación", "Operation")} value={mode} options={MODES.map(o => ({...o, label: locale === 'en' ? ({int_peq:'int 3 + 4', int_grande:'large int', float:'float', np_escalar:'np.float64', array:'array of n'} as const)[o.value] : o.label}))} onChange={(v) => { setMode(v); stepper.setStep(0); stepper.setPlaying(true); }} />
           {mode === 'array' && (
             <>
-              <Slider label="Elementos $n$" value={logn} min={0} max={LOGN_MAX} step={0.05} onChange={setLogn} format={(x) => num(Math.round(10 ** x), 0)} color="var(--viz-3)" />
-              <Toggle label="Resultado nuevo: np.add(a, b) en vez de np.add(a, b, c)" checked={nuevo} onChange={setNuevo} />
+              <Slider label={t("Elementos $n$", "Elements $n$")} value={logn} min={0} max={LOGN_MAX} step={0.05} onChange={setLogn} format={(x) => num(Math.round(10 ** x), 0)} color="var(--viz-3)" />
+              <Toggle label={t("Resultado nuevo: np.add(a, b) en vez de np.add(a, b, c)", "New result: np.add(a, b) instead of np.add(a, b, c)")} checked={nuevo} onChange={setNuevo} />
             </>
           )}
-          <Player stepper={stepper} label={(s) => `Etapa ${Math.min(s, segs.length - 1) + 1} de ${segs.length}`} />
+          <Player stepper={stepper} label={(s) => `${t('Etapa', 'Stage')} ${Math.min(s, segs.length - 1) + 1} ${t('de', 'of')} ${segs.length}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Tiempo de la operación" value={fmtNs(total)} emphasis />
+          <Readout label={t("Tiempo de la operación", "Operation time")} value={fmtNs(total)} emphasis />
           {mode === 'array' ? (
-            <Readout label="Llamada (no depende de n)" value={pct(fixed / total)} color="var(--viz-1)" />
+            <Readout label={t("Llamada (no depende de n)", "Call (independent of n)")} value={pct(fixed / total)} color="var(--viz-1)" />
           ) : (
-            <Readout label="Trabajo útil (sumar 8 bytes)" value="menos de 1 ns" />
+            <Readout label={t("Trabajo útil (sumar 8 bytes)", "Useful work (add 8 bytes)")} value={t("menos de 1 ns", "less than 1 ns")} />
           )}
-          {mode === 'array' && <Readout label="Por elemento" value={fmtNs(total / n)} />}
-          {mode === 'array' && <Readout label="Sobrecoste del 10 % en" value={`n ≈ ${num(Math.round(n10 / 100) * 100, 0)}`} />}
+          {mode === 'array' && <Readout label={t("Por elemento", "Per element")} value={fmtNs(total / n)} />}
+          {mode === 'array' && <Readout label={t("Sobrecoste del 10 % en", "10% overhead at")} value={`n ≈ ${num(Math.round(n10 / 100) * 100, 0)}`} />}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={barY + barH + 34} viewBox={`0 0 ${w} ${barY + barH + 34}`} role="img" aria-label="Barra apilada con el tiempo de cada etapa de la operación" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={barY + barH + 34} viewBox={`0 0 ${w} ${barY + barH + 34}`} role="img" aria-label={t("Barra apilada con el tiempo de cada etapa de la operación", "Stacked bar showing time for each operation stage")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           <text x={0} y={16} fontSize={12} fill="var(--ink-2)">
-            {mode === 'array' ? `${nuevo ? 'np.add(a, b)' : 'np.add(a, b, c)'} con n = ${num(n, 0)}` : 'z = x + y'}
+            {mode === 'array' ? `${nuevo ? 'np.add(a, b)' : 'np.add(a, b, c)'} ${t('con', 'with')} n = ${num(n, 0)}` : 'z = x + y'}
             {`: ${fmtNs(total)}`}
           </text>
           {segs.map((s, i) => {
@@ -228,7 +231,7 @@ export default function OverheadAnatomy() {
         <Callout tone="info">
           <RichText text={`**${segs[step].label}** (${fmtNs(segs[step].ns)}). ${segs[step].what}`} />
         </Callout>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Coste por elemento frente al número de elementos, en escala logarítmica" style={{ display: 'block', fontFamily: 'var(--font-sans)', marginTop: '0.5rem' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={t("Coste por elemento frente al número de elementos, en escala logarítmica", "Cost per element versus element count, logarithmic scale")} style={{ display: 'block', fontFamily: 'var(--font-sans)', marginTop: '0.5rem' }}>
           {[0, 1, 2, 3, 4, 5, 6].map((e) => (
             <g key={`x${e}`}>
               <line x1={X(10 ** e)} x2={X(10 ** e)} y1={m.t} y2={H - m.b} stroke="var(--viz-grid)" />
@@ -243,32 +246,32 @@ export default function OverheadAnatomy() {
               <text x={m.l - 5} y={Yv(10 ** e) + 3.5} textAnchor="end" fontSize={10.5} fill="var(--viz-text)">{fmtNs(10 ** e)}</text>
             </g>
           ))}
-          <text x={r2((m.l + w - m.r) / 2)} y={H - 4} textAnchor="middle" fontSize={11} fill="var(--viz-text)">elementos n del array</text>
+          <text x={r2((m.l + w - m.r) / 2)} y={H - 4} textAnchor="middle" fontSize={11} fill="var(--viz-text)">{t("elementos n del array", "array elements n")}</text>
           <line x1={m.l} x2={w - m.r} y1={Yv(pyFloat)} y2={Yv(pyFloat)} stroke="var(--viz-2)" strokeWidth={2} strokeDasharray="6 4" />
           <line x1={m.l} x2={w - m.r} y1={Yv(a.np_escalar)} y2={Yv(a.np_escalar)} stroke="var(--viz-8)" strokeWidth={1.5} strokeDasharray="2 3" />
           <line x1={X(n10)} x2={X(n10)} y1={m.t} y2={H - m.b} stroke="var(--ink-3)" strokeDasharray="4 4" />
-          <text x={X(n10) + 4} y={m.t + 11} fontSize={10.5} fill="var(--ink-2)">fijo = 10 %</text>
+          <text x={X(n10) + 4} y={m.t + 11} fontSize={10.5} fill="var(--ink-2)">{t("fijo = 10 %", "fixed = 10%")}</text>
           <path d={path} fill="none" stroke="var(--viz-3)" strokeWidth={2.5} />
           {mode === 'array' && <circle cx={X(n)} cy={Yv(perElem(n))} r={6} fill="var(--viz-3)" stroke="var(--surface)" strokeWidth={2} />}
           {/* fondo de las etiquetas: que la línea del 10 % no las atraviese entre letras */}
           <rect x={r2(w - m.r - 4 - 26 * 5.4 - 3)} y={r2(Yv(pyFloat) + 3)} width={r2(26 * 5.4 + 6)} height={13} rx={2} fill="var(--surface)" opacity={0.9} />
           <rect x={r2(w - m.r - 4 - 20 * 5.4 - 3)} y={r2(Yv(a.np_escalar) - 15)} width={r2(20 * 5.4 + 6)} height={13} rx={2} fill="var(--surface)" opacity={0.9} />
-          <text x={w - m.r - 4} y={Yv(pyFloat) + 13} textAnchor="end" fontSize={10.5} fill="var(--viz-2)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">bucle de Python con floats</text>
-          <text x={w - m.r - 4} y={Yv(a.np_escalar) - 5} textAnchor="end" fontSize={10.5} fill="var(--viz-8)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">bucle con np.float64</text>
+          <text x={w - m.r - 4} y={Yv(pyFloat) + 13} textAnchor="end" fontSize={10.5} fill="var(--viz-2)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">{t("bucle de Python con floats", "Python float loop")}</text>
+          <text x={w - m.r - 4} y={Yv(a.np_escalar) - 5} textAnchor="end" fontSize={10.5} fill="var(--viz-8)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">{t("bucle con np.float64", "np.float64 loop")}</text>
         </svg>
         <Legend
           items={[
-            { label: 'NumPy: tiempo medido / n', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'un z = x + y de Python por elemento', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'lo mismo con np.float64', color: 'var(--viz-8)', kind: 'line' },
+            { label: t("NumPy: tiempo medido / n", "NumPy: measured time / n"), color: 'var(--viz-3)', kind: 'line' },
+            { label: t("un z = x + y de Python por elemento", "one Python z = x + y per element"), color: 'var(--viz-2)', kind: 'line' },
+            { label: t("lo mismo con np.float64", "same with np.float64"), color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
         <Callout tone={mode === 'array' && fixed / total < 0.1 ? 'good' : 'warn'}>
           <RichText
             text={
               mode === 'array'
-                ? `Con n = ${num(n, 0)} el coste fijo es el ${pct(fixed / total, 0)} del total. ${cruce ? `Por elemento, NumPy ya es más barato que un bucle de Python desde n ≈ ${num(cruce, 0)}; con` : 'Con'} n = 1 una operación de NumPy cuesta lo que ${num(perElem(1) / pyFloat, 0)} sumas de floats en un bucle de Python.`
-                : `Para sumar 8 bytes, el intérprete gasta ${fmtNs(total)}: a unos 5 GHz son del orden de ${num(total * 5, 0)} ciclos. Un bucle compilado hace esa suma en una fracción de ciclo.`
+                ? t(`Con n = ${num(n, 0)} el coste fijo es el ${pct(fixed / total, 0)} del total. ${cruce ? `Por elemento, NumPy ya es más barato que un bucle de Python desde n ≈ ${num(cruce, 0)}; con` : 'Con'} n = 1 una operación de NumPy cuesta lo que ${num(perElem(1) / pyFloat, 0)} sumas de floats en un bucle de Python.`, `With n = ${num(n, 0)}, fixed cost is ${pct(fixed / total, 0)} of the total. ${cruce ? `Per element, NumPy is cheaper than a Python loop from n ≈ ${num(cruce, 0)}; with` : 'With'} n = 1, one NumPy operation costs ${num(perElem(1) / pyFloat, 0)} Python-loop float additions.`)
+                : t(`Para sumar 8 bytes, el intérprete gasta ${fmtNs(total)}: a unos 5 GHz son del orden de ${num(total * 5, 0)} ciclos. Un bucle compilado hace esa suma en una fracción de ciclo.`, `To add 8 bytes, the interpreter spends ${fmtNs(total)}: at about 5 GHz that is roughly ${num(total * 5, 0)} cycles. A compiled loop performs the addition in a fraction of a cycle.`)
             }
           />
         </Callout>

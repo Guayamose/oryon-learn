@@ -46,7 +46,8 @@ const HI = -1;
 const SC = 2.5; // coordenadas 3D: el dominio [−1.2, 1.2]² entra en [−3, 3]²
 const ZK = 3;
 
-export default function SchwarzCounterexample() {
+export default function SchwarzCounterexample({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [pt, setPt] = useState<Vec2>([-6, -3]);
   const [m, setM] = useState(4);
   const [thDeg, setThDeg] = useState(20);
@@ -94,23 +95,24 @@ export default function SchwarzCounterexample() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el punto por el plano de pasos $(\log h, \log k)$: el color solo depende de la diagonal. Después baja la razón entre el paso interior y el exterior hasta 0: las dos derivadas cruzadas coinciden en $0$."
+      hint={en ? "Drag the point across the step plane $(\\log h, \\log k)$: the color only depends on the diagonal. Then lower the ratio of the inner and outer steps toward 0: the two mixed derivatives agree at $0$." : "Arrastra el punto por el plano de pasos $(\\log h, \\log k)$: el color solo depende de la diagonal. Después baja la razón entre el paso interior y el exterior hasta 0: las dos derivadas cruzadas coinciden en $0$."}
       controls={
         <>
-          <Slider label="Razón de pasos $10^{-m}$" value={m} min={0} max={6} step={0.5} onChange={setM} format={(v) => `m = ${v.toFixed(1)}`} />
-          <Slider label="Ángulo $\theta$ del rayo" value={thDeg} min={0} max={180} step={1} onChange={setThDeg} format={(v) => `${v.toFixed(0)}°`} color={ROLE.u} />
+          <Slider label={en ? "Step ratio $10^{-m}$" : "Razón de pasos $10^{-m}$"} value={m} min={0} max={6} step={0.5} onChange={setM} format={(v) => `m = ${v.toFixed(1)}`} />
+          <Slider label={en ? "Ray angle $\\theta$" : "Ángulo $\\theta$ del rayo"} value={thDeg} min={0} max={180} step={1} onChange={setThDeg} format={(v) => `${v.toFixed(0)}°`} color={ROLE.u} />
         </>
       }
       readouts={
         <>
-          <Readout label="Paso $h$ (en $x$)" value={`10^{${num(pt[0], 1)}}`.replace('−', '-')} tex />
-          <Readout label="Paso $k$ (en $y$)" value={`10^{${num(pt[1], 1)}}`.replace('−', '-')} tex />
+          <Readout label={en ? "Step $h$ (in $x$)" : "Paso $h$ (en $x$)"} value={`10^{${num(pt[0], 1)}}`.replace('−', '-')} tex />
+          <Readout label={en ? "Step $k$ (in $y$)" : "Paso $k$ (en $y$)"} value={`10^{${num(pt[1], 1)}}`.replace('−', '-')} tex />
           <Readout label="$\Delta(h, k)$" value={num(D, 6)} emphasis />
-          <Readout label="Segunda derivada sobre el rayo $\theta$" value={num(g(th), 4)} color={ROLE.u} />
+          <Readout label={en ? "Second derivative along ray $\\theta$" : "Segunda derivada sobre el rayo $\\theta$"} value={num(g(th), 4)} color={ROLE.u} />
           <Callout tone="warn">
-            <RichText text="$\Delta(h,k) = (h^2 - k^2)/(h^2 + k^2)$ solo depende de $h/k$: el límite doble cuando $(h,k) \to (0,0)$ no existe, y el orden de los límites importa." />
+            <RichText text={en ? "$\\Delta(h,k) = (h^2 - k^2)/(h^2 + k^2)$ depends only on $h/k$: the double limit as $(h,k) \\to (0,0)$ does not exist, and the order of the limits matters." : "$\\Delta(h,k) = (h^2 - k^2)/(h^2 + k^2)$ solo depende de $h/k$: el límite doble cuando $(h,k) \\to (0,0)$ no existe, y el orden de los límites importa."} />
           </Callout>
         </>
       }
@@ -118,9 +120,9 @@ export default function SchwarzCounterexample() {
       <div style={grid2}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="$f(x,y) = \dfrac{xy(x^2-y^2)}{x^2+y^2}$: cuatro lóbulos alrededor del origen" />
+            <RichText text={en ? "$f(x,y) = \\dfrac{xy(x^2-y^2)}{x^2+y^2}$: four lobes around the origin" : "$f(x,y) = \\dfrac{xy(x^2-y^2)}{x^2+y^2}$: cuatro lóbulos alrededor del origen"} />
           </div>
-          <Scene3D height={narrow ? 250 : 300} camera={[6.4, -7.2, 5.4]} extent={3} axes={false} ariaLabel="Superficie f con un rayo desde el origen">
+          <Scene3D height={narrow ? 250 : 300} camera={[6.4, -7.2, 5.4]} extent={3} axes={false} ariaLabel={en ? "Surface f with a ray from the origin" : "Superficie f con un rayo desde el origen"}>
             <Surface f={f3} x={[-3, 3]} y={[-3, 3]} resolution={72} opacity={0.95} />
             <Curve3D points={ray} color={tk.viz[0]} width={3} />
             <Points3D points={[[0, 0, 0.03]]} color={tk.viz[7]} size={0.09} />
@@ -128,9 +130,9 @@ export default function SchwarzCounterexample() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Cociente doble $\Delta(h,k)$ según los pasos, en escala logarítmica" />
+            <RichText text={en ? "Double quotient $\\Delta(h,k)$ by step size, on a logarithmic scale" : "Cociente doble $\\Delta(h,k)$ según los pasos, en escala logarítmica"} />
           </div>
-          <Plot x={[LO, HI]} y={[LO, HI]} height={narrow ? 270 : 300} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel="Mapa del cociente doble en función de los logaritmos de h y k">
+          <Plot x={[LO, HI]} y={[LO, HI]} height={narrow ? 270 : 300} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={en ? "Double quotient map as a function of the logarithms of h and k" : "Mapa del cociente doble en función de los logaritmos de h y k"}>
             <HeatmapImage f={dMap} color={color} resolution={96} opacity={0.92} />
             <Segment from={[LO, LO]} to={[HI, HI]} color="var(--ink)" width={1.5} dashed />
             <PlotText at={[-1.4, -1.9]} anchor="end" style={{ fontSize: 11.5 }}>h = k:  Δ = 0</PlotText>
@@ -138,19 +140,19 @@ export default function SchwarzCounterexample() {
             <PlotText at={[HI - 0.15, LO + 0.45]} anchor="end" style={{ fontSize: 11.5 }}>k ≪ h:  Δ → +1</PlotText>
             <PlotText at={[(LO + HI) / 2, LO + 0.3]} style={{ fontSize: 11, fontWeight: 500 }}>log₁₀ h →</PlotText>
             <PlotText at={[LO + 0.25, (LO + HI) / 2]} anchor="start" offset={[0, 0]} style={{ fontSize: 11, fontWeight: 500 }}>log₁₀ k ↑</PlotText>
-            <Draggable value={pt} onChange={(p) => setPt(clampPt(p))} color={ROLE.u} r={7} name="pasos h y k (escala logarítmica)" />
+            <Draggable value={pt} onChange={(p) => setPt(clampPt(p))} color={ROLE.u} r={7} name={en ? "steps h and k (logarithmic scale)" : "pasos h y k (escala logarítmica)"} />
           </Plot>
         </div>
       </div>
       <div style={{ ...grid2, marginTop: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Las dos derivadas cruzadas en el origen, con pasos decrecientes" />
+            <RichText text={en ? "Both mixed derivatives at the origin, with decreasing steps" : "Las dos derivadas cruzadas en el origen, con pasos decrecientes"} />
           </div>
           <table style={{ width: '100%', borderCollapse: 'collapse', font: '0.84rem var(--font-sans)' }}>
             <thead>
               <tr>
-                <th style={{ ...head, textAlign: 'left' }}>paso exterior</th>
+                <th style={{ ...head, textAlign: 'left' }}>{en ? 'outer step' : 'paso exterior'}</th>
                 <th style={head}><RichText text="$\partial_y(\partial_x f)$" /></th>
                 <th style={head}><RichText text="$\partial_x(\partial_y f)$" /></th>
               </tr>
@@ -168,9 +170,9 @@ export default function SchwarzCounterexample() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Segunda derivada cruzada fuera del origen, sobre el rayo de ángulo $\theta$ (no tiene límite en 0)" />
+            <RichText text={en ? "Second mixed derivative away from the origin along the ray at angle $\\theta$ (no limit at 0)" : "Segunda derivada cruzada fuera del origen, sobre el rayo de ángulo $\\theta$ (no tiene límite en 0)"} />
           </div>
-          <Plot x={[0, 180]} y={[-1.7, 1.7]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel="Segunda derivada cruzada en función del ángulo del rayo">
+          <Plot x={[0, 180]} y={[-1.7, 1.7]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel={en ? "Second mixed derivative versus ray angle" : "Segunda derivada cruzada en función del ángulo del rayo"}>
             {[1, -1].map((c) => (
               <Segment key={c} from={[0, c]} to={[180, c]} color="var(--ink-3)" width={1} dashed />
             ))}

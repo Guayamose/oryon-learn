@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, LineChart, Slider, Readout, Callout, RichText, ControlGroup, Toggle, num, VIZ, ROLE } from '@/widgets/kit';
 import { makeFP, unroll, fixedPoint, implicitGrad, FP_N } from './lib';
@@ -29,7 +30,8 @@ const C_STATE = 'var(--ink-3)';
 const C_UNR = ROLE.v;
 const C_IMP = VIZ(3);
 
-export default function ImplicitVsUnrolled() {
+export default function ImplicitVsUnrolled({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [rho, setRho] = useState(0.9);
   const [k, setK] = useState(20);
   const [exactAdj, setExactAdj] = useState(true);
@@ -48,9 +50,9 @@ export default function ImplicitVsUnrolled() {
 
   const dist = (z: number[]) => Math.sqrt(z.reduce((s, zi, i) => s + (zi - zStar[i]) ** 2, 0));
   const series = [
-    { name: 'estado ‖z_k − z*‖', color: C_STATE, points: curve(zs.map(dist)) },
-    { name: 'gradiente desenrollado', color: C_UNR, points: curve(grads.map((g) => Math.abs(g - Gref))) },
-    { name: 'gradiente implícito en z_k', color: C_IMP, points: curve(impl.map((g) => Math.abs(g - Gref))) },
+    { name: tr("estado ‖z_k − z*‖", "state ‖z_k − z*‖"), color: C_STATE, points: curve(zs.map(dist)) },
+    { name: tr("gradiente desenrollado", "unrolled gradient"), color: C_UNR, points: curve(grads.map((g) => Math.abs(g - Gref))) },
+    { name: tr("gradiente implícito en z_k", "implicit gradient at z_k"), color: C_IMP, points: curve(impl.map((g) => Math.abs(g - Gref))) },
   ];
   const eUnr = Math.abs(grads[k] - Gref);
   const eImp = Math.abs(impl[k] - Gref);
@@ -63,7 +65,7 @@ export default function ImplicitVsUnrolled() {
   const maxMem = K_MAX * FP_N;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setRho(0.9);
@@ -71,40 +73,40 @@ export default function ImplicitVsUnrolled() {
         setExactAdj(true);
         setM(10);
       }}
-      hint="Mueve $k$ y mira la distancia vertical entre la curva roja y las otras dos. Sube $\rho$ hacia 1: el retraso del desenrollado crece. Desactiva el adjunto exacto para ver el error que añade parar su iteración."
+      hint={tr("Mueve $k$ y mira la distancia vertical entre la curva roja y las otras dos. Sube $\\rho$ hacia 1: el retraso del desenrollado crece. Desactiva el adjunto exacto para ver el error que añade parar su iteración.", "Move $k$ and look at the vertical distance between the red curve and the other two. Raise $\\rho$ toward 1: unrolling lags further behind. Turn off the exact adjoint to see the error from stopping its iteration.")}
       controls={
         <>
-          <ControlGroup title="La capa">
+          <ControlGroup title={tr("La capa", "The layer")}>
             <Slider label="$\rho = \norm{\mat{W}}_2$" value={rho} min={0.5} max={0.98} step={0.01} onChange={setRho} />
-            <Slider label="iteraciones hacia delante $k$" value={k} min={1} max={K_MAX} step={1} onChange={setK} format={(x) => String(x)} />
+            <Slider label={tr("iteraciones hacia delante $k$", "forward iterations $k$")} value={k} min={1} max={K_MAX} step={1} onChange={setK} format={(x) => String(x)} />
           </ControlGroup>
-          <ControlGroup title="El sistema adjunto">
-            <Toggle label="Resolverlo exacto" checked={exactAdj} onChange={setExactAdj} />
-            <Slider label="iteraciones del adjunto $m$" value={m} min={1} max={60} step={1} onChange={setM} format={(x) => String(x)} disabled={exactAdj} />
+          <ControlGroup title={tr("El sistema adjunto", "The adjoint system")}>
+            <Toggle label={tr("Resolverlo exacto", "Solve exactly")} checked={exactAdj} onChange={setExactAdj} />
+            <Slider label={tr("iteraciones del adjunto $m$", "adjoint iterations $m$")} value={m} min={1} max={60} step={1} onChange={setM} format={(x) => String(x)} disabled={exactAdj} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="$dL/d\theta$ en $\vb{z}^*$ (referencia)" value={num(Gref, 8)} />
-          <Readout label={`desenrollado, $k = ${k}$`} value={num(grads[k], 8)} color={C_UNR} />
-          <Readout label={`implícito en $\\vb{z}_{${k}}$`} value={num(impl[k], 8)} color={C_IMP} />
-          <Readout label="error desenrollado / $\norm{\vb{z}_k - \vb{z}^*}$" value={eZ > 1e-15 ? num(eUnr / eZ, 2) : 'z_k = z* en float64'} color={C_UNR} emphasis />
-          <Readout label="error implícito / $\norm{\vb{z}_k - \vb{z}^*}$" value={eZ > 1e-15 ? num(eImp / eZ, 2) : 'z_k = z* en float64'} color={C_IMP} />
-          <Readout label="tasa observada de $\norm{\vb{z}_k - \vb{z}^*}$" value={num(rate, 3)} />
+          <Readout label={tr("$dL/d\\theta$ en $\\vb{z}^*$ (referencia)", "$dL/d\\theta$ at $\\vb{z}^*$ (reference)")} value={num(Gref, 8)} />
+          <Readout label={`${tr('desenrollado', 'unrolled')}, $k = ${k}$`} value={num(grads[k], 8)} color={C_UNR} />
+          <Readout label={`${tr('implícito en', 'implicit at')} $\\vb{z}_{${k}}$`} value={num(impl[k], 8)} color={C_IMP} />
+          <Readout label={tr("error desenrollado / $\\norm{\\vb{z}_k - \\vb{z}^*}$", "unrolled error / $\\norm{\\vb{z}_k - \\vb{z}^*}$")} value={eZ > 1e-15 ? num(eUnr / eZ, 2) : tr("z_k = z* en float64", "z_k = z* in float64")} color={C_UNR} emphasis />
+          <Readout label={tr("error implícito / $\\norm{\\vb{z}_k - \\vb{z}^*}$", "implicit error / $\\norm{\\vb{z}_k - \\vb{z}^*}$")} value={eZ > 1e-15 ? num(eImp / eZ, 2) : tr("z_k = z* en float64", "z_k = z* in float64")} color={C_IMP} />
+          <Readout label={tr("tasa observada de $\\norm{\\vb{z}_k - \\vb{z}^*}$", "observed rate of $\\norm{\\vb{z}_k - \\vb{z}^*}$")} value={num(rate, 3)} />
           <div style={{ display: 'grid', gap: '0.3rem', marginTop: '0.3rem' }}>
-            <MemBar label={`Memoria del desenrollado: ${k} estados`} value={memUnr} max={maxMem} color={C_UNR} />
-            <MemBar label="Memoria del implícito: z* y u" value={memImp} max={maxMem} color={C_IMP} />
+            <MemBar label={`${tr('Memoria del desenrollado', 'Unrolled memory')}: ${k} ${tr('estados', 'states')}`} value={memUnr} max={maxMem} color={C_UNR} />
+            <MemBar label={tr("Memoria del implícito: z* y u", "Implicit memory: z* and u")} value={memImp} max={maxMem} color={C_IMP} />
           </div>
           {!exactAdj && eImp > 3 * Math.abs(implicitGrad(model, zs[k]) - Gref) + 1e-14 && (
             <Callout tone="warn">
-              <RichText text={`Con $m = ${m}$ iteraciones el adjunto aún no ha convergido: su error domina al del estado. El adjunto converge al mismo ritmo que la iteración hacia delante.`} />
+              <RichText text={locale === 'en' ? `With $m = ${m}$ iterations the adjoint has not converged yet: its error dominates the state error. The adjoint converges at the same rate as the forward iteration.` : `Con $m = ${m}$ iteraciones el adjunto aún no ha convergido: su error domina al del estado. El adjunto converge al mismo ritmo que la iteración hacia delante.`} />
             </Callout>
           )}
         </>
       }
     >
-      {mounted ? <LineChart series={series} x={{ label: 'iteraciones k', domain: [1, K_MAX] }} y={{ label: 'error', log: true, domain: [1e-14, 10] }} height={300} marker={k} /> : <div style={{ height: 330 }} />}
+      {mounted ? <LineChart series={series} x={{ label: tr("iteraciones k", "iterations k"), domain: [1, K_MAX] }} y={{ label: 'error', log: true, domain: [1e-14, 10] }} height={300} marker={k} /> : <div style={{ height: 330 }} />}
     </Widget>
   );
 }

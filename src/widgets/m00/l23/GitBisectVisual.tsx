@@ -62,7 +62,9 @@ interface Pending {
   value: number | null;
 }
 
-export default function GitBisectVisual() {
+export default function GitBisectVisual({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const modeNames: Record<NoiseMode, string> = { exact: 'Exact', random: 'Random seed', fixed: 'Fixed seed', seeds: 'Several fixed seeds' };
   const [cfg, setCfg] = useState<EvalCfg>(BASE_CFG);
   const [tauManual, setTauManual] = useState(BASE_TAU);
   const [calibrated, setCalibrated] = useState(false);
@@ -206,6 +208,17 @@ export default function GitBisectVisual() {
   const firstWrong = state.log.find((s) => s.verdict !== 'skip' && s.verdict !== truthOf(s.commit));
 
   const status = (() => {
+    if (english) {
+      if (out?.kind === 'found') {
+        if (out.commit === hist.culprit) return { tone: 'good' as const, text: `\`${shortHash(out.commit)}\` (c${out.commit}) is the first bad commit. Correct: found the culprit in ${steps} bisect evaluations.` };
+        const w = firstWrong, wasGood = w ? truthOf(w.commit) === 'good' : false, misled = w && w.value !== null ? (wasGood ? w.value < tau : w.value >= tau) : false;
+        const why = w ? ` The first wrong decision was c${w.commit}: it was ${wasGood ? 'good' : 'bad'}, ${misled ? `but measured ${num(w.value ?? NaN, 2)} ${wasGood ? 'below' : 'above'} the threshold` : `measured ${num(w.value ?? NaN, 2)} and was marked ${wasGood ? 'bad' : 'good'}`}. From then on the culprit was outside the interval.` : '';
+        return { tone: 'warn' as const, text: `bisect identifies c${out.commit}, but the culprit is c${hist.culprit}.${why}` };
+      }
+      if (out?.kind === 'ambiguous') return { tone: 'info' as const, text: `Only skipped commits remain: “the first bad commit could be any of” ${out.candidates.map((c) => `c${c}`).join(', ')}. Inspect them manually.` };
+      if (pending && pending.value === null) return { tone: 'info' as const, text: `c${pending.commit} cannot be evaluated (does not compile): the script exits 125 and bisect skips it.` };
+      return null;
+    }
     if (out?.kind === 'found') {
       const h = shortHash(out.commit);
       if (out.commit === hist.culprit)
@@ -235,13 +248,13 @@ export default function GitBisectVisual() {
     <Widget
       layout="bottom"
       onReset={resetAll}
-      hint="Pulsa «Evaluar», compara la métrica con el umbral y marca el commit. O deja que decida el script: «Paso de bisect run»."
+      hint={english ? 'Press “Evaluate”, compare the metric to the threshold and mark the commit. Or let the script decide with “bisect run step”.' : 'Pulsa «Evaluar», compara la métrica con el umbral y marca el commit. O deja que decida el script: «Paso de bisect run».'}
       controls={
         <>
-          <Segmented label="Evaluación de cada commit" value={cfg.mode} options={MODES} onChange={(m) => setC({ mode: m })} />
-          <Slider label="Ruido de una evaluación $\sigma$ (puntos)" value={cfg.sigma} min={0.05} max={1} step={0.05} onChange={(v) => setC({ sigma: v })} format={(v) => num(v, 2)} disabled={cfg.mode === 'exact'} />
+          <Segmented label={english ? 'Evaluation per commit' : 'Evaluación de cada commit'} value={cfg.mode} options={MODES.map((m) => ({ ...m, label: english ? modeNames[m.value] : m.label }))} onChange={(m) => setC({ mode: m })} />
+          <Slider label={english ? String.raw`Evaluation noise $\sigma$ (points)` : String.raw`Ruido de una evaluación $\sigma$ (puntos)`} value={cfg.sigma} min={0.05} max={1} step={0.05} onChange={(v) => setC({ sigma: v })} format={(v) => num(v, 2)} disabled={cfg.mode === 'exact'} />
           <Slider
-            label={cfg.mode === 'seeds' ? 'Semillas fijas promediadas $r$' : 'Repeticiones promediadas $r$'}
+            label={english ? (cfg.mode === 'seeds' ? 'Fixed seeds averaged $r$' : 'Repetitions averaged $r$') : (cfg.mode === 'seeds' ? 'Semillas fijas promediadas $r$' : 'Repeticiones promediadas $r$')}
             value={cfg.reps}
             min={1}
             max={25}
@@ -250,49 +263,49 @@ export default function GitBisectVisual() {
             format={(v) => String(Math.round(v))}
             disabled={cfg.mode === 'exact' || cfg.mode === 'fixed'}
           />
-          <Slider label="Ruido común a todos los commits con la misma semilla $\rho$" value={cfg.rho} min={0} max={1} step={0.05} onChange={(v) => setC({ rho: v })} format={(v) => num(v, 2)} disabled={cfg.mode === 'exact' || cfg.mode === 'random'} />
-          <Slider label="Umbral $\tau$ (precisión, %)" value={tauManual} min={MU_BAD - 0.8} max={MU_GOOD + 0.6} step={0.05} onChange={(v) => { setTauManual(v); resetRun(); }} format={(v) => num(v, 2)} color={C_TAU} disabled={calibrated} />
-          <Toggle label="Umbral calibrado en los extremos (mismas semillas)" checked={calibrated} onChange={(v) => { setCalibrated(v); resetRun(); }} color={C_TAU} />
-          <Toggle label="Commits que no compilan (código 125)" checked={withBroken} onChange={(v) => { setWithBroken(v); setReveal(false); resetRun(); }} />
-          <Toggle label="Mostrar el culpable" checked={reveal} onChange={setReveal} color={C_TAU} />
+          <Slider label={english ? String.raw`Noise common to commits with the same seed $\rho$` : String.raw`Ruido común a todos los commits con la misma semilla $\rho$`} value={cfg.rho} min={0} max={1} step={0.05} onChange={(v) => setC({ rho: v })} format={(v) => num(v, 2)} disabled={cfg.mode === 'exact' || cfg.mode === 'random'} />
+          <Slider label={english ? String.raw`Threshold $\tau$ (accuracy, %)` : String.raw`Umbral $\tau$ (precisión, %)`} value={tauManual} min={MU_BAD - 0.8} max={MU_GOOD + 0.6} step={0.05} onChange={(v) => { setTauManual(v); resetRun(); }} format={(v) => num(v, 2)} color={C_TAU} disabled={calibrated} />
+          <Toggle label={english ? 'Threshold calibrated at endpoints (same seeds)' : 'Umbral calibrado en los extremos (mismas semillas)'} checked={calibrated} onChange={(v) => { setCalibrated(v); resetRun(); }} color={C_TAU} />
+          <Toggle label={english ? 'Commits that do not compile (code 125)' : 'Commits que no compilan (código 125)'} checked={withBroken} onChange={(v) => { setWithBroken(v); setReveal(false); resetRun(); }} />
+          <Toggle label={english ? 'Show culprit' : 'Mostrar el culpable'} checked={reveal} onChange={setReveal} color={C_TAU} />
           <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: '0.45rem', minWidth: 0 }}>
             <Button variant="primary" onClick={evaluate} disabled={!!out || !!pending || playing || next === null}>
-              {next !== null && !out ? `Evaluar c${next}` : 'Evaluar'}
+              {next !== null && !out ? `${english ? 'Evaluate' : 'Evaluar'} c${next}` : english ? 'Evaluate' : 'Evaluar'}
             </Button>
             <Button onClick={() => mark('good')} disabled={!pending || pending.value === null || playing}>
-              Bueno
+              {english ? 'Good' : 'Bueno'}
             </Button>
             <Button onClick={() => mark('bad')} disabled={!pending || pending.value === null || playing}>
-              Malo
+              {english ? 'Bad' : 'Malo'}
             </Button>
             <Button onClick={() => mark('skip')} disabled={!pending || playing}>
-              Omitir
+              {english ? 'Skip' : 'Omitir'}
             </Button>
             <Button onClick={() => autoStep()} disabled={!!out || playing}>
-              Paso de bisect run
+              {english ? 'bisect run step' : 'Paso de bisect run'}
             </Button>
             <Button onClick={runAll} disabled={!!out || playing}>
-              Ejecutar hasta el final
+              {english ? 'Run to completion' : 'Ejecutar hasta el final'}
             </Button>
             <Button onClick={resetRun} disabled={playing || (!state.log.length && !pending)}>
-              Repetir en este historial
+              {english ? 'Repeat on this history' : 'Repetir en este historial'}
             </Button>
             <Button onClick={newHistory} disabled={playing}>
-              Nuevo historial
+              {english ? 'New history' : 'Nuevo historial'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Candidatos a primer commit malo" value={out?.kind === 'found' ? '1' : `${state.hi - state.lo} (c${state.lo + 1} a c${state.hi})`} emphasis />
-          <Readout label="Evaluaciones de bisect" value={`${steps} (cota: ⌈log₂ 63⌉ = 6)`} />
-          <Readout label="Ejecuciones del script" value={String(steps * runs + (calibrated ? 2 * runs : 0))} />
-          <Readout label="Umbral efectivo $\tau$" value={num(tau, 2)} />
-          {pending && <Readout label={`Métrica de c${pending.commit}`} value={lastVal === null ? 'no compila' : `${num(lastVal, 2)} ${lastVal >= tau ? '≥' : '<'} τ`} emphasis />}
-          <Readout label="Aciertos simulados (2000 historias)" value={pct(mc.success, 1)} emphasis />
-          {theory !== null && <Readout label="Acierto teórico" value={pct(theory, 1)} />}
-          {withBroken && <Readout label="Terminan con varios candidatos" value={pct(mc.ambiguous, 1)} />}
+          <Readout label={english ? 'Candidates for first bad commit' : 'Candidatos a primer commit malo'} value={out?.kind === 'found' ? '1' : `${state.hi - state.lo} (c${state.lo + 1} ${english ? 'to' : 'a'} c${state.hi})`} emphasis />
+          <Readout label={english ? 'Bisect evaluations' : 'Evaluaciones de bisect'} value={`${steps} (${english ? 'bound' : 'cota'}: ⌈log₂ 63⌉ = 6)`} />
+          <Readout label={english ? 'Script runs' : 'Ejecuciones del script'} value={String(steps * runs + (calibrated ? 2 * runs : 0))} />
+          <Readout label={english ? String.raw`Effective threshold $\tau$` : String.raw`Umbral efectivo $\tau$`} value={num(tau, 2)} />
+          {pending && <Readout label={`${english ? 'Metric of' : 'Métrica de'} c${pending.commit}`} value={lastVal === null ? (english ? 'does not compile' : 'no compila') : `${num(lastVal, 2)} ${lastVal >= tau ? '≥' : '<'} τ`} emphasis />}
+          <Readout label={english ? 'Simulated success (2000 histories)' : 'Aciertos simulados (2000 historias)'} value={pct(mc.success, 1)} emphasis />
+          {theory !== null && <Readout label={english ? 'Theoretical success' : 'Acierto teórico'} value={pct(theory, 1)} />}
+          {withBroken && <Readout label={english ? 'End with several candidates' : 'Terminan con varios candidatos'} value={pct(mc.ambiguous, 1)} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -302,7 +315,7 @@ export default function GitBisectVisual() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Medidas de la métrica por commit y tira de commits con el intervalo de búsqueda" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={english ? 'Metric by commit and commit strip with search interval' : 'Medidas de la métrica por commit y tira de commits con el intervalo de búsqueda'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           <defs>
             <pattern id={`hatch-${pid}`} width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="4" height="4" fill="var(--surface-2)" />
@@ -321,7 +334,7 @@ export default function GitBisectVisual() {
             </g>
           ))}
           <text x={mL} y={11} fontSize={11} fill="var(--ink-2)">
-            precisión de validación (%)
+            {english ? 'validation accuracy (%)' : 'precisión de validación (%)'}
           </text>
           {/* verdad: niveles antes y después del culpable */}
           {showTruth && (
@@ -377,7 +390,7 @@ export default function GitBisectVisual() {
               <g>
                 <path d={`M${x0} ${y + 4} L${x0} ${y} L${x1} ${y} L${x1} ${y + 4}`} fill="none" stroke="var(--ink-2)" strokeWidth={1.25} />
                 <text x={px((x0 + x1) / 2)} y={y - 4} fontSize={11} textAnchor="middle" fill="var(--ink-2)">
-                  {n === 1 ? 'el culpable' : `${n} candidatos`}
+                  {n === 1 ? (english ? 'the culprit' : 'el culpable') : `${n} ${english ? 'candidates' : 'candidatos'}`}
                 </text>
               </g>
             );
@@ -433,23 +446,23 @@ export default function GitBisectVisual() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'bueno (medido o deducido)', color: C_GOOD, kind: 'area' },
-            { label: 'malo (medido o deducido)', color: C_BAD, kind: 'area' },
-            { label: 'commit que se evalúa', color: C_CUR, kind: 'dot' },
-            { label: 'umbral del script', color: C_TAU, kind: 'dash' },
-            ...(showTruth ? [{ label: `verdad: ${num(MU_GOOD, 1)} → ${num(MU_BAD, 1)} en el culpable`, color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            { label: english ? 'good (measured or inferred)' : 'bueno (medido o deducido)', color: C_GOOD, kind: 'area' },
+            { label: english ? 'bad (measured or inferred)' : 'malo (medido o deducido)', color: C_BAD, kind: 'area' },
+            { label: english ? 'commit being evaluated' : 'commit que se evalúa', color: C_CUR, kind: 'dot' },
+            { label: english ? 'script threshold' : 'umbral del script', color: C_TAU, kind: 'dash' },
+            ...(showTruth ? [{ label: english ? `truth: ${num(MU_GOOD, 1)} → ${num(MU_BAD, 1)} at the culprit` : `verdad: ${num(MU_GOOD, 1)} → ${num(MU_BAD, 1)} en el culpable`, color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>
-      <BisectLog state={state} tau={tau} />
+      <BisectLog state={state} tau={tau} english={english} />
       <p style={{ margin: '0.3rem 0 0', font: '400 0.78rem/1.4 var(--font-sans)', color: 'var(--ink-2)' }}>
-        {`Modelo: la regresión cuesta ${num(DELTA, 1)} puntos. Una evaluación es la métrica más un ruido gaussiano de desviación σ; con «Semilla fija», una fracción ρ del ruido es la misma en todos los commits y el resto es propia de cada uno, y repetir da el mismo número. Puedes pulsar un commit del intervalo para evaluarlo en lugar del que propone bisect.`}
+        {english ? `Model: the regression costs ${num(DELTA, 1)} points. An evaluation is the metric plus Gaussian noise of standard deviation σ; with “Fixed seed”, fraction ρ of noise is shared by all commits, the rest is specific, and repetition returns the same number. Select a commit in the interval to evaluate it instead of bisect’s proposal.` : `Modelo: la regresión cuesta ${num(DELTA, 1)} puntos. Una evaluación es la métrica más un ruido gaussiano de desviación σ; con «Semilla fija», una fracción ρ del ruido es la misma en todos los commits y el resto es propia de cada uno, y repetir da el mismo número. Puedes pulsar un commit del intervalo para evaluarlo en lugar del que propone bisect.`}
       </p>
     </Widget>
   );
 }
 
-function BisectLog({ state, tau }: { state: BisectState; tau: number }) {
+function BisectLog({ state, tau, english }: { state: BisectState; tau: number; english: boolean }) {
   if (!state.log.length) return null;
   return (
     <div
@@ -462,7 +475,7 @@ function BisectLog({ state, tau }: { state: BisectState; tau: number }) {
         color: 'var(--ink-2)',
         overflowX: 'auto',
       }}
-      aria-label="Registro de git bisect"
+      aria-label={english ? 'git bisect log' : 'Registro de git bisect'}
     >
       {state.log.map((s, k) => {
         const cmd = s.verdict === 'skip' ? 'skip' : s.verdict;

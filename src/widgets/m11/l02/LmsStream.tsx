@@ -79,7 +79,8 @@ function Recent({ xs, ys, upto, keep }: { xs: number[]; ys: number[]; upto: numb
   return <g>{out}</g>;
 }
 
-export default function LmsStream() {
+export default function LmsStream({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const data = useMemo(() => lmsStream(T), []);
   const [logEta, setLogEta] = useState(LOGETA_INIT);
@@ -140,23 +141,23 @@ export default function LmsStream() {
         tone: 'warn' as const,
         text:
           eta < 2
-            ? `En el paso ${run.diverged} los coeficientes superan $10^6$, aunque $\\eta\\,\\lambda_{\\max}(\\mat{R}) = ${num(eta, 2)} < 2$: la cota $2/\\lambda_{\\max}$ es la de la iteración media, no la de una trayectoria.`
-            : `En el paso ${run.diverged} los coeficientes superan $10^6$: con $\\eta\\,\\lambda_{\\max}(\\mat{R}) = ${num(eta, 2)} > 2$ ni siquiera la iteración media converge.`,
+            ? (en ? `At step ${run.diverged} coefficients exceed $10^6$, although $\\eta\\,\\lambda_{\\max}(\\mat{R}) = ${num(eta, 2)} < 2$: the bound $2/\\lambda_{\\max}$ applies to the mean iteration, not an individual trajectory.` : `En el paso ${run.diverged} los coeficientes superan $10^6$, aunque $\\eta\\,\\lambda_{\\max}(\\mat{R}) = ${num(eta, 2)} < 2$: la cota $2/\\lambda_{\\max}$ es la de la iteración media, no la de una trayectoria.`)
+            : (en ? `At step ${run.diverged} coefficients exceed $10^6$: with $\\eta\\,\\lambda_{\\max}(\\mat{R}) = ${num(eta, 2)} > 2$ even the mean iteration does not converge.` : `En el paso ${run.diverged} los coeficientes superan $10^6$: con $\\eta\\,\\lambda_{\\max}(\\mat{R}) = ${num(eta, 2)} > 2$ ni siquiera la iteración media converge.`),
       }
     : change && t > CHANGE + 40 && sched === 'decay'
-      ? { tone: 'warn' as const, text: 'Tras el cambio, la tasa decreciente ya es tan pequeña que la recta apenas se mueve: se queda anclada cerca de la de mínimos cuadrados de toda la historia.' }
+      ? { tone: 'warn' as const, text: en ? 'After the change, the decreasing rate is so small that the line barely moves: it stays anchored near least squares on the entire history.' : 'Tras el cambio, la tasa decreciente ya es tan pequeña que la recta apenas se mueve: se queda anclada cerca de la de mínimos cuadrados de toda la historia.' }
       : change && t > CHANGE + 40
-        ? { tone: 'good' as const, text: 'Con tasa constante el pasado se olvida a ritmo geométrico y la recta sigue a la relación nueva, al precio de no dejar de oscilar.' }
-        : { tone: 'info' as const, text: `Paso ${t} de ${T}.` };
+        ? { tone: 'good' as const, text: en ? 'With a constant rate the past is forgotten geometrically and the line tracks the new relationship, at the cost of continued oscillation.' : 'Con tasa constante el pasado se olvida a ritmo geométrico y la recta sigue a la relación nueva, al precio de no dejar de oscilar.' }
+        : { tone: 'info' as const, text: en ? `Step ${t} of ${T}.` : `Paso ${t} de ${T}.` };
 
   return (
     <Widget
       onReset={reset}
-      hint="Ajusta la tasa y su calendario; cada cambio repite el flujo desde el principio con los mismos datos."
+      hint={en ? 'Adjust the rate and schedule; each change replays the stream from the beginning with the same data.' : 'Ajusta la tasa y su calendario; cada cambio repite el flujo desde el principio con los mismos datos.'}
       controls={
         <>
           <Slider
-            label="Tasa $\eta$"
+            label={en ? 'Rate $\\eta$' : 'Tasa $\\eta$'}
             value={logEta}
             min={-2.5}
             max={0.35}
@@ -169,19 +170,19 @@ export default function LmsStream() {
             }}
           />
           <Segmented
-            label="Calendario"
+            label={en ? 'Schedule' : 'Calendario'}
             value={sched}
             onChange={(v) => {
               setSched(v);
               restart();
             }}
             options={[
-              { value: 'const', label: 'constante' },
+              { value: 'const', label: en ? 'constant' : 'constante' },
               { value: 'decay', label: '$\\eta/(1 + \\eta t)$' },
             ]}
           />
           <Toggle
-            label="Cambio en $t = 300$"
+            label={en ? 'Change at $t = 300$' : 'Cambio en $t = 300$'}
             checked={change}
             onChange={(v) => {
               setChange(v);
@@ -190,24 +191,24 @@ export default function LmsStream() {
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => (t >= T ? restart() : setPlaying(!playing))}>
-              {playing ? 'Pausa' : t >= T ? 'Repetir' : 'Seguir'}
+              {playing ? (en ? 'Pause' : 'Pausa') : t >= T ? (en ? 'Replay' : 'Repetir') : (en ? 'Continue' : 'Seguir')}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$\eta_t$ y $\eta_t\,\lambda_{\max}(\hat{\mat{R}})$" value={`${num(etaT, 4)} y ${num(etaT * lmaxHat, 3)}`} />
-          <Readout label="LMS $(b, a)$" value={diverged ? 'más de 10⁶' :`(${num(bw, 2)}, ${num(aw, 2)})`} color={ROLE.model} emphasis />
-          <Readout label="verdad vigente" value={`(${num(tr.b, 2)}, ${num(tr.a, 2)})`} />
-          <Readout label="MC de lo visto" value={ls ? `(${num(ls.b, 2)}, ${num(ls.a, 2)})` : '·'} color={ROLE.w} />
+          <Readout label={en ? '$\\eta_t$ and $\\eta_t\\,\\lambda_{\\max}(\\hat{\\mat{R}})$' : '$\\eta_t$ y $\\eta_t\\,\\lambda_{\\max}(\\hat{\\mat{R}})$'} value={`${num(etaT, 4)} ${en ? 'and' : 'y'} ${num(etaT * lmaxHat, 3)}`} />
+          <Readout label="LMS $(b, a)$" value={diverged ? (en ? 'over 10⁶' : 'más de 10⁶') :`(${num(bw, 2)}, ${num(aw, 2)})`} color={ROLE.model} emphasis />
+          <Readout label={en ? 'current truth' : 'verdad vigente'} value={`(${num(tr.b, 2)}, ${num(tr.a, 2)})`} />
+          <Readout label={en ? 'least squares on observed data' : 'MC de lo visto'} value={ls ? `(${num(ls.b, 2)}, ${num(ls.a, 2)})` : '·'} color={ROLE.w} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-3, 3]} y={[-3.5, 4]} equal={false} height={narrow ? 260 : 300} grid="major" xStep={1} yStep={1} ariaLabel="Puntos del flujo, recta LMS, recta verdadera y recta de mínimos cuadrados">
+      <Plot x={[-3, 3]} y={[-3.5, 4]} equal={false} height={narrow ? 260 : 300} grid="major" xStep={1} yStep={1} ariaLabel={en ? 'Stream points, LMS line, true line, and least-squares line' : 'Puntos del flujo, recta LMS, recta verdadera y recta de mínimos cuadrados'}>
         <Recent xs={data.xs} ys={ys} upto={t} keep={40} />
         <FunctionGraph f={(x) => tr.b + tr.a * x} color="var(--ink-2)" width={1.5} dashed />
         {ls && <FunctionGraph f={(x) => ls.b + ls.a * x} color={ROLE.w} width={1.75} dashed />}
@@ -217,24 +218,24 @@ export default function LmsStream() {
         <Legend
           items={[
             { label: 'LMS', color: ROLE.model, kind: 'line' },
-            { label: 'relación verdadera vigente', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'mínimos cuadrados de todo lo visto', color: ROLE.w, kind: 'dash' },
-            { label: 'últimos 40 puntos', color: ROLE.u, kind: 'dot' },
+            { label: en ? 'current true relationship' : 'relación verdadera vigente', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'least squares on all observed data' : 'mínimos cuadrados de todo lo visto', color: ROLE.w, kind: 'dash' },
+            { label: en ? 'last 40 points' : 'últimos 40 puntos', color: ROLE.u, kind: 'dot' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0 0.25rem' }}>
-        <RichText text="Error $\norm{\vb{w}_t - \vb{w}_{\text{verdad}}}$ con los dos calendarios (mismos datos)" />
+        <RichText text={en ? 'Error $\\norm{\\vb{w}_t - \\vb{w}_{\\text{verdad}}}$ for both schedules (same data)' : 'Error $\\norm{\\vb{w}_t - \\vb{w}_{\\text{verdad}}}$ con los dos calendarios (mismos datos)'} />
       </div>
       <LineChart
         series={[
-          { name: 'tasa constante', color: ROLE.model, points: toSeries(runC) },
-          { name: 'tasa decreciente', color: ROLE.e3, points: toSeries(runD) },
+          { name: en ? 'constant rate' : 'tasa constante', color: ROLE.model, points: toSeries(runC) },
+          { name: en ? 'decreasing rate' : 'tasa decreciente', color: ROLE.e3, points: toSeries(runD) },
         ]}
         height={narrow ? 160 : 180}
         endDots={false}
         marker={change ? CHANGE : undefined}
-        x={{ label: 'ejemplos vistos t', domain: [0, T] }}
+        x={{ label: en ? 'examples seen t' : 'ejemplos vistos t', domain: [0, T] }}
         y={{ log: true, domain: [1e-3, 1e3] }}
       />
     </Widget>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo } from 'react';
 import { Widget, Player, useStepper, Readout, Callout, RichText, useWidth, useNarrow, r2, VIZ, fmtCount } from '@/widgets/kit';
 import { buildLogistic, occurrences, type ExprGraph } from './lib';
@@ -19,7 +20,8 @@ const START_STEP = 3;
 const OPSYM: Record<string, string> = { add: '+', sub: '−', mul: '×', neg: '−', x: 'x' };
 const levelColor = (k: number) => VIZ(((k - 1) % 8) + 1);
 
-export default function ExpressionSwell() {
+export default function ExpressionSwell({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const st = useStepper(NMAX_DRAW, { interval: 1300 });
   // estado inicial instructivo: n = 4, donde el árbol ya repite bloques y el grafo no
@@ -41,25 +43,25 @@ export default function ExpressionSwell() {
   const xCopies = occurrences(g, g.D[n - 1]).get(g.L[0]) ?? 0;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         st.reset();
         st.setStep(START_STEP);
       }}
-      hint="Pulsa reproducir o avanza paso a paso. El color de cada trozo indica en qué iteración nace esa subexpresión: en el árbol se repite, en el grafo aparece una sola vez."
+      hint={tr("Pulsa reproducir o avanza paso a paso. El color de cada trozo indica en qué iteración nace esa subexpresión: en el árbol se repite, en el grafo aparece una sola vez.", "Press play or advance step by step. The color of each piece shows when that subexpression was created: the tree repeats it, while the graph contains it once.")}
       controls={<Player stepper={st} label={(s) => `n = ${s + 1}`} />}
       readouts={
         <>
-          <Readout label="Iteración $n$" value={String(n)} />
-          <Readout label="Nodos del árbol de $l_n$" value={fmtCount(c.treeL)} />
-          <Readout label="Nodos del árbol de $l_n'$" value={fmtCount(c.treeD)} emphasis />
-          <Readout label="Nodos distintos de $l_n$ y $l_n'$ juntos (grafo)" value={String(c.dag)} emphasis />
-          <Readout label="Apariciones de $x$ en el árbol de $l_n'$" value={fmtCount(xCopies)} />
+          <Readout label={tr("Iteración $n$", "Iteration $n$")} value={String(n)} />
+          <Readout label={tr("Nodos del árbol de $l_n$", "Nodes in the $l_n$ tree")} value={fmtCount(c.treeL)} />
+          <Readout label={tr("Nodos del árbol de $l_n'$", "Nodes in the $l_n'$ tree")} value={fmtCount(c.treeD)} emphasis />
+          <Readout label={tr("Nodos distintos de $l_n$ y $l_n'$ juntos (grafo)", "Distinct nodes of $l_n$ and $l_n'$ together (graph)")} value={String(c.dag)} emphasis />
+          <Readout label={tr("Apariciones de $x$ en el árbol de $l_n'$", "Occurrences of $x$ in the $l_n'$ tree")} value={fmtCount(xCopies)} />
           <Callout tone={n >= 4 ? 'warn' : 'info'}>
             <RichText
               text={
-                n === 1
+                locale === 'en' ? (n === 1 ? "$l_1 = x$ and $l_1' = 1$. Advance: each iteration uses $l_k$ twice." : `The $l_${n}'$ tree has ${fmtCount(c.treeD)} nodes; the graph has ${c.dag}. This iteration multiplied the tree by ${(c.treeD / counts[n - 2].treeD).toFixed(2)} and added ${c.dag - counts[n - 2].dag} graph nodes.`) : n === 1
                   ? '$l_1 = x$ y $l_1\' = 1$. Avanza: cada iteración usa $l_k$ dos veces.'
                   : `El árbol de $l_${n}'$ tiene ${fmtCount(c.treeD)} nodos; el grafo, ${c.dag}. Esta iteración ha multiplicado el árbol por ${(c.treeD / counts[n - 2].treeD).toFixed(2)} y ha sumado ${c.dag - counts[n - 2].dag} nodos al grafo.`
               }
@@ -70,18 +72,18 @@ export default function ExpressionSwell() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.6fr) minmax(0, 1fr)', gap: '0.75rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-          <Caption text={`Árbol desplegado de $l_${n}'$: cada aparición es un rectángulo`} />
-          <Icicle g={g} root={g.D[n - 1]} height={narrow ? 150 : 180} />
-          <Caption text={`Grafo con subexpresiones compartidas de $l_${n}$ y $l_${n}'$ (columnas: iteración $k$)`} />
-          <Dag g={g} n={n} height={narrow ? 180 : 200} />
+          <Caption text={`${tr('Árbol desplegado de', 'Expanded tree of')} $l_${n}'$: ${tr('cada aparición es un rectángulo', 'each occurrence is a rectangle')}`} />
+          <Icicle locale={locale} g={g} root={g.D[n - 1]} height={narrow ? 150 : 180} />
+          <Caption text={`${tr('Grafo con subexpresiones compartidas de', 'Graph with shared subexpressions of')} $l_${n}$ ${tr('y', 'and')} $l_${n}'$ (${tr('columnas: iteración', 'columns: iteration')} $k$)`} />
+          <Dag locale={locale} g={g} n={n} height={narrow ? 180 : 200} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <Caption text="Tamaño frente a $n$ (escala logarítmica)" />
-          <CountChart counts={counts} n={n} height={narrow ? 200 : 380} />
+          <Caption text={tr("Tamaño frente a $n$ (escala logarítmica)", "Size versus $n$ (log scale)")} />
+          <CountChart locale={locale} counts={counts} n={n} height={narrow ? 200 : 380} />
         </div>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.2rem 0.7rem', font: '0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.3rem' }}>
-        <span>Color de la iteración en que nace la subexpresión:</span>
+        <span>{tr("Color de la iteración en que nace la subexpresión:", "Color of the iteration when the subexpression is created:")}</span>
         {Array.from({ length: n }, (_, i) => (
           <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
             <span style={{ width: 10, height: 10, background: levelColor(i + 1), borderRadius: 2 }} />k = {i + 1}
@@ -101,7 +103,8 @@ function Caption({ text }: { text: string }) {
 }
 
 /** diagrama de témpanos del árbol desplegado: ancho proporcional al número de hojas */
-function Icicle({ g, root, height }: { g: ExprGraph; root: number; height: number }) {
+function Icicle({ g, root, height, locale }: { g: ExprGraph; root: number; height: number; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(520, 240);
   const rects = useMemo(() => {
     const leaves = new Map<number, number>();
@@ -143,7 +146,7 @@ function Icicle({ g, root, height }: { g: ExprGraph; root: number; height: numbe
   }, [g, root, width, height]);
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={width} height={height} role="img" aria-label="Árbol desplegado de la derivada como diagrama de témpanos" style={{ display: 'block' }}>
+      <svg width={width} height={height} role="img" aria-label={tr("Árbol desplegado de la derivada como diagrama de témpanos", "Expanded derivative tree as an icicle diagram")} style={{ display: 'block' }}>
         {rects.out.map((r, i) => (
           <rect
             key={i}
@@ -163,7 +166,8 @@ function Icicle({ g, root, height }: { g: ExprGraph; root: number; height: numbe
 }
 
 /** grafo con subexpresiones compartidas: una columna por iteración */
-function Dag({ g, n, height }: { g: ExprGraph; n: number; height: number }) {
+function Dag({ g, n, height, locale }: { g: ExprGraph; n: number; height: number; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(520, 240);
   const ids = g.reachable([g.L[n - 1], g.D[n - 1]]);
   const byLevel = new Map<number, number[]>();
@@ -181,7 +185,7 @@ function Dag({ g, n, height }: { g: ExprGraph; n: number; height: number }) {
   const roots = new Set([...g.L.slice(0, n), ...g.D.slice(0, n)]);
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={width} height={height} role="img" aria-label="Grafo de cómputo con subexpresiones compartidas" style={{ display: 'block' }}>
+      <svg width={width} height={height} role="img" aria-label={tr("Grafo de cómputo con subexpresiones compartidas", "Computation graph with shared subexpressions")} style={{ display: 'block' }}>
         {ids.flatMap((id) =>
           g.nodes[id].kids.map((c, j) => {
             const a = pos.get(id)!;
@@ -209,7 +213,8 @@ function Dag({ g, n, height }: { g: ExprGraph; n: number; height: number }) {
   );
 }
 
-function CountChart({ counts, n, height }: { counts: { n: number; treeL: number; treeD: number; dag: number }[]; n: number; height: number }) {
+function CountChart({ counts, n, height, locale }: { counts: { n: number; treeL: number; treeD: number; dag: number }[]; n: number; height: number; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(320, 220);
   const m = { top: 8, right: 10, bottom: 30, left: 40 };
   const iw = width - m.left - m.right;
@@ -218,9 +223,9 @@ function CountChart({ counts, n, height }: { counts: { n: number; treeL: number;
   const px = (v: number) => r2(m.left + ((v - 1) / (N - 1)) * iw);
   const py = (v: number) => r2(m.top + (1 - Math.log10(v) / 6) * ih);
   const series = [
-    { key: 'treeD' as const, color: 'var(--viz-2)', label: "árbol de l′ₙ" },
-    { key: 'treeL' as const, color: 'var(--viz-1)', label: 'árbol de lₙ' },
-    { key: 'dag' as const, color: 'var(--viz-3)', label: 'grafo de lₙ y l′ₙ' },
+    { key: 'treeD' as const, color: 'var(--viz-2)', label: tr("árbol de l′ₙ", "tree of l′ₙ") },
+    { key: 'treeL' as const, color: 'var(--viz-1)', label: tr("árbol de lₙ", "tree of lₙ") },
+    { key: 'dag' as const, color: 'var(--viz-3)', label: tr("grafo de lₙ y l′ₙ", "graph of lₙ and l′ₙ") },
   ];
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
@@ -232,7 +237,7 @@ function CountChart({ counts, n, height }: { counts: { n: number; treeL: number;
           </span>
         ))}
       </div>
-      <svg width={width} height={height} role="img" aria-label="Número de nodos frente a la iteración n" style={{ display: 'block' }}>
+      <svg width={width} height={height} role="img" aria-label={tr("Número de nodos frente a la iteración n", "Number of nodes versus iteration n")} style={{ display: 'block' }}>
         {[0, 1, 2, 3, 4, 5, 6].map((k) => (
           <g key={k}>
             <line x1={m.left} x2={m.left + iw} y1={py(10 ** k)} y2={py(10 ** k)} stroke="var(--viz-grid)" />
@@ -247,7 +252,7 @@ function CountChart({ counts, n, height }: { counts: { n: number; treeL: number;
           </text>
         ))}
         <text x={m.left + iw / 2} y={height - 3} textAnchor="middle" style={{ font: '11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-          iteración n
+          {tr("iteración n", "iteration n")}
         </text>
         <line x1={px(n)} x2={px(n)} y1={m.top} y2={m.top + ih} stroke="var(--ink-2)" strokeWidth={1} />
         {series.map((s) => (

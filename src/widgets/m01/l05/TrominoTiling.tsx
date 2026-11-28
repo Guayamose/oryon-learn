@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Player, Legend, Callout, RichText, ControlGroup, useStepper, useWidth, r2 } from '@/widgets/kit';
 import { tileTrominoes, pieceCells, L_OUTLINE, QUAD_NAME, type Cell, type Piece } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 2 de m01-l05: teselado con triominós, la demostración que es un algoritmo.
@@ -17,7 +18,8 @@ const ORIENT_COLORS = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--vi
 const DEPTH_COLORS = ['var(--viz-5)', 'var(--viz-1)', 'var(--viz-3)', 'var(--viz-2)', 'var(--viz-7)'];
 const K_OPTIONS = ['1', '2', '3', '4', '5'] as const;
 
-export default function TrominoTiling() {
+export default function TrominoTiling({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [k, setK] = useState(3);
   const [hole, setHole] = useState<Cell>([1, 5]);
   const [colorBy, setColorBy] = useState<ColorBy>('orient');
@@ -56,8 +58,8 @@ export default function TrominoTiling() {
   const colorOf = (p: Piece) => (colorBy === 'orient' ? ORIENT_COLORS[p.missing] : DEPTH_COLORS[Math.min(p.depth, DEPTH_COLORS.length - 1)]);
 
   const stack = current
-    ? current.path.map((f, i) => (i === 0 ? `${f.size}×${f.size}` : `${QUAD_NAME[f.q]} ${f.size}×${f.size}`)).join('  →  ')
-    : 'ninguna (tablero vacío)';
+    ? current.path.map((f, i) => (i === 0 ? `${f.size}×${f.size}` : `${en ? ({ NO: 'NW', NE: 'NE', SO: 'SW', SE: 'SE' } as Record<string, string>)[QUAD_NAME[f.q]] ?? QUAD_NAME[f.q] : QUAD_NAME[f.q]} ${f.size}×${f.size}`)).join('  →  ')
+    : en ? 'none (empty board)' : 'ninguna (tablero vacío)';
 
   const covered = 3 * step;
   const holeIsFake = current?.fake ?? false;
@@ -65,6 +67,7 @@ export default function TrominoTiling() {
 
   return (
     <Widget
+      locale={locale}
       layout="side"
       onReset={() => {
         setK(3);
@@ -73,11 +76,11 @@ export default function TrominoTiling() {
         stepper.setPlaying(false);
         stepper.setStep(21);
       }}
-      hint="Pulsa una casilla para quitarla y reproduce la construcción: cada paso es una llamada recursiva."
+      hint={en ? 'Select a cell to remove it and play the construction: each step is a recursive call.' : 'Pulsa una casilla para quitarla y reproduce la construcción: cada paso es una llamada recursiva.'}
       controls={
         <>
           <Segmented
-            label="Tamaño del tablero $2^n \times 2^n$"
+            label={en ? 'Board size $2^n \\times 2^n$' : 'Tamaño del tablero $2^n \\times 2^n$'}
             options={K_OPTIONS.map((v) => ({ value: v, label: `$n = ${v}$` }))}
             value={String(k) as (typeof K_OPTIONS)[number]}
             onChange={(v) => {
@@ -89,13 +92,13 @@ export default function TrominoTiling() {
               stepper.setStep((4 ** kk - 1) / 3);
             }}
           />
-          <Player stepper={stepper} label={(s) => `pieza ${Math.min(s, total)} de ${total}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => en ? `piece ${Math.min(s, total)} of ${total}` : `pieza ${Math.min(s, total)} de ${total}`} />
           <ControlGroup>
             <Segmented
-              label="Color de las piezas"
+              label={en ? 'Piece colors' : 'Color de las piezas'}
               options={[
-                { value: 'orient', label: 'Orientación' },
-                { value: 'depth', label: 'Profundidad' },
+                { value: 'orient', label: en ? 'Orientation' : 'Orientación' },
+                { value: 'depth', label: en ? 'Depth' : 'Profundidad' },
               ]}
               value={colorBy}
               onChange={(v) => setColorBy(v as ColorBy)}
@@ -105,21 +108,21 @@ export default function TrominoTiling() {
       }
       readouts={
         <>
-          <Readout label="Triominós colocados" value={String.raw`${step} \text{ de } ${total} = \tfrac{4^{${k}} - 1}{3}`} tex emphasis />
-          <Readout label="Casillas cubiertas" value={`${covered} de ${n * n - 1}`} />
-          <Readout label="Llamada en curso" value={frame ? `${frame.size}×${frame.size}, profundidad ${current!.depth}` : 'ninguna todavía'} />
-          <Readout label="Hueco de esa llamada" value={current ? (holeIsFake ? 'ficticio (del padre)' : 'el original') : 'sin llamada'} />
+          <Readout label={en ? 'Trominoes placed' : 'Triominós colocados'} value={String.raw`${step} \text{ ${en ? 'of' : 'de'} } ${total} = \tfrac{4^{${k}} - 1}{3}`} tex emphasis />
+          <Readout label={en ? 'Covered cells' : 'Casillas cubiertas'} value={`${covered} ${en ? 'of' : 'de'} ${n * n - 1}`} />
+          <Readout label={en ? 'Current call' : 'Llamada en curso'} value={frame ? `${frame.size}×${frame.size}, ${en ? 'depth' : 'profundidad'} ${current!.depth}` : en ? 'none yet' : 'ninguna todavía'} />
+          <Readout label={en ? 'Hole for this call' : 'Hueco de esa llamada'} value={current ? (holeIsFake ? (en ? 'artificial (from parent)' : 'ficticio (del padre)') : en ? 'original' : 'el original') : en ? 'no call' : 'sin llamada'} />
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
-            <strong style={{ color: 'var(--ink)' }}>Pila de llamadas:</strong> {stack}
+            <strong style={{ color: 'var(--ink)' }}>{en ? 'Call stack:' : 'Pila de llamadas:'}</strong> {stack}
           </div>
           {step === total && total > 0 && (
             <Callout tone="good">
-              <RichText text={`Tablero completo: ${total} triominós cubren las ${n * n - 1} casillas, cada una exactamente una vez.`} />
+              <RichText text={en ? `Board complete: ${total} trominoes cover the ${n * n - 1} cells, each exactly once.` : `Tablero completo: ${total} triominós cubren las ${n * n - 1} casillas, cada una exactamente una vez.`} />
             </Callout>
           )}
           {current && holeIsFake && step < total && (
             <Callout tone="info">
-              <RichText text="Este subtablero no contenía el hueco original: su «hueco» es la casilla que ya cubrió el triominó central de la llamada padre. Así el subproblema tiene la misma forma que el original." />
+              <RichText text={en ? 'This sub-board did not contain the original hole: its “hole” is the cell already covered by the parent call’s central tromino. Thus the subproblem has the same shape as the original.' : 'Este subtablero no contenía el hueco original: su «hueco» es la casilla que ya cubrió el triominó central de la llamada padre. Así el subproblema tiene la misma forma que el original.'} />
             </Callout>
           )}
         </>
@@ -131,7 +134,7 @@ export default function TrominoTiling() {
           height={boardPx}
           viewBox={`0 0 ${boardPx} ${boardPx}`}
           role="img"
-          aria-label={`Tablero de ${n} por ${n} con la casilla de la fila ${hole[0] + 1} y columna ${hole[1] + 1} eliminada`}
+          aria-label={en ? `${n} by ${n} board with the cell at row ${hole[0] + 1} and column ${hole[1] + 1} removed` : `Tablero de ${n} por ${n} con la casilla de la fila ${hole[0] + 1} y columna ${hole[1] + 1} eliminada`}
           onClick={onBoardClick}
           style={{ cursor: 'pointer', maxWidth: '100%', height: 'auto', touchAction: 'manipulation' }}
         >
@@ -200,13 +203,13 @@ export default function TrominoTiling() {
           items={
             colorBy === 'orient'
               ? [
-                  { label: 'falta NO', color: ORIENT_COLORS[0], kind: 'area' },
-                  { label: 'falta NE', color: ORIENT_COLORS[1], kind: 'area' },
-                  { label: 'falta SO', color: ORIENT_COLORS[2], kind: 'area' },
-                  { label: 'falta SE', color: ORIENT_COLORS[3], kind: 'area' },
+                  { label: en ? 'NW missing' : 'falta NO', color: ORIENT_COLORS[0], kind: 'area' },
+                  { label: en ? 'NE missing' : 'falta NE', color: ORIENT_COLORS[1], kind: 'area' },
+                  { label: en ? 'SW missing' : 'falta SO', color: ORIENT_COLORS[2], kind: 'area' },
+                  { label: en ? 'SE missing' : 'falta SE', color: ORIENT_COLORS[3], kind: 'area' },
                 ]
               : Array.from({ length: Math.min(k, DEPTH_COLORS.length) }, (_, d) => ({
-                  label: `profundidad ${d} (${2 ** (k - d)}×${2 ** (k - d)})`,
+                  label: `${en ? 'depth' : 'profundidad'} ${d} (${2 ** (k - d)}×${2 ** (k - d)})`,
                   color: DEPTH_COLORS[d],
                   kind: 'area' as const,
                 }))

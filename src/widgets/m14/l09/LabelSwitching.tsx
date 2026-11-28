@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, usePlot, Segmented, Slider, Toggle, Button, Readout, Callout, Legend, RichText, r2, num, VIZ, ROLE } from '@/widgets/kit';
 import { gmmData, gmmFit, alignRuns, bestAssignment, errorToTruth, TRUE_MEANS, type Align, type P2 } from './lib';
@@ -42,7 +44,8 @@ function Layer({ X, runs, avg, sep }: { X: P2[]; runs: P2[][]; avg: P2[]; sep: n
   );
 }
 
-export default function LabelSwitching() {
+export default function LabelSwitching({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [R, setR] = useState(8);
   const [sep, setSep] = useState(1);
   const [dseed, setDseed] = useState(3);
@@ -71,7 +74,7 @@ export default function LabelSwitching() {
   const nPerm = new Set(perms.map((p) => p.join(''))).size;
 
   return (
-    <Widget layout="bottom"
+    <Widget locale={localeOverride} layout="bottom"
       onReset={() => {
         setR(8);
         setSep(1);
@@ -79,51 +82,51 @@ export default function LabelSwitching() {
         setMode('none');
         setOnlyBest(false);
       }}
-      hint="Cada punto de color es la media de una componente en una ejecución; su color es su índice $k$. Sin alinear, un cúmulo puede recibir varios colores y el promedio (rombos) puede caer entre cúmulos. Cambia a «Húngaro»."
+      hint={en ? "Each colored point is a component mean in one run; its color is index $k$. Without alignment, a cluster may receive several colors and the average (diamonds) may fall between clusters. Switch to “Hungarian”." : "Cada punto de color es la media de una componente en una ejecución; su color es su índice $k$. Sin alinear, un cúmulo puede recibir varios colores y el promedio (rombos) puede caer entre cúmulos. Cambia a «Húngaro»."}
       controls={
         <>
-          <Segmented label="Cómo se alinean las etiquetas antes de promediar" value={mode} onChange={setMode} options={[{ value: 'none', label: 'Sin alinear' }, { value: 'sort', label: 'Ordenar por $x$' }, { value: 'hungarian', label: 'Húngaro' }]} />
-          <Slider label="Ejecuciones de EM" value={R} min={2} max={MAXR} step={1} onChange={setR} />
-          <Slider label="Separación de los cúmulos" value={sep} min={0.5} max={2} step={0.05} onChange={setSep} color={ROLE.u} />
-          <Toggle label="Solo las ejecuciones de mejor log-verosimilitud" checked={onlyBest} onChange={setOnlyBest} />
-          <Button onClick={() => setDseed(dseed + 1)}>Nueva muestra</Button>
+          <Segmented label={en ? "How labels are aligned before averaging" : "Cómo se alinean las etiquetas antes de promediar"} value={mode} onChange={setMode} options={[{ value: 'none', label: (en ? "Unaligned" : "Sin alinear") }, { value: 'sort', label: (en ? "Sort by $x$" : "Ordenar por $x$") }, { value: 'hungarian', label: (en ? "Hungarian" : "Húngaro") }]} />
+          <Slider label={en ? "EM runs" : "Ejecuciones de EM"} value={R} min={2} max={MAXR} step={1} onChange={setR} />
+          <Slider label={en ? "Cluster separation" : "Separación de los cúmulos"} value={sep} min={0.5} max={2} step={0.05} onChange={setSep} color={ROLE.u} />
+          <Toggle label={en ? "Only the runs with the best log likelihood" : "Solo las ejecuciones de mejor log-verosimilitud"} checked={onlyBest} onChange={setOnlyBest} />
+          <Button onClick={() => setDseed(dseed + 1)}>{en?'New sample':'Nueva muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error medio de las 3 medias promediadas (modo actual)" value={num(errNow, 3)} emphasis color={ROLE.w} />
-          <Readout label="Error si se promedia sin alinear" value={num(errNaive, 3)} />
-          <Readout label="Etiquetados distintos entre las ejecuciones" value={`${nPerm} de ${perms.length}`} />
-          <Readout label="Ejecuciones cercanas a la mejor observada" value={`${nGood} de ${Math.min(R, MAXR)}`} />
-          <Readout label="Rango de log-verosimilitud media" value={`${num(Math.min(...fits.map((f) => f.ll)), 3)} a ${num(best, 3)}`} />
+          <Readout label={en ? "Mean error of the 3 averaged means (current mode)" : "Error medio de las 3 medias promediadas (modo actual)"} value={num(errNow, 3)} emphasis color={ROLE.w} />
+          <Readout label={en ? "Error if averaged without alignment" : "Error si se promedia sin alinear"} value={num(errNaive, 3)} />
+          <Readout label={en ? "Distinct labelings across runs" : "Etiquetados distintos entre las ejecuciones"} value={`${nPerm} ${en?'of':'de'} ${perms.length}`} />
+          <Readout label={en ? "Runs close to the best observed" : "Ejecuciones cercanas a la mejor observada"} value={`${nGood} ${en?'of':'de'} ${Math.min(R, MAXR)}`} />
+          <Readout label={en ? "Mean log-likelihood range" : "Rango de log-verosimilitud media"} value={`${num(Math.min(...fits.map((f) => f.ll)), 3)} ${en?'to':'a'} ${num(best, 3)}`} />
           {mode === 'none' && nPerm > 1 && (
             <Callout tone="warn">
-              <RichText text="La verosimilitud no cambia al permutar etiquetas. Promediar por índice puede mezclar cúmulos distintos, aunque algunas ejecuciones también difieran por óptimos locales." />
+              <RichText text={en ? "Likelihood does not change when labels are permuted. Averaging by index can mix different clusters, although some runs also differ by local optima." : "La verosimilitud no cambia al permutar etiquetas. Promediar por índice puede mezclar cúmulos distintos, aunque algunas ejecuciones también difieran por óptimos locales."} />
             </Callout>
           )}
           {mode === 'hungarian' && nGood < Math.min(R, MAXR) && !onlyBest && (
             <Callout tone="warn">
-              <RichText text="Alinear arregla las permutaciones, no los óptimos locales: las ejecuciones peores siguen contaminando el promedio." />
+              <RichText text={en ? "Alignment fixes permutations, not local optima: worse runs still contaminate the average." : "Alinear arregla las permutaciones, no los óptimos locales: las ejecuciones peores siguen contaminando el promedio."} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-3.4, 3.4]} y={[-2.6, 3.1]} height={330} grid="major" margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ticks={false} ariaLabel="Medias de cada ejecución de EM">
+      <Plot x={[-3.4, 3.4]} y={[-2.6, 3.1]} height={330} grid="major" margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ticks={false} ariaLabel={en ? "Means of each EM run" : "Medias de cada ejecución de EM"}>
         <Layer X={X} runs={aligned} avg={avg} sep={sep} />
       </Plot>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }} aria-label="Etiquetado de cada ejecución respecto a la mejor">
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }} aria-label={en ? "Labeling of each run relative to the best" : "Etiquetado de cada ejecución respecto a la mejor"}>
         {fits.map((f, r) => (
-          <span key={r} style={{ fontSize: 11, padding: '1px 6px', borderRadius: 4, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }} title="permutación respecto a la mejor ejecución · log-verosimilitud media">
+          <span key={r} style={{ fontSize: 11, padding: '1px 6px', borderRadius: 4, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }} title={en?'permutation relative to best run · mean log likelihood':'permutación respecto a la mejor ejecución · log-verosimilitud media'}>
             {`${r + 1}: ${perms[r].map((p) => p + 1).join('')} · ${num(f.ll, 2)}`}
           </span>
         ))}
       </div>
       <Legend
         items={[
-          { label: 'media de la componente $k$ en una ejecución', color: VIZ(1), kind: 'dot' },
-          { label: 'promedio por índice $k$', color: 'var(--ink)', kind: 'dot' },
-          { label: 'verdad', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "component $k$ mean in one run" : "media de la componente $k$ en una ejecución"), color: VIZ(1), kind: 'dot' },
+          { label: (en ? "average by index $k$" : "promedio por índice $k$"), color: 'var(--ink)', kind: 'dot' },
+          { label: (en ? "truth" : "verdad"), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

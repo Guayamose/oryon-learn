@@ -35,7 +35,18 @@ function describe(e: Removal | undefined, mode: Mode, D: number[]): string {
   return `**Revisión ${e.rev}**, arco ${cellName(e.x)} → ${cellName(e.from)}: ${sup}, así que el ${e.v} de ${cellName(e.x)} no tiene soporte y se tacha.`;
 }
 
-export default function SudokuPropagation() {
+function describeEn(e: Removal | undefined, mode: Mode, D: number[]): string {
+  if (!e) return mode === 'fc' ? 'Initial state: clues only. Advance to see each clue remove its digit from its 20 neighbors.' : 'Initial state: every empty cell has all nine candidates. Advance to see the arc queue in action.';
+  if (e.from < 0) { const u = e.unit!; const unit = u < 9 ? 'row ' + (u + 1) : u < 18 ? 'column ' + (u - 8) : 'box ' + (u - 17); return '**GAC** in ' + unit + ': if ' + cellName(e.x) + ' were ' + e.v + ', the other cells in the unit could not be assigned distinct digits (no matching). Remove ' + e.v + '.'; }
+  if (mode === 'fc') return 'Clue ' + cellName(e.from) + ' = ' + e.v + ' removes ' + e.v + ' from neighbor ' + cellName(e.x) + '.';
+  const dj = bitsOf(D[e.from]);
+  const sup = dj.length === 1 ? cellName(e.from) + ' has only ' + dj[0] + ' left' : cellName(e.from) + ' could only be ' + e.v;
+  return '**Revision ' + e.rev + '**, arc ' + cellName(e.x) + ' → ' + cellName(e.from) + ': ' + sup + ', so ' + e.v + ' in ' + cellName(e.x) + ' has no support and is removed.';
+}
+
+export default function SudokuPropagation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Fácil (el de Wikipedia)":"Easy (Wikipedia example)","AI Escargot (Inkala, 2006)":"AI Escargot (Inkala, 2006)","Inkala (2012)":"Inkala (2012)","hacia delante":"forward checking","AC-3":"AC-3","GAC":"GAC"};
   const [pk, setPk] = useState<PKey>('inkala');
   const [mode, setMode] = useState<Mode>('ac3');
   const [entries, setEntries] = useState<Record<number, number>>({});
@@ -129,7 +140,7 @@ export default function SudokuPropagation() {
       }
     }
     cells.push(
-      <g key={x} onClick={() => !isGiven && setSel(sel === x ? null : x)} style={{ cursor: isGiven ? 'default' : 'pointer' }} role={isGiven ? undefined : 'button'} aria-label={isGiven ? undefined : `celda ${cellName(x)}`}>
+      <g key={x} onClick={() => !isGiven && setSel(sel === x ? null : x)} style={{ cursor: isGiven ? 'default' : 'pointer' }} role={isGiven ? undefined : 'button'} aria-label={isGiven ? undefined : (locale === 'en' ? `cell ${cellName(x)}` : `celda ${cellName(x)}`)}>
         <rect x={x0} y={y0} width={cs} height={cs} fill={fill} stroke="var(--viz-grid)" strokeWidth={0.8} />
         {content}
       </g>,
@@ -160,26 +171,26 @@ export default function SudokuPropagation() {
 
   const fmtSearch = (k: Mode) => {
     const r = search[k];
-    if (r.status === 'unsat') return `sin solución`;
-    if (r.status === 'cap') return `límite`;
+    if (r.status === 'unsat') return tr("sin solución", "no solution");
+    if (r.status === 'cap') return tr("límite", "limit");
     return String(r.backtracks);
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setPk('inkala');
         setMode('ac3');
         setEntries({});
         setSel(null);
       }}
-      hint="Reproduce la propagación paso a paso. Pulsa una celda vacía y elige una cifra para añadirla como pista."
+      hint={tr("Reproduce la propagación paso a paso. Pulsa una celda vacía y elige una cifra para añadirla como pista.", "Play propagation step by step. Select an empty cell and choose a digit to add as a clue.")}
       controls={
         <>
           <Select
             label="Sudoku"
             value={pk}
-            options={(Object.keys(PUZZLES) as PKey[]).map((k) => ({ value: k, label: PUZZLES[k].label }))}
+            options={(Object.keys(PUZZLES) as PKey[]).map((k) => ({ value: k, label: tr(PUZZLES[k].label, globalsEn[PUZZLES[k].label] ?? PUZZLES[k].label) }))}
             onChange={(k) => {
               setPk(k);
               setEntries({});
@@ -187,25 +198,25 @@ export default function SudokuPropagation() {
             }}
           />
           <Segmented<Mode>
-            label="Propagación"
+            label={tr("Propagación", "Propagation")}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'fc', label: 'Hacia delante' },
+              { value: 'fc', label: tr("Hacia delante", "Forward checking") },
               { value: 'ac3', label: 'AC-3' },
               { value: 'gac', label: 'GAC' },
             ]}
           />
           {sel !== null && (
             <div>
-              <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>Cifra para {cellName(sel)}</div>
+              <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{tr("Cifra para ", "Digit for ")}{cellName(sel)}</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '0.3rem' }}>
                 {Array.from({ length: 9 }, (_, i) => i + 1).map((d) => (
                   <Button key={d} variant={entries[sel] === d ? 'primary' : 'default'} onClick={() => setDigit(d)}>
                     {String(d)}
                   </Button>
                 ))}
-                <Button onClick={() => setDigit(null)}>Borrar</Button>
+                <Button onClick={() => setDigit(null)}>{tr("Borrar", "Clear")}</Button>
               </div>
             </div>
           )}
@@ -213,43 +224,43 @@ export default function SudokuPropagation() {
       }
       readouts={
         <>
-          <Readout label="Candidatos en este paso" value={String(cand(D))} emphasis />
-          <Readout label="Al final: hacia delante · AC-3 · GAC" value={`${cand(props.fc.D)} · ${cand(props.ac3.D)} · ${cand(props.gac.D)}`} />
-          <Readout label="Celdas decididas" value={`${decided} de 81`} />
-          {mode !== 'fc' && <Readout label="Revisiones de arco" value={`${revNow} de ${prop.revisions}`} />}
-          <Readout label="Retrocesos con MRV y hacia delante" value={fmtSearch('fc')} />
-          <Readout label="Retrocesos con MRV y MAC" value={fmtSearch('ac3')} />
-          <Readout label="Retrocesos con MRV, MAC y GAC" value={fmtSearch('gac')} />
+          <Readout label={tr("Candidatos en este paso", "Candidates at this step")} value={String(cand(D))} emphasis />
+          <Readout label={tr("Al final: hacia delante · AC-3 · GAC", "At end: forward checking · AC-3 · GAC")} value={`${cand(props.fc.D)} · ${cand(props.ac3.D)} · ${cand(props.gac.D)}`} />
+          <Readout label={tr("Celdas decididas", "Determined cells")} value={(locale === 'en' ? `${decided} of 81` : `${decided} de 81`)} />
+          {mode !== 'fc' && <Readout label={tr("Revisiones de arco", "Arc revisions")} value={(locale === 'en' ? `${revNow} of ${prop.revisions}` : `${revNow} de ${prop.revisions}`)} />}
+          <Readout label={tr("Retrocesos con MRV y hacia delante", "Backtracks with MRV and forward checking")} value={fmtSearch('fc')} />
+          <Readout label={tr("Retrocesos con MRV y MAC", "Backtracks with MRV and MAC")} value={fmtSearch('ac3')} />
+          <Readout label={tr("Retrocesos con MRV, MAC y GAC", "Backtracks with MRV, MAC and GAC")} value={fmtSearch('gac')} />
           {wipe >= 0 ? (
             <Callout tone="warn">
-              <RichText text={`El dominio de ${cellName(wipe)} se ha quedado vacío: con estas cifras el sudoku no tiene solución, y ${MODE_LABEL[mode]} lo detecta sin buscar.`} />
+              <RichText text={(locale === 'en' ? `The domain of ${cellName(wipe)} is empty: with these digits the sudoku has no solution, and ${tr(MODE_LABEL[mode], globalsEn[MODE_LABEL[mode]] ?? MODE_LABEL[mode])} detects it without search.` : `El dominio de ${cellName(wipe)} se ha quedado vacío: con estas cifras el sudoku no tiene solución, y ${tr(MODE_LABEL[mode], globalsEn[MODE_LABEL[mode]] ?? MODE_LABEL[mode])} lo detecta sin buscar.`)} />
             </Callout>
           ) : (
             <Callout tone={cur ? 'info' : 'good'}>
-              <RichText text={describe(cur, mode, D)} />
+              <RichText text={locale === 'en' ? describeEn(cur, mode, D) : describe(cur, mode, D)} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Sudoku con los candidatos de cada celda">
+        <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={tr("Sudoku con los candidatos de cada celda", "Sudoku with candidates for each cell")}>
           {cells}
           {boxLines}
           {arc}
           {selRect}
         </svg>
         <div style={{ width: '100%' }}>
-          <Player stepper={st} label={(k) => (k === 0 ? `inicio · ${prop.events.length} borrados` : `borrado ${k} de ${prop.events.length}`)} />
+          <Player locale={locale} stepper={st} label={(k) => (k === 0 ? (locale === 'en' ? `start · ${prop.events.length} removals` : `inicio · ${prop.events.length} borrados`) : (locale === 'en' ? `removal ${k} of ${prop.events.length}` : `borrado ${k} de ${prop.events.length}`))} />
         </div>
         <div style={{ width: '100%', marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'pista', color: 'var(--ink)', kind: 'dot' },
-              { label: 'cifra añadida por ti', color: 'var(--accent)', kind: 'dot' },
-              { label: 'decidida por la propagación', color: COL.derived, kind: 'dot' },
-              { label: narrow ? 'candidato tachado' : 'candidato que se tacha en este paso', color: COL.removed, kind: 'area' },
-              { label: mode === 'gac' ? 'celda o unidad que obliga' : 'celda que obliga (soporte perdido)', color: COL.support, kind: 'area' },
+              { label: tr("pista", "clue"), color: 'var(--ink)', kind: 'dot' },
+              { label: tr("cifra añadida por ti", "digit you added"), color: 'var(--accent)', kind: 'dot' },
+              { label: tr("decidida por la propagación", "determined by propagation"), color: COL.derived, kind: 'dot' },
+              { label: narrow ? tr("candidato tachado", "removed candidate") : tr("candidato que se tacha en este paso", "candidate removed in this step"), color: COL.removed, kind: 'area' },
+              { label: mode === 'gac' ? tr("celda o unidad que obliga", "cell or unit causing removal") : tr("celda que obliga (soporte perdido)", "cell causing removal (lost support)"), color: COL.support, kind: 'area' },
             ]}
           />
         </div>

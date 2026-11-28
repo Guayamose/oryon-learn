@@ -24,7 +24,8 @@ const DEFAULTS = { p: 0.5, lam: 0.2, strat: 'fixed' as 'fixed' | 'kelly' };
 const g = (p: number, l: number) => p * Math.log(1 + l) + (1 - p) * Math.log(1 - l);
 const kl = (p: number) => (p > 0 ? p * Math.log(2 * p) : 0) + (p < 1 ? (1 - p) * Math.log(2 * (1 - p)) : 0);
 
-export default function BettingMartingale() {
+export default function BettingMartingale({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [p, setP] = useState(DEFAULTS.p);
   const [lam, setLam] = useState(DEFAULTS.lam);
@@ -127,6 +128,11 @@ export default function BettingMartingale() {
   })();
 
   const verdict = (() => {
+    if (en) {
+      if (null0) return { tone: 'good' as const, text: `**The null is true.** ${hitsNow} of ${P} gamblers (${pctf(hitsNow / P, 1)}) have reached 20; Ville bounds that probability by 5 %, even when looking after every bet. Median wealth ($${wealthTex(median)}$) collapses, but its expectation is always 1: a few lucky paths offset those ruined.` };
+      if (strat === 'fixed' && gNow <= 0) return { tone: 'warn' as const, text: `**Poorly sized bet.** With $p = ${f2(p, 2)}$ and $\\lambda = ${f2(lam, 2)}$, growth rate is $g = ${f2(gNow, 4)} \\le 0$: wealth does not grow even when the null is false. Kelly would bet $\\lambda^* = 2p - 1 = ${f2(2 * p - 1, 2)}$.` };
+      return { tone: 'good' as const, text: `**An effect exists and the bet exploits it.** ${pctf(hitsNow / P, 0)} of gamblers have rejected. Maximum growth: $\\mathrm{KL} = ${f2(kl(p), 4)}$ per observation, about ${Math.ceil(Math.log(THR) / kl(p))} observations to multiply wealth by 20.` };
+    }
     if (null0)
       return { tone: 'good' as const, text: `**La nula es cierta.** ${hitsNow} de ${P} apostadores (${pctf(hitsNow / P, 1)}) han llegado alguna vez a 20; Ville garantiza que la probabilidad de llegar es a lo sumo del 5 %, aunque se mire tras cada apuesta. La mediana de la riqueza ($${wealthTex(median)}$) se hunde, pero su esperanza es 1 en todo momento: la apuesta es justa, y unos pocos caminos afortunados compensan a todos los que se arruinan.` };
     if (strat === 'fixed' && gNow <= 0)
@@ -144,23 +150,23 @@ export default function BettingMartingale() {
         setSeed(0);
         stepper.setStep(STEPS - 1);
       }}
-      hint="Con $p = 0.5$ cuenta cuántos apostadores tocan la línea de 20: Ville dice que como mucho un 5 %. Después sube $p$ a 0.6 y prueba apuestas pequeñas, la de Kelly y apuestas demasiado grandes."
+      hint={en ? 'With $p = 0.5$, count gamblers touching 20: Ville guarantees at most 5 %. Then raise $p$ to 0.6 and try small bets, Kelly and excessively large bets.' : 'Con $p = 0.5$ cuenta cuántos apostadores tocan la línea de 20: Ville dice que como mucho un 5 %. Después sube $p$ a 0.6 y prueba apuestas pequeñas, la de Kelly y apuestas demasiado grandes.'}
       controls={
         <>
-          <Slider label="Probabilidad real de un 1, $p$ (nula: 0.5)" value={p} min={0.3} max={0.8} step={0.01} onChange={setP} format={(v) => v.toFixed(2)} />
-          <Segmented label="Estrategia" value={strat} options={[{ value: 'fixed', label: 'fracción fija $\\lambda$' }, { value: 'kelly', label: 'Kelly adaptativo' }]} onChange={setStrat} />
-          {strat === 'fixed' && <Slider label="Fracción apostada $\lambda$ (negativa: a favor del 0)" value={lam} min={-0.9} max={0.9} step={0.01} onChange={setLam} format={(v) => f2(v, 2)} color={COL.bet} />}
+          <Slider label={en ? 'True probability of 1, $p$ (null: 0.5)' : 'Probabilidad real de un 1, $p$ (nula: 0.5)'} value={p} min={0.3} max={0.8} step={0.01} onChange={setP} format={(v) => v.toFixed(2)} />
+          <Segmented label={en ? 'Strategy' : 'Estrategia'} value={strat} options={[{ value: 'fixed', label: en ? 'fixed fraction $\\lambda$' : 'fracción fija $\\lambda$' }, { value: 'kelly', label: en ? 'adaptive Kelly' : 'Kelly adaptativo' }]} onChange={setStrat} />
+          {strat === 'fixed' && <Slider label={en ? 'Bet fraction $\\lambda$ (negative: favor 0)' : 'Fracción apostada $\\lambda$ (negativa: a favor del 0)'} value={lam} min={-0.9} max={0.9} step={0.01} onChange={setLam} format={(v) => f2(v, 2)} color={COL.bet} />}
           <Player stepper={stepper} label={() => `t = ${tNow}`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros 200 apostadores</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another 200 gamblers' : 'Otros 200 apostadores'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Riqueza del apostador resaltado en t = ${tNow}`} value={wealthTex(wNow)} tex emphasis />
-          <Readout label="Máximo que ha alcanzado" value={wealthTex(10 ** maxW)} tex />
-          <Readout label="Apostadores que han llegado a 1/α = 20" value={`${hitsNow} de ${P} (${pctf(hitsNow / P, 1)})`} emphasis={null0} />
-          <Readout label="Mediana de la riqueza de los 200" value={wealthTex(median)} tex />
-          <Readout label={strat === 'fixed' ? 'Crecimiento por apuesta $g(\\lambda)$ | máximo (Kelly)' : 'Fracción actual $\\lambda_t$ | Kelly $2p - 1$'} value={strat === 'fixed' ? `${f2(gNow, 4)} | ${f2(kl(p), 4)}` : `${f2(lamShown, 2)} | ${f2(2 * p - 1, 2)}`} />
+          <Readout label={en ? `Highlighted gambler's wealth at t = ${tNow}` : `Riqueza del apostador resaltado en t = ${tNow}`} value={wealthTex(wNow)} tex emphasis />
+          <Readout label={en ? 'Maximum reached' : 'Máximo que ha alcanzado'} value={wealthTex(10 ** maxW)} tex />
+          <Readout label={en ? 'Gamblers who reached 1/α = 20' : 'Apostadores que han llegado a 1/α = 20'} value={`${hitsNow} ${en ? 'of' : 'de'} ${P} (${pctf(hitsNow / P, 1)})`} emphasis={null0} />
+          <Readout label={en ? 'Median wealth of 200' : 'Mediana de la riqueza de los 200'} value={wealthTex(median)} tex />
+          <Readout label={en ? (strat === 'fixed' ? 'Growth per bet $g(\\lambda)$ | maximum (Kelly)' : 'Current fraction $\\lambda_t$ | Kelly $2p - 1$') : (strat === 'fixed' ? 'Crecimiento por apuesta $g(\\lambda)$ | máximo (Kelly)' : 'Fracción actual $\\lambda_t$ | Kelly $2p - 1$')} value={strat === 'fixed' ? `${f2(gNow, 4)} | ${f2(kl(p), 4)}` : `${f2(lamShown, 2)} | ${f2(2 * p - 1, 2)}`} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -170,7 +176,7 @@ export default function BettingMartingale() {
       <div style={twoCols(narrow, 1.6)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Riqueza $W_t$ de 60 apostadores (escala logarítmica)" />
+            <RichText text={en ? 'Wealth $W_t$ of 60 gamblers (log scale)' : 'Riqueza $W_t$ de 60 apostadores (escala logarítmica)'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -181,11 +187,11 @@ export default function BettingMartingale() {
               sy={syA}
               xTicks={linearTicks(0, T, narrow ? 4 : 5)}
               yTicks={yTicksA}
-              xLabel="observaciones t"
-              ariaLabel="Riqueza de los apostadores en escala logarítmica y el umbral de rechazo 1/α = 20"
+              xLabel={en ? 'observations t' : 'observaciones t'}
+              ariaLabel={en ? 'Gamblers’ wealth on a log scale and rejection threshold 1/α = 20' : 'Riqueza de los apostadores en escala logarítmica y el umbral de rechazo 1/α = 20'}
               overlay={
                 <SvgText x={mA.l + 6} y={syA(Math.log10(THR)) - 6} color={COL.bad} size={10.5}>
-                  1/α = 20: rechazo
+                  {en ? '1/α = 20: reject' : '1/α = 20: rechazo'}
                 </SvgText>
               }
             >
@@ -205,7 +211,7 @@ export default function BettingMartingale() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Crecimiento esperado por apuesta $g(\lambda)$" />
+            <RichText text={en ? 'Expected growth per bet $g(\\lambda)$' : 'Crecimiento esperado por apuesta $g(\\lambda)$'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
             <Frame
@@ -216,8 +222,8 @@ export default function BettingMartingale() {
               sy={syB}
               xTicks={linearTicks(-0.8, 0.8, 4)}
               yTicks={linearTicks(-0.15, gMax, 4)}
-              xLabel="fracción apostada λ"
-              ariaLabel="Tasa de crecimiento esperada de la riqueza en función de la fracción apostada"
+              xLabel={en ? 'bet fraction λ' : 'fracción apostada λ'}
+              ariaLabel={en ? 'Expected wealth growth rate by bet fraction' : 'Tasa de crecimiento esperada de la riqueza en función de la fracción apostada'}
             >
               <line x1={mB.l} x2={wB - mB.r} y1={syB(0)} y2={syB(0)} stroke="var(--ink-2)" strokeWidth={1} />
               <path d={gCurve} fill="none" stroke={COL.bet} strokeWidth={2.2} />
@@ -234,11 +240,11 @@ export default function BettingMartingale() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'apostador resaltado', color: COL.path, kind: 'line' },
-            { label: null0 ? 'llega a 20: falso rechazo' : 'llega a 20: rechazo correcto', color: hitColor, kind: 'line' },
-            { label: 'no ha llegado a 20', color: 'var(--ink-3)', kind: 'line' },
-            { label: '$g(\\lambda)$ con el $p$ real', color: COL.bet, kind: 'line' },
-            { label: 'apuesta de Kelly $\\lambda^* = 2p - 1$', color: COL.good, kind: 'dot' },
+            { label: en ? 'highlighted gambler' : 'apostador resaltado', color: COL.path, kind: 'line' },
+            { label: en ? (null0 ? 'reaches 20: false rejection' : 'reaches 20: correct rejection') : (null0 ? 'llega a 20: falso rechazo' : 'llega a 20: rechazo correcto'), color: hitColor, kind: 'line' },
+            { label: en ? 'has not reached 20' : 'no ha llegado a 20', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? '$g(\\lambda)$ with true $p$' : '$g(\\lambda)$ con el $p$ real', color: COL.bet, kind: 'line' },
+            { label: en ? 'Kelly bet $\\lambda^* = 2p - 1$' : 'apuesta de Kelly $\\lambda^* = 2p - 1$', color: COL.good, kind: 'dot' },
           ]}
         />
       </div>

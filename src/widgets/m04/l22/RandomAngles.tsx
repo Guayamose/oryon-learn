@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Readout, Legend, RichText } from '@/widgets/kit';
 import {
@@ -46,7 +48,8 @@ function log10N(logp: number): number {
   return N < 1e6 ? Math.log10(Math.max(1, Math.ceil(N) - 1)) : Math.log10(N);
 }
 
-export default function RandomAngles() {
+export default function RandomAngles({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [di, setDi] = useState(START);
   const [t, setT] = useState(0.1);
@@ -151,34 +154,34 @@ export default function RandomAngles() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Sube $d$ y mira cómo los ángulos se apilan en $90°$. Después mueve el umbral $t$: a la derecha, la curva cruza la recta $N = d$ y a partir de ahí caben muchos más vectores casi ortogonales que ortogonales."
+      hint={en ? "Raise $d$ and see angles cluster at $90°$. Then move threshold $t$: on the right, the curve crosses $N = d$ and beyond it many more nearly orthogonal than orthogonal vectors fit." : "Sube $d$ y mira cómo los ángulos se apilan en $90°$. Después mueve el umbral $t$: a la derecha, la curva cruza la recta $N = d$ y a partir de ahí caben muchos más vectores casi ortogonales que ortogonales."}
       controls={
         <>
-          <Slider label="Dimensión $d$" value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
-          <Slider label="Umbral $t$ para $\abs{\cos\theta}$" value={t} min={0.05} max={0.5} step={0.01} onChange={setT} format={(v) => num(v, 2)} color="var(--viz-3)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros 80 vectores</Button>
+          <Slider label={en ? "Dimension $d$" : "Dimensión $d$"} value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
+          <Slider label={en ? "Threshold $t$ for $\\abs{\\cos\\theta}$" : "Umbral $t$ para $\\abs{\\cos\\theta}$"} value={t} min={0.05} max={0.5} step={0.01} onChange={setT} format={(v) => num(v, 2)} color="var(--viz-3)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New 80 vectors" : "Otros 80 vectores"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Ángulo medio entre pares (simulado)" value={`${num(stats.meanAngle, 2)}°`} emphasis color="var(--viz-1)" />
-          <Readout label="Desviación típica de $\cos\theta$: simulada / $1/\sqrt d$" value={`${num(stats.sdCos, 4)} / ${num(1 / Math.sqrt(d), 4)}`} />
-          <Readout label="Pares con $\abs{\cos\theta} < t$: simulados / exacto" value={`${pct(stats.inside, 1)} / ${pct(pExact, 1)}`} color="var(--viz-3)" />
-          <Readout label="Vectores con $\abs{\cos} < t$ dos a dos que caben (garantizados)" value={lN < 5 ? intFmt(Math.floor(10 ** lN + 1e-9)) : fromLog10(lN)} emphasis color="var(--viz-5)" />
-          <Readout label="Frente a los $d$ ortogonales exactos" value={lN - Math.log10(d) > 0 ? `${fromLog10(lN - Math.log10(d))} veces más` : 'todavía menos que d'} />
+          <Readout label={en ? "Mean angle between pairs (simulated)" : "Ángulo medio entre pares (simulado)"} value={`${num(stats.meanAngle, 2)}°`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Standard deviation of $\\cos\\theta$: simulated / $1/\\sqrt d$" : "Desviación típica de $\\cos\\theta$: simulada / $1/\\sqrt d$"} value={`${num(stats.sdCos, 4)} / ${num(1 / Math.sqrt(d), 4)}`} />
+          <Readout label={en ? "Pairs with $\\abs{\\cos\\theta} < t$: simulated / exact" : "Pares con $\\abs{\\cos\\theta} < t$: simulados / exacto"} value={`${pct(stats.inside, 1)} / ${pct(pExact, 1)}`} color="var(--viz-3)" />
+          <Readout label={en ? "Vectors fitting with pairwise $\\abs{\\cos} < t$ (guaranteed)" : "Vectores con $\\abs{\\cos} < t$ dos a dos que caben (garantizados)"} value={lN < 5 ? intFmt(Math.floor(10 ** lN + 1e-9)) : fromLog10(lN)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Compared with $d$ exactly orthogonal vectors" : "Frente a los $d$ ortogonales exactos"} value={lN - Math.log10(d) > 0 ? `${fromLog10(lN - Math.log10(d))} ${en ? "times more" : "veces más"}` : (en ? "still fewer than d" : 'todavía menos que d')} />
         </>
       }
     >
       <div style={twoCols(narrow, 1.2)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Ángulos entre ${M} vectores al azar de $\\R^{${d}}$ (${intFmt(P)} pares)`} />
+            <RichText text={`${en ? "Angles among" : "Ángulos entre"} ${M} ${en ? "random vectors in" : "vectores al azar de"} $\\R^{${d}}$ (${intFmt(P)} ${en ? "pairs" : "pares"})`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={[0, 30, 60, 90, 120, 150, 180].map((v) => ({ v, label: `${v}°` }))} yTicks={yTicksA} xLabel="ángulo θ entre dos vectores" ariaLabel="Histograma de los ángulos entre pares de vectores aleatorios con la densidad exacta">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={[0, 30, 60, 90, 120, 150, 180].map((v) => ({ v, label: `${v}°` }))} yTicks={yTicksA} xLabel={en ? "angle θ between two vectors" : "ángulo θ entre dos vectores"} ariaLabel={en ? "Histogram of angles between random-vector pairs with exact density" : "Histograma de los ángulos entre pares de vectores aleatorios con la densidad exacta"}>
               <rect x={sxA(aLo)} y={mA.t} width={Math.max(1, sxA(aHi) - sxA(aLo))} height={hA - mA.b - mA.t} fill="var(--viz-3)" fillOpacity={0.13} />
               {bars.map((b, i) => (
                 <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} fill="var(--viz-1)" opacity={0.6} />
@@ -192,26 +195,26 @@ export default function RandomAngles() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'ángulos simulados', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'densidad exacta $\\propto \\sin^{d-2}\\theta$', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'franja $\\abs{\\cos\\theta} < t$', color: 'var(--viz-3)', kind: 'area' },
+                { label: (en ? "simulated angles" : 'ángulos simulados'), color: 'var(--viz-1)', kind: 'area' },
+                { label: (en ? "exact density $\\propto \\sin^{d-2}\\theta$" : 'densidad exacta $\\propto \\sin^{d-2}\\theta$'), color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "band $\\abs{\\cos\\theta} < t$" : 'franja $\\abs{\\cos\\theta} < t$'), color: 'var(--viz-3)', kind: 'area' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`¿Cuántos vectores con $\\abs{\\cos} < ${num(t, 2)}$ dos a dos caben en $\\R^d$?`} />
+            <RichText text={en ? `How many vectors with pairwise $\\abs{\\cos} < ${num(t, 2)}$ fit in $\\R^d$?` : `¿Cuántos vectores con $\\abs{\\cos} < ${num(t, 2)}$ dos a dos caben en $\\R^d$?`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(Math.log10(2), 4)} yTicks={yTicksB} xLabel="dimensión d (escala logarítmica)" ariaLabel="Número de vectores casi ortogonales que caben frente a la dimensión">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(Math.log10(2), 4)} yTicks={yTicksB} xLabel={en ? "dimension d (logarithmic scale)" : "dimensión d (escala logarítmica)"} ariaLabel={en ? "Number of nearly orthogonal vectors that fit versus dimension" : "Número de vectores casi ortogonales que caben frente a la dimensión"}>
               <path d={linePath(lx, lx, sxB, syB)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="6 4" />
               <path d={linePath(lx, curveN, sxB, syB)} fill="none" stroke="var(--viz-5)" strokeWidth={2.6} />
               {Number.isFinite(cross) && (
                 <>
                   <line x1={sxB(cross)} x2={sxB(cross)} y1={mB.t} y2={hB - mB.b} stroke="var(--viz-5)" strokeWidth={1} strokeDasharray="2 3" />
                   <SvgText x={sxB(cross) + (cross > 3.2 ? -4 : 4)} y={mB.t + 12} anchor={cross > 3.2 ? 'end' : 'start'} color="var(--viz-5)">
-                    {`N > d desde d ≈ ${intFmt(10 ** cross)}`}
+                    {`N > d ${en ? "from" : "desde"} d ≈ ${intFmt(10 ** cross)}`}
                   </SvgText>
                 </>
               )}
@@ -222,8 +225,8 @@ export default function RandomAngles() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'garantizados por el método probabilístico', color: 'var(--viz-5)', kind: 'line' },
-                { label: '$N = d$ (ortogonales exactos)', color: 'var(--ink-2)', kind: 'dash' },
+                { label: (en ? "guaranteed by the probabilistic method" : 'garantizados por el método probabilístico'), color: 'var(--viz-5)', kind: 'line' },
+                { label: (en ? "$N = d$ (exactly orthogonal)" : '$N = d$ (ortogonales exactos)'), color: 'var(--ink-2)', kind: 'dash' },
               ]}
             />
           </div>

@@ -153,7 +153,8 @@ function uniformN(s: Seq, eps: number): number | null {
   return null;
 }
 
-export default function UniformEpsilonTube() {
+export default function UniformEpsilonTube({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('pow');
   const [n, setN] = useState(8);
@@ -223,23 +224,24 @@ export default function UniformEpsilonTube() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset()}
-      hint="Mueve $n$ y $\eps$; arrastra el punto $x_0$. En rojo, los tramos de $f_n$ que se salen del tubo $f \pm \eps$."
+      hint={en ? "Change $n$ and $\\eps$; drag point $x_0$. Red segments of $f_n$ lie outside the tube $f \\pm \\eps$." : "Mueve $n$ y $\\eps$; arrastra el punto $x_0$. En rojo, los tramos de $f_n$ que se salen del tubo $f \\pm \\eps$."}
       controls={
         <>
           <Select
-            label="Sucesión"
+            label={en ? "Sequence" : "Sucesión"}
             value={key}
-            options={(Object.keys(SEQS) as Key[]).map((k) => ({ value: k, label: SEQS[k].label }))}
+            options={(Object.keys(SEQS) as Key[]).map((k) => ({ value: k, label: en ? SEQS[k].label.replace(' en ', ' on ').replace('Joroba móvil (área 1)', 'Moving hump (area 1)') : SEQS[k].label }))}
             onChange={(k) => {
               setKey(k);
               reset(k);
             }}
           />
           <Slider label="$n$" value={nn} min={s.nMin} max={80} step={1} onChange={setN} format={(v) => String(v)} color={ROLE.u} />
-          <Slider label="Radio del tubo $\eps$" value={eps} min={0.02} max={0.5} step={0.01} onChange={setEps} color={tubeColor} />
+          <Slider label={en ? "Tube radius $\\eps$" : "Radio del tubo $\\eps$"} value={eps} min={0.02} max={0.5} step={0.01} onChange={setEps} color={tubeColor} />
           <Segmented
-            label="Panel inferior"
+            label={en ? "Lower panel" : "Panel inferior"}
             value={panel}
             options={[
               { value: 'N', label: '$N(\\eps, x)$' },
@@ -251,20 +253,20 @@ export default function UniformEpsilonTube() {
       }
       readouts={
         <>
-          <Readout label="$\norm{f_n - f}_\infty$" value={sp.at === null ? `${sig(sp.v)} (no se alcanza)` : sig(sp.v)} emphasis={inside} />
-          <Readout label="¿Toda la gráfica dentro?" value={inside ? 'sí' : 'no'} emphasis={inside} />
-          <Readout label="$N$ uniforme" value={Nunif === null ? 'no existe' : String(Nunif)} />
+          <Readout label="$\norm{f_n - f}_\infty$" value={sp.at === null ? `${sig(sp.v)} (${en ? 'not attained' : 'no se alcanza'})` : sig(sp.v)} emphasis={inside} />
+          <Readout label={en ? "Entire graph inside?" : "¿Toda la gráfica dentro?"} value={inside ? (en ? 'yes' : 'sí') : 'no'} emphasis={inside} />
+          <Readout label={en ? "Uniform $N$" : "$N$ uniforme"} value={Nunif === null ? (en ? 'does not exist' : 'no existe') : String(Nunif)} />
           <Readout label="$\abs{f_n(x_0) - f(x_0)}$" value={sig(dev0)} />
           <Readout label="$N(\eps, x_0)$" value={N0 > NMAX ? `> ${NMAX}` : String(N0)} />
           <Readout label="$\int f_n$" value={num(s.integral(nn), 4)} />
-          <Readout label="$\int f$ (del límite)" value={num(s.limIntegral, 0)} />
+          <Readout label={en ? "$\\int f$ (of the limit)" : "$\\int f$ (del límite)"} value={num(s.limIntegral, 0)} />
           <Callout tone={s.uniform ? 'good' : 'warn'}>
-            <RichText text={s.note} />
+            <RichText text={en ? ({ pow: 'Each $x < 1$ eventually enters the tube, but near $1$ ever larger $n$ is needed: $N(\\eps, x)$ is unbounded and the limit, which jumps at $x = 1$, is not even continuous.', powb: 'Removing the neighborhood of $1$ makes $x = 0.9$ the worst point and $\\norm{f_n - f}_\\infty = 0.9^n \\to 0$: convergence is uniform.', bump: 'The limit is the continuous zero function, yet the peak grows like $\\sqrt{n/2}\\,e^{-1/2}$ and approaches the origin. A continuous limit does not imply uniform convergence.', sin: 'It oscillates ever faster, but with amplitude $1/n$: once $n > 1/\\eps$, the entire graph is inside the tube on $[0, 2\\pi]$ and all of $\\R$.', hump: 'At each $x > 0$ the hump passes and $h_n(x) = 0$ for $n > 3/x$; its area remains $1$. Limit of integrals: $1$; integral of limit: $0$.' } as const)[key] : s.note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[s.a - pad, s.b + pad]} y={s.y} equal={false} height={plotH} grid="major" ticks ariaLabel={`Gráfica de f_n = ${s.label} con el tubo de radio ε alrededor del límite`}>
+      <Plot x={[s.a - pad, s.b + pad]} y={s.y} equal={false} height={plotH} grid="major" ticks ariaLabel={en ? `Graph of f_n with a tube of radius ε around the limit` : `Gráfica de f_n = ${s.label} con el tubo de radio ε alrededor del límite`}>
         {/* tubo */}
         <Region f={(x) => s.lim(x) + eps} g={(x) => s.lim(x) - eps} a={s.a} b={key === 'pow' ? s.b - 1e-9 : s.b} color={tubeColor} opacity={0.16} />
         {key === 'pow' && <Segment from={[1, 1 - eps]} to={[1, 1 + eps]} color={tubeColor} width={6} opacity={0.35} />}
@@ -304,26 +306,26 @@ export default function UniformEpsilonTube() {
           r={6}
           label="x_0"
           labelOffset={[8, -22]}
-          name="punto de prueba x0"
+          name={en ? "test point x0" : "punto de prueba x0"}
         />
       </Plot>
       <div style={{ margin: '0.35rem 0 0.25rem' }}>
         <Legend
           items={[
-            { label: `$f_n = ${s.tex}$ dentro del tubo`, color: ROLE.u },
-            { label: 'fuera del tubo', color: ROLE.v },
-            { label: 'límite $f$', color: limColor, kind: 'dash' },
-            { label: 'tubo $f \\pm \\eps$', color: tubeColor, kind: 'area' },
-            ...(sp.at !== null ? [{ label: 'dónde se alcanza $\\norm{f_n - f}_\\infty$', color: ROLE.w }] : []),
+            { label: `$f_n = ${s.tex}$ ${en ? 'inside the tube' : 'dentro del tubo'}`, color: ROLE.u },
+            { label: en ? 'outside the tube' : 'fuera del tubo', color: ROLE.v },
+            { label: en ? 'limit $f$' : 'límite $f$', color: limColor, kind: 'dash' },
+            { label: en ? 'tube $f \\pm \\eps$' : 'tubo $f \\pm \\eps$', color: tubeColor, kind: 'area' },
+            ...(sp.at !== null ? [{ label: en ? 'where $\\norm{f_n - f}_\\infty$ is attained' : 'dónde se alcanza $\\norm{f_n - f}_\\infty$', color: ROLE.w }] : []),
           ]}
         />
       </div>
       {panel === 'N' ? (
         <div>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.25rem' }}>
-            <RichText text={`$N(\\eps, x)$: desde qué índice $f_m(x)$ ya no sale del tubo (recortado en ${NMAX}). La recta horizontal es el $n$ actual.`} />
+            <RichText text={en ? `$N(\\eps, x)$: index after which $f_m(x)$ stays inside the tube (clipped at ${NMAX}). The horizontal line is the current $n$.` : `$N(\\eps, x)$: desde qué índice $f_m(x)$ ya no sale del tubo (recortado en ${NMAX}). La recta horizontal es el $n$ actual.`} />
           </div>
-          <Plot x={[s.a - pad, s.b + pad]} y={[0, NMAX * 1.08]} equal={false} height={narrow ? 130 : 150} grid="major" ticks yStep={50} ariaLabel="Índice puntual N(ε, x) en función de x">
+          <Plot x={[s.a - pad, s.b + pad]} y={[0, NMAX * 1.08]} equal={false} height={narrow ? 130 : 150} grid="major" ticks yStep={50} ariaLabel={en ? "Pointwise index N(ε, x) versus x" : "Índice puntual N(ε, x) en función de x"}>
             <Curve points={Nx.map(([x, v]) => [x, Math.min(v, NMAX)] as Vec2)} color={ROLE.e1} width={2} />
             {Nx.filter(([, v]) => v > NMAX).map(([x], i) => (
               <PointMark key={i} at={[x, NMAX]} color={ROLE.v} r={2.5} />
@@ -335,7 +337,7 @@ export default function UniformEpsilonTube() {
       ) : (
         <div>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.2rem 0.25rem' }}>
-            <RichText text="Distancia uniforme al límite según $n$ (escala logarítmica). Uniforme si la curva baja a 0." />
+            <RichText text={en ? "Uniform distance to the limit versus $n$ (logarithmic scale). Convergence is uniform if the curve falls to 0." : "Distancia uniforme al límite según $n$ (escala logarítmica). Uniforme si la curva baja a 0."} />
           </div>
           <LineChart
             height={narrow ? 170 : 190}

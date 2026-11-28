@@ -23,30 +23,31 @@ function compute(w: number, klass: Class) {
   return { raw, normalizer, mean, variance, wrong };
 }
 
-export default function GuidanceDensity() {
+export default function GuidanceDensity({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [w, setW] = useState(3);
   const [klass, setKlass] = useState<Class>('positive');
   const result = useMemo(() => compute(w, klass), [w, klass]);
   const px = (x: number) => 44 + (x + 6) / 12 * 400;
   const py = (v: number) => 260 - v / .8 * 220;
   const line = (f: (p: (typeof result.raw)[number]) => number) => result.raw.map((p) => r2(px(p.x)) + ',' + r2(py(f(p)))).join(' ');
-  return <Widget hint="Con w = 1 la curva azul coincide con la naranja: es la densidad de la clase. Por encima de 1 se estrecha y se aleja de la otra clase, más allá de lo que tienen los datos."
+  return <Widget hint={en ? "At w = 1 the blue curve matches the orange one: it is the class density. Above 1 it narrows and moves away from the other class, beyond what the data contain." : "Con w = 1 la curva azul coincide con la naranja: es la densidad de la clase. Por encima de 1 se estrecha y se aleja de la otra clase, más allá de lo que tienen los datos."}
     onReset={() => { setW(3); setKlass('positive'); }}
     controls={<>
-      <Segmented label="Clase y" value={klass} onChange={setKlass}
-        options={[{ value: 'positive', label: 'Centro +1' }, { value: 'negative', label: 'Centro −1' }]} />
-      <Slider label="Escala w" value={w} min={0} max={5} step={.1} onChange={setW} format={(v) => num(v, 1)} />
+      <Segmented label={en ? "Class y" : "Clase y"} value={klass} onChange={setKlass}
+        options={[{ value: 'positive', label: en ? 'Center +1' : 'Centro +1' }, { value: 'negative', label: en ? 'Center −1' : 'Centro −1' }]} />
+      <Slider label={en ? "Scale w" : "Escala w"} value={w} min={0} max={5} step={.1} onChange={setW} format={(v) => num(v, 1)} />
     </>}
-    readouts={<><Readout label="Media" value={num(result.mean, 3)} emphasis />
-      <Readout label="Desviación" value={num(Math.sqrt(result.variance), 3)} />
-      <Readout label="Masa al otro lado de 0" value={num(result.wrong, 3)} /></>}>
+    readouts={<><Readout label={en ? "Mean" : "Media"} value={num(result.mean, 3)} emphasis />
+      <Readout label={en ? "Standard deviation" : "Desviación"} value={num(Math.sqrt(result.variance), 3)} />
+      <Readout label={en ? "Mass across 0" : "Masa al otro lado de 0"} value={num(result.wrong, 3)} /></>}>
     <Legend items={[
       { label: 'marginal $p(x)$', color: 'var(--ink-2)', kind: 'dash' },
-      { label: 'clase $p(x\\mid y)$', color: 'var(--viz-2)', kind: 'line' },
-      { label: 'inclinada $p(x)\\,p(y\\mid x)^w$', color: 'var(--viz-1)', kind: 'line' },
-      { label: 'media inclinada', color: 'var(--viz-5)', kind: 'dash' },
+      { label: en ? 'class $p(x\\mid y)$' : 'clase $p(x\\mid y)$', color: 'var(--viz-2)', kind: 'line' },
+      { label: en ? 'tilted $p(x)\\,p(y\\mid x)^w$' : 'inclinada $p(x)\\,p(y\\mid x)^w$', color: 'var(--viz-1)', kind: 'line' },
+      { label: en ? 'tilted mean' : 'media inclinada', color: 'var(--viz-5)', kind: 'dash' },
     ]} />
-    <svg viewBox="0 0 480 300" role="img" aria-label="Densidad marginal, densidad de la clase y densidad inclinada por la guía" style={{ width: '100%', maxHeight: 330 }}>
+    <svg viewBox="0 0 480 300" role="img" aria-label={en ? "Marginal, class and guidance-tilted density" : "Densidad marginal, densidad de la clase y densidad inclinada por la guía"} style={{ width: '100%', maxHeight: 330 }}>
       <defs><clipPath id="guidance-density-clip"><rect x="44" y="40" width="400" height="220" /></clipPath></defs>
       <line x1="44" y1="260" x2="444" y2="260" stroke="var(--ink-2)" />
       <line x1="44" y1="40" x2="44" y2="260" stroke="var(--ink-2)" />
@@ -58,7 +59,7 @@ export default function GuidanceDensity() {
       </g>
       {[-6, -3, 0, 3, 6].map((v) => <text key={v} x={r2(px(v))} y="278" textAnchor="middle" fill="var(--ink-2)" fontSize="13">{v < 0 ? '−' + Math.abs(v) : v}</text>)}
       <text x="244" y="296" textAnchor="middle" fill="var(--ink-2)" fontSize="13">x</text>
-      <text x="44" y="26" fill="var(--ink-2)" fontSize="13">densidad</text>
+      <text x="44" y="26" fill="var(--ink-2)" fontSize="13">{en ? 'density' : 'densidad'}</text>
       {[0, .4, .8].map((v) => <text key={v} x="39" y={r2(py(v) + 4)} textAnchor="end" fill="var(--ink-2)" fontSize="13">{num(v, 1)}</text>)}
     </svg>
   </Widget>;

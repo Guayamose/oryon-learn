@@ -3,6 +3,7 @@ import { Widget, Slider, Segmented, Readout, num } from '@/widgets/kit';
 import data from './cifar_control.json';
 
 const classNames = ['avión', 'automóvil', 'pájaro', 'gato', 'ciervo', 'perro', 'rana', 'caballo', 'barco', 'camión'];
+const classNamesEn = ['airplane', 'automobile', 'bird', 'cat', 'deer', 'dog', 'frog', 'horse', 'ship', 'truck'];
 
 type Kind = 'test' | 'shift' | 'color';
 type Metric = 'pixel' | 'pooled' | 'shift';
@@ -13,6 +14,7 @@ const rowsAll = data.rows as Row[];
 const neighbors = data.neighbors as Record<string, string>;
 const labels = data.labels as Record<string, number>;
 const kindText: Record<Kind, string> = { test: 'Test real', shift: 'Copia desplazada', color: 'Copia recoloreada' };
+const kindTextEn: Record<Kind, string> = { test: 'Real test', shift: 'Shifted copy', color: 'Recolored copy' };
 
 // Coordenadas de la tira de puntos (viewBox 400 × 100). Vecinos y originales son imágenes de train.
 const X0 = 64, X1 = 388;
@@ -41,7 +43,10 @@ function Tile({ title, src, alt, caption, frame }: { title: string; src: string;
   </figure>;
 }
 
-export default function NearestNeighborAudit() {
+export default function NearestNeighborAudit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names = en ? classNamesEn : classNames;
+  const kinds = en ? kindTextEn : kindText;
   const [kind, setKind] = useState<Kind>('shift');
   const [metric, setMetric] = useState<Metric>('pixel');
   const [count, setCount] = useState<Count>('50000');
@@ -61,32 +66,32 @@ export default function NearestNeighborAudit() {
   const neutral = 'var(--line-strong)';
 
   return <Widget onReset={reset}
-    hint="Las copias proceden de imágenes de entrenamiento conocidas. Busca con qué distancia vuelve a aparecer el original y qué umbral separaría copias de imágenes de test."
+    hint={en ? "Copies come from known training images. Find which distance recovers the original and which threshold would separate copies from test images." : "Las copias proceden de imágenes de entrenamiento conocidas. Busca con qué distancia vuelve a aparecer el original y qué umbral separaría copias de imágenes de test."}
     controls={<>
-      <Segmented label="Consulta" value={kind} onChange={setKind} options={[{ value: 'test', label: 'Test real' }, { value: 'shift', label: 'Desplazada 2 px' }, { value: 'color', label: 'Recoloreada' }]} />
-      <Segmented label="Distancia" value={metric} onChange={setMetric} options={[{ value: 'pixel', label: 'Píxeles' }, { value: 'pooled', label: 'Bloques 8×8' }, { value: 'shift', label: 'Píxeles ±2 px' }]} />
-      <Segmented label="Imágenes de referencia" value={count} onChange={setCount} options={[{ value: '1000', label: '1.000' }, { value: '50000', label: '50.000' }]} />
-      <Slider label="Consulta número" value={query} min={0} max={7} step={1} onChange={setQuery} />
-      <Slider label="Umbral de distancia δ" value={threshold} min={0} max={0.3} step={0.01} onChange={setThreshold} format={v => num(v, 2)} />
+      <Segmented label={en ? "Query" : "Consulta"} value={kind} onChange={setKind} options={[{ value: 'test', label: en ? 'Real test' : 'Test real' }, { value: 'shift', label: en ? 'Shifted 2 px' : 'Desplazada 2 px' }, { value: 'color', label: en ? 'Recolored' : 'Recoloreada' }]} />
+      <Segmented label={en ? "Distance" : "Distancia"} value={metric} onChange={setMetric} options={[{ value: 'pixel', label: en ? 'Pixels' : 'Píxeles' }, { value: 'pooled', label: en ? '8×8 blocks' : 'Bloques 8×8' }, { value: 'shift', label: en ? 'Pixels ±2 px' : 'Píxeles ±2 px' }]} />
+      <Segmented label={en ? "Reference images" : "Imágenes de referencia"} value={count} onChange={setCount} options={[{ value: '1000', label: en ? '1,000' : '1.000' }, { value: '50000', label: en ? '50,000' : '50.000' }]} />
+      <Slider label={en ? "Query number" : "Consulta número"} value={query} min={0} max={7} step={1} onChange={setQuery} />
+      <Slider label={en ? "Distance threshold δ" : "Umbral de distancia δ"} value={threshold} min={0} max={0.3} step={0.01} onChange={setThreshold} format={v => num(v, 2)} />
     </>}
     readouts={<>
-      <Readout label="d₁ (vecino más cercano)" value={num(row.d1, 3)} emphasis />
+      <Readout label={en ? "d₁ (nearest neighbor)" : "d₁ (vecino más cercano)"} value={num(row.d1, 3)} emphasis />
       <Readout label="d₁/d₂" value={num(row.d1 / row.d2, 2)} />
-      <Readout label="d₁ ≤ δ" value={`${below} de 8`} color="var(--viz-2)" />
-      <Readout label="d₁/d₂ < 1/3" value={`${ratioHits} de 8`} />
-      {isCopy && <Readout label="Original recuperado" value={`${recovered} de 8`} />}
+      <Readout label="d₁ ≤ δ" value={`${below} ${en ? 'of' : 'de'} 8`} color="var(--viz-2)" />
+      <Readout label="d₁/d₂ < 1/3" value={`${ratioHits} ${en ? 'of' : 'de'} 8`} />
+      {isCopy && <Readout label={en ? "Original recovered" : "Original recuperado"} value={`${recovered} ${en ? 'of' : 'de'} 8`} />}
     </>}>
     <div style={{ display: 'grid', gridTemplateColumns: `repeat(${isCopy ? 3 : 2},minmax(0,1fr))`, gap: 12, maxWidth: isCopy ? 480 : 330, margin: '0 auto' }}>
-      <Tile title={`Consulta #${query}`} src={meta.image} alt={`Consulta: ${kindText[kind]} ${query}`}
-        caption={`${kindText[kind]} · ${classNames[meta.label]}`} frame={neutral} />
-      <Tile title={`Vecino #${row.n1}`} src={neighbors[String(row.n1)]} alt={`Vecino más cercano, entrenamiento ${row.n1}`}
-        caption={`${classNames[labels[String(row.n1)]]}${isCopy ? (row.n1 === query ? ' · es el original' : ' · no es el original') : ''}`}
+      <Tile title={`${en ? 'Query' : 'Consulta'} #${query}`} src={meta.image} alt={`${en ? 'Query' : 'Consulta'}: ${kinds[kind]} ${query}`}
+        caption={`${kinds[kind]} · ${names[meta.label]}`} frame={neutral} />
+      <Tile title={`${en ? 'Neighbor' : 'Vecino'} #${row.n1}`} src={neighbors[String(row.n1)]} alt={`${en ? 'Nearest neighbor, training' : 'Vecino más cercano, entrenamiento'} ${row.n1}`}
+        caption={`${names[labels[String(row.n1)]]}${isCopy ? (row.n1 === query ? (en ? ' · is the original' : ' · es el original') : (en ? ' · is not the original' : ' · no es el original')) : ''}`}
         frame={alert ? 'var(--viz-2)' : neutral} />
-      {isCopy && <Tile title={`Original #${query}`} src={neighbors[String(query)]} alt={`Imagen original de entrenamiento ${query}`}
-        caption={classNames[labels[String(query)]]} frame={neutral} />}
+      {isCopy && <Tile title={`Original #${query}`} src={neighbors[String(query)]} alt={`${en ? 'Original training image' : 'Imagen original de entrenamiento'} ${query}`}
+        caption={names[labels[String(query)]]} frame={neutral} />}
     </div>
     <svg viewBox="0 0 400 100" style={{ display: 'block', width: '100%', maxWidth: 560, margin: '14px auto 0' }} role="img"
-      aria-label="Distancias d1 y cocientes d1/d2 de las ocho consultas frente al umbral y al criterio 1/3">
+      aria-label={en ? "Distances d1 and ratios d1/d2 for eight queries against the threshold and 1/3 criterion" : "Distancias d1 y cocientes d1/d2 de las ocho consultas frente al umbral y al criterio 1/3"}>
       <Strip y={28} label="d₁" values={rows.map(r => r.d1)} max={0.3} line={threshold} lineLabel={`δ=${num(threshold, 2)}`} current={query} flag={v => v <= threshold} />
       <Strip y={76} label="d₁/d₂" values={ratios} max={1} line={1 / 3} lineLabel="1/3" current={query} flag={v => v < 1 / 3} />
     </svg>

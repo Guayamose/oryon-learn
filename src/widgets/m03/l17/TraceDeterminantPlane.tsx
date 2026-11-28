@@ -79,7 +79,8 @@ const STATUS: Record<string, string> = {
   zero: '$\\mat{A} = \\mat{0}$: todos los puntos son equilibrios y nada se mueve.',
 };
 
-export default function TraceDeterminantPlane() {
+export default function TraceDeterminantPlane({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [A, setA] = useState<Mat2>(() => matrixFromTD(-1, 2.5, true, P));
   const [jordan, setJordan] = useState(true);
@@ -154,19 +155,20 @@ export default function TraceDeterminantPlane() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPreset('focusS');
         setJordan(true);
         setParticles(false);
         setTD(-1, 2.5, true);
       }}
-      hint="Arrastra el punto $(\tau, \delta)$ del plano de la izquierda o edita $\mat{A}$. Haz clic en el retrato para lanzar tus propias trayectorias."
+      hint={en ? "Drag the point $(\\tau, \\delta)$ on the left or edit $\\mat{A}$. Click the portrait to launch your own trajectories." : "Arrastra el punto $(\\tau, \\delta)$ del plano de la izquierda o edita $\\mat{A}$. Haz clic en el retrato para lanzar tus propias trayectorias."}
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={en ? "Examples" : "Ejemplos"}
             value={preset}
-            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label }))}
+            options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? ({ focusS: 'Stable focus', focusU: 'Unstable focus', center: 'Center', nodeS: 'Stable node', nodeU: 'Unstable node', saddle: 'Saddle', degS: 'Degenerate node (Jordan)', star: 'Star node' } as Record<string, string>)[k] : v.label }))}
             onChange={(k) => {
               setPreset(k);
               const p = PRESETS[k];
@@ -174,7 +176,7 @@ export default function TraceDeterminantPlane() {
               setTD(p.tau, p.delta, p.jordan ?? jordan);
             }}
           />
-          <ControlGroup title="Entradas de A">
+          <ControlGroup title={en ? "Entries of A" : "Entradas de A"}>
             <ClientOnly minHeight={64}>
               <MatrixInput
                 value={A}
@@ -189,14 +191,14 @@ export default function TraceDeterminantPlane() {
             </ClientOnly>
           </ControlGroup>
           <Toggle
-            label="Sobre la parábola: bloque de Jordan"
+            label={en ? "On the parabola: Jordan block" : "Sobre la parábola: bloque de Jordan"}
             checked={jordan}
             onChange={(v) => {
               setJordan(v);
               if (cls.disc === 0 || Math.abs(cls.disc) < 1e-6) setTD(tau, delta, v);
             }}
           />
-          <Toggle label="Partículas en el flujo" checked={particles} onChange={onParticles} />
+          <Toggle label={en ? "Particles in the flow" : "Partículas en el flujo"} checked={particles} onChange={onParticles} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setSeeds([])} disabled={seeds.length === 0}>
               Quitar mis trayectorias
@@ -209,10 +211,10 @@ export default function TraceDeterminantPlane() {
           <Readout label="$\tau = \tr\mat{A}$" value={num(tau, 2)} />
           <Readout label="$\delta = \det\mat{A}$" value={num(delta, 2)} />
           <Readout label="$\tau^2 - 4\delta$" value={num(cls.disc, 2)} />
-          <Readout label="Autovalores" value={lamText} />
-          <Readout label="Retrato" value={cls.name} emphasis />
+          <Readout label={en ? "Eigenvalues" : "Autovalores"} value={lamText} />
+          <Readout label={en ? "Portrait" : "Retrato"} value={en ? cls.name.replace('cizalla (λ = 0 doble)', 'shear (double λ = 0)').replace('recta de equilibrios', 'line of equilibria').replace('silla', 'saddle').replace('estrella estable', 'stable star').replace('estrella inestable', 'unstable star').replace('degenerado estable', 'stable degenerate node').replace('degenerado inestable', 'unstable degenerate node').replace('nodo estable', 'stable node').replace('nodo inestable', 'unstable node').replace('centro', 'center').replace('foco estable', 'stable focus').replace('foco inestable', 'unstable focus') : cls.name} emphasis />
           <Callout tone={cls.stability === 'stable' ? 'good' : cls.stability === 'unstable' ? 'warn' : 'info'}>
-            <RichText text={STATUS[cls.kind]} />
+            <RichText text={en ? ({ saddle: 'One eigendirection attracts and the other repels: almost every trajectory escapes along the unstable line. Only those on the stable line reach the origin.', node: 'Both real eigenvalues have the same sign: all trajectories reach (or leave) the origin tangent to the slowest eigendirection.', star: 'The matrix is a multiple of the identity: all directions are eigenvectors and trajectories are rays.', 'degenerate-node': 'A repeated eigenvalue with one eigenline (Jordan block): trajectories curve and approach that line with factor $t\\,e^{\\lambda t}$.', focus: 'Complex eigenvalues $\\alpha \\pm i\\beta$: rotation at frequency $\\beta$ and growth $e^{\\alpha t}$. The sign of the trace decides whether the spiral enters or leaves.', center: 'Pure imaginary eigenvalues: orbits are closed ellipses in the linear plane. This boundary case becomes a focus under any trace perturbation.', line: 'One zero eigenvalue: there is a line of equilibria (the kernel of $\\mat{A}$), rather than an isolated equilibrium. Other trajectories are lines parallel to the other eigenvector.', shear: 'A double zero eigenvalue with one eigenline: $\\mat{A}$ is nilpotent and $e^{t\\mat{A}} = \\mat{I} + t\\mat{A}$. That line contains equilibria and other trajectories escape linearly: the origin is unstable even though no eigenvalue has positive real part.', zero: '$\\mat{A} = \\mat{0}$: every point is an equilibrium and nothing moves.' } as Record<string, string>)[cls.kind] : STATUS[cls.kind]} />
           </Callout>
         </>
       }
@@ -220,9 +222,9 @@ export default function TraceDeterminantPlane() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text="Plano $(\tau, \delta)$" />
+            <RichText text={en ? "$(\\tau, \\delta)$ plane" : "Plano $(\\tau, \\delta)$"} />
           </div>
-          <Plot x={TAU} y={DEL} height={narrow ? 300 : 340} grid="major" xStep={1} yStep={1} ticks ariaLabel="Plano traza-determinante con la parábola tau al cuadrado igual a cuatro delta">
+          <Plot x={TAU} y={DEL} height={narrow ? 300 : 340} grid="major" xStep={1} yStep={1} ticks ariaLabel={en ? "Trace-determinant plane with parabola tau squared equals four delta" : "Plano traza-determinante con la parábola tau al cuadrado igual a cuatro delta"}>
             <Polygon points={[[TAU[0], 0], [0, 0], [0, DEL[1]], [TAU[0], DEL[1]]]} fill="var(--viz-3)" fillOpacity={0.1} />
             <Segment from={[TAU[0], 0]} to={[TAU[1], 0]} color="var(--viz-axis)" width={1.5} />
             <Segment from={[0, DEL[0]]} to={[0, DEL[1]]} color="var(--viz-axis)" width={1.5} />
@@ -252,7 +254,7 @@ export default function TraceDeterminantPlane() {
               }}
               color={ROLE.w}
               r={8}
-              name="punto traza determinante"
+              name={en ? "trace-determinant point" : "punto traza determinante"}
               label="(\tau, \delta)"
               labelOffset={[34, 4]}
             />
@@ -260,7 +262,7 @@ export default function TraceDeterminantPlane() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text="Retrato de fases de $\vb{x}' = \mat{A}\vb{x}$" />
+            <RichText text={en ? "Phase portrait of $\\vb{x}' = \\mat{A}\\vb{x}$" : "Retrato de fases de $\\vb{x}' = \\mat{A}\\vb{x}$"} />
           </div>
           <Plot
             x={[-R, R]}
@@ -270,7 +272,7 @@ export default function TraceDeterminantPlane() {
             xStep={1}
             yStep={1}
             ticks={false}
-            ariaLabel="Retrato de fases del sistema lineal"
+            ariaLabel={en ? "Phase portrait of the linear system" : "Retrato de fases del sistema lineal"}
             onClick={(p) => setSeeds((s) => [...s.slice(-5), [p[0], p[1]] as Vec2])}
           >
             <g style={{ pointerEvents: 'none' }}>
@@ -307,10 +309,10 @@ export default function TraceDeterminantPlane() {
       <div style={{ marginTop: '0.4rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.25rem', alignItems: 'center' }}>
         <Legend
           items={[
-            { label: 'trayectorias $e^{t\\mat{A}}\\vb{x}_0$', color: ROLE.u, kind: 'line' },
-            { label: 'recta propia del $\\lambda$ mayor', color: ROLE.e1, kind: 'dash' },
-            { label: 'recta propia del $\\lambda$ menor', color: ROLE.e2, kind: 'dash' },
-            { label: 'tus trayectorias', color: ROLE.w, kind: 'line' },
+            { label: en ? 'trajectories $e^{t\\mat{A}}\\vb{x}_0$' : 'trayectorias $e^{t\\mat{A}}\\vb{x}_0$', color: ROLE.u, kind: 'line' },
+            { label: en ? 'eigenline of larger $\\lambda$' : 'recta propia del $\\lambda$ mayor', color: ROLE.e1, kind: 'dash' },
+            { label: en ? 'eigenline of smaller $\\lambda$' : 'recta propia del $\\lambda$ menor', color: ROLE.e2, kind: 'dash' },
+            { label: en ? 'your trajectories' : 'tus trayectorias', color: ROLE.w, kind: 'line' },
           ]}
         />
         <LiveTex tex={tex} />

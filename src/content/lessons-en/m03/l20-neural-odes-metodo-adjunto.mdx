@@ -1,0 +1,833 @@
+---
+lesson: m03-l20
+status: completa
+summary: "How to differentiate an ODE solution with respect to initial conditions and parameters, and how to do so with constant memory using the adjoint method, the continuous analog of reverse mode. This lets us interpret a ResNet as an Euler discretization, construct Neural ODEs and derive the instantaneous change-of-variables formula for continuous flows. The lesson closes the module by bringing together the chain rule, VJPs, linear systems and the continuity equation."
+objectives:
+  - "Derive the variational equation (forward sensitivities) of an ODE with respect to initial conditions and parameters."
+  - "Derive the adjoint equation and the parameter-gradient formula using a Lagrangian or as a limit of VJPs."
+  - "Explain ResNets as Euler discretizations and the topological limitations of Neural ODEs."
+  - "Prove the instantaneous change-of-variables formula d log p/dt = -tr(∂f/∂z) from Liouville's formula."
+  - "Implement forward sensitivities, the adjoint method and a Neural ODE trained on a GPU, comparing memory and accuracy."
+---
+
+import ResNetToODE from '@/widgets/m03/l20/ResNetToODE';
+import AdjointBackwardPass from '@/widgets/m03/l20/AdjointBackwardPass';
+import DensityFlow from '@/widgets/m03/l20/DensityFlow';
+
+## Motivation: models as dynamical laws
+
+A residual block computes $\vb{z}_{\ell+1} = \vb{z}_\ell + g(\vb{z}_\ell, \theta_\ell)$. If we write the increment as $h\,f(\vb{z}_\ell, \theta_\ell)$, with step $h > 0$, the whole network is
+
+$$
+\vb{z}_{\ell+1} = \vb{z}_\ell + h\,f(\vb{z}_\ell, \theta_\ell), \qquad \ell = 0, 1, \dots, L - 1,
+$$
+
+which is exactly explicit Euler applied to the differential equation $\vb{z}'(t) = f(\vb{z}(t), \theta(t))$ with $t_\ell = \ell h$. This interpretation, proposed simultaneously by [Weinan E (2017)](https://doi.org/10.1007/s40304-017-0103-z) and [Haber and Ruthotto (2017)](https://arxiv.org/abs/1705.03341), reversed the reasoning in [Chen, Rubanova, Bettencourt and Duvenaud (2018)](https://arxiv.org/abs/1806.07366): instead of a stack of layers, the model **is** the solution of an ODE whose field $f_\theta$ is a neural network, and any numerical integrator can evaluate it. It was one of the best papers at NeurIPS 2018 and opened an entire field, well summarized in [Kidger's thesis (2022)](https://arxiv.org/abs/2202.02435).
+
+The mathematical question behind it is not exotic. You already know from the <Ref to="m03.picard-lindelof">Picard–Lindelöf theorem</Ref> that $\vb{z}' = f(\vb{z}, \theta, t)$ with $\vb{z}(t_0) = \vb{z}_0$ has a unique solution. To train it you need its **derivative**: how much does $\vb{z}(t_1)$, or a loss $L$ depending on it, change when you move $\vb{z}_0$ or $\theta$? It appears in three different places.
+
+1. **Fitting dynamical laws to data.** A predator–prey, pharmacokinetic or epidemiological model has a few physical parameters calibrated by minimizing error between simulated trajectory and observations (you will see this as <Ref to="m29.ode-model-calibration">ODE model calibration</Ref>). Weather forecasting does the same with millions of state variables: <Ref to="m29.incremental-4dvar">4D-Var</Ref> assimilation is an adjoint method.
+2. **Memory.** Backpropagating through $L$ integrator steps requires saving $L$ intermediate states (and the activations of each field evaluation). We will see an alternative whose memory does not depend on the number of steps.
+3. **Flowing densities.** If a field transports a distribution, each particle's log density changes according to the trace of a Jacobian, not its determinant. This is the basis of <Ref to="m19.continuous-normalizing-flow">continuous normalizing flows</Ref> and flow matching.
+
+All three are solved with the same tools from the module: the <Ref to="m03.multivariable-chain-rule">chain rule</Ref>, <Ref to="m03.jacobian-vector-product">JVPs</Ref> and <Ref to="m03.vector-jacobian-product">VJPs</Ref>, <Ref to="m03.linear-ode-system">linear ODE systems</Ref> and <Ref to="m03.liouville-formula">Liouville's formula</Ref>. This lesson brings them together and closes the module.
+
+### From ResNet to ODE
+
+Before deriving anything, see what happens when depth grows with fixed total “time” $T = Lh$. Each block advances one Euler step; the more blocks, the shorter the steps and the closer layer trajectories come to integral curves of the field.
+
+<Figure title="From ResNet to Neural ODE" interactive caption="In ‘Depth’, each blue polyline is a point's path through $L$ residual blocks $\vb{z} \leftarrow \vb{z} + h f(\vb{z})$ with $h = 2/L$; gray curves are exact integral curves of the arrow field. Increase $L$ and observe the graph: final error falls as $1/L$, with slope $-1$ on a log-log scale, because Euler is first order. In ‘Rings’, a disk and concentric ring travel with the flow of three different fields. Can any move the disk outside the ring? Look at the turns readout and the linear margin. Then enable the extra dimension.">
+  <ResNetToODE locale="en" client:visible />
+</Figure>
+
+Two lessons emerge from the figure. First, a deep ResNet with smooth, small blocks is effectively an ODE integrator: depth becomes a continuous variable. Second, this continuous limit has restrictions the discrete network did not: no planar field can separate the disk from the ring. We will return to both with proofs; first, the derivative.
+
+## The variational equation
+
+We fix notation for the entire lesson. The state is $\vb{z}(t) \in \R^n$, the parameters are $\theta \in \R^p$ and
+
+$$
+\vb{z}'(t) = f(\vb{z}(t), \theta, t), \qquad \vb{z}(t_0) = \vb{z}_0, \qquad t \in [t_0, t_1].
+$$
+
+Along a particular solution we use the two Jacobians of the field:
+
+$$
+\mat{J}(t) = \pd{f}{\vb{z}}(\vb{z}(t), \theta, t) \in \R^{n\times n}, \qquad \mat{B}(t) = \pd{f}{\theta}(\vb{z}(t), \theta, t) \in \R^{n\times p}.
+$$
+
+The idea is to differentiate both sides of the equation. If $\mat{P}(t) = \partial\vb{z}(t)/\partial\theta$, the chain rule applied to $f(\vb{z}(t), \theta, t)$ gives $\mat{P}' = \mat{J}\mat{P} + \mat{B}$, and since $\vb{z}(t_0) = \vb{z}_0$ does not depend on $\theta$, $\mat{P}(t_0) = \mat{0}$. The same applies to initial conditions, without term $\mat{B}$ and with $\partial\vb{z}(t_0)/\partial\vb{z}_0 = \mat{I}$. The calculation is formal: it assumes the solution is differentiable and derivatives in $t$ and $\theta$ can be exchanged. The following theorem justifies this.
+
+<Theorem title="Differentiable dependence on data">
+Let $f$ be continuous on an open subset of $\R^n\times\R^p\times\R$ with partial derivatives $\partial f/\partial\vb{z}$ and $\partial f/\partial\theta$ continuous in all variables. Suppose solution $\vb{z}(t; \vb{z}_0, \theta)$ exists on $[t_0, t_1]$. Then it is $C^1$ in $(\vb{z}_0, \theta)$, and its derivatives
+
+$$
+\mat{S}(t) = \pd{\vb{z}(t)}{\vb{z}_0} \in \R^{n\times n}, \qquad \mat{P}(t) = \pd{\vb{z}(t)}{\theta} \in \R^{n\times p}
+$$
+
+are solutions of the **variational equation**
+
+$$
+\mat{S}' = \mat{J}(t)\,\mat{S}, \quad \mat{S}(t_0) = \mat{I}; \qquad\qquad \mat{P}' = \mat{J}(t)\,\mat{P} + \mat{B}(t), \quad \mat{P}(t_0) = \mat{0}.
+$$
+</Theorem>
+
+The columns of $\mat{S}$ and $\mat{P}$ are the <Concept id="m03.ode-sensitivity">ODE sensitivities</Concept>: each tells how the entire trajectory moves when an initial condition or parameter is perturbed. Note that the variational equation is a <Ref to="m03.linear-ode-system">linear system</Ref> with coefficients depending on time through the trajectory: it must be solved **together** with $\vb{z}$, not afterward.
+
+<Proof>
+It suffices to consider $\vb{z}_0$: parameters become state by adding equation $\theta' = \vb{0}$, and then $\mat{P}$ is a block of the matrix $\mat{S}$ of augmented system $(\vb{z}, \theta)$, whose variational equation is precisely $\mat{P}' = \mat{J}\mat{P} + \mat{B}$ with $\mat{P}(t_0) = \mat{0}$.
+
+Take a direction $\vb{v}$ and small $\eta$, and let $\vb{z}(t)$ and $\vb{w}(t)$ be solutions with data $\vb{z}_0$ and $\vb{z}_0 + \eta\vb{v}$. Trajectory $\{\vb{z}(t)\}$ is compact, so it has a compact neighborhood $K$ on which $\partial f/\partial\vb{z}$ is bounded by $M$ and uniformly continuous; by continuous dependence of solutions (another consequence of <Ref to="m03.gronwall-inequality">Grönwall's inequality</Ref>), for small $\eta$, $\vb{w}(t)$ also exists on $[t_0, t_1]$ and stays inside $K$. First, the Lipschitz bound: since $(\vb{w} - \vb{z})' = f(\vb{w}) - f(\vb{z})$ has norm at most $M\norm{\vb{w} - \vb{z}}$, Grönwall gives
+
+$$
+\norm{\vb{w}(t) - \vb{z}(t)} \le \abs{\eta}\,\norm{\vb{v}}\,e^{M(t - t_0)}.
+$$
+
+Now define the remainder $\vb{r}(t) = \vb{w}(t) - \vb{z}(t) - \eta\,\mat{S}(t)\vb{v}$, with $\vb{r}(t_0) = \vb{0}$. Differentiating and adding and subtracting $\mat{J}(\vb{w} - \vb{z})$,
+
+$$
+\vb{r}' = \underbrace{f(\vb{w}) - f(\vb{z}) - \mat{J}(t)(\vb{w} - \vb{z})}_{\vb{q}(t)} + \mat{J}(t)\,\vb{r}.
+$$
+
+By the <Ref to="m03.mean-value-inequality">mean value inequality</Ref>, $\norm{\vb{q}(t)} \le \omega(\norm{\vb{w} - \vb{z}})\,\norm{\vb{w} - \vb{z}}$, where $\omega(\delta) = \sup\{\norm{\partial_{\vb{z}} f(\vb{\xi}) - \partial_{\vb{z}} f(\vb{\zeta})} : \norm{\vb{\xi} - \vb{\zeta}} \le \delta\}$ tends to 0 with $\delta$ by uniform continuity. With the previous bound, $\norm{\vb{q}(t)} \le \eps(\eta)\abs{\eta}$ with $\eps(\eta) \to 0$. Then $\norm{\vb{r}}' \le M\norm{\vb{r}} + \eps(\eta)\abs{\eta}$ and Grönwall again gives $\norm{\vb{r}(t)} \le \eps(\eta)\abs{\eta}\,(t_1 - t_0)\,e^{M(t_1 - t_0)} = o(\eta)$, uniformly in $t$. This says $\vb{w}(t) = \vb{z}(t) + \eta\,\mat{S}(t)\vb{v} + o(\eta)$: the directional derivative exists and equals $\mat{S}(t)\vb{v}$, linear in $\vb{v}$. Since $\mat{S}$ solves a linear ODE whose coefficients depend continuously on $\vb{z}_0$, it also depends continuously on $\vb{z}_0$, and the solution is $C^1$.
+</Proof>
+
+Three examples are worth keeping at hand.
+
+<Example title="Exponential growth">
+With $z' = \theta z$, the solution is $z(t) = z_0 e^{\theta t}$. Here $J = \theta$ and $B = z(t)$. The equation for $S$ is $S' = \theta S$, $S(0) = 1$, so $S(t) = e^{\theta t}$. That for $P$ is $P' = \theta P + z_0 e^{\theta t}$ with $P(0) = 0$, whose solution is $P(t) = t\,z_0\,e^{\theta t}$. Differentiating the closed form with respect to $\theta$ gives the same result. You will implement it in a coding exercise.
+</Example>
+
+<Example title="Linear systems">
+With $\vb{z}' = \mat{A}\vb{z}$, the Jacobian is constant and $\mat{S}(t) = e^{t\mat{A}}$: the <Ref to="m03.matrix-exponential">matrix exponential</Ref> is sensitivity with respect to the initial condition. Sensitivity to input $a_{ij}$ satisfies $\mat{P}' = \mat{A}\mat{P} + \mat{E}_{ij}\vb{z}(t)$, and <Ref to="m03.duhamel-formula">Duhamel's formula</Ref> solves it: $\mat{P}(t) = \int_0^t e^{(t - s)\mat{A}}\mat{E}_{ij}e^{s\mat{A}}\vb{z}_0\,\dd s$.
+</Example>
+
+<Example title="Final time and chaos">
+The derivative with respect to final time is trivial, $\partial\vb{z}(t_1)/\partial t_1 = f(\vb{z}(t_1), \theta, t_1)$, and allows the “depth” $t_1$ to be learned. More interesting is the size of $\mat{S}$: since it solves $\mat{S}' = \mat{J}\mat{S}$, Grönwall gives $\norm{\mat{S}(t)} \le \exp\int_{t_0}^t\norm{\mat{J}(s)}\,\dd s$. The bound is often pessimistic, but in chaotic systems exponential growth is real: $\norm{\mat{S}(t)}$ grows as $e^{\lambda_1 t}$, with $\lambda_1 > 0$ the largest Lyapunov exponent, and gradients with respect to distant initial conditions stop being informative. This is the continuous analog of exploding gradients.
+</Example>
+
+Liouville's formula applied to $\mat{S}' = \mat{J}\mat{S}$ also says
+
+$$
+\det\mat{S}(t) = \exp\int_{t_0}^t \tr\mat{J}(s)\,\dd s > 0.
+$$
+
+Infinitesimal volume around the trajectory expands according to the Jacobian trace, that is, the field's <Ref to="m03.divergence">divergence</Ref>. Remember this: it is half the proof of instantaneous change of variables.
+
+## Cost: forward or backward
+
+Suppose we now want the gradient of a scalar loss $L = \ell(\vb{z}(t_1))$ with respect to the $p$ parameters. By the chain rule,
+
+$$
+\grad_\theta L\T = \grad\ell(\vb{z}(t_1))\T\,\mat{P}(t_1).
+$$
+
+There are two ways to evaluate this product, just as in the <Ref to="m03-l08">chain rule lesson</Ref>.
+
+- **Forward.** Integrate $\mat{P}$ together with $\vb{z}$: a system of $n + np$ equations. Each column of $\mat{P}$, or each combination $\mat{P}\vb{v}$, is a JVP propagated through time: $(\mat{P}\vb{v})' = \mat{J}(\mat{P}\vb{v}) + \mat{B}\vb{v}$. Cost grows linearly with the number of **inputs** $p$, and nothing must be stored.
+- **Backward.** Propagate covector $\grad\ell(\vb{z}(t_1))\T$ from end to beginning, like a VJP. Cost no longer depends on $p$ but on the number of scalar **outputs** (one for a loss), at the price of traveling backward in time.
+
+With $p$ in the millions, as in a network, the first option is impractical. The second is the adjoint method.
+
+| Method | What it integrates | Scalars at once | Memory | Accuracy |
+|---|---|---|---|---|
+| Finite differences | $2p$ solutions of $\vb{z}$ | $n$ | $\bigO(n)$ | $\approx\eps_{\text{máq}}^{2/3}$ with centered differences, depends on step |
+| Forward sensitivities | $(\vb{z}, \mat{P})$ | $n(1 + p)$ | $\bigO(np)$ | exact gradient of the integrator |
+| Backprop through integrator | $\vb{z}$, then chain of VJPs | $n$ | $\bigO(Nn)$ with $N$ steps | exact gradient of the integrator |
+| Adjoint method | $\vb{z}$, then $(\vb{z}, \vb{a}, \vb{g})$ backward | $2n + p$ | $\bigO(n + p)$ | discretized gradient of the ODE |
+
+The last column hides the lesson's most important subtlety; we will examine it carefully.
+
+## The adjoint method
+
+The question reverse mode asks is: how much would $L$ change if I perturbed the state at an intermediate time $t$? Since the future depends on the state at $t$ through the flow, that sensitivity is a function of time.
+
+<Definition title="Adjoint state">
+For $L = \ell(\vb{z}(t_1))$, the **adjoint state** is $\vb{a}(t) = \grad_{\vb{z}(t)} L \in \R^n$: the gradient of the loss with respect to the state at time $t$, letting the dynamics carry that state to $t_1$. In particular $\vb{a}(t_1) = \grad\ell(\vb{z}(t_1))$ and $\vb{a}(t_0) = \grad_{\vb{z}_0} L$.
+</Definition>
+
+<Theorem title="Adjoint method">
+Under the hypotheses of the differentiable-dependence theorem and with $\ell$ of class $C^1$, the adjoint state solves the **adjoint equation**
+
+$$
+\vb{a}'(t) = -\mat{J}(t)\T\vb{a}(t), \qquad \vb{a}(t_1) = \grad\ell(\vb{z}(t_1)),
+$$
+
+and the gradients of $L$ are
+
+$$
+\grad_{\vb{z}_0} L = \vb{a}(t_0), \qquad \grad_\theta L = \int_{t_0}^{t_1}\mat{B}(t)\T\vb{a}(t)\,\dd t.
+$$
+</Theorem>
+
+This is the <Concept id="m03.adjoint-method">adjoint method</Concept>. The adjoint equation is linear, like the variational equation, but transposed and with opposite sign, and is integrated **backward**, from the final condition at $t_1$.
+
+<Proof>
+Let $\vb{a}$ solve the adjoint equation (it exists and is unique: it is linear with continuous coefficients). The key is that the product of an adjoint and a sensitivity changes very simply. With the variational equation,
+
+$$
+\frac{d}{dt}\big(\vb{a}\T\mat{P}\big) = \vb{a}'^{\mathsf{T}}\mat{P} + \vb{a}\T\mat{P}' = -\vb{a}\T\mat{J}\mat{P} + \vb{a}\T(\mat{J}\mat{P} + \mat{B}) = \vb{a}\T\mat{B},
+$$
+
+and similarly $\frac{d}{dt}(\vb{a}\T\mat{S}) = -\vb{a}\T\mat{J}\mat{S} + \vb{a}\T\mat{J}\mat{S} = \vb{0}\T$. Integrating between $t_0$ and $t_1$ with $\mat{P}(t_0) = \mat{0}$ and $\mat{S}(t_0) = \mat{I}$:
+
+$$
+\grad_\theta L\T = \vb{a}(t_1)\T\mat{P}(t_1) = \int_{t_0}^{t_1}\vb{a}\T\mat{B}\,\dd t, \qquad \grad_{\vb{z}_0} L\T = \vb{a}(t_1)\T\mat{S}(t_1) = \vb{a}(t_0)\T.
+$$
+
+Repeating the argument with $t$ instead of $t_0$ as initial time (the sensitivity of $\vb{z}(t_1)$ with respect to $\vb{z}(t)$ also solves the variational equation) yields $\vb{a}(t) = \grad_{\vb{z}(t)} L$ for every $t$: the adjoint equation's solution is the adjoint state in the definition.
+</Proof>
+
+The proof shows the structure: the adjoint is designed so $\vb{a}\T\mat{S}$ is **constant**. What forward mode computes by carrying $\mat{S}$ forward, reverse mode computes by carrying $\vb{a}$ backward, and they meet in the product. Two other derivations are worth knowing: the Lagrangian one, which you will do in a guided exercise and which generalizes to the <Ref to="m22.pontryagin-maximum-principle">Pontryagin maximum principle</Ref>, and the limit of a chain of VJPs, connecting with backpropagation.
+
+### As a limit of VJPs
+
+Discretize the ODE with Euler, $\vb{z}_{k+1} = \vb{z}_k + h f(\vb{z}_k, \theta)$, and backpropagate by hand. Write $\bar{\vb{a}}_k = \grad_{\vb{z}_k} L$, $\mat{J}_k = \partial f/\partial\vb{z}(\vb{z}_k)$ and $\mat{B}_k = \partial f/\partial\theta(\vb{z}_k)$.
+
+<Derivation steps={[
+  { tex: String.raw`\bar{\vb{a}}_k = (\mat{I} + h\mat{J}_k)\T\,\bar{\vb{a}}_{k+1}`, note: "One-step VJP: the Jacobian of a residual block, ∂z_{k+1}/∂z_k, is the identity plus h times the field Jacobian." },
+  { tex: String.raw`\frac{\bar{\vb{a}}_{k+1} - \bar{\vb{a}}_k}{h} = -\mat{J}_k\T\,\bar{\vb{a}}_{k+1}`, note: "Rearranging: a difference quotient of the adjoint." },
+  { tex: String.raw`\vb{a}'(t) = -\mat{J}(t)\T\vb{a}(t)`, note: "As h → 0 and t_k → t: the continuous adjoint equation." },
+  { tex: String.raw`\grad_\theta L = \sum_{k=0}^{N-1} h\,\mat{B}_k\T\,\bar{\vb{a}}_{k+1}`, note: "The same θ appears at every step: each contributes the VJP of its direct dependence on θ, namely h B_k, and contributions add, as with shared weights." },
+  { tex: String.raw`\longrightarrow\ \int_{t_0}^{t_1}\mat{B}(t)\T\vb{a}(t)\,\dd t`, note: "A Riemann sum: the gradient formula in the theorem." }
+]} />
+
+If each block had its own parameters $\theta_k$, as in a ResNet, the gradient with respect to $\theta_k$ would be term $h\,\mat{B}_k\T\bar{\vb{a}}_{k+1}$ of the sum: the integrand of the adjoint method is literally the contribution of each “layer”. In this sense the adjoint method is the continuous version of <Ref to="m09.reverse-mode-ad">reverse-mode automatic differentiation</Ref>.
+
+### The augmented system and constant memory
+
+One piece remains: $\mat{J}(t)$ and $\mat{B}(t)$ are evaluated at $\vb{z}(t)$, and the adjoint is integrated from $t_1$ to $t_0$. If the trajectory has not been saved, it must be **reconstructed** by integrating the ODE itself backward from $\vb{z}(t_1)$. The three are integrated together in the augmented system
+
+$$
+\frac{d}{dt}\begin{bmatrix}\vb{z} \\ \vb{a} \\ \vb{g}\end{bmatrix} = \begin{bmatrix} f(\vb{z}, \theta, t) \\ -\mat{J}\T\vb{a} \\ -\mat{B}\T\vb{a}\end{bmatrix}, \qquad \begin{bmatrix}\vb{z} \\ \vb{a} \\ \vb{g}\end{bmatrix}(t_1) = \begin{bmatrix}\vb{z}(t_1) \\ \grad\ell(\vb{z}(t_1)) \\ \vb{0}\end{bmatrix},
+$$
+
+where $\vb{g}(t) = \int_t^{t_1}\mat{B}\T\vb{a}\,\dd s$ accumulates the gradient, so $\vb{g}(t_0) = \grad_\theta L$. Three observations turn this into a practical algorithm:
+
+- **No Jacobians are needed.** What appears are products $\vb{a}\T\mat{J}$ and $\vb{a}\T\mat{B}$, both obtained from **a single VJP** of function $(\vb{z}, \theta) \mapsto f(\vb{z}, \theta, t)$ with covector $\vb{a}$. With autograd, each evaluation of the right-hand side costs a small multiple of evaluating $f$.
+- **Memory does not depend on the number of steps.** The forward pass only outputs $\vb{z}(t_1)$, and the backward pass needs only the current augmented-system state: $2n + p$ numbers. Backpropagating through the integrator, in contrast, stores every state and internal activation of each $f$ evaluation (you will quantify this on the GPU below, using PyTorch <Ref to="m00.memory-profiling">memory profiling</Ref>).
+- **Losses at multiple times.** If $L = \sum_i \ell_i(\vb{z}(t_i))$, the adjoint jumps at each observation: when passing $t_i$ backward, add $\grad\ell_i(\vb{z}(t_i))$. With running cost $\int r(\vb{z})\,\dd t$, the adjoint equation gains a source term, $\vb{a}' = -\mat{J}\T\vb{a} - \grad r$.
+
+<Figure title="The adjoint backward pass" interactive caption="Model $\vb{z}' = \mat{A}(\theta)(\vb{z} - \vb{c})$ with $\mat{A} = \begin{bmatrix} -k & -\theta \\ \theta & -k\end{bmatrix}$: a spiral falling toward $\vb{c}$. The loss is $L = \tfrac12\norm{\vb{z}(T) - \vb{z}^*}^2$. Play: in the first half RK4 advances and the blue bar counts the states backprop would save; in the second the augmented system travels backward, reconstructs $\vb{z}$ (dashed), carries adjoint $\vb{a}(t)$ (arrow) and accumulates gradient $\vb{g}(t)$, ending at the backprop value. Now increase contraction $k$: forward, the spiral is crushed against $\vb{c}$; backward, every error is amplified by $e^{kT}$. At what $k$ does reconstruction break in float32? And in float64?">
+  <AdjointBackwardPass locale="en" client:visible />
+</Figure>
+
+With $k = 1$, the adjoint reproduces the backprop gradient to about five digits: the difference is RK4 discretization error, discussed shortly. With $k = 5$ in float32, relative error is already 11%. From $k \approx 6$, $\vb{z}(T) - \vb{c}$ measures about $1.8\,e^{-18} \approx 3\cdot 10^{-8}$, of the order of float32 spacing near $\vb{c}$, and each backward-step increment, $h\,\mat{A}(\vb{z} - \vb{c})$, falls below that resolution and is lost when added: reconstruction does not move away from the vicinity of $\vb{c}$, information about $\vb{z}(0)$ has disappeared, and the gradient means nothing. In float64 the threshold is much farther away, because $e^{kT}$ must offset $10^{-16}$ instead of $10^{-7}$; before reaching it, RK4 truncation error already appears, amplified in the same way (0.7% with $k = 10$), and with $k = 12$, where $e^{kT} \approx 4\cdot 10^{15}$, the error is again 11%.
+
+## Optimization and discretization do not commute
+
+In practice no one integrates exactly. There are two paths to a gradient, and they differ:
+
+- **Discretize then optimize.** Fix the integrator (method, steps) and differentiate the resulting program exactly: this is backpropagation through the integrator, or equivalently its **discrete adjoint**. The result is the exact gradient of the function the optimizer actually minimizes.
+- **Optimize then discretize.** Derive the continuous adjoint, then integrate it by some method. The result approximates the exact ODE's gradient, which is not the function evaluated.
+
+With Euler the difference is plain. The discrete adjoint is $\bar{\vb{a}}_k = \bar{\vb{a}}_{k+1} + h\,\mat{J}(\vb{z}_k)\T\bar{\vb{a}}_{k+1}$. Euler applied to the adjoint equation backward from $t_{k+1}$ gives $\vb{a}_k = \vb{a}_{k+1} + h\,\mat{J}(\tilde{\vb{z}}_{k+1})\T\vb{a}_{k+1}$ instead: the Jacobian is evaluated at the other end of the step and moreover at a reconstructed state $\tilde{\vb{z}}_{k+1}$ rather than the saved one. The recurrences differ by $\bigO(h^2)$ per step and $\bigO(h)$ overall. Both converge to the true ODE gradient, but only the first is the derivative of the loss your code computes.
+
+Does it matter? Yes, in three situations. A finite-difference gradient check against the continuous adjoint fails even if everything is programmed correctly. Optimizers combining gradients and function values (line searches, L-BFGS) can find directions that are not descent directions for the actual function. And with adaptive integrators, the backward pass chooses its own steps, different from those of the forward pass.
+
+<Note>
+Forward sensitivities have a remarkable property: if you integrate system $(\vb{z}, \mat{P})$ with the **same** explicit Runge–Kutta method and steps as $\vb{z}$, you obtain exactly the discrete scheme's derivative, because differentiating Runge–Kutta stages with respect to $\theta$ gives the stages of the same Runge–Kutta applied to the variational equation. On the adjoint side, the discrete adjoint of a Runge–Kutta method is itself a Runge–Kutta method with different coefficients, analyzed by W. W. Hager (2000) in optimal control. You will check it numerically in the first cell.
+</Note>
+
+## ResNets and Neural ODEs
+
+<Definition title="Neural ODE">
+A <Concept id="m03.neural-ode">Neural ODE</Concept> is a model $\vb{x} \mapsto \vb{z}(t_1)$, where $\vb{z}$ solves $\vb{z}' = f_\theta(\vb{z}, t)$ with $\vb{z}(t_0) = \vb{x}$ (or an encoding of $\vb{x}$), $f_\theta$ is a neural network, and the output usually passes through a final readout layer. It is evaluated using a numerical integrator, generally adaptive, and trained with the adjoint method or by backpropagating through the integrator.
+</Definition>
+
+Compared with a ResNet you gain three things: parameters are shared along “depth”, cost adapts to each input's difficulty (the integrator decides how many field evaluations, **NFE**, it needs), and the model is invertible by construction, because the backward flow undoes the forward one. But invertibility has a price.
+
+<Theorem title="An ODE flow is an orientation-preserving homeomorphism">
+Let $f$ be of class $C^1$ and suppose solutions of $\vb{z}' = f(\vb{z}, t)$ exist on $[t_0, t_1]$ for every initial condition. Then flow map $\varphi: \vb{z}_0 \mapsto \vb{z}(t_1)$ is a diffeomorphism from $\R^n$ onto its image, with backward flow as inverse, and $\det D\varphi > 0$ at every point.
+</Theorem>
+
+The inverse is immediate: integrating from $t_1$ to $t_0$ returns the initial condition, by uniqueness. Differentiability follows from the previous section's theorem and the determinant's sign from Liouville's formula: $\det\mat{S}(t_1) = \exp\int\tr\mat{J} > 0$. Two solutions never pass through the same point at the same time (in an autonomous field, not even at different times: their orbits do not cross), so the flow cannot “turn space inside out”.
+
+This is the topological limitation that [Dupont, Doucet and Teh (2019)](https://arxiv.org/abs/1904.01681) pointed out with the figure's example. The ring's inner boundary is a circle $C$ surrounding disk $D$. Since $\varphi$ is a homeomorphism, $\varphi(C)$ is a simple closed curve, and the bounded component of $\R^2 \setminus C$ containing $D$ maps to the bounded component of $\R^2 \setminus \varphi(C)$. If a half-plane $H$ contained $\varphi(D)$ without touching $\varphi(C)$, take a point $\vb{p} \in \varphi(D)$ and the half-line from $\vb{p}$ normal to the boundary of $H$, directed inward: it never leaves $H$, and every half-line from a point inside a Jordan curve intersects it. Contradiction. No Neural ODE in $\R^2$ followed by a linear layer separates the disk from the ring; in the figure you saw this in the winding number, always 1.
+
+Their solution is simple: **augment** the state with $q$ zero coordinates, $\vb{z}(t_0) = (\vb{x}, \vb{0}) \in \R^{n + q}$, and let the flow work in the larger space (Augmented Neural ODEs). In $\R^3$ the disk can rise while the ring falls, as in the figure, and in general extra space gives trajectories room to avoid one another. Note what does not have this limitation: a ResNet with finite steps. Map $\vb{z} \mapsto \vb{z} + h f(\vb{z})$ need not be injective if $h$ times the Lipschitz constant of $f$ reaches 1; invertible ResNets impose precisely $h\,\mathrm{Lip}(f) < 1$ to recover invertibility, inheriting Neural ODE topology. The relationship is developed in <Ref to="m16.residual-block">residual blocks</Ref> and <Ref to="m19.flow-topology-limits">topological limits of flows</Ref>.
+
+## Instantaneous change of variables
+
+Now let the initial condition be random: $\vb{z}(t_0) \sim p_0$. Each particle follows the field and the distribution of $\vb{z}(t)$ has density $p_t$. How does density change **along a particle**?
+
+<Theorem title="Instantaneous change of variables">
+Let $f$ be of class $C^1$ with global flow, and let $\vb{z}(t_0)$ be a random variable with density $p_0$. Then density $p_t$ of $\vb{z}(t)$ satisfies, along each trajectory,
+
+$$
+\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\pd{f}{\vb{z}}(\vb{z}(t), t).
+$$
+</Theorem>
+
+This is the <Concept id="m03.instantaneous-change-of-variables">instantaneous change-of-variables</Concept> formula, introduced by [Chen et al. (2018)](https://arxiv.org/abs/1806.07366) to construct continuous normalizing flows. You will prove it from Liouville in a guided exercise; the one-line idea is that <Ref to="m03.change-of-variables">change of variables</Ref> says $p_t(\varphi_t(\vb{z}_0))\,\det D\varphi_t(\vb{z}_0) = p_0(\vb{z}_0)$, and Liouville turns that determinant into the exponential of an integral of traces.
+
+There is a second, more physical proof using the <Ref to="m03.transport-continuity-equation">continuity equation</Ref>. Mass is conserved, so $\partial_t p + \nabla\cdot(p f) = 0$. Expanding the divergence of a product and using the chain rule along the trajectory,
+
+$$
+\frac{d}{dt}p_t(\vb{z}(t)) = \partial_t p + f\cdot\grad p = -p\,\nabla\cdot f,
+$$
+
+and $\nabla\cdot f = \tr(\partial f/\partial\vb{z})$. A particle's density falls where the flow diverges and rises where it converges.
+
+<Figure title="Flowing density" interactive caption="The field transports the standard Gaussian. Color is $p_t$, calculated by integrating each pixel backward to $t = 0$. Drag particle $\vb{z}_0$: the orange curve is $\ell(t) = -\int_0^t \operatorname{tr}\,\partial f/\partial\vb{z}\,\mathrm{d}s$, accumulated along its trajectory; the dashed line is $-\log\abs{\det\mat{J}_t}$ of the flow map calculated with finite differences. They agree to six digits. Compare the three fields: where does density fall in ‘Two modes’? Why does nothing change in the swirl? What is $\ell(2)$ in the spiral?">
+  <DensityFlow locale="en" client:visible />
+</Figure>
+
+A discrete normalizing flow costs a determinant, generally $\bigO(n^3)$, so these architectures are designed with triangular Jacobians. The continuous version only needs the trace, but the exact trace is not free either: $\tr\mat{J} = \sum_i \vb{e}_i\T\mat{J}\vb{e}_i$ costs $n$ VJPs (or JVPs). [FFJORD (Grathwohl et al., 2019)](https://arxiv.org/abs/1810.01367) replaces it with the **Hutchinson estimator**: if $\vb{\eps}$ is a random vector with $\E[\vb{\eps}\vb{\eps}\T] = \mat{I}$,
+
+$$
+\E\big[\vb{\eps}\T\mat{J}\vb{\eps}\big] = \E\big[\tr(\mat{J}\vb{\eps}\vb{\eps}\T)\big] = \tr\big(\mat{J}\,\E[\vb{\eps}\vb{\eps}\T]\big) = \tr\mat{J},
+$$
+
+and each sample costs a single VJP, $\vb{\eps}\T\mat{J}$. It is unbiased, so the stochastic gradient of log likelihood remains unbiased; its variance, which you will calculate below, is the price (you will study it in depth as <Ref to="m09.randomized-trace-estimation">randomized trace estimation</Ref>). With log likelihood available, a continuous flow is trained by maximum likelihood: integrate $\vb{x}$ backward to the base together with $\ell$, and $\log p_{\text{modelo}}(\vb{x}) = \log p_0(\vb{z}(t_0)) - \int_{t_0}^{t_1}\tr\mat{J}\,\dd t$. Flow matching, in <Ref to="m19.conditional-flow-matching">its lesson</Ref>, trains the same kind of model without integration during training.
+
+## Practical problems
+
+**Backward reconstruction.** The adjoint reconstructs $\vb{z}(t)$ by integrating the ODE backward, and dynamics contracting forward expand backward: if eigenvalues of $\mat{J}$ have real part $\le -k$, errors in $\vb{z}(t_1)$ are amplified as $e^{k(t_1 - t_0)}$. Classifiers tend to learn exactly that, fields carrying different inputs toward a few regions. [Gholami, Keutzer and Biros (2019)](https://arxiv.org/abs/1902.10298) showed that this produces incorrect gradients in real Neural ODEs and proposed saving **checkpoints**: a few forward-pass states from which each segment is reintegrated forward during the backward pass. This is familiar <Ref to="m21.gradient-checkpointing">gradient checkpointing</Ref>, with its memory–recomputation tradeoff (optimal in the sense of <Ref to="m09.binomial-checkpointing">binomial checkpointing</Ref>).
+
+**Stiffness and number of evaluations.** With an adaptive integrator, tolerance decides NFE, not you. During training, learned dynamics can become stiff (very negative, disparate eigenvalues of $\mat{J}$), and an explicit method then needs steps $h \lesssim 2/\abs{\lambda}$ for <Ref to="m03.explicit-euler-stability">stability</Ref> alone, not accuracy: cost per iteration rises without model improvement. Chen et al. already observed NFE increasing with training; [Finlay et al. (2020)](https://arxiv.org/abs/2002.02798) tackle it by regularizing kinetic energy $\int\norm{f}^2$ and the Jacobian's Frobenius norm, favoring straight trajectories and smooth fields. The classical alternative is <Ref to="m09.stiffness-implicit-methods">implicit methods</Ref>.
+
+**Exact trace.** In large dimension $n$, $n$ VJPs per field evaluation multiply cost by $n$. Hutchinson reduces it to one, with variance.
+
+## Implementation from scratch
+
+We begin with a meaningful system: the Lotka–Volterra model of prey $x$ and predators $y$,
+
+$$
+x' = \alpha x - \beta xy, \qquad y' = \delta xy - \gamma y, \qquad \theta = (\alpha, \beta, \delta, \gamma).
+$$
+
+We simulate data with $\theta = (1, 0.5, 0.5, 1)$ observed every $0.5$ time units with noise, and calculate the gradient of $L(\theta) = \tfrac12\sum_i\norm{\vb{z}(t_i) - \vb{y}_i}^2$ at another point in three ways: centered finite differences, forward sensitivities (a system of $2 + 2\cdot 4 = 10$ equations), and the adjoint method (a backward pass of $2 + 2 + 4 = 8$, with jumps at observations). All use the same fixed-step RK4.
+
+```python run title="Lotka–Volterra sensitivities in three ways"
+import numpy as np
+import time
+
+def f(z, th):
+    x, y = z
+    a, b, d, g = th
+    return np.array([a * x - b * x * y, d * x * y - g * y])
+
+def f_z(z, th):                       # jacobiano respecto del estado, 2x2
+    x, y = z
+    a, b, d, g = th
+    return np.array([[a - b * y, -b * x], [d * y, d * x - g]])
+
+def f_th(z, th):                      # jacobiano respecto de los parámetros, 2x4
+    x, y = z
+    return np.array([[x, -x * y, 0.0, 0.0], [0.0, 0.0, x * y, -y]])
+
+def rk4_step(F, u, h):
+    k1 = F(u)
+    k2 = F(u + 0.5 * h * k1)
+    k3 = F(u + 0.5 * h * k2)
+    k4 = F(u + h * k3)
+    return u + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
+
+th_true = np.array([1.0, 0.5, 0.5, 1.0])
+z0 = np.array([1.0, 1.0])
+t_obs = np.arange(1, 21) * 0.5        # 20 observaciones en (0, 10]
+m = 20                                # pasos de RK4 entre observaciones
+h = 0.5 / m
+
+def trayectoria(th):
+    z, out = z0.copy(), []
+    for _ in t_obs:
+        for _ in range(m):
+            z = rk4_step(lambda u: f(u, th), z, h)
+        out.append(z)
+    return np.array(out)
+
+rng = np.random.default_rng(0)
+datos = trayectoria(th_true) + 0.05 * rng.normal(size=(len(t_obs), 2))
+
+def loss(th):
+    return 0.5 * np.sum((trayectoria(th) - datos) ** 2)
+
+def grad_fd(th, eps=1e-6):
+    return np.array([(loss(th + eps * e) - loss(th - eps * e)) / (2 * eps) for e in np.eye(len(th))])
+
+def grad_sensibilidades(th):
+    n, p = 2, len(th)
+    def F(u):                         # u = (z, P) con P de 2x4 aplanada
+        z, P = u[:n], u[n:].reshape(n, p)
+        return np.concatenate([f(z, th), (f_z(z, th) @ P + f_th(z, th)).ravel()])
+    u = np.concatenate([z0, np.zeros(n * p)])
+    g = np.zeros(p)
+    for i in range(len(t_obs)):
+        for _ in range(m):
+            u = rk4_step(F, u, h)
+        z, P = u[:n], u[n:].reshape(n, p)
+        g += (z - datos[i]) @ P       # regla de la cadena en cada observación
+    return g
+
+def grad_adjunto(th):
+    n, p = 2, len(th)
+    z = z0.copy()                     # pase hacia delante: solo se conserva z(t1)
+    for _ in range(len(t_obs) * m):
+        z = rk4_step(lambda u: f(u, th), z, h)
+    def G(u):                         # sistema aumentado (z, a, g)
+        z, a = u[:n], u[n:2 * n]
+        return np.concatenate([f(z, th), -f_z(z, th).T @ a, -f_th(z, th).T @ a])
+    u = np.concatenate([z, np.zeros(n), np.zeros(p)])
+    for i in reversed(range(len(t_obs))):
+        u[n:2 * n] += u[:n] - datos[i]    # salto del adjunto en la observación t_i
+        for _ in range(m):
+            u = rk4_step(G, u, -h)        # hacia atrás en el tiempo
+    return u[2 * n:], u[n:2 * n]          # gradiente respecto de theta y de z0
+
+th = np.array([0.8, 0.4, 0.6, 1.1])
+for nombre, fn in [("diferencias finitas", grad_fd), ("sensibilidades", grad_sensibilidades),
+                   ("adjunto", lambda t: grad_adjunto(t)[0])]:
+    t0 = time.perf_counter()
+    g = fn(th)
+    print(f"{nombre:20s} {np.array2string(g, precision=6)}   {1e3 * (time.perf_counter() - t0):6.0f} ms")
+
+gF, gA, gD = grad_sensibilidades(th), grad_adjunto(th)[0], grad_fd(th)
+print(f"\nmax |sensibilidades - dif. finitas| = {np.abs(gF - gD).max():.1e}")
+print(f"max |sensibilidades - adjunto|      = {np.abs(gF - gA).max():.1e}")
+```
+
+The three agree to seven or eight significant digits, but not in the same way. Sensitivities and finite differences differ by $10^{-8}$, the inherent noise of finite differences: both measure the derivative of the discrete function computed by `trayectoria`, as the Runge–Kutta note predicted. The adjoint differs slightly more, on the order of $10^{-6}$: it is the exact ODE gradient discretized with RK4, and the difference is its $\bigO(h^4)$ truncation error. With four parameters, all three cost the same. See how they scale as $p$ grows: a field $\vb{z}' = \tanh(\mat{W}\vb{z})$ with $\mat{W} \in \R^{n\times n}$, that is, $p = n^2$ parameters.
+
+```python run title="How cost scales with parameter count"
+def coste(n, N=40):
+    r = np.random.default_rng(1)
+    W = r.normal(size=(n, n)) / np.sqrt(n)
+    z0 = r.normal(size=n)
+    hh, idx = 1.0 / N, np.arange(n)
+    # sensibilidades hacia delante: P tiene n x n^2 entradas
+    def F(u):
+        z, P = u[:n], u[n:].reshape(n, n * n)
+        s = 1 - np.tanh(W @ z) ** 2
+        dP = ((s[:, None] * W) @ P).reshape(n, n, n)
+        dP[idx, idx, :] += s[:, None] * z[None, :]     # término B: d tanh(Wz)_i / dW_il = s_i z_l
+        return np.concatenate([np.tanh(W @ z), dP.ravel()])
+    t0 = time.perf_counter()
+    u = np.concatenate([z0, np.zeros(n ** 3)])
+    for _ in range(N):
+        u = rk4_step(F, u, hh)
+    gF = u[:n] @ u[n:].reshape(n, n * n)                # L = |z(1)|^2 / 2
+    tF = time.perf_counter() - t0
+    # adjunto: z hacia delante, (z, a, g) hacia atrás
+    t0 = time.perf_counter()
+    z = z0.copy()
+    for _ in range(N):
+        z = rk4_step(lambda v: np.tanh(W @ v), z, hh)
+    def G(u):
+        z, a = u[:n], u[n:2 * n]
+        sa = (1 - np.tanh(W @ z) ** 2) * a              # un VJP del campo da los dos productos
+        return np.concatenate([np.tanh(W @ z), -W.T @ sa, -np.outer(sa, z).ravel()])
+    u = np.concatenate([z, z, np.zeros(n * n)])
+    for _ in range(N):
+        u = rk4_step(G, u, -hh)
+    tA = time.perf_counter() - t0
+    return tF, tA, np.abs(gF - u[2 * n:]).max() / np.abs(gF).max()
+
+print(" n      p   escalares (sens.)   escalares (adj.)   t sens. (ms)   t adj. (ms)   dif. relativa")
+for n in [4, 8, 16, 32]:
+    tF, tA, err = coste(n)
+    print(f"{n:2d} {n*n:6d} {n + n**3:19d} {2*n + n*n:18d} {1e3*tF:14.1f} {1e3*tA:13.1f} {err:15.1e}")
+```
+
+The scalar column says it all: with $n = 32$, sensitivities integrate $32\,800$ numbers at once and the adjoint $1\,088$. For small $n$, interpreter time dominates and both methods take milliseconds; as $n$ grows, sensitivity work grows as $n^4$ per step (product $\mat{J}\mat{P}$ of $n\times n$ by $n\times n^2$), and adjoint work as $n^2$, and with $n = 32$ the adjoint is already about twenty times faster. Both gradients agree to $10^{-9}$.
+
+With the adjoint gradient, fitting parameters is a call to `scipy.optimize.minimize`:
+
+```python run title="Fitting Lotka–Volterra to data"
+from scipy.optimize import minimize
+
+t0 = time.perf_counter()
+res = minimize(loss, th, jac=lambda t: grad_adjunto(t)[0], method="L-BFGS-B", bounds=[(1e-3, None)] * 4)
+print(f"iteraciones: {res.nit}   evaluaciones: {res.nfev}   tiempo: {time.perf_counter() - t0:.2f} s")
+print("theta estimado:", np.round(res.x, 4), "   verdadero:", th_true)
+print(f"pérdida final: {res.fun:.5f}   (ruido esperado: 0.5 * 40 * 0.05^2 = {0.5 * 40 * 0.05**2:.3f})")
+```
+
+L-BFGS converges in about fifteen iterations to parameters differing from the true values by less than 1%, and the final loss, $0.027$, is of the order noise alone would produce ($0.05$ in expectation): no unexplained structure remains. Now the experiment separating the two gradients. With Euler, the difference between discrete adjoint (exact for the code) and discretized continuous adjoint is much more visible than with RK4:
+
+```python run title="Discretize then optimize versus optimize then discretize"
+def euler_traj(th, N):
+    hE = t_obs[-1] / N
+    zs = [z0]
+    for _ in range(N):
+        zs.append(zs[-1] + hE * f(zs[-1], th))
+    return np.array(zs), hE
+
+def loss_euler(th, N):
+    zs, hE = euler_traj(th, N)
+    return 0.5 * np.sum((zs[np.rint(t_obs / hE).astype(int)] - datos) ** 2)
+
+def grad_discreto(th, N):              # retropropagar a mano a través de Euler
+    zs, hE = euler_traj(th, N)
+    obs = {int(round(t / hE)): i for i, t in enumerate(t_obs)}
+    a, g = np.zeros(2), np.zeros(4)
+    for k in range(N, 0, -1):
+        if k in obs:
+            a = a + zs[k] - datos[obs[k]]
+        g = g + hE * f_th(zs[k - 1], th).T @ a        # jacobianos en z_{k-1}, el inicio del paso
+        a = a + hE * f_z(zs[k - 1], th).T @ a
+    return g
+
+def grad_continuo(th, N):              # adjunto continuo integrado con Euler hacia atrás
+    zs, hE = euler_traj(th, N)
+    obs = {int(round(t / hE)): i for i, t in enumerate(t_obs)}
+    z, a, g = zs[-1], np.zeros(2), np.zeros(4)
+    for k in range(N, 0, -1):
+        if k in obs:
+            a = a + z - datos[obs[k]]
+        z, a, g = z - hE * f(z, th), a + hE * f_z(z, th).T @ a, g + hE * f_th(z, th).T @ a
+    return g
+
+g_exacto = grad_sensibilidades(th)     # RK4 fino: el gradiente de la EDO, casi exacto
+print("   N   |discreto - dif.fin.|   |continuo - discreto|/|g|   |discreto - EDO|/|g|")
+for N in [200, 400, 800, 1600]:
+    gd, gc = grad_discreto(th, N), grad_continuo(th, N)
+    gfd = np.array([(loss_euler(th + 1e-6 * e, N) - loss_euler(th - 1e-6 * e, N)) / 2e-6 for e in np.eye(4)])
+    nrm = np.abs(gd).max()
+    print(f"{N:5d} {np.abs(gd - gfd).max():17.1e} {np.abs(gc - gd).max() / nrm:23.3f} {np.abs(gd - g_exacto).max() / nrm:22.3f}")
+```
+
+The first column confirms the discrete gradient is the exact derivative of the program (finite differences agree up to their own noise). The second and third are approximately halved each time $N$ doubles: both approximations to the ODE gradient have error $\bigO(h)$. But with $N = 200$ the continuous adjoint differs by 68% from the gradient of the function actually evaluated. A gradient check would flag it as a programming error.
+
+Finally, instantaneous change of variables and Hutchinson's estimator. For the figure's “Two modes” field, we integrate the trajectory together with the variational equation and $\ell' = -\tr\mat{J}$; then we compare predicted density with a Monte Carlo count of $50\,000$ transported particles.
+
+```python run title="Instantaneous change of variables and Hutchinson trace"
+def campo(z):
+    x, y = z
+    return np.array([1.6 * np.tanh(2.5 * x) - 0.45 * x, -0.35 * y + 0.25 * x])
+
+def jac(z):
+    x, y = z
+    return np.array([[4 / np.cosh(2.5 * x) ** 2 - 0.45, 0.0], [0.25, -0.35]])
+
+def F(u):                                  # u = (z, S, ell)
+    z, S = u[:2], u[2:6].reshape(2, 2)
+    J = jac(z)
+    return np.concatenate([campo(z), (J @ S).ravel(), [-np.trace(J)]])
+
+zi, T, n = np.array([0.25, 0.6]), 2.0, 200
+u = np.concatenate([zi, np.eye(2).ravel(), [0.0]])
+for _ in range(n):
+    u = rk4_step(F, u, T / n)
+zT, S, ell = u[:2], u[2:6].reshape(2, 2), u[6]
+print(f"ell(T) = -∫ tr J = {ell:.8f}     -log det S(T) = {-np.log(np.linalg.det(S)):.8f}")
+
+logp0 = lambda z: -np.log(2 * np.pi) - 0.5 * np.sum(z ** 2, axis=0)
+p_pred = np.exp(logp0(zi) + ell)
+rng = np.random.default_rng(0)
+Z = rng.normal(size=(2, 50_000))
+for _ in range(40):
+    Z = rk4_step(campo, Z, T / 40)        # las 50 000 partículas a la vez
+lado = 0.2
+cuenta = np.all(np.abs(Z - zT[:, None]) < lado / 2, axis=0).sum()
+print(f"densidad en z(T): predicha {p_pred:.3f}   Monte Carlo {cuenta / 50_000 / lado**2:.3f} ({cuenta} partículas en la caja)")
+
+# Hutchinson en dimensión 200: J = diag(s) W, el jacobiano de tanh(Wz + b)
+d = 200
+W = rng.normal(size=(d, d)) / np.sqrt(d)
+b, z = rng.normal(size=d), rng.normal(size=d)
+s = 1 - np.tanh(W @ z + b) ** 2
+J = s[:, None] * W
+vjp = lambda v: (v * s) @ W                # v^T J sin formar J (un VJP)
+K = 2000
+gauss = np.array([e @ vjp(e) for e in rng.normal(size=(K, d))])
+rade = np.array([e @ vjp(e) for e in rng.choice([-1.0, 1.0], size=(K, d))])
+Js = (J + J.T) / 2
+print(f"\ntraza exacta (d = {d} VJP): {np.trace(J):.4f}")
+print(f"Gauss:      media {gauss.mean():.4f}   desv. por muestra {gauss.std():.3f}   teoría {np.sqrt(2 * np.sum(Js**2)):.3f}")
+print(f"Rademacher: media {rade.mean():.4f}   desv. por muestra {rade.std():.3f}   teoría {np.sqrt(2 * (np.sum(Js**2) - np.sum(np.diag(J)**2))):.3f}")
+```
+
+The integral of the trace and log determinant of the variational equation agree to eight digits, and predicted density $0.316$ lies within the Monte Carlo count's error. Note that it is twice the maximum of the initial Gaussian: the flow has concentrated mass in one mode. The Hutchinson part is humbling: the trace is $0.53$ and the standard deviation of **each sample** is $8.4$. The estimator is unbiased and cheap, but many samples must be averaged or very noisy gradients accepted. Measured deviations agree with formulas $\Var = 2\norm{\mat{J}_s}_F^2$ for Gaussian vectors and $\Var = 2(\norm{\mat{J}_s}_F^2 - \sum_i J_{ii}^2)$ for Rademacher, with $\mat{J}_s = (\mat{J} + \mat{J}\T)/2$: Rademacher removes the diagonal contribution and is therefore never worse.
+
+## Neural ODE from scratch in PyTorch
+
+Now on the GPU, with a neural field. We reproduce Chen et al.'s toy example: a spiral generated by $\vb{z}' = (\vb{z}^{3})\mat{A}$, with componentwise cube, and a network $f_\theta(\vb{z}) = \mathrm{MLP}(\vb{z}^{3})$ that must learn the dynamics from short trajectory segments. First, by backpropagating through a handwritten RK4.
+
+```python run runtime=local title="Training a Neural ODE by backpropagation through RK4"
+import time
+import torch
+import torch.nn as nn
+
+torch.manual_seed(0)
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+print("dispositivo:", torch.cuda.get_device_name(0) if dev == "cuda" else "cpu")
+
+A_true = torch.tensor([[-0.1, 2.0], [-2.0, -0.1]], device=dev)
+f_true = lambda z: (z ** 3) @ A_true
+
+def rk4(f, z0, t, substeps=1):
+    """z' = f(z) con RK4 de paso fijo; devuelve z en todos los instantes de t, forma (len(t), ..., dim)."""
+    zs, z = [z0], z0
+    for i in range(len(t) - 1):
+        h = (t[i + 1] - t[i]) / substeps
+        for _ in range(substeps):
+            k1 = f(z); k2 = f(z + 0.5 * h * k1); k3 = f(z + 0.5 * h * k2); k4 = f(z + h * k3)
+            z = z + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
+        zs.append(z)
+    return torch.stack(zs)
+
+t_all = torch.linspace(0.0, 25.0, 1000, device=dev)
+with torch.no_grad():
+    z_true = rk4(f_true, torch.tensor([[2.0, 0.0]], device=dev), t_all, substeps=2)[:, 0]
+
+class Campo(nn.Module):
+    def __init__(self, hidden=64):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(2, hidden), nn.Tanh(), nn.Linear(hidden, 2))
+    def forward(self, z):
+        return self.net(z ** 3)
+
+campo = Campo().to(dev)
+iters = 800
+opt = torch.optim.Adam(campo.parameters(), lr=5e-3)
+sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, iters)
+B, Lseg = 32, 20                                  # 32 tramos de 20 instantes
+t_seg = t_all[:Lseg] - t_all[0]
+t0 = time.perf_counter()
+for it in range(1, iters + 1):
+    s = torch.randint(0, len(t_all) - Lseg, (B,), device=dev)
+    objetivo = torch.stack([z_true[s + i] for i in range(Lseg)])
+    pred = rk4(campo, z_true[s], t_seg)           # backprop a través de los 19 pasos
+    loss = (pred - objetivo).abs().mean()
+    opt.zero_grad(); loss.backward(); opt.step(); sched.step()
+    if it % 200 == 0:
+        with torch.no_grad():
+            err = (rk4(campo, z_true[:1], t_all)[:, 0] - z_true).abs().mean().item()
+        print(f"iteración {it:4d}   pérdida del lote {loss.item():.4f}   error medio en la espiral completa {err:.3f}")
+print(f"tiempo de entrenamiento: {time.perf_counter() - t0:.0f} s")
+```
+
+The model sees segments of 20 time points (half a time unit) and ultimately reproduces the entire 25-unit spiral by integrating from a single point, with mean error of a few tenths on a spiral of radius 2: the learned field generalizes beyond training segments because it learns the law, not the trajectory. Now the adjoint method as a <Ref to="m00.custom-autograd-function">custom autograd function</Ref>: `forward` integrates without a graph and saves only the states it returns; `backward` integrates the augmented system backward and obtains $\vb{a}\T\mat{J}$ and $\vb{a}\T\mat{B}$ with one `torch.autograd.grad` per evaluation.
+
+```python run runtime=local title="The adjoint method as torch.autograd.Function"
+class ODEAdjunta(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, z0, t, n_sub, f, *params):
+        with torch.no_grad():                         # sin grafo: no se guarda ningún paso
+            zs = rk4(f, z0, t, n_sub)
+        ctx.f, ctx.n_sub = f, n_sub
+        ctx.save_for_backward(t, zs[-1], *params)
+        return zs
+
+    @staticmethod
+    def backward(ctx, gzs):
+        t, zT, *params = ctx.saved_tensors
+        f, n_sub = ctx.f, ctx.n_sub
+        def lado_derecho(z, a):                       # (f, -a^T J, -a^T B) con un solo VJP
+            with torch.enable_grad():
+                z = z.detach().requires_grad_(True)
+                fz = f(z)
+                vjp = torch.autograd.grad(fz, (z, *params), a, allow_unused=True)
+            return fz.detach(), [-v if v is not None else torch.zeros_like(p) for v, p in zip(vjp, (z, *params))]
+        z, a = zT, gzs[-1].clone()
+        g = [torch.zeros_like(p) for p in params]
+        for i in range(len(t) - 1, 0, -1):
+            h = -(t[i] - t[i - 1]) / n_sub
+            for _ in range(n_sub):                    # RK4 hacia atrás sobre (z, a, g)
+                f1, d1 = lado_derecho(z, a)
+                f2, d2 = lado_derecho(z + 0.5 * h * f1, a + 0.5 * h * d1[0])
+                f3, d3 = lado_derecho(z + 0.5 * h * f2, a + 0.5 * h * d2[0])
+                f4, d4 = lado_derecho(z + h * f3, a + h * d3[0])
+                z = z + (h / 6) * (f1 + 2 * f2 + 2 * f3 + f4)
+                a = a + (h / 6) * (d1[0] + 2 * d2[0] + 2 * d3[0] + d4[0])
+                g = [gi + (h / 6) * (u1 + 2 * u2 + 2 * u3 + u4) for gi, u1, u2, u3, u4 in zip(g, d1[1:], d2[1:], d3[1:], d4[1:])]
+            a = a + gzs[i - 1]                        # salto del adjunto en la observación t_{i-1}
+        return (a, None, None, None, *g)
+
+def odeint_adjunto(f, z0, t, n_sub=1):
+    return ODEAdjunta.apply(z0, t, n_sub, f, *f.parameters())
+
+# 1) mismos gradientes, en float64 para ver la diferencia de discretización y no el redondeo
+campo64 = Campo().double().to(dev)
+campo64.load_state_dict({k: v.double() for k, v in campo.state_dict().items()})
+z0b = z_true[torch.arange(0, 800, 50)].double()
+tt = torch.linspace(0, 1.0, 11, device=dev, dtype=torch.float64)
+def gradientes(adjunto, n_sub):
+    campo64.zero_grad()
+    out = odeint_adjunto(campo64, z0b, tt, n_sub) if adjunto else rk4(campo64, z0b, tt, n_sub)
+    (out ** 2).sum().backward()
+    return torch.cat([p.grad.flatten() for p in campo64.parameters()])
+for n_sub in [1, 2, 4, 8]:
+    g_bp, g_adj = gradientes(False, n_sub), gradientes(True, n_sub)
+    print(f"subpasos {n_sub}: |adjunto - backprop| / |backprop| = {((g_adj - g_bp).norm() / g_bp.norm()).item():.1e}")
+
+# 2) memoria pico en la GPU al crecer el número de pasos
+def memoria(adjunto, pasos, batch=512, hidden=128):
+    net = Campo(hidden).to(dev)
+    z0 = torch.randn(batch, 2, device=dev) * 0.5
+    t2 = torch.linspace(0, 1.0, 2, device=dev)
+    torch.cuda.synchronize(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    t0 = time.perf_counter()
+    out = odeint_adjunto(net, z0, t2, pasos) if adjunto else rk4(net, z0, t2, pasos)
+    (out[-1] ** 2).sum().backward()
+    torch.cuda.synchronize()
+    return (torch.cuda.max_memory_allocated() - base) / 2**20, 1e3 * (time.perf_counter() - t0)
+
+if dev == "cuda":
+    print("\npasos   backprop: MiB    ms   |  adjunto: MiB    ms")
+    for pasos in [50, 100, 200, 400]:
+        mb, tb = memoria(False, pasos)
+        ma, ta = memoria(True, pasos)
+        print(f"{pasos:5d} {mb:16.1f} {tb:6.0f}   | {ma:13.1f} {ta:6.0f}")
+
+try:
+    from torchdiffeq import odeint_adjoint
+
+    class ConTiempo(nn.Module):                   # torchdiffeq llama a f(t, z)
+        def __init__(self, f):
+            super().__init__()
+            self.f = f
+        def forward(self, t, z):
+            return self.f(z)
+
+    campo64.zero_grad()
+    out = odeint_adjoint(ConTiempo(campo64), z0b, tt, method="rk4", options={"step_size": 0.025})
+    (out ** 2).sum().backward()
+    g_lib = torch.cat([p.grad.flatten() for p in campo64.parameters()])
+    g_bp = gradientes(False, 4)                   # backprop por el RK4 propio con el mismo paso, h = 0.025
+    print("\ntorchdiffeq disponible:")
+    print(f"  max |z(1) torchdiffeq - z(1) propio|           = {(out[-1] - rk4(campo64, z0b, tt, 4)[-1]).abs().max().item():.1e}")
+    print(f"  |adjunto torchdiffeq - backprop| / |backprop| = {((g_lib - g_bp).norm() / g_bp.norm()).item():.1e}")
+except ImportError:
+    print("\ntorchdiffeq no está instalado: la comparación con la librería se omite (pip install torchdiffeq).")
+```
+
+Three results. Adjoint and backprop gradients differ by about four parts per thousand with one substep ($h = 0.1$), and the difference falls by between 16 and 40 times whenever substeps double, to $3\times 10^{-7}$ with eight: this is RK4's $\bigO(h^4)$ error (factor 16 in the asymptotic regime), again the gap between optimizing then discretizing and the reverse. Backprop memory grows linearly with steps (about 52 MiB per 50 steps for this batch and network), while adjoint memory stays below 1 MiB regardless of steps. And the adjoint is slower, in our runs between 40% longer and a little over twice as long depending on GPU load, because in the backward pass it reevaluates the field to reconstruct $\vb{z}$ and performs a VJP at each stage: memory is traded for computation. Training takes around one or two minutes depending on GPU load, because each iteration launches hundreds of tiny operations. If torchdiffeq is installed, the cell's final part compares its `odeint_adjoint` with ours: the trajectory should agree within RK4 error with $h = 0.025$ (its `"rk4"` method is the 3/8-rule variant, also fourth order), and its adjoint gradient should differ from backprop on the same scale as ours at that step size.
+
+## With libraries
+
+Outside a course, nobody maintains their own adjoint integrator. Three common references:
+
+- **torchdiffeq** (PyTorch, from the Neural ODE authors): `odeint(f, z0, t, method="dopri5", rtol=..., atol=...)` backpropagates through the integrator, while `odeint_adjoint` with the same signature uses the continuous adjoint; `f` must be an `nn.Module` to find parameters, and the `adjoint_params` argument allows them to be specified manually.
+- **Diffrax** (JAX, by P. Kidger): the gradient choice is explicit; its default, `RecursiveCheckpointAdjoint`, differentiates the discrete integrator with checkpointing, i.e. discretize then optimize with bounded memory, while `BacksolveAdjoint` is this lesson's continuous adjoint.
+- **SUNDIALS** (CVODES, IDAS), in C with interfaces in many languages: forward and adjoint sensitivities with implicit integrators for stiff problems, the engineering and science standard.
+
+```python
+import torch
+from torchdiffeq import odeint, odeint_adjoint
+
+class Campo(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = torch.nn.Sequential(torch.nn.Linear(2, 64), torch.nn.Tanh(), torch.nn.Linear(64, 2))
+    def forward(self, t, z):              # torchdiffeq espera f(t, z)
+        return self.net(z)
+
+f = Campo()
+z0, t = torch.randn(128, 2), torch.linspace(0, 1, 10)
+z = odeint_adjoint(f, z0, t, method="dopri5", rtol=1e-5, atol=1e-7)   # forma (10, 128, 2)
+z[-1].pow(2).sum().backward()            # memoria constante en el número de pasos
+```
+
+The practical rule from this lesson: if memory permits, backpropagate through the integrator (or use checkpointing) and get the exact gradient of what you calculate; use the continuous adjoint when memory is the bottleneck, with tight tolerances and monitoring backward reconstruction.
+
+## Common mistakes
+
+<Warning title="Reconstructing the state backward in contracting dynamics">
+If dynamics contract forward, the adjoint integrates them backward in the expanding direction, and error in $\vb{z}(t_1)$ is amplified as $e^{k(t_1 - t_0)}$. In float32, with $k(t_1 - t_0) \gtrsim 15$, no information remains: the gradient can be arbitrarily bad without anything failing. Check reconstruction error $\norm{\tilde{\vb{z}}(t_0) - \vb{z}_0}$, which is free since you know $\vb{z}_0$, and if it is large use checkpoints or backpropagate through the integrator.
+</Warning>
+
+<Warning title="Assuming the continuous adjoint is the discretized model's gradient">
+The numerically integrated continuous adjoint approximates the exact ODE's gradient, with an error on the order of the integrator, and is not the derivative of the function evaluated by your code. A finite-difference gradient check will fail by that amount, and line searches can misbehave. If you need the exact discrete model gradient, backpropagate through the integrator, use forward sensitivities with the same method and steps, or use a discrete adjoint.
+</Warning>
+
+<Warning title="Ignoring growth in the number of field evaluations">
+With an adaptive integrator, NFE depends on the stiffness of the learned dynamics and often grows during training. Measure NFE per iteration (a counter inside the field's `forward`), and if it grows, regularize kinetic energy and the Jacobian norm or choose a fixed-step integrator.
+</Warning>
+
+<Warning title="Computing the exact Jacobian trace in high dimensions">
+Exact $\tr\mat{J}$ costs $n$ VJPs per field evaluation, and forming $\mat{J}$ to compute a determinant is even worse. In a high-dimensional continuous flow use the Hutchinson estimator with Rademacher vectors, needing one VJP per sample, and account for its variance.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="traza-log-densidad" title="Density in a contracting spiral" difficulty={1} question="Let $\vb{z}' = \mat{A}\vb{z}$ with $\tr\mat{A} = -0.5$ and random $\vb{z}(0)$ with density $p_0$. How much does $\log p_t(\vb{z}(t))$ change between $t = 0$ and $t = 2$ along a trajectory?" answer={1} hints={[String.raw`Use instantaneous change of variables: the derivative of $\log p_t(\vb{z}(t))$ is $-\tr(\partial f/\partial\vb{z})$.`, String.raw`Here the Jacobian is $\mat{A}$ everywhere, so the derivative is constant.`]} solution="The linear field's Jacobian is $\mat{A}$, so $\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\mat{A} = 0.5$, constant. Between $t = 0$ and $t = 2$ the change is $0.5\cdot 2 = 1$: each particle's density is multiplied by $e \approx 2.72$ because areas contract as $\det e^{2\mat{A}} = e^{2\tr\mat{A}} = e^{-1}$. This is the figure's ‘Contracting spiral’ field." commonMistakes={{ "-1": "You forgot the sign: trace is negative, the flow contracts areas and density rises, not falls.", "0.5": "That is the rate per unit time; integrate it over 2 units.", "2.718281828": "That is the factor multiplying density, $e^1$. The question asks for the change in its logarithm." }} />
+
+<NumericExercise id="adjunto-exponencial" title="An adjoint by hand" difficulty={2} question="For $z' = \theta z$ with $z(0) = z_0$ and loss $L = z(T)$, solve the adjoint equation and calculate $\partial L/\partial\theta = \int_0^T a(t)\,B(t)\,\mathrm{d}t$ with $\theta = -1$, $z_0 = 2$ and $T = 1.5$." answer={0.6693904804} rtol={1e-4} hints={[String.raw`The adjoint equation is $a' = -\theta a$ with $a(T) = \partial L/\partial z(T) = 1$.`, String.raw`Here $B(t) = \partial f/\partial\theta = z(t) = z_0 e^{\theta t}$.`]} solution="$a(t) = e^{\theta(T - t)}$ and $B(t) = z_0e^{\theta t}$, so the integrand is constant: $a(t)B(t) = z_0e^{\theta T}$. Integrating over $[0, T]$, $\partial L/\partial\theta = T z_0 e^{\theta T} = 1.5\cdot 2\cdot e^{-1.5} \approx 0.6694$, which agrees with directly differentiating $z_0e^{\theta T}$ with respect to $\theta$ (and with sensitivity $P(T) = Tz_0e^{\theta T}$ in the example)." commonMistakes={{ "0.4462603203": "That is $z(T) = 2e^{-1.5}$, the loss value, not its derivative.", "1.5": String.raw`You took the integrand as 1: product $a(t)B(t) = z_0e^{\theta T}$ is missing.`, "-0.6693904804": String.raw`The minus sign of the adjoint equation is already in $a(t) = e^{\theta(T-t)}$; the final gradient is positive.` }} />
+
+<NumericExercise id="coste-escalares" title="How many numbers must be integrated" difficulty={2} question="A model has state dimension $n = 100$ and $p = 10^5$ parameters. For a scalar loss gradient, how many times more scalars does the forward-sensitivity system $(\vb{z}, \mat{P})$ integrate at once than the augmented adjoint system $(\vb{z}, \vb{a}, \vb{g})$?" answer={99.80139721} rtol={2e-3} hints={[String.raw`Sensitivities integrate $\vb{z}$ and a matrix $\mat{P}$ of $n\times p$.`, String.raw`The adjoint system integrates $\vb{z}$, $\vb{a}$ (both dimension $n$), and $\vb{g}$ (dimension $p$).`]} solution="Sensitivities: $n + np = 100 + 10^7 = 10\,000\,100$ scalars. Adjoint: $2n + p = 100\,200$. Their ratio is $\approx 99.8$, almost exactly $n$: the adjoint exchanges a factor of $n$ (or in general the number of parameters divided by the number of outputs) for traveling backward in time." commonMistakes={{ "100000": String.raw`You compared with integrating only $\vb{z}$; the adjoint also carries $\vb{a}$ and $\vb{g}$, with $p$ components.`, "100": String.raw`Very close, but the exact ratio is $10\,000\,100/100\,200 \approx 99.8$.`, "1000": String.raw`Check the size of $\mat{P}$: it is $n\times p = 10^7$, not $10^6$.` }} />
+
+<Quiz id="menos-x" title="A Neural ODE cannot turn the line around" difficulty={2} question="Why can no Neural ODE in $\R$ (with field $C^1$) represent the map $x \mapsto -x$, and how does increasing the dimension solve it?" options={[String.raw`Because an ODE flow in $\R$ is strictly increasing: trajectories cannot cross, so it preserves order. In $\R^2$, with $(x, 0)$ as initial condition, a rotation by angle $\pi$ takes $(x, 0)$ to $(-x, 0)$.`, String.raw`Because $x \mapsto -x$ is not differentiable at the origin. Increasing dimension allows it to be smoothed.`, "Because a field with infinite Lipschitz constant would be needed. Increasing dimension reduces the constant.", "It can: the linear field $f(x) = -2x$ for $t = 1$ suffices."]} answer={0} optionNotes={[String.raw`Correct. If $x_1 < x_2$ and the flow reversed order, continuity would make the two trajectories coincide at some time, and by uniqueness they would be the same. Equivalently, $\varphi' = \det S = \exp\int f' > 0$. In $\R^2$ field $f(x, a) = (\pi/T)(-a, x)$ rotates the plane and takes $(x, 0)$ to $(-x, 0)$ in time $T$; trajectories avoid one another using the second coordinate.`, String.raw`$x \mapsto -x$ is linear and therefore infinitely differentiable. The obstacle is topological (order), not regularity.`, String.raw`No field, however large its Lipschitz constant, reverses order in $\R$. The problem is not the field's magnitude.`, String.raw`The flow of $x' = -2x$ is $x \mapsto e^{-2t}x$: it shrinks toward the origin but never changes sign. Euler with $h = 1$ gives $-x$ in one step: $x + 1\cdot(-2x) = -x$, a one-block ResNet, not an ODE.`]} explanation="This is the simplest version of the topological limitation: an ODE flow is an orientation-preserving homeomorphism ($\det D\varphi > 0$), and in $\R$ that means increasing. A ResNet with large steps can reverse order precisely because it ceases to be an ODE flow." />
+
+<Quiz id="cual-gradiente" title="Which gradient does the gradient check test?" difficulty={2} question="You implement a Neural ODE with 50 Euler steps and calculate its gradient in two ways: backpropagating through all 50 steps (A), and with the continuous adjoint also integrated backward using Euler (B). You compare against centered finite differences of your loss function. What do you expect?" options={["A agrees with finite differences up to their noise; B differs by an amount on the order of step $h$.", "B agrees and A does not, because the adjoint is the exact gradient.", String.raw`Both agree with finite differences because both are exact when $h \to 0$.`, "Neither agrees because finite differences are unreliable for ODEs."]} answer={0} optionNotes={[String.raw`Correct. A is the exact derivative of the program evaluating loss (discretize then optimize). B approximates the exact ODE gradient, with error $\bigO(h)$ for Euler; in the Lotka–Volterra cell the difference was 68% with 200 steps.`, "It is the reverse: the continuous adjoint is exact for the ODE, not the discretized model actually being evaluated.", "Not for fixed $h$: both converge to the same limit, but the check uses your code's $h$ and only A is its derivative.", String.raw`Centered finite differences have error $\bigO(\eps^2)$ plus rounding; with $\eps \approx 10^{-6}$ they reproduce the program derivative to seven or eight digits.`]} explanation="Optimization and discretization do not commute. A particular integrator's gradient comes from backpropagating through it (or its forward sensitivities); the continuous adjoint gives something else, close if the integrator is accurate." />
+
+<Quiz id="reconstruccion" title="When does reconstruction fail?" difficulty={2} question="You train with the continuous adjoint method and no checkpoints. In which dynamics is the gradient most likely to be wrong due to reconstructing $\vb{z}$ backward?" options={["A classifier whose field takes all inputs of a class toward the same attractor point.", "A divergence-free field, preserving areas.", "A field that separates trajectories forward (expansive).", String.raw`A constant field, $f(\vb{z}) = \vb{b}$.`]} answer={0} optionNotes={["Correct. Contracting forward means expanding backward: differences between inputs have shrunk to the rounding scale and cannot be recovered. This is exactly what the adjoint figure shows with large $k$.", "With zero divergence volumes are preserved and backward integration does not systematically amplify errors (although expansion in some directions may be offset in others).", "Backward those dynamics contract, damping errors. The problem would be in the forward pass, not reconstruction.", String.raw`With a constant field, integrating backward subtracts $t\,\vb{b}$: exact up to rounding, without amplification.`]} explanation="Reconstruction inherits the stability of the time-reversed dynamics. Models that compress information (classifiers, attractors) are precisely the dangerous ones; save checkpoints or backpropagate through the integrator." />
+
+<Quiz id="hutchinson-insesgado" title="Vectors for Hutchinson" difficulty={3} question="For which of these distributions of $\vb{\varepsilon}$ is estimator $\vb{\varepsilon}\T\mat{J}\vb{\varepsilon}$ of $\tr\mat{J}$, with arbitrary $\mat{J} \in \R^{n\times n}$, unbiased?" options={[String.raw`$\vb{\varepsilon} \sim \Normal(\vb{0}, \mat{I})$.`, String.raw`Independent Rademacher components ($\pm 1$ with probability $1/2$).`, String.raw`$\vb{\varepsilon} = \sqrt{n}\,\vb{e}_I$ with $I$ uniform on $\{1, \dots, n\}$.`, String.raw`$\vb{\varepsilon}$ uniform on unit sphere $\norm{\vb{\varepsilon}} = 1$.`, String.raw`$\vb{\varepsilon} \sim \Normal(\vb{0}, 2\mat{I})$.`]} answer={[0, 1, 2]} optionNotes={[String.raw`Unbiased: $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = \mat{I}$. Its variance is $2\norm{\mat{J}_s}_F^2$.`, String.raw`Unbiased: $\E[\varepsilon_i\varepsilon_j] = \delta_{ij}$. Its variance, $2(\norm{\mat{J}_s}_F^2 - \sum J_{ii}^2)$, never exceeds the Gaussian one.`, String.raw`Unbiased: $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = n\cdot\frac{1}{n}\sum_i\vb{e}_i\vb{e}_i\T = \mat{I}$. Each sample is $n J_{II}$, a rescaled diagonal entry; variance can be enormous if the diagonal is uneven.`, String.raw`Biased: by symmetry $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = \mat{I}/n$, so it estimates $\tr\mat{J}/n$. Multiplication by $n$ corrects it.`, String.raw`Biased: it estimates $2\tr\mat{J}$ because $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = 2\mat{I}$.`]} explanation="The only condition is $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = \mat{I}$, because $\E[\vb{\varepsilon}\T\mat{J}\vb{\varepsilon}] = \tr(\mat{J}\,\E[\vb{\varepsilon}\vb{\varepsilon}\T])$. Among unbiased choices, variance changes." />
+
+<ProofExercise id="adjunto-lagrangiano" title="The adjoint equation using a Lagrangian" difficulty={3} statement="For $\vb{z}' = f(\vb{z}, \theta, t)$, $\vb{z}(t_0) = \vb{z}_0$ and $L = \ell(\vb{z}(t_1))$, the gradient is $\grad_\theta L = \int_{t_0}^{t_1}\mat{B}\T\vb{a}\,\mathrm{d}t$, where $\vb{a}' = -\mat{J}\T\vb{a}$ and $\vb{a}(t_1) = \grad\ell(\vb{z}(t_1))$." setup="For any function $\vb{\lambda}: [t_0, t_1] \to \R^n$ of class $C^1$ independent of $\theta$, since $\vb{z}' - f = \vb{0}$ along the solution, $L = \ell(\vb{z}(t_1)) - \int_{t_0}^{t_1}\vb{\lambda}\T(\vb{z}' - f(\vb{z}, \theta, t))\,\mathrm{d}t$. Write $\mat{P} = \partial\vb{z}/\partial\theta$." steps={[
+  { prompt: String.raw`What does differentiating this expression with respect to $\theta$ give?`, options: [String.raw`$\grad_\theta L\T = \grad\ell\T\mat{P}(t_1) - \int_{t_0}^{t_1}\vb{\lambda}\T(\mat{P}' - \mat{J}\mat{P} - \mat{B})\,\mathrm{d}t$.`, String.raw`$\grad_\theta L\T = \grad\ell\T\mat{P}(t_1) - \int_{t_0}^{t_1}\vb{\lambda}\T(\mat{P}' - \mat{J}\mat{P})\,\mathrm{d}t$.`, String.raw`There is an additional term $\int (\partial\vb{\lambda}/\partial\theta)\T(\vb{z}' - f)\,\mathrm{d}t$ that must be estimated.`], answer: 0, optionNotes: [String.raw`Correct: the derivative of $f(\vb{z}(t), \theta, t)$ with respect to $\theta$ has two contributions, through $\vb{z}$ ($\mat{J}\mat{P}$) and direct ($\mat{B}$).`, String.raw`The direct dependence of $f$ on $\theta$, term $\mat{B}$, is missing. Without it the gradient we seek would disappear.`, String.raw`$\vb{\lambda}$ is independent of $\theta$ by choice. Even if it depended on it, that term vanishes because $\vb{z}' - f = \vb{0}$ along the solution.`] },
+  { prompt: String.raw`Term $\int\vb{\lambda}\T\mat{P}'$ contains the derivative of $\mat{P}$, which we do not know. How do you eliminate it?`, options: [String.raw`Integrate by parts in time: $\int_{t_0}^{t_1}\vb{\lambda}\T\mat{P}'\,\mathrm{d}t = \vb{\lambda}(t_1)\T\mat{P}(t_1) - \vb{\lambda}(t_0)\T\mat{P}(t_0) - \int_{t_0}^{t_1}\vb{\lambda}'^{\mathsf{T}}\mat{P}\,\mathrm{d}t$.`, String.raw`Substitute $\mat{P}' = \mat{J}\mat{P} + \mat{B}$, the variational equation.`, String.raw`Approximate it by finite differences in time.`], answer: 0, optionNotes: [String.raw`Correct. This leaves $\mat{P}$ multiplied by things we control: $\vb{\lambda}$ and its derivative.`, String.raw`True, but then the entire integrand vanishes and we return to $\grad\ell\T\mat{P}(t_1)$: we would need to compute $\mat{P}$, precisely what we want to avoid.`, String.raw`That introduces error and does not remove dependence on $\mat{P}$, which has $np$ components.`] },
+  { prompt: "After regrouping, what remains?", options: [String.raw`$\grad_\theta L\T = (\grad\ell - \vb{\lambda}(t_1))\T\mat{P}(t_1) + \int_{t_0}^{t_1}(\vb{\lambda}' + \mat{J}\T\vb{\lambda})\T\mat{P}\,\mathrm{d}t + \int_{t_0}^{t_1}\vb{\lambda}\T\mat{B}\,\mathrm{d}t$, using $\mat{P}(t_0) = \mat{0}$.`, String.raw`$\grad_\theta L\T = (\grad\ell + \vb{\lambda}(t_1))\T\mat{P}(t_1) + \int(\vb{\lambda}' - \mat{J}\T\vb{\lambda})\T\mat{P} + \int\vb{\lambda}\T\mat{B}$.`, String.raw`The same, plus a nonvanishing term $\vb{\lambda}(t_0)\T\mat{P}(t_0)$.`], answer: 0, optionNotes: [String.raw`Correct. Note that $\vb{\lambda}\T\mat{J}\mat{P} = (\mat{J}\T\vb{\lambda})\T\mat{P}$: this is how the transpose appears.`, String.raw`Check the signs: the boundary term carries the minus before the integral, and $-\vb{\lambda}\T(-\mat{J}\mat{P})$ is positive.`, String.raw`$\vb{z}(t_0) = \vb{z}_0$ does not depend on $\theta$, so $\mat{P}(t_0) = \mat{0}$. (If you differentiated with respect to $\vb{z}_0$, that term would give $\vb{a}(t_0)$.)`] },
+  { prompt: String.raw`$\vb{\lambda}$ is arbitrary. How do you choose it?`, options: [String.raw`Make terms involving $\mat{P}$ vanish: $\vb{\lambda}' = -\mat{J}\T\vb{\lambda}$ with $\vb{\lambda}(t_1) = \grad\ell(\vb{z}(t_1))$. This is the adjoint equation, $\vb{\lambda} = \vb{a}$, leaving $\grad_\theta L = \int\mat{B}\T\vb{a}\,\mathrm{d}t$.`, String.raw`$\vb{\lambda} = \vb{0}$, which makes every integral vanish.`, String.raw`$\vb{\lambda}' = \mat{J}\T\vb{\lambda}$ with $\vb{\lambda}(t_0) = \vb{0}$, integrating forward.`], answer: 0, optionNotes: [String.raw`Exactly. The condition is at $t_1$, so the equation is integrated backward: that is the entire adjoint method.`, String.raw`With $\vb{\lambda} = \vb{0}$ you return to $\grad\ell\T\mat{P}(t_1)$, which is correct but requires computing $\mat{P}$. The Lagrangian only helps if $\vb{\lambda}$ is chosen to eliminate $\mat{P}$.`, String.raw`The sign and condition are wrong: with $\vb{\lambda}(t_0) = \vb{0}$ and a homogeneous linear equation, $\vb{\lambda} \equiv \vb{0}$, and the boundary term at $t_1$ does not vanish.`] }
+]} conclusion="Therefore $\grad_\theta L = \int_{t_0}^{t_1}\mat{B}(t)\T\vb{a}(t)\,\mathrm{d}t$ with $\vb{a}$ the solution of the adjoint equation. The Lagrange multiplier of the dynamic constraint is the adjoint state; the same scheme with a Hamiltonian is Pontryagin's maximum principle." />
+
+<ProofExercise id="liouville-densidad" title="Instantaneous change of variables from Liouville" difficulty={3} statement="If $\vb{z}' = f(\vb{z}, t)$ with $f$ of class $C^1$ and global flow, and $\vb{z}(t_0)$ has density $p_0$, then $\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\frac{\partial f}{\partial\vb{z}}(\vb{z}(t), t)$." setup="Let $\varphi_t$ be the flow map from $t_0$ to $t$, a diffeomorphism, and $\vb{z}(t) = \varphi_t(\vb{z}_0)$." steps={[
+  { prompt: String.raw`What relation does change of variables give between $p_t$ and $p_0$?`, options: [String.raw`$p_t(\varphi_t(\vb{z}_0))\,\abs{\det D\varphi_t(\vb{z}_0)} = p_0(\vb{z}_0)$.`, String.raw`$p_t(\varphi_t(\vb{z}_0)) = p_0(\vb{z}_0)\,\abs{\det D\varphi_t(\vb{z}_0)}$.`, String.raw`$p_t(\varphi_t(\vb{z}_0)) = p_0(\vb{z}_0)$, because probability is conserved.`], answer: 0, optionNotes: [String.raw`Correct: the probability of a small neighborhood is conserved, and its volume is multiplied by $\abs{\det D\varphi_t}$; density is divided by that factor.`, String.raw`That is reversed: if the flow expands volumes ($\abs{\det} > 1$), the same mass occupies more volume and density falls, not rises.`, String.raw`Mass is conserved, not density. Equality holds only if the flow preserves volume, like the swirl in the figure.`] },
+  { prompt: String.raw`What is $D\varphi_t(\vb{z}_0)$?`, options: [String.raw`The sensitivity matrix $\mat{S}(t)$, solution of $\mat{S}' = \mat{J}(t)\mat{S}$ with $\mat{S}(t_0) = \mat{I}$ and $\mat{J}(t) = \partial f/\partial\vb{z}(\vb{z}(t), t)$.`, String.raw`$e^{(t - t_0)\mat{J}(\vb{z}_0)}$, the exponential of the Jacobian at the initial point.`, String.raw`$\mat{I} + (t - t_0)\mat{J}(\vb{z}_0)$.`], answer: 0, optionNotes: [String.raw`Correct: this is the variational equation with respect to the initial condition.`, String.raw`Only if $\mat{J}$ were constant along the trajectory, as in a linear system. In general it changes with $\vb{z}(t)$.`, "This is the first-order approximation, an Euler step. It holds for $t$ near $t_0$, not in general."] },
+  { prompt: String.raw`How do you calculate $\det\mat{S}(t)$?`, options: [String.raw`Using Liouville's formula: $\det\mat{S}(t) = \det\mat{S}(t_0)\exp\int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s = \exp\int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s > 0$.`, String.raw`$\det\mat{S}(t) = \exp\int_{t_0}^t\det\mat{J}(s)\,\mathrm{d}s$.`, String.raw`$\det\mat{S}(t) = \prod$ of the eigenvalues of $\mat{J}(t)$.`], answer: 0, optionNotes: [String.raw`Correct. In particular the determinant is positive, so absolute value is unnecessary.`, String.raw`Liouville uses trace, not determinant: $\frac{d}{dt}\det\mat{S} = \tr(\mat{J})\det\mat{S}$, by the determinant derivative $\frac{d}{dt}\det\mat{S} = \det\mat{S}\,\tr(\mat{S}\inv\mat{S}')$.`, String.raw`That is $\det\mat{J}(t)$, unrelated to the volume transported to $t$.`] },
+  { prompt: "How do you finish?", options: [String.raw`Take logarithms, $\log p_t(\vb{z}(t)) = \log p_0(\vb{z}_0) - \int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s$, and differentiate with respect to $t$ by the fundamental theorem of calculus (the integrand is continuous).`, String.raw`Take logarithms, $\log p_t(\vb{z}(t)) = \log p_0(\vb{z}_0) + \int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s$, and differentiate.`, String.raw`Differentiate $p_t(\vb{z}(t))$ directly with the chain rule: $\partial_t p_t + \grad p_t\cdot f$.`], answer: 0, optionNotes: [String.raw`Correct: the derivative is $-\tr\mat{J}(t)$.`, String.raw`The sign: $p_t = p_0/\det\mathbf{S}$, so the log determinant is subtracted.`, String.raw`This is the continuity-equation route, valid but different: it requires knowing $p_t$ solves $\partial_t p + \nabla\cdot(pf) = 0$, which we are proving another way.`] }
+]} conclusion="Therefore $\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\frac{\partial f}{\partial\vb{z}}(\vb{z}(t), t)$: tracking a particle's density only needs the field divergence along its trajectory, without a determinant." />
+
+<CodeExercise id="forward-sensitivity" title="Forward sensitivity of exponential growth" difficulty={2} prompt="Implement `forward_sensitivity(theta, x0, T, n=1000)` for $x' = \theta x$, $x(0) = x_0$. It must use RK4 with $n$ steps to integrate the augmented system formed by $x$ and its sensitivity $s = \partial x/\partial\theta$ (write the equation for $s$ yourself), and return the tuple `(x_T, s_T)`. Tests compare against $x(T) = x_0e^{\theta T}$ and $s(T) = T x_0 e^{\theta T}$ for several $\theta$ and $T$." starter={`import numpy as np
+
+def forward_sensitivity(theta, x0, T, n=1000):
+    """Integra (x, s) con RK4 y devuelve (x(T), s(T)), con s = dx/dtheta."""
+    h = T / n
+    u = np.array([x0, 0.0])
+    # tu código: el campo del sistema aumentado y los n pasos de RK4
+    return u[0], u[1]`} tests={`import numpy as np
+
+def _ref(theta, x0, T):
+    return x0 * np.exp(theta * T), T * x0 * np.exp(theta * T)
+
+def test_valores():
+    "Coincide con la fórmula cerrada para varios theta y T"
+    for theta, x0, T in [(0.5, 1.0, 2.0), (-1.0, 2.0, 1.5), (1.2, -0.7, 1.0), (0.0, 3.0, 2.5)]:
+        x, s = forward_sensitivity(theta, x0, T)
+        xr, sr = _ref(theta, x0, T)
+        assert abs(x - xr) <= 1e-8 * max(1, abs(xr)), f"theta={theta}, T={T}: x(T) = {x}, esperaba {xr}"
+        assert abs(s - sr) <= 1e-8 * max(1, abs(sr)), f"theta={theta}, T={T}: s(T) = {s}, esperaba {sr}"
+
+def test_tiempo_cero():
+    "Con T = 0 la sensibilidad es nula"
+    x, s = forward_sensitivity(0.7, 1.3, 0.0)
+    assert abs(x - 1.3) < 1e-12 and abs(s) < 1e-12, f"obtuve ({x}, {s})"
+
+def test_lineal_en_x0():
+    "La sensibilidad es lineal en x0"
+    _, s1 = forward_sensitivity(0.3, 1.0, 2.0)
+    _, s2 = forward_sensitivity(0.3, 2.5, 2.0)
+    assert abs(s2 - 2.5 * s1) < 1e-9, f"s(2.5 x0) = {s2}, 2.5 s(x0) = {2.5 * s1}"
+
+def test_pocos_pasos():
+    "Con pocos pasos sigue siendo RK4 (error de orden 4)"
+    x, s = forward_sensitivity(1.0, 1.0, 1.0, n=10)
+    xr, sr = _ref(1.0, 1.0, 1.0)
+    assert 1e-9 < abs(s - sr) < 1e-4, f"con n = 10 esperaba un error de RK4 entre 1e-9 y 1e-4, obtuve {abs(s - sr):.2e}"
+`} solution={`import numpy as np
+
+def forward_sensitivity(theta, x0, T, n=1000):
+    h = T / n
+    u = np.array([x0, 0.0])
+    F = lambda u: np.array([theta * u[0], theta * u[1] + u[0]])   # s' = J s + B, con J = theta y B = x
+    for _ in range(n):
+        k1 = F(u)
+        k2 = F(u + 0.5 * h * k1)
+        k3 = F(u + 0.5 * h * k2)
+        k4 = F(u + h * k3)
+        u = u + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
+    return u[0], u[1]`} hints={[String.raw`The variational equation with respect to $\theta$ is $s' = J s + B$ with $J = \partial f/\partial x$ and $B = \partial f/\partial\theta$.`, String.raw`Here $J = \theta$ and $B = x$: the augmented field is $(\theta x, \theta s + x)$ with initial condition $(x_0, 0)$.`]} />
+
+## Summary
+
+<KeyIdea>Differentiating an ODE solution means solving another linear ODE along the trajectory: forward with the variational equation, which pushes perturbations (JVP), or backward with the adjoint equation, which brings gradients (VJP) using constant memory. The trace of that same Jacobian governs how a particle's density changes.</KeyIdea>
+
+- Sensitivities $\mat{S} = \partial\vb{z}/\partial\vb{z}_0$ and $\mat{P} = \partial\vb{z}/\partial\theta$ solve $\mat{S}' = \mat{J}\mat{S}$, $\mat{P}' = \mat{J}\mat{P} + \mat{B}$; Grönwall justifies exchanging derivatives and bounds their growth.
+- Adjoint $\vb{a}(t) = \grad_{\vb{z}(t)}L$ solves $\vb{a}' = -\mat{J}\T\vb{a}$ backward, and $\grad_\theta L = \int\mat{B}\T\vb{a}\,\dd t$. It is the limit of backpropagation through Euler steps; its cost does not depend on $p$ and its memory does not depend on the number of steps.
+- The discretized continuous adjoint is not the discretized model's gradient (optimization and discretization do not commute), and backward state reconstruction is unstable if the dynamics contract.
+- A ResNet is an Euler integrator; its limit, the Neural ODE, is an orientation-preserving diffeomorphism with topological limitations resolved by increasing dimension.
+- Along a trajectory, $\frac{d}{dt}\log p_t = -\tr\,\partial f/\partial\vb{z}$, a consequence of Liouville; in high dimensions the trace is estimated by Hutchinson, unbiased but noisy.

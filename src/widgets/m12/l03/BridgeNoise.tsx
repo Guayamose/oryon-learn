@@ -1,7 +1,8 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type PointerEvent } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, pct, fitScales, CLUSTER_COLORS, NEUTRAL, TXT } from './lib';
-import { euclid, linkage, cutK, purity, METHOD_LABEL, methodName, type Method, type Pt } from './core';
+import { euclid, linkage, cutK, purity, METHOD_LABEL, ENGLISH_METHOD_LABEL, methodName, type Method, type Pt } from './core';
 import { twoBlobs, twoMoons, twoBars, denseAndDiffuse, bridgePoints, type Dataset } from './data';
 
 /*
@@ -16,12 +17,16 @@ import { twoBlobs, twoMoons, twoBars, denseAndDiffuse, bridgePoints, type Datase
 
 type Key = 'blobs' | 'lunas' | 'barras' | 'densidad';
 const KEYS: Key[] = ['blobs', 'lunas', 'barras', 'densidad'];
+const ENGLISH_NAME: Record<Key, string> = { blobs: 'Two blobs', lunas: 'Two moons', barras: 'Two bars', densidad: 'Dense and diffuse' };
 const NAME: Record<Key, string> = { blobs: 'Dos nubes', lunas: 'Dos lunas', barras: 'Dos barras', densidad: 'Densa y difusa' };
 const BASE: Record<Key, Dataset> = { blobs: twoBlobs(1403, 80), lunas: twoMoons(1401, 70), barras: twoBars(1402, 80), densidad: denseAndDiffuse(1404, 80) };
 const METHODS: Method[] = ['single', 'complete', 'average', 'ward'];
 const MAX_MANUAL = 24;
 
-export default function BridgeNoise() {
+export default function BridgeNoise({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const names = en ? ENGLISH_NAME : NAME;
+  const labels = en ? ENGLISH_METHOD_LABEL : METHOD_LABEL;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [k, setK] = useState(2);
@@ -85,18 +90,18 @@ export default function BridgeNoise() {
   const totalNoise = KEYS.reduce((a, key) => a + noiseCount(key), 0);
   const msg =
     totalNoise === 0
-      ? `Sin ruido, con k = ${k}: simple ${ok('single')} de 4, completo ${ok('complete')}, medio ${ok('average')} y Ward ${ok('ward')}. Las lunas y las barras no son «bolas»: los criterios que buscan clusters compactos fallan, y el simple acierta porque solo mira la separación. Ahora añade puntos al puente.`
-      : `Con ${totalNoise} puntos de ruido en total: simple ${ok('single')} de 4, completo ${ok('complete')}, medio ${ok('average')} y Ward ${ok('ward')}. Un conjunto cuenta como separado si la pureza es de al menos el 95 %.`;
+      ? (en ? `With no noise at k = ${k}: single ${ok("single")} of 4, complete ${ok("complete")}, average ${ok("average")}, and Ward ${ok("ward")}. Moons and bars are not ball shaped. Compact-cluster criteria fail, while single linkage succeeds by looking at separation. Add bridge points to see what changes.` : `Sin ruido, con k = ${k}: simple ${ok('single')} de 4, completo ${ok('complete')}, medio ${ok('average')} y Ward ${ok('ward')}. Las lunas y las barras no son «bolas»: los criterios que buscan clusters compactos fallan, y el simple acierta porque solo mira la separación. Ahora añade puntos al puente.`)
+      : (en ? `With ${totalNoise} total noise points: single ${ok("single")} of 4, complete ${ok("complete")}, average ${ok("average")}, and Ward ${ok("ward")}. A dataset counts as separated when purity is at least 95%.` : `Con ${totalNoise} puntos de ruido en total: simple ${ok('single')} de 4, completo ${ok('complete')}, medio ${ok('average')} y Ward ${ok('ward')}. Un conjunto cuenta como separado si la pureza es de al menos el 95 %.`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Sube el número de puntos del puente y mira cuándo cada enlace deja de separar los dos grupos. También puedes pulsar dentro de cualquier gráfico para poner un punto de ruido en ese conjunto."
+      hint={en ? "Add points to the bridge and see when each linkage stops separating the two groups. You can also click inside any plot to add a noise point to that dataset." : "Sube el número de puntos del puente y mira cuándo cada enlace deja de separar los dos grupos. También puedes pulsar dentro de cualquier gráfico para poner un punto de ruido en ese conjunto."}
       controls={
         <>
-          <Slider label="Clusters del corte $k$" value={k} min={2} max={4} step={1} onChange={setK} format={(v) => String(v)} />
-          <Slider label="Puntos de ruido en el puente" value={m} min={0} max={10} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-8)" />
-          {narrow && <Segmented<Key> label="Datos" value={sel} onChange={setSel} options={KEYS.map((key) => ({ value: key, label: NAME[key] }))} />}
+          <Slider label={en ? "Clusters at the cut $k$" : "Clusters del corte $k$"} value={k} min={2} max={4} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? "Noise points on the bridge" : "Puntos de ruido en el puente"} value={m} min={0} max={10} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-8)" />
+          {narrow && <Segmented<Key> label={en ? "Data" : "Datos"} value={sel} onChange={setSel} options={KEYS.map((key) => ({ value: key, label: names[key] }))} />}
           <Button onClick={() => setManual({ blobs: [], lunas: [], barras: [], densidad: [] })} disabled={KEYS.every((key) => manual[key].length === 0)}>
             Quitar los puntos pulsados
           </Button>
@@ -105,7 +110,7 @@ export default function BridgeNoise() {
       readouts={
         <>
           {METHODS.map((me) => (
-            <Readout key={me} label={`Enlace ${methodName(me)}: conjuntos separados`} value={`${ok(me)} de 4`} emphasis={me === 'single'} />
+            <Readout key={me} label={(en ? `${methodName(me, locale)} linkage: datasets separated` : `Enlace ${methodName(me, locale)}: conjuntos separados`)} value={(en ? `${ok(me)} of 4` : `${ok(me)} de 4`)} emphasis={me === 'single'} />
           ))}
           <Callout tone="info">
             <RichText text={msg} />
@@ -118,7 +123,7 @@ export default function BridgeNoise() {
           <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap }}>
             {METHODS.map((me) => (
               <div key={me} style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 700, color: 'var(--ink)', textAlign: 'center' }}>
-                {METHOD_LABEL[me]}
+                {labels[me]}
               </div>
             ))}
           </div>
@@ -126,7 +131,7 @@ export default function BridgeNoise() {
         {rows.map((key) => (
           <div key={key}>
             <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.74rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>
-              {NAME[key]} ({BASE[key].pts.length} puntos{noiseCount(key) ? `, ${noiseCount(key)} de ruido` : ''})
+              {names[key]} ({BASE[key].pts.length} {en ? 'points' : 'puntos'}{noiseCount(key) ? `, ${noiseCount(key)} ${en ? 'noise points' : 'de ruido'}` : ''})
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap }}>
               {METHODS.map((me) => {
@@ -140,13 +145,13 @@ export default function BridgeNoise() {
                 const s = scales[key];
                 return (
                   <div key={me} style={{ minWidth: 0 }}>
-                    {narrow && <div style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 700, color: 'var(--ink)', margin: '0 0 0.1rem 0.2rem' }}>{METHOD_LABEL[me]}</div>}
+                    {narrow && <div style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 700, color: 'var(--ink)', margin: '0 0 0.1rem 0.2rem' }}>{labels[me]}</div>}
                     <svg
                       viewBox={`0 0 ${Wc} ${Hc}`}
                       width="100%"
                       height={Hc}
                       role="img"
-                      aria-label={`${NAME[key]} con enlace ${methodName(me)}: pureza ${pct(r.pur[me], 0)}`}
+                      aria-label={(en ? `${names[key]} with ${methodName(me, locale)} linkage: purity ${pct(r.pur[me], 0)}` : `${names[key]} con enlace ${methodName(me, locale)}: pureza ${pct(r.pur[me], 0)}`)}
                       style={{ display: 'block', cursor: 'crosshair', background: 'var(--viz-surface)', border: `1.5px solid ${good ? 'var(--viz-3)' : 'var(--viz-8)'}`, borderRadius: 6 }}
                       onPointerDown={(e) => addAt(key, e)}
                     >
@@ -172,10 +177,10 @@ export default function BridgeNoise() {
       </div>
       <Legend
         items={[
-          { label: 'punto original (color = cluster)', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'ruido del puente (aro)', color: 'var(--ink-2)', kind: 'dot' },
-          { label: 'recuperó los dos grupos', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'no los recuperó', color: 'var(--viz-8)', kind: 'line' },
+          { label: (en ? "original point (color shows cluster)" : 'punto original (color = cluster)'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "bridge noise (ring)" : 'ruido del puente (aro)'), color: 'var(--ink-2)', kind: 'dot' },
+          { label: (en ? "recovered both groups" : 'recuperó los dos grupos'), color: 'var(--viz-3)', kind: 'line' },
+          { label: (en ? "failed to recover both groups" : 'no los recuperó'), color: 'var(--viz-8)', kind: 'line' },
         ]}
       />
     </Widget>

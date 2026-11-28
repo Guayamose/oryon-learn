@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Callout, Curve, Legend, Plot, Readout, Slider, Widget, num, pct, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -73,7 +75,9 @@ function GraphAxes({ maximum, bottom }: { maximum: number; bottom: number }) {
 }
 
 /** Trayectorias de Gillespie y cierre determinista de la media. */
-export default function GillespieReactions() {
+export default function GillespieReactions({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [initial, setInitial] = useState(10);
   const [birth, setBirth] = useState(1);
   const [death, setDeath] = useState(0.2);
@@ -91,24 +95,23 @@ export default function GillespieReactions() {
   const zeroCount = complete ? grids.filter((row) => row[GRID] === 0).length : 0;
   const maximum = Math.max(2, Math.ceil(Math.max(...runs.slice(0, SHOWN).flatMap((run) => run.events.map((e) => e.value)), ...field.map((p) => p[1]), ...mean.map((p) => p[1]))));
   const bottom = -Math.max(2, 0.16 * maximum);
-  return <Widget layout="bottom" onReset={() => { setInitial(10); setBirth(1); setDeath(0.2); setDimer(0.05); setSeed(2608); }} hint="Reduce el número inicial y modifica las tasas. Compara las trayectorias de saltos con el cierre determinista." controls={<>
-    <Slider label="Moléculas iniciales" value={initial} min={0} max={40} step={1} onChange={setInitial} />
-    <Slider label="Producción k₀" value={birth} min={0} max={5} step={0.1} onChange={setBirth} />
-    <Slider label="Degradación k₁" value={death} min={0} max={2} step={0.05} onChange={setDeath} />
-    <Slider label="Dimerización k₂" value={dimer} min={0} max={0.2} step={0.01} onChange={setDimer} />
-    <Button onClick={() => setSeed((s) => s + 1)}>Nuevas trayectorias</Button>
+  return <Widget locale={locale} layout="bottom" onReset={() => { setInitial(10); setBirth(1); setDeath(0.2); setDimer(0.05); setSeed(2608); }} hint={tr("Reduce el número inicial y modifica las tasas. Compara las trayectorias de saltos con el cierre determinista.")} controls={<>
+    <Slider label={tr("Moléculas iniciales")} value={initial} min={0} max={40} step={1} onChange={setInitial} />
+    <Slider label={tr("Producción k₀")} value={birth} min={0} max={5} step={0.1} onChange={setBirth} />
+    <Slider label={tr("Degradación k₁")} value={death} min={0} max={2} step={0.05} onChange={setDeath} />
+    <Slider label={tr("Dimerización k₂")} value={dimer} min={0} max={0.2} step={0.01} onChange={setDimer} />
+    <Button onClick={() => setSeed((s) => s + 1)}>{""}{tr("Nuevas trayectorias")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Réplicas completas" value={`${REPLICATES - censored} / ${REPLICATES}`} />
-    <Readout label="Media empírica al final" value={complete ? num(mean[GRID][1], 2) : 'No calculada: hay censura'} />
-    <Readout label="Cierre determinista al final" value={num(field[GRID][1], 2)} />
-    <Readout label="Réplicas con cero al final" value={complete ? `${zeroCount} / ${REPLICATES} (${pct(zeroCount / REPLICATES, 1)})` : 'No calculada: hay censura'} />
+    <Readout label={tr("Réplicas completas")} value={`${REPLICATES - censored} / ${REPLICATES}`} />
+    <Readout label={tr("Media empírica al final")} value={complete ? num(mean[GRID][1], 2) : tr("No calculada: hay censura")} />
+    <Readout label={tr("Cierre determinista al final")} value={num(field[GRID][1], 2)} />
+    <Readout label={tr("Réplicas con cero al final")} value={complete ? `${zeroCount} / ${REPLICATES} (${pct(zeroCount / REPLICATES, 1)})` : tr("No calculada: hay censura")} />
   </>}>
-    {censored > 0 && <Callout tone="warn">{censored} réplicas alcanzaron el límite de {MAX_REACTIONS} reacciones antes del horizonte. Se muestran sus trazas parciales y no se calculan medias ni frecuencias que descarten las censuradas.</Callout>}
+    {censored > 0 && <Callout tone="warn">{censored} {" "}{tr("réplicas alcanzaron el límite de")}{" "}{MAX_REACTIONS} {" "}{tr("reacciones antes del horizonte. Se muestran sus trazas parciales y no se calculan medias ni frecuencias que descarten las censuradas.")}{""}</Callout>}
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Para un estado x, las propensiones de producción, degradación y dimerización son k₀, k₁x y k₂x(x−1)/2. Se sortea una espera exponencial con tasa igual a su suma y después la reacción según sus propensiones. Si la suma es cero, el estado permanece fijo.
-    </p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>Número de moléculas frente al tiempo. Se muestran {SHOWN} trayectorias de {REPLICATES} réplicas:</p>
-    <Plot x={[-2.5, HORIZON + 1]} y={[bottom, maximum * 1.12 + 1]} axes={false} grid="major" margin={{ left: 12, right: 15, top: 12, bottom: 12 }} equal={false} height={270} ariaLabel="Trayectorias de moléculas con promedio simulado y solución determinista aproximada">
+      {"\n      "}{tr("Para un estado x, las propensiones de producción, degradación y dimerización son k₀, k₁x y k₂x(x−1)/2. Se sortea una espera exponencial con tasa igual a su suma y después la reacción según sus propensiones. Si la suma es cero, el estado permanece fijo.")}{"\n    "}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>{""}{tr("Número de moléculas frente al tiempo. Se muestran")}{" "}{SHOWN} {" "}{tr("trayectorias de")}{" "}{REPLICATES} {" "}{tr("réplicas:")}{""}</p>
+    <Plot x={[-2.5, HORIZON + 1]} y={[bottom, maximum * 1.12 + 1]} axes={false} grid="major" margin={{ left: 12, right: 15, top: 12, bottom: 12 }} equal={false} height={270} ariaLabel={tr("Trayectorias de moléculas con promedio simulado y solución determinista aproximada")}>
       <GraphAxes maximum={maximum} bottom={bottom} />
       {runs.slice(0, SHOWN).map((run, i) => {
         const points: Vec2[] = [[0, initial]];
@@ -123,15 +126,13 @@ export default function GillespieReactions() {
       <Curve points={field} color="var(--viz-2)" width={2.5} dashed />
     </Plot>
     <Legend items={[
-      { label: 'Trayectorias individuales', color: 'var(--viz-1)' },
-      ...(complete ? [{ label: 'Media de las réplicas', color: 'var(--viz-3)' }] : []),
-      { label: 'Cierre determinista aproximado', color: 'var(--viz-2)', kind: 'dash' },
+      { label: tr("Trayectorias individuales"), color: 'var(--viz-1)' },
+      ...(complete ? [{ label: tr("Media de las réplicas"), color: 'var(--viz-3)' }] : []),
+      { label: tr("Cierre determinista aproximado"), color: 'var(--viz-2)', kind: 'dash' },
     ]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0.4rem' }}>
-      La media exacta satisface m′ = k₀ − k₁m − k₂ E[X(X−1)]. La curva discontinua resuelve numéricamente m′ = k₀ − k₁m − k₂m², aproximando E[X(X−1)] por m²: es un cierre, no la media exacta cuando hay dimerización. La media empírica usa todas las réplicas completas y fluctúa con la muestra.
-    </p>
+      {"\n      "}{tr("La media exacta satisface m′ = k₀ − k₁m − k₂ E[X(X−1)]. La curva discontinua resuelve numéricamente m′ = k₀ − k₁m − k₂m², aproximando E[X(X−1)] por m²: es un cierre, no la media exacta cuando hay dimerización. La media empírica usa todas las réplicas completas y fluctúa con la muestra.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Con k₀ = 0, el estado cero es absorbente. Si k₀ &gt; 0, llegar a cero no impide que aparezcan moléculas después; la lectura cuenta solo cuántas réplicas están en cero al final del horizonte.
-    </p>
+      {"\n      "}{tr("Con k₀ = 0, el estado cero es absorbente. Si k₀ > 0, llegar a cero no impide que aparezcan moléculas después; la lectura cuenta solo cuántas réplicas están en cero al final del horizonte.")}{"\n    "}</p>
   </Widget>;
 }

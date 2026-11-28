@@ -35,7 +35,8 @@ const source: Pt[] = Array.from({length: 24}, (_, i) => [-1.2 + 0.48*(i%6), -0.9
 const truth = [0.9, 0.1, 0.12, -0.08, 0.85, -0.1, 0.08, -0.05];
 
 /** RANSAC con muestras deterministas de cuatro correspondencias de un plano sintético. */
-export default function Consensus() {
+export default function Consensus({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+ const english = locale === 'en';
   const [iteration, setIteration] = useState(1), [outliers, setOutliers] = useState(6), [threshold, setThreshold] = useState(0.08);
   const gen = rng(74);
   const target = source.map((p, i): Pt => {
@@ -55,11 +56,11 @@ export default function Consensus() {
   const inliers = predicted.map((p,i) => !!p && Math.hypot(p[0]-target[i][0],p[1]-target[i][1]) < threshold);
   const w = (source.length-outliers)/source.length;
   const n = w === 1 ? 1 : Math.ceil(Math.log(0.01)/Math.log(1-Math.pow(w,4)));
-  return <Widget layout="bottom" hint="Avanza por las muestras. Observa si los puntos predichos caen cerca de las observaciones; cambia el umbral y la contaminación." onReset={() => {setIteration(1); setOutliers(6); setThreshold(0.08);}}
-    controls={<><Slider label="Iteración" value={iteration} min={1} max={40} step={1} onChange={setIteration} /><Slider label="Atípicos generados" value={outliers} min={0} max={12} step={1} onChange={setOutliers} /><Slider label="Umbral de distancia" value={threshold} min={0.02} max={0.3} step={0.01} onChange={setThreshold} /></>}
-    readouts={<><Readout label="Consenso de esta muestra" value={h ? String(inliers.filter(Boolean).length) : 'Muestra degenerada'} /><Readout label="Iteraciones aproximadas al 99 %" value={String(n)} /></>}>
-    <Legend items={[{label:'Observación compatible', color:'var(--viz-1)', kind:'dot'}, {label:'Observación fuera de umbral', color:'var(--viz-8)', kind:'dot'}, {label:'Muestra mínima', color:'var(--viz-5)', kind:'dot'}, {label:'Predicción', color:'var(--ink-2)', kind:'dot'}]} />
-    <Plot x={[-2,2]} y={[-1.6,1.6]} ariaLabel="Correspondencias observadas y predichas por la homografía en la segunda vista">
+  return <Widget layout="bottom" hint={english ? "Advance through samples. Observe whether predicted points fall near observations; change threshold and contamination." : "Avanza por las muestras. Observa si los puntos predichos caen cerca de las observaciones; cambia el umbral y la contaminación."} onReset={() => {setIteration(1); setOutliers(6); setThreshold(0.08);}}
+    controls={<><Slider label={english ? "Iteration" : "Iteración"} value={iteration} min={1} max={40} step={1} onChange={setIteration} /><Slider label={english ? "Generated outliers" : "Atípicos generados"} value={outliers} min={0} max={12} step={1} onChange={setOutliers} /><Slider label={english ? "Distance threshold" : "Umbral de distancia"} value={threshold} min={0.02} max={0.3} step={0.01} onChange={setThreshold} /></>}
+    readouts={<><Readout label={english ? "Consensus for this sample" : "Consenso de esta muestra"} value={h ? String(inliers.filter(Boolean).length) : (english ? "Degenerate sample" : "Muestra degenerada")} /><Readout label={english ? "Approximate iterations at 99%" : "Iteraciones aproximadas al 99 %"} value={String(n)} /></>}>
+    <Legend items={[{label:(english ? "Compatible observation" : "Observación compatible"), color:'var(--viz-1)', kind:'dot'}, {label:(english ? "Observation outside threshold" : "Observación fuera de umbral"), color:'var(--viz-8)', kind:'dot'}, {label:(english ? "Minimal sample" : "Muestra mínima"), color:'var(--viz-5)', kind:'dot'}, {label:(english ? "Prediction" : "Predicción"), color:'var(--ink-2)', kind:'dot'}]} />
+    <Plot x={[-2,2]} y={[-1.6,1.6]} ariaLabel={english ? "Observed and homography-predicted correspondences in the second view" : "Correspondencias observadas y predichas por la homografía en la segunda vista"}>
       {target.map((p,i) => <PointMark key={`t${i}`} at={p} r={ids.includes(i) ? 6 : 4} color={ids.includes(i) ? 'var(--viz-5)' : inliers[i] ? 'var(--viz-1)' : 'var(--viz-8)'} />)}
       {predicted.map((p,i) => p && Math.abs(p[0]) < 2 && Math.abs(p[1]) < 1.6 ? <PointMark key={`p${i}`} at={p} r={3} color="var(--ink-2)" hollow /> : null)}
     </Plot>

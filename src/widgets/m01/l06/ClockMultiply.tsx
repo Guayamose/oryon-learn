@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Widget, Slider, Toggle, Readout, Callout, RichText, Tex, Legend, useWidth, r2 } from '@/widgets/kit';
 import { gcd, mod, modInverse, phi, cycles } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Multiplicar en un reloj.
@@ -20,7 +21,8 @@ const N0 = 10;
 const A0 = 3;
 
 /** Interactivo 3 de m01-l06: la multiplicación por a en Z_n como flechas entre las horas de un reloj. */
-export default function ClockMultiply() {
+export default function ClockMultiply({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(N0);
   const [a, setA] = useState(A0);
   const [solve, setSolve] = useState(false);
@@ -96,6 +98,13 @@ export default function ClockMultiply() {
     sols.length === 0
       ? `$${aa}x \\equiv ${bb} \\pmod{${n}}$ no tiene solución: $${bb}$ no es múltiplo de $\\gcd(${aa}, ${n}) = ${d}$, así que ninguna flecha llega.`
       : `$${aa}x \\equiv ${bb} \\pmod{${n}}$ tiene ${sols.length === 1 ? 'una solución' : `${sols.length} soluciones`}: $x \\in \\{${sols.join(', ')}\\}$.${sols.length > 1 ? ` Son $${d} = \\gcd(${aa}, ${n})$, separadas ${n / d === 1 ? 'una hora' : `${n / d} horas`} entre sí.` :bij ? ` Es $x = ${aa}^{-1} \\cdot ${bb} = ${inv} \\cdot ${bb} \\bmod ${n}$.` : ''}`;
+  const englishStory = bij
+    ? `$\\gcd(${aa}, ${n}) = 1$: each hour receives exactly one arrow, so $x \\mapsto ${aa}x$ is a permutation of $\\Z_{${n}}$ and can be reversed. The inverse is the hour whose arrow points to $1$: $${aa} \\cdot ${inv} = ${aa * (inv ?? 0)} \\equiv 1$.${nontrivial.length ? ' The colors represent the cycles of the permutation.' : ''}`
+    : aa === 0 ? 'Multiplying by $0$ takes every hour to $0$: information is completely lost.'
+      : `$\\gcd(${aa}, ${n}) = ${d}$: for example, $${aa} \\cdot 0 \\equiv ${aa} \\cdot ${collapsePair![1]} \\equiv 0$. Each reached hour receives ${d} arrows (of the same color) and only the ${imageSize} multiples of ${d} are reached. There is no $${aa}^{-1}$: division by $${aa}$ is not defined in $\\Z_{${n}}$.`;
+  const englishSolve = sols.length === 0
+    ? `$${aa}x \\equiv ${bb} \\pmod{${n}}$ has no solution: $${bb}$ is not a multiple of $\\gcd(${aa}, ${n}) = ${d}$, so no arrow arrives.`
+    : `$${aa}x \\equiv ${bb} \\pmod{${n}}$ has ${sols.length === 1 ? 'one solution' : `${sols.length} solutions`}: $x \\in \\{${sols.join(', ')}\\}$.${sols.length > 1 ? ` There are $${d} = \\gcd(${aa}, ${n})$ solutions, ${n / d === 1 ? 'one hour' : `${n / d} hours`} apart.` : bij ? ` It is $x = ${aa}^{-1} \\cdot ${bb} = ${inv} \\cdot ${bb} \\bmod ${n}$.` : ''}`;
 
   /* ------------------------------ tira de dos líneas ------------------------------ */
   const cw = Math.max(13, Math.min(30, Math.floor((w - 56) / n)));
@@ -104,7 +113,8 @@ export default function ClockMultiply() {
 
   return (
     <Widget
-      hint="Mueve $a$ y $n$. Busca qué valores de $a$ dan una permutación y cuáles hacen chocar las flechas."
+      locale={locale}
+      hint={en ? 'Adjust $a$ and $n$. Find which values of $a$ give a permutation and which make arrows collide.' : 'Mueve $a$ y $n$. Busca qué valores de $a$ dan una permutación y cuáles hacen chocar las flechas.'}
       onReset={() => {
         setN(N0);
         setA(A0);
@@ -114,28 +124,28 @@ export default function ClockMultiply() {
       }}
       controls={
         <>
-          <Slider label="Horas $n$" value={n} min={2} max={24} step={1} onChange={(v) => setN(v)} />
-          <Slider label="Multiplicar por $a$" value={aa} min={0} max={n - 1} step={1} onChange={setA} color="var(--viz-1)" />
-          <Toggle label="Resolver $a x \equiv b$" checked={solve} onChange={setSolve} color={C_SOL} />
+          <Slider label={en ? 'Hours $n$' : 'Horas $n$'} value={n} min={2} max={24} step={1} onChange={(v) => setN(v)} />
+          <Slider label={en ? 'Multiply by $a$' : 'Multiplicar por $a$'} value={aa} min={0} max={n - 1} step={1} onChange={setA} color="var(--viz-1)" />
+          <Toggle label={en ? 'Solve $a x \\equiv b$' : 'Resolver $a x \\equiv b$'} checked={solve} onChange={setSolve} color={C_SOL} />
           {solve && <Slider label="$b$" value={bb} min={0} max={n - 1} step={1} onChange={setB} color={C_SOL} />}
-          <Toggle label="Marcar las unidades" checked={units} onChange={setUnits} color={C_UNIT} />
+          <Toggle label={en ? 'Mark the units' : 'Marcar las unidades'} checked={units} onChange={setUnits} color={C_UNIT} />
         </>
       }
       readouts={
         <>
           <Readout label="$\gcd(a, n)$" value={`${d}`} emphasis />
-          <Readout label="¿$x \mapsto ax$ es biyectiva?" value={bij ? 'sí' : 'no'} color={bij ? undefined : 'var(--viz-8)'} />
-          <Readout label="$a^{-1} \bmod n$" value={inv === null ? 'no existe' : `${inv}`} />
-          <Readout label="Horas alcanzadas" value={`${imageSize} de ${n}`} />
-          {units && <Readout label="Unidades $\varphi(n)$" value={`${phi(n)}`} color={C_UNIT} />}
+          <Readout label={en ? 'Is $x \\mapsto ax$ bijective?' : '¿$x \\mapsto ax$ es biyectiva?'} value={bij ? (en ? 'yes' : 'sí') : 'no'} color={bij ? undefined : 'var(--viz-8)'} />
+          <Readout label="$a^{-1} \bmod n$" value={inv === null ? (en ? 'does not exist' : 'no existe') : `${inv}`} />
+          <Readout label={en ? 'Hours reached' : 'Horas alcanzadas'} value={`${imageSize} ${en ? 'of' : 'de'} ${n}`} />
+          {units && <Readout label={en ? 'Units $\\varphi(n)$' : 'Unidades $\\varphi(n)$'} value={`${phi(n)}`} color={C_UNIT} />}
           <Callout tone={bij ? 'good' : 'warn'}>
-            <RichText text={solve ? solveText : story} />
+            <RichText text={en ? (solve ? englishSolve : englishStory) : (solve ? solveText : story)} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Multiplicación por ${aa} en Z_${n} dibujada como flechas en un reloj`} style={{ display: 'block', margin: '0 auto' }}>
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={en ? `Multiplication by ${aa} in Z_${n} drawn as clock arrows` : `Multiplicación por ${aa} en Z_${n} dibujada como flechas en un reloj`} style={{ display: 'block', margin: '0 auto' }}>
           <defs>
             {PALETTE.map((c, t) => (
               <marker key={t} id={markerIds[t]} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
@@ -189,7 +199,7 @@ export default function ClockMultiply() {
           </text>
         </svg>
         <div style={{ overflowX: 'auto', minWidth: 0, padding: '0.4rem 0 0' }}>
-          <svg width={stripW} height={50} viewBox={`0 0 ${stripW} 50`} role="img" aria-label="Notación de dos líneas: x y a·x mod n" style={{ display: 'block', margin: '0 auto' }}>
+          <svg width={stripW} height={50} viewBox={`0 0 ${stripW} 50`} role="img" aria-label={en ? 'Two-line notation: x and a·x mod n' : 'Notación de dos líneas: x y a·x mod n'} style={{ display: 'block', margin: '0 auto' }}>
             <text x={48} y={15} textAnchor="end" fontSize={11} fill="var(--ink-3)">x</text>
             <text x={48} y={38} textAnchor="end" fontSize={11} fill="var(--ink-3)">{`${aa}x`}</text>
             {img.map((y, x) => {
@@ -211,15 +221,15 @@ export default function ClockMultiply() {
         <div style={{ padding: '0.35rem 0.25rem 0' }}>
           <Legend
             items={[
-              { label: bij ? 'un color por ciclo de la permutación' : 'flechas que llegan a la misma hora', color: 'var(--viz-1)', kind: 'arrow' },
-              ...(bij ? [] : [{ label: 'hora sin ninguna flecha', color: C_MISS, kind: 'dash' as const }]),
-              ...(solve ? [{ label: 'soluciones de $a x \\equiv b$', color: C_SOL, kind: 'dot' as const }] : bij ? [{ label: 'el inverso $a^{-1}$ (su flecha cae en 1)', color: 'var(--ink)', kind: 'dot' as const }] : []),
-              ...(units ? [{ label: 'unidades: $\\gcd(x, n) = 1$', color: C_UNIT, kind: 'dot' as const }] : []),
+              { label: bij ? (en ? 'one color per permutation cycle' : 'un color por ciclo de la permutación') : en ? 'arrows reaching the same hour' : 'flechas que llegan a la misma hora', color: 'var(--viz-1)', kind: 'arrow' },
+              ...(bij ? [] : [{ label: en ? 'hour with no arrows' : 'hora sin ninguna flecha', color: C_MISS, kind: 'dash' as const }]),
+              ...(solve ? [{ label: en ? 'solutions to $a x \\equiv b$' : 'soluciones de $a x \\equiv b$', color: C_SOL, kind: 'dot' as const }] : bij ? [{ label: en ? 'the inverse $a^{-1}$ (its arrow points to 1)' : 'el inverso $a^{-1}$ (su flecha cae en 1)', color: 'var(--ink)', kind: 'dot' as const }] : []),
+              ...(units ? [{ label: en ? 'units: $\\gcd(x, n) = 1$' : 'unidades: $\\gcd(x, n) = 1$', color: C_UNIT, kind: 'dot' as const }] : []),
             ]}
           />
         </div>
         <div style={{ textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-          <Tex>{bij ? `\\text{${cyc.length} ciclos: } ${cyc.map((c) => `(${c.join('\\;')})`).join('')}` : `\\text{imagen} = \\{${[...new Set(img)].sort((p, q) => p - q).join(', ')}\\} = ${d}\\,\\Z_{${n}}`}</Tex>
+          <Tex>{bij ? `\\text{${cyc.length} ${en ? 'cycles' : 'ciclos'}: } ${cyc.map((c) => `(${c.join('\\;')})`).join('')}` : `\\text{${en ? 'image' : 'imagen'}} = \\{${[...new Set(img)].sort((p, q) => p - q).join(', ')}\\} = ${d}\\,\\Z_{${n}}`}</Tex>
         </div>
       </div>
     </Widget>

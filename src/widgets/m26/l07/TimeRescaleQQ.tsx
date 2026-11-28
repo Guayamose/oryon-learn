@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, Polygon, Readout, Segment, Slider, Toggle, Widget, num, rng, type Vec2 } from '@/widgets/kit';
 
@@ -98,7 +100,9 @@ function qq(values: number[]): Vec2[] {
 }
 
 /** Compara residuos de dos ajustes y la referencia generadora sobre datos de validación separados. */
-export default function TimeRescaleQQ() {
+export default function TimeRescaleQQ({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [branchingPercent, setBranchingPercent] = useState(75);
   const [seed, setSeed] = useState(INITIAL_SEED);
   const [showTruth, setShowTruth] = useState(true);
@@ -140,50 +144,48 @@ export default function TimeRescaleQQ() {
   const yMaximum = Math.max(xMaximum, ...curves.flatMap((points) => points.map((point) => point[1])), ...(showBand ? upper.map((point) => point[1]) : [])) * 1.05;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Aumenta la autoexcitación y genera otra muestra. Compara los ajustes con la diagonal y con el modelo que generó los datos."
+      hint={tr("Aumenta la autoexcitación y genera otra muestra. Compara los ajustes con la diagonal y con el modelo que generó los datos.")}
       onReset={() => { setBranchingPercent(75); setSeed(INITIAL_SEED); setShowTruth(true); setShowBand(true); }}
       controls={
         <>
-          <Slider label="Razón de ramificación verdadera" value={branchingPercent} min={0} max={85} step={5} onChange={setBranchingPercent} format={(v) => num(v / 100, 2)} />
-          <Toggle label="Mostrar referencia generadora" checked={showTruth} onChange={setShowTruth} />
-          <Toggle label="Mostrar banda de referencia" checked={showBand} onChange={setShowBand} />
-          <Button onClick={() => setSeed((value) => value + 1)}>Nuevos datos</Button>
+          <Slider label={tr("Razón de ramificación verdadera")} value={branchingPercent} min={0} max={85} step={5} onChange={setBranchingPercent} format={(v) => num(v / 100, 2)} />
+          <Toggle label={tr("Mostrar referencia generadora")} checked={showTruth} onChange={setShowTruth} />
+          <Toggle label={tr("Mostrar banda de referencia")} checked={showBand} onChange={setShowBand} />
+          <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevos datos")}{""}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Sucesos de entrenamiento" value={String(data.trainingCount)} />
-          <Readout label="Tasa Poisson ajustada" value={num(data.poissonRate, 3)} />
-          <Readout label="Hawkes ajustado: μ" value={num(data.fitted.mu, 3)} />
-          <Readout label="Hawkes ajustado: α" value={num(data.fitted.alpha, 3)} />
-          <Readout label="Validación" value={`${TEST_EVENTS} sucesos`} />
-          <Readout label="Semilla" value={String(seed)} />
+          <Readout label={tr("Sucesos de entrenamiento")} value={String(data.trainingCount)} />
+          <Readout label={tr("Tasa Poisson ajustada")} value={num(data.poissonRate, 3)} />
+          <Readout label={tr("Hawkes ajustado: μ")} value={num(data.fitted.mu, 3)} />
+          <Readout label={tr("Hawkes ajustado: α")} value={num(data.fitted.alpha, 3)} />
+          <Readout label={tr("Validación")} value={`${TEST_EVENTS}${en ? " events" : " sucesos"}`} />
+          <Readout label={tr("Semilla")} value={String(seed)} />
         </>
       }
     >
-      <Plot x={[-0.04 * xMaximum, xMaximum]} y={[-0.04 * yMaximum, yMaximum]} equal={false} height={270} margin={{ left: 42, right: 18, top: 12, bottom: 28 }} grid="major" xStep={1} ariaLabel="Cuantiles exponenciales teóricos frente a residuos reescalados de Poisson y Hawkes">
+      <Plot x={[-0.04 * xMaximum, xMaximum]} y={[-0.04 * yMaximum, yMaximum]} equal={false} height={270} margin={{ left: 42, right: 18, top: 12, bottom: 28 }} grid="major" xStep={1} ariaLabel={tr("Cuantiles exponenciales teóricos frente a residuos reescalados de Poisson y Hawkes")}>
         {showBand && <Polygon points={[...lower, ...upper.slice().reverse()]} fill="var(--viz-3)" fillOpacity={0.13} width={0} />}
         <Segment from={[0, 0]} to={[xMaximum, xMaximum]} color="var(--ink-2)" width={1.5} dashed />
         <Curve points={data.poisson} color="var(--viz-8)" width={2.5} />
         <Curve points={data.hawkes} color="var(--viz-1)" width={2.5} />
         {showTruth && <Curve points={data.truth} color="var(--viz-3)" width={2} dashed />}
       </Plot>
-      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Horizontal: cuantiles de Exp(1). Vertical: cuantiles de los intervalos reescalados.</div>
+      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Horizontal: cuantiles de Exp(1). Vertical: cuantiles de los intervalos reescalados.")}{""}</div>
       <Legend items={[
-        { label: 'Poisson ajustado', color: 'var(--viz-8)', kind: 'line' },
-        { label: 'Hawkes ajustado', color: 'var(--viz-1)', kind: 'line' },
-        ...(showTruth ? [{ label: 'Hawkes generador', color: 'var(--viz-3)', kind: 'dash' as const }] : []),
-        ...(showBand ? [{ label: 'Banda DKW 95 % para referencia conocida', color: 'var(--viz-3)', kind: 'area' as const }] : []),
-        { label: 'Igualdad de cuantiles', color: 'var(--ink-2)', kind: 'dash' },
+        { label: tr("Poisson ajustado"), color: 'var(--viz-8)', kind: 'line' },
+        { label: tr("Hawkes ajustado"), color: 'var(--viz-1)', kind: 'line' },
+        ...(showTruth ? [{ label: tr("Hawkes generador"), color: 'var(--viz-3)', kind: 'dash' as const }] : []),
+        ...(showBand ? [{ label: tr("Banda DKW 95 % para referencia conocida"), color: 'var(--viz-3)', kind: 'area' as const }] : []),
+        { label: tr("Igualdad de cuantiles"), color: 'var(--ink-2)', kind: 'dash' },
       ]} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.5rem 0' }}>
-        La trayectoria de entrenamiento dura {TRAIN_TIME} unidades y empieza con historia vacía. La validación es otra trayectoria, también sin historia inicial, detenida tras {TEST_EVENTS} sucesos completos. Se calcula cada intervalo compensado con la historia observada en esa trayectoria; no se usa un intervalo final censurado.
-      </p>
+        {"\n        "}{tr("La trayectoria de entrenamiento dura")}{" "}{TRAIN_TIME} {" "}{tr("unidades y empieza con historia vacía. La validación es otra trayectoria, también sin historia inicial, detenida tras")}{" "}{TEST_EVENTS} {" "}{tr("sucesos completos. Se calcula cada intervalo compensado con la historia observada en esa trayectoria; no se usa un intervalo final censurado.")}{"\n      "}</p>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem 0.5rem 0' }}>
-        El Poisson ajusta una tasa constante. El Hawkes ajusta numéricamente μ y α con β = 1 fijado, α/β ≤ 0.98 y α/μ ≤ 100; la referencia usa los valores verdaderos μ = 0.4 y α/β elegido. La banda simultánea DKW tiene cobertura de al menos 95 % para 200 intervalos independientes Exp(1) con modelo conocido. En la cola derecha su límite superior es infinito y no se dibuja. No incorpora la incertidumbre de los parámetros estimados, por lo que no calibra un contraste para las curvas ajustadas. Incluso la referencia puede salir de la banda; el QQ solo examina marginales, no independencia temporal.
-      </p>
+        {"\n        "}{tr("El Poisson ajusta una tasa constante. El Hawkes ajusta numéricamente μ y α con β = 1 fijado, α/β ≤ 0.98 y α/μ ≤ 100; la referencia usa los valores verdaderos μ = 0.4 y α/β elegido. La banda simultánea DKW tiene cobertura de al menos 95 % para 200 intervalos independientes Exp(1) con modelo conocido. En la cola derecha su límite superior es infinito y no se dibuja. No incorpora la incertidumbre de los parámetros estimados, por lo que no calibra un contraste para las curvas ajustadas. Incluso la referencia puede salir de la banda; el QQ solo examina marginales, no independencia temporal.")}{"\n      "}</p>
     </Widget>
   );
 }

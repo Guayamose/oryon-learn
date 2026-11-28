@@ -1,6 +1,8 @@
 import { useId, useState, type ReactNode, type CSSProperties } from 'react';
 import { RotateCcw, Maximize2, Minimize2 } from 'lucide-react';
 import { RichText, Tex } from '@/components/math/Tex';
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale, WidgetLocaleContext } from './locale';
 import styles from './kit.module.css';
 
 /* ------------------------------------------------------------------ */
@@ -24,13 +26,15 @@ export interface WidgetProps {
   className?: string;
   style?: CSSProperties;
   ariaLabel?: string;
+  locale?: Locale;
 }
 
 /** Contenedor estándar de todos los interactivos: lienzo + controles + lecturas + ayuda. */
-export function Widget({ children, controls, readouts, hint, onReset, layout = 'side', expandable = false, className, style, ariaLabel }: WidgetProps) {
+export function Widget({ children, controls, readouts, hint, onReset, layout = 'side', expandable = false, className, style, ariaLabel, locale: localeOverride }: WidgetProps) {
   const [expanded, setExpanded] = useState(false);
+  const locale = useWidgetLocale(localeOverride);
   const hasPanel = !!(controls || readouts);
-  return (
+  const content = (
     <div
       className={`${styles.widget} ${className ?? ''}`}
       data-layout={hasPanel ? layout : 'none'}
@@ -52,19 +56,20 @@ export function Widget({ children, controls, readouts, hint, onReset, layout = '
           <span className={styles.spacer} />
           {onReset && (
             <button type="button" className={styles.ghostBtn} onClick={onReset}>
-              <RotateCcw size={13} aria-hidden="true" /> Restablecer
+              <RotateCcw size={13} aria-hidden="true" /> {locale === 'en' ? 'Reset' : 'Restablecer'}
             </button>
           )}
           {expandable && (
             <button type="button" className={styles.ghostBtn} onClick={() => setExpanded((e) => !e)} aria-pressed={expanded}>
               {expanded ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
-              {expanded ? 'Reducir' : 'Ampliar'}
+              {locale === 'en' ? (expanded ? 'Reduce' : 'Expand') : (expanded ? 'Reducir' : 'Ampliar')}
             </button>
           )}
         </div>
       )}
     </div>
   );
+  return <WidgetLocaleContext.Provider value={locale}>{content}</WidgetLocaleContext.Provider>;
 }
 
 /* ------------------------------------------------------------------ */

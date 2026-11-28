@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useCallback, useMemo, useState } from 'react';
 import {
   Widget,
@@ -65,7 +67,8 @@ function hexToRgb(c: string): [number, number, number] {
   return [nums[0], nums[1], nums[2]];
 }
 
-export default function DirichletSimplex() {
+export default function DirichletSimplex({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const tokens = useThemeTokens();
   const [a, setA] = useState<[number, number, number]>([0.5, 0.5, 0.5]);
@@ -141,10 +144,10 @@ export default function DirichletSimplex() {
   const mode = a.every((v) => v > 1) ? a.map((v) => (v - 1) / (alpha0 - 3)) : null;
 
   const regime = (() => {
-    if (a.every((v) => v < 1)) return { tone: 'warn' as const, text: 'Con todos los $\\alpha_i < 1$ la densidad diverge al acercarse a cada arista (donde alguna $x_i = 0$), y más aún en los vértices. La masa se acumula en esquinas y aristas: las muestras reparten casi todo el peso en una o dos categorías (distribuciones dispersas).' };
-    if (a.every((v) => Math.abs(v - 1) < 1e-9)) return { tone: 'info' as const, text: 'Con $\\alpha = (1,1,1)$ la densidad es constante: Dirichlet uniforme sobre el símplex.' };
-    if (a.every((v) => v > 1)) return { tone: 'good' as const, text: `Todos los $\\alpha_i > 1$: densidad unimodal, con moda en $(\\alpha_i - 1)/(\\alpha_0 - 3)$. Cuanto mayor es $\\alpha_0 = ${num(alpha0, 1)}$, más se concentra alrededor de la media.` };
-    return { tone: 'info' as const, text: 'Mezcla de $\\alpha_i$ mayores y menores que $1$: la masa se acumula en las aristas o esquinas donde $\\alpha_i < 1$ y no hay moda interior.' };
+    if (a.every((v) => v < 1)) return { tone: 'warn' as const, text: (en ? "With every $\\alpha_i < 1$, density diverges near each edge (where some $x_i = 0$), and even more at the vertices. Mass accumulates at corners and edges: samples place almost all weight on one or two categories (sparse distributions)." : 'Con todos los $\\alpha_i < 1$ la densidad diverge al acercarse a cada arista (donde alguna $x_i = 0$), y más aún en los vértices. La masa se acumula en esquinas y aristas: las muestras reparten casi todo el peso en una o dos categorías (distribuciones dispersas).') };
+    if (a.every((v) => Math.abs(v - 1) < 1e-9)) return { tone: 'info' as const, text: (en ? "With $\\alpha = (1,1,1)$ the density is constant: uniform Dirichlet on the simplex." : 'Con $\\alpha = (1,1,1)$ la densidad es constante: Dirichlet uniforme sobre el símplex.') };
+    if (a.every((v) => v > 1)) return { tone: 'good' as const, text: en ? `All $\\alpha_i > 1$: unimodal density, with mode at $(\\alpha_i - 1)/(\\alpha_0 - 3)$. The larger $\\alpha_0 = ${num(alpha0, 1)}$, the more concentrated around the mean.` : `Todos los $\\alpha_i > 1$: densidad unimodal, con moda en $(\\alpha_i - 1)/(\\alpha_0 - 3)$. Cuanto mayor es $\\alpha_0 = ${num(alpha0, 1)}$, más se concentra alrededor de la media.` };
+    return { tone: 'info' as const, text: (en ? "Mixing $\\alpha_i$ above and below $1$: mass accumulates on edges or corners where $\\alpha_i < 1$ and there is no interior mode." : 'Mezcla de $\\alpha_i$ mayores y menores que $1$: la masa se acumula en las aristas o esquinas donde $\\alpha_i < 1$ y no hay moda interior.') };
   })();
 
   const setAlpha = (i: number, v: number) => {
@@ -161,7 +164,7 @@ export default function DirichletSimplex() {
   const plotH = narrow ? 300 : 340;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setA([0.5, 0.5, 0.5]);
@@ -172,13 +175,13 @@ export default function DirichletSimplex() {
         setOne(1);
         setProbe(toXY([0.5, 0.3, 0.2]));
       }}
-      hint="Prueba $\alpha = 0.3$ y luego $8$ en las tres componentes. Haz clic en el triángulo para leer la densidad en un punto, y pulsa «Otra muestra» para ver nacer un punto de tres gammas."
+      hint={en ? "Try $\\alpha = 0.3$ and then $8$ for all three components. Click the triangle to read the density at a point, and press “Another sample” to see a point arise from three gamma variables." : "Prueba $\\alpha = 0.3$ y luego $8$ en las tres componentes. Haz clic en el triángulo para leer la densidad en un punto, y pulsa «Otra muestra» para ver nacer un punto de tres gammas."}
       controls={
         <>
           <Segmented
-            label="Casos típicos"
+            label={en ? "Typical cases" : "Casos típicos"}
             value={preset}
-            options={PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+            options={PRESETS.map((p) => ({ value: p.value, label: en ? ({ sparse: "Sparse", unif: "Uniform", conc: "Concentrated", asym: "Asymmetric", edge: "Edges" } as Record<string, string>)[p.value] : p.label }))}
             onChange={(v) => {
               const p = PRESETS.find((q) => q.value === v);
               if (p) {
@@ -190,20 +193,20 @@ export default function DirichletSimplex() {
           <Slider label="$\alpha_1$" value={logv(a[0])} min={-1} max={1.3} step={0.02} onChange={(v) => setAlpha(0, v)} format={() => num(a[0], 2)} color={ROLE.e1} />
           <Slider label="$\alpha_2$" value={logv(a[1])} min={-1} max={1.3} step={0.02} onChange={(v) => setAlpha(1, v)} format={() => num(a[1], 2)} color={ROLE.e2} />
           <Slider label="$\alpha_3$" value={logv(a[2])} min={-1} max={1.3} step={0.02} onChange={(v) => setAlpha(2, v)} format={() => num(a[2], 2)} color={ROLE.e3} />
-          <Toggle label="Densidad" checked={showDens} onChange={setShowDens} />
-          <Toggle label="Muestras" checked={showPts} onChange={setShowPts} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras muestras</Button>
+          <Toggle label={en ? "Density" : "Densidad"} checked={showDens} onChange={setShowDens} />
+          <Toggle label={en ? "Samples" : "Muestras"} checked={showPts} onChange={setShowPts} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New samples" : "Otras muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Concentración $\alpha_0 = \sum_i \alpha_i$" value={num(alpha0, 2)} emphasis />
-          <Readout label="Media $\alpha_i/\alpha_0$" value={mean.map((v) => num(v, 3)).join('  ')} color={ROLE.u} />
-          <Readout label={`Media de ${N} muestras`} value={sampMean.map((v) => num(v, 3)).join('  ')} color={ROLE.w} />
-          <Readout label="$\Pr(\max_i X_i > 0.9)$: exacta y muestral" value={`${num(pVertexExact, 3)}  y  ${num(pVertexSamp, 3)}`} />
-          <Readout label="Moda" value={mode ? mode.map((v) => num(v, 3)).join('  ') : 'no hay moda interior'} />
-          <Readout label="Punto marcado $(x_1, x_2, x_3)$" value={inside ? pb.map((v) => num(v, 2)).join('  ') : 'fuera'} />
-          <Readout label="Densidad en el punto (respecto de $\mathrm{d}x_1\mathrm{d}x_2$)" value={inside ? num(dens, dens < 0.01 || dens > 1e3 ? 4 : 3) : '-'} />
+          <Readout label={en ? "Concentration $\\alpha_0 = \\sum_i \\alpha_i$" : "Concentración $\\alpha_0 = \\sum_i \\alpha_i$"} value={num(alpha0, 2)} emphasis />
+          <Readout label={en ? "Mean $\\alpha_i/\\alpha_0$" : "Media $\\alpha_i/\\alpha_0$"} value={mean.map((v) => num(v, 3)).join('  ')} color={ROLE.u} />
+          <Readout label={`${en ? "Mean of" : "Media de"} ${N} ${en ? "samples" : "muestras"}`} value={sampMean.map((v) => num(v, 3)).join('  ')} color={ROLE.w} />
+          <Readout label={en ? "$\\Pr(\\max_i X_i > 0.9)$: exact and sample" : "$\\Pr(\\max_i X_i > 0.9)$: exacta y muestral"} value={`${num(pVertexExact, 3)}  ${en ? "and" : "y"}  ${num(pVertexSamp, 3)}`} />
+          <Readout label={en ? "Mode" : "Moda"} value={mode ? mode.map((v) => num(v, 3)).join('  ') : (en ? "no interior mode" : 'no hay moda interior')} />
+          <Readout label={en ? "Selected point $(x_1, x_2, x_3)$" : "Punto marcado $(x_1, x_2, x_3)$"} value={inside ? pb.map((v) => num(v, 2)).join('  ') : (en ? "outside" : 'fuera')} />
+          <Readout label={en ? "Density at the point (with respect to $\\mathrm{d}x_1\\mathrm{d}x_2$)" : "Densidad en el punto (respecto de $\\mathrm{d}x_1\\mathrm{d}x_2$)"} value={inside ? num(dens, dens < 0.01 || dens > 1e3 ? 4 : 3) : '-'} />
           <Callout tone={regime.tone}>
             <RichText text={regime.text} />
           </Callout>
@@ -213,7 +216,7 @@ export default function DirichletSimplex() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Densidad y muestras de Dirichlet$(\alpha_1, \alpha_2, \alpha_3)$ en el símplex" />
+            <RichText text={en ? "Dirichlet$(\\alpha_1, \\alpha_2, \\alpha_3)$ density and samples on the simplex" : "Densidad y muestras de Dirichlet$(\\alpha_1, \\alpha_2, \\alpha_3)$ en el símplex"} />
           </div>
           <Plot
             x={[-0.1, 1.1]}
@@ -223,7 +226,7 @@ export default function DirichletSimplex() {
             axes={false}
             ticks={false}
             margin={{ left: 4, bottom: 4, top: 4, right: 4 }}
-            ariaLabel="Símplex de tres componentes con la densidad de Dirichlet"
+            ariaLabel={en ? "Three-component simplex with Dirichlet density" : "Símplex de tres componentes con la densidad de Dirichlet"}
             onClick={(p) => setProbe(p)}
           >
             {showDens && <HeatmapImage f={heatF} color={heatColor} resolution={190} />}
@@ -249,11 +252,11 @@ export default function DirichletSimplex() {
         <div style={{ minWidth: 0, display: 'grid', gap: '0.3rem', alignContent: 'start' }}>
           <div style={{ ...panelTitle, display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
             <span>
-              <RichText text="Una muestra: $G_i \sim \operatorname{Gam}(\alpha_i, 1)$ y $X_i = G_i / \sum_j G_j$ (el punto grande relleno del triángulo)" />
+              <RichText text={en ? "One sample: $G_i \\sim \\operatorname{Gam}(\\alpha_i, 1)$ and $X_i = G_i / \\sum_j G_j$ (the large filled point in the triangle)" : "Una muestra: $G_i \\sim \\operatorname{Gam}(\\alpha_i, 1)$ y $X_i = G_i / \\sum_j G_j$ (el punto grande relleno del triángulo)"} />
             </span>
-            <Button onClick={() => setOne((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setOne((s) => s + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
           </div>
-          <Plot x={[0, 10]} y={[0, 3.2]} equal={false} height={narrow ? 150 : 150} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel="Gammas independientes y su normalización">
+          <Plot x={[0, 10]} y={[0, 3.2]} equal={false} height={narrow ? 150 : 150} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel={en ? "Independent gammas and their normalization" : "Gammas independientes y su normalización"}>
             {(() => {
               const gmax = Math.max(...walk.gs, walk.s / 3);
               const sc = (v: number) => (v / gmax) * 6.6;
@@ -269,7 +272,7 @@ export default function DirichletSimplex() {
                     </g>
                   ))}
                   <PlotText at={[0.2, 0.95]} anchor="start" style={{ fontWeight: 400, fontSize: 11, fill: 'var(--ink-3)' }}>
-                    {`suma ${num(walk.s, 3)}  ⇒  dividir entre la suma`}
+                    {`${en ? "sum" : "suma"} ${num(walk.s, 3)}  ⇒  ${en ? "divide by the sum" : "dividir entre la suma"}`}
                   </PlotText>
                   {walk.x.map((x, i) => {
                     const x0 = 0.2 + acc * 9.6;
@@ -290,9 +293,9 @@ export default function DirichletSimplex() {
             })()}
           </Plot>
           <div style={panelTitle}>
-            <RichText text={`Marginal de $X_1$ en ${N} muestras frente a Beta$(\\alpha_1, \\alpha_0 - \\alpha_1)$ = Beta$(${num(b1, 2)}, ${num(b2, 2)})$`} />
+            <RichText text={`${en ? "Marginal of" : "Marginal de"} $X_1$ ${en ? "in" : "en"} ${N} ${en ? "samples versus" : "muestras frente a"} Beta$(\\alpha_1, \\alpha_0 - \\alpha_1)$ = Beta$(${num(b1, 2)}, ${num(b2, 2)})$`} />
           </div>
-          <Plot x={[0, 1]} y={[-0.16 * hmax, hmax]} equal={false} height={narrow ? 150 : 150} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel="Marginal de la primera componente">
+          <Plot x={[0, 1]} y={[-0.16 * hmax, hmax]} equal={false} height={narrow ? 150 : 150} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel={en ? "Marginal of the first component" : "Marginal de la primera componente"}>
             <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-axis)" width={1.25} />
             {[0, 0.5, 1].map((t) => (
               <PlotText key={t} at={[t, -0.09 * hmax]} anchor={t === 0 ? 'start' : t === 1 ? 'end' : 'middle'} style={{ fontWeight: 400, fontSize: 11, fill: 'var(--viz-text)' }}>
@@ -304,8 +307,8 @@ export default function DirichletSimplex() {
           </Plot>
           <Legend
             items={[
-              { label: 'histograma de $X_1$', color: ROLE.e1, kind: 'area' },
-              { label: 'densidad Beta exacta', color: ROLE.u, kind: 'line' },
+              { label: (en ? "histogram of $X_1$" : 'histograma de $X_1$'), color: ROLE.e1, kind: 'area' },
+              { label: (en ? "exact Beta density" : 'densidad Beta exacta'), color: ROLE.u, kind: 'line' },
             ]}
           />
         </div>

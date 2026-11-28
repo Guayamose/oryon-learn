@@ -22,7 +22,8 @@ const C_EX = 'var(--ink-2)';
 
 type Axis = 'lam' | 'log';
 
-export default function ProfileLikelihoodCut() {
+export default function ProfileLikelihoodCut({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [nIdx, setNIdx] = useState(1);
   const [level, setLevel] = useState(0.95);
@@ -105,30 +106,30 @@ export default function ProfileLikelihoodCut() {
     setAxis('lam');
   };
 
-  const fmtCov = (v: { cov: number; above: number; below: number }) => `${pctf(v.cov)} (fallos: λ por encima ${pctf(v.above)} | λ por debajo ${pctf(v.below)})`;
+  const fmtCov = (v: { cov: number; above: number; below: number }) => en ? `${pctf(v.cov)} (misses: λ above ${pctf(v.above)} | λ below ${pctf(v.below)})` : `${pctf(v.cov)} (fallos: λ por encima ${pctf(v.above)} | λ por debajo ${pctf(v.below)})`;
   const lopsided = iv.wl.above > 2 * iv.wl.below + 0.01 || iv.wl.below > 2 * iv.wl.above + 0.01;
   const status = Math.abs(iv.lr.cov - level) < 0.012
-    ? { tone: 'good' as const, text: `El intervalo de verosimilitud cubre el ${pctf(iv.lr.cov)} (nominal ${pctf(level, 1)}) y el de Wald en $\\lambda$, el ${pctf(iv.wl.cov)}${lopsided ? ', pero casi todos sus fallos caen del mismo lado' : ''}.` }
-    : { tone: 'warn' as const, text: `Con $n = ${n}$ el intervalo de verosimilitud cubre el ${pctf(iv.lr.cov)} y el de Wald en $\\lambda$, el ${pctf(iv.wl.cov)}, frente al ${pctf(level, 1)} nominal.` };
+    ? { tone: 'good' as const, text: en ? `The likelihood interval covers ${pctf(iv.lr.cov)} (nominal ${pctf(level, 1)}) and the Wald interval in $\\lambda$ covers ${pctf(iv.wl.cov)}${lopsided ? ', but almost all its misses are on the same side' : ''}.` : `El intervalo de verosimilitud cubre el ${pctf(iv.lr.cov)} (nominal ${pctf(level, 1)}) y el de Wald en $\\lambda$, el ${pctf(iv.wl.cov)}${lopsided ? ', pero casi todos sus fallos caen del mismo lado' : ''}.` }
+    : { tone: 'warn' as const, text: en ? `With $n = ${n}$, the likelihood interval covers ${pctf(iv.lr.cov)} and the Wald interval in $\\lambda$ covers ${pctf(iv.wl.cov)}, compared with the nominal ${pctf(level, 1)}.` : `Con $n = ${n}$ el intervalo de verosimilitud cubre el ${pctf(iv.lr.cov)} y el de Wald en $\\lambda$, el ${pctf(iv.wl.cov)}, frente al ${pctf(level, 1)} nominal.` };
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el círculo de la línea de corte hacia abajo y hacia arriba. Con $n$ pequeño, cambia el eje a $\log\lambda$: la curva se deforma, los extremos del intervalo de verosimilitud (en $\lambda$) no se mueven y la parábola de Wald sí."
+      hint={en ? "Drag the circle on the cutoff line up and down. With small $n$, change the axis to $\\log\\lambda$: the curve changes shape, the likelihood interval endpoints (in $\\lambda$) stay put, and the Wald parabola changes." : "Arrastra el círculo de la línea de corte hacia abajo y hacia arriba. Con $n$ pequeño, cambia el eje a $\\log\\lambda$: la curva se deforma, los extremos del intervalo de verosimilitud (en $\\lambda$) no se mueven y la parábola de Wald sí."}
       controls={
         <>
-          <Slider label="Número de datos $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Slider label="Nivel de confianza (línea de corte)" value={level} min={0.3} max={0.995} step={0.005} onChange={setLevel} format={(v) => `${pctf(v, 1)}`} />
-          <Segmented label="Eje horizontal y parábola de Wald" value={axis} options={[{ value: 'lam', label: 'λ' }, { value: 'log', label: 'log λ' }]} onChange={setAxis} />
+          <Slider label={en ? "Number of observations $n$" : "Número de datos $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? "Confidence level (cutoff line)" : "Nivel de confianza (línea de corte)"} value={level} min={0.3} max={0.995} step={0.005} onChange={setLevel} format={(v) => `${pctf(v, 1)}`} />
+          <Segmented label={en ? "Horizontal axis and Wald parabola" : "Eje horizontal y parábola de Wald"} value={axis} options={[{ value: 'lam', label: 'λ' }, { value: 'log', label: 'log λ' }]} onChange={setAxis} />
         </>
       }
       readouts={
         <>
-          <ReadRow label="Verosimilitud (extremos en unidades de $\hat\lambda$)" value={`${ivl(iv.lr.lo, iv.lr.hi)} · cobertura ${fmtCov(iv.lr)}`} color={C_LR} emphasis />
-          <ReadRow label="Wald en $\lambda$" value={`${ivl(iv.wl.lo, iv.wl.hi)} · cobertura ${fmtCov(iv.wl)}`} color={C_WL} />
-          <ReadRow label="Wald en $\log\lambda$" value={`${ivl(iv.wg.lo, iv.wg.hi)} · cobertura ${fmtCov(iv.wg)}`} color={C_WG} />
-          <ReadRow label="Exacto (pivote $\chi^2_{2n}$)" value={`${ivl(iv.ex.lo, iv.ex.hi)} · cobertura ${fmtCov(iv.ex)}`} color={C_EX} />
+          <ReadRow label={en ? "Likelihood (endpoints in units of $\\hat\\lambda$)" : "Verosimilitud (extremos en unidades de $\\hat\\lambda$)"} value={`${ivl(iv.lr.lo, iv.lr.hi)} · ${en ? 'coverage' : 'cobertura'} ${fmtCov(iv.lr)}`} color={C_LR} emphasis />
+          <ReadRow label={en ? "Wald in $\\lambda$" : "Wald en $\\lambda$"} value={`${ivl(iv.wl.lo, iv.wl.hi)} · ${en ? 'coverage' : 'cobertura'} ${fmtCov(iv.wl)}`} color={C_WL} />
+          <ReadRow label={en ? "Wald in $\\log\\lambda$" : "Wald en $\\log\\lambda$"} value={`${ivl(iv.wg.lo, iv.wg.hi)} · ${en ? 'coverage' : 'cobertura'} ${fmtCov(iv.wg)}`} color={C_WG} />
+          <ReadRow label={en ? "Exact ($\\chi^2_{2n}$ pivot)" : "Exacto (pivote $\\chi^2_{2n}$)"} value={`${ivl(iv.ex.lo, iv.ex.hi)} · ${en ? 'coverage' : 'cobertura'} ${fmtCov(iv.ex)}`} color={C_EX} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -136,7 +137,7 @@ export default function ProfileLikelihoodCut() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Log-verosimilitud relativa $\\ell(\\lambda) - \\ell(\\hat\\lambda)$ de una tasa exponencial con $n = ${n}$ datos, con el eje en ${isLog ? '$\\log(\\lambda/\\hat\\lambda)$' : '$\\lambda/\\hat\\lambda$'}`} />
+        <RichText text={en ? `Relative log-likelihood $\\ell(\\lambda) - \\ell(\\hat\\lambda)$ of an exponential rate with $n = ${n}$ observations, with axis ${isLog ? '$\\log(\\lambda/\\hat\\lambda)$' : '$\\lambda/\\hat\\lambda$'}` : `Log-verosimilitud relativa $\\ell(\\lambda) - \\ell(\\hat\\lambda)$ de una tasa exponencial con $n = ${n}$ datos, con el eje en ${isLog ? '$\\log(\\lambda/\\hat\\lambda)$' : '$\\lambda/\\hat\\lambda$'}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -147,8 +148,8 @@ export default function ProfileLikelihoodCut() {
           sy={sy}
           xTicks={ticksX}
           yTicks={ticksY}
-          xLabel={isLog ? 'λ / λ̂ (escala logarítmica)' : 'λ / λ̂'}
-          ariaLabel="Log-verosimilitud relativa de la tasa exponencial, la línea de corte y la parábola de Wald"
+          xLabel={isLog ? (en ? 'λ / λ̂ (log scale)' : 'λ / λ̂ (escala logarítmica)') : 'λ / λ̂'}
+          ariaLabel={en ? "Relative log-likelihood of the exponential rate, cutoff line and Wald parabola" : "Log-verosimilitud relativa de la tasa exponencial, la línea de corte y la parábola de Wald"}
           overlay={
             <g>
               <circle
@@ -188,9 +189,9 @@ export default function ProfileLikelihoodCut() {
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.3rem' }}>
-        <RichText text={`Los cuatro intervalos al ${pctf(level, 1)} sobre el mismo eje. Atenuado: el de Wald de la otra parametrización.`} />
+        <RichText text={en ? `The four ${pctf(level, 1)} intervals on the same axis. Dimmed: the Wald interval in the other parameterization.` : `Los cuatro intervalos al ${pctf(level, 1)} sobre el mismo eje. Atenuado: el de Wald de la otra parametrización.`} />
       </div>
-      <Frame width={w} height={h2} m={m2} sx={sx2} sy={(v) => v} xTicks={ticksX} yTicks={[]} xLabel={isLog ? 'λ / λ̂ (escala logarítmica)' : 'λ / λ̂'} ariaLabel="Intervalos de verosimilitud, de Wald en lambda, de Wald en log lambda y exacto">
+      <Frame width={w} height={h2} m={m2} sx={sx2} sy={(v) => v} xTicks={ticksX} yTicks={[]} xLabel={isLog ? (en ? 'λ / λ̂ (log scale)' : 'λ / λ̂ (escala logarítmica)') : 'λ / λ̂'} ariaLabel={en ? "Likelihood, Wald in lambda, Wald in log lambda and exact intervals" : "Intervalos de verosimilitud, de Wald en lambda, de Wald en log lambda y exacto"}>
         <line x1={sx2(x0)} x2={sx2(x0)} y1={m2.t} y2={h2 - m2.b} stroke="var(--ink-3)" strokeDasharray="3 3" />
         {bars.map((b, i) => (
           <g key={b.key} opacity={b.fade ? 0.32 : 1}>
@@ -201,10 +202,10 @@ export default function ProfileLikelihoodCut() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'verosimilitud (corte)', color: C_LR, kind: 'line' },
-            { label: 'Wald en $\\lambda$', color: C_WL, kind: 'line' },
-            { label: 'Wald en $\\log\\lambda$', color: C_WG, kind: 'line' },
-            { label: 'exacto (referencia)', color: C_EX, kind: 'line' },
+            { label: en ? 'likelihood (cutoff)' : 'verosimilitud (corte)', color: C_LR, kind: 'line' },
+            { label: en ? 'Wald in $\\lambda$' : 'Wald en $\\lambda$', color: C_WL, kind: 'line' },
+            { label: en ? 'Wald in $\\log\\lambda$' : 'Wald en $\\log\\lambda$', color: C_WG, kind: 'line' },
+            { label: en ? 'exact (reference)' : 'exacto (referencia)', color: C_EX, kind: 'line' },
           ]}
         />
       </div>

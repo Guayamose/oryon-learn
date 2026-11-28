@@ -1,8 +1,12 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, BarChart, Readout, rng, pct } from '@/widgets/kit';
 
 /** Estima la frecuencia de selección correcta bajo un modelo normal explícito. */
-export default function BoldBest() {
+export default function BoldBest({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [n, setN] = useState(5);
   const result = useMemo(() => {
     const random = rng(19017); let wins = 0; let includes = 0; let sizes = 0;
@@ -20,7 +24,7 @@ export default function BoldBest() {
     }
     return { win: wins / 1000, included: includes / 1000, size: sizes / 1000 };
   }, [n]);
-  return <Widget layout="bottom" hint="Aumenta las réplicas. El grupo usa una cota normal con varianza conocida; elegir el máximo con los mismos datos hace exploratoria la selección." onReset={() => setN(5)} controls={<Slider label="Réplicas por método" value={n} min={2} max={50} step={1} onChange={setN} />} readouts={<><Readout label="C es el máximo observado" value={pct(result.win)} /><Readout label="Grupo contiene C" value={pct(result.included)} /><Readout label="Tamaño medio del grupo" value={result.size.toFixed(2)} /></>}>
-    <BarChart y={{domain:[0,1],label:'Fracción de tablas'}} data={[{ label: 'Máximo es C', value: result.win }, { label: 'Grupo contiene C', value: result.included }]} />
+  return <Widget locale={locale} layout="bottom" hint={tr("Aumenta las réplicas. El grupo usa una cota normal con varianza conocida; elegir el máximo con los mismos datos hace exploratoria la selección.")} onReset={() => setN(5)} controls={<Slider label={tr("Réplicas por método")} value={n} min={2} max={50} step={1} onChange={setN} />} readouts={<><Readout label={tr("C es el máximo observado")} value={pct(result.win)} /><Readout label={tr("Grupo contiene C")} value={pct(result.included)} /><Readout label={tr("Tamaño medio del grupo")} value={result.size.toFixed(2)} /></>}>
+    <BarChart y={{domain:[0,1],label:tr("Fracción de tablas")}} data={[{ label: tr("Máximo es C"), value: result.win }, { label: tr("Grupo contiene C"), value: result.included }]} />
   </Widget>;
 }

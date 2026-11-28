@@ -69,7 +69,8 @@ const ratio = (v: number) => `\\times\\, ${v >= 1e4 ? sciTex(v, 2) : v >= 100 ? 
  * Coste de resolver k sistemas con la misma matriz (eliminar cada vez, reutilizar LU, inversa explícita)
  * y precisión medida de LU frente a A⁻¹b en función del número de condición.
  */
-export default function FactorOnceSolveMany() {
+export default function FactorOnceSolveMany({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [sn, setSn] = useState(3);
   const [sk, setSk] = useState(2);
   const [ke, setKe] = useState(10);
@@ -82,11 +83,11 @@ export default function FactorOnceSolveMany() {
     const ks: number[] = [];
     for (let t = 0; t <= 5.0001; t += 0.05) ks.push(10 ** t);
     return [
-      { name: 'LU una vez + k sustituciones', points: ks.map((kk) => [kk, costs(n, kk).lu] as [number, number]), color: 'var(--viz-1)' },
-      { name: 'inversa + k productos A⁻¹b', points: ks.map((kk) => [kk, costs(n, kk).inv] as [number, number]), color: 'var(--viz-2)' },
-      { name: 'eliminar de nuevo cada vez', points: ks.map((kk) => [kk, costs(n, kk).elim] as [number, number]), color: 'var(--viz-3)' },
+      { name: (en ? 'LU once + k substitutions' : 'LU una vez + k sustituciones'), points: ks.map((kk) => [kk, costs(n, kk).lu] as [number, number]), color: 'var(--viz-1)' },
+      { name: (en ? 'inverse + k products A⁻¹b' : 'inversa + k productos A⁻¹b'), points: ks.map((kk) => [kk, costs(n, kk).inv] as [number, number]), color: 'var(--viz-2)' },
+      { name: (en ? 'eliminate again each time' : 'eliminar de nuevo cada vez'), points: ks.map((kk) => [kk, costs(n, kk).elim] as [number, number]), color: 'var(--viz-3)' },
     ];
-  }, [n]);
+  }, [n, en]);
 
   // el experimento se ejecuta solo en el navegador, tras montar: no bloquea la hidratación ni depende del redondeo del servidor
   const [prec, setPrec] = useState<PrecRow[]>([]);
@@ -96,13 +97,13 @@ export default function FactorOnceSolveMany() {
   const precSeries = useMemo(() => {
     const pt = (f: (r: PrecRow) => number) => prec.map((r) => [10 ** r.e, Math.max(FLOOR, f(r))] as [number, number]);
     return [
-      { name: 'LU: residuo relativo', points: pt((r) => r.resLU), color: 'var(--viz-1)' },
-      { name: 'inversa: residuo relativo', points: pt((r) => r.resInv), color: 'var(--viz-2)' },
-      { name: 'LU: error relativo', points: pt((r) => r.errLU), color: 'var(--viz-1)', dashed: true },
-      { name: 'inversa: error relativo', points: pt((r) => r.errInv), color: 'var(--viz-2)', dashed: true },
-      { name: 'referencia κ(A)·u', points: prec.map((r) => [10 ** r.e, 10 ** r.e * U_ROUND] as [number, number]), color: 'var(--ink-3)', dashed: true },
+      { name: (en ? 'LU: relative residual' : 'LU: residuo relativo'), points: pt((r) => r.resLU), color: 'var(--viz-1)' },
+      { name: (en ? 'inverse: relative residual' : 'inversa: residuo relativo'), points: pt((r) => r.resInv), color: 'var(--viz-2)' },
+      { name: (en ? 'LU: relative error' : 'LU: error relativo'), points: pt((r) => r.errLU), color: 'var(--viz-1)', dashed: true },
+      { name: (en ? 'inverse: relative error' : 'inversa: error relativo'), points: pt((r) => r.errInv), color: 'var(--viz-2)', dashed: true },
+      { name: (en ? 'reference κ(A)·u' : 'referencia κ(A)·u'), points: prec.map((r) => [10 ** r.e, 10 ** r.e * U_ROUND] as [number, number]), color: 'var(--ink-3)', dashed: true },
     ];
-  }, [prec]);
+  }, [prec, en]);
   const row: PrecRow | undefined = prec[ke];
   const subhead = (text: string) => (
     <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-3)', marginTop: 4 }}>
@@ -118,7 +119,8 @@ export default function FactorOnceSolveMany() {
 
   return (
     <Widget
-      hint="Mueve $n$ y $k$ para ver dónde se cruzan los costes; mueve $\kappa(\mat{A})$ y compara los residuos."
+      locale={locale}
+      hint={en ? "Move $n$ and $k$ to see where costs cross; move $\\kappa(\\mat{A})$ and compare residuals." : "Mueve $n$ y $k$ para ver dónde se cruzan los costes; mueve $\\kappa(\\mat{A})$ y compara los residuos."}
       onReset={() => {
         setSn(3);
         setSk(2);
@@ -127,62 +129,62 @@ export default function FactorOnceSolveMany() {
       }}
       controls={
         <>
-          <ControlGroup title="Coste">
-            <Slider label="Tamaño $n$" value={sn} min={1} max={4.5} step={0.05} onChange={setSn} format={() => intU(n)} />
-            <Slider label="Número de sistemas $k$" value={sk} min={0} max={5} step={0.05} onChange={setSk} format={() => intU(k)} />
+          <ControlGroup title={en ? "Cost" : "Coste"}>
+            <Slider label={en ? "Size $n$" : "Tamaño $n$"} value={sn} min={1} max={4.5} step={0.05} onChange={setSn} format={() => intU(n)} />
+            <Slider label={en ? "Number of systems $k$" : "Número de sistemas $k$"} value={sk} min={0} max={5} step={0.05} onChange={setSk} format={() => intU(k)} />
           </ControlGroup>
-          <ControlGroup title="Precisión">
-            <Slider label="Condición $\kappa(\mat{A})$" value={ke} min={0} max={14} step={1} onChange={setKe} format={(v) => pow10Label(10 ** v)} />
+          <ControlGroup title={en ? "Accuracy" : "Precisión"}>
+            <Slider label={en ? "Condition number $\\kappa(\\mat{A})$" : "Condición $\\kappa(\\mat{A})$"} value={ke} min={0} max={14} step={1} onChange={setKe} format={(v) => pow10Label(10 ** v)} />
             <div>
-              <Button onClick={() => setSeed((s) => s + 1)}>Nuevas matrices</Button>
+              <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New matrices' : 'Nuevas matrices'}</Button>
             </div>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          {subhead('Flops con estos $n$ y $k$')}
-          <Readout label="Ruta LU" tex value={sciTex(c.lu, 2)} color="var(--viz-1)" />
-          <Readout label="Ruta inversa" tex value={sciTex(c.inv, 2)} color="var(--viz-2)" />
-          <Readout label="Eliminar cada vez" tex value={sciTex(c.elim, 2)} color="var(--viz-3)" />
-          <Readout label="Eliminar / LU" tex value={ratio(c.elim / c.lu)} emphasis />
-          <Readout label="Inversa / LU" tex value={ratio(c.inv / c.lu)} />
-          {subhead(`Residuo relativo con $\\kappa(\\mat{A}) = 10^{${ke}}$`)}
-          <Readout label="Con LU" tex value={row ? sciTex(row.resLU, 1) : '\\ldots'} color="var(--viz-1)" />
-          <Readout label="Con $\mat{A}\inv\vb{b}$" tex value={row ? sciTex(row.resInv, 1) : '\\ldots'} color="var(--viz-2)" />
-          <Readout label="Inversa / LU" tex value={row ? ratio(row.resInv / row.resLU) : '\\ldots'} emphasis />
+          {subhead((en ? 'Flops for these $n$ and $k$' : 'Flops con estos $n$ y $k$'))}
+          <Readout label={en ? "LU route" : "Ruta LU"} tex value={sciTex(c.lu, 2)} color="var(--viz-1)" />
+          <Readout label={en ? "Inverse route" : "Ruta inversa"} tex value={sciTex(c.inv, 2)} color="var(--viz-2)" />
+          <Readout label={en ? "Eliminate each time" : "Eliminar cada vez"} tex value={sciTex(c.elim, 2)} color="var(--viz-3)" />
+          <Readout label={en ? "Eliminate / LU" : "Eliminar / LU"} tex value={ratio(c.elim / c.lu)} emphasis />
+          <Readout label={en ? "Inverse / LU" : "Inversa / LU"} tex value={ratio(c.inv / c.lu)} />
+          {subhead((en ? `Relative residual with $\\kappa(\\mat{A}) = 10^{${ke}}$` : `Residuo relativo con $\\kappa(\\mat{A}) = 10^{${ke}}$`))}
+          <Readout label={en ? "With LU" : "Con LU"} tex value={row ? sciTex(row.resLU, 1) : '\\ldots'} color="var(--viz-1)" />
+          <Readout label={en ? "With $\\mat{A}\\inv\\vb{b}$" : "Con $\\mat{A}\\inv\\vb{b}$"} tex value={row ? sciTex(row.resInv, 1) : '\\ldots'} color="var(--viz-2)" />
+          <Readout label={en ? "Inverse / LU" : "Inversa / LU"} tex value={row ? ratio(row.resInv / row.resLU) : '\\ldots'} emphasis />
         </>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         <div>
-          {head(`Coste en flops para resolver $k$ sistemas con la misma matriz $${intU(n).replace(/ /g, '\\,')} \\times ${intU(n).replace(/ /g, '\\,')}$`)}
+          {head((en ? `Cost in flops to solve $k$ systems with the same matrix $${intU(n).replace(/ /g, '\\,')} \\times ${intU(n).replace(/ /g, '\\,')}$` : `Coste en flops para resolver $k$ sistemas con la misma matriz $${intU(n).replace(/ /g, '\\,')} \\times ${intU(n).replace(/ /g, '\\,')}$`))}
           <LineChart
             height={230}
             marker={k}
             endDots={false}
             series={costSeries}
-            x={{ label: 'número de sistemas k', log: true, domain: [1, 1e5], ticks: 5, format: pow10Label }}
+            x={{ label: (en ? 'number of systems k' : 'número de sistemas k'), log: true, domain: [1, 1e5], ticks: 5, format: pow10Label }}
             y={{ label: 'flops', log: true, ticks: 5, format: pow10Label }}
           />
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: 6, lineHeight: 1.5 }}>
             <RichText
-              text={`Cada sistema nuevo cuesta $2n^2$ con LU y $2n^3/3 + 2n^2$ si se elimina de nuevo: unas $n/3$ veces más. Con estos valores, la factorización es el ${fmtSig((100 * (2 * n ** 3) / 3) / c.lu, 3)} % del coste total de la ruta LU.`}
+              text={(en ? `Each new system costs $2n^2$ with LU and $2n^3/3 + 2n^2$ when eliminating again: about $n/3$ times more. With these values, factorization is ${fmtSig((100 * (2 * n ** 3) / 3) / c.lu, 3)}% of the LU route's total cost.` : `Cada sistema nuevo cuesta $2n^2$ con LU y $2n^3/3 + 2n^2$ si se elimina de nuevo: unas $n/3$ veces más. Con estos valores, la factorización es el ${fmtSig((100 * (2 * n ** 3) / 3) / c.lu, 3)} % del coste total de la ruta LU.`)}
             />
           </div>
         </div>
         <div>
-          {head('Precisión medida en doble precisión: matrices $50 \\times 50$ con $\\kappa(\\mat{A})$ prescrito')}
+          {head((en ? 'Accuracy measured in double precision: $50 \\times 50$ matrices with prescribed $\\kappa(\\mat{A})$' : 'Precisión medida en doble precisión: matrices $50 \\times 50$ con $\\kappa(\\mat{A})$ prescrito'))}
           <LineChart
             height={250}
             marker={10 ** ke}
             endDots={false}
             series={precSeries}
-            x={{ label: 'número de condición κ(A)', log: true, domain: [1, 1e14], ticks: 7, format: pow10Label }}
-            y={{ label: 'relativo', log: true, domain: [1e-18, 1], ticks: 6, format: pow10Label }}
+            x={{ label: (en ? 'condition number κ(A)' : 'número de condición κ(A)'), log: true, domain: [1, 1e14], ticks: 7, format: pow10Label }}
+            y={{ label: (en ? 'relative' : 'relativo'), log: true, domain: [1e-18, 1], ticks: 6, format: pow10Label }}
           />
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: 6, lineHeight: 1.5 }}>
-            <RichText text="Residuo relativo $\norm{\vb{b} - \mat{A}\hat{\vb{x}}} / (\norm{\mat{A}}\norm{\hat{\vb{x}}})$: el error hacia atrás. Eliminar de nuevo cada vez hace exactamente las mismas operaciones que reutilizar LU, así que su precisión es la de LU." />
+            <RichText text={en ? "Relative residual $\\norm{\\vb{b} - \\mat{A}\\hat{\\vb{x}}} / (\\norm{\\mat{A}}\\norm{\\hat{\\vb{x}}})$: the backward error. Re-eliminating each time performs exactly the same operations as reusing LU, so its accuracy is LU's." : "Residuo relativo $\\norm{\\vb{b} - \\mat{A}\\hat{\\vb{x}}} / (\\norm{\\mat{A}}\\norm{\\hat{\\vb{x}}})$: el error hacia atrás. Eliminar de nuevo cada vez hace exactamente las mismas operaciones que reutilizar LU, así que su precisión es la de LU."} />
           </div>
         </div>
       </div>

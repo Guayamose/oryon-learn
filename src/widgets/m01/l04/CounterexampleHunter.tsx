@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Select, Slider, Readout, Callout, RichText, Tex, useStepper, Player, r2 } from '@/widgets/kit';
 import s from './l04.module.css';
@@ -116,7 +118,7 @@ const CONJECTURES: Conjecture[] = [
 // (con 8 puntos, los dos cortes más próximos distan casi 5 unidades de 200: ninguna terna parece concurrente)
 const ANGLES = [97, 352, 213, 151, 286, 40, 176, 249];
 
-function CircleChords({ n }: { n: number }) {
+function CircleChords({ n, locale }: { n: number; locale: Locale }) {
   const pts = ANGLES.slice(0, n)
     .sort((a, b) => a - b)
     .map((a) => {
@@ -126,7 +128,7 @@ function CircleChords({ n }: { n: number }) {
   const chords: [number, number][] = [];
   for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) chords.push([i, j]);
   return (
-    <svg viewBox="0 0 200 200" role="img" aria-label={`${n} puntos unidos por todas sus cuerdas`}>
+    <svg viewBox="0 0 200 200" role="img" aria-label={`${n} ${locale === 'en' ? 'points joined by all chords' : 'puntos unidos por todas sus cuerdas'}`}>
       <circle cx={100} cy={100} r={84} fill="color-mix(in srgb, var(--viz-1) 7%, transparent)" stroke="var(--ink-3)" strokeWidth={1.5} />
       {chords.map(([i, j]) => (
         <line key={`${i}-${j}`} x1={pts[i][0]} y1={pts[i][1]} x2={pts[j][0]} y2={pts[j][1]} stroke="var(--viz-1)" strokeWidth={1.4} opacity={0.85} />
@@ -144,7 +146,8 @@ function CircleChords({ n }: { n: number }) {
  * contraejemplo (n = 40 para n² + n + 41, el 641 de Euler en F₅, 31 regiones con seis puntos, 2¹¹ − 1 = 23 · 89),
  * y la animación se detiene ahí para que se vea que ninguna cantidad de casos verificados era una demostración.
  */
-export default function CounterexampleHunter() {
+export default function CounterexampleHunter({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [cid, setCid] = useState('euler');
   const conj = CONJECTURES.find((c) => c.id === cid)!;
   const firstFail = conj.cases.findIndex((c) => !c.ok);
@@ -172,20 +175,20 @@ export default function CounterexampleHunter() {
   const lastShown = shown > 0 ? conj.cases[shown - 1] : null;
 
   const betVerdict = !found
-    ? `Apuestas por ${conj.x} = ${betN}.`
+    ? `${en ? 'Your guess' : 'Apuestas por'} ${conj.x} = ${betN}.`
     : betIdx === firstFail
-      ? `Acertaste: el primer contraejemplo es ${conj.x} = ${failN}.`
+      ? `${en ? 'Correct: the first counterexample is' : 'Acertaste: el primer contraejemplo es'} ${conj.x} = ${failN}.`
       : betIdx < firstFail
-        ? `Demasiado pronto: en ${conj.x} = ${betN} todavía se cumple. El primer fallo llega en ${conj.x} = ${failN}.`
-        : `Demasiado tarde: la conjetura ya falla en ${conj.x} = ${failN}.`;
+        ? (en ? `Too early: it still holds at ${conj.x} = ${betN}. The first failure is at ${conj.x} = ${failN}.` : `Demasiado pronto: en ${conj.x} = ${betN} todavía se cumple. El primer fallo llega en ${conj.x} = ${failN}.`)
+        : `${en ? 'Too late: the conjecture already fails at' : 'Demasiado tarde: la conjetura ya falla en'} ${conj.x} = ${failN}.`;
 
   const circleN = cid === 'circulo' ? (lastShown?.n ?? 1) : 0;
 
   const items = useMemo(() => conj.cases, [conj]);
 
   return (
-    <Widget
-      hint="Apuesta primero, luego reproduce. La animación se para en el primer contraejemplo."
+    <Widget locale={locale}
+      hint={tr("Apuesta primero, luego reproduce. La animación se para en el primer contraejemplo.")}
       onReset={() => {
         setCid('euler');
         setBetIdx(CONJECTURES[0].cases.findIndex((x) => x.n === CONJECTURES[0].defaultBet));
@@ -193,9 +196,9 @@ export default function CounterexampleHunter() {
       }}
       controls={
         <>
-          <Select label="Conjetura" value={cid} onChange={choose} options={CONJECTURES.map((c) => ({ value: c.id, label: c.label }))} />
+          <Select label={tr("Conjetura")} value={cid} onChange={choose} options={CONJECTURES.map((c) => ({ value: c.id, label: tr(c.label) }))} />
           <Slider
-            label={`Tu apuesta: primer fallo en $${conj.x}$ =`}
+            label={`${en ? 'Your guess: first failure at' : 'Tu apuesta: primer fallo en'} $${conj.x}$ =`}
             value={betIdx}
             min={0}
             max={conj.cases.length - 1}
@@ -208,55 +211,55 @@ export default function CounterexampleHunter() {
       }
       readouts={
         <>
-          <Readout label="Casos verificados seguidos" value={String(okBefore)} emphasis />
-          <Readout label="Primer contraejemplo" value={found ? `${conj.x} = ${failN}` : 'aún no'} color={found ? 'var(--viz-8)' : undefined} />
-          <Readout label="Tu apuesta" value={`${conj.x} = ${betN}`} color="var(--viz-4)" />
+          <Readout label={tr("Casos verificados seguidos")} value={String(okBefore)} emphasis />
+          <Readout label={tr("Primer contraejemplo")} value={found ? `${conj.x} = ${failN}` : tr("aún no")} color={found ? 'var(--viz-8)' : undefined} />
+          <Readout label={tr("Tu apuesta")} value={`${conj.x} = ${betN}`} color="var(--viz-4)" />
         </>
       }
     >
       <div className={s.cq}>
         <div className={s.statement}>
-          <span className={s.statementLabel}>Conjetura</span>
-          <RichText text={conj.statement} />
+          <span className={s.statementLabel}>{""}{tr("Conjetura")}{""}</span>
+          <RichText text={tr(conj.statement)} />
         </div>
 
         <div style={{ margin: 'var(--s-3) 0' }}>
-          <Player stepper={stepper} label={(k) => (k === 0 ? 'ningún caso' : `${conj.x} = ${conj.cases[Math.min(k, conj.cases.length) - 1].n}`)} />
+          <Player locale={locale} stepper={stepper} label={(k) => (k === 0 ? tr("ningún caso") : `${conj.x} = ${conj.cases[Math.min(k, conj.cases.length) - 1].n}`)} />
         </div>
 
         <div className={s.counter}>
           <div className={s.counterCell}>
             <span className={s.counterBig}>{shown}</span>
-            <span className={s.counterSmall}>casos comprobados</span>
+            <span className={s.counterSmall}>{""}{tr("casos comprobados")}{""}</span>
           </div>
           <div className={s.counterCell}>
             <span className={s.counterBig} style={{ color: found ? 'var(--danger-ink)' : undefined }}>
               {shown ? `${Math.round((100 * revealed.filter((c) => c.ok).length) / shown)} %` : '·'}
             </span>
-            <span className={s.counterSmall}>cumplen la conjetura</span>
+            <span className={s.counterSmall}>{""}{tr("cumplen la conjetura")}{""}</span>
           </div>
           <div className={s.counterCell}>
             <span className={s.counterBig} style={{ color: found ? 'var(--danger-ink)' : 'var(--ink-2)' }}>
-              {found ? 'falsa' : '¿?'}
+              {found ? tr("falsa") : '¿?'}
             </span>
-            <span className={s.counterSmall}>{found ? `refutada en ${conj.x} = ${failN}` : 'sin demostrar'}</span>
+            <span className={s.counterSmall}>{found ? `${en ? 'refuted at' : 'refutada en'} ${conj.x} = ${failN}` : tr("sin demostrar")}</span>
           </div>
         </div>
 
         {cid === 'circulo' && (
           <div className={s.circleWrap}>
-            <CircleChords n={circleN} />
+            <CircleChords locale={locale} n={circleN} />
             <div>
-              <Tex display>{`n = ${circleN}:\\quad \\binom{${circleN}}{4} + \\binom{${circleN}}{2} + 1 = ${binom(circleN, 4) + binom(circleN, 2) + 1}\\ \\text{regiones}`}</Tex>
+              <Tex display>{`n = ${circleN}:\\quad \\binom{${circleN}}{4} + \\binom{${circleN}}{2} + 1 = ${binom(circleN, 4) + binom(circleN, 2) + 1}\\ \\text{${en ? 'regions' : 'regiones'}}`}</Tex>
               <div className={s.what} style={{ textAlign: 'center' }}>
-                <RichText text={`predicción $2^{${circleN - 1}} = ${2 ** (circleN - 1)}$`} />
+                <RichText text={`${en ? 'prediction' : 'predicción'} $2^{${circleN - 1}} = ${2 ** (circleN - 1)}$`} />
               </div>
             </div>
           </div>
         )}
 
         {conj.layout === 'tiles' ? (
-          <div className={s.tiles} role="list" aria-label="Casos comprobados">
+          <div className={s.tiles} role="list" aria-label={tr("Casos comprobados")}>
             {items.map((c, i) => {
               const state = i < shown ? (c.ok ? 'ok' : 'fail') : 'future';
               return (
@@ -271,7 +274,7 @@ export default function CounterexampleHunter() {
             })}
           </div>
         ) : (
-          <div className={s.rows} role="list" aria-label="Casos comprobados">
+          <div className={s.rows} role="list" aria-label={tr("Casos comprobados")}>
             {items.map((c, i) => {
               const state = i < shown ? (c.ok ? 'ok' : 'fail') : 'future';
               return (
@@ -281,7 +284,7 @@ export default function CounterexampleHunter() {
                   </span>
                   <span className={s.crowVal}>{i < shown ? (c.ok ? c.value : `${c.value} = ${c.detail}`) : '?'}</span>
                   <span className={s.crowVerdict} style={{ color: state === 'fail' ? 'var(--danger-ink)' : state === 'ok' ? 'var(--success-ink)' : 'var(--ink-3)' }}>
-                    {i < shown ? (c.ok ? 'primo' : 'compuesto') : ''}
+                    {i < shown ? (c.ok ? 'primo' : tr("compuesto")) : ''}
                   </span>
                 </div>
               );
@@ -291,19 +294,16 @@ export default function CounterexampleHunter() {
 
         <div className={s.legendRow}>
           <span>
-            <span className={s.sw} style={{ background: 'color-mix(in srgb, var(--viz-3) 30%, var(--surface))' }} /> cumple
-          </span>
+            <span className={s.sw} style={{ background: 'color-mix(in srgb, var(--viz-3) 30%, var(--surface))' }} /> {""}{tr("cumple")}{"\n          "}</span>
           <span>
-            <span className={s.sw} style={{ background: 'color-mix(in srgb, var(--viz-8) 35%, var(--surface))' }} /> contraejemplo
-          </span>
+            <span className={s.sw} style={{ background: 'color-mix(in srgb, var(--viz-8) 35%, var(--surface))' }} /> {""}{tr("contraejemplo")}{"\n          "}</span>
           <span>
-            <span className={s.sw} style={{ boxShadow: '0 0 0 2px var(--viz-4)' }} /> tu apuesta
-          </span>
+            <span className={s.sw} style={{ boxShadow: '0 0 0 2px var(--viz-4)' }} /> {""}{tr("tu apuesta")}{"\n          "}</span>
         </div>
 
         <div style={{ marginTop: 'var(--s-3)' }}>
           <Callout tone={found ? 'warn' : 'info'}>
-            <RichText text={found ? `${betVerdict} ${conj.story}` : betVerdict + ' Pulsa reproducir: cada caso que se cumple parece reforzar la conjetura.'} />
+            <RichText text={found ? `${betVerdict} ${tr(conj.story)}` : betVerdict + (en ? ' Press play: each successful case appears to support the conjecture.' : ' Pulsa reproducir: cada caso que se cumple parece reforzar la conjetura.')} />
           </Callout>
         </div>
       </div>

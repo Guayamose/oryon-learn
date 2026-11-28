@@ -47,7 +47,8 @@ function findPath(n: KNode, path: string): KNode {
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
-export default function KaratsubaSteps() {
+export default function KaratsubaSteps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('a');
   const [custom, setCustom] = useState<{ x: bigint; y: bigint } | null>(null);
   const [seed, setSeed] = useState(1);
@@ -81,7 +82,7 @@ export default function KaratsubaSteps() {
     const selected = sel === L.path;
     const expandable = L.kids.length === 0 && L.node.kids.length > 0;
     nodes.push(
-      <g key={`n${L.path}`} onClick={() => setSel(L.path)} style={{ cursor: 'pointer' }} role="button" aria-label={`Llamada de ${L.node.n} cifras`}>
+      <g key={`n${L.path}`} onClick={() => setSel(L.path)} style={{ cursor: 'pointer' }} role="button" aria-label={en ? `Call with ${L.node.n} digits` : `Llamada de ${L.node.n} cifras`}>
         <circle cx={px(L.x)} cy={py(L.depth)} r={radius + 5} fill="transparent" />
         <circle
           cx={px(L.x)}
@@ -120,7 +121,7 @@ export default function KaratsubaSteps() {
           {row('$x$', 'var(--ink)', grp(pad(x, N)))}
           {row('$y$', 'var(--ink)', grp(pad(y, N)))}
           <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: 'var(--ink-2)' }}>
-            <RichText text="Método escolar: 4 productos de 4 cifras por 4 cifras (más sumas). Karatsuba usará 3." />
+            <RichText text={en ? "Schoolbook method: 4 products of 4-digit numbers (plus additions). Karatsuba uses 3." : "Método escolar: 4 productos de 4 cifras por 4 cifras (más sumas). Karatsuba usará 3."} />
           </p>
         </>
       );
@@ -130,7 +131,7 @@ export default function KaratsubaSteps() {
           {row('$x = x_1 B + x_0$', KIND_COLOR.hi, `${val(p.x1)}  ·  ${val(p.x0)}`)}
           {row('$y = y_1 B + y_0$', KIND_COLOR.lo, `${val(p.y1)}  ·  ${val(p.y0)}`)}
           <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: 'var(--ink-2)' }}>
-            <RichText text="Con $B = 10^4$. Los números altos $x_1, y_1$ y los bajos $x_0, y_0$ tienen 4 cifras." />
+            <RichText text={en ? "With $B = 10^4$. The high parts $x_1, y_1$ and low parts $x_0, y_0$ have 4 digits." : "Con $B = 10^4$. Los números altos $x_1, y_1$ y los bajos $x_0, y_0$ tienen 4 cifras."} />
           </p>
         </>
       );
@@ -141,7 +142,7 @@ export default function KaratsubaSteps() {
           {row('$P_2 = x_0 y_0$', KIND_COLOR.lo, val(p.P2, 8))}
           {row('$P_3 = (x_1 - x_0)(y_0 - y_1)$', KIND_COLOR.mid, val(p.P3, 8))}
           <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: 'var(--ink-2)' }}>
-            <RichText text={`Tres productos recursivos de tamaño 4. Los factores de $P_3$ son $${(p.x1 - p.x0).toString()}$ y $${(p.y0 - p.y1).toString()}$: siguen teniendo 4 cifras como mucho.`} />
+            <RichText text={en ? `Three recursive products of size 4. The factors of $P_3$ are $${(p.x1 - p.x0).toString()}$ and $${(p.y0 - p.y1).toString()}$: they still have at most 4 digits.` : `Tres productos recursivos de tamaño 4. Los factores de $P_3$ son $${(p.x1 - p.x0).toString()}$ y $${(p.y0 - p.y1).toString()}$: siguen teniendo 4 cifras como mucho.`} />
           </p>
         </>
       );
@@ -151,7 +152,7 @@ export default function KaratsubaSteps() {
           {row('$x_1 y_0 + x_0 y_1$', 'var(--ink)', val(p.x1 * p.y0 + p.x0 * p.y1, 8))}
           {row('$P_1 + P_2 + P_3$', KIND_COLOR.mid, val(p.cross, 8))}
           <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: 'var(--ink-2)' }}>
-            <RichText text="Desarrollando $P_3 = x_1 y_0 - x_1 y_1 - x_0 y_0 + x_0 y_1$ se ve que $P_1 + P_2 + P_3$ es exactamente el término cruzado: lo que antes costaba dos productos ahora cuesta dos sumas." />
+            <RichText text={en ? "Expanding $P_3 = x_1 y_0 - x_1 y_1 - x_0 y_0 + x_0 y_1$ shows that $P_1 + P_2 + P_3$ is exactly the cross term: what previously took two products now takes two additions." : "Desarrollando $P_3 = x_1 y_0 - x_1 y_1 - x_0 y_0 + x_0 y_1$ se ve que $P_1 + P_2 + P_3$ es exactamente el término cruzado: lo que antes costaba dos productos ahora cuesta dos sumas."} />
           </p>
         </>
       );
@@ -160,14 +161,14 @@ export default function KaratsubaSteps() {
         {row('$P_1 B^2$', KIND_COLOR.hi, grp(pad(p.P1 * p.B * p.B, 16)))}
         {row('$(P_1+P_2+P_3)\\,B$', KIND_COLOR.mid, grp(pad(p.cross * p.B, 16)))}
         {row('$P_2$', KIND_COLOR.lo, grp(pad(p.P2, 16)))}
-        {row('suma', 'var(--ink)', grp(pad(tree.prod, 16)))}
-        {row('$x \\cdot y$ directo', 'var(--ink-2)', grp(pad(x * y, 16)))}
-        <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: ok ? 'var(--success-ink)' : 'var(--danger-ink)', fontWeight: 600 }}>{ok ? 'Coinciden: el algoritmo es correcto en este caso.' : 'No coinciden.'}</p>
+        {row(en ? 'sum' : 'suma', 'var(--ink)', grp(pad(tree.prod, 16)))}
+        {row(en ? '$x \\cdot y$ directly' : '$x \\cdot y$ directo', 'var(--ink-2)', grp(pad(x * y, 16)))}
+        <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: ok ? 'var(--success-ink)' : 'var(--danger-ink)', fontWeight: 600 }}>{ok ? (en ? 'They match: the algorithm is correct in this case.' : 'Coinciden: el algoritmo es correcto en este caso.') : (en ? 'They do not match.' : 'No coinciden.')}</p>
       </>
     );
   })();
 
-  const stepTitles = ['1. Los dos números', '2. Partir por la mitad', '3. Tres productos', '4. Recuperar el término cruzado', '5. Recombinar y comprobar'];
+  const stepTitles = en ? ['1. The two numbers', '2. Split in half', '3. Three products', '4. Recover the cross term', '5. Recombine and check'] : ['1. Los dos números', '2. Partir por la mitad', '3. Tres productos', '4. Recuperar el término cruzado', '5. Recombinar y comprobar'];
 
   return (
     <Widget
@@ -180,10 +181,10 @@ export default function KaratsubaSteps() {
         stepper.setPlaying(false);
         stepper.setStep(4);
       }}
-      hint="Recorre los cinco pasos y después despliega el árbol: pulsa un nodo para ver qué multiplica esa llamada."
+      hint={en ? "Walk through the five steps, then expand the tree: select a node to see what that call multiplies." : "Recorre los cinco pasos y después despliega el árbol: pulsa un nodo para ver qué multiplica esa llamada."}
       controls={
         <>
-          <ControlGroup title="Operandos">
+          <ControlGroup title={en ? "Operands" : "Operandos"}>
             <Segmented
               options={[{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }, { value: 'c', label: 'C' }]}
               value={custom ? 'x' : preset}
@@ -203,23 +204,23 @@ export default function KaratsubaSteps() {
                 setSel('');
               }}
             >
-              Otros al azar
+              {en ? 'Other random values' : 'Otros al azar'}
             </Button>
           </ControlGroup>
-          <ControlGroup title="Pasos de la raíz">
+          <ControlGroup title={en ? "Root steps" : "Pasos de la raíz"}>
             <Player stepper={stepper} label={(s) => `${s + 1} / 5`} />
           </ControlGroup>
-          <ControlGroup title="Árbol de llamadas">
-            <Slider label="Niveles desplegados" value={depth} min={0} max={3} step={1} onChange={(v) => { setDepth(v); setSel(''); }} format={(v) => String(v)} />
+          <ControlGroup title={en ? "Call tree" : "Árbol de llamadas"}>
+            <Slider label={en ? "Expanded levels" : "Niveles desplegados"} value={depth} min={0} max={3} step={1} onChange={(v) => { setDepth(v); setSel(''); }} format={(v) => String(v)} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label={depth === 3 ? 'Productos de una cifra, Karatsuba' : `Llamadas en el nivel ${depth}, Karatsuba`} value={String(cur.kara)} emphasis />
-          <Readout label={depth === 3 ? 'Productos de una cifra, método escolar' : `Llamadas en el nivel ${depth}, método escolar`} value={String(cur.esc)} />
-          <Readout label="Ahorro" value={`${num((1 - cur.kara / cur.esc) * 100, 0)} %`} />
-          <Readout label={`Llamada seleccionada (${KIND_NAME[node.kind]})`} value={`${nn} cifras`} />
+          <Readout label={depth === 3 ? (en ? 'Single-digit products, Karatsuba' : 'Productos de una cifra, Karatsuba') : (en ? `Calls at level ${depth}, Karatsuba` : `Llamadas en el nivel ${depth}, Karatsuba`)} value={String(cur.kara)} emphasis />
+          <Readout label={depth === 3 ? (en ? 'Single-digit products, schoolbook' : 'Productos de una cifra, método escolar') : (en ? `Calls at level ${depth}, schoolbook` : `Llamadas en el nivel ${depth}, método escolar`)} value={String(cur.esc)} />
+          <Readout label={en ? "Saving" : "Ahorro"} value={`${num((1 - cur.kara / cur.esc) * 100, 0)} %`} />
+          <Readout label={en ? `Selected call (${{root:'original product',hi:'high parts',lo:'low parts',mid:'differences'}[node.kind]})` : `Llamada seleccionada (${KIND_NAME[node.kind]})`} value={`${nn} ${en ? 'digits' : 'cifras'}`} />
         </>
       }
     >
@@ -228,28 +229,28 @@ export default function KaratsubaSteps() {
           <div style={{ fontWeight: 650, fontSize: '0.85rem', marginBottom: '0.25rem', color: 'var(--ink)' }}>{stepTitles[step]}</div>
           {stepBody}
         </div>
-        <svg viewBox={`0 0 ${TW} ${TH}`} width="100%" role="img" aria-label="Árbol de llamadas de Karatsuba" style={{ display: 'block', marginTop: 8, maxHeight: 280 }}>
+        <svg viewBox={`0 0 ${TW} ${TH}`} width="100%" role="img" aria-label={en ? "Karatsuba call tree" : "Árbol de llamadas de Karatsuba"} style={{ display: 'block', marginTop: 8, maxHeight: 280 }}>
           {edges}
           {nodes}
           <text x={8} y={TH - 5} fontSize={10} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-            {depth < 3 ? `${sci(leaves)} nodos en el último nivel; los huecos (sin relleno) se pueden seguir desplegando` : `${sci(leaves)} hojas: productos de una cifra (caso base)`}
+            {depth < 3 ? (en ? `${sci(leaves)} nodes at the last level; hollow nodes can be expanded further` : `${sci(leaves)} nodos en el último nivel; los huecos (sin relleno) se pueden seguir desplegando`) : (en ? `${sci(leaves)} leaves: single-digit products (base case)` : `${sci(leaves)} hojas: productos de una cifra (caso base)`)}
           </text>
         </svg>
         <div style={{ marginTop: '0.25rem', fontSize: '0.84rem', color: 'var(--ink-2)' }}>
           <RichText
             text={
               node.kids.length
-                ? `Nodo elegido: $${node.x.toString()} \\times ${node.y.toString()}$ con ${nn} cifras se resuelve con tres productos de ${nn / 2} cifras.`
-                : `Nodo elegido: $${node.x.toString()} \\times ${node.y.toString()} = ${node.prod.toString()}$, producto de una cifra (caso base).`
+                ? (en ? `Selected node: $${node.x.toString()} \\times ${node.y.toString()}$ with ${nn} digits is solved using three ${nn / 2}-digit products.` : `Nodo elegido: $${node.x.toString()} \\times ${node.y.toString()}$ con ${nn} cifras se resuelve con tres productos de ${nn / 2} cifras.`)
+                : (en ? `Selected node: $${node.x.toString()} \\times ${node.y.toString()} = ${node.prod.toString()}$, a single-digit product (base case).` : `Nodo elegido: $${node.x.toString()} \\times ${node.y.toString()} = ${node.prod.toString()}$, producto de una cifra (caso base).`)
             }
           />
         </div>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'altos $x_1 y_1$', color: KIND_COLOR.hi, kind: 'dot' },
-              { label: 'bajos $x_0 y_0$', color: KIND_COLOR.lo, kind: 'dot' },
-              { label: 'diferencias $(x_1 - x_0)(y_0 - y_1)$', color: KIND_COLOR.mid, kind: 'dot' },
+              { label: en ? 'high parts $x_1 y_1$' : 'altos $x_1 y_1$', color: KIND_COLOR.hi, kind: 'dot' },
+              { label: en ? 'low parts $x_0 y_0$' : 'bajos $x_0 y_0$', color: KIND_COLOR.lo, kind: 'dot' },
+              { label: en ? 'differences $(x_1 - x_0)(y_0 - y_1)$' : 'diferencias $(x_1 - x_0)(y_0 - y_1)$', color: KIND_COLOR.mid, kind: 'dot' },
             ]}
           />
         </div>

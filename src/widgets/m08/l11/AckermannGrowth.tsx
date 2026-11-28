@@ -44,7 +44,8 @@ function fmtN(L: number): string {
 
 const L0 = 80;
 
-export default function AckermannGrowth() {
+export default function AckermannGrowth({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [L, setL] = useState(L0);
   const [wrapRef, W] = useWidth<HTMLDivElement>(560, 280);
 
@@ -91,26 +92,27 @@ export default function AckermannGrowth() {
     { k: 1, a: '3', range: 'n = 3' },
     { k: 2, a: '7', range: '4 ≤ n ≤ 7' },
     { k: 3, a: '2047', range: '8 ≤ n ≤ 2047' },
-    { k: 4, a: 'una torre de 2048 doses o más', range: '2048 ≤ n ≤ A₄(1)' },
+    { k: 4, a: en ? 'a tower of at least 2048 twos' : 'una torre de 2048 doses o más', range: '2048 ≤ n ≤ A₄(1)' },
   ];
   const rowH = 17;
 
   const status =
     al <= 3
-      ? { tone: 'info' as const, text: `Con $n$ = ${fmtN(L)}, $\\alpha(n) = ${al}$: ya se cumple $A_${al}(1) = ${A_K1[al]} \\ge n$.${al === 3 ? ' Hasta 2047 elementos, α no pasa de 3.' : ''}` }
-      : { tone: 'good' as const, text: `Con $n$ = ${fmtN(L)}, $\\alpha(n) = 4$. Para llegar a 5 haría falta $n > A_4(1)$, una torre de al menos 2048 doses: un número con muchísimos más dígitos que átomos tiene el universo observable.` };
+      ? { tone: 'info' as const, text: en ? `With $n$ = ${fmtN(L)}, $\\alpha(n) = ${al}$: $A_${al}(1) = ${A_K1[al]} \\ge n$ already holds.${al === 3 ? ' Up to 2047 elements, α does not exceed 3.' : ''}` : `Con $n$ = ${fmtN(L)}, $\\alpha(n) = ${al}$: ya se cumple $A_${al}(1) = ${A_K1[al]} \\ge n$.${al === 3 ? ' Hasta 2047 elementos, α no pasa de 3.' : ''}` }
+      : { tone: 'good' as const, text: en ? `With $n$ = ${fmtN(L)}, $\\alpha(n) = 4$. To reach 5 requires $n > A_4(1)$, a tower of at least 2048 twos: a number with vastly more digits than atoms in the observable universe.` : `Con $n$ = ${fmtN(L)}, $\\alpha(n) = 4$. Para llegar a 5 haría falta $n > A_4(1)$, una torre de al menos 2048 doses: un número con muchísimos más dígitos que átomos tiene el universo observable.` };
 
   return (
     <Widget
+      locale={locale}
       onReset={() => setL(L0)}
-      hint="Empieza en 10⁸⁰, el orden de magnitud del número de átomos del universo observable: α vale 4 y log* vale 5. Recorre el deslizador hasta 2⁶⁵⁵³⁶ y comprueba que α no cambia; en la gráfica, mientras log₂ n sube sin freno, las otras tres funciones parecen rectas casi planas."
+      hint={en ? "Start at 10⁸⁰, the order of magnitude of the number of atoms in the observable universe: α is 4 and log* is 5. Move the slider to 2⁶⁵⁵³⁶ and see that α does not change; in the chart, while log₂ n keeps rising, the other three functions look almost flat." : "Empieza en 10⁸⁰, el orden de magnitud del número de átomos del universo observable: α vale 4 y log* vale 5. Recorre el deslizador hasta 2⁶⁵⁵³⁶ y comprueba que α no cambia; en la gráfica, mientras log₂ n sube sin freno, las otras tres funciones parecen rectas casi planas."}
       controls={
         <>
-          <Slider label="Tamaño n (escala cúbica)" value={sOfL(L)} min={0} max={100} step={0.05} onChange={(s) => setL(lOfS(s))} format={() => (L < 4 ? fmtN(L) : `10^${Math.round(L)}`)} />
+          <Slider label={en ? "Size n (cubic scale)" : "Tamaño n (escala cúbica)"} value={sOfL(L)} min={0} max={100} step={0.05} onChange={(s) => setL(lOfS(s))} format={() => (L < 4 ? fmtN(L) : `10^${Math.round(L)}`)} />
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
             {PRESETS.map((p) => (
-              <Button key={p.label} onClick={() => setL(p.L)}>
-                {p.label}
+              <Button key={en ? p.label.replace('mil millones', 'one billion').replace('átomos del universo', 'atoms in the universe') : p.label} onClick={() => setL(p.L)}>
+                {en ? p.label.replace('mil millones', 'one billion').replace('átomos del universo', 'atoms in the universe') : p.label}
               </Button>
             ))}
           </div>
@@ -129,9 +131,9 @@ export default function AckermannGrowth() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Escalera de la función de Ackermann y comparación de log n, log log n, log estrella n y alfa de n" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Ackermann function staircase and comparison of log n, log log n, log-star n and alpha of n" : "Escalera de la función de Ackermann y comparación de log n, log log n, log estrella n y alfa de n"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={mL - 22} y={16} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            {W < 480 ? 'La escalera: α(n) = primer k con Aₖ(1) ≥ n' : 'La escalera: α(n) es el primer peldaño k con Aₖ(1) ≥ n'}
+            {W < 480 ? (en ? 'Staircase: α(n) = first k with Aₖ(1) ≥ n' : 'La escalera: α(n) = primer k con Aₖ(1) ≥ n') : (en ? 'Staircase: α(n) is the first rung k with Aₖ(1) ≥ n' : 'La escalera: α(n) es el primer peldaño k con Aₖ(1) ≥ n')}
           </text>
           {rows.map((r, i) => {
             const y0 = 28 + i * (rowH + 2);
@@ -147,7 +149,7 @@ export default function AckermannGrowth() {
                 </text>
                 {W > 440 && (
                   <text x={px(W - mR - 8)} y={y0 + 12} textAnchor="end" style={{ ...txt, fontSize: 10, fill: active ? 'var(--ink)' : 'var(--ink-3)' }}>
-                    α = {r.k} si {r.range}
+                    α = {r.k} {en ? 'if' : 'si'} {r.range}
                   </text>
                 )}
               </g>
@@ -156,7 +158,7 @@ export default function AckermannGrowth() {
 
           {/* gráfica */}
           <text x={mL - 22} y={yChart - 12} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            {W < 480 ? 'Cuatro funciones de n (eje vertical logarítmico)' : 'Cuatro funciones de n (eje vertical logarítmico, eje horizontal: dígitos de n)'}
+            {W < 480 ? (en ? 'Four functions of n (logarithmic vertical axis)' : 'Cuatro funciones de n (eje vertical logarítmico)') : (en ? 'Four functions of n (logarithmic vertical axis; horizontal axis: digits of n)' : 'Cuatro funciones de n (eje vertical logarítmico, eje horizontal: dígitos de n)')}
           </text>
           <line x1={mL} x2={W - mR} y1={yChart + hChart} y2={yChart + hChart} stroke="var(--line-strong)" />
           <line x1={mL} x2={mL} y1={yChart} y2={yChart + hChart} stroke="var(--line-strong)" />
@@ -180,7 +182,7 @@ export default function AckermannGrowth() {
           {L <= XMAX && <line x1={px(cx(L))} x2={px(cx(L))} y1={yChart} y2={yChart + hChart} stroke="var(--ink-2)" strokeDasharray="4 3" />}
           {L > XMAX && (
             <text x={W - mR} y={yChart + 12} textAnchor="end" style={{ ...txt, fontSize: 10, fontWeight: 700, fill: 'var(--ink)' }}>
-              n = {fmtN(L)} queda a la derecha →
+              n = {fmtN(L)} {en ? 'is to the right' : 'queda a la derecha'} →
             </text>
           )}
           {/* leyenda */}

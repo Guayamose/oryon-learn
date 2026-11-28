@@ -145,7 +145,8 @@ const shortOp = (op: string) => op.length > 12 ? op.slice(0, 9) + '…' : op;
 const depthOf = (node: Value): number => node.parents.length ? Math.max(...node.parents.map((edge) => depthOf(edge.node))) + 1 : 0;
 
 /** Construye y recorre un DAG escalar a partir de una expresión limitada. */
-export default function LiveGraphBuilder() {
+export default function LiveGraphBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [source, setSource] = useState('tanh(a*b+c)');
   const [a, setA] = useState(1);
   const [b, setB] = useState(2);
@@ -153,8 +154,27 @@ export default function LiveGraphBuilder() {
   const arrow = useId().replace(/:/g, '');
   const result = useMemo(() => {
     try { return { program: parseExpression(source, { a, b, c }), error: '' }; }
-    catch (e) { return { program: null, error: e instanceof Error ? e.message : 'Expresión inválida.' }; }
-  }, [source, a, b, c]);
+    catch (e) {
+      const message = e instanceof Error ? e.message : 'Expresión inválida.';
+      const translations: Record<string, string> = {
+        'El gradiente supera el límite numérico del visor.': 'The gradient exceeds the viewer’s numeric limit.',
+        'Símbolo no admitido en la expresión.': 'Unsupported symbol in the expression.',
+        'El grafo supera el límite de 18 nodos.': 'The graph exceeds the 18-node limit.',
+        'Valor o derivada local fuera del rango admitido.': 'Value or local derivative outside the allowed range.',
+        'Falta una expresión.': 'An expression is missing.',
+        'Se esperaba un número, variable o función.': 'Expected a number, variable or function.',
+        'log necesita un argumento positivo.': 'log requires a positive argument.',
+        'El exponente debe ser un entero constante.': 'The exponent must be a constant integer.',
+        'El exponente entero debe estar entre −6 y 6.': 'The integer exponent must be between −6 and 6.',
+        'Cero no admite exponente cero o negativo en este visor.': 'Zero cannot have a zero or negative exponent in this viewer.',
+        'No se puede dividir por cero.': 'Cannot divide by zero.',
+        'Escribe una expresión.': 'Enter an expression.',
+        'Hay texto inesperado después de la expresión.': 'Unexpected text after the expression.',
+        'Expresión inválida.': 'Invalid expression.',
+      };
+      return { program: null, error: en ? translations[message] ?? message.replace(/^Se esperaba «(.*)»\.$/, 'Expected “$1”.').replace(/^Nombre no admitido: (.*)\.$/, 'Unsupported name: $1.') : message };
+    }
+  }, [source, a, b, c, en]);
   const program = result.program;
   const stepper = useStepper(program?.frames.length ?? 2, { interval: 900 });
   const step = Math.min(stepper.step, (program?.frames.length ?? 1) - 1);
@@ -173,30 +193,30 @@ export default function LiveGraphBuilder() {
   return (
     <Widget
       layout="bottom"
-      hint="Escribe una expresión, cambia las entradas y avanza el backward. Desplaza el grafo horizontalmente si no cabe."
+      hint={en ? 'Write an expression, change the inputs and step through backward. Scroll the graph horizontally if it does not fit.' : 'Escribe una expresión, cambia las entradas y avanza el backward. Desplaza el grafo horizontalmente si no cabe.'}
       onReset={() => { setSource('tanh(a*b+c)'); setA(1); setB(2); setC(-1); stepper.reset(); }}
       controls={<>
         <label style={{ display: 'block', minWidth: 0, color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          Expresión
+          {en ? 'Expression' : 'Expresión'}
           <input type="text" value={source} maxLength={MAX_SOURCE} onChange={(e) => { setSource(e.target.value); stepper.reset(); }} spellCheck={false} style={{ boxSizing: 'border-box', display: 'block', width: '100%', minWidth: 0, marginTop: '0.3rem', padding: '0.5rem', border: '1px solid var(--line-strong)', borderRadius: '0.35rem', background: 'var(--surface)', color: 'var(--ink)' }} />
         </label>
-        <Slider label="Entrada $a$" value={a} min={-3} max={3} step={0.25} onChange={(x) => update(setA, x)} />
-        <Slider label="Entrada $b$" value={b} min={-3} max={3} step={0.25} onChange={(x) => update(setB, x)} />
-        <Slider label="Entrada $c$" value={c} min={-3} max={3} step={0.25} onChange={(x) => update(setC, x)} />
-        {program && <Player stepper={stepper} label={(i) => i === 0 ? 'Sin backward' : i === 1 ? 'Semilla' : 'Visita ' + (i - 1) + ' / ' + nodes.length} />}
+        <Slider label={en ? 'Input $a$' : 'Entrada $a$'} value={a} min={-3} max={3} step={0.25} onChange={(x) => update(setA, x)} />
+        <Slider label={en ? 'Input $b$' : 'Entrada $b$'} value={b} min={-3} max={3} step={0.25} onChange={(x) => update(setB, x)} />
+        <Slider label={en ? 'Input $c$' : 'Entrada $c$'} value={c} min={-3} max={3} step={0.25} onChange={(x) => update(setC, x)} />
+        {program && <Player stepper={stepper} label={(i) => i === 0 ? (en ? 'Before backward' : 'Sin backward') : i === 1 ? (en ? 'Seed' : 'Semilla') : (en ? 'Visit ' : 'Visita ') + (i - 1) + ' / ' + nodes.length} />}
       </>}
       readouts={<>
-        {program && <Readout label="Salida" value={short(nodes[nodes.length - 1].data)} />}
-        {program && <Readout label="Nodos del grafo" value={nodes.length + ' / ' + MAX_NODES} />}
-        {current && <Readout label="Nodo visitado" value={'#' + (currentIndex + 1) + ' (' + shortOp(current.op) + ')'} />}
+        {program && <Readout label={en ? 'Output' : 'Salida'} value={short(nodes[nodes.length - 1].data)} />}
+        {program && <Readout label={en ? 'Graph nodes' : 'Nodos del grafo'} value={nodes.length + ' / ' + MAX_NODES} />}
+        {current && <Readout label={en ? 'Visited node' : 'Nodo visitado'} value={'#' + (currentIndex + 1) + ' (' + shortOp(current.op) + ')'} />}
       </>}
     >
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginBottom: '0.4rem' }}>
-        Números decimales, variables a, b, c; +, -, *, /, paréntesis y potencia ^ con exponente entero constante entre -6 y 6. Funciones: tanh, relu, exp y log. Máximo 120 caracteres y 18 nodos; el módulo de valores y derivadas locales no puede superar 10^8, ni el de gradientes 10^12.
+        {en ? 'Decimal numbers, variables a, b, c; +, -, *, /, parentheses and power ^ with a constant integer exponent between -6 and 6. Functions: tanh, relu, exp and log. Maximum 120 characters and 18 nodes; values and local derivatives cannot exceed 10^8 in magnitude, nor gradients 10^12.' : 'Números decimales, variables a, b, c; +, -, *, /, paréntesis y potencia ^ con exponente entero constante entre -6 y 6. Funciones: tanh, relu, exp y log. Máximo 120 caracteres y 18 nodos; el módulo de valores y derivadas locales no puede superar 10^8, ni el de gradientes 10^12.'}
       </div>
       {result.error ? <div role="alert" style={{ color: 'var(--ink)', padding: '0.7rem', border: '1px solid var(--line-strong)', borderRadius: '0.4rem' }}>{result.error}</div> : <>
-        <div tabIndex={0} role="region" aria-label="Grafo desplazable horizontalmente" style={{ overflowX: 'auto', maxWidth: '100%', border: '1px solid var(--line)', borderRadius: '0.4rem' }}>
-          <svg width={diagramWidth} height={diagramHeight} role="img" aria-label="Grafo escalar en orden topológico; desplaza horizontalmente para verlo completo">
+        <div tabIndex={0} role="region" aria-label={en ? 'Horizontally scrollable graph' : 'Grafo desplazable horizontalmente'} style={{ overflowX: 'auto', maxWidth: '100%', border: '1px solid var(--line)', borderRadius: '0.4rem' }}>
+          <svg width={diagramWidth} height={diagramHeight} role="img" aria-label={en ? 'Scalar graph in topological order; scroll horizontally to see all of it' : 'Grafo escalar en orden topológico; desplaza horizontalmente para verlo completo'}>
             <defs><marker id={arrow} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--ink-3)" /></marker></defs>
             {nodes.flatMap((node, i) => node.parents.map((edge, j) => {
               const parent = nodes.indexOf(edge.node);
@@ -212,22 +232,22 @@ export default function LiveGraphBuilder() {
                 <title>{node.op}</title>
                 <rect x={r2(x - 58)} y={r2(y - 31)} width="116" height="62" rx="6" fill="var(--surface)" stroke={currentIndex === i ? 'var(--viz-1)' : 'var(--line-strong)'} strokeWidth={currentIndex === i ? 2.5 : 1.5} />
                 <text x={r2(x)} y={r2(y - 12)} textAnchor="middle" fill="var(--ink)" fontSize="12" fontWeight="600">{'#' + (i + 1) + ' ' + shortOp(node.op)}</text>
-                <text x={r2(x)} y={r2(y + 4)} textAnchor="middle" fill="var(--ink-2)" fontSize="11">{'valor ' + short(node.data)}</text>
-                <text x={r2(x)} y={r2(y + 20)} textAnchor="middle" fill="var(--ink-2)" fontSize="11">{grads ? '∂ ' + short(grads[i]) + (visited ? '' : ' (parcial)') : '∂ pendiente'}</text>
+                <text x={r2(x)} y={r2(y + 4)} textAnchor="middle" fill="var(--ink-2)" fontSize="11">{(en ? 'value ' : 'valor ') + short(node.data)}</text>
+                <text x={r2(x)} y={r2(y + 20)} textAnchor="middle" fill="var(--ink-2)" fontSize="11">{grads ? '∂ ' + short(grads[i]) + (visited ? '' : (en ? ' (partial)' : ' (parcial)')) : (en ? '∂ pending' : '∂ pendiente')}</text>
               </g>;
             })}
           </svg>
         </div>
         <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.45rem' }}>
-          Los números son un orden topológico del forward. El backward siembra 1 en la salida y visita los nodos en orden inverso; los gradientes todavía no visitados pueden ser parciales.
+          {en ? 'The numbers are a forward topological order. Backward seeds 1 at the output and visits nodes in reverse order; gradients not yet visited may be partial.' : 'Los números son un orden topológico del forward. El backward siembra 1 en la salida y visita los nodos en orden inverso; los gradientes todavía no visitados pueden ser parciales.'}
         </div>
         {current && <div style={{ marginTop: '0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
           {current.parents.length ? current.parents.map((edge, i) => <div key={i}>
-            {'#' + (currentIndex + 1) + ' → #' + (nodes.indexOf(edge.node) + 1) + ': derivada local ' + short(edge.local) + ', aporte ' + short(edge.local * (grads?.[currentIndex] ?? 0)) + '.'}
-          </div>) : 'Una hoja no propaga a más nodos.'}
+            {'#' + (currentIndex + 1) + ' → #' + (nodes.indexOf(edge.node) + 1) + (en ? ': local derivative ' : ': derivada local ') + short(edge.local) + (en ? ', contribution ' : ', aporte ') + short(edge.local * (grads?.[currentIndex] ?? 0)) + '.'}
+          </div>) : (en ? 'A leaf does not propagate to other nodes.' : 'Una hoja no propaga a más nodos.')}
         </div>}
         <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.4rem' }}>
-          <RichText text="Las referencias repetidas a una variable comparten nodo y cada arista suma su aporte. El visor pone a cero los gradientes al construir cada grafo; para ReLU en cero adopta el convenio local $0$. División por cero y logaritmos no positivos se rechazan." />
+          <RichText text={en ? 'Repeated references to a variable share a node and each edge adds its contribution. The viewer clears gradients when building each graph; for ReLU at zero it adopts the local convention $0$. Division by zero and nonpositive logarithms are rejected.' : 'Las referencias repetidas a una variable comparten nodo y cada arista suma su aporte. El visor pone a cero los gradientes al construir cada grafo; para ReLU en cero adopta el convenio local $0$. División por cero y logaritmos no positivos se rechazan.'} />
         </div>
       </>}
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useRef, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, rng, hungarian, Frame, SvgText, linePath, logTicks, scaleOf, fx, sig, intFmt, p2, panelTitle, twoCols, cellStyle } from './lib';
@@ -75,7 +77,8 @@ function slope(vals: number[]) {
   return sxy / sxx;
 }
 
-export default function EmpiricalRate() {
+export default function EmpiricalRate({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [dk, setDk] = useState<DimKey>('3');
   const [eps, setEps] = useState(0.05);
   const [data, setData] = useState<Record<number, (number | null)[]>>({});
@@ -176,33 +179,33 @@ export default function EmpiricalRate() {
   const coord = (A: Float64Array, i: number): [number, number] => (d === 1 ? [A[i], 0] : [A[i * d], A[i * d + 1]]);
 
   const status = !ready
-    ? { tone: 'info' as const, text: `Calculando ${NS.length} tamaños de muestra con asignación óptima exacta...` }
+    ? { tone: 'info' as const, text: `${en ? "Calculating" : "Calculando"} ${NS.length} ${en ? "sample sizes with exact optimal assignment" : "tamaños de muestra con asignación óptima exacta"}...` }
     : d === 1
-      ? { tone: 'good' as const, text: 'En $d = 1$ la pendiente es $-1/2$: la misma velocidad que la ley de los grandes números.' }
+      ? { tone: 'good' as const, text: (en ? "At $d = 1$ the slope is $-1/2$: the same rate as the law of large numbers." : 'En $d = 1$ la pendiente es $-1/2$: la misma velocidad que la ley de los grandes números.') }
       : d === 2
-        ? { tone: 'info' as const, text: 'En $d = 2$ la pendiente teórica es $-1/2$, pero el factor $\\log n$ la hace parecer menos empinada.' }
-        : { tone: 'warn' as const, text: `En $d = ${d}$ el error decae como $n^{-1/${d}}$: para dividirlo entre 2 hay que multiplicar $n$ por $2^{${d}} = ${intFmt(halve)}$.` };
+        ? { tone: 'info' as const, text: (en ? "At $d = 2$ the theoretical slope is $-1/2$, but the $\\log n$ factor makes it appear less steep." : 'En $d = 2$ la pendiente teórica es $-1/2$, pero el factor $\\log n$ la hace parecer menos empinada.') }
+        : { tone: 'warn' as const, text: en ? `At $d = ${d}$ the error decays as $n^{-1/${d}}$: halving it requires multiplying $n$ by $2^{${d}} = ${intFmt(halve)}$.` : `En $d = ${d}$ el error decae como $n^{-1/${d}}$: para dividirlo entre 2 hay que multiplicar $n$ por $2^{${d}} = ${intFmt(halve)}$.` };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={() => {
         setDk('3');
         setEps(0.05);
       }}
-      hint="Cambia la dimensión $d$ y compara las pendientes. Elige la precisión $\varepsilon$ para ver cuántas muestras harían falta."
+      hint={en ? "Change dimension $d$ and compare slopes. Choose accuracy $\\varepsilon$ to see how many samples are needed." : "Cambia la dimensión $d$ y compara las pendientes. Elige la precisión $\\varepsilon$ para ver cuántas muestras harían falta."}
       controls={
         <>
-          <Segmented label="Dimensión $d$" value={dk} options={DIMS.map((v) => ({ value: String(v) as DimKey, label: String(v) }))} onChange={setDk} />
-          <Slider label="Precisión objetivo $\varepsilon$" value={eps} min={0.005} max={0.2} step={0.005} onChange={setEps} format={(v) => fx(v, 3)} />
+          <Segmented label={en ? "Dimension $d$" : "Dimensión $d$"} value={dk} options={DIMS.map((v) => ({ value: String(v) as DimKey, label: String(v) }))} onChange={setDk} />
+          <Slider label={en ? "Target accuracy $\\varepsilon$" : "Precisión objetivo $\\varepsilon$"} value={eps} min={0.005} max={0.2} step={0.005} onChange={setEps} format={(v) => fx(v, 3)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Pendiente ajustada" value={Number.isFinite(sFit) ? fx(sFit, 3) : '...'} color={COLOR[d]} emphasis />
-          <Readout label="Pendiente teórica" value={d <= 2 ? `−1/2${d === 2 ? ' (con log n)' : ''}` : `−1/${d} = ${fx(-1 / d, 3)}`} />
-          <Readout label="$W_1$ medio con $n = 512$" value={Number.isFinite(wLast) ? fx(wLast, 4) : '...'} />
-          <Readout label="Muestras para $W_1 \approx \varepsilon$" value={!ready ? '...' : Number.isFinite(nEps) ? (nEps > 1e15 ? sig(nEps, 2) : intFmt(nEps)) : '≤ 512'} />
-          <Readout label="Factor de $n$ para dividir el error entre 2" value={`× ${intFmt(halve)}`} />
+          <Readout label={en ? "Fitted slope" : "Pendiente ajustada"} value={Number.isFinite(sFit) ? fx(sFit, 3) : '...'} color={COLOR[d]} emphasis />
+          <Readout label={en ? "Theoretical slope" : "Pendiente teórica"} value={d <= 2 ? `−1/2${d === 2 ? (en ? " (with log n)" : ' (con log n)') : ''}` : `−1/${d} = ${fx(-1 / d, 3)}`} />
+          <Readout label={en ? "Mean $W_1$ with $n = 512$" : "$W_1$ medio con $n = 512$"} value={Number.isFinite(wLast) ? fx(wLast, 4) : '...'} />
+          <Readout label={en ? "Samples for $W_1 \\approx \\varepsilon$" : "Muestras para $W_1 \\approx \\varepsilon$"} value={!ready ? '...' : Number.isFinite(nEps) ? (nEps > 1e15 ? sig(nEps, 2) : intFmt(nEps)) : '≤ 512'} />
+          <Readout label={en ? "Factor in $n$ needed to halve the error" : "Factor de $n$ para dividir el error entre 2"} value={`× ${intFmt(halve)}`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -212,7 +215,7 @@ export default function EmpiricalRate() {
       <div style={twoCols(narrow, 1.55)}>
         <div style={cellStyle} ref={refL}>
           <div style={panelTitle}>
-            <RichText text="$W_1$ entre dos muestras de tamaño $n$ de $\mathrm{Unif}[0, 1]^d$ (log-log)" />
+            <RichText text={en ? "$W_1$ between two samples of size $n$ from $\\mathrm{Unif}[0, 1]^d$ (log-log)" : "$W_1$ entre dos muestras de tamaño $n$ de $\\mathrm{Unif}[0, 1]^d$ (log-log)"} />
           </div>
           <Frame
             width={WL}
@@ -222,8 +225,8 @@ export default function EmpiricalRate() {
             sy={sy}
             xTicks={xT}
             yTicks={yT}
-            xLabel="n (escala logarítmica)"
-            ariaLabel="Distancia de Wasserstein empírica frente al tamaño de muestra para varias dimensiones"
+            xLabel={en ? "n (log scale)" : "n (escala logarítmica)"}
+            ariaLabel={en ? "Empirical Wasserstein distance versus sample size for several dimensions" : "Distancia de Wasserstein empírica frente al tamaño de muestra para varias dimensiones"}
             overlay={
               <g>
                 {series.map(({ dd, v }) => {
@@ -253,9 +256,9 @@ export default function EmpiricalRate() {
         </div>
         <div style={cellStyle} ref={refR}>
           <div style={panelTitle}>
-            <RichText text={d === 1 ? 'Dos muestras de tamaño 64 y su emparejamiento óptimo' : 'Dos muestras de tamaño 64 (coordenadas 1 y 2) y su emparejamiento óptimo'} />
+            <RichText text={d === 1 ? (en ? "Two samples of size 64 and their optimal matching" : 'Dos muestras de tamaño 64 y su emparejamiento óptimo') : (en ? "Two samples of size 64 (coordinates 1 and 2) and their optimal matching" : 'Dos muestras de tamaño 64 (coordenadas 1 y 2) y su emparejamiento óptimo')} />
           </div>
-          <svg width={WR} height={HR} viewBox={`0 0 ${WR} ${HR}`} role="img" aria-label="Dos nubes de puntos unidas por el emparejamiento óptimo" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={WR} height={HR} viewBox={`0 0 ${WR} ${HR}`} role="img" aria-label={en ? "Two point clouds joined by their optimal matching" : "Dos nubes de puntos unidas por el emparejamiento óptimo"} style={{ display: 'block', maxWidth: '100%' }}>
             <rect x={p2(ox)} y={oy} width={p2(side)} height={p2(side)} fill="none" stroke="var(--viz-grid)" />
             {show &&
               Array.from({ length: SHOW_N }, (_, i) => {
@@ -277,7 +280,7 @@ export default function EmpiricalRate() {
                 );
               })}
             <text x={p2(WR / 2)} y={HR - 6} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-2)' }}>
-              {show ? `coste medio por pareja ${fx(show.w, 3)}` : ''}
+              {show ? `${en ? "mean cost per pair" : "coste medio por pareja"} ${fx(show.w, 3)}` : ''}
             </text>
           </svg>
         </div>
@@ -285,10 +288,10 @@ export default function EmpiricalRate() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'pendiente teórica por el último punto', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'precisión objetivo $\\varepsilon$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'muestra 1', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'muestra 2', color: 'var(--viz-2)', kind: 'dot' },
+            { label: (en ? "theoretical slope through the last point" : 'pendiente teórica por el último punto'), color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "target accuracy $\\varepsilon$" : 'precisión objetivo $\\varepsilon$'), color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? "sample 1" : 'muestra 1'), color: 'var(--viz-1)', kind: 'dot' },
+            { label: (en ? "sample 2" : 'muestra 2'), color: 'var(--viz-2)', kind: 'dot' },
           ]}
         />
       </div>

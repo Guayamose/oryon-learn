@@ -61,7 +61,8 @@ const FORMULA_TEX: Record<Formula, string> = {
   direct: '$p_Y(\\vb{y}) \\overset{?}{=} p_X(f^{-1}(\\vb{y}))\\,\\abs{\\det J_f(f^{-1}(\\vb{y}))}$: el jacobiano de la directa, donde va el de la inversa.',
 };
 
-export default function DensityPushforwardMesh() {
+export default function DensityPushforwardMesh({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<MapKey>('polar');
   const [strength, setStrength] = useState(1);
   const [formula, setFormula] = useState<Formula>('ok');
@@ -196,29 +197,30 @@ export default function DensityPushforwardMesh() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el punto de la malla base para elegir una celda. Después cambia la fórmula y compara el histograma con lo que predice."
+      hint={en ? "Drag the point on the base grid to choose a cell. Then change the formula and compare the histogram to its prediction." : "Arrastra el punto de la malla base para elegir una celda. Después cambia la fórmula y compara el histograma con lo que predice."}
       controls={
         <>
-          <Select label="Transformación" value={key} options={MAPS} onChange={changeMap} />
-          {hasParam && <Slider label="Intensidad de la transformación" value={strength} min={0} max={1} step={0.01} onChange={setStrength} />}
-          <Segmented label="Fórmula de la densidad" value={formula} options={FORMULAS} onChange={setFormula} />
-          <Slider label="Muestras $N$" value={n} min={2000} max={30000} step={1000} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Select label={en ? "Transformation" : "Transformación"} value={key} options={en ? MAPS.map((m) => ({ ...m, label: ({ polar: 'Polar', boxmuller: 'Box-Muller', affine: 'Affine', coupling: 'Coupling' } as const)[m.value] })) : MAPS} onChange={changeMap} />
+          {hasParam && <Slider label={en ? "Transformation strength" : "Intensidad de la transformación"} value={strength} min={0} max={1} step={0.01} onChange={setStrength} />}
+          <Segmented label={en ? "Density formula" : "Fórmula de la densidad"} value={formula} options={en ? FORMULAS.map((f) => ({ ...f, label: ({ ok: 'With $\\abs{\\det J_{f^{-1}}}$', none: 'Without determinant', direct: 'With $\\abs{\\det J_f}$' } as const)[f.value] })) : FORMULAS} onChange={setFormula} />
+          <Slider label={en ? "Samples $N$" : "Muestras $N$"} value={n} min={2000} max={30000} step={1000} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
           <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Área de la celda base" value={num(aBase, 4)} />
-          <Readout label="Área de su imagen" value={num(aImg, 4)} color={ROLE.w} />
-          <Readout label="Cociente imagen / base" value={num(aImg / aBase, 3)} emphasis />
-          <Readout label="$\abs{\det J_f}$ en el centro" value={num(detC, 3)} color={ROLE.e1} emphasis />
-          <Readout label="$\int$ de la predicción" value={num(cur.mass, 2)} />
-          <Readout label="Distancia ½‖hist − predicción‖₁" value={num(cur.tv, 3)} emphasis />
-          <Readout label="Distancia: correcta · sin det. · directa" value={`${num(stats.res.ok.tv, 2)} · ${num(stats.res.none.tv, 2)} · ${num(stats.res.direct.tv, 2)}`} />
+          <Readout label={en ? "Base cell area" : "Área de la celda base"} value={num(aBase, 4)} />
+          <Readout label={en ? "Area of its image" : "Área de su imagen"} value={num(aImg, 4)} color={ROLE.w} />
+          <Readout label={en ? "Image / base ratio" : "Cociente imagen / base"} value={num(aImg / aBase, 3)} emphasis />
+          <Readout label={en ? "$\\abs{\\det J_f}$ at the center" : "$\\abs{\\det J_f}$ en el centro"} value={num(detC, 3)} color={ROLE.e1} emphasis />
+          <Readout label={en ? "$\\int$ of prediction" : "$\\int$ de la predicción"} value={num(cur.mass, 2)} />
+          <Readout label={en ? "Distance ½‖hist − prediction‖₁" : "Distancia ½‖hist − predicción‖₁"} value={num(cur.tv, 3)} emphasis />
+          <Readout label={en ? "Distance: correct · no det. · direct" : "Distancia: correcta · sin det. · directa"} value={`${num(stats.res.ok.tv, 2)} · ${num(stats.res.none.tv, 2)} · ${num(stats.res.direct.tv, 2)}`} />
           <Callout tone={formula === 'ok' ? 'good' : 'warn'}>
-            <RichText text={FORMULA_TEX[formula]} />
+            <RichText text={en ? ({ ok: '$p_Y(\\vb{y}) = p_X(f^{-1}(\\vb{y}))\\,\\abs{\\det J_{f^{-1}}(\\vb{y})}$: the correct formula.', none: '$p_Y(\\vb{y}) \\overset{?}{=} p_X(f^{-1}(\\vb{y}))$: forgets that f changes volumes. It does not integrate to 1.', direct: '$p_Y(\\vb{y}) \\overset{?}{=} p_X(f^{-1}(\\vb{y}))\\,\\abs{\\det J_f(f^{-1}(\\vb{y}))}$: uses the direct Jacobian where the inverse is needed.' } as const)[formula] : FORMULA_TEX[formula]} />
           </Callout>
         </>
       }
@@ -226,9 +228,9 @@ export default function DensityPushforwardMesh() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: narrow ? '0.5rem 0.4rem' : '0.6rem 1rem' }}>
         <div style={cellStyle}>
           <div style={heading}>
-            <RichText text={`Base $${spec.baseTex}$: malla uniforme y muestras`} />
+            <RichText text={en ? `Base $${spec.baseTex}$: uniform grid and samples` : `Base $${spec.baseTex}$: malla uniforme y muestras`} />
           </div>
-          <Plot x={spec.baseView[0]} y={spec.baseView[1]} equal={false} aspect={1} grid={false} xLabel={ax[0]} yLabel={ax[1]} ariaLabel="Espacio base con su malla uniforme y las muestras">
+          <Plot x={spec.baseView[0]} y={spec.baseView[1]} equal={false} aspect={1} grid={false} xLabel={ax[0]} yLabel={ax[1]} ariaLabel={en ? "Base space with uniform grid and samples" : "Espacio base con su malla uniforme y las muestras"}>
             <PolyCells polys={mesh.base} />
             <Polygon points={baseCell} fill={ROLE.w} fillOpacity={0.35} stroke={ROLE.w} width={1.5} />
             <Cloud points={X.slice(0, 1500)} r={1.2} color="var(--viz-1)" opacity={0.45} />
@@ -236,7 +238,7 @@ export default function DensityPushforwardMesh() {
               value={sel}
               r={6}
               color={ROLE.w}
-              name="celda seleccionada de la malla base"
+              name={en ? "selected base grid cell" : "celda seleccionada de la malla base"}
               constrain={(p) => [Math.min(spec.box[0][1] - 1e-6, Math.max(spec.box[0][0], p[0])), Math.min(spec.box[1][1] - 1e-6, Math.max(spec.box[1][0], p[1]))]}
               onChange={setSel}
             />
@@ -244,9 +246,9 @@ export default function DensityPushforwardMesh() {
         </div>
         <div style={cellStyle}>
           <div style={heading}>
-            <RichText text="Imagen $\vb{y} = f(\vb{x})$: celdas coloreadas por $\abs{\det J_f}$" />
+            <RichText text={en ? "Image $\\vb{y} = f(\\vb{x})$: cells colored by $\\abs{\\det J_f}$" : "Imagen $\\vb{y} = f(\\vb{x})$: celdas coloreadas por $\\abs{\\det J_f}$"} />
           </div>
-          <Plot x={spec.imgView[0]} y={spec.imgView[1]} grid={false} xLabel="y₁" yLabel="y₂" ariaLabel="Imagen de la malla, coloreada por el determinante jacobiano, con las muestras transportadas">
+          <Plot x={spec.imgView[0]} y={spec.imgView[1]} grid={false} xLabel="y₁" yLabel="y₂" ariaLabel={en ? "Image of the grid colored by the Jacobian determinant, with transported samples" : "Imagen de la malla, coloreada por el determinante jacobiano, con las muestras transportadas"}>
             <PolyCells polys={mesh.img} level={mesh.level} />
             <Polygon points={imgCell} fill={ROLE.w} fillOpacity={0.4} stroke={ROLE.w} width={1.8} />
             <Cloud points={Y.slice(0, 2500)} r={1.1} color="var(--viz-1)" opacity={0.4} />
@@ -254,17 +256,17 @@ export default function DensityPushforwardMesh() {
         </div>
         <div style={cellStyle}>
           <div style={heading}>
-            <RichText text="Histograma 2D de las $N$ muestras transportadas" />
+            <RichText text={en ? "2D histogram of the $N$ transported samples" : "Histograma 2D de las $N$ muestras transportadas"} />
           </div>
-          <Plot x={spec.imgView[0]} y={spec.imgView[1]} grid={false} xLabel="y₁" yLabel="y₂" ariaLabel="Histograma bidimensional de las muestras transportadas">
+          <Plot x={spec.imgView[0]} y={spec.imgView[1]} grid={false} xLabel="y₁" yLabel="y₂" ariaLabel={en ? "Two-dimensional histogram of transported samples" : "Histograma bidimensional de las muestras transportadas"}>
             <HeatCells nx={NB} ny={NB} x={spec.imgView[0]} y={spec.imgView[1]} values={stats.emp} vmax={stats.vmax} />
           </Plot>
         </div>
         <div style={cellStyle}>
           <div style={heading}>
-            <RichText text="Densidad predicha por la fórmula elegida" />
+            <RichText text={en ? "Density predicted by the chosen formula" : "Densidad predicha por la fórmula elegida"} />
           </div>
-          <Plot x={spec.imgView[0]} y={spec.imgView[1]} grid={false} xLabel="y₁" yLabel="y₂" ariaLabel="Densidad predicha por la fórmula seleccionada">
+          <Plot x={spec.imgView[0]} y={spec.imgView[1]} grid={false} xLabel="y₁" yLabel="y₂" ariaLabel={en ? "Density predicted by the selected formula" : "Densidad predicha por la fórmula seleccionada"}>
             <HeatCells nx={NH} ny={NH} x={spec.imgView[0]} y={spec.imgView[1]} values={heat} vmax={stats.vmax} color={formula === 'ok' ? 'var(--viz-1)' : 'var(--viz-8)'} />
             <PlotText at={[spec.imgView[0][0], spec.imgView[1][1]]} anchor="start" offset={[8, 12]}>
               {formula === 'ok' ? 'correcta' : formula === 'none' ? 'sin determinante' : 'jacobiano de la directa'}
@@ -275,14 +277,14 @@ export default function DensityPushforwardMesh() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'celdas por $\\abs{\\det J_f}$ (más intenso, más área)', color: ROLE.e1, kind: 'area' },
-            { label: 'celda elegida', color: ROLE.w, kind: 'area' },
-            { label: 'muestras y su histograma', color: ROLE.u, kind: 'dot' },
+            { label: en ? 'cells by $\\abs{\\det J_f}$ (darker means more area)' : 'celdas por $\\abs{\\det J_f}$ (más intenso, más área)', color: ROLE.e1, kind: 'area' },
+            { label: en ? 'chosen cell' : 'celda elegida', color: ROLE.w, kind: 'area' },
+            { label: en ? 'samples and histogram' : 'muestras y su histograma', color: ROLE.u, kind: 'dot' },
           ]}
         />
       </div>
       <div style={{ ...heading, marginTop: '0.4rem' }}>
-        <RichText text={spec.story} />
+        <RichText text={en ? ({ polar: 'Choosing uniform $r$ and $\\theta$ in $(0,1] \\times [0,2\\pi)$ does not yield uniform points in the disk: a cell has area $r\\,\\dd r\\,\\dd\\theta$, so near the center the same base cell covers very little area.', boxmuller: 'Two independent uniforms $(u_1,u_2)$ become a standard Gaussian. The image density is $e^{-\\norm{\\vb{y}}^2/2}/(2\\pi)$, obtained by dividing by $\\abs{\\det J}=2\\pi/u_1$.', affine: 'An affine transformation $\\vb{y}=\\mat{A}\\vb{x}+\\vb{b}$ has the same Jacobian $\\mat{A}$ everywhere: all cells scale by $\\abs{\\det\\mat{A}}$ and the Gaussian remains Gaussian.', coupling: 'A coupling layer leaves $x_1$ fixed and transforms $x_2$ with a scale and displacement depending on $x_1$. The Jacobian is triangular, so $\\log\\abs{\\det J}=s(x_1)$ costs one evaluation.' } as const)[key] : spec.story} />
       </div>
     </Widget>
   );

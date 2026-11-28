@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, PointMark, Segmented, Slider, Readout, Callout, RichText, Legend, useNarrow, num } from '@/widgets/kit';
 import { fft, windowValues, AxisText, type WindowKind } from './lib';
@@ -23,7 +24,8 @@ const WINDOWS: { value: WindowKind; label: string }[] = [
 ];
 const FLOOR = -110;
 
-export default function SpectralLeakage() {
+export default function SpectralLeakage({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [f1, setF1] = useState(10.5);
   const [a2db, setA2db] = useState(-50);
   const [win, setWin] = useState<WindowKind>('rect');
@@ -67,28 +69,28 @@ export default function SpectralLeakage() {
   }, [spec, f1]);
 
   const status = visible
-    ? { tone: 'good' as const, text: `El tono débil del bin 20 (${num(a2db, 0)} dB) sobresale: la fuga del fuerte allí es de ${num(leakAt20, 0)} dB.` }
-    : { tone: 'warn' as const, text: `El tono débil (${num(a2db, 0)} dB) queda enterrado bajo la fuga del fuerte, que en el bin 20 está a ${num(leakAt20, 0)} dB. No es una componente de la señal: es la ventana.` };
+    ? { tone: 'good' as const, text: (locale === 'en' ? `The weak tone in bin 20 (${num(a2db, 0)} dB) stands out: strong-tone leakage there is ${num(leakAt20, 0)} dB.` : `El tono débil del bin 20 (${num(a2db, 0)} dB) sobresale: la fuga del fuerte allí es de ${num(leakAt20, 0)} dB.`) }
+    : { tone: 'warn' as const, text: (locale === 'en' ? `The weak tone (${num(a2db, 0)} dB) is buried under strong-tone leakage at ${num(leakAt20, 0)} dB in bin 20. It is a window artifact, not a signal component.` : `El tono débil (${num(a2db, 0)} dB) queda enterrado bajo la fuga del fuerte, que en el bin 20 está a ${num(leakAt20, 0)} dB. No es una componente de la señal: es la ventana.`) };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setF1(10.5);
         setA2db(-50);
         setWin('rect');
       }}
-      hint="Lleva $f_1$ a un entero y vuelve a 10.5; después cambia de ventana."
+      hint={tr("Lleva $f_1$ a un entero y vuelve a 10.5; después cambia de ventana.", "Move $f_1$ to an integer and back to 10.5; then change the window.")}
       controls={
         <>
-          <Slider label="Tono fuerte $f_1$ (ciclos en la ventana)" value={f1} min={8} max={12} step={0.05} onChange={setF1} color="var(--viz-1)" format={(v) => num(v, 2)} />
-          <Slider label="Tono débil en el bin 20 (dB)" value={a2db} min={-90} max={-10} step={1} onChange={setA2db} color="var(--viz-5)" format={(v) => `${v}`.replace('-', '−')} />
-          <Segmented label="Ventana" options={WINDOWS} value={win} onChange={setWin} />
+          <Slider label={tr("Tono fuerte $f_1$ (ciclos en la ventana)", "Strong tone $f_1$ (cycles in window)")} value={f1} min={8} max={12} step={0.05} onChange={setF1} color="var(--viz-1)" format={(v) => num(v, 2)} />
+          <Slider label={tr("Tono débil en el bin 20 (dB)", "Weak tone in bin 20 (dB)")} value={a2db} min={-90} max={-10} step={1} onChange={setA2db} color="var(--viz-5)" format={(v) => `${v}`.replace('-', '−')} />
+          <Segmented label={tr("Ventana", "Window")} options={WINDOWS} value={win} onChange={setWin} />
         </>
       }
       readouts={
         <>
-          <Readout label="Fuga del tono fuerte en el bin 20" value={`${num(leakAt20, 1)} dB`} emphasis />
-          <Readout label="Bin más cercano a $f_1$ frente al pico" value={`${num(scallop, 2)} dB`} />
+          <Readout label={tr("Fuga del tono fuerte en el bin 20", "Strong-tone leakage in bin 20")} value={`${num(leakAt20, 1)} dB`} emphasis />
+          <Readout label={tr("Bin más cercano a $f_1$ frente al pico", "Bin nearest $f_1$ versus peak")} value={`${num(scallop, 2)} dB`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -96,20 +98,20 @@ export default function SpectralLeakage() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="$x[n]\,w[n]$ y su extensión periódica (lo que ve la DFT)" />
+        <RichText text={tr("$x[n]\\,w[n]$ y su extensión periódica (lo que ve la DFT)", "$x[n]\\,w[n]$ and its periodic extension (what the DFT sees)")} />
       </div>
-      <Plot x={[0, 2 * N]} y={[-1.25, 1.25]} equal={false} height={narrow ? 110 : 130} grid={false} axes={false} ticks={false} margin={{ left: 6, bottom: 18, right: 6 }} ariaLabel="Señal enventanada repetida">
+      <Plot x={[0, 2 * N]} y={[-1.25, 1.25]} equal={false} height={narrow ? 110 : 130} grid={false} axes={false} ticks={false} margin={{ left: 6, bottom: 18, right: 6 }} ariaLabel={tr("Señal enventanada repetida", "Repeated windowed signal")}>
         <Segment from={[0, 0]} to={[2 * N, 0]} color="var(--viz-axis)" width={1} />
         <Segment from={[N, -1.2]} to={[N, 1.2]} color="var(--viz-grid)" width={1.5} />
         <Curve points={Array.from({ length: 2 * N }, (_, n) => [n, xw[n % N]] as [number, number])} color="var(--viz-1)" width={1.5} />
         <Curve points={Array.from({ length: 2 * N }, (_, n) => [n, w[n % N]] as [number, number])} color="var(--ink-3)" width={1} dashed />
-        <AxisText at={[N / 2, -1.25]} offset={[0, 8]}>{'ventana observada'}</AxisText>
-        <AxisText at={[1.5 * N, -1.25]} offset={[0, 8]}>{'copia periódica'}</AxisText>
+        <AxisText at={[N / 2, -1.25]} offset={[0, 8]}>{tr("ventana observada", "observed window")}</AxisText>
+        <AxisText at={[1.5 * N, -1.25]} offset={[0, 8]}>{tr("copia periódica", "periodic copy")}</AxisText>
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.45rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Espectro en dB relativo al pico, bins $0$ a $32$" />
+        <RichText text={tr("Espectro en dB relativo al pico, bins $0$ a $32$", "Spectrum in dB relative to peak, bins $0$ to $32$")} />
       </div>
-      <Plot x={[0, N / 2]} y={[FLOOR, 8]} equal={false} height={narrow ? 220 : 260} grid={false} axes={false} ticks={false} margin={{ left: 36, bottom: 18, right: 8, top: 6 }} ariaLabel="Espectro en decibelios">
+      <Plot x={[0, N / 2]} y={[FLOOR, 8]} equal={false} height={narrow ? 220 : 260} grid={false} axes={false} ticks={false} margin={{ left: 36, bottom: 18, right: 8, top: 6 }} ariaLabel={tr("Espectro en decibelios", "Spectrum in decibels")}>
         {[0, -20, -40, -60, -80, -100].map((y) => (
           <g key={y}>
             <Segment from={[0, y]} to={[N / 2, y]} color="var(--viz-grid)" width={1} />
@@ -130,10 +132,10 @@ export default function SpectralLeakage() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'DTFT de $x\\,w$ (relleno con ceros hasta 1024)', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'DFT de 64 puntos', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'nivel del tono débil', color: 'var(--viz-5)', kind: 'dash' },
-            { label: 'ventana $w[n]$', color: 'var(--ink-3)', kind: 'dash' },
+            { label: tr('DTFT de $x\\,w$ (relleno con ceros hasta 1024)', 'DTFT of $x\\,w$ (zero-padded to 1024)'), color: 'var(--viz-1)', kind: 'line' },
+            { label: tr("DFT de 64 puntos", "64-point DFT"), color: 'var(--viz-2)', kind: 'dot' },
+            { label: tr("nivel del tono débil", "weak-tone level"), color: 'var(--viz-5)', kind: 'dash' },
+            { label: tr("ventana $w[n]$", "window $w[n]$"), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

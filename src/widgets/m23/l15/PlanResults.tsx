@@ -29,7 +29,8 @@ function valid(value:unknown):value is Result{
 }
 
 /** Solo presenta el análisis completo de 60 parejas; no muestra datos simulados. */
-export default function PlanResults(){
+export default function PlanResults({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
  const [result,setResult]=useState<Result|null>(null),[error,setError]=useState(false);
  const [metric,setMetric]=useState<Metric>('success');
  useEffect(()=>{
@@ -47,21 +48,21 @@ export default function PlanResults(){
  const formatDifference=(x:number)=>metric==='success'?`${num(x*100,1)} pp`:format(x);
  const contrast=result?.paired_contrasts[metric];
  const max=result?Math.max(result.conditions.react[field],result.conditions.plan[field],metric==='success'?1:0.001):1;
- return <Widget layout="bottom" hint="Compara las mismas 60 tareas. El intervalo remuestrea familias y tareas emparejadas; los tiempos dependen de la carga de la máquina."
+ return <Widget locale={locale} layout="bottom" hint={en ? "Compare the same 60 tasks. The interval resamples paired families and tasks; times depend on machine load." : "Compara las mismas 60 tareas. El intervalo remuestrea familias y tareas emparejadas; los tiempos dependen de la carga de la máquina."}
   onReset={()=>setMetric('success')}
-  controls={<Segmented label="Medida" value={metric} onChange={v=>setMetric(v as Metric)} options={[
-   {value:'success',label:'Éxito'},{value:'tokens',label:'Tokens'},{value:'seconds',label:'Tiempo'}]}/>}
+  controls={<Segmented label={en ? "Measure" : "Medida"} value={metric} onChange={v=>setMetric(v as Metric)} options={[
+   {value:'success',label:(en ? 'Success' : 'Éxito')},{value:'tokens',label:'Tokens'},{value:'seconds',label:(en ? 'Time' : 'Tiempo')}]}/>}
   readouts={contrast?<><Readout label="Plan − ReAct" value={formatDifference(contrast.difference_plan_minus_react)}/>
-   <Readout label="Bootstrap pareado 95 %" value={`${formatDifference(contrast.bootstrap_95[0])} a ${formatDifference(contrast.bootstrap_95[1])}`}/></>:undefined}>
+   <Readout label={en ? "95% paired bootstrap" : "Bootstrap pareado 95 %"} value={`${formatDifference(contrast.bootstrap_95[0])} ${en ? "to" : "a"} ${formatDifference(contrast.bootstrap_95[1])}`}/></>:undefined}>
   <div style={{padding:'1rem',color:'var(--ink)'}}>
-   {!result?<p>{error?'El análisis completo de la campaña todavía no está disponible.':'Cargando análisis…'}</p>:
-    <><p>Qwen2.5-0.5B-Instruct en CPU, 60 tareas pareadas de ocho familias sintéticas.</p>
+   {!result?<p>{error?(en ? 'The complete campaign analysis is not yet available.' : 'El análisis completo de la campaña todavía no está disponible.'):(en ? 'Loading analysis…' : 'Cargando análisis…')}</p>:
+    <><p>{en ? "Qwen2.5-0.5B-Instruct on CPU, 60 paired tasks from eight synthetic families." : "Qwen2.5-0.5B-Instruct en CPU, 60 tareas pareadas de ocho familias sintéticas."}</p>
      {(['react','plan'] as const).map(name=><div key={name} style={{marginBottom:'.8rem'}}>
-      <div style={{display:'flex',justifyContent:'space-between',gap:'.5rem'}}><span>{name==='react'?'ReAct':'Planificar y ejecutar'}</span><span>{format(result.conditions[name][field])}</span></div>
+      <div style={{display:'flex',justifyContent:'space-between',gap:'.5rem'}}><span>{name==='react'?'ReAct':(en ? 'Plan and execute' : 'Planificar y ejecutar')}</span><span>{format(result.conditions[name][field])}</span></div>
       <div style={{height:16,background:'var(--surface-3)',borderRadius:4}}><div style={{width:`${100*result.conditions[name][field]/max}%`,height:'100%',background:name==='react'?'var(--viz-1)':'var(--viz-2)',borderRadius:4}}/></div>
      </div>)}
-     <p>De las 60 parejas: ambos acertaron {result.paired_outcomes.ambos??0}, solo ReAct {result.paired_outcomes.solo_react??0}, solo el planificador {result.paired_outcomes.solo_plan??0} y ninguno {result.paired_outcomes.ninguno??0}.</p>
-     <p>Las diferencias incluyen los formatos y prompts de cada interfaz. El intervalo está condicionado a estas familias y el tiempo es de pared en una máquina compartida.</p></>}
+     <p>{en ? <>Of 60 pairs: both succeeded {result.paired_outcomes.ambos??0}, only ReAct {result.paired_outcomes.solo_react??0}, only the planner {result.paired_outcomes.solo_plan??0}, and neither {result.paired_outcomes.ninguno??0}.</> : <>De las 60 parejas: ambos acertaron {result.paired_outcomes.ambos??0}, solo ReAct {result.paired_outcomes.solo_react??0}, solo el planificador {result.paired_outcomes.solo_plan??0} y ninguno {result.paired_outcomes.ninguno??0}.</>}</p>
+     <p>{en ? "Differences include each interface’s formats and prompts. The interval is conditional on these families and wall time is measured on a shared machine." : "Las diferencias incluyen los formatos y prompts de cada interfaz. El intervalo está condicionado a estas familias y el tiempo es de pared en una máquina compartida."}</p></>}
   </div>
  </Widget>;
 }

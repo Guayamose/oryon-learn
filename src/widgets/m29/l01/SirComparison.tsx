@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Legend, Slider, Segmented, Readout, rng, num } from '@/widgets/kit';
 
 /** SIR por saltos exactos y EDO integradas con RK4, con semilla fija. */
-export default function SirComparison() {
+export default function SirComparison({locale='es'}:{locale?:'es'|'en'}) {
+  const en=locale==='en';
   const [N, setN] = useState(100);
   const [r, setR] = useState(2);
   const [initial, setInitial] = useState<'one'|'fraction'>('one');
@@ -34,11 +35,11 @@ export default function SirComparison() {
   },[N,r,initial]);
   const i0 = initial === 'one' ? 1 : Math.max(1, Math.round(0.05*N));
   const ymax = Math.min(1, Math.max(0.1, Math.ceil(Math.max(...series.flatMap(s => s.points.map(p => p.y))) * 11) / 10));
-  return <Widget layout="bottom" hint="Cambia N, R₀ y el estado inicial. Cada cálculo usa la misma semilla." onReset={() => {setN(100);setR(2);setInitial('one');}}
-    controls={<><Slider label="Población $N$" value={N} min={20} max={1000} step={20} onChange={setN}/><Slider label="Número reproductivo $R_0$" value={r} min={0.5} max={4} step={0.1} onChange={setR}/><Segmented label="Estado inicial" value={initial} onChange={setInitial} options={[{value:'one',label:'Un infectado'},{value:'fraction',label:'5% infectado'}]} /></>}
-    readouts={<><Readout label="Sin infecciones secundarias" value={`${extinct}/24`} /><Readout label="Fracción infectada inicial" value={num(i0/N, 3)} /></>}>
-    <Legend items={[{label:'24 trayectorias de saltos',color:'var(--viz-2)',kind:'line'},{label:'EDO',color:'var(--viz-1)',kind:'line'}]} />
-    <Plot x={[-0.7,12]} y={[-ymax*0.04,ymax]} equal={false} height={280} xLabel="tiempo τ" yLabel="fracción infectada" ariaLabel="Trayectorias SIR y solución determinista">
+  return <Widget layout="bottom" hint={en?'Change N, R₀ and the initial state. Each calculation uses the same seed.':'Cambia N, R₀ y el estado inicial. Cada cálculo usa la misma semilla.'} onReset={() => {setN(100);setR(2);setInitial('one');}}
+    controls={<><Slider label={en?'Population $N$':'Población $N$'} value={N} min={20} max={1000} step={20} onChange={setN}/><Slider label={en?'Reproduction number $R_0$':'Número reproductivo $R_0$'} value={r} min={0.5} max={4} step={0.1} onChange={setR}/><Segmented label={en?'Initial state':'Estado inicial'} value={initial} onChange={setInitial} options={[{value:'one',label:en?'One infected':'Un infectado'},{value:'fraction',label:en?'5% infected':'5% infectado'}]} /></>}
+    readouts={<><Readout label={en?'No secondary infections':'Sin infecciones secundarias'} value={`${extinct}/24`} /><Readout label={en?'Initial infected fraction':'Fracción infectada inicial'} value={num(i0/N, 3)} /></>}>
+    <Legend items={[{label:en?'24 jump trajectories':'24 trayectorias de saltos',color:'var(--viz-2)',kind:'line'},{label:en?'ODE':'EDO',color:'var(--viz-1)',kind:'line'}]} />
+    <Plot x={[-0.7,12]} y={[-ymax*0.04,ymax]} equal={false} height={280} xLabel={en?'time τ':'tiempo τ'} yLabel={en?'infected fraction':'fracción infectada'} ariaLabel={en?'SIR trajectories and deterministic solution':'Trayectorias SIR y solución determinista'}>
       {series.map((s,j) => <Curve key={j} points={s.points.map(p => [p.x,p.y] as [number,number])} color={s.color} width={j === 24 ? 2.5 : 1} opacity={j === 24 ? 1 : 0.38} />)}
     </Plot>
   </Widget>;

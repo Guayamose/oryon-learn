@@ -53,7 +53,8 @@ function SceneHead({ title, items }: { title: string; items: { label: string; co
   );
 }
 
-export default function AffineSolutionSet() {
+export default function AffineSolutionSet({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [preset, setPreset] = useState<'r2' | 'r1'>('r2');
   const [b, setB] = useState<Vec3>(PRESETS.r2.b);
@@ -123,13 +124,13 @@ export default function AffineSolutionSet() {
   if (solvable)
     status = (
       <Callout tone="good">
-        <RichText text={`$\\vb{b} \\in \\col(\\mat{A})$: las soluciones forman ${solName} paralel${dimSol === 2 ? 'o' : 'a'} a $\\nullsp(\\mat{A})$, que no pasa por el origen salvo si $\\vb{b} = \\vb{0}$.`} />
+        <RichText text={(en ? `$\\vb{b} \\in \\col(\\mat{A})$: the solutions form ${dimSol === 1 ? 'a line' : dimSol === 2 ? 'a plane' : 'a point'} parallel to $\\nullsp(\\mat{A})$, which does not pass through the origin unless $\\vb{b} = \\vb{0}$.` : `$\\vb{b} \\in \\col(\\mat{A})$: las soluciones forman ${solName} paralel${dimSol === 2 ? 'o' : 'a'} a $\\nullsp(\\mat{A})$, que no pasa por el origen salvo si $\\vb{b} = \\vb{0}$.`)} />
       </Callout>
     );
   else
     status = (
       <Callout tone="warn">
-        <RichText text={`$\\vb{b} \\notin \\col(\\mat{A})$: no hay solución. Lo que separa $\\vb{b}$ de $\\col(\\mat{A})$ está en $\\nullsp(\\mat{A}\\T)$ y mide ${fmt(dist, 2)}.`} />
+        <RichText text={(en ? `$\\vb{b} \\notin \\col(\\mat{A})$: there is no solution. The component separating $\\vb{b}$ from $\\col(\\mat{A})$ lies in $\\nullsp(\\mat{A}\\T)$ and has length ${fmt(dist, 2)}.` : `$\\vb{b} \\notin \\col(\\mat{A})$: no hay solución. Lo que separa $\\vb{b}$ de $\\col(\\mat{A})$ está en $\\nullsp(\\mat{A}\\T)$ y mide ${fmt(dist, 2)}.`)} />
       </Callout>
     );
 
@@ -147,39 +148,40 @@ export default function AffineSolutionSet() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra la punta de $\vb{b}$ en la escena de la derecha y recorre las soluciones con $t$. Gira cada escena arrastrando el fondo."
+      hint={en ? "Drag the tip of $\\vb{b}$ in the right scene and move through solutions with $t$. Rotate each scene by dragging the background." : "Arrastra la punta de $\\vb{b}$ en la escena de la derecha y recorre las soluciones con $t$. Gira cada escena arrastrando el fondo."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Matriz"
+            label={en ? "Matrix" : "Matriz"}
             value={preset}
             onChange={choosePreset}
             options={[
-              { value: 'r2', label: 'Rango 2' },
-              { value: 'r1', label: 'Rango 1' },
+              { value: 'r2', label: (en ? 'Rank 2' : 'Rango 2') },
+              { value: 'r1', label: (en ? 'Rank 1' : 'Rango 1') },
             ]}
           />
           <Segmented
-            label="Mover $\vb{b}$"
+            label={en ? "Move $\\vb{b}$" : "Mover $\\vb{b}$"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'dentro', label: 'Dentro de $\\col(\\mat{A})$' },
-              { value: 'libre', label: 'Libre' },
+              { value: 'dentro', label: (en ? 'Inside $\\col(\\mat{A})$' : 'Dentro de $\\col(\\mat{A})$') },
+              { value: 'libre', label: (en ? 'Free' : 'Libre') },
             ]}
           />
-          <Slider label="Recorrer las soluciones: $t$" value={tp} min={-2.5} max={2.5} step={0.05} onChange={setTp} color={SUB.null} format={(v) => fmt(v, 2)} disabled={!solvable} />
+          <Slider label={en ? "Move through solutions: $t$" : "Recorrer las soluciones: $t$"} value={tp} min={-2.5} max={2.5} step={0.05} onChange={setTp} color={SUB.null} format={(v) => fmt(v, 2)} disabled={!solvable} />
           {dimSol === 2 && (
-            <Slider label="Segunda dirección del núcleo: $s$" value={sp} min={-2.5} max={2.5} step={0.05} onChange={setSp} color={SUB.null} format={(v) => fmt(v, 2)} disabled={!solvable} />
+            <Slider label={en ? "Second null-space direction: $s$" : "Segunda dirección del núcleo: $s$"} value={sp} min={-2.5} max={2.5} step={0.05} onChange={setSp} color={SUB.null} format={(v) => fmt(v, 2)} disabled={!solvable} />
           )}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'flex-end' }}>
             <Button onClick={pushOut} disabled={!solvable}>
-              <RichText text="Sacar $\vb{b}$ de $\col(\mat{A})$" />
+              <RichText text={en ? "Move $\\vb{b}$ out of $\\col(\\mat{A})$" : "Sacar $\\vb{b}$ de $\\col(\\mat{A})$"} />
             </Button>
             <Button onClick={backIn} disabled={solvable}>
-              <RichText text="Devolver $\vb{b}$" />
+              <RichText text={en ? "Return $\\vb{b}$" : "Devolver $\\vb{b}$"} />
             </Button>
           </div>
         </>
@@ -187,9 +189,9 @@ export default function AffineSolutionSet() {
       readouts={
         <>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: '13rem' }}>
-            <Readout label="$\dim$ del conjunto solución" value={solvable ? String(dimSol) : 'vacío'} emphasis />
+            <Readout label={en ? "$\\dim$ of the solution set" : "$\\dim$ del conjunto solución"} value={solvable ? String(dimSol) : (en ? 'empty' : 'vacío')} emphasis />
             {test.map((v, i) => (
-              <Readout key={i} label={yHat.length > 1 ? `$\\vb{y}_${i + 1}\\T\\vb{b}$, con $\\vb{y}_${i + 1} \\in \\nullsp(\\mat{A}\\T)$` : '$\\vb{y}\\T\\vb{b}$, con $\\vb{y} \\in \\nullsp(\\mat{A}\\T)$'} value={fmt(v, 2)} color={SUB.leftNull} />
+              <Readout key={i} label={yHat.length > 1 ? `$\\vb{y}_${i + 1}\\T\\vb{b}$, ${en ? 'with' : 'con'} $\\vb{y}_${i + 1} \\in \\nullsp(\\mat{A}\\T)$` : `$\\vb{y}\\T\\vb{b}$, ${en ? 'with' : 'con'} $\\vb{y} \\in \\nullsp(\\mat{A}\\T)$`} value={fmt(v, 2)} color={SUB.leftNull} />
             ))}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 18rem' }}>
@@ -213,11 +215,11 @@ export default function AffineSolutionSet() {
       >
         <div style={{ minWidth: 0 }}>
           <SceneHead
-            title="Entrada: soluciones de $\mat{A}\vb{x} = \vb{b}$"
+            title={en ? "Input: solutions of $\\mat{A}\\vb{x} = \\vb{b}$" : "Entrada: soluciones de $\\mat{A}\\vb{x} = \\vb{b}$"}
             items={[
               { label: '$\\nullsp(\\mat{A})$', color: SUB.null, kind: 'dash' },
               { label: '$\\vb{x}_p + \\nullsp(\\mat{A})$', color: SUB.null, kind: dimSol === 2 ? 'area' : 'line' },
-              { label: '$\\vb{x}_p$ (en el espacio fila)', color: SUB.row, kind: 'arrow' },
+              { label: (en ? '$\\vb{x}_p$ (in the row space)' : '$\\vb{x}_p$ (en el espacio fila)'), color: SUB.row, kind: 'arrow' },
             ]}
           />
           {scene(
@@ -236,7 +238,7 @@ export default function AffineSolutionSet() {
                 </>
               )}
             </>,
-            'Dominio: el núcleo y el conjunto de soluciones, una copia trasladada de él',
+            (en ? 'Domain: the null space and the solution set, a translated copy of it' : 'Dominio: el núcleo y el conjunto de soluciones, una copia trasladada de él'),
           )}
         </div>
         {!narrow && (
@@ -249,7 +251,7 @@ export default function AffineSolutionSet() {
         )}
         <div style={{ minWidth: 0 }}>
           <SceneHead
-            title="Salida: el lado derecho $\vb{b}$"
+            title={en ? "Output: the right-hand side $\\vb{b}$" : "Salida: el lado derecho $\\vb{b}$"}
             items={[
               { label: '$\\col(\\mat{A})$', color: SUB.col, kind: 'area' },
               { label: '$\\nullsp(\\mat{A}\\T)$', color: SUB.leftNull, kind: 'line' },
@@ -270,7 +272,7 @@ export default function AffineSolutionSet() {
               <TipHandle pos={b} color={c.res} onChange={setB} constrain={constrain} limit={LIMIT} />
               <Label3D at={tipLabel(b, 0.42)} tex="\vb{b}" />
             </>,
-            'Codominio: el espacio columna y el lado derecho b',
+            (en ? 'Codomain: the column space and right-hand side b' : 'Codominio: el espacio columna y el lado derecho b'),
           )}
         </div>
       </div>

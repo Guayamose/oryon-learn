@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, RotateCcw } from 'lucide-react';
 import { RichText } from '@/components/math/Tex';
 import { ExerciseShell, Feedback, Hints, useExerciseRecord, exerciseStyles as s } from './shared';
+import type { Locale } from '@/lib/i18n';
 
 export interface ProofStep {
   /** pregunta que guía el paso, por ejemplo "¿Qué propiedad usamos ahora?" */
@@ -26,10 +27,11 @@ export interface ProofExerciseProps {
   hints?: string[];
   title?: string;
   difficulty?: 1 | 2 | 3;
+  locale?: Locale;
 }
 
 /** Demostración guiada: el usuario construye la prueba eligiendo el paso siguiente correcto. */
-export default function ProofExercise({ id, statement, setup, steps, conclusion, hints, title, difficulty }: ProofExerciseProps) {
+export default function ProofExercise({ id, statement, setup, steps, conclusion, hints, title, difficulty, locale = 'es' }: ProofExerciseProps) {
   const [current, setCurrent] = useState(0);
   const [picked, setPicked] = useState<number | null>(null);
   const [mistakes, setMistakes] = useState(0);
@@ -59,9 +61,9 @@ export default function ProofExercise({ id, statement, setup, steps, conclusion,
   };
 
   return (
-    <ExerciseShell kind="proof" id={id} title={title} difficulty={difficulty} solved={finished || record.solvedBefore}>
+    <ExerciseShell kind="proof" id={id} title={title} difficulty={difficulty} solved={finished || record.solvedBefore} locale={locale}>
       <div className={s.prompt}>
-        <strong>Demuestra: </strong>
+        <strong>{locale === 'en' ? 'Prove: ' : 'Demuestra: '}</strong>
         <RichText text={statement} />
       </div>
       <div className={s.proofSoFar}>
@@ -83,13 +85,13 @@ export default function ProofExercise({ id, statement, setup, steps, conclusion,
             <RichText text={conclusion} as="div" />
           </div>
         )}
-        {!setup && current === 0 && <span className={s.preview}>La demostración se irá escribiendo aquí.</span>}
+        {!setup && current === 0 && <span className={s.preview}>{locale === 'en' ? 'The proof will appear here as you work.' : 'La demostración se irá escribiendo aquí.'}</span>}
       </div>
 
       {!finished && step && (
         <>
           <p className={s.stepPrompt}>
-            Paso {current + 1} de {steps.length}. {step.prompt ? <RichText text={step.prompt} /> : '¿Cuál es el siguiente paso válido?'}
+            {locale === 'en' ? `Step ${current + 1} of ${steps.length}. ` : `Paso ${current + 1} de ${steps.length}. `}{step.prompt ? <RichText text={step.prompt} /> : locale === 'en' ? 'What is the next valid step?' : '¿Cuál es el siguiente paso válido?'}
           </p>
           <ul className={s.options}>
             {step.options.map((opt, i) => {
@@ -107,10 +109,10 @@ export default function ProofExercise({ id, statement, setup, steps, conclusion,
               );
             })}
           </ul>
-          <Feedback state={picked === null ? null : picked === step.answer ? 'correct' : 'wrong'}>
-            {picked !== null && picked !== step.answer && !step.optionNotes?.[picked] && 'Ese paso no se sigue de lo anterior. Prueba otra opción.'}
+          <Feedback locale={locale} state={picked === null ? null : picked === step.answer ? 'correct' : 'wrong'}>
+            {picked !== null && picked !== step.answer && !step.optionNotes?.[picked] && (locale === 'en' ? 'That step does not follow from the previous one. Try another option.' : 'Ese paso no se sigue de lo anterior. Prueba otra opción.')}
           </Feedback>
-          <Hints hints={hints} />
+          <Hints hints={hints} locale={locale} />
         </>
       )}
 
@@ -118,10 +120,10 @@ export default function ProofExercise({ id, statement, setup, steps, conclusion,
         <div className={s.actions}>
           <span className={s.done}>
             <CheckCircle2 size={18} aria-hidden="true" />
-            Demostración completa {mistakes === 0 ? 'sin errores' : `con ${mistakes} paso${mistakes > 1 ? 's' : ''} en falso`}.
+            {locale === 'en' ? `Proof complete ${mistakes === 0 ? 'without mistakes' : `with ${mistakes} mistake${mistakes === 1 ? '' : 's'}`}.` : `Demostración completa ${mistakes === 0 ? 'sin errores' : `con ${mistakes} paso${mistakes > 1 ? 's' : ''} en falso`}.`}
           </span>
           <button type="button" className={s.secondary} onClick={restart}>
-            <RotateCcw size={14} aria-hidden="true" /> Repetir
+            <RotateCcw size={14} aria-hidden="true" /> {locale === 'en' ? 'Try again' : 'Repetir'}
           </button>
         </div>
       )}

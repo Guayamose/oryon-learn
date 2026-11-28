@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, Polygon, Curve, Label, Slider, Toggle, Button, Readout, Callout, RichText, Legend, useNarrow, num, type Vec2 } from '@/widgets/kit';
 import { interpWeights, exactnessDegree, nodalCosines, newtonNodesStep, gaussLegendre, applyRule } from './lib';
@@ -14,7 +15,8 @@ import { interpWeights, exactnessDegree, nodalCosines, newtonNodesStep, gaussLeg
 const SEP = 0.02;
 const closedNodes = (n: number) => (n === 1 ? [0] : Array.from({ length: n }, (_, i) => -1 + (2 * i) / (n - 1)));
 
-export default function GaussNodesBuilder() {
+export default function GaussNodesBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [n, setN] = useState(3);
   const [x, setX] = useState<number[]>(closedNodes(3));
@@ -99,48 +101,48 @@ export default function GaussNodesBuilder() {
   const isGauss = deg === 2 * n - 1;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setSym(false);
         setGhost(false);
         reset(3);
       }}
-      hint="Arrastra los nodos (puntos azules). Las barras son los pesos. Busca la colocación con el mayor grado de exactitud, o pulsa «Buscar» para que Newton la encuentre."
+      hint={tr("Arrastra los nodos (puntos azules). Las barras son los pesos. Busca la colocación con el mayor grado de exactitud, o pulsa «Buscar» para que Newton la encuentre.", "Drag the nodes (blue points). The bars are weights. Find the placement with the highest exactness degree, or press “Search” to have Newton find it.")}
       controls={
         <>
-          <Slider label="Nodos $n$" value={n} min={1} max={10} step={1} onChange={(v) => reset(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Toggle label="Simetría respecto a 0" checked={sym} onChange={toggleSym} />
-          <Toggle label="Mostrar los ceros de $P_n$" checked={ghost} onChange={setGhost} />
+          <Slider label={tr("Nodos $n$", "Nodes $n$")} value={n} min={1} max={10} step={1} onChange={(v) => reset(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Toggle label={tr("Simetría respecto a 0", "Symmetry about 0")} checked={sym} onChange={toggleSym} />
+          <Toggle label={tr("Mostrar los ceros de $P_n$", "Show zeros of $P_n$")} checked={ghost} onChange={setGhost} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => { setSteps(0); setRunning(true); }} disabled={running || n === 1}>
-              Buscar con Newton
+              {tr("Buscar con Newton", "Search with Newton")}
             </Button>
-            <Button onClick={() => reset(n)}>Equiespaciados</Button>
+            <Button onClick={() => reset(n)}>{tr("Equiespaciados", "Equally spaced")}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Grado de exactitud" value={String(deg)} emphasis />
-          <Readout label="Garantizado · máximo posible" value={`${n - 1} · ${2 * n - 1}`} />
-          <Readout label="Peso mínimo" value={w ? num(minW, 4) : '·'} color={minW < 0 ? 'var(--viz-8)' : undefined} />
-          <Readout label="Error relativo en $\int_{-1}^1 e^x\,dx$" value={!Number.isFinite(errExp) ? '·' : errExp < 1e-16 ? '< 1e−16' : errExp.toExponential(1).replace('-', '−')} />
-          <Readout label="El mismo con Gauss de $n$ nodos" value={errGauss < 1e-16 ? '< 1e−16' : errGauss.toExponential(1).replace('-', '−')} />
-          {running || steps > 0 ? <Readout label="Pasos de Newton" value={String(steps)} /> : null}
+          <Readout label={tr("Grado de exactitud", "Degree of exactness")} value={String(deg)} emphasis />
+          <Readout label={tr("Garantizado · máximo posible", "Guaranteed · maximum possible")} value={`${n - 1} · ${2 * n - 1}`} />
+          <Readout label={tr("Peso mínimo", "Minimum weight")} value={w ? num(minW, 4) : '·'} color={minW < 0 ? 'var(--viz-8)' : undefined} />
+          <Readout label={tr("Error relativo en $\\int_{-1}^1 e^x\\,dx$", "Relative error in $\\int_{-1}^1 e^x\\,dx$")} value={!Number.isFinite(errExp) ? '·' : errExp < 1e-16 ? '< 1e−16' : errExp.toExponential(1).replace('-', '−')} />
+          <Readout label={tr("El mismo con Gauss de $n$ nodos", "Same with $n$-node Gauss")} value={errGauss < 1e-16 ? '< 1e−16' : errGauss.toExponential(1).replace('-', '−')} />
+          {running || steps > 0 ? <Readout label={tr("Pasos de Newton", "Newton steps")} value={String(steps)} /> : null}
           {isGauss && n > 1 && (
             <Callout tone="good">
-              <RichText text={`Grado $2n - 1 = ${2 * n - 1}$: los nodos son los ceros de $P_${n}$ y $\\omega$ es ortogonal a $P_0, \\dots, P_{${n - 1}}$.`} />
+              <RichText text={locale === 'en' ? `Degree $2n - 1 = ${2 * n - 1}$: the nodes are zeros of $P_${n}$ and $\\omega$ is orthogonal to $P_0, \\dots, P_{${n - 1}}$.` : `Grado $2n - 1 = ${2 * n - 1}$: los nodos son los ceros de $P_${n}$ y $\\omega$ es ortogonal a $P_0, \\dots, P_{${n - 1}}$.`} />
             </Callout>
           )}
           {w && minW < 0 && (
             <Callout tone="warn">
-              <RichText text="Hay pesos negativos: la regla resta valores de $f$ y amplifica el ruido. Con nodos de Gauss nunca ocurre." />
+              <RichText text={tr("Hay pesos negativos: la regla resta valores de $f$ y amplifica el ruido. Con nodos de Gauss nunca ocurre.", "There are negative weights: the rule subtracts values of $f$ and amplifies noise. This never happens with Gauss nodes.")} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-1.08, 1.08]} y={[ybot, ytop]} equal={false} height={narrow ? 220 : 260} grid ticks ariaLabel="Nodos, pesos y polinomio nodal">
+      <Plot x={[-1.08, 1.08]} y={[ybot, ytop]} equal={false} height={narrow ? 220 : 260} grid ticks ariaLabel={tr("Nodos, pesos y polinomio nodal", "Nodes, weights and nodal polynomial")}>
         <Segment from={[-1, 0]} to={[1, 0]} color="var(--viz-axis)" width={1.25} />
         {ghost && gl.x.map((g, i) => <Segment key={`g${i}`} from={[g, ybot]} to={[g, ytop]} color="var(--ink-3)" width={1} dashed />)}
         <Curve points={omPts} color="var(--viz-7)" width={1.5} dashed />
@@ -162,25 +164,26 @@ export default function GaussNodesBuilder() {
           ))}
         {w && !narrow && n <= 7 && x.map((xi, i) => <Label key={`l${i}`} at={[xi, w[i]]} text={num(w[i], 3)} offset={[Math.abs(xi) < 0.12 ? 26 : 0, w[i] < 0 ? 14 : -10]} size={11} />)}
         {x.map((xi, i) => (
-          <Draggable key={`d${i}`} value={[xi, 0]} onChange={(v) => move(i, v[0])} constrain={(v) => [Math.max(-1, Math.min(1, v[0])), 0]} color="var(--viz-1)" r={narrow ? 8 : 7} name={`nodo ${i + 1}`} />
+          <Draggable key={`d${i}`} value={[xi, 0]} onChange={(v) => move(i, v[0])} constrain={(v) => [Math.max(-1, Math.min(1, v[0])), 0]} color="var(--viz-1)" r={narrow ? 8 : 7} name={`${tr('nodo', 'node')} ${i + 1}`} />
         ))}
       </Plot>
       <Legend
         items={[
-          { label: 'nodos $x_j$', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'pesos $w_j$', color: 'var(--viz-1)', kind: 'area' },
-          { label: '$\\omega(x) = \\prod_j (x - x_j)$, escalado', color: 'var(--viz-7)', kind: 'dash' },
-          ...(ghost ? [{ label: `ceros de $P_${n}$`, color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+          { label: tr("nodos $x_j$", "nodes $x_j$"), color: 'var(--viz-1)', kind: 'dot' },
+          { label: tr("pesos $w_j$", "weights $w_j$"), color: 'var(--viz-1)', kind: 'area' },
+          { label: tr('$\\omega(x) = \\prod_j (x - x_j)$, escalado', '$\\omega(x) = \\prod_j (x - x_j)$, scaled'), color: 'var(--viz-7)', kind: 'dash' },
+          ...(ghost ? [{ label: `${tr('ceros de', 'zeros of')} $P_${n}$`, color: 'var(--ink-3)', kind: 'dash' as const }] : []),
         ]}
       />
-      <CosineBars c={cosines} narrow={narrow} />
+      <CosineBars c={cosines} narrow={narrow} locale={locale} />
     </Widget>
   );
 }
 
 
 /** Barras de log₁₀ |cos ∠(ω, P_k)| sobre un suelo en 10⁻¹⁴: una barra a ras de suelo significa ω ⊥ P_k. */
-function CosineBars({ c, narrow }: { c: number[]; narrow: boolean }) {
+function CosineBars({ c, narrow, locale }: { c: number[]; narrow: boolean; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const lo = -14;
   const n = c.length;
   const h = c.map((v) => Math.max(lo, Math.log10(Math.max(1e-300, Math.abs(v)))) - lo); // altura sobre el suelo
@@ -188,9 +191,9 @@ function CosineBars({ c, narrow }: { c: number[]; narrow: boolean }) {
   return (
     <div style={{ marginTop: '0.4rem' }}>
       <div style={{ font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.15rem' }}>
-        <RichText text="$\abs{\cos\angle(\omega, P_k)}$ en escala logarítmica: una barra a ras de suelo significa $\omega \perp P_k$" />
+        <RichText text={tr("$\\abs{\\cos\\angle(\\omega, P_k)}$ en escala logarítmica: una barra a ras de suelo significa $\\omega \\perp P_k$", "$\\abs{\\cos\\angle(\\omega, P_k)}$ on a log scale: a bar at the floor means $\\omega \\perp P_k$")} />
       </div>
-      <Plot x={xr} y={[-2.6, 15.5]} equal={false} height={narrow ? 120 : 130} grid={false} ticks={false} axes={false} ariaLabel="Ortogonalidad del polinomio nodal con cada P_k">
+      <Plot x={xr} y={[-2.6, 15.5]} equal={false} height={narrow ? 120 : 130} grid={false} ticks={false} axes={false} ariaLabel={tr("Ortogonalidad del polinomio nodal con cada P_k", "Orthogonality of the nodal polynomial to each P_k")}>
         {[0, 7, 14].map((y) => (
           <g key={y}>
             <Segment from={[-0.6, y]} to={[xr[1], y]} color="var(--ink-3)" width={1} dashed opacity={0.5} />

@@ -76,7 +76,8 @@ const RMAX = 72;
 const HMAX = Math.log2(3);
 const rad = (h: number) => RMAX * Math.sqrt(Math.max(0, h) / HMAX);
 
-export default function MiVennBuilder() {
+export default function MiVennBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const uid = useId().replace(/:/g, '');
   const [key, setKey] = useState<Key>('dep');
@@ -135,12 +136,12 @@ export default function MiVennBuilder() {
 
   const eps = 1e-6;
   const msg = (() => {
-    if (HX < eps || HY < eps) return { tone: 'info' as const, text: 'Una de las variables es constante: no hay incertidumbre que reducir y $I(X;Y) = 0$.' };
-    if (I < eps) return { tone: 'good' as const, text: 'Independientes: $I(X;Y) = 0$. Los círculos se tocan sin solaparse y todas las contribuciones de las celdas valen cero.' };
-    if (HYgX < eps && HXgY < eps) return { tone: 'good' as const, text: 'Biyección: cada variable determina a la otra. Los dos círculos coinciden y $I(X;Y) = H(X) = H(Y)$.' };
-    if (HYgX < eps) return { tone: 'good' as const, text: '$Y = f(X)$: el círculo de $Y$ queda dentro del de $X$ y $H(Y\\mid X) = 0$. Conocer $X$ lo dice todo sobre $Y$, pero no al revés: $H(X\\mid Y) = ' + f2(HXgY, 2) + '$.' };
-    if (HXgY < eps) return { tone: 'good' as const, text: '$X = g(Y)$: el círculo de $X$ queda dentro del de $Y$ y $H(X\\mid Y) = 0$.' };
-    return { tone: 'info' as const, text: 'La información mutua ocupa el ' + f2((100 * I) / Math.min(HX, HY), 0) + ' % del menor de los dos círculos. Solo con $Y = f(X)$ o $X = g(Y)$ llegaría al 100 %.' };
+    if (HX < eps || HY < eps) return { tone: 'info' as const, text: en ? 'One variable is constant: no uncertainty can be reduced and $I(X;Y) = 0$.' : 'Una de las variables es constante: no hay incertidumbre que reducir y $I(X;Y) = 0$.' };
+    if (I < eps) return { tone: 'good' as const, text: en ? 'Independent: $I(X;Y) = 0$. The circles touch without overlapping and every cell contribution is zero.' : 'Independientes: $I(X;Y) = 0$. Los círculos se tocan sin solaparse y todas las contribuciones de las celdas valen cero.' };
+    if (HYgX < eps && HXgY < eps) return { tone: 'good' as const, text: en ? 'Bijection: each variable determines the other. Both circles coincide and $I(X;Y) = H(X) = H(Y)$.' : 'Biyección: cada variable determina a la otra. Los dos círculos coinciden y $I(X;Y) = H(X) = H(Y)$.' };
+    if (HYgX < eps) return { tone: 'good' as const, text: en ? '$Y = f(X)$: the $Y$ circle lies inside $X$ and $H(Y\\mid X) = 0$. Knowing $X$ determines $Y$, but not conversely: $H(X\\mid Y) = ' + f2(HXgY, 2) + '$.' : '$Y = f(X)$: el círculo de $Y$ queda dentro del de $X$ y $H(Y\\mid X) = 0$. Conocer $X$ lo dice todo sobre $Y$, pero no al revés: $H(X\\mid Y) = ' + f2(HXgY, 2) + '$.' };
+    if (HXgY < eps) return { tone: 'good' as const, text: en ? '$X = g(Y)$: the $X$ circle lies inside $Y$ and $H(X\\mid Y) = 0$.' : '$X = g(Y)$: el círculo de $X$ queda dentro del de $Y$ y $H(X\\mid Y) = 0$.' };
+    return { tone: 'info' as const, text: en ? 'Mutual information occupies ' + f2((100 * I) / Math.min(HX, HY), 0) + '% of the smaller circle. It reaches 100% only with $Y = f(X)$ or $X = g(Y)$.' : 'La información mutua ocupa el ' + f2((100 * I) / Math.min(HX, HY), 0) + ' % del menor de los dos círculos. Solo con $Y = f(X)$ o $X = g(Y)$ llegaría al 100 %.' };
   })();
 
   const cellFill = (i: number, j: number) => {
@@ -155,24 +156,24 @@ export default function MiVennBuilder() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setSeed(11);
         setMode('p');
         load('dep', 11);
       }}
-      hint="Arrastra una celda hacia arriba o hacia abajo: su masa cambia y las demás se reescalan. Cambia a «contribución» para ver qué celdas aportan información y cuáles restan."
+      hint={en ? 'Drag a cell up or down: its mass changes and the others rescale. Switch to “contribution” to see which cells add or subtract information.' : 'Arrastra una celda hacia arriba o hacia abajo: su masa cambia y las demás se reescalan. Cambia a «contribución» para ver qué celdas aportan información y cuáles restan.'}
       controls={
         <>
-          <Select label="Tabla de partida" value={key} onChange={(k) => load(k)} options={PRESETS} />
+          <Select label={en ? 'Starting table' : 'Tabla de partida'} value={key} onChange={(k) => load(k)} options={PRESETS.map((p, i) => ({ ...p, label: en ? ['Moderate dependence', 'Independent', 'Y = f(X), f not injective', 'Y = f(X), f bijective', 'Symmetric noisy channel', 'Random'][i] : p.label }))} />
           <Segmented
-            label="Las celdas muestran"
+            label={en ? 'Cells show' : 'Las celdas muestran'}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'p', label: 'probabilidad' },
-              { value: 'c', label: 'contribución a I' },
+              { value: 'p', label: en ? 'probability' : 'probabilidad' },
+              { value: 'c', label: en ? 'contribution to I' : 'contribución a I' },
             ]}
           />
           <Button
@@ -182,7 +183,7 @@ export default function MiVennBuilder() {
               load('azar', s);
             }}
           >
-            Otra tabla aleatoria
+            {en ? 'Another random table' : 'Otra tabla aleatoria'}
           </Button>
         </>
       }
@@ -205,7 +206,7 @@ export default function MiVennBuilder() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.9fr) minmax(0, 1.1fr)', gap: '0.5rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <svg ref={svgT} viewBox={`0 0 ${TVW} ${TVH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 380, margin: '0 auto', touchAction: 'none' }} role="group" aria-label="Tabla conjunta 3 por 3 editable">
+          <svg ref={svgT} viewBox={`0 0 ${TVW} ${TVH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 380, margin: '0 auto', touchAction: 'none' }} role="group" aria-label={en ? 'Editable 3 by 3 joint table' : 'Tabla conjunta 3 por 3 editable'}>
             {Array.from({ length: N }, (_, j) => (
               <text key={'h' + j} x={r2(TX + CS * (j + 0.5))} y={TY - 12} textAnchor="middle" fontSize={12} fill="var(--ink-2)">
                 y<tspan fontSize={9} dy={3}>{j + 1}</tspan>
@@ -244,7 +245,7 @@ export default function MiVennBuilder() {
                       style={{ cursor: 'ns-resize' }}
                       tabIndex={0}
                       role="slider"
-                      aria-label={`Masa de la celda x${i + 1}, y${j + 1}`}
+                      aria-label={en ? `Mass of cell x${i + 1}, y${j + 1}` : `Masa de la celda x${i + 1}, y${j + 1}`}
                       aria-valuemin={0}
                       aria-valuemax={1}
                       aria-valuenow={Number(v.toFixed(3))}
@@ -272,7 +273,7 @@ export default function MiVennBuilder() {
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 460, margin: '0 auto' }} role="img" aria-label="Dos círculos de áreas proporcionales a las entropías, con un solape de área igual a la información mutua">
+          <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 460, margin: '0 auto' }} role="img" aria-label={en ? 'Two circles with areas proportional to entropies and overlap equal to mutual information' : 'Dos círculos de áreas proporcionales a las entropías, con un solape de área igual a la información mutua'}>
             <defs>
               <clipPath id={`cx-${uid}`}>
                 <circle cx={x1} cy={CY} r={r2(rx)} />
@@ -310,7 +311,7 @@ export default function MiVennBuilder() {
               ) : null,
             )}
             <text x={VW / 2} y={VH - 8} textAnchor="middle" fontSize={11} fill="var(--viz-text)">
-              área = bits: círculos H(X) y H(Y), solape I(X;Y)
+              {en ? 'area = bits: circles H(X), H(Y), overlap I(X;Y)' : 'área = bits: círculos H(X) y H(Y), solape I(X;Y)'}
             </text>
           </svg>
         </div>
@@ -318,13 +319,13 @@ export default function MiVennBuilder() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: '$H(X\\mid Y)$: lo que queda de $X$ al ver $Y$', color: COLX, kind: 'area' },
-            { label: '$I(X;Y)$: lo compartido', color: COLI, kind: 'area' },
+            { label: en ? '$H(X\\mid Y)$: what remains of $X$ after seeing $Y$' : '$H(X\\mid Y)$: lo que queda de $X$ al ver $Y$', color: COLX, kind: 'area' },
+            { label: en ? '$I(X;Y)$: shared information' : '$I(X;Y)$: lo compartido', color: COLI, kind: 'area' },
             { label: '$H(Y\\mid X)$', color: COLY, kind: 'area' },
             ...(mode === 'c'
               ? [
-                  { label: 'celda que aporta: $p(x,y) > p(x)p(y)$', color: 'var(--viz-1)', kind: 'area' as const },
-                  { label: 'celda que resta: $p(x,y) < p(x)p(y)$', color: 'var(--viz-8)', kind: 'area' as const },
+                  { label: en ? 'positive cell: $p(x,y) > p(x)p(y)$' : 'celda que aporta: $p(x,y) > p(x)p(y)$', color: 'var(--viz-1)', kind: 'area' as const },
+                  { label: en ? 'negative cell: $p(x,y) < p(x)p(y)$' : 'celda que resta: $p(x,y) < p(x)p(y)$', color: 'var(--viz-8)', kind: 'area' as const },
                 ]
               : []),
           ]}

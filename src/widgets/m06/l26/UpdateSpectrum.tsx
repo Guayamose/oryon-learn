@@ -30,7 +30,7 @@ type Key = (typeof KEYS)[number];
 const COLORS: Record<Key, string> = { sgd: 'var(--viz-1)', adam: 'var(--viz-2)', muon: 'var(--viz-5)' };
 const LABEL: Record<Key, string> = { sgd: 'SGD', adam: 'Adam', muon: 'Muon' };
 
-function Heat({ M, title, color }: { M: Mat; title: string; color: string }) {
+function Heat({ M, title, color, locale = 'es' }: { M: Mat; title: string; color: string; locale?: 'es' | 'en' }) {
   const [ref, w] = useWidth<HTMLDivElement>(200, 90);
   const m = M.length;
   const n = M[0].length;
@@ -40,7 +40,7 @@ function Heat({ M, title, color }: { M: Mat; title: string; color: string }) {
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
       <div style={{ font: '600 0.75rem var(--font-sans)', color, margin: '0 0 0.15rem 0.1rem' }}>{title}</div>
-      <svg width={w} height={px(h)} role="img" aria-label={`Mapa de calor del paso de ${title}`} style={{ display: 'block', borderRadius: 4, border: '1px solid var(--viz-grid)' }}>
+      <svg width={w} height={px(h)} role="img" aria-label={`${locale === "en" ? "Heat map of the update from" : "Mapa de calor del paso de"} ${title}`} style={{ display: 'block', borderRadius: 4, border: '1px solid var(--viz-grid)' }}>
         {M.map((r, i) =>
           r.map((v, j) => {
             const t = Math.round((100 * Math.abs(v)) / vmax);
@@ -52,7 +52,8 @@ function Heat({ M, title, color }: { M: Mat; title: string; color: string }) {
   );
 }
 
-export default function UpdateSpectrum() {
+export default function UpdateSpectrum({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [beta, setBeta] = useState(1);
   const [batch, setBatch] = useState<'8' | '64'>('8');
   const [t, setT] = useState(100);
@@ -98,35 +99,36 @@ export default function UpdateSpectrum() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setBeta(1);
         setBatch('8');
         setT(100);
         setOrth('ns');
       }}
-      hint="Mueve el paso de entrenamiento y la anisotropía de las entradas. Los tres pasos tienen la misma norma de Frobenius: lo que cambia es cómo se reparte."
+      hint={en ? "Move the training step and input anisotropy. The three updates have the same Frobenius norm: what changes is how it is distributed." : "Mueve el paso de entrenamiento y la anisotropía de las entradas. Los tres pasos tienen la misma norma de Frobenius: lo que cambia es cómo se reparte."}
       controls={
         <>
-          <Slider label="Paso de entrenamiento $t$" value={t} min={0} max={T} step={1} onChange={setT} format={(x) => String(x)} />
-          <Slider label="Anisotropía de las entradas $\beta$" value={beta} min={0} max={2.5} step={0.1} onChange={setBeta} format={(x) => num(x, 1)} />
-          <Segmented label="Tamaño de lote $B$" value={batch} options={[{ value: '8', label: '8' }, { value: '64', label: '64' }]} onChange={setBatch} />
-          <Segmented label="Ortogonalización de Muon" value={orth} options={[{ value: 'ns', label: 'Newton-Schulz ×5' }, { value: 'svd', label: 'SVD exacta' }]} onChange={setOrth} />
+          <Slider label={en ? "Training step $t$" : "Paso de entrenamiento $t$"} value={t} min={0} max={T} step={1} onChange={setT} format={(x) => String(x)} />
+          <Slider label={en ? "Input anisotropy $\\beta$" : "Anisotropía de las entradas $\beta$"} value={beta} min={0} max={2.5} step={0.1} onChange={setBeta} format={(x) => num(x, 1)} />
+          <Segmented label={en ? "Batch size $B$" : "Tamaño de lote $B$"} value={batch} options={[{ value: '8', label: '8' }, { value: '64', label: '64' }]} onChange={setBatch} />
+          <Segmented label={en ? "Muon orthogonalization" : "Ortogonalización de Muon"} value={orth} options={[{ value: 'ns', label: 'Newton-Schulz ×5' }, { value: 'svd', label: (en ? "Exact SVD" : 'SVD exacta') }]} onChange={setOrth} />
         </>
       }
       readouts={
         <>
           {KEYS.map((key) => (
-            <Readout key={key} label={`Rango estable de ${LABEL[key]}`} value={steps ? `${num(steps[key].sr, 2)} de ${D_OUT}` : '…'} color={COLORS[key]} emphasis={key === 'muon'} />
+            <Readout key={key} label={`${en ? "Stable rank of" : "Rango estable de"} ${LABEL[key]}`} value={steps ? `${num(steps[key].sr, 2)} ${en ? "of" : "de"} ${D_OUT}` : '…'} color={COLORS[key]} emphasis={key === 'muon'} />
           ))}
-          <Readout label="Energía en la 1.ª dirección (SGD)" value={steps ? `${num(100 * steps.sgd.top, 0)} %` : '…'} />
-          <Readout label="Pérdida en el paso $t$" value={hist ? num(hist.loss[t], 3) : '…'} />
+          <Readout label={en ? "Energy in the first direction (SGD)" : "Energía en la 1.ª dirección (SGD)"} value={steps ? `${num(100 * steps.sgd.top, 0)} %` : '…'} />
+          <Readout label={en ? "Loss at step $t$" : "Pérdida en el paso $t$"} value={hist ? num(hist.loss[t], 3) : '…'} />
           {steps && (
             <Callout tone="info">
               <RichText
                 text={
                   steps.sgd.sr < 3
-                    ? `El paso de SGD vive casi entero en ${Math.round(steps.sgd.sr) > 1 ? `${Math.round(steps.sgd.sr)} direcciones` : 'una dirección'}; Muon reparte la misma norma entre todas las que ve el gradiente.`
-                    : 'Con entradas casi isótropas el gradiente está más repartido, pero el de minilote sigue teniendo rango a lo sumo $B$ y valores singulares desiguales.'
+                    ? `${en ? "The SGD update lies almost entirely in" : "El paso de SGD vive casi entero en"} ${Math.round(steps.sgd.sr) > 1 ? `${Math.round(steps.sgd.sr)} ${en ? "directions" : "direcciones"}` : en ? "one direction" : "una dirección"}; ${en ? "Muon distributes the same norm among all directions seen by the gradient." : "Muon reparte la misma norma entre todas las que ve el gradiente."}`
+                    : (en ? "With nearly isotropic inputs the gradient is more distributed, but the minibatch gradient still has rank at most $B$ and unequal singular values." : 'Con entradas casi isótropas el gradiente está más repartido, pero el de minilote sigue teniendo rango a lo sumo $B$ y valores singulares desiguales.')
                 }
               />
             </Callout>
@@ -135,14 +137,14 @@ export default function UpdateSpectrum() {
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-        <RichText text="Valores singulares de cada paso normalizado ($\norm{\Delta\mat{W}}_F = 1$), de mayor a menor" />
+        <RichText text={en ? "Singular values of each normalized update ($\\norm{\\Delta\\mat{W}}_F = 1$), in descending order" : "Valores singulares de cada paso normalizado ($\norm{\Delta\mat{W}}_F = 1$), de mayor a menor"} />
       </div>
-      <LineChart height={narrow ? 220 : 260} series={series} x={{ label: 'índice i', domain: [1, D_OUT] }} y={{ label: 'σᵢ', log: true, domain: [1e-3, 1.2] }} />
+      <LineChart height={narrow ? 220 : 260} series={series} x={{ label: (en ? "index i" : 'índice i'), domain: [1, D_OUT] }} y={{ label: 'σᵢ', log: true, domain: [1e-3, 1.2] }} />
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: narrow ? '0.4rem' : '0.75rem', marginTop: '0.6rem' }}>
-        {steps ? KEYS.map((key) => <Heat key={key} M={steps[key].M} title={LABEL[key]} color={COLORS[key]} />) : <div style={{ height: 70 }} />}
+        {steps ? KEYS.map((key) => <Heat key={key} M={steps[key].M} title={LABEL[key]} color={COLORS[key]} locale={locale} />) : <div style={{ height: 70 }} />}
       </div>
       <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.3rem' }}>
-        Entradas de cada paso (16 × 32): rojo positivo, azul negativo, cada mapa con su propia escala.
+        {en ? "Entries of each update (16 × 32): red positive, blue negative, each map with its own scale." : "Entradas de cada paso (16 × 32): rojo positivo, azul negativo, cada mapa con su propia escala."}
       </div>
     </Widget>
   );

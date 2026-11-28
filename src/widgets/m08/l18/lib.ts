@@ -323,7 +323,7 @@ export interface DfsRun {
   adj: number[][];
 }
 
-export function dfsSteps(n: number, edges: Edge[], labels: string[], order: 'asc' | 'desc' = 'asc'): DfsRun {
+export function dfsSteps(n: number, edges: Edge[], labels: string[], order: 'asc' | 'desc' = 'asc', locale: 'es' | 'en' = 'es'): DfsRun {
   const adj = adjacency(n, edges, order);
   const color = new Array<number>(n).fill(0);
   const d = new Array<number>(n).fill(0);
@@ -344,11 +344,11 @@ export function dfsSteps(n: number, edges: Edge[], labels: string[], order: 'asc
     stack.push(v);
   };
 
-  snap('Todos los vértices son blancos y el reloj marca 0. La búsqueda recorre los vértices por orden y arranca un árbol en cada uno que siga blanco.', -1, null);
+  snap((locale === 'en' ? 'All vertices are white and the clock reads 0. Search visits vertices in order, starting a tree at each one still white.' : 'Todos los vértices son blancos y el reloj marca 0. La búsqueda recorre los vértices por orden y arranca un árbol en cada uno que siga blanco.'), -1, null);
   for (let s = 0; s < n; s++) {
     if (color[s] !== 0) continue;
     discover(s, -1);
-    snap(`Nuevo árbol: se descubre ${L(s)} con d = ${d[s]}. Pasa a gris y se apila.`, s, null);
+    snap((locale === 'en' ? `New tree: discover ${L(s)} with d = ${d[s]}. It turns gray and is pushed onto the stack.` : `Nuevo árbol: se descubre ${L(s)} con d = ${d[s]}. Pasa a gris y se apila.`), s, null);
     while (stack.length) {
       const u = stack[stack.length - 1];
       if (ptr[u] < adj[u].length) {
@@ -357,26 +357,26 @@ export function dfsSteps(n: number, edges: Edge[], labels: string[], order: 'asc
         if (color[v] === 0) {
           kinds[k] = 'tree';
           discover(v, u);
-          snap(`Arista ${L(u)}→${L(v)}: ${L(v)} es blanco, luego es una arista de árbol. Se desciende y se descubre ${L(v)} con d = ${d[v]}.`, v, [u, v]);
+          snap((locale === 'en' ? `Edge ${L(u)}→${L(v)}: ${L(v)} is white, so this is a tree edge. Descend and discover ${L(v)} with d = ${d[v]}.` : `Arista ${L(u)}→${L(v)}: ${L(v)} es blanco, luego es una arista de árbol. Se desciende y se descubre ${L(v)} con d = ${d[v]}.`), v, [u, v]);
         } else if (color[v] === 1) {
           kinds[k] = 'back';
-          snap(`Arista ${L(u)}→${L(v)}: ${L(v)} es gris, o sea que sigue abierto y es un ascendiente de ${L(u)} (o ${L(u)} mismo). Es una arista de retroceso y cierra un ciclo.`, u, [u, v]);
+          snap((locale === 'en' ? `Edge ${L(u)}→${L(v)}: ${L(v)} is gray, still open and an ancestor of ${L(u)} (or ${L(u)} itself). This back edge closes a cycle.` : `Arista ${L(u)}→${L(v)}: ${L(v)} es gris, o sea que sigue abierto y es un ascendiente de ${L(u)} (o ${L(u)} mismo). Es una arista de retroceso y cierra un ciclo.`), u, [u, v]);
         } else if (d[u] < d[v]) {
           kinds[k] = 'forward';
-          snap(`Arista ${L(u)}→${L(v)}: ${L(v)} es negro y se descubrió después que ${L(u)} (d = ${d[v]} frente a ${d[u]}): es un descendiente ya terminado, así que es una arista de avance.`, u, [u, v]);
+          snap((locale === 'en' ? `Edge ${L(u)}→${L(v)}: ${L(v)} is black and was discovered after ${L(u)} (d = ${d[v]} versus ${d[u]}): it is a finished descendant, so this is a forward edge.` : `Arista ${L(u)}→${L(v)}: ${L(v)} es negro y se descubrió después que ${L(u)} (d = ${d[v]} frente a ${d[u]}): es un descendiente ya terminado, así que es una arista de avance.`), u, [u, v]);
         } else {
           kinds[k] = 'cross';
-          snap(`Arista ${L(u)}→${L(v)}: ${L(v)} es negro y se descubrió antes que ${L(u)} (d = ${d[v]} frente a ${d[u]}): no es ascendiente ni descendiente. Es una arista cruzada.`, u, [u, v]);
+          snap((locale === 'en' ? `Edge ${L(u)}→${L(v)}: ${L(v)} is black and was discovered before ${L(u)} (d = ${d[v]} versus ${d[u]}): it is neither an ancestor nor descendant. This is a cross edge.` : `Arista ${L(u)}→${L(v)}: ${L(v)} es negro y se descubrió antes que ${L(u)} (d = ${d[v]} frente a ${d[u]}): no es ascendiente ni descendiente. Es una arista cruzada.`), u, [u, v]);
         }
       } else {
         color[u] = 2;
         f[u] = ++clock;
         stack.pop();
-        snap(`${L(u)} agota sus aristas: f = ${f[u]}. Pasa a negro y se desapila${stack.length ? `; la búsqueda vuelve a ${L(stack[stack.length - 1])}` : ''}.`, u, null);
+        snap((locale === 'en' ? `${L(u)} exhausts its edges: f = ${f[u]}. It turns black and is popped${stack.length ? `; search returns to ${L(stack[stack.length - 1])}` : ""}.` : `${L(u)} agota sus aristas: f = ${f[u]}. Pasa a negro y se desapila${stack.length ? `; la búsqueda vuelve a ${L(stack[stack.length - 1])}` : ''}.`), u, null);
       }
     }
   }
-  snap(`Fin: cada vértice tiene su intervalo [d, f]. Hay ${parent.filter((p) => p < 0).length} árbol(es) en el bosque de la búsqueda, y el reloj marcó ${clock} = 2n.`, -1, null);
+  snap((locale === 'en' ? `Done: every vertex has its [d, f] interval. The search forest contains ${parent.filter((p) => p < 0).length} tree(s), and the clock reached ${clock} = 2n.` : `Fin: cada vértice tiene su intervalo [d, f]. Hay ${parent.filter((p) => p < 0).length} árbol(es) en el bosque de la búsqueda, y el reloj marcó ${clock} = 2n.`), -1, null);
   return { steps, parent, d, f, adj };
 }
 
@@ -449,7 +449,7 @@ export interface TarjanRun {
   adj: number[][];
 }
 
-export function tarjanSteps(n: number, edges: Edge[], labels: string[], order: 'asc' | 'desc' = 'asc'): TarjanRun {
+export function tarjanSteps(n: number, edges: Edge[], labels: string[], order: 'asc' | 'desc' = 'asc', locale: 'es' | 'en' = 'es'): TarjanRun {
   const adj = adjacency(n, edges, order);
   const idx = new Array<number>(n).fill(-1);
   const low = new Array<number>(n).fill(0);
@@ -472,11 +472,11 @@ export function tarjanSteps(n: number, edges: Edge[], labels: string[], order: '
     call.push(v);
   };
 
-  snap('info', 'Ningún vértice tiene índice todavía. La pila de Tarjan está vacía.', -1, null);
+  snap('info', (locale === 'en' ? 'No vertex has an index yet. The Tarjan stack is empty.' : 'Ningún vértice tiene índice todavía. La pila de Tarjan está vacía.'), -1, null);
   for (let s = 0; s < n; s++) {
     if (idx[s] >= 0) continue;
     visit(s);
-    snap('visit', `Se visita ${L(s)}: índice = low = ${idx[s]}. Se apila.`, s, null);
+    snap('visit', (locale === 'en' ? `Visit ${L(s)}: index = low = ${idx[s]}. Push it onto the stack.` : `Se visita ${L(s)}: índice = low = ${idx[s]}. Se apila.`), s, null);
     while (call.length) {
       const u = call[call.length - 1];
       if (ptr[u] < adj[u].length) {
@@ -484,18 +484,18 @@ export function tarjanSteps(n: number, edges: Edge[], labels: string[], order: '
         if (idx[v] < 0) {
           tree[edgeKey(u, v)] = true;
           visit(v);
-          snap('tree', `Arista ${L(u)}→${L(v)} a un vértice nuevo: se desciende. ${L(v)} recibe índice = low = ${idx[v]} y se apila.`, v, [u, v]);
+          snap('tree', (locale === 'en' ? `Edge ${L(u)}→${L(v)} to a new vertex: descend. ${L(v)} receives index = low = ${idx[v]} and is pushed.` : `Arista ${L(u)}→${L(v)} a un vértice nuevo: se desciende. ${L(v)} recibe índice = low = ${idx[v]} y se apila.`), v, [u, v]);
         } else if (onStack[v]) {
           const before = low[u];
           low[u] = Math.min(low[u], idx[v]);
           snap(
             'low',
-            `Arista ${L(u)}→${L(v)}: ${L(v)} sigue en la pila (índice ${idx[v]}), así que ${L(u)} puede volver a él. low[${L(u)}] = min(${before}, ${idx[v]}) = ${low[u]}.`,
+            (locale === 'en' ? `Edge ${L(u)}→${L(v)}: ${L(v)} remains on the stack (index ${idx[v]}), so ${L(u)} can return to it. low[${L(u)}] = min(${before}, ${idx[v]}) = ${low[u]}.` : `Arista ${L(u)}→${L(v)}: ${L(v)} sigue en la pila (índice ${idx[v]}), así que ${L(u)} puede volver a él. low[${L(u)}] = min(${before}, ${idx[v]}) = ${low[u]}.`),
             u,
             [u, v],
           );
         } else {
-          snap('skip', `Arista ${L(u)}→${L(v)}: ${L(v)} ya salió de la pila, está en la componente ${comp[v] + 1}, que ya está cerrada. No se puede volver a ella desde ${L(u)}: se ignora.`, u, [u, v]);
+          snap('skip', (locale === 'en' ? `Edge ${L(u)}→${L(v)}: ${L(v)} has left the stack and belongs to component ${comp[v] + 1}, which is closed. It cannot be reached back from ${L(u)} and is ignored.` : `Arista ${L(u)}→${L(v)}: ${L(v)} ya salió de la pila, está en la componente ${comp[v] + 1}, que ya está cerrada. No se puede volver a ella desde ${L(u)}: se ignora.`), u, [u, v]);
         }
       } else {
         if (low[u] === idx[u]) {
@@ -508,19 +508,19 @@ export function tarjanSteps(n: number, edges: Edge[], labels: string[], order: '
             popped.push(w);
           } while (w !== u);
           ncomp++;
-          snap('pop', `${L(u)} cumple low = índice = ${idx[u]}: es la raíz de una componente. Se desapila hasta ${L(u)}: {${popped.map(L).join(', ')}} es la componente ${ncomp}.`, u, null, popped);
+          snap('pop', (locale === 'en' ? `${L(u)} has low = index = ${idx[u]}: it is a component root. Pop through ${L(u)}: {${popped.map(L).join(", ")}} is component ${ncomp}.` : `${L(u)} cumple low = índice = ${idx[u]}: es la raíz de una componente. Se desapila hasta ${L(u)}: {${popped.map(L).join(', ')}} es la componente ${ncomp}.`), u, null, popped);
         }
         call.pop();
         if (call.length) {
           const p = call[call.length - 1];
           const before = low[p];
           low[p] = Math.min(low[p], low[u]);
-          snap('ret', `${L(u)} termina y se vuelve a ${L(p)}: low[${L(p)}] = min(${before}, low[${L(u)}] = ${low[u]}) = ${low[p]}.`, p, [p, u]);
+          snap('ret', (locale === 'en' ? `${L(u)} finishes and returns to ${L(p)}: low[${L(p)}] = min(${before}, low[${L(u)}] = ${low[u]}) = ${low[p]}.` : `${L(u)} termina y se vuelve a ${L(p)}: low[${L(p)}] = min(${before}, low[${L(u)}] = ${low[u]}) = ${low[p]}.`), p, [p, u]);
         }
       }
     }
   }
-  snap('info', `Fin: ${ncomp} componentes. Se extrajeron de la pila en orden inverso al topológico: la primera es un sumidero del grafo de condensación.`, -1, null);
+  snap('info', (locale === 'en' ? `Done: ${ncomp} components. They were popped in reverse topological order: the first is a sink in the condensation graph.` : `Fin: ${ncomp} componentes. Se extrajeron de la pila en orden inverso al topológico: la primera es un sumidero del grafo de condensación.`), -1, null);
   return { steps, comp, ncomp, adj };
 }
 
@@ -616,7 +616,7 @@ export interface BridgeRun {
   isAp: boolean[];
 }
 
-export function bridgeSteps(n: number, edges: Edge[], labels: string[]): BridgeRun {
+export function bridgeSteps(n: number, edges: Edge[], labels: string[], locale: 'es' | 'en' = 'es'): BridgeRun {
   const inc: { to: number; id: number }[][] = Array.from({ length: n }, () => []);
   edges.forEach(([u, v], id) => {
     inc[u].push({ to: v, id });
@@ -643,11 +643,11 @@ export function bridgeSteps(n: number, edges: Edge[], labels: string[]): BridgeR
     stack.push(v);
   };
 
-  snap('info', 'Ningún vértice está descubierto. La búsqueda es una DFS ordinaria; para cada vértice se guardan su d y su low.', -1, -1);
+  snap('info', (locale === 'en' ? 'No vertex is discovered. The search is ordinary DFS; each vertex retains its d and low.' : 'Ningún vértice está descubierto. La búsqueda es una DFS ordinaria; para cada vértice se guardan su d y su low.'), -1, -1);
   for (let s = 0; s < n; s++) {
     if (d[s]) continue;
     visit(s);
-    snap('visit', `Se descubre ${L(s)} (raíz de un árbol): d = low = ${d[s]}.`, s, -1);
+    snap('visit', (locale === 'en' ? `Discover ${L(s)} (tree root): d = low = ${d[s]}.` : `Se descubre ${L(s)} (raíz de un árbol): d = low = ${d[s]}.`), s, -1);
     while (stack.length) {
       const u = stack[stack.length - 1];
       if (ptr[u] < inc[u].length) {
@@ -659,14 +659,14 @@ export function bridgeSteps(n: number, edges: Edge[], labels: string[]): BridgeR
           parentEdge[v] = id;
           if (u === s) rootKids[s]++;
           visit(v);
-          snap('tree', `Arista ${L(u)}-${L(v)}: ${L(v)} es nuevo, así que es una arista de árbol. d = low = ${d[v]}.`, v, id);
+          snap('tree', (locale === 'en' ? `Edge ${L(u)}-${L(v)}: ${L(v)} is new, so this is a tree edge. d = low = ${d[v]}.` : `Arista ${L(u)}-${L(v)}: ${L(v)} es nuevo, así que es una arista de árbol. d = low = ${d[v]}.`), v, id);
         } else if (d[v] < d[u]) {
           kind[id] = 'back';
           const before = low[u];
           low[u] = Math.min(low[u], d[v]);
-          snap('back', `Arista ${L(u)}-${L(v)}: ${L(v)} ya estaba descubierto y es un ascendiente de ${L(u)}: arista de retroceso. low[${L(u)}] = min(${before}, d[${L(v)}] = ${d[v]}) = ${low[u]}.`, u, id);
+          snap('back', (locale === 'en' ? `Edge ${L(u)}-${L(v)}: ${L(v)} was already discovered and is an ancestor of ${L(u)}: back edge. low[${L(u)}] = min(${before}, d[${L(v)}] = ${d[v]}) = ${low[u]}.` : `Arista ${L(u)}-${L(v)}: ${L(v)} ya estaba descubierto y es un ascendiente de ${L(u)}: arista de retroceso. low[${L(u)}] = min(${before}, d[${L(v)}] = ${d[v]}) = ${low[u]}.`), u, id);
         } else {
-          snap('skip', `Arista ${L(u)}-${L(v)}: es la misma arista de retroceso que ${L(v)} ya contó desde su extremo inferior. No aporta nada nuevo.`, u, id);
+          snap('skip', (locale === 'en' ? `Edge ${L(u)}-${L(v)}: this is the same back edge ${L(v)} already counted from its lower endpoint. It adds nothing new.` : `Arista ${L(u)}-${L(v)}: es la misma arista de retroceso que ${L(v)} ya contó desde su extremo inferior. No aporta nada nuevo.`), u, id);
         }
       } else {
         stack.pop();
@@ -677,23 +677,23 @@ export function bridgeSteps(n: number, edges: Edge[], labels: string[]): BridgeR
           const e = parentEdge[u];
           if (low[u] > d[p]) {
             bridges.push(e);
-            snap('bridge', `${L(u)} termina con low = ${low[u]} > d[${L(p)}] = ${d[p]}: nada del subárbol de ${L(u)} llega a ${L(p)} ni por encima. La arista ${L(p)}-${L(u)} es un puente.`, p, e);
+            snap('bridge', (locale === 'en' ? `${L(u)} finishes with low = ${low[u]} > d[${L(p)}] = ${d[p]}: nothing in ${L(u)}’s subtree reaches ${L(p)} or above. Edge ${L(p)}-${L(u)} is a bridge.` : `${L(u)} termina con low = ${low[u]} > d[${L(p)}] = ${d[p]}: nada del subárbol de ${L(u)} llega a ${L(p)} ni por encima. La arista ${L(p)}-${L(u)} es un puente.`), p, e);
           } else {
-            snap('ret', `${L(u)} termina con low = ${low[u]} ≤ d[${L(p)}] = ${d[p]}: el subárbol de ${L(u)} sí tiene una vuelta a ${L(p)} o más arriba. low[${L(p)}] = min(${before}, ${low[u]}) = ${low[p]}.`, p, e);
+            snap('ret', (locale === 'en' ? `${L(u)} finishes with low = ${low[u]} ≤ d[${L(p)}] = ${d[p]}: ${L(u)}’s subtree has a return to ${L(p)} or above. low[${L(p)}] = min(${before}, ${low[u]}) = ${low[p]}.` : `${L(u)} termina con low = ${low[u]} ≤ d[${L(p)}] = ${d[p]}: el subárbol de ${L(u)} sí tiene una vuelta a ${L(p)} o más arriba. low[${L(p)}] = min(${before}, ${low[u]}) = ${low[p]}.`), p, e);
           }
           if (p !== s && low[u] >= d[p] && !isAp[p]) {
             isAp[p] = true;
-            snap('ap', `Como low[${L(u)}] = ${low[u]} ≥ d[${L(p)}] = ${d[p]}, ${L(p)} es punto de articulación: quitarlo separa el subárbol de ${L(u)} del resto.`, p, e);
+            snap('ap', (locale === 'en' ? `Because low[${L(u)}] = ${low[u]} ≥ d[${L(p)}] = ${d[p]}, ${L(p)} is an articulation point: removing it separates ${L(u)}’s subtree from the rest.` : `Como low[${L(u)}] = ${low[u]} ≥ d[${L(p)}] = ${d[p]}, ${L(p)} es punto de articulación: quitarlo separa el subárbol de ${L(u)} del resto.`), p, e);
           }
         }
       }
     }
     if (rootKids[s] >= 2) {
       isAp[s] = true;
-      snap('ap', `La raíz ${L(s)} tuvo ${rootKids[s]} hijos en el árbol: es punto de articulación (sus hijos solo se comunican a través de ella).`, s, -1);
+      snap('ap', (locale === 'en' ? `Root ${L(s)} had ${rootKids[s]} children in the tree: it is an articulation point (its children communicate only through it).` : `La raíz ${L(s)} tuvo ${rootKids[s]} hijos en el árbol: es punto de articulación (sus hijos solo se comunican a través de ella).`), s, -1);
     }
   }
-  snap('info', `Fin: ${bridges.length} puente(s) y ${isAp.filter(Boolean).length} punto(s) de articulación.`, -1, -1);
+  snap('info', (locale === 'en' ? `Done: ${bridges.length} bridge(s) and ${isAp.filter(Boolean).length} articulation point(s).` : `Fin: ${bridges.length} puente(s) y ${isAp.filter(Boolean).length} punto(s) de articulación.`), -1, -1);
   return { steps, d, low, parent, bridges, isAp };
 }
 

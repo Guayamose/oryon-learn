@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Readout, Select, Slider, Widget, num, r2, rng, useNarrow, useWidth } from '@/widgets/kit';
 
@@ -72,7 +74,7 @@ export function evaluate(kind: FunctionKind, rho: number, h: number, pairs: Pair
   return { average, standardError: Math.sqrt(variance / values.length), reference };
 }
 
-function Scatter({ pairs, rho }: { pairs: Pair[]; rho: number }) {
+function Scatter({ pairs, rho, locale }: { pairs: Pair[]; rho: number; locale: Locale }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const narrow = useNarrow(), size = narrow ? 190 : 215;
   const side = size - 30, x0 = Math.max(25, (width - side) / 2), y0 = 8;
@@ -91,19 +93,19 @@ function Scatter({ pairs, rho }: { pairs: Pair[]; rho: number }) {
   </div>;
 }
 
-function DriftBars({ drift }: { drift: Drift }) {
+function DriftBars({ drift, locale }: { drift: Drift; locale: Locale }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const rows = [
-    { label: 'Variación de X: fxx/2', val: drift.xx, color: 'var(--viz-1)' },
-    { label: 'Variación de Y: fyy/2', val: drift.yy, color: 'var(--viz-2)' },
-    { label: 'Covariación: ρ fxy', val: drift.xy, color: 'var(--viz-3)' },
-    { label: 'Deriva local total', val: drift.total, color: 'var(--ink-2)' },
+    { label: locale === 'en' ? 'X variation: fxx/2' : 'Variación de X: fxx/2', val: drift.xx, color: 'var(--viz-1)' },
+    { label: locale === 'en' ? 'Y variation: fyy/2' : 'Variación de Y: fyy/2', val: drift.yy, color: 'var(--viz-2)' },
+    { label: locale === 'en' ? 'Covariation: ρ fxy' : 'Covariación: ρ fxy', val: drift.xy, color: 'var(--viz-3)' },
+    { label: locale === 'en' ? 'Total local drift' : 'Deriva local total', val: drift.total, color: 'var(--ink-2)' },
   ];
   const left = 10, right = width - 10, middle = (left + right) / 2;
   const max = Math.max(0.05, ...rows.map((row) => Math.abs(row.val))) * 1.05;
   const x = (val: number) => middle + (val / max) * (right - left) / 2;
   return <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-    <svg width={width} height={184} viewBox={`0 0 ${width} 184`} role="img" aria-label="Contribuciones de las derivadas segundas y la covariación a la deriva de Itô">
+    <svg width={width} height={184} viewBox={`0 0 ${width} 184`} role="img" aria-label={locale === 'en' ? 'Contributions of second derivatives and covariation to Itô drift' : 'Contribuciones de las derivadas segundas y la covariación a la deriva de Itô'}>
       {rows.map((row, i) => <g key={row.label}>
         <text x={left} y={i * 45 + 13} fontSize="11" fill="var(--ink-2)">{row.label}</text>
         <text x={right} y={i * 45 + 13} textAnchor="end" fontSize="11" fill="var(--ink)">{num(row.val, 3)}</text>
@@ -115,7 +117,8 @@ function DriftBars({ drift }: { drift: Drift }) {
   </div>;
 }
 
-export default function CorrelatedIto2D() {
+export default function CorrelatedIto2D({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [kind, setKind] = useState<FunctionKind>('product');
   const [rho, setRho] = useState(INITIAL_RHO);
   const [h, setH] = useState(INITIAL_H);
@@ -124,24 +127,24 @@ export default function CorrelatedIto2D() {
   const drift = localDrift(kind, rho);
   const experiment = useMemo(() => evaluate(kind, rho, h, pairs), [kind, rho, h, pairs]);
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.3rem' };
-  return <Widget layout="bottom" hint="Cambia ρ, la función y el paso. Compara la deriva local con su promedio a paso finito y la simulación." onReset={() => { setKind('product'); setRho(INITIAL_RHO); setH(INITIAL_H); setSeed(INITIAL_SEED); }} controls={<>
-    <Select label="Función f(X,Y)" value={kind} onChange={setKind} options={[{ value: 'product', label: 'Producto XY' }, { value: 'ratio', label: 'Cociente X / exp(Y)' }, { value: 'norm', label: 'Norma regularizada' }]} />
-    <Slider label="Correlación ρ" value={rho} min={-1} max={1} step={0.1} onChange={setRho} />
-    <Slider label="Duración del paso h" value={h} min={0.01} max={0.5} step={0.01} onChange={setH} />
-    <Button onClick={() => setSeed((previous) => previous + 1)}>Nueva muestra</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia ρ, la función y el paso. Compara la deriva local con su promedio a paso finito y la simulación.")} onReset={() => { setKind('product'); setRho(INITIAL_RHO); setH(INITIAL_H); setSeed(INITIAL_SEED); }} controls={<>
+    <Select label={tr("Función f(X,Y)")} value={kind} onChange={setKind} options={[{ value: 'product', label: tr("Producto XY") }, { value: 'ratio', label: tr("Cociente X / exp(Y)") }, { value: 'norm', label: tr("Norma regularizada") }]} />
+    <Slider label={tr("Correlación ρ")} value={rho} min={-1} max={1} step={0.1} onChange={setRho} />
+    <Slider label={tr("Duración del paso h")} value={h} min={0.01} max={0.5} step={0.01} onChange={setH} />
+    <Button onClick={() => setSeed((previous) => previous + 1)}>{""}{tr("Nueva muestra")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Deriva local de Itô" value={num(drift.total, 3)} />
-    <Readout label="Referencia a paso h" value={num(experiment.reference, 3)} />
-    <Readout label="Monte Carlo a paso h" value={num(experiment.average, 3)} />
-    <Readout label="Error estándar Monte Carlo" value={num(experiment.standardError, 3)} />
-    <Readout label="Pares independientes" value={String(PAIRS)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Deriva local de Itô")} value={num(drift.total, 3)} />
+    <Readout label={tr("Referencia a paso h")} value={num(experiment.reference, 3)} />
+    <Readout label={tr("Monte Carlo a paso h")} value={num(experiment.average, 3)} />
+    <Readout label={tr("Error estándar Monte Carlo")} value={num(experiment.standardError, 3)} />
+    <Readout label={tr("Pares independientes")} value={String(PAIRS)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={paragraph}>Partimos de X₀ = 1, Y₀ = 0,5. La nube muestra hasta 240 incrementos normalizados, limitados a tres desviaciones por eje; su inclinación cambia con ρ. Cada componente tiene varianza h y covarianza ρh; ρ = ±1 también es válido, aunque la nube quede en una recta.</p>
-    <Scatter pairs={pairs} rho={rho} />
-    <p style={paragraph}>En el punto inicial, el término dt de Itô es fxx/2 + fyy/2 + ρfxy. El eje central de las barras representa cero: las contribuciones pueden tener signos distintos.</p>
-    <DriftBars drift={drift} />
-    <p style={paragraph}>Usamos X = 1 + W¹ y Y = 0,5 + W², brownianos con covariación [W¹,W²]ₜ = ρt. Las funciones son XY, X/exp(Y) y √(X²+Y²+0,7²). El denominador exponencial siempre es positivo y la norma regularizada es suave también en el origen.</p>
-    <p style={paragraph}>La referencia a paso h es E[(f(Xₕ,Yₕ)−f(X₀,Y₀))/h], que puede diferir de la deriva local para h positivo. Se calcula exactamente para producto y cociente; para la norma se aproxima con cuadratura de Simpson bidimensional normalizada en [−6,6]², con 120 subintervalos por eje. La nube y Monte Carlo usan la misma semilla; cada par de incrementos opuestos cuenta como una unidad independiente, y el error estándar se calcula entre los {PAIRS} pares. La fluctuación no tiene por qué quedar dentro de un margen prefijado.</p>
+    <p style={paragraph}>{""}{tr("Partimos de X₀ = 1, Y₀ = 0,5. La nube muestra hasta 240 incrementos normalizados, limitados a tres desviaciones por eje; su inclinación cambia con ρ. Cada componente tiene varianza h y covarianza ρh; ρ = ±1 también es válido, aunque la nube quede en una recta.")}{""}</p>
+    <Scatter locale={locale} pairs={pairs} rho={rho} />
+    <p style={paragraph}>{""}{tr("En el punto inicial, el término dt de Itô es fxx/2 + fyy/2 + ρfxy. El eje central de las barras representa cero: las contribuciones pueden tener signos distintos.")}{""}</p>
+    <DriftBars locale={locale} drift={drift} />
+    <p style={paragraph}>{""}{tr("Usamos X = 1 + W¹ y Y = 0,5 + W², brownianos con covariación [W¹,W²]ₜ = ρt. Las funciones son XY, X/exp(Y) y √(X²+Y²+0,7²). El denominador exponencial siempre es positivo y la norma regularizada es suave también en el origen.")}{""}</p>
+    <p style={paragraph}>{""}{tr("La referencia a paso h es E[(f(Xₕ,Yₕ)−f(X₀,Y₀))/h], que puede diferir de la deriva local para h positivo. Se calcula exactamente para producto y cociente; para la norma se aproxima con cuadratura de Simpson bidimensional normalizada en [−6,6]², con 120 subintervalos por eje. La nube y Monte Carlo usan la misma semilla; cada par de incrementos opuestos cuenta como una unidad independiente, y el error estándar se calcula entre los")}{" "}{PAIRS} {""}{tr("pares. La fluctuación no tiene por qué quedar dentro de un margen prefijado.")}{""}</p>
   </Widget>;
 }

@@ -1,10 +1,12 @@
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Plot,PointMark,Segmented,Readout,num} from '@/widgets/kit';
 import data from './abc_fig.json';
 type Stats='seis'|'uno';type Eps='2'|'5'|'10'|'20';
-export default function ABCExplorer(){
+export default function ABCExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
  const [stat,setStat]=useState<Stats>('seis'),[eps,setEps]=useState<Eps>('5'),r=data.cases[stat][eps];
- return <Widget layout="bottom" hint="40 000 simulaciones de Lotka-Volterra con ruido gaussiano conocido. Azul: hasta 220 aceptados ABC; naranja: 220 muestras de una rejilla de referencia con la verosimilitud completa. Un único dato observado sintético." onReset={()=>{setStat('seis');setEps('5')}} controls={<><Segmented label="Resumen" value={stat} onChange={setStat} options={[{value:'seis',label:'Seis medidas'},{value:'uno',label:'Una medida'}]}/><Segmented label="Tolerancia ε" value={eps} onChange={setEps} options={['2','5','10','20'].map(v=>({value:v as Eps,label:v}))}/></>} readouts={<><Readout label="Aceptadas" value={`${r.count} / ${data.simulations}`}/><Readout label="Tasa" value={`${num(100*r.count/data.simulations,2)} %`}/></>}>
- <Plot x={[.35,1.65]} y={[.25,1.35]} height={270} equal={false} xLabel="α" yLabel="γ" ariaLabel="Parámetros aceptados y posterior de referencia">{r.points.map((p,i)=><PointMark key={`a${i}`} at={[p[0],p[1]]} r={2} color="var(--viz-1)"/>)}{data.reference.map((p,i)=><PointMark key={`r${i}`} at={[p[0],p[1]]} r={2.5} color="var(--viz-2)"/>)}</Plot>
+ return <Widget locale={locale} layout="bottom" hint={en ? "40,000 Lotka–Volterra simulations with known Gaussian noise. Blue shows up to 220 accepted ABC draws. Orange shows 220 reference draws from a grid using the full likelihood. There is one synthetic observation." : "40 000 simulaciones de Lotka-Volterra con ruido gaussiano conocido. Azul: hasta 220 aceptados ABC; naranja: 220 muestras de una rejilla de referencia con la verosimilitud completa. Un único dato observado sintético."} onReset={()=>{setStat('seis');setEps('5')}} controls={<><Segmented label={en ? "Summary statistic" : "Resumen"} value={stat} onChange={setStat} options={[{value:'seis',label:(en ? "Six measurements" : "Seis medidas")},{value:'uno',label:(en ? "One measurement" : "Una medida")}]}/><Segmented label={en ? "Tolerance ε" : "Tolerancia ε"} value={eps} onChange={setEps} options={['2','5','10','20'].map(v=>({value:v as Eps,label:v}))}/></>} readouts={<><Readout label={en ? "Accepted" : "Aceptadas"} value={`${r.count} / ${data.simulations}`}/><Readout label={en ? "Acceptance rate" : "Tasa"} value={`${num(100*r.count/data.simulations,2)} %`}/></>}>
+ <Plot x={[.35,1.65]} y={[.25,1.35]} height={270} equal={false} xLabel="α" yLabel="γ" ariaLabel={en ? "Accepted parameters and reference posterior" : "Parámetros aceptados y posterior de referencia"}>{r.points.map((p,i)=><PointMark key={`a${i}`} at={[p[0],p[1]]} r={2} color="var(--viz-1)"/>)}{data.reference.map((p,i)=><PointMark key={`r${i}`} at={[p[0],p[1]]} r={2.5} color="var(--viz-2)"/>)}</Plot>
  </Widget>
 }

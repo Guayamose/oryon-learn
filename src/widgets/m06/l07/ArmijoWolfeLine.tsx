@@ -58,7 +58,8 @@ function YLabels({ lo, hi, step }: { lo: number; hi: number; step: number }) {
 
 const fmtIv = (iv: [number, number][]) => (iv.length === 0 ? '∅' : iv.map(([a, b]) => `[${fnum(a, 2)}, ${fnum(b, 2)}]`).join(' ∪ '));
 
-export default function ArmijoWolfeLine() {
+export default function ArmijoWolfeLine({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<SliceKey>('quad');
   const sl = SLICES[key];
   const [c1, setC1] = useState(0.1);
@@ -120,6 +121,26 @@ export default function ArmijoWolfeLine() {
 
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg: string;
+  if (en) {
+  if (c2 <= c1) {
+    tone = 'warn';
+    msg = `We require $0 < c_1 < c_2 < 1$, the assumption of the existence theorem: with $c_2 \\le c_1$ there may be no acceptable step. Using $c_2 = ${fnum(c2e, 3)}$.`;
+  } else if (acc.both.length === 0) {
+    tone = 'warn';
+    msg = 'No $\\alpha$ in the window satisfies both conditions. With $c_1 < c_2$ y $\\varphi$ bounded below, acceptable steps exist, but may be outside the window: lower $c_1$.';
+  } else if (aA && !aC && dphiAlpha > 0) {
+    msg = 'Your $\\alpha$ satisfies Armijo, but the slope is already too positive: you passed the bottom of the slice. Strong Wolfe rejects it; weak Wolfe does not.';
+  } else if (aA && !aC) {
+    msg = 'Your $\\alpha$ satisfies Armijo but not curvature: the step is so small that the slope remains almost as negative. Armijo alone accepts arbitrarily small steps.';
+  } else if (aA && aC) {
+    tone = 'good';
+    msg = 'Your $\\alpha$ satisfies both conditions: it reduces $f$ enough and is not too short.';
+  } else if (!aA && aC) {
+    msg = 'It satisfies curvature but not Armijo: you have overshot the valley and $f$ does not decrease enough.';
+  } else {
+    msg = 'It satisfies neither condition: the decrease is insufficient and its slope is outside the curvature band.';
+  }
+  } else {
   if (c2 <= c1) {
     tone = 'warn';
     msg = `Se exige $0 < c_1 < c_2 < 1$, la hipótesis del teorema de existencia: con $c_2 \\le c_1$ puede no haber ningún paso aceptable. Se usa $c_2 = ${fnum(c2e, 3)}$.`;
@@ -138,6 +159,7 @@ export default function ArmijoWolfeLine() {
   } else {
     msg = 'No cumple ninguna de las dos: ni baja lo bastante ni su pendiente cae en la banda de curvatura.';
   }
+  }
 
   const hMain = narrow ? 200 : 240;
   const hDer = narrow ? 130 : 150;
@@ -147,6 +169,7 @@ export default function ArmijoWolfeLine() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setKey('quad');
         setC1(0.1);
@@ -156,38 +179,38 @@ export default function ArmijoWolfeLine() {
         setBeta(0.5);
         setAlpha(ALPHA0.quad);
       }}
-      hint="Arrastra el punto grande sobre la curva y mira qué condición se cumple. Cambia $c_1$ y $c_2$, y reproduce el retroceso desde un paso inicial grande o pequeño."
+      hint={en ? "Drag the large point on the curve to see which condition holds. Change $c_1$ and $c_2$, and play backtracking from a large or small initial step." : "Arrastra el punto grande sobre la curva y mira qué condición se cumple. Cambia $c_1$ y $c_2$, y reproduce el retroceso desde un paso inicial grande o pequeño."}
       controls={
         <>
           <Segmented<SliceKey>
-            label="Corte de la función"
+            label={en ? "Function slice" : "Corte de la función"}
             value={key}
             onChange={changeSlice}
-            options={(Object.keys(SLICES) as SliceKey[]).map((kk) => ({ value: kk, label: SLICES[kk].label }))}
+            options={(Object.keys(SLICES) as SliceKey[]).map((kk) => ({ value: kk, label: en ? ({quad: 'Parabola', rosen: 'Rosenbrock', wavy: 'Two valleys'} as Record<SliceKey, string>)[kk] : SLICES[kk].label }))}
           />
           <Segmented<CurvatureMode>
-            label="Curvatura"
+            label={en ? "Curvature" : "Curvatura"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'weak', label: 'Débil' },
-              { value: 'strong', label: 'Fuerte' },
+              { value: 'weak', label: en ? 'Weak' : 'Débil' },
+              { value: 'strong', label: en ? 'Strong' : 'Fuerte' },
             ]}
           />
           <Slider label="$c_1$ (Armijo)" value={c1} min={0.001} max={0.9} step={0.001} onChange={setC1} format={(v) => fnum(v, 2)} color="var(--viz-1)" />
-          <Slider label="$c_2$ (curvatura)" value={c2} min={0.02} max={0.99} step={0.01} onChange={setC2} format={(v) => fnum(Math.max(v, c1 + 0.01), 2)} color="var(--viz-3)" />
-          <Slider label="Paso inicial $\alpha_0$" value={a0} min={0.01} max={sl.amax} step={sl.amax / 400} onChange={setA0} format={(v) => fnum(v, 3)} color="var(--viz-2)" />
-          <Slider label="Factor de retroceso $\beta$" value={beta} min={0.2} max={0.9} step={0.05} onChange={setBeta} format={(v) => fnum(v, 2)} />
+          <Slider label={en ? "$c_2$ (curvature)" : "$c_2$ (curvatura)"} value={c2} min={0.02} max={0.99} step={0.01} onChange={setC2} format={(v) => fnum(Math.max(v, c1 + 0.01), 2)} color="var(--viz-3)" />
+          <Slider label={en ? "Initial step $\\alpha_0$" : "Paso inicial $\\alpha_0$"} value={a0} min={0.01} max={sl.amax} step={sl.amax / 400} onChange={setA0} format={(v) => fnum(v, 3)} color="var(--viz-2)" />
+          <Slider label={en ? "Backtracking factor $\\beta$" : "Factor de retroceso $\\beta$"} value={beta} min={0.2} max={0.9} step={0.05} onChange={setBeta} format={(v) => fnum(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\alpha$ de prueba" value={fnum(alpha, 3)} />
-          <Readout label="Armijo" value={aA ? 'sí' : 'no'} color="var(--viz-1)" />
-          <Readout label="Curvatura" value={aC ? 'sí' : 'no'} color="var(--viz-3)" />
-          <Readout label="Pasos de Wolfe" value={fmtIv(acc.both)} emphasis />
-          <Readout label="Retroceso: pasos probados y $\alpha$ aceptado" value={`${bt.trials.length} y ${fnum(accepted, 3)}`} />
-          <Readout label="¿El aceptado cumple la curvatura?" value={btCurv ? 'sí' : 'no'} />
+          <Readout label={en ? "Trial $\\alpha$" : "$\\alpha$ de prueba"} value={fnum(alpha, 3)} />
+          <Readout label="Armijo" value={aA ? (en ? 'yes' : 'sí') : 'no'} color="var(--viz-1)" />
+          <Readout label={en ? 'Curvature' : 'Curvatura'} value={aC ? (en ? 'yes' : 'sí') : 'no'} color="var(--viz-3)" />
+          <Readout label={en ? "Wolfe steps" : "Pasos de Wolfe"} value={fmtIv(acc.both)} emphasis />
+          <Readout label={en ? "Backtracking: trials and accepted $\\alpha$" : "Retroceso: pasos probados y $\\alpha$ aceptado"} value={`${bt.trials.length} ${en ? 'and' : 'y'} ${fnum(accepted, 3)}`} />
+          <Readout label={en ? "Does the accepted step satisfy curvature?" : "¿El aceptado cumple la curvatura?"} value={btCurv ? (en ? 'yes' : 'sí') : 'no'} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -205,7 +228,7 @@ export default function ArmijoWolfeLine() {
           xStep={xStep}
           yStep={yStepA}
           margin={{ left: 6, bottom: 4, top: 8, right: 10 }}
-          ariaLabel="Corte phi de alfa con la recta de Armijo y los pasos aceptables"
+          ariaLabel={en ? "Phi of alpha with the Armijo line and acceptable steps" : "Corte phi de alfa con la recta de Armijo y los pasos aceptables"}
         >
           {lane(acc.both, yLo, yHi, 'var(--viz-6)', 0.1)}
           <YLabels lo={yLo} hi={yHi} step={yStepA} />
@@ -216,7 +239,7 @@ export default function ArmijoWolfeLine() {
             const last = i === bt.trials.length - 1 && bt.ok;
             return <PointMark key={i} at={[a, sl.phi(a)]} color={last ? 'var(--viz-1)' : 'var(--viz-8)'} r={5} hollow={!last} label={String(i + 1)} labelOffset={[0, -13]} />;
           })}
-          <PlotText at={[sl.amax, p0 + c1 * sl.amax * d0]} anchor="end" offset={[-4, -10]} style={{ fill: 'var(--viz-1)' }}>recta de Armijo</PlotText>
+          <PlotText at={[sl.amax, p0 + c1 * sl.amax * d0]} anchor="end" offset={[-4, -10]} style={{ fill: 'var(--viz-1)' }}>{en ? 'Armijo line' : 'recta de Armijo'}</PlotText>
           <PlotText at={[0, yHi]} anchor="start" offset={[30, 12]} style={{ fill: 'var(--ink)' }}>φ(α)</PlotText>
           <Draggable
             value={[alpha, phiAlpha]}
@@ -227,7 +250,7 @@ export default function ArmijoWolfeLine() {
             }}
             color="var(--ink)"
             r={7.5}
-            name="paso alfa de prueba"
+            name={en ? "trial alpha step" : "paso alfa de prueba"}
           />
         </Plot>
         <div style={{ marginTop: 4 }}>
@@ -241,7 +264,7 @@ export default function ArmijoWolfeLine() {
             xStep={xStep}
             yStep={yStepD}
             margin={{ left: 6, bottom: 4, top: 6, right: 10 }}
-            ariaLabel="Derivada phi prima con la banda de la condición de curvatura"
+            ariaLabel={en ? "Derivative phi prime with curvature condition band" : "Derivada phi prima con la banda de la condición de curvatura"}
           >
             {lane(acc.both, dLo, dHi, 'var(--viz-6)', 0.1)}
             <YLabels lo={dLo} hi={dHi} step={yStepD} />
@@ -275,31 +298,31 @@ export default function ArmijoWolfeLine() {
             xStep={xStep}
             yStep={100}
             margin={{ left: 6, bottom: 22, top: 4, right: 10 }}
-            xLabel="paso α"
-            ariaLabel="Intervalos de pasos que cumplen Armijo, la curvatura y ambas"
+            xLabel={en ? 'step α' : 'paso α'}
+            ariaLabel={en ? "Step intervals satisfying Armijo, curvature, and both" : "Intervalos de pasos que cumplen Armijo, la curvatura y ambas"}
           >
             {lane(acc.armijo, 2.25, 3.1, 'var(--viz-1)', 0.7)}
             {lane(acc.curvature, 1.2, 2.05, 'var(--viz-3)', 0.7)}
             {lane(acc.both, 0.15, 1, 'var(--viz-6)', 0.85)}
             <PlotText at={[0, 2.68]} anchor="start" offset={[5, 0]} style={{ fontSize: 10.5 }}>Armijo</PlotText>
-            <PlotText at={[0, 1.63]} anchor="start" offset={[5, 0]} style={{ fontSize: 10.5 }}>curvatura</PlotText>
-            <PlotText at={[0, 0.58]} anchor="start" offset={[5, 0]} style={{ fontSize: 10.5 }}>ambas</PlotText>
+            <PlotText at={[0, 1.63]} anchor="start" offset={[5, 0]} style={{ fontSize: 10.5 }}>{en ? 'curvature' : 'curvatura'}</PlotText>
+            <PlotText at={[0, 0.58]} anchor="start" offset={[5, 0]} style={{ fontSize: 10.5 }}>{en ? 'both' : 'ambas'}</PlotText>
             <Segment from={[alpha, 0]} to={[alpha, 3.3]} color="var(--ink)" width={1.5} />
           </Plot>
         </div>
         <div style={{ marginTop: '0.35rem' }}>
-          <Player stepper={st} label={(s) => `prueba ${s + 1} de ${bt.trials.length}`} />
+          <Player locale={locale} stepper={st} label={(s) => `${en ? 'trial' : 'prueba'} ${s + 1} ${en ? 'of' : 'de'} ${bt.trials.length}`} />
         </div>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
               { label: '$\\varphi(\\alpha)$', color: 'var(--ink)', kind: 'line' },
-              { label: 'recta de Armijo', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'tangente en 0', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 'banda de curvatura', color: 'var(--viz-3)', kind: 'area' },
-              { label: 'pasos de Wolfe', color: 'var(--viz-6)', kind: 'area' },
-              { label: 'retroceso: paso rechazado', color: 'var(--viz-8)', kind: 'dot' },
-              { label: 'retroceso: paso aceptado (cumple Armijo)', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'Armijo line' : 'recta de Armijo', color: 'var(--viz-1)', kind: 'line' },
+              { label: en ? 'tangent at 0' : 'tangente en 0', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'curvature band' : 'banda de curvatura', color: 'var(--viz-3)', kind: 'area' },
+              { label: en ? 'Wolfe steps' : 'pasos de Wolfe', color: 'var(--viz-6)', kind: 'area' },
+              { label: en ? 'backtracking: rejected step' : 'retroceso: paso rechazado', color: 'var(--viz-8)', kind: 'dot' },
+              { label: en ? 'backtracking: accepted step (satisfies Armijo)' : 'retroceso: paso aceptado (cumple Armijo)', color: 'var(--viz-1)', kind: 'dot' },
             ]}
           />
         </div>

@@ -20,6 +20,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { eig2x2, mv, num, tn, px, PlotText, useNarrow } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 2 de m02-l10: campo de flechas x ↦ Ax y rectas invariantes.
@@ -64,7 +66,9 @@ function FieldArrow({ at, v, color, width, opacity }: { at: Vec2; v: Vec2; color
   );
 }
 
-export default function EigenField() {
+export default function EigenField({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('path');
   const [A, setA] = useState<Mat2>(PRESETS.path.A);
   const [normalize, setNormalize] = useState(true);
@@ -106,12 +110,12 @@ export default function EigenField() {
 
   const status =
     e.kind === 'complex'
-      ? { tone: 'warn' as const, text: 'Discriminante negativo: ninguna recta es invariante y el campo gira. Los autovalores forman un par conjugado.' }
+      ? { tone: 'warn' as const, text: english ? 'Negative discriminant: no line is invariant and the field rotates. Eigenvalues form a conjugate pair.' : 'Discriminante negativo: ninguna recta es invariante y el campo gira. Los autovalores forman un par conjugado.' }
       : e.kind === 'repeated'
         ? e.defective
-          ? { tone: 'warn' as const, text: 'Discriminante nulo: autovalor doble con una sola recta propia. La matriz es defectiva.' }
-          : { tone: 'info' as const, text: 'Discriminante nulo y $\\mat{A} = \\lambda\\mat{I}$: todas las rectas son invariantes.' }
-        : { tone: 'good' as const, text: 'Discriminante positivo: dos rectas invariantes con flechas radiales.' };
+          ? { tone: 'warn' as const, text: english ? 'Zero discriminant: a double eigenvalue with only one eigenline. The matrix is defective.' : 'Discriminante nulo: autovalor doble con una sola recta propia. La matriz es defectiva.' }
+          : { tone: 'info' as const, text: english ? 'Zero discriminant and $\\mat{A} = \\lambda\\mat{I}$: every line is invariant.' : 'Discriminante nulo y $\\mat{A} = \\lambda\\mat{I}$: todas las rectas son invariantes.' }
+        : { tone: 'good' as const, text: english ? 'Positive discriminant: two invariant lines with radial arrows.' : 'Discriminante positivo: dos rectas invariantes con flechas radiales.' };
 
   // plano traza-determinante
   const tau = e.tr;
@@ -125,38 +129,39 @@ export default function EigenField() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPreset('path');
         setA(PRESETS.path.A);
         setNormalize(true);
       }}
-      hint="Mueve las entradas de $\mat{A}$. En el camino guiado, baja $c = a_{21}$ hasta 0 y después a negativo."
+      hint={english ? 'Change the entries of $\\mat{A}$. In the guided path, lower $c = a_{21}$ to 0 and then below zero.' : 'Mueve las entradas de $\\mat{A}$. En el camino guiado, baja $c = a_{21}$ hasta 0 y después a negativo.'}
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={english ? 'Example' : 'Ejemplo'}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: english ? ({ path: 'Guided path: [[1, 1], [c, 1]]', saddle: 'Saddle (opposite-sign λ)', sym: 'Symmetric', spiral: 'Spiral', defect: 'Defective' })[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setPreset(k);
               setA(PRESETS[k].A);
             }}
           />
-          <ControlGroup title="Entradas de A">
+          <ControlGroup title={english ? 'Entries of A' : 'Entradas de A'}>
             {entry(0, 0, '$a_{11}$', ROLE.e1)}
             {entry(1, 0, '$a_{21} = c$', ROLE.e1)}
             {entry(0, 1, '$a_{12}$', ROLE.e2)}
             {entry(1, 1, '$a_{22}$', ROLE.e2)}
           </ControlGroup>
-          <Toggle label="Flechas de igual longitud" checked={normalize} onChange={setNormalize} />
+          <Toggle label={english ? 'Equal-length arrows' : 'Flechas de igual longitud'} checked={normalize} onChange={setNormalize} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\mat{A} = \\begin{bmatrix} ${tn(A[0][0])} & ${tn(A[0][1])} \\\\ ${tn(A[1][0])} & ${tn(A[1][1])} \\end{bmatrix}`} />
-          <Readout label="Traza $\tau$" value={num(tau)} />
-          <Readout label="Determinante $\delta$" value={num(delta)} />
-          <Readout label="Discriminante $\tau^2 - 4\delta$" value={num(e.disc, 3)} emphasis />
+          <Readout label={english ? 'Trace $\\tau$' : 'Traza $\\tau$'} value={num(tau)} />
+          <Readout label={english ? 'Determinant $\\delta$' : 'Determinante $\\delta$'} value={num(delta)} />
+          <Readout label={english ? 'Discriminant $\\tau^2 - 4\\delta$' : 'Discriminante $\\tau^2 - 4\\delta$'} value={num(e.disc, 3)} emphasis />
           <LiveTex tex={lamTex} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
@@ -166,7 +171,7 @@ export default function EigenField() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'minmax(0, 1.45fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div>
-          <Plot x={[-L, L]} y={[-L, L]} ticks={false} grid={false} ariaLabel="Campo de flechas x ↦ Ax">
+          <Plot x={[-L, L]} y={[-L, L]} ticks={false} grid={false} ariaLabel={english ? 'Arrow field x ↦ Ax' : 'Campo de flechas x ↦ Ax'}>
             {lines.map((l, i) => (
               <InfiniteLine key={`l${i}`} point={[0, 0]} direction={l.v} color={l.color} width={2.5} opacity={0.35} />
             ))}
@@ -193,9 +198,9 @@ export default function EigenField() {
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'flecha en $\\vb{x}$ con la dirección de $\\mat{A}\\vb{x}$', color: 'var(--ink-3)', kind: 'arrow' },
-                ...(lines.length > 0 ? [{ label: lines.length > 1 ? 'autoespacio de $\\lambda_1$' : 'único autoespacio', color: LINE1, kind: 'line' as const }] : []),
-                ...(lines.length > 1 ? [{ label: 'autoespacio de $\\lambda_2$', color: LINE2, kind: 'line' as const }] : []),
+                { label: english ? 'arrow at $\\vb{x}$ in direction $\\mat{A}\\vb{x}$' : 'flecha en $\\vb{x}$ con la dirección de $\\mat{A}\\vb{x}$', color: 'var(--ink-3)', kind: 'arrow' },
+                ...(lines.length > 0 ? [{ label: lines.length > 1 ? (english ? 'eigenspace of $\\lambda_1$' : 'autoespacio de $\\lambda_1$') : (english ? 'only eigenspace' : 'único autoespacio'), color: LINE1, kind: 'line' as const }] : []),
+                ...(lines.length > 1 ? [{ label: english ? 'eigenspace of $\\lambda_2$' : 'autoespacio de $\\lambda_2$', color: LINE2, kind: 'line' as const }] : []),
               ]}
             />
           </div>
@@ -210,17 +215,17 @@ export default function EigenField() {
             xStep={2}
             yStep={2}
             margin={{ left: 26, bottom: 22, top: 10, right: 10 }}
-            ariaLabel="Plano traza-determinante"
+            ariaLabel={english ? 'Trace–determinant plane' : 'Plano traza-determinante'}
           >
             <FunctionGraph f={(t) => (t * t) / 4} color="var(--ink-2)" width={1.75} />
             <PlotText at={[0, 3.1]} style={{ fontWeight: 500 }}>
-              complejos
+              {english ? 'complex' : 'complejos'}
             </PlotText>
             <PlotText at={[-2.9, 0.8]} style={{ fontWeight: 500 }}>
-              reales
+              {english ? 'real' : 'reales'}
             </PlotText>
             <PlotText at={[0, -2.1]} style={{ fontWeight: 500 }}>
-              reales, signo opuesto
+              {english ? 'real, opposite signs' : 'reales, signo opuesto'}
             </PlotText>
             <PlotText at={[3.75, 4.55]} anchor="end" style={{ fontWeight: 500, fontSize: 11 }}>
               δ = τ²/4
@@ -234,7 +239,7 @@ export default function EigenField() {
             <PointMark at={clampTD([tau, delta])} color={ROLE.w} r={6} />
           </Plot>
           <p style={{ margin: '0.35rem 0 0', fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', lineHeight: 1.4 }}>
-            <RichText text="Plano traza ($\tau$, horizontal) y determinante ($\delta$, vertical): el punto es $\mat{A}$. Sobre la parábola $\tau^2 = 4\delta$ los dos autovalores coinciden." />
+            <RichText text={english ? 'Trace ($\\tau$, horizontal) and determinant ($\\delta$, vertical) plane: the point is $\\mat{A}$. On the parabola $\\tau^2 = 4\\delta$ the eigenvalues coincide.' : 'Plano traza ($\\tau$, horizontal) y determinante ($\\delta$, vertical): el punto es $\\mat{A}$. Sobre la parábola $\\tau^2 = 4\\delta$ los dos autovalores coinciden.'} />
           </p>
         </div>
       </div>

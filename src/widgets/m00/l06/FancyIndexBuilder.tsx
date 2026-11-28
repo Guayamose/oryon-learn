@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Select, Toggle, ControlGroup, Readout, Callout, RichText } from '@/widgets/kit';
 import { applyIndex, prod, r2, shapeStr, unravel, useElementWidth, type IndexSpec } from './lib';
@@ -105,7 +107,8 @@ function Cell({ x, y, s, value, fill, stroke, strokeWidth, faded, badge, fontSiz
  * cómo se difunden entre sí los arrays de índices (cada posición de B tiene un color), dónde aparece la dimensión
  * nueva y la regla de NumPy cuando los índices avanzados no son adyacentes.
  */
-export default function FancyIndexBuilder() {
+export default function FancyIndexBuilder({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [slots, setSlots] = useState<[OptKey, OptKey, OptKey]>(DEFAULT.slots);
   const [ix, setIx] = useState(DEFAULT.ix);
   const [preset, setPreset] = useState('p1');
@@ -247,23 +250,23 @@ export default function FancyIndexBuilder() {
   }
 
   /* ------------------------------ lecturas ------------------------------ */
-  let advText = 'ninguno';
-  let ruleText = 'solo índices básicos';
+  let advText = tr("ninguno");
+  let ruleText = tr("solo índices básicos");
   let note = '';
   if (res.ok && res.B) {
-    advText = res.advanced.map((d) => `eje ${d}: ${shapeStr((spec[d] as IndexSpec).kind === 'arr' ? (spec[d] as Extract<IndexSpec, { kind: 'arr' }>).shape : [])}`).join(' · ');
-    ruleText = res.advanced.length === 1 ? 'un solo avanzado: B ocupa su sitio' : res.adjacent ? 'adyacentes: B ocupa su sitio' : 'no adyacentes: B va delante';
+    advText = res.advanced.map((d) => `${en ? "axis" : "eje"} ${d}: ${shapeStr((spec[d] as IndexSpec).kind === 'arr' ? (spec[d] as Extract<IndexSpec, { kind: 'arr' }>).shape : [])}`).join(' · ');
+    ruleText = res.advanced.length === 1 ? tr("un solo avanzado: B ocupa su sitio") : res.adjacent ? tr("adyacentes: B ocupa su sitio") : tr("no adyacentes: B va delante");
     if (rawSpec.some((s) => s.kind === 'int'))
       note = res.adjacent
-        ? 'El entero se trata como un índice avanzado de forma $()$. Aquí está junto a los demás avanzados, así que $B$ ocupa su sitio.'
-        : 'El entero se trata como un índice avanzado de forma $()$ y queda separado de los demás avanzados: $B$ va delante, aunque «el eje del entero desaparezca».';
+        ? tr("El entero se trata como un índice avanzado de forma $()$. Aquí está junto a los demás avanzados, así que $B$ ocupa su sitio.")
+        : tr("El entero se trata como un índice avanzado de forma $()$ y queda separado de los demás avanzados: $B$ va delante, aunque «el eje del entero desaparezca».");
     else if (ix && ixApplicable)
       note = res.adjacent
-        ? 'Con los arrays orientados como hace `np.ix_`, cada uno ocupa su propio eje de $B$: se combinan todas las parejas (producto cartesiano).'
-        : 'Con los arrays orientados como hace `np.ix_`, cada uno ocupa su propio eje de $B$ y se combinan todas las parejas. Pero siguen separados por `:`, así que $B$ va delante; `a[np.ix_([0, 2], range(4), [1, 2])]`, con un array en cada eje, daría $(2, 4, 2)$.';
-    else if (!res.adjacent) note = 'Los índices avanzados no están juntos: NumPy no sabe dónde poner los ejes de $B$ y los coloca al principio.';
-    else note = 'Los índices avanzados están juntos: los ejes de $B$ sustituyen a los ejes indexados, en su sitio.';
-  } else if (res.ok) note = 'Sin arrays de índices el resultado es una vista: comparte memoria con $a$.';
+        ? tr("Con los arrays orientados como hace `np.ix_`, cada uno ocupa su propio eje de $B$: se combinan todas las parejas (producto cartesiano).")
+        : tr("Con los arrays orientados como hace `np.ix_`, cada uno ocupa su propio eje de $B$ y se combinan todas las parejas. Pero siguen separados por `:`, así que $B$ va delante; `a[np.ix_([0, 2], range(4), [1, 2])]`, con un array en cada eje, daría $(2, 4, 2)$.");
+    else if (!res.adjacent) note = tr("Los índices avanzados no están juntos: NumPy no sabe dónde poner los ejes de $B$ y los coloca al principio.");
+    else note = tr("Los índices avanzados están juntos: los ejes de $B$ sustituyen a los ejes indexados, en su sitio.");
+  } else if (res.ok) note = tr("Sin arrays de índices el resultado es una vista: comparte memoria con $a$.");
 
   const originChips =
     res.ok &&
@@ -272,25 +275,25 @@ export default function FancyIndexBuilder() {
       return (
         <span key={i} style={{ display: 'inline-flex', alignItems: 'baseline', gap: '0.25rem', padding: '0.05rem 0.45rem', borderRadius: 999, border: '1px solid var(--line-strong)', background: o === 'B' ? 'color-mix(in srgb, var(--viz-5) 16%, transparent)' : 'var(--surface-2)', fontFamily: mono, fontSize: '0.75rem' }}>
           <b>{n}</b>
-          <span style={{ color: 'var(--ink-3)', fontSize: '0.68rem' }}>{o === 'B' ? 'de B' : `eje ${o}`}</span>
+          <span style={{ color: 'var(--ink-3)', fontSize: '0.68rem' }}>{o === 'B' ? tr("de B") : `${en ? "axis" : "eje"} ${o}`}</span>
         </span>
       );
     });
 
-  let hoverText = 'Pasa el puntero (o toca) una celda del resultado.';
+  let hoverText = tr("Pasa el puntero (o toca) una celda del resultado.");
   if (res.ok && hover?.kind === 'res') {
     const pos = unravel(hover.flat, res.shape);
     const s = res.src[hover.flat];
     hoverText = `res[${pos.join(', ')}] = a[${s.join(', ')}] = ${(s[0] * 4 + s[1]) * 5 + s[2]}`;
   } else if (res.ok && hover?.kind === 'src') {
     const n = srcInfo.get(hover.flat)?.resFlats.length ?? 0;
-    hoverText = `a[${unravel(hover.flat, SHAPE).join(', ')}] aparece ${n} ${n === 1 ? 'vez' : 'veces'} en el resultado`;
+    hoverText = `a[${unravel(hover.flat, SHAPE).join(', ')}] ${en ? "appears" : "aparece"} ${n} ${n === 1 ? tr("vez") : tr("veces")} ${en ? "in the result" : "en el resultado"}`;
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Elige un índice por eje o un ejemplo. Cada color es una posición de $B$; pasa el puntero por el resultado para ver de dónde sale cada valor."
+      hint={tr("Elige un índice por eje o un ejemplo. Cada color es una posición de $B$; pasa el puntero por el resultado para ver de dónde sale cada valor.")}
       onReset={() => {
         setSlots(DEFAULT.slots);
         setIx(DEFAULT.ix);
@@ -299,9 +302,9 @@ export default function FancyIndexBuilder() {
       }}
       controls={
         <>
-          <ControlGroup title="Ejemplos">
+          <ControlGroup title={tr("Ejemplos")}>
             <Select
-              label="Expresión"
+              label={tr("Expresión")}
               value={preset}
               onChange={(p) => {
                 setPreset(p);
@@ -311,25 +314,25 @@ export default function FancyIndexBuilder() {
                   setHover(null);
                 }
               }}
-              options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label })), { value: 'custom', label: 'Personalizada' }]}
+              options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: tr(v.label) })), { value: 'custom', label: tr("Personalizada") }]}
             />
-            <Toggle label="Producto cartesiano con `np.ix_`" checked={ix && ixApplicable} onChange={(v) => { setIx(v); setPreset('custom'); }} />
+            <Toggle label={tr("Producto cartesiano con `np.ix_`")} checked={ix && ixApplicable} onChange={(v) => { setIx(v); setPreset('custom'); }} />
           </ControlGroup>
-          <ControlGroup title="Índice de cada eje">
+          <ControlGroup title={tr("Índice de cada eje")}>
             {[0, 1, 2].map((d) => (
-              <Select key={d} label={`Eje ${d} (tamaño ${SHAPE[d]})`} value={slots[d]} onChange={(k) => setSlot(d, k)} options={OPT_ORDER.map((k) => ({ value: k, label: OPT_LABEL[k] }))} />
+              <Select key={d} label={`${en ? "Axis" : "Eje"} ${d} (${en ? "size" : "tamaño"} ${SHAPE[d]})`} value={slots[d]} onChange={(k) => setSlot(d, k)} options={OPT_ORDER.map((k) => ({ value: k, label: tr(OPT_LABEL[k]) }))} />
             ))}
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Índices avanzados" value={advText} />
-          <Readout label="Forma difundida $B$" value={res.ok && res.B ? shapeStr(res.B) : '·'} />
-          <Readout label="Colocación de $B$" value={res.ok ? ruleText : '·'} />
-          <Readout label="Forma del resultado" value={res.ok ? shapeStr(res.shape) : 'error'} emphasis />
-          <Readout label="¿Vista o copia?" value={res.ok ? (res.B ? 'copia' : 'vista') : '·'} />
-          {res.ok ? note && <Callout tone="info"><RichText text={note} /></Callout> : <Callout tone="warn">Los arrays de índices deben poder difundirse entre sí.</Callout>}
+          <Readout label={tr("Índices avanzados")} value={advText} />
+          <Readout label={tr("Forma difundida $B$")} value={res.ok && res.B ? shapeStr(res.B) : '·'} />
+          <Readout label={tr("Colocación de $B$")} value={res.ok ? ruleText : '·'} />
+          <Readout label={tr("Forma del resultado")} value={res.ok ? shapeStr(res.shape) : 'error'} emphasis />
+          <Readout label={tr("¿Vista o copia?")} value={res.ok ? (res.B ? tr("copia") : tr("vista")) : '·'} />
+          {res.ok ? note && <Callout tone="info"><RichText text={note} /></Callout> : <Callout tone="warn">{""}{tr("Los arrays de índices deben poder difundirse entre sí.")}{""}</Callout>}
         </>
       }
     >
@@ -337,13 +340,11 @@ export default function FancyIndexBuilder() {
         <div style={{ fontFamily: mono, fontSize: '0.9rem', textAlign: 'center', padding: '0.2rem 0 0.5rem', overflowX: 'auto', whiteSpace: 'nowrap' }}>
           {code}
         </div>
-        <svg width={W} height={svgH} role="img" aria-label={`Selección de ${code} sobre un array de forma (3, 4, 5)`} style={{ display: 'block', overflow: 'visible' }}>
+        <svg width={W} height={svgH} role="img" aria-label={`${en ? "Selection of" : "Selección de"} ${code} ${en ? "on an array of shape" : "sobre un array de forma"} (3, 4, 5)`} style={{ display: 'block', overflow: 'visible' }}>
           <text x={r2(srcX0)} y={12} fontSize={11.5} fill="var(--ink-2)" fontWeight={600}>
-            a, forma (3, 4, 5)
-          </text>
+            {""}{tr("a, forma (3, 4, 5)")}{"\n          "}</text>
           <text x={r2(srcX0 + 3 * sliceW + 2 * gap)} y={12} fontSize={10.5} fill="var(--ink-3)" textAnchor="end">
-            filas: eje 1 · columnas: eje 2
-          </text>
+            {""}{tr("filas: eje 1 · columnas: eje 2")}{"\n          "}</text>
           {[0, 1, 2].map((i) => (
             <text key={i} x={r2(srcX0 + i * (sliceW + gap) + sliceW / 2)} y={28} fontSize={10.5} fontFamily={mono} fill="var(--ink-3)" textAnchor="middle">
               a[{i}]
@@ -359,8 +360,7 @@ export default function FancyIndexBuilder() {
           {res.ok ? (
             <>
               <text x={r2(layout ? Math.max(4, layout.tiles[0].x) : 8)} y={r2(resTop - 10)} fontSize={11.5} fill="var(--ink-2)" fontWeight={600}>
-                resultado
-              </text>
+                {""}{tr("resultado")}{"\n              "}</text>
               {resCells}
             </>
           ) : (
@@ -372,7 +372,7 @@ export default function FancyIndexBuilder() {
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.35rem', justifyContent: 'center', padding: '0.5rem 0 0.1rem', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
           {res.ok && (
             <>
-              <span>forma {shapeStr(res.shape)} =</span>
+              <span>{""}{tr("forma")}{" "}{shapeStr(res.shape)} =</span>
               {originChips}
             </>
           )}

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, Plot, Polygon, Curve, Segment, Draggable, LineChart, usePlot, rng, num, r2, type Series, type Vec2 } from '@/widgets/kit';
 
@@ -48,7 +50,9 @@ function MapLabels() {
   </g>;
 }
 
-export default function SetarStabilityMap() {
+export default function SetarStabilityMap({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [a, setA] = useState(-1.4);
   const [b, setB] = useState(-0.5);
   const [steps, setSteps] = useState(160);
@@ -62,48 +66,46 @@ export default function SetarStabilityMap() {
     setB(r2(Math.max(LOW, Math.min(HIGH, Math.round(p[1] * 20) / 20))));
   };
 
-  return <Widget
-    hint="Arrastra el punto o cambia a y b. Compara una zona con |a| > 1 con la frontera del producto ab."
+  return <Widget locale={locale}
+    hint={tr("Arrastra el punto o cambia a y b. Compara una zona con |a| > 1 con la frontera del producto ab.")}
     onReset={() => { setA(-1.4); setB(-0.5); setSteps(160); setSeed(1); }}
     controls={<>
-      <Slider label="a, régimen X anterior ≥ 0" value={a} min={LOW} max={HIGH} step={0.05} onChange={(v) => move([v, b])} format={(v) => num(v, 2)} />
-      <Slider label="b, régimen X anterior < 0" value={b} min={LOW} max={HIGH} step={0.05} onChange={(v) => move([a, v])} format={(v) => num(v, 2)} />
-      <Slider label="Horizonte simulado" value={steps} min={40} max={400} step={40} onChange={setSteps} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={5} step={1} onChange={setSeed} />
+      <Slider label={tr("a, régimen X anterior ≥ 0")} value={a} min={LOW} max={HIGH} step={0.05} onChange={(v) => move([v, b])} format={(v) => num(v, 2)} />
+      <Slider label={tr("b, régimen X anterior < 0")} value={b} min={LOW} max={HIGH} step={0.05} onChange={(v) => move([a, v])} format={(v) => num(v, 2)} />
+      <Slider label={tr("Horizonte simulado")} value={steps} min={40} max={400} step={40} onChange={setSteps} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={5} step={1} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="Clasificación teórica" value={classification === 'interior' ? 'Ergódica' : classification === 'boundary' ? 'Frontera' : 'No ergódica'} emphasis />
-      <Readout label="Producto ab" value={num(a * b, 3)} />
-      <Readout label="Trayectorias detenidas por límite" value={`${censored} / ${STARTS.length}`} />
-      <Readout label="Límite de magnitud" value="10.000" />
+      <Readout label={tr("Clasificación teórica")} value={classification === 'interior' ? tr("Ergódica") : classification === 'boundary' ? tr("Frontera") : tr("No ergódica")} emphasis />
+      <Readout label={tr("Producto ab")} value={num(a * b, 3)} />
+      <Readout label={tr("Trayectorias detenidas por límite")} value={`${censored} / ${STARTS.length}`} />
+      <Readout label={tr("Límite de magnitud")} value="10.000" />
     </>}
   >
     <div style={{ minWidth: 0, padding: '0.25rem' }}>
-      <p style={{ margin: '0 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Plano de parámetros: eje horizontal a y eje vertical b.</p>
+      <p style={{ margin: '0 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Plano de parámetros: eje horizontal a y eje vertical b.")}{""}</p>
       <Legend items={[
-        { label: 'Interior ergódico', color: 'var(--viz-1)', kind: 'area' },
-        { label: 'Fronteras de las desigualdades', color: 'var(--ink-2)', kind: 'dash' },
-        { label: 'Par elegido', color: 'var(--viz-5)', kind: 'dot' },
+        { label: tr("Interior ergódico"), color: 'var(--viz-1)', kind: 'area' },
+        { label: tr("Fronteras de las desigualdades"), color: 'var(--ink-2)', kind: 'dash' },
+        { label: tr("Par elegido"), color: 'var(--viz-5)', kind: 'dot' },
       ]} />
-      <Plot x={[-2.45, 1.65]} y={[-2.4, 1.65]} height={260} equal={false} grid={false} axes={false} ticks={false} ariaLabel="Región teórica de ergodicidad en el plano de parámetros" onClick={move}>
+      <Plot x={[-2.45, 1.65]} y={[-2.4, 1.65]} height={260} equal={false} grid={false} axes={false} ticks={false} ariaLabel={tr("Región teórica de ergodicidad en el plano de parámetros")} onClick={move}>
         <Polygon points={REGION} fill="var(--viz-1)" fillOpacity={0.22} stroke="none" width={0} />
         <Segment from={[1, LOW]} to={[1, 1]} color="var(--ink-2)" dashed width={1.2} />
         <Segment from={[LOW, 1]} to={[1, 1]} color="var(--ink-2)" dashed width={1.2} />
         <Curve points={HYPERBOLA} color="var(--ink-2)" dashed width={1.2} />
-        <Draggable value={[a, b]} onChange={move} constrain={(p) => [Math.max(LOW, Math.min(HIGH, p[0])), Math.max(LOW, Math.min(HIGH, p[1]))]} color="var(--viz-5)" name="coeficientes a y b" />
+        <Draggable value={[a, b]} onChange={move} constrain={(p) => [Math.max(LOW, Math.min(HIGH, p[0])), Math.max(LOW, Math.min(HIGH, p[1]))]} color="var(--viz-5)" name={tr("coeficientes a y b")} />
         <MapLabels />
       </Plot>
-      <p style={{ margin: '0.7rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Tres trayectorias desde valores iniciales distintos; eje horizontal: paso temporal.</p>
-      <LineChart series={series} x={{ label: 'paso t' }} height={220} endDots={false} hover={false} />
+      <p style={{ margin: '0.7rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Tres trayectorias desde valores iniciales distintos; eje horizontal: paso temporal.")}{""}</p>
+      <LineChart series={series} x={{ label: tr("paso t") }} height={220} endDots={false} hover={false} />
       <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Xₜ = aXₜ₋₁ + εₜ cuando Xₜ₋₁ ≥ 0; si Xₜ₋₁ &lt; 0 se usa bXₜ₋₁ + εₜ. Las innovaciones son normales estándar independientes. Cada trayectoria empieza en el valor indicado y usa su propio flujo pseudoaleatorio reproducible. Se detiene al alcanzar |Xₜ| ≥ 10.000 y se incluye el valor que cruzó el límite.
+        {"\n        "}{tr("Xₜ = aXₜ₋₁ + εₜ cuando Xₜ₋₁ ≥ 0; si Xₜ₋₁ < 0 se usa bXₜ₋₁ + εₜ. Las innovaciones son normales estándar independientes. Cada trayectoria empieza en el valor indicado y usa su propio flujo pseudoaleatorio reproducible. Se detiene al alcanzar |Xₜ| ≥ 10.000 y se incluye el valor que cruzó el límite.")}{"\n      "}</p>
+      <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
+        {"\n        "}{tr("Para este modelo, la región ergódica interior satisface simultáneamente a < 1, b < 1 y ab < 1. Aquí las fronteras se muestran sin clasificar: la región coloreada representa las desigualdades estrictas. Fuente:")}{" "}<a href="https://doi.org/10.2307/3213639" target="_blank" rel="noreferrer">{""}{tr("Petruccelli y Woolford (1984), teorema 2.1")}{""}</a>.
       </p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Para este modelo, la región ergódica interior satisface simultáneamente a &lt; 1, b &lt; 1 y ab &lt; 1. Aquí las fronteras se muestran sin clasificar: la región coloreada representa las desigualdades estrictas. Fuente: <a href="https://doi.org/10.2307/3213639" target="_blank" rel="noreferrer">Petruccelli y Woolford (1984), teorema 2.1</a>.
-      </p>
-      <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Con a negativo de módulo mayor que uno, el régimen positivo puede amplificar un paso y cambiar el signo; un b negativo adecuado puede devolver la trayectoria con producto ab &lt; 1. El ruido puede alterar los cambios de régimen. Una trayectoria finita, incluida una detenida por el límite, no demuestra estabilidad ni escape definitivo.
-      </p>
+        {"\n        "}{tr("Con a negativo de módulo mayor que uno, el régimen positivo puede amplificar un paso y cambiar el signo; un b negativo adecuado puede devolver la trayectoria con producto ab < 1. El ruido puede alterar los cambios de régimen. Una trayectoria finita, incluida una detenida por el límite, no demuestra estabilidad ni escape definitivo.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

@@ -67,7 +67,8 @@ function roundToy(x: number, t: Toy): number {
 
 const DEFAULT = { w: 3, m: 3, sub: true, zoom: 2, lx: -4.4 };
 
-export default function ToyFloatLine() {
+export default function ToyFloatLine({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, W] = useWidth<HTMLDivElement>(640);
   const [w, setW] = useState(DEFAULT.w);
@@ -176,12 +177,13 @@ export default function ToyFloatLine() {
   const xTickStep = Math.ceil(xTicks.length / (narrow ? 6 : 12));
 
   const status = !sub
-    ? { tone: 'warn' as const, text: `Sin subnormales, entre $0$ y $2^{${t.emin}} = ${sci(2 ** t.emin)}$ no hay nada: el agujero mide $${sci(gapZero)}$, ${gapZero / eps >= 2 ? `${gapZero / eps} veces` : 'más que'} el espaciado $\\varepsilon = ${sci(eps)}$ junto a 1. Un resultado en esa zona se redondea a $0$ o a $2^{${t.emin}}$, con error relativo de hasta el 100 %.` }
+    ? { tone: 'warn' as const, text: english ? `Without subnormals, there is nothing between $0$ and $2^{${t.emin}} = ${sci(2 ** t.emin)}$: the gap is $${sci(gapZero)}$, ${gapZero / eps >= 2 ? `${gapZero / eps} times` : 'more than'} the spacing $\\varepsilon = ${sci(eps)}$ near 1. A result there rounds to $0$ or $2^{${t.emin}}$, with relative error up to 100%.` : `Sin subnormales, entre $0$ y $2^{${t.emin}} = ${sci(2 ** t.emin)}$ no hay nada: el agujero mide $${sci(gapZero)}$, ${gapZero / eps >= 2 ? `${gapZero / eps} veces` : 'más que'} el espaciado $\\varepsilon = ${sci(eps)}$ junto a 1. Un resultado en esa zona se redondea a $0$ o a $2^{${t.emin}}$, con error relativo de hasta el 100 %.` }
     : null;
 
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setW(DEFAULT.w);
         setM(DEFAULT.m);
@@ -189,29 +191,29 @@ export default function ToyFloatLine() {
         setZoom(DEFAULT.zoom);
         setLx(DEFAULT.lx);
       }}
-      hint="Cambia el zoom y mira cómo se duplica el espaciado en cada binada. Desactiva los subnormales y lleva $x$ hacia la izquierda."
+      hint={english ? 'Change the zoom and see how spacing doubles in each binade. Turn off subnormals and move $x$ left.' : 'Cambia el zoom y mira cómo se duplica el espaciado en cada binada. Desactiva los subnormales y lleva $x$ hacia la izquierda.'}
       controls={
         <>
-          <ControlGroup title="Formato">
-            <Slider label="bits de exponente $w$" value={w} min={2} max={4} step={1} onChange={(v) => setW(v)} format={(v) => `${v} (sesgo ${2 ** (v - 1) - 1})`} />
-            <Slider label="bits de fracción $m$ (precisión $p = m + 1$)" value={m} min={1} max={4} step={1} onChange={(v) => setM(v)} format={(v) => String(v)} />
-            <Toggle label="subnormales" checked={sub} onChange={setSub} color={C_SUB} />
+          <ControlGroup title={english ? 'Format' : 'Formato'}>
+            <Slider label={english ? 'exponent bits $w$' : 'bits de exponente $w$'} value={w} min={2} max={4} step={1} onChange={(v) => setW(v)} format={(v) => `${v} (${english ? 'bias' : 'sesgo'} ${2 ** (v - 1) - 1})`} />
+            <Slider label={english ? 'fraction bits $m$ (precision $p = m + 1$)' : 'bits de fracción $m$ (precisión $p = m + 1$)'} value={m} min={1} max={4} step={1} onChange={(v) => setM(v)} format={(v) => String(v)} />
+            <Toggle label={english ? 'subnormals' : 'subnormales'} checked={sub} onChange={setSub} color={C_SUB} />
           </ControlGroup>
-          <Slider label="zoom: la recta llega hasta $2^z$" value={z} min={zMin} max={zMax} step={1} onChange={(v) => setZoom(v)} format={(v) => `z = ${v}`} />
-          <Slider label="$x$ (escala logarítmica)" value={lxc} min={lxMin} max={lxMax} step={0.01} onChange={(v) => setLx(v)} format={(v) => sci(2 ** v, 3)} color={C_X} />
+          <Slider label={english ? 'zoom: number line ends at $2^z$' : 'zoom: la recta llega hasta $2^z$'} value={z} min={zMin} max={zMax} step={1} onChange={(v) => setZoom(v)} format={(v) => `z = ${v}`} />
+          <Slider label={english ? '$x$ (logarithmic scale)' : '$x$ (escala logarítmica)'} value={lxc} min={lxMin} max={lxMax} step={0.01} onChange={(v) => setLx(v)} format={(v) => sci(2 ** v, 3)} color={C_X} />
         </>
       }
       readouts={
         <>
-          <Readout label="Valores finitos (con $\pm 0$)" value={`${nFinite}`} />
-          <Readout label="$\varepsilon = 2^{-m}$ (espaciado en $[1, 2)$)" value={`${sci(eps)} = 2^−${m}`} />
-          <Readout label="$u = 2^{-p}$ (unidad de redondeo)" value={`${sci(u)} = 2^−${m + 1}`} />
-          <Readout label="Menor normal y menor subnormal" value={`${sci(2 ** t.emin)} y ${sub ? sci(2 ** (t.emin - t.m)) : '(ninguno)'}`} />
-          <Readout label="Mayor finito" value={sci(t.max, 4)} />
-          <Readout label="$x$, $\mathrm{fl}(x)$ y error relativo" value={`${sci(x, 3)} → ${sci(fx, 4)}: ${relErr === 0 ? '0' : sci(relErr, 2)}`} emphasis={relErr > u} />
+          <Readout label={english ? 'Finite values (including $\\pm 0$)' : 'Valores finitos (con $\\pm 0$)'} value={`${nFinite}`} />
+          <Readout label={english ? '$\\varepsilon = 2^{-m}$ (spacing in $[1, 2)$)' : '$\\varepsilon = 2^{-m}$ (espaciado en $[1, 2)$)'} value={`${sci(eps)} = 2^−${m}`} />
+          <Readout label={english ? '$u = 2^{-p}$ (unit roundoff)' : '$u = 2^{-p}$ (unidad de redondeo)'} value={`${sci(u)} = 2^−${m + 1}`} />
+          <Readout label={english ? 'Smallest normal and smallest subnormal' : 'Menor normal y menor subnormal'} value={`${sci(2 ** t.emin)} ${english ? 'and' : 'y'} ${sub ? sci(2 ** (t.emin - t.m)) : (english ? '(none)' : '(ninguno)')}`} />
+          <Readout label={english ? 'Largest finite' : 'Mayor finito'} value={sci(t.max, 4)} />
+          <Readout label={english ? '$x$, $\\mathrm{fl}(x)$ and relative error' : '$x$, $\\mathrm{fl}(x)$ y error relativo'} value={`${sci(x, 3)} → ${sci(fx, 4)}: ${relErr === 0 ? '0' : sci(relErr, 2)}`} emphasis={relErr > u} />
           {relErr > u && (
             <Callout tone="warn">
-              <RichText text={`Error relativo mayor que $u$: $x$ está por debajo de $2^{${t.emin}}$, donde la cota $|\\mathrm{fl}(x) - x| \\le u|x|$ deja de valer.`} />
+              <RichText text={english ? `Relative error exceeds $u$: $x$ is below $2^{${t.emin}}$, where the bound $|\\mathrm{fl}(x) - x| \\le u|x|$ no longer holds.` : `Error relativo mayor que $u$: $x$ está por debajo de $2^{${t.emin}}$, donde la cota $|\\mathrm{fl}(x) - x| \\le u|x|$ deja de valer.`} />
             </Callout>
           )}
           {status && (
@@ -223,7 +225,7 @@ export default function ToyFloatLine() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H1} role="img" aria-label="Valores positivos del formato de juguete sobre la recta real" style={{ display: 'block' }}>
+        <svg width={W} height={H1} role="img" aria-label={english ? 'Positive values of the toy format on the real number line' : 'Valores positivos del formato de juguete sobre la recta real'} style={{ display: 'block' }}>
           {/* corchetes de espaciado por binada */}
           {binades.map((b) => {
             const a = Math.max(0, b.a);
@@ -275,9 +277,9 @@ export default function ToyFloatLine() {
           ))}
         </svg>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.25rem' }}>
-          <RichText text="Error relativo $|\mathrm{fl}(x) - x|/|x|$ en todo el rango (ejes en escala $\log_2$)" />
+          <RichText text={english ? 'Relative error $|\\mathrm{fl}(x) - x|/|x|$ across the range ($\\log_2$ axes)' : 'Error relativo $|\\mathrm{fl}(x) - x|/|x|$ en todo el rango (ejes en escala $\\log_2$)'} />
         </div>
-        <svg width={W} height={H2} role="img" aria-label="Error relativo del redondeo en función de x" style={{ display: 'block' }}>
+        <svg width={W} height={H2} role="img" aria-label={english ? 'Relative rounding error as a function of x' : 'Error relativo del redondeo en función de x'} style={{ display: 'block' }}>
           {/* zona subnormal */}
           <rect x={gx(gx0)} y={mT} width={Math.max(0, r2(gx(t.emin) - gx(gx0)))} height={pH} fill={sub ? C_SUB : 'var(--viz-8)'} opacity={0.08} />
           {yTicks.map((k) => (
@@ -309,9 +311,9 @@ export default function ToyFloatLine() {
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: 'binadas normales (colores alternos)', color: C_B0, kind: 'line' },
-              { label: 'subnormales', color: C_SUB, kind: 'line' },
-              { label: 'error relativo del redondeo', color: C_ERR, kind: 'line' },
+              { label: english ? 'normal binades (alternating colors)' : 'binadas normales (colores alternos)', color: C_B0, kind: 'line' },
+              { label: english ? 'subnormals' : 'subnormales', color: C_SUB, kind: 'line' },
+              { label: english ? 'relative rounding error' : 'error relativo del redondeo', color: C_ERR, kind: 'line' },
               { label: '$x$ y $\\mathrm{fl}(x)$', color: C_X, kind: 'dot' },
             ]}
           />

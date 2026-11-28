@@ -42,7 +42,8 @@ const DIMS = ['2', '10', '100', '1000'] as const;
 type Dim = (typeof DIMS)[number];
 type Panel = 'f' | 'y';
 
-export default function SaddleEscape() {
+export default function SaddleEscape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [gam, setGam] = useState(0.5);
@@ -130,6 +131,17 @@ export default function SaddleEscape() {
 
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg = '';
+  if (en) {
+  if (exact) {
+    tone = 'warn';
+    msg = 'With exactly $y_0 = 0$, GD remains on the stable manifold forever: $y_k = 0$ and it converges to the saddle. This measure-zero case is the only one where GD fails. PGD escapes.';
+  } else if (gdEsc !== null && pgdEsc !== null && gdEsc > 1.5 * pgdEsc) {
+    tone = 'good';
+    msg = `The GD plateau lasts until $|y_k| = (1 + 2\\eta\\gamma)^k|y_0|$ grows: about $${num(predGD, 0)}$ iterations, $${num(Math.log(10) / rate, 1)}$ for each decimal digit of $|y_0|$. PGD does not wait: as soon as $\\norm{\\grad f}$ is small, a perturbation of radius $r$ gives $|y| \\approx r/\\sqrt{d}$.`;
+  } else {
+    msg = 'Far from the stable manifold, GD already escapes quickly and perturbation adds nothing. Lower $\\log_{10}|y_0|$ or select “$y_0 = 0$”.';
+  }
+  } else {
   if (exact) {
     tone = 'warn';
     msg = 'Con $y_0 = 0$ exacto, GD se queda en la variedad estable para siempre: $y_k = 0$ y converge a la silla. Un punto de medida cero, pero el único caso en que GD falla. PGD ni se entera.';
@@ -139,49 +151,51 @@ export default function SaddleEscape() {
   } else {
     msg = 'Desde lejos de la variedad estable, GD ya escapa deprisa y la perturbación no aporta nada. Baja $\\log_{10}|y_0|$ o marca «$y_0 = 0$».';
   }
+  }
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa reproducir. Acerca el punto de partida a la variedad estable (y₀ cada vez menor) y compara la meseta de GD con la de GD perturbado; después sube la dimensión."
+      hint={en ? "Press play. Move the starting point toward the stable manifold (smaller y₀) and compare the GD plateau with perturbed GD; then increase the dimension." : "Pulsa reproducir. Acerca el punto de partida a la variedad estable (y₀ cada vez menor) y compara la meseta de GD con la de GD perturbado; después sube la dimensión."}
       controls={
         <>
-          <Slider label="Distancia a la variedad estable, log₁₀|y₀|" value={logY0} min={-15} max={-1} step={1} onChange={(v) => { setLogY0(v); setExact(false); }} format={(v) => num(v, 0)} disabled={exact} />
-          <Toggle label="Empezar sobre la variedad (y₀ = 0)" checked={exact} onChange={setExact} />
-          <Slider label="Curvatura negativa γ" value={gam} min={0.1} max={1} step={0.05} onChange={setGam} format={(v) => num(v, 2)} />
-          <Slider label="Radio de la perturbación r" value={radius} min={0.005} max={0.2} step={0.005} onChange={setRadius} format={(v) => num(v, 3)} />
-          <Segmented<Dim> label="Dimensión d" value={dim} onChange={setDim} options={DIMS.map((v) => ({ value: v, label: v }))} />
+          <Slider label={en ? "Distance to stable manifold, log₁₀|y₀|" : "Distancia a la variedad estable, log₁₀|y₀|"} value={logY0} min={-15} max={-1} step={1} onChange={(v) => { setLogY0(v); setExact(false); }} format={(v) => num(v, 0)} disabled={exact} />
+          <Toggle label={en ? "Start on the manifold (y₀ = 0)" : "Empezar sobre la variedad (y₀ = 0)"} checked={exact} onChange={setExact} />
+          <Slider label={en ? "Negative curvature γ" : "Curvatura negativa γ"} value={gam} min={0.1} max={1} step={0.05} onChange={setGam} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Perturbation radius r" : "Radio de la perturbación r"} value={radius} min={0.005} max={0.2} step={0.005} onChange={setRadius} format={(v) => num(v, 3)} />
+          <Segmented<Dim> label={en ? "Dimension d" : "Dimensión d"} value={dim} onChange={setDim} options={DIMS.map((v) => ({ value: v, label: v }))} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra perturbación</Button>
-            <Button onClick={measure}>Medir 200 ensayos</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another perturbation' : 'Otra perturbación'}</Button>
+            <Button onClick={measure}>{en ? 'Measure 200 trials' : 'Medir 200 ensayos'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="iteración k" value={`${k} / ${K}`} />
-          <Readout label="GD: escapa en" value={gdEsc === null ? (exact ? 'nunca' : `> ${K}`) : `k = ${gdEsc}`} color={C_GD} emphasis />
-          <Readout label="predicción para GD" value={Number.isFinite(predGD) ? `≈ ${num(predGD, 0)}` : '∞'} color="var(--ink-2)" />
-          <Readout label="PGD: escapa en" value={pgdEsc === null ? `> ${K}` : `k = ${pgdEsc}`} color={C_PGD} emphasis />
-          <Readout label="perturbaciones de PGD hasta escapar" value={String(kicks.length)} />
-          {stats && stats.key === statKey && <Readout label={`PGD en d = ${stats.d}, desde y₀ = 0 (media; percentil 95)`} value={`${num(stats.mean, 0)}; ${stats.p95}`} color={C_PGD} />}
+          <Readout label={en ? "iteration k" : "iteración k"} value={`${k} / ${K}`} />
+          <Readout label={en ? "GD: escapes at" : "GD: escapa en"} value={gdEsc === null ? (exact ? (en ? 'never' : 'nunca') : `> ${K}`) : `k = ${gdEsc}`} color={C_GD} emphasis />
+          <Readout label={en ? "GD prediction" : "predicción para GD"} value={Number.isFinite(predGD) ? `≈ ${num(predGD, 0)}` : '∞'} color="var(--ink-2)" />
+          <Readout label={en ? "PGD: escapes at" : "PGD: escapa en"} value={pgdEsc === null ? `> ${K}` : `k = ${pgdEsc}`} color={C_PGD} emphasis />
+          <Readout label={en ? "PGD perturbations before escape" : "perturbaciones de PGD hasta escapar"} value={String(kicks.length)} />
+          {stats && stats.key === statKey && <Readout label={`PGD ${en ? 'at' : 'en'} d = ${stats.d}, ${en ? 'from' : 'desde'} y₀ = 0 (${en ? 'mean; 95th percentile' : 'media; percentil 95'})`} value={`${num(stats.mean, 0)}; ${stats.p95}`} color={C_PGD} />}
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-2.1, 2.1]} y={[-YM, YM]} height={narrow ? 280 : 340} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel="Curvas de nivel de la silla con las trayectorias de GD y de GD perturbado">
+      <Plot x={[-2.1, 2.1]} y={[-YM, YM]} height={narrow ? 280 : 340} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel={en ? "Saddle contours with GD and perturbed GD trajectories" : "Curvas de nivel de la silla con las trayectorias de GD y de GD perturbado"}>
         <Contours f={(s, y) => saddleF(s * s, y, gam)} levels={levels} color="var(--ink-3)" width={1} resolution={110} />
         <Segment from={[-2.1, 0]} to={[2.1, 0]} color={C_MAN} width={2.5} dashed />
         <Segment from={[0, -YM]} to={[0, YM]} color="var(--viz-grid)" width={1} />
-        <PlotText at={[2.05, 0]} anchor="end" offset={[0, -14]} style={{ fill: C_MAN, fontSize: 11 }}>{'variedad estable (y = 0)'}</PlotText>
+        <PlotText at={[2.05, 0]} anchor="end" offset={[0, -14]} style={{ fill: C_MAN, fontSize: 11 }}>{en ? 'stable manifold (y = 0)' : 'variedad estable (y = 0)'}</PlotText>
         <PlotText at={[0.06, YM]} anchor="start" offset={[0, 10]} style={{ fill: 'var(--ink-3)', fontSize: 11, fontWeight: 400 }}>{'y'}</PlotText>
         <PlotText at={[-2.05, 0]} anchor="start" offset={[0, 11]} style={{ fill: 'var(--ink-3)', fontSize: 11, fontWeight: 400 }}>{hDim}</PlotText>
         <PointMark at={[0, ymin]} color="var(--ink-2)" r={4.5} hollow />
         <PointMark at={[0, -ymin]} color="var(--ink-2)" r={4.5} hollow />
-        <PlotText at={[0, ymin]} anchor="start" offset={[9, 0]} style={{ fontSize: 11, fontWeight: 400 }}>{'mínimo'}</PlotText>
-        <PlotText at={[0, 0]} anchor="start" offset={[8, 12]} style={{ fontSize: 11, fontWeight: 400 }}>{'silla'}</PlotText>
+        <PlotText at={[0, ymin]} anchor="start" offset={[9, 0]} style={{ fontSize: 11, fontWeight: 400 }}>{en ? 'minimum' : 'mínimo'}</PlotText>
+        <PlotText at={[0, 0]} anchor="start" offset={[8, 12]} style={{ fontSize: 11, fontWeight: 400 }}>{en ? 'saddle' : 'silla'}</PlotText>
         <PointMark at={[0, 0]} color="var(--ink)" r={4} />
         {runs && (
           <>
@@ -196,17 +210,17 @@ export default function SaddleEscape() {
         )}
         <PointMark at={[X0, 0]} color="var(--ink-2)" r={4} hollow />
       </Plot>
-      <Player stepper={stepper} label={() => `iteración ${k}`} />
+      <Player locale={locale} stepper={stepper} label={() => `${en ? 'iteration' : 'iteración'} ${k}`} />
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.25rem 0.75rem', margin: '0.35rem 0 0 0.25rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-          <RichText text={panel === 'f' ? String.raw`$f(\vb{x}_k) - f^\star$ por iteración (escala log): la meseta es la silla` : String.raw`Distancia a la variedad estable $|y_k|$ (escala log)`} />
+          <RichText text={panel === 'f' ? (en ? String.raw`$f(\vb{x}_k) - f^\star$ per iteration (log scale): the plateau is the saddle` : String.raw`$f(\vb{x}_k) - f^\star$ por iteración (escala log): la meseta es la silla`) : (en ? String.raw`Distance to the stable manifold $|y_k|$ (log scale)` : String.raw`Distancia a la variedad estable $|y_k|$ (escala log)`)} />
         </div>
-        <Segmented<Panel> value={panel} onChange={setPanel} options={[{ value: 'f', label: 'Pérdida' }, { value: 'y', label: '|y|' }]} />
+        <Segmented<Panel> value={panel} onChange={setPanel} options={[{ value: 'f', label: en ? 'Loss' : 'Pérdida' }, { value: 'y', label: '|y|' }]} />
       </div>
-      <Plot x={[0, K]} y={[lo, hi]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 44, right: 12, top: 8, bottom: 30 }} ariaLabel="Evolución de la pérdida o de la distancia a la variedad estable">
-        <AxesGrid xTicks={niceTicks(0, K, narrow ? 4 : 6)} yTicks={decadeTicks(lo, hi, 5)} xLabel="iteración k" />
+      <Plot x={[0, K]} y={[lo, hi]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 44, right: 12, top: 8, bottom: 30 }} ariaLabel={en ? "Loss or distance to stable manifold over time" : "Evolución de la pérdida o de la distancia a la variedad estable"}>
+        <AxesGrid xTicks={niceTicks(0, K, narrow ? 4 : 6)} yTicks={decadeTicks(lo, hi, 5)} xLabel={en ? "iteration k" : "iteración k"} />
         {panel === 'f' && <Segment from={[0, Math.log10(gam * gam)]} to={[K, Math.log10(gam * gam)]} color="var(--ink-3)" width={1} dashed />}
-        {panel === 'f' && <PlotText at={[K, Math.log10(gam * gam)]} anchor="end" offset={[-4, -9]} style={{ fontSize: 10, fontWeight: 400, fill: 'var(--ink-3)' }}>{'valor en la silla'}</PlotText>}
+        {panel === 'f' && <PlotText at={[K, Math.log10(gam * gam)]} anchor="end" offset={[-4, -9]} style={{ fontSize: 10, fontWeight: 400, fill: 'var(--ink-3)' }}>{en ? 'value at the saddle' : 'valor en la silla'}</PlotText>}
         {panel === 'y' && <Segment from={[0, Math.log10(Math.sqrt(gam))]} to={[K, Math.log10(Math.sqrt(gam))]} color="var(--ink-3)" width={1} dashed />}
         {runs && (
           <>
@@ -221,8 +235,8 @@ export default function SaddleEscape() {
         <Legend
           items={[
             { label: 'GD', color: C_GD, kind: 'line' },
-            { label: 'GD perturbado (círculo: perturbación)', color: C_PGD, kind: 'dash' },
-            { label: 'variedad estable de la silla', color: C_MAN, kind: 'dash' },
+            { label: en ? 'Perturbed GD (circle: perturbation)' : 'GD perturbado (círculo: perturbación)', color: C_PGD, kind: 'dash' },
+            { label: en ? 'saddle stable manifold' : 'variedad estable de la silla', color: C_MAN, kind: 'dash' },
           ]}
         />
       </div>

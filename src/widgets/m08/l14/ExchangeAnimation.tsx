@@ -26,7 +26,8 @@ function startOrder(kind: Start, jobs: Job[], seed: number): number[] {
   return out;
 }
 
-export default function ExchangeAnimation() {
+export default function ExchangeAnimation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [setKey, setSetKey] = useState<string>('base');
   const [start, setStart] = useState<Start>('reverse');
   const [seed, setSeed] = useState(3);
@@ -76,10 +77,10 @@ export default function ExchangeAnimation() {
     const after = schedule(next, jobs).L;
     setNote(
       a.d > b.d
-        ? `Intercambio manual de ${order[i]} y ${order[i + 1]}: era una inversión (plazos ${a.d} > ${b.d}) y el retraso máximo pasa de ${before} a ${after}.`
+        ? (en ? `Manual swap of ${order[i]} and ${order[i + 1]}: this was an inversion (deadlines ${a.d} > ${b.d}) and maximum lateness changes from ${before} to ${after}.` : `Intercambio manual de ${order[i]} y ${order[i + 1]}: era una inversión (plazos ${a.d} > ${b.d}) y el retraso máximo pasa de ${before} a ${after}.`)
         : a.d === b.d
-          ? `Intercambio manual de ${order[i]} y ${order[i + 1]}: tienen el mismo plazo (${a.d}), así que el retraso máximo no cambia (${before} a ${after}).`
-          : `Intercambio manual de ${order[i]} y ${order[i + 1]}: no era una inversión (plazos ${a.d} < ${b.d}), y aquí el retraso máximo pasa de ${before} a ${after}${after > before ? ': empeora' : ''}.`,
+          ? (en ? `Manual swap of ${order[i]} and ${order[i + 1]}: they have the same deadline (${a.d}), so maximum lateness does not change (${before} to ${after}).` : `Intercambio manual de ${order[i]} y ${order[i + 1]}: tienen el mismo plazo (${a.d}), así que el retraso máximo no cambia (${before} a ${after}).`)
+          : (en ? `Manual swap of ${order[i]} and ${order[i + 1]}: this was not an inversion (deadlines ${a.d} < ${b.d}), and here maximum lateness changes from ${before} to ${after}${after > before ? ': it worsens' : ''}.` : `Intercambio manual de ${order[i]} y ${order[i + 1]}: no era una inversión (plazos ${a.d} < ${b.d}), y aquí el retraso máximo pasa de ${before} a ${after}${after > before ? ': empeora' : ''}.`),
     );
     setBase(next);
     stepper.setPlaying(false);
@@ -120,9 +121,9 @@ export default function ExchangeAnimation() {
     const di = byId.get(i)!.d;
     const dj = byId.get(j)!.d;
     const after = Math.max(sch.late[i], sch.late[j]);
-    explain = `Paso ${s}: la tarea ${i} (plazo ${di}) iba delante de la ${j} (plazo ${dj}), una inversión. Antes: retrasos ${prev.late[i]} y ${prev.late[j]}. Después: ${sch.late[i]} y ${sch.late[j]}. El mayor de los dos pasa de ${Math.max(prev.late[i], prev.late[j])} a ${after} (nunca sube) y las demás tareas no se tocan, así que el retraso máximo no puede subir. Ahora vale ${sch.L}.`;
-  } else if (s === 0 && frames.length === 1) explain = 'Este orden no tiene inversiones: está ordenado por plazos. Es el orden de plazos más cercanos primero, y su retraso máximo es el menor posible.';
-  else explain = 'Estado inicial. Pulsa reproducir: cada paso intercambia la primera inversión adyacente (una tarea con plazo mayor justo delante de otra con plazo menor).';
+    explain = (en ? `Step ${s}: job ${i} (deadline ${di}) preceded job ${j} (deadline ${dj}), an inversion. Before: lateness values ${prev.late[i]} and ${prev.late[j]}. After: ${sch.late[i]} and ${sch.late[j]}. The larger of the two changes from ${Math.max(prev.late[i], prev.late[j])} to ${after} (never increases); the other jobs are untouched, so maximum lateness cannot increase. It is now ${sch.L}.` : `Paso ${s}: la tarea ${i} (plazo ${di}) iba delante de la ${j} (plazo ${dj}), una inversión. Antes: retrasos ${prev.late[i]} y ${prev.late[j]}. Después: ${sch.late[i]} y ${sch.late[j]}. El mayor de los dos pasa de ${Math.max(prev.late[i], prev.late[j])} a ${after} (nunca sube) y las demás tareas no se tocan, así que el retraso máximo no puede subir. Ahora vale ${sch.L}.`);
+  } else if (s === 0 && frames.length === 1) explain = en ? 'This order has no inversions: it is sorted by deadlines. Earliest-deadline-first has the smallest possible maximum lateness.' : 'Este orden no tiene inversiones: está ordenado por plazos. Es el orden de plazos más cercanos primero, y su retraso máximo es el menor posible.';
+  else explain = en ? 'Initial state. Press play: each step swaps the first adjacent inversion (a job with a later deadline immediately before one with an earlier deadline).' : 'Estado inicial. Pulsa reproducir: cada paso intercambia la primera inversión adyacente (una tarea con plazo mayor justo delante de otra con plazo menor).';
 
   const maxL = Math.max(1, ...Ls);
   const chX = (k: number) => px(x0 + (frames.length === 1 ? plotW / 2 : (k / (frames.length - 1)) * plotW));
@@ -130,48 +131,49 @@ export default function ExchangeAnimation() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce los intercambios o avanza paso a paso. Para ver por qué solo valen las inversiones, pulsa un botón ⇄ entre dos tareas e intercambia a mano un par que NO sea una inversión."
+      hint={en ? "Play the exchanges or advance step by step. To see why the argument requires inversions, press a ⇄ button between two jobs and manually swap a pair that is NOT an inversion." : "Reproduce los intercambios o avanza paso a paso. Para ver por qué solo valen las inversiones, pulsa un botón ⇄ entre dos tareas e intercambia a mano un par que NO sea una inversión."}
       controls={
         <>
           <Select
-            label="Tareas"
+            label={en ? "Jobs" : "Tareas"}
             value={setKey}
             onChange={changeSet}
             options={[
-              { value: 'base', label: JOB_SETS.base.label },
-              { value: 'spt', label: JOB_SETS.spt.label },
-              { value: 'slack', label: JOB_SETS.slack.label },
+              { value: 'base', label: en ? 'Rules disagree' : JOB_SETS.base.label },
+              { value: 'spt', label: en ? 'Shortest first fails' : JOB_SETS.spt.label },
+              { value: 'slack', label: en ? 'Slack first fails' : JOB_SETS.slack.label },
             ]}
           />
           <Segmented<Start>
-            label="Orden de partida"
+            label={en ? "Starting order" : "Orden de partida"}
             value={start}
             onChange={changeStart}
             options={[
-              { value: 'reverse', label: 'Peor' },
-              { value: 'shuffle', label: 'Al azar' },
-              { value: 'spt', label: 'Más corto' },
-              { value: 'slack', label: 'Holgura' },
+              { value: 'reverse', label: en ? 'Worst' : 'Peor' },
+              { value: 'shuffle', label: en ? 'Random' : 'Al azar' },
+              { value: 'spt', label: en ? 'Shortest' : 'Más corto' },
+              { value: 'slack', label: en ? 'Slack' : 'Holgura' },
             ]}
           />
-          <Button onClick={reshuffle}>Barajar otra vez</Button>
+          <Button onClick={reshuffle}>{en ? 'Shuffle again' : 'Barajar otra vez'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Retraso máximo $L$ ahora" value={String(sch.L)} color={VIZ(8)} emphasis />
-          <Readout label="$L$ de partida" value={String(L0)} />
-          <Readout label="$L$ por plazos" value={String(Lend)} color={VIZ(3)} />
-          <Readout label="Inversiones" value={String(inv)} color={VIZ(2)} />
-          <Readout label="Intercambio" value={`${s} de ${frames.length - 1}`} />
+          <Readout label={en ? "Current maximum lateness $L$" : "Retraso máximo $L$ ahora"} value={String(sch.L)} color={VIZ(8)} emphasis />
+          <Readout label={en ? "Initial $L$" : "$L$ de partida"} value={String(L0)} />
+          <Readout label={en ? "$L$ in deadline order" : "$L$ por plazos"} value={String(Lend)} color={VIZ(3)} />
+          <Readout label={en ? "Inversions" : "Inversiones"} value={String(inv)} color={VIZ(2)} />
+          <Readout label={en ? "Exchange" : "Intercambio"} value={`${s} ${en ? 'of' : 'de'} ${frames.length - 1}`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Diagrama de Gantt de las tareas, sus plazos, sus retrasos y la evolución del retraso máximo en los intercambios" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Gantt chart of jobs, deadlines, lateness and maximum lateness over exchanges" : "Diagrama de Gantt de las tareas, sus plazos, sus retrasos y la evolución del retraso máximo en los intercambios"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={x0} y={13} style={{ font: '600 0.76rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Orden de ejecución
+            {en ? 'Execution order' : 'Orden de ejecución'}
           </text>
           {/* eje de tiempo */}
           <line x1={X(0)} x2={X(axisMax)} y1={axisY} y2={axisY} stroke="var(--viz-axis)" strokeWidth={1.2} />
@@ -209,13 +211,13 @@ export default function ExchangeAnimation() {
                   </text>
                 )}
                 {late > 0 && <rect x={1} y={blockH - 4} width={px(bw)} height={4} rx={2} fill={VIZ(8)} />}
-                <title>{`Tarea ${id}: duración ${j.t}, plazo ${j.d}, termina en ${sch.fin[id]}, retraso ${late}`}</title>
+                <title>{en ? `Job ${id}: duration ${j.t}, deadline ${j.d}, finishes at ${sch.fin[id]}, lateness ${late}` : `Tarea ${id}: duración ${j.t}, plazo ${j.d}, termina en ${sch.fin[id]}, retraso ${late}`}</title>
               </g>
             );
           })}
           {/* botones de intercambio manual */}
           {order.slice(0, -1).map((id, i) => (
-            <g key={`s${id}`} style={{ transform: `translate(${X(sch.fin[id])}px, ${blockY + blockH + 8}px)`, transition: tr, cursor: 'pointer' }} onClick={() => swapAt(i)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); swapAt(i); } }} tabIndex={0} role="button" aria-label={`Intercambiar las tareas ${order[i]} y ${order[i + 1]}`}>
+            <g key={`s${id}`} style={{ transform: `translate(${X(sch.fin[id])}px, ${blockY + blockH + 8}px)`, transition: tr, cursor: 'pointer' }} onClick={() => swapAt(i)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); swapAt(i); } }} tabIndex={0} role="button" aria-label={en ? `Swap jobs ${order[i]} and ${order[i + 1]}` : `Intercambiar las tareas ${order[i]} y ${order[i + 1]}`}>
               <circle r={narrow ? 7 : 8} fill="var(--viz-surface)" stroke="var(--ink-3)" strokeWidth={1.2} />
               <text textAnchor="middle" dominantBaseline="central" style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)', pointerEvents: 'none' }}>
                 ⇄
@@ -225,7 +227,7 @@ export default function ExchangeAnimation() {
 
           {/* retraso de cada tarea */}
           <text x={x0} y={rowsTop - 10} style={{ font: '600 0.76rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Plazo (rombo), fin (círculo) y retraso (rojo)
+            {en ? 'Deadline (diamond), finish (circle) and lateness (red)' : 'Plazo (rombo), fin (círculo) y retraso (rojo)'}
           </text>
           {jobs.map((j, r) => {
             const y = rowsTop + r * rowH + rowH / 2;
@@ -253,12 +255,12 @@ export default function ExchangeAnimation() {
 
           {/* retraso máximo a lo largo de los intercambios */}
           <text x={x0} y={chartTop - 10} style={{ font: '600 0.76rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Retraso máximo tras cada intercambio (nunca sube)
+            {en ? 'Maximum lateness after each exchange (never increases)' : 'Retraso máximo tras cada intercambio (nunca sube)'}
           </text>
           <line x1={x0} x2={x0 + plotW} y1={chY(0)} y2={chY(0)} stroke="var(--viz-axis)" />
           <line x1={x0} x2={x0 + plotW} y1={chY(Lend)} y2={chY(Lend)} stroke={VIZ(3)} strokeDasharray="5 3" strokeWidth={1.2} />
           <text x={x0 + 4} y={chY(Lend) - 5} textAnchor="start" style={{ font: '500 10px var(--font-sans)', fill: VIZ(3) }}>
-            {`orden por plazos: ${Lend}`}
+            {`${en ? 'deadline order' : 'orden por plazos'}: ${Lend}`}
           </text>
           {frames.length > 1 && (
             <polyline
@@ -281,14 +283,14 @@ export default function ExchangeAnimation() {
         </svg>
         <Legend
           items={[
-            { label: 'duración $t_j$ (anchura del bloque)', color: VIZ(1), kind: 'area' },
-            { label: 'plazo $d_j$ (bandera y rombo)', color: 'var(--ink-3)', kind: 'dot' },
-            { label: 'retraso $\\ell_j$', color: VIZ(8), kind: 'area' },
+            { label: en ? 'duration $t_j$ (block width)' : 'duración $t_j$ (anchura del bloque)', color: VIZ(1), kind: 'area' },
+            { label: en ? 'deadline $d_j$ (flag and diamond)' : 'plazo $d_j$ (bandera y rombo)', color: 'var(--ink-3)', kind: 'dot' },
+            { label: en ? 'lateness $\\ell_j$' : 'retraso $\\ell_j$', color: VIZ(8), kind: 'area' },
           ]}
         />
         {frames.length > 1 && (
           <div style={{ marginTop: '0.5rem' }}>
-            <Player stepper={stepper} label={(k) => `intercambio ${Math.min(k, frames.length - 1)} / ${frames.length - 1}`} />
+            <Player locale={locale} stepper={stepper} label={(k) => `${en ? 'exchange' : 'intercambio'} ${Math.min(k, frames.length - 1)} / ${frames.length - 1}`} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '4.2em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">

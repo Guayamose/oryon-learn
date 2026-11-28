@@ -50,7 +50,8 @@ const unit = (a: Vec3): Vec3 => {
 };
 const clampY = (v: number) => Math.max(-1, Math.min(3, Math.round(v * 20) / 20));
 
-export default function Projection3D() {
+export default function Projection3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const narrow = useNarrow();
   const [y, setY] = useState<Vec3>(Y_INIT);
@@ -94,32 +95,32 @@ export default function Projection3D() {
   const status = collinear
     ? {
         tone: 'warn' as const,
-        text: 'Las dos columnas son paralelas: $\\vb{x} = 0.5\\cdot\\vb{1}$. La proyección $\\hat{\\vb{y}}$ sigue siendo única, pero cualquier recta que pase por $(0.5, \\bar y)$ la produce. La pseudoinversa elige la de coeficientes de norma mínima.',
+        text: en ? 'The two columns are parallel: $\\vb{x} = 0.5\\cdot\\vb{1}$. The projection $\\hat{\\vb{y}}$ remains unique, but any line through $(0.5, \\bar y)$ produces it. The pseudoinverse chooses the minimum-norm coefficients.' : 'Las dos columnas son paralelas: $\\vb{x} = 0.5\\cdot\\vb{1}$. La proyección $\\hat{\\vb{y}}$ sigue siendo única, pero cualquier recta que pase por $(0.5, \\bar y)$ la produce. La pseudoinversa elige la de coeficientes de norma mínima.',
       }
     : kappa > 200
-      ? { tone: 'warn' as const, text: 'Columnas casi paralelas: $\\mat{X}\\T\\mat{X}$ está mal condicionada y una pequeña variación de $\\vb{y}$ cambia mucho la pendiente.' }
-      : { tone: 'good' as const, text: 'El residuo es perpendicular al plano: $\\mat{X}\\T\\vb{r} = \\vb{0}$ (las ecuaciones normales).' };
+      ? { tone: 'warn' as const, text: en ? 'Nearly parallel columns: $\\mat{X}\\T\\mat{X}$ is ill-conditioned and a small change in $\\vb{y}$ changes the slope greatly.' : 'Columnas casi paralelas: $\\mat{X}\\T\\mat{X}$ está mal condicionada y una pequeña variación de $\\vb{y}$ cambia mucho la pendiente.' }
+      : { tone: 'good' as const, text: en ? 'The residual is perpendicular to the plane: $\\mat{X}\\T\\vb{r} = \\vb{0}$ (the normal equations).' : 'El residuo es perpendicular al plano: $\\mat{X}\\T\\vb{r} = \\vb{0}$ (las ecuaciones normales).' };
 
   const plotH = narrow ? 230 : 270;
 
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra la punta de $\vb{y}$ (o usa los deslizadores) y gira la escena arrastrando el fondo; después lleva la dispersión de $x$ a 0."
+      hint={en ? 'Drag the tip of $\\vb{y}$ (or use the sliders) and rotate the scene by dragging the background; then move the spread of $x$ to 0.' : 'Arrastra la punta de $\\vb{y}$ (o usa los deslizadores) y gira la escena arrastrando el fondo; después lleva la dispersión de $x$ a 0.'}
       controls={
         <>
-          <ControlGroup title="Respuestas $\vb{y}$">
+          <ControlGroup title={en ? 'Responses $\\vb{y}$' : 'Respuestas $\\vb{y}$'}>
             {[0, 1, 2].map((k) => (
               <Slider key={k} label={`$y_${k + 1}$`} value={y[k]} min={-1} max={3} step={0.05} color={ROLE.u} onChange={(v) => setY(y.map((cc, j) => (j === k ? v : cc)) as Vec3)} />
             ))}
           </ControlGroup>
-          <Slider label="Dispersión de $x$" value={s} min={0} max={1.2} step={0.01} color={ROLE.e2} onChange={setS} />
+          <Slider label={en ? 'Spread of $x$' : 'Dispersión de $x$'} value={s} min={0} max={1.2} step={0.01} color={ROLE.e2} onChange={setS} />
         </>
       }
       readouts={
         <>
           <Readout label="$\vb{x}$" value={`(${xs.map((v) => num(v, 2)).join(', ')})`} color={ROLE.e2} />
-          <Readout label={collinear ? '$\\hat{\\beta}$ de norma mínima' : '$\\hat{\\beta} = (b, w)$'} value={`(${num(beta[0], 3)}, ${num(beta[1], 3)})`} emphasis />
+          <Readout label={collinear ? (en ? 'minimum-norm $\\hat{\\beta}$' : '$\\hat{\\beta}$ de norma mínima') : '$\\hat{\\beta} = (b, w)$'} value={`(${num(beta[0], 3)}, ${num(beta[1], 3)})`} emphasis />
           <Readout label="$\hat{\vb{y}}$" value={`(${yhat.map((v) => num(v, 2)).join(', ')})`} color={ROLE.w} />
           <Readout label="$\mat{X}\T\vb{r}$" value={`(${num(XtR[0], 4)}, ${num(XtR[1], 4)})`} />
           <Readout label="$\norm{\vb{r}}^2$" value={num(dot(r, r), 3)} />
@@ -135,14 +136,14 @@ export default function Projection3D() {
           items={[
             { label: '$\\vb{y}$', color: ROLE.u, kind: 'arrow' },
             { label: '$\\hat{\\vb{y}} = \\mat{X}\\hat{\\beta}$', color: ROLE.w, kind: 'arrow' },
-            { label: 'residuo $\\vb{r}$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'columna $\\vb{1}$', color: ROLE.e1, kind: 'arrow' },
-            { label: 'columna $\\vb{x}$', color: ROLE.e2, kind: 'arrow' },
+            { label: en ? 'residual $\\vb{r}$' : 'residuo $\\vb{r}$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'column $\\vb{1}$' : 'columna $\\vb{1}$', color: ROLE.e1, kind: 'arrow' },
+            { label: en ? 'column $\\vb{x}$' : 'columna $\\vb{x}$', color: ROLE.e2, kind: 'arrow' },
             { label: '$\\operatorname{col}(\\mat{X})$', color: 'var(--viz-4)', kind: 'area' },
           ]}
         />
       </div>
-      <Scene3D height={narrow ? 340 : 400} extent={3} grid={false} axisLabels={false} camera={narrow ? [8.3, 0.7, 5.5] : [7.5, 0.6, 5.0]} ariaLabel="El vector y, su proyección sobre el plano generado por las columnas 1 y x, y el residuo perpendicular">
+      <Scene3D height={narrow ? 340 : 400} extent={3} grid={false} axisLabels={false} camera={narrow ? [8.3, 0.7, 5.5] : [7.5, 0.6, 5.0]} ariaLabel={en ? 'Vector y, its projection onto the plane spanned by columns 1 and x, and the perpendicular residual' : 'El vector y, su proyección sobre el plano generado por las columnas 1 y x, y el residuo perpendicular'}>
         <WheelZoomWithModifier />
         <OrbitTarget target={[0.7, 0.9, 0.8]} />
         <Label3D at={[3.3, 0, 0]} text="obs. 1" color={t.ink2} />
@@ -166,9 +167,9 @@ export default function Projection3D() {
         <TipHandle pos={y} color={t.viz[0]} onChange={(v) => setY(v.map(clampY) as Vec3)} />
       </Scene3D>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Las mismas tres observaciones como puntos $(x_i, y_i)$ y la recta ajustada" />
+        <RichText text={en ? 'The same three observations as points $(x_i, y_i)$ and the fitted line' : 'Las mismas tres observaciones como puntos $(x_i, y_i)$ y la recta ajustada'} />
       </div>
-      <Plot x={[-1.4, 2.4]} y={[-1.2, 3.4]} equal={false} height={plotH} grid="major" xStep={0.5} yStep={1} ariaLabel="Los tres puntos y la recta de mínimos cuadrados">
+      <Plot x={[-1.4, 2.4]} y={[-1.2, 3.4]} equal={false} height={plotH} grid="major" xStep={0.5} yStep={1} ariaLabel={en ? 'The three points and least-squares line' : 'Los tres puntos y la recta de mínimos cuadrados'}>
         {collinear &&
           [-3, -2, -1, 1, 2, 3].map((k) => {
             const bb: [number, number] = [beta[0] + k * 0.7 * nullDir[0], beta[1] + k * 0.7 * nullDir[1]];

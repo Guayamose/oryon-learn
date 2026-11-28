@@ -23,7 +23,8 @@ const bucketOf = (key: string) => key.charCodeAt(0) % NB;
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 10.5, fill: 'var(--viz-text)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function LruInside() {
+export default function LruInside({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [cap, setCap] = useState(4);
   const [ops, setOps] = useState<string[]>(SCRIPT);
   const [ref, W] = useWidth<HTMLDivElement>(560, 280);
@@ -93,19 +94,31 @@ export default function LruInside() {
     'hash-ins': 'insertar en la tabla',
     done: 'nada que mover',
   };
+  const kindEn: Record<LruFrame['kind'], string> = { 'lookup-hit': 'lookup (hit)', 'lookup-miss': 'lookup (miss)', unlink: 'unlink', 'link-front': 'link at head', 'evict-unlink': 'evict tail', 'hash-del': 'remove from table', 'hash-ins': 'insert into table', done: 'nothing to move' };
+  const textEn: Record<LruFrame['kind'], string> = {
+    'lookup-hit': `Access ${f.key}: the hash table returns its node pointer in O(1). This is a hit.`,
+    'lookup-miss': `Access ${f.key}: the hash table does not contain it. This is a miss and it must be fetched.`,
+    unlink: `Unlink node ${f.key}: its predecessor points to its successor and vice versa. Two pointers, without traversing the list.`,
+    'link-front': f.hit ? `Link ${f.key} after the head sentinel: four pointers. It is now most recent.` : `Create node ${f.key} and link it at the head: four pointers.`,
+    'evict-unlink': `The cache is full: node ${f.evicted} before the tail sentinel is least recent. Unlink it (two pointers).`,
+    'hash-del': `Remove key ${f.evicted} from the hash table in O(1). This is why each node stores its key.`,
+    'hash-ins': `Insert ${f.key} → node in the hash table. Access finished with a fixed number of operations.`,
+    done: `${f.key} is already at the head: nothing needs moving.`,
+  };
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setCap(4);
         setPending(null);
         setOps(SCRIPT);
       }}
-      hint="Avanza micro-paso a micro-paso. Después pulsa una letra para acceder a esa clave: los punteros reescritos y las consultas a la tabla no dependen del tamaño de la caché."
+      hint={en ? 'Advance one micro-step at a time. Then click a letter to access that key: rewritten pointers and table lookups do not depend on cache size.' : 'Avanza micro-paso a micro-paso. Después pulsa una letra para acceder a esa clave: los punteros reescritos y las consultas a la tabla no dependen del tamaño de la caché.'}
       controls={
         <>
-          <Slider label="Capacidad $k$" value={cap} min={3} max={6} step={1} onChange={(v) => { setPending(null); setCap(v); }} format={(v) => String(v)} />
-          <ControlGroup title="Acceder a una clave">
+          <Slider label={en ? 'Capacity $k$' : 'Capacidad $k$'} value={cap} min={3} max={6} step={1} onChange={(v) => { setPending(null); setCap(v); }} format={(v) => String(v)} />
+          <ControlGroup title={en ? 'Access a key' : 'Acceder a una clave'}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '0.35rem' }}>
               {KEYS.map((key) => (
                 <Button key={key} onClick={() => access(key)}>
@@ -114,25 +127,25 @@ export default function LruInside() {
               ))}
             </div>
           </ControlGroup>
-          <Button onClick={() => { setPending(null); setOps(SCRIPT); }}>Volver al guion</Button>
+          <Button onClick={() => { setPending(null); setOps(SCRIPT); }}>{en ? 'Return to script' : 'Volver al guion'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Acceso" value={`${f.op + 1}: ${f.key}, ${f.hit ? 'acierto' : 'fallo'}`} color={f.hit ? 'var(--viz-3)' : C_EVICT} emphasis />
-          <Readout label="Micro-paso" value={`${sub} de ${opFrames.length}`} />
-          <Readout label="Punteros reescritos (paso / acceso)" value={`${f.ptrs} / ${f.ptrsOp}`} color={C_FOCUS} />
-          <Readout label="Operaciones de la tabla hash" value={String(f.hashOps)} color={C_HASH} />
-          <Readout label="list.remove recorrería" value={f.hit ? `${f.scan} de ${opFrames[0].list.length}` : '· (fallo)'} />
-          <Readout label="Aciertos / fallos" value={`${hits} / ${misses}`} />
+          <Readout label={en ? 'Access' : 'Acceso'} value={`${f.op + 1}: ${f.key}, ${f.hit ? (en ? 'hit' : 'acierto') : (en ? 'miss' : 'fallo')}`} color={f.hit ? 'var(--viz-3)' : C_EVICT} emphasis />
+          <Readout label={en ? 'Micro-step' : 'Micro-paso'} value={`${sub} ${en ? 'of' : 'de'} ${opFrames.length}`} />
+          <Readout label={en ? 'Pointers rewritten (step / access)' : 'Punteros reescritos (paso / acceso)'} value={`${f.ptrs} / ${f.ptrsOp}`} color={C_FOCUS} />
+          <Readout label={en ? 'Hash table operations' : 'Operaciones de la tabla hash'} value={String(f.hashOps)} color={C_HASH} />
+          <Readout label={en ? 'list.remove would traverse' : 'list.remove recorrería'} value={f.hit ? `${f.scan} ${en ? 'of' : 'de'} ${opFrames[0].list.length}` : (en ? '· (miss)' : '· (fallo)')} />
+          <Readout label={en ? 'Hits / misses' : 'Aciertos / fallos'} value={`${hits} / ${misses}`} />
           <Callout tone={f.kind === 'evict-unlink' || f.kind === 'hash-del' ? 'warn' : f.hit ? 'good' : 'info'}>
-            <RichText text={f.text} />
+            <RichText text={en ? textEn[f.kind] : f.text} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Tabla hash y lista doblemente enlazada de una caché LRU" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Hash table and doubly linked list of an LRU cache' : 'Tabla hash y lista doblemente enlazada de una caché LRU'} style={{ display: 'block', maxWidth: '100%' }}>
           <defs>
             <marker id="lru-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M0,0 L8,4 L0,8 z" fill="var(--ink-3)" />
@@ -142,7 +155,7 @@ export default function LruInside() {
             </marker>
           </defs>
           <text x={4} y={12} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            {narrow ? 'Tabla hash (cubeta = código mod 8)' : 'Tabla hash: la clave X va a la cubeta código(X) mod 8'}
+            {en ? (narrow ? 'Hash table (bucket = code mod 8)' : 'Hash table: key X goes to bucket code(X) mod 8') : (narrow ? 'Tabla hash (cubeta = código mod 8)' : 'Tabla hash: la clave X va a la cubeta código(X) mod 8')}
           </text>
           {/* cubetas */}
           {Array.from({ length: NB }, (_, b) => {
@@ -194,7 +207,7 @@ export default function LruInside() {
               <g key={i}>
                 <rect x={px(nx(i))} y={yL} width={px(nodeW)} height={nodeH} rx={6} fill={fill} stroke={sentinel ? 'var(--line-strong)' : isFocus ? C_FOCUS : C_NODE} strokeWidth={isFocus ? 2.4 : 1.2} />
                 <text x={px(nx(i) + nodeW / 2)} y={px(yL + (sentinel ? 21 : 22))} textAnchor="middle" style={{ ...txt, fontSize: sentinel ? 9 : 13.5, fontWeight: 700, fill: sentinel ? 'var(--ink-3)' : 'var(--ink)', fontFamily: sentinel ? 'var(--font-sans)' : 'var(--font-mono)' }}>
-                  {sentinel ? (i === 0 ? (narrow ? 'cab.' : 'cabeza') : 'cola') : key}
+                  {sentinel ? (i === 0 ? (en ? 'head' : narrow ? 'cab.' : 'cabeza') : (en ? 'tail' : 'cola')) : key}
                 </text>
               </g>
             );
@@ -226,24 +239,24 @@ export default function LruInside() {
                 {floatKey}
               </text>
               <text x={px(isEvictFrame ? floatX + nodeW + 4 : floatX - 4)} y={px(evY + nodeH / 2 + 4)} textAnchor={isEvictFrame ? 'start' : 'end'} style={{ ...txt, fill: floatColor, fontWeight: 600 }}>
-                {narrow ? '' : isEvictFrame ? 'sale' : 'suelto'}
+                {narrow ? '' : isEvictFrame ? (en ? 'evicted' : 'sale') : (en ? 'unlinked' : 'suelto')}
               </text>
             </g>
           )}
           <text x={px(nx(0))} y={px(H - 6)} style={{ ...txt, fill: 'var(--ink-3)' }}>
-            más reciente
+            {en ? 'most recent' : 'más reciente'}
           </text>
           <text x={px(W / 2)} y={px(yL + nodeH + 20)} textAnchor="middle" style={{ ...txt, fontSize: 11.5, fill: C_FOCUS, fontWeight: 700 }}>
-            {`${f.key}: paso ${sub} de ${opFrames.length}, ${kindLabel[f.kind]}`}
+            {en ? `${f.key}: step ${sub} of ${opFrames.length}, ${kindEn[f.kind]}` : `${f.key}: paso ${sub} de ${opFrames.length}, ${kindLabel[f.kind]}`}
           </text>
           <text x={px(nx(slots - 1) + nodeW)} y={px(H - 6)} textAnchor="end" style={{ ...txt, fill: 'var(--ink-3)' }}>
-            menos reciente
+            {en ? 'least recent' : 'menos reciente'}
           </text>
         </svg>
         <div style={{ margin: '0.15rem 0 0 0.25rem' }}>
-          <Player stepper={stepper} label={(q) => `acceso ${frames[Math.min(q, frames.length - 1)].op + 1} de ${ops.length}`} />
+          <Player locale={locale} stepper={stepper} label={(q) => en ? `access ${frames[Math.min(q, frames.length - 1)].op + 1} of ${ops.length}` : `acceso ${frames[Math.min(q, frames.length - 1)].op + 1} de ${ops.length}`} />
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', margin: '0.35rem 0.25rem 0' }} aria-label="Secuencia de accesos">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', margin: '0.35rem 0.25rem 0' }} aria-label={en ? 'Access sequence' : 'Secuencia de accesos'}>
           {ops.map((key, i) => (
             <span key={i} style={{ font: '600 0.78rem var(--font-mono)', padding: '0.05rem 0.4rem', borderRadius: 4, background: i === f.op ? `color-mix(in srgb, ${C_FOCUS} 28%, var(--surface))` : 'var(--surface-2)', color: i <= f.op ? 'var(--ink)' : 'var(--ink-3)', border: '1px solid var(--line)' }}>
               {key}

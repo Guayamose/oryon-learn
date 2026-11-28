@@ -48,7 +48,8 @@ const applyD = (d: Vec2, x: Vec2): Vec2 => {
 const CIRCLE: Vec2[] = Array.from({ length: 144 }, (_, i) => [Math.cos((i / 144) * 2 * Math.PI), Math.sin((i / 144) * 2 * Math.PI)]);
 const sgnPow = (x: number, e: number) => Math.sign(x) * Math.abs(x) ** e;
 
-export default function SteepestDescentNorms() {
+export default function SteepestDescentNorms({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [g, setG] = useState<Vec2>(DEF.g);
   const [showP, setShowP] = useState(DEF.showP);
   const [p, setP] = useState(DEF.p);
@@ -73,11 +74,11 @@ export default function SteepestDescentNorms() {
   const R = 1.55;
 
   const status = !specUnique
-    ? { tone: 'info' as const, text: 'Con $\\sigma_2 = 0$ el gradiente tiene rango uno y el maximizador espectral deja de ser único: vale cualquier punto del lado derecho del cuadrado.' }
+    ? { tone: 'info' as const, text: (en ? 'With $\\sigma_2 = 0$, the gradient has rank one and the spectral maximizer is no longer unique: any point on the right side of the square works.' : 'Con $\\sigma_2 = 0$ el gradiente tiene rango uno y el maximizador espectral deja de ser único: vale cualquier punto del lado derecho del cuadrado.') }
     : !nucUnique
-      ? { tone: 'info' as const, text: 'Con $\\sigma_1 = \\sigma_2$ el maximizador nuclear deja de ser único: vale todo el lado del rombo. Y las tres direcciones coinciden con $\\mat{U}\\mat{V}\\T$ salvo escala.' }
+      ? { tone: 'info' as const, text: (en ? 'With $\\sigma_1 = \\sigma_2$, the nuclear maximizer is no longer unique: the entire side of the diamond works. All three directions agree with $\\mat{U}\\mat{V}\\T$ up to scale.' : 'Con $\\sigma_1 = \\sigma_2$ el maximizador nuclear deja de ser único: vale todo el lado del rombo. Y las tres direcciones coinciden con $\\mat{U}\\mat{V}\\T$ salvo escala.') }
       : s2 / s1 < 0.15
-        ? { tone: 'good' as const, text: `$\\sigma_2/\\sigma_1 = ${num(s2 / s1, 2)}$: el descenso euclídeo casi ignora la segunda dirección; el espectral la mueve tanto como la primera.` }
+        ? { tone: 'good' as const, text: en ? `$\\sigma_2/\\sigma_1 = ${num(s2 / s1, 2)}$: Euclidean descent almost ignores the second direction; spectral descent moves it as much as the first.` : `$\\sigma_2/\\sigma_1 = ${num(s2 / s1, 2)}$: el descenso euclídeo casi ignora la segunda dirección; el espectral la mueve tanto como la primera.` }
         : null;
 
   const reset = () => {
@@ -93,21 +94,21 @@ export default function SteepestDescentNorms() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el punto $(\sigma_1, \sigma_2)$ del gradiente. Cada norma elige el punto de su bola más avanzado en la dirección de $\mat{G}$."
+      hint={en ? "Drag the gradient point $(\\sigma_1, \\sigma_2)$. Each norm chooses the point on its ball furthest in the direction of $\\mat{G}$." : "Arrastra el punto $(\\sigma_1, \\sigma_2)$ del gradiente. Cada norma elige el punto de su bola más avanzado en la dirección de $\\mat{G}$."}
       controls={
         <>
-          <Toggle label="Añadir la bola de Schatten $p$" checked={showP} onChange={setShowP} color={C_P} />
+          <Toggle label={en ? "Add the Schatten ball $p$" : "Añadir la bola de Schatten $p$"} checked={showP} onChange={setShowP} color={C_P} />
           {showP && <Slider label="$p$" value={p} min={1.1} max={12} step={0.1} onChange={setP} format={(v) => num(v, 1)} color={C_P} />}
         </>
       }
       readouts={
         <>
-          <Readout label="Valores singulares de $\mat{G}$" value={`${num(s1, 2)},  ${num(s2, 2)}`} color={C_G} />
+          <Readout label={en ? "Singular values of $\\mat{G}$" : "Valores singulares de $\\mat{G}$"} value={`${num(s1, 2)},  ${num(s2, 2)}`} color={C_G} />
           <Readout label="Frobenius: $\max\langle\mat{G},\mat{D}\rangle = \|\mat{G}\|_F$" value={num(vals.F, 3)} color={C_F} />
-          <Readout label="Espectral: $\max\langle\mat{G},\mat{D}\rangle = \|\mat{G}\|_*$" value={num(vals.S, 3)} color={C_S} emphasis />
+          <Readout label={en ? "Spectral: $\\max\\langle\\mat{G},\\mat{D}\\rangle = \\|\\mat{G}\\|_*$" : "Espectral: $\\max\\langle\\mat{G},\\mat{D}\\rangle = \\|\\mat{G}\\|_*$"} value={num(vals.S, 3)} color={C_S} emphasis />
           <Readout label="Nuclear: $\max\langle\mat{G},\mat{D}\rangle = \|\mat{G}\|_2$" value={num(vals.N, 3)} color={C_N} />
           {showP && <Readout label={`Schatten $p$: dual Schatten $q = ${num(q, 2)}$`} value={num(valP, 3)} color={C_P} />}
-          <Readout label="Cociente $d_2/d_1$: Frobenius, espectral, nuclear" value={`${num(dF[1] / dF[0], 2)},  ${num(dS[1] / dS[0], 2)},  ${num(dN[1] / dN[0], 2)}`} />
+          <Readout label={en ? "Ratio $d_2/d_1$: Frobenius, spectral, nuclear" : "Cociente $d_2/d_1$: Frobenius, espectral, nuclear"} value={`${num(dF[1] / dF[0], 2)},  ${num(dS[1] / dS[0], 2)},  ${num(dN[1] / dN[0], 2)}`} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -119,9 +120,9 @@ export default function SteepestDescentNorms() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 0.85fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Plano de los valores singulares $(d_1, d_2)$ de $\mat{D}$" />
+            <RichText text={en ? "Plane of singular values $(d_1, d_2)$ of $\\mat{D}$" : "Plano de los valores singulares $(d_1, d_2)$ de $\\mat{D}$"} />
           </div>
-          <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 320 : 380} xStep={0.5} yStep={0.5} grid="major" ticks={!narrow} ariaLabel="Bolas unidad de tres normas matriciales y sus maximizadores">
+          <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 320 : 380} xStep={0.5} yStep={0.5} grid="major" ticks={!narrow} ariaLabel={en ? "Unit balls for three matrix norms and their maximizers" : "Bolas unidad de tres normas matriciales y sus maximizadores"}>
             <Polygon points={[[1, 1], [-1, 1], [-1, -1], [1, -1]]} fill={C_S} fillOpacity={0.07} stroke={C_S} width={1.75} />
             <Polygon points={CIRCLE} fill={C_F} fillOpacity={0.08} stroke={C_F} width={1.75} />
             <Polygon points={[[1, 0], [0, 1], [-1, 0], [0, -1]]} fill={C_N} fillOpacity={0.1} stroke={C_N} width={1.75} />
@@ -151,15 +152,15 @@ export default function SteepestDescentNorms() {
               r={7}
               label="\mat{G}"
               labelOffset={[10, -10]}
-              name="valores singulares del gradiente"
+              name={en ? "gradient singular values" : "valores singulares del gradiente"}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Imagen del círculo unidad por cada $\mat{D}$" />
+            <RichText text={en ? "Image of the unit circle under each $\\mat{D}$" : "Imagen del círculo unidad por cada $\\mat{D}$"} />
           </div>
-          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} height={narrow ? 260 : 300} grid={false} ticks={false} ariaLabel="Imagen del círculo unidad por cada dirección de descenso">
+          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} height={narrow ? 260 : 300} grid={false} ticks={false} ariaLabel={en ? "Image of the unit circle under each descent direction" : "Imagen del círculo unidad por cada dirección de descenso"}>
             <Parametric f={unitCircle} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1} dashed />
             <Polygon points={CIRCLE.map((x) => applyD(dF, x))} fill={C_F} fillOpacity={0.1} stroke={C_F} width={2} />
             <Parametric f={(t) => applyD(dS, unitCircle(t))} t={[0, 2 * Math.PI]} color={C_S} width={2.25} />
@@ -173,10 +174,10 @@ export default function SteepestDescentNorms() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'gradiente $(\\sigma_1, \\sigma_2)$', color: C_G, kind: 'dash' },
-            { label: 'Frobenius: disco, $\\mat{G}/\\|\\mat{G}\\|_F$', color: C_F, kind: 'line' },
-            { label: 'espectral: cuadrado, $\\mat{U}\\mat{V}\\T$', color: C_S, kind: 'line' },
-            { label: 'nuclear: rombo, $\\vb{u}_1\\vb{v}_1\\T$', color: C_N, kind: 'line' },
+            { label: (en ? 'gradient $(\\sigma_1, \\sigma_2)$' : 'gradiente $(\\sigma_1, \\sigma_2)$'), color: C_G, kind: 'dash' },
+            { label: (en ? 'Frobenius: disk, $\\mat{G}/\\|\\mat{G}\\|_F$' : 'Frobenius: disco, $\\mat{G}/\\|\\mat{G}\\|_F$'), color: C_F, kind: 'line' },
+            { label: (en ? 'spectral: square, $\\mat{U}\\mat{V}\\T$' : 'espectral: cuadrado, $\\mat{U}\\mat{V}\\T$'), color: C_S, kind: 'line' },
+            { label: (en ? 'nuclear: diamond, $\\vb{u}_1\\vb{v}_1\\T$' : 'nuclear: rombo, $\\vb{u}_1\\vb{v}_1\\T$'), color: C_N, kind: 'line' },
             ...(showP ? [{ label: 'Schatten $p$', color: C_P, kind: 'dash' as const }] : []),
           ]}
         />

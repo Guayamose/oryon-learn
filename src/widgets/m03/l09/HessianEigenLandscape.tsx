@@ -49,7 +49,8 @@ const PRESETS: Record<Preset, { l: [number, number]; label: string }> = {
   weak: { l: [1, -0.15], label: 'Silla débil' },
 };
 
-export default function HessianEigenLandscape() {
+export default function HessianEigenLandscape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [l1, setL1] = useState(1.5);
   const [l2, setL2] = useState(-1);
   const [phiDeg, setPhiDeg] = useState(30);
@@ -116,10 +117,10 @@ export default function HessianEigenLandscape() {
   const unstable = Math.min(l1, l2);
   const rateText =
     unstable < -0.02
-      ? `se duplica cada ${num(Math.LN2 / -unstable, 2)} unidades de tiempo`
+      ? en ? `doubles every ${num(Math.LN2 / -unstable, 2)} time units` : `se duplica cada ${num(Math.LN2 / -unstable, 2)} unidades de tiempo`
       : l1 > 0.02 && l2 > 0.02
-        ? `la componente más lenta se reduce a la mitad cada ${num(Math.LN2 / Math.min(l1, l2), 2)}`
-        : 'sin movimiento a lo largo de la dirección plana';
+        ? en ? `the slowest component halves every ${num(Math.LN2 / Math.min(l1, l2), 2)}` : `la componente más lenta se reduce a la mitad cada ${num(Math.LN2 / Math.min(l1, l2), 2)}`
+        : (en ? 'no movement along the flat direction' : 'sin movimiento a lo largo de la dirección plana');
 
   const reset = () => {
     setL1(1.5);
@@ -134,44 +135,45 @@ export default function HessianEigenLandscape() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cambia los autovalores y el ángulo. Cada partícula sigue el descenso por gradiente: en una silla escapan por la dirección del autovalor negativo; en un mínimo convergen, primero por la dirección más curvada."
+      hint={en ? "Change the eigenvalues and angle. Each particle follows gradient descent: at a saddle they escape along the negative eigenvalue direction; at a minimum they converge, first along the direction of greatest curvature." : "Cambia los autovalores y el ángulo. Cada partícula sigue el descenso por gradiente: en una silla escapan por la dirección del autovalor negativo; en un mínimo convergen, primero por la dirección más curvada."}
       controls={
         <>
           <Segmented<Preset>
-            label="Casos"
+            label={en ? "Cases" : "Casos"}
             value={(Object.keys(PRESETS) as Preset[]).find((k) => PRESETS[k].l[0] === l1 && PRESETS[k].l[1] === l2) ?? ('' as Preset)}
-            options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: en ? ({ min: 'Minimum', max: 'Maximum', saddle: 'Saddle', valley: 'Flat valley', weak: 'Weak saddle' } as const)[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setL1(PRESETS[k].l[0]);
               setL2(PRESETS[k].l[1]);
               setT(0);
             }}
           />
-          <Slider label="Autovalor $\lambda_1$" value={l1} min={-3} max={3} step={0.05} onChange={setL1} color={ROLE.e1} />
-          <Slider label="Autovalor $\lambda_2$" value={l2} min={-3} max={3} step={0.05} onChange={setL2} color={ROLE.e2} />
-          <Slider label="Ángulo de $\vb{u}_1$" value={phiDeg} min={0} max={180} step={1} onChange={setPhiDeg} format={(v) => `${v.toFixed(0)}°`} />
-          <Slider label="Tiempo $t$" value={t} min={0} max={T_LOOP} step={0.02} onChange={(v) => { setPlaying(false); setT(v); }} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? "Eigenvalue $\\lambda_1$" : "Autovalor $\\lambda_1$"} value={l1} min={-3} max={3} step={0.05} onChange={setL1} color={ROLE.e1} />
+          <Slider label={en ? "Eigenvalue $\\lambda_2$" : "Autovalor $\\lambda_2$"} value={l2} min={-3} max={3} step={0.05} onChange={setL2} color={ROLE.e2} />
+          <Slider label={en ? "Angle of $\\vb{u}_1$" : "Ángulo de $\\vb{u}_1$"} value={phiDeg} min={0} max={180} step={1} onChange={setPhiDeg} format={(v) => `${v.toFixed(0)}°`} />
+          <Slider label={en ? "Time $t$" : "Tiempo $t$"} value={t} min={0} max={T_LOOP} step={0.02} onChange={(v) => { setPlaying(false); setT(v); }} format={(v) => v.toFixed(2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={() => setPlaying((p) => !p)}>{playing ? 'Pausa' : 'Soltar partículas'}</Button>
-            <Button onClick={() => { setT(0); setPlaying(true); }}>Reiniciar</Button>
+            <Button variant="primary" onClick={() => setPlaying((p) => !p)}>{playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Release particles' : 'Soltar partículas')}</Button>
+            <Button onClick={() => { setT(0); setPlaying(true); }}>{en ? 'Restart' : 'Reiniciar'}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="$\lambda_1,\ \lambda_2$" value={`${num(l1, 2)},  ${num(l2, 2)}`} />
-          <Readout label="$\tr\mat{H}$ y $\det\mat{H}$" value={`${num(l1 + l2, 2)},  ${num(l1 * l2, 2)}`} />
-          <Readout label="Escapa o converge" value={rateText} emphasis />
+          <Readout label={en ? "$\\tr\\mat{H}$ and $\\det\\mat{H}$" : "$\\tr\\mat{H}$ y $\\det\\mat{H}$"} value={`${num(l1 + l2, 2)},  ${num(l1 * l2, 2)}`} />
+          <Readout label={en ? "Escape or convergence" : "Escapa o converge"} value={rateText} emphasis />
           <Callout tone={cls.kind === 'saddle' ? 'warn' : cls.kind === 'min' || cls.kind === 'max' ? 'good' : 'info'}>
             <RichText
               text={
                 cls.kind === 'flat' || cls.kind === 'zero'
                   ? cls.kind === 'zero'
-                    ? 'Los dos autovalores son nulos: $q$ es idénticamente cero. Para una $f$ con este hessiano en un punto crítico, todo lo deciden los términos de orden superior (como en la silla de mono $x^3 - 3xy^2$).'
-                    : 'Hay un autovalor nulo: $q$ no cambia a lo largo de su dirección. Para una $f$ con este hessiano en un punto crítico, el hessiano no decide si hay mínimo; lo harían los términos de orden 3 o 4 (como $y^4$ frente a $-y^4$).'
-                  : `$\\mat{H}$ ${cls.text}.`
+                    ? (en ? 'Both eigenvalues are zero: $q$ is identically zero. For an $f$ with this Hessian at a critical point, higher-order terms decide everything (as in the monkey saddle $x^3 - 3xy^2$).' : 'Los dos autovalores son nulos: $q$ es idénticamente cero. Para una $f$ con este hessiano en un punto crítico, todo lo deciden los términos de orden superior (como en la silla de mono $x^3 - 3xy^2$).')
+                    : (en ? 'One eigenvalue is zero: $q$ is unchanged along its direction. For an $f$ with this Hessian at a critical point, the Hessian cannot decide if there is a minimum; third- or fourth-order terms do (as with $y^4$ versus $-y^4$).' : 'Hay un autovalor nulo: $q$ no cambia a lo largo de su dirección. Para una $f$ con este hessiano en un punto crítico, el hessiano no decide si hay mínimo; lo harían los términos de orden 3 o 4 (como $y^4$ frente a $-y^4$).')
+                  : `$\\mat{H}$ ${en ? ({ min: 'positive definite: local minimum', max: 'negative definite: local maximum', saddle: 'indefinite: saddle', flat: 'semidefinite', zero: 'zero' } as const)[cls.kind] : cls.text}.`
               }
             />
           </Callout>
@@ -180,7 +182,7 @@ export default function HessianEigenLandscape() {
     >
       <div style={stageGrid}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-BOX, BOX]} y={[-BOX, BOX]} height={narrow ? 300 : 340} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel="Contornos de la forma cuadrática, ejes propios y partículas de descenso por gradiente">
+          <Plot x={[-BOX, BOX]} y={[-BOX, BOX]} height={narrow ? 300 : 340} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={en ? "Quadratic form contours, eigenvectors and gradient descent particles" : "Contornos de la forma cuadrática, ejes propios y partículas de descenso por gradiente"}>
             <Contours f={q} levels={levelsPos} color="var(--viz-1)" width={1.5} resolution={110} />
             <Contours f={q} levels={levelsPos.map((v) => -v)} color="var(--viz-8)" width={1.5} resolution={110} />
             <Contours f={q} levels={[0]} color="var(--ink-2)" width={1.75} resolution={110} />
@@ -191,7 +193,7 @@ export default function HessianEigenLandscape() {
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Scene3D height={narrow ? 260 : 340} camera={[5.2, -6.2, 4.4]} extent={2} axes={false} ariaLabel="Superficie de la forma cuadrática con las partículas de descenso">
+          <Scene3D height={narrow ? 260 : 340} camera={[5.2, -6.2, 4.4]} extent={2} axes={false} ariaLabel={en ? "Quadratic form surface with gradient descent particles" : "Superficie de la forma cuadrática con las partículas de descenso"}>
             <Surface f={q3} x={[-BOX, BOX]} y={[-BOX, BOX]} resolution={56} opacity={0.93} />
             <Points3D points={now.filter(inBox).map((p) => [p[0], p[1], z3 * q(p[0], p[1]) + 0.07 + zOff] as [number, number, number])} color={tk.viz[0]} size={0.06} />
           </Scene3D>
@@ -199,12 +201,12 @@ export default function HessianEigenLandscape() {
       </div>
       <div style={{ marginTop: '0.55rem', minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="$\log_{10}$ de la amplitud de cada componente de una partícula: pendiente $-\lambda_i/\ln 10$" />
+          <RichText text={en ? "$\\log_{10}$ of each particle component amplitude: slope $-\\lambda_i/\\ln 10$" : "$\\log_{10}$ de la amplitud de cada componente de una partícula: pendiente $-\\lambda_i/\\ln 10$"} />
         </div>
-        <Plot x={[0, T_LOOP]} y={[-3.2, 0.6]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel="Logaritmo de la amplitud de las componentes frente al tiempo">
+        <Plot x={[0, T_LOOP]} y={[-3.2, 0.6]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel={en ? "Logarithm of component amplitudes versus time" : "Logaritmo de la amplitud de las componentes frente al tiempo"}>
           <Segment from={[0, logBox]} to={[T_LOOP, logBox]} color="var(--ink-3)" width={1} dashed />
           <PlotText at={[0, logBox]} anchor="start" offset={[4, 12]} style={{ fontWeight: 500, fontSize: 11 }}>
-            borde del dominio
+            {en ? 'domain boundary' : 'borde del dominio'}
           </PlotText>
           <FunctionGraph f={logAmp(l1)} color={ROLE.e1} width={2.25} domain={[0, T_LOOP]} />
           <FunctionGraph f={logAmp(l2)} color={ROLE.e2} width={2.25} domain={[0, T_LOOP]} />
@@ -212,10 +214,10 @@ export default function HessianEigenLandscape() {
         </Plot>
         <Legend
           items={[
-            { label: 'componente en $\\vb{u}_1$ ($\\lambda_1$)', color: ROLE.e1, kind: 'line' },
-            { label: 'componente en $\\vb{u}_2$ ($\\lambda_2$)', color: ROLE.e2, kind: 'line' },
-            { label: 'curvas de nivel $q>0$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'curvas de nivel $q<0$', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'component along $\\vb{u}_1$ ($\\lambda_1$)' : 'componente en $\\vb{u}_1$ ($\\lambda_1$)', color: ROLE.e1, kind: 'line' },
+            { label: en ? 'component along $\\vb{u}_2$ ($\\lambda_2$)' : 'componente en $\\vb{u}_2$ ($\\lambda_2$)', color: ROLE.e2, kind: 'line' },
+            { label: en ? 'contours $q>0$' : 'curvas de nivel $q>0$', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'contours $q<0$' : 'curvas de nivel $q<0$', color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
       </div>

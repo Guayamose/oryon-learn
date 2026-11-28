@@ -24,7 +24,8 @@ const BW = 280;
 const Y_BASE = 258;
 const Y_TOP = 28;
 
-export default function BinaryEntropySurprise() {
+export default function BinaryEntropySurprise({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [p, setP] = useState(P0);
   const [unit, setUnit] = useState<Unit>('bits');
@@ -114,21 +115,21 @@ export default function BinaryEntropySurprise() {
   };
   const note =
     p < 0.06 || p > 0.94
-      ? { tone: 'info' as const, text: 'El suceso raro es muy sorprendente pero casi nunca ocurre: su barra es altísima y finísima, y su área, casi nula.' }
+      ? { tone: 'info' as const, text: en ? 'The rare event is very surprising but almost never happens: its bar is very tall and thin, and its area is almost zero.' : 'El suceso raro es muy sorprendente pero casi nunca ocurre: su barra es altísima y finísima, y su área, casi nula.' }
       : Math.abs(p - 0.5) < 0.012
-        ? { tone: 'good' as const, text: `Moneda justa: las dos barras miden lo mismo y el área es máxima, $h_2(1/2) = 1$ bit${unit === 'bits' ? '' : ` $= ${f2(f, 3)}$ ${name}`}.` }
+        ? { tone: 'good' as const, text: en ? `Fair coin: both bars are equal and area is maximal, $h_2(1/2) = 1$ bit${unit === 'bits' ? '' : ` $= ${f2(f, 3)}$ ${name}`}.` : `Moneda justa: las dos barras miden lo mismo y el área es máxima, $h_2(1/2) = 1$ bit${unit === 'bits' ? '' : ` $= ${f2(f, 3)}$ ${name}`}.` }
         : null;
 
   return (
     <Widget
       layout="side"
       onReset={reset}
-      hint="Mueve $p$ o pulsa «Barrer la curva». La curva $h_2(p)$ solo se dibuja donde ya has estado."
+      hint={en ? 'Move $p$ or press “Sweep the curve”. The curve $h_2(p)$ is drawn only where you have explored.' : 'Mueve $p$ o pulsa «Barrer la curva». La curva $h_2(p)$ solo se dibuja donde ya has estado.'}
       controls={
         <>
-          <Slider label="Probabilidad de cara, $p$" value={p} min={0.005} max={0.995} step={0.005} onChange={(v) => move(v)} format={(v) => f2(v, 3)} color={COLS.head} />
+          <Slider label={en ? 'Probability of heads, $p$' : 'Probabilidad de cara, $p$'} value={p} min={0.005} max={0.995} step={0.005} onChange={(v) => move(v)} format={(v) => f2(v, 3)} color={COLS.head} />
           <Segmented
-            label="Unidad"
+            label={en ? 'Unit' : 'Unidad'}
             value={unit}
             onChange={(u) => setUnit(u)}
             options={[
@@ -147,20 +148,20 @@ export default function BinaryEntropySurprise() {
             }}
             variant="primary"
           >
-            {sweeping ? 'Parar' : 'Barrer la curva'}
+            {sweeping ? (en ? 'Stop' : 'Parar') : (en ? 'Sweep the curve' : 'Barrer la curva')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Sorpresa de cara" value={`${f2(sH, 2)} ${name}`} color={COLS.head} />
-          <Readout label="Sorpresa de cruz" value={`${f2(sT, 2)} ${name}`} color={COLS.tail} />
-          <Readout label="Área de cara, $p(-\log p)$" value={f2(aH, 3)} color={COLS.head} />
-          <Readout label="Área de cruz" value={f2(aT, 3)} color={COLS.tail} />
-          <Readout label="Entropía $h_2(p)$, suma de áreas" value={`${f2(H, 3)} ${name}`} emphasis />
-          <Readout label="Pendiente $h_2'(p)$" value={f2(slope, 2)} />
-          <Readout label="Dos caras seguidas, $-\log p^2$" value={`${f2(-Math.log2(p * p) * f, 2)}`} />
-          <Readout label="Curva explorada" value={`${f2(explored * 100, 0)} %`} />
+          <Readout label={en ? 'Heads surprisal' : 'Sorpresa de cara'} value={`${f2(sH, 2)} ${name}`} color={COLS.head} />
+          <Readout label={en ? 'Tails surprisal' : 'Sorpresa de cruz'} value={`${f2(sT, 2)} ${name}`} color={COLS.tail} />
+          <Readout label={en ? String.raw`Heads area, $p(-\log p)$` : String.raw`Área de cara, $p(-\log p)$`} value={f2(aH, 3)} color={COLS.head} />
+          <Readout label={en ? 'Tails area' : 'Área de cruz'} value={f2(aT, 3)} color={COLS.tail} />
+          <Readout label={en ? 'Entropy $h_2(p)$, sum of areas' : 'Entropía $h_2(p)$, suma de áreas'} value={`${f2(H, 3)} ${name}`} emphasis />
+          <Readout label={en ? "Slope $h_2'(p)$" : "Pendiente $h_2'(p)$"} value={f2(slope, 2)} />
+          <Readout label={en ? String.raw`Two heads in a row, $-\log p^2$` : String.raw`Dos caras seguidas, $-\log p^2$`} value={`${f2(-Math.log2(p * p) * f, 2)}`} />
+          <Readout label={en ? 'Curve explored' : 'Curva explorada'} value={`${f2(explored * 100, 0)} %`} />
           {note && (
             <Callout tone={note.tone}>
               <RichText text={note.text} />
@@ -171,7 +172,7 @@ export default function BinaryEntropySurprise() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${VB_W} ${VB_H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Sorpresa de cara y de cruz como altura y probabilidad como anchura; el área es la entropía">
+          <svg viewBox={`0 0 ${VB_W} ${VB_H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? 'Heads and tails surprisal as height and probability as width; area is entropy' : 'Sorpresa de cara y de cruz como altura y probabilidad como anchura; el área es la entropía'}>
             {ticks.map((t) => (
               <g key={t}>
                 <line x1={X0} x2={X0 + BW} y1={r2(Y_BASE - hy(t))} y2={r2(Y_BASE - hy(t))} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -181,7 +182,7 @@ export default function BinaryEntropySurprise() {
               </g>
             ))}
             <text x={12} y={r2((Y_BASE + Y_TOP) / 2)} fontSize={11} fill="var(--viz-text)" textAnchor="middle" transform={`rotate(-90 12 ${r2((Y_BASE + Y_TOP) / 2)})`}>
-              sorpresa ({name})
+              {en ? 'surprisal' : 'sorpresa'} ({name})
             </text>
             <rect x={X0} y={r2(Y_BASE - hy(sH))} width={r2(BW * p)} height={hy(sH)} fill={COLS.head} opacity={0.85} />
             <rect x={xs} y={r2(Y_BASE - hy(sT))} width={r2(BW * q)} height={hy(sT)} fill={COLS.tail} opacity={0.85} />
@@ -200,15 +201,15 @@ export default function BinaryEntropySurprise() {
             <line x1={X0} x2={xs} y1={Y_BASE + 8} y2={Y_BASE + 8} stroke={COLS.head} strokeWidth={4} strokeLinecap="butt" />
             <line x1={xs} x2={X0 + BW} y1={Y_BASE + 8} y2={Y_BASE + 8} stroke={COLS.tail} strokeWidth={4} strokeLinecap="butt" />
             <text x={X0} y={Y_BASE + 28} fontSize={12} fill="var(--ink)">
-              cara, p = {f2(p, 3)}
+              {en ? 'heads' : 'cara'}, p = {f2(p, 3)}
             </text>
             <text x={X0 + BW} y={Y_BASE + 28} fontSize={12} fill="var(--ink)" textAnchor="end">
-              cruz, 1 − p = {f2(q, 3)}
+              {en ? 'tails' : 'cruz'}, 1 − p = {f2(q, 3)}
             </text>
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, 1]} y={[0, 1.08 * f]} equal={false} height={narrow ? 250 : 286} grid="major" xStep={0.25} margin={{ left: 44, bottom: 34, top: 10, right: 12 }} xLabel="p" yLabel={`h₂(p) (${name})`} ariaLabel="Función de entropía binaria con la parte explorada resaltada">
+          <Plot x={[0, 1]} y={[0, 1.08 * f]} equal={false} height={narrow ? 250 : 286} grid="major" xStep={0.25} margin={{ left: 44, bottom: 34, top: 10, right: 12 }} xLabel="p" yLabel={`h₂(p) (${name})`} ariaLabel={en ? 'Binary entropy function with explored part highlighted' : 'Función de entropía binaria con la parte explorada resaltada'}>
             <Curve points={Array.from({ length: 101 }, (_, i): [number, number] => [Math.min(0.9999, Math.max(0.0001, i / 100)), h2(Math.min(0.9999, Math.max(0.0001, i / 100))) * f])} color="var(--ink-3)" width={1.25} dashed opacity={0.7} />
             {runs.map((r, i) => (
               <Curve key={i} points={r} color={ROLE.w} width={3} />
@@ -222,10 +223,10 @@ export default function BinaryEntropySurprise() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'cara: ancho $p$, alto $-\\log p$', color: COLS.head, kind: 'area' },
-            { label: 'cruz: ancho $1-p$, alto $-\\log(1-p)$', color: COLS.tail, kind: 'area' },
-            { label: 'altura media $=h_2(p)$', color: 'var(--ink)', kind: 'dash' },
-            { label: 'tangente a $h_2$ en $p$', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? 'heads: width $p$, height $-\\log p$' : 'cara: ancho $p$, alto $-\\log p$', color: COLS.head, kind: 'area' },
+            { label: en ? 'tails: width $1-p$, height $-\\log(1-p)$' : 'cruz: ancho $1-p$, alto $-\\log(1-p)$', color: COLS.tail, kind: 'area' },
+            { label: en ? 'mean height $=h_2(p)$' : 'altura media $=h_2(p)$', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'tangent to $h_2$ at $p$' : 'tangente a $h_2$ en $p$', color: 'var(--ink-2)', kind: 'line' },
           ]}
         />
       </div>

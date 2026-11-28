@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState, type ChangeEvent } from 'react';
 import { Widget, Select, Readout, Legend, Callout, useThemeTokens, useWidth, useNarrow } from '@/widgets/kit';
 import saved from './atribucion-gpt2.json';
@@ -43,7 +45,9 @@ function layout(names: string[]) {
 
 const pretty = (n: string) => (n === 'emb' ? 'embedding' : n === 'pos' ? 'posición' : n === 'b_O' ? 'sesgos b_O' : /^\d/.test(n) ? `cabeza ${n}` : n);
 
-export default function LogitAttribution() {
+export default function LogitAttribution({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const prettyLocalized = (n: string) => en ? (n==='emb'?'embedding':n==='pos'?'position':n==='b_O'?'b_O biases':/^\d/.test(n)?`head ${n}`:n) : pretty(n);
   const [data, setData] = useState<Attribution>(DEMO);
   const [source, setSource] = useState('demo');
   const [error, setError] = useState('');
@@ -101,7 +105,7 @@ export default function LogitAttribution() {
     try {
       const d = parse(JSON.parse(await f.text()));
       setData(d); setSource(f.name); setError(''); setTi(0); setPos(d.texts[0].tokens.length - 1); setTarget(0); setVersus('none');
-    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo leer el archivo.'); }
+    } catch (err) { setError(err instanceof Error ? (en&&err.message==='El JSON no tiene el formato de export_attribution.'?'The JSON is not in export_attribution format.':err.message) : (en?'Could not read the file.':'No se pudo leer el archivo.')); }
     e.target.value = '';
   };
   const label = (c: Cand) => `«${visible(c.text)}» ${fmt(100 * c.prob, 1)} %`;
@@ -117,38 +121,38 @@ export default function LogitAttribution() {
   const sy = (v: number) => Math.round((8 + ((cmax - v) * (ch - 26)) / Math.max(1e-6, cmax - cmin)) * 100) / 100;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
-      hint="Pulsa un token del texto para elegir la posición; cambia el token objetivo o compáralo con otro. Pasa el puntero por una casilla para leer su barra."
+      hint={en?'Select a text token to choose position; change the target token or compare it with another. Hover over a cell to read its bar.':'Pulsa un token del texto para elegir la posición; cambia el token objetivo o compáralo con otro. Pasa el puntero por una casilla para leer su barra.'}
       onReset={() => { setData(DEMO); setSource('demo'); setError(''); setTi(0); setPos(DEMO.texts[0].tokens.length - 1); setTarget(0); setVersus(INIT_VS); setHover(null); }}
       controls={<>
-        <Select label="Texto" value={String(ti)} onChange={(v) => { const i = Number(v); setTi(i); setPos(data.texts[i].tokens.length - 1); setTarget(0); setVersus('none'); }}
+        <Select label={en?'Text':'Texto'} value={String(ti)} onChange={(v) => { const i = Number(v); setTi(i); setPos(data.texts[i].tokens.length - 1); setTarget(0); setVersus('none'); }}
           options={data.texts.map((t, i) => ({ value: String(i), label: t.text.length > 46 ? t.text.slice(0, 44) + '…' : t.text }))} />
-        <Select label="Token objetivo" value={String(tIdx)} onChange={(v) => setTarget(Number(v))} options={P.cands.map((c, i) => ({ value: String(i), label: label(c) + (c.id === P.next ? ' (el real)' : '') }))} />
-        <Select label="Comparar con" value={useDiff ? String(vIdx) : 'none'} onChange={setVersus} options={[{ value: 'none', label: 'nada: logit absoluto' }, ...P.cands.map((c, i) => ({ value: String(i), label: label(c) })).filter((_, i) => i !== tIdx)]} />
+        <Select label={en?'Target token':'Token objetivo'} value={String(tIdx)} onChange={(v) => setTarget(Number(v))} options={P.cands.map((c, i) => ({ value: String(i), label: label(c) + (c.id === P.next ? (en?' (actual)':' (el real)') : '') }))} />
+        <Select label={en?'Compare with':'Comparar con'} value={useDiff ? String(vIdx) : 'none'} onChange={setVersus} options={[{ value: 'none', label: en?'none: absolute logit':'nada: logit absoluto' }, ...P.cands.map((c, i) => ({ value: String(i), label: label(c) })).filter((_, i) => i !== tIdx)]} />
         <details style={{ color: 'var(--ink)' }}>
-          <summary style={{ cursor: 'pointer' }}>Cargar tu atribución (atribucion.json del laboratorio)</summary>
+          <summary style={{ cursor: 'pointer' }}>{en?'Load your attribution (atribucion.json from the lab)':'Cargar tu atribución (atribucion.json del laboratorio)'}</summary>
           <input type="file" accept="application/json,.json" onChange={load} style={{ display: 'block', width: '100%', marginTop: '0.35rem', color: 'var(--ink)' }} />
           {error && <p style={{ color: 'var(--danger-ink)', margin: '0.3rem 0 0' }}>{error}</p>}
         </details>
       </>}
       readouts={<>
-        <Readout label={B ? 'Diferencia observada' : 'Logit observado'} value={fmt(observed, 3)} emphasis />
-        <Readout label="Suma de barras + constante" value={fmt(sum, 3)} />
-        <Readout label="Discrepancia (redondeo del fichero)" value={fmt(Math.abs(sum - observed), 3)} />
-        <Readout label="Constante (término de β)" value={fmt(constant, 3)} />
-        <Readout label={`Barra de ${pretty(hv)}`} value={signed(val(hv), 3)} color={val(hv) >= 0 ? 'var(--div-pos)' : 'var(--div-neg)'} />
+        <Readout label={B ? (en?'Observed difference':'Diferencia observada') : (en?'Observed logit':'Logit observado')} value={fmt(observed, 3)} emphasis />
+        <Readout label={en?'Sum of bars + constant':'Suma de barras + constante'} value={fmt(sum, 3)} />
+        <Readout label={en?'Discrepancy (file rounding)':'Discrepancia (redondeo del fichero)'} value={fmt(Math.abs(sum - observed), 3)} />
+        <Readout label={en?'Constant (β term)':'Constante (término de β)'} value={fmt(constant, 3)} />
+        <Readout label={`${en?'Bar of':'Barra de'} ${prettyLocalized(hv)}`} value={signed(val(hv), 3)} color={val(hv) >= 0 ? 'var(--div-pos)' : 'var(--div-neg)'} />
         <Callout tone="info">
-          Son efectos directos con la escala final congelada: no dicen qué pasaría si se quitara el componente.
+          {en?'These are direct effects with final scale frozen: they do not say what would happen if the component were removed.':'Son efectos directos con la escala final congelada: no dicen qué pasaría si se quitara el componente.'}
         </Callout>
       </>}
     >
       <div ref={boxRef} style={{ minWidth: 0 }}>
         <p style={{ margin: '0 0 0.4rem', fontSize: '0.85rem', color: 'var(--ink-2)' }}>
-          {source === 'demo' ? <>Medido con el laboratorio de esta lección. {data.source}.</> : <>Archivo {source}. {data.source}.</>}
+          {source === 'demo' ? <>{en?'Measured by this lesson’s lab.':'Medido con el laboratorio de esta lección.'} {en&&source==='demo'?'ALTERNATIVE: published GPT-2 small (openai-community/gpt2@607a30d), not your model':data.source}.</> : <>{en?'File':'Archivo'} {source}. {data.source}.</>}
         </p>
         {/* texto: cada token es una posición; la predicción es del token siguiente */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, marginBottom: 8 }} role="group" aria-label="Posición">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, marginBottom: 8 }} role="group" aria-label={en?'Position':'Posición'}>
           {text.tokens.map((t, i) => (
             <button key={i} type="button" onClick={() => { setPos(i); setTarget(0); setVersus('none'); }} aria-pressed={i === p}
               style={{ font: '400 0.8rem var(--font-mono)', padding: '0.1rem 0.3rem', borderRadius: 4, cursor: 'pointer', color: 'var(--ink)',
@@ -158,13 +162,13 @@ export default function LogitAttribution() {
           ))}
         </div>
         <p style={{ margin: '0 0 0.6rem', fontSize: '0.86rem', color: 'var(--ink)' }}>
-          Posición {p}, tras «{visible(text.tokens[p])}»: se lee <strong>{what}</strong>
-          {P.next != null ? <> · el token real siguiente es «{visible(text.tokens[p + 1])}»</> : <> · última posición</>}
+          {en?'Position':'Posición'} {p}, {en?'after':'tras'} «{visible(text.tokens[p])}»: {en?'read':'se lee'} <strong>{what}</strong>
+          {P.next != null ? <> · {en?'the actual next token is':'el token real siguiente es'} «{visible(text.tokens[p + 1])}»</> : <> · {en?'last position':'última posición'}</>}
         </p>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `${gridW}px minmax(0, 1fr)`, gap: 20, alignItems: 'start' }}>
           {/* rejilla capa × cabeza + MLP */}
           <div style={{ minWidth: 0 }}>
-            <svg width={labelW + cell * cols} height={cell * (layers + 2) + 18} role="img" aria-label="Barras de atribución directa por capa y cabeza" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg width={labelW + cell * cols} height={cell * (layers + 2) + 18} role="img" aria-label={en?'Direct attribution bars by layer and head':'Barras de atribución directa por capa y cabeza'} style={{ display: 'block', maxWidth: '100%' }}>
               {Array.from({ length: heads }, (_, h) => (
                 <text key={`h${h}`} x={Math.round((labelW + (h + 0.5) * cell) * 100) / 100} y={10} textAnchor="middle" style={{ font: '500 10px var(--font-mono)', fill: 'var(--viz-text)' }}>{h}</text>
               ))}
@@ -204,12 +208,12 @@ export default function LogitAttribution() {
               <span>{signed(-vmax, 2)}</span>
               <span style={{ flex: '0 1 120px', height: 8, borderRadius: 2, background: `linear-gradient(90deg, ${tok.divNeg}, ${tok.divMid}, ${tok.divPos})` }} />
               <span>{signed(vmax, 2)}</span>
-              <span>· filas: capa · columnas: cabeza</span>
+              <span>{en?'· rows: layer · columns: head':'· filas: capa · columnas: cabeza'}</span>
             </div>
           </div>
           {/* mayores barras y acumulado */}
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.82rem var(--font-sans)', color: 'var(--ink)', marginBottom: 4 }}>Mayores barras en valor absoluto</div>
+            <div style={{ font: '600 0.82rem var(--font-sans)', color: 'var(--ink)', marginBottom: 4 }}>{en?'Largest bars by absolute value':'Mayores barras en valor absoluto'}</div>
             <div style={{ display: 'grid', gap: 3 }}>
               {top.map((i) => {
                 const v = values[i];
@@ -226,18 +230,18 @@ export default function LogitAttribution() {
                 );
               })}
             </div>
-            <div style={{ font: '600 0.82rem var(--font-sans)', color: 'var(--ink)', margin: '0.8rem 0 2px' }}>Barras acumuladas capa a capa</div>
-            <svg width={Math.max(160, cw)} height={ch} role="img" aria-label="Suma acumulada de las barras por capa" style={{ display: 'block', maxWidth: '100%' }}>
+            <div style={{ font: '600 0.82rem var(--font-sans)', color: 'var(--ink)', margin: '0.8rem 0 2px' }}>{en?'Cumulative bars by layer':'Barras acumuladas capa a capa'}</div>
+            <svg width={Math.max(160, cw)} height={ch} role="img" aria-label={en?'Cumulative sum of bars by layer':'Suma acumulada de las barras por capa'} style={{ display: 'block', maxWidth: '100%' }}>
               <line x1={28} x2={cw - 12} y1={sy(0)} y2={sy(0)} stroke="var(--viz-axis)" />
               <line x1={28} x2={cw - 12} y1={sy(observed)} y2={sy(observed)} stroke="var(--ink-2)" strokeDasharray="4 3" />
-              <text x={30} y={sy(observed) + (sy(observed) < ch / 2 ? 12 : -4)} textAnchor="start" style={{ font: '400 10px var(--font-sans)', fill: 'var(--viz-text)' }}>observado {fmt(observed, 2)}</text>
+              <text x={30} y={sy(observed) + (sy(observed) < ch / 2 ? 12 : -4)} textAnchor="start" style={{ font: '400 10px var(--font-sans)', fill: 'var(--viz-text)' }}>{en?'observed':'observado'} {fmt(observed, 2)}</text>
               <polyline fill="none" stroke="var(--viz-5)" strokeWidth={2} points={cumulative.map((v, i) => `${sx(i)},${sy(v)}`).join(' ')} />
               {cumulative.map((v, i) => <circle key={i} cx={sx(i)} cy={sy(v)} r={2.6} fill="var(--viz-5)" />)}
               {[0, Math.floor(layers / 2), layers].map((i) => (
-                <text key={i} x={sx(i)} y={ch - 4} textAnchor="middle" style={{ font: '400 10px var(--font-mono)', fill: 'var(--viz-text)' }}>{i === 0 ? 'emb' : `capa ${i - 1}`}</text>
+                <text key={i} x={sx(i)} y={ch - 4} textAnchor="middle" style={{ font: '400 10px var(--font-mono)', fill: 'var(--viz-text)' }}>{i === 0 ? 'emb' : `${en?'layer':'capa'} ${i - 1}`}</text>
               ))}
             </svg>
-            <Legend items={[{ label: 'constante + embeddings + sesgos, y después capa a capa', color: 'var(--viz-5)', kind: 'line' }, { label: 'valor observado', color: 'var(--ink-2)', kind: 'dash' }]} />
+            <Legend items={[{ label: en?'constant + embeddings + biases, then layer by layer':'constante + embeddings + sesgos, y después capa a capa', color: 'var(--viz-5)', kind: 'line' }, { label: en?'observed value':'valor observado', color: 'var(--ink-2)', kind: 'dash' }]} />
           </div>
         </div>
       </div>

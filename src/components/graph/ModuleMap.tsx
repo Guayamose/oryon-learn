@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { GraphData } from '@/lib/graph-types';
 import styles from './graph.module.css';
+import type { Locale } from '@/lib/i18n';
 
 /**
  * Geometría del mapa: una columna por etapa del itinerario y una fila por módulo o proyecto.
@@ -18,6 +19,7 @@ const ROW_MAX = 56;
 const ROW_FREE = 48;
 
 interface Props {
+  locale?: Locale;
   data: GraphData;
   /** fracción completada por el usuario de cada módulo (0 a 1) */
   progress: (moduleId: string) => number;
@@ -38,7 +40,7 @@ type Pt = { x: number; y: number; col: number; row: number };
  * avanzan por ella y en azul el tramo ya completado). Al señalar un módulo aparecen sus dependencias reales:
  * en azul lo que necesita y en tinta lo que abre; sus antecesores y sucesores lejanos se tiñen.
  */
-export function ModuleMap({ data, progress, selected, onSelect, route, fit = false, panel }: Props) {
+export function ModuleMap({ data, progress, selected, onSelect, route, fit = false, panel, locale = 'es' }: Props) {
   const [hover, setHover] = useState<string | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 1200, h: 640 });
@@ -221,7 +223,7 @@ export function ModuleMap({ data, progress, selected, onSelect, route, fit = fal
                 data-project={project || undefined}
                 data-selected={selected === id || undefined}
                 aria-pressed={selected === id}
-                aria-label={`${project ? 'Proyecto' : 'Módulo'} ${m.code}: ${m.title}`}
+                aria-label={`${project ? (locale === 'en' ? 'Project' : 'Proyecto') : (locale === 'en' ? 'Module' : 'Módulo')} ${m.code}: ${m.title}`}
                 title={m.title}
                 onPointerEnter={() => setHover(id)}
                 onFocus={() => setHover(id)}

@@ -30,7 +30,8 @@ const C_NEG = 'var(--viz-3)';
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function TwoHistograms() {
+export default function TwoHistograms({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState<number[]>(PRESETS.base.p);
   const [q, setQ] = useState<number[]>(PRESETS.base.q);
   const [dir, setDir] = useState<Dir>('pq');
@@ -136,37 +137,37 @@ export default function TwoHistograms() {
     if (hasInf)
       return {
         tone: 'warn' as const,
-        text: `${nameB} da probabilidad 0 a una categoría que ${nameA} produce: el código de ${nameB} no tiene palabra para ella y $\\KL(${nameA}\\,\\|\\,${nameB}) = \\infty$.`,
+        text: en ? `${nameB} assigns probability 0 to a category produced by ${nameA}: the code for ${nameB} has no word for it and $\\KL(${nameA}\\,\\|\\,${nameB}) = \\infty$.` : `${nameB} da probabilidad 0 a una categoría que ${nameA} produce: el código de ${nameB} no tiene palabra para ella y $\\KL(${nameA}\\,\\|\\,${nameB}) = \\infty$.`,
       };
     if (A.every((a, i) => Math.abs(a - B[i]) < 1e-9))
-      return { tone: 'good' as const, text: `$${nameB} = ${nameA}$: no hay exceso de sorpresa. Es el único caso en que $\\KL = 0$.` };
+      return { tone: 'good' as const, text: en ? `$${nameB} = ${nameA}$: there is no excess surprise. This is the only case with $\\KL = 0$.` : `$${nameB} = ${nameA}$: no hay exceso de sorpresa. Es el único caso en que $\\KL = 0$.` };
     if (total < 0.005)
-      return { tone: 'good' as const, text: `$${nameB}$ y $${nameA}$ casi coinciden: el exceso de sorpresa es casi 0, pero no exactamente (solo es 0 si son iguales).` };
+      return { tone: 'good' as const, text: en ? `$${nameB}$ and $${nameA}$ almost match: excess surprise is nearly 0, but exactly 0 only if they are equal.` : `$${nameB}$ y $${nameA}$ casi coinciden: el exceso de sorpresa es casi 0, pero no exactamente (solo es 0 si son iguales).` };
     if (hasNeg)
       return {
         tone: 'info' as const,
-        text: `Las categorías en verde contribuyen con signo negativo (donde $${nameB}$ da más masa que $${nameA}$), pero lo que se paga en rojo siempre las supera: el total no baja de 0.`,
+        text: en ? `Green categories contribute negatively (where $${nameB}$ assigns more mass than $${nameA}$), but the red contributions always outweigh them: the total is nonnegative.` : `Las categorías en verde contribuyen con signo negativo (donde $${nameB}$ da más masa que $${nameA}$), pero lo que se paga en rojo siempre las supera: el total no baja de 0.`,
       };
-    return { tone: 'info' as const, text: 'Todas las contribuciones son positivas. Mueve las barras de q hasta que alguna categoría pase a negativa.' };
+    return { tone: 'info' as const, text: en ? 'All contributions are positive. Move the q bars until a category becomes negative.' : 'Todas las contribuciones son positivas. Mueve las barras de q hasta que alguna categoría pase a negativa.' };
   })();
 
   const act = Math.min(active, N - 1);
   const ca = cs[act];
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => reset('base')}
-      hint="Arrastra las barras de $p$ (azul) y de $q$ (naranja): el resto se reescala para sumar 1. Prueba a bajar una barra de $q$ hasta 0 donde $p$ tiene masa."
+      hint={en ? 'Drag the $p$ (blue) and $q$ (orange) bars: the others rescale to sum to 1. Try lowering a $q$ bar to 0 where $p$ has mass.' : 'Arrastra las barras de $p$ (azul) y de $q$ (naranja): el resto se reescala para sumar 1. Prueba a bajar una barra de $q$ hasta 0 donde $p$ tiene masa.'}
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ base: 'Starting point', same: 'q = p', uniform: 'Uniform q', hole: 'q with a gap', sharp: 'Overconfident q' } as const)[k] : PRESETS[k].label }))}
             onChange={(k) => reset(k)}
           />
           <Segmented
-            label="Dirección"
+            label={en ? 'Direction' : 'Dirección'}
             value={dir}
             onChange={setDir}
             options={[
@@ -180,11 +181,11 @@ export default function TwoHistograms() {
         <>
           <Readout label={`$\\KL(${nameA}\\,\\|\\,${nameB})$`} value={`${num(total, 3)} bits`} emphasis />
           <Readout label={`$\\KL(${nameB}\\,\\|\\,${nameA})$`} value={`${num(other, 3)} bits`} />
-          <Readout label="Suma de positivas" value={signed(posSum, 3)} color={C_POS} />
-          <Readout label="Suma de negativas" value={hasInf && negSum === 0 ? '0.000' : signed(negSum, 3)} color={C_NEG} />
+          <Readout label={en ? 'Sum of positive terms' : 'Suma de positivas'} value={signed(posSum, 3)} color={C_POS} />
+          <Readout label={en ? 'Sum of negative terms' : 'Suma de negativas'} value={hasInf && negSum === 0 ? '0.000' : signed(negSum, 3)} color={C_NEG} />
           <Readout label={`$\\Ent(${nameA})$`} value={`${num(entBits(A), 3)} bits`} />
           <Readout label={`$H(${nameA}, ${nameB})$`} value={`${num(crossBits(A, B), 3)} bits`} />
-          <Readout label={`Categoría ${act + 1} (${nameA} = ${num(A[act], 2)}, ${nameB} = ${num(B[act], 2)})`} value={Number.isFinite(ca) ? signed(ca, 3) : '∞'} emphasis />
+          <Readout label={`${en ? 'Category' : 'Categoría'} ${act + 1} (${nameA} = ${num(A[act], 2)}, ${nameB} = ${num(B[act], 2)})`} value={Number.isFinite(ca) ? signed(ca, 3) : '∞'} emphasis />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -193,8 +194,8 @@ export default function TwoHistograms() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         {/* ---------------- probabilidades ---------------- */}
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>Probabilidades de las 6 categorías (arrastra las barras)</div>
-        <svg ref={svgTop} width={w} height={H1} role="group" aria-label="Histogramas de p y q" style={{ display: 'block', touchAction: 'none', maxWidth: '100%' }}>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>{en ? 'Probabilities of the 6 categories (drag the bars)' : 'Probabilidades de las 6 categorías (arrastra las barras)'}</div>
+        <svg ref={svgTop} width={w} height={H1} role="group" aria-label={en ? 'Histograms of p and q' : 'Histogramas de p y q'} style={{ display: 'block', touchAction: 'none', maxWidth: '100%' }}>
           {ticks1.map((t) => (
             <g key={t}>
               <line x1={padL} x2={w - padR + 6} y1={px(y1(t))} y2={px(y1(t))} stroke="var(--viz-grid)" strokeWidth={t === 0 ? 1.25 : 1} />
@@ -218,7 +219,7 @@ export default function TwoHistograms() {
                       key={s}
                       tabIndex={0}
                       role="slider"
-                      aria-label={`Probabilidad de ${s} en la categoría ${i + 1}`}
+                      aria-label={en ? `Probability of ${s} in category ${i + 1}` : `Probabilidad de ${s} en la categoría ${i + 1}`}
                       aria-valuemin={0}
                       aria-valuemax={1}
                       aria-valuenow={Math.round(v * 100) / 100}
@@ -269,9 +270,9 @@ export default function TwoHistograms() {
 
         {/* ---------------- contribuciones ---------------- */}
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.25rem' }}>
-          <RichText text={`Contribución de cada categoría, $${nameA}_i\\log_2(${nameA}_i/${nameB}_i)$, y su suma, en bits`} />
+          <RichText text={en ? `Contribution of each category, $${nameA}_i\\log_2(${nameA}_i/${nameB}_i)$, and their sum, in bits` : `Contribución de cada categoría, $${nameA}_i\\log_2(${nameA}_i/${nameB}_i)$, y su suma, en bits`} />
         </div>
-        <svg width={w} height={H2} role="img" aria-label="Contribuciones por categoría a la divergencia" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H2} role="img" aria-label={en ? 'Contribution to divergence by category' : 'Contribuciones por categoría a la divergencia'} style={{ display: 'block', maxWidth: '100%' }}>
           {ticks2.map((t) => (
             <g key={t}>
               <line x1={padL} x2={w - padR + 6} y1={px(y2(t))} y2={px(y2(t))} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -328,8 +329,8 @@ export default function TwoHistograms() {
           </text>
         </svg>
         <div style={{ display: 'flex', gap: '1.1rem', flexWrap: 'wrap', margin: '0.2rem 0 0 0.25rem', font: '400 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_POS, marginRight: 6 }} aria-hidden="true" />{`${nameB} da menos masa que ${nameA}: se paga`}</span>
-          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_NEG, marginRight: 6 }} aria-hidden="true" />{`${nameB} da más masa que ${nameA}: se ahorra`}</span>
+          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_POS, marginRight: 6 }} aria-hidden="true" />{en ? `${nameB} assigns less mass than ${nameA}: cost` : `${nameB} da menos masa que ${nameA}: se paga`}</span>
+          <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: C_NEG, marginRight: 6 }} aria-hidden="true" />{en ? `${nameB} assigns more mass than ${nameA}: saving` : `${nameB} da más masa que ${nameA}: se ahorra`}</span>
         </div>
       </div>
     </Widget>

@@ -3,7 +3,7 @@ import { Widget, Slider, Button, Readout, Plot, Arrow, Legend, num, r2, rng, ROL
 import type { Vec2, Vec3 } from '@/widgets/kit';
 
 /** Muestra cómo cambian las coordenadas de un vector al rotar el marco tangente. */
-export default function GaugeFrame() {
+export default function GaugeFrame({locale='es'}:{locale?:'es'|'en'}) { const en=locale==='en';
   const [angle, setAngle] = useState(0.5);
   const [signal, setSignal] = useState(0.7);
   const [latitude,setLatitude]=useState(0.4),[longitude,setLongitude]=useState(0.7),[seed,setSeed]=useState(6);
@@ -22,23 +22,23 @@ export default function GaugeFrame() {
   const project=([x,y,z]:Vec3)=>[r2(125+65*(0.8*x+0.6*y)),r2(90-65*(0.36*x-0.48*y+0.8*z))];
   const at=project(p),tip=(v:Vec2)=>project(p.map((x,i)=>x+0.4*(v[0]*north[i]+v[1]*east[i])) as Vec3);
   const a=tip(naive),b=tip(covariant),frame=tip(e1);
-  return <Widget hint="Elige un punto de la esfera y gira su marco; compara el mismo tensor físico con un filtro fijo en coordenadas." onReset={() => {setAngle(0.5); setSignal(0.7);setLatitude(0.4);setLongitude(0.7);setSeed(6);}}
-    controls={<><Slider label="Ángulo del marco" value={angle} min={-3.1} max={3.1} step={0.05} onChange={setAngle} />
-      <Slider label="Dirección física" value={signal} min={-3.1} max={3.1} step={0.05} onChange={setSignal} />
-      <Slider label="Latitud del punto" value={latitude} min={-1.4} max={1.4} step={0.05} onChange={setLatitude}/>
-      <Slider label="Longitud del punto" value={longitude} min={-3.1} max={3.1} step={0.05} onChange={setLongitude}/>
-      <Button onClick={()=>{setAngle(-3.1+6.2*rng(seed).uniform());setSeed(seed+1);}}>Marco aleatorio</Button></>}
-    readouts={<><Readout label="Coordenada 1" value={num(c1, 3)} /><Readout label="Coordenada 2" value={num(c2, 3)} />
-      <Readout label="Diferencia entre respuestas" value={num(Math.hypot(naive[0]-covariant[0],naive[1]-covariant[1]), 3)} /></>}>
-    <Legend items={[{label:'marco 1',color:ROLE.e1,kind:'line'},{label:'marco 2',color:ROLE.e2,kind:'line'},{label:'vector físico',color:ROLE.w,kind:'line'},{label:'filtro fijo en marco',color:'var(--viz-8)',kind:'line'},{label:'tensor transformado',color:'var(--viz-7)',kind:'line'}]} />
-    <svg viewBox="0 0 250 180" style={{display:'block',width:'100%',maxHeight:190}} role="img" aria-label="Punto y respuestas tangentes sobre la esfera">
+  return <Widget locale={locale} hint={en?"Choose a sphere point and rotate its frame; compare the same physical tensor with a coordinate-fixed filter.":"Elige un punto de la esfera y gira su marco; compara el mismo tensor físico con un filtro fijo en coordenadas."} onReset={() => {setAngle(0.5); setSignal(0.7);setLatitude(0.4);setLongitude(0.7);setSeed(6);}}
+    controls={<><Slider label={en?"Frame angle":"Ángulo del marco"} value={angle} min={-3.1} max={3.1} step={0.05} onChange={setAngle} />
+      <Slider label={en?"Physical direction":"Dirección física"} value={signal} min={-3.1} max={3.1} step={0.05} onChange={setSignal} />
+      <Slider label={en?"Point latitude":"Latitud del punto"} value={latitude} min={-1.4} max={1.4} step={0.05} onChange={setLatitude}/>
+      <Slider label={en?"Point longitude":"Longitud del punto"} value={longitude} min={-3.1} max={3.1} step={0.05} onChange={setLongitude}/>
+      <Button onClick={()=>{setAngle(-3.1+6.2*rng(seed).uniform());setSeed(seed+1);}}>{en?'Random frame':'Marco aleatorio'}</Button></>}
+    readouts={<><Readout label={en?"Coordinate 1":"Coordenada 1"} value={num(c1, 3)} /><Readout label={en?"Coordinate 2":"Coordenada 2"} value={num(c2, 3)} />
+      <Readout label={en?"Difference between responses":"Diferencia entre respuestas"} value={num(Math.hypot(naive[0]-covariant[0],naive[1]-covariant[1]), 3)} /></>}>
+    <Legend items={[{label:en?'frame 1':'marco 1',color:ROLE.e1,kind:'line'},{label:en?'frame 2':'marco 2',color:ROLE.e2,kind:'line'},{label:en?'physical vector':'vector físico',color:ROLE.w,kind:'line'},{label:en?'frame-fixed filter':'filtro fijo en marco',color:'var(--viz-8)',kind:'line'},{label:en?'transformed tensor':'tensor transformado',color:'var(--viz-7)',kind:'line'}]} />
+    <svg viewBox="0 0 250 180" style={{display:'block',width:'100%',maxHeight:190}} role="img" aria-label={en?"Point and tangent responses on the sphere":"Punto y respuestas tangentes sobre la esfera"}>
       <circle cx="125" cy="90" r="65" fill="var(--brand-soft)" stroke="var(--ink-2)"/>
       <line x1={at[0]} y1={at[1]} x2={frame[0]} y2={frame[1]} stroke={ROLE.e1} strokeWidth="2"/>
       <line x1={at[0]} y1={at[1]} x2={a[0]} y2={a[1]} stroke="var(--viz-8)" strokeWidth="3"/>
       <line x1={at[0]} y1={at[1]} x2={b[0]} y2={b[1]} stroke="var(--viz-7)" strokeWidth="3"/>
       <circle cx={at[0]} cy={at[1]} r="4" fill="var(--ink)"/>
     </svg>
-    <Plot x={[-2.2,2.2]} y={[-2.1,2.1]} height={290} ariaLabel="Marco tangente y dos respuestas de filtro">
+    <Plot x={[-2.2,2.2]} y={[-2.1,2.1]} height={290} ariaLabel={en?'Tangent frame and two filter responses':'Marco tangente y dos respuestas de filtro'}>
       <Arrow to={e1} color={ROLE.e1} /><Arrow to={e2} color={ROLE.e2} /><Arrow to={v} color={ROLE.w} width={3} />
       <Arrow to={naive} color="var(--viz-8)" width={3} /><Arrow to={covariant} color="var(--viz-7)" width={3} />
     </Plot>

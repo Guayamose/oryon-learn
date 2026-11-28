@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import {
@@ -158,7 +160,8 @@ const chi2RatioPdf = (rho: number, k: number) => {
   return k * Math.exp((k / 2 - 1) * Math.log(x) - x / 2 - (k / 2) * Math.LN2 - lnGamma(k / 2));
 };
 
-export default function JLPlayground() {
+export default function JLPlayground({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [kind, setKind] = useState<Kind>('gauss');
   const [pset, setPset] = useState<PSet>('cloud');
@@ -237,35 +240,35 @@ export default function JLPlayground() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Mueve $k$: la distorsión máxima cae como $1/\sqrt k$, siempre por debajo de la garantía. Cambia $d$ (no pasa nada) y $n$ (casi nada). Después prueba la matriz muy dispersa con la base canónica."
+      hint={en ? "Move $k$: maximum distortion falls like $1/\\sqrt k$, always below the guarantee. Change $d$ (nothing happens) and $n$ (very little). Then try the very sparse matrix with the canonical basis." : "Mueve $k$: la distorsión máxima cae como $1/\\sqrt k$, siempre por debajo de la garantía. Cambia $d$ (no pasa nada) y $n$ (casi nada). Después prueba la matriz muy dispersa con la base canónica."}
       controls={
         <>
           <Segmented
-            label="Matriz aleatoria $\mat{R}$"
+            label={en ? "Random matrix $\\mat{R}$" : "Matriz aleatoria $\\mat{R}$"}
             value={kind}
             options={[
-              { value: 'gauss', label: 'Gaussiana' },
-              { value: 'signs', label: 'Signos ±1' },
+              { value: 'gauss', label: (en ? "Gaussian" : 'Gaussiana') },
+              { value: 'signs', label: (en ? "Signs ±1" : 'Signos ±1') },
               { value: 'sparse', label: 'Achlioptas' },
-              { value: 'vsparse', label: 'Muy dispersa' },
+              { value: 'vsparse', label: (en ? "Very sparse" : 'Muy dispersa') },
             ]}
             onChange={setKind}
           />
           <Segmented
-            label="Puntos"
+            label={en ? "Points" : "Puntos"}
             value={pset}
             options={[
-              { value: 'cloud', label: 'Nube gaussiana' },
-              { value: 'basis', label: 'Base canónica' },
-              { value: 'clusters', label: '5 grupos' },
+              { value: 'cloud', label: (en ? "Gaussian cloud" : 'Nube gaussiana') },
+              { value: 'basis', label: (en ? "Canonical basis" : 'Base canónica') },
+              { value: 'clusters', label: (en ? "5 clusters" : '5 grupos') },
             ]}
             onChange={setPset}
           />
           <Segmented
-            label="Número de puntos $n$"
+            label={en ? "Number of points $n$" : "Número de puntos $n$"}
             value={String(n)}
             options={[
               { value: '20', label: '20' },
@@ -275,7 +278,7 @@ export default function JLPlayground() {
             onChange={(v) => setN(Number(v))}
           />
           <Segmented
-            label="Dimensión original $d$"
+            label={en ? "Original dimension $d$" : "Dimensión original $d$"}
             value={String(d)}
             options={[
               { value: '200', label: '200' },
@@ -283,22 +286,22 @@ export default function JLPlayground() {
             ]}
             onChange={(v) => setD(Number(v))}
           />
-          <Slider label="Dimensión proyectada $k$" value={ki} min={0} max={K_LIST.length - 1} step={1} onChange={setKi} format={() => intFmt(k)} color="var(--viz-1)" />
-          <Slider label="Distorsión objetivo $\eps$" value={eps} min={0.05} max={0.5} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-8)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra matriz y otros puntos</Button>
+          <Slider label={en ? "Projected dimension $k$" : "Dimensión proyectada $k$"} value={ki} min={0} max={K_LIST.length - 1} step={1} onChange={setKi} format={() => intFmt(k)} color="var(--viz-1)" />
+          <Slider label={en ? "Target distortion $\\eps$" : "Distorsión objetivo $\\eps$"} value={eps} min={0.05} max={0.5} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-8)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New matrix and points" : "Otra matriz y otros puntos"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Distorsión máxima entre los ${intFmt(P)} pares`} value={data ? num(mx, 3) : 'proyectando…'} emphasis color="var(--viz-1)" />
-          <Readout label="Pares con $\abs{\rho} \le \eps$" value={data ? pct(inside, 1) : '…'} />
-          <Readout label="Menor $k$ probado con todos los pares dentro" value={data ? (kEmp ? intFmt(kEmp) : '> 1024') : '…'} />
-          <Readout label={`$k$ del teorema ($\\delta = ${DELTA}$)`} value={intFmt(kThm)} color="var(--ink-2)" />
-          <Readout label="$k$ de sklearn (johnson_lindenstrauss_min_dim)" value={intFmt(kSk)} />
-          <Readout label="Compresión $d/k$" value={k >= d ? 'ninguna (k ≥ d)' : `${num(d / k, 1)}×`} />
+          <Readout label={`${en ? "Maximum distortion among" : "Distorsión máxima entre los"} ${intFmt(P)} ${en ? "pairs" : "pares"}`} value={data ? num(mx, 3) : (en ? "projecting…" : 'proyectando…')} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Pairs with $\\abs{\\rho} \\le \\eps$" : "Pares con $\\abs{\\rho} \\le \\eps$"} value={data ? pct(inside, 1) : '…'} />
+          <Readout label={en ? "Smallest tested $k$ with all pairs inside" : "Menor $k$ probado con todos los pares dentro"} value={data ? (kEmp ? intFmt(kEmp) : '> 1024') : '…'} />
+          <Readout label={`$k$ ${en ? "from the theorem" : "del teorema"} ($\\delta = ${DELTA}$)`} value={intFmt(kThm)} color="var(--ink-2)" />
+          <Readout label={en ? "sklearn $k$ (johnson_lindenstrauss_min_dim)" : "$k$ de sklearn (johnson_lindenstrauss_min_dim)"} value={intFmt(kSk)} />
+          <Readout label={en ? "Compression $d/k$" : "Compresión $d/k$"} value={k >= d ? (en ? "none (k ≥ d)" : 'ninguna (k ≥ d)') : `${num(d / k, 1)}×`} />
           {sparseWarn && (
             <Callout tone="warn">
-              <RichText text={`Entradas dispersas y $\\mat{R}$ muy dispersa: cada fila ve $\\vb{e}_i - \\vb{e}_j$ con varianza $(s + 1)/4 \\approx ${num(varRatio, 1)}$ veces la gaussiana ($s = \\sqrt d$): la distorsión típica se multiplica por $${num(Math.sqrt(varRatio), 1)}$.`} />
+              <RichText text={en ? `Sparse inputs and very sparse $\\mat{R}$: each row sees $\\vb{e}_i - \\vb{e}_j$ with variance $(s + 1)/4 \\approx ${num(varRatio, 1)}$ times the Gaussian variance ($s = \\sqrt d$): typical distortion is multiplied by $${num(Math.sqrt(varRatio), 1)}$.` : `Entradas dispersas y $\\mat{R}$ muy dispersa: cada fila ve $\\vb{e}_i - \\vb{e}_j$ con varianza $(s + 1)/4 \\approx ${num(varRatio, 1)}$ veces la gaussiana ($s = \\sqrt d$): la distorsión típica se multiplica por $${num(Math.sqrt(varRatio), 1)}$.`} />
             </Callout>
           )}
         </>
@@ -307,10 +310,10 @@ export default function JLPlayground() {
       <div style={twoCols(narrow, 1.15)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distorsión $\\rho$ de los ${intFmt(P)} pares con $k = ${k}$`} />
+            <RichText text={`${en ? "Distortion" : "Distorsión"} $\\rho$ ${en ? "of" : "de los"} ${intFmt(P)} ${en ? "pairs with" : "pares con"} $k = ${k}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(lo, hi, 6)} yTicks={linearTicks(0, yTop, 4)} xLabel="ρ = ‖f(xᵢ) − f(xⱼ)‖² / ‖xᵢ − xⱼ‖² − 1" ariaLabel="Histograma de la distorsión de las distancias por pares">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(lo, hi, 6)} yTicks={linearTicks(0, yTop, 4)} xLabel="ρ = ‖f(xᵢ) − f(xⱼ)‖² / ‖xᵢ − xⱼ‖² − 1" ariaLabel={en ? "Histogram of pairwise-distance distortion" : "Histograma de la distorsión de las distancias por pares"}>
               <rect x={sxA(Math.max(lo, -eps))} y={mA.t} width={Math.max(1, sxA(Math.min(hi, eps)) - sxA(Math.max(lo, -eps)))} height={hA - mA.b - mA.t} fill="var(--viz-8)" fillOpacity={0.07} />
               {bars.map((b, i) => (
                 <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} fill="var(--viz-1)" opacity={0.6} />
@@ -320,28 +323,26 @@ export default function JLPlayground() {
                 e >= lo && e <= hi ? <line key={e} x1={sxA(e)} x2={sxA(e)} y1={mA.t} y2={hA - mA.b} stroke="var(--viz-8)" strokeWidth={1.6} strokeDasharray="5 3" /> : null,
               )}
               {!data && (
-                <SvgText x={(mA.l + wA - mA.r) / 2} y={hA / 2} anchor="middle" color="var(--ink-3)">
-                  proyectando…
-                </SvgText>
+                <SvgText x={(mA.l + wA - mA.r) / 2} y={hA / 2} anchor="middle" color="var(--ink-3)">{en ? "projecting…" : "\n                  proyectando…\n                "}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'pares simulados', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'ley exacta con $\\mat{R}$ gaussiana: $\\chi^2_k/k - 1$', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'objetivo $\\pm\\eps$', color: 'var(--viz-8)', kind: 'dash' },
+                { label: (en ? "simulated pairs" : 'pares simulados'), color: 'var(--viz-1)', kind: 'area' },
+                { label: (en ? "exact law with Gaussian $\\mat{R}$: $\\chi^2_k/k - 1$" : 'ley exacta con $\\mat{R}$ gaussiana: $\\chi^2_k/k - 1$'), color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "target $\\pm\\eps$" : 'objetivo $\\pm\\eps$'), color: 'var(--viz-8)', kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distorsión frente a $k$ (escalas logarítmicas)" />
+            <RichText text={en ? "Distortion versus $k$ (logarithmic scales)" : "Distorsión frente a $k$ (escalas logarítmicas)"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(Math.log10(4), Math.log10(K_MAX))} yTicks={logTicks(yLo, yHi)} xLabel="k (filas de la proyección)" ariaLabel="Distorsión máxima observada y garantizada frente a k">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={logTicks(Math.log10(4), Math.log10(K_MAX))} yTicks={logTicks(yLo, yHi)} xLabel={en ? "k (projection rows)" : "k (filas de la proyección)"} ariaLabel={en ? "Observed and guaranteed maximum distortion versus k" : "Distorsión máxima observada y garantizada frente a k"}>
               <path d={linePath(kGrid, thm, sxB, syB)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
               <path d={linePath(kGrid, skl, sxB, syB)} fill="none" stroke="var(--ink-3)" strokeWidth={1.5} strokeDasharray="6 4" />
               <line x1={mB.l} x2={wB - mB.r} y1={syB(Math.log10(eps))} y2={syB(Math.log10(eps))} stroke="var(--viz-8)" strokeWidth={1.4} strokeDasharray="5 3" />
@@ -354,10 +355,10 @@ export default function JLPlayground() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'máxima observada', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'mediana observada', color: 'var(--viz-1)', kind: 'dash' },
-                { label: `garantía del teorema ($\\delta = ${DELTA}$)`, color: 'var(--ink-2)', kind: 'line' },
-                { label: 'fórmula de sklearn', color: 'var(--ink-3)', kind: 'dash' },
+                { label: (en ? "observed maximum" : 'máxima observada'), color: 'var(--viz-1)', kind: 'line' },
+                { label: (en ? "observed median" : 'mediana observada'), color: 'var(--viz-1)', kind: 'dash' },
+                { label: `${en ? "theorem guarantee" : "garantía del teorema"} ($\\delta = ${DELTA}$)`, color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "sklearn formula" : 'fórmula de sklearn'), color: 'var(--ink-3)', kind: 'dash' },
               ]}
             />
           </div>

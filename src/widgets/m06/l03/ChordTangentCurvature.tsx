@@ -65,7 +65,9 @@ const C_TAN = 'var(--viz-3)';
 const C_OSC = 'var(--viz-5)';
 const C_BAD = 'var(--viz-8)';
 
-export default function ChordTangentCurvature() {
+export default function ChordTangentCurvature({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetNames: Record<PresetKey, string> = { double: 'Double well (nonconvex)', bowl: 'Convex bowl', quartic: 'Quartic: f″(0) = 0', cubic: 'Cubic: convex only on the right' };
   const [preset, setPreset] = useState<PresetKey | 'custom'>('double');
   const [base, setBase] = useState<PresetKey>('double');
   const [ys, setYs] = useState<number[]>(() => presetYs('double'));
@@ -211,7 +213,11 @@ export default function ChordTangentCurvature() {
   const allOK = !anyCurv && !anyTan && !anyChord;
   const allBad = anyCurv && anyTan && anyChord;
   const tone = allOK ? 'good' : 'warn';
-  const calloutText = allOK
+  const calloutText = en ? (allOK
+    ? 'All three tests pass: $f$ is convex on $[-3, 3]$. Drag a node upward to create a hump and see all three fail together.'
+    : allBad
+      ? `All three tests fail. $f'' < 0$ on ${ivText || 'some point'}; tangents and chords fail in a wider region containing it (tracks below).`
+      : `Concavity is so slight that the grid does not yet detect it in every test${anyCurv ? ` ($f'' < 0$ on ${ivText})` : ''}: make it a little stronger.`) : allOK
     ? 'Las tres pruebas pasan: $f$ es convexa en $[-3, 3]$. Arrastra un nodo hacia arriba hasta crear una joroba y mira cómo fallan las tres a la vez.'
     : allBad
       ? `Las tres pruebas fallan a la vez. $f'' < 0$ en ${ivText || 'algún punto'}; las tangentes y las cuerdas fallan en una zona más ancha que la contiene (pistas de abajo).`
@@ -220,18 +226,18 @@ export default function ChordTangentCurvature() {
   return (
     <Widget
       onReset={() => reset('double')}
-      hint="Arrastra los nodos grises para remodelar la función, o elige un ejemplo. Cambia de prueba y mueve los puntos de color."
+      hint={en ? 'Drag the gray nodes to reshape the function, or choose an example. Switch tests and move the colored points.' : 'Arrastra los nodos grises para remodelar la función, o elige un ejemplo. Cambia de prueba y mueve los puntos de color.'}
       controls={
         <>
-          <Select label="Función" value={preset} options={[...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: PRESETS[k].label })), ...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Personalizada' }] : [])]} onChange={(k) => (k === 'custom' ? undefined : reset(k))} />
+          <Select label={en ? 'Function' : 'Función'} value={preset} options={[...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: en ? presetNames[k] : PRESETS[k].label })), ...(preset === 'custom' ? [{ value: 'custom' as const, label: en ? 'Custom' : 'Personalizada' }] : [])]} onChange={(k) => (k === 'custom' ? undefined : reset(k))} />
           <Segmented<Mode>
-            label="Prueba"
+            label={en ? 'Test' : 'Prueba'}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'chord', label: 'Cuerda' },
-              { value: 'tangent', label: 'Tangente' },
-              { value: 'curv', label: 'Curvatura' },
+              { value: 'chord', label: en ? 'Chord' : 'Cuerda' },
+              { value: 'tangent', label: en ? 'Tangent' : 'Tangente' },
+              { value: 'curv', label: en ? 'Curvature' : 'Curvatura' },
             ]}
           />
           {mode === 'chord' && <Slider label="$\theta$" value={theta} min={0} max={1} step={0.01} onChange={setTheta} color={C_CHORD} />}
@@ -243,7 +249,7 @@ export default function ChordTangentCurvature() {
             <>
               <Readout label="$\theta f(a) + (1-\theta) f(b)$" value={num(chordAt, 3)} color={C_CHORD} />
               <Readout label="$f(\theta a + (1-\theta) b)$" value={num(fxt, 3)} color={C_CURVE} />
-              <Readout label="Cuerda menos función" value={num(chordGap, 3)} emphasis={chordGap < -1e-6} />
+              <Readout label={en ? 'Chord minus function' : 'Cuerda menos función'} value={num(chordGap, 3)} emphasis={chordGap < -1e-6} />
             </>
           )}
           {mode === 'tangent' && (
@@ -258,9 +264,9 @@ export default function ChordTangentCurvature() {
               <Readout label="$\min_x f''(x)$" value={num(global.d2min, 3)} emphasis={anyCurv} />
             </>
           )}
-          <Readout label="Cuerdas: todas cumplen" value={anyChord ? 'no' : 'sí'} emphasis={anyChord} />
-          <Readout label="Tangentes: todas cumplen" value={anyTan ? 'no' : 'sí'} emphasis={anyTan} />
-          <Readout label="$f'' \ge 0$ en todo el intervalo" value={anyCurv ? 'no' : 'sí'} emphasis={anyCurv} />
+          <Readout label={en ? 'Chords: all pass' : 'Cuerdas: todas cumplen'} value={anyChord ? 'no' : en ? 'yes' : 'sí'} emphasis={anyChord} />
+          <Readout label={en ? 'Tangents: all pass' : 'Tangentes: todas cumplen'} value={anyTan ? 'no' : en ? 'yes' : 'sí'} emphasis={anyTan} />
+          <Readout label={en ? String.raw`$f'' \ge 0$ throughout the interval` : String.raw`$f'' \ge 0$ en todo el intervalo`} value={anyCurv ? 'no' : en ? 'yes' : 'sí'} emphasis={anyCurv} />
           <Callout tone={tone}>
             <RichText text={calloutText} />
           </Callout>
@@ -268,7 +274,7 @@ export default function ChordTangentCurvature() {
       }
     >
       {/* ---------- gráfica principal ---------- */}
-      <Plot x={[X0 - 0.2, X1 + 0.2]} y={[YLO - 0.2, YHI]} equal={false} height={300} grid="major" xStep={1} yStep={1} margin={MARGIN} ariaLabel="Función editable con cuerda, tangente o parábola osculatriz">
+      <Plot x={[X0 - 0.2, X1 + 0.2]} y={[YLO - 0.2, YHI]} equal={false} height={300} grid="major" xStep={1} yStep={1} margin={MARGIN} ariaLabel={en ? 'Editable function with chord, tangent or osculating parabola' : 'Función editable con cuerda, tangente o parábola osculatriz'}>
         {mode === 'chord' &&
           chordViol.map((pts, i) => <Polygon key={`cv${i}`} points={pts} fill={C_BAD} fillOpacity={0.28} stroke="none" width={0} />)}
         {mode === 'tangent' &&
@@ -286,47 +292,47 @@ export default function ChordTangentCurvature() {
             <Segment from={[xt, fxt]} to={[xt, chordAt]} color={chordGap < -1e-6 ? C_BAD : 'var(--ink-2)'} width={3} />
             <PointMark at={[xt, chordAt]} color={C_CHORD} r={5} hollow />
             <PointMark at={[xt, fxt]} color={C_CURVE} r={4.5} />
-            <Draggable value={[a, fa]} onChange={(p) => setA(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_CHORD} r={7} label="a" labelOffset={[-8, 18]} name="extremo a de la cuerda" />
-            <Draggable value={[b, fb]} onChange={(p) => setB(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_CHORD} r={7} label="b" labelOffset={[8, 18]} name="extremo b de la cuerda" />
+            <Draggable value={[a, fa]} onChange={(p) => setA(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_CHORD} r={7} label="a" labelOffset={[-8, 18]} name={en ? 'chord endpoint a' : 'extremo a de la cuerda'} />
+            <Draggable value={[b, fb]} onChange={(p) => setB(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_CHORD} r={7} label="b" labelOffset={[8, 18]} name={en ? 'chord endpoint b' : 'extremo b de la cuerda'} />
           </>
         )}
 
         {mode === 'tangent' && (
           <>
             <InfiniteLine point={[c, fc]} direction={[1, sc]} color={C_TAN} width={2.25} />
-            <Draggable value={[c, fc]} onChange={(p) => setC(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_TAN} r={7} label="c" labelOffset={[0, 16]} name="punto de tangencia" />
+            <Draggable value={[c, fc]} onChange={(p) => setC(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_TAN} r={7} label="c" labelOffset={[0, 16]} name={en ? 'tangent point' : 'punto de tangencia'} />
           </>
         )}
 
         {mode === 'curv' && (
           <>
             <Curve points={osc} color={C_OSC} width={2.25} dashed />
-            <Draggable value={[c, fc]} onChange={(p) => setC(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_OSC} r={7} label="c" labelOffset={[0, 16]} name="punto de curvatura" />
+            <Draggable value={[c, fc]} onChange={(p) => setC(clamp(p[0], X0, X1))} constrain={(p) => curveOn(p[0])} color={C_OSC} r={7} label="c" labelOffset={[0, 16]} name={en ? 'curvature point' : 'punto de curvatura'} />
           </>
         )}
 
         {XS.map((x, i) => (
-          <Draggable key={x} value={[x, ys[i]]} onChange={(p) => onKnot(i, p[1])} constrain={(p) => [x, clamp(p[1], YLO, YHI)]} color="var(--ink-3)" r={4.5} name={`nodo ${i + 1} de la función`} />
+          <Draggable key={x} value={[x, ys[i]]} onChange={(p) => onKnot(i, p[1])} constrain={(p) => [x, clamp(p[1], YLO, YHI)]} color="var(--ink-3)" r={4.5} name={en ? `function node ${i + 1}` : `nodo ${i + 1} de la función`} />
         ))}
       </Plot>
 
       <div style={{ margin: '0.35rem 0' }}>
         <Legend
           items={[
-            { label: '$f$ (arrastra los nodos grises)', color: C_CURVE, kind: 'line' },
-            ...(mode === 'chord' ? [{ label: 'cuerda', color: C_CHORD, kind: 'line' as const }] : []),
-            ...(mode === 'tangent' ? [{ label: 'tangente $T_c$', color: C_TAN, kind: 'line' as const }] : []),
-            ...(mode === 'curv' ? [{ label: 'parábola osculatriz', color: C_OSC, kind: 'dash' as const }] : []),
-            { label: 'violación', color: C_BAD, kind: 'line' },
+            { label: en ? '$f$ (drag the gray nodes)' : '$f$ (arrastra los nodos grises)', color: C_CURVE, kind: 'line' },
+            ...(mode === 'chord' ? [{ label: en ? 'chord' : 'cuerda', color: C_CHORD, kind: 'line' as const }] : []),
+            ...(mode === 'tangent' ? [{ label: en ? 'tangent $T_c$' : 'tangente $T_c$', color: C_TAN, kind: 'line' as const }] : []),
+            ...(mode === 'curv' ? [{ label: en ? 'osculating parabola' : 'parábola osculatriz', color: C_OSC, kind: 'dash' as const }] : []),
+            { label: en ? 'violation' : 'violación', color: C_BAD, kind: 'line' },
           ]}
         />
       </div>
 
       {/* ---------- segunda derivada ---------- */}
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0 0.25rem' }}>
-        <RichText text="Curvatura $f''(x)$: azul donde es no negativa, roja donde es negativa" />
+        <RichText text={en ? "Curvature $f''(x)$: blue where nonnegative, red where negative" : "Curvatura $f''(x)$: azul donde es no negativa, roja donde es negativa"} />
       </div>
-      <Plot x={[X0 - 0.2, X1 + 0.2]} y={[d2lo, d2hi]} equal={false} height={110} grid={false} axes={false} ticks={false} margin={MARGIN_S} ariaLabel="Segunda derivada de la función">
+      <Plot x={[X0 - 0.2, X1 + 0.2]} y={[d2lo, d2hi]} equal={false} height={110} grid={false} axes={false} ticks={false} margin={MARGIN_S} ariaLabel={en ? 'Second derivative of the function' : 'Segunda derivada de la función'}>
         <Region f={(x) => Math.max(sp.d2(x), 0)} a={X0} b={X1} color={C_CURVE} opacity={0.3} />
         <Region f={(x) => Math.min(sp.d2(x), 0)} a={X0} b={X1} color={C_BAD} opacity={0.4} />
         <Segment from={[X0 - 0.2, 0]} to={[X1 + 0.2, 0]} color="var(--viz-axis)" width={1.25} />
@@ -341,13 +347,13 @@ export default function ChordTangentCurvature() {
 
       {/* ---------- pistas de fallo ---------- */}
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0 0.25rem' }}>
-        <RichText text="Dónde falla cada prueba (rojo = falla): la zona de curvatura negativa está dentro de las otras dos" />
+        <RichText text={en ? 'Where each test fails (red = fails): the negative curvature region lies inside the other two' : 'Dónde falla cada prueba (rojo = falla): la zona de curvatura negativa está dentro de las otras dos'} />
       </div>
-      <Plot x={[X0 - 0.2, X1 + 0.2]} y={[-0.55, 3.3]} equal={false} height={104} grid={false} axes={false} ticks={false} margin={MARGIN_S} ariaLabel="Pistas con las zonas donde fallan las tres pruebas">
+      <Plot x={[X0 - 0.2, X1 + 0.2]} y={[-0.55, 3.3]} equal={false} height={104} grid={false} axes={false} ticks={false} margin={MARGIN_S} ariaLabel={en ? 'Tracks showing regions where the three tests fail' : 'Pistas con las zonas donde fallan las tres pruebas'}>
         {[
-          { y: 2.4, label: 'curvatura negativa', flags: global.curvBad, grid: global.g },
-          { y: 1.2, label: 'la tangente en ese punto queda por encima', flags: global.tanBad, grid: global.g },
-          { y: 0, label: 'hay una cuerda que empieza ahí y queda por debajo', flags: global.chordBad, grid: global.ga },
+          { y: 2.4, label: en ? 'negative curvature' : 'curvatura negativa', flags: global.curvBad, grid: global.g },
+          { y: 1.2, label: en ? 'tangent at that point lies above' : 'la tangente en ese punto queda por encima', flags: global.tanBad, grid: global.g },
+          { y: 0, label: en ? 'a chord starts there and lies below' : 'hay una cuerda que empieza ahí y queda por debajo', flags: global.chordBad, grid: global.ga },
         ].map((row) => (
           <g key={row.label}>
             <Segment from={[X0, row.y]} to={[X1, row.y]} color="var(--viz-grid)" width={9} />

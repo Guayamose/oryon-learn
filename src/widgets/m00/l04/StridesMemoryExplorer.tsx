@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, ControlGroup, Segmented, Select, Toggle, Button, Readout, Callout, Legend, Tex, RichText } from '@/widgets/kit';
 import { type Layout, cStrides, isC, isF, elements, reshapeAsView, reshapeAnalysis, factorizations, prod, tup, int, r2, useNarrow, gridGeom, ROW_COLORS } from './lib';
@@ -20,7 +21,7 @@ interface State {
 const OP_EXPR: Record<string, string> = { T: '.T', flip: '[::-1]', drop: '[1:]', step: '[..., ::2]' };
 
 /** aplica la cadena de operaciones al array base y registra si la última copió */
-function run(base: Base, itemsize: number, ops: string[]): State {
+function run(base: Base, itemsize: number, ops: string[], en: boolean): State {
   const shape0 = BASE_SHAPE[base];
   let l: Layout = { shape: [...shape0], strides: cStrides(shape0, itemsize), offset: 0, itemsize };
   let onCopy = false;
@@ -38,25 +39,25 @@ function run(base: Base, itemsize: number, ops: string[]): State {
     const st = [...l.strides];
     if (op === 'T') {
       l = { ...l, shape: sh.reverse(), strides: st.reverse() };
-      last = { kind: 'view', text: 'Transponer invierte el orden de la forma y de los strides. Ningún byte se mueve.' };
+      last = { kind: 'view', text: (en ? "Transposing reverses the order of the shape and strides. The bytes stay where they are." : "Transponer invierte el orden de la forma y de los strides. Ningún byte se mueve.") };
     } else if (op === 'flip') {
       l = { ...l, offset: l.offset + (sh[0] - 1) * st[0], strides: [-st[0], ...st.slice(1)] };
-      last = { kind: 'view', text: 'Invertir el eje 0 cambia el signo de su stride y lleva el offset al último índice de ese eje.' };
+      last = { kind: 'view', text: (en ? "Reversing axis 0 negates its stride and moves the offset to the last index of that axis." : "Invertir el eje 0 cambia el signo de su stride y lleva el offset al último índice de ese eje.") };
     } else if (op === 'drop') {
       sh[0] -= 1;
       l = { ...l, shape: sh, offset: l.offset + st[0] };
-      last = { kind: 'view', text: 'Empezar en el índice 1 suma un stride al offset y resta uno a la forma.' };
+      last = { kind: 'view', text: (en ? "Starting at index 1 adds one stride to the offset and subtracts one from the axis length." : "Empezar en el índice 1 suma un stride al offset y resta uno a la forma.") };
     } else if (op === 'step') {
       const k = sh.length - 1;
       sh[k] = Math.ceil(sh[k] / 2);
       st[k] *= 2;
       l = { ...l, shape: sh, strides: st };
-      last = { kind: 'view', text: 'Un paso 2 en el último eje duplica su stride: se salta un elemento de cada dos sin copiar.' };
+      last = { kind: 'view', text: (en ? "A step of 2 on the last axis doubles its stride, skipping every other element without a copy." : "Un paso 2 en el último eje duplica su stride: se salta un elemento de cada dos sin copiar.") };
     } else if (op === 'asc') {
-      if (isC(l)) last = { kind: 'noop', text: 'Ya era C-contiguo: `np.ascontiguousarray` devuelve el mismo array sin copiar.' };
+      if (isC(l)) last = { kind: 'noop', text: (en ? "The array was already C-contiguous, so `np.ascontiguousarray` returns it without copying." : "Ya era C-contiguo: `np.ascontiguousarray` devuelve el mismo array sin copiar.") };
       else {
         materialize([...l.shape]);
-        last = { kind: 'copy', text: 'No era C-contiguo: `np.ascontiguousarray` copia los elementos, en orden lógico, a un buffer nuevo.' };
+        last = { kind: 'copy', text: (en ? "The array was not C-contiguous. `np.ascontiguousarray` copies elements to a new buffer in logical order." : "No era C-contiguo: `np.ascontiguousarray` copia los elementos, en orden lógico, a un buffer nuevo.") };
       }
       expr = `np.ascontiguousarray(${expr})`;
       continue;
@@ -65,15 +66,15 @@ function run(base: Base, itemsize: number, ops: string[]): State {
       const rv = reshapeAsView(l.shape, l.strides, ns);
       if (rv) {
         l = { ...l, shape: ns, strides: rv };
-        last = { kind: 'view', text: `Este reshape se puede describir con strides ${tup(rv)}: es una vista.` };
+        last = { kind: 'view', text: (en ? `This reshape has strides ${tup(rv)} and returns a view.` : `Este reshape se puede describir con strides ${tup(rv)}: es una vista.`) };
       } else {
         const an = reshapeAnalysis(l.shape, l.strides, ns);
         const br = 'k' in an ? an : null;
         const why = br
-          ? `el reshape fusiona los ejes ${br.k} y ${br.k1}, y eso exigiría $s_{${br.k}} = n_{${br.k1}}\\,s_{${br.k1}}$, es decir, $${l.strides[br.k]} = ${l.shape[br.k1]} \\cdot ${l.strides[br.k1]}$, que no se cumple`
-          : 'ningún juego de strides describe el resultado';
+          ? (en ? `merging axes ${br.k} and ${br.k1} would require $s_{${br.k}} = n_{${br.k1}}\\,s_{${br.k1}}$, or $${l.strides[br.k]} = ${l.shape[br.k1]} \\cdot ${l.strides[br.k1]}$, which does not hold` : `el reshape fusiona los ejes ${br.k} y ${br.k1}, y eso exigiría $s_{${br.k}} = n_{${br.k1}}\\,s_{${br.k1}}$, es decir, $${l.strides[br.k]} = ${l.shape[br.k1]} \\cdot ${l.strides[br.k1]}$, que no se cumple`)
+          : (en ? "no strides describe the result" : "ningún juego de strides describe el resultado");
         materialize(ns);
-        last = { kind: 'copy', text: `Ningún juego de strides describe este reshape sobre la memoria de antes: ${why}. NumPy copia.` };
+        last = { kind: 'copy', text: (en ? `The existing buffer cannot represent this reshape with strides: ${why}. NumPy copies.` : `Ningún juego de strides describe este reshape sobre la memoria de antes: ${why}. NumPy copia.`) };
       }
       expr = `${expr}.reshape(${ns.join(', ')})`;
       continue;
@@ -85,7 +86,8 @@ function run(base: Base, itemsize: number, ops: string[]): State {
 
 const CW = 34; // lado de una celda en unidades SVG
 
-export default function StridesMemoryExplorer() {
+export default function StridesMemoryExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [base, setBase] = useState<Base>('2d');
   const [dt, setDt] = useState<Dt>('float64');
   const [ops, setOps] = useState<string[]>(['T']);
@@ -95,7 +97,7 @@ export default function StridesMemoryExplorer() {
   const itemsize = ITEMSIZE[dt];
   const N = prod(BASE_SHAPE[base]);
 
-  const st = useMemo(() => run(base, itemsize, ops), [base, itemsize, ops]);
+  const st = useMemo(() => run(base, itemsize, ops, en), [base, itemsize, ops, en]);
   const l = st.layout;
   const els = useMemo(() => elements(l), [l]);
   const n = els.length;
@@ -221,15 +223,15 @@ export default function StridesMemoryExplorer() {
 
   // fórmula de la dirección del elemento seleccionado
   const formula = selEl
-    ? `\\text{dir}(${selEl.idx.join(', ')}) = ${int(l.offset)}${selEl.idx.map((i, k) => ` + ${i}\\cdot${l.strides[k] < 0 ? `(${int(l.strides[k])})` : l.strides[k]}`).join('')} = ${selEl.addr}\\ \\text{B} \\;\\Rightarrow\\; \\text{posición } ${selEl.addr / itemsize}`.replace(/−/g, '-')
+    ? `\\text{${en ? 'addr' : 'dir'}}(${selEl.idx.join(', ')}) = ${int(l.offset)}${selEl.idx.map((i, k) => ` + ${i}\\cdot${l.strides[k] < 0 ? `(${int(l.strides[k])})` : l.strides[k]}`).join('')} = ${selEl.addr}\\ \\text{B} \\;\\Rightarrow\\; \\text{${en ? 'position ' : 'posición '}} ${selEl.addr / itemsize}`.replace(/−/g, '-')
     : '';
 
   const reshapeOpts = factorizations(n).filter((s) => s.join(',') !== l.shape.join(','));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Aplica operaciones y pasa el ratón (o toca) por un elemento: arriba la forma lógica, abajo la memoria, que no se mueve salvo cuando hay copia."
+      hint={en ? "Apply operations and hover or tap an element. The logical shape is above and the buffer below changes only when the operation copies." : "Aplica operaciones y pasa el ratón (o toca) por un elemento: arriba la forma lógica, abajo la memoria, que no se mueve salvo cuando hay copia."}
       onReset={() => {
         setBase('2d');
         setDt('float64');
@@ -239,9 +241,9 @@ export default function StridesMemoryExplorer() {
       }}
       controls={
         <>
-          <ControlGroup title="Array base">
+          <ControlGroup title={en ? "Base array" : "Array base"}>
             <Segmented
-              label="Forma de a"
+              label={en ? "Shape of a" : "Forma de a"}
               value={base}
               onChange={(b) => {
                 setBase(b);
@@ -254,7 +256,7 @@ export default function StridesMemoryExplorer() {
               ]}
             />
             <Segmented
-              label="dtype (bytes por elemento)"
+              label={en ? "dtype (bytes per element)" : "dtype (bytes por elemento)"}
               value={dt}
               onChange={setDt}
               options={[
@@ -265,53 +267,53 @@ export default function StridesMemoryExplorer() {
               ]}
             />
           </ControlGroup>
-          <ControlGroup title="Operaciones sobre la vista actual">
+          <ControlGroup title={en ? "Operations on the current view" : "Operaciones sobre la vista actual"}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-              <Button onClick={() => push('T')} title="Transponer">
+              <Button onClick={() => push('T')} title={en ? "Transpose" : "Transponer"}>
                 <code>.T</code>
               </Button>
-              <Button onClick={() => push('flip')} title="Invertir el eje 0">
+              <Button onClick={() => push('flip')} title={en ? "Reverse axis 0" : "Invertir el eje 0"}>
                 <code>[::-1]</code>
               </Button>
-              <Button onClick={() => push('drop')} disabled={l.shape[0] < 2} title="Quitar el primer índice del eje 0">
+              <Button onClick={() => push('drop')} disabled={l.shape[0] < 2} title={en ? "Drop the first index on axis 0" : "Quitar el primer índice del eje 0"}>
                 <code>[1:]</code>
               </Button>
-              <Button onClick={() => push('step')} disabled={l.shape[l.shape.length - 1] < 2} title="Paso 2 en el último eje">
+              <Button onClick={() => push('step')} disabled={l.shape[l.shape.length - 1] < 2} title={en ? "Step by 2 on the last axis" : "Paso 2 en el último eje"}>
                 <code>[..., ::2]</code>
               </Button>
-              <Button onClick={() => push('asc')} title="Forzar orden C">
+              <Button onClick={() => push('asc')} title={en ? "Force C order" : "Forzar orden C"}>
                 <code>ascontiguousarray</code>
               </Button>
             </div>
             <Select
-              label="reshape a"
+              label={en ? "Reshape to" : "reshape a"}
               value="none"
               onChange={(v) => {
                 if (v !== 'none') push(`r:${v}`);
               }}
-              options={[{ value: 'none', label: 'elige una forma…' }, ...reshapeOpts.map((s) => ({ value: s.join(','), label: tup(s) }))]}
+              options={[{ value: 'none', label: (en ? "choose a shape…" : "elige una forma…") }, ...reshapeOpts.map((s) => ({ value: s.join(','), label: tup(s) }))]}
             />
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
               <Button onClick={() => setOps((o) => o.slice(0, -1))} disabled={!ops.length}>
-                Deshacer
+                {en ? 'Undo' : 'Deshacer'}
               </Button>
               <Button onClick={() => setOps([])} disabled={!ops.length}>
-                Empezar de nuevo
+                {en ? 'Start again' : 'Empezar de nuevo'}
               </Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Ver">
-            <Toggle label="Recorrido en orden lógico" checked={showPath} onChange={setShowPath} color="var(--viz-5)" />
+          <ControlGroup title={en ? "Display" : "Ver"}>
+            <Toggle label={en ? "Logical traversal order" : "Recorrido en orden lógico"} checked={showPath} onChange={setShowPath} color="var(--viz-5)" />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="forma" value={tup(l.shape)} />
+          <Readout label={en ? "shape" : "forma"} value={tup(l.shape)} />
           <Readout label="strides (bytes)" value={tup(l.strides)} emphasis />
           <Readout label="offset (bytes)" value={int(l.offset)} />
-          <Readout label="C / F contiguo" value={`${C ? 'sí' : 'no'} / ${F ? 'sí' : 'no'}`} />
-          <Readout label="¿comparte memoria con `a`?" value={st.onCopy ? 'no (copia)' : 'sí (vista)'} color={st.onCopy ? 'var(--viz-8)' : 'var(--viz-3)'} />
+          <Readout label={en ? "C / F contiguous" : "C / F contiguo"} value={`${C ? (en ? "yes" : "sí") : 'no'} / ${F ? (en ? "yes" : "sí") : 'no'}`} />
+          <Readout label={en ? "Shares memory with `a`?" : "¿comparte memoria con `a`?"} value={st.onCopy ? (en ? "no (copy)" : "no (copia)") : (en ? "yes (view)" : "sí (vista)")} color={st.onCopy ? 'var(--viz-8)' : 'var(--viz-3)'} />
           {st.last && (
             <Callout tone={st.last.kind === 'copy' ? 'warn' : st.last.kind === 'noop' ? 'good' : 'info'}>
               <RichText text={st.last.text} />
@@ -323,10 +325,10 @@ export default function StridesMemoryExplorer() {
       <div style={{ padding: '0 0.25rem 0.35rem', display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '0.3rem 0.8rem', minWidth: 0 }}>
         <code style={{ fontSize: '0.95em', overflowWrap: 'anywhere', minWidth: 0 }}>{st.expr}</code>
         <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-          con <code>a = np.arange({N}, dtype=np.{dt}).reshape{tup(BASE_SHAPE[base])}</code>
+          {en ? 'with' : 'con'} <code>a = np.arange({N}, dtype=np.{dt}).reshape{tup(BASE_SHAPE[base])}</code>
         </span>
       </div>
-      <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: `${Math.round(width * 1.4)}px`, margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label="Forma lógica de la vista y memoria lineal">
+      <svg viewBox={`0 0 ${r2(width)} ${r2(height)}`} width="100%" style={{ display: 'block', maxWidth: `${Math.round(width * 1.4)}px`, margin: '0 auto', touchAction: 'manipulation' }} role="img" aria-label={en ? "Logical view shape and linear memory" : "Forma lógica de la vista y memoria lineal"}>
         {/* forma lógica */}
         <g transform={`translate(${r2(lx)}, ${ly})`}>
           {labels.map((t, i) => (
@@ -381,16 +383,16 @@ export default function StridesMemoryExplorer() {
         {/* títulos de las tiras al final, con halo, para que la conexión pase por debajo */}
         {stripTitle(
           strip1Y,
-          st.onCopy ? (narrow ? 'buffer nuevo (copia)' : 'buffer nuevo (copia): valor y byte inicial') : narrow ? 'buffer de a y bytes' : 'buffer de a: posición en memoria y byte inicial',
+          st.onCopy ? (narrow ? (en ? "new buffer (copy)" : "buffer nuevo (copia)") : (en ? "new buffer (copy): value and first byte" : "buffer nuevo (copia): valor y byte inicial")) : narrow ? (en ? "a buffer and bytes" : "buffer de a y bytes") : (en ? "a buffer: memory position and first byte" : "buffer de a: posición en memoria y byte inicial"),
         )}
-        {st.onCopy && stripTitle(oldY, narrow ? 'buffer de a (sin usar)' : 'buffer de a (ya no lo usa esta vista)', false)}
+        {st.onCopy && stripTitle(oldY, narrow ? (en ? "a buffer (unused)" : "buffer de a (sin usar)") : (en ? "a buffer (unused by this view)" : "buffer de a (ya no lo usa esta vista)"), false)}
       </svg>
       <div style={{ padding: '0.35rem 0.25rem 0', minWidth: 0 }}>
         <Legend
           items={[
-            { label: 'paso contiguo (+1 elemento)', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'salto en memoria', color: 'var(--viz-5)', kind: 'dash' },
-            { label: 'color: fila de origen en a', color: 'var(--viz-2)', kind: 'area' },
+            { label: (en ? "contiguous step (+1 element)" : "paso contiguo (+1 elemento)"), color: 'var(--ink-3)', kind: 'line' },
+            { label: (en ? "memory jump" : "salto en memoria"), color: 'var(--viz-5)', kind: 'dash' },
+            { label: (en ? "color: source row in a" : "color: fila de origen en a"), color: 'var(--viz-2)', kind: 'area' },
           ]}
         />
         {selEl && (

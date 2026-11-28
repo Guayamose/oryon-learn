@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useRef, useState } from 'react';
 import { Widget, Segmented, Toggle, Readout, RichText } from '@/widgets/kit';
 import { effRank, num, panelTitle, SvgText, useWidth, useNarrow, p2 } from './lib';
@@ -16,7 +17,8 @@ const PRESETS: Record<string, number[]> = {
 };
 const INIT = 'dimensional';
 
-export default function EffectiveRankDial() {
+export default function EffectiveRankDial({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [sv, setSv] = useState<number[]>(PRESETS[INIT]);
   const [preset, setPreset] = useState<string>(INIT);
@@ -78,40 +80,40 @@ export default function EffectiveRankDial() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra las barras (o usa las flechas con una barra seleccionada). Activa el ruido de redondeo y compara cómo reaccionan el rango numérico y el efectivo."
+      hint={en ? "Drag the bars or use the arrow keys with a bar selected. Enable rounding noise and compare how the numerical and effective ranks respond." : "Arrastra las barras (o usa las flechas con una barra seleccionada). Activa el ruido de redondeo y compara cómo reaccionan el rango numérico y el efectivo."}
       controls={
         <>
           <Segmented
-            label="Espectro de partida"
+            label={en ? "Starting spectrum" : "Espectro de partida"}
             value={preset}
             onChange={(v) => {
               setPreset(v);
               if (PRESETS[v]) setSv(PRESETS[v]);
             }}
             options={[
-              { value: 'sano', label: 'Repartido' },
-              { value: 'dimensional', label: 'Dos dominantes' },
-              { value: 'dominante', label: 'Uno dominante' },
-              { value: 'libre', label: 'Libre' },
+              { value: 'sano', label: (en ? "Spread out" : 'Repartido') },
+              { value: 'dimensional', label: (en ? "Two dominant" : 'Dos dominantes') },
+              { value: 'dominante', label: (en ? "One dominant" : 'Uno dominante') },
+              { value: 'libre', label: (en ? "Custom" : 'Libre') },
             ]}
           />
-          <Toggle label="Ruido de redondeo: ningún $\sigma_k$ por debajo de $10^{-4}$" checked={noise} onChange={setNoise} />
+          <Toggle label={en ? "Rounding noise: every $\\sigma_k$ is at least $10^{-4}$" : "Ruido de redondeo: ningún $\\sigma_k$ por debajo de $10^{-4}$"} checked={noise} onChange={setNoise} />
         </>
       }
       readouts={
         <>
-          <Readout label="Rango efectivo $e^{H(p)}$" value={tot > 0 ? num(er, 3) : 'indefinido'} emphasis />
-          <Readout label="Entropía $H(p)$" value={tot > 0 ? `${num(H, 3)} nats` : 'indefinida'} />
-          <Readout label="Rango numérico ($\sigma_k > 10^{-6}\sigma_{\max}$)" value={String(numRank)} />
-          <Readout label="Componentes para el 90 % de $\sum\sigma_k^2$" value={String(k90)} />
+          <Readout label={en ? "Effective rank $e^{H(p)}$" : "Rango efectivo $e^{H(p)}$"} value={tot > 0 ? num(er, 3) : (en ? "undefined" : 'indefinido')} emphasis />
+          <Readout label={en ? "Entropy $H(p)$" : "Entropía $H(p)$"} value={tot > 0 ? `${num(H, 3)} nats` : (en ? "undefined" : 'indefinida')} />
+          <Readout label={en ? "Numerical rank ($\\sigma_k > 10^{-6}\\sigma_{\\max}$)" : "Rango numérico ($\\sigma_k > 10^{-6}\\sigma_{\\max}$)"} value={String(numRank)} />
+          <Readout label={en ? "Components for 90% of $\\sum\\sigma_k^2$" : "Componentes para el 90 % de $\\sum\\sigma_k^2$"} value={String(k90)} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Valores singulares $\sigma_1, \dots, \sigma_6$ de la matriz de representaciones" />
+          <RichText text={en ? "Singular values $\\sigma_1, \\dots, \\sigma_6$ of the representation matrix" : "Valores singulares $\\sigma_1, \\dots, \\sigma_6$ de la matriz de representaciones"} />
         </div>
         <svg
           ref={svgRef}
@@ -119,7 +121,7 @@ export default function EffectiveRankDial() {
           width={p2(W)}
           height={Hh}
           role="img"
-          aria-label="Valores singulares arrastrables"
+          aria-label={en ? "Draggable singular values" : "Valores singulares arrastrables"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none' }}
           onPointerMove={onMove}
           onPointerUp={() => (drag.current = null)}

@@ -41,7 +41,9 @@ const gauss = (t: number) => Math.exp(-t * t / 2);
 const LOGT_TICKS: Tick[] = [-1, 0, 1].map((v) => ({ v, label: v === -1 ? '0.1' : v === 0 ? '1' : '10' }));
 const ERR_TICKS: Tick[] = [-8, -6, -4, -2, 0].map((v) => ({ v, label: v === 0 ? '1' : `10${'⁻'}${'⁰¹²³⁴⁵⁶⁷⁸⁹'[-v]}` }));
 
-export default function CharacteristicFunctionZoom() {
+export default function CharacteristicFunctionZoom({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Exponencial (asimétrica)":"Exponential (skewed)","Uniforme":"Uniform","t de Student (3 g. l.)":"Student's t (3 d.f.)","Cauchy (sin varianza)":"Cauchy (no variance)"};
   const narrow = useNarrow();
   const [key, setKey] = useState<CfKey>('exp');
   const [ln, setLn] = useState(1.2); // log10 n
@@ -136,36 +138,37 @@ export default function CharacteristicFunctionZoom() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube $n$ y reduce el rango de $t$. Cerca de $t = 0$ ya la observación suelta (gris) copia a la parábola; lejos de $0$ hace falta $n$ grande. Prueba Cauchy y Bernoulli."
+      hint={tr("Sube $n$ y reduce el rango de $t$. Cerca de $t = 0$ ya la observación suelta (gris) copia a la parábola; lejos de $0$ hace falta $n$ grande. Prueba Cauchy y Bernoulli.", "Increase $n$ and narrow the range of $t$. Near $t = 0$ even one observation (gray) follows the parabola; farther from $0$, large $n$ is needed. Try Cauchy and Bernoulli.")}
       controls={
         <>
-          <Select label="Ley de $X_i$ (estandarizada)" value={key} options={OPTIONS} onChange={(v) => setKey(v)} />
+          <Select label={tr("Ley de $X_i$ (estandarizada)", "Law of $X_i$ (standardized)")} value={key} options={OPTIONS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={(v) => setKey(v)} />
           <Slider label="$n$" value={ln} min={0} max={4} step={0.02} onChange={setLn} format={() => String(n)} />
-          <Slider label="Zoom: rango de $t$" value={lz} min={-1} max={1} step={0.02} onChange={setLz} format={() => `[0, ${num(tmax, tmax < 1 ? 2 : 1)}]`} />
-          <Toggle label="Parte imaginaria" checked={showIm} onChange={setShowIm} />
-          <Toggle label="$\varphi(t)$ con $n = 1$" checked={showOne} onChange={setShowOne} />
+          <Slider label={tr("Zoom: rango de $t$", "Zoom: range of $t$")} value={lz} min={-1} max={1} step={0.02} onChange={setLz} format={() => `[0, ${num(tmax, tmax < 1 ? 2 : 1)}]`} />
+          <Toggle label={tr("Parte imaginaria", "Imaginary part")} checked={showIm} onChange={setShowIm} />
+          <Toggle label={tr("$\\varphi(t)$ con $n = 1$", "$\\varphi(t)$ with $n = 1$")} checked={showOne} onChange={setShowOne} />
         </>
       }
       readouts={
         <>
           <Readout label="$n$" value={String(n)} />
-          <Readout label="Asimetría $\gamma$" value={law.skew === null ? 'no existe' : num(gamma, 2)} />
-          <Readout label="Curtosis en exceso" value={kurt === null ? 'no existe' : num(kurt, 2)} />
-          <Readout label="Mayor $t$ con $|\varphi_n(t) - e^{-t^2/2}| < 0.01$" value={tStar >= 59 ? '> 60' : num(tStar, 2)} emphasis />
-          <Readout label="Error en $t = 1$ (medido)" value={num(meas1, 5)} />
-          <Readout label={key === 't3' ? 'Predicción $e^{-1/2}/(3\\sqrt{n})$' : order === 3 ? 'Predicción $e^{-1/2}|\\gamma|/(6\\sqrt{n})$' : 'Predicción $e^{-1/2}|\\kappa_4|/(24n)$'} value={predAt1 === null ? '-' : num(predAt1, 5)} />
+          <Readout label={tr("Asimetría $\\gamma$", "Skewness $\\gamma$")} value={law.skew === null ? tr("no existe", "undefined") : num(gamma, 2)} />
+          <Readout label={tr("Curtosis en exceso", "Excess kurtosis")} value={kurt === null ? tr("no existe", "undefined") : num(kurt, 2)} />
+          <Readout label={tr("Mayor $t$ con $|\\varphi_n(t) - e^{-t^2/2}| < 0.01$", "Largest $t$ with $|\\varphi_n(t) - e^{-t^2/2}| < 0.01$")} value={tStar >= 59 ? '> 60' : num(tStar, 2)} emphasis />
+          <Readout label={tr("Error en $t = 1$ (medido)", "Error at $t = 1$ (measured)")} value={num(meas1, 5)} />
+          <Readout label={key === 't3' ? tr("Predicción $e^{-1/2}/(3\\sqrt{n})$", "Prediction $e^{-1/2}/(3\\sqrt{n})$") : order === 3 ? tr("Predicción $e^{-1/2}|\\gamma|/(6\\sqrt{n})$", "Prediction $e^{-1/2}|\\gamma|/(6\\sqrt{n})$") : tr("Predicción $e^{-1/2}|\\kappa_4|/(24n)$", "Prediction $e^{-1/2}|\\kappa_4|/(24n)$")} value={predAt1 === null ? '-' : num(predAt1, 5)} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`$\\varphi_n(t) = \\varphi(t/\\sqrt{n})^n$ (con $n = ${n}$) frente a $e^{-t^2/2}$`} />
+            <RichText text={(locale === 'en' ? `$\\varphi_n(t) = \\varphi(t/\\sqrt{n})^n$ (with $n = ${n}$) versus $e^{-t^2/2}$` : `$\\varphi_n(t) = \\varphi(t/\\sqrt{n})^n$ (con $n = ${n}$) frente a $e^{-t^2/2}$`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, tmax, 5)} yTicks={linearTicks(-1, 1, 4)} xLabel="t" ariaLabel={`Función característica de la suma estandarizada de ${n} variables`}>
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, tmax, 5)} yTicks={linearTicks(-1, 1, 4)} xLabel="t" ariaLabel={(locale === 'en' ? `Characteristic function of the standardized sum of ${n} variables` : `Función característica de la suma estandarizada de ${n} variables`)}>
               <line x1={sxA(0)} x2={sxA(tmax)} y1={syA(0)} y2={syA(0)} stroke="var(--ink-3)" strokeWidth={1} />
               {showOne && n > 1 && <path d={linePath(ts, re1, sxA, syA)} fill="none" stroke="var(--ink-3)" strokeWidth={1.5} strokeOpacity={0.9} />}
               {tStar < tmax && <line x1={sxA(tStar)} x2={sxA(tStar)} y1={mA.t} y2={hA - mA.b} stroke="var(--viz-3)" strokeWidth={1.4} strokeDasharray="3 3" />}
@@ -185,39 +188,38 @@ export default function CharacteristicFunctionZoom() {
                 { label: '$\\operatorname{Re}\\varphi_n(t)$', color: 'var(--viz-1)', kind: 'line' },
                 ...(showIm ? [{ label: '$\\operatorname{Im}\\varphi_n(t)$', color: 'var(--viz-7)', kind: 'line' as const }] : []),
                 { label: '$e^{-t^2/2}$', color: 'var(--ink)', kind: 'dash' },
-                ...(showOne && n > 1 ? [{ label: '$\\varphi(t)$, una observación', color: 'var(--ink-3)', kind: 'line' as const }] : []),
-                ...(tStar < tmax ? [{ label: 'último $t$ con error < 0.01', color: 'var(--viz-3)', kind: 'dash' as const }] : []),
+                ...(showOne && n > 1 ? [{ label: tr("$\\varphi(t)$, una observación", "$\\varphi(t)$, one observation"), color: 'var(--ink-3)', kind: 'line' as const }] : []),
+                ...(tStar < tmax ? [{ label: tr("último $t$ con error < 0.01", "last $t$ with error < 0.01"), color: 'var(--viz-3)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Error $|\\varphi_n(t) - e^{-t^2/2}|$ en doble escala logarítmica`} />
+            <RichText text={tr("Error $|\\varphi_n(t) - e^{-t^2/2}|$ en doble escala logarítmica", "Error $|\\varphi_n(t) - e^{-t^2/2}|$ on a log-log scale")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={LOGT_TICKS} yTicks={ERR_TICKS} xLabel="t (escala logarítmica)" ariaLabel="Error de la función característica en escala logarítmica">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={LOGT_TICKS} yTicks={ERR_TICKS} xLabel={tr("t (escala logarítmica)", "t (logarithmic scale)")} ariaLabel={tr("Error de la función característica en escala logarítmica", "Characteristic-function error on a logarithmic scale")}>
               {n > 1 && <path d={linePath(lt, err1, sxB, syB)} fill="none" stroke="var(--ink-3)" strokeWidth={1.5} />}
               {theory && <path d={linePath(lt, theory, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={1.8} strokeDasharray="5 4" />}
               <path d={linePath(lt, errN, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} strokeLinejoin="round" />
               {hasTheory && (
                 <SvgText x={mB.l + 8} y={mB.t + 14} color="var(--viz-2)">
-                  {key === 't3' ? 'pendiente 3: término |t|³/3' : `pendiente ${order} cerca de t = 0`}
+                  {key === 't3' ? tr("pendiente 3: término |t|³/3", "slope 3: |t|³/3 term") : (locale === 'en' ? `slope ${order} near t = 0` : `pendiente ${order} cerca de t = 0`)}
                 </SvgText>
               )}
               {!hasTheory && (
                 <SvgText x={mB.l + 8} y={mB.t + 14} color="var(--ink-2)">
-                  no hay límite: el error no baja
-                </SvgText>
+                  {tr(" no hay límite: el error no baja ", " no limit: error does not decrease ")}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: `error con $n = ${n}$`, color: 'var(--viz-1)', kind: 'line' },
-                ...(n > 1 ? [{ label: 'error con $n = 1$', color: 'var(--ink-3)', kind: 'line' as const }] : []),
-                ...(theory ? [{ label: 'primer término del desarrollo', color: 'var(--viz-2)', kind: 'dash' as const }] : []),
+                { label: (locale === 'en' ? `error with $n = ${n}$` : `error con $n = ${n}$`), color: 'var(--viz-1)', kind: 'line' },
+                ...(n > 1 ? [{ label: tr("error con $n = 1$", "error with $n = 1$"), color: 'var(--ink-3)', kind: 'line' as const }] : []),
+                ...(theory ? [{ label: tr("primer término del desarrollo", "first term of the expansion"), color: 'var(--viz-2)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>

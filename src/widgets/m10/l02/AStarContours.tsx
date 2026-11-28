@@ -70,7 +70,9 @@ const fill = (t: number) => `color-mix(in srgb, ${VIZ(1)} ${Math.round(16 + 56 *
 
 const u1 = (c: number) => num(c / STRAIGHT, 1);
 
-export default function AStarContours() {
+export default function AStarContours({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const [keyboardCell, setKeyboardCell] = useState(0);
   const [kind, setKind] = useState('gap');
   const [grid, setGrid] = useState<Grid>(() => preset('gap'));
   const [tool, setTool] = useState<Tool>('wall');
@@ -187,10 +189,26 @@ export default function AStarContours() {
     return [r2((x + 0.5) * cs), r2((y + 0.5) * cs)];
   };
 
-  const label = greedy ? 'voraz (f = h)' : w === 0 ? 'Dijkstra (w = 0)' : w === 1 ? 'A* (w = 1)' : `A* ponderado (w = ${num(w, 2)})`;
+  const label = greedy ? (en ? 'greedy (f = h)' : 'voraz (f = h)') : w === 0 ? 'Dijkstra (w = 0)' : w === 1 ? 'A* (w = 1)' : (en ? `weighted A* (w = ${num(w, 2)})` : `A* ponderado (w = ${num(w, 2)})`);
   const ratio = tr.found && Cstar < Infinity ? tr.cost / Cstar : NaN;
 
   const callout = (() => {
+    if (en) {
+      if (!tr.found) return { tone: 'warn' as const, text: 'The goal is unreachable: the search exhausts every reachable cell.' };
+      if (!done) return null;
+      if (mode === 'cstar') {
+        const [t0, t1, t2] = counts.tot; const [e0, e1, e2] = counts.exp;
+        const base = `For $f^* < C^*$ there are ${t0} cells and ${e0} are expanded; on the $f^* = C^*$ plateau, ${e1} of ${t1}; for $f^* > C^*$, ${e2} of ${t2}.`;
+        return greedy || w > 1 ? { tone: 'warn' as const, text: `${base} This classification describes A* with $w = 1$: with $w > 1$ the guarantee breaks and safe cells may be skipped or cells with $f^* > C^*$ expanded.` } : { tone: 'info' as const, text: base };
+      }
+      const parts: string[] = [];
+      if (greedy) parts.push(`Greedy expands ${fmtCount(tr.order.length)} cells versus ${fmtCount(ref1.order.length)} for A*, and returns cost ${u1(tr.cost)} when the optimum is ${u1(Cstar)}.`);
+      else if (w === 0) parts.push(`With $f = g$, contours are octagons centered at the start: Dijkstra expands ${fmtCount(tr.order.length)} cells without considering the goal location.`);
+      else if (w <= 1) parts.push(`With $w \\le 1$, heuristic $w\\,h$ remains admissible and consistent: the cost is optimal and A* ($w = 1$) expands ${fmtCount(ref1.order.length)} cells versus ${fmtCount(ref0.order.length)} for Dijkstra.`);
+      else parts.push(`With $w = ${num(w, 2)}$, ${fmtCount(tr.order.length)} cells are expanded (A*: ${fmtCount(ref1.order.length)}) and cost is ${num(ratio, 3)} times optimal, within the $w\\,C^*$ bound.`);
+      if (tie === 'low-g' && !greedy) parts.push('With lower-$g$ tie breaking, A* traverses almost the entire $f = C^*$ plateau before reaching the goal.');
+      return { tone: greedy && ratio > 1 ? ('warn' as const) : ('info' as const), text: parts.join(' ') };
+    }
     if (!tr.found) return { tone: 'warn' as const, text: 'La meta es inalcanzable: la búsqueda agota todas las casillas a las que puede llegar.' };
     if (!done) return null;
     if (mode === 'cstar') {
@@ -211,38 +229,39 @@ export default function AStarContours() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pinta muros arrastrando, coloca el inicio y la meta y mueve $w$. Reproduce para ver crecer los contornos."
+      hint={en ? 'Paint walls by dragging, place start and goal, and adjust $w$. Play to see contours grow. On the map use arrow keys and Space to edit.' : 'Pinta muros arrastrando, coloca el inicio y la meta y mueve $w$. Reproduce para ver crecer los contornos. En el mapa usa las flechas y Espacio para editar.'}
       controls={
         <>
-          <Select label="Mapa" value={kind} options={PRESETS} onChange={load} />
+          <Select label={en ? 'Map' : 'Mapa'} value={kind} options={en ? PRESETS.map((p) => ({ ...p, label: ({ gap: 'Wall with gap', trap: 'U trap', open: 'Open room', forest: 'Forest' } as Record<string, string>)[p.value] })) : PRESETS} onChange={load} />
           <Segmented
-            label="Herramienta"
+            label={en ? 'Tool' : 'Herramienta'}
             value={tool}
             onChange={setTool}
             options={[
-              { value: 'wall', label: 'Muro' },
-              { value: 'erase', label: 'Borrar' },
-              { value: 'start', label: 'Inicio' },
-              { value: 'goal', label: 'Meta' },
+              { value: 'wall', label: en ? 'Wall' : 'Muro' },
+              { value: 'erase', label: en ? 'Erase' : 'Borrar' },
+              { value: 'start', label: en ? 'Start' : 'Inicio' },
+              { value: 'goal', label: en ? 'Goal' : 'Meta' },
             ]}
           />
-          <Slider label="Peso de la heurística $w$ en $f = g + w\,h$" value={w} min={0} max={3} step={0.05} onChange={(v) => { setW(v); stepper.setStep(FRAMES + 1); }} disabled={greedy} />
-          <Toggle label="Voraz: $f = h$" checked={greedy} onChange={(v) => { setGreedy(v); stepper.setStep(FRAMES + 1); }} />
-          <Segmented label="Colorear" value={mode} onChange={setMode} options={[{ value: 'f', label: 'Bandas de $f$' }, { value: 'cstar', label: 'Respecto a $C^*$' }]} />
-          <Segmented label="Desempate a igual $f$" value={tie} onChange={(v) => { setTie(v); stepper.setStep(FRAMES + 1); }} options={[{ value: 'high-g', label: 'Mayor $g$' }, { value: 'low-g', label: 'Menor $g$' }]} />
+          <Slider label={en ? String.raw`Heuristic weight $w$ in $f = g + w\,h$` : String.raw`Peso de la heurística $w$ en $f = g + w\,h$`} value={w} min={0} max={3} step={0.05} onChange={(v) => { setW(v); stepper.setStep(FRAMES + 1); }} disabled={greedy} />
+          <Toggle label={en ? 'Greedy: $f = h$' : 'Voraz: $f = h$'} checked={greedy} onChange={(v) => { setGreedy(v); stepper.setStep(FRAMES + 1); }} />
+          <Segmented label={en ? 'Color by' : 'Colorear'} value={mode} onChange={setMode} options={[{ value: 'f', label: en ? '$f$ bands' : 'Bandas de $f$' }, { value: 'cstar', label: en ? 'Relative to $C^*$' : 'Respecto a $C^*$' }]} />
+          <Segmented label={en ? 'Tie breaking at equal $f$' : 'Desempate a igual $f$'} value={tie} onChange={(v) => { setTie(v); stepper.setStep(FRAMES + 1); }} options={[{ value: 'high-g', label: en ? 'Higher $g$' : 'Mayor $g$' }, { value: 'low-g', label: en ? 'Lower $g$' : 'Menor $g$' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Algoritmo" value={label} />
-          <Readout label="Casillas expandidas" value={`${fmtCount(k)} / ${fmtCount(tr.order.length)}`} emphasis />
-          <Readout label="Coste encontrado" value={tr.found ? u1(tr.cost) : '−'} />
-          <Readout label="Coste óptimo $C^*$" value={Cstar < Infinity ? u1(Cstar) : '−'} />
-          <Readout label="Coste / $C^*$" value={Number.isFinite(ratio) ? num(ratio, 3) : '−'} />
-          {!greedy && w > 1 && <Readout label="Cota $w\,C^*$" value={Cstar < Infinity ? u1(w * Cstar) : '−'} />}
-          {tr.reopened > 0 && <Readout label="Reaperturas" value={fmtCount(tr.reopened)} />}
+          <Readout label={en ? 'Algorithm' : 'Algoritmo'} value={label} />
+          <Readout label={en ? 'Expanded cells' : 'Casillas expandidas'} value={`${fmtCount(k)} / ${fmtCount(tr.order.length)}`} emphasis />
+          <Readout label={en ? 'Cost found' : 'Coste encontrado'} value={tr.found ? u1(tr.cost) : '−'} />
+          <Readout label={en ? 'Optimal cost $C^*$' : 'Coste óptimo $C^*$'} value={Cstar < Infinity ? u1(Cstar) : '−'} />
+          <Readout label={en ? 'Cost / $C^*$' : 'Coste / $C^*$'} value={Number.isFinite(ratio) ? num(ratio, 3) : '−'} />
+          {!greedy && w > 1 && <Readout label={en ? String.raw`Bound $w\,C^*$` : String.raw`Cota $w\,C^*$`} value={Cstar < Infinity ? u1(w * Cstar) : '−'} />}
+          {tr.reopened > 0 && <Readout label={en ? 'Reopenings' : 'Reaperturas'} value={fmtCount(tr.reopened)} />}
           {callout && (
             <Callout tone={callout.tone}>
               <RichText text={callout.text} />
@@ -257,7 +276,9 @@ export default function AStarContours() {
           viewBox={`0 0 ${SW} ${SH}`}
           style={{ display: 'block', touchAction: 'none', cursor: 'crosshair', borderRadius: 4, background: 'var(--viz-surface)', outline: '1px solid var(--viz-grid)' }}
           role="img"
-          aria-label={`Mapa de ${W} por ${H} casillas: ${label}, ${tr.order.length} casillas expandidas`}
+          tabIndex={0}
+          aria-label={en ? `${W} by ${H} map: ${label}, ${tr.order.length} expanded cells. Selected cell ${keyboardCell % W + 1}, ${Math.floor(keyboardCell / W) + 1}. Use arrows to move and Space to edit.` : `Mapa de ${W} por ${H} casillas: ${label}, ${tr.order.length} casillas expandidas. Casilla seleccionada ${keyboardCell % W + 1}, ${Math.floor(keyboardCell / W) + 1}. Usa flechas para mover y Espacio para editar.`}
+          onKeyDown={(e) => { const x = keyboardCell % W, y = Math.floor(keyboardCell / W); if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); paint(keyboardCell, true); } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) { e.preventDefault(); const nx = Math.max(0, Math.min(W - 1, x + (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0))); const ny = Math.max(0, Math.min(H - 1, y + (e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0))); setKeyboardCell(ny * W + nx); } }}
           onPointerDown={(e) => {
             const i = cellAt(e);
             if (i < 0) return;
@@ -297,6 +318,7 @@ export default function AStarContours() {
             const t = fMax > fMin ? (f - fMin) / (fMax - fMin) : 0;
             return <rect key={i} x={X} y={Y} width={cs} height={cs} fill={fill(t)} />;
           })}
+          <rect x={(keyboardCell % W) * cs + 1} y={Math.floor(keyboardCell / W) * cs + 1} width={Math.max(1, cs - 2)} height={Math.max(1, cs - 2)} fill="none" stroke="var(--accent)" strokeWidth={2} pointerEvents="none" />
           {Array.from({ length: W - 1 }, (_, kx) => (
             <line key={`v${kx}`} x1={(kx + 1) * cs} x2={(kx + 1) * cs} y1={0} y2={SH} stroke="var(--viz-grid)" strokeWidth={0.5} />
           ))}
@@ -329,24 +351,24 @@ export default function AStarContours() {
         </svg>
       </div>
       <div style={{ marginTop: '0.5rem' }}>
-        <Player stepper={stepper} label={() => `${fmtCount(k)} expandidas`} />
+        <Player locale={locale} stepper={stepper} label={() => `${fmtCount(k)} ${en ? 'expanded' : 'expandidas'}`} />
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={
             mode === 'f'
               ? [
-                  { label: 'expandida: más oscura cuanto mayor es su $f$', color: fill(0.6), kind: 'area' },
-                  { label: 'contorno de $f$ (salto de banda)', color: 'var(--ink-2)', kind: 'line' },
-                  { label: 'frontera', color: C.front, kind: 'dot' },
-                  { label: 'camino devuelto', color: C.path, kind: 'line' },
-                  { label: 'inicio y meta', color: VIZ(8), kind: 'dot' },
+                  { label: en ? 'expanded: darker for larger $f$' : 'expandida: más oscura cuanto mayor es su $f$', color: fill(0.6), kind: 'area' },
+                  { label: en ? '$f$ contour (band change)' : 'contorno de $f$ (salto de banda)', color: 'var(--ink-2)', kind: 'line' },
+                  { label: en ? 'frontier' : 'frontera', color: C.front, kind: 'dot' },
+                  { label: en ? 'returned path' : 'camino devuelto', color: C.path, kind: 'line' },
+                  { label: en ? 'start and goal' : 'inicio y meta', color: VIZ(8), kind: 'dot' },
                 ]
               : [
-                  { label: '$f^* < C^*$: A* la expande seguro', color: C.sure, kind: 'area' },
-                  { label: '$f^* = C^*$: depende del desempate', color: C.tie, kind: 'area' },
-                  { label: '$f^* > C^*$: A* nunca la expande', color: C.never, kind: 'area' },
-                  { label: 'expandida en la búsqueda actual', color: 'var(--ink)', kind: 'dot' },
+                  { label: en ? '$f^* < C^*$: A* certainly expands it' : '$f^* < C^*$: A* la expande seguro', color: C.sure, kind: 'area' },
+                  { label: en ? '$f^* = C^*$: depends on tie breaking' : '$f^* = C^*$: depende del desempate', color: C.tie, kind: 'area' },
+                  { label: en ? '$f^* > C^*$: A* never expands it' : '$f^* > C^*$: A* nunca la expande', color: C.never, kind: 'area' },
+                  { label: en ? 'expanded in current search' : 'expandida en la búsqueda actual', color: 'var(--ink)', kind: 'dot' },
                 ]
           }
         />

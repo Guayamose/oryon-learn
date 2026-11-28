@@ -20,7 +20,9 @@ const P = Array(6).fill(1 / 6);
 const GC = [VIZ(1), VIZ(2)];
 const KEYS: TransformKey[] = ['id', 'affine', 'square', 'sqrt', 'exp'];
 
-export default function ExpectiminimaxDice() {
+export default function ExpectiminimaxDice({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const showPick = (p: string) => en && p === 'empate' ? 'tie' : p;
   const [leaves, setLeaves] = useState<[number[], number[]]>(DEFAULT);
   const [tk, setTk] = useState<TransformKey>('square');
   const [sel, setSel] = useState<[number, number] | null>([1, 5]);
@@ -82,7 +84,7 @@ export default function ExpectiminimaxDice() {
       const isSel = sel && sel[0] === g && sel[1] === j;
       els.push(<line key={`el${g}${j}`} x1={cx(g)} y1={yChance + 14} x2={x} y2={yLeaf - 10} stroke="var(--ink-3)" strokeWidth={1} />);
       els.push(
-        <g key={`lf${g}${j}`} onClick={() => setSel([g, j])} style={{ cursor: 'pointer' }} role="button" aria-label={`hoja ${j + 1} de la jugada ${g === 0 ? 'A' : 'B'}, valor ${v}`}>
+        <g key={`lf${g}${j}`} onClick={() => setSel([g, j])} style={{ cursor: 'pointer' }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel([g, j]); } }} aria-label={en ? `leaf ${j + 1} of move ${g === 0 ? 'A' : 'B'}, value ${v}` : `hoja ${j + 1} de la jugada ${g === 0 ? 'A' : 'B'}, valor ${v}`}>
           <rect x={r2(x - Math.min(13, cw / 2 - 1))} y={yLeaf - 10} width={r2(Math.min(26, cw - 2))} height={20} rx={4} fill={`color-mix(in srgb, ${GC[g]} 18%, var(--viz-surface))`} stroke={isSel ? 'var(--accent)' : 'var(--ink-3)'} strokeWidth={isSel ? 2.4 : 1} />
           <text x={x} y={yLeaf + 4} textAnchor="middle" style={{ font: '650 11px var(--font-sans)', fill: 'var(--ink)' }}>
             {v}
@@ -101,14 +103,14 @@ export default function ExpectiminimaxDice() {
     els.push(<line key={`w${g}`} x1={r2(gx(g))} x2={r2(gx(g) + gw)} y1={yw} y2={yw} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="2 3" />);
     els.push(
       <text key={`mt${g}`} x={r2(gx(g) + 2)} y={r2(ym - 4)} style={{ font: '650 10px var(--font-sans)', fill: GC[g], paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
-        {`media ${num(vals[g].mean, 2)}`}
+        {`${en ? 'mean' : 'media'} ${num(vals[g].mean, 2)}`}
       </text>,
     );
   });
   els.push(<line key="axis" x1={pad} x2={W - pad} y1={barTop + barH} y2={barTop + barH} stroke="var(--viz-axis)" strokeWidth={1} />);
   els.push(
     <text key="ft" x={pad} y={barTop - 8} style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
-      {`hojas transformadas, f(x) = ${T.label}`}
+      {`${en ? 'transformed leaves' : 'hojas transformadas'}, f(x) = ${T.label}`}
     </text>,
   );
 
@@ -120,7 +122,11 @@ export default function ExpectiminimaxDice() {
   };
 
   const changed = emm !== emm0;
-  const note = changed
+  const note = en ? (changed
+    ? `With $${T.tex}$ expectiminimax changes from ${showPick(emm0)} to ${showPick(emm)}: the transformation preserves leaf order but not mean order. Minimax still chooses ${showPick(mm)}.`
+    : T.affine
+      ? `A positive affine transformation, $${T.tex}$, multiplies all means by the same factor and adds the same amount: their order cannot change.`
+      : `For these leaves, $${T.tex}$ does not change expectiminimax's choice (${showPick(emm)}), but it could: try $x^2$ or $2^x$, or edit the leaves.`) : changed
     ? `Con $${T.tex}$ expectiminimax pasa de elegir ${emm0} a elegir ${emm}: la transformación conserva el orden de las hojas, pero no el de las medias. Minimax sigue eligiendo ${mm}.`
     : T.affine
       ? `Una transformación afín positiva, $${T.tex}$, multiplica todas las medias por el mismo factor y les suma lo mismo: el orden de las medias no puede cambiar.`
@@ -128,18 +134,19 @@ export default function ExpectiminimaxDice() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setLeaves(DEFAULT);
         setTk('square');
         setSel([1, 5]);
       }}
-      hint="Elige una transformación creciente de la evaluación y pulsa una hoja para cambiar su valor. Compara la elección por la media con la elección por el peor caso."
+      hint={en ? 'Choose an increasing evaluation transformation and select a leaf to change its value. Compare choice by mean with choice by worst case.' : 'Elige una transformación creciente de la evaluación y pulsa una hoja para cambiar su valor. Compara la elección por la media con la elección por el peor caso.'}
       controls={
         <>
-          <Segmented<TransformKey> label="Transformación de la evaluación" value={tk} onChange={setTk} options={KEYS.map((k) => ({ value: k, label: TRANSFORMS[k].label }))} />
+          <Segmented<TransformKey> label={en ? 'Evaluation transformation' : 'Transformación de la evaluación'} value={tk} onChange={setTk} options={KEYS.map((k) => ({ value: k, label: TRANSFORMS[k].label }))} />
           <Slider
-            label={sel ? `Hoja ${sel[1] + 1} de ${sel[0] === 0 ? 'A' : 'B'} (valor sin transformar)` : 'Pulsa una hoja'}
+            label={sel ? `${en ? 'Leaf' : 'Hoja'} ${sel[1] + 1} ${en ? 'of' : 'de'} ${sel[0] === 0 ? 'A' : 'B'} (${en ? 'untransformed value' : 'valor sin transformar'})` : (en ? 'Select a leaf' : 'Pulsa una hoja')}
             value={sel ? leaves[sel[0]][sel[1]] : 0}
             min={0}
             max={10}
@@ -148,16 +155,16 @@ export default function ExpectiminimaxDice() {
             onChange={setLeaf}
             format={(v) => String(Math.round(v))}
           />
-          <Button onClick={() => setLeaves(DEFAULT)}>Hojas de partida</Button>
+          <Button onClick={() => setLeaves(DEFAULT)}>{en ? 'Initial leaves' : 'Hojas de partida'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Expectiminimax: media de A · media de B" value={`${num(vals[0].mean, 2)} · ${num(vals[1].mean, 2)}`} />
-          <Readout label="Elige (expectiminimax)" value={emm} emphasis />
-          <Readout label="Minimax con el dado como rival: peor de A · peor de B" value={`${num(vals[0].worst, 2)} · ${num(vals[1].worst, 2)}`} />
-          <Readout label="Elige (minimax)" value={mm} />
-          <Readout label="Sin transformar elegirían" value={`expectiminimax ${emm0}, minimax ${mm0}`} />
+          <Readout label={en ? 'Expectiminimax: mean of A · mean of B' : 'Expectiminimax: media de A · media de B'} value={`${num(vals[0].mean, 2)} · ${num(vals[1].mean, 2)}`} />
+          <Readout label={en ? 'Choice (expectiminimax)' : 'Elige (expectiminimax)'} value={showPick(emm)} emphasis />
+          <Readout label={en ? 'Minimax with die as adversary: worst of A · worst of B' : 'Minimax con el dado como rival: peor de A · peor de B'} value={`${num(vals[0].worst, 2)} · ${num(vals[1].worst, 2)}`} />
+          <Readout label={en ? 'Choice (minimax)' : 'Elige (minimax)'} value={showPick(mm)} />
+          <Readout label={en ? 'Without transformation' : 'Sin transformar elegirían'} value={`expectiminimax ${showPick(emm0)}, minimax ${showPick(mm0)}`} />
           <Callout tone={changed ? 'warn' : 'info'}>
             <RichText text={note} />
           </Callout>
@@ -165,14 +172,14 @@ export default function ExpectiminimaxDice() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Árbol con una decisión de MAX, dos nodos de azar con un dado y doce hojas; debajo, las hojas transformadas como barras">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Tree with a MAX decision, two chance nodes with a die, and twelve leaves; transformed leaves as bars below' : 'Árbol con una decisión de MAX, dos nodos de azar con un dado y doce hojas; debajo, las hojas transformadas como barras'}>
           {els}
         </svg>
         <Legend
           items={[
-            { label: 'media de las hojas transformadas, del color de cada jugada (valor de expectiminimax)', color: 'var(--ink)', kind: 'dash' },
-            { label: 'peor hoja (valor de minimax)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'jugada elegida por expectiminimax', color: 'var(--accent)', kind: 'line' },
+            { label: en ? 'mean transformed leaf, colored by move (expectiminimax value)' : 'media de las hojas transformadas, del color de cada jugada (valor de expectiminimax)', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'worst leaf (minimax value)' : 'peor hoja (valor de minimax)', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'move chosen by expectiminimax' : 'jugada elegida por expectiminimax', color: 'var(--accent)', kind: 'line' },
           ]}
         />
       </div>

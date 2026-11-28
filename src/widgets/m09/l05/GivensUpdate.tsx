@@ -97,7 +97,8 @@ function build(mode: Mode) {
 
 const fmt = (v: number) => (v === 0 ? '0' : Math.abs(v) < 5e-13 ? sci(v, 1) : (v < 0 ? '−' : '') + Math.abs(v).toFixed(3));
 
-function GivensUpdateInner() {
+function GivensUpdateInner({ locale }: { locale: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [mode, setMode] = useState<Mode>('row');
   const data = useMemo(() => build(mode), [mode]);
   const stepper = useStepper(data.frames.length, { interval: 1100 });
@@ -115,6 +116,14 @@ function GivensUpdateInner() {
   const refactor = mode === 'row' ? Math.round(2 * 13 * 16 - (2 * 64) / 3) : null;
 
   const statusText = (() => {
+    if (english) {
+      if (mode === 'row') {
+        if (!done) return 'Each rotation mixes the new row with a row of $\\tilde{\\mat{R}}$ and zeros one entry of the new row, left to right. The rows of $\\tilde{\\mat{R}}$ are not filled in.';
+        return `Four rotations suffice: coefficients agree with QR recomputed from scratch within ${sci(Math.max(...ex!.xNew.map((v, i) => Math.abs(v - ex!.xRef[i]) / Math.abs(ex!.xRef[i]))))} relative error, and $\\rho$ goes from ${ex!.rhoOld.toFixed(4)} to ${ex!.rhoNew.toFixed(4)} $= \\sqrt{\\rho^2 + e^2}$.`;
+      }
+      if (mode === 'hess') return done ? 'Four rotations, one per column: $\\bigO(n^2)$ flops instead of $\\bigO(n^3)$ for general QR. This is the step repeated by the QR eigenvalue algorithm.' : 'Each column has one element below the diagonal: one rotation of adjacent rows zeros it without touching zeros in previous columns.';
+      return done ? 'Three rotations restore triangular form and the last row becomes zero: this is R for A without its second column.' : 'Removing column 2 of R leaves one element below the diagonal in subsequent columns: Hessenberg form from column 2.';
+    }
     if (mode === 'row') {
       if (!done) return 'Cada rotación mezcla la fila nueva con una fila de $\\tilde{\\mat{R}}$ y anula una entrada de la fila nueva, de izquierda a derecha. Las filas de $\\tilde{\\mat{R}}$ no se rellenan.';
       return `Cuatro rotaciones bastan: los coeficientes coinciden con la QR rehecha desde cero salvo ${sci(Math.max(...ex!.xNew.map((v, i) => Math.abs(v - ex!.xRef[i]) / Math.abs(ex!.xRef[i]))))} relativo, y $\\rho$ pasa de ${ex!.rhoOld.toFixed(4)} a ${ex!.rhoNew.toFixed(4)} $= \\sqrt{\\rho^2 + e^2}$.`;
@@ -157,21 +166,22 @@ function GivensUpdateInner() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setMode('row');
         stepper.setPlaying(false);
         stepper.setStep(0);
       }}
-      hint="Pulsa reproducir o avanza paso a paso: cada paso es una rotación de Givens sobre las dos filas resaltadas."
+      hint={english ? 'Press play or step through: each step is a Givens rotation of the two highlighted rows.' : 'Pulsa reproducir o avanza paso a paso: cada paso es una rotación de Givens sobre las dos filas resaltadas.'}
       controls={
         <>
           <Segmented
-            label="Caso"
+            label={english ? 'Case' : 'Caso'}
             value={mode}
             options={[
-              { value: 'row', label: 'Añadir una fila' },
+              { value: 'row', label: english ? 'Add a row' : 'Añadir una fila' },
               { value: 'hess', label: 'Hessenberg' },
-              { value: 'delcol', label: 'Quitar una columna' },
+              { value: 'delcol', label: english ? 'Remove a column' : 'Quitar una columna' },
             ]}
             onChange={(v) => {
               setMode(v as Mode);
@@ -179,14 +189,14 @@ function GivensUpdateInner() {
               stepper.setStep(0);
             }}
           />
-          <Player stepper={stepper} label={(s) => `rotación ${s} de ${rotations}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${english ? 'rotation' : 'rotación'} ${s} ${english ? 'of' : 'de'} ${rotations}`} />
         </>
       }
       readouts={
         <>
-          {!done && next.cs && next.rows && <Readout label={`Siguiente rotación: filas ${next.rows[0] + 1} y ${next.rows[1] + 1 === m && mode === 'row' ? 'nueva' : next.rows[1] + 1}`} value={`c = ${fmt(next.cs[0])}, s = ${fmt(next.cs[1])}`} color={C_ROW} />}
-          <Readout label="Flops de las rotaciones hasta aquí" value={String(givensFlops)} />
-          {refactor !== null && <Readout label="Rehacer la QR de los 13 datos" value={`≈ ${refactor} flops`} />}
+          {!done && next.cs && next.rows && <Readout label={`${english ? 'Next rotation: rows' : 'Siguiente rotación: filas'} ${next.rows[0] + 1} ${english ? 'and' : 'y'} ${next.rows[1] + 1 === m && mode === 'row' ? (english ? 'new' : 'nueva') : next.rows[1] + 1}`} value={`c = ${fmt(next.cs[0])}, s = ${fmt(next.cs[1])}`} color={C_ROW} />}
+          <Readout label={english ? 'Rotation flops so far' : 'Flops de las rotaciones hasta aquí'} value={String(givensFlops)} />
+          {refactor !== null && <Readout label={english ? 'Recompute QR for all 13 data points' : 'Rehacer la QR de los 13 datos'} value={`≈ ${refactor} flops`} />}
           <Callout tone={done ? 'good' : 'info'}>
             <RichText text={statusText} />
           </Callout>
@@ -202,7 +212,7 @@ function GivensUpdateInner() {
         ))}
         {fr.M.map((_, i) => (
           <div key={`r${i}`} style={{ display: 'contents' }}>
-            <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', textAlign: 'right', paddingRight: '0.3rem' }}>{mode === 'row' && i === m - 1 ? 'nueva' : i + 1}</div>
+            <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', textAlign: 'right', paddingRight: '0.3rem' }}>{mode === 'row' && i === m - 1 ? (english ? 'new' : 'nueva') : i + 1}</div>
             {fr.M[i].map((__, j) => cell(i, j))}
           </div>
         ))}
@@ -210,15 +220,15 @@ function GivensUpdateInner() {
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 1rem', justifyContent: 'center', marginTop: '0.6rem', font: '0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
         <span>
           <span style={{ display: 'inline-block', width: 14, height: 10, background: 'color-mix(in srgb, var(--viz-1) 14%, transparent)', marginRight: 6, verticalAlign: 'middle' }} />
-          filas que mezcla la siguiente rotación
+          {english ? 'rows mixed by the next rotation' : 'filas que mezcla la siguiente rotación'}
         </span>
         <span>
           <span style={{ display: 'inline-block', width: 12, height: 10, outline: `2px solid ${C_ZERO}`, outlineOffset: -2, marginRight: 6, verticalAlign: 'middle' }} />
-          entrada que anula
+          {english ? 'entry zeroed' : 'entrada que anula'}
         </span>
         {mode === 'row' && (
           <span>
-            <RichText text="columna $b$: $\mat{Q}\T\vb{b}$ y, en la diagonal, $\rho = \norm{\vb{r}}$" />
+            <RichText text={english ? 'column $b$: $\\mat{Q}\\T\\vb{b}$ and, on the diagonal, $\\rho = \\norm{\\vb{r}}$' : 'columna $b$: $\\mat{Q}\\T\\vb{b}$ y, en la diagonal, $\\rho = \\norm{\\vb{r}}$'} />
           </span>
         )}
       </div>
@@ -230,9 +240,9 @@ function GivensUpdateInner() {
             </div>
           ))}
           {[
-            { label: '12 datos', x: ex.xOld, rho: ex.rhoOld, show: true, strong: false },
-            { label: '13 datos, Givens', x: ex.xNew, rho: ex.rhoNew, show: done, strong: true },
-            { label: '13 datos, QR desde cero', x: ex.xRef, rho: ex.rhoRef, show: true, strong: false },
+            { label: english ? '12 data points' : '12 datos', x: ex.xOld, rho: ex.rhoOld, show: true, strong: false },
+            { label: english ? '13 points, Givens' : '13 datos, Givens', x: ex.xNew, rho: ex.rhoNew, show: done, strong: true },
+            { label: english ? '13 points, QR from scratch' : '13 datos, QR desde cero', x: ex.xRef, rho: ex.rhoRef, show: true, strong: false },
           ].map((row) => (
             <div key={row.label} style={{ display: 'contents' }}>
               <div style={{ color: 'var(--ink-2)', minWidth: 0 }}>{row.label}</div>
@@ -249,10 +259,10 @@ function GivensUpdateInner() {
   );
 }
 
-export default function GivensUpdate() {
+export default function GivensUpdate({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   return (
     <ClientOnly minHeight={560}>
-      <GivensUpdateInner />
+      <GivensUpdateInner locale={locale} />
     </ClientOnly>
   );
 }

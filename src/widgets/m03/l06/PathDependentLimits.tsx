@@ -47,12 +47,13 @@ const PATH_OPTS: { value: PathKey; label: string }[] = [
 const PATHC = 'var(--viz-7)';
 const DEF = { fn: 'f1' as FnKey, path: 'line' as PathKey, a: 0.6, logs: -0.3 };
 
-export default function PathDependentLimits() {
+export default function PathDependentLimits({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 700 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 700 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fn, setFn] = useState<FnKey>(DEF.fn);
   const [path, setPath] = useState<PathKey>(DEF.path);
   const [a, setA] = useState(DEF.a);
@@ -112,16 +113,17 @@ function Inner() {
   const parName = path === 'line' ? 'm' : 'k';
 
   const status = (() => {
-    if (fn === 'f1' && path === 'line') return { tone: 'warn' as const, text: 'Cada recta da un valor distinto, $m/(1 + m^2)$: el límite en el origen no existe.' };
-    if (fn === 'f1') return { tone: 'info' as const, text: 'Por parábolas siempre sale 0, pero por rectas no: que muchos caminos coincidan no demuestra que el límite exista.' };
-    if (path === 'line') return { tone: 'info' as const, text: 'Todas las rectas dan 0 (y también los ejes). ¿Existe entonces el límite? Prueba las parábolas.' };
-    return { tone: 'warn' as const, text: 'Sobre $y = kx^2$ la función vale $k/(1 + k^2)$ en todos los puntos: no hay límite, aunque todas las rectas den 0.' };
+    if (fn === 'f1' && path === 'line') return { tone: 'warn' as const, text: en ? 'Each line gives a different value, $m/(1 + m^2)$: the limit at the origin does not exist.' : 'Cada recta da un valor distinto, $m/(1 + m^2)$: el límite en el origen no existe.' };
+    if (fn === 'f1') return { tone: 'info' as const, text: en ? 'Parabolas always give 0, but lines do not: many agreeing paths do not prove a limit exists.' : 'Por parábolas siempre sale 0, pero por rectas no: que muchos caminos coincidan no demuestra que el límite exista.' };
+    if (path === 'line') return { tone: 'info' as const, text: en ? 'All lines give 0 (including the axes). Does the limit exist? Try parabolas.' : 'Todas las rectas dan 0 (y también los ejes). ¿Existe entonces el límite? Prueba las parábolas.' };
+    return { tone: 'warn' as const, text: en ? 'On $y = kx^2$ the function equals $k/(1 + k^2)$ everywhere: no limit exists, even though all lines give 0.' : 'Sobre $y = kx^2$ la función vale $k/(1 + k^2)$ en todos los puntos: no hay límite, aunque todas las rectas den 0.' };
   })();
 
   const cam: Vec3 = narrow ? [3.6, -4.6, 3.3] : [3.3, -4.2, 2.9];
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setFn(DEF.fn);
@@ -130,14 +132,14 @@ function Inner() {
         setLogs(DEF.logs);
         setPlaying(false);
       }}
-      hint="Elige función y familia de caminos, mueve la pendiente y acércate al origen. Gira la superficie para ver la cresta."
+      hint={en ? 'Choose a function and family of paths, move the slope and approach the origin. Rotate the surface to see the ridge.' : 'Elige función y familia de caminos, mueve la pendiente y acércate al origen. Gira la superficie para ver la cresta.'}
       controls={
         <>
-          <Segmented label="Función" options={FN_OPTS} value={fn} onChange={setFn} />
-          <Segmented label="Caminos" options={PATH_OPTS} value={path} onChange={setPath} />
-          <ControlGroup title="Camino y aproximación">
-            <Slider label={`Parámetro $${parName}$`} value={a} min={-4} max={4} step={0.05} onChange={setA} color={PATHC} />
-            <Slider label="Distancia $\abs{x}$ al origen" value={logs} min={-3} max={0} step={0.01} onChange={(v) => { setPlaying(false); setLogs(v); }} format={(v) => num(10 ** v, v < -2 ? 4 : 3)} />
+          <Segmented label={en ? 'Function' : 'Función'} options={FN_OPTS} value={fn} onChange={setFn} />
+          <Segmented label={en ? 'Paths' : 'Caminos'} options={en ? PATH_OPTS.map((o) => ({ ...o, label: o.label.replace('Rectas', 'Lines').replace('Parábolas', 'Parabolas') })) : PATH_OPTS} value={path} onChange={setPath} />
+          <ControlGroup title={en ? 'Path and approach' : 'Camino y aproximación'}>
+            <Slider label={`${en ? 'Parameter' : 'Parámetro'} $${parName}$`} value={a} min={-4} max={4} step={0.05} onChange={setA} color={PATHC} />
+            <Slider label={en ? 'Distance $\\abs{x}$ to origin' : 'Distancia $\\abs{x}$ al origen'} value={logs} min={-3} max={0} step={0.01} onChange={(v) => { setPlaying(false); setLogs(v); }} format={(v) => num(10 ** v, v < -2 ? 4 : 3)} />
           </ControlGroup>
           <Button
             variant="primary"
@@ -147,15 +149,15 @@ function Inner() {
             }}
             disabled={playing}
           >
-            Acercarse al origen
+            {en ? 'Approach the origin' : 'Acercarse al origen'}
           </Button>
         </>
       }
       readouts={
         <>
           <LiveTex tex={`${F[fn].tex},\\quad ${pathTex}`} />
-          <Readout label="$f$ en el punto del camino" value={num(along(s), 4)} color={PATHC} />
-          <Readout label="Límite por este camino" value={num(lim, 4)} emphasis />
+          <Readout label={en ? '$f$ at the path point' : '$f$ en el punto del camino'} value={num(along(s), 4)} color={PATHC} />
+          <Readout label={en ? 'Limit along this path' : 'Límite por este camino'} value={num(lim, 4)} emphasis />
           <Readout label="$f(0, 0)$" value="0" />
           <Readout label="$\partial f/\partial x\,(0, 0)$, $\partial f/\partial y\,(0, 0)$" value={`${num(fx0, 3)},  ${num(fy0, 3)}`} />
           <Callout tone={status.tone}>
@@ -166,7 +168,7 @@ function Inner() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Scene3D height={narrow ? 300 : 360} extent={2} camera={cam} axes={false} ariaLabel="Superficie de f cerca del origen con un camino que se acerca a él">
+          <Scene3D height={narrow ? 300 : 360} extent={2} camera={cam} axes={false} ariaLabel={en ? 'Surface of f near the origin with a path approaching it' : 'Superficie de f cerca del origen con un camino que se acerca a él'}>
             <PolarSurface f={f} radius={1} scale={[2, 2, 2]} color={colorZ} opacity={0.88} />
             {pathPts.map((pts, i) => (
               <Curve3D key={i} points={pts} color={tk.viz[6]} width={3} />
@@ -177,7 +179,7 @@ function Inner() {
           <div style={{ padding: '6px 2px 0' }}>
             <Legend
               items={[
-                { label: 'camino sobre la superficie', color: PATHC, kind: 'line' },
+                { label: en ? 'path on the surface' : 'camino sobre la superficie', color: PATHC, kind: 'line' },
                 { label: '$f > 0$', color: 'var(--div-pos)', kind: 'area' },
                 { label: '$f < 0$', color: 'var(--div-neg)', kind: 'area' },
               ]}
@@ -187,9 +189,9 @@ function Inner() {
         <div style={{ minWidth: 0, display: 'grid', gap: 8 }}>
           <div>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-              <RichText text={`$f$ a lo largo de $${pathTex}$, según $x$`} />
+              <RichText text={en ? `$f$ along $${pathTex}$ versus $x$` : `$f$ a lo largo de $${pathTex}$, según $x$`} />
             </div>
-            <Plot x={[-1, 1]} y={[-0.62, 0.62]} equal={false} height={narrow ? 150 : 165} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel="Valor de f a lo largo del camino">
+            <Plot x={[-1, 1]} y={[-0.62, 0.62]} equal={false} height={narrow ? 150 : 165} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel={en ? 'Value of f along the path' : 'Valor de f a lo largo del camino'}>
               {[-0.5, 0.5].map((v) => (
                 <g key={v}>
                   <Segment from={[-1, v]} to={[1, v]} color="var(--viz-grid)" width={1} />
@@ -207,9 +209,9 @@ function Inner() {
           </div>
           <div>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-              <RichText text={`Límite por el camino según el parámetro $${parName}$`} />
+              <RichText text={en ? `Path limit versus parameter $${parName}$` : `Límite por el camino según el parámetro $${parName}$`} />
             </div>
-            <Plot x={[-4, 4]} y={[-0.62, 0.62]} equal={false} height={narrow ? 150 : 165} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel="Valor límite según el parámetro del camino">
+            <Plot x={[-4, 4]} y={[-0.62, 0.62]} equal={false} height={narrow ? 150 : 165} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel={en ? 'Limit value versus path parameter' : 'Valor límite según el parámetro del camino'}>
               {[-0.5, 0.5].map((v) => (
                 <g key={v}>
                   <Segment from={[-4, v]} to={[4, v]} color="var(--viz-grid)" width={1} />

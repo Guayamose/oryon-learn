@@ -28,7 +28,8 @@ function modes(L: number): Mode[] {
 
 const modeTex = (m: Mode) => `(${m.k}, ${m.l})`;
 
-export default function StripHarmonics() {
+export default function StripHarmonics({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [L, setL] = useState(3);
@@ -72,9 +73,9 @@ export default function StripHarmonics() {
     return (
       <div key={c} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`$\\psi_${c}$ ≈ modo ${modeTex(match[c - 1].m)}, $|\\rho| = ${num(match[c - 1].r, 3)}$`} />
+          <RichText text={`$\\psi_${c}$ ≈ ${en ? "mode" : "modo"} ${modeTex(match[c - 1].m)}, $|\\rho| = ${num(match[c - 1].r, 3)}$`} />
         </div>
-        <svg viewBox={`0 0 ${Wt} ${Ht}`} width={Wt} height={Ht} role="img" aria-label={`Autovector ${c} sobre la tira`} style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${Wt} ${Ht}`} width={Wt} height={Ht} role="img" aria-label={`${en ? "Eigenvector" : "Autovector"} ${c} ${en ? "on the strip" : "sobre la tira"}`} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={x0} y={y0} width={Math.round(ux * L * 100) / 100} height={Math.round(ux * 100) / 100} fill="none" stroke="var(--viz-axis)" />
           {X.map((p, i) => (
             <circle key={i} cx={Math.round((x0 + ux * p[0]) * 100) / 100} cy={Math.round((y0 + ux * (1 - p[1])) * 100) / 100} r={narrow ? 2.4 : 2.8} fill={diverging(v[i], sc)} />
@@ -89,16 +90,16 @@ export default function StripHarmonics() {
 
   const msg =
     L > 2.02
-      ? `Con $L/H = ${num(L, 2)} > 2$, el segundo autovector es $\\cos(2\\pi x/L)$, una función de $\\psi_1 = \\cos(\\pi x/L)$: la incrustación $(\\psi_1, \\psi_2)$ es una herradura (la parábola $\\psi_2 \\propto 2\\psi_1^2 - 1$) y la altura no aparece hasta la coordenada ${firstHeightPred}.`
+      ? (en ? `With $L/H = ${num(L, 2)} > 2$, the second eigenvector is $\\cos(2\\pi x/L)$, a function of $\\psi_1 = \\cos(\\pi x/L)$: embedding $(\\psi_1, \\psi_2)$ is a horseshoe (the parabola $\\psi_2 \\propto 2\\psi_1^2 - 1$) and height does not appear until coordinate ${firstHeightPred}.` : `Con $L/H = ${num(L, 2)} > 2$, el segundo autovector es $\\cos(2\\pi x/L)$, una función de $\\psi_1 = \\cos(\\pi x/L)$: la incrustación $(\\psi_1, \\psi_2)$ es una herradura (la parábola $\\psi_2 \\propto 2\\psi_1^2 - 1$) y la altura no aparece hasta la coordenada ${firstHeightPred}.`)
       : L < 1.98
-        ? `Con $L/H = ${num(L, 2)} < 2$, el segundo modo ya es la altura, $\\cos(\\pi y)$, y $(\\psi_1, \\psi_2)$ despliega el rectángulo. Alárgalo por encima de 2.`
-        : `Cerca de $L/H = 2$ los modos $(2, 0)$ y $(0, 1)$ tienen casi el mismo autovalor: los autovectores calculados son mezclas arbitrarias de los dos.`;
+        ? (en ? `With $L/H = ${num(L, 2)} < 2$, the second mode is already height, $\\cos(\\pi y)$, and $(\\psi_1, \\psi_2)$ unfolds the rectangle. Stretch it beyond 2.` : `Con $L/H = ${num(L, 2)} < 2$, el segundo modo ya es la altura, $\\cos(\\pi y)$, y $(\\psi_1, \\psi_2)$ despliega el rectángulo. Alárgalo por encima de 2.`)
+        : (en ? `Near $L/H = 2$ modes $(2, 0)$ and $(0, 1)$ have nearly the same eigenvalue: computed eigenvectors are arbitrary mixtures of both.` : `Cerca de $L/H = 2$ los modos $(2, 0)$ y $(0, 1)$ tienen casi el mismo autovalor: los autovectores calculados son mezclas arbitrarias de los dos.`);
 
   return (
     <Widget
       onReset={() => setL(3)}
-      hint="Estira la tira y mira cuándo deja de verse la altura en las dos primeras coordenadas."
-      controls={<Slider label="Proporción $L / H$" value={L} min={1} max={4.5} step={0.05} onChange={setL} format={(v) => num(v, 2)} color="var(--viz-2)" />}
+      hint={en ? "Stretch the strip and see when height disappears from the first two coordinates." : "Estira la tira y mira cuándo deja de verse la altura en las dos primeras coordenadas."}
+      controls={<Slider label={en ? "Ratio $L / H$" : "Proporción $L / H$"} value={L} min={1} max={4.5} step={0.05} onChange={setL} format={(v) => num(v, 2)} color="var(--viz-2)" />}
       readouts={
         <>
           <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.8rem', color: 'var(--ink-2)' }}>
@@ -121,8 +122,8 @@ export default function StripHarmonics() {
               </tbody>
             </table>
           </div>
-          <Readout label="Primera coordenada con la altura (predicha / calculada)" value={`${firstHeightPred} / ${firstHeightObs > 0 ? firstHeightObs : '> 4'}`} />
-          <Readout label="$\lambda_1, \lambda_2, \lambda_3$ de $\mat{P}$" value={M.lam.slice(1, 4).map((v) => num(v, 3)).join(' · ')} />
+          <Readout label={en ? "First coordinate containing height (predicted / calculated)" : "Primera coordenada con la altura (predicha / calculada)"} value={`${firstHeightPred} / ${firstHeightObs > 0 ? firstHeightObs : '> 4'}`} />
+          <Readout label={en ? "$\\lambda_1, \\lambda_2, \\lambda_3$ of $\\mat{P}$" : "$\\lambda_1, \\lambda_2, \\lambda_3$ de $\\mat{P}$"} value={M.lam.slice(1, 4).map((v) => num(v, 3)).join(' · ')} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -132,9 +133,9 @@ export default function StripHarmonics() {
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${colsTop}, minmax(0, 1fr))`, gap }}>{panels}</div>
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-          <RichText text="Incrustación $(\psi_1, \psi_2)$, coloreada por la posición $x$ a lo largo de la tira" />
+          <RichText text={en ? "Embedding $(\\psi_1, \\psi_2)$, colored by position $x$ along the strip" : "Incrustación $(\\psi_1, \\psi_2)$, coloreada por la posición $x$ a lo largo de la tira"} />
         </div>
-        <svg viewBox={`0 0 ${W} ${He}`} width={W} height={He} role="img" aria-label="Incrustación con las dos primeras coordenadas" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${He}`} width={W} height={He} role="img" aria-label={en ? "Embedding with first two coordinates" : "Incrustación con las dos primeras coordenadas"} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={0.5} y={0.5} width={W - 1} height={He - 1} fill="none" stroke="var(--viz-grid)" />
           {E.map((p, i) => (
             <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={3} fill={ramp(X[i][0] / L)} opacity={0.85} />
@@ -143,9 +144,9 @@ export default function StripHarmonics() {
       </div>
       <Legend
         items={[
-          { label: 'autovector positivo', color: 'var(--div-pos)', kind: 'dot' },
-          { label: 'negativo', color: 'var(--div-neg)', kind: 'dot' },
-          { label: 'incrustación: $x = 0$', color: 'var(--viz-7)', kind: 'dot' },
+          { label: (en ? 'positive eigenvector' : 'autovector positivo'), color: 'var(--div-pos)', kind: 'dot' },
+          { label: (en ? 'negative' : 'negativo'), color: 'var(--div-neg)', kind: 'dot' },
+          { label: (en ? 'embedding: $x = 0$' : 'incrustación: $x = 0$'), color: 'var(--viz-7)', kind: 'dot' },
           { label: '$x = L/2$', color: 'var(--viz-3)', kind: 'dot' },
           { label: '$x = L$', color: 'var(--viz-4)', kind: 'dot' },
         ]}

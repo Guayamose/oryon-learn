@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Segmented, Button, Readout, Callout, RichText, Player, useStepper, useWidth, rng, r2 } from '@/widgets/kit';
 import { type FamVar, buildFamily, familySize, famName, interleaved, separated } from './lib';
 
@@ -34,7 +35,8 @@ function residual(n: number, assign: Map<string, number>): string {
   return terms.length ? terms.join(' \\lor ') : '0';
 }
 
-export default function BddVariableOrder() {
+export default function BddVariableOrder({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(3);
   const [kind, setKind] = useState<OrderKind>('sep');
   const [custom, setCustom] = useState<FamVar[]>(() => separated(3));
@@ -108,10 +110,10 @@ export default function BddVariableOrder() {
   const series = useMemo(() => {
     const ns = Array.from({ length: 12 }, (_, i) => i + 1);
     return [
-      { name: 'separado', color: C_X, points: ns.map((k) => [k, familySize(separated(k))] as [number, number]) },
-      { name: 'intercalado', color: C_Y, points: ns.map((k) => [k, familySize(interleaved(k))] as [number, number]) },
+      { name: en ? 'separated' : 'separado', color: C_X, points: ns.map((k) => [k, familySize(separated(k))] as [number, number]) },
+      { name: en ? 'interleaved' : 'intercalado', color: C_Y, points: ns.map((k) => [k, familySize(interleaved(k))] as [number, number]) },
     ];
-  }, []);
+  }, [en]);
 
   /* ------------------------------ geometría ------------------------------ */
   const W = Math.max(300, Math.min(w, 760));
@@ -187,12 +189,13 @@ export default function BddVariableOrder() {
         setPick(null);
         setFocus(null);
       }}
-      hint="Cambia $n$ y el orden. Pulsa un nodo para ver qué subfunción recuerda; pulsa dos variables del orden para intercambiarlas."
+      locale={locale}
+      hint={en ? 'Change $n$ and the order. Select a node to see the subfunction it remembers; select two order variables to swap them.' : 'Cambia $n$ y el orden. Pulsa un nodo para ver qué subfunción recuerda; pulsa dos variables del orden para intercambiarlas.'}
       controls={
         <>
-          <Slider label="Pares $n$" value={n} min={1} max={6} step={1} onChange={changeN} format={(v) => `${v}`} />
+          <Slider label={en ? 'Pairs $n$' : 'Pares $n$'} value={n} min={1} max={6} step={1} onChange={changeN} format={(v) => `${v}`} />
           <Segmented
-            label="Orden"
+            label={en ? 'Order' : 'Orden'}
             value={kind}
             onChange={(k) => {
               if (k === 'custom') setCustom(order);
@@ -200,31 +203,34 @@ export default function BddVariableOrder() {
               setPick(null);
             }}
             options={[
-              { value: 'inter', label: 'Intercalado' },
-              { value: 'sep', label: 'Separado' },
-              { value: 'custom', label: 'Propio' },
+              { value: 'inter', label: en ? 'Interleaved' : 'Intercalado' },
+              { value: 'sep', label: en ? 'Separated' : 'Separado' },
+              { value: 'custom', label: en ? 'Custom' : 'Propio' },
             ]}
           />
-          <Button onClick={shuffle}>Orden aleatorio</Button>
-          <Player stepper={stepper} label={(s) => (s === 0 ? 'vacío' : s <= L ? `niveles 1 a ${s}` : 'completo')} />
+          <Button onClick={shuffle}>{en ? 'Random order' : 'Orden aleatorio'}</Button>
+          <Player locale={locale} stepper={stepper} label={(s) => (s === 0 ? (en ? 'empty' : 'vacío') : s <= L ? `${en ? 'levels 1 to' : 'niveles 1 a'} ${s}` : en ? 'complete' : 'completo')} />
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos (con terminales)" value={`${total}`} emphasis />
-          <Readout label="Intercalado: $2n + 2$" value={`${2 * n + 2}`} />
-          <Readout label="Separado: $2^{n+1}$" value={`${2 ** (n + 1)}`} />
-          <Readout label="Nivel más ancho" value={`${widest} nodos`} />
+          <Readout label={en ? 'Nodes (including terminals)' : 'Nodos (con terminales)'} value={`${total}`} emphasis />
+          <Readout label={en ? 'Interleaved: $2n + 2$' : 'Intercalado: $2n + 2$'} value={`${2 * n + 2}`} />
+          <Readout label={en ? 'Separated: $2^{n+1}$' : 'Separado: $2^{n+1}$'} value={`${2 ** (n + 1)}`} />
+          <Readout label={en ? 'Widest level' : 'Nivel más ancho'} value={`${widest} ${en ? 'nodes' : 'nodos'}`} />
           {focusTex !== null && (
             <Callout tone="info">
-              <RichText text={`Este nodo representa $${focusTex}$: es lo que queda por decidir tras el camino resaltado.`} />
+              <RichText text={en ? `This node represents $${focusTex}$: what remains to decide after the highlighted path.` : `Este nodo representa $${focusTex}$: es lo que queda por decidir tras el camino resaltado.`} />
             </Callout>
           )}
           {focusTex === null && (
             <Callout tone={kind === 'inter' ? 'good' : total > 4 * n ? 'warn' : 'info'}>
               <RichText
                 text={
-                  kind === 'inter'
+                  en ? (kind === 'inter'
+                    ? 'Interleaved: after each pair one only needs to remember whether any $x_iy_i$ has been satisfied. Two nodes per pair.'
+                    : kind === 'sep' ? `Separated: on reaching the $y$ variables one must remember which $x_i$ were 1, and each subset yields a different subfunction: $2^{${n}} = ${2 ** n}$ subfunctions, distributed across $y$ levels and the 0 terminal.`
+                      : `Custom order: ${total} nodes. The more $x_i, y_i$ pairs remain separated, the more must be remembered.`) : kind === 'inter'
                     ? 'Intercalado: tras cada par solo hay que recordar si ya se ha cumplido algún $x_iy_i$. Dos nodos por par.'
                     : kind === 'sep'
                       ? `Separado: al llegar a las $y$ hay que recordar qué $x_i$ valían 1, y cada subconjunto da una subfunción distinta: $2^{${n}} = ${2 ** n}$ subfunciones, repartidas por los niveles de las $y$ y el terminal 0.`
@@ -238,7 +244,7 @@ export default function BddVariableOrder() {
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.2rem' }}>
-          <RichText text={`$f = ${formula}$. Orden (pulsa dos para intercambiarlas):`} />
+          <RichText text={`$f = ${formula}$. ${en ? 'Order (select two to swap them)' : 'Orden (pulsa dos para intercambiarlas)'}:`} />
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', margin: '0 0 0.4rem 0.2rem' }}>
           {order.map((v, i) => (
@@ -261,7 +267,7 @@ export default function BddVariableOrder() {
             </button>
           ))}
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label="Diagrama de decisión binaria ordenado y reducido">
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label={en ? 'Reduced ordered binary decision diagram' : 'Diagrama de decisión binaria ordenado y reducido'}>
           {/* bandas de nivel */}
           {order.map((v, l) => (
             <g key={`lv${l}`} opacity={l < shownLevels ? 1 : 0.25}>
@@ -332,7 +338,7 @@ export default function BddVariableOrder() {
             }
             const v = order[l];
             return (
-              <g key={u} onClick={() => setFocus(focus === u ? null : u)} style={{ cursor: 'pointer' }} role="button" aria-label={`nodo de ${famName(v)}`}>
+              <g key={u} onClick={() => setFocus(focus === u ? null : u)} style={{ cursor: 'pointer' }} role="button" aria-label={`${en ? 'node for' : 'nodo de'} ${famName(v)}`}>
                 <circle cx={x} cy={y} r={Math.max(nodeR, 6)} fill="transparent" />
                 <circle cx={x} cy={y} r={nodeR} fill="var(--surface)" stroke={focus === u ? C_PATH : v.kind === 'x' ? C_X : C_Y} strokeWidth={focus === u ? 3 : 2} />
                 {showLabels && (
@@ -352,20 +358,20 @@ export default function BddVariableOrder() {
             <svg width={26} height={8} aria-hidden="true">
               <line x1={0} x2={26} y1={4} y2={4} stroke={C_HI} strokeWidth={2} />
             </svg>{' '}
-            rama 1
+            {en ? 'branch 1' : 'rama 1'}
           </span>
           <span>
             <svg width={26} height={8} aria-hidden="true">
               <line x1={0} x2={26} y1={4} y2={4} stroke={C_LO} strokeWidth={1.6} strokeDasharray="4 3" />
             </svg>{' '}
-            rama 0
+            {en ? 'branch 0' : 'rama 0'}
           </span>
-          <span>El número a la derecha de cada nivel es su cantidad de nodos.</span>
+          <span>{en ? 'The number to the right of each level is its node count.' : 'El número a la derecha de cada nivel es su cantidad de nodos.'}</span>
         </div>
         <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.2rem' }}>
-          <RichText text="Nodos del ROBDD según $n$ (escala logarítmica); la línea vertical marca el $n$ actual" />
+          <RichText text={en ? 'ROBDD nodes versus $n$ (logarithmic scale); the vertical line marks the current $n$' : 'Nodos del ROBDD según $n$ (escala logarítmica); la línea vertical marca el $n$ actual'} />
         </div>
-        <SizeChart series={series} n={n} width={W} height={narrow ? 190 : 210} />
+        <SizeChart series={series} n={n} width={W} height={narrow ? 190 : 210} locale={locale} />
       </div>
     </Widget>
   );
@@ -376,7 +382,7 @@ export default function BddVariableOrder() {
  * con eje logarítmico produce coordenadas que difieren en el último decimal entre servidor y navegador (fallo de
  * hidratación).
  */
-function SizeChart({ series, n, width, height }: { series: { name: string; color: string; points: [number, number][] }[]; n: number; width: number; height: number }) {
+function SizeChart({ series, n, width, height, locale }: { series: { name: string; color: string; points: [number, number][] }[]; n: number; width: number; height: number; locale: Locale }) {
   const ml = 46;
   const mr = 100;
   const mt = 10;
@@ -387,7 +393,7 @@ function SizeChart({ series, n, width, height }: { series: { name: string; color
   const Y = (v: number) => r2(mt + (1 - (Math.log2(v) - lo) / (hi - lo)) * (height - mt - mb));
   const ticks = [4, 16, 64, 256, 1024, 4096];
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label="Número de nodos del ROBDD frente a n, con los dos órdenes">
+    <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label={locale === 'en' ? 'ROBDD node count versus n for both orders' : 'Número de nodos del ROBDD frente a n, con los dos órdenes'}>
       {ticks.map((t) => (
         <g key={t}>
           <line x1={ml} x2={width - mr} y1={Y(t)} y2={Y(t)} stroke="var(--viz-grid)" strokeWidth={1} />

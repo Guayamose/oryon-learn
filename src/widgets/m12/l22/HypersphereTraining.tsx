@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as RPE } from 'react';
 import { Widget, Slider, Button, Readout, Callout, RichText, Legend, useAnimationFrame } from '@/widgets/kit';
 import { Mlp, contrastiveGrad, now, p2, num, minus, panelTitle, SvgText, useNarrow, useWidth, scaleOf, linearTicks, rng } from './lib';
@@ -100,7 +101,8 @@ function measure(net: Mlp, sigma: number, step: number): Metrics {
 
 const INIT = { lt: Math.log10(0.3), beta: 1, sigma: 0.25 };
 
-export default function HypersphereTraining() {
+export default function HypersphereTraining({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(520, 260);
   const [lt, setLt] = useState(INIT.lt);
@@ -246,32 +248,32 @@ export default function HypersphereTraining() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra la esfera para girarla. Cambia $\tau$, el peso de los negativos o el tamaño del aumento mientras entrena: pon el peso de los negativos en 0 y mira cómo colapsa."
+      hint={en ? "Drag to rotate the sphere. While it trains, change $\\tau$, the negative weight, or the augmentation size. Set the negative weight to 0 to see collapse." : "Arrastra la esfera para girarla. Cambia $\\tau$, el peso de los negativos o el tamaño del aumento mientras entrena: pon el peso de los negativos en 0 y mira cómo colapsa."}
       controls={
         <>
-          <Slider label="Temperatura $\tau$" value={lt} min={Math.log10(0.05)} max={0} step={0.01} onChange={setLt} format={(v) => num(10 ** v, 3)} />
-          <Slider label="Peso de los negativos $\beta$" value={beta} min={0} max={1.5} step={0.05} onChange={setBeta} format={(v) => num(v, 2)} />
-          <Slider label="Tamaño del aumento $\sigma$" value={sigma} min={0.05} max={0.5} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Temperature $\\tau$" : "Temperatura $\\tau$"} value={lt} min={Math.log10(0.05)} max={0} step={0.01} onChange={setLt} format={(v) => num(10 ** v, 3)} />
+          <Slider label={en ? "Negative weight $\\beta$" : "Peso de los negativos $\\beta$"} value={beta} min={0} max={1.5} step={0.05} onChange={setBeta} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Augmentation size $\\sigma$" : "Tamaño del aumento $\\sigma$"} value={sigma} min={0.05} max={0.5} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setRunning((r) => !r)} disabled={stepRef.current >= MAX_STEPS && !running}>
-              {running ? 'Pausa' : 'Entrenar'}
+              {running ? (en ? "Pause" : 'Pausa') : (en ? "Train" : 'Entrenar')}
             </Button>
-            <Button onClick={() => { restart(); setRunning(true); }}>Reiniciar red</Button>
+            <Button onClick={() => { restart(); setRunning(true); }}>{en ? 'Reset network' : 'Reiniciar red'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos de entrenamiento" value={`${stepRef.current}`} />
-          <Readout label="Alineamiento $\mathbb{E}\|z - z'\|^2$" value={num(cur.align, 3)} emphasis />
-          <Readout label="Uniformidad (referencia poblacional $-2.080$)" value={minus(num(cur.unif, 3))} emphasis />
-          <Readout label="Norma de la media $\|\bar z\|$ (1 = colapso)" value={num(cur.meanNorm, 3)} />
-          <Readout label="Grupo recuperado por 5 vecinos" value={`${num(100 * cur.knn, 1)} %`} />
+          <Readout label={en ? "Training steps" : "Pasos de entrenamiento"} value={`${stepRef.current}`} />
+          <Readout label={en ? "Alignment $\\mathbb{E}\\|z - z'\\|^2$" : "Alineamiento $\\mathbb{E}\\|z - z'\\|^2$"} value={num(cur.align, 3)} emphasis />
+          <Readout label={en ? "Uniformity (population reference $-2.080$)" : "Uniformidad (referencia poblacional $-2.080$)"} value={minus(num(cur.unif, 3))} emphasis />
+          <Readout label={en ? "Mean norm $\\|\\bar z\\|$ (1 = collapse)" : "Norma de la media $\\|\\bar z\\|$ (1 = colapso)"} value={num(cur.meanNorm, 3)} />
+          <Readout label={en ? "Group recovered by 5 nearest neighbors" : "Grupo recuperado por 5 vecinos"} value={`${num(100 * cur.knn, 1)} %`} />
           {collapsed && (
             <Callout tone="warn">
-              <RichText text="Colapso: todos los puntos están en la misma región de la esfera. El alineamiento es casi 0, pero la representación no distingue nada." />
+              <RichText text={en ? "Collapse: every point lies in the same part of the sphere. Alignment is nearly 0, and the representation distinguishes nothing." : "Colapso: todos los puntos están en la misma región de la esfera. El alineamiento es casi 0, pero la representación no distingue nada."} />
             </Callout>
           )}
         </>
@@ -283,7 +285,7 @@ export default function HypersphereTraining() {
           width={W}
           height={H}
           role="img"
-          aria-label="Las 120 incrustaciones sobre la esfera unidad, coloreadas por grupo"
+          aria-label={en ? "All 120 embeddings on the unit sphere, colored by group" : "Las 120 incrustaciones sobre la esfera unidad, coloreadas por grupo"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-y', cursor: 'grab' }}
           onPointerDown={onDown}
           onPointerMove={onMove}
@@ -327,14 +329,14 @@ export default function HypersphereTraining() {
         </svg>
         <Legend
           items={[
-            ...COLORS.map((c, k) => ({ label: `grupo ${k + 1}`, color: c, kind: 'dot' as const })),
-            { label: 'segmento: de $z(x)$ a $z$ de una vista aumentada', color: 'var(--ink-2)', kind: 'line' as const },
+            ...COLORS.map((c, k) => ({ label: (en ? `group ${k + 1}` : `grupo ${k + 1}`), color: c, kind: 'dot' as const })),
+            { label: (en ? "segment from $z(x)$ to $z$ of an augmented view" : 'segmento: de $z(x)$ a $z$ de una vista aumentada'), color: 'var(--ink-2)', kind: 'line' as const },
           ]}
         />
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-          <RichText text="Trayectoria del entrenamiento: uniformidad (abscisa) y alineamiento (ordenada). La esquina inferior izquierda es el objetivo; la inferior derecha, el colapso." />
+          <RichText text={en ? "Training trajectory with uniformity on the horizontal axis and alignment on the vertical. The lower left is the target. The lower right is collapse." : "Trayectoria del entrenamiento: uniformidad (abscisa) y alineamiento (ordenada). La esquina inferior izquierda es el objetivo; la inferior derecha, el colapso."} />
         </div>
-        <svg viewBox={`0 0 ${TW} ${TH}`} width={TW} height={TH} role="img" aria-label="Trayectoria del alineamiento y la uniformidad durante el entrenamiento" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${TW} ${TH}`} width={TW} height={TH} role="img" aria-label={en ? "Alignment and uniformity trajectory during training" : "Trayectoria del alineamiento y la uniformidad durante el entrenamiento"} style={{ display: 'block', maxWidth: '100%' }}>
           {xt.map((t) => (
             <g key={`x${t.v}`}>
               <line x1={sx(t.v)} x2={sx(t.v)} y1={m.t} y2={TH - m.b} stroke="var(--viz-grid)" />
@@ -348,12 +350,12 @@ export default function HypersphereTraining() {
             </g>
           ))}
           <line x1={sx(UNIF_MIN)} x2={sx(UNIF_MIN)} y1={m.t} y2={TH - m.b} stroke="var(--ink-3)" strokeDasharray="4 3" />
-          <SvgText x={sx(UNIF_MIN) + 4} y={m.t + 10} size={10} weight={500} color="var(--ink-2)">uniforme</SvgText>
-          <SvgText x={TW - m.r - 2} y={TH - m.b - 5} anchor="end" size={10} weight={500} color="var(--ink-2)">colapso</SvgText>
+          <SvgText x={sx(UNIF_MIN) + 4} y={m.t + 10} size={10} weight={500} color="var(--ink-2)">{en ? 'uniform' : 'uniforme'}</SvgText>
+          <SvgText x={TW - m.r - 2} y={TH - m.b - 5} anchor="end" size={10} weight={500} color="var(--ink-2)">{en ? 'collapse' : 'colapso'}</SvgText>
           <polyline points={path} fill="none" stroke="var(--viz-1)" strokeWidth={2} strokeLinejoin="round" />
           <circle cx={sx(hs[0].unif)} cy={sy(hs[0].align)} r={3.5} fill="none" stroke="var(--viz-1)" strokeWidth={1.5} />
           <circle cx={sx(cur.unif)} cy={sy(cur.align)} r={5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={2} />
-          <SvgText x={(m.l + TW - m.r) / 2} y={TH - 3} anchor="middle" size={10} weight={500}>uniformidad (menor es mejor)</SvgText>
+          <SvgText x={(m.l + TW - m.r) / 2} y={TH - 3} anchor="middle" size={10} weight={500}>{en ? 'uniformity (lower is better)' : 'uniformidad (menor es mejor)'}</SvgText>
         </svg>
       </div>
     </Widget>

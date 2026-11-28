@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import * as THREE from 'three';
 import type { ThreeEvent } from '@react-three/fiber';
 import { Line } from '@react-three/drei';
@@ -81,7 +82,8 @@ function Face({ pts, color, opacity }: { pts: [Vec3, Vec3, Vec3, Vec3]; color: s
   );
 }
 
-export default function BooleanCube3D() {
+export default function BooleanCube3D({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const tk = useThemeTokens();
   const narrow = useNarrow();
   const [n, setN] = useState<N>(3);
@@ -205,7 +207,8 @@ export default function BooleanCube3D() {
         setAnim(null);
         setShowPI(true);
       }}
-      hint="Pulsa un vértice para cambiar $f$ en esa entrada. Arrastra para girar. Despliega para ver el mapa de Karnaugh."
+      locale={locale}
+      hint={en ? 'Select a vertex to change $f$ at that input. Drag to rotate. Unfold to see the Karnaugh map.' : 'Pulsa un vértice para cambiar $f$ en esa entrada. Arrastra para girar. Despliega para ver el mapa de Karnaugh.'}
       controls={
         <>
           <Segmented
@@ -218,51 +221,51 @@ export default function BooleanCube3D() {
             ]}
           />
           <Select
-            label="Función"
+            label={en ? 'Function' : 'Función'}
             value={preset}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Personalizada' }] : []),
-              ...(Object.keys(PRESETS) as PresetKey[]).filter((k) => PRESETS[k].n === n).map((k) => ({ value: k, label: PRESETS[k].label })),
+              ...(preset === 'custom' ? [{ value: 'custom' as const, label: en ? 'Custom' : 'Personalizada' }] : []),
+              ...(Object.keys(PRESETS) as PresetKey[]).filter((k) => PRESETS[k].n === n).map((k) => ({ value: k, label: en ? PRESETS[k].label.replace('Mayoría de', 'Majority of').replace('Núcleo cíclico de 4 variables', 'Four-variable cyclic core').replace('Núcleo cíclico', 'Cyclic core').replace('Paridad de 4 variables', 'Four-variable parity').replace('Paridad', 'Parity').replace('Ejemplo del texto', 'Text example').replace('Esquinas y centro', 'Corners and center') : PRESETS[k].label })),
             ]}
             onChange={(k) => k !== 'custom' && loadPreset(k)}
           />
           <Button variant="primary" onClick={() => setAnim(t < 0.5 ? 1 : 0)} disabled={anim !== null}>
-            {t < 0.5 ? 'Desplegar en el mapa' : 'Plegar en el cubo'}
+            {t < 0.5 ? (en ? 'Unfold into map' : 'Desplegar en el mapa') : en ? 'Fold into cube' : 'Plegar en el cubo'}
           </Button>
-          <Slider label="Desplegado" value={t} min={0} max={1} step={0.01} onChange={(v) => { setAnim(null); setT(v); }} format={(v) => `${Math.round(v * 100)} %`} />
-          <Toggle label="Mostrar implicantes primos" checked={showPI} onChange={setShowPI} />
+          <Slider label={en ? 'Unfolding' : 'Desplegado'} value={t} min={0} max={1} step={0.01} onChange={(v) => { setAnim(null); setT(v); }} format={(v) => `${Math.round(v * 100)} %`} />
+          <Toggle label={en ? 'Show prime implicants' : 'Mostrar implicantes primos'} checked={showPI} onChange={setShowPI} />
         </>
       }
       readouts={
         <>
-          <Readout label="Unos de $f$" value={`${ones.length} de ${N2}`} />
-          <Readout label="Implicantes primos" value={primes.length ? Object.keys(dimCounts).sort().map((d) => `${dimCounts[Number(d)]} ${DIM_WORD[Number(d)]}${dimCounts[Number(d)] > 1 ? 's' : ''}`).join(', ') : 'ninguno'} />
-          <Readout label="Esenciales" value={`${ess.length} de ${primes.length}`} />
-          {hover !== null && <Readout label={`Vértice ${bitsOf(hover, n)} (m = ${hover})`} value={`f = ${ones.includes(hover) ? 1 : 0}`} />}
+          <Readout label={en ? 'Ones of $f$' : 'Unos de $f$'} value={`${ones.length} ${en ? 'of' : 'de'} ${N2}`} />
+          <Readout label={en ? 'Prime implicants' : 'Implicantes primos'} value={primes.length ? Object.keys(dimCounts).sort().map((d) => `${dimCounts[Number(d)]} ${en ? (dimCounts[Number(d)] > 1 ? ['vertices', 'edges', 'faces', 'cubes', 'tesseracts'][Number(d)] : ['vertex', 'edge', 'face', 'cube', 'tesseract'][Number(d)]) : `${DIM_WORD[Number(d)]}${dimCounts[Number(d)] > 1 ? 's' : ''}`}`).join(', ') : en ? 'none' : 'ninguno'} />
+          <Readout label={en ? 'Essential' : 'Esenciales'} value={`${ess.length} ${en ? 'of' : 'de'} ${primes.length}`} />
+          {hover !== null && <Readout label={`${en ? 'Vertex' : 'Vértice'} ${bitsOf(hover, n)} (m = ${hover})`} value={`f = ${ones.includes(hover) ? 1 : 0}`} />}
           {showPI && primes.length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 0.8rem', fontSize: 'var(--text-sm)' }}>
               {primes.map((c, i) => (
                 <span key={cubeKey(c)} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
                   <span aria-hidden="true" style={{ width: 11, height: 11, borderRadius: 3, background: PI_CSS[i % PI_CSS.length] }} />
-                  <RichText text={`$${cubeTex(c, n)}$${ess.some((e) => sameCube(e, c)) ? '' : ' (no esencial)'}`} />
+                  <RichText text={`$${cubeTex(c, n)}$${ess.some((e) => sameCube(e, c)) ? '' : en ? ' (not essential)' : ' (no esencial)'}`} />
                 </span>
               ))}
             </div>
           )}
           {primes.length > 0 && ess.length === 0 && (
             <Callout tone="warn">
-              <RichText text={`Ningún primo es esencial: cada 1 de $f$ está en al menos dos primos. Hay que elegir${mins.length > 1 ? `, y hay ${mins.length} elecciones mínimas` : ''}.`} />
+              <RichText text={en ? `No prime is essential: every 1 of $f$ belongs to at least two primes. A choice is needed${mins.length > 1 ? `, with ${mins.length} minimal choices` : ''}.` : `Ningún primo es esencial: cada 1 de $f$ está en al menos dos primos. Hay que elegir${mins.length > 1 ? `, y hay ${mins.length} elecciones mínimas` : ''}.`} />
             </Callout>
           )}
           {ones.length > 0 && primes.every((c) => cubeDim(c) === 0) && (
             <Callout tone="info">
-              <RichText text="Ningún par de unos es adyacente: ningún término se puede agrandar y la suma mínima es la de mintérminos." />
+              <RichText text={en ? 'No pair of ones is adjacent: no term can be enlarged and the minimum sum is the sum of minterms.' : 'Ningún par de unos es adyacente: ningún término se puede agrandar y la suma mínima es la de mintérminos.'} />
             </Callout>
           )}
         </>
       }
     >
-      <Scene3D height={narrow ? (n === 4 ? 330 : 360) : 460} camera={cam} grid={false} axes={false} ariaLabel="Hipercubo booleano con la función coloreada en los vértices">
+      <Scene3D height={narrow ? (n === 4 ? 330 : 360) : 460} camera={cam} grid={false} axes={false} ariaLabel={en ? 'Boolean hypercube with the function colored at vertices' : 'Hipercubo booleano con la función coloreada en los vértices'}>
         {/* aristas del hipercubo; las que el mapa corta se resaltan al desplegar */}
         {edges.map(([x, y]) => {
           const wrap = !isMapAdj(x, y);
@@ -393,10 +396,10 @@ export default function BooleanCube3D() {
         )}
       </Scene3D>
       <div style={{ textAlign: 'center', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginTop: '0.35rem', lineHeight: 1.6 }}>
-        <RichText text={`$f = \\Sigma m(${ones.join(', ') || '\\,'})$, con suma mínima $f = ${sopTex(mins[0], n)}$`} />
+        <RichText text={`$f = \\Sigma m(${ones.join(', ') || '\\,'})$, ${en ? 'with minimum sum' : 'con suma mínima'} $f = ${sopTex(mins[0], n)}$`} />
         {n === 4 && st < 0.5 && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            <RichText text="Proyección del teseracto: el cubo de la izquierda es $a = 0$ y el de la derecha $a = 1$; cada vértice se une con su gemelo, que solo difiere en $a$." />
+            <RichText text={en ? 'Tesseract projection: the left cube is $a = 0$ and the right is $a = 1$; each vertex connects to its twin, differing only in $a$.' : 'Proyección del teseracto: el cubo de la izquierda es $a = 0$ y el de la derecha $a = 1$; cada vértice se une con su gemelo, que solo difiere en $a$.'} />
           </div>
         )}
       </div>

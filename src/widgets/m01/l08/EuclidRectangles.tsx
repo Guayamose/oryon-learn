@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Slider, Readout, Callout, RichText, Player, useStepper, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { extendedEuclid, euclidSquares, lameBound, fib } from './lib';
 
@@ -22,7 +23,8 @@ const PRESETS: Record<string, { label: string; a: number; b: number }> = {
 const STEP_COLORS = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-7)', 'var(--viz-5)', 'var(--viz-4)', 'var(--viz-6)', 'var(--viz-8)'];
 const stepColor = (k: number) => STEP_COLORS[(k - 1) % STEP_COLORS.length];
 
-export default function EuclidRectangles() {
+export default function EuclidRectangles({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('fib');
   const [a0, setA0] = useState(89);
   const [b0, setB0] = useState(55);
@@ -104,27 +106,28 @@ export default function EuclidRectangles() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setFrom('fib');
         stepper.reset();
       }}
-      hint="Reproduce el teselado o avanza paso a paso. Cambia los lados y busca los pares que más divisiones necesitan."
+      hint={en ? 'Play the tiling or advance step by step. Change the sides and look for pairs that need the most divisions.' : 'Reproduce el teselado o avanza paso a paso. Cambia los lados y busca los pares que más divisiones necesitan.'}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: p.label }))} onChange={setFrom} />
+          <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: en ? p.label.replace('múltiplo', 'multiple') : p.label }))} onChange={setFrom} />
           <Slider label="$a$" value={a0} min={1} max={144} step={1} onChange={(v) => { setA0(v); setPreset(''); }} format={(v) => String(v)} />
           <Slider label="$b$" value={b0} min={1} max={144} step={1} onChange={(v) => { setB0(v); setPreset(''); }} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Variante: el resto" value={variantSeq.join(' → ')} />
+          <Readout label={en ? 'Variant: the remainder' : 'Variante: el resto'} value={variantSeq.join(' → ')} />
           <Readout label={`Bézout: $r_{${curIdx}}$`} value={`${cur.r} = ${num(cur.s, 0)}·${a} ${cur.t < 0 ? '−' : '+'} ${Math.abs(cur.t)}·${b}`} />
-          <Readout label="Divisiones" value={String(K)} emphasis />
-          <Readout label="Cota de Lamé para este $b$" value={String(lame)} />
+          <Readout label={en ? 'Divisions' : 'Divisiones'} value={String(K)} emphasis />
+          <Readout label={en ? 'Lamé bound for this $b$' : 'Cota de Lamé para este $b$'} value={String(lame)} />
           {k === K && (
             <Callout tone="good">
-              <RichText text={`El último cuadrado tiene lado $\\gcd(${a}, ${b}) = ${g}$ y la fila anterior al resto 0 da la identidad de Bézout: $${g} = ${rows[K].s}\\cdot ${a} ${rows[K].t < 0 ? '-' : '+'} ${Math.abs(rows[K].t)}\\cdot ${b}$.${K === lame && K > 1 ? ` Este par alcanza la cota de Lamé: con divisor $${b}$ no se puede hacer peor (el par de Fibonacci $(${fib(lame + 2)}, ${fib(lame + 1)})$ es el que la alcanza primero).` : ''}`} />
+              <RichText text={en ? `The last square has side $\\gcd(${a}, ${b}) = ${g}$ and the row before remainder 0 gives Bézout’s identity: $${g} = ${rows[K].s}\\cdot ${a} ${rows[K].t < 0 ? '-' : '+'} ${Math.abs(rows[K].t)}\\cdot ${b}$.${K === lame && K > 1 ? ` This pair reaches Lamé’s bound: no divisor $${b}$ can require more divisions (the Fibonacci pair $(${fib(lame + 2)}, ${fib(lame + 1)})$ reaches it first).` : ''}` : `El último cuadrado tiene lado $\\gcd(${a}, ${b}) = ${g}$ y la fila anterior al resto 0 da la identidad de Bézout: $${g} = ${rows[K].s}\\cdot ${a} ${rows[K].t < 0 ? '-' : '+'} ${Math.abs(rows[K].t)}\\cdot ${b}$.${K === lame && K > 1 ? ` Este par alcanza la cota de Lamé: con divisor $${b}$ no se puede hacer peor (el par de Fibonacci $(${fib(lame + 2)}, ${fib(lame + 1)})$ es el que la alcanza primero).` : ''}`} />
             </Callout>
           )}
         </>
@@ -133,7 +136,7 @@ export default function EuclidRectangles() {
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 3fr) minmax(0, 2fr)' : 'minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Rectángulo de ${a} por ${b} teselado con cuadrados según el algoritmo de Euclides`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? `${a} by ${b} rectangle tiled with squares according to Euclid's algorithm` : `Rectángulo de ${a} por ${b} teselado con cuadrados según el algoritmo de Euclides`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
           {/* rectángulo completo */}
           <rect x={X(0)} y={Y(0)} width={r2(a * s)} height={r2(b * s)} fill="var(--surface-sunken)" stroke="var(--ink-2)" strokeWidth={1.25} />
           <text x={r2(X(0) + (a * s) / 2)} y={padT - 7} textAnchor="middle" fontSize={11} fill="var(--ink-2)">
@@ -180,7 +183,7 @@ export default function EuclidRectangles() {
             </g>
           )}
         </svg>
-        <Player stepper={stepper} label={(t) => (Math.min(t, K) === 0 ? 'inicio' : `división ${Math.min(t, K)} de ${K}`)} />
+        <Player locale={locale} stepper={stepper} label={(t) => (Math.min(t, K) === 0 ? (en ? 'start' : 'inicio') : `${en ? 'division' : 'división'} ${Math.min(t, K)} ${en ? 'of' : 'de'} ${K}`)} />
         </div>
       <div style={{ overflowX: 'auto', minWidth: 0 }}>
         <table style={{ borderCollapse: 'collapse', fontSize: '0.8rem', margin: '0 auto', fontFamily: 'var(--font-mono)' }}>

@@ -40,7 +40,7 @@ interface CellView {
 }
 
 /** B paneles de T×D celdas, uno por valor del primer eje. */
-function Tensor3({ B, T, D, cell, view, title }: { B: number; T: number; D: number; cell: number; view: (b: number, t: number, d: number) => CellView; title: ReactNode }) {
+function Tensor3({ B, T, D, cell, view, title, english }: { B: number; T: number; D: number; cell: number; view: (b: number, t: number, d: number) => CellView; title: ReactNode; english: boolean }) {
   const gap = 14;
   const top = 16;
   const W = B * D * cell + (B - 1) * gap + 2;
@@ -51,7 +51,7 @@ function Tensor3({ B, T, D, cell, view, title }: { B: number; T: number; D: numb
     const x0 = 1 + b * (D * cell + gap);
     nodes.push(
       <text key={`h${b}`} x={r2(x0 + (D * cell) / 2)} y={11} textAnchor="middle" fontSize={10} fill="var(--ink-3)" fontFamily="var(--font-mono)">
-        {`ejemplo ${b + 1}`}
+        {`${english ? 'example' : 'ejemplo'} ${b + 1}`}
       </text>,
     );
     for (let t = 0; t < T; t++)
@@ -81,14 +81,16 @@ function Tensor3({ B, T, D, cell, view, title }: { B: number; T: number; D: numb
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginBottom: 2 }}>{title}</div>
-      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ maxWidth: '100%', height: 'auto', display: 'block' }} role="img" aria-label="Tensor de forma (B, T, D)">
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ maxWidth: '100%', height: 'auto', display: 'block' }} role="img" aria-label={english ? 'Tensor of shape (B, T, D)' : 'Tensor de forma (B, T, D)'}>
         {nodes}
       </svg>
     </div>
   );
 }
 
-export default function BroadcastBackward() {
+export default function BroadcastBackward({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const axesEn: Record<Mode, string> = { D: 'axes $B$ and $T$, added by broadcasting', T1: 'axis $B$ (added) and axis $D$ (stretched from 1, retained with keepdims)', B11: 'axes $T$ and $D$ (stretched from 1, retained with keepdims)' };
   const [mode, setMode] = useState<Mode>('D');
   const [B, setB] = useState(2);
   const [T, setT] = useState(3);
@@ -160,7 +162,7 @@ export default function BroadcastBackward() {
   return (
     <Widget
       layout="bottom"
-      hint="Pulsa reproducir: primero el forward reparte copias del sesgo; después cada copia devuelve su trozo de gradiente."
+      hint={english ? 'Press play: forward first distributes bias copies; then each copy returns its part of the gradient.' : 'Pulsa reproducir: primero el forward reparte copias del sesgo; después cada copia devuelve su trozo de gradiente.'}
       onReset={() => {
         setMode('D');
         setB(2);
@@ -171,11 +173,11 @@ export default function BroadcastBackward() {
       }}
       controls={
         <>
-          <ControlGroup title="Forma del sesgo">
+          <ControlGroup title={english ? 'Bias shape' : 'Forma del sesgo'}>
             <Segmented value={mode} onChange={(m) => { setMode(m); restart(); }} options={(Object.keys(MODES) as Mode[]).map((m) => ({ value: m, label: MODES[m].label }))} />
-            <Button onClick={() => { setSeed(seed + 1); restart(); }}>Otro gradiente</Button>
+            <Button onClick={() => { setSeed(seed + 1); restart(); }}>{english ? 'Another gradient' : 'Otro gradiente'}</Button>
           </ControlGroup>
-          <ControlGroup title="Forma de $\mat{X}$: $(B, T, D)$">
+          <ControlGroup title={english ? String.raw`Shape of $\mat{X}$: $(B, T, D)$` : String.raw`Forma de $\mat{X}$: $(B, T, D)$`}>
             <Slider label="$B$" value={B} min={1} max={3} step={1} onChange={(v) => { setB(v); restart(); }} />
             <Slider label="$T$" value={T} min={1} max={4} step={1} onChange={(v) => { setT(v); restart(); }} />
             <Slider label="$D$" value={D} min={1} max={4} step={1} onChange={(v) => { setD(v); restart(); }} />
@@ -184,16 +186,16 @@ export default function BroadcastBackward() {
       }
       readouts={
         <>
-          <Readout label="Copias de cada elemento del sesgo" value={String(ncopies)} />
-          <Readout label="Forma de $\vb{b}$ y de $\grad_{\vb{b}} L$" value={shapeTxt} emphasis />
-          <Readout label="En NumPy" value={`grad_b = ${MODES[mode].code}`} />
+          <Readout label={english ? 'Copies of each bias entry' : 'Copias de cada elemento del sesgo'} value={String(ncopies)} />
+          <Readout label={english ? String.raw`Shape of $\vb{b}$ and $\grad_{\vb{b}} L$` : String.raw`Forma de $\vb{b}$ y de $\grad_{\vb{b}} L$`} value={shapeTxt} emphasis />
+          <Readout label={english ? 'In NumPy' : 'En NumPy'} value={`grad_b = ${MODES[mode].code}`} />
           {done ? (
             <Callout tone="good">
-              <RichText text={`Hecho: se ha sumado sobre ${MODES[mode].axes}. Sin esa suma, el «gradiente» tendría la forma $(${B}, ${T}, ${D})$ de $\\mat{X}$.`} />
+              <RichText text={english ? `Done: summed over ${axesEn[mode]}. Without that sum, the “gradient” would have the shape $(${B}, ${T}, ${D})$ of $\\mat{X}$.` : `Hecho: se ha sumado sobre ${MODES[mode].axes}. Sin esa suma, el «gradiente» tendría la forma $(${B}, ${T}, ${D})$ de $\\mat{X}$.`} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Copiar en el forward es sumar en el backward: la adjunta de la copia es la suma." />
+              <RichText text={english ? 'Copying in forward becomes summing in backward: the adjoint of copying is summation.' : 'Copiar en el forward es sumar en el backward: la adjunta de la copia es la suma.'} />
             </Callout>
           )}
         </>
@@ -202,21 +204,21 @@ export default function BroadcastBackward() {
       <div ref={wrapRef} style={{ padding: '0 0.25rem', minWidth: 0 }}>
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', minHeight: '2.6em', marginBottom: '0.5rem' }}>
           {phaseForward ? (
-            <RichText text={`**Forward.** $\\mat{Y} = \\mat{X} + \\vb{b}$ con $\\vb{b}$ de forma ${shapeTxt}: cada celda de $\\mat{Y}$ recibe el elemento del sesgo de su color. Cada elemento se usa ${ncopies} ${ncopies === 1 ? 'vez' : 'veces'}.`} />
+            <RichText text={english ? `**Forward.** $\\mat{Y} = \\mat{X} + \\vb{b}$ with $\\vb{b}$ of shape ${shapeTxt}: each cell of $\\mat{Y}$ receives its same-colored bias entry. Each entry is used ${ncopies} ${ncopies === 1 ? 'time' : 'times'}.` : `**Forward.** $\\mat{Y} = \\mat{X} + \\vb{b}$ con $\\vb{b}$ de forma ${shapeTxt}: cada celda de $\\mat{Y}$ recibe el elemento del sesgo de su color. Cada elemento se usa ${ncopies} ${ncopies === 1 ? 'vez' : 'veces'}.`} />
           ) : (
-            <RichText text={done ? `**Backward completo.** Cada elemento del sesgo ha recibido la suma de los ${ncopies} gradientes de las celdas de su color. Pulsa reproducir para verlo copia a copia.` : `**Backward, copia ${s} de ${ncopies}.** Las celdas remarcadas son una copia completa del sesgo; sus gradientes $\\grad_{\\mat{Y}} L$ se suman, cada uno en el elemento de su color.`} />
+            <RichText text={english ? (done ? `**Backward complete.** Each bias entry received the sum of ${ncopies} gradients from same-colored cells. Press play to see each copy.` : `**Backward, copy ${s} of ${ncopies}.** Highlighted cells form one complete bias copy; their $\\grad_{\\mat{Y}} L$ gradients are summed into each same-colored entry.`) : (done ? `**Backward completo.** Cada elemento del sesgo ha recibido la suma de los ${ncopies} gradientes de las celdas de su color. Pulsa reproducir para verlo copia a copia.` : `**Backward, copia ${s} de ${ncopies}.** Las celdas remarcadas son una copia completa del sesgo; sus gradientes $\\grad_{\\mat{Y}} L$ se suman, cada uno en el elemento de su color.`)} />
           )}
         </div>
-        <Tensor3 B={B} T={T} D={D} cell={cell} view={view} title={phaseForward ? <RichText text="$\mat{Y} = \mat{X} + \vb{b}$: qué elemento del sesgo recibe cada celda" /> : <RichText text={done ? '$\\grad_{\\mat{Y}} L$: el color indica a qué elemento del sesgo vuelve cada gradiente' : '$\\grad_{\\mat{Y}} L$ (las copias ya sumadas se atenúan)'} />} />
+        <Tensor3 B={B} T={T} D={D} cell={cell} view={view} english={english} title={phaseForward ? <RichText text={english ? String.raw`$\mat{Y} = \mat{X} + \vb{b}$: which bias entry each cell receives` : String.raw`$\mat{Y} = \mat{X} + \vb{b}$: qué elemento del sesgo recibe cada celda`} /> : <RichText text={english ? (done ? '$\\grad_{\\mat{Y}} L$: color identifies each gradient’s bias entry' : '$\\grad_{\\mat{Y}} L$ (already summed copies fade)') : (done ? '$\\grad_{\\mat{Y}} L$: el color indica a qué elemento del sesgo vuelve cada gradiente' : '$\\grad_{\\mat{Y}} L$ (las copias ya sumadas se atenúan)')} />} />
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem 2rem', marginTop: '0.75rem', alignItems: 'flex-start' }}>
-          {biasRow((k) => <Tex>{`b_{${k + 1}}`}</Tex>, `$\\vb{b}$, forma ${shapeTxt}`)}
-          {biasRow((k) => (phaseForward ? '·' : acc[k] < 0 ? `−${-acc[k]}` : String(acc[k])), `$\\grad_{\\vb{b}} L$ acumulado${done ? '' : ' (en curso)'}`)}
+          {biasRow((k) => <Tex>{`b_{${k + 1}}`}</Tex>, `$\\vb{b}$, ${english ? 'shape' : 'forma'} ${shapeTxt}`)}
+          {biasRow((k) => (phaseForward ? '·' : acc[k] < 0 ? `−${-acc[k]}` : String(acc[k])), `$\\grad_{\\vb{b}} L$ ${english ? `accumulated${done ? '' : ' (in progress)'}` : `acumulado${done ? '' : ' (en curso)'}`}`)}
           <div style={{ minWidth: 0, alignSelf: 'center', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
             <Tex>{mode === 'D' ? String.raw`(\grad_{\vb{b}} L)_d = \textstyle\sum_{\beta,t} G_{\beta td}` : mode === 'T1' ? String.raw`(\grad_{\vb{b}} L)_t = \textstyle\sum_{\beta,d} G_{\beta td}` : String.raw`(\grad_{\vb{b}} L)_\beta = \textstyle\sum_{t,d} G_{\beta td}`}</Tex>
           </div>
         </div>
         <div style={{ marginTop: '0.75rem' }}>
-          <Player stepper={stepper} label={(k) => (k === 0 ? 'forward' : `copia ${Math.min(k, ncopies)}/${ncopies}`)} />
+          <Player stepper={stepper} label={(k) => (k === 0 ? 'forward' : `${english ? 'copy' : 'copia'} ${Math.min(k, ncopies)}/${ncopies}`)} />
         </div>
       </div>
     </Widget>

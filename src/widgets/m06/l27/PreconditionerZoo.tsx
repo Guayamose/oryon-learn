@@ -193,7 +193,8 @@ function tune(p: Problem, id: ZooId, sigma: number, k: number): Tuned {
 
 type Axis = 'iter' | 'cost';
 
-export default function PreconditionerZoo() {
+export default function PreconditionerZoo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lkA, setLkA] = useState(2);
   const [lkG, setLkG] = useState(2);
   const [delta, setDelta] = useState(0);
@@ -249,40 +250,41 @@ export default function PreconditionerZoo() {
   const byIter = [...ranked].sort((a, b) => results![a.id].steps! - results![b.id].steps!);
   const byCost = [...ranked].sort((a, b) => total(a.id) - total(b.id));
 
-  let status: { tone: 'info' | 'good' | 'warn'; text: string } = { tone: 'info', text: 'Calculando…' };
+  let status: { tone: 'info' | 'good' | 'warn'; text: string } = { tone: 'info', text: (en ? "Calculating…" : 'Calculando…') };
   if (results) {
-    if (!ranked.length) status = { tone: 'warn', text: 'Ningún método llega a reducir la pérdida 1000 veces en 400 pasos: baja el ruido o la condición.' };
+    if (!ranked.length) status = { tone: 'warn', text: (en ? "No method reduces the loss 1000-fold in 400 steps: lower the noise or condition number." : 'Ningún método llega a reducir la pérdida 1000 veces en 400 pasos: baja el ruido o la condición.') };
     else if (byIter[0].id !== byCost[0].id)
       status = {
         tone: 'warn',
-        text: `Por iteraciones gana ${byIter[0].name}; por coste total, ${byCost[0].name}. Con $d = ${d}$ y $B = ${B}$ tokens, un paso de ${byIter[0].name} cuesta $\\times${num(cost(byIter[0].id), 2)}$ uno de AdamW. Sube $B$ para amortizar el precondicionador.`,
+        text: (en ? `By iterations the winner is ${byIter[0].name}; by total cost, ${byCost[0].name}. With $d = ${d}$ y $B = ${B}$ tokens, one step of ${byIter[0].name} costs $\\times${num(cost(byIter[0].id), 2)}$ one AdamW step. Increase $B$ to amortize the preconditioner.` : `Por iteraciones gana ${byIter[0].name}; por coste total, ${byCost[0].name}. Con $d = ${d}$ y $B = ${B}$ tokens, un paso de ${byIter[0].name} cuesta $\\times${num(cost(byIter[0].id), 2)}$ uno de AdamW. Sube $B$ para amortizar el precondicionador.`),
       };
     else if (aligned && Math.max(lkA, lkG) > 0.5)
-      status = { tone: 'good', text: 'Con las bases propias alineadas con los ejes, la diagonal de Adam ya ve la curvatura: Adam y SOAP (Adam en la base propia de Shampoo) se igualan.' };
+      status = { tone: 'good', text: (en ? "With eigenbases aligned to the axes, Adam’s diagonal already sees the curvature: Adam and SOAP (Adam in Shampoo’s eigenbasis) match." : 'Con las bases propias alineadas con los ejes, la diagonal de Adam ya ve la curvatura: Adam y SOAP (Adam en la base propia de Shampoo) se igualan.') };
     else if (Math.max(lkA, lkG) > 1.2 && !aligned)
-      status = { tone: 'good', text: `Curvatura de Kronecker girada: los precondicionadores por lado ganan por iteraciones y, con este lote, también por coste (${byCost[0].name}). Muon iguala los valores singulares del gradiente, pero no ve la curvatura.` };
-    else status = { tone: 'info', text: `Gana ${byIter[0].name}. Con buena condición, el precondicionador no tiene nada que corregir y la diferencia es pequeña.` };
+      status = { tone: 'good', text: (en ? `Rotated Kronecker curvature: per-side preconditioners win by iterations and, with this batch, also by cost (${byCost[0].name}). Muon equalizes gradient singular values but does not see curvature.` : `Curvatura de Kronecker girada: los precondicionadores por lado ganan por iteraciones y, con este lote, también por coste (${byCost[0].name}). Muon iguala los valores singulares del gradiente, pero no ve la curvatura.`) };
+    else status = { tone: 'info', text: (en ? `Winner: ${byIter[0].name}. With good conditioning, the preconditioner has nothing to correct and the difference is small.` : `Gana ${byIter[0].name}. Con buena condición, el precondicionador no tiene nada que corregir y la diferencia es pequeña.`) };
   }
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Aumenta la condición de cada lado, alinea las bases con los ejes o rompe la estructura de Kronecker con $\delta$. Después cambia a «Coste» y mueve el lote $B$."
+      hint={en ? "Increase the condition number of each side, align the bases with the axes or break the Kronecker structure with $\\delta$. Then switch to “Cost” and change batch $B$." : "Aumenta la condición de cada lado, alinea las bases con los ejes o rompe la estructura de Kronecker con $\delta$. Después cambia a «Coste» y mueve el lote $B$."}
       controls={
         <>
-          <ControlGroup title="Curvatura">
-            <Slider label="Condición del lado de entrada $\kappa_A$" value={lkA} min={0} max={2.5} step={0.05} onChange={setLkA} format={(v) => num(Math.pow(10, v), 0)} />
-            <Slider label="Condición del lado de salida $\kappa_G$" value={lkG} min={0} max={2.5} step={0.05} onChange={setLkG} format={(v) => num(Math.pow(10, v), 0)} />
-            <Slider label="Parte no Kronecker $\delta$" value={delta} min={0} max={0.6} step={0.02} onChange={setDelta} format={(v) => num(v, 2)} />
-            <Slider label="Ruido del gradiente $\sigma$" value={sigma} min={0} max={0.006} step={0.0005} onChange={setSigma} format={(v) => num(v, 4)} />
-            <Toggle label="Bases propias alineadas con los ejes" checked={aligned} onChange={setAligned} />
+          <ControlGroup title={en ? "Curvature" : "Curvatura"}>
+            <Slider label={en ? "Input-side condition number $\\kappa_A$" : "Condición del lado de entrada $\kappa_A$"} value={lkA} min={0} max={2.5} step={0.05} onChange={setLkA} format={(v) => num(Math.pow(10, v), 0)} />
+            <Slider label={en ? "Output-side condition number $\\kappa_G$" : "Condición del lado de salida $\kappa_G$"} value={lkG} min={0} max={2.5} step={0.05} onChange={setLkG} format={(v) => num(Math.pow(10, v), 0)} />
+            <Slider label={en ? "Non-Kronecker component $\\delta$" : "Parte no Kronecker $\delta$"} value={delta} min={0} max={0.6} step={0.02} onChange={setDelta} format={(v) => num(v, 2)} />
+            <Slider label={en ? "Gradient noise $\\sigma$" : "Ruido del gradiente $\sigma$"} value={sigma} min={0} max={0.006} step={0.0005} onChange={setSigma} format={(v) => num(v, 4)} />
+            <Toggle label={en ? "Eigenbases aligned with the axes" : "Bases propias alineadas con los ejes"} checked={aligned} onChange={setAligned} />
           </ControlGroup>
-          <ControlGroup title="Coste por paso">
-            <Slider label="Raíces o bases cada $k$ pasos" value={k} min={1} max={100} step={1} onChange={setK} format={(v) => String(v)} />
-            <Slider label="Anchura de la capa $d$" value={ld} min={8} max={14} step={1} onChange={setLd} format={(v) => String(Math.pow(2, v))} />
-            <Slider label="Tokens por lote $B$" value={lB} min={9} max={21} step={1} onChange={setLB} format={(v) => (v >= 10 ? `${Math.pow(2, v - 10)} k` : String(Math.pow(2, v)))} />
+          <ControlGroup title={en ? "Cost per step" : "Coste por paso"}>
+            <Slider label={en ? "Roots or bases every $k$ steps" : "Raíces o bases cada $k$ pasos"} value={k} min={1} max={100} step={1} onChange={setK} format={(v) => String(v)} />
+            <Slider label={en ? "Layer width $d$" : "Anchura de la capa $d$"} value={ld} min={8} max={14} step={1} onChange={setLd} format={(v) => String(Math.pow(2, v))} />
+            <Slider label={en ? "Tokens per batch $B$" : "Tokens por lote $B$"} value={lB} min={9} max={21} step={1} onChange={setLB} format={(v) => (v >= 10 ? `${Math.pow(2, v - 10)} k` : String(Math.pow(2, v)))} />
           </ControlGroup>
-          <Segmented<Axis> label="Eje horizontal" value={axis} onChange={setAxis} options={[{ value: 'iter', label: 'Iteraciones' }, { value: 'cost', label: 'Coste' }]} />
+          <Segmented<Axis> label={en ? "Horizontal axis" : "Eje horizontal"} value={axis} onChange={setAxis} options={[{ value: 'iter', label: (en ? "Iterations" : 'Iteraciones') }, { value: 'cost', label: (en ? "Cost" : 'Coste') }]} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.9rem' }}>
             {OPTS.map((o) => (
               <Toggle key={o.id} label={o.name} checked={shown[o.id]} color={o.color} onChange={(c) => setShown((s) => ({ ...s, [o.id]: c }))} />
@@ -292,8 +294,8 @@ export default function PreconditionerZoo() {
       }
       readouts={
         <>
-          <Readout label="Gana por iteraciones" value={byIter.length ? byIter[0].name : '…'} />
-          <Readout label="Gana por coste total" value={byCost.length ? byCost[0].name : '…'} emphasis />
+          <Readout label={en ? "Winner by iterations" : "Gana por iteraciones"} value={byIter.length ? byIter[0].name : '…'} />
+          <Readout label={en ? "Winner by total cost" : "Gana por coste total"} value={byCost.length ? byCost[0].name : '…'} emphasis />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -302,20 +304,20 @@ export default function PreconditionerZoo() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-          <RichText text={axis === 'iter' ? 'Pérdida relativa $L_t / L_0$ con el mejor $\\eta$ de cada método; objetivo $10^{-3}$' : 'La misma pérdida frente al coste acumulado, en pasos de AdamW equivalentes'} />
+          <RichText text={axis === 'iter' ? (en ? "Relative loss $L_t / L_0$ with the best $\\eta$ for each method; target $10^{-3}$" : 'Pérdida relativa $L_t / L_0$ con el mejor $\\eta$ de cada método; objetivo $10^{-3}$') : (en ? "The same loss versus cumulative cost, in equivalent AdamW steps" : 'La misma pérdida frente al coste acumulado, en pasos de AdamW equivalentes')} />
         </div>
         {results === null ? (
-          <div style={{ height: 300, display: 'grid', placeItems: 'center', color: 'var(--ink-3)', fontSize: '0.85rem' }}>Ajustando la tasa de cada método…</div>
+          <div style={{ height: 300, display: 'grid', placeItems: 'center', color: 'var(--ink-3)', fontSize: '0.85rem' }}>{en ? "Tuning each method’s rate…" : "Ajustando la tasa de cada método…"}</div>
         ) : (
-          <LineChart height={330} series={series} x={{ label: axis === 'iter' ? 'iteración' : 'coste (pasos de AdamW)', domain: [0, Math.ceil(xMax * 1.02)] }} y={{ log: true, domain: [1e-4, 3] }} />
+          <LineChart height={330} series={series} x={{ label: axis === 'iter' ? (en ? "iteration" : 'iteración') : (en ? "cost (AdamW steps)" : 'coste (pasos de AdamW)'), domain: [0, Math.ceil(xMax * 1.02)] }} y={{ log: true, domain: [1e-4, 3] }} />
         )}
       </div>
       <div style={{ marginTop: '0.75rem', border: '1px solid var(--line)', borderRadius: 'var(--r-md)', overflow: 'hidden', font: '0.8rem var(--font-sans)' }}>
-        {[['Método', narrow ? 'η' : 'Mejor η', 'Pasos', narrow ? 'Coste' : 'Por paso', 'Total'], ...visible.map((o) => {
+        {[[(en ? "Method" : 'Método'), narrow ? 'η' : (en ? "Best η" : 'Mejor η'), (en ? "Steps" : 'Pasos'), narrow ? (en ? "Cost" : 'Coste') : (en ? "Per step" : 'Por paso'), 'Total'], ...visible.map((o) => {
           const r = results?.[o.id];
           const nm = o.id === 'sgd' ? 'SGD+m' : o.name;
           if (!r) return [nm, '…', '…', '…', '…'];
-          return [nm,num(r.eta, r.eta < 0.1 ? 4 : 2), r.steps === null ? 'no llega' : String(r.steps), `×${num(cost(o.id), 2)}`, r.steps === null ? '−' : num(r.steps * cost(o.id), 0)];
+          return [nm,num(r.eta, r.eta < 0.1 ? 4 : 2), r.steps === null ? (en ? "not reached" : 'no llega') : String(r.steps), `×${num(cost(o.id), 2)}`, r.steps === null ? '−' : num(r.steps * cost(o.id), 0)];
         })].map((row, i) => {
           const o = i > 0 ? visible[i - 1] : null;
           const best = o && byCost.length && byCost[0].id === o.id;

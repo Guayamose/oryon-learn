@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Slider, Button, Readout, Callout, RichText, Player, useWidth, r2, rng } from '@/widgets/kit';
 import { adjacency, greedyColoring, dsaturOrder, chromaticNumber, type Graph, type Edge } from './lib';
 import { useStepperAt } from './hooks';
@@ -104,7 +105,8 @@ function goodOrder(kind: Kind, n: number, N: number): number[] {
   return Array.from({ length: N }, (_, i) => i);
 }
 
-export default function GreedyColoringOrder() {
+export default function GreedyColoringOrder({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<Kind>('corona');
   const [n, setN] = useState(5);
   const L = useMemo(() => (kind === 'corona' ? crown(n) : kind === 'petersen' ? petersen() : grotzsch()), [kind, n]);
@@ -168,11 +170,11 @@ export default function GreedyColoringOrder() {
 
   // explicación del paso actual
   let stepText = '';
-  if (step === 0) stepText = 'Ningún vértice coloreado. Pulsa reproducir para colorear en el orden de la fila.';
+  if (step === 0) stepText = en ? 'No vertices colored. Play to color them in the order shown.' : 'Ningún vértice coloreado. Pulsa reproducir para colorear en el orden de la fila.';
   else {
     const nm = L.name(cur);
     const nbCols = [...new Set(adj[cur].filter((w) => (pos.get(w) ?? 0) < step - 1).map((w) => finalCol[w]))].sort((a, b) => a - b);
-    stepText = `Paso ${step}: $${nm.base}${nm.sub ? `_{${nm.sub}}` : ''}$. ${nbCols.length ? `Sus vecinos ya coloreados usan ${nbCols.join(', ')}` : 'Ningún vecino tiene color aún'}, así que recibe el ${finalCol[cur]}, el menor libre.`;
+    stepText = en ? `Step ${step}: $${nm.base}${nm.sub ? `_{${nm.sub}}` : ''}$. ${nbCols.length ? `Its colored neighbors use ${nbCols.join(', ')}` : 'No neighbor is colored yet'}, so it receives ${finalCol[cur]}, the smallest available color.` : `Paso ${step}: $${nm.base}${nm.sub ? `_{${nm.sub}}` : ''}$. ${nbCols.length ? `Sus vecinos ya coloreados usan ${nbCols.join(', ')}` : 'Ningún vecino tiene color aún'}, así que recibe el ${finalCol[cur]}, el menor libre.`;
   }
 
   const W = Math.min(width, 520);
@@ -181,59 +183,60 @@ export default function GreedyColoringOrder() {
 
   return (
     <Widget
-      hint="Pulsa dos vértices (en el grafo o en la fila del orden) para intercambiar su posición en el orden."
+      locale={locale}
+      hint={en ? 'Select two vertices (in the graph or order row) to swap their positions.' : 'Pulsa dos vértices (en el grafo o en la fila del orden) para intercambiar su posición en el orden.'}
       onReset={() => changeGraph('corona', 5)}
       controls={
         <>
           <Segmented
-            label="Grafo"
+            label={en ? 'Graph' : 'Grafo'}
             value={kind}
             onChange={(k) => changeGraph(k, n)}
             options={[
-              { value: 'corona', label: 'Corona' },
+              { value: 'corona', label: en ? 'Crown' : 'Corona' },
               { value: 'petersen', label: 'Petersen' },
               { value: 'grotzsch', label: 'Grötzsch' },
             ]}
           />
-          {kind === 'corona' && <Slider label="Pares $n$ (vértices $2n$)" value={n} min={3} max={7} step={1} onChange={(m) => changeGraph('corona', m)} format={(m) => String(m)} />}
+          {kind === 'corona' && <Slider label={en ? 'Pairs $n$ (vertices $2n$)' : 'Pares $n$ (vértices $2n$)'} value={n} min={3} max={7} step={1} onChange={(m) => changeGraph('corona', m)} format={(m) => String(m)} />}
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={() => apply(bad, 'malo')} variant={orderName === 'malo' ? 'primary' : 'default'}>
-              {kind === 'corona' ? 'u₁ v₁ u₂ v₂ …' : 'Orden malo'}
+              {kind === 'corona' ? 'u₁ v₁ u₂ v₂ …' : en ? 'Bad order' : 'Orden malo'}
             </Button>
             <Button onClick={() => apply(goodOrder(kind, n, N), 'bueno')} variant={orderName === 'bueno' ? 'primary' : 'default'}>
-              {kind === 'corona' ? 'Un lado, luego el otro' : 'Orden natural'}
+              {kind === 'corona' ? (en ? 'One side, then the other' : 'Un lado, luego el otro') : en ? 'Natural order' : 'Orden natural'}
             </Button>
             <Button onClick={shuffle} variant={orderName === 'azar' ? 'primary' : 'default'}>
-              Al azar
+              {en ? 'Random' : 'Al azar'}
             </Button>
             <Button onClick={() => apply(dsat, 'dsatur')} variant={orderName === 'dsatur' ? 'primary' : 'default'}>
-              Orden de DSatur
+              {en ? 'DSatur order' : 'Orden de DSatur'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Colores con este orden" value={String(used)} emphasis color={COL(used)} />
+          <Readout label={en ? 'Colors with this order' : 'Colores con este orden'} value={String(used)} emphasis color={COL(used)} />
           <Readout label="DSatur" value={String(dsatUsed)} />
-          <Readout label="$\chi(G)$ (exacto)" value={String(chi)} />
-          <Readout label="$\omega(G)$, clique máximo" value={String(L.omega)} />
-          <Readout label="Cota $1 + \max$ vecinos previos" value={String(orderBound)} />
-          <Readout label="Cota $\Delta + 1$" value={String(Delta + 1)} />
+          <Readout label={en ? '$\\chi(G)$ (exact)' : '$\\chi(G)$ (exacto)'} value={String(chi)} />
+          <Readout label={en ? '$\\omega(G)$, maximum clique' : '$\\omega(G)$, clique máximo'} value={String(L.omega)} />
+          <Readout label={en ? 'Bound $1 + \\max$ previous neighbors' : 'Cota $1 + \\max$ vecinos previos'} value={String(orderBound)} />
+          <Readout label={en ? 'Bound $\\Delta + 1$' : 'Cota $\\Delta + 1$'} value={String(Delta + 1)} />
           {used === chi ? (
             <Callout tone="good">
-              <RichText text={`Este orden es óptimo: ${used} colores, $\\chi(G) = ${chi}$.`} />
+              <RichText text={en ? `This order is optimal: ${used} colors, $\\chi(G) = ${chi}$.` : `Este orden es óptimo: ${used} colores, $\\chi(G) = ${chi}$.`} />
             </Callout>
           ) : (
             <Callout tone={used - chi >= 2 ? 'warn' : 'info'}>
-              <RichText text={`Este orden gasta ${used - chi} color${used - chi === 1 ? '' : 'es'} de más. ${kind === 'corona' ? 'El grafo es bipartito: dos colores bastan.' : `Bastan ${chi}.`}`} />
+              <RichText text={en ? `This order uses ${used - chi} extra color${used - chi === 1 ? '' : 's'}. ${kind === 'corona' ? 'The graph is bipartite: two colors suffice.' : `${chi} suffice.`}` : `Este orden gasta ${used - chi} color${used - chi === 1 ? '' : 'es'} de más. ${kind === 'corona' ? 'El grafo es bipartito: dos colores bastan.' : `Bastan ${chi}.`}`} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Coloración voraz de un grafo" style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Greedy coloring of a graph' : 'Coloración voraz de un grafo'} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
           {L.g.edges.map(([a, b], e) => {
             const [x1, y1] = L.pos(a, W, H);
             const [x2, y2] = L.pos(b, W, H);
@@ -247,7 +250,7 @@ export default function GreedyColoringOrder() {
             const nm = L.name(v);
             const isCur = v === cur;
             return (
-              <g key={v} onClick={() => pick(v)} style={{ cursor: 'pointer' }} role="button" aria-label={`vértice ${nm.base}${nm.sub}${c ? `, color ${c}` : ''}`}>
+              <g key={v} onClick={() => pick(v)} style={{ cursor: 'pointer' }} role="button" aria-label={`${en ? 'vertex' : 'vértice'} ${nm.base}${nm.sub}${c ? `, color ${c}` : ''}`}>
                 <circle cx={x} cy={y} r={19} fill="transparent" />
                 {isCur && <circle cx={x} cy={y} r={19} fill="none" stroke="var(--ink)" strokeWidth={2} />}
                 {sel === v && <circle cx={x} cy={y} r={19} fill="none" stroke="var(--accent)" strokeWidth={2} strokeDasharray="4 3" />}
@@ -271,7 +274,7 @@ export default function GreedyColoringOrder() {
         </svg>
         {/* fila del orden */}
         <div style={{ width: '100%', minWidth: 0, padding: '0.2rem 0.1rem 0.3rem' }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.3rem' }}>Orden de coloración (de izquierda a derecha)</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: '0.3rem' }}>{en ? 'Coloring order (left to right)' : 'Orden de coloración (de izquierda a derecha)'}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem' }}>
             {ord.map((v, i) => {
               const c = i < step ? finalCol[v] : 0;
@@ -305,7 +308,7 @@ export default function GreedyColoringOrder() {
           <RichText text={stepText} />
         </div>
         <div style={{ width: '100%', minWidth: 0 }}>
-          <Player stepper={stepper} label={(s) => `${s} / ${N}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${s} / ${N}`} />
         </div>
       </div>
     </Widget>

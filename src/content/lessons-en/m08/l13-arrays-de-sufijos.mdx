@@ -1,0 +1,866 @@
+---
+lesson: m08-l13
+status: completa
+summary: "Construct suffix arrays and LCP, relate them to suffix trees, and search a Burrows-Wheeler transform using an FM-index."
+objectives:
+  - "Construct a suffix array by prefix doubling and search patterns on it."
+  - "Compute the LCP array with Kasai's algorithm and prove linear cost."
+  - "Use suffix arrays and LCP for the longest repeated substring and the number of distinct substrings."
+  - "Calculate and invert the BWT and explain why it helps compression."
+  - "Implement backward search in an FM-index."
+---
+
+import SuffixDoubling from '@/widgets/m08/l13/SuffixDoubling';
+import LcpLandscape from '@/widgets/m08/l13/LcpLandscape';
+import SuffixTreeView from '@/widgets/m08/l13/SuffixTreeView';
+import BwtBackwardSearch from '@/widgets/m08/l13/BwtBackwardSearch';
+
+## Motivation: index the text, not the pattern
+
+In the previous lesson, KMP, <Ref to="m08.rabin-karp">Rabin-Karp</Ref> and Aho-Corasick preprocessed the **pattern** and then traversed the whole text in $\bigO(n + m)$ time per query. When text is huge and fixed and queries are numerous, the approach reverses: pay once to preprocess the **text**, then let each query cost something depending on $m$, pattern length, and almost nothing on $n$. Three real situations have exactly this shape:
+
+- **Align DNA reads.** A sequencer produces hundreds of millions of short fragments (100 to 300 bases) that must be located in a reference genome of about $3.1\times 10^9$ bases. Traversing the genome for every read is unthinkable. Everyday aligners such as BWA (Li and Durbin, 2009) and Bowtie (Langmead and colleagues, 2009) index the genome with this lesson's FM-index, fitting in a few gigabytes of RAM.
+- **Duplicates in a pretraining corpus.** Lee and colleagues (2022) showed that removing repeated fragments of at least 50 tokens from LLM training corpora reduces verbatim memorization without degrading the model. Finding all long repeated substrings in hundreds of gigabytes of text is a suffix-array and LCP problem. The same index counts arbitrary-length $n$-grams over trillion-token corpora, as the infini-gram engine does (Liu and colleagues, 2024).
+- **Search company code.** A code search engine receives thousands of queries per minute over gigabytes of source. Tools such as livegrep answer each query on a suffix array of all code, and detecting copied code reduces to finding maxima in an integer array.
+
+The observation making this possible is elementary: **every substring of $T$ is a prefix of some suffix of $T$**. Thus “does $P$ occur in $T$?” is the same as “is $P$ a prefix of some suffix?”. Alphabetically sort the $n$ suffixes and all starting with $P$ are adjacent, so a <Ref to="m08.binary-search">binary search</Ref> finds the block. The lesson's central object is that order, stored as a permutation of $\{0, \dots, n - 1\}$: it occupies $n$ integers, not $n^2/2$ characters.
+
+The lesson constructs that array (by prefix doubling, in $\bigO(n \log n)$), adds the LCP array (Kasai, in $\bigO(n)$), solves classic repetition problems and relates it to the suffix tree, the <Ref to="m08.radix-tree">compact trie</Ref> of all suffixes. It ends with the Burrows-Wheeler transform, which reorders text to compress better and can be inverted, and the FM-index, which searches patterns directly over the reordered form without storing the text or full suffix array.
+
+## The suffix array
+
+Work with text $T = t_0 t_1 \cdots t_{n-1}$ over an ordered alphabet, with **zero-based indices**, as in the code. Its last character is a **sentinel** $t_{n-1} = \texttt{\textdollar}$ appearing nowhere else and smaller than every other character. Write $T_i = t_i t_{i+1} \cdots t_{n-1}$ for the suffix starting at $i$ and $T[i, j)$ for substring $t_i \cdots t_{j-1}$.
+
+The sentinel has two effects. No suffix is a proper prefix of another (two distinct suffixes differ at latest at the shorter one's $\texttt{\textdollar}$), so suffix order is always decided by a specific character, never by “shorter first.” And all comparisons in a loop advancing over two distinct suffixes stop before leaving the text, because $\texttt{\textdollar}$ matches only itself.
+
+<Definition title="Suffix array">
+The <Concept id="m08.suffix-array">suffix array</Concept> of $T$ is permutation $\mathrm{SA}$ of $\{0, \dots, n-1\}$ that sorts suffixes lexicographically:
+
+$$
+T_{\mathrm{SA}[0]} < T_{\mathrm{SA}[1]} < \cdots < T_{\mathrm{SA}[n-1]}.
+$$
+
+Its inverse is **rank**: $\mathrm{rank}[i] = r$ if and only if $\mathrm{SA}[r] = i$. A suffix's position $r$ in the order is its **row**.
+</Definition>
+
+The example followed throughout the lesson is `banana$`, with $n = 7$:
+
+| row $r$ | $\mathrm{SA}[r]$ | suffix $T_{\mathrm{SA}[r]}$ | $\mathrm{lcp}[r]$ |
+|---|---|---|---|
+| 0 | 6 | `$` | 0 |
+| 1 | 5 | `a$` | 0 |
+| 2 | 3 | `ana$` | 1 |
+| 3 | 1 | `anana$` | 3 |
+| 4 | 0 | `banana$` | 0 |
+| 5 | 4 | `na$` | 0 |
+| 6 | 2 | `nana$` | 2 |
+
+The last column, common prefix with the previous row's suffix, will be carefully defined below. Notice already that the three suffixes beginning with `a` occupy rows 1 through 3 and the two beginning with `ana` rows 2 and 3. This is no accident.
+
+<Theorem title="Pattern occurrences form an interval">
+Let $P$ be a string of length $m$. The set of rows $r$ such that $P$ is a prefix of $T_{\mathrm{SA}[r]}$ is an interval $[sp, ep)$ of consecutive rows (possibly empty), and occurrences of $P$ in $T$ start exactly at positions $\mathrm{SA}[sp], \dots, \mathrm{SA}[ep - 1]$.
+</Theorem>
+
+<Proof>
+For string $X$, let $X^{(m)}$ be its prefix of length $m$ (or all of $X$ if shorter). Truncation is monotone: if $X \le Y$ lexicographically, then $X^{(m)} \le Y^{(m)}$, because either $X$ and $Y$ differ at position $k < m$ (and truncation preserves that difference), or agree in their first $m$ characters and their truncations are equal, or $X$ is a prefix of $Y$ with $\abs{X} < m$, and then $X^{(m)} = X$ is a prefix of $Y^{(m)}$. If rows $r_1 < r_2$ contain suffixes starting with $P$ and $r_1 < r < r_2$, then $T_{\mathrm{SA}[r_1]} < T_{\mathrm{SA}[r]} < T_{\mathrm{SA}[r_2]}$ and truncating gives $P \le T_{\mathrm{SA}[r]}^{(m)} \le P$. Thus $T_{\mathrm{SA}[r]}$ also starts with $P$. The second claim is the opening observation: $P$ occurs at position $i$ if and only if it prefixes $T_i$.
+</Proof>
+
+### Binary pattern search
+
+The interval is found with two binary searches: $sp$ is the first row whose suffix truncated to $m$ characters is $\ge P$, and $ep$ the first whose truncation is $> P$. Each step compares $P$ with a suffix in $\bigO(m)$, so counting occurrences costs $\bigO(m \log n)$ and listing them $\bigO(m \log n + \mathrm{occ})$, with $\mathrm{occ} = ep - sp$. For a genome, $\log_2 n \approx 32$: a 100-base read is located in about 64 string comparisons without traversing the genome.
+
+Manber and Myers, who introduced the suffix array in 1990 (journal version 1993), observed that many comparisons repeat work. If $\ell = \mathrm{LCP}(P, T_{\mathrm{SA}[lo]})$ and $h = \mathrm{LCP}(P, T_{\mathrm{SA}[hi]})$ are maintained during search, every intermediate suffix shares with $P$ at least $\min(\ell, h)$ characters (by the same monotonicity argument), and comparison can start there. This alone greatly speeds practice but worst case remains $\bigO(m \log n)$. If LCP between each possible binary-search midpoint and its interval endpoints is also precomputed (there are $\bigO(n)$ possible intervals, one per node of the implicit search tree), each step either advances in $P$ or is resolved without character comparisons, and search costs $\bigO(m + \log n)$. These values come from the next section's LCP array.
+
+<Warning title="Sorting copies of suffixes">
+The one-line implementation `sorted(range(n), key=lambda i: T[i:])` creates a copy of every suffix as key: $n(n+1)/2$ characters of memory and comparisons potentially traversing $\Theta(n)$ characters each, $\bigO(n^2 \log n)$ in the worst case (highly repetitive text). For $n = 10^6$ keys take 500 GB. It is useful to check results on small texts, as we use it, but is not a way to construct the array.
+</Warning>
+
+## Construction by prefix doubling
+
+How can $n$ suffixes be sorted without comparing them character by character? The idea, going back to Karp, Miller and Rosenberg (1972) and applied to suffixes by Manber and Myers (later refined by Larsson and Sadakane), is to sort by first character, then first 2, first 4, first 8, reusing the previous order each round.
+
+Call $\mathrm{rank}_L[i]$ the dense rank (0, 1, 2...) of the length-$L$ prefix of $T_i$, namely $T[i, i + L)$ truncated at text end, among the $n$ prefixes of that length. Two suffixes have the same $\mathrm{rank}_L$ if and only if their first $L$ characters match.
+
+<Theorem title="The key to doubling">
+For every $L \ge 1$ and pair of positions $i, j$, comparison of length-$2L$ prefixes of $T_i$ and $T_j$ agrees with lexicographic comparison of pairs
+
+$$
+\big(\mathrm{rank}_L[i],\ \mathrm{rank}_L[i + L]\big) \quad\text{y}\quad \big(\mathrm{rank}_L[j],\ \mathrm{rank}_L[j + L]\big),
+$$
+
+with convention $\mathrm{rank}_L[k] = -1$ if $k \ge n$.
+</Theorem>
+
+<Proof>
+The length-$2L$ prefix of $T_i$ is the concatenation of $A_i = T[i, i + L)$ and $B_i = T[i + L, i + 2L)$, both truncated at text end ($B_i$ empty if $i + L \ge n$). If $A_i \ne A_j$, they differ at some position below $L$ (neither can be a proper prefix of the other: the shorter would end in the sentinel, appearing only in $t_{n-1}$, and the other would also contain it at that position, so $i = j$). That position decides comparison of length-$2L$ prefixes and of the first ranks. If $A_i = A_j$ and neither contains the sentinel, both have full length $L$ and comparison is decided by $B_i$ versus $B_j$, namely $\mathrm{rank}_L[i + L]$ versus $\mathrm{rank}_L[j + L]$ (here $i + L < n$, since $A_i$ does not reach the sentinel, so both $B$ are nonempty). If $A_i = A_j$ and they contain the sentinel, again $i = j$. Therefore $-1$ never decides a comparison between distinct positions: if $i + L \ge n$, $A_i$ contains the sentinel and the first rank already resolved the order. The convention only defines the key at every position.
+</Proof>
+
+Thus one round looks at no characters: it sorts $n$ integer pairs in $[-1, n)$ and assigns dense ranks. Sorting bounded-integer pairs needs no comparisons: use two-digit <Ref to="m08.counting-radix-sort">radix sort</Ref>, one counting-sort pass on the second component and another <Ref to="m08.sort-stability">stable</Ref> pass on the first. Each pass costs $\bigO(n)$.
+
+<Definition title="Prefix-doubling construction">
+<Concept id="m08.prefix-doubling">Prefix doubling</Concept> calculates $\mathrm{rank}_1$ with counting sort on the first character and, while ranks repeat, obtains $\mathrm{rank}_{2L}$ from $\mathrm{rank}_L$ by sorting the theorem's pairs with two counting-sort passes. When all $n$ ranks differ, row order is the suffix array.
+</Definition>
+
+See it work on `mississippi`. Bands group suffixes still tied: the animation breaks those bands apart.
+
+<Figure title="Prefix-doubling construction" interactive caption="Each row is a suffix of `mississippi$` and moves with each pass: the same tile at every step. Above is all the algorithm stores: each position's rank. The figure starts at round 1; return to the beginning with the player to see text order and round 0. In round 0 suffixes group by first character: five ranks with three tied groups. In each round a row's key is the pair of its rank (blue) and the rank of the suffix beginning $L$ positions later (orange); hover over a row to see those two cells above. Two stable counting-sort passes order pairs and split groups. For `mississippi$`, three rounds suffice, $L = 1, 2, 4$, because the longest common prefix of two suffixes, `issi`, has 4 characters. Try `aaaaaaaaaaaa`, the worst case, and `dcbahgfe`, which needs no rounds.">
+  <SuffixDoubling locale="en" client:visible />
+</Figure>
+
+<Theorem title="Prefix-doubling cost">
+Prefix doubling finishes after $\lceil \log_2(\ell_{\max} + 1) \rceil \le \lceil \log_2 n \rceil$ rounds, where $\ell_{\max}$ is the longest common prefix between two distinct suffixes. Each round costs $\bigO(n)$, so total time is $\bigO(n \log n)$ and memory $\bigO(n)$.
+</Theorem>
+
+<Proof>
+After $k$ rounds, ranks are those of length-$L = 2^k$ prefixes. Two distinct suffixes $T_i$, $T_j$ tie if and only if their first $L$ characters match, namely if $\mathrm{LCP}(T_i, T_j) \ge L$. Thus all ranks differ exactly when $2^k > \ell_{\max}$, and the smallest $k$ satisfying this is $\lceil \log_2(\ell_{\max} + 1) \rceil$. Since $\ell_{\max} \le n - 2$, it is at most $\lceil \log_2 n \rceil$. Each round makes two counting-sort passes with keys in $[-1, n)$ and one rank-assignment pass: $\bigO(n)$ operations and $\bigO(n)$ auxiliary integers.
+</Proof>
+
+Round count depends on text repetition, not size. In random text over an alphabet of size $\sigma$, maximum LCP is of order $2\log_\sigma n$, so $\bigO(\log \log n)$ rounds suffice. In real source code with copied functions hundreds of characters long, around ten are needed (measured in the lab). Worst case is text such as $\texttt{a}^{n-1}\texttt{\textdollar}$, with $\ell_{\max} = n - 2$.
+
+### SA-IS: linear-time construction
+
+Some algorithms construct the suffix array in $\bigO(n)$. The most used is SA-IS (Nong, Zhang and Chan, 2009). It classifies each suffix as S-type (smaller than the next, $T_i < T_{i+1}$) or L-type (larger), and calls S-type suffixes whose predecessor is L-type LMS. The key observation is **induced sorting**: if relative order of LMS suffixes is known, two linear array scans (left to right placing L-type, then right to left placing S-type) sort all others, because each L or S suffix is determined by its first character and following suffix, already placed. To sort LMS suffixes, reduce the problem to text of at most $n/2$ symbols, one per LMS substring, and recursively apply the same technique: $T(n) = T(n/2) + \bigO(n) = \bigO(n)$. Production implementations (libsais, divsufsort) build a human genome array in minutes; prefix doubling is easier to program and vectorize, so we implement it.
+
+## The LCP array and Kasai's algorithm
+
+The suffix array orders; the LCP array measures how similar neighbors are.
+
+<Definition title="LCP array">
+The <Concept id="m08.lcp-array">LCP array</Concept> of $T$ stores for each row $r \ge 1$ the length of the longest common prefix between suffixes in rows $r - 1$ and $r$:
+
+$$
+\mathrm{lcp}[r] = \mathrm{LCP}\big(T_{\mathrm{SA}[r-1]},\ T_{\mathrm{SA}[r]}\big), \qquad \mathrm{lcp}[0] = 0.
+$$
+</Definition>
+
+In `banana$`, $\mathrm{lcp} = [0, 0, 1, 3, 0, 0, 2]$: `ana$` and `anana$` share `ana`, and `na$` and `nana$` share `na`. Storing LCP only between **neighbors** is no limitation, because any suffix pair's LCP can be deduced.
+
+<Theorem title="Any two suffixes' LCP is a minimum">
+For rows $a < b$,
+
+$$
+\mathrm{LCP}\big(T_{\mathrm{SA}[a]},\ T_{\mathrm{SA}[b]}\big) = \min_{a < r \le b} \mathrm{lcp}[r].
+$$
+</Theorem>
+
+<Proof>
+Let $h$ be the minimum. ($\ge$) If each neighboring pair in the segment shares its first $h$ characters, equality transitivity makes all suffixes in the segment share those $h$ characters, especially the endpoints. ($\le$) If endpoints shared $h + 1$ characters, by truncation monotonicity (as in the interval theorem) every intermediate suffix would start with the same $h + 1$ characters. In particular, the two neighbors of row $c$ attaining the minimum would, giving $\mathrm{lcp}[c] \ge h + 1$, a contradiction.
+</Proof>
+
+Thus any two suffixes' LCP is a range minimum query: a <Ref to="m08.sparse-table-rmq">sparse table</Ref> on LCP answers in $\bigO(1)$ after $\bigO(n \log n)$ preprocessing. This tool turns (SA, LCP) into a Swiss Army knife: compare any two suffixes, compute LCP of two text positions (for example, to check whether two fragments match in constant time without hashing), or simulate a suffix tree, as we will see.
+
+<Warning title="Neighbor LCP is not an arbitrary pair's LCP">
+$\mathrm{lcp}[r]$ reports only rows $r - 1$ and $r$. For nonadjacent suffix rows take the minimum over the segment between them, and scanning it costs $\bigO(n)$. If an algorithm makes many such queries, it needs an RMQ structure. In `banana$`, `a$` (row 1) and `anana$` (row 3) share 1 character, $\min(\mathrm{lcp}[2], \mathrm{lcp}[3]) = \min(1, 3)$, not 3.
+</Warning>
+
+### Kasai's algorithm
+
+Calculating each $\mathrm{lcp}[r]$ by comparing both suffixes from the start costs $\bigO(n^2)$ in the worst case. Kasai, Lee, Arimura, Arikawa and Park (2001) observed that traversing suffixes **in text order** ($T_0, T_1, T_2, \dots$) instead of array order reuses almost all work from one suffix in the next.
+
+<Theorem title="Kasai's lemma">
+For every position $i$ with $\mathrm{rank}[i] > 0$ and $i + 1 < n$,
+
+$$
+\mathrm{lcp}\big[\mathrm{rank}[i+1]\big] \ \ge\ \mathrm{lcp}\big[\mathrm{rank}[i]\big] - 1.
+$$
+</Theorem>
+
+The idea: if $T_i$ shares $h \ge 1$ characters with its predecessor $T_j$ in order, removing the first character from both shows $T_{j+1}$, smaller than $T_{i+1}$, shares $h - 1$ characters with it; $T_{i+1}$'s predecessor lies between $T_{j+1}$ and $T_{i+1}$, so shares at least as much. You will complete the proof in the guided exercise. With the lemma, the algorithm is almost obvious: traverse $i = 0, 1, \dots, n - 1$, compare $T_i$ with its predecessor starting at character $h$ (previous LCP minus one), rather than 0, and extend while they match.
+
+<Theorem title="Kasai cost">
+Kasai's algorithm computes the LCP array in $\bigO(n)$ time with at most $3n$ character comparisons.
+</Theorem>
+
+<Proof>
+Every matching comparison increments $h$, and each failing comparison ends an iteration: there are at most $n$ of the latter. $h$ starts at 0, never exceeds $n$ and between iterations decreases by at most 1 (when $\mathrm{rank}[i] = 0$ is set to 0, but that occurs once, at suffix $\texttt{\textdollar}$, last in text order). So total increments are at most $n$ plus total decrements, at most $n$: $2n$ increments. This is the same potential argument of <Ref to="m08.amortized-analysis">amortized analysis</Ref>, with $h$ as potential.
+</Proof>
+
+## Three problems reduced to looking at LCP
+
+With SA and LCP, many string problems that seem to require $\bigO(n^2)$ comparisons are solved by one linear pass over LCP.
+
+**Longest repeated substring.** It is $T[\mathrm{SA}[r], \mathrm{SA}[r] + \mathrm{lcp}[r])$ for row $r$ with maximum $\mathrm{lcp}[r]$. If substring $u$ occurs at two positions $i \ne j$, suffixes $T_i$ and $T_j$ share at least $\abs{u}$ characters and, by the minimum theorem, so do all neighboring pairs between their rows: some $\mathrm{lcp}[r]$ is $\ge \abs{u}$. Conversely, each $\mathrm{lcp}[r]$ is the length of a substring occurring at two positions.
+
+**Number of distinct substrings.** Every substring is a suffix prefix. Traverse suffixes in array order and for each count prefixes that are not prefixes of any earlier suffix. By the minimum theorem, among suffixes preceding row $r$, the one sharing most with $T_{\mathrm{SA}[r]}$ is the immediate predecessor, with $\mathrm{lcp}[r]$ characters. New prefixes are those longer than $\mathrm{lcp}[r]$. Excluding those containing the sentinel, for text of $m = n - 1$ characters (without $\texttt{\textdollar}$):
+
+$$
+\#\{\text{subcadenas distintas no vacías}\} = \frac{m(m+1)}{2} - \sum_{r} \mathrm{lcp}[r].
+$$
+
+For `banana`, $21 - 6 = 15$.
+
+**Longest common substring of two texts.** Concatenate $S = A\,\texttt{\#}\,B\,\texttt{\textdollar}$ with two separators appearing in neither text. The answer is the largest $\mathrm{lcp}[r]$ between adjacent rows whose suffixes start one in $A$ and one in $B$. Why neighbors suffice: if $u$ occurs in $A$ at $i$ and in $B$ at $j$, between rows of $T_i$ and $T_j$ suffix origin changes from $A$ to $B$ at some neighboring pair, which shares at least $\abs{u}$ characters by the minimum theorem. Separator $\texttt{\#}$ guarantees no common prefix extends from $A$ to $B$. With $A = \texttt{banana}$ and $B = \texttt{ananas}$, the answer is `anana`, with LCP 5 between `anana#ananas$` and `ananas$`, which are neighbors.
+
+All three results are visible at a glance when LCP is plotted: it is a landscape where every peak is a repetition.
+
+<Figure title="The LCP landscape" interactive caption="The LCP array of real text, with suffixes in suffix-array order. Start with a Python module of about 2000 characters. The forest of high peaks is one repetition: the bodies of `load_train` and `load_valid`, a copied and edited function of 402 characters. Every offset inside the copied block gives another neighboring suffix pair, with LCP 402, 401, 400..., spread throughout the array. The selected row shows both neighboring suffixes with common prefix in blue (below, their two occurrences in text), and the list shows longest repetitions (the second is the functions' common header). Hover over other peaks. Raise the minimum-length threshold: what remains above it is what LLM-corpus-style deduplication would remove, marked below in the text. Compare with Don Quixote prose, whose longest repetition has 9 characters, and synthetic DNA, with a 60-base repeat copied three times (one copy with a mutation: see how it splits the peak).">
+  <LcpLandscape locale="en" client:visible />
+</Figure>
+
+The figure reads like a copied-code detector: a peak of height $h$ is a fragment of $h$ characters appearing at least twice, and a plateau of width $w$ above a threshold is a fragment appearing $w + 1$ times. One copy of length $h$ leaves a characteristic signature: peaks of heights $h, h - 1, h - 2, \dots$, because every suffix of the repetition is repeated too. Thus listing **distinct** repetitions requires discarding those contained in one already listed (as the figure list and lab do), or keeping only left-maximal pairs, suffixes $T_i$, $T_j$ with $t_{i-1} \ne t_{j-1}$. In the Don Quixote paragraph the highest peak is ` hidalgo `, 9 characters; in the small code module, 402. The distinct-substring count summarizes the same thing: the more repetitive a text, the farther it is from $m(m+1)/2$.
+
+## The suffix tree
+
+If all suffixes of $T$ are inserted in a <Ref to="m08.trie">trie</Ref>, every substring corresponds to a root path, and searching $P$ costs $\bigO(m)$. But that trie has $\Theta(n^2)$ nodes in the worst case. Its compact version, where single-child chains merge into one edge, is the classic string-algorithm object.
+
+<Definition title="Suffix tree">
+The <Concept id="m08.suffix-tree">suffix tree</Concept> of $T$ is the compact trie of its $n$ suffixes: a rooted tree whose edges carry nonempty substrings of $T$, whose internal nodes (except possibly the root) have at least two children, whose outgoing edge labels start with distinct characters, and whose root-to-leaf path for each of the $n$ leaves spells a suffix. A node's **string depth** is the length of its path label.
+</Definition>
+
+With the sentinel, each suffix ends in its own leaf (none prefixes another). Since every internal node has at least two children, there are at most $n - 1$ internal nodes. Each label is substring $T[a, b)$, stored with two integers, so the tree occupies $\bigO(n)$ words. Constants are high, however: with children, suffix links and labels, careful implementations use on the order of 10 to 20 bytes per character (Kurtz, 1999), versus 4 for a suffix array with 32-bit integers.
+
+The relationship to what preceded is exact and worth drawing.
+
+<Theorem title="Suffix tree = suffix array + LCP">
+Sort each suffix-tree node's children by their edge's first character. Then:
+
+1. Leaves read left to right appear in suffix-array order.
+2. The string depth of the lowest common ancestor of leaves in rows $r - 1$ and $r$ is $\mathrm{lcp}[r]$.
+3. Leaves under any node form a row interval, and the preceding theorem's $P$ interval is the leaves under the point where the path spelling $P$ ends.
+</Theorem>
+
+<Proof>
+(1) A depth-first traversal visiting children in first-character order visits paths lexicographically. (2) The path to the common ancestor is the two suffixes' longest common prefix: if they shared one more character, their paths would continue together along the same edge, unique for each initial character. (3) Subtree leaves are consecutive in depth-first traversal and are exactly suffixes beginning with the path label.
+</Proof>
+
+The converse is equally useful: from SA and LCP construct the tree in $\bigO(n)$ with a stack. Traverse rows in order, maintain the tree's rightmost branch on the stack (nodes of increasing depth), and on reaching row $r$ close all nodes deeper than $\mathrm{lcp}[r]$ and attach the new leaf to a node of depth exactly $\mathrm{lcp}[r]$, creating it if necessary. This is the same construction that produces the LCP array's Cartesian tree, related to the <Ref to="m08.lca-rmq-reduction">LCA–RMQ reduction</Ref>. Internal nodes are **LCP intervals**: maximal row segments with the same common prefix. Abouelhoda, Kurtz and Ohlebusch (2004) showed any algorithm traversing the tree bottom-up can be simulated with SA, LCP and that stack without building the tree: the **enhanced suffix array**.
+
+<Figure title="The suffix tree drawn over the suffix array" interactive caption="The suffix tree of `mississippi$` with string depth vertical: each edge character occupies one step, so the root-to-leaf path spells its suffix top to bottom. Leaves appear left to right in suffix-array order (SA[r] row below). Pattern `ssi` follows an aquamarine path ending at a node of depth 3; its two leaves are array interval [10, 12), positions 5 and 2. Enter `ss` and the path ends halfway along an edge: the interval is the same. In orange, the common ancestor of two neighboring leaves: its depth equals their lcp row value. Select other values in that row and check they always match. Enter absent patterns and try `aaaaaaa`, whose tree is a caterpillar.">
+  <SuffixTreeView locale="en" client:visible />
+</Figure>
+
+Some algorithms construct the tree directly in linear time. The first was Weiner's (1973), followed by McCreight's (1976), inserting suffixes from longest to shortest. Ukkonen's (1995) is best known because it is **online**: it reads text left to right and after $t_0 \cdots t_k$ has the (implicit, sentinel-free) suffix tree of that prefix. Reading a new character requires extending all current suffixes, naively $\bigO(k)$ per character. Ukkonen avoids this with three ideas: leaves have an open “to current end” label and extend themselves; **suffix links** (from the node labeled $cX$ to that labeled $X$) jump between consecutive suffix extensions without descending from root; and once an extension finds the character already present, all following ones do too and the phase ends. A potential argument on active-point depth gives total $\bigO(n)$ for constant alphabets.
+
+In practice the suffix array has almost entirely displaced the tree: it uses 2.5 to 5 times less space (4 bytes per character versus 10 to 20), is built by simpler faster algorithms, is contiguous in memory (cache-friendly), and with LCP does the same things. The tree remains the natural way to **think about** many string algorithms.
+
+## Lab: a suffix index for a code repository
+
+First, the naive reference, used only to check results on small texts.
+
+```python run title="Brute-force sorted suffixes: the reference"
+def sa_ingenuo(t):
+    """Ordena las posiciones por su sufijo. Cada clave es una COPIA de t[i:]: O(n^2) memoria."""
+    return sorted(range(len(t)), key=lambda i: t[i:])
+
+T = "banana$"
+SA = sa_ingenuo(T)
+print(" r  SA[r]  sufijo")
+for r, i in enumerate(SA):
+    print(f"{r:2d}  {i:5d}   {T[i:]}")
+
+for n in [10**3, 10**5, 10**6, 3 * 10**9]:
+    print(f"n = {n:>13,}: las claves ocupan {n * (n + 1) / 2:.2e} bytes")
+```
+
+For $n = 3\times 10^9$, keys would occupy about $4.5\times 10^{18}$ bytes. Now prefix doubling from scratch in pure Python, with explicit counting sort so each round visibly compares no characters.
+
+```python run title="Prefix doubling from scratch"
+import random
+
+def counting_sort(orden, clave, K):
+    """Ordenación estable de las posiciones de `orden` según clave[i], con claves en [-1, K)."""
+    cuenta = [0] * (K + 2)
+    for i in orden:
+        cuenta[clave[i] + 2] += 1
+    for k in range(1, K + 2):
+        cuenta[k] += cuenta[k - 1]            # cuenta[c + 1] = primera casilla libre de la clave c
+    salida = [0] * len(orden)
+    for i in orden:
+        c = clave[i] + 1
+        salida[cuenta[c]] = i
+        cuenta[c] += 1
+    return salida
+
+def rangos_densos(orden, clave_de):
+    """Rango 0, 1, 2... siguiendo `orden`: sube en 1 cada vez que cambia la clave."""
+    rango = [0] * len(orden)
+    for k in range(1, len(orden)):
+        rango[orden[k]] = rango[orden[k - 1]] + (clave_de(orden[k]) != clave_de(orden[k - 1]))
+    return rango
+
+def sa_duplicacion(s):
+    """Array de sufijos de s (s[-1] es el centinela, único y mínimo). Devuelve (SA, rondas)."""
+    n = len(s)
+    alfabeto = {c: k for k, c in enumerate(sorted(set(s)))}
+    c0 = [alfabeto[c] for c in s]
+    orden = counting_sort(range(n), c0, len(alfabeto))         # ronda 0: primer carácter
+    rango = rangos_densos(orden, lambda i: c0[i])
+    L, rondas = 1, 0
+    while rango[orden[-1]] < n - 1:                            # mientras queden empates
+        K = rango[orden[-1]] + 1
+        seg = [rango[i + L] if i + L < n else -1 for i in range(n)]
+        orden = counting_sort(range(n), seg, K)                # pasada 1: segunda componente
+        orden = counting_sort(orden, rango, K)                 # pasada 2: primera (estable)
+        rango = rangos_densos(orden, lambda i: (rango[i], seg[i]))
+        L, rondas = 2 * L, rondas + 1
+    return orden, rondas
+
+print("banana$     ", sa_duplicacion("banana$"))
+print("mississippi$", sa_duplicacion("mississippi$"))
+
+random.seed(1)
+for _ in range(300):
+    t = "".join(random.choice("abc"[: random.randint(1, 3)]) for _ in range(random.randint(0, 40))) + "$"
+    assert sa_duplicacion(t)[0] == sa_ingenuo(t)
+print("300 textos aleatorios: idéntico a la ordenación ingenua")
+
+for nombre, t in [("aleatorio sobre {a,b}", "".join(random.choice("ab") for _ in range(4095)) + "$"),
+                  ("(ab)^2047 a", "ab" * 2047 + "a$"),
+                  ("a^4095", "a" * 4095 + "$")]:
+    sa, rondas = sa_duplicacion(t)
+    print(f"{nombre:22s} n = {len(t)}: {rondas:2d} rondas")
+```
+
+The random 4096-character text needs few rounds because maximum LCP is small, about $2\log_2 n$ positions, while both periodic texts reach $\lceil \log_2 n \rceil = 12$: the longest repeat determines round count. Next, Kasai with a comparison counter to check bound $3n$, and any two suffixes' LCP using a sparse table.
+
+```python run title="Kasai, the 3n bound and arbitrary-pair LCP"
+def kasai(s, sa):
+    """lcp[r] = LCP(s[sa[r-1]:], s[sa[r]:]) en O(n). Devuelve (lcp, comparaciones de caracteres)."""
+    n = len(s)
+    rango = [0] * n
+    for r, i in enumerate(sa):
+        rango[i] = r
+    lcp = [0] * n
+    h = comparaciones = 0
+    for i in range(n):                  # sufijos en orden de TEXTO, no en el del array
+        r = rango[i]
+        if r == 0:                      # el sufijo "$": no tiene predecesor
+            h = 0
+            continue
+        j = sa[r - 1]                   # su predecesor en el array de sufijos
+        while s[i + h] == s[j + h]:     # el centinela único impide salirse del texto
+            h += 1
+            comparaciones += 1
+        comparaciones += 1              # la comparación que falla
+        lcp[r] = h
+        if h > 0:
+            h -= 1                      # lema de Kasai: el siguiente lcp es al menos h - 1
+    return lcp, comparaciones
+
+def lcp_ingenuo(t, sa):
+    out = [0]
+    for r in range(1, len(sa)):
+        a, b = t[sa[r - 1]:], t[sa[r]:]
+        h = 0
+        while a[h] == b[h]:
+            h += 1
+        out.append(h)
+    return out
+
+T = "banana$"
+SA = sa_duplicacion(T)[0]
+print("banana$: lcp =", kasai(T, SA)[0])
+
+for nombre, t in [("aleatorio sobre {a,b}", "".join(random.choice("ab") for _ in range(4095)) + "$"),
+                  ("a^4095", "a" * 4095 + "$"),
+                  ("(abc)^1365", "abc" * 1365 + "$")]:
+    sa = sa_duplicacion(t)[0]
+    lcp, comp = kasai(t, sa)
+    assert lcp == lcp_ingenuo(t, sa)
+    print(f"{nombre:22s} comparaciones / n = {comp / len(t):.3f}   (cota: 3)")
+
+# LCP de dos sufijos cualesquiera: mínimo en un tramo del array LCP, con una tabla dispersa
+def tabla_dispersa(a):
+    tabla = [list(a)]
+    k = 1
+    while 2 * k <= len(a):
+        prev = tabla[-1]
+        tabla.append([min(prev[i], prev[i + k]) for i in range(len(a) - 2 * k + 1)])
+        k *= 2
+    return tabla
+
+def lcp_par(tabla, rango, i, j):
+    """LCP de los sufijos que empiezan en las posiciones i != j, en O(1)."""
+    a, b = sorted((rango[i], rango[j]))
+    k = (b - a).bit_length() - 1             # tramo (a, b] = dos bloques de 2^k que se solapan
+    return min(tabla[k][a + 1], tabla[k][b - 2**k + 1])
+
+t = "".join(random.choice("ab") for _ in range(2000)) + "$"
+sa = sa_duplicacion(t)[0]
+lcp = kasai(t, sa)[0]
+rango = [0] * len(t)
+for r, i in enumerate(sa):
+    rango[i] = r
+tabla = tabla_dispersa(lcp)
+for _ in range(2000):
+    i, j = random.sample(range(len(t)), 2)
+    h = 0
+    while t[i + h] == t[j + h]:
+        h += 1
+    assert lcp_par(tabla, rango, i, j) == h
+print("2000 pares aleatorios: el mínimo del tramo coincide con el LCP comparado a mano")
+```
+
+All three texts give almost exactly 2 comparisons per character, not 3: about $n$ failures (one per iteration) and $n$ matches, because overall $h$ rises as much as it falls and falls at most 1 per iteration. Even in $\texttt{a}^{4095}$, where the first iteration performs 4094 consecutive comparisons, later ones do almost none.
+
+Now the real index, on source code from a dozen Python standard-library modules (about 440 KB, read in Pyodide with `inspect`). For speed, each doubling round is vectorized with NumPy. Pair $(\mathrm{rank}_L[i], \mathrm{rank}_L[i + L])$, with both components in $[-1, n)$, is packed into integer $\mathrm{rank}_L[i]\,(n + 1) + \mathrm{rank}_L[i + L] + 1$: a two-digit base-$n + 1$ number, whose order is pair lexicographic order, exactly what two-digit radix sort orders. One `argsort` per round then suffices (NumPy internally uses its own sort, not counting sort). Two consecutive stable `argsort` passes, first on the second component then the first, would literally translate the two passes and give the same order, but are more than twice as slow. The sentinel is byte 0, absent from source code and smaller than every other byte.
+
+```python run title="Suffix index of a dozen standard-library modules"
+import inspect, math, time
+import numpy as np
+import json.decoder, json.encoder, textwrap, argparse, collections, dataclasses
+import fractions, statistics, string, csv, heapq, bisect
+
+modulos = [json.decoder, json.encoder, textwrap, argparse, collections, dataclasses,
+           fractions, statistics, string, csv, heapq, bisect]
+corpus = "".join(inspect.getsource(m) for m in modulos).encode("utf-8")
+assert 0 not in corpus
+datos = corpus + b"\0"                                   # el centinela
+
+def sa_numpy(s):
+    """Duplicación de prefijos con NumPy: cada ronda ordena los pares (rango, seg) como enteros de dos cifras."""
+    n = len(s)
+    rango = np.unique(s, return_inverse=True)[1].astype(np.int64)
+    L, rondas = 1, 0
+    while rango.max() < n - 1:
+        seg = np.full(n, -1, dtype=np.int64)
+        seg[: n - L] = rango[L:]
+        o = np.argsort(rango * (n + 1) + seg + 1)        # el par como número de dos cifras en base n + 1
+        a, b = rango[o], seg[o]
+        nuevo = np.empty(n, dtype=np.int64)
+        nuevo[o] = np.concatenate(([0], np.cumsum((a[1:] != a[:-1]) | (b[1:] != b[:-1]))))
+        rango, L, rondas = nuevo, 2 * L, rondas + 1
+    return np.argsort(rango), rondas
+
+t0 = time.perf_counter()
+SA_np, rondas = sa_numpy(np.frombuffer(datos, dtype=np.uint8).astype(np.int64))
+t1 = time.perf_counter()
+SA_c = SA_np.tolist()
+LCP_c, comp = kasai(datos, SA_c)                         # indexar bytes devuelve enteros
+t2 = time.perf_counter()
+n = len(datos)
+print(f"{len(corpus):,} bytes: SA con {rondas} rondas en {t1 - t0:.2f} s, Kasai en {t2 - t1:.2f} s "
+      f"({comp / n:.2f} comparaciones por byte)")
+print(f"LCP máximo = {max(LCP_c)}, y ceil(log2(LCP máx + 1)) = {math.ceil(math.log2(max(LCP_c) + 1))}")
+
+def intervalo(datos, SA, p):
+    """[sp, ep): filas cuyos sufijos empiezan por p, con dos búsquedas binarias. O(m log n)."""
+    m, lo, hi = len(p), 0, len(SA)
+    while lo < hi:                                       # primera fila con prefijo >= p
+        mid = (lo + hi) // 2
+        if datos[SA[mid]: SA[mid] + m] < p: lo = mid + 1
+        else: hi = mid
+    sp, hi = lo, len(SA)
+    while lo < hi:                                       # primera fila con prefijo > p
+        mid = (lo + hi) // 2
+        if datos[SA[mid]: SA[mid] + m] <= p: lo = mid + 1
+        else: hi = mid
+    return sp, lo
+
+print()
+for p in [b"def __init__(self", b"raise TypeError", b"return NotImplemented", b"yield from"]:
+    sp, ep = intervalo(datos, SA_c, p)
+    print(f"{p.decode():24s} {ep - sp:4d} apariciones   (bytes.count: {corpus.count(p)})")
+
+# las repeticiones más largas, sin listar las que caben dentro de otra ya listada
+print("\nLos fragmentos repetidos más largos:")
+lcp_np = np.array(LCP_c)
+vistos = []
+for r in np.argsort(-lcp_np, kind="stable"):
+    h = LCP_c[r]
+    frag = datos[SA_c[r]: SA_c[r] + h]
+    if any(frag in v for v in vistos):
+        continue
+    vistos.append(frag)
+    print(f"  {h:4d} bytes, posiciones {SA_c[r - 1]:6d} y {SA_c[r]:6d}: {frag[:58]!r}")
+    if len(vistos) == 4:
+        break
+
+m = len(corpus)
+distintas = m * (m + 1) // 2 - sum(LCP_c)
+print(f"\nsubcadenas: {m * (m + 1) // 2:.4e} en total, {distintas:.4e} distintas; "
+      f"suma del LCP = {int(lcp_np.sum()):,} (lcp medio entre vecinos: {lcp_np.mean():.1f} bytes)")
+
+# fracción de bytes dentro de alguna repetición de al menos 50 bytes (lo que miraría una deduplicación)
+marca = np.zeros(n + 1, dtype=np.int64)
+filas = np.nonzero(lcp_np >= 50)[0]
+for inicio in (SA_np[filas - 1], SA_np[filas]):          # las dos apariciones de cada par de vecinos
+    np.add.at(marca, inicio, 1)                          # +1 al empezar el tramo repetido
+    np.add.at(marca, inicio + lcp_np[filas], -1)         # -1 al acabar
+cubierto = np.count_nonzero(np.cumsum(marca)[:m])
+print(f"bytes dentro de repeticiones de >= 50 bytes: {cubierto:,} ({100 * cubierto / m:.1f} %)")
+```
+
+The 441,876 bytes need 10 rounds, exactly $\lceil \log_2(558 + 1) \rceil$ with maximum LCP of 558 bytes, as the theorem predicts, and Kasai again makes 2 comparisons per byte. Binary search counts occurrences just like `bytes.count` without traversing the corpus. Longest repetitions are code copied within one module: 558 bytes of list and tuple handling repeated by `json.encoder` in two internal functions, 499 bytes of docstring and code shared by `bisect_left` and `bisect_right`, 438 bytes of data and bandwidth validation shared by `kde` and `kde_random` in `statistics`, and 435 bytes of constructors of `_StoreAction` and `_AppendAction` in `argparse`. In total, 23.1% of bytes lie inside some repetition of at least 50 bytes: substring deduplication like Lee and colleagues' would remove all but one copy.
+
+## The Burrows-Wheeler transform
+
+The suffix array occupies $n$ integers, 4 to 8 times more than the text itself. For a genome this is 12 GB or more. The rest of the lesson constructs an index occupying **less** than the text, starting from a transform invented for compression.
+
+<Definition title="Burrows-Wheeler transform">
+Write the $n$ cyclic rotations of $T$ (ending with the sentinel) and sort lexicographically. Their first column is $F$ and last $L$. The <Concept id="m08.bwt">Burrows-Wheeler transform</Concept> (BWT) of $T$ is string $L$. Since the sentinel is unique and smallest, sorting rotations equals sorting suffixes, and
+
+$$
+L[r] = t_{\mathrm{SA}[r] - 1}, \qquad \text{con } t_{-1} = t_{n-1} = \texttt{\textdollar}.
+$$
+</Definition>
+
+That is, $L[r]$ is the character **preceding** the suffix of row $r$. For `banana$`, with $\mathrm{SA} = [6, 5, 3, 1, 0, 4, 2]$, BWT is `annb$aa` (characters at positions $5, 4, 2, 0, -1, 3, 1$), and $F = $ `$aaabnn` is simply sorted text. Constructed this way, BWT costs the same as the suffix array.
+
+### Why it helps compression
+
+BWT is a permutation of characters of $T$: same length and exactly the same frequencies, so its order-0 entropy is unchanged. What changes is **locality**. Rows are sorted by what follows each position, so adjacent rows have similar right contexts and the character preceding a context is highly predictable. In Spanish text, most rows beginning with `ue ` are preceded by `q` (from `que `); in Python code, almost all beginning with `elf.` are preceded by `s`. In BWT these characters group into long runs.
+
+Simple transforms exploit runs. **Move-to-front** (MTF) replaces each character by its position in a list reordered by moving the last used to the front: a run becomes a sequence of zeros and the output-symbol distribution concentrates on small values. An order-0 entropy coder such as <Ref to="m07.huffman-coding">Huffman</Ref> then suffices. This is bzip2's recipe: BWT in 100–900 KB blocks, MTF, zero-run encoding and Huffman. Manzini (2001) proved that with run encoding included, this scheme's output occupies at most a constant times $n$ times the text's <Ref to="m07.entropy-rate">order-$k$ empirical entropy</Ref> (in a slightly modified variant, $H_k^*$), plus lower-order terms, for all $k$ simultaneously and without knowing $k$: context sorting does what an explicit model does in other compressors.
+
+<Warning title="BWT alone does not compress">
+BWT has exactly the text's characters (plus the sentinel) and the same order-0 entropy. Saving it as-is does not save a byte. Compression comes from subsequent MTF, run encoding and entropy coding, which exploit locality created by BWT. The lab measures this.
+</Warning>
+
+### Invert BWT: the LF function
+
+Surprisingly, sorted BWT can be **undone** while retaining nothing more than the sentinel. The key is an order property of the two columns.
+
+<Theorem title="LF correspondence">
+For every character $c$, the $k$-th occurrence of $c$ in column $L$ and the $k$-th occurrence of $c$ in column $F$ are the same text character. Consequently the row whose rotation starts with character $L[r]$ (the rotation of row $r$ shifted one position right) is
+
+$$
+\mathrm{LF}(r) = C[c] + \mathrm{rank}_c(L, r), \qquad c = L[r],
+$$
+
+where $C[c]$ is the number of $T$ characters smaller than $c$, and $\mathrm{rank}_c(L, r)$ is the number of occurrences of $c$ in $L[0, r)$.
+</Theorem>
+
+The proof is an order observation: rows ending in $c$, shifted so $c$ moves to the front, retain their relative order because they all now start with the same $c$ and the remainder preserves its order. You will prove it step by step in an exercise. In $\mathrm{SA}$, LF is simply $\mathrm{rank}[\mathrm{SA}[r] - 1]$: it moves one text position backward. But it is calculated **without SA**, using $C$ and $\mathrm{rank}$ on $L$.
+
+LF reconstructs text right to left. Row 0 is the rotation starting with $\texttt{\textdollar}$, so its $L$ is $t_{n-2}$, the last character before the sentinel. Applying LF goes back one position: $L[\mathrm{LF}(0)] = t_{n-3}$, and so on. In `banana$`: row 0 yields `a`; $\mathrm{LF}(0) = C[\texttt{a}] + 0 = 1$ yields `n`; $\mathrm{LF}(1) = C[\texttt{n}] + 0 = 5$ yields `a`; in total read `a`, `n`, `a`, `n`, `a`, `b`: text backwards. There are $n - 1$ steps, each with a rank query.
+
+## The FM-index: search transformed text
+
+Ferragina and Manzini (2000) observed LF not only moves backwards in text: it also **extends a pattern to the left**. If rows $[sp, ep)$ are rotations starting with $Q$, those starting with $cQ$ are LF images of interval rows whose $L$ is $c$, and by LF correspondence those images are consecutive.
+
+<Theorem title="Backward search">
+If $[sp, ep)$ is the row interval whose rotations start with $Q$, the interval of those starting with $cQ$ is
+
+$$
+\big[\,C[c] + \mathrm{rank}_c(L, sp),\ \ C[c] + \mathrm{rank}_c(L, ep)\,\big).
+$$
+
+Starting with $[0, n)$ (the empty pattern) and processing $P$ right to left, after $m$ steps the interval is that of $P$, and $ep - sp$ is its occurrence count.
+</Theorem>
+
+<Proof>
+A rotation starts with $cQ$ if and only if it is the LF image of a row starting with $Q$ and ending in $c$: shifting a rotation moves its last character to the front. Rows of $[sp, ep)$ with $L[r] = c$ are occurrences of $c$ in $L$ with occurrence index between $\mathrm{rank}_c(L, sp)$ (inclusive) and $\mathrm{rank}_c(L, ep)$ (exclusive). By LF correspondence, the $k$-th $c$ of $L$ moves to row $C[c] + k$. Their images are therefore rows $C[c] + k$ with $k$ in that range, the stated interval. If no $c$ exists in $[sp, ep)$, the endpoints coincide and the interval is empty.
+</Proof>
+
+<Definition title="FM-index">
+The <Concept id="m08.fm-index">FM-index</Concept> of $T$ consists of BWT $L$ with a structure answering $\mathrm{rank}_c(L, i)$ quickly, table $C$ and a suffix-array sample. It counts occurrences of $P$ with $2m$ rank queries (backward search) and locates each by walking LF to a sampled row.
+</Definition>
+
+Watch the search for `abra` in `abracadabra$`. Text is never needed: toggle it on and off.
+
+<Figure title="Backward search in the FM-index" interactive caption="The sorted rotation matrix of `abracadabra$`, with column $F$, a faded center and column $L$ (the BWT, `ard$rcaaaabb`). At right, $F$ again: LF arrows land there. The figure starts at the second processed letter, `r`; return to the beginning with the player and step through. Pattern `abra` is read right to left: first `a` moves from $[0, 12)$ to $[1, 6)$; then `r`: $L$ has two `r`s inside the interval and none above, so rows jump to $[C[\texttt{r}] + 0, C[\texttt{r}] + 2) = [10, 12)$; then `b` gives $[6, 8)$ and finally `a` gives $[2, 4)$: two occurrences. Enable ‘Hide what is not stored’: search uses only $L$ and $C$. At the end each row locates its position by walking LF to a row with sampled SA (purple); change sampling and watch steps grow. Try `banana · nab`, which becomes empty.">
+  <BwtBackwardSearch locale="en" client:visible />
+</Figure>
+
+### Constant-time rank: blocks
+
+All cost is in $\mathrm{rank}_c(L, i)$. Counting by scanning $L$ would cost $\bigO(n)$ per query. The standard solution is **checkpoints**: every $b$ positions, store for each character how many occurrences appeared so far. A query takes the checkpoint preceding $i$ and counts within at most $b$ characters. With $\sigma$ characters and 32-bit counters, checkpoints occupy $32\sigma n/b$ bits. For DNA ($\sigma = 4$ plus sentinel) with $b = 64$ this is 2 bits per base, as much as packed BWT itself; counting within a block uses bit operations and `popcount` on 64-bit words in constant time. Large alphabets (text, tokens) use a **wavelet tree**, answering rank in $\bigO(\log \sigma)$ with $n\log\sigma$ bits plus lower-order terms.
+
+### Locate: sample the suffix array
+
+Backward search counts but does not say **where**. For that, store $\mathrm{SA}[r]$ only in rows whose value is a multiple of $s$, namely text positions $0, s, 2s, \dots$. To locate row $r$, apply LF until reaching a sampled row: after $k$ steps the position is $\mathrm{SA}[r] - k$, and if its stored value is $v$ the answer is $v + k$. Since samples are every $s$ **text** positions, at most $s - 1$ steps suffice. To determine whether a row is sampled and where its value lies in the sample, use an $n$-bit vector marking those rows, with rank support. The sample uses $(n/s)\log_2 n$ bits: with $s = 32$ and 32-bit integers, one bit per character, and the marker vector another bit per character.
+
+For a human genome of $3.1\times 10^9$ bases: BWT packed at 2 bits per base occupies about 775 MB; checkpoints with $b = 64$ another 775 MB; samples with $s = 32$ about 390 MB, and marker vector another 390 MB. Total about 2.3 GB, versus 3.1 GB for ASCII text and over 12 GB for the full suffix array. Ferragina and Manzini proved that block-compressing BWT yields an entire index of $\bigO(n H_k(T))$ bits plus lower-order terms, where $H_k$ is empirical entropy of order $k$; later wavelet-tree versions reduce this to $n H_k(T) + o(n \log\sigma)$. This index fits in compressed-text space and still answers queries.
+
+## Lab: BWT and FM-index
+
+BWT is read directly from the corpus suffix array, and inversion only needs $L$.
+
+```python run title="BWT from the suffix array and LF inversion"
+from collections import Counter
+
+def bwt(datos, SA):
+    """L[r] = datos[SA[r] - 1]; con SA[r] = 0, datos[-1] es el centinela."""
+    return bytes(datos[i - 1] for i in SA)
+
+def invertir_bwt(L):
+    """Reconstruye el texto (con su centinela) a partir de L, de derecha a izquierda, con LF."""
+    n = len(L)
+    cuenta = [0] * 256
+    rank_en = [0] * n                         # rank_en[r] = apariciones de L[r] en L[0, r)
+    for r, c in enumerate(L):
+        rank_en[r] = cuenta[c]
+        cuenta[c] += 1
+    C, acc = [0] * 256, 0
+    for c in range(256):
+        C[c], acc = acc, acc + cuenta[c]
+    out = bytearray(n)
+    out[n - 1] = min(L)                       # el centinela es el menor carácter
+    r = 0                                     # la fila 0 es la rotación que empieza por el centinela
+    for k in range(n - 2, -1, -1):
+        out[k] = L[r]
+        r = C[L[r]] + rank_en[r]              # LF: un carácter hacia atrás en el texto
+    return bytes(out)
+
+b = b"banana$"
+Lb = bwt(b, sa_duplicacion(b)[0])
+print("BWT de banana$:", Lb.decode(), "  invertida:", invertir_bwt(Lb).decode())
+
+L_c = bwt(datos, SA_c)
+assert invertir_bwt(L_c) == datos
+print(f"corpus: BWT de {len(L_c):,} bytes, invertida sin errores")
+
+def rachas(x):
+    return 1 + sum(x[k] != x[k - 1] for k in range(1, len(x)))
+print(f"rachas de caracteres iguales: texto {rachas(datos):,}, BWT {rachas(L_c):,}")
+
+# el contexto ordena: qué precede a «elf.» y a «turn »
+for ctx in [b"elf.", b"turn ", b"rgs"]:
+    sp, ep = intervalo(datos, SA_c, ctx)
+    comunes = Counter(L_c[sp:ep]).most_common(3)
+    print(f"antes de {ctx!r:9}: {ep - sp:5d} filas seguidas en la BWT; los más frecuentes:",
+          [(chr(c), k) for c, k in comunes])
+```
+
+The 1046 rows beginning with `elf.` lie together in BWT and **all** are preceded by `s`; of 828 beginning with `turn `, 827 are preceded by `e` (from `return `), and all 412 of `rgs` by `a` (from `args`). This is the run mechanism: corpus BWT has 130,444 equal-character runs, versus 345,697 in original text. Now the full index, with block rank and sampled SA.
+
+```python run title="FM-index with block rank and sampled SA"
+import time
+import numpy as np
+
+class FMIndex:
+    def __init__(self, datos, SA, b=64, s=32):
+        self.L = bwt(datos, SA)
+        self.n, self.b, self.s = len(self.L), b, s
+        Lnp = np.frombuffer(self.L, dtype=np.uint8)
+        alfabeto = np.unique(Lnp)
+        cuenta = np.bincount(Lnp, minlength=256)
+        self.C = {int(c): int(cuenta[:c].sum()) for c in alfabeto}
+        # puntos de control: cp[c][k] = apariciones de c en L[0, k*b)
+        self.cp = {}
+        for c in alfabeto:
+            acum = np.concatenate(([0], np.cumsum(Lnp == c)))
+            self.cp[int(c)] = acum[::b].astype(np.int32)
+        # muestra del SA en las posiciones de texto múltiplos de s
+        SAnp = np.asarray(SA)
+        filas = np.nonzero(SAnp % s == 0)[0]
+        self.muestra = dict(zip(filas.tolist(), SAnp[filas].tolist()))
+
+    def rank(self, c, i):
+        """Apariciones de c en L[0, i): punto de control + recuento en menos de b bytes."""
+        k = i // self.b
+        return int(self.cp[c][k]) + self.L.count(c, k * self.b, i)
+
+    def contar(self, p):
+        """Búsqueda hacia atrás: intervalo [sp, ep) de p. 2 len(p) consultas de rank."""
+        sp, ep = 0, self.n
+        for c in reversed(p):
+            if c not in self.C:
+                return 0, 0
+            sp, ep = self.C[c] + self.rank(c, sp), self.C[c] + self.rank(c, ep)
+            if sp >= ep:
+                return sp, sp
+        return sp, ep
+
+    def lf(self, r):
+        c = self.L[r]
+        return self.C[c] + self.rank(c, r)
+
+    def localizar(self, p):
+        sp, ep = self.contar(p)
+        posiciones, pasos = [], 0
+        for r in range(sp, ep):
+            k = 0
+            while r not in self.muestra:
+                r, k = self.lf(r), k + 1
+            posiciones.append(self.muestra[r] + k)
+            pasos += k
+        return sorted(posiciones), pasos
+
+t0 = time.perf_counter()
+fm = FMIndex(datos, SA_c)
+print(f"construcción a partir del SA: {time.perf_counter() - t0:.2f} s")
+
+for p in [b"def __init__(self", b"raise TypeError", b"return NotImplemented", b"yield from", b"no aparece nunca"]:
+    sp, ep = fm.contar(p)
+    sp2, ep2 = intervalo(datos, SA_c, p)
+    assert (ep - sp) == (ep2 - sp2)
+    pos, pasos = fm.localizar(p)
+    assert pos == sorted(SA_c[sp2:ep2])
+    media = pasos / max(1, len(pos))
+    print(f"{p.decode():24s} {ep - sp:4d} apariciones, {media:5.1f} pasos LF por posición (máximo {fm.s - 1})")
+
+n = fm.n
+sigma = len(fm.C)
+print(f"\nn = {n:,}, sigma = {sigma}")
+print(f"array de sufijos con int32:          {4 * n / 1e6:7.2f} MB")
+print(f"FM-index: BWT (1 byte por carácter): {n / 1e6:7.2f} MB")
+print(f"          puntos de control (b=64):  {4 * sigma * (n // 64 + 1) / 1e6:7.2f} MB")
+print(f"          muestra del SA (s=32):     {4 * len(fm.muestra) / 1e6:7.2f} MB")
+```
+
+Counts match binary search and positions match the full suffix array, with about 15 or 16 LF steps per position on average for the three frequent patterns, near $(s - 1)/2 = 15.5$, the mean if positions fall randomly relative to samples (with 11 occurrences of `yield from`, the sample is too small to average). Memory accounting has a surprise: with 106 distinct bytes in the corpus, checkpoints with $b = 64$ occupy 2.93 MB, nearly seven times BWT and more than the suffix array itself (1.77 MB). Storing one 32-bit counter per alphabet character every 64 positions costs $4 \cdot 106 / 64 \approx 6.6$ bytes per position. This motivates wavelet trees for text and bit blocks for DNA, where $\sigma = 4$. Finally, verify BWT does not compress on its own.
+
+```python run title="BWT does not compress: MTF, entropy and bz2"
+import bz2, zlib, math
+from collections import Counter
+
+def h0(x):
+    """Entropía de orden 0 en bits por byte."""
+    n = len(x)
+    return -sum(k / n * math.log2(k / n) for k in Counter(x).values())
+
+def mtf(x):
+    """Move-to-front: cada byte se sustituye por su posición en una lista que se reordena."""
+    tabla = list(range(256))
+    out = bytearray(len(x))
+    for k, c in enumerate(x):
+        j = tabla.index(c)
+        out[k] = j
+        if j:
+            del tabla[j]
+            tabla.insert(0, c)
+    return bytes(out)
+
+texto, L = datos, fm.L
+print(f"H0 del texto:       {h0(texto):.3f} bits/byte")
+print(f"H0 de la BWT:       {h0(L):.3f} bits/byte   (la misma: es una permutación)")
+m_t, m_l = mtf(texto), mtf(L)
+print(f"H0 de MTF(texto):   {h0(m_t):.3f} bits/byte   ceros: {m_t.count(0) / len(m_t):.1%}")
+print(f"H0 de MTF(BWT):     {h0(m_l):.3f} bits/byte   ceros: {m_l.count(0) / len(m_l):.1%}")
+print()
+print(f"original:        {len(corpus):8,} bytes")
+print(f"bz2 (BWT+MTF+...){len(bz2.compress(corpus, 9)):8,} bytes")
+print(f"zlib (LZ77)      {len(zlib.compress(corpus, 9)):8,} bytes")
+print(f"H0(MTF(BWT)) x n {int(h0(m_l) * len(L) / 8):8,} bytes   (Huffman de orden 0 tras MTF, sin cabeceras)")
+```
+
+BWT's order-0 entropy is the text's, exactly 4.494 bits per byte. MTF applied to text **raises** it to 4.764 because without locality MTF only shuffles symbols; applied to BWT it **lowers** it to 2.017, less than half, with 70.5% zeros. That jump is almost all bzip2's compression, which also encodes zero runs and uses multiple Huffman tables: it reduces 441,876 bytes to 95,282, 4.6 times smaller, versus zlib's 110,389, based on <Ref to="m07.lempel-ziv-coding">Lempel-Ziv</Ref> with a 32 KB window.
+
+## In practice
+
+| Need | Tool |
+|---|---|
+| Build SA (and LCP) of bytes or integers | `libsais` (optimized SA-IS, also LCP and BWT), `divsufsort`; in Python, `pydivsufsort` |
+| Compressed indexes (FM-index, wavelet trees, CSA) | `sdsl-lite` (C++), with FM-index, wavelet trees and compressed suffix arrays |
+| Align DNA reads | BWA, Bowtie 2 (genome FM-index) |
+| Deduplicate a text corpus | `deduplicate-text-datasets` (Lee and colleagues, Rust, with suffix arrays) |
+| Count arbitrary-length $n$-grams | infini-gram (suffix arrays over tokens) |
+| Block compression | `bz2` in the standard library (BWT + MTF + Huffman) |
+
+For text, an important practical decision is **which symbols** to index. On bytes, searching a multibyte Unicode character works directly (UTF-8 preserves code-point order) and the alphabet is small. On tokenizer tokens, the alphabet has tens of thousands of symbols, text integers occupy 2 or 4 bytes, and the suffix array is shorter (one token covers several bytes), as LLM deduplication and $n$-gram counting tools do. In either case, when the suffix array does not fit in RAM, build it in pieces and merge on disk using the <Ref to="m08.external-memory-model">external-memory model</Ref> principles.
+
+## Common mistakes
+
+<Warning title="Forgetting the unique sentinel">
+Without a unique minimum $\texttt{\textdollar}$ at the end, one suffix can prefix another (in `banana`, `a` prefixes `ana`), Kasai's loop can leave the text, BWT cannot be inverted (without a sentinel the text rotation is unknown), and backward search loses the rotation–suffix correspondence. For real text choose an absent sentinel smaller than everything: `'$'` fails if the text has spaces or line breaks, which are smaller; byte 0 works.
+</Warning>
+
+<Warning title="Sorting suffix copies with sorted">
+`sorted(range(n), key=lambda i: T[i:])` uses $n(n+1)/2$ characters of memory and up to $\bigO(n^2 \log n)$ time. It is a reference for texts of thousands of characters, not a construction. Use prefix doubling with radix sort, SA-IS or a library.
+</Warning>
+
+<Warning title="Taking lcp[r] as any two suffixes' LCP">
+The array stores LCP between ordered neighbors. For rows $a < b$ it is $\min_{a < r \le b}\mathrm{lcp}[r]$, and an algorithm with many queries needs a sparse table or other RMQ structure. A typical symptom: finding nonexistent “repetitions” when comparing separated rows.
+</Warning>
+
+<Warning title="Expecting BWT to compress on its own">
+BWT only reorders: same length, frequencies and order-0 entropy. Subsequent MTF, run encoding and entropy coding produce compression by exploiting runs BWT creates.
+</Warning>
+
+<Warning title="Sampling SA by rows instead of positions">
+If SA rows $0, s, 2s, \dots$ are stored, nothing bounds the worst-case LF steps to reach one: LF walks text backward, not rows. In random-like texts expected steps are on the order of $s$, and some aligners accept that risk to save the marker vector, but there is no guarantee. To bound steps by $s - 1$, sample text positions that are multiples of $s$ and mark their rows in a bit vector.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="banana-distintas" title="Distinct substrings of banana" difficulty={1} question="Calculate by hand the suffix array and LCP array of $\texttt{banana\textdollar}$ and use them to find the number of distinct nonempty substrings of $\texttt{banana}$ (without the sentinel)." answer={15} hints={[String.raw`Sort the 7 suffixes: $\texttt{\textdollar}$, $\texttt{a\textdollar}$, $\texttt{ana\textdollar}$, ...`, String.raw`The number of distinct substrings is $m(m+1)/2 - \sum_r \mathrm{lcp}[r]$, with $m = 6$.`]} solution="$\mathrm{SA} = [6, 5, 3, 1, 0, 4, 2]$ and $\mathrm{lcp} = [0, 0, 1, 3, 0, 0, 2]$, whose sum is 6. There are $6 \cdot 7/2 = 21$ substrings counting repetitions, so there are $21 - 6 = 15$ distinct ones: `a`, `b`, `n`, `an`, `ba`, `na`, `ana`, `ban`, `nan`, `anan`, `bana`, `nana`, `anana`, `banan` and `banana`." commonMistakes={{ "21": "That counts all substrings with repetition: subtract the LCP sum.", "6": "That is the LCP array sum, which must be subtracted.", "22": String.raw`You also counted the 7 substrings ending in the sentinel, one per suffix of $\texttt{banana\textdollar}$. The question asks for those of $\texttt{banana}$.`, "16": "You counted the empty substring." }} />
+
+<Quiz id="bwt-banana" title="The BWT of banana$" difficulty={1} question="What is the Burrows-Wheeler transform of $\texttt{banana\textdollar}$, with $\texttt{\textdollar}$ smaller than letters?" options={["`b$nnaaa`", "`annb$aa`", "`$aaabnn`", "`nnbaaa`"]} answer={1} optionNotes={[String.raw`You took the character **after** each suffix, $t_{\mathrm{SA}[r] + 1}$, rather than before. Column $L$ is the last of each rotation, the character preceding the suffix.`, String.raw`Correct: with $\mathrm{SA} = [6, 5, 3, 1, 0, 4, 2]$, $L[r] = t_{\mathrm{SA}[r] - 1}$ gives positions $5, 4, 2, 0, -1, 3, 1$, namely $\texttt{a, n, n, b, \textdollar, a, a}$.`, "That is column $F$: sorted text. It does not reveal text order, so the transform is the last column.", String.raw`That is the BWT of rotations of $\texttt{banana}$ without a sentinel. Without it the original text rotation is unknown and inversion is impossible; with it the answer has 7 characters.`]} explanation="BWT is read from the suffix array without constructing the matrix: $L[r]$ is the character preceding the suffix in row $r$, and that of the full suffix (row with $\mathrm{SA}[r] = 0$) is the sentinel." />
+
+<NumericExercise id="rondas-duplicacion" title="Worst-case doubling rounds" difficulty={2} question="How many doubling rounds (after round 0, which sorts by first character) does prefix doubling need for text $\texttt{a}^{15}\texttt{\textdollar}$ of 16 characters?" answer={4} hints={["After $k$ rounds ranks are those of prefixes of length $2^k$.", String.raw`All ranks differ when $2^k$ exceeds maximum LCP between two suffixes. What is it here?`]} solution="Maximum LCP is that of $\texttt{a}^{15}\texttt{\textdollar}$ and $\texttt{a}^{14}\texttt{\textdollar}$: 14 characters. We need $2^k > 14$, namely $k = 4$ ($L = 16$). With $k = 3$ ($L = 8$), suffixes with at least 8 a's still tie. The theorem gives $\lceil \log_2 15 \rceil = 4$, matching general bound $\lceil \log_2 n \rceil = 4$: this is the worst case." commonMistakes={{ "3": "With $L = 8$ suffixes starting with 8 a's still tie (there are 8). We need $2^k > 14$.", "15": "That would be rounds extending prefixes one at a time. Doubling doubles length each round.", "16": "That is final prefix length, $L = 2^4$, not the round count.", "5": "At $k = 4$ we already have $2^4 = 16 > 14$; another round is unnecessary." }} />
+
+<NumericExercise id="nodos-panamabananas" title="Internal suffix-tree nodes" difficulty={2} question="Text $\texttt{panamabananas\textdollar}$ ($n = 14$) has $\mathrm{SA} = [13, 5, 3, 1, 7, 9, 11, 6, 4, 2, 8, 10, 0, 12]$ and LCP array $[0, 0, 1, 1, 3, 3, 1, 0, 0, 0, 2, 2, 0, 0]$. How many internal nodes, counting the root, does its suffix tree have?" answer={4} hints={["Each non-root internal node is an LCP interval: a maximal row segment whose suffixes share a prefix, with at least two leaves. Its depth is the minimum LCP inside the segment.", String.raw`Non-root internal nodes correspond to substrings occurring at least twice followed by two distinct characters. Inspect prefixes shared by rows 1 to 6, 3 to 5 and 9 to 11.`]} solution="Besides the root there are 3: `a` (rows 1 to 6, depth 1), `ana` (rows 3 to 5, depth 3) and `na` (rows 9 to 11, depth 2). Total 4. The two 3s in the array are the same node `ana`, with three children (`anam...`, `anan...` and `anas$`); the two 2s are node `na`, also with three children; and the three 1s are node `a`, with four children. General bound is $n - 1 = 13$: a node with many children saves internal nodes." commonMistakes={{ "3": "The root, which the question asks to count, is missing.", "7": "You counted a node for each nonzero LCP value. Equal values within one LCP interval are the same node: both 3s are `ana` and both 2s are `na`.", "5": "You counted `a` twice: the 1s in rows 2, 3 and 6 belong to the same interval (rows 1 to 6), even though the run of 3s separates them. An LCP interval can contain deeper intervals.", "13": "That is bound $n - 1$, reached only when all internal nodes have exactly two children. Here the root has seven and node `a` four.", "14": "Those are leaves (suffixes), not internal nodes." }} />
+
+<NumericExercise id="muestras-genoma" title="A genome's SA sample" difficulty={2} question="An FM-index of the human genome ($n = 3.1\times 10^9$) stores the suffix array only at text positions divisible by $s = 32$, using 4-byte integers. How many MB (of $10^6$ bytes) does the sample occupy?" answer={387.5} rtol={0.01} hints={["Store $n/s$ values.", "Each value occupies 4 bytes."]} solution="$n/s = 3.1\times 10^9/32 = 9.6875\times 10^7$ 4-byte values: $3.875\times 10^8$ bytes, or 387.5 MB. In exchange, locating an occurrence takes at most 31 LF steps. Full SA takes $4n = 12\,400$ MB, 32 times more. ($4n$ fits in 32 bits because $n < 2^{32} \approx 4.29\times 10^9$.)" commonMistakes={{ "12400": "That is the full unsampled SA: $4n$ bytes.", "96.875": "That is the number of values in millions; multiply by 4 bytes each.", "775": "That is BWT size packed at 2 bits per base, not sample size." }} />
+
+<Quiz id="elegir-indice" title="Which structure for each job?" difficulty={2} question="Three jobs: (A) locate hundreds of millions of short reads in the human genome, with arbitrary patterns and a 16 GB machine; (B) scan network traffic in real time for 10,000 fixed signatures known in advance; (C) find all fragments of at least 50 tokens repeated in a pretraining corpus. Which combination is most sensible?" options={["(A) suffix tree; (B) traffic suffix array; (C) FM-index.", "(A) Aho-Corasick with reads as patterns; (B) Aho-Corasick; (C) suffix tree.", "(A) FM-index; (B) Aho-Corasick; (C) suffix array with LCP.", "(A) suffix array; (B) traffic FM-index; (C) Rabin-Karp with 50-token windows."]} answer={2} optionNotes={[String.raw`The genome suffix tree would occupy roughly 30 to 60 GB, exceeding 16. Indexing a stream is pointless: text keeps changing and every byte is examined only once. The FM-index counts given patterns, but does not naturally enumerate repetitions.`, String.raw`Aho-Corasick over $10^8$ reads needs a huge trie and does not handle sequencing errors well; aligners index the fixed genome, not reads. For (C), suffix trees work in theory, but hundreds of GB of corpus do not fit at 10 to 20 bytes per character: hence suffix arrays.`, String.raw`Correct. (A) Text is fixed and enormous and queries numerous: the genome FM-index uses about 2 GB and counts each read in $\bigO(m)$ rank queries. (B) Patterns are fixed and text is a stream that cannot be indexed: a pattern automaton traverses it once in $\bigO(n + z)$. (C) Repetitions are peaks in LCP, found by one linear pass.`, String.raw`The complete genome suffix array takes over 12 GB with 32-bit integers, near the limit. A stream FM-index has the same problem as any text index: text does not stay still. Rabin-Karp with windows of 50 detects repetitions of exactly 50 tokens (with hashes and collision risk), but does not directly give maximal repetitions or their lengths.`]} explanation="The key question is what is fixed: if text, index text (FM-index when memory matters, SA + LCP for repetitions); if patterns, index patterns (Aho-Corasick)." />
+
+<ProofExercise id="lema-kasai" title="Kasai's lemma and linear cost" difficulty={3} statement="For every position $i$ with $\mathrm{rank}[i] > 0$ and $i + 1 < n$, $\mathrm{lcp}[\mathrm{rank}[i+1]] \ge \mathrm{lcp}[\mathrm{rank}[i]] - 1$. Consequently Kasai's algorithm makes $\bigO(n)$ comparisons." setup="Let $h = \mathrm{lcp}[\mathrm{rank}[i]]$. If $h \le 1$, the inequality is trivial ($\mathrm{lcp} \ge 0 \ge h - 1$). Suppose $h \ge 2$ and let $j = \mathrm{SA}[\mathrm{rank}[i] - 1]$ be the position of the suffix preceding $T_i$ in the array." steps={[
+  { prompt: String.raw`What do you know about $T_j$ versus $T_i$?`, options: [String.raw`$T_j < T_i$ and their first $h$ characters match; in particular $t_j = t_i$.`, String.raw`$j = i - 1$, because adjacent array suffixes are adjacent in text.`, String.raw`$T_j$ prefixes $T_i$.`], answer: 0, optionNotes: [String.raw`Correct: this is the definition of predecessor and $\mathrm{lcp}$.`, String.raw`False in general: in $\texttt{banana\textdollar}$ the predecessor of $T_1 = \texttt{anana\textdollar}$ is $T_3 = \texttt{ana\textdollar}$.`, String.raw`Impossible: the unique sentinel prevents one suffix being a proper prefix of another.`] },
+  { prompt: String.raw`Remove each first character. How are $T_{j+1}$ and $T_{i+1}$ related?`, options: [String.raw`$T_{j+1} < T_{i+1}$ and they share their first $h - 1$ characters.`, String.raw`$T_{j+1} > T_{i+1}$, because removing a character reverses order.`, String.raw`They share $h$ characters because $T_j$ and $T_i$ shared $h$.`], answer: 0, optionNotes: [String.raw`Correct. Since $t_j = t_i$, the first difference between $T_j$ and $T_i$ was at position $h \ge 1$, and between $T_{j+1}$ and $T_{i+1}$ it is at $h - 1$ with the same result. Both exist because $j, i < n - 1$ (if either were the sentinel, they would not share $h \ge 2$ characters).`, "The first character matched, so the same character pair decides comparison: order is preserved.", "One common character was removed: $h - 1$ remain."] },
+  { prompt: String.raw`Let $k$ be the predecessor of $T_{i+1}$ in the array. Where is it?`, options: [String.raw`Always $k = j + 1$.`, String.raw`$T_{j+1} \le T_k < T_{i+1}$: the predecessor is the largest suffix below $T_{i+1}$, and $T_{j+1}$ is one.`, String.raw`$k = j$, because predecessors are preserved.`], answer: 1, optionNotes: [String.raw`Not necessarily: other suffixes may lie between $T_{j+1}$ and $T_{i+1}$. In $\texttt{banana\textdollar}$, with $i = 1$ and $j = 3$, $T_4 = \texttt{na\textdollar}$ and $T_2 = \texttt{nana\textdollar}$ are neighbors, but in $\texttt{abcxbdabe\textdollar}$, with $i = 6$ ($\texttt{abe\textdollar}$) and $j = 0$, between $T_1 = \texttt{bcxbdabe\textdollar}$ and $T_7 = \texttt{be\textdollar}$ lies $T_4 = \texttt{bdabe\textdollar}$.`, String.raw`Correct. It may be $k = j + 1$ or other suffixes may intervene; either way works.`, String.raw`$T_j$ starts with $t_i$, not $t_{i+1}$; there is no reason it neighbors $T_{i+1}$.`] },
+  { prompt: String.raw`How do you conclude $\mathrm{lcp}[\mathrm{rank}[i+1]] \ge h - 1$?`, options: [String.raw`$T_{j+1}$ and $T_{i+1}$ start with the same string $u$ of length $h - 1$, and every suffix between them does too (truncation monotonicity); in particular $T_k$, so $\mathrm{LCP}(T_k, T_{i+1}) \ge h - 1$.`, String.raw`By the minimum theorem, $\mathrm{LCP}(T_k, T_{i+1}) = h - 1$ exactly.`, String.raw`Because $\mathrm{lcp}$ increases in text order.`], answer: 0, optionNotes: ["Exactly: the same argument as for a pattern interval.", "Only the inequality is guaranteed: $T_k$ may share more with $T_{i+1}$ than $T_{j+1}$ does.", String.raw`False: in $\texttt{banana\textdollar}$, text-order LCPs are $0, 3, 2, 1, 0, 0, 0$: they decrease.`] },
+  { prompt: String.raw`Why does the algorithm make $\bigO(n)$ comparisons?`, options: [String.raw`$h$ starts at 0, never exceeds $n$ and falls by at most 1 per iteration: there are at most $2n$ increments (matching comparisons) and $n$ failing comparisons.`, String.raw`Each iteration makes $\bigO(1)$ comparisons.`, String.raw`Each iteration makes $\bigO(h)$ comparisons and $\sum h = \bigO(n)$.`], answer: 0, optionNotes: ["Correct: a potential argument using $h$ as potential. The total bound is $3n$.", "No: one iteration can make many comparisons (at the beginning of a repetitive segment). The sum is bounded.", String.raw`$\sum_r \mathrm{lcp}[r]$ can be $\Theta(n^2)$ (in $\texttt{a}^{n-1}\texttt{\textdollar}$); the number of **increments** is linear because we do not restart at 0.`] }
+]} conclusion="The lemma permits starting each comparison at $h - 1$ instead of 0, and potential $h$ bounds total work by $3n$ comparisons: Kasai is $\bigO(n)$." />
+
+<ProofExercise id="correspondencia-lf" title="LF inverts BWT" difficulty={3} statement="Let $r_1 < r_2$ be two rows of the sorted rotation matrix with $L[r_1] = L[r_2] = c$. Their shifted rotations (with $c$ in front) lie in rows $\mathrm{LF}(r_1) < \mathrm{LF}(r_2)$. Thus the $k$-th $c$ of $L$ is the $k$-th $c$ of $F$, $\mathrm{LF}(r) = C[c] + \mathrm{rank}_c(L, r)$, and applying LF from row 0 reconstructs the text." setup="Call the rotation in row $r$ $R_r$ and write $R_r = X_r\,c$, where $X_r$ is its first $n - 1$ characters. The shifted rotation is $c\,X_r$." steps={[
+  { prompt: String.raw`Why does $R_{r_1} < R_{r_2}$ imply $X_{r_1} < X_{r_2}$?`, options: [String.raw`The two rotations are distinct and differ at latest at their $\texttt{\textdollar}$, which is not last because their last character is $c \ne \texttt{\textdollar}$. Thus the first difference lies inside $X$.`, String.raw`Because removing the last character never changes a string comparison.`, String.raw`Because $X_{r_1}$ and $X_{r_2}$ are suffixes of $T$.`], answer: 0, optionNotes: [String.raw`Correct. If the first difference were at the final character, rotations would match in their first $n - 1$ characters including their $\texttt{\textdollar}$, and would be the same rotation.`, String.raw`False generally: $\texttt{ab} < \texttt{ac}$, but removing the last character makes both $\texttt{a}$. Here the sentinel makes it work.`, String.raw`$X_r$ is a suffix of $T$ followed by a prefix; what matters is the first difference.`] },
+  { prompt: String.raw`What follows for shifted rotations?`, options: [String.raw`$c\,X_{r_1} > c\,X_{r_2}$, because shifting reverses order.`, "They cannot be compared because shifted rotations are no longer sorted.", String.raw`$c\,X_{r_1} < c\,X_{r_2}$: prepending the same character preserves order. Thus $\mathrm{LF}(r_1) < \mathrm{LF}(r_2)$.`], answer: 2, optionNotes: ["No: with the same first character, the remainder decides and preserves order.", "Every rotation has a matrix row; shifted rotations are rotations like the others.", "Correct: lexicographic order first compares $c$ (a tie), then $X$."] },
+  { prompt: String.raw`How does $\mathrm{LF}(r) = C[c] + \mathrm{rank}_c(L, r)$ follow?`, options: [String.raw`Rotations starting with $c$ occupy rows $C[c], C[c] + 1, \dots$ (the $c$ block in $F$). LF is an increasing bijection from rows with $L = c$ into that block, so the $k$-th (with $k = \mathrm{rank}_c(L, r)$, starting at 0) goes to row $C[c] + k$.`, String.raw`Because $C[c]$ counts rows with $L = c$.`, String.raw`Because LF is the identity on rows starting with $c$.`], answer: 0, optionNotes: ["Exactly. There are as many $c$s in $L$ as in $F$ (the same multiset of characters), and an increasing bijection between equal-sized ordered sets must pair the $k$-th with the $k$-th.", String.raw`$C[c]$ counts characters **less** than $c$, where the $c$ block starts in column $F$.`, "LF takes row $r$ to the rotation starting one character earlier in text: generally another row."] },
+  { prompt: "How is the text reconstructed?", options: [String.raw`Row 0 is rotation $\texttt{\textdollar}\,t_0 \cdots t_{n-2}$, so $L[0] = t_{n-2}$; applying LF moves one position back: read $t_{n-2}, t_{n-3}, \dots, t_0$ and reverse the order.`, String.raw`By reading $F$ from top to bottom.`, String.raw`By applying LF from row $n - 1$ and reading text left to right.`], answer: 0, optionNotes: [String.raw`Correct: $n - 1$ LF steps, each with a rank query.`, "$F$ is sorted text: its order is lost.", String.raw`Row $n - 1$ is the largest rotation, unrelated to the text beginning. LF moves backward, so text emerges right to left starting from the sentinel row.`] }
+]} conclusion="LF correspondence makes BWT invertible with only $L$ and $C$, and is the same operation backward search applies to entire row intervals." />
+
+<CodeExercise id="subcadenas-distintas" title="Distinct substrings with SA and LCP" difficulty={2} prompt="Implement `subcadenas_distintas(t)`, returning the number of distinct nonempty substrings of string `t` (which does not contain the character `'\x00'`), using a suffix array and LCP array. Tests compare with the set of all substrings in small texts and test 5000-character texts, where enumerating substrings is impractical. You may use `sa_duplicacion` and `kasai` from the lab or write your own." starter={`def subcadenas_distintas(t):
+    """Número de subcadenas distintas no vacías de t."""
+    m = len(t)
+    # tu código: array de sufijos de t + centinela, array LCP y la fórmula del recuento
+    return m * (m + 1) // 2`} tests={String.raw`import random
+
+def _fuerza_bruta(t):
+    return len({t[i:j] for i in range(len(t)) for j in range(i + 1, len(t) + 1)})
+
+def test_ejemplos():
+    "banana, mississippi y casos límite"
+    for t, esperado in [("banana", 15), ("mississippi", 53), ("", 0), ("a", 1), ("aaaa", 4), ("abcd", 10)]:
+        r = subcadenas_distintas(t)
+        assert r == esperado, f"{t!r}: esperaba {esperado}, obtuve {r}"
+
+def test_aleatorios():
+    "300 textos aleatorios cortos frente al conjunto de subcadenas"
+    rng = random.Random(7)
+    for _ in range(300):
+        t = "".join(rng.choice("ab c\n"[: rng.randint(1, 5)]) for _ in range(rng.randint(0, 30)))
+        assert subcadenas_distintas(t) == _fuerza_bruta(t), f"falla con {t!r}"
+
+def test_grandes():
+    "Textos de 5000 caracteres con respuesta conocida"
+    assert subcadenas_distintas("a" * 5000) == 5000, "a^n tiene n subcadenas distintas"
+    assert subcadenas_distintas("ab" * 2500) == 9999, "(ab)^k con n = 2k tiene 2n - 1 subcadenas distintas"
+    t = "abc" * 1666 + "ab"
+    assert subcadenas_distintas(t) == 3 * len(t) - 3, "(abc)^k ab tiene 3n - 3 subcadenas distintas"`} solution={String.raw`def subcadenas_distintas(t):
+    s = t + "\x00"                       # centinela único y mínimo
+    n = len(s)
+    # duplicación de prefijos (ordenando pares con sort: suficiente aquí)
+    rango = [ord(c) for c in s]
+    sa = list(range(n))
+    L = 1
+    while True:
+        clave = lambda i: (rango[i], rango[i + L] if i + L < n else -1)
+        sa.sort(key=clave)
+        nuevo = [0] * n
+        for k in range(1, n):
+            nuevo[sa[k]] = nuevo[sa[k - 1]] + (clave(sa[k]) != clave(sa[k - 1]))
+        rango = nuevo
+        if rango[sa[-1]] == n - 1:
+            break
+        L *= 2
+    # Kasai
+    h, total_lcp = 0, 0
+    for i in range(n):
+        r = rango[i]
+        if r == 0:
+            h = 0
+            continue
+        j = sa[r - 1]
+        while s[i + h] == s[j + h]:
+            h += 1
+        total_lcp += h
+        if h:
+            h -= 1
+    m = len(t)
+    return m * (m + 1) // 2 - total_lcp`} hints={[String.raw`Add a sentinel absent from the text and smaller than everything, such as $\texttt{\textbackslash x00}$, and build the suffix array of $t$ plus the sentinel.`, String.raw`The requested count is $m(m+1)/2 - \sum_r \mathrm{lcp}[r]$ with $m = \abs{t}$: the sentinel does not alter LCPs between suffixes of $t$.`, "With lab functions `sa_duplicacion` and `kasai` applied to t plus the sentinel, the function takes three lines."]} />
+
+
+## Summary
+
+<KeyIdea>Every substring prefixes a suffix: sorting suffixes once turns any search into binary search and any repetition into an LCP-array peak; BWT, that same order read one character to the left, enables searching without storing the text or full order.</KeyIdea>
+
+- The **suffix array** is the permutation sorting suffixes of $T\texttt{\textdollar}$; pattern occurrences form a row interval found by two binary searches in $\bigO(m\log n)$, or $\bigO(m + \log n)$ with LCP information.
+- **Prefix doubling** sorts by the first $1, 2, 4, \dots$ characters using rank pairs and radix sort: $\lceil\log_2(\ell_{\max} + 1)\rceil$ rounds of $\bigO(n)$. SA-IS does it in $\bigO(n)$ with induced sorting.
+- The **LCP array** stores neighbors' common prefix; an arbitrary pair's LCP is a range minimum (RMQ). **Kasai** computes it in $\bigO(n)$ by traversing in text order, because LCP falls by at most 1 from one suffix to the next.
+- Longest repetition, distinct substrings ($m(m+1)/2 - \sum\mathrm{lcp}$) and longest common substring of two texts are solved with one LCP pass.
+- The **suffix tree** is the compact trie of suffixes, with $\bigO(n)$ nodes; its ordered leaves are SA and common ancestors' string depth for neighboring leaves is LCP. Ukkonen builds it online in linear time, but SA with LCP does the same using far less memory.
+- **BWT** is the last column of sorted rotations, $L[r] = t_{\mathrm{SA}[r]-1}$. It does not compress on its own but groups characters with the same context, exploited by MTF plus entropy coding (bzip2). It is inverted using $\mathrm{LF}(r) = C[c] + \mathrm{rank}_c(L, r)$.
+- The **FM-index** counts occurrences of $P$ with $2m$ rank queries (backward search), locates using LF to an SA sampled every $s$ text positions, and occupies less than uncompressed text (with compressed BWT, on the order of compressed text): it is the index used by genomic aligners.

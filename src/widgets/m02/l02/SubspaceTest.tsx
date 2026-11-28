@@ -140,7 +140,7 @@ function SetShape({ id }: { id: SetId }) {
   return <Polygon points={pts} fill={fill} fillOpacity={0.12} stroke={fill} width={1.6} />;
 }
 
-function Check1({ ok, label }: { ok: boolean; label: string }) {
+function Check1({ ok, label, locale }: { ok: boolean; label: string; locale: 'es' | 'en' }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--ink)' }}>
       <span
@@ -159,13 +159,14 @@ function Check1({ ok, label }: { ok: boolean; label: string }) {
         {ok ? <Check size={13} strokeWidth={3} /> : <X size={13} strokeWidth={3} />}
       </span>
       <RichText text={label} />
-      <span style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', fontWeight: 600, color: ok ? 'var(--success-ink)' : 'var(--danger-ink)' }}>{ok ? 'sí' : 'no'}</span>
+      <span style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', fontWeight: 600, color: ok ? 'var(--success-ink)' : 'var(--danger-ink)' }}>{ok ? (locale === 'en' ? 'yes' : 'sí') : 'no'}</span>
     </div>
   );
 }
 
 /** Criterio de subespacio en el plano: ¿se queda dentro del conjunto la suma de dos elementos y un múltiplo? */
-export default function SubspaceTest() {
+export default function SubspaceTest({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [id, setId] = useState<SetId>('half');
   const spec = SETS[id];
   const [u, setU] = useState<Vec2>(spec.start.u);
@@ -203,15 +204,16 @@ export default function SubspaceTest() {
 
   return (
     <Widget
-      hint="Arrastra $\vb{u}$ y $\vb{w}$ (se mueven dentro de $S$) y cambia $\lambda$. ¿Puedes sacar $\vb{u} + \vb{w}$ o $\lambda\vb{u}$ de $S$?"
+      locale={locale}
+      hint={en ? "Drag $\\vb{u}$ and $\\vb{w}$ (they stay in $S$) and change $\\lambda$. Can you move $\\vb{u} + \\vb{w}$ or $\\lambda\\vb{u}$ outside $S$?" : "Arrastra $\\vb{u}$ y $\\vb{w}$ (se mueven dentro de $S$) y cambia $\\lambda$. ¿Puedes sacar $\\vb{u} + \\vb{w}$ o $\\lambda\\vb{u}$ de $S$?"}
       onReset={() => choose('half')}
       controls={
         <>
-          <Select label="Conjunto $S$" value={id} onChange={choose} options={OPTIONS} />
+          <Select label={en ? "Set $S$" : "Conjunto $S$"} value={id} onChange={choose} options={en ? [{ value: 'line0', label: 'Line through origin' }, { value: 'line1', label: 'Offset line' }, { value: 'union', label: 'Union of two lines' }, { value: 'half', label: 'Half-plane y ≥ 0' }, { value: 'disk', label: 'Disk of radius 2' }] : OPTIONS} />
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink)', marginTop: -4 }}>
             <RichText text={`$${spec.tex}$`} />
           </div>
-          <Slider label="Escalar $\lambda$" value={lambda} min={-2.5} max={2.5} step={0.1} onChange={setLambda} format={(v) => fmt(v, 1)} />
+          <Slider label={en ? "Scalar $\\lambda$" : "Escalar $\\lambda$"} value={lambda} min={-2.5} max={2.5} step={0.1} onChange={setLambda} format={(v) => fmt(v, 1)} />
           <div>
             <Button
               onClick={() => {
@@ -222,23 +224,29 @@ export default function SubspaceTest() {
                 setLambda(spec.counter.lambda);
               }}
             >
-              {spec.counter ? 'Mostrar un contraejemplo' : 'Ver la respuesta'}
+              {spec.counter ? (en ? 'Show a counterexample' : 'Mostrar un contraejemplo') : (en ? 'Show the answer' : 'Ver la respuesta')}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Check1 ok={zeroIn} label="$\vb{0} \in S$" />
-          <Check1 ok={sumIn} label="$\vb{u} + \vb{w} \in S$" />
-          <Check1 ok={multIn} label="$\lambda\vb{u} \in S$" />
+          <Check1 locale={locale} ok={zeroIn} label="$\vb{0} \in S$" />
+          <Check1 locale={locale} ok={sumIn} label="$\vb{u} + \vb{w} \in S$" />
+          <Check1 locale={locale} ok={multIn} label="$\lambda\vb{u} \in S$" />
           {revealed ? (
             <Callout tone={spec.subspace ? 'good' : 'warn'}>
-              <RichText text={spec.verdict} />
+              <RichText text={en ? ({
+line0: 'This is a subspace: it contains $\\vb{0}$ and every combination $a\\vb{u} + b\\vb{w}$ of vectors on the line remains on it. There is no counterexample.',
+line1: 'Not a subspace: it excludes $\\vb{0}$, and the sum of two points lies on a parallel line displaced twice as far (red). It is an **affine** subspace: a translated subspace.',
+union: 'Not a subspace: scalar multiplication is closed, but the sum of vectors from different lines lies on neither.',
+half: 'Not a subspace: it is closed under addition and scalars $\\lambda \\ge 0$ (a **convex cone**) but not under negative scalars.',
+disk: 'Not a subspace: a subspace other than $\\{\\vb{0}\\}$ is never bounded, since it contains $\\lambda\\vb{u}$ for every $\\lambda$.',
+})[id] : spec.verdict} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Busca $\vb{u}, \vb{w} \in S$ y un $\lambda$ que saquen el resultado de $S$, o convéncete de que no existen." />
+              <RichText text={en ? "Find $\\vb{u}, \\vb{w} \\in S$ and a $\\lambda$ that move the result outside $S$, or convince yourself none exist." : "Busca $\\vb{u}, \\vb{w} \\in S$ y un $\\lambda$ que saquen el resultado de $S$, o convéncete de que no existen."} />
             </Callout>
           )}
         </>
@@ -247,15 +255,15 @@ export default function SubspaceTest() {
       <div style={{ padding: '0 2px 8px' }}>
         <Legend
           items={[
-            { label: 'conjunto $S$', color: 'var(--ink-3)', kind: 'area' },
+            { label: (en ? 'set $S$' : 'conjunto $S$'), color: 'var(--ink-3)', kind: 'area' },
             { label: '$\\vb{u}$', color: ROLE.u, kind: 'arrow' },
             { label: '$\\vb{w}$', color: 'var(--viz-2)', kind: 'arrow' },
-            { label: 'resultado en $S$', color: good, kind: 'arrow' },
-            { label: 'resultado fuera de $S$', color: bad, kind: 'dash' },
+            { label: (en ? 'result in $S$' : 'resultado en $S$'), color: good, kind: 'arrow' },
+            { label: (en ? 'result outside $S$' : 'resultado fuera de $S$'), color: bad, kind: 'dash' },
           ]}
         />
       </div>
-      <Plot x={[-4.5, 4.5]} y={[-3.2, 3.8]} ariaLabel="Conjunto S del plano, dos de sus elementos, su suma y un múltiplo">
+      <Plot x={[-4.5, 4.5]} y={[-3.2, 3.8]} ariaLabel={en ? "Set S in the plane, two elements, their sum and a scalar multiple" : "Conjunto S del plano, dos de sus elementos, su suma y un múltiplo"}>
         <SetShape id={id} />
         {id === 'line1' && !sumIn && <InfiniteLine point={[2 * Q[0], 2 * Q[1]]} direction={D1} color={bad} width={1.2} opacity={0.45} />}
         <Segment from={u} to={sum} color="var(--ink-3)" width={1.2} dashed />

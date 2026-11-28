@@ -76,7 +76,8 @@ function DrawLayer({ active, onPoint, onEnd }: { active: boolean; onPoint: (p: V
   );
 }
 
-export default function SameStats() {
+export default function SameStats({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('anscombe');
   const [sel, setSel] = useState(0);
   const [shape, setShape] = useState<ShapeKey>('circle');
@@ -161,31 +162,31 @@ export default function SameStats() {
   const readouts =
     mode === 'anscombe' ? (
       <>
-        <Readout label={`Conjunto ${ROMAN[sel]}: $\\bar x$`} value={num(sA.mx, 2)} />
+        <Readout label={`${en ? 'Dataset' : 'Conjunto'} ${ROMAN[sel]}: $\\bar x$`} value={num(sA.mx, 2)} />
         <Readout label="$s_x^2$" value={num(sA.vx, 2)} />
         <Readout label="$\bar y$" value={num(sA.my, 2)} />
         <Readout label="$s_y^2$" value={num(sA.vy, 2)} />
-        <Readout label="$r$ de Pearson" value={num(sA.r, 3)} emphasis />
-        <Readout label="Recta de mínimos cuadrados" value={`y = ${num(sA.a, 2)} + ${num(sA.b, 3)}x`} />
+        <Readout label={en ? "Pearson's $r$" : "$r$ de Pearson"} value={num(sA.r, 3)} emphasis />
+        <Readout label={en ? 'Least-squares line' : 'Recta de mínimos cuadrados'} value={`y = ${num(sA.a, 2)} + ${num(sA.b, 3)}x`} />
         <Callout tone="warn">
-          <RichText text="Los cuatro conjuntos dan estos mismos números (con tres cifras, $r$ varía entre 0.816 y 0.817) y los cuatro dibujos no se parecen en nada." />
+          <RichText text={en ? 'All four datasets produce the same numbers (to three digits, $r$ ranges from 0.816 to 0.817), yet their plots look completely different.' : 'Los cuatro conjuntos dan estos mismos números (con tres cifras, $r$ varía entre 0.816 y 0.817) y los cuatro dibujos no se parecen en nada.'} />
         </Callout>
       </>
     ) : (
       <>
-        <Readout label="$\bar x$ (inicial → actual)" value={`${num(REF.mx, 2)} → ${num(cur.mx, 2)}`} emphasis={same(cur.mx, REF.mx)} />
+        <Readout label={en ? '$\\bar x$ (initial → current)' : '$\\bar x$ (inicial → actual)'} value={`${num(REF.mx, 2)} → ${num(cur.mx, 2)}`} emphasis={same(cur.mx, REF.mx)} />
         <Readout label="$\bar y$" value={`${num(REF.my, 2)} → ${num(cur.my, 2)}`} emphasis={same(cur.my, REF.my)} />
         <Readout label="$s_x$" value={`${num(REF.sx, 2)} → ${num(cur.sx, 2)}`} emphasis={same(cur.sx, REF.sx)} />
         <Readout label="$s_y$" value={`${num(REF.sy, 2)} → ${num(cur.sy, 2)}`} emphasis={same(cur.sy, REF.sy)} />
         <Readout label="$r$" value={`${num(REF.r, 2)} → ${num(cur.r, 2)}`} emphasis={same(cur.r, REF.r)} />
-        <Readout label="Distancia media a la forma" value={Number.isFinite(dist) ? num(dist, 2) : 'sin forma'} />
+        <Readout label={en ? 'Mean distance to shape' : 'Distancia media a la forma'} value={Number.isFinite(dist) ? num(dist, 2) : en ? 'no shape' : 'sin forma'} />
         {allSame && steps.current > 0 && dist < 3 ? (
           <Callout tone="good">
-            <RichText text="Los cinco números siguen idénticos a dos decimales y la nube ya dibuja otra cosa." />
+            <RichText text={en ? 'All five numbers remain identical to two decimal places, but the cloud now depicts something else.' : 'Los cinco números siguen idénticos a dos decimales y la nube ya dibuja otra cosa.'} />
           </Callout>
         ) : !allSame ? (
           <Callout tone="warn">
-            <RichText text="Sin la restricción, los resúmenes se han movido: ya no describen la nube de partida." />
+            <RichText text={en ? 'Without the constraint, the summaries have changed: they no longer describe the original cloud.' : 'Sin la restricción, los resúmenes se han movido: ya no describen la nube de partida.'} />
           </Callout>
         ) : null}
       </>
@@ -193,6 +194,7 @@ export default function SameStats() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setMode('anscombe');
         setSel(0);
@@ -201,11 +203,11 @@ export default function SameStats() {
         setStroke([]);
         resetCloud();
       }}
-      hint={mode === 'anscombe' ? 'Elige un conjunto y compara sus resúmenes con los de los otros tres.' : 'Elige una forma, pulsa «Deformar» y mira los cinco números. También puedes dibujar la tuya.'}
+      hint={mode === 'anscombe' ? (en ? 'Choose a dataset and compare its summaries with the other three.' : 'Elige un conjunto y compara sus resúmenes con los de los otros tres.') : (en ? 'Choose a shape, press Morph and watch the five numbers. You can also draw your own.' : 'Elige una forma, pulsa «Deformar» y mira los cinco números. También puedes dibujar la tuya.')}
       controls={
         <>
           <Segmented<Mode>
-            label="Datos"
+            label={en ? 'Data' : 'Datos'}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -213,12 +215,12 @@ export default function SameStats() {
             }}
             options={[
               { value: 'anscombe', label: 'Anscombe' },
-              { value: 'morph', label: 'Nubes' },
+              { value: 'morph', label: en ? 'Clouds' : 'Nubes' },
             ]}
           />
           {mode === 'anscombe' ? (
             <Segmented<string>
-              label="Conjunto"
+              label={en ? 'Dataset' : 'Conjunto'}
               value={String(sel)}
               onChange={(v) => setSel(Number(v))}
               options={ROMAN.map((r, i) => ({ value: String(i), label: r }))}
@@ -226,26 +228,26 @@ export default function SameStats() {
           ) : (
             <>
               <Select<string>
-                label="Forma objetivo"
+                label={en ? 'Target shape' : 'Forma objetivo'}
                 value={shape}
                 onChange={(v) => {
                   setShape(v as ShapeKey);
                   setRunning(false);
                   steps.current = 0;
                 }}
-                options={[...Object.entries(SHAPES).map(([k, s]) => ({ value: k, label: s.label })), { value: 'custom', label: 'Dibujada por mí' }]}
+                options={[...Object.entries(SHAPES).map(([k, s]) => ({ value: k, label: en ? ({ circle: 'Circle', cross: 'Cross', hlines: 'Horizontal lines', vlines: 'Vertical lines', star: 'Star', bullseye: 'Bullseye', dots: 'Dot grid' } as Record<string, string>)[k] : s.label })), { value: 'custom', label: en ? 'My drawing' : 'Dibujada por mí' }]}
               />
-              <Toggle label="Mantener los cinco estadísticos" checked={keep} onChange={setKeep} />
+              <Toggle label={en ? 'Keep the five statistics' : 'Mantener los cinco estadísticos'} checked={keep} onChange={setKeep} />
               <ControlGroup>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <Button variant="primary" onClick={start} disabled={running || !segs.length}>
-                    Deformar
+                    {en ? 'Morph' : 'Deformar'}
                   </Button>
-                  <Button onClick={resetCloud}>Nube inicial</Button>
-                  {shape === 'custom' && <Button onClick={() => setStroke([])}>Borrar dibujo</Button>}
+                  <Button onClick={resetCloud}>{en ? 'Initial cloud' : 'Nube inicial'}</Button>
+                  {shape === 'custom' && <Button onClick={() => setStroke([])}>{en ? 'Clear drawing' : 'Borrar dibujo'}</Button>}
                 </div>
               </ControlGroup>
-              {shape === 'custom' && !segs.length && <RichText text="Dibuja un trazo sobre el gráfico con el puntero y pulsa «Deformar»." />}
+              {shape === 'custom' && !segs.length && <RichText text={en ? 'Draw on the chart with the pointer and press Morph.' : 'Dibuja un trazo sobre el gráfico con el puntero y pulsa «Deformar».'} />}
             </>
           )}
         </>
@@ -267,8 +269,8 @@ export default function SameStats() {
                 padding: '0.2rem 0.2rem 0',
               }}
             >
-              <div style={{ font: '600 0.78rem var(--font-sans)', color: i === sel ? 'var(--accent-strong)' : 'var(--ink-2)', margin: '0.1rem 0 0 0.45rem' }}>Conjunto {ROMAN[i]}</div>
-              <Plot x={[2, 20]} y={[2, 14]} equal={false} height={narrow ? 150 : 175} grid="major" xStep={4} yStep={4} margin={{ left: 24, bottom: 20, top: 6, right: 8 }} ariaLabel={`Conjunto ${ROMAN[i]} de Anscombe con su recta de mínimos cuadrados`}>
+              <div style={{ font: '600 0.78rem var(--font-sans)', color: i === sel ? 'var(--accent-strong)' : 'var(--ink-2)', margin: '0.1rem 0 0 0.45rem' }}>{en ? 'Dataset' : 'Conjunto'} {ROMAN[i]}</div>
+              <Plot x={[2, 20]} y={[2, 14]} equal={false} height={narrow ? 150 : 175} grid="major" xStep={4} yStep={4} margin={{ left: 24, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? `Anscombe dataset ${ROMAN[i]} with its least-squares line` : `Conjunto ${ROMAN[i]} de Anscombe con su recta de mínimos cuadrados`}>
                 <FunctionGraph f={(x) => stats[i].a + stats[i].b * x} domain={[3, 19]} color={ROLE.model} width={2} />
                 {d.x.map((x, j) => (
                   <PointMark key={j} at={[x, d.y[j]]} color={ROLE.data} r={narrow ? 3.5 : 4} />
@@ -280,7 +282,7 @@ export default function SameStats() {
       ) : (
         <>
           <div style={{ maxWidth: 520, margin: '0 auto' }}>
-          <Plot x={[-6, 106]} y={[-6, 106]} height={plotH} grid="major" xStep={20} yStep={20} margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel="Nube de 100 puntos que se deforma hacia una forma con los mismos cinco estadísticos">
+          <Plot x={[-6, 106]} y={[-6, 106]} height={plotH} grid="major" xStep={20} yStep={20} margin={{ left: 26, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? 'Cloud of 100 points morphing into a shape with the same five statistics' : 'Nube de 100 puntos que se deforma hacia una forma con los mismos cinco estadísticos'}>
             {segs.map((s, i) => (s[0] === s[2] && s[1] === s[3] ? <PointMark key={i} at={[s[0], s[1]]} color="var(--ink-3)" r={4} hollow /> : <Segment key={i} from={[s[0], s[1]]} to={[s[2], s[3]]} color="var(--ink-3)" width={1.25} dashed opacity={0.8} />))}
             {pts.map((p, i) => (
               <PointMark key={i} at={p} color={ROLE.data} r={narrow ? 3 : 3.6} />
@@ -293,9 +295,9 @@ export default function SameStats() {
           <div style={{ marginTop: '0.5rem' }}>
             <Legend
               items={[
-                { label: '100 puntos', color: ROLE.data, kind: 'dot' },
-                { label: 'centro $(\\bar x, \\bar y)$', color: ROLE.model, kind: 'line' },
-                { label: 'forma objetivo', color: 'var(--ink-3)', kind: 'dash' },
+                { label: en ? '100 points' : '100 puntos', color: ROLE.data, kind: 'dot' },
+                { label: en ? 'center $(\\bar x, \\bar y)$' : 'centro $(\\bar x, \\bar y)$', color: ROLE.model, kind: 'line' },
+                { label: en ? 'target shape' : 'forma objetivo', color: 'var(--ink-3)', kind: 'dash' },
               ]}
             />
           </div>

@@ -36,7 +36,9 @@ function argmin(rule: RuleKey, p: number): number {
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 10.5, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function ProperScoringGame() {
+export default function ProperScoringGame({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const ruleName = (key: RuleKey) => en ? ({ log: 'Logarithmic', brier: 'Brier', lin: 'Linear' } as const)[key] : RULES.find((r) => r.key === key)!.name;
   const [p, setP] = useState(0.7);
   const [q, setQ] = useState(0.95);
   const [seed, setSeed] = useState(0);
@@ -88,31 +90,31 @@ export default function ProperScoringGame() {
     const lin = info[2];
     const lg = info[0];
     const br = info[1];
-    if (Math.abs(q - p) < 0.005) return { tone: 'good' as const, text: 'Declaras la verdad: la pérdida esperada de las tres reglas es la de su punto honesto. Para las reglas logarítmica y de Brier, ese es el mínimo; para la lineal, no.' };
+    if (Math.abs(q - p) < 0.005) return { tone: 'good' as const, text: en ? 'You report the truth: expected loss for all three rules is at the honest point. For logarithmic and Brier scores it is the minimum; for the linear score it is not.' : 'Declaras la verdad: la pérdida esperada de las tres reglas es la de su punto honesto. Para las reglas logarítmica y de Brier, ese es el mínimo; para la lineal, no.' };
     if (lin.gain > 0.0005 && lg.gain < 0 && br.gain < 0)
       return {
         tone: 'warn' as const,
-        text: `Con $q = ${num(q, 2)}$ ganas ${num(lin.gain, 3)} en la regla lineal (te conviene exagerar), pero pierdes ${num(-lg.gain, 3)} nats en la logarítmica y ${num(-br.gain, 3)} en la de Brier. Solo las dos últimas son propias.`,
+        text: en ? `With $q = ${num(q, 2)}$ you gain ${num(lin.gain, 3)} under the linear rule (exaggeration pays), but lose ${num(-lg.gain, 3)} nats under logarithmic and ${num(-br.gain, 3)} under Brier. Only the latter two are proper.` : `Con $q = ${num(q, 2)}$ ganas ${num(lin.gain, 3)} en la regla lineal (te conviene exagerar), pero pierdes ${num(-lg.gain, 3)} nats en la logarítmica y ${num(-br.gain, 3)} en la de Brier. Solo las dos últimas son propias.`,
       };
-    return { tone: 'info' as const, text: `Mentir te cuesta ${num(-lg.gain, 3)} nats en la regla logarítmica (es exactamente $\\KL(\\mathrm{Bern}(p)\\,\\|\\,\\mathrm{Bern}(q))$) y ${num(-br.gain, 3)} en la de Brier ($(p-q)^2$). La lineal, en este punto, ${lin.gain > 0 ? 'te premia' : 'no te premia'}.` };
+    return { tone: 'info' as const, text: en ? `Misreporting costs ${num(-lg.gain, 3)} nats under the logarithmic rule (exactly $\\KL(\\mathrm{Bern}(p)\\,\\|\\,\\mathrm{Bern}(q))$) and ${num(-br.gain, 3)} under Brier ($(p-q)^2$). At this point the linear rule ${lin.gain > 0 ? 'rewards you' : 'does not reward you'}.` : `Mentir te cuesta ${num(-lg.gain, 3)} nats en la regla logarítmica (es exactamente $\\KL(\\mathrm{Bern}(p)\\,\\|\\,\\mathrm{Bern}(q))$) y ${num(-br.gain, 3)} en la de Brier ($(p-q)^2$). La lineal, en este punto, ${lin.gain > 0 ? 'te premia' : 'no te premia'}.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setP(0.7);
         setQ(0.95);
         setSeed(0);
         setPlayed(false);
       }}
-      hint="Fija $p$, arrastra la línea vertical (o usa las flechas) para declarar $q$, y mira cuál de las tres reglas te deja ganar mintiendo. Después juega 200 rondas."
+      hint={en ? 'Set $p$, drag the vertical line (or use arrow keys) to report $q$, and see which rule rewards misreporting. Then play 200 rounds.' : 'Fija $p$, arrastra la línea vertical (o usa las flechas) para declarar $q$, y mira cuál de las tres reglas te deja ganar mintiendo. Después juega 200 rondas.'}
       controls={
         <>
-          <Slider label="Probabilidad verdadera $p$" value={p} min={0.05} max={0.95} step={0.01} onChange={(v) => { setP(v); setPlayed(false); }} color="var(--viz-1)" />
-          <Slider label="Probabilidad declarada $q$" value={q} min={0.01} max={0.99} step={0.01} onChange={setQc} color="var(--viz-5)" />
+          <Slider label={en ? 'True probability $p$' : 'Probabilidad verdadera $p$'} value={p} min={0.05} max={0.95} step={0.01} onChange={(v) => { setP(v); setPlayed(false); }} color="var(--viz-1)" />
+          <Slider label={en ? 'Reported probability $q$' : 'Probabilidad declarada $q$'} value={q} min={0.01} max={0.99} step={0.01} onChange={setQc} color="var(--viz-5)" />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setQc(p)}>Decir la verdad</Button>
-            <Button onClick={() => setQc(p > 0.5 ? 0.99 : 0.01)}>Exagerar al extremo</Button>
+            <Button onClick={() => setQc(p)}>{en ? 'Report truth' : 'Decir la verdad'}</Button>
+            <Button onClick={() => setQc(p > 0.5 ? 0.99 : 0.01)}>{en ? 'Exaggerate to the extreme' : 'Exagerar al extremo'}</Button>
             <Button
               variant="primary"
               onClick={() => {
@@ -120,7 +122,7 @@ export default function ProperScoringGame() {
                 setPlayed(true);
               }}
             >
-              Jugar 200 rondas
+              {en ? 'Play 200 rounds' : 'Jugar 200 rondas'}
             </Button>
           </div>
         </>
@@ -128,13 +130,13 @@ export default function ProperScoringGame() {
       readouts={
         <>
           {info.map((r) => (
-            <Readout key={r.key} label={`${r.name}: tu $q$ / verdad`} value={`${num(r.mine, 3)} / ${num(r.honest, 3)}`} color={r.color} emphasis={r.key === 'log'} />
+            <Readout key={r.key} label={en ? `${ruleName(r.key)}: your $q$ / truth` : `${r.name}: tu $q$ / verdad`} value={`${num(r.mine, 3)} / ${num(r.honest, 3)}`} color={r.color} emphasis={r.key === 'log'} />
           ))}
           {played && (
             <>
-              <Readout label="Rondas con $Y=1$" value={`${ones} de ${N_ROUNDS}`} />
+              <Readout label={en ? 'Rounds with $Y=1$' : 'Rondas con $Y=1$'} value={`${ones} ${en ? 'of' : 'de'} ${N_ROUNDS}`} />
               {RULES.map((r) => (
-                <Readout key={r.key} label={`${r.name}, media real`} value={`${num(realized(r.key, q), 3)} / ${num(realized(r.key, p), 3)}`} color={r.color} />
+                <Readout key={r.key} label={en ? `${ruleName(r.key)}, realized mean` : `${r.name}, media real`} value={`${num(realized(r.key, q), 3)} / ${num(realized(r.key, p), 3)}`} color={r.color} />
               ))}
             </>
           )}
@@ -161,7 +163,7 @@ export default function ProperScoringGame() {
                 height={ph}
                 tabIndex={0}
                 role="slider"
-                aria-label={`Probabilidad declarada q, regla ${r.name}`}
+                aria-label={en ? `Reported probability q, ${ruleName(r.key)} rule` : `Probabilidad declarada q, regla ${r.name}`}
                 aria-valuemin={0.01}
                 aria-valuemax={0.99}
                 aria-valuenow={q}
@@ -183,7 +185,7 @@ export default function ProperScoringGame() {
                 }}
               >
                 <text x={m.l} y={13} style={{ ...txt, fontSize: 12, fontWeight: 700, fill: 'var(--ink)' }}>
-                  {r.name}
+                  {ruleName(r.key)}
                 </text>
                 <text x={pw - m.r} y={13} textAnchor="end" style={txt}>
                   {r.short}
@@ -202,7 +204,7 @@ export default function ProperScoringGame() {
                   </text>
                 ))}
                 <text x={px(X(0.5))} y={ph - 4} textAnchor="middle" style={{ ...txt, fontStyle: 'italic' }}>
-                  probabilidad declarada q
+                  {en ? 'reported probability q' : 'probabilidad declarada q'}
                 </text>
                 {/* p verdadero */}
                 <line x1={px(X(p))} x2={px(X(p))} y1={m.t} y2={ph - m.b} stroke="var(--viz-1)" strokeWidth={1} strokeDasharray="3 3" opacity={0.8} />
@@ -228,16 +230,16 @@ export default function ProperScoringGame() {
         <ul style={{ display: 'flex', gap: '1.1rem', flexWrap: 'wrap', margin: '0.35rem 0 0 0.25rem', padding: 0, listStyle: 'none', font: '400 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
           <li>
             <span style={{ display: 'inline-block', width: 14, height: 0, borderTop: '2px dashed var(--viz-1)', marginRight: 6, verticalAlign: 'middle' }} aria-hidden="true" />
-            <RichText text="$p$ verdadero" />
+            <RichText text={en ? 'true $p$' : '$p$ verdadero'} />
           </li>
           <li>
             <span style={{ display: 'inline-block', width: 3, height: 12, background: 'var(--viz-5)', marginRight: 6, verticalAlign: 'middle' }} aria-hidden="true" />
-            <RichText text="$q$ declarado" />
+            <RichText text={en ? 'reported $q$' : '$q$ declarado'} />
           </li>
           <li>
-            <RichText text="★ mejor $q$ posible" />
+            <RichText text={en ? '★ best possible $q$' : '★ mejor $q$ posible'} />
           </li>
-          <li>eje vertical: pérdida esperada (menos es mejor)</li>
+          <li>{en ? 'vertical axis: expected loss (lower is better)' : 'eje vertical: pérdida esperada (menos es mejor)'}</li>
         </ul>
       </div>
     </Widget>

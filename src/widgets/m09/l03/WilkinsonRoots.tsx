@@ -16,7 +16,8 @@ const EPS_W = 2 ** -23;
 const LOG_MIN = -14;
 const LOG_MAX = Math.log10(EPS_W); // ≈ −6.92
 
-export default function WilkinsonRoots() {
+export default function WilkinsonRoots({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [logEps, setLogEps] = useState(LOG_MAX);
@@ -61,32 +62,33 @@ export default function WilkinsonRoots() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve $\varepsilon$ desde $10^{-14}$ y mira cuándo chocan las primeras raíces. Elige una raíz para comparar su desplazamiento con la predicción lineal."
+      hint={english ? 'Move $\\varepsilon$ from $10^{-14}$ and see when the first roots collide. Choose a root to compare its displacement with the linear prediction.' : 'Mueve $\\varepsilon$ desde $10^{-14}$ y mira cuándo chocan las primeras raíces. Elige una raíz para comparar su desplazamiento con la predicción lineal.'}
       controls={
         <>
-          <Slider label="Perturbación $\varepsilon$ del coeficiente de $x^{19}$" value={logEps} min={LOG_MIN} max={LOG_MAX} step={0.02} onChange={setLogEps} format={(v) => (Math.abs(v - LOG_MAX) < 1e-9 ? '2⁻²³' : sci(10 ** v, 2))} />
-          <Slider label="Raíz seguida $k$" value={sel} min={1} max={20} step={1} onChange={(v) => setSel(Math.round(v))} format={(v) => String(Math.round(v))} color={ROLE.e1} />
+          <Slider label={english ? 'Perturbation $\\varepsilon$ of coefficient of $x^{19}$' : 'Perturbación $\\varepsilon$ del coeficiente de $x^{19}$'} value={logEps} min={LOG_MIN} max={LOG_MAX} step={0.02} onChange={setLogEps} format={(v) => (Math.abs(v - LOG_MAX) < 1e-9 ? '2⁻²³' : sci(10 ** v, 2))} />
+          <Slider label={english ? 'Tracked root $k$' : 'Raíz seguida $k$'} value={sel} min={1} max={20} step={1} onChange={(v) => setSel(Math.round(v))} format={(v) => String(Math.round(v))} color={ROLE.e1} />
         </>
       }
       readouts={
         <>
           <Readout label="$\varepsilon$" value={sci(eps, 3)} />
-          <Readout label="Cambio relativo del coeficiente, $\varepsilon/210$" value={sci(eps / 210, 2)} />
-          <Readout label="Raíces que ya no son reales" value={`${nComplex} de 20`} emphasis={nComplex > 0} />
-          <Readout label="Mayor parte imaginaria" value={num(maxIm, 3)} />
-          <Readout label={`$\\kappa$ de la raíz ${k} respecto a $a_{19}$`} value={sci(kappaK, 3)} color={ROLE.e1} />
-          <Readout label="Desplazamiento predicho $\varepsilon k^{19}/\abs{p'(k)}$" value={sci(predicted, 3)} />
-          <Readout label="Desplazamiento real" value={Number.isFinite(actual) ? sci(actual, 3) : '…'} />
+          <Readout label={english ? 'Relative coefficient change, $\\varepsilon/210$' : 'Cambio relativo del coeficiente, $\\varepsilon/210$'} value={sci(eps / 210, 2)} />
+          <Readout label={english ? 'Roots no longer real' : 'Raíces que ya no son reales'} value={`${nComplex} ${english ? 'of' : 'de'} 20`} emphasis={nComplex > 0} />
+          <Readout label={english ? 'Largest imaginary part' : 'Mayor parte imaginaria'} value={num(maxIm, 3)} />
+          <Readout label={english ? `$\\kappa$ of root ${k} relative to $a_{19}$` : `$\\kappa$ de la raíz ${k} respecto a $a_{19}$`} value={sci(kappaK, 3)} color={ROLE.e1} />
+          <Readout label={english ? "Predicted displacement $\\varepsilon k^{19}/\\abs{p'(k)}$" : "Desplazamiento predicho $\\varepsilon k^{19}/\\abs{p'(k)}$"} value={sci(predicted, 3)} />
+          <Readout label={english ? 'Actual displacement' : 'Desplazamiento real'} value={Number.isFinite(actual) ? sci(actual, 3) : '…'} />
           {traj && nComplex > 0 && (
             <Callout tone="warn">
-              <RichText text={`Un cambio relativo de ${sci(eps / 210, 2)} en un coeficiente ha convertido ${nComplex} raíces reales en ${nComplex / 2} pares complejos.`} />
+              <RichText text={english ? `A relative change of ${sci(eps / 210, 2)} in one coefficient has turned ${nComplex} real roots into ${nComplex / 2} complex pairs.` : `Un cambio relativo de ${sci(eps / 210, 2)} en un coeficiente ha convertido ${nComplex} raíces reales en ${nComplex / 2} pares complejos.`} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[0, 22]} y={[-3.4, 3.4]} equal={false} height={h} grid="major" xStep={2} yStep={1} ticks={!narrow} ariaLabel="Plano complejo con las raíces del polinomio de Wilkinson perturbado">
+      <Plot x={[0, 22]} y={[-3.4, 3.4]} equal={false} height={h} grid="major" xStep={2} yStep={1} ticks={!narrow} ariaLabel={english ? 'Complex plane with roots of the perturbed Wilkinson polynomial' : 'Plano complejo con las raíces del polinomio de Wilkinson perturbado'}>
         <Segment from={[0, 0]} to={[22, 0]} color="var(--viz-axis)" width={1.25} />
         {traj?.paths.map((p, i) => (
           <Curve key={i} points={p} color={i + 1 === k ? ROLE.e1 : ROLE.u} width={i + 1 === k ? 2 : 1.25} opacity={i + 1 === k ? 0.9 : 0.45} />
@@ -109,17 +111,17 @@ export default function WilkinsonRoots() {
         )}
         {!traj && (
           <PlotText at={[11, 2]} style={{ fontWeight: 400 }}>
-            calculando raíces…
+            {english ? 'calculating roots…' : 'calculando raíces…'}
           </PlotText>
         )}
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'raíces sin perturbar $1, 2, \\dots, 20$', color: 'var(--ink-3)', kind: 'dot' },
-            { label: 'raíces de $p_\\varepsilon$', color: ROLE.w, kind: 'dot' },
-            { label: 'trayectoria desde $\\varepsilon = 10^{-14}$', color: ROLE.u, kind: 'line' },
-            { label: 'raíz seguida $k$ y su trayectoria', color: ROLE.e1, kind: 'line' },
+            { label: english ? 'unperturbed roots $1, 2, \\dots, 20$' : 'raíces sin perturbar $1, 2, \\dots, 20$', color: 'var(--ink-3)', kind: 'dot' },
+            { label: english ? 'roots of $p_\\varepsilon$' : 'raíces de $p_\\varepsilon$', color: ROLE.w, kind: 'dot' },
+            { label: english ? 'trajectory from $\\varepsilon = 10^{-14}$' : 'trayectoria desde $\\varepsilon = 10^{-14}$', color: ROLE.u, kind: 'line' },
+            { label: english ? 'tracked root $k$ and trajectory' : 'raíz seguida $k$ y su trayectoria', color: ROLE.e1, kind: 'line' },
           ]}
         />
       </div>

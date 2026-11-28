@@ -14,18 +14,20 @@ function infer(values:number[]){
   }
   return {rows,indices,ordered:indices.map(i=>values[i])};
 }
-export default function PointerSorter(){
-  const [text,setText]=useState('70, 12, 49, 35'),[values,setValues]=useState([70,12,49,35]),[step,setStep]=useState(1),[status,setStatus]=useState('Pesos grabados tras 10 000 pasos; inferencia real en el navegador.');
+export default function PointerSorter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
+  const [text,setText]=useState('70, 12, 49, 35'),[values,setValues]=useState([70,12,49,35]),[step,setStep]=useState(1),[status,setStatus]=useState(tr("Pesos grabados tras 10 000 pasos; inferencia real en el navegador.", "Recorded weights after 10,000 steps; real inference in the browser."));
   const result=infer(values),row=result.rows[step-1];
   function apply(){
     const parts=text.split(',').map(s=>s.trim());const parsed=parts.map(Number);
-    if(parts.length<2||parts.length>12||parts.some(s=>s==='')||parsed.some(v=>!Number.isFinite(v)||Math.abs(v)>999)){setStatus('Introduce entre 2 y 12 números finitos, separados por comas, entre −999 y 999.');return;}
-    setValues(parsed);setStep(1);setStatus(parsed.length>6||new Set(parsed).size!==parsed.length||parsed.some(v=>v<0||v>99||!Number.isInteger(v))?'Inferencia real fuera de las condiciones de entrenamiento.':'Inferencia real con los pesos grabados.');
+    if(parts.length<2||parts.length>12||parts.some(s=>s==='')||parsed.some(v=>!Number.isFinite(v)||Math.abs(v)>999)){setStatus(tr("Introduce entre 2 y 12 números finitos, separados por comas, entre −999 y 999.", "Enter 2 to 12 finite numbers, separated by commas, between −999 and 999."));return;}
+    setValues(parsed);setStep(1);setStatus(parsed.length>6||new Set(parsed).size!==parsed.length||parsed.some(v=>v<0||v>99||!Number.isInteger(v))?tr("Inferencia real fuera de las condiciones de entrenamiento.", "Real inference outside training conditions."):tr("Inferencia real con los pesos grabados.", "Real inference with the recorded weights."));
   }
-  return <Widget layout="bottom" hint="Cada fila es una distribución sobre posiciones; las ya elegidas reciben cero."
-    onReset={()=>{setText('70, 12, 49, 35');setValues([70,12,49,35]);setStep(1);setStatus('Pesos grabados tras 10 000 pasos; inferencia real en el navegador.');}}
-    controls={<><label>Lista <input value={text} onChange={e=>setText(e.target.value)} style={{width:'100%'}}/></label><Button onClick={apply}>Ordenar con el puntero</Button><Slider label="Paso de salida" min={1} max={values.length} step={1} value={step} onChange={setStep}/></>}
-    readouts={<><Readout label="Índice elegido" value={String(result.indices[step-1]+1)}/><Readout label="Valor elegido" value={String(result.ordered[step-1])}/></>}>
-    <div style={{padding:'1rem'}}><p role="status">{status}</p><p><strong>Salida completa:</strong> {result.ordered.join(', ')}</p><div>{row.map((v,i)=><div key={i} style={{marginBottom:'.55rem'}}><div>Posición {i+1}, valor {values[i]}: {num(v,4)}</div><div style={{height:9,background:'var(--surface-3)'}}><div style={{height:'100%',width:`${(v*100).toFixed(3)}%`,background:'var(--viz-1)'}}/></div></div>)}</div><p>Las posiciones repetidas siguen siendo índices distintos. En entrenamiento las listas tenían entre dos y seis enteros distintos de 0 a 99.</p></div>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cada fila es una distribución sobre posiciones; las ya elegidas reciben cero.", "Each row is a distribution over positions; previously selected positions receive zero.")}
+    onReset={()=>{setText('70, 12, 49, 35');setValues([70,12,49,35]);setStep(1);setStatus(tr("Pesos grabados tras 10 000 pasos; inferencia real en el navegador.", "Recorded weights after 10,000 steps; real inference in the browser."));}}
+    controls={<><label>{tr("Lista ", "List ")}<input value={text} onChange={e=>setText(e.target.value)} style={{width:'100%'}}/></label><Button onClick={apply}>{tr("Ordenar con el puntero", "Sort with pointer")}</Button><Slider label={tr("Paso de salida", "Output step")} min={1} max={values.length} step={1} value={step} onChange={setStep}/></>}
+    readouts={<><Readout label={tr("Índice elegido", "Selected index")} value={String(result.indices[step-1]+1)}/><Readout label={tr("Valor elegido", "Selected value")} value={String(result.ordered[step-1])}/></>}>
+    <div style={{padding:'1rem'}}><p role="status">{status}</p><p><strong>{tr("Salida completa:", "Full output:")}</strong> {result.ordered.join(', ')}</p><div>{row.map((v,i)=><div key={i} style={{marginBottom:'.55rem'}}><div>{tr("Posición ", "Position ")}{i+1}{tr(", valor ", ", value ")}{values[i]}: {num(v,4)}</div><div style={{height:9,background:'var(--surface-3)'}}><div style={{height:'100%',width:`${(v*100).toFixed(3)}%`,background:'var(--viz-1)'}}/></div></div>)}</div><p>{tr("Las posiciones repetidas siguen siendo índices distintos. En entrenamiento las listas tenían entre dos y seis enteros distintos de 0 a 99.", "Repeated values remain distinct positions. Training lists contained two to six distinct integers from 0 to 99.")}</p></div>
   </Widget>;
 }

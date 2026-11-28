@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Select, Segmented, Button, Readout, Legend, Callout, RichText, ROLE, rng, num, r2, useWidth, useNarrow } from '@/widgets/kit';
 import { fcount, fp } from './lib';
@@ -48,7 +50,8 @@ const COL_BAD = ROLE.v; // rojo
 
 const mix = (c: string, pct: number) => `color-mix(in srgb, ${c} ${pct}%, var(--viz-surface))`;
 
-export default function TwoDiceSpace() {
+export default function TwoDiceSpace({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [A, setA] = useState<Cell>(() => cellsOf(PRESETS[INIT_A].f));
   const [B, setB] = useState<Cell>(() => cellsOf(PRESETS[INIT_B].f));
   const [presetA, setPresetA] = useState(INIT_A);
@@ -100,8 +103,9 @@ export default function TwoDiceSpace() {
     (which === 'A' ? setPresetA : setPresetB)(key);
   };
 
-  const options = PRESET_ORDER.filter((k) => k !== 'custom').map((k) => ({ value: k, label: PRESETS[k].label }));
-  const withCustom = (cur: string) => (cur === 'custom' ? [...options, { value: 'custom', label: PRESETS.custom.label }] : options);
+  const labelsEn: Record<string,string> = {sum7:'sum is 7',sum10:'sum is at least 10',evens:'both are even',double:'a double',max5:'maximum is at least 5',gt:'first exceeds second',first1:'first is 1',second6:'second is 6',empty:'none (∅)',custom:'painted manually'};
+  const options = PRESET_ORDER.filter((k) => k !== 'custom').map((k) => ({ value: k, label: en?labelsEn[k]:PRESETS[k].label }));
+  const withCustom = (cur: string) => (cur === 'custom' ? [...options, { value: 'custom', label: en?labelsEn.custom:PRESETS.custom.label }] : options);
 
   /* ---- gráfica de la ley de la suma ---- */
   const H = narrow ? 210 : 236;
@@ -115,11 +119,11 @@ export default function TwoDiceSpace() {
 
   const status =
     nA > 0 && nB > 0 && nAB === 0
-      ? { tone: 'info' as const, text: '$A \\cap B = \\varnothing$: son disjuntos y $\\Pr(A \\cup B) = \\Pr(A) + \\Pr(B)$. Pero fíjate en que $\\Pr(A\\cap B) = 0 \\neq \\Pr(A)\\Pr(B)$: disjuntos no es independientes.' }
+      ? { tone: 'info' as const, text: en?'$A \\cap B = \\varnothing$: they are disjoint and $\\Pr(A \\cup B) = \\Pr(A) + \\Pr(B)$. But $\\Pr(A\\cap B) = 0 \\neq \\Pr(A)\\Pr(B)$: disjoint does not mean independent.':'$A \\cap B = \\varnothing$: son disjuntos y $\\Pr(A \\cup B) = \\Pr(A) + \\Pr(B)$. Pero fíjate en que $\\Pr(A\\cap B) = 0 \\neq \\Pr(A)\\Pr(B)$: disjuntos no es independientes.' }
       : nA > 0 && nB > 0 && nAB === nA
-        ? { tone: 'info' as const, text: '$A \\subseteq B$: entonces $\\Pr(A) \\le \\Pr(B)$ y $\\Pr(A \\cup B) = \\Pr(B)$ (monotonía).' }
+        ? { tone: 'info' as const, text: en?'$A \\subseteq B$: then $\\Pr(A) \\le \\Pr(B)$ and $\\Pr(A \\cup B) = \\Pr(B)$ (monotonicity).':'$A \\subseteq B$: entonces $\\Pr(A) \\le \\Pr(B)$ y $\\Pr(A \\cup B) = \\Pr(B)$ (monotonía).' }
         : nA + nB === 0
-          ? { tone: 'warn' as const, text: 'Los dos sucesos son vacíos: $\\Pr(\\varnothing) = 0$.' }
+          ? { tone: 'warn' as const, text: en?'Both events are empty: $\\Pr(\\varnothing) = 0$.':'Los dos sucesos son vacíos: $\\Pr(\\varnothing) = 0$.' }
           : null;
 
   const cellStyle = (i: number): CSSProperties => {
@@ -142,7 +146,7 @@ export default function TwoDiceSpace() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="side"
       onReset={() => {
         setA(cellsOf(PRESETS[INIT_A].f));
@@ -153,18 +157,18 @@ export default function TwoDiceSpace() {
         setCounts(initialCounts());
         setShowBad(true);
       }}
-      hint="Elige o pinta $A$ y $B$ sobre los 36 resultados. Después lanza dados simulados y compara las frecuencias con las probabilidades."
+      hint={en?'Choose or paint $A$ and $B$ over the 36 outcomes. Then roll simulated dice and compare frequencies with probabilities.':'Elige o pinta $A$ y $B$ sobre los 36 resultados. Después lanza dados simulados y compara las frecuencias con las probabilidades.'}
       controls={
         <>
-          <Select label="Suceso $A$" value={presetA} options={withCustom(presetA)} onChange={(v) => choose('A', v)} />
-          <Select label="Suceso $B$" value={presetB} options={withCustom(presetB)} onChange={(v) => choose('B', v)} />
-          <Segmented label="Pintar sobre" value={active} onChange={setActive} options={[{ value: 'A', label: '$A$' }, { value: 'B', label: '$B$' }]} />
+          <Select label={en?'Event $A$':'Suceso $A$'} value={presetA} options={withCustom(presetA)} onChange={(v) => choose('A', v)} />
+          <Select label={en?'Event $B$':'Suceso $B$'} value={presetB} options={withCustom(presetB)} onChange={(v) => choose('B', v)} />
+          <Segmented label={en?'Paint on':'Pintar sobre'} value={active} onChange={setActive} options={[{ value: 'A', label: '$A$' }, { value: 'B', label: '$B$' }]} />
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <Button onClick={() => roll(100)}>Lanzar 100</Button>
-            <Button onClick={() => roll(3000)} variant="primary">Lanzar 3 000</Button>
-            <Button onClick={() => setCounts(new Array(36).fill(0))} disabled={total === 0}>Borrar</Button>
+            <Button onClick={() => roll(100)}>{en?'Roll 100':'Lanzar 100'}</Button>
+            <Button onClick={() => roll(3000)} variant="primary">{en?'Roll 3,000':'Lanzar 3 000'}</Button>
+            <Button onClick={() => setCounts(new Array(36).fill(0))} disabled={total === 0}>{en?'Clear':'Borrar'}</Button>
           </div>
-          <Segmented label="Modelo erróneo en la gráfica" value={showBad ? 'si' : 'no'} onChange={(v) => setShowBad(v === 'si')} options={[{ value: 'si', label: 'Mostrar' }, { value: 'no', label: 'Ocultar' }]} />
+          <Segmented label={en?'Incorrect model on chart':'Modelo erróneo en la gráfica'} value={showBad ? 'si' : 'no'} onChange={(v) => setShowBad(v === 'si')} options={[{ value: 'si', label: en?'Show':'Mostrar' }, { value: 'no', label: en?'Hide':'Ocultar' }]} />
         </>
       }
       readouts={
@@ -176,7 +180,7 @@ export default function TwoDiceSpace() {
           <Readout label="$\Pr(A) + \Pr(B) - \Pr(A \cap B)$" value={fp(pA + pB - pAB)} />
           <Readout label="$\Pr(A)\Pr(B)$" value={fp(pA * pB)} />
           <Readout label="$\Pr(A^c)$" value={`${36 - nA}/36 = ${fp(1 - pA)}`} />
-          <Readout label={`Frecuencias (${fcount(total)} tiradas)`} value={total ? `${fp(freqA)} y ${fp(freqB)}` : 'lanza dados'} color={COL_EMP} />
+          <Readout label={`${en?'Frequencies':'Frecuencias'} (${fcount(total)} ${en?'rolls':'tiradas'})`} value={total ? `${fp(freqA)} ${en?'and':'y'} ${fp(freqB)}` : (en?'roll dice':'lanza dados')} color={COL_EMP} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -199,7 +203,7 @@ export default function TwoDiceSpace() {
             ))}
           </div>
           <p style={{ margin: '0.4rem 0 0.2rem', fontSize: '0.72rem', color: 'var(--ink-3)', textAlign: 'center' }}>
-            filas: primer dado · columnas: segundo dado · número en la casilla: suma
+            {en?'rows: first die · columns: second die · cell number: sum':'filas: primer dado · columnas: segundo dado · número en la casilla: suma'}
           </p>
           <Legend
             items={[
@@ -210,9 +214,9 @@ export default function TwoDiceSpace() {
         </div>
         <div style={{ minWidth: 0 }} ref={wref}>
           <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-            <RichText text="Ley de la suma $S$: $\Pr(S = s)$" />
+            <RichText text={en?'Distribution of sum $S$: $\\Pr(S = s)$':'Ley de la suma $S$: $\\Pr(S = s)$'} />
           </div>
-          <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', overflow: 'visible' }} role="img" aria-label="Probabilidad de cada suma: modelo fino, modelo de 11 sumas equiprobables y frecuencias observadas">
+          <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', overflow: 'visible' }} role="img" aria-label={en?'Probability of each sum: fine model, 11 equiprobable sums model and observed frequencies':'Probabilidad de cada suma: modelo fino, modelo de 11 sumas equiprobables y frecuencias observadas'}>
             {yticks.map((t) => (
               <g key={t}>
                 <line x1={m.l} x2={W - m.r} y1={Y(t)} y2={Y(t)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -244,14 +248,14 @@ export default function TwoDiceSpace() {
                 );
               })}
             <text x={(m.l + W - m.r) / 2} y={H - 4} textAnchor="middle" fontSize={11} fill="var(--viz-text)">
-              suma s de los dos dados
+              {en?'sum s of the two dice':'suma s de los dos dados'}
             </text>
           </svg>
           <Legend
             items={[
-              { label: 'modelo fino: $k/36$', color: COL_A, kind: 'area' },
-              ...(showBad ? [{ label: 'modelo erróneo: $1/11$', color: COL_BAD, kind: 'dash' as const }] : []),
-              { label: 'frecuencia observada (±1.96 error típico)', color: COL_EMP, kind: 'dot' as const },
+              { label: en?'fine model: $k/36$':'modelo fino: $k/36$', color: COL_A, kind: 'area' },
+              ...(showBad ? [{ label: en?'incorrect model: $1/11$':'modelo erróneo: $1/11$', color: COL_BAD, kind: 'dash' as const }] : []),
+              { label: en?'observed frequency (±1.96 standard errors)':'frecuencia observada (±1.96 error típico)', color: COL_EMP, kind: 'dot' as const },
             ]}
           />
         </div>
@@ -261,6 +265,7 @@ export default function TwoDiceSpace() {
 }
 
 function FragmentRow({ a, cellStyle, toggle, A, B }: { a: number; cellStyle: (i: number) => CSSProperties; toggle: (i: number) => void; A: Cell; B: Cell }) {
+  const en = useWidgetLocale() === 'en';
   return (
     <>
       <span style={{ textAlign: 'center', fontSize: '0.72rem', color: 'var(--ink-3)' }}>{a}</span>
@@ -273,7 +278,7 @@ function FragmentRow({ a, cellStyle, toggle, A, B }: { a: number; cellStyle: (i:
             style={cellStyle(i)}
             onClick={() => toggle(i)}
             aria-pressed={A[i] || B[i]}
-            aria-label={`resultado (${a}, ${b}), suma ${a + b}${A[i] ? ', en A' : ''}${B[i] ? ', en B' : ''}`}
+            aria-label={`${en?'outcome':'resultado'} (${a}, ${b}), ${en?'sum':'suma'} ${a + b}${A[i] ? (en?', in A':', en A') : ''}${B[i] ? (en?', in B':', en B') : ''}`}
           >
             {a + b}
           </button>

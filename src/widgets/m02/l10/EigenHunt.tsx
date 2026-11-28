@@ -23,6 +23,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { eig2x2, mv, num, short, PlotText, ClientOnly, useNarrow, prefersReducedMotion } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 1 de m02-l10: a la caza de autovectores.
@@ -60,7 +62,9 @@ interface Hit {
   lambda: number;
 }
 
-export default function EigenHunt() {
+export default function EigenHunt({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('general');
   const [A, setA] = useState<Mat2>(PRESETS.general.A);
   const [theta, setTheta] = useState(0.35);
@@ -206,38 +210,39 @@ export default function EigenHunt() {
   };
 
   const status = (() => {
-    if (isScalar) return { tone: 'info' as const, text: `Todas las direcciones son propias: $\\mat{A} = ${short(eig.l1)}\\,\\mat{I}$ estira todo por igual.` };
+    if (isScalar) return { tone: 'info' as const, text: english ? `All directions are eigenlines: $\\mat{A} = ${short(eig.l1)}\\,\\mat{I}$ stretches everything equally.` : `Todas las direcciones son propias: $\\mat{A} = ${short(eig.l1)}\\,\\mat{I}$ estira todo por igual.` };
     if (coverage < 0.999) return null;
-    if (hits.length === 0) return { tone: 'warn' as const, text: 'Has recorrido todas las direcciones y $\\mat{A}\\vb{x}$ nunca cae sobre la recta de $\\vb{x}$: no hay autovalores reales. Son complejos.' };
-    if (hits.length === 1) return { tone: 'warn' as const, text: 'Una sola recta invariante: la curva toca el cero sin cruzarlo (raíz doble) y no hay una base de autovectores.' };
-    return { tone: 'good' as const, text: 'Dos rectas invariantes: en la base que forman, $\\mat{A}$ solo estira.' };
+    if (hits.length === 0) return { tone: 'warn' as const, text: english ? 'You visited every direction and $\\mat{A}\\vb{x}$ never lies on the line of $\\vb{x}$: there are no real eigenvalues. They are complex.' : 'Has recorrido todas las direcciones y $\\mat{A}\\vb{x}$ nunca cae sobre la recta de $\\vb{x}$: no hay autovalores reales. Son complejos.' };
+    if (hits.length === 1) return { tone: 'warn' as const, text: english ? 'One invariant line: the curve touches zero without crossing (a double root), and there is no eigenvector basis.' : 'Una sola recta invariante: la curva toca el cero sin cruzarlo (raíz doble) y no hay una base de autovectores.' };
+    return { tone: 'good' as const, text: english ? 'Two invariant lines: in their basis, $\\mat{A}$ only stretches.' : 'Dos rectas invariantes: en la base que forman, $\\mat{A}$ solo estira.' };
   })();
 
   const plotH = narrow ? 320 : 440;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset()}
-      hint="Arrastra la punta de $\vb{x}$ por el círculo o pulsa «Barrer». Cuando $\mat{A}\vb{x}$ cae sobre la recta de $\vb{x}$, has encontrado un autovector."
+      hint={english ? 'Drag the tip of $\\vb{x}$ around the circle or press “Sweep”. When $\\mat{A}\\vb{x}$ lies on the line of $\\vb{x}$, you have found an eigenvector.' : 'Arrastra la punta de $\\vb{x}$ por el círculo o pulsa «Barrer». Cuando $\\mat{A}\\vb{x}$ cae sobre la recta de $\\vb{x}$, has encontrado un autovector.'}
       controls={
         <>
           <Select
-            label="Matriz"
+            label={english ? 'Matrix' : 'Matriz'}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: english ? ({ general: 'Nonsymmetric', sym: 'Symmetric', reflect: 'Reflection', shear: 'Shear', rot: '60° rotation', scale: 'Scaling 1.5 I' })[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setPreset(k);
               reset(k);
             }}
           />
-          <ControlGroup title="Entradas de A">
+          <ControlGroup title={english ? 'Entries of A' : 'Entradas de A'}>
             <ClientOnly minHeight={64}>
               <MatrixInput value={A} onChange={onMatrix} step={0.05} name="A" columnColors={[ROLE.e1, ROLE.e2]} />
             </ClientOnly>
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={startSweep} disabled={sweeping}>
-              Barrer
+              {english ? 'Sweep' : 'Barrer'}
             </Button>
             <Button
               onClick={() => {
@@ -245,19 +250,19 @@ export default function EigenHunt() {
                 setVisited(Array(BINS).fill(false));
               }}
             >
-              Borrar registro
+              {english ? 'Clear record' : 'Borrar registro'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Ángulo de $\vb{x}$" value={`${num(((theta * DEG) % 360 + 360) % 360, 1)}°`} />
-          <Readout label="Ángulo de $\vb{x}$ a $\mat{A}\vb{x}$" value={`${num(angleXAx, 1)}°`} emphasis={aligned} />
+          <Readout label={english ? 'Angle of $\\vb{x}$' : 'Ángulo de $\\vb{x}$'} value={`${num(((theta * DEG) % 360 + 360) % 360, 1)}°`} />
+          <Readout label={english ? 'Angle from $\\vb{x}$ to $\\mat{A}\\vb{x}$' : 'Ángulo de $\\vb{x}$ a $\\mat{A}\\vb{x}$'} value={`${num(angleXAx, 1)}°`} emphasis={aligned} />
           <Readout label="$\det[\vb{x}\;\mat{A}\vb{x}]$" value={num(cr, 3)} />
           {aligned && <Readout label="$\lambda = \vb{x}\T\mat{A}\vb{x}$" value={num(lam, 3)} emphasis />}
-          <Readout label="Direcciones recorridas" value={`${Math.round(coverage * 100)} %`} />
-          <Readout label="Autovalores registrados" value={hits.length ? hits.map((h) => num(h.lambda, 2)).join(',  ') : 'ninguno'} />
+          <Readout label={english ? 'Directions visited' : 'Direcciones recorridas'} value={`${Math.round(coverage * 100)} %`} />
+          <Readout label={english ? 'Recorded eigenvalues' : 'Autovalores registrados'} value={hits.length ? hits.map((h) => num(h.lambda, 2)).join(',  ') : (english ? 'none' : 'ninguno')} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -266,7 +271,7 @@ export default function EigenHunt() {
         </>
       }
     >
-      <Plot x={[-R, R]} y={[-2.7, 2.7]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Vector x en el círculo unidad y su imagen Ax">
+      <Plot x={[-R, R]} y={[-2.7, 2.7]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={english ? 'Vector x on the unit circle and its image Ax' : 'Vector x en el círculo unidad y su imagen Ax'}>
         {/* imagen del círculo unidad: la elipse que recorre Ax */}
         <Parametric f={(t) => mv(A, dir(t))} t={[0, 2 * Math.PI]} color={ROLE.w} width={1.25} opacity={0.35} dashed />
         <Parametric f={(t) => dir(t)} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.25} />
@@ -291,7 +296,7 @@ export default function EigenHunt() {
           r={7}
           label="\vb{x}"
           labelOffset={x[0] >= 0 ? [12, 6] : [-28, 6]}
-          name="vector x en el círculo unidad"
+          name={english ? 'vector x on the unit circle' : 'vector x en el círculo unidad'}
           constrain={(p) => {
             const n = Math.hypot(...p) || 1;
             return [p[0] / n, p[1] / n];
@@ -311,15 +316,15 @@ export default function EigenHunt() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: '$\\vb{x}$ en el círculo unidad', color: ROLE.u, kind: 'arrow' },
-            { label: '$\\mat{A}\\vb{x}$ y la elipse que recorre', color: ROLE.w, kind: 'arrow' },
-            { label: 'recta propia registrada', color: 'var(--ink-2)', kind: 'dash' },
+            { label: english ? '$\\vb{x}$ on the unit circle' : '$\\vb{x}$ en el círculo unidad', color: ROLE.u, kind: 'arrow' },
+            { label: english ? '$\\mat{A}\\vb{x}$ and its ellipse' : '$\\mat{A}\\vb{x}$ y la elipse que recorre', color: ROLE.w, kind: 'arrow' },
+            { label: english ? 'recorded eigenline' : 'recta propia registrada', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.25rem 0 0.1rem 0.25rem' }}>
-          <RichText text="$\det[\vb{x}\;\mat{A}\vb{x}]$ según el ángulo de la recta de $\vb{x}$: se anula en las direcciones propias" />
+          <RichText text={english ? '$\\det[\\vb{x}\\;\\mat{A}\\vb{x}]$ by angle of the line of $\\vb{x}$: zero at eigendirections' : '$\\det[\\vb{x}\\;\\mat{A}\\vb{x}]$ según el ángulo de la recta de $\\vb{x}$: se anula en las direcciones propias'} />
         </div>
         <Plot
           x={[0, 180]}
@@ -330,7 +335,7 @@ export default function EigenHunt() {
           axes={false}
           ticks={false}
           margin={{ left: 10, bottom: 4, top: 6, right: 10 }}
-          ariaLabel="Área con signo det[x Ax] en función del ángulo de x"
+          ariaLabel={english ? 'Signed area det[x Ax] versus the angle of x' : 'Área con signo det[x Ax] en función del ángulo de x'}
         >
           {[0, 30, 60, 90, 120, 150, 180].map((d) => (
             <g key={d}>

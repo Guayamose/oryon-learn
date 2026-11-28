@@ -41,37 +41,38 @@ function Lines({ points, pooled, randomEffects, center }: { points: Point[]; poo
 }
 
 /** Efectos aleatorios como transformación entre datos agrupados y within. */
-export default function RandomEffectsTheta() {
+export default function RandomEffectsTheta({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [periods, setPeriods] = useState(5);
   const [varianceA, setVarianceA] = useState(1);
   const [varianceU, setVarianceU] = useState(1);
   const data = useMemo(() => panelTheta(periods, varianceA, varianceU), [periods, varianceA, varianceU]);
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.55rem 0' };
-  return <Widget layout="bottom" hint="Cambia las varianzas supuestas y T; observa cómo cambia θ y la recta cuasi-centrada."
+  return <Widget layout="bottom" hint={english ? "Change assumed variances and T; observe θ and the quasi-demeaned line." : "Cambia las varianzas supuestas y T; observa cómo cambia θ y la recta cuasi-centrada."}
     onReset={() => { setPeriods(5); setVarianceA(1); setVarianceU(1); }}
     controls={<>
-      <Slider label="Varianza individual supuesta σₐ²" min={0} max={4} step={.1} value={varianceA} onChange={setVarianceA} />
-      <Slider label="Varianza transitoria supuesta σᵤ²" min={.2} max={4} step={.1} value={varianceU} onChange={setVarianceU} />
-      <Slider label="Periodos por unidad T" min={2} max={10} step={1} value={periods} onChange={setPeriods} />
+      <Slider label={english ? "Assumed individual variance σₐ²" : "Varianza individual supuesta σₐ²"} min={0} max={4} step={.1} value={varianceA} onChange={setVarianceA} />
+      <Slider label={english ? "Assumed transient variance σᵤ²" : "Varianza transitoria supuesta σᵤ²"} min={.2} max={4} step={.1} value={varianceU} onChange={setVarianceU} />
+      <Slider label={english ? "Periods per unit T" : "Periodos por unidad T"} min={2} max={10} step={1} value={periods} onChange={setPeriods} />
     </>}
     readouts={<>
-      <Readout label="Cuasi-centrado θ" value={num(data.theta, 3)} emphasis />
-      <Readout label="Pendiente agrupada" value={num(data.pooled, 3)} />
-      <Readout label="Pendiente RE" value={num(data.randomEffects, 3)} />
-      <Readout label="Pendiente within" value={num(data.within, 3)} />
+      <Readout label={english ? "Quasi-demeaning θ" : "Cuasi-centrado θ"} value={num(data.theta, 3)} emphasis />
+      <Readout label={english ? "Pooled slope" : "Pendiente agrupada"} value={num(data.pooled, 3)} />
+      <Readout label={english ? "RE slope" : "Pendiente RE"} value={num(data.randomEffects, 3)} />
+      <Readout label={english ? "Within slope" : "Pendiente within"} value={num(data.within, 3)} />
     </>}>
-    <p style={paragraph}>El eje horizontal muestra x−θx̄ᵢ y el vertical y−θȳᵢ. La línea continua ajusta los puntos transformados con intercepto; las líneas discontinuas muestran las pendientes agrupada y within, ancladas en la media de esos mismos puntos para compararlas.</p>
+    <p style={paragraph}>{english ? "The horizontal axis shows x−θx̄ᵢ and the vertical y−θȳᵢ. The solid line fits transformed points with an intercept; dashed lines show pooled and within slopes, anchored at the mean of those same points for comparison." : <> El eje horizontal muestra x−θx̄ᵢ y el vertical y−θȳᵢ. La línea continua ajusta los puntos transformados con intercepto; las líneas discontinuas muestran las pendientes agrupada y within, ancladas en la media de esos mismos puntos para compararlas.</>}</p>
     <Plot x={[-1.8,1.8]} y={[-2.1,3.1]} equal={false} height={280}
-      ariaLabel="Puntos cuasi-centrados y pendientes agrupada, de efectos aleatorios y within">
+      ariaLabel={english ? "Quasi-demeaned points and pooled, random-effects and within slopes" : "Puntos cuasi-centrados y pendientes agrupada, de efectos aleatorios y within"}>
       <Lines points={data.points} pooled={data.pooled} randomEffects={data.randomEffects} center={data.center} />
     </Plot>
     <Legend items={[
-      {label:'Puntos transformados',color:'var(--viz-1)',kind:'dot'},
-      {label:'Pendiente agrupada',color:'var(--viz-2)',kind:'dash'},
-      {label:'Pendiente within',color:'var(--viz-3)',kind:'dash'},
-      {label:'Ajuste RE',color:'var(--viz-4)',kind:'line'},
+      {label:english ? 'Transformed points' : 'Puntos transformados',color:'var(--viz-1)',kind:'dot'},
+      {label:english ? 'Pooled slope' : 'Pendiente agrupada',color:'var(--viz-2)',kind:'dash'},
+      {label:english ? 'Within slope' : 'Pendiente within',color:'var(--viz-3)',kind:'dash'},
+      {label:english ? 'RE fit' : 'Ajuste RE',color:'var(--viz-4)',kind:'line'},
     ]} />
-    <p style={paragraph}>Panel determinista con cinco unidades: qᵢ toma −1, −0,5, 0, 0,5 y 1; vₜ recorre valores equiespaciados de −1 a 1; xᵢₜ=qᵢ+0,6vₜ e yᵢₜ=1−xᵢₜ+2qᵢ. Las varianzas de los controles son valores de trabajo para construir θ, no estimaciones de este panel.</p>
-    <p style={paragraph}>Con intercepto y un regresor, la pendiente es [Swithin,xy+(1−θ)²Sbetween,xy]/[Swithin,xx+(1−θ)²Sbetween,xx]. Al poner σₐ²=0, θ=0 y coincide con pooled; θ se acerca a 1 cuando la varianza individual domina. Esta geometría no prueba que los efectos sean independientes de los regresores ni que RE sea causal.</p>
+    <p style={paragraph}>{english ? "Deterministic panel with five units: qᵢ takes −1, −0.5, 0, 0.5 and 1; vₜ spans evenly spaced values from −1 to 1; xᵢₜ=qᵢ+0.6vₜ and yᵢₜ=1−xᵢₜ+2qᵢ. The variance controls are working values for constructing θ, not estimates from this panel." : <> Panel determinista con cinco unidades: qᵢ toma −1, −0,5, 0, 0,5 y 1; vₜ recorre valores equiespaciados de −1 a 1; xᵢₜ=qᵢ+0,6vₜ e yᵢₜ=1−xᵢₜ+2qᵢ. Las varianzas de los controles son valores de trabajo para construir θ, no estimaciones de este panel.</>}</p>
+    <p style={paragraph}>{english ? "With an intercept and one regressor, slope is [Swithin,xy+(1−θ)²Sbetween,xy]/[Swithin,xx+(1−θ)²Sbetween,xx]. Setting σₐ²=0 gives θ=0 and pooled OLS; θ approaches 1 as individual variance dominates. This geometry does not prove effects are independent of regressors or that RE is causal." : <> Con intercepto y un regresor, la pendiente es [Swithin,xy+(1−θ)²Sbetween,xy]/[Swithin,xx+(1−θ)²Sbetween,xx]. Al poner σₐ²=0, θ=0 y coincide con pooled; θ se acerca a 1 cuando la varianza individual domina. Esta geometría no prueba que los efectos sean independientes de los regresores ni que RE sea causal.</>}</p>
   </Widget>;
 }

@@ -1,0 +1,745 @@
+---
+lesson: m08-l05
+status: completa
+summary: "Many data structures have occasionally expensive operations that are cheap in aggregate. Study the aggregate, accounting and potential methods on dynamic arrays, binary counters, multipop stacks and two-stack queues; prove why shrinking requires hysteresis; and use deamortization for worst-case bounds when latency matters."
+objectives:
+  - Apply the aggregate, accounting and potential methods to the same structure and compare their expressive power.
+  - Design potential functions for new structures and verify their conditions.
+  - Prove constant amortized cost for a dynamic array that doubles and shrinks at one-quarter occupancy.
+  - Implement a two-stack queue that maintains the minimum of a sliding window.
+  - Distinguish amortized from average cost and decide when deamortization is needed.
+---
+
+import BinaryCounterFlips from '@/widgets/m08/l05/BinaryCounterFlips';
+import PotentialBank from '@/widgets/m08/l05/PotentialBank';
+import ShrinkThrashing from '@/widgets/m08/l05/ShrinkThrashing';
+import TwoStackQueue from '@/widgets/m08/l05/TwoStackQueue';
+import Deamortize from '@/widgets/m08/l05/Deamortize';
+
+## Motivation: the append that sometimes copies millions of elements
+
+The [Python time complexity page](https://wiki.python.org/moin/TimeComplexity) lists `list.append` as $\bigO(1)$ and warns that this bound relies on the “amortized” part of the worst case: one action can take surprisingly longer. Indeed, a list of ten million pointers occupies about 80 MB, and occasionally a single `append` must allocate a larger block and move everything already there. That particular call does not cost $\bigO(1)$: it costs $\bigO(n)$. In what sense, then, is it constant?
+
+The answer is that “$\bigO(1)$ amortized” bounds a **sequence**, not one operation: regardless of how operations are mixed and how badly they align with resizes, $m$ consecutive calls cost $\bigO(m)$ in total. Spikes exist, but they are so rare and far apart that, spread over the cheap calls before them, they add a constant to each. Probability plays no part: this is a worst-case guarantee on the total.
+
+This pattern appears everywhere:
+
+- **Growing arrays and tensors.** `list`, `std::vector`, output buffers of a token generator, the <Ref to="m21.paged-attention">KV cache of a language model</Ref> that adds a row per token.
+- **Hash tables** that resize when full (the <Ref to="m08-l07">hashing lesson</Ref> uses them without proving their cost).
+- **Counters and clocks**: a binary counter usually changes one or two bits and occasionally changes many at once.
+- **Queues built from stacks**, a standard way to obtain the minimum of a sliding window over time-series data.
+- Structures whose analysis requires this technique: splay trees, Fibonacci heaps and union by rank with path compression in the <Ref to="m08-l11">union-find lesson</Ref>.
+
+The goal is twofold. First, learn the three analysis methods (aggregate, accounting and potential) and see that they are three ways of expressing the same thing, with different power to describe complex structures. Second, understand the limit of the guarantee: when an individual operation cannot afford to take $\bigO(n)$ (a server with bounded tail latency, a real-time loop), **deamortization** is needed.
+
+## What “amortized” means
+
+A data structure has an initial state $D_0$ and a set of operations. A legal sequence $o_1, \dots, o_m$ takes it through states $D_0, D_1, \dots, D_m$; operation $o_i$ executes on $D_{i-1}$ and has **actual cost** $c_i$, measured in the cost model of <Ref to="m08.ram-model">lesson 1</Ref> (here, in elementary operations: writing or copying an element, pushing, popping).
+
+<Definition title="Amortized cost">
+The <Concept id="m08.amortized-analysis">amortized cost</Concept> of a structure's operations is a function $\hat c$ assigning an amount to each operation (generally depending only on its type and structure size), such that for every legal sequence from $D_0$ and every $m$,
+
+$$
+\sum_{i=1}^m c_i \;\le\; \sum_{i=1}^m \hat c(o_i).
+$$
+
+We say operations cost $\bigO(f(n))$ amortized if $\hat c = \bigO(f(n))$ satisfies the inequality. In particular, $m$ operations cost at most $m \cdot \max \hat c$ in total, **in the worst case and without any probabilistic assumption**.
+</Definition>
+
+Three comments on the definition. First, the inequality must hold for **every prefix**: the sequence can stop anywhere, so “borrowing” from future operations is invalid. Second, $\hat c$ is a tool chosen by the analyst: many functions are valid, and good ones are tight. Third, each operation executes in the state left by previous operations; this differs from analyzing each operation's worst case in its most unfavorable possible state, which might be unreachable.
+
+Do not confuse it with other forms of averaging from <Ref to="m08.worst-average-case">worst, best and average case</Ref>:
+
+| | What is averaged | Probabilistic assumption? | Guarantee for one operation | Guarantee for a sequence of $m$ |
+|---|---|---|---|---|
+| Worst case | nothing: maximum over states | no | exact maximum time | $m$ times the bound (pessimistic) |
+| **Amortized** | sequence costs | **no** | nothing: may cost $\Theta(m)$ | total $\le m \cdot \hat c$, always |
+| Average case | inputs | yes, over data | only in expectation | only in expectation |
+| Expected | algorithm's random choices | yes, over algorithm | only in expectation | only in expectation |
+
+The amortized row is what matters here. An adversary who knows the implementation may choose the worst possible sequence and the amortized bound still holds; it does not bound the latency of an individual call.
+
+## Aggregate method: the multipop stack and binary counter
+
+The <Concept id="m08.aggregate-method">aggregate method</Concept> is the most direct: bound **total cost** of a sequence of $m$ operations and divide by $m$. Every operation gets the same amortized cost, even if they have different types.
+
+**The multipop stack.** In addition to `push(x)` and `pop()`, the stack offers `multipop(k)`, which pops $\min(k, s)$ elements, with $s$ the current size. Each multipop costs as many pops as it performs, so it costs $\bigO(n)$ in the worst case and a naive count gives $\bigO(n^2)$ for $n$ operations. But each element is pushed once and popped **at most once** (by `pop` or `multipop`), so total pops cannot exceed pushes, which cannot exceed $n$. Total cost is at most $n + n = 2n$ and amortized cost is $2$ per operation.
+
+**The binary counter.** A counter of $k$ bits increments with `incrementar`: starting at the least significant bit, it sets ones to $0$ until finding a zero, which it sets to $1$. Cost is the number of bits changed, up to $k$ in the worst case (from `0111…1` to `1000…0`), and again a naive count gives $\bigO(nk)$ for $n$ increments. The aggregate trick is to count **per bit** instead of per operation. Bit $0$ changes on every increment, bit $1$ on every other, bit $2$ once every four. In general, bit $i$ changes whenever the value reaches a multiple of $2^i$, exactly $\lfloor n/2^i \rfloor$ times in $n$ increments from zero. Summing over bits,
+
+$$
+T(n) \;=\; \sum_{i=0}^{k-1} \left\lfloor \frac{n}{2^i} \right\rfloor \;<\; n \sum_{i=0}^{\infty} \frac{1}{2^i} \;=\; 2n .
+$$
+
+The sum also has an exact value: by Legendre's formula, $\sum_{i \ge 1} \lfloor n/2^i \rfloor = n - s_2(n)$ where $s_2(n)$ counts the ones in the binary representation of $n$, so $T(n) = 2n - s_2(n)$. Amortized cost is $2$ per increment. Explore this in the figure.
+
+<Figure title="Bit flips in a counter" interactive caption="Press «+1» several times and then «+100». Each bar counts how often that bit has changed and the diamond is the theoretical prediction: bit $i$ changes $\lfloor m/2^i \rfloor$ times. Below is the cost of each increment: most cost 1 or 2, with an occasional spike. With coins enabled, each 1 bit stores one; check that their count always matches the number of ones. Try initial value 255: the first increment flips 9 bits; what is the average after 100 increments? Why can it exceed 2?">
+  <BinaryCounterFlips client:visible locale="en" />
+</Figure>
+
+The aggregate method has a clear limit: it treats all operations equally. If a structure mixes cheap and expensive operations at different rates (insert, delete, find minimum) and we want a bound per operation type, the next two methods are more expressive.
+
+## Accounting method: coins stored in the structure
+
+The <Concept id="m08.accounting-method">accounting method</Concept> charges each operation a fixed **fee** $\hat c_i$, chosen beforehand and different for each type. If the fee exceeds actual cost, the excess is saved as **credit** on the particular object in the structure that caused it; if smaller, stored credits pay for the operation. The golden rule: **total credit can never be negative**, at any time. Then, for every prefix, $\sum c_i \le \sum \hat c_i$ and the fee is a valid amortized cost.
+
+**Multipop stack.** Fees: `push` charges $2$, `pop` and `multipop` charge $0$. The `push` spends one unit on the push and leaves the other as a coin **on the element**. When that element is popped, whether by `pop` or within `multipop`, its coin pays for the pop. There is one coin per element present, so credit equals stack size and is nonnegative. Amortized cost is $2$ for `push` and $0$ for the others.
+
+**Binary counter.** Setting a bit to $1$ charges $2$: one unit pays for the flip and the other remains as a coin on that bit. Setting a bit to $0$ costs $1$ and is paid by the bit's own coin. An increment sets **exactly one bit** to $1$, so it costs at most $2$ amortized. At all times there is one coin per bit set to $1$, so credit is $s_2(\text{valor})\ge 0$. The figure above illustrates this: coin count matches the number of ones.
+
+**Dynamic array.** Below we will see that `append` charges $3$: one unit writes the element, another saves for its own future copy, and the third saves to copy a companion from the older half of the array.
+
+The accounting method is powerful because it associates the obligation with specific elements, helping us see **who pays**. Its limitation is that sometimes there is no natural assignment of coins to objects. That is why there is a third method.
+
+## Potential method
+
+The <Concept id="m08.potential-method">potential method</Concept> condenses all credits into a function of the structure's **entire state**. A potential function is a map $\Phi$ assigning each state $D$ a real number $\Phi(D)$, stored energy that can be spent later. The **amortized cost** of operation $i$ is its actual cost plus the potential change it causes:
+
+$$
+\hat c_i = c_i + \Phi(D_i) - \Phi(D_{i-1}).
+$$
+
+A cheap operation that **raises** potential charges more than it costs (saving); an expensive operation that **lowers** potential charges less than it costs (spending savings). All that $\Phi$ must satisfy is that the final balance is no lower than the initial one:
+
+<Theorem title="Potential-method bound">
+If $\Phi(D_m) \ge \Phi(D_0)$ for every legal sequence (in particular, if $\Phi(D_0) = 0$ and $\Phi(D) \ge 0$ for every reachable state), then
+
+$$
+\begin{aligned}
+\sum_{i=1}^m c_i &= \sum_{i=1}^m \hat c_i - \bigl(\Phi(D_m) - \Phi(D_0)\bigr) \\
+&\le \sum_{i=1}^m \hat c_i .
+\end{aligned}
+$$
+
+That is, $\hat c_i$ defined this way give a valid amortized cost.
+</Theorem>
+
+<Proof>
+Sum the definition of $\hat c_i$ for $i = 1, \dots, m$. Terms $\Phi(D_i) - \Phi(D_{i-1})$ form a **telescoping sum**: each $\Phi(D_i)$ with $1 \le i \le m-1$ appears once with sign $+$ and once with sign $-$, leaving only $\Phi(D_m)$ and $-\Phi(D_0)$. Therefore $\sum \hat c_i = \sum c_i + \Phi(D_m) - \Phi(D_0)$. Since $\Phi(D_m) - \Phi(D_0) \ge 0$, we obtain $\sum c_i \le \sum \hat c_i$. $\blacksquare$
+</Proof>
+
+The accounting method is the special case where $\Phi(D)$ is the sum of stored coins. The advantage of potential is that credit need not be distributed among objects: a state-dependent formula suffices.
+
+**Designing a potential.** There is no mechanical recipe, but there is a reliable heuristic: $\Phi$ should be **large just before expensive operations and should fall on each by the amount its cost exceeds the constant**. This measures “how much pending work has already been paid for.”
+
+**Multipop stack.** With $\Phi = s$ (the size), `push` costs $1$ and raises $\Phi$ by $1$: $\hat c = 2$. `multipop(k)` pops $k' = \min(k, s)$ elements, costs $k'$ and lowers $\Phi$ by $k'$: $\hat c = 0$. And $\Phi(D_0) = 0$, $\Phi \ge 0$.
+
+**Binary counter.** With $\Phi = $ the number of ones, increment $i$ sets to $0$ the trailing $t_i$ ones and sets a zero to $1$:
+
+<Derivation steps={[
+  { tex: String.raw`c_i = t_i + 1`, note: "The t trailing ones and the zero that becomes one change." },
+  { tex: String.raw`\Phi(D_i) - \Phi(D_{i-1}) = 1 - t_i`, note: "Lose t ones and gain one." },
+  { tex: String.raw`\hat c_i = (t_i + 1) + (1 - t_i) = 2`, note: "The variable cost t cancels: amortized cost is constant." }
+]} />
+
+If the counter overflows (from all ones to all zeros), $c = k$ and $\Phi$ drops by $k$: $\hat c = 0 \le 2$. Also, with $\Phi(D_0) = b_0 \ne 0$ (a counter starting with $b_0$ ones), the theorem gives $T(m) \le 2m + b_0 - \Phi(D_m) \le 2m + b_0$: the bound shown in the figure with initial value $255$.
+
+<Warning title="Three ways a potential can fail">
+(1) **It falls below its initial value.** With $\Phi = -s$ for the stack, `push` would have amortized cost $0$ and `multipop` cost $2k'$: it would falsely claim pushing $n$ elements is free. The theorem requires $\Phi(D_m) \ge \Phi(D_0)$. (2) **It depends on history or time**, not just state: the telescoping sum still works, but the resulting $\hat c_i$ is no longer a function of the operation and state in which it executes, and often conceals borrowing from future operations. (3) **It is valid but useless**: $\Phi = s^2$ satisfies the condition, but `push` costs $2s + 2$, which is not constant. Validity and usefulness of a bound are separate questions.
+</Warning>
+
+## The dynamic array
+
+A <Concept id="m08.dynamic-array">dynamic array</Concept> stores its $n$ elements in the prefix of a contiguous block of capacity $\mathrm{cap}$. `append` writes at position $n$; if $n = \mathrm{cap}$, it first allocates a larger block, **copies** the $n$ elements and frees the old one. With **growth factor** $g > 1$, new capacity is $\lceil g \cdot \mathrm{cap} \rceil$ (and $1$ if the array had no capacity yet). We count $1$ per write and $1$ per element copied.
+
+<Theorem title="Amortized append cost with geometric growth">
+Let $T(n)$ be the total cost of $n$ appends on an initially empty array with factor $g > 1$. Then
+
+$$
+T(n) \;<\; n\,\frac{2g - 1}{g - 1}.
+$$
+
+For $g = 2$, $T(n) < 3n$: amortized cost of `append` is at most $3$.
+</Theorem>
+
+<Proof>
+Let $c_1 < c_2 < \dots < c_r$ be the array capacities when expansion was necessary. Each expansion occurs on receiving an append when the array is full, that is, at append number $c_j + 1 \le n$, so $c_r \le n - 1 < n$. Each expansion copies $c_j$ elements, and since $c_{j+1} \ge g\,c_j$ we have $c_j \le c_r / g^{\,r-j}$. Summing a geometric series,
+
+$$
+\begin{aligned}
+\text{copias} &= \sum_{j=1}^r c_j \le c_r \sum_{i \ge 0} g^{-i} \\
+&= c_r\,\frac{g}{g-1} < n\,\frac{g}{g-1}.
+\end{aligned}
+$$
+
+Total cost is $T(n) = n + \text{copias} < n\bigl(1 + \tfrac{g}{g-1}\bigr) = n\,\tfrac{2g-1}{g-1}$. $\blacksquare$
+</Proof>
+
+The result says more than it seems: regardless of the number of appends, cost per operation is bounded by a constant that **depends only on $g$**. Observe all three methods at once in the next figure. The top graph shows actual append cost; the dashed line is amortized cost; below is potential $\Phi = \frac{g\,\mathrm{num} - \mathrm{cap}}{g - 1}$, which for $g = 2$ is $2\,\mathrm{num} - \mathrm{cap}$. Just before expansion, with $\mathrm{num} = \mathrm{cap}$, it equals $\mathrm{cap}$, the copying cost; just after, it is nearly $0$. Each cheap append raises it by $\frac{g}{g-1}$ (for $g=2$, by $2$), so cheap appends have amortized cost exactly $1 + \frac{g}{g-1}$; on expensive ones the drop in $\Phi$ pays for the copy and amortized cost is at most the same value (exactly equal when $g\,\mathrm{cap}$ is an integer, as with $g = 2$).
+
+<Figure title="The potential bank account" interactive caption="Press ▶ and watch $\Phi$ fill a little on each append and empty just as it pays for copying: amortized cost (dashed line) stays flat while actual cost spikes. Lower $g$ toward 1.1: less memory is idle, but the bound $(2g-1)/(g-1)$ rises. Then select «Sumar $+k$»: without a multiplicative factor, cumulative average cost grows without bound and no potential can remedy it. Enable logarithmic scale with more operations to see the spikes and flat line together.">
+  <PotentialBank client:visible locale="en" />
+</Figure>
+
+### Growth factor: memory versus cost
+
+There is a real trade-off. A smaller factor wastes less memory and charges more per operation:
+
+| Factor $g$ | Amortized bound $\frac{2g-1}{g-1}$ | Maximum idle memory $1 - 1/g$ | Peak memory during copying (old + new) |
+|---|---|---|---|
+| 1.125 | 10 | 11 % | $2.125\,n$ |
+| 1.25 | 6 | 20 % | $2.25\,n$ |
+| 1.5 | 4 | 33 % | $2.5\,n$ |
+| 2 | 3 | 50 % | $3\,n$ |
+| 4 | 2.33 | 75 % | $5\,n$ |
+
+The amortized bounds are worst case over $n$; actual average cost is somewhat lower (with $n = 10^5$, append cost is $2.31$ with $g = 2$ and $3.76$ with $g = 1.5$). Real implementations choose different values: CPython grows by around $1.125$ (you will measure this below), Java and MSVC use $1.5$ and GCC standard libraries double. A classic argument favors $g < \varphi \approx 1.618$ (the golden ratio), provided the allocator coalesces adjacent freed blocks. When requesting a block of size $g^{r+1}$, already freed blocks sum to $1 + g + \dots + g^{r-1} \approx g^r/(g-1)$ (block $g^r$ is still in use while copying). That memory can hold the new block only if $g^r/(g-1) \ge g^{r+1}$, that is, if $g^2 - g \le 1$. With $g = 2$ the freed blocks always sum to less than the next block and memory fragments behind it.
+
+**Growing by an additive constant** $+k$ is a classic mistake. Expansions occur at capacities $k, 2k, 3k, \dots$ and copy $k + 2k + \dots + (n/k - 1)k \approx n^2/(2k)$ elements: cost per append is $\Theta(n/k)$, linear. A typical case is a function like `np.append` or `torch.cat` inside a loop: each call copies the entire array (<Ref to="m00.views-vs-copies">a copy, not a view</Ref>) and $n$ calls cost $\Theta(n^2)$. Instead accumulate in a Python list and convert once, or reserve the final size.
+
+### Shrinking: why hysteresis is needed
+
+Arrays that only grow waste memory if their contents are later removed, so **shrinking** is useful. The naive policy is symmetric: double when full and halve when half empty. This is disastrous. Suppose capacity $\mathrm{cap}$ with the array full. An `push` doubles capacity by copying $\mathrm{cap}$ elements and leaves the array **just over half full**. An `pop` returns it to exactly half: it shrinks, copying $\mathrm{cap}$ elements, and leaves the array full again. Alternating `push` and `pop` at that boundary makes each operation cost $\Theta(\mathrm{cap})$. This is *thrashing*, and amortized analysis exposes the trap: after every resize, the next is just one operation away, leaving no time to save credit for the copy.
+
+The solution is **hysteresis**: different thresholds for growth and shrinkage. Double when full and halve **only when $n \le \mathrm{cap}/4$**. After any resize, occupancy is $\approx 1/2$, and reaching the next one (becoming full or falling to one quarter) takes $\Omega(\mathrm{cap})$ operations, which pay for the copy.
+
+<Figure title="Shrink thrashing" interactive caption="The same operations feed two arrays differing only in their shrink threshold. Press «Oscilar ×20» (alternate push and pop on a full array): the half-threshold array copies on almost every operation and its cumulative cost rises steeply; the quarter-threshold array stays almost flat. Then try «Subir ×20» and «Bajar ×20»: with trends, both policies behave similarly. Below is the quarter-threshold policy's V-shaped potential: just after resizing, the array lands at the vertex (Φ nearly 0), and reaching another copy cost requires traveling far along the V.">
+  <ShrinkThrashing client:visible locale="en" />
+</Figure>
+
+The potential proving this is V-shaped, centered on occupancy $1/2$:
+
+$$
+\Phi(\mathrm{num}, \mathrm{cap}) = \begin{cases} 2\,\mathrm{num} - \mathrm{cap} & \text{si } \mathrm{num} \ge \mathrm{cap}/2, \\[2pt] \mathrm{cap}/2 - \mathrm{num} & \text{si } \mathrm{num} < \mathrm{cap}/2. \end{cases}
+$$
+
+It is $0$ when the array is half full, rises with slope $2$ to the right (each push saves $2$ for future growth) and slope $1$ to the left (each pop saves $1$ for future shrinking). At the growth threshold it is $\mathrm{cap}$ and at the shrink threshold $\mathrm{cap}/4$, exactly the respective copying cost. Case analysis gives, for all operations, $\hat c \le 3$ for `push` and $\hat c \le 2$ for `pop`. You will do this in the final proof exercise; to check it now, the lab below includes a numerical potential verifier.
+
+## Two-stack queue and sliding-window minimum
+
+A FIFO **queue** can be built from two stacks using only `push` and `pop`. This is a common queue implementation in functional languages, where a linked list is essentially a stack. What is interesting is what can be added on top.
+
+The <Concept id="m08.two-stack-queue">two-stack queue</Concept> maintains an **input** stack and an **output** stack. `enqueue(x)` pushes onto input. `dequeue()` pops from output; if output is empty, it first **transfers** input: pop each element from input and push it onto output, reversing order and leaving the oldest on top.
+
+A single `dequeue` after transferring $n$ elements costs $2n + 1$, but each element is transferred **only once** in its lifetime. For the potential method, with $\Phi = 2\,\lvert\text{entrada}\rvert$:
+
+- `enqueue`: $c = 1$, $\Delta\Phi = +2$, so $\hat c = 3$.
+- `dequeue` without transfer: $c = 1$, $\Delta\Phi = 0$, so $\hat c = 1$.
+- `dequeue` with a transfer of $k$ elements: $c = 2k + 1$, $\Delta\Phi = -2k$, so $\hat c = 1$.
+
+Every operation is $\bigO(1)$ amortized, and each element costs at most $1 + 2 + 1 = 4$ stack operations in total. In coins: each incoming element saves two to pay for its future transfer.
+
+**Aggregates in O(1).** The structure can be extended to return **any associative aggregate** of its contents. Besides its value, each element stores its stack's aggregate from itself down to the bottom. Input stores **prefixes** (the aggregate of everything pushed up to the element) and output stores **suffixes**. The aggregate of the entire queue combines the two tops in the correct order: output (oldest) first, then input, which matters if the operation is not commutative. With $\min$ transfer is $\bigO(1)$ per element, because the minimum stored on an element arriving at output is the lesser of its value $x$ and the minimum stored on the element already beneath it.
+
+This solves a time-series problem: given $n$ values and a window of size $w$, calculate each window's minimum in $\Theta(n)$ instead of $\Theta(nw)$. Subtraction does not work because $\min$ is not invertible (unlike sums, where a moving average is updated by adding the incoming value and subtracting the outgoing one). Another well-known variant uses a **monotonic queue** (a deque of indices with increasing values), exploiting total order: an element followed by a newer, smaller one can no longer be the minimum of any future window and is discarded. Each index enters and leaves the deque at most once, and [Lemire (2006)](https://arxiv.org/abs/cs/0610046) refines it to calculate both maximum and minimum using no more than three comparisons per element. The two-stack queue is more general: it works for any associative operation, even if neither commutative nor idempotent, such as matrix or function composition.
+
+<Figure title="The two-stack queue" interactive caption="Step through. Above is the series with the current window in blue and each computed window minimum (diamonds). Below are the two stacks: each element has its value and its stack's minimum from itself to the bottom, and the yellow coins beside the input stack are the two each element pays for its future transfer. Watch the transfer: one operation processes every element, then output supplies $w$ cheap pops. For an increasing series, the window minimum is always the oldest element; for a decreasing series, the newest. Increase the window: what happens to the most expensive operation and to cost per element?">
+  <TwoStackQueue client:visible locale="en" />
+</Figure>
+
+## Amortized, average and worst case: what each guarantees
+
+Three uses of “constant” should be kept distinct:
+
+- **Worst-case $\bigO(1)$**: every individual operation takes less than a constant. This is needed by a real-time loop or a request with bounded tail latency ($p99$, $p99.9$).
+- **Amortized $\bigO(1)$**: every sequence of $m$ operations takes $\bigO(m)$ in total. An individual operation may take $\Theta(m)$.
+- **Average or expected $\bigO(1)$**: the operation's expectation is constant under a distribution of inputs or internal random choices, as with <Ref to="m04.expectation">expected value</Ref> in hash tables with a random function.
+
+These are three different quantities and the implication runs one way: **worst case implies amortized** (if each operation costs $\le c$, $m$ cost $\le cm$), not the reverse. Amortized cost says nothing about an individual operation. This is the difference between “$m$ calls to `append` cost $\bigO(m)$” and “no `append` will take more than a microsecond”: the first is true, the second is not.
+
+<Warning title="When amortized bounds are insufficient">
+When the **tail of the latency distribution** matters. If a service handles each request with an `append` on a shared structure, the request that resizes a list of $10^8$ elements sees a spike of tens or hundreds of milliseconds (copying about 800 MB of pointers and touching new memory), even if the average is nanoseconds, and that request determines the 99.9th percentile. Amortization also **breaks under persistence or repeated use of an old version**: if a two-stack queue with empty output and $n$ input elements is retained, and $n$ `dequeue` are performed on that **same** version, each repeats the entire transfer and total cost is $\Theta(n^2)$. Credit is spent once, but the version is reused (Okasaki, *Purely Functional Data Structures*, 1998, chapter 5). Such structures require careful analysis or deamortization.
+</Warning>
+
+## Deamortization: spreading the bill
+
+<Concept id="m08.deamortization">Deamortization</Concept> turns an amortized bound into a **worst-case bound per operation** by spreading the expensive operation's work across earlier operations. The general technique is **incremental global rebuilding**: instead of rebuilding the structure all at once when it degrades, start constructing the new one well in advance and let each normal operation advance a constant amount of rebuilding, so that at the critical point it is already finished and only a pointer needs changing.
+
+**The dynamic array.** Let $k \ge 2$ be the number of extra copies each append will perform. When $R = \lceil \mathrm{cap}/k \rceil$ slots remain free, allocate the buffer of capacity $2\,\mathrm{cap}$ and **each append, besides writing its element to the old buffer, copies $k$ old elements to the new one**. The old buffer still accepts $R$ more appends. During that time $kR \ge \mathrm{cap}$ elements are copied, including all those present when it fills, even those added during migration. Thus when the old buffer fills, the new one already contains everything and pointers are swapped in $\bigO(1)$. **Worst-case** latency: $1 + k$, constant, versus $1 + n$ for the all-at-once array.
+
+The price is real. Total work does not decrease: with $k = 2$ it is somewhat higher (elements arriving during migration must also be copied, and migration to the next buffer starts immediately), peak memory still holds two buffers at once, code is more complex and each individual operation is somewhat slower: $1 + k$ instead of $1$ most of the time. A constant cost avoids the spike.
+
+<Figure title="Spreading the bill" interactive caption="Press ▶. Above are the incremental array's buffers: the old one fills and the new one receives $k$ copied elements per append. Below is each append's latency on the same vertical scale: beneath each spike of the all-at-once array (red), the incremental one (aquamarine) stays flat below $1 + k$. Increase $k$: migration starts later and maximum latency grows. Compare their total work: what does spreading the bill really cost?">
+  <Deamortize client:visible locale="en" />
+</Figure>
+
+The same idea appears elsewhere. Redis spreads dictionary rehashing across normal operations by keeping two hash tables at once and moving a few buckets on each access, so no request pays for the whole rehash. Hood and Melville's and Okasaki's real-time queues obtain worst-case $\bigO(1)$ for `enqueue` and `dequeue` by reversing the input stack incrementally instead of transferring it at once. Some allocators and garbage collectors spread work using per-operation budgets. When the average suffices, the amortized version is preferred: it is simpler and faster. When tail latency is a requirement, complexity is the price.
+
+## Implementation from scratch
+
+First, the smallest possible program: count costs for the first two structures, check aggregate-method bounds and write a **numerical potential verifier**. Given actual costs and each state's potential, it computes $\hat c_i$ and checks $\sum c \le \sum \hat c$. It shows the three outcomes from the warning above: a good potential ($\Phi = 2\,\mathrm{num} - \mathrm{cap}$, maximum amortized cost exactly $3$), a valid but useless one ($\Phi = \mathrm{num}$, expansion has linear amortized cost), and an invalid one ($\Phi = -\mathrm{num}$, which violates the inequality).
+
+```python run title="Counter, multipop stack and potential verifier"
+import math
+
+def incrementar(bits):
+    """Suma 1 a un contador binario (bits[0] es el menos significativo). Devuelve cuántos bits cambian."""
+    i = 0
+    while i < len(bits) and bits[i] == 1:
+        bits[i] = 0
+        i += 1
+    if i < len(bits):
+        bits[i] = 1
+        i += 1
+    return i
+
+bits = [0] * 20
+n = 1000
+costes = [incrementar(bits) for _ in range(n)]
+print(f"{n} incrementos: total {sum(costes)} cambios, media {sum(costes) / n:.3f}, máximo de uno solo {max(costes)}")
+print(f"2n - (unos de n) = {2 * n - bin(n).count('1')}  (Legendre: suma de floor(n/2^i) = 2n - s2(n))")
+
+class PilaMultipop:
+    def __init__(self):
+        self.datos = []
+        self.coste = 0
+    def push(self, x):
+        self.datos.append(x)
+        self.coste += 1
+    def multipop(self, k):
+        c = 0
+        while self.datos and c < k:
+            self.datos.pop()
+            c += 1
+        self.coste += c
+
+import random
+random.seed(1)
+S = PilaMultipop()
+m = 20000
+for _ in range(m):
+    if random.random() < 0.7:
+        S.push(0)
+    else:
+        S.multipop(random.randint(1, 30))
+print(f"pila multipop: {m} operaciones, coste total {S.coste} <= 2m = {2 * m}")
+
+# Verificador numérico de potenciales: Σ c_i <= Σ (c_i + Φ_i - Φ_{i-1}) cuando Φ_m >= Φ_0.
+def verificar(costes, phis, nombre):
+    amort = [c + phis[i + 1] - phis[i] for i, c in enumerate(costes)]
+    ok = sum(costes) <= sum(amort) + 1e-9
+    print(f"{nombre:28s} amortizado máx {max(amort):8.2f}   Σc <= Σĉ: {ok}   Φ_min = {min(phis):.0f}")
+
+costes, num, cap = [], 0, 0
+estados = [(0, 0)]
+for _ in range(2000):
+    c = 1
+    if num == cap:
+        c += num
+        cap = max(1, 2 * cap)
+    num += 1
+    costes.append(c)
+    estados.append((num, cap))
+verificar(costes, [2 * a - b for a, b in estados], "Φ = 2·num - cap")
+verificar(costes, [a for a, b in estados], "Φ = num (válido, inútil)")
+verificar(costes, [-a for a, b in estados], "Φ = -num (negativo)")
+```
+
+The counter makes $1994 = 2\cdot 1000 - 6$ flips in $1000$ increments ($1000 = 1111101000_2$ has six ones), although the increment from $511$ to $512$ flips $10$ bits at once. The multipop stack costs considerably less than $2m$ because not everything pushed is eventually popped. The verifier distinguishes all three situations: the first potential satisfies $\max \hat c = 3$, the second gives $\max \hat c = 1026$ (valid but useless), and the third violates the inequality.
+
+Now the dynamic array on a NumPy buffer, counting copies. Each policy runs for $30\,000$ appends. The last uses additive growth, producing quadratic behavior. Notice how `copias_totales`, which visits only resizes, agrees with the full simulation: this shortcut is useful in the numeric exercise.
+
+```python run title="Instrumented dynamic array"
+import math
+import numpy as np
+
+class ArrayDinamico:
+    """Array dinámico de enteros sobre un buffer de NumPy, con contabilidad de costes."""
+
+    def __init__(self, factor=2.0, incremento=None):
+        self.factor, self.incremento = factor, incremento
+        self.buf = np.empty(0, dtype=np.int64)
+        self.n = 0
+        self.copias = 0       # elementos copiados al redimensionar
+        self.redim = 0        # número de redimensionados
+        self.pico = 0         # mayor número de copias en una sola operación
+
+    def _nueva_capacidad(self):
+        cap = len(self.buf)
+        if self.incremento is not None:                    # crecimiento aditivo: cap + k
+            return cap + self.incremento
+        return max(cap + 1, math.ceil(self.factor * cap))  # multiplicativo: ceil(g * cap)
+
+    def append(self, x):
+        if self.n == len(self.buf):
+            nuevo = np.empty(self._nueva_capacidad(), dtype=np.int64)
+            nuevo[:self.n] = self.buf[:self.n]              # la copia de n elementos
+            self.copias += self.n
+            self.redim += 1
+            self.pico = max(self.pico, self.n)
+            self.buf = nuevo
+        self.buf[self.n] = x
+        self.n += 1
+
+def copias_totales(N, factor):
+    """Copias totales tras N appends, recorriendo solo los redimensionados (sin simular cada append)."""
+    cap, copias = 0, 0
+    while cap < N:                       # se amplía cuando el array lleno (n = cap) recibe el append número cap + 1 <= N
+        copias += cap
+        cap = 1 if cap == 0 else max(cap + 1, math.ceil(factor * cap))
+    return copias
+
+N = 30_000
+print(f"{'política':14s} {'copias':>11s} {'copias/n':>9s} {'cota g/(g-1)':>13s} {'redim.':>7s} {'mayor copia':>12s} {'ocioso':>7s}")
+for nombre, kw in [("×2", dict(factor=2.0)), ("×1.5", dict(factor=1.5)), ("×1.125", dict(factor=1.125)), ("+16", dict(incremento=16))]:
+    a = ArrayDinamico(**kw)
+    for i in range(N):
+        a.append(i)
+    assert np.array_equal(a.buf[:a.n], np.arange(N))          # la estructura funciona
+    cota = f"{a.factor / (a.factor - 1):.2f}" if a.incremento is None else "n/(2k)"
+    print(f"{nombre:14s} {a.copias:11d} {a.copias / N:9.2f} {cota:>13s} {a.redim:7d} {a.pico:12d} {1 - N / len(a.buf):7.1%}")
+    if a.incremento is None:
+        assert a.copias == copias_totales(N, a.factor)       # el atajo coincide con la simulación
+print("copias_totales(10**6, 1.5) =", copias_totales(10**6, 1.5))
+```
+
+Copies per append stay below $g/(g-1)$ under all three multiplicative policies (the theorem's bound for copying cost excluding writes), whereas additive growth explodes: about $937$ copies per append with $k = 16$, matching $n/(2k) = 30000/32$. The final line answers the numeric exercise below if you want to see how to obtain it; check your own calculation first.
+
+To see how a real Python list grows, inspect its size with `sys.getsizeof`. In CPython, capacity is determined by function `list_resize` in [`listobject.c`](https://github.com/python/cpython/blob/main/Objects/listobject.c), which uses $\mathrm{newsize} + \mathrm{newsize}/8 + 6$ rounded to a multiple of $4$, an asymptotic factor of $1.125$. Note: `realloc` can expand the block **without copying** if there is space after it, so actual copies may be fewer than in the model; the bound remains an upper bound.
+
+```python run title="How list.append grows in CPython"
+import sys
+
+lista = []
+base = sys.getsizeof([])
+ptr = sys.getsizeof([None]) - base          # bytes por puntero (8 en 64 bits, 4 en WebAssembly)
+caps, ultimo = [], -1
+for i in range(100_000):
+    cap = (sys.getsizeof(lista) - base) // ptr
+    if cap != ultimo:
+        caps.append((len(lista), cap))
+        ultimo = cap
+    lista.append(i)
+
+print("(longitud al crecer, capacidad):", caps[:14])
+ratios = [b[1] / a[1] for a, b in zip(caps[:-1], caps[1:]) if a[1] > 0]
+print(f"{len(caps) - 1} redimensionados en 100000 appends; cociente de capacidades: primeros {[round(r, 2) for r in ratios[:6]]}, últimos {[round(r, 3) for r in ratios[-3:]]}")
+
+def capacidad_cpython(nuevo_tamano):
+    """Fórmula de listobject.c (list_resize): newsize + newsize/8 + 6, redondeada a múltiplo de 4."""
+    return (nuevo_tamano + (nuevo_tamano >> 3) + 6) & ~3
+
+assert all(c == capacidad_cpython(longitud) for longitud, c in caps[1:])
+g = ratios[-1]
+print(f"factor asintótico g ≈ {g:.3f}  →  cota amortizada (2g-1)/(g-1) = {(2 * g - 1) / (g - 1):.1f}")
+```
+
+The formula reproduces **exactly** all observed capacities, and successive ratios start at $2, 2, 1.5, 1.33\dots$ and converge to $1.125$. With $g = 1.125$ the amortized bound is $10$: CPython pays for saving memory with more copying, relying on `realloc` to avoid it often.
+
+Second exercise: sliding-window minimum. Compare the two-stack and monotonic queues against vectorized NumPy brute force and pandas `rolling().min()`, measuring each one's elementary operations.
+
+```python run title="Sliding-window minimum in amortized O(1)"
+import numpy as np
+import pandas as pd
+from collections import deque
+
+class ColaMin:
+    """Cola FIFO con dos pilas; cada elemento guarda el mínimo de su pila desde él hacia el fondo."""
+
+    def __init__(self):
+        self.ent, self.sal = [], []     # listas de pares (valor, mínimo de la pila hasta aquí)
+        self.ops = 0                    # operaciones elementales sobre pilas (push o pop)
+        self.mayor = 0                  # coste de la operación individual más cara
+
+    def __len__(self):
+        return len(self.ent) + len(self.sal)
+
+    def push(self, x):
+        m = x if not self.ent else min(x, self.ent[-1][1])
+        self.ent.append((x, m))
+        self.ops += 1
+        self.mayor = max(self.mayor, 1)
+
+    def pop(self):
+        coste = 0
+        if not self.sal:                           # volcado: cada elemento se mueve una sola vez
+            while self.ent:
+                x, _ = self.ent.pop()
+                m = x if not self.sal else min(x, self.sal[-1][1])
+                self.sal.append((x, m))
+                coste += 2
+        coste += 1
+        self.ops += coste
+        self.mayor = max(self.mayor, coste)
+        return self.sal.pop()[0]
+
+    def minimo(self):
+        return min(p[-1][1] for p in (self.ent, self.sal) if p)
+
+def ventana_min_dos_pilas(x, w):
+    q, salida = ColaMin(), []
+    for i, v in enumerate(x):
+        q.push(v)
+        if len(q) > w:
+            q.pop()
+        if i >= w - 1:
+            salida.append(q.minimo())
+    return np.array(salida), q
+
+def ventana_min_deque(x, w):
+    """Cola monótona: guarda índices con valores crecientes; el frente es el mínimo de la ventana."""
+    d, salida, ops = deque(), [], 0
+    for i, v in enumerate(x):
+        while d and x[d[-1]] >= v:
+            d.pop()
+            ops += 1
+        d.append(i)
+        ops += 1
+        if d[0] <= i - w:
+            d.popleft()
+            ops += 1
+        if i >= w - 1:
+            salida.append(x[d[0]])
+    return np.array(salida), ops
+
+rng = np.random.default_rng(0)
+x = np.cumsum(rng.normal(size=20_000))            # un paseo aleatorio largo
+w = 250
+
+ref = np.lib.stride_tricks.sliding_window_view(x, w).min(axis=1)        # fuerza bruta vectorizada
+pandas_min = pd.Series(x).rolling(w).min().dropna().to_numpy()
+a, q = ventana_min_dos_pilas(x, w)
+b, ops_deque = ventana_min_deque(x, w)
+print("dos pilas == fuerza bruta:", np.array_equal(a, ref), "| deque == fuerza bruta:", np.array_equal(b, ref), "| pandas == fuerza bruta:", np.array_equal(pandas_min, ref))
+n = len(x)
+print(f"dos pilas: {q.ops} operaciones elementales = {q.ops / n:.2f} por elemento (cota 4); la más cara de todas: {q.mayor} (= 2(w+1) + 1 = {2 * (w + 1) + 1})")
+print(f"deque monótona: {ops_deque} operaciones = {ops_deque / n:.2f} por elemento (cota 2: cada índice entra y sale una vez)")
+
+# secuencia adversaria para una sola operación: llenar la ventana y sacar justo después
+q2 = ColaMin()
+for v in range(w):
+    q2.push(float(v))
+antes = q2.ops
+q2.pop()
+print(f"un pop tras {w} push seguidos cuesta {q2.ops - antes} (= 2·{w} + 1), pero los {w - 1} pops siguientes cuestan 1 cada uno")
+```
+
+The three results agree, and costs confirm the analysis: the two-stack queue uses about $4$ operations per element (analysis bound: $1$ on entry, $2$ on transfer, $1$ on exit), and the monotonic queue practically $2$, its exact bound (each index enters once and exits at most once; the few remaining at the end do not exit). The most expensive individual two-stack operation costs $503$, precisely the transfer of $w + 1 = 251$ elements present when the oldest leaves. This is amortization in its purest form: one operation costs over $100$ times the average cost of $4$, and both statements are true.
+
+## The production version
+
+In real code, a dynamic array is rarely written by hand.
+
+- Python `list`, C++ `std::vector`, Rust `Vec` and Go slices are already dynamic arrays with geometric growth. The rule of thumb is to **know their factor and reserve ahead when size is known** (`vector::reserve`, `Vec::with_capacity`, `np.empty(n)`), eliminating all resizes.
+- `collections.deque` is a doubly linked list of blocks giving **worst-case** $\bigO(1)$ at both ends without copy spikes, at the cost of slower indexed access in the middle. It suits a monotonic queue and any FIFO queue in Python (`list.pop(0)` costs $\bigO(n)$).
+- For window minima and maxima in tabular data use `pandas.Series.rolling(w).min()` (or `max()`), linear in $n$ instead of $\Theta(nw)$; in NumPy use `sliding_window_view(x, w).min(axis=1)` if $nw$ fits in memory, as in the lab above.
+- In PyTorch, `torch.cat` in a loop repeats the additive mistake: accumulate tensors in a Python list and concatenate **once** with `torch.cat(lista)` or `torch.stack(lista)`.
+
+## Common mistakes
+
+<Warning title="A potential that becomes negative or does not start at zero">
+The theorem requires $\Phi(D_m) \ge \Phi(D_0)$ for every sequence. With a potential that can fall below its initial value, the telescoping sum no longer bounds actual cost and false bounds can be “proved,” such as pushing $n$ elements for free. Always check $\Phi \ge 0$ in every reachable state, including small initial capacities, and that $\Phi(D_0) = 0$ (or at least that $\Phi$ never falls below $\Phi(D_0)$).
+</Warning>
+
+<Warning title="Confusing amortized cost with average cost over random inputs">
+Amortization assumes no distribution: it holds for the worst sequence, even one chosen by an adversary. Average case averages over inputs and gives only expected bounds. A structure can have constant average cost and poor amortized cost, or vice versa. A hash table's “expected O(1)” is not amortized either: it is a promise about the function's randomness.
+</Warning>
+
+<Warning title="Growing by an additive constant">
+Expanding by $k$ in $k$ elements, or copying all contents on each insertion as `np.append` and `torch.cat` do in a loop, gives quadratic cost. The property making amortized cost constant is **multiplication** of capacity, not a large expansion. Any $g > 1$ works, however small; no constant increment works, however large.
+</Warning>
+
+<Warning title="Shrinking at the same threshold as growth">
+Growing when full and shrinking when half empty causes *thrashing*: alternating `push` and `pop` at the boundary copies the entire array on each operation. Shrinking requires **hysteresis**: shrink at one quarter, not one half, leaving $\Omega(\mathrm{cap})$ operations between successive resizes.
+</Warning>
+
+<Warning title="Using amortized structures when tail latency matters">
+Real-time loops, audio threads, low-latency systems and servers with $p99.9$ latency targets experience the spikes amortization hides. Use a structure with a worst-case bound (or deamortized), reserve capacity ahead of time, or move resizing to a background thread. Beware of reusing old versions of an amortized structure: the bound is lost.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="flips-contador" title="Bit flips in a thousand increments" difficulty={1} question="Start with a binary counter with all bits zero and increment it $1000$ times. Each bit flip costs $1$. What is the exact total cost?" answer={1994} hints={[String.raw`Bit $i$ flips $\lfloor n/2^i \rfloor$ times.`, String.raw`The sum of all $\lfloor n/2^i \rfloor$ equals $2n - s_2(n)$, where $s_2(n)$ is the number of ones in the binary representation of $n$.`]} solution="$1000 = 1111101000_2$ has six ones, so the exact total is $2\cdot 1000 - 6 = 1994$. Alternatively sum $\lfloor 1000/2^i \rfloor$: $1000 + 500 + 250 + 125 + 62 + 31 + 15 + 7 + 3 + 1 = 1994$. The bound $2n = 2000$ is nearly tight." commonMistakes={{ "2000": "That is the $2n$ bound, nearly but not exactly the value: subtract the number of ones in 1000's binary representation.", "10000": String.raw`That is the naive count $n \cdot k$ with $k = 10$ bits changing on each increment. Most increments change 1 or 2 bits.`, "1000": "That counts only the least significant bit. Other bits count too: bit 1 changes 500 times, bit 2 changes 250..." }} />
+
+<NumericExercise id="copias-1-5" title="Copies with factor 1.5" difficulty={2} question="A dynamic array starts empty with capacity $1$ and, on receiving an append when full, grows to capacity $\lceil 1.5\,\mathrm{cap}\rceil$, copying all elements. Insert $10^6$ elements. How many elements are copied in total (excluding writes)?" answer={2099719} rtol={1e-9} hints={[String.raw`Capacities are $1, 2, 3, 5, 8, 12, 18, 27, \dots$. Whenever the array is full with $n \le 999\,999$ elements, it copies as many elements as its capacity.`, "No need to simulate $10^6$ appends: traverse only capacities and sum those below $10^6$ (the lab's copias_totales function does this)."]} solution="Expansions occur at capacity $c = 1, 2, 3, 5, 8, 12, \dots$ while $c \le 999\,999$ (expansion occurs on append $c + 1 \le 10^6$), each copying $c$ elements. Their sum is $2\,099\,719$, below the theorem bound $n \cdot g/(g-1) = 3 \cdot 10^6$ and close to three times the last capacity ($699\,912$ here)." commonMistakes={{ "3000000": String.raw`That is the theorem's bound, $n\,g/(g-1)$; the actual value is lower because the last filled capacity was 699 912, not $10^6$.`, "2000000": String.raw`That is $n/(g-1)$, not the correct bound. The capacity sum is nearly $c_r\,g/(g-1) = 3\,c_r$, with $c_r = 699\,912$.`, "1000000": "That would copy each element once. With $g = 1.5$ each element is copied about 2.1 times on average." }} />
+
+<NumericExercise id="thrashing-cuenta" title="The cost of thrashing" difficulty={2} question="An array has capacity $1024$ and $1024$ elements. It doubles when full and, after a pop, halves if $n \le \mathrm{cap}/2$, copying the $n$ remaining elements. Each write, deletion or copy costs $1$. Execute $500$ push–pop pairs (1000 operations). What is the total cost?" answer={1025000} hints={["Simulate the first two operations by hand: what does the `push` cost? What about the following `pop`? What state is the array left in?"]} solution="The first `push` finds the array full: it copies $1024$ and writes $1$, cost $1025$, leaving $1025$ elements at capacity $2048$. The `pop` drops to $1024 \le 2048/2$, so it shrinks: deletes $1$ and copies $1024$, cost $1025$, leaving the array full at capacity $1024$ again. Each of the $1000$ operations costs $1025$: total $1\,025\,000$. With the quarter policy the same experiment costs only $2024$." commonMistakes={{ "2024": "That is the quarter-policy cost: hysteresis avoids thrashing. Here it shrinks at half.", "1000": "That is $1$ per operation, ignoring copies.", "1024000": "Almost: each operation costs $1024$ for copies plus $1$ for writing or deleting, namely $1025$." }} />
+
+<NumericExercise id="umbral-un-cuarto" title="Pops until shrinking" difficulty={2} question="Under the quarter policy (halve when, after a pop, $n \le \mathrm{cap}/4$), an array has just grown from $1024$ to $2048$ with $n = 1025$ elements. What is the fewest consecutive pops that triggers a shrink?" answer={513} hints={["The threshold is $2048/4 = 512$ elements after the pop.", "How many pops go from 1025 to 512?"]} solution="We must reach $n = 512$, and $1025 - 512 = 513$. Under the half policy, one pop would suffice (from $1025$ to $1024 \le 2048/2$). With a margin of $513$ pops, the shrink (cost $513$) is covered by intermediate operations' credit: that is the mechanism of hysteresis." commonMistakes={{ "512": "That is the number of elements remaining after shrinkage, not the pops: starting at 1025, remove 513.", "1": "That occurs with the half policy: after growth one pop returns the array to the shrink threshold.", "1024": "That is the copy cost of expansion, not the number of pops between growth and shrinkage." }} />
+
+<Quiz id="garantia-amortizada" title="What amortized cost guarantees" difficulty={2} question="A structure has amortized $\bigO(1)$ cost for all operations. Which statements are true?" options={["No individual operation can take more than constant time.", String.raw`Every sequence of $m$ operations from the initial state costs $\bigO(m)$ in total, whoever chooses it.`, "The bound requires operations to arrive in random order.", "It is safe to use in a loop with a fixed time budget per frame.", String.raw`A sequence of $m$ operations may contain one costing $\Theta(m)$, provided the others compensate.`]} answer={[1, 4]} optionNotes={[String.raw`False: that is exactly what amortization does not guarantee. Append is amortized $\bigO(1)$ but one call may copy $n$ elements.`, String.raw`True: that is the definition. No probabilistic assumption is made; the sequence may be the worst possible.`, "False: amortization uses no probability. That would describe average case, averaging over an input distribution.", "False: the budget applies to each frame, not the average. One resize can exceed it.", String.raw`True: for example, a single resize copying $\Theta(m)$ elements among $m$ appends. This does not contradict amortization: the previous $m - 1$ cheap operations compensate.`]} explanation="Amortized cost bounds the total of any sequence, not each operation. A per-operation guarantee is worst case; deamortization restores it at a constant-factor price." />
+
+<Quiz id="potencial-valido-pila" title="Which potentials work for the stack?" difficulty={2} question="For the multipop stack, let $s$ be its size. Which functions allow the potential method to show that push, pop and multipop cost amortized $\bigO(1)$?" options={[String.raw`$\Phi = s$`, String.raw`$\Phi = -s$`, String.raw`$\Phi = s^2$`, String.raw`$\Phi = 2s$`, String.raw`$\Phi = s + 7$`]} answer={[0, 3, 4]} optionNotes={["It works: push costs 2, pop and multipop 0. This is the standard potential.", String.raw`It fails: $\Phi(D_m) < \Phi(D_0)$, so the telescoping sum does not bound actual cost. It would give $\hat c = 0$ for push, impossible because pushing $n$ elements costs $n$.`, String.raw`This is a legal potential ($\Phi \ge 0$, $\Phi(D_0) = 0$), but push costs $2s + 2$, not constant: valid but useless for proving $\bigO(1)$.`, String.raw`It works, with slightly higher amortized costs: $\hat c = 3$ for push and negative values for pops. A positive multiple of a valid potential remains valid.`, String.raw`It works: adding a constant does not change differences $\Phi(D_i) - \Phi(D_{i-1})$, and $\Phi(D_m) \ge 7 = \Phi(D_0)$, what the theorem actually requires.`]} explanation="Two distinct conditions: validity (Φ never falls below its initial value) and usefulness (resulting amortized costs are bounded). A function may satisfy the first but not the second." />
+
+<Quiz id="cola-persistente" title="Two-stack queue and old versions" difficulty={3} question="A functional (immutable) two-stack queue returns a new queue on each operation and retains previous versions. Build queue $Q$ with $n$ elements on the input stack and empty output, then execute `dequeue(Q)` $n$ times on **the same** $Q$. What happens?" options={[String.raw`Every dequeue repeats the transfer of $n$ elements: total cost $\Theta(n^2)$, even though amortized cost is $\bigO(1)$.`, String.raw`Only the first costs $\Theta(n)$; the rest are cheap because transfer occurs once.`, String.raw`Impossible: the potential method cannot apply to an immutable structure.`, String.raw`Total cost is $\Theta(n)$ because potential $\Phi = 2\,\lvert\text{entrada}\rvert$ is spent once and covers every call.`]} answer={0} optionNotes={[String.raw`Correct: each call starts from the same version with empty output and repeats the transfer. The $\Phi$ credit is spent once in the version transformed, but here it is “spent” $n$ times because the version is reused. The amortized bound applies if each version is used once (linear use).`, String.raw`That would hold with mutation: output would remain full after the first transfer. In an immutable structure, each dequeue starts from $Q$, whose output is still empty.`, "The method applies to any structure, but its assumption that operations chain from the preceding resulting state fails when history branches.", String.raw`Credit is spent once per version, not once per call: $Q$'s potential does not decrease on dequeue because $Q$ is unchanged.`]} explanation="Amortized analysis assumes each state is used once. Persistence requires another technique: deamortized structures (Hood and Melville, Okasaki) or memoized lazy evaluation." />
+
+<ProofExercise id="potencial-duplicacion" title="Append with potential 2·num − cap" difficulty={2} statement="A dynamic array starts empty with capacity 0. On an append with num = cap, it allocates capacity max(1, 2·cap) and copies num elements. Writing or copying an element costs 1. With potential $\Phi = 2\,\mathrm{num} - \mathrm{cap}$, each append has amortized cost $\hat c_i \le 3$." setup="Let $c_i$ be the actual cost of the $i$-th append and $\hat c_i = c_i + \Phi_i - \Phi_{i-1}$, with $\Phi_0 = 0$." steps={[
+  { prompt: String.raw`What must be checked about $\Phi$ for $\sum c_i \le \sum \hat c_i$?`, options: [String.raw`$\Phi_0 = 0$ and $\Phi_i \ge 0$ always. Here, after the first append the array is always at least half full ($\mathrm{num} \ge \mathrm{cap}/2$), so $\Phi = 2\,\mathrm{num} - \mathrm{cap} \ge 0$.`, String.raw`Only that $\Phi$ increases on every append.`, String.raw`That $\Phi_i \le c_i$ on every operation.`], answer: 0, optionNotes: [String.raw`Correct. After growth, $\mathrm{num} = k + 1$ and $\mathrm{cap} = 2k$, so $\mathrm{num} \ge \mathrm{cap}/2$. Then $\mathrm{num}$ only increases until full.`, String.raw`No: $\Phi$ falls on each expansion and must fall to pay for copying. It must never fall below $\Phi_0$.`, String.raw`No condition compares $\Phi_i$ with $c_i$: they are different quantities (a balance and an operation cost).`] },
+  { prompt: String.raw`An append **without growth** ($\mathrm{num} < \mathrm{cap}$). What is $\hat c_i$?`, options: [String.raw`$3$: $c_i = 1$ and $\Phi$ rises by $2$, because $\mathrm{num}$ rises by $1$ and $\mathrm{cap}$ does not change.`, String.raw`$1$: potential does not change.`, String.raw`$2$: $\Phi$ rises by $1$.`], answer: 0, optionNotes: [String.raw`Exactly: $\hat c_i = 1 + (2(\mathrm{num}+1) - \mathrm{cap}) - (2\,\mathrm{num} - \mathrm{cap}) = 1 + 2 = 3$.`, String.raw`It does change: $\Phi$ depends on $\mathrm{num}$, which rises by 1, and $\Phi$ rises twice as much.`, String.raw`The coefficient of $\mathrm{num}$ in $\Phi$ is 2, not 1.`] },
+  { prompt: String.raw`An append **with growth**, with $\mathrm{num} = \mathrm{cap} = k \ge 1$. What are $\Phi$ before and after, and $\hat c_i$?`, options: [String.raw`Before, $\Phi = 2k - k = k$. After, $\mathrm{num} = k+1$ and $\mathrm{cap} = 2k$, so $\Phi = 2(k+1) - 2k = 2$. With $c_i = k + 1$: $\hat c_i = (k+1) + (2 - k) = 3$.`, String.raw`Before, $\Phi = 0$ (the full array has no credit). After, $\Phi = 2$. With $c_i = k+1$: $\hat c_i = k + 3$.`, String.raw`Before, $\Phi = k$. After, forgetting that $\mathrm{cap}$ doubles, $\Phi = 2(k+1) - k = k + 2$. With $c_i = k+1$: $\hat c_i = k + 3$.`], answer: 0, optionNotes: [String.raw`Correct: accumulated potential $k$ pays exactly for copying, and amortized cost is again 3. This is the figure's “bank account.”`, String.raw`The full array is the **maximum** potential state ($\Phi = \mathrm{cap}$), not the minimum: that is the credit for copying.`, String.raw`Capacity changes on growth, and $\Phi$ is evaluated with the new capacity: $\mathrm{cap} = 2k$.`] },
+  { prompt: String.raw`The first append (with $\mathrm{num} = \mathrm{cap} = 0$): does $\hat c_1 \le 3$ hold?`, options: [String.raw`Yes: $c_1 = 1$ (nothing to copy), $\Phi$ goes from $0$ to $2\cdot 1 - 1 = 1$, so $\hat c_1 = 2$.`, String.raw`No: capacity grows from 0 to 1, costing an additional allocation.`, String.raw`We cannot tell: $\Phi$ is undefined at capacity 0.`], answer: 0, optionNotes: [String.raw`Correct: check this edge case separately; it gives $2 \le 3$.`, String.raw`In the model allocating memory is free; only writes and copies count.`, String.raw`It is defined: $\Phi_0 = 2\cdot 0 - 0 = 0$.`] }
+]} conclusion="Every append satisfies $\hat c_i \le 3$, and $\Phi_0 = 0$, $\Phi \ge 0$, so $\sum_{i=1}^n c_i \le \sum_{i=1}^n \hat c_i \le 3n$: constant amortized cost." />
+
+<ProofExercise id="potencial-histeresis" title="The V-shaped shrink potential" difficulty={3} statement="A dynamic array with power-of-two capacities doubles when full and, after a pop, halves if $n \le \mathrm{cap}/4$ (with $\mathrm{cap} \ge 4$; small capacities are checked by hand). Writing, deleting or copying an element costs 1. With potential $\Phi = 2n - \mathrm{cap}$ if $n \ge \mathrm{cap}/2$ and $\Phi = \mathrm{cap}/2 - n$ otherwise, amortized cost is $\hat c \le 3$ for `push` and $\hat c \le 2$ for `pop`." setup="Since $\Phi_0 = 0$ and $\Phi \ge 0$ always, it suffices to bound $\hat c = c + \Delta\Phi$ in each case. The preceding exercise showed $\hat c = 3$ for expansion." steps={[
+  { prompt: "Where on the V does the array land after any resize?", options: [String.raw`Nearly at the vertex: occupancy very close to 1/2, with $\Phi$ equal to 0 or 2.`, String.raw`At the right endpoint: $\Phi \approx \mathrm{cap}$.`, String.raw`It depends on how many elements were copied.`], answer: 0, optionNotes: [String.raw`Correct: after growth, $n = k + 1$ and $\mathrm{cap} = 2k$ ($\Phi = 2$); after shrinking, $n = \mathrm{cap}_{\text{nuevo}}/2$ ($\Phi = 0$). Thus paying for the next copy requires traveling far along the V.`, String.raw`The reverse: the endpoint is where expansion occurs, and before growth $\Phi = \mathrm{cap}$; after growth the potential has been spent.`, String.raw`The number of copies is the cost, offset by the drop in $\Phi$; the post-resize position is always the same.`] },
+  { prompt: String.raw`A push without growth at occupancy **below** 1/2 ($n + 1 \le \mathrm{cap}/2$). What is $\hat c$?`, options: [String.raw`$0$: $c = 1$ and $\Phi = \mathrm{cap}/2 - n$ falls by $1$.`, String.raw`$1$: potential does not change.`, String.raw`$3$: as on the right-hand branch.`], answer: 0, optionNotes: [String.raw`Correct: on the V's left branch, push moves **toward** the vertex and spends some accumulated credit.`, String.raw`It does change: $\Phi = \mathrm{cap}/2 - n$ depends on $n$.`, String.raw`3 is for the right branch, where $\Phi = 2n - \mathrm{cap}$ rises by 2. The left slope is $-1$.`] },
+  { prompt: String.raw`A pop **with shrinkage**: before the pop there are $\mathrm{cap}/4 + 1$ elements, afterward $\mathrm{cap}/4$, and capacity becomes $\mathrm{cap}/2$. What is $\hat c$?`, options: [String.raw`$2$: $c = 1 + \mathrm{cap}/4$, $\Phi$ goes from $\mathrm{cap}/4 - 1$ to $0$.`, String.raw`$\mathrm{cap}/4 + 1$, the actual cost.`, String.raw`$1$: it is an ordinary pop.`], answer: 0, optionNotes: [String.raw`Correct: $\hat c = (1 + \mathrm{cap}/4) + (0 - (\mathrm{cap}/4 - 1)) = 2$. Potential accumulated on the left branch pays for the entire copy.`, String.raw`Actual cost is not amortized cost: the drop in $\Phi$ offsets it.`, String.raw`Actual cost includes copying $\mathrm{cap}/4$ elements.`] },
+  { prompt: String.raw`A pop **without shrinking** that leaves occupancy below $1/2$ (either within the left branch or crossing the vertex from $n = \mathrm{cap}/2$). What is $\hat c$?`, options: [String.raw`$2$: $c = 1$ and $\Phi$ rises exactly $1$ in both cases (from $\mathrm{cap}/2 - n$ to $\mathrm{cap}/2 - n + 1$, or from $0$ to $1$ crossing the vertex).`, String.raw`$0$: the pop moves the array toward the vertex and spends credit.`, String.raw`$3$: the V's slope is 2 on each side.`], answer: 0, optionNotes: [String.raw`Correct: on the left branch each pop **saves** a coin for future shrinkage, costing $\mathrm{cap}/4$; this fixes the pop bound $\hat c \le 2$.`, String.raw`The reverse: below half, a pop moves **away** from the vertex and $\Phi = \mathrm{cap}/2 - n$ rises.`, String.raw`The left slope has absolute value $1$, not $2$: shrinking pays for only $\mathrm{cap}/4$ copies versus $\mathrm{cap}$ for growth.`] },
+  { prompt: String.raw`A pop **without shrinking**, with occupancy still $\ge 1/2$ afterward: $c = 1$ and $\Phi$ drops by $2$, so $\hat c = -1$. Is that a problem?`, options: [String.raw`No: negative amortized cost is legal; it only means the operation moves the structure closer to spending credit. The theorem requires $\Phi \ge 0$ and $\Phi_0 = 0$.`, "Yes: the method requires every amortized cost to be nonnegative.", String.raw`Yes: charge at least $1$ so $\hat c_i \ge c_i$.`], answer: 0, optionNotes: [String.raw`Correct: $\sum c \le \sum \hat c$ follows by telescoping, without requiring $\hat c_i \ge 0$.`, "There is no such requirement: amortized cost is an accounting tool.", String.raw`We do not need $\hat c_i \ge c_i$ for each operation; only the sum.`] }
+]} conclusion="Only a push without growth with $n \ge \mathrm{cap}/2$ remains, giving $\hat c = 1 + 2 = 3$ as before. All cases give $\hat c \le 3$ (push) and $\hat c \le 2$ (pop): $m$ operations cost $\le 3m$ with hysteresis. At the half threshold, shrinkage would occur at $\Phi = 0$: copying without credit, causing thrashing." />
+
+<CodeExercise id="cola-max" title="Queue with maximum in amortized O(1)" difficulty={3} prompt="Implement `ColaMax` with two `Pila` stacks (the class is already defined: it counts each `push` and `pop` in global variable `COSTE`). Provide `push(x)` (enqueue), `pop()` (dequeue the oldest), `max()` (largest current element without emptying the queue) and `__len__`. All in amortized $\bigO(1)$: tests count stack operations and comparisons between values." starter={`COSTE = 0   # operaciones elementales sobre pilas
+
+class Pila:
+    def __init__(self):
+        self.datos = []
+    def push(self, x):
+        global COSTE
+        COSTE += 1
+        self.datos.append(x)
+    def pop(self):
+        global COSTE
+        COSTE += 1
+        return self.datos.pop()
+    def top(self):
+        return self.datos[-1]
+    def __len__(self):
+        return len(self.datos)
+
+class ColaMax:
+    """Cola FIFO con maximo en O(1) amortizado, usando solo dos pilas."""
+    def __init__(self):
+        self.ent = Pila()
+        self.sal = Pila()
+
+    def __len__(self):
+        return 0   # tu código
+
+    def push(self, x):
+        pass   # tu código
+
+    def pop(self):
+        return None   # tu código
+
+    def max(self):
+        return None   # tu código`} tests={`import random
+from collections import deque
+
+class V:
+    """Valor que cuenta sus comparaciones."""
+    n = 0
+    def __init__(self, v):
+        self.v = v
+    def __lt__(self, o):
+        V.n += 1
+        return self.v < o.v
+    def __gt__(self, o):
+        V.n += 1
+        return self.v > o.v
+    def __le__(self, o):
+        V.n += 1
+        return self.v <= o.v
+    def __ge__(self, o):
+        V.n += 1
+        return self.v >= o.v
+
+def test_fifo_y_max():
+    "Respeta el orden FIFO y devuelve el máximo correcto"
+    q = ColaMax()
+    for x in [3, 1, 4, 1, 5, 9, 2, 6]:
+        q.push(x)
+    assert len(q) == 8, f"len esperado 8, obtuve {len(q)}"
+    assert q.max() == 9, f"max esperado 9, obtuve {q.max()}"
+    salida = [q.pop() for _ in range(5)]
+    assert salida == [3, 1, 4, 1, 5], f"orden FIFO incorrecto: {salida}"
+    assert q.max() == 9, "el 9 sigue en la cola"
+    q.pop()
+    assert q.max() == 6, f"tras sacar el 9, el máximo es 6, obtuve {q.max()}"
+
+def test_contra_fuerza_bruta():
+    "Coincide con una deque en 3000 operaciones aleatorias"
+    rnd = random.Random(1)
+    q, ref = ColaMax(), deque()
+    for _ in range(3000):
+        if ref and rnd.random() < 0.45:
+            assert q.pop() == ref.popleft(), "pop devuelve otro elemento"
+        else:
+            x = rnd.randint(-50, 50)
+            q.push(x)
+            ref.append(x)
+        assert len(q) == len(ref), "len incorrecto"
+        if ref:
+            assert q.max() == max(ref), f"max esperado {max(ref)}, obtuve {q.max()}"
+
+def test_coste_amortizado():
+    "Operaciones de pila y comparaciones por operación acotadas"
+    global COSTE
+    COSTE = 0
+    V.n = 0
+    rnd = random.Random(2)
+    q = ColaMax()
+    n_push = 0
+    ops = 0
+    for _ in range(6000):
+        if len(q) > 0 and rnd.random() < 0.4:
+            q.pop()
+        else:
+            q.push(V(rnd.randint(0, 10**6)))
+            n_push += 1
+        ops += 1
+        if len(q) > 0:
+            q.max()
+            ops += 1
+    assert COSTE <= 4 * n_push + 10, f"{COSTE} operaciones de pila para {n_push} push: debe ser como mucho 4 por elemento"
+    assert V.n <= 6 * ops, f"{V.n} comparaciones en {ops} operaciones: max() no puede recorrer la cola"
+
+def test_llenar_y_vaciar():
+    "Llenar con 2000 elementos y vaciarlos cuesta O(n) en total"
+    global COSTE
+    COSTE = 0
+    q = ColaMax()
+    for i in range(2000):
+        q.push(i)
+    assert q.max() == 1999
+    for i in range(2000):
+        assert q.pop() == i
+    assert COSTE <= 4 * 2000 + 10, f"coste {COSTE}: la salida debe volcarse una sola vez"
+`} solution={`COSTE = 0   # operaciones elementales sobre pilas
+
+class Pila:
+    def __init__(self):
+        self.datos = []
+    def push(self, x):
+        global COSTE
+        COSTE += 1
+        self.datos.append(x)
+    def pop(self):
+        global COSTE
+        COSTE += 1
+        return self.datos.pop()
+    def top(self):
+        return self.datos[-1]
+    def __len__(self):
+        return len(self.datos)
+
+class ColaMax:
+    """Cola FIFO con maximo en O(1) amortizado, usando solo dos pilas."""
+    def __init__(self):
+        self.ent = Pila()   # pares (valor, maximo de la pila hasta aqui)
+        self.sal = Pila()
+
+    def __len__(self):
+        return len(self.ent) + len(self.sal)
+
+    def push(self, x):
+        m = x if len(self.ent) == 0 else (x if x > self.ent.top()[1] else self.ent.top()[1])
+        self.ent.push((x, m))
+
+    def pop(self):
+        if len(self.sal) == 0:
+            while len(self.ent) > 0:
+                x, _ = self.ent.pop()
+                m = x if len(self.sal) == 0 else (x if x > self.sal.top()[1] else self.sal.top()[1])
+                self.sal.push((x, m))
+        return self.sal.pop()[0]
+
+    def max(self):
+        a = self.ent.top()[1] if len(self.ent) else None
+        b = self.sal.top()[1] if len(self.sal) else None
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return a if a > b else b`} hints={["Each element stores a pair `(valor, máximo de su pila hasta él)`: its value and the stack maximum through that element. The queue maximum is the greater of the maxima at the two tops.", "In `pop`, if output is empty, transfer all of input, recalculating each element's maximum on arrival: each element then moves only once.", "To choose the greater of two values use one comparison, `a if a > b else b`: tests count comparisons."]} />
+
+## Summary
+
+<KeyIdea>Amortized cost is a worst-case guarantee on the total of a sequence, without probability: prove it using stored coins or a state potential function. It says nothing about an individual operation; when needed, spread the work to deamortize.</KeyIdea>
+
+- An amortized bound $\hat c$ satisfies $\sum c_i \le \sum \hat c_i$ for **every prefix** of **every** sequence. It is not average case: it assumes no distribution. It is not worst case per operation: one operation may cost $\Theta(m)$.
+- **Aggregate**: bound the total (multipop stack: $\le 2n$; binary counter: $T(n) = 2n - s_2(n)$). **Accounting**: fixed fees and coins attached to objects (never negative). **Potential**: $\hat c_i = c_i + \Phi(D_i) - \Phi(D_{i-1})$ and $\sum c \le \sum \hat c$ if $\Phi(D_m) \ge \Phi(D_0)$, by telescoping.
+- **Dynamic array** with factor $g$: $T(n) < n(2g-1)/(g-1)$. Additive growth gives quadratic cost. **Shrinking requires hysteresis**: half causes thrashing; at one quarter, the V-shaped potential gives $\hat c \le 3$ and $\hat c \le 2$.
+- **Two-stack queue**: $\Phi = 2\,\lvert\text{entrada}\rvert$ gives $\hat c \le 3$. Each element stores its stack's aggregate: a sliding-window minimum (or any associative aggregate) in amortized $\bigO(1)$.
+- **Deamortization**: build the new structure incrementally, $k$ steps per operation, for worst-case bound $1 + k$. This costs total work and complexity but avoids latency spikes.
+
+The technique recurs throughout: <Ref to="m08-l06">Fibonacci heaps</Ref> (potential: trees plus twice the marked nodes), splay trees in the <Ref to="m08-l09">treaps, skip lists and splay lesson</Ref> (potential: sum of logarithms of subtree sizes), and union by rank with path compression in the <Ref to="m08-l11">union-find lesson</Ref> use potential analysis. A potential function decreasing at each algorithm step is also related to a <Ref to="m03.lyapunov-function">Lyapunov function</Ref> in dynamics: a state quantity that decreases and bounds remaining work.

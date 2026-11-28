@@ -111,7 +111,8 @@ function simulate(M: Uint8Array, nVal: number, seed: number) {
   return { bestVal: Array.from(bestVal), testOf: Array.from(testOf) };
 }
 
-export default function ValidationOverfit() {
+export default function ValidationOverfit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<Mode>('real');
   const [nVal, setNVal] = useState(100);
@@ -160,38 +161,38 @@ export default function ValidationOverfit() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube el número de configuraciones probadas y mira cómo se separan las dos curvas; agranda la validación y se juntan. Después cambia a errores independientes."
+      hint={en ? "Increase the number of configurations tested and watch the two curves separate; increase validation size and they move closer. Then switch to independent errors." : "Sube el número de configuraciones probadas y mira cómo se separan las dos curvas; agranda la validación y se juntan. Después cambia a errores independientes."}
       controls={
         <>
           <Segmented
-            label="Configuraciones"
+            label={en ? "Configurations" : "Configuraciones"}
             value={mode}
             onChange={(v) => setMode(v as Mode)}
             options={[
-              { value: 'real', label: 'Las 200 reales' },
-              { value: 'indep', label: 'Errores independientes' },
+              { value: 'real', label: en ? 'All 200 real' : 'Las 200 reales' },
+              { value: 'indep', label: en ? 'Independent errors' : 'Errores independientes' },
             ]}
           />
-          <Slider label="Ejemplos de validación $n_{\text{val}}$" value={nVal} min={25} max={600} step={25} onChange={setNVal} format={(v) => String(v)} />
-          <Slider label="Configuraciones probadas $N$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={setNIdx} format={(v) => String(NS[v])} color={C_VAL} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Repetir los sorteos</Button>
+          <Slider label={en ? "Validation examples $n_{\\text{val}}$" : "Ejemplos de validación $n_{\\text{val}}$"} value={nVal} min={25} max={600} step={25} onChange={setNVal} format={(v) => String(v)} />
+          <Slider label={en ? "Configurations tested $N$" : "Configuraciones probadas $N$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={setNIdx} format={(v) => String(NS[v])} color={C_VAL} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Repeat the draws' : 'Repetir los sorteos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Mejor validación con $N = ${N}$`} value={sim ? num(sim.bestVal[nIdx], 4) : '…'} color={C_VAL} />
-          <Readout label="Test intocable de la elegida" value={sim ? num(sim.testOf[nIdx], 4) : '…'} color={C_TEST} />
-          <Readout label="Brecha test menos validación" value={sim ? `${num(100 * gap, 2)} puntos` : '…'} emphasis />
-          <Readout label="Brecha predicha si fueran normales equicorrelacionadas" value={`${num(100 * pred(N), 2)} puntos`} />
-          <Readout label="Desacuerdo medio $d$ entre dos configuraciones" value={num(st.d, 4)} />
-          <Readout label="Clasificadores distintos" value={`${st.patterns} de 200`} />
-          <Readout label="Ejemplos en los que discrepan" value={`${st.contested} de 797`} />
+          <Readout label={en ? `Best validation with $N = ${N}$` : `Mejor validación con $N = ${N}$`} value={sim ? num(sim.bestVal[nIdx], 4) : '…'} color={C_VAL} />
+          <Readout label={en ? "Untouched test for the chosen configuration" : "Test intocable de la elegida"} value={sim ? num(sim.testOf[nIdx], 4) : '…'} color={C_TEST} />
+          <Readout label={en ? "Test minus validation gap" : "Brecha test menos validación"} value={sim ? `${num(100 * gap, 2)} ${en ? 'points' : 'puntos'}` : '…'} emphasis />
+          <Readout label={en ? "Predicted gap for equicorrelated normals" : "Brecha predicha si fueran normales equicorrelacionadas"} value={`${num(100 * pred(N), 2)} ${en ? 'points' : 'puntos'}`} />
+          <Readout label={en ? "Mean disagreement $d$ between two configurations" : "Desacuerdo medio $d$ entre dos configuraciones"} value={num(st.d, 4)} />
+          <Readout label={en ? "Distinct classifiers" : "Clasificadores distintos"} value={`${st.patterns} ${en ? 'of' : 'de'} 200`} />
+          <Readout label={en ? "Examples where they disagree" : "Ejemplos en los que discrepan"} value={`${st.contested} ${en ? 'of' : 'de'} 797`} />
           <Callout tone={mode === 'real' ? 'info' : 'warn'}>
             <RichText
               text={
                 mode === 'real'
-                  ? `Las 200 configuraciones solo producen ${st.patterns} clasificadores distintos y discrepan en ${st.contested} ejemplos: el máximo se estanca pronto porque no hay muchas apuestas independientes. El test de la elegida se queda en el error real medio, ${num(st.meanErr, 4)}: la búsqueda no gana nada y la validación promete lo que no hay.`
-                  : `Con fallos independientes, cada configuración es una apuesta nueva sobre la validación y el mínimo sigue bajando con $N$: el optimismo es mucho mayor que con las configuraciones reales.`
+                  ? (en ? `The 200 configurations produce only ${st.patterns} distinct classifiers and disagree on ${st.contested} examples: the maximum plateaus early because there are not many independent bets. The chosen model’s test stays at the mean true error, ${num(st.meanErr, 4)}: the search gains nothing and validation promises what is not there.` : `Las 200 configuraciones solo producen ${st.patterns} clasificadores distintos y discrepan en ${st.contested} ejemplos: el máximo se estanca pronto porque no hay muchas apuestas independientes. El test de la elegida se queda en el error real medio, ${num(st.meanErr, 4)}: la búsqueda no gana nada y la validación promete lo que no hay.`)
+                  : (en ? `With independent errors, each configuration is a new bet on validation and the minimum keeps decreasing with $N$: optimism is much greater than with the real configurations.` : `Con fallos independientes, cada configuración es una apuesta nueva sobre la validación y el mínimo sigue bajando con $N$: el optimismo es mucho mayor que con las configuraciones reales.`)
               }
             />
           </Callout>
@@ -199,13 +200,13 @@ export default function ValidationOverfit() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Media de ${REPS} búsquedas con particiones validación y test sorteadas${busy ? ' · calculando…' : ''}`} />
+        <RichText text={en ? `Mean of ${REPS} searches with randomly drawn validation and test splits${busy ? ' · calculating…' : ''}` : `Media de ${REPS} búsquedas con particiones validación y test sorteadas${busy ? ' · calculando…' : ''}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, opacity: busy ? 0.55 : 1, transition: 'opacity 120ms' }}>
-        <Frame width={w} height={H} m={m} sx={sx} sy={sy} xTicks={xTicks} yTicks={linearTicks(yLo, yHi, 5)} xLabel="configuraciones probadas N (escala log)" yLabel="error" ariaLabel="Mejor error de validación y error de test de la configuración elegida frente al número de configuraciones probadas">
+        <Frame width={w} height={H} m={m} sx={sx} sy={sy} xTicks={xTicks} yTicks={linearTicks(yLo, yHi, 5)} xLabel={en ? "configurations tested N (log scale)" : "configuraciones probadas N (escala log)"} yLabel="error" ariaLabel={en ? "Best validation error and test error of the selected configuration versus number of configurations tested" : "Mejor error de validación y error de test de la configuración elegida frente al número de configuraciones probadas"}>
           <line x1={m.l} x2={w - m.r} y1={sy(st.meanErr)} y2={sy(st.meanErr)} stroke="var(--ink)" strokeWidth={1.4} />
           <SvgText x={w - m.r - 4} y={sy(st.meanErr) - 6} anchor="end" size={10.5} color="var(--ink)">
-            {`error real medio ${num(st.meanErr, 4)}`}
+            {`${en ? 'mean true error' : 'error real medio'} ${num(st.meanErr, 4)}`}
           </SvgText>
           <path d={predLine} fill="none" stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="5 4" />
           {sim && <path d={line(sim.testOf)} fill="none" stroke={C_TEST} strokeWidth={2.4} />}
@@ -223,10 +224,10 @@ export default function ValidationOverfit() {
       </div>
       <Legend
         items={[
-          { label: 'mejor error de validación', color: C_VAL, kind: 'line' },
-          { label: 'test de la configuración elegida', color: C_TEST, kind: 'line' },
-          { label: 'error real medio', color: 'var(--ink)', kind: 'line' },
-          { label: 'predicción normal equicorrelacionada', color: 'var(--ink-2)', kind: 'dash' },
+          { label: en ? "best validation error" : "mejor error de validación", color: C_VAL, kind: 'line' },
+          { label: en ? "test of the chosen configuration" : "test de la configuración elegida", color: C_TEST, kind: 'line' },
+          { label: en ? "mean true error" : "error real medio", color: 'var(--ink)', kind: 'line' },
+          { label: en ? "equicorrelated normal prediction" : "predicción normal equicorrelacionada", color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

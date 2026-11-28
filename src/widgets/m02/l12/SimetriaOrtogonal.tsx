@@ -40,12 +40,13 @@ const DEF = { a: 2, d: 1, s: 0.6, k: 0 };
  * Interactivo de m02-l12: la parte simétrica frente a la antisimétrica de una 2x2. Los autovectores de una simétrica
  * son perpendiculares y son los ejes de la elipse imagen; una pizca de antisimetría rompe las dos cosas.
  */
-export default function SimetriaOrtogonal() {
+export default function SimetriaOrtogonal({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState(DEF.a);
   const [d, setD] = useState(DEF.d);
   const [s, setS] = useState(DEF.s);
@@ -110,19 +111,20 @@ function Inner() {
 
   return (
     <Widget
-      hint="Mueve $k$, la parte antisimétrica. Arrastra $\vb{x}$ por el círculo y busca las direcciones en las que $\mat{A}\vb{x}$ es paralelo a $\vb{x}$."
+      locale={locale}
+      hint={en ? "Move $k$, the antisymmetric part. Drag $\\vb{x}$ around the circle and find directions where $\\mat{A}\\vb{x}$ is parallel to $\\vb{x}$." : "Mueve $k$, la parte antisimétrica. Arrastra $\\vb{x}$ por el círculo y busca las direcciones en las que $\\mat{A}\\vb{x}$ es paralelo a $\\vb{x}$."}
       onReset={reset}
       controls={
         <>
-          <ControlGroup title="Parte simétrica">
+          <ControlGroup title={en ? "Symmetric part" : "Parte simétrica"}>
             <Slider label="$a$" value={a} min={-2} max={2.5} step={0.05} onChange={setA} />
             <Slider label="$d$" value={d} min={-2} max={2.5} step={0.05} onChange={setD} />
             <Slider label="$s$" value={s} min={-2} max={2} step={0.05} onChange={setS} />
           </ControlGroup>
-          <ControlGroup title="Parte antisimétrica">
+          <ControlGroup title={en ? "Antisymmetric part" : "Parte antisimétrica"}>
             <Slider label="$k$" value={k} min={-1.5} max={1.5} step={0.01} onChange={setK} color="var(--viz-8)" />
             <Button onClick={() => setK(0)} disabled={k === 0}>
-              <RichText text="Simetrizar ($k = 0$)" />
+              <RichText text={en ? "Symmetrize ($k = 0$)" : "Simetrizar ($k = 0$)"} />
             </Button>
           </ControlGroup>
         </>
@@ -134,29 +136,29 @@ function Inner() {
             <>
               <Readout label="$\lambda_1$" value={fmt(ev.values[0], 3)} color="var(--viz-2)" />
               <Readout label="$\lambda_2$" value={fmt(ev.values[1], 3)} color="var(--viz-3)" />
-              <Readout label="Ángulo entre autovectores" value={deg(angEig)} emphasis />
-              <Readout label="$\kappa(\mat{V})$ de la base propia" value={Number.isFinite(kappaV) ? fmt(kappaV, 2) : '∞'} />
-              <Readout label="Desvío autovector / eje de la elipse" value={deg(misalign)} />
+              <Readout label={en ? "Angle between eigenvectors" : "Ángulo entre autovectores"} value={deg(angEig)} emphasis />
+              <Readout label={en ? "$\\kappa(\\mat{V})$ of the eigenbasis" : "$\\kappa(\\mat{V})$ de la base propia"} value={Number.isFinite(kappaV) ? fmt(kappaV, 2) : '∞'} />
+              <Readout label={en ? "Eigenvector / ellipse axis deviation" : "Desvío autovector / eje de la elipse"} value={deg(misalign)} />
             </>
           ) : (
             <Readout label="$\lambda_{1,2}$" value={`${fmt(ev.values[0], 3)} ± ${fmt(ev.imag, 3)} i`} emphasis />
           )}
-          <Readout label="Ángulo entre $\vb{x}$ y $\mat{A}\vb{x}$" value={deg(angXAx)} />
+          <Readout label={en ? "Angle between $\\vb{x}$ and $\\mat{A}\\vb{x}$" : "Ángulo entre $\\vb{x}$ y $\\mat{A}\\vb{x}$"} value={deg(angXAx)} />
           {k === 0 ? (
             <Callout tone="good">
-              <RichText text="Simétrica: autovectores perpendiculares ($\kappa(\mat{V}) = 1$) y alineados con los ejes de la elipse." />
+              <RichText text={en ? "Symmetric: eigenvectors are perpendicular ($\\kappa(\\mat{V}) = 1$) and aligned with the ellipse axes." : "Simétrica: autovectores perpendiculares ($\\kappa(\\mat{V}) = 1$) y alineados con los ejes de la elipse."} />
             </Callout>
           ) : !real ? (
             <Callout tone="warn">
-              <RichText text="Autovalores complejos: ninguna dirección real se conserva, $\mat{A}$ gira todos los vectores." />
+              <RichText text={en ? "Complex eigenvalues: no real direction is preserved; $\\mat{A}$ rotates every vector." : "Autovalores complejos: ninguna dirección real se conserva, $\\mat{A}$ gira todos los vectores."} />
             </Callout>
           ) : defective ? (
             <Callout tone="warn">
-              <RichText text="Los dos autovectores casi se funden: la matriz está al borde de no ser diagonalizable." />
+              <RichText text={en ? "The two eigenvectors nearly merge: the matrix is on the verge of being non-diagonalizable." : "Los dos autovectores casi se funden: la matriz está al borde de no ser diagonalizable."} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Con $k \ne 0$ los autovectores ya no son perpendiculares ni coinciden con los ejes de la elipse." />
+              <RichText text={en ? "With $k \\ne 0$ the eigenvectors are no longer perpendicular and no longer coincide with the ellipse axes." : "Con $k \\ne 0$ los autovectores ya no son perpendiculares ni coinciden con los ejes de la elipse."} />
             </Callout>
           )}
         </>
@@ -166,16 +168,16 @@ function Inner() {
         <div style={{ padding: '0 2px 6px' }}>
           <Legend
             items={[
-              { label: 'círculo unidad', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 'su imagen $\\mat{A}\\cdot$círculo', color: 'var(--ink-2)', kind: 'area' },
-              { label: 'ejes de la elipse', color: 'var(--ink-3)', kind: 'line' },
-              { label: 'recta propia de $\\lambda_1$', color: 'var(--viz-2)', kind: 'dash' },
-              { label: 'recta propia de $\\lambda_2$', color: 'var(--viz-3)', kind: 'dash' },
-              { label: '$\\vb{x}$ y $\\mat{A}\\vb{x}$', color: 'var(--viz-5)', kind: 'arrow' },
+              { label: (en ? 'unit circle' : 'círculo unidad'), color: 'var(--ink-3)', kind: 'dash' },
+              { label: (en ? 'its image $\\mat{A}\\cdot$circle' : 'su imagen $\\mat{A}\\cdot$círculo'), color: 'var(--ink-2)', kind: 'area' },
+              { label: (en ? 'ellipse axes' : 'ejes de la elipse'), color: 'var(--ink-3)', kind: 'line' },
+              { label: (en ? 'eigenline of $\\lambda_1$' : 'recta propia de $\\lambda_1$'), color: 'var(--viz-2)', kind: 'dash' },
+              { label: (en ? 'eigenline of $\\lambda_2$' : 'recta propia de $\\lambda_2$'), color: 'var(--viz-3)', kind: 'dash' },
+              { label: (en ? '$\\vb{x}$ and $\\mat{A}\\vb{x}$' : '$\\vb{x}$ y $\\mat{A}\\vb{x}$'), color: 'var(--viz-5)', kind: 'arrow' },
             ]}
           />
         </div>
-        <Plot x={[-2.7, 2.7]} y={[-2.7, 2.7]} height={narrow ? 340 : 420} xStep={1} yStep={1} ticks={!narrow} ariaLabel="Imagen del círculo unidad por A, rectas propias y ejes de la elipse">
+        <Plot x={[-2.7, 2.7]} y={[-2.7, 2.7]} height={narrow ? 340 : 420} xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Image of the unit circle under A, eigenlines, and ellipse axes" : "Imagen del círculo unidad por A, rectas propias y ejes de la elipse"}>
           <Polygon points={image} fill="var(--ink-2)" fillOpacity={0.08} stroke="var(--ink-2)" width={1.5} />
           <Curve points={circle} color="var(--ink-3)" width={1.2} dashed />
           <Segment from={[-semiaxes[0] * axes[0][0], -semiaxes[0] * axes[0][1]]} to={[semiaxes[0] * axes[0][0], semiaxes[0] * axes[0][1]]} color="var(--ink-3)" width={1.2} />
@@ -196,7 +198,7 @@ function Inner() {
             color="var(--viz-5)"
             label="\vb{x}"
             labelOffset={cross >= 0 ? [10, 10] : [10, -18]}
-            name="vector x sobre el círculo unidad"
+            name={en ? "vector x on the unit circle" : "vector x sobre el círculo unidad"}
           />
         </Plot>
       </div>

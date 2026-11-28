@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, LineChart, num, rng, useNarrow } from '@/widgets/kit';
 import { laplaceSpec, modes, canatarEg, simCircle, simGauss, N_SIM, RIDGE } from './lib';
@@ -28,7 +29,8 @@ function nToReach(eta: Float64Array, v2: Float64Array, target: number) {
   return Infinity;
 }
 
-export default function TaskAlignmentCurves() {
+export default function TaskAlignmentCurves({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rho, setRho] = useState(0.5);
   const [Khi, setKhi] = useState(8);
@@ -79,12 +81,12 @@ export default function TaskAlignmentCurves() {
   const thAtLast = last ? canatarEg(last[0], modes(spec, rho, Khi).eta, modes(spec, rho, Khi).v2) : null;
 
   let status: { tone: 'info' | 'warn' | 'good'; text: string } | null = null;
-  if (rho > 0.5) status = { tone: 'warn', text: `Objetivo desalineado: la mayor parte de su energía está en la frecuencia ${Khi}, cuyo autovalor es ${num(ratio, 3)} veces el de la frecuencia 1. Según la teoría necesitas unos ${Number.isFinite(theory.n01) ? theory.n01 : 'más de 4096'} ejemplos para bajar de 0.01, frente a ${theory.n01a} si toda la energía estuviera en la frecuencia 1.` };
-  else if (rho === 0) status = { tone: 'good', text: `Objetivo alineado con el autovalor más grande no constante: la teoría pide ${theory.n01a} ejemplos para un error de 0.01.` };
-  else status = { tone: 'info', text: `Con $n$ ejemplos se aprenden sobre todo los modos con $c_k \\gg \\kappa/n$, unas $n/2$ frecuencias. La parte de frecuencia 1 se aprende enseguida; la de frecuencia ${Khi}, con un ${num(100 * rho, 0)} % de la energía, solo cuando $n$ supera de sobra $2 \\cdot ${Khi}$, y es la que marca el error en la cola: ${Number.isFinite(theory.n01) ? theory.n01 : 'más de 4096'} ejemplos para bajar de 0.01 frente a ${theory.n01a} con el objetivo alineado.` };
+  if (rho > 0.5) status = { tone: 'warn', text: (en ? `Misaligned target. Most of its energy is at frequency ${Khi}, whose eigenvalue is ${num(ratio, 3)} times that of frequency 1. The theory calls for around ${Number.isFinite(theory.n01) ? theory.n01 : "more than 4096"} examples to get below 0.01, compared with ${theory.n01a} if all the energy were at frequency 1.` : `Objetivo desalineado: la mayor parte de su energía está en la frecuencia ${Khi}, cuyo autovalor es ${num(ratio, 3)} veces el de la frecuencia 1. Según la teoría necesitas unos ${Number.isFinite(theory.n01) ? theory.n01 : 'más de 4096'} ejemplos para bajar de 0.01, frente a ${theory.n01a} si toda la energía estuviera en la frecuencia 1.`) };
+  else if (rho === 0) status = { tone: 'good', text: (en ? `Target aligned with the largest nonconstant eigenvalue. The theory calls for ${theory.n01a} examples to reach an error of 0.01.` : `Objetivo alineado con el autovalor más grande no constante: la teoría pide ${theory.n01a} ejemplos para un error de 0.01.`) };
+  else status = { tone: 'info', text: (en ? `With $n$ examples, learning primarily covers modes with $c_k \\gg \\kappa/n$, around $n/2$ frequencies. Frequency 1 is learned quickly. Frequency ${Khi}, with ${num(100 * rho, 0)}% of the energy, is learned only once $n$ is well above $2 \\cdot ${Khi}$. It controls the tail error, requiring ${Number.isFinite(theory.n01) ? theory.n01 : "more than 4096"} examples to get below 0.01, compared with ${theory.n01a} for the aligned target.` : `Con $n$ ejemplos se aprenden sobre todo los modos con $c_k \\gg \\kappa/n$, unas $n/2$ frecuencias. La parte de frecuencia 1 se aprende enseguida; la de frecuencia ${Khi}, con un ${num(100 * rho, 0)} % de la energía, solo cuando $n$ supera de sobra $2 \\cdot ${Khi}$, y es la que marca el error en la cola: ${Number.isFinite(theory.n01) ? theory.n01 : 'más de 4096'} ejemplos para bajar de 0.01 frente a ${theory.n01a} con el objetivo alineado.`) };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setRho(0.5);
@@ -92,29 +94,29 @@ export default function TaskAlignmentCurves() {
         setEi(3);
         setKind('circle');
       }}
-      hint="Reparte la energía del objetivo entre las frecuencias 1 y K y compara la curva con las de referencia. Después cambia el ancho de banda."
+      hint={en ? "Split target energy between frequencies 1 and K and compare the curve with the reference curves. Then change the bandwidth." : "Reparte la energía del objetivo entre las frecuencias 1 y K y compara la curva con las de referencia. Después cambia el ancho de banda."}
       controls={
         <>
-          <Slider label="Energía en la frecuencia alta $\rho$" value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color={C_CUR} />
-          <Slider label="Frecuencia alta $K$" value={Khi} min={2} max={16} step={1} onChange={(v) => setKhi(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Ancho de banda $\ell$ del kernel" value={ei} min={0} max={ELLS.length - 1} step={1} onChange={(v) => setEi(Math.round(v))} format={(v) => num(ELLS[Math.round(v)], 2)} />
+          <Slider label={en ? "Energy at the high frequency $\\rho$" : "Energía en la frecuencia alta $\\rho$"} value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color={C_CUR} />
+          <Slider label={en ? "High frequency $K$" : "Frecuencia alta $K$"} value={Khi} min={2} max={16} step={1} onChange={(v) => setKhi(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Kernel bandwidth $\\ell$" : "Ancho de banda $\\ell$ del kernel"} value={ei} min={0} max={ELLS.length - 1} step={1} onChange={(v) => setEi(Math.round(v))} format={(v) => num(ELLS[Math.round(v)], 2)} />
           <Segmented<SimKind>
-            label="Simulación"
+            label={en ? "Simulation" : "Simulación"}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'circle', label: 'puntos en la circunferencia' },
-              { value: 'gauss', label: 'rasgos gaussianos' },
+              { value: 'circle', label: (en ? "points on the circle" : 'puntos en la circunferencia') },
+              { value: 'gauss', label: (en ? "Gaussian features" : 'rasgos gaussianos') },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Error predicho con $n = 64$" value={theory.e64.toExponential(2).replace('-', '−')} color={C_CUR} emphasis />
-          <Readout label="$n$ para error 0.01 (teoría): este objetivo / alineado" value={`${Number.isFinite(theory.n01) ? theory.n01 : '> 4096'}  /  ${theory.n01a}`} />
+          <Readout label={en ? "Predicted error at $n = 64$" : "Error predicho con $n = 64$"} value={theory.e64.toExponential(2).replace('-', '−')} color={C_CUR} emphasis />
+          <Readout label={en ? "Theoretical $n$ for error 0.01 (current / aligned target)" : "$n$ para error 0.01 (teoría): este objetivo / alineado"} value={`${Number.isFinite(theory.n01) ? theory.n01 : '> 4096'}  /  ${theory.n01a}`} />
           <Readout label={`$\\lambda_{${Khi}} / \\lambda_1$`} value={num(ratio, 4)} />
-          {last && thAtLast !== null && <Readout label={`Simulado / teórico en $n = ${last[0]}$`} value={`${last[1].toExponential(1).replace('-', '−')}  /  ${thAtLast.toExponential(1).replace('-', '−')}`} color={C_SIM} />}
+          {last && thAtLast !== null && <Readout label={(en ? `Simulated / theoretical at $n = ${last[0]}$` : `Simulado / teórico en $n = ${last[0]}$`)} value={`${last[1].toExponential(1).replace('-', '−')}  /  ${thAtLast.toExponential(1).replace('-', '−')}`} color={C_SIM} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -129,13 +131,13 @@ export default function TaskAlignmentCurves() {
             height={narrow ? 270 : 330}
             endDots={false}
             series={[
-              { name: 'teoría: este objetivo', points: theory.cur, color: C_CUR },
-              { name: 'teoría: todo en k = 1', points: theory.aln, color: C_ALN, dashed: true },
-              { name: `teoría: todo en k = ${Khi}`, points: theory.mis, color: C_MIS, dashed: true },
-              { name: kind === 'circle' ? 'simulación en la circunferencia' : 'simulación con rasgos gaussianos', points: sim, color: C_SIM },
+              { name: (en ? "theory (current target)" : 'teoría: este objetivo'), points: theory.cur, color: C_CUR },
+              { name: (en ? "theory (all energy at k = 1)" : 'teoría: todo en k = 1'), points: theory.aln, color: C_ALN, dashed: true },
+              { name: (en ? `theory (all energy at k = ${Khi})` : `teoría: todo en k = ${Khi}`), points: theory.mis, color: C_MIS, dashed: true },
+              { name: kind === 'circle' ? (en ? "simulation on the circle" : 'simulación en la circunferencia') : (en ? "simulation with Gaussian features" : 'simulación con rasgos gaussianos'), points: sim, color: C_SIM },
             ]}
-            x={{ label: 'ejemplos de entrenamiento n (escala log)', log: true, domain: [1, 512] }}
-            y={{ label: `error de generalización (λ = ${RIDGE})`, log: true, domain: [YMIN, 3] }}
+            x={{ label: (en ? "training examples n (log scale)" : 'ejemplos de entrenamiento n (escala log)'), log: true, domain: [1, 512] }}
+            y={{ label: (en ? `generalization error (λ = ${RIDGE})` : `error de generalización (λ = ${RIDGE})`), log: true, domain: [YMIN, 3] }}
           />
         </div>
         <div style={{ minWidth: 0 }}>
@@ -143,12 +145,12 @@ export default function TaskAlignmentCurves() {
             height={narrow ? 200 : 240}
             marker={Khi}
             endDots={false}
-            series={[{ name: 'autovalor c_k', points: Array.from({ length: 25 }, (_, k) => [k, spec[k]] as [number, number]), color: 'var(--viz-7)' }]}
-            x={{ label: 'frecuencia k', domain: [0, 24] }}
-            y={{ label: 'c_k (escala log)', log: true, domain: [1e-4, 0.5] }}
+            series={[{ name: (en ? "eigenvalue c_k" : 'autovalor c_k'), points: Array.from({ length: 25 }, (_, k) => [k, spec[k]] as [number, number]), color: 'var(--viz-7)' }]}
+            x={{ label: (en ? "frequency k" : 'frecuencia k'), domain: [0, 24] }}
+            y={{ label: (en ? "c_k (log scale)" : 'c_k (escala log)'), log: true, domain: [1e-4, 0.5] }}
           />
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-3)', marginTop: 4 }}>
-            <RichText text={`Espectro del kernel con $\\ell = ${num(ell, 2)}$; la línea vertical marca la frecuencia alta $K = ${Khi}$.`} />
+            <RichText text={(en ? `Kernel spectrum at $\\ell = ${num(ell, 2)}$. The vertical line marks the high frequency $K = ${Khi}$.` : `Espectro del kernel con $\\ell = ${num(ell, 2)}$; la línea vertical marca la frecuencia alta $K = ${Khi}$.`)} />
           </div>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo } from 'react';
 import { useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, ControlGroup, Legend, Player, useStepper, useWidth, useNarrow, VIZ, ROLE } from '@/widgets/kit';
@@ -24,7 +25,8 @@ interface Seg {
   y1: number;
 }
 
-export default function CheckpointSchedule() {
+export default function CheckpointSchedule({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [ref, width] = useWidth<HTMLDivElement>(620, 280);
   const [n, setN] = useState(20);
@@ -90,39 +92,39 @@ export default function CheckpointSchedule() {
   const repMax = Math.max(1, ...finalCounts);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setN(20);
         setS(3);
       }}
-      hint="Cambia $n$ y $s$ y reproduce el esquema. Fíjate en la forma de escalera: cada punto de control se reutiliza en cuanto queda libre."
+      hint={tr("Cambia $n$ y $s$ y reproduce el esquema. Fíjate en la forma de escalera: cada punto de control se reutiliza en cuanto queda libre.", "Change $n$ and $s$ and play the schedule. Notice the staircase: each checkpoint is reused as soon as it becomes free.")}
       controls={
         <>
-          <ControlGroup title="Problema">
-            <Slider label="pasos $n$" value={n} min={2} max={40} step={1} onChange={setN} format={(x) => String(x)} />
-            <Slider label="puntos de control $s$" value={s} min={1} max={8} step={1} onChange={setS} format={(x) => String(x)} />
+          <ControlGroup title={tr("Problema", "Problem")}>
+            <Slider label={tr("pasos $n$", "steps $n$")} value={n} min={2} max={40} step={1} onChange={setN} format={(x) => String(x)} />
+            <Slider label={tr("puntos de control $s$", "checkpoints $s$")} value={s} min={1} max={8} step={1} onChange={setS} format={(x) => String(x)} />
           </ControlGroup>
-          <Player stepper={stepper} label={(k) => `acción ${k + 1} de ${acts.length}`} />
+          <Player stepper={stepper} label={(k) => `${tr('acción', 'action')} ${k + 1} ${tr('de', 'of')} ${acts.length}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Puntos de control vivos ahora / pico" value={`${sim.live} / ${sim.peak}`} color={C_CP} />
-          <Readout label="Avances hechos" value={`${sim.adv} de ${Tmin}`} color={C_ADV} />
-          <Readout label="Pasos invertidos" value={`${sim.rev} de ${n}`} color={C_REV} />
-          <Readout label="Máximo de avances de un paso" value={`${maxRep}  (r = ${r})`} emphasis />
-          <Readout label="Guardarlo todo" value={`${n} estados, ${n - 1} avances`} />
-          <Readout label={`Equiespaciado, ${eq.segments} tramos`} value={`${eq.memory} estados, ${eq.advances} avances`} />
-          <Readout label="Binomial" value={`${s} estados, ${Tmin} avances`} emphasis />
+          <Readout label={tr("Puntos de control vivos ahora / pico", "Live checkpoints now / peak")} value={`${sim.live} / ${sim.peak}`} color={C_CP} />
+          <Readout label={tr("Avances hechos", "Forward steps completed")} value={`${sim.adv} ${tr('de', 'of')} ${Tmin}`} color={C_ADV} />
+          <Readout label={tr("Pasos invertidos", "Steps reversed")} value={`${sim.rev} ${tr('de', 'of')} ${n}`} color={C_REV} />
+          <Readout label={tr("Máximo de avances de un paso", "Maximum advances of any step")} value={`${maxRep}  (r = ${r})`} emphasis />
+          <Readout label={tr("Guardarlo todo", "Store everything")} value={`${n} ${tr('estados', 'states')}, ${n - 1} ${tr('avances', 'forward steps')}`} />
+          <Readout label={`${tr('Equiespaciado', 'Equally spaced')}, ${eq.segments} ${tr('tramos', 'segments')}`} value={`${eq.memory} ${tr('estados', 'states')}, ${eq.advances} ${tr('avances', 'forward steps')}`} />
+          <Readout label={tr("Binomial", "Binomial")} value={`${s} ${tr('estados', 'states')}, ${Tmin} ${tr('avances', 'forward steps')}`} emphasis />
           <Callout tone="info">
-            <RichText text={`Con $s = ${s}$ y repetición $r = ${r}$ se pueden invertir hasta $\\binom{s + r}{s} = ${binom(s + r, s)}$ pasos. Coste mínimo: $r\\,n - \\binom{s + r}{s + 1} = ${r * n - binom(s + r, s + 1)}$ avances.`} />
+            <RichText text={locale === 'en' ? `With $s = ${s}$ and repetition $r = ${r}$, up to $\\binom{s + r}{s} = ${binom(s + r, s)}$ steps can be reversed. Minimum cost: $r\\,n - \\binom{s + r}{s + 1} = ${r * n - binom(s + r, s + 1)}$ forward steps.` : `Con $s = ${s}$ y repetición $r = ${r}$ se pueden invertir hasta $\\binom{s + r}{s} = ${binom(s + r, s)}$ pasos. Coste mínimo: $r\\,n - \\binom{s + r}{s + 1} = ${r * n - binom(s + r, s + 1)}$ avances.`} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Esquema de checkpointing: avances, inversiones y puntos de control a lo largo del tiempo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={tr("Esquema de checkpointing: avances, inversiones y puntos de control a lo largo del tiempo", "Checkpointing schedule: forward steps, reversals and checkpoints over time")} style={{ display: 'block', maxWidth: '100%' }}>
           {/* rejilla de índices */}
           {Array.from({ length: n + 1 }, (_, i) => i)
             .filter((i) => i % Math.max(1, Math.ceil(n / 10)) === 0 || i === n)
@@ -135,7 +137,7 @@ export default function CheckpointSchedule() {
               </g>
             ))}
           <text x={padL + plotW / 2} y={H - 3} textAnchor="middle" style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            tiempo (pasos ejecutados) →
+            {tr("tiempo (pasos ejecutados) →", "time (steps executed) →")}
           </text>
           {/* vidas de los puntos de control */}
           {sim.life.map((L, i) => (
@@ -153,17 +155,17 @@ export default function CheckpointSchedule() {
             ),
           )}
           <text x={padL + plotW + 10} y={11} style={{ font: '500 9px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            avances
+            {tr("avances", "forward steps")}
           </text>
         </svg>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'avance sin grabar', color: C_ADV, kind: 'line' },
-            { label: 'invertir un paso (grabar y retropropagar)', color: C_REV, kind: 'line' },
-            { label: 'punto de control vivo', color: C_CP, kind: 'area' },
-            { label: 'avances de cada paso, a la derecha (en magenta, los que llegan a r)', color: VIZ(5), kind: 'area' },
+            { label: tr("avance sin grabar", "forward step without recording"), color: C_ADV, kind: 'line' },
+            { label: tr("invertir un paso (grabar y retropropagar)", "reverse one step (record and backpropagate)"), color: C_REV, kind: 'line' },
+            { label: tr("punto de control vivo", "live checkpoint"), color: C_CP, kind: 'area' },
+            { label: tr("avances de cada paso, a la derecha (en magenta, los que llegan a r)", "advances per step, at right (magenta reaches r)"), color: VIZ(5), kind: 'area' },
           ]}
         />
       </div>

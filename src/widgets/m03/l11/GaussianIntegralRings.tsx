@@ -35,7 +35,8 @@ const RMAX = 2.4;
 const VIEW = 3.6;
 const NTH = 56;
 
-export default function GaussianIntegralRings() {
+export default function GaussianIntegralRings({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [R, setR] = useState(1.8);
   const [n, setN] = useState(14);
   const [m, setM] = useState(0);
@@ -111,31 +112,32 @@ export default function GaussianIntegralRings() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa Desenrollar y pausa donde quieras: cada anillo se abre en una tira cuya longitud crece con $r$. Mueve el anillo elegido y mira su volumen."
+      hint={en ? "Press Unroll and pause anywhere: each ring opens into a strip whose length grows with $r$. Move the chosen ring and inspect its volume." : "Pulsa Desenrollar y pausa donde quieras: cada anillo se abre en una tira cuya longitud crece con $r$. Mueve el anillo elegido y mira su volumen."}
       controls={
         <>
-          <Slider label="Radio del disco $R$" value={R} min={0.3} max={RMAX} step={0.05} onChange={setR} />
-          <Slider label="Número de anillos" value={n} min={4} max={40} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Anillo elegido" value={frac} min={0} max={0.999} step={0.01} onChange={setFrac} color={ROLE.e1} format={() => `r ≈ ${num(rm, 2)}`} />
-          <Slider label="Desenrollado" value={m} min={0} max={1} step={0.01} onChange={(v) => { setM(v); setPlaying(false); }} />
+          <Slider label={en ? "Disk radius $R$" : "Radio del disco $R$"} value={R} min={0.3} max={RMAX} step={0.05} onChange={setR} />
+          <Slider label={en ? "Number of rings" : "Número de anillos"} value={n} min={4} max={40} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Chosen ring" : "Anillo elegido"} value={frac} min={0} max={0.999} step={0.01} onChange={setFrac} color={ROLE.e1} format={() => `r ≈ ${num(rm, 2)}`} />
+          <Slider label={en ? "Unrolling" : "Desenrollado"} value={m} min={0} max={1} step={0.01} onChange={(v) => { setM(v); setPlaying(false); }} />
           <Button variant="primary" onClick={play}>
-            {playing ? 'Pausar' : m >= 0.999 ? 'Enrollar' : 'Desenrollar'}
+            {playing ? (en ? 'Pause' : 'Pausar') : m >= 0.999 ? (en ? 'Roll up' : 'Enrollar') : (en ? 'Unroll' : 'Desenrollar')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Área del anillo, $2\pi r\,\dd r$" value={num(ringArea, 4)} color={ROLE.e1} />
-          <Readout label="Volumen del anillo, $e^{-r^2}\,2\pi r\,\dd r$" value={num(ringVol, 4)} color={ROLE.e1} emphasis />
-          <Readout label="Suma de los anillos" value={num(sums, 5)} />
-          <Readout label="$\pi\,(1 - e^{-R^2})$, el disco" value={num(disc, 5)} emphasis />
-          <Readout label="$\pi\,\mathrm{erf}(R)^2$, el cuadrado $[-R, R]^2$" value={num(square, 5)} />
-          <Readout label="$\pi\,(1 - e^{-2R^2})$, el disco circunscrito" value={num(outer, 5)} />
-          <Readout label="Límite $R \to \infty$" value={num(Math.PI, 5)} />
+          <Readout label={en ? "Ring area, $2\\pi r\\,\\dd r$" : "Área del anillo, $2\\pi r\\,\\dd r$"} value={num(ringArea, 4)} color={ROLE.e1} />
+          <Readout label={en ? "Ring volume, $e^{-r^2}\\,2\\pi r\\,\\dd r$" : "Volumen del anillo, $e^{-r^2}\\,2\\pi r\\,\\dd r$"} value={num(ringVol, 4)} color={ROLE.e1} emphasis />
+          <Readout label={en ? "Sum of the rings" : "Suma de los anillos"} value={num(sums, 5)} />
+          <Readout label={en ? "$\\pi\\,(1 - e^{-R^2})$, the disk" : "$\\pi\\,(1 - e^{-R^2})$, el disco"} value={num(disc, 5)} emphasis />
+          <Readout label={en ? "$\\pi\\,\\mathrm{erf}(R)^2$, the square $[-R, R]^2$" : "$\\pi\\,\\mathrm{erf}(R)^2$, el cuadrado $[-R, R]^2$"} value={num(square, 5)} />
+          <Readout label={en ? "$\\pi\\,(1 - e^{-2R^2})$, the circumscribed disk" : "$\\pi\\,(1 - e^{-2R^2})$, el disco circunscrito"} value={num(outer, 5)} />
+          <Readout label={en ? "Limit $R \\to \\infty$" : "Límite $R \\to \\infty$"} value={num(Math.PI, 5)} />
           <Callout tone="info">
-            <RichText text="El cuadrado queda entre dos discos, y los dos discos tienden a $\pi$: por eso $\left(\int e^{-x^2}\dd x\right)^2 = \pi$." />
+            <RichText text={en ? "The square lies between two disks, and both disks tend to $\\pi$: therefore $\\left(\\int e^{-x^2}\\dd x\\right)^2 = \\pi$." : "El cuadrado queda entre dos discos, y los dos discos tienden a $\\pi$: por eso $\\left(\\int e^{-x^2}\\dd x\\right)^2 = \\pi$."} />
           </Callout>
         </>
       }
@@ -143,9 +145,9 @@ export default function GaussianIntegralRings() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: narrow ? '0.5rem' : '1rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={heading}>
-            <RichText text="Los anillos de $e^{-(x^2 + y^2)}$ y su desenrollado" />
+            <RichText text={en ? "The rings of $e^{-(x^2 + y^2)}$ and their unrolling" : "Los anillos de $e^{-(x^2 + y^2)}$ y su desenrollado"} />
           </div>
-          <Plot x={[-VIEW, VIEW]} y={[-VIEW, VIEW]} grid={false} axes={m < 0.5} ticks={false} ariaLabel="Disco cortado en anillos que se desenrollan en tiras">
+          <Plot x={[-VIEW, VIEW]} y={[-VIEW, VIEW]} grid={false} axes={m < 0.5} ticks={false} ariaLabel={en ? "Disk cut into rings that unroll into strips" : "Disco cortado en anillos que se desenrollan en tiras"}>
             {showSquare && <Polygon points={[[-R, -R], [R, -R], [R, R], [-R, R]]} fill="none" fillOpacity={0} stroke="var(--ink-2)" width={1.4} />}
             {showSquare && <Parametric f={(t) => [R * Math.SQRT2 * Math.cos(t), R * Math.SQRT2 * Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.2} dashed samples={120} />}
             {rings.map((p, k) => (
@@ -174,9 +176,9 @@ export default function GaussianIntegralRings() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={heading}>
-            <RichText text="Volumen de cada anillo: barras bajo $2\pi r\,e^{-r^2}$" />
+            <RichText text={en ? "Volume of each ring: bars below $2\\pi r\\,e^{-r^2}$" : "Volumen de cada anillo: barras bajo $2\\pi r\\,e^{-r^2}$"} />
           </div>
-          <Plot x={[0, VIEW - 0.2]} y={[-0.2, 3]} equal={false} aspect={narrow ? 0.8 : 1} xStep={0.5} yStep={1} xLabel="r" ariaLabel="Volumen de cada anillo como barras bajo la curva 2π r e^(−r²)">
+          <Plot x={[0, VIEW - 0.2]} y={[-0.2, 3]} equal={false} aspect={narrow ? 0.8 : 1} xStep={0.5} yStep={1} xLabel="r" ariaLabel={en ? "Volume of each ring as bars under the curve 2π r e^(−r²)" : "Volumen de cada anillo como barras bajo la curva 2π r e^(−r²)"}>
             {Array.from({ length: n }, (_, k) => {
               const r0 = k * dr;
               const r1 = (k + 1) * dr;
@@ -197,8 +199,8 @@ export default function GaussianIntegralRings() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'anillos (más intensos donde $e^{-r^2}$ es mayor)', color: ROLE.u, kind: 'area' },
-            { label: 'anillo elegido', color: ROLE.e1, kind: 'area' },
+            { label: en ? 'rings (darker where $e^{-r^2}$ is greater)' : 'anillos (más intensos donde $e^{-r^2}$ es mayor)', color: ROLE.u, kind: 'area' },
+            { label: en ? 'chosen ring' : 'anillo elegido', color: ROLE.e1, kind: 'area' },
             { label: '$2\\pi r\\,e^{-r^2}$', color: 'var(--ink)', kind: 'line' },
           ]}
         />

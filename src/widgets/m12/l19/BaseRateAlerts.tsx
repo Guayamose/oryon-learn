@@ -15,7 +15,8 @@ import { normCdf, normInv } from './core';
 const INIT = { lp: -2, tpr: 0.99, d: 2 * normInv(0.99) };
 const EV = 100000;
 
-export default function BaseRateAlerts() {
+export default function BaseRateAlerts({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(700, 260);
   const [lp, setLp] = useState(INIT.lp);
@@ -91,10 +92,10 @@ export default function BaseRateAlerts() {
 
   const msg =
     pi > 0.05
-      ? 'Con una prevalencia alta, la mayoría de las alertas son reales: el detector parece excelente.'
+      ? (en ? 'With high prevalence, most alerts are true: the detector appears excellent.' : 'Con una prevalencia alta, la mayoría de las alertas son reales: el detector parece excelente.')
       : prec < 0.1
-        ? `La ROC no se ha movido, pero la precisión es ${pct(prec, 1)}: el analista recibe ${num(falsePerReal, falsePerReal < 10 ? 1 : 0)} falsas alarmas por cada alerta real. La falacia es mirar la sensibilidad y la especificidad sin la prevalencia.`
-        : `Con $\\pi = ${num(pi * 100, pi < 0.001 ? 2 : 1)}\\,\\%$ la precisión ya es ${pct(prec, 0)}. Sigue bajando $\\pi$: la ROC no cambia, la curva PR sí.`;
+        ? (en ? `ROC has not moved, but precision is ${pct(prec, 1)}: the analyst receives ${num(falsePerReal, falsePerReal < 10 ? 1 : 0)} false alarms per true alert. The fallacy is looking at sensitivity and specificity without prevalence.` : `La ROC no se ha movido, pero la precisión es ${pct(prec, 1)}: el analista recibe ${num(falsePerReal, falsePerReal < 10 ? 1 : 0)} falsas alarmas por cada alerta real. La falacia es mirar la sensibilidad y la especificidad sin la prevalencia.`)
+        : (en ? `With $\\pi = ${num(pi * 100, pi < 0.001 ? 2 : 1)}\\,\\%$ precision is already ${pct(prec, 0)}. Keep lowering $\\pi$: ROC does not change, but PR does.` : `Con $\\pi = ${num(pi * 100, pi < 0.001 ? 2 : 1)}\\,\\%$ la precisión ya es ${pct(prec, 0)}. Sigue bajando $\\pi$: la ROC no cambia, la curva PR sí.`);
 
   return (
     <Widget
@@ -104,34 +105,34 @@ export default function BaseRateAlerts() {
         setTpr(INIT.tpr);
         setD(INIT.d);
       }}
-      hint="Baja la prevalencia de 10 % a 0.01 % con el detector fijo y mira qué curva cambia."
+      hint={en ? "Lower prevalence from 10% to 0.01% with a fixed detector and see which curve changes." : "Baja la prevalencia de 10 % a 0.01 % con el detector fijo y mira qué curva cambia."}
       controls={
         <>
-          <Slider label="Prevalencia $\pi$ (escala logarítmica)" value={lp} min={-4} max={-1} step={0.05} onChange={setLp} format={(v) => (Math.pow(10, v) >= 0.001 ? `${num(Math.pow(10, v) * 100, Math.pow(10, v) >= 0.01 ? 1 : 2)} %` : `${num(Math.pow(10, v) * 100, 3)} %`)} color="var(--viz-8)" />
-          <Slider label="Sensibilidad (TPR) del punto de trabajo" value={tpr} min={0.5} max={0.999} step={0.001} onChange={setTpr} format={(v) => pct(v, 1)} color="var(--viz-2)" />
-          <Slider label="Separación del detector $d$" value={d} min={1} max={6} step={0.05} onChange={setD} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Prevalence $\\pi$ (logarithmic scale)" : "Prevalencia $\\pi$ (escala logarítmica)"} value={lp} min={-4} max={-1} step={0.05} onChange={setLp} format={(v) => (Math.pow(10, v) >= 0.001 ? `${num(Math.pow(10, v) * 100, Math.pow(10, v) >= 0.01 ? 1 : 2)} %` : `${num(Math.pow(10, v) * 100, 3)} %`)} color="var(--viz-8)" />
+          <Slider label={en ? "Sensitivity (TPR) at operating point" : "Sensibilidad (TPR) del punto de trabajo"} value={tpr} min={0.5} max={0.999} step={0.001} onChange={setTpr} format={(v) => pct(v, 1)} color="var(--viz-2)" />
+          <Slider label={en ? "Detector separation $d$" : "Separación del detector $d$"} value={d} min={1} max={6} step={0.05} onChange={setD} format={(v) => num(v, 2)} color="var(--viz-1)" />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button
               onClick={() => {
                 setD(INIT.d);
                 setTpr(0.99);
               }}
-              title="99 % de sensibilidad y 99 % de especificidad"
+              title={en ? "99% sensitivity and 99% specificity" : "99 % de sensibilidad y 99 % de especificidad"}
             >
               Detector 99 % / 99 %
             </Button>
-            <Button onClick={() => setLp(-4)}>Prevalencia 1 de 10 000</Button>
+            <Button onClick={() => setLp(-4)}>{en ? "Prevalence 1 in 10,000" : "Prevalencia 1 de 10 000"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Especificidad (1 − FPR)" value={pct(1 - fpr, 2)} />
-          <Readout label="ROC-AUC (no depende de $\pi$)" value={num(curves.auc, 4)} color="var(--viz-1)" />
-          <Readout label="PR-AUC (precisión media)" value={num(curves.ap, 4)} color="var(--viz-5)" emphasis />
-          <Readout label="Precisión en el punto de trabajo" value={pct(prec, prec < 0.1 ? 2 : 1)} emphasis color="var(--viz-8)" />
-          <Readout label="Por cada 100 000 eventos: alertas · reales" value={`${num(alerts, alerts < 100 ? 1 : 0)} · ${num(real, real < 100 ? 1 : 0)}`} />
-          <Readout label="Falsas alarmas por cada alerta real" value={num(falsePerReal, falsePerReal < 10 ? 2 : 0)} emphasis color="var(--viz-8)" />
+          <Readout label={en ? "Specificity (1 − FPR)" : "Especificidad (1 − FPR)"} value={pct(1 - fpr, 2)} />
+          <Readout label={en ? "ROC-AUC (independent of $\\pi$)" : "ROC-AUC (no depende de $\\pi$)"} value={num(curves.auc, 4)} color="var(--viz-1)" />
+          <Readout label={en ? "PR-AUC (average precision)" : "PR-AUC (precisión media)"} value={num(curves.ap, 4)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Precision at operating point" : "Precisión en el punto de trabajo"} value={pct(prec, prec < 0.1 ? 2 : 1)} emphasis color="var(--viz-8)" />
+          <Readout label={en ? "Per 100,000 events: alerts · true" : "Por cada 100 000 eventos: alertas · reales"} value={`${num(alerts, alerts < 100 ? 1 : 0)} · ${num(real, real < 100 ? 1 : 0)}`} />
+          <Readout label={en ? "False alarms per true alert" : "Falsas alarmas por cada alerta real"} value={num(falsePerReal, falsePerReal < 10 ? 2 : 0)} emphasis color="var(--viz-8)" />
           <Callout tone={prec < 0.1 ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -141,9 +142,9 @@ export default function BaseRateAlerts() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Curva ROC (no depende de la prevalencia)" />
+            <RichText text={en ? "ROC curve (independent of prevalence)" : "Curva ROC (no depende de la prevalencia)"} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Curva ROC del detector binormal" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "ROC curve of binormal detector" : "Curva ROC del detector binormal"} style={{ display: 'block', maxWidth: '100%' }}>
             {axes('tasa de falsos positivos', 'sensibilidad')}
             <line x1={x(0)} y1={y(0)} x2={x(1)} y2={y(1)} stroke="var(--ink-3)" strokeDasharray="4 3" />
             <path d={path(curves.roc)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
@@ -152,9 +153,9 @@ export default function BaseRateAlerts() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Curva PR (depende de la prevalencia)" />
+            <RichText text={en ? "PR curve (depends on prevalence)" : "Curva PR (depende de la prevalencia)"} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Curva de precisión y sensibilidad" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Precision–recall curve" : "Curva de precisión y sensibilidad"} style={{ display: 'block', maxWidth: '100%' }}>
             {axes('sensibilidad (recall)', 'precisión')}
             <line x1={x(0)} x2={x(1)} y1={y(pi)} y2={y(pi)} stroke="var(--ink-3)" strokeDasharray="4 3" />
             <path d={path(curves.pr)} fill="none" stroke="var(--viz-5)" strokeWidth={2.4} />
@@ -166,9 +167,9 @@ export default function BaseRateAlerts() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`400 alertas: ${nReal} reales (rojo) y ${NW * NW - nReal} falsas`} />
+            <RichText text={en ? `400 alerts: ${nReal} true (red) and ${NW * NW - nReal} false` : `400 alertas: ${nReal} reales (rojo) y ${NW * NW - nReal} falsas`} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Rejilla de alertas reales y falsas" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Grid of true and false alerts" : "Rejilla de alertas reales y falsas"} style={{ display: 'block', maxWidth: '100%' }}>
             {Array.from({ length: NW * NW }, (_, i) => {
               const r = Math.floor(i / NW);
               const c = i % NW;
@@ -182,9 +183,9 @@ export default function BaseRateAlerts() {
         items={[
           { label: 'ROC', color: 'var(--viz-1)', kind: 'line' },
           { label: 'PR', color: 'var(--viz-5)', kind: 'line' },
-          { label: 'punto de trabajo', color: 'var(--viz-2)', kind: 'dot' },
-          { label: 'alerta real', color: 'var(--viz-8)', kind: 'dot' },
-          { label: 'falsa alarma', color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? 'operating point' : 'punto de trabajo'), color: 'var(--viz-2)', kind: 'dot' },
+          { label: (en ? 'true alert' : 'alerta real'), color: 'var(--viz-8)', kind: 'dot' },
+          { label: (en ? 'false alarm' : 'falsa alarma'), color: 'var(--ink-3)', kind: 'dot' },
         ]}
       />
     </Widget>

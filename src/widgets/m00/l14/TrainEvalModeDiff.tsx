@@ -105,7 +105,8 @@ function initial(): { passes: Pass[]; seed: number } {
 const MODE_COLOR: Record<Mode, string> = { eval: 'var(--viz-1)', train: 'var(--viz-2)' };
 const BS = ['4', '8', '16', '32', '64'] as const;
 
-export default function TrainEvalModeDiff() {
+export default function TrainEvalModeDiff({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('eval');
   const [order, setOrder] = useState<Order>('sorted');
   const [B, setB] = useState<(typeof BS)[number]>('8');
@@ -167,21 +168,21 @@ export default function TrainEvalModeDiff() {
 
   const drift = Math.max(...[0, 1, 2].map((k) => Math.abs(stats.rm[k] - CLEAN.rm[k]) / S_TRUE[k]));
   let msg: { tone: 'good' | 'warn' | 'info'; text: string };
-  if (stats.nbt === 0) msg = { tone: 'good', text: 'Las estadísticas móviles son las del entrenamiento: en `eval()` la validación es determinista y repetible.' };
+  if (stats.nbt === 0) msg = { tone: 'good', text: en ? 'The running statistics are those from training: in `eval()` validation is deterministic and repeatable.' : 'Las estadísticas móviles son las del entrenamiento: en `eval()` la validación es determinista y repetible.' };
   else if (last.mode === 'eval')
     msg = {
       tone: drift > 0.05 ? 'warn' : 'info',
-      text: `Esta pasada sí es en \`eval()\`, pero el modelo ya no es el que entrenaste: ${stats.nbt} lotes de validación han reescrito \`running_mean\` y \`running_var\`. MSE ${num(last.mse, 3)} frente a ${num(CLEAN_MSE, 3)} con las estadísticas originales.`,
+      text: en ? `This pass is in \`eval()\`, but the model is no longer the one you trained: ${stats.nbt} validation batches have overwritten \`running_mean\` and \`running_var\`. MSE ${num(last.mse, 3)} versus ${num(CLEAN_MSE, 3)} with the original statistics.` : `Esta pasada sí es en \`eval()\`, pero el modelo ya no es el que entrenaste: ${stats.nbt} lotes de validación han reescrito \`running_mean\` y \`running_var\`. MSE ${num(last.mse, 3)} frente a ${num(CLEAN_MSE, 3)} con las estadísticas originales.`,
     };
   else
     msg = {
       tone: 'warn',
-      text: `En \`train()\` cada lote se normaliza con su propia media y varianza${order === 'sorted' ? ', y con los datos ordenados eso borra justo la señal que distingue unos lotes de otros' : ''}; el dropout añade ruido y cada pasada actualiza las estadísticas móviles${infer ? ', también dentro de `inference_mode()`' : ''}.`,
+      text: en ? `In \`train()\` each batch is normalized using its own mean and variance${order === 'sorted' ? ', and with sorted data this erases the signal that distinguishes batches' : ''}; dropout adds noise and each pass updates the running statistics${infer ? ', even inside `inference_mode()`' : ''}.` : `En \`train()\` cada lote se normaliza con su propia media y varianza${order === 'sorted' ? ', y con los datos ordenados eso borra justo la señal que distingue unos lotes de otros' : ''}; el dropout añade ruido y cada pasada actualiza las estadísticas móviles${infer ? ', también dentro de `inference_mode()`' : ''}.`,
     };
 
   return (
     <Widget
-      hint="Pulsa «Validar» varias veces en cada modo. Después vuelve a `eval()` y compara con la primera pasada."
+      hint={en ? 'Press “Validate” several times in each mode. Then return to `eval()` and compare with the first pass.' : 'Pulsa «Validar» varias veces en cada modo. Después vuelve a `eval()` y compara con la primera pasada.'}
       onReset={() => {
         setMode('eval');
         setOrder('sorted');
@@ -192,9 +193,9 @@ export default function TrainEvalModeDiff() {
       }}
       controls={
         <>
-          <ControlGroup title="Validación">
+          <ControlGroup title={en ? 'Validation' : 'Validación'}>
             <Segmented
-              label="Modo del modelo"
+              label={en ? 'Model mode' : 'Modo del modelo'}
               value={mode}
               onChange={setMode}
               options={[
@@ -203,46 +204,46 @@ export default function TrainEvalModeDiff() {
               ]}
             />
             <Segmented
-              label="Orden de los datos"
+              label={en ? 'Data order' : 'Orden de los datos'}
               value={order}
               onChange={setOrder}
               options={[
-                { value: 'sorted', label: 'ordenados' },
-                { value: 'shuffled', label: 'barajados' },
+                { value: 'sorted', label: en ? 'sorted' : 'ordenados' },
+                { value: 'shuffled', label: en ? 'shuffled' : 'barajados' },
               ]}
             />
-            <Segmented label="Tamaño de lote" value={B} onChange={setB} options={BS.map((b) => ({ value: b, label: b }))} />
+            <Segmented label={en ? 'Batch size' : 'Tamaño de lote'} value={B} onChange={setB} options={BS.map((b) => ({ value: b, label: b }))} />
             <Slider label="dropout $p$" value={p} min={0} max={0.5} step={0.05} onChange={setP} color={MODE_COLOR.train} />
-            <Toggle label="dentro de `torch.inference_mode()`" checked={infer} onChange={setInfer} />
+            <Toggle label={en ? 'inside `torch.inference_mode()`' : 'dentro de `torch.inference_mode()`'} checked={infer} onChange={setInfer} />
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => validate(1)}>
-              Validar
+              {en ? 'Validate' : 'Validar'}
             </Button>
-            <Button onClick={() => validate(10)}>Validar ×10</Button>
+            <Button onClick={() => validate(10)}>{en ? 'Validate ×10' : 'Validar ×10'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="MSE de la última pasada" value={num(last.mse, 3)} color={MODE_COLOR[last.mode]} emphasis />
-          <Readout label="MSE con las estadísticas originales" value={num(CLEAN_MSE, 3)} />
+          <Readout label={en ? 'MSE of the last pass' : 'MSE de la última pasada'} value={num(last.mse, 3)} color={MODE_COLOR[last.mode]} emphasis />
+          <Readout label={en ? 'MSE with original statistics' : 'MSE con las estadísticas originales'} value={num(CLEAN_MSE, 3)} />
           <Readout label="`bn.num_batches_tracked`" value={String(stats.nbt)} />
-          <Readout label="¿registra el grafo de autograd?" value={infer ? 'no' : 'sí'} />
+          <Readout label={en ? 'records the autograd graph?' : '¿registra el grafo de autograd?'} value={infer ? 'no' : en ? 'yes' : 'sí'} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
         <Legend
           items={[
-            { label: 'pasada en `eval()`', color: MODE_COLOR.eval, kind: 'dot' },
-            { label: 'pasada en `train()`', color: MODE_COLOR.train, kind: 'dot' },
-            { label: 'predicción perfecta / MSE original', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? '`eval()` pass' : 'pasada en `eval()`', color: MODE_COLOR.eval, kind: 'dot' },
+            { label: en ? '`train()` pass' : 'pasada en `train()`', color: MODE_COLOR.train, kind: 'dot' },
+            { label: en ? 'perfect prediction / original MSE' : 'predicción perfecta / MSE original', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '1rem', minWidth: 0 }}>
           <div style={{ margin: 0, minWidth: 0 }}>
-            <svg viewBox={`0 0 ${panelW} ${SH}`} width="100%" style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Predicción frente a objetivo en la última pasada">
+            <svg viewBox={`0 0 ${panelW} ${SH}`} width="100%" style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Prediction versus target in the last pass' : 'Predicción frente a objetivo en la última pasada'}>
               {ticks(lo, hi).map((v) => (
                 <g key={`x${v}`}>
                   <line x1={sx(v)} x2={sx(v)} y1={pad.t} y2={SH - pad.b} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -266,16 +267,16 @@ export default function TrainEvalModeDiff() {
                 return <circle key={i} cx={sx(DATA.y[i])} cy={sy(v)} r={3.6} fill={hollow ? 'var(--viz-surface)' : c} stroke={c} strokeWidth={1.6} fillOpacity={0.9} />;
               })}
               <text x={r2((pad.l + panelW - pad.r) / 2)} y={SH - 4} textAnchor="middle" fontSize={11} fill="var(--ink-2)">
-                objetivo y
+                {en ? 'target y' : 'objetivo y'}
               </text>
               <text x={11} y={r2((pad.t + SH - pad.b) / 2)} textAnchor="middle" fontSize={11} fill="var(--ink-2)" transform={`rotate(-90 11 ${r2((pad.t + SH - pad.b) / 2)})`}>
-                predicción
+                {en ? 'prediction' : 'predicción'}
               </text>
             </svg>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>Última pasada: lotes alternos en relleno y en hueco</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>{en ? 'Last pass: alternating filled and hollow batches' : 'Última pasada: lotes alternos en relleno y en hueco'}</div>
           </div>
           <div style={{ margin: 0, minWidth: 0 }}>
-            <svg viewBox={`0 0 ${HW} ${HH}`} width="100%" style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="MSE de validación en cada pasada">
+            <svg viewBox={`0 0 ${HW} ${HH}`} width="100%" style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Validation MSE for each pass' : 'MSE de validación en cada pasada'}>
               {logTicks.map((v) => (
                 <g key={v}>
                   <line x1={hp.l} x2={HW - hp.r} y1={ly(v)} y2={ly(v)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -290,18 +291,18 @@ export default function TrainEvalModeDiff() {
                 <circle key={i} cx={lx(i)} cy={ly(q.mse)} r={i === passes.length - 1 ? 5.5 : 4} fill={MODE_COLOR[q.mode]} stroke="var(--viz-surface)" strokeWidth={1.5} />
               ))}
               <text x={r2((hp.l + HW - hp.r) / 2)} y={HH - 4} textAnchor="middle" fontSize={11} fill="var(--ink-2)">
-                pasada de validación
+                {en ? 'validation pass' : 'pasada de validación'}
               </text>
               <text x={11} y={r2((hp.t + HH - hp.b) / 2)} textAnchor="middle" fontSize={11} fill="var(--ink-2)" transform={`rotate(-90 11 ${r2((hp.t + HH - hp.b) / 2)})`}>
-                MSE (escala log)
+                {en ? 'MSE (log scale)' : 'MSE (escala log)'}
               </text>
             </svg>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>Historial: la línea une las pasadas en eval()</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center' }}>{en ? 'History: the line connects eval() passes' : 'Historial: la línea une las pasadas en eval()'}</div>
           </div>
         </div>
-        <div role="table" aria-label="Estadísticas móviles de la normalización" style={{ fontSize: narrow ? '0.72rem' : '0.8rem', minWidth: 0 }}>
+        <div role="table" aria-label={en ? 'Normalization running statistics' : 'Estadísticas móviles de la normalización'} style={{ fontSize: narrow ? '0.72rem' : '0.8rem', minWidth: 0 }}>
           <div role="row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem', color: 'var(--ink-3)', borderBottom: '1px solid var(--line-strong)', paddingBottom: '0.2rem' }}>
-            <span role="columnheader">característica</span>
+            <span role="columnheader">{en ? 'feature' : 'característica'}</span>
             <span role="columnheader" style={{ textAlign: 'right' }}>
               <code>running_mean</code> (original)
             </span>

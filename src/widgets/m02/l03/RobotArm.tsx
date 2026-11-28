@@ -77,7 +77,8 @@ function Link({ from, to, color }: { from: Vec2; to: Vec2; color: string }) {
  * Cada articulación es M_i = [R(θ_i)  R(θ_i)(L_i, 0)ᵀ; 0 0 1] y la pose de la pinza es el producto M₁M₂.
  * La pinza también se puede arrastrar (cinemática inversa analítica) para ver cómo cambian las matrices.
  */
-export default function RobotArm() {
+export default function RobotArm({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [th1, setTh1] = useState(DEF.th1);
   const [th2, setTh2] = useState(DEF.th2);
   const [L1, setL1] = useState(DEF.L1);
@@ -134,7 +135,8 @@ export default function RobotArm() {
 
   return (
     <Widget
-      hint="Mueve los ángulos y las longitudes, o arrastra la pinza. Activa «Orden equivocado» para ver qué calcula $\mat{M}_2\mat{M}_1$."
+      locale={locale}
+      hint={en ? "Move the angles and lengths, or drag the gripper. Enable Wrong order to see what $\\mat{M}_2\\mat{M}_1$ computes." : "Mueve los ángulos y las longitudes, o arrastra la pinza. Activa «Orden equivocado» para ver qué calcula $\\mat{M}_2\\mat{M}_1$."}
       onReset={() => {
         setTh1(DEF.th1);
         setTh2(DEF.th2);
@@ -146,24 +148,24 @@ export default function RobotArm() {
       }}
       controls={
         <>
-          <Slider label="Ángulo $\theta_1$" value={th1} min={-180} max={180} step={1} onChange={setTh1} format={fmtDeg} color={C1} />
-          <Slider label="Longitud $L_1$" value={L1} min={0.5} max={2.5} step={0.05} onChange={setL1} color={C1} />
-          <Slider label="Ángulo $\theta_2$" value={th2} min={-180} max={180} step={1} onChange={setTh2} format={fmtDeg} color={C2} />
-          <Slider label="Longitud $L_2$" value={L2} min={0.3} max={2} step={0.05} onChange={setL2} color={C2} />
-          <Toggle label="Ejes de cada articulación" checked={frames} onChange={setFrames} color="var(--ink-2)" />
-          <Toggle label="Zona alcanzable" checked={work} onChange={setWork} color={CEND} />
-          <Toggle label="Orden equivocado" checked={wrong} onChange={setWrong} color={CWRONG} />
+          <Slider label={en ? "Angle $\\theta_1$" : "Ángulo $\\theta_1$"} value={th1} min={-180} max={180} step={1} onChange={setTh1} format={fmtDeg} color={C1} />
+          <Slider label={en ? "Length $L_1$" : "Longitud $L_1$"} value={L1} min={0.5} max={2.5} step={0.05} onChange={setL1} color={C1} />
+          <Slider label={en ? "Angle $\\theta_2$" : "Ángulo $\\theta_2$"} value={th2} min={-180} max={180} step={1} onChange={setTh2} format={fmtDeg} color={C2} />
+          <Slider label={en ? "Length $L_2$" : "Longitud $L_2$"} value={L2} min={0.3} max={2} step={0.05} onChange={setL2} color={C2} />
+          <Toggle label={en ? "Axes of each joint" : "Ejes de cada articulación"} checked={frames} onChange={setFrames} color="var(--ink-2)" />
+          <Toggle label={en ? "Reachable region" : "Zona alcanzable"} checked={work} onChange={setWork} color={CEND} />
+          <Toggle label={en ? "Wrong order" : "Orden equivocado"} checked={wrong} onChange={setWrong} color={CWRONG} />
         </>
       }
       readouts={
         <>
-          <Readout label="Pinza $(x, y)$" value={pair(end)} color={CEND} emphasis />
-          <Readout label="Orientación $\theta_1 + \theta_2$" value={fmtDeg(phi)} />
+          <Readout label={en ? "Gripper $(x, y)$" : "Pinza $(x, y)$"} value={pair(end)} color={CEND} emphasis />
+          <Readout label={en ? "Orientation $\\theta_1 + \\theta_2$" : "Orientación $\\theta_1 + \\theta_2$"} value={fmtDeg(phi)} />
           <LiveTex tex={`\\mat{M}_1\\mat{M}_2 = ${texM(T)}`} />
           {wrong && <LiveTex tex={`\\mat{M}_2\\mat{M}_1 = ${texM(W)}`} />}
           {wrong && (
             <Callout tone="warn">
-              <RichText text={`$\\mat{M}_2\\mat{M}_1$ lleva la pinza a $${pair(wrongEnd).replace(/−/g, '-')}$: es otro brazo, con las articulaciones intercambiadas (primero $\\theta_2, L_2$ y después $\\theta_1, L_1$).`} />
+              <RichText text={(en ? `$\\mat{M}_2\\mat{M}_1$ moves the gripper to $${pair(wrongEnd).replace(/−/g, '-')}$: this is a different arm, with swapped joints (first $\\theta_2, L_2$ and then $\\theta_1, L_1$).` : `$\\mat{M}_2\\mat{M}_1$ lleva la pinza a $${pair(wrongEnd).replace(/−/g, '-')}$: es otro brazo, con las articulaciones intercambiadas (primero $\\theta_2, L_2$ y después $\\theta_1, L_1$).`)} />
             </Callout>
           )}
         </>
@@ -172,21 +174,21 @@ export default function RobotArm() {
       <div style={{ padding: '0 0.25rem 0.4rem' }}>
         <Legend
           items={[
-            { label: 'eslabón 1 ($\\mat{M}_1$)', color: C1, kind: 'line' },
-            { label: 'eslabón 2 ($\\mat{M}_2$)', color: C2, kind: 'line' },
-            { label: 'pinza', color: CEND, kind: 'dot' },
+            { label: (en ? 'link 1 ($\\mat{M}_1$)' : 'eslabón 1 ($\\mat{M}_1$)'), color: C1, kind: 'line' },
+            { label: (en ? 'link 2 ($\\mat{M}_2$)' : 'eslabón 2 ($\\mat{M}_2$)'), color: C2, kind: 'line' },
+            { label: (en ? 'gripper' : 'pinza'), color: CEND, kind: 'dot' },
             ...(frames
               ? [
-                  { label: 'eje $x_i$ de cada sistema', color: ROLE.e1, kind: 'arrow' as const },
-                  { label: 'eje $y_i$', color: ROLE.e2, kind: 'arrow' as const },
+                  { label: (en ? '$x_i$ axis of each frame' : 'eje $x_i$ de cada sistema'), color: ROLE.e1, kind: 'arrow' as const },
+                  { label: (en ? '$y_i$ axis' : 'eje $y_i$'), color: ROLE.e2, kind: 'arrow' as const },
                 ]
               : []),
-            ...(wrong ? [{ label: 'brazo de $\\mat{M}_2\\mat{M}_1$', color: CWRONG, kind: 'dash' as const }] : []),
-            ...(work ? [{ label: 'zona alcanzable', color: CEND, kind: 'area' as const }] : []),
+            ...(wrong ? [{ label: (en ? 'arm for $\\mat{M}_2\\mat{M}_1$' : 'brazo de $\\mat{M}_2\\mat{M}_1$'), color: CWRONG, kind: 'dash' as const }] : []),
+            ...(work ? [{ label: (en ? 'reachable region' : 'zona alcanzable'), color: CEND, kind: 'area' as const }] : []),
           ]}
         />
       </div>
-      <Plot x={narrow ? [-3.9, 3.9] : [-4.6, 4.6]} y={narrow ? [-2.4, 4.3] : [-3, 4.7]} ariaLabel="Brazo robótico plano de dos eslabones">
+      <Plot x={narrow ? [-3.9, 3.9] : [-4.6, 4.6]} y={narrow ? [-2.4, 4.3] : [-3, 4.7]} ariaLabel={en ? "Planar two-link robotic arm" : "Brazo robótico plano de dos eslabones"}>
         {work && <Workspace r0={Math.abs(L1 - L2)} r1={L1 + L2} />}
         {/* base */}
         <Curve
@@ -228,7 +230,7 @@ export default function RobotArm() {
             <PointMark at={wrongEnd} r={6} color={CWRONG} hollow label="\mat{M}_2\mat{M}_1" labelOffset={tipOffset(wrongEnd, 26)} />
           </>
         )}
-        <Draggable value={end} onChange={dragEnd} color={CEND} r={6} label="\mat{M}_1\mat{M}_2" labelOffset={endLabel} name="pinza (efector final)" />
+        <Draggable value={end} onChange={dragEnd} color={CEND} r={6} label="\mat{M}_1\mat{M}_2" labelOffset={endLabel} name={en ? "gripper (end effector)" : "pinza (efector final)"} />
       </Plot>
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.25rem 1.5rem', padding: '0.5rem 0.25rem 0', overflowX: 'auto', overflowY: 'hidden' }}>
         <span style={{ borderBottom: `2px solid ${C1}`, paddingBottom: 2 }}>

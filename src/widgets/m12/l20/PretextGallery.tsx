@@ -63,7 +63,7 @@ function tile(img: Float32Array, r: number, c: number, size: number, pitch: numb
   return out;
 }
 
-function Pic({ v, side, px, fill, outline, tint }: { v: Float32Array; side: number; px: number; fill?: (i: number) => string | null; outline?: { x: number; y: number; s: number; c: string }[]; tint?: (i: number) => boolean }) {
+function Pic({ v, side, px, fill, outline, tint, en = false }: { en?: boolean; v: Float32Array; side: number; px: number; fill?: (i: number) => string | null; outline?: { x: number; y: number; s: number; c: string }[]; tint?: (i: number) => boolean }) {
   const rects: ReactNode[] = [];
   for (let i = 0; i < v.length; i++) {
     const t = tint?.(i);
@@ -75,7 +75,7 @@ function Pic({ v, side, px, fill, outline, tint }: { v: Float32Array; side: numb
     }
   }
   return (
-    <svg viewBox={`0 0 ${side} ${side}`} width={p2(side * px)} height={p2(side * px)} style={{ display: 'block', background: '#000', border: '1px solid var(--viz-grid)', maxWidth: '100%' }} role="img" aria-label="Imagen de 28 por 28 píxeles" shapeRendering="crispEdges">
+    <svg viewBox={`0 0 ${side} ${side}`} width={p2(side * px)} height={p2(side * px)} style={{ display: 'block', background: '#000', border: '1px solid var(--viz-grid)', maxWidth: '100%' }} role="img" aria-label={en ? 'Image of '+side+' by '+side+' pixels' : "Imagen de 28 por 28 píxeles"} shapeRendering="crispEdges">
       {rects}
       {outline?.map((o, i) => (
         <rect key={`o${i}`} x={o.x + 0.3} y={o.y + 0.3} width={o.s - 0.6} height={o.s - 0.6} fill="none" stroke={o.c} strokeWidth={0.7} />
@@ -172,7 +172,88 @@ const QUESTIONS: Record<Task, Q> = {
   },
 };
 
-export default function PretextGallery() {
+const QUESTIONS_EN: Record<Task, Q> = {
+  "rot": {
+    "question": "You train an encoder on this task that is **invariant** to 90° rotations (it gives the same representation when the input is rotated). What maximum accuracy can the head predicting rotation achieve?",
+    "options": [
+      "100%: if the representation retains the object identity, it contains what is needed to tell its rotation.",
+      "25%, chance: for all four rotations the head receives exactly the same representation and cannot distinguish them.",
+      "Between 25% and 100%, depending on the object: only symmetric objects are confused."
+    ],
+    "answer": 1,
+    "notes": [
+      "Object identity is not enough: the label is the rotation, which the invariant representation discards by construction.",
+      "Correct. This is the general result you will prove in the proof exercise: predicting a transformation requires a representation that is NOT invariant to it.",
+      "Symmetric objects are a separate problem (even a non-invariant encoder handles them poorly). An invariant encoder fails on all objects."
+    ],
+    "why": "The task forces the representation to retain orientation and prevents rotation invariance. In exchange, to tell whether a T-shirt is upright it must recognize its parts: sleeves, neck and hem."
+  },
+  "jig": {
+    "question": "To order the shuffled tiles, what must the representation notice?",
+    "options": [
+      "Each tile’s content alone is enough: an unordered bag of tiles solves the task.",
+      "How the parts fit together in the object (sleeve above, hem below): it cannot be invariant to their arrangement.",
+      "Only each tile’s position in the image matters; its content is irrelevant."
+    ],
+    "answer": 1,
+    "notes": [
+      "The label is the permutation, or arrangement. Two shuffles with the same tiles have different labels, which a bag of tiles cannot distinguish.",
+      "Correct: each tile must be recognized as a part of something and assigned its proper place. This is sensitivity to part–whole structure rather than texture.",
+      "After shuffling, position in the image is exactly what does not reveal the answer: content tells where each tile should go."
+    ],
+    "why": "The jigsaw requires a model of the typical arrangement of parts. Toggle the gaps: without them, exact continuity of neighboring tile edges offers a shortcut that barely requires understanding the object."
+  },
+  "ctx": {
+    "question": "This task gives two separated tiles and asks where the second is relative to the first. Which shortcut must its design prevent?",
+    "options": [
+      "Comparing the exact edge content of the tiles to infer adjacency without recognizing the object: this is why a gap separates them.",
+      "Giving the tiles the same size, which makes the central tile trivial to identify.",
+      "Having eight possible labels: with so many classes the network memorizes the answers."
+    ],
+    "answer": 0,
+    "notes": [
+      "Correct. This is the idea behind Doersch and colleagues’ design: gaps and random tile shifts, because a network learns the cheapest shortcut that reduces loss.",
+      "Equal size is not a shortcut: the network always receives the central tile first. The goal is to prevent it inferring relative position without examining content.",
+      "Eight labels give a 12.5% chance baseline; memorizing eight answers cannot solve the task without looking at the tiles."
+    ],
+    "why": "The gap breaks edge continuity between the tiles: to answer, the network must know, for example, that a sleeve lies to the right of a neck. The task favors representations sensitive to relative part positions."
+  },
+  "mask": {
+    "question": "This task masks blocks and asks for their reconstruction. Unlike rotation or jigsaws, what does it require of the representation?",
+    "options": [
+      "Invariance to local content: if it ignores this, the rest of the image is enough to guess the missing part.",
+      "Retaining enough visible detail (shape, texture, tone), because reconstruction is measured pixel by pixel.",
+      "Knowing the object orientation, just as in rotation."
+    ],
+    "answer": 1,
+    "notes": [
+      "The opposite: the more local content it retains, the better it reconstructs. Invariance to local content would make it fail.",
+      "Correct. This is a reconstruction task: the image itself provides supervision, so the representation tends to retain much information, including nonsemantic details such as tone and exact texture.",
+      "Orientation is needed to put each pixel in place, but it does not distinguish this from rotation: the label here is the image itself, requiring much more information."
+    ],
+    "why": "Masking turns the image into its own label. The larger the masked fraction, the more the network must understand object structure to fill it in; for a small fraction, interpolating edges offers a local shortcut."
+  },
+  "den": {
+    "question": "An autoencoder is trained to recover a clean image from a noisy one. What invariance does this induce, and what must it retain?",
+    "options": [
+      "It encourages noise invariance (similar representations with and without noise), while retaining image structure that noise does not destroy.",
+      "Rotation invariance, because noise is isotropic.",
+      "None: the autoencoder copies the input, including noise, which minimizes error."
+    ],
+    "answer": 0,
+    "notes": [
+      "Correct. The target is the clean image: copying noise increases error, so the network must discard it and retain predictable information (Vincent and colleagues, 2008). The induced invariance is approximate, not exact: the augmentation figure shows how close it gets.",
+      "Isotropic noise is unrelated to image rotation; the task does not induce rotation invariance.",
+      "Copying noise is what an autoencoder without corruption would do. With corruption, copying the input yields an error equal to the noise variance, as shown in the readout."
+    ],
+    "why": "Corruption is an augmentation whose label is the clean image: the network learns to ignore the added noise. This is the general lesson: augmentation determines invariance."
+  }
+};
+
+export default function PretextGallery({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names = en ? ['T-shirt', 'Trouser', 'Pullover', 'Dress', 'Coat', 'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot'] : GALLERY_NAMES;
+  const positions = en ? ['above left', 'above', 'above right', 'left', 'right', 'below left', 'below', 'below right'] : POS_NAMES;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [task, setTask] = useState<Task>('rot');
@@ -189,7 +270,7 @@ export default function PretextGallery() {
   const side = N * px;
 
   const answered = Object.keys(answers).length;
-  const q = QUESTIONS[task];
+  const q = (en ? QUESTIONS_EN : QUESTIONS)[task];
   const got = answers[task];
 
   const seed = 1000 * img + 31 * pair + 7;
@@ -240,8 +321,8 @@ export default function PretextGallery() {
       return (
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
           {[0, 1, 2, 3].map((k) => (
-            <Panel key={k} title={`giro ${k * 90}°  →  etiqueta ${k}${k === v.k ? '  (muestra)' : ''}`}>
-              <Pic v={rot90(x, k)} side={N} px={narrow ? p2(Math.min(4.5, (W - 24) / 56)) : px * 0.85} outline={k === v.k ? [{ x: 0, y: 0, s: N, c: 'var(--viz-2)' }] : undefined} />
+            <Panel key={k} title={`${en ? 'rotation' : 'giro'} ${k * 90}°  →  ${en ? 'label' : 'etiqueta'} ${k}${k === v.k ? (en ? '  (sample)' : '  (muestra)') : ''}`}>
+              <Pic en={en} v={rot90(x, k)} side={N} px={narrow ? p2(Math.min(4.5, (W - 24) / 56)) : px * 0.85} outline={k === v.k ? [{ x: 0, y: 0, s: N, c: 'var(--viz-2)' }] : undefined} />
             </Panel>
           ))}
         </div>
@@ -250,14 +331,14 @@ export default function PretextGallery() {
     if (task === 'jig') {
       return (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-          <Panel title="Imagen original">
-            <Pic v={x} side={N} px={px} />
+          <Panel title={en ? "Original image" : "Imagen original"}>
+            <Pic en={en} v={x} side={N} px={px} />
           </Panel>
-          <Panel title={`Entrada: las 9 teselas barajadas  →  permutación ${v.label} de 10`}>
-            <Pic v={v.out} side={N} px={px} />
+          <Panel title={en ? `Input: the 9 shuffled tiles  →  permutation ${v.label} of 10` : `Entrada: las 9 teselas barajadas  →  permutación ${v.label} de 10`}>
+            <Pic en={en} v={v.out} side={N} px={px} />
           </Panel>
           <div style={{ fontFamily: 'var(--font-sans)', fontSize: 12, color: 'var(--ink-2)', alignSelf: 'end', maxWidth: 200 }}>
-            <RichText text={`Orden de las teselas: **${v.perm.map((t: number) => t + 1).join(' ')}** (lectura por filas: en cada posición va la tesela del original con ese número).`} />
+            <RichText text={en ? `Tile order: **${v.perm.map((t: number) => t + 1).join(' ')}** (read by rows: each position holds the original tile with that number).` : `Orden de las teselas: **${v.perm.map((t: number) => t + 1).join(' ')}** (lectura por filas: en cada posición va la tesela del original con ese número).`} />
           </div>
         </div>
       );
@@ -269,17 +350,17 @@ export default function PretextGallery() {
       const tn = tile(x, r, c, 8, 10);
       return (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' }}>
-          <Panel title="Imagen con las dos teselas marcadas">
-            <Pic v={x} side={N} px={px} outline={[{ x: 10, y: 10, s: 8, c: 'var(--viz-1)' }, { x: c * 10, y: r * 10, s: 8, c: 'var(--viz-2)' }]} />
+          <Panel title={en ? "Image with both tiles marked" : "Imagen con las dos teselas marcadas"}>
+            <Pic en={en} v={x} side={N} px={px} outline={[{ x: 10, y: 10, s: 8, c: 'var(--viz-1)' }, { x: c * 10, y: r * 10, s: 8, c: 'var(--viz-2)' }]} />
           </Panel>
-          <Panel title="Entrada: dos teselas (central y vecina)">
+          <Panel title={en ? "Input: two tiles (central and neighbor)" : "Entrada: dos teselas (central y vecina)"}>
             <div style={{ display: 'flex', gap: 10 }}>
-              <Pic v={tc} side={8} px={px * 2.6} />
-              <Pic v={tn} side={8} px={px * 2.6} />
+              <Pic en={en} v={tc} side={8} px={px * 2.6} />
+              <Pic en={en} v={tn} side={8} px={px * 2.6} />
             </div>
           </Panel>
           <div style={{ fontFamily: 'var(--font-sans)', fontSize: 12, color: 'var(--ink-2)', maxWidth: 220 }}>
-            Etiqueta: <b>{v.nb}</b>, la segunda está <b>{POS_NAMES[v.nb]}</b> de la primera.
+            {en ? 'Label: ' : 'Etiqueta: '}<b>{v.nb}</b>{en ? ', the second is ' : ', la segunda está '}<b>{positions[v.nb]}</b>{en ? ' of the first.' : ' de la primera.'}
           </div>
         </div>
       );
@@ -288,22 +369,22 @@ export default function PretextGallery() {
       const hidden: Set<number> = v.hidden;
       return (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-          <Panel title="Entrada: imagen con bloques tapados">
-            <Pic v={x} side={N} px={px} fill={(i) => (hidden.has(i) ? 'var(--viz-2)' : null)} tint={(i) => hidden.has(i)} />
+          <Panel title={en ? "Input: image with masked blocks" : "Entrada: imagen con bloques tapados"}>
+            <Pic en={en} v={x} side={N} px={px} fill={(i) => (hidden.has(i) ? 'var(--viz-2)' : null)} tint={(i) => hidden.has(i)} />
           </Panel>
-          <Panel title="Etiqueta: los píxeles tapados (el resto no cuenta)">
-            <Pic v={x} side={N} px={px} tint={(i) => !hidden.has(i)} />
+          <Panel title={en ? "Label: the masked pixels (the rest do not count)" : "Etiqueta: los píxeles tapados (el resto no cuenta)"}>
+            <Pic en={en} v={x} side={N} px={px} tint={(i) => !hidden.has(i)} />
           </Panel>
         </div>
       );
     }
     return (
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-        <Panel title="Entrada: imagen con ruido">
-          <Pic v={v.noisy} side={N} px={px} />
+        <Panel title={en ? "Input: noisy image" : "Entrada: imagen con ruido"}>
+          <Pic en={en} v={v.noisy} side={N} px={px} />
         </Panel>
-        <Panel title="Etiqueta: la imagen limpia">
-          <Pic v={x} side={N} px={px} />
+        <Panel title={en ? "Label: clean image" : "Etiqueta: la imagen limpia"}>
+          <Pic en={en} v={x} side={N} px={px} />
         </Panel>
       </div>
     );
@@ -316,6 +397,14 @@ export default function PretextGallery() {
     mask: String.raw`Etiqueta = la propia imagen en los bloques tapados: la pérdida se mide solo ahí. Es el esquema de los autoencoders enmascarados que verás en el módulo de visión.`,
     den: String.raw`Etiqueta = la imagen limpia $\vb{x}$; entrada $\tilde{\vb{x}} = \vb{x} + \sigma\,\vb{\varepsilon}$ con $\vb{\varepsilon} \sim \Normal(\vb{0}, \mat{I})$ (autoencoder con eliminación de ruido, Vincent y coautores, 2008).`,
   };
+
+  const descriptionEn: Record<Task, string> = {
+  "rot": "Label y ∈ {0,1,2,3} = number of quarter-turns. This is the task of Gidaris and colleagues (2018). The lab trains with it.",
+  "jig": "Label = index of the permutation applied to the nine tiles, within a set of P mutually distant permutations (here P = 10; Noroozi and Favaro use a much larger set).",
+  "ctx": "Label y ∈ {0, …, 7} = position of the second tile relative to the central tile (Doersch and colleagues, 2015).",
+  "mask": "Label = the image itself in the masked blocks: loss is measured only there. This is the masked-autoencoder scheme covered in the vision module.",
+  "den": "Label = the clean image x; input x̃ = x + σε with ε ∼ Normal(0, I) (denoising autoencoder, Vincent and colleagues, 2008)."
+};
 
   const chance = task === 'rot' ? '25 %' : task === 'jig' ? '10 %' : task === 'ctx' ? '12.5 %' : '';
 
@@ -331,36 +420,36 @@ export default function PretextGallery() {
         setSigma(0.4);
         setAnswers({});
       }}
-      hint="Elige una tarea, mira el par que fabrica y contesta antes de pasar a la siguiente. «Otro par» sortea una nueva transformación de la misma imagen."
+      hint={en ? "Choose a task, inspect the pair it creates and answer before moving on. “Another pair” draws a new transformation of the same image." : "Elige una tarea, mira el par que fabrica y contesta antes de pasar a la siguiente. «Otro par» sortea una nueva transformación de la misma imagen."}
       controls={
         <>
-          <Segmented label="Tarea pretexto" value={task} options={TASKS.map((t) => ({ value: t.value, label: `${answers[t.value] !== undefined ? '✓ ' : ''}${t.label}` }))} onChange={setTask} />
-          <Select label="Imagen" value={String(img)} options={GALLERY_NAMES.map((n, i) => ({ value: String(i), label: n }))} onChange={(s) => setImg(Number(s))} />
-          <Button onClick={() => setPair((p) => p + 1)}>Otro par</Button>
-          {task === 'jig' && <Toggle label="Huecos entre teselas" checked={gap} onChange={setGap} />}
-          {task === 'mask' && <Slider label="Fracción tapada" value={ratio} min={0.1} max={0.9} step={0.05} onChange={setRatio} format={(t) => `${Math.round(100 * t)} %`} />}
-          {task === 'den' && <Slider label="Ruido $\sigma$" value={sigma} min={0.1} max={1} step={0.05} onChange={setSigma} />}
+          <Segmented label={en ? "Pretext task" : "Tarea pretexto"} value={task} options={TASKS.map((t) => ({ value: t.value, label: `${answers[t.value] !== undefined ? '✓ ' : ''}${en ? ({rot:'Rotation',jig:'Jigsaw',ctx:'Context',mask:'Mask',den:'Noise'} as Record<Task,string>)[t.value] : t.label}` }))} onChange={setTask} />
+          <Select label={en ? "Image" : "Imagen"} value={String(img)} options={names.map((n, i) => ({ value: String(i), label: n }))} onChange={(s) => setImg(Number(s))} />
+          <Button onClick={() => setPair((p) => p + 1)}>{en ? 'Another pair' : 'Otro par'}</Button>
+          {task === 'jig' && <Toggle label={en ? "Gaps between tiles" : "Huecos entre teselas"} checked={gap} onChange={setGap} />}
+          {task === 'mask' && <Slider label={en ? "Masked fraction" : "Fracción tapada"} value={ratio} min={0.1} max={0.9} step={0.05} onChange={setRatio} format={(t) => `${Math.round(100 * t)} %`} />}
+          {task === 'den' && <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0.1} max={1} step={0.05} onChange={setSigma} />}
         </>
       }
       readouts={
         <>
-          <Readout label="Tareas contestadas" value={`${answered} de 5`} />
-          {chance && <Readout label="Exactitud del azar" value={chance} />}
-          {task === 'mask' && <Readout label="Error cuadrático de predecir negro" value={num(v.mse0, 3)} />}
-          {task === 'mask' && <Readout label="Píxeles a reconstruir" value={String(v.m * 16)} />}
-          {task === 'den' && <Readout label="Error de copiar la entrada" value={num(v.copyMse, 3)} />}
-          {task === 'den' && <Readout label="Varianza del ruido (σ al cuadrado)" value={num(sigma * sigma, 3)} />}
+          <Readout label={en ? "Tasks answered" : "Tareas contestadas"} value={`${answered} ${en ? 'of' : 'de'} 5`} />
+          {chance && <Readout label={en ? "Chance accuracy" : "Exactitud del azar"} value={chance} />}
+          {task === 'mask' && <Readout label={en ? "Squared error of predicting black" : "Error cuadrático de predecir negro"} value={num(v.mse0, 3)} />}
+          {task === 'mask' && <Readout label={en ? "Pixels to reconstruct" : "Píxeles a reconstruir"} value={String(v.m * 16)} />}
+          {task === 'den' && <Readout label={en ? "Error from copying the input" : "Error de copiar la entrada"} value={num(v.copyMse, 3)} />}
+          {task === 'den' && <Readout label={en ? "Noise variance (σ squared)" : "Varianza del ruido (σ al cuadrado)"} value={num(sigma * sigma, 3)} />}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ fontFamily: 'var(--font-sans)', fontSize: 12.5, color: 'var(--ink-2)', margin: '0 0 8px 2px', lineHeight: 1.45 }}>
-          <RichText text={description[task]} />
+          <RichText text={en ? descriptionEn[task] : description[task]} />
         </div>
         {body}
         <div style={{ marginTop: 12, border: '1px solid var(--viz-grid)', borderRadius: 8, padding: '10px 12px', background: 'var(--viz-surface)' }}>
           <div style={{ fontFamily: 'var(--font-sans)', fontSize: 13, fontWeight: 600, color: 'var(--ink-1)', marginBottom: 6 }}>
-            <RichText text={`Predice. ${q.question}`} />
+            <RichText text={`${en ? 'Predict.' : 'Predice.'} ${q.question}`} />
           </div>
           <div style={{ display: 'grid', gap: 6 }}>
             {q.options.map((o, i) => {

@@ -55,7 +55,8 @@ const METHODS: { key: Method; name: string; color: string }[] = [
 
 const fmtE = (v: number) => (Number.isFinite(v) ? num(1e4 * v, 1) : '∞');
 
-export default function CalibratorCompare() {
+export default function CalibratorCompare({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(560, 260);
   const [kind, setKind] = useState<Distortion>('asimetrico');
@@ -121,6 +122,12 @@ export default function CalibratorCompare() {
   const bestName = METHODS.find((m) => m.key === best)!.name;
   const worseThanRaw = (['platt', 'iso', 'beta'] as Method[]).filter((m) => exc[m].brier > exc.raw.brier);
   const status = (() => {
+    if (english) {
+      const bestEn = best === 'iso' ? 'isotonic' : bestName;
+      if (kind === 'calibrado') return { tone: 'warn' as const, text: `The model is already calibrated: any calibrator can only add error. With $n = ${n}$, ${bestEn} causes the least damage. ${plattOn === 'p' ? 'Platt on $p$ does not include the identity: even as $n$ grows, its error does not approach zero.' : ''}` };
+      if (worseThanRaw.length) return { tone: 'warn' as const, text: `With $n = ${n}$, ${worseThanRaw.map((m) => m === 'iso' ? 'isotonic' : m).join(' and ')} worsens the uncalibrated model: fitting variance exceeds the bias corrected.` };
+      return { tone: 'good' as const, text: `With $n = ${n}$, ${bestEn} wins on excess Brier. ${Number.isFinite(exc.iso.kl) ? '' : 'Isotonic predicts exactly 0 or 1 on an interval where $g$ is strictly between 0 and 1: its expected log-loss is infinite.'}` };
+    }
     if (kind === 'calibrado')
       return {
         tone: 'warn' as const,
@@ -150,23 +157,23 @@ export default function CalibratorCompare() {
   return (
     <Widget
       onReset={reset}
-      hint="Elige la distorsión y baja $n$: la isotónica se vuelve escalonada y errática, Platt se queda quieta pero no siempre puede seguir a la verdad. «Ver 20 muestras» muestra la varianza de cada método."
+      hint={english ? "Choose a distortion and reduce $n$: isotonic becomes stepped and erratic, while Platt stays stable but cannot always follow the truth. “View 20 samples” shows each method’s variance." : "Elige la distorsión y baja $n$: la isotónica se vuelve escalonada y errática, Platt se queda quieta pero no siempre puede seguir a la verdad. «Ver 20 muestras» muestra la varianza de cada método."}
       controls={
         <>
-          <Select label="Distorsión del modelo" value={kind} options={DIST} onChange={setKind} />
-          <Slider label="Tamaño de calibración $n$" value={logN} min={Math.log10(30)} max={Math.log10(5000)} step={0.01} onChange={setLogN} format={() => String(n)} />
+          <Select label={english ? "Model distortion" : "Distorsión del modelo"} value={kind} options={english ? DIST.map((item, i) => ({ ...item, label: ['Asymmetric', 'Overconfident', 'Underconfident', 'Plateau', 'Already calibrated'][i] })) : DIST} onChange={setKind} />
+          <Slider label={english ? "Calibration size $n$" : "Tamaño de calibración $n$"} value={logN} min={Math.log10(30)} max={Math.log10(5000)} step={0.01} onChange={setLogN} format={() => String(n)} />
           <Segmented
-            label="Platt sobre"
+            label={english ? "Platt on" : "Platt sobre"}
             value={plattOn}
             onChange={setPlattOn}
             options={[
               { value: 'logit', label: 'log-odds $z$' },
-              { value: 'p', label: 'probabilidad $s$' },
+              { value: 'p', label: english ? 'probability $s$' : 'probabilidad $s$' },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
-            <Toggle label="Ver 20 muestras" checked={showVar} onChange={setShowVar} />
+            <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'Another sample' : 'Otra muestra'}</Button>
+            <Toggle label={english ? "View 20 samples" : "Ver 20 muestras"} checked={showVar} onChange={setShowVar} />
           </div>
         </>
       }
@@ -176,12 +183,12 @@ export default function CalibratorCompare() {
             <span style={{ ...cell, textAlign: 'left', color: 'var(--ink-3)' }}>× 10⁻⁴</span>
             <span style={{ ...cell, color: 'var(--ink-3)' }}>Brier</span>
             <span style={{ ...cell, color: 'var(--ink-3)' }}>log-loss</span>
-            <span style={{ ...cell, textAlign: 'left', color: 'var(--ink-2)' }}>sin calibrar</span>
+            <span style={{ ...cell, textAlign: 'left', color: 'var(--ink-2)' }}>{english ? 'uncalibrated' : 'sin calibrar'}</span>
             <span style={cell}>{fmtE(exc.raw.brier)}</span>
             <span style={cell}>{fmtE(exc.raw.kl)}</span>
             {METHODS.map((m) => (
               <div key={m.key} style={{ display: 'contents' }}>
-                <span style={{ ...cell, textAlign: 'left', color: m.color, fontWeight: 600 }}>{m.name}</span>
+                <span style={{ ...cell, textAlign: 'left', color: m.color, fontWeight: 600 }}>{english && m.key === 'iso' ? 'Isotonic' : m.name}</span>
                 <span style={{ ...cell, fontWeight: m.key === best ? 700 : 400 }}>{fmtE(exc[m.key].brier)}</span>
                 <span style={cell}>{fmtE(exc[m.key].kl)}</span>
               </div>
@@ -198,9 +205,9 @@ export default function CalibratorCompare() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Calibradores ajustados con $n = ${n}$ pares frente a la verdad $g(s) = \\Pr(Y = 1 \\mid s)$`} />
+          <RichText text={english ? `Calibrators fitted on $n = ${n}$ pairs versus the truth $g(s) = \\Pr(Y = 1 \\mid s)$` : `Calibradores ajustados con $n = ${n}$ pares frente a la verdad $g(s) = \\Pr(Y = 1 \\mid s)$`} />
         </div>
-        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 5)} xLabel="probabilidad del modelo s" ariaLabel="Calibradores ajustados y probabilidad verdadera frente a la puntuación del modelo">
+        <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 5)} xLabel={english ? "model probability s" : "probabilidad del modelo s"} ariaLabel={english ? "Fitted calibrators and true probability versus model score" : "Calibradores ajustados y probabilidad verdadera frente a la puntuación del modelo"}>
           <line x1={sx(0)} y1={sy(0)} x2={sx(1)} y2={sy(1)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 4" />
           {variants.map((v, k) => (
             <g key={k} opacity={0.22}>
@@ -217,13 +224,13 @@ export default function CalibratorCompare() {
           <path d={curve(fit.beta)} fill="none" stroke={C_BETA} strokeWidth={2.4} />
           <path d={curve(fit.iso)} fill="none" stroke={C_ISO} strokeWidth={2.4} />
           <SvgText x={sx(0.03)} y={sy(0.94)} size={10.5} weight={500} color="var(--ink-3)">
-            diagonal: calibrado
+            {english ? 'diagonal: calibrated' : 'diagonal: calibrado'}
           </SvgText>
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.2rem' }}>
-          <RichText text="Histograma de $s$ en la muestra de calibración" />
+          <RichText text={english ? "Histogram of $s$ in the calibration sample" : "Histograma de $s$ en la muestra de calibración"} />
         </div>
-        <svg viewBox={`0 0 ${W} ${HH}`} width={W} height={HH} role="img" aria-label="Histograma de las puntuaciones de calibración" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${HH}`} width={W} height={HH} role="img" aria-label={english ? "Histogram of calibration scores" : "Histograma de las puntuaciones de calibración"} style={{ display: 'block', maxWidth: '100%' }}>
           {hist.map((c, i) => {
             const x0 = sx(i / hist.length);
             const x1 = sx((i + 1) / hist.length);
@@ -235,10 +242,10 @@ export default function CalibratorCompare() {
       </div>
       <Legend
         items={[
-          { label: 'verdad $g(s)$', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'frecuencia por bin (tamaño: nº de datos)', color: C_DATA, kind: 'dot' },
+          { label: english ? 'truth $g(s)$' : 'verdad $g(s)$', color: 'var(--ink-2)', kind: 'dash' },
+          { label: english ? 'frequency per bin (size: data count)' : 'frecuencia por bin (tamaño: nº de datos)', color: C_DATA, kind: 'dot' },
           { label: 'Platt', color: C_PLATT, kind: 'line' },
-          { label: 'isotónica', color: C_ISO, kind: 'line' },
+          { label: english ? 'isotonic' : 'isotónica', color: C_ISO, kind: 'line' },
           { label: 'beta', color: C_BETA, kind: 'line' },
         ]}
       />

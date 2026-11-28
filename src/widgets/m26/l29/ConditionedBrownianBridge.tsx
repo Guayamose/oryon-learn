@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useRef, useState, type PointerEvent } from 'react';
 import { Button, Legend, Readout, Slider, Widget, num, r2, rng, useWidth } from '@/widgets/kit';
 
@@ -20,7 +22,8 @@ export function centeredBridges(seed: number): number[][] {
 }
 
 /** Condiciona el browniano estándar iniciado en cero a X₁=b. */
-export default function ConditionedBrownianBridge() {
+export default function ConditionedBrownianBridge({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [endpoint, setEndpoint] = useState(1.5);
   const [seed, setSeed] = useState(SEED);
   const [count, setCount] = useState(5);
@@ -58,25 +61,25 @@ export default function ConditionedBrownianBridge() {
     setEndpoint(Math.round(clamp(value, -2.5, 2.5) * 10) / 10);
   };
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.55rem 0.3rem' };
-  return <Widget layout="bottom" hint="Arrastra el extremo final o cambia su deslizador; compara la nube con la media y las flechas de deriva."
+  return <Widget locale={locale} layout="bottom" hint={tr("Arrastra el extremo final o cambia su deslizador; compara la nube con la media y las flechas de deriva.")}
     onReset={() => { setEndpoint(1.5); setSeed(SEED); setCount(5); setTime(0.5); setPosition(0); }}
     controls={<>
-      <Slider label="Extremo final b" min={-2.5} max={2.5} step={0.1} value={endpoint} onChange={setEndpoint} format={(v) => num(v, 1)} />
-      <Slider label="Trayectorias visibles" min={2} max={PATHS} step={1} value={count} onChange={setCount} />
-      <Slider label="Tiempo para evaluar la deriva" min={0.05} max={0.95} step={0.05} value={time} onChange={setTime} format={(v) => num(v, 2)} />
-      <Slider label="Estado x para evaluar la deriva" min={-3} max={3} step={0.1} value={position} onChange={setPosition} format={(v) => num(v, 1)} />
-      <Button onClick={() => setSeed((value) => value + 1)}>Nuevas trayectorias</Button>
+      <Slider label={tr("Extremo final b")} min={-2.5} max={2.5} step={0.1} value={endpoint} onChange={setEndpoint} format={(v) => num(v, 1)} />
+      <Slider label={tr("Trayectorias visibles")} min={2} max={PATHS} step={1} value={count} onChange={setCount} />
+      <Slider label={tr("Tiempo para evaluar la deriva")} min={0.05} max={0.95} step={0.05} value={time} onChange={setTime} format={(v) => num(v, 2)} />
+      <Slider label={tr("Estado x para evaluar la deriva")} min={-3} max={3} step={0.1} value={position} onChange={setPosition} format={(v) => num(v, 1)} />
+      <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevas trayectorias")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Extremo b en T = 1" value={num(endpoint, 1)} />
-      <Readout label="Media en t" value={num(mean(time), 3)} />
-      <Readout label="Desviación en t" value={num(sd(time), 3)} />
-      <Readout label="Deriva en (t, x)" value={num((endpoint - position) / (1 - time), 2)} emphasis />
-      <Readout label="Nodos por trayectoria" value={String(STEPS + 1)} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Extremo b en T = 1")} value={num(endpoint, 1)} />
+      <Readout label={tr("Media en t")} value={num(mean(time), 3)} />
+      <Readout label={tr("Desviación en t")} value={num(sd(time), 3)} />
+      <Readout label={tr("Deriva en (t, x)")} value={num((endpoint - position) / (1 - time), 2)} emphasis />
+      <Readout label={tr("Nodos por trayectoria")} value={String(STEPS + 1)} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
-    <p style={paragraph}>La nube parte de cero y termina en el punto marcado. Puedes arrastrarlo verticalmente; el deslizador ofrece el mismo control con teclado. La mira indica el tiempo y estado elegidos para evaluar la deriva.</p>
-    <div ref={chartRef} style={{ width: '100%', maxWidth: 720, margin: '0 auto' }}><svg viewBox={`0 0 ${chartViewWidth} 330`} role="img" aria-label="Puentes brownianos, campo de deriva, media y banda marginal. Usa el deslizador extremo final para cambiar el punto de llegada." style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'pan-y' }}
+    <p style={paragraph}>{""}{tr("La nube parte de cero y termina en el punto marcado. Puedes arrastrarlo verticalmente; el deslizador ofrece el mismo control con teclado. La mira indica el tiempo y estado elegidos para evaluar la deriva.")}{""}</p>
+    <div ref={chartRef} style={{ width: '100%', maxWidth: 720, margin: '0 auto' }}><svg viewBox={`0 0 ${chartViewWidth} 330`} role="img" aria-label={tr("Puentes brownianos, campo de deriva, media y banda marginal. Usa el deslizador extremo final para cambiar el punto de llegada.")} style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'pan-y' }}
       onPointerMove={(event) => { if (drag.current) moveEndpoint(event); }} onPointerUp={() => { drag.current = false; }} onPointerCancel={() => { drag.current = false; }}>
       <defs><clipPath id="conditioned-bridge-plot"><rect x={LEFT} y={TOP} width={right - LEFT} height={BOTTOM - TOP} /></clipPath></defs>
       <rect x={LEFT} y={TOP} width={right - LEFT} height={BOTTOM - TOP} fill="var(--surface)" stroke="var(--line)" />
@@ -91,12 +94,12 @@ export default function ConditionedBrownianBridge() {
       </g>
       <circle cx={right} cy={r2(sy(endpoint))} r={6} fill="var(--viz-3)" stroke="var(--surface)" strokeWidth={2} />
       <circle cx={right} cy={r2(sy(endpoint))} r={18} fill="transparent" style={{ cursor: 'ns-resize', touchAction: 'none' }} onPointerDown={(event) => { drag.current = true; event.currentTarget.ownerSVGElement?.setPointerCapture(event.pointerId); }} />
-      <text x={(LEFT + right) / 2} y="326" fill="var(--ink-2)" fontSize="12" textAnchor="middle">Tiempo t</text>
-      <text x="13" y="155" fill="var(--ink-2)" fontSize="12" textAnchor="middle" transform="rotate(-90 13 155)">Estado Xₜ</text>
+      <text x={(LEFT + right) / 2} y="326" fill="var(--ink-2)" fontSize="12" textAnchor="middle">{""}{tr("Tiempo t")}{""}</text>
+      <text x="13" y="155" fill="var(--ink-2)" fontSize="12" textAnchor="middle" transform="rotate(-90 13 155)">{""}{tr("Estado Xₜ")}{""}</text>
     </svg></div>
-    <Legend items={[{ label: 'Trayectorias', color: 'var(--viz-2)' }, { label: 'Media condicional', color: 'var(--viz-1)' }, { label: 'Banda marginal del 95 %', color: 'var(--viz-1)', kind: 'area' }, { label: 'Punto final y estado elegido', color: 'var(--viz-3)', kind: 'dot' }]} />
-    <p style={paragraph}>Para X₀=0 y T=1, la deriva condicional en t&lt;1 es (b−x)/(1−t). Las flechas grises indican su dirección y su longitud crece con su magnitud, pero se recorta a un máximo visual: el campo real puede divergir al acercarse a T. La mira es un punto de consulta arbitrario, no necesariamente una trayectoria.</p>
-    <p style={paragraph}>Cada camino se obtiene de Wₜ−tW₁+bt con incrementos gaussianos independientes. Los {STEPS + 1} nodos tienen la ley conjunta exacta del puente; los segmentos entre nodos son solo interpolación visual. Las trayectorias se mantienen al cambiar b y se renuevan con otra semilla.</p>
-    <p style={paragraph}>La media es bt y la varianza t(1−t). La banda sombreada usa media ± 1,96 desviaciones: cubre aproximadamente el 95 % en cada tiempo fijado, no simultáneamente en todo el recorrido. Una muestra concreta puede salir de la banda.</p>
+    <Legend items={[{ label: tr("Trayectorias"), color: 'var(--viz-2)' }, { label: tr("Media condicional"), color: 'var(--viz-1)' }, { label: tr("Banda marginal del 95 %"), color: 'var(--viz-1)', kind: 'area' }, { label: tr("Punto final y estado elegido"), color: 'var(--viz-3)', kind: 'dot' }]} />
+    <p style={paragraph}>{""}{tr("Para X₀=0 y T=1, la deriva condicional en t<1 es (b−x)/(1−t). Las flechas grises indican su dirección y su longitud crece con su magnitud, pero se recorta a un máximo visual: el campo real puede divergir al acercarse a T. La mira es un punto de consulta arbitrario, no necesariamente una trayectoria.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Cada camino se obtiene de Wₜ−tW₁+bt con incrementos gaussianos independientes. Los")}{" "}{STEPS + 1} {""}{tr("nodos tienen la ley conjunta exacta del puente; los segmentos entre nodos son solo interpolación visual. Las trayectorias se mantienen al cambiar b y se renuevan con otra semilla.")}{""}</p>
+    <p style={paragraph}>{""}{tr("La media es bt y la varianza t(1−t). La banda sombreada usa media ± 1,96 desviaciones: cubre aproximadamente el 95 % en cada tiempo fijado, no simultáneamente en todo el recorrido. Una muestra concreta puede salir de la banda.")}{""}</p>
   </Widget>;
 }

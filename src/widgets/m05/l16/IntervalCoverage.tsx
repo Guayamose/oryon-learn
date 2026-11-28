@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, rng, f2, pctf, histogram, histBars, POPS, STATS, truth, drawSample, bootReps, sdOf, sortedCopy, quantSorted, PhiInv, type PopKey, type StatKey, type Tick } from './lib';
@@ -54,7 +56,10 @@ interface Cov {
   width: [number, number, number];
 }
 
-export default function IntervalCoverage() {
+export default function IntervalCoverage({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const scenarioLabels: Record<string, string> = { meanLn: 'mean, lognormal', medExp: 'median, exponential', sdExp: 'standard deviation, exponential', meanN: 'mean, normal' };
+  const statLabels: Record<StatKey, string> = { mean: 'mean', median: 'median', p90: '90th percentile', sd: 'standard deviation' };
   const narrow = useNarrow();
   const [sc, setSc] = useState<keyof typeof SCENARIOS>('medExp');
   const [nIdx, setNIdx] = useState(1);
@@ -135,8 +140,8 @@ export default function IntervalCoverage() {
   const rowY = (j: number) => hP - mA.b - ROWS + 16 + j * 19;
   const rowsData: [string, Iv, string][] = [
     ['normal', d.iv.normal, C_NORM],
-    ['percentil', d.iv.percentile, C_PERC],
-    ['básico', d.iv.basic, C_BASIC],
+    [(en ? "percentile" : 'percentil'), d.iv.percentile, C_PERC],
+    [(en ? "basic" : 'básico'), d.iv.basic, C_BASIC],
   ];
   const contains = (v: Iv) => v[0] <= d.th && d.th <= v[1];
 
@@ -146,7 +151,7 @@ export default function IntervalCoverage() {
   const sxQ = scaleOf(0.5, 1, mQ.l, wB - mQ.r);
   const syQ = scaleOf(0, 3, hQ - mQ.b, mQ.t);
   const xTicksQ: Tick[] = [0.5, 0.6, 0.7, 0.8, 0.9, 1].map((v) => ({ v, label: `${Math.round(v * 100)}` }));
-  const names = ['normal', 'percentil', 'básico'];
+  const names = ['normal', (en ? "percentile" : 'percentil'), (en ? "basic" : 'básico')];
   const cols = [C_NORM, C_PERC, C_BASIC];
 
   const message = cv
@@ -154,7 +159,7 @@ export default function IntervalCoverage() {
     : 'Pulsa «Medir cobertura» para repetir el procedimiento completo (muestra, bootstrap, tres intervalos) sobre 400 muestras nuevas y ver qué fracción contiene de verdad al parámetro.';
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setSc('medExp');
@@ -163,29 +168,29 @@ export default function IntervalCoverage() {
         setSeed(1);
         setCov(null);
       }}
-      hint="Cambia de escenario y pide varias muestras: el intervalo básico es el percentil reflejado respecto a $\hat\theta$, y con distribuciones asimétricas se separan. Después mide la cobertura: con $n$ pequeño ninguno llega al nivel nominal."
+      hint={en ? "Change the scenario and request several samples: the basic interval is the percentile interval reflected about $\\hat\\theta$, and they separate for skewed distributions. Then measure coverage: with small $n$ none reaches the nominal level." : "Cambia de escenario y pide varias muestras: el intervalo básico es el percentil reflejado respecto a $\\hat\\theta$, y con distribuciones asimétricas se separan. Después mide la cobertura: con $n$ pequeño ninguno llega al nivel nominal."}
       controls={
         <>
-          <Segmented label="Estadístico y población" value={sc as string} options={Object.keys(SCENARIOS).map((k) => ({ value: k, label: SCENARIOS[k].label }))} onChange={(v) => setSc(v)} />
-          <Slider label="Tamaño de la muestra $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
-          <Segmented label="Nivel" value={level} options={[{ value: '90', label: '90 %' }, { value: '95', label: '95 %' }]} onChange={(v) => setLevel(v as '90' | '95')} />
+          <Segmented label={en ? "Statistic and population" : "Estadístico y población"} value={sc as string} options={Object.keys(SCENARIOS).map((k) => ({ value: k, label: en ? scenarioLabels[k] : SCENARIOS[k].label }))} onChange={(v) => setSc(v)} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Segmented label={en ? "Level" : "Nivel"} value={level} options={[{ value: '90', label: '90 %' }, { value: '95', label: '95 %' }]} onChange={(v) => setLevel(v as '90' | '95')} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
             <Button variant="primary" onClick={runCoverage} disabled={busy}>
-              {busy ? 'Calculando…' : 'Medir cobertura'}
+              {busy ? (en ? "Calculating…" : 'Calculando…') : (en ? "Measure coverage" : 'Medir cobertura')}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Parámetro $\theta$ | estimación $\hat\theta$ | EE bootstrap" value={`${f2(d.th, 3)} | ${f2(d.thHat, 3)} | ${f2(d.se, 3)}`} />
+          <Readout label={en ? "Parameter $\\theta$ | estimate $\\hat\\theta$ | bootstrap SE" : "Parámetro $\\theta$ | estimación $\\hat\\theta$ | EE bootstrap"} value={`${f2(d.th, 3)} | ${f2(d.thHat, 3)} | ${f2(d.se, 3)}`} />
           {rowsData.map(([nm, v, c]) => (
-            <Readout key={nm} label={`Intervalo ${nm}${contains(v) ? ' (contiene a θ)' : ' (no contiene a θ)'}`} value={`[${f2(v[0], 3)}, ${f2(v[1], 3)}]`} color={c} />
+            <Readout key={nm} label={en ? `${nm} interval${contains(v) ? ' (contains θ)' : ' (does not contain θ)'}` : `Intervalo ${nm}${contains(v) ? ' (contiene a θ)' : ' (no contiene a θ)'}`} value={`[${f2(v[0], 3)}, ${f2(v[1], 3)}]`} color={c} />
           ))}
-          {cv && <Readout label="Anchura media: normal | percentil | básico" value={`${f2(cv.width[0], 3)} | ${f2(cv.width[1], 3)} | ${f2(cv.width[2], 3)}`} />}
+          {cv && <Readout label={en ? "Mean width: normal | percentile | basic" : "Anchura media: normal | percentil | básico"} value={`${f2(cv.width[0], 3)} | ${f2(cv.width[1], 3)} | ${f2(cv.width[2], 3)}`} />}
           <Callout tone={cv ? 'warn' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? (cv ? `Nominal level ${100 * (1 - alpha)}%. Coverage measured over ${SIMS} samples: normal ${pctf(cv.cov[0], 1)}, percentile ${pctf(cv.cov[1], 1)}, basic ${pctf(cv.cov[2], 1)} (with ${SIMS} samples, each measured coverage has a Monte Carlo error of 1 to 2 percentage points). No method is best in every scenario.` : "Press ‘Measure coverage’ to repeat the complete procedure (sample, bootstrap, three intervals) over 400 new samples and see what fraction actually contains the parameter.") : message} />
           </Callout>
         </>
       }
@@ -193,10 +198,10 @@ export default function IntervalCoverage() {
       <div style={twoCols(narrow, 1.6)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución bootstrap de la ${STATS[S.stat].label} (${BIG} réplicas) y los tres intervalos del ${level} %`} />
+            <RichText text={en ? `Bootstrap distribution of the ${statLabels[S.stat]} (${BIG} replicates) and the three ${level}% intervals` : `Distribución bootstrap de la ${STATS[S.stat].label} (${BIG} réplicas) y los tres intervalos del ${level} %`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(d.lo, d.hi, narrow ? 4 : 6)} yTicks={[]} xLabel={`${STATS[S.stat].label}`} ariaLabel="Histograma bootstrap con los intervalos normal, percentil y básico">
+            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(d.lo, d.hi, narrow ? 4 : 6)} yTicks={[]} xLabel={en ? statLabels[S.stat] : STATS[S.stat].label} ariaLabel={en ? "Bootstrap histogram with the normal, percentile, and basic intervals" : "Histograma bootstrap con los intervalos normal, percentil y básico"}>
               {histBars(d.counts, d.lo, d.hi, sxA, syA, C_HIST, 0.55, 'h')}
               <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--viz-axis)" />
               <line x1={sxA(d.th)} x2={sxA(d.th)} y1={mA.t} y2={hP - mA.b} stroke="var(--ink)" strokeWidth={1.8} strokeDasharray="5 3" />
@@ -221,19 +226,19 @@ export default function IntervalCoverage() {
               items={[
                 { label: 'bootstrap', color: C_HIST, kind: 'area' },
                 { label: 'normal', color: C_NORM, kind: 'line' },
-                { label: 'percentil', color: C_PERC, kind: 'line' },
-                { label: 'básico', color: C_BASIC, kind: 'line' },
-                { label: 'θ (verdad)', color: 'var(--ink)', kind: 'dash' },
+                { label: (en ? "percentile" : 'percentil'), color: C_PERC, kind: 'line' },
+                { label: (en ? "basic" : 'básico'), color: C_BASIC, kind: 'line' },
+                { label: (en ? "θ (true value)" : 'θ (verdad)'), color: 'var(--ink)', kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Cobertura real en ${SIMS} muestras (nominal ${level} %)`} />
+            <RichText text={en ? `Actual coverage across ${SIMS} samples (${level}% nominal)` : `Cobertura real en ${SIMS} muestras (nominal ${level} %)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hQ} m={mQ} sx={sxQ} sy={syQ} xTicks={xTicksQ} yTicks={[]} xLabel="cobertura (%)" ariaLabel="Cobertura empírica de los tres intervalos bootstrap">
+            <Frame width={wB} height={hQ} m={mQ} sx={sxQ} sy={syQ} xTicks={xTicksQ} yTicks={[]} xLabel={en ? "coverage (%)" : "cobertura (%)"} ariaLabel={en ? "Empirical coverage of the three bootstrap intervals" : "Cobertura empírica de los tres intervalos bootstrap"}>
               <rect x={sxQ(0.5)} y={mQ.t} width={Math.max(0, sxQ(1 - alpha) - sxQ(0.5))} height={hQ - mQ.b - mQ.t} fill="var(--ink-3)" fillOpacity={0.07} />
               {[0, 1, 2].map((j) => {
                 const v = cv ? cv.cov[j] : null;
@@ -255,14 +260,12 @@ export default function IntervalCoverage() {
               })}
               <line x1={sxQ(1 - alpha)} x2={sxQ(1 - alpha)} y1={mQ.t} y2={hQ - mQ.b} stroke="var(--ink)" strokeWidth={1.8} strokeDasharray="5 3" />
               {!cv && (
-                <SvgText x={(mQ.l + wB - mQ.r) / 2} y={hQ / 2 - 6} anchor="middle" color="var(--ink-3)" size={11.5}>
-                  pulsa «Medir cobertura»
-                </SvgText>
+                <SvgText x={(mQ.l + wB - mQ.r) / 2} y={hQ / 2 - 6} anchor="middle" color="var(--ink-3)" size={11.5}>{en ? "press “Measure coverage”" : "\n                  pulsa «Medir cobertura»\n                "}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={[{ label: `nivel nominal ${level} %`, color: 'var(--ink)', kind: 'dash' }]} />
+            <Legend items={[{ label: en ? `nominal level ${level}%` : `nivel nominal ${level} %`, color: 'var(--ink)', kind: 'dash' }]} />
           </div>
         </div>
       </div>

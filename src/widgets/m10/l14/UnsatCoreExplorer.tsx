@@ -13,8 +13,10 @@ import { RULES, rulesModel, deletionTrace, allMUS, minRepairs, pkgValue } from '
 type Order = 'asc' | 'desc';
 const CORE = VIZ(8);
 const TEST = VIZ(2);
+const RULES_EN = ['The application requires web 2', 'requirements.txt pins orm 1', 'web 2 depends on orm 2', 'web 2 requires Python 3.12', 'The server only has Python 3.8', 'The payments module must be installed', 'The payments module only works with ssl 1', 'Python 3.12 is compiled with ssl 3', 'Security requires ssl 3', 'orm 2 requires Python 3.12'];
 
-export default function UnsatCoreExplorer() {
+export default function UnsatCoreExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [on, setOn] = useState<boolean[]>(() => RULES.map(() => true));
   const [order, setOrder] = useState<Order>('asc');
@@ -64,33 +66,34 @@ export default function UnsatCoreExplorer() {
   let tone: 'info' | 'good' | 'warn' = 'info';
   if (sat) {
     tone = 'good';
-    status = `Satisfacible con ${active.length} reglas activas. Una instalación posible: ${model!.map((v, k) => pkgValue(k + 1, v)).join(', ')}.`;
+    status = en ? `Satisfiable with ${active.length} active rules. One possible installation: ${model!.map((v, k) => k === 4 ? (v ? 'with payments' : 'without payments') : pkgValue(k + 1, v)).join(', ')}.` : `Satisfacible con ${active.length} reglas activas. Una instalación posible: ${model!.map((v, k) => pkgValue(k + 1, v)).join(', ')}.`;
   } else if (step === 0) {
     tone = 'warn';
-    status = `Insatisfacible. El punto de partida es el núcleo trivial: las ${active.length} reglas activas. Reproduce la minimización por eliminación: cada paso quita una regla y pregunta al solver si el resto sigue siendo insatisfacible.`;
+    status = en ? `Unsatisfiable. Start with the trivial core: all ${active.length} active rules. Replay deletion-based minimization: each step removes a rule and asks whether the rest remains unsatisfiable.` : `Insatisfacible. El punto de partida es el núcleo trivial: las ${active.length} reglas activas. Reproduce la minimización por eliminación: cada paso quita una regla y pregunta al solver si el resto sigue siendo insatisfacible.`;
   } else {
     const r = RULES[last!.test].id;
     tone = last!.withoutSat ? 'info' : 'warn';
     status = last!.withoutSat
-      ? `Paso ${step}: sin ${r} el resto es satisfacible, así que ${r} es imprescindible y se queda.`
-      : `Paso ${step}: sin ${r} el resto sigue siendo insatisfacible, así que ${r} sobra y sale del núcleo.`;
-    if (done) status += ` Fin: {${ids(cur)}} es un núcleo mínimo (MUS) tras ${trace.length} llamadas, una por regla.`;
+      ? (en ? `Step ${step}: without ${r} the rest is satisfiable, so ${r} is essential and stays.` : `Paso ${step}: sin ${r} el resto es satisfacible, así que ${r} es imprescindible y se queda.`)
+      : (en ? `Step ${step}: without ${r} the rest remains unsatisfiable, so ${r} is removed from the core.` : `Paso ${step}: sin ${r} el resto sigue siendo insatisfacible, así que ${r} sobra y sale del núcleo.`);
+    if (done) status += en ? ` Finished: {${ids(cur)}} is a minimal core (MUS) after ${trace.length} calls, one per rule.` : ` Fin: {${ids(cur)}} es un núcleo mínimo (MUS) tras ${trace.length} llamadas, una por regla.`;
   }
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Activa o desactiva reglas pulsándolas. Reproduce la minimización y cambia el orden: ¿sale el mismo núcleo?"
+      hint={en ? 'Toggle rules by pressing them. Replay minimization and change the order: do you get the same core?' : 'Activa o desactiva reglas pulsándolas. Reproduce la minimización y cambia el orden: ¿sale el mismo núcleo?'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `${Math.min(s, trace.length)} / ${trace.length}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${Math.min(s, trace.length)} / ${trace.length}`} />
           <Segmented
-            label="Orden de la eliminación"
+            label={en ? 'Deletion order' : 'Orden de la eliminación'}
             value={order}
             options={[
-              { value: 'asc', label: 'de R1 a R10' },
-              { value: 'desc', label: 'de R10 a R1' },
+              { value: 'asc', label: en ? 'R1 to R10' : 'de R1 a R10' },
+              { value: 'desc', label: en ? 'R10 to R1' : 'de R10 a R1' },
             ]}
             onChange={(v) => {
               setOrder(v);
@@ -101,10 +104,10 @@ export default function UnsatCoreExplorer() {
       }
       readouts={
         <>
-          <Readout label="Llamadas al solver" value={sat ? '1' : `${step} de ${trace.length}`} emphasis />
-          <Readout label="Tamaño del núcleo" value={sat ? 'sin núcleo' : `${cur.length}`} color={CORE} />
-          <Readout label="Núcleos mínimos distintos" value={sat ? '0' : `${muses.length}`} />
-          <Readout label="Reparación mínima" value={sat ? 'nada que quitar' : `quitar ${repairs[0].length} regla${repairs[0].length > 1 ? 's' : ''}`} color={VIZ(3)} />
+          <Readout label={en ? 'Solver calls' : 'Llamadas al solver'} value={sat ? '1' : `${step} ${en ? 'of' : 'de'} ${trace.length}`} emphasis />
+          <Readout label={en ? 'Core size' : 'Tamaño del núcleo'} value={sat ? (en ? 'no core' : 'sin núcleo') : `${cur.length}`} color={CORE} />
+          <Readout label={en ? 'Distinct minimal cores' : 'Núcleos mínimos distintos'} value={sat ? '0' : `${muses.length}`} />
+          <Readout label={en ? 'Minimal repair' : 'Reparación mínima'} value={sat ? (en ? 'nothing to remove' : 'nada que quitar') : `${en ? 'remove' : 'quitar'} ${repairs[0].length} ${en ? 'rule' : 'regla'}${repairs[0].length > 1 ? 's' : ''}`} color={VIZ(3)} />
         </>
       }
     >
@@ -133,7 +136,7 @@ export default function UnsatCoreExplorer() {
                 />
                 <span style={{ fontWeight: 700, color: !sat && on[i] && cur.includes(i) ? CORE : 'var(--ink-2)' }}>{r.id}</span>
                 <span style={{ minWidth: 0, textDecoration: on[i] ? 'none' : 'line-through' }}>
-                  {r.text}
+                  {en ? RULES_EN[i] : r.text}
                   {narrow && <span style={{ display: 'block', font: '11.5px var(--font-mono)', color: 'var(--ink-3)' }}>{r.formula}</span>}
                 </span>
                 {!narrow && <span style={{ font: '12px var(--font-mono)', color: 'var(--ink-3)', minWidth: 0, overflowWrap: 'anywhere' }}>{r.formula}</span>}
@@ -144,7 +147,7 @@ export default function UnsatCoreExplorer() {
             {!sat && (
               <>
                 <div>
-                  <div style={{ fontWeight: 600, color: 'var(--ink)', marginBottom: 3 }}>Todos los núcleos mínimos ({muses.length})</div>
+                  <div style={{ fontWeight: 600, color: 'var(--ink)', marginBottom: 3 }}>{en ? 'All minimal cores' : 'Todos los núcleos mínimos'} ({muses.length})</div>
                   <div style={{ display: 'grid', gap: 2 }}>
                     {muses.map((m, k) => {
                       const shown = done && m.length === cur.length && m.every((x) => cur.includes(x));
@@ -153,31 +156,31 @@ export default function UnsatCoreExplorer() {
                           {'{'}
                           {ids(m)}
                           {'}'}
-                          {shown ? '  ← el hallado' : ''}
+                          {shown ? (en ? '  ← found' : '  ← el hallado') : ''}
                         </div>
                       );
                     })}
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontWeight: 600, color: 'var(--ink)', marginBottom: 3 }}>Reparaciones mínimas</div>
+                  <div style={{ fontWeight: 600, color: 'var(--ink)', marginBottom: 3 }}>{en ? 'Minimal repairs' : 'Reparaciones mínimas'}</div>
                   {repairs.map((rp, k) => (
                     <div key={k} style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, color: VIZ(3) }}>
-                      quitar {'{'}
+                      {en ? 'remove' : 'quitar'} {'{'}
                       {ids(rp)}
                       {'}'}
                     </div>
                   ))}
-                  <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 4 }}>Cada reparación toca todos los núcleos mínimos: quitar una regla del núcleo hallado no basta si hay otros.</div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 4 }}>{en ? 'Every repair hits every minimal core: removing one rule from the found core is not enough if others exist.' : 'Cada reparación toca todos los núcleos mínimos: quitar una regla del núcleo hallado no basta si hay otros.'}</div>
                 </div>
               </>
             )}
-            {sat && <div style={{ color: 'var(--ink-3)' }}>Sin conflicto: no hay núcleo. Vuelve a activar reglas para provocarlo.</div>}
+            {sat && <div style={{ color: 'var(--ink-3)' }}>{en ? 'No conflict: there is no core. Re-enable rules to produce one.' : 'Sin conflicto: no hay núcleo. Vuelve a activar reglas para provocarlo.'}</div>}
             <Legend
               items={[
-                { label: 'en el núcleo actual', color: CORE, kind: 'area' },
-                { label: 'regla que se prueba a quitar', color: TEST, kind: 'area' },
-                { label: 'reparación mínima', color: VIZ(3), kind: 'area' },
+                { label: en ? 'in current core' : 'en el núcleo actual', color: CORE, kind: 'area' },
+                { label: en ? 'rule being tested for removal' : 'regla que se prueba a quitar', color: TEST, kind: 'area' },
+                { label: en ? 'minimal repair' : 'reparación mínima', color: VIZ(3), kind: 'area' },
               ]}
             />
           </div>

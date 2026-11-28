@@ -34,7 +34,8 @@ function simulate(p: Float64Array, n: number, reps: number, seed: number) {
   return { h, hm, seen: seenSum / reps };
 }
 
-export default function PluginBias() {
+export default function PluginBias({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lk, setLk] = useState(2); // log10 K
   const [ln, setLn] = useState(2); // log10 n
   const [kind, setKind] = useState<DistKind>('uniforme');
@@ -123,45 +124,45 @@ export default function PluginBias() {
     if (n < K)
       return {
         tone: 'warn' as const,
-        text: `Submuestreado: con $n = ${n}$ muestras se ven como mucho $n$ símbolos, así que $\\hat H \\le \\log n = ${num(logn, 2)}$ aunque $H = ${num(H, 2)}$. La corrección de primer orden ya no vale y Miller-Madow solo recupera una parte.`,
+        text: en ? `Undersampled: $n = ${n}$ samples reveal at most $n$ symbols, so $\\hat H \\le \\log n = ${num(logn, 2)}$ even though $H = ${num(H, 2)}$. The first-order correction no longer applies and Miller-Madow recovers only part.` : `Submuestreado: con $n = ${n}$ muestras se ven como mucho $n$ símbolos, así que $\\hat H \\le \\log n = ${num(logn, 2)}$ aunque $H = ${num(H, 2)}$. La corrección de primer orden ya no vale y Miller-Madow solo recupera una parte.`,
       };
     if (Math.abs(st.mean - H) < 2 * st.sd)
-      return { tone: 'good' as const, text: 'Con $n \\gg K$ el sesgo es menor que la dispersión: el plug-in ya es fiable y la corrección apenas mueve nada.' };
+      return { tone: 'good' as const, text: en ? 'With $n \\gg K$ bias is smaller than dispersion: plug-in is reliable and the correction barely changes it.' : 'Con $n \\gg K$ el sesgo es menor que la dispersión: el plug-in ya es fiable y la corrección apenas mueve nada.' };
     return {
       tone: 'info' as const,
-      text: `Todo el histograma azul cae a la izquierda de $H$: el sesgo (${num(st.mean - H, 3)}) supera ${num(Math.abs(st.mean - H) / st.sd, 1)} veces la desviación típica. Ninguna réplica individual lo delata; solo se ve al repetir.`,
+      text: en ? `The blue histogram lies left of $H$: bias (${num(st.mean - H, 3)}) is ${num(Math.abs(st.mean - H) / st.sd, 1)} times the standard deviation. No single replicate reveals it; repetition does.` : `Todo el histograma azul cae a la izquierda de $H$: el sesgo (${num(st.mean - H, 3)}) supera ${num(Math.abs(st.mean - H) / st.sd, 1)} veces la desviación típica. Ninguna réplica individual lo delata; solo se ve al repetir.`,
     };
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Baja $n$ por debajo de $K$ y mira cómo el histograma azul choca con $\log n$. Cambia a Zipf: con la misma $K$ el sesgo de primer orden es el mismo, pero la dispersión es mucho mayor."
+      hint={en ? "Reduce $n$ below $K$ and watch the blue histogram hit $\\log n$. Switch to Zipf: with the same $K$ first-order bias is unchanged, but dispersion is much larger." : "Baja $n$ por debajo de $K$ y mira cómo el histograma azul choca con $\\log n$. Cambia a Zipf: con la misma $K$ el sesgo de primer orden es el mismo, pero la dispersión es mucho mayor."}
       controls={
         <>
-          <Slider label="Alfabeto $K$" value={lk} min={Math.log10(2)} max={3} step={0.01} onChange={setLk} format={() => String(K)} />
-          <Slider label="Muestras $n$" value={ln} min={1} max={Math.log10(5000)} step={0.01} onChange={setLn} format={() => String(n)} color="var(--viz-5)" />
+          <Slider label={en ? "Alphabet $K$" : "Alfabeto $K$"} value={lk} min={Math.log10(2)} max={3} step={0.01} onChange={setLk} format={() => String(K)} />
+          <Slider label={en ? "Samples $n$" : "Muestras $n$"} value={ln} min={1} max={Math.log10(5000)} step={0.01} onChange={setLn} format={() => String(n)} color="var(--viz-5)" />
           <Segmented
-            label="Distribución"
+            label={en ? "Distribution" : "Distribución"}
             value={kind}
             options={[
-              { value: 'uniforme', label: 'Uniforme' },
+              { value: 'uniforme', label: en ? 'Uniform' : 'Uniforme' },
               { value: 'zipf', label: 'Zipf' },
             ]}
             onChange={setKind}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevas réplicas</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New replicates' : 'Nuevas réplicas'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$H$ verdadera (nats)" value={num(H, 3)} />
-          <Readout label="Sesgo medio del plug-in" value={st ? num(st.mean - H, 3) : '…'} color="var(--viz-1)" emphasis />
-          <Readout label="Predicción de primer orden" value={num(pred, 3)} />
-          <Readout label="Sesgo medio de Miller-Madow" value={stm ? num(stm.mean - H, 3) : '…'} color="var(--viz-2)" />
-          <Readout label="Desviación típica de $\hat H$" value={st ? num(st.sd, 3) : '…'} />
-          <Readout label="Símbolos vistos (media)" value={sim ? `${num(sim.seen, 1)} de ${K}` : '…'} />
-          <Readout label="Techo $\log n$" value={num(logn, 3)} color="var(--viz-8)" />
+          <Readout label={en ? "True $H$ (nats)" : "$H$ verdadera (nats)"} value={num(H, 3)} />
+          <Readout label={en ? "Mean plug-in bias" : "Sesgo medio del plug-in"} value={st ? num(st.mean - H, 3) : '…'} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "First-order prediction" : "Predicción de primer orden"} value={num(pred, 3)} />
+          <Readout label={en ? "Mean Miller-Madow bias" : "Sesgo medio de Miller-Madow"} value={stm ? num(stm.mean - H, 3) : '…'} color="var(--viz-2)" />
+          <Readout label={en ? "Standard deviation of $\\hat H$" : "Desviación típica de $\\hat H$"} value={st ? num(st.sd, 3) : '…'} />
+          <Readout label={en ? "Symbols seen (mean)" : "Símbolos vistos (media)"} value={sim ? `${num(sim.seen, 1)} ${en ? 'of' : 'de'} ${K}` : '…'} />
+          <Readout label={en ? "Ceiling $\\log n$" : "Techo $\\log n$"} value={num(logn, 3)} color="var(--viz-8)" />
           {note && (
             <Callout tone={note.tone}>
               <RichText text={note.text} />
@@ -172,9 +173,9 @@ export default function PluginBias() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-          <RichText text={`${R} réplicas de $\\hat H$ con $K = ${K}$ y $n = ${n}$`} />
+          <RichText text={en ? `${R} replicates of $\\hat H$ with $K = ${K}$ and $n = ${n}$` : `${R} réplicas de $\\hat H$ con $K = ${K}$ y $n = ${n}$`} />
         </div>
-        <svg width={w} height={Hsvg} role="img" aria-label="Histograma de las estimaciones plug-in y de Miller-Madow y su media según el tamaño muestral" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Histogram of plug-in and Miller-Madow estimates and their mean by sample size" : "Histograma de las estimaciones plug-in y de Miller-Madow y su media según el tamaño muestral"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* ---------- panel A ---------- */}
           <line x1={m.l} x2={w - m.r} y1={YA(0)} y2={YA(0)} stroke="var(--viz-axis)" strokeWidth={1.25} />
           {cP.map((c, i) =>
@@ -189,7 +190,7 @@ export default function PluginBias() {
             </text>
           ))}
           <text x={w - m.r} y={YA(0) + 30} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            estimación (nats)
+            {en ? 'estimate (nats)' : 'estimación (nats)'}
           </text>
           {logn >= dA[0] && logn <= dA[1] && (
             <>
@@ -209,7 +210,7 @@ export default function PluginBias() {
 
           {/* ---------- panel B ---------- */}
           <text x={m.l - 40} y={topB - 16} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            {`Media de cada estimador según n (K = ${K})`}
+            {en ? `Mean of each estimator by n (K = ${K})` : `Media de cada estimador según n (K = ${K})`}
           </text>
           {niceTicks(0, yMaxB, 4).map((t) => (
             <g key={t}>
@@ -225,7 +226,7 @@ export default function PluginBias() {
             </text>
           ))}
           <text x={w - m.r} y={Hsvg - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            n (escala logarítmica)
+            {en ? 'n (logarithmic scale)' : 'n (escala logarítmica)'}
           </text>
           <line x1={XB(n)} x2={XB(n)} y1={topB} y2={topB + hB} stroke="var(--viz-5)" strokeWidth={1.5} strokeDasharray="2 3" />
           <line x1={m.l} x2={w - m.r} y1={YB(H)} y2={YB(H)} stroke="var(--ink-2)" strokeWidth={1.5} strokeDasharray="5 4" />
@@ -245,9 +246,9 @@ export default function PluginBias() {
           items={[
             { label: 'plug-in $\\hat H$', color: 'var(--viz-1)', kind: 'area' },
             { label: 'Miller-Madow $\\hat H_{\\mathrm{MM}}$', color: 'var(--viz-2)', kind: 'area' },
-            { label: '$H$ verdadera', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'techo $\\log n$', color: 'var(--viz-8)', kind: 'line' },
-            { label: 'primer orden $H - (K-1)/(2n)$', color: 'var(--viz-1)', kind: 'dash' },
+            { label: en ? 'true $H$' : '$H$ verdadera', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'ceiling $\\log n$' : 'techo $\\log n$', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'first order $H - (K-1)/(2n)$' : 'primer orden $H - (K-1)/(2n)$', color: 'var(--viz-1)', kind: 'dash' },
           ]}
         />
       </div>

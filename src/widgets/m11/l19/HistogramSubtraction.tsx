@@ -33,7 +33,8 @@ const DATA = (() => {
   });
 })();
 
-export default function HistogramSubtraction() {
+export default function HistogramSubtraction({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(640, 260);
   const [B, setB] = useState(8);
@@ -134,9 +135,9 @@ export default function HistogramSubtraction() {
   const hiH = mH.t + 3 * bandH + 2 * gap + mH.b;
   const sxH = scaleOf(0, st.nb, mH.l, hiW - mH.r);
   const bands = [
-    { name: 'padre (ya calculado)', o: st.parent, done: new Array(st.nb).fill(true), color: C_P },
-    { name: `hijo izquierdo, z < ${num(tau, 2)} (${st.nL})`, o: partial.L, done: partial.L.done, color: C_L },
-    { name: `hijo derecho, z ≥ ${num(tau, 2)} (${N - st.nL})`, o: partial.R, done: partial.R.done, color: C_R },
+    { name: en ? 'parent (already computed)' : 'padre (ya calculado)', o: st.parent, done: new Array(st.nb).fill(true), color: C_P },
+    { name: `${en ? 'left child' : 'hijo izquierdo'}, z < ${num(tau, 2)} (${st.nL})`, o: partial.L, done: partial.L.done, color: C_L },
+    { name: `${en ? 'right child' : 'hijo derecho'}, z ≥ ${num(tau, 2)} (${N - st.nL})`, o: partial.R, done: partial.R.done, color: C_R },
   ];
   const signed = stat === 'g';
 
@@ -156,11 +157,11 @@ export default function HistogramSubtraction() {
         stepper.setPlaying(false);
         stepper.setStep(total);
       }}
-      hint="Pulsa reproducir en los dos modos y compara el contador. Mueve $\tau$ hasta repartir el nodo a partes iguales y cambia el número de cubos."
+      hint={en ? "Press play in both modes and compare the counter. Move $\\tau$ until the node is evenly split and change the number of bins." : "Pulsa reproducir en los dos modos y compara el contador. Mueve $\\tau$ hasta repartir el nodo a partes iguales y cambia el número de cubos."}
       controls={
         <>
           <Segmented
-            label="Cómo se obtienen los hijos"
+            label={en ? "How children are obtained" : "Cómo se obtienen los hijos"}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -168,36 +169,36 @@ export default function HistogramSubtraction() {
               stepper.setStep(0);
             }}
             options={[
-              { value: 'direct', label: 'Directo: las dos' },
-              { value: 'sub', label: 'Con la resta' },
+              { value: 'direct', label: en ? 'Direct: both' : 'Directo: las dos' },
+              { value: 'sub', label: en ? 'With subtraction' : 'Con la resta' },
             ]}
           />
           <Segmented
-            label="Histograma que se dibuja"
+            label={en ? "Histogram displayed" : "Histograma que se dibuja"}
             value={stat}
             onChange={setStat}
             options={[
-              { value: 'g', label: 'Gradientes $G_b$' },
-              { value: 'h', label: 'Hessianas $H_b$' },
+              { value: 'g', label: en ? 'Gradients $G_b$' : 'Gradientes $G_b$' },
+              { value: 'h', label: en ? 'Hessians $H_b$' : 'Hessianas $H_b$' },
             ]}
           />
-          <Slider label="Corte del nodo: $z < \tau$" value={tau} min={0.05} max={0.95} step={0.01} onChange={setTau} format={(v) => num(v, 2)} />
-          <Slider label="Cubos $B$" value={B} min={4} max={16} step={4} onChange={(v) => setB(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Player stepper={stepper} label={(s) => `operación ${Math.min(s, total)} de ${total}`} />
+          <Slider label={en ? "Node split: $z < \\tau$" : "Corte del nodo: $z < \\tau$"} value={tau} min={0.05} max={0.95} step={0.01} onChange={setTau} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Bins $B$" : "Cubos $B$"} value={B} min={4} max={16} step={4} onChange={(v) => setB(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Player stepper={stepper} label={(s) => `${en ? 'operation' : 'operación'} ${Math.min(s, total)} ${en ? 'of' : 'de'} ${total}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Operaciones hechas" value={`${ops} de ${total}`} emphasis />
-          <Readout label="Directo: una suma por muestra del nodo" value={String(opsDirect)} />
-          <Readout label="Resta: muestras del hijo pequeño + cubos" value={`${st.smallRows.length} + ${st.nb} = ${opsSub}`} color="var(--viz-5)" />
-          <Readout label="Error máximo de la resta frente a lo directo" value={st.err === 0 ? '0' : st.err.toExponential(1).replace('-', '−')} />
+          <Readout label={en ? "Operations performed" : "Operaciones hechas"} value={`${ops} ${en ? 'of' : 'de'} ${total}`} emphasis />
+          <Readout label={en ? "Direct: one addition per node sample" : "Directo: una suma por muestra del nodo"} value={String(opsDirect)} />
+          <Readout label={en ? "Subtraction: smaller-child samples + bins" : "Resta: muestras del hijo pequeño + cubos"} value={`${st.smallRows.length} + ${st.nb} = ${opsSub}`} color="var(--viz-5)" />
+          <Readout label={en ? "Maximum subtraction error versus direct" : "Error máximo de la resta frente a lo directo"} value={st.err === 0 ? '0' : st.err.toExponential(1).replace('-', '−')} />
           <Callout tone="info">
             <RichText
               text={
                 mode === 'sub'
-                  ? `Solo se recorren las ${st.smallRows.length} muestras del hijo ${st.smallIsLeft ? 'izquierdo' : 'derecho'}, el pequeño. El otro hijo sale de $H_{\\text{grande}} = H_{\\text{padre}} - H_{\\text{pequeño}}$ con ${st.nb} restas, una por cubo, sin tocar sus ${N - st.smallRows.length} muestras.`
-                  : `Construir los dos hijos recorre otra vez todas las muestras del nodo: ${N} sumas. Con $d$ variables, $${N}d$; con la resta, $${st.smallRows.length}d + ${st.nb}d$.`
+                  ? (en ? `Only the ${st.smallRows.length} samples in the smaller ${st.smallIsLeft ? "left" : "right"} child are scanned. The other child follows from $H_{\\text{large}} = H_{\\text{parent}} - H_{\\text{small}}$ using ${st.nb} subtractions, one per bin, without touching its ${N - st.smallRows.length} samples.` : `Solo se recorren las ${st.smallRows.length} muestras del hijo ${st.smallIsLeft ? 'izquierdo' : 'derecho'}, el pequeño. El otro hijo sale de $H_{\\text{grande}} = H_{\\text{padre}} - H_{\\text{pequeño}}$ con ${st.nb} restas, una por cubo, sin tocar sus ${N - st.smallRows.length} muestras.`)
+                  : (en ? `Building both children scans all node samples again: ${N} additions. With $d$ features, $${N}d$; with subtraction, $${st.smallRows.length}d + ${st.nb}d$.` : `Construir los dos hijos recorre otra vez todas las muestras del nodo: ${N} sumas. Con $d$ variables, $${N}d$; con la resta, $${st.smallRows.length}d + ${st.nb}d$.`)
               }
             />
           </Callout>
@@ -207,9 +208,9 @@ export default function HistogramSubtraction() {
       <div ref={ref} style={{ minWidth: 0, display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${scW}fr) minmax(0, ${hiW}fr)`, gap: 14 }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Las muestras del nodo: cubos de $x$ y corte por $z$" />
+            <RichText text={en ? "Node samples: $x$ bins and split on $z$" : "Las muestras del nodo: cubos de $x$ y corte por $z$"} />
           </div>
-          <Frame width={scW} height={scH} m={mS} sx={sxS} sy={syS} xTicks={linearTicks(0, 1, 4)} yTicks={linearTicks(0, 1, 4)} grid={false} xLabel="x (variable del histograma)" ariaLabel="Muestras del nodo con los cubos y el corte">
+          <Frame width={scW} height={scH} m={mS} sx={sxS} sy={syS} xTicks={linearTicks(0, 1, 4)} yTicks={linearTicks(0, 1, 4)} grid={false} xLabel={en ? "x (histogram feature)" : "x (variable del histograma)"} ariaLabel={en ? "Node samples with bins and split" : "Muestras del nodo con los cubos y el corte"}>
             {st.thr.map((t, j) => (
               <line key={j} x1={sxS(t)} x2={sxS(t)} y1={syS(0)} y2={syS(1)} stroke="var(--viz-grid)" strokeWidth={1.2} />
             ))}
@@ -230,12 +231,12 @@ export default function HistogramSubtraction() {
             </SvgText>
           </Frame>
           <div style={{ ...panelTitle, fontWeight: 400 }}>
-            <RichText text={cur ? `Muestra actual: $g = ${num(cur.g, 3)}$, $h = ${num(cur.h, 3)}$, cubo ${st.bin[partial.current]}.` : partial.subBin >= 0 ? `Restando el cubo ${partial.subBin}.` : 'Pulsa reproducir.'} />
+            <RichText text={cur ? en ? `Current sample: $g = ${num(cur.g, 3)}$, $h = ${num(cur.h, 3)}$, bin ${st.bin[partial.current]}.` : `Muestra actual: $g = ${num(cur.g, 3)}$, $h = ${num(cur.h, 3)}$, cubo ${st.bin[partial.current]}.` : partial.subBin >= 0 ? en ? `Subtracting bin ${partial.subBin}.` : `Restando el cubo ${partial.subBin}.` : (en ? 'Press play.' : 'Pulsa reproducir.')} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>{stat === 'g' ? 'Histogramas de gradientes por cubo de x' : 'Histogramas de hessianas por cubo de x'}</div>
-          <Frame width={hiW} height={hiH} m={mH} sx={sxH} sy={(v) => v} xTicks={[]} yTicks={[]} grid={false} clip={false} xLabel="cubo de x" ariaLabel="Histogramas del padre y de los hijos">
+          <Frame width={hiW} height={hiH} m={mH} sx={sxH} sy={(v) => v} xTicks={[]} yTicks={[]} grid={false} clip={false} xLabel={en ? "x bin" : "cubo de x"} ariaLabel={en ? "Parent and child histograms" : "Histogramas del padre y de los hijos"}>
             {bands.map((bd, j) => {
               const top = mH.t + j * (bandH + gap);
               const mid = signed ? top + bandH / 2 : top + bandH;
@@ -277,9 +278,9 @@ export default function HistogramSubtraction() {
           </Frame>
           <Legend
             items={[
-              { label: 'hijo izquierdo', color: C_L, kind: 'area' },
-              { label: 'hijo derecho', color: C_R, kind: 'area' },
-              { label: 'corte $z = \\tau$ y cubo que se resta', color: 'var(--viz-5)', kind: 'dash' },
+              { label: en ? 'left child' : 'hijo izquierdo', color: C_L, kind: 'area' },
+              { label: en ? 'right child' : 'hijo derecho', color: C_R, kind: 'area' },
+              { label: en ? 'split $z = \\tau$ and bin being subtracted' : 'corte $z = \\tau$ y cubo que se resta', color: 'var(--viz-5)', kind: 'dash' },
             ]}
           />
         </div>

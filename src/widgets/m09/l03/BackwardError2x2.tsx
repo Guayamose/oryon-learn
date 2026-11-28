@@ -82,7 +82,8 @@ const lineOf = (a: Vec2, c: number): { point: Vec2; dir: Vec2 } => {
 
 type Zoom = 'auto' | 'global';
 
-export default function BackwardError2x2() {
+export default function BackwardError2x2({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [logGamma, setLogGamma] = useState(Math.log10(4)); // γ = 4°
@@ -154,31 +155,32 @@ export default function BackwardError2x2() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setLogGamma(Math.log10(4));
         setPrec('8');
         setAlg('gepp');
         setZoom('auto');
       }}
-      hint="Cierra el ángulo $\gamma$ entre las rectas. Mira dónde cae $\hat{\vb{x}}$ respecto a la elipse y cómo cambian las dos curvas de abajo."
+      hint={english ? 'Close the angle $\\gamma$ between the lines. See where $\\hat{\\vb{x}}$ falls relative to the ellipse and how the two curves below change.' : 'Cierra el ángulo $\\gamma$ entre las rectas. Mira dónde cae $\\hat{\\vb{x}}$ respecto a la elipse y cómo cambian las dos curvas de abajo.'}
       controls={
         <>
-          <Slider label="Ángulo $\gamma$ entre las rectas" value={logGamma} min={Math.log10(0.05)} max={Math.log10(90)} step={0.01} onChange={setLogGamma} format={(v) => `${num(10 ** v, 10 ** v < 1 ? 2 : 1)}°`} />
-          <Segmented label="Precisión" value={prec} options={(['8', '11', '24'] as Prec[]).map((q) => ({ value: q, label: PREC_LABEL[q] }))} onChange={setPrec} />
+          <Slider label={english ? 'Angle $\\gamma$ between lines' : 'Ángulo $\\gamma$ entre las rectas'} value={logGamma} min={Math.log10(0.05)} max={Math.log10(90)} step={0.01} onChange={setLogGamma} format={(v) => `${num(10 ** v, 10 ** v < 1 ? 2 : 1)}°`} />
+          <Segmented label={english ? 'Precision' : 'Precisión'} value={prec} options={(['8', '11', '24'] as Prec[]).map((q) => ({ value: q, label: PREC_LABEL[q] }))} onChange={setPrec} />
           <Segmented
-            label="Algoritmo"
+            label={english ? 'Algorithm' : 'Algoritmo'}
             value={alg}
             options={[
-              { value: 'gepp', label: 'Eliminación' },
+              { value: 'gepp', label: english ? 'Elimination' : 'Eliminación' },
               { value: 'cramer', label: 'Cramer' },
             ]}
             onChange={setAlg}
           />
           <Segmented
-            label="Vista"
+            label={english ? 'View' : 'Vista'}
             value={zoom}
             options={[
-              { value: 'auto', label: 'Ampliada' },
+              { value: 'auto', label: english ? 'Zoomed' : 'Ampliada' },
               { value: 'global', label: 'Global' },
             ]}
             onChange={setZoom}
@@ -189,23 +191,23 @@ export default function BackwardError2x2() {
         <>
           <Readout label="$\kappa_2(\mat{A})$" value={sci(R.kappa, 3)} />
           <Readout label="$u$" value={sci(u, 2)} />
-          <Readout label="Error hacia delante" value={sci(R.fwd, 2)} color={ROLE.v} emphasis />
-          <Readout label="Error hacia atrás $\eta$" value={`${num(R.eta / u, 2)} u`} color={ROLE.u} emphasis />
-          <Readout label="Cota $\kappa\,u$" value={sci(kU, 2)} />
-          <Readout label="Cifras correctas" value={num(digits, 1)} />
+          <Readout label={english ? 'Forward error' : 'Error hacia delante'} value={sci(R.fwd, 2)} color={ROLE.v} emphasis />
+          <Readout label={english ? 'Backward error $\\eta$' : 'Error hacia atrás $\\eta$'} value={`${num(R.eta / u, 2)} u`} color={ROLE.u} emphasis />
+          <Readout label={english ? 'Bound $\\kappa\\,u$' : 'Cota $\\kappa\\,u$'} value={sci(kU, 2)} />
+          <Readout label={english ? 'Correct digits' : 'Cifras correctas'} value={num(digits, 1)} />
           {R.eta > 2 * u ? (
             <Callout tone="warn">
-              <RichText text="$\eta$ supera claramente a $u$: ningún dato a distancia relativa $u$ de los tuyos tiene a $\hat{\vb{x}}$ como solución exacta. Este algoritmo no es estable hacia atrás." />
+              <RichText text={english ? '$\\eta$ clearly exceeds $u$: no data within relative distance $u$ of yours have $\\hat{\\vb{x}}$ as an exact solution. This algorithm is not backward stable.' : '$\\eta$ supera claramente a $u$: ningún dato a distancia relativa $u$ de los tuyos tiene a $\\hat{\\vb{x}}$ como solución exacta. Este algoritmo no es estable hacia atrás.'} />
             </Callout>
           ) : R.fwd > 30 * u ? (
             <Callout tone="info">
-              <RichText text="Las rectas apenas se mueven ($\eta \le u$), pero el corte se desliza a lo largo de ellas: el error hacia delante lo pone el problema." />
+              <RichText text={english ? 'The lines barely move ($\\eta \\le u$), but their intersection slides along them: the problem causes the forward error.' : 'Las rectas apenas se mueven ($\\eta \\le u$), pero el corte se desliza a lo largo de ellas: el error hacia delante lo pone el problema.'} />
             </Callout>
           ) : null}
         </>
       }
     >
-      <Plot x={view.x} y={view.y} height={narrow ? 280 : 340} grid={zoom === 'global' ? 'major' : false} ticks={!narrow && zoom === 'global'} ariaLabel="Las dos rectas del sistema, la solución exacta y la calculada">
+      <Plot x={view.x} y={view.y} height={narrow ? 280 : 340} grid={zoom === 'global' ? 'major' : false} ticks={!narrow && zoom === 'global'} ariaLabel={english ? 'The two system lines, exact solution and computed solution' : 'Las dos rectas del sistema, la solución exacta y la calculada'}>
         <Polygon points={ell} fill={ROLE.u} fillOpacity={0.16} stroke={ROLE.u} width={1} />
         <InfiniteLine point={L1.point} direction={L1.dir} color={ROLE.e1} width={2} />
         <InfiniteLine point={L2.point} direction={L2.dir} color={ROLE.e2} width={2} />
@@ -216,22 +218,22 @@ export default function BackwardError2x2() {
         <PointMark at={R.x} color="var(--ink-1)" r={5} label="\vb{x}" labelOffset={R.xh[0] >= R.x[0] ? [-24, 16] : [10, 16]} />
         <PointMark at={R.xh} color={ROLE.v} r={5.5} label="\hat{\vb{x}}" labelOffset={R.xh[0] >= R.x[0] ? [10, -12] : [-26, -12]} />
         <PlotText at={[view.x[1], view.y[0]]} anchor="end" offset={[-6, -12]} style={{ fontWeight: 400, fontSize: 11 }}>
-          {`alto de la ventana: ${sci(2 * half, 2)}${zoom === 'auto' ? `  (ampliación ×${sci(z, 2)})` : ''}`}
+          {`${english ? 'window height' : 'alto de la ventana'}: ${sci(2 * half, 2)}${zoom === 'auto' ? `  (${english ? 'zoom' : 'ampliación'} ×${sci(z, 2)})` : ''}`}
         </PlotText>
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'ecuación 1 (discontinua: con los datos perturbados de Rigal-Gaches)', color: ROLE.e1, kind: 'line' },
-            { label: 'ecuación 2 (ídem)', color: ROLE.e2, kind: 'line' },
-            { label: 'puntos con error hacia atrás $\\le u$', color: ROLE.u, kind: 'area' },
+            { label: english ? 'equation 1 (dashed: Rigal-Gaches perturbed data)' : 'ecuación 1 (discontinua: con los datos perturbados de Rigal-Gaches)', color: ROLE.e1, kind: 'line' },
+            { label: english ? 'equation 2 (same)' : 'ecuación 2 (ídem)', color: ROLE.e2, kind: 'line' },
+            { label: english ? 'points with backward error $\\le u$' : 'puntos con error hacia atrás $\\le u$', color: ROLE.u, kind: 'area' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text={`Barrido de $\\gamma$ de 90° a 0.05° en ${PREC_LABEL[prec]}: errores frente a $\\kappa_2(\\mat{A})$`} />
+        <RichText text={english ? `Sweep of $\\gamma$ from 90° to 0.05° in ${PREC_LABEL[prec]}: errors versus $\\kappa_2(\\mat{A})$` : `Barrido de $\\gamma$ de 90° a 0.05° en ${PREC_LABEL[prec]}: errores frente a $\\kappa_2(\\mat{A})$`} />
       </div>
-      <Plot x={[xMin - 0.45, xMax + 0.1]} y={[yMin - 0.9, yMax + 0.3]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 30, right: 8, top: 6, bottom: 4 }} ariaLabel="Errores hacia delante y hacia atrás frente al número de condición">
+      <Plot x={[xMin - 0.45, xMax + 0.1]} y={[yMin - 0.9, yMax + 0.3]} equal={false} height={narrow ? 170 : 200} grid={false} axes={false} ticks={false} margin={{ left: 30, right: 8, top: 6, bottom: 4 }} ariaLabel={english ? 'Forward and backward errors versus condition number' : 'Errores hacia delante y hacia atrás frente al número de condición'}>
         {[-8, -6, -4, -2, 0].map((e) => (
           <g key={e}>
             <Segment from={[xMin, e]} to={[xMax, e]} color="var(--viz-grid)" width={1} />
@@ -267,9 +269,9 @@ export default function BackwardError2x2() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'error hacia delante', color: ROLE.v, kind: 'line' },
-            { label: 'error hacia atrás $\\eta$', color: ROLE.u, kind: 'line' },
-            { label: '$u$ y la cota $\\kappa u$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: english ? 'forward error' : 'error hacia delante', color: ROLE.v, kind: 'line' },
+            { label: english ? 'backward error $\\eta$' : 'error hacia atrás $\\eta$', color: ROLE.u, kind: 'line' },
+            { label: english ? '$u$ and the bound $\\kappa u$' : '$u$ y la cota $\\kappa u$', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Widget, Select, Button, Callout, Readout, Tex, RichText } from '@/widgets/kit';
 import s from './l04.module.css';
+import { goalEnglish } from './goal-en';
 
 type Strategy = 'directa' | 'contra' | 'absurdo' | 'casos';
 type Kind = Strategy | 'paso';
@@ -468,7 +469,10 @@ interface Entry {
  * pasos que se rechazan con su porqué (razonamiento circular, testigo equivocado, casos que no hablan del divisor), y
  * al cerrar todos los objetivos aparece la demostración escrita en prosa y un comentario sobre la estrategia elegida.
  */
-export default function GoalHypothesisPanel() {
+export default function GoalHypothesisPanel({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const t = (value: string) => en ? (goalEnglish[value] ?? value) : value;
+  const tex = (value: string) => en ? value.replace(/\\text\{ impar\}/g, '\\text{ odd}').replace(/\\text\{ par\}/g, '\\text{ even}') : value;
   const [tid, setTid] = useState('par');
   const thm = THEOREMS.find((t) => t.id === tid)!;
   const [hist, setHist] = useState<Entry[]>([{ node: 'a0' }, { node: 'a1', kind: 'paso', prose: 'Sea $n$ un entero arbitrario.' }]);
@@ -510,7 +514,8 @@ export default function GoalHypothesisPanel() {
 
   return (
     <Widget
-      hint="Elige una estrategia o un paso para el objetivo enmarcado. Si te atascas, deshaz y prueba otra."
+      locale={locale}
+      hint={en ? "Choose a strategy or a step for the framed goal. If you get stuck, undo and try another." : "Elige una estrategia o un paso para el objetivo enmarcado. Si te atascas, deshaz y prueba otra."}
       onReset={() => {
         setTid('par');
         setHist([{ node: 'a0' }, { node: 'a1', kind: 'paso', prose: 'Sea $n$ un entero arbitrario.' }]);
@@ -518,32 +523,32 @@ export default function GoalHypothesisPanel() {
       }}
       controls={
         <>
-          <Select label="Enunciado" value={tid} onChange={pick} options={THEOREMS.map((t) => ({ value: t.id, label: t.label }))} />
+          <Select label={en ? "Statement" : "Enunciado"} value={tid} onChange={pick} options={THEOREMS.map((theorem) => ({ value: theorem.id, label: t(theorem.label) }))} />
           <div>
-            <span className={s.statementLabel}>Estrategias</span>
+            <span className={s.statementLabel}>{en ? "Strategies" : "Estrategias"}</span>
             <div className={s.moves}>
               {STRATS.map((st) => {
                 const has = !!node.moves?.some((x) => x.kind === st.kind);
                 return (
                   <button key={st.kind} type="button" className={s.strategy} data-dim={!has || undefined} disabled={done} onClick={() => strategy(st.kind)}>
                     <span className={s.dot} style={{ background: st.color }} aria-hidden="true" />
-                    {st.label}
+                    {t(st.label)}
                   </button>
                 );
               })}
             </div>
           </div>
           <div>
-            <span className={s.statementLabel}>Pasos disponibles</span>
+            <span className={s.statementLabel}>{en ? "Available steps" : "Pasos disponibles"}</span>
             <div className={s.moves} style={{ flexDirection: 'column' }}>
               {steps2.length ? (
                 steps2.map((m) => (
                   <button key={m.label} type="button" className={`${s.strategy} ${s.stepBtn}`} onClick={() => go(m)}>
-                    <RichText text={m.label} />
+                    <RichText text={t(m.label)} />
                   </button>
                 ))
               ) : (
-                <span className={s.empty}>{done ? 'Ninguno: no quedan objetivos.' : 'Ninguno: aquí toca elegir estrategia.'}</span>
+                <span className={s.empty}>{done ? (en ? 'None: no goals remain.' : 'Ninguno: no quedan objetivos.') : (en ? 'None: choose a strategy here.' : 'Ninguno: aquí toca elegir estrategia.') }</span>
               )}
             </div>
           </div>
@@ -554,46 +559,46 @@ export default function GoalHypothesisPanel() {
             }}
             disabled={hist.length <= 1}
           >
-            Deshacer
+            {en ? "Undo" : "Deshacer"}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Objetivos abiertos" value={String(node.goals.length)} emphasis />
-          <Readout label="Pasos dados" value={String(steps.length)} />
-          <Readout label="Estrategia principal" value={mainStrategy ? KIND_LABEL[mainStrategy] : 'ninguna aún'} color={mainStrategy ? KIND_COLOR[mainStrategy] : undefined} />
+          <Readout label={en ? "Open goals" : "Objetivos abiertos"} value={String(node.goals.length)} emphasis />
+          <Readout label={en ? "Steps taken" : "Pasos dados"} value={String(steps.length)} />
+          <Readout label={en ? 'Main strategy' : 'Estrategia principal'} value={mainStrategy ? t(KIND_LABEL[mainStrategy]) : (en ? 'none yet' : 'ninguna aún')} color={mainStrategy ? KIND_COLOR[mainStrategy] : undefined} />
         </>
       }
     >
       <div className={s.cq}>
       <div className={s.statement}>
-        <span className={s.statementLabel}>Enunciado</span>
-        <RichText text={thm.statement} />
+        <span className={s.statementLabel}>{en ? "Statement" : "Enunciado"}</span>
+        <RichText text={t(thm.statement)} />
       </div>
 
       <div className={s.cols} style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
         <div className={s.card}>
           <div className={s.cardTitle}>
-            <span>Estado de la prueba</span>
-            <span>{done ? 'sin objetivos' : node.goals.length === 1 ? '1 objetivo' : `${node.goals.length} objetivos`}</span>
+            <span>{en ? "Proof state" : "Estado de la prueba"}</span>
+            <span>{done ? (en ? 'no goals' : 'sin objetivos') : node.goals.length === 1 ? (en ? '1 goal' : '1 objetivo') : (en ? `${node.goals.length} goals` : `${node.goals.length} objetivos`)}</span>
           </div>
           {done ? (
-            <div className={s.closed}>Todos los objetivos cerrados ∎</div>
+            <div className={s.closed}>{en ? "All goals closed ∎" : "Todos los objetivos cerrados ∎"}</div>
           ) : (
             node.goals.map((g, gi) => (
               <div key={gi} className={s.goal} data-focus={gi === 0 || undefined}>
                 <div className={s.goalHead}>
                   <span>
-                    Objetivo {gi + 1}
+                    {en ? "Goal" : "Objetivo"} {gi + 1}
                     {g.tag ? (
                       <>
                         {' · '}
-                        <RichText text={g.tag} />
+                        <RichText text={t(g.tag)} />
                       </>
                     ) : null}
                   </span>
-                  <span>{gi === 0 ? 'en curso' : 'pendiente'}</span>
+                  <span>{gi === 0 ? (en ? 'in progress' : 'en curso') : (en ? 'pending' : 'pendiente')}</span>
                 </div>
                 {g.hyps.length > 0 && (
                   <ul className={s.hyps}>
@@ -604,8 +609,8 @@ export default function GoalHypothesisPanel() {
                           <span className={s.hypName}>
                             <Tex>{h.name}</Tex>
                           </span>
-                          <Tex>{h.tex}</Tex>
-                          <span className={s.freshTag}>{fresh ? 'nueva' : ''}</span>
+                          <Tex>{tex(h.tex)}</Tex>
+                          <span className={s.freshTag}>{fresh ? (en ? 'new' : 'nueva') : ''}</span>
                         </li>
                       );
                     })}
@@ -613,7 +618,7 @@ export default function GoalHypothesisPanel() {
                 )}
                 <div className={s.turnstile}>
                   <Tex>{'\\vdash'}</Tex>
-                  <Tex>{g.target}</Tex>
+                  <Tex>{tex(g.target)}</Tex>
                 </div>
               </div>
             ))
@@ -621,14 +626,14 @@ export default function GoalHypothesisPanel() {
           {node.stuck && (
             <div style={{ marginTop: 'var(--s-2)' }}>
               <Callout tone="warn">
-                <RichText text={node.stuck} />
+                <RichText text={t(node.stuck)} />
               </Callout>
             </div>
           )}
           {msg && (
             <div style={{ marginTop: 'var(--s-2)' }}>
               <Callout tone="info">
-                <RichText text={msg} />
+                <RichText text={t(msg)} />
               </Callout>
             </div>
           )}
@@ -636,7 +641,7 @@ export default function GoalHypothesisPanel() {
 
         <div className={s.card}>
           <div className={s.cardTitle}>
-            <span>Demostración escrita</span>
+            <span>{en ? "Written proof" : "Demostración escrita"}</span>
           </div>
           {steps.length ? (
             <ol className={s.prose}>
@@ -644,15 +649,15 @@ export default function GoalHypothesisPanel() {
                 <li key={i}>
                   {e.kind && e.kind !== 'paso' && (
                     <span className={s.proseKind} style={{ color: KIND_COLOR[e.kind] }}>
-                      {KIND_LABEL[e.kind]}
+                      {t(KIND_LABEL[e.kind])}
                     </span>
                   )}
-                  <RichText text={e.prose!} />
+                  <RichText text={t(e.prose!)} />
                 </li>
               ))}
             </ol>
           ) : (
-            <span className={s.empty}>Cada estrategia y cada paso añaden aquí una frase de la demostración.</span>
+            <span className={s.empty}>{en ? "Each strategy and step adds a sentence to the proof here." : "Cada estrategia y cada paso añaden aquí una frase de la demostración."}</span>
           )}
           {done && (
             <>
@@ -660,7 +665,7 @@ export default function GoalHypothesisPanel() {
               {node.note && (
                 <div style={{ marginTop: 'var(--s-2)' }}>
                   <Callout tone="good">
-                    <RichText text={node.note} />
+                    <RichText text={t(node.note)} />
                   </Callout>
                 </div>
               )}

@@ -28,7 +28,8 @@ function standardize(v: number[]): number[] {
   return v.map((a) => (a - m) / sd);
 }
 
-export default function CollinearityEllipse() {
+export default function CollinearityEllipse({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [n, setN] = useState(DEFAULTS.n);
   const [rho, setRho] = useState(DEFAULTS.rho);
@@ -142,8 +143,16 @@ export default function CollinearityEllipse() {
   else if (!sigF) msg = { tone: 'info', text: `Ni los tests individuales ni el conjunto rechazan ($p_F ${pe(m.pF)}$): con este $n$ y este ruido no hay evidencia, ni de uno ni de los dos.` };
   else msg = { tone: 'info', text: `Un coeficiente es significativo y el otro no ($p_1 ${pe(m.p[0])}$ y $p_2 ${pe(m.p[1])}$); el conjunto sí ($p_F ${pe(m.pF)}$).` };
 
+  if (en) {
+    if (!sig1 && !sig2 && sigF) msg = { tone: 'warn', text: `Neither $\\beta_1$ nor $\\beta_2$ is individually significant ($p_1 ${pe(m.p[0])}$ and $p_2 ${pe(m.p[1])}$), but the joint $F$ test is ($F = ${f2(m.Fg, 1)}$, $p_F ${pe(m.pF)}$). The ellipse excludes the origin while each strip contains it: the data indicate that **the sum** $\\beta_1 + \\beta_2$ is positive, but not how it is divided between the two.` };
+    else if (sig1 && sig2) msg = { tone: 'good', text: `With weakly correlated predictors the ellipse is nearly circular, both strips exclude 0 and the joint test agrees with the individual tests ($F = ${f2(m.Fg, 1)}$).` };
+    else if (!sigF) msg = { tone: 'info', text: `Neither the individual tests nor the joint test reject ($p_F ${pe(m.pF)}$): with this $n$ and noise level there is evidence for neither coefficient nor the pair.` };
+    else msg = { tone: 'info', text: `One coefficient is significant and the other is not ($p_1 ${pe(m.p[0])}$ and $p_2 ${pe(m.p[1])}$); the joint test is significant ($p_F ${pe(m.pF)}$).` };
+  }
+
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setN(DEFAULTS.n);
@@ -151,24 +160,24 @@ export default function CollinearityEllipse() {
         setSigma(DEFAULTS.sigma);
         setSeed(0);
       }}
-      hint="Sube la correlación $\rho$ entre predictores: la elipse se alarga en la diagonal (la dirección $\beta_1 - \beta_2$ casi no se identifica) y las franjas individuales engloban el 0. Compensa con más $n$."
+      hint={en ? 'Increase the correlation $\\rho$ between predictors: the ellipse stretches diagonally (the direction $\\beta_1 - \\beta_2$ is barely identified), and the individual strips include 0. Compensate by increasing $n$.' : 'Sube la correlación $\\rho$ entre predictores: la elipse se alarga en la diagonal (la dirección $\\beta_1 - \\beta_2$ casi no se identifica) y las franjas individuales engloban el 0. Compensa con más $n$.'}
       controls={
         <>
-          <Slider label="Correlación entre predictores $\rho$" value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => v.toFixed(2)} />
-          <Slider label="Tamaño de la muestra $n$" value={n} min={12} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.3} max={2.5} step={0.1} onChange={setSigma} format={(v) => v.toFixed(1)} />
+          <Slider label={en ? 'Predictor correlation $\\rho$' : 'Correlación entre predictores $\\rho$'} value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño de la muestra $n$'} value={n} min={12} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Noise $\\sigma$' : 'Ruido $\\sigma$'} value={sigma} min={0.3} max={2.5} step={0.1} onChange={setSigma} format={(v) => v.toFixed(1)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setSeed(0)}>Muestra típica</Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra aleatoria</Button>
+            <Button onClick={() => setSeed(0)}>{en ? 'Typical sample' : 'Muestra típica'}</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another random sample' : 'Otra muestra aleatoria'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Factor de inflación de la varianza $\mathrm{VIF} = 1/(1 - \rho^2)$" value={f2(vif, 1)} emphasis={vif > 5} />
-          <Readout label="$\hat\beta_1$ (EE) | $t_1$ | $p_1$" value={`${f2(m.bh[0], 2)} (${f2(m.se[0], 2)}) | ${f2(m.tt[0], 2)} | ${pfmt(m.p[0])}`} color={C_STRIP1} />
-          <Readout label="$\hat\beta_2$ (EE) | $t_2$ | $p_2$" value={`${f2(m.bh[1], 2)} (${f2(m.se[1], 2)}) | ${f2(m.tt[1], 2)} | ${pfmt(m.p[1])}`} color={C_STRIP2} />
-          <Readout label={`Test $F$ conjunto de $\\beta_1 = \\beta_2 = 0$ (gl 2, ${m.df})`} value={`${f2(m.Fg, 2)} | p ${m.pF < 0.001 ? '< 0.001' : '= ' + m.pF.toFixed(3)}`} emphasis={sigF} />
+          <Readout label={en ? 'Variance inflation factor $\\mathrm{VIF} = 1/(1 - \\rho^2)$' : 'Factor de inflación de la varianza $\\mathrm{VIF} = 1/(1 - \\rho^2)$'} value={f2(vif, 1)} emphasis={vif > 5} />
+          <Readout label={en ? '$\\hat\\beta_1$ (SE) | $t_1$ | $p_1$' : '$\\hat\\beta_1$ (EE) | $t_1$ | $p_1$'} value={`${f2(m.bh[0], 2)} (${f2(m.se[0], 2)}) | ${f2(m.tt[0], 2)} | ${pfmt(m.p[0])}`} color={C_STRIP1} />
+          <Readout label={en ? '$\\hat\\beta_2$ (SE) | $t_2$ | $p_2$' : '$\\hat\\beta_2$ (EE) | $t_2$ | $p_2$'} value={`${f2(m.bh[1], 2)} (${f2(m.se[1], 2)}) | ${f2(m.tt[1], 2)} | ${pfmt(m.p[1])}`} color={C_STRIP2} />
+          <Readout label={en ? `Joint $F$ test of $\\beta_1 = \\beta_2 = 0$ (df 2, ${m.df})` : `Test $F$ conjunto de $\\beta_1 = \\beta_2 = 0$ (gl 2, ${m.df})`} value={`${f2(m.Fg, 2)} | p ${m.pF < 0.001 ? '< 0.001' : '= ' + m.pF.toFixed(3)}`} emphasis={sigF} />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -178,10 +187,10 @@ export default function CollinearityEllipse() {
       <div style={twoCols(narrow, 1.5)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Elipse de confianza conjunta al 95 % de $(\beta_1, \beta_2)$ y réplicas del experimento" />
+            <RichText text={en ? '95% joint confidence ellipse for $(\\beta_1, \\beta_2)$ and experimental replications' : 'Elipse de confianza conjunta al 95 % de $(\\beta_1, \\beta_2)$ y réplicas del experimento'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={S} height={S} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(lo, hi, 5)} yTicks={linearTicks(lo, hi, 5)} xLabel="β₁" yLabel="β₂" ariaLabel="Elipse de confianza conjunta de los dos coeficientes, franjas individuales y nube de réplicas">
+            <Frame width={S} height={S} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(lo, hi, 5)} yTicks={linearTicks(lo, hi, 5)} xLabel="β₁" yLabel="β₂" ariaLabel={en ? 'Joint confidence ellipse for the two coefficients, individual strips and cloud of replications' : 'Elipse de confianza conjunta de los dos coeficientes, franjas individuales y nube de réplicas'}>
               <rect x={sxA(ci1[0])} y={mA.t} width={Math.max(0, sxA(ci1[1]) - sxA(ci1[0]))} height={S - mA.t - mA.b} fill={C_STRIP1} fillOpacity={0.16} />
               <rect x={mA.l} y={syA(ci2[1])} width={S - mA.l - mA.r} height={Math.max(0, syA(ci2[0]) - syA(ci2[1]))} fill={C_STRIP2} fillOpacity={0.16} />
               <line x1={sxA(0)} x2={sxA(0)} y1={mA.t} y2={S - mA.b} stroke="var(--ink-3)" strokeWidth={1} />
@@ -197,34 +206,34 @@ export default function CollinearityEllipse() {
                 H₀: (0, 0)
               </SvgText>
               <SvgText x={sxA(BETA[0]) + 8} y={syA(BETA[1]) - 8} color="var(--ink)" size={10.5}>
-                verdad
+                {en ? 'true value' : 'verdad'}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'elipse conjunta 95 %', color: C_ELL, kind: 'area' },
-                { label: 'IC de $\\beta_1$', color: C_STRIP1, kind: 'area' },
-                { label: 'IC de $\\beta_2$', color: C_STRIP2, kind: 'area' },
-                { label: '150 réplicas de $(\\hat\\beta_1, \\hat\\beta_2)$', color: C_CLOUD, kind: 'dot' },
+                { label: en ? '95% joint ellipse' : 'elipse conjunta 95 %', color: C_ELL, kind: 'area' },
+                { label: en ? 'CI for $\\beta_1$' : 'IC de $\\beta_1$', color: C_STRIP1, kind: 'area' },
+                { label: en ? 'CI for $\\beta_2$' : 'IC de $\\beta_2$', color: C_STRIP2, kind: 'area' },
+                { label: en ? '150 replications of $(\\hat\\beta_1, \\hat\\beta_2)$' : '150 réplicas de $(\\hat\\beta_1, \\hat\\beta_2)$', color: C_CLOUD, kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`El diseño: $x_1$ frente a $x_2$ ($n = ${n}$, $\\rho = ${rho.toFixed(2)}$)`} />
+            <RichText text={en ? `The design: $x_1$ versus $x_2$ ($n = ${n}$, $\\rho = ${rho.toFixed(2)}$)` : `El diseño: $x_1$ frente a $x_2$ ($n = ${n}$, $\\rho = ${rho.toFixed(2)}$)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={SB} height={SB} m={mB} sx={sxB} sy={syB} xTicks={ticksB} yTicks={ticksB} xLabel="x₁" yLabel="x₂" ariaLabel="Diagrama de dispersión de los dos predictores">
+            <Frame width={SB} height={SB} m={mB} sx={sxB} sy={syB} xTicks={ticksB} yTicks={ticksB} xLabel="x₁" yLabel="x₂" ariaLabel={en ? 'Scatter plot of the two predictors' : 'Diagrama de dispersión de los dos predictores'}>
               {m.x1.map((v, i) => (
                 <circle key={i} cx={sxB(Math.max(-3.1, Math.min(3.1, v)))} cy={syB(Math.max(-3.1, Math.min(3.1, m.x2[i])))} r={n > 100 ? 2 : 3} fill="var(--viz-1)" fillOpacity={0.7} />
               ))}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem', fontSize: '0.8rem', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>
-            <RichText text={`Error estándar de cada coeficiente: $\\sigma\\sqrt{\\mathrm{VIF}/(n-1)} \\approx ${f2(sigma * Math.sqrt(vif / (n - 1)), 3)}$.`} />
+            <RichText text={en ? `Standard error of each coefficient: $\\sigma\\sqrt{\\mathrm{VIF}/(n-1)} \\approx ${f2(sigma * Math.sqrt(vif / (n - 1)), 3)}$.` : `Error estándar de cada coeficiente: $\\sigma\\sqrt{\\mathrm{VIF}/(n-1)} \\approx ${f2(sigma * Math.sqrt(vif / (n - 1)), 3)}$.`} />
           </div>
         </div>
       </div>

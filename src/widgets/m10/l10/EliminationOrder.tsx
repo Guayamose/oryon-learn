@@ -51,7 +51,9 @@ const GRAPHS: Record<Preset, G> = {
 type Mode = 'elim' | 'edit';
 const key = (e: Edge) => `${Math.min(e[0], e[1])}-${Math.max(e[0], e[1])}`;
 
-export default function EliminationOrder() {
+export default function EliminationOrder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Árbol":"Tree","Trampa para min-degree":"Min-degree trap"};
   const [preset, setPreset] = useState<Preset>('grid');
   const [edges, setEdges] = useState<Edge[]>(GRAPHS.grid.edges);
   const [order, setOrder] = useState<number[]>([0, 1, 2, 3]);
@@ -113,60 +115,58 @@ export default function EliminationOrder() {
   const gone = new Set(order);
 
   const msg = (() => {
-    if (mode === 'edit') return pick === null ? 'Modo edición: pulsa dos vértices para añadir o quitar la arista entre ellos.' : `Elegido ${g.names[pick]}: pulsa otro vértice.`;
-    if (!order.length) return `Pulsa los vértices en el orden en que quieres eliminarlos. La anchura de árbol exacta de este grafo es ${ex.tw}.`;
+    if (mode === 'edit') return pick === null ? tr("Modo edición: pulsa dos vértices para añadir o quitar la arista entre ellos.", "Edit mode: select two vertices to add or remove the edge between them.") : (locale === 'en' ? `Selected ${g.names[pick]}: select another vertex.` : `Elegido ${g.names[pick]}: pulsa otro vértice.`);
+    if (!order.length) return (locale === 'en' ? `Select vertices in the order you want to eliminate them. This graph’s exact treewidth is ${ex.tw}.` : `Pulsa los vértices en el orden en que quieres eliminarlos. La anchura de árbol exacta de este grafo es ${ex.tw}.`);
     const d = res.degrees[res.degrees.length - 1];
     const f = res.fill.filter((x) => x.step === order.length - 1).length;
-    const head = `Al eliminar ${g.names[lastV]} quedaban ${d} vecinos: su cubo genera una restricción sobre ${d} variables${f ? ` y se añaden ${f} aristas de relleno` : ''}.`;
+    const head = (locale === 'en' ? `Eliminating ${g.names[lastV]} left ${d} neighbors: its bucket produces a constraint on ${d} variables${f ? ` and adds ${f} fill edges` : ''}.` : `Al eliminar ${g.names[lastV]} quedaban ${d} vecinos: su cubo genera una restricción sobre ${d} variables${f ? ` y se añaden ${f} aristas de relleno` : ''}.`);
     if (!done) return head;
-    if (res.width === ex.tw) return `${head} Orden completo con anchura ${res.width}: es óptimo.`;
-    return `${head} Orden completo con anchura ${res.width}, por encima de la anchura de árbol (${ex.tw}). Ese número es solo una cota superior.`;
+    if (res.width === ex.tw) return (locale === 'en' ? `${head} Complete order with width ${res.width}: it is optimal.` : `${head} Orden completo con anchura ${res.width}: es óptimo.`);
+    return (locale === 'en' ? `${head} Complete order with width ${res.width}, above the treewidth (${ex.tw}). This number is only an upper bound.` : `${head} Orden completo con anchura ${res.width}, por encima de la anchura de árbol (${ex.tw}). Ese número es solo una cota superior.`);
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="side"
       onReset={() => {
         load('grid');
         setOrder([0, 1, 2, 3]);
         setMode('elim');
       }}
-      hint="Elimina los vértices uno a uno pulsándolos, o carga el orden de una heurística. Cambia al modo edición para modificar el grafo."
+      hint={tr("Elimina los vértices uno a uno pulsándolos, o carga el orden de una heurística. Cambia al modo edición para modificar el grafo.", "Eliminate vertices one at a time by selecting them, or load a heuristic order. Switch to edit mode to modify the graph.")}
       controls={
         <>
-          <Segmented<Preset> label="Grafo" value={preset} onChange={load} options={(Object.keys(GRAPHS) as Preset[]).map((k) => ({ value: k, label: GRAPHS[k].label }))} />
+          <Segmented<Preset> label={tr("Grafo", "Graph")} value={preset} onChange={load} options={(Object.keys(GRAPHS) as Preset[]).map((k) => ({ value: k, label: tr(GRAPHS[k].label, globalsEn[GRAPHS[k].label] ?? GRAPHS[k].label) }))} />
           <Segmented<Mode>
-            label="Al pulsar un vértice"
+            label={tr("Al pulsar un vértice", "When selecting a vertex")}
             value={mode}
             onChange={(m) => {
               setMode(m);
               setPick(null);
             }}
             options={[
-              { value: 'elim', label: 'Eliminarlo' },
-              { value: 'edit', label: 'Editar aristas' },
+              { value: 'elim', label: tr("Eliminarlo", "Eliminate it") },
+              { value: 'edit', label: tr("Editar aristas", "Edit edges") },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setOrder(order.slice(0, -1))} disabled={!order.length}>
-              Deshacer
-            </Button>
+              {tr(" Deshacer ", " Undo ")}</Button>
             <Button onClick={() => setOrder([])} disabled={!order.length}>
-              Vaciar
-            </Button>
+              {tr(" Vaciar ", " Clear ")}</Button>
             <Button onClick={() => setOrder(md)}>min-degree</Button>
             <Button onClick={() => setOrder(mf)}>min-fill</Button>
-            <Button onClick={() => setOrder(ex.order)}>Óptimo</Button>
+            <Button onClick={() => setOrder(ex.order)}>{tr("Óptimo", "Optimal")}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Tu orden" value={order.length ? order.map((v) => g.names[v]).join(' → ') : '(vacío)'} />
-          <Readout label="Grados al eliminar" value={res.degrees.length ? res.degrees.join(', ') : 'ninguno'} />
-          <Readout label={done ? 'Anchura de tu orden' : 'Anchura hasta ahora'} value={String(res.width)} emphasis />
-          <Readout label="Aristas de relleno" value={String(res.fill.length)} />
-          <Readout label="min-degree · min-fill · anchura de árbol" value={`${mdW} · ${mfW} · ${ex.tw}`} />
+          <Readout label={tr("Tu orden", "Your order")} value={order.length ? order.map((v) => g.names[v]).join(' → ') : tr("(vacío)", "(empty)")} />
+          <Readout label={tr("Grados al eliminar", "Degrees at elimination")} value={res.degrees.length ? res.degrees.join(', ') : tr("ninguno", "none")} />
+          <Readout label={done ? tr("Anchura de tu orden", "Width of your order") : tr("Anchura hasta ahora", "Width so far")} value={String(res.width)} emphasis />
+          <Readout label={tr("Aristas de relleno", "Fill edges")} value={String(res.fill.length)} />
+          <Readout label={tr("min-degree · min-fill · anchura de árbol", "min-degree · min-fill · treewidth")} value={`${mdW} · ${mfW} · ${ex.tw}`} />
           <Callout tone={done ? (res.width === ex.tw ? 'good' : 'warn') : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -174,7 +174,7 @@ export default function EliminationOrder() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', touchAction: 'manipulation' }} role="img" aria-label="Grafo de restricciones con el orden de eliminación">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', touchAction: 'manipulation' }} role="img" aria-label={tr("Grafo de restricciones con el orden de eliminación", "Constraint graph with elimination order")}>
           {edges.map((e) => {
             const [x1, y1] = P(e[0]);
             const [x2, y2] = P(e[1]);
@@ -197,7 +197,7 @@ export default function EliminationOrder() {
             const inBucket = bucket.has(v);
             const isPick = pick === v;
             return (
-              <g key={v} onClick={() => click(v)} style={{ cursor: 'pointer' }} role="button" aria-label={`vértice ${nm}`}>
+              <g key={v} onClick={() => click(v)} style={{ cursor: 'pointer' }} role="button" aria-label={(locale === 'en' ? `vertex ${nm}` : `vértice ${nm}`)}>
                 <circle
                   cx={x}
                   cy={y}
@@ -221,10 +221,10 @@ export default function EliminationOrder() {
         </svg>
         <Legend
           items={[
-            { label: 'arista del grafo', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'arista de relleno', color: VIZ(8), kind: 'dash' },
-            { label: 'vecinos del último eliminado: su cubo', color: 'var(--accent)', kind: 'dot' },
-            { label: 'número rojo: posición en el orden de eliminación', color: VIZ(8), kind: 'dot' },
+            { label: tr("arista del grafo", "graph edge"), color: 'var(--ink-2)', kind: 'line' },
+            { label: tr("arista de relleno", "fill edge"), color: VIZ(8), kind: 'dash' },
+            { label: tr("vecinos del último eliminado: su cubo", "neighbors of the last eliminated vertex: its bucket"), color: 'var(--accent)', kind: 'dot' },
+            { label: tr("número rojo: posición en el orden de eliminación", "red number: position in elimination order"), color: VIZ(8), kind: 'dot' },
           ]}
         />
       </div>

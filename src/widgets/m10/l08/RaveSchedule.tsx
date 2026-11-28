@@ -24,7 +24,8 @@ const NSEQ = Array.from({ length: 61 }, (_, i) => 10 ** (i / 15)); // 1 .. 10⁴
 const T = data.trayectoria;
 const rows = T.filas as (number | null)[][]; // [N_raiz, n, Q, n_amaf, Q_amaf]
 
-export default function RaveSchedule() {
+export default function RaveSchedule({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [k, setK] = useState<K>('300');
   const narrow = useNarrow();
   const kv = K_VAL[k];
@@ -67,10 +68,10 @@ export default function RaveSchedule() {
   return (
     <Widget
       onReset={() => setK('300')}
-      hint="Cambia $k$: el programa, la mezcla y los datos del torneo se mueven a la vez. $k = \infty$ es AMAF puro."
+      hint={en ? "Change $k$: the schedule, mixture and tournament data change together. $k = \\infty$ is pure AMAF." : "Cambia $k$: el programa, la mezcla y los datos del torneo se mueven a la vez. $k = \\infty$ es AMAF puro."}
       controls={
         <Segmented
-          label="Parámetro de equivalencia $k$"
+          label={en ? "Equivalence parameter $k$" : "Parámetro de equivalencia $k$"}
           value={k}
           options={[
             { value: '30', label: '30' },
@@ -83,17 +84,17 @@ export default function RaveSchedule() {
       }
       readouts={
         <>
-          <Readout label="β con N = 100 y con N = 1000" value={`${num(beta(kv, 100), 3)} y ${num(beta(kv, 1000), 3)}`} />
-          <Readout label={`Jugada ${T.jugada} tras ${last[0]} iteraciones: Q y AMAF`} value={`${num(last[2], 3)} y ${num(last[4], 3)}`} />
-          <Readout label="Acierto con 16 / 4096 simulaciones (UCT)" value={`${num((100 * accK[0]) / nPos, 0)} % / ${num((100 * accK[nb - 1]) / nPos, 0)} % (${num((100 * accU[0]) / nPos, 0)} % / ${num((100 * accU[nb - 1]) / nPos, 0)} %)`} />
-          <Readout label={`Victorias contra UCT con ${vs.presupuestos[0]} / ${vs.presupuestos[vs.presupuestos.length - 1]} simulaciones`} value={`${num((100 * vsW[0]) / games, 0)} % / ${num((100 * vsW[vsW.length - 1]) / games, 0)} %`} />
+          <Readout label={en ? "β at N = 100 and N = 1000" : "β con N = 100 y con N = 1000"} value={`${num(beta(kv, 100), 3)} ${en ? 'and' : 'y'} ${num(beta(kv, 1000), 3)}`} />
+          <Readout label={`${en ? 'Move' : 'Jugada'} ${T.jugada} ${en ? 'after' : 'tras'} ${last[0]} ${en ? 'iterations: Q and AMAF' : 'iteraciones: Q y AMAF'}`} value={`${num(last[2], 3)} y ${num(last[4], 3)}`} />
+          <Readout label={en ? "Accuracy at 16 / 4096 simulations (UCT)" : "Acierto con 16 / 4096 simulaciones (UCT)"} value={`${num((100 * accK[0]) / nPos, 0)} % / ${num((100 * accK[nb - 1]) / nPos, 0)} % (${num((100 * accU[0]) / nPos, 0)} % / ${num((100 * accU[nb - 1]) / nPos, 0)} %)`} />
+          <Readout label={`${en ? 'Wins versus UCT with' : 'Victorias contra UCT con'} ${vs.presupuestos[0]} / ${vs.presupuestos[vs.presupuestos.length - 1]} ${en ? 'simulations' : 'simulaciones'}`} value={`${num((100 * vsW[0]) / games, 0)} % / ${num((100 * vsW[vsW.length - 1]) / games, 0)} %`} />
         </>
       }
       layout="bottom"
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', columnGap: '1.2rem', width: '100%', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
-        {title('Programa $\\beta(N) = \\sqrt{k/(3N + k)}$: peso de la estimación AMAF')}
+        {title(en ? 'Schedule $\\beta(N) = \\sqrt{k/(3N + k)}$: AMAF estimate weight' : 'Programa $\\beta(N) = \\sqrt{k/(3N + k)}$: peso de la estimación AMAF')}
         <LineChart
           height={h}
           endDots={false}
@@ -104,26 +105,26 @@ export default function RaveSchedule() {
         />
         </div>
         <div style={{ minWidth: 0 }}>
-        {title(`Una jugada perdedora de una posición de Hex (casilla ${T.jugada}): $Q$, $\\tilde Q$ y la mezcla $Q^\\star$`)}
+        {title(en ? `A losing move in a Hex position (cell ${T.jugada}): $Q$, $\\tilde Q$ and mixture $Q^\\star$` : `Una jugada perdedora de una posición de Hex (casilla ${T.jugada}): $Q$, $\\tilde Q$ y la mezcla $Q^\\star$`)}
         <LineChart
           height={h}
           endDots={false}
-          x={{ label: 'iteraciones en la raíz', log: true, domain: [traj[0][0], last[0]] }}
-          y={{ label: 'valor', domain: [0, 1] }}
+          x={{ label: (en ? "root iterations" : 'iteraciones en la raíz'), log: true, domain: [traj[0][0], last[0]] }}
+          y={{ label: (en ? "value" : 'valor'), domain: [0, 1] }}
           series={[
             { name: 'Q, Monte Carlo', color: COL.uct, points: traj.map((r) => [r[0], r[2]] as [number, number]) },
             { name: 'AMAF', color: COL.amaf, points: traj.map((r) => [r[0], r[4]] as [number, number]) },
-            { name: 'mezcla Q*', color: COL.mix, points: mix },
+            { name: (en ? "mixture Q*" : 'mezcla Q*'), color: COL.mix, points: mix },
           ]}
         />
         </div>
         <div style={{ minWidth: 0 }}>
-        {title(`Acierto en ${nPos} posiciones resueltas de Hex 5×5 (jugada ganadora elegida), con intervalo de Wilson al 95 %`)}
+        {title(en ? `Accuracy on ${nPos} solved 5×5 Hex positions (winning move selected), with 95% Wilson interval` : `Acierto en ${nPos} posiciones resueltas de Hex 5×5 (jugada ganadora elegida), con intervalo de Wilson al 95 %`)}
         <LineChart
           height={h}
           endDots={false}
-          x={{ label: 'simulaciones por jugada', log: true, domain: [acc.presupuestos[0], acc.presupuestos[nb - 1]] }}
-          y={{ label: 'acierto', domain: [0, 1] }}
+          x={{ label: (en ? "simulations per move" : 'simulaciones por jugada'), log: true, domain: [acc.presupuestos[0], acc.presupuestos[nb - 1]] }}
+          y={{ label: (en ? "accuracy" : 'acierto'), domain: [0, 1] }}
           series={[
             { name: 'UCT', color: COL.uct, dashed: true, points: accSeries('0') },
             { name: `RAVE k = ${k === 'inf' ? '∞' : k}`, color: COL.rave, points: accSeries(k), band: accBand(k) },
@@ -131,15 +132,15 @@ export default function RaveSchedule() {
         />
         </div>
         <div style={{ minWidth: 0 }}>
-        {title(`RAVE con $k = ${k === 'inf' ? '\\infty' : k}$ contra UCT: fracción de victorias en ${games} partidas por punto`)}
+        {title(en ? `RAVE con $k = ${k === 'inf' ? '\\infty' : k}$ versus UCT: fraction of wins in ${games} games per point` : `RAVE con $k = ${k === 'inf' ? '\\infty' : k}$ contra UCT: fracción de victorias en ${games} partidas por punto`)}
         <LineChart
           height={h}
           endDots={false}
-          x={{ label: 'simulaciones por jugada', log: true, domain: [vs.presupuestos[0], vs.presupuestos[vs.presupuestos.length - 1]] }}
-          y={{ label: 'victorias', domain: [0, 1] }}
+          x={{ label: (en ? "simulations per move" : 'simulaciones por jugada'), log: true, domain: [vs.presupuestos[0], vs.presupuestos[vs.presupuestos.length - 1]] }}
+          y={{ label: (en ? "wins" : 'victorias'), domain: [0, 1] }}
           series={[
-            { name: 'empate', color: COL.uct, dashed: true, points: [[vs.presupuestos[0], 0.5], [vs.presupuestos[vs.presupuestos.length - 1], 0.5]] },
-            { name: 'RAVE contra UCT', color: COL.rave, points: vsSeries, band: vsBand },
+            { name: (en ? "draw" : 'empate'), color: COL.uct, dashed: true, points: [[vs.presupuestos[0], 0.5], [vs.presupuestos[vs.presupuestos.length - 1], 0.5]] },
+            { name: (en ? "RAVE versus UCT" : 'RAVE contra UCT'), color: COL.rave, points: vsSeries, band: vsBand },
           ]}
         />
         </div>

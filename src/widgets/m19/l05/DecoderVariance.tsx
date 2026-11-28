@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useState } from 'react';
 import { Widget, Slider, Readout, num } from '@/widgets/kit';
 import data from './variance-data.json';
@@ -12,28 +14,29 @@ function Digit({ pixels, label }: { pixels: number[]; label: string }) {
 }
 
 /** Compara tres VAE gaussianos entrenados en la misma partición de dígitos. */
-export default function DecoderVariance() {
+export default function DecoderVariance({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [index, setIndex] = useState(1);
   const model = data.models[index];
-  return <Widget
+  return <Widget locale={locale}
     layout="bottom"
-    hint="Mueve la varianza y compara la reconstrucción, la media generada y los términos medidos en test."
+    hint={tr("Mueve la varianza y compara la reconstrucción, la media generada y los términos medidos en test.")}
     onReset={() => setIndex(1)}
-    controls={<Slider label="Varianza fija del decodificador" value={index} min={0} max={2} step={1} onChange={setIndex} format={(i) => String(data.models[i].variance)} />}
+    controls={<Slider label={tr("Varianza fija del decodificador")} value={index} min={0} max={2} step={1} onChange={setIndex} format={(i) => String(data.models[i].variance)} />}
     readouts={<>
-      <Readout label="MSE con z igual a μ de q" value={num(model.test_mse_mean_z, 5)} />
-      <Readout label="KL media, nats por imagen" value={num(model.test_kl, 3)} />
-      <Readout label="NLL de reconstrucción, nats por imagen" value={num(model.test_reconstruction_nll, 3)} />
-      <Readout label="ELBO medio, nats por imagen" value={num(model.test_elbo, 3)} emphasis />
+      <Readout label={tr("MSE con z igual a μ de q")} value={num(model.test_mse_mean_z, 5)} />
+      <Readout label={tr("KL media, nats por imagen")} value={num(model.test_kl, 3)} />
+      <Readout label={tr("NLL de reconstrucción, nats por imagen")} value={num(model.test_reconstruction_nll, 3)} />
+      <Readout label={tr("ELBO medio, nats por imagen")} value={num(model.test_elbo, 3)} emphasis />
     </>}
   >
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.7rem', alignItems: 'start', padding: '0.4rem 0' }}>
-      <Digit pixels={data.reference_image} label="Imagen de test" />
-      <Digit pixels={model.reconstruction} label="Media reconstruida" />
-      <Digit pixels={model.prior_mean} label="Media para un z del prior" />
+      <Digit pixels={data.reference_image} label={tr("Imagen de test")} />
+      <Digit pixels={model.reconstruction} label={tr("Media reconstruida")} />
+      <Digit pixels={model.prior_mean} label={tr("Media para un z del prior")} />
     </div>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.6rem 0 0' }}>
-      Tres modelos distintos, entrenados desde cero sobre {data.train_count} dígitos 8×8 con la misma semilla durante {data.epochs} épocas. Las métricas usan {data.test_count} imágenes reservadas; la NLL usa {data.test_mc_samples} muestras de q por imagen e incluye la constante gaussiana. Para comparar las imágenes se usa el mismo ejemplo y el mismo z del prior; se muestra la media del decodificador, sin añadir ruido. Una ejecución corta no garantiza una tendencia monótona ni establece una comparación de calidad general.
-    </p>
+      {"\n      "}{tr("Tres modelos distintos, entrenados desde cero sobre")}{" "}{data.train_count} {" "}{tr("dígitos 8×8 con la misma semilla durante")}{" "}{data.epochs} {" "}{tr("épocas. Las métricas usan")}{" "}{data.test_count} {" "}{tr("imágenes reservadas; la NLL usa")}{" "}{data.test_mc_samples} {" "}{tr("muestras de q por imagen e incluye la constante gaussiana. Para comparar las imágenes se usa el mismo ejemplo y el mismo z del prior; se muestra la media del decodificador, sin añadir ruido. Una ejecución corta no garantiza una tendencia monótona ni establece una comparación de calidad general.")}{"\n    "}</p>
   </Widget>;
 }

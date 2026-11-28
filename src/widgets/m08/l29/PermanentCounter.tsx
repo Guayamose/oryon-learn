@@ -28,7 +28,8 @@ function makeMatrix(p: Preset, n: number, seed: number): number[][] {
   return A;
 }
 
-export default function PermanentCounter() {
+export default function PermanentCounter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('banda');
   const [n, setN] = useState(5);
   const [seed, setSeed] = useState(3);
@@ -93,51 +94,51 @@ export default function PermanentCounter() {
   const sgn = cur ? signs[k] : 1;
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (perm === 0) status = { tone: 'warn', text: 'No hay ningún emparejamiento perfecto: la permanente es 0 y el algoritmo de decisión lo detecta en tiempo polinómico (en este caso falla la condición de Hall).' };
-  else if (Math.abs(det) === perm) status = { tone: 'info', text: `Aquí $|\\det| = \\operatorname{perm} = ${perm}$: todos los emparejamientos tienen el mismo signo. Es la excepción, no la regla: en grafos bipartitos planares se consigue a propósito cambiando el signo de algunas entradas (Kasteleyn).` };
-  else status = { tone: 'good', text: `Hay ${perm} emparejamientos perfectos, pero $\\det = ${det}$: los signos de las permutaciones se cancelan. El determinante cuesta $\\bigO(n^3)$ y la permanente, hasta donde se sabe, exponencial.` };
+  if (perm === 0) status = { tone: 'warn', text: en ? 'There is no perfect matching: the permanent is 0 and the decision algorithm detects this in polynomial time (here Hall’s condition fails).' : 'No hay ningún emparejamiento perfecto: la permanente es 0 y el algoritmo de decisión lo detecta en tiempo polinómico (en este caso falla la condición de Hall).' };
+  else if (Math.abs(det) === perm) status = { tone: 'info', text: en ? `Here $|\\det| = \\operatorname{perm} = ${perm}$: all matchings have the same sign. This is the exception rather than the rule: for planar bipartite graphs it can be arranged by changing signs of some entries (Kasteleyn).` : `Aquí $|\\det| = \\operatorname{perm} = ${perm}$: todos los emparejamientos tienen el mismo signo. Es la excepción, no la regla: en grafos bipartitos planares se consigue a propósito cambiando el signo de algunas entradas (Kasteleyn).` };
+  else status = { tone: 'good', text: en ? `There are ${perm} perfect matchings, but $\\det = ${det}$: permutation signs cancel. The determinant costs $\\bigO(n^3)$ and the permanent, as far as is known, exponential time.` : `Hay ${perm} emparejamientos perfectos, pero $\\det = ${det}$: los signos de las permutaciones se cancelan. El determinante cuesta $\\bigO(n^3)$ y la permanente, hasta donde se sabe, exponencial.` };
 
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa casillas para añadir o quitar aristas. Recorre los emparejamientos y compara la suma con signos con la suma sin signos."
+      hint={en ? "Select cells to add or remove edges. Step through matchings and compare the signed and unsigned sums." : "Pulsa casillas para añadir o quitar aristas. Recorre los emparejamientos y compara la suma con signos con la suma sin signos."}
       controls={
         <>
           <Segmented<Preset>
-            label="Grafo"
+            label={en ? "Graph" : "Grafo"}
             value={preset}
             onChange={(p) => load(p, n, p === 'azar' ? seed + 1 : seed)}
             options={[
-              { value: 'banda', label: 'Banda' },
-              { value: 'completo', label: 'Completo' },
-              { value: 'azar', label: 'Al azar' },
-              { value: 'sin', label: 'Sin emparejamiento' },
+              { value: 'banda', label: en ? 'Band' : 'Banda' },
+              { value: 'completo', label: en ? 'Complete' : 'Completo' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
+              { value: 'sin', label: en ? 'No matching' : 'Sin emparejamiento' },
             ]}
           />
-          <Slider label="Tamaño $n$" value={n} min={3} max={6} step={1} onChange={(v) => load(preset, v, seed)} format={(v) => String(v)} />
-          {preset === 'azar' && <Button onClick={() => load('azar', n, seed + 1)}>Otro grafo</Button>}
+          <Slider label={en ? "Size $n$" : "Tamaño $n$"} value={n} min={3} max={6} step={1} onChange={(v) => load(preset, v, seed)} format={(v) => String(v)} />
+          {preset === 'azar' && <Button onClick={() => load('azar', n, seed + 1)}>{en ? 'Another graph' : 'Otro grafo'}</Button>}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => sample(200)} disabled={perm === 0}>
-              Muestrear 200 signos
+              {en ? 'Sample 200 signs' : 'Muestrear 200 signos'}
             </Button>
             <Button onClick={() => setSamp({ count: 0, sum: 0, sumsq: 0, seed: 1 })} disabled={samp.count === 0}>
-              Borrar
+              {en ? 'Clear' : 'Borrar'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="¿Hay emparejamiento perfecto?" value={dec.size === n ? 'sí' : 'no'} color={VIZ(1)} />
-          <Readout label="Pasos de la búsqueda (decidir)" value={String(dec.visits)} />
-          <Readout label="Permanente (Ryser)" value={intFmt(perm)} color={VIZ(5)} emphasis />
-          <Readout label="Determinante" value={intFmt(det)} color={VIZ(2)} />
-          <Readout label={pms.length ? `Suma con signos (${k + 1} de ${pms.length})` : 'Suma con signos'} value={pms.length ? intFmt(partialSigned) : '·'} />
-          <Readout label="Productos con Ryser" value={intFmt(2 ** n * n)} />
-          <Readout label="Productos por fuerza bruta" value={intFmt(factorial(n) * n)} />
-          <Readout label={samp.count ? `Media de $\\det(\\mat{A}\\circ\\mat{S})^2$ (${samp.count} muestras)` : 'Media de $\\det(\\mat{A}\\circ\\mat{S})^2$'} value={samp.count ? mean.toFixed(1) : 'sin muestras'} color={VIZ(7)} />
-          {samp.count > 1 && <Readout label="Error típico de la media" value={`± ${se.toFixed(1)}`} />}
-          {samp.count > 1 && <Readout label="Desviación típica / permanente" value={`${(sd / Math.max(1, perm)).toFixed(2)}`} />}
+          <Readout label={en ? "Perfect matching exists?" : "¿Hay emparejamiento perfecto?"} value={dec.size === n ? (en ? 'yes' : 'sí') : 'no'} color={VIZ(1)} />
+          <Readout label={en ? "Search steps (decision)" : "Pasos de la búsqueda (decidir)"} value={String(dec.visits)} />
+          <Readout label={en ? "Permanent (Ryser)" : "Permanente (Ryser)"} value={intFmt(perm)} color={VIZ(5)} emphasis />
+          <Readout label={en ? "Determinant" : "Determinante"} value={intFmt(det)} color={VIZ(2)} />
+          <Readout label={pms.length ? (en ? `Signed sum (${k + 1} of ${pms.length})` : `Suma con signos (${k + 1} de ${pms.length})`) : (en ? 'Signed sum' : 'Suma con signos')} value={pms.length ? intFmt(partialSigned) : '·'} />
+          <Readout label={en ? "Products with Ryser" : "Productos con Ryser"} value={intFmt(2 ** n * n)} />
+          <Readout label={en ? "Products by brute force" : "Productos por fuerza bruta"} value={intFmt(factorial(n) * n)} />
+          <Readout label={samp.count ? `${en ? 'Mean' : 'Media de'} $\\det(\\mat{A}\\circ\\mat{S})^2$ (${samp.count} ${en ? 'samples' : 'muestras'})` : `${en ? 'Mean' : 'Media de'} $\\det(\\mat{A}\\circ\\mat{S})^2$`} value={samp.count ? mean.toFixed(1) : (en ? 'no samples' : 'sin muestras')} color={VIZ(7)} />
+          {samp.count > 1 && <Readout label={en ? "Standard error of the mean" : "Error típico de la media"} value={`± ${se.toFixed(1)}`} />}
+          {samp.count > 1 && <Readout label={en ? "Standard deviation / permanent" : "Desviación típica / permanente"} value={`${(sd / Math.max(1, perm)).toFixed(2)}`} />}
         </>
       }
     >
@@ -158,7 +159,7 @@ export default function PermanentCounter() {
                       key={`${i}-${j}`}
                       type="button"
                       onClick={() => toggle(i, j)}
-                      aria-label={`Fila ${i + 1}, columna ${j + 1}: ${a ? 'arista' : 'sin arista'}. Pulsa para cambiarla`}
+                      aria-label={en ? `Row ${i + 1}, column ${j + 1}: ${a ? 'edge' : 'no edge'}. Select to toggle` : `Fila ${i + 1}, columna ${j + 1}: ${a ? 'arista' : 'sin arista'}. Pulsa para cambiarla`}
                       aria-pressed={a === 1}
                       style={{
                         width: cell,
@@ -181,12 +182,12 @@ export default function PermanentCounter() {
               ])}
             </div>
           </div>
-          <svg width={GW} height={GH} role="img" aria-label="Grafo bipartito: filas a la izquierda, columnas a la derecha, con el emparejamiento perfecto en curso" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={GW} height={GH} role="img" aria-label={en ? "Bipartite graph: rows on the left, columns on the right, with current perfect matching" : "Grafo bipartito: filas a la izquierda, columnas a la derecha, con el emparejamiento perfecto en curso"} style={{ display: 'block', maxWidth: '100%' }}>
             <text x={xL} y={14} textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: VIZ(1) }}>
-              filas
+              {en ? 'rows' : 'filas'}
             </text>
             <text x={xR} y={14} textAnchor="middle" style={{ font: '600 11px var(--font-sans)', fill: VIZ(2) }}>
-              columnas
+              {en ? 'columns' : 'columnas'}
             </text>
             {A.flatMap((row, i) =>
               row.map((a, j) =>
@@ -220,22 +221,22 @@ export default function PermanentCounter() {
         </div>
         <Legend
           items={[
-            { label: 'arista (entrada 1)', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'emparejamiento perfecto en curso', color: VIZ(5), kind: 'line' },
+            { label: en ? 'edge (entry 1)' : 'arista (entrada 1)', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'current perfect matching' : 'emparejamiento perfecto en curso', color: VIZ(5), kind: 'line' },
           ]}
         />
         {pms.length > 0 && (
           <div style={{ marginTop: '0.45rem' }}>
-            <Player stepper={stepper} label={() => `σ ${k + 1} de ${pms.length}`} />
+            <Player stepper={stepper} label={() => `σ ${k + 1} ${en ? 'of' : 'de'} ${pms.length}`} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '2.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           {cur ? (
             <RichText
-              text={`$\\sigma = (${cur.map((j) => j + 1).join(', ')})$: fila $i$ con columna $\\sigma(i)$. Signo ${sgn > 0 ? '$+1$' : '$-1$'}: suma ${sgn > 0 ? '+1' : '−1'} al determinante y +1 a la permanente.`}
+              text={en ? `$\\sigma = (${cur.map((j) => j + 1).join(', ')})$: row $i$ with column $\\sigma(i)$. Sign ${sgn > 0 ? '$+1$' : '$-1$'}: add ${sgn > 0 ? '+1' : '−1'} to the determinant and +1 to the permanent.` : `$\\sigma = (${cur.map((j) => j + 1).join(', ')})$: fila $i$ con columna $\\sigma(i)$. Signo ${sgn > 0 ? '$+1$' : '$-1$'}: suma ${sgn > 0 ? '+1' : '−1'} al determinante y +1 a la permanente.`}
             />
           ) : (
-            <RichText text="Sin emparejamientos perfectos que recorrer." />
+            <RichText text={en ? "No perfect matchings to step through." : "Sin emparejamientos perfectos que recorrer."} />
           )}
         </div>
         <div style={{ marginTop: '0.35rem' }}>

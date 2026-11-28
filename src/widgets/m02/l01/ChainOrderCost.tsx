@@ -118,7 +118,8 @@ function enumerate(names: string[], p: number[]): Tree[] {
  * parentizaciones dan el mismo resultado, pero su coste (2mnp flops por producto) puede diferir en órdenes de magnitud.
  * El usuario elige una cadena real (x yᵀ z, A B x, LoRA, atención lineal o cuatro matrices) y mueve sus dimensiones.
  */
-export default function ChainOrderCost() {
+export default function ChainOrderCost({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [presetKey, setPresetKey] = useState<string>("lora");
   const preset = PRESETS[presetKey];
   const [params, setParams] = useState<Record<string, number>>({
@@ -174,17 +175,18 @@ export default function ChainOrderCost() {
 
   return (
     <Widget
-      hint="Elige una cadena y cambia sus dimensiones (en potencias de 2): compara el coste de cada forma de poner los paréntesis."
+      locale={locale}
+      hint={en ? "Choose a chain and change its dimensions (in powers of 2): compare the cost of each parenthesization." : "Elige una cadena y cambia sus dimensiones (en potencias de 2): compara el coste de cada forma de poner los paréntesis."}
       onReset={reset}
       controls={
         <>
           <Select
-            label="Cadena"
+            label={en ? "Chain" : "Cadena"}
             value={presetKey}
             onChange={choose}
             options={Object.entries(PRESETS).map(([value, v]) => ({
               value,
-              label: v.label,
+              label: en ? ({ xyz: 'x yᵀ z (three vectors)', abx: 'A B x (two matrices and a vector)', lora: 'LoRA: B A x', attn: 'Linear attention: Q Kᵀ V', four: 'Four matrices' } as Record<string, string>)[value] : v.label,
             }))}
           />
           {paramNames.map((name) => (
@@ -204,29 +206,29 @@ export default function ChainOrderCost() {
       readouts={
         <>
           <Readout
-            label="Peor / mejor"
+            label={en ? "Worst / best" : "Peor / mejor"}
             value={best > 0 ? ratioText(worst / best) : "× 1"}
             emphasis
           />
           <Readout
-            label="Mejor coste"
+            label={en ? "Best cost" : "Mejor coste"}
             tex
             value={`${sciTex(best)}\\ \\text{flops}`}
           />
           <Readout
-            label="Peor coste"
+            label={en ? "Worst cost" : "Peor coste"}
             tex
             value={`${sciTex(worst)}\\ \\text{flops}`}
           />
           {worstTree.interShape && (
             <Readout
-              label="Intermedio (peor)"
+              label={en ? "Intermediate (worst)" : "Intermedio (peor)"}
               value={`${intU(worstTree.interShape[0])}×${intU(worstTree.interShape[1])}`}
             />
           )}
           {worstTree.interShape && (
             <Readout
-              label="Su tamaño en float32"
+              label={en ? "Its float32 size" : "Su tamaño en float32"}
               value={bytes(worstTree.maxInter * 4)}
             />
           )}
@@ -376,7 +378,7 @@ export default function ChainOrderCost() {
                       whiteSpace: "normal",
                       lineHeight: 1.35,
                     }}
-                    title="Productos en el orden en que se ejecutan"
+                    title={en ? "Products in execution order" : "Productos en el orden en que se ejecutan"}
                   >
                     {t.steps
                       .map(
@@ -389,7 +391,7 @@ export default function ChainOrderCost() {
                 <div
                   style={{ ...dotTrack, marginRight: narrow ? NARROW_PAD : 0 }}
                   role="img"
-                  aria-label={`${intU(t.cost)} flops${isBest ? ", óptimo" : `, ${ratioText(ratio)} respecto al óptimo`}`}
+                  aria-label={`${intU(t.cost)} flops${isBest ? (en ? ", optimal" : ", óptimo") : `, ${ratioText(ratio)} ${en ? "relative to optimal" : "respecto al óptimo"}`}`}
                 >
                   {ticks.map((e) => (
                     <span
@@ -466,7 +468,7 @@ export default function ChainOrderCost() {
                     >
                       {isBest ? (
                         <>
-                          <Check size={12} aria-hidden="true" /> óptimo
+                          <Check size={12} aria-hidden="true" /> {en ? "optimal" : "óptimo"}
                         </>
                       ) : (
                         ratioText(ratio)
@@ -488,10 +490,10 @@ export default function ChainOrderCost() {
                   >
                     {isBest ? (
                       <>
-                        <Check size={12} aria-hidden="true" /> óptimo
+                        <Check size={12} aria-hidden="true" /> {en ? "optimal" : "óptimo"}
                       </>
                     ) : (
-                      `${ratioText(ratio)} respecto al óptimo`
+                      (en ? `${ratioText(ratio)} relative to optimal` : `${ratioText(ratio)} respecto al óptimo`)
                     )}
                   </div>
                 )}
@@ -501,7 +503,13 @@ export default function ChainOrderCost() {
         </div>
         <div style={{ marginTop: 14 }}>
           <Callout tone="info">
-            <RichText text={preset.note} />
+            <RichText text={en ? ({
+xyz: '$(\\vb{x}\\vb{y}\\T)\\vb{z}$ constructs an entire $n \\times n$ matrix only to reduce it to a vector; $\\vb{x}(\\vb{y}\\T\\vb{z})$ is a scalar times a vector.',
+abx: 'If you only need $(\\mat{A}\\mat{B})\\vb{x}$, do not form $\\mat{A}\\mat{B}$: $\\mat{A}(\\mat{B}\\vb{x})$ uses two matrix-vector products.',
+lora: 'For one vector, apply the low-rank adapter $\\mat{B}\\mat{A}$ ($d \\times r$ by $r \\times k$) as $\\mat{B}(\\mat{A}\\vb{x})$: it costs $2r(d + k)$ instead of $2drk + 2dk$. For large-batch inference, adding $\\mat{B}\\mat{A}$ to $\\mat{W}$ once can pay off: the fixed cost is amortized across tokens.',
+attn: 'With softmax, $\\softmax(\\mat{Q}\\mat{K}\\T)\\mat{V}$ requires computing the $T^2$ entries of $\\mat{Q}\\mat{K}\\T$. Linear attention removes softmax precisely to allow grouping as $\\mat{Q}(\\mat{K}\\T\\mat{V})$.',
+four: 'Four factors have five orders; with $k$ factors there are the Catalan number $C_{k-1}$, growing exponentially (order $4^k/k^{3/2}$). Notice that the balanced order can be the worst.',
+} as Record<string, string>)[presetKey] : preset.note} />
           </Callout>
         </div>
       </div>

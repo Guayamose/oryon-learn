@@ -1,0 +1,738 @@
+---
+lesson: m07-l14
+status: completa
+summary: "Study how many bits per symbol are needed to reconstruct a source at average distortion D. Define the rate–distortion function as a mutual-information minimum, derive it for binary and Gaussian sources, implement Blahut–Arimoto and interpret learned compression and β-VAE through an objective that trades rate against distortion."
+objectives:
+  - "Define R(D) and prove that it is nonincreasing and convex."
+  - "Compute R(D) for a Bernoulli source with Hamming distortion and a Gaussian source with squared error."
+  - "Solve reverse water filling for a Gaussian vector with components of different variances."
+  - "Implement Blahut–Arimoto for R(D) and trace its curve by varying the multiplier."
+  - "Interpret learned image compression and β-VAE as points on a rate–distortion curve."
+---
+
+import RdCurveBinary from '@/widgets/m07/l14/RdCurveBinary';
+import ReverseWaterFilling from '@/widgets/m07/l14/ReverseWaterFilling';
+import BaRdSweep from '@/widgets/m07/l14/BaRdSweep';
+import BetaVaeRdPlane from '@/widgets/m07/l14/BetaVaeRdPlane';
+
+## Motivation: how much can be lost, and at what price?
+
+So far this module has considered **lossless** compression: the <Ref to="m07.source-coding-theorem">source coding theorem</Ref> says a memoryless source cannot be described with fewer than $H(X)$ bits per symbol if exact recovery is required. But most compression we use daily deliberately loses information:
+
+- **JPEG, MP3, video codecs.** A 12-megapixel photo occupies 36 MB raw and about 3 MB as JPEG. The original pixels are not recovered; what is recovered is visually indistinguishable to the eye.
+- **Weight quantization.** A language model with 16-bit weights is served with 4 bits per weight. Each weight changes slightly, and what matters is how much the model's loss worsens.
+- **Latent spaces.** Latent diffusion compresses an image of $512 \times 512 \times 3$ into a tensor of $64 \times 64 \times 4$, 48 times smaller, and generates in that space. The autoencoder producing it is a lossy codec.
+
+For a continuous source, lossless compression does not even make sense in this setting: describing a real number exactly requires infinitely many bits. The right question is the one Shannon posed in 1959: **if average distortion $D$ is tolerated, what is the minimum number of bits per symbol?** The answer is a function, the **rate-distortion function** $R(D)$. This lesson builds it, calculates it for important cases and connects it to learned compression.
+
+Start with the simplest source: equally likely bits, $X_i \iid \Bern(1/2)$, and **Hamming distortion**, the fraction of bits incorrectly reconstructed. If we tolerate $D = 0.11$, the obvious strategy is to send a fraction of bits unchanged and guess the rest by coin toss (failing half the time). To fail on $11\,\%$ overall, we must guess $22\,\%$ of the bits, giving rate $0.78$ bits per symbol. Can we do better? The cell compares that strategy with two **block** quantizers: replace each block with the nearest word in a small codebook.
+
+```python run title="Concrete strategies versus Shannon's limit"
+from itertools import product
+from math import log2
+
+def h2(x):
+    return 0.0 if x in (0, 1) else -x * log2(x) - (1 - x) * log2(1 - x)
+
+def R_binaria(D):                       # el resultado que demostraremos: R(D) = 1 - h2(D) para Bern(1/2)
+    return max(0.0, 1 - h2(D)) if D < 0.5 else 0.0
+
+def ingenua(D):                         # enviar una fracción de los bits y adivinar el resto
+    return max(0.0, 1 - 2 * D)
+
+def cuantizador(diccionario, n):
+    """Cada bloque de n bits se sustituye por la palabra más cercana. Devuelve (tasa, distorsión por bit)."""
+    total = 0
+    for w in product([0, 1], repeat=n):
+        total += min(sum(a != b for a, b in zip(w, c)) for c in diccionario)
+    return log2(len(diccionario)) / n, total / (n * 2**n)
+
+G = [[1, 0, 0, 0, 1, 1, 0], [0, 1, 0, 0, 1, 0, 1], [0, 0, 1, 0, 0, 1, 1], [0, 0, 0, 1, 1, 1, 1]]
+hamming = [tuple(sum(m[i] * G[i][j] for i in range(4)) % 2 for j in range(7)) for m in product([0, 1], repeat=4)]
+
+print("estrategia              tasa     D      ingenua(D)   R(D)")
+for nombre, (R, D) in [("mayoría de 3", cuantizador([(0,) * 3, (1,) * 3], 3)),
+                       ("mayoría de 5", cuantizador([(0,) * 5, (1,) * 5], 5)),
+                       ("Hamming (7, 4)", cuantizador(hamming, 7))]:
+    print(f"{nombre:20s}  {R:6.4f}  {D:6.4f}     {ingenua(D):6.4f}    {R_binaria(D):6.4f}")
+print(f"\ncon D = 0.11: ingenua {ingenua(0.11):.4f} bits, límite R(0.11) = {R_binaria(0.11):.4f} bits")
+```
+
+Both quantizers clearly improve on the naive strategy. The $(7, 4)$ Hamming quantizer represents each 7-bit block by one of its 16 words (4 bits), and because every block lies within distance 1 of a word (the code is perfect), it misses $12.5\,\%$ of the bits at $0.571$ bits per symbol, where the naive method would need $0.75$. But the limit lies lower still: with $D = 0.11$, **half a bit per symbol** suffices, $R(0.11) = 0.5001$. The seemingly reasonable naive strategy wastes $36\,\%$ of the rate. This lesson explains where $0.5$ comes from, why it cannot be beaten and how it is achieved.
+
+Unless stated otherwise, $\log$ is the base-2 logarithm and rate is measured in bits per source symbol.
+
+## Distortion, lossy codes and the operational problem
+
+A source $X$ takes values in an alphabet $\mathcal{X}$ and is reconstructed in a reproduction alphabet $\hat{\mathcal{X}}$, which may differ (for example, a color image is reproduced using a 256-color palette).
+
+<Definition title="Distortion measure">
+A **distortion measure** is a function $d: \mathcal{X} \times \hat{\mathcal{X}} \to [0, \infty)$ describing the cost of reproducing $x$ as $\hat x$. For blocks use the average, $d(x^n, \hat x^n) = \frac1n \sum_{i=1}^n d(x_i, \hat x_i)$. The two we use are:
+
+- **Hamming**: $d(x, \hat x) = \ind[x \ne \hat x]$; mean distortion is the error probability per symbol.
+- **Squared error**: $d(x, \hat x) = (x - \hat x)^2$; mean distortion is mean squared error.
+
+Distortion is **bounded** if $d_{\max} = \max_{x, \hat x} d(x, \hat x) < \infty$.
+</Definition>
+
+<Definition title="Lossy code and achievable rate">
+A code $(2^{nR}, n)$ consists of encoder $f_n: \mathcal{X}^n \to \{1, \dots, 2^{nR}\}$ and decoder $g_n: \{1, \dots, 2^{nR}\} \to \hat{\mathcal{X}}^n$. Its distortion is $\E\big[d(X^n, g_n(f_n(X^n)))\big]$. Pair $(R, D)$ is **achievable** if a sequence of codes $(2^{nR}, n)$ exists with $\limsup_n \E[d(X^n, g_n(f_n(X^n)))] \le D$. The **operational rate-distortion function** is the infimum of rates $R$ with $(R, D)$ achievable.
+</Definition>
+
+The encoder chooses one of $2^{nR}$ indices, so uses $nR$ bits per block, $R$ per symbol. The problem is to find, for each $D$, the lowest rate at which arbitrarily long codes exist. Two values of $D$ bound the problem:
+
+- $D_{\min} = \E\big[\min_{\hat x} d(X, \hat x)\big]$: below this no code works (for Hamming and squared error, $D_{\min} = 0$).
+- $D_{\max} = \min_{\hat x} \E[d(X, \hat x)]$: with $D \ge D_{\max}$ it suffices always to reproduce the same symbol $\hat x^*$, which minimizes average distortion, **without sending anything**. For Hamming on a $\Bern(p)$, $D_{\max} = \min(p, 1-p)$; for squared error, $D_{\max} = \Var(X)$, reproducing the mean.
+
+As in lossless compression, the operational definition is intractable as written: an infimum over all codes of all lengths. Shannon replaced it with an optimization over **a single symbol**.
+
+## The rate-distortion function
+
+The key idea is to view the (source, reproduction) pair as a channel: encoder and decoder together turn $X$ into $\hat X$ through conditional distribution $Q(\hat x \mid x)$, the **test channel**. But here the channel is not given, as in <Ref to="m07-l09">lesson 9</Ref>: **we choose it**, seeking the one that transmits the least information compatible with tolerated distortion.
+
+<Definition title="Rate-distortion function">
+For source $X \sim p$ and distortion measure $d$, the <Concept id="m07.rate-distortion-function">rate-distortion function</Concept> is
+
+$$
+R(D) = \min_{Q(\hat x \mid x)\,:\ \E_{p \times Q}[d(X, \hat X)] \le D} I(X; \hat X), \qquad D \ge D_{\min},
+$$
+
+where the minimum ranges over test channels with mean distortion at most $D$. We write $I(p, Q)$ for the <Ref to="m07.mutual-information">mutual information</Ref> of input $p$ through channel $Q$, and $q = pQ$ for the reproduction marginal.
+</Definition>
+
+For finite alphabets the minimum exists: the feasible-channel set is compact (the constraint is linear in $Q$) and mutual information is continuous. It is dual to the capacity problem: there we **maximize** $I$ over input with channel fixed; here we **minimize** $I$ over channel with input fixed. Since $I(p, Q)$ is **convex in $Q$** (proved in lesson 9), this is a convex optimization problem, which structures everything that follows.
+
+<Theorem title="Properties of R(D)">
+For finite alphabets:
+
+1. $R(D)$ is nonincreasing in $D$.
+2. $R(D)$ is convex in $D \ge D_{\min}$, and therefore continuous on $(D_{\min}, \infty)$.
+3. $R(D) = 0$ if and only if $D \ge D_{\max}$, and $R$ is strictly decreasing on $[D_{\min}, D_{\max}]$.
+4. $R(D) \le H(X)$; with Hamming distortion, $R(0) = H(X)$.
+</Theorem>
+
+<Proof>
+(1) If $D_1 \le D_2$, every channel feasible for $D_1$ is feasible for $D_2$: the minimum over a larger set does not increase.
+
+(2) Let $Q_1, Q_2$ be optimal channels for $D_1, D_2$, $\lambda \in [0, 1]$ and $Q_\lambda = \lambda Q_1 + (1 - \lambda) Q_2$ (rowwise mixture). Distortion is linear in $Q$, so $\E_{Q_\lambda}[d] \le \lambda D_1 + (1-\lambda) D_2$: $Q_\lambda$ is feasible for $D_\lambda = \lambda D_1 + (1-\lambda)D_2$. By convexity of mutual information in the channel,
+$$
+R(D_\lambda) \le I(p, Q_\lambda) \le \lambda I(p, Q_1) + (1-\lambda) I(p, Q_2) = \lambda R(D_1) + (1-\lambda) R(D_2).
+$$
+A finite convex function on an interval is continuous in its interior.
+
+(3) If $D \ge D_{\max}$, the channel sending everything to $\hat x^*$ is feasible and has $I = 0$. If $R(D) = 0$, the optimal channel makes $\hat X$ independent of $X$ and then $\E[d] = \sum_{\hat x} q(\hat x)\,\E[d(X, \hat x)] \ge D_{\max}$, hence $D \ge D_{\max}$. A convex, nonincreasing function positive on $[D_{\min}, D_{\max})$ and zero on $D_{\max}$ cannot have horizontal segments in that interval: if $R(D_1) = R(D_2) > 0$ with $D_1 < D_2 < D_{\max}$, convexity between $D_1$ and $D_{\max}$ would give $R(D_2) < R(D_1)$.
+
+(4) $I(X; \hat X) \le H(X)$ always, and with Hamming the identity channel has distortion 0 and $I = H(X)$; any channel with $D = 0$ must be the identity, so $R(0) = H(X)$.
+</Proof>
+
+Convexity has a direct operational interpretation, **time sharing**: if one codec achieves $(R_1, D_1)$ and another $(R_2, D_2)$, using the first for fraction $\lambda$ of blocks and the second for the rest achieves intermediate point $(\lambda R_1 + (1-\lambda)R_2,\ \lambda D_1 + (1-\lambda)D_2)$. Thus the achievable region is convex and its boundary a convex curve. The motivation's “naive” strategy is exactly time sharing between the lossless codec, with $(R, D) = (H(X), 0)$, and one sending nothing, with $(R, D) = (0, D_{\max})$: a chord above the curve.
+
+## The rate-distortion theorem
+
+The definition above minimizes mutual information for **one** symbol; the operational problem concerns arbitrarily long blocks. Their equality is the central theorem.
+
+<Theorem title="Rate-distortion theorem (Shannon, 1959)">
+The <Concept id="m07.rate-distortion-theorem">rate-distortion theorem</Concept>: for a source $X_1, X_2, \dots \iid p$ on a finite alphabet and bounded distortion, the operational rate-distortion function equals $R(D)$. That is:
+
+1. **(Achievability)** For every $R > R(D)$, codes $(2^{nR}, n)$ exist whose mean distortion tends to a value $\le D$.
+2. **(Converse)** Every code $(2^{nR}, n)$ with mean distortion $\le D$ satisfies $R \ge R(D)$.
+</Theorem>
+
+The converse has a short complete proof, worth seeing in full because each inequality has a role.
+
+<Proof>
+**Converse.** Let a code $(2^{nR}, n)$ and $\hat X^n = g_n(f_n(X^n))$ with $\E[d(X^n, \hat X^n)] \le D$. Since $X^n \to f_n(X^n) \to \hat X^n$ is a Markov chain, the <Ref to="m07.data-processing-inequality">data processing inequality</Ref> and the entropy bound for an index give
+$$
+nR \;\ge\; H(f_n(X^n)) \;\ge\; I(X^n; f_n(X^n)) \;\ge\; I(X^n; \hat X^n).
+$$
+Now use that the source is memoryless. By the chain rule, $I(X^n; \hat X^n) = H(X^n) - H(X^n \mid \hat X^n) = \sum_i H(X_i) - \sum_i H(X_i \mid \hat X^n, X^{i-1})$, and since conditioning reduces entropy, $H(X_i \mid \hat X^n, X^{i-1}) \le H(X_i \mid \hat X_i)$. Thus
+$$
+I(X^n; \hat X^n) \;\ge\; \sum_{i=1}^n I(X_i; \hat X_i) \;\ge\; \sum_{i=1}^n R\big(\E[d(X_i, \hat X_i)]\big) \;\ge\; n\,R\Big(\frac1n\sum_{i=1}^n \E[d(X_i, \hat X_i)]\Big) \;\ge\; n R(D).
+$$
+The second inequality is the definition of $R$ (the pair $(X_i, \hat X_i)$ defines a test channel with distortion $\E[d(X_i, \hat X_i)]$), the third is Jensen with convex $R$ and the last uses that $R$ is nonincreasing. Dividing by $n$, $R \ge R(D)$. If distortion only satisfies $\limsup \le D$, the same argument gives $R \ge R(D + \varepsilon)$ for every $\varepsilon > 0$, and continuity of $R$ closes the case $D > D_{\min}$.
+</Proof>
+
+Notice where assumptions enter: independence of $X_i$ (for $H(X^n) = \sum H(X_i)$) and **convexity** of $R$, which prevents unevenly distributing distortion across positions from helping.
+
+**Achievability (sketch).** Fix an optimal channel $Q^*$ for $D$ and its marginal $q^*$, and choose $R > I(p, Q^*) = R(D)$. Draw a codebook of $2^{nR}$ words $\hat x^n(1), \dots, \hat x^n(2^{nR})$ with symbols $\iid q^*$. To encode $x^n$, find a word **jointly typical** with it (in the sense of <Ref to="m07.aep">asymptotic equipartition</Ref> applied to the pair) and send its index. For a typical $x^n$, a random word is jointly typical with probability of order $2^{-n I(X; \hat X)}$: there are about $2^{nH(\hat X \mid X)}$ reproductions compatible with $x^n$ among $2^{nH(\hat X)}$ typical ones. The probability that **none** of the $2^{nR}$ words is jointly typical is
+$$
+\big(1 - 2^{-nI}\big)^{2^{nR}} \le \exp\!\big(-2^{n(R - I)}\big) \xrightarrow[n \to \infty]{} 0 \quad\text{si } R > I.
+$$
+When a jointly typical word exists, block distortion is approximately $\E_{p \times Q^*}[d] \le D$; otherwise it costs at most $d_{\max}$ with vanishing probability. Averaging over random codebooks, mean distortion tends to something $\le D$, so at least one such codebook exists. The rigorous version quantifies joint typicality via strong typicality (Cover and Thomas, section 10.5).
+
+<MarginNote label="Packing versus covering">In channel coding (<Ref to="m07-l10">lesson 10</Ref>) words must be **far** from each other so noise does not confuse them: this is a packing problem requiring $R < I$. Here they must be **close** to all typical source sequences: a covering problem requiring $R > I$. The same typicality estimates apply with the inequality reversed.</MarginNote>
+
+The argument is existential and convergence in $n$ is slow. The cell draws codebooks of $2^{n/2}$ words (rate $\tfrac12$) for equally likely bits and measures mean nearest-neighbor distortion. The limit is $D(\tfrac12) = 0.110$, the value with $R(D) = \tfrac12$.
+
+```python run title="Random coding: the limit is reached, but slowly"
+import numpy as np
+
+rng = np.random.default_rng(0)
+cuenta = np.array([bin(i).count("1") for i in range(1 << 12)], dtype=np.uint8)
+def popcount(a):                                 # bits a 1 de enteros de hasta 24 bits
+    return cuenta[a & 0xFFF] + cuenta[(a >> 12) & 0xFFF]
+
+print(" n    palabras   distorsión media   (límite D(1/2) = 0.110)")
+for n in [4, 8, 12, 16, 20, 24]:
+    diccionario = rng.integers(0, 1 << n, size=1 << (n // 2))     # tasa R = 1/2: 2^(n/2) palabras de n bits
+    fuente = rng.integers(0, 1 << n, size=300)                     # 300 bloques de bits equiprobables
+    D = np.mean([popcount(diccionario ^ x).min() for x in fuente]) / n
+    print(f"{n:2d}  {1 << (n // 2):8d}       {D:.4f}")
+```
+
+With $n = 24$, a randomly drawn codebook of 4096 words stays around $0.147$, still far from $0.110$ and worse than the Hamming code at a slightly higher rate. Random coding is a **proof** that the limit is achievable, not a practical algorithm; real codes (lattice, LDPC or polar-code quantization, and *trellis coded quantization*) approach it with structure.
+
+## Binary source: R(D) = h₂(p) − h₂(D)
+
+Now we can calculate the number in the motivation. The tool is the same as for binary symmetric channel capacity, in reverse.
+
+<Theorem title="R(D) of a Bernoulli source">
+For $X \sim \Bern(p)$ with Hamming distortion,
+$$
+R(D) = \begin{cases} h_2(p) - h_2(D), & 0 \le D \le \min(p, 1-p), \\ 0, & D > \min(p, 1-p), \end{cases}
+$$
+where $h_2$ is <Ref to="m07.binary-entropy-function">binary entropy</Ref>.
+</Theorem>
+
+<Proof>
+Assume $p \le \tfrac12$ (the other case is symmetric) and $D \le p$. Let $\oplus$ be addition modulo 2.
+
+**Lower bound.** For any test channel with $\Pr(X \ne \hat X) = \E[d] \le D$,
+$$
+I(X; \hat X) = H(X) - H(X \mid \hat X) = h_2(p) - H(X \oplus \hat X \mid \hat X) \ge h_2(p) - H(X \oplus \hat X) \ge h_2(p) - h_2(D).
+$$
+The middle equality uses that, given $\hat X$, $X$ and $X \oplus \hat X$ determine each other. The last inequality uses $X \oplus \hat X \sim \Bern(\E[d])$ with $\E[d] \le D \le \tfrac12$, and that $h_2$ increases on $[0, \tfrac12]$.
+
+**Achievability.** Construct the channel **backward**: $\hat X \sim \Bern(r)$ and $X = \hat X \oplus Z$ with independent $Z \sim \Bern(D)$. For $X$ to have the correct distribution, $r(1-D) + (1-r)D = p$, that is $r = \frac{p - D}{1 - 2D}$, which lies in $[0, 1]$ exactly when $D \le p$. Then $\E[d] = \Pr(Z = 1) = D$ and $I(X; \hat X) = H(X) - H(Z) = h_2(p) - h_2(D)$: both inequalities are equalities.
+</Proof>
+
+For the fair coin, $R(0.11) = 1 - h_2(0.11) = 0.5001$: the half bit in the motivation. The optimal test channel is best read backward: **the source is the reproduction plus independent noise** $\Bern(D)$. It is the binary symmetric channel of lesson 9, and the coincidence is not accidental: $1 - h_2(\varepsilon)$ was the capacity of $\mathrm{BSC}(\varepsilon)$, and now $1 - h_2(D)$ is the rate needed for distortion $D$. Forward, the channel is $Q(\hat x \mid x) = \Pr(\hat X = \hat x)\Pr(X = x \mid \hat X = \hat x)/p(x)$; for $p \ne \tfrac12$ it is not symmetric.
+
+<Figure title="A coin's R(D) curve" interactive caption="Left: the (distortion, rate) plane. The shaded region above the curve is achievable; below it, nothing is. The dashed orange line is the naive strategy (send a fraction of bits losslessly and reproduce the most likely symbol for the rest), and red points are real block quantizers with their index compressed by ideal entropy coding. Right: the optimal test channel for the chosen distortion, with band widths $p(x)Q(\hat x \mid x)$. Start at $p = 0.5$, $D = 0.11$: how much does the limit save over the naive strategy? Lower $p$ to $0.2$: where does the curve meet the horizontal axis now, and why? Set $D$ to zero and check that the curve ends at $h_2(p)$.">
+  <RdCurveBinary client:visible locale="en" />
+</Figure>
+
+What to notice in the figure:
+
+1. **The curve is convex and the naive strategy is a chord.** It goes from $(0, h_2(p))$ to $(\min(p, 1-p), 0)$ below the chord joining its endpoints. Halfway, with $p = \tfrac12$ and $D = 0.25$, the limit is $0.189$ bits versus $0.5$.
+2. **Block quantizers lie between the chord and curve.** Majority of 3 achieves $(0.25, 0.333)$ and Hamming $(7, 4)$, $(0.125, 0.571)$. Longer, better-structured blocks approach the curve; none cross it.
+3. **The test channel corrupts the rare symbol more.** With $p = 0.2$ and $D = 0.1$, the reproduction has $r = 0.125$ and the forward channel is $Q(\hat 1 \mid 0) = 0.016$, $Q(\hat 1 \mid 1) = 0.563$: it almost never invents ones but erases almost half of those present. Errors concentrate where they are cheapest in bits.
+4. **The slope diverges near $D = 0$.** $R'(D) = -\log\frac{1-D}{D} \to -\infty$: the last errors are most expensive to eliminate.
+
+## Gaussian sources: R(D) = ½ log(σ²/D)
+
+For a continuous source with squared error, the definition of $R(D)$ is the same with densities (and the coding theorem extends under appropriate assumptions; it holds for the Gaussian). The new tool is <Ref to="m07.gaussian-maximum-entropy">Gaussian maximum entropy</Ref>: among variables with second moment $\E[W^2] \le s$, the one with greatest <Ref to="m07.differential-entropy">differential entropy</Ref> is $\Normal(0, s)$, with $h = \frac12\log(2\pi e\, s)$.
+
+<Theorem title="R(D) of a Gaussian source">
+The <Concept id="m07.gaussian-rate-distortion">Gaussian rate-distortion function</Concept>: for $X \sim \Normal(0, \sigma^2)$ with squared error,
+$$
+R(D) = \begin{cases} \dfrac12 \log \dfrac{\sigma^2}{D}, & 0 < D \le \sigma^2, \\[2mm] 0, & D > \sigma^2. \end{cases}
+$$
+Equivalently, the distortion-rate function is $D(R) = \sigma^2\, 2^{-2R}$.
+</Theorem>
+
+<Proof>
+**Lower bound.** For any test channel with $\E[(X - \hat X)^2] \le D$,
+$$
+I(X; \hat X) = h(X) - h(X \mid \hat X) = h(X) - h(X - \hat X \mid \hat X) \ge h(X) - h(X - \hat X) \ge \tfrac12\log(2\pi e\sigma^2) - \tfrac12\log(2\pi e D) = \tfrac12\log\tfrac{\sigma^2}{D}.
+$$
+The second equality is translation invariance of differential entropy (given $\hat X$, subtracting $\hat X$ is a translation), the first inequality is that conditioning reduces entropy, and the second is maximum entropy applied to $W = X - \hat X$, with $\E[W^2] \le D$.
+
+**Achievability.** Backward: $\hat X \sim \Normal(0, \sigma^2 - D)$ and $X = \hat X + Z$ with independent $Z \sim \Normal(0, D)$. Then $X \sim \Normal(0, \sigma^2)$, $\E[(X - \hat X)^2] = D$ and $I(X; \hat X) = h(X) - h(Z) = \frac12\log\frac{\sigma^2}{D}$. For $D > \sigma^2$, $\hat X = 0$ suffices.
+</Proof>
+
+Three ways to read the formula:
+
+- **Every bit divides distortion by 4.** $D(R) = \sigma^2 2^{-2R}$ means signal-to-noise ratio improves by $10\log_{10} 4 = 6.02$ dB per bit, the rule of thumb for analog-to-digital converters. With $\sigma^2 = 1$ and $D = 0.25$ exactly 1 bit is needed.
+- **The optimal reproduction has less variance than the source.** Forward, the channel is $\hat X = a X + V$ with $a = 1 - D/\sigma^2$ and independent $V \sim \Normal\big(0, a D\big)$: reconstruction **shrinks** the source toward its mean. $\Var(\hat X) = \sigma^2 - D < \sigma^2$. This detail reappears as blur in learned codecs.
+- **The Gaussian is the hardest source.** For any source with variance $\sigma^2$, the same linear channel $\hat X = aX + V$ has the same distortion (depending only on second moments) and $I(X; aX + V) = h(aX + V) - h(V) \le \frac12\log(2\pi e(a^2\sigma^2 + \Var V)) - h(V) = \frac12\log\frac{\sigma^2}{D}$. Thus $R(D) \le \frac12\log\frac{\sigma^2}{D}$ for **every** source of variance $\sigma^2$: among sources with given variance, the Gaussian requires the most bits. Conversely, the lower-bound argument gives the **Shannon lower bound** $R(D) \ge h(X) - \frac12\log(2\pi e D)$, used when studying quantizers.
+
+### Gaussian vectors and reverse water-filling
+
+Now consider vector source $\vb{X} = (X_1, \dots, X_k)$ with independent components $X_i \sim \Normal(0, \sigma_i^2)$ and total distortion $\E\norm{\vb{X} - \hat{\vb{X}}}^2 = \sum_i \E(X_i - \hat X_i)^2 \le D$. How is distortion allocated among components?
+
+<Theorem title="Reverse water-filling">
+For independent components $X_i \sim \Normal(0, \sigma_i^2)$,
+$$
+R(D) = \sum_{i=1}^k \frac12\log\frac{\sigma_i^2}{D_i}, \qquad D_i = \begin{cases} \theta, & \theta < \sigma_i^2, \\ \sigma_i^2, & \theta \ge \sigma_i^2, \end{cases}
+$$
+with level $\theta$ chosen so $\sum_i D_i = D$. Components with $\sigma_i^2 \le \theta$ receive no bits.
+</Theorem>
+
+<Proof>
+**Reduction to components.** Since components are independent, the same converse argument (chain rule and conditioning reduces entropy) gives $I(\vb{X}; \hat{\vb{X}}) \ge \sum_i I(X_i; \hat X_i) \ge \sum_i R_i(D_i')$, with $D_i' = \E(X_i - \hat X_i)^2$ and $R_i(t) = \max\{0, \frac12\log(\sigma_i^2/t)\}$. Thus $R(D) \ge \min\{\sum_i R_i(D_i) : \sum_i D_i \le D,\ D_i \ge 0\}$, and equality is achieved with independent Gaussian test channels per component, each with its $D_i$.
+
+**Optimal allocation.** It suffices to consider $0 < D_i \le \sigma_i^2$ (giving a component more distortion than its variance saves nothing). Problem $\min \sum_i \frac12\log\frac{\sigma_i^2}{D_i}$ with $\sum_i D_i = D$ and $D_i \le \sigma_i^2$ is convex (the function is convex in each $D_i$ and constraints are linear), so KKT conditions suffice. With multiplier $\nu$ for the sum and $\mu_i \ge 0$ for $D_i \le \sigma_i^2$, stationarity is $-\frac{\log e}{2 D_i} + \nu + \mu_i = 0$. If $D_i < \sigma_i^2$, complementary slackness gives $\mu_i = 0$ and $D_i = \frac{\log e}{2\nu} =: \theta$, the same value for all. If $D_i = \sigma_i^2$, $\mu_i \ge 0$ requires $\sigma_i^2 \le \theta$. This is exactly the stated rule, and $\theta$ is fixed by $\sum_i D_i = D$ (the sum is continuous and increasing in $\theta$).
+</Proof>
+
+The name comes from the picture: variances are bars and distortion is water rising to level $\theta$. What remains **submerged** is each component's distortion; what **protrudes** above the water, $\sigma_i^2 - \theta$, is reproduction variance $\hat X_i$, what is actually encoded. It reverses power allocation (<Ref to="m07.water-filling">water-filling</Ref>) for the Gaussian channel in <Ref to="m07-l11">lesson 11</Ref>: there water (power) is poured over noise and channels with **little** noise are used; here components with **little** variance are discarded.
+
+**Correlated sources and PCA.** If $\vb{X} \sim \Normal(\vb{0}, \mat{\Sigma})$ with $\mat{\Sigma} = \mat{U}\mat{\Lambda}\mat{U}\T$, coordinates $\vb{Y} = \mat{U}\T\vb{X}$ are independent with variances $\lambda_i$, the eigenvalues. A rotation changes neither squared error ($\norm{\mat{U}\T\vb{v}} = \norm{\vb{v}}$) nor mutual information (it is invertible), so **$R(D)$ is water-filling over the eigenvalues of $\mat{\Sigma}$**. The optimal codec rotates into the principal-component basis, discards directions with eigenvalue below $\theta$ and encodes the rest with equal distortion $\theta$. PCA truncation, appearing in module 12 as the best low-rank linear approximation, is the “discard” part of this result; JPEG transform coding (the DCT approximates image-block eigenvectors) is the “rotate then quantize” part.
+
+<Figure title="Reverse water-filling" interactive caption="Left: variances $\sigma_i^2$ of eight independent components. Water rises to level $\theta$: each bar's submerged part is its distortion $D_i = \min(\theta, \sigma_i^2)$ and the blue part above water is encoded; above are each component's bits. Top right, the vector's $R(D)$ curve compared with allocating the same total bits equally across components (orange). Below, the two largest components in rotated coordinates as correlated data: the gray cloud is the source and magenta is reconstruction by the optimal test channel. Press ▶ to lower the level. When does the last component start receiving bits? What happens to the magenta cloud when $\theta$ exceeds the second variance? Try “Isotropic”: what is special about it?">
+  <ReverseWaterFilling client:visible locale="en" />
+</Figure>
+
+Takeaways from the figure:
+
+- **All encoded components lose the same amount.** With the decaying spectrum and $\theta = 0.303$, six components receive bits and the two smallest (variances $0.28$ and $0.18$) are discarded. Counterintuitively, distortion is not allocated in proportion to variance, but equally while possible.
+- **Allocating bits equally is costly.** At that point ($6.47$ total bits, distortion $2.28$), giving every component the same bits gives distortion $3.59$, $57\,\%$ higher: it spends bits on components worth less than the water level and skimps on large ones.
+- **Reconstruction collapses onto principal axes.** When $\theta$ exceeds the second variance, the magenta cloud flattens onto a line, the first principal axis: its conditional mean $\E[\hat{\vb{X}} \mid \vb{X}]$ is the PCA projection shrunk by $1 - \theta/\sigma_1^2$, and the channel adds noise along that axis.
+- **Isotropic: nothing to discard.** With all variances equal, either all or none are encoded, and the curve is $R(D) = \frac{k}{2}\log\frac{k\sigma^2}{D}$.
+
+## The Lagrangian and Blahut-Arimoto algorithm
+
+Outside closed-form cases, $R(D)$ is calculated numerically, using the same approach as capacity: duality and alternating minimization. Instead of imposing constraint $\E[d] \le D$, penalize it.
+
+<Definition title="Rate-distortion Lagrangian">
+For $\beta \ge 0$, the <Concept id="m07.rate-distortion-lagrangian">rate-distortion Lagrangian</Concept> is
+$$
+\mathcal{L}_\beta(Q) = I(p, Q) + \beta\,\E_{p \times Q}[d(X, \hat X)], \qquad F(\beta) = \min_Q \mathcal{L}_\beta(Q).
+$$
+Multiplier $\beta$ is the price of distortion in bits: how much rate one is willing to pay to reduce distortion by one unit.
+</Definition>
+
+<Theorem title="The Lagrangian traces the curve">
+1. If $Q_\beta$ minimizes $\mathcal{L}_\beta$ and $D_\beta = \E_{Q_\beta}[d]$, then $R(D_\beta) = I(p, Q_\beta)$, and line $R + \beta D = F(\beta)$ touches the curve at $D_\beta$ with the curve above it: $R(D) \ge F(\beta) - \beta D$ for every $D$. In particular, $-\beta$ is a slope of the curve at $D_\beta$.
+2. For $D_{\min} < D < D_{\max}$, $R(D) = \max_{\beta \ge 0}\big[F(\beta) - \beta D\big]$, and an $\beta$ exists whose minimizer achieves that point.
+</Theorem>
+
+<Proof>
+(1) For any $Q$, $I(p, Q) + \beta\,\E_Q[d] \ge F(\beta) = I(p, Q_\beta) + \beta D_\beta$. If $\E_Q[d] \le D_\beta$, this gives $I(p, Q) \ge I(p, Q_\beta) + \beta(D_\beta - \E_Q[d]) \ge I(p, Q_\beta)$: $Q_\beta$ is optimal for constraint $D_\beta$. For the supporting line, take $Q$ optimal for any $D$: $R(D) + \beta D \ge I(p, Q) + \beta\,\E_Q[d] \ge F(\beta)$.
+
+(2) $F(\beta) - \beta D$ is the <Ref to="m06.lagrange-dual-function">dual function</Ref> of the problem defining $R(D)$, so $R(D) \ge \max_\beta [F(\beta) - \beta D]$ is <Ref to="m06.weak-duality">weak duality</Ref>. The problem is convex and, if $D > D_{\min}$, the channel reproducing each $x$ by its nearest $\hat x$ has distortion $D_{\min} < D$: Slater's condition holds and there is <Ref to="m06.strong-duality">strong duality</Ref>, with optimal multiplier $\beta^* \ge 0$. If $D < D_{\max}$, the constraint is active ($R$ is strictly decreasing) and the minimizer of $\mathcal{L}_{\beta^*}$ satisfying it with equality is optimal.
+</Proof>
+
+Thus **sweeping $\beta$ traces the curve**, from endpoint $(D_{\max}, 0)$ at small $\beta$ to endpoint $(D_{\min}, R(D_{\min}))$ with $\beta \to \infty$, and $\beta$ is minus the slope: $R'(D_\beta) = -\beta$ where the curve is differentiable. For the fair coin, $R'(D) = -\log\frac{1-D}{D}$, so point $D = 0.11$ corresponds to $\beta = \log\frac{0.89}{0.11} = 3.02$ bits per unit of distortion. For the Gaussian, $R'(D) = -\frac{\log e}{2D}$ and $D_\beta = \frac{\log e}{2\beta}$.
+
+### The optimal test channel has Gibbs form
+
+To minimize $\mathcal{L}_\beta$ use the compensation identity from lesson 9: for any distribution $q'$ over $\hat{\mathcal{X}}$,
+$$
+\sum_x p(x)\,\KL\big(Q(\cdot \mid x)\,\|\,q'\big) = I(p, Q) + \KL(pQ\,\|\,q') \ge I(p, Q),
+$$
+with equality only if $q'$ is marginal $pQ$. Therefore $F(\beta) = \min_{Q,\, q'} G(Q, q')$ with
+$$
+G(Q, q') = \sum_x p(x)\Big[\KL\big(Q(\cdot \mid x)\,\|\,q'\big) + \beta \sum_{\hat x} Q(\hat x \mid x)\, d(x, \hat x)\Big].
+$$
+For fixed $q'$, the bracket for each $x$ is exactly the functional of the <Ref to="m07.gibbs-variational-principle">Gibbs variational principle</Ref> from <Ref to="m07-l13">lesson 13</Ref>, with energy $d(x, \cdot)$ and reference measure $q'$: it equals $-\log Z(x) + \KL\big(Q(\cdot \mid x)\,\|\,G_x\big)$, where $G_x$ is the <Ref to="m07.gibbs-distribution">Gibbs distribution</Ref>
+$$
+G_x(\hat x) = \frac{q'(\hat x)\, 2^{-\beta d(x, \hat x)}}{Z(x)}, \qquad Z(x) = \sum_{\hat x} q'(\hat x)\, 2^{-\beta d(x, \hat x)}.
+$$
+Thus the best channel for fixed $q'$ is Gibbs, and the best $q'$ for fixed $Q$ is its marginal. At the optimum both conditions hold: **the optimal test channel weights each reproduction by its frequency and penalizes it exponentially for its distortion**, at temperature $1/\beta$. With small $\beta$ (high temperature) the channel ignores distortion and copies the marginal; with large $\beta$ it concentrates on the nearest reproduction.
+
+Alternating the two exact minimizations gives Blahut's algorithm (1972), a sibling of the <Ref to="m07.blahut-arimoto">capacity</Ref> algorithm:
+
+$$
+Q_k(\hat x \mid x) = \frac{q_k(\hat x)\,2^{-\beta d(x, \hat x)}}{Z_k(x)}, \qquad q_{k+1}(\hat x) = \sum_x p(x)\, Q_k(\hat x \mid x) = q_k(\hat x)\, c_k(\hat x), \qquad c_k(\hat x) = \sum_x \frac{p(x)\,2^{-\beta d(x, \hat x)}}{Z_k(x)}.
+$$
+
+This is another **multiplicative update**: each reproduction multiplies its probability by $c_k(\hat x)$, measuring how much nearby $x$ “claim” it. Each step lowers $G$, which is bounded below, and the sequence converges to the minimum (Csiszár and Tusnády, 1984). As in capacity, there are bounds on both sides at each iteration. With $D_k = \E_{Q_k}[d]$:
+
+$$
+L_k = -\beta D_k - \sum_x p(x)\log Z_k(x) - \log\max_{\hat x} c_k(\hat x) \;\le\; R(D_k) \;\le\; I(p, Q_k).
+$$
+
+The upper bound is immediate: $Q_k$ is a channel with distortion $D_k$. The lower bound follows from duality. For any channel $Q$ with marginal $q_Q$ and distortion $\le D_k$, with $\lambda(x) = 1/\big(Z_k(x)\max c_k\big)$, Gibbs' inequality applied to mass $p(x)Q(\hat x \mid x)$ against unnormalized weights $p(x)q_Q(\hat x)\lambda(x)2^{-\beta d(x, \hat x)}$ gives $I(p, Q) - \sum_x p(x)\log\lambda(x) + \beta\,\E_Q[d] \ge -\log\sum_{\hat x} q_Q(\hat x)\,\frac{c_k(\hat x)}{\max c_k} \ge 0$, which is $I(p, Q) \ge L_k$. Substituting Gibbs form into $I(p, Q_k)$ yields the exact gap:
+
+$$
+I(p, Q_k) - L_k = \log\max_{\hat x} c_k(\hat x) - \sum_{\hat x} q_{k+1}(\hat x)\log c_k(\hat x) \;\ge\; 0,
+$$
+
+which vanishes exactly when $c_k$ is constant on used reproductions and no greater on the others; since $\sum_{\hat x} q_k(\hat x)\, c_k(\hat x) = 1$, that constant is 1. This is the KKT condition: **at the optimum, each used reproduction is claimed exactly as much as it is used** ($c = 1$), and unused ones at most that much ($c \le 1$).
+
+<Figure title="Blahut-Arimoto sweeping β" interactive caption="A 4-symbol source with editable distortion matrix. For each $\beta$, Blahut-Arimoto minimizes $I + \beta\,\E[d]$ from a uniform marginal and produces a point on the curve (left), where magenta line $R + \beta D = F(\beta)$ touches it from below. Below are the iterations needed to close the gap. Right: test channel $Q(\hat x \mid x)$ (rows: source; columns: reproduction; bars: marginal $q(\hat x)$) and marginal versus $\beta$. Press ▶: how many reproduction symbols are initially used, and which? What happens to iterations just as a symbol is born? With “Two groups”, why does distortion fall so much with a small change in $\beta$?">
+  <BaRdSweep client:visible locale="en" />
+</Figure>
+
+What to look for:
+
+- **From collapsing everything to identity.** With small $\beta$ all channel rows are equal: everything is reproduced by the symbol minimizing mean distortion (in the first example $\hat x_2$, closest to the source mean) and rate is zero. As $\beta$ increases, new reproductions appear until the channel is identity, with $D \to 0$ and $R \to H(X)$.
+- **Reproduction symbols split.** On the plot of $q(\hat x)$ against $\beta$, each symbol is born at a critical $\beta$ when its $c(\hat x)$ reaches 1. In the line example one is even used, abandoned and returns: the solution rearranges reproductions like soft $k$-means gaining centers as temperature drops. (The analogy is literal: module 12 will cover $k$-means as vector quantization and deterministic annealing as this same algorithm.)
+- **Convergence slows near a split.** Iterations surge from tens to thousands at critical $\beta$ and small $\beta$: the direction in which a symbol gains or loses mass is nearly flat. This parallels almost-abandoned inputs in capacity.
+- **A sharp fall in $D$ is an almost straight section of the curve.** In “Two groups”, distortion falls from $1.8$ to $1.1$ while $\beta$ barely moves from $0.29$ to $0.35$: $\hat x_1$ is born and replaces $\hat x_2$ as representative of the first group. Since the curve's slope is $-\beta$, it is nearly straight there. The fall is continuous (with very fine tolerance $D(\beta)$ does not jump), but illustrates the limit: if $D$ jumped at fixed $\beta$, the supporting line would touch the curve along a whole segment (two solutions with the same $\beta$ and everything between them by time sharing), and sweeping $\beta$ would give only its endpoints.
+
+## Implementation from scratch
+
+First, Blahut-Arimoto with its bounds, validated against the binary formula and relation $\beta = -R'(D)$, and the sweep of the figure's four-symbol source.
+
+```python run title="Blahut-Arimoto for R(D), with bounds"
+import numpy as np
+
+def blahut_rd(p, d, beta, tol=1e-9, max_iter=20_000):
+    """Minimiza I(X; Xh) + beta E[d]. p: fuente; d[x, xh]: distorsión. Devuelve R, D, cota inferior, canal y marginal."""
+    p, d = np.asarray(p, float), np.asarray(d, float)
+    A = 2.0 ** (-beta * d)
+    q = np.full(d.shape[1], 1 / d.shape[1])            # marginal inicial con soporte completo
+    for k in range(max_iter):
+        Z = A @ q                                       # Z(x)
+        Q = A * q / Z[:, None]                          # canal de Gibbs
+        c = (p / Z) @ A                                 # c(xh): cuánto reclaman las x a cada reproducción
+        q_nueva = q * c                                 # = p Q
+        D = float(np.sum(p[:, None] * Q * d))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            I = float(np.sum(np.where(Q > 0, p[:, None] * Q * np.log2(Q / q_nueva), 0.0)))
+        L = -beta * D - float(p @ np.log2(Z)) - float(np.log2(c.max()))
+        if I - L < tol:                                 # parada por la brecha certificada
+            break
+        q = q_nueva
+    return {"R": I, "D": D, "L": L, "Q": Q, "q": q_nueva, "iter": k + 1}
+
+h2 = lambda x: -x * np.log2(x) - (1 - x) * np.log2(1 - x)
+hamming = np.array([[0, 1], [1, 0]])
+for p1 in [0.5, 0.2]:
+    for beta in [3.0, 5.0]:
+        r = blahut_rd([1 - p1, p1], hamming, beta)
+        print(f"Bern({p1}), beta = {beta}: D = {r['D']:.5f}  R = {r['R']:.6f}  h2(p) - h2(D) = {h2(p1) - h2(r['D']):.6f}  iteraciones = {r['iter']}")
+print("pendiente: D = 1/(1 + 2^beta) da", [round(1 / (1 + 2**b), 5) for b in [3, 5]])
+
+# la fuente de la figura: cuatro puntos en una recta, distorsión cuadrática
+pos = np.array([0.0, 1, 2, 3]); p = np.array([0.4, 0.1, 0.2, 0.3])
+d = (pos[:, None] - pos[None, :]) ** 2
+print("\n beta     D        R       cota L    iteraciones   q(xh)")
+for beta in [0.05, 0.3, 0.7, 1.5, 3, 6]:
+    r = blahut_rd(p, d, beta, tol=1e-7)
+    print(f"{beta:5.2f}  {r['D']:.4f}  {r['R']:.4f}   {r['L']:.4f}    {r['iter']:6d}      {np.round(r['q'], 3)}")
+```
+
+Both binary validations match $h_2(p) - h_2(D)$ to six digits; with $p = \tfrac12$ the uniform marginal is already optimal and the algorithm ends on the first iteration, with $D = 1/(1 + 2^\beta)$, the slope-multiplier relation. The four-symbol source shows everything in the figure: at $\beta = 0.05$ one symbol and thousands of iterations, at $\beta = 0.7$ another bottleneck as support reorganizes, and from $\beta = 3$ all four symbols in use and convergence in a few dozen steps.
+
+Now a continuous source: discretize $\Normal(0, 1)$ on a fine grid, use the same grid as reproduction alphabet and compare with $\frac12\log(1/D)$. Here the optimal marginal is a discretized Gaussian with full support, so the gap closes slowly; we limit iterations and report the gap.
+
+```python run title="A discretized Gaussian versus the closed formula"
+import numpy as np
+
+def blahut_rd(p, d, beta, iteraciones):
+    A = 2.0 ** (-beta * d)
+    q = np.full(d.shape[1], 1 / d.shape[1])
+    for _ in range(iteraciones):
+        Z = A @ q
+        c = (p / Z) @ A
+        q = q * c
+    Q = A * q / (A @ q)[:, None]
+    qm = p @ Q
+    D = float(np.sum(p[:, None] * Q * d))
+    I = float(np.sum(p[:, None] * Q * np.log2(np.maximum(Q, 1e-300) / qm)))
+    return D, I, float(np.log2(c.max()) - np.sum(qm * np.log2(c)))   # la última, la brecha I - L
+
+x = np.linspace(-4.5, 4.5, 91)
+p = np.exp(-x**2 / 2); p /= p.sum()
+d = (x[:, None] - x[None, :]) ** 2
+print(" beta      D       R (Blahut)   1/2 log2(1/D)   brecha")
+for beta in [1.0, 3.0, 8.0]:
+    D, R, brecha = blahut_rd(p, d, beta, 600)
+    print(f"{beta:4.1f}   {D:.4f}    {R:.4f}        {0.5 * np.log2(1 / D):.4f}       {brecha:.1e}")
+print("D teórica para cada beta: log2(e) / (2 beta) =", [round(np.log2(np.e) / (2 * b), 4) for b in [1.0, 3.0, 8.0]])
+```
+
+The calculated rate matches $\frac12\log\frac1D$ to three or four digits, and distortion matches $D_\beta = \frac{\log e}{2\beta}$: the discretized Gaussian behaves like the continuous one while the grid is much finer than $\sqrt{D}$. This is also a practical warning: with large continuous reproduction alphabets, Blahut-Arimoto converges slowly, so modern methods for continuous sources optimize a parameterized reproduction using gradients (last section).
+
+## Scalar quantization versus Shannon's limit
+
+The limit $R(D)$ is achieved with long blocks. How much is lost with the simplest approach, a **uniform scalar quantizer** (rounding each sample to a multiple of $\Delta$) followed by **entropy coding** of the index (Huffman or arithmetic, <Ref to="m07-l07">lesson 7</Ref>)? At high resolution there is a clean answer. If density is smooth and $\Delta$ is small, quantization error is nearly uniform on $[-\Delta/2, \Delta/2]$, with
+$$
+D \approx \frac{\Delta^2}{12}, \qquad H(\hat X) \approx h(X) - \log\Delta,
+$$
+the second because each cell has probability $\approx f(x)\Delta$. Eliminating $\Delta$, quantizer rate is $h(X) - \frac12\log(12 D)$, while Shannon's lower bound is $h(X) - \frac12\log(2\pi e D)$ (exact for the Gaussian). The difference depends on neither source nor distortion:
+$$
+R_{\text{escalar}}(D) - R(D) \approx \frac12\log\frac{2\pi e}{12} = 0.2546 \text{ bits}, \qquad\text{o, a igual tasa,}\quad 10\log_{10}\frac{\pi e}{6} = 1.53 \text{ dB de distorsión}.
+$$
+This is the price of quantizing **one at a time**: scalar quantizer cells, viewed in $n$ dimensions, are cubes, and a cube has more moment of inertia than a sphere of the same volume. Vector quantizers with rounder cells (high-dimensional lattices) gradually recover the difference. The cell calculates the exact Gaussian curve without simulation: cell probabilities from the distribution function and reproduction at each cell centroid.
+
+```python run title="Entropy-coded uniform quantizer versus R(D)"
+import numpy as np
+from scipy.stats import norm
+
+print(" paso    H(índice)    D (centroide)   R(D) = 1/2 log2(1/D)   brecha (bits)   brecha (dB)")
+for paso in [3.0, 2.0, 1.0, 0.5, 0.25, 0.1]:
+    bordes = np.arange(-12 - paso / 2, 12 + paso, paso)            # celdas centradas en múltiplos del paso
+    P = np.diff(norm.cdf(bordes))
+    m1 = norm.pdf(bordes[:-1]) - norm.pdf(bordes[1:])              # integral de x f(x) en cada celda
+    m2 = P + bordes[:-1] * norm.pdf(bordes[:-1]) - bordes[1:] * norm.pdf(bordes[1:])   # integral de x^2 f(x)
+    usadas = P > 1e-300
+    D = float(np.sum(m2[usadas] - m1[usadas] ** 2 / P[usadas]))   # reproducción en el centroide
+    H = float(-np.sum(P[usadas] * np.log2(P[usadas])))
+    R = 0.5 * np.log2(1 / D)
+    print(f"{paso:5.2f}    {H:7.4f}      {D:9.5f}          {R:7.4f}             {H - R:.4f}         {10 * np.log10(D * 4**H):.3f}")
+print(f"\nteoría a alta resolución: {0.5 * np.log2(2 * np.pi * np.e / 12):.4f} bits, {10 * np.log10(np.pi * np.e / 6):.3f} dB")
+```
+
+The gap stabilizes at $0.2546$ bits ($1.533$ dB) once the step falls below $1$ (about 2 bits per sample), and at lower rates it is somewhat smaller. The practical message is strong: **a uniform scalar quantizer with good entropy coding is within a quarter bit of optimal** at any reasonable rate. That is why real codecs, classic and learned, are mostly “transform + scalar quantization + entropy coding”: the transform handles correlation (water-filling), rounding is nearly free and entropy coding charges what the probability model says.
+
+### The library version: bit allocation for a correlated source
+
+For a correlated Gaussian, `numpy.linalg.eigh` gives the principal-component basis and water-filling does the rest. We check against a generic optimizer, `scipy.optimize.minimize`, which allocates distortion knowing nothing about water levels, and against encoding in the original coordinates.
+
+```python run title="Water-filling on eigenvalues and SciPy check"
+import numpy as np
+from scipy.optimize import minimize
+
+rng = np.random.default_rng(1)
+k = 8
+U, _ = np.linalg.qr(rng.normal(size=(k, k)))
+Sigma = U @ np.diag([4, 2.6, 1.7, 1.1, 0.7, 0.45, 0.28, 0.18]) @ U.T       # covarianza correlacionada
+lam = np.linalg.eigvalsh(Sigma)[::-1]
+
+def llenado_inverso(var, D):
+    lo, hi = 0.0, var.max()
+    for _ in range(100):                                    # bisección en el nivel theta
+        theta = (lo + hi) / 2
+        lo, hi = (theta, hi) if np.minimum(theta, var).sum() < D else (lo, theta)
+    Di = np.minimum(theta, var)
+    return 0.5 * np.log2(var / Di).sum(), Di, theta
+
+D = 2.0
+R, Di, theta = llenado_inverso(lam, D)
+print(f"autovalores: {np.round(lam, 3)}")
+print(f"D = {D}: theta = {theta:.4f}, R(D) = {R:.4f} bits, componentes descartadas: {(lam <= theta).sum()}")
+
+# scipy reparte la distorsión sin conocer la regla del nivel de agua
+obj = lambda t: 0.5 * np.sum(np.log2(lam / np.minimum(np.exp(t), lam)))
+res = minimize(obj, np.log(np.full(k, D / k)), method="SLSQP",
+               constraints=[{"type": "eq", "fun": lambda t: np.minimum(np.exp(t), lam).sum() - D}])
+print(f"scipy (SLSQP): R = {res.fun:.4f} bits, D_i = {np.round(np.minimum(np.exp(res.x), lam), 3)}")
+
+# sin girar: llenado sobre las varianzas marginales (la diagonal de Sigma), lo que haría un códec que ignora la correlación
+R_diag, _, _ = llenado_inverso(np.diag(Sigma), D)
+print(f"codificando en las coordenadas originales: R = {R_diag:.4f} bits ({R_diag - R:+.4f})")
+```
+
+The generic optimizer finds the same allocation (each encoded component at distortion $\theta$, the rest discarded) and rate. Encoding in original coordinates one component at a time costs clearly more: it is a valid upper bound (coordinates are not independent, but encoding separately is still a possible scheme) and pays for correlation not removed. Rotating first saves that cost.
+
+## Learned compression and the rate-distortion plane
+
+Everything above assumes the source distribution is known. For images or sound it is not, and learned compression replaces calculation with optimization of a parameterized codec on data, using the same objective: the Lagrangian.
+
+**Ballé, Laparra and Simoncelli (2017).** An encoder $\vb{y} = g_a(\vb{x})$ (the “analysis transform”), rounding $\hat{\vb{y}} = \mathrm{round}(\vb{y})$, a decoder $\hat{\vb{x}} = g_s(\hat{\vb{y}})$ and an **entropy model** $P(\hat{\vb{y}})$, all learned. The loss is
+$$
+\E\big[-\log P(\hat{\vb{y}})\big] + \lambda\,\E\big[d(\vb{x}, \hat{\vb{x}})\big],
+$$
+the rate an arithmetic coder guided by $P$ would charge plus $\lambda$ for distortion: this lesson's Lagrangian with $\beta = \lambda$. The obstacle is that rounding has zero derivative almost everywhere. The solution is to train with noise: replace $\hat{\vb{y}}$ by $\tilde{\vb{y}} = \vb{y} + \vb{u}$, with $\vb{u} \sim \Unif[-\tfrac12, \tfrac12]^k$, and the mass of $\hat y$ by the density of $\tilde y$, the model density convolved with a box: $P(\tilde y) = F(\tilde y + \tfrac12) - F(\tilde y - \tfrac12)$, with $F$ the model distribution function. At integers it matches the mass of $\hat y$ and between them interpolates differentiably. With this trick the codec trains with <Ref to="m06.adam">Adam</Ref> and <Ref to="m15.backpropagation">backpropagation</Ref> like any network (in PyTorch, following the <Ref to="m15.framework-pytorch-correspondence">correspondence between mathematics and code</Ref>), and is evaluated with actual rounding.
+
+**β-VAE and the rate-distortion plane (Alemi et al., 2018).** A variational autoencoder has stochastic encoder $q(\vb{z} \mid \vb{x})$, prior $p(\vb{z})$ and decoder $p(\vb{x} \mid \vb{z})$. Its two terms are distortion and rate:
+$$
+D = \E\big[-\log p(\vb{x} \mid \vb{z})\big], \qquad R = \E_{\vb{x}}\Big[\KL\big(q(\vb{z} \mid \vb{x})\,\|\,p(\vb{z})\big)\Big] \;\ge\; I(\vb{X}; \vb{Z}),
+$$
+and the inequality is the compensation identity again: mutual information is mean divergence from the latent **marginal**, and the prior is another arbitrary distribution. ELBO is $-(D + R)$ and β-VAE minimizes $D + \beta R$. Beware notation: in β-VAE the coefficient multiplies **rate**, so it is the inverse of this lesson's multiplier $\beta$. Increasing the β-VAE's $\beta$ makes distortion cheaper relative to rate and moves the model toward **less rate and more distortion**.
+
+<Figure title="Autoencoders in the rate-distortion plane" interactive caption="Eleven β-VAEs trained on binarized MNIST, each with a $\beta$ (in the β-VAE convention, multiplying rate), plotted in the (distortion, rate) plane, both in bits per image. The dashed gray line is the lower convex envelope of models and the zero-rate point: the estimated achievable frontier (by time sharing, everything above it can be achieved). The orange line joins models with the same ELBO as the best; magenta is the selected model's constant $D + \beta R$ line. Start at $\beta = 1$: which models have nearly the same ELBO? Lower to $\beta = 0.1$ and raise to $\beta = 16$: what is preserved of each digit? Compare “sample” and “mean” with $\beta = 8$.">
+  <BetaVaeRdPlane client:visible locale="en" />
+</Figure>
+
+What the figure shows, with numbers from that experiment:
+
+- **All models lie on a convex curve.** Going down from $\beta = 16$ to $\beta = 0.1$, rate rises from $1.2$ to $84$ bits per image and distortion falls from $265$ to $103$ bits. The curve's slope at each model is that of its line $D + \beta R$: $\beta$ selects the support point, just as in Blahut-Arimoto.
+- **ELBO does not distinguish points on the same line.** The standard VAE ($\beta = 1$) has the best $R + D$, $153.3$ bits; those at $\beta = 0.7$ and $\beta = 1.5$ are $0.6$ and $1.3$ bits away, but their rates are $39$ and $28$ bits: one stores more than $40\,\%$ more information about the image than the other with nearly identical likelihood. At the extreme, a very powerful (autoregressive) decoder can achieve a good ELBO with $R \approx 0$, ignoring the latent: **posterior collapse**. If representation matters, likelihood is insufficient: one must decide where to be on the curve, choosing $\beta$.
+- **At low rate the model keeps coarse shape and sometimes changes identity.** With $\beta = 4$ reconstructions are plausible digits, but some are no longer the original: 2 becomes 3 and 4 becomes 9. With $\beta = 8$ almost all merge into generic shapes, and with $\beta = 16$ (a little over one bit) reconstructions are almost identical blobs. Using the mean of $q(\vb{z} \mid \vb{x})$ rather than a sample removes latent noise, and with $\beta = 8$ several identities return (1 becomes 1 again): at low rate, much of the distortion is noise the encoder deliberately adds to avoid spending rate.
+
+That last point has a name. **Blau and Michaeli** showed (in 2018, and in 2019 with rate) that distortion and perceptual quality (reconstruction having the distribution of real images) conflict: the minimum-squared-error reconstructor averages images compatible with the code and becomes **blurry**, like the optimal Gaussian reconstruction, which shrank variance from $\sigma^2$ to $\sigma^2 - D$. Also requiring $\hat X$ to have the same distribution as $X$ costs rate or distortion, defining a rate-distortion-perception surface. In the Gaussian case, among jointly Gaussian schemes with correlation $\rho$ fixed by rate, requiring $\Var(\hat X) = \sigma^2$ moves distortion from $\sigma^2(1 - \rho^2)$ to $2\sigma^2(1 - \rho)$, a factor $\frac{2}{1 + \rho} \in [1, 2]$; Blau and Michaeli show that with squared error, perfect perception never costs more than twice the minimum distortion at the same rate. Generative codecs (with GAN or diffusion in the decoder) deliberately choose that point: less faithful in squared error, more plausible.
+
+The local cell trains the smallest possible Ballé codec on MNIST: an analysis MLP and synthesis MLP, 64-coordinate latent, rounding simulated with uniform noise and a factorized entropy model (one learned logistic per coordinate), at three values of $\lambda$; it then measures **actual** rate with the rounded latent and compares it with JPEG on a mosaic of $10 \times 10$ digits so file-header cost is shared. It runs on CPU in about a minute.
+
+```python run runtime=local title="Minimal learned compression versus JPEG"
+import io, os, time
+import numpy as np
+import torch
+from torch import nn
+from torchvision import datasets
+from PIL import Image
+
+torch.set_num_threads(2)
+torch.manual_seed(0)
+t0 = time.time()
+root = os.path.join(os.path.expanduser("~"), ".cache", "atlas-data")             # MNIST se descarga la primera vez (unos 11 MB)
+tr = datasets.MNIST(root, train=True, download=True)
+te = datasets.MNIST(root, train=False, download=True)
+Xtr = (tr.data[:20000].float() / 255).view(-1, 784)                            # modelo diminuto: en CPU basta
+Xte = (te.data[:1000].float() / 255).view(-1, 784)
+LATENTE = 64
+
+class Compresor(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.g_a = nn.Sequential(nn.Linear(784, 256), nn.ReLU(), nn.Linear(256, LATENTE))                # análisis
+        self.g_s = nn.Sequential(nn.Linear(LATENTE, 256), nn.ReLU(), nn.Linear(256, 784), nn.Sigmoid())   # síntesis
+        self.loc = nn.Parameter(torch.zeros(LATENTE))                       # modelo de entropía factorizado:
+        self.log_esc = nn.Parameter(torch.zeros(LATENTE))                   # una logística por coordenada
+
+    def bits(self, y):
+        """-log2 P(y), con P(k) = F(k + 1/2) - F(k - 1/2) y F la función de distribución logística."""
+        s = self.log_esc.exp()
+        sup = torch.sigmoid((y + 0.5 - self.loc) / s)
+        inf = torch.sigmoid((y - 0.5 - self.loc) / s)
+        return -torch.log2((sup - inf).clamp_min(1e-9)).sum(-1)
+
+    def forward(self, x, entrenando):
+        y = self.g_a(x)
+        y_t = y + torch.rand_like(y) - 0.5 if entrenando else torch.round(y)   # ruido uniforme en lugar de redondear
+        return self.g_s(y_t), self.bits(y_t)
+
+def entrenar(lam, epocas=10):
+    m = Compresor()
+    opt = torch.optim.Adam(m.parameters(), 2e-3)
+    for _ in range(epocas):
+        perm = torch.randperm(len(Xtr))
+        for i in range(0, len(Xtr), 128):
+            x = Xtr[perm[i:i + 128]]
+            x_r, R = m(x, entrenando=True)
+            perdida = (R + lam * ((x_r - x) ** 2).sum(-1)).mean()          # tasa + lambda * distorsión
+            opt.zero_grad(); perdida.backward(); opt.step()
+    return m
+
+psnr = lambda mse: 10 * np.log10(1 / mse)
+print(" lambda   bits/imagen (redondeo)   bits (ruido)   PSNR (dB)")
+aprendido = []
+for lam in [8, 64, 1024]:
+    m = entrenar(lam)
+    with torch.no_grad():
+        x_r, R = m(Xte, entrenando=False)                                   # rendimiento real: latente redondeado
+        _, R_ruido = m(Xte, entrenando=True)
+        mse = float(((x_r - Xte) ** 2).mean())
+    aprendido.append((float(R.mean()), psnr(mse)))
+    print(f" {lam:6d}       {float(R.mean()):7.1f}              {float(R_ruido.mean()):7.1f}       {psnr(mse):6.2f}")
+
+mosaico = (Xte[:100].view(10, 10, 28, 28).permute(0, 2, 1, 3).reshape(280, 280).numpy() * 255).round().astype(np.uint8)
+jpeg = []
+for calidad in [5, 10, 20, 35, 50, 75, 90]:
+    buf = io.BytesIO()
+    Image.fromarray(mosaico).save(buf, format="JPEG", quality=calidad)
+    rec = np.asarray(Image.open(io.BytesIO(buf.getvalue())), dtype=np.float64) / 255
+    jpeg.append((8 * len(buf.getvalue()) / 100, psnr(np.mean((rec - mosaico / 255) ** 2))))
+print("JPEG (bits/imagen, PSNR):", [(round(b), round(float(q), 1)) for b, q in jpeg])
+for b, q in aprendido:
+    suficientes = [jb for jb, jq in jpeg if jq >= q]
+    print(f"aprendido: {b:5.0f} bits para {q:.1f} dB;  JPEG necesita {min(suficientes):.0f} bits para igualarlo" if suficientes else f"aprendido: {b:.0f} bits, {q:.1f} dB")
+print(f"tiempo: {time.time() - t0:.0f} s")
+```
+
+Exact numbers vary somewhat across machines, but the pattern is stable. Rate measured with rounded latent matches noise-training rate within a couple of bits per image: the uniform-noise trick measures what it promises. JPEG does not go below about 380 bits per digit even at minimum quality (its $8 \times 8$ blocks and tables have fixed cost), giving about 20.7 dB there; the learned codec exceeds that quality with about 170 bits, less than half, and still gives about 18.6 dB at 75 bits, a region JPEG cannot reach. At the other extreme the tiny model saturates near 21 dB due to limited capacity and training, and high-quality JPEG surpasses it. Serious learned codecs (with convolutional networks and a hierarchical prior adapting the entropy model per image) outperform JPEG and its successors across the rate range.
+
+## Common mistakes
+
+<Warning title="Confusing R(D) with the rate of a particular quantizer">
+$R(D)$ is a **limit**: the smallest rate at which codes of arbitrarily great length exist with mean distortion $D$. A particular quantizer (scalar, block, network) gives a point **above** the curve, and the distance to the curve is what can be gained. The entropy-coded uniform scalar quantizer, for example, is $0.25$ bits away at high resolution; majority of 3, $0.14$ bits at its distortion. Calling its operational curve “my quantizer's rate-distortion” is common, but it is not $R(D)$.
+</Warning>
+
+<Warning title="Measuring rate with continuous latent entropy">
+The differential entropy of a continuous latent is not a rate: it can be negative, changes when the latent is rescaled and counts no bits. A model reporting $h(\vb{y})$ as rate can “compress” for free by multiplying the latent by a constant. Rate is the entropy (or code length) of the **quantized** latent, $\E[-\log P(\hat{\vb{y}})]$, or in a VAE divergence $\E\,\KL(q(\vb{z} \mid \vb{x})\,\|\,p(\vb{z}))$, which is invariant to reparameterization and bounds mutual information. In final evaluation, use actual rounding, not noise.
+</Warning>
+
+<Warning title="Assuming less distortion means better quality">
+For squared error, the optimal decoder returns the conditional mean, which is blurry: at low rate, minimizing distortion produces images nobody would mistake for photos. The rate-distortion-perception tradeoff says requiring realism costs up to twice the distortion at the same rate. If the goal is perceptual, measure it (with a distance between distributions or people), not just squared error or PSNR.
+</Warning>
+
+<Warning title="Using very small β in Blahut-Arimoto">
+With small $\beta$ the Gibbs channel is at high temperature, almost all reproductions are “equally good” and the algorithm takes thousands of iterations to concentrate mass: for the figure's four-symbol source, about 3000 at $\beta = 0.05$ versus a dozen at $\beta = 5$. The same occurs near each critical $\beta$. To trace the curve, sweep $\beta$ from high to low starting from the previous $\beta$ marginal (with full support), and always stop by gap $I - L$, not change in $q$.
+</Warning>
+
+<Warning title="Confusing β conventions">
+In this lesson (and Blahut) $\beta$ multiplies **distortion**: $I + \beta\,\E[d]$, and increasing it gives more rate. In β-VAE and many learned-compression papers the coefficient multiplies **rate** ($D + \beta R$), or is called $\lambda$ and multiplies distortion ($R + \lambda D$). Before comparing values, check what multiplies what and the units (bits or nats) of both terms.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="rd-bernoulli" title="R(D) of a fair coin" difficulty={1} question="A source of equiprobable bits, $X \sim \Bern(1/2)$, is compressed with Hamming distortion. What is the minimum bits per symbol required for mean distortion $D = 0.11$?" answer={0.50008} rtol={0.0005} hints={[String.raw`Use $R(D) = h_2(p) - h_2(D)$ with $p = 1/2$.`, String.raw`$h_2(0.11) = -0.11\log_2 0.11 - 0.89\log_2 0.89$.`]} solution="$h_2(1/2) = 1$ and $h_2(0.11) = 0.3503 + 0.1496 = 0.4999$, so $R(0.11) = 1 - 0.4999 = 0.5001$ bits per symbol. This is achieved by backward test channel $X = \hat X \oplus Z$, $\hat X \sim \Bern(1/2)$, $Z \sim \Bern(0.11)$." commonMistakes={{ "0.4999": String.raw`This is $h_2(0.11)$, reconstruction noise entropy. Rate is what remains: $1 - h_2(0.11)$.`, "0.78": String.raw`This is the naive strategy's rate (sending fraction $1 - 2D$ of bits), a chord of the curve. The limit lies below.`, "0.89": "This is the fraction of correct bits, not a rate.", "0.3466": "This is the value in nats. The question asks for bits." }} />
+
+<NumericExercise id="rd-gaussiana" title="One bit for a Gaussian" difficulty={1} question="A source $X \sim \Normal(0, 1)$ is compressed with mean squared error $D = 0.25$. What is $R(D)$ in bits per sample?" answer={1} rtol={1e-4} hints={[String.raw`$R(D) = \tfrac12\log_2(\sigma^2/D)$.`, String.raw`$\sigma^2/D = 4$.`]} solution="$R(0.25) = \tfrac12\log_2(1/0.25) = \tfrac12\log_2 4 = 1$ bit. Equivalently, $D(R) = 2^{-2R}$: one bit divides distortion by 4." commonMistakes={{ "2": String.raw`The factor $\tfrac12$ is missing: $\log_2(\sigma^2/D) = 2$, but the rate is half. Each bit divides distortion by 4, not 2.`, "0.6931": String.raw`This is the value in nats ($\tfrac12\ln 4$). The question asks for bits.`, "0.75": String.raw`This is $1 - D$, unrelated to rate.`, "0.5": String.raw`This is $\tfrac12\log_2(1/0.5)$: with $D = 0.25$ the ratio is 4, not 2.` }} />
+
+<NumericExercise id="rd-pendiente-beta" title="The multiplier at a curve point" difficulty={2} question="For a $\Bern(1/2)$ source with Hamming distortion, what $\beta$ (bits per unit distortion) makes the minimum of $I(X;\hat X) + \beta\,\E[d]$ occur at $D = 0.11$?" answer={3.0163} rtol={0.002} hints={[String.raw`The multiplier is minus the curve slope: $\beta = -R'(D)$.`, String.raw`$R(D) = 1 - h_2(D)$ and $h_2'(D) = \log_2\frac{1-D}{D}$.`]} solution="$R'(D) = -h_2'(D) = -\log_2\frac{1-D}{D}$, so $\beta = \log_2\frac{0.89}{0.11} = \log_2 8.0909 = 3.016$. Check with Gibbs form: with uniform $q$, $Q(\hat x \ne x \mid x) = \frac{2^{-\beta}}{1 + 2^{-\beta}} = \frac{1}{1 + 8.09} = 0.11$." commonMistakes={{ "2.0907": String.raw`This is $\ln\frac{0.89}{0.11}$, the multiplier in nats. With base-2 logarithms in the Lagrangian, $\beta = \log_2\frac{1-D}{D}$.`, "0.5001": String.raw`This is $R(0.11)$, rate, not slope.`, "8.0909": String.raw`This is $\frac{1-D}{D}$ without the logarithm: $2^{\beta} = 8.09$.` }} />
+
+<NumericExercise id="llenado-inverso-tres" title="Reverse water-filling with three components" difficulty={2} question="A Gaussian source has three independent components with variances $4$, $1$ and $0.25$. With total distortion (sum of mean squared errors) $D = 1.5$, what is $R(D)$ in bits?" answer={1.6781} rtol={0.002} hints={[String.raw`First check that level $\theta$ exceeds $0.25$: the third component is discarded and contributes $0.25$ distortion.`, String.raw`Then $0.25 + 2\theta = 1.5$, so $\theta = 0.625$.`]} solution="If $\theta < 0.25$ all three would have distortion $\theta$ and $3\theta = 1.5$ would give $\theta = 0.5 > 0.25$, a contradiction. With $0.25 \le \theta \le 1$: $0.25 + 2\theta = 1.5$, $\theta = 0.625$. Rate is $\tfrac12\log_2\frac{4}{0.625} + \tfrac12\log_2\frac{1}{0.625} + 0 = 1.3390 + 0.3390 = 1.678$ bits." commonMistakes={{ "1.5": String.raw`This follows from $D_i = 0.5$ for all three: $\tfrac12\log_2 8 + \tfrac12\log_2 2 + \tfrac12\log_2 0.5 = 1.5 + 0.5 - 0.5$. The third component would have distortion above its variance and a negative rate, which makes no sense: discard it.`, "2.6781": String.raw`There is an extra bit: check the $\tfrac12$ factor for each component.`, "1.1632": "This is the value in nats. The question asks for bits." }} />
+
+<NumericExercise id="brecha-escalar" title="The scalar quantizer's quarter bit" difficulty={2} question="At high resolution, how many extra bits per sample does a uniform scalar quantizer with ideal entropy coding need relative to $R(D)$ for a Gaussian source with squared error?" answer={0.2546} rtol={0.002} hints={[String.raw`Quantizer rate is $h(X) - \tfrac12\log_2(12 D)$ and $R(D) = h(X) - \tfrac12\log_2(2\pi e D)$.`, String.raw`The difference is $\tfrac12\log_2\frac{2\pi e}{12}$.`]} solution="$\tfrac12\log_2\frac{2\pi e}{12} = \tfrac12\log_2 1.4233 = 0.2546$ bits per sample. At equal rate this corresponds to $\frac{\pi e}{6} = 1.4233$ times greater distortion, $1.53$ dB." commonMistakes={{ "1.53": "This is the same loss expressed in distortion decibels at fixed rate. The question asks for bits per sample at fixed distortion.", "0.1765": String.raw`This is the value in nats ($\tfrac12\ln 1.4233$).`, "0.5": String.raw`Half a bit would be the cost of a factor 2 in distortion; the scalar quantizer's actual loss is a factor $\pi e/6 \approx 1.42$.` }} />
+
+<Quiz id="beta-vae-plano" title="Changing β in a β-VAE" difficulty={2} question="A β-VAE minimizes $D + \beta R$, with $D = \E[-\log p(x \mid z)]$ and $R = \E\,\KL(q(z \mid x)\,\|\,p(z))$. What happens as $\beta$ increases, and why does ELBO not suffice to choose among models on the same curve?" options={["Rate falls and distortion rises; ELBO is $-(D + R)$ and cannot distinguish models with the same sum, even if they retain very different amounts of information.", "Distortion falls and rate rises; ELBO is insufficient because it only measures distortion.", String.raw`Rate and distortion fall together because a larger $\beta$ regularizes better; ELBO is insufficient because it is biased.`, String.raw`Nothing changes at the optimum: $\beta$ only rescales loss, so every model has the same ELBO.`]} answer={0} optionNotes={[String.raw`Correct. The minimum of $D + \beta R$ is where the curve has slope $-1/\beta$ (with $D$ on the horizontal axis); larger $\beta$ makes rate more expensive and moves the point to lower rate. Models with equal $R + D$ lie on a slope-$-1$ line, and likelihood cannot see where they lie on it: in the figure's experiment, $\beta = 0.7$ and $\beta = 1.5$ differ by $0.8$ ELBO bits and almost 12 rate bits.`, String.raw`It is the reverse: $\beta$ multiplies rate, so increasing it penalizes rate more. ELBO includes rate, not just distortion.`, String.raw`On the frontier both cannot fall together: it is a decreasing curve. If a $\beta$ change improved both, the previous model was not on the frontier (an optimization issue, not a property of $\beta$).`, String.raw`$\beta$ does not rescale the entire loss, only one term: it changes level-line slope and thus the contact point with the curve.`]} explanation="This is the Blahut-Arimoto multiplier's role with the convention inverted: $\beta$ fixes the supporting-line slope and thus the curve point. ELBO is only one such line (slope $-1$), leaving position along it free." />
+
+<Quiz id="rd-convexidad-operacional" title="Why can the curve have no concave section?" difficulty={2} question="An engineer measures operational curves of several codecs and finds their points' lower boundary has a concave section between codecs A and B. What can they conclude?" options={["There are achievable points below that boundary: alternating A and B on different blocks achieves any point on the segment joining them.", "The source has memory, because $R(D)$ is convex for memoryless sources.", "Nothing: convexity of $R(D)$ concerns minimum mutual information and says nothing about real codecs.", "One of the codecs measures distortion incorrectly."]} answer={0} optionNotes={["Correct: time sharing turns any pair of achievable points into the entire segment (with average distortion and rate), so the achievable boundary is convex. A concave section in an envelope of particular codecs only means they do not reach it.", "Operational convexity does not depend on source memory: time sharing still works. Also, the boundary of particular codecs is not $R(D)$.", "Convexity has a direct operational proof (time sharing) without mutual information. It does say the convex envelope of measured points is achievable.", "No measurement error is required: two correct codecs can leave a concave boundary between them; it simply is not the achievable boundary."]} explanation="This is why the β-VAE figure draws the models' convex envelope as the estimated boundary: points above it are reached by mixing codecs." />
+
+<Quiz id="rd-tasa-latente" title="Which is a valid rate measure?" difficulty={3} question="A learned codec produces latent $\vb{y} \in \R^{64}$. Which quantities validly measure rate in bits per image?" options={[String.raw`$\E[-\log_2 P(\mathrm{round}(\vb{y}))]$ with $P$ the learned entropy model.`, String.raw`Differential entropy $h(\vb{y})$ estimated with a nearest-neighbor estimator.`, String.raw`$\E\,\KL\big(q(\vb{z} \mid \vb{x})\,\|\,p(\vb{z})\big)$ in a VAE, with shared randomness between sender and receiver.`, String.raw`The number of latent coordinates multiplied by 32 (bits in a float32).`]} answer={[0, 2]} optionNotes={["Valid: this is the mean code length produced by an arithmetic coder guided by $P$ (within a couple of bits per message), and is what evaluation measures.", String.raw`Not a rate: it can be negative, and multiplying the latent by a constant changes it by $64\log_2$ of that constant without changing information. An unquantized continuous latent has no finite code length.`, String.raw`Valid as the communication rate of a latent sample: with shared randomness, transmitting a sample of $q(\vb{z} \mid \vb{x})$ costs on the order of that divergence plus a logarithmic term (relative entropy coding), and upper-bounds $I(\vb{X}; \vb{Z})$.`, "This is a crude upper bound (send the latent uncompressed) ignoring all redundancy; it is not the codec's rate, and 32 bits per coordinate do not reconstruct a real exactly."]} explanation="Rate always refers to something transmissible: a discrete symbol with its code length, or a distribution sample with a scheme costing its divergence. Differential entropies do not count bits." />
+
+<ProofExercise id="rd-convexa" title="R(D) is convex" difficulty={2} statement="For a source $p$ over a finite alphabet and distortion $d$, $R(D) = \min_{Q:\,\E[d] \le D} I(p, Q)$ is convex in $D$." setup="Let $D_1, D_2 \ge D_{\min}$, $\lambda \in [0, 1]$ and $Q_1, Q_2$ be optimal test channels for $D_1$ and $D_2$." steps={[
+  { prompt: String.raw`What channel bounds $R(\lambda D_1 + (1-\lambda)D_2)$?`, options: [String.raw`The mixture $Q_\lambda = \lambda Q_1 + (1-\lambda)Q_2$, row by row.`, String.raw`The optimal channel for the average distortion, which exists by compactness.`, String.raw`The product $Q_1 Q_2$, applying channels sequentially.`], answer: 0, optionNotes: ["Correct: it is a legitimate test channel (each row still sums to 1) and its distortion is easy to calculate.", String.raw`It exists, but we know nothing of its information; the point is to construct a specific channel whose information we can bound using $R(D_1)$ and $R(D_2)$.`, String.raw`Composing channels changes distortion without control and, by data processing, reduces information; it does not relate the result to $R(D_1)$ and $R(D_2)$.`] },
+  { prompt: String.raw`What is the distortion of $Q_\lambda$?`, options: [String.raw`$\lambda\,\E_{Q_1}[d] + (1-\lambda)\,\E_{Q_2}[d] \le \lambda D_1 + (1-\lambda)D_2$, because mean distortion is linear in the channel.`, String.raw`At most $\max(D_1, D_2)$, but nothing more can be said.`, String.raw`Exactly $\lambda D_1 + (1-\lambda) D_2$, because both channels satisfy the constraint with equality.`], answer: 0, optionNotes: [String.raw`Correct: $\E_{p \times Q}[d] = \sum_{x, \hat x} p(x)Q(\hat x \mid x)d(x, \hat x)$ is linear in $Q$, so $Q_\lambda$ is feasible for the mixed distortion.`, String.raw`More can be said: linearity gives the weighted average, as required.`, String.raw`Equality is unnecessary (and may fail if $D_i \ge D_{\max}$); the inequality suffices.`] },
+  { prompt: String.raw`How is $I(p, Q_\lambda)$ bounded?`, options: [String.raw`By convexity of mutual information in the channel for fixed input: $I(p, Q_\lambda) \le \lambda I(p, Q_1) + (1-\lambda)I(p, Q_2)$.`, String.raw`By concavity of $I$ in the input, giving the reverse inequality.`, String.raw`By the data processing inequality applied to $X \to \hat X$.`], answer: 0, optionNotes: ["Correct: this is part (2) of lesson 9's concavity and convexity theorem, following from joint convexity of divergence.", String.raw`Input $p$ is fixed here and the channel varies; concavity in the input does not apply.`, "Data processing compares information along a chain; it does not say how $I$ changes when two channels are mixed."] },
+  { prompt: "How do we conclude?", options: [String.raw`$R(\lambda D_1 + (1-\lambda)D_2) \le I(p, Q_\lambda) \le \lambda R(D_1) + (1-\lambda)R(D_2)$, since $Q_\lambda$ is feasible and $I(p, Q_i) = R(D_i)$.`, String.raw`$R$ must also be differentiable to conclude convexity.`, String.raw`Convexity is obtained only on $[D_{\min}, D_{\max}]$ and may fail outside.`], answer: 0, optionNotes: ["Exactly: the minimum defining $R$ at the mixed distortion is at most the value at a specific feasible channel.", String.raw`Convexity is defined by the inequality between values, without derivatives; indeed $R$ can have corners: for $\Bern(0.2)$ with Hamming, slope jumps from $-2$ to $0$ at $D_{\max} = 0.2$.`, String.raw`Outside, $R = 0$ is constant, and the same argument holds for any $D_1, D_2 \ge D_{\min}$.`] }
+]} conclusion="Therefore $R(D)$ is convex. Operationally this is time sharing: mixing two test channels with weights $\lambda$ and $1-\lambda$ gives mean distortion and at most mean information." />
+
+<ProofExercise id="rd-gaussiana-prueba" title="Gaussian rate-distortion" difficulty={3} statement="For $X \sim \Normal(0, \sigma^2)$ with squared error and $0 < D \le \sigma^2$, $R(D) = \tfrac12\log\frac{\sigma^2}{D}$." setup="Let $\hat X$ be any reproduction with $\E[(X - \hat X)^2] \le D$." steps={[
+  { prompt: String.raw`How is $I(X; \hat X)$ rewritten to expose the error?`, options: [String.raw`$I(X; \hat X) = h(X) - h(X \mid \hat X) = h(X) - h(X - \hat X \mid \hat X)$, because given $\hat X$ subtracting it is a translation.`, String.raw`$I(X; \hat X) = h(\hat X) - h(\hat X \mid X)$, and $h(\hat X)$ is bounded by maximum entropy.`, String.raw`$I(X; \hat X) = h(X - \hat X)$, the error entropy.`], answer: 0, optionNotes: [String.raw`Correct: differential entropy is translation invariant, and conditioning on $\hat X$ makes $X \mapsto X - \hat X$ a translation.`, String.raw`This equality is valid, but $h(\hat X \mid X)$ depends on the encoder and is not controlled by distortion; that route does not give the bound.`, "This is not an identity: mutual information is not error entropy. It lacks $h(X)$ and conditioning."] },
+  { prompt: "Which two inequalities give the lower bound?", options: [String.raw`$h(X - \hat X \mid \hat X) \le h(X - \hat X)$ (conditioning reduces entropy) and $h(X - \hat X) \le \tfrac12\log(2\pi e D)$ (maximum entropy with second moment $\le D$).`, String.raw`$h(X - \hat X) \ge \tfrac12\log(2\pi e D)$ by maximum entropy, and rate is at least that amount.`, String.raw`$h(X \mid \hat X) \le h(X)$ and $h(X) = \tfrac12\log(2\pi e\sigma^2)$.`], answer: 0, optionNotes: [String.raw`Correct: hence $I \ge \tfrac12\log(2\pi e\sigma^2) - \tfrac12\log(2\pi e D) = \tfrac12\log\frac{\sigma^2}{D}$.`, "Maximum entropy gives an **upper** bound on error entropy, not a lower bound. That is exactly what is needed because it is subtracted.", String.raw`That only gives $I \ge 0$. Bound $h(X \mid \hat X)$ above in terms of $D$.`] },
+  { prompt: "Which test channel achieves the bound?", options: [String.raw`The backward channel $X = \hat X + Z$ with independent $\hat X \sim \Normal(0, \sigma^2 - D)$ and $Z \sim \Normal(0, D)$.`, String.raw`$\hat X = X + Z$ with $Z \sim \Normal(0, D)$ independent of $X$.`, String.raw`$\hat X = (1 - D/\sigma^2)X$, without noise.`], answer: 0, optionNotes: [String.raw`Correct: $X$ has variance $\sigma^2$, error is $Z$ with $\E Z^2 = D$, and $I = h(X) - h(Z) = \tfrac12\log\frac{\sigma^2}{D}$. Forward it is $\hat X = aX + V$, shrinking the source.`, String.raw`That channel has distortion $D$ but information $\tfrac12\log(1 + \sigma^2/D) > \tfrac12\log(\sigma^2/D)$: error is not independent of $\hat X$ and the first inequality is strict.`, String.raw`A deterministic channel with continuous output has infinite information. Its distortion is also $D^2/\sigma^2$, not $D$.`] }
+]} conclusion="The lower bound holds for any reproduction with distortion $D$ and the backward Gaussian channel achieves it, so $R(D) = \tfrac12\log\frac{\sigma^2}{D}$. Equalities require Gaussian error independent of the reproduction." />
+
+<CodeExercise id="reverse-water-filling" title="Implement reverse water-filling" difficulty={2} prompt="Implement `reverse_water_filling(variances, D)` for a Gaussian source with independent components of variances `variances` and total distortion `D` (sum of mean squared errors). Return `(R, Di)`: total rate $R(D)$ in bits and an array of each component's distortion, $D_i = \min(\theta, \sigma_i^2)$, with level $\theta$ such that $\sum_i D_i = D$ (tolerance $10^{-9}$). If $D \ge \sum_i \sigma_i^2$, rate is 0 and $D_i = \sigma_i^2$. Discarded components contribute zero rate." starter={`import numpy as np
+
+def reverse_water_filling(variances, D):
+    """Llenado de agua inverso. Devuelve (R en bits, array D_i)."""
+    var = np.asarray(variances, dtype=float)
+    # tu código: busca el nivel theta (bisección o recorriendo las varianzas ordenadas)
+    return 0.0, np.zeros_like(var)`} tests={`import numpy as np
+
+def test_una_componente():
+    "Una gaussiana de varianza 1 con D = 0.25: 1 bit"
+    R, Di = reverse_water_filling([1.0], 0.25)
+    assert abs(R - 1.0) < 1e-6, f"esperaba 1 bit, obtuve {R}"
+    assert abs(Di[0] - 0.25) < 1e-6
+
+def test_todas_activas():
+    "Varianzas iguales: reparto a partes iguales"
+    R, Di = reverse_water_filling([2.0, 2.0, 2.0, 2.0], 2.0)
+    assert np.allclose(Di, 0.5, atol=1e-6), f"D_i = {Di}"
+    assert abs(R - 4 * 0.5 * np.log2(4)) < 1e-6, f"R = {R}"
+
+def test_componente_descartada():
+    "Varianzas (4, 1, 0.25) con D = 1.5: la tercera se descarta, theta = 0.625"
+    R, Di = reverse_water_filling([4.0, 1.0, 0.25], 1.5)
+    assert np.allclose(Di, [0.625, 0.625, 0.25], atol=1e-6), f"D_i = {Di}"
+    assert abs(R - 1.6780719051) < 1e-6, f"R = {R}"
+
+def test_suma_distorsion():
+    "La suma de las D_i es D"
+    rng = np.random.default_rng(0)
+    var = rng.uniform(0.05, 5, size=12)
+    for D in [0.3, 2.0, 10.0]:
+        R, Di = reverse_water_filling(var, D)
+        assert abs(Di.sum() - D) < 1e-6, f"suma {Di.sum()} frente a {D}"
+        assert np.all(Di <= var + 1e-12), "ninguna D_i puede superar su varianza"
+
+def test_tasa_cero():
+    "Si D supera la varianza total, tasa cero"
+    R, Di = reverse_water_filling([1.0, 0.5], 3.0)
+    assert abs(R) < 1e-12 and np.allclose(Di, [1.0, 0.5])
+
+def test_sin_tasas_negativas():
+    "Varias componentes descartadas: ninguna aporta tasa negativa"
+    var = [5.0, 0.1, 0.1, 0.1, 0.1]
+    R, Di = reverse_water_filling(var, 1.4)
+    theta = 1.0
+    assert np.allclose(Di, [theta, 0.1, 0.1, 0.1, 0.1], atol=1e-6), f"D_i = {Di}"
+    assert abs(R - 0.5 * np.log2(5.0)) < 1e-6, f"R = {R}"
+`} solution={`import numpy as np
+
+def reverse_water_filling(variances, D):
+    var = np.asarray(variances, dtype=float)
+    if D >= var.sum():
+        return 0.0, var.copy()
+    lo, hi = 0.0, var.max()
+    for _ in range(200):
+        theta = (lo + hi) / 2
+        if np.minimum(theta, var).sum() < D:
+            lo = theta
+        else:
+            hi = theta
+    Di = np.minimum((lo + hi) / 2, var)
+    R = float(np.sum(0.5 * np.log2(var / Di)))
+    return R, Di`} hints={[String.raw`Total distortion $\sum_i \min(\theta, \sigma_i^2)$ is continuous and increasing in $\theta$: bisection on $[0, \max_i \sigma_i^2]$ finds the level.`, String.raw`With $D_i = \min(\theta, \sigma_i^2)$, each component's rate is $\tfrac12\log_2(\sigma_i^2/D_i)$, already 0 for discarded ones: no separate treatment is needed.`, "If you use $D_i = D/k$ for all, you fail whenever a variance is below $D/k$: negative rates appear."]} />
+
+## Summary
+
+<KeyIdea>The rate-distortion function $R(D) = \min I(X;\hat X)$ over test channels with mean distortion $\le D$ is the lowest rate at which a memoryless source can be compressed with distortion $D$: the converse follows from data processing and convexity, and achievability from covering typical sequences with a random codebook. It is convex and decreasing, equals $h_2(p) - h_2(D)$ for a coin and $\tfrac12\log(\sigma^2/D)$ for a Gaussian, and allocates distortion in Gaussian vectors by reverse water-filling. The Lagrangian $I + \beta\,\E[d]$ traces it point by point with Gibbs channels and is the same objective optimized by learned codecs and β-VAEs.</KeyIdea>
+
+- **Operational problem.** Codes $(2^{nR}, n)$ with mean distortion $\le D$; $D_{\max} = \min_{\hat x}\E[d(X, \hat x)]$ is free.
+- **Definition and properties.** $R(D) = \min_{Q:\,\E d \le D} I(p, Q)$: nonincreasing, convex (time sharing; convexity of $I$ in the channel), zero from $D_{\max}$, $R(0) = H(X)$ with Hamming.
+- **Theorem.** Converse: $nR \ge I(X^n; \hat X^n) \ge \sum_i I(X_i; \hat X_i) \ge nR(D)$. Achievability: $2^{nR}$ random words cover the typical set if $R > I$. This covering problem is dual to channel coding's packing.
+- **Closed formulas.** Bernoulli: $h_2(p) - h_2(D)$, backward channel $X = \hat X \oplus Z$. Gaussian: $\tfrac12\log(\sigma^2/D)$, $D(R) = \sigma^2 2^{-2R}$ (6.02 dB per bit), and it is the hardest source at given variance.
+- **Reverse water-filling.** $D_i = \min(\theta, \sigma_i^2)$: encoded components all lose $\theta$ and those with smaller variance are discarded. With correlation, apply to eigenvalues: PCA plus quantization.
+- **Lagrangian and Blahut-Arimoto.** $\min_Q I + \beta\,\E d$ gives the point with slope $-\beta$; optimal channel $Q(\hat x \mid x) \propto q(\hat x)2^{-\beta d(x, \hat x)}$; update $q \leftarrow q\,c$ with bounds $L_k \le R(D_k) \le I(p, Q_k)$. Slow with small $\beta$ and near splits.
+- **Practical quantization.** Uniform scalar plus entropy coding: $0.2546$ bits ($1.53$ dB) from the limit at high resolution.
+- **Learned compression.** Ballé: rate $\E[-\log P(\hat{\vb{y}})]$ with uniform noise in training and rounding in evaluation. β-VAE: $D + \beta R$, with $\beta$ on rate; ELBO does not distinguish points on the same line. Rate-distortion-perception: realism costs up to twice the distortion.

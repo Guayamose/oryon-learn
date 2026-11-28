@@ -37,7 +37,8 @@ interface Cmp {
   run: ReturnType<typeof emRun>;
 }
 
-export default function KmeansLimit() {
+export default function KmeansLimit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const { X } = limitData();
@@ -103,30 +104,37 @@ export default function KmeansLimit() {
   else if (cur.hard < 0.999) msg = `Con $\\sigma = ${num(s, 2)}$, el ${pct(cur.hard, 1)} de los puntos tiene una responsabilidad mayor que 0.99 y las trayectorias de EM ya casi coinciden con las de Lloyd (separación máxima ${num(cur.gap, 3)}). Los puntos próximos a una frontera siguen repartidos.`;
   else msg = `Con $\\sigma = ${num(s, 2)}$ las responsabilidades son duras (${pct(cur.hard, 1)} de los puntos por encima de 0.99) y las medias siguen la trayectoria de Lloyd con una separación máxima de ${num(cur.gap, 4)}. En el límite, EM es el algoritmo de Lloyd.`;
 
+  if (en) {
+    if (s > 1.7) msg = 'With σ = ' + num(s, 2) + ', much larger than the true group deviation (1), each component covers multiple groups: no responsibility is hard and EM means deviate from Lloyd by up to ' + num(cur.gap, 2) + ' units.';
+    else if (cur.gap > 0.25) msg = 'With σ = ' + num(s, 2) + ', ' + pct(cur.hard, 0) + ' of points have responsibility above 0.99; others remain split between means. EM means differ from Lloyd by up to ' + num(cur.gap, 2) + ' units and need ' + cur.emIters + ' iterations versus ' + base.L.iters + '.';
+    else if (cur.hard < 0.999) msg = 'With σ = ' + num(s, 2) + ', ' + pct(cur.hard, 1) + ' of points have responsibility above 0.99 and EM trajectories nearly coincide with Lloyd (maximum separation ' + num(cur.gap, 3) + '). Points near a boundary remain split.';
+    else msg = 'With σ = ' + num(s, 2) + ', responsibilities are hard (' + pct(cur.hard, 1) + ' of points above 0.99) and means follow Lloyd’s path with maximum separation ' + num(cur.gap, 4) + '. In the limit, EM is Lloyd’s algorithm.';
+  }
+
   const H = narrow ? 105 : 118;
   const xAxis = { domain: [SMIN, SMAX] as [number, number], log: true, ticks: logTicks(SMIN, SMAX, [1, 3]) };
 
   return (
     <Widget
       onReset={reset}
-      hint="Baja σ: los colores se vuelven puros y las trayectorias de EM (continuas) se pegan a las de Lloyd (discontinuas). Arrastra los tres centroides iniciales (aros) o cambia la siembra: el resultado no depende de ella."
+      hint={en ? "Lower σ: colors become pure and EM paths (solid) approach Lloyd paths (dashed). Drag the three initial centroids (rings) or change the seed: the result does not depend on it." : "Baja σ: los colores se vuelven puros y las trayectorias de EM (continuas) se pegan a las de Lloyd (discontinuas). Arrastra los tres centroides iniciales (aros) o cambia la siembra: el resultado no depende de ella."}
       controls={
         <>
-          <Slider label="Desviación común $\sigma$" value={logS} min={-1.3} max={0.48} step={0.01} onChange={setLogS} format={(v) => num(10 ** v, 3)} color="var(--viz-1)" />
-          <Segmented<string> label="Siembra k-means++" value={String(seed)} onChange={(v) => {
+          <Slider label={en ? "Common standard deviation $\\sigma$" : "Desviación común $\\sigma$"} value={logS} min={-1.3} max={0.48} step={0.01} onChange={setLogS} format={(v) => num(10 ** v, 3)} color="var(--viz-1)" />
+          <Segmented<string> label={en ? "k-means++ seed" : "Siembra k-means++"} value={String(seed)} onChange={(v) => {
               setSeed(Number(v));
               setOwn(null);
             }} options={[1, 2, 3, 4, 5].map((v) => ({ value: String(v), label: String(v) }))} />
-          <Toggle label="Mostrar las trayectorias de las medias" checked={paths} onChange={setPaths} />
+          <Toggle label={en ? "Show mean trajectories" : "Mostrar las trayectorias de las medias"} checked={paths} onChange={setPaths} />
         </>
       }
       readouts={
         <>
-          <Readout label="Puntos con $\max_k r_{ik} > 0.99$" value={pct(cur.hard, 1)} emphasis color="var(--viz-1)" />
-          <Readout label="Entropía media de las responsabilidades (nats)" value={num(cur.entropy, 3)} />
-          <Readout label="Separación máxima de las medias EM y Lloyd, en todas las iteraciones" value={num(cur.gap, 4)} color="var(--viz-5)" />
-          <Readout label="Misma asignación dura que Lloyd" value={pct(cur.agree, 1)} />
-          <Readout label="Iteraciones: EM / Lloyd" value={`${cur.emIters} / ${base.L.iters}`} />
+          <Readout label={en ? "Points with $\\max_k r_{ik} > 0.99$" : "Puntos con $\\max_k r_{ik} > 0.99$"} value={pct(cur.hard, 1)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Mean responsibility entropy (nats)" : "Entropía media de las responsabilidades (nats)"} value={num(cur.entropy, 3)} />
+          <Readout label={en ? "Maximum EM–Lloyd mean separation across all iterations" : "Separación máxima de las medias EM y Lloyd, en todas las iteraciones"} value={num(cur.gap, 4)} color="var(--viz-5)" />
+          <Readout label={en ? "Same hard assignment as Lloyd" : "Misma asignación dura que Lloyd"} value={pct(cur.agree, 1)} />
+          <Readout label={en ? "Iterations: EM / Lloyd" : "Iteraciones: EM / Lloyd"} value={`${cur.emIters} / ${base.L.iters}`} />
           <Callout tone={cur.gap < 0.01 && cur.hard > 0.99 ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -135,9 +143,9 @@ export default function KmeansLimit() {
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.45rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="EM con $\Sigma_k = \sigma^2\mathbf I$ (círculos de radio $2\sigma$ en las medias finales) y trayectorias de las medias" />
+          <RichText text={en ? "EM with $\\Sigma_k = \\sigma^2\\mathbf I$ (circles of radius $2\\sigma$ at final means) and mean trajectories" : "EM con $\\Sigma_k = \\sigma^2\\mathbf I$ (círculos de radio $2\\sigma$ en las medias finales) y trayectorias de las medias"} />
         </div>
-        <Plot x={[BOX[0], BOX[1]]} y={[BOX[2], BOX[3]]} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel="Datos coloreados por responsabilidades, círculos de las componentes y trayectorias de las medias">
+        <Plot x={[BOX[0], BOX[1]]} y={[BOX[2], BOX[3]]} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel={en ? "Data colored by responsibilities, component circles and mean trajectories" : "Datos coloreados por responsabilidades, círculos de las componentes y trayectorias de las medias"}>
           {fin.g.mu.map((m, k) => (
             <Polygon key={k} points={ellipse(m, [s * s, 0, s * s], 2)} fill={COMP[k]} fillOpacity={0.07} stroke={COMP[k]} width={1.4} />
           ))}
@@ -160,9 +168,9 @@ export default function KmeansLimit() {
           ))}
         </Plot>
         <div style={panelTitle}>
-          <RichText text="Fracción de puntos con responsabilidad mayor que 0.99, frente a $\sigma$" />
+          <RichText text={en ? "Fraction of points with responsibility above 0.99 versus $\\sigma$" : "Fracción de puntos con responsabilidad mayor que 0.99, frente a $\\sigma$"} />
         </div>
-        <Chart width={w} height={H} x={xAxis} y={{ domain: [0, 1], ticks: [0, 0.5, 1].map((v) => ({ v, label: String(v) })) }} ariaLabel="Fracción de puntos con responsabilidad dura frente a sigma">
+        <Chart width={w} height={H} x={xAxis} y={{ domain: [0, 1], ticks: [0, 0.5, 1].map((v) => ({ v, label: String(v) })) }} ariaLabel={en ? "Fraction of hard-responsibility points versus sigma" : "Fracción de puntos con responsabilidad dura frente a sigma"}>
           {(c) => (
             <g>
               <path d={sweep.map((q, i) => `${i ? 'L' : 'M'}${c.sx(GRID[i])},${c.sy(q.hard)}`).join('')} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
@@ -172,16 +180,16 @@ export default function KmeansLimit() {
           )}
         </Chart>
         <div style={panelTitle}>
-          <RichText text="Separación máxima entre las medias de EM y las de Lloyd en todas las iteraciones (escala logarítmica; por debajo de $10^{-4}$ se dibuja en $10^{-4}$)" />
+          <RichText text={en ? "Maximum separation between EM and Lloyd means over all iterations (log scale; below $10^{-4}$ is plotted at $10^{-4}$)" : "Separación máxima entre las medias de EM y las de Lloyd en todas las iteraciones (escala logarítmica; por debajo de $10^{-4}$ se dibuja en $10^{-4}$)"} />
         </div>
-        <Chart width={w} height={H + 24} x={{ ...xAxis, label: 'desviación común σ' }} y={{ domain: [FLOOR, 10], log: true, ticks: logTicks(FLOOR, 10, [1]) }} ariaLabel="Separación entre EM y Lloyd frente a sigma">
+        <Chart width={w} height={H + 24} x={{ ...xAxis, label: (en ? 'common standard deviation σ' : 'desviación común σ') }} y={{ domain: [FLOOR, 10], log: true, ticks: logTicks(FLOOR, 10, [1]) }} ariaLabel={en ? "Separation between EM and Lloyd versus sigma" : "Separación entre EM y Lloyd frente a sigma"}>
           {(c) => (
             <g>
               <path d={sweep.map((q, i) => `${i ? 'L' : 'M'}${c.sx(GRID[i])},${c.sy(Math.max(FLOOR, q.gap))}`).join('')} fill="none" stroke="var(--viz-5)" strokeWidth={2} />
               <line x1={c.sx(s)} x2={c.sx(s)} y1={c.y0} y2={c.y1} stroke="var(--ink-2)" strokeWidth={1} strokeDasharray="3 3" />
               <circle cx={c.sx(s)} cy={c.sy(Math.max(FLOOR, cur.gap))} r={5.5} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={2} />
               <SvgText x={c.sx(0.45)} y={c.sy(FLOOR) - 6} size={10.5}>
-                Lloyd y EM coinciden
+                {en ? "Lloyd and EM coincide" : "Lloyd y EM coinciden"}
               </SvgText>
             </g>
           )}
@@ -189,9 +197,9 @@ export default function KmeansLimit() {
       </div>
       <Legend
         items={[
-          { label: 'trayectorias de EM (color de su componente)', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'trayectoria de Lloyd', color: 'var(--ink)', kind: 'dash' },
-          { label: 'punto repartido entre componentes: color mezclado', color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? 'EM trajectories (component color)' : 'trayectorias de EM (color de su componente)'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? 'Lloyd trajectory' : 'trayectoria de Lloyd'), color: 'var(--ink)', kind: 'dash' },
+          { label: (en ? 'point shared across components: mixed color' : 'punto repartido entre componentes: color mezclado'), color: 'var(--ink-3)', kind: 'dot' },
         ]}
       />
     </Widget>

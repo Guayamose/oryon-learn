@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 // Utilidades de los interactivos de m08-l19 (caminos mínimos). Sin dependencias: se puede probar con node.
 
 /** Coordenada redondeada a centésimas (servidor y navegador coinciden). */
@@ -131,7 +132,9 @@ export function dijkstraFrames(
   names: string[],
   opt: { lazy: boolean; reopen: boolean },
   truth: number[],
+  locale: Locale = 'es',
 ): DFrame[] {
+  const en = locale === 'en';
   const out: number[][] = Array.from({ length: n }, () => []);
   edges.forEach((e, k) => out[e.u].push(k));
   const d = Array(n).fill(INF) as number[];
@@ -163,11 +166,11 @@ export function dijkstraFrames(
 
   d[s] = 0;
   heap.push({ key: 0, v: s });
-  snap('init', -1, -1, false, `Estado inicial: $d(${names[s]}) = 0$ y el resto $\\infty$. El montículo solo contiene el origen. Pulsa reproducir o avanza paso a paso.`);
+  snap('init', -1, -1, false, (en ? `Initial state: $d(${names[s]}) = 0$ and all others are $\\infty$. The heap contains only the source. Press play or advance one step at a time.` : `Estado inicial: $d(${names[s]}) = 0$ y el resto $\\infty$. El montículo solo contiene el origen. Pulsa reproducir o avanza paso a paso.`));
 
   while (heap.length > 0) {
     if (frames.length >= DIJ_CAP) {
-      snap('cut', -1, -1, false, `Se corta tras ${DIJ_CAP} pasos. Con un ciclo negativo alcanzable y reapertura de vértices, el algoritmo no termina nunca: cada vuelta al ciclo baja las distancias y vuelve a meter vértices.`);
+      snap('cut', -1, -1, false, (en ? `Playback stops after ${DIJ_CAP} steps. With a reachable negative cycle and vertex reopening, the algorithm never terminates. Each trip lowers the distances and puts vertices back in the heap.` : `Se corta tras ${DIJ_CAP} pasos. Con un ciclo negativo alcanzable y reapertura de vértices, el algoritmo no termina nunca: cada vuelta al ciclo baja las distancias y vuelve a meter vértices.`));
       return frames;
     }
     heap.sort((a, b) => a.key - b.key || a.v - b.v);
@@ -175,12 +178,12 @@ export function dijkstraFrames(
     const u = it.v;
     if (it.key > d[u]) {
       stales++;
-      snap('stale', u, -1, false, `Se extrae la entrada $(${fd(it.key)}, ${names[u]})$ y se **descarta**: ya se encontró una distancia menor para ${names[u]} ($${fd(d[u])}$), esta entrada es obsoleta.`);
+      snap('stale', u, -1, false, (en ? `The entry $(${fd(it.key)}, ${names[u]})$ is extracted and **discarded**. A shorter distance to ${names[u]} ($${fd(d[u])}$) already made this entry stale.` : `Se extrae la entrada $(${fd(it.key)}, ${names[u]})$ y se **descarta**: ya se encontró una distancia menor para ${names[u]} ($${fd(d[u])}$), esta entrada es obsoleta.`));
       continue;
     }
     pops++;
     fixed[u] = true;
-    snap('pop', u, -1, false, `Se extrae ${names[u]}: es el mínimo del montículo, con $d(${names[u]}) = ${fd(d[u])}$. Queda **fijado** y se relajan sus aristas de salida.`);
+    snap('pop', u, -1, false, (en ? `Extract ${names[u]}, the heap minimum, with $d(${names[u]}) = ${fd(d[u])}$. It becomes **settled**, and its outgoing edges are relaxed.` : `Se extrae ${names[u]}: es el mínimo del montículo, con $d(${names[u]}) = ${fd(d[u])}$. Queda **fijado** y se relajan sus aristas de salida.`));
     for (const k of out[u]) {
       const { v: x, w } = edges[k];
       const nd = d[u] + w;
@@ -189,14 +192,14 @@ export function dijkstraFrames(
         const old = d[x];
         d[x] = nd;
         pred[x] = u;
-        let msg = `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): $${fd(d[u])} + ${fd(w)} = ${fd(nd)} < ${fd(old)}$. Nueva $d(${names[x]}) = ${fd(nd)}$.`;
+        let msg = (en ? `Relax ${names[u]}→${names[x]} (weight $${fd(w)}$): $${fd(d[u])} + ${fd(w)} = ${fd(nd)} < ${fd(old)}$. New $d(${names[x]}) = ${fd(nd)}$.` : `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): $${fd(d[u])} + ${fd(w)} = ${fd(nd)} < ${fd(old)}$. Nueva $d(${names[x]}) = ${fd(nd)}$.`);
         if (fixed[x]) {
           if (opt.reopen) {
             fixed[x] = false;
             heap.push({ key: nd, v: x });
-            msg = `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): ${names[x]} estaba fijado con $${fd(old)}$ y baja a $${fd(nd)}$. Se **reabre**: vuelve al montículo y se volverá a expandir.`;
+            msg = (en ? `Relax ${names[u]}→${names[x]} (weight $${fd(w)}$): settled ${names[x]} drops from $${fd(old)}$ to $${fd(nd)}$. It is **reopened** and returns to the heap for another expansion.` : `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): ${names[x]} estaba fijado con $${fd(old)}$ y baja a $${fd(nd)}$. Se **reabre**: vuelve al montículo y se volverá a expandir.`);
           } else {
-            msg = `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): ${names[x]} ya estaba fijado con $${fd(old)}$, pero $${fd(d[u])} + ${fd(w)} = ${fd(nd)}$ es menor. **${names[x]} se fijó demasiado pronto** (el invariante estaba roto desde entonces): no vuelve al montículo y sus sucesores nunca verán el valor correcto.`;
+            msg = (en ? `Relax ${names[u]}→${names[x]} (weight $${fd(w)}$): ${names[x]} was settled at $${fd(old)}$, yet $${fd(d[u])} + ${fd(w)} = ${fd(nd)}$ is lower. **${names[x]} settled too early**, breaking the invariant. It stays out of the heap and its successors never see the corrected value.` : `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): ${names[x]} ya estaba fijado con $${fd(old)}$, pero $${fd(d[u])} + ${fd(w)} = ${fd(nd)}$ es menor. **${names[x]} se fijó demasiado pronto** (el invariante estaba roto desde entonces): no vuelve al montículo y sus sucesores nunca verán el valor correcto.`);
           }
         } else if (opt.lazy) {
           heap.push({ key: nd, v: x });
@@ -207,11 +210,11 @@ export function dijkstraFrames(
         }
         snap('relax', u, k, true, msg);
       } else {
-        snap('relax', u, k, false, `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): $${fd(d[u])} + ${fd(w)} = ${fd(nd)} \\ge ${fd(d[x])}$, no mejora.`);
+        snap('relax', u, k, false, (en ? `Relax ${names[u]}→${names[x]} (weight $${fd(w)}$): $${fd(d[u])} + ${fd(w)} = ${fd(nd)} \\ge ${fd(d[x])}$, so there is no improvement.` : `Relajar ${names[u]}→${names[x]} (peso $${fd(w)}$): $${fd(d[u])} + ${fd(w)} = ${fd(nd)} \\ge ${fd(d[x])}$, no mejora.`));
       }
     }
   }
-  snap('done', -1, -1, false, 'El montículo está vacío: el algoritmo termina.');
+  snap('done', -1, -1, false, en ? 'The heap is empty, so the algorithm terminates.' : 'El montículo está vacío: el algoritmo termina.');
   return frames;
 }
 

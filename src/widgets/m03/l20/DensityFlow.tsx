@@ -91,7 +91,8 @@ function flow(p: Preset, z0: Vec2, t: number, n: number): { z: Vec2; ell: number
   return { z: [u[0], u[1]], ell: u[2], path, ells };
 }
 
-export default function DensityFlow() {
+export default function DensityFlow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('split');
   const [z0, setZ0] = useState<Vec2>(PRESETS.split.z0);
   const stepper = useStepper(FR, { interval: 160, startAtEnd: true });
@@ -152,36 +153,37 @@ export default function DensityFlow() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce el flujo y arrastra la partícula. La curva naranja es la integral de $-\operatorname{tr}\,\partial f/\partial \vb{z}$; la discontinua, $-\log|\det \mat{J}|$ por diferencias finitas."
+      hint={en ? "Play the flow and drag the particle. The orange curve is the integral of $-\\operatorname{tr}\\,\\partial f/\\partial \\vb{z}$; the dashed curve is $-\\log|\\det \\mat{J}|$ by finite differences." : "Reproduce el flujo y arrastra la partícula. La curva naranja es la integral de $-\\operatorname{tr}\\,\\partial f/\\partial \\vb{z}$; la discontinua, $-\\log|\\det \\mat{J}|$ por diferencias finitas."}
       controls={
         <>
           <Segmented
-            label="Campo $f$"
+            label={en ? "Field $f$" : "Campo $f$"}
             value={key}
-            options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: en ? ({ split: 'Two modes', swirl: 'Incompressible swirl', spiral: 'Contractive spiral' } as const)[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setKey(k);
               setZ0(PRESETS[k].z0);
             }}
           />
-          <Player stepper={stepper} label={(s) => `t = ${fixed((T * s) / (FR - 1), 1)}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `t = ${fixed((T * s) / (FR - 1), 1)}`} />
         </>
       }
       readouts={
         <>
           <Readout label="$\ell(t) = -\int_0^t \operatorname{tr}\frac{\partial f}{\partial \vb{z}}\,\mathrm{d}s$" value={fixed(ellT, 5)} emphasis />
-          <Readout label="$-\log|\det \mat{J}_t|$ (diferencias finitas)" value={fixed(fdNow, 5)} />
-          <Readout label="Diferencia" value={sci(Math.abs(ellT - fdNow), 1)} />
-          <Readout label="$p_0(\vb{z}_0)$ y $p_t(\vb{z}(t))$" value={`${fixed(Math.exp(logp0(z0[0], z0[1])), 4)} → ${fixed(pt, 4)}`} />
+          <Readout label={en ? "$-\\log|\\det \\mat{J}_t|$ (finite differences)" : "$-\\log|\\det \\mat{J}_t|$ (diferencias finitas)"} value={fixed(fdNow, 5)} />
+          <Readout label={en ? "Difference" : "Diferencia"} value={sci(Math.abs(ellT - fdNow), 1)} />
+          <Readout label={en ? "$p_0(\\vb{z}_0)$ and $p_t(\\vb{z}(t))$" : "$p_0(\\vb{z}_0)$ y $p_t(\\vb{z}(t))$"} value={`${fixed(Math.exp(logp0(z0[0], z0[1])), 4)} → ${fixed(pt, 4)}`} />
           <Callout tone={key === 'swirl' ? 'info' : 'good'}>
             <RichText
               text={
                 key === 'swirl'
-                  ? 'Divergencia nula: el flujo deforma la gaussiana pero conserva áreas, así que cada partícula conserva su densidad ($\\ell \\equiv 0$).'
+                  ? (en ? 'Zero divergence: the flow deforms the Gaussian but preserves areas, so each particle retains its density ($\\ell \\equiv 0$).' : 'Divergencia nula: el flujo deforma la gaussiana pero conserva áreas, así que cada partícula conserva su densidad ($\\ell \\equiv 0$).')
                   : key === 'spiral'
-                    ? '$\\operatorname{tr}\\mat{A} = -0.5$ en todas partes: las áreas se contraen como $e^{-0.5t}$ y la densidad de cada partícula crece como $e^{0.5t}$.'
-                    : 'Donde la divergencia es positiva (cerca de $x = 0$) el flujo separa y la densidad baja; fuera, se acumula en dos modos.'
+                    ? (en ? '$\\operatorname{tr}\\mat{A} = -0.5$ everywhere: areas contract as $e^{-0.5t}$ and each particle’s density grows as $e^{0.5t}$.' : '$\\operatorname{tr}\\mat{A} = -0.5$ en todas partes: las áreas se contraen como $e^{-0.5t}$ y la densidad de cada partícula crece como $e^{0.5t}$.')
+                    : (en ? 'Where divergence is positive (near $x = 0$) the flow spreads and density drops; elsewhere it accumulates in two modes.' : 'Donde la divergencia es positiva (cerca de $x = 0$) el flujo separa y la densidad baja; fuera, se acumula en dos modos.')
               }
             />
           </Callout>
@@ -190,17 +192,17 @@ export default function DensityFlow() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={XD} y={YD} height={narrow ? 300 : 360} grid={false} ticks={false} ariaLabel="Densidad transportada por el flujo y trayectoria de una partícula">
+          <Plot x={XD} y={YD} height={narrow ? 300 : 360} grid={false} ticks={false} ariaLabel={en ? "Density transported by the flow and particle trajectory" : "Densidad transportada por el flujo y trayectoria de una partícula"}>
             <HeatmapImage f={logpAt} color={color} resolution={narrow ? 72 : 96} />
             <Curve points={part.path} color="var(--ink-3)" width={1.25} dashed />
             <Curve points={part.path.slice(0, idx + 1)} color={ROLE.w} width={2.5} />
             <Dot at={zt} color={ROLE.w} r={5.5} />
-            <Draggable value={z0} onChange={(q) => setZ0([Math.max(-3, Math.min(3, q[0])), Math.max(-2.4, Math.min(2.4, q[1]))])} color="var(--ink-2)" r={6.5} label="\vb{z}_0" labelOffset={[10, -12]} name="posición inicial de la partícula" />
+            <Draggable value={z0} onChange={(q) => setZ0([Math.max(-3, Math.min(3, q[0])), Math.max(-2.4, Math.min(2.4, q[1]))])} color="var(--ink-2)" r={6.5} label="\vb{z}_0" labelOffset={[10, -12]} name={en ? "initial particle position" : "posición inicial de la partícula"} />
           </Plot>
           <Legend
             items={[
-              { label: 'densidad $p_t$', color: 'var(--seq-500)', kind: 'area' },
-              { label: 'partícula $\\vb{z}(t)$', color: ROLE.w, kind: 'line' },
+              { label: en ? 'density $p_t$' : 'densidad $p_t$', color: 'var(--seq-500)', kind: 'area' },
+              { label: en ? 'particle $\\vb{z}(t)$' : 'partícula $\\vb{z}(t)$', color: ROLE.w, kind: 'line' },
             ]}
           />
         </div>
@@ -210,10 +212,10 @@ export default function DensityFlow() {
             marker={t}
             series={[
               { name: 'ℓ(t) = −∫ tr ∂f/∂z', points: part.ells.map((e, i) => [(T * i) / 80, e] as [number, number]), color: ROLE.e1 },
-              { name: '−log|det J| (dif. finitas)', points: fdPts, color: 'var(--ink-2)', dashed: true },
+              { name: en ? '−log|det J| (finite differences)' : '−log|det J| (dif. finitas)', points: fdPts, color: 'var(--ink-2)', dashed: true },
             ]}
             x={{ label: 't', domain: [0, T] }}
-            y={{ label: 'cambio de log p' }}
+            y={{ label: en ? 'change in log p' : 'cambio de log p' }}
           />
         </div>
       </div>

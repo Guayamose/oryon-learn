@@ -17,7 +17,8 @@ import { polygonBlobs } from './data';
 const KS = [2, 3, 4, 5, 6, 7, 8];
 const INIT = { K: 3, side: 4, R: 20, kSel: 2 };
 
-export default function StabilityCurve() {
+export default function StabilityCurve({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [K, setK] = useState(INIT.K);
@@ -74,34 +75,34 @@ export default function StabilityCurve() {
 
   const msg =
     best.k === K
-      ? `La estabilidad es máxima en $k = ${K}$ (${num(best.mean, 2)}), el número verdadero de grupos. Con $k$ menor, k-means tiene que fundir grupos y varias fusiones son casi igual de buenas, así que cambia de una réplica a otra; con $k$ mayor, parte grupos por cortes arbitrarios.`
-      : `El máximo está en $k = ${best.k}$ (${num(best.mean, 2)}), no en el verdadero $K = ${K}$ (${num(atK?.mean ?? 0, 2)}). Con los grupos tan solapados, los remuestreos no distinguen la estructura y la curva deja de señalar el $k$ correcto.`;
+      ? (en ? `Stability peaks at $k = ${K}$ (${num(best.mean, 2)}), the true number of groups. With $k$ smaller, k-means must merge groups and several merges are nearly as good, so it varies across replicates; with $k$ larger, it splits groups using arbitrary cuts.` : `La estabilidad es máxima en $k = ${K}$ (${num(best.mean, 2)}), el número verdadero de grupos. Con $k$ menor, k-means tiene que fundir grupos y varias fusiones son casi igual de buenas, así que cambia de una réplica a otra; con $k$ mayor, parte grupos por cortes arbitrarios.`)
+      : (en ? `The maximum is at $k = ${best.k}$ (${num(best.mean, 2)}), not at the true $K = ${K}$ (${num(atK?.mean ?? 0, 2)}). With such overlapping groups, resamples cannot distinguish structure and the curve no longer points to the $k$ correctly.` : `El máximo está en $k = ${best.k}$ (${num(best.mean, 2)}), no en el verdadero $K = ${K}$ (${num(atK?.mean ?? 0, 2)}). Con los grupos tan solapados, los remuestreos no distinguen la estructura y la curva deja de señalar el $k$ correcto.`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Con $K = 3$, $k = 2$ se hunde aunque solo falte un cluster: compara las dos réplicas. Mueve «Marcar $k$», cambia a 4 grupos y baja la separación $s$ hasta que el pico se aplane."
+      hint={en ? "With $K = 3$, $k = 2$ collapses even though only one cluster is missing: compare the two replicates. Adjust “Select $k$”, switch to 4 groups and reduce separation $s$ until the peak flattens." : "Con $K = 3$, $k = 2$ se hunde aunque solo falte un cluster: compara las dos réplicas. Mueve «Marcar $k$», cambia a 4 grupos y baja la separación $s$ hasta que el pico se aplane."}
       controls={
         <>
           <Segmented
-            label="Grupos verdaderos $K$"
+            label={en ? "True groups $K$" : "Grupos verdaderos $K$"}
             value={String(K)}
             options={[
-              { value: '3', label: '3 (triángulo)' },
-              { value: '4', label: '4 (cuadrado)' },
+              { value: '3', label: (en ? '3 (triangle)' : '3 (triángulo)') },
+              { value: '4', label: (en ? '4 (square)' : '4 (cuadrado)') },
             ]}
             onChange={(v) => setK(Number(v))}
           />
-          <Slider label="Lado del polígono de centros $s$ (en desviaciones)" value={side} min={1} max={8} step={0.5} onChange={setSide} format={(v) => num(v, 1)} color="var(--viz-5)" />
-          <Slider label="Réplicas $R$ por cada $k$" value={R} min={5} max={40} step={5} onChange={setR} format={(v) => String(v)} />
-          <Slider label="Marcar $k$ (réplicas de ejemplo)" value={kSel} min={2} max={8} step={1} onChange={setKSel} format={(v) => String(v)} />
+          <Slider label={en ? "Side length of the centers polygon $s$ (in standard deviations)" : "Lado del polígono de centros $s$ (en desviaciones)"} value={side} min={1} max={8} step={0.5} onChange={setSide} format={(v) => num(v, 1)} color="var(--viz-5)" />
+          <Slider label={en ? "Replicates $R$ for each $k$" : "Réplicas $R$ por cada $k$"} value={R} min={5} max={40} step={5} onChange={setR} format={(v) => String(v)} />
+          <Slider label={en ? "Select $k$ (example replicates)" : "Marcar $k$ (réplicas de ejemplo)"} value={kSel} min={2} max={8} step={1} onChange={setKSel} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$k$ de mayor estabilidad" value={String(best.k)} color={best.k === K ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
-          <Readout label={`Estabilidad en $k = K = ${K}$`} value={num(atK?.mean ?? 0, 3)} />
-          <Readout label={`ARI del par mostrado ($k = ${kSel}$)`} value={num(pair.ari, 3)} color="var(--viz-5)" />
+          <Readout label={en ? "$k$ with highest stability" : "$k$ de mayor estabilidad"} value={String(best.k)} color={best.k === K ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
+          <Readout label={`${en ? "Stability at" : "Estabilidad en"} $k = K = ${K}$`} value={num(atK?.mean ?? 0, 3)} />
+          <Readout label={`${en ? "ARI of shown pair" : "ARI del par mostrado"} ($k = ${kSel}$)`} value={num(pair.ari, 3)} color="var(--viz-5)" />
           <Callout tone={best.k === K ? 'good' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -111,9 +112,9 @@ export default function StabilityCurve() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${W1}fr) minmax(0, ${W2}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Estabilidad (ARI medio entre dos remuestreos bootstrap) frente a $k$" />
+            <RichText text={en ? "Stability (mean ARI between two bootstrap resamples) versus $k$" : "Estabilidad (ARI medio entre dos remuestreos bootstrap) frente a $k$"} />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label="Estabilidad frente al número de clusters" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label={en ? "Stability versus number of clusters" : "Estabilidad frente al número de clusters"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(0, 1, 5).map((t) => (
                 <g key={t.v}>
@@ -150,14 +151,14 @@ export default function StabilityCurve() {
         </div>
         <div style={{ minWidth: 0, display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: narrow ? gap : 0 }}>
           {[
-            { lab: pair.a, t: 'Réplica A' },
-            { lab: pair.b, t: 'Réplica B' },
+            { lab: pair.a, t: (en ? 'Replicate A' : 'Réplica A') },
+            { lab: pair.b, t: (en ? 'Replicate B' : 'Réplica B') },
           ].map((r) => (
             <div key={r.t} style={{ minWidth: 0 }}>
               <div style={panelTitle}>
-                <RichText text={`${r.t}: k-means con $k = ${kSel}$ sobre un remuestreo`} />
+                <RichText text={`${r.t}: k-means ${en ? "with" : "con"} $k = ${kSel}$ ${en ? "on a resample" : "sobre un remuestreo"}`} />
               </div>
-              <svg viewBox={`0 0 ${ws} ${hs}`} width={ws} height={hs} role="img" aria-label={`${r.t}: partición de todos los puntos`} style={{ display: 'block', maxWidth: '100%' }}>
+              <svg viewBox={`0 0 ${ws} ${hs}`} width={ws} height={hs} role="img" aria-label={`${r.t}: ${en ? "partition of all points" : "partición de todos los puntos"}`} style={{ display: 'block', maxWidth: '100%' }}>
                 {ds.pts.map((p, i) => (
                   <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={2.6} fill={CLUSTER_COLORS[r.lab[i] % CLUSTER_COLORS.length]} fillOpacity={0.85} stroke="var(--viz-surface)" strokeWidth={0.4} />
                 ))}
@@ -168,9 +169,9 @@ export default function StabilityCurve() {
       </div>
       <Legend
         items={[
-          { label: 'estabilidad media y banda $\\pm 1$ desv. típica', color: 'var(--viz-1)', kind: 'area' },
-          { label: '$k$ de mayor estabilidad', color: 'var(--viz-5)', kind: 'dot' },
-          { label: '$K$ verdadero', color: 'var(--viz-3)', kind: 'dash' },
+          { label: (en ? 'mean stability and $\\pm 1$ standard deviation band' : 'estabilidad media y banda $\\pm 1$ desv. típica'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? '$k$ with highest stability' : '$k$ de mayor estabilidad'), color: 'var(--viz-5)', kind: 'dot' },
+          { label: (en ? 'true $K$' : '$K$ verdadero'), color: 'var(--viz-3)', kind: 'dash' },
         ]}
       />
     </Widget>

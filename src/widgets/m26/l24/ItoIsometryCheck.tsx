@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Readout, Select, Slider, Widget, num, r2, rng, useNarrow, useWidth } from '@/widgets/kit';
 
@@ -50,7 +52,7 @@ export function evaluateIto(data: PathData, mode: Integrand, steps: number): Res
   return { integrals, mean, variance, secondMoment, energy, difference, meanSe: Math.sqrt(variance / n), differenceSe: Math.sqrt(diffVariance / n), theoretical: exactDiscreteEnergy(mode, steps) };
 }
 
-function Histogram({ values }: { values: number[] }) {
+function Histogram({ values, locale }: { values: number[]; locale: Locale }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const narrow = useNarrow();
   const sorted = [...values].sort((a, b) => a - b);
@@ -64,26 +66,26 @@ function Histogram({ values }: { values: number[] }) {
   const height = narrow ? 180 : 210, left = 38, right = 15, top = 12, bottom = 30;
   const w = width - left - right, h = height - top - bottom, max = Math.max(...bins, 1);
   return <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Histograma de las integrales simuladas; ${outside} trayectorias quedan fuera del intervalo mostrado`}>
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${locale === "en" ? "Histogram of simulated integrals" : "Histograma de las integrales simuladas"}; ${outside} ${locale === "en" ? "paths fall outside the displayed interval" : "trayectorias quedan fuera del intervalo mostrado"}`}>
       {bins.map((count, i) => <rect key={i} x={r2(left + i * w / bins.length + 0.7)} y={r2(top + h * (1 - count / max))} width={r2(Math.max(0, w / bins.length - 1.4))} height={r2(h * count / max)} fill="var(--viz-1)" />)}
       <line x1={left} x2={r2(left + w)} y1={r2(top + h)} y2={r2(top + h)} stroke="var(--line-strong)" />
       <text x={left - 5} y={top + 5} textAnchor="end" fontSize="10" fill="var(--ink-2)">{max}</text>
       {[low, (low + high) / 2, high].map((v, i) => <text key={i} x={r2(left + i * w / 2)} y={height - 10} textAnchor={i === 0 ? 'start' : i === 2 ? 'end' : 'middle'} fontSize="10" fill="var(--ink-2)">{num(v, 2)}</text>)}
     </svg>
-    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>Integral discreta · fuera de la ventana: {outside} de {values.length}</div>
+    <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>{locale === 'en' ? 'Discrete integral · outside window:' : 'Integral discreta · fuera de la ventana:'} {outside} de {values.length}</div>
   </div>;
 }
 
-function Comparison({ result }: { result: Result }) {
+function Comparison({ result, locale }: { result: Result; locale: Locale }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const rows = [
-    { label: 'Media de I²', value: result.secondMoment, color: 'var(--viz-1)' },
-    { label: 'Media de la energía', value: result.energy, color: 'var(--viz-3)' },
-    { label: 'Esperanza teórica en la malla', value: result.theoretical, color: 'var(--ink-2)' },
+    { label: locale === 'en' ? 'Mean I²' : 'Media de I²', value: result.secondMoment, color: 'var(--viz-1)' },
+    { label: locale === 'en' ? 'Mean energy' : 'Media de la energía', value: result.energy, color: 'var(--viz-3)' },
+    { label: locale === 'en' ? 'Theoretical grid expectation' : 'Esperanza teórica en la malla', value: result.theoretical, color: 'var(--ink-2)' },
   ];
   const max = Math.max(...rows.map((row) => row.value), 1e-12), w = width - 24;
   return <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-    <svg width={width} height={133} viewBox={`0 0 ${width} 133`} role="img" aria-label="Comparación de segundo momento muestral, energía muestral y esperanza teórica">
+    <svg width={width} height={133} viewBox={`0 0 ${width} 133`} role="img" aria-label={locale === 'en' ? 'Comparison of sample second moment, sample energy and theoretical expectation' : 'Comparación de segundo momento muestral, energía muestral y esperanza teórica'}>
       {rows.map((row, i) => <g key={row.label}>
         <text x={0} y={i * 43 + 13} fontSize="11" fill="var(--ink-2)">{row.label}</text>
         <text x={width - 1} y={i * 43 + 13} textAnchor="end" fontSize="11" fill="var(--ink)">{num(row.value, 3)}</text>
@@ -93,7 +95,8 @@ function Comparison({ result }: { result: Result }) {
   </div>;
 }
 
-export default function ItoIsometryCheck() {
+export default function ItoIsometryCheck({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [mode, setMode] = useState<Integrand>('brownian');
   const [power, setPower] = useState(INITIAL_POWER);
   const [seed, setSeed] = useState(INITIAL_SEED);
@@ -101,24 +104,24 @@ export default function ItoIsometryCheck() {
   const steps = 2 ** power;
   const result = useMemo(() => evaluateIto(paths, mode, steps), [paths, mode, steps]);
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.3rem' };
-  return <Widget layout="bottom" hint="Cambia el integrando y la malla; compara la energía con el segundo momento y vuelve a simular." onReset={() => { setMode('brownian'); setPower(INITIAL_POWER); setSeed(INITIAL_SEED); }} controls={<>
-    <Select label="Integrando Hₜ" value={mode} onChange={setMode} options={[{ value: 'brownian', label: 'Bₜ' }, { value: 'time', label: 't' }, { value: 'sign', label: 'signo(Bₜ)' }, { value: 'exponential', label: 'exp(Bₜ)' }]} />
-    <Slider label="Intervalos de la malla, 2ᵏ" value={power} min={3} max={8} step={1} onChange={setPower} format={(value) => String(2 ** value)} />
-    <Button onClick={() => setSeed((previous) => previous + 1)}>Nueva muestra</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia el integrando y la malla; compara la energía con el segundo momento y vuelve a simular.")} onReset={() => { setMode('brownian'); setPower(INITIAL_POWER); setSeed(INITIAL_SEED); }} controls={<>
+    <Select label={tr("Integrando Hₜ")} value={mode} onChange={setMode} options={[{ value: 'brownian', label: 'Bₜ' }, { value: 'time', label: 't' }, { value: 'sign', label: tr("signo(Bₜ)") }, { value: 'exponential', label: 'exp(Bₜ)' }]} />
+    <Slider label={tr("Intervalos de la malla, 2ᵏ")} value={power} min={3} max={8} step={1} onChange={setPower} format={(value) => String(2 ** value)} />
+    <Button onClick={() => setSeed((previous) => previous + 1)}>{""}{tr("Nueva muestra")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Media de I" value={num(result.mean, 3)} />
-    <Readout label="Error estándar de la media" value={num(result.meanSe, 3)} />
-    <Readout label="Varianza muestral de I" value={num(result.variance, 3)} />
-    <Readout label="Diferencia I² menos energía" value={num(result.difference, 3)} />
-    <Readout label="Error estándar de la diferencia" value={num(result.differenceSe, 3)} />
-    <Readout label="Trayectorias" value={String(PATHS)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Media de I")} value={num(result.mean, 3)} />
+    <Readout label={tr("Error estándar de la media")} value={num(result.meanSe, 3)} />
+    <Readout label={tr("Varianza muestral de I")} value={num(result.variance, 3)} />
+    <Readout label={tr("Diferencia I² menos energía")} value={num(result.difference, 3)} />
+    <Readout label={tr("Error estándar de la diferencia")} value={num(result.differenceSe, 3)} />
+    <Readout label={tr("Trayectorias")} value={String(PATHS)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={paragraph}>Cada barra cuenta trayectorias según el valor de I = Σ H(tᵢ) ΔBᵢ, evaluando H en el extremo izquierdo. La ventana recorta aproximadamente el 0,5 % de las observaciones en cada cola para que se vea el cuerpo; todos los valores, también los extremos, participan en las cifras.</p>
-    <Histogram values={result.integrals} />
-    <p style={paragraph}>La isometría dice que E(I²) = E Σ H(tᵢ)² Δt para esta suma discreta adaptada. Compara las dos medias empíricas y su referencia teórica; no tienen que coincidir exactamente en una muestra finita.</p>
-    <Comparison result={result} />
-    <p style={paragraph}>La varianza muestral resta el cuadrado de la media y usa divisor n−1; la barra azul usa el segundo momento sin centrar. La diferencia y su error estándar se calculan por parejas I² − ΣH²Δt en cada trayectoria. La media teórica de I es cero, pero una media simulada puede alejarse de cero por azar; ningún error estándar es una garantía para una muestra particular.</p>
-    <p style={paragraph}>Modelo: {PATHS} brownianos estándar independientes en [0,1], generados con {MAX_STEPS} incrementos N(0,1/{MAX_STEPS}); las mallas gruesas conservan esos nodos. H se calcula antes del incremento. Usamos signo(0) = 0; por ello, con una malla finita, la energía teórica del signo es (n−1)/n y tiende a 1. Para exp(Bₜ), E∫₀¹ exp(2Bₜ)dt = (e²−1)/2 es finita, pero sus colas producen fluctuaciones grandes y los errores estándar estimados pueden ser inestables. Las barras usan la esperanza exacta de la suma en la malla elegida, no su límite continuo.</p>
+    <p style={paragraph}>{""}{tr("Cada barra cuenta trayectorias según el valor de I = Σ H(tᵢ) ΔBᵢ, evaluando H en el extremo izquierdo. La ventana recorta aproximadamente el 0,5 % de las observaciones en cada cola para que se vea el cuerpo; todos los valores, también los extremos, participan en las cifras.")}{""}</p>
+    <Histogram locale={locale} values={result.integrals} />
+    <p style={paragraph}>{""}{tr("La isometría dice que E(I²) = E Σ H(tᵢ)² Δt para esta suma discreta adaptada. Compara las dos medias empíricas y su referencia teórica; no tienen que coincidir exactamente en una muestra finita.")}{""}</p>
+    <Comparison locale={locale} result={result} />
+    <p style={paragraph}>{""}{tr("La varianza muestral resta el cuadrado de la media y usa divisor n−1; la barra azul usa el segundo momento sin centrar. La diferencia y su error estándar se calculan por parejas I² − ΣH²Δt en cada trayectoria. La media teórica de I es cero, pero una media simulada puede alejarse de cero por azar; ningún error estándar es una garantía para una muestra particular.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Modelo:")}{" "}{PATHS} {""}{tr("brownianos estándar independientes en [0,1], generados con")}{" "}{MAX_STEPS} {""}{tr("incrementos N(0,1/")}{""}{MAX_STEPS}{""}{tr("); las mallas gruesas conservan esos nodos. H se calcula antes del incremento. Usamos signo(0) = 0; por ello, con una malla finita, la energía teórica del signo es (n−1)/n y tiende a 1. Para exp(Bₜ), E∫₀¹ exp(2Bₜ)dt = (e²−1)/2 es finita, pero sus colas producen fluctuaciones grandes y los errores estándar estimados pueden ser inestables. Las barras usan la esperanza exacta de la suma en la malla elegida, no su límite continuo.")}{""}</p>
   </Widget>;
 }

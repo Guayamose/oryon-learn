@@ -131,7 +131,10 @@ function parseNum(s: string): number | null {
   return Number.isFinite(v) && v >= 0 && v <= M32 ? v : null;
 }
 
-export default function ConcolicExplorer() {
+export default function ConcolicExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const notesEn: Record<number, string> = { 3: '“ORYN”', 6: 'dead code: here ver ≥ 3', 7: '8-byte header', 8: 'length check', 9: 'copy len bytes to buf + 8; buf has 64', 13: 'copy len bytes to buf' };
+  const leavesEn: Record<string, string> = { fallo: 'failure', rechaza: 'reject', 'depuración': 'debug', acepta: 'accept', infactible: 'infeasible' };
   const narrow = useNarrow();
   const [seedKey, setSeedKey] = useState('valida');
   const [wrap, setWrap] = useState(true);
@@ -162,11 +165,11 @@ export default function ConcolicExplorer() {
     setQueries((q) => q + 1);
     const text = atoms.map(atomText).join(' ∧ ');
     if (!s.sat) {
-      setQuery({ text, sat: false, detail: wrap ? 'Insatisfacible: esa rama no se puede alcanzar con este prefijo de camino.' : 'Insatisfacible en los enteros ideales: sin desbordamiento, len + 8 ≤ 64 obliga a len ≤ 56.' });
+      setQuery({ text, sat: false, detail: en ? (wrap ? 'Unsatisfiable: this branch cannot be reached with this path prefix.' : 'Unsatisfiable over ideal integers: without overflow, len + 8 ≤ 64 requires len ≤ 56.') : (wrap ? 'Insatisfacible: esa rama no se puede alcanzar con este prefijo de camino.' : 'Insatisfacible en los enteros ideales: sin desbordamiento, len + 8 ≤ 64 obliga a len ≤ 56.') });
       return;
     }
     const v = pc[j].v;
-    setQuery({ text, sat: true, detail: `Satisfacible: ${v} ∈ ${setText(s.sets[v] ?? [])}. Nueva entrada: ${v} = ${fmt(s.model[v])}.` });
+    setQuery({ text, sat: true, detail: en ? `Satisfiable: ${v} ∈ ${setText(s.sets[v] ?? [])}. New input: ${v} = ${fmt(s.model[v])}.` : `Satisfacible: ${v} ∈ ${setText(s.sets[v] ?? [])}. Nueva entrada: ${v} = ${fmt(s.model[v])}.` });
     runWith(s.model);
   };
 
@@ -174,7 +177,7 @@ export default function ConcolicExplorer() {
     const r = exploreAll(wrap, cur.inp);
     setHist((h) => [...h, ...r.order.slice(1)]);
     setQueries((q) => q + r.queries);
-    setQuery({ text: `${r.execs} ejecuciones, ${r.queries} consultas`, sat: true, detail: 'Búsqueda generacional desde la entrada actual: en cada ejecución se niega cada condición por encima de la cota heredada y se ejecuta cada entrada nueva.' });
+    setQuery({ text: en ? `${r.execs} executions, ${r.queries} queries` : `${r.execs} ejecuciones, ${r.queries} consultas`, sat: true, detail: en ? 'Generational search from the current input: in each execution negate each condition above the inherited bound and execute each new input.' : 'Búsqueda generacional desde la entrada actual: en cada ejecución se niega cada condición por encima de la cota heredada y se ejecuta cada entrada nueva.' });
     const last = r.order[r.order.length - 1].inp;
     setDraft(Object.fromEntries(NAMES.map((n) => [n, fmt(last[n])])));
   };
@@ -278,9 +281,10 @@ export default function ConcolicExplorer() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Niega una condición del camino: el solver busca una entrada que la invierta y la ejecuta. Empieza por la última."
+      hint={en ? 'Negate a path condition: the solver finds and executes an input that reverses it. Start with the last one.' : 'Niega una condición del camino: el solver busca una entrada que la invierta y la ejecuta. Empieza por la última.'}
       controls={
         <>
           <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: narrow ? 'repeat(3, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr)) auto', gap: 8, alignItems: 'end' }}>
@@ -290,7 +294,7 @@ export default function ConcolicExplorer() {
                 <input
                   value={draft[n]}
                   spellCheck={false}
-                  aria-label={`entrada ${n}`}
+                  aria-label={en ? `input ${n}` : `entrada ${n}`}
                   onChange={(e) => setDraft((d) => ({ ...d, [n]: e.target.value }))}
                   onKeyDown={(e) => e.key === 'Enter' && applyDraft()}
                   style={{
@@ -306,43 +310,43 @@ export default function ConcolicExplorer() {
                 />
               </label>
             ))}
-            <Button onClick={applyDraft}>Ejecutar</Button>
+            <Button onClick={applyDraft}>{en ? 'Run' : 'Ejecutar'}</Button>
           </div>
           <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: '6px 14px', alignItems: 'center' }}>
             <Select
-              label="Semilla"
+              label={en ? 'Seed' : 'Semilla'}
               value={seedKey}
-              options={Object.entries(SEEDS).map(([value, s]) => ({ value, label: s.label }))}
+              options={Object.entries(SEEDS).map(([value, s]) => ({ value, label: en ? ({ valida: 'Valid header (v3, 16 bytes)', ceros: 'All zeros', antigua: 'Version 2, 100 bytes' } as Record<string, string>)[value] : s.label }))}
               onChange={(k) => {
                 setSeedKey(k);
                 setQuery(null);
                 runWith(SEEDS[k].inp);
               }}
             />
-            <Toggle label="Enteros de 32 bits (si no, aritmética ideal)" checked={wrap} onChange={(b) => { setWrap(b); setQuery(null); }} />
+            <Toggle label={en ? '32-bit integers (otherwise ideal arithmetic)' : 'Enteros de 32 bits (si no, aritmética ideal)'} checked={wrap} onChange={(b) => { setWrap(b); setQuery(null); }} />
           </div>
           <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <Button variant="primary" onClick={() => negateAt(cur.run.pathCond.length - 1)} disabled={!cur.run.pathCond.length}>
-              Negar la última condición
+              {en ? 'Negate the last condition' : 'Negar la última condición'}
             </Button>
-            <Button onClick={autoExplore}>Explorar todo (generacional)</Button>
-            <Button onClick={runFuzz}>20 000 entradas aleatorias</Button>
+            <Button onClick={autoExplore}>{en ? 'Explore all (generational)' : 'Explorar todo (generacional)'}</Button>
+            <Button onClick={runFuzz}>{en ? '20,000 random inputs' : '20 000 entradas aleatorias'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Ejecuciones · consultas" value={`${hist.length} · ${queries}`} emphasis />
-          <Readout label="Caminos recorridos" value={`${visitedReal} de ${totalPaths}`} />
-          <Readout label="Fallo" value={failHit ? `len = ${hex(failHit.inp.len)} (ver = ${failHit.inp.ver})` : 'todavía no'} color={failHit ? VIZ(8) : undefined} />
-          {fuzz && <Readout label="Fuzzing" value={`${fuzz.n} entradas: ${fuzz.paths} camino${fuzz.paths === 1 ? '' : 's'}, ${fuzz.fails} fallos`} />}
+          <Readout label={en ? 'Executions · queries' : 'Ejecuciones · consultas'} value={`${hist.length} · ${queries}`} emphasis />
+          <Readout label={en ? 'Paths visited' : 'Caminos recorridos'} value={`${visitedReal} ${en ? 'of' : 'de'} ${totalPaths}`} />
+          <Readout label={en ? 'Failure' : 'Fallo'} value={failHit ? `len = ${hex(failHit.inp.len)} (ver = ${failHit.inp.ver})` : (en ? 'not yet' : 'todavía no')} color={failHit ? VIZ(8) : undefined} />
+          {fuzz && <Readout label="Fuzzing" value={en ? `${fuzz.n} inputs: ${fuzz.paths} path${fuzz.paths === 1 ? '' : 's'}, ${fuzz.fails} failures` : `${fuzz.n} entradas: ${fuzz.paths} camino${fuzz.paths === 1 ? '' : 's'}, ${fuzz.fails} fallos`} />}
         </>
       }
     >
       <div style={{ display: 'grid', gap: 10, minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1.05fr)', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>Programa (en azul, lo ejecutado)</div>
+            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? 'Program (executed lines in blue)' : 'Programa (en azul, lo ejecutado)'}</div>
             <div style={{ border: '1px solid var(--viz-grid)', borderRadius: 6, padding: '4px 0' }}>
               {P.lines.map((l, i) => (
                 <div key={i} style={lineStyle(i)}>
@@ -351,10 +355,10 @@ export default function ConcolicExplorer() {
                     {l}
                     {outcome.has(i) && (
                       <span style={{ marginLeft: 8, font: `600 ${codeFont - 1}px var(--font-sans)`, color: cur.run.fail === i ? VIZ(8) : outcome.get(i) ? VIZ(3) : VIZ(2) }}>
-                        {P.prog.find((x) => x.line === i)?.op === 'assert' ? (outcome.get(i) ? '✓ se cumple' : '✗ falla') : outcome.get(i) ? '→ salta' : '→ sigue'}
+                        {P.prog.find((x) => x.line === i)?.op === 'assert' ? (outcome.get(i) ? (en ? '✓ holds' : '✓ se cumple') : (en ? '✗ fails' : '✗ falla')) : outcome.get(i) ? (en ? '→ jumps' : '→ salta') : (en ? '→ continues' : '→ sigue')}
                       </span>
                     )}
-                    {PARSER_NOTES[i] && !narrow && <span style={{ color: 'var(--ink-3)' }}>{`  # ${PARSER_NOTES[i]}`}</span>}
+                    {PARSER_NOTES[i] && !narrow && <span style={{ color: 'var(--ink-3)' }}>{`  # ${en ? notesEn[i] : PARSER_NOTES[i]}`}</span>}
                   </span>
                 </div>
               ))}
@@ -362,15 +366,15 @@ export default function ConcolicExplorer() {
           </div>
           <div style={{ minWidth: 0, display: 'grid', gap: 8, alignContent: 'start' }}>
             <div>
-              <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>Condición de camino de la última ejecución</div>
+              <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? 'Path condition of the last execution' : 'Condición de camino de la última ejecución'}</div>
               <div style={{ display: 'grid', gap: 3 }}>
-                {cur.run.pathCond.length === 0 && <span style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>vacía</span>}
+                {cur.run.pathCond.length === 0 && <span style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'empty' : 'vacía'}</span>}
                 {cur.run.pathCond.map((a, j) => (
                   <div key={j} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 6, alignItems: 'center' }}>
                     <span style={{ font: `${narrow ? 11.5 : 12.5}px var(--font-mono)`, color: 'var(--ink)', overflowWrap: 'anywhere' }}>
                       <span style={{ color: 'var(--ink-3)' }}>{`π${j + 1} `}</span>
                       {atomText(a)}
-                      <span style={{ color: 'var(--ink-3)', font: '11px var(--font-sans)' }}>{`  l. ${a.line + 1}${a.kind === 'assert' ? ', aserción' : ''}`}</span>
+                      <span style={{ color: 'var(--ink-3)', font: '11px var(--font-sans)' }}>{`  l. ${a.line + 1}${a.kind === 'assert' ? (en ? ', assertion' : ', aserción') : ''}`}</span>
                     </span>
                     <button
                       type="button"
@@ -385,7 +389,7 @@ export default function ConcolicExplorer() {
                         cursor: 'pointer',
                       }}
                     >
-                      negar
+                      {en ? 'negate' : 'negar'}
                     </button>
                   </div>
                 ))}
@@ -401,18 +405,18 @@ export default function ConcolicExplorer() {
             {!query && (
               <Callout tone="info">
                 {cur.run.fail !== null
-                  ? 'Esta entrada viola la aserción de la línea 10: la copia escribe fuera de buf.'
-                  : 'Cada fila es una restricción sobre las entradas que esta ejecución ha cumplido. Negar πᵢ conserva π₁ … πᵢ₋₁ e invierte πᵢ.'}
+                  ? (en ? 'This input violates the assertion on line 10: the copy writes outside buf.' : 'Esta entrada viola la aserción de la línea 10: la copia escribe fuera de buf.')
+                  : (en ? 'Each row is an input constraint satisfied by this execution. Negating πᵢ keeps π₁ … πᵢ₋₁ and reverses πᵢ.' : 'Cada fila es una restricción sobre las entradas que esta ejecución ha cumplido. Negar πᵢ conserva π₁ … πᵢ₋₁ e invierte πᵢ.')}
               </Callout>
             )}
           </div>
         </div>
         <div ref={treeRef} style={{ minWidth: 0 }}>
           <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>
-            Árbol de ejecución ({wrap ? 'enteros de 32 bits' : 'aritmética ideal'}): {totalPaths} caminos factibles
+            {en ? `Execution tree (${wrap ? '32-bit integers' : 'ideal arithmetic'}): ${totalPaths} feasible paths` : `Árbol de ejecución (${wrap ? 'enteros de 32 bits' : 'aritmética ideal'}): ${totalPaths} caminos factibles`}
           </div>
           {tree && (
-            <svg width={W} height={H} role="img" aria-label="Árbol de ejecución del analizador" style={{ display: 'block' }}>
+            <svg width={W} height={H} role="img" aria-label={en ? 'Parser execution tree' : 'Árbol de ejecución del analizador'} style={{ display: 'block' }}>
               {tree.edges.map((e, i) => {
                 const vis = edgeVisited(e.key);
                 const now = edgeCurrent(e.key);
@@ -420,7 +424,7 @@ export default function ConcolicExplorer() {
                   <g key={i}>
                     <line x1={px(e.x1)} y1={py(e.y1)} x2={px(e.x2)} y2={py(e.y2)} stroke={now ? VIZ(1) : vis ? 'var(--ink-2)' : 'var(--viz-grid)'} strokeWidth={now ? 3 : vis ? 1.8 : 1.2} strokeDasharray={vis || now ? undefined : '4 3'} />
                     <text x={r2((px(e.x1) + px(e.x2)) / 2 + (e.dir === 'T' ? -7 : 7))} y={r2((py(e.y1) + py(e.y2)) / 2)} textAnchor="middle" style={{ font: '10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-                      {e.dir === 'T' ? 'sí' : 'no'}
+                      {e.dir === 'T' ? (en ? 'yes' : 'sí') : 'no'}
                     </text>
                   </g>
                 );
@@ -439,7 +443,7 @@ export default function ConcolicExplorer() {
                         <rect x={r2(px(n.x) - 6)} y={r2(py(n.y) - 6)} width={12} height={12} rx={2} fill={vis ? col : 'var(--viz-surface)'} stroke={col} strokeWidth={1.6} />
                       )}
                       <text x={px(n.x)} y={r2(py(n.y) + 18)} textAnchor="middle" style={{ font: `${narrow ? 9 : 10.5}px var(--font-sans)`, fill: n.leaf === 'fallo' ? VIZ(8) : 'var(--ink-2)' }}>
-                        {narrow && n.leaf === 'infactible' ? 'inf.' : narrow && n.leaf === 'depuración' ? 'dep.' : n.leaf}
+                        {narrow && n.leaf === 'infactible' ? 'inf.' : narrow && n.leaf === 'depuración' ? (en ? 'dbg.' : 'dep.') : en ? leavesEn[n.leaf] : n.leaf}
                       </text>
                     </g>
                   );
@@ -457,10 +461,10 @@ export default function ConcolicExplorer() {
           )}
           <Legend
             items={[
-              { label: 'camino de la última ejecución', color: VIZ(1), kind: 'line' },
-              { label: 'ya recorrido', color: 'var(--ink-2)', kind: 'line' },
-              { label: 'sin recorrer', color: 'var(--viz-grid)', kind: 'dash' },
-              { label: 'fallo', color: VIZ(8), kind: 'area' },
+              { label: en ? 'last execution path' : 'camino de la última ejecución', color: VIZ(1), kind: 'line' },
+              { label: en ? 'already visited' : 'ya recorrido', color: 'var(--ink-2)', kind: 'line' },
+              { label: en ? 'not visited' : 'sin recorrer', color: 'var(--viz-grid)', kind: 'dash' },
+              { label: en ? 'failure' : 'fallo', color: VIZ(8), kind: 'area' },
             ]}
           />
         </div>

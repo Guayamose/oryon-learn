@@ -82,7 +82,9 @@ const farthest = (a: Vec2, pts: Vec2[]) => pts.reduce((b, p) => (Math.hypot(p[0]
 
 const diam = (S: Vec2[]) => Math.max(Math.hypot(S[1][0] - S[0][0], S[1][1] - S[0][1]), Math.hypot(S[2][0] - S[0][0], S[2][1] - S[0][1]), Math.hypot(S[2][0] - S[1][0], S[2][1] - S[1][1]));
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const opEn: Record<NmOp, string> = { inicio: 'initial simplex', r: 'reflection', e: 'expansion', oc: 'outside contraction', ic: 'inside contraction', s: 'shrink' };
   const [key, setKey] = useState<Key>('mck');
   const [method, setMethod] = useState<Method>('nm');
   const [follow, setFollow] = useState(false);
@@ -122,9 +124,9 @@ function Inner() {
     const fstar = prob.fstar;
     if (method === 'nm') {
       const s: Series[] = [
-        { name: 'f(mejor) − f*', points: nm.map((st, i) => [i, Math.max(st.F[0] - fstar, 1e-12)] as [number, number]), color: 'var(--viz-1)' },
-        { name: 'diámetro del símplex', points: nm.map((st, i) => [i, Math.max(diam(st.S), 1e-12)] as [number, number]), color: 'var(--viz-2)' },
-        { name: '‖∇f(mejor)‖', points: nm.map((st, i) => [i, Math.max(gnorm(st.S[0]), 1e-12)] as [number, number]), color: C_GRAD },
+        { name: en ? 'f(best) − f*' : 'f(mejor) − f*', points: nm.map((st, i) => [i, Math.max(st.F[0] - fstar, 1e-12)] as [number, number]), color: 'var(--viz-1)' },
+        { name: en ? 'simplex diameter' : 'diámetro del símplex', points: nm.map((st, i) => [i, Math.max(diam(st.S), 1e-12)] as [number, number]), color: 'var(--viz-2)' },
+        { name: en ? '‖∇f(best)‖' : '‖∇f(mejor)‖', points: nm.map((st, i) => [i, Math.max(gnorm(st.S[0]), 1e-12)] as [number, number]), color: C_GRAD },
       ];
       return s;
     }
@@ -134,7 +136,7 @@ function Inner() {
       { name: '‖∇f(x)‖', points: cs.map((st, i) => [i, Math.max(gnorm(st.x), 1e-12)] as [number, number]), color: C_GRAD },
     ];
     return s;
-  }, [method, nm, cs, prob]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [method, nm, cs, prob, en]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const counts = useMemo(() => {
     const c: Record<NmOp, number> = { inicio: 0, r: 0, e: 0, oc: 0, ic: 0, s: 0 };
@@ -157,6 +159,15 @@ function Inner() {
   const trail = N ? nm.slice(Math.max(0, k - 7), k).map((st) => st.S) : [];
   const csPath = S ? cs.slice(0, k + 1).map((st) => st.x) : [];
 
+  const statusEn = (() => {
+    if (key === 'mck' && method === 'nm' && k >= 6)
+      return { tone: 'warn' as const, text: `The simplex shrinks toward $(0, 0)$ through inside contractions while $\\|\\nabla f\\| = ${fnum(gnorm(best), 3)}$: Nelder-Mead stops at a nonstationary point of a smooth convex function. Enable “Follow simplex” or try pattern search.` };
+    if (key === 'mck' && method === 'compass' && k >= 6)
+      return { tone: 'good' as const, text: 'Pattern search only reduces $\\Delta$ when no probe improves, which forces $\\|\\nabla f\\|$ to tend to zero with $\\Delta$: it reaches the minimum $(0, -0.5)$.' };
+    if (method === 'compass' && key === 'rosen' && k >= 40)
+      return { tone: 'info' as const, text: 'In the curved Rosenbrock valley, the fixed directions $\\pm\\vb{e}_i$ force staircase progress with tiny steps: safe, but slow.' };
+    return null;
+  })();
   const status = (() => {
     if (key === 'mck' && method === 'nm' && k >= 6)
       return { tone: 'warn' as const, text: `El símplex se encoge sobre $(0, 0)$ con contracciones interiores mientras $\\|\\nabla f\\| = ${fnum(gnorm(best), 3)}$: Nelder-Mead se detiene en un punto no estacionario de una función convexa y suave. Activa «Seguir el símplex» o prueba la búsqueda por patrones.` };
@@ -171,51 +182,52 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Avanza paso a paso y fíjate en qué punto de prueba se acepta. En McKinnon, activa «Seguir el símplex» y compara con la búsqueda por patrones."
+      hint={en ? "Advance step by step and watch which trial point is accepted. For McKinnon, enable “Follow simplex” and compare with pattern search." : "Avanza paso a paso y fíjate en qué punto de prueba se acepta. En McKinnon, activa «Seguir el símplex» y compara con la búsqueda por patrones."}
       controls={
         <>
           <Segmented
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={key}
             options={[
               { value: 'mck', label: 'McKinnon' },
               { value: 'rosen', label: 'Rosenbrock' },
-              { value: 'quad', label: 'Cuadrática' },
+              { value: 'quad', label: en ? 'Quadratic' : 'Cuadrática' },
             ]}
             onChange={setKey}
           />
           <Segmented
-            label="Método"
+            label={en ? "Method" : "Método"}
             value={method}
             options={[
               { value: 'nm', label: 'Nelder-Mead' },
-              { value: 'compass', label: 'Búsqueda por patrones' },
+              { value: 'compass', label: en ? 'Pattern search' : 'Búsqueda por patrones' },
             ]}
             onChange={setMethod}
           />
-          <Player stepper={stepper} label={(s) => `iteración ${s}`} />
-          <Toggle label={method === 'nm' ? 'Seguir el símplex (zoom)' : 'Seguir el iterado (zoom)'} checked={follow} onChange={setFollow} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'iteration' : 'iteración'} ${s}`} />
+          <Toggle label={method === 'nm' ? (en ? 'Follow simplex (zoom)' : 'Seguir el símplex (zoom)') : (en ? 'Follow iterate (zoom)' : 'Seguir el iterado (zoom)')} checked={follow} onChange={setFollow} />
         </>
       }
       readouts={
         <>
-          {N && <Readout label="Operación" value={NM_OP_SHORT[N.op]} color={NM_OP_COLOR[N.op]} emphasis />}
-          {S && <Readout label="Sondeo" value={k === 0 ? 'punto inicial' : S.success ? 'éxito: se mueve' : 'fracaso: Δ ← Δ/2'} emphasis />}
-          <Readout label="Evaluaciones de $f$" value={String(N ? N.evals : S!.evals)} />
-          <Readout label="$f(\text{mejor}) - f^\star$" value={fnum(fbest - prob.fstar, 3)} />
-          <Readout label={N ? 'Diámetro del símplex' : 'Tamaño de paso $\\Delta$'} value={fnum(scale, 3)} />
-          <Readout label="$\|\nabla f(\text{mejor})\|$" value={fnum(gnorm(best), 3)} color={C_GRAD} />
-          {N && <Readout label="Recuento (r, e, ce, ci, enc.)" value={OPS.map((o) => counts[o]).join(', ')} />}
-          {status && (
-            <Callout tone={status.tone}>
-              <RichText text={status.text} />
+          {N && <Readout label={en ? "Operation" : "Operación"} value={en ? opEn[N.op] : NM_OP_SHORT[N.op]} color={NM_OP_COLOR[N.op]} emphasis />}
+          {S && <Readout label={en ? "Probe" : "Sondeo"} value={k === 0 ? (en ? 'starting point' : 'punto inicial') : S.success ? (en ? 'success: moves' : 'éxito: se mueve') : (en ? 'failure: Δ ← Δ/2' : 'fracaso: Δ ← Δ/2')} emphasis />}
+          <Readout label={en ? "Evaluations of $f$" : "Evaluaciones de $f$"} value={String(N ? N.evals : S!.evals)} />
+          <Readout label={en ? "$f(\\text{best}) - f^\\star$" : "$f(\\text{mejor}) - f^\\star$"} value={fnum(fbest - prob.fstar, 3)} />
+          <Readout label={N ? (en ? 'Simplex diameter' : 'Diámetro del símplex') : (en ? 'Step size $\\Delta$' : 'Tamaño de paso $\\Delta$')} value={fnum(scale, 3)} />
+          <Readout label={en ? "$\\|\\nabla f(\\text{best})\\|$" : "$\\|\\nabla f(\\text{mejor})\\|$"} value={fnum(gnorm(best), 3)} color={C_GRAD} />
+          {N && <Readout label={en ? "Counts (r, e, oc, ic, shrink)" : "Recuento (r, e, ce, ci, enc.)"} value={OPS.map((o) => counts[o]).join(', ')} />}
+          {(en ? statusEn : status) && (
+            <Callout tone={(en ? statusEn : status)!.tone}>
+              <RichText text={(en ? statusEn : status)!.text} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={win.x} y={win.y} height={narrow ? 330 : 450} grid={false} ticks={!narrow && !follow} ariaLabel="Iteraciones de Nelder-Mead o de la búsqueda por patrones sobre las curvas de nivel">
+      <Plot x={win.x} y={win.y} height={narrow ? 330 : 450} grid={false} ticks={!narrow && !follow} ariaLabel={en ? "Nelder-Mead or pattern search iterations on contours" : "Iteraciones de Nelder-Mead o de la búsqueda por patrones sobre las curvas de nivel"}>
         <g opacity={0.5}>
           <Contours f={prob.f} levels={levels} color="var(--ink-3)" width={1} resolution={narrow ? 120 : 160} />
         </g>
@@ -257,30 +269,30 @@ function Inner() {
           items={
             method === 'nm'
               ? [
-                  ...OPS.map((o) => ({ label: NM_OP_LABEL[o], color: NM_OP_COLOR[o], kind: 'area' as const })),
-                  { label: 'punto de prueba (hueco si se rechaza)', color: 'var(--ink-2)', kind: 'dot' as const },
-                  { label: '$-\\nabla f$ en el mejor vértice', color: C_GRAD, kind: 'arrow' as const },
+                  ...OPS.map((o) => ({ label: en ? opEn[o] : NM_OP_LABEL[o], color: NM_OP_COLOR[o], kind: 'area' as const })),
+                  { label: en ? 'trial point (hollow if rejected)' : 'punto de prueba (hueco si se rechaza)', color: 'var(--ink-2)', kind: 'dot' as const },
+                  { label: en ? '$-\\nabla f$ at best vertex' : '$-\\nabla f$ en el mejor vértice', color: C_GRAD, kind: 'arrow' as const },
                 ]
               : [
-                  { label: 'sondeo sin mejora (hueco)', color: 'var(--viz-8)', kind: 'dot' as const },
-                  { label: 'sondeo aceptado', color: 'var(--viz-3)', kind: 'dot' as const },
-                  { label: 'trayectoria', color: 'var(--viz-1)', kind: 'line' as const },
+                  { label: en ? 'probe without improvement (hollow)' : 'sondeo sin mejora (hueco)', color: 'var(--viz-8)', kind: 'dot' as const },
+                  { label: en ? 'accepted probe' : 'sondeo aceptado', color: 'var(--viz-3)', kind: 'dot' as const },
+                  { label: en ? 'trajectory' : 'trayectoria', color: 'var(--viz-1)', kind: 'line' as const },
                   { label: '$-\\nabla f$', color: C_GRAD, kind: 'arrow' as const },
                 ]
           }
         />
       </div>
       <div style={{ marginTop: '0.5rem', minWidth: 0 }}>
-        <LineChart height={narrow ? 190 : 210} marker={k} series={series} x={{ label: 'iteración', domain: [0, Math.max(1, total - 1)] }} y={{ label: 'escala logarítmica', log: true, domain: [1e-12, 1e3], format: logTick }} />
+        <LineChart height={narrow ? 190 : 210} marker={k} series={series} x={{ label: en ? 'iteration' : 'iteración', domain: [0, Math.max(1, total - 1)] }} y={{ label: en ? 'log scale' : 'escala logarítmica', log: true, domain: [1e-12, 1e3], format: logTick }} />
       </div>
     </Widget>
   );
 }
 
-export default function NelderMeadSimplex() {
+export default function NelderMeadSimplex({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   return (
     <ClientOnly minHeight={820}>
-      <Inner />
+      <Inner locale={locale} />
     </ClientOnly>
   );
 }

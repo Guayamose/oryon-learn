@@ -133,9 +133,11 @@ export interface ReplayOptions {
   restarts: boolean;
   lubyUnit: number;
   maxEvents?: number;
+  locale?: 'es' | 'en';
 }
 
 export function cdclReplay(n: number, F: Clause[], opt: ReplayOptions): ReplayEvent[] {
+  const en = opt.locale === 'en';
   const clauses: Clause[] = F.map((c) => [...c]);
   const nOrig = clauses.length;
   const val = new Array(n + 1).fill(0);
@@ -205,7 +207,7 @@ export function cdclReplay(n: number, F: Clause[], opt: ReplayOptions): ReplayEv
         if (free.length === 1) {
           assign(free[0], ci);
           props++;
-          snap('propagate', `${cname(ci)} = (${clauseText(c)}) es unitaria: fuerza ${litName(free[0])} en el nivel ${lim.length}.`);
+          snap('propagate', en ? `${cname(ci)} = (${clauseText(c)}) is unit: it forces ${litName(free[0])} at level ${lim.length}.` : `${cname(ci)} = (${clauseText(c)}) es unitaria: fuerza ${litName(free[0])} en el nivel ${lim.length}.`);
         }
       }
     }
@@ -231,7 +233,7 @@ export function cdclReplay(n: number, F: Clause[], opt: ReplayOptions): ReplayEv
     const c = clauses[ci];
     if (c.length === 1 && value(c[0]) === 0) assign(c[0], ci);
   }
-  snap('decide', 'Empieza la búsqueda: nada asignado.');
+  snap('decide', en ? 'Search begins: nothing assigned.' : 'Empieza la búsqueda: nada asignado.');
   let run = 1;
   let budget = opt.lubyUnit * luby(1);
   let since = 0;
@@ -244,10 +246,10 @@ export function cdclReplay(n: number, F: Clause[], opt: ReplayOptions): ReplayEv
       since++;
       const cc = clauses[confl];
       if (lim.length === 0) {
-        snap('unsat', `Conflicto en ${cname(confl)} en el nivel 0: la fórmula es insatisfacible.`, cc, 'conflict');
+        snap('unsat', en ? `Conflict in ${cname(confl)} at level 0: the formula is unsatisfiable.` : `Conflicto en ${cname(confl)} en el nivel 0: la fórmula es insatisfacible.`, cc, 'conflict');
         break;
       }
-      snap('conflict', `Conflicto: ${cname(confl)} = (${clauseText(cc)}) tiene todos sus literales falsos.`, cc, 'conflict');
+      snap('conflict', en ? `Conflict: every literal in ${cname(confl)} = (${clauseText(cc)}) is false.` : `Conflicto: ${cname(confl)} = (${clauseText(cc)}) tiene todos sus literales falsos.`, cc, 'conflict');
       // análisis 1-UIP (como en la celda de la lección, sin minimizar)
       const seen = new Array(n + 1).fill(false);
       const out: number[] = [0];
@@ -296,7 +298,7 @@ export function cdclReplay(n: number, F: Clause[], opt: ReplayOptions): ReplayEv
       assign(out[0], ci);
       snap(
         'learn',
-        `Aprende ${cname(ci)} = (${clauseText(out)}), LBD ${lbd}. Salta del nivel ${from} al ${jump}${from - jump > 1 ? ` (se salta ${from - jump - 1} nivel${from - jump - 1 > 1 ? 'es' : ''})` : ''} y la cláusula, ahora unitaria, fuerza ${litName(out[0])}.`,
+        en ? `Learn ${cname(ci)} = (${clauseText(out)}), LBD ${lbd}. Jump from level ${from} to ${jump}${from - jump > 1 ? ` (skipping ${from - jump - 1} level${from - jump - 1 > 1 ? 's' : ''})` : ''}; the now-unit clause forces ${litName(out[0])}.` : `Aprende ${cname(ci)} = (${clauseText(out)}), LBD ${lbd}. Salta del nivel ${from} al ${jump}${from - jump > 1 ? ` (se salta ${from - jump - 1} nivel${from - jump - 1 > 1 ? 'es' : ''})` : ''} y la cláusula, ahora unitaria, fuerza ${litName(out[0])}.`,
         out,
         'learnt',
       );
@@ -308,19 +310,19 @@ export function cdclReplay(n: number, F: Clause[], opt: ReplayOptions): ReplayEv
       run++;
       budget = opt.lubyUnit * luby(run);
       since = 0;
-      snap('restart', `Reinicio ${restarts}: se deshace todo salvo el nivel 0. Se conservan las cláusulas aprendidas, las actividades y las fases. El próximo, tras ${budget} conflicto${budget > 1 ? 's' : ''}.`);
+      snap('restart', en ? `Restart ${restarts}: undo everything except level 0. Learned clauses, activities and phases are retained. The next restart is after ${budget} conflict${budget > 1 ? 's' : ''}.` : `Reinicio ${restarts}: se deshace todo salvo el nivel 0. Se conservan las cláusulas aprendidas, las actividades y las fases. El próximo, tras ${budget} conflicto${budget > 1 ? 's' : ''}.`);
       continue;
     }
     const v = pickVar();
     if (v === 0) {
-      snap('sat', 'Todas las variables asignadas sin conflicto: es un modelo.');
+      snap('sat', en ? 'All variables are assigned without conflict: this is a model.' : 'Todas las variables asignadas sin conflicto: es un modelo.');
       break;
     }
     const l = phase[v] === 1 ? v : -v;
     lim.push(trail.length);
     decisions++;
     assign(l, -1);
-    snap('decide', `Decide ${litName(l)} en el nivel ${lim.length}${opt.vsids ? ` (actividad ${act[v].toFixed(2)}, la mayor${phase[v] !== 0 ? ', con su fase guardada' : ''})` : ' (primera libre en orden fijo)'}.`);
+    snap('decide', en ? `Decide ${litName(l)} at level ${lim.length}${opt.vsids ? ` (activity ${act[v].toFixed(2)}, the highest${phase[v] !== 0 ? ', with saved phase' : ''})` : ' (first unassigned in fixed order)'}.` : `Decide ${litName(l)} en el nivel ${lim.length}${opt.vsids ? ` (actividad ${act[v].toFixed(2)}, la mayor${phase[v] !== 0 ? ', con su fase guardada' : ''})` : ' (primera libre en orden fijo)'}.`);
   }
   return events;
 }

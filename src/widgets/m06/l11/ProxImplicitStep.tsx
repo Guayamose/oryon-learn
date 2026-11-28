@@ -32,7 +32,8 @@ const A = -3.4;
 const B = 3.4;
 const STEPS = 137; // v = A + 0.05 k
 
-export default function ProxImplicitStep() {
+export default function ProxImplicitStep({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [id, setId] = useState<FnId>('abs');
   const [v, setV] = useState(1.4);
   const [lam, setLam] = useState(0.6);
@@ -75,6 +76,33 @@ export default function ProxImplicitStep() {
   }, [id, fn, v, lam]);
 
   let note: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (id === 'abs') {
+    note = Math.abs(v) <= lam
+      ? { tone: 'good', text: `Dead zone: $|v| \\le \\lambda$, so the vertex of $|x|$ wins over the parabola and the proximal is **exactly 0**. No slope of the parabola at $x=0$ exceeds the slope $\\pm 1$ offered by the subdifferential.` }
+      : { tone: 'info', text: `Outside the dead zone the minimum lies on the linear branch: $x = v - \\lambda\\,\\mathrm{sgn}(v)$. The proximal moves $v$ toward the origin by $\\lambda$.` };
+  } else if (id === 'box') {
+    note = Math.abs(v) <= 1
+      ? { tone: 'info', text: 'With $v$ inside the box the parabola minimum is already feasible: $\\operatorname{prox}(v) = v$.' }
+      : { tone: 'good', text: 'The indicator equals $+\\infty$ outside $[-1, 1]$, so only the parabola inside the box matters: the minimum falls on the nearest wall. The proximal is the **projection**, independent of $\\lambda$.' };
+  } else if (id === 'square') {
+    note = { tone: 'info', text: 'With smooth $g$ the implicit step can be solved directly: $x = v - 2\\lambda x$, that is, $x = v/(1 + 2\\lambda)$. It never zeros $v$ unless $v = 0$: smoothness does not create zeros.' };
+  } else if (id === 'hinge') {
+    note = v < 1 - lam
+      ? { tone: 'info', text: 'To the left of $1 - \\lambda$ the slope of the hinge ($-1$) pushes the point right: $x = v + \\lambda$.' }
+      : v <= 1
+        ? { tone: 'good', text: 'On $[1 - \\lambda, 1]$ the proximal is **fixed at the corner** $x = 1$: the subdifferential $[-1, 0]$ absorbs the parabola slope.' }
+        : { tone: 'info', text: 'To the right of $1$ the hinge is flat and exerts no pull: $\\operatorname{prox}(v) = v$.' };
+  } else if (id === 'vee') {
+    note = v < -2 * lam
+      ? { tone: 'info', text: 'Left branch (slope $-2$): the point moves $2\\lambda$ toward the vertex.' }
+      : v > lam
+        ? { tone: 'info', text: 'Right branch (slope $1$): the point moves back $\\lambda$.' }
+        : { tone: 'good', text: 'Asymmetric dead zone $[-2\\lambda, \\lambda]$: the proximal falls at the vertex. It is soft thresholding with a different threshold on each side.' };
+  } else {
+    note = { tone: 'warn', text: `$\\ind[x\\neq 0]$ is not convex: the proximal still exists but is **discontinuous** (hard threshold at $|v| = \\sqrt{2\\lambda} \\approx ${f(Math.sqrt(2 * lam))}$, where there are two minimizers) and there is no longer a subdifferential to verify. This is why the ISTA guarantees are lost.` };
+  }
+  } else {
   if (id === 'abs') {
     note = Math.abs(v) <= lam
       ? { tone: 'good', text: `Zona muerta: $|v| \\le \\lambda$, así que el vértice de $|x|$ gana a la parábola y el proximal es **exactamente 0**. Ninguna pendiente de la parábola en $x=0$ supera a la pendiente $\\pm 1$ que ofrece el subdiferencial.` }
@@ -100,34 +128,36 @@ export default function ProxImplicitStep() {
   } else {
     note = { tone: 'warn', text: `$\\ind[x\\neq 0]$ no es convexa: el proximal sigue existiendo pero es **discontinuo** (umbral duro en $|v| = \\sqrt{2\\lambda} \\approx ${f(Math.sqrt(2 * lam))}$, donde hay dos minimizadores) y ya no hay subdiferencial que verificar. Es el motivo por el que las garantías de ISTA se pierden.` };
   }
+  }
 
   const hpShow = Math.min(hp, 4.3);
   const height = narrow ? 240 : 300;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setId('abs');
         setV(1.4);
         setLam(0.6);
         stepper.reset();
       }}
-      hint="Mueve $v$ y $\lambda$. El punto magenta es el mínimo de la suma de $g$ y la parábola. Cambia de función y pulsa el botón de reproducir para barrer $v$."
+      hint={en ? "Move $v$ and $\\lambda$. The magenta point minimizes the sum of $g$ and the parabola. Change the function and press play to sweep $v$." : "Mueve $v$ y $\\lambda$. El punto magenta es el mínimo de la suma de $g$ y la parábola. Cambia de función y pulsa el botón de reproducir para barrer $v$."}
       controls={
         <>
-          <Segmented<FnId> label="Función $g$" value={id} onChange={setId} options={FN_ORDER.map((k) => ({ value: k, label: FNS[k].label }))} />
-          <Slider label="Punto de partida $v$" value={v} min={A} max={B} step={0.05} onChange={(x) => { stepper.setPlaying(false); setV(x); }} format={(x) => f(x)} color={COL.cursor} />
-          <Slider label="Parámetro $\lambda$" value={lam} min={0.05} max={2} step={0.05} onChange={setLam} format={(x) => f(x)} color={COL.quad} />
-          <Player stepper={stepper} label={() => `v = ${f(v)}`} />
+          <Segmented<FnId> label={en ? "Function $g$" : "Función $g$"} value={id} onChange={setId} options={FN_ORDER.map((k) => ({ value: k, label: en && k === 'hinge' ? 'hinge' : en && k === 'vee' ? 'asymmetric V' : FNS[k].label }))} />
+          <Slider label={en ? "Starting point $v$" : "Punto de partida $v$"} value={v} min={A} max={B} step={0.05} onChange={(x) => { stepper.setPlaying(false); setV(x); }} format={(x) => f(x)} color={COL.cursor} />
+          <Slider label={en ? "Parameter $\\lambda$" : "Parámetro $\\lambda$"} value={lam} min={0.05} max={2} step={0.05} onChange={setLam} format={(x) => f(x)} color={COL.quad} />
+          <Player locale={locale} stepper={stepper} label={() => `v = ${f(v)}`} />
         </>
       }
       readouts={
         <>
           <Readout label="$x = \operatorname{prox}_{\lambda g}(v)$" value={f(p, 3)} color={COL.res} emphasis />
-          <Readout label="Lo que quita: $v - x$" value={f(v - p, 3)} color={COL.shrink} />
+          <Readout label={en ? "Amount removed: $v - x$" : "Lo que quita: $v - x$"} value={f(v - p, 3)} color={COL.shrink} />
           <Readout label="$(v - x)/\lambda$" value={f(sg, 3)} />
-          <Readout label="$\partial g(x)$" value={sub ? fmtSub(sub) : 'no definido'} />
-          <Readout label="$(v - x)/\lambda \in \partial g(x)$" value={inSub === null ? 'n/d' : inSub ? 'sí' : 'no'} />
+          <Readout label="$\partial g(x)$" value={sub ? fmtSub(sub) : (en ? 'undefined' : 'no definido')} />
+          <Readout label="$(v - x)/\lambda \in \partial g(x)$" value={inSub === null ? (en ? 'n/a' : 'n/d') : inSub ? (en ? 'yes' : 'sí') : 'no'} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -136,8 +166,8 @@ export default function ProxImplicitStep() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="El paso implícito: $\min_x\; g(x) + \frac{1}{2\lambda}(x - v)^2$" /></div>
-          <Plot x={[A, B]} y={[-0.55, 4.4]} equal={false} height={height} grid="major" ariaLabel="Función g, parábola de penalización y su suma">
+          <div style={panelTitle}><RichText text={en ? "The implicit step: $\\min_x\\; g(x) + \\frac{1}{2\\lambda}(x - v)^2$" : "El paso implícito: $\\min_x\\; g(x) + \\frac{1}{2\\lambda}(x - v)^2$"} /></div>
+          <Plot x={[A, B]} y={[-0.55, 4.4]} equal={false} height={height} grid="major" ariaLabel={en ? "Function g, penalty parabola and their sum" : "Función g, parábola de penalización y su suma"}>
             {id === 'box' && (
               <>
                 <Segment from={[-1, -0.55]} to={[-1, 4.4]} color={COL.g} width={2} dashed />
@@ -165,8 +195,8 @@ export default function ProxImplicitStep() {
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="La curva $v \mapsto \operatorname{prox}_{\lambda g}(v)$" /></div>
-          <Plot x={[A, B]} y={[A, B]} height={height} grid="major" ariaLabel="Curva del proximal en función de v">
+          <div style={panelTitle}><RichText text={en ? "The curve $v \\mapsto \\operatorname{prox}_{\\lambda g}(v)$" : "La curva $v \\mapsto \\operatorname{prox}_{\\lambda g}(v)$"} /></div>
+          <Plot x={[A, B]} y={[A, B]} height={height} grid="major" ariaLabel={en ? "Proximal curve as a function of v" : "Curva del proximal en función de v"}>
             <Segment from={[A, A]} to={[B, B]} color="var(--ink-3)" width={1.25} dashed opacity={0.7} />
             {pieces.map((pts, i) => (
               <Curve key={`f${i}`} points={pts} color={COL.res} width={1.5} opacity={0.3} dashed />
@@ -184,8 +214,8 @@ export default function ProxImplicitStep() {
         items={[
           { label: '$g$', color: COL.g },
           { label: '$\\frac{1}{2\\lambda}(x - v)^2$', color: COL.quad, kind: 'dash' },
-          { label: 'suma y su mínimo', color: COL.res },
-          { label: 'lo que quita el proximal', color: COL.shrink },
+          { label: en ? 'sum and its minimum' : 'suma y su mínimo', color: COL.res },
+          { label: en ? 'amount removed by the proximal' : 'lo que quita el proximal', color: COL.shrink },
         ]}
       />
     </Widget>

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Segmented, Slider, Readout, LiveTex, Callout, RichText, ControlGroup, Tex, useWidth, VIZ } from '@/widgets/kit';
 import { seqOf, msetOf, psetOf, enumerate, big, num, px, type Series, type Piece } from './lib';
 
@@ -104,7 +105,8 @@ function recognize(c: Series): string | null {
   return null;
 }
 
-export default function GfBuilder() {
+export default function GfBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('fib');
   const [cons, setCons] = useState<Cons>('SEQ');
   const [pattern, setPattern] = useState<Pattern>('custom');
@@ -153,7 +155,8 @@ export default function GfBuilder() {
     return `c_n = ${terms.join(' + ')}`;
   }, [cons, pattern, custom, emptyPieces]);
 
-  const known = recognize(coeffs);
+  const knownEs = recognize(coeffs);
+  const known = en && knownEs ? knownEs.replace('Potencias de 2:', 'Powers of 2:').replace('Potencias:', 'Powers:').replace(' para ', ' for ').replace('las palabras de longitud $n$ sobre', 'the words of length $n$ over').replace(' letras.', ' letters.').replace('Particiones de enteros:', 'Integer partitions:').replace('Particiones en partes distintas, que coinciden con las de partes impares (teorema de Euler).', 'Partitions into distinct parts, equinumerous with partitions into odd parts (Euler’s theorem).').replace('Sucesión', 'Sequence') : knownEs;
 
   // geometría de las tiras
   const SHOW = 60;
@@ -178,29 +181,30 @@ export default function GfBuilder() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => apply(preset)}
-      hint="Elige las piezas y cómo se combinan; pulsa una talla para cambiar cuántas variantes tiene. Cada tira es un objeto de talla $n$."
+      hint={en ? 'Choose the pieces and how they combine; select a size to change its number of variants. Each strip is an object of size $n$.' : 'Elige las piezas y cómo se combinan; pulsa una talla para cambiar cuántas variantes tiene. Cada tira es un objeto de talla $n$.'}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={apply} />
+          <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ fib: 'Fibonacci: squares and dominoes in a row', trib: 'Pieces of 1, 2 and 3 in a row', words: 'Binary words', comp: 'Compositions of n', coins: 'Change with coins of 1, 2 and 5', part: 'Partitions of n', dist: 'Partitions into distinct parts', odd: 'Partitions into odd parts' } as Record<string, string>)[k] ?? PRESETS[k].label : PRESETS[k].label }))} onChange={apply} />
           <Segmented
             label="Constructor"
             value={cons}
-            options={(['SEQ', 'MSET', 'SET'] as Cons[]).map((c) => ({ value: c, label: CONS_LABEL[c] }))}
+            options={(['SEQ', 'MSET', 'SET'] as Cons[]).map((c) => ({ value: c, label: en ? ({ SEQ: 'Sequence', MSET: 'Multiset', SET: 'Set' } as const)[c] : CONS_LABEL[c] }))}
             onChange={setCons}
           />
           <Segmented
-            label="Piezas"
+            label={en ? 'Pieces' : 'Piezas'}
             value={pattern}
             options={[
-              { value: 'custom', label: 'A medida' },
-              { value: 'all', label: 'Todas' },
-              { value: 'odd', label: 'Impares' },
-              { value: 'even', label: 'Pares' },
+              { value: 'custom', label: en ? 'Custom' : 'A medida' },
+              { value: 'all', label: en ? 'All' : 'Todas' },
+              { value: 'odd', label: en ? 'Odd' : 'Impares' },
+              { value: 'even', label: en ? 'Even' : 'Pares' },
             ]}
             onChange={(p: Pattern) => setPattern(p)}
           />
-          <ControlGroup title="Variantes por talla (pulsa para cambiar)">
+          <ControlGroup title={en ? 'Variants per size (select to change)' : 'Variantes por talla (pulsa para cambiar)'}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '0.3rem' }}>
               {Array.from({ length: MAXK }, (_, i) => i + 1).map((k) => {
                 const a = pattern === 'custom' ? custom[k] : kinds[k];
@@ -209,7 +213,7 @@ export default function GfBuilder() {
                     key={k}
                     type="button"
                     onClick={() => cycleKind(k)}
-                    aria-label={`talla ${k}: ${a} variantes`}
+                    aria-label={`${en ? 'size' : 'talla'} ${k}: ${a} ${en ? 'variants' : 'variantes'}`}
                     style={{
                       minWidth: 0,
                       padding: '0.25rem 0.1rem',
@@ -229,18 +233,18 @@ export default function GfBuilder() {
               })}
             </div>
           </ControlGroup>
-          <Slider label="Talla $n$ que se lista" value={n} min={0} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Listed size $n$' : 'Talla $n$ que se lista'} value={n} min={0} max={NMAX} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <LiveTex tex={`A(x) = ${texA(pattern, kinds)}`} caption="las piezas, contadas por talla" />
-          <LiveTex tex={`C(x) = ${texC(cons, pattern, kinds)}`} caption={`${CONS_LABEL[cons].toLowerCase()} de piezas`} />
-          {recurrence && <Readout label="Recurrencia" value={recurrence} tex />}
+          <LiveTex tex={`A(x) = ${texA(pattern, kinds)}`} caption={en ? 'pieces, counted by size' : 'las piezas, contadas por talla'} />
+          <LiveTex tex={`C(x) = ${texC(cons, pattern, kinds)}`} caption={en ? `${({ SEQ: 'sequence', MSET: 'multiset', SET: 'set' } as const)[cons]} of pieces` : `${CONS_LABEL[cons].toLowerCase()} de piezas`} />
+          {recurrence && <Readout label={en ? 'Recurrence' : 'Recurrencia'} value={recurrence} tex />}
           <Readout label={`$[x^{${n}}]\\,C(x)$`} value={big(cn)} emphasis />
-          <Readout label="Objetos enumerados" value={objs.length >= LIMIT ? `${LIMIT}+ (se corta la lista)` : `${objs.length} ${enumOk ? '✓' : '✗'}`} />
-          <Readout label={`$c_{${NCOEF}}/c_{${NCOEF - 1}}$`} value={Number.isFinite(ratio) ? num(ratio, 4) : 'n/d'} />
-          {rho !== null && <Readout label="$1/\rho$, con $A(\rho) = 1$" value={num(1 / rho, 4)} />}
+          <Readout label={en ? 'Enumerated objects' : 'Objetos enumerados'} value={objs.length >= LIMIT ? `${LIMIT}+ (${en ? 'list truncated' : 'se corta la lista'})` : `${objs.length} ${enumOk ? '✓' : '✗'}`} />
+          <Readout label={`$c_{${NCOEF}}/c_{${NCOEF - 1}}$`} value={Number.isFinite(ratio) ? num(ratio, 4) : en ? 'n/a' : 'n/d'} />
+          {rho !== null && <Readout label={en ? '$1/\\rho$, with $A(\\rho) = 1$' : '$1/\\rho$, con $A(\\rho) = 1$'} value={num(1 / rho, 4)} />}
           {known && (
             <Callout tone="good">
               <RichText text={known} />
@@ -250,17 +254,17 @@ export default function GfBuilder() {
       }
     >
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.4rem 0.1rem' }}>
-        <RichText text={`Los ${big(cn)} objetos de talla $n = ${n}$${objs.length > SHOW ? ` (se muestran ${SHOW})` : ''}`} />
+        <RichText text={en ? `The ${big(cn)} objects of size $n = ${n}$${objs.length > SHOW ? ` (showing ${SHOW})` : ''}` : `Los ${big(cn)} objetos de talla $n = ${n}$${objs.length > SHOW ? ` (se muestran ${SHOW})` : ''}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, minHeight: 60 }}>
         {emptyPieces ? (
-          <div style={{ color: 'var(--ink-3)', font: '0.85rem var(--font-sans)', padding: '0.5rem 0' }}>Sin piezas solo existe el objeto vacío, de talla 0.</div>
+          <div style={{ color: 'var(--ink-3)', font: '0.85rem var(--font-sans)', padding: '0.5rem 0' }}>{en ? 'Without pieces only the empty object, of size 0, exists.' : 'Sin piezas solo existe el objeto vacío, de talla 0.'}</div>
         ) : n === 0 ? (
           <div style={{ color: 'var(--ink-2)', font: '0.85rem var(--font-sans)', padding: '0.5rem 0' }}>
-            <RichText text="Talla 0: el único objeto es el vacío (ninguna pieza), y por eso $c_0 = 1$." />
+            <RichText text={en ? 'Size 0: the only object is the empty one (no pieces), so $c_0 = 1$.' : 'Talla 0: el único objeto es el vacío (ninguna pieza), y por eso $c_0 = 1$.'} />
           </div>
         ) : (
-          <svg width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label={`Objetos de talla ${n}`} style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label={en ? `Objects of size ${n}` : `Objetos de talla ${n}`} style={{ display: 'block', maxWidth: '100%' }}>
             {shown.map((obj, idx) => {
               const r = Math.floor(idx / cols);
               const c = idx % cols;
@@ -311,7 +315,7 @@ export default function GfBuilder() {
       </div>
       <div style={{ marginTop: '0.75rem' }}>
         <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.1rem' }}>
-          <RichText text="Coeficientes $c_n = [x^n]\,C(x)$ (pulsa uno para listar sus objetos)" />
+          <RichText text={en ? 'Coefficients $c_n = [x^n]\\,C(x)$ (select one to list its objects)' : 'Coeficientes $c_n = [x^n]\\,C(x)$ (pulsa uno para listar sus objetos)'} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(3.4rem, 1fr))', gap: '0.25rem' }}>
           {coeffs.slice(0, 16).map((c, k) => {
@@ -346,7 +350,7 @@ export default function GfBuilder() {
           })}
         </div>
       </div>
-      <GrowthChart coeffs={coeffs} n={n} rho={rho} width={width} />
+      <GrowthChart coeffs={coeffs} n={n} rho={rho} width={width} locale={locale} />
     </Widget>
   );
 }
@@ -355,7 +359,8 @@ const SUP: Record<string, string> = { '0': '⁰', '1': '¹', '2': '²', '3': '³
 const pow10 = (k: number) => (k === 0 ? '1' : k === 1 ? '10' : `10${String(k).split('').map((d) => SUP[d]).join('')}`);
 
 /** log10 c_n frente a n: una recta es crecimiento exponencial; una curva que se dobla, subexponencial. */
-function GrowthChart({ coeffs, n, rho, width }: { coeffs: Series; n: number; rho: number | null; width: number }) {
+function GrowthChart({ coeffs, n, rho, width, locale }: { coeffs: Series; n: number; rho: number | null; width: number; locale: Locale }) {
+  const en = locale === 'en';
   const W = Math.max(240, width);
   const H = 132;
   const m = { l: 34, r: 8, t: 10, b: 20 };
@@ -372,9 +377,9 @@ function GrowthChart({ coeffs, n, rho, width }: { coeffs: Series; n: number; rho
   return (
     <div style={{ marginTop: '0.75rem', minWidth: 0 }}>
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.1rem' }}>
-        <RichText text={`Crecimiento: $c_n$ en escala logarítmica hasta $n = ${N}$${slope !== null ? '; la recta discontinua tiene pendiente $\\log_{10}(1/\\rho)$' : ''}`} />
+        <RichText text={en ? `Growth: $c_n$ on a logarithmic scale through $n = ${N}$${slope !== null ? '; the dashed line has slope $\\log_{10}(1/\\rho)$' : ''}` : `Crecimiento: $c_n$ en escala logarítmica hasta $n = ${N}$${slope !== null ? '; la recta discontinua tiene pendiente $\\log_{10}(1/\\rho)$' : ''}`} />
       </div>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Coeficientes en escala logarítmica">
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Coefficients on a logarithmic scale' : 'Coeficientes en escala logarítmica'}>
         {Array.from({ length: yMax / step + 1 }, (_, i) => i * step).map((v) => (
           <g key={v}>
             <line x1={m.l} x2={W - m.r} y1={px(Y(v))} y2={px(Y(v))} stroke="var(--viz-grid)" strokeWidth={1} />

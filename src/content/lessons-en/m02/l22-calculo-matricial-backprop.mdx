@@ -1,0 +1,954 @@
+---
+lesson: m02-l22
+status: completa
+summary: "Understand exactly what loss.backward() computes: the chain rule between matrix spaces, why full Jacobians are never formed, and how vector-Jacobian products yield gradients for linear layers, nonlinearities, softmax and arbitrary contractions. Derive a complete batch-vectorized MLP by hand and write a PyTorch layer with custom backward."
+objectives:
+  - "Apply the chain rule with differentials to compositions between matrix and tensor spaces."
+  - "Compute VJPs and JVPs without forming Jacobians and estimate their cost versus the full Jacobian."
+  - "Derive gradients of Y = XW + b, elementwise nonlinearities and softmax with cross-entropy."
+  - "Obtain VJPs for arbitrary einsum contractions and broadcasting."
+  - "Implement and check a full batch MLP backward pass and a custom PyTorch layer."
+---
+
+import JacobianSize from '@/widgets/m02/l22/JacobianSize';
+import SoftmaxJacobian from '@/widgets/m02/l22/SoftmaxJacobian';
+import BroadcastBackward from '@/widgets/m02/l22/BroadcastBackward';
+import BackpropShapesFlow from '@/widgets/m02/l22/BackpropShapesFlow';
+
+## Motivation: what `loss.backward()` computes
+
+Training a network repeats three lines: `loss = model(X, y)`, `loss.backward()` and `optimizer.step()`. The middle line leaves the gradient of the loss with respect to each set of weights in `W.grad`, as a matrix shaped like `W`. While it works, nobody looks inside. But in three situations, trust is not enough:
+
+- **Debugging.** The loss does not fall, or falls then explodes, or a gradient becomes `NaN`. To tell whether the problem is in the data, architecture or a numerically fragile operation, you need to know what each node computes in the backward pass. A bias gradient shaped `(B, D)` instead of `(D,)`, or `log` applied to a probability that was already zero, is easy to spot when you know what should be there.
+- **Writing custom layers.** Attention with an unusual mask, a low-rank layer, a fused Triton kernel: once the forward pass is no longer a composition of standard operations, you must write the backward pass yourself. Much of FlashAttention consists of hand-written forward and backward passes that never store the attention matrix.
+- **Reasoning about cost.** Why does backward cost roughly twice as much as forward? Why does training memory grow with batch size even though the weights stay the same? Why does nobody compute a network's Jacobians? The answers are linear algebra, and that is what this lesson covers.
+
+In the <Ref to="m02-l21">previous lesson</Ref> you learned to differentiate a scalar function of a matrix using the <Ref to="m02.matrix-differential">differential</Ref>: write $df$, rotate with the <Ref to="m02.trace-trick">trace trick</Ref>, and read off the <Ref to="m02.matrix-gradient">gradient</Ref>. Now we chain functions between matrix spaces. The chain rule written with Jacobians produces absurdly large objects; backpropagation avoids forming them and instead applies the **adjoint** of each differential from output to input. By the end you will have derived every gradient of a batch-vectorized multilayer perceptron (MLP), trained it with your own backward pass and written a layer with a custom backward pass in PyTorch.
+
+<MarginNote label="Sources">The view of the derivative as a linear map and its adjoint follows [Bright, Edelman and Johnson (2025)](https://arxiv.org/abs/2501.14787) and [Justin Johnson's CS231n notes](https://cs231n.stanford.edu/handouts/derivatives.pdf). Reverse-mode matrix operation rules are collected in [Giles (2008)](https://people.maths.ox.ac.uk/gilesm/files/NA-08-01.pdf).</MarginNote>
+
+## The chain rule between matrix spaces
+
+Recall the starting point. A function $f: \R^{m\times n} \to \R^{p\times q}$ is differentiable at $\mat{X}$ if there is a linear map $f'(\mat{X}): \R^{m\times n} \to \R^{p\times q}$ such that
+
+$$
+f(\mat{X} + \mat{H}) = f(\mat{X}) + f'(\mat{X})[\mat{H}] + o(\norm{\mat{H}}),
+$$
+
+and the differential is that linear part applied to a perturbation, $d\mat{Y} = f'(\mat{X})[d\mat{X}]$. What matters now is that $f'(\mat{X})$ is a **linear map** between matrix spaces, not a table of numbers. Composing functions composes their linear parts.
+
+<Theorem title="Matrix chain rule">
+
+Let $f: U \to \R^{p\times q}$, with $U \subseteq \R^{m\times n}$ open, be differentiable at $\mat{X}$, and let $g: V \to \R^{r\times s}$, with $V \subseteq \R^{p\times q}$ open and containing $f(U)$, be differentiable at $\mat{Y} = f(\mat{X})$. Then $g\circ f$ is differentiable at $\mat{X}$ and
+
+$$
+(g\circ f)'(\mat{X}) = g'(\mat{Y})\circ f'(\mat{X}), \qquad\text{es decir}\qquad d(g\circ f) = g'(\mat{Y})\big[f'(\mat{X})[d\mat{X}]\big].
+$$
+
+</Theorem>
+
+<Proof>
+
+Write $\mathcal{A} = f'(\mat{X})$ and $\mathcal{B} = g'(\mat{Y})$ and use the Frobenius norm in every space. Since these are linear maps between finite-dimensional spaces, they are bounded: $\norm{\mathcal{A}[\mat{H}]} \le \norm{\mathcal{A}}\,\norm{\mat{H}}$ and likewise for $\mathcal{B}$. By assumption,
+
+$$
+f(\mat{X} + \mat{H}) = \mat{Y} + \mathcal{A}[\mat{H}] + \mat{R}_1(\mat{H}), \qquad g(\mat{Y} + \mat{K}) = g(\mat{Y}) + \mathcal{B}[\mat{K}] + \mat{R}_2(\mat{K}),
+$$
+
+with $\norm{\mat{R}_1(\mat{H})} \le \eps_1(\mat{H})\norm{\mat{H}}$ and $\norm{\mat{R}_2(\mat{K})} \le \eps_2(\mat{K})\norm{\mat{K}}$, where $\eps_i \to 0$ as its argument tends to $\mat{0}$ (and $\eps_2(\mat{0}) = 0$). Take $\mat{K} = \mathcal{A}[\mat{H}] + \mat{R}_1(\mat{H})$, so $f(\mat{X} + \mat{H}) = \mat{Y} + \mat{K}$. Then
+
+$$
+g(f(\mat{X} + \mat{H})) = g(\mat{Y}) + \mathcal{B}\big[\mathcal{A}[\mat{H}]\big] + \underbrace{\mathcal{B}\big[\mat{R}_1(\mat{H})\big] + \mat{R}_2(\mat{K})}_{\text{resto}}.
+$$
+
+The first remainder term is bounded by $\norm{\mathcal{B}}\,\eps_1(\mat{H})\norm{\mat{H}}$. For the second, if $\norm{\mat{H}}$ is small enough, $\eps_1(\mat{H}) \le 1$, so $\norm{\mat{K}} \le (\norm{\mathcal{A}} + 1)\norm{\mat{H}}$; in particular $\mat{K} \to \mat{0}$ and $\norm{\mat{R}_2(\mat{K})} \le \eps_2(\mat{K})(\norm{\mathcal{A}} + 1)\norm{\mat{H}}$. Both terms are $o(\norm{\mat{H}})$, and $\mathcal{B}\circ\mathcal{A}$ is linear: it is the derivative of $g\circ f$ at $\mat{X}$.
+
+</Proof>
+
+This is the <Concept id="m02.matrix-chain-rule">matrix chain rule</Concept>, and in practice you use it without naming it: write $d\mat{Y}$ in terms of $d\mat{X}$, then $d\mat{Z}$ in terms of $d\mat{Y}$, and **substitute**. It is the familiar <Ref to="m03.multivariable-chain-rule">multivariable chain rule</Ref> without choosing coordinates.
+
+### In coordinates: giant Jacobians
+
+If you choose coordinates, each linear map becomes a matrix. Flatten inputs and outputs with the <Ref to="m02.vec-operator">vec operator</Ref>, which stacks columns: the <Ref to="m03.jacobian-matrix">Jacobian matrix</Ref> of $f$ is the matrix $\mat{J}_f \in \R^{pq\times mn}$ satisfying
+
+$$
+\operatorname{vec}\big(f'(\mat{X})[\mat{H}]\big) = \mat{J}_f\,\operatorname{vec}\mat{H},
+$$
+
+and because composition of linear maps is <Ref to="m02-l03">multiplication of their matrices</Ref>, the chain rule reads $\mat{J}_{g\circ f} = \mat{J}_g\,\mat{J}_f$. To compute these matrices, use the <Ref to="m02.kronecker-product">Kronecker product</Ref> identity
+
+$$
+\operatorname{vec}(\mat{A}\mat{X}\mat{B}) = (\mat{B}\T\otimes\mat{A})\operatorname{vec}\mat{X}.
+$$
+
+Apply it to the most important deep learning function, $\mat{Y} = \mat{X}\mat{W}$, with $\mat{X} \in \R^{n\times d}$ (a batch of $n$ examples in rows) and $\mat{W} \in \R^{d\times p}$. As a function of $\mat{W}$, $\mat{X}\mat{W} = \mat{X}\mat{W}\mat{I}_p$, so
+
+$$
+\operatorname{vec}\mat{Y} = (\mat{I}_p\otimes\mat{X})\operatorname{vec}\mat{W}, \qquad \mat{J}_{\mat{W}} = \mat{I}_p\otimes\mat{X} \in \R^{np\times dp},
+$$
+
+and as a function of $\mat{X}$, $\mat{X}\mat{W} = \mat{I}_n\mat{X}\mat{W}$ gives $\mat{J}_{\mat{X}} = \mat{W}\T\otimes\mat{I}_n \in \R^{np\times nd}$. The Jacobian has one row for each output entry and one column for each variable entry: its size is the **product** of the two sizes. With respect to the weights, $\mat{J}_{\mat{W}}$ has $np$ times as many entries as $\mat{W}$.
+
+That factor $np$ is the number of entries in $\mat{Y}$ and is enormous in a real network. Calculate how much space it takes with realistic dimensions.
+
+<Figure title="The Jacobian that does not fit in the universe" interactive caption="Memory of each object involved in the gradient of $\mat{Y} = \mat{X}\mat{W}$ with respect to $\mat{W}$, on a logarithmic scale (a factor of 1000 between marks). The full Jacobian takes $n\,d_{\text{out}}$ times as much space as the weights; its nonzero entries take $d_{\text{out}}$ copies of $\mat{X}$; the VJP takes the same space as $\mat{W}$. Try the examples: with GPT-2 layer dimensions and one sequence, the Jacobian takes about 30 TB in float32. Below is the block structure of $\mat{I}\otimes\mat{X}$.">
+  <JacobianSize client:visible locale="en" />
+</Figure>
+
+Three observations you will use throughout the lesson:
+
+- **The Jacobian is almost all zeros.** $\mat{I}_p\otimes\mat{X}$ is block diagonal: $p$ copies of $\mat{X}$ along the diagonal and zeros elsewhere. The fraction of zeros is $1 - 1/p$. But storing only the nonzeros does not save you: that would be $p$ copies of $\mat{X}$ when all the information is already in one.
+- **Nobody needs the Jacobian.** The optimizer needs $\grad_{\mat{W}} L$, a matrix shaped like $\mat{W}$. The Jacobian is a tool for going from $\grad_{\mat{Y}} L$ to $\grad_{\mat{W}} L$, and can be applied without constructing it.
+- **Time also explodes.** Multiplying a vector by a dense Jacobian of $np\times dp$ costs about $2\,np\cdot dp$ operations, $p$ times more than the product $\mat{X}\T\mat{G}$ replacing it, without counting the cost of reading tens of terabytes from memory.
+
+
+## JVP and VJP: the adjoint of the differential
+
+There are two ways to use a linear map without writing its matrix: apply it, or apply its **adjoint**. Defining the adjoint requires the Frobenius inner product, $\inner{\mat{A}}{\mat{B}}_F = \tr(\mat{A}\T\mat{B}) = \sum_{ij}A_{ij}B_{ij}$, the same one used to define the gradient.
+
+<Definition title="JVP and VJP">
+
+Let $f: \R^{m\times n} \to \R^{p\times q}$ be differentiable at $\mat{X}$.
+
+- The **Jacobian-vector product** (JVP) in direction $\mat{V} \in \R^{m\times n}$ is $f'(\mat{X})[\mat{V}] \in \R^{p\times q}$: how much the output changes when the input moves in direction $\mat{V}$. In coordinates, $\mat{J}_f\operatorname{vec}\mat{V}$.
+- The <Concept id="m02.vector-jacobian-product">vector-Jacobian product</Concept> (VJP) with cotangent $\mat{U} \in \R^{p\times q}$ is the unique matrix $f'(\mat{X})^{*}[\mat{U}] \in \R^{m\times n}$ satisfying
+
+$$
+\inner{\mat{U}}{f'(\mat{X})[\mat{H}]}_F = \inner{f'(\mat{X})^{*}[\mat{U}]}{\mat{H}}_F \qquad\text{para toda } \mat{H} \in \R^{m\times n}.
+$$
+
+The map $f'(\mat{X})^{*}: \R^{p\times q} \to \R^{m\times n}$ is the **adjoint** of the differential. In coordinates, $\operatorname{vec}\big(f'(\mat{X})^{*}[\mat{U}]\big) = \mat{J}_f\T\operatorname{vec}\mat{U}$: the row vector $(\operatorname{vec}\mat{U})\T$ multiplied by the Jacobian, hence the name.
+
+</Definition>
+
+Existence and uniqueness follow from the same argument as for the gradient: $\mat{H} \mapsto \inner{\mat{U}}{f'(\mat{X})[\mat{H}]}_F$ is a linear form on $\R^{m\times n}$, and every linear form is represented by a unique matrix under the Frobenius product. The coordinate formula comes from writing both sides with vec: $(\operatorname{vec}\mat{U})\T\mat{J}_f\operatorname{vec}\mat{H} = (\mat{J}_f\T\operatorname{vec}\mat{U})\T\operatorname{vec}\mat{H}$. In the calculus module you saw these two operations with vectors, as <Ref to="m03.jacobian-vector-product">JVP</Ref> and <Ref to="m03.vector-jacobian-product">VJP</Ref>; with matrices nothing changes except that each object's shape is preserved.
+
+Notice the shapes: the JVP goes from input space to output space, like the forward pass; the VJP goes from output to input, **backward**. And that is exactly what the gradient needs.
+
+<Theorem title="The gradient propagates with VJPs">
+
+Let $L = \ell(f(\mat{X}))$ with $\ell: \R^{p\times q} \to \R$ differentiable at $\mat{Y} = f(\mat{X})$. Then
+
+$$
+\grad_{\mat{X}} L = f'(\mat{X})^{*}\big[\grad_{\mat{Y}}\ell\big].
+$$
+
+For a chain $L = \ell(f_k(\cdots f_1(\mat{X}_0)))$ with intermediate states $\mat{X}_j = f_j(\mat{X}_{j-1})$,
+
+$$
+\grad_{\mat{X}_0} L = f_1'(\mat{X}_0)^{*}\Big[f_2'(\mat{X}_1)^{*}\big[\cdots f_k'(\mat{X}_{k-1})^{*}[\grad_{\mat{X}_k}\ell]\big]\Big]:
+$$
+
+the VJPs are applied in reverse order, from output to input.
+
+</Theorem>
+
+<Proof>
+
+By the chain rule, $dL = \inner{\grad_{\mat{Y}}\ell}{d\mat{Y}}_F = \inner{\grad_{\mat{Y}}\ell}{f'(\mat{X})[d\mat{X}]}_F = \inner{f'(\mat{X})^{*}[\grad_{\mat{Y}}\ell]}{d\mat{X}}_F$ for every $d\mat{X}$, and the gradient is the unique matrix with that property. For the chain, observe that the adjoint of a composition is the composition of the adjoints in reverse order: if $\mathcal{A}$ and $\mathcal{B}$ are composable linear maps, $\inner{\mat{U}}{\mathcal{B}[\mathcal{A}[\mat{H}]]} = \inner{\mathcal{B}^{*}[\mat{U}]}{\mathcal{A}[\mat{H}]} = \inner{\mathcal{A}^{*}[\mathcal{B}^{*}[\mat{U}]]}{\mat{H}}$, hence $(\mathcal{B}\circ\mathcal{A})^{*} = \mathcal{A}^{*}\circ\mathcal{B}^{*}$. Applied to $(f_k'\circ\cdots\circ f_1')^{*}$ this yields the formula. In coordinates it is $(\mat{J}_k\cdots\mat{J}_1)\T = \mat{J}_1\T\cdots\mat{J}_k\T$.
+
+</Proof>
+
+<KeyIdea>Backpropagation means starting with $\grad_{\mat{X}_k}\ell$ at the output and applying each operation's VJP node by node, working backward. Each VJP receives a matrix shaped like the node's output and returns one shaped like its input. No Jacobian is formed.</KeyIdea>
+
+The recipe for the VJP of any operation is the trace trick with an incoming gradient $\mat{G}$ instead of a scalar: **write $d\mat{Y}$ in terms of $d\mat{X}$, form $\inner{\mat{G}}{d\mat{Y}}_F = \tr(\mat{G}\T d\mat{Y})$, rotate until $d\mat{X}$ is on the right, $\tr(\mat{M}\,d\mat{X})$, and read off $\grad_{\mat{X}} = \mat{M}\T$.** This yields every rule in the lesson.
+
+### The cost of each mode
+
+Suppose $F: \R^N \to \R^M$ (inputs and outputs flattened) and evaluating $F$ costs $c$. A JVP gives one column of $\mat{J}_F$ (the derivative in one direction); a VJP gives one row. Both cost a small multiple of $c$, as you will see layer by layer. Thus:
+
+- **Forward mode**, which propagates JVPs, needs $N$ passes for the full Jacobian.
+- **Reverse mode**, which propagates VJPs, needs $M$ passes.
+
+A loss has $M = 1$ and $N$ equal to the number of parameters, which may be $10^9$. Reverse mode obtains the full gradient in **one** backward pass, at a cost bounded by a small multiple of the forward pass and independent of $N$: the <Ref to="m09.cheap-gradient-principle">cheap gradient principle</Ref>. Forward mode would need a billion passes. Conversely, for a function with few inputs and many outputs (for example, the trajectory of a dynamical system as a function of three parameters), <Ref to="m09.forward-mode-ad">forward mode</Ref> wins. The general algorithms for both modes are studied in <Ref to="m09.reverse-mode-ad">reverse-mode automatic differentiation</Ref> in the numerical methods module.
+
+Reverse mode has a cost: each node's VJP needs forward values ($f'(\mat{X}_{j-1})^{*}$ depends on $\mat{X}_{j-1}$), which were calculated in the opposite direction. They must be **stored** during the forward pass. This activation memory grows with batch size and motivates techniques such as <Ref to="m21.gradient-checkpointing">gradient checkpointing</Ref>, which stores only some activations and recomputes the rest. You will see exactly what must be stored for each operation.
+
+
+## The linear layer
+
+Every network consists of linear layers interleaved with elementwise operations, so this is the rule you will use most often. With the batch in rows, as in PyTorch,
+
+$$
+\mat{Y} = \mat{X}\mat{W} + \vb{1}\vb{b}\T, \qquad \mat{X} \in \R^{B\times d_{\text{in}}},\quad \mat{W} \in \R^{d_{\text{in}}\times d_{\text{out}}},\quad \vb{b} \in \R^{d_{\text{out}}},\quad \vb{1} \in \R^{B},
+$$
+
+where $\vb{1}\vb{b}\T$ is the $B\times d_{\text{out}}$ matrix with $\vb{b}\T$ in every row: bias <Ref to="m02.broadcasting">broadcasting</Ref> written as a product.
+
+<Theorem title="Gradients of a linear layer">
+
+Let $L$ be a scalar function of $\mat{Y} = \mat{X}\mat{W} + \vb{1}\vb{b}\T$ and $\mat{G} = \grad_{\mat{Y}} L \in \R^{B\times d_{\text{out}}}$. Then
+
+$$
+\grad_{\mat{X}} L = \mat{G}\mat{W}\T, \qquad \grad_{\mat{W}} L = \mat{X}\T\mat{G}, \qquad \grad_{\vb{b}} L = \mat{G}\T\vb{1} = \sum_{i=1}^{B}\vb{g}_i,
+$$
+
+where $\vb{g}_i$ is row $i$ of $\mat{G}$ as a column vector.
+
+</Theorem>
+
+These are the <Concept id="m02.linear-layer-gradients">linear layer gradients</Concept>. You prove the first two formulas with differentials in the exercise below. The bias formula takes one line: $d\mat{Y} = \vb{1}\,d\vb{b}\T$, so $\tr(\mat{G}\T\vb{1}\,d\vb{b}\T) = d\vb{b}\T\mat{G}\T\vb{1}$ (the trace of a number is the number itself, and can be transposed), that is, $\inner{\mat{G}\T\vb{1}}{d\vb{b}}$.
+
+
+<ProofExercise id="capa-lineal-diferenciales" title="The linear layer with differentials" difficulty={2} statement="If $\mat{Y} = \mat{X}\mat{W}$ and $\mat{G} = \grad_{\mat{Y}} L$, then $\grad_{\mat{W}} L = \mat{X}\T\mat{G}$ and $\grad_{\mat{X}} L = \mat{G}\mat{W}\T$." setup="Start from $dL = \tr(\mat{G}\T d\mat{Y})$, the definition of the gradient with respect to $\mat{Y}$, and the product rule for differentials." steps={[
+  { prompt: String.raw`What is $d\mat{Y}$?`, options: [String.raw`$d\mat{Y} = d\mat{X}\,\mat{W} + \mat{X}\,d\mat{W}$`, String.raw`$d\mat{Y} = d\mat{X}\,d\mat{W}$`, String.raw`$d\mat{Y} = \mat{W}\,d\mat{X} + d\mat{W}\,\mat{X}$`, String.raw`$d\mat{Y} = d\mat{X}\T\mat{W} + \mat{X}\T d\mat{W}$`], answer: 0, optionNotes: ["Correct: the product rule preserves the order of factors.", String.raw`That is a second-order term: the differential retains only the part linear in $(d\mat{X}, d\mat{W})$.`, String.raw`You swapped the factors. Matrix order matters; moreover, the shapes do not generally match.`, "No transpose appears: differentiation does not transpose."] },
+  { prompt: String.raw`Substitute into $dL$. What remains?`, options: [String.raw`$dL = \tr(\mat{G}\T d\mat{X}\,\mat{W}) + \tr(\mat{G}\T\mat{X}\,d\mat{W})$`, String.raw`$dL = \tr(\mat{G}\,d\mat{X}\,\mat{W}) + \tr(\mat{G}\,\mat{X}\,d\mat{W})$`, String.raw`$dL = \tr(\mat{G}\T d\mat{X})\tr(\mat{W}) + \tr(\mat{G}\T\mat{X})\tr(d\mat{W})$`], answer: 0, optionNotes: ["Correct: trace is linear and distributes over addition.", String.raw`The transpose of $\mat{G}$ is missing: the Frobenius product is $\tr(\mat{G}\T d\mat{Y})$. Without it the shapes do not even match if $B \ne d_{\text{out}}$.`, String.raw`Trace is not multiplicative: $\tr(\mat{A}\mat{B}) \ne \tr\mat{A}\,\tr\mat{B}$.`] },
+  { prompt: String.raw`How do you read off $\grad_{\mat{W}} L$ from $\tr(\mat{G}\T\mat{X}\,d\mat{W})$?`, options: [String.raw`$\grad_{\mat{W}} L = \mat{G}\T\mat{X}$`, String.raw`It is $\tr(\mat{M}\,d\mat{W})$ with $\mat{M} = \mat{G}\T\mat{X}$, so $\grad_{\mat{W}} L = \mat{M}\T = \mat{X}\T\mat{G}$.`, String.raw`$\grad_{\mat{W}} L = \mat{X}\mat{G}\T$`], answer: 1, optionNotes: [String.raw`This is the classic convention mistake: $\tr(\mat{M}\,d\mat{W}) = \inner{\mat{M}\T}{d\mat{W}}_F$, so the gradient is $\mat{M}\T$. Check the shape: $\mat{G}\T\mat{X}$ has shape $d_{\text{out}}\times d_{\text{in}}$, not that of $\mat{W}$.`, String.raw`Correct, and the shape is $d_{\text{in}}\times d_{\text{out}}$, that of $\mat{W}$.`, String.raw`The shapes do not match: $\mat{X}$ is $B\times d_{\text{in}}$ and $\mat{G}\T$ is $d_{\text{out}}\times B$.`] },
+  { prompt: String.raw`And $\grad_{\mat{X}} L$, from $\tr(\mat{G}\T d\mat{X}\,\mat{W})$?`, options: [String.raw`Cyclically rotating, $\tr(\mat{W}\mat{G}\T d\mat{X})$, so $\grad_{\mat{X}} L = (\mat{W}\mat{G}\T)\T = \mat{G}\mat{W}\T$.`, String.raw`$\tr(\mat{G}\T\mat{W}\,d\mat{X})$, so $\grad_{\mat{X}} L = \mat{W}\T\mat{G}$.`, String.raw`$\grad_{\mat{X}} L = \mat{G}\T\mat{W}$, reading the factors surrounding $d\mat{X}$.`], answer: 0, optionNotes: [String.raw`Correct: put $d\mat{X}$ on the right using a cyclic permutation.`, String.raw`$(\mat{G}\T, \mat{W}, d\mat{X})$ is not a cyclic permutation of $(\mat{G}\T, d\mat{X}, \mat{W})$. Only cyclic permutations are valid.`, String.raw`You cannot read off the gradient with $d\mat{X}$ in the middle. And $\mat{G}\T\mat{W}$ is not even generally defined.`] }
+]} conclusion="Thus $\grad_{\mat{W}} L = \mat{X}\T\mat{G}$ and $\grad_{\mat{X}} L = \mat{G}\mat{W}\T$: each has the shape of its variable and each is a single matrix product." />
+
+The same formula follows from the Jacobian without forming it. With $\mat{J}_{\mat{W}} = \mat{I}\otimes\mat{X}$ and the rule $(\mat{A}\otimes\mat{B})\T = \mat{A}\T\otimes\mat{B}\T$,
+
+$$
+\mat{J}_{\mat{W}}\T\operatorname{vec}\mat{G} = (\mat{I}\otimes\mat{X}\T)\operatorname{vec}\mat{G} = \operatorname{vec}(\mat{X}\T\mat{G}\,\mat{I}) = \operatorname{vec}(\mat{X}\T\mat{G}),
+$$
+
+and with $\mat{J}_{\mat{X}} = \mat{W}\T\otimes\mat{I}$, $\mat{J}_{\mat{X}}\T\operatorname{vec}\mat{G} = (\mat{W}\otimes\mat{I})\operatorname{vec}\mat{G} = \operatorname{vec}(\mat{G}\mat{W}\T)$. Read from right to left, the Kronecker identity turns the giant product into an ordinary-sized matrix product.
+
+There are four readings of these formulas that specialists keep in mind:
+
+1. **Shapes almost decide the formula.** $\grad_{\mat{W}} L$ must have shape $d_{\text{in}}\times d_{\text{out}}$, and with $\mat{X}$ ($B\times d_{\text{in}}$) and $\mat{G}$ ($B\times d_{\text{out}}$) only one product has that shape: the one contracting the batch index, $\mat{X}\T\mat{G}$. Likewise for $\mat{G}\mat{W}\T$. But only almost: if $d_{\text{in}} = d_{\text{out}}$, $\mat{G}\mat{W}$ also has the correct shape and is wrong. Shapes rule out mistakes; they do not prove correctness.
+2. **The weight gradient is a sum of rank-one matrices.** $\mat{X}\T\mat{G} = \sum_i \vb{x}_i\vb{g}_i\T$: each example contributes a <Ref to="m02.rank-one-matrix">rank-one matrix</Ref>, the outer product of the input and the output gradient. Thus the rank of $\grad_{\mat{W}} L$ is at most $B$. The norm of each example's gradient comes for free, $\norm{\vb{x}_i\vb{g}_i\T}_F = \norm{\vb{x}_i}\,\norm{\vb{g}_i}$, without forming a matrix: this is [Goodfellow's (2015)](https://arxiv.org/abs/1510.01799) trick for per-example gradient clipping, needed for training with <Ref to="m30.differential-privacy-definition">differential privacy</Ref>.
+3. **Propagating backward means multiplying by $\mat{W}\T$.** The input gradient, $\mat{G}\mat{W}\T$, is the transposed linear layer applied to the gradient. A deep network multiplies the gradient by $\mat{W}_\ell\T$ once per layer (and by the diagonal of each activation's derivatives); the singular values of these products determine whether the gradient vanishes or explodes (<Ref to="m15.vanishing-gradients">vanishing gradients</Ref>).
+4. **The backward pass costs twice as much.** The forward pass performs one product costing $2Bd_{\text{in}}d_{\text{out}}$ operations; the backward pass performs two of the same size, $\mat{X}\T\mat{G}$ and $\mat{G}\mat{W}\T$. It needs $\mat{W}$ for the second and $\mat{X}$ for the first: each layer's input is what must be stored.
+
+<Note>
+
+`nn.Linear` stores weights in (output, input) shape, $\mat{W}_{\text{pt}} = \mat{W}\T \in \R^{d_{\text{out}}\times d_{\text{in}}}$, and computes `X @ W.T + b`. Its gradient is therefore the transpose of ours: $\grad_{\mat{W}_{\text{pt}}} L = \mat{G}\T\mat{X}$. The mathematics is the same with another storage convention; if you write a layer by hand, decide first which you use.
+
+</Note>
+
+
+## Structured Jacobians
+
+The linear layer has a giant but highly structured Jacobian ($\mat{I}\otimes\mat{X}$). So do the other pieces of a network: their Jacobians are diagonal, or diagonal plus a rank-one matrix. These are <Concept id="m02.structured-jacobians">structured Jacobians</Concept>, and their structure makes the VJP cost the same as the forward pass, $\bigO(\text{tamaño})$ instead of $\bigO(\text{tamaño}^2)$.
+
+### Elementwise nonlinearities
+
+If $\mat{A} = \sigma(\mat{Z})$ is applied elementwise, $d\mat{A} = \sigma'(\mat{Z})\odot d\mat{Z}$. The Jacobian is the diagonal matrix $\diag(\operatorname{vec}\sigma'(\mat{Z}))$, with side length equal to the number of entries, and the VJP is
+
+$$
+\grad_{\mat{Z}} L = \sigma'(\mat{Z})\odot\grad_{\mat{A}} L,
+$$
+
+because elementwise multiplication by a fixed matrix is self-adjoint: $\inner{\mat{G}}{\mat{D}\odot\mat{H}}_F = \sum_{ij}G_{ij}D_{ij}H_{ij} = \inner{\mat{D}\odot\mat{G}}{\mat{H}}_F$. What matters is what must be saved in the forward pass:
+
+- **ReLU**: $\relu'(z) = \ind[z > 0]$ (at $z = 0$ PyTorch takes $0$). It suffices to save the mask, one bit per entry. A neuron whose mask is always zero never receives a gradient: it is a <Ref to="m15.dead-relu">dead ReLU</Ref>.
+- **Sigmoid and tanh**: $\sigmoid' = a(1 - a)$ and $\tanh' = 1 - a^2$ can be written using the **output** $a$, so saving $\mat{A}$ is enough; the next layer already needed it anyway.
+- **GELU**: its derivative needs $\mat{Z}$. Each activation determines what gets saved, and that takes memory.
+
+### Softmax
+
+Softmax does not act elementwise: each probability depends on all logits, $p_i = e^{z_i}/\sum_j e^{z_j}$. Its Jacobian is dense but highly structured. Differentiate by taking logarithms, turning the quotient into a subtraction:
+
+<Derivation steps={[
+  { tex: String.raw`\log p_i = z_i - \log\textstyle\sum_j e^{z_j}`, note: "The logarithm of a quotient is the difference of logarithms." },
+  { tex: String.raw`d\log\textstyle\sum_j e^{z_j} = \dfrac{\sum_j e^{z_j}\,dz_j}{\sum_j e^{z_j}} = \vb{p}\T d\vb{z}`, note: "The derivative of log-sum-exp is softmax: each $dz_j$ is weighted by $p_j$." },
+  { tex: String.raw`dp_i = p_i\,d\log p_i = p_i\,\big(dz_i - \vb{p}\T d\vb{z}\big)`, note: String.raw`Because $d\log p_i = dp_i/p_i$.` },
+  { tex: String.raw`d\vb{p} = \big(\diag(\vb{p}) - \vb{p}\vb{p}\T\big)\,d\vb{z}`, note: String.raw`In vector form: the first term is $\vb{p}\odot d\vb{z}$, the second $\vb{p}\,(\vb{p}\T d\vb{z})$.` }
+]} />
+
+
+<Theorem title="The softmax Jacobian">
+
+Let $\vb{p} = \softmax(\vb{z}) \in \R^K$ and $\mat{J} = \diag(\vb{p}) - \vb{p}\vb{p}\T$. Then:
+
+1. $\mat{J}$ is symmetric, <Ref to="m02.positive-definite-matrix">positive semidefinite</Ref>, and $\mat{J}\vb{1} = \vb{0}$.
+2. $\mat{J} = \mat{D}^{1/2}(\mat{I} - \vb{q}\vb{q}\T)\mat{D}^{1/2}$ with $\mat{D} = \diag(\vb{p})$ and $\vb{q} = \sqrt{\vb{p}}$ (elementwise square root), which is a unit vector.
+3. Its null space is exactly $\spn\{\vb{1}\}$, and its rank is $K - 1$.
+4. Its largest eigenvalue satisfies $\lambda_{\max}(\mat{J}) \le \min\big(\tfrac12,\ 2(1 - p_{\max})\big)$.
+
+</Theorem>
+
+<Proof>
+
+You prove point 1 in the exercise below. For 2, $\mat{D}^{1/2}\mat{I}\mat{D}^{1/2} = \mat{D}$ and $\mat{D}^{1/2}\vb{q} = \vb{p}$, so $\mat{D}^{1/2}\vb{q}\vb{q}\T\mat{D}^{1/2} = \vb{p}\vb{p}\T$; moreover $\norm{\vb{q}}^2 = \sum_i p_i = 1$. Thus $\mat{P} = \mat{I} - \vb{q}\vb{q}\T$ is the <Ref to="m02.orthogonal-projection">orthogonal projection</Ref> onto $\vb{q}^\perp$, symmetric and idempotent.
+
+For 3, $\vb{v}\T\mat{J}\vb{v} = \vb{v}\T\mat{D}^{1/2}\mat{P}\T\mat{P}\mat{D}^{1/2}\vb{v} = \norm{\mat{P}\mat{D}^{1/2}\vb{v}}^2$. Since $\mat{J}$ is positive semidefinite, $\mat{J}\vb{v} = \vb{0}$ if and only if $\vb{v}\T\mat{J}\vb{v} = 0$, that is, if $\mat{D}^{1/2}\vb{v}$ is a multiple of $\vb{q} = \mat{D}^{1/2}\vb{1}$. All $p_i$ are positive, so $\mat{D}^{1/2}$ is invertible and that is equivalent to $\vb{v} \in \spn\{\vb{1}\}$. The rank follows from the rank theorem.
+
+For 4, $\vb{v}\T\mat{J}\vb{v} = \sum_i p_iv_i^2 - \big(\sum_i p_iv_i\big)^2$ is the variance of $v_I$ when index $I$ is chosen with probabilities $\vb{p}$. For any constant $c$, the variance is at most $\sum_i p_i(v_i - c)^2$. Take $\norm{\vb{v}} = 1$, so $(v_i - v_j)^2 \le 2(v_i^2 + v_j^2) \le 2$ for every $i, j$. With $c$ the midpoint between the largest and smallest $v_i$, each $(v_i - c)^2 \le \tfrac14\cdot 2 = \tfrac12$. With $c = v_k$, where $p_k = p_{\max}$, the term $i = k$ vanishes and $\sum_{i\ne k}p_i(v_i - v_k)^2 \le 2(1 - p_{\max})$ remains. The Rayleigh quotient of $\mat{J}$ is bounded by both quantities.
+
+</Proof>
+
+
+<ProofExercise id="softmax-jacobiano" title="The softmax Jacobian is positive semidefinite" difficulty={2} statement="For $\vb{p} = \softmax(\vb{z})$, the Jacobian $\mat{J} = \diag(\vb{p}) - \vb{p}\vb{p}\T$ is symmetric, positive semidefinite and satisfies $\mat{J}\vb{1} = \vb{0}$." setup="The $p_i$ are positive and sum to $1$." steps={[
+  { prompt: "Where does symmetry come from?", options: [String.raw`$\diag(\vb{p})$ is diagonal and $(\vb{p}\vb{p}\T)\T = \vb{p}\vb{p}\T$, so $\mat{J}\T = \mat{J}$.`, String.raw`Because $\partial p_i/\partial z_j = \partial p_j/\partial z_i$ holds for any function.`, "Because the $p_i$ sum to 1."], answer: 0, optionNotes: ["Correct: a sum of two symmetric matrices.", String.raw`False in general: a Jacobian is symmetric when the function is a gradient. Softmax is one (of log-sum-exp), but this is not true of every function.`, "Normalization does not determine symmetry."] },
+  { prompt: String.raw`For $\vb{v} \in \R^K$, what is $\vb{v}\T\mat{J}\vb{v}$?`, options: [String.raw`$\sum_i p_iv_i^2 - \big(\sum_i p_iv_i\big)^2$`, String.raw`$\sum_i p_iv_i^2 - \sum_i p_i^2v_i^2$`, String.raw`$\norm{\vb{v}}^2 - (\vb{p}\T\vb{v})^2$`], answer: 0, optionNotes: [String.raw`Correct: $\vb{v}\T\diag(\vb{p})\vb{v} = \sum_i p_iv_i^2$ and $\vb{v}\T\vb{p}\vb{p}\T\vb{v} = (\vb{p}\T\vb{v})^2$.`, String.raw`The second term is the square of a sum, not the sum of squares: $\vb{p}\vb{p}\T$ is not diagonal.`, String.raw`The first term has weights $p_i$: it comes from $\diag(\vb{p})$, not from $\mat{I}$.`] },
+  { prompt: "Why is that quantity greater than or equal to zero?", options: [String.raw`It is the variance of $v_I$ with $I$ chosen with probabilities $p_i$: $\E[v_I^2] - (\E[v_I])^2 \ge 0$, or by Cauchy–Schwarz with weights $p_i$.`, String.raw`Because $\sum_i p_iv_i^2 \ge 0$.`, String.raw`Because all entries of $\mat{J}$ are positive.`], answer: 0, optionNotes: [String.raw`Correct. By Cauchy–Schwarz: $\big(\sum_i \sqrt{p_i}\cdot\sqrt{p_i}v_i\big)^2 \le \sum_i p_i\sum_i p_iv_i^2$, y $\sum_i p_i = 1$.`, "The first term being nonnegative is not enough: another term is subtracted.", String.raw`False: the off-diagonal entries, $-p_ip_j$, are negative. And a matrix with positive entries need not be positive semidefinite.`] },
+  { prompt: String.raw`And $\mat{J}\vb{1}$?`, options: [String.raw`$\mat{J}\vb{1} = \vb{p} - \vb{p}(\vb{p}\T\vb{1}) = \vb{p} - \vb{p} = \vb{0}$, because $\vb{p}\T\vb{1} = \sum_i p_i = 1$.`, String.raw`$\mat{J}\vb{1} = \diag(\vb{p})\vb{1} = \vb{p} \ne \vb{0}$.`, String.raw`$\mat{J}\vb{1} = \vb{0}$ because $\mat{J}$ is symmetric.`], answer: 0, optionNotes: ["Correct: normalization matters here.", String.raw`You forgot the term $-\vb{p}\vb{p}\T\vb{1}$.`, "Symmetry implies nothing about the null space."] }
+]} conclusion="Thus $\mat{J}$ is symmetric and positive semidefinite, with $\vb{1}$ in its null space: adding a constant to all logits does not change the probabilities, and to first order that is $\mat{J}\vb{1} = \vb{0}$." />
+
+Before looking at the consequences, experiment with it.
+
+<Figure title="The softmax Jacobian" interactive caption="Three logits, or drag $\vb{p}$ directly over the simplex. The arrows are the columns of the Jacobian: the velocity at which $\vb{p}$ moves when each logit increases; since $\mat{J}\vb{1} = \vb{0}$, they sum to zero. On the right, $\mat{J}$ as a heat map (red positive, blue negative) with row sums. Move $\vb{p}$ near a vertex: everything fades, quantified by the bound $2(1 - p_{\max})$ on the largest eigenvalue. Lower temperature and $\vb{p}$ follows the dashed curve toward the winning vertex. Press ‘Add 1 to all’ and check that $\vb{p}$ does not move.">
+  <SoftmaxJacobian client:visible locale="en" />
+</Figure>
+
+What you should have seen:
+
+- **One eigenvalue is always $0$**, with eigenvector $\vb{1}$: logits are defined only up to an additive constant. The other two are positive while no $p_i$ is zero.
+- **With two tied classes** and the third negligible, the largest eigenvalue approaches $\tfrac12$, the universal bound. This is maximum sensitivity: a change in the difference between the two tied logits moves the probabilities substantially.
+- **When one logit dominates, the entire Jacobian fades**, with $\lambda_{\max} \le 2(1 - p_{\max})$. This is **saturation**: the gradient reaching $\vb{p}$ barely passes to the logits. In transformer attention this occurs when a row of the attention matrix concentrates on one position, and is why dot products are divided by $\sqrt{d_k}$, as you will see in <Ref to="m18.attention-backward">attention backpropagation</Ref>.
+- **Temperature** scales the Jacobian by $1/\tau$, because $\softmax(\vb{z}/\tau)$ has Jacobian $\tfrac1\tau(\diag\vb{p} - \vb{p}\vb{p}\T)$ with respect to $\vb{z}$. As $\tau$ falls that factor grows, but saturation wins: if the difference between the two largest logits is $\Delta$, $1 - p_{\max}$ decays like $e^{-\Delta/\tau}$, much faster than $1/\tau$ grows.
+
+The softmax VJP does not need the Jacobian. If $\vb{g} = \grad_{\vb{p}} L$,
+
+$$
+\grad_{\vb{z}} L = \mat{J}\vb{g} = \vb{p}\odot\vb{g} - \vb{p}\,(\vb{p}\T\vb{g}) = \vb{p}\odot\big(\vb{g} - (\vb{p}\T\vb{g})\,\vb{1}\big),
+$$
+
+which costs $\bigO(K)$: center $\vb{g}$ with the mean weighted by $\vb{p}$, then multiply by $\vb{p}$. Forming $\mat{J}$ would cost $K^2$, and with the GPT-2 vocabulary, $K = 50257$, that is about $2.5\cdot 10^9$ numbers, 10 GB in float32, **per token**. Batched, with one row per example, $\grad_{\mat{Z}} L = \mat{P}\odot(\mat{G} - \vb{s}\vb{1}\T)$ with $s_i = \sum_k P_{ik}G_{ik}$: the <Ref to="m18.softmax-rowwise-vjp">rowwise softmax VJP rule</Ref> used by attention's backward pass.
+
+### Softmax with cross-entropy
+
+In the last layer, softmax is rarely alone: it is followed by <Ref to="m07.cross-entropy">cross-entropy</Ref> with a target distribution $\vb{y}$ (one-hot or smoothed, with $\sum_k y_k = 1$). The composition simplifies spectacularly:
+
+$$
+\ell(\vb{z}) = -\sum_k y_k\log p_k = -\sum_k y_k\Big(z_k - \log\sum_j e^{z_j}\Big) = -\vb{y}\T\vb{z} + \log\sum_j e^{z_j},
+$$
+
+using $\sum_k y_k = 1$. The gradient of the first term is $-\vb{y}$ and that of log-sum-exp is $\vb{p}$:
+
+$$
+\grad_{\vb{z}}\,\ell = \vb{p} - \vb{y}.
+$$
+
+This is the gradient of <Ref to="m07.softmax-cross-entropy">softmax cross-entropy</Ref>: prediction minus target. It also follows by chaining VJPs: the gradient of $-\sum_k y_k\log p_k$ with respect to $\vb{p}$ is $-\vb{y}/\vb{p}$ (elementwise), and the softmax VJP turns it into $\vb{p}\odot\big(-\vb{y}/\vb{p} + (\vb{p}\T(\vb{y}/\vb{p}))\vb{1}\big) = -\vb{y} + \vb{p}\sum_k y_k = \vb{p} - \vb{y}$. The two routes agree exactly, but not in floating point: the second divides by $\vb{p}$, and if a probability rounds to zero the quotient becomes infinity and the product `NaN`. The first divides by nothing and its entries lie in $[-1, 1]$. That is why libraries fuse the operations (`F.cross_entropy` takes logits, not probabilities) and compute log-sum-exp by subtracting the maximum, using the <Ref to="m09.log-sum-exp-trick">log-sum-exp trick</Ref>. With the mean loss of a batch of $B$ examples, the gradient with respect to the logits matrix is $\tfrac1B(\mat{P} - \mat{Y})$.
+
+
+## Contractions and broadcasting
+
+Every multilinear tensor operation can be written in <Ref to="m02.einsum-notation">einsum notation</Ref>: matrix multiplication, batched products, attention dot products and multi-head projections. Its backward pass has a rule that fits in one sentence.
+
+<Theorem title="The VJP of a contraction">
+
+Let $\mat{C} = \texttt{einsum}(\sigma_1, \dots, \sigma_n \to \sigma_C)(\mat{A}_1, \dots, \mat{A}_n)$ be a <Ref to="m02.tensor-contraction">tensor contraction</Ref> where no index is repeated within one operand, and let $\mat{G} = \grad_{\mat{C}} L$. If every index of $\sigma_k$ occurs in $\sigma_C$ or in another $\sigma_j$, then
+
+$$
+\grad_{\mat{A}_k} L = \texttt{einsum}(\sigma_C, \sigma_1, \dots, \widehat{\sigma_k}, \dots, \sigma_n \to \sigma_k)(\mat{G}, \mat{A}_1, \dots, \widehat{\mat{A}_k}, \dots, \mat{A}_n),
+$$
+
+where the hat means omitted. If an index of $\sigma_k$ occurs nowhere else, the formula holds by removing it from the output and then broadcasting the result along that axis.
+
+</Theorem>
+
+<Proof>
+
+By definition, $C[\sigma_C] = \sum \prod_j A_j[\sigma_j]$, where the sum runs over indices not in $\sigma_C$. $\mat{C}$ is linear in $\mat{A}_k$, so $d\mat{C}$ is the same expression with $d\mat{A}_k$ in place of $\mat{A}_k$, and
+
+$$
+dL = \sum_{\sigma_C} G[\sigma_C]\,dC[\sigma_C] = \sum_{\text{todos los índices}} G[\sigma_C]\;dA_k[\sigma_k]\prod_{j\ne k}A_j[\sigma_j],
+$$
+
+where each letter is summed only once over its range. Group terms by the values of the indices of $\sigma_k$:
+
+$$
+dL = \sum_{\sigma_k} dA_k[\sigma_k]\,\Big(\sum_{\text{resto de índices}} G[\sigma_C]\prod_{j\ne k}A_j[\sigma_j]\Big).
+$$
+
+The expression in parentheses is a function of the indices of $\sigma_k$, and is exactly the stated einsum. If a letter of $\sigma_k$ does not appear in the parentheses, the expression does not depend on it: the gradient is constant along that axis. Since $dL = \inner{\text{paréntesis}}{d\mat{A}_k}$, the expression in parentheses is the gradient.
+
+</Proof>
+
+Remember this <Concept id="m02.contraction-vjp">VJP of a contraction</Concept> as follows: **for the gradient of an operand, exchange its role with the output's.** Indices contracted by the forward pass become free, and the other operand's free indices become contracted; indices everywhere (batch, heads) remain everywhere because each batch element is independent.
+
+| Forward | Gradient of first | Gradient of second |
+|---|---|---|
+| `ik,kj->ij` ($\mat{A}\mat{B}$) | `ij,kj->ik` ($\mat{G}\mat{B}\T$) | `ik,ij->kj` ($\mat{A}\T\mat{G}$) |
+| `bik,bkj->bij` (batched) | `bij,bkj->bik` | `bik,bij->bkj` |
+| `bhqd,bhkd->bhqk` (scores $\mat{Q}\mat{K}\T$) | `bhqk,bhkd->bhqd` ($\mat{G}\mat{K}$) | `bhqk,bhqd->bhkd` ($\mat{G}\T\mat{Q}$) |
+| `i,j->ij` ($\vb{a}\vb{b}\T$) | `ij,j->i` ($\mat{G}\vb{b}$) | `ij,i->j` ($\mat{G}\T\vb{a}$) |
+| `ij->i` (sum rows) | $\mat{G}$ extended along `j` | |
+
+The first row is the linear layer again, now without thinking. The last shows the solitary-index case: forward sums over `j`, and backward **copies** the gradient along `j`. The assumption that indices do not repeat within an operand matters: trace `ii->` has gradient $\mat{I}\cdot G$, with $G$ only on the diagonal, and that is not an einsum of the theorem's form.
+
+### Forward broadcasting becomes a backward sum
+
+The opposite of copying is summing, and this duality explains the bias gradient. Adding bias $\vb{b} \in \R^D$ to a tensor of shape $(B, T, D)$ first applies the copy $E: \R^D \to \R^{B\times T\times D}$, $E(\vb{b})[\beta, t, d] = b_d$, which is linear.
+
+<Theorem label="Proposition" title="The adjoint of broadcasting is summation">
+
+The adjoint of $E$ is $E^{*}(\mat{G})_d = \sum_{\beta, t} G_{\beta t d}$. In general, if a tensor of shape $s$ is broadcast to shape $S$, its VJP sums over axes broadcasting added on the left and over axes where $s$ had size $1$ and $S$ did not, retaining the latter axes at size $1$.
+
+</Theorem>
+
+<Proof>
+
+$\inner{\mat{G}}{E(\vb{b})} = \sum_{\beta, t, d} G_{\beta t d}\,b_d = \sum_d b_d\sum_{\beta, t}G_{\beta t d} = \inner{E^{*}(\mat{G})}{\vb{b}}$. The general case is identical: each entry of the smaller tensor appears in the inner product multiplied by every entry of $\mat{G}$ to which it was copied. This is also a case of the previous theorem in a broad sense: the copy is `d->btd`, with indices only in the output (NumPy does not permit that einsum, but the proof's formula still holds), and its VJP is `btd->d`.
+
+</Proof>
+
+<Figure title="Broadcasting becomes summation" interactive caption="A bias is broadcast and added to a tensor $(B, T, D)$. In the forward pass, each cell receives the bias entry of its color. Press play and the backward pass traverses the copies: each returns its part of $\grad_{\mat{Y}} L$, accumulated in the same-colored bias entry. Change bias shape: with $(T, 1)$, sum over $B$, the added axis which disappears, and over $D$, stretched from 1 and retained with keepdims; with $(B, 1, 1)$, sum over $T$ and $D$. The number of copies is the number of terms in each gradient.">
+  <BroadcastBackward client:visible locale="en" />
+</Figure>
+
+This appears everywhere in a network. A linear layer's bias is copied into the $B$ batch rows, and its gradient is $\mat{G}\T\vb{1}$, the sum over the batch. Positional embeddings, of shape $(T, D)$, are added to each sequence in a batch $(B, T, D)$, and their gradient sums over $B$. Normalization scale parameters of shape $(D,)$ sum over batch and positions. Libraries do this automatically (in PyTorch, with `sum_to_size`), but it is the most common mistake in a hand-written backward pass: if you forget the sum, the bias “gradient” has the shape of the output.
+
+
+## Complete example: a two-layer MLP by hand
+
+You now have the three rules: linear layer, elementwise nonlinearity and softmax with cross-entropy. A classification MLP with one hidden layer, for a batch $\mat{X} \in \R^{B\times D}$ with one-hot labels $\mat{Y} \in \R^{B\times K}$, computes
+
+$$
+\mat{Z}_1 = \mat{X}\mat{W}_1 + \vb{1}\vb{b}_1\T,\quad \mat{A}_1 = \relu(\mat{Z}_1),\quad \mat{Z}_2 = \mat{A}_1\mat{W}_2 + \vb{1}\vb{b}_2\T,\quad L = -\frac1B\sum_{i,k}Y_{ik}\log\softmax(\mat{Z}_2)_{ik},
+$$
+
+with $\mat{W}_1 \in \R^{D\times H}$ and $\mat{W}_2 \in \R^{H\times K}$. Backward applies the VJPs in reverse order, with $\mat{P} = \softmax(\mat{Z}_2)$ rowwise:
+
+$$
+\begin{aligned}
+\grad_{\mat{Z}_2} L &= \tfrac1B(\mat{P} - \mat{Y}), \\
+\grad_{\mat{W}_2} L &= \mat{A}_1\T\grad_{\mat{Z}_2} L, \qquad \grad_{\vb{b}_2} L = (\grad_{\mat{Z}_2} L)\T\vb{1}, \\
+\grad_{\mat{A}_1} L &= \grad_{\mat{Z}_2} L\;\mat{W}_2\T, \\
+\grad_{\mat{Z}_1} L &= \grad_{\mat{A}_1} L\odot\ind[\mat{Z}_1 > 0], \\
+\grad_{\mat{W}_1} L &= \mat{X}\T\grad_{\mat{Z}_1} L, \qquad \grad_{\vb{b}_1} L = (\grad_{\mat{Z}_1} L)\T\vb{1}.
+\end{aligned}
+$$
+
+Six lines, each a local rule knowing nothing about the rest of the network. That modularity makes automatic differentiation possible: each operation records in the forward pass what its VJP will need, and the backward pass traverses the graph in reverse applying them. That is <Ref to="m15.backpropagation">backpropagation</Ref>, and nothing more is needed.
+
+<Figure title="Shapes flowing backward" interactive caption="The MLP graph with each node's shape: middle column for forward, right for gradients, left for parameters and their gradients. Press play: four forward steps and seven backward steps, each with its rule, numerical shapes and, for matrix products, a scale diagram with the contracted dimension in yellow. Change $B$, $D$, $H$ and $K$ at any time: each gradient has the shape of its variable. Readouts count what must be saved for backward and the operations in each direction.">
+  <BackpropShapesFlow client:visible locale="en" />
+</Figure>
+
+Two calculations the interactive performs live deserve a look:
+
+- **Cost.** Forward products total $2B(DH + HK)$ operations. Backward computes $\mat{A}_1\T\grad_{\mat{Z}_2}$ and $\grad_{\mat{Z}_2}\mat{W}_2\T$ (each the size of $\mat{A}_1\mat{W}_2$) and $\mat{X}\T\grad_{\mat{Z}_1}$: $2B(DH + 2HK)$ in total, somewhat less than twice as much because the first layer does not need $\grad_{\mat{X}} L$. An intermediate layer in a deep network does need it, and the count is exactly twice as much. This is why a training step costs roughly three forward passes.
+- **Memory.** Backward needs $\mat{X}$ (for $\grad_{\mat{W}_1}$), the mask of $\mat{Z}_1$, $\mat{A}_1$ (for $\grad_{\mat{W}_2}$) and $\mat{P}$: about $B(D + 2H + K)$ numbers, proportional to batch size. With a many-layer transformer and long sequences, this activation memory easily exceeds weight memory; checkpointing and kernels such as FlashAttention that <Ref to="m18.attention-recomputation">recompute instead of storing</Ref> target it.
+
+## Implementation from scratch
+
+First, just once, form the full Jacobian of a tiny layer to see that Kronecker theory is literal and the VJP agrees. In NumPy, the column-major flattening used in the text is `reshape(-1, order="F")`.
+
+```python run title="A layer's Jacobian, formed once"
+import numpy as np
+
+rng = np.random.default_rng(0)
+n, d, p = 4, 3, 2
+X = rng.standard_normal((n, d))
+W = rng.standard_normal((d, p))
+G = rng.standard_normal((n, p))            # gradiente que llega a Y
+V = rng.standard_normal((d, p))            # una dirección para el JVP
+vec = lambda M: M.reshape(-1, order="F")   # vec por columnas, como en el texto
+
+J_W = np.kron(np.eye(p), X)                # ∂vec(Y)/∂vec(W) = I ⊗ X
+J_X = np.kron(W.T, np.eye(n))              # ∂vec(Y)/∂vec(X) = Wᵀ ⊗ I
+print("forma de J_W:", J_W.shape, "  no nulos:", np.count_nonzero(J_W), "de", J_W.size)
+print("JVP:  J_W vec(V)  = vec(X V)   ", np.allclose(J_W @ vec(V), vec(X @ V)))
+print("VJP:  J_Wᵀ vec(G) = vec(Xᵀ G)  ", np.allclose(J_W.T @ vec(G), vec(X.T @ G)))
+print("VJP:  J_Xᵀ vec(G) = vec(G Wᵀ)  ", np.allclose(J_X.T @ vec(G), vec(G @ W.T)))
+```
+
+Now the MLP pieces. Each is a pair of functions: forward returns the output and a **cache** of what the VJP will need; the VJP receives the cache and output gradient and returns input gradients. To check a VJP without writing the full loss, use a trick: if $L = \inner{\mat{C}}{f(\mat{X})}_F$ with random $\mat{C}$, then $\grad_{\mat{Y}} L = \mat{C}$, so the VJP with $\mat{C}$ must match the gradient of that $L$, compared with a centered difference in random directions in float64 (the previous lesson's <Ref to="m09.gradient-checking">gradient checking</Ref>).
+
+```python run title="Each piece with its VJP"
+def linear_fwd(X, W, b):
+    return X @ W + b, (X, W)
+
+def linear_vjp(cache, G):
+    X, W = cache
+    return G @ W.T, X.T @ G, G.sum(axis=0)              # ∇X, ∇W, ∇b
+
+def relu_fwd(Z):
+    mask = Z > 0
+    return Z * mask, mask                                # solo se guarda la máscara
+
+def relu_vjp(mask, G):
+    return G * mask
+
+def softmax_ce_fwd(Z, y):
+    """Entropía cruzada media con etiquetas enteras y, vía log-sum-exp estable."""
+    Zs = Z - Z.max(axis=1, keepdims=True)
+    logP = Zs - np.log(np.exp(Zs).sum(axis=1, keepdims=True))
+    B = Z.shape[0]
+    return -logP[np.arange(B), y].mean(), (np.exp(logP), y)
+
+def softmax_ce_vjp(cache):
+    P, y = cache
+    B = P.shape[0]
+    G = P.copy()
+    G[np.arange(B), y] -= 1.0                            # P − Y sin formar Y
+    return G / B
+
+def dir_check(f, x, grad, h=1e-6, n_dirs=4, seed=1):
+    """Peor error relativo entre <grad, V> y la diferencia centrada de f en direcciones aleatorias V."""
+    r = np.random.default_rng(seed)
+    worst = 0.0
+    for _ in range(n_dirs):
+        V = r.standard_normal(np.shape(x))
+        fd = (f(x + h * V) - f(x - h * V)) / (2 * h)
+        an = np.sum(grad * V)
+        worst = max(worst, abs(fd - an) / max(1e-15, abs(fd) + abs(an)))
+    return worst
+
+B, Din, Dout = 8, 5, 4
+X = rng.standard_normal((B, Din)); W = rng.standard_normal((Din, Dout)); b = rng.standard_normal(Dout)
+C = rng.standard_normal((B, Dout))                       # L = <C, salida>, así que ∇_salida L = C
+gX, gW, gb = linear_vjp((X, W), C)
+print("lineal ∇X ", f"{dir_check(lambda X_: np.sum(C * linear_fwd(X_, W, b)[0]), X, gX):.1e}")
+print("lineal ∇W ", f"{dir_check(lambda W_: np.sum(C * linear_fwd(X, W_, b)[0]), W, gW):.1e}")
+print("lineal ∇b ", f"{dir_check(lambda b_: np.sum(C * linear_fwd(X, W, b_)[0]), b, gb):.1e}")
+Z = rng.standard_normal((B, Dout))
+_, mask = relu_fwd(Z)
+print("relu      ", f"{dir_check(lambda Z_: np.sum(C * relu_fwd(Z_)[0]), Z, relu_vjp(mask, C)):.1e}")
+y = rng.integers(0, Dout, B)
+_, cache = softmax_ce_fwd(Z, y)
+print("softmax-CE", f"{dir_check(lambda Z_: softmax_ce_fwd(Z_, y)[0], Z, softmax_ce_vjp(cache)):.1e}")
+```
+
+All relative errors are of order $10^{-9}$ or smaller: finite-difference rounding, not a bug. With the pieces verified, the MLP chains them in the order of the six equations.
+
+```python run title="The full batch-vectorized MLP"
+def mlp_loss_grads(params, X, y):
+    W1, b1, W2, b2 = params
+    Z1, c1 = linear_fwd(X, W1, b1)
+    A1, m1 = relu_fwd(Z1)
+    Z2, c2 = linear_fwd(A1, W2, b2)
+    L, c3 = softmax_ce_fwd(Z2, y)
+    G2 = softmax_ce_vjp(c3)                  # (P − Y) / B
+    GA1, gW2, gb2 = linear_vjp(c2, G2)
+    GZ1 = relu_vjp(m1, GA1)
+    _, gW1, gb1 = linear_vjp(c1, GZ1)        # ∇X no hace falta en la primera capa
+    return L, [gW1, gb1, gW2, gb2]
+
+def init(D, H, K, seed=0):
+    r = np.random.default_rng(seed)
+    return [r.standard_normal((D, H)) * np.sqrt(2 / D), np.zeros(H),
+            r.standard_normal((H, K)) * np.sqrt(1 / H), np.zeros(K)]
+
+Xs = rng.standard_normal((16, 6)); ys = rng.integers(0, 3, 16)
+params = init(6, 7, 3, seed=1)
+L, grads = mlp_loss_grads(params, Xs, ys)
+for i, name in enumerate(["W1", "b1", "W2", "b2"]):
+    def f(P_, i=i):
+        ps = list(params); ps[i] = P_
+        return mlp_loss_grads(ps, Xs, ys)[0]
+    print(f"{name}: forma {grads[i].shape} = {params[i].shape}   error relativo {dir_check(f, params[i], grads[i]):.1e}")
+```
+
+Now what really matters: training with your own backward pass. Scikit-learn's handwritten digits are 1797 images of $8\times 8$; with 64 hidden neurons and stochastic gradient descent with momentum, a few passes suffice.
+
+```python run title="Scikit-learn digits"
+from sklearn.datasets import load_digits
+
+dig = load_digits()
+Xd, yd = dig.data / 16.0, dig.target
+perm = np.random.default_rng(0).permutation(len(yd))
+tr, te = perm[:1347], perm[1347:]
+mu, sd = Xd[tr].mean(axis=0), Xd[tr].std(axis=0) + 1e-6
+Xtr, Xte = (Xd[tr] - mu) / sd, (Xd[te] - mu) / sd
+ytr, yte = yd[tr], yd[te]
+print("entrenamiento:", Xtr.shape, "  test:", Xte.shape)
+```
+
+```python run title="Train an MLP with your backward pass"
+params = init(64, 64, 10, seed=0)
+vel = [np.zeros_like(p) for p in params]
+lr, mom, bs = 0.05, 0.9, 32
+for epoch in range(6):
+    order = np.random.default_rng(epoch).permutation(len(ytr))
+    for s in range(0, len(ytr), bs):
+        idx = order[s:s + bs]
+        L, g = mlp_loss_grads(params, Xtr[idx], ytr[idx])
+        for p, v, gp in zip(params, vel, g):
+            v *= mom
+            v -= lr * gp
+            p += v                                      # actualización en el sitio
+    W1, b1, W2, b2 = params
+    acc = np.mean((np.maximum(Xte @ W1 + b1, 0) @ W2 + b2).argmax(axis=1) == yte)
+    if epoch % 2 == 0 or epoch == 5:
+        print(f"época {epoch:2d}   acierto en test {acc:.3f}")
+assert acc > 0.95
+```
+
+Accuracy on the 450 test images exceeds 95% in the first epochs and ends above 97%. No line in that loop knows what a Jacobian is.
+
+The second lab turns the contraction theorem into code. `einsum_vjp` receives the specification, operands and output gradient, then builds the einsum with exchanged roles for each operand; indices present only in that operand are recovered by broadcasting.
+
+```python run title="The generic einsum VJP"
+def einsum_vjp(spec, operands, grad_out):
+    """Gradientes de L respecto a cada operando de C = einsum(spec, *operands), dado grad_out = ∇_C L."""
+    ins, out = spec.replace(" ", "").split("->")
+    terms = ins.split(",")
+    grads = []
+    for k, term in enumerate(terms):
+        assert len(set(term)) == len(term), "índices repetidos dentro de un operando: fuera del teorema"
+        others = [t for j, t in enumerate(terms) if j != k]
+        rest = [op for j, op in enumerate(operands) if j != k]
+        visible = set(out).union(*others)
+        kept = "".join(c for c in term if c in visible)      # índices que el einsum puede producir
+        g = np.einsum(",".join([out] + others) + "->" + kept, grad_out, *rest)
+        # índices solo de este operando: el forward los sumaba; el gradiente es constante a lo largo de ellos
+        g = g.reshape([g.shape[kept.index(c)] if c in visible else 1 for c in term])
+        grads.append(np.broadcast_to(g, operands[k].shape).copy())
+    return grads
+
+casos = {
+    "bij,bjk->bik":    [(3, 4, 5), (3, 5, 2)],           # producto por lotes
+    "bhqd,bhkd->bhqk": [(2, 3, 4, 5), (2, 3, 6, 5)],     # puntuaciones de atención Q Kᵀ
+    "bhqk,bhkd->bhqd": [(2, 3, 4, 6), (2, 3, 6, 5)],     # pesos de atención por valores
+    "bthd,hde->bte":   [(2, 4, 3, 5), (3, 5, 7)],        # proyección de salida que suma las cabezas
+    "i,j->ij":         [(3,), (4,)],                     # producto exterior
+    "ijk,k->j":        [(2, 3, 4), (4,)],                # i solo en el primer operando
+}
+for spec, shapes in casos.items():
+    ops = [rng.standard_normal(s) for s in shapes]
+    C = rng.standard_normal(np.einsum(spec, *ops).shape)
+    gs = einsum_vjp(spec, ops, C)
+    errs = []
+    for k in range(len(ops)):
+        def f(x, k=k):
+            o = list(ops); o[k] = x
+            return np.sum(C * np.einsum(spec, *o))
+        errs.append(dir_check(f, ops[k], gs[k]))
+    print(f"{spec:17s}", "  ".join(f"{e:.1e}" for e in errs))
+```
+
+And the adjoint of broadcasting, the piece libraries use internally to return a gradient of the right shape to each tensor:
+
+```python run title="The adjoint of broadcasting"
+def sum_to_shape(G, shape):
+    """VJP del broadcasting de un tensor de forma `shape` a la forma de G."""
+    G = G.sum(axis=tuple(range(G.ndim - len(shape))))     # ejes añadidos por la izquierda
+    stretched = tuple(i for i, s in enumerate(shape) if s == 1 and G.shape[i] != 1)
+    return G.sum(axis=stretched, keepdims=True)           # ejes estirados desde 1
+
+for xs, bs in [((2, 3, 4), (4,)), ((2, 3, 4), (3, 1)), ((2, 3, 4), (2, 1, 1)), ((5, 4), (1, 4))]:
+    x, bias = rng.standard_normal(xs), rng.standard_normal(bs)
+    C = rng.standard_normal(np.broadcast_shapes(xs, bs))
+    g = sum_to_shape(C, bs)
+    err = dir_check(lambda b_: np.sum(C * (x + b_)), bias, g)
+    print(f"x {str(xs):10s} + b {str(bs):10s} -> ∇b de forma {str(g.shape):10s} error {err:.1e}")
+```
+
+## The professional version: PyTorch
+
+PyTorch exposes the lesson's two operations as functions: `torch.autograd.functional.jvp` and `vjp`, plus `jacobian`, which forms the full Jacobian (one VJP per output or one JVP per input, depending on mode). First verify the theory. PyTorch flattens by rows, not columns, and with that ordering the identity changes sides: $\operatorname{vec}_{\text{filas}}(\mat{A}\mat{X}\mat{B}) = (\mat{A}\otimes\mat{B}\T)\operatorname{vec}_{\text{filas}}\mat{X}$, so the Jacobian of $\mat{X}\mat{W}$ with respect to $\mat{W}$ is $\mat{X}\otimes\mat{I}$. The cell requires PyTorch and runs in the local lab.
+
+```python run runtime=local title="JVP, VJP and the Jacobian in PyTorch"
+import time
+import torch
+from torch.autograd.functional import jacobian, vjp, jvp
+
+torch.manual_seed(0)
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+n, d, p = 4, 3, 2
+X = torch.randn(n, d, dtype=torch.float64, device=dev)
+W = torch.randn(d, p, dtype=torch.float64, device=dev)
+f = lambda W_: X @ W_
+
+J = jacobian(f, W)                                   # forma (n, p, d, p): ∂Y[i, j] / ∂W[k, l]
+print("forma del jacobiano:", tuple(J.shape))
+I = torch.eye(p, dtype=X.dtype, device=dev)
+print("por filas:    J = X ⊗ I ", torch.allclose(J.reshape(n * p, d * p), torch.kron(X, I)))
+Jc = J.permute(1, 0, 3, 2).reshape(n * p, d * p)     # aplanado por columnas, el vec del texto
+print("por columnas: J = I ⊗ X ", torch.allclose(Jc, torch.kron(I, X)))
+
+G = torch.randn(n, p, dtype=torch.float64, device=dev)
+_, gW = vjp(f, W, G)
+print("vjp = Xᵀ G             ", torch.allclose(gW, X.T @ G))
+V = torch.randn(d, p, dtype=torch.float64, device=dev)
+_, jv = jvp(f, W, V)
+print("jvp = X V              ", torch.allclose(jv, X @ V))
+
+# una capa todavía pequeña: jacobiano completo frente a un VJP
+n, d, p = 64, 128, 128
+X = torch.randn(n, d, device=dev); W = torch.randn(d, p, device=dev); G = torch.randn(n, p, device=dev)
+f = lambda W_: X @ W_
+for name, fn in [("jacobiano completo", lambda: jacobian(f, W, vectorize=True)), ("un VJP", lambda: vjp(f, W, G)[1])]:
+    fn()                                             # calentamiento
+    if dev == "cuda": torch.cuda.synchronize()
+    t = time.perf_counter()
+    out = fn()
+    if dev == "cuda": torch.cuda.synchronize()
+    print(f"{name:20s} {(time.perf_counter() - t) * 1e3:8.2f} ms   {out.numel() * out.element_size() / 1e6:8.2f} MB")
+```
+
+Even for a toy layer ($64\times 128$ by $128\times 128$) the Jacobian occupies 537 MB in float32, versus 0.07 MB for the VJP, and takes several times longer (around ten times on a consumer GPU), although at this size VJP time is almost entirely fixed operation-launch overhead. With `torch.func` you get the same in functional style (`vjp`, `jvp`, `jacrev`, `jacfwd`): `jacrev` constructs the Jacobian with one VJP per output, and `jacfwd` with one JVP per input, the mode choice from the cost section.
+
+Next write a layer with a custom backward pass. A <Ref to="m00.custom-autograd-function">`torch.autograd.Function`</Ref> has two static methods: `forward` computes output and saves in `ctx` what backward needs, and `backward` receives $\mat{G}$ and returns one gradient per forward input (or `None`). We write the text's linear layer and a low-rank layer $\mat{Y} = \mat{X}\mat{U}\mat{V}\T + \vb{1}\vb{b}\T$, with $\mat{U} \in \R^{d_{\text{in}}\times r}$ and $\mat{V} \in \R^{d_{\text{out}}\times r}$, the structure of <Ref to="m20.lora">LoRA</Ref>. Its gradients follow from the trace trick: with $\mat{T} = \mat{X}\mat{U}$, $\grad_{\mat{X}} = \mat{G}\mat{V}\mat{U}\T$, $\grad_{\mat{U}} = \mat{X}\T\mat{G}\mat{V}$ and $\grad_{\mat{V}} = \mat{G}\T\mat{T}$. The backward pass never forms $\mat{U}\mat{V}\T$, which would be an $d_{\text{in}}\times d_{\text{out}}$ matrix.
+
+```python run runtime=local title="Layers with custom backward and GPU gradcheck"
+import warnings
+import torch
+from torch.autograd import gradcheck
+
+warnings.filterwarnings("ignore", message=".*no current CUDA context.*")
+
+class LinearFn(torch.autograd.Function):
+    """Y = X W + b con W de forma (d_in, d_out), como en el texto."""
+    @staticmethod
+    def forward(ctx, X, W, b):
+        ctx.save_for_backward(X, W)
+        return X @ W + b
+
+    @staticmethod
+    def backward(ctx, G):
+        X, W = ctx.saved_tensors
+        gX = G @ W.T if ctx.needs_input_grad[0] else None
+        gW = X.T @ G if ctx.needs_input_grad[1] else None
+        gb = G.sum(dim=0) if ctx.needs_input_grad[2] else None
+        return gX, gW, gb
+
+class LowRankFn(torch.autograd.Function):
+    """Y = X U Vᵀ + b sin formar nunca U Vᵀ: solo productos de rango r."""
+    @staticmethod
+    def forward(ctx, X, U, V, b):
+        T = X @ U                                    # (B, r)
+        ctx.save_for_backward(X, U, V, T)
+        return T @ V.T + b
+
+    @staticmethod
+    def backward(ctx, G):
+        X, U, V, T = ctx.saved_tensors
+        GV = G @ V                                   # (B, r): se reutiliza dos veces
+        gX = GV @ U.T if ctx.needs_input_grad[0] else None   # como nn.Linear, solo si hace falta
+        return gX, X.T @ GV, G.T @ T, G.sum(dim=0)   # ∇X, ∇U, ∇V, ∇b
+
+dev = "cuda"
+torch.manual_seed(0)
+kw = dict(dtype=torch.float64, device=dev, requires_grad=True)
+X, W, b = torch.randn(6, 5, **kw), torch.randn(5, 4, **kw), torch.randn(4, **kw)
+U, V = torch.randn(5, 2, **kw), torch.randn(4, 2, **kw)
+print("gradcheck LinearFn  (float64, GPU):", gradcheck(LinearFn.apply, (X, W, b)))
+print("gradcheck LowRankFn (float64, GPU):", gradcheck(LowRankFn.apply, (X, U, V, b)))
+
+import time
+def bench(make, steps=30):
+    torch.cuda.synchronize(); torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    params, layer = make()
+    Xb = torch.randn(4096, 4096, device=dev)
+    for _ in range(3):
+        layer(Xb).sum().backward()
+    torch.cuda.synchronize(); t = time.perf_counter()
+    for _ in range(steps):
+        layer(Xb).sum().backward()
+    torch.cuda.synchronize()
+    ms = (time.perf_counter() - t) / steps * 1e3
+    return ms, sum(p.numel() for p in params), (torch.cuda.max_memory_allocated() - base) / 1e6
+
+def make_linear():
+    lin = torch.nn.Linear(4096, 4096, device=dev)
+    return list(lin.parameters()), lin
+
+def make_lowrank(r=64):
+    U = (torch.randn(4096, r, device=dev) / 64).requires_grad_()
+    V = (torch.randn(4096, r, device=dev) / 8).requires_grad_()
+    b = torch.zeros(4096, device=dev, requires_grad=True)
+    return [U, V, b], lambda X_: LowRankFn.apply(X_, U, V, b)
+
+for name, mk in [("nn.Linear 4096→4096", make_linear), ("LowRankFn, r = 64", make_lowrank)]:
+    ms, n_par, peak = bench(mk)
+    print(f"{name:22s} {ms:7.2f} ms por paso   {n_par / 1e6:6.2f} M parámetros   pico {peak:7.1f} MB")
+```
+
+`gradcheck` compares your backward pass with elementwise finite differences and passes in float64. The speed comparison follows from operation counts: with $d_{\text{in}} = d_{\text{out}} = 4096$ and $r = 64$, the low-rank layer forward performs $r(d_{\text{in}} + d_{\text{out}})/(d_{\text{in}}d_{\text{out}}) = 1/32$ of the dense layer's operations and has 32 times fewer parameters (0.53 M versus 16.78 M). The full step, in which neither computes $\grad_{\mat{X}}$ because the input does not request it (hence `needs_input_grad`), performs five skinny products versus two dense ones, $5r/(2d_{\text{in}}) \approx 1/26$ of the operations, and time per step falls by a similar ratio. Peak memory drops less, because it is dominated by $4096\times 4096$ input and output, the same for both layers.
+
+
+## Common mistakes
+
+<Warning>
+
+**Forming full Jacobians.** `torch.autograd.functional.jacobian` on a layer, or `np.kron` inside a training loop, turns a matrix product into an object $n\,d_{\text{out}}$ times larger than the weights. If you need the gradient of a scalar, use a VJP (`backward`, `vjp`). If you really need the Jacobian (a function with few outputs), form it with `jacrev` or `jacfwd` according to its shape, never with elementwise finite differences.
+
+</Warning>
+
+<Warning>
+
+**Forgetting to sum over broadcast axes.** In a hand-written backward pass, `grad_b = G` instead of `G.sum(axis=0)` produces a “gradient” shaped like the output. NumPy does not always complain: `b = b - lr * G` silently changes a bias of shape `(D,)` into an `(B, D)` matrix, and the error appears much later or never. Always check that every gradient has exactly the shape of its parameter.
+
+</Warning>
+
+<Warning>
+
+**Computing softmax and its logarithm separately.** `np.log(softmax(z))` gives `-inf` as soon as a probability rounds to zero (in float32, with logits differing by slightly more than 100), and the backward path through $-\vb{y}/\vb{p}$ produces `inf` and `NaN`. Use the fused form: `log_softmax` or `F.cross_entropy` on logits, which compute $z_k - \log\sum_j e^{z_j}$ with the maximum subtracted and have gradient $\vb{p} - \vb{y}$. The full precision analysis is in the numerical methods module.
+
+</Warning>
+
+<Warning>
+
+**Checking gradients in float32.** With $h = 10^{-6}$ in float32, finite differences are mostly rounding: a correct gradient “fails” and one with a small bug “passes.” Always check in float64, in random directions and with relative errors; the previous lesson measured the V-shaped error curve in both formats.
+
+</Warning>
+
+<Warning>
+
+**Mixing weight conventions.** With `nn.Linear` the weights are $\mat{W}\T$ and the gradient is $\mat{G}\T\mat{X}$, not $\mat{X}\T\mat{G}$. With square matrices the two formulas have the same shape and the error gives no warning. Write the convention in a comment next to each custom layer and verify with `gradcheck`.
+
+</Warning>
+
+## Exercises
+
+
+<NumericExercise id="jacobiano-terabytes" title="How much space does the Jacobian take?" difficulty={1} question="For $\mat{Y} = \mat{X}\mat{W}$ with $\mat{X}$ of size $512\times 1024$ and $\mat{W}$ of size $1024\times 4096$ in float32 (4 bytes per number), how many terabytes ($10^{12}$ bytes) would the full Jacobian of $\mat{Y}$ with respect to $\mat{W}$ occupy?" answer={35.184372088832} rtol={2e-3} hints={[String.raw`The Jacobian has one row per entry of $\mat{Y}$ and one column per entry of $\mat{W}$.`, String.raw`$\mat{Y}$ is $512\times 4096$: $2^{21}$ entries. $\mat{W}$ has $2^{22}$.`]} solution="The Jacobian has $(512\cdot 4096)\times(1024\cdot 4096) = 2^{21}\cdot 2^{22} = 2^{43} \approx 8.80\cdot 10^{12}$ entries; at 4 bytes, $2^{45} \approx 3.518\cdot 10^{13}$ bytes, about $35.18$ TB. The weights occupy $16.8$ MB, as does the VJP $\mat{X}\T\mat{G}$. Even its nonzero entries do not fit on an 8 GB GPU: they are $4096$ copies of $\mat{X}$, about $8.6$ GB." commonMistakes={{ "8.796": "You counted entries, not bytes: multiply by 4.", "70.37": "That is the float64 size.", "0.00859": "You counted only nonzero entries, the 4096 copies of X." }} />
+
+<Quiz id="broadcast-sesgo" title="The gradient of a stretched tensor" difficulty={1} question="In the forward pass, a tensor $\mat{c}$ of shape $(1, D)$ is added by broadcasting to a tensor of shape $(B, D)$, and the result receives gradient $\mat{G}$ of shape $(B, D)$. What must the backward pass do to obtain the gradient of $\mat{c}$?" options={["`G.sum(axis=0, keepdims=True)`: sum over the batch axis and retain shape $(1, D)$.", "`G.mean(axis=0, keepdims=True)`: average over the batch.", "`G[0:1]`: the first row suffices because all copies are equal.", "Nothing: `G` is already the gradient."]} answer={0} optionNotes={[String.raw`Correct: $\mat{c}$ was used $B$ times, and each use contributes its row of $\mat{G}$. The adjoint of copying is summing.`, String.raw`The copies are equal but their gradients are not: each row of $\mat{G}$ counts in full. Averaging divides the gradient by $B$, and if the loss is already a mean, the $1/B$ is already inside $\mat{G}$.`, "The copies have the same forward value, but each receives a different backward gradient. Keeping one row ignores the other $B - 1$.", String.raw`The incoming gradient has shape $(B, D)$, not that of $\mat{c}$. Also, in NumPy in-place subtraction would fail due to shape, while ordinary subtraction would silently change the shape of $\mat{c}$.`]} explanation="This is the proposition on the adjoint of broadcasting: sum the axis stretched from size 1 and retain it with keepdims. A linear layer's bias gradient is the same case." />
+
+<Quiz id="modo-directo-inverso" title="Which mode, how many passes?" difficulty={2} question="A network has $N = 10^8$ parameters and a scalar loss. Separately, a simulation $g: \R^3 \to \R^{1000}$ returns a trajectory as a function of three parameters. How many passes (JVP or VJP) does each mode need for the loss gradient and the full Jacobian of $g$?" options={["Gradient: $10^8$ JVPs in forward mode or 1 VJP in reverse mode. Jacobian of $g$: 3 JVPs or 1000 VJPs.", "Gradient: 1 JVP or $10^8$ VJPs. Jacobian of $g$: 1000 JVPs or 3 VJPs.", "Gradient: 1 JVP or 1 VJP. Jacobian of $g$: 3 JVPs or 3 VJPs.", "Both modes always need one pass for each input."]} answer={0} optionNotes={["Correct: a JVP gives one Jacobian column (one per input) and a VJP one row (one per output). The loss has one output; $g$ has three inputs.", "You swapped the modes: a JVP follows one input direction, so one is needed per input.", "A JVP only gives the derivative in one direction: the gradient's $10^8$ components would need $10^8$ directions.", "That describes forward mode; reverse mode needs one pass per output, which is why it trains networks."]} explanation="The choice of mode depends on Jacobian shape: reverse when there are few outputs (losses), forward when there are few inputs. `jacrev` and `jacfwd` from `torch.func` implement those strategies." />
+
+<Quiz id="einsum-atencion" title="The keys' gradient" difficulty={2} question="In attention, the scores are $\mat{S} = \texttt{einsum}(\texttt{bhqd,bhkd->bhqk})(\mat{Q}, \mat{K})$, and you receive $\mat{G} = \grad_{\mat{S}} L$ of shape $(B, h, T_q, T_k)$. What is $\grad_{\mat{K}} L$?" options={["`einsum('bhqk,bhqd->bhkd', G, Q)`", "`einsum('bhqk,bhkd->bhqd', G, K)`", "`einsum('bhqk,bhqd->bhqd', G, Q)`", "`einsum('bhqd,bhqk->bhkd', Q, G).sum(axis=1)`"]} answer={0} optionNotes={[String.raw`Correct: the roles of $\mat{K}$ and the output are exchanged. Index $q$, formerly free, is contracted; $d$, formerly contracted, becomes free. It is $\mat{G}\T\mat{Q}$ per batch and head.`, String.raw`That is $\grad_{\mat{Q}} L$, the gradient of the other operand.`, String.raw`It has the shape of $\mat{Q}$, not $\mat{K}$; if $T_q \ne T_k$ the shapes do not even match. It also leaves $q$ free when queries must be summed over.`, String.raw`The einsum already produces the shape of $\mat{K}$; summing over heads afterward mixes gradients of independent heads and changes the shape.`]} explanation="Indices present everywhere ($b$, $h$) stay as they are: each batch and head is independent. You will repeat this pattern when writing attention's full backward pass in the transformers module." />
+
+<Quiz id="pytorch-linear" title="Weights of nn.Linear" difficulty={2} question="A layer `nn.Linear(d_in, d_out)` stores `weight` with shape `(d_out, d_in)` and computes `Y = X @ weight.T + bias` for a batch `X` of shape `(B, d_in)`. If `G` is the loss gradient with respect to `Y`, what does `backward()` leave in `weight.grad`?" options={["`G.T @ X`", "`X.T @ G`", "`G @ X.T`", "`(X.T @ G).sum(axis=0)`"]} answer={0} optionNotes={[String.raw`Correct: if $\mat{W}$ is the transpose of the stored weights, the text gives $\grad_{\mat{W}} = \mat{X}\T\mat{G}$, and the stored-weight gradient is its transpose, $\mat{G}\T\mat{X}$, of shape $d_{\text{out}}\times d_{\text{in}}$.`, String.raw`This is the gradient with respect to the transpose of stored weights, of shape $d_{\text{in}}\times d_{\text{out}}$. When $d_{\text{in}} = d_{\text{out}}$ its shape is correct but its value is wrong.`, String.raw`The shapes do not match: $\mat{G}$ is $B\times d_{\text{out}}$ and $\mat{X}\T$ is $d_{\text{in}}\times B$.`, String.raw`The product $\mat{X}\T\mat{G}$ already sums over the batch by contracting index $B$. Summing again destroys a dimension.`]} explanation="The mathematics is unchanged; only weight storage differs. The mnemonic still holds: the weight gradient is ‘what entered’ times ‘what arrived’, contracting the batch and arranged in the parameter's shape." />
+
+
+<NumericExercise id="norma-gradiente-lote" title="Rank one per example" difficulty={2} question="A layer $\mat{Y} = \mat{X}\mat{W}$ processes a batch of two examples, $\vb{x}_1 = (1, 2, 2)$ and $\vb{x}_2 = (0, 3, 4)$, and receives gradients $\vb{g}_1 = (3, 4)$ and $\vb{g}_2 = (1, 0)$ at its output rows. Compute $\norm{\grad_{\mat{W}} L}_F$." answer={18.2756668825} rtol={2e-3} hints={[String.raw`$\grad_{\mat{W}} L = \mat{X}\T\mat{G} = \vb{x}_1\vb{g}_1\T + \vb{x}_2\vb{g}_2\T$, a $3\times 2$ matrix.`, String.raw`$\vb{x}_1\vb{g}_1\T = \begin{bmatrix} 3 & 4 \\ 6 & 8 \\ 6 & 8 \end{bmatrix}$ and $\vb{x}_2\vb{g}_2\T = \begin{bmatrix} 0 & 0 \\ 3 & 0 \\ 4 & 0 \end{bmatrix}$.`]} solution="$\grad_{\mat{W}} L = \begin{bmatrix} 3 & 4 \\ 9 & 8 \\ 10 & 8 \end{bmatrix}$, with $\norm{\cdot}_F^2 = 9 + 16 + 81 + 64 + 100 + 64 = 334$, so $\norm{\grad_{\mat{W}} L}_F = \sqrt{334} \approx 18.28$. The per-example norms are $\norm{\vb{x}_1}\norm{\vb{g}_1} = 3\cdot 5 = 15$ and $\norm{\vb{x}_2}\norm{\vb{g}_2} = 5\cdot 1 = 5$; the total is less than their sum, $20$, by the triangle inequality, because the contributions are not parallel." commonMistakes={{ "20": "You added the two per-example gradient norms. The norm of a sum is not the sum of norms.", "15": "That is only the norm of the first example's gradient.", "15.811": String.raw`You added the squares of per-example norms, $\sqrt{225 + 25}$, as if the two matrices were orthogonal. The cross term $2\inner{\vb{x}_1\vb{g}_1\T}{\vb{x}_2\vb{g}_2\T}_F = 2(\vb{x}_1\T\vb{x}_2)(\vb{g}_1\T\vb{g}_2) = 84$ is missing.` }} />
+
+<NumericExercise id="softmax-vjp-mano" title="A softmax VJP by hand" difficulty={2} question="With $\vb{p} = \softmax(\vb{z}) = (0.5, 0.3, 0.2)$ you receive $\vb{g} = \grad_{\vb{p}} L = (2, -1, 0)$. Compute $\partial L/\partial z_2$." answer={-0.51} rtol={1e-3} hints={[String.raw`$\grad_{\vb{z}} L = \vb{p}\odot\big(\vb{g} - (\vb{p}\T\vb{g})\vb{1}\big)$.`, String.raw`$\vb{p}\T\vb{g} = 1 - 0.3 = 0.7$.`]} solution="$\vb{p}\T\vb{g} = 0.5\cdot 2 + 0.3\cdot(-1) + 0.2\cdot 0 = 0.7$, so $\grad_{\vb{z}} L = (0.5\cdot 1.3,\ 0.3\cdot(-1.7),\ 0.2\cdot(-0.7)) = (0.65, -0.51, -0.14)$. The requested component is $-0.51$. Check: all three sum to zero as they should, because $\vb{1}$ lies in the symmetric Jacobian's null space." commonMistakes={{ "-0.3": String.raw`You computed $\vb{p}\odot\vb{g}$ and forgot to subtract the weighted mean $\vb{p}\T\vb{g}$.`, "-1.7": String.raw`You centered $\vb{g}$ but forgot to multiply by $p_2$.`, "-0.4": String.raw`You subtracted the unweighted mean of $\vb{g}$, $1/3$, instead of $\vb{p}\T\vb{g}$.` }} />
+
+
+<CodeExercise id="softmax-vjp" title="The softmax VJP without a Jacobian" difficulty={2} prompt="Implement `softmax_vjp(p, dy)`: given probabilities `p = softmax(z)` and gradient `dy` with respect to `p`, both shaped `(..., K)` (softmax along the last axis), return the gradient with respect to `z` with the same shape, $\vb{p}\odot(\vb{dy} - \inner{\vb{dy}}{\vb{p}})$ rowwise. Do not form the Jacobian: tests include a case with $K = 20000$. Hidden tests compare with the explicit Jacobian at small sizes." starter={`import numpy as np
+
+def softmax_vjp(p, dy):
+    # p, dy: forma (..., K). Devuelve dx con la misma forma, sin formar matrices K x K.
+    pass`} tests={`import numpy as np
+
+def _sm(Z):
+    E = np.exp(Z - Z.max(axis=-1, keepdims=True))
+    return E / E.sum(axis=-1, keepdims=True)
+
+def test_vector():
+    "Un vector: coincide con J dy, con J = diag(p) − p pᵀ"
+    r = np.random.default_rng(0)
+    p = _sm(r.standard_normal(5)); dy = r.standard_normal(5)
+    out = softmax_vjp(p, dy)
+    assert out is not None, "la función no devuelve nada"
+    out = np.asarray(out, dtype=float)
+    assert out.shape == (5,), f"forma {out.shape}, esperaba (5,)"
+    J = np.diag(p) - np.outer(p, p)
+    assert np.allclose(out, J @ dy), f"esperaba {np.round(J @ dy, 4).tolist()}, obtuve {np.round(out, 4).tolist()}"
+
+def test_lote():
+    "Por filas: cada fila usa su propio jacobiano"
+    r = np.random.default_rng(1)
+    P = _sm(r.standard_normal((4, 6)) * 2); DY = r.standard_normal((4, 6))
+    out = softmax_vjp(P, DY)
+    assert out is not None, "la función no devuelve nada"
+    out = np.asarray(out, dtype=float)
+    assert out.shape == (4, 6), f"forma {out.shape}, esperaba (4, 6)"
+    for i in range(4):
+        J = np.diag(P[i]) - np.outer(P[i], P[i])
+        assert np.allclose(out[i], J @ DY[i]), f"la fila {i} no coincide: ¿has reducido sobre el eje correcto con keepdims?"
+
+def test_tres_ejes():
+    "Forma (2, 3, 4): softmax a lo largo del último eje"
+    r = np.random.default_rng(2)
+    P = _sm(r.standard_normal((2, 3, 4))); DY = r.standard_normal((2, 3, 4))
+    out = np.asarray(softmax_vjp(P, DY), dtype=float)
+    J = np.diag(P[1, 2]) - np.outer(P[1, 2], P[1, 2])
+    assert np.allclose(out[1, 2], J @ DY[1, 2]), "el caso con más de dos ejes falla"
+
+def test_nucleo():
+    "Un gradiente constante no mueve los logits: J 1 = 0"
+    r = np.random.default_rng(3)
+    P = _sm(r.standard_normal((3, 7)))
+    out = np.asarray(softmax_vjp(P, np.full((3, 7), 2.5)), dtype=float)
+    assert np.allclose(out, 0.0, atol=1e-12), "con dy constante el resultado debería ser cero"
+
+def test_vocabulario_grande():
+    "K = 20000: sin formar el jacobiano, y las filas de J coinciden en unas cuantas posiciones"
+    r = np.random.default_rng(4)
+    p = _sm(r.standard_normal(20000) * 3); dy = r.standard_normal(20000)
+    out = np.asarray(softmax_vjp(p, dy), dtype=float)
+    assert out.shape == (20000,)
+    assert abs(out.sum()) < 1e-10, "las componentes deberían sumar cero"
+    for i in [0, 123, 19999]:
+        row = -p[i] * p
+        row[i] += p[i]                          # fila i del jacobiano: p_i (e_i − p)
+        assert np.isclose(out[i], row @ dy), f"la componente {i} no coincide con la fila {i} del jacobiano"
+`} solution={`import numpy as np
+
+def softmax_vjp(p, dy):
+    p = np.asarray(p, dtype=float)
+    dy = np.asarray(dy, dtype=float)
+    s = np.sum(p * dy, axis=-1, keepdims=True)   # <dy, p> por filas
+    return p * (dy - s)`} hints={[String.raw`Rowwise, $\mat{J}\,\vb{dy} = \vb{p}\odot\vb{dy} - \vb{p}\,(\vb{p}\T\vb{dy})$.`, "The rowwise dot product is `np.sum(p * dy, axis=-1, keepdims=True)`; `keepdims` ensures subtraction broadcasts correctly.", "If you use `axis=0` or omit `keepdims`, the batched case fails."]} />
+
+<CodeExercise id="mlp-grads" title="Complete MLP backward pass" difficulty={3} prompt="Implement `mlp_grads(X, Y, W1, b1, W2, b2)` for the MLP $\mat{Z}_1 = \mat{X}\mat{W}_1 + \vb{b}_1$, $\mat{A}_1 = \relu(\mat{Z}_1)$, $\mat{Z}_2 = \mat{A}_1\mat{W}_2 + \vb{b}_2$ with loss $L = -\frac1B\sum_{i,k}Y_{ik}\log\softmax(\mat{Z}_2)_{ik}$. `X` is `(B, D)`, `Y` is `(B, K)` with rows summing to 1 (one-hot or smoothed), `W1` is `(D, H)`, `b1` is `(H,)`, `W2` is `(H, K)` and `b2` is `(K,)`. Return the tuple `(dW1, db1, dW2, db2)` with parameter shapes. Hidden tests compare with float64 finite differences." starter={`import numpy as np
+
+def mlp_grads(X, Y, W1, b1, W2, b2):
+    # forward: guarda lo que necesitará el backward
+    # backward: aplica los VJP en orden inverso
+    pass`} tests={`import numpy as np
+
+def _loss(X, Y, W1, b1, W2, b2):
+    Z1 = X @ W1 + b1
+    A1 = np.maximum(Z1, 0)
+    Z2 = A1 @ W2 + b2
+    Zs = Z2 - Z2.max(axis=1, keepdims=True)
+    logP = Zs - np.log(np.exp(Zs).sum(axis=1, keepdims=True))
+    return -np.sum(Y * logP) / X.shape[0]
+
+def _setup(seed, B=7, D=5, H=6, K=4, smooth=False):
+    r = np.random.default_rng(seed)
+    X = r.standard_normal((B, D))
+    y = r.integers(0, K, B)
+    Y = np.eye(K)[y]
+    if smooth:
+        Y = 0.9 * Y + 0.1 / K
+    return X, Y, r.standard_normal((D, H)), r.standard_normal(H) * 0.1, r.standard_normal((H, K)), r.standard_normal(K) * 0.1
+
+def _check(args, grads):
+    X, Y, *params = args
+    r = np.random.default_rng(99)
+    h = 1e-6
+    for i, (P, g) in enumerate(zip(params, grads)):
+        V = r.standard_normal(P.shape)
+        plus = [p + h * V if j == i else p for j, p in enumerate(params)]
+        minus = [p - h * V if j == i else p for j, p in enumerate(params)]
+        fd = (_loss(X, Y, *plus) - _loss(X, Y, *minus)) / (2 * h)
+        an = np.sum(g * V)
+        assert abs(fd - an) <= 1e-6 * max(1.0, abs(fd)), f"el gradiente {['dW1', 'db1', 'dW2', 'db2'][i]} no coincide con la diferencia finita ({an:.6f} frente a {fd:.6f})"
+
+def test_formas():
+    "Cada gradiente tiene la forma de su parámetro"
+    args = _setup(0)
+    out = mlp_grads(*args)
+    assert out is not None, "la función no devuelve nada"
+    names = ["dW1", "db1", "dW2", "db2"]
+    for name, g, P in zip(names, out, args[2:]):
+        g = np.asarray(g)
+        assert g.shape == P.shape, f"{name} tiene forma {g.shape}, esperaba {P.shape} (¿has sumado sobre el lote?)"
+
+def test_diferencias_finitas():
+    "Coincide con diferencias finitas centradas en float64"
+    args = _setup(1)
+    _check(args, [np.asarray(g, dtype=float) for g in mlp_grads(*args)])
+
+def test_etiquetas_suavizadas():
+    "Funciona con objetivos suavizados (filas que suman 1 pero no one-hot)"
+    args = _setup(2, smooth=True)
+    _check(args, [np.asarray(g, dtype=float) for g in mlp_grads(*args)])
+
+def test_lote_grande():
+    "Lote más grande y otra semilla"
+    args = _setup(3, B=40, D=8, H=10, K=5)
+    _check(args, [np.asarray(g, dtype=float) for g in mlp_grads(*args)])
+`} solution={`import numpy as np
+
+def mlp_grads(X, Y, W1, b1, W2, b2):
+    B = X.shape[0]
+    Z1 = X @ W1 + b1
+    mask = Z1 > 0
+    A1 = Z1 * mask
+    Z2 = A1 @ W2 + b2
+    Zs = Z2 - Z2.max(axis=1, keepdims=True)
+    P = np.exp(Zs)
+    P /= P.sum(axis=1, keepdims=True)
+    G2 = (P - Y) / B
+    dW2 = A1.T @ G2
+    db2 = G2.sum(axis=0)
+    GZ1 = (G2 @ W2.T) * mask
+    dW1 = X.T @ GZ1
+    db1 = GZ1.sum(axis=0)
+    return dW1, db1, dW2, db2`} hints={[String.raw`Start with $\grad_{\mat{Z}_2} L = (\mat{P} - \mat{Y})/B$, with $\mat{P}$ computed by subtracting each row maximum.`, "Bias gradients sum over axis 0; weight gradients multiply the transposed layer input by its output gradient.", "The ReLU VJP multiplies by mask `Z1 > 0`, which must be saved from the forward pass."]} />
+
+## Summary
+
+<KeyIdea>The derivative of a composition is the composition of derivatives, but its Jacobians have size (output) × (input) and do not fit in memory. Backpropagation avoids forming them: it propagates the loss gradient using the adjoint of each differential, the VJP, which has the shape of the node's input and costs the same as its forward pass.</KeyIdea>
+
+- **Chain rule:** $d(g\circ f) = g'(\mat{Y})[f'(\mat{X})[d\mat{X}]]$. In coordinates, $\mat{J}_{g\circ f} = \mat{J}_g\mat{J}_f$, and with $\operatorname{vec}(\mat{A}\mat{X}\mat{B}) = (\mat{B}\T\otimes\mat{A})\operatorname{vec}\mat{X}$ the Jacobian of $\mat{X}\mat{W}$ with respect to $\mat{W}$ is $\mat{I}\otimes\mat{X}$: $n\,d_{\text{out}}$ times the size of the weights.
+- **VJP:** $\inner{\mat{U}}{f'[\mat{H}]} = \inner{f'^{*}[\mat{U}]}{\mat{H}}$. The gradient is the VJP of the output gradient, and in a chain VJPs are applied in reverse order. One reverse pass gives a scalar loss's gradient with respect to all parameters, at the cost of storing activations.
+- **Linear layer:** $\grad_{\mat{X}} = \mat{G}\mat{W}\T$, $\grad_{\mat{W}} = \mat{X}\T\mat{G} = \sum_i\vb{x}_i\vb{g}_i\T$, $\grad_{\vb{b}} = \mat{G}\T\vb{1}$. Two products the size of the forward pass.
+- **Structured Jacobians:** elementwise activations have diagonal Jacobians and VJP $\sigma'(\mat{Z})\odot\mat{G}$; softmax has $\diag(\vb{p}) - \vb{p}\vb{p}\T$, symmetric positive semidefinite, with null space $\spn\{\vb{1}\}$ and VJP $\vb{p}\odot(\vb{g} - \vb{p}\T\vb{g})$; with cross-entropy, $\vb{p} - \vb{y}$.
+- **Contractions and broadcasting:** an einsum's VJP is another einsum with operand and output roles exchanged; forward broadcasting becomes a sum over stretched axes in the backward pass.

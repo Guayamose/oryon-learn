@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, Legend } from '@/widgets/kit';
 
@@ -18,7 +20,9 @@ function buildMasks(first: number[], second: number[], leak: boolean) {
 }
 
 /** Permite cambiar grados y descubrir por qué las conexiones de MADE son autorregresivas. */
-export default function MadeMaskBuilder() {
+export default function MadeMaskBuilder({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [first, setFirst] = useState(START_FIRST);
   const [second, setSecond] = useState(START_SECOND);
   const [layer, setLayer] = useState<Layer>('primera');
@@ -40,34 +44,34 @@ export default function MadeMaskBuilder() {
   const edges = [masks.a, masks.b, masks.c];
   const involved = [selectedInput, selectedFirst, selectedSecond, INPUT.map((_, i) => i === output)];
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Elige una unidad, arrastra su grado y sigue los caminos hacia la salida marcada. Activa la máscara defectuosa para descubrir la fuga."
+      hint={tr("Elige una unidad, arrastra su grado y sigue los caminos hacia la salida marcada. Activa la máscara defectuosa para descubrir la fuga.")}
       onReset={() => { setFirst(START_FIRST); setSecond(START_SECOND); setLayer('primera'); setUnit(0); setOutput(3); setLeak(false); }}
       controls={
         <>
-          <Segmented label="Capa oculta" value={layer} onChange={setLayer} options={[
-            { value: 'primera', label: 'Primera' }, { value: 'segunda', label: 'Segunda' },
+          <Segmented label={tr("Capa oculta")} value={layer} onChange={setLayer} options={[
+            { value: 'primera', label: tr("Primera") }, { value: 'segunda', label: tr("Segunda") },
           ]} />
-          <Segmented label="Unidad oculta" value={String(unit)} onChange={(v) => setUnit(Number(v))} options={INPUT.map((n, i) => ({ value: String(i), label: String(n) }))} />
-          <Slider label="Grado de la unidad" value={degrees[unit]} min={1} max={3} step={1} onChange={changeDegree} />
-          <Segmented label="Salida destacada" value={String(output)} onChange={(v) => setOutput(Number(v))} options={INPUT.map((n, i) => ({ value: String(i), label: String(n) }))} />
-          <Toggle label="Permitir igualdad en la salida (error)" checked={leak} onChange={setLeak} />
+          <Segmented label={tr("Unidad oculta")} value={String(unit)} onChange={(v) => setUnit(Number(v))} options={INPUT.map((n, i) => ({ value: String(i), label: String(n) }))} />
+          <Slider label={tr("Grado de la unidad")} value={degrees[unit]} min={1} max={3} step={1} onChange={changeDegree} />
+          <Segmented label={tr("Salida destacada")} value={String(output)} onChange={(v) => setOutput(Number(v))} options={INPUT.map((n, i) => ({ value: String(i), label: String(n) }))} />
+          <Toggle label={tr("Permitir igualdad en la salida (error)")} checked={leak} onChange={setLeak} />
         </>
       }
       readouts={
         <>
-          <Readout label="Dependencias prohibidas posibles" value={String(forbidden)} emphasis />
-          <Readout label="Entradas que pueden afectar la salida destacada" value={masks.depends[output].map((yes, i) => yes ? `x${i + 1}` : '').filter(Boolean).join(', ') || 'ninguna'} />
+          <Readout label={tr("Dependencias prohibidas posibles")} value={String(forbidden)} emphasis />
+          <Readout label={tr("Entradas que pueden afectar la salida destacada")} value={masks.depends[output].map((yes, i) => yes ? `x${i + 1}` : '').filter(Boolean).join(', ') || tr("ninguna")} />
         </>
       }
     >
       <Legend items={[
-        { label: 'Camino a la salida elegida', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'Conexión permitida', color: 'var(--ink-3)', kind: 'line' },
-        { label: 'Dependencia prohibida', color: 'var(--viz-8)', kind: 'area' },
+        { label: tr("Camino a la salida elegida"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("Conexión permitida"), color: 'var(--ink-3)', kind: 'line' },
+        { label: tr("Dependencia prohibida"), color: 'var(--viz-8)', kind: 'area' },
       ]} />
-      <svg viewBox="0 0 416 230" role="img" aria-label="Grafo de conexiones permitidas entre entradas, dos capas ocultas y salidas" style={{ width: '100%', maxHeight: 310, display: 'block' }}>
+      <svg viewBox="0 0 416 230" role="img" aria-label={tr("Grafo de conexiones permitidas entre entradas, dos capas ocultas y salidas")} style={{ width: '100%', maxHeight: 310, display: 'block' }}>
         {edges.flatMap((matrix, layerIndex) => matrix.flatMap((row, j) => row.map((connected, i) => connected ? (
           <line key={`${layerIndex}-${j}-${i}`} x1={xs[layerIndex]} y1={ys[i]} x2={xs[layerIndex + 1]} y2={ys[j]}
             stroke={involved[layerIndex][i] && involved[layerIndex + 1][j] ? 'var(--viz-1)' : 'var(--ink-3)'}
@@ -83,12 +87,12 @@ export default function MadeMaskBuilder() {
             <text x={xs[col]} y={ys[i] + 4} textAnchor="middle" fontSize="11" fill="var(--ink)">{label}</text>
           </g>;
         }))}
-        {['Entrada', 'Oculta 1', 'Oculta 2', 'Salida'].map((s, i) => <text key={s} x={xs[i]} y={19} textAnchor="middle" fontSize="11" fill="var(--ink-2)">{s}</text>)}
-        <text x="208" y="225" textAnchor="middle" fontSize="10" fill="var(--ink-2)">Los números ocultos son grados, no activaciones</text>
+        {[tr("Entrada"), tr("Oculta 1"), tr("Oculta 2"), tr("Salida")].map((s, i) => <text key={s} x={xs[i]} y={19} textAnchor="middle" fontSize="11" fill="var(--ink-2)">{s}</text>)}
+        <text x="208" y="225" textAnchor="middle" fontSize="10" fill="var(--ink-2)">{""}{tr("Los números ocultos son grados, no activaciones")}{""}</text>
       </svg>
       <div style={{ margin: '0.7rem auto 0', maxWidth: 340 }}>
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: '0.3rem' }}>Dependencias posibles: filas = salidas, columnas = entradas</div>
-        <svg viewBox="0 0 210 176" role="img" aria-label="Matriz de dependencias estructurales entre cada entrada y salida" style={{ display: 'block', width: '100%' }}>
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: '0.3rem' }}>{""}{tr("Dependencias posibles: filas = salidas, columnas = entradas")}{""}</div>
+        <svg viewBox="0 0 210 176" role="img" aria-label={tr("Matriz de dependencias estructurales entre cada entrada y salida")} style={{ display: 'block', width: '100%' }}>
           {INPUT.map((n, i) => <text key={`c${i}`} x={67 + 32 * i} y="16" fontSize="11" textAnchor="middle" fill="var(--ink-2)">{`x${n}`}</text>)}
           {INPUT.map((n, d) => <g key={`row${d}`}>
             <text x="36" y={40 + 32 * d} fontSize="11" textAnchor="end" fill="var(--ink-2)">{`y${n}`}</text>
@@ -104,8 +108,7 @@ export default function MadeMaskBuilder() {
         </svg>
       </div>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.3rem 0 0' }}>
-        Una casilla marcada significa que existe un camino permitido, no que la derivada sea necesariamente no nula: los pesos o las activaciones pueden anularla. Las conexiones se permiten si el grado no disminuye, salvo en la salida, donde debe aumentar estrictamente.
-      </p>
+        {"\n        "}{tr("Una casilla marcada significa que existe un camino permitido, no que la derivada sea necesariamente no nula: los pesos o las activaciones pueden anularla. Las conexiones se permiten si el grado no disminuye, salvo en la salida, donde debe aumentar estrictamente.")}{"\n      "}</p>
     </Widget>
   );
 }

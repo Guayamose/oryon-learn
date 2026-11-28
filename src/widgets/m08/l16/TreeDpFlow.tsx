@@ -26,7 +26,8 @@ const MAXN = 15;
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 10, fill: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function TreeDpFlow() {
+export default function TreeDpFlow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [par, setPar] = useState<number[]>(PAR0);
   const [w, setW] = useState<number[]>(W0);
   const [mode, setMode] = useState<Mode>('mis');
@@ -136,6 +137,27 @@ export default function TreeDpFlow() {
 
   // fórmula del paso actual
   const formula = (() => {
+    if (en) {
+      if (cur < 0) {
+        if (mode === 'mis') return `Root ${R.root}: $\\max(\\text{in}, \\text{out}) = \\max(${mis.inc[R.root]}, ${mis.exc[R.root]}) = ${misVal}$. Reconstruct top-down: if the parent is in the set, the child is out; otherwise the child takes the maximizing option.`;
+        return `Best root: ${bestRoots.join(' and ')}, with $S = ${minAns}$. Each node is calculated from its parent using one subtraction and one addition: $2(n-1)$ edge visits versus $n(n-1)$ for a traversal from each node.`;
+      }
+      const ch = R.children[cur];
+      if (mode === 'mis') {
+        if (ch.length === 0) return `Leaf ${cur}: $\\text{in}(${cur}) = w_{${cur}} = ${w[cur]}$, $\\text{out}(${cur}) = 0$.`;
+        const a = ch.map((c) => mis.exc[c]).join(' + ');
+        const b = ch.map((c) => `\\max(${mis.inc[c]}, ${mis.exc[c]})`).join(' + ');
+        return `Node ${cur}: $\\text{in} = ${w[cur]} + ${a} = ${mis.inc[cur]}$ (its children out); $\\text{out} = ${b} = ${mis.exc[cur]}$.`;
+      }
+      if (phase === 'up') {
+        if (ch.length === 0) return `Upward, leaf ${cur}: $W = ${w[cur]}$, $D = 0$.`;
+        const dsum = ch.map((c) => `(${rr.down[c]} + ${rr.W[c]})`).join(' + ');
+        return `Upward, node ${cur}: $W = ${rr.W[cur]}$, $D = ${dsum} = ${rr.down[cur]}$: each node in a child's subtree is one edge farther away.`;
+      }
+      if (cur === R.root) return `Downward, root ${cur}: its answer is its $D$, because its subtree is the whole tree: $S(${cur}) = ${rr.ans[cur]}$.`;
+      const p = R.parent[cur];
+      return `Downward, node ${cur}: $S(${cur}) = S(${p}) - W_{${cur}} + (W - W_{${cur}}) = ${rr.ans[p]} - ${rr.W[cur]} + ${totalW - rr.W[cur]} = ${rr.ans[cur]}$.`;
+    }
     if (cur < 0) {
       if (mode === 'mis')
         return `Raíz ${R.root}: $\\max(\\text{con}, \\text{sin}) = \\max(${mis.inc[R.root]}, ${mis.exc[R.root]}) = ${misVal}$. Reconstrucción de arriba abajo: si el padre está en el conjunto, el hijo no; si no, el hijo toma la opción que dio el máximo.`;
@@ -173,7 +195,7 @@ export default function TreeDpFlow() {
 
   return (
     <Widget
-      hint="Pulsa un nodo para seleccionarlo y editarlo. Reproduce la animación para ver cómo suben los valores en postorden y, en el modo rerooting, cómo baja después la respuesta."
+      hint={en ? 'Click a node to select and edit it. Play the animation to see values rise in postorder and, in rerooting mode, the answer descend afterward.' : 'Pulsa un nodo para seleccionarlo y editarlo. Reproduce la animación para ver cómo suben los valores en postorden y, en el modo rerooting, cómo baja después la respuesta.'}
       onReset={() => {
         setPar(PAR0);
         setW(W0);
@@ -186,10 +208,10 @@ export default function TreeDpFlow() {
       controls={
         <>
           <Segmented<Mode>
-            label="Programación dinámica"
+            label={en ? 'Dynamic programming' : 'Programación dinámica'}
             value={mode}
             options={[
-              { value: 'mis', label: 'Conjunto independiente' },
+              { value: 'mis', label: en ? 'Independent set' : 'Conjunto independiente' },
               { value: 'reroot', label: 'Rerooting' },
             ]}
             onChange={(m) => {
@@ -197,9 +219,9 @@ export default function TreeDpFlow() {
               toEnd();
             }}
           />
-          <ControlGroup title={`Nodo seleccionado: ${pick}`}>
+          <ControlGroup title={`${en ? 'Selected node' : 'Nodo seleccionado'}: ${pick}`}>
             <Slider
-              label="Peso del nodo"
+              label={en ? 'Node weight' : 'Peso del nodo'}
               value={w[pick] ?? 1}
               min={1}
               max={9}
@@ -214,10 +236,10 @@ export default function TreeDpFlow() {
             />
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
               <Button onClick={addChild} disabled={n >= MAXN}>
-                Añadir hijo
+                {en ? 'Add child' : 'Añadir hijo'}
               </Button>
               <Button onClick={removeSubtree} disabled={pick === 0}>
-                Quitar subárbol
+                {en ? 'Remove subtree' : 'Quitar subárbol'}
               </Button>
               <Button
                 onClick={() => {
@@ -226,19 +248,19 @@ export default function TreeDpFlow() {
                 }}
                 disabled={pick === root}
               >
-                Colgar de aquí
+                {en ? 'Root here' : 'Colgar de aquí'}
               </Button>
             </div>
           </ControlGroup>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button onClick={randomTree}>Árbol aleatorio</Button>
+            <Button onClick={randomTree}>{en ? 'Random tree' : 'Árbol aleatorio'}</Button>
             <Button
               onClick={() => {
                 setW(w.map(() => 1));
                 toEnd();
               }}
             >
-              Todos los pesos a 1
+              {en ? 'Set all weights to 1' : 'Todos los pesos a 1'}
             </Button>
           </div>
         </>
@@ -246,31 +268,31 @@ export default function TreeDpFlow() {
       readouts={
         mode === 'mis' ? (
           <>
-            <Readout label="Peso del conjunto independiente máximo" value={done ? String(misVal) : '…'} emphasis color={C_IN} />
-            <Readout label="Recubrimiento por vértices mínimo" value={done ? String(totalW - misVal) : '…'} />
-            <Readout label="Peso total" value={String(totalW)} />
-            <Readout label="Subconjuntos que miraría la fuerza bruta" value={String(2 ** n)} />
+            <Readout label={en ? 'Maximum independent set weight' : 'Peso del conjunto independiente máximo'} value={done ? String(misVal) : '…'} emphasis color={C_IN} />
+            <Readout label={en ? 'Minimum vertex cover' : 'Recubrimiento por vértices mínimo'} value={done ? String(totalW - misVal) : '…'} />
+            <Readout label={en ? 'Total weight' : 'Peso total'} value={String(totalW)} />
+            <Readout label={en ? 'Subsets examined by brute force' : 'Subconjuntos que miraría la fuerza bruta'} value={String(2 ** n)} />
             {done && (
               <Callout tone="info">
-                <RichText text={`Conjunto: $\\{${mis.chosen.map((c, i) => (c ? i : -1)).filter((i) => i >= 0).join(', ')}\\}$. Su complemento es un recubrimiento por vértices de peso mínimo.`} />
+                <RichText text={en ? `Set: $\\{${mis.chosen.map((c, i) => (c ? i : -1)).filter((i) => i >= 0).join(', ')}\\}$. Its complement is a minimum-weight vertex cover.` : `Conjunto: $\\{${mis.chosen.map((c, i) => (c ? i : -1)).filter((i) => i >= 0).join(', ')}\\}$. Su complemento es un recubrimiento por vértices de peso mínimo.`} />
               </Callout>
             )}
           </>
         ) : (
           <>
-            <Readout label="Mejor raíz (mediana ponderada)" value={done ? bestRoots.join(', ') : '…'} emphasis color={C_BEST} />
-            <Readout label="Su suma ponderada de distancias" value={done ? String(minAns) : '…'} />
-            <Readout label="Visitas de arista: rerooting" value={String(2 * (n - 1))} />
-            <Readout label="Visitas de arista: n recorridos" value={String(n * (n - 1))} />
-            <Readout label="Coincide con los n recorridos" value={agree ? 'sí' : 'no'} />
+            <Readout label={en ? 'Best root (weighted median)' : 'Mejor raíz (mediana ponderada)'} value={done ? bestRoots.join(', ') : '…'} emphasis color={C_BEST} />
+            <Readout label={en ? 'Its weighted sum of distances' : 'Su suma ponderada de distancias'} value={done ? String(minAns) : '…'} />
+            <Readout label={en ? 'Edge visits: rerooting' : 'Visitas de arista: rerooting'} value={String(2 * (n - 1))} />
+            <Readout label={en ? 'Edge visits: n traversals' : 'Visitas de arista: n recorridos'} value={String(n * (n - 1))} />
+            <Readout label={en ? 'Matches the n traversals' : 'Coincide con los n recorridos'} value={agree ? (en ? 'yes' : 'sí') : 'no'} />
           </>
         )
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Árbol con los valores de la programación dinámica en cada nodo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Tree with dynamic programming values at each node' : 'Árbol con los valores de la programación dinámica en cada nodo'} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={mX} y={13} style={{ ...txt, fontWeight: 600, fontSize: 10.5 }}>
-            {mode === 'mis'
+            {en ? (mode === 'mis' ? (W < 470 ? 'Below each node: in | out' : 'Below each node, best subtree weight: in (blue) | out (violet)') : (W < 470 ? 'Up: W and D. Down: S' : 'Up: W (subtree weight) and D (internal sum). Down: S (sum to whole tree)')) : mode === 'mis'
               ? W < 470
                 ? 'Bajo cada nodo: con él | sin él'
                 : 'Bajo cada nodo, el mejor peso de su subárbol: con él (azul) | sin él (violeta)'
@@ -329,7 +351,7 @@ export default function TreeDpFlow() {
                 key={`n${v}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`Nodo ${v}, peso ${w[v]}`}
+                aria-label={en ? `Node ${v}, weight ${w[v]}` : `Nodo ${v}, peso ${w[v]}`}
                 onClick={() => setPick(v)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -381,7 +403,7 @@ export default function TreeDpFlow() {
           {mode === 'reroot' && (
             <g>
               <text x={mX} y={px(barsTop - 4)} style={{ ...txt, fontWeight: 600, fontSize: 10.5 }}>
-                {W < 470 ? 'S(v) para cada raíz v' : 'S(v) = Σᵤ wᵤ · d(u, v), la respuesta si el árbol se cuelga de v'}
+                {en ? (W < 470 ? 'S(v) for each root v' : 'S(v) = Σᵤ wᵤ · d(u, v), the answer if the tree is rooted at v') : (W < 470 ? 'S(v) para cada raíz v' : 'S(v) = Σᵤ wᵤ · d(u, v), la respuesta si el árbol se cuelga de v')}
               </text>
               {R.parent.map((_, v) => {
                 const bw = (W - 2 * mX) / n;
@@ -412,10 +434,10 @@ export default function TreeDpFlow() {
           <Player
             stepper={stepper}
             label={(s) => {
-              if (mode === 'mis') return s < n ? `postorden ${s + 1}/${n}` : 'reconstrucción';
-              if (s < n) return `subida ${s + 1}/${n}`;
-              if (s < 2 * n) return `bajada ${s - n + 1}/${n}`;
-              return 'resultado';
+              if (mode === 'mis') return s < n ? `${en ? 'postorder' : 'postorden'} ${s + 1}/${n}` : (en ? 'reconstruction' : 'reconstrucción');
+              if (s < n) return `${en ? 'upward' : 'subida'} ${s + 1}/${n}`;
+              if (s < 2 * n) return `${en ? 'downward' : 'bajada'} ${s - n + 1}/${n}`;
+              return en ? 'result' : 'resultado';
             }}
           />
         </div>

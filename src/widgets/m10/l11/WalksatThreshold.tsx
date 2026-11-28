@@ -31,7 +31,9 @@ const logDomain = (vals: number[], def: [number, number]): [number, number] => {
   return [lo, hi > lo ? hi : lo * 10];
 };
 
-export default function WalksatThreshold() {
+export default function WalksatThreshold({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {};
   const [mode, setMode] = useState<Mode>('alpha');
   const [p, setP] = useState(0.5);
   const [K, setK] = useState(6);
@@ -163,17 +165,17 @@ export default function WalksatThreshold() {
         <LineChart
           height={220}
           x={{ label: 'α = m/n', domain: [3.5, 4.5] }}
-          y={{ label: 'fracción de fórmulas', domain: [0, 1] }}
+          y={{ label: tr("fracción de fórmulas", "fraction of formulas"), domain: [0, 1] }}
           series={[
-            { name: 'DPLL demuestra SAT', points: pts((r) => r.sat), color: VIZ(1) },
-            { name: 'DPLL demuestra UNSAT', points: pts((r) => r.unsat), color: VIZ(8) },
-            { name: 'WalkSAT encuentra modelo', points: pts((r) => r.wsFound), color: VIZ(3), dashed: true },
+            { name: tr("DPLL demuestra SAT", "DPLL proves SAT"), points: pts((r) => r.sat), color: VIZ(1) },
+            { name: tr("DPLL demuestra UNSAT", "DPLL proves UNSAT"), points: pts((r) => r.unsat), color: VIZ(8) },
+            { name: tr("WalkSAT encuentra modelo", "WalkSAT finds model"), points: pts((r) => r.wsFound), color: VIZ(3), dashed: true },
           ].filter((q) => q.points.length)}
         />
         <LineChart
           height={220}
           x={{ label: 'α = m/n', domain: [3.5, 4.5] }}
-          y={{ label: 'visitas a cláusulas (mediana, satisfacibles)', log: true, domain: logDomain([...pts((r) => r.dpWork), ...pts((r) => r.wsWork)].map((q) => q[1]), [1e4, 1e8]) }}
+          y={{ label: tr("visitas a cláusulas (mediana, satisfacibles)", "clause visits (median, satisfiable)"), log: true, domain: logDomain([...pts((r) => r.dpWork), ...pts((r) => r.wsWork)].map((q) => q[1]), [1e4, 1e8]) }}
           series={[
             { name: 'DPLL', points: pts((r) => r.dpWork), color: VIZ(1) },
             { name: `WalkSAT, p = ${p.toFixed(2)}`, points: pts((r) => r.wsWork), color: VIZ(3) },
@@ -183,14 +185,14 @@ export default function WalksatThreshold() {
     );
     readouts = (
       <>
-        <Readout label="Insatisfacibles demostradas por DPLL · resueltas por WalkSAT" value={`${totUnsat} · ${wsUnsat}`} emphasis />
-        <Readout label="Satisfacibles con α ≥ 4.1: trabajo de DPLL / de WalkSAT (mediana)" value={near.length ? `${median(near).toFixed(1)}×` : 'calculando'} emphasis />
-        <Readout label="Satisfacibles con α ≥ 4.1 · sin resolver por WalkSAT" value={`${near.length} · ${wsMissNear}`} />
-        <Readout label="Fórmulas en las que DPLL agota su presupuesto" value={`${rows.reduce((s, r) => s + Math.round(r.limit * r.nn), 0)}`} />
+        <Readout label={tr("Insatisfacibles demostradas por DPLL · resueltas por WalkSAT", "Proven unsatisfiable by DPLL · solved by WalkSAT")} value={`${totUnsat} · ${wsUnsat}`} emphasis />
+        <Readout label={tr("Satisfacibles con α ≥ 4.1: trabajo de DPLL / de WalkSAT (mediana)", "Satisfiable with α ≥ 4.1: DPLL / WalkSAT work (median)")} value={near.length ? `${median(near).toFixed(1)}×` : tr("calculando", "calculating")} emphasis />
+        <Readout label={tr("Satisfacibles con α ≥ 4.1 · sin resolver por WalkSAT", "Satisfiable with α ≥ 4.1 · not solved by WalkSAT")} value={`${near.length} · ${wsMissNear}`} />
+        <Readout label={tr("Fórmulas en las que DPLL agota su presupuesto", "Formulas where DPLL exhausts its budget")} value={`${rows.reduce((s, r) => s + Math.round(r.limit * r.nn), 0)}`} />
         <Callout tone="info">
           {totUnsat > 0
-            ? `En las ${totUnsat} insatisfacibles WalkSAT gasta sus ${FLIPS_TXT} volteos sin poder decir nada: la búsqueda local solo sabe encontrar modelos.`
-            : 'Esperando a que DPLL demuestre alguna insatisfacible.'}
+            ? (locale === 'en' ? `On the ${totUnsat} unsatisfiable formulas WalkSAT uses its ${FLIPS_TXT} flips without a conclusion: local search can only find models.` : `En las ${totUnsat} insatisfacibles WalkSAT gasta sus ${FLIPS_TXT} volteos sin poder decir nada: la búsqueda local solo sabe encontrar modelos.`)
+            : tr("Esperando a que DPLL demuestre alguna insatisfacible.", "Waiting for DPLL to prove an unsatisfiable formula.")}
         </Callout>
       </>
     );
@@ -201,22 +203,22 @@ export default function WalksatThreshold() {
     const best = rows.filter((r) => r.n > 0).sort((u, v) => v.rate - u.rate || u.flips - v.flips)[0];
     charts = (
       <>
-        <LineChart height={220} marker={p} x={{ label: 'ruido p', domain: [0, 1] }} y={{ label: 'tasa de éxito', domain: [0, 1] }} series={[{ name: `éxito en ${FLIPS_TXT} volteos`, points: pts((r) => r.rate), color: VIZ(3) }].filter((q) => q.points.length)} />
-        <LineChart height={220} marker={p} x={{ label: 'ruido p', domain: [0, 1] }} y={{ label: 'volteos hasta el modelo (mediana)', log: true, domain: logDomain(pts((r) => r.flips).map((q) => q[1]), [1e2, 1e5]) }} series={[{ name: 'mediana de volteos (solo si más de la mitad se resuelven)', points: pts((r) => r.flips), color: VIZ(1) }].filter((q) => q.points.length)} />
+        <LineChart height={220} marker={p} x={{ label: tr("ruido p", "noise p"), domain: [0, 1] }} y={{ label: tr("tasa de éxito", "success rate"), domain: [0, 1] }} series={[{ name: (locale === 'en' ? `success within ${FLIPS_TXT} flips` : `éxito en ${FLIPS_TXT} volteos`), points: pts((r) => r.rate), color: VIZ(3) }].filter((q) => q.points.length)} />
+        <LineChart height={220} marker={p} x={{ label: tr("ruido p", "noise p"), domain: [0, 1] }} y={{ label: tr("volteos hasta el modelo (mediana)", "flips to model (median)"), log: true, domain: logDomain(pts((r) => r.flips).map((q) => q[1]), [1e2, 1e5]) }} series={[{ name: tr("mediana de volteos (solo si más de la mitad se resuelven)", "median flips (only if more than half are solved)"), points: pts((r) => r.flips), color: VIZ(1) }].filter((q) => q.points.length)} />
       </>
     );
     readouts = (
       <>
-        <Readout label={`Fórmulas satisfacibles con α = ${ALPHA_NOISE} (de ${2 * K})`} value={String(sats)} />
-        <Readout label="Mejor ruido en esta muestra" value={best ? `p = ${best.q.toFixed(1)}: ${(100 * best.rate).toFixed(0)} % de éxito` : 'calculando'} emphasis />
-        <Readout label="Con p = 0 · con p = 1" value={rows[0].n && rows[10].n ? `${(100 * rows[0].rate).toFixed(0)} % · ${(100 * rows[10].rate).toFixed(0)} %` : 'calculando'} />
-        <Callout tone="info">El ruido óptimo es intermedio: sin ruido, WalkSAT se queda dando vueltas en un mínimo local; con ruido 1, camina casi al azar.</Callout>
+        <Readout label={(locale === 'en' ? `Satisfiable formulas with α = ${ALPHA_NOISE} (of ${2 * K})` : `Fórmulas satisfacibles con α = ${ALPHA_NOISE} (de ${2 * K})`)} value={String(sats)} />
+        <Readout label={tr("Mejor ruido en esta muestra", "Best noise in this sample")} value={best ? (locale === 'en' ? `p = ${best.q.toFixed(1)}: ${(100 * best.rate).toFixed(0)} % success` : `p = ${best.q.toFixed(1)}: ${(100 * best.rate).toFixed(0)} % de éxito`) : tr("calculando", "calculating")} emphasis />
+        <Readout label={tr("Con p = 0 · con p = 1", "With p = 0 · with p = 1")} value={rows[0].n && rows[10].n ? `${(100 * rows[0].rate).toFixed(0)} % · ${(100 * rows[10].rate).toFixed(0)} %` : tr("calculando", "calculating")} />
+        <Callout tone="info">{tr("El ruido óptimo es intermedio: sin ruido, WalkSAT se queda dando vueltas en un mínimo local; con ruido 1, camina casi al azar.", "The optimal noise is intermediate: without noise WalkSAT circles in a local minimum; with noise 1 it walks almost randomly.")}</Callout>
       </>
     );
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setMode('alpha');
@@ -225,22 +227,22 @@ export default function WalksatThreshold() {
         setBudget('20000');
         setBase(0);
       }}
-      hint="Cambia el ruido y mira cómo se mueve la curva de WalkSAT; en el modo de ruido, el barrido se hace sobre las satisfacibles con α = 4.2."
+      hint={tr("Cambia el ruido y mira cómo se mueve la curva de WalkSAT; en el modo de ruido, el barrido se hace sobre las satisfacibles con α = 4.2.", "Change noise and watch the WalkSAT curve move; in noise mode the sweep uses satisfiable formulas with α = 4.2.")}
       controls={
         <>
           <Segmented<Mode>
-            label="Experimento"
+            label={tr("Experimento", "Experiment")}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'alpha', label: 'Barrer α' },
-              { value: 'noise', label: 'Barrer el ruido' },
+              { value: 'alpha', label: tr("Barrer α", "Sweep α") },
+              { value: 'noise', label: tr("Barrer el ruido", "Sweep noise") },
             ]}
           />
-          <Slider label="Ruido p de WalkSAT" value={p} min={0} max={1} step={0.05} onChange={setP} format={(v) => v.toFixed(2)} />
-          <Slider label={mode === 'alpha' ? 'Fórmulas por cada α' : 'Fórmulas generadas (×2)'} value={K} min={2} max={12} step={2} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={tr("Ruido p de WalkSAT", "WalkSAT noise p")} value={p} min={0} max={1} step={0.05} onChange={setP} format={(v) => v.toFixed(2)} />
+          <Slider label={mode === 'alpha' ? tr("Fórmulas por cada α", "Formulas per α") : tr("Fórmulas generadas (×2)", "Generated formulas (×2)")} value={K} min={2} max={12} step={2} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
           <Segmented<Budget>
-            label="Presupuesto de DPLL (decisiones)"
+            label={tr("Presupuesto de DPLL (decisiones)", "DPLL budget (decisions)")}
             value={budget}
             onChange={setBudget}
             options={[
@@ -249,12 +251,12 @@ export default function WalksatThreshold() {
               { value: '100000', label: '100 000' },
             ]}
           />
-          <Button onClick={() => setBase(base + 1)}>Otras fórmulas</Button>
+          <Button onClick={() => setBase(base + 1)}>{tr("Otras fórmulas", "Other formulas")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Progreso del cálculo" value={busy ? `${Math.round((100 * progress.done) / Math.max(1, progress.total))} %` : 'terminado'} />
+          <Readout label={tr("Progreso del cálculo", "Calculation progress")} value={busy ? `${Math.round((100 * progress.done) / Math.max(1, progress.total))} %` : tr("terminado", "finished")} />
           {readouts}
         </>
       }

@@ -145,7 +145,9 @@ const fmtRatio = (r: number) => (r >= 1e4 || r < 0.01 ? sci(r) : r >= 100 ? Stri
 
 const l10 = (v: Float64Array) => Array.from(v, (x) => x / LN10);
 
-export default function TailBoundsRace() {
+export default function TailBoundsRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Suma de Bernoulli (binomial)":"Sum of Bernoulli (binomial)","Suma de Poisson(1)":"Sum of Poisson(1)","Suma de exponenciales(1)":"Sum of exponential(1)","Pareto (una sola variable)":"Pareto (one variable)"};
   const narrow = useNarrow();
   const [law, setLaw] = useState<LawKey>('bern');
   const [n, setN] = useState(1000);
@@ -215,13 +217,14 @@ export default function TailBoundsRace() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube $z$ para ir a las colas lejanas. Con la binomial ($n = 1000$, $p = 0.01$), la cola exacta (negro) y Chernoff (azul) bajan casi en paralelo; Chebyshev se queda atrás y la normal se despega por debajo. Cambia a Pareto y busca la curva azul."
+      hint={tr("Sube $z$ para ir a las colas lejanas. Con la binomial ($n = 1000$, $p = 0.01$), la cola exacta (negro) y Chernoff (azul) bajan casi en paralelo; Chebyshev se queda atrás y la normal se despega por debajo. Cambia a Pareto y busca la curva azul.", "Increase $z$ to reach distant tails. For the binomial ($n = 1000$, $p = 0.01$), exact tail (black) and Chernoff (blue) fall almost in parallel; Chebyshev lags and the normal drops below. Switch to Pareto and look for the blue curve.")}
       controls={
         <>
-          <Select label="Ley" value={law} options={OPTIONS} onChange={(v) => { setLaw(v); if (v === 'exp') setN((m) => Math.min(m, 400)); }} />
-          {(law === 'bern' || law === 'pois' || law === 'exp') && <Slider label="Sumandos $n$" value={n} min={5} max={law === 'exp' ? 400 : 2000} step={5} onChange={(v) => setN(Math.min(v, law === 'exp' ? 400 : 2000))} format={(v) => String(v)} />}
+          <Select label={tr("Ley", "Law")} value={law} options={OPTIONS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={(v) => { setLaw(v); if (v === 'exp') setN((m) => Math.min(m, 400)); }} />
+          {(law === 'bern' || law === 'pois' || law === 'exp') && <Slider label={tr("Sumandos $n$", "Summands $n$")} value={n} min={5} max={law === 'exp' ? 400 : 2000} step={5} onChange={(v) => setN(Math.min(v, law === 'exp' ? 400 : 2000))} format={(v) => String(v)} />}
           {law === 'bern' && <Slider label="$p$" value={p} min={0.01} max={0.5} step={0.01} onChange={setP} format={(v) => v.toFixed(2)} />}
           {law === 'pareto' && <Slider label="$\alpha$" value={alpha} min={2.2} max={6} step={0.1} onChange={setAlpha} format={(v) => v.toFixed(1)} />}
           <Slider label={zLabel} value={z} min={0} max={ZMAX} step={0.05} onChange={setZ} format={(v) => v.toFixed(2)} />
@@ -229,21 +232,21 @@ export default function TailBoundsRace() {
       }
       readouts={
         <>
-          <Readout label={`Umbral $t$ (${C.name})`} value={Number(t.toPrecision(4)).toString()} />
-          <Readout label="Cola exacta $\Pr(X \ge t)$" value={ended ? '0 (más allá del máximo)' : sci(Math.exp(exactNow))} emphasis />
+          <Readout label={(locale === 'en' ? `Threshold $t$ (${C.name})` : `Umbral $t$ (${C.name})`)} value={Number(t.toPrecision(4)).toString()} />
+          <Readout label={tr("Cola exacta $\\Pr(X \\ge t)$", "Exact tail $\\Pr(X \\ge t)$")} value={ended ? tr("0 (más allá del máximo)", "0 (beyond maximum)") : sci(Math.exp(exactNow))} emphasis />
           {Number.isFinite(C.markov[iz]) && <Readout label="Markov" value={`${val(C.markov[iz])}  ${ratioTxt(ratio(C.markov))}`} color={COL.markov} />}
-          {law === 'pareto' && <Readout label="Markov de orden $k$ óptimo" value={`${val(C.markovK[iz])}  ${ratioTxt(ratio(C.markovK))}`} color={COL.markov} />}
+          {law === 'pareto' && <Readout label={tr("Markov de orden $k$ óptimo", "Optimal order-$k$ Markov")} value={`${val(C.markovK[iz])}  ${ratioTxt(ratio(C.markovK))}`} color={COL.markov} />}
           <Readout label="Chebyshev" value={`${val(C.cheb[iz])}  ${ratioTxt(ratio(C.cheb))}`} color={COL.cheb} />
           {law !== 'pareto' && Number.isFinite(C.chernoff[iz]) && <Readout label="Chernoff" value={`${val(C.chernoff[iz])}  ${ratioTxt(ratio(C.chernoff))}`} color={COL.chernoff} emphasis />}
-          {law !== 'pareto' && law !== 'norm' && Number.isFinite(C.clt[iz]) && <Readout label="Aproximación normal (TCL)" value={`${val(C.clt[iz])}  ${ratioTxt(ratio(C.clt))}`} color={COL.clt} emphasis={cltWarn} />}
+          {law !== 'pareto' && law !== 'norm' && Number.isFinite(C.clt[iz]) && <Readout label={tr("Aproximación normal (TCL)", "Normal approximation (CLT)")} value={`${val(C.clt[iz])}  ${ratioTxt(ratio(C.clt))}`} color={COL.clt} emphasis={cltWarn} />}
           {law === 'pareto' && (
             <Callout tone="warn">
-              <RichText text="No hay curva de Chernoff: $\E[e^{\lambda X}] = \infty$ para todo $\lambda > 0$, y la cota $e^{-\lambda t}M(\lambda)$ vale $+\infty$." />
+              <RichText text={tr("No hay curva de Chernoff: $\\E[e^{\\lambda X}] = \\infty$ para todo $\\lambda > 0$, y la cota $e^{-\\lambda t}M(\\lambda)$ vale $+\\infty$.", "There is no Chernoff curve: $\\E[e^{\\lambda X}] = \\infty$ for all $\\lambda > 0$, so the bound $e^{-\\lambda t}M(\\lambda)$ is $+\\infty$.")} />
             </Callout>
           )}
           {cltWarn && (
             <Callout tone="warn">
-              <RichText text={`La normal subestima esta cola por un factor ${fmtRatio(1 / rClt)}.`} />
+              <RichText text={(locale === 'en' ? `The normal underestimates this tail by a factor of ${fmtRatio(1 / rClt)}.` : `La normal subestima esta cola por un factor ${fmtRatio(1 / rClt)}.`)} />
             </Callout>
           )}
         </>
@@ -252,10 +255,10 @@ export default function TailBoundsRace() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Cola $\\Pr(X \\ge t)$ frente a cada cota, en escala logarítmica (${C.name})`} />
+            <RichText text={(locale === 'en' ? `Tail $\\Pr(X \\ge t)$ versus each bound, on a logarithmic scale (${C.name})` : `Cola $\\Pr(X \\ge t)$ frente a cada cota, en escala logarítmica (${C.name})`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={yTicksA} xLabel="z: umbral en desviaciones típicas sobre la media" ariaLabel={`Colas y cotas para ${C.name}`}>
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={yTicksA} xLabel={tr("z: umbral en desviaciones típicas sobre la media", "z: threshold in standard deviations above the mean")} ariaLabel={(locale === 'en' ? `Tails and bounds for ${C.name}` : `Colas y cotas para ${C.name}`)}>
               {law !== 'pareto' && law !== 'norm' && <path d={linePath(Z, cl, sxA, syA)} fill="none" stroke={COL.clt} strokeWidth={2} strokeLinejoin="round" />}
               <path d={linePath(Z, ch, sxA, syA)} fill="none" stroke={COL.cheb} strokeWidth={2} strokeLinejoin="round" />
               {law !== 'norm' && <path d={linePath(Z, law === 'pareto' ? mk : mk, sxA, syA)} fill="none" stroke={COL.markov} strokeWidth={2} strokeLinejoin="round" />}
@@ -275,7 +278,7 @@ export default function TailBoundsRace() {
               })}
               {zEnd < ZMAX - 0.05 && (
                 <SvgText x={sxA(zEnd) - 4} y={mA.t + 14} anchor="end" color="var(--ink-2)">
-                  {`t = n: la cola exacta se anula`}
+                  {tr("t = n: la cola exacta se anula", "t = n: exact tail becomes zero")}
                 </SvgText>
               )}
             </Frame>
@@ -283,22 +286,22 @@ export default function TailBoundsRace() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'cola exacta', color: COL.exact, kind: 'line' },
+                { label: tr("cola exacta", "exact tail"), color: COL.exact, kind: 'line' },
                 { label: law === 'pareto' ? 'Markov ($k=1$)' : 'Markov', color: COL.markov, kind: 'line' },
-                ...(law === 'pareto' ? [{ label: 'Markov de orden $k$ óptimo', color: COL.markov, kind: 'dash' as const }] : []),
+                ...(law === 'pareto' ? [{ label: tr("Markov de orden $k$ óptimo", "Optimal order-$k$ Markov"), color: COL.markov, kind: 'dash' as const }] : []),
                 { label: 'Chebyshev', color: COL.cheb, kind: 'line' },
                 ...(law !== 'pareto' ? [{ label: 'Chernoff', color: COL.chernoff, kind: 'line' as const }] : []),
-                ...(law !== 'pareto' && law !== 'norm' ? [{ label: 'normal (TCL)', color: COL.clt, kind: 'line' as const }] : []),
+                ...(law !== 'pareto' && law !== 'norm' ? [{ label: tr("normal (TCL)", "normal (CLT)"), color: COL.clt, kind: 'line' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cuánto se equivoca cada una: $\log_{10}$(aproximación / exacta)" />
+            <RichText text={tr("Cuánto se equivoca cada una: $\\log_{10}$(aproximación / exacta)", "Error of each: $\\log_{10}$(approximation / exact)")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={yTicksB} xLabel="z" yLabel="dígitos de error (arriba: cota floja; abajo: subestima)" ariaLabel="Error logarítmico relativo de cada cota">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicks} yTicks={yTicksB} xLabel="z" yLabel={tr("dígitos de error (arriba: cota floja; abajo: subestima)", "error digits (above: loose bound; below: underestimate)")} ariaLabel={tr("Error logarítmico relativo de cada cota", "Relative logarithmic error of each bound")}>
               <line x1={mB.l} x2={wB - mB.r} y1={syB(0)} y2={syB(0)} stroke="var(--ink)" strokeWidth={1.5} />
               {law !== 'pareto' && law !== 'norm' && <path d={linePath(Z, dCl, sxB, syB)} fill="none" stroke={COL.clt} strokeWidth={2} strokeLinejoin="round" />}
               {law !== 'norm' && <path d={linePath(Z, dMk, sxB, syB)} fill="none" stroke={COL.markov} strokeWidth={2} strokeLinejoin="round" />}
@@ -306,12 +309,11 @@ export default function TailBoundsRace() {
               {law !== 'pareto' && <path d={linePath(Z, dCr, sxB, syB)} fill="none" stroke={COL.chernoff} strokeWidth={2.6} strokeLinejoin="round" />}
               <line x1={sxB(z)} x2={sxB(z)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.25} strokeOpacity={0.65} />
               <SvgText x={wB - mB.r - 4} y={syB(0) + 14} anchor="end" color="var(--ink)">
-                exacta
-              </SvgText>
+                {tr(" exacta ", " exact ")}</SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem', fontSize: '0.78rem', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)', lineHeight: 1.4 }}>
-            <RichText text="Una cota válida queda siempre por encima de 0. Chernoff crece despacio (el cociente es polinómico en $z$); Chebyshev y Markov, sin parar. La normal no es una cota: puede cruzar el 0 hacia abajo." />
+            <RichText text={tr("Una cota válida queda siempre por encima de 0. Chernoff crece despacio (el cociente es polinómico en $z$); Chebyshev y Markov, sin parar. La normal no es una cota: puede cruzar el 0 hacia abajo.", "A valid bound always stays above 0. Chernoff grows slowly (the ratio is polynomial in $z$); Chebyshev and Markov grow without stopping. The normal is not a bound and may cross below 0.")} />
           </div>
         </div>
       </div>

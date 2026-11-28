@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useState } from 'react';
 import { Legend, Readout, Slider, Widget, num, r2, type Vec3 } from '@/widgets/kit';
 
@@ -20,7 +22,9 @@ function roundEven(value: number) {
   return frac === 0.5 ? (lo % 2 === 0 ? lo : lo + 1) : Math.floor(value + 0.5);
 }
 
-export default function FsqGrid() {
+export default function FsqGrid({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [value, setValue] = useState<Vec3>(initial);
   const [angle, setAngle] = useState(35);
   const bounded = LEVELS.map((levels, i) => bound(value[i], levels));
@@ -40,24 +44,24 @@ export default function FsqGrid() {
   const plotted = lattice.map((point) => project(point)).sort((a, b) => a.depth - b.depth);
   const from = project(continuous), to = project(quantized), origin = project([0, 0, 0]);
   const axes = [project([1.2, 0, 0]), project([0, 1.2, 0]), project([0, 0, 1.2])];
-  return <Widget layout="bottom" hint="Mueve los tres valores y gira la rejilla. El punto acotado se redondea al código resaltado." onReset={() => { setValue(initial); setAngle(35); }}
+  return <Widget locale={locale} layout="bottom" hint={tr("Mueve los tres valores y gira la rejilla. El punto acotado se redondea al código resaltado.")} onReset={() => { setValue(initial); setAngle(35); }}
     controls={<>
-      {['Primera coordenada', 'Segunda coordenada', 'Tercera coordenada'].map((label, i) => <Slider key={label} label={label} value={value[i]} min={-3.5} max={3.5} step={0.05} onChange={(v) => update(i, v)} />)}
-      <Slider label="Giro de la rejilla" value={angle} min={-180} max={180} step={1} onChange={setAngle} format={(v) => `${v}°`} />
+      {[tr("Primera coordenada"), tr("Segunda coordenada"), tr("Tercera coordenada")].map((label, i) => <Slider key={label} label={label} value={value[i]} min={-3.5} max={3.5} step={0.05} onChange={(v) => update(i, v)} />)}
+      <Slider label={tr("Giro de la rejilla")} value={angle} min={-180} max={180} step={1} onChange={setAngle} format={(v) => `${v}°`} />
     </>}
     readouts={<>
-      <Readout label="Niveles por eje" value="8 × 5 × 5" />
-      <Readout label="Códigos posibles" value="200" emphasis />
-      <Readout label="Código entero" value={`(${code.join(', ')})`} />
-      <Readout label="Índice entre 0 y 199" value={String(index)} />
-      <Readout label="Código normalizado" value={`(${quantized.map((v) => num(v, 2)).join(', ')})`} />
+      <Readout label={tr("Niveles por eje")} value="8 × 5 × 5" />
+      <Readout label={tr("Códigos posibles")} value="200" emphasis />
+      <Readout label={tr("Código entero")} value={`(${code.join(', ')})`} />
+      <Readout label={tr("Índice entre 0 y 199")} value={String(index)} />
+      <Readout label={tr("Código normalizado")} value={`(${quantized.map((v) => num(v, 2)).join(', ')})`} />
     </>}>
     <Legend items={[
-      { label: 'Rejilla de códigos', color: 'var(--viz-1)', kind: 'dot' },
-      { label: 'Punto continuo acotado', color: 'var(--viz-3)', kind: 'dot' },
-      { label: 'Código elegido', color: 'var(--viz-2)', kind: 'dot' },
+      { label: tr("Rejilla de códigos"), color: 'var(--viz-1)', kind: 'dot' },
+      { label: tr("Punto continuo acotado"), color: 'var(--viz-3)', kind: 'dot' },
+      { label: tr("Código elegido"), color: 'var(--viz-2)', kind: 'dot' },
     ]} />
-    <svg viewBox="0 0 400 340" role="img" aria-label="Proyección girable de la rejilla 3D de 200 códigos" style={{ display: 'block', width: '100%', maxWidth: 460, margin: '0 auto' }}>
+    <svg viewBox="0 0 400 340" role="img" aria-label={tr("Proyección girable de la rejilla 3D de 200 códigos")} style={{ display: 'block', width: '100%', maxWidth: 460, margin: '0 auto' }}>
       {axes.map((p, i) => <g key={i}>
         <line x1={origin.x} y1={origin.y} x2={p.x} y2={p.y} stroke="var(--ink-3)" strokeWidth="1" />
         <text x={p.x + 5} y={p.y - 5} fill="var(--ink-2)" fontSize="12">{['x', 'y', 'z'][i]}</text>
@@ -68,10 +72,8 @@ export default function FsqGrid() {
       <circle cx={to.x} cy={to.y} r="7" fill="var(--viz-2)" stroke="var(--viz-surface)" strokeWidth="1.5" />
     </svg>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.6rem 0 0' }}>
-      La figura muestra la salida continua tras acotar cada componente con tanh, no la entrada sin acotar. Después se redondea cada componente y se normaliza por ⌊L/2⌋. Para L = 8 los enteros posibles son −4, …, 3; para L = 5 son −2, …, 2. El desplazamiento asimétrico de la primera coordenada asegura ocho niveles, no nueve.
-    </p>
+      {"\n      "}{tr("La figura muestra la salida continua tras acotar cada componente con tanh, no la entrada sin acotar. Después se redondea cada componente y se normaliza por ⌊L/2⌋. Para L = 8 los enteros posibles son −4, …, 3; para L = 5 son −2, …, 2. El desplazamiento asimétrico de la primera coordenada asegura ocho niveles, no nueve.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0 0' }}>
-      El índice usa bases mixtas: (c₁ + 4) + 8(c₂ + 2) + 40(c₃ + 2). Los 200 códigos son posibles, pero no tienen por qué utilizarse con la misma frecuencia cuando se entrena un codificador. El redondeo resuelve empates hacia el entero par, como en la implementación del artículo; el estimador straight-through se aplica durante el entrenamiento, no cambia este resultado directo.
-    </p>
+      {"\n      "}{tr("El índice usa bases mixtas: (c₁ + 4) + 8(c₂ + 2) + 40(c₃ + 2). Los 200 códigos son posibles, pero no tienen por qué utilizarse con la misma frecuencia cuando se entrena un codificador. El redondeo resuelve empates hacia el entero par, como en la implementación del artículo; el estimador straight-through se aplica durante el entrenamiento, no cambia este resultado directo.")}{"\n    "}</p>
   </Widget>;
 }

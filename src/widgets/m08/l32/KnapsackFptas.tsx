@@ -20,7 +20,8 @@ function build(kind: Inst, seed: number, eps: number): Knap {
   return kind === 'trampa' ? trapKnap(eps) : randomKnap(seed);
 }
 
-export default function KnapsackFptas() {
+export default function KnapsackFptas({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<Inst>('azar');
   const [le, setLe] = useState(-0.3); // log10 eps
   const [seed, setSeed] = useState(7);
@@ -102,44 +103,45 @@ export default function KnapsackFptas() {
 
   const explain =
     kind === 'trampa'
-      ? `El objeto grande está en toda buena solución. Los ${n - 2} objetos A valen casi $2K$ cada uno pero escalan a 1, y el señuelo D vale algo más de $${n - 2}K$ y escala a ${n - 2}: tras redondear, «grande + D» empata con «grande + todos los A» y pesa menos. El algoritmo pierde casi $${n - 2}K$, cerca del máximo $nK = \\varepsilon\\, v_{\\max}$ que permite la demostración.`
-      : `El número sobre cada barra es el valor escalado $\\lfloor v_i / K \\rfloor$ que ve la programación dinámica. Cada objeto elegido pierde menos de $K$ (lo rojo), así que en total se pierde menos de $nK = \\varepsilon\\, v_{\\max} \\le \\varepsilon\\,\\mathrm{OPT}$. Aquí el redondeo resta a los objetos elegidos un ${num((lost / exact.value) * 100, 2)} % del óptimo, frente al ${num(eps * 100, 1)} % que permite la cota: es un peor caso.`;
+      ? (en ? `The large item belongs to every good solution. The ${n - 2} A items each have value nearly $2K$ but scale to 1, while decoy D is worth slightly more than $${n - 2}K$ and scales to ${n - 2}: after rounding, “large + D” ties “large + all A” and weighs less. The algorithm loses almost $${n - 2}K$, close to the maximum $nK = \\varepsilon\\, v_{\\max}$ allowed by the proof.` : `El objeto grande está en toda buena solución. Los ${n - 2} objetos A valen casi $2K$ cada uno pero escalan a 1, y el señuelo D vale algo más de $${n - 2}K$ y escala a ${n - 2}: tras redondear, «grande + D» empata con «grande + todos los A» y pesa menos. El algoritmo pierde casi $${n - 2}K$, cerca del máximo $nK = \\varepsilon\\, v_{\\max}$ que permite la demostración.`)
+      : (en ? `The number above each bar is the scaled value $\\lfloor v_i / K \\rfloor$ seen by dynamic programming. Each selected item loses less than $K$ (red), so total loss is below $nK = \\varepsilon\\, v_{\\max} \\le \\varepsilon\\,\\mathrm{OPT}$. Here rounding removes ${num((lost / exact.value) * 100, 2)}% of the optimum from chosen items, versus ${num(eps * 100, 1)}% allowed by the bound: this is a worst case.` : `El número sobre cada barra es el valor escalado $\\lfloor v_i / K \\rfloor$ que ve la programación dinámica. Cada objeto elegido pierde menos de $K$ (lo rojo), así que en total se pierde menos de $nK = \\varepsilon\\, v_{\\max} \\le \\varepsilon\\,\\mathrm{OPT}$. Aquí el redondeo resta a los objetos elegidos un ${num((lost / exact.value) * 100, 2)} % del óptimo, frente al ${num(eps * 100, 1)} % que permite la cota: es un peor caso.`);
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve $\varepsilon$ y mira la parte roja (lo que tira el redondeo) y el tamaño de la tabla. Después prueba la instancia trampa."
+      hint={en ? "Move $\\varepsilon$ and observe the red part (discarded by rounding) and table size. Then try the trap instance." : "Mueve $\\varepsilon$ y mira la parte roja (lo que tira el redondeo) y el tamaño de la tabla. Después prueba la instancia trampa."}
       controls={
         <>
           <Segmented<Inst>
-            label="Instancia"
+            label={en ? "Instance" : "Instancia"}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'azar', label: 'Al azar' },
-              { value: 'trampa', label: 'Trampa' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
+              { value: 'trampa', label: en ? 'Trap' : 'Trampa' },
             ]}
           />
           <Slider label="$\varepsilon$" value={le} min={-1.7} max={0} step={0.01} onChange={setLe} format={(x) => num(10 ** x, 3)} />
-          {kind === 'azar' && <Button onClick={() => setSeed((s) => s + 1)}>Otra instancia</Button>}
-          <Toggle label="Marcar el óptimo" checked={showOpt} onChange={setShowOpt} color="var(--ink)" />
+          {kind === 'azar' && <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another instance' : 'Otra instancia'}</Button>}
+          <Toggle label={en ? "Mark optimum" : "Marcar el óptimo"} checked={showOpt} onChange={setShowOpt} color="var(--ink)" />
         </>
       }
       readouts={
         <>
           <Readout label="$K = \varepsilon\, v_{\max} / n$" value={grp(Math.round(res.K))} />
-          <Readout label="Valor del FPTAS" value={grp(res.value)} color="var(--viz-1)" emphasis />
-          <Readout label="Óptimo" value={grp(exact.value)} />
-          <Readout label="Cociente frente a $1 - \varepsilon$" value={`${num(ratio, 4)} ≥ ${num(Math.max(0, 1 - eps), 3)}`} />
-          <Readout label="Celdas de la tabla" value={fmtCount(res.cells)} color="var(--viz-3)" />
-          <Readout label="Sin escalar serían" value={fmtCount(unscaledCells)} />
+          <Readout label={en ? "FPTAS value" : "Valor del FPTAS"} value={grp(res.value)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Optimum" : "Óptimo"} value={grp(exact.value)} />
+          <Readout label={en ? "Ratio versus $1 - \\varepsilon$" : "Cociente frente a $1 - \\varepsilon$"} value={`${num(ratio, 4)} ≥ ${num(Math.max(0, 1 - eps), 3)}`} />
+          <Readout label={en ? "Table cells" : "Celdas de la tabla"} value={fmtCount(res.cells)} color="var(--viz-3)" />
+          <Readout label={en ? "Without scaling" : "Sin escalar serían"} value={fmtCount(unscaledCells)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Valor de cada objeto, parte conservada por el redondeo y parte perdida" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Value of each item, portion retained by rounding and portion lost" : "Valor de cada objeto, parte conservada por el redondeo y parte perdida"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={ml} y={12} style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            {lines <= 60 ? `valor de cada objeto; líneas cada K (${lines} niveles hasta el máximo)` : `valor de cada objeto (${fmtCount(lines)} niveles de K hasta el máximo)`}
+            {lines <= 60 ? (en ? `item value; lines every K (${lines} levels to the maximum)` : `valor de cada objeto; líneas cada K (${lines} niveles hasta el máximo)`) : (en ? `item value (${fmtCount(lines)} K levels to the maximum)` : `valor de cada objeto (${fmtCount(lines)} niveles de K hasta el máximo)`)}
           </text>
           {grid}
           <line x1={ml} x2={W - mr} y1={yv(0)} y2={yv(0)} stroke="var(--ink-3)" strokeWidth={1} />
@@ -147,9 +149,9 @@ export default function KnapsackFptas() {
         </svg>
         <Legend
           items={[
-            { label: 'elegido por el FPTAS', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'perdido al redondear', color: 'var(--viz-8)', kind: 'area' },
-            ...(showOpt ? [{ label: 'en el óptimo', color: 'var(--ink)', kind: 'dot' as const }] : []),
+            { label: en ? 'chosen by FPTAS' : 'elegido por el FPTAS', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'lost in rounding' : 'perdido al redondear', color: 'var(--viz-8)', kind: 'area' },
+            ...(showOpt ? [{ label: en ? 'in the optimum' : 'en el óptimo', color: 'var(--ink)', kind: 'dot' as const }] : []),
           ]}
         />
         <div style={{ marginTop: '0.4rem', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)', minHeight: '4.4em' }} aria-live="polite">
@@ -157,7 +159,7 @@ export default function KnapsackFptas() {
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', marginTop: '0.5rem' }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>valor / óptimo frente a 1/ε</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>{en ? 'value / optimum versus 1/ε' : 'valor / óptimo frente a 1/ε'}</div>
             <LineChart
               height={190}
               x={{ label: '1/ε', domain: [1, 50] }}
@@ -165,13 +167,13 @@ export default function KnapsackFptas() {
               marker={1 / eps}
               series={[
                 { name: 'FPTAS', points: curves.rat, color: 'var(--viz-1)' },
-                { name: 'garantía 1 − ε', points: curves.bound, color: 'var(--ink-2)', dashed: true },
+                { name: en ? 'guarantee 1 − ε' : 'garantía 1 − ε', points: curves.bound, color: 'var(--ink-2)', dashed: true },
               ]}
             />
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>celdas de la tabla (miles) frente a 1/ε</div>
-            <LineChart height={190} x={{ label: '1/ε', domain: [1, 50] }} y={{ label: 'miles' }} marker={1 / eps} series={[{ name: 'celdas', points: curves.cells, color: 'var(--viz-3)' }]} />
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>{en ? 'table cells (thousands) versus 1/ε' : 'celdas de la tabla (miles) frente a 1/ε'}</div>
+            <LineChart height={190} x={{ label: '1/ε', domain: [1, 50] }} y={{ label: en ? 'thousands' : 'miles' }} marker={1 / eps} series={[{ name: en ? 'cells' : 'celdas', points: curves.cells, color: 'var(--viz-3)' }]} />
           </div>
         </div>
       </div>

@@ -47,7 +47,8 @@ const fmtF = (v: number) => {
   return `${num(v / Math.pow(10, e), 1)}e${e < 0 ? '−' : ''}${Math.abs(e)}`;
 };
 
-export default function OptimizerRace() {
+export default function OptimizerRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [sid, setSid] = useState<SurfaceId>('rosen');
   const [logK, setLogK] = useState(4);
   const [theta, setTheta] = useState(0);
@@ -142,6 +143,19 @@ export default function OptimizerRace() {
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
   const div = visible.filter((o) => runs[o.id].divergedAt !== null).map((o) => o.name);
+  if (en) {
+  if (div.length) {
+    status = { tone: 'warn', text: `${div.join(' and ')} ${div.length > 1 ? 'diverge' : 'diverges'} with this step (the method stops at its last finite point). Classical methods have a maximum $\\eta$ that depends on curvature; adaptive methods depend on parameter scale.` };
+  } else if (tuned) {
+    status = { tone: 'good', text: 'Each method uses its best step from a logarithmic grid ($f$ is measured after 600 steps). Compare the steps selected by each family.' };
+  } else if (sid === 'bowl' && Math.abs(theta) > 5) {
+    status = { tone: 'info', text: 'With a rotated bowl, the slow direction no longer aligns with an axis: dividing each coordinate by its own scale does not undo ill-conditioning. Watch AdaGrad and RMSProp.' };
+  } else if (sigma > 0) {
+    status = { tone: 'info', text: 'With noise, methods with momentum or a short second-moment window do not stay still: they orbit the minimum at a distance set by $\\eta$.' };
+  } else {
+    status = { tone: 'info', text: ({bowl: 'Quadratic bowl with curvatures $1/\\kappa$ and $1$, rotated by angle $\\theta$.', rosen: 'Rosenbrock curved valley, $f = (1-x)^2 + 100(y - x^2)^2$.', beale: 'Beale function: minimum at $(3, 0.5)$ at the bottom of a long, nearly flat valley.', well: 'Saddle at the origin between two wells, $f = 0.1(x^2 - 1)^2 + y^2/2$: the gradient is tiny near the ridge.'} as Record<SurfaceId, string>)[sid] };
+  }
+  } else {
   if (div.length) {
     status = { tone: 'warn', text: `${div.join(' y ')} ${div.length > 1 ? 'divergen' : 'diverge'} con este paso (el método se detiene en el último punto finito). Los métodos clásicos tienen un $\\eta$ máximo que depende de la curvatura; los adaptativos, de la escala de los parámetros.` };
   } else if (tuned) {
@@ -153,6 +167,7 @@ export default function OptimizerRace() {
   } else {
     status = { tone: 'info', text: surf.note };
   }
+  }
 
   const winH = narrow ? 220 : 320;
   const chartH = narrow ? 190 : 210;
@@ -160,32 +175,33 @@ export default function OptimizerRace() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Cambia la superficie y los pasos, añade ruido, o pulsa «Afinar η» para dar a cada método su mejor paso. Reproduce para verlos avanzar."
+      hint={en ? "Change the surface and step sizes, add noise, or press “Tune η” to give each method its best step. Play to watch them advance." : "Cambia la superficie y los pasos, añade ruido, o pulsa «Afinar η» para dar a cada método su mejor paso. Reproduce para verlos avanzar."}
       controls={
         <>
-          <Segmented<SurfaceId> label="Superficie" value={sid} onChange={setSurface} options={SURF_OPTIONS} />
+          <Segmented<SurfaceId> label={en ? "Surface" : "Superficie"} value={sid} onChange={setSurface} options={en ? [{value: 'rosen', label: 'Rosenbrock'}, {value: 'bowl', label: 'Bowl'}, {value: 'beale', label: 'Beale'}, {value: 'well', label: 'Saddle'}] : SURF_OPTIONS} />
           {sid === 'bowl' && (
             <>
-              <Slider label="Mal condicionamiento $\kappa$" value={logK} min={0.5} max={4} step={0.01} onChange={(v) => { setLogK(v); setTuned(null); }} format={(v) => num(Math.pow(10, v), 0)} />
-              <Slider label="Giro $\theta$ (grados)" value={theta} min={0} max={90} step={1} onChange={(v) => { setTheta(v); setTuned(null); }} format={(v) => `${num(v, 0)}°`} />
+              <Slider label={en ? "Condition number $\\kappa$" : "Mal condicionamiento $\\kappa$"} value={logK} min={0.5} max={4} step={0.01} onChange={(v) => { setLogK(v); setTuned(null); }} format={(v) => num(Math.pow(10, v), 0)} />
+              <Slider label={en ? "Rotation $\\theta$ (degrees)" : "Giro $\\theta$ (grados)"} value={theta} min={0} max={90} step={1} onChange={(v) => { setTheta(v); setTuned(null); }} format={(v) => `${num(v, 0)}°`} />
             </>
           )}
-          <Slider label="Paso $\eta$ de SGD, momentum y Nesterov" value={logEtaC} min={-4.5} max={1} step={0.01} onChange={(v) => { setLogEtaC(v); setTuned(null); }} format={(v) => num(Math.pow(10, v), 4)} color="var(--viz-1)" />
-          <Slider label="Paso $\eta$ de AdaGrad, RMSProp y Adam" value={logEtaA} min={-4.5} max={1} step={0.01} onChange={(v) => { setLogEtaA(v); setTuned(null); }} format={(v) => num(Math.pow(10, v), 4)} color="var(--viz-2)" />
+          <Slider label={en ? "Step $\\eta$ for SGD, momentum and Nesterov" : "Paso $\\eta$ de SGD, momentum y Nesterov"} value={logEtaC} min={-4.5} max={1} step={0.01} onChange={(v) => { setLogEtaC(v); setTuned(null); }} format={(v) => num(Math.pow(10, v), 4)} color="var(--viz-1)" />
+          <Slider label={en ? "Step $\\eta$ for AdaGrad, RMSProp and Adam" : "Paso $\\eta$ de AdaGrad, RMSProp y Adam"} value={logEtaA} min={-4.5} max={1} step={0.01} onChange={(v) => { setLogEtaA(v); setTuned(null); }} format={(v) => num(Math.pow(10, v), 4)} color="var(--viz-2)" />
           <Slider label="$\beta_1$ (momentum, Nesterov, Adam)" value={beta1} min={0} max={0.99} step={0.005} onChange={(v) => { setBeta1(v); setTuned(null); }} format={(v) => num(v, 3)} />
           <Slider label="$\beta_2$ (RMSProp, Adam)" value={beta2} min={0.5} max={0.9995} step={0.0005} onChange={(v) => { setBeta2(v); setTuned(null); }} format={(v) => num(v, 4)} />
-          <Slider label="Ruido del gradiente $\sigma$" value={sigma} min={0} max={1.5} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Gradient noise $\\sigma$" : "Ruido del gradiente $\\sigma$"} value={sigma} min={0} max={1.5} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.9rem' }}>
             {OPTS.map((o) => (
               <Toggle key={o.id} label={o.name} checked={shown[o.id]} color={o.color} onChange={(c) => setShown((s) => ({ ...s, [o.id]: c }))} />
             ))}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button onClick={tune} variant="primary" title="Busca para cada método el paso que mejor termina">Afinar η</Button>
-            <Button onClick={() => { setTuned(null); setLogEtaC(Math.log10(surf.etaC)); setLogEtaA(Math.log10(surf.etaA)); }} title="Pasos por defecto de la superficie">Pasos por defecto</Button>
+            <Button onClick={tune} variant="primary" title={en ? "Find the best finishing step for each method" : "Busca para cada método el paso que mejor termina"}>{en ? 'Tune η' : 'Afinar η'}</Button>
+            <Button onClick={() => { setTuned(null); setLogEtaC(Math.log10(surf.etaC)); setLogEtaA(Math.log10(surf.etaA)); }} title={en ? "Default surface steps" : "Pasos por defecto de la superficie"}>{en ? 'Default steps' : 'Pasos por defecto'}</Button>
           </div>
-          <Player stepper={stepper} label={() => `k = ${k}`} />
+          <Player locale={locale} stepper={stepper} label={() => `k = ${k}`} />
         </>
       }
       readouts={
@@ -193,8 +209,8 @@ export default function OptimizerRace() {
           {visible.map((o) => (
             <Readout
               key={o.id}
-              label={`${o.name} ($\\eta = ${num(etaOf(o.id), 4)}$): $f$ en $k$`}
-              value={runs[o.id].divergedAt !== null && runs[o.id].divergedAt! <= k ? 'diverge' : fmtF(runs[o.id].fs[k])}
+              label={`${o.name} ($\\eta = ${num(etaOf(o.id), 4)}$): $f$ ${en ? 'at' : 'en'} $k$`}
+              value={runs[o.id].divergedAt !== null && runs[o.id].divergedAt! <= k ? (en ? 'diverges' : 'diverge') : fmtF(runs[o.id].fs[k])}
               color={o.color}
               emphasis
             />
@@ -206,7 +222,7 @@ export default function OptimizerRace() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={surf.win.x} y={surf.win.y} height={winH} grid={false} ticks={false} ariaLabel="Curvas de nivel de la superficie y trayectorias de los métodos">
+        <Plot x={surf.win.x} y={surf.win.y} height={winH} grid={false} ticks={false} ariaLabel={en ? "Surface contours and method trajectories" : "Curvas de nivel de la superficie y trayectorias de los métodos"}>
           <Contours f={surf.f} levels={surf.levels} color="var(--ink-3)" width={0.9} />
           {visible.map((o) => (
             <Curve key={o.id} points={runs[o.id].pts.slice(0, k + 1).map((p) => [clamp(p[0], -50, 50), clamp(p[1], -50, 50)] as [number, number])} color={o.color} width={2.1} />
@@ -223,13 +239,13 @@ export default function OptimizerRace() {
       </div>
       <div style={{ minWidth: 0, marginTop: '0.5rem' }}>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-          <RichText text="$f - f^\star$ en escala logarítmica" />
+          <RichText text={en ? "$f - f^\\star$ on a logarithmic scale" : "$f - f^\\star$ en escala logarítmica"} />
         </div>
         <LineChart
           height={chartH}
           marker={k}
           series={series}
-          x={{ label: 'iteración k', domain: [0, K] }}
+          x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
           y={{ log: true, domain: [1e-9, yTop] }}
         />
       </div>

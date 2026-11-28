@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -107,7 +108,8 @@ const sinAngle = (x: number[], v: number[]) => {
   return norm(x.map((t, i) => t - p * v[i]));
 };
 
-export default function PowerIterationRace() {
+export default function PowerIterationRace({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [lam, setLam] = useState<[number, number, number]>([2, 1.8, 0.5]);
   const [sigma, setSigma] = useState(1.75);
   const stepper = useStepper(K + 1, { interval: 450, startAtEnd: true });
@@ -147,7 +149,7 @@ export default function PowerIterationRace() {
   const dRqi = mounted ? digitSeries(runs.rqi, rqiTarget, false) : [];
   const firstFull = (d: [number, number][]) => {
     const i = d.findIndex((p) => p[1] >= 14);
-    return i < 0 ? `más de ${K}` : String(i);
+    return i < 0 ? `${tr('más de', 'more than')} ${K}` : String(i);
   };
 
   const trail = (run: Run) => run.xs.slice(0, k + 1).map((x) => project(matvec(transpose(Q), x)));
@@ -173,7 +175,7 @@ export default function PowerIterationRace() {
     return out;
   }, []);
 
-  const status = powTie
+  const status = locale === 'en' ? (powTie ? { tone: 'warn' as const, text: 'Two eigenvalues have equal magnitude: power iteration has no dominant eigenvector and does not converge (with $\\lambda_2 = -\\lambda_1$ it oscillates between two directions).' } : invTie ? { tone: 'warn' as const, text: '$\\sigma$ is equidistant from two eigenvalues: inverse iteration has no preference and does not converge.' } : dist[invTarget] < 1e-6 ? { tone: 'info' as const, text: '$\\sigma$ is (nearly) an eigenvalue: $\\mat{A} - \\sigma\\mat{I}$ is almost singular and yet one step yields the eigenvector. The system error points in the right direction.' } : null) : powTie
     ? { tone: 'warn' as const, text: 'Dos autovalores con el mismo módulo: la potencia no tiene un autovector dominante y no converge (con $\\lambda_2 = -\\lambda_1$ oscila entre dos direcciones).' }
     : invTie
       ? { tone: 'warn' as const, text: '$\\sigma$ equidista de dos autovalores: la iteración inversa no tiene preferencia y no converge.' }
@@ -181,12 +183,12 @@ export default function PowerIterationRace() {
         ? { tone: 'info' as const, text: '$\\sigma$ es (casi) un autovalor: $\\mat{A} - \\sigma\\mat{I}$ es casi singular y, aun así, un solo paso da el autovector. El error del sistema va en la dirección buena.' }
         : null;
 
-  const fmtRate = (r: number) => (Number.isFinite(r) ? `${num(r, 3)}  (${num(-Math.log10(Math.max(r, 1e-16)), 2)} cifras/paso)` : '−');
+  const fmtRate = (r: number) => (Number.isFinite(r) ? `${num(r, 3)}  (${num(-Math.log10(Math.max(r, 1e-16)), 2)} ${tr('cifras/paso', 'digits/step')})` : '−');
   const label = (i: number) => `\\vb{v}_{${i + 1}}`;
   const R = 1.08;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setLam([2, 1.8, 0.5]);
@@ -194,26 +196,26 @@ export default function PowerIterationRace() {
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Pulsa reproducir y mira la carrera. Acerca $\lambda_2$ a $\lambda_1$, lleva $\sigma$ junto a cualquier autovalor y compara cuántas cifras gana cada método por paso."
+      hint={tr("Pulsa reproducir y mira la carrera. Acerca $\\lambda_2$ a $\\lambda_1$, lleva $\\sigma$ junto a cualquier autovalor y compara cuántas cifras gana cada método por paso.", "Press play and watch the race. Bring $\\lambda_2$ near $\\lambda_1$, move $\\sigma$ near any eigenvalue and compare the digits each method gains per step.")}
       controls={
         <>
           <Slider label="$\lambda_1$" value={lam[0]} min={-3} max={3} step={0.05} onChange={(v) => setLam([v, lam[1], lam[2]])} format={(v) => num(v, 2)} />
           <Slider label="$\lambda_2$" value={lam[1]} min={-3} max={3} step={0.05} onChange={(v) => setLam([lam[0], v, lam[2]])} format={(v) => num(v, 2)} />
           <Slider label="$\lambda_3$" value={lam[2]} min={-3} max={3} step={0.05} onChange={(v) => setLam([lam[0], lam[1], v])} format={(v) => num(v, 2)} />
-          <Slider label="Desplazamiento $\sigma$" value={sigma} min={-3} max={3} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} color={COL.inv} />
+          <Slider label={tr("Desplazamiento $\\sigma$", "Shift $\\sigma$")} value={sigma} min={-3} max={3} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} color={COL.inv} />
           <Player stepper={stepper} label={(s) => `k = ${s}`} />
         </>
       }
-      readouts={!mounted ? <Readout label="Calculando" value="…" /> : 
+      readouts={!mounted ? <Readout label={tr("Calculando", "Computing")} value="…" /> :
         <>
-          <Readout label="Potencia: va a" value={powTie ? 'ninguno' : `v${powTarget + 1} (λ = ${num(lam[powTarget], 2)})`} color={COL.pow} />
-          <Readout label="Potencia: factor $|\lambda_{(2)}/\lambda_{(1)}|$" value={fmtRate(powRate)} />
-          <Readout label="Inversa: va a" value={invTie ? 'ninguno' : `v${invTarget + 1} (λ = ${num(lam[invTarget], 2)})`} color={COL.inv} />
-          <Readout label="Inversa: factor $|\lambda_J - \sigma| / |\lambda_K - \sigma|$" value={fmtRate(invRate)} />
-          <Readout label="Rayleigh: va a" value={`v${rqiTarget + 1} (λ = ${num(lam[rqiTarget], 2)})`} color={COL.rqi} />
-          <Readout label={`Cifras en k = ${k}: potencia · inversa · Rayleigh`} value={`${num(dPow[k][1], 1)} · ${num(dInv[k][1], 1)} · ${num(dRqi[k][1], 1)}`} emphasis />
-          <Readout label="$\rho(\vb{x}_k)$: potencia · inversa · Rayleigh" value={`${num(runs.pow.rho[k], 6)} · ${num(runs.inv.rho[k], 6)} · ${num(runs.rqi.rho[k], 6)}`} />
-          <Readout label="Pasos hasta 14 cifras: potencia · inversa · Rayleigh" value={`${firstFull(dPow)} · ${firstFull(dInv)} · ${firstFull(dRqi)}`} />
+          <Readout label={tr("Potencia: va a", "Power: tends to")} value={powTie ? tr("ninguno", "none") : `v${powTarget + 1} (λ = ${num(lam[powTarget], 2)})`} color={COL.pow} />
+          <Readout label={tr("Potencia: factor $|\\lambda_{(2)}/\\lambda_{(1)}|$", "Power: factor $|\\lambda_{(2)}/\\lambda_{(1)}|$")} value={fmtRate(powRate)} />
+          <Readout label={tr("Inversa: va a", "Inverse: tends to")} value={invTie ? tr("ninguno", "none") : `v${invTarget + 1} (λ = ${num(lam[invTarget], 2)})`} color={COL.inv} />
+          <Readout label={tr("Inversa: factor $|\\lambda_J - \\sigma| / |\\lambda_K - \\sigma|$", "Inverse: factor $|\\lambda_J - \\sigma| / |\\lambda_K - \\sigma|$")} value={fmtRate(invRate)} />
+          <Readout label={tr("Rayleigh: va a", "Rayleigh: tends to")} value={`v${rqiTarget + 1} (λ = ${num(lam[rqiTarget], 2)})`} color={COL.rqi} />
+          <Readout label={`${tr('Cifras en', 'Digits at')} k = ${k}: ${tr('potencia · inversa · Rayleigh', 'power · inverse · Rayleigh')}`} value={`${num(dPow[k][1], 1)} · ${num(dInv[k][1], 1)} · ${num(dRqi[k][1], 1)}`} emphasis />
+          <Readout label={tr("$\\rho(\\vb{x}_k)$: potencia · inversa · Rayleigh", "$\\rho(\\vb{x}_k)$: power · inverse · Rayleigh")} value={`${num(runs.pow.rho[k], 6)} · ${num(runs.inv.rho[k], 6)} · ${num(runs.rqi.rho[k], 6)}`} />
+          <Readout label={tr("Pasos hasta 14 cifras: potencia · inversa · Rayleigh", "Steps to 14 digits: power · inverse · Rayleigh")} value={`${firstFull(dPow)} · ${firstFull(dInv)} · ${firstFull(dRqi)}`} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -224,7 +226,7 @@ export default function PowerIterationRace() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.85fr) minmax(0, 1.15fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0, maxWidth: narrow ? 330 : undefined, margin: narrow ? '0 auto' : undefined, width: '100%' }}>
-          <Plot x={[-1.42, 1.42]} y={[-R, R]} ticks={false} grid={false} axes={false} ariaLabel="Iterados sobre la esfera unidad, vista desde la dirección (1, 1, 1) de la base de autovectores">
+          <Plot x={[-1.42, 1.42]} y={[-R, R]} ticks={false} grid={false} axes={false} ariaLabel={tr("Iterados sobre la esfera unidad, vista desde la dirección (1, 1, 1) de la base de autovectores", "Iterates on the unit sphere viewed from direction (1, 1, 1) of the eigenvector basis")}>
             <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1} />
             {arcs.map((a, i) => (
               <Curve key={i} points={a} color="var(--ink-3)" width={1} dashed opacity={0.6} />
@@ -251,19 +253,19 @@ export default function PowerIterationRace() {
             height={narrow ? 220 : 270}
             marker={k}
             series={[
-              { name: 'potencia', points: dPow, color: COL.pow },
-              { name: 'inversa con σ', points: dInv, color: COL.inv },
-              { name: 'cociente de Rayleigh', points: dRqi, color: COL.rqi },
+              { name: tr("potencia", "power"), points: dPow, color: COL.pow },
+              { name: tr("inversa con σ", "inverse with σ"), points: dInv, color: COL.inv },
+              { name: tr("cociente de Rayleigh", "Rayleigh quotient"), points: dRqi, color: COL.rqi },
             ]}
-            x={{ label: 'iteración k', domain: [0, K] }}
-            y={{ label: 'cifras correctas del autovector', domain: [0, 16.5] }}
+            x={{ label: tr("iteración k", "iteration k"), domain: [0, K] }}
+            y={{ label: tr("cifras correctas del autovector", "correct eigenvector digits"), domain: [0, 16.5] }}
           />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'autovectores $\\vb{v}_i$ (vértices)', color: 'var(--ink)', kind: 'dot' },
+            { label: tr('autovectores $\\vb{v}_i$ (vértices)', 'eigenvectors $\\vb{v}_i$ (vertices)'), color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

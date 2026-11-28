@@ -21,7 +21,8 @@ const CFG: Record<Key, { label: string; m?: number }> = {
 const GRID = logspace(-2, 5, 141);
 const HL: Record<string, string> = { bmi: 'var(--viz-1)', s5: 'var(--viz-5)', s1: ROLE.e1, s2: ROLE.e2 };
 
-export default function RidgePath() {
+export default function RidgePath({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('d40');
   const [logLam, setLogLam] = useState(0);
   const [showGcv, setShowGcv] = useState(false);
@@ -91,7 +92,7 @@ export default function RidgePath() {
     if (signFlips.length)
       return {
         tone: 'info' as const,
-        text: `Entre $\\lambda = 0.01$ y el $\\lambda$ actual han cambiado de signo: ${signFlips.join(', ')}. Ridge encoge la norma, no cada coeficiente por separado.`,
+        text: en ? `Between $\\lambda = 0.01$ and the current $\\lambda$, the following changed sign: ${signFlips.join(', ')}. Ridge shrinks the norm, not each coefficient separately.` : `Entre $\\lambda = 0.01$ y el $\\lambda$ actual han cambiado de signo: ${signFlips.join(', ')}. Ridge encoge la norma, no cada coeficiente por separado.`,
       };
     return null;
   })();
@@ -126,29 +127,29 @@ export default function RidgePath() {
   return (
     <Widget
       onReset={reset}
-      hint="Mueve el cursor (deslizador o clic en cualquiera de los dos paneles). La vertical violeta continua es el mínimo de la LOOCV; la discontinua, la regla de una desviación típica."
+      hint={en ? "Move the cursor (slider or click either panel). The solid violet line is the LOOCV minimum; the dashed line is the one-standard-error rule." : "Mueve el cursor (deslizador o clic en cualquiera de los dos paneles). La vertical violeta continua es el mínimo de la LOOCV; la discontinua, la regla de una desviación típica."}
       controls={
         <>
-          <Segmented value={key} options={(Object.keys(CFG) as Key[]).map((kk) => ({ value: kk, label: CFG[kk].label }))} onChange={setKey} />
+          <Segmented value={key} options={(Object.keys(CFG) as Key[]).map((kk) => ({ value: kk, label: en ? (kk === 'd40' ? 'First 40 patients' : 'All 442 patients') : CFG[kk].label }))} onChange={setKey} />
           <Slider label="$\log_{10}\lambda$" value={logLam} min={-2} max={5} step={0.05} onChange={setLogLam} format={(v) => `${num(v, 2)} (λ = ${fmtLam(10 ** v)})`} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setLogLam(lx[iMin])}>Ir al mínimo</Button>
-            <Button onClick={() => setLogLam(lx[i1])}>Ir a la regla de 1 ET</Button>
+            <Button onClick={() => setLogLam(lx[iMin])}>{en ? 'Go to minimum' : 'Ir al mínimo'}</Button>
+            <Button onClick={() => setLogLam(lx[i1])}>{en ? 'Go to 1 SE rule' : 'Ir a la regla de 1 ET'}</Button>
           </div>
-          <Toggle label="Mostrar la GCV" checked={showGcv} onChange={setShowGcv} />
+          <Toggle label={en ? "Show GCV" : "Mostrar la GCV"} checked={showGcv} onChange={setShowGcv} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\mathrm{df}(\lambda)$" value={`${num(cur.df, 2)} de ${model.p}`} emphasis />
-          <Readout label="LOOCV ± ET" value={`${num(cur.cv, 0)} ± ${num(cur.se, 0)}`} />
+          <Readout label="$\mathrm{df}(\lambda)$" value={`${num(cur.df, 2)} ${en ? 'of' : 'de'} ${model.p}`} emphasis />
+          <Readout label={en ? "LOOCV ± SE" : "LOOCV ± ET"} value={`${num(cur.cv, 0)} ± ${num(cur.se, 0)}`} />
           {showGcv && <Readout label="GCV" value={num(cur.gcv, 0)} />}
           <Readout label="$\norm{\hat{\vb{\beta}}_\lambda}$" value={num(cur.norm, 2)} />
           {Object.keys(HL).map((nm) => (
-            <Readout key={nm} label={`Coeficiente de ${nm}`} value={num(cur.coef[names.indexOf(nm)], 2)} color={HL[nm]} />
+            <Readout key={nm} label={`${en ? 'Coefficient of' : 'Coeficiente de'} ${nm}`} value={num(cur.coef[names.indexOf(nm)], 2)} color={HL[nm]} />
           ))}
           <Readout label="$\lambda_{\min}$ (df)" value={`${fmtLam(GRID[iMin])} (${num(fits[iMin].df, 2)})`} color="var(--viz-7)" />
-          <Readout label="Regla de 1 ET (df)" value={`${fmtLam(GRID[i1])} (${num(fits[i1].df, 2)})`} color="var(--viz-7)" />
+          <Readout label={en ? "1 SE rule (df)" : "Regla de 1 ET (df)"} value={`${fmtLam(GRID[i1])} (${num(fits[i1].df, 2)})`} color="var(--viz-7)" />
           {msg && (
             <Callout tone={msg.tone}>
               <RichText text={msg.text} />
@@ -157,8 +158,8 @@ export default function RidgePath() {
         </>
       }
     >
-      <PanelTitle text="Coeficientes estandarizados frente a $\lambda$" />
-      <Plot x={xd} y={withPad(cy, hA)} equal={false} height={hA} grid={false} axes={false} ticks={false} margin={margin} onClick={onPick} ariaLabel="Camino de los coeficientes de ridge frente a log lambda">
+      <PanelTitle text={en ? "Standardized coefficients versus $\\lambda$" : "Coeficientes estandarizados frente a $\\lambda$"} />
+      <Plot x={xd} y={withPad(cy, hA)} equal={false} height={hA} grid={false} axes={false} ticks={false} margin={margin} onClick={onPick} ariaLabel={en ? "Ridge coefficient paths versus log lambda" : "Camino de los coeficientes de ridge frente a log lambda"}>
         {axisX(cy)}
         {axisY(cy)}
         <Segment from={[xr[0], 0]} to={[xr[1], 0]} color="var(--viz-axis)" width={1.25} />
@@ -177,8 +178,8 @@ export default function RidgePath() {
           <PointMark key={`c${nm}`} at={[logLam, cur.coef[j]]} color={HL[nm] ?? 'var(--ink-3)'} r={HL[nm] ? 4.5 : 3} />
         ))}
       </Plot>
-      <PanelTitle text="Error cuadrático medio dejando uno fuera (fórmula cerrada) ± un error típico" />
-      <Plot x={xd} y={withPad(vy, hB)} equal={false} height={hB} grid={false} axes={false} ticks={false} margin={margin} onClick={onPick} ariaLabel="Curva LOOCV frente a log lambda">
+      <PanelTitle text={en ? "Leave-one-out mean squared error (closed form) ± one standard error" : "Error cuadrático medio dejando uno fuera (fórmula cerrada) ± un error típico"} />
+      <Plot x={xd} y={withPad(vy, hB)} equal={false} height={hB} grid={false} axes={false} ticks={false} margin={margin} onClick={onPick} ariaLabel={en ? "LOOCV curve versus log lambda" : "Curva LOOCV frente a log lambda"}>
         {axisX(vy)}
         {axisY(vy)}
         <Polygon points={band} fill="var(--viz-1)" fillOpacity={0.13} stroke="none" width={0} />
@@ -191,8 +192,8 @@ export default function RidgePath() {
         <Legend
           items={[
             ...Object.keys(HL).map((nm) => ({ label: nm, color: HL[nm], kind: 'line' as const })),
-            { label: 'resto de variables', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'LOOCV y banda de ±1 ET', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'other variables' : 'resto de variables', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'LOOCV and ±1 SE band' : 'LOOCV y banda de ±1 ET', color: 'var(--viz-1)', kind: 'line' },
             ...(showGcv ? [{ label: 'GCV', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />

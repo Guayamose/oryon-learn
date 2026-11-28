@@ -59,7 +59,8 @@ const DUAL_TEX: Record<NormKind, string> = {
   ell: '\\norm{\\vb{g}}_* = \\sqrt{\\vb{g}\\T\\mat{P}\\inv\\vb{g}}',
 };
 
-export default function NormBallSteepest() {
+export default function NormBallSteepest({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [g, setG] = useState<Vec2>(G0);
   const [kind, setKind] = useState<NormKind>('linf');
   const [p, setP] = useState(3);
@@ -106,17 +107,18 @@ export default function NormBallSteepest() {
         tone: 'info' as const,
         text:
           kind === 'l1'
-            ? 'Empate $\\abs{g_1} = \\abs{g_2}$: toda la arista resaltada es óptima. La recta de nivel se apoya en un lado entero de la bola, no en un vértice.'
-            : 'Una coordenada del gradiente es nula: su signo no está definido y toda la arista resaltada es óptima.',
+            ? (en ? "Tie $\\abs{g_1} = \\abs{g_2}$: the entire highlighted edge is optimal. The level line touches a whole side of the ball, not a vertex." : 'Empate $\\abs{g_1} = \\abs{g_2}$: toda la arista resaltada es óptima. La recta de nivel se apoya en un lado entero de la bola, no en un vértice.')
+            : (en ? "One gradient coordinate is zero: its sign is undefined and the entire highlighted edge is optimal." : 'Una coordenada del gradiente es nula: su signo no está definido y toda la arista resaltada es óptima.'),
       }
     : kind === 'linf'
-      ? { tone: 'good' as const, text: 'El óptimo es siempre un vértice $(\\pm1, \\pm1)$: solo importa el signo de cada coordenada, no su tamaño.' }
+      ? { tone: 'good' as const, text: (en ? "The optimum is always a vertex $(\\pm1, \\pm1)$: only the sign of each coordinate matters, not its magnitude." : 'El óptimo es siempre un vértice $(\\pm1, \\pm1)$: solo importa el signo de cada coordenada, no su tamaño.') }
       : kind === 'l1'
-        ? { tone: 'good' as const, text: 'El óptimo es un vértice $\\pm\\vb{e}_i$: el paso mueve una sola coordenada, la de mayor $\\abs{g_i}$.' }
+        ? { tone: 'good' as const, text: (en ? "The optimum is a vertex $\\pm\\vb{e}_i$: the step moves only the coordinate with largest $\\abs{g_i}$." : 'El óptimo es un vértice $\\pm\\vb{e}_i$: el paso mueve una sola coordenada, la de mayor $\\abs{g_i}$.') }
         : null;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setG(G0);
         setKind('linf');
@@ -124,15 +126,15 @@ export default function NormBallSteepest() {
         setKappa(4);
         setAngDeg(30);
       }}
-      hint="Arrastra la punta de $\vb{g}$ y cambia de norma. La dirección óptima es el punto de la bola que toca primero la recta de nivel más baja de $\inner{\vb{g}}{\vb{d}}$."
+      hint={en ? "Drag the tip of $\\vb{g}$ and change the norm. The optimal direction is the ball point first touched by the lowest level line of $\\inner{\\vb{g}}{\\vb{d}}$." : "Arrastra la punta de $\vb{g}$ y cambia de norma. La dirección óptima es el punto de la bola que toca primero la recta de nivel más baja de $\inner{\vb{g}}{\vb{d}}$."}
       controls={
         <>
-          <Segmented label="Norma del paso" value={kind} options={OPTIONS} onChange={setKind} />
-          {kind === 'lp' && <Slider label="Exponente $p$" value={p} min={1.1} max={12} step={0.1} onChange={setP} format={(v) => num(v, 1)} color={ballColor} />}
+          <Segmented label={en ? "Step norm" : "Norma del paso"} value={kind} options={en ? OPTIONS.map(option => ({ ...option, label: option.value === 'ell' ? 'Elliptical' : option.label })) : OPTIONS} onChange={setKind} />
+          {kind === 'lp' && <Slider label={en ? "Exponent $p$" : "Exponente $p$"} value={p} min={1.1} max={12} step={0.1} onChange={setP} format={(v) => num(v, 1)} color={ballColor} />}
           {kind === 'ell' && (
-            <ControlGroup title="Forma de la elipse">
-              <Slider label="Alargamiento $\kappa$" value={kappa} min={1} max={6} step={0.1} onChange={setKappa} format={(v) => num(v, 1)} color={ballColor} />
-              <Slider label="Giro del eje largo" value={angDeg} min={0} max={180} step={1} onChange={setAngDeg} format={(v) => `${num(v, 0)}°`} color={ballColor} />
+            <ControlGroup title={en ? "Ellipse shape" : "Forma de la elipse"}>
+              <Slider label={en ? "Elongation $\\kappa$" : "Alargamiento $\kappa$"} value={kappa} min={1} max={6} step={0.1} onChange={setKappa} format={(v) => num(v, 1)} color={ballColor} />
+              <Slider label={en ? "Long-axis rotation" : "Giro del eje largo"} value={angDeg} min={0} max={180} step={1} onChange={setAngDeg} format={(v) => `${num(v, 0)}°`} color={ballColor} />
             </ControlGroup>
           )}
           <LiveTex tex={DUAL_TEX[kind]} />
@@ -140,13 +142,13 @@ export default function NormBallSteepest() {
       }
       readouts={
         <>
-          <Readout label="Norma dual $\norm{\vb{g}}_*$" value={num(st.dual, 3)} emphasis />
+          <Readout label={en ? "Dual norm $\\norm{\\vb{g}}_*$" : "Norma dual $\norm{\vb{g}}_*$"} value={num(st.dual, 3)} emphasis />
           <Readout label="$\min_{\norm{\vb{d}} \le 1}\inner{\vb{g}}{\vb{d}}$" value={num(-st.dual, 3)} />
-          <Readout label="Dirección $\vb{d}^\star$" value={`(${num(st.d[0], 2)}, ${num(st.d[1], 2)})`} color={dColor} />
-          <Readout label="Ángulo entre $\vb{d}^\star$ y $-\vb{g}$" value={`${num(angle, 1)}°`} />
-          <Readout label="$\norm{\vb{g}}_2$, para comparar" value={num(ng, 3)} />
+          <Readout label={en ? "Direction $\\vb{d}^\\star$" : "Dirección $\vb{d}^\star$"} value={`(${num(st.d[0], 2)}, ${num(st.d[1], 2)})`} color={dColor} />
+          <Readout label={en ? "Angle between $\\vb{d}^\\star$ and $-\\vb{g}$" : "Ángulo entre $\vb{d}^\star$ y $-\vb{g}$"} value={`${num(angle, 1)}°`} />
+          <Readout label={en ? "$\\norm{\\vb{g}}_2$, for comparison" : "$\norm{\vb{g}}_2$, para comparar"} value={num(ng, 3)} />
           <Callout tone="info">
-            <RichText text={NAME[kind]} />
+            <RichText text={en ? NAME[kind].replace('Descenso por gradiente:', 'Gradient descent:').replace('Descenso por signo:', 'Sign descent:').replace('Coordenada voraz: solo se mueve la de mayor', 'Greedy coordinate: move only the largest').replace('Intermedio:', 'Intermediate:').replace('Gradiente precondicionado:', 'Preconditioned gradient:') : NAME[kind]} />
           </Callout>
           {status && (
             <Callout tone={status.tone}>
@@ -156,7 +158,7 @@ export default function NormBallSteepest() {
         </>
       }
     >
-      <Plot x={[-R, R]} y={[-R, R]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Bola unidad de la norma elegida, gradiente y dirección de descenso más pronunciado">
+      <Plot x={[-R, R]} y={[-R, R]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Unit ball of selected norm, gradient, and steepest descent direction" : "Bola unidad de la norma elegida, gradiente y dirección de descenso más pronunciado"}>
         {/* rectas de nivel del modelo lineal ⟨g, d⟩ = c */}
         {ng > 1e-6 &&
           levels.map((c) => (
@@ -171,7 +173,7 @@ export default function NormBallSteepest() {
         <Arrow to={st.d} color={dColor} width={3.25} label="\vb{d}^\star" labelOffset={st.d[0] >= 0 ? [8, -18] : [-34, -18]} />
         <PointMark at={st.d} color={dColor} r={4} />
         <Arrow to={g} color={ROLE.u} width={2.75} />
-        <Draggable value={g} onChange={(q) => setG(snap(q))} color={ROLE.u} r={7} label="\vb{g}" labelOffset={g[0] >= 0 ? [10, -16] : [-26, -16]} name="gradiente g" constrain={(q) => [Math.max(-R + 0.1, Math.min(R - 0.1, q[0])), Math.max(-R + 0.1, Math.min(R - 0.1, q[1]))]} />
+        <Draggable value={g} onChange={(q) => setG(snap(q))} color={ROLE.u} r={7} label="\vb{g}" labelOffset={g[0] >= 0 ? [10, -16] : [-26, -16]} name={en ? "gradient g" : "gradiente g"} constrain={(q) => [Math.max(-R + 0.1, Math.min(R - 0.1, q[0])), Math.max(-R + 0.1, Math.min(R - 0.1, q[1]))]} />
         {!narrow && ng > 1e-6 && (
           <PlotText at={[tangentAt[0] + perp[0] * 1.55, tangentAt[1] + perp[1] * 1.55]} offset={[0, -10]} style={{ fill: 'var(--viz-5)' }}>
             {`⟨g, d⟩ = −${num(st.dual, 2)}`}
@@ -181,11 +183,11 @@ export default function NormBallSteepest() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'bola unidad $\\{\\norm{\\vb{d}} \\le 1\\}$', color: ballColor, kind: 'area' },
-            { label: 'gradiente $\\vb{g}$', color: ROLE.u, kind: 'arrow' },
-            { label: 'paso óptimo $\\vb{d}^\\star$ y su recta de nivel', color: dColor, kind: 'arrow' },
-            { label: 'dirección euclídea $-\\vb{g}/\\norm{\\vb{g}}_2$', color: 'var(--ink-3)', kind: 'arrow' },
-            { label: 'rectas de nivel de $\\inner{\\vb{g}}{\\vb{d}}$', color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? "unit ball $\\{\\norm{\\vb{d}} \\le 1\\}$" : 'bola unidad $\\{\\norm{\\vb{d}} \\le 1\\}$'), color: ballColor, kind: 'area' },
+            { label: (en ? "gradient $\\vb{g}$" : 'gradiente $\\vb{g}$'), color: ROLE.u, kind: 'arrow' },
+            { label: (en ? "optimal step $\\vb{d}^\\star$ and its level line" : 'paso óptimo $\\vb{d}^\\star$ y su recta de nivel'), color: dColor, kind: 'arrow' },
+            { label: (en ? "Euclidean direction $-\\vb{g}/\\norm{\\vb{g}}_2$" : 'dirección euclídea $-\\vb{g}/\\norm{\\vb{g}}_2$'), color: 'var(--ink-3)', kind: 'arrow' },
+            { label: (en ? "level lines of $\\inner{\\vb{g}}{\\vb{d}}$" : 'rectas de nivel de $\\inner{\\vb{g}}{\\vb{d}}$'), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

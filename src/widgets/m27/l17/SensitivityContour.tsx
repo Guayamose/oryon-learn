@@ -42,7 +42,8 @@ const LEVELS = [
 ];
 const BENCHMARKS = [1, 2, 3].map(k => ({ k, ...ageBenchmark(k) }));
 
-export default function SensitivityContour() {
+export default function SensitivityContour({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [x, setX] = useState(.01);
   const [y, setY] = useState(.01);
   const [ref, width] = useWidth<HTMLDivElement>(640, 260);
@@ -67,19 +68,19 @@ export default function SensitivityContour() {
     setY(clamp((1 - (py - top) / plotHeight) * LIMIT));
   };
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', lineHeight: 1.5 };
-  return <Widget layout="bottom" ariaLabel="Contornos de sensibilidad de variables omitidas"
-    hint="Arrastra el punto o usa los controles para comparar el efecto ajustado con la línea de cero."
+  return <Widget locale={locale} layout="bottom" ariaLabel={en ? "Omitted-variable sensitivity contours" : "Contornos de sensibilidad de variables omitidas"}
+    hint={en ? "Drag the point or use the controls to compare the adjusted effect with the zero line." : "Arrastra el punto o usa los controles para comparar el efecto ajustado con la línea de cero."}
     onReset={() => { setX(.01); setY(.01); }}
-    controls={<><Slider label="R² con el tratamiento, dado X" min={0} max={LIMIT} step={.001} value={x} onChange={setX} format={v => fmt(v * 100, 1) + ' %'} />
-      <Slider label="R² con el resultado, dados tratamiento y X" min={0} max={LIMIT} step={.001} value={y} onChange={setY} format={v => fmt(v * 100, 1) + ' %'} /></>}
-    readouts={<><Readout label="Coeficiente OLS inicial" value={fmt(NSW.beta, 2) + ' $'} />
-      <Readout label="Sesgo máximo en esta dirección" value={fmt(value.bias, 2) + ' $'} />
-      <Readout label="Coeficiente ajustado" value={fmt(value.estimate, 2) + ' $'} emphasis />
-      <Readout label="RV para llevar el punto a cero" value={fmt(rv * 100, 2) + ' %'} />
-      <Readout label="RV para perder significación al 5 %" value="0 %" /></>}>
-    <p style={paragraph}>Cada curva reúne combinaciones que producen el mismo coeficiente, si el sesgo actúa para reducirlo. El punto móvil es un confusor hipotético; los círculos numerados son vértices de cotas formales respecto a la edad.</p>
+    controls={<><Slider label={en ? "R² with treatment, given X" : "R² con el tratamiento, dado X"} min={0} max={LIMIT} step={.001} value={x} onChange={setX} format={v => fmt(v * 100, 1) + ' %'} />
+      <Slider label={en ? "R² with outcome, given treatment and X" : "R² con el resultado, dados tratamiento y X"} min={0} max={LIMIT} step={.001} value={y} onChange={setY} format={v => fmt(v * 100, 1) + ' %'} /></>}
+    readouts={<><Readout label={en ? "Initial OLS coefficient" : "Coeficiente OLS inicial"} value={fmt(NSW.beta, 2) + ' $'} />
+      <Readout label={en ? "Maximum bias in this direction" : "Sesgo máximo en esta dirección"} value={fmt(value.bias, 2) + ' $'} />
+      <Readout label={en ? "Adjusted coefficient" : "Coeficiente ajustado"} value={fmt(value.estimate, 2) + ' $'} emphasis />
+      <Readout label={en ? "RV to bring point estimate to zero" : "RV para llevar el punto a cero"} value={fmt(rv * 100, 2) + ' %'} />
+      <Readout label={en ? "RV to lose significance at 5%" : "RV para perder significación al 5 %"} value="0 %" /></>}>
+    <p style={paragraph}>{en ? "Each curve collects combinations producing the same coefficient if bias acts to reduce it. The movable point is a hypothetical confounder; numbered circles are vertices of formal bounds relative to age." : "Cada curva reúne combinaciones que producen el mismo coeficiente, si el sesgo actúa para reducirlo. El punto móvil es un confusor hipotético; los círculos numerados son vértices de cotas formales respecto a la edad."}</p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width="100%" height={height} viewBox={'0 0 ' + width + ' ' + height} role="img" aria-label="Contornos de coeficiente ajustado según dos R² parciales; usa los deslizadores para mover el punto"
+      <svg width="100%" height={height} viewBox={'0 0 ' + width + ' ' + height} role="img" aria-label={en ? "Adjusted coefficient contours by two partial R² values; use sliders to move the point" : "Contornos de coeficiente ajustado según dos R² parciales; usa los deslizadores para mover el punto"}
         style={{ touchAction: 'none', cursor: 'crosshair' }}
         onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); selectPosition(e); }}
         onPointerMove={e => { if (e.buttons) selectPosition(e); }}>
@@ -103,12 +104,12 @@ export default function SensitivityContour() {
           <line x1={r2(sx(0))} x2={r2(sx(x))} y1={r2(sy(y))} y2={r2(sy(y))} stroke="var(--ink-2)" strokeDasharray="4 3" />
         </g>
         <circle cx={r2(sx(x))} cy={r2(sy(y))} r="6" fill="var(--surface)" stroke="var(--ink)" strokeWidth="2.2" />
-        <text x={r2(left+plotWidth/2)} y={height-6} textAnchor="middle" fontSize="11" fill="var(--ink-2)">R² con tratamiento (%)</text>
-        <text x="13" y={r2(top+plotHeight/2)} textAnchor="middle" fontSize="11" fill="var(--ink-2)" transform={'rotate(-90 13 '+r2(top+plotHeight/2)+')'}>R² con resultado (%)</text>
+        <text x={r2(left+plotWidth/2)} y={height-6} textAnchor="middle" fontSize="11" fill="var(--ink-2)">{en ? "R² with treatment (%)" : "R² con tratamiento (%)"}</text>
+        <text x="13" y={r2(top+plotHeight/2)} textAnchor="middle" fontSize="11" fill="var(--ink-2)" transform={'rotate(-90 13 '+r2(top+plotHeight/2)+')'}>{en ? "R² with outcome (%)" : "R² con resultado (%)"}</text>
       </svg>
     </div>
-    <Legend items={[...LEVELS.map(l => ({ label: l.label, color: l.color })), { label: 'Diagonal de fuerzas iguales', color: 'var(--ink-2)', kind: 'dash' }]} />
-    <p style={paragraph}>Datos NSW-PSID: OLS de ingresos de 1978 sobre tratamiento, edad, educación, indicadores demográficos e ingresos de 1974 y 1975. La celda reproduce {NSW.n} observaciones, coeficiente {fmt(NSW.beta, 2)} $, error estándar clásico {fmt(NSW.se, 2)} $ y {NSW.df} grados de libertad. El intervalo clásico inicial ya incluye cero: el RV de significación es cero. El RV de punto es el cruce de la diagonal con el contorno de cero, no una prueba de causalidad.</p>
-    <p style={paragraph}>Los vértices 1×, 2× y 3× aplican la cota formal de <a href="https://carloscinelli.com/files/Cinelli%20and%20Hazlett%20-%20Making%20Sense%20of%20Sensitivity.pdf" target="_blank" rel="noreferrer">Cinelli y Hazlett</a> usando edad como referencia en ambos modelos. El confusor se compara tras residualizarlo respecto de las covariables; en esos vértices la coordenada vertical es una cota superior, no un valor observado. Esa comparación es una hipótesis sobre una causa no medida. Los R² parciales no indican el signo del sesgo ni garantizan ausencia de otras causas omitidas. Esta es sensibilidad de OLS, no del IPW de la lección anterior.</p>
+    <Legend items={[...LEVELS.map(l => ({ label: l.label, color: l.color })), { label: (en ? 'Equal-strength diagonal' : 'Diagonal de fuerzas iguales'), color: 'var(--ink-2)', kind: 'dash' }]} />
+    <p style={paragraph}>{en ? <>NSW-PSID data: OLS of 1978 earnings on treatment, age, education, demographic indicators and 1974 and 1975 earnings. The lesson cell reproduces {NSW.n} observations, coefficient {fmt(NSW.beta, 2)} $, classical standard error {fmt(NSW.se, 2)} $ and {NSW.df} degrees of freedom. The initial classical interval already includes zero: significance RV is zero. Point RV is where the diagonal crosses the zero contour, not proof of causality.</> : <>Datos NSW-PSID: OLS de ingresos de 1978 sobre tratamiento, edad, educación, indicadores demográficos e ingresos de 1974 y 1975. La celda reproduce {NSW.n} observaciones, coeficiente {fmt(NSW.beta, 2)} $, error estándar clásico {fmt(NSW.se, 2)} $ y {NSW.df} grados de libertad. El intervalo clásico inicial ya incluye cero: el RV de significación es cero. El RV de punto es el cruce de la diagonal con el contorno de cero, no una prueba de causalidad.</>}</p>
+    <p style={paragraph}>{en ? "The 1×, 2× and 3× vertices apply the formal bound of" : "Los vértices 1×, 2× y 3× aplican la cota formal de"} <a href="https://carloscinelli.com/files/Cinelli%20and%20Hazlett%20-%20Making%20Sense%20of%20Sensitivity.pdf" target="_blank" rel="noreferrer">{en ? "Cinelli and Hazlett" : "Cinelli y Hazlett"}</a>{en ? " using age as a benchmark in both models. The confounder is compared after residualizing on covariates; at those vertices the vertical coordinate is an upper bound, not an observed value. This comparison is an assumption about an unmeasured cause. Partial R² values do not indicate bias direction or guarantee the absence of other omitted causes. This is OLS sensitivity, not the prior lesson’s IPW." : " usando edad como referencia en ambos modelos. El confusor se compara tras residualizarlo respecto de las covariables; en esos vértices la coordenada vertical es una cota superior, no un valor observado. Esa comparación es una hipótesis sobre una causa no medida. Los R² parciales no indican el signo del sesgo ni garantizan ausencia de otras causas omitidas. Esta es sensibilidad de OLS, no del IPW de la lección anterior."}</p>
   </Widget>;
 }

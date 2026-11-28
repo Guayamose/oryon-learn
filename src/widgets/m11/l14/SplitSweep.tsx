@@ -28,7 +28,8 @@ function makeData(kind: Kind) {
   return xs.map((x) => ({ x, y: MEAN[kind](x) + 0.45 * g.normal() }));
 }
 
-export default function SplitSweep() {
+export default function SplitSweep({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(560, 260);
   const [kind, setKind] = useState<Kind>('escalon');
@@ -88,19 +89,19 @@ export default function SplitSweep() {
 
   const msg = done
     ? kind === 'ruido'
-      ? `Sin ninguna señal, el máximo de la curva reduce igualmente la suma de cuadrados un ${num((100 * sweep.out[best].d) / sweep.sse, 1)} %: el barrido siempre encuentra un corte, aunque solo sea ruido.`
-      : `Máximo en $t = ${num(sweep.out[best].t, 2)}$: el corte reduce la suma de cuadrados de ${num(sweep.sse, 2)} a ${num(sweep.sse - sweep.out[best].d, 2)} (${num((100 * sweep.out[best].d) / sweep.sse, 1)} %).`
-    : `Paso ${k + 1} de ${N - 1}: el punto que cruza el cursor solo cambia $S_L$, $S_R$, $n_L$ y $n_R$ en una suma. Reproduce hasta el final.`;
+      ? (en ? `With no signal, the maximum still reduces the sum of squares by ${num((100 * sweep.out[best].d) / sweep.sse, 1)}%: the sweep always finds a split, even in pure noise.` : `Sin ninguna señal, el máximo de la curva reduce igualmente la suma de cuadrados un ${num((100 * sweep.out[best].d) / sweep.sse, 1)} %: el barrido siempre encuentra un corte, aunque solo sea ruido.`)
+      : (en ? `Maximum at $t = ${num(sweep.out[best].t, 2)}$: the split reduces the sum of squares from ${num(sweep.sse, 2)} to ${num(sweep.sse - sweep.out[best].d, 2)} (${num((100 * sweep.out[best].d) / sweep.sse, 1)}%).` : `Máximo en $t = ${num(sweep.out[best].t, 2)}$: el corte reduce la suma de cuadrados de ${num(sweep.sse, 2)} a ${num(sweep.sse - sweep.out[best].d, 2)} (${num((100 * sweep.out[best].d) / sweep.sse, 1)} %).`)
+    : (en ? `Step ${k + 1} of ${N - 1}: the point crossing the cursor changes $S_L$, $S_R$, $n_L$ and $n_R$ with one addition. Play to the end.` : `Paso ${k + 1} de ${N - 1}: el punto que cruza el cursor solo cambia $S_L$, $S_R$, $n_L$ y $n_R$ en una suma. Reproduce hasta el final.`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce o avanza paso a paso: el cursor recorre los puntos ordenados y la curva de abajo es la reducción de la suma de cuadrados en cada umbral."
+      hint={en ? "Play or advance step by step: the cursor traverses sorted points, and the lower curve shows the reduction in sum of squares at each threshold." : "Reproduce o avanza paso a paso: el cursor recorre los puntos ordenados y la curva de abajo es la reducción de la suma de cuadrados en cada umbral."}
       controls={
         <>
-          <Player stepper={st} label={(s) => `${s + 1} a la izquierda`} />
+          <Player stepper={st} label={(s) => `${s + 1} ${en ? 'on the left' : 'a la izquierda'}`} />
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={kind}
             onChange={(v) => {
               setKind(v);
@@ -108,21 +109,21 @@ export default function SplitSweep() {
               st.setStep(9);
             }}
             options={[
-              { value: 'escalon', label: 'Escalón' },
-              { value: 'rampa', label: 'Rampa' },
-              { value: 'ruido', label: 'Solo ruido' },
+              { value: 'escalon', label: en ? "Step" : "Escalón" },
+              { value: 'rampa', label: en ? "Ramp" : "Rampa" },
+              { value: 'ruido', label: en ? "Noise only" : "Solo ruido" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Umbral $t$ (punto medio)" value={num(cur.t, 2)} />
-          <Readout label="$n_L$ y $S_L$" value={`${cur.nl} y ${num(cur.sl, 2)}`} color={L_COL} />
-          <Readout label="$n_R$ y $S_R = S - S_L$" value={`${cur.nr} y ${num(cur.sr, 2)}`} color={R_COL} />
-          <Readout label="Ganancia $\Delta(t)$" value={num(cur.d, 3)} emphasis />
-          <Readout label="Mejor umbral"value={`${num(sweep.out[bestSoFar].t, 2)} (Δ = ${num(sweep.out[bestSoFar].d, 2)})`} color="var(--accent)" />
-          <Readout label="Sumas: barrido / desde cero" value={`${k + 1} / ${(k + 1) * N}`} />
+          <Readout label={en ? "Threshold $t$ (midpoint)" : "Umbral $t$ (punto medio)"} value={num(cur.t, 2)} />
+          <Readout label={en ? "$n_L$ and $S_L$" : "$n_L$ y $S_L$"} value={`${cur.nl} ${en ? 'and' : 'y'} ${num(cur.sl, 2)}`} color={L_COL} />
+          <Readout label={en ? "$n_R$ and $S_R = S - S_L$" : "$n_R$ y $S_R = S - S_L$"} value={`${cur.nr} ${en ? 'and' : 'y'} ${num(cur.sr, 2)}`} color={R_COL} />
+          <Readout label={en ? "Gain $\\Delta(t)$" : "Ganancia $\\Delta(t)$"} value={num(cur.d, 3)} emphasis />
+          <Readout label={en ? "Best threshold" : "Mejor umbral"}value={`${num(sweep.out[bestSoFar].t, 2)} (Δ = ${num(sweep.out[bestSoFar].d, 2)})`} color="var(--accent)" />
+          <Readout label={en ? "Additions: sweep / from scratch" : "Sumas: barrido / desde cero"} value={`${k + 1} / ${(k + 1) * N}`} />
           <Callout tone={done ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -131,9 +132,9 @@ export default function SplitSweep() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Datos ordenados por $x$, cursor y medias de cada lado" />
+          <RichText text={en ? "Data sorted by $x$, cursor and means on each side" : "Datos ordenados por $x$, cursor y medias de cada lado"} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H1}`} width={W} height={H1} role="img" aria-label="Datos con el cursor del barrido" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H1}`} width={W} height={H1} role="img" aria-label={en ? "Data with sweep cursor" : "Datos con el cursor del barrido"} style={{ display: 'block', maxWidth: '100%' }}>
           {[y0, (y0 + y1) / 2, y1].map((v) => (
             <g key={v}>
               <line x1={m.l} x2={W - m.r} y1={sy(v)} y2={sy(v)} stroke="var(--viz-grid)" />
@@ -160,9 +161,9 @@ export default function SplitSweep() {
           </SvgText>
         </svg>
         <div style={{ ...panelTitle, marginTop: 6 }}>
-          <RichText text="Reducción de la suma de cuadrados $\Delta(t)$, dibujada a medida que avanza el cursor" />
+          <RichText text={en ? "Reduction in sum of squares $\\Delta(t)$, drawn as the cursor moves" : "Reducción de la suma de cuadrados $\\Delta(t)$, dibujada a medida que avanza el cursor"} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H2}`} width={W} height={H2} role="img" aria-label="Curva de ganancia del barrido" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H2}`} width={W} height={H2} role="img" aria-label={en ? "Sweep gain curve" : "Curva de ganancia del barrido"} style={{ display: 'block', maxWidth: '100%' }}>
           <line x1={m.l} x2={W - m.r} y1={gy(0)} y2={gy(0)} stroke="var(--viz-axis)" strokeWidth={1.2} />
           <SvgText x={m.l - 5} y={gy(0) + 4} anchor="end" size={10.5} weight={400} color="var(--viz-text)" halo={false}>
             0
@@ -193,10 +194,10 @@ export default function SplitSweep() {
         </svg>
         <Legend
           items={[
-            { label: 'puntos y media a la izquierda', color: L_COL, kind: 'dot' },
-            { label: 'puntos y media a la derecha', color: R_COL, kind: 'dot' },
-            { label: 'media global', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'mejor umbral hasta ahora', color: 'var(--accent)', kind: 'dot' },
+            { label: en ? "points and mean on left" : "puntos y media a la izquierda", color: L_COL, kind: 'dot' },
+            { label: en ? "points and mean on right" : "puntos y media a la derecha", color: R_COL, kind: 'dot' },
+            { label: en ? "overall mean" : "media global", color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? "best threshold so far" : "mejor umbral hasta ahora", color: 'var(--accent)', kind: 'dot' },
           ]}
         />
       </div>

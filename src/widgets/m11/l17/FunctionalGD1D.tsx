@@ -47,7 +47,8 @@ const mse = (y: Float64Array, F: Float64Array) => {
   return s / y.length;
 };
 
-export default function FunctionalGD1D() {
+export default function FunctionalGD1D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [nuK, setNuK] = useState<NuKey>('0.1');
@@ -127,29 +128,29 @@ export default function FunctionalGD1D() {
 
   const past = m > best + 3 && valErr[m] > valErr[best] * 1.03;
   const status = past
-    ? { tone: 'warn' as const, text: `El error de validación tocó fondo en $m = ${best}$ (${num(valErr[best], 3)}) y ahora vale ${num(valErr[m], 3)}: los árboles nuevos ajustan el ruido de los 50 puntos. El de entrenamiento sigue bajando.` }
+    ? { tone: 'warn' as const, text: (en ? `Validation error reached its minimum at $m = ${best}$ (${num(valErr[best], 3)}) and is now ${num(valErr[m], 3)}: new trees fit noise in the 50 points. Training error keeps falling.` : `El error de validación tocó fondo en $m = ${best}$ (${num(valErr[best], 3)}) y ahora vale ${num(valErr[m], 3)}: los árboles nuevos ajustan el ruido de los 50 puntos. El de entrenamiento sigue bajando.`) }
     : m === 0
-      ? { tone: 'info' as const, text: '$F_0$ es la media de las $y_i$: la mejor constante para la pérdida cuadrática. Las flechas son los pseudo-residuos que verá el primer árbol.' }
-      : { tone: 'good' as const, text: `Cada árbol solo puede dibujar ${2 ** depth} escalones, pero sumando pasos de tamaño $\\nu$ la curva se acerca a los datos.` };
+      ? { tone: 'info' as const, text: (en ? '$F_0$ is the mean of $y_i$: the best constant for squared loss. Arrows show the pseudo-residuals seen by the first tree.' : '$F_0$ es la media de las $y_i$: la mejor constante para la pérdida cuadrática. Las flechas son los pseudo-residuos que verá el primer árbol.') }
+      : { tone: 'good' as const, text: (en ? `Each tree can draw only ${2 ** depth} steps, but adding steps of size $\\nu$ brings the curve closer to the data.` : `Cada árbol solo puede dibujar ${2 ** depth} escalones, pero sumando pasos de tamaño $\\nu$ la curva se acerca a los datos.`) };
 
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce la animación o avanza paso a paso. Compara $\nu = 1$ con $\nu = 0.1$: mira cuándo toca fondo la curva de validación y a qué altura."
+      hint={en ? "Play or step through the animation. Compare $\\nu = 1$ with $\\nu = 0.1$: see when and where validation reaches its minimum." : "Reproduce la animación o avanza paso a paso. Compara $\\nu = 1$ con $\\nu = 0.1$: mira cuándo toca fondo la curva de validación y a qué altura."}
       controls={
         <>
-          <Segmented label="Tasa de aprendizaje $\nu$" value={nuK} onChange={setNuK} options={NU_OPTS.map((v) => ({ value: v, label: v }))} />
-          <Segmented label="Profundidad del árbol" value={depthK} onChange={setDepthK} options={DEPTH_OPTS.map((v) => ({ value: v, label: `${v} (${2 ** Number(v)} hojas)` }))} />
+          <Segmented label={en ? "Learning rate $\\nu$" : "Tasa de aprendizaje $\\nu$"} value={nuK} onChange={setNuK} options={NU_OPTS.map((v) => ({ value: v, label: v }))} />
+          <Segmented label={en ? "Tree depth" : "Profundidad del árbol"} value={depthK} onChange={setDepthK} options={DEPTH_OPTS.map((v) => ({ value: v, label: `${v} (${2 ** Number(v)} ${en ? 'leaves' : 'hojas'})` }))} />
           <Player stepper={st} label={(s) => `m = ${s}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $m$" value={String(m)} />
-          <Readout label="ECM de entrenamiento de $F_m$" value={num(trainErr[m], 4)} color="var(--viz-7)" />
-          <Readout label="ECM de validación de $F_m$" value={num(valErr[m], 4)} color="var(--viz-5)" emphasis />
-          <Readout label="Mínimo de validación" value={`${num(valErr[best], 4)} en m = ${best}`} />
-          <Readout label="Fracción de $\lVert \vb{r} \rVert^2$ que capta $h_{m+1}$" value={pct(captured, 1)} />
+          <Readout label={en ? "Iteration $m$" : "Iteración $m$"} value={String(m)} />
+          <Readout label={en ? "Training MSE of $F_m$" : "ECM de entrenamiento de $F_m$"} value={num(trainErr[m], 4)} color="var(--viz-7)" />
+          <Readout label={en ? "Validation MSE of $F_m$" : "ECM de validación de $F_m$"} value={num(valErr[m], 4)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Validation minimum" : "Mínimo de validación"} value={`${num(valErr[best], 4)} ${en ? 'at' : 'en'} m = ${best}`} />
+          <Readout label={en ? "Fraction of $\\lVert \\vb{r} \\rVert^2$ captured by $h_{m+1}$" : "Fracción de $\\lVert \\vb{r} \\rVert^2$ que capta $h_{m+1}$"} value={pct(captured, 1)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -158,9 +159,9 @@ export default function FunctionalGD1D() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Datos, $F_m$ y el paso siguiente $F_{m+1} = F_m + \\nu\\, h_{m+1}$`} />
+          <RichText text={(en ? `Data, $F_m$ and the next step $F_{m+1} = F_m + \\nu\\, h_{m+1}$` : `Datos, $F_m$ y el paso siguiente $F_{m+1} = F_m + \\nu\\, h_{m+1}$`)} />
         </div>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy1} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-1, 2, 3)} ariaLabel="Datos, modelo actual y paso siguiente">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy1} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-1, 2, 3)} ariaLabel={en ? "Data, current model and next step" : "Datos, modelo actual y paso siguiente"}>
           <path d={truthPath} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 4" />
           {Array.from(TRAIN.x, (xi, i) => {
             const y0 = sy1(stage.F[i]);
@@ -188,9 +189,9 @@ export default function FunctionalGD1D() {
           ))}
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text={`Pseudo-residuos $r_i = y_i - F_m(x_i)$ y el árbol $h_{m+1}$ ajustado a ellos (${tree.length} hojas)`} />
+          <RichText text={(en ? `Pseudo-residuals $r_i = y_i - F_m(x_i)$ and tree $h_{m+1}$ fitted to them (${tree.length} leaves)` : `Pseudo-residuos $r_i = y_i - F_m(x_i)$ y el árbol $h_{m+1}$ ajustado a ellos (${tree.length} hojas)`)} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-rMax, rMax, 4)} ariaLabel="Pseudo-residuos y árbol ajustado">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-rMax, rMax, 4)} ariaLabel={en ? "Pseudo-residuals and fitted tree" : "Pseudo-residuos y árbol ajustado"}>
           <line x1={sx(0)} x2={sx(1)} y1={sy2(0)} y2={sy2(0)} stroke="var(--viz-axis)" strokeWidth={1} />
           {tree.slice(1).map((L, k) => (
             <line key={`c${k}`} x1={sx(L.lo)} x2={sx(L.lo)} y1={mg.t} y2={H2 - mg.b} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
@@ -205,9 +206,9 @@ export default function FunctionalGD1D() {
           <path d={stepPath('mean', 1)} fill="none" stroke="var(--viz-3)" strokeWidth={2.4} />
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="Error cuadrático medio frente a $m$ (escala logarítmica en $1 + m$)" />
+          <RichText text={en ? "Mean squared error versus $m$ (log scale on $1 + m$)" : "Error cuadrático medio frente a $m$ (escala logarítmica en $1 + m$)"} />
         </div>
-        <Frame width={W} height={H3} m={mg3} sx={sx3} sy={sy3} xTicks={mTicks} yTicks={linearTicks(0, eMax, 3)} xLabel="m" ariaLabel="Error de entrenamiento y de validación frente a las iteraciones">
+        <Frame width={W} height={H3} m={mg3} sx={sx3} sy={sy3} xTicks={mTicks} yTicks={linearTicks(0, eMax, 3)} xLabel="m" ariaLabel={en ? "Training and validation error versus iterations" : "Error de entrenamiento y de validación frente a las iteraciones"}>
           <line x1={mg.l} x2={W - mg.r} y1={sy3(0.1225)} y2={sy3(0.1225)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" />
           <path d={errPath(trainErr)} fill="none" stroke="var(--viz-7)" strokeWidth={2} />
           <path d={errPath(valErr)} fill="none" stroke="var(--viz-5)" strokeWidth={2.2} />
@@ -220,13 +221,13 @@ export default function FunctionalGD1D() {
       </div>
       <Legend
         items={[
-          { label: 'datos de entrenamiento', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'verdad $f(x) = \\sin 2\\pi x + 0.6x$', color: 'var(--ink-2)', kind: 'dash' },
-          { label: '$F_m$ (y $F_{m+1}$ discontinua)', color: 'var(--viz-2)', kind: 'line' },
-          { label: 'pseudo-residuo $r_i$', color: 'var(--viz-8)', kind: 'arrow' },
-          { label: 'árbol $h_{m+1}$ (área: $\\nu h_{m+1}$)', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'ECM de entrenamiento', color: 'var(--viz-7)', kind: 'line' },
-          { label: 'ECM de validación (círculo: mínimo)', color: 'var(--viz-5)', kind: 'line' },
+          { label: en ? 'training data' : 'datos de entrenamiento', color: 'var(--viz-1)', kind: 'dot' },
+          { label: en ? 'truth $f(x) = \\sin 2\\pi x + 0.6x$' : 'verdad $f(x) = \\sin 2\\pi x + 0.6x$', color: 'var(--ink-2)', kind: 'dash' },
+          { label: en ? '$F_m$ (and dashed $F_{m+1}$)' : '$F_m$ (y $F_{m+1}$ discontinua)', color: 'var(--viz-2)', kind: 'line' },
+          { label: en ? 'pseudo-residual $r_i$' : 'pseudo-residuo $r_i$', color: 'var(--viz-8)', kind: 'arrow' },
+          { label: en ? 'tree $h_{m+1}$ (area: $\\nu h_{m+1}$)' : 'árbol $h_{m+1}$ (área: $\\nu h_{m+1}$)', color: 'var(--viz-3)', kind: 'line' },
+          { label: en ? 'training MSE' : 'ECM de entrenamiento', color: 'var(--viz-7)', kind: 'line' },
+          { label: en ? 'validation MSE (circle: minimum)' : 'ECM de validación (círculo: mínimo)', color: 'var(--viz-5)', kind: 'line' },
         ]}
       />
     </Widget>

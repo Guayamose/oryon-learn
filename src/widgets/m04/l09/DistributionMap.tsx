@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useId, useMemo, useState } from 'react';
 import {
   Widget,
@@ -588,7 +590,77 @@ function endpoints(a: [number, number], b: [number, number]) {
   return { p1: [r(a[0] + dx * t1), r(a[1] + dy * t1)] as [number, number], p2: [r(b[0] - dx * t2), r(b[1] - dy * t2)] as [number, number] };
 }
 
-export default function DistributionMap() {
+const EN_TEXT: Record<string, string> = {
+  "ensayos de Bernoulli": "Bernoulli trials",
+  "conteos y esperas": "counts and waiting times",
+  "proporciones": "proportions",
+  "normal y derivadas": "normal and derived laws",
+  "colas pesadas": "heavy tails",
+  "Hipergeométrica": "Hypergeometric",
+  "Geométrica": "Geometric",
+  "Binomial negativa": "Negative binomial",
+  "Exponencial": "Exponential",
+  "Chi-cuadrado": "Chi-squared",
+  "t de Student": "Student's t",
+  "Media: simulada y exacta": "Mean: simulated and exact",
+  "Varianza: simulada y exacta": "Variance: simulated and exact",
+  "Σ de n": "sum of n",
+  "Σ de r": "sum of r",
+  "Σ de k": "sum of k",
+  "Σ de Z²": "sum of Z²",
+  "suma": "sum",
+  "límite": "limit",
+  "cociente": "ratio",
+  "transformación": "transformation",
+  "conteo": "counting",
+  "tiempo continuo": "continuous time",
+  "normalizar": "normalize",
+  "una componente": "one component",
+  "contar llegadas": "count arrivals",
+  "La suma de $n$ ensayos de Bernoulli independientes cuenta los éxitos: la binomial. Las barras son la frecuencia de $4000$ sumas simuladas; los círculos, la pmf exacta.": "The sum of $n$ independent Bernoulli trials counts successes: the binomial. Bars show frequencies of $4000$ simulated sums; circles show the exact pmf.",
+  "Sacar $10$ bolas sin reemplazo de una urna con $N$ bolas y una fracción $0.4$ de éxitos. Cuando la urna es enorme, reponer o no da igual y la hipergeométrica se vuelve binomial. La varianza difiere en el factor $(N - n)/(N - 1)$.": "Draw $10$ balls without replacement from an urn of $N$ balls with success fraction $0.4$. When the urn is huge, replacement hardly matters and the hypergeometric becomes binomial. The variance differs by the factor $(N - n)/(N - 1)$.",
+  "Distancia de variación total": "Total variation distance",
+  "Cociente de varianzas $(N - n)/(N - 1)$": "Variance ratio $(N - n)/(N - 1)$",
+  "Hipergeométrica exacta": "Exact hypergeometric",
+  "Binomial exacta": "Exact binomial",
+  "Muchísimos ensayos, cada uno con probabilidad minúscula, y un número medio de éxitos $\\lambda = np$ fijo: los sucesos raros se cuentan con Poisson. La lección dedica una figura entera a la velocidad de esta convergencia.": "Very many trials, each with tiny probability, and a fixed mean number of successes $\\lambda = np$: rare events are counted by Poisson. A whole figure in the lesson examines this convergence rate.",
+  "Cota de Le Cam $\\lambda^2/n$": "Le Cam bound $\\lambda^2/n$",
+  "Es el caso más sencillo del teorema central del límite (de Moivre-Laplace). La pmf binomial se aproxima a la campana con la misma media y varianza; la asimetría $(1 - 2p)/\\sqrt{np(1-p)}$ decae como $1/\\sqrt{n}$.": "This is the simplest central limit theorem case (de Moivre–Laplace). The binomial pmf approaches a bell with the same mean and variance; skewness $(1 - 2p)/\\sqrt{np(1-p)}$ falls like $1/\\sqrt{n}$.",
+  "Asimetría de la binomial": "Binomial skewness",
+  "Máximo de la pmf frente a $1/(\\sigma\\sqrt{2\\pi})$": "Maximum pmf versus $1/(\\sigma\\sqrt{2\\pi})$",
+  "Normal con la misma media y varianza": "Normal with the same mean and variance",
+  "La geométrica cuenta los fracasos hasta el primer éxito; esperar $r$ éxitos es repetir esa espera $r$ veces, de modo que los fracasos totales son la suma de $r$ geométricas independientes.": "The geometric counts failures until the first success; waiting for $r$ successes repeats that wait $r$ times, so total failures are the sum of $r$ independent geometric variables.",
+  "Se parte cada unidad de tiempo en $n$ ensayos de probabilidad $\\lambda/n$ y se mide el tiempo hasta el primer éxito en unidades de tiempo. Al afinar la malla, la espera discreta se vuelve la exponencial, y con ella la falta de memoria. Las barras son la masa por unidad de tiempo.": "Divide each time unit into $n$ trials with probability $\\lambda/n$ and measure time until the first success. As the grid is refined, the discrete wait becomes exponential, with its memorylessness. Bars show mass per unit time.",
+  "espera discreta $G_n/n$ (exacta)": "discrete wait $G_n/n$ (exact)",
+  "Exponencial(1)": "Exponential(1)",
+  "Límite $e^{-\\lambda}$": "Limit $e^{-\\lambda}$",
+  "Esperar la $k$-ésima llegada de un proceso cuyas esperas son exponenciales independientes: la suma de $k$ exponenciales es una gamma (Erlang) de forma $k$. Con $k$ grande empieza a parecerse a una campana: es el teorema central del límite en acción.": "Wait for the $k$-th arrival in a process with independent exponential waits: the sum of $k$ exponentials is gamma (Erlang) with shape $k$. For large $k$ it begins to look like a bell: the central limit theorem in action.",
+  "El cuadrado de una normal estándar es una gamma de forma $1/2$ y tasa $1/2$; sumar $k$ cuadrados independientes sube la forma a $k/2$. Es la ley de la suma de errores al cuadrado y de las varianzas muestrales.": "A standard normal squared is gamma with shape $1/2$ and rate $1/2$; adding $k$ independent squares raises the shape to $k/2$. This is the law of squared-error sums and sample variances.",
+  "Si $X$ e $Y$ son gammas independientes con la misma tasa, la proporción que $X$ aporta a la suma es beta, y además es independiente de la suma $X + Y$. Es el corazón de la lección: la beta es una gamma normalizada.": "If $X$ and $Y$ are independent gammas with the same rate, the proportion $X$ contributes to their sum is beta and independent of the sum $X + Y$. This is the heart of the lesson: beta is a normalized gamma.",
+  "Se normaliza un vector de gammas independientes con la misma tasa y sale una Dirichlet. Aquí se comprueba una de sus propiedades, la agregación: sumar dos componentes da una beta con los parámetros sumados.": "Normalize a vector of independent gammas with the same rate to obtain a Dirichlet. Here one property, aggregation, is checked: adding two components gives a beta with summed parameters.",
+  "agregación simulada": "simulated aggregation",
+  "Cada marginal de una Dirichlet es una beta: $X_1$ contra «todo lo demás junto». La beta es la Dirichlet de dos categorías.": "Each Dirichlet marginal is beta: $X_1$ versus everything else together. Beta is the two-category Dirichlet.",
+  "La diferencia de dos exponenciales independientes de la misma tasa tiene cola exponencial a ambos lados y un pico en el origen: la Laplace. Su varianza es $2b^2$ y su curtosis, $6$.": "The difference of two independent exponentials with the same rate has exponential tails on both sides and a peak at zero: the Laplace. Its variance is $2b^2$ and kurtosis $6$.",
+  "La exponencial de una normal es log-normal: la ley de los productos de muchos factores positivos independientes. Todos sus momentos son finitos, pero su cola es mucho más pesada que la de la normal.": "A normal exponentiated is lognormal: the law of products of many independent positive factors. All its moments are finite, but its tail is much heavier than the normal's.",
+  "transformación simulada": "simulated transformation",
+  "Una normal dividida por la raíz de una chi-cuadrado independiente (normalizada por sus grados de libertad) es una $t$ de Student: es la normal con la varianza desconocida. Con $\\nu = 1$ es la Cauchy y con $\\nu \\to \\infty$ recupera la normal (línea de puntos).": "A normal divided by the square root of an independent chi-squared variable (normalized by its degrees of freedom) is Student's $t$: a normal with unknown variance. With $\\nu = 1$ it is Cauchy and as $\\nu \\to \\infty$ it returns to the normal (dotted line).",
+  "Masa fuera de $[-6, 6]$: simulada y exacta": "Mass outside $[-6, 6]$: simulated and exact",
+  "El cociente de dos normales independientes centradas es una Cauchy: no tiene media ni varianza, y sus extremos (cuando $Z_2$ casi vale $0$) dominan cualquier resumen.": "The ratio of two independent centered normals is Cauchy: it has neither mean nor variance, and its extremes (when $Z_2$ is near $0$) dominate any summary.",
+  "Masa fuera de $[-8, 8]$: simulada y exacta": "Mass outside $[-8, 8]$: simulated and exact",
+  "La exponencial de una exponencial es una ley de potencias: una Pareto de índice $\\alpha$. Sus momentos de orden $p \\ge \\alpha$ no existen. Es lo contrario de pasar al logaritmo, que convierte una cola pesada en una ligera.": "The exponential of an exponential is a power law: a Pareto with index $\\alpha$. Its moments of order $p \\ge \\alpha$ do not exist. This reverses taking a logarithm, which turns a heavy tail into a light one.",
+  "$\\Pr(X > 6)$: simulada y exacta": "$\\Pr(X > 6)$: simulated and exact",
+  "Si las esperas entre llegadas son exponenciales independientes de tasa $\\lambda$, el número de llegadas en una unidad de tiempo es Poisson de media $\\lambda$. Es el proceso de Poisson: esperas exponenciales por un lado, recuentos de Poisson por el otro.": "If interarrival waits are independent exponentials with rate $\\lambda$, the number of arrivals in one unit of time is Poisson with mean $\\lambda$. This is the Poisson process: exponential waits on one side, Poisson counts on the other.",
+  "suma simulada": "simulated sum",
+  "Binomial negativa exacta": "Exact negative binomial",
+  "cociente simulado": "simulated ratio",
+  "$X_1$ simulada": "simulated $X_1$",
+  "diferencia simulada": "simulated difference",
+  "recuento simulado": "simulated count"
+};
+
+export default function DistributionMap({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const tr = (value: string) => en ? (EN_TEXT[value] ?? value.replace(/\bexacta\b/g, 'exact')) : value;
   const narrow = useNarrow();
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const [edgeId, setEdgeId] = useState('exp-gamma');
@@ -616,34 +688,34 @@ export default function DistributionMap() {
   const tickFmt = (v: number) => (v < 0 ? `−${Math.abs(v)}` : String(v));
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setEdgeId('exp-gamma');
         setSeed(1);
       }}
-      hint="Elige una relación (en el grafo o en la lista) y recorre sus parámetros con la línea de tiempo: la simulación construida con la operación se acerca a la ley exacta de llegada."
+      hint={en ? "Choose a relationship (on the graph or in the list) and explore its parameters on the timeline: the simulation built from the operation approaches the exact target law." : "Elige una relación (en el grafo o en la lista) y recorre sus parámetros con la línea de tiempo: la simulación construida con la operación se acerca a la ley exacta de llegada."}
       controls={
         <>
-          <Select label="Relación" value={edgeId} options={EDGES.map((e) => ({ value: e.id, label: `${NODES[e.from].label} → ${NODES[e.to].label} (${e.op})` }))} onChange={setEdgeId} />
-          <Player stepper={stepper} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva simulación</Button>
+          <Select label={en ? "Relationship" : "Relación"} value={edgeId} options={EDGES.map((e) => ({ value: e.id, label: `${tr(NODES[e.from].label)} → ${tr(NODES[e.to].label)} (${tr(e.op)})` }))} onChange={setEdgeId} />
+          <Player locale={localeOverride} stepper={stepper} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New simulation" : "Nueva simulación"}</Button>
         </>
       }
       readouts={
         <>
-          <LiveTex tex={edge.tex} caption={`Parámetro actual: ${state.label}`} />
+          <LiveTex tex={edge.tex} caption={`${en ? "Current parameter" : "Parámetro actual"}: ${state.label}`} />
           {demo.reads.map(([l, v], i) => (
-            <Readout key={i} label={l} value={v} emphasis={i === 0} />
+            <Readout key={i} label={tr(l)} value={en ? v.replaceAll("  y  ", "  and  ") : v} emphasis={i === 0} />
           ))}
           <Callout tone="info">
-            <RichText text={edge.story} />
+            <RichText text={tr(edge.story)} />
           </Callout>
         </>
       }
     >
       {!narrow ? (
-        <svg viewBox="0 0 844 392" style={{ width: '100%', height: 'auto', display: 'block' }} role="group" aria-label="Mapa de relaciones entre distribuciones">
+        <svg viewBox="0 0 844 392" style={{ width: '100%', height: 'auto', display: 'block' }} role="group" aria-label={en ? "Map of relationships between distributions" : "Mapa de relaciones entre distribuciones"}>
           <defs>
             <marker id={`${uid}a`} markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
               <path d="M0,0.8 L8,4.5 L0,8.2 z" fill="var(--ink-3)" />
@@ -658,13 +730,13 @@ export default function DistributionMap() {
             const ct = e.chipAt ?? 0.5;
             const mx = Math.round((p1[0] + (p2[0] - p1[0]) * ct) * 100) / 100;
             const my = Math.round((p1[1] + (p2[1] - p1[1]) * ct) * 100) / 100;
-            const w = Math.round((e.chip.length * 5.4 + 12) * 100) / 100;
+            const w = Math.round((tr(e.chip).length * 5.4 + 12) * 100) / 100;
             return (
               <g
                 key={e.id}
                 role="button"
                 tabIndex={0}
-                aria-label={`${NODES[e.from].label} a ${NODES[e.to].label}: ${e.op}`}
+                aria-label={`${tr(NODES[e.from].label)} ${en ? "to" : "a"} ${tr(NODES[e.to].label)}: ${tr(e.op)}`}
                 aria-pressed={on}
                 style={{ cursor: 'pointer', outline: 'none' }}
                 onClick={() => setEdgeId(e.id)}
@@ -679,7 +751,7 @@ export default function DistributionMap() {
                 <line x1={p1[0]} y1={p1[1]} x2={p2[0]} y2={p2[1]} stroke={on ? 'var(--accent)' : 'var(--ink-3)'} strokeWidth={on ? 2.75 : 1.25} opacity={on ? 1 : 0.6} markerEnd={`url(#${uid}${on ? 'b' : 'a'})`} />
                 <rect x={mx - w / 2} y={my - 8} width={w} height={16} rx={8} fill={on ? 'var(--accent)' : 'var(--viz-surface)'} stroke={on ? 'var(--accent)' : 'var(--viz-axis)'} strokeWidth={1} />
                 <text x={mx} y={my + 0.5} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 10, fontWeight: 600, fill: on ? 'var(--viz-surface)' : 'var(--ink-2)', pointerEvents: 'none' }}>
-                  {e.chip}
+                  {tr(e.chip)}
                 </text>
               </g>
             );
@@ -696,34 +768,34 @@ export default function DistributionMap() {
               }}>
                 <rect x={n.at[0] - NW / 2} y={n.at[1] - NH / 2} width={NW} height={NH} rx={9} fill="var(--viz-surface)" stroke={FAM[n.fam].color} strokeWidth={hot ? 3.2 : 1.75} />
                 <text x={n.at[0]} y={n.at[1] + 0.5} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: hot ? 700 : 600, fill: 'var(--ink)', pointerEvents: 'none' }}>
-                  {n.label}
+                  {tr(n.label)}
                 </text>
               </g>
             );
           })}
         </svg>
       ) : (
-        <svg viewBox="0 0 360 64" style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label={`${sel.label} a ${selTo.label}`}>
+        <svg viewBox="0 0 360 64" style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label={`${tr(sel.label)} ${en ? "to" : "a"} ${tr(selTo.label)}`}>
           <defs>
             <marker id={`${uid}n`} markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
               <path d="M0,0.8 L8,4.5 L0,8.2 z" fill="var(--accent)" />
             </marker>
           </defs>
           <rect x={6} y={18} width={118} height={28} rx={9} fill="var(--viz-surface)" stroke={FAM[sel.fam].color} strokeWidth={3} />
-          <text x={65} y={32.5} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 700, fill: 'var(--ink)' }}>{sel.label}</text>
+          <text x={65} y={32.5} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 700, fill: 'var(--ink)' }}>{tr(sel.label)}</text>
           <line x1={130} y1={32} x2={228} y2={32} stroke="var(--accent)" strokeWidth={2.75} markerEnd={`url(#${uid}n)`} />
-          <text x={179} y={22} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fontWeight: 600, fill: 'var(--accent)' }}>{edge.chip}</text>
+          <text x={179} y={22} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fontWeight: 600, fill: 'var(--accent)' }}>{tr(edge.chip)}</text>
           <rect x={236} y={18} width={118} height={28} rx={9} fill="var(--viz-surface)" stroke={FAM[selTo.fam].color} strokeWidth={3} />
-          <text x={295} y={32.5} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 700, fill: 'var(--ink)' }}>{selTo.label}</text>
+          <text x={295} y={32.5} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 700, fill: 'var(--ink)' }}>{tr(selTo.label)}</text>
         </svg>
       )}
       <div style={{ marginTop: '0.35rem' }}>
-        <Legend items={(Object.keys(FAM) as Fam[]).map((f) => ({ label: FAM[f].name, color: FAM[f].color, kind: 'area' as const }))} />
+        <Legend items={(Object.keys(FAM) as Fam[]).map((f) => ({ label: tr(FAM[f].name), color: FAM[f].color, kind: 'area' as const }))} />
       </div>
       <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text={`${sel.label} → ${selTo.label}: ${demo.srcLabel} (barras) frente a ${demo.tgtLabel} (${demo.discrete ? 'círculos' : 'curva'})`} />
+        <RichText text={`${tr(sel.label)} → ${tr(selTo.label)}: ${tr(demo.srcLabel)} (${en ? "bars" : "barras"}) ${en ? "versus" : "frente a"} ${tr(demo.tgtLabel)} (${demo.discrete ? (en ? "circles" : "círculos") : (en ? "curve" : "curva")})`} />
       </div>
-      <Plot x={[xs[0] - 0.03 * (xs[1] - xs[0]), xs[1] + 0.02 * (xs[1] - xs[0])]} y={[-0.13 * ym, ym]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 16, bottom: 6, top: 8, right: 10 }} ariaLabel="Simulación frente a ley exacta">
+      <Plot x={[xs[0] - 0.03 * (xs[1] - xs[0]), xs[1] + 0.02 * (xs[1] - xs[0])]} y={[-0.13 * ym, ym]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 16, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Simulation versus exact law" : "Simulación frente a ley exacta"}>
         {ticks.map((v) => (
           <g key={v}>
             <Segment from={[v, 0]} to={[v, ym]} color="var(--viz-grid)" width={1} />

@@ -70,7 +70,9 @@ function noiseQuantile(tau: number): number {
 
 const LOSS_LABEL: Record<LossKind, string> = { l2: 'L2', l1: 'L1', huber: 'Huber', quantile: 'Cuantil' };
 
-export default function LossGallery() {
+export default function LossGallery({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const lossLabels: Record<LossKind, string> = en ? { l2: 'L2', l1: 'L1', huber: 'Huber', quantile: 'Quantile' } : LOSS_LABEL;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [kind, setKind] = useState<LossKind>('l2');
@@ -129,40 +131,40 @@ export default function LossGallery() {
   };
 
   const text: Record<LossKind, string> = {
-    l2: 'Con L2 el pseudo-residuo es el residuo entero: los outliers aportan flechas de 3 o 4 unidades y el árbol las persigue. $F_m$ apunta a la media condicional, que está desplazada hacia arriba por la contaminación.',
-    l1: 'Con L1 el árbol solo ve signos: un outlier pesa lo mismo que cualquier punto que quede por encima. La hoja no suma la media de los signos (aguamarina) sino la mediana de los residuos (ámbar), en unidades de $y$.',
+    l2: (en ? "With L2 the pseudo-residual is the entire residual: outliers contribute arrows of 3 or 4 units and the tree chases them. $F_m$ targets the conditional mean, shifted upward by contamination." : "Con L2 el pseudo-residuo es el residuo entero: los outliers aportan flechas de 3 o 4 unidades y el árbol las persigue. $F_m$ apunta a la media condicional, que está desplazada hacia arriba por la contaminación."),
+    l1: (en ? "With L1 the tree sees only signs: an outlier weighs as much as any point above. The leaf adds the median residual (amber), not the mean sign (teal), in $y$ units." : "Con L1 el árbol solo ve signos: un outlier pesa lo mismo que cualquier punto que quede por encima. La hoja no suma la media de los signos (aguamarina) sino la mediana de los residuos (ámbar), en unidades de $y$."),
     huber:
       clippedOut < nOut
-        ? `Solo ${clippedOut} de los ${nOut} contaminados quedan fuera de $\\pm\\delta_m$ (líneas discontinuas): con $\\alpha = ${num(alpha, 2)}$ el umbral cae entre los outliers, y los que quedan dentro empujan con todo su residuo, como en L2. Prueba a bajar $\\alpha$.`
-        : `Los ${nOut} contaminados quedan fuera de $\\pm\\delta_m$ (líneas discontinuas) y empujan solo con $\\pm\\delta_m$, como en L1; los puntos normales se tratan como en L2.`,
-    quantile: `Con la pérdida cuantil el árbol ve solo dos valores, $\\tau$ y $\\tau - 1$. El ajuste se estabiliza cuando una fracción $\\tau$ de los puntos queda por debajo de $F_m$.`,
+        ? (en ? `Only ${clippedOut} of ${nOut} contaminated points fall outside $\\pm\\delta_m$ (dashed lines): with $\\alpha = ${num(alpha, 2)}$ the threshold falls among outliers, and those inside push with their full residual as in L2. Try lowering $\\alpha$.` : `Solo ${clippedOut} de los ${nOut} contaminados quedan fuera de $\\pm\\delta_m$ (líneas discontinuas): con $\\alpha = ${num(alpha, 2)}$ el umbral cae entre los outliers, y los que quedan dentro empujan con todo su residuo, como en L2. Prueba a bajar $\\alpha$.`)
+        : (en ? `All ${nOut} contaminated points fall outside $\\pm\\delta_m$ (dashed lines) and push only by $\\pm\\delta_m$, as in L1; normal points are treated as in L2.` : `Los ${nOut} contaminados quedan fuera de $\\pm\\delta_m$ (líneas discontinuas) y empujan solo con $\\pm\\delta_m$, como en L1; los puntos normales se tratan como en L2.`),
+    quantile: (en ? `With quantile loss the tree sees only two values, $\\tau$ and $\\tau - 1$. The fit stabilizes when fraction $\\tau$ of points lies below $F_m$.` : `Con la pérdida cuantil el árbol ve solo dos valores, $\\tau$ y $\\tau - 1$. El ajuste se estabiliza cuando una fracción $\\tau$ de los puntos queda por debajo de $F_m$.`),
   };
 
   return (
     <Widget
       onReset={reset}
-      hint="Cambia de pérdida con la misma iteración $m$ y mira el panel de abajo: es todo lo que el árbol siguiente sabe de los datos."
+      hint={en ? "Change the loss at the same iteration $m$ and inspect the lower panel: it is all the next tree knows about the data." : "Cambia de pérdida con la misma iteración $m$ y mira el panel de abajo: es todo lo que el árbol siguiente sabe de los datos."}
       controls={
         <>
           <Segmented
-            label="Pérdida"
+            label={en ? "Loss" : "Pérdida"}
             value={kind}
             onChange={setKind}
-            options={(['l2', 'l1', 'huber', 'quantile'] as LossKind[]).map((k) => ({ value: k, label: LOSS_LABEL[k] }))}
+            options={(['l2', 'l1', 'huber', 'quantile'] as LossKind[]).map((k) => ({ value: k, label: lossLabels[k] }))}
           />
-          {kind === 'huber' && <Slider label="Cuantil $\alpha$ que fija $\delta$" value={alpha} min={0.5} max={0.95} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />}
-          {kind === 'quantile' && <Slider label="Cuantil $\tau$" value={tau} min={0.05} max={0.95} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />}
-          <Slider label="Iteración $m$" value={m} min={0} max={MMAX} step={1} onChange={setM} format={(v) => String(v)} />
+          {kind === 'huber' && <Slider label={en ? "Quantile $\\alpha$ setting $\\delta$" : "Cuantil $\\alpha$ que fija $\\delta$"} value={alpha} min={0.5} max={0.95} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />}
+          {kind === 'quantile' && <Slider label={en ? "Quantile $\\tau$" : "Cuantil $\\tau$"} value={tau} min={0.05} max={0.95} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />}
+          <Slider label={en ? "Iteration $m$" : "Iteración $m$"} value={m} min={0} max={MMAX} step={1} onChange={setM} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Pérdida media de entrenamiento" value={num(stage.loss, 4)} />
-          {kind === 'huber' && <Readout label="$\delta_m$ (cuantil $\alpha$ de $\lvert y_i - F_m(x_i) \rvert$)" value={num(stage.delta, 3)} color="var(--viz-7)" />}
-          {kind === 'huber' && <Readout label="Residuos recortados (de ellos, contaminados)" value={`${clipped} (${clippedOut} de ${nOut})`} />}
-          <Readout label="Puntos por debajo de $F_m$" value={`${below} de ${n} (${pct(below / n, 0)})`} emphasis={kind === 'quantile' || kind === 'l1'} />
-          <Readout label="Desplazamiento medio $\overline{F_m - f}$" value={sn(shift, 3)} color="var(--viz-2)" emphasis />
-          {Number.isFinite(target) && <Readout label="Desplazamiento poblacional $c$" value={sn(target, 3)} />}
+          <Readout label={en ? "Mean training loss" : "Pérdida media de entrenamiento"} value={num(stage.loss, 4)} />
+          {kind === 'huber' && <Readout label={en ? "$\\delta_m$ ($\\alpha$ quantile of $\\lvert y_i - F_m(x_i) \\rvert$)" : "$\\delta_m$ (cuantil $\\alpha$ de $\\lvert y_i - F_m(x_i) \\rvert$)"} value={num(stage.delta, 3)} color="var(--viz-7)" />}
+          {kind === 'huber' && <Readout label={en ? "Clipped residuals (contaminated among them)" : "Residuos recortados (de ellos, contaminados)"} value={`${clipped} (${clippedOut} ${en ? 'of' : 'de'} ${nOut})`} />}
+          <Readout label={en ? "Points below $F_m$" : "Puntos por debajo de $F_m$"} value={`${below} ${en ? 'of' : 'de'} ${n} (${pct(below / n, 0)})`} emphasis={kind === 'quantile' || kind === 'l1'} />
+          <Readout label={en ? "Mean shift $\\overline{F_m - f}$" : "Desplazamiento medio $\\overline{F_m - f}$"} value={sn(shift, 3)} color="var(--viz-2)" emphasis />
+          {Number.isFinite(target) && <Readout label={en ? "Population shift $c$" : "Desplazamiento poblacional $c$"} value={sn(target, 3)} />}
           <Callout tone={kind === 'l2' || (kind === 'huber' && clippedOut < nOut) ? 'warn' : 'good'}>
             <RichText text={text[kind]} />
           </Callout>
@@ -171,9 +173,9 @@ export default function LossGallery() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Datos (huecos: contaminados), $F_m$ con pérdida ${LOSS_LABEL[kind]}${kind === 'quantile' ? ` y $\\tau = ${num(tau, 2)}$` : ''}`} />
+          <RichText text={en ? `Data (hollow: contaminated), $F_m$ with ${lossLabels[kind]} loss${kind === 'quantile' ? ` and $\\tau = ${num(tau, 2)}$` : ''}` : `Datos (huecos: contaminados), $F_m$ con pérdida ${lossLabels[kind]}${kind === 'quantile' ? ` y $\\tau = ${num(tau, 2)}$` : ''}`} />
         </div>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy1} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-1, 4, 5)} ariaLabel="Datos contaminados y ajuste de gradient boosting">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy1} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-1, 4, 5)} ariaLabel={en ? "Contaminated data and gradient boosting fit" : "Datos contaminados y ajuste de gradient boosting"}>
           <path d={curve(fArr)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="5 4" />
           {Number.isFinite(target) && <path d={curve(fArr, target)} fill="none" stroke="var(--ink-3)" strokeWidth={1.4} />}
           {Array.from(DATA.x, (xi, i) =>
@@ -186,9 +188,9 @@ export default function LossGallery() {
           <path d={curve(Fm)} fill="none" stroke="var(--viz-2)" strokeWidth={2.6} />
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text={`Lo que recibe el árbol $m + 1$: pseudo-residuos $r_i$ (rojo) frente a residuos $y_i - F_m(x_i)$ (gris)`} />
+          <RichText text={(en ? `What tree $m + 1$ receives: pseudo-residuals $r_i$ (red) versus residuals $y_i - F_m(x_i)$ (gray)` : `Lo que recibe el árbol $m + 1$: pseudo-residuos $r_i$ (rojo) frente a residuos $y_i - F_m(x_i)$ (gris)`)} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(lo2, hi2, 4)} ariaLabel="Residuos, pseudo-residuos y valores de hoja">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(lo2, hi2, 4)} ariaLabel={en ? "Residuals, pseudo-residuals and leaf values" : "Residuos, pseudo-residuos y valores de hoja"}>
           <line x1={sx(0)} x2={sx(1)} y1={sy2(0)} y2={sy2(0)} stroke="var(--viz-axis)" strokeWidth={1} />
           {kind === 'huber' && (
             <>
@@ -223,14 +225,14 @@ export default function LossGallery() {
       </div>
       <Legend
         items={[
-          { label: 'dato (hueco: contaminado)', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'verdad $f$', color: 'var(--ink-2)', kind: 'dash' },
-          ...(Number.isFinite(target) ? [{ label: 'objetivo poblacional $f + c$', color: 'var(--ink-3)', kind: 'line' as const }] : []),
+          { label: en ? 'data point (hollow: contaminated)' : 'dato (hueco: contaminado)', color: 'var(--viz-1)', kind: 'dot' },
+          { label: en ? 'truth $f$' : 'verdad $f$', color: 'var(--ink-2)', kind: 'dash' },
+          ...(Number.isFinite(target) ? [{ label: en ? 'population target $f + c$' : 'objetivo poblacional $f + c$', color: 'var(--ink-3)', kind: 'line' as const }] : []),
           { label: '$F_m$', color: 'var(--viz-2)', kind: 'line' },
-          { label: 'residuo $y_i - F_m(x_i)$', color: 'var(--ink-3)', kind: 'dot' },
-          { label: 'pseudo-residuo $r_i$', color: 'var(--viz-8)', kind: 'line' },
-          { label: 'media de $r_i$ en la hoja (árbol)', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'valor óptimo $\\gamma$ de la hoja', color: 'var(--viz-4)', kind: kind === 'l2' ? 'dash' : 'line' },
+          { label: en ? 'residual $y_i - F_m(x_i)$' : 'residuo $y_i - F_m(x_i)$', color: 'var(--ink-3)', kind: 'dot' },
+          { label: en ? 'pseudo-residual $r_i$' : 'pseudo-residuo $r_i$', color: 'var(--viz-8)', kind: 'line' },
+          { label: en ? 'mean $r_i$ in leaf (tree)' : 'media de $r_i$ en la hoja (árbol)', color: 'var(--viz-3)', kind: 'line' },
+          { label: en ? 'optimal leaf value $\\gamma$' : 'valor óptimo $\\gamma$ de la hoja', color: 'var(--viz-4)', kind: kind === 'l2' ? 'dash' : 'line' },
         ]}
       />
     </Widget>

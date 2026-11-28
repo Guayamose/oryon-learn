@@ -30,7 +30,7 @@ export function whiteningGeometry(a: number, b: number, degrees: number, progres
     axis1: a * d1, axis2: b * d2 };
 }
 
-function Projection({ x, y, fit, title, alpha }: { x: Vec; y: Vec; fit: Vec; title: string; alpha: string }) {
+function Projection({ x, y, fit, title, alpha, english }: { x: Vec; y: Vec; fit: Vec; title: string; alpha: string; english: boolean }) {
   const cx = 180, cy = 150, sc = 24;
   const px = (v: Vec) => r2(cx + sc * v[0]), py = (v: Vec) => r2(cy - sc * v[1]);
   const unit = scale(x, 5.3 / Math.sqrt(dot(x, x)));
@@ -45,14 +45,15 @@ function Projection({ x, y, fit, title, alpha }: { x: Vec; y: Vec; fit: Vec; tit
       <circle cx={px(y)} cy={py(y)} r="5" fill="var(--viz-1)" />
       <circle cx={px(fit)} cy={py(fit)} r="5" fill="var(--viz-2)" />
       <text x={r2(px(y) + 9)} y={r2(py(y) - 8)} fontSize="12" fill="var(--ink)">y</text>
-      <text x={r2(px(fit) + 9)} y={r2(py(fit) + 15)} fontSize="12" fill="var(--ink)">ajuste</text>
-      <text x="315" y="170" textAnchor="end" fontSize="11" fill="var(--ink-2)">observación 1</text>
+      <text x={r2(px(fit) + 9)} y={r2(py(fit) + 15)} fontSize="12" fill="var(--ink)">{english ? 'fit' : 'ajuste'}</text>
+      <text x="315" y="170" textAnchor="end" fontSize="11" fill="var(--ink-2)">{english ? 'observation 1' : 'observación 1'}</text>
       <text x="187" y="26" fontSize="11" fill="var(--ink-2)">obs. 2</text>
     </svg>
   </div>;
 }
 
-export default function GLSWhiteningEllipse() {
+export default function GLSWhiteningEllipse({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [a, setA] = useState(2);
   const [b, setB] = useState(0.65);
   const [degrees, setDegrees] = useState(34);
@@ -78,26 +79,26 @@ export default function GLSWhiteningEllipse() {
       setDegrees(Math.round(angle));
     }
   };
-  return <Widget layout="bottom" hint="Arrastra los extremos de la elipse gris o usa los deslizadores; reproduce la transformación."
+  return <Widget layout="bottom" hint={english ? "Drag the ends of the grey ellipse or use the sliders; play the transformation." : "Arrastra los extremos de la elipse gris o usa los deslizadores; reproduce la transformación."}
     onReset={() => { setA(2); setB(.65); setDegrees(34); player.reset(); }}
     controls={<>
-      <Slider label="Semieje a" value={a} min={.5} max={2.5} step={.05} onChange={setA} format={v => num(v, 2)} />
-      <Slider label="Semieje b" value={b} min={.5} max={2.5} step={.05} onChange={setB} format={v => num(v, 2)} />
-      <Slider label="Ángulo de los ejes, grados" value={degrees} min={-180} max={180} step={1} onChange={setDegrees} format={v => `${v}°`} />
-      <Player stepper={player} label={step => `${Math.round(100 * step / 40)} % blanqueado`} />
+      <Slider label={english ? "Semiaxis a" : "Semieje a"} value={a} min={.5} max={2.5} step={.05} onChange={setA} format={v => num(v, 2)} />
+      <Slider label={english ? "Semiaxis b" : "Semieje b"} value={b} min={.5} max={2.5} step={.05} onChange={setB} format={v => num(v, 2)} />
+      <Slider label={english ? "Axis angle, degrees" : "Ángulo de los ejes, grados"} value={degrees} min={-180} max={180} step={1} onChange={setDegrees} format={v => `${v}°`} />
+      <Player stepper={player} label={step => english ? `${Math.round(100 * step / 40)}% whitened` : `${Math.round(100 * step / 40)} % blanqueado`} />
     </>}
     readouts={<>
-      <Readout label="Pendiente OLS" value={num(data.betaOls, 3)} />
-      <Readout label="Pendiente actual" value={num(data.beta, 3)} emphasis />
-      <Readout label="Pendiente GLS final" value={num(data.betaGls, 3)} />
-      <Readout label="Producto en métrica actual" value={Math.abs(data.metricOrthogonality) < 1e-10 ? '≈ 0' : num(data.metricOrthogonality, 4)} />
-      <Readout label="Producto euclídeo original" value={num(data.euclideanResidual, 3)} />
+      <Readout label={english ? "OLS slope" : "Pendiente OLS"} value={num(data.betaOls, 3)} />
+      <Readout label={english ? "Current slope" : "Pendiente actual"} value={num(data.beta, 3)} emphasis />
+      <Readout label={english ? "Final GLS slope" : "Pendiente GLS final"} value={num(data.betaGls, 3)} />
+      <Readout label={english ? "Product in current metric" : "Producto en métrica actual"} value={Math.abs(data.metricOrthogonality) < 1e-10 ? '≈ 0' : num(data.metricOrthogonality, 4)} />
+      <Readout label={english ? "Original Euclidean product" : "Producto euclídeo original"} value={num(data.euclideanResidual, 3)} />
     </>}>
-    <p style={p}>La elipse representa la covarianza conjunta de los errores de dos observaciones. Sus semiejes son desviaciones estándar principales, no un intervalo de confianza. Los puntos grises controlan la covarianza original; la elipse de color muestra la transformación en curso.</p>
+    <p style={p}>{english ? "The ellipse represents joint error covariance for two observations. Its semiaxes are principal standard deviations, not a confidence interval. Grey points control the original covariance; the colored ellipse shows the transformation in progress." : <> La elipse representa la covarianza conjunta de los errores de dos observaciones. Sus semiejes son desviaciones estándar principales, no un intervalo de confianza. Los puntos grises controlan la covarianza original; la elipse de color muestra la transformación en curso.</>}</p>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 255px), 1fr))', gap: '0.6rem' }}>
       <div>
-        <strong style={{ fontSize: 'var(--text-sm)' }}>Covarianza de los errores</strong>
-        <svg viewBox="0 0 360 300" role="img" aria-label="Elipse original y elipse transformada; los extremos grises se pueden arrastrar." style={{ width: '100%', maxWidth: 360, height: 'auto', display: 'block', margin: 'auto', touchAction: 'none' }}
+        <strong style={{ fontSize: 'var(--text-sm)' }}>{english ? 'Error covariance' : 'Covarianza de los errores'}</strong>
+        <svg viewBox="0 0 360 300" role="img" aria-label={english ? "Original and transformed ellipses; grey endpoints can be dragged." : "Elipse original y elipse transformada; los extremos grises se pueden arrastrar."} style={{ width: '100%', maxWidth: 360, height: 'auto', display: 'block', margin: 'auto', touchAction: 'none' }}
           onPointerDown={event => { const target = event.target as SVGElement; const handle = target.getAttribute('data-axis'); if (handle === 'a' || handle === 'b') { drag.current = handle; event.currentTarget.setPointerCapture(event.pointerId); } }}
           onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) move(event); }}
           onPointerUp={event => { drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
@@ -114,12 +115,12 @@ export default function GLSWhiteningEllipse() {
           <text x={r2(px(bx) + 10)} y={r2(py(bx) - 8)} fontSize="12" fill="var(--ink)">b</text>
         </svg>
       </div>
-      <Projection x={X} y={Y} fit={data.originalFit} title="Espacio original" alpha="La proyección usa la métrica transformada." />
-      <Projection x={data.tx} y={data.ty} fit={data.transformedFit} title="Espacio transformado" alpha="La proyección es ortogonal en esta geometría." />
+      <Projection english={english} x={X} y={Y} fit={data.originalFit} title={english ? "Original space" : "Espacio original"} alpha={english ? "Projection uses the transformed metric." : "La proyección usa la métrica transformada."} />
+      <Projection english={english} x={data.tx} y={data.ty} fit={data.transformedFit} title={english ? "Transformed space" : "Espacio transformado"} alpha={english ? "Projection is orthogonal in this geometry." : "La proyección es ortogonal en esta geometría."} />
     </div>
-    <Legend items={[{ label: 'Observación y', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Recta y ajuste', color: 'var(--viz-2)' }, { label: 'Residuo', color: 'var(--viz-3)' }]} />
-    <p style={p}>El ejemplo fija x = (1, 0,6) e y = (1,4, 2): cada coordenada corresponde a una observación y la recta contiene los vectores βx. La proyección transformada es perpendicular al residuo; al volver al espacio original, la proyección suele ser oblicua. Si la covarianza es esférica, OLS y GLS coinciden.</p>
-    <p style={p}>Con Ω = R diag(a²,b²) Rᵀ, usamos T(t) = R diag(1−t+t/a, 1−t+t/b) Rᵀ. Para t = 1, T = Ω⁻¹ᐟ² y TΩTᵀ = I. El producto mostrado es (Tx)ᵀ(Ty−βTx); en el último paso equivale a xᵀΩ⁻¹(y−βx). Un blanqueado por Cholesky puede girar el resultado, pero produce la misma estimación GLS.</p>
-    <p style={p}>Esta construcción es geométrica, no una muestra empírica ni una prueba de cobertura. La eficiencia de GLS requiere que Ω describa correctamente la covarianza y que se cumplan las hipótesis del modelo.</p>
+    <Legend items={[{ label: english ? 'Observation y' : 'Observación y', color: 'var(--viz-1)', kind: 'dot' }, { label: english ? 'Line and fit' : 'Recta y ajuste', color: 'var(--viz-2)' }, { label: english ? 'Residual' : 'Residuo', color: 'var(--viz-3)' }]} />
+    <p style={p}>{english ? "The example fixes x = (1, 0.6) and y = (1.4, 2): each coordinate is an observation and the line contains vectors βx. The transformed projection is perpendicular to its residual; back in original space the projection is usually oblique. With spherical covariance, OLS and GLS coincide." : <> El ejemplo fija x = (1, 0,6) e y = (1,4, 2): cada coordenada corresponde a una observación y la recta contiene los vectores βx. La proyección transformada es perpendicular al residuo; al volver al espacio original, la proyección suele ser oblicua. Si la covarianza es esférica, OLS y GLS coinciden.</>}</p>
+    <p style={p}>{english ? "With Ω = R diag(a²,b²) Rᵀ, use T(t) = R diag(1−t+t/a, 1−t+t/b) Rᵀ. At t = 1, T = Ω⁻¹ᐟ² and TΩTᵀ = I. The displayed product is (Tx)ᵀ(Ty−βTx); at the last step it equals xᵀΩ⁻¹(y−βx). Cholesky whitening can rotate the result but gives the same GLS estimate." : <> Con Ω = R diag(a²,b²) Rᵀ, usamos T(t) = R diag(1−t+t/a, 1−t+t/b) Rᵀ. Para t = 1, T = Ω⁻¹ᐟ² y TΩTᵀ = I. El producto mostrado es (Tx)ᵀ(Ty−βTx); en el último paso equivale a xᵀΩ⁻¹(y−βx). Un blanqueado por Cholesky puede girar el resultado, pero produce la misma estimación GLS.</>}</p>
+    <p style={p}>{english ? "This construction is geometric, not an empirical sample or a coverage test. GLS efficiency requires Ω to describe covariance correctly and the model assumptions to hold." : <> Esta construcción es geométrica, no una muestra empírica ni una prueba de cobertura. La eficiencia de GLS requiere que Ω describa correctamente la covarianza y que se cumplan las hipótesis del modelo.</>}</p>
   </Widget>;
 }

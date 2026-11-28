@@ -93,7 +93,8 @@ function refineUnimodal(hpd: Hpd, law: { pdf: (x: number) => number; cdf: (x: nu
 
 const DEFAULTS = { fam: 'gamma' as Fam, k: 3, a: 1.5, b: 12, wL: 0.5, d: 4.4, level: 0.9 };
 
-export default function HpdVsEqualTail() {
+export default function HpdVsEqualTail({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [fam, setFam] = useState<Fam>(DEFAULTS.fam);
   const [k, setK] = useState(DEFAULTS.k);
   const [a, setA] = useState(DEFAULTS.a);
@@ -185,48 +186,53 @@ export default function HpdVsEqualTail() {
     : sym
       ? { tone: 'info' as const, text: 'Posterior casi simétrico y unimodal: el HPD y el de colas iguales coinciden.' }
       : { tone: 'good' as const, text: `El HPD es un ${pctf(shorter, 0)} más corto que el de colas iguales con la misma probabilidad (${pctf(level, 0)}): toma los puntos de mayor densidad.` };
+  const statusEn = split
+    ? `A posterior with two modes: the HPD splits into ${res.hpd.parts.length} pieces (total length ${f2(lenHpd, 2)}), while the equal-tailed interval, ${f2(lenEt, 2)} long, includes the low-density area between them.`
+    : sym ? 'The posterior is nearly symmetric and unimodal: the HPD and equal-tailed intervals coincide.'
+      : `The HPD is ${pctf(shorter, 0)} shorter than the equal-tailed interval at the same probability (${pctf(level, 0)}): it takes the points of highest density.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Baja la forma de la gamma a 1 (una exponencial): el HPD llega hasta 0. Pasa a la mezcla y separa los modos: el HPD se parte. Activa «reparametrizar» con la gamma o la beta y compara la barra punteada (imagen del HPD de $\theta$) con la sólida."
+      hint={en ? 'Lower the gamma shape to 1 (an exponential): the HPD reaches 0. Switch to the mixture and separate the modes: the HPD splits. Enable reparameterization for gamma or beta and compare the dotted bar (image of the HPD for $\\theta$) with the solid one.' : 'Baja la forma de la gamma a 1 (una exponencial): el HPD llega hasta 0. Pasa a la mezcla y separa los modos: el HPD se parte. Activa «reparametrizar» con la gamma o la beta y compara la barra punteada (imagen del HPD de $\\theta$) con la sólida.'}
       controls={
         <>
-          <Segmented<Fam> label="Posterior" value={fam} options={[{ value: 'gamma', label: 'Gamma' }, { value: 'beta', label: 'Beta' }, { value: 'mix', label: 'Mezcla bimodal' }]} onChange={(v) => { setFam(v); if (v === 'mix') setReparam(false); }} />
-          {fam === 'gamma' && <Slider label="Forma $k$ (tasa 1)" value={k} min={0.6} max={15} step={0.1} onChange={setK} format={(v) => f2(v, 1)} />}
+          <Segmented<Fam> label="Posterior" value={fam} options={[{ value: 'gamma', label: 'Gamma' }, { value: 'beta', label: 'Beta' }, { value: 'mix', label: en ? 'Bimodal mixture' : 'Mezcla bimodal' }]} onChange={(v) => { setFam(v); if (v === 'mix') setReparam(false); }} />
+          {fam === 'gamma' && <Slider label={en ? 'Shape $k$ (rate 1)' : 'Forma $k$ (tasa 1)'} value={k} min={0.6} max={15} step={0.1} onChange={setK} format={(v) => f2(v, 1)} />}
           {fam === 'beta' && (
             <>
-              <Slider label="Parámetro $a$" value={a} min={0.3} max={30} step={0.1} onChange={setA} format={(v) => f2(v, 1)} />
-              <Slider label="Parámetro $b$" value={b} min={0.3} max={30} step={0.1} onChange={setB} format={(v) => f2(v, 1)} />
+              <Slider label={en ? 'Parameter $a$' : 'Parámetro $a$'} value={a} min={0.3} max={30} step={0.1} onChange={setA} format={(v) => f2(v, 1)} />
+              <Slider label={en ? 'Parameter $b$' : 'Parámetro $b$'} value={b} min={0.3} max={30} step={0.1} onChange={setB} format={(v) => f2(v, 1)} />
             </>
           )}
           {fam === 'mix' && (
             <>
-              <Slider label="Separación de los modos" value={d} min={0} max={8} step={0.1} onChange={setD} format={(v) => f2(v, 1)} />
-              <Slider label="Peso del modo izquierdo" value={wL} min={0.1} max={0.9} step={0.05} onChange={setWL} format={(v) => f2(v, 2)} />
+              <Slider label={en ? 'Separation of modes' : 'Separación de los modos'} value={d} min={0} max={8} step={0.1} onChange={setD} format={(v) => f2(v, 1)} />
+              <Slider label={en ? 'Weight of the left mode' : 'Peso del modo izquierdo'} value={wL} min={0.1} max={0.9} step={0.05} onChange={setWL} format={(v) => f2(v, 2)} />
             </>
           )}
-          <Slider label="Nivel $1-\alpha$" value={level} min={0.5} max={0.99} step={0.01} onChange={setLevel} format={(v) => pctf(v, 0)} />
-          <Toggle label={canRepar ? `Reparametrizar: ver la densidad de ${law.gName}` : 'Reparametrizar (solo gamma y beta)'} checked={inPhi} onChange={setReparam} disabled={!canRepar} />
+          <Slider label={en ? 'Level $1-\\alpha$' : 'Nivel $1-\\alpha$'} value={level} min={0.5} max={0.99} step={0.01} onChange={setLevel} format={(v) => pctf(v, 0)} />
+          <Toggle label={canRepar ? (en ? `Reparameterize: show the density of ${law.gName}` : `Reparametrizar: ver la densidad de ${law.gName}`) : (en ? 'Reparameterize (gamma and beta only)' : 'Reparametrizar (solo gamma y beta)')} checked={inPhi} onChange={setReparam} disabled={!canRepar} />
         </>
       }
       readouts={
         <>
-          <ReadRow label={`Colas iguales ${pctf(level, 0)}${inPhi ? ` en ${law.gName}` : ''}`} value={`${ivl(res.et[0], res.et[1])} · longitud ${f2(lenEt, 3)}`} color={C_ET} />
-          <ReadRow label={`HPD ${pctf(level, 0)}${inPhi ? ` en ${law.gName}` : ''}`} value={`${res.hpd.parts.map(([x0, x1]) => ivl(x0, x1)).join(' ∪ ')} · longitud ${f2(lenHpd, 3)}`} color={C_HPD} emphasis />
-          <ReadRow label="Masa del HPD · densidad en el umbral $c$" value={`${pctf(res.mass, 1)} · ${Number.isFinite(thr) ? f2(thr, 3) : 'borde'}`} />
+          <ReadRow label={`${en ? 'Equal tails' : 'Colas iguales'} ${pctf(level, 0)}${inPhi ? ` ${en ? 'in' : 'en'} ${law.gName}` : ''}`} value={`${ivl(res.et[0], res.et[1])} · ${en ? 'length' : 'longitud'} ${f2(lenEt, 3)}`} color={C_ET} />
+          <ReadRow label={`HPD ${pctf(level, 0)}${inPhi ? ` ${en ? 'in' : 'en'} ${law.gName}` : ''}`} value={`${res.hpd.parts.map(([x0, x1]) => ivl(x0, x1)).join(' ∪ ')} · ${en ? 'length' : 'longitud'} ${f2(lenHpd, 3)}`} color={C_HPD} emphasis />
+          <ReadRow label={en ? 'HPD mass · density at threshold $c$' : 'Masa del HPD · densidad en el umbral $c$'} value={`${pctf(res.mass, 1)} · ${Number.isFinite(thr) ? f2(thr, 3) : en ? 'boundary' : 'borde'}`} />
           {inPhi && res.hpdTheta && (
-            <ReadRow label="HPD de $\theta$ (en la escala original)" value={res.hpdTheta.map(([x0, x1]) => ivl(x0, x1)).join(' ∪ ')} />
+            <ReadRow label={en ? 'HPD of $\\theta$ (original scale)' : 'HPD de $\\theta$ (en la escala original)'} value={res.hpdTheta.map(([x0, x1]) => ivl(x0, x1)).join(' ∪ ')} />
           )}
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text={inPhi ? `Densidad posterior de $\\varphi$ = ${law.gName}: la región con densidad por encima de $c$ es el HPD` : 'Densidad posterior: la región con densidad por encima de $c$ es el HPD'} />
+        <RichText text={inPhi ? (en ? `Posterior density of $\\varphi$ = ${law.gName}: the region with density above $c$ is the HPD` : `Densidad posterior de $\\varphi$ = ${law.gName}: la región con densidad por encima de $c$ es el HPD`) : (en ? 'Posterior density: the region with density above $c$ is the HPD' : 'Densidad posterior: la región con densidad por encima de $c$ es el HPD')} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -238,7 +244,7 @@ export default function HpdVsEqualTail() {
           xTicks={xt}
           yTicks={yt}
           xLabel={inPhi ? 'φ' : 'θ'}
-          ariaLabel="Densidad posterior con la línea de umbral del HPD y los dos intervalos"
+          ariaLabel={en ? 'Posterior density with the HPD threshold line and both intervals' : 'Densidad posterior con la línea de umbral del HPD y los dos intervalos'}
           overlay={Number.isFinite(thr) && thr <= ymax ? <SvgText x={w - m1.r - 2} y={sy(thr) - 5} anchor="end" color={C_HPD}>{`c = ${f2(thr, 3)}`}</SvgText> : null}
         >
           {res.hpd.parts.map(([x0, x1], i) => {
@@ -254,9 +260,9 @@ export default function HpdVsEqualTail() {
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.3rem' }}>
-        <RichText text={`Las regiones al ${pctf(level, 0)} sobre el mismo eje`} />
+        <RichText text={en ? `The ${pctf(level, 0)} regions on the same axis` : `Las regiones al ${pctf(level, 0)} sobre el mismo eje`} />
       </div>
-      <svg viewBox={`0 0 ${w} ${h2}`} width={w} height={h2} role="img" aria-label="Intervalo de colas iguales y región HPD" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg viewBox={`0 0 ${w} ${h2}`} width={w} height={h2} role="img" aria-label={en ? 'Equal-tailed interval and HPD region' : 'Intervalo de colas iguales y región HPD'} style={{ display: 'block', maxWidth: '100%' }}>
         <line x1={sx2(res.et[0])} x2={sx2(res.et[1])} y1={rowY(0)} y2={rowY(0)} stroke={C_ET} strokeWidth={8} strokeLinecap="round" />
         {res.hpd.parts.map(([x0, x1], i) => (
           <line key={i} x1={sx2(x0)} x2={sx2(x1)} y1={rowY(1)} y2={rowY(1)} stroke={C_HPD} strokeWidth={8} strokeLinecap="round" />
@@ -264,15 +270,15 @@ export default function HpdVsEqualTail() {
         {inPhi && res.image && res.image.map(([x0, x1], i) => (
           <line key={i} x1={sx2(x0)} x2={sx2(x1)} y1={rowY(2)} y2={rowY(2)} stroke={C_HPD} strokeWidth={8} strokeLinecap="round" strokeDasharray="1 11" opacity={0.9} />
         ))}
-        <SvgText x={m2.l + 2} y={rowY(0) - 6} color={C_ET} size={10.5}>colas iguales</SvgText>
+        <SvgText x={m2.l + 2} y={rowY(0) - 6} color={C_ET} size={10.5}>{en ? 'equal tails' : 'colas iguales'}</SvgText>
         <SvgText x={m2.l + 2} y={rowY(1) - 6} color={C_HPD} size={10.5}>HPD</SvgText>
-        {inPhi && <SvgText x={m2.l + 2} y={rowY(2) - 6} color={C_HPD} size={10.5}>imagen del HPD de θ</SvgText>}
+        {inPhi && <SvgText x={m2.l + 2} y={rowY(2) - 6} color={C_HPD} size={10.5}>{en ? 'image of θ HPD' : 'imagen del HPD de θ'}</SvgText>}
       </svg>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'colas iguales', color: C_ET, kind: 'dash' },
-            { label: 'HPD (nivel de la línea $c$)', color: C_HPD, kind: 'area' },
+            { label: en ? 'equal tails' : 'colas iguales', color: C_ET, kind: 'dash' },
+            { label: en ? 'HPD (line at $c$)' : 'HPD (nivel de la línea $c$)', color: C_HPD, kind: 'area' },
           ]}
         />
       </div>

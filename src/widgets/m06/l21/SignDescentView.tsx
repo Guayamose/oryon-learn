@@ -34,7 +34,8 @@ const SEED = 5;
 const START: Vec2 = [-2, 1.1];
 const DEF = { beta1: 0.9, beta2: 0.999, sigma: 0.5, logK: 2, rot: 0, logEta: Math.log10(0.06), sgdFrac: 0.5 };
 
-export default function SignDescentView() {
+export default function SignDescentView({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [beta1, setBeta1] = useState(DEF.beta1);
   const [beta2, setBeta2] = useState(DEF.beta2);
   const [sigma, setSigma] = useState(DEF.sigma);
@@ -89,6 +90,13 @@ export default function SignDescentView() {
   const meanInf = uk.reduce((a, u) => a + Math.max(Math.abs(u[0]), Math.abs(u[1])), 0) / uk.length;
 
   const limit = beta1 === 0 && beta2 === 0 && sigma === 0;
+  const statusEn = limit
+    ? { tone: 'good' as const, text: 'With $\\beta_1 = \\beta_2 = 0$ and no noise, $\\hat m_t/\\sqrt{\\hat v_t} = g_t/\\abs{g_t} = \\operatorname{sign}(g_t)$: Adam and signSGD take exactly the same steps. Rotate the bowl: the sign only sees the axes.' }
+    : nearCorner > 0.6
+      ? { tone: 'good' as const, text: 'Most Adam updates already lie at the corners $(\\pm 1, \\pm 1)$: in this regime Adam is effectively sign descent.' }
+      : sigma > 0.25
+        ? { tone: 'info' as const, text: 'With noise, $\\hat v$ includes variance and steps shrink in low-signal coordinates: Adam is sign multiplied by an estimated signal-to-noise ratio. Reduce noise and the $\\beta$ values.' }
+        : { tone: 'info' as const, text: 'Near the minimum, $\\hat v$ remembers larger past gradients and the step shrinks below 1. Reduce $\\beta_2$ to shorten that memory.' };
   const status = limit
     ? { tone: 'good' as const, text: 'Con $\\beta_1 = \\beta_2 = 0$ y sin ruido, $\\hat m_t/\\sqrt{\\hat v_t} = g_t/\\abs{g_t} = \\operatorname{sign}(g_t)$: Adam y signSGD dan exactamente los mismos pasos. Gira el cuenco: el signo solo mira los ejes.' }
     : nearCorner > 0.6
@@ -108,45 +116,46 @@ export default function SignDescentView() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Baja $\beta_1$, $\beta_2$ y el ruido (o pulsa «Límite») y mira cómo la nube de pasos de Adam colapsa en las esquinas. Gira el cuenco para ver qué pierde el signo."
+      hint={en ? "Lower $\\beta_1$, $\\beta_2$ and noise (or press “Limit”) and watch the Adam step cloud collapse to the corners. Rotate the bowl to see what the sign misses." : "Baja $\\beta_1$, $\\beta_2$ y el ruido (o pulsa «Límite») y mira cómo la nube de pasos de Adam colapsa en las esquinas. Gira el cuenco para ver qué pierde el signo."}
       controls={
         <>
           <Slider label="$\beta_1$" value={beta1} min={0} max={0.99} step={0.01} onChange={setBeta1} format={(v) => num(v, 2)} color={COL.adam} />
           <Slider label="$\beta_2$" value={beta2} min={0} max={0.999} step={0.001} onChange={setBeta2} format={(v) => num(v, 3)} color={COL.adam} />
-          <Slider label="Ruido del gradiente $\sigma$" value={sigma} min={0} max={2} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Slider label="Alargamiento $\kappa$" value={logK} min={0} max={2.5} step={0.01} onChange={setLogK} format={(v) => num(Math.pow(10, v), 0)} />
-          <Slider label="Giro del cuenco" value={rot} min={0} max={90} step={1} onChange={setRot} format={(v) => `${num(v, 0)}°`} />
-          <Slider label="Tasa $\eta$ de Adam y signSGD" value={logEta} min={-2} max={-0.5} step={0.01} onChange={setLogEta} format={(v) => fmtSig(Math.pow(10, v), 2)} />
-          <Slider label="Tasa de SGD, en unidades de $2/\kappa$" value={sgdFrac} min={0.05} max={1.2} step={0.01} onChange={setSgdFrac} format={(v) => num(v, 2)} color={COL.sgd} />
+          <Slider label={en ? "Gradient noise $\\sigma$" : "Ruido del gradiente $\\sigma$"} value={sigma} min={0} max={2} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Elongation $\\kappa$" : "Alargamiento $\\kappa$"} value={logK} min={0} max={2.5} step={0.01} onChange={setLogK} format={(v) => num(Math.pow(10, v), 0)} />
+          <Slider label={en ? "Bowl rotation" : "Giro del cuenco"} value={rot} min={0} max={90} step={1} onChange={setRot} format={(v) => `${num(v, 0)}°`} />
+          <Slider label={en ? "Adam and signSGD rate $\\eta$" : "Tasa $\\eta$ de Adam y signSGD"} value={logEta} min={-2} max={-0.5} step={0.01} onChange={setLogEta} format={(v) => fmtSig(Math.pow(10, v), 2)} />
+          <Slider label={en ? "SGD rate, in units of $2/\\kappa$" : "Tasa de SGD, en unidades de $2/\\kappa$"} value={sgdFrac} min={0.05} max={1.2} step={0.01} onChange={setSgdFrac} format={(v) => num(v, 2)} color={COL.sgd} />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={toLimit} title="β1 = β2 = 0 y sin ruido">
-              Límite
+            <Button variant="primary" onClick={toLimit} title={en ? "β1 = β2 = 0 with no noise" : "β1 = β2 = 0 y sin ruido"}>
+              {en ? 'Limit' : 'Límite'}
             </Button>
-            <Button onClick={() => { setBeta1(0.9); setBeta2(0.999); }}>β por defecto</Button>
+            <Button onClick={() => { setBeta1(0.9); setBeta2(0.999); }}>{en ? 'Default β' : 'β por defecto'}</Button>
           </div>
-          <Player stepper={stepper} label={() => `paso ${k}`} />
+          <Player locale={locale} stepper={stepper} label={() => `${en ? 'step' : 'paso'} ${k}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Coseno medio con $\operatorname{sign}(g)$" value={num(meanCos, 3)} color={COL.adam} emphasis />
-          <Readout label="Pasos en una esquina" value={`${num(100 * nearCorner, 0)} %`} color={COL.adam} emphasis />
-          <Readout label="Media de $\norm{u_t}_\infty$" value={num(meanInf, 3)} color={COL.adam} />
+          <Readout label={en ? "Mean cosine with $\\operatorname{sign}(g)$" : "Coseno medio con $\\operatorname{sign}(g)$"} value={num(meanCos, 3)} color={COL.adam} emphasis />
+          <Readout label={en ? "Steps at a corner" : "Pasos en una esquina"} value={`${num(100 * nearCorner, 0)} %`} color={COL.adam} emphasis />
+          <Readout label={en ? "Mean $\\norm{u_t}_\\infty$" : "Media de $\\norm{u_t}_\\infty$"} value={num(meanInf, 3)} color={COL.adam} />
           <Readout label="$f$, SGD" value={fmtSig(runs.sgd.f[k])} color={COL.sgd} />
           <Readout label="$f$, signSGD" value={fmtSig(runs.sign.f[k])} color={COL.sign} />
           <Readout label="$f$, Adam" value={fmtSig(runs.adam.f[k])} color={COL.adam} />
-          <Callout tone={status.tone}>
-            <RichText text={status.text} />
+          <Callout tone={(en ? statusEn : status).tone}>
+            <RichText text={(en ? statusEn : status).text} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.45fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>Trayectorias en el cuenco</div>
-          <Plot x={[-2.3, 2.3]} y={[-1.45, 1.45]} height={mainH} grid={false} ticks={false} ariaLabel="Curvas de nivel del cuenco y trayectorias de SGD, signSGD y Adam">
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>{en ? 'Trajectories in the bowl' : 'Trayectorias en el cuenco'}</div>
+          <Plot x={[-2.3, 2.3]} y={[-1.45, 1.45]} height={mainH} grid={false} ticks={false} ariaLabel={en ? "Bowl contours and trajectories of SGD, signSGD and Adam" : "Curvas de nivel del cuenco y trayectorias de SGD, signSGD y Adam"}>
             <Contours f={f} levels={levels} color="var(--ink-3)" width={0.9} />
             <Curve points={path(runs.sgd.pts)} color={COL.sgd} width={1.6} opacity={0.85} />
             <Curve points={path(runs.adam.pts)} color={COL.adam} width={2.2} opacity={0.9} />
@@ -169,9 +178,9 @@ export default function SignDescentView() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Pasos de Adam, $u_t = -\Delta\theta_t/\eta$" />
+            <RichText text={en ? "Adam steps, $u_t = -\\Delta\\theta_t/\\eta$" : "Pasos de Adam, $u_t = -\\Delta\\theta_t/\\eta$"} />
           </div>
-          <Plot x={[-1.35, 1.35]} y={[-1.35, 1.35]} height={sqH} grid={false} ticks={false} ariaLabel="Actualizaciones normalizadas de Adam dentro de la bola unidad de la norma infinito">
+          <Plot x={[-1.35, 1.35]} y={[-1.35, 1.35]} height={sqH} grid={false} ticks={false} ariaLabel={en ? "Normalized Adam updates inside the infinity-norm unit ball" : "Actualizaciones normalizadas de Adam dentro de la bola unidad de la norma infinito"}>
             <Polygon
               points={[
                 [-1, -1],
@@ -192,7 +201,7 @@ export default function SignDescentView() {
               <PointMark key={`c${i}`} at={c} color={COL.sign} r={6.5} hollow />
             ))}
             <PlotText at={[0, -1.22]} style={{ fontWeight: 500, fontSize: 11 }}>
-              bola unidad de ℓ∞
+              {en ? 'ℓ∞ unit ball' : 'bola unidad de ℓ∞'}
             </PlotText>
           </Plot>
         </div>

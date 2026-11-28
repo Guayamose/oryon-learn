@@ -50,7 +50,8 @@ function extend(method: Method, z: number[]): number[] {
   return method === 'dm' ? diffusionExtend(MODEL, z, 1, 2).y : lleExtend(z, TRAIN.X, Y_LLE, K, REG);
 }
 
-export default function NystromExtension() {
+export default function NystromExtension({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [method, setMethod] = useState<Method>('dm');
@@ -108,12 +109,14 @@ export default function NystromExtension() {
 
   const inside = dmin < 0.35;
   const msg = pending
-    ? 'Al soltar se reajusta el método con el punto incluido.'
+    ? (en ? 'Releasing refits the method with the point included.' : 'Al soltar se reajusta el método con el punto incluido.')
     : !inside
       ? method === 'dm'
         ? `El punto está lejos de los datos (vecino más cercano a ${num(dmin, 2)}, peso de núcleo ${kmax < 1e-3 ? kmax.toExponential(1) : num(kmax, 3)}). La fila de transición se concentra en el dato más próximo y Nyström lo pega a la imagen de ese dato: no extrapola. El reajuste, en cambio, tiene que acomodar un punto aislado.`
         : `El punto está lejos de los datos (vecino más cercano a ${num(dmin, 2)}). Sus pesos de reconstrucción ya no describen un vecindario local, y la extensión es una combinación afín de imágenes lejanas.`
       : `Dentro de los datos, la extensión cae a ${pct(errSingle, 1)} del diámetro de la posición reajustada; al reajustar, los propios puntos de entrenamiento se mueven de media un ${pct(single.move, 1)}. ${errSingle < 2 * single.move ? 'La discrepancia es del mismo orden que lo que cambia el propio ajuste.' : 'Aquí la discrepancia supera claramente lo que cambia el ajuste: el punto está en una zona poco muestreada.'}`;
+
+  const msgEn = pending ? 'On release the method is refitted with the point included.' : !inside ? (method === 'dm' ? 'The point is far from the data (nearest neighbor ' + num(dmin, 2) + ', kernel weight ' + (kmax < 1e-3 ? kmax.toExponential(1) : num(kmax, 3)) + '). The transition row concentrates on the nearest point, so Nyström attaches it to that point’s image: it does not extrapolate. Refitting must instead accommodate an isolated point.' : 'The point is far from the data (nearest neighbor ' + num(dmin, 2) + '). Its reconstruction weights no longer describe a local neighborhood; the extension is an affine combination of distant images.') : 'Inside the data, the extension lies ' + pct(errSingle, 1) + ' of the diameter from the refitted position; refitting moves training points by ' + pct(single.move, 1) + ' on average. ' + (errSingle < 2 * single.move ? 'The discrepancy is of the same order as the fit change.' : 'The discrepancy clearly exceeds the fit change: the point lies in a sparsely sampled region.');
 
   return (
     <Widget
@@ -123,11 +126,11 @@ export default function NystromExtension() {
         setZ(Z0);
         setZc(Z0);
       }}
-      hint="Arrastra el punto nuevo por el plano, también fuera del sector, y suéltalo para reajustar."
+      hint={en ? "Drag the new point across the plane, including outside the sector, and release to refit." : "Arrastra el punto nuevo por el plano, también fuera del sector, y suéltalo para reajustar."}
       controls={
         <>
           <Segmented
-            label="Método"
+            label={en ? "Method" : "Método"}
             value={method}
             options={[
               { value: 'dm', label: 'Diffusion maps' },
@@ -135,18 +138,18 @@ export default function NystromExtension() {
             ]}
             onChange={setMethod}
           />
-          <Toggle label="Lote de 20 puntos nuevos" checked={batch} onChange={setBatch} />
+          <Toggle label={en ? "Batch of 20 new points" : "Lote de 20 puntos nuevos"} checked={batch} onChange={setBatch} />
         </>
       }
       readouts={
         <>
-          <Readout label="Nyström frente a reajuste (punto arrastrado)" value={pending ? '…' : pct(errSingle, 2)} color="var(--viz-5)" emphasis />
-          <Readout label="Cuánto se mueve el entrenamiento al reajustar" value={pct(single.move, 2)} />
-          {lot && <Readout label="Lote: Nyström frente a reajuste (media)" value={pct(lotErr, 2)} color="var(--viz-2)" />}
-          {lot && <Readout label="Lote: movimiento medio del entrenamiento" value={pct(lot.move, 2)} />}
-          <Readout label="Distancia al dato más cercano" value={num(dmin, 3)} />
+          <Readout label={en ? "Nyström versus refit (dragged point)" : "Nyström frente a reajuste (punto arrastrado)"} value={pending ? '…' : pct(errSingle, 2)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Training displacement under refitting" : "Cuánto se mueve el entrenamiento al reajustar"} value={pct(single.move, 2)} />
+          {lot && <Readout label={en ? "Batch: Nyström versus refit (mean)" : "Lote: Nyström frente a reajuste (media)"} value={pct(lotErr, 2)} color="var(--viz-2)" />}
+          {lot && <Readout label={en ? "Batch: mean training displacement" : "Lote: movimiento medio del entrenamiento"} value={pct(lot.move, 2)} />}
+          <Readout label={en ? "Distance to nearest data point" : "Distancia al dato más cercano"} value={num(dmin, 3)} />
           <Callout tone={inside || pending ? 'info' : 'warn'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -154,9 +157,9 @@ export default function NystromExtension() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Espacio de entrada: arrastra el punto nuevo" />
+            <RichText text={en ? "Input space: drag the new point" : "Espacio de entrada: arrastra el punto nuevo"} />
           </div>
-          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label="Datos de entrenamiento y punto nuevo" style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'crosshair' }} onPointerDown={down} onPointerMove={move} onPointerUp={up}>
+          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label={en ? "Training data and new point" : "Datos de entrenamiento y punto nuevo"} style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'crosshair' }} onPointerDown={down} onPointerMove={move} onPointerUp={up}>
             <rect x={0.5} y={0.5} width={Wc - 1} height={H - 1} fill="none" stroke="var(--viz-grid)" />
             {TRAIN.X.map((p, i) => (
               <circle key={i} cx={inS.sx(p[0])} cy={inS.sy(p[1])} r={2.6} fill={col(TRAIN.ang[i])} opacity={0.85} />
@@ -170,9 +173,9 @@ export default function NystromExtension() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={method === 'dm' ? 'Incrustación $(\\lambda_1\\psi_1, \\lambda_2\\psi_2)$' : 'Incrustación LLE $(y_1, y_2)$'} />
+            <RichText text={method === 'dm' ? (en ? 'Embedding $(\\lambda_1\\psi_1, \\lambda_2\\psi_2)$' : 'Incrustación $(\\lambda_1\\psi_1, \\lambda_2\\psi_2)$') : (en ? 'LLE embedding $(y_1, y_2)$' : 'Incrustación LLE $(y_1, y_2)$')} />
           </div>
-          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label="Incrustación con el punto nuevo" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wc} ${H}`} width={Wc} height={H} role="img" aria-label={en ? "Embedding with the new point" : "Incrustación con el punto nuevo"} style={{ display: 'block', maxWidth: '100%' }}>
             <rect x={0.5} y={0.5} width={Wc - 1} height={H - 1} fill="none" stroke="var(--viz-grid)" />
             {base.map((p, i) => (
               <circle key={i} cx={emb.sx(p[0])} cy={emb.sy(p[1])} r={2.6} fill={col(TRAIN.ang[i])} opacity={0.85} />
@@ -193,10 +196,10 @@ export default function NystromExtension() {
       </div>
       <Legend
         items={[
-          { label: 'entrenamiento (color: ángulo)', color: 'var(--viz-3)', kind: 'dot' },
-          { label: 'Nyström del punto nuevo', color: 'var(--viz-5)', kind: 'dot' },
-          { label: 'reajuste (anillo)', color: 'var(--viz-5)', kind: 'line' },
-          ...(batch ? [{ label: 'lote: Nyström (punto) y reajuste (cuadrado)', color: 'var(--viz-2)', kind: 'dot' as const }] : []),
+          { label: (en ? 'training (color: angle)' : 'entrenamiento (color: ángulo)'), color: 'var(--viz-3)', kind: 'dot' },
+          { label: (en ? 'Nyström of new point' : 'Nyström del punto nuevo'), color: 'var(--viz-5)', kind: 'dot' },
+          { label: (en ? 'refit (ring)' : 'reajuste (anillo)'), color: 'var(--viz-5)', kind: 'line' },
+          ...(batch ? [{ label: (en ? 'batch: Nyström (point) and refit (square)' : 'lote: Nyström (punto) y reajuste (cuadrado)'), color: 'var(--viz-2)', kind: 'dot' as const }] : []),
         ]}
       />
     </Widget>

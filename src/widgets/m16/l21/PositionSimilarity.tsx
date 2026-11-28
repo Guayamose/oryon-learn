@@ -36,7 +36,8 @@ function cosine(a:number[],b:number[]):number|null {
   return aa&&bb?clamp(dot/Math.sqrt(aa*bb),-1,1):null;
 }
 
-export default function PositionSimilarity() {
+export default function PositionSimilarity({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [side,setSide]=useState(oldH),[row,setRow]=useState(Math.floor(oldH/2)),[col,setCol]=useState(Math.floor(oldW/2));
   const positions=useMemo(()=>interpolate(side),[side]);
   const values=useMemo(()=>positions.map(v=>cosine(positions[row*side+col],v)),[positions,row,col,side]);
@@ -44,21 +45,21 @@ export default function PositionSimilarity() {
   const changeSide=(n:number)=>{setSide(n);setRow(r=>Math.min(r,n-1));setCol(c=>Math.min(c,n-1));};
   const reset=()=>{setSide(oldH);setRow(Math.floor(oldH/2));setCol(Math.floor(oldW/2));};
   const size=400/side;
-  return <Widget layout="bottom" ariaLabel="Similitud de posiciones aprendidas" onReset={reset}
-    hint="Selecciona un parche y cambia la resolución de la rejilla. Se interpolan vectores y después se calculan sus cosenos."
-    controls={<><Slider label="Lado de la rejilla interpolada" min={7} max={21} step={1} value={side} onChange={changeSide}/>
-      <Slider label="Fila del parche de referencia" min={0} max={side-1} step={1} value={row} onChange={setRow}/>
-      <Slider label="Columna del parche de referencia" min={0} max={side-1} step={1} value={col} onChange={setCol}/></>}
-    readouts={<><Readout label="Rejilla" value={`${side} × ${side}`}/><Readout label="Referencia (fila, columna)" value={`${row}, ${col}`}/>
-      <Readout label="Coseno mínimo" value={valid.length?num(Math.min(...valid),3):'No definido'}/><Readout label="Coseno máximo" value={valid.length?num(Math.max(...valid),3):'No definido'}/></>}>
-    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>Cada celda representa el coseno con la posición seleccionada. El brillo indica similitud: fondo para cero y color para uno; los valores negativos usan un segundo color. El contorno señala la referencia.</p>
-    <svg viewBox="0 0 400 400" role="img" aria-label="Mapa de similitud coseno entre vectores posicionales" style={{display:'block',width:'100%',maxWidth:450,height:'auto',margin:'auto'}}>
+  return <Widget layout="bottom" ariaLabel={en?"Similarity of learned positions":"Similitud de posiciones aprendidas"} onReset={reset}
+    hint={en?"Select a patch and change grid resolution. Vectors are interpolated and then their cosines calculated.":"Selecciona un parche y cambia la resolución de la rejilla. Se interpolan vectores y después se calculan sus cosenos."}
+    controls={<><Slider label={en?"Interpolated grid side":"Lado de la rejilla interpolada"} min={7} max={21} step={1} value={side} onChange={changeSide}/>
+      <Slider label={en?"Reference patch row":"Fila del parche de referencia"} min={0} max={side-1} step={1} value={row} onChange={setRow}/>
+      <Slider label={en?"Reference patch column":"Columna del parche de referencia"} min={0} max={side-1} step={1} value={col} onChange={setCol}/></>}
+    readouts={<><Readout label={en?"Grid":"Rejilla"} value={`${side} × ${side}`}/><Readout label={en?"Reference (row, column)":"Referencia (fila, columna)"} value={`${row}, ${col}`}/>
+      <Readout label={en?"Minimum cosine":"Coseno mínimo"} value={valid.length?num(Math.min(...valid),3):(en?"Undefined":"No definido")}/><Readout label={en?"Maximum cosine":"Coseno máximo"} value={valid.length?num(Math.max(...valid),3):(en?"Undefined":"No definido")}/></>}>
+    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>{en ? <>Each cell represents cosine similarity to the selected position. Brightness indicates similarity: background for zero and color for one; negative values use a second color. The outline marks the reference.</> : <>Cada celda representa el coseno con la posición seleccionada. El brillo indica similitud: fondo para cero y color para uno; los valores negativos usan un segundo color. El contorno señala la referencia.</>}</p>
+    <svg viewBox="0 0 400 400" role="img" aria-label={en?"Cosine similarity map between positional vectors":"Mapa de similitud coseno entre vectores posicionales"} style={{display:'block',width:'100%',maxWidth:450,height:'auto',margin:'auto'}}>
       {values.map((value,i)=><rect key={i} x={(i%side)*size} y={Math.floor(i/side)*size} width={size} height={size}
         fill={value===null?'var(--surface-2)':value<0?'var(--viz-2)':'var(--viz-1)'} fillOpacity={value===null?1:r2(Math.abs(value))} stroke="var(--surface)" strokeWidth=".3"
         onClick={()=>{setRow(Math.floor(i/side));setCol(i%side);}} style={{cursor:'pointer'}}/>)}
       <rect x={col*size+1} y={row*size+1} width={size-2} height={size-2} fill="none" stroke="var(--ink)" strokeWidth="2" pointerEvents="none"/>
     </svg>
-    <Legend items={[{label:'Coseno positivo',color:'var(--viz-1)'},{label:'Coseno negativo',color:'var(--viz-2)'},{label:'Norma cero: no definido',color:'var(--surface-2)'}]}/>
-    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Pesos: {run.source}, revisión {run.revision}{run.short?', exportación corta':''}. Se excluye CLS. Interpolación bicúbica sin antialias y con align_corners=false, igual que el laboratorio propio; otras bibliotecas pueden usar otra convención. Si un vector tiene norma cero, su coseno no está definido. Selecciona también mediante los deslizadores.</p>
+    <Legend items={[{label:(en?"Positive cosine":"Coseno positivo"),color:'var(--viz-1)'},{label:(en?"Negative cosine":"Coseno negativo"),color:'var(--viz-2)'},{label:(en?"Zero norm: undefined":"Norma cero: no definido"),color:'var(--surface-2)'}]}/>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{en ? <>Weights: {run.source}, revision {run.revision}{run.short ? ", short export" : ""}. CLS is excluded. Bicubic interpolation without antialiasing and with align_corners=false matches the accompanying lab; other libraries may use another convention. If a vector has zero norm, its cosine is undefined. Selection is also possible using the sliders.</> : <>Pesos: {run.source}, revisión {run.revision}{run.short?', exportación corta':''}. Se excluye CLS. Interpolación bicúbica sin antialias y con align_corners=false, igual que el laboratorio propio; otras bibliotecas pueden usar otra convención. Si un vector tiene norma cero, su coseno no está definido. Selecciona también mediante los deslizadores.</>}</p>
   </Widget>;
 }

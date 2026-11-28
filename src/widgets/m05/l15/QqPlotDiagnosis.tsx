@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Callout, Button } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, linePath, rng, f2, pfmt, PhiInv, phi, mean, variance, quantileSorted, skewKurt, shapiroWilk, andersonDarlingNormal } from './lib';
@@ -62,7 +64,8 @@ function envelope(n: number) {
   return e;
 }
 
-export default function QqPlotDiagnosis() {
+export default function QqPlotDiagnosis({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [eps, setEps] = useState(PRESETS.pesadas.eps);
   const [del, setDel] = useState(PRESETS.pesadas.del);
@@ -137,42 +140,42 @@ export default function QqPlotDiagnosis() {
   const rejSW = sw.p < 0.05;
   const rejAD = ad.p < 0.05;
   let diag: string;
-  if (mu >= 2) diag = 'Escalón en el centro y pendiente suave a los lados: dos poblaciones mezcladas (bimodalidad). Es la firma de una mezcla, no de unas colas.';
-  else if (Math.abs(eps) >= 0.3) diag = `Curva en forma de arco: asimetría ${eps > 0 ? 'positiva (cola larga a la derecha: los puntos suben por encima de la recta a la derecha y se quedan cortos a la izquierda)' : 'negativa (cola larga a la izquierda)'}.`;
-  else if (del >= 1.1) diag = 'Forma de S: los extremos se despegan de la recta hacia fuera (arriba a la derecha y abajo a la izquierda). Colas más pesadas que la normal.';
-  else if (del <= 0.9) diag = 'Forma de S invertida: los extremos se quedan dentro de la recta. Colas más ligeras que la normal (más cerca de una uniforme).';
-  else diag = rejSW || rejAD ? 'A ojo, los puntos siguen la recta: si hay desviación, es sutil.' : 'Los puntos siguen la recta y caen dentro de la banda: nada que objetar a la normalidad con estos datos.';
+  if (mu >= 2) diag = (en ? "A central step and gentle slopes on either side: two mixed populations (bimodality). This signals a mixture, not tails." : 'Escalón en el centro y pendiente suave a los lados: dos poblaciones mezcladas (bimodalidad). Es la firma de una mezcla, no de unas colas.');
+  else if (Math.abs(eps) >= 0.3) diag = en ? `Arched curve: ${eps > 0 ? 'positive skew (long right tail: points rise above the line on the right and fall short on the left)' : 'negative skew (long left tail)'}.` : `Curva en forma de arco: asimetría ${eps > 0 ? 'positiva (cola larga a la derecha: los puntos suben por encima de la recta a la derecha y se quedan cortos a la izquierda)' : 'negativa (cola larga a la izquierda)'}.`;
+  else if (del >= 1.1) diag = (en ? "S shape: the ends deviate outward from the line (upper right and lower left). Tails are heavier than normal." : 'Forma de S: los extremos se despegan de la recta hacia fuera (arriba a la derecha y abajo a la izquierda). Colas más pesadas que la normal.');
+  else if (del <= 0.9) diag = (en ? "Inverted S: the ends remain inside the line. Tails are lighter than normal (closer to uniform)." : 'Forma de S invertida: los extremos se quedan dentro de la recta. Colas más ligeras que la normal (más cerca de una uniforme).');
+  else diag = rejSW || rejAD ? (en ? "By eye, points follow the line: any deviation is subtle." : 'A ojo, los puntos siguen la recta: si hay desviación, es sutil.') : (en ? "Points follow the line and fall within the band: these data give no objection to normality." : 'Los puntos siguen la recta y caen dentro de la banda: nada que objetar a la normalidad con estos datos.');
   const small = Math.abs(eps) <= 0.2 && Math.abs(del - 1) <= 0.15 && mu < 1;
   let verdict: string;
-  if (!rejSW && !rejAD) verdict = n <= 30 ? 'Ningún test rechaza, pero con $n = 30$ casi ninguno rechaza nada: la ausencia de rechazo no prueba normalidad.' : 'Ningún test rechaza al 5 %.';
-  else if (small && n >= 400) verdict = 'Los tests rechazan una desviación que en la figura apenas se ve: con $n$ grande detectan lo irrelevante. Mira el gráfico, no solo el valor $p$.';
-  else if (rejAD !== rejSW) verdict = `${rejAD ? 'Anderson-Darling' : 'Shapiro-Wilk'} rechaza y ${rejAD ? 'Shapiro-Wilk' : 'Anderson-Darling'} no: cerca del umbral, dos tests distintos pueden discrepar con la misma muestra.`;
-  else verdict = 'Los dos tests rechazan: la desviación de la normalidad es real. El gráfico dice de qué tipo.';
+  if (!rejSW && !rejAD) verdict = n <= 30 ? (en ? "Neither test rejects, but with $n = 30$ hardly any test rejects: failure to reject does not prove normality." : 'Ningún test rechaza, pero con $n = 30$ casi ninguno rechaza nada: la ausencia de rechazo no prueba normalidad.') : (en ? "Neither test rejects at 5%." : 'Ningún test rechaza al 5 %.');
+  else if (small && n >= 400) verdict = (en ? "The tests reject a deviation barely visible in the figure: with large $n$ they detect the immaterial. Look at the plot, not only the $p$-value." : 'Los tests rechazan una desviación que en la figura apenas se ve: con $n$ grande detectan lo irrelevante. Mira el gráfico, no solo el valor $p$.');
+  else if (rejAD !== rejSW) verdict = en ? `${rejAD ? 'Anderson-Darling' : 'Shapiro-Wilk'} rejects and ${rejAD ? 'Shapiro-Wilk' : 'Anderson-Darling'} does not: near the threshold, tests can disagree on the same sample.` : `${rejAD ? 'Anderson-Darling' : 'Shapiro-Wilk'} rechaza y ${rejAD ? 'Shapiro-Wilk' : 'Anderson-Darling'} no: cerca del umbral, dos tests distintos pueden discrepar con la misma muestra.`;
+  else verdict = (en ? "Both tests reject: deviation from normality is real. The plot shows its type." : 'Los dos tests rechazan: la desviación de la normalidad es real. El gráfico dice de qué tipo.');
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         load('pesadas');
         setNIdx(1);
         setSeed(SEED0);
       }}
-      hint="Prueba cada forma con $n = 100$, y después vuelve a «Normal» con $n = 1000$ y mueve $\varepsilon$ o $\delta$ muy poco: el QQ sigue pareciendo una recta, pero los tests empiezan a rechazar."
+      hint={en ? "Try each shape with $n = 100$, then return to “Normal” with $n = 1000$ and move $\\varepsilon$ or $\\delta$ slightly: the QQ plot still looks straight, but tests begin to reject." : "Prueba cada forma con $n = 100$, y después vuelve a «Normal» con $n = 1000$ y mueve $\\varepsilon$ o $\\delta$ muy poco: el QQ sigue pareciendo una recta, pero los tests empiezan a rechazar."}
       controls={
         <>
-          <Segmented label="Forma de la población" value={preset === 'libre' ? 'normal' : preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={(v) => load(v as PresetKey)} />
-          <Slider label="Asimetría $\varepsilon$" value={eps} min={-1.2} max={1.2} step={0.05} onChange={(v) => { setEps(v); setPreset('libre'); }} format={(v) => f2(v, 2)} />
-          <Slider label="Peso de las colas $\delta$ (1 = normal)" value={del} min={0.55} max={1.7} step={0.05} onChange={(v) => { setDel(v); setPreset('libre'); }} format={(v) => f2(v, 2)} />
-          <Slider label="Separación de la mezcla $\mu$" value={mu} min={0} max={5} step={0.1} onChange={(v) => { setMu(v); setPreset('libre'); }} format={(v) => f2(v, 1)} />
-          <Segmented label="Tamaño de la muestra $n$" value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => setNIdx(Number(v))} />
+          <Segmented label={en ? "Population shape" : "Forma de la población"} value={preset === 'libre' ? 'normal' : preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ normal: "Normal", pesadas: "Heavy tails", ligeras: "Light tails", asim: "Skewed", bimodal: "Two populations" } as Record<PresetKey, string>)[k] : PRESETS[k].label }))} onChange={(v) => load(v as PresetKey)} />
+          <Slider label={en ? "Skewness $\\varepsilon$" : "Asimetría $\\varepsilon$"} value={eps} min={-1.2} max={1.2} step={0.05} onChange={(v) => { setEps(v); setPreset('libre'); }} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Tail weight $\\delta$ (1 = normal)" : "Peso de las colas $\\delta$ (1 = normal)"} value={del} min={0.55} max={1.7} step={0.05} onChange={(v) => { setDel(v); setPreset('libre'); }} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Mixture separation $\\mu$" : "Separación de la mezcla $\\mu$"} value={mu} min={0} max={5} step={0.1} onChange={(v) => { setMu(v); setPreset('libre'); }} format={(v) => f2(v, 1)} />
+          <Segmented label={en ? "Sample size $n$" : "Tamaño de la muestra $n$"} value={String(nIdx)} options={NS.map((v, i) => ({ value: String(i), label: String(v) }))} onChange={(v) => setNIdx(Number(v))} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New sample" : "Otra muestra"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Asimetría | curtosis en exceso (muestrales)" value={`${f2(sk.skew, 2)} | ${f2(sk.exKurt, 2)}`} />
+          <Readout label={en ? "Skewness | excess kurtosis (sample)" : "Asimetría | curtosis en exceso (muestrales)"} value={`${f2(sk.skew, 2)} | ${f2(sk.exKurt, 2)}`} />
           <Readout label="Shapiro-Wilk: $W$ | $p$" value={`${f2(sw.W, 4)} | ${pfmt(sw.p)}`} emphasis color={rejSW ? 'var(--viz-8)' : 'var(--viz-3)'} />
           <Readout label="Anderson-Darling: $A^{*2}$ | $p$" value={`${f2(ad.A2s, 3)} | ${pfmt(ad.p)}`} emphasis color={rejAD ? 'var(--viz-8)' : 'var(--viz-3)'} />
           <Callout tone={rejSW || rejAD ? 'warn' : 'good'}>
@@ -184,10 +187,10 @@ export default function QqPlotDiagnosis() {
       <div style={twoCols(narrow, 1.25)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Gráfico QQ normal (muestra estandarizada con mediana y IQR)" />
+            <RichText text={en ? "Normal QQ plot (sample standardized by median and IQR)" : "Gráfico QQ normal (muestra estandarizada con mediana y IQR)"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(-yl, yl, 6)} xLabel="cuantiles teóricos de la normal estándar" ariaLabel="Gráfico QQ normal de la muestra con la recta por los cuartiles y la banda de variación esperada bajo normalidad">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(-yl, yl, 6)} xLabel={en ? "theoretical standard-normal quantiles" : "cuantiles teóricos de la normal estándar"} ariaLabel={en ? "Normal QQ plot of the sample with quartile line and expected variation band under normality" : "Gráfico QQ normal de la muestra con la recta por los cuartiles y la banda de variación esperada bajo normalidad"}>
               <path d={band} fill={C_BAND} fillOpacity={0.18} />
               <line x1={sxA(-3.6)} x2={sxA(3.6)} y1={syA(-3.6)} y2={syA(3.6)} stroke={C_REF} strokeWidth={1.6} strokeDasharray="5 3" />
               {Array.from({ length: n }, (_, i) => (
@@ -198,19 +201,19 @@ export default function QqPlotDiagnosis() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'muestra ordenada', color: C_PTS, kind: 'dot' },
-                { label: 'recta por los cuartiles', color: C_REF, kind: 'dash' },
-                { label: 'variación esperada bajo normalidad (95 %)', color: C_BAND, kind: 'area' },
+                { label: (en ? "ordered sample" : 'muestra ordenada'), color: C_PTS, kind: 'dot' },
+                { label: (en ? "line through quartiles" : 'recta por los cuartiles'), color: C_REF, kind: 'dash' },
+                { label: (en ? "expected variation under normality (95%)" : 'variación esperada bajo normalidad (95 %)'), color: C_BAND, kind: 'area' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La misma muestra en un histograma, con la normal ajustada" />
+            <RichText text={en ? "The same sample in a histogram with fitted normal" : "La misma muestra en un histograma, con la normal ajustada"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-lim, lim, 4)} yTicks={linearTicks(0, dmax, 4)} xLabel="valor estandarizado (media 0, desviación 1)" ariaLabel="Histograma de la muestra con la densidad normal de igual media y varianza">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-lim, lim, 4)} yTicks={linearTicks(0, dmax, 4)} xLabel={en ? "standardized value (mean 0, standard deviation 1)" : "valor estandarizado (media 0, desviación 1)"} ariaLabel={en ? "Sample histogram with normal density of the same mean and variance" : "Histograma de la muestra con la densidad normal de igual media y varianza"}>
               {dens.map((d, b) => (
                 <rect key={b} x={sxB(-lim + b * bw) + 0.6} y={syB(d)} width={Math.max(0.5, sxB(-lim + bw) - sxB(-lim) - 1.2)} height={Math.max(0, syB(0) - syB(d))} fill={C_PTS} fillOpacity={0.55} />
               ))}
@@ -223,8 +226,8 @@ export default function QqPlotDiagnosis() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'histograma', color: C_PTS, kind: 'area' },
-                { label: 'normal con la misma media y varianza', color: C_REF, kind: 'line' },
+                { label: (en ? "histogram" : 'histograma'), color: C_PTS, kind: 'area' },
+                { label: (en ? "normal with the same mean and variance" : 'normal con la misma media y varianza'), color: C_REF, kind: 'line' },
               ]}
             />
           </div>

@@ -16,7 +16,8 @@ import { REF, fusionPlan, type FusionKernel } from './lib';
 
 type Variant = 'sep' | 'fus';
 
-export default function FusionTimeline() {
+export default function FusionTimeline({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [log2n, setLog2n] = useState(25);
   const [bf16, setBf16] = useState(false);
   const [mask, setMask] = useState(true);
@@ -71,46 +72,47 @@ export default function FusionTimeline() {
   const ratio = tSep / tFus;
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce y mira cuántos bytes cruzan la memoria global en cada variante. Achica N hasta que mande el coste fijo de cada kernel."
+      hint={english ? 'Play and see how many bytes cross global memory in each variant. Reduce N until the fixed cost of each kernel dominates.' : 'Reproduce y mira cuántos bytes cruzan la memoria global en cada variante. Achica N hasta que mande el coste fijo de cada kernel.'}
       controls={
         <>
           <Segmented
-            label="Mostrar"
+            label={english ? 'Show' : 'Mostrar'}
             value={view}
             options={[
-              { value: 'both', label: 'Las dos' },
-              { value: 'sep', label: 'Separados' },
-              { value: 'fus', label: 'Fusionado' },
+              { value: 'both', label: english ? 'Both' : 'Las dos' },
+              { value: 'sep', label: english ? 'Separate' : 'Separados' },
+              { value: 'fus', label: english ? 'Fused' : 'Fusionado' },
             ]}
             onChange={setView}
           />
-          <Slider label="Elementos $N$ (filas × d, d = 4096)" value={log2n} min={14} max={27} step={1} onChange={(v) => { setLog2n(v); stepper.reset(); }} format={(x) => `2^${x}`} />
-          <Toggle label="Tensores en bf16 (2 bytes)" checked={bf16} onChange={setBf16} />
-          <Toggle label="El dropout guarda su máscara" checked={mask} onChange={setMask} />
+          <Slider label={english ? 'Elements $N$ (rows × d, d = 4096)' : 'Elementos $N$ (filas × d, d = 4096)'} value={log2n} min={14} max={27} step={1} onChange={(v) => { setLog2n(v); stepper.reset(); }} format={(x) => `2^${x}`} />
+          <Toggle label={english ? 'Tensors in bf16 (2 bytes)' : 'Tensores en bf16 (2 bytes)'} checked={bf16} onChange={setBf16} />
+          <Toggle label={english ? 'Dropout saves its mask' : 'El dropout guarda su máscara'} checked={mask} onChange={setMask} />
         </>
       }
       readouts={
         <>
-          <Readout label="Bytes movidos: separados" value={fmtBytes(bytesSep)} color="var(--viz-8)" />
-          <Readout label="Bytes movidos: fusionado" value={fmtBytes(bytesFus)} color="var(--viz-3)" />
-          <Readout label="Tiempo del modelo (sep. / fus.)" value={`${fmtTime(tSep)} / ${fmtTime(tFus)}`} />
-          <Readout label="Aceleración predicha" value={`${num(ratio, 2)}×`} emphasis />
-          <Readout label={labLike ? 'Medido (sep. / fus.)' : 'Medido en el laboratorio'} value={labLike ? `${fmtTime(REF.fusion.measured.sep)} / ${fmtTime(REF.fusion.measured.fus)}` : 'solo con N = 2^25, float32'} />
-          {labLike && <Readout label="Medido con torch.compile" value={fmtTime(REF.fusion.measured.compile)} />}
-          <Readout label="Bytes movidos en el cursor (sep. / fus.)" value={`${fmtBytes(movedBy(sep))} / ${fmtBytes(movedBy(fus))}`} />
+          <Readout label={english ? 'Bytes moved: separate' : 'Bytes movidos: separados'} value={fmtBytes(bytesSep)} color="var(--viz-8)" />
+          <Readout label={english ? 'Bytes moved: fused' : 'Bytes movidos: fusionado'} value={fmtBytes(bytesFus)} color="var(--viz-3)" />
+          <Readout label={english ? 'Model time (sep. / fused)' : 'Tiempo del modelo (sep. / fus.)'} value={`${fmtTime(tSep)} / ${fmtTime(tFus)}`} />
+          <Readout label={english ? 'Predicted speedup' : 'Aceleración predicha'} value={`${num(ratio, 2)}×`} emphasis />
+          <Readout label={labLike ? (english ? 'Measured (sep. / fused)' : 'Medido (sep. / fus.)') : (english ? 'Measured in the lab' : 'Medido en el laboratorio')} value={labLike ? `${fmtTime(REF.fusion.measured.sep)} / ${fmtTime(REF.fusion.measured.fus)}` : (english ? 'only for N = 2^25, float32' : 'solo con N = 2^25, float32')} />
+          {labLike && <Readout label={english ? 'Measured with torch.compile' : 'Medido con torch.compile'} value={fmtTime(REF.fusion.measured.compile)} />}
+          <Readout label={english ? 'Bytes moved at cursor (sep. / fused)' : 'Bytes movidos en el cursor (sep. / fus.)'} value={`${fmtBytes(movedBy(sep))} / ${fmtBytes(movedBy(fus))}`} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Línea temporal de los kernels separados y del kernel fusionado, con lecturas y escrituras de memoria global" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={english ? 'Timeline of separate and fused kernels, with global memory reads and writes' : 'Línea temporal de los kernels separados y del kernel fusionado, con lecturas y escrituras de memoria global'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {lanes.map((v, li) => {
             const sc = v === 'sep' ? sep : fus;
             const y = top + li * (laneH + 22);
             const color = v === 'sep' ? 'var(--viz-8)' : 'var(--viz-3)';
             return (
               <g key={v}>
-                <text x={left - 8} y={y + laneH / 2 + 4} textAnchor="end" fontSize={11.5} fontWeight={650} fill="var(--ink)">{v === 'sep' ? (narrow ? 'separados' : '4 kernels') : narrow ? 'fusionado' : '1 kernel'}</text>
+                <text x={left - 8} y={y + laneH / 2 + 4} textAnchor="end" fontSize={11.5} fontWeight={650} fill="var(--ink)">{v === 'sep' ? (narrow ? (english ? 'separate' : 'separados') : '4 kernels') : narrow ? (english ? 'fused' : 'fusionado') : '1 kernel'}</text>
                 {sc.map((k, i) => {
                   const x0 = TX(k.t0);
                   const xr = TX(k.t0 + k.read / B);
@@ -122,7 +124,7 @@ export default function FusionTimeline() {
                       <rect x={xr} y={y} width={r2(Math.max(0.5, x1 - xr))} height={laneH} fill={color} fillOpacity={0.8} />
                       <rect x={x0} y={r2(y + laneH + 3)} width={r2(Math.max(0, (x1 - x0) * done))} height={3} fill={color} />
                       {x1 - x0 > (narrow ? 44 : 56) && (
-                        <text x={r2((x0 + x1) / 2)} y={y + laneH / 2 + 4} textAnchor="middle" fontSize={narrow ? 9.5 : 10.5} fontWeight={650} fill="var(--ink)">{k.name}</text>
+                        <text x={r2((x0 + x1) / 2)} y={y + laneH / 2 + 4} textAnchor="middle" fontSize={narrow ? 9.5 : 10.5} fontWeight={650} fill="var(--ink)">{english && k.name === '+ residuo' ? '+ residual' : english && k.name === 'fusionado' ? 'fused' : k.name}</text>
                       )}
                     </g>
                   );
@@ -145,20 +147,23 @@ export default function FusionTimeline() {
           ))}
         </svg>
       </div>
-      <Player stepper={stepper} label={() => `t = ${fmtTime(now)}`} />
+      <Player locale={locale} stepper={stepper} label={() => `t = ${fmtTime(now)}`} />
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'lectura de memoria global', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'escritura', color: 'var(--ink)', kind: 'area' },
-            ...(labLike ? [{ label: 'tiempo medido en el laboratorio', color: 'var(--ink)', kind: 'dash' as const }] : []),
+            { label: english ? 'global memory read' : 'lectura de memoria global', color: 'var(--ink-3)', kind: 'area' },
+            { label: english ? 'write' : 'escritura', color: 'var(--ink)', kind: 'area' },
+            ...(labLike ? [{ label: english ? 'time measured in the lab' : 'tiempo medido en el laboratorio', color: 'var(--ink)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>
       <Callout tone={ratio > 2 ? 'good' : 'info'}>
         <RichText
           text={
-            n < 2 ** 18
+            english ? n < 2 ** 18
+              ? `With N = 2^${log2n}, each kernel moves so few bytes that the fixed cost of each launch (${num(REF.fusion.gapUs, 1)} µs in the model) matters as much as or more than memory: fusion primarily saves launches.`
+              : `The separate chain moves ${num(bytesSep / bytesFus, 2)} times as many bytes as the fused kernel, and because all kernels are memory-bound, time falls by almost the same proportion. This is the argument behind FlashAttention: do not materialize in global memory what you can consume in registers or shared memory.`
+            : n < 2 ** 18
               ? `Con N = 2^${log2n}, cada kernel mueve tan pocos bytes que el coste fijo de cada lanzamiento (${num(REF.fusion.gapUs, 1)} µs en el modelo) pesa tanto o más que la memoria: fusionar ahorra sobre todo lanzamientos.`
               : `La cadena separada mueve ${num(bytesSep / bytesFus, 2)} veces los bytes del kernel fusionado, y como todos los kernels están limitados por la memoria, el tiempo baja casi en la misma proporción. Es el argumento de FlashAttention: no materializar en memoria global lo que puedes consumir en registros o en memoria compartida.`
           }

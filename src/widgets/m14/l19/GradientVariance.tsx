@@ -1,13 +1,16 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo,useState } from 'react';
 import { Widget,LineChart,Segmented,Slider,Readout,num,rng } from '@/widgets/kit';
 import { normalCdf } from '../l17/lib';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 
 type FunctionKind='square'|'smooth'|'step';
 const random=rng(731);
 const EPS=Array.from({length:5000},()=>random.normal());
 const pdf=(z:number)=>Math.exp(-z*z/2)/Math.sqrt(2*Math.PI);
 /** Distribuciones de tres estimadores para gradiente en la media de una normal. */
-export default function GradientVariance(){
+export default function GradientVariance({ locale: localeOverride }: { locale?: Locale } = {}){
+  const en=useWidgetLocale(localeOverride)==='en';
   const [kind,setKind]=useState<FunctionKind>('square');
   const [mu,setMu]=useState(1);
   const [sigma,setSigma]=useState(1);
@@ -27,11 +30,11 @@ export default function GradientVariance(){
     const truth=kind==='square'?2*mu:kind==='smooth'?Math.cos(mu)*Math.exp(-sigma*sigma/2):pdf(t)/sigma;
     return {arrays:arrays.map(histogram),variances:arrays.map(variance),baseline,truth};
   },[kind,mu,sigma]);
-  const series=[{name:'Score',points:result.arrays[0],color:'var(--viz-1)'},{name:'Score con línea base',points:result.arrays[1],color:'var(--viz-2)'},...(result.arrays[2]?[{name:'Reparametrización',points:result.arrays[2],color:'var(--viz-5)'}]:[])];
-  return <Widget layout="bottom" hint="Elige función y compara las distribuciones; el escalón carece de estimador pathwise válido por derivación ordinaria." onReset={()=>{setKind('square');setMu(1);setSigma(1);}}
-    controls={<><Segmented label="Función f" value={kind} onChange={setKind} options={[{value:'square',label:'Cuadrática'},{value:'smooth',label:'Seno'},{value:'step',label:'Escalón'}]} /><Slider label="Media μ" min={0} max={2} step={0.1} value={mu} onChange={setMu} /><Slider label="Desviación σ" min={0.4} max={1.6} step={0.1} value={sigma} onChange={setSigma} /></>}
-    readouts={<><Readout label="Gradiente exacto" value={num(result.truth,3)} /><Readout label="Varianza score" value={num(result.variances[0],2)} /><Readout label="Varianza con línea base" value={num(result.variances[1],2)} /><Readout label="Varianza pathwise" value={result.variances[2]===undefined?'No aplicable':num(result.variances[2],2)} /></>}>
-    <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',padding:'0.3rem 0.5rem'}}>Densidades empíricas en 5000 muestras con semilla fija; se omiten las colas fuera de los percentiles conjuntos 0.5 y 99.5.</div>
-    <LineChart series={series} x={{label:'Estimación de gradiente'}} y={{label:'Densidad'}} height={260} />
+  const series=[{name:'Score',points:result.arrays[0],color:'var(--viz-1)'},{name:en?'Score with baseline':'Score con línea base',points:result.arrays[1],color:'var(--viz-2)'},...(result.arrays[2]?[{name:en?'Reparameterization':'Reparametrización',points:result.arrays[2],color:'var(--viz-5)'}]:[])];
+  return <Widget locale={localeOverride} layout="bottom" hint={en?'Choose a function and compare distributions; the step function has no valid pathwise estimator by ordinary differentiation.':'Elige función y compara las distribuciones; el escalón carece de estimador pathwise válido por derivación ordinaria.'} onReset={()=>{setKind('square');setMu(1);setSigma(1);}}
+    controls={<><Segmented label={en?'Function f':'Función f'} value={kind} onChange={setKind} options={[{value:'square',label:en?'Quadratic':'Cuadrática'},{value:'smooth',label:en?'Sine':'Seno'},{value:'step',label:en?'Step':'Escalón'}]} /><Slider label={en?'Mean μ':'Media μ'} min={0} max={2} step={0.1} value={mu} onChange={setMu} /><Slider label={en?'Standard deviation σ':'Desviación σ'} min={0.4} max={1.6} step={0.1} value={sigma} onChange={setSigma} /></>}
+    readouts={<><Readout label={en?'Exact gradient':'Gradiente exacto'} value={num(result.truth,3)} /><Readout label={en?'Score variance':'Varianza score'} value={num(result.variances[0],2)} /><Readout label={en?'Variance with baseline':'Varianza con línea base'} value={num(result.variances[1],2)} /><Readout label={en?'Pathwise variance':'Varianza pathwise'} value={result.variances[2]===undefined?(en?'Not applicable':'No aplicable'):num(result.variances[2],2)} /></>}>
+    <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',padding:'0.3rem 0.5rem'}}>{en?'Empirical densities from 5000 samples with fixed seed; tails outside joint 0.5 and 99.5 percentiles are omitted.':'Densidades empíricas en 5000 muestras con semilla fija; se omiten las colas fuera de los percentiles conjuntos 0.5 y 99.5.'}</div>
+    <LineChart series={series} x={{label:en?'Gradient estimate':'Estimación de gradiente'}} y={{label:en?'Density':'Densidad'}} height={260} />
   </Widget>;
 }

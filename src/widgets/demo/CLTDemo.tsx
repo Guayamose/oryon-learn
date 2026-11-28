@@ -10,7 +10,8 @@ const MOMENTS: Record<Dist, { mean: number; sd: number }> = {
 };
 
 /** Teorema central del límite: la media de n variables iid, estandarizada, se parece a una normal. */
-export default function CLTDemo() {
+export default function CLTDemo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [dist, setDist] = useState<Dist>('exponencial');
   const [n, setN] = useState(5);
   const [seed, setSeed] = useState(1);
@@ -32,21 +33,22 @@ export default function CLTDemo() {
   }, [z]);
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Aumenta n y observa cómo desaparece la asimetría."
+      hint={en ? "Increase n and watch the skewness disappear." : "Aumenta n y observa cómo desaparece la asimetría."}
       controls={
         <>
-          <Segmented label="Distribución" value={dist} onChange={setDist} options={[{ value: 'uniforme', label: 'Uniforme' }, { value: 'exponencial', label: 'Exponencial' }, { value: 'bernoulli', label: 'Bernoulli(0.2)' }]} />
-          <Slider label="Tamaño de muestra $n$" value={n} min={1} max={100} step={1} onChange={setN} format={(v) => String(v)} />
+          <Segmented label={en ? "Distribution" : "Distribución"} value={dist} onChange={setDist} options={[{ value: 'uniforme', label: en ? 'Uniform' : 'Uniforme' }, { value: 'exponencial', label: en ? 'Exponential' : 'Exponencial' }, { value: 'bernoulli', label: 'Bernoulli(0.2)' }]} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño de muestra $n$"} value={n} min={1} max={100} step={1} onChange={setN} format={(v) => String(v)} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New samples' : 'Nuevas muestras'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Asimetría de $Z_n$" value={fmt(skew, 3)} emphasis />
-          <Readout label="Réplicas" value={String(reps)} />
+          <Readout label={en ? "Skewness of $Z_n$" : "Asimetría de $Z_n$"} value={fmt(skew, 3)} emphasis />
+          <Readout label={en ? "Replicates" : "Réplicas"} value={String(reps)} />
         </>
       }
     >
@@ -55,8 +57,8 @@ export default function CLTDemo() {
         bins={50}
         domain={[-4, 4]}
         density
-        name="$Z_n$ simulada"
-        overlay={{ f: (x) => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI), name: 'densidad $\\Normal(0, 1)$' }}
+        name={en ? "Simulated $Z_n$" : "$Z_n$ simulada"}
+        overlay={{ f: (x) => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI), name: en ? 'density $\\Normal(0, 1)$' : 'densidad $\\Normal(0, 1)$' }}
         x={{ label: 'z' }}
         height={280}
       />

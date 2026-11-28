@@ -203,7 +203,8 @@ function Layer({
   );
 }
 
-export default function FieldParticles() {
+export default function FieldParticles({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('score');
   const [g, setG] = useState(1);
   const [r, setR] = useState(0);
@@ -252,18 +253,19 @@ export default function FieldParticles() {
   const zs = Math.abs(s) < 1e-9;
   const note = zr
     ? zg && zs
-      ? 'Campo nulo.'
+      ? (en ? 'Zero field.' : 'Campo nulo.')
       : zg
-        ? `Fuente pura: es el gradiente de $\\tfrac{s}{2}(x^2 + y^2)$, así que $\\operatorname{rot}\\vb{F} = 0$ y las ruedas no giran. La divergencia vale $2s$ en todas partes: la gota ${s > 0 ? 'se infla' : 'se encoge'} de forma uniforme.`
+        ? en ? `Pure source: it is the gradient of $\\tfrac{s}{2}(x^2 + y^2)$, so $\\operatorname{rot}\\vb{F} = 0$ and the wheels do not turn. Divergence is $2s$ everywhere: the droplet ${s > 0 ? 'expands' : 'shrinks'} uniformly.` : `Fuente pura: es el gradiente de $\\tfrac{s}{2}(x^2 + y^2)$, así que $\\operatorname{rot}\\vb{F} = 0$ y las ruedas no giran. La divergencia vale $2s$ en todas partes: la gota ${s > 0 ? 'se infla' : 'se encoge'} de forma uniforme.`
         : zs
-          ? 'Solo score: $\\operatorname{rot}\\vb{F} = 0$ en todas partes, porque es un gradiente, y las ruedas no giran. La divergencia es $g\\,\\Delta\\log p$ y cambia de signo: comprime cerca de los modos y expande entre ellos.'
-          : 'Score más fuente: los dos son gradientes, así que la suma también lo es. $\\operatorname{rot}\\vb{F} = 0$ y las ruedas no giran; la fuente suma $2s$ a la divergencia en todas partes.'
+          ? (en ? 'Score only: $\\operatorname{rot}\\vb{F} = 0$ everywhere, since it is a gradient, and the wheels do not turn. Divergence is $g\\,\\Delta\\log p$ and changes sign: it compresses near modes and expands between them.' : 'Solo score: $\\operatorname{rot}\\vb{F} = 0$ en todas partes, porque es un gradiente, y las ruedas no giran. La divergencia es $g\\,\\Delta\\log p$ y cambia de signo: comprime cerca de los modos y expande entre ellos.')
+          : (en ? 'Score plus source: both are gradients, so their sum is too. $\\operatorname{rot}\\vb{F} = 0$ and the wheels do not turn; the source adds $2s$ to divergence everywhere.' : 'Score más fuente: los dos son gradientes, así que la suma también lo es. $\\operatorname{rot}\\vb{F} = 0$ y las ruedas no giran; la fuente suma $2s$ a la divergencia en todas partes.')
     : zg && zs
-      ? 'Rotación pura: $\\operatorname{rot}\\vb{F} = 2r$ es constante y $\\operatorname{div}\\vb{F} = 0$. La gota gira sin cambiar de área.'
-      : 'Hay parte de rotación: $\\operatorname{rot}\\vb{F} = 2r \\neq 0$ en todas partes, así que $\\vb{F}$ no es un gradiente. La divergencia solo la aportan el score y la fuente.';
+      ? (en ? 'Pure rotation: $\\operatorname{rot}\\vb{F} = 2r$ is constant and $\\operatorname{div}\\vb{F} = 0$. The droplet rotates without changing area.' : 'Rotación pura: $\\operatorname{rot}\\vb{F} = 2r$ es constante y $\\operatorname{div}\\vb{F} = 0$. La gota gira sin cambiar de área.')
+      : (en ? 'There is a rotation component: $\\operatorname{rot}\\vb{F} = 2r \\neq 0$ everywhere, so $\\vb{F}$ is not a gradient. Only the score and source contribute to divergence.' : 'Hay parte de rotación: $\\operatorname{rot}\\vb{F} = 2r \\neq 0$ en todas partes, así que $\\vb{F}$ no es un gradiente. La divergencia solo la aportan el score y la fuente.');
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         pick('score');
         setSpeed(0.7);
@@ -273,57 +275,57 @@ export default function FieldParticles() {
         setShowArrows(false);
         setDrop([-0.25, 0.25]);
       }}
-      hint="Elige un campo o mezcla los tres ingredientes. Arrastra la gota magenta a otro punto y suéltala: su área sigue la divergencia."
+      hint={en ? "Choose a field or mix the three ingredients. Drag the magenta droplet to another point and release it: its area follows the divergence." : "Elige un campo o mezcla los tres ingredientes. Arrastra la gota magenta a otro punto y suéltala: su área sigue la divergencia."}
       controls={
         <>
-          <Select label="Campo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={pick} />
-          <ControlGroup title="Ingredientes de F">
+          <Select label={en ? "Field" : "Campo"} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ score: 'Gaussian mixture score (a gradient)', rot: 'Pure rotation (−y, x)', source: 'Source (x, y)', sink: 'Sink (−x, −y)', spiral: 'Spiral: rotation and sink', free: 'Free combination' } as const)[k] : PRESETS[k].label }))} onChange={pick} />
+          <ControlGroup title={en ? "Ingredients of F" : "Ingredientes de F"}>
             <Slider label="$g$ (score, $\grad\log p$)" value={g} min={-1.5} max={1.5} step={0.05} onChange={(v) => free(() => setG(v))()} format={(v) => num(v, 2)} color={ROLE.u} />
-            <Slider label="$r$ (rotación, $(-y, x)$)" value={r} min={-1.5} max={1.5} step={0.05} onChange={(v) => free(() => setR(v))()} format={(v) => num(v, 2)} color={ROLE.w} />
-            <Slider label="$s$ (fuente, $(x, y)$)" value={s} min={-1.5} max={1.5} step={0.05} onChange={(v) => free(() => setS(v))()} format={(v) => num(v, 2)} color={ROLE.v} />
+            <Slider label={en ? "$r$ (rotation, $(-y, x)$)" : "$r$ (rotación, $(-y, x)$)"} value={r} min={-1.5} max={1.5} step={0.05} onChange={(v) => free(() => setR(v))()} format={(v) => num(v, 2)} color={ROLE.w} />
+            <Slider label={en ? "$s$ (source, $(x, y)$)" : "$s$ (fuente, $(x, y)$)"} value={s} min={-1.5} max={1.5} step={0.05} onChange={(v) => free(() => setS(v))()} format={(v) => num(v, 2)} color={ROLE.v} />
           </ControlGroup>
-          <Slider label="Velocidad del tiempo" value={speed} min={0.1} max={2} step={0.05} onChange={setSpeed} format={(v) => `${num(v, 2)}×`} />
+          <Slider label={en ? "Time speed" : "Velocidad del tiempo"} value={speed} min={0.1} max={2} step={0.05} onChange={setSpeed} format={(v) => `${num(v, 2)}×`} />
           <ControlGroup>
-            <Toggle label="Mapa de divergencia" checked={showDiv} onChange={setShowDiv} />
-            <Toggle label="Ruedas (rotacional)" checked={showWheels} onChange={setShowWheels} />
-            <Toggle label="Flechas del campo" checked={showArrows} onChange={setShowArrows} />
+            <Toggle label={en ? "Divergence map" : "Mapa de divergencia"} checked={showDiv} onChange={setShowDiv} />
+            <Toggle label={en ? "Wheels (curl)" : "Ruedas (rotacional)"} checked={showWheels} onChange={setShowWheels} />
+            <Toggle label={en ? "Field arrows" : "Flechas del campo"} checked={showArrows} onChange={setShowArrows} />
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setRunning((v) => !v)} variant="primary">
-              {running ? 'Pausa' : 'Reanudar'}
+              {running ? (en ? 'Pause' : 'Pausa') : (en ? 'Resume' : 'Reanudar')}
             </Button>
-            <Button onClick={() => setDropKey((n) => n + 1)}>Soltar la gota aquí</Button>
+            <Button onClick={() => setDropKey((n) => n + 1)}>{en ? 'Release droplet here' : 'Soltar la gota aquí'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label={'En el cursor: $\\vb{F}$'} value={`(${num(fh[0])}, ${num(fh[1])})`} />
-          <Readout label={'$\\operatorname{div}\\vb{F}$ en el cursor'} value={num(dh)} color="var(--div-pos)" />
-          <Readout label={'$\\operatorname{rot}\\vb{F}$ en el cursor'} value={num(ch)} color={ch < 0 ? 'var(--viz-3)' : 'var(--viz-7)'} />
-          <Readout label={'Área de la gota $A / A_0$'} value={num(stats.ratio, 3)} emphasis />
-          <Readout label={'$\\dd \\ln A / \\dd t$ medido'} value={num(stats.rate, 2)} />
-          <Readout label={'$\\operatorname{div}\\vb{F}$ en la gota'} value={num(stats.centerDiv, 2)} />
+          <Readout label={(en ? 'At cursor: $\\vb{F}$' : 'En el cursor: $\\vb{F}$')} value={`(${num(fh[0])}, ${num(fh[1])})`} />
+          <Readout label={(en ? '$\\operatorname{div}\\vb{F}$ at cursor' : '$\\operatorname{div}\\vb{F}$ en el cursor')} value={num(dh)} color="var(--div-pos)" />
+          <Readout label={(en ? '$\\operatorname{rot}\\vb{F}$ at cursor' : '$\\operatorname{rot}\\vb{F}$ en el cursor')} value={num(ch)} color={ch < 0 ? 'var(--viz-3)' : 'var(--viz-7)'} />
+          <Readout label={(en ? 'Droplet area $A / A_0$' : 'Área de la gota $A / A_0$')} value={num(stats.ratio, 3)} emphasis />
+          <Readout label={(en ? 'Measured $\\dd \\ln A / \\dd t$' : '$\\dd \\ln A / \\dd t$ medido')} value={num(stats.rate, 2)} />
+          <Readout label={(en ? '$\\operatorname{div}\\vb{F}$ at droplet' : '$\\operatorname{div}\\vb{F}$ en la gota')} value={num(stats.centerDiv, 2)} />
           <Callout tone="info">
             <RichText text={note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-LX, LX]} y={[-LY, LY]} ticks={false} grid={false} axes={false} ariaLabel="Partículas arrastradas por un campo vectorial" onHover={(p) => p && setHover([Math.max(-LX, Math.min(LX, p[0])), Math.max(-LY, Math.min(LY, p[1]))])}>
+      <Plot x={[-LX, LX]} y={[-LY, LY]} ticks={false} grid={false} axes={false} ariaLabel={en ? "Particles carried by a vector field" : "Partículas arrastradas por un campo vectorial"} onHover={(p) => p && setHover([Math.max(-LX, Math.min(LX, p[0])), Math.max(-LY, Math.min(LY, p[1]))])}>
         {showDiv && <HeatmapImage f={heatF} color={heat} resolution={90} opacity={0.8} />}
         {showArrows && <SafeField f={F} step={0.8} scale={0.45} color="var(--ink-3)" />}
         <Layer F={F} speed={speed} running={running} sim={sim.current} dropKey={dropKey} drop={drop} wheels={showWheels} onStats={setStats} />
-        <Draggable value={drop} onChange={(p) => setDrop([Math.max(-LX + 0.4, Math.min(LX - 0.4, p[0])), Math.max(-LY + 0.4, Math.min(LY - 0.4, p[1]))])} onDragEnd={() => setDropKey((n) => n + 1)} color={ROLE.w} r={5} name="Posición inicial de la gota" />
+        <Draggable value={drop} onChange={(p) => setDrop([Math.max(-LX + 0.4, Math.min(LX - 0.4, p[0])), Math.max(-LY + 0.4, Math.min(LY - 0.4, p[1]))])} onDragEnd={() => setDropKey((n) => n + 1)} color={ROLE.w} r={5} name={en ? "Initial droplet position" : "Posición inicial de la gota"} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'rojo: $\\operatorname{div}\\vb{F} > 0$ (expansión)', color: 'var(--div-pos)', kind: 'area' },
-            { label: 'azul: $\\operatorname{div}\\vb{F} < 0$ (contracción)', color: 'var(--div-neg)', kind: 'area' },
-            { label: 'rueda: gira a $\\tfrac12\\operatorname{rot}\\vb{F}$ (antihoraria si $\\operatorname{rot}\\vb{F} > 0$)', color: 'var(--viz-7)', kind: 'dot' },
-            { label: 'rueda horaria ($\\operatorname{rot}\\vb{F} < 0$)', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'gota: curva cerrada de partículas', color: ROLE.w, kind: 'line' },
+            { label: en ? 'red: $\\operatorname{div}\\vb{F} > 0$ (expansion)' : 'rojo: $\\operatorname{div}\\vb{F} > 0$ (expansión)', color: 'var(--div-pos)', kind: 'area' },
+            { label: en ? 'blue: $\\operatorname{div}\\vb{F} < 0$ (contraction)' : 'azul: $\\operatorname{div}\\vb{F} < 0$ (contracción)', color: 'var(--div-neg)', kind: 'area' },
+            { label: en ? 'wheel: rotates at $\\tfrac12\\operatorname{rot}\\vb{F}$ (counterclockwise if $\\operatorname{rot}\\vb{F} > 0$)' : 'rueda: gira a $\\tfrac12\\operatorname{rot}\\vb{F}$ (antihoraria si $\\operatorname{rot}\\vb{F} > 0$)', color: 'var(--viz-7)', kind: 'dot' },
+            { label: en ? 'clockwise wheel ($\\operatorname{rot}\\vb{F} < 0$)' : 'rueda horaria ($\\operatorname{rot}\\vb{F} < 0$)', color: 'var(--viz-3)', kind: 'dot' },
+            { label: en ? 'droplet: closed curve of particles' : 'gota: curva cerrada de partículas', color: ROLE.w, kind: 'line' },
           ]}
         />
       </div>

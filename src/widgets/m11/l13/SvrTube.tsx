@@ -35,7 +35,8 @@ function makeData() {
   return { xs, ys };
 }
 
-export default function SvrTube() {
+export default function SvrTube({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const mounted = useMounted();
@@ -97,10 +98,10 @@ export default function SvrTube() {
 
   const msg = (() => {
     const frac = (nEdge + nOut) / n;
-    if (eps >= 0.6) return `Con un tubo tan ancho casi todos los puntos caen dentro: solo ${nEdge + nOut} de ${n} sostienen la solución, y la curva se aplana.`;
-    if (eps <= 0.02) return `Con $\\varepsilon \\approx 0$ casi todos los puntos quedan en el borde o fuera: ${pct(frac, 0)} son vectores soporte y la solución deja de ser dispersa.`;
-    if (lc <= -0.5) return `Con $C$ pequeño cada punto puede tirar como mucho $C = ${fmtPow(lc)}$: muchos quedan fuera del tubo con $|\\beta_i| = C$ y la curva no llega a los datos.`;
-    return `Solo los ${nEdge + nOut} puntos en el borde o fuera del tubo tienen $\\beta_i \\neq 0$; los ${nIn} de dentro podrían borrarse sin cambiar $f$.`;
+    if (eps >= 0.6) return (en ? `With such a wide tube almost all points fall inside: only ${nEdge + nOut} of ${n} support the solution, and the curve flattens.` : `Con un tubo tan ancho casi todos los puntos caen dentro: solo ${nEdge + nOut} de ${n} sostienen la solución, y la curva se aplana.`);
+    if (eps <= 0.02) return (en ? `With $\\varepsilon \\approx 0$ almost all points lie on or outside the edge: ${pct(frac, 0)} are support vectors and the solution is no longer sparse.` : `Con $\\varepsilon \\approx 0$ casi todos los puntos quedan en el borde o fuera: ${pct(frac, 0)} son vectores soporte y la solución deja de ser dispersa.`);
+    if (lc <= -0.5) return (en ? `With small $C$ each point can pull at most $C = ${fmtPow(lc)}$: many remain outside the tube with $|\\beta_i| = C$ and the curve does not reach the data.` : `Con $C$ pequeño cada punto puede tirar como mucho $C = ${fmtPow(lc)}$: muchos quedan fuera del tubo con $|\\beta_i| = C$ y la curva no llega a los datos.`);
+    return (en ? `Only the ${nEdge + nOut} points on or outside the tube have $\\beta_i \\neq 0$; the ${nIn} inside could be removed without changing $f$.` : `Solo los ${nEdge + nOut} puntos en el borde o fuera del tubo tienen $\\beta_i \\neq 0$; los ${nIn} de dentro podrían borrarse sin cambiar $f$.`);
   })();
 
   return (
@@ -110,20 +111,20 @@ export default function SvrTube() {
         setLc(INIT.lc);
         setLg(INIT.lg);
       }}
-      hint="Ensancha y estrecha el tubo con $\varepsilon$; baja $C$ y mira el punto atípico de $x = 0.6$; cambia $\gamma$."
+      hint={en ? "Widen and narrow the tube with $\\varepsilon$; lower $C$ and watch the outlier at $x = 0.6$; change $\\gamma$." : "Ensancha y estrecha el tubo con $\\varepsilon$; baja $C$ y mira el punto atípico de $x = 0.6$; cambia $\\gamma$."}
       controls={
         <>
-          <Slider label="$\varepsilon$ (anchura del tubo)" value={eps} min={0} max={0.8} step={0.01} onChange={setEps} color="var(--viz-3)" />
-          <Slider label="$C$ (escala logarítmica)" value={lc} min={-1.5} max={3} step={0.05} onChange={setLc} format={fmtPow} color="var(--viz-7)" />
-          <Slider label="$\gamma$ (escala logarítmica)" value={lg} min={-1.5} max={1.5} step={0.05} onChange={setLg} format={fmtPow} color="var(--viz-5)" />
+          <Slider label={en ? "$\\varepsilon$ (tube width)" : "$\\varepsilon$ (anchura del tubo)"} value={eps} min={0} max={0.8} step={0.01} onChange={setEps} color="var(--viz-3)" />
+          <Slider label={en ? "$C$ (log scale)" : "$C$ (escala logarítmica)"} value={lc} min={-1.5} max={3} step={0.05} onChange={setLc} format={fmtPow} color="var(--viz-7)" />
+          <Slider label={en ? "$\\gamma$ (log scale)" : "$\\gamma$ (escala logarítmica)"} value={lg} min={-1.5} max={1.5} step={0.05} onChange={setLg} format={fmtPow} color="var(--viz-5)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Vectores soporte (borde + fuera)" value={`${nEdge} + ${nOut} = ${nEdge + nOut} de ${n}`} emphasis />
-          <Readout label="Dentro del tubo, $\beta_i = 0$" value={String(nIn)} />
-          <Readout label="$\sum_i \beta_i$ (debe ser 0)" value={sn(sumBeta, 6)} />
-          <Readout label="Raíz del error cuadrático medio frente a $\sin(1.5x)$" value={num(rmse, 3)} color="var(--viz-5)" />
+          <Readout label={en ? "Support vectors (edge + outside)" : "Vectores soporte (borde + fuera)"} value={`${nEdge} + ${nOut} = ${nEdge + nOut} ${en ? 'of' : 'de'} ${n}`} emphasis />
+          <Readout label={en ? "Inside tube, $\\beta_i = 0$" : "Dentro del tubo, $\\beta_i = 0$"} value={String(nIn)} />
+          <Readout label={en ? "$\\sum_i \\beta_i$ (must be 0)" : "$\\sum_i \\beta_i$ (debe ser 0)"} value={sn(sumBeta, 6)} />
+          <Readout label={en ? "Root mean squared error against $\\sin(1.5x)$" : "Raíz del error cuadrático medio frente a $\\sin(1.5x)$"} value={num(rmse, 3)} color="var(--viz-5)" />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -131,10 +132,10 @@ export default function SvrTube() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`SVR con kernel RBF: $f(x) = \\sum_i \\beta_i k(x_i, x) + b$ y el tubo $f \\pm \\varepsilon$`} />
+        <RichText text={en ? `SVR with RBF kernel: $f(x) = \\sum_i \\beta_i k(x_i, x) + b$ and tube $f \\pm \\varepsilon$` : `SVR con kernel RBF: $f(x) = \\sum_i \\beta_i k(x_i, x) + b$ y el tubo $f \\pm \\varepsilon$`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, width: '100%' }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Regresión con vectores soporte: curva ajustada, tubo y puntos">
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? "Support vector regression: fitted curve, tube and points" : "Regresión con vectores soporte: curva ajustada, tubo y puntos"}>
           {[-2, -1, 0, 1, 2].map((v) => (
             <g key={`y${v}`}>
               <line x1={mg.l} x2={W - mg.r} y1={sy(v)} y2={sy(v)} stroke={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} strokeWidth={1} />
@@ -178,24 +179,24 @@ export default function SvrTube() {
       <Legend
         items={[
           { label: '$f(x)$', color: 'var(--viz-5)', kind: 'line' },
-          { label: 'tubo $f \\pm \\varepsilon$', color: 'var(--viz-3)', kind: 'area' },
-          { label: 'función verdadera', color: 'var(--ink-3)', kind: 'dash' },
-          { label: 'dentro: $\\beta_i = 0$', color: 'var(--ink-3)', kind: 'dot' },
-          { label: 'en el borde: $0 < |\\beta_i| < C$', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'fuera: $|\\beta_i| = C$', color: 'var(--viz-8)', kind: 'dot' },
+          { label: en ? 'tube $f \\pm \\varepsilon$' : 'tubo $f \\pm \\varepsilon$', color: 'var(--viz-3)', kind: 'area' },
+          { label: en ? 'true function' : 'función verdadera', color: 'var(--ink-3)', kind: 'dash' },
+          { label: en ? 'inside: $\\beta_i = 0$' : 'dentro: $\\beta_i = 0$', color: 'var(--ink-3)', kind: 'dot' },
+          { label: en ? 'at edge: $0 < |\\beta_i| < C$' : 'en el borde: $0 < |\\beta_i| < C$', color: 'var(--viz-1)', kind: 'dot' },
+          { label: en ? 'outside: $|\\beta_i| = C$' : 'fuera: $|\\beta_i| = C$', color: 'var(--viz-8)', kind: 'dot' },
         ]}
       />
       <div style={{ marginTop: '0.4rem' }}>
         <div style={panelTitle}>
-          <RichText text="Número de vectores soporte frente a $\varepsilon$, con $C$ y $\gamma$ actuales" />
+          <RichText text={en ? "Number of support vectors versus $\\varepsilon$, with current $C$ and $\\gamma$" : "Número de vectores soporte frente a $\\varepsilon$, con $C$ y $\\gamma$ actuales"} />
         </div>
         <LineChart
           height={narrow ? 160 : 180}
           marker={eps}
           endDots={false}
           x={{ label: 'ε', domain: [0, 0.8] }}
-          y={{ label: 'vectores soporte', domain: [0, n] }}
-          series={[{ name: 'vectores soporte', points: sweep, color: 'var(--viz-1)' }]}
+          y={{ label: (en ? 'support vectors' : 'vectores soporte'), domain: [0, n] }}
+          series={[{ name: (en ? 'support vectors' : 'vectores soporte'), points: sweep, color: 'var(--viz-1)' }]}
         />
       </div>
     </Widget>

@@ -40,7 +40,8 @@ function reluValue(x: number, nodes: Vec2[], s: number[]) {
 }
 
 /** Construye una red ReLU de una capa a partir de sus cambios de pendiente. */
-export default function ReLUBumpBuilder() {
+export default function ReLUBumpBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Target>('smooth');
   const [editing, setEditing] = useState<Editing>('nodes');
   const [controls, setControls] = useState<number[]>(initialTarget);
@@ -79,48 +80,48 @@ export default function ReLUBumpBuilder() {
   return (
     <Widget
       layout="bottom"
-      hint="Arrastra los codos y sus alturas. Interpola de nuevo o coloca codos equiespaciados; también puedes editar el objetivo por puntos."
+      hint={en ? 'Drag the bends and their heights. Interpolate again or place equally spaced bends; you can also edit the target by points.' : 'Arrastra los codos y sus alturas. Interpola de nuevo o coloca codos equiespaciados; también puedes editar el objetivo por puntos.'}
       onReset={() => { setMode('smooth'); setEditing('nodes'); setControls(initialTarget); setNodes(uniformNodes(4, smooth)); setChosen(1); }}
       controls={<>
-        <Segmented label="Objetivo" value={mode} onChange={changeMode} options={[{ value: 'smooth', label: 'Parábola suave' }, { value: 'editable', label: 'Objetivo editable' }]} />
-        {mode === 'editable' && <Segmented label="Arrastrar" value={editing} onChange={setEditing} options={[{ value: 'nodes', label: 'Codos de la red' }, { value: 'target', label: 'Puntos del objetivo' }]} />}
-        <Slider label="Número de intervalos $n$" value={n} min={1} max={12} step={1} onChange={placeUniform} format={(v) => num(v, 0)} />
-        {n > 2 && <Slider label="Codo interior seleccionado" value={k} min={1} max={n - 1} step={1} onChange={setChosen} format={(v) => num(v, 0)} color={HANDLE} />}
+        <Segmented label={en ? 'Target' : 'Objetivo'} value={mode} onChange={changeMode} options={[{ value: 'smooth', label: en ? 'Smooth parabola' : 'Parábola suave' }, { value: 'editable', label: en ? 'Editable target' : 'Objetivo editable' }]} />
+        {mode === 'editable' && <Segmented label={en ? 'Drag' : 'Arrastrar'} value={editing} onChange={setEditing} options={[{ value: 'nodes', label: en ? 'Network bends' : 'Codos de la red' }, { value: 'target', label: en ? 'Target points' : 'Puntos del objetivo' }]} />}
+        <Slider label={en ? 'Number of intervals $n$' : 'Número de intervalos $n$'} value={n} min={1} max={12} step={1} onChange={placeUniform} format={(v) => num(v, 0)} />
+        {n > 2 && <Slider label={en ? 'Selected interior bend' : 'Codo interior seleccionado'} value={k} min={1} max={n - 1} step={1} onChange={setChosen} format={(v) => num(v, 0)} color={HANDLE} />}
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <Button onClick={() => setNodes((old) => old.map(([x]): Vec2 => [x, target(x)]))}>Interpolar en estos codos</Button>
-          <Button onClick={() => placeUniform(n)}>Codos equiespaciados</Button>
+          <Button onClick={() => setNodes((old) => old.map(([x]): Vec2 => [x, target(x)]))}>{en ? 'Interpolate at these bends' : 'Interpolar en estos codos'}</Button>
+          <Button onClick={() => placeUniform(n)}>{en ? 'Equally spaced bends' : 'Codos equiespaciados'}</Button>
         </div>
       </>}
       readouts={<>
-        <Readout label="Error máximo en malla de 1001 puntos" value={num(maxError, 5)} emphasis />
-        <Readout label="Lugar del máximo en la malla" value={num(grid[largest], 3)} />
-        <Readout label="Neuronas ReLU" value={`${n} como máximo`} />
-        <Readout label="Coeficientes no nulos" value={`${activeNeurons} de ${n}`} />
-        <Readout label="Pendiente inicial $s_0$" value={num(s[0], 3)} />
-        {k > 0 && <Readout label={`Codo ${k}: posición y cambio de pendiente`} value={`${num(nodes[k][0], 3)}; ${num(s[k] - s[k - 1], 3)}`} />}
-        {boundApplies && <Readout label="Cota continua $1/n^2$" value={num(1 / (n * n), 5)} />}
+        <Readout label={en ? 'Maximum error on 1001-point grid' : 'Error máximo en malla de 1001 puntos'} value={num(maxError, 5)} emphasis />
+        <Readout label={en ? 'Location of grid maximum' : 'Lugar del máximo en la malla'} value={num(grid[largest], 3)} />
+        <Readout label={en ? 'ReLU neurons' : 'Neuronas ReLU'} value={en ? `${n} at most` : `${n} como máximo`} />
+        <Readout label={en ? 'Nonzero coefficients' : 'Coeficientes no nulos'} value={en ? `${activeNeurons} of ${n}` : `${activeNeurons} de ${n}`} />
+        <Readout label={en ? 'Initial slope $s_0$' : 'Pendiente inicial $s_0$'} value={num(s[0], 3)} />
+        {k > 0 && <Readout label={en ? `Bend ${k}: position and slope change` : `Codo ${k}: posición y cambio de pendiente`} value={`${num(nodes[k][0], 3)}; ${num(s[k] - s[k - 1], 3)}`} />}
+        {boundApplies && <Readout label={en ? 'Continuous bound $1/n^2$' : 'Cota continua $1/n^2$'} value={num(1 / (n * n), 5)} />}
       </>}
     >
-      <Plot x={[-0.08, 1.08]} y={[-0.3, 1.3]} equal={false} height={narrow ? 300 : 360} grid="major" xLabel="x" ariaLabel="Función objetivo y aproximación con una red ReLU">
+      <Plot x={[-0.08, 1.08]} y={[-0.3, 1.3]} equal={false} height={narrow ? 300 : 360} grid="major" xLabel="x" ariaLabel={en ? 'Target function and approximation with a ReLU network' : 'Función objetivo y aproximación con una red ReLU'}>
         <FunctionGraph f={target} domain={[0, 1]} color={TARGET} width={2.5} />
         <Curve points={nodes} color={APPROX} width={2.5} />
         <PointMark at={[grid[largest], reluValue(grid[largest], nodes, s)]} color="var(--ink-2)" r={4} hollow />
         {k > 0 && <PointMark at={nodes[k]} color={HANDLE} r={10} hollow />}
         {nodes.map((p, i) => editing === 'nodes'
-          ? <Draggable key={i} value={p} onChange={(point) => moveNode(i, point)} color={HANDLE} r={6} name={`nodo ${i} de la red`} />
+          ? <Draggable key={i} value={p} onChange={(point) => moveNode(i, point)} color={HANDLE} r={6} name={en ? `network node ${i}` : `nodo ${i} de la red`} />
           : <PointMark key={i} at={p} color={HANDLE} r={5} />)}
-        {mode === 'editable' && editing === 'target' && TARGET_XS.map((x, i) => <Draggable key={`target-${i}`} value={[x, controls[i]]} onChange={(p) => setControls((old) => old.map((v, j) => i === j ? clampY(p[1]) : v))} color={TARGET_HANDLE} r={7} name={`punto ${i} del objetivo`} />)}
+        {mode === 'editable' && editing === 'target' && TARGET_XS.map((x, i) => <Draggable key={`target-${i}`} value={[x, controls[i]]} onChange={(p) => setControls((old) => old.map((v, j) => i === j ? clampY(p[1]) : v))} color={TARGET_HANDLE} r={7} name={en ? `target point ${i}` : `punto ${i} del objetivo`} />)}
       </Plot>
       <Legend items={[
-        { label: 'Objetivo', color: TARGET, kind: 'line' },
-        { label: 'Red ReLU', color: APPROX, kind: 'line' },
-        { label: 'Nodos de la red', color: HANDLE, kind: 'dot' },
-        ...(mode === 'editable' && editing === 'target' ? [{ label: 'Puntos del objetivo', color: TARGET_HANDLE, kind: 'dot' as const }] : []),
-        { label: 'Máximo en la malla', color: 'var(--ink-2)', kind: 'dot' },
+        { label: en ? 'Target' : 'Objetivo', color: TARGET, kind: 'line' },
+        { label: en ? 'ReLU network' : 'Red ReLU', color: APPROX, kind: 'line' },
+        { label: en ? 'Network nodes' : 'Nodos de la red', color: HANDLE, kind: 'dot' },
+        ...(mode === 'editable' && editing === 'target' ? [{ label: en ? 'Target points' : 'Puntos del objetivo', color: TARGET_HANDLE, kind: 'dot' as const }] : []),
+        { label: en ? 'Grid maximum' : 'Máximo en la malla', color: 'var(--ink-2)', kind: 'dot' },
       ]} />
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.5rem' }}>
-        <RichText text="La red representa exactamente el trazado naranja en $[0,1]$: $y_0+s_0\operatorname{ReLU}(x)+\sum_{i=1}^{n-1}(s_i-s_{i-1})\operatorname{ReLU}(x-t_i)$. El primer peso da la pendiente inicial y cada codo cambia la pendiente. Se cuentan como no nulos los pesos de salida de magnitud mayor que $10^{-10}$. El objetivo editable es lineal entre cinco puntos; al modificarlo, interpola otra vez si quieres que coincida en los nodos." />
-        <div style={{ marginTop: '0.35rem' }}><RichText text="Para $f(x)=4x(1-x)$ se cumple $\sup|f''|=8$. Si los nodos equiespaciados interpolan la parábola, el error en todo $[0,1]$ es como máximo $8/(8n^2)=1/n^2$. El máximo mostrado se calcula solo sobre una malla y puede ser menor que el error continuo." /></div>
+        <RichText text={en ? String.raw`The network exactly represents the orange curve on $[0,1]$: $y_0+s_0\operatorname{ReLU}(x)+\sum_{i=1}^{n-1}(s_i-s_{i-1})\operatorname{ReLU}(x-t_i)$. The first weight gives the initial slope and each bend changes it. Output weights with magnitude greater than $10^{-10}$ count as nonzero. The editable target is linear between five points; after changing it, interpolate again if you want it to match at the nodes.` : String.raw`La red representa exactamente el trazado naranja en $[0,1]$: $y_0+s_0\operatorname{ReLU}(x)+\sum_{i=1}^{n-1}(s_i-s_{i-1})\operatorname{ReLU}(x-t_i)$. El primer peso da la pendiente inicial y cada codo cambia la pendiente. Se cuentan como no nulos los pesos de salida de magnitud mayor que $10^{-10}$. El objetivo editable es lineal entre cinco puntos; al modificarlo, interpola otra vez si quieres que coincida en los nodos.`} />
+        <div style={{ marginTop: '0.35rem' }}><RichText text={en ? String.raw`For $f(x)=4x(1-x)$, we have $\sup|f''|=8$. If equally spaced nodes interpolate the parabola, the error over all of $[0,1]$ is at most $8/(8n^2)=1/n^2$. The displayed maximum is calculated only on a grid and may be less than the continuous error.` : String.raw`Para $f(x)=4x(1-x)$ se cumple $\sup|f''|=8$. Si los nodos equiespaciados interpolan la parábola, el error en todo $[0,1]$ es como máximo $8/(8n^2)=1/n^2$. El máximo mostrado se calcula solo sobre una malla y puede ser menor que el error continuo.`} /></div>
       </div>
     </Widget>
   );

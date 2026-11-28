@@ -27,20 +27,35 @@ const RATIO: { name: string; values: number[]; color: string }[] = [
 const COL = { max: VIZ(1), min: VIZ(8), nul: VIZ(5), re: VIZ(2), leaf: VIZ(3) };
 const fmtV = (x: number) => (x === INF ? '+∞' : x === -INF ? '−∞' : String(x));
 
-function nodeName(k: number, i: number): string {
-  if (k === 0) return 'la raíz';
+function nodeName(k: number, i: number, en = false): string {
+  if (k === 0) return en ? 'the root' : 'la raíz';
   const path: number[] = [];
   let x = i;
   for (let q = k; q > 0; q--) {
     path.unshift((x % B) + 1);
     x = Math.floor(x / B);
   }
-  if (k === D) return `la hoja ${path.join('.')}`;
+  if (k === D) return `${en ? 'leaf' : 'la hoja'} ${path.join('.')}`;
   return `${isMax(k) ? 'MAX' : 'MIN'} ${path.join('.')}`;
 }
 
-function describe(e: SEvent): string {
-  const who = nodeName(e.k, e.i);
+function describe(e: SEvent, en = false): string {
+  const who = nodeName(e.k, e.i, en);
+  if (en) {
+    if (e.kind === 'enter') {
+      if (e.k === 0) return `Enter the root with window $(${fmtV(e.alpha)}, ${fmtV(e.beta)})$.`;
+      return e.nullWin
+        ? `Enter ${who} with a **null window** $(${fmtV(e.alpha)}, ${fmtV(e.beta)})$: it tests whether the value ${isMax(e.k - 1) ? `exceeds $\\alpha = ${fmtV(e.alpha)}$` : `is below $\\beta = ${fmtV(e.beta)}$`}, allowing substantial pruning.`
+        : `Enter ${who} with window $(${fmtV(e.alpha)}, ${fmtV(e.beta)})$.`;
+    }
+    if (e.kind === 'leaf') return `Evaluate ${who}: its value is ${e.v}.`;
+    if (e.kind === 'research') {
+      const child = nodeName(e.k + 1, e.i * B + (e.child ?? 0), true);
+      return `**Re-search**: the null window says ${child} is worth ${isMax(e.k) ? `at least ${e.v}` : `at most ${e.v}`}, inside $(${fmtV(e.alpha)}, ${fmtV(e.beta)})$. The principal variation changes and its exact value is needed, so search again with the full window.`;
+    }
+    if (e.kind === 'cut') return `**Cutoff** at ${who}: ${isMax(e.k) ? `${e.v} $\\ge \\beta = ${fmtV(e.beta)}$` : `${e.v} $\\le \\alpha = ${fmtV(e.alpha)}$`}. The remaining siblings are not examined.`;
+    return `${who.charAt(0).toUpperCase() + who.slice(1)} returns ${e.v}.`;
+  }
   if (e.kind === 'enter') {
     if (e.k === 0) return `Entra en la raíz con ventana $(${fmtV(e.alpha)}, ${fmtV(e.beta)})$.`;
     return e.nullWin
@@ -65,7 +80,8 @@ interface NS {
   win?: [number, number];
 }
 
-export default function PvsReplay() {
+export default function PvsReplay({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [algo, setAlgo] = useState<'ab' | 'pvs'>('pvs');
   const [q, setQ] = useState(0.5);
   const [seed, setSeed] = useState(17);
@@ -232,7 +248,7 @@ export default function PvsReplay() {
   const qi = Math.round(q * 10);
   const series = [
     ...RATIO.map((r) => ({ name: r.name, color: r.color, points: r.values.map((v, j) => [Q_GRID[j], v] as [number, number]) })),
-    { name: 'igual coste', color: 'var(--ink-3)', dashed: true, points: [[0, 1], [1, 1]] as [number, number][] },
+    { name: en ? 'equal cost' : 'igual coste', color: 'var(--ink-3)', dashed: true, points: [[0, 1], [1, 1]] as [number, number][] },
   ];
 
   const reset = () => {
@@ -243,63 +259,64 @@ export default function PvsReplay() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Recorre la búsqueda paso a paso; cambia la calidad de la ordenación y compara PVS con alfa-beta en este árbol y en la gráfica."
+      hint={en ? "Step through the search; change ordering quality and compare PVS with alpha-beta in this tree and chart." : "Recorre la búsqueda paso a paso; cambia la calidad de la ordenación y compara PVS con alfa-beta en este árbol y en la gráfica."}
       controls={
         <>
           <Segmented<'ab' | 'pvs'>
-            label="Algoritmo"
+            label={en ? "Algorithm" : "Algoritmo"}
             value={algo}
             onChange={setAlgo}
             options={[
-              { value: 'ab', label: 'Alfa-beta' },
+              { value: 'ab', label: en ? 'Alpha-beta' : 'Alfa-beta' },
               { value: 'pvs', label: 'PVS' },
             ]}
           />
-          <Slider label="Calidad de la ordenación, $q$" value={q} min={0} max={1} step={0.1} onChange={(v) => setQ(Math.round(v * 10) / 10)} format={(v) => num(v, 1)} />
-          <Button onClick={() => setSeed(seed + 1)}>Otro árbol</Button>
+          <Slider label={en ? "Ordering quality, $q$" : "Calidad de la ordenación, $q$"} value={q} min={0} max={1} step={0.1} onChange={(v) => setQ(Math.round(v * 10) / 10)} format={(v) => num(v, 1)} />
+          <Button onClick={() => setSeed(seed + 1)}>{en ? 'Another tree' : 'Otro árbol'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Hojas en este árbol: alfa-beta · PVS" value={`${tAB.leaves} · ${tPV.leaves}`} emphasis />
-          <Readout label="Re-búsquedas de PVS" value={String(tPV.researches)} />
-          <Readout label="Valor de la raíz (los dos coinciden)" value={`${tAB.value} · ${tPV.value}`} />
-          <Readout label="Hojas evaluadas hasta este paso" value={`${view.leaves} de ${trace.leaves}`} />
-          <Readout label={`Cociente medio PVS / alfa-beta con q = ${num(q, 1)}, para b = 3 · 5 · 8`} value={RATIO.map((r) => num(r.values[qi], 2)).join(' · ')} />
+          <Readout label={en ? "Leaves in this tree: alpha-beta · PVS" : "Hojas en este árbol: alfa-beta · PVS"} value={`${tAB.leaves} · ${tPV.leaves}`} emphasis />
+          <Readout label={en ? "PVS re-searches" : "Re-búsquedas de PVS"} value={String(tPV.researches)} />
+          <Readout label={en ? "Root value (both agree)" : "Valor de la raíz (los dos coinciden)"} value={`${tAB.value} · ${tPV.value}`} />
+          <Readout label={en ? "Leaves evaluated so far" : "Hojas evaluadas hasta este paso"} value={`${view.leaves} ${en ? "of" : "de"} ${trace.leaves}`} />
+          <Readout label={`${en ? "Mean PVS / alpha-beta ratio with" : "Cociente medio PVS / alfa-beta con"} q = ${num(q, 1)}, ${en ? "for" : "para"} b = 3 · 5 · 8`} value={RATIO.map((r) => num(r.values[qi], 2)).join(' · ')} />
           {cur && (
             <Callout tone={cur.kind === 'research' ? 'warn' : 'info'}>
-              <RichText text={describe(cur)} />
+              <RichText text={describe(cur, en)} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Árbol de juego con b = 3 y d = 3 recorrido por alfa-beta o por PVS">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? "Game tree with b = 3 and d = 3 searched by alpha-beta or PVS" : "Árbol de juego con b = 3 y d = 3 recorrido por alfa-beta o por PVS"}>
           {edges}
           {marks}
           {nodes}
           {win}
         </svg>
-        <Player stepper={st} label={(k) => `paso ${k + 1} / ${events.length}`} />
+        <Player locale={locale} stepper={st} label={(k) => `${en ? "step" : "paso"} ${k + 1} / ${events.length}`} />
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
               { label: 'MAX (▲)', color: COL.max, kind: 'area' },
               { label: 'MIN (▼)', color: COL.min, kind: 'area' },
-              { label: 'buscado con ventana nula', color: COL.nul, kind: 'dash' },
-              { label: 'vuelto a buscar con ventana completa', color: COL.re, kind: 'line' },
-              { label: 'rama podada', color: VIZ(8), kind: 'dash' },
+              { label: en ? 'searched with a null window' : 'buscado con ventana nula', color: COL.nul, kind: 'dash' },
+              { label: en ? 're-searched with a full window' : 'vuelto a buscar con ventana completa', color: COL.re, kind: 'line' },
+              { label: en ? 'pruned branch' : 'rama podada', color: VIZ(8), kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ marginTop: '0.8rem' }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Hojas de PVS divididas por las de alfa-beta (media sobre cientos de árboles aleatorios): por debajo de la línea discontinua, PVS ahorra" />
+            <RichText text={en ? 'PVS leaves divided by alpha-beta leaves (average across hundreds of random trees): below the dashed line, PVS saves work' : 'Hojas de PVS divididas por las de alfa-beta (media sobre cientos de árboles aleatorios): por debajo de la línea discontinua, PVS ahorra'} />
           </div>
-          <LineChart series={series} x={{ label: 'calidad de la ordenación q', domain: [0, 1] }} y={{ label: 'hojas PVS / alfa-beta', domain: [0.8, 1.6] }} height={narrow ? 190 : 220} marker={q} endDots={false} />
+          <LineChart series={series} x={{ label: en ? 'ordering quality q' : 'calidad de la ordenación q', domain: [0, 1] }} y={{ label: en ? 'PVS / alpha-beta leaves' : 'hojas PVS / alfa-beta', domain: [0.8, 1.6] }} height={narrow ? 190 : 220} marker={q} endDots={false} />
         </div>
       </div>
     </Widget>

@@ -61,7 +61,8 @@ function simulate(model: Model, nIdx: number, d: number, nb: number, pi: number,
   return { p, cdf, binProb, support, nullTrue: Math.abs(pi - 0.5) < 1e-9 };
 }
 
-export default function PValueUniform() {
+export default function PValueUniform({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [model, setModel] = useState<Model>('z');
   const [nIdx, setNIdx] = useState(2);
@@ -148,51 +149,51 @@ export default function PValueUniform() {
   const mc = Math.sqrt((ALPHA * (1 - ALPHA)) / shown);
   const exact05 = sim.cdf(ALPHA);
   const exact01 = sim.cdf(0.01);
-  const label05 = sim.nullTrue ? 'Tasa de error de tipo I: P(p ≤ 0.05)' : 'Potencia: P(p ≤ 0.05)';
+  const label05 = sim.nullTrue ? (en ? 'Type I error rate: P(p ≤ 0.05)' : 'Tasa de error de tipo I: P(p ≤ 0.05)') : (en ? 'Power: P(p ≤ 0.05)' : 'Potencia: P(p ≤ 0.05)');
   const attainable = sim.support ? sim.support.filter((e) => e.p <= ALPHA + 1e-12) : [];
   const biggest = attainable.length ? attainable[attainable.length - 1].p : 0;
 
   let note: { tone: 'info' | 'good' | 'warn'; text: string } | null = null;
-  if (model === 'z' && sim.nullTrue) note = { tone: 'good', text: 'Con $H_0$ cierta y un estadístico continuo, cada clase de anchura 0.05 recibe el 5 % de los valores p: el histograma es plano y la función de distribución empírica sigue la diagonal. Por eso rechazar con $p \\le 0.05$ equivocará el 5 % de las veces.' };
-  else if (model === 'z') note = { tone: 'info', text: `Con un efecto real aparece un pico pegado a 0 y la función de distribución se despega por encima de la diagonal. El área de la primera clase, el ${pctf(exact05)}, es la potencia del test.` };
+  if (model === 'z' && sim.nullTrue) note = { tone: 'good', text: en ? 'When $H_0$ is true and the statistic is continuous, each bin of width 0.05 receives 5% of the p values: the histogram is flat and the empirical distribution follows the diagonal. Therefore rejecting at $p \\le 0.05$ is wrong 5% of the time.' : 'Con $H_0$ cierta y un estadístico continuo, cada clase de anchura 0.05 recibe el 5 % de los valores p: el histograma es plano y la función de distribución empírica sigue la diagonal. Por eso rechazar con $p \\le 0.05$ equivocará el 5 % de las veces.' };
+  else if (model === 'z') note = { tone: 'info', text: en ? `With a real effect a peak appears close to 0 and the distribution rises above the diagonal. The area of the first bin, ${pctf(exact05)}, is the power of the test.` : `Con un efecto real aparece un pico pegado a 0 y la función de distribución se despega por encima de la diagonal. El área de la primera clase, el ${pctf(exact05)}, es la potencia del test.` };
   else if (sim.nullTrue)
     note = {
       tone: 'warn',
-      text: `El valor p solo toma ${nb + 1} valores. El mayor que no supera 0.05 es ${f2(biggest, 4)}: rechazar con $p \\le 0.05$ equivale a rechazar con ese nivel real, no con 0.05. El test es conservador y la función de distribución queda por debajo de la diagonal.`,
+      text: en ? `The p value can take only ${nb + 1} values. The largest not exceeding 0.05 is ${f2(biggest, 4)}: rejecting at $p \\le 0.05$ is equivalent to rejecting at that actual level, not 0.05. The test is conservative and the distribution stays below the diagonal.` : `El valor p solo toma ${nb + 1} valores. El mayor que no supera 0.05 es ${f2(biggest, 4)}: rechazar con $p \\le 0.05$ equivale a rechazar con ese nivel real, no con 0.05. El test es conservador y la función de distribución queda por debajo de la diagonal.`,
     };
-  else note = { tone: 'info', text: 'Con $\\theta > 0.5$ los valores p pequeños ganan masa, pero siguen siendo discretos: el histograma conserva los saltos.' };
+  else note = { tone: 'info', text: en ? 'With $\\theta > 0.5$, small p values gain mass but remain discrete: the histogram retains its jumps.' : 'Con $\\theta > 0.5$ los valores p pequeños ganan masa, pero siguen siendo discretos: el histograma conserva los saltos.' };
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Empieza con $H_0$ cierta ($d = 0$) y pulsa reproducir. Después sube $d$. Por último cambia a la binomial con $n = 10$ y $\theta = 0.5$."
+      hint={en ? "Start with $H_0$ true ($d = 0$) and press play. Then increase $d$. Finally switch to the binomial with $n = 10$ and $\\theta = 0.5$." : "Empieza con $H_0$ cierta ($d = 0$) y pulsa reproducir. Después sube $d$. Por último cambia a la binomial con $n = 10$ y $\\theta = 0.5$."}
       controls={
         <>
-          <Segmented label="Estadístico" value={model} options={MODEL_OPTS} onChange={(v) => restartWith(() => setModel(v))} />
+          <Segmented label={en ? "Statistic" : "Estadístico"} value={model} options={MODEL_OPTS.map(o => ({ ...o, label: en ? (o.value === 'z' ? 'z (continuous)' : 'Exact binomial (discrete)') : o.label }))} onChange={(v) => restartWith(() => setModel(v))} />
           {model === 'z' ? (
             <>
-              <Slider label="Tamaño muestral $n$" value={nIdx} min={0} max={NZ.length - 1} step={1} onChange={(v) => restartWith(() => setNIdx(Math.round(v)))} format={(v) => String(NZ[Math.round(v)])} />
-              <Slider label="Efecto $d$ (0 = $H_0$ cierta)" value={d} min={0} max={1} step={0.05} onChange={(v) => restartWith(() => setD(v))} format={(v) => f2(v, 2)} />
+              <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={nIdx} min={0} max={NZ.length - 1} step={1} onChange={(v) => restartWith(() => setNIdx(Math.round(v)))} format={(v) => String(NZ[Math.round(v)])} />
+              <Slider label={en ? "Effect $d$ (0 = $H_0$ true)" : "Efecto $d$ (0 = $H_0$ cierta)"} value={d} min={0} max={1} step={0.05} onChange={(v) => restartWith(() => setD(v))} format={(v) => f2(v, 2)} />
             </>
           ) : (
             <>
-              <Slider label="Tamaño muestral $n$" value={nb} min={5} max={50} step={1} onChange={(v) => restartWith(() => setNb(Math.round(v)))} format={(v) => String(v)} />
-              <Slider label="Probabilidad verdadera $\theta$" value={pi} min={0.5} max={0.9} step={0.01} onChange={(v) => restartWith(() => setPi(v))} format={(v) => f2(v, 2)} />
+              <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={nb} min={5} max={50} step={1} onChange={(v) => restartWith(() => setNb(Math.round(v)))} format={(v) => String(v)} />
+              <Slider label={en ? "True probability $\\theta$" : "Probabilidad verdadera $\\theta$"} value={pi} min={0.5} max={0.9} step={0.01} onChange={(v) => restartWith(() => setPi(v))} format={(v) => f2(v, 2)} />
             </>
           )}
-          <Player stepper={st} label={(s) => `${(s + 1) * BATCH} réplicas`} />
+          <Player stepper={st} label={(s) => en ? `${(s + 1) * BATCH} replicates` : `${(s + 1) * BATCH} réplicas`} />
           <div>
-            <Button onClick={() => restartWith(() => setSeed((s) => s + 1))}>Otra simulación</Button>
+            <Button onClick={() => restartWith(() => setSeed((s) => s + 1))}>{en ? 'Another simulation' : 'Otra simulación'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Réplicas" value={String(shown)} />
-          <Readout label={`${label05}: simulada | exacta`} value={`${pctf(stats.le05)} ± ${f2(196 * mc, 1)} | ${pctf(exact05, 2)}`} emphasis color={sim.nullTrue && stats.le05 > ALPHA + 3 * mc ? 'var(--viz-8)' : undefined} />
-          <Readout label="$P(p \le 0.01)$: simulada | exacta" value={`${pctf(stats.le01)} | ${pctf(exact01, 2)}`} />
-          {model === 'binom' && <Readout label="Valores distintos que puede tomar $p$" value={String(nb + 1)} />}
+          <Readout label={en ? "Replicates" : "Réplicas"} value={String(shown)} />
+          <Readout label={`${label05}: ${en ? 'simulated | exact' : 'simulada | exacta'}`} value={`${pctf(stats.le05)} ± ${f2(196 * mc, 1)} | ${pctf(exact05, 2)}`} emphasis color={sim.nullTrue && stats.le05 > ALPHA + 3 * mc ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "$P(p \\le 0.01)$: simulated | exact" : "$P(p \\le 0.01)$: simulada | exacta"} value={`${pctf(stats.le01)} | ${pctf(exact01, 2)}`} />
+          {model === 'binom' && <Readout label={en ? "Distinct values $p$ can take" : "Valores distintos que puede tomar $p$"} value={String(nb + 1)} />}
           {note && (
             <Callout tone={note.tone}>
               <RichText text={note.text} />
@@ -204,26 +205,26 @@ export default function PValueUniform() {
       <div style={twoCols(narrow, 1.35)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Histograma de los valores $p$ (clases de 0.05; en rojo la región de rechazo $p \le 0.05$)" />
+            <RichText text={en ? "Histogram of $p$ values (bins of 0.05; rejection region $p \\le 0.05$ in red)" : "Histograma de los valores $p$ (clases de 0.05; en rojo la región de rechazo $p \\le 0.05$)"} />
           </div>
           <div ref={refL} style={{ minWidth: 0 }}>
-            <Frame width={wL} height={hH} m={mH} sx={sxH} sy={syH} xTicks={xTicksH} yTicks={yTicksH} xLabel="valor p" yLabel="densidad" ariaLabel="Histograma de los valores p simulados con la densidad esperada">
+            <Frame width={wL} height={hH} m={mH} sx={sxH} sy={syH} xTicks={xTicksH} yTicks={yTicksH} xLabel={en ? "p value" : "valor p"} yLabel={en ? "density" : "densidad"} ariaLabel={en ? "Histogram of simulated p values with expected density" : "Histograma de los valores p simulados con la densidad esperada"}>
               <path d={histPath(stats.dens, 0, bw, sxH, syH)} fill="var(--viz-1)" fillOpacity={0.38} stroke="var(--viz-1)" strokeWidth={1} />
               <path d={histPath(stats.dens.map((v, b) => (b === 0 ? v : 0)), 0, bw, sxH, syH)} fill="var(--viz-8)" fillOpacity={0.45} stroke="none" />
               <path d={linePath(theoStepX, theoStepY, sxH, syH)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
               <line x1={sxH(0)} x2={sxH(1)} y1={syH(1)} y2={syH(1)} stroke="var(--ink-3)" strokeDasharray="4 4" />
               <SvgText x={wL - mH.r - 4} y={syH(1) - 5} anchor="end" color="var(--ink-3)">
-                uniforme: 1
+                {en ? 'uniform: 1' : 'uniforme: 1'}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Función de distribución de $p$ frente a la diagonal" />
+            <RichText text={en ? "Distribution function of $p$ versus the diagonal" : "Función de distribución de $p$ frente a la diagonal"} />
           </div>
           <div ref={refR} style={{ minWidth: 0 }}>
-            <Frame width={wR} height={hE} m={mE} sx={sxE} sy={syE} xTicks={tickE} yTicks={tickE} xLabel="u" yLabel="P(p ≤ u)" ariaLabel="Función de distribución empírica de los valores p frente a la diagonal">
+            <Frame width={wR} height={hE} m={mE} sx={sxE} sy={syE} xTicks={tickE} yTicks={tickE} xLabel="u" yLabel="P(p ≤ u)" ariaLabel={en ? "Empirical distribution function of p values versus the diagonal" : "Función de distribución empírica de los valores p frente a la diagonal"}>
               <line x1={sxE(0)} y1={syE(0)} x2={sxE(1)} y2={syE(1)} stroke="var(--ink-3)" strokeDasharray="4 4" />
               <path d={linePath(gridU, theoCdf, sxE, syE)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
               <path d={linePath(gridU, ecdfPts, sxE, syE)} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
@@ -238,10 +239,10 @@ export default function PValueUniform() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'réplicas', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'rechazos con p ≤ 0.05', color: 'var(--viz-8)', kind: 'area' },
-            { label: 'distribución exacta', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'uniforme / diagonal', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'replicates' : 'réplicas', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'rejections at p ≤ 0.05' : 'rechazos con p ≤ 0.05', color: 'var(--viz-8)', kind: 'area' },
+            { label: en ? 'exact distribution' : 'distribución exacta', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? 'uniform / diagonal' : 'uniforme / diagonal', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Button, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import {
@@ -71,7 +73,8 @@ function spectrumAt(base: Base, beta: number) {
 
 const BXS = Array.from({ length: 301 }, (_, i) => (BETA_MAX * i) / 300);
 
-export default function SpikedBBP() {
+export default function SpikedBBP({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [g, setG] = useState(0.5);
   const [beta, setBeta] = useState(1.5);
@@ -172,35 +175,33 @@ export default function SpikedBBP() {
   const lamLabelRight = shown ? sxA(Math.min(shown.lam, X_MAX)) > wA - 110 : false;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Baja $\beta$ por debajo de $\sqrt\gamma$: el autovalor rojo se hunde en el borde del bulk y el autovector superior deja de apuntar a la señal. Pulsa «Barrer $\beta$» para trazar la transición entera con el mismo ruido."
+      hint={en ? "Lower $\\beta$ below $\\sqrt\\gamma$: the red eigenvalue sinks into the bulk edge and the leading eigenvector stops pointing toward the signal. Press “Sweep $\\beta$” to trace the transition with the same noise." : "Baja $\\beta$ por debajo de $\\sqrt\\gamma$: el autovalor rojo se hunde en el borde del bulk y el autovector superior deja de apuntar a la señal. Pulsa «Barrer $\\beta$» para trazar la transición entera con el mismo ruido."}
       controls={
         <>
-          <Slider label="Intensidad de la espiga $\beta$" value={beta} min={0} max={BETA_MAX} step={0.02} onChange={(v) => { setSweeping(false); setBeta(v); }} format={(v) => fix(v, 2)} color={red} />
-          <Slider label="Cociente $\gamma = d/n$" value={g} min={0.1} max={1} step={0.05} onChange={(v) => { setSweeping(false); setG(v); }} format={(v) => fix(v, 2)} />
+          <Slider label={en ? "Spike strength $\\beta$" : "Intensidad de la espiga $\\beta$"} value={beta} min={0} max={BETA_MAX} step={0.02} onChange={(v) => { setSweeping(false); setBeta(v); }} format={(v) => fix(v, 2)} color={red} />
+          <Slider label={en ? "Ratio $\\gamma = d/n$" : "Cociente $\\gamma = d/n$"} value={g} min={0.1} max={1} step={0.05} onChange={(v) => { setSweeping(false); setG(v); }} format={(v) => fix(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={() => { setHist([]); setSweeping(true); }} disabled={sweeping}>
-              Barrer β
-            </Button>
-            <Button onClick={() => { setSweeping(false); setSeed((s) => s + 1); }}>Otra muestra</Button>
+            <Button variant="primary" onClick={() => { setHist([]); setSweeping(true); }} disabled={sweeping}>{en ? "Sweep β" : "\n              Barrer β\n            "}</Button>
+            <Button onClick={() => { setSweeping(false); setSeed((s) => s + 1); }}>{en ? "New sample" : "Otra muestra"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Dimensión y umbral BBP $\sqrt\gamma$" value={`d = ${d};  ${fix(th, 3)}`} />
-          <Readout label="Mayor autovalor $\hat\lambda_1$; predicción" value={shown ? `${fix(shown.lam, 3)};  ${fix(pred.lam, 3)}` : '…'} emphasis color={red} />
-          <Readout label="Borde del bulk $(1 + \sqrt\gamma)^2$" value={fix(lp, 3)} />
-          <Readout label="$(\hat\lambda_1 - \mu_{TW})/\sigma_{TW}$ (más de 2 es raro sin señal)" value={shown ? fix(zTW, 1) : '…'} />
-          <Readout label="Solapamiento $\langle\hat{\vb{v}}_1, \vb{e}_1\rangle^2$; predicción" value={shown ? `${fix(shown.ov, 3)};  ${fix(pred.overlap, 3)}` : '…'} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Dimension and BBP threshold $\\sqrt\\gamma$" : "Dimensión y umbral BBP $\\sqrt\\gamma$"} value={`d = ${d};  ${fix(th, 3)}`} />
+          <Readout label={en ? "Largest eigenvalue $\\hat\\lambda_1$; prediction" : "Mayor autovalor $\\hat\\lambda_1$; predicción"} value={shown ? `${fix(shown.lam, 3)};  ${fix(pred.lam, 3)}` : '…'} emphasis color={red} />
+          <Readout label={en ? "Bulk edge $(1 + \\sqrt\\gamma)^2$" : "Borde del bulk $(1 + \\sqrt\\gamma)^2$"} value={fix(lp, 3)} />
+          <Readout label={en ? "$(\\hat\\lambda_1 - \\mu_{TW})/\\sigma_{TW}$ (above 2 is rare without signal)" : "$(\\hat\\lambda_1 - \\mu_{TW})/\\sigma_{TW}$ (más de 2 es raro sin señal)"} value={shown ? fix(zTW, 1) : '…'} />
+          <Readout label={en ? "Overlap $\\langle\\hat{\\vb{v}}_1, \\vb{e}_1\\rangle^2$; prediction" : "Solapamiento $\\langle\\hat{\\vb{v}}_1, \\vb{e}_1\\rangle^2$; predicción"} value={shown ? `${fix(shown.ov, 3)};  ${fix(pred.overlap, 3)}` : '…'} emphasis color="var(--viz-1)" />
           <Callout tone={pred.above ? 'good' : 'warn'}>
             <RichText
               text={
                 pred.above
-                  ? `$\\beta = ${fix(beta, 2)} > \\sqrt\\gamma$: la espiga sale del bulk y PCA ve la señal, aunque con solapamiento ${fix(pred.overlap, 2)}, no 1.`
-                  : `$\\beta = ${fix(beta, 2)} \\le \\sqrt\\gamma$: en el límite, el mayor autovalor se queda en el borde y el autovector superior es ortogonal a la señal. PCA no la ve.`
+                  ? en ? `$\\beta = ${fix(beta, 2)} > \\sqrt\\gamma$: the spike leaves the bulk and PCA sees the signal, though with overlap ${fix(pred.overlap, 2)}, not 1.` : `$\\beta = ${fix(beta, 2)} > \\sqrt\\gamma$: la espiga sale del bulk y PCA ve la señal, aunque con solapamiento ${fix(pred.overlap, 2)}, no 1.`
+                  : en ? `$\\beta = ${fix(beta, 2)} \\le \\sqrt\\gamma$: in the limit, the largest eigenvalue remains at the edge and the leading eigenvector is orthogonal to the signal. PCA cannot see it.` : `$\\beta = ${fix(beta, 2)} \\le \\sqrt\\gamma$: en el límite, el mayor autovalor se queda en el borde y el autovector superior es ortogonal a la señal. PCA no la ve.`
               }
             />
           </Callout>
@@ -210,10 +211,10 @@ export default function SpikedBBP() {
       <div style={twoCols(narrow, 1.25)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Autovalores de $\hat{\mat{\Sigma}}$ con $\mat{\Sigma} = \mat{I} + \beta\,\vb{e}_1\vb{e}_1\T$" />
+            <RichText text={en ? "Eigenvalues of $\\hat{\\mat{\\Sigma}}$ with $\\mat{\\Sigma} = \\mat{I} + \\beta\\,\\vb{e}_1\\vb{e}_1\\T$" : "Autovalores de $\\hat{\\mat{\\Sigma}}$ con $\\mat{\\Sigma} = \\mat{I} + \\beta\\,\\vb{e}_1\\vb{e}_1\\T$"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, X_MAX, 6)} yTicks={linearTicks(0, yMax, 3)} xLabel="autovalor" ariaLabel="Histograma de autovalores con el mayor destacado">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, X_MAX, 6)} yTicks={linearTicks(0, yMax, 3)} xLabel={en ? "eigenvalue" : "autovalor"} ariaLabel={en ? "Eigenvalue histogram with the largest highlighted" : "Histograma de autovalores con el mayor destacado"}>
               {h &&
                 h.dens.map((dv, k) => {
                   const x0 = sxA(k * h.w);
@@ -237,29 +238,27 @@ export default function SpikedBBP() {
                 </g>
               )}
               {!shown && (
-                <SvgText x={(mA.l + wA - mA.r) / 2} y={hA / 2} anchor="middle" color="var(--ink-3)">
-                  calculando…
-                </SvgText>
+                <SvgText x={(mA.l + wA - mA.r) / 2} y={hA / 2} anchor="middle" color="var(--ink-3)">{en ? "calculating…" : "\n                  calculando…\n                "}</SvgText>
               )}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'autovalores de $\\hat{\\mat{\\Sigma}}$', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'Marchenko-Pastur y su borde', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'mayor autovalor', color: red, kind: 'dot' },
-                { label: 'predicción BBP', color: 'var(--ink-2)', kind: 'dash' },
+                { label: (en ? "eigenvalues of $\\hat{\\mat{\\Sigma}}$" : 'autovalores de $\\hat{\\mat{\\Sigma}}$'), color: 'var(--viz-1)', kind: 'area' },
+                { label: (en ? "Marchenko–Pastur and its edge" : 'Marchenko-Pastur y su borde'), color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "largest eigenvalue" : 'mayor autovalor'), color: red, kind: 'dot' },
+                { label: (en ? "BBP prediction" : 'predicción BBP'), color: 'var(--ink-2)', kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Solapamiento $\langle\hat{\vb{v}}_1, \vb{e}_1\rangle^2$ frente a $\beta$" />
+            <RichText text={en ? "Overlap $\\langle\\hat{\\vb{v}}_1, \\vb{e}_1\\rangle^2$ versus $\\beta$" : "Solapamiento $\\langle\\hat{\\vb{v}}_1, \\vb{e}_1\\rangle^2$ frente a $\\beta$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, BETA_MAX, 6)} yTicks={linearTicks(0, 1, 4)} xLabel="intensidad de la espiga β" ariaLabel="Solapamiento del primer autovector con la señal frente a la intensidad">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, BETA_MAX, 6)} yTicks={linearTicks(0, 1, 4)} xLabel={en ? "spike strength β" : "intensidad de la espiga β"} ariaLabel={en ? "Leading eigenvector overlap with signal versus strength" : "Solapamiento del primer autovector con la señal frente a la intensidad"}>
               <rect x={sxB(0)} y={mB.t} width={Math.max(0, sxB(th) - sxB(0))} height={hB - mB.b - mB.t} fill="var(--ink-3)" opacity={0.1} />
               <line x1={sxB(th)} x2={sxB(th)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 4" />
               <SvgText x={sxB(th) + 5} y={mB.t + 12} color="var(--ink-2)">
@@ -278,8 +277,8 @@ export default function SpikedBBP() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'simulación (cada β visitado)', color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'límite $(1 - \\gamma/\\beta^2)/(1 + \\gamma/\\beta)$', color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "simulation (each visited β)" : 'simulación (cada β visitado)'), color: 'var(--viz-1)', kind: 'dot' },
+                { label: (en ? "limit $(1 - \\gamma/\\beta^2)/(1 + \\gamma/\\beta)$" : 'límite $(1 - \\gamma/\\beta^2)/(1 + \\gamma/\\beta)$'), color: 'var(--ink-2)', kind: 'line' },
               ]}
             />
           </div>

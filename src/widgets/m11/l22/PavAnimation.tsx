@@ -22,7 +22,8 @@ const C_BLK = 'var(--viz-3)';
 const C_BAD = 'var(--viz-8)';
 const C_NEW = 'var(--viz-2)';
 
-export default function PavAnimation() {
+export default function PavAnimation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [mode, setMode] = useState<Mode>('bin');
@@ -76,9 +77,15 @@ export default function PavAnimation() {
   const isBad = (k: number) => fr.violation && (k === last || k === last - 1);
   const isNew = (k: number) => fr.event === 'fusion' && k === last && !fr.violation;
   const isNewViol = (k: number) => fr.event === 'fusion' && k === last;
-  const span = (b: Block) => (b.start === b.end ? `${b.start + 1}` : `${b.start + 1} a ${b.end + 1}`);
+  const span = (b: Block) => (b.start === b.end ? `${b.start + 1}` : `${b.start + 1} ${english ? 'to' : 'a'} ${b.end + 1}`);
 
   const text = (() => {
+    if (english) {
+      if (fr.event === 'inicio') return 'The block stack is empty. PAV reads data by score, from left to right.';
+      if (fr.event === 'fin') return `Done: ${fr.blocks.length} non-decreasing blocks and no violations. Fitted values are block means and match the slopes of the convex minorant in the lower diagram.`;
+      if (fr.event === 'lectura') { const b = fr.blocks[last]; const base = `Read data point ${b.start + 1} ($y = ${num(y[b.start], 2)}$) as a new block.`; return fr.violation ? `${base} It is below the previous block (${num(fr.blocks[last - 1].v, 2)}): a violation requires merging.` : `${base} It does not decrease from the previous block: keep it.`; }
+      const [A, B] = fr.merged!; const M = fr.blocks[last]; const base = `Merge blocks ${span(A)} (mean ${num(A.v, 2)}) and ${span(B)} (mean ${num(B.v, 2)}) into their weighted mean ${num(M.v, 2)}.`; return fr.violation ? `${base} The merged block is below the preceding one (${num(fr.blocks[last - 1].v, 2)}): check backwards again.` : `${base} There is no longer a violation with the previous block.`;
+    }
     if (fr.event === 'inicio') return 'La pila de bloques está vacía. PAV lee los datos en orden de puntuación, de izquierda a derecha.';
     if (fr.event === 'fin') return `Fin: ${fr.blocks.length} bloques no decrecientes y ninguna violación. Los valores ajustados son las medias de los bloques, y coinciden con las pendientes del minorante convexo del diagrama inferior.`;
     if (fr.event === 'lectura') {
@@ -108,11 +115,11 @@ export default function PavAnimation() {
   return (
     <Widget
       onReset={reset}
-      hint={mode === 'bin' ? 'Avanza paso a paso o reproduce. Pulsa un punto para cambiar su etiqueta entre 0 y 1: la animación salta a la solución nueva.' : 'Avanza paso a paso: el área de cada punto es su peso, y la fusión usa la media ponderada.'}
+      hint={english ? (mode === 'bin' ? 'Step through or play. Select a point to toggle its label between 0 and 1: the animation jumps to the new solution.' : 'Step through: point area is its weight, and merging uses the weighted mean.') : mode === 'bin' ? 'Avanza paso a paso o reproduce. Pulsa un punto para cambiar su etiqueta entre 0 y 1: la animación salta a la solución nueva.' : 'Avanza paso a paso: el área de cada punto es su peso, y la fusión usa la media ponderada.'}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={english ? "Data" : "Datos"}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -120,19 +127,19 @@ export default function PavAnimation() {
               setJumpEnd(true);
             }}
             options={[
-              { value: 'bin', label: 'Etiquetas 0/1' },
-              { value: 'real', label: 'Valores con pesos' },
+              { value: 'bin', label: english ? '0/1 labels' : 'Etiquetas 0/1' },
+              { value: 'real', label: english ? 'Weighted values' : 'Valores con pesos' },
             ]}
           />
-          <Player stepper={st} label={(s) => `paso ${s} de ${frames.length - 1}`} />
+          <Player stepper={st} label={(s) => english ? `step ${s} of ${frames.length - 1}` : `paso ${s} de ${frames.length - 1}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Datos leídos" value={`${fr.processed} de ${n}`} />
-          <Readout label="Bloques en la pila" value={String(fr.blocks.length)} />
-          <Readout label="Fusiones hasta ahora" value={String(fr.merges)} />
-          <Readout label="Error cuadrático ponderado (datos leídos)" value={num(sse, 3)} emphasis={fr.event === 'fin'} />
+          <Readout label={english ? "Data points read" : "Datos leídos"} value={`${fr.processed} ${english ? "of" : "de"} ${n}`} />
+          <Readout label={english ? "Blocks on the stack" : "Bloques en la pila"} value={String(fr.blocks.length)} />
+          <Readout label={english ? "Merges so far" : "Fusiones hasta ahora"} value={String(fr.merges)} />
+          <Readout label={english ? "Weighted squared error (data read)" : "Error cuadrático ponderado (datos leídos)"} value={num(sse, 3)} emphasis={fr.event === 'fin'} />
           <Callout tone={fr.violation ? 'warn' : fr.event === 'fin' ? 'good' : 'info'}>
             <RichText text={text} />
           </Callout>
@@ -141,7 +148,7 @@ export default function PavAnimation() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={mode === 'bin' ? 'Etiquetas ordenadas por la puntuación del modelo y bloques de PAV' : 'Valores ordenados por la puntuación y bloques de PAV'} />
+          <RichText text={english ? (mode === 'bin' ? 'Labels ordered by model score and PAV blocks' : 'Values ordered by score and PAV blocks') : mode === 'bin' ? 'Etiquetas ordenadas por la puntuación del modelo y bloques de PAV' : 'Valores ordenados por la puntuación y bloques de PAV'} />
         </div>
         <Frame
           width={W}
@@ -151,8 +158,8 @@ export default function PavAnimation() {
           sy={sy}
           xTicks={Array.from({ length: n }, (_, i) => ({ v: i, label: narrow && i % 2 ? '' : String(i + 1) }))}
           yTicks={mode === 'bin' ? [{ v: 0, label: '0' }, { v: 0.5, label: '0.5' }, { v: 1, label: '1' }] : linearTicks(0, 6, 3)}
-          xLabel="posición en el orden de puntuación"
-          ariaLabel="Datos y bloques del algoritmo PAV"
+          xLabel={english ? "position in score order" : "posición en el orden de puntuación"}
+          ariaLabel={english ? "PAV algorithm data and blocks" : "Datos y bloques del algoritmo PAV"}
           clip={false}
         >
           {fr.blocks.map((b, k) => {
@@ -187,30 +194,30 @@ export default function PavAnimation() {
                 style={{ cursor: mode === 'bin' ? 'pointer' : 'default' }}
                 onClick={() => toggle(i)}
                 role={mode === 'bin' ? 'button' : undefined}
-                aria-label={mode === 'bin' ? `cambiar la etiqueta del dato ${i + 1}` : undefined}
+                aria-label={mode === 'bin' ? english ? `toggle label of data point ${i + 1}` : `cambiar la etiqueta del dato ${i + 1}` : undefined}
               />
             );
           })}
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="Diagrama de sumas acumuladas $(W_k, S_k)$ y poligonal por los extremos de los bloques" />
+          <RichText text={english ? "Cumulative sum diagram $(W_k, S_k)$ and polyline through block endpoints" : "Diagrama de sumas acumuladas $(W_k, S_k)$ y poligonal por los extremos de los bloques"} />
         </div>
-        <Frame width={W} height={H2} m={mg2} sx={cx} sy={cy} xTicks={linearTicks(0, Wt, 5)} yTicks={linearTicks(sMin, sMax, 4)} xLabel="peso acumulado W" ariaLabel="Diagrama de sumas acumuladas y minorante convexo">
+        <Frame width={W} height={H2} m={mg2} sx={cx} sy={cy} xTicks={linearTicks(0, Wt, 5)} yTicks={linearTicks(sMin, sMax, 4)} xLabel={english ? "cumulative weight W" : "peso acumulado W"} ariaLabel={english ? "Cumulative sums and greatest convex minorant" : "Diagrama de sumas acumuladas y minorante convexo"}>
           {cumW.map((x, k) => (
             <circle key={`c${k}`} cx={cx(x)} cy={cy(cumS[k])} r={3} fill={k <= fr.processed ? C_PT : 'var(--viz-surface)'} stroke={C_PT} strokeWidth={1.2} opacity={k <= fr.processed ? 0.9 : 0.4} />
           ))}
           {poly && <path d={poly} fill="none" stroke={fr.violation ? C_BAD : fr.event === 'fin' ? C_BLK : C_NEW} strokeWidth={2.2} />}
           <SvgText x={cx(0) + 6} y={mg2.t + 10} size={10.5} weight={500} color="var(--ink-3)">
-            {'S = suma de w·y'}
+            {english ? 'S = sum of w·y' : 'S = suma de w·y'}
           </SvgText>
         </Frame>
       </div>
       <Legend
         items={[
-          { label: 'dato (relleno: ya leído)', color: C_PT, kind: 'dot' },
-          { label: 'bloque estable', color: C_BLK, kind: 'line' },
-          { label: 'bloques que violan', color: C_BAD, kind: 'line' },
-          { label: 'bloque recién fusionado', color: C_NEW, kind: 'line' },
+          { label: english ? 'data point (filled: already read)' : 'dato (relleno: ya leído)', color: C_PT, kind: 'dot' },
+          { label: english ? 'stable block' : 'bloque estable', color: C_BLK, kind: 'line' },
+          { label: english ? 'violating blocks' : 'bloques que violan', color: C_BAD, kind: 'line' },
+          { label: english ? 'newly merged block' : 'bloque recién fusionado', color: C_NEW, kind: 'line' },
         ]}
       />
     </Widget>

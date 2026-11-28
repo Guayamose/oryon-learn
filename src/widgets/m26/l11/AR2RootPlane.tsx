@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Draggable, Legend, Plot, PointMark, Polygon, Readout, Segment, Segmented, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -46,7 +48,9 @@ const unitCircle: Vec2[] = Array.from({ length: 101 }, (_, i) => {
 });
 
 /** Los puntos son inversos de raíces del polinomio en B, no las raíces del polinomio mismo. */
-export default function AR2RootPlane() {
+export default function AR2RootPlane({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [mode, setMode] = useState<Mode>('complex');
   const [radius, setRadius] = useState(0.9);
   const [angle, setAngle] = useState(0.6);
@@ -81,86 +85,83 @@ export default function AR2RootPlane() {
     setRadius(Math.min(MAX_ROOT, rawRadius));
     if (rawRadius > 1e-9) setAngle(Math.atan2(positiveY, x));
   };
-  return <Widget layout="bottom" hint="Arrastra los puntos o usa los deslizadores. Prueba raíces conjugadas próximas al círculo y después crúzalo." onReset={() => {
+  return <Widget locale={locale} layout="bottom" hint={tr("Arrastra los puntos o usa los deslizadores. Prueba raíces conjugadas próximas al círculo y después crúzalo.")} onReset={() => {
     setMode('complex'); setRadius(0.9); setAngle(0.6); setRoot1(0.7); setRoot2(-0.3); setSeed(INITIAL_SEED);
   }} controls={<>
-    <Segmented label="Inversos de las raíces" value={mode} onChange={setMode} options={[
-      { value: 'complex', label: 'Par conjugado' }, { value: 'real', label: 'Dos reales' },
+    <Segmented label={tr("Inversos de las raíces")} value={mode} onChange={setMode} options={[
+      { value: 'complex', label: tr("Par conjugado") }, { value: 'real', label: tr("Dos reales") },
     ]} />
     {mode === 'complex' ? <>
-      <Slider label="Módulo r" value={radius} min={0} max={MAX_ROOT} step={0.01} onChange={setRadius} />
-      <Slider label="Ángulo θ en radianes" value={angle} min={0} max={Math.PI} step={0.01} onChange={setAngle} />
+      <Slider label={tr("Módulo r")} value={radius} min={0} max={MAX_ROOT} step={0.01} onChange={setRadius} />
+      <Slider label={tr("Ángulo θ en radianes")} value={angle} min={0} max={Math.PI} step={0.01} onChange={setAngle} />
     </> : <>
-      <Slider label="Primer inverso real" value={root1} min={-MAX_ROOT} max={MAX_ROOT} step={0.01} onChange={setRoot1} />
-      <Slider label="Segundo inverso real" value={root2} min={-MAX_ROOT} max={MAX_ROOT} step={0.01} onChange={setRoot2} />
+      <Slider label={tr("Primer inverso real")} value={root1} min={-MAX_ROOT} max={MAX_ROOT} step={0.01} onChange={setRoot1} />
+      <Slider label={tr("Segundo inverso real")} value={root2} min={-MAX_ROOT} max={MAX_ROOT} step={0.01} onChange={setRoot2} />
     </>}
-    <Button onClick={() => setSeed((old) => old + 1)}>Nuevas innovaciones</Button>
+    <Button onClick={() => setSeed((old) => old + 1)}>{""}{tr("Nuevas innovaciones")}{""}</Button>
   </>} readouts={<>
     <Readout label="φ₁" value={num(phi1, 3)} />
     <Readout label="φ₂" value={num(phi2, 3)} />
-    <Readout label="Módulo máximo de los inversos" value={num(maximumModulus, 3)} />
-    <Readout label="Régimen causal" value={stable ? 'Estable' : onBoundary ? 'En la frontera' : 'Fuera de la región estable'} />
-    <Readout label="Periodo de fase de las raíces" value={period === null ? 'No definido para estas raíces' : `${num(period, 2)} pasos`} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Módulo máximo de los inversos")} value={num(maximumModulus, 3)} />
+    <Readout label={tr("Régimen causal")} value={stable ? tr("Estable") : onBoundary ? tr("En la frontera") : tr("Fuera de la región estable")} />
+    <Readout label={tr("Periodo de fase de las raíces")} value={period === null ? tr("No definido para estas raíces") : `${num(period, 2)}${en ? " steps" : " pasos"}`} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      En Xₜ=φ₁Xₜ₋₁+φ₂Xₜ₋₂+εₜ, con innovaciones normales independientes de varianza uno, los puntos son r₁ y r₂ tales que 1−φ₁z−φ₂z²=(1−r₁z)(1−r₂z). Por tanto φ₁=r₁+r₂ y φ₂=−r₁r₂. Los puntos representan inversos de las raíces en z; un inverso cero corresponde a una raíz en el infinito.
-    </p>
+      {"\n      "}{tr("En Xₜ=φ₁Xₜ₋₁+φ₂Xₜ₋₂+εₜ, con innovaciones normales independientes de varianza uno, los puntos son r₁ y r₂ tales que 1−φ₁z−φ₂z²=(1−r₁z)(1−r₂z). Por tanto φ₁=r₁+r₂ y φ₂=−r₁r₂. Los puntos representan inversos de las raíces en z; un inverso cero corresponde a una raíz en el infinito.")}{"\n    "}</p>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 310px), 1fr))', gap: '0.8rem' }}>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>Plano de inversos de raíces</p>
-        <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} equal height={230} grid="major" xStep={1} yStep={1} ariaLabel="Inversos de raíces en el plano complejo, con círculo unidad">
+        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{""}{tr("Plano de inversos de raíces")}{""}</p>
+        <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} equal height={230} grid="major" xStep={1} yStep={1} ariaLabel={tr("Inversos de raíces en el plano complejo, con círculo unidad")}>
           <Curve points={unitCircle} color="var(--ink-2)" width={1.4} dashed />
           {mode === 'complex' ? <>
             <PointMark at={second} color="var(--viz-3)" r={6} />
-            <Draggable value={first} onChange={complexChange} color="var(--viz-1)" name="Inverso superior conjugado" />
+            <Draggable value={first} onChange={complexChange} color="var(--viz-1)" name={tr("Inverso superior conjugado")} />
           </> : <>
-            <Draggable value={second} onChange={([x]) => setRoot2(clamp(x, -MAX_ROOT, MAX_ROOT))} color="var(--viz-3)" name="Segundo inverso real" />
-            <Draggable value={first} onChange={([x]) => setRoot1(clamp(x, -MAX_ROOT, MAX_ROOT))} color="var(--viz-1)" name="Primer inverso real" />
+            <Draggable value={second} onChange={([x]) => setRoot2(clamp(x, -MAX_ROOT, MAX_ROOT))} color="var(--viz-3)" name={tr("Segundo inverso real")} />
+            <Draggable value={first} onChange={([x]) => setRoot1(clamp(x, -MAX_ROOT, MAX_ROOT))} color="var(--viz-1)" name={tr("Primer inverso real")} />
           </>}
         </Plot>
-        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Parte real horizontal; parte imaginaria vertical</div>
+        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Parte real horizontal; parte imaginaria vertical")}{""}</div>
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>Triángulo de estabilidad en (φ₁, φ₂)</p>
-        <Plot x={[-2.5, 2.5]} y={[-1.5, 1.5]} equal={false} height={230} grid="major" xStep={1} yStep={1} ariaLabel="Triángulo de estabilidad y coeficientes actuales">
+        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{""}{tr("Triángulo de estabilidad en (φ₁, φ₂)")}{""}</p>
+        <Plot x={[-2.5, 2.5]} y={[-1.5, 1.5]} equal={false} height={230} grid="major" xStep={1} yStep={1} ariaLabel={tr("Triángulo de estabilidad y coeficientes actuales")}>
           <Polygon points={[[-2, -1], [2, -1], [0, 1]]} fill="var(--viz-3)" fillOpacity={0.12} stroke="var(--viz-3)" />
           <PointMark at={[phi1, phi2]} color="var(--viz-2)" r={6} />
         </Plot>
-        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>φ₁ horizontal; φ₂ vertical. La frontera queda excluida.</div>
+        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("φ₁ horizontal; φ₂ vertical. La frontera queda excluida.")}{""}</div>
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>Una trayectoria simulada</p>
-        <Plot x={[-30, N + 7]} y={[bottom, maximum + padding]} axes={false} grid="major" xStep={50} equal={false} height={230} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Trayectoria simulada del AR dos">
+        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{""}{tr("Una trayectoria simulada")}{""}</p>
+        <Plot x={[-30, N + 7]} y={[bottom, maximum + padding]} axes={false} grid="major" xStep={50} equal={false} height={230} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Trayectoria simulada del AR dos")}>
           <FrameLabels xTicks={[0, 50, 100]} yTicks={[minimum, (minimum + maximum) / 2, maximum]} xAt={0} labelY={minimum - 1.5 * padding} />
           <Curve points={curve} color="var(--viz-1)" width={1.5} />
         </Plot>
         <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          Tiempo de la trayectoria mostrada{scalePower > 0 ? `; valores divididos por 10^${scalePower}` : ''}
+          {"\n          "}{tr("Tiempo de la trayectoria mostrada")}{""}{scalePower > 0 ? `${en ? "; values divided by 10^" : "; valores divididos por 10^"}${scalePower}` : ''}
         </div>
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>ACF teórica del modelo causal</p>
+        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{""}{tr("ACF teórica del modelo causal")}{""}</p>
         {acf ? <>
-          <Plot x={[-3, LAGS + 1]} y={[-1.45, 1.15]} axes={false} grid="major" xStep={5} yStep={0.5} equal={false} height={230} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Autocorrelación teórica del AR dos estable">
+          <Plot x={[-3, LAGS + 1]} y={[-1.45, 1.15]} axes={false} grid="major" xStep={5} yStep={0.5} equal={false} height={230} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Autocorrelación teórica del AR dos estable")}>
             <FrameLabels xTicks={[0, 5, 10, 15, 20]} yTicks={[-1, 0, 1]} xAt={0} labelY={-1.32} />
             <Segment from={[0, 0]} to={[LAGS, 0]} color="var(--ink-2)" width={1} />
             {acf.map((value, lag) => <Segment key={lag} from={[lag, 0]} to={[lag, value]} color="var(--viz-3)" width={3} />)}
           </Plot>
-          <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Retardo h</div>
-        </> : <p style={{ padding: '1rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>No se muestra ACF causal estacionaria: algún inverso está en el círculo unidad o fuera de él.</p>}
+          <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Retardo h")}{""}</div>
+        </> : <p style={{ padding: '1rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("No se muestra ACF causal estacionaria: algún inverso está en el círculo unidad o fuera de él.")}{""}</p>}
       </div>
     </div>
     <Legend items={[
-      { label: 'Primer inverso o conjugado superior', color: 'var(--viz-1)', kind: 'dot' },
-      { label: 'Segundo inverso', color: 'var(--viz-3)', kind: 'dot' },
-      { label: 'Coeficientes AR(2)', color: 'var(--viz-2)', kind: 'dot' },
+      { label: tr("Primer inverso o conjugado superior"), color: 'var(--viz-1)', kind: 'dot' },
+      { label: tr("Segundo inverso"), color: 'var(--viz-3)', kind: 'dot' },
+      { label: tr("Coeficientes AR(2)"), color: 'var(--viz-2)', kind: 'dot' },
     ]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      La estabilidad causal requiere ambos módulos estrictamente menores que uno; equivale al interior del triángulo φ₂&gt;−1, φ₁+φ₂&lt;1 y φ₂−φ₁&lt;1. Si los puntos son conjugados no reales, el ángulo θ determina un periodo de fase 2π/θ; puede ser no entero y describe la oscilación de las raíces, no una promesa de ciclos regulares en una muestra ruidosa.
-    </p>
+      {"\n      "}{tr("La estabilidad causal requiere ambos módulos estrictamente menores que uno; equivale al interior del triángulo φ₂>−1, φ₁+φ₂<1 y φ₂−φ₁<1. Si los puntos son conjugados no reales, el ángulo θ determina un periodo de fase 2π/θ; puede ser no entero y describe la oscilación de las raíces, no una promesa de ciclos regulares en una muestra ruidosa.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      La ACF teórica estable usa ρ(1)=φ₁/(1−φ₂) y ρ(h)=φ₁ρ(h−1)+φ₂ρ(h−2). La trayectoria parte de dos ceros: dentro de la región estable se descartan {BURN} pasos, una aproximación que puede ser insuficiente muy cerca de la frontera; fuera de ella se muestra el transitorio desde cero sin quemado. Una realización finita puede crecer mucho sin que cada paso aumente.
-    </p>
+      {"\n      "}{tr("La ACF teórica estable usa ρ(1)=φ₁/(1−φ₂) y ρ(h)=φ₁ρ(h−1)+φ₂ρ(h−2). La trayectoria parte de dos ceros: dentro de la región estable se descartan")}{" "}{BURN} {" "}{tr("pasos, una aproximación que puede ser insuficiente muy cerca de la frontera; fuera de ella se muestra el transitorio desde cero sin quemado. Una realización finita puede crecer mucho sin que cada paso aumente.")}{"\n    "}</p>
   </Widget>;
 }

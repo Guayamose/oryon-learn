@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Widget, Select, Segmented, Toggle, Button, Readout, Callout, RichText, Tex, ControlGroup, rng, useWidth } from '@/widgets/kit';
 import { GraphView, NODE_NAMES, evalF, parseFormula, structFromEdges, toTex, type Formula, type Struct } from './lib';
@@ -64,7 +66,8 @@ const cellBase: CSSProperties = {
   font: '600 0.85rem var(--font-sans)',
 };
 
-export default function EvaluationGame() {
+export default function EvaluationGame({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [sKey, setSKey] = useState<StructKey>('ciclo');
   const [fKey, setFKey] = useState<FormKey>('AE');
   const [role, setRole] = useState<Role>('V');
@@ -179,8 +182,8 @@ export default function EvaluationGame() {
 
   const log: string[] = moves.map((d, i) => {
     const who: Role = game.prefix[i].q === 'ex' ? 'V' : 'R';
-    const you = who === role ? ' (tú)' : '';
-    return `${who === 'V' ? 'Verificador' : 'Refutador'}${you}: $${game.prefix[i].v} = \\mathsf{${NODE_NAMES[d]}}$`;
+    const you = who === role ? (en ? ' (you)' : ' (tú)') : '';
+    return `${who === 'V' ? tr("Verificador") : tr("Refutador")}${you}: $${game.prefix[i].v} = \\mathsf{${NODE_NAMES[d]}}$`;
   });
 
   // tabla φ(v1, v2): filas = primera variable cuantificada, columnas = segunda
@@ -199,40 +202,40 @@ export default function EvaluationGame() {
 
   const status = (() => {
     if (!done) {
-      if (mover === role) return { tone: 'info' as const, text: `Te toca: elige un valor para $${game.prefix[level].v}$ pulsando un nodo.` };
-      return { tone: 'info' as const, text: `La máquina, como ${ROLE_NAME[machine]}, está eligiendo $${game.prefix[level].v}$...` };
+      if (mover === role) return { tone: 'info' as const, text: en ? `Your turn: choose a value for $${game.prefix[level].v}$ by clicking a node.` : `Te toca: elige un valor para $${game.prefix[level].v}$ pulsando un nodo.` };
+      return { tone: 'info' as const, text: en ? `The machine, as ${tr(ROLE_NAME[machine])}, is choosing $${game.prefix[level].v}$...` : `La máquina, como ${ROLE_NAME[machine]}, está eligiendo $${game.prefix[level].v}$...` };
     }
     const youWon = winner === role;
     const youHad = (role === 'V') === truth;
-    if (youWon) return { tone: 'good' as const, text: youHad ? `Has ganado. Tu bando tenía estrategia ganadora: la fórmula es ${truth ? 'verdadera' : 'falsa'}.` : 'Has ganado.' };
-    if (youHad) return { tone: 'warn' as const, text: `Has perdido, pero tu bando tenía estrategia ganadora (la fórmula es ${truth ? 'verdadera' : 'falsa'}). Activa «Mostrar jugadas ganadoras» y repite.` };
-    return { tone: 'warn' as const, text: `Has perdido, y no había nada que hacer: la fórmula es ${truth ? 'verdadera' : 'falsa'}, así que el ${truth ? 'verificador' : 'refutador'} gana contra cualquier jugada. Cambia de bando o de fórmula.` };
+    if (youWon) return { tone: 'good' as const, text: youHad ? `${en ? 'You won. Your side had a winning strategy: the formula is' : 'Has ganado. Tu bando tenía estrategia ganadora: la fórmula es'} ${truth ? tr("verdadera") : tr("falsa")}.` : tr("Has ganado.") };
+    if (youHad) return { tone: 'warn' as const, text: en ? `You lost, but your side had a winning strategy (the formula is ${truth ? tr("verdadera") : tr("falsa")}). Enable “Show winning moves” and try again.` : `Has perdido, pero tu bando tenía estrategia ganadora (la fórmula es ${truth ? tr("verdadera") : tr("falsa")}). Activa «Mostrar jugadas ganadoras» y repite.` };
+    return { tone: 'warn' as const, text: en ? `You lost and no winning strategy existed: the formula is ${truth ? tr("verdadera") : tr("falsa")}, so the ${truth ? tr("verificador") : tr("refutador")} wins against any play. Change sides or formula.` : `Has perdido, y no había nada que hacer: la fórmula es ${truth ? tr("verdadera") : tr("falsa")}, así que el ${truth ? tr("verificador") : tr("refutador")} gana contra cualquier jugada. Cambia de bando o de fórmula.` };
   })();
 
   const graphW = narrow ? Math.min(width, 320) : 270;
   const graphH = narrow ? 240 : 270;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Juega una partida, cambia de fórmula y vuelve a jugar. La máquina juega siempre lo mejor posible: ¿cuándo puedes ganarle?"
+      hint={tr("Juega una partida, cambia de fórmula y vuelve a jugar. La máquina juega siempre lo mejor posible: ¿cuándo puedes ganarle?")}
       controls={
         <>
-          <Select label="Grafo" value={sKey} options={(Object.keys(STRUCTS) as StructKey[]).map((k) => ({ value: k, label: STRUCTS[k].label }))} onChange={(k) => { setSKey(k); newGame(); }} />
-          <Select label="Fórmula" value={fKey} options={(Object.keys(FORMULAS) as FormKey[]).map((k) => ({ value: k, label: FORMULAS[k].label }))} onChange={(k) => { setFKey(k); newGame(); }} />
-          <Segmented label="Juegas como" value={role} options={[{ value: 'V', label: 'Verificador (∃)' }, { value: 'R', label: 'Refutador (∀)' }]} onChange={(r) => { setRole(r); newGame(); }} />
+          <Select label={tr("Grafo")} value={sKey} options={(Object.keys(STRUCTS) as StructKey[]).map((k) => ({ value: k, label: tr(STRUCTS[k].label) }))} onChange={(k) => { setSKey(k); newGame(); }} />
+          <Select label={tr("Fórmula")} value={fKey} options={(Object.keys(FORMULAS) as FormKey[]).map((k) => ({ value: k, label: FORMULAS[k].label }))} onChange={(k) => { setFKey(k); newGame(); }} />
+          <Segmented label={tr("Juegas como")} value={role} options={[{ value: 'V', label: tr("Verificador (∃)") }, { value: 'R', label: tr("Refutador (∀)") }]} onChange={(r) => { setRole(r); newGame(); }} />
           <ControlGroup>
-            <Toggle label="Mostrar jugadas ganadoras" checked={showStrategy} onChange={setShowStrategy} />
-            <Toggle label="Mostrar el cálculo de Tarski" checked={showTarski} onChange={setShowTarski} />
+            <Toggle label={tr("Mostrar jugadas ganadoras")} checked={showStrategy} onChange={setShowStrategy} />
+            <Toggle label={tr("Mostrar el cálculo de Tarski")} checked={showTarski} onChange={setShowTarski} />
           </ControlGroup>
-          <Button variant="primary" onClick={newGame}>Nueva partida</Button>
+          <Button variant="primary" onClick={newGame}>{""}{tr("Nueva partida")}{""}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Marcador" value={`tú ${score.you} · máquina ${score.machine}`} />
-          {(showTarski || done) && <Readout label="Valor de verdad" value={truth ? 'verdadera' : 'falsa'} emphasis />}
-          {showTarski && <Readout label="Estrategia ganadora del" value={truth ? 'verificador' : 'refutador'} />}
+          <Readout label={tr("Marcador")} value={`${en ? "you" : "tú"} ${score.you} · ${en ? "machine" : "máquina"} ${score.machine}`} />
+          {(showTarski || done) && <Readout label={tr("Valor de verdad")} value={truth ? tr("verdadera") : tr("falsa")} emphasis />}
+          {showTarski && <Readout label={tr("Estrategia ganadora del")} value={truth ? tr("verificador") : tr("refutador")} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -241,15 +244,15 @@ export default function EvaluationGame() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ font: '0.84rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
-          <RichText text={`$${toTex(game.full)}$: ${FORMULAS[fKey].gloss}.`} />
+          <RichText text={`$${toTex(game.full)}$: ${tr(FORMULAS[fKey].gloss)}.`} />
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '0.4rem 0.8rem', marginBottom: '0.4rem', minHeight: 40 }}>
-          <span style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>{done ? 'Final' : 'Queda por decidir'}</span>
+          <span style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>{done ? 'Final' : tr("Queda por decidir")}</span>
           <span style={{ fontSize: '1.08rem', overflowX: 'auto', maxWidth: '100%' }}>
             <Tex>{restTex}</Tex>
           </span>
           {restTruth !== null && (showTarski || done) && (
-            <span style={{ font: '600 0.78rem var(--font-sans)', color: restTruth ? 'var(--success-ink)' : 'var(--danger-ink)' }}>{restTruth ? 'verdadera' : 'falsa'}</span>
+            <span style={{ font: '600 0.78rem var(--font-sans)', color: restTruth ? 'var(--success-ink)' : 'var(--danger-ink)' }}>{restTruth ? tr("verdadera") : tr("falsa")}</span>
           )}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `${graphW}px minmax(0, 1fr)`, gap: '0.75rem 1.25rem', alignItems: 'start' }}>
@@ -263,17 +266,17 @@ export default function EvaluationGame() {
               missing={missing}
               offered={mover === role ? (showStrategy ? winning : new Set([0, 1, 2, 3])) : undefined}
               onNode={mover === role ? play : undefined}
-              ariaLabel="Grafo de cuatro nodos sobre el que se juega"
+              ariaLabel={tr("Grafo de cuatro nodos sobre el que se juega")}
             />
           </div>
           <div style={{ minWidth: 0 }}>
             {mover === role && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem', marginBottom: '0.6rem' }}>
                 <span style={{ font: '600 0.82rem var(--font-sans)', color: ROLE_COLOR[role] }}>
-                  <RichText text={`Elige $${game.prefix[level].v}$:`} />
+                  <RichText text={`${en ? 'Choose' : 'Elige'} $${game.prefix[level].v}$:`} />
                 </span>
                 {Array.from({ length: N }, (_, d) => (
-                  <Button key={d} onClick={() => play(d)} title={showStrategy ? (winning.has(d) ? 'jugada ganadora' : 'jugada perdedora') : undefined}>
+                  <Button key={d} onClick={() => play(d)} title={showStrategy ? (winning.has(d) ? tr("jugada ganadora") : tr("jugada perdedora")) : undefined}>
                     {NODE_NAMES[d]}
                     {showStrategy ? (winning.has(d) ? ' ✓' : ' ✗') : ''}
                   </Button>
@@ -281,9 +284,9 @@ export default function EvaluationGame() {
               </div>
             )}
             <div style={{ font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>
-              <RichText text={`Fórmula sin cuantificadores para cada par: filas $${v1}$, columnas $${v2}$`} />
+              <RichText text={`${en ? 'Quantifier-free formula for each pair: rows' : 'Fórmula sin cuantificadores para cada par: filas'} $${v1}$, ${en ? 'columns' : 'columnas'} $${v2}$`} />
             </div>
-            <div role="table" aria-label="Valores de la fórmula sin cuantificadores" style={{ display: 'grid', gridTemplateColumns: cols, gap: 4 }}>
+            <div role="table" aria-label={tr("Valores de la fórmula sin cuantificadores")} style={{ display: 'grid', gridTemplateColumns: cols, gap: 4 }}>
               <div />
               {Array.from({ length: N }, (_, j) => (
                 <div key={`h${j}`} style={{ ...cellBase, height: 24, color: 'var(--ink-2)' }}>
@@ -309,7 +312,7 @@ export default function EvaluationGame() {
                       <div
                         key={`c${i}${j}`}
                         role="cell"
-                        aria-label={`${v1}=${NODE_NAMES[i]}, ${v2}=${NODE_NAMES[j]}: ${v ? 'verdadera' : 'falsa'}`}
+                        aria-label={`${v1}=${NODE_NAMES[i]}, ${v2}=${NODE_NAMES[j]}: ${v ? tr("verdadera") : tr("falsa")}`}
                         style={{
                           ...cellBase,
                           background: v ? 'color-mix(in srgb, var(--viz-3) 24%, var(--viz-surface))' : 'var(--surface-2)',
@@ -334,7 +337,7 @@ export default function EvaluationGame() {
             {showTarski && (
               <div style={{ marginTop: '0.45rem', font: '0.82rem var(--font-sans)', color: 'var(--ink-2)' }}>
                 <RichText
-                  text={`La columna $${qTex(innerQ, v2)}$ resume cada fila (${innerQ === 'ex' ? 'alguna casilla verdadera' : 'todas verdaderas'}); $${qTex(outerQ, v1)}$ resume esa columna (${outerQ === 'ex' ? 'alguna fila' : 'todas las filas'}): ${truth ? '**verdadera**' : '**falsa**'}.`}
+                  text={`${en ? 'Column' : 'La columna'} $${qTex(innerQ, v2)}$ ${en ? 'summarizes each row' : 'resume cada fila'} (${innerQ === 'ex' ? tr("alguna casilla verdadera") : tr("todas verdaderas")}); $${qTex(outerQ, v1)}$ ${en ? 'summarizes that column' : 'resume esa columna'} (${outerQ === 'ex' ? tr("alguna fila") : tr("todas las filas")}): ${truth ? tr("**verdadera**") : tr("**falsa**")}.`}
                 />
               </div>
             )}
@@ -346,7 +349,7 @@ export default function EvaluationGame() {
               ))}
               {done && (
                 <li style={{ fontWeight: 650, color: winner === 'V' ? ROLE_COLOR.V : ROLE_COLOR.R }}>
-                  <RichText text={`$${toTex(game.matrix, env)}$ es ${result ? 'verdadera' : 'falsa'}: gana el ${winner === 'V' ? 'verificador' : 'refutador'}.`} />
+                  <RichText text={`$${toTex(game.matrix, env)}$ ${en ? 'is' : 'es'} ${result ? tr("verdadera") : tr("falsa")}: ${en ? 'the' : 'gana el'} ${winner === 'V' ? tr("verificador") : tr("refutador")}${en ? ' wins' : ''}.`} />
                 </li>
               )}
             </ol>

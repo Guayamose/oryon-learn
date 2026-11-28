@@ -1,0 +1,711 @@
+---
+lesson: m00-l04
+status: completa
+summary: "An ndarray is a block of memory plus a recipe for interpreting it: dtype, shape, strides, and offset. This model explains why transposing is free, why some operations copy and others do not, when an array is contiguous, and how to build sliding windows without copying. The same model governs PyTorch tensors, so mastering it here pays off throughout the course."
+objectives:
+  - "Calculate the strides of C- and Fortran-order arrays and the memory address of any element by hand."
+  - "Predict whether an operation (slicing, transpose, reshape, ravel, advanced indexing, astype) returns a view or a copy and check it with np.shares_memory."
+  - "Choose dtypes consciously and anticipate result dtypes using NumPy 2 promotion rules."
+  - "Build overlapping views with sliding_window_view and as_strided without copying data and understand their risks."
+  - "Measure the effect of contiguity and traversal order on reduction time."
+---
+
+import StridesMemoryExplorer from '@/widgets/m00/l04/StridesMemoryExplorer';
+import ViewOrCopyGame from '@/widgets/m00/l04/ViewOrCopyGame';
+import SlidingWindowStrides from '@/widgets/m00/l04/SlidingWindowStrides';
+
+## Motivation: the same result, two very different costs
+
+Create a matrix of $4000 \times 4000$ floating-point numbers, 128 MB, and try two expressions that return arrays with exactly the same values:
+
+```python
+x = np.ones((4000, 4000))
+y = x.T            # menos de un microsegundo, tenga x el tamaño que tenga
+z = x.T.copy()     # del orden de 0.1 a 0.3 s: lee 128 MB a saltos y escribe otros 128 MB
+```
+
+`y` and `z` are equal element by element, but they are not the same kind of object. `z` has its own memory. `y` has none: it is a different way to **read** the bytes of `x`. That is why transposing a matrix of 4 elements costs the same as one of 16 million, and why `y[0, 1] = 5` changes `x[1, 0]` without warning you.
+
+This distinction appears as soon as you do something serious:
+
+- **In PyTorch**, `t.T.view(-1)` raises `RuntimeError: view size is not compatible with input tensor's size and stride`, whereas `t.T.reshape(-1)` works. The difference between the two calls is exactly what this lesson covers, and on an 8 GB GPU an implicit copy of an activation tensor can exhaust memory.
+- **In time series**, a matrix of every 250-day window of a series of a million prices would occupy about 2 GB if copied. Built as a view, it occupies zero additional bytes.
+- **In vision**, convolution implemented as <Ref to="m16.im2col">im2col</Ref> starts from such a strided view, and its memory cost appears precisely when that view becomes a matrix.
+- **In debugging**, the most puzzling NumPy errors involve aliasing: you modify what you believe is a copy and corrupt the original data, or conversely modify a copy and the changes do not reach where you expected.
+
+Everything is explained by a small model: **an ndarray is a block of bytes plus a recipe for interpreting it**. The recipe has four ingredients (dtype, shape, strides, and offset), with which you can predict, before running anything, which operations are free, which copy, and how much traversing an array in one order or another costs.
+
+## Anatomy of an ndarray
+
+<Definition title="The ndarray as buffer plus metadata">
+
+A NumPy ndarray consists of a **buffer**, a contiguous region of memory bytes, and metadata describing how to read it as an array with $d$ axes. This is the <Concept id="m00.ndarray-memory-model">ndarray memory model</Concept>:
+
+- **dtype**: how each element's bytes are interpreted (signed or unsigned integer, floating point, Boolean) and how many it occupies, the `itemsize`.
+- **shape** (`shape`): a tuple $(n_1, \dots, n_d)$ containing each axis's size.
+- **strides**: a tuple $(s_1, \dots, s_d)$ of integers, in **bytes**, which may be negative or zero.
+- **offset**: the position, in bytes within the buffer, of the element indexed $(0, \dots, 0)$. NumPy does not store it as a separate number: it directly stores a pointer to that element.
+- **flags**: derived properties or permissions, such as `C_CONTIGUOUS`, `F_CONTIGUOUS`, `WRITEABLE`, and `OWNDATA`.
+
+</Definition>
+
+Two different arrays can share the same buffer with different metadata. That is what a view is. The `base` attribute points to the object that owns the buffer, and `OWNDATA` says whether the array itself owns it. `WRITEABLE` indicates whether writing through this array is allowed: views created with `broadcast_to` or `sliding_window_view` start read-only precisely because several logical positions share a byte.
+
+All this can be inspected. The `__array_interface__` interface exposes the pointer to the first element, and we use it to calculate each view's offset from the start of `a`:
+
+```python run title="Anatomy of an array and three of its views"
+import numpy as np
+
+a = np.arange(12, dtype=np.float64).reshape(3, 4)
+t = a.T
+
+def anatomia(nombre, x, ref=a):
+    ptr = x.__array_interface__["data"][0]
+    print(f"{nombre:10s} shape={x.shape!s:8s} strides={x.strides!s:9s} "
+          f"offset={ptr - ref.__array_interface__['data'][0]:3d} B  "
+          f"C={x.flags.c_contiguous!s:5s} F={x.flags.f_contiguous!s:5s} "
+          f"OWNDATA={x.flags.owndata!s:5s} WRITEABLE={x.flags.writeable}")
+
+print("dtype:", a.dtype, "| itemsize:", a.itemsize, "B | nbytes:", a.nbytes, "B")
+anatomia("a", a)
+anatomia("a.T", t)
+anatomia("a[1:]", a[1:])
+anatomia("a[:, ::-1]", a[:, ::-1])
+print("dueño del buffer:", a.base.shape, "| ¿t.base es a.base?", t.base is a.base,
+      "| ¿comparten memoria?", np.shares_memory(a, t))
+t[0, 1] = -1.0                       # escribir en la vista...
+print("a[1, 0] =", a[1, 0])           # ...es escribir en a
+print("primeros 16 bytes del buffer:", a.tobytes()[:16].hex(" "))
+```
+
+Notice four details in the output. `a` does not own its data (`OWNDATA=False`): `np.arange` created a 12-element array and `reshape` returned a view of it, so `a.base` is that flat array and all subsequent views point to it. The transpose has reversed strides, $(8, 32)$, and changes from C-contiguous to F-contiguous. `a[:, ::-1]` has a negative stride and an offset of 24 bytes: its first element is the last in row 0. The buffer bytes are the <Ref to="m09.ieee-754-formats">IEEE 754</Ref> representation of $0.0$ and $1.0$ in little-endian, the byte order of x86 and ARM: `00 … 00` and `00 00 00 00 00 00 f0 3f`.
+
+## Addressing: an affine formula
+
+<Definition title="Strides and an element's address">
+
+An axis's stride $s_k$ is the number of bytes to advance in the buffer to increase that axis's index by one, keeping the others fixed. With indices starting at 0, as in code, element $(i_1, \dots, i_d)$ lives at byte
+
+$$
+\operatorname{dir}(i_1, \dots, i_d) = o + \sum_{k=1}^{d} i_k\, s_k,
+$$
+
+where $o$ is the offset. The <Concept id="m00.strides">strides</Concept> therefore determine each element's address and, with it, the array's contiguity.
+
+</Definition>
+
+The mapping from indices to bytes is **affine**: an offset plus a linear combination of indices. Almost everything that follows results from this rigid form. A view can only describe sets of positions that are the image of a box of indices under an affine map, and any selection without that structure requires copying.
+
+When creating a new array, NumPy chooses strides according to the requested order. In **C order** (row-major, the default for C, NumPy, and PyTorch) the last index changes fastest; in **Fortran order** (column-major, used by Fortran, MATLAB, Julia, and LAPACK) the first changes fastest. With itemsize $\sigma$:
+
+$$
+s_k^{\mathrm{C}} = \sigma \prod_{j > k} n_j, \qquad s_k^{\mathrm{F}} = \sigma \prod_{j < k} n_j.
+$$
+
+For a $3 \times 4$ matrix of `float64` ($\sigma = 8$) this gives $(32, 8)$ in C order and $(8, 24)$ in F order. In C order, the flat index $\operatorname{dir}/\sigma = 4 i_1 + i_2$ is a number written in **mixed radix**: digit $i_2$ counts units, digit $i_1$ counts “rows” of 4. This correspondence being a bijection makes a newly created array use its entire buffer without gaps or overlap.
+
+<Theorem title="C-order strides">
+
+Let an array be C-contiguous with shape $(n_1, \dots, n_d)$, all $n_k \ge 1$, and itemsize $\sigma$. Then the stride of axis $k$ is $s_k = \sigma \prod_{j > k} n_j$, and the map
+
+$$
+(i_1, \dots, i_d) \longmapsto \sum_{k=1}^{d} i_k\, \frac{s_k}{\sigma}
+$$
+
+is a bijection from $\{0, \dots, n_1 - 1\} \times \dots \times \{0, \dots, n_d - 1\}$ to $\{0, 1, \dots, N - 1\}$, with $N = n_1 \cdots n_d$.
+
+</Theorem>
+
+The proof is an induction on the number of axes worth working through carefully once, because this is exactly the argument that reappears whenever we reason about reshape.
+
+<ProofExercise id="strides-c-induccion" title="C-order strides by induction" difficulty={2} statement="For a C-contiguous array of shape $(n_1, \dots, n_d)$ and itemsize $\sigma$, $s_k = \sigma\prod_{j>k} n_j$ and the map $\phi_d(i_1, \dots, i_d) = \sum_k i_k\, s_k / \sigma$ is a bijection from the index box to $\{0, \dots, N-1\}$." setup="In C order, the block of elements with fixed $i_1$ is a C-contiguous array of shape $(n_2, \dots, n_d)$, and the $n_1$ blocks are placed one after another in the buffer in increasing order of $i_1$." steps={[
+  { prompt: "What is the base case?", options: [String.raw`$d = 1$: $s_1 = \sigma$ (empty product) and $\phi_1(i_1) = i_1$, the identity on $\{0, \dots, n_1 - 1\}$.`, String.raw`$d = 0$: there is nothing to prove because there are no elements.`, String.raw`$d = 2$: the matrix is stored row by row.`], answer: 0, optionNotes: ["Correct: a single contiguous axis advances one element per index.", String.raw`A 0-axis array has one element, not none; in any case the inductive step starts from one axis.`, String.raw`This is a special case, not the base case: induction must start with one axis to cover vectors too.`] },
+  { prompt: String.raw`Assume the result for $d - 1$ axes. Within the block indexed by $i_1$, the subarray of shape $(n_2, \dots, n_d)$ occupies $M = n_2 \cdots n_d$ consecutive elements. What is $s_1$?`, options: [String.raw`$s_1 = \sigma\, n_1$, because there are $n_1$ blocks.`, String.raw`$s_1 = \sigma M$: going from $i_1$ to $i_1 + 1$ skips an entire block of $M$ elements.`, String.raw`$s_1 = \sigma\, n_d$, the size of the last axis.`], answer: 1, optionNotes: [String.raw`That confuses the number of blocks with their size: $s_1$ measures one block, not how many there are.`, String.raw`Correct, and $\sigma M = \sigma\prod_{j>1} n_j$. The strides of axes $2, \dots, d$ are those of the subarray, which satisfy the formula by the induction hypothesis.`, String.raw`This matches only if $d = 2$. Skipping a block skips all its elements, not just one row.`] },
+  { prompt: String.raw`Write $\phi_d$ in terms of $\phi_{d-1}$. Which expression is correct?`, options: [String.raw`$\phi_d(i_1, \dots, i_d) = i_1 + \phi_{d-1}(i_2, \dots, i_d)$`, String.raw`$\phi_d(i_1, \dots, i_d) = i_1 \cdot \phi_{d-1}(i_2, \dots, i_d)$`, String.raw`$\phi_d(i_1, \dots, i_d) = i_1 M + \phi_{d-1}(i_2, \dots, i_d)$, with $0 \le \phi_{d-1} \le M - 1$.`], answer: 2, optionNotes: [String.raw`The first digit's weight is missing: index $i_1$ counts $M$ elements, not one.`, "Mixed-radix digits are added with their weights; they are not multiplied together.", String.raw`Correct: this is Euclidean division by $M$, with quotient $i_1$ and remainder $\phi_{d-1}$.`] },
+  { prompt: String.raw`How do you conclude that $\phi_d$ is bijective?`, options: [String.raw`By uniqueness of Euclidean division: every $q \in \{0, \dots, n_1 M - 1\}$ is uniquely written as $q = i_1 M + r$ with $0 \le i_1 < n_1$ and $0 \le r < M$, and by hypothesis $r$ has a unique preimage under $\phi_{d-1}$.`, String.raw`Because $\phi_d$ is linear and its matrix is invertible.`, String.raw`Because both sets have $N$ elements.`], answer: 0, optionNotes: ["Correct: existence and uniqueness of quotient and remainder, plus the induction hypothesis for the remainder.", String.raw`$\phi_d$ is linear in the indices, but goes from $\Z^d$ to $\Z$: there is no square matrix to invert, and bijectivity depends on the ranges $0 \le i_k < n_k$.`, String.raw`Equal cardinality is necessary but insufficient: injectivity (or surjectivity) must also be shown. For example, with strides $(1, 1)$ the shape $(2, 2)$ maps two indices to the same location.`] }
+]} conclusion="Therefore $s_k = \sigma \prod_{j>k} n_j$ for every $k$, and the $N$ elements occupy exactly the $N$ slots in the buffer, each once: the flat index is the mixed-radix representation of $(i_1, \dots, i_d)$." />
+
+The same proof, reading the axes in reverse, gives the F-order strides. We can now define precisely what contiguous means.
+
+<Definition title="Contiguity">
+
+An array is **C-contiguous** if it occupies a block of $N\sigma$ bytes without gaps and its logical C order matches memory order; equivalently, if $s_k = s_k^{\mathrm{C}}$ for every axis with $n_k > 1$. It is **F-contiguous** if $s_k = s_k^{\mathrm{F}}$ for every axis with $n_k > 1$.
+
+</Definition>
+
+The exception for axes of size 1 matters: their index is always 0, so their stride never enters the formula and can have any value. Thus a vector with stride $\sigma$, or a $1 \times n$ matrix with stride $\sigma$ on its long axis, is both C- and F-contiguous; two arrays with the same data may also show different strides on size-1 axes without it mattering.
+
+<Figure title="The linear memory behind an array" interactive caption="Above is the view's logical shape; below is the buffer of `a`, with each position's value (its original index) and starting byte. Start at `a.T`: the magenta arcs of logical traversal jump through memory, so the view is not C-contiguous. Apply operations and observe that the bytes never move: only shape, strides, and offset (the triangle) change. Hover over an element to see the sum $o + \sum_k i_k s_k$ that locates it. Then try `reshape(12)` on `a.T`, and `reshape(2, 2, 3)` on `a.T`: one of the two must copy.">
+  <StridesMemoryExplorer client:visible locale="en" />
+</Figure>
+
+What you should have seen:
+
+- **Memory is unchanged by views.** Transposing, reversing, trimming, or taking a step changes only shape, strides, and offset. Each cell's color, marking its row in `a`, reveals where each element traveled in the logical shape, while everything remains in place in the strip below.
+- **Contiguous means “short arcs.”** When the view is C-contiguous, logical traversal advances from one cell to the next. After `.T`, `[::-1]`, or a step, jumps appear.
+- **The dtype only scales.** Changing from `int8` to `float64` multiplies strides and offset by the itemsize and changes nothing else: strides are element counts multiplied by $\sigma$ as long as you do not reinterpret the bytes.
+- **Some reshapes copy.** `a.T.reshape(12)` cannot be a view: logical traversal of `a.T` visits positions $0, 4, 8, 1, 5, 9, \dots$, and no single stride generates that sequence. A new buffer appears. By contrast, `a.T.reshape(2, 2, 3)` is a view. The next section explains why.
+
+## Views and copies
+
+<Definition title="View and copy">
+
+A **view** is an array that reinterprets another's buffer using different metadata (shape, strides, offset, sometimes dtype); writing to it writes to the original. A **copy** allocates a new buffer and writes the values into it. Distinguishing <Concept id="m00.views-vs-copies">views versus copies</Concept> means knowing which one each operation returns.
+
+</Definition>
+
+The general rule follows from the affine formula: an operation can return a view if and only if its result can be described with new $(o', n', s')$ on the same buffer. The table summarizes common operations.
+
+| Operation | Result | New metadata |
+|---|---|---|
+| `a[i0:i1:p]` on one axis (basic slicing) | view | $o \mathrel{+}= i_0 s$, $s \leftarrow p\,s$, $n \leftarrow \lvert \operatorname{range}(i_0, i_1, p) \rvert$ |
+| `a[i]` with an integer | view (if axes remain) | $o \mathrel{+}= i\,s$ and the axis disappears |
+| `a.T`, `transpose`, `swapaxes` | view | shape and strides are permuted |
+| `a[:, None]`, `squeeze`, `expand_dims` | view | a size-1 axis is added or removed |
+| `np.broadcast_to` | read-only view | stride 0 on stretched axes |
+| `reshape`, `ravel` | view if possible, otherwise copy | see theorem below |
+| `flatten`, `copy` | always copies | |
+| indexing with lists or integer arrays | always copies | |
+| Boolean masks | always copies | |
+| `astype` | copy (except `copy=False` with the same dtype) | |
+| `a + b`, `np.exp(a)`, any ufunc | new array | |
+| `a += b`, `out=`, `a[...] = b` | write to the existing buffer | |
+
+The lower rows deserve justification. A set of positions accessible with a one-axis view is an arithmetic progression $o, o + s, o + 2s, \dots$; more generally, the image of a box under an affine map. `a[[0, 1, 3]]` on a vector requests positions $0, 1, 3$, which do not form a progression: no view describes it. NumPy does not bother distinguishing fortunate cases. <Ref to="m00.fancy-indexing">Advanced indexing</Ref> and <Ref to="m00.boolean-masking">Boolean masks</Ref> **always** copy, even if the selection happens to be a progression, because the result type is decided by the index type, not its values. `a[[0, 2]]` copies; `a[::2]`, with the same elements, is a view.
+
+That leaves reshape, the subtlest case and the one causing the most performance errors. Reshape is always defined by logical C order: elements are read in that order and rearranged into the new shape in the same order. The question is whether strides exist that describe the result on the original memory. Two simple cases decide everything:
+
+- **Splitting an axis is always possible.** An axis of size $n = pq$ and stride $s$ becomes two axes $(p, q)$ with strides $(q s, s)$: element $j = aq + b$ was at $o + j s = o + a(qs) + b s$.
+- **Merging two axes is not always possible.** Axes $k$ and $k + 1$, both larger than 1, can be merged into one of size $n_k n_{k+1}$ if and only if $s_k = n_{k+1}\, s_{k+1}$. If the merged axis has stride $t$, logical element $1$ (formerly $(0, 1)$) is at $o + t$ and $o + s_{k+1}$, so $t = s_{k+1}$; logical element $n_{k+1}$ (formerly $(1, 0)$) is at $o + n_{k+1} t$ and $o + s_k$. Conversely, if equality holds, $i_k s_k + i_{k+1} s_{k+1} = (i_k n_{k+1} + i_{k+1}) s_{k+1}$ and stride $t = s_{k+1}$ works.
+
+A general reshape combines splits and merges, and the theorem says those two rules suffice.
+
+<Theorem title="When a reshape is a view">
+
+Let an array have shape $(n_1, \dots, n_d)$ and strides $(s_1, \dots, s_d)$, and let $(m_1, \dots, m_e)$ be a shape with the same number of elements. Remove size-1 axes from both, since their strides are irrelevant. Group each shape's axes into consecutive **blocks**, cutting exactly where cumulative products from the left, $n_1 \cdots n_a = m_1 \cdots m_b$, coincide. The C-order reshape is a view if and only if, within each block of old axes $i, \dots, i'$,
+
+$$
+s_k = n_{k+1}\, s_{k+1} \qquad \text{para } k = i, \dots, i' - 1.
+$$
+
+In that case, the new strides of block $j, \dots, j'$ are $t_{j'} = s_{i'}$ and $t_l = m_{l+1} t_{l+1}$, the C-order strides scaled by the stride of the innermost old axis.
+
+</Theorem>
+
+<Proof collapsed>
+
+Cuts between blocks fall where cumulative products agree, so the old and new mixed-radix “digits” agree there: the indices of a block's axes are the same number in both shapes, written in two different mixed bases. Therefore the address is a sum of independent contributions from each block, and it suffices to reason block by block. Fix a block; call its product $P$, its internal flat index $\varphi \in \{0, \dots, P - 1\}$, and the old contribution to the address $A(\varphi)$.
+
+**Sufficiency.** If all old axes of the block satisfy the condition, applying it from inside out gives $s_k = s_{i'} \prod_{j > k,\, j \le i'} n_j$: these are the block shape's C-order strides scaled by $s_{i'}$, and by the C-order stride theorem, $A(\varphi) = s_{i'}\,\varphi$. The block behaves like a single axis of stride $s_{i'}$, and splitting an axis into $(m_j, \dots, m_{j'})$ is always possible with the stated strides.
+
+**Necessity.** Suppose there is a view and the condition fails; let $k$ be the **largest** index in the block with $s_k \ne n_{k+1} s_{k+1}$. Axes $k + 1, \dots, i'$ do satisfy the condition, so they form a merged axis of size $S = n_{k+1}\cdots n_{i'}$ and $A(\varphi) = s_{i'}\varphi$ for $0 \le \varphi < S$; moreover $A(S) = s_k$, because $\varphi = S$ is the index with 1 on axis $k$ and zeros afterward. Call the new shape's cumulative products from the right $T_l = m_{l+1}\cdots m_{j'}$, strictly decreasing from $T_{j-1} = P$ to $T_{j'} = 1$. We have $1 < S < P$ (axis $k$ is outside $S$ and axis $i'$ inside, both of size greater than 1), and $S$ is no $T_l$: if $S = T_l$, the cumulative products from the left $n_i \cdots n_k = P/S$ and $m_j \cdots m_l = P/T_l$ would agree at an internal cut in the block, contradicting its minimality. Thus some $l$ satisfies $T_l < S < T_{l-1}$. For $\varphi < T_{l-1}$, the new view uses only axes $l, \dots, j'$: $B(\varphi) = t_l \lfloor \varphi / T_l \rfloor + B'(\varphi \bmod T_l)$. Since $B = A$ on $[0, S)$ and $T_l < S$, we obtain $B'(r) = s_{i'} r$ for $r < T_l$ and $t_l = B(T_l) = s_{i'} T_l$. Then $B(\varphi) = s_{i'}\varphi$ for all $\varphi < T_{l-1}$, in particular for $\varphi = S$: $s_k = A(S) = B(S) = s_{i'} S = n_{k+1}\, s_{k+1}$, contradicting the choice of $k$.
+
+</Proof>
+
+In practice, read the theorem as follows: **reshape copies exactly when it has to merge axes with a gap or disorder in memory.** With `a.T` of shape $(4, 3)$ and strides $(8, 32)$, shape $(12,)$ forms one block with both axes and requires $8 = 3 \cdot 32$: it copies. Shape $(2, 2, 3)$ forms two blocks, $(4) \leftrightarrow (2, 2)$ and $(3) \leftrightarrow (3)$, neither merges anything, and it is a view with strides $(16, 8, 32)$. This is the algorithm NumPy implements in C (`_attempt_nocopy_reshape`) and the one you will program in the exercises.
+
+Now put it to the test. None of the following twelve rounds requires running code: the strides of `a` and the rules above suffice.
+
+<Figure title="View or copy?" interactive caption="For each expression, guess whether `r` is a view of `a` or a copy; then see which bytes of `a` are pointed to by `r` (or the new buffer it allocates) and the actual metadata from NumPy 2. In the `broadcast_to` round, `×3` counts how many elements of `r` share each byte. At the end, the summary groups your mistakes by operation type.">
+  <ViewOrCopyGame client:visible locale="en" />
+</Figure>
+
+Three tools to check your predictions in your own code:
+
+- `np.shares_memory(a, b)` answers exactly whether two arrays share any bytes. In rare cases (large arbitrary strides) the problem is difficult and may take time; `np.may_share_memory` only compares address ranges and may give false positives, for example with `a[::2]` and `a[1::2]`.
+- `x.base` points to the buffer owner, but `OWNDATA = False` does not imply sharing memory with **your** array: `a[::2].T.reshape(-1)` is a view of a temporary copy, with no bytes in common with `a`.
+- `x.flags` shows contiguity and permissions. In NumPy 2, `np.asarray(x)` never copies unnecessarily, and `np.array(x, copy=False, ...)` raises `ValueError` if satisfying the request (a dtype, `order="C"`) requires a copy: this explicitly forbids copying. For example, `np.array(a.T, copy=False, order="C")` fails.
+
+## dtypes: what the bytes mean
+
+Shape and strides say where each element is; dtype says what number its bytes represent. <Concept id="m00.numpy-dtypes-promotion">Dtypes and their promotion rules</Concept> also determine the result dtype of an operation between different types.
+
+| dtype | bytes | range or precision | typical use |
+|---|---|---|---|
+| `bool` | 1 | `False`, `True` | masks |
+| `uint8` | 1 | $0$ to $255$ | pixels, raw bytes |
+| `int8`, `int16` | 1, 2 | $-128$ to $127$; $-32768$ to $32767$ | quantization, audio |
+| `int32`, `uint32` | 4 | $\pm 2.1 \cdot 10^{9}$; $0$ to $4.3 \cdot 10^{9}$ | indices, moderate counts |
+| `int64` | 8 | $\pm 9.2 \cdot 10^{18}$ | indices, counts, seeds |
+| `float16` | 2 | maximum $65504$, $\eps \approx 9.8 \cdot 10^{-4}$, about 3 digits | activations, storage |
+| `float32` | 4 | $\eps \approx 1.2 \cdot 10^{-7}$, about 7 digits | deep learning, GPU |
+| `float64` | 8 | $\eps \approx 2.2 \cdot 10^{-16}$, about 16 digits | scientific computing, statistics |
+| `complex64`, `complex128` | 8, 16 | two `float32` or two `float64` | FFT, signals |
+
+Here $\eps$ is <Ref to="m09.machine-epsilon">machine epsilon</Ref>, the relative distance between $1$ and the next representable number; floating-point representation is studied in depth in numerical methods. In practice three facts suffice. First, `float32` cannot distinguish $2^{24}$ from $2^{24} + 1$: above roughly 16 million, consecutive integers cease to be representable. Second, `float16` has limited range on both ends: the largest finite value is $65504$ (every value from $65520$ rounds to infinity), and tiny gradients below about $3 \cdot 10^{-8}$ (half the smallest subnormal, $2^{-24}$) round to zero, which is why mixed-precision training with `float16` scales losses; `bfloat16`, which retains the range of `float32` with less precision, exists in PyTorch but not NumPy. Third, the default integer depends on the platform: `np.arange(3).dtype` is `int64` on Linux, macOS and, since NumPy 2, Windows, but `int32` on 32-bit platforms, including the WebAssembly in which this page's cells run. That is why the cells always specify dtype.
+
+NumPy integers use **modular** arithmetic: a `uint8` lives in $\Z/256\Z$ and an `int32` in two's complement, in $[-2^{31}, 2^{31})$. On arrays, overflow produces no warning: $250 + 10$ in `uint8` gives $260 \bmod 256 = 4$. Only operations between NumPy scalars produce a `RuntimeWarning`, and only sometimes. Floating-point to integer conversions truncate toward zero ($3.7 \to 3$, $-3.7 \to -3$), and if the value does not fit the target type the result is undefined and platform-dependent.
+
+Since dtype is just metadata, it can also be changed without touching the bytes: `x.view(np.uint8)` is a view that reads the same buffer as individual bytes, and `np.array([1.0]).view(np.uint8)` gives `[0, 0, 0, 0, 0, 0, 240, 63]`, the eight bytes of $1.0$ seen in the first cell. This is the difference between `view(dtype)`, which reinterprets, and `astype(dtype)`, which converts each value and copies.
+
+<Definition title="Type promotion in NumPy 2 (NEP 50)">
+
+When an operation mixes dtypes, the result dtype depends **only on operand types, never on their values**:
+
+1. **Between arrays, NumPy scalars, and 0-axis arrays**, the result is the smallest dtype able to represent values of both types, `np.result_type`. Thus `int8` with `uint8` gives `int16`, `int32` with `float32` gives `float64` (a `float32` cannot represent every `int32`), and `int64` with `uint64` gives `float64`, because no 64-bit integer contains both.
+2. **Python scalars** (`int`, `float`, `complex`) are **weak**: if they belong to the same category as the array or a lower one, they adopt the array's dtype (`uint8 + 1` is `uint8`, `float32 + 3.1` is `float32`); if they are in a higher category, the result is that category's default type (`int8 + 1.0` is `float64`). If a Python integer does not fit the array's dtype, `OverflowError` is raised instead of overflowing.
+
+</Definition>
+
+Before NumPy 2, “value-based casting” applied: `uint8_array + 300` promoted to `uint16` because 300 does not fit in one byte, while `uint8_array + 100` stayed `uint8`: the type depended on the value. NEP 50 removed this, and code that worked with NumPy 1 can change dtype or raise `OverflowError` after upgrading. The cell covers the important cases.
+
+```python run title="Silent overflow and type promotion"
+img = np.array([250, 120, 30], dtype=np.uint8)
+print("img + 10        ", img + 10, img.dtype)                       # 260 -> 4: módulo 256, sin aviso
+print("(img + img) // 2", (img + img) // 2)                          # la media de dos imágenes, mal
+print("bien            ", ((img.astype(np.uint16) + img) // 2).astype(np.uint8))
+
+n = np.array([100_000], dtype=np.int32)
+print("pares n(n-1)/2 en int32:", n * (n - 1) // 2, " en int64:", n.astype(np.int64) * (n - 1) // 2)
+
+casos = {
+    "uint8 + 1 (int de Python)": lambda: np.array([1], np.uint8) + 1,
+    "float32 + 3.1 (float de Python)": lambda: np.array([1], np.float32) + 3.1,
+    "float32 + np.float64(3.1)": lambda: np.array([1], np.float32) + np.float64(3.1),
+    "int8 + 1.0": lambda: np.array([1], np.int8) + 1.0,
+    "int8 + uint8": lambda: np.array([1], np.int8) + np.array([1], np.uint8),
+    "int64 + uint64": lambda: np.array([1], np.int64) + np.array([1], np.uint64),
+    "int32 + float32": lambda: np.array([1], np.int32) + np.array([1], np.float32),
+    "int32 / int32": lambda: np.array([3], np.int32) / np.array([2], np.int32),
+    "uint8 + 300": lambda: np.array([1], np.uint8) + 300,
+}
+for nombre, f in casos.items():
+    try:
+        r = f()
+        print(f"{nombre:32s} -> {str(r.dtype):8s} {r}")
+    except Exception as e:
+        print(f"{nombre:32s} -> {type(e).__name__}: {e}")
+print("float16: máximo", np.finfo(np.float16).max, " eps", np.finfo(np.float16).eps)
+print("float32: eps", np.finfo(np.float32).eps, " 2**24 + 1 =", np.float32(2**24) + np.float32(1))
+print("entero por defecto en esta plataforma:", np.arange(3).dtype)
+```
+
+The case `float32 + np.float64(3.1)` causes many inadvertent promotions: a scalar from a reduction in `float64` (a separately computed mean, an `np.pi` converted with `np.float64`) converts an entire `float32` array to `float64`, doubling memory and time; with tensors on a consumer GPU, where `float64` is tens of times slower than `float32`, the cost is much higher. A Python `float`, by contrast, is harmless.
+
+## Sliding windows: custom strides
+
+So far NumPy chose the strides. Nothing prevents choosing them by hand, and the most useful application is sliding windows. Given a series $x_0, \dots, x_{n-1}$, a window of size $k$, and a step $p$, the window matrix is
+
+$$
+W_{ij} = x_{ip + j}, \qquad 0 \le i < m, \quad 0 \le j < k, \qquad m = \left\lfloor \frac{n - k}{p} \right\rfloor + 1.
+$$
+
+If $x$ has stride $\sigma$, the address of $W_{ij}$ is $o + (ip + j)\sigma = o + i\,(p\sigma) + j\,\sigma$: an affine map of $(i, j)$. Thus $W$ is a view of shape $(m, k)$ and strides $(p\sigma, \sigma)$, copying not one byte even though it contains $mk$ elements. These <Concept id="m00.sliding-window-views">arbitrary-stride views</Concept> are constructed in two ways:
+
+- `np.lib.stride_tricks.as_strided(x, shape, strides)` creates the requested view without checking anything at all.
+- `np.lib.stride_tricks.sliding_window_view(x, k)` calculates shape and strides for you, returns a read-only view by default, and supports multiple axes; the step is applied afterward by slicing, `sliding_window_view(x, k)[::p]`.
+
+<Figure title="Sliding windows with strides" interactive caption="A series of 12 `float64` values (96 bytes) and its window matrix. With `sliding_window_view`, change $k$ and step $s$: rows overlap on the same bytes, and the number under each element counts how many windows share it. Play to see the matrix built row by row; bars above the strip mark the bytes read by the current row. Then switch to `as_strided` and try the examples: one extra row reads beyond the buffer, and strides in elements instead of bytes mix bytes from two numbers on each read and produce garbage.">
+  <SlidingWindowStrides client:visible locale="en" />
+</Figure>
+
+The interactive shows the two risks of `as_strided`. An extra row makes the last window end beyond the 96-byte buffer: NumPy reads whatever is in that memory (another object, garbage) or the process dies with a segmentation fault, without a Python error. Strides in elements, `(2, 1)` instead of `(16, 8)`, make each read start halfway through a `float64`: the resulting values are tiny or huge numbers unrelated to the series. `sliding_window_view` makes both errors impossible, so it is the default choice; reserve `as_strided` for constructions the library does not offer.
+
+The two-axis version uses the same idea. `sliding_window_view(img, (kh, kw))` on an image with strides $(s_0, s_1)$ is a four-axis view with strides $(s_0, s_1, s_0, s_1)$, containing all $kh \times kw$ patches without copying. Converting it to a matrix of $(\text{parches}, kh \cdot kw)$ (patches by flattened patch size) for multiplication by filters is a reshape that must merge the patch's two axes, whose strides $(s_0, s_1)$ have $s_0 = W s_1 \ne kw\, s_1$ for a C-contiguous image of width $W > kw$, and by the reshape theorem it **copies**: that is im2col's memory cost, multiplying the image by $kh \cdot kw$.
+
+With this model, the rolling-statistics lab is straightforward. We construct the window matrix of a synthetic price series, calculate means and deviations per row, and compare with a loop, with `sliding_window_view`, and with the cumulative-sum formula. Finally we provoke the error of writing to an overlapping view.
+
+```python run title="Rolling statistics without copies"
+from numpy.lib.stride_tricks import as_strided, sliding_window_view
+import time
+
+rng = np.random.default_rng(42)
+n, k = 20_000, 50
+precios = 100 * np.exp(np.cumsum(0.01 * rng.standard_normal(n)))   # paseo aleatorio geométrico
+
+t0 = time.perf_counter()
+media_bucle = np.array([precios[i:i + k].mean() for i in range(n - k + 1)])
+t_bucle = time.perf_counter() - t0
+
+s = precios.strides[0]                                              # 8 bytes
+W = as_strided(precios, shape=(n - k + 1, k), strides=(s, s), writeable=False)
+t0 = time.perf_counter()
+media_W, std_W = W.mean(axis=1), W.std(axis=1)
+t_vista = time.perf_counter() - t0
+
+V = sliding_window_view(precios, k)
+print("medias iguales al bucle:", np.allclose(media_bucle, media_W), "| W == V:", np.array_equal(W, V))
+print("std de la ventana 1234:", np.isclose(std_W[1234], precios[1234:1234 + k].std()))
+print(f"bucle {t_bucle * 1e3:.0f} ms, vista {t_vista * 1e3:.1f} ms")
+print(f"W.nbytes = {W.nbytes / 1e6:.2f} MB (lógicos); comparte memoria con precios: {np.shares_memory(W, precios)};"
+      f" precios ocupa {precios.nbytes / 1e6:.2f} MB")
+
+# media móvil en O(n) con sumas acumuladas
+c = np.concatenate([[0.0], np.cumsum(precios)])
+media_cumsum = (c[k:] - c[:-k]) / k
+print("máx |media con cumsum − media con la vista| =", np.abs(media_cumsum - media_W).max())
+
+# escribir en una vista solapada: centrar cada ventana en el sitio
+x = np.array([3.0, 5, 4, 6, 8, 7, 9, 12])
+Wx = sliding_window_view(x, 3, writeable=True)
+esperado = Wx - Wx.mean(axis=1, keepdims=True)       # en un array nuevo: correcto
+Wx -= Wx.mean(axis=1, keepdims=True)                 # en el sitio: cada byte se escribe varias veces
+print("x tras centrar en el sitio:", x.round(2))
+print("¿coincide con lo esperado?", np.allclose(Wx, esperado))
+```
+
+Four readings of the output. The view is tens of times faster than the loop, because the 19 951 means are calculated in a single C traversal. `W.nbytes` reports almost 8 MB, but that is the **logical** size: the actual buffer is the 0.16 MB of `precios`, as `np.shares_memory` confirms. The cumulative-sum formula is cheaper still, $\bigO(n)$ versus $\bigO(nk)$, at the cost of a small rounding error that grows with series length because it subtracts large, similar numbers. The final line shows corruption: each element of `x` belongs to several windows, each window subtracts a different mean, and the last write wins. The result is nobody's window-centered series. <Ref to="m00.rolling-windows">Pandas rolling statistics</Ref> solve the general case, and <Ref to="m26.moving-average-filter">moving averages</Ref> as filters are studied in time series.
+
+## Contiguity and performance
+
+An operation being a view does not mean it is free to **use**. Memory is not read byte by byte: it moves in 64-byte cache lines. Traversing a `float64` array with stride 8 uses all 8 numbers in each loaded line; traversing with stride 64 or more loads a whole line to use one number, eight times the traffic for the same calculation. This is <Ref to="m09.cache-locality">cache locality</Ref>, and its array version is simple: **traverse in memory order.**
+
+```python run title="The cost of strided traversal"
+def mejor(f, rep=7):
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter()
+        f()
+        ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+x = np.ones(8_000_000)                 # 64 MB
+seguido = x[:1_000_000]                # un millón de elementos contiguos: stride 8 B
+a_saltos = x[::8]                      # un millón de elementos con stride 64 B: uno por línea de caché
+print(f"suma de 1M contiguos: {mejor(seguido.sum) * 1e3:6.2f} ms")
+print(f"suma de 1M a saltos:  {mejor(a_saltos.sum) * 1e3:6.2f} ms   (mismo número de sumas)")
+
+A = np.ones((2000, 2000))
+print(f"A.T:        {mejor(lambda: A.T) * 1e6:8.1f} µs   (solo metadatos)")
+print(f"A.copy():   {mejor(A.copy) * 1e3:8.1f} ms")
+print(f"A.T.copy(): {mejor(A.T.copy) * 1e3:8.1f} ms   (lee con saltos de 16 000 B)")
+```
+
+The two sums perform exactly the same arithmetic on the same number of elements, and the jumping one takes several times longer; in this page's Pyodide, five to seven times. The same holds for copies: `A.copy()` reads and writes in order, whereas `A.T.copy()` writes in order but reads jumping 16 000 bytes at each step. And `A.T` itself costs nothing measurable beyond creating the object. Three practical consequences:
+
+- **Copy before repeated traversal.** If you will traverse a noncontiguous view several times (an `a.T` entering a loop, a column of a large matrix), it may pay to call `np.ascontiguousarray` once: one jumping traversal to copy and the rest in order. If the array is already C-contiguous, `np.ascontiguousarray` returns it unchanged, without copying.
+- **Implicit copies exist.** Many functions need contiguous memory and silently copy when it is absent: reshape after transpose, BLAS calls with unsupported strides, `np.ravel` of something noncontiguous, conversion to other libraries. The cost does not appear in the code; it appears in the memory profile.
+- **Loop order matters.** If you write a compiled loop (Numba, Cython, a GPU kernel) over a C-contiguous array, the inner index should be the last axis. On GPUs the equivalent is coalesced access, covered with the <Ref to="m09.memory-hierarchy">memory hierarchy</Ref>.
+
+## Implementation from scratch: a toy ndarray
+
+To check that the model is complete, we implement it without NumPy: a `MiniArray` class on a `bytearray`, with dtype, shape, strides, and offset, supporting scalar indexing, stepped slicing (including negative steps), transpose, and reshape. Values are read and written with the standard-library `struct` module, which converts between bytes and numbers exactly as NumPy does on a little-endian machine.
+
+```python run title="MiniArray: an ndarray over a bytearray"
+import struct
+from math import prod
+
+def c_strides(shape, itemsize):
+    strides, acc = [], itemsize
+    for n in reversed(shape):
+        strides.append(acc)
+        acc *= n
+    return tuple(reversed(strides))
+
+class MiniArray:
+    """Un ndarray de juguete: un bytearray compartido más (dtype, shape, strides, offset)."""
+    FORMATOS = {"float64": ("d", 8), "float32": ("f", 4), "int64": ("q", 8), "int32": ("i", 4), "uint8": ("B", 1)}
+
+    def __init__(self, buffer, dtype, shape, strides=None, offset=0):
+        self.buffer = buffer                                   # bytearray: la memoria, compartida entre vistas
+        self.dtype = dtype
+        self.fmt, self.itemsize = self.FORMATOS[dtype]
+        self.shape = tuple(shape)
+        self.strides = tuple(strides) if strides is not None else c_strides(self.shape, self.itemsize)
+        self.offset = offset                                   # byte del elemento [0, ..., 0]
+
+    @classmethod
+    def from_values(cls, valores, dtype, shape):
+        fmt, size = cls.FORMATOS[dtype]
+        buf = bytearray(len(valores) * size)
+        for k, v in enumerate(valores):
+            struct.pack_into("<" + fmt, buf, k * size, v)      # little-endian, como NumPy en x86 y ARM
+        return cls(buf, dtype, shape)
+
+    def _leer(self, byte):
+        return struct.unpack_from("<" + self.fmt, self.buffer, byte)[0]
+
+    def __getitem__(self, key):
+        if not isinstance(key, tuple):
+            key = (key,)
+        key = key + (slice(None),) * (len(self.shape) - len(key))
+        offset, shape, strides = self.offset, [], []
+        for k, n, s in zip(key, self.shape, self.strides):
+            if isinstance(k, int):                             # entero: fija el índice y elimina el eje
+                if k < 0:
+                    k += n
+                if not 0 <= k < n:
+                    raise IndexError(f"índice {k} fuera de rango para un eje de tamaño {n}")
+                offset += k * s
+            else:                                              # slice: desplaza el offset y escala el stride
+                start, stop, step = k.indices(n)
+                offset += start * s
+                shape.append(len(range(start, stop, step)))
+                strides.append(step * s)
+        if not shape:
+            return self._leer(offset)                          # escalar: dirección = offset + Σ i_k s_k
+        return MiniArray(self.buffer, self.dtype, shape, strides, offset)
+
+    @property
+    def T(self):
+        return MiniArray(self.buffer, self.dtype, self.shape[::-1], self.strides[::-1], self.offset)
+
+    def es_c_contiguo(self):
+        c = c_strides(self.shape, self.itemsize)
+        return all(n == 1 or s == cs for n, s, cs in zip(self.shape, self.strides, c))
+
+    def tolist(self):
+        def rec(eje, offset):
+            if eje == len(self.shape):
+                return self._leer(offset)
+            return [rec(eje + 1, offset + i * self.strides[eje]) for i in range(self.shape[eje])]
+        return rec(0, self.offset)
+
+    def copy(self):
+        def aplanar(x):
+            return [y for z in x for y in aplanar(z)] if isinstance(x, list) else [x]
+        return MiniArray.from_values(aplanar(self.tolist()), self.dtype, self.shape)
+
+    def reshape(self, *shape):
+        assert prod(shape) == prod(self.shape), "el número de elementos debe coincidir"
+        if self.es_c_contiguo():                               # orden lógico = orden de memoria: vista gratis
+            return MiniArray(self.buffer, self.dtype, shape, c_strides(shape, self.itemsize), self.offset)
+        return self.copy().reshape(*shape)                     # criterio conservador: copiar
+
+m = MiniArray.from_values(range(24), "float64", (2, 3, 4))
+v = m[1, ::2, ::-1]
+print("v: shape", v.shape, "strides", v.strides, "offset", v.offset, "->", v.tolist())
+print("¿comparte buffer con m?", v.buffer is m.buffer)
+```
+
+The `reshape` of `MiniArray` is deliberately conservative: it returns a view only if the array is C-contiguous and copies in every other case. It is correct (it never returns wrong values) but copies more than necessary. The comparison suite against NumPy detects this:
+
+```python run title="Test suite against NumPy"
+a = np.arange(24, dtype=np.float64).reshape(2, 3, 4)
+m = MiniArray.from_values(a.ravel().tolist(), "float64", a.shape)
+
+pruebas = {
+    "x[1]": lambda x: x[1],
+    "x[:, ::2]": lambda x: x[:, ::2],
+    "x[::-1, 1:, ::3]": lambda x: x[::-1, 1:, ::3],
+    "x.T": lambda x: x.T,
+    "x.T[1:, ::-1]": lambda x: x.T[1:, ::-1],
+    "x[0, :, 1:3]": lambda x: x[0, :, 1:3],
+    "x[1, 2, -1]": lambda x: x[1, 2, -1],
+    "x.reshape(6, 4)": lambda x: x.reshape(6, 4),
+    "x.reshape(4, 6).T": lambda x: x.reshape(4, 6).T,
+    "x.T.reshape(24)": lambda x: x.T.reshape(24),
+    "x.T.reshape(2, 2, 3, 2)": lambda x: x.T.reshape(2, 2, 3, 2),
+    "x[:, :, ::2].reshape(2, 6)": lambda x: x[:, :, ::2].reshape(2, 6),
+}
+for nombre, op in pruebas.items():
+    rn, rm = op(a), op(m)
+    if np.ndim(rn) == 0:
+        print(f"{nombre:26s} escalar, igual: {float(rn) == rm}")
+        continue
+    valores = rn.tolist() == rm.tolist()
+    vista_np = bool(np.shares_memory(a, rn))
+    vista_mini = rm.buffer is m.buffer
+    if vista_np and vista_mini:
+        nota = "vista en los dos, strides iguales" if rn.strides == rm.strides else f"strides {rn.strides} frente a {rm.strides}"
+    elif vista_np != vista_mini:
+        nota = "NumPy: vista, MiniArray: copia" if vista_np else "MiniArray: vista, NumPy: copia"
+    else:
+        nota = "copia en los dos"
+    print(f"{nombre:26s} valores iguales: {valores!s:5s} {nota}")
+```
+
+All values match and, for views, so do strides, including negative ones. The last two rows are those missed by the conservative criterion: `x.T.reshape(2, 2, 3, 2)` only splits axis 0 of `x.T`, and `x[:, :, ::2].reshape(2, 6)` merges two axes satisfying $s_k = n_{k+1}s_{k+1}$ even though the array is not contiguous. Replacing that criterion with the reshape theorem is the final coding exercise.
+
+## The same model in PyTorch
+
+A `torch.Tensor` is exactly this structure: a *storage* (the buffer, on CPU or GPU), a size, strides, and a `storage_offset`. Three convention differences are useful to remember when moving between the two: PyTorch measures strides **in elements**, not bytes; it does not support negative strides, so `torch.flip` copies; and it distinguishes with two methods what NumPy combines into one.
+
+```python
+import torch, numpy as np
+
+t = torch.arange(12.).reshape(3, 4)
+t.stride(), t.T.stride()           # (4, 1), (1, 4): en elementos, no en bytes
+t[:, 1:].storage_offset()          # 1
+t.T.is_contiguous()                # False
+
+t.T.view(-1)                       # RuntimeError: view size is not compatible with input tensor's
+                                   # size and stride ... Use .reshape(...) instead.
+t.T.reshape(-1)                    # funciona: copia, porque ninguna vista lo describe
+t.T.reshape(2, 2, 3)               # vista: solo parte un eje, igual que en NumPy
+t.T.contiguous().stride()          # (3, 1): copia a orden C
+
+torch.arange(4.).expand(3, 4).stride()   # (0, 1): el broadcast_to de PyTorch, con stride 0
+torch.arange(10.).unfold(0, 4, 2)        # ventanas de tamaño 4 y paso 2: vista de strides (2, 1)
+
+a = np.arange(6.0)
+torch.from_numpy(a[::2]).stride()  # (2,): comparte la memoria de a
+torch.from_numpy(a[::-1])          # ValueError: At least one stride in the given numpy array is negative
+```
+
+`view` is the strict version: it returns a view or raises an error, never copies. `reshape` is permissive: a view if possible, otherwise a copy, exactly according to the theorem's criterion. `contiguous()` copies to C order only if needed. Full PyTorch view semantics, including in-place operations and their interaction with autograd, are in the <Ref to="m00.tensor-view-semantics">PyTorch tensors</Ref> lesson; this is the same idea as <Ref to="m02.tensor-reshaping">tensor reshaping</Ref> from the perspective of each axis's meaning.
+
+## Common mistakes
+
+<Warning>
+
+**Modifying a view believing it is a copy, or vice versa.** `fila = X[0]; fila -= fila.mean()` centers the first row of `X` in place because `X[0]` is a view. `sub = X[[0]]; sub[...] = 0` does not touch `X` because advanced indexing copies. If you need independence, use explicit `.copy()`; if you need to modify the original, assign to it with basic slicing. `np.shares_memory` resolves the doubt.
+
+</Warning>
+
+<Warning>
+
+**Silent integer overflow.** Adding two `uint8` images to average them overflows at every pixel whose sum exceeds 255, for example whenever both values exceed 127. An `int32` counting pairs, products, or tokens exceeds $2^{31} \approx 2.1 \cdot 10^9$ sooner than it seems: $10^5 \cdot (10^5 - 1)$ no longer fits. Convert to a larger type **before** operating (`img.astype(np.uint16)`), not afterward, and beware of default integers on 32-bit platforms.
+
+</Warning>
+
+<Warning>
+
+**Using `as_strided` with incorrectly calculated strides.** It checks neither shape, strides, nor buffer bounds: it reads garbage or terminates the process without a Python error. The two typical mistakes are passing strides in elements instead of bytes and miscalculating the number of windows. Use `sliding_window_view`, and if you really need `as_strided`, pass `writeable=False` and compare against a slow version on a small case.
+
+</Warning>
+
+<Warning>
+
+**Assuming reshape always returns a view.** After a `transpose`, stepped slicing, or column trimming, `reshape` may copy silently, and writing to the result no longer changes the original. If you depend on it being a view, check with `np.shares_memory` or, in PyTorch, use `view`, which fails instead of copying.
+
+</Warning>
+
+<Warning>
+
+**Inadvertent promotions to `float64`.** A `np.float64` scalar, a 0-axis `float64` array, or a constant created with `np.array(0.5)` converts everything it touches to `float64`, doubling memory and time. In `float32` code, use Python scalars or scalars of the same dtype, and check `x.dtype` after critical operations.
+
+</Warning>
+
+## Exercises
+
+<NumericExercise id="stride-eje0" title="First-axis stride" difficulty={1} question="A C-contiguous `float32` array has shape $(8, 16, 32)$. What is the stride, in bytes, of axis 0?" answer={2048} hints={["Increasing the axis-0 index by one skips an entire block of shape $(16, 32)$."]} solution="$s_0 = \sigma \cdot n_1 n_2 = 4 \cdot 16 \cdot 32 = 2048$ bytes. The full strides are $(2048, 128, 4)$." commonMistakes={{ "512": String.raw`That is the number of elements in the block, $16 \cdot 32$: multiply by the 4 bytes of each ` + "`float32`.", "4096": "You used 8 bytes per element, the size of a `float64`.", "128": String.raw`That is the stride of axis 1, $4 \cdot 32$.` }} />
+
+<NumericExercise id="direccion-vista" title="Address of a view element" difficulty={2} question="Let `a = np.arange(60, dtype=np.float32).reshape(3, 4, 5)` and `v = a[1:, ::2, ::-1]`. At what byte, counted from the start of the buffer of `a`, is `v[1, 1, 0]`?" answer={216} hints={["The strides of `a` are $(80, 20, 4)$. Calculate the offset and strides of `v`.", "`[1:]` adds one axis-0 stride to the offset; `::-1` on the last axis moves the offset to its last element and changes the sign of its stride."]} solution="The offset of `v` is $1 \cdot 80 + 4 \cdot 4 = 96$ bytes and its strides are $(80, 40, -4)$. Then $\operatorname{dir} = 96 + 1 \cdot 80 + 1 \cdot 40 + 0 \cdot (-4) = 216$. Check: `v[1, 1, 0]` is `a[2, 2, 4]`, at $2 \cdot 80 + 2 \cdot 20 + 4 \cdot 4 = 216$, element 54." commonMistakes={{ "54": "That is the element index, not its byte: multiply by the 4 bytes of `float32`.", "200": String.raw`You forgot that reversing the last axis moves the offset to its end ($4 \cdot 4 = 16$ bytes).`, "136": "You forgot `[1:]` on axis 0, which adds 80 bytes to the offset.", "120": String.raw`You forgot the view's entire offset ($80 + 16 = 96$ bytes): that is only the sum $\sum_k i_k s_k$.` }} />
+
+<Quiz id="vista-o-copia-cadenas" title="Chains of operations" difficulty={2} question="Let `a = np.zeros((6, 8))`, of `float64` with strides $(64, 8)$. Which expressions return a view of `a`? There may be several." options={["`a[1:, ::2].T`", "`a.T.reshape(4, 2, 6)`", "`a[:, ::2].reshape(-1)`", "`a[:, :4].reshape(-1)`", "`a[[1, 3]].T`", "`a.reshape(8, 6).T.ravel()`"]} answer={[0, 1, 2]} optionNotes={["View: basic slicing and transpose only change metadata. Strides $(16, 64)$.", String.raw`View: ` + "`a.T`" + String.raw` has shape $(8, 6)$ and strides $(8, 64)$; changing to $(4, 2, 6)$ only splits the size-8 axis into $(4, 2)$, with strides $(16, 8)$, leaving the stride-64 axis intact.`, String.raw`View, surprisingly: ` + "`a[:, ::2]`" + String.raw` has shape $(6, 4)$ and strides $(64, 16)$, and merging requires $64 = 4 \cdot 16$, which holds. The last element of one row and the first of the next are 16 bytes apart, like two neighbors in the same row.`, String.raw`Copy: shape $(6, 4)$ and strides $(64, 8)$; merging would require $64 = 4 \cdot 8 = 32$. There is a 4-element gap between rows.`, "Copy: indexing with a list always copies, and the subsequent transpose is a view of that copy, not of `a`.", String.raw`Copy: ` + "`a.reshape(8, 6)`" + String.raw` is a view with strides $(48, 8)$, its transpose has strides $(8, 48)$, and flattening it requires $8 = 8 \cdot 48$.`]} explanation="The rule: basic slicing and transpose are always views; advanced indexing always copies; a reshape is a view if it only splits axes or merges axes with $s_k = n_{k+1}s_{k+1}$. You can check each case with `np.shares_memory(a, r)`." />
+
+<Quiz id="contiguidad-doble" title="Contiguous in both orders" difficulty={2} question="Which arrays are both C-contiguous and F-contiguous according to NumPy?" options={["`np.zeros((1, 5))`", "`np.zeros((3, 4))[:, :1]`", "`np.zeros((2, 3))[::2]`", "`np.zeros((3, 4)).T`", "`np.zeros((3, 4))[:, ::2]`"]} answer={[0, 2]} optionNotes={["Yes: only one axis has size greater than 1 and its stride is 8, as both orders require.", String.raw`Neither: shape $(3, 1)$ and strides $(32, 8)$. The size-3 axis has stride 32 and both orders require 8: a gap of 3 separates consecutive elements.`, String.raw`Yes, even with strides $(48, 8)$: axis 0 has size 1 and its stride does not count, and the size-3 axis has stride 8.`, "Only F-contiguous: strides $(8, 32)$, those of Fortran order for shape $(4, 3)$.", String.raw`Neither: strides $(32, 16)$, with gaps between elements.`]} explanation="An array is contiguous in both orders when at most one axis has size greater than 1 and that axis has stride equal to the itemsize. The strides of size-1 axes never enter the address formula." />
+
+<NumericExercise id="media-uint8" title="The mean of two images" difficulty={1} question="Two `uint8` images have value 250 at the same pixel. What value does `(img1 + img2) // 2` give at that pixel?" answer={122} hints={["The sum is computed in `uint8`, that is, modulo 256."]} solution="$250 + 250 = 500 \equiv 500 - 256 = 244 \pmod{256}$, and $244 // 2 = 122$. Convert before adding: `(img1.astype(np.uint16) + img2) // 2` gives 250." commonMistakes={{ "250": "That is the desired value, but the sum overflows before dividing.", "244": "That is the overflowed sum; integer division by 2 remains." }} />
+
+<Quiz id="promocion-nep50" title="Promotion in NumPy 2" difficulty={2} question="Which statements are true in NumPy 2 (NEP 50 rules)?" options={["`np.array([200], dtype=np.uint8) + 100` gives `array([44], dtype=uint8)`.", "`np.array([200], dtype=np.uint8) + 300` gives a `uint16` array with value 500.", "`np.array([1.0], dtype=np.float32) + 3.1` is `float32`.", "`np.array([1.0], dtype=np.float32) + np.float64(3.1)` is `float32`.", "`np.array([1], dtype=np.int8) + 1.0` is `float64`.", "`np.array([1], dtype=np.int64) + np.array([1], dtype=np.uint64)` is `uint64`."]} answer={[0, 2, 4]} optionNotes={[String.raw`True: the Python integer is weak and adopts ` + "`uint8`" + String.raw`; $300 \bmod 256 = 44$.`, "False: that was NumPy 1 behavior (value-based casting). In NumPy 2, 300 does not fit in `uint8` and `OverflowError` is raised.", "True: a Python `float` is weak against a floating-point array.", "False: NumPy scalars are not weak. The result is `float64`, double the memory.", "True: the Python `float` is in a higher category than the array, so the result takes that category's default type, `float64`.", "False: no 64-bit integer represents both all `int64` and all `uint64`, so the result is `float64`, with precision loss above $2^{53}$."]} explanation="Two rules: between arrays and NumPy scalars `np.result_type` governs, looking only at types; Python scalars are weak and adapt to the array unless they are in a higher category." />
+
+<NumericExercise id="ventanas-memoria" title="The cost of copying windows" difficulty={2} question="`x` is a `float32` series of $10^6$ elements and `W = sliding_window_view(x, 250)[::5]`. How many bytes would `W.copy()` occupy?" answer={199951000} rtol={1e-9} hints={[String.raw`Number of rows: $m = \lfloor (n - k)/p \rfloor + 1$.`, "Each row has 250 elements of 4 bytes."]} solution="$m = \lfloor (10^6 - 250)/5 \rfloor + 1 = 199\,950 + 1 = 199\,951$ windows, and the copy occupies $199\,951 \cdot 250 \cdot 4 = 199\,951\,000$ bytes, about 200 MB, versus the view's 0 additional bytes (reusing the 4 MB of `x`)." commonMistakes={{ "199952000": "You counted one extra window: with exact $(n - k)/p$, the $+1$ already includes the first.", "399902000": "You used 8 bytes per element: the series is `float32`.", "999751000": "You forgot step 5: those would be consecutive windows with step 1." }} />
+
+<CodeExercise id="reshape-as-view" title="Can this reshape be a view?" difficulty={3} prompt="Implement `reshape_as_view(shape, strides, new_shape)`. It receives an array's shape and strides (in bytes) and a new shape with the same number of elements (neither of size 0). Return a tuple of strides for the new shape if the C-order reshape can be expressed as a view, or `None` if it requires a copy. Tests compare against `np.shares_memory(a, a.reshape(new_shape))` for transposed, trimmed, stepped arrays, size-1 axes and stride 0, and use `as_strided` to check that your strides exactly reproduce `a.reshape(new_shape)`. Size-1 axes may receive any stride." starter={`def reshape_as_view(shape, strides, new_shape):
+    # 1) quita los ejes de tamaño 1 de la forma vieja
+    # 2) recorre las dos formas por bloques con el mismo producto
+    # 3) en cada bloque: los ejes viejos deben cumplir s_k == n_{k+1} * s_{k+1};
+    #    los nuevos reciben strides de orden C escalados por el stride del eje viejo más interno
+    pass`} tests={`import numpy as np
+from numpy.lib.stride_tricks import as_strided
+
+def _check(a, new_shape):
+    new_shape = tuple(new_shape)
+    r = a.reshape(new_shape)
+    es_vista = bool(np.shares_memory(a, r))
+    got = reshape_as_view(tuple(a.shape), tuple(a.strides), new_shape)
+    if not es_vista:
+        assert got is None, f"forma {a.shape}, strides {a.strides} -> {new_shape}: NumPy copia, pero devolviste {got}"
+        return
+    assert got is not None, f"forma {a.shape}, strides {a.strides} -> {new_shape}: es una vista y devolviste None"
+    got = tuple(int(s) for s in got)
+    assert len(got) == len(new_shape), f"devolviste {len(got)} strides para una forma de {len(new_shape)} ejes"
+    v = as_strided(a, new_shape, got)
+    assert np.array_equal(v, r), f"forma {a.shape}, strides {a.strides} -> {new_shape}: los strides {got} no reproducen a.reshape"
+
+def test_contiguo():
+    "Array C-contiguo: todo reshape es una vista"
+    a = np.arange(24.0).reshape(4, 6)
+    for s in [(24,), (2, 12), (2, 2, 6), (3, 8), (6, 4)]:
+        _check(a, s)
+
+def test_transpuesto():
+    "Tras transponer: partir es vista, fusionar copia"
+    t = np.arange(24.0).reshape(4, 6).T
+    for s in [(24,), (3, 2, 4), (2, 12), (6, 2, 2), (2, 3, 4)]:
+        _check(t, s)
+
+def test_recortado_y_con_paso():
+    "Recortes de columnas y pasos: la condición s_k = n_{k+1} s_{k+1}"
+    b = np.arange(48.0).reshape(6, 8)
+    for x in [b[:, ::2], b[:, :4], b[::2, :], b[1:5, 2:8]]:
+        for s in [(x.size,), (2, x.size // 2), (3, 2, x.size // 6)]:
+            _check(x, s)
+
+def test_ejes_de_tamano_uno():
+    "Los ejes de tamaño 1 no impiden ni permiten nada"
+    a = np.arange(24.0).reshape(3, 1, 8)[:, :, ::2]
+    for s in [(12,), (3, 4, 1), (1, 12), (3, 1, 4), (1, 3, 2, 2)]:
+        _check(a, s)
+
+def test_stride_cero():
+    "Un array difundido con broadcast_to (stride 0)"
+    b = np.broadcast_to(np.arange(4.0), (3, 4))
+    for s in [(3, 2, 2), (12,), (6, 2)]:
+        _check(b, s)
+
+def test_aleatorio():
+    "300 casos aleatorios contra NumPy"
+    rng = np.random.default_rng(7)
+    def factorizaciones(n, maxd=4):
+        out = []
+        def rec(rem, cur):
+            if rem == 1:
+                if cur:
+                    out.append(tuple(cur))
+                return
+            if len(cur) == maxd:
+                return
+            for d in range(2, rem + 1):
+                if rem % d == 0:
+                    rec(rem // d, cur + [d])
+        rec(n, [])
+        return out
+    for _ in range(300):
+        nd = int(rng.integers(1, 4))
+        shape = tuple(int(x) for x in rng.integers(1, 5, size=nd)) + (4,)
+        a = np.arange(int(np.prod(shape)), dtype=np.float64).reshape(shape)
+        for _ in range(int(rng.integers(0, 4))):
+            op = int(rng.integers(0, 4))
+            if op == 0:
+                a = a.T
+            elif op == 1 and a.shape[-1] > 1:
+                a = a[..., ::2]
+            elif op == 2:
+                a = a[::-1]
+            elif op == 3 and a.shape[0] > 1:
+                a = a[1:]
+        fs = factorizaciones(a.size)
+        if not fs:
+            continue
+        _check(a, fs[int(rng.integers(len(fs)))])
+`} solution={`def reshape_as_view(shape, strides, new_shape):
+    old = [(n, s) for n, s in zip(shape, strides) if n != 1]
+    new_shape = tuple(new_shape)
+    nuevos = [0] * len(new_shape)
+    i = j = 0
+    while i < len(old) and j < len(new_shape):
+        # bloque mínimo: avanzar en la forma de producto menor hasta igualar
+        i2, j2 = i + 1, j + 1
+        p_old, p_new = old[i][0], new_shape[j]
+        while p_old != p_new:
+            if p_old < p_new:
+                p_old *= old[i2][0]
+                i2 += 1
+            else:
+                p_new *= new_shape[j2]
+                j2 += 1
+        # los ejes viejos del bloque deben poder fusionarse
+        for k in range(i, i2 - 1):
+            if old[k][1] != old[k + 1][0] * old[k + 1][1]:
+                return None
+        # strides nuevos: orden C escalado por el stride del eje viejo más interno
+        s = old[i2 - 1][1]
+        for l in range(j2 - 1, j - 1, -1):
+            nuevos[l] = s
+            s *= new_shape[l]
+        i, j = i2, j2
+    return tuple(nuevos)`} hints={["Start by removing size-1 axes from the old shape. In the new one, those remaining at the end after exhausting the old shape can have stride 0.", "To form a block, multiply by the next size of the shape whose cumulative product is smaller until the two products match.", "Within a block, if all old axes can be merged, the block behaves like a single axis whose stride equals the innermost old axis's stride: split that axis into the new ones with C-order strides."]} />
+
+## Summary
+
+<KeyIdea>An ndarray is a byte buffer plus a recipe: dtype, shape, strides, and offset. Each element's address is an affine function of its indices, $o + \sum_k i_k s_k$, and everything else follows from this rigid form: an operation is a view exactly when the result is again affine over the same buffer.</KeyIdea>
+
+- **Anatomy.** The buffer does not move; views change shape, strides (in bytes, possibly negative or zero), and offset. `base`, `OWNDATA`, `WRITEABLE`, and `np.shares_memory` say who owns what.
+- **Strides.** In C order, $s_k = \sigma\prod_{j>k} n_j$, and the flat index is a mixed-radix representation. Contiguous means logical order traverses memory without gaps; size-1 axes do not count.
+- **Views and copies.** Basic slicing, transposes, new axes, and `broadcast_to` are views. Advanced indexing, masks, `astype`, and `flatten` copy. A reshape is a view if and only if it need not merge axes with $s_k \ne n_{k+1}s_{k+1}$.
+- **dtypes.** Integers use modular arithmetic without warnings; `float16`, `float32`, and `float64` trade memory for precision. In NumPy 2, result dtype depends only on types, and Python scalars are weak.
+- **Windows.** A series' windows form a view with strides $(p\sigma, \sigma)$: `sliding_window_view` constructs it safely, `as_strided` without a safety net. Do not write to overlapping views.
+- **Performance and PyTorch.** Strided traversal multiplies memory traffic; copy to contiguous storage if traversing many times. PyTorch uses the same model, with strides in elements, no negative strides, and `view` (strict) versus `reshape` (permissive).

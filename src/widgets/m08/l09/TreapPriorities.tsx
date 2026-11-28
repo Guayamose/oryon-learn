@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Legend, Player, useStepper, RichText, useWidth, useNarrow, num, rng } from '@/widgets/kit';
 import { avgDepth, expectedAvgDepth, heapViolations, height, layoutTree, size, treapDeleteFrames, treapFrom, treapInsertFrames, findKey, px, type Frame, type Tree } from './lib';
 import { TreeSvg, useTween, soft } from './parts';
+import { englishFrameMessage } from './englishFrameMessage';
 
 /*
   Interactivo 1 de m08-l09: el treap como montículo de prioridades.
@@ -26,7 +27,8 @@ function startTree(): { tree: Tree; next: number } {
   return { tree: treapFrom(items), next: items.length + 1 };
 }
 
-export default function TreapPriorities() {
+export default function TreapPriorities({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const init = useMemo(startTree, []);
   const [base, setBase] = useState<Tree>(init.tree);
   const [nextId, setNextId] = useState(init.next);
@@ -104,8 +106,8 @@ export default function TreapPriorities() {
     setLastRot(null);
     setBatchMsg(
       mode === 'azar'
-        ? 'Claves 4, 8, …, 60 insertadas en orden creciente, pero con prioridades al azar: el árbol es el mismo que si hubieran llegado en orden aleatorio.'
-        : 'Claves 4, 8, …, 60 insertadas en orden creciente con prioridades crecientes (la de cada clave es su instante de llegada): ninguna rotación, y el árbol es el BST sin equilibrar, un camino.',
+        ? en ? 'Keys 4, 8, …, 60 inserted in increasing order with random priorities: the tree is the same as if they had arrived in random order.' : 'Claves 4, 8, …, 60 insertadas en orden creciente, pero con prioridades al azar: el árbol es el mismo que si hubieran llegado en orden aleatorio.'
+        : en ? 'Keys 4, 8, …, 60 inserted in increasing order with increasing priorities (each key’s arrival time): no rotations, and the tree is an unbalanced BST, a path.' : 'Claves 4, 8, …, 60 insertadas en orden creciente con prioridades crecientes (la de cada clave es su instante de llegada): ninguna rotación, y el árbol es el BST sin equilibrar, un camino.',
     );
   };
   const reset = () => {
@@ -144,50 +146,51 @@ export default function TreapPriorities() {
   const msg =
     batchMsg ??
     (frame
-      ? frame.msg
-      : 'Treap con claves en orden de árbol de búsqueda y prioridades (el número pequeño) en orden de montículo de mínimo. Inserta una clave y mira las rotaciones; haz clic en un nodo para borrarlo.');
+      ? (en ? englishFrameMessage(frame.msg) : frame.msg)
+      : (en ? 'Treap with keys in search-tree order and priorities (the small number) in min-heap order. Insert a key and watch the rotations; click a node to delete it.' : 'Treap con claves en orden de árbol de búsqueda y prioridades (el número pequeño) en orden de montículo de mínimo. Inserta una clave y mira las rotaciones; haz clic en un nodo para borrarlo.'));
   const selKey = selId !== null && finalTree.nodes[selId] ? finalTree.nodes[selId].key : null;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Con prioridades crecientes cada clave nueva se queda como hoja: es un BST sin equilibrar. Pulsa «Vaciar e insertar en orden» en cada modo y compara la altura."
+      hint={en ? "With increasing priorities each new key remains a leaf: the BST is unbalanced. Select “Clear and insert in order” in each mode and compare the heights." : "Con prioridades crecientes cada clave nueva se queda como hoja: es un BST sin equilibrar. Pulsa «Vaciar e insertar en orden» en cada modo y compara la altura."}
       controls={
         <>
           <Segmented
-            label="Prioridad de la clave nueva"
+            label={en ? "Priority of the new key" : "Prioridad de la clave nueva"}
             value={mode}
             options={[
-              { value: 'azar', label: 'Al azar' },
-              { value: 'llegada', label: 'Creciente' },
+              { value: 'azar', label: en ? 'Random' : 'Al azar' },
+              { value: 'llegada', label: en ? 'Increasing' : 'Creciente' },
               { value: 'manual', label: 'Manual' },
             ]}
             onChange={(v) => setMode(v as Mode)}
           />
-          <Slider label="Clave a insertar" value={keyVal} min={1} max={99} step={1} onChange={setKeyVal} format={(v) => String(v)} color="var(--viz-1)" />
-          {mode === 'manual' && <Slider label="Prioridad (menor sube más)" value={manualPri} min={1} max={99} step={1} onChange={setManualPri} format={(v) => String(v)} color="var(--viz-2)" />}
-          <Button variant="primary" onClick={doInsert} disabled={keyExists || nFinal >= MAXN} title={keyExists ? 'Esa clave ya está' : undefined}>
-            {keyExists ? `La clave ${keyVal} ya está` : `Insertar ${keyVal}`}
+          <Slider label={en ? "Key to insert" : "Clave a insertar"} value={keyVal} min={1} max={99} step={1} onChange={setKeyVal} format={(v) => String(v)} color="var(--viz-1)" />
+          {mode === 'manual' && <Slider label={en ? "Priority (smaller rises higher)" : "Prioridad (menor sube más)"} value={manualPri} min={1} max={99} step={1} onChange={setManualPri} format={(v) => String(v)} color="var(--viz-2)" />}
+          <Button variant="primary" onClick={doInsert} disabled={keyExists || nFinal >= MAXN} title={keyExists ? (en ? 'That key is already present' : 'Esa clave ya está') : undefined}>
+            {keyExists ? (en ? `Key ${keyVal} is already present` : `La clave ${keyVal} ya está`) : (en ? `Insert ${keyVal}` : `Insertar ${keyVal}`)}
           </Button>
           <Button onClick={doDelete} disabled={selKey === null}>
-            {selKey === null ? 'Borrar (elige un nodo)' : `Borrar ${selKey}`}
+            {selKey === null ? (en ? 'Delete (select a node)' : 'Borrar (elige un nodo)') : (en ? `Delete ${selKey}` : `Borrar ${selKey}`)}
           </Button>
-          <Button onClick={doSorted}>Vaciar e insertar en orden</Button>
+          <Button onClick={doSorted}>{en ? 'Clear and insert in order' : 'Vaciar e insertar en orden'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Claves $n$" value={String(n)} />
-          <Readout label="Altura" value={String(Math.max(0, h))} color="var(--viz-1)" emphasis />
-          <Readout label="Profundidad media" value={num(ad, 2)} color="var(--viz-1)" />
-          <Readout label="Media esperada (al azar)" value={num(ead, 2)} />
-          <Readout label="Rotaciones (última operación)" value={lastRot === null ? '·' : String(frame ? frame.rot : lastRot)} color="var(--viz-5)" />
-          <Readout label="Orden de montículo" value={viol === 0 ? 'cumplido' : `roto en ${viol} arista${viol === 1 ? '' : 's'}`} />
+          <Readout label={en ? "Keys $n$" : "Claves $n$"} value={String(n)} />
+          <Readout label={en ? "Height" : "Altura"} value={String(Math.max(0, h))} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Average depth" : "Profundidad media"} value={num(ad, 2)} color="var(--viz-1)" />
+          <Readout label={en ? "Expected average (random)" : "Media esperada (al azar)"} value={num(ead, 2)} />
+          <Readout label={en ? "Rotations (last operation)" : "Rotaciones (última operación)"} value={lastRot === null ? '·' : String(frame ? frame.rot : lastRot)} color="var(--viz-5)" />
+          <Readout label={en ? "Heap order" : "Orden de montículo"} value={viol === 0 ? (en ? 'satisfied' : 'cumplido') : (en ? `broken at ${viol} edge${viol === 1 ? '' : 's'}` : `roto en ${viol} arista${viol === 1 ? '' : 's'}`)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Treap: árbol de búsqueda por claves y montículo por prioridades, con rotaciones animadas" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Treap: search tree by key and heap by priority, with animated rotations" : "Treap: árbol de búsqueda por claves y montículo por prioridades, con rotaciones animadas"} style={{ display: 'block', maxWidth: '100%' }}>
           <TreeSvg
             tree={tree}
             pos={anim}
@@ -210,16 +213,16 @@ export default function TreapPriorities() {
         </svg>
         <Legend
           items={[
-            { label: 'más oscuro: menor prioridad (más cerca de la raíz)', color: 'var(--viz-1)', kind: 'area' },
-            ...(pris.some((p) => p >= 100) ? [{ label: 'gris: prioridad creciente (100 o más, el instante de llegada)', color: 'var(--ink-3)', kind: 'area' as const }] : []),
-            { label: 'nodos que se mueven en este paso', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'arista que viola el orden de montículo', color: 'var(--viz-8)', kind: 'dash' },
-            { label: 'elegido para borrar', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'darker: lower priority (closer to the root)' : 'más oscuro: menor prioridad (más cerca de la raíz)', color: 'var(--viz-1)', kind: 'area' },
+            ...(pris.some((p) => p >= 100) ? [{ label: en ? 'gray: increasing priority (100 or more, arrival time)' : 'gris: prioridad creciente (100 o más, el instante de llegada)', color: 'var(--ink-3)', kind: 'area' as const }] : []),
+            { label: en ? 'nodes moving in this step' : 'nodos que se mueven en este paso', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'edge violating heap order' : 'arista que viola el orden de montículo', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'selected for deletion' : 'elegido para borrar', color: 'var(--viz-2)', kind: 'line' },
           ]}
         />
         {frames.length > 1 && (
           <div style={{ marginTop: '0.5rem' }}>
-            <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${frames.length}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${frames.length}`} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem', minHeight: '3.1em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">

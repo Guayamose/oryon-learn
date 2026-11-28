@@ -51,13 +51,32 @@ function describe(e: ABEvent): string {
   return `${who.charAt(0).toUpperCase() + who.slice(1)} devuelve ${e.v} (${b}).`;
 }
 
+function describeEn(e: ABEvent): string {
+  const raw = nodeName(e.k, e.i);
+  const who = e.k === 0 ? 'the root' : e.k === D ? `leaf ${e.i + 1}` : raw;
+  if (e.kind === 'enter') return `Enter ${who} with window $[\\alpha, \\beta] = [${fmtV(e.alpha)}, ${fmtV(e.beta)}]$.`;
+  if (e.kind === 'leaf') return `Evaluate ${who}: its value is ${e.v}.`;
+  if (e.kind === 'cut') {
+    const n = B - (e.child ?? B);
+    const deep = e.fromK !== undefined && e.fromK >= 0 && e.k - e.fromK > 1;
+    const origin = e.fromK === undefined || e.fromK < 0 ? 'the initial window' : e.fromK === 0 ? 'the root' : `its ancestor at depth ${e.fromK}`;
+    const tail = deep ? ` The bound was set by ${origin}, ${e.k - e.fromK!} levels above: this is a **deep cutoff**.` : '';
+    const pr = `Prune ${n} child${n === 1 ? '' : 'ren'}.`;
+    if (isMax(e.k)) return `**β cutoff** at ${who}: MAX already has ${e.best} $\\ge \\beta = ${fmtV(e.beta)}$. MIN above already guarantees ${fmtV(e.beta)} through another branch and will never allow play here. ${pr}${tail}`;
+    return `**α cutoff** at ${who}: MIN already has ${e.best} $\\le \\alpha = ${fmtV(e.alpha)}$. MAX above already guarantees ${fmtV(e.alpha)} through another branch and will never choose this node. ${pr}${tail}`;
+  }
+  const b = e.bound === 'exact' ? 'exact value' : e.bound === 'upper' ? `upper bound: true value is $\\le ${e.v}$` : `lower bound: true value is $\\ge ${e.v}$`;
+  return `${who.charAt(0).toUpperCase() + who.slice(1)} returns ${e.v} (${b}).`;
+}
+
 interface NodeState {
   status: 'stack' | 'done';
   v?: number;
   bound?: 'exact' | 'upper' | 'lower';
 }
 
-export default function AlphaBetaStepper() {
+export default function AlphaBetaStepper({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [leaves, setLeaves] = useState<number[]>(DEFAULT);
   const [order, setOrder] = useState<Order>('original');
   const [seed, setSeed] = useState(1);
@@ -171,7 +190,7 @@ export default function AlphaBetaStepper() {
         const isSel = sel === q;
         const evald = state?.status === 'done';
         nodes.push(
-          <g key={`n${key}`} opacity={op} style={{ cursor: 'pointer' }} onClick={() => setSel(q)} role="button" aria-label={`hoja ${pos + 1}, valor ${shown.leaves[pos]}`}>
+          <g key={`n${key}`} opacity={op} style={{ cursor: 'pointer' }} onClick={() => setSel(q)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(q); } }} aria-label={`${en ? 'leaf' : 'hoja'} ${pos + 1}, ${en ? 'value' : 'valor'} ${shown.leaves[pos]}`}>
             <rect
               x={r2(X(k, i) - leafW / 2)}
               y={r2(Y(k) - leafH / 2)}
@@ -259,13 +278,14 @@ export default function AlphaBetaStepper() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Avanza o retrocede paso a paso; pulsa una hoja para cambiar su valor y prueba los cuatro órdenes de los hijos."
+      hint={en ? 'Step forward or backward; select a leaf to change its value and try all four child orderings.' : 'Avanza o retrocede paso a paso; pulsa una hoja para cambiar su valor y prueba los cuatro órdenes de los hijos.'}
       controls={
         <>
           <Segmented<Order>
-            label="Orden de los hijos"
+            label={en ? 'Child order' : 'Orden de los hijos'}
             value={order}
             onChange={(o) => {
               setOrder(o);
@@ -273,13 +293,13 @@ export default function AlphaBetaStepper() {
             }}
             options={[
               { value: 'original', label: 'Original' },
-              { value: 'best', label: 'Mejor primero' },
-              { value: 'worst', label: 'Peor primero' },
-              { value: 'shuffle', label: 'Barajar' },
+              { value: 'best', label: en ? 'Best first' : 'Mejor primero' },
+              { value: 'worst', label: en ? 'Worst first' : 'Peor primero' },
+              { value: 'shuffle', label: en ? 'Shuffle' : 'Barajar' },
             ]}
           />
           <Segmented<'soft' | 'hard'>
-            label="Valor devuelto"
+            label={en ? 'Returned value' : 'Valor devuelto'}
             value={soft ? 'soft' : 'hard'}
             onChange={(v) => setSoft(v === 'soft')}
             options={[
@@ -288,7 +308,7 @@ export default function AlphaBetaStepper() {
             ]}
           />
           <Slider
-            label={sel === null ? 'Valor de la hoja (pulsa una hoja)' : 'Valor de la hoja seleccionada'}
+            label={en ? (sel === null ? 'Leaf value (select a leaf)' : 'Selected leaf value') : (sel === null ? 'Valor de la hoja (pulsa una hoja)' : 'Valor de la hoja seleccionada')}
             value={selValue ?? 0}
             min={0}
             max={20}
@@ -303,41 +323,41 @@ export default function AlphaBetaStepper() {
             format={(v) => String(Math.round(v))}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={randomLeaves}>Hojas al azar</Button>
-            {order === 'shuffle' && <Button onClick={() => setSeed(seed + 1)}>Barajar otra vez</Button>}
+            <Button onClick={randomLeaves}>{en ? 'Random leaves' : 'Hojas al azar'}</Button>
+            {order === 'shuffle' && <Button onClick={() => setSeed(seed + 1)}>{en ? 'Shuffle again' : 'Barajar otra vez'}</Button>}
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Hojas evaluadas hasta este paso" value={`${view.evaluated} de ${trace.leaves} (de 16)`} emphasis />
-          <Readout label="Valor de la raíz" value={String(trace.value)} />
-          <Readout label="Hojas: original · mejor · peor" value={`${counts.original} · ${counts.best} · ${counts.worst}`} />
-          <Readout label="Mínimo de Knuth y Moore, $2^2 + 2^2 - 1$" value={String(kmLeaves(B, D))} />
+          <Readout label={en ? 'Leaves evaluated so far' : 'Hojas evaluadas hasta este paso'} value={`${view.evaluated} ${en ? 'of' : 'de'} ${trace.leaves} (${en ? 'of' : 'de'} 16)`} emphasis />
+          <Readout label={en ? 'Root value' : 'Valor de la raíz'} value={String(trace.value)} />
+          <Readout label={en ? 'Leaves: original · best · worst' : 'Hojas: original · mejor · peor'} value={`${counts.original} · ${counts.best} · ${counts.worst}`} />
+          <Readout label={en ? 'Knuth and Moore minimum, $2^2 + 2^2 - 1$' : 'Mínimo de Knuth y Moore, $2^2 + 2^2 - 1$'} value={String(kmLeaves(B, D))} />
           {cur && (
             <Callout tone={cur.kind === 'cut' ? 'warn' : 'info'}>
-              <RichText text={describe(cur)} />
+              <RichText text={en ? describeEn(cur) : describe(cur)} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Árbol de juego binario de profundidad 4 recorrido por alfa-beta">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Depth-4 binary game tree traversed by alpha-beta' : 'Árbol de juego binario de profundidad 4 recorrido por alfa-beta'}>
           {edges}
           {marks}
           {nodes}
           {win}
         </svg>
-        <Player stepper={st} label={(k) => `paso ${k + 1} / ${events.length}`} />
+        <Player locale={locale} stepper={st} label={(k) => `${en ? 'step' : 'paso'} ${k + 1} / ${events.length}`} />
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
               { label: 'MAX (▲)', color: COL.max, kind: 'area' },
               { label: 'MIN (▼)', color: COL.min, kind: 'area' },
-              { label: 'hoja evaluada', color: `color-mix(in srgb, ${COL.leaf} 38%, var(--viz-surface))`, kind: 'area' },
-              { label: 'corte: la rama tachada (×) y todo lo que cuelga de ella no se evalúan', color: COL.cut, kind: 'dash' },
-              { label: 'ventana [α, β] del nodo activo', color: 'var(--accent)', kind: 'line' },
+              { label: en ? 'evaluated leaf' : 'hoja evaluada', color: `color-mix(in srgb, ${COL.leaf} 38%, var(--viz-surface))`, kind: 'area' },
+              { label: en ? 'cutoff: crossed branch (×) and descendants are not evaluated' : 'corte: la rama tachada (×) y todo lo que cuelga de ella no se evalúan', color: COL.cut, kind: 'dash' },
+              { label: en ? 'active node window [α, β]' : 'ventana [α, β] del nodo activo', color: 'var(--accent)', kind: 'line' },
             ]}
           />
         </div>

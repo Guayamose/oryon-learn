@@ -125,7 +125,8 @@ function mse(leaves: Node[], X: [number, number][], y: number[]) {
   return s / X.length;
 }
 
-export default function LeafwiseLevelwise() {
+export default function LeafwiseLevelwise({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(640, 260);
   const [nIdx, setNIdx] = useState(1);
@@ -199,24 +200,24 @@ export default function LeafwiseLevelwise() {
         stepper.setPlaying(false);
         stepper.setStep(K0 - 1);
       }}
-      hint="Reproduce el crecimiento hoja a hoja. Después baja min_data_in_leaf a 1 y cambia el número de muestras."
+      hint={en ? "Play leaf-wise growth. Then lower min_data_in_leaf to 1 and change the number of samples." : "Reproduce el crecimiento hoja a hoja. Después baja min_data_in_leaf a 1 y cambia el número de muestras."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `${s + 1} hojas`} />
-          <Slider label="Muestras de entrenamiento $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Player stepper={stepper} label={(s) => `${s + 1} ${en ? 'leaves' : (en ? "leaves" : 'hojas')}`} />
+          <Slider label={en ? "Training samples $n$" : "Muestras de entrenamiento $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
           <Slider label="min_data_in_leaf" value={minLeaf} min={1} max={40} step={1} onChange={(v) => setMinLeaf(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Hojas" value={String(K)} emphasis />
-          <Readout label="Profundidad: por niveles / por hojas" value={`${depth(lev)} / ${depth(leaf)}`} />
-          <Readout label="MSE de entrenamiento: niveles / hojas" value={`${num(res.lt[Math.min(K, res.lt.length) - 1][1], 3)} / ${num(res.ft[Math.min(K, res.ft.length) - 1][1], 3)}`} />
-          <Readout label="MSE de validación: niveles / hojas" value={`${num(res.lv[Math.min(K, res.lv.length) - 1][1], 3)} / ${num(res.fv[Math.min(K, res.fv.length) - 1][1], 3)}`} emphasis />
-          <Readout label="Mejor validación: niveles / hojas" value={`${num(bl[1], 3)} (${bl[0]} h.) / ${num(bf[1], 3)} (${bf[0]} h.)`} />
+          <Readout label={en ? "Leaves" : "Hojas"} value={String(K)} emphasis />
+          <Readout label={en ? "Depth: level-wise / leaf-wise" : "Profundidad: por niveles / por hojas"} value={`${depth(lev)} / ${depth(leaf)}`} />
+          <Readout label={en ? "Training MSE: level-wise / leaf-wise" : "MSE de entrenamiento: niveles / hojas"} value={`${num(res.lt[Math.min(K, res.lt.length) - 1][1], 3)} / ${num(res.ft[Math.min(K, res.ft.length) - 1][1], 3)}`} />
+          <Readout label={en ? "Validation MSE: level-wise / leaf-wise" : "MSE de validación: niveles / hojas"} value={`${num(res.lv[Math.min(K, res.lv.length) - 1][1], 3)} / ${num(res.fv[Math.min(K, res.fv.length) - 1][1], 3)}`} emphasis />
+          <Readout label={en ? "Best validation: level-wise / leaf-wise" : "Mejor validación: niveles / hojas"} value={`${num(bl[1], 3)} (${bl[0]} h.) / ${num(bf[1], 3)} (${bf[0]} h.)`} />
           <Callout tone="info">
             <RichText
-              text={`Con ${K} hoja${K > 1 ? 's' : ''}, el árbol por niveles tendría como mucho profundidad $\\lceil\\log_2 ${K}\\rceil = ${Math.ceil(Math.log2(Math.max(K, 1)))}$ si fuera completo; el de hojas ha llegado a ${depth(leaf)}. El ruido fija el suelo del error de validación en $\\sigma^2 = ${num(SIG * SIG, 4)}$.`}
+              text={en ? `With ${K} leaf${K > 1 ? 's' : ''}, a complete level-wise tree has depth at most $\\lceil\\log_2 ${K}\\rceil = ${Math.ceil(Math.log2(Math.max(K, 1)))}$; the leaf-wise tree reached ${depth(leaf)}. Noise sets the validation-error floor at $\\sigma^2 = ${num(SIG * SIG, 4)}$.` : `Con ${K} hoja${K > 1 ? 's' : ''}, el árbol por niveles tendría como mucho profundidad $\\lceil\\log_2 ${K}\\rceil = ${Math.ceil(Math.log2(Math.max(K, 1)))}$ si fuera completo; el de hojas ha llegado a ${depth(leaf)}. El ruido fija el suelo del error de validación en $\\sigma^2 = ${num(SIG * SIG, 4)}$.`}
             />
           </Callout>
         </>
@@ -224,22 +225,22 @@ export default function LeafwiseLevelwise() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 16, justifyItems: 'center' }}>
-          {panel(lev, C_LEV, 'Por niveles (depth-wise)')}
-          {panel(leaf, C_LEAF, 'Por hojas (leaf-wise)')}
+          {panel(lev, C_LEV, en ? 'Level-wise (depth-wise)' : 'Por niveles (depth-wise)')}
+          {panel(leaf, C_LEAF, en ? 'Leaf-wise' : 'Por hojas (leaf-wise)')}
         </div>
-        <Legend items={[{ label: 'pico y escalón de $f$; cada rectángulo es una hoja, de color más intenso cuanto mayor es su valor', color: 'var(--ink-2)', kind: 'dash' }]} />
-        <div style={{ ...panelTitle, marginTop: 8 }}>Error cuadrático medio frente al número de hojas</div>
+        <Legend items={[{ label: en ? 'peak and step of $f$; each rectangle is a leaf, darker for larger values' : 'pico y escalón de $f$; cada rectángulo es una hoja, de color más intenso cuanto mayor es su valor', color: 'var(--ink-2)', kind: 'dash' }]} />
+        <div style={{ ...panelTitle, marginTop: 8 }}>{en ? 'Mean squared error versus number of leaves' : 'Error cuadrático medio frente al número de hojas'}</div>
         <LineChart
           height={narrow ? 220 : 250}
           marker={K}
           series={[
-            { name: 'validación, por niveles', points: res.lv, color: C_LEV },
-            { name: 'validación, por hojas', points: res.fv, color: C_LEAF },
-            { name: 'entrenamiento, por niveles', points: res.lt, color: C_LEV, dashed: true },
-            { name: 'entrenamiento, por hojas', points: res.ft, color: C_LEAF, dashed: true },
-            { name: 'ruido σ²', points: [[1, SIG * SIG], [KMAX, SIG * SIG]], color: 'var(--ink-3)', dashed: true },
+            { name: (en ? "validation, level-wise" : 'validación, por niveles'), points: res.lv, color: C_LEV },
+            { name: (en ? "validation, leaf-wise" : 'validación, por hojas'), points: res.fv, color: C_LEAF },
+            { name: (en ? "training, level-wise" : 'entrenamiento, por niveles'), points: res.lt, color: C_LEV, dashed: true },
+            { name: (en ? "training, leaf-wise" : 'entrenamiento, por hojas'), points: res.ft, color: C_LEAF, dashed: true },
+            { name: (en ? "noise σ²" : 'ruido σ²'), points: [[1, SIG * SIG], [KMAX, SIG * SIG]], color: 'var(--ink-3)', dashed: true },
           ]}
-          x={{ label: 'hojas', domain: [1, KMAX] }}
+          x={{ label: (en ? "leaves" : 'hojas'), domain: [1, KMAX] }}
           y={{ label: 'MSE', domain: [0, ymax] }}
         />
       </div>

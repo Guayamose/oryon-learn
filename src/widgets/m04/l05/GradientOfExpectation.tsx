@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Segment, PointMark, Slider, Button, Readout, Legend, RichText, Callout, rng, ROLE, type Vec2 } from '@/widgets/kit';
 import { PlotText, panelTitle, twoCols, useNarrow, fx, phi, Phi, sigmoid, dsigmoid } from './lib';
@@ -21,7 +23,8 @@ const fS = (x: number, th: number, s: number) => (s === 0 ? (x < th ? 1 : 0) : s
 const trueGrad = (th: number, s: number) => (s === 0 ? phi(th) : XG.reduce((a, x) => a + phi(x) * (dsigmoid((th - x) / s) / s) * DX, 0));
 const Gfun = (th: number, s: number) => (s === 0 ? Phi(th) : XG.reduce((a, x) => a + phi(x) * sigmoid((th - x) / s) * DX, 0));
 
-export default function GradientOfExpectation() {
+export default function GradientOfExpectation({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [th, setTh] = useState(0.6);
   const [si, setSi] = useState(0);
   const [seed, setSeed] = useState(7);
@@ -55,38 +58,38 @@ export default function GradientOfExpectation() {
   const predVar = s > 0 ? phi(th) / (6 * s) : Infinity;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setTh(0.6);
         setSi(0);
         setSeed(7);
       }}
-      hint="Con el salto ($s = 0$) compara la pendiente verdadera con la del estimador pathwise. Después sube la temperatura $s$: ¿cuándo coinciden? ¿Qué le pasa a la varianza del pathwise cuando $s \to 0$?"
+      hint={en ? "With the jump ($s = 0$), compare the true slope with the pathwise estimator. Then raise temperature $s$: when do they agree? What happens to pathwise variance as $s \\to 0$?" : "Con el salto ($s = 0$) compara la pendiente verdadera con la del estimador pathwise. Después sube la temperatura $s$: ¿cuándo coinciden? ¿Qué le pasa a la varianza del pathwise cuando $s \\to 0$?"}
       controls={
         <>
-          <Slider label="Umbral $\theta$" value={th} min={-2.5} max={2.5} step={0.05} onChange={setTh} />
-          <Slider label="Temperatura $s$" value={si} min={0} max={SVALS.length - 1} step={1} onChange={setSi} format={(v) => (SVALS[v] === 0 ? '0 (salto)' : String(SVALS[v]))} color="var(--viz-3)" />
-          <Button onClick={() => setSeed((v) => v + 1)}>Nuevas muestras</Button>
+          <Slider label={en ? "Threshold $\\theta$" : "Umbral $\\theta$"} value={th} min={-2.5} max={2.5} step={0.05} onChange={setTh} />
+          <Slider label={en ? "Temperature $s$" : "Temperatura $s$"} value={si} min={0} max={SVALS.length - 1} step={1} onChange={setSi} format={(v) => (SVALS[v] === 0 ? (en ? "0 (jump)" : '0 (salto)') : String(SVALS[v]))} color="var(--viz-3)" />
+          <Button onClick={() => setSeed((v) => v + 1)}>{en ? "New samples" : "Nuevas muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={String.raw`Verdad: $\frac{\dd}{\dd\theta}\E[f(X, \theta)]$`} value={fx(truth, 4)} color="var(--ink-2)" emphasis />
-          <Readout label={String.raw`Pathwise: media de $\partial_\theta f$ (± error)`} value={`${fx(est.path.m, 4)} ± ${fx(est.path.se, 4)}`} color="var(--viz-8)" />
-          <Readout label="Log-derivada (± error)" value={`${fx(est.score.m, 4)} ± ${fx(est.score.se, 4)}`} color="var(--viz-3)" />
-          <Readout label="Varianza por muestra: pathwise" value={fx(est.path.v, 3)} color="var(--viz-8)" />
-          <Readout label="Varianza por muestra: log-derivada" value={fx(est.score.v, 3)} color="var(--viz-3)" />
-          <Readout label={String.raw`Predicción $\varphi(\theta)/(6s)$`} value={s > 0 ? fx(predVar, 3) : '∞'} />
+          <Readout label={en ? String.raw`Truth: $\frac{\dd}{\dd\theta}\E[f(X, \theta)]$` : String.raw`Verdad: $\frac{\dd}{\dd\theta}\E[f(X, \theta)]$`} value={fx(truth, 4)} color="var(--ink-2)" emphasis />
+          <Readout label={en ? String.raw`Pathwise: mean of $\partial_\theta f$ (± error)` : String.raw`Pathwise: media de $\partial_\theta f$ (± error)`} value={`${fx(est.path.m, 4)} ± ${fx(est.path.se, 4)}`} color="var(--viz-8)" />
+          <Readout label={en ? "Log derivative (± error)" : "Log-derivada (± error)"} value={`${fx(est.score.m, 4)} ± ${fx(est.score.se, 4)}`} color="var(--viz-3)" />
+          <Readout label={en ? "Variance per sample: pathwise" : "Varianza por muestra: pathwise"} value={fx(est.path.v, 3)} color="var(--viz-8)" />
+          <Readout label={en ? "Variance per sample: log derivative" : "Varianza por muestra: log-derivada"} value={fx(est.score.v, 3)} color="var(--viz-3)" />
+          <Readout label={en ? String.raw`Prediction $\varphi(\theta)/(6s)$` : String.raw`Predicción $\varphi(\theta)/(6s)$`} value={s > 0 ? fx(predVar, 3) : '∞'} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La función $f(x, \theta)$ (rojo) y la densidad de $X \sim \Normal(0, 1)$ (azul)" />
+            <RichText text={en ? "The function $f(x, \\theta)$ (red) and the density of $X \\sim \\Normal(0, 1)$ (blue)" : "La función $f(x, \\theta)$ (rojo) y la densidad de $X \\sim \\Normal(0, 1)$ (azul)"} />
           </div>
-          <Plot x={[-4, 4]} y={[-0.05, 1.15]} equal={false} height={H} grid="major" xStep={1} yStep={0.25} margin={margin} xLabel="x" ariaLabel="La función f y la densidad de X">
+          <Plot x={[-4, 4]} y={[-0.05, 1.15]} equal={false} height={H} grid="major" xStep={1} yStep={0.25} margin={margin} xLabel="x" ariaLabel={en ? "Function f and density of X" : "La función f y la densidad de X"}>
             <Polygon points={[[-4, 0], ...dens, [4, 0]] as Vec2[]} fill="var(--viz-1)" fillOpacity={0.2} stroke="var(--viz-1)" width={1.5} />
             <Curve points={fcurve} color="var(--viz-8)" width={2.75} />
             <Segment from={[th, -0.05]} to={[th, 1.15]} color="var(--ink-3)" width={1} dashed />
@@ -96,9 +99,9 @@ export default function GradientOfExpectation() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={String.raw`La función $\theta \mapsto \E[f(X, \theta)]$ y tres pendientes en el $\theta$ actual`} />
+            <RichText text={en ? String.raw`The function $\theta \mapsto \E[f(X, \theta)]$ and three slopes at the current $\theta$` : String.raw`La función $\theta \mapsto \E[f(X, \theta)]$ y tres pendientes en el $\theta$ actual`} />
           </div>
-          <Plot x={[-3, 3]} y={[-0.05, 1.05]} equal={false} height={H} grid="major" xStep={1} yStep={0.25} margin={margin} xLabel="θ" ariaLabel="La esperanza como función del umbral y sus tangentes">
+          <Plot x={[-3, 3]} y={[-0.05, 1.05]} equal={false} height={H} grid="major" xStep={1} yStep={0.25} margin={margin} xLabel="θ" ariaLabel={en ? "Expectation as a function of the threshold and its tangents" : "La esperanza como función del umbral y sus tangentes"}>
             <Curve points={Gcurve} color="var(--ink)" width={2.5} />
             <Segment from={[th - tl, Gth - tl * truth]} to={[th + tl, Gth + tl * truth]} color={ROLE.truth} width={4} opacity={0.9} />
             <Segment from={[th - tl, Gth - tl * est.score.m]} to={[th + tl, Gth + tl * est.score.m]} color="var(--viz-3)" width={2} dashed />
@@ -110,17 +113,17 @@ export default function GradientOfExpectation() {
       <div style={{ marginTop: '0.4rem' }}>
         <Callout tone={s === 0 ? 'warn' : 'good'}>
           {s === 0
-            ? 'Con el salto, ∂θ f vale 0 en todo x ≠ θ: la media pathwise es 0 y la pendiente verdadera es φ(θ). La derivada no cabe dentro de la esperanza porque toda la variación está en un punto de probabilidad nula.'
-            : `Con s = ${s}, f es lipschitziana en θ con constante 1/(4s) = ${fx(1 / (4 * s), 2)}: hay dominante integrable y el intercambio es válido. El precio es la varianza del estimador pathwise, que crece cuando s baja.`}
+            ? (en ? "With the jump, ∂θ f is 0 for every x ≠ θ: the pathwise mean is 0 and the true slope is φ(θ). The derivative cannot move inside the expectation because all variation lies at a point of probability zero." : 'Con el salto, ∂θ f vale 0 en todo x ≠ θ: la media pathwise es 0 y la pendiente verdadera es φ(θ). La derivada no cabe dentro de la esperanza porque toda la variación está en un punto de probabilidad nula.')
+            : en ? `With s = ${s}, f is Lipschitz in θ with constant 1/(4s) = ${fx(1 / (4 * s), 2)}: an integrable dominating function exists and the exchange is valid. The price is pathwise estimator variance, which increases as s falls.` : `Con s = ${s}, f es lipschitziana en θ con constante 1/(4s) = ${fx(1 / (4 * s), 2)}: hay dominante integrable y el intercambio es válido. El precio es la varianza del estimador pathwise, que crece cuando s baja.`}
         </Callout>
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'pendiente verdadera', color: ROLE.truth, kind: 'line' },
-            { label: 'pendiente pathwise', color: 'var(--viz-8)', kind: 'line' },
-            { label: 'pendiente log-derivada', color: 'var(--viz-3)', kind: 'dash' },
-            { label: 'densidad de $X$ y muestras', color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? "true slope" : 'pendiente verdadera'), color: ROLE.truth, kind: 'line' },
+            { label: (en ? "pathwise slope" : 'pendiente pathwise'), color: 'var(--viz-8)', kind: 'line' },
+            { label: (en ? "log-derivative slope" : 'pendiente log-derivada'), color: 'var(--viz-3)', kind: 'dash' },
+            { label: (en ? "density of $X$ and samples" : 'densidad de $X$ y muestras'), color: 'var(--viz-1)', kind: 'area' },
           ]}
         />
       </div>

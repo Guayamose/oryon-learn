@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Widget, Select, Segmented, Toggle, Readout, Legend, Callout, useThemeTokens, useWidth, useNarrow } from '@/widgets/kit';
 import saved from './galeria-gpt2.json';
@@ -69,7 +71,11 @@ function Thumb({ data, T, stops, sqrt }: { data: Uint8Array; T: number; stops: s
   return <canvas ref={ref} width={T} height={T} style={{ width: '100%', height: '100%', imageRendering: 'pixelated', display: 'block' }} />;
 }
 
-export default function AttentionGallery() {
+export default function AttentionGallery({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const names = en ? {prev:'previous token',first:'first token',dup:'duplicate'} : NAME;
+  const short = en ? {prev:'previous',first:'first',dup:'duplicate'} : SHORT;
+  const textLabel = (label: string) => en ? ({'Nombres repetidos':'Repeated names','Frase repetida':'Repeated phrase','Tokens aleatorios repetidos':'Repeated random tokens','Código':'Code'} as Record<string,string>)[label] ?? label : label;
   const [gallery, setGallery] = useState<Gallery>(DEMO);
   const [source, setSource] = useState('demo');
   const [error, setError] = useState('');
@@ -135,65 +141,65 @@ export default function AttentionGallery() {
     try {
       const g2 = parse(JSON.parse(await f.text()));
       setGallery(g2); setSource(f.name); setError(''); setTi(0); setSel([0, 0]); setQuery(null);
-    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo leer el archivo.'); }
+    } catch (err) { setError(err instanceof Error ? (en&&err.message==='El JSON no tiene el formato de export_gallery.'?'The JSON is not in export_gallery format.':err.message) : (en?'Could not read the file.':'No se pudo leer el archivo.')); }
     e.target.value = '';
   };
 
   const sA = (k: Metric) => g.catalog.A[k][L][H];
-  const conf = labA(L, H).map((k) => `${NAME[k]} ${labB(L, H).includes(k) ? 'se confirma en B' : 'no se confirma en B'}`);
+  const conf = labA(L, H).map((k) => `${names[k]} ${labB(L, H).includes(k) ? (en?'confirmed in B':'se confirma en B') : (en?'not confirmed in B':'no se confirma en B')}`);
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
-      hint="Pulsa una miniatura para ver la cabeza con sus tokens; pulsa una fila del patrón para ver a qué clave atiende esa consulta. Filtra por etiqueta del catálogo."
+      hint={en?'Select a thumbnail to see the head and its tokens; select a pattern row to see which key that query attends to. Filter by catalog label.':'Pulsa una miniatura para ver la cabeza con sus tokens; pulsa una fila del patrón para ver a qué clave atiende esa consulta. Filtra por etiqueta del catálogo.'}
       onReset={() => { setGallery(DEMO); setSource('demo'); setError(''); setTi(0); setFilter('all'); setSel([4, 11]); setQuery(null); setSqrt(true); }}
       controls={<>
-        <Select label="Texto" value={String(ti)} onChange={(v) => { setTi(Number(v)); setQuery(null); }} options={g.texts.map((t, i) => ({ value: String(i), label: t.label }))} />
-        <Segmented label="Etiqueta en el catálogo" value={filter} onChange={setFilter} options={[
-          { value: 'all', label: 'Todas' }, { value: 'prev', label: `Previo (${counts.prev})` },
-          { value: 'first', label: `Primero (${counts.first})` }, { value: 'dup', label: `Duplicado (${counts.dup})` },
-          { value: 'none', label: `Sin etiqueta (${counts.none})` }]} />
-        <Toggle label="Color proporcional a $\sqrt{A_{ij}}$ (realza pesos pequeños)" checked={sqrt} onChange={setSqrt} />
+        <Select label={en?'Text':'Texto'} value={String(ti)} onChange={(v) => { setTi(Number(v)); setQuery(null); }} options={g.texts.map((t, i) => ({ value: String(i), label: textLabel(t.label) }))} />
+        <Segmented label={en?'Catalog label':'Etiqueta en el catálogo'} value={filter} onChange={setFilter} options={[
+          { value: 'all', label: en?'All':'Todas' }, { value: 'prev', label: `${en?'Previous':'Previo'} (${counts.prev})` },
+          { value: 'first', label: `${en?'First':'Primero'} (${counts.first})` }, { value: 'dup', label: `${en?'Duplicate':'Duplicado'} (${counts.dup})` },
+          { value: 'none', label: `${en?'Unlabeled':'Sin etiqueta'} (${counts.none})` }]} />
+        <Toggle label={en?'Color proportional to $\\sqrt{A_{ij}}$ (enhances small weights)':'Color proporcional a $\\sqrt{A_{ij}}$ (realza pesos pequeños)'} checked={sqrt} onChange={setSqrt} />
         <details style={{ color: 'var(--ink)' }}>
-          <summary style={{ cursor: 'pointer' }}>Cargar tu galería (galeria.json del laboratorio)</summary>
+          <summary style={{ cursor: 'pointer' }}>{en?'Load your gallery (galeria.json from the lab)':'Cargar tu galería (galeria.json del laboratorio)'}</summary>
           <input type="file" accept="application/json,.json" onChange={load} style={{ display: 'block', width: '100%', marginTop: '0.35rem', color: 'var(--ink)' }} />
           {error && <p style={{ color: 'var(--danger-ink)', margin: '0.3rem 0 0' }}>{error}</p>}
         </details>
       </>}
       readouts={<>
-        <Readout label="Cabeza" value={`${L}.${H}`} emphasis />
+        <Readout label={en?'Head':'Cabeza'} value={`${L}.${H}`} emphasis />
         <table style={{ width: '100%', borderCollapse: 'collapse', font: '400 0.8rem var(--font-sans)', color: 'var(--ink)', margin: '0.25rem 0 0.5rem' }}>
           <thead>
             <tr style={{ color: 'var(--ink-2)', textAlign: 'right' }}>
-              <th style={{ textAlign: 'left', fontWeight: 500, padding: '0.15rem 0.3rem 0.15rem 0' }}>Puntuación</th>
-              <th style={{ fontWeight: 500, padding: '0.15rem 0.3rem' }}>Este texto (control)</th>
-              <th style={{ fontWeight: 500, padding: '0.15rem 0.3rem' }}>A: media ± desv.</th>
-              <th style={{ fontWeight: 500, padding: '0.15rem 0 0.15rem 0.3rem' }}>B: media</th>
+              <th style={{ textAlign: 'left', fontWeight: 500, padding: '0.15rem 0.3rem 0.15rem 0' }}>{en?'Score':'Puntuación'}</th>
+              <th style={{ fontWeight: 500, padding: '0.15rem 0.3rem' }}>{en?'This text (control)':'Este texto (control)'}</th>
+              <th style={{ fontWeight: 500, padding: '0.15rem 0.3rem' }}>{en?'A: mean ± sd':'A: media ± desv.'}</th>
+              <th style={{ fontWeight: 500, padding: '0.15rem 0 0.15rem 0.3rem' }}>{en?'B: mean':'B: media'}</th>
             </tr>
           </thead>
           <tbody style={{ fontFamily: 'var(--font-mono)', textAlign: 'right', whiteSpace: 'nowrap' }}>
             {METRICS.map((k) => (
               <tr key={k} style={{ borderTop: '1px solid var(--line)' }}>
                 <td style={{ textAlign: 'left', fontFamily: 'var(--font-sans)', padding: '0.2rem 0.3rem 0.2rem 0', whiteSpace: 'nowrap' }}>
-                  <span aria-hidden="true" style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 2, background: COLOR[k], marginRight: 5 }} />{SHORT[k]}
+                  <span aria-hidden="true" style={{ display: 'inline-block', width: 9, height: 9, borderRadius: 2, background: COLOR[k], marginRight: 5 }} />{short[k]}
                 </td>
-                <td style={{ padding: '0.2rem 0.3rem' }}>{Number.isFinite(text.scores[k][L][H]) ? `${fmt(text.scores[k][L][H], 2)} (${fmt(text.control[k], 2)})` : 'n/d'}</td>
+                <td style={{ padding: '0.2rem 0.3rem' }}>{Number.isFinite(text.scores[k][L][H]) ? `${fmt(text.scores[k][L][H], 2)} (${fmt(text.control[k], 2)})` : (en?'n/a':'n/d')}</td>
                 <td style={{ padding: '0.2rem 0.3rem' }}>{fmt(sA(k), 2)} ± {fmt(g.catalog.sdA[k][L][H], 2)}</td>
                 <td style={{ padding: '0.2rem 0 0.2rem 0.3rem' }}>{fmt(g.catalog.B[k][L][H], 2)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.4rem' }}>A: {g.catalog.nA} textos de selección · B: {g.catalog.nB} textos de confirmación · regla: media ≥ {g.rule.threshold} y ≥ {g.rule.ratio} × control</div>
+        <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.4rem' }}>A: {g.catalog.nA} {en?'selection texts':'textos de selección'} · B: {g.catalog.nB} {en?'confirmation texts':'textos de confirmación'} · {en?'rule: mean':'regla: media'} ≥ {g.rule.threshold} {en?'and':'y'} ≥ {g.rule.ratio} × control</div>
         <Callout tone={conf.length ? 'info' : 'warn'}>
-          {conf.length ? `Etiqueta: ${conf.join('; ')}.` : 'Sin etiqueta con la regla del catálogo.'}
-          {query != null && topKey != null && <> Consulta «{visible(text.tokens[query])}» (posición {query}): su mayor peso, {fmt(weight(query, topKey), 2)}, va a «{visible(text.tokens[topKey])}» (posición {topKey}).</>}
+          {conf.length ? `${en?'Label':'Etiqueta'}: ${conf.join('; ')}.` : (en?'No label under the catalog rule.':'Sin etiqueta con la regla del catálogo.')}
+          {query != null && topKey != null && <> {en?'Query':'Consulta'} «{visible(text.tokens[query])}» ({en?'position':'posición'} {query}): {en?'its greatest weight':'su mayor peso'}, {fmt(weight(query, topKey), 2)}, {en?'goes to':'va a'} «{visible(text.tokens[topKey])}» ({en?'position':'posición'} {topKey}).</>}
         </Callout>
       </>}
     >
       <div ref={boxRef} style={{ minWidth: 0 }}>
         <p style={{ margin: '0 0 0.5rem', fontSize: '0.85rem', color: 'var(--ink-2)' }}>
-          {source === 'demo' ? <>Medido con el laboratorio de esta lección. {g.source}.</> : <>Archivo {source}. {g.source}.</>}
+          {source === 'demo' ? <>{en?'Measured by this lesson’s lab.':'Medido con el laboratorio de esta lección.'} {en&&source==='demo'?'ALTERNATIVE: published GPT-2 small (openai-community/gpt2@607a30d), not your model':g.source}.</> : <>{en?'File':'Archivo'} {source}. {g.source}.</>}
         </p>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, 1fr) ${detailW}px`, gap: 16, alignItems: 'start' }}>
           {/* miniaturas */}
@@ -207,7 +213,7 @@ export default function AttentionGallery() {
                   const p = primary(l, h);
                   const on = l === L && h === H;
                   return (
-                    <button key={`${l}.${h}`} type="button" aria-label={`Cabeza ${l}.${h}${p ? `, ${NAME[p]}` : ''}`} aria-pressed={on}
+                    <button key={`${l}.${h}`} type="button" aria-label={`${en?'Head':'Cabeza'} ${l}.${h}${p ? `, ${names[p]}` : ''}`} aria-pressed={on}
                       onClick={() => { setSel([l, h]); setQuery(null); }}
                       style={{ padding: 0, aspectRatio: '1', minWidth: 0, cursor: 'pointer', background: 'var(--viz-surface)', borderRadius: 3,
                         border: `2px solid ${on ? 'var(--ink)' : p ? COLOR[p] : 'transparent'}`, opacity: passes(l, h) ? 1 : 0.18, overflow: 'hidden' }}>
@@ -218,13 +224,13 @@ export default function AttentionGallery() {
               ])}
             </div>
             <div style={{ marginTop: '0.5rem' }}>
-              <Legend items={[...METRICS.map((k) => ({ label: `borde: ${NAME[k]}`, color: COLOR[k], kind: 'area' as const })), { label: 'filas: capa · columnas: cabeza', color: 'var(--ink-3)', kind: 'dash' as const }]} />
+              <Legend items={[...METRICS.map((k) => ({ label: `${en?'border':'borde'}: ${names[k]}`, color: COLOR[k], kind: 'area' as const })), { label: en?'rows: layer · columns: head':'filas: capa · columnas: cabeza', color: 'var(--ink-3)', kind: 'dash' as const }]} />
             </div>
           </div>
           {/* patrón grande */}
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.85rem var(--font-sans)', color: 'var(--ink)', marginBottom: 4 }}>Cabeza {L}.{H} · {text.label}</div>
-            <svg width={labelW + gridPx + 4} height={gridPx + bottomH} role="img" aria-label={`Patrón de atención de la cabeza ${L}.${H}`} style={{ display: 'block', maxWidth: '100%' }}>
+            <div style={{ font: '600 0.85rem var(--font-sans)', color: 'var(--ink)', marginBottom: 4 }}>{en?'Head':'Cabeza'} {L}.{H} · {textLabel(text.label)}</div>
+            <svg width={labelW + gridPx + 4} height={gridPx + bottomH} role="img" aria-label={`${en?'Attention pattern of head':'Patrón de atención de la cabeza'} ${L}.${H}`} style={{ display: 'block', maxWidth: '100%' }}>
               {text.tokens.map((t, i) => (
                 <text key={`q${i}`} x={labelW - 4} y={Math.round((i + 0.5) * cell * 100) / 100} dominantBaseline="middle" textAnchor="end"
                   style={{ font: `${query === i ? 700 : 400} ${Math.min(11, cell * 0.8 + 2)}px var(--font-mono)`, fill: query === i ? 'var(--ink)' : 'var(--viz-text)', cursor: 'pointer' }}
@@ -234,7 +240,7 @@ export default function AttentionGallery() {
                 const w = weight(i, j);
                 return <rect key={`${i}-${j}`} x={Math.round((labelW + j * cell) * 100) / 100} y={Math.round(i * cell * 100) / 100} width={Math.round((cell - 0.5) * 100) / 100} height={Math.round((cell - 0.5) * 100) / 100}
                   fill={ramp(stops, sqrt ? Math.sqrt(w) : w)} onClick={() => setQuery(query === i ? null : i)} style={{ cursor: 'pointer' }}>
-                  <title>{`consulta «${visible(t)}» (${i}) → clave «${visible(text.tokens[j])}» (${j}): ${fmt(w, 3)}`}</title>
+                  <title>{`${en?'query':'consulta'} «${visible(t)}» (${i}) → ${en?'key':'clave'} «${visible(text.tokens[j])}» (${j}): ${fmt(w, 3)}`}</title>
                 </rect>;
               }))}
               {query != null && <rect x={labelW - 1} y={Math.round(query * cell * 100) / 100 - 1} width={Math.round(((query + 1) * cell + 1.5) * 100) / 100} height={Math.round((cell + 1.5) * 100) / 100} fill="none" stroke="var(--ink)" strokeWidth={1.5} />}
@@ -247,7 +253,7 @@ export default function AttentionGallery() {
               <span>0</span>
               <span style={{ flex: '0 1 140px', height: 8, borderRadius: 2, background: `linear-gradient(90deg, ${[0, 0.25, 0.5, 0.75, 1].map((t) => ramp(stops, t)).join(',')})` }} />
               <span>1</span>
-              <span>· filas: consultas · columnas: claves</span>
+              <span>{en?'· rows: queries · columns: keys':'· filas: consultas · columnas: claves'}</span>
             </div>
           </div>
         </div>

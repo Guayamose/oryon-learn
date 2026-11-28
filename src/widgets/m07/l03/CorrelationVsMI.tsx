@@ -90,7 +90,8 @@ const VW = 380;
 const VH = 380;
 const PAD = 18;
 
-export default function CorrelationVsMI() {
+export default function CorrelationVsMI({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [shape, setShape] = useState<Shape>('parabola');
   const [sigma, setSigma] = useState(0.1);
@@ -113,13 +114,13 @@ export default function CorrelationVsMI() {
 
   const msg =
     Math.abs(a.r) < 0.15 && corrected > 0.15
-      ? { tone: 'warn' as const, text: `Correlación casi nula ($r = ${f2(a.r, 2)}$) pero información mutua estimada de ${f2(corrected, 2)} bits sobre el sesgo del estimador: hay una dependencia fuerte y no lineal que $r$ no ve.` }
+      ? { tone: 'warn' as const, text: en ? `Correlation is nearly zero ($r = ${f2(a.r, 2)}$), but estimated mutual information exceeds estimator bias by ${f2(corrected, 2)} bits: strong nonlinear dependence is invisible to $r$.` : `Correlación casi nula ($r = ${f2(a.r, 2)}$) pero información mutua estimada de ${f2(corrected, 2)} bits sobre el sesgo del estimador: hay una dependencia fuerte y no lineal que $r$ no ve.` }
       : Math.abs(a.r) >= 0.15
-        ? { tone: 'info' as const, text: `$r = ${f2(a.r, 2)}$: aquí la dependencia es, en buena parte, lineal y las dos medidas están de acuerdo.` }
-        : { tone: 'good' as const, text: `Ambas medidas están cerca de cero: la información mutua estimada sobre el sesgo es ${f2(corrected, 2)} bits. Baja $n$ y mira cómo el estimador sale positivo aunque no haya dependencia: ese es su sesgo.` };
+        ? { tone: 'info' as const, text: en ? `$r = ${f2(a.r, 2)}$: dependence here is largely linear and the measures agree.` : `$r = ${f2(a.r, 2)}$: aquí la dependencia es, en buena parte, lineal y las dos medidas están de acuerdo.` }
+        : { tone: 'good' as const, text: en ? `Both measures are near zero: estimated mutual information above bias is ${f2(corrected, 2)} bits. Lower $n$ and see the estimator become positive even without dependence: that is its bias.` : `Ambas medidas están cerca de cero: la información mutua estimada sobre el sesgo es ${f2(corrected, 2)} bits. Baja $n$ y mira cómo el estimador sale positivo aunque no haya dependencia: ese es su sesgo.` };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setShape('parabola');
@@ -128,14 +129,14 @@ export default function CorrelationVsMI() {
         setSeed(3);
         setGrid(false);
       }}
-      hint="Cambia la forma de la nube. La correlación solo mide dependencia lineal; la información mutua mide cualquier dependencia (aquí, estimada con una rejilla de 6×6 casillas de igual frecuencia)."
+      hint={en ? 'Change the shape of the cloud. Correlation measures only linear dependence; mutual information measures any dependence (estimated here with a 6×6 equal-frequency grid).' : 'Cambia la forma de la nube. La correlación solo mide dependencia lineal; la información mutua mide cualquier dependencia (aquí, estimada con una rejilla de 6×6 casillas de igual frecuencia).'}
       controls={
         <>
-          <Select label="Forma de la dependencia" value={shape} onChange={setShape} options={SHAPES} />
-          <Slider label="Ruido σ" value={sigma} min={0} max={1} step={0.05} onChange={setSigma} format={(v) => f2(v, 2)} />
-          <Slider label="Tamaño de muestra n" value={n} min={100} max={3000} step={100} onChange={setN} format={(v) => String(v)} />
-          <Toggle label="Mostrar casillas" checked={grid} onChange={setGrid} />
-          <Button onClick={() => setSeed(seed + 1)}>Otra muestra</Button>
+          <Select label={en ? 'Dependence shape' : 'Forma de la dependencia'} value={shape} onChange={setShape} options={SHAPES.map((s, i) => ({ ...s, label: en ? ['Parabola: Y = X²', 'Line: Y = X', 'Circle: X² + Y² = 1', 'Wave: Y = cos(2πX)', 'Cross: Y = ±X', 'Independent'][i] : s.label }))} />
+          <Slider label={en ? 'Noise σ' : 'Ruido σ'} value={sigma} min={0} max={1} step={0.05} onChange={setSigma} format={(v) => f2(v, 2)} />
+          <Slider label={en ? 'Sample size n' : 'Tamaño de muestra n'} value={n} min={100} max={3000} step={100} onChange={setN} format={(v) => String(v)} />
+          <Toggle label={en ? 'Show bins' : 'Mostrar casillas'} checked={grid} onChange={setGrid} />
+          <Button onClick={() => setSeed(seed + 1)}>{en ? 'New sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
@@ -143,8 +144,8 @@ export default function CorrelationVsMI() {
           <Readout label="Pearson $r$" value={f2(a.r, 3)} color="var(--viz-1)" emphasis />
           <Readout label="Spearman $\rho$" value={f2(a.rho, 3)} />
           <Readout label="$\hat I$ plug-in (bits)" value={f2(a.I, 3)} color="var(--viz-5)" />
-          <Readout label="Sesgo (barajando $Y$)" value={f2(a.base, 3)} />
-          <Readout label="$\hat I$ menos sesgo" value={f2(corrected, 3)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? 'Bias (shuffling $Y$)' : 'Sesgo (barajando $Y$)'} value={f2(a.base, 3)} />
+          <Readout label={en ? '$\\hat I$ minus bias' : '$\\hat I$ menos sesgo'} value={f2(corrected, 3)} color="var(--viz-5)" emphasis />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -152,7 +153,7 @@ export default function CorrelationVsMI() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 0.7fr)', gap: '0.6rem', alignItems: 'center' }}>
-        <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 460, margin: '0 auto' }} role="img" aria-label="Nube de puntos de la muestra">
+        <svg viewBox={`0 0 ${VW} ${VH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 460, margin: '0 auto' }} role="img" aria-label={en ? 'Sample scatter plot' : 'Nube de puntos de la muestra'}>
           <rect x={PAD} y={PAD} width={VW - 2 * PAD} height={VH - 2 * PAD} fill="none" stroke="var(--viz-axis)" strokeWidth={1} />
           {grid &&
             a.cx.map((c, i) => <line key={'gx' + i} x1={sx(c)} x2={sx(c)} y1={PAD} y2={VH - PAD} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" />)}
@@ -168,9 +169,9 @@ export default function CorrelationVsMI() {
             Y
           </text>
         </svg>
-        <svg viewBox="0 0 300 220" style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 340, margin: '0 auto' }} role="img" aria-label="Comparación de la correlación y la información mutua estimada">
+        <svg viewBox="0 0 300 220" style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 340, margin: '0 auto' }} role="img" aria-label={en ? 'Comparison of correlation and estimated mutual information' : 'Comparación de la correlación y la información mutua estimada'}>
           <text x={4} y={18} fontSize={12} fill="var(--ink-2)">
-            Pearson r (de −1 a 1)
+            {en ? 'Pearson r (−1 to 1)' : 'Pearson r (de −1 a 1)'}
           </text>
           <line x1={10} x2={290} y1={50} y2={50} stroke="var(--viz-axis)" strokeWidth={1} />
           <line x1={150} x2={150} y1={36} y2={64} stroke="var(--viz-axis)" strokeWidth={1} />
@@ -185,19 +186,19 @@ export default function CorrelationVsMI() {
             1
           </text>
           <text x={4} y={124} fontSize={12} fill="var(--ink-2)">
-            Información mutua estimada (bits)
+            {en ? 'Estimated mutual information (bits)' : 'Información mutua estimada (bits)'}
           </text>
           <rect x={10} y={136} width={280} height={24} fill="var(--viz-grid)" opacity={0.5} />
           <rect x={10} y={136} width={r2((a.I / maxI) * 280)} height={24} fill="var(--viz-5)" opacity={0.88} />
           <line x1={r2(10 + (a.base / maxI) * 280)} x2={r2(10 + (a.base / maxI) * 280)} y1={130} y2={166} stroke="var(--ink)" strokeWidth={2} strokeDasharray="4 2" />
           <text x={r2(Math.max(26, 10 + (a.base / maxI) * 280))} y={182} textAnchor="middle" fontSize={11} fill="var(--ink)">
-            sesgo
+            {en ? 'bias' : 'sesgo'}
           </text>
           <text x={4} y={206} fontSize={11} fill="var(--viz-text)">
             0
           </text>
           <text x={296} y={206} textAnchor="end" fontSize={11} fill="var(--viz-text)">
-            {f2(maxI, 2)} (máximo con {BINS}×{BINS} casillas)
+            {f2(maxI, 2)} ({en ? 'maximum with' : 'máximo con'} {BINS}×{BINS} {en ? 'bins' : 'casillas'})
           </text>
         </svg>
       </div>

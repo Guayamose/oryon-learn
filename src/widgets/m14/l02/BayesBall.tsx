@@ -1,5 +1,7 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Select, Toggle, Readout, useNarrow, useStepper, Player, r2 } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 
 const nodes = ['A', 'S', 'T', 'L', 'B', 'E', 'X', 'D'] as const;
 type Node = typeof nodes[number];
@@ -43,7 +45,8 @@ function conditionalTable(x: Node, y: Node, z: Node[]) {
 }
 
 /** Explora alcanzabilidad de Bayes-ball y contrasta la independencia con enumeración exacta. */
-export default function BayesBall() {
+export default function BayesBall({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [x, setX] = useState<Node>('T'), [y, setY] = useState<Node>('L'), [obs, setObs] = useState<Node[]>([]);
   const narrow = useNarrow(), observed = obs.filter(n => n !== x && n !== y);
   const state = useMemo(() => ball(x, observed), [x, observed.join(',')]);
@@ -52,19 +55,20 @@ export default function BayesBall() {
   const frame = state.steps[stepper.step] || state.steps[state.steps.length - 1];
   const rows = useMemo(() => conditionalTable(x, y, observed), [x, y, observed.join(',')]);
   const delta = Math.max(0, ...rows.map(r => r.delta));
-  const choices = nodes.map(n => ({ value: n, label: `${n} (${labels[n]})` }));
-  return <Widget layout="bottom" hint="Elige dos nodos distintos y marca evidencia. Prueba T y L antes y después de observar E o su descendiente X." onReset={() => { setX('T'); setY('L'); setObs([]); }} controls={<>
-    <Select label="Origen" value={x} options={choices} onChange={v => { setX(v); if (v === y) setY(x); }} />
-    <Select label="Destino" value={y} options={choices} onChange={v => { setY(v); if (v === x) setX(y); }} />
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem' }}>{nodes.filter(n => n !== x && n !== y).map(n => <Toggle key={n} label={`Observar ${n}`} checked={observed.includes(n)} onChange={v => setObs(v ? [...observed, n] : observed.filter(k => k !== n))} />)}</div>
-  </>} readouts={<><Readout label="Criterio gráfico" value={state.reached.has(y) ? 'camino activo' : 'separados'} /><Readout label="Máxima discrepancia condicional exacta" value={delta.toFixed(5)} /></>}>
-    <svg viewBox="0 0 390 270" role="img" aria-label="Red dirigida. Nodos de evidencia marcados y caminos explorados por la bola" style={{ width: '100%', maxHeight: narrow ? 270 : 340 }}>
+  const englishLabels: Record<Node, string> = { A: 'Travel', S: 'Habit', T: 'T', L: 'L', B: 'B', E: 'E', X: 'Test', D: 'Symptom' };
+  const choices = nodes.map(n => ({ value: n, label: `${n} (${en ? englishLabels[n] : labels[n]})` }));
+  return <Widget locale={localeOverride} layout="bottom" hint={en ? 'Choose two different nodes and mark evidence. Try T and L before and after observing E or its descendant X.' : 'Elige dos nodos distintos y marca evidencia. Prueba T y L antes y después de observar E o su descendiente X.'} onReset={() => { setX('T'); setY('L'); setObs([]); }} controls={<>
+    <Select label={en ? 'Source' : 'Origen'} value={x} options={choices} onChange={v => { setX(v); if (v === y) setY(x); }} />
+    <Select label={en ? 'Target' : 'Destino'} value={y} options={choices} onChange={v => { setY(v); if (v === x) setX(y); }} />
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem' }}>{nodes.filter(n => n !== x && n !== y).map(n => <Toggle key={n} label={`${en ? 'Observe' : 'Observar'} ${n}`} checked={observed.includes(n)} onChange={v => setObs(v ? [...observed, n] : observed.filter(k => k !== n))} />)}</div>
+  </>} readouts={<><Readout label={en ? 'Graphical criterion' : 'Criterio gráfico'} value={state.reached.has(y) ? (en ? 'active path' : 'camino activo') : (en ? 'separated' : 'separados')} /><Readout label={en ? 'Maximum exact conditional discrepancy' : 'Máxima discrepancia condicional exacta'} value={delta.toFixed(5)} /></>}>
+    <svg viewBox="0 0 390 270" role="img" aria-label={en ? 'Directed network with evidence nodes marked and paths explored by the ball' : 'Red dirigida. Nodos de evidencia marcados y caminos explorados por la bola'} style={{ width: '100%', maxHeight: narrow ? 270 : 340 }}>
       <defs><marker id="bb-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="var(--ink-3)" /></marker></defs>
       {edges.map(([a, b]) => { const [ax, ay] = pos[a], [bx, by] = pos[b], dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy), k = 19 / d; return <line key={a+b} x1={r2(ax+dx*k)} y1={r2(ay+dy*k)} x2={r2(bx-dx*k)} y2={r2(by-dy*k)} stroke={frame.active.has([a,b].sort().join(':')) ? 'var(--viz-1)' : 'var(--line-strong)'} strokeWidth={frame.active.has([a,b].sort().join(':')) ? 3 : 1.5} markerEnd="url(#bb-arrow)" />; })}
-      {nodes.map(n => <g key={n} role={n !== x && n !== y ? 'button' : undefined} tabIndex={n !== x && n !== y ? 0 : undefined} aria-label={n !== x && n !== y ? 'Cambiar observación de ' + n : undefined} onClick={() => { if (n !== x && n !== y) setObs(observed.includes(n) ? observed.filter(k => k !== n) : [...observed, n]); }} onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && n !== x && n !== y) { e.preventDefault(); setObs(observed.includes(n) ? observed.filter(k => k !== n) : [...observed, n]); } }}><circle cx={pos[n][0]} cy={pos[n][1]} r="17" fill={observed.includes(n) ? 'var(--surface-3)' : 'var(--viz-surface)'} stroke={n === x || n === y ? 'var(--viz-5)' : frame.reached.has(n) ? 'var(--viz-1)' : 'var(--line-strong)'} strokeWidth={n === frame.node ? 4 : 2} /><text x={pos[n][0]} y={pos[n][1]+5} textAnchor="middle" fill="var(--ink)" fontSize="14">{n}</text></g>)}
+      {nodes.map(n => <g key={n} role={n !== x && n !== y ? 'button' : undefined} tabIndex={n !== x && n !== y ? 0 : undefined} aria-label={n !== x && n !== y ? (en ? 'Toggle observation of ' : 'Cambiar observación de ') + n : undefined} onClick={() => { if (n !== x && n !== y) setObs(observed.includes(n) ? observed.filter(k => k !== n) : [...observed, n]); }} onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && n !== x && n !== y) { e.preventDefault(); setObs(observed.includes(n) ? observed.filter(k => k !== n) : [...observed, n]); } }}><circle cx={pos[n][0]} cy={pos[n][1]} r="17" fill={observed.includes(n) ? 'var(--surface-3)' : 'var(--viz-surface)'} stroke={n === x || n === y ? 'var(--viz-5)' : frame.reached.has(n) ? 'var(--viz-1)' : 'var(--line-strong)'} strokeWidth={n === frame.node ? 4 : 2} /><text x={pos[n][0]} y={pos[n][1]+5} textAnchor="middle" fill="var(--ink)" fontSize="14">{n}</text></g>)}
     </svg>
-    <Player stepper={stepper} label={step => 'Paso ' + (step + 1) + ' de ' + state.steps.length + ': ' + (state.steps[step]?.node || '')} />
-    <div style={{ color: 'var(--ink-2)', fontSize: '0.85rem' }}>Azul: recorridos explorados; gris relleno: observado; magenta: consulta. El valor numérico resume todas las configuraciones posibles de la evidencia con probabilidad positiva.</div>
-    <div style={{overflow:'auto', maxHeight:'12rem', marginTop:'.8rem'}}>{narrow ? rows.map(row=><div key={row.key} style={{fontSize:'.85rem',padding:'.5rem 0',borderBottom:'1px solid var(--line)'}}>Evidencia {observed.join(', ') || 'vacía'}: {row.key || 'ninguna'}<br/>P({x}=1): {row.px.toFixed(4)}; P({y}=1): {row.py.toFixed(4)}<br/>Conjunta: {row.pxy.toFixed(4)}; producto: {(row.px*row.py).toFixed(4)}</div>) : <table style={{width:'100%',fontSize:'.85rem',borderCollapse:'collapse',textAlign:'right'}}><thead><tr><th scope="col">Evidencia {observed.join(', ') || 'vacía'}</th><th scope="col">P({x}=1)</th><th scope="col">P({y}=1)</th><th scope="col">P({x}=1, {y}=1)</th><th scope="col">Producto</th></tr></thead><tbody>{rows.map(row=><tr key={row.key}><th scope="row">{row.key || 'ninguna'}</th><td>{row.px.toFixed(4)}</td><td>{row.py.toFixed(4)}</td><td>{row.pxy.toFixed(4)}</td><td>{(row.px*row.py).toFixed(4)}</td></tr>)}</tbody></table>}</div>
+    <Player locale={localeOverride} stepper={stepper} label={step => (en ? 'Step ' : 'Paso ') + (step + 1) + (en ? ' of ' : ' de ') + state.steps.length + ': ' + (state.steps[step]?.node || '')} />
+    <div style={{ color: 'var(--ink-2)', fontSize: '0.85rem' }}>{en ? 'Blue: explored paths; filled gray: observed; magenta: query. The numerical value summarizes every possible evidence configuration with positive probability.' : 'Azul: recorridos explorados; gris relleno: observado; magenta: consulta. El valor numérico resume todas las configuraciones posibles de la evidencia con probabilidad positiva.'}</div>
+    <div style={{overflow:'auto', maxHeight:'12rem', marginTop:'.8rem'}}>{narrow ? rows.map(row=><div key={row.key} style={{fontSize:'.85rem',padding:'.5rem 0',borderBottom:'1px solid var(--line)'}}>{en ? 'Evidence' : 'Evidencia'} {observed.join(', ') || (en ? 'empty' : 'vacía')}: {row.key || (en ? 'none' : 'ninguna')}<br/>P({x}=1): {row.px.toFixed(4)}; P({y}=1): {row.py.toFixed(4)}<br/>{en ? 'Joint' : 'Conjunta'}: {row.pxy.toFixed(4)}; {en ? 'product' : 'producto'}: {(row.px*row.py).toFixed(4)}</div>) : <table style={{width:'100%',fontSize:'.85rem',borderCollapse:'collapse',textAlign:'right'}}><thead><tr><th scope="col">{en ? 'Evidence' : 'Evidencia'} {observed.join(', ') || (en ? 'empty' : 'vacía')}</th><th scope="col">P({x}=1)</th><th scope="col">P({y}=1)</th><th scope="col">P({x}=1, {y}=1)</th><th scope="col">{en ? 'Product' : 'Producto'}</th></tr></thead><tbody>{rows.map(row=><tr key={row.key}><th scope="row">{row.key || (en ? 'none' : 'ninguna')}</th><td>{row.px.toFixed(4)}</td><td>{row.py.toFixed(4)}</td><td>{row.pxy.toFixed(4)}</td><td>{(row.px*row.py).toFixed(4)}</td></tr>)}</tbody></table>}</div>
   </Widget>;
 }

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Legend, RichText } from '@/widgets/kit';
 import { sphereDensity, num, pct, minus, panelTitle, SvgText, useNarrow, useWidth, scaleOf, linearTicks } from './lib';
@@ -45,7 +46,8 @@ function measuredDist(h: HistSet): Dist {
   };
 }
 
-export default function TemperatureWeights() {
+export default function TemperatureWeights({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(520, 260);
   const [mode, setMode] = useState<Mode>('model');
@@ -132,7 +134,7 @@ export default function TemperatureWeights() {
           ))}
           <line x1={sx(sp)} x2={sx(sp)} y1={m.t} y2={PH - m.b} stroke="var(--viz-5)" strokeWidth={2} strokeDasharray="5 3" />
           <SvgText x={sx(sp) - 4} y={m.t + 10} anchor="end" size={10} color="var(--ink-2)">
-            positivo
+            {en ? 'positive' : 'positivo'}
           </SvgText>
         </svg>
       </div>
@@ -148,27 +150,27 @@ export default function TemperatureWeights() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Baja $\tau$ y mira cómo el reparto de abajo se desplaza hacia la derecha. El modo medido aproxima los pesos a partir de histogramas agregados."
+      hint={en ? "Lower $\\tau$ and watch the bottom distribution shift right. The measured mode estimates weights from aggregated histograms." : "Baja $\\tau$ y mira cómo el reparto de abajo se desplaza hacia la derecha. El modo medido aproxima los pesos a partir de histogramas agregados."}
       controls={
         <>
           <Segmented<Mode>
-            label="Similitudes de los negativos"
+            label={en ? "Negative similarities" : "Similitudes de los negativos"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'model', label: 'Modelo: esfera uniforme' },
-              { value: 'measured', label: 'Medido en SimCLR' },
+              { value: 'model', label: (en ? "Model: uniform sphere" : 'Modelo: esfera uniforme') },
+              { value: 'measured', label: (en ? "Measured in SimCLR" : 'Medido en SimCLR') },
             ]}
           />
-          <Slider label="Temperatura de la pérdida $\tau$" value={lt} min={Math.log10(0.03)} max={Math.log10(2)} step={0.01} onChange={setLt} format={(v) => num(10 ** v, 3)} />
-          <Slider label="Similitud del positivo $s_+$" value={sp} min={0.2} max={0.98} step={0.01} onChange={setSp} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Loss temperature $\\tau$" : "Temperatura de la pérdida $\\tau$"} value={lt} min={Math.log10(0.03)} max={Math.log10(2)} step={0.01} onChange={setLt} format={(v) => num(10 ** v, 3)} />
+          <Slider label={en ? "Positive similarity $s_+$" : "Similitud del positivo $s_+$"} value={sp} min={0.2} max={0.98} step={0.01} onChange={setSp} format={(v) => num(v, 2)} />
           {mode === 'model' ? (
-            <Slider label="Dimensión $d$ de la esfera" value={ld} min={Math.log10(3)} max={Math.log10(512)} step={0.01} onChange={setLd} format={(v) => `${Math.round(10 ** v)}`} />
+            <Slider label={en ? "Sphere dimension $d$" : "Dimensión $d$ de la esfera"} value={ld} min={Math.log10(3)} max={Math.log10(512)} step={0.01} onChange={setLd} format={(v) => `${Math.round(10 ** v)}`} />
           ) : (
             <Segmented<string>
-              label="SimCLR entrenado con $\tau$ ="
+              label={en ? "SimCLR trained at $\\tau$ =" : "SimCLR entrenado con $\\tau$ ="}
               value={String(mi)}
               onChange={(v) => setMi(Number(v))}
               options={HIST_TAUS.map((t, i) => ({ value: String(i), label: String(t) }))}
@@ -178,22 +180,22 @@ export default function TemperatureWeights() {
       }
       readouts={
         <>
-          <Readout label="Peso del positivo $w_+$" value={num(pPos, 3)} emphasis />
-          <Readout label="Equivalente por momentos (aprox.) de 1022" value={num(nEff, 1)} emphasis />
-          <Readout label="Masa en los 10 negativos más difíciles" value={pct(topShare, 1)} />
-          <Readout label="Similitud media bajo los pesos" value={minus(num(meanS, 3))} />
-          {mode === 'measured' && <Readout label="Masa en falsos negativos (frente a su fracción)" value={`${pct(falseShare, 1)} (de ${pct(falseCount, 1)})`} emphasis color="var(--viz-8)" />}
+          <Readout label={en ? "Positive weight $w_+$" : "Peso del positivo $w_+$"} value={num(pPos, 3)} emphasis />
+          <Readout label={en ? "Moment-equivalent count (approx.) out of 1022" : "Equivalente por momentos (aprox.) de 1022"} value={num(nEff, 1)} emphasis />
+          <Readout label={en ? "Mass on the 10 hardest negatives" : "Masa en los 10 negativos más difíciles"} value={pct(topShare, 1)} />
+          <Readout label={en ? "Weighted mean similarity" : "Similitud media bajo los pesos"} value={minus(num(meanS, 3))} />
+          {mode === 'measured' && <Readout label={en ? "Mass on false negatives (versus their fraction)" : "Masa en falsos negativos (frente a su fracción)"} value={(en ? `${pct(falseShare, 1)} (of ${pct(falseCount, 1)})` : `${pct(falseShare, 1)} (de ${pct(falseCount, 1)})`)} emphasis color="var(--viz-8)" />}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        {panel('Dónde están los 1022 negativos: % de negativos por unidad de similitud', countCurves, maxTop, false, false)}
-        {panel('Dónde cae la fuerza de repulsión: % de la masa de pesos $w_j$ por unidad de similitud', massCurves, maxBot, true, true)}
-        <div style={{ ...panelTitle, textAlign: 'center' }}>similitud coseno con el ancla</div>
+        {panel((en ? "Where the 1022 negatives are: % of negatives per unit of similarity" : 'Dónde están los 1022 negativos: % de negativos por unidad de similitud'), countCurves, maxTop, false, false)}
+        {panel((en ? "Where repulsion acts: % of weight mass $w_j$ per unit of similarity" : 'Dónde cae la fuerza de repulsión: % de la masa de pesos $w_j$ por unidad de similitud'), massCurves, maxBot, true, true)}
+        <div style={{ ...panelTitle, textAlign: 'center' }}>{en ? 'cosine similarity to the anchor' : 'similitud coseno con el ancla'}</div>
         <Legend
           items={[
-            ...dist.groups.map((g) => ({ label: g.name, color: g.color, kind: 'line' as const })),
-            { label: 'similitud del positivo', color: 'var(--viz-5)', kind: 'line' as const },
+            ...dist.groups.map((g) => ({ label: en ? ({ negativos: 'negatives', 'otra clase': 'different class', 'misma clase (falsos negativos)': 'same class (false negatives)' } as Record<string, string>)[g.name] : g.name, color: g.color, kind: 'line' as const })),
+            { label: (en ? "positive similarity" : 'similitud del positivo'), color: 'var(--viz-5)', kind: 'line' as const },
           ]}
         />
       </div>

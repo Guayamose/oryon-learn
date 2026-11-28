@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useWidth, useNarrow, num, fmtCount, Chart, logTicks, pathOf, panelTitle, SvgText } from './lib';
@@ -16,7 +17,8 @@ import { bestRelMse, requiredN, logGrid } from './core';
 const DS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const NG = logGrid(10, 1e8, 36);
 
-export default function KdeCurse() {
+export default function KdeCurse({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 280);
   const [d, setD] = useState(5);
@@ -41,8 +43,8 @@ export default function KdeCurse() {
   const factor10 = 10 ** ((4 + d) / 4);
   const msg =
     d === 1
-      ? `En dimensión 1, ${fmtCount(nd)} datos bastan para un error cuadrático relativo del ${num(target * 100, 0)} % en la moda. Sube la dimensión.`
-      : `En dimensión ${d} hacen falta ${fmtCount(nd)} datos (${num(ratio, 1)} veces los de la dimensión ${d - 1}). Con tu n = ${fmtCount(nUser)} el mejor error posible es del ${num(best.err * 100, 1)} % en MSE relativo (RMSE ${num(Math.sqrt(best.err) * 100, 0)} % de f(0)).`;
+      ? (en ? `In dimension 1, ${fmtCount(nd)} samples give a relative squared error of ${num(target * 100, 0)}% at the mode. Increase the dimension.` : `En dimensión 1, ${fmtCount(nd)} datos bastan para un error cuadrático relativo del ${num(target * 100, 0)} % en la moda. Sube la dimensión.`)
+      : (en ? `Dimension ${d} requires ${fmtCount(nd)} samples, ${num(ratio, 1)} times the requirement in dimension ${d - 1}. With your n = ${fmtCount(nUser)}, the best relative MSE is ${num(best.err * 100, 1)}% (RMSE ${num(Math.sqrt(best.err) * 100, 0)}% of f(0)).` : `En dimensión ${d} hacen falta ${fmtCount(nd)} datos (${num(ratio, 1)} veces los de la dimensión ${d - 1}). Con tu n = ${fmtCount(nUser)} el mejor error posible es del ${num(best.err * 100, 1)} % en MSE relativo (RMSE ${num(Math.sqrt(best.err) * 100, 0)} % de f(0)).`);
 
   const H1 = narrow ? 190 : 215;
   const H2 = narrow ? 190 : 215;
@@ -50,24 +52,24 @@ export default function KdeCurse() {
   const yReqDom: [number, number] = [1, Math.max(1e7, 10 ** Math.ceil(Math.log10(req[req.length - 1] * 3)))];
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Cambia la dimensión y el error que toleras. Las dos gráficas usan el ancho de banda óptimo en cada punto: es el mejor caso para la KDE, y aun así el coste explota."
+      hint={en ? "Change dimension and your error tolerance. Both charts use the optimal bandwidth at each point. Even under these ideal conditions, the sample requirement rises sharply." : "Cambia la dimensión y el error que toleras. Las dos gráficas usan el ancho de banda óptimo en cada punto: es el mejor caso para la KDE, y aun así el coste explota."}
       controls={
         <>
-          <Slider label="Dimensión $d$" value={d} min={1} max={10} step={1} onChange={setD} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="Error cuadrático relativo tolerado" value={lt} min={Math.log10(0.02)} max={Math.log10(0.5)} step={0.01} onChange={setLt} format={(v) => `${num(10 ** v * 100, 1)} %`} />
-          <Slider label="Datos de que dispones $n$" value={ln} min={1} max={7} step={0.05} onChange={setLn} format={(v) => fmtCount(Math.round(10 ** v))} color="var(--viz-2)" />
+          <Slider label={en ? "Dimension $d$" : "Dimensión $d$"} value={d} min={1} max={10} step={1} onChange={setD} format={(v) => String(v)} color="var(--viz-1)" />
+          <Slider label={en ? "Tolerated relative squared error" : "Error cuadrático relativo tolerado"} value={lt} min={Math.log10(0.02)} max={Math.log10(0.5)} step={0.01} onChange={setLt} format={(v) => `${num(10 ** v * 100, 1)} %`} />
+          <Slider label={en ? "Available samples $n$" : "Datos de que dispones $n$"} value={ln} min={1} max={7} step={0.05} onChange={setLn} format={(v) => fmtCount(Math.round(10 ** v))} color="var(--viz-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label={`Datos necesarios en $d = ${d}$`} value={fmtCount(nd)} emphasis />
-          <Readout label="Cociente con la dimensión anterior" value={Number.isFinite(ratio) ? `×${num(ratio, 1)}` : 'n.d.'} />
-          <Readout label="h óptimo con esos datos" value={num(hAtReq, 3)} />
-          <Readout label="Error relativo con tu $n$" value={`${num(best.err * 100, 1)} %`} color="var(--viz-2)" />
-          <Readout label="Exponente asintótico −4/(4+d)" value={num(-4 / (4 + d), 3)} />
-          <Readout label="Datos extra por dividir el error entre 10 (asintótico)" value={`×${num(factor10, 0)}`} />
+          <Readout label={(en ? `Samples needed at $d = ${d}$` : `Datos necesarios en $d = ${d}$`)} value={fmtCount(nd)} emphasis />
+          <Readout label={en ? "Ratio to the previous dimension" : "Cociente con la dimensión anterior"} value={Number.isFinite(ratio) ? `×${num(ratio, 1)}` : (en ? "n/a" : 'n.d.')} />
+          <Readout label={en ? "Optimal h at that sample size" : "h óptimo con esos datos"} value={num(hAtReq, 3)} />
+          <Readout label={en ? "Relative error with your $n$" : "Error relativo con tu $n$"} value={`${num(best.err * 100, 1)} %`} color="var(--viz-2)" />
+          <Readout label={en ? "Asymptotic exponent −4/(4+d)" : "Exponente asintótico −4/(4+d)"} value={num(-4 / (4 + d), 3)} />
+          <Readout label={en ? "Sample multiplier to divide error by 10 (asymptotic)" : "Datos extra por dividir el error entre 10 (asintótico)"} value={`×${num(factor10, 0)}`} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -75,13 +77,13 @@ export default function KdeCurse() {
       }
     >
       <div ref={ref} style={{ display: 'grid', gap: '0.45rem', minWidth: 0 }}>
-        <div style={panelTitle}>Datos necesarios frente a la dimensión (escala logarítmica)</div>
+        <div style={panelTitle}>{en ? 'Required sample size versus dimension (log scale)' : 'Datos necesarios frente a la dimensión (escala logarítmica)'}</div>
         <Chart
           width={w}
           height={H1}
-          x={{ domain: [0.6, 10.4], ticks: DS.map((v) => ({ v, label: String(v) })), label: 'dimensión d' }}
+          x={{ domain: [0.6, 10.4], ticks: DS.map((v) => ({ v, label: String(v) })), label: (en ? "dimension d" : 'dimensión d') }}
           y={{ domain: yReqDom, log: true, ticks: logTicks(yReqDom[0], yReqDom[1], [1]) }}
-          ariaLabel="Tamaño muestral necesario frente a la dimensión"
+          ariaLabel={en ? "Required sample size versus dimension" : "Tamaño muestral necesario frente a la dimensión"}
         >
           {(c) => (
             <g>
@@ -95,13 +97,13 @@ export default function KdeCurse() {
             </g>
           )}
         </Chart>
-        <div style={panelTitle}>Mejor error relativo alcanzable frente a n (curvas grises: las otras dimensiones, de la 1 a la izquierda a la 10 a la derecha)</div>
+        <div style={panelTitle}>{en ? 'Best achievable relative error versus n. Gray curves show other dimensions, from 1 on the left to 10 on the right.' : 'Mejor error relativo alcanzable frente a n (curvas grises: las otras dimensiones, de la 1 a la izquierda a la 10 a la derecha)'}</div>
         <Chart
           width={w}
           height={H2}
-          x={{ domain: [NG[0], NG[NG.length - 1]], log: true, ticks: logTicks(NG[0], NG[NG.length - 1], [1]), label: 'datos n' }}
+          x={{ domain: [NG[0], NG[NG.length - 1]], log: true, ticks: logTicks(NG[0], NG[NG.length - 1], [1]), label: (en ? "sample count n" : 'datos n') }}
           y={{ domain: [1e-3, 1.5], log: true, ticks: logTicks(1e-3, 1.5, [1]) }}
-          ariaLabel="Error relativo frente al número de datos"
+          ariaLabel={en ? "Relative error versus sample count" : "Error relativo frente al número de datos"}
         >
           {(c) => (
             <g>
@@ -117,10 +119,10 @@ export default function KdeCurse() {
       </div>
       <Legend
         items={[
-          { label: 'dimensión elegida', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'otras dimensiones', color: 'var(--ink-3)', kind: 'line' },
-          { label: 'error tolerado', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'tu n', color: 'var(--viz-2)', kind: 'dash' },
+          { label: (en ? "selected dimension" : 'dimensión elegida'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? "other dimensions" : 'otras dimensiones'), color: 'var(--ink-3)', kind: 'line' },
+          { label: (en ? "tolerated error" : 'error tolerado'), color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "your n" : 'tu n'), color: 'var(--viz-2)', kind: 'dash' },
         ]}
       />
     </Widget>

@@ -85,7 +85,8 @@ const SPECS: Record<Key, MSpec> = {
   },
 };
 
-export default function MeanValueSecant() {
+export default function MeanValueSecant({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('cubic');
   const S = SPECS[key];
@@ -109,15 +110,15 @@ export default function MeanValueSecant() {
   const reset = (k: Key = key) => setAb([SPECS[k].a0, SPECS[k].b0]);
 
   const status = (() => {
-    if (b - a < 1e-6) return { tone: 'info' as const, text: 'Separa $a$ y $b$.' };
-    if (linear) return { tone: 'info' as const, text: 'Con $a$ y $b$ al mismo lado de $0$, $|x|$ es una recta en $[a, b]$: la secante es la propia gráfica y **todo** $c \\in (a, b)$ sirve. Lleva un extremo al otro lado de $0$.' };
+    if (b - a < 1e-6) return { tone: 'info' as const, text: en ? 'Separate $a$ and $b$.' : 'Separa $a$ y $b$.' };
+    if (linear) return { tone: 'info' as const, text: en ? 'With $a$ and $b$ on the same side of $0$, $|x|$ is linear on $[a, b]$: the secant is the graph and **every** $c \\in (a, b)$ works. Move an endpoint across $0$.' : 'Con $a$ y $b$ al mismo lado de $0$, $|x|$ es una recta en $[a, b]$: la secante es la propia gráfica y **todo** $c \\in (a, b)$ sirve. Lleva un extremo al otro lado de $0$.' };
     if (cs.length === 0 && kinkInside)
-      return { tone: 'warn' as const, text: `Ningún $c$: la pendiente de la secante es $${num(s, 3)}$ y $f'$ solo vale $\\pm 1$. Falla una hipótesis: $|x|$ no es derivable en $0 \\in (a, b)$, y $f'$ salta de $-1$ a $1$ sin pasar por los valores intermedios.` };
-    if (key === 'parabola') return { tone: 'good' as const, text: `Con una parábola, $c$ es siempre el punto medio: $f'(c) = c = (a + b)/2 = ${num((a + b) / 2, 3)}$.` };
-    if (key === 'sqrt' && a < 1e-6) return { tone: 'good' as const, text: 'El teorema solo pide derivabilidad en el abierto $(a, b)$: que $f\'(0)$ no exista no estorba.' };
-    if (cs.length > 1) return { tone: 'good' as const, text: `${cs.length} puntos $c$: el teorema garantiza al menos uno, no uno solo.` };
-    if (cs.length === 1) return { tone: 'good' as const, text: 'Un único $c$ en este intervalo.' };
-    return { tone: 'info' as const, text: 'Sin cortes detectados (tangencia).' };
+      return { tone: 'warn' as const, text: en ? `No $c$: the secant slope is $${num(s, 3)}$ and $f'$ is only $\\pm 1$. An assumption fails: $|x|$ is not differentiable at $0 \\in (a, b)$, and $f'$ jumps from $-1$ to $1$ without intermediate values.` : `Ningún $c$: la pendiente de la secante es $${num(s, 3)}$ y $f'$ solo vale $\\pm 1$. Falla una hipótesis: $|x|$ no es derivable en $0 \\in (a, b)$, y $f'$ salta de $-1$ a $1$ sin pasar por los valores intermedios.` };
+    if (key === 'parabola') return { tone: 'good' as const, text: en ? `For a parabola, $c$ is always the midpoint: $f'(c) = c = (a + b)/2 = ${num((a + b) / 2, 3)}$.` : `Con una parábola, $c$ es siempre el punto medio: $f'(c) = c = (a + b)/2 = ${num((a + b) / 2, 3)}$.` };
+    if (key === 'sqrt' && a < 1e-6) return { tone: 'good' as const, text: en ? 'The theorem requires differentiability only on the open interval $(a, b)$: $f\'(0)$ need not exist.' : 'El teorema solo pide derivabilidad en el abierto $(a, b)$: que $f\'(0)$ no exista no estorba.' };
+    if (cs.length > 1) return { tone: 'good' as const, text: en ? `${cs.length} points $c$: the theorem guarantees at least one, not exactly one.` : `${cs.length} puntos $c$: el teorema garantiza al menos uno, no uno solo.` };
+    if (cs.length === 1) return { tone: 'good' as const, text: en ? 'Exactly one $c$ in this interval.' : 'Un único $c$ en este intervalo.' };
+    return { tone: 'info' as const, text: en ? 'No crossings detected (tangency).' : 'Sin cortes detectados (tangencia).' };
   })();
 
   const cons = (p: Vec2): Vec2 => {
@@ -129,14 +130,15 @@ export default function MeanValueSecant() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset()}
-      hint="Arrastra los extremos $a$ y $b$ sobre la gráfica. Cada tangente paralela a la secante marca un $c$; abajo, son los cortes de $f'$ con la pendiente de la secante."
+      hint={en ? 'Drag endpoints $a$ and $b$ along the graph. Each tangent parallel to the secant marks a $c$; below, these are crossings of $f\'$ with the secant slope.' : 'Arrastra los extremos $a$ y $b$ sobre la gráfica. Cada tangente paralela a la secante marca un $c$; abajo, son los cortes de $f\'$ con la pendiente de la secante.'}
       controls={
         <>
           <Select
-            label="Función"
+            label={en ? 'Function' : 'Función'}
             value={key}
-            options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: SPECS[k].label }))}
+            options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: en ? SPECS[k].label.replace('falla en', 'fails at').replace('no existe', 'does not exist') : SPECS[k].label }))}
             onChange={(k) => {
               setKey(k);
               reset(k);
@@ -147,8 +149,8 @@ export default function MeanValueSecant() {
       readouts={
         <>
           <Readout label="$a$, $b$" value={`${num(a, 2)},  ${num(b, 2)}`} />
-          <Readout label="Pendiente de la secante" value={num(s, 4)} />
-          <Readout label="Puntos $c$ con $f'(c)$ igual" value={linear ? 'todos' : cs.length === 0 ? 'ninguno' : cs.length <= 2 ? cs.map((c) => num(c, 3)).join(', ') : `${cs.length} puntos`} emphasis={cs.length === 0 && kinkInside} />
+          <Readout label={en ? 'Secant slope' : 'Pendiente de la secante'} value={num(s, 4)} />
+          <Readout label={en ? 'Points $c$ with matching $f\'(c)$' : 'Puntos $c$ con $f\'(c)$ igual'} value={linear ? (en ? 'all' : 'todos') : cs.length === 0 ? (en ? 'none' : 'ninguno') : cs.length <= 2 ? cs.map((c) => num(c, 3)).join(', ') : `${cs.length} ${en ? 'points' : 'puntos'}`} emphasis={cs.length === 0 && kinkInside} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -164,7 +166,7 @@ export default function MeanValueSecant() {
           }
         />
       </div>
-      <Plot x={S.view.x} y={S.view.y} equal={false} height={narrow ? 260 : 330} grid ariaLabel="Gráfica de f con la secante entre a y b y las tangentes paralelas">
+      <Plot x={S.view.x} y={S.view.y} equal={false} height={narrow ? 260 : 330} grid ariaLabel={en ? 'Graph of f with secant from a to b and parallel tangents' : 'Gráfica de f con la secante entre a y b y las tangentes paralelas'}>
         {b - a > 1e-6 && <InfiniteLine point={[a, fa]} direction={[1, s]} color={ROLE.e3} width={1.25} dashed opacity={0.75} />}
         <FunctionGraph f={S.f} domain={S.dom} color={ROLE.u} width={2.5} samples={600} />
         <Segment from={[a, fa]} to={[b, fb]} color={ROLE.e3} width={2.5} />
@@ -184,14 +186,14 @@ export default function MeanValueSecant() {
               {`c${cs.length > 1 ? `${'₁₂₃'[i]}` : ''}`}
             </PlotText>
           ))}
-        <Draggable value={[ab[0], S.f(ab[0])]} onChange={(p) => setAb([p[0], ab[1]])} constrain={cons} color={ROLE.u} r={7} label="a" labelOffset={[-6, 12]} name="extremo a" />
-        <Draggable value={[ab[1], S.f(ab[1])]} onChange={(p) => setAb([ab[0], p[0]])} constrain={cons} color={ROLE.u} r={7} label="b" labelOffset={[-6, 12]} name="extremo b" />
+        <Draggable value={[ab[0], S.f(ab[0])]} onChange={(p) => setAb([p[0], ab[1]])} constrain={cons} color={ROLE.u} r={7} label="a" labelOffset={[-6, 12]} name={en ? 'endpoint a' : 'extremo a'} />
+        <Draggable value={[ab[1], S.f(ab[1])]} onChange={(p) => setAb([ab[0], p[0]])} constrain={cons} color={ROLE.u} r={7} label="b" labelOffset={[-6, 12]} name={en ? 'endpoint b' : 'extremo b'} />
       </Plot>
       <div style={{ marginTop: '0.45rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-          <RichText text="$f'(x)$ en $(a, b)$ y la pendiente de la secante: cada corte es un $c$" />
+          <RichText text={en ? '$f\'(x)$ on $(a, b)$ and secant slope: each crossing is a $c$' : '$f\'(x)$ en $(a, b)$ y la pendiente de la secante: cada corte es un $c$'} />
         </div>
-        <Plot x={S.view.x} y={S.dView} equal={false} height={narrow ? 120 : 140} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel="Derivada de f frente a la pendiente de la secante">
+        <Plot x={S.view.x} y={S.dView} equal={false} height={narrow ? 120 : 140} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel={en ? 'Derivative of f versus the secant slope' : 'Derivada de f frente a la pendiente de la secante'}>
           <Segment from={[S.view.x[0], 0]} to={[S.view.x[1], 0]} color="var(--viz-axis)" width={1.25} />
           <FunctionGraph f={S.df} domain={[S.dom[0] + 1e-6, S.dom[1]]} color="var(--ink-3)" width={1.5} samples={600} />
           <FunctionGraph f={S.df} domain={[a + 1e-6, b - 1e-6]} color={ROLE.w} width={2.5} samples={600} />
@@ -221,8 +223,8 @@ export default function MeanValueSecant() {
         <Legend
           items={[
             { label: '$f$', color: ROLE.u, kind: 'line' },
-            { label: 'secante', color: ROLE.e3, kind: 'line' },
-            { label: 'tangentes paralelas y $f\'$', color: ROLE.w, kind: 'line' },
+            { label: en ? 'secant' : 'secante', color: ROLE.e3, kind: 'line' },
+            { label: en ? 'parallel tangents and $f\'$' : 'tangentes paralelas y $f\'$', color: ROLE.w, kind: 'line' },
           ]}
         />
       </div>

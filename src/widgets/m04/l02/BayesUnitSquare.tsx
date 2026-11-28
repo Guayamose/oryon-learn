@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
 import { Widget, Slider, Toggle, Readout, Callout, Legend, RichText, useTween } from '@/widgets/kit';
 import { cnt, nf, num, oddsText, pctAuto, r2, svgHalo, svgText, useNarrow, useWidth } from './lib';
@@ -33,7 +35,8 @@ const mix = (a: Rect, b: Rect, t: number): Rect => ({ x: lerp(a.x, b.x, t), y: l
 const C_REAL = 'var(--viz-8)';
 const C_OK = 'var(--viz-1)';
 
-export default function BayesUnitSquare() {
+export default function BayesUnitSquare({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [lp, setLp] = useState(LP0);
   const [se, setSe] = useState(SE0);
   const [lf, setLf] = useState(LF0);
@@ -81,15 +84,15 @@ export default function BayesUnitSquare() {
   const inCond = t > 0.5;
   const legendItems = inCond
     ? [
-        { label: `Reales entre las alertas: ${pctAuto(joint.TP / pa)}`, color: C_REAL, kind: 'area' as const },
-        { label: `Falsas alarmas entre las alertas: ${pctAuto(joint.FP / pa)}`, color: C_OK, kind: 'area' as const },
-        { label: 'Sin alerta: descartado al condicionar', color: 'var(--viz-axis)', kind: 'area' as const },
+        { label: `${en?'Real among alerts':'Reales entre las alertas'}: ${pctAuto(joint.TP / pa)}`, color: C_REAL, kind: 'area' as const },
+        { label: `${en?'False alarms among alerts':'Falsas alarmas entre las alertas'}: ${pctAuto(joint.FP / pa)}`, color: C_OK, kind: 'area' as const },
+        { label: en?'No alert: discarded when conditioning':'Sin alerta: descartado al condicionar', color: 'var(--viz-axis)', kind: 'area' as const },
       ]
     : [
-        { label: `Alerta y real: ${pctAuto(joint.TP)}`, color: C_REAL, kind: 'area' as const },
-        { label: `Alerta e inocua: ${pctAuto(joint.FP)}`, color: C_OK, kind: 'area' as const },
-        { label: `Real sin alerta: ${pctAuto(joint.FN)}`, color: 'color-mix(in srgb, var(--viz-8) 30%, var(--viz-surface))', kind: 'area' as const },
-        { label: `Inocua sin alerta: ${pctAuto(joint.TN)}`, color: 'color-mix(in srgb, var(--viz-1) 22%, var(--viz-surface))', kind: 'area' as const },
+        { label: `${en?'Alert and real':'Alerta y real'}: ${pctAuto(joint.TP)}`, color: C_REAL, kind: 'area' as const },
+        { label: `${en?'Alert and harmless':'Alerta e inocua'}: ${pctAuto(joint.FP)}`, color: C_OK, kind: 'area' as const },
+        { label: `${en?'Real without alert':'Real sin alerta'}: ${pctAuto(joint.FN)}`, color: 'color-mix(in srgb, var(--viz-8) 30%, var(--viz-surface))', kind: 'area' as const },
+        { label: `${en?'Harmless without alert':'Inocua sin alerta'}: ${pctAuto(joint.TN)}`, color: 'color-mix(in srgb, var(--viz-1) 22%, var(--viz-surface))', kind: 'area' as const },
       ];
 
   /* ------------------------- curva ------------------------- */
@@ -124,8 +127,8 @@ export default function BayesUnitSquare() {
   /* ------------------------- mensaje ------------------------- */
   const status =
     post < 0.5
-      ? { tone: 'warn' as const, text: `Con esta prevalencia, ${pctAuto(1 - post)} de las alertas son falsas, aunque el detector acierte el ${pctAuto(se)} de las veces que hay un problema real. Para que la mitad fueran reales haría falta una prevalencia de ${pctAuto(piStar)}.` }
-      : { tone: 'good' as const, text: `Aquí la mayoría de las alertas (${pctAuto(post)}) sí son reales: la prevalencia ya supera el ${pctAuto(piStar)} que equilibra aciertos y falsas alarmas.` };
+      ? { tone: 'warn' as const, text: en?`At this prevalence, ${pctAuto(1 - post)} of alerts are false even though the detector catches ${pctAuto(se)} of real problems. Half would be real at prevalence ${pctAuto(piStar)}.`:`Con esta prevalencia, ${pctAuto(1 - post)} de las alertas son falsas, aunque el detector acierte el ${pctAuto(se)} de las veces que hay un problema real. Para que la mitad fueran reales haría falta una prevalencia de ${pctAuto(piStar)}.` }
+      : { tone: 'good' as const, text: en?`Here most alerts (${pctAuto(post)}) are real: prevalence exceeds ${pctAuto(piStar)}, which balances true and false alerts.`:`Aquí la mayoría de las alertas (${pctAuto(post)}) sí son reales: la prevalencia ya supera el ${pctAuto(piStar)} que equilibra aciertos y falsas alarmas.` };
 
   const nV = N_POP * pi;
   const nN = N_POP - nV;
@@ -142,7 +145,7 @@ export default function BayesUnitSquare() {
   const rowHead: CSSProperties = { fontSize: '0.8rem', color: 'var(--ink-2)', fontWeight: 600, padding: '0.3rem 0' };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setLp(LP0);
@@ -151,14 +154,14 @@ export default function BayesUnitSquare() {
         setCond(false);
         setCompare(false);
       }}
-      hint="Baja la prevalencia hasta $0.1\,\%$ y activa «Condicionar en alerta»: el posterior es la fracción de la región roja. También puedes arrastrar sobre la curva."
+      hint={en?'Lower prevalence to $0.1\\,\\%$ and enable “Condition on alert”: posterior is the red fraction. You can also drag along the curve.':'Baja la prevalencia hasta $0.1\\,\\%$ y activa «Condicionar en alerta»: el posterior es la fracción de la región roja. También puedes arrastrar sobre la curva.'}
       controls={
         <>
-          <Slider label="Prevalencia $\Pr(V)$" value={lp} min={LP_MIN} max={LP_MAX} step={0.01} onChange={setLp} format={(v) => pctAuto(10 ** v)} color={C_REAL} />
-          <Slider label="Sensibilidad $\Pr(A \given V)$" value={se} min={0.5} max={0.999} step={0.001} onChange={setSe} format={(v) => pctAuto(v)} color={C_REAL} />
-          <Slider label="Falsos positivos $\Pr(A \given \neg V)$" value={lf} min={-3} max={-0.5} step={0.01} onChange={setLf} format={(v) => pctAuto(10 ** v)} color={C_OK} />
-          <Toggle label="Condicionar en «alerta»" checked={cond} onChange={setCond} />
-          <Toggle label="Comparar con falsos positivos ÷ 10" checked={compare} onChange={setCompare} color="var(--viz-3)" />
+          <Slider label={en?'Prevalence $\\Pr(V)$':'Prevalencia $\\Pr(V)$'} value={lp} min={LP_MIN} max={LP_MAX} step={0.01} onChange={setLp} format={(v) => pctAuto(10 ** v)} color={C_REAL} />
+          <Slider label={en?'Sensitivity $\\Pr(A \\given V)$':'Sensibilidad $\\Pr(A \\given V)$'} value={se} min={0.5} max={0.999} step={0.001} onChange={setSe} format={(v) => pctAuto(v)} color={C_REAL} />
+          <Slider label={en?'False positives $\\Pr(A \\given \\neg V)$':'Falsos positivos $\\Pr(A \\given \\neg V)$'} value={lf} min={-3} max={-0.5} step={0.01} onChange={setLf} format={(v) => pctAuto(10 ** v)} color={C_OK} />
+          <Toggle label={en?'Condition on alert':'Condicionar en «alerta»'} checked={cond} onChange={setCond} />
+          <Toggle label={en?'Compare with false positives ÷ 10':'Comparar con falsos positivos ÷ 10'} checked={compare} onChange={setCompare} color="var(--viz-3)" />
         </>
       }
       readouts={
@@ -166,9 +169,9 @@ export default function BayesUnitSquare() {
           <Readout label="$\Pr(A)$" value={pctAuto(pa)} />
           <Readout label="$\Pr(V \given A)$" value={pctAuto(post)} emphasis />
           <Readout label="$\Pr(V \given \neg A)$" value={pctAuto(postNeg)} />
-          <Readout label="Odds de $V$: antes → después" value={`${oddsText(pi)} → ${oddsText(post)}`} />
-          <Readout label="Cociente de verosimilitud $\mathrm{LR}$" value={num(lr, 1)} />
-          <Readout label="Prevalencia con posterior del 50 %" value={pctAuto(piStar)} />
+          <Readout label={en?'Odds of $V$: before → after':'Odds de $V$: antes → después'} value={`${oddsText(pi)} → ${oddsText(post)}`} />
+          <Readout label={en?'Likelihood ratio $\\mathrm{LR}$':'Cociente de verosimilitud $\\mathrm{LR}$'} value={num(lr, 1)} />
+          <Readout label={en?'Prevalence at 50% posterior':'Prevalencia con posterior del 50 %'} value={pctAuto(piStar)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -177,7 +180,7 @@ export default function BayesUnitSquare() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.9rem 1.25rem', alignItems: 'start' }}>
         <div ref={refL} style={{ minWidth: 0 }}>
-          <svg width="100%" viewBox={`0 0 ${r2(wL)} ${r2(H1)}`} role="img" aria-label="Cuadrado unidad dividido por la prevalencia y por la proporción de alertas en cada franja" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width="100%" viewBox={`0 0 ${r2(wL)} ${r2(H1)}`} role="img" aria-label={en?'Unit square divided by prevalence and alert proportion in each strip':'Cuadrado unidad dividido por la prevalencia y por la proporción de alertas en cada franja'} style={{ display: 'block', maxWidth: '100%' }}>
             <g transform={`translate(${pad.l} ${pad.t})`}>
               {/* regiones sin alerta, que se descartan al condicionar */}
               {rectEl(orig.FN, C_REAL, 0.24 * (1 - t), 'fn')}
@@ -198,42 +201,42 @@ export default function BayesUnitSquare() {
                 </text>
                 <path d={`M${r2(xV + 1.5)} -7 V-12 H${r2(S)} V-7`} fill="none" stroke={C_OK} strokeWidth={1.5} />
                 <text x={r2(xV + (S - xV) / 2)} y={-17} textAnchor="middle" style={{ ...svgText, fontWeight: 600, fill: 'var(--ink)' }}>
-                  {`inocuo ${pctAuto(1 - pi)}`}
+                  {`${en?'harmless':'inocuo'} ${pctAuto(1 - pi)}`}
                 </text>
                 <text x={r2(xV + (S - xV) / 2)} y={r2(Math.max(14, S * (1 - fpr) - 24))} textAnchor="middle" style={svgHalo}>
-                  {`${pctAuto(fpr)} de los inocuos dan alerta`}
+                  {en?`${pctAuto(fpr)} of harmless findings alert`:`${pctAuto(fpr)} de los inocuos dan alerta`}
                 </text>
                 <text x={r2(xV + (S - xV) / 2)} y={r2(Math.max(14, S * (1 - fpr) - 24) + 15)} textAnchor="middle" style={{ ...svgHalo, fill: 'var(--ink-3)', fontSize: 10.5 }}>
-                  {`(a la izquierda, ${pctAuto(se)} de los reales)`}
+                  {en?`(left, ${pctAuto(se)} of real findings)`:`(a la izquierda, ${pctAuto(se)} de los reales)`}
                 </text>
               </g>
 
               {/* etiquetas de la barra condicionada */}
               <g opacity={Math.max(0, (t - 0.4) / 0.6)} style={{ pointerEvents: 'none' }}>
                 <text x={r2(Math.max(wTP / 2, 28))} y={r2(barY + barH / 2 - 7)} textAnchor="middle" style={{ ...svgText, fill: 'var(--on-accent)', fontWeight: 700, fontSize: 13 }}>
-                  {wTP > 52 ? 'reales' : ''}
+                  {wTP > 52 ? (en?'real':'reales') : ''}
                 </text>
                 <text x={r2(Math.max(wTP / 2, 28))} y={r2(barY + barH / 2 + 10)} textAnchor="middle" style={{ ...svgText, fill: 'var(--on-accent)', fontWeight: 700, fontSize: 14 }}>
                   {wTP > 52 ? pctAuto(post) : ''}
                 </text>
                 <text x={r2(wTP + (S - wTP) / 2)} y={r2(barY + barH / 2 - 7)} textAnchor="middle" style={{ ...svgText, fill: 'var(--on-accent)', fontWeight: 700, fontSize: 13 }}>
-                  {S - wTP > 52 ? 'falsas alarmas' : ''}
+                  {S - wTP > 52 ? (en?'false alarms':'falsas alarmas') : ''}
                 </text>
                 <text x={r2(wTP + (S - wTP) / 2)} y={r2(barY + barH / 2 + 10)} textAnchor="middle" style={{ ...svgText, fill: 'var(--on-accent)', fontWeight: 700, fontSize: 14 }}>
                   {S - wTP > 52 ? pctAuto(1 - post) : ''}
                 </text>
                 {wTP <= 52 && (
                   <text x={r2(wTP + 4)} y={r2(barY - 9)} style={{ ...svgText, fontWeight: 700, fill: C_REAL }}>
-                    {`reales ${pctAuto(post)}`}
+                    {`${en?'real':'reales'} ${pctAuto(post)}`}
                   </text>
                 )}
                 <text x={0} y={r2(barY + barH + 22)} style={{ ...svgText, fill: 'var(--ink-3)' }}>
-                  {'Solo quedan las alertas; sus áreas se reescalan para sumar 1.'}
+                  {(en?'Only alerts remain; their areas are rescaled to sum to 1.':'Solo quedan las alertas; sus áreas se reescalan para sumar 1.')}
                 </text>
               </g>
               {/* eje vertical */}
               <text transform={`translate(-9 ${r2(S / 2)}) rotate(-90)`} textAnchor="middle" style={{ ...svgText, fill: 'var(--ink-3)', fontSize: 10.5 }} opacity={1 - t}>
-                proporción con alerta en cada franja
+                {en?'alert proportion in each strip':'proporción con alerta en cada franja'}
               </text>
             </g>
           </svg>
@@ -244,13 +247,13 @@ export default function BayesUnitSquare() {
 
         <div ref={refR} style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.1rem' }}>
-            <RichText text="$\Pr(V \given A)$ según la prevalencia (arrastra sobre la curva)" />
+            <RichText text={en?'$\\Pr(V \\given A)$ by prevalence (drag along the curve)':'$\\Pr(V \\given A)$ según la prevalencia (arrastra sobre la curva)'} />
           </div>
           <svg
             width="100%"
             viewBox={`0 0 ${r2(wR)} ${cH}`}
             role="img"
-            aria-label="Probabilidad posterior de vulnerabilidad real dado que hay alerta, en función de la prevalencia"
+            aria-label={en?'Posterior probability of a real vulnerability given an alert, by prevalence':'Probabilidad posterior de vulnerabilidad real dado que hay alerta, en función de la prevalencia'}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'ew-resize' }}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -278,7 +281,7 @@ export default function BayesUnitSquare() {
               </g>
             ))}
             <text x={r2(cm.l + cw / 2)} y={cH - 4} textAnchor="middle" style={{ ...svgText, fill: 'var(--ink-3)' }}>
-              prevalencia (escala logarítmica)
+              {en?'prevalence (log scale)':'prevalencia (escala logarítmica)'}
             </text>
             {compare && <path d={curve(fpr / 10)} fill="none" stroke="var(--viz-3)" strokeWidth={2} strokeDasharray="6 4" />}
             <path d={curve(fpr)} fill="none" stroke="var(--viz-5)" strokeWidth={2.5} />
@@ -297,16 +300,16 @@ export default function BayesUnitSquare() {
             </text>
           </svg>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.1fr) repeat(3, minmax(0, 1fr))', alignItems: 'center', gap: '0.15rem 0.25rem', marginTop: '0.55rem' }}>
-            <div style={{ gridColumn: '1 / -1', ...rowHead, color: 'var(--ink)', fontSize: '0.78rem' }}>{`De cada ${nf(N_POP)} hallazgos (valores esperados)`}</div>
+            <div style={{ gridColumn: '1 / -1', ...rowHead, color: 'var(--ink)', fontSize: '0.78rem' }}>{en?`Out of ${nf(N_POP)} findings (expected values)`:`De cada ${nf(N_POP)} hallazgos (valores esperados)`}</div>
             <span />
-            <span style={head}>con alerta</span>
-            <span style={head}>sin alerta</span>
+            <span style={head}>{en?'alert':'con alerta'}</span>
+            <span style={head}>{en?'no alert':'sin alerta'}</span>
             <span style={head}>total</span>
-            <span style={rowHead}>reales</span>
+            <span style={rowHead}>{en?'real':'reales'}</span>
             <span style={cell(nV * se, C_REAL)}>{cnt(nV * se)}</span>
             <span style={cell(nV * (1 - se))}>{cnt(nV * (1 - se))}</span>
             <span style={cell(nV)}>{cnt(nV)}</span>
-            <span style={rowHead}>inocuos</span>
+            <span style={rowHead}>{en?'harmless':'inocuos'}</span>
             <span style={cell(nN * fpr, C_OK)}>{cnt(nN * fpr)}</span>
             <span style={cell(nN * (1 - fpr))}>{cnt(nN * (1 - fpr))}</span>
             <span style={cell(nN)}>{cnt(nN)}</span>
@@ -316,7 +319,7 @@ export default function BayesUnitSquare() {
             <span style={{ ...cell(0), borderTop: '1px solid var(--line)' }}>{nf(N_POP)}</span>
           </div>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginTop: '0.4rem' }}>
-            <RichText text={`Hay ${cnt(N_POP * pa)} alertas y solo ${cnt(nV * se)} son reales: $${num(100 * post, 1)}\\,\\%$. (Esperados, redondeados.)`} />
+            <RichText text={en?`There are ${cnt(N_POP * pa)} alerts and only ${cnt(nV * se)} are real: $${num(100 * post, 1)}\\,\\%$. (Expected, rounded.)`:`Hay ${cnt(N_POP * pa)} alertas y solo ${cnt(nV * se)} son reales: $${num(100 * post, 1)}\\,\\%$. (Esperados, redondeados.)`} />
           </div>
         </div>
       </div>

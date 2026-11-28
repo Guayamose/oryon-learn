@@ -31,7 +31,8 @@ function jac(mode: Mode, kappa: number, sg: number): [number, number, number, nu
   return [1, kappa, 0, 1];
 }
 
-export default function FisherEllipseNormal() {
+export default function FisherEllipseNormal({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<Mode>('musigma');
   const [mu0, setMu0] = useState(1);
@@ -116,14 +117,14 @@ export default function FisherEllipseNormal() {
   const tex = String.raw`I(\phi)=\begin{pmatrix}${f2(I11, 3)} & ${f2(I12, 3)}\\ ${f2(I12, 3)} & ${f2(I22, 3)}\end{pmatrix}`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="side"
       onReset={reset}
-      hint="Elige la parametrización. La elipse es la misma región de confianza vista en coordenadas distintas: la matriz de información cambia con el jacobiano, y la ortogonalidad entre los dos parámetros depende de la parametrización."
+      hint={en ? 'Choose a parameterization. The ellipse is the same confidence region in different coordinates: information transforms with the Jacobian, and parameter orthogonality depends on parameterization.' : 'Elige la parametrización. La elipse es la misma región de confianza vista en coordenadas distintas: la matriz de información cambia con el jacobiano, y la ortogonalidad entre los dos parámetros depende de la parametrización.'}
       controls={
         <>
           <Segmented
-            label="Parametrización $\phi$"
+            label={en ? 'Parameterization $\\phi$' : 'Parametrización $\\phi$'}
             value={mode}
             options={[
               { value: 'musigma', label: '(μ, σ)' },
@@ -133,29 +134,29 @@ export default function FisherEllipseNormal() {
             ]}
             onChange={setMode}
           />
-          <Slider label="$\kappa$ (solo en la última)" value={kappa} min={0} max={3} step={0.1} onChange={setKappa} format={(x) => f2(x, 1)} disabled={mode !== 'quant'} color="var(--viz-5)" />
-          <Slider label="Media verdadera $\mu_0$" value={mu0} min={-2} max={3} step={0.1} onChange={setMu0} format={(x) => f2(x, 1)} />
-          <Slider label="Desviación verdadera $\sigma_0$" value={sg0} min={0.5} max={3} step={0.1} onChange={setSg0} format={(x) => f2(x, 1)} />
-          <Slider label="Tamaño muestral $n$" value={n} min={5} max={300} step={5} onChange={setN} format={(x) => String(x)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra nube de {R} EMV</Button>
+          <Slider label={en ? '$\\kappa$ (last option only)' : '$\\kappa$ (solo en la última)'} value={kappa} min={0} max={3} step={0.1} onChange={setKappa} format={(x) => f2(x, 1)} disabled={mode !== 'quant'} color="var(--viz-5)" />
+          <Slider label={en ? 'True mean $\\mu_0$' : 'Media verdadera $\\mu_0$'} value={mu0} min={-2} max={3} step={0.1} onChange={setMu0} format={(x) => f2(x, 1)} />
+          <Slider label={en ? 'True deviation $\\sigma_0$' : 'Desviación verdadera $\\sigma_0$'} value={sg0} min={0.5} max={3} step={0.1} onChange={setSg0} format={(x) => f2(x, 1)} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={n} min={5} max={300} step={5} onChange={setN} format={(x) => String(x)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another cloud of' : 'Otra nube de'} {R} {en ? 'MLEs' : 'EMV'}</Button>
         </>
       }
       readouts={
         <>
-          <LiveTex tex={tex} caption="Información de Fisher por observación" />
-          <Readout label="Correlación asintótica de $\hat\phi_1,\hat\phi_2$" value={f2(corr, 3)} emphasis color={orthogonal ? 'var(--viz-6)' : 'var(--viz-8)'} />
+          <LiveTex tex={tex} caption={en ? 'Fisher information per observation' : 'Información de Fisher por observación'} />
+          <Readout label={en ? 'Asymptotic correlation of $\\hat\\phi_1,\\hat\\phi_2$' : 'Correlación asintótica de $\\hat\\phi_1,\\hat\\phi_2$'} value={f2(corr, 3)} emphasis color={orthogonal ? 'var(--viz-6)' : 'var(--viz-8)'} />
           <Readout label="$\det J$ | $\det I(\phi)$ | $\det I(\theta)/(\det J)^2$" value={`${f2(detJ, 3)} | ${f2(I11 * I22 - I12 * I12, 3)} | ${f2(detIth / (detJ * detJ), 3)}`} />
-          <Readout label="Semiejes de la elipse en cada coordenada" value={`${f2(Math.sqrt(CHI2_2_95 * a), 3)} | ${f2(Math.sqrt(CHI2_2_95 * d), 3)}`} />
-          <Readout label="EMV dentro de la elipse (nominal 95 %)" value={`${f2((100 * inside) / R, 1)} %`} color="var(--viz-1)" />
+          <Readout label={en ? 'Ellipse semiaxes in each coordinate' : 'Semiejes de la elipse en cada coordenada'} value={`${f2(Math.sqrt(CHI2_2_95 * a), 3)} | ${f2(Math.sqrt(CHI2_2_95 * d), 3)}`} />
+          <Readout label={en ? 'MLEs inside ellipse (nominal 95 %)' : 'EMV dentro de la elipse (nominal 95 %)'} value={`${f2((100 * inside) / R, 1)} %`} color="var(--viz-1)" />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Región de confianza al 95 % para $(${lx}, ${ly})$ con $n = ${n}$`} />
+          <RichText text={en ? `95 % confidence region for $(${lx}, ${ly})$ with $n = ${n}$` : `Región de confianza al 95 % para $(${lx}, ${ly})$ con $n = ${n}$`} />
         </div>
         <div ref={ref} style={{ minWidth: 0 }}>
-          <Frame width={w} height={h} m={mg} sx={sx} sy={sy} xTicks={linearTicks(x0 - padX, x1 + padX, 5)} yTicks={linearTicks(y0 - padY, y1 + padY, 5)} xLabel={lx} yLabel={ly} ariaLabel="Elipse de información de la normal en la parametrización elegida">
+          <Frame width={w} height={h} m={mg} sx={sx} sy={sy} xTicks={linearTicks(x0 - padX, x1 + padX, 5)} yTicks={linearTicks(y0 - padY, y1 + padY, 5)} xLabel={lx} yLabel={ly} ariaLabel={en ? 'Normal information ellipse in selected parameterization' : 'Elipse de información de la normal en la parametrización elegida'}>
             <path d={closedPath(ex, ey, sx, sy)} fill="var(--viz-1)" fillOpacity={0.12} stroke="var(--viz-1)" strokeWidth={2.4} />
             <path d={closedPath(tx, ty, sx, sy)} fill="none" stroke="var(--ink-2)" strokeWidth={1.8} strokeDasharray="6 4" />
             {pts.map(([x, y], i) => (
@@ -165,16 +166,16 @@ export default function FisherEllipseNormal() {
             <line x1={mg.l} x2={w - mg.r} y1={sy(c[1])} y2={sy(c[1])} stroke="var(--ink-3)" strokeWidth={0.8} strokeDasharray="2 4" />
             <circle cx={sx(c[0])} cy={sy(c[1])} r={5} fill="var(--ink)" stroke="var(--viz-surface)" strokeWidth={1.5} />
             <SvgText x={sx(c[0]) + 8} y={sy(c[1]) - 8} color="var(--ink)" size={10.5}>
-              verdad
+              {en ? 'truth' : 'verdad'}
             </SvgText>
           </Frame>
         </div>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'elipse $(\\hat\\phi-\\phi)^\\top nI(\\phi)(\\hat\\phi-\\phi)\\le\\chi^2_{2,0.95}$', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'imagen exacta de la elipse de $(\\mu,\\sigma)$', color: 'var(--ink-2)', kind: 'line' },
-              { label: 'EMV simulados', color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? 'ellipse $(\\hat\\phi-\\phi)^\\top nI(\\phi)(\\hat\\phi-\\phi)\\le\\chi^2_{2,0.95}$' : 'elipse $(\\hat\\phi-\\phi)^\\top nI(\\phi)(\\hat\\phi-\\phi)\\le\\chi^2_{2,0.95}$', color: 'var(--viz-1)', kind: 'line' },
+              { label: en ? 'exact image of $(\\mu,\\sigma)$ ellipse' : 'imagen exacta de la elipse de $(\\mu,\\sigma)$', color: 'var(--ink-2)', kind: 'line' },
+              { label: en ? 'simulated MLEs' : 'EMV simulados', color: 'var(--viz-2)', kind: 'dot' },
             ]}
           />
         </div>

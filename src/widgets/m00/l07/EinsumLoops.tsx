@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english, translateError } from './translations';
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Widget, Select, ControlGroup, Readout, Callout, RichText, Player, useStepper, Button } from '@/widgets/kit';
 import { parseEinsum, canonical, KNOWN, OPN, operandValues, prod, unravel, ravel, r2, minus, fmtInt, shapeStr, useElementWidth, inputStyle, labelStyle, clampN, borderColorOf } from './lib';
@@ -36,6 +38,7 @@ const DEFAULT_SIZES: Record<string, number> = { b: 2, i: 2, j: 3, k: 2 };
 
 /** Una matriz o tensor pequeño dibujado como rejilla (el primer eje de un tensor de orden 3 se reparte en teselas). */
 function TensorView({
+  locale,
   name,
   letters,
   shape,
@@ -47,6 +50,7 @@ function TensorView({
   roleOf,
   values,
 }: {
+  locale: Locale;
   name: string;
   letters: string;
   shape: number[];
@@ -119,7 +123,7 @@ function TensorView({
         </span>{' '}
         <span style={{ color: 'var(--ink-3)' }}>{shapeStr(shape)}</span>
       </div>
-      <svg width={r2(w)} height={r2(h)} role="img" aria-label={`${name}, forma ${shapeStr(shape)}`} style={{ display: 'block', overflow: 'visible' }}>
+      <svg width={r2(w)} height={r2(h)} role="img" aria-label={`${name}, ${locale === "en" ? "shape" : "forma"} ${shapeStr(shape)}`} style={{ display: 'block', overflow: 'visible' }}>
         {nd >= 3 &&
           Array.from({ length: tiles }, (_, t) => (
             <text key={t} x={r2(tileX(t) + (cols * cs) / 2)} y={r2(tileY(t) + 10)} textAnchor="middle" fontSize={10} fontFamily={mono} fill="var(--ink-3)">
@@ -129,13 +133,14 @@ function TensorView({
         {cells}
       </svg>
       <div style={{ fontSize: '0.68rem', color: 'var(--ink-3)', marginTop: 2, whiteSpace: 'nowrap' }}>
-        {nd === 0 ? 'escalar' : nd === 1 ? <>eje {L(colL)}</> : <>filas {L(rowL)} · columnas {L(colL)}</>}
+        {nd === 0 ? (locale === 'en' ? 'scalar' : 'escalar') : nd === 1 ? <>{locale === 'en' ? 'axis' : 'eje'} {L(colL)}</> : <>{locale === 'en' ? 'rows' : 'filas'} {L(rowL)} · {locale === 'en' ? 'columns' : 'columnas'} {L(colL)}</>}
       </div>
     </div>
   );
 }
 
-export default function EinsumLoops() {
+export default function EinsumLoops({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [spec, setSpec] = useState(DEFAULT_SPEC);
   const [preset, setPreset] = useState('bmm');
   const [sizes, setSizes] = useState<Record<string, number>>(DEFAULT_SIZES);
@@ -294,50 +299,49 @@ export default function EinsumLoops() {
   const chipBtn: CSSProperties = { border: '1px solid var(--line-strong)', background: 'var(--surface)', color: 'var(--ink)', borderRadius: 6, width: 22, height: 22, lineHeight: '18px', padding: 0, fontSize: 14, cursor: 'pointer' };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Escribe una cadena o elige un ejemplo y pulsa reproducir. Pulsa una letra para pasarla de libre a sumada (o al revés) y cambia los tamaños con − y +."
+      hint={tr("Escribe una cadena o elige un ejemplo y pulsa reproducir. Pulsa una letra para pasarla de libre a sumada (o al revés) y cambia los tamaños con − y +.")}
       onReset={() => {
         changeSpec(DEFAULT_SPEC, 'bmm');
         setSizes(DEFAULT_SIZES);
       }}
       controls={
         <>
-          <ControlGroup title="Ejemplos">
+          <ControlGroup title={tr("Ejemplos")}>
             <Select
-              label="Cadena"
+              label={tr("Cadena")}
               value={preset}
               onChange={(v) => {
                 const pr = PRESETS.find((x) => x.value === v);
                 if (pr) changeSpec(pr.spec, v);
                 else setPreset(v);
               }}
-              options={[...PRESETS.map((x) => ({ value: x.value, label: x.label })), { value: 'custom', label: 'Personalizada' }]}
+              options={[...PRESETS.map((x) => ({ value: x.value, label: tr(x.label) })), { value: 'custom', label: tr("Personalizada") }]}
             />
           </ControlGroup>
-          <ControlGroup title="Salida">
+          <ControlGroup title={tr("Salida")}>
             <Button onClick={() => p.ok && p.out.length > 1 && changeSpec(`${p.terms.join(',')}->${p.out.split('').reverse().join('')}`)} disabled={!p.ok || p.out.length < 2}>
-              Invertir el orden de la salida
-            </Button>
+              {""}{tr("Invertir el orden de la salida")}{"\n            "}</Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Cadena explícita" value={p.ok ? p.explicitStr : '·'} />
-          <Readout label="Forma de R" value={p.ok ? shapeStr(p.free.map(sz)) : '·'} emphasis />
-          <Readout label="Libres (salida)" value={p.ok ? p.free.join(', ') || 'ninguno' : '·'} color={FREE} />
-          <Readout label="Sumados" value={p.ok ? p.summed.join(', ') || 'ninguno' : '·'} color={SUMMED} />
-          <Readout label="Iteraciones" value={p.ok ? `${p.letters.map(sz).join('·')} = ${fmtInt(iters)}` : '·'} />
-          <Readout label="Multiplicaciones" value={p.ok ? fmtInt(mults) : '·'} />
+          <Readout label={tr("Cadena explícita")} value={p.ok ? p.explicitStr : '·'} />
+          <Readout label={tr("Forma de R")} value={p.ok ? shapeStr(p.free.map(sz)) : '·'} emphasis />
+          <Readout label={tr("Libres (salida)")} value={p.ok ? p.free.join(', ') || tr("ninguno") : '·'} color={FREE} />
+          <Readout label={tr("Sumados")} value={p.ok ? p.summed.join(', ') || tr("ninguno") : '·'} color={SUMMED} />
+          <Readout label={tr("Iteraciones")} value={p.ok ? `${p.letters.map(sz).join('·')} = ${fmtInt(iters)}` : '·'} />
+          <Readout label={tr("Multiplicaciones")} value={p.ok ? fmtInt(mults) : '·'} />
           {p.ok && p.implicit && (
             <Callout tone="warn">
-              <RichText text={`Modo implícito: la salida es \`${p.out || '(escalar)'}\`, las letras que aparecen una sola vez **en orden alfabético**.`} />
+              <RichText text={en ? `Implicit mode: the output is \`${p.out || '(scalar)'}\`, the letters appearing once **in alphabetical order**.` : `Modo implícito: la salida es \`${p.out || '(escalar)'}\`, las letras que aparecen una sola vez **en orden alfabético**.`} />
             </Callout>
           )}
           {p.ok && known && (
             <Callout tone="info">
-              <RichText text={`Equivale a ${known}.`} />
+              <RichText text={`${en ? 'Equivalent to' : 'Equivale a'} ${tr(known)}.`} />
             </Callout>
           )}
         </>
@@ -345,7 +349,7 @@ export default function EinsumLoops() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <label htmlFor="einsum-loops-spec" style={labelStyle}>
-          Cadena de <code>np.einsum</code>
+          {""}{tr("Cadena de")}{" "}<code>np.einsum</code>
         </label>
         <input
           id="einsum-loops-spec"
@@ -357,7 +361,7 @@ export default function EinsumLoops() {
         />
 
         {p.ok ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', margin: '0.55rem 0 0.4rem' }} aria-label="Letras de la cadena">
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', margin: '0.55rem 0 0.4rem' }} aria-label={tr("Letras de la cadena")}>
             {p.letters.map((c) => {
               const free = p.out.includes(c);
               return (
@@ -365,17 +369,17 @@ export default function EinsumLoops() {
                   <button
                     type="button"
                     onClick={() => toggleLetter(c)}
-                    title={free ? 'Pulsa para sumar esta letra' : 'Pulsa para dejarla libre en la salida'}
+                    title={free ? tr("Pulsa para sumar esta letra") : tr("Pulsa para dejarla libre en la salida")}
                     style={{ border: 0, background: 'transparent', color: 'var(--ink)', cursor: 'pointer', fontSize: '0.8rem', padding: '0 0.15rem', display: 'inline-flex', gap: '0.3rem', alignItems: 'baseline' }}
                   >
                     <b style={{ fontFamily: mono, fontSize: '0.95rem', color: free ? FREE : SUMMED }}>{c}</b>
-                    <span style={{ color: 'var(--ink-2)' }}>{free ? 'libre' : 'sumada'}</span>
+                    <span style={{ color: 'var(--ink-2)' }}>{free ? tr("libre") : tr("sumada")}</span>
                   </button>
-                  <button type="button" style={chipBtn} onClick={() => setSize(c, sz(c) - 1)} disabled={sz(c) <= 1} aria-label={`Reducir el tamaño de ${c}`}>
+                  <button type="button" style={chipBtn} onClick={() => setSize(c, sz(c) - 1)} disabled={sz(c) <= 1} aria-label={`${en ? "Reduce size of" : "Reducir el tamaño de"} ${c}`}>
                     −
                   </button>
                   <span style={{ fontFamily: mono, fontSize: '0.8rem', minWidth: '0.7rem', textAlign: 'center' }}>{sz(c)}</span>
-                  <button type="button" style={chipBtn} onClick={() => setSize(c, sz(c) + 1)} disabled={sz(c) >= MAX_SIZE} aria-label={`Aumentar el tamaño de ${c}`}>
+                  <button type="button" style={chipBtn} onClick={() => setSize(c, sz(c) + 1)} disabled={sz(c) >= MAX_SIZE} aria-label={`${en ? "Increase size of" : "Aumentar el tamaño de"} ${c}`}>
                     +
                   </button>
                 </div>
@@ -385,14 +389,14 @@ export default function EinsumLoops() {
         ) : (
           <div style={{ margin: '0.6rem 0' }}>
             <Callout tone="warn">
-              <RichText text={p.msg} />
+              <RichText text={en ? translateError(p.msg) : p.msg} />
             </Callout>
           </div>
         )}
 
         {p.ok && model?.tooBig && (
           <Callout tone="warn">
-            <RichText text={`Son ${fmtInt(model.total)} iteraciones: demasiadas para animarlas una a una. Reduce algún tamaño (el máximo es ${MAX_ITERS}).`} />
+            <RichText text={en ? `${fmtInt(model.total)} iterations: too many to animate one by one. Reduce a size (the maximum is ${MAX_ITERS}).` : `Son ${fmtInt(model.total)} iteraciones: demasiadas para animarlas una a una. Reduce algún tamaño (el máximo es ${MAX_ITERS}).`} />
           </Callout>
         )}
 
@@ -400,7 +404,7 @@ export default function EinsumLoops() {
           <>
             <div style={{ display: 'grid', gridTemplateColumns: W >= 620 ? 'minmax(0, 0.92fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
               <pre
-                aria-label="Bucles equivalentes"
+                aria-label={tr("Bucles equivalentes")}
                 style={{ margin: 0, padding: '0.55rem 0.4rem', background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: 'var(--r-md)', fontFamily: mono, fontSize: W < 420 ? '0.68rem' : '0.8rem', lineHeight: 1.65, overflowX: 'auto', minWidth: 0 }}
               >
                 {codeLines.map((l) => (
@@ -441,7 +445,7 @@ export default function EinsumLoops() {
                     if (ok) soft.add(f);
                   }
                   return (
-                    <TensorView
+                    <TensorView locale={locale}
                       key={k}
                       name={OPN[k]}
                       letters={t}
@@ -455,7 +459,7 @@ export default function EinsumLoops() {
                     />
                   );
                 })}
-                <TensorView
+                <TensorView locale={locale}
                   name="R"
                   letters={p.out}
                   shape={model.outShape}
@@ -470,7 +474,7 @@ export default function EinsumLoops() {
               </div>
             </div>
             <div style={{ fontFamily: mono, fontSize: W < 420 ? '0.72rem' : '0.8rem', textAlign: 'center', padding: '0.6rem 0 0.3rem', color: 'var(--ink-2)', overflowX: 'auto', whiteSpace: 'pre-wrap' }}>{stepText}</div>
-            <Player stepper={stepper} label={(s) => `iteración ${s + 1} de ${fmtInt(total)}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `${en ? "iteration" : "iteración"} ${s + 1} ${en ? "of" : "de"} ${fmtInt(total)}`} />
           </>
         )}
       </div>

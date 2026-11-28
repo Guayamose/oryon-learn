@@ -28,7 +28,8 @@ const C_FIT = 'var(--viz-2)';
 const C_PT = 'var(--viz-8)';
 const P = 2;
 
-export default function LeverageInfluence() {
+export default function LeverageInfluence({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [pt, setPt] = useState(START);
   const [refA, wA] = useWidth<HTMLDivElement>(520, 260);
@@ -58,6 +59,12 @@ export default function LeverageInfluence() {
   else if (flagH && !flagT) verdict = { tone: 'good', text: `**Palanca alta, pero alineado.** Está lejos en $x$ y sobre la tendencia: la recta pasa casi por él, el residuo es pequeño y quitarlo apenas mueve la pendiente (${f2(fit0.beta[1], 2)} sin él, ${f2(fit.beta[1], 2)} con él). Sin embargo, estrecha la incertidumbre de la recta: es un punto muy informativo.` };
   else if (flagT) verdict = { tone: 'warn', text: `**Atípico sin palanca.** El residuo externo ($t = ${f2(tExt[ip], 2)}$) es grande, pero cerca del centro de las $x$ apenas puede girar la recta: la pendiente pasa de ${f2(fit0.beta[1], 2)} sin él a ${f2(fit.beta[1], 2)} con él, y la recta solo se desplaza un poco en bloque ($h_{ii} = ${f2(hi, 2)}$, $D_i = ${f2(D[ip], 2)}$). Lo que sí infla es $s$.` };
   else verdict = { tone: 'info', text: `**Punto ordinario.** Su apalancamiento (${f2(hi, 2)}) y su residuo ($t = ${f2(tExt[ip], 2)}$) no destacan; $D_i = ${f2(D[ip], 3)}$.` };
+  if (en) {
+    if (flagD) verdict = { tone: 'warn', text: `**Influential point.** It has ${flagH ? 'high' : 'moderate'} leverage and a residual that the line cannot absorb: removing it would change the slope from ${f2(fit.beta[1], 2)} to ${f2(fit0.beta[1], 2)}. $D_i = ${f2(D[ip], 2)}$.` };
+    else if (flagH && !flagT) verdict = { tone: 'good', text: `**High leverage, but aligned.** It is far away in $x$ and on the trend: the line passes almost through it, the residual is small, and removing it barely changes the slope (${f2(fit0.beta[1], 2)} without it, ${f2(fit.beta[1], 2)} with it). However, it narrows uncertainty in the line: this point is highly informative.` };
+    else if (flagT) verdict = { tone: 'warn', text: `**Outlier without leverage.** The external studentized residual ($t = ${f2(tExt[ip], 2)}$) is large, but near the center of the $x$ values it can hardly rotate the line: the slope changes from ${f2(fit0.beta[1], 2)} without it to ${f2(fit.beta[1], 2)} with it, and the line shifts only slightly as a whole ($h_{ii} = ${f2(hi, 2)}$, $D_i = ${f2(D[ip], 2)}$). It does inflate $s$.` };
+    else verdict = { tone: 'info', text: `**Ordinary point.** Its leverage (${f2(hi, 2)}) and residual ($t = ${f2(tExt[ip], 2)}$) do not stand out; $D_i = ${f2(D[ip], 3)}$.` };
+  }
 
   /* escalas */
   const mA = { l: 34, r: 10, t: 12, b: 36 };
@@ -100,25 +107,26 @@ export default function LeverageInfluence() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => setPt(START)}
-      hint="Arrastra el punto rojo (o pulsa en cualquier lugar del plano; con el teclado, las flechas). Lejos en $x$ y sobre la recta: palanca sin fuerza. Lejos y fuera de la recta: arrastra la recta entera."
+      hint={en ? 'Drag the red point (or click anywhere in the plot; use arrow keys on the keyboard). Far away in $x$ and on the line: leverage without force. Far away and off the line: it pulls the whole line.' : 'Arrastra el punto rojo (o pulsa en cualquier lugar del plano; con el teclado, las flechas). Lejos en $x$ y sobre la recta: palanca sin fuerza. Lejos y fuera de la recta: arrastra la recta entera.'}
       controls={
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', gridColumn: '1 / -1', minWidth: 0 }}>
           {Object.entries(PRESETS).map(([k, v]) => (
             <Button key={k} onClick={() => setPt({ x: v.x, y: v.y })}>
-              {v.label}
+              {en ? ({ aligned: 'far and aligned', off: 'far and off the line', centre: 'centered and off the line', inside: 'inside the cloud' } as Record<string, string>)[k] : v.label}
             </Button>
           ))}
         </div>
       }
       readouts={
         <>
-          <Readout label={`Apalancamiento $h_{ii}$ (umbral $2p/n = ${f2(hThr, 2)}$)`} value={f2(hi, 3)} color={C_PT} emphasis={flagH} />
-          <Readout label="Residuo $e_i$ | estudentizado interno $r_i$" value={`${f2(fit.e[ip], 2)} | ${f2(r[ip], 2)}`} />
-          <Readout label="Residuo estudentizado externo $t_i$" value={f2(tExt[ip], 2)} emphasis={flagT} />
-          <Readout label="Distancia de Cook $D_i$" value={f2(D[ip], 3)} emphasis={flagD} />
-          <Readout label="Pendiente con el punto | sin él" value={`${f2(fit.beta[1], 3)} | ${f2(fit0.beta[1], 3)}`} />
+          <Readout label={en ? `Leverage $h_{ii}$ (threshold $2p/n = ${f2(hThr, 2)}$)` : `Apalancamiento $h_{ii}$ (umbral $2p/n = ${f2(hThr, 2)}$)`} value={f2(hi, 3)} color={C_PT} emphasis={flagH} />
+          <Readout label={en ? 'Residual $e_i$ | internally studentized $r_i$' : 'Residuo $e_i$ | estudentizado interno $r_i$'} value={`${f2(fit.e[ip], 2)} | ${f2(r[ip], 2)}`} />
+          <Readout label={en ? 'Externally studentized residual $t_i$' : 'Residuo estudentizado externo $t_i$'} value={f2(tExt[ip], 2)} emphasis={flagT} />
+          <Readout label={en ? "Cook's distance $D_i$" : 'Distancia de Cook $D_i$'} value={f2(D[ip], 3)} emphasis={flagD} />
+          <Readout label={en ? 'Slope with the point | without it' : 'Pendiente con el punto | sin él'} value={`${f2(fit.beta[1], 3)} | ${f2(fit0.beta[1], 3)}`} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -128,7 +136,7 @@ export default function LeverageInfluence() {
       <div style={twoCols(narrow, 1.5)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Trece puntos, uno de ellos móvil: la recta con él y sin él" />
+            <RichText text={en ? 'Thirteen points, one movable: the line with and without it' : 'Trece puntos, uno de ellos móvil: la recta con él y sin él'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -140,7 +148,7 @@ export default function LeverageInfluence() {
               xTicks={linearTicks(XR[0], XR[1], narrow ? 4 : 8)}
               yTicks={linearTicks(YR[0], YR[1], 5)}
               xLabel="x"
-              ariaLabel="Nube de puntos con un punto arrastrable, la recta ajustada con y sin ese punto"
+              ariaLabel={en ? 'Scatter plot with a draggable point and fitted lines with and without it' : 'Nube de puntos con un punto arrastrable, la recta ajustada con y sin ese punto'}
               overlay={
                 <>
                   <rect
@@ -165,7 +173,7 @@ export default function LeverageInfluence() {
                       dragging.current = false;
                     }}
                   />
-                  <circle cx={sxA(pt.x)} cy={syA(pt.y)} r={9} fill={C_PT} fillOpacity={0.9} stroke="var(--viz-surface)" strokeWidth={2} tabIndex={0} role="slider" aria-label="Punto móvil: flechas para moverlo" aria-valuetext={`x ${f2(pt.x, 2)}, y ${f2(pt.y, 2)}`} style={{ cursor: 'grab', touchAction: 'none', outlineOffset: 3 }} onKeyDown={onKey} pointerEvents="none" />
+                  <circle cx={sxA(pt.x)} cy={syA(pt.y)} r={9} fill={C_PT} fillOpacity={0.9} stroke="var(--viz-surface)" strokeWidth={2} tabIndex={0} role="slider" aria-label={en ? 'Movable point: use arrow keys to move it' : 'Punto móvil: flechas para moverlo'} aria-valuetext={`x ${f2(pt.x, 2)}, y ${f2(pt.y, 2)}`} style={{ cursor: 'grab', touchAction: 'none', outlineOffset: 3 }} onKeyDown={onKey} pointerEvents="none" />
                 </>
               }
             >
@@ -176,26 +184,26 @@ export default function LeverageInfluence() {
                 <circle key={k} cx={sxA(q.x)} cy={syA(q.y)} r={narrow ? 3.4 : 4} fill={C_DATA} fillOpacity={0.85} />
               ))}
               <SvgText x={sxA(XR[0]) + 6} y={mA.t + 12} color="var(--ink-2)" size={10.5}>
-                {`puntos fijos: x de ${BASE_X[0]} a ${BASE_X[BASE_X.length - 1]}`}
+                {en ? `fixed points: x from ${BASE_X[0]} to ${BASE_X[BASE_X.length - 1]}` : `puntos fijos: x de ${BASE_X[0]} a ${BASE_X[BASE_X.length - 1]}`}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'punto móvil', color: C_PT, kind: 'dot' },
-                { label: 'recta con él', color: C_FIT, kind: 'line' },
-                { label: 'recta sin él', color: 'var(--ink-3)', kind: 'dash' },
+                { label: en ? 'movable point' : 'punto móvil', color: C_PT, kind: 'dot' },
+                { label: en ? 'line with it' : 'recta con él', color: C_FIT, kind: 'line' },
+                { label: en ? 'line without it' : 'recta sin él', color: 'var(--ink-3)', kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Residuo estudentizado frente a apalancamiento; curvas $D_i = 0.5$ y $1$" />
+            <RichText text={en ? 'Studentized residual versus leverage; curves $D_i = 0.5$ and $1$' : 'Residuo estudentizado frente a apalancamiento; curvas $D_i = 0.5$ y $1$'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(-RL, RL, 4)} xLabel="apalancamiento h" yLabel="rᵢ" ariaLabel="Residuo estudentizado frente a apalancamiento con contornos de la distancia de Cook">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(-RL, RL, 4)} xLabel={en ? 'leverage h' : 'apalancamiento h'} yLabel="rᵢ" ariaLabel={en ? "Studentized residual versus leverage with Cook's distance contours" : 'Residuo estudentizado frente a apalancamiento con contornos de la distancia de Cook'}>
               <rect x={sxB(hThr)} y={mB.t} width={Math.max(0, sxB(1) - sxB(hThr))} height={hB - mB.t - mB.b} fill="var(--ink-3)" fillOpacity={0.07} />
               <line x1={mB.l} x2={wB - mB.r} y1={syB(0)} y2={syB(0)} stroke="var(--viz-axis)" />
               {[0.5, 1].map((Dv) => (
@@ -214,12 +222,12 @@ export default function LeverageInfluence() {
                 </SvgText>
               ))}
               <SvgText x={sxB(hThr) + 4} y={hB - mB.b - 6} color="var(--ink-3)" size={10}>
-                h grande
+                {en ? 'large h' : 'h grande'}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={[{ label: 'punto móvil', color: C_PT, kind: 'dot' }, { label: 'puntos fijos', color: C_DATA, kind: 'dot' }, { label: 'contornos de Cook', color: 'var(--viz-8)', kind: 'dash' }]} />
+            <Legend items={[{ label: en ? 'movable point' : 'punto móvil', color: C_PT, kind: 'dot' }, { label: en ? 'fixed points' : 'puntos fijos', color: C_DATA, kind: 'dot' }, { label: en ? "Cook's contours" : 'contornos de Cook', color: 'var(--viz-8)', kind: 'dash' }]} />
           </div>
         </div>
       </div>

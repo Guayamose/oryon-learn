@@ -24,7 +24,8 @@ function heat(bits: number): string {
 /** Hace visibles los espacios y saltos de línea iniciales de un token en las listas. */
 const showTok = (s: string) => s.replace(/\n/g, '⏎').replace(/ /g, '·');
 
-export default function SurprisalHeatmap() {
+export default function SurprisalHeatmap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [tid, setTid] = useState(TEXTS[0].id);
   const [sel, setSel] = useState<number>(18);
@@ -71,17 +72,17 @@ export default function SurprisalHeatmap() {
   const ix = (x: number) => r2(8 + x * (IW - 16));
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setTid(TEXTS[0].id);
         setSel(18);
       }}
-      hint="Pasa el ratón (o toca) por los tokens del texto o por los rectángulos de abajo. Compara un texto nuevo con uno que el modelo ha visto miles de veces."
+      hint={en ? 'Hover or tap tokens in the text or rectangles below. Compare a new text with one the model has seen thousands of times.' : 'Pasa el ratón (o toca) por los tokens del texto o por los rectángulos de abajo. Compara un texto nuevo con uno que el modelo ha visto miles de veces.'}
       controls={
         <Select
-          label="Texto"
+          label={en ? 'Text' : 'Texto'}
           value={tid}
-          options={TEXTS.map((t) => ({ value: t.id, label: t.label }))}
+          options={TEXTS.map((t) => ({ value: t.id, label: en ? ({ nuevo: 'New text (Spanish)', ingles: 'The same in English', quijote: 'Opening of Don Quixote', dickens: 'Opening of A Tale of Two Cities', lorem: 'Lorem ipsum', codigo: 'Python code' } as Record<string, string>)[t.id] : t.label }))}
           onChange={(v) => {
             setTid(v);
             setSel(v === 'nuevo' ? 18 : 0);
@@ -91,14 +92,14 @@ export default function SurprisalHeatmap() {
       readouts={
         <>
           <Readout label="Tokens / bytes" value={`${T.toks.length} / ${T.nbytes}`} />
-          <Readout label="Longitud del código (LM)" value={`${num(stats.total, 1)} bits`} />
-          <Readout label="Bits por token" value={num(stats.total / T.toks.length, 2)} />
-          <Readout label="Bits por byte: LM" value={num(bpb, 3)} emphasis color="var(--viz-2)" />
-          <Readout label="Bits por byte: gzip, xz" value={`${num(gzBpb, 2)}, ${num(xzBpb, 2)}`} />
-          <Readout label={`Bits del 10 % más caro (${stats.top} tokens)`} value={`${Math.round(100 * stats.topShare)} %`} />
+          <Readout label={en ? 'Code length (LM)' : 'Longitud del código (LM)'} value={`${num(stats.total, 1)} bits`} />
+          <Readout label={en ? 'Bits per token' : 'Bits por token'} value={num(stats.total / T.toks.length, 2)} />
+          <Readout label={en ? 'Bits per byte: LM' : 'Bits por byte: LM'} value={num(bpb, 3)} emphasis color="var(--viz-2)" />
+          <Readout label={en ? 'Bits per byte: gzip, xz' : 'Bits por byte: gzip, xz'} value={`${num(gzBpb, 2)}, ${num(xzBpb, 2)}`} />
+          <Readout label={en ? `Bits in costliest 10% (${stats.top} tokens)` : `Bits del 10 % más caro (${stats.top} tokens)`} value={`${Math.round(100 * stats.topShare)} %`} />
           {(tid === 'lorem' || tid === 'dickens') && (
             <Callout tone="warn">
-              <RichText text="Tras los primeros tokens el modelo casi no paga nada: no está comprimiendo, está recordando. Por eso se evalúa la compresión en textos que no estaban en el entrenamiento." />
+              <RichText text={en ? 'After the first tokens the model pays almost nothing: it is remembering rather than compressing. That is why compression is evaluated on texts absent from training.' : 'Tras los primeros tokens el modelo casi no paga nada: no está comprimiendo, está recordando. Por eso se evalúa la compresión en textos que no estaban en el entrenamiento.'} />
             </Callout>
           )}
         </>
@@ -113,7 +114,7 @@ export default function SurprisalHeatmap() {
             wordBreak: 'break-word',
             padding: '0.5rem 0.25rem',
           }}
-          aria-label="Texto coloreado por la sorpresa de cada token"
+          aria-label={en ? 'Text colored by each token’s surprise' : 'Texto coloreado por la sorpresa de cada token'}
         >
           {T.toks.map((tk, k) => (
             <span
@@ -137,13 +138,13 @@ export default function SurprisalHeatmap() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', font: '400 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0.4rem 0.25rem', flexWrap: 'wrap' }}>
           <span>0 bits</span>
           <span style={{ display: 'inline-block', width: 120, height: 10, borderRadius: 3, background: `linear-gradient(to right, ${heat(0)}, ${heat(CAP / 2)}, ${heat(CAP)})` }} />
-          <span>{`${CAP} o más bits por token`}</span>
+          <span>{en ? `${CAP} or more bits per token` : `${CAP} o más bits por token`}</span>
         </div>
 
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.25rem 0 0.1rem 0.1rem' }}>
-          Bits por byte de cada token: el área total es la longitud del código
+          {en ? 'Bits per byte of each token: total area is code length' : 'Bits por byte de cada token: el área total es la longitud del código'}
         </div>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Densidad de bits por byte a lo largo del texto" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Bits-per-byte density across the text' : 'Densidad de bits por byte a lo largo del texto'} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 4, 8, 12, 16].map((y) => (
             <g key={y}>
               <line x1={m.l} x2={W - m.r} y1={sy(y)} y2={sy(y)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -173,7 +174,7 @@ export default function SurprisalHeatmap() {
           })}
           <line x1={m.l} x2={W - m.r} y1={sy(8)} y2={sy(8)} stroke="var(--ink-2)" strokeDasharray="5 4" strokeWidth={1.25} />
           <text x={W - m.r - 2} y={sy(8) - 6} textAnchor="end" style={{ font: '500 10.5px var(--font-sans)', fill: 'var(--ink-2)', ...HALO }}>
-            sin comprimir: 8
+            {en ? 'uncompressed: 8' : 'sin comprimir: 8'}
           </text>
           <line x1={m.l} x2={W - m.r} y1={sy(gzBpb)} y2={sy(gzBpb)} stroke="var(--viz-4)" strokeDasharray="2 3" strokeWidth={1.5} />
           <text x={m.l + 4} y={sy(gzBpb) - 5} style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--viz-4)', ...HALO }}>
@@ -181,11 +182,11 @@ export default function SurprisalHeatmap() {
           </text>
           <line x1={m.l} x2={W - m.r} y1={sy(bpb)} y2={sy(bpb)} stroke="var(--viz-1)" strokeWidth={1.75} />
           <text x={W - m.r - 2} y={sy(bpb) - 5} textAnchor="end" style={{ font: '600 10.5px var(--font-sans)', fill: 'var(--viz-1)', ...HALO }}>
-            {`media del LM: ${num(bpb, 2)}`}
+            {en ? `LM mean: ${num(bpb, 2)}` : `media del LM: ${num(bpb, 2)}`}
           </text>
           <line x1={m.l} x2={W - m.r} y1={sy(0)} y2={sy(0)} stroke="var(--viz-axis)" strokeWidth={1.25} />
           <text x={r2(m.l + pw / 2)} y={H - 6} textAnchor="middle" style={{ font: '400 10.5px var(--font-sans)', fill: 'var(--viz-text)' }}>
-            {`posición en el texto (bytes, ${T.nbytes} en total)`}
+            {en ? `position in text (bytes, ${T.nbytes} total)` : `posición en el texto (bytes, ${T.nbytes} en total)`}
           </text>
         </svg>
 
@@ -198,10 +199,10 @@ export default function SurprisalHeatmap() {
               <RichText text={`$q = ${q < 1e-3 ? q.toExponential(1).replace('e', '\\times 10^{') + '}' : num(q, 4)}$, $\\;-\\log_2 q = ${num(tok[2], 2)}$ bits`} />
             </span>
             <span>
-              <RichText text={`acumulado: $${num(stats.cum[i], 1)}$ bits, intervalo de ancho $2^{-${num(stats.cum[i], 1)}}$`} />
+              <RichText text={en ? `cumulative: $${num(stats.cum[i], 1)}$ bits, interval width $2^{-${num(stats.cum[i], 1)}}$` : `acumulado: $${num(stats.cum[i], 1)}$ bits, intervalo de ancho $2^{-${num(stats.cum[i], 1)}}$`} />
             </span>
           </div>
-          <svg width={IW} height={58} viewBox={`0 0 ${IW} 58`} role="img" aria-label="Subintervalo aritmético del token elegido dentro de [0, 1)" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+          <svg width={IW} height={58} viewBox={`0 0 ${IW} 58`} role="img" aria-label={en ? 'Arithmetic subinterval of the selected token inside [0, 1)' : 'Subintervalo aritmético del token elegido dentro de [0, 1)'} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
             <rect x={ix(0)} y={14} width={r2(ix(1) - ix(0))} height={18} rx={3} fill="var(--surface-sunken)" stroke="var(--line)" />
             {tok[4].map((a, k) => (
               <rect key={k} x={ix(a[2])} y={14} width={r2(Math.max(2, ix(a[2] + a[1]) - ix(a[2])))} height={18} fill="var(--ink-3)" opacity={0.35} />
@@ -222,11 +223,11 @@ export default function SurprisalHeatmap() {
               {`[${num(tok[3], 4)}, ${num(tok[3] + q, 4)})`}
             </text>
             <text x={ix(0)} y={8} style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-              vocabulario en orden de identificador
+              {en ? 'vocabulary in ID order' : 'vocabulario en orden de identificador'}
             </text>
           </svg>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2, marginTop: 4 }}>
-            <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>Lo que el modelo esperaba</div>
+            <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'What the model expected' : 'Lo que el modelo esperaba'}</div>
             {tok[4].map((a, k) => (
               <div key={k} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 7.5rem) minmax(0, 1fr) 3.4rem', gap: 8, alignItems: 'center', minWidth: 0 }}>
                 <code style={{ font: '500 0.82rem var(--font-mono)', color: a[0] === tok[0] ? 'var(--viz-2)' : 'var(--ink)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{showTok(a[0])}</code>
@@ -241,8 +242,8 @@ export default function SurprisalHeatmap() {
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: 'subintervalo del token real', color: 'var(--viz-2)', kind: 'area' },
-              { label: 'subintervalos de las alternativas más probables', color: 'var(--ink-3)', kind: 'area' },
+              { label: en ? 'actual token subinterval' : 'subintervalo del token real', color: 'var(--viz-2)', kind: 'area' },
+              { label: en ? 'subintervals of the most likely alternatives' : 'subintervalos de las alternativas más probables', color: 'var(--ink-3)', kind: 'area' },
             ]}
           />
         </div>

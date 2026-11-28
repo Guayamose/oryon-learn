@@ -90,7 +90,10 @@ function buildLaws(): Record<LawId, Law> {
 
 const COL = 'var(--viz-5)';
 
-export default function CharacteristicCentroid() {
+export default function CharacteristicCentroid({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const notesEn: Record<string, string> = {"$\\varphi(t) = \\cos t$: reticular de paso $2$, vuelve al borde en $t = \\pi$.":"$\\varphi(t) = \\cos t$: lattice with spacing $2$, returns to the edge at $t = \\pi$.","Reticular de paso $1$: a $t = 2\\pi$ todos los puntos vuelven a la vez, $\\abs{\\varphi} = 1$.":"Lattice with spacing $1$: at $t = 2\\pi$ all points return together, $\\abs{\\varphi} = 1$.","Reticular de paso $1$, con infinitos átomos: aquí truncada en $14$, cuya masa restante es menor que $10^{-8}$.":"Lattice with spacing $1$ and infinitely many atoms: truncated here at $14$, with remaining mass below $10^{-8}$.","No reticular: como $1$ y $\\sqrt{2}$ son inconmensurables, $\\abs{\\varphi(t)} = 1$ solo en $t = 0$. Vuelve cerca de $1$ cuando $t/2\\pi$ es casi entero y $t\\sqrt2/2\\pi$ también: $0.99$ en $t \\approx 31.2$ ($5\\sqrt2 \\approx 7.07$) y $0.998$ en $t \\approx 75.5$ ($12\\sqrt2 \\approx 16.97$), pero nunca llega. Por eso la ventana de $t$ es aquí más larga.":"Non-lattice: because $1$ and $\\sqrt{2}$ are incommensurable, $\\abs{\\varphi(t)} = 1$ only at $t = 0$. It returns near $1$ when both $t/2\\pi$ and $t\\sqrt2/2\\pi$ are nearly integers: $0.99$ at $t \\approx 31.2$ ($5\\sqrt2 \\approx 7.07$) and $0.998$ at $t \\approx 75.5$ ($12\\sqrt2 \\approx 16.97$), but never reaches it. Hence the longer $t$ window.","$\\varphi(t) = \\sin t / t$ es real (la ley es simétrica) y decae como $1/t$; sus ceros son los $t$ donde el centro cruza el origen.":"$\\varphi(t) = \\sin t / t$ is real (the law is symmetric) and decays as $1/t$; its zeros are values of $t$ where the center crosses the origin.","$\\varphi(t) = e^{-t^2/2}$: el centro se hunde en el origen y no vuelve jamás, como cabe en una ley con densidad.":"$\\varphi(t) = e^{-t^2/2}$: the center sinks toward the origin and never returns, as expected for a law with density.","$\\varphi(t) = e^{-\\abs{t}}$: no es derivable en $0$ (no hay media) y los átomos extremos giran a velocidades enormes.":"$\\varphi(t) = e^{-\\abs{t}}$: it is not differentiable at $0$ (there is no mean), and extreme atoms rotate at enormous speeds."};
+  const labelsEn: Record<string, string> = {"Moneda ±1":"Coin ±1","Dado, enteros 1 a 6":"Die, integers 1 to 6","Átomos 0, 1, √2":"Atoms 0, 1, √2","Uniforme (−1, 1)":"Uniform (−1, 1)"};
   const laws = useMemo(buildLaws, []);
   const [id, setId] = useState<LawId>('dado');
   const [t, setT] = useState(1.0);
@@ -132,26 +135,27 @@ export default function CharacteristicCentroid() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sube $t$ (o pulsa Reproducir) y mira girar los puntos $e^{itx}$. Cambia de ley: con átomos enteros el centro vuelve al borde; con una densidad se hunde."
+      hint={tr("Sube $t$ (o pulsa Reproducir) y mira girar los puntos $e^{itx}$. Cambia de ley: con átomos enteros el centro vuelve al borde; con una densidad se hunde.", "Increase $t$ (or press Play) and watch the points $e^{itx}$ rotate. Change laws: with integer atoms the center returns to the edge; with a density it sinks.")}
       controls={
         <>
           <Select<LawId>
-            label="Ley de $X$"
+            label={tr("Ley de $X$", "Law of $X$")}
             value={id}
             onChange={(v) => {
               setId(v);
               setT(0.001);
             }}
-            options={(Object.keys(laws) as LawId[]).map((k) => ({ value: k, label: laws[k].plain }))}
+            options={(Object.keys(laws) as LawId[]).map((k) => ({ value: k, label: tr(laws[k].plain, labelsEn[laws[k].plain] ?? laws[k].plain) }))}
           />
-          <Slider label="Parámetro $t$" value={t} min={0} max={tMax} step={0.01} onChange={(v) => { setPlaying(false); setT(v); }} format={(v) => v.toFixed(2)} />
+          <Slider label={tr("Parámetro $t$", "Parameter $t$")} value={t} min={0} max={tMax} step={0.01} onChange={(v) => { setPlaying(false); setT(v); }} format={(v) => v.toFixed(2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setPlaying((p) => !p)} variant="primary">
-              {playing ? 'Pausar' : 'Reproducir'}
+              {playing ? tr("Pausar", "Pause") : tr("Reproducir", "Play")}
             </Button>
-            <Button onClick={() => setTrail((v) => !v)}>{trail ? 'Ocultar trayectoria' : 'Mostrar trayectoria'}</Button>
+            <Button onClick={() => setTrail((v) => !v)}>{trail ? tr("Ocultar trayectoria", "Hide trail") : tr("Mostrar trayectoria", "Show trail")}</Button>
           </div>
         </>
       }
@@ -161,14 +165,14 @@ export default function CharacteristicCentroid() {
           <Readout label="$\abs{\varphi(t)}$" value={num(mod, 4)} />
           <Readout label="$\arg\varphi(t)$" value={`${num(arg, 3)} rad`} />
           <Callout tone={nearOne ? 'good' : 'info'}>
-            <RichText text={nearOne ? `En este $t$ todos los átomos coinciden módulo $2\\pi$: $\\abs{\\varphi(t)} = 1$. ${law.note}` : law.note} />
+            <RichText text={nearOne ? (locale === 'en' ? `At this $t$ all atoms coincide modulo $2\\pi$: $\\abs{\\varphi(t)} = 1$. ${tr(law.note, notesEn[law.note] ?? law.note)}` : `En este $t$ todos los átomos coinciden módulo $2\\pi$: $\\abs{\\varphi(t)} = 1$. ${tr(law.note, notesEn[law.note] ?? law.note)}`) : tr(law.note, notesEn[law.note] ?? law.note)} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} height={narrow ? 300 : 330} grid={false} axes={false} ariaLabel="Átomos e^{itx} sobre la circunferencia unidad y su centro de masas">
+          <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} height={narrow ? 300 : 330} grid={false} axes={false} ariaLabel={tr("Átomos e^{itx} sobre la circunferencia unidad y su centro de masas", "Atoms e^{itx} on the unit circle and their center of mass")}>
             <Curve points={[[-1.3, 0], [1.3, 0]]} color="var(--viz-grid)" width={1} />
             <Curve points={[[0, -1.3], [0, 1.3]]} color="var(--viz-grid)" width={1} />
             <Curve points={circle} color="var(--ink-3)" width={1.2} dashed opacity={0.8} />
@@ -187,14 +191,14 @@ export default function CharacteristicCentroid() {
           </Plot>
           <Legend
             items={[
-              { label: 'átomo $x$ en $e^{itx}$, tamaño según su peso', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'centro de masas $\\varphi(t)$', color: COL, kind: 'dot' },
-              { label: 'trayectoria de $\\varphi$ de $0$ a $t$', color: COL, kind: 'line' },
+              { label: tr("átomo $x$ en $e^{itx}$, tamaño según su peso", "atom $x$ at $e^{itx}$, size by weight"), color: 'var(--viz-1)', kind: 'dot' },
+              { label: tr("centro de masas $\\varphi(t)$", "center of mass $\\varphi(t)$"), color: COL, kind: 'dot' },
+              { label: tr("trayectoria de $\\varphi$ de $0$ a $t$", "path of $\\varphi$ from $0$ to $t$"), color: COL, kind: 'line' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, tMax]} y={[-0.08, 1.12]} equal={false} height={narrow ? 230 : 250} grid={false} axes={false} margin={{ bottom: 24, right: 14, left: 12 }} ariaLabel="Módulo de la función característica en función de t">
+          <Plot x={[0, tMax]} y={[-0.08, 1.12]} equal={false} height={narrow ? 230 : 250} grid={false} axes={false} margin={{ bottom: 24, right: 14, left: 12 }} ariaLabel={tr("Módulo de la función característica en función de t", "Characteristic-function modulus as a function of t")}>
             {[0, 0.5, 1].map((v) => (
               <g key={v}>
                 <Segment from={[0, v]} to={[tMax, v]} color={v === 1 ? 'var(--ink-3)' : 'var(--viz-grid)'} width={1} dashed={v === 1} />
@@ -212,7 +216,7 @@ export default function CharacteristicCentroid() {
             <PointMark at={[t, mod]} color={COL} r={6} />
           </Plot>
           <div style={{ font: '500 0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 2 }}>
-            <RichText text={`Módulo $\\abs{\\varphi(t)}$ para $t \\in [0, ${long ? '26' : '4'}\\pi]$. La línea discontinua es el borde de la circunferencia.`} />
+            <RichText text={(locale === 'en' ? `Modulus $\\abs{\\varphi(t)}$ for $t \\in [0, ${long ? '26' : '4'}\\pi]$. The dashed line is the edge of the circle.` : `Módulo $\\abs{\\varphi(t)}$ para $t \\in [0, ${long ? '26' : '4'}\\pi]$. La línea discontinua es el borde de la circunferencia.`)} />
           </div>
         </div>
       </div>

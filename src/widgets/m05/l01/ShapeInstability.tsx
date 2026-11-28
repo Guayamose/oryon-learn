@@ -38,7 +38,8 @@ function replicate(dist: Dist, stat: Stat, n: number, reps: number, seed: number
   return Array.from(sorted(out));
 }
 
-export default function ShapeInstability() {
+export default function ShapeInstability({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [dist, setDist] = useState<Dist>('laplace');
   const [stat, setStat] = useState<Stat>('kurt');
   const [logN, setLogN] = useState(2);
@@ -103,45 +104,45 @@ export default function ShapeInstability() {
   const hTicks = niceTicks(hdLo, hdHi, 6);
 
   const statName = stat === 'kurt' ? 'g_2' : 'g_1';
-  const trueTxt = truth === null ? 'no existe' : num(truth, truth > 20 ? 1 : 2);
+  const trueTxt = truth === null ? (en ? 'does not exist' : 'no existe') : num(truth, truth > 20 ? 1 : 2);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setDist('laplace');
         setStat('kurt');
         setLogN(2);
         setSeed(0);
       }}
-      hint="Sube $n$ y mira cómo se estrecha la banda (si es que lo hace). Cambia a colas más pesadas y compara con la línea del valor teórico."
+      hint={en ? 'Increase $n$ and watch the band narrow, if it does. Switch to heavier tails and compare with the theoretical-value line.' : 'Sube $n$ y mira cómo se estrecha la banda (si es que lo hace). Cambia a colas más pesadas y compara con la línea del valor teórico.'}
       controls={
         <>
           <Segmented<Stat>
-            label="Estadístico"
+            label={en ? 'Statistic' : 'Estadístico'}
             value={stat}
             onChange={setStat}
             options={[
-              { value: 'kurt', label: 'Curtosis $g_2$' },
-              { value: 'skew', label: 'Asimetría $g_1$' },
+              { value: 'kurt', label: en ? 'Kurtosis $g_2$' : 'Curtosis $g_2$' },
+              { value: 'skew', label: en ? 'Skewness $g_1$' : 'Asimetría $g_1$' },
             ]}
           />
-          <Segmented<Dist> label="Distribución" value={dist} onChange={setDist} options={(Object.keys(DISTS) as Dist[]).map((k) => ({ value: k, label: DISTS[k].label }))} />
-          <Slider label="Tamaño de muestra $n$" value={logN} min={1} max={3} step={0.02} onChange={setLogN} format={() => String(n)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de muestras</Button>
+          <Segmented<Dist> label={en ? 'Distribution' : 'Distribución'} value={dist} onChange={setDist} options={(Object.keys(DISTS) as Dist[]).map((k) => ({ value: k, label: en ? ({ normal: 'Normal', laplace: 'Laplace', t5: 't with 5 d.f.', t3: 't with 3 d.f.', lognormal: 'Lognormal (σ = 1)' } as Record<Dist, string>)[k] : DISTS[k].label }))} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño de muestra $n$'} value={logN} min={1} max={3} step={0.02} onChange={setLogN} format={() => String(n)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another batch of samples' : 'Otra tanda de muestras'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={`Valor teórico de $${statName}$`} value={trueTxt} color="var(--ink-2)" />
-          <Readout label={`Mediana de $${statName}$ con $n = ${n}$`} value={num(med, 2)} color={ROLE.data} emphasis />
-          <Readout label="Banda 10 %-90 %" value={`${num(q10, 2)} a ${num(q90, 2)}`} />
-          <Readout label={`Cota máxima posible con $n = ${n}$`} value={num(bound, 1)} />
+          <Readout label={en ? `Theoretical value of $${statName}$` : `Valor teórico de $${statName}$`} value={trueTxt} color="var(--ink-2)" />
+          <Readout label={en ? `Median of $${statName}$ with $n = ${n}$` : `Mediana de $${statName}$ con $n = ${n}$`} value={num(med, 2)} color={ROLE.data} emphasis />
+          <Readout label={en ? '10 %-90 % band' : 'Banda 10 %-90 %'} value={`${num(q10, 2)} ${en ? 'to' : 'a'} ${num(q90, 2)}`} />
+          <Readout label={en ? `Maximum possible bound with $n = ${n}$` : `Cota máxima posible con $n = ${n}$`} value={num(bound, 1)} />
           <Callout tone={truth !== null && Math.abs(med - truth) < 0.15 * Math.max(1, Math.abs(truth)) && q90 - q10 < 0.5 * Math.max(1, Math.abs(truth)) ? 'good' : 'warn'}>
             <RichText
               text={
                 truth === null
-                  ? `La $t$ con 3 grados de libertad no tiene cuarto momento: $${statName}$ no converge a ningún número y su mediana sigue creciendo con $n$.`
-                  : `Con ${DISTS[dist].note}, la mediana de $${statName}$ está en ${num(med, 2)} frente al valor teórico ${trueTxt}, y el 80 % central de las muestras abarca de ${num(q10, 2)} a ${num(q90, 2)}.`
+                  ? (en ? `The $t$ distribution with 3 degrees of freedom has no fourth moment: $${statName}$ does not converge to a number and its median keeps growing with $n$.` : `La $t$ con 3 grados de libertad no tiene cuarto momento: $${statName}$ no converge a ningún número y su mediana sigue creciendo con $n$.`)
+                  : (en ? `With ${({ normal: 'light tails', laplace: 'exponential tails', t5: 'finite fourth but infinite eighth moment', t3: 'no fourth or third moment', lognormal: 'very heavy asymmetric tails' } as Record<Dist, string>)[dist]}, the median of $${statName}$ is ${num(med, 2)} versus theoretical ${trueTxt}, and the central 80 % of samples ranges from ${num(q10, 2)} to ${num(q90, 2)}.` : `Con ${DISTS[dist].note}, la mediana de $${statName}$ está en ${num(med, 2)} frente al valor teórico ${trueTxt}, y el 80 % central de las muestras abarca de ${num(q10, 2)} a ${num(q90, 2)}.`)
               }
             />
           </Callout>
@@ -151,9 +152,9 @@ export default function ShapeInstability() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           <PlotTitle>
-            <RichText text={`Histograma de ${REPS_HIST} valores de $${statName}$ con $n = ${n}$`} />
+            <RichText text={en ? `Histogram of ${REPS_HIST} values of $${statName}$ with $n = ${n}$` : `Histograma de ${REPS_HIST} valores de $${statName}$ con $n = ${n}$`} />
           </PlotTitle>
-          <Plot x={[hdLo, hdHi]} y={[yLo, cmax]} equal={false} height={H} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel="Histograma del estadístico de forma en muestras repetidas">
+          <Plot x={[hdLo, hdHi]} y={[yLo, cmax]} equal={false} height={H} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel={en ? 'Histogram of the shape statistic across repeated samples' : 'Histograma del estadístico de forma en muestras repetidas'}>
             <XAxis at={0} ticks={hTicks} grid top={cmax} />
             {counts.map((c, j) => (
               <Box key={j} x0={hdLo + j * bw} x1={hdLo + (j + 1) * bw} y0={0} y1={c} fill={ROLE.data} fillOpacity={0.55} stroke={ROLE.data} strokeWidth={1} />
@@ -161,20 +162,20 @@ export default function ShapeInstability() {
             {truth !== null && truth >= hdLo && truth <= hdHi && <Segment from={[truth, 0]} to={[truth, cmax]} color="var(--ink)" width={2} dashed />}
             {truth !== null && truth > hdHi && (
               <PlotText at={[hdHi, cmax * 0.9]} anchor="end" offset={[-4, 0]}>
-                {`valor teórico ${trueTxt} →`}
+                {`${en ? 'theoretical value' : 'valor teórico'} ${trueTxt} →`}
               </PlotText>
             )}
             <Segment from={[med, 0]} to={[med, cmax * 0.92]} color={ROLE.model} width={3} />
           </Plot>
           {outside > 0 && (
-            <div style={{ font: '500 0.75rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.1rem 0 0 0.3rem' }}>{outside} valores caen fuera del gráfico.</div>
+            <div style={{ font: '500 0.75rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.1rem 0 0 0.3rem' }}>{outside} {en ? 'values fall outside the chart.' : 'valores caen fuera del gráfico.'}</div>
           )}
         </div>
         <div style={{ minWidth: 0 }}>
           <PlotTitle>
-            <RichText text={`Mediana y banda 10 %-90 % de $${statName}$ según $n$ (${REPS} muestras por punto)`} />
+            <RichText text={en ? `Median and 10 %-90 % band of $${statName}$ by $n$ (${REPS} samples per point)` : `Mediana y banda 10 %-90 % de $${statName}$ según $n$ (${REPS} muestras por punto)`} />
           </PlotTitle>
-          <Plot x={[xLoR, xHiR]} y={[dLo, dHi]} equal={false} height={H} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel="Evolución de la mediana y de la banda del estadístico con el tamaño de muestra">
+          <Plot x={[xLoR, xHiR]} y={[dLo, dHi]} equal={false} height={H} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 4 }} ariaLabel={en ? 'Statistic median and band versus sample size' : 'Evolución de la mediana y de la banda del estadístico con el tamaño de muestra'}>
             <YAxis at={0.7} ticks={yTicks} grid />
             <Segment from={[0.7, dLo]} to={[0.7, dHi]} color="var(--viz-axis)" width={1.25} />
             {tickX.map((t) => (
@@ -200,10 +201,10 @@ export default function ShapeInstability() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'mediana de las muestras', color: ROLE.model, kind: 'line' },
-            { label: 'banda 10 %-90 %', color: ROLE.data, kind: 'area' },
-            { label: 'valor teórico', color: 'var(--ink)', kind: 'dash' },
-            { label: 'máximo posible con $n$ datos', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'sample median' : 'mediana de las muestras', color: ROLE.model, kind: 'line' },
+            { label: en ? '10 %-90 % band' : 'banda 10 %-90 %', color: ROLE.data, kind: 'area' },
+            { label: en ? 'theoretical value' : 'valor teórico', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'maximum possible with $n$ observations' : 'máximo posible con $n$ datos', color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
       </div>

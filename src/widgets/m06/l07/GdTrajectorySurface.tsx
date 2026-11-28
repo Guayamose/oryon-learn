@@ -59,7 +59,8 @@ const nearestMin = (s: Surface, p: Vec2): number => {
   return best;
 };
 
-export default function GdTrajectorySurface() {
+export default function GdTrajectorySurface({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<SurfaceKey>('quad');
   const s = SURFACES[key];
   const [rule, setRule] = useState<Rule>('fixed');
@@ -122,6 +123,28 @@ export default function GdTrajectorySurface() {
   const reachedMin = res.status === 'converged' || (Number.isFinite(fLast) && fLast < 1e-6);
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg = '';
+  if (en) {
+  if (res.status === 'diverged') {
+    tone = 'warn';
+    msg =
+      rule === 'fixed'
+        ? `The step $\\eta = ${fnum(eta, 3)}$ exceeds $2/\\lambda_{\\max} \\approx ${fnum(2 / lmax0, 3)}$ somewhere along the path: in the direction of greatest curvature the error is multiplied by more than 1 in magnitude and explodes.`
+        : 'The line search could not contain the step: check the parameters.';
+  } else if (reachedMin) {
+    tone = 'good';
+    msg =
+      s.key === 'himmel'
+        ? `Reached the minimum $(${fnum(s.minima[nearMin][0], 4)}, ${fnum(s.minima[nearMin][1], 4)})$ in ${k} iterations. Move the starting point to see whether it lands at another of the four.`
+        : `Converged ($\\norm{\\nabla f} < 10^{-9}$ o $f < 10^{-6}$) in ${k} iterations, with ${res.nf} evaluations of $f$ and ${res.ng} of $\\nabla f$${rule === 'fixed' ? ' (fixed step does not require evaluating $f$)' : ''}.`;
+  } else if (rule === 'fixed' && eta * lmaxL > 1 && eta * lmaxL < 2) {
+    tone = 'info';
+    msg = `With $\\eta\\lambda_{\\max} = ${fnum(eta * lmaxL, 3)} > 1$ el factor $1 - \\eta\\lambda_{\\max}$ is negative: the iterate jumps from side to side of the valley. This is the large-step zigzag.`;
+  } else if (rule === 'exact' && s.key === 'quad') {
+    msg = 'Exact line search makes each gradient orthogonal to the previous one: turns are 90° and the path zigzags, with rate $((\\kappa-1)/(\\kappa+1))^2$ per step in $f$.';
+  } else {
+    msg = `After ${k} iterations the loss is still ${fnum(fLast, 3)}.${s.key === 'himmel' ? '' : ' The valley is long and narrow.'} Increase the iterations to see how many are needed.`;
+  }
+  } else {
   if (res.status === 'diverged') {
     tone = 'warn';
     msg =
@@ -142,30 +165,32 @@ export default function GdTrajectorySurface() {
   } else {
     msg = `Tras ${k} iteraciones aún quedan ${fnum(fLast, 3)} de pérdida.${s.key === 'himmel' ? '' : ' El valle es largo y estrecho.'} Sube las iteraciones para ver cuántas hacen falta.`;
   }
+  }
 
   const plotH = narrow ? 300 : 420;
   const showDots = Math.min(res.path.length, 80);
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el punto azul, o pulsa en el plano, para elegir dónde empieza. Cambia la regla de paso y observa cuántas evaluaciones cuesta cada una."
+      hint={en ? "Drag the blue point or click the plane to choose the starting point. Change the step rule and compare the evaluation cost." : "Arrastra el punto azul, o pulsa en el plano, para elegir dónde empieza. Cambia la regla de paso y observa cuántas evaluaciones cuesta cada una."}
       controls={
         <>
           <Select<SurfaceKey>
-            label="Superficie"
+            label={en ? "Surface" : "Superficie"}
             value={key}
             onChange={changeSurface}
-            options={(Object.keys(SURFACES) as SurfaceKey[]).map((kk) => ({ value: kk, label: SURFACES[kk].label }))}
+            options={(Object.keys(SURFACES) as SurfaceKey[]).map((kk) => ({ value: kk, label: en && kk === 'quad' ? 'Quadratic (κ = 20)' : SURFACES[kk].label }))}
           />
           <Segmented<Rule>
-            label="Regla de paso"
+            label={en ? "Step rule" : "Regla de paso"}
             value={rule}
             onChange={changeRule}
-            options={(Object.keys(RULE_LABEL) as Rule[]).map((r) => ({ value: r, label: RULE_LABEL[r] }))}
+            options={(Object.keys(RULE_LABEL) as Rule[]).map((r) => ({ value: r, label: en ? ({fixed: 'Fixed', exact: 'Exact', armijo: 'Armijo', wolfe: 'Wolfe'} as Record<Rule, string>)[r] : RULE_LABEL[r] }))}
           />
           <Slider
-            label={rule === 'fixed' ? 'Paso $\\eta$ (escala log)' : rule === 'exact' ? 'Paso (no se usa)' : 'Paso inicial de prueba'}
+            label={en ? (rule === 'fixed' ? 'Step $\\eta$ (log scale)' : rule === 'exact' ? 'Step (unused)' : 'Initial trial step') : rule === 'fixed' ? 'Paso $\\eta$ (escala log)' : rule === 'exact' ? 'Paso (no se usa)' : 'Paso inicial de prueba'}
             value={logEta}
             min={-4.5}
             max={0.5}
@@ -175,20 +200,20 @@ export default function GdTrajectorySurface() {
             disabled={rule === 'exact'}
             color="var(--viz-2)"
           />
-          <Slider label="Iteraciones" value={iters} min={5} max={3000} step={5} onChange={setIters} format={(v) => String(v)} />
+          <Slider label={en ? "Iterations" : "Iteraciones"} value={iters} min={5} max={3000} step={5} onChange={setIters} format={(v) => String(v)} />
           {(rule === 'armijo' || rule === 'wolfe') && (
             <Slider label="$c_1$ (Armijo)" value={c1} min={0.0001} max={0.9} step={0.0001} onChange={setC1} format={(v) => fnum(v, 2)} color="var(--viz-1)" />
           )}
-          {rule === 'wolfe' && <Slider label="$c_2$ (curvatura)" value={c2} min={0.05} max={0.99} step={0.01} onChange={setC2} format={(v) => fnum(Math.max(v, c1 + 0.01), 2)} color="var(--viz-3)" />}
+          {rule === 'wolfe' && <Slider label={en ? "$c_2$ (curvature)" : "$c_2$ (curvatura)"} value={c2} min={0.05} max={0.99} step={0.01} onChange={setC2} format={(v) => fnum(Math.max(v, c1 + 0.01), 2)} color="var(--viz-3)" />}
         </>
       }
       readouts={
         <>
-          <Readout label="Iteraciones hechas" value={String(k)} emphasis />
+          <Readout label={en ? "Iterations completed" : "Iteraciones hechas"} value={String(k)} emphasis />
           <Readout label="$f(\vb{x}_k)$" value={fnum(fLast, 3)} />
           <Readout label="$\norm{\nabla f(\vb{x}_k)}$" value={fnum(gLast, 3)} />
-          <Readout label="Evaluaciones de $f$ y $\nabla f$" value={`${res.nf} y ${res.ng}`} emphasis />
-          <Readout label="$2/\lambda_{\max}$ en $\vb{x}_0$ y en $\vb{x}_k$" value={`${fnum(2 / lmax0, 3)} y ${fnum(2 / lmaxL, 3)}`} />
+          <Readout label={en ? "Evaluations of $f$ and $\\nabla f$" : "Evaluaciones de $f$ y $\\nabla f$"} value={`${res.nf} ${en ? 'and' : 'y'} ${res.ng}`} emphasis />
+          <Readout label={en ? "$2/\\lambda_{\\max}$ at $\\vb{x}_0$ and $\\vb{x}_k$" : "$2/\\lambda_{\\max}$ en $\\vb{x}_0$ y en $\\vb{x}_k$"} value={`${fnum(2 / lmax0, 3)} ${en ? 'and' : 'y'} ${fnum(2 / lmaxL, 3)}`} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -203,7 +228,7 @@ export default function GdTrajectorySurface() {
             height={plotH}
             grid="major"
             onClick={(p) => setStart(inWin(p))}
-            ariaLabel={`Curvas de nivel de la superficie ${s.label} y trayectoria del descenso`}
+            ariaLabel={en ? `Surface contours and descent trajectory` : `Curvas de nivel de la superficie ${s.label} y trayectoria del descenso`}
           >
             <Contours f={s.f} levels={s.levels} color="var(--viz-4)" width={1.4} />
             {s.minima.map((m, i) => (
@@ -213,15 +238,15 @@ export default function GdTrajectorySurface() {
             {res.path.slice(1, showDots).map((p, i) => (
               <PointMark key={i} at={p} color="var(--viz-8)" r={2.6} />
             ))}
-            <Draggable value={start} onChange={(p) => setStart(inWin(p))} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name="punto de partida del descenso" />
+            <Draggable value={start} onChange={(p) => setStart(inWin(p))} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name={en ? "descent starting point" : "punto de partida del descenso"} />
           </Plot>
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'curvas de nivel de $f$', color: 'var(--viz-4)', kind: 'line' },
-                { label: 'iterados $\\vb{x}_k$', color: 'var(--viz-8)', kind: 'line' },
-                { label: 'punto de partida', color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'mínimos ($f^\\star = 0$)', color: 'var(--ink-2)', kind: 'dot' },
+                { label: en ? 'contours of $f$' : 'curvas de nivel de $f$', color: 'var(--viz-4)', kind: 'line' },
+                { label: en ? 'iterates $\\vb{x}_k$' : 'iterados $\\vb{x}_k$', color: 'var(--viz-8)', kind: 'line' },
+                { label: en ? 'starting point' : 'punto de partida', color: 'var(--viz-1)', kind: 'dot' },
+                { label: en ? 'minima ($f^\\star = 0$)' : 'mínimos ($f^\\star = 0$)', color: 'var(--ink-2)', kind: 'dot' },
               ]}
             />
           </div>
@@ -232,8 +257,8 @@ export default function GdTrajectorySurface() {
               { name: '$f(\\vb{x}_k)$', points: fSeries, color: 'var(--viz-1)' },
               { name: '$\\norm{\\nabla f(\\vb{x}_k)}$', points: gSeries, color: 'var(--viz-5)' },
             ]}
-            x={{ label: 'iteración k', domain: [0, xMax] }}
-            y={{ label: 'escala log', log: true, domain: [lo, hi] }}
+            x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, xMax] }}
+            y={{ label: en ? 'log scale' : 'escala log', log: true, domain: [lo, hi] }}
             height={narrow ? 230 : 300}
             endDots
           />

@@ -48,7 +48,8 @@ function asof(left: number[], right: number[], dir: Dir, exact: boolean, tol: nu
   });
 }
 
-export default function AsofJoin() {
+export default function AsofJoin({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [dir, setDir] = useState<Dir>('backward');
   const [exact, setExact] = useState(true);
   const [useTol, setUseTol] = useState(false);
@@ -92,7 +93,7 @@ export default function AsofJoin() {
         setLag(0.75);
         setByArrival(false);
       }}
-      hint="Cada línea une una operación con la cotización que le asigna merge_asof. En rojo, las que usan una cotización que aún no había llegado."
+      hint={en ? 'Each line joins a trade to the quote assigned by merge_asof. Red lines use a quote that had not arrived yet.' : 'Cada línea une una operación con la cotización que le asigna merge_asof. En rojo, las que usan una cotización que aún no había llegado.'}
       controls={
         <>
           <ControlGroup title="merge_asof">
@@ -107,28 +108,28 @@ export default function AsofJoin() {
               ]}
             />
             <Toggle label="`allow_exact_matches`" checked={exact} onChange={setExact} color={C_OK} />
-            <Toggle label="Con `tolerance`" checked={useTol} onChange={setUseTol} color={C_OK} />
+            <Toggle label={en ? 'With `tolerance`' : 'Con `tolerance`'} checked={useTol} onChange={setUseTol} color={C_OK} />
             {useTol && <Slider label="tolerance (s)" value={tol} min={0.5} max={10} step={0.5} onChange={setTol} format={(v) => v.toFixed(1)} />}
           </ControlGroup>
-          <ControlGroup title="Retraso de llegada">
-            <Slider label="Las cotizaciones llegan con (s)" value={lag} min={0} max={3} step={0.25} onChange={setLag} color={C_Q} format={(v) => v.toFixed(2)} />
-            <Toggle label="Unir por la hora de llegada" checked={byArrival} onChange={setByArrival} color={C_Q} />
+          <ControlGroup title={en ? 'Arrival delay' : 'Retraso de llegada'}>
+            <Slider label={en ? 'Quote arrival delay (s)' : 'Las cotizaciones llegan con (s)'} value={lag} min={0} max={3} step={0.25} onChange={setLag} color={C_Q} format={(v) => v.toFixed(2)} />
+            <Toggle label={en ? 'Join by arrival time' : 'Unir por la hora de llegada'} checked={byArrival} onChange={setByArrival} color={C_Q} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Operaciones con cotización" value={`${nMatched} de ${TRADES.length}`} />
-          <Readout label="Usan una cotización aún no recibida" value={String(nFuture)} color={nFuture ? C_LEAK : undefined} emphasis />
-          <Readout label="Antigüedad media de la cotización usada" value={ages.length ? `${num(ages.reduce((a, b) => a + b, 0) / ages.length, 2)} s` : '·'} />
+          <Readout label={en ? 'Trades with a quote' : 'Operaciones con cotización'} value={`${nMatched} ${en ? 'of' : 'de'} ${TRADES.length}`} />
+          <Readout label={en ? 'Use a quote not yet received' : 'Usan una cotización aún no recibida'} value={String(nFuture)} color={nFuture ? C_LEAK : undefined} emphasis />
+          <Readout label={en ? 'Mean age of quote used' : 'Antigüedad media de la cotización usada'} value={ages.length ? `${num(ages.reduce((a, b) => a + b, 0) / ages.length, 2)} s` : '·'} />
           <Callout tone={nFuture ? 'warn' : 'good'}>
             <RichText
               text={
                 dir !== 'backward' && nFuture
-                  ? `Con \`direction="${dir}"\` la unión mira hacia delante: perfecta para comparar con el precio posterior (al evaluar), inaceptable para construir una característica.`
+                  ? (en ? `With \`direction="${dir}"\` the join looks forward: useful for comparing with a later price during evaluation, unacceptable for constructing a feature.` : `Con \`direction="${dir}"\` la unión mira hacia delante: perfecta para comparar con el precio posterior (al evaluar), inaceptable para construir una característica.`)
                   : nFuture
-                    ? 'Unión hacia atrás, pero por la hora de la bolsa: las cotizaciones llegan tarde y algunas operaciones usan una que aún no estaba en tu sistema. Une por la hora de llegada.'
-                    : 'Cada operación usa la última cotización disponible en su instante. Las que quedan sin pareja (NaN) son honestas: no había nada, o era demasiado antiguo.'
+                    ? (en ? 'A backward join by exchange time: quotes arrive late and some trades use one not yet in your system. Join by arrival time.' : 'Unión hacia atrás, pero por la hora de la bolsa: las cotizaciones llegan tarde y algunas operaciones usan una que aún no estaba en tu sistema. Une por la hora de llegada.')
+                    : (en ? 'Each trade uses the latest quote available at its time. Unmatched trades (NaN) are honest: nothing was available or it was too old.' : 'Cada operación usa la última cotización disponible en su instante. Las que quedan sin pareja (NaN) son honestas: no había nada, o era demasiado antiguo.')
               }
             />
           </Callout>
@@ -139,12 +140,12 @@ export default function AsofJoin() {
         <code style={{ fontSize: '0.88em', overflowWrap: 'anywhere' }}>{code}</code>
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block' }} role="img" aria-label="Operaciones unidas con cotizaciones en una línea de tiempo">
+        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block' }} role="img" aria-label={en ? 'Trades joined to quotes on a timeline' : 'Operaciones unidas con cotizaciones en una línea de tiempo'}>
           <text x={ML} y={yQ - 24} fontSize={fs} fontWeight={600} fill="var(--ink-2)">
-            cotizaciones (right): hora de bolsa ○ → hora de llegada ●
+            {en ? 'quotes (right): exchange time ○ → arrival time ●' : 'cotizaciones (right): hora de bolsa ○ → hora de llegada ●'}
           </text>
           <text x={ML} y={yT + 32} fontSize={fs} fontWeight={600} fill="var(--ink-2)">
-            operaciones (left)
+            {en ? 'trades (left)' : 'operaciones (left)'}
           </text>
           <line x1={ML} x2={ML + pw} y1={yQ} y2={yQ} stroke="var(--line)" strokeWidth={1} />
           <line x1={ML} x2={ML + pw} y1={yT} y2={yT} stroke="var(--line)" strokeWidth={1} />
@@ -201,10 +202,10 @@ export default function AsofJoin() {
         <div style={{ padding: '0.35rem 0.25rem 0' }}>
           <Legend
             items={[
-              { label: 'operación (con su bid asignado debajo)', color: C_T, kind: 'dot' },
-              { label: 'cotización', color: C_Q, kind: 'dot' },
-              { label: 'unión válida', color: C_OK, kind: 'line' },
-              { label: 'unión con información futura', color: C_LEAK, kind: 'line' },
+              { label: en ? 'trade (assigned bid below)' : 'operación (con su bid asignado debajo)', color: C_T, kind: 'dot' },
+              { label: en ? 'quote' : 'cotización', color: C_Q, kind: 'dot' },
+              { label: en ? 'valid join' : 'unión válida', color: C_OK, kind: 'line' },
+              { label: en ? 'join using future information' : 'unión con información futura', color: C_LEAK, kind: 'line' },
             ]}
           />
         </div>

@@ -77,13 +77,14 @@ function Pairs({ a, b }: { a: Vec2[]; b: Vec2[] }) {
 /**
  * Interactivo de m02-l13: muestrear N(0, Σ) con el factor de Cholesky y con la raíz simétrica.
  */
-export default function GaussianSculpt() {
+export default function GaussianSculpt({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   // solo en el cliente: las funciones trigonométricas pueden diferir en el último bit entre servidor y navegador
   const mounted = useMounted();
-  return mounted ? <Sculpt /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Sculpt locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Sculpt() {
+function Sculpt({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [wrapRef, wrapW] = useElementWidth<HTMLDivElement>();
   const narrow = wrapW < 520;
   const [p1, setP1] = useState<Vec2>(P1_0);
@@ -169,24 +170,25 @@ function Sculpt() {
   const legend = [
     ...(mode === 'z' ? [{ label: '$\\vb{z} \\sim \\Normal(\\vb{0}, \\mat{I})$', color: 'var(--ink-3)', kind: 'dot' as const }] : []),
     ...(showL ? [{ label: '$\\mat{L}\\vb{z}$ (Cholesky)', color: COL_L, kind: 'dot' as const }] : []),
-    ...(showS ? [{ label: '$\\mat{\\Sigma}^{1/2}\\vb{z}$ (raíz simétrica)', color: COL_S, kind: 'dot' as const }] : []),
-    { label: 'elipses $1\\sigma$ y $2\\sigma$ de $\\mat{\\Sigma}$', color: 'var(--ink-2)', kind: 'line' as const },
-    { label: 'círculo unidad (el punto $\\vb{z}$ y sus imágenes)', color: 'var(--ink-3)', kind: 'dash' as const },
+    ...(showS ? [{ label: (en ? '$\\mat{\\Sigma}^{1/2}\\vb{z}$ (symmetric square root)' : '$\\mat{\\Sigma}^{1/2}\\vb{z}$ (raíz simétrica)'), color: COL_S, kind: 'dot' as const }] : []),
+    { label: (en ? '$1\\sigma$ and $2\\sigma$ ellipses of $\\mat{\\Sigma}$' : 'elipses $1\\sigma$ y $2\\sigma$ de $\\mat{\\Sigma}$'), color: 'var(--ink-2)', kind: 'line' as const },
+    { label: (en ? 'unit circle (point $\\vb{z}$ and its images)' : 'círculo unidad (el punto $\\vb{z}$ y sus imágenes)'), color: 'var(--ink-3)', kind: 'dash' as const },
   ];
 
   const msg = (() => {
     if (byZ1 && mode === 'L')
-      return `Con $\\mat{L}$ triangular inferior, $x_1 = \\ell_{11} z_1$ solo depende de $z_1$: los colores forman **franjas verticales**. Es la huella de la triangularidad.`;
-    if (byZ1 && mode === 'S') return 'Con $\\mat{\\Sigma}^{1/2}$ las franjas de color se inclinan: cada coordenada de $\\vb{x}$ mezcla $z_1$ y $z_2$.';
+      return (en ? `With lower-triangular $\\mat{L}$, $x_1 = \\ell_{11} z_1$ depends only on $z_1$: the colors form **vertical bands**. This is the signature of triangularity.` : `Con $\\mat{L}$ triangular inferior, $x_1 = \\ell_{11} z_1$ solo depende de $z_1$: los colores forman **franjas verticales**. Es la huella de la triangularidad.`);
+    if (byZ1 && mode === 'S') return (en ? 'With $\\mat{\\Sigma}^{1/2}$ the color bands tilt: each coordinate of $\\vb{x}$ mixes $z_1$ and $z_2$.' : 'Con $\\mat{\\Sigma}^{1/2}$ las franjas de color se inclinan: cada coordenada de $\\vb{x}$ mezcla $z_1$ y $z_2$.');
     if (mode === 'both')
-      return `Las dos nubes llenan la misma elipse, pero cada $\\vb{z}$ (segmento gris) acaba en un sitio distinto: $\\mat{L} = \\mat{\\Sigma}^{1/2}\\mat{Q}$ con $\\mat{Q}$ un giro de ${fmt(Math.abs(phi), 1)}° ${phi >= 0 ? 'antihorario' : 'horario'}.`;
-    if (mode === 'z') return 'Ruido blanco: covarianza $\\mat{I}$, nube redonda. Elige $\\mat{L}\\vb{z}$ o $\\mat{\\Sigma}^{1/2}\\vb{z}$ para esculpirla.';
-    return 'Arrastra los semiejes de la elipse: la nube la sigue porque $\\Cov(\\mat{F}\\vb{z}) = \\mat{F}\\mat{F}\\T = \\mat{\\Sigma}$.';
+      return (en ? `The two clouds fill the same ellipse, but each $\\vb{z}$ (gray segment) ends up in a different place: $\\mat{L} = \\mat{\\Sigma}^{1/2}\\mat{Q}$ with $\\mat{Q}$ a rotation of ${fmt(Math.abs(phi), 1)}° ${phi >= 0 ? 'counterclockwise' : 'clockwise'}.` : `Las dos nubes llenan la misma elipse, pero cada $\\vb{z}$ (segmento gris) acaba en un sitio distinto: $\\mat{L} = \\mat{\\Sigma}^{1/2}\\mat{Q}$ con $\\mat{Q}$ un giro de ${fmt(Math.abs(phi), 1)}° ${phi >= 0 ? 'antihorario' : 'horario'}.`);
+    if (mode === 'z') return (en ? 'White noise: covariance $\\mat{I}$, round cloud. Choose $\\mat{L}\\vb{z}$ or $\\mat{\\Sigma}^{1/2}\\vb{z}$ to sculpt it.' : 'Ruido blanco: covarianza $\\mat{I}$, nube redonda. Elige $\\mat{L}\\vb{z}$ o $\\mat{\\Sigma}^{1/2}\\vb{z}$ para esculpirla.');
+    return (en ? 'Drag the semiaxes of the ellipse: the cloud follows it because $\\Cov(\\mat{F}\\vb{z}) = \\mat{F}\\mat{F}\\T = \\mat{\\Sigma}$.' : 'Arrastra los semiejes de la elipse: la nube la sigue porque $\\Cov(\\mat{F}\\vb{z}) = \\mat{F}\\mat{F}\\T = \\mat{\\Sigma}$.');
   })();
 
   return (
     <Widget
-      hint="Arrastra los dos semiejes de la elipse y el punto $\vb{z}$. Cambia de transformación para ver cómo se mueve cada punto."
+      locale={locale}
+      hint={en ? "Drag the two semiaxes of the ellipse and the point $\\vb{z}$. Switch transformations to see how each point moves." : "Arrastra los dos semiejes de la elipse y el punto $\\vb{z}$. Cambia de transformación para ver cómo se mueve cada punto."}
       onReset={() => {
         setP1(P1_0);
         setS2len(S2_0);
@@ -200,19 +202,19 @@ function Sculpt() {
       controls={
         <>
           <Segmented
-            label="Nube que se dibuja"
+            label={en ? "Cloud displayed" : "Nube que se dibuja"}
             value={mode}
             onChange={changeMode}
             options={[
               { value: 'z', label: '$\\vb{z}$' },
               { value: 'L', label: '$\\mat{L}\\vb{z}$' },
               { value: 'S', label: '$\\mat{\\Sigma}^{1/2}\\vb{z}$' },
-              { value: 'both', label: 'Ambas' },
+              { value: 'both', label: (en ? 'Both' : 'Ambas') },
             ]}
           />
-          <Toggle label="Colorear por $z_1$" checked={byZ1} onChange={setByZ1} />
-          <Toggle label="$\vb{z}$ sobre el círculo unidad" checked={onCircle} onChange={(v) => { setOnCircle(v); if (v) { const n = Math.hypot(probe[0], probe[1]) || 1; setProbe([probe[0] / n, probe[1] / n]); } }} />
-          <Button onClick={() => { fromRef.current = null; setSeed((s) => s + 1); }}>Nuevas muestras</Button>
+          <Toggle label={en ? "Color by $z_1$" : "Colorear por $z_1$"} checked={byZ1} onChange={setByZ1} />
+          <Toggle label={en ? "$\\vb{z}$ on the unit circle" : "$\\vb{z}$ sobre el círculo unidad"} checked={onCircle} onChange={(v) => { setOnCircle(v); if (v) { const n = Math.hypot(probe[0], probe[1]) || 1; setProbe([probe[0] / n, probe[1] / n]); } }} />
+          <Button onClick={() => { fromRef.current = null; setSeed((s) => s + 1); }}>{en ? "New samples" : "Nuevas muestras"}</Button>
         </>
       }
       readouts={
@@ -220,8 +222,8 @@ function Sculpt() {
           <LiveTex tex={`\\mat{\\Sigma} = ${texMat(Sigma, 2)}`} />
           <LiveTex tex={`\\mat{L} = ${texMat(L, 2)}`} />
           <LiveTex tex={`\\mat{\\Sigma}^{1/2} = ${texMat(S, 2)}`} />
-          <Readout label="Giro $\mat{Q} = \mat{\Sigma}^{-1/2}\mat{L}$" value={`${fmt(phi, 1)}°`} />
-          <Readout label="$\hat{\mat{C}}(\mat{L}\vb{z})_{12}$ frente a $\Sigma_{12}$" value={`${fmt(covL[0][1], 2)} / ${fmt(b, 2)}`} />
+          <Readout label={en ? "Rotation $\\mat{Q} = \\mat{\\Sigma}^{-1/2}\\mat{L}$" : "Giro $\\mat{Q} = \\mat{\\Sigma}^{-1/2}\\mat{L}$"} value={`${fmt(phi, 1)}°`} />
+          <Readout label={en ? "$\\hat{\\mat{C}}(\\mat{L}\\vb{z})_{12}$ versus $\\Sigma_{12}$" : "$\\hat{\\mat{C}}(\\mat{L}\\vb{z})_{12}$ frente a $\\Sigma_{12}$"} value={`${fmt(covL[0][1], 2)} / ${fmt(b, 2)}`} />
           <Readout label="$\hat{\mat{C}}(\mat{\Sigma}^{1/2}\vb{z})_{12}$" value={fmt(covS[0][1], 2)} />
           <Callout tone="info">
             <RichText text={msg} />
@@ -233,7 +235,7 @@ function Sculpt() {
         <Legend items={legend} />
       </div>
       <div ref={wrapRef}>
-      <Plot x={narrow ? [-3.1, 3.1] : [-4.2, 4.2]} y={narrow ? [-2.6, 2.6] : [-3.1, 3.1]} height={430} ariaLabel="Nube gaussiana transformada por L y por la raíz simétrica">
+      <Plot x={narrow ? [-3.1, 3.1] : [-4.2, 4.2]} y={narrow ? [-2.6, 2.6] : [-3.1, 3.1]} height={430} ariaLabel={en ? "Gaussian cloud transformed by L and by the symmetric square root" : "Nube gaussiana transformada por L y por la raíz simétrica"}>
         {mode === 'both' && <Pairs a={zL} b={zS} />}
         {mode === 'both' ? (
           <>
@@ -258,10 +260,10 @@ function Sculpt() {
           r={6}
           label="\vb{z}"
           labelOffset={[10, 16]}
-          name="punto z"
+          name={en ? "point z" : "punto z"}
           constrain={onCircle ? (v) => { const n = Math.hypot(v[0], v[1]) || 1; return [v[0] / n, v[1] / n]; } : (v) => [Math.max(-3, Math.min(3, v[0])), Math.max(-3, Math.min(3, v[1]))]}
         />
-        <Draggable value={p1} onChange={(v) => setP1(v)} color="var(--ink-2)" r={7} label="2\sigma_1" name="primer semieje" constrain={(v) => { const n = Math.hypot(v[0], v[1]); const k = n < 0.4 ? 0.4 / (n || 1) : n > 3.6 ? 3.6 / n : 1; return [v[0] * k, v[1] * k]; }} />
+        <Draggable value={p1} onChange={(v) => setP1(v)} color="var(--ink-2)" r={7} label="2\sigma_1" name={en ? "first semiaxis" : "primer semieje"} constrain={(v) => { const n = Math.hypot(v[0], v[1]); const k = n < 0.4 ? 0.4 / (n || 1) : n > 3.6 ? 3.6 / n : 1; return [v[0] * k, v[1] * k]; }} />
         <Draggable
           value={p2}
           onChange={(v) => setS2len(Math.max(0.3, Math.min(3.6, v[0] * u2[0] + v[1] * u2[1])))}
@@ -269,7 +271,7 @@ function Sculpt() {
           r={7}
           label="2\sigma_2"
           labelOffset={[-30, -12]}
-          name="segundo semieje"
+          name={en ? "second semiaxis" : "segundo semieje"}
           constrain={(v) => { const t = Math.max(0.3, Math.min(3.6, v[0] * u2[0] + v[1] * u2[1])); return [u2[0] * t, u2[1] * t]; }}
         />
       </Plot>

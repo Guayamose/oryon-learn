@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Legend, Readout, Segmented, Slider, Widget } from '@/widgets/kit';
 
@@ -48,7 +50,9 @@ function inComparisonWindow(r: number, c: number, depth: number): boolean {
 }
 
 /** Compara el punto ciego raster con una construcción explícita de pilas causal vertical y horizontal. */
-export default function BlindSpot() {
+export default function BlindSpot({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [depth, setDepth] = useState(4);
   const [variant, setVariant] = useState<Variant>('raster');
   const reach = useMemo(() => receptiveField(depth, variant), [depth, variant]);
@@ -61,32 +65,32 @@ export default function BlindSpot() {
     const [r, c] = decode(s);
     return r > 0 || (r === 0 && c >= 0);
   }).length;
-  return <Widget
+  return <Widget locale={locale}
     layout="bottom"
-    hint="Aumenta la profundidad y cambia de arquitectura. Compara las casillas anteriores accesibles con la zona que queda ciega."
+    hint={tr("Aumenta la profundidad y cambia de arquitectura. Compara las casillas anteriores accesibles con la zona que queda ciega.")}
     onReset={() => { setDepth(4); setVariant('raster'); }}
     controls={<>
-      <Segmented label="Arquitectura" value={variant} onChange={setVariant} options={[
+      <Segmented label={tr("Arquitectura")} value={variant} onChange={setVariant} options={[
         { value: 'raster', label: 'PixelCNN raster' },
-        { value: 'gated', label: 'Pilas vertical y horizontal' },
+        { value: 'gated', label: tr("Pilas vertical y horizontal") },
       ]} />
-      <Slider label="Capas" min={1} max={8} step={1} value={depth} onChange={setDepth} />
+      <Slider label={tr("Capas")} min={1} max={8} step={1} value={depth} onChange={setDepth} />
     </>}
     readouts={<>
-      <Readout label="Píxeles anteriores alcanzables" value={String(visible)} emphasis />
-      <Readout label="Puntos ciegos en la ventana" value={String(blind)} />
-      <Readout label="Dependencias futuras" value={String(illegal)} />
+      <Readout label={tr("Píxeles anteriores alcanzables")} value={String(visible)} emphasis />
+      <Readout label={tr("Puntos ciegos en la ventana")} value={String(blind)} />
+      <Readout label={tr("Dependencias futuras")} value={String(illegal)} />
     </>}
   >
     <div style={{ maxWidth: 620, margin: '0 auto', padding: '0.5rem', minWidth: 0 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1.2rem repeat(17, minmax(0, 1fr))', gap: 2, alignItems: 'stretch' }} role="img" aria-label={`Campo receptivo con ${depth} capas: ${visible} posiciones anteriores alcanzables y ${blind} puntos ciegos en la ventana comparada`}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1.2rem repeat(17, minmax(0, 1fr))', gap: 2, alignItems: 'stretch' }} role="img" aria-label={`${en ? "Receptive field with " : "Campo receptivo con "}${depth}${en ? " layers: " : " capas: "}${visible}${en ? " reachable previous positions and " : " posiciones anteriores alcanzables y "}${blind}${en ? " blind spots in the compared window" : " puntos ciegos en la ventana comparada"}`}>
         {cells.map((row, ri) => <div key={ri} style={{ display: 'contents' }}>
           <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'right', alignSelf: 'center' }}>{ri - RANGE}</span>
           {row.map(([r, c]) => {
             const target = r === 0 && c === 0;
             const usable = reach.has(key(r, c));
             const isBlind = inComparisonWindow(r, c, depth) && !usable;
-            return <div key={c} title={`fila ${r}, columna ${c}: ${target ? 'píxel objetivo' : usable ? 'alcanzable' : isBlind ? 'anterior pero ciego' : 'fuera de la ventana comparada'}`} style={{
+            return <div key={c} title={`${en ? "row " : "fila "}${r}${en ? ", column " : ", columna "}${c}: ${target ? tr("píxel objetivo") : usable ? tr("alcanzable") : isBlind ? tr("anterior pero ciego") : tr("fuera de la ventana comparada")}`} style={{
               aspectRatio: '1', minWidth: 0, borderRadius: 2,
               border: target ? '2px solid var(--viz-2)' : '1px solid var(--line-strong)',
               background: target ? 'var(--surface)' : usable ? 'var(--viz-1)' : isBlind ? 'var(--viz-8)' : 'var(--surface-2)',
@@ -98,16 +102,14 @@ export default function BlindSpot() {
         {Array.from({ length: 17 }, (_, col) => <span key={col} style={{ fontSize: '0.65rem', color: 'var(--ink-2)', textAlign: 'center' }}>{(col - RANGE) % 2 === 0 ? col - RANGE : ''}</span>)}
       </div>
       <div style={{ marginTop: '0.6rem' }}><Legend items={[
-        { label: 'Accesible', color: 'var(--viz-1)', kind: 'area' },
-        { label: 'Anterior pero ciego', color: 'var(--viz-8)', kind: 'area' },
-        { label: 'Objetivo', color: 'var(--viz-2)', kind: 'area' },
+        { label: tr("Accesible"), color: 'var(--viz-1)', kind: 'area' },
+        { label: tr("Anterior pero ciego"), color: 'var(--viz-8)', kind: 'area' },
+        { label: tr("Objetivo"), color: 'var(--viz-2)', kind: 'area' },
       ]} /></div>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.6rem 0 0' }}>
-        Coordenadas relativas al píxel objetivo. Se compara el rectángulo de filas anteriores de altura igual al número de capas y anchura de ± ese número, más los píxeles anteriores de la fila actual. Las casillas pálidas quedan fuera de esa ventana. La cuadrícula supone imagen infinita: cerca de un borde real habría menos entradas.
-      </p>
+        {"\n        "}{tr("Coordenadas relativas al píxel objetivo. Se compara el rectángulo de filas anteriores de altura igual al número de capas y anchura de ± ese número, más los píxeles anteriores de la fila actual. Las casillas pálidas quedan fuera de esa ventana. La cuadrícula supone imagen infinita: cerca de un borde real habría menos entradas.")}{"\n      "}</p>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0 0' }}>
-        Raster: primera convolución 3×3 con máscara A, siguientes con máscara B. Pilas: entrada vertical desde la fila anterior, convolución vertical superior 2×3, horizontal causal 1×2 y conexión vertical a horizontal en cada capa. Las puertas y los pesos no cambian estos caminos posibles; un peso nulo puede eliminar una dependencia concreta.
-      </p>
+        {"\n        "}{tr("Raster: primera convolución 3×3 con máscara A, siguientes con máscara B. Pilas: entrada vertical desde la fila anterior, convolución vertical superior 2×3, horizontal causal 1×2 y conexión vertical a horizontal en cada capa. Las puertas y los pesos no cambian estos caminos posibles; un peso nulo puede eliminar una dependencia concreta.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

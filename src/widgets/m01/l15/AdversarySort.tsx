@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Readout, Segmented, Button, Callout, RichText, useWidth, useNarrow, rng, r2 } from '@/widgets/kit';
 import { MATH_FONT } from './lib';
 
@@ -48,7 +49,8 @@ interface Cmp {
 /** estado inicial: ya se ha comparado a con b y la rejilla está a la mitad */
 const FIRST: Cmp[] = [{ x: 0, y: 1, lt: true, before: 24, after: 12 }];
 
-export default function AdversarySort() {
+export default function AdversarySort({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(4);
   const [mode, setMode] = useState<Mode>('adv');
   const [hist, setHist] = useState<Cmp[]>(FIRST);
@@ -129,23 +131,24 @@ export default function AdversarySort() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa dos elementos para compararlos. Intenta ordenarlos con pocas comparaciones: el adversario siempre elige la respuesta que te deja más órdenes posibles."
+      hint={en ? 'Select two elements to compare them. Try to sort them with few comparisons: the adversary always chooses the answer that leaves the most possible orders.' : 'Pulsa dos elementos para compararlos. Intenta ordenarlos con pocas comparaciones: el adversario siempre elige la respuesta que te deja más órdenes posibles.'}
       controls={
         <>
-          <Segmented label="Elementos $n$" value={String(n)} onChange={(v) => restart(Number(v))} options={[3, 4, 5].map((k) => ({ value: String(k), label: String(k) }))} />
+          <Segmented label={en ? 'Elements $n$' : 'Elementos $n$'} value={String(n)} onChange={(v) => restart(Number(v))} options={[3, 4, 5].map((k) => ({ value: String(k), label: String(k) }))} />
           <Segmented
-            label="Quién responde"
+            label={en ? 'Who answers' : 'Quién responde'}
             value={mode}
             onChange={(m) => restart(n, m)}
             options={[
-              { value: 'adv', label: 'Adversario' },
-              { value: 'honest', label: 'Orden oculto fijo' },
+              { value: 'adv', label: en ? 'Adversary' : 'Adversario' },
+              { value: 'honest', label: en ? 'Fixed hidden order' : 'Orden oculto fijo' },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setHist(hist.slice(0, -1))} disabled={!hist.length}>
-              Deshacer
+              {en ? 'Undo' : 'Deshacer'}
             </Button>
             <Button
               onClick={() => {
@@ -153,25 +156,25 @@ export default function AdversarySort() {
                 restart();
               }}
             >
-              Empezar de nuevo
+              {en ? 'Start again' : 'Empezar de nuevo'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="comparaciones hechas" value={String(hist.length)} />
-          <Readout label="órdenes compatibles $\abs{S}$" value={`${S} de ${fact(n)}`} />
-          <Readout label="aún necesarias, $\lceil \log_2 \abs{S} \rceil$" value={String(still)} />
-          <Readout label={`cota $\\lceil \\log_2 ${n}! \\rceil$`} value={String(bound)} emphasis />
+          <Readout label={en ? 'comparisons made' : 'comparaciones hechas'} value={String(hist.length)} />
+          <Readout label={en ? 'compatible orders $\\abs{S}$' : 'órdenes compatibles $\\abs{S}$'} value={`${S} ${en ? 'of' : 'de'} ${fact(n)}`} />
+          <Readout label={en ? 'still needed, $\\lceil \\log_2 \\abs{S} \\rceil$' : 'aún necesarias, $\\lceil \\log_2 \\abs{S} \\rceil$'} value={String(still)} />
+          <Readout label={`${en ? 'bound' : 'cota'} $\\lceil \\log_2 ${n}! \\rceil$`} value={String(bound)} emphasis />
         </>
       }
     >
       <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
-        <RichText text="Lo que ya sabes: una flecha $x \to y$ significa $x < y$ (solo las que no se deducen de otras)." />
+        <RichText text={en ? 'What you know: an arrow $x \\to y$ means $x < y$ (only those not implied by others).' : 'Lo que ya sabes: una flecha $x \\to y$ significa $x < y$ (solo las que no se deducen de otras).'} />
       </div>
       <div ref={boxRef} style={{ width: '100%' }}>
-        <svg width={W} height={HH} role="img" aria-label="Diagrama del orden conocido entre los elementos" style={{ display: 'block', touchAction: 'manipulation' }}>
+        <svg width={W} height={HH} role="img" aria-label={en ? 'Diagram of the known order among elements' : 'Diagrama del orden conocido entre los elementos'} style={{ display: 'block', touchAction: 'manipulation' }}>
           <defs>
             <marker id="adv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ink-2)" />
@@ -199,7 +202,7 @@ export default function AdversarySort() {
                 key={v}
                 role="button"
                 tabIndex={0}
-                aria-label={`elemento ${NAMES[v]}${isSel ? ', seleccionado' : ''}`}
+                aria-label={`${en ? 'element' : 'elemento'} ${NAMES[v]}${isSel ? (en ? ', selected' : ', seleccionado') : ''}`}
                 onClick={() => clickEl(v)}
                 onKeyDown={(ev) => {
                   if (ev.key === 'Enter' || ev.key === ' ') {
@@ -222,7 +225,7 @@ export default function AdversarySort() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem', marginTop: '0.3rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>
-            <RichText text={`Los $${n}! = ${fact(n)}$ órdenes posibles; en color, los compatibles con las respuestas`} />
+            <RichText text={en ? `The $${n}! = ${fact(n)}$ possible orders; colored ones agree with the answers` : `Los $${n}! = ${fact(n)}$ órdenes posibles; en color, los compatibles con las respuestas`} />
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 2, maxWidth: (cellSz + 2) * (n === 5 ? 15 : n === 4 ? 8 : 6) }}>
             {all.map((p, i) => (
@@ -242,8 +245,8 @@ export default function AdversarySort() {
           </div>
         </div>
         <div style={{ minWidth: 0, fontSize: 'var(--text-sm)' }}>
-          <div style={{ color: 'var(--ink-2)', marginBottom: '0.25rem' }}>Respuestas</div>
-          {hist.length === 0 && <div style={{ color: 'var(--ink-3)' }}>Aún no has comparado nada.</div>}
+          <div style={{ color: 'var(--ink-2)', marginBottom: '0.25rem' }}>{en ? 'Answers' : 'Respuestas'}</div>
+          {hist.length === 0 && <div style={{ color: 'var(--ink-3)' }}>{en ? 'You have not compared anything yet.' : 'Aún no has comparado nada.'}</div>}
           <ol style={{ margin: 0, paddingLeft: '1.3rem', display: 'grid', gap: '0.1rem' }}>
             {hist.map((c, i) => (
               <li key={i} style={{ color: 'var(--ink)' }}>
@@ -263,19 +266,19 @@ export default function AdversarySort() {
         {done ? (
           <Callout tone={hist.length <= bound ? 'good' : 'warn'}>
             <RichText
-              text={`Ordenado: ${all
+              text={`${en ? 'Sorted' : 'Ordenado'}: ${all
                 .find((_, i) => alive[i])!
                 .map((_, r) => `$${NAMES[all.find((__, i) => alive[i])!.indexOf(r)]}$`)
-                .join(' < ')} con **${hist.length}** comparaciones. ${hist.length === bound ? `Has alcanzado la cota $\\lceil \\log_2 ${n}! \\rceil = ${bound}$: nadie puede hacerlo mejor en el peor caso.` : hist.length < bound ? 'Por debajo de la cota: el orden oculto te ha favorecido. Contra el adversario no habría pasado.' : `La cota es ${bound}. Mira las cifras de las respuestas: ¿qué comparación dejó bastante más de la mitad de los órdenes?`}`}
+                .join(' < ')} ${en ? 'with' : 'con'} **${hist.length}** ${en ? 'comparisons' : 'comparaciones'}. ${en ? (hist.length === bound ? `You reached the bound $\\lceil \\log_2 ${n}! \\rceil = ${bound}$: nobody can do better in the worst case.` : hist.length < bound ? 'Below the bound: the hidden order favored you. That would not happen against the adversary.' : `The bound is ${bound}. Look at the answers: which comparison left much more than half the orders?`) : hist.length === bound ? `Has alcanzado la cota $\\lceil \\log_2 ${n}! \\rceil = ${bound}$: nadie puede hacerlo mejor en el peor caso.` : hist.length < bound ? 'Por debajo de la cota: el orden oculto te ha favorecido. Contra el adversario no habría pasado.' : `La cota es ${bound}. Mira las cifras de las respuestas: ¿qué comparación dejó bastante más de la mitad de los órdenes?`}`}
             />
           </Callout>
         ) : wasted ? (
           <Callout tone="warn">
-            <RichText text={`Comparación desperdiciada: ya se deducía de las anteriores y $\\abs{S}$ no ha cambiado.`} />
+            <RichText text={en ? 'Wasted comparison: it already followed from previous ones and $\\abs{S}$ did not change.' : 'Comparación desperdiciada: ya se deducía de las anteriores y $\\abs{S}$ no ha cambiado.'} />
           </Callout>
         ) : last ? (
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', padding: '0.2rem' }}>
-            <RichText text={`La respuesta dejó ${last.after} de ${last.before} órdenes (${Math.round((100 * last.after) / last.before)} %). ${mode === 'adv' ? 'El adversario siempre se queda con la mitad mayor, así que nunca bajas de la mitad.' : ''}`} />
+            <RichText text={en ? `The answer left ${last.after} of ${last.before} orders (${Math.round((100 * last.after) / last.before)}%). ${mode === 'adv' ? 'The adversary always keeps the larger half, so you never drop below half.' : ''}` : `La respuesta dejó ${last.after} de ${last.before} órdenes (${Math.round((100 * last.after) / last.before)} %). ${mode === 'adv' ? 'El adversario siempre se queda con la mitad mayor, así que nunca bajas de la mitad.' : ''}`} />
           </div>
         ) : null}
       </div>

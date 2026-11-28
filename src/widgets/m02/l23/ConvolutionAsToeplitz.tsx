@@ -39,7 +39,10 @@ const KERNELS: Record<KerKey, { label: string; h: number[] }> = {
   echo: { label: 'Eco (1, 0, 0, 0.5)', h: [1, 0, 0, 0.5] },
 };
 
-export default function ConvolutionAsToeplitz() {
+export default function ConvolutionAsToeplitz({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const signalNames: Record<SigKey, string> = { pulses: 'Two pulses', step: 'Step', wave: 'Wave', noise: 'Noise' };
+  const kernelNames: Record<KerKey, string> = { smooth: 'Smoothing (¼, ½, ¼)', avg: 'Three-point moving average', diff: 'Difference (1, −1)', delay: 'Two-step delay', echo: 'Echo (1, 0, 0, 0.5)' };
   const [sig, setSig] = useState<SigKey>('pulses');
   const [x, setX] = useState<number[]>(SIGNALS.pulses.f());
   const [ker, setKer] = useState<KerKey>('smooth');
@@ -114,41 +117,41 @@ export default function ConvolutionAsToeplitz() {
   const colStyle: CSSProperties = { display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.12fr) minmax(0, 1fr)', gap: '0.7rem 1.1rem', alignItems: 'start' };
   const note =
     mode === 'full'
-      ? { tone: 'info' as const, text: `$\\mat{T}$ es de $${N + m - 1}\\times ${N}$ y **Toeplitz**: cada diagonal es constante. Cada columna es el núcleo desplazado una posición.` }
+      ? { tone: 'info' as const, text: english ? `$\\mat{T}$ is $${N + m - 1}\\times ${N}$ and **Toeplitz**: every diagonal is constant. Each column is the kernel shifted one position.` : `$\\mat{T}$ es de $${N + m - 1}\\times ${N}$ y **Toeplitz**: cada diagonal es constante. Cada columna es el núcleo desplazado una posición.` }
       : mode === 'causal'
-        ? { tone: 'info' as const, text: `Solo se guardan las ${N} primeras salidas: $\\mat{T}$ es **triangular inferior** y $y_j$ solo depende de $x_0, \\dots, x_j$ (el pasado).` }
-        : { tone: 'good' as const, text: 'La señal se envuelve: lo que el núcleo deja a la izquierda reaparece a la derecha. Ahora $\\mat{T}$ es **circulante**: cada columna es la anterior desplazada cíclicamente.' };
+        ? { tone: 'info' as const, text: english ? `Only the first ${N} outputs are kept: $\\mat{T}$ is **lower triangular** and $y_j$ depends only on $x_0, \\dots, x_j$ (the past).` : `Solo se guardan las ${N} primeras salidas: $\\mat{T}$ es **triangular inferior** y $y_j$ solo depende de $x_0, \\dots, x_j$ (el pasado).` }
+        : { tone: 'good' as const, text: english ? 'The signal wraps: what the kernel leaves on the left reappears on the right. Now $\\mat{T}$ is **circulant**: each column cyclically shifts the previous one.' : 'La señal se envuelve: lo que el núcleo deja a la izquierda reaparece a la derecha. Ahora $\\mat{T}$ es **circulante**: cada columna es la anterior desplazada cíclicamente.' };
 
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce o mueve el cursor para recorrer las salidas. Arrastra las barras azules de la señal y las naranjas del núcleo; cambia el modo para ver cómo se recorta o se cierra la matriz."
+      hint={english ? 'Play or move the slider through outputs. Drag the blue signal and orange kernel bars; change mode to see how the matrix is cropped or wrapped.' : 'Reproduce o mueve el cursor para recorrer las salidas. Arrastra las barras azules de la señal y las naranjas del núcleo; cambia el modo para ver cómo se recorta o se cierra la matriz.'}
       controls={
         <>
           <Segmented<ConvMode>
-            label="Modo"
+            label={english ? 'Mode' : 'Modo'}
             value={mode}
             options={[
-              { value: 'full', label: 'Completa' },
+              { value: 'full', label: english ? 'Full' : 'Completa' },
               { value: 'causal', label: 'Causal' },
               { value: 'circular', label: 'Circular' },
             ]}
             onChange={setMode}
           />
-          <Select label="Núcleo h" value={ker} options={(Object.keys(KERNELS) as KerKey[]).map((k) => ({ value: k, label: KERNELS[k].label }))} onChange={setKerKey} />
-          <Slider label="Longitud del núcleo $m$" value={m} min={1} max={MMAX} step={1} onChange={changeLen} format={(v) => String(v)} color={ROLE.e1} />
-          <ControlGroup title="Edita h (arrastra)">
-            <BarEditor values={h} onChange={setH} domain={[-1, 1]} step={0.05} height={88} color={ROLE.e1} tickLabel={(i) => String(i)} ariaLabel="Núcleo de la convolución" />
+          <Select label={english ? 'Kernel h' : 'Núcleo h'} value={ker} options={(Object.keys(KERNELS) as KerKey[]).map((k) => ({ value: k, label: english ? kernelNames[k] : KERNELS[k].label }))} onChange={setKerKey} />
+          <Slider label={english ? 'Kernel length $m$' : 'Longitud del núcleo $m$'} value={m} min={1} max={MMAX} step={1} onChange={changeLen} format={(v) => String(v)} color={ROLE.e1} />
+          <ControlGroup title={english ? 'Edit h (drag)' : 'Edita h (arrastra)'}>
+            <BarEditor locale={locale} values={h} onChange={setH} domain={[-1, 1]} step={0.05} height={88} color={ROLE.e1} tickLabel={(i) => String(i)} ariaLabel={english ? 'Convolution kernel' : 'Núcleo de la convolución'} />
           </ControlGroup>
-          <Select label="Señal x" value={sig} options={(Object.keys(SIGNALS) as SigKey[]).map((k) => ({ value: k, label: SIGNALS[k].label }))} onChange={setSigKey} />
+          <Select label={english ? 'Signal x' : 'Señal x'} value={sig} options={(Object.keys(SIGNALS) as SigKey[]).map((k) => ({ value: k, label: english ? signalNames[k] : SIGNALS[k].label }))} onChange={setSigKey} />
         </>
       }
       readouts={
         <>
-          <Readout label={`$y_{${j}}$ por la ventana`} value={num(yWin, 3)} emphasis />
-          <Readout label={`$y_{${j}}$ por la matriz`} value={num(y[j], 3)} />
-          <Readout label="Diferencia" value={diff < 1e-12 ? '0' : diff.toExponential(1)} />
-          <Readout label="Forma de $\mat{T}$" value={`${rows} × ${N}`} />
+          <Readout label={`$y_{${j}}$ ${english ? 'by window' : 'por la ventana'}`} value={num(yWin, 3)} emphasis />
+          <Readout label={`$y_{${j}}$ ${english ? 'by matrix' : 'por la matriz'}`} value={num(y[j], 3)} />
+          <Readout label={english ? 'Difference' : 'Diferencia'} value={diff < 1e-12 ? '0' : diff.toExponential(1)} />
+          <Readout label={english ? String.raw`Shape of $\mat{T}$` : String.raw`Forma de $\mat{T}$`} value={`${rows} × ${N}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -158,20 +161,22 @@ export default function ConvolutionAsToeplitz() {
       <div style={colStyle}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Ventana deslizante: el núcleo, **invertido**, sobre la señal" />
+            <RichText text={english ? 'Sliding window: the **reversed** kernel over the signal' : 'Ventana deslizante: el núcleo, **invertido**, sobre la señal'} />
           </div>
           <BarEditor
+            locale={locale}
             values={winVals}
             domain={[-1, 1]}
             height={narrow ? 78 : 86}
             color={ROLE.e1}
-            ariaLabel="Núcleo invertido colocado sobre la señal"
+            ariaLabel={english ? 'Reversed kernel over the signal' : 'Núcleo invertido colocado sobre la señal'}
             showPadding={false}
             handles={false}
             behind={shade}
             front={kerLabels}
           />
           <BarEditor
+            locale={locale}
             values={x}
             onChange={setX}
             slots={SLOTS}
@@ -181,14 +186,14 @@ export default function ConvolutionAsToeplitz() {
             height={narrow ? 92 : 104}
             color={ROLE.u}
             tickLabel={(i) => String(i).replace('-', '−')}
-            ariaLabel="Señal de entrada"
+            ariaLabel={english ? 'Input signal' : 'Señal de entrada'}
             showPadding={false}
             behind={shade}
           />
           <div style={{ ...panelTitle, marginTop: '0.25rem' }}>
-            <RichText text={`Productos $h_l\\,x_{j-l}$ de cada par que se solapa: su suma es $y_{${j}}$`} />
+            <RichText text={english ? `Products $h_l\\,x_{j-l}$ of overlapping pairs: their sum is $y_{${j}}$` : `Productos $h_l\\,x_{j-l}$ de cada par que se solapa: su suma es $y_{${j}}$`} />
           </div>
-          <BarEditor values={prodVals} domain={[-1, 1]} height={narrow ? 70 : 78} color={ROLE.w} ariaLabel="Productos del núcleo por la señal" showPadding={false} handles={false} behind={shade} />
+          <BarEditor locale={locale} values={prodVals} domain={[-1, 1]} height={narrow ? 70 : 78} color={ROLE.w} ariaLabel={english ? 'Kernel times signal products' : 'Productos del núcleo por la señal'} showPadding={false} handles={false} behind={shade} />
           <div style={{ ...panelTitle, marginTop: '0.2rem', overflowX: 'auto' }}>
             <RichText
               text={`$y_{${j}} = ${terms.map((t) => `h_{${t.l}}\\,x_{${t.k}}`).join(' + ')} = ${terms.map((t) => `(${short(t.hl, 2)})(${short(t.xv, 2)})`).join(' + ')} = ${short(yWin, 3)}$`}
@@ -200,7 +205,7 @@ export default function ConvolutionAsToeplitz() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`La misma operación: $\\mat{T}\\vb{x}$, con la fila ${j} resaltada`} />
+            <RichText text={english ? `The same operation: $\\mat{T}\\vb{x}$, with row ${j} highlighted` : `La misma operación: $\\mat{T}\\vb{x}$, con la fila ${j} resaltada`} />
           </div>
           <MatrixHeat
             M={T}
@@ -215,22 +220,22 @@ export default function ConvolutionAsToeplitz() {
             sideWidth={narrow ? 56 : 70}
             rowLabel={(i) => String(i)}
             colLabel={(c) => String(c)}
-            ariaLabel="Matriz de Toeplitz de la convolución y vector de salida"
+            ariaLabel={english ? 'Convolution Toeplitz matrix and output vector' : 'Matriz de Toeplitz de la convolución y vector de salida'}
             vmax={Math.max(0.5, ...h.map(Math.abs))}
             colors={[ROLE.e1, ROLE.e3]}
           />
           <div style={{ ...panelTitle, marginTop: '0.3rem', fontWeight: 400 }}>
-            <RichText text="Cada celda es una entrada $h_l$ del núcleo (naranja si es positiva, violeta si es negativa); a la derecha, las barras de la salida $\vb{y}$ por filas." />
+            <RichText text={english ? String.raw`Each cell is a kernel entry $h_l$ (orange if positive, violet if negative); on the right are output $\vb{y}$ bars by row.` : String.raw`Cada celda es una entrada $h_l$ del núcleo (naranja si es positiva, violeta si es negativa); a la derecha, las barras de la salida $\vb{y}$ por filas.`} />
           </div>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'señal $\\vb{x}$', color: ROLE.u, kind: 'line' },
-            { label: 'núcleo $\\vb{h}$ invertido', color: ROLE.e1, kind: 'line' },
-            { label: 'productos y salida $\\vb{y}$', color: ROLE.w, kind: 'line' },
-            { label: 'casillas de relleno (ceros)', color: 'var(--viz-grid)', kind: 'area' },
+            { label: english ? 'signal $\\vb{x}$' : 'señal $\\vb{x}$', color: ROLE.u, kind: 'line' },
+            { label: english ? 'reversed kernel $\\vb{h}$' : 'núcleo $\\vb{h}$ invertido', color: ROLE.e1, kind: 'line' },
+            { label: english ? 'products and output $\\vb{y}$' : 'productos y salida $\\vb{y}$', color: ROLE.w, kind: 'line' },
+            { label: english ? 'padding slots (zeros)' : 'casillas de relleno (ceros)', color: 'var(--viz-grid)', kind: 'area' },
           ]}
         />
       </div>

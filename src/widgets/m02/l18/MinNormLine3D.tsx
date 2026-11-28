@@ -50,7 +50,8 @@ const grad = (x: Vec3): Vec3 => {
   return add3(scale3(A[0], e[0]), scale3(A[1], e[1]));
 };
 
-export default function MinNormLine3D() {
+export default function MinNormLine3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const tk = useThemeTokens();
   const S = useMemo(system, []);
   const [t, setT] = useState(T_DEFAULT);
@@ -115,27 +116,27 @@ export default function MinNormLine3D() {
 
   return (
     <Widget
-      hint="Mueve $t$ para recorrer las soluciones y pulsa reproducir para lanzar el descenso por gradiente. Gira la escena arrastrando el fondo; con «Desde $\vb{x}_0$» puedes arrastrar el punto naranja."
+      hint={en ? "Move $t$ along the solutions and press play to start gradient descent. Drag the background to rotate the scene; with “From $\\vb{x}_0$” you can drag the orange point." : "Mueve $t$ para recorrer las soluciones y pulsa reproducir para lanzar el descenso por gradiente. Gira la escena arrastrando el fondo; con «Desde $\\vb{x}_0$» puedes arrastrar el punto naranja."}
       onReset={reset}
       controls={
         <>
-          <Slider label="Recorrer las soluciones: $t$" value={t} min={-2.5} max={2.5} step={0.02} onChange={setT} color="var(--viz-8)" format={(v) => fmt(v, 2)} />
-          <Button onClick={() => setT(0)}>Ir a la más corta</Button>
-          <ControlGroup title="Descenso por gradiente">
+          <Slider label={en ? "Move along the solutions: $t$" : "Recorrer las soluciones: $t$"} value={t} min={-2.5} max={2.5} step={0.02} onChange={setT} color="var(--viz-8)" format={(v) => fmt(v, 2)} />
+          <Button onClick={() => setT(0)}>{en ? "Go to the shortest" : "Ir a la más corta"}</Button>
+          <ControlGroup title={en ? "Gradient descent" : "Descenso por gradiente"}>
             <Segmented
-              label="Punto de partida"
+              label={en ? "Starting point" : "Punto de partida"}
               value={start}
               onChange={(v) => {
                 setStart(v);
                 stepper.reset();
               }}
               options={[
-                { value: 'cero', label: 'Desde $\\vb{0}$' },
-                { value: 'x0', label: 'Desde $\\vb{x}_0$' },
+                { value: 'cero', label: (en ? 'From $\\vb{0}$' : 'Desde $\\vb{0}$') },
+                { value: 'x0', label: (en ? 'From $\\vb{x}_0$' : 'Desde $\\vb{x}_0$') },
               ]}
             />
-            <Slider label="Paso: $\eta\,\sigma_1^2$" value={etaRel} min={0.1} max={2.2} step={0.05} onChange={setEtaRel} color="var(--viz-2)" format={(v) => fmt(v, 2)} />
-            <Player stepper={stepper} label={(s) => `iteración ${s} de ${STEPS}`} />
+            <Slider label={en ? "Step: $\\eta\\,\\sigma_1^2$" : "Paso: $\\eta\\,\\sigma_1^2$"} value={etaRel} min={0.1} max={2.2} step={0.05} onChange={setEtaRel} color="var(--viz-2)" format={(v) => fmt(v, 2)} />
+            <Player stepper={stepper} label={(s) => `${en ? "iteration" : "iteración"} ${s} ${en ? "of" : "de"} ${STEPS}`} />
           </ControlGroup>
         </>
       }
@@ -143,20 +144,20 @@ export default function MinNormLine3D() {
         <>
           <Readout label="$\norm{\vb{x}(t)}$" value={fmt(normX, 3)} />
           <Readout label="$\norm{\vb{x}^+} = \norm{\mat{A}^+\vb{b}}$" value={fmt(normPlus, 3)} color="var(--viz-5)" emphasis />
-          <Readout label="$\vb{n}\T\vb{x}_k$ (componente en el núcleo)" value={Number.isFinite(dot3(S.nHat, xk)) ? fmt(dot3(S.nHat, xk), 3) : '∞'} color="var(--viz-8)" />
+          <Readout label={en ? "$\\vb{n}\\T\\vb{x}_k$ (null-space component)" : "$\\vb{n}\\T\\vb{x}_k$ (componente en el núcleo)"} value={Number.isFinite(dot3(S.nHat, xk)) ? fmt(dot3(S.nHat, xk), 3) : '∞'} color="var(--viz-8)" />
           <Readout label="$\norm{\mat{A}\vb{x}_k - \vb{b}}$" value={Number.isFinite(resid) ? (resid > 1e4 ? '> 1e4' : fmt(resid, 4)) : '∞'} color="var(--viz-2)" />
           <Readout label="$\norm{\vb{x}_k - \vb{x}^+}$" value={Number.isFinite(norm3(sub3(xk, S.xPlus))) ? (norm3(sub3(xk, S.xPlus)) > 1e4 ? '> 1e4' : fmt(norm3(sub3(xk, S.xPlus)), 3)) : '∞'} />
           {diverges ? (
             <Callout tone="warn">
-              <RichText text="Con $\eta\,\sigma_1^2 \ge 2$ la componente de $\vb{v}_1$ se multiplica por $\abs{1 - \eta\sigma_1^2} \ge 1$ en cada paso: el descenso no converge." />
+              <RichText text={en ? "When $\\eta\\,\\sigma_1^2 \\ge 2$, the $\\vb{v}_1$ component is multiplied by $\\abs{1 - \\eta\\sigma_1^2} \\ge 1$ at each step: descent does not converge." : "Con $\\eta\\,\\sigma_1^2 \\ge 2$ la componente de $\\vb{v}_1$ se multiplica por $\\abs{1 - \\eta\\sigma_1^2} \\ge 1$ en cada paso: el descenso no converge."} />
             </Callout>
           ) : start === 'cero' ? (
             <Callout tone="good">
-              <RichText text="Desde $\vb{0}$, la componente en el núcleo empieza en $0$ y no cambia nunca: el límite es $\vb{x}^+$." />
+              <RichText text={en ? "Starting from $\\vb{0}$, the null-space component starts at $0 and never changes: the limit is $\\vb{x}^+$." : "Desde $\\vb{0}$, la componente en el núcleo empieza en $0$ y no cambia nunca: el límite es $\\vb{x}^+$."} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text={`La componente en el núcleo se queda en $${fmt(nullComp0, 2).replace('−', '-')}$: el límite es $\\vb{x}^+ + (\\vb{n}\\T\\vb{x}_0)\\,\\vb{n}$, no $\\vb{x}^+$.`} />
+              <RichText text={en ? `The null-space component stays at $${fmt(nullComp0, 2).replace('−', '-')}$: the limit is $\\vb{x}^+ + (\\vb{n}\\T\\vb{x}_0)\\,\\vb{n}$, not $\\vb{x}^+$.` : `La componente en el núcleo se queda en $${fmt(nullComp0, 2).replace('−', '-')}$: el límite es $\\vb{x}^+ + (\\vb{n}\\T\\vb{x}_0)\\,\\vb{n}$, no $\\vb{x}^+$.`} />
             </Callout>
           )}
         </>
@@ -165,13 +166,13 @@ export default function MinNormLine3D() {
       <div ref={wrapRef} style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
         <Legend
           items={[
-            { label: 'espacio fila $\\row(\\mat{A})$', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'núcleo (discontinua) y soluciones', color: 'var(--viz-8)', kind: 'line' },
+            { label: (en ? 'row space $\\row(\\mat{A})$' : 'espacio fila $\\row(\\mat{A})$'), color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? 'null space (dashed) and solutions' : 'núcleo (discontinua) y soluciones'), color: 'var(--viz-8)', kind: 'line' },
             { label: '$\\vb{x}^+ = \\mat{A}^+\\vb{b}$', color: 'var(--viz-5)', kind: 'arrow' },
-            { label: 'descenso por gradiente', color: 'var(--viz-2)', kind: 'line' },
+            { label: (en ? 'gradient descent' : 'descenso por gradiente'), color: 'var(--viz-2)', kind: 'line' },
           ]}
         />
-        <Scene3D height={narrow ? 300 : 360} extent={3} camera={CAM} ariaLabel="Recta de soluciones de un sistema 2 por 3, espacio fila y trayectoria del descenso por gradiente">
+        <Scene3D height={narrow ? 300 : 360} extent={3} camera={CAM} ariaLabel={en ? "Solution line of a 2 by 3 system, row space and gradient descent trajectory" : "Recta de soluciones de un sistema 2 por 3, espacio fila y trayectoria del descenso por gradiente"}>
           <WheelZoomWithModifier />
           <OrbitTarget target={[0.4, 0.2, 0.5]} />
           <Disk b1={r1} b2={r2v} radius={2.5} color={c.row} opacity={0.12} />
@@ -212,14 +213,14 @@ export default function MinNormLine3D() {
           )}
         </Scene3D>
         <ChartTitle>
-          <RichText text="Norma a lo largo de la recta: $\norm{\vb{x}(t)} = \sqrt{\norm{\vb{x}^+}^2 + t^2}$" />
+          <RichText text={en ? "Norm along the line: $\\norm{\\vb{x}(t)} = \\sqrt{\\norm{\\vb{x}^+}^2 + t^2}$" : "Norma a lo largo de la recta: $\\norm{\\vb{x}(t)} = \\sqrt{\\norm{\\vb{x}^+}^2 + t^2}$"} />
         </ChartTitle>
         <Chart
-          x={{ domain: [-2.6, 2.6], ticks: [-2, -1, 0, 1, 2], label: 'posición t sobre la recta de soluciones' }}
+          x={{ domain: [-2.6, 2.6], ticks: [-2, -1, 0, 1, 2], label: (en ? 'position t on the solution line' : 'posición t sobre la recta de soluciones') }}
           y={{ domain: [0, 3.2], ticks: [0, 1, 2, 3] }}
           height={narrow ? 140 : 130}
           onDragX={(v) => setT(Math.round(Math.max(-2.5, Math.min(2.5, v)) * 50) / 50)}
-          ariaLabel="Norma de la solución en función de t"
+          ariaLabel={en ? "Solution norm as a function of t" : "Norma de la solución en función de t"}
         >
           {(cx) => (
             <>

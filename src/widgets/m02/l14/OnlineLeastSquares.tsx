@@ -55,7 +55,8 @@ function Points({ xs, ys, upto, lambda }: { xs: number[]; ys: number[]; upto: nu
  * Mínimos cuadrados recursivos con Sherman-Morrison: la recta se actualiza punto a punto, coincide con la
  * solución por lotes y, con olvido exponencial, sigue una relación que cambia con el tiempo.
  */
-export default function OnlineLeastSquares() {
+export default function OnlineLeastSquares({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lambda, setLambda] = useState(1);
   const [drift, setDrift] = useState(true);
   const traj = useMemo(() => rlsTrajectory(lambda, drift), [lambda, drift]);
@@ -76,12 +77,12 @@ export default function OnlineLeastSquares() {
 
   const series = useMemo(
     () => [
-      { name: 'pendiente estimada', points: traj.map((p, i) => [i + 1, p.theta[1]] as [number, number]), color: C.slope },
-      { name: 'pendiente real', points: traj.map((p, i) => [i + 1, p.truth[1]] as [number, number]), color: 'var(--ink-2)', dashed: true },
-      { name: 'ordenada estimada', points: traj.map((p, i) => [i + 1, p.theta[0]] as [number, number]), color: C.icpt },
-      { name: 'ordenada real', points: traj.map((p, i) => [i + 1, p.truth[0]] as [number, number]), color: 'var(--ink-3)', dashed: true },
+      { name: (en ? "estimated slope" : "pendiente estimada"), points: traj.map((p, i) => [i + 1, p.theta[1]] as [number, number]), color: C.slope },
+      { name: (en ? "true slope" : "pendiente real"), points: traj.map((p, i) => [i + 1, p.truth[1]] as [number, number]), color: 'var(--ink-2)', dashed: true },
+      { name: (en ? "estimated intercept" : "ordenada estimada"), points: traj.map((p, i) => [i + 1, p.theta[0]] as [number, number]), color: C.icpt },
+      { name: (en ? "true intercept" : "ordenada real"), points: traj.map((p, i) => [i + 1, p.truth[0]] as [number, number]), color: 'var(--ink-3)', dashed: true },
     ],
-    [traj],
+    [traj, en],
   );
 
   const reset = () => {
@@ -93,28 +94,29 @@ export default function OnlineLeastSquares() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa ▶ para que lleguen los puntos. Con la relación cambiante, compara $\lambda = 1$ con $\lambda \approx 0.93$."
+      hint={en ? "Press ▶ to receive points. With the changing relationship, compare $\\lambda = 1$ with $\\lambda \\approx 0.93$." : "Pulsa ▶ para que lleguen los puntos. Con la relación cambiante, compara $\\lambda = 1$ con $\\lambda \\approx 0.93$."}
       controls={
         <>
-          <Slider label="Factor de olvido $\lambda$" value={lambda} min={0.8} max={1} step={0.005} onChange={setLambda} format={(v) => v.toFixed(3)} />
-          <Toggle label={`Cambio en t = ${RLS_CHANGE}`} checked={drift} onChange={setDrift} />
+          <Slider label={en ? "Forgetting factor $\\lambda$" : "Factor de olvido $\\lambda$"} value={lambda} min={0.8} max={1} step={0.005} onChange={setLambda} format={(v) => v.toFixed(3)} />
+          <Toggle label={`${en ? "Change" : "Cambio"} ${en ? "at" : "en"} t = ${RLS_CHANGE}`} checked={drift} onChange={setDrift} />
         </>
       }
       readouts={
         <>
-          <Readout label="Punto $t$" value={`${s + 1} de ${RLS_T}`} />
-          <Readout label="Recta estimada" value={`y = ${fmt(st.theta[0], 2)} ${st.theta[1] < 0 ? '−' : '+'} ${fmt(Math.abs(st.theta[1]), 2)} x`} color={C.rls} />
-          <Readout label="$\lVert \hat{\theta}_{\text{RLS}} - \hat{\theta}_{\text{lotes}} \rVert$" value={diff === 0 ? '0' : sci(diff, 1)} emphasis />
-          <Readout label="Innovación $y_t - \hat{y}_t$" value={fmt(st.innov, 2)} color={C.innov} />
-          <Readout label="Ganancia $\lVert \vb{g}_t \rVert$" value={fmt(Math.sqrt(st.gain[0] * st.gain[0] + st.gain[1] * st.gain[1]), 3)} />
+          <Readout label={en ? "Point $t$" : "Punto $t$"} value={`${s + 1} ${en ? "of" : "de"} ${RLS_T}`} />
+          <Readout label={en ? "Estimated line" : "Recta estimada"} value={`y = ${fmt(st.theta[0], 2)} ${st.theta[1] < 0 ? '−' : '+'} ${fmt(Math.abs(st.theta[1]), 2)} x`} color={C.rls} />
+          <Readout label={en ? "$\\lVert \\hat{\\theta}_{\\text{RLS}} - \\hat{\\theta}_{\\text{batch}} \\rVert$" : "$\\lVert \\hat{\\theta}_{\\text{RLS}} - \\hat{\\theta}_{\\text{lotes}} \\rVert$"} value={diff === 0 ? '0' : sci(diff, 1)} emphasis />
+          <Readout label={en ? "Innovation $y_t - \\hat{y}_t$" : "Innovación $y_t - \\hat{y}_t$"} value={fmt(st.innov, 2)} color={C.innov} />
+          <Readout label={en ? "Gain $\\lVert \\vb{g}_t \\rVert$" : "Ganancia $\\lVert \\vb{g}_t \\rVert$"} value={fmt(Math.sqrt(st.gain[0] * st.gain[0] + st.gain[1] * st.gain[1]), 3)} />
           <Readout label="$\tr \mat{P}_t$" value={trP < 0.01 ? sci(trP, 2) : fmt(trP, 3)} />
-          <Readout label="Memoria efectiva $1/(1-\lambda)$" value={lambda >= 0.9999 ? '∞' : `${(1 / (1 - lambda)).toFixed(0)} puntos`} />
+          <Readout label={en ? "Effective memory $1/(1-\\lambda)$" : "Memoria efectiva $1/(1-\\lambda)$"} value={lambda >= 0.9999 ? '∞' : `${(1 / (1 - lambda)).toFixed(0)} ${en ? "points" : "puntos"}`} />
         </>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <Player stepper={stepper} label={(k) => `t = ${k + 1}`} />
+        <Player locale={locale} stepper={stepper} label={(k) => `t = ${k + 1}`} />
         <Plot x={[-1.15, 1.15]} y={[-2.3, 2.5]} equal={false} aspect={0.6} xLabel="x" yLabel="y" ticks>
           <FunctionGraph f={(x) => st.truth[0] + st.truth[1] * x} color={C.truth} width={1.4} dashed />
           <Points xs={xs} ys={ys} upto={s} lambda={lambda} />
@@ -126,15 +128,15 @@ export default function OnlineLeastSquares() {
         <Legend
           items={[
             { label: 'RLS (Sherman-Morrison)', color: C.rls, kind: 'line' },
-            { label: 'por lotes, resuelta de cero', color: C.batch, kind: 'dash' },
-            { label: 'relación real', color: C.truth, kind: 'dash' },
-            { label: 'punto nuevo', color: 'var(--viz-5)', kind: 'dot' },
-            { label: 'su innovación', color: C.innov, kind: 'line' },
+            { label: (en ? "batch, solved from scratch" : "por lotes, resuelta de cero"), color: C.batch, kind: 'dash' },
+            { label: (en ? "true relationship" : "relación real"), color: C.truth, kind: 'dash' },
+            { label: (en ? "new point" : "punto nuevo"), color: 'var(--viz-5)', kind: 'dot' },
+            { label: (en ? "its innovation" : "su innovación"), color: C.innov, kind: 'line' },
           ]}
         />
-        <LineChart series={series} x={{ label: 'punto t', domain: [1, RLS_T] }} y={{ label: 'parámetro', domain: [-1.6, 1.6] }} height={190} marker={s + 1} />
+        <LineChart series={series} x={{ label: (en ? "point t" : "punto t"), domain: [1, RLS_T] }} y={{ label: (en ? "parameter" : "parámetro"), domain: [-1.6, 1.6] }} height={190} marker={s + 1} />
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', lineHeight: 1.5 }}>
-          <RichText text={`A priori $\\mat{P}_0 = \\mat{I}/\\delta$ con $\\delta = ${RLS_DELTA}$; la solución por lotes minimiza la misma suma ponderada, $\\sum_i \\lambda^{t-i}(y_i - \\vb{x}_i\\T\\theta)^2 + \\lambda^t\\delta\\lVert\\theta\\rVert^2$, resolviendo el sistema $2 \\times 2$ de cero en cada paso.`} />
+          <RichText text={(en ? `Prior $\\mat{P}_0 = \\mat{I}/\\delta$ with $\\delta = ${RLS_DELTA}$; the batch solution minimizes the same weighted sum, $\\sum_i \\lambda^{t-i}(y_i - \\vb{x}_i\\T\\theta)^2 + \\lambda^t\\delta\\lVert\\theta\\rVert^2$, solving the $2 \\times 2$ system from scratch at each step.` : `A priori $\\mat{P}_0 = \\mat{I}/\\delta$ con $\\delta = ${RLS_DELTA}$; la solución por lotes minimiza la misma suma ponderada, $\\sum_i \\lambda^{t-i}(y_i - \\vb{x}_i\\T\\theta)^2 + \\lambda^t\\delta\\lVert\\theta\\rVert^2$, resolviendo el sistema $2 \\times 2$ de cero en cada paso.`)} />
         </div>
       </div>
     </Widget>

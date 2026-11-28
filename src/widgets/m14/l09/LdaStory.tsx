@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Legend, Player, useStepper, useWidth, r2, num, ROLE } from '@/widgets/kit';
 import { ldaCorpus, effSupport, VOCAB, NTOPIC } from './lib';
@@ -18,7 +20,8 @@ const SHOWN = 12; // documentos entre los que se elige el destacado
 
 const tint = (c: string, a: number) => `color-mix(in srgb, ${c} ${Math.round(a * 100)}%, transparent)`;
 
-export default function LdaStory() {
+export default function LdaStory({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [la, setLa] = useState(-0.7); // log10 alfa
   const [lb, setLb] = useState(-0.5); // log10 beta
   const [seed, setSeed] = useState(1);
@@ -67,7 +70,7 @@ export default function LdaStory() {
   const preset = Math.abs(la + 1.2) < 0.05 ? 'small' : Math.abs(la) < 0.05 ? 'one' : Math.abs(la - 1.1) < 0.05 ? 'big' : '';
 
   return (
-    <Widget layout="bottom"
+    <Widget locale={localeOverride} layout="bottom"
       onReset={() => {
         setLa(-0.7);
         setLb(-0.5);
@@ -76,12 +79,12 @@ export default function LdaStory() {
         stepper.setStep(NW);
         stepper.setPlaying(false);
       }}
-      hint="Baja $\alpha$ y los documentos se pegan a los vértices; súbelo y se apiñan en el centro. Baja $\beta$ y cada tema usa pocas palabras. Pulsa Reproducir para ver cómo se genera el documento destacado palabra a palabra."
+      hint={en ? "Lower $\\alpha$ and documents cluster near vertices; raise it and they crowd the center. Lower $\\beta$ and each topic uses few words. Press Play to generate the highlighted document word by word." : "Baja $\\alpha$ y los documentos se pegan a los vértices; súbelo y se apiñan en el centro. Baja $\\beta$ y cada tema usa pocas palabras. Pulsa Reproducir para ver cómo se genera el documento destacado palabra a palabra."}
       controls={
         <>
-          <Segmented label="Concentración de temas" value={preset} onChange={setPreset} options={[{ value: 'small', label: '$\\alpha = 0.06$' }, { value: 'one', label: '$\\alpha = 1$' }, { value: 'big', label: '$\\alpha = 12.6$' }]} />
-          <Slider label="$\alpha$ (temas por documento)" value={la} min={-1.5} max={1.5} step={0.05} onChange={setLa} format={(v) => num(Math.pow(10, v), 2)} color={ROLE.w} />
-          <Slider label="$\beta$ (palabras por tema)" value={lb} min={-1.5} max={1.5} step={0.05} onChange={setLb} format={(v) => num(Math.pow(10, v), 2)} color={ROLE.u} />
+          <Segmented label={en ? "Topic concentration" : "Concentración de temas"} value={preset} onChange={setPreset} options={[{ value: 'small', label: '$\\alpha = 0.06$' }, { value: 'one', label: '$\\alpha = 1$' }, { value: 'big', label: '$\\alpha = 12.6$' }]} />
+          <Slider label={en ? "$\\alpha$ (topics per document)" : "$\\alpha$ (temas por documento)"} value={la} min={-1.5} max={1.5} step={0.05} onChange={setLa} format={(v) => num(Math.pow(10, v), 2)} color={ROLE.w} />
+          <Slider label={en ? "$\\beta$ (words per topic)" : "$\\beta$ (palabras por tema)"} value={lb} min={-1.5} max={1.5} step={0.05} onChange={setLb} format={(v) => num(Math.pow(10, v), 2)} color={ROLE.u} />
           <Button
             onClick={() => {
               setDoc((doc + 1) % SHOWN);
@@ -89,31 +92,31 @@ export default function LdaStory() {
               stepper.setPlaying(true);
             }}
           >
-            Otro documento
+            {en?'Another document':'Otro documento'}
           </Button>
-          <Button onClick={() => setSeed(seed + 1)}>Nuevo corpus</Button>
-          <Player stepper={stepper} label={(s) => `${s} / ${NW} palabras`} />
+          <Button onClick={() => setSeed(seed + 1)}>{en?'New corpus':'Nuevo corpus'}</Button>
+          <Player locale={localeOverride} stepper={stepper} label={(s) => `${s} / ${NW} ${en?'words':'palabras'}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\theta$ del documento destacado" value={`(${th.map((p) => num(p, 2)).join(', ')})`} />
-          <Readout label="Proporción empírica de $z$ hasta ahora" value={t > 0 ? `(${emp.map((p) => num(p, 2)).join(', ')})` : 'sin palabras'} color={ROLE.w} />
-          <Readout label="Tema dominante medio, $\E[\max_k\theta_k]$ (60 docs)" value={num(meanMax, 2)} emphasis />
-          <Readout label="Temas con $\theta_k > 0.1$ por documento" value={num(meanActive, 2)} />
-          <Readout label="Media de $\theta$ (teoría: 1/3 cada uno)" value={meanTheta.map((p) => num(p, 2)).join(' · ')} />
-          <Readout label="Palabras efectivas por tema (de 12)" value={num(meanEff, 1)} color={ROLE.u} />
+          <Readout label={en ? "$\\theta$ of highlighted document" : "$\\theta$ del documento destacado"} value={`(${th.map((p) => num(p, 2)).join(', ')})`} />
+          <Readout label={en ? "Empirical proportion of $z$ so far" : "Proporción empírica de $z$ hasta ahora"} value={t > 0 ? `(${emp.map((p) => num(p, 2)).join(', ')})` : (en?'no words':'sin palabras')} color={ROLE.w} />
+          <Readout label={en ? "Mean dominant topic, $\\E[\\max_k\\theta_k]$ (60 docs)" : "Tema dominante medio, $\\E[\\max_k\\theta_k]$ (60 docs)"} value={num(meanMax, 2)} emphasis />
+          <Readout label={en ? "Topics with $\\theta_k > 0.1$ per document" : "Temas con $\\theta_k > 0.1$ por documento"} value={num(meanActive, 2)} />
+          <Readout label={en ? "Mean $\\theta$ (theory: 1/3 each)" : "Media de $\\theta$ (teoría: 1/3 cada uno)"} value={meanTheta.map((p) => num(p, 2)).join(' · ')} />
+          <Readout label={en ? "Effective words per topic (of 12)" : "Palabras efectivas por tema (de 12)"} value={num(meanEff, 1)} color={ROLE.u} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'auto minmax(0, 1fr)', gap: '0.6rem', alignItems: 'start' }}>
-        <svg width={SW} height={Hs} viewBox={`0 0 ${SW} ${Hs}`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label="Símplex de proporciones de temas de 60 documentos">
+        <svg width={SW} height={Hs} viewBox={`0 0 ${SW} ${Hs}`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label={en ? "Simplex of topic proportions for 60 documents" : "Símplex de proporciones de temas de 60 documentos"}>
           <polygon points={vx.map((v) => v.join(',')).join(' ')} fill="var(--surface-2)" stroke="var(--line-strong)" strokeWidth={1.2} />
           {[0, 1, 2].map((k) => (
             <g key={k}>
               <circle cx={vx[k][0]} cy={vx[k][1]} r={5} fill={TOPIC_COL[k]} />
               <text x={vx[k][0]} y={k === 0 ? vx[k][1] - 9 : vx[k][1] + 17} textAnchor="middle" fontSize={11.5} style={{ fill: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>
-                {`Tema ${k + 1}`}
+                {`${en?'Topic':'Tema'} ${k + 1}`}
               </text>
             </g>
           ))}
@@ -143,13 +146,13 @@ export default function LdaStory() {
         </svg>
 
         <div style={{ display: 'grid', gap: '0.55rem', minWidth: 0 }}>
-          <svg width={hmW} height={hmH} viewBox={`0 0 ${hmW} ${hmH}`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label="Distribución de palabras de cada tema">
+          <svg width={hmW} height={hmH} viewBox={`0 0 ${hmW} ${hmH}`} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} role="img" aria-label={en ? "Word distribution of each topic" : "Distribución de palabras de cada tema"}>
             {corpus.topics.map((tp, k) => {
               const mx = Math.max(...tp);
               return (
                 <g key={k}>
                   <text x={46} y={16 + k * 24 + 4} textAnchor="end" fontSize={11} style={{ fill: TOPIC_COL[k], fontFamily: 'var(--font-sans)', fontWeight: 650 }}>
-                    {`Tema ${k + 1}`}
+                    {`${en?'Topic':'Tema'} ${k + 1}`}
                   </text>
                   {tp.map((p, v) => (
                     <g key={v}>
@@ -167,19 +170,19 @@ export default function LdaStory() {
             })}
             {VOCAB.map((w, v) => (
               <text key={w} transform={`translate(${r2(52 + v * cellW + cellW / 2 - 1)} ${3 * 24 + 12}) rotate(-45)`} textAnchor="end" fontSize={10} style={{ fill: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>
-                {w}
+                {en ? ['network','data','goal','cell','price','field','model','league','gene','risk','pass','protein'][v] : w}
               </text>
             ))}
           </svg>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignContent: 'flex-start', minHeight: 70 }} aria-label="Palabras del documento destacado, coloreadas por su tema">
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignContent: 'flex-start', minHeight: 70 }} aria-label={en ? "Highlighted document words colored by topic" : "Palabras del documento destacado, coloreadas por su tema"}>
             {corpus.w[doc].map((v, n) => {
               const k = corpus.z[doc][n];
               const on = n < t;
               return (
                 <span
                   key={n}
-                  title={`z = tema ${k + 1}`}
+                  title={`z = ${en?'topic':'tema'} ${k + 1}`}
                   style={{
                     padding: '1px 6px',
                     borderRadius: 4,
@@ -191,7 +194,7 @@ export default function LdaStory() {
                     opacity: on ? 1 : 0.35,
                   }}
                 >
-                  {on ? VOCAB[v] : '···'}
+                  {on ? (en ? ['network','data','goal','cell','price','field','model','league','gene','risk','pass','protein'][v] : VOCAB[v]) : '···'}
                 </span>
               );
             })}
@@ -200,9 +203,9 @@ export default function LdaStory() {
       </div>
       <Legend
         items={[
-          { label: 'proporciones $\\theta_d$ de un documento', color: 'var(--ink-3)', kind: 'dot' },
-          { label: 'documento destacado', color: 'var(--ink)', kind: 'dot' },
-          { label: 'proporción empírica de $z$', color: ROLE.w, kind: 'line' },
+          { label: (en ? "document proportions $\\theta_d$" : "proporciones $\\theta_d$ de un documento"), color: 'var(--ink-3)', kind: 'dot' },
+          { label: (en ? "highlighted document" : "documento destacado"), color: 'var(--ink)', kind: 'dot' },
+          { label: (en ? "empirical proportion of $z$" : "proporción empírica de $z$"), color: ROLE.w, kind: 'line' },
         ]}
       />
     </Widget>

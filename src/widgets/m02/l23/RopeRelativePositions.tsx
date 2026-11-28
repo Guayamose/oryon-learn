@@ -32,7 +32,8 @@ const K0: Vec2[] = [
 ];
 const TH0 = [0.8, 0.2];
 
-export default function RopeRelativePositions() {
+export default function RopeRelativePositions({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [theta, setTheta] = useState<number[]>(TH0);
   const [q0, setQ0] = useState<Vec2[]>(Q0);
   const [k0, setK0] = useState<Vec2[]>(K0);
@@ -113,9 +114,9 @@ export default function RopeRelativePositions() {
     return (
       <div key={p} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={`Plano ${p + 1}: gira $${num(theta[p], 2)}$ rad por posición, $\\delta_${p + 1} = ${num(delta, 1)}°$`} />
+          <RichText text={english ? `Plane ${p + 1}: rotates $${num(theta[p], 2)}$ rad per position, $\\delta_${p + 1} = ${num(delta, 1)}°$` : `Plano ${p + 1}: gira $${num(theta[p], 2)}$ rad por posición, $\\delta_${p + 1} = ${num(delta, 1)}°$`} />
         </div>
-        <Plot x={[-2.1, 2.1]} y={[-2.1, 2.1]} height={narrow ? 230 : 250} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={`Plano ${p + 1}: la consulta y la clave giran según su posición`}>
+        <Plot x={[-2.1, 2.1]} y={[-2.1, 2.1]} height={narrow ? 230 : 250} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={english ? `Plane ${p + 1}: query and key rotate by position` : `Plano ${p + 1}: la consulta y la clave giran según su posición`}>
           <Parametric f={(a) => [Math.cos(a) * Math.hypot(...q0[p]), Math.sin(a) * Math.hypot(...q0[p])]} t={[0, 2 * Math.PI]} color={ROLE.u} width={1} opacity={0.22} dashed />
           <Parametric f={(a) => [Math.cos(a) * Math.hypot(...k0[p]), Math.sin(a) * Math.hypot(...k0[p])]} t={[0, 2 * Math.PI]} color={ROLE.v} width={1} opacity={0.22} dashed />
           <Parametric f={(a) => [rArc * Math.cos(aq + span * a), rArc * Math.sin(aq + span * a)]} t={[0, 1]} color="var(--ink-2)" width={1.75} />
@@ -128,7 +129,7 @@ export default function RopeRelativePositions() {
             r={7}
             label="\vb{q}"
             labelOffset={[qm[0] >= 0 ? 12 : -26, qm[1] >= 0 ? -8 : 14]}
-            name={`consulta q en el plano ${p + 1}`}
+            name={english ? `query q in plane ${p + 1}` : `consulta q en el plano ${p + 1}`}
             constrain={(v) => [Math.max(-2, Math.min(2, v[0])), Math.max(-2, Math.min(2, v[1]))]}
           />
           <Draggable
@@ -138,7 +139,7 @@ export default function RopeRelativePositions() {
             r={7}
             label="\vb{k}"
             labelOffset={[kn[0] >= 0 ? 12 : -26, kn[1] >= 0 ? -8 : 14]}
-            name={`clave k en el plano ${p + 1}`}
+            name={english ? `key k in plane ${p + 1}` : `clave k en el plano ${p + 1}`}
             constrain={(v) => [Math.max(-2, Math.min(2, v[0])), Math.max(-2, Math.min(2, v[1]))]}
           />
         </Plot>
@@ -162,25 +163,25 @@ export default function RopeRelativePositions() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra las puntas de $\vb{q}$ y $\vb{k}$ en cada plano. Mueve las posiciones y después **desplaza las dos a la vez**: los ángulos entre ellos y la puntuación no cambian."
+      hint={english ? String.raw`Drag the tips of $\vb{q}$ and $\vb{k}$ in each plane. Move positions and then **shift both together**: their angles and score stay fixed.` : String.raw`Arrastra las puntas de $\vb{q}$ y $\vb{k}$ en cada plano. Mueve las posiciones y después **desplaza las dos a la vez**: los ángulos entre ellos y la puntuación no cambian.`}
       controls={
         <>
-          <Slider label="Posición de la consulta $m$" value={m0} min={0} max={P - 1} step={1} onChange={(v) => { setM0(v); setShift(0); }} format={(v) => String(v)} color={ROLE.u} />
-          <Slider label="Posición de la clave $n$" value={n0} min={0} max={P - 1} step={1} onChange={(v) => { setN0(v); setShift(0); }} format={(v) => String(v)} color={ROLE.v} />
-          <Slider label="Desplazar las dos a la vez" value={s} min={lo} max={hi} step={1} onChange={setShift} format={(v) => (v > 0 ? `+${v}` : v < 0 ? `−${-v}` : '0')} color="var(--accent)" />
-          <Toggle label="Desplazar automáticamente" checked={auto} onChange={setAuto} />
-          <Slider label="Frecuencia $\theta_1$ (rad)" value={theta[0]} min={0.05} max={1.5} step={0.05} onChange={(v) => setTheta([v, theta[1]])} format={(v) => num(v, 2)} />
-          <Slider label="Frecuencia $\theta_2$ (rad)" value={theta[1]} min={0.05} max={1.5} step={0.05} onChange={(v) => setTheta([theta[0], v])} format={(v) => num(v, 2)} />
+          <Slider label={english ? 'Query position $m$' : 'Posición de la consulta $m$'} value={m0} min={0} max={P - 1} step={1} onChange={(v) => { setM0(v); setShift(0); }} format={(v) => String(v)} color={ROLE.u} />
+          <Slider label={english ? 'Key position $n$' : 'Posición de la clave $n$'} value={n0} min={0} max={P - 1} step={1} onChange={(v) => { setN0(v); setShift(0); }} format={(v) => String(v)} color={ROLE.v} />
+          <Slider label={english ? 'Shift both together' : 'Desplazar las dos a la vez'} value={s} min={lo} max={hi} step={1} onChange={setShift} format={(v) => (v > 0 ? `+${v}` : v < 0 ? `−${-v}` : '0')} color="var(--accent)" />
+          <Toggle label={english ? 'Shift automatically' : 'Desplazar automáticamente'} checked={auto} onChange={setAuto} />
+          <Slider label={english ? String.raw`Frequency $\theta_1$ (rad)` : String.raw`Frecuencia $\theta_1$ (rad)`} value={theta[0]} min={0.05} max={1.5} step={0.05} onChange={(v) => setTheta([v, theta[1]])} format={(v) => num(v, 2)} />
+          <Slider label={english ? String.raw`Frequency $\theta_2$ (rad)` : String.raw`Frecuencia $\theta_2$ (rad)`} value={theta[1]} min={0.05} max={1.5} step={0.05} onChange={(v) => setTheta([theta[0], v])} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Posiciones $(m, n)$ y distancia $n - m$" value={`(${m}, ${n}),  ${n - m < 0 ? '−' : ''}${Math.abs(n - m)}`} />
-          <Readout label="Puntuación $\vb{q}_m\T\vb{k}_n$" value={num(sNow, 3)} emphasis />
-          <Readout label="Aportación del plano 1 + plano 2" value={`${num(planeNow[0], 2)} + ${num(planeNow[1], 2)}`} />
-          <Readout label={`Puntuación sin desplazar $(${m0}, ${n0})$`} value={num(sRef, 3)} />
+          <Readout label={english ? 'Positions $(m, n)$ and distance $n - m$' : 'Posiciones $(m, n)$ y distancia $n - m$'} value={`(${m}, ${n}),  ${n - m < 0 ? '−' : ''}${Math.abs(n - m)}`} />
+          <Readout label={english ? String.raw`Score $\vb{q}_m\T\vb{k}_n$` : String.raw`Puntuación $\vb{q}_m\T\vb{k}_n$`} value={num(sNow, 3)} emphasis />
+          <Readout label={english ? 'Plane 1 + plane 2 contributions' : 'Aportación del plano 1 + plano 2'} value={`${num(planeNow[0], 2)} + ${num(planeNow[1], 2)}`} />
+          <Readout label={`${english ? 'Unshifted score' : 'Puntuación sin desplazar'} $(${m0}, ${n0})$`} value={num(sRef, 3)} />
           <Callout tone={same ? 'good' : 'info'}>
-            <RichText text={same ? 'Mismo $n - m$, misma puntuación: $\\mat{R}_m\\T\\mat{R}_n = \\mat{R}_{n-m}$.' : 'Has cambiado la distancia $n - m$, y con ella los ángulos y la puntuación.'} />
+            <RichText text={english ? (same ? 'Same $n - m$, same score: $\\mat{R}_m\\T\\mat{R}_n = \\mat{R}_{n-m}$.' : 'You changed distance $n - m$, and with it the angles and score.') : (same ? 'Mismo $n - m$, misma puntuación: $\\mat{R}_m\\T\\mat{R}_n = \\mat{R}_{n-m}$.' : 'Has cambiado la distancia $n - m$, y con ella los ángulos y la puntuación.')} />
           </Callout>
         </>
       }
@@ -189,27 +190,27 @@ export default function RopeRelativePositions() {
       <div style={{ ...grid2, marginTop: '0.7rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Puntuaciones entre posiciones: fila $m$, columna $n$. Cada diagonal es constante (matriz de Toeplitz; azul positivo, naranja negativo)`} />
+            <RichText text={english ? 'Scores between positions: row $m$, column $n$. Each diagonal is constant (Toeplitz matrix; blue positive, orange negative)' : 'Puntuaciones entre posiciones: fila $m$, columna $n$. Cada diagonal es constante (matriz de Toeplitz; azul positivo, naranja negativo)'} />
           </div>
-          <MatrixHeat M={T} maxCell={24} hiRows={[m]} hiCols={[n]} outline={diagCells} rowLabel={(i) => String(i)} colLabel={(j) => String(j)} ariaLabel="Matriz de puntuaciones entre posiciones; las diagonales son constantes" />
+          <MatrixHeat M={T} maxCell={24} hiRows={[m]} hiCols={[n]} outline={diagCells} rowLabel={(i) => String(i)} colLabel={(j) => String(j)} ariaLabel={english ? 'Position score matrix; diagonals are constant' : 'Matriz de puntuaciones entre posiciones; las diagonales son constantes'} />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="La puntuación como función de la distancia $d = n - m$ (la primera fila y columna de la Toeplitz)" />
+            <RichText text={english ? 'Score as a function of distance $d = n - m$ (first Toeplitz row and column)' : 'La puntuación como función de la distancia $d = n - m$ (la primera fila y columna de la Toeplitz)'} />
           </div>
-          <BarEditor values={lagVals} domain={[-lagMax * 1.1, lagMax * 1.1]} height={narrow ? 140 : 170} color={ROLE.w} tickLabel={lagLabel} ariaLabel="Puntuación según la distancia entre posiciones" front={lagFront} />
+          <BarEditor locale={locale} values={lagVals} domain={[-lagMax * 1.1, lagMax * 1.1]} height={narrow ? 140 : 170} color={ROLE.w} tickLabel={lagLabel} ariaLabel={english ? 'Score by distance between positions' : 'Puntuación según la distancia entre posiciones'} front={lagFront} />
           <div style={{ ...svgText, marginTop: '0.2rem', fontSize: 12 }}>
-            <RichText text="Con $\vb{q}$ y $\vb{k}$ iguales en todas las posiciones, solo cambia el ángulo, que es $d\theta_p$ más una constante." />
+            <RichText text={english ? String.raw`With $\vb{q}$ and $\vb{k}$ fixed at every position, only the angle changes: $d\theta_p$ plus a constant.` : String.raw`Con $\vb{q}$ y $\vb{k}$ iguales en todas las posiciones, solo cambia el ángulo, que es $d\theta_p$ más una constante.`} />
           </div>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'consulta $\\vb{q}_m = \\mat{R}_m\\vb{q}$', color: ROLE.u, kind: 'arrow' },
-            { label: 'clave $\\vb{k}_n = \\mat{R}_n\\vb{k}$', color: ROLE.v, kind: 'arrow' },
-            { label: 'ángulo $\\delta_p$ entre ellas', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'posición actual', color: 'var(--accent)', kind: 'dot' },
+            { label: english ? 'query $\\vb{q}_m = \\mat{R}_m\\vb{q}$' : 'consulta $\\vb{q}_m = \\mat{R}_m\\vb{q}$', color: ROLE.u, kind: 'arrow' },
+            { label: english ? 'key $\\vb{k}_n = \\mat{R}_n\\vb{k}$' : 'clave $\\vb{k}_n = \\mat{R}_n\\vb{k}$', color: ROLE.v, kind: 'arrow' },
+            { label: english ? 'angle $\\delta_p$ between them' : 'ángulo $\\delta_p$ entre ellas', color: 'var(--ink-2)', kind: 'line' },
+            { label: english ? 'current position' : 'posición actual', color: 'var(--accent)', kind: 'dot' },
           ]}
         />
       </div>

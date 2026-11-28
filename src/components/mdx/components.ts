@@ -19,8 +19,10 @@ import NumericExercise from '@/components/exercises/NumericExercise.astro';
 import CodeExercise from '@/components/exercises/CodeExercise.astro';
 import ProofExercise from '@/components/exercises/ProofExercise.astro';
 import Derivation from '@/components/exercises/Derivation.astro';
+import LocalizedLink from '@/components/mdx/LocalizedLink.astro';
 
 export const mdxComponents = {
+  a: LocalizedLink,
   CodeCell,
   Definition,
   Theorem,

@@ -40,7 +40,8 @@ function makeCenters(seed: number): Vec2[] {
   return pts;
 }
 
-export default function RandomCodingSpheres() {
+export default function RandomCodingSpheres({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const clip = useId().replace(/:/g, '');
   const [R, setR] = useState(0.42);
@@ -98,10 +99,10 @@ export default function RandomCodingSpheres() {
 
   const regime =
     R <= Rd
-      ? { tone: 'good' as const, text: `$R$ está por debajo de $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$: el presupuesto cabe con margen, la cobertura media $\\rho$ decae exponencialmente con $n$ y el error lo dominan los ruidos raros que se salen de la bola. Sube $n$ y mira cómo cae.` }
+      ? { tone: 'good' as const, text: en ? `$R$ is below $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$: the budget fits with room, mean coverage $\\rho$ decays exponentially with $n$, and rare noise outside the ball dominates error. Increase $n$ and watch it fall.` : `$R$ está por debajo de $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$: el presupuesto cabe con margen, la cobertura media $\\rho$ decae exponencialmente con $n$ y el error lo dominan los ruidos raros que se salen de la bola. Sube $n$ y mira cómo cae.` }
       : R <= C
-        ? { tone: 'info' as const, text: `Entre $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$ y $C = ${num(C, 3)}$: a esta longitud el presupuesto puede cuadrar aún por poco, pero con esta holgura la cobertura $\\rho$ crece exponencialmente con $n$ y las bolas acaban por no caber. La tasa es alcanzable: baja $\\delta$ (y sube $n$ para que el ruido siga dentro de la bola).` }
-        : { tone: 'warn' as const, text: `$R > C = ${num(C, 3)}$: no caben con ninguna holgura. El ruido ocupa al menos $2^{n h_2(\\varepsilon)}$ secuencias por palabra y $nR + n h_2(\\varepsilon) > n$. El error tiende a 1.` };
+        ? { tone: 'info' as const, text: en ? `Between $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$ and $C = ${num(C, 3)}$: at this length the budget may barely fit, but with this slack coverage $\\rho$ grows exponentially with $n$ and the balls eventually cannot fit. The rate is achievable: reduce $\\delta$ (and increase $n$ to keep noise inside the ball).` : `Entre $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$ y $C = ${num(C, 3)}$: a esta longitud el presupuesto puede cuadrar aún por poco, pero con esta holgura la cobertura $\\rho$ crece exponencialmente con $n$ y las bolas acaban por no caber. La tasa es alcanzable: baja $\\delta$ (y sube $n$ para que el ruido siga dentro de la bola).` }
+        : { tone: 'warn' as const, text: en ? `$R > C = ${num(C, 3)}$: they cannot fit with any slack. Noise occupies at least $2^{n h_2(\\varepsilon)}$ sequences per word and $nR + n h_2(\\varepsilon) > n$. Error tends to 1.` : `$R > C = ${num(C, 3)}$: no caben con ninguna holgura. El ruido ocupa al menos $2^{n h_2(\\varepsilon)}$ secuencias por palabra y $nR + n h_2(\\varepsilon) > n$. El error tiende a 1.` };
 
   const W = 300;
   const sq = (v: number) => px(v * W);
@@ -112,25 +113,25 @@ export default function RandomCodingSpheres() {
   return (
     <Widget
       onReset={reset}
-      hint="Sube la tasa $R$ hasta que las bolas se solapen; después sube $n$ con $R$ a cada lado del umbral discontinuo y compara."
+      hint={en ? "Increase rate $R$ until balls overlap; then increase $n$ with $R$ on each side of the dashed threshold and compare." : "Sube la tasa $R$ hasta que las bolas se solapen; después sube $n$ con $R$ a cada lado del umbral discontinuo y compara."}
       controls={
         <>
-          <Slider label="Tasa $R$ (bits por uso)" value={R} min={0.02} max={0.98} step={0.01} onChange={setR} format={(v) => num(v, 2)} color="var(--viz-1)" />
-          <Slider label="Longitud $n$" value={t} min={0} max={1} step={0.005} onChange={setT} format={() => String(n)} />
-          <Slider label="Ruido del canal, $\varepsilon$" value={eps} min={0.01} max={0.3} step={0.01} onChange={setEps} format={(v) => num(v, 2)} />
-          <Slider label="Holgura del radio, $\delta$" value={delta} min={0.005} max={0.1} step={0.005} onChange={setDelta} format={(v) => num(v, 3)} color="var(--viz-3)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otro código aleatorio</Button>
+          <Slider label={en ? "Rate $R$ (bits per use)" : "Tasa $R$ (bits por uso)"} value={R} min={0.02} max={0.98} step={0.01} onChange={setR} format={(v) => num(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Length $n$" : "Longitud $n$"} value={t} min={0} max={1} step={0.005} onChange={setT} format={() => String(n)} />
+          <Slider label={en ? "Channel noise, $\\varepsilon$" : "Ruido del canal, $\\varepsilon$"} value={eps} min={0.01} max={0.3} step={0.01} onChange={setEps} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Radius slack, $\\delta$" : "Holgura del radio, $\\delta$"} value={delta} min={0.005} max={0.1} step={0.005} onChange={setDelta} format={(v) => num(v, 3)} color="var(--viz-3)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another random code' : 'Otro código aleatorio'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Capacidad $C$" value={`${num(C, 3)} bits`} emphasis />
-          <Readout label="Radio de la bola $r$" value={String(b.r)} color="var(--viz-3)" />
-          <Readout label="Palabras $M = 2^{nR}$" value={nR < 13 ? String(Math.round(2 ** nR)) : `2^{${num(nR, 0)}}`} tex={nR >= 13} color="var(--viz-1)" />
-          <Readout label="Volumen de una bola $V$" value={`2^{${num(b.log2V, 1)}}`} tex color="var(--viz-3)" />
-          <Readout label="Cobertura media $\rho$" value={Number.isFinite(l2rho) ? `2^{${num(l2rho, 1)}}` : '0'} tex />
-          <Readout label="Ruido fuera de la bola" value={b.pOut < 1e-4 ? b.pOut.toExponential(1).replace('-', '−') : num(b.pOut, 4)} />
-          <Readout label="Error medio $\bar{P}_e$" value={pe < 1e-4 ? pe.toExponential(1).replace('-', '−') : num(pe, 4)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Capacity $C$" : "Capacidad $C$"} value={`${num(C, 3)} bits`} emphasis />
+          <Readout label={en ? "Ball radius $r$" : "Radio de la bola $r$"} value={String(b.r)} color="var(--viz-3)" />
+          <Readout label={en ? "Words $M = 2^{nR}$" : "Palabras $M = 2^{nR}$"} value={nR < 13 ? String(Math.round(2 ** nR)) : `2^{${num(nR, 0)}}`} tex={nR >= 13} color="var(--viz-1)" />
+          <Readout label={en ? "Ball volume $V$" : "Volumen de una bola $V$"} value={`2^{${num(b.log2V, 1)}}`} tex color="var(--viz-3)" />
+          <Readout label={en ? "Mean coverage $\\rho$" : "Cobertura media $\\rho$"} value={Number.isFinite(l2rho) ? `2^{${num(l2rho, 1)}}` : '0'} tex />
+          <Readout label={en ? "Noise outside the ball" : "Ruido fuera de la bola"} value={b.pOut < 1e-4 ? b.pOut.toExponential(1).replace('-', '−') : num(b.pOut, 4)} />
+          <Readout label={en ? "Mean error $\\bar{P}_e$" : "Error medio $\\bar{P}_e$"} value={pe < 1e-4 ? pe.toExponential(1).replace('-', '−') : num(pe, 4)} emphasis color="var(--viz-5)" />
           <Callout tone={regime.tone}>
             <RichText text={regime.text} />
           </Callout>
@@ -140,9 +141,9 @@ export default function RandomCodingSpheres() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.9fr) minmax(0, 1.1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.1rem' }}>
-            {shown < K ? `El espacio entero: ${shown} palabras de código` : `Una ventana con ${K} de las M palabras`}
+            {shown < K ? (en ? `The full space: ${shown} codewords` : `El espacio entero: ${shown} palabras de código`) : (en ? `A window with ${K} of the M words` : `Una ventana con ${K} de las M palabras`)}
           </div>
-          <svg viewBox={`0 0 ${W} ${W}`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label="Mapa de densidad: discos con el área relativa de las bolas de ruido alrededor de cada palabra de código">
+          <svg viewBox={`0 0 ${W} ${W}`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label={en ? "Density map: discs with relative area of noise balls around each codeword" : "Mapa de densidad: discos con el área relativa de las bolas de ruido alrededor de cada palabra de código"}>
             <defs>
               <clipPath id={`win-${clip}`}>
                 <rect x={0} y={0} width={W} height={W} />
@@ -182,8 +183,8 @@ export default function RandomCodingSpheres() {
             </text>
           </svg>
           <div style={{ marginTop: '0.5rem' }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.1rem' }}>Presupuesto de volumen, en bits</div>
-            <svg viewBox={`0 0 ${BW} 44`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label="Barra apilada: bits que gastan las palabras de código y las bolas frente a los n bits del espacio">
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.1rem' }}>{en ? 'Volume budget, in bits' : 'Presupuesto de volumen, en bits'}</div>
+            <svg viewBox={`0 0 ${BW} 44`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label={en ? "Stacked bar: bits used by codewords and balls versus n bits of space" : "Barra apilada: bits que gastan las palabras de código y las bolas frente a los n bits del espacio"}>
               <rect x={0} y={6} width={bx(nR)} height={16} fill="var(--viz-1)" opacity={0.75} />
               <rect x={bx(nR)} y={6} width={px(Math.max(0, bx(used) - bx(nR)))} height={16} fill="var(--viz-3)" opacity={0.75} />
               {used > n && <rect x={bx(n)} y={6} width={px(bx(used) - bx(n))} height={16} fill="none" stroke="var(--viz-8)" strokeWidth={2} />}
@@ -198,7 +199,7 @@ export default function RandomCodingSpheres() {
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, 1]} y={[Y_MIN, 0.15]} equal={false} height={narrow ? 250 : 320} grid={false} ticks={false} axes={false} margin={{ left: 40, bottom: 34, top: 10, right: 12 }} ariaLabel="Probabilidad de error del código aleatorio frente a la tasa, en escala logarítmica">
+          <Plot x={[0, 1]} y={[Y_MIN, 0.15]} equal={false} height={narrow ? 250 : 320} grid={false} ticks={false} axes={false} margin={{ left: 40, bottom: 34, top: 10, right: 12 }} ariaLabel={en ? "Random-code error probability versus rate on a logarithmic scale" : "Probabilidad de error del código aleatorio frente a la tasa, en escala logarítmica"}>
             {[0, -1, -2, -3, -4, -5, -6].map((k) => (
               <g key={k}>
                 <Segment from={[0, k]} to={[1, k]} color="var(--viz-grid)" width={1} />
@@ -208,7 +209,7 @@ export default function RandomCodingSpheres() {
             {[0, 0.25, 0.5, 0.75, 1].map((r) => (
               <Label key={r} at={[r, Y_MIN]} text={num(r, 2)} offset={[r === 0 ? 8 : r === 1 ? -8 : 0, 12]} size={11} color="var(--viz-text)" />
             ))}
-            <Label at={[0.5, Y_MIN]} text="tasa R (bits por uso)" offset={[0, 27]} size={11.5} color="var(--ink-2)" />
+            <Label at={[0.5, Y_MIN]} text={en ? "rate R (bits per use)" : "tasa R (bits por uso)"} offset={[0, 27]} size={11.5} color="var(--ink-2)" />
             <Segment from={[C, Y_MIN]} to={[C, 0]} color="var(--ink)" width={1.6} />
             <Segment from={[Rd, Y_MIN]} to={[Rd, 0]} color="var(--viz-3)" width={1.4} dashed />
             {curves.map((c) => (
@@ -234,10 +235,10 @@ export default function RandomCodingSpheres() {
           </Plot>
           <Legend
             items={[
-              { label: `error medio con n = ${n}`, color: 'var(--viz-5)', kind: 'line' },
-              { label: 'otras longitudes', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 'capacidad $C$', color: 'var(--ink)', kind: 'line' },
-              { label: 'umbral con holgura $\\delta$', color: 'var(--viz-3)', kind: 'dash' },
+              { label: `${en ? 'mean error with' : 'error medio con'} n = ${n}`, color: 'var(--viz-5)', kind: 'line' },
+              { label: en ? 'other lengths' : 'otras longitudes', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'capacity $C$' : 'capacidad $C$', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'threshold with slack $\\delta$' : 'umbral con holgura $\\delta$', color: 'var(--viz-3)', kind: 'dash' },
             ]}
           />
         </div>
@@ -245,11 +246,11 @@ export default function RandomCodingSpheres() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'bola de la palabra enviada', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'bolas ajenas', color: 'var(--viz-1)', kind: 'dot' },
-            { label: `bolas ajenas que contienen y: ${hitIdx.length}`, color: 'var(--viz-8)', kind: 'dot' },
-            { label: '$nR$ bits (palabras)', color: 'var(--viz-1)', kind: 'line' },
-            { label: '$\\log_2 V$ bits (bola)', color: 'var(--viz-3)', kind: 'line' },
+            { label: en ? 'sent-word ball' : 'bola de la palabra enviada', color: 'var(--viz-3)', kind: 'dot' },
+            { label: en ? 'other balls' : 'bolas ajenas', color: 'var(--viz-1)', kind: 'dot' },
+            { label: `${en ? 'other balls containing y' : 'bolas ajenas que contienen y'}: ${hitIdx.length}`, color: 'var(--viz-8)', kind: 'dot' },
+            { label: en ? '$nR$ bits (words)' : '$nR$ bits (palabras)', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? '$\\log_2 V$ bits (ball)' : '$\\log_2 V$ bits (bola)', color: 'var(--viz-3)', kind: 'line' },
           ]}
         />
       </div>

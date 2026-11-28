@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Draggable, Legend, Plot, PointMark, Readout, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -60,7 +62,9 @@ const circle: Vec2[] = Array.from({ length: 101 }, (_, i) => {
 });
 
 /** Polos y ceros se muestran en el plano z del filtro, como inversos de las raíces en B. */
-export default function ArmaSpectrumPoles() {
+export default function ArmaSpectrumPoles({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [poleRadius, setPoleRadius] = useState(0.92);
   const [poleAngle, setPoleAngle] = useState(0.8);
   const [zeroRadius, setZeroRadius] = useState(0.55);
@@ -98,71 +102,67 @@ export default function ArmaSpectrumPoles() {
   const spectrumScale = 10 ** spectrumPower;
   const shownSpectrum = spectral?.points.map(([w, value]): Vec2 => [w, value / spectrumScale]) ?? [];
   const topSpectrum = spectrumMax / spectrumScale;
-  return <Widget layout="bottom" onReset={() => { setPoleRadius(0.92); setPoleAngle(0.8); setZeroRadius(0.55); setZeroAngle(2.1); setSeed(INITIAL_SEED); }}
-    hint="Arrastra el polo o el cero superior y observa la curva. Compara su ángulo con la frecuencia del máximo de la malla."
+  return <Widget locale={locale} layout="bottom" onReset={() => { setPoleRadius(0.92); setPoleAngle(0.8); setZeroRadius(0.55); setZeroAngle(2.1); setSeed(INITIAL_SEED); }}
+    hint={tr("Arrastra el polo o el cero superior y observa la curva. Compara su ángulo con la frecuencia del máximo de la malla.")}
     controls={<>
-      <Slider label="Módulo del polo" value={poleRadius} min={0} max={MAX_RADIUS} step={0.01} onChange={setPoleRadius} />
-      <Slider label="Ángulo del polo (rad)" value={poleAngle} min={0} max={Math.PI} step={0.01} onChange={setPoleAngle} />
-      <Slider label="Módulo del cero" value={zeroRadius} min={0} max={MAX_RADIUS} step={0.01} onChange={setZeroRadius} />
-      <Slider label="Ángulo del cero (rad)" value={zeroAngle} min={0} max={Math.PI} step={0.01} onChange={setZeroAngle} />
-      <Button onClick={() => setSeed((old) => old + 1)}>Nuevas innovaciones</Button>
+      <Slider label={tr("Módulo del polo")} value={poleRadius} min={0} max={MAX_RADIUS} step={0.01} onChange={setPoleRadius} />
+      <Slider label={tr("Ángulo del polo (rad)")} value={poleAngle} min={0} max={Math.PI} step={0.01} onChange={setPoleAngle} />
+      <Slider label={tr("Módulo del cero")} value={zeroRadius} min={0} max={MAX_RADIUS} step={0.01} onChange={setZeroRadius} />
+      <Slider label={tr("Ángulo del cero (rad)")} value={zeroAngle} min={0} max={Math.PI} step={0.01} onChange={setZeroAngle} />
+      <Button onClick={() => setSeed((old) => old + 1)}>{""}{tr("Nuevas innovaciones")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Representación AR" value={stable ? 'Causal estable' : poleRadius <= 1 + 1e-9 ? 'Frontera' : 'No estable'} />
-      <Readout label="Representación MA" value={invertible ? 'Invertible' : zeroRadius <= 1 + 1e-9 ? 'Frontera' : 'No invertible'} />
-      <Readout label="Máximo en malla: ω" value={spectral ? `${num(spectral.best[0], 3)} rad` : 'No disponible'} />
-      <Readout label="Máximo en malla: ciclos/muestra" value={spectral ? num(spectral.best[0] / (2 * Math.PI), 4) : 'No disponible'} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Representación AR")} value={stable ? tr("Causal estable") : poleRadius <= 1 + 1e-9 ? tr("Frontera") : tr("No estable")} />
+      <Readout label={tr("Representación MA")} value={invertible ? 'Invertible' : zeroRadius <= 1 + 1e-9 ? tr("Frontera") : tr("No invertible")} />
+      <Readout label={tr("Máximo en malla: ω")} value={spectral ? `${num(spectral.best[0], 3)} rad` : tr("No disponible")} />
+      <Readout label={tr("Máximo en malla: ciclos/muestra")} value={spectral ? num(spectral.best[0] / (2 * Math.PI), 4) : tr("No disponible")} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Cada punto superior tiene su conjugado inferior. En el plano z, los polos y ceros son inversos de las raíces de los polinomios en el operador de retardo B. Para p=reⁱᶿ y q=seⁱᵞ, usa φ(B)=(1−pB)(1−p̄B) y θ(B)=(1−qB)(1−q̄B), con innovaciones de varianza uno.
-    </p>
+      {"\n      "}{tr("Cada punto superior tiene su conjugado inferior. En el plano z, los polos y ceros son inversos de las raíces de los polinomios en el operador de retardo B. Para p=reⁱᶿ y q=seⁱᵞ, usa φ(B)=(1−pB)(1−p̄B) y θ(B)=(1−qB)(1−q̄B), con innovaciones de varianza uno.")}{"\n    "}</p>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 310px), 1fr))', gap: '0.8rem' }}>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>Plano de polos y ceros</p>
-        <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} equal height={240} grid="major" xStep={1} yStep={1} ariaLabel="Polos y ceros conjugados frente al círculo unidad">
+        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{""}{tr("Plano de polos y ceros")}{""}</p>
+        <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} equal height={240} grid="major" xStep={1} yStep={1} ariaLabel={tr("Polos y ceros conjugados frente al círculo unidad")}>
           <Curve points={circle} color="var(--ink-2)" width={1.4} dashed />
           <PointMark at={[poleTop[0], -poleTop[1]]} color="var(--viz-1)" r={5} />
           <PointMark at={[zeroTop[0], -zeroTop[1]]} color="var(--viz-2)" r={5} hollow />
-          <Draggable value={poleTop} onChange={(p) => setPolar(p, setPoleRadius, setPoleAngle)} color="var(--viz-1)" name="Polo superior" />
-          <Draggable value={zeroTop} onChange={(p) => setPolar(p, setZeroRadius, setZeroAngle)} color="var(--viz-2)" name="Cero superior" />
+          <Draggable value={poleTop} onChange={(p) => setPolar(p, setPoleRadius, setPoleAngle)} color="var(--viz-1)" name={tr("Polo superior")} />
+          <Draggable value={zeroTop} onChange={(p) => setPolar(p, setZeroRadius, setZeroAngle)} color="var(--viz-2)" name={tr("Cero superior")} />
         </Plot>
-        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Parte real horizontal; parte imaginaria vertical</div>
+        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Parte real horizontal; parte imaginaria vertical")}{""}</div>
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>Densidad espectral teórica</p>
+        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{""}{tr("Densidad espectral teórica")}{""}</p>
         {spectral ? <>
-          <Plot x={[-0.65, Math.PI + 0.16]} y={[-0.25 * topSpectrum, 1.1 * topSpectrum]} axes={false} equal={false} height={240} grid="major" margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Densidad espectral bilateral mostrada entre cero y pi">
+          <Plot x={[-0.65, Math.PI + 0.16]} y={[-0.25 * topSpectrum, 1.1 * topSpectrum]} axes={false} equal={false} height={240} grid="major" margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Densidad espectral bilateral mostrada entre cero y pi")}>
             <Labels xTicks={[0, Math.PI / 4, Math.PI / 2, 3 * Math.PI / 4, Math.PI]} yTicks={[0, topSpectrum / 2, topSpectrum]} xAt={0} labelY={-0.15 * topSpectrum} xDigits={1} />
             <Curve points={shownSpectrum} color="var(--viz-3)" width={2} />
           </Plot>
           <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-            Frecuencia angular ω, radianes por muestra{ spectrumPower ? `; densidad dividida por 10^${spectrumPower}` : '' }
+            {"\n            "}{tr("Frecuencia angular ω, radianes por muestra")}{""}{ spectrumPower ? `${en ? "; density divided by 10^" : "; densidad dividida por 10^"}${spectrumPower}` : '' }
           </div>
-        </> : <p style={{ padding: '1rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>No se representa la densidad estacionaria causal: el polo alcanza o supera el círculo unidad.</p>}
+        </> : <p style={{ padding: '1rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("No se representa la densidad estacionaria causal: el polo alcanza o supera el círculo unidad.")}{""}</p>}
       </div>
     </div>
     <Legend items={[
-      { label: 'Polos conjugados', color: 'var(--viz-1)', kind: 'dot' },
-      { label: 'Ceros conjugados', color: 'var(--viz-2)', kind: 'dot' },
-      { label: 'Densidad teórica', color: 'var(--viz-3)', kind: 'line' },
+      { label: tr("Polos conjugados"), color: 'var(--viz-1)', kind: 'dot' },
+      { label: tr("Ceros conjugados"), color: 'var(--viz-2)', kind: 'dot' },
+      { label: tr("Densidad teórica"), color: 'var(--viz-3)', kind: 'line' },
     ]} />
-    <p style={{ margin: '0.7rem 0.4rem 0.3rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Trayectoria simulada con estas mismas raíces</p>
-    <Plot x={[-35, N + 5]} y={[pathMin - 2.5 * pathPadding, pathMax + pathPadding]} axes={false} grid="major" xStep={50} equal={false} height={210} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Trayectoria simulada del filtro ARMA">
+    <p style={{ margin: '0.7rem 0.4rem 0.3rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Trayectoria simulada con estas mismas raíces")}{""}</p>
+    <Plot x={[-35, N + 5]} y={[pathMin - 2.5 * pathPadding, pathMax + pathPadding]} axes={false} grid="major" xStep={50} equal={false} height={210} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Trayectoria simulada del filtro ARMA")}>
       <Labels xTicks={[0, 50, 100, 150]} yTicks={[pathMin, (pathMin + pathMax) / 2, pathMax]} xAt={0} labelY={pathMin - 1.5 * pathPadding} />
       <Curve points={shownPath.map((value, i): Vec2 => [i + 1, value])} color="var(--viz-1)" width={1.5} />
     </Plot>
     <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-      Tiempo de la trayectoria{pathPower ? `; valores divididos por 10^${pathPower}` : ''}
+      {"\n      "}{tr("Tiempo de la trayectoria")}{""}{pathPower ? `${en ? "; values divided by 10^" : "; valores divididos por 10^"}${pathPower}` : ''}
     </div>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      Para la representación causal estable, f(ω)=|θ(e⁻ⁱω)/φ(e⁻ⁱω)|²/(2π), con ω entre −π y π. Se muestra solo 0≤ω≤π porque la densidad es par; integrar ambas mitades da la varianza. La cuadrícula del gráfico tiene {FREQUENCIES + 1} frecuencias y el máximo indicado es discreto. Una frecuencia ν en ciclos por muestra equivale a ω/(2π), y su periodo es 1/ν si ν&gt;0.
-    </p>
+      {"\n      "}{tr("Para la representación causal estable, f(ω)=|θ(e⁻ⁱω)/φ(e⁻ⁱω)|²/(2π), con ω entre −π y π. Se muestra solo 0≤ω≤π porque la densidad es par; integrar ambas mitades da la varianza. La cuadrícula del gráfico tiene")}{" "}{FREQUENCIES + 1} {" "}{tr("frecuencias y el máximo indicado es discreto. Una frecuencia ν en ciclos por muestra equivale a ω/(2π), y su periodo es 1/ν si ν>0.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Un polo cerca del círculo puede acentuar frecuencias próximas a su ángulo y un cero puede atenuarlas; el máximo depende de todos los factores y no coincide necesariamente con el ángulo del polo. El filtro causal es estable si el módulo del polo es menor que uno; la representación MA es invertible si el módulo del cero es menor que uno. Si hay factores comunes pueden cancelarse; aquí se clasifica la representación mostrada antes de cancelarlos.
-    </p>
+      {"\n      "}{tr("Un polo cerca del círculo puede acentuar frecuencias próximas a su ángulo y un cero puede atenuarlas; el máximo depende de todos los factores y no coincide necesariamente con el ángulo del polo. El filtro causal es estable si el módulo del polo es menor que uno; la representación MA es invertible si el módulo del cero es menor que uno. Si hay factores comunes pueden cancelarse; aquí se clasifica la representación mostrada antes de cancelarlos.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      La simulación usa innovaciones normales con semilla, arranque en cero y, para polos estables, descarta {BURN} pasos. Cerca de la frontera ese quemado puede no eliminar el transitorio. Fuera de la región estable se muestra solo la trayectoria desde cero y no se atribuye una densidad estacionaria causal a esa representación.
-    </p>
+      {"\n      "}{tr("La simulación usa innovaciones normales con semilla, arranque en cero y, para polos estables, descarta")}{" "}{BURN} {" "}{tr("pasos. Cerca de la frontera ese quemado puede no eliminar el transitorio. Fuera de la región estable se muestra solo la trayectoria desde cero y no se atribuye una densidad estacionaria causal a esa representación.")}{"\n    "}</p>
   </Widget>;
 }

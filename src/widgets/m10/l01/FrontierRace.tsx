@@ -92,7 +92,7 @@ function polyline(g: Grid, cells: number[], cs: number) {
   return cells.map((c) => center(g, c, cs).join(',')).join(' ');
 }
 
-function Panel({ g, data, T, cs, onPaint }: { g: Grid; data: PanelData; T: number; cs: number; onPaint: (i: number, first: boolean) => void }) {
+function Panel({ g, data, T, cs, onPaint, en }: { g: Grid; data: PanelData; T: number; cs: number; onPaint: (i: number, first: boolean) => void; en: boolean }) {
   const W = g.w * cs;
   const H = g.h * cs;
   const tr = data.tr;
@@ -155,10 +155,10 @@ function Panel({ g, data, T, cs, onPaint }: { g: Grid; data: PanelData; T: numbe
   };
 
   let status: string;
-  if (!done) status = `${fmtCount(t)} generados · memoria ${fmtCount(memNow)}`;
-  else if (tr.found) status = `${tr.path.length - 1} pasos · coste ${tr.cost}`;
-  else if (tr.aborted) status = `abortado: más de ${fmtCount(CAP)} nodos`;
-  else status = 'sin solución';
+  if (!done) status = `${fmtCount(t)} ${en ? "generated · memory" : "generados · memoria"} ${fmtCount(memNow)}`;
+  else if (tr.found) status = `${tr.path.length - 1} ${en ? "steps · cost" : "pasos · coste"} ${tr.cost}`;
+  else if (tr.aborted) status = en ? `aborted: over ${fmtCount(CAP)} nodes` : `abortado: más de ${fmtCount(CAP)} nodos`;
+  else status = (en ? "no solution" : "sin solución");
 
   return (
     <div style={{ minWidth: 0 }}>
@@ -224,14 +224,15 @@ function Panel({ g, data, T, cs, onPaint }: { g: Grid; data: PanelData; T: numbe
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0 0.75rem', font: '400 0.72rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
         <span>gen. {fmtCount(t)}{done ? '' : ` / ${tr.total >= CAP ? '≥' : ''}${fmtCount(tr.total)}`}</span>
         <span>exp. {fmtCount(expNow)}</span>
-        <span>mem. pico {fmtCount(tr.peak)}</span>
-        {iterNow >= 0 && <span>límite {iterNow}</span>}
+        <span>{en ? "peak mem." : "mem. pico"} {fmtCount(tr.peak)}</span>
+        {iterNow >= 0 && <span>{en ? "limit" : "límite"} {iterNow}</span>}
       </div>
     </div>
   );
 }
 
-export default function FrontierRace() {
+export default function FrontierRace({locale = 'es'}: {locale?: 'es' | 'en'} = {}) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('maze');
   const [grid, setGrid] = useState<Grid>(() => parseGrid(PRESETS.maze.rows));
   const [tool, setTool] = useState<Tool>('wall');
@@ -247,12 +248,12 @@ export default function FrontierRace() {
     const u = ucs(grid);
     const i = iddfs(grid, CAP);
     return [
-      { key: 'bfs', title: 'Anchura (BFS)', sub: 'cola FIFO', kind: 'graph', tr: b },
-      { key: 'ucs', title: 'Coste uniforme', sub: 'montículo por g', kind: 'graph', tr: u },
-      { key: 'dfs', title: 'Profundidad (DFS)', sub: 'pila LIFO', kind: 'graph', tr: d },
-      { key: 'id', title: 'Profundización iterativa', sub: 'árbol, sin explorados', kind: 'id', tr: i },
+      { key: 'bfs', title: (en ? "Breadth-first (BFS)" : "Anchura (BFS)"), sub: (en ? "FIFO queue" : "cola FIFO"), kind: 'graph', tr: b },
+      { key: 'ucs', title: (en ? "Uniform-cost" : "Coste uniforme"), sub: (en ? "heap by g" : "montículo por g"), kind: 'graph', tr: u },
+      { key: 'dfs', title: (en ? "Depth-first (DFS)" : "Profundidad (DFS)"), sub: (en ? "LIFO stack" : "pila LIFO"), kind: 'graph', tr: d },
+      { key: 'id', title: (en ? "Iterative deepening" : "Profundización iterativa"), sub: (en ? "tree, no explored set" : "árbol, sin explorados"), kind: 'id', tr: i },
     ];
-  }, [grid]);
+  }, [grid, en]);
 
   const Tmax = Math.max(...panels.map((x) => x.tr.total));
   const T = Math.round(Math.pow(Tmax + 1, p) - 1);
@@ -317,32 +318,32 @@ export default function FrontierRace() {
     if (p < 1) return null;
     const parts: string[] = [];
     if (bT.found && uT.found && bT.cost > uT.cost)
-      parts.push(`BFS encuentra el camino con menos pasos (${bT.path.length - 1}) pero cuesta ${bT.cost}; coste uniforme da ${uT.path.length - 1} pasos y coste ${uT.cost}.`);
-    if (dT.found && bT.found && dT.path.length > bT.path.length) parts.push(`DFS devuelve ${dT.path.length - 1} pasos donde bastaban ${bT.path.length - 1}.`);
-    if (iT.found) parts.push(`IDDFS genera ${fmtCount(iT.total)} nodos (${(iT.total / bT.total).toFixed(1)} veces los de BFS) con una memoria pico de ${iT.peak} frente a ${bT.peak}.`);
-    if ((iT as IdTrace).aborted) parts.push(`IDDFS supera ${fmtCount(CAP)} nodos sin llegar: sin conjunto de explorados, cada camino simple distinto es un nodo distinto.`);
-    if (!bT.found) parts.push('La meta es inalcanzable.');
+      parts.push(en ? `BFS finds the fewest-step path (${bT.path.length - 1}) but costs ${bT.cost}; uniform-cost takes ${uT.path.length - 1} steps and costs ${uT.cost}.` : `BFS encuentra el camino con menos pasos (${bT.path.length - 1}) pero cuesta ${bT.cost}; coste uniforme da ${uT.path.length - 1} pasos y coste ${uT.cost}.`);
+    if (dT.found && bT.found && dT.path.length > bT.path.length) parts.push(en ? `DFS returns ${dT.path.length - 1} steps where ${bT.path.length - 1} would suffice.` : `DFS devuelve ${dT.path.length - 1} pasos donde bastaban ${bT.path.length - 1}.`);
+    if (iT.found) parts.push(en ? `IDDFS generates ${fmtCount(iT.total)} nodes (${(iT.total / bT.total).toFixed(1)} times BFS) with peak memory ${iT.peak} versus ${bT.peak}.` : `IDDFS genera ${fmtCount(iT.total)} nodos (${(iT.total / bT.total).toFixed(1)} veces los de BFS) con una memoria pico de ${iT.peak} frente a ${bT.peak}.`);
+    if ((iT as IdTrace).aborted) parts.push(en ? `IDDFS exceeds ${fmtCount(CAP)} nodes without reaching the goal: without an explored set, each distinct simple path is a distinct node.` : `IDDFS supera ${fmtCount(CAP)} nodos sin llegar: sin conjunto de explorados, cada camino simple distinto es un nodo distinto.`);
+    if (!bT.found) parts.push((en ? "The goal is unreachable." : "La meta es inalcanzable."));
     return parts.join(' ');
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => load('maze')}
-      hint="Pinta muros o barro (coste 5) arrastrando sobre cualquier panel, mueve el inicio y la meta, y pulsa «Carrera»."
+      hint={en ? "Paint walls or mud (cost 5) by dragging on any panel, move the start and goal, and press “Race”." : "Pinta muros o barro (coste 5) arrastrando sobre cualquier panel, mueve el inicio y la meta, y pulsa «Carrera»."}
       controls={
         <>
-          <Select label="Mapa" value={preset} options={Object.keys(PRESETS).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={load} />
+          <Select label={en ? "Map" : "Mapa"} value={preset} options={Object.keys(PRESETS).map((k) => ({ value: k, label: en ? ({maze:'Maze with mud',perfect:'Acyclic maze',open:'Open room'} as Record<string,string>)[k] : PRESETS[k].label }))} onChange={load} />
           <Segmented
-            label="Herramienta"
+            label={en ? "Tool" : "Herramienta"}
             value={tool}
             onChange={setTool}
             options={[
-              { value: 'wall', label: 'Muro' },
-              { value: 'mud', label: 'Barro' },
-              { value: 'erase', label: 'Borrar' },
-              { value: 'start', label: 'Inicio' },
-              { value: 'goal', label: 'Meta' },
+              { value: 'wall', label: (en ? "Wall" : "Muro") },
+              { value: 'mud', label: (en ? "Mud" : "Barro") },
+              { value: 'erase', label: (en ? "Erase" : "Borrar") },
+              { value: 'start', label: (en ? "Start" : "Inicio") },
+              { value: 'goal', label: (en ? "Goal" : "Meta") },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -353,16 +354,16 @@ export default function FrontierRace() {
                 setPlaying(!playing);
               }}
             >
-              {playing ? 'Pausa' : 'Carrera'}
+              {playing ? (en ? "Pause" : "Pausa") : (en ? "Race" : "Carrera")}
             </Button>
           </div>
-          <Slider label="Reloj (escala logarítmica)" value={p} min={0} max={1} step={0.001} onChange={(v) => { setPlaying(false); setP(v); }} format={() => `${fmtCount(T)} nodos`} />
+          <Slider label={en ? "Clock (logarithmic scale)" : "Reloj (escala logarítmica)"} value={p} min={0} max={1} step={0.001} onChange={(v) => { setPlaying(false); setP(v); }} format={() => `${fmtCount(T)} ${en ? "nodes" : "nodos"}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos generados por cada búsqueda" value={fmtCount(T)} emphasis />
-          <Readout label={`Coste óptimo (barro = ${MUD_COST})`} value={uT.found ? String(uT.cost) : '−'} />
+          <Readout label={en ? "Nodes generated by each search" : "Nodos generados por cada búsqueda"} value={fmtCount(T)} emphasis />
+          <Readout label={`${en ? "Optimal cost (mud" : "Coste óptimo (barro"} = ${MUD_COST})`} value={uT.found ? String(uT.cost) : '−'} />
           {callout && (
             <Callout tone="info">
               <RichText text={callout} />
@@ -373,17 +374,17 @@ export default function FrontierRace() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap, width: '100%' } as CSSProperties}>
         {panels.map((d) => (
-          <Panel key={d.key} g={grid} data={d} T={T} cs={cs} onPaint={onPaint} />
+          <Panel en={en} key={d.key} g={grid} data={d} T={T} cs={cs} onPaint={onPaint} />
         ))}
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'expandido (en IDDFS, más intenso cuantas más visitas en la iteración)', color: C.exp, kind: 'area' },
-            { label: 'frontera', color: C.front, kind: 'area' },
-            { label: 'camino devuelto', color: C.path, kind: 'line' },
-            { label: 'rama actual de IDDFS', color: C.dfsLine, kind: 'line' },
-            { label: `barro, coste ${MUD_COST}`, color: C.mud, kind: 'area' },
+            { label: (en ? "expanded (in IDDFS, darker for more visits in the iteration)" : "expandido (en IDDFS, más intenso cuantas más visitas en la iteración)"), color: C.exp, kind: 'area' },
+            { label: (en ? "frontier" : "frontera"), color: C.front, kind: 'area' },
+            { label: (en ? "returned path" : "camino devuelto"), color: C.path, kind: 'line' },
+            { label: (en ? "current IDDFS branch" : "rama actual de IDDFS"), color: C.dfsLine, kind: 'line' },
+            { label: `${en ? "mud, cost" : "barro, coste"} ${MUD_COST}`, color: C.mud, kind: 'area' },
           ]}
         />
       </div>

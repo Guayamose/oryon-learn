@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Polygon, Segment, Draggable, Select, Toggle, Readout, Callout, RichText, Legend, useNarrow, clamp, type Vec2 } from '@/widgets/kit';
 import { baryWeights, baryEval, splineMoments, splineEval, pchipSlopes, hermiteEval, PlotText, sci, sup } from './lib';
@@ -84,7 +85,9 @@ function overshoot(f: (t: number) => number, y: number[]): number {
 
 const FLOOR = -5;
 
-export default function SplineVsPolynomial() {
+export default function SplineVsPolynomial({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const methodLabel = (m: Method) => locale === 'en' && m === 'poly' ? 'degree 7 polynomial' : META[m].label;
   const [preset, setPreset] = useState<PresetKey>('cdf');
   const [y, setY] = useState<number[]>(PRESETS.cdf.y);
   const [k, setK] = useState(4);
@@ -105,46 +108,46 @@ export default function SplineVsPolynomial() {
   const visible = METHODS.filter((m) => show[m]);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setPreset('cdf');
         setY(PRESETS.cdf.y);
         setK(4);
         setShow({ poly: true, nat: true, nak: true, pchip: true });
       }}
-      hint="Arrastra un punto en vertical y mira abajo hasta dónde llega su influencia con cada método. Prueba el escalón y el pico."
+      hint={tr("Arrastra un punto en vertical y mira abajo hasta dónde llega su influencia con cada método. Prueba el escalón y el pico.", "Drag a point vertically and see below how far its influence reaches for each method. Try the step and the peak.")}
       controls={
         <>
           <Select
-            label="Datos"
+            label={tr("Datos", "Data")}
             value={preset}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((p) => ({ value: p, label: PRESETS[p].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((p) => ({ value: p, label: locale === 'en' ? ({ cdf: 'Monotone table with a jump', step: 'Step', smooth: 'Smooth data', peak: 'Isolated peak' })[p] : PRESETS[p].label }))}
             onChange={(p) => {
               setPreset(p);
               setY(PRESETS[p].y);
             }}
           />
           {METHODS.map((m) => (
-            <Toggle key={m} label={META[m].label} checked={show[m]} onChange={(v) => setShow((s) => ({ ...s, [m]: v }))} color={META[m].color} />
+            <Toggle key={m} label={methodLabel(m)} checked={show[m]} onChange={(v) => setShow((s) => ({ ...s, [m]: v }))} color={META[m].color} />
           ))}
         </>
       }
       readouts={
         <>
           {visible.map((m) => (
-            <Readout key={m} label={`Sobrepaso: ${META[m].label}`} value={over[m] < 1e-12 ? '0' : over[m].toFixed(3)} color={META[m].color} />
+            <Readout key={m} label={`${tr('Sobrepaso', 'Overshoot')}: ${methodLabel(m)}`} value={over[m] < 1e-12 ? '0' : over[m].toFixed(3)} color={META[m].color} />
           ))}
           {far >= 0 &&
             visible.map((m) => (
-              <Readout key={`f${m}`} label={`Influencia de $y_{${k}}$ en ${farLabel}: ${META[m].label}`} value={infl[m][far] < 1e-12 ? '0' : sci(infl[m][far], 2)} color={META[m].color} />
+              <Readout key={`f${m}`} label={`${tr('Influencia de', 'Influence of')} $y_{${k}}$ ${tr('en', 'on')} ${farLabel}: ${methodLabel(m)}`} value={infl[m][far] < 1e-12 ? '0' : sci(infl[m][far], 2)} color={META[m].color} />
             ))}
           <Callout tone="info">
-            <RichText text="El sobrepaso es cuánto se sale la curva del intervalo $[\min(y_i, y_{i+1}), \max(y_i, y_{i+1})]$ de cada tramo. PCHIP da siempre 0." />
+            <RichText text={tr("El sobrepaso es cuánto se sale la curva del intervalo $[\\min(y_i, y_{i+1}), \\max(y_i, y_{i+1})]$ de cada tramo. PCHIP da siempre 0.", "Overshoot measures how far the curve leaves $[\\min(y_i, y_{i+1}), \\max(y_i, y_{i+1})]$ on each segment. PCHIP always gives 0.")} />
           </Callout>
         </>
       }
     >
-      <Plot x={DOM} y={[yMin, yMax]} equal={false} height={narrow ? 250 : 320} grid ticks={!narrow} xStep={1} yStep={0.5} ariaLabel="Ocho puntos arrastrables y cuatro interpolantes">
+      <Plot x={DOM} y={[yMin, yMax]} equal={false} height={narrow ? 250 : 320} grid ticks={!narrow} xStep={1} yStep={0.5} ariaLabel={tr("Ocho puntos arrastrables y cuatro interpolantes", "Eight draggable points and four interpolants")}>
         <Polygon points={[[DOM[0], yMin], [0, yMin], [0, yMax], [DOM[0], yMax]]} fill="var(--ink-3)" fillOpacity={0.08} width={0} stroke="none" />
         <Polygon points={[[7, yMin], [DOM[1], yMin], [DOM[1], yMax], [7, yMax]]} fill="var(--ink-3)" fillOpacity={0.08} width={0} stroke="none" />
         {visible.map((m) => (
@@ -165,14 +168,14 @@ export default function SplineVsPolynomial() {
             snap={0.01}
             color={j === k ? 'var(--ink)' : 'var(--ink-2)'}
             r={j === k ? 7 : 6}
-            name={`dato y${j}`}
+            name={`${tr('dato', 'data point')} y${j}`}
           />
         ))}
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text={`Influencia de $y_{${k}}$ en cada intervalo: $\\max |\\partial s / \\partial y_{${k}}|$ (escala logarítmica)`} />
+        <RichText text={`${tr('Influencia de', 'Influence of')} $y_{${k}}$ ${tr('en cada intervalo', 'on each interval')}: $\\max |\\partial s / \\partial y_{${k}}|$ (${tr('escala logarítmica', 'log scale')})`} />
       </div>
-      <Plot x={DOM} y={[FLOOR - 0.9, 0.6]} equal={false} height={narrow ? 160 : 180} grid={false} axes={false} ticks={false} ariaLabel="Influencia del punto movido en cada intervalo">
+      <Plot x={DOM} y={[FLOOR - 0.9, 0.6]} equal={false} height={narrow ? 160 : 180} grid={false} axes={false} ticks={false} ariaLabel={tr("Influencia del punto movido en cada intervalo", "Influence of the moved point on each interval")}>
         {[0, -1, -2, -3, -4].map((e) => (
           <g key={e}>
             <Segment from={[0, e]} to={[7, e]} color="var(--viz-grid)" width={1} />
@@ -199,7 +202,7 @@ export default function SplineVsPolynomial() {
         ))}
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
-        <Legend items={visible.map((m) => ({ label: META[m].label, color: META[m].color, kind: 'line' as const }))} />
+        <Legend items={visible.map((m) => ({ label: methodLabel(m), color: META[m].color, kind: 'line' as const }))} />
       </div>
     </Widget>
   );

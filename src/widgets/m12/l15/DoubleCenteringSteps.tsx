@@ -82,7 +82,10 @@ function heat(v: number, mx: number) {
   return `color-mix(in srgb, ${c} ${Math.round(a * 55)}%, transparent)`;
 }
 
-export default function DoubleCenteringSteps() {
+export default function DoubleCenteringSteps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const titles = ['Distance table', 'Square the entries', 'Subtract each column mean', 'Subtract each row mean', 'Multiply by −1/2', 'Spectral decomposition', 'Coordinates'];
+  const notes = ['This is all the method knows: neither coordinates nor axes.', 'Squaring turns distances into sums of coordinate squares: δᵢⱼ² = ‖xᵢ‖² + ‖xⱼ‖² − 2xᵢᵀxⱼ.', 'Each column mean is removed: the term ‖xⱼ‖² disappears, leaving the centered row-dependent squared norm and −2(xᵢ − x̄)ᵀxⱼ.', 'Both norm terms now vanish, leaving −2xᵢᵀxⱼ for centered coordinates.', 'B is the Gram matrix of centered coordinates, B = XcXcᵀ, if distances are Euclidean.', 'For Euclidean distances, each positive eigenvalue is the sum of squared centered coordinates along a principal axis (n times its variance using divisor n); a negative one is a warning.', 'Columns vₖ√λₖ, with negative eigenvalues replaced by zero, give map coordinates.'];
   const [preset, setPreset] = useState<Preset>('plane');
   const st = useStepper(STEPS.length, { interval: 1400 });
   const narrow = useNarrow();
@@ -110,43 +113,43 @@ export default function DoubleCenteringSteps() {
         st.reset();
         setPreset('plane');
       }}
-      hint="Avanza con el reproductor o con las flechas y fíjate en qué cambia en cada paso. En «Distancias imposibles» aparece un autovalor negativo."
+      hint={en ? "Advance with the player or arrows and see what changes at each step. “Impossible distances” yield a negative eigenvalue." : "Avanza con el reproductor o con las flechas y fíjate en qué cambia en cada paso. En «Distancias imposibles» aparece un autovalor negativo."}
       controls={
         <>
           <Segmented
-            label="Conjunto de distancias"
+            label={en ? "Distance set" : "Conjunto de distancias"}
             value={preset}
             onChange={(v: Preset) => {
               setPreset(v);
               st.reset();
             }}
             options={[
-              { value: 'line', label: 'En una recta' },
-              { value: 'plane', label: 'En el plano' },
-              { value: 'bad', label: 'Imposibles' },
+              { value: 'line', label: (en ? 'On a line' : 'En una recta') },
+              { value: 'plane', label: (en ? 'In the plane' : 'En el plano') },
+              { value: 'bad', label: (en ? 'Impossible' : 'Imposibles') },
             ]}
           />
-          <Player stepper={st} label={(s) => `Paso ${s + 1} de ${STEPS.length}: ${STEPS[s].title}`} />
+          <Player stepper={st} label={(s) => `${en ? "Step" : "Paso"} ${s + 1} ${en ? "of" : "de"} ${STEPS.length}: ${en ? titles[s] : STEPS[s].title}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Traza de $\mat{B}$ · $\frac1n\sum_{i<j}\delta_{ij}^2$" value={`${num(m.trace, 3)} · ${num(m.D2.flat().reduce((s, v) => s + v, 0) / (2 * m.n), 3)}`} />
-          <ValueList label={<RichText text="Autovalores de $\mat{B}$" />} values={m.lam.map((v) => ({ text: Math.abs(v) < 1e-9 ? '0' : num(v, 2), color: v < -1e-9 ? 'var(--viz-8)' : undefined, strong: v < -1e-9 }))} />
+          <Readout label={en ? "Trace of $\\mat{B}$ · $\\frac1n\\sum_{i<j}\\delta_{ij}^2$" : "Traza de $\\mat{B}$ · $\\frac1n\\sum_{i<j}\\delta_{ij}^2$"} value={`${num(m.trace, 3)} · ${num(m.D2.flat().reduce((s, v) => s + v, 0) / (2 * m.n), 3)}`} />
+          <ValueList label={<RichText text={en ? "Eigenvalues of $\\mat{B}$" : "Autovalores de $\\mat{B}$"} />} values={m.lam.map((v) => ({ text: Math.abs(v) < 1e-9 ? '0' : num(v, 2), color: v < -1e-9 ? 'var(--viz-8)' : undefined, strong: v < -1e-9 }))} />
           <Callout tone={negMass > 1e-9 ? 'warn' : 'info'}>
-            <RichText text={step >= 5 && negMass > 1e-9 ? `Hay un autovalor negativo (suma ${num(negMass, 3)}): no existe ninguna configuración euclídea con estas distancias, y el mapa solo las aproxima.` : STEPS[step].note} />
+            <RichText text={step >= 5 && negMass > 1e-9 ? (en ? `There is a negative eigenvalue (sum ${num(negMass, 3)}): no Euclidean configuration has these distances, so the map only approximates them.` : `Hay un autovalor negativo (suma ${num(negMass, 3)}): no existe ninguna configuración euclídea con estas distancias, y el mapa solo las aproxima.`) : en ? notes[step] : STEPS[step].note} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
-        <LiveTex tex={String.raw`\text{Paso ${step + 1}.}\quad ${STEPS[step].tex}`} />
+        <LiveTex tex={String.raw`\text{${en ? "Step" : "Paso"} ${step + 1}.}\quad ${STEPS[step].tex}`} />
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.8rem', alignItems: 'start', marginTop: '0.4rem' }}>
           <div style={{ minWidth: 0, overflowX: 'auto' }}>
             <div style={panel}>
-              <RichText text={step < 5 ? STEPS[step].title : 'Matriz $\\mat{B}$ del paso 5'} />
+              <RichText text={step < 5 ? (en ? titles[step] : STEPS[step].title) : (en ? '$\\mat{B}$ matrix from step 5' : 'Matriz $\\mat{B}$ del paso 5')} />
             </div>
-            <table style={{ borderCollapse: 'collapse', fontFamily: 'var(--font-sans)', fontSize: '0.8rem', fontVariantNumeric: 'tabular-nums' }} aria-label="Matriz del paso actual">
+            <table style={{ borderCollapse: 'collapse', fontFamily: 'var(--font-sans)', fontSize: '0.8rem', fontVariantNumeric: 'tabular-nums' }} aria-label={en ? "Current step matrix" : "Matriz del paso actual"}>
               <tbody>
                 {mat.map((row, i) => (
                   <tr key={i}>
@@ -162,7 +165,7 @@ export default function DoubleCenteringSteps() {
             </table>
             {side && (
               <div style={{ ...panel, fontWeight: 400, marginTop: '0.3rem' }}>
-                <RichText text={step === 2 ? 'Columna gris: media de cada columna, restada a toda la columna.' : 'Columna gris: media de cada fila (ya tras el paso anterior), restada a toda la fila.'} />
+                <RichText text={step === 2 ? (en ? 'Gray column: each column mean, subtracted from the whole column.' : 'Columna gris: media de cada columna, restada a toda la columna.') : (en ? 'Gray column: each row mean (after the previous step), subtracted from the whole row.' : 'Columna gris: media de cada fila (ya tras el paso anterior), restada a toda la fila.')} />
               </div>
             )}
           </div>
@@ -172,23 +175,23 @@ export default function DoubleCenteringSteps() {
                 <RichText
                   text={
                     step === 0
-                      ? `Tabla de $n = ${m.n}$ puntos. ${preset === 'bad' ? 'Ojo: $\\delta_{13} = 3 > \\delta_{12} + \\delta_{23} = 2$.' : 'Sale de coordenadas que el método no ve.'}`
+                      ? `${en ? "Table of" : "Tabla de"} $n = ${m.n}$ ${en ? "points" : "puntos"}. ${preset === 'bad' ? (en ? 'Note: $\\delta_{13} = 3 > \\delta_{12} + \\delta_{23} = 2$.' : 'Ojo: $\\delta_{13} = 3 > \\delta_{12} + \\delta_{23} = 2$.') : (en ? 'It comes from coordinates unseen by the method.' : 'Sale de coordenadas que el método no ve.')}`
                       : step === 1
-                        ? 'Cada entrada es el cuadrado de la anterior.'
+                        ? (en ? 'Each entry is the square of the previous one.' : 'Cada entrada es el cuadrado de la anterior.')
                         : step === 2
-                          ? 'Los valores positivos se colorean en azul y los negativos en rojo.'
+                          ? (en ? 'Positive values are blue and negative values red.' : 'Los valores positivos se colorean en azul y los negativos en rojo.')
                           : step === 3
-                            ? 'La matriz ya es simétrica y sus filas y columnas suman cero: $\\mat{J}\\mat{D}^{(2)}\\mat{J}\\,\\vb{1} = \\vb{0}$.'
-                            : 'Ahora la entrada $(i, j)$ es $\\vb{x}_i\\T\\vb{x}_j$ de las coordenadas centradas, si existen.'
+                            ? (en ? 'The matrix is now symmetric and rows and columns sum to zero: $\\mat{J}\\mat{D}^{(2)}\\mat{J}\\,\\vb{1} = \\vb{0}$.' : 'La matriz ya es simétrica y sus filas y columnas suman cero: $\\mat{J}\\mat{D}^{(2)}\\mat{J}\\,\\vb{1} = \\vb{0}$.')
+                            : (en ? 'Entry $(i, j)$ is now $\\vb{x}_i\\T\\vb{x}_j$ of centered coordinates, if they exist.' : 'Ahora la entrada $(i, j)$ es $\\vb{x}_i\\T\\vb{x}_j$ de las coordenadas centradas, si existen.')
                   }
                 />
               </div>
             ) : step === 5 ? (
               <>
                 <div style={panel}>
-                  <RichText text="Autovalores de $\mat{B}$" />
+                  <RichText text={en ? "Eigenvalues of $\\mat{B}$" : "Autovalores de $\\mat{B}$"} />
                 </div>
-                <ChartFrame c={cS} xTicks={m.lam.map((_, i) => i + 1)} ariaLabel="Autovalores de B">
+                <ChartFrame c={cS} xTicks={m.lam.map((_, i) => i + 1)} ariaLabel={en ? "Eigenvalues of B" : "Autovalores de B"}>
                   {m.lam.map((v, i) => {
                     const y0 = cS.sy(0);
                     const y1 = cS.sy(v);
@@ -198,9 +201,9 @@ export default function DoubleCenteringSteps() {
               </>
             ) : (
               <>
-                <div style={panel}>Coordenadas recuperadas{m.X ? ' (puntos) y originales (aros)' : ''}</div>
+                <div style={panel}>{en ? "Recovered coordinates" : "Coordenadas recuperadas"}{m.X ? (en ? ' (points) and originals (rings)' : ' (puntos) y originales (aros)') : ''}</div>
                 <div ref={wRef} style={{ minWidth: 0 }}>
-                  <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Configuración recuperada" style={{ display: 'block', maxWidth: '100%' }}>
+                  <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Recovered configuration" : "Configuración recuperada"} style={{ display: 'block', maxWidth: '100%' }}>
                     {m.X &&
                       m.X.map((x, i) => (
                         <circle key={`o${i}`} cx={fb.sx(x[0])} cy={fb.sy(x[1])} r={8} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} />
@@ -217,8 +220,8 @@ export default function DoubleCenteringSteps() {
                 </div>
                 <Legend
                   items={[
-                    { label: 'MDS (girado y reflejado sobre los originales)', color: 'var(--viz-1)', kind: 'dot' },
-                    ...(m.X ? [{ label: 'puntos originales', color: 'var(--ink-2)', kind: 'dot' as const }] : []),
+                    { label: (en ? 'MDS (rotated and reflected onto the originals)' : 'MDS (girado y reflejado sobre los originales)'), color: 'var(--viz-1)', kind: 'dot' },
+                    ...(m.X ? [{ label: (en ? 'original points' : 'puntos originales'), color: 'var(--ink-2)', kind: 'dot' as const }] : []),
                   ]}
                 />
               </>

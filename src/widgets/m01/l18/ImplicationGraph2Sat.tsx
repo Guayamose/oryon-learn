@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Toggle, Button, Readout, Callout, RichText, Legend, useTween, useWidth } from '@/widgets/kit';
 import { tarjan, bfsPath, edgeGeom, arrowHead, sub, r2, GATE_COLORS, type Pt } from './lib';
 
@@ -27,7 +28,8 @@ const litLabel = (l: number) => `${l < 0 ? '¬' : ''}x${sub(Math.abs(l))}`;
 const litTex = (l: number) => `${l < 0 ? '\\lnot ' : ''}x_{${Math.abs(l)}}`;
 const ckey = (c: Cl) => [...c].sort((a, b) => a - b).join(',');
 
-export default function ImplicationGraph2Sat() {
+export default function ImplicationGraph2Sat({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [pk, setPk] = useState<string>('ciclo');
   const [n, setN] = useState(PRESETS.ciclo.n);
   const [cls, setCls] = useState<Cl[]>(PRESETS.ciclo.cls);
@@ -143,41 +145,42 @@ export default function ImplicationGraph2Sat() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         load('ciclo');
         setCond(false);
       }}
-      hint="Pasa el ratón por una cláusula para ver sus dos aristas; quítala con ✕ o añade otras. Cambia a la vista de condensación."
+      hint={en ? 'Hover over a clause to see its two edges; remove it with ✕ or add others. Switch to condensation view.' : 'Pasa el ratón por una cláusula para ver sus dos aristas; quítala con ✕ o añade otras. Cambia a la vista de condensación.'}
       controls={
         <>
           <Select
-            label="Instancia"
+            label={en ? 'Instance' : 'Instancia'}
             value={pk}
-            options={[...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: p.label })), ...(pk === 'custom' ? [{ value: 'custom', label: 'Modificada por ti' }] : [])]}
+            options={[...Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: en ? p.label.replace('Ciclo de equivalencias', 'Cycle of equivalences').replace('Contradicción corta', 'Short contradiction').replace('Satisfacible, 5 variables', 'Satisfiable, 5 variables').replace('Contradicción larga', 'Long contradiction') : p.label })), ...(pk === 'custom' ? [{ value: 'custom', label: en ? 'Modified by you' : 'Modificada por ti' }] : [])]}
             onChange={(k) => {
               if (k !== 'custom') load(k);
             }}
           />
-          <Toggle label="Vista de condensación (orden topológico)" checked={cond} onChange={setCond} />
+          <Toggle label={en ? 'Condensation view (topological order)' : 'Vista de condensación (orden topológico)'} checked={cond} onChange={setCond} />
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.4rem', alignItems: 'end' }}>
             <Select label="Literal" value={la} options={litOptions} onChange={setLa} />
-            <Select label="o literal" value={lb} options={litOptions} onChange={setLb} />
+            <Select label={en ? 'or literal' : 'o literal'} value={lb} options={litOptions} onChange={setLb} />
           </div>
-          <Button onClick={addClause}>Añadir la cláusula</Button>
+          <Button onClick={addClause}>{en ? 'Add clause' : 'Añadir la cláusula'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Cláusulas / aristas" value={`${cls.length} / ${g.edges.length}`} />
-          <Readout label="Componentes fuertemente conexas" value={String(g.nc)} />
+          <Readout label={en ? 'Clauses / edges' : 'Cláusulas / aristas'} value={`${cls.length} / ${g.edges.length}`} />
+          <Readout label={en ? 'Strongly connected components' : 'Componentes fuertemente conexas'} value={String(g.nc)} />
           {g.bad >= 0 ? (
             <Callout tone="warn">
-              <RichText text={`**Insatisfacible.** $x_{${g.bad + 1}}$ y $\\lnot x_{${g.bad + 1}}$ están en la misma componente. Ciclo: $${cycleTex}$. Si $x_{${g.bad + 1}}$ fuera verdadera, la cadena obligaría a $\\lnot x_{${g.bad + 1}}$, y al revés.`} />
+              <RichText text={en ? `**Unsatisfiable.** $x_{${g.bad + 1}}$ and $\\lnot x_{${g.bad + 1}}$ are in the same component. Cycle: $${cycleTex}$. If $x_{${g.bad + 1}}$ were true, the chain would force $\\lnot x_{${g.bad + 1}}$, and vice versa.` : `**Insatisfacible.** $x_{${g.bad + 1}}$ y $\\lnot x_{${g.bad + 1}}$ están en la misma componente. Ciclo: $${cycleTex}$. Si $x_{${g.bad + 1}}$ fuera verdadera, la cadena obligaría a $\\lnot x_{${g.bad + 1}}$, y al revés.`} />
             </Callout>
           ) : (
             <Callout tone="good">
               <RichText
-                text={`**Satisfacible.** Cada $x_i$ es verdadera si su componente va después que la de $\\lnot x_i$ en el orden topológico: ${g.assign.map((v, i) => `$x_{${i + 1}} = ${v ? 1 : 0}$`).join(', ')}. Comprobación: ${g.ok ? 'las ' + cls.length + ' cláusulas se cumplen ✓' : 'falla alguna cláusula ✗'}.`}
+                text={en ? `**Satisfiable.** Each $x_i$ is true if its component comes after that of $\\lnot x_i$ in topological order: ${g.assign.map((v, i) => `$x_{${i + 1}} = ${v ? 1 : 0}$`).join(', ')}. Check: ${g.ok ? `all ${cls.length} clauses hold ✓` : 'a clause fails ✗'}.` : `**Satisfacible.** Cada $x_i$ es verdadera si su componente va después que la de $\\lnot x_i$ en el orden topológico: ${g.assign.map((v, i) => `$x_{${i + 1}} = ${v ? 1 : 0}$`).join(', ')}. Comprobación: ${g.ok ? 'las ' + cls.length + ' cláusulas se cumplen ✓' : 'falla alguna cláusula ✗'}.`}
               />
             </Callout>
           )}
@@ -185,7 +188,7 @@ export default function ImplicationGraph2Sat() {
       }
     >
       <div ref={wref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Grafo de implicaciones con sus componentes fuertemente conexas">
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label={en ? 'Implication graph with strongly connected components' : 'Grafo de implicaciones con sus componentes fuertemente conexas'}>
           {g.edges.map((e, i) => {
             const geo = edgeGeom(P[e.u], P[e.v], R, R + 2, 16);
             const inCyc = cycEdges.has(`${e.u}>${e.v}`);
@@ -242,7 +245,7 @@ export default function ImplicationGraph2Sat() {
               <RichText text={`$(${litTex(c[0])} \\lor ${litTex(c[1])})$`} />
               <button
                 type="button"
-                aria-label="Quitar la cláusula"
+                aria-label={en ? 'Remove clause' : 'Quitar la cláusula'}
                 onClick={() => {
                   setCls(cls.filter((_, j) => j !== i));
                   setPk('custom');
@@ -256,19 +259,19 @@ export default function ImplicationGraph2Sat() {
           ))}
         </div>
         <div style={{ marginTop: '0.55rem', font: '0.84rem var(--font-sans)', color: 'var(--ink)' }}>
-          <RichText text={`Condensación en orden topológico: ${order.map((s) => `$\\{${s}\\}$`).join(' → ')}`} />
+          <RichText text={`${en ? 'Condensation in topological order' : 'Condensación en orden topológico'}: ${order.map((s) => `$\\{${s}\\}$`).join(' → ')}`} />
         </div>
         {hot !== null && cls[hot] && (
           <div style={{ marginTop: '0.3rem', font: '0.84rem var(--font-sans)', color: 'var(--ink)' }}>
-            <RichText text={`$(${litTex(cls[hot][0])} \\lor ${litTex(cls[hot][1])})$ equivale a $${litTex(-cls[hot][0])} \\to ${litTex(cls[hot][1])}$ y a $${litTex(-cls[hot][1])} \\to ${litTex(cls[hot][0])}$.`} />
+            <RichText text={`$(${litTex(cls[hot][0])} \\lor ${litTex(cls[hot][1])})$ ${en ? 'is equivalent to' : 'equivale a'} $${litTex(-cls[hot][0])} \\to ${litTex(cls[hot][1])}$ ${en ? 'and' : 'y a'} $${litTex(-cls[hot][1])} \\to ${litTex(cls[hot][0])}$.`} />
           </div>
         )}
         <div style={{ marginTop: '0.45rem' }}>
           <Legend
             items={[
-              { label: 'componente con varios literales', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'arista entre componentes', color: 'var(--ink-3)', kind: 'line' },
-              { label: 'ciclo x ⇝ ¬x ⇝ x', color: 'var(--viz-8)', kind: 'line' },
+              { label: en ? 'component with several literals' : 'componente con varios literales', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'edge between components' : 'arista entre componentes', color: 'var(--ink-3)', kind: 'line' },
+              { label: en ? 'cycle x ⇝ ¬x ⇝ x' : 'ciclo x ⇝ ¬x ⇝ x', color: 'var(--viz-8)', kind: 'line' },
             ]}
           />
         </div>

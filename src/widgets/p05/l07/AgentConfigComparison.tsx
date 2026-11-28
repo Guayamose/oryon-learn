@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Segment, PointMark, Legend, Select, Readout, rng, num, pct, useNarrow } from '@/widgets/kit';
 import recorded from './AgentConfigData.json';
@@ -40,7 +41,10 @@ function summarize(config: Config): Summary {
 }
 
 /** Visualiza resultados reales y un bootstrap pareado sobre tareas, no sobre llamadas. */
-export default function AgentConfigComparison({ data = recorded as ComparisonData }: { data?: ComparisonData }) {
+export default function AgentConfigComparison({ data = recorded as ComparisonData, locale = 'es' }: { data?: ComparisonData; locale?: Locale }) {
+  const en = locale === 'en';
+  const useDefaultEnglish = en && data === recorded;
+  const configLabel = ({ id, label }: Config) => useDefaultEnglish && /^bm25_top[13]$/.test(id) ? `BM25 top ${id.at(-1)}, 2 steps` : label;
   const [leftId, setLeftId] = useState('');
   const [rightId, setRightId] = useState('');
   const [taskId, setTaskId] = useState('');
@@ -61,47 +65,47 @@ export default function AgentConfigComparison({ data = recorded as ComparisonDat
   const costStep = Math.ceil(roughStep / tickUnit) * tickUnit;
   const reset = () => { setLeftId(''); setRightId(''); setTaskId(''); };
 
-  if (!left || !right) return <Widget hint="Ejecuta el laboratorio para obtener configuraciones comparables.">
-    <p style={{ color: 'var(--ink-2)', margin: 0 }}>Hacen falta resultados de al menos dos configuraciones para dibujar la comparación.</p>
+  if (!left || !right) return <Widget hint={en ? "The lab supplies runs for comparable configurations." : "Ejecuta el laboratorio para obtener configuraciones comparables."}>
+    <p style={{ color: 'var(--ink-2)', margin: 0 }}>{en ? "The comparison requires results from at least two configurations." : "Hacen falta resultados de al menos dos configuraciones para dibujar la comparación."}</p>
   </Widget>;
-  const options = summaries.map(({ config }) => ({ value: config.id, label: config.label }));
+  const options = summaries.map(({ config }) => ({ value: config.id, label: configLabel(config) }));
   return <Widget layout="bottom" onReset={reset}
-    hint="Elige dos configuraciones y compara su diferencia emparejando las mismas tareas."
-    controls={<><Select label="Configuración A" value={left.config.id} options={options} onChange={setLeftId} /><Select label="Configuración B" value={right.config.id} options={options} onChange={setRightId} /></>}
+    hint={en ? "Choose two configurations and compare them on matched tasks." : "Elige dos configuraciones y compara su diferencia emparejando las mismas tareas."}
+    controls={<><Select label={en ? "Configuration A" : "Configuración A"} value={left.config.id} options={options} onChange={setLeftId} /><Select label={en ? "Configuration B" : "Configuración B"} value={right.config.id} options={options} onChange={setRightId} /></>}
     readouts={<>
-      <Readout label="Tareas emparejadas" value={String(differences.length)} />
-      <Readout label="Éxito A menos B" value={paired ? `${num(100 * paired.average, 1)} puntos porcentuales` : 'sin tareas comunes'} emphasis />
-      <Readout label="IC bootstrap pareado del 95 %" value={paired ? `${num(100 * paired.ci[0], 1)} a ${num(100 * paired.ci[1], 1)} puntos` : 'no calculable'} />
+      <Readout label={en ? "Matched tasks" : "Tareas emparejadas"} value={String(differences.length)} />
+      <Readout label={en ? "Success A minus B" : "Éxito A menos B"} value={paired ? (en ? `${num(100 * paired.average, 1)} percentage points` : `${num(100 * paired.average, 1)} puntos porcentuales`) : (en ? "no shared tasks" : "sin tareas comunes")} emphasis />
+      <Readout label={en ? "Paired 95% bootstrap CI" : "IC bootstrap pareado del 95 %"} value={paired ? (en ? `${num(100 * paired.ci[0], 1)} to ${num(100 * paired.ci[1], 1)} points` : `${num(100 * paired.ci[0], 1)} a ${num(100 * paired.ci[1], 1)} puntos`) : (en ? "unavailable" : "no calculable")} />
     </>}
   >
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0 0 0.5rem' }}>{data.description}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0 0 0.5rem' }}>{useDefaultEnglish ? 'Exploratory measurements on 60 external SciFact training claims balanced between support and contradiction, with two BM25 configurations and two seeds per task. The measurements characterize this external sample.' : data.description}</p>
     <Plot x={[0, maxCost]} y={[-0.08, 1.08]} equal={false} height={narrow ? 260 : 320} xStep={costStep} yStep={0.25}
-      xLabel="Tokens reportados por ejecución" yLabel="Éxito por tarea" margin={{ left: 46, right: 20, top: 16, bottom: 48 }}
-      ariaLabel="Éxito y coste reportado por configuración">
+      xLabel={en ? "Reported tokens per run" : "Tokens reportados por ejecución"} yLabel={en ? "Success per task" : "Éxito por tarea"} margin={{ left: 46, right: 20, top: 16, bottom: 48 }}
+      ariaLabel={en ? "Success and reported cost by configuration" : "Éxito y coste reportado por configuración"}>
       {summaries.map((item, i) => item.cost === null ? null : <g key={item.config.id}>
         <Segment from={[item.cost, item.ci[0]]} to={[item.cost, item.ci[1]]} color={`var(--viz-${i % 6 + 1})`} width={2} />
         <PointMark at={[item.cost, item.success]} color={`var(--viz-${i % 6 + 1})`} r={6} />
       </g>)}
     </Plot>
-    <Legend items={summaries.map((item, i) => ({ label: item.config.label, color: `var(--viz-${i % 6 + 1})`, kind: 'dot' as const }))} />
+    <Legend items={summaries.map((item, i) => ({ label: configLabel(item.config), color: `var(--viz-${i % 6 + 1})`, kind: 'dot' as const }))} />
     <div style={{ color: 'var(--ink)', fontSize: 'var(--text-xs)' }}>
-      {summaries.map((item) => <p key={item.config.id} style={{ margin: '0.35rem 0' }}><strong>{item.config.label}:</strong> {pct(item.success)} de éxito medio por tarea; intervalo {pct(item.ci[0])} a {pct(item.ci[1])}; {item.cost === null ? `coste desconocido, faltan contadores en ${item.missing} ejecuciones` : `${num(item.cost, 1)} tokens reportados por ejecución`}.</p>)}
+      {summaries.map((item) => <p key={item.config.id} style={{ margin: '0.35rem 0' }}><strong>{configLabel(item.config)}:</strong> {pct(item.success)} {en ? 'mean success per task' : 'de éxito medio por tarea'}; {en ? 'interval' : 'intervalo'} {pct(item.ci[0])} {en ? 'to' : 'a'} {pct(item.ci[1])}; {item.cost === null ? (en ? `unknown cost, token counts missing in ${item.missing} runs` : `coste desconocido, faltan contadores en ${item.missing} ejecuciones`) : `${num(item.cost, 1)} ${en ? 'reported tokens per run' : 'tokens reportados por ejecución'}` }.</p>)}
     </div>
     {paired && <>
-      <p style={{ margin: '0.75rem 0 0', color: 'var(--ink)', fontWeight: 650 }}>Diferencia A menos B en las mismas tareas</p>
+      <p style={{ margin: '0.75rem 0 0', color: 'var(--ink)', fontWeight: 650 }}>{en ? "Difference A minus B on the same tasks" : "Diferencia A menos B en las mismas tareas"}</p>
       <Plot x={[-1.08, 1.08]} y={[0, 1]} equal={false} height={150} xStep={0.5} yStep={5}
-        xLabel="Diferencia media" margin={{ left: 38, right: 16, top: 12, bottom: 42 }}
-        ariaLabel="Intervalo bootstrap para la diferencia pareada">
+        xLabel={en ? "Mean difference" : "Diferencia media"} margin={{ left: 38, right: 16, top: 12, bottom: 42 }}
+        ariaLabel={en ? "Bootstrap interval for the paired difference" : "Intervalo bootstrap para la diferencia pareada"}>
         <Segment from={[paired.ci[0], 0.5]} to={[paired.ci[1], 0.5]} color="var(--ink-2)" width={3} />
         <PointMark at={[paired.average, 0.5]} color="var(--ink)" r={6} />
       </Plot>
       <p style={{ margin: '0.2rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
-        Punto: diferencia media sobre las tareas emparejadas. Barra: intervalo bootstrap pareado del 95 %. La línea vertical marca la diferencia cero.
+        {en ? "The point marks the mean difference across matched tasks. The bar shows the paired 95% bootstrap interval. The vertical line marks zero difference." : "Punto: diferencia media sobre las tareas emparejadas. Barra: intervalo bootstrap pareado del 95 %. La línea vertical marca la diferencia cero."}
       </p>
-      <p style={{ margin: '0.6rem 0 0.3rem', color: 'var(--ink)', fontWeight: 650 }}>Diferencia por tarea</p>
-      <div role="group" aria-label="Seleccionar tarea emparejada" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
+      <p style={{ margin: '0.6rem 0 0.3rem', color: 'var(--ink)', fontWeight: 650 }}>{en ? "Difference by task" : "Diferencia por tarea"}</p>
+      <div role="group" aria-label={en ? "Select matched task" : "Seleccionar tarea emparejada"} style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
         {taskRows.map((task) => <button key={task.id} type="button" aria-pressed={selectedTask?.id === task.id}
-          aria-label={`Tarea ${task.id}: diferencia ${num(100 * task.difference, 1)} puntos porcentuales`}
+          aria-label={(en ? `Task ${task.id}: difference ${num(100 * task.difference, 1)} percentage points` : `Tarea ${task.id}: diferencia ${num(100 * task.difference, 1)} puntos porcentuales`)}
           onClick={() => setTaskId(task.id)} style={{ padding: '0.25rem 0.4rem', borderRadius: 5,
             border: `2px solid ${task.difference > 0 ? 'var(--viz-1)' : task.difference < 0 ? 'var(--viz-2)' : 'var(--line)'}`,
             color: 'var(--ink)', background: selectedTask?.id === task.id ? 'var(--surface-3)' : 'var(--viz-surface)', cursor: 'pointer', fontSize: 'var(--text-xs)' }}>
@@ -109,15 +113,15 @@ export default function AgentConfigComparison({ data = recorded as ComparisonDat
         </button>)}
       </div>
       {selectedTask && <p style={{ margin: '0.4rem 0', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
-        Tarea {selectedTask.id}: A {pct(selectedTask.left)}, B {pct(selectedTask.right)}; diferencia {num(100 * selectedTask.difference, 1)} puntos porcentuales. Cada proporción promedia las repeticiones de esa tarea.
+        {en ? <>Task {selectedTask.id}: A {pct(selectedTask.left)}, B {pct(selectedTask.right)}, difference {num(100 * selectedTask.difference, 1)} percentage points. Each proportion averages repeats of the task.</> : <>Tarea {selectedTask.id}: A {pct(selectedTask.left)}, B {pct(selectedTask.right)}; diferencia {num(100 * selectedTask.difference, 1)} puntos porcentuales. Cada proporción promedia las repeticiones de esa tarea.</>}
       </p>}
     </>}
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.45rem 0 0' }}>
-      Primero se promedian las repeticiones dentro de cada tarea; después se remuestrean tareas completas con reemplazo. El intervalo es percentil 2,5 % a 97,5 % de {BOOTSTRAPS} réplicas, semilla {SEED}, con el generador del interactivo. Sus percentiles pueden diferir ligeramente de los de la celda, que usa otro generador. El intervalo pareado usa los mismos índices de tarea para A y B y solo sus tareas comunes. Describe incertidumbre entre tareas bajo el remuestreo, no calibra variación entre semillas ni demuestra generalización a otra población. Si todas las tareas observadas tienen el mismo valor, el intervalo percentil puede colapsar sin demostrar ausencia de incertidumbre.
+      {en ? <>The calculation averages repeats within each task, then resamples whole tasks with replacement. The interval uses the 2.5th and 97.5th percentiles of {BOOTSTRAPS} replicates generated with seed {SEED}. The cell uses another generator, so its percentiles can differ slightly. Pairing draws the same task indices for A and B and uses their shared tasks. The interval describes variation across these tasks under resampling. Variation across seeds and performance on other populations require further evidence. Identical observations can collapse the interval even when uncertainty remains.</> : <>Primero se promedian las repeticiones dentro de cada tarea; después se remuestrean tareas completas con reemplazo. El intervalo es percentil 2,5 % a 97,5 % de {BOOTSTRAPS} réplicas, semilla {SEED}, con el generador del interactivo. Sus percentiles pueden diferir ligeramente de los de la celda, que usa otro generador. El intervalo pareado usa los mismos índices de tarea para A y B y solo sus tareas comunes. Describe incertidumbre entre tareas bajo el remuestreo, no calibra variación entre semillas ni demuestra generalización a otra población. Si todas las tareas observadas tienen el mismo valor, el intervalo percentil puede colapsar sin demostrar ausencia de incertidumbre.</>}
     </p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.35rem 0 0' }}>
-      El coste suma los contadores de entrada y salida reportados por llamada; la entrada reportada puede excluir prefijos cacheados. Si faltan contadores en una ejecución, no se dibuja el coste de esa configuración. Los fallos y errores registrados cuentan como no éxito.
+      {en ? "Cost sums reported input and output counts per call. Reported input may exclude cached prefixes. The configuration has a plotted cost when all its runs report counts. Recorded failures and errors count against success." : "El coste suma los contadores de entrada y salida reportados por llamada; la entrada reportada puede excluir prefijos cacheados. Si faltan contadores en una ejecución, no se dibuja el coste de esa configuración. Los fallos y errores registrados cuentan como no éxito."}
     </p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.35rem 0 0', overflowWrap: 'anywhere' }}>{data.provenance}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.35rem 0 0', overflowWrap: 'anywhere' }}>{useDefaultEnglish ? data.provenance.replace('Fuente:', 'Source:').replace('archivo', 'archive').replace('resultados', 'results').replace('protocolo', 'protocol').replace('modelo', 'model').replace('semillas', 'seeds').replace('Las filas conservan ID de tarea, semilla, acierto y suma de contadores reportados; no incluyen textos de fuente ni respuestas.', 'Rows record task ID, seed, success, and total reported tokens, with source texts and answers omitted.') : data.provenance}</p>
   </Widget>;
 }

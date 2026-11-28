@@ -50,7 +50,8 @@ function runGD(H: ReturnType<typeof hessFromEig>, h0: Vec2, eta: number, n: numb
   return out;
 }
 
-export default function CurvaturePolarDial() {
+export default function CurvaturePolarDial({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logK, setLogK] = useState(1.3);
   const [phiDeg, setPhiDeg] = useState(25);
   const [psi, setPsi] = useState(1.0);
@@ -124,38 +125,39 @@ export default function CurvaturePolarDial() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el punto azul sobre el «cacahuete» para elegir la dirección $\vb{v}$. A la derecha, sube el paso hasta el límite $2/\lambda_{\max}$ y sube $\kappa$: el descenso zigzaguea más y avanza menos."
+      hint={en ? "Drag the blue point on the “peanut” to choose the direction $\\vb{v}$. On the right, increase the step to the limit $2/\\lambda_{\\max}$ and increase $\\kappa$: descent zigzags more and advances less." : "Arrastra el punto azul sobre el «cacahuete» para elegir la dirección $\\vb{v}$. A la derecha, sube el paso hasta el límite $2/\\lambda_{\\max}$ y sube $\\kappa$: el descenso zigzaguea más y avanza menos."}
       controls={
         <>
-          <Slider label="Número de condición $\kappa = \lambda_{\max}/\lambda_{\min}$" value={logK} min={0} max={3} step={0.02} onChange={setLogK} format={(v) => num(10 ** v, kappa >= 100 ? 0 : 1)} />
-          <Slider label="Ángulo de $\vb{u}_1$" value={phiDeg} min={0} max={180} step={1} onChange={setPhiDeg} format={(v) => `${v.toFixed(0)}°`} color={ROLE.e1} />
-          <Slider label="Paso $\eta = s \cdot 2/\lambda_{\max}$" value={s} min={0.05} max={1.1} step={0.01} onChange={setS} format={(v) => `s = ${v.toFixed(2)}`} />
-          <Slider label="Iteraciones mostradas" value={nShow} min={1} max={N_MAX} step={1} onChange={setNShow} format={(v) => v.toFixed(0)} />
+          <Slider label={en ? "Condition number $\\kappa = \\lambda_{\\max}/\\lambda_{\\min}$" : "Número de condición $\\kappa = \\lambda_{\\max}/\\lambda_{\\min}$"} value={logK} min={0} max={3} step={0.02} onChange={setLogK} format={(v) => num(10 ** v, kappa >= 100 ? 0 : 1)} />
+          <Slider label={en ? "Angle of $\\vb{u}_1$" : "Ángulo de $\\vb{u}_1$"} value={phiDeg} min={0} max={180} step={1} onChange={setPhiDeg} format={(v) => `${v.toFixed(0)}°`} color={ROLE.e1} />
+          <Slider label={en ? "Step $\\eta = s \\cdot 2/\\lambda_{\\max}$" : "Paso $\\eta = s \\cdot 2/\\lambda_{\\max}$"} value={s} min={0.05} max={1.1} step={0.01} onChange={setS} format={(v) => `s = ${v.toFixed(2)}`} />
+          <Slider label={en ? "Iterations displayed" : "Iteraciones mostradas"} value={nShow} min={1} max={N_MAX} step={1} onChange={setNShow} format={(v) => v.toFixed(0)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setS(0.5)}><RichText text="$\eta = 1/\lambda_{\max}$" /></Button>
-            <Button onClick={() => setS(etaOpt / 2)}>Paso óptimo</Button>
+            <Button onClick={() => setS(etaOpt / 2)}>{en ? 'Optimal step' : 'Paso óptimo'}</Button>
             <Button onClick={() => setS(0.98)}>Casi inestable</Button>
           </div>
-          <Toggle label="Comparar con el paso óptimo" checked={showOpt} onChange={setShowOpt} color="var(--ink-2)" />
+          <Toggle label={en ? "Compare with optimal step" : "Comparar con el paso óptimo"} checked={showOpt} onChange={setShowOpt} color="var(--ink-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Curvatura en la dirección elegida $\vb{v}^\top\mat{H}\vb{v}$" value={num(kv, 3)} color={ROLE.u} emphasis />
+          <Readout label={en ? "Curvature in the chosen direction $\\vb{v}^\\top\\mat{H}\\vb{v}$" : "Curvatura en la dirección elegida $\\vb{v}^\\top\\mat{H}\\vb{v}$"} value={num(kv, 3)} color={ROLE.u} emphasis />
           <Readout label="$\lambda_{\max},\ \lambda_{\min}$" value={`${num(LAM_MAX, 2)},  ${num(lmin, 3)}`} />
-          <Readout label="Factor por paso $\max_i \abs{1 - \eta\lambda_i}$" value={num(rho(eta), 3)} />
-          <Readout label="Pasos para reducir $\norm{\vb{h}}$ por $10^3$" value={Number.isFinite(nIter) ? String(nIter) : 'no converge'} emphasis />
-          {showOpt && <Readout label="Con el paso óptimo $2/(\lambda_{\max}+\lambda_{\min})$" value={`${nIterOpt} pasos, factor ${num((kappa - 1) / (kappa + 1), 3)}`} />}
+          <Readout label={en ? "Factor per step $\\max_i \\abs{1 - \\eta\\lambda_i}$" : "Factor por paso $\\max_i \\abs{1 - \\eta\\lambda_i}$"} value={num(rho(eta), 3)} />
+          <Readout label={en ? "Steps to reduce $\\norm{\\vb{h}}$ by $10^3$" : "Pasos para reducir $\\norm{\\vb{h}}$ por $10^3$"} value={Number.isFinite(nIter) ? String(nIter) : (en ? 'does not converge' : 'no converge')} emphasis />
+          {showOpt && <Readout label={en ? "With optimal step $2/(\\lambda_{\\max}+\\lambda_{\\min})$" : "Con el paso óptimo $2/(\\lambda_{\\max}+\\lambda_{\\min})$"} value={`${nIterOpt} ${en ? 'steps' : 'pasos'}, factor ${num((kappa - 1) / (kappa + 1), 3)}`} />}
           <Callout tone={diverges ? 'warn' : flips ? 'info' : 'good'}>
             <RichText
               text={
                 diverges
-                  ? 'Con $\\eta\\lambda_{\\max} \\ge 2$ la componente en $\\vb{u}_1$ se amplifica en cada paso: el descenso diverge.'
+                  ? (en ? 'With $\\eta\\lambda_{\\max} \\ge 2$ the component along $\\vb{u}_1$ grows at every step: descent diverges.' : 'Con $\\eta\\lambda_{\\max} \\ge 2$ la componente en $\\vb{u}_1$ se amplifica en cada paso: el descenso diverge.')
                   : flips
-                    ? 'Con $\\eta\\lambda_{\\max} > 1$ la componente en $\\vb{u}_1$ cambia de signo en cada paso: es el zigzag a través del valle. La componente en $\\vb{u}_2$, mientras, apenas avanza.'
-                    : 'Con $\\eta\\lambda_{\\max} \\le 1$ no hay zigzag, pero la componente en $\\vb{u}_2$ avanza con el factor $1 - \\eta\\lambda_{\\min}$, muy cercano a 1 si $\\kappa$ es grande.'
+                    ? (en ? 'With $\\eta\\lambda_{\\max} > 1$ the component along $\\vb{u}_1$ changes sign at every step: this is the zigzag across the valley. Meanwhile, the component along $\\vb{u}_2$ barely advances.' : 'Con $\\eta\\lambda_{\\max} > 1$ la componente en $\\vb{u}_1$ cambia de signo en cada paso: es el zigzag a través del valle. La componente en $\\vb{u}_2$, mientras, apenas avanza.')
+                    : (en ? 'With $\\eta\\lambda_{\\max} \\le 1$ there is no zigzag, but the component along $\\vb{u}_2$ advances with factor $1 - \\eta\\lambda_{\\min}$, very close to 1 if $\\kappa$ is large.' : 'Con $\\eta\\lambda_{\\max} \\le 1$ no hay zigzag, pero la componente en $\\vb{u}_2$ avanza con el factor $1 - \\eta\\lambda_{\\min}$, muy cercano a 1 si $\\kappa$ es grande.')
               }
             />
           </Callout>
@@ -165,9 +167,9 @@ export default function CurvaturePolarDial() {
       <div style={grid2}>
         <div style={{ minWidth: 0 }}>
           <div style={titleStyle}>
-            <RichText text="Curvatura $\vb{v}^\top\mat{H}\vb{v}$ en cada dirección unitaria $\vb{v}$ (polares)" />
+            <RichText text={en ? "Curvature $\\vb{v}^\\top\\mat{H}\\vb{v}$ in each unit direction $\\vb{v}$ (polar coordinates)" : "Curvatura $\\vb{v}^\\top\\mat{H}\\vb{v}$ en cada dirección unitaria $\\vb{v}$ (polares)"} />
           </div>
-          <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} height={narrow ? 280 : 320} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel="Curvatura direccional en coordenadas polares">
+          <Plot x={[-1.3, 1.3]} y={[-1.3, 1.3]} height={narrow ? 280 : 320} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={en ? "Directional curvature in polar coordinates" : "Curvatura direccional en coordenadas polares"}>
             <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1} dashed />
             <InfiniteLine point={[0, 0]} direction={v1} color={ROLE.e1} width={1} dashed opacity={0.8} />
             <InfiniteLine point={[0, 0]} direction={v2} color={ROLE.e2} width={1} dashed opacity={0.8} />
@@ -181,41 +183,41 @@ export default function CurvaturePolarDial() {
               onChange={(p) => setPsi(Math.atan2(p[1], p[0]))}
               color={ROLE.u}
               r={7}
-              name="dirección v sobre la curva de curvatura"
+              name={en ? "direction v on the curvature curve" : "dirección v sobre la curva de curvatura"}
             />
-            <PlotText at={[-1.28, -1.2]} anchor="start" style={{ fontWeight: 500, fontSize: 11.5 }}>circunferencia discontinua: λmax = 1</PlotText>
+            <PlotText at={[-1.28, -1.2]} anchor="start" style={{ fontWeight: 500, fontSize: 11.5 }}>{en ? 'dashed circle: λmax = 1' : 'circunferencia discontinua: λmax = 1'}</PlotText>
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={titleStyle}>
-            <RichText text="Descenso por gradiente sobre $f(\vb{h}) = \tfrac12\vb{h}^\top\mat{H}\vb{h}$" />
+            <RichText text={en ? "Gradient descent on $f(\\vb{h}) = \\tfrac12\\vb{h}^\\top\\mat{H}\\vb{h}$" : "Descenso por gradiente sobre $f(\\vb{h}) = \\tfrac12\\vb{h}^\\top\\mat{H}\\vb{h}$"} />
           </div>
-          <Plot x={[-2.2, 2.2]} y={[-2.2, 2.2]} height={narrow ? 280 : 320} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel="Trayectoria del descenso por gradiente sobre los contornos de la forma cuadrática">
+          <Plot x={[-2.2, 2.2]} y={[-2.2, 2.2]} height={narrow ? 280 : 320} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={en ? "Gradient descent path on the quadratic form contours" : "Trayectoria del descenso por gradiente sobre los contornos de la forma cuadrática"}>
             <Contours f={q} levels={[0.02, 0.06, 0.15, 0.3, 0.55, 0.9, 1.4]} color="var(--ink-3)" width={1.1} resolution={120} />
             {showOpt && <Curve points={shownOpt} color="var(--ink-2)" width={1.5} dashed opacity={0.9} />}
             <Curve points={shown} color="var(--viz-5)" width={2} />
             {shown.map((p, i) => (i > 0 ? <PathDot key={i} p={p} /> : null))}
-            <Draggable value={h0} onChange={(p) => setH0(clamp(p))} color={ROLE.u} r={7} label="\vb{h}_0" labelOffset={[12, -12]} name="punto de partida h0" />
-            <PlotText at={[-2.15, 2.0]} anchor="start" style={{ fontWeight: 500, fontSize: 11.5 }}>mínimo en el origen</PlotText>
+            <Draggable value={h0} onChange={(p) => setH0(clamp(p))} color={ROLE.u} r={7} label="\vb{h}_0" labelOffset={[12, -12]} name={en ? "starting point h0" : "punto de partida h0"} />
+            <PlotText at={[-2.15, 2.0]} anchor="start" style={{ fontWeight: 500, fontSize: 11.5 }}>{en ? 'minimum at origin' : 'mínimo en el origen'}</PlotText>
           </Plot>
         </div>
       </div>
       <div style={{ marginTop: '0.6rem', minWidth: 0 }}>
         <div style={titleStyle}>
-          <RichText text="$\log_{10}\norm{\vb{h}_k}$ frente al número de pasos $k$" />
+          <RichText text={en ? "$\\log_{10}\\norm{\\vb{h}_k}$ versus number of steps $k$" : "$\\log_{10}\\norm{\\vb{h}_k}$ frente al número de pasos $k$"} />
         </div>
-        <Plot x={[0, N_MAX]} y={[yLo, yHi]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel="Norma del error en escala logarítmica frente al número de pasos">
+        <Plot x={[0, N_MAX]} y={[yLo, yHi]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel={en ? "Error norm on a logarithmic scale versus number of steps" : "Norma del error en escala logarítmica frente al número de pasos"}>
           <Segment from={[0, -3 + nh0]} to={[N_MAX, -3 + nh0]} color="var(--ink-3)" width={1} dashed opacity={0.6} />
           {showOpt && <Curve points={curveNorm(pathOpt)} color="var(--ink-2)" width={1.75} dashed />}
           <Curve points={curveNorm(path)} color="var(--viz-5)" width={2.25} />
           <Segment from={[nShow, yLo]} to={[nShow, yHi]} color="var(--ink-2)" width={1} opacity={0.5} />
-          <PlotText at={[1, -3 + nh0]} anchor="start" offset={[0, 10]} style={{ fontWeight: 500, fontSize: 11 }}>reducción por 10³</PlotText>
+          <PlotText at={[1, -3 + nh0]} anchor="start" offset={[0, 10]} style={{ fontWeight: 500, fontSize: 11 }}>{en ? 'reduction by 10³' : 'reducción por 10³'}</PlotText>
         </Plot>
         <Legend
           items={[
-            { label: 'curvatura $\\vb{v}^\\top\\mat{H}\\vb{v}$', color: ROLE.model, kind: 'line' },
-            { label: 'descenso con el paso elegido', color: 'var(--viz-5)', kind: 'line' },
-            ...(showOpt ? [{ label: 'paso óptimo', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            { label: en ? 'curvature $\\vb{v}^\\top\\mat{H}\\vb{v}$' : 'curvatura $\\vb{v}^\\top\\mat{H}\\vb{v}$', color: ROLE.model, kind: 'line' },
+            { label: en ? 'descent with chosen step' : 'descenso con el paso elegido', color: 'var(--viz-5)', kind: 'line' },
+            ...(showOpt ? [{ label: en ? 'optimal step' : 'paso óptimo', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

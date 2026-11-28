@@ -36,7 +36,8 @@ const SHORT = ['X₀ (señal)', ...DATA.card.map((k) => `ruido ${k}`)];
 
 type PermSet = 'test' | 'train';
 
-export default function MdiBias() {
+export default function MdiBias({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [on, setOn] = useState([true, true, true, true]);
@@ -93,7 +94,7 @@ export default function MdiBias() {
             return (
               <g key={v}>
                 <text x={labW - 6} y={y + rowH / 2 + 4} textAnchor="end" style={{ ...TXT, fill: q ? (v === 0 ? 'var(--viz-2)' : 'var(--viz-text)') : 'var(--ink-3)', fontWeight: v === 0 ? 650 : 400 }}>
-                  {SHORT[v]}
+                  {en ? (v === 0 ? 'X₀ (signal)' : `noise ${DATA.card[v - 1]}`) : SHORT[v]}
                 </text>
                 {q ? (
                   <>
@@ -105,7 +106,7 @@ export default function MdiBias() {
                   </>
                 ) : (
                   <text x={zero + 6} y={y + rowH / 2 + 4} style={{ ...TXT, fill: 'var(--ink-3)', fontStyle: 'italic' }}>
-                    no incluida
+                    {en ? 'not included' : 'no incluida'}
                   </text>
                 )}
               </g>
@@ -125,24 +126,24 @@ export default function MdiBias() {
   const nNoise = on.filter(Boolean).length;
   const msg =
     nNoise === 0
-      ? 'Solo la variable informativa: las dos medidas la ven. Añade ruido de muchos niveles.'
+      ? (en ? "Only the informative feature: both measures identify it. Add high-cardinality noise." : "Solo la variable informativa: las dos medidas la ven. Añade ruido de muchos niveles.")
       : rMdi > 1 && permSet === 'test' && rPerm === 1
-        ? `MDI pone la variable informativa en el puesto ${rMdi} de ${run.cols.length}, por detrás de variables que son ruido puro. La permutación sobre test la pone primera y deja el ruido en torno a 0.`
+        ? (en ? `MDI ranks the informative feature ${rMdi} of ${run.cols.length}, below pure-noise features. Test-set permutation ranks it first and leaves noise near 0.` : `MDI pone la variable informativa en el puesto ${rMdi} de ${run.cols.length}, por detrás de variables que son ruido puro. La permutación sobre test la pone primera y deja el ruido en torno a 0.`)
         : rMdi > 1 && permSet === 'train'
-          ? 'La permutación sobre los datos de entrenamiento hereda el problema: el bosque memorizó el ruido de muchos niveles y al barajarlo «pierde» exactitud que no generaliza.'
+          ? (en ? "Training-set permutation inherits the problem: the forest memorized high-cardinality noise and shuffling it “loses” accuracy that does not generalize." : "La permutación sobre los datos de entrenamiento hereda el problema: el bosque memorizó el ruido de muchos niveles y al barajarlo «pierde» exactitud que no generaliza.")
           : rMdi === 1 && Number(leaf) > 1
-            ? `Con hojas de al menos ${leaf} filas el sesgo se reduce, pero las variables de ruido siguen recibiendo una parte de MDI que no merecen (compárala con la permutación).`
-            : 'Compara las dos columnas: la permutación sobre test mide lo que se pierde al romper la variable en datos nuevos.';
+            ? (en ? `With leaves of at least ${leaf} rows bias decreases, but noise features still receive an undeserved share of MDI (compare permutation).` : `Con hojas de al menos ${leaf} filas el sesgo se reduce, pero las variables de ruido siguen recibiendo una parte de MDI que no merecen (compárala con la permutación).`)
+            : (en ? "Compare the two columns: test-set permutation measures what is lost when the feature is disrupted on new data." : "Compara las dos columnas: la permutación sobre test mide lo que se pierde al romper la variable en datos nuevos.");
 
   return (
     <Widget
       onReset={reset}
-      hint="Añade o quita variables de ruido y cambia el tamaño mínimo de hoja. Pasa la permutación a los datos de entrenamiento."
+      hint={en ? "Add or remove noise features and change minimum leaf size. Switch permutation importance to training data." : "Añade o quita variables de ruido y cambia el tamaño mínimo de hoja. Pasa la permutación a los datos de entrenamiento."}
       controls={
         <>
-          <ControlGroup title="Variables de ruido en el modelo">
+          <ControlGroup title={en ? "Noise features in the model" : "Variables de ruido en el modelo"}>
             {DATA.card.map((k, i) => (
-              <Toggle key={k} label={`${k} niveles`} checked={on[i]} onChange={(v) => setOn(on.map((b, j) => (j === i ? v : b)))} />
+              <Toggle key={k} label={`${k} ${en ? 'levels' : 'niveles'}`} checked={on[i]} onChange={(v) => setOn(on.map((b, j) => (j === i ? v : b)))} />
             ))}
           </ControlGroup>
           <Segmented
@@ -156,23 +157,23 @@ export default function MdiBias() {
             ]}
           />
           <Segmented
-            label="Permutación calculada sobre"
+            label={en ? "Permutation evaluated on" : "Permutación calculada sobre"}
             value={permSet}
             onChange={setPermSet}
             options={[
               { value: 'test', label: 'test' },
-              { value: 'train', label: 'entrenamiento' },
+              { value: 'train', label: en ? 'training' : 'entrenamiento' },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Puesto de $X_0$ según MDI" value={`${rMdi} de ${run.cols.length}`} color="var(--viz-1)" emphasis={rMdi > 1} />
-          <Readout label={`Puesto de $X_0$ según permutación (${permSet === 'test' ? 'test' : 'entrenamiento'})`} value={`${rPerm} de ${run.cols.length}`} color="var(--viz-3)" />
-          <Readout label="Exactitud en test (Bayes: 0.7)" value={num(run.accTest, 3)} />
-          <Readout label="Exactitud en entrenamiento" value={num(run.accTrain, 3)} />
-          <Readout label="MDI que se lleva el ruido" value={pct(1 - (val(run.mdi, 0)?.[0] ?? 0), 1)} />
+          <Readout label={en ? "Rank of $X_0$ by MDI" : "Puesto de $X_0$ según MDI"} value={`${rMdi} ${en ? 'of' : 'de'} ${run.cols.length}`} color="var(--viz-1)" emphasis={rMdi > 1} />
+          <Readout label={en ? `Rank of $X_0$ by permutation (${permSet === 'test' ? 'test' : 'training'})` : `Puesto de $X_0$ según permutación (${permSet === 'test' ? 'test' : 'entrenamiento'})`} value={`${rPerm} ${en ? 'of' : 'de'} ${run.cols.length}`} color="var(--viz-3)" />
+          <Readout label={en ? "Test accuracy (Bayes: 0.7)" : "Exactitud en test (Bayes: 0.7)"} value={num(run.accTest, 3)} />
+          <Readout label={en ? "Training accuracy" : "Exactitud en entrenamiento"} value={num(run.accTrain, 3)} />
+          <Readout label={en ? "MDI attributed to noise" : "MDI que se lleva el ruido"} value={pct(1 - (val(run.mdi, 0)?.[0] ?? 0), 1)} />
           <Callout tone={rMdi > 1 ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -181,10 +182,10 @@ export default function MdiBias() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 16 }}>
-          <Bars s={run.mdi} title="Importancia por impureza (MDI, suma 1)" color="var(--viz-1)" minV={0} maxV={1} />
+          <Bars s={run.mdi} title={en ? "Impurity importance (MDI, sums to 1)" : "Importancia por impureza (MDI, suma 1)"} color="var(--viz-1)" minV={0} maxV={1} />
           <Bars
             s={perm}
-            title={`Importancia por permutación (caída de exactitud, ${permSet === 'test' ? 'test' : 'entrenamiento'})`}
+            title={en ? `Permutation importance (accuracy drop, ${permSet === 'test' ? 'test' : 'training'})` : `Importancia por permutación (caída de exactitud, ${permSet === 'test' ? 'test' : 'entrenamiento'})`}
             color="var(--viz-3)"
             minV={-0.05}
             maxV={Math.max(0.2, Math.ceil(Math.max(...perm.mean.map((v, k) => v + perm.sd[k])) * 10) / 10)}
@@ -192,10 +193,10 @@ export default function MdiBias() {
         </div>
         <Legend
           items={[
-            { label: NAMES[0], color: 'var(--viz-2)', kind: 'area' },
-            { label: 'ruido (MDI)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'ruido (permutación)', color: 'var(--viz-3)', kind: 'area' },
-            { label: `±1 desviación típica entre ${DATA.seeds} semillas`, color: 'var(--ink)', kind: 'line' },
+            { label: en ? '$X_0$ informative (2 levels)' : NAMES[0], color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? "noise (MDI)" : "ruido (MDI)", color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? "noise (permutation)" : "ruido (permutación)", color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? `±1 standard deviation across ${DATA.seeds} seeds` : `±1 desviación típica entre ${DATA.seeds} semillas`, color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

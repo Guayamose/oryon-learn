@@ -79,7 +79,8 @@ function simulate(n: number, seed: number): Sim {
   return { sinR, conR, seSin: Math.sqrt(varOf(sinR, 1)), seCon: Math.sqrt(varOf(conR, 1)) };
 }
 
-export default function FinitePopulation() {
+export default function FinitePopulation({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [n, setN] = useState(60);
   const [seed, setSeed] = useState(1);
@@ -132,30 +133,30 @@ export default function FinitePopulation() {
   const exact = n === N;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Con $n = 60$ ($f = 0.3$) el error típico baja un 16 % respecto al de la muestra con reemplazamiento. Sube $n$ hacia 200: la distribución sin reemplazamiento se estrecha hasta ser un punto, la otra no."
+      hint={en ? 'With $n = 60$ ($f = 0.3$), standard error falls 16 % relative to sampling with replacement. Raise $n$ toward 200: the distribution without replacement narrows to a point; the other does not.' : 'Con $n = 60$ ($f = 0.3$) el error típico baja un 16 % respecto al de la muestra con reemplazamiento. Sube $n$ hacia 200: la distribución sin reemplazamiento se estrecha hasta ser un punto, la otra no.'}
       controls={
         <>
-          <Slider label="Tamaño de muestra $n$ (de $N = 200$)" value={n} min={2} max={N} step={1} onChange={setN} format={(v) => `${v} (f = ${num(v / N, 2)})`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra y otras 3000 repeticiones</Button>
+          <Slider label={en ? 'Sample size $n$ (from $N = 200$)' : 'Tamaño de muestra $n$ (de $N = 200$)'} value={n} min={2} max={N} step={1} onChange={setN} format={(v) => `${v} (f = ${num(v / N, 2)})`} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample and 3000 new repetitions' : 'Otra muestra y otras 3000 repeticiones'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Corrección $1 - n/N$" value={num(fpc, 3)} />
-          <Readout label="Error típico sin reemplazamiento (teoría y simulación)" value={`${sig(seSinT)} y ${sig(sim.seSin)}`} color="var(--viz-1)" emphasis />
-          <Readout label="Error típico con reemplazamiento (teoría y simulación)" value={`${sig(seConT)} y ${sig(sim.seCon)}`} color="var(--viz-2)" />
-          <Readout label="Cociente de varianzas sin / con" value={num((fpc * S2) / SIGMA2, 3)} />
+          <Readout label={en ? 'Correction $1 - n/N$' : 'Corrección $1 - n/N$'} value={num(fpc, 3)} />
+          <Readout label={en ? 'Standard error without replacement (theory and simulation)' : 'Error típico sin reemplazamiento (teoría y simulación)'} value={`${sig(seSinT)} ${en ? 'and' : 'y'} ${sig(sim.seSin)}`} color="var(--viz-1)" emphasis />
+          <Readout label={en ? 'Standard error with replacement (theory and simulation)' : 'Error típico con reemplazamiento (teoría y simulación)'} value={`${sig(seConT)} ${en ? 'and' : 'y'} ${sig(sim.seCon)}`} color="var(--viz-2)" />
+          <Readout label={en ? 'Variance ratio without / with' : 'Cociente de varianzas sin / con'} value={num((fpc * S2) / SIGMA2, 3)} />
           <Callout tone={exact ? 'good' : f >= 0.2 ? 'info' : 'warn'}>
             <RichText
               text={
                 exact
-                  ? 'Con $n = N$ es un censo: la media muestral es la poblacional, varianza cero. Con reemplazamiento seguirías repitiendo unidades y el error sería $\\sigma/\\sqrt{N}$.'
+                  ? (en ? 'With $n = N$ this is a census: sample and population means agree, with zero variance. With replacement units can repeat and error would be $\\sigma/\\sqrt{N}$.' : 'Con $n = N$ es un censo: la media muestral es la poblacional, varianza cero. Con reemplazamiento seguirías repitiendo unidades y el error sería $\\sigma/\\sqrt{N}$.')
                   : f >= 0.2
-                    ? `Has muestreado el ${pct(f, 0)} de la población: ignorar la corrección sobrestima el error típico en un ${pct(1 / Math.sqrt(fpc) - 1, 0)}.`
-                    : `Con una fracción de muestreo del ${pct(f, 1)} la corrección apenas cambia nada: la raíz de $1 - f$ es ${num(Math.sqrt(fpc), 3)}. Sube $n$ para verla actuar.`
+                    ? (en ? `You sampled ${pct(f, 0)} of the population: ignoring the correction overestimates standard error by ${pct(1 / Math.sqrt(fpc) - 1, 0)}.` : `Has muestreado el ${pct(f, 0)} de la población: ignorar la corrección sobrestima el error típico en un ${pct(1 / Math.sqrt(fpc) - 1, 0)}.`)
+                    : (en ? `With sampling fraction ${pct(f, 1)}, the correction changes little: the square root of $1 - f$ is ${num(Math.sqrt(fpc), 3)}. Increase $n$ to see it act.` : `Con una fracción de muestreo del ${pct(f, 1)} la corrección apenas cambia nada: la raíz de $1 - f$ es ${num(Math.sqrt(fpc), 3)}. Sube $n$ para verla actuar.`)
               }
             />
           </Callout>
@@ -165,10 +166,10 @@ export default function FinitePopulation() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`La población ($N = ${N}$) y una muestra de $n = ${n}$: $\\bar y_s = ${num(sample.mean, 2)}$ frente a $\\bar y_U = ${num(MU, 2)}$`} />
+            <RichText text={en ? `Population ($N = ${N}$) and sample $n = ${n}$: $\\bar y_s = ${num(sample.mean, 2)}$ versus $\\bar y_U = ${num(MU, 2)}$` : `La población ($N = ${N}$) y una muestra de $n = ${n}$: $\\bar y_s = ${num(sample.mean, 2)}$ frente a $\\bar y_U = ${num(MU, 2)}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label="Población de 200 unidades con la muestra resaltada" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label={en ? 'Population of 200 units with sample highlighted' : 'Población de 200 unidades con la muestra resaltada'} style={{ display: 'block', maxWidth: '100%' }}>
               {POP.map((_, i) => {
                 const c = i % COLS;
                 const r = Math.floor(i / COLS);
@@ -194,19 +195,19 @@ export default function FinitePopulation() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'valor bajo', color: 'var(--seq-200)', kind: 'dot' },
-                { label: 'valor alto', color: 'var(--seq-700)', kind: 'dot' },
-                { label: 'con borde y opaca: en la muestra', color: 'var(--ink)', kind: 'dot' },
+                { label: en ? 'low value' : 'valor bajo', color: 'var(--seq-200)', kind: 'dot' },
+                { label: en ? 'high value' : 'valor alto', color: 'var(--seq-700)', kind: 'dot' },
+                { label: en ? 'outlined and opaque: in sample' : 'con borde y opaca: en la muestra', color: 'var(--ink)', kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distribución de $\bar y$ en 3000 muestras" />
+            <RichText text={en ? 'Distribution of $\\bar y$ in 3000 samples' : 'Distribución de $\\bar y$ en 3000 muestras'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel="media muestral" ariaLabel="Distribución de la media muestral con y sin reemplazamiento">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={en ? 'sample mean' : 'media muestral'} ariaLabel={en ? 'Distribution of sample mean with and without replacement' : 'Distribución de la media muestral con y sin reemplazamiento'}>
               <path d={pSin.area} fill="var(--viz-1)" opacity={0.28} />
               <path d={pSin.line} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
               <path d={pCon.line} fill="none" stroke="var(--viz-2)" strokeWidth={2} strokeDasharray="5 3" />
@@ -214,7 +215,7 @@ export default function FinitePopulation() {
               <line x1={sxB(sample.mean)} x2={sxB(sample.mean)} y1={mB.t + 14} y2={hB - mB.b} stroke="var(--viz-5)" strokeWidth={2} />
               <circle cx={sxB(sample.mean)} cy={mB.t + 14} r={4} fill="var(--viz-5)" />
               <SvgText x={sxB(MU) + 5} y={mB.t + 9} size={10.5}>
-                media real
+                {en ? 'true mean' : 'media real'}
               </SvgText>
               {/* referencia de la normal teórica con reemplazamiento, muy tenue */}
               <path
@@ -232,10 +233,10 @@ export default function FinitePopulation() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'sin reemplazamiento', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'con reemplazamiento', color: 'var(--viz-2)', kind: 'dash' },
-                { label: 'la muestra de la izquierda', color: 'var(--viz-5)', kind: 'dot' },
-                { label: 'normal teórica (con reemp.)', color: 'var(--ink-3)', kind: 'line' },
+                { label: en ? 'without replacement' : 'sin reemplazamiento', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'with replacement' : 'con reemplazamiento', color: 'var(--viz-2)', kind: 'dash' },
+                { label: en ? 'sample on the left' : 'la muestra de la izquierda', color: 'var(--viz-5)', kind: 'dot' },
+                { label: en ? 'theoretical normal (with repl.)' : 'normal teórica (con reemp.)', color: 'var(--ink-3)', kind: 'line' },
               ]}
             />
           </div>

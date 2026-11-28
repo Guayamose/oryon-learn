@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Button, Toggle, Readout, Callout, RichText, ControlGroup, useWidth, VIZ } from '@/widgets/kit';
 import { pattern, conflicts, greedyColor, PAT_N, type PatKey } from './lib';
@@ -23,7 +24,8 @@ const colorOf = (c: number) => VIZ((c % 8) + 1);
 /** los colores 9 a 12 repiten tono: se distinguen por el número y por un borde */
 const strokeOf = (c: number) => (c >= 8 ? 'var(--ink)' : 'none');
 
-export default function JacobianColoring() {
+export default function JacobianColoring({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(560, 280);
   const [k, setK] = useState<PatKey>('penta');
   const [color, setColor] = useState<number[]>(PRESETS.penta.init(PAT_N));
@@ -56,20 +58,20 @@ export default function JacobianColoring() {
   const x0 = label, y0 = label, xb = label + n * cell + gap;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setPattern('penta');
         setBrush(0);
       }}
-      hint="Elige un color del pincel y pulsa una columna (o su círculo) para pintarla. El objetivo: el menor número de colores sin ninguna fila en rojo."
+      hint={tr("Elige un color del pincel y pulsa una columna (o su círculo) para pintarla. El objetivo: el menor número de colores sin ninguna fila en rojo.", "Choose a brush color and click a column (or its circle) to color it. The goal: the fewest colors with no red rows.")}
       controls={
         <>
-          <ControlGroup title="Patrón">
-            <Select label="J" value={k} options={(Object.keys(PRESETS) as PatKey[]).map((key) => ({ value: key, label: PRESETS[key].label }))} onChange={setPattern} />
+          <ControlGroup title={tr("Patrón", "Pattern")}>
+            <Select label="J" value={k} options={(Object.keys(PRESETS) as PatKey[]).map((key) => ({ value: key, label: locale === 'en' ? ({ penta: 'Pentadiagonal', tri: 'Tridiagonal', flecha: 'Arrowhead (dense row and column)', aleatorio: 'Random sparse' })[key] : PRESETS[key].label }))} onChange={setPattern} />
           </ControlGroup>
-          <ControlGroup title="Pincel">
-            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }} role="radiogroup" aria-label="color del pincel">
+          <ControlGroup title={tr("Pincel", "Brush")}>
+            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }} role="radiogroup" aria-label={tr("color del pincel", "brush color")}>
               {Array.from({ length: 8 }, (_, c) => (
                 <button
                   key={c}
@@ -85,43 +87,43 @@ export default function JacobianColoring() {
               ))}
             </div>
           </ControlGroup>
-          <ControlGroup title="Estrategia">
+          <ControlGroup title={tr("Estrategia", "Strategy")}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button variant="primary" onClick={() => setColor(greedyColor(P, skip))}>
-                Voraz
+                {tr("Voraz", "Greedy")}
               </Button>
-              <Button onClick={() => setColor(Array.from({ length: n }, (_, j) => j))}>Un color por columna</Button>
+              <Button onClick={() => setColor(Array.from({ length: n }, (_, j) => j))}>{tr("Un color por columna", "One color per column")}</Button>
             </div>
-            {(k === 'flecha' || k === 'aleatorio') && <Toggle label={`Fila densa por VJP (fila ${denseRow + 1})`} checked={bidir} onChange={setBidir} />}
+            {(k === 'flecha' || k === 'aleatorio') && <Toggle label={`${tr('Fila densa por VJP (fila', 'Dense row by VJP (row')} ${denseRow + 1})`} checked={bidir} onChange={setBidir} />}
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Colores = JVPs" value={String(p)} emphasis />
-          {bidir && <Readout label="VJPs (fila densa)" value="1" />}
-          <Readout label="Pasadas en total" value={String(p + (bidir ? 1 : 0))} />
-          <Readout label="Cota inferior: máx. no nulos por fila" value={String(lower)} />
-          <Readout label="Voraz en orden natural" value={`${greedyCount} colores`} />
-          <Readout label="Filas en conflicto" value={bad.length === 0 ? 'ninguna' : bad.length > 4 ? `${bad.length} de ${n}` : bad.map((i) => i + 1).join(', ')} color={bad.length ? 'var(--viz-8)' : undefined} />
+          <Readout label={tr("Colores = JVPs", "Colors = JVPs")} value={String(p)} emphasis />
+          {bidir && <Readout label={tr("VJPs (fila densa)", "VJPs (dense row)")} value="1" />}
+          <Readout label={tr("Pasadas en total", "Total passes")} value={String(p + (bidir ? 1 : 0))} />
+          <Readout label={tr("Cota inferior: máx. no nulos por fila", "Lower bound: max. nonzeros per row")} value={String(lower)} />
+          <Readout label={tr("Voraz en orden natural", "Greedy in natural order")} value={`${greedyCount} ${tr('colores', 'colors')}`} />
+          <Readout label={tr("Filas en conflicto", "Conflicting rows")} value={bad.length === 0 ? tr("ninguna", "none") : bad.length > 4 ? `${bad.length} ${tr('de', 'of')} ${n}` : bad.map((i) => i + 1).join(', ')} color={bad.length ? 'var(--viz-8)' : undefined} />
           {bad.length > 0 ? (
             <Callout tone="warn">
-              <RichText text="En las filas rojas, dos columnas del mismo color tienen un no nulo: el JVP comprimido da su suma y no se pueden separar." />
+              <RichText text={tr("En las filas rojas, dos columnas del mismo color tienen un no nulo: el JVP comprimido da su suma y no se pueden separar.", "In red rows, two columns of the same color have nonzero entries: the compressed JVP gives their sum, so they cannot be separated.")} />
             </Callout>
           ) : p === lower ? (
             <Callout tone="good">
-              <RichText text={`Válido y óptimo: ${p} JVPs alcanzan la cota inferior, porque una fila con ${lower} no nulos necesita ${lower} colores distintos.`} />
+              <RichText text={(locale === 'en' ? `Valid and optimal: ${p} JVPs achieve the lower bound, because a row with ${lower} nonzeros needs ${lower} distinct colors.` : `Válido y óptimo: ${p} JVPs alcanzan la cota inferior, porque una fila con ${lower} no nulos necesita ${lower} colores distintos.`)} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text={`Válido con ${p} JVPs. La cota inferior es ${lower}: ¿puedes bajar?`} />
+              <RichText text={(locale === 'en' ? `Valid with ${p} JVPs. The lower bound is ${lower}: can you use fewer?` : `Válido con ${p} JVPs. La cota inferior es ${lower}: ¿puedes bajar?`)} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0, overflowX: 'auto' }}>
-        <svg width={W} height={H + 18} role="img" aria-label="Patrón del jacobiano coloreado por columnas y matriz comprimida" style={{ display: 'block', margin: '0 auto', maxWidth: '100%' }}>
+        <svg width={W} height={H + 18} role="img" aria-label={tr("Patrón del jacobiano coloreado por columnas y matriz comprimida", "Jacobian pattern colored by columns and compressed matrix")} style={{ display: 'block', margin: '0 auto', maxWidth: '100%' }}>
           {/* círculos de color de cada columna */}
           {color.map((c, j) => (
             <g key={`h${j}`} style={{ cursor: 'pointer' }} onClick={() => setColor(color.map((cc, jj) => (jj === j ? brush : cc)))}>
@@ -180,7 +182,7 @@ export default function JacobianColoring() {
             }),
           )}
           <text x={x0} y={H + 14} style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
-            {`J (${n}×${n}), columnas pintadas`}
+            {`J (${n}×${n}), ${tr('columnas pintadas', 'colored columns')}`}
           </text>
           <text x={xb} y={H + 14} style={{ font: '500 10px var(--font-sans)', fill: 'var(--ink-3)' }}>
             {`${n}×${p}`}

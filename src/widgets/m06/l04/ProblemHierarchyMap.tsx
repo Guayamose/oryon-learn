@@ -133,7 +133,10 @@ function coneTex(c: Canon): string {
   return parts.length ? `\\mathcal{K} = ${parts.join(' \\times ')}` : '\\mathcal{K} = \\text{ninguno: forma cuadrática pura}';
 }
 
-export default function ProblemHierarchyMap() {
+export default function ProblemHierarchyMap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const galleryEn: Record<string, string> = { l1: 'ℓ1 regression', cheb: 'Minimax fit (ℓ∞) with bounds', lasso: 'Lasso (ℓ2² plus ℓ1)', port: 'Mean–variance portfolio', ball: 'Least squares in a ball', robust: 'Robust least squares', eig: 'Minimize the largest eigenvalue', comp: 'Matrix completion (nuclear)', maxcut: 'MAXCUT relaxation', soft: 'Log-sum-exp with constraints', bad: 'A trap: norm above a bound' };
+  const termLabel = (t: Term) => en ? t.label.replace('(sin cuadrado)', '(unsquared)').replace('(norma nuclear)', '(nuclear norm)').replace('(norma por encima)', '(norm above bound)') : t.label;
   const [preset, setPreset] = useState<string>('lasso');
   const [on, setOn] = useState<string[]>(GALLERY.lasso.terms);
   const [m, setM] = useState(100);
@@ -193,7 +196,7 @@ export default function ProblemHierarchyMap() {
   };
 
   const accepted = SOLVERS.map((s) => ({ ...s, ok: rank >= 0 && rank <= s.max }));
-  const className = rank === -1 ? 'no convexo' : rank === 4 ? 'cono exponencial' : LADDER[rank];
+  const className = rank === -1 ? (en ? 'nonconvex' : 'no convexo') : rank === 4 ? (en ? 'exponential cone' : 'cono exponencial') : LADDER[rank];
 
   return (
     <Widget
@@ -204,45 +207,45 @@ export default function ProblemHierarchyMap() {
         setN(20);
         setK(10);
       }}
-      hint="Elige un problema o enciende términos: la escalera marca el peldaño mínimo, y la canonicalización cuenta lo que añade."
+      hint={en ? 'Choose a problem or enable terms: the ladder marks the minimum class, and canonicalization counts what it adds.' : 'Elige un problema o enciende términos: la escalera marca el peldaño mínimo, y la canonicalización cuenta lo que añade.'}
       controls={
         <>
           <Select
-            label="Problema de la galería"
+            label={en ? 'Problem gallery' : 'Problema de la galería'}
             value={preset in GALLERY ? preset : Object.keys(GALLERY)[0]}
-            options={Object.entries(GALLERY).map(([key, p]) => ({ value: key, label: p.label }))}
+            options={Object.entries(GALLERY).map(([key, p]) => ({ value: key, label: en ? galleryEn[key] : p.label }))}
             onChange={choose}
           />
-          <ControlGroup title="Términos del objetivo (se suman)">
+          <ControlGroup title={en ? 'Objective terms (summed)' : 'Términos del objetivo (se suman)'}>
             {TERMS.filter((t) => t.kind === 'obj').map((t) => (
-              <Toggle key={t.id} label={t.label} checked={on.includes(t.id)} onChange={(v) => toggle(t.id, v)} />
+              <Toggle key={t.id} label={termLabel(t)} checked={on.includes(t.id)} onChange={(v) => toggle(t.id, v)} />
             ))}
           </ControlGroup>
-          <ControlGroup title="Restricciones">
+          <ControlGroup title={en ? 'Constraints' : 'Restricciones'}>
             {TERMS.filter((t) => t.kind === 'con').map((t) => (
-              <Toggle key={t.id} label={t.label} checked={on.includes(t.id)} onChange={(v) => toggle(t.id, v)} />
+              <Toggle key={t.id} label={termLabel(t)} checked={on.includes(t.id)} onChange={(v) => toggle(t.id, v)} />
             ))}
           </ControlGroup>
-          <ControlGroup title="Tamaños">
-            <Slider label="Filas de $\mat{A}$: $m$" value={m} min={10} max={1000} step={10} onChange={setM} format={(v) => String(v)} />
-            <Slider label="Incógnitas: $n$" value={n} min={5} max={200} step={5} onChange={setN} format={(v) => String(v)} />
-            <Slider label="Orden de las matrices: $k$" value={k} min={3} max={50} step={1} onChange={setK} format={(v) => String(v)} />
+          <ControlGroup title={en ? 'Sizes' : 'Tamaños'}>
+            <Slider label={en ? String.raw`Rows of $\mat{A}$: $m$` : String.raw`Filas de $\mat{A}$: $m$`} value={m} min={10} max={1000} step={10} onChange={setM} format={(v) => String(v)} />
+            <Slider label={en ? 'Unknowns: $n$' : 'Incógnitas: $n$'} value={n} min={5} max={200} step={5} onChange={setN} format={(v) => String(v)} />
+            <Slider label={en ? 'Matrix order: $k$' : 'Orden de las matrices: $k$'} value={k} min={3} max={50} step={1} onChange={setK} format={(v) => String(v)} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Peldaño mínimo" value={className} emphasis />
-          <Readout label="Variables auxiliares" value={String(c.vars)} />
-          <Readout label="Desigualdades lineales" value={String(c.lin)} />
-          <Readout label="Conos de segundo orden" value={c.soc.length ? c.soc.map((d) => `Q${d}`).join(', ') : 'ninguno'} />
-          <Readout label="Conos semidefinidos" value={c.psd.length ? c.psd.map((d) => `S${d}`).join(', ') : 'ninguno'} />
-          <Readout label="Conos exponenciales" value={String(c.exp)} />
+          <Readout label={en ? 'Minimum class' : 'Peldaño mínimo'} value={className} emphasis />
+          <Readout label={en ? 'Auxiliary variables' : 'Variables auxiliares'} value={String(c.vars)} />
+          <Readout label={en ? 'Linear inequalities' : 'Desigualdades lineales'} value={String(c.lin)} />
+          <Readout label={en ? 'Second-order cones' : 'Conos de segundo orden'} value={c.soc.length ? c.soc.map((d) => `Q${d}`).join(', ') : en ? 'none' : 'ninguno'} />
+          <Readout label={en ? 'Semidefinite cones' : 'Conos semidefinidos'} value={c.psd.length ? c.psd.map((d) => `S${d}`).join(', ') : en ? 'none' : 'ninguno'} />
+          <Readout label={en ? 'Exponential cones' : 'Conos exponenciales'} value={String(c.exp)} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Escalera de clases de problemas convexos: LP dentro de QP, dentro de SOCP, dentro de SDP" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Ladder of convex problem classes: LP inside QP, inside SOCP, inside SDP' : 'Escalera de clases de problemas convexos: LP dentro de QP, dentro de SOCP, dentro de SDP'} style={{ display: 'block', maxWidth: '100%' }}>
           {stairs.map((r, i) => {
             const b = box(i);
             const s = styleFor(r);
@@ -260,10 +263,10 @@ export default function ProblemHierarchyMap() {
             <g>
               <rect x={r2(W / 2 - 128)} y={H / 2 - 22} width={256} height={44} rx={10} fill="var(--viz-surface)" stroke={ROLE.v} strokeWidth={2} />
               <text x={r2(W / 2)} y={H / 2 - 5} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 13, fontWeight: 700, fill: 'var(--ink)' }}>
-                Fuera de la escalera
+                {en ? 'Outside the ladder' : 'Fuera de la escalera'}
               </text>
               <text x={r2(W / 2)} y={H / 2 + 12} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fill: 'var(--ink-2)' }}>
-                una restricción no convexa
+                {en ? 'a nonconvex constraint' : 'una restricción no convexa'}
               </text>
             </g>
           )}
@@ -283,26 +286,26 @@ export default function ProblemHierarchyMap() {
             gap: '0.4rem 0.75rem',
           }}
         >
-          <strong>Cono exponencial</strong>
-          <span style={{ color: 'var(--ink-2)' }}>fuera de la escalera lineal, cuadrática y semidefinida: lo aceptan Clarabel y SCS.</span>
-          {pills(4).length > 0 && <span style={{ color: ROLE.e1, fontWeight: 700 }}>lse activo</span>}
+          <strong>{en ? 'Exponential cone' : 'Cono exponencial'}</strong>
+          <span style={{ color: 'var(--ink-2)' }}>{en ? 'outside the linear, quadratic and semidefinite ladder: accepted by Clarabel and SCS.' : 'fuera de la escalera lineal, cuadrática y semidefinida: lo aceptan Clarabel y SCS.'}</span>
+          {pills(4).length > 0 && <span style={{ color: ROLE.e1, fontWeight: 700 }}>{en ? 'lse active' : 'lse activo'}</span>}
         </div>
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'peldaño mínimo', color: 'var(--accent)', kind: 'area' },
-            { label: 'peldaños que también lo contienen', color: 'var(--accent-softer)', kind: 'area' },
-            { label: 'término activo', color: ROLE.e1, kind: 'dot' },
+            { label: en ? 'minimum class' : 'peldaño mínimo', color: 'var(--accent)', kind: 'area' },
+            { label: en ? 'classes also containing it' : 'peldaños que también lo contienen', color: 'var(--accent-softer)', kind: 'area' },
+            { label: en ? 'active term' : 'término activo', color: ROLE.e1, kind: 'dot' },
           ]}
         />
       </div>
-      <LiveTex tex={coneTex(c)} caption="Cono de la forma estándar tras canonicalizar" />
+      <LiveTex tex={en ? coneTex(c).replace('ninguno: forma cuadrática pura', 'none: pure quadratic form') : coneTex(c)} caption={en ? 'Standard-form cone after canonicalization' : 'Cono de la forma estándar tras canonicalizar'} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem 0.6rem', margin: '0.25rem 0 0.5rem' }}>
         {accepted.map((s) => (
           <span
             key={s.name}
-            title={s.note}
+            title={en ? (s.max === 1 ? 'LP and QP' : 'LP through SDP and exponential') : s.note}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -318,18 +321,18 @@ export default function ProblemHierarchyMap() {
             }}
           >
             {s.name}
-            <span style={{ fontWeight: 400, color: 'var(--ink-2)', textDecoration: 'none' }}>{s.ok ? 'acepta' : 'rechaza'}</span>
+            <span style={{ fontWeight: 400, color: 'var(--ink-2)', textDecoration: 'none' }}>{s.ok ? (en ? 'accepts' : 'acepta') : (en ? 'rejects' : 'rechaza')}</span>
           </span>
         ))}
       </div>
       {rank === -1 && (
         <Callout tone="warn">
-          <RichText text="La restricción $\norm{\vb{x}}_2 \ge 1$ saca de un convexo una bola: el conjunto factible deja de ser convexo y ningún solver de esta escalera (ni DCP) lo acepta." />
+          <RichText text={en ? String.raw`The constraint $\norm{\vb{x}}_2 \ge 1$ removes a ball from a convex set: the feasible set is no longer convex, and no solver on this ladder (nor DCP) accepts it.` : String.raw`La restricción $\norm{\vb{x}}_2 \ge 1$ saca de un convexo una bola: el conjunto factible deja de ser convexo y ningún solver de esta escalera (ni DCP) lo acepta.`} />
         </Callout>
       )}
       {rank === 1 && on.includes('ls') && on.includes('l1pen') && (
         <Callout tone="info">
-          <RichText text="Cada $\abs{x_i}$ del $\ell_1$ añade una variable $t_i$ con $-t_i \le x_i \le t_i$: variables y restricciones lineales nuevas, pero el peldaño no sube. La parte cuadrática lo fija en QP." />
+          <RichText text={en ? String.raw`Each $\abs{x_i}$ in $\ell_1$ adds a variable $t_i$ with $-t_i \le x_i \le t_i$: new variables and linear constraints, but no higher class. The quadratic part fixes it at QP.` : String.raw`Cada $\abs{x_i}$ del $\ell_1$ añade una variable $t_i$ con $-t_i \le x_i \le t_i$: variables y restricciones lineales nuevas, pero el peldaño no sube. La parte cuadrática lo fija en QP.`} />
         </Callout>
       )}
     </Widget>

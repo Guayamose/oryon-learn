@@ -46,7 +46,8 @@ function startPoint(kind: Start, y: number): [number, number] {
   return y === 0 ? [2.5, -1] : y === 1 ? [-1, 2.5] : [-2, -2];
 }
 
-export default function SoftmaxGradientField() {
+export default function SoftmaxGradientField({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [y, setY] = useState(0);
   const [kind, setKind] = useState<Loss>('ce');
   const [start, setStart] = useState<Start>('wrong');
@@ -196,22 +197,22 @@ export default function SoftmaxGradientField() {
     if (q[y] < 0.1)
       return {
         tone: 'warn' as const,
-        text: `El modelo da solo ${prob(q[y], 3)} a la clase correcta. La entropía cruzada sigue empujando con $\\lVert\\nabla\\rVert = ${num(nCE, 2)}$; el error cuadrático, con $${num(nMSE, 3)}$: casi no hay señal para salir.`,
+        text: en ? `The model assigns only ${prob(q[y], 3)} to the correct class. Cross-entropy still pushes with $\\lVert\\nabla\\rVert = ${num(nCE, 2)}$; squared error has $${num(nMSE, 3)}$: almost no signal to escape.` : `El modelo da solo ${prob(q[y], 3)} a la clase correcta. La entropía cruzada sigue empujando con $\\lVert\\nabla\\rVert = ${num(nCE, 2)}$; el error cuadrático, con $${num(nMSE, 3)}$: casi no hay señal para salir.`,
       };
-    if (q[y] > 0.95) return { tone: 'good' as const, text: `Ya acierta con $q_y = ${num(q[y], 3)}$ y los dos gradientes son pequeños. Con etiqueta dura la entropía cruzada nunca llega a 0, pero cada vez empuja menos.` };
-    return { tone: 'info' as const, text: 'Cerca de la indecisión los dos gradientes apuntan al mismo sitio. La diferencia está en los bordes: arrastra la bola a una zona de error seguro y compara.' };
+    if (q[y] > 0.95) return { tone: 'good' as const, text: en ? `It is now correct with $q_y = ${num(q[y], 3)}$ and both gradients are small. With a hard label cross-entropy never reaches 0, but pushes less and less.` : `Ya acierta con $q_y = ${num(q[y], 3)}$ y los dos gradientes son pequeños. Con etiqueta dura la entropía cruzada nunca llega a 0, pero cada vez empuja menos.` };
+    return { tone: 'info' as const, text: en ? 'Near indecision both gradients point the same way. The difference is at the edges: drag the ball to a confidently wrong region and compare.' : 'Cerca de la indecisión los dos gradientes apuntan al mismo sitio. La diferencia está en los bordes: arrastra la bola a una zona de error seguro y compara.' };
   })();
   const classNames = ['1', '2', '3'];
   const corner = y === 0 ? { x: R - 0.4, y: 0, anchor: 'end' as const } : y === 1 ? { x: 0, y: R - 0.9, anchor: 'middle' as const } : { x: -R + 0.4, y: -R + 0.6, anchor: 'start' as const };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra la bola por el plano de logits (o elige un punto de partida) y pulsa «Descender». Cambia de pérdida y compara lo que hace el campo de flechas en la zona «seguro y equivocado»."
+      hint={en ? 'Drag the ball across the logit plane (or choose a starting point) and press Descend. Change the loss and compare the arrows in the confidently wrong region.' : 'Arrastra la bola por el plano de logits (o elige un punto de partida) y pulsa «Descender». Cambia de pérdida y compara lo que hace el campo de flechas en la zona «seguro y equivocado».'}
       controls={
         <>
           <Segmented
-            label="Clase correcta"
+            label={en ? 'Correct class' : 'Clase correcta'}
             value={String(y)}
             onChange={(v) => {
               const yy = Number(v);
@@ -226,7 +227,7 @@ export default function SoftmaxGradientField() {
             ]}
           />
           <Segmented
-            label="Pérdida que se minimiza"
+            label={en ? 'Loss to minimize' : 'Pérdida que se minimiza'}
             value={kind}
             onChange={(v) => {
               setKind(v);
@@ -234,46 +235,46 @@ export default function SoftmaxGradientField() {
               place(pos);
             }}
             options={[
-              { value: 'ce', label: 'Entropía cruzada' },
-              { value: 'mse', label: 'Error cuadrático' },
+              { value: 'ce', label: en ? 'Cross-entropy' : 'Entropía cruzada' },
+              { value: 'mse', label: en ? 'Squared error' : 'Error cuadrático' },
             ]}
           />
           <Select
-            label="Punto de partida"
+            label={en ? 'Starting point' : 'Punto de partida'}
             value={start}
             options={[
-              { value: 'wrong', label: 'Seguro y equivocado' },
-              { value: 'unsure', label: 'Indeciso (0, 0)' },
-              { value: 'almost', label: 'Acierta a medias' },
+              { value: 'wrong', label: en ? 'Confident and wrong' : 'Seguro y equivocado' },
+              { value: 'unsure', label: en ? 'Undecided (0, 0)' : 'Indeciso (0, 0)' },
+              { value: 'almost', label: en ? 'Partly correct' : 'Acierta a medias' },
             ]}
             onChange={(s) => chooseStart(s)}
           />
-          <Slider label="Tasa de aprendizaje $\eta$" value={eta} min={0.1} max={3} step={0.1} onChange={setEta} />
+          <Slider label={en ? 'Learning rate $\\eta$' : 'Tasa de aprendizaje $\\eta$'} value={eta} min={0.1} max={3} step={0.1} onChange={setEta} />
           <Segmented
-            label="Velocidad"
+            label={en ? 'Speed' : 'Velocidad'}
             value={fast}
             onChange={setFast}
             options={[
-              { value: 'slow', label: '20 pasos/s' },
-              { value: 'fast', label: '200 pasos/s' },
+              { value: 'slow', label: en ? '20 steps/s' : '20 pasos/s' },
+              { value: 'fast', label: en ? '200 steps/s' : '200 pasos/s' },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={toggle}>
-              {playing ? 'Pausa' : 'Descender'}
+              {playing ? (en ? 'Pause' : 'Pausa') : (en ? 'Descend' : 'Descender')}
             </Button>
-            <Button onClick={() => chooseStart(start)}>Volver al inicio</Button>
+            <Button onClick={() => chooseStart(start)}>{en ? 'Return to start' : 'Volver al inicio'}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <Readout label="Logits $(z_1, z_2, z_3)$" value={`(${num(z[0], 1)}, ${num(z[1], 1)}, 0)`} />
-          <Readout label={`$q_${classNames[y]}$ (clase correcta)`} value={prob(q[y], 4)} emphasis />
+          <Readout label={`$q_${classNames[y]}$ (${en ? 'correct class' : 'clase correcta'})`} value={prob(q[y], 4)} emphasis />
           <Readout label="$\lVert\nabla_z\,\text{CE}\rVert$" value={num(nCE, 3)} color={C_CE} />
-          <Readout label="$\lVert\nabla_z\,\text{ECM}\rVert$" value={num(nMSE, 4)} color={C_MSE} />
-          <Readout label="Pérdida CE / ECM" value={`${num(lCE, 3)} / ${num(lMSE, 3)}`} />
-          <Readout label="Pasos" value={`${steps}${stuck && steps > 200 ? ' (atascado)' : ''}`} />
+          <Readout label={en ? '$\\lVert\\nabla_z\\,\\text{MSE}\\rVert$' : '$\\lVert\\nabla_z\\,\\text{ECM}\\rVert$'} value={num(nMSE, 4)} color={C_MSE} />
+          <Readout label={en ? 'Loss CE / MSE' : 'Pérdida CE / ECM'} value={`${num(lCE, 3)} / ${num(lMSE, 3)}`} />
+          <Readout label={en ? 'Steps' : 'Pasos'} value={`${steps}${stuck && steps > 200 ? (en ? ' (stuck)' : ' (atascado)') : ''}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -282,9 +283,9 @@ export default function SoftmaxGradientField() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={title}>
-          <RichText text={`Plano $(z_1, z_2)$ con $z_3 = 0$: color = pérdida, flechas = $-\\nabla$ (misma escala en las dos pérdidas)`} />
+          <RichText text={en ? 'Plane $(z_1, z_2)$ with $z_3 = 0$: color = loss, arrows = $-\\nabla$ (same scale for both losses)' : 'Plano $(z_1, z_2)$ con $z_3 = 0$: color = pérdida, flechas = $-\\nabla$ (misma escala en las dos pérdidas)'} />
         </div>
-        <svg ref={svgRef} width={size} height={size} role="group" aria-label="Plano de logits con el campo del gradiente negativo" style={{ display: 'block', touchAction: 'none', maxWidth: '100%', margin: '0 auto' }}>
+        <svg ref={svgRef} width={size} height={size} role="group" aria-label={en ? 'Logit plane with negative gradient field' : 'Plano de logits con el campo del gradiente negativo'} style={{ display: 'block', touchAction: 'none', maxWidth: '100%', margin: '0 auto' }}>
           {cells.map((c, k) => (
             <rect key={k} x={c.x} y={c.yy} width={c.w} height={c.h} fill="var(--viz-8)" opacity={px(c.o)} shapeRendering="crispEdges" />
           ))}
@@ -308,7 +309,7 @@ export default function SoftmaxGradientField() {
           </text>
           <rect x={pad} y={pad} width={inner} height={inner} fill="none" stroke="var(--line)" />
           <text x={px(sx(corner.x))} y={px(sy(corner.y))} textAnchor={corner.anchor} style={{ ...txt, fill: 'var(--ink-2)', fontWeight: 600, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 4, strokeLinejoin: 'round' }}>
-            {`acierta la clase ${y + 1}`}
+            {en ? `class ${y + 1} correct` : `acierta la clase ${y + 1}`}
           </text>
           {arrowPts.map((a, k) => {
             const len = Math.hypot(a.gx, a.gy) * spacing * 0.85;
@@ -335,9 +336,9 @@ export default function SoftmaxGradientField() {
         </svg>
 
         <div style={{ ...title, marginTop: '0.5rem' }}>
-          <RichText text="Norma del gradiente al mover el logit de la clase correcta $z_y$ (los otros, fijos)" />
+          <RichText text={en ? 'Gradient norm as correct-class logit $z_y$ moves (others fixed)' : 'Norma del gradiente al mover el logit de la clase correcta $z_y$ (los otros, fijos)'} />
         </div>
-        <svg width={w} height={HB} role="img" aria-label="Norma del gradiente frente al logit de la clase correcta" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HB} role="img" aria-label={en ? 'Gradient norm versus correct-class logit' : 'Norma del gradiente frente al logit de la clase correcta'} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 0.5, 1, 1.5].map((v) => (
             <g key={v}>
               <line x1={mB.l} x2={w - mB.r} y1={px(by(v))} y2={px(by(v))} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -352,11 +353,11 @@ export default function SoftmaxGradientField() {
             </text>
           ))}
           <text x={w - mB.r} y={HB - 1} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            logit de la clase correcta, z_y
+            {en ? 'correct-class logit, z_y' : 'logit de la clase correcta, z_y'}
           </text>
           <rect x={px(bx(TMIN))} y={mB.t} width={px(bx(-3) - bx(TMIN))} height={HB - mB.t - mB.b} fill="var(--viz-8)" opacity={0.07} />
           <text x={px(bx(TMIN) + 6)} y={px(by(0.7))} style={{ ...txt, fill: 'var(--ink-2)' }}>
-            seguro y equivocado
+            {en ? 'confident and wrong' : 'seguro y equivocado'}
           </text>
           <path d={curve('mse')} fill="none" stroke={C_MSE} strokeWidth={2.5} strokeDasharray="7 4" strokeLinejoin="round" />
           <path d={curve('ce')} fill="none" stroke={C_CE} strokeWidth={2.75} strokeLinejoin="round" />
@@ -366,9 +367,9 @@ export default function SoftmaxGradientField() {
         </svg>
         <Legend
           items={[
-            { label: 'entropía cruzada', color: C_CE, kind: 'line' },
-            { label: 'error cuadrático sobre probabilidades', color: C_MSE, kind: 'dash' },
-            { label: 'bola (posición actual)', color: 'var(--viz-5)', kind: 'dot' },
+            { label: en ? 'cross-entropy' : 'entropía cruzada', color: C_CE, kind: 'line' },
+            { label: en ? 'squared error on probabilities' : 'error cuadrático sobre probabilidades', color: C_MSE, kind: 'dash' },
+            { label: en ? 'ball (current position)' : 'bola (posición actual)', color: 'var(--viz-5)', kind: 'dot' },
           ]}
         />
       </div>

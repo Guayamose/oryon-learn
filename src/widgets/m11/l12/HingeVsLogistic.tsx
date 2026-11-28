@@ -33,7 +33,8 @@ const angDiff = (a: Pt, b: Pt) => {
   return d;
 };
 
-export default function HingeVsLogistic() {
+export default function HingeVsLogistic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [k, setK] = useState(12);
   const [d, setD] = useState(1.5);
@@ -75,27 +76,27 @@ export default function HingeVsLogistic() {
         setK(12);
         setD(1.5);
       }}
-      hint="Añade puntos bien clasificados y aléjalos o acércalos. Baja d por debajo de 1: entran en el pasillo."
+      hint={en ? "Add correctly classified points and move them closer or farther away. Lower d below 1: they enter the margin." : "Añade puntos bien clasificados y aléjalos o acércalos. Baja d por debajo de 1: entran en el pasillo."}
       controls={
         <>
-          <Slider label="Puntos añadidos $k$ (clase $+1$)" value={k} min={0} max={16} step={1} onChange={setK} format={(v) => String(v)} />
-          <Slider label="Puntuación del SVM base en ellos, $d$" value={d} min={0.3} max={3} step={0.05} onChange={setD} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Added points $k$ (class $+1$)" : "Puntos añadidos $k$ (clase $+1$)"} value={k} min={0} max={16} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? "Base SVM score on them, $d$" : "Puntuación del SVM base en ellos, $d$"} value={d} min={0.3} max={3} step={0.05} onChange={setD} format={(v) => num(v, 2)} color="var(--viz-2)" />
         </>
       }
       readouts={
         <>
-          <Readout label="SVM: giro y desplazamiento" value={`${num(dSvm, 2)}°,  ${num(offSvm, 3)}`} emphasis />
-          <Readout label="Logística: giro y desplazamiento" value={`${num(dLr, 2)}°,  ${num(offLr, 3)}`} emphasis />
-          <Readout label="Mayor $\alpha$ de los añadidos (SVM)" value={num(maxAlphaNew, 3)} />
-          <Readout label="Suma de $\beta$ de los añadidos (logística)" value={num(sumBetaNew, 3)} />
+          <Readout label={en ? "SVM: rotation and shift" : "SVM: giro y desplazamiento"} value={`${num(dSvm, 2)}°,  ${num(offSvm, 3)}`} emphasis />
+          <Readout label={en ? "Logistic regression: rotation and shift" : "Logística: giro y desplazamiento"} value={`${num(dLr, 2)}°,  ${num(offLr, 3)}`} emphasis />
+          <Readout label={en ? "Largest $\\alpha$ among added points (SVM)" : "Mayor $\\alpha$ de los añadidos (SVM)"} value={num(maxAlphaNew, 3)} />
+          <Readout label={en ? "Sum of $\\beta$ for added points (logistic)" : "Suma de $\\beta$ de los añadidos (logística)"} value={num(sumBetaNew, 3)} />
           <Callout tone={d >= 1 ? 'good' : 'warn'}>
             <RichText
               text={
                 k === 0
-                  ? 'Sin puntos añadidos: las dos fronteras de referencia. Sube $k$.'
+                  ? (en ? 'No added points: the two reference boundaries. Increase $k$.' : 'Sin puntos añadidos: las dos fronteras de referencia. Sube $k$.')
                   : d >= 1
-                    ? `Los ${k} puntos tienen bisagra 0: sus $\\alpha$ son 0 y el SVM no se mueve. La logística les da un peso total de ${num(sumBetaNew, 2)} y gira ${num(dLr, 1)}°.`
-                    : `Con $d < 1$ los puntos entran en el pasillo: su bisagra es positiva, pasan a ser soporte y el SVM también se mueve (${num(dSvm, 1)}°).`
+                    ? (en ? `The ${k} points have zero hinge loss: their $\\alpha$ values are zero and the SVM does not move. Logistic regression assigns them total weight ${num(sumBetaNew, 2)} and rotates ${num(dLr, 1)}°.` : `Los ${k} puntos tienen bisagra 0: sus $\\alpha$ son 0 y el SVM no se mueve. La logística les da un peso total de ${num(sumBetaNew, 2)} y gira ${num(dLr, 1)}°.`)
+                    : (en ? `With $d < 1$ the points enter the margin: their hinge loss is positive, they become support vectors and the SVM also moves (${num(dSvm, 1)}°).` : `Con $d < 1$ los puntos entran en el pasillo: su bisagra es positiva, pasan a ser soporte y el SVM también se mueve (${num(dSvm, 1)}°).`)
               }
             />
           </Callout>
@@ -104,7 +105,7 @@ export default function HingeVsLogistic() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 0.75fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={XR} y={YR} height={narrow ? 320 : 400} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Fronteras del SVM y de la regresión logística con puntos añadidos">
+          <Plot x={XR} y={YR} height={narrow ? 320 : 400} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "SVM and logistic regression boundaries with added points" : "Fronteras del SVM y de la regresión logística con puntos añadidos"}>
             <InfiniteLine {...svmBase} color="var(--ink-3)" width={1.25} dashed />
             <InfiniteLine {...lrBase} color="var(--ink-3)" width={1.25} dashed />
             <Corridor w={svm.w} b={svm.b} xr={XR} yr={YR} />
@@ -120,9 +121,9 @@ export default function HingeVsLogistic() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Peso de cada punto en la solución, ordenados por su margen en el SVM" />
+            <RichText text={en ? "Weight of each point in the solution, ordered by its SVM margin" : "Peso de cada punto en la solución, ordenados por su margen en el SVM"} />
           </div>
-          <Plot x={[-0.5, nTot - 0.5]} y={[-0.08, 1.12]} equal={false} height={narrow ? 170 : 220} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel="Pesos alfa del SVM y beta de la logística por punto">
+          <Plot x={[-0.5, nTot - 0.5]} y={[-0.08, 1.12]} equal={false} height={narrow ? 170 : 220} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel={en ? "SVM alpha and logistic beta weights by point" : "Pesos alfa del SVM y beta de la logística por punto"}>
             <Segment from={[-0.5, 0]} to={[nTot - 0.5, 0]} color="var(--viz-axis)" width={1} />
             <Segment from={[-0.5, 1]} to={[nTot - 0.5, 1]} color="var(--viz-grid)" width={1} />
             <PlotText at={[-0.5, 1]} anchor="start" offset={[2, -9]} style={{ fontSize: 10 }}>{'C = 1'}</PlotText>
@@ -139,10 +140,10 @@ export default function HingeVsLogistic() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'SVM: frontera, pasillo y barras $\\alpha_i$', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'logística: frontera y puntos $\\beta_i = C\\,\\sigma(-m_i)$', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'las dos fronteras sin puntos añadidos (la del SVM queda tapada mientras no se mueve)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'puntos añadidos (fondo naranja en el panel de pesos)', color: 'var(--viz-2)', kind: 'dot' },
+            { label: en ? 'SVM: boundary, margin and $\\alpha_i$ bars' : 'SVM: frontera, pasillo y barras $\\alpha_i$', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'logistic: boundary and $\\beta_i = C\\,\\sigma(-m_i)$ points' : 'logística: frontera y puntos $\\beta_i = C\\,\\sigma(-m_i)$', color: 'var(--viz-3)', kind: 'line' },
+            { label: en ? 'both boundaries without added points (the SVM boundary is hidden until it moves)' : 'las dos fronteras sin puntos añadidos (la del SVM queda tapada mientras no se mueve)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'added points (orange background in weight panel)' : 'puntos añadidos (fondo naranja en el panel de pesos)', color: 'var(--viz-2)', kind: 'dot' },
           ]}
         />
       </div>

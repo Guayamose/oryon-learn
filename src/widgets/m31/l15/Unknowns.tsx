@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import {useState} from 'react';
 import {Widget,Readout} from '@/widgets/kit';
 const entries=[
@@ -7,4 +9,6 @@ const entries=[
  {name:'Medición propia',choice:'0,98412 / 0,98028',evidence:'En nuestra campaña CPU, las precisiones medias de cinco semillas al final fueron 0,98412 para el billete y 0,98028 para la misma máscara reinicializada. El artículo usó otra selección de checkpoint y una partición de validación.',url:'https://arxiv.org/html/1803.03635'},
  {name:'Checkpoint',choice:'Último paso: 50 000',evidence:'El artículo determina retrospectivamente la parada con pérdida de validación; el laboratorio mide el final y declara esa diferencia.',url:'https://arxiv.org/html/1803.03635#Sx7'}
 ];
-export default function Unknowns(){const [index,setIndex]=useState(0);const e=entries[index];return <Widget layout="bottom" controls={<label>Decisión{' '}<select value={index} onChange={ev=>setIndex(Number(ev.target.value))}>{entries.map((x,i)=><option key={x.name} value={i}>{x.name}</option>)}</select></label>} readouts={<Readout label={e.name==='Medición propia'?'Billete / control':'Elección registrada'} value={e.choice}/>} onReset={()=>setIndex(0)} hint="La opción de medición propia identifica la campaña local; las demás describen decisiones y resultados publicados."><p>{e.evidence}</p><p><a href={e.url}>Consultar la fuente primaria</a>. La sensibilidad fuera de esa arquitectura o conjunto requiere otra medición.</p></Widget>}
+export default function Unknowns({ locale = 'es' }: { locale?: Locale } = {}){
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+const [index,setIndex]=useState(0);const e=entries[index];return <Widget locale={locale} layout="bottom" controls={<label>{""}{tr("Decisión")}{""}{' '}<select value={index} onChange={ev=>setIndex(Number(ev.target.value))}>{entries.map((x,i)=><option key={x.name} value={i}>{tr(x.name)}</option>)}</select></label>} readouts={<Readout label={e.name==='Medición propia'?tr("Billete / control"):tr("Elección registrada")} value={tr(e.choice)}/>} onReset={()=>setIndex(0)} hint={tr("La opción de medición propia identifica la campaña local; las demás describen decisiones y resultados publicados.")}><p>{tr(e.evidence)}</p><p><a href={e.url}>{""}{tr("Consultar la fuente primaria")}{""}</a>{""}{tr(". La sensibilidad fuera de esa arquitectura o conjunto requiere otra medición.")}{""}</p></Widget>}

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Select, Button, Readout, Callout, RichText, Legend, LiveTex, useThemeTokens, useWidth, num } from '@/widgets/kit';
 import { cssToRgb } from './lib';
@@ -90,7 +91,8 @@ interface View {
 }
 const HOME: View = { cx: 0, cy: 0, w: 2 };
 
-export default function NewtonBasins() {
+export default function NewtonBasins({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [poly, setPoly] = useState<PolyKey>('z3');
   const [view, setView] = useState<View>(HOME);
   const [sel, setSel] = useState<C>(POLYS.z3.init);
@@ -177,38 +179,38 @@ export default function NewtonBasins() {
   const zoomTxt = (2 * HOME.w) / (2 * view.w);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => choose('z3')}
-      hint="Pulsa un punto para ver su órbita; después acércate a él. La frontera nunca se simplifica: siempre hay puntos de todas las cuencas juntos."
+      hint={tr("Pulsa un punto para ver su órbita; después acércate a él. La frontera nunca se simplifica: siempre hay puntos de todas las cuencas juntos.", "Click a point to see its orbit; then zoom in on it. The boundary never simplifies: points from all basins remain together.")}
       controls={
         <>
-          <Select label="Polinomio" value={poly} options={(Object.keys(POLYS) as PolyKey[]).map((k) => ({ value: k, label: POLYS[k].label }))} onChange={choose} />
+          <Select label={tr("Polinomio", "Polynomial")} value={poly} options={(Object.keys(POLYS) as PolyKey[]).map((k) => ({ value: k, label: locale === 'en' && k === 'z3z' ? 'z³ − z (real roots)' : POLYS[k].label }))} onChange={choose} />
           <LiveTex tex={def.tex} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setView({ cx: sel[0], cy: sel[1], w: view.w / 4 })} disabled={view.w < 1e-11}>
-              Acercar ×4 aquí
+              {tr("Acercar ×4 aquí", "Zoom ×4 here")}
             </Button>
-            <Button onClick={() => setView({ ...view, w: Math.min(HOME.w, view.w * 4) })}>Alejar</Button>
-            <Button onClick={() => setView(HOME)}>Vista completa</Button>
+            <Button onClick={() => setView({ ...view, w: Math.min(HOME.w, view.w * 4) })}>{tr("Alejar", "Zoom out")}</Button>
+            <Button onClick={() => setView(HOME)}>{tr("Vista completa", "Full view")}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$z_0$ elegido" value={`${num(sel[0], 4)} ${sel[1] < 0 ? '−' : '+'} ${num(Math.abs(sel[1]), 4)}i`} />
+          <Readout label={tr("$z_0$ elegido", "Selected $z_0$")} value={`${num(sel[0], 4)} ${sel[1] < 0 ? '−' : '+'} ${num(Math.abs(sel[1]), 4)}i`} />
           <Readout
-            label="Destino (iteraciones)"
-            value={orbit.root < 0 ? `no converge (${MAX_IT})` : `raíz ${orbit.root + 1} (${orbit.it})`}
+            label={tr("Destino (iteraciones)", "Destination (iterations)")}
+            value={orbit.root < 0 ? `${tr('no converge', 'does not converge')} (${MAX_IT})` : `${tr('raíz', 'root')} ${orbit.root + 1} (${orbit.it})`}
             color={orbit.root < 0 ? 'var(--ink)' : ROOT_COLORS[orbit.root]}
             emphasis
           />
-          <Readout label="Vecinos a un píxel que van a otro destino" value={`${neighbours.other} de 8`} emphasis={neighbours.other > 0} />
-          <Readout label="Aumento de la vista" value={zoomTxt < 1e4 ? `×${num(zoomTxt, 0)}` : `×${zoomTxt.toExponential(1).replace('e+', '·10^')}`} />
-          {stats && <Readout label="Píxeles sin converger en la vista" value={`${num(100 * stats.none, 2)} %`} />}
-          {stats && <Readout label="Iteraciones medias por píxel" value={num(stats.mean, 1)} />}
+          <Readout label={tr("Vecinos a un píxel que van a otro destino", "Neighbors one pixel away with another destination")} value={`${neighbours.other} ${tr('de', 'of')} 8`} emphasis={neighbours.other > 0} />
+          <Readout label={tr("Aumento de la vista", "View magnification")} value={zoomTxt < 1e4 ? `×${num(zoomTxt, 0)}` : `×${zoomTxt.toExponential(1).replace('e+', '·10^')}`} />
+          {stats && <Readout label={tr("Píxeles sin converger en la vista", "Pixels not converged in view")} value={`${num(100 * stats.none, 2)} %`} />}
+          {stats && <Readout label={tr("Iteraciones medias por píxel", "Mean iterations per pixel")} value={num(stats.mean, 1)} />}
           {poly === 'cycle' && (
             <Callout tone="warn">
-              <RichText text="Las zonas del color de la tinta no convergen nunca: caen en el ciclo $0 \to 1 \to 0$, que atrae a sus vecinos porque $p''(0) = 0$ hace que la iteración tenga derivada nula en $0$." />
+              <RichText text={tr("Las zonas del color de la tinta no convergen nunca: caen en el ciclo $0 \\to 1 \\to 0$, que atrae a sus vecinos porque $p''(0) = 0$ hace que la iteración tenga derivada nula en $0$.", "Ink-colored areas never converge: they enter the $0 \\to 1 \\to 0$ cycle, which attracts neighbors because $p''(0) = 0$ gives the iteration zero derivative at $0$.")} />
             </Callout>
           )}
         </>
@@ -219,7 +221,7 @@ export default function NewtonBasins() {
           <canvas
             ref={canvasRef}
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }}
-            aria-label="Cuencas de atracción de Newton en el plano complejo"
+            aria-label={tr("Cuencas de atracción de Newton en el plano complejo", "Newton basins of attraction in the complex plane")}
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
               setSel(fromPx(((e.clientX - r.left) * size) / r.width, ((e.clientY - r.top) * size) / r.height));
@@ -251,9 +253,9 @@ export default function NewtonBasins() {
         <div style={{ marginTop: '0.5rem' }}>
           <Legend
             items={[
-              ...def.roots.map((z, i) => ({ label: `raíz ${i + 1}: ${num(z[0], 3)}${Math.abs(z[1]) > 1e-12 ? ` ${z[1] < 0 ? '−' : '+'} ${num(Math.abs(z[1]), 3)}i` : ''}`, color: ROOT_COLORS[i], kind: 'dot' as const })),
-              { label: 'tono más apagado: más iteraciones', color: 'var(--ink-3)', kind: 'line' as const },
-              { label: 'órbita del punto elegido', color: 'var(--ink)', kind: 'line' as const },
+              ...def.roots.map((z, i) => ({ label: `${tr('raíz', 'root')} ${i + 1}: ${num(z[0], 3)}${Math.abs(z[1]) > 1e-12 ? ` ${z[1] < 0 ? '−' : '+'} ${num(Math.abs(z[1]), 3)}i` : ''}`, color: ROOT_COLORS[i], kind: 'dot' as const })),
+              { label: tr("tono más apagado: más iteraciones", "darker tone: more iterations"), color: 'var(--ink-3)', kind: 'line' as const },
+              { label: tr("órbita del punto elegido", "orbit of selected point"), color: 'var(--ink)', kind: 'line' as const },
             ]}
           />
         </div>

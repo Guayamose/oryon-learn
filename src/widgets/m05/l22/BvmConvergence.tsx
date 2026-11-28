@@ -193,7 +193,8 @@ const CASES: { value: Case; label: string }[] = [
 
 const PARAM: Record<Case, string> = { poisson: 'λ', frontera: 'μ', noregular: 'θ', dimension: 'ψ' };
 
-export default function BvmConvergence() {
+export default function BvmConvergence({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [kase, setKase] = useState<Case>('poisson');
   const [prior, setPrior] = useState<PriorK>('debil');
@@ -254,9 +255,19 @@ export default function BvmConvergence() {
       return `El soporte depende de $\\theta$: el posterior es una Pareto pegada a $M = \\max_i x_i$ y su anchura cae como $1/n$, no como $1/\\sqrt{n}$. La normal que sugiere la fórmula ingenua $I(\\theta) = 1/\\theta^2$ es $\\sqrt{n}$ veces demasiado ancha: TV $\\to 1$. El posterior es correcto, solo que no es normal.`;
     return `Cada dato trae un parámetro nuevo $\\theta_i$. Con prior plano, $\\E[\\psi \\given x] = \\overline{x^2} + 1 \\approx \\psi_0 + 2$, mientras su anchura cae como $1/\\sqrt{n}$: el posterior se concentra con seguridad en el sitio equivocado y el intervalo al 95 % ${covers ? 'aún cubre' : 'ya no cubre'} $\\psi_0$. La normal centrada en el EMV ($\\overline{x^2} \\approx \\psi_0 + 1$) tampoco.`;
   })();
+  const msgEn = kase === 'poisson'
+    ? prior === 'debil'
+      ? `Regular fixed-dimensional model: total variation distance falls like $1/\\sqrt{n}$ (the dotted slope), the order of the gamma's remaining asymmetry. With $n = ${s.n}$, TV = ${sci(s.tv, 2)}.`
+      : `The $\\mathrm{Gamma}(40, 40)$ prior weighs as 40 fictitious observations with mean 1, far from $\\lambda_0 = 3$. It shifts the posterior mean by about $80/(n + 40) = ${sci(80 / (s.n + 40), 2)}$, or ${f2(80 / (s.n + 40) / s.sdPost, 1)} posterior standard deviations at $n = ${s.n}$. Bias is $\\bigO(1/n)$ and width $\\bigO(1/\\sqrt{n})$: TV eventually falls like $1/\\sqrt{n}$, but only when $n$ is large compared with $80^2/3$.`
+    : kase === 'frontera'
+      ? `$\\mu_0 = 0$ is on the boundary of $\\Theta = [0, \\infty)$. The posterior is a normal truncated at 0 whose shape depends on $\\sqrt{n}\\,\\bar x$, which is $\\Normal(0, 1)$ for every $n$: TV does not tend to 0. When $\\bar x < 0$, the MLE is 0 and TV is at least $\\tfrac12$ (the normal places half its mass where the posterior has none). The central interval never contains 0.`
+      : kase === 'noregular'
+        ? `The support depends on $\\theta$: the posterior is a Pareto concentrated near $M = \\max_i x_i$ and its width falls like $1/n$, not $1/\\sqrt{n}$. The normal suggested by the naive formula $I(\\theta) = 1/\\theta^2$ is $\\sqrt{n}$ times too wide: TV $\\to 1$. The posterior is correct, just not normal.`
+        : `Each observation brings a new parameter $\\theta_i$. With a flat prior, $\\E[\\psi \\given x] = \\overline{x^2} + 1 \\approx \\psi_0 + 2$, while its width falls like $1/\\sqrt{n}$: the posterior confidently concentrates in the wrong place and the 95% interval ${covers ? 'still covers' : 'no longer covers'} $\\psi_0$. The normal centered at the MLE ($\\overline{x^2} \\approx \\psi_0 + 1$) does not either.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setKase('poisson');
@@ -264,33 +275,33 @@ export default function BvmConvergence() {
         stepper.setPlaying(false);
         stepper.setStep(NS.length - 1);
       }}
-      hint="Pulsa reproducir para ver crecer $n$ de 1 a 2048. Compara la curva azul (posterior exacto) con la naranja (normal de Bernstein-von Mises) y mira la pendiente de la traza de la variación total."
+      hint={en ? 'Press play to see $n$ grow from 1 to 2048. Compare the blue curve (exact posterior) with the orange one (Bernstein–von Mises normal) and inspect the slope of the total variation trace.' : 'Pulsa reproducir para ver crecer $n$ de 1 a 2048. Compara la curva azul (posterior exacto) con la naranja (normal de Bernstein-von Mises) y mira la pendiente de la traza de la variación total.'}
       controls={
         <>
-          <Segmented label="Modelo" value={kase} options={CASES} onChange={setKase} />
+          <Segmented label={en ? 'Model' : 'Modelo'} value={kase} options={CASES.map((c) => ({ ...c, label: en ? ({ poisson: 'Poisson (regular)', frontera: 'boundary', noregular: 'nonregular', dimension: 'growing dimension' } as Record<Case, string>)[c.value] : c.label }))} onChange={setKase} />
           {kase === 'poisson' && (
             <Segmented
-              label="Prior de $\lambda$"
+              label={en ? 'Prior for $\\lambda$' : 'Prior de $\\lambda$'}
               value={prior}
               options={[
-                { value: 'debil', label: 'débil: Gamma(1, 0.1)' },
-                { value: 'fuerte', label: 'fuerte y desplazado: Gamma(40, 40)' },
+                { value: 'debil', label: en ? 'weak: Gamma(1, 0.1)' : 'débil: Gamma(1, 0.1)' },
+                { value: 'fuerte', label: en ? 'strong and shifted: Gamma(40, 40)' : 'fuerte y desplazado: Gamma(40, 40)' },
               ]}
               onChange={setPrior}
             />
           )}
-          <Player stepper={stepper} label={(k) => `n = ${NS[k]}`} />
+          <Player locale={locale} stepper={stepper} label={(k) => `n = ${NS[k]}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Tamaño muestral $n$" value={String(s.n)} />
-          <Readout label="Variación total entre posterior y normal" value={sci(s.tv, 2)} color={C_TV} emphasis />
-          <Readout label="Desviación típica posterior | de la normal" value={`${kase === 'noregular' && s.n <= 2 ? '∞' : sci(s.sdPost, 2)} | ${sci(s.sdBvm, 2)}`} />
-          <Readout label={`Intervalo al 95 % para ${p} | valor verdadero`} value={`[${sci(s.lo, 3)}, ${sci(s.hi, 3)}] | ${sci(s.truth, 3)}`} />
-          <Readout label="¿Lo cubre?" value={covers ? 'sí' : 'no'} emphasis={!covers} />
+          <Readout label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={String(s.n)} />
+          <Readout label={en ? 'Total variation between posterior and normal' : 'Variación total entre posterior y normal'} value={sci(s.tv, 2)} color={C_TV} emphasis />
+          <Readout label={en ? 'Posterior standard deviation | normal standard deviation' : 'Desviación típica posterior | de la normal'} value={`${kase === 'noregular' && s.n <= 2 ? '∞' : sci(s.sdPost, 2)} | ${sci(s.sdBvm, 2)}`} />
+          <Readout label={en ? `95% interval for ${p} | true value` : `Intervalo al 95 % para ${p} | valor verdadero`} value={`[${sci(s.lo, 3)}, ${sci(s.hi, 3)}] | ${sci(s.truth, 3)}`} />
+          <Readout label={en ? 'Does it cover?' : '¿Lo cubre?'} value={covers ? (en ? 'yes' : 'sí') : 'no'} emphasis={!covers} />
           <Callout tone={s.tv < 0.05 ? 'good' : kase === 'poisson' ? 'info' : 'warn'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -298,7 +309,7 @@ export default function BvmConvergence() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.45fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }} ref={refA}>
           <div style={panelTitle}>
-            <RichText text={`Posterior de $${p === 'λ' ? '\\lambda' : p === 'μ' ? '\\mu' : p === 'θ' ? '\\theta' : '\\psi'}$ con $n = ${s.n}$ (la ventana se ajusta sola)`} />
+            <RichText text={en ? `Posterior of $${p === 'λ' ? '\\lambda' : p === 'μ' ? '\\mu' : p === 'θ' ? '\\theta' : '\\psi'}$ with $n = ${s.n}$ (window adjusts automatically)` : `Posterior de $${p === 'λ' ? '\\lambda' : p === 'μ' ? '\\mu' : p === 'θ' ? '\\theta' : '\\psi'}$ con $n = ${s.n}$ (la ventana se ajusta sola)`} />
           </div>
           <Frame
             width={wA}
@@ -308,12 +319,12 @@ export default function BvmConvergence() {
             sy={syA}
             xTicks={linearTicks(v0, v1, narrow ? 4 : 6)}
             yTicks={[]}
-            ariaLabel="Posterior exacto y aproximación normal de Bernstein-von Mises"
+            ariaLabel={en ? 'Exact posterior and Bernstein–von Mises normal approximation' : 'Posterior exacto y aproximación normal de Bernstein-von Mises'}
             overlay={
               <>
                 <line x1={sxA(Math.max(v0, s.lo))} x2={sxA(Math.min(v1, s.hi))} y1={ciY} y2={ciY} stroke={C_POST} strokeWidth={5} strokeLinecap="round" />
                 <SvgText x={mA.l} y={ciY + 15} size={10} color={C_POST}>
-                  intervalo de credibilidad al 95 %
+                  {en ? '95% credible interval' : 'intervalo de credibilidad al 95 %'}
                 </SvgText>
                 {truthIn ? (
                   <>
@@ -340,14 +351,14 @@ export default function BvmConvergence() {
             )}
             {clipped && (
               <SvgText x={sxA(peakX) + 6} y={mA.t + 27} size={10.5} color={C_POST}>
-                ↑ pico del posterior, recortado
+                {en ? '↑ posterior peak, clipped' : '↑ pico del posterior, recortado'}
               </SvgText>
             )}
           </Frame>
         </div>
         <div style={{ minWidth: 0 }} ref={refB}>
           <div style={panelTitle}>
-            <RichText text="Variación total frente a $n$ (log-log)" />
+            <RichText text={en ? 'Total variation versus $n$ (log-log)' : 'Variación total frente a $n$ (log-log)'} />
           </div>
           <Frame
             width={wB}
@@ -358,7 +369,7 @@ export default function BvmConvergence() {
             xTicks={[0, 1, 2, 3].map((v) => ({ v, label: pow10(v) }))}
             yTicks={[-3, -2, -1, 0].map((v) => ({ v, label: pow10(v) }))}
             xLabel="n"
-            ariaLabel="Distancia de variación total en función de n"
+            ariaLabel={en ? 'Total variation distance versus n' : 'Distancia de variación total en función de n'}
           >
             <path d={linePath(refLine.xs, refLine.ys, sxB, syB)} fill="none" stroke="var(--ink-3)" strokeWidth={1.3} strokeDasharray="3 4" />
             <path d={linePath(shown.map((t) => Math.log10(t.n)), shown.map((t) => ltv(t.tv)), sxB, syB)} fill="none" stroke={C_TV} strokeWidth={1.8} />
@@ -374,10 +385,10 @@ export default function BvmConvergence() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'posterior exacto', color: C_POST, kind: 'line' },
-            { label: `normal de Bernstein-von Mises centrada en el EMV`, color: C_BVM, kind: 'dash' },
-            { label: 'valor verdadero', color: C_TRUE, kind: 'dot' },
-            { label: 'variación total', color: C_TV, kind: 'line' },
+            { label: en ? 'exact posterior' : 'posterior exacto', color: C_POST, kind: 'line' },
+            { label: en ? 'Bernstein–von Mises normal centered at the MLE' : 'normal de Bernstein-von Mises centrada en el EMV', color: C_BVM, kind: 'dash' },
+            { label: en ? 'true value' : 'valor verdadero', color: C_TRUE, kind: 'dot' },
+            { label: en ? 'total variation' : 'variación total', color: C_TV, kind: 'line' },
           ]}
         />
       </div>

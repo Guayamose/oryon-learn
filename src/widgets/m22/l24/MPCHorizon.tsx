@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Plot, Curve, Parametric, PointMark, Player, useStepper, num, rng } from '@/widgets/kit';
 
@@ -8,7 +10,8 @@ const clip=(v:number,lo:number,hi:number)=>Math.min(hi,Math.max(lo,v));
 function circleGap(p:Point){ return Math.hypot(p[0]-obstacle[0],p[1]-obstacle[1])-radius; }
 
 /** MPC por búsqueda de acciones constantes en un vehículo cinemático de juguete. */
-export default function MPCHorizon(){
+export default function MPCHorizon({ locale: localeOverride }: { locale?: Locale } = {}){
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [horizon,setHorizon]=useState(10),[error,setError]=useState(0),[noise,setNoise]=useState(.3);
   const player=useStepper(30,{interval:120});
   const run=useMemo(()=>{
@@ -36,16 +39,16 @@ export default function MPCHorizon(){
   const p=run.actual[player.step];
   const path=run.actual.slice(0,player.step+1);
   const collided=path.some(v=>circleGap(v)<0);
-  return <Widget hint="Azul: vehículo y recorrido. Verde: meta. Naranja: plan. La penalización no garantiza seguridad."
+  return <Widget locale={localeOverride} hint={en ? "Blue: vehicle and path. Green: goal. Orange: plan. The penalty does not guarantee safety." : "Azul: vehículo y recorrido. Verde: meta. Naranja: plan. La penalización no garantiza seguridad."}
     onReset={()=>{setHorizon(10);setError(0);setNoise(.3);player.reset();}}
-    controls={<><Slider label="Horizonte (pasos)" value={horizon} min={3} max={20} step={1} onChange={v=>{setHorizon(v);player.reset();}} />
-      <Slider label="Error de respuesta" value={error} min={-.5} max={.5} step={.05} onChange={v=>{setError(v);player.reset();}} />
-      <Slider label="Ruido de desplazamiento" value={noise} min={0} max={1} step={.1} onChange={v=>{setNoise(v);player.reset();}} />
-      <Player stepper={player} label={s=>'Paso '+s} /></>}
-    readouts={<><Readout label="Distancia a objetivo" value={num(Math.hypot(p[0]-5,p[1]),2)} />
-      <Readout label="Colisión en estados muestreados" value={collided?'Sí':'No'} />
-      <Readout label="Control siguiente" value={player.step<29?num(run.controls[player.step],2):'Fin'} /></>}>
-    <Plot x={[-.3,5.4]} y={[-2.2,2.2]} equal={true} height={340} xLabel="posición x" yLabel="posición y" ariaLabel="Trayectoria real y plan de MPC">
+    controls={<><Slider label={en ? "Horizon (steps)" : "Horizonte (pasos)"} value={horizon} min={3} max={20} step={1} onChange={v=>{setHorizon(v);player.reset();}} />
+      <Slider label={en ? "Response error" : "Error de respuesta"} value={error} min={-.5} max={.5} step={.05} onChange={v=>{setError(v);player.reset();}} />
+      <Slider label={en ? "Displacement noise" : "Ruido de desplazamiento"} value={noise} min={0} max={1} step={.1} onChange={v=>{setNoise(v);player.reset();}} />
+      <Player locale={localeOverride} stepper={player} label={s=>(en ? "Step " : 'Paso ')+s} /></>}
+    readouts={<><Readout label={en ? "Distance to goal" : "Distancia a objetivo"} value={num(Math.hypot(p[0]-5,p[1]),2)} />
+      <Readout label={en ? "Collision at sampled states" : "Colisión en estados muestreados"} value={collided?(en ? "Yes" : 'Sí'):'No'} />
+      <Readout label={en ? "Next control" : "Control siguiente"} value={player.step<29?num(run.controls[player.step],2):(en ? "End" : 'Fin')} /></>}>
+    <Plot x={[-.3,5.4]} y={[-2.2,2.2]} equal={true} height={340} xLabel={en ? "x position" : "posición x"} yLabel={en ? "y position" : "posición y"} ariaLabel={en ? "Actual trajectory and MPC plan" : "Trayectoria real y plan de MPC"}>
       <Parametric f={a=>[obstacle[0]+radius*Math.cos(a),obstacle[1]+radius*Math.sin(a)]} closed color="var(--danger-ink)" />
       <Curve points={run.plans[player.step]} dashed color="var(--viz-2)" width={2} />
       <Curve points={path} color="var(--viz-1)" width={3} />

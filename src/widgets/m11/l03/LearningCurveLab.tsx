@@ -38,7 +38,9 @@ function trainSizes(N: number) {
   return out;
 }
 
-export default function LearningCurveLab() {
+export default function LearningCurveLab({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<Preset, string> = { bias: 'High bias (M = 1)', ok: 'Balanced (M = 4)', var: 'High variance (M = 11)' };
   const narrow = useNarrow();
   const [N, setN] = useState(80);
   const [sigma, setSigma] = useState(0.3);
@@ -96,6 +98,12 @@ export default function LearningCurveLab() {
   const p = M + 1;
 
   const diagnosis = (() => {
+    if (en) {
+      if (relGap < 0.25 && vaL > 1.5 * floor)
+        return { tone: 'warn' as const, text: `High bias: curves have met (${Math.round(100 * relGap)}% gap) at ${num(vaL / floor, 1)} times irreducible error. More data cannot lower error below ${num(bestPossible, 3)}, the sum of irreducible and approximation errors: more capacity or better features are needed.` };
+      if (relGap < 0.25) return { tone: 'good' as const, text: 'Both curves are close and near irreducible error $\\sigma^2$: this model cannot improve much with more data or capacity.' };
+      return { tone: 'info' as const, text: `High variance: a ${Math.round(100 * relGap)}% gap remains and validation still falls (×${num(drop, 2)} since halfway). More data help, as do lower capacity or regularization.` };
+    }
     if (relGap < 0.25 && vaL > 1.5 * floor)
       return { tone: 'warn' as const, text: `Alto sesgo: las curvas se han juntado (hueco del ${Math.round(100 * relGap)} %) a un nivel ${num(vaL / floor, 1)} veces el error irreducible. Más datos no bajarán de ${num(bestPossible, 3)}, el error irreducible más el de aproximación: hace falta más capacidad o mejores variables.` };
     if (relGap < 0.25) return { tone: 'good' as const, text: 'Las dos curvas están juntas y cerca del error irreducible $\\sigma^2$: este modelo ya no puede mejorar mucho, ni con más datos ni con más capacidad.' };
@@ -110,61 +118,61 @@ export default function LearningCurveLab() {
         setM(11);
         setSeed(3);
       }}
-      hint="Elige un modelo y mira si las curvas se juntan arriba (sesgo) o dejan un hueco que se cierra al crecer n (varianza)."
+      hint={en ? 'Choose a model and see whether curves meet high up (bias) or leave a gap closing as n grows (variance).' : 'Elige un modelo y mira si las curvas se juntan arriba (sesgo) o dejan un hueco que se cierra al crecer n (varianza).'}
       controls={
         <>
           <Segmented
-            label="Capacidad"
+            label={en ? 'Capacity' : 'Capacidad'}
             value={preset ?? ('' as Preset)}
-            options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as Preset[]).map((k) => ({ value: k, label: en ? labels[k] : PRESETS[k].label }))}
             onChange={(k) => setM(PRESETS[k].M)}
           />
-          <Slider label="Grado $M$" value={M} min={0} max={12} step={1} onChange={setM} format={(v) => `${v}  (p = ${v + 1})`} />
-          <ControlGroup title="Datos">
-            <Slider label="Tamaño de la muestra $N$" value={N} min={40} max={400} step={20} onChange={setN} format={(v) => `${v}`} />
-            <Slider label="Ruido $\sigma$" value={sigma} min={0.05} max={0.6} step={0.05} onChange={setSigma} />
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevos datos</Button>
+          <Slider label={en ? 'Degree $M$' : 'Grado $M$'} value={M} min={0} max={12} step={1} onChange={setM} format={(v) => `${v}  (p = ${v + 1})`} />
+          <ControlGroup title={en ? 'Data' : 'Datos'}>
+            <Slider label={en ? 'Sample size $N$' : 'Tamaño de la muestra $N$'} value={N} min={40} max={400} step={20} onChange={setN} format={(v) => `${v}`} />
+            <Slider label={en ? 'Noise $\\sigma$' : 'Ruido $\\sigma$'} value={sigma} min={0.05} max={0.6} step={0.05} onChange={setSigma} />
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New data' : 'Nuevos datos'}</Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Parámetros $p$" value={`${p}`} />
-          <Readout label={`Entrenamiento con n = ${result.sizes[last]}`} value={num(trL, 4)} color={ROLE.data} />
-          <Readout label={`Validación con n = ${result.sizes[last]}`} value={num(vaL, 4)} color="var(--viz-5)" />
-          <Readout label="Error irreducible $\sigma^2$" value={num(floor, 4)} />
-          <Readout label="Mejor error posible con grado $M$" value={num(bestPossible, 4)} />
+          <Readout label={en ? 'Parameters $p$' : 'Parámetros $p$'} value={`${p}`} />
+          <Readout label={`${en ? 'Training' : 'Entrenamiento'} n = ${result.sizes[last]}`} value={num(trL, 4)} color={ROLE.data} />
+          <Readout label={`${en ? 'Validation' : 'Validación'} n = ${result.sizes[last]}`} value={num(vaL, 4)} color="var(--viz-5)" />
+          <Readout label={en ? 'Irreducible error $\\sigma^2$' : 'Error irreducible $\\sigma^2$'} value={num(floor, 4)} />
+          <Readout label={en ? 'Best possible error at degree $M$' : 'Mejor error posible con grado $M$'} value={num(bestPossible, 4)} />
           <Callout tone={diagnosis.tone}>
             <RichText text={diagnosis.text} />
           </Callout>
         </>
       }
     >
-      <PanelTitle text={`Curvas de aprendizaje: mediana y cuartiles de ${R} particiones 80/20 (escala log)`} />
+      <PanelTitle text={en ? `Learning curves: median and quartiles of ${R} 80/20 splits (log scale)` : `Curvas de aprendizaje: mediana y cuartiles de ${R} particiones 80/20 (escala log)`} />
       <LineChart
         height={narrow ? 280 : 340}
         endDots={false}
-        x={{ label: 'ejemplos de entrenamiento n', domain: [0, result.sizes[last]] }}
+        x={{ label: en ? 'training examples n' : 'ejemplos de entrenamiento n', domain: [0, result.sizes[last]] }}
         y={{ log: true, domain: [Y_LO, Y_HI], format: (v) => sci(v, 0).replace('1 · ', '') }}
         series={[
           {
-            name: 'entrenamiento',
+            name: en ? 'training' : 'entrenamiento',
             color: ROLE.data,
             points: result.sizes.map((n, k) => [n, clampLog(result.tr[k].med)]),
             band: result.sizes.map((n, k) => [n, clampLog(result.tr[k].lo), clampLog(result.tr[k].hi)]),
           },
           {
-            name: 'validación',
+            name: en ? 'validation' : 'validación',
             color: 'var(--viz-5)',
             points: result.sizes.map((n, k) => [n, clampLog(result.va[k].med)]),
             band: result.sizes.map((n, k) => [n, clampLog(result.va[k].lo), clampLog(result.va[k].hi)]),
           },
-          { name: 'mejor posible con grado M', color: ROLE.truth, dashed: true, points: [[0, clampLog(bestPossible)], [result.sizes[last], clampLog(bestPossible)]] },
+          { name: en ? 'best possible at degree M' : 'mejor posible con grado M', color: ROLE.truth, dashed: true, points: [[0, clampLog(bestPossible)], [result.sizes[last], clampLog(bestPossible)]] },
           { name: '$\\sigma^2$', color: 'var(--ink-3)', dashed: true, points: [[0, floor], [result.sizes[last], floor]] },
         ]}
       />
       <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.35rem 0 0' }}>
-        <RichText text="Con $n \le p$ el polinomio interpola: el error de entrenamiento es 0 y se dibuja en el borde inferior; los valores por encima de 100, en el superior." />
+        <RichText text={en ? 'With $n \\le p$ the polynomial interpolates: training error is 0 and drawn on the lower edge; values above 100 appear on the upper edge.' : 'Con $n \\le p$ el polinomio interpola: el error de entrenamiento es 0 y se dibuja en el borde inferior; los valores por encima de 100, en el superior.'} />
       </div>
     </Widget>
   );

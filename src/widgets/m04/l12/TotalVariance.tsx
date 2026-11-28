@@ -49,7 +49,8 @@ function standardNoise(n: number, seed: number): number[] {
   return v.map((a) => (a - m) / sd);
 }
 
-export default function TotalVariance() {
+export default function TotalVariance({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [s, setS] = useState(S_INIT);
   const [sigma, setSigma] = useState(SIG_INIT);
   const [hetero, setHetero] = useState(false);
@@ -113,31 +114,32 @@ export default function TotalVariance() {
   };
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string } | null = null;
-  if (s < 0.05) status = { tone: 'info', text: 'Sin separación, $\\E[Y \\given X]$ es constante: $X$ no explica nada y toda la varianza es interna, $\\eta^2 = 0$.' };
-  else if (sigma < 0.05) status = { tone: 'good', text: 'Sin ruido, $Y$ es función de $X$: $\\Var(Y \\given X) = 0$ y $\\E[Y \\given X] = Y$, $\\eta^2 = 1$.' };
-  else if (hetero) status = { tone: 'info', text: 'Con ruido distinto en cada grupo, $\\Var(Y \\given X)$ es una variable aleatoria: el término no explicado es su media ponderada.' };
+  if (s < 0.05) status = { tone: 'info', text: tr("Sin separación, $\\E[Y \\given X]$ es constante: $X$ no explica nada y toda la varianza es interna, $\\eta^2 = 0$.", "Without separation, $\\E[Y \\given X]$ is constant: $X$ explains nothing and all variance is within groups, $\\eta^2 = 0$.") };
+  else if (sigma < 0.05) status = { tone: 'good', text: tr("Sin ruido, $Y$ es función de $X$: $\\Var(Y \\given X) = 0$ y $\\E[Y \\given X] = Y$, $\\eta^2 = 1$.", "Without noise, $Y$ is a function of $X$: $\\Var(Y \\given X) = 0$ and $\\E[Y \\given X] = Y$, $\\eta^2 = 1$.") };
+  else if (hetero) status = { tone: 'info', text: tr("Con ruido distinto en cada grupo, $\\Var(Y \\given X)$ es una variable aleatoria: el término no explicado es su media ponderada.", "With different noise in each group, $\\Var(Y \\given X)$ is a random variable: the unexplained term is its weighted mean.") };
 
   const bar = (w: number, color: string): CSSProperties => ({ width: `${(100 * w) / maxTotal}%`, background: color, height: '100%', transition: 'width 120ms linear' });
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve el ruido y la separación; pulsa un punto para ver su desviación partida en dos tramos."
+      hint={tr("Mueve el ruido y la separación; pulsa un punto para ver su desviación partida en dos tramos.", "Adjust noise and separation; click a point to see its deviation split in two.")}
       controls={
         <>
-          <Slider label="Ruido dentro de los grupos $\sigma$" value={sigma} min={0} max={SIG_MAX} step={0.02} onChange={setSigma} color={COL_WITHIN} />
-          <Slider label="Separación entre grupos $s$" value={s} min={0} max={S_MAX} step={0.05} onChange={setS} color={COL_BETWEEN} />
+          <Slider label={tr("Ruido dentro de los grupos $\\sigma$", "Within-group noise $\\sigma$")} value={sigma} min={0} max={SIG_MAX} step={0.02} onChange={setSigma} color={COL_WITHIN} />
+          <Slider label={tr("Separación entre grupos $s$", "Between-group separation $s$")} value={s} min={0} max={S_MAX} step={0.05} onChange={setS} color={COL_BETWEEN} />
           <ControlGroup>
-            <Toggle label="Ruido distinto en cada grupo" checked={hetero} onChange={setHetero} />
-            <Toggle label="Grupos de distinta probabilidad" checked={unequal} onChange={setUnequal} />
+            <Toggle label={tr("Ruido distinto en cada grupo", "Different noise in each group")} checked={hetero} onChange={setHetero} />
+            <Toggle label={tr("Grupos de distinta probabilidad", "Unequal group probabilities")} checked={unequal} onChange={setUnequal} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
           <Readout label="$\Var(Y)$" value={num(total, 3)} emphasis />
-          <Readout label="$\E[\Var(Y \given X)]$, no explicada" value={num(within, 3)} color={COL_WITHIN} />
-          <Readout label="$\Var(\E[Y \given X])$, explicada" value={num(between, 3)} color={COL_BETWEEN} />
+          <Readout label={tr("$\\E[\\Var(Y \\given X)]$, no explicada", "$\\E[\\Var(Y \\given X)]$, unexplained")} value={num(within, 3)} color={COL_WITHIN} />
+          <Readout label={tr("$\\Var(\\E[Y \\given X])$, explicada", "$\\Var(\\E[Y \\given X])$, explained")} value={num(between, 3)} color={COL_BETWEEN} />
           <Readout label="$\eta^2 = \Var(\E[Y \given X]) / \Var(Y)$" value={num(eta2, 3)} />
           {status && (
             <Callout tone={status.tone}>
@@ -147,7 +149,7 @@ export default function TotalVariance() {
         </>
       }
     >
-      <Plot x={[0.35, 4.65]} y={[-Y_MAX - 1.1, Y_MAX + 0.7]} equal={false} height={narrow ? 300 : 350} grid={false} axes={false} onClick={onClick} ariaLabel="Nube de puntos agrupada por X, medias de grupo y media global">
+      <Plot x={[0.35, 4.65]} y={[-Y_MAX - 1.1, Y_MAX + 0.7]} equal={false} height={narrow ? 300 : 350} grid={false} axes={false} onClick={onClick} ariaLabel={tr("Nube de puntos agrupada por X, medias de grupo y media global", "Points grouped by X, group means and overall mean")}>
         {[-6, -3, 0, 3, 6].map((v) => (
           <g key={v}>
             <Segment from={[0.35, v]} to={[4.65, v]} color="var(--viz-grid)" width={1} />
@@ -179,10 +181,10 @@ export default function TotalVariance() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'media de grupo $\\E[Y \\given X = k]$', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'media global $\\E[Y]$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'tramo explicado', color: COL_BETWEEN, kind: 'line' },
-            { label: 'tramo no explicado', color: COL_WITHIN, kind: 'line' },
+            { label: tr("media de grupo $\\E[Y \\given X = k]$", "group mean $\\E[Y \\given X = k]$"), color: 'var(--viz-5)', kind: 'line' },
+            { label: tr("media global $\\E[Y]$", "overall mean $\\E[Y]$"), color: 'var(--ink-2)', kind: 'dash' },
+            { label: tr("tramo explicado", "explained component"), color: COL_BETWEEN, kind: 'line' },
+            { label: tr("tramo no explicado", "unexplained component"), color: COL_WITHIN, kind: 'line' },
           ]}
         />
       </div>
@@ -190,16 +192,16 @@ export default function TotalVariance() {
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>
           <RichText text="$\Var(Y) = \E[\Var(Y \given X)] + \Var(\E[Y \given X])$" />
         </div>
-        <div style={{ display: 'flex', height: 22, borderRadius: 4, overflow: 'hidden', background: 'var(--viz-grid)' }} role="img" aria-label={`Varianza total ${num(total, 2)}: no explicada ${num(within, 2)}, explicada ${num(between, 2)}`}>
+        <div style={{ display: 'flex', height: 22, borderRadius: 4, overflow: 'hidden', background: 'var(--viz-grid)' }} role="img" aria-label={(locale === 'en' ? `Total variance ${num(total, 2)}: unexplained ${num(within, 2)}, explained ${num(between, 2)}` : `Varianza total ${num(total, 2)}: no explicada ${num(within, 2)}, explicada ${num(between, 2)}`)}>
           <div style={bar(within, COL_WITHIN)} />
           <div style={bar(between, COL_BETWEEN)} />
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', font: '500 0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 3, fontVariantNumeric: 'tabular-nums' }}>
           <span>
-            no explicada {num(total > 0 ? (100 * within) / total : 0, 0)} %
+            {tr("no explicada", "unexplained")}{num(total > 0 ? (100 * within) / total : 0, 0)} %
           </span>
           <span>
-            explicada {num(100 * eta2, 0)} %
+            {tr("explicada", "explained")}{num(100 * eta2, 0)} %
           </span>
         </div>
       </div>

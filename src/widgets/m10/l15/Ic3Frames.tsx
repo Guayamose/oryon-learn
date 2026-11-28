@@ -40,12 +40,14 @@ const KIND_LABEL: Record<Ic3Event['kind'], string> = {
   cex: 'contraejemplo',
 };
 
-export default function Ic3Frames() {
+export default function Ic3Frames({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const kindLabel: Record<Ic3Event['kind'], string> = en ? { start: 'start', bad: 'bad cube', pred: 'predecessor', 'blocked-already': 'already blocked', lemma: 'learned clause', frame: 'new frame', push: 'propagation', fixpoint: 'fixed point', cex: 'counterexample' } : KIND_LABEL;
   const narrow = useNarrow();
   const [buggy, setBuggy] = useState(false);
   const [manual, setManual] = useState<number | null>(null);
   const [ref, width] = useWidth<HTMLDivElement>(420, 260);
-  const events = useMemo(() => runIc3(buggy), [buggy]);
+  const events = useMemo(() => runIc3(buggy, locale), [buggy, locale]);
   const reach = useMemo(() => reachable(buggy), [buggy]);
   const stepper = useStepper(events.length, { interval: 1100 });
   const firstLemma = Math.max(0, events.findIndex((e) => e.kind === 'lemma'));
@@ -82,33 +84,34 @@ export default function Ic3Frames() {
   const mini = 4;
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Avanza paso a paso. Pulsa un marco pequeño para verlo en grande; con el fallo, mira cómo el cubo malo se convierte en una traza."
+      hint={en ? 'Advance step by step. Select a small frame to enlarge it; with the bug, watch the bad cube become a trace.' : 'Avanza paso a paso. Pulsa un marco pequeño para verlo en grande; con el fallo, mira cómo el cubo malo se convierte en una traza.'}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `${s + 1} / ${events.length}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${s + 1} / ${events.length}`} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px', alignItems: 'center' }}>
             <Segmented
               value={buggy ? 'b' : 'ok'}
               options={[
-                { value: 'ok', label: 'Peterson correcto' },
-                { value: 'b', label: 'Con el fallo (turno antes que bandera)' },
+                { value: 'ok', label: en ? 'Correct Peterson' : 'Peterson correcto' },
+                { value: 'b', label: en ? 'With the bug (turn before flag)' : 'Con el fallo (turno antes que bandera)' },
               ]}
               onChange={(v) => setBuggy(v === 'b')}
             />
-            {manual !== null && <Button onClick={() => setManual(null)}>Seguir el paso</Button>}
+            {manual !== null && <Button onClick={() => setManual(null)}>{en ? 'Follow the step' : 'Seguir el paso'}</Button>}
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Paso" value={KIND_LABEL[ev.kind]} emphasis />
-          <Readout label="Marcos · cláusulas aprendidas · consultas" value={`k = ${ev.k} · ${ev.lemmas} · ${ev.queries}`} />
-          <Readout label={`Estados en F${sub(frame)}`} value={`${frameCount(frame)} de 128 (alcanzables: ${reach.size})`} />
+          <Readout label={en ? 'Step' : 'Paso'} value={kindLabel[ev.kind]} emphasis />
+          <Readout label={en ? 'Frames · learned clauses · queries' : 'Marcos · cláusulas aprendidas · consultas'} value={`k = ${ev.k} · ${ev.lemmas} · ${ev.queries}`} />
+          <Readout label={en ? `States in F${sub(frame)}` : `Estados en F${sub(frame)}`} value={en ? `${frameCount(frame)} of 128 (reachable: ${reach.size})` : `${frameCount(frame)} de 128 (alcanzables: ${reach.size})`} />
           <Readout
-            label="Final"
-            value={last.kind === 'fixpoint' ? `invariante de ${last.inv!.length} cláusulas (k = ${last.k})` : `contraejemplo de ${last.trace!.length - 1} pasos (k = ${last.k})`}
+            label={en ? 'Outcome' : 'Final'}
+            value={last.kind === 'fixpoint' ? (en ? `invariant of ${last.inv!.length} clauses (k = ${last.k})` : `invariante de ${last.inv!.length} cláusulas (k = ${last.k})`) : (en ? `counterexample of ${last.trace!.length - 1} steps (k = ${last.k})` : `contraejemplo de ${last.trace!.length - 1} pasos (k = ${last.k})`)}
             color={last.kind === 'fixpoint' ? VIZ(3) : VIZ(8)}
           />
         </>
@@ -120,9 +123,9 @@ export default function Ic3Frames() {
           <div ref={ref} style={{ minWidth: 0 }}>
             <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>
               F{sub(frame)}
-              {frame === 0 ? ' = I (estado inicial)' : ''}: filas pc₀ pc₁, columnas f₀ f₁ t
+              {frame === 0 ? (en ? ' = I (initial state)' : ' = I (estado inicial)') : ''}{en ? ': rows pc₀ pc₁, columns f₀ f₁ t' : ': filas pc₀ pc₁, columnas f₀ f₁ t'}
             </div>
-            <svg width={gridW} height={gridH} role="img" aria-label={`Estados del marco F${frame}`} style={{ display: 'block' }}>
+            <svg width={gridW} height={gridH} role="img" aria-label={en ? `States in frame F${frame}` : `Estados del marco F${frame}`} style={{ display: 'block' }}>
               {Array.from({ length: 8 }, (_, c) => (
                 <text key={c} x={r2(labelW + c * cell + cell / 2)} y={12} textAnchor="middle" style={{ font: `${narrow ? 9 : 10}px var(--font-mono)`, fill: 'var(--ink-3)' }}>
                   {COL_LABEL(c)}
@@ -174,14 +177,14 @@ export default function Ic3Frames() {
             </svg>
           </div>
           <div style={{ minWidth: 0, display: 'grid', gap: 8, alignContent: 'start' }}>
-            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)' }}>Los marcos, {ev.k === 1 ? 'F₀ ⊆ F₁' : `F₀ ⊆ F₁ ⊆ … ⊆ F${sub(ev.k)}`} (pulsa uno)</div>
+            <div style={{ font: '600 12.5px var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'Frames' : 'Los marcos'}, {ev.k === 1 ? 'F₀ ⊆ F₁' : `F₀ ⊆ F₁ ⊆ … ⊆ F${sub(ev.k)}`} {en ? '(select one)' : '(pulsa uno)'}</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               {ev.frames.map((fr, i) => (
                 <button
                   key={i}
                   type="button"
                   onClick={() => setManual(i)}
-                  aria-label={`Ver el marco F${i}`}
+                  aria-label={en ? `View frame F${i}` : `Ver el marco F${i}`}
                   style={{ border: `1.5px solid ${i === frame ? 'var(--accent)' : 'var(--viz-grid)'}`, borderRadius: 6, padding: 4, background: 'var(--viz-surface)', cursor: 'pointer', display: 'grid', gap: 2, justifyItems: 'center' }}
                 >
                   <svg width={8 * mini} height={16 * mini} aria-hidden="true">
@@ -198,7 +201,7 @@ export default function Ic3Frames() {
             </div>
             {ev.kind === 'fixpoint' && ev.inv && (
               <div style={{ font: '12px var(--font-mono)', color: 'var(--ink-2)', display: 'grid', gap: 2 }}>
-                <span style={{ font: '600 12px var(--font-sans)' }}>Invariante (conjunción de cláusulas):</span>
+                <span style={{ font: '600 12px var(--font-sans)' }}>{en ? 'Invariant (conjunction of clauses):' : 'Invariante (conjunción de cláusulas):'}</span>
                 {ev.inv.map((c, i) => (
                   <span key={i} style={{ overflowWrap: 'anywhere' }}>¬({cubeText(c)})</span>
                 ))}
@@ -206,19 +209,19 @@ export default function Ic3Frames() {
             )}
             {ev.gen && ev.kind === 'lemma' && (
               <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-2)' }}>
-                Cubo: <span style={{ fontFamily: 'var(--font-mono)' }}>{cubeText(ev.cube!)}</span>
+                {en ? 'Cube: ' : 'Cubo: '}<span style={{ fontFamily: 'var(--font-mono)' }}>{cubeText(ev.cube!)}</span>
                 <br />
-                Generalizado: <span style={{ fontFamily: 'var(--font-mono)', color: VIZ(5) }}>{cubeText(ev.gen)}</span>
+                {en ? 'Generalized: ' : 'Generalizado: '}<span style={{ fontFamily: 'var(--font-mono)', color: VIZ(5) }}>{cubeText(ev.gen)}</span>
               </div>
             )}
             <Legend
               items={[
-                { label: 'en el marco', color: VIZ(1), kind: 'area' },
-                { label: 'estado alcanzable', color: 'var(--ink)', kind: 'dot' },
-                { label: 'estado malo (borde)', color: VIZ(8), kind: 'line' },
-                { label: 'obligación en curso', color: VIZ(2), kind: 'line' },
-                { label: 'región de la cláusula', color: VIZ(5), kind: 'area' },
-                { label: 'predecesor', color: VIZ(3), kind: 'line' },
+                { label: en ? 'in frame' : 'en el marco', color: VIZ(1), kind: 'area' },
+                { label: en ? 'reachable state' : 'estado alcanzable', color: 'var(--ink)', kind: 'dot' },
+                { label: en ? 'bad state (border)' : 'estado malo (borde)', color: VIZ(8), kind: 'line' },
+                { label: en ? 'current obligation' : 'obligación en curso', color: VIZ(2), kind: 'line' },
+                { label: en ? 'clause region' : 'región de la cláusula', color: VIZ(5), kind: 'area' },
+                { label: en ? 'predecessor' : 'predecesor', color: VIZ(3), kind: 'line' },
               ]}
             />
           </div>

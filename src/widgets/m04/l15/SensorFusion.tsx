@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Segment, PointMark, Select, Segmented, Toggle, Button, Readout, LiveTex, Legend, RichText, clamp, rng, texNum, type Vec2 } from '@/widgets/kit';
 import { Region2, Path2, PlotText, useNarrow, num, sciTex, chol2, ellipsePoints, bmat2, mdet, minv2, mapply, type M2 } from './lib';
@@ -93,7 +95,8 @@ function updateMoment({ m, P }: Upd, h: Vec2, r: number, y: number): Upd {
   return { m: [m[0] + K[0] * innov, m[1] + K[1] * innov], P: Pn };
 }
 
-export default function SensorFusion() {
+export default function SensorFusion({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState('xround');
   const [prior, setPrior] = useState<'round' | 'corr'>('round');
@@ -174,7 +177,7 @@ export default function SensorFusion() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout={narrow ? 'bottom' : 'side'}
       onReset={() => {
         load('xround');
@@ -182,16 +185,16 @@ export default function SensorFusion() {
         setSeed(0);
         setShowSeq(false);
       }}
-      hint="Arrastra la punta de cada flecha: su dirección es lo que mide el sensor y su longitud, $2\sigma$ de su ruido. Arrastra también la posición real (el punto del que salen las flechas)."
+      hint={en ? "Drag each arrow's tip: its direction is what the sensor measures and its length is $2\\sigma$ of its noise. Also drag the true position (the point where arrows originate)." : "Arrastra la punta de cada flecha: su dirección es lo que mide el sensor y su longitud, $2\\sigma$ de su ruido. Arrastra también la posición real (el punto del que salen las flechas)."}
       controls={
         <>
-          <Select label="Escenario" value={preset} options={[...Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: p.label })), ...(preset === 'custom' ? [{ value: 'custom', label: 'Personalizado' }] : [])]} onChange={(v) => PRESETS[v] && load(v)} />
+          <Select label={en ? "Scenario" : "Escenario"} value={preset} options={[...Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: en ? ({ xround: "Only x₁ measured, round prior", xcorr: "Only x₁ measured, correlated prior", ortho: "Two orthogonal sensors", nearpar: "Two nearly parallel sensors", three: "Three sensors" } as Record<string, string>)[v] : p.label })), ...(preset === 'custom' ? [{ value: 'custom', label: (en ? "Custom" : 'Personalizado') }] : [])]} onChange={(v) => PRESETS[v] && load(v)} />
           <Segmented
-            label="Previa"
+            label={en ? "Prior" : "Previa"}
             value={prior}
             options={[
-              { value: 'round', label: 'Redonda' },
-              { value: 'corr', label: 'Correlada' },
+              { value: 'round', label: (en ? "Round" : 'Redonda') },
+              { value: 'corr', label: (en ? "Correlated" : 'Correlada') },
             ]}
             onChange={(v) => {
               setPrior(v);
@@ -201,8 +204,8 @@ export default function SensorFusion() {
           {sensors.map((s, k) => (
             <Toggle key={k} label={`Sensor ${k + 1}`} checked={s.on} onChange={(v) => setSensor(k, { on: v })} />
           ))}
-          <Toggle label="Pasos secuenciales" checked={showSeq} onChange={setShowSeq} />
-          <Button onClick={() => setSeed((v) => v + 1)}>Nuevas mediciones</Button>
+          <Toggle label={en ? "Sequential steps" : "Pasos secuenciales"} checked={showSeq} onChange={setShowSeq} />
+          <Button onClick={() => setSeed((v) => v + 1)}>{en ? "New measurements" : "Nuevas mediciones"}</Button>
         </>
       }
       readouts={
@@ -210,13 +213,13 @@ export default function SensorFusion() {
           <LiveTex tex={String.raw`\mat{P}_{\text{post}} = ${bmat2(post.P, 2)}`} />
           <Readout label="$\Var(x_1)$" value={`${num(P0[0], 2)} → ${num(post.P[0], 3)}`} color="var(--viz-2)" />
           <Readout label="$\Var(x_2)$" value={`${num(P0[3], 2)} → ${num(post.P[3], 3)}`} color="var(--viz-3)" />
-          <Readout label="Área posterior / previa" value={num(areaRatio, 3)} />
+          <Readout label={en ? "Posterior / prior area" : "Área posterior / previa"} value={num(areaRatio, 3)} />
           <LiveTex tex={String.raw`\textstyle\sum_k \vb{h}_k\vb{h}_k^{\mathsf{T}}/\sigma_k^2 = ${bmat2(info, 2)}`} />
-          <Readout label="Secuencial − conjunta, máx $|\Delta|$" value={diff === 0 ? '0' : sciTex(diff)} tex emphasis />
+          <Readout label={en ? "Sequential − joint, max $|\\Delta|$" : "Secuencial − conjunta, máx $|\\Delta|$"} value={diff === 0 ? '0' : sciTex(diff)} tex emphasis />
         </>
       }
     >
-      <Plot x={[-XL, XL]} y={[-YL, YL]} height={narrow ? 300 : 380} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Elipse previa, franjas de verosimilitud de los sensores y elipse posterior">
+      <Plot x={[-XL, XL]} y={[-YL, YL]} height={narrow ? 300 : 380} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={en ? "Prior ellipse, sensor likelihood bands and posterior ellipse" : "Elipse previa, franjas de verosimilitud de los sensores y elipse posterior"}>
         {active.map((k) => (
           <g key={`s${k}`}>
             <Region2 points={strip(k)} fill={SENS_COLORS[k]} fillOpacity={0.13} />
@@ -247,25 +250,25 @@ export default function SensorFusion() {
                 }}
                 color={SENS_COLORS[k]}
                 r={5.5}
-                name={`sensor ${k + 1}: dirección y ruido`}
+                name={`sensor ${k + 1}: ${en ? "direction and noise" : "dirección y ruido"}`}
               />
             </g>
           );
         })}
-        <Draggable value={truth} onChange={(p) => setTruth([clamp(p[0], -XL + 0.3, XL - 0.3), clamp(p[1], -YL + 0.3, YL - 0.3)])} color="var(--ink)" r={6} name="posición real" />
+        <Draggable value={truth} onChange={(p) => setTruth([clamp(p[0], -XL + 0.3, XL - 0.3), clamp(p[1], -YL + 0.3, YL - 0.3)])} color="var(--ink)" r={6} name={en ? "true position" : "posición real"} />
       </Plot>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'previa (radios 1 y 2)', color: PRIOR, kind: 'dash' },
-            { label: 'franja ±2σ de cada medición', color: SENS_COLORS[0], kind: 'area' },
-            { label: 'posterior', color: POST, kind: 'area' },
-            ...(showSeq ? [{ label: 'posteriores intermedios', color: 'var(--viz-7)', kind: 'dash' as const }] : []),
+            { label: (en ? "prior (radii 1 and 2)" : 'previa (radios 1 y 2)'), color: PRIOR, kind: 'dash' },
+            { label: (en ? "±2σ band of each measurement" : 'franja ±2σ de cada medición'), color: SENS_COLORS[0], kind: 'area' },
+            { label: (en ? "posterior" : 'posterior'), color: POST, kind: 'area' },
+            ...(showSeq ? [{ label: (en ? "intermediate posteriors" : 'posteriores intermedios'), color: 'var(--viz-7)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>
       <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-        <RichText text={`Mediciones: ${active.length ? active.map((k) => `$y_${k + 1} = ${texNum(ys[k], 2)}$`).join(', ') : 'ninguna (el posterior es la previa)'}.`} />
+        <RichText text={`${en ? "Measurements" : "Mediciones"}: ${active.length ? active.map((k) => `$y_${k + 1} = ${texNum(ys[k], 2)}$`).join(', ') : (en ? 'none (the posterior is the prior)' : 'ninguna (el posterior es la previa)')}.`} />
       </div>
     </Widget>
   );

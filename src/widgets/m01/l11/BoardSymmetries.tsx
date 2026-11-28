@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Readout, Button, Callout, RichText, Tex, ControlGroup, r2, rng } from '@/widgets/kit';
 import { D4, type Symmetry, applyToColoring, cellPerm, cycles, BOARD_COLORS } from './lib';
 
@@ -30,7 +31,9 @@ const initialColoring = (n: number) => {
 
 const same = (a: number[], b: number[]) => a.every((v, i) => v === b[i]);
 
-export default function BoardSymmetries() {
+export default function BoardSymmetries({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const symName = (g: Symmetry) => en ? ({ e: 'identity', r: '90° clockwise rotation', r2: '180° rotation', r3: '270° clockwise rotation', v: 'vertical reflection', h: 'horizontal reflection', d: 'diagonal reflection', a: 'antidiagonal reflection' } as Record<string, string>)[g.key] ?? g.label : g.label;
   const [n, setN] = useState(3);
   const [k, setK] = useState(2);
   const [group, setGroup] = useState<GroupKey>('D4');
@@ -116,18 +119,19 @@ export default function BoardSymmetries() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => reset()}
-      hint="Pulsa las casillas para colorearlas. Pulsa una fila de la tabla o una miniatura para ver esa simetría como permutación de las casillas."
+      hint={en ? 'Select cells to color them. Select a table row or thumbnail to see that symmetry as a permutation of the cells.' : 'Pulsa las casillas para colorearlas. Pulsa una fila de la tabla o una miniatura para ver esa simetría como permutación de las casillas.'}
       controls={
         <>
-          <Segmented label="Tablero $n \times n$" options={N_OPTS.map((v) => ({ value: v, label: `${v}×${v}` }))} value={String(n) as (typeof N_OPTS)[number]} onChange={(v) => reset(Number(v), k)} />
-          <Segmented label="Colores $k$" options={K_OPTS.map((v) => ({ value: v, label: v }))} value={String(k) as (typeof K_OPTS)[number]} onChange={(v) => { setK(Number(v)); setCol((c) => c.map((x) => x % Number(v))); }} />
+          <Segmented label={en ? 'Board $n \\times n$' : 'Tablero $n \\times n$'} options={N_OPTS.map((v) => ({ value: v, label: `${v}×${v}` }))} value={String(n) as (typeof N_OPTS)[number]} onChange={(v) => reset(Number(v), k)} />
+          <Segmented label={en ? 'Colors $k$' : 'Colores $k$'} options={K_OPTS.map((v) => ({ value: v, label: v }))} value={String(k) as (typeof K_OPTS)[number]} onChange={(v) => { setK(Number(v)); setCol((c) => c.map((x) => x % Number(v))); }} />
           <Segmented
-            label="Grupo"
+            label={en ? 'Group' : 'Grupo'}
             options={[
-              { value: 'D4', label: '$D_4$: giros y reflexiones' },
-              { value: 'C4', label: '$C_4$: solo giros' },
+              { value: 'D4', label: en ? '$D_4$: rotations and reflections' : '$D_4$: giros y reflexiones' },
+              { value: 'C4', label: en ? '$C_4$: rotations only' : '$C_4$: solo giros' },
             ]}
             value={group}
             onChange={(v) => {
@@ -142,18 +146,18 @@ export default function BoardSymmetries() {
                 setCol(col.map(() => Math.floor(g.uniform() * k)));
               }}
             >
-              Coloración aleatoria
+              {en ? 'Random coloring' : 'Coloración aleatoria'}
             </Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Tamaño de la órbita (miniaturas distintas)" value={String(distinct)} emphasis />
-          <Readout label="Tamaño del estabilizador (miniaturas iguales al original)" value={String(stabSize)} />
+          <Readout label={en ? 'Orbit size (distinct thumbnails)' : 'Tamaño de la órbita (miniaturas distintas)'} value={String(distinct)} emphasis />
+          <Readout label={en ? 'Stabilizer size (thumbnails matching the original)' : 'Tamaño del estabilizador (miniaturas iguales al original)'} value={String(stabSize)} />
           <Readout label="$|\operatorname{Orb}| \cdot |\operatorname{Estab}| = |G|$" value={`${distinct} · ${stabSize} = ${distinct * stabSize}`} tex={false} />
-          <Readout label="Tableros distintos (Burnside)" value={`${total} / ${G.length} = ${orbits}`} emphasis />
-          <Readout label={`Conteo ingenuo $k^{n^2}/|G|$`} value={`${k ** (n * n)} / ${G.length} = ${Number.isInteger(naive) ? naive : naive.toFixed(3)}`} />
+          <Readout label={en ? 'Distinct boards (Burnside)' : 'Tableros distintos (Burnside)'} value={`${total} / ${G.length} = ${orbits}`} emphasis />
+          <Readout label={`${en ? 'Naive count' : 'Conteo ingenuo'} $k^{n^2}/|G|$`} value={`${k ** (n * n)} / ${G.length} = ${Number.isInteger(naive) ? naive : naive.toFixed(3)}`} />
         </>
       }
     >
@@ -161,7 +165,7 @@ export default function BoardSymmetries() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', alignItems: 'flex-start', justifyContent: 'center' }}>
           {/* tablero principal con la simetría seleccionada */}
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.35rem', flex: '0 1 250px', minWidth: 0 }}>
-            <svg viewBox={`0 0 ${B} ${B}`} role="img" aria-label={`Tablero ${n} por ${n} con ${k} colores`} style={{ width: '100%', maxWidth: B, height: 'auto', display: 'block', touchAction: 'manipulation' }}>
+            <svg viewBox={`0 0 ${B} ${B}`} role="img" aria-label={en ? `${n} by ${n} board with ${k} colors` : `Tablero ${n} por ${n} con ${k} colores`} style={{ width: '100%', maxWidth: B, height: 'auto', display: 'block', touchAction: 'manipulation' }}>
               {col.map((v, i) => (
                 <rect
                   key={i}
@@ -191,13 +195,13 @@ export default function BoardSymmetries() {
               </g>
             </svg>
             <div style={{ font: '500 0.8rem var(--font-sans)', color: 'var(--ink-2)', textAlign: 'center', maxWidth: B }}>
-              <RichText text={`Flechas: $${selected.tex}$ (${selected.label}) mueve cada casilla. ${selCycles} ciclos, así que fija $${k}^{${selCycles}} = ${k ** selCycles}$ coloraciones.`} />
+              <RichText text={en ? `Arrows: $${selected.tex}$ (${symName(selected)}) moves each cell. There are ${selCycles} cycles, so it fixes $${k}^{${selCycles}} = ${k ** selCycles}$ colorings.` : `Flechas: $${selected.tex}$ (${selected.label}) mueve cada casilla. ${selCycles} ciclos, así que fija $${k}^{${selCycles}} = ${k ** selCycles}$ coloraciones.`} />
             </div>
           </div>
           {/* órbita */}
           <div style={{ flex: '1 1 300px', minWidth: 0 }}>
             <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.35rem' }}>
-              <RichText text="La órbita: el tablero transformado por cada elemento de $G$" />
+              <RichText text={en ? 'The orbit: the board transformed by each element of $G$' : 'La órbita: el tablero transformado por cada elemento de $G$'} />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: `repeat(${thumbsPerRow}, minmax(0, 1fr))`, gap: '0.5rem' }}>
               {G.map((g, gi) => {
@@ -210,7 +214,7 @@ export default function BoardSymmetries() {
                     key={g.key}
                     type="button"
                     onClick={() => setSelKey(g.key)}
-                    aria-label={`${g.label}${isStab ? ', deja el tablero igual' : ''}`}
+                    aria-label={`${symName(g)}${isStab ? (en ? ', leaves the board unchanged' : ', deja el tablero igual') : ''}`}
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
@@ -238,7 +242,7 @@ export default function BoardSymmetries() {
               })}
             </div>
             <div style={{ font: '400 0.75rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.3rem' }}>
-              Borde de color: el elemento deja el tablero igual (está en el estabilizador). Atenuadas: imágenes repetidas.
+              {en ? 'Colored border: the element leaves the board unchanged (it is in the stabilizer). Dimmed: repeated images.' : 'Borde de color: el elemento deja el tablero igual (está en el estabilizador). Atenuadas: imágenes repetidas.'}
             </div>
           </div>
         </div>
@@ -250,10 +254,10 @@ export default function BoardSymmetries() {
                 <th style={th}>
                   <Tex>g</Tex>
                 </th>
-                <th style={th}>simetría</th>
-                <th style={{ ...th, textAlign: 'right' }}>ciclos en las casillas</th>
-                <th style={{ ...th, textAlign: 'right' }}>coloraciones fijas</th>
-                <th style={{ ...th, textAlign: 'center' }}>¿fija la tuya?</th>
+                <th style={th}>{en ? 'symmetry' : 'simetría'}</th>
+                <th style={{ ...th, textAlign: 'right' }}>{en ? 'cell cycles' : 'ciclos en las casillas'}</th>
+                <th style={{ ...th, textAlign: 'right' }}>{en ? 'fixed colorings' : 'coloraciones fijas'}</th>
+                <th style={{ ...th, textAlign: 'center' }}>{en ? 'fixes yours?' : '¿fija la tuya?'}</th>
               </tr>
             </thead>
             <tbody>
@@ -262,17 +266,17 @@ export default function BoardSymmetries() {
                   <td style={td}>
                     <Tex>{g.tex}</Tex>
                   </td>
-                  <td style={{ ...td, color: 'var(--ink-2)' }}>{g.label}</td>
+                  <td style={{ ...td, color: 'var(--ink-2)' }}>{symName(g)}</td>
                   <td style={{ ...td, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{c}</td>
                   <td style={{ ...td, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                     <Tex>{`${k}^{${c}} = ${fixed}`}</Tex>
                   </td>
-                  <td style={{ ...td, textAlign: 'center', color: stab[gi] ? 'var(--accent)' : 'var(--ink-3)', fontWeight: 600 }}>{stab[gi] ? 'sí' : 'no'}</td>
+                  <td style={{ ...td, textAlign: 'center', color: stab[gi] ? 'var(--accent)' : 'var(--ink-3)', fontWeight: 600 }}>{stab[gi] ? (en ? 'yes' : 'sí') : 'no'}</td>
                 </tr>
               ))}
               <tr style={{ borderTop: '2px solid var(--line-strong)', fontWeight: 600 }}>
                 <td style={td} colSpan={3}>
-                  <RichText text="Media sobre $G$ (número de órbitas)" />
+                  <RichText text={en ? 'Average over $G$ (number of orbits)' : 'Media sobre $G$ (número de órbitas)'} />
                 </td>
                 <td style={{ ...td, textAlign: 'right' }}>
                   <Tex>{`\\tfrac{${total}}{${G.length}} = ${orbits}`}</Tex>
@@ -285,14 +289,14 @@ export default function BoardSymmetries() {
         {!Number.isInteger(naive) && (
           <div style={{ marginTop: '0.5rem' }}>
             <Callout tone="warn">
-              <RichText text={`Dividir entre $|G|$ da ${naive.toFixed(3)}, que ni siquiera es entero: las órbitas no tienen todas ${G.length} elementos. Los tableros con alguna simetría tienen órbitas más pequeñas.`} />
+              <RichText text={en ? `Dividing by $|G|$ gives ${naive.toFixed(3)}, which is not even an integer: not all orbits have ${G.length} elements. Boards with symmetry have smaller orbits.` : `Dividir entre $|G|$ da ${naive.toFixed(3)}, que ni siquiera es entero: las órbitas no tienen todas ${G.length} elementos. Los tableros con alguna simetría tienen órbitas más pequeñas.`} />
             </Callout>
           </div>
         )}
         {Number.isInteger(naive) && (
           <div style={{ marginTop: '0.5rem' }}>
             <Callout tone="info">
-              <RichText text={`Dividir entre $|G|$ da ${naive}, menos que las ${orbits} órbitas reales: los tableros con simetría tienen órbitas de menos de ${G.length} elementos y la división los infracuenta.`} />
+              <RichText text={en ? `Dividing by $|G|$ gives ${naive}, fewer than the ${orbits} actual orbits: symmetric boards have orbits smaller than ${G.length}, so division undercounts them.` : `Dividir entre $|G|$ da ${naive}, menos que las ${orbits} órbitas reales: los tableros con simetría tienen órbitas de menos de ${G.length} elementos y la división los infracuenta.`} />
             </Callout>
           </div>
         )}

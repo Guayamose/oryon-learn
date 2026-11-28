@@ -35,7 +35,8 @@ const PRESET_LABEL: Record<string, string> = {
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 const halo = { paintOrder: 'stroke' as const, stroke: 'var(--viz-surface)', strokeWidth: 3, strokeLinejoin: 'round' as const };
 
-export default function ArithmeticZoom() {
+export default function ArithmeticZoom({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [msg, setMsg] = useState<number[]>(() => [...PRESETS.tipico].map(sym));
   const [kind, setKind] = useState<ModelKind>('fijo');
   const [pa, setPa] = useState(80);
@@ -112,27 +113,27 @@ export default function ArithmeticZoom() {
   };
 
   const note = (() => {
-    if (N === 0) return { tone: 'info' as const, text: 'El mensaje está vacío: el intervalo es todo $[0, 1)$ y el código, la cadena vacía. Añade símbolos con los botones.' };
+    if (N === 0) return { tone: 'info' as const, text: en ? 'The message is empty: the interval is all of $[0, 1)$ and the code is the empty string. Add symbols with the buttons.' : 'El mensaje está vacío: el intervalo es todo $[0, 1)$ y el código, la cadena vacía. Añade símbolos con los botones.' };
     if (kind === 'fijo') {
-      if (code.length < huff) return { tone: 'good' as const, text: `Huffman gasta ${huff} bits (un código entero por símbolo); la aritmética, ${code.length}, a ${num(code.length - ideal, 2)} bits del límite $-\\log_2 q = ${num(ideal, 2)}$.` };
-      if (code.length === huff) return { tone: 'info' as const, text: `Aquí empatan: ${huff} bits. Con símbolos probables y mensajes cortos Huffman no pierde mucho; el hueco crece con el sesgo y con la longitud.` };
-      return { tone: 'warn' as const, text: `Huffman gasta ${huff} bits y la aritmética ${code.length}: el mensaje es muy improbable para el modelo, y Huffman lo encaja en códigos de 2 bits. Es el precio de usar probabilidades que no son las de la fuente.` };
+      if (code.length < huff) return { tone: 'good' as const, text: en ? `Huffman uses ${huff} bits (an integer-length code per symbol); arithmetic uses ${code.length}, within ${num(code.length - ideal, 2)} bits of the limit $-\\log_2 q = ${num(ideal, 2)}$.` : `Huffman gasta ${huff} bits (un código entero por símbolo); la aritmética, ${code.length}, a ${num(code.length - ideal, 2)} bits del límite $-\\log_2 q = ${num(ideal, 2)}$.` };
+      if (code.length === huff) return { tone: 'info' as const, text: en ? `They tie here: ${huff} bits. With likely symbols and short messages Huffman loses little; the gap grows with bias and length.` : `Aquí empatan: ${huff} bits. Con símbolos probables y mensajes cortos Huffman no pierde mucho; el hueco crece con el sesgo y con la longitud.` };
+      return { tone: 'warn' as const, text: en ? `Huffman uses ${huff} bits and arithmetic ${code.length}: the message is very unlikely under the model, and Huffman fits it into 2-bit codes. This is the cost of using probabilities different from the source.` : `Huffman gasta ${huff} bits y la aritmética ${code.length}: el mensaje es muy improbable para el modelo, y Huffman lo encaja en códigos de 2 bits. Es el precio de usar probabilidades que no son las de la fuente.` };
     }
-    return { tone: 'info' as const, text: `El modelo ${kind === 'kt' ? 'KT' : 'de Laplace'} empieza sin saber nada y reparte las particiones según lo ya visto: fíjate cómo cambian de una fila a otra. Un código de Huffman estático no puede hacer esto.` };
+    return { tone: 'info' as const, text: en ? `The ${kind === 'kt' ? 'KT' : 'Laplace'} model starts knowing nothing and allocates partitions according to what it has seen. Watch them change from row to row. A static Huffman code cannot do this.` : `El modelo ${kind === 'kt' ? 'KT' : 'de Laplace'} empieza sin saber nada y reparte las particiones según lo ya visto: fíjate cómo cambian de una fila a otra. Un código de Huffman estático no puede hacer esto.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Añade símbolos para hacer zoom, o muestrea un mensaje del modelo. Con el modelo fijo, mueve las probabilidades; con KT o Laplace, mira cómo se adapta la partición."
+      hint={en ? 'Add symbols to zoom, or sample a message from the model. With the fixed model, change probabilities; with KT or Laplace, watch the partition adapt.' : 'Añade símbolos para hacer zoom, o muestrea un mensaje del modelo. Con el modelo fijo, mueve las probabilidades; con KT o Laplace, mira cómo se adapta la partición.'}
       controls={
         <>
           <Segmented
-            label="Modelo"
+            label={en ? 'Model' : 'Modelo'}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'fijo', label: 'Fijo' },
+              { value: 'fijo', label: en ? 'Fixed' : 'Fijo' },
               { value: 'kt', label: 'KT' },
               { value: 'laplace', label: 'Laplace' },
             ]}
@@ -157,7 +158,7 @@ export default function ArithmeticZoom() {
             </>
           )}
           <div>
-            <div style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0.3rem', letterSpacing: '0.04em' }}>AÑADIR SÍMBOLO ({N}/{MAXN})</div>
+            <div style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0.3rem', letterSpacing: '0.04em' }}>{en ? 'ADD SYMBOL' : 'AÑADIR SÍMBOLO'} ({N}/{MAXN})</div>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               {ALPHA.map((a, i) => (
                 <Button key={a} variant="primary" onClick={() => play(i)} disabled={N >= MAXN}>
@@ -165,20 +166,20 @@ export default function ArithmeticZoom() {
                 </Button>
               ))}
               <Button onClick={() => { setMsg(msg.slice(0, -1)); setPreset(''); }} disabled={N === 0}>
-                Deshacer
+                {en ? 'Undo' : 'Deshacer'}
               </Button>
             </div>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={sample}>Muestrear del modelo</Button>
+            <Button onClick={sample}>{en ? 'Sample from model' : 'Muestrear del modelo'}</Button>
             <Button onClick={() => { setMsg([]); setPreset(''); }} disabled={N === 0}>
-              Vaciar
+              {en ? 'Clear' : 'Vaciar'}
             </Button>
           </div>
           <Select
-            label="Mensaje de ejemplo"
+            label={en ? 'Example message' : 'Mensaje de ejemplo'}
             value={preset || 'tipico'}
-            options={Object.keys(PRESETS).map((k) => ({ value: k, label: PRESET_LABEL[k] }))}
+            options={Object.keys(PRESETS).map((k) => ({ value: k, label: en ? ({ tipico: 'aaaaabaaaa (typical)', aab: 'aab, q(a) = 0.75 (text)', solo: 'aaaaaaaaaa (repeated)', raro: 'cccccccccc (unlikely)', ciclo: 'abcabcabca (periodic)' } as Record<string, string>)[k] : PRESET_LABEL[k] }))}
             onChange={(k) => {
               setPreset(k);
               setMsg([...PRESETS[k]].map(sym));
@@ -194,12 +195,12 @@ export default function ArithmeticZoom() {
       }
       readouts={
         <>
-          <Readout label="Mensaje" value={N ? msg.map((s) => ALPHA[s]).join('') : '(vacío)'} />
+          <Readout label={en ? 'Message' : 'Mensaje'} value={N ? msg.map((s) => ALPHA[s]).join('') : (en ? '(empty)' : '(vacío)')} />
           <Readout label="$-\log_2 q(x_{1:t})$ (ideal)" value={`${num(ideal, 2)} bits`} emphasis />
-          <Readout label="Bits ya fijados" value={last.prefix || '(ninguno)'} />
-          <Readout label="Código final" value={N === 0 ? '(vacío)' : `${code || '(vacío)'} · ${code.length} bits`} emphasis />
-          <Readout label="Cota $\lceil -\log_2 q \rceil + 1$" value={N === 0 ? '0 bits' : `${guarantee} bits`} />
-          <Readout label="Huffman (por símbolo)" value={kind === 'fijo' ? `${huff} bits (${hl.join(', ')})` : 'n/d: no se adapta'} />
+          <Readout label={en ? 'Bits already fixed' : 'Bits ya fijados'} value={last.prefix || (en ? '(none)' : '(ninguno)')} />
+          <Readout label={en ? 'Final code' : 'Código final'} value={N === 0 ? (en ? '(empty)' : '(vacío)') : `${code || (en ? '(empty)' : '(vacío)')} · ${code.length} bits`} emphasis />
+          <Readout label={en ? 'Bound $\\lceil -\\log_2 q \\rceil + 1$' : 'Cota $\\lceil -\\log_2 q \\rceil + 1$'} value={N === 0 ? '0 bits' : `${guarantee} bits`} />
+          <Readout label={en ? 'Huffman (per symbol)' : 'Huffman (por símbolo)'} value={kind === 'fijo' ? `${huff} bits (${hl.join(', ')})` : (en ? 'n/a: not adaptive' : 'n/d: no se adapta')} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -208,9 +209,9 @@ export default function ArithmeticZoom() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="Cada fila es el intervalo actual ampliado a todo el ancho y partido según $q(\cdot \mid \text{pasado})$" />
+          <RichText text={en ? 'Each row is the current interval expanded to full width and partitioned according to $q(\\cdot \\mid \\text{past})$' : 'Cada fila es el intervalo actual ampliado a todo el ancho y partido según $q(\\cdot \\mid \\text{pasado})$'} />
         </div>
-        <svg width={w} height={H} role="img" aria-label="Torre de zooms de la codificación aritmética" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? 'Arithmetic-coding zoom tower' : 'Torre de zooms de la codificación aritmética'} style={{ display: 'block', maxWidth: '100%' }}>
           {/* regla absoluta [0, 1) */}
           <rect x={XL} y={rulerY} width={XR - XL} height={12} fill="var(--surface-2)" stroke="var(--viz-axis)" strokeWidth={1} />
           {[0.25, 0.5, 0.75].map((u) => (
@@ -315,8 +316,8 @@ export default function ArithmeticZoom() {
                 <g>
                   <rect x={X(cl)} y={rowY(N) + rh + 3} width={Math.max(2, px(cw * (XR - XL)))} height={7} fill="var(--viz-5)" />
                   <text x={XL} y={codeY + 24} style={{ ...txt, fontSize: 11.5, fill: 'var(--ink)' }}>
-                    <tspan style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{code || '(vacío)'}</tspan>
-                    <tspan>{narrow ? ` : ${k} bits, la celda más gruesa que cabe` : ` : la celda diádica más gruesa que cabe en el intervalo (${k} bits)`}</tspan>
+                    <tspan style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{code || (en ? '(empty)' : '(vacío)')}</tspan>
+                    <tspan>{narrow ? (en ? ` : ${k} bits, largest cell that fits` : ` : ${k} bits, la celda más gruesa que cabe`) : (en ? ` : largest dyadic cell fitting in the interval (${k} bits)` : ` : la celda diádica más gruesa que cabe en el intervalo (${k} bits)`)}</tspan>
                   </text>
                 </g>
               );
@@ -327,8 +328,8 @@ export default function ArithmeticZoom() {
             { label: '$a$', color: SYM_COLOR[0], kind: 'area' },
             { label: '$b$', color: SYM_COLOR[1], kind: 'area' },
             { label: '$c$', color: SYM_COLOR[2], kind: 'area' },
-            { label: 'punto diádico (1/2, 1/4, ...)', color: 'var(--ink)', kind: 'dash' },
-            { label: 'código elegido', color: 'var(--viz-5)', kind: 'area' },
+            { label: en ? 'dyadic point (1/2, 1/4, ...)' : 'punto diádico (1/2, 1/4, ...)', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'chosen code' : 'código elegido', color: 'var(--viz-5)', kind: 'area' },
           ]}
         />
       </div>

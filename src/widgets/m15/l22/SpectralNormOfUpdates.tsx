@@ -9,7 +9,9 @@ const layerNames = ['input', 'hidden', 'output'] as const;
 const initialWidth = String(experiment.protocol.widths[0]);
 const initialStep = String(experiment.protocol.snapshots[0]);
 
-export default function SpectralNormOfUpdates() {
+export default function SpectralNormOfUpdates({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en=locale==='en';
+  const translatedNames = en ? { input: 'Input', hidden: 'Hidden', output: 'Output' } : names;
   const [method, setMethod] = useState<Method>('adamw');
   const [width, setWidth] = useState(initialWidth);
   const [step, setStep] = useState(initialStep);
@@ -30,7 +32,7 @@ export default function SpectralNormOfUpdates() {
   const high = positives.length ? Math.max(...positives) * 2 : 1;
   const barWidth = (v: number) => Math.max(0, Math.min(100, 100 * (Math.log10(v) - Math.log10(low)) / (Math.log10(high) - Math.log10(low))));
   const series: Series[] = layerNames.map((layer, i) => ({
-    name: names[layer],
+    name: translatedNames[layer],
     color: 'var(--viz-' + (i + 1) + ')',
     points: experiment.protocol.widths.map((w) => {
       const r = rowFor(w, layer);
@@ -38,26 +40,26 @@ export default function SpectralNormOfUpdates() {
     }),
   }));
 
-  return <Widget layout="bottom" hint="Compara los cocientes en ambas anchuras y observa las escalas de cada capa."
+  return <Widget layout="bottom" hint={en?'Compare ratios at both widths and observe each layer’s scales.':'Compara los cocientes en ambas anchuras y observa las escalas de cada capa.'}
     onReset={() => { setMethod('adamw'); setWidth(initialWidth); setStep(initialStep); setMetric('update'); }}
     controls={<>
-      <Segmented<Method> label="Método" value={method} onChange={setMethod} options={[{ value: 'adamw', label: 'AdamW estándar' }, { value: 'mup', label: 'μP AdamW' }, { value: 'muon', label: 'Muon híbrido' }, { value: 'sgd', label: 'SGD' }]} />
-      <Segmented<Metric> label="Magnitud" value={metric} onChange={setMetric} options={[{ value: 'weight', label: 'Peso' }, { value: 'update', label: 'Actualización' }]} />
-      <Select label="Anchura para las barras" value={width} onChange={setWidth} options={experiment.protocol.widths.map((v) => ({ value: String(v), label: String(v) }))} />
-      <Select label="Paso" value={step} onChange={setStep} options={experiment.protocol.snapshots.map((v) => ({ value: String(v), label: String(v) }))} />
+      <Segmented<Method> label={en?'Method':'Método'} value={method} onChange={setMethod} options={[{ value: 'adamw', label: en?'Standard AdamW':'AdamW estándar' }, { value: 'mup', label: 'μP AdamW' }, { value: 'muon', label: en?'Muon hybrid':'Muon híbrido' }, { value: 'sgd', label: 'SGD' }]} />
+      <Segmented<Metric> label={en?'Quantity':'Magnitud'} value={metric} onChange={setMetric} options={[{ value: 'weight', label: en?'Weight':'Peso' }, { value: 'update', label: en?'Update':'Actualización' }]} />
+      <Select label={en?'Width for bars':'Anchura para las barras'} value={width} onChange={setWidth} options={experiment.protocol.widths.map((v) => ({ value: String(v), label: String(v) }))} />
+      <Select label={en?'Step':'Paso'} value={step} onChange={setStep} options={experiment.protocol.snapshots.map((v) => ({ value: String(v), label: String(v) }))} />
     </>}
-    readouts={<><Readout label="Tasa nominal η" value={String(experiment.protocol.nominal_rate)} /><Readout label="Estado" value={rows[0]?.status === 'complete' ? 'Completa' : rows[0]?.status ?? 'No disponible'} /></>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Las barras usan escala logarítmica para que tanto la medida como la referencia sean visibles. Azul: norma espectral efectiva. Naranja: {metric === 'update' ? 'η√(fan_out/fan_in)' : '√(fan_out/fan_in)'}. La referencia expresa una escala, no una igualdad exigida.</p>
+    readouts={<><Readout label={en?'Nominal rate η':'Tasa nominal η'} value={String(experiment.protocol.nominal_rate)} /><Readout label={en?'Status':'Estado'} value={rows[0]?.status === 'complete' ? (en?'Complete':'Completa') : rows[0]?.status ?? (en?'Unavailable':'No disponible')} /></>}>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?'Bars use a logarithmic scale so both measurement and reference are visible. Blue: effective spectral norm. Orange: ':'Las barras usan escala logarítmica para que tanto la medida como la referencia sean visibles. Azul: norma espectral efectiva. Naranja: '}{metric === 'update' ? 'η√(fan_out/fan_in)' : '√(fan_out/fan_in)'}. {en?'The reference expresses a scale, not a required equality.':'La referencia expresa una escala, no una igualdad exigida.'}</p>
     <div style={{ display: 'grid', gap: '1rem', margin: '1rem 0' }}>{rows.map((r) => <div key={r.layer}>
-      <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{names[r.layer]}</div>
-      {r.actual === null || r.target === null || r.actual <= 0 || r.target <= 0 ? <div>No hay valores positivos disponibles para la escala logarítmica.</div> : <>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 8 }}><div aria-hidden="true" style={{ width: '100%' }}><div style={{ width: barWidth(r.actual) + '%', height: 12, background: 'var(--viz-1)' }} /></div><span style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>Medida: {num(r.actual, 5)}</span></div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 8 }}><div aria-hidden="true" style={{ width: '100%' }}><div style={{ width: barWidth(r.target) + '%', height: 12, background: 'var(--viz-2)' }} /></div><span style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>Referencia: {num(r.target, 5)}</span></div>
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>Medida / referencia: {num(r.actual / r.target, 2)}; residuo relativo de potencia: {r.residual === null ? 'no disponible' : r.residual.toExponential(2)}</div>
+      <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{translatedNames[r.layer]}</div>
+      {r.actual === null || r.target === null || r.actual <= 0 || r.target <= 0 ? <div>{en?'No positive values available for the logarithmic scale.':'No hay valores positivos disponibles para la escala logarítmica.'}</div> : <>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 8 }}><div aria-hidden="true" style={{ width: '100%' }}><div style={{ width: barWidth(r.actual) + '%', height: 12, background: 'var(--viz-1)' }} /></div><span style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>{en?'Measured':'Medida'}: {num(r.actual, 5)}</span></div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 8 }}><div aria-hidden="true" style={{ width: '100%' }}><div style={{ width: barWidth(r.target) + '%', height: 12, background: 'var(--viz-2)' }} /></div><span style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>{en?'Reference':'Referencia'}: {num(r.target, 5)}</span></div>
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{en?'Measured / reference':'Medida / referencia'}: {num(r.actual / r.target, 2)}; {en?'relative power residual':'residuo relativo de potencia'}: {r.residual === null ? (en?'unavailable':'no disponible') : r.residual.toExponential(2)}</div>
       </>}
     </div>)}</div>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Cociente medida / referencia frente a anchura, por capa. La escala vertical es logarítmica: una línea aproximadamente horizontal sugiere estabilidad del cociente en estas dos medidas.</p>
-    {ready ? <LineChart series={series} x={{ label: 'Anchura', domain: [experiment.protocol.widths[0], experiment.protocol.widths.at(-1)!] }} y={{ label: 'Medida / referencia', log: true }} height={240} /> : <div role="status" style={{ height: 240 }}>Preparando la gráfica…</div>}
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>Fashion-MNIST, ejecución corta de {experiment.protocol.steps} pasos, una semilla y anchuras {experiment.protocol.widths.join(' y ')}. La norma incluye el multiplicador en la matriz de salida efectiva. Muon actúa en la matriz oculta y AdamW en el resto; no es Muon puro. Un residuo pequeño no certifica que se haya encontrado el valor singular mayor. Weight decay es cero.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?'Measured / reference ratio against width, by layer. The vertical scale is logarithmic: an approximately horizontal line suggests ratio stability in these two measurements.':'Cociente medida / referencia frente a anchura, por capa. La escala vertical es logarítmica: una línea aproximadamente horizontal sugiere estabilidad del cociente en estas dos medidas.'}</p>
+    {ready ? <LineChart series={series} x={{ label: en?'Width':'Anchura', domain: [experiment.protocol.widths[0], experiment.protocol.widths.at(-1)!] }} y={{ label: en?'Measured / reference':'Medida / referencia', log: true }} height={240} /> : <div role="status" style={{ height: 240 }}>{en?'Preparing chart…':'Preparando la gráfica…'}</div>}
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{en?'Fashion-MNIST, short run of ':'Fashion-MNIST, ejecución corta de '}{experiment.protocol.steps}{en?' steps, one seed and widths ':' pasos, una semilla y anchuras '}{experiment.protocol.widths.join(en?' and ':' y ')}. {en?'The norm includes the multiplier in the effective output matrix. Muon acts on the hidden matrix and AdamW on the rest; it is not pure Muon. A small residual does not certify that the largest singular value was found. Weight decay is zero.':'La norma incluye el multiplicador en la matriz de salida efectiva. Muon actúa en la matriz oculta y AdamW en el resto; no es Muon puro. Un residuo pequeño no certifica que se haya encontrado el valor singular mayor. Weight decay es cero.'}</p>
   </Widget>;
 }

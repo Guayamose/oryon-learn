@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useCallback, useMemo, useState } from 'react';
 import { Widget, Plot, HeatmapImage, Curve, Polygon, Segment, PointMark, Draggable, Slider, Segmented, Toggle, Readout, Legend, Callout, RichText, ROLE, useThemeTokens, type Vec2 } from '@/widgets/kit';
 import { phi, mixColors, EdgeTicks, PlotText, panelTitle, cols, useNarrow, num, clamp } from './lib';
@@ -65,7 +67,8 @@ const I1 = Math.round((1 - G0) / GDY); // índice del nodo y = 1
 /** Pesos de la regla del trapecio para ∫_1^∞ en la malla común (medio peso en y = 1). */
 const tailWeight = (i: number) => (i > I1 ? GDY : i === I1 ? GDY / 2 : 0);
 
-export default function ConditionalSlice() {
+export default function ConditionalSlice({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const tok = useThemeTokens();
   const [fam, setFam] = useState<Fam>('gauss');
@@ -155,14 +158,14 @@ export default function ConditionalSlice() {
   const mean = cut.mean;
 
   const note = (() => {
-    if (fam === 'cross') return { tone: 'warn' as const, text: 'La media condicional vale $0$ para todo $x$ y, sin embargo, lejos del origen la condicional tiene **dos modas**: la media describe un valor que $Y$ casi nunca toma.' };
-    if (fam === 'funnel') return { tone: 'info' as const, text: 'La media condicional es siempre $0$. Lo que cambia con $x$ es la **dispersión**: una regresión que solo mire $\\E[Y \\given X]$ ve esta familia como independiente.' };
-    if (fam === 'banana') return { tone: 'info' as const, text: 'Hay una dependencia fuerte, pero con $x$ y $-x$ la condicional es la misma: la correlación lineal de $X$ con $Y$ es cero.' };
-    return { tone: 'info' as const, text: 'Con una conjunta gaussiana, la condicional es otra gaussiana: la media se desplaza a $\\rho x_0$ y la varianza baja a $1 - \\rho^2$, sin depender de $x_0$.' };
+    if (fam === 'cross') return { tone: 'warn' as const, text: (en ? "The conditional mean is $0$ for every $x$, yet far from the origin the conditional has **two modes**: the mean describes a value $Y$ almost never takes." : 'La media condicional vale $0$ para todo $x$ y, sin embargo, lejos del origen la condicional tiene **dos modas**: la media describe un valor que $Y$ casi nunca toma.') };
+    if (fam === 'funnel') return { tone: 'info' as const, text: (en ? "The conditional mean is always $0$. What changes with $x$ is **dispersion**: a regression looking only at $\\E[Y \\given X]$ treats this family as independent." : 'La media condicional es siempre $0$. Lo que cambia con $x$ es la **dispersión**: una regresión que solo mire $\\E[Y \\given X]$ ve esta familia como independiente.') };
+    if (fam === 'banana') return { tone: 'info' as const, text: (en ? "There is strong dependence, but the conditional is the same at $x$ and $-x$: the linear correlation of $X$ with $Y$ is zero." : 'Hay una dependencia fuerte, pero con $x$ y $-x$ la condicional es la misma: la correlación lineal de $X$ con $Y$ es cero.') };
+    return { tone: 'info' as const, text: (en ? "With a joint Gaussian, the conditional is another Gaussian: the mean shifts to $\\rho x_0$ and variance drops to $1 - \\rho^2$, independently of $x_0$." : 'Con una conjunta gaussiana, la condicional es otra gaussiana: la media se desplaza a $\\rho x_0$ y la varianza baja a $1 - \\rho^2$, sin depender de $x_0$.') };
   })();
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setFam('gauss');
@@ -171,23 +174,23 @@ export default function ConditionalSlice() {
         setShowMean(true);
         setShowUnnorm(true);
       }}
-      hint="Arrastra la línea naranja (o toca el mapa) para mover $x_0$. A la derecha, el corte sin normalizar y renormalizado; cambia de familia para ver cómo se deforma la condicional."
+      hint={en ? "Drag the orange line (or touch the map) to move $x_0$. On the right, see the unnormalized and renormalized slices; change family to see the conditional change shape." : "Arrastra la línea naranja (o toca el mapa) para mover $x_0$. A la derecha, el corte sin normalizar y renormalizado; cambia de familia para ver cómo se deforma la condicional."}
       controls={
         <>
-          <Segmented label="Conjunta" value={fam} options={FAMS.map((f) => ({ value: f.key, label: f.label }))} onChange={setFam} />
-          <Slider label={info.slider} value={p} min={info.min} max={info.max} step={info.step} onChange={(v) => setPars((s) => ({ ...s, [fam]: v }))} />
-          <Slider label="Corte $x_0$" value={x0} min={-2.9} max={2.9} step={0.05} onChange={setX0} color={ROLE.e1} />
-          <Toggle label="Curva $\E[Y \given X = x]$ y banda $\pm\sigma$" checked={showMean} onChange={setShowMean} />
-          <Toggle label="Corte sin normalizar" checked={showUnnorm} onChange={setShowUnnorm} />
+          <Segmented label={en ? "Joint law" : "Conjunta"} value={fam} options={FAMS.map((f) => ({ value: f.key, label: en ? ({ gauss: "Correlated", banana: "Banana", funnel: "Funnel", cross: "Cross" } as Record<Fam, string>)[f.key] : f.label }))} onChange={setFam} />
+          <Slider label={en ? ({ gauss: "Correlation $\\rho$", banana: "Curvature $a$", funnel: "Heteroscedasticity $c$", cross: "Separation $c$" } as Record<Fam, string>)[fam] : info.slider} value={p} min={info.min} max={info.max} step={info.step} onChange={(v) => setPars((s) => ({ ...s, [fam]: v }))} />
+          <Slider label={en ? "Slice $x_0$" : "Corte $x_0$"} value={x0} min={-2.9} max={2.9} step={0.05} onChange={setX0} color={ROLE.e1} />
+          <Toggle label={en ? "Curve $\\E[Y \\given X = x]$ and band $\\pm\\sigma$" : "Curva $\\E[Y \\given X = x]$ y banda $\\pm\\sigma$"} checked={showMean} onChange={setShowMean} />
+          <Toggle label={en ? "Unnormalized slice" : "Corte sin normalizar"} checked={showUnnorm} onChange={setShowUnnorm} />
         </>
       }
       readouts={
         <>
-          <Readout label="Área del corte, $f_X(x_0)$" value={num(cut.fx, 4)} color={ROLE.e1} emphasis />
+          <Readout label={en ? "Slice area, $f_X(x_0)$" : "Área del corte, $f_X(x_0)$"} value={num(cut.fx, 4)} color={ROLE.e1} emphasis />
           <Readout label="$\E[Y \given X = x_0]$" value={num(mean, 3)} color={ROLE.w} />
           <Readout label="$\mathrm{sd}(Y \given X = x_0)$" value={num(cut.sd, 3)} />
-          <Readout label="Modas de $f(y \given x_0)$" value={String(cut.modes)} />
-          <Readout label="$\Pr(Y > 1 \given X = x_0)$ frente a $\Pr(Y > 1)$" value={`${num(cut.tail, 3)} / ${num(marg.tail, 3)}`} />
+          <Readout label={en ? "Modes of $f(y \\given x_0)$" : "Modas de $f(y \\given x_0)$"} value={String(cut.modes)} />
+          <Readout label={en ? "$\\Pr(Y > 1 \\given X = x_0)$ versus $\\Pr(Y > 1)$" : "$\\Pr(Y > 1 \\given X = x_0)$ frente a $\\Pr(Y > 1)$"} value={`${num(cut.tail, 3)} / ${num(marg.tail, 3)}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -197,9 +200,9 @@ export default function ConditionalSlice() {
       <div style={cols(narrow, 'minmax(0, 1.5fr) minmax(0, 1fr)')}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Conjunta $f(x, y)$ (color más intenso, más densidad)" />
+            <RichText text={en ? "Joint density $f(x, y)$ (stronger color means higher density)" : "Conjunta $f(x, y)$ (color más intenso, más densidad)"} />
           </div>
-          <Plot x={[-3, 3]} y={[YLO, YHI]} equal={false} height={H} grid={false} axes={false} ticks={false} onClick={(q) => setX0(clamp(q[0], -2.9, 2.9))} ariaLabel="Mapa de calor de la densidad conjunta con la recta x = x0">
+          <Plot x={[-3, 3]} y={[YLO, YHI]} equal={false} height={H} grid={false} axes={false} ticks={false} onClick={(q) => setX0(clamp(q[0], -2.9, 2.9))} ariaLabel={en ? "Heat map of joint density with line x = x0" : "Mapa de calor de la densidad conjunta con la recta x = x0"}>
             <HeatmapImage f={fJoint} color={heatColor} resolution={narrow ? 110 : 150} />
             {showMean && <Curve points={meanCurve.up} color={ROLE.truth} width={1.2} dashed opacity={0.8} />}
             {showMean && <Curve points={meanCurve.lo} color={ROLE.truth} width={1.2} dashed opacity={0.8} />}
@@ -207,7 +210,7 @@ export default function ConditionalSlice() {
             <Segment from={[x0, YLO]} to={[x0, YHI]} color={ROLE.e1} width={2.5} />
             <Segment from={[x0, mean - cut.sd]} to={[x0, mean + cut.sd]} color={ROLE.w} width={5} opacity={0.9} />
             <PointMark at={[x0, mean]} color={ROLE.w} r={4.5} />
-            <Draggable value={[x0, YHI - 0.45]} onChange={(v) => setX0(v[0])} color={ROLE.e1} r={7} constrain={handle} name="Corte x0" snap={0.05} />
+            <Draggable value={[x0, YHI - 0.45]} onChange={(v) => setX0(v[0])} color={ROLE.e1} r={7} constrain={handle} name={en ? "Slice x0" : "Corte x0"} snap={0.05} />
             <EdgeTicks xTicks={[-2, -1, 0, 1, 2]} yTicks={[-2, -1, 0, 1, 2, 3, 4]} fmt={(v) => num(v, 0)} />
             <PlotText at={[2.95, YLO + 0.62]} anchor="end" offset={[0, -6]}>
               x
@@ -219,25 +222,23 @@ export default function ConditionalSlice() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Lo que ve $Y$ en el corte $x = x_0$" />
+            <RichText text={en ? "What $Y$ sees at slice $x = x_0$" : "Lo que ve $Y$ en el corte $x = x_0$"} />
           </div>
-          <Plot x={[0, dmax]} y={[YLO, YHI]} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={dmax} yStep={1} ariaLabel="Corte sin normalizar, condicional renormalizada y marginal de Y">
+          <Plot x={[0, dmax]} y={[YLO, YHI]} equal={false} height={H} grid="major" axes={false} ticks={false} xStep={dmax} yStep={1} ariaLabel={en ? "Unnormalized slice, renormalized conditional and marginal of Y" : "Corte sin normalizar, condicional renormalizada y marginal de Y"}>
             <Curve points={slicePts.marg} color={ROLE.truth} width={1.6} dashed opacity={0.85} />
             {showUnnorm && <Curve points={slicePts.sl} color={ROLE.e1} width={2} dashed />}
             <Polygon points={slicePts.norm} fill={ROLE.e1} fillOpacity={0.16} />
             <Curve points={slicePts.norm} color={ROLE.e1} width={3} />
             <Segment from={[0, mean]} to={[dmax, mean]} color={ROLE.w} width={1.6} />
-            <PlotText at={[dmax * 0.97, YHI - 0.3]} anchor="end">
-              densidad
-            </PlotText>
+            <PlotText at={[dmax * 0.97, YHI - 0.3]} anchor="end">{en ? "density" : "\n              densidad\n            "}</PlotText>
           </Plot>
         </div>
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'corte $f(x_0, y)$ sin normalizar', color: ROLE.e1, kind: 'dash' },
-            { label: 'condicional $f(y \\given x_0)$', color: ROLE.e1, kind: 'line' },
+            { label: (en ? "unnormalized slice $f(x_0, y)$" : 'corte $f(x_0, y)$ sin normalizar'), color: ROLE.e1, kind: 'dash' },
+            { label: (en ? "conditional $f(y \\given x_0)$" : 'condicional $f(y \\given x_0)$'), color: ROLE.e1, kind: 'line' },
             { label: 'marginal $f_Y(y)$', color: ROLE.truth, kind: 'dash' },
             { label: '$\\E[Y \\given X = x]$', color: ROLE.w, kind: 'line' },
           ]}

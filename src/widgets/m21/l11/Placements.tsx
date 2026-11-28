@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useState } from 'react';
 import { Widget, Select, Readout, Legend } from '@/widgets/kit';
 type Placement='R'|'S0'|'S1'|'P';
@@ -22,11 +24,13 @@ function tiles(a:Placement,b:Placement,rank:number,color:string,label:string) {
   return <div aria-label={label} style={{display:'grid',gridTemplateColumns:'repeat(4,minmax(0,1fr))',gap:2,width:'4rem',height:'4rem'}}>{Array.from({length:16},(_,j)=><div key={j} style={{background:visible(a,b,rank,Math.floor(j/4),j%4)?color:'var(--surface-3)'}}/>)}</div>;
 }
 /** Matmul X[M,K]W[K,N] por eje de una malla 2x2, con reglas locales conservadoras. */
-export default function Placements() {
+export default function Placements({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [xa,setXa]=useState<Placement>('S1'),[wa,setWa]=useState<Placement>('S0'),[xb,setXb]=useState<Placement>('S0'),[wb,setWb]=useState<Placement>('R');
-  return <Widget hint="Cambia los placements por eje. Se admiten directamente los casos locales mostrados; para el resto primero hay que redistribuir." onReset={()=>{setXa('S1');setWa('S0');setXb('S0');setWb('R');}}
-    controls={<><Select label="X, eje 0" options={[...options]} value={xa} onChange={setXa}/><Select label="W, eje 0" options={[...options]} value={wa} onChange={setWa}/><Select label="X, eje 1" options={[...options]} value={xb} onChange={setXb}/><Select label="W, eje 1" options={[...options]} value={wb} onChange={setWb}/></>}
-    readouts={<><Readout label="Salida, eje 0" value={result(xa,wa)}/><Readout label="Salida, eje 1" value={result(xb,wb)}/></>}>
-    <div style={{padding:'1rem'}}><p>Malla 2 × 2; X es M × K y W es K × N. Cada cuadrícula representa la región local de una matriz divisible en cuatro.</p><Legend items={[{label:'X local',color:'var(--viz-1)',kind:'area'},{label:'W local',color:'var(--viz-2)',kind:'area'}]}/><div style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:'0.5rem',marginTop:'0.75rem'}}>{[0,1,2,3].map(i=><div key={i} style={{padding:'0.6rem',border:'1px solid var(--line)',minWidth:0}}><strong>Rango ({Math.floor(i/2)}, {i%2})</strong><div style={{display:'flex',gap:'0.5rem',marginTop:'0.4rem'}}>{tiles(xa,xb,i,'var(--viz-1)','Región local de X')}{tiles(wa,wb,i,'var(--viz-2)','Región local de W')}</div></div>)}</div><p>Eje 0: {result(xa,wa)}. Eje 1: {result(xb,wb)}.</p><p>Partial representa contribuciones que deben sumarse; para obtener una réplica, usa all-reduce. Para repartir la salida, reduce-scatter. Si pone Redistribuir, cambia primero los layouts de entrada.</p></div>
+  return <Widget locale={locale} hint={tr("Cambia los placements por eje. Se admiten directamente los casos locales mostrados; para el resto primero hay que redistribuir.")} onReset={()=>{setXa('S1');setWa('S0');setXb('S0');setWb('R');}}
+    controls={<><Select label={tr("X, eje 0")} options={[...options]} value={xa} onChange={setXa}/><Select label={tr("W, eje 0")} options={[...options]} value={wa} onChange={setWa}/><Select label={tr("X, eje 1")} options={[...options]} value={xb} onChange={setXb}/><Select label={tr("W, eje 1")} options={[...options]} value={wb} onChange={setWb}/></>}
+    readouts={<><Readout label={tr("Salida, eje 0")} value={en && result(xa,wa) === "Redistribuir" ? "Redistribute" : result(xa,wa)}/><Readout label={tr("Salida, eje 1")} value={en && result(xb,wb) === "Redistribuir" ? "Redistribute" : result(xb,wb)}/></>}>
+    <div style={{padding:'1rem'}}><p>{""}{tr("Malla 2 × 2; X es M × K y W es K × N. Cada cuadrícula representa la región local de una matriz divisible en cuatro.")}{""}</p><Legend items={[{label:'X local',color:'var(--viz-1)',kind:'area'},{label:'W local',color:'var(--viz-2)',kind:'area'}]}/><div style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:'0.5rem',marginTop:'0.75rem'}}>{[0,1,2,3].map(i=><div key={i} style={{padding:'0.6rem',border:'1px solid var(--line)',minWidth:0}}><strong>{en ? "Rank" : "Rango"} ({Math.floor(i/2)}, {i%2})</strong><div style={{display:'flex',gap:'0.5rem',marginTop:'0.4rem'}}>{tiles(xa,xb,i,'var(--viz-1)',tr("Región local de X"))}{tiles(wa,wb,i,'var(--viz-2)',tr("Región local de W"))}</div></div>)}</div><p>{""}{tr("Eje 0:")}{" "}{en && result(xa,wa) === "Redistribuir" ? "Redistribute" : result(xa,wa)}{""}{tr(". Eje 1:")}{" "}{en && result(xb,wb) === "Redistribuir" ? "Redistribute" : result(xb,wb)}.</p><p>{""}{tr("Partial representa contribuciones que deben sumarse; para obtener una réplica, usa all-reduce. Para repartir la salida, reduce-scatter. Si pone Redistribuir, cambia primero los layouts de entrada.")}{""}</p></div>
   </Widget>;
 }

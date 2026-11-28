@@ -14,12 +14,15 @@ import { correlated, gaussMI, histMI, ksg, niceTicks, normalPairs, px, ranks } f
 type G = 'id' | 'cubo' | 'exp' | 'atan';
 const GS: G[] = ['id', 'cubo', 'exp', 'atan'];
 const LABEL: Record<G, string> = { id: 'identidad', cubo: 'cúbica', exp: 'exponencial', atan: 'arcotangente' };
+const LABEL_EN: Record<G, string> = { id: 'identity', cubo: 'cubic', exp: 'exponential', atan: 'arctangent' };
 const TEXG: Record<G, string> = { id: 'y', cubo: 'y^3', exp: 'e^{y}', atan: '\\arctan(2y)' };
 const fn: Record<G, (v: number) => number> = { id: (v) => v, cubo: (v) => v * v * v, exp: (v) => Math.exp(v), atan: (v) => Math.atan(2 * v) };
 const N = 500;
 const KNN = 3;
 
-export default function InvarianceTest() {
+export default function InvarianceTest({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels = en ? LABEL_EN : LABEL;
   const [rho, setRho] = useState(0.8);
   const [g, setG] = useState<G>('cubo');
   const [B, setB] = useState(10);
@@ -92,32 +95,37 @@ export default function InvarianceTest() {
   return (
     <Widget
       onReset={reset}
-      hint="Cambia la transformación y el número de celdas. Fíjate en que los triángulos magenta están siempre alineados."
+      hint={en ? "Change the transformation and bin count. Notice that the magenta triangles always align." : "Cambia la transformación y el número de celdas. Fíjate en que los triángulos magenta están siempre alineados."}
       controls={
         <>
           <Segmented
-            label="Transformación de $Y$"
+            label={en ? "Transformation of $Y$" : "Transformación de $Y$"}
             value={g}
-            options={GS.map((t) => ({ value: t, label: LABEL[t] }))}
+            options={GS.map((t) => ({ value: t, label: labels[t] }))}
             onChange={setG}
           />
-          <Slider label="Correlación $\rho$" value={rho} min={0} max={0.95} step={0.01} onChange={setRho} color="var(--viz-1)" />
-          <Slider label="Celdas por eje $B$" value={B} min={3} max={40} step={1} onChange={setB} format={(v) => String(v)} color="var(--viz-2)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
+          <Slider label={en ? "Correlation $\\rho$" : "Correlación $\\rho$"} value={rho} min={0} max={0.95} step={0.01} onChange={setRho} color="var(--viz-1)" />
+          <Slider label={en ? "Bins per axis $B$" : "Celdas por eje $B$"} value={B} min={3} max={40} step={1} onChange={setB} format={(v) => String(v)} color="var(--viz-2)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New sample' : 'Nueva muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$I$ verdadera (no depende de $g$)" value={num(truth, 3)} />
-          <Readout label={`Histograma $${B}\\times${B}$`} value={cur ? num(cur.hist, 3) : '…'} color="var(--viz-2)" />
-          <Readout label="KSG sobre los datos" value={cur ? num(cur.ksg, 3) : '…'} color="var(--viz-1)" />
-          <Readout label="KSG sobre los rangos" value={cur ? num(cur.rank, 3) : '…'} color="var(--viz-5)" emphasis />
-          <Readout label="Rango entre transformaciones: histograma" value={num(spread, 3)} />
-          <Readout label="Rango entre transformaciones: KSG" value={num(spreadK, 3)} />
+          <Readout label={en ? "True $I$ (independent of $g$)" : "$I$ verdadera (no depende de $g$)"} value={num(truth, 3)} />
+          <Readout label={`${en ? 'Histogram' : 'Histograma'} $${B}\\times${B}$`} value={cur ? num(cur.hist, 3) : '…'} color="var(--viz-2)" />
+          <Readout label={en ? "KSG on data" : "KSG sobre los datos"} value={cur ? num(cur.ksg, 3) : '…'} color="var(--viz-1)" />
+          <Readout label={en ? "KSG on ranks" : "KSG sobre los rangos"} value={cur ? num(cur.rank, 3) : '…'} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Range across transformations: histogram" : "Rango entre transformaciones: histograma"} value={num(spread, 3)} />
+          <Readout label={en ? "Range across transformations: KSG" : "Rango entre transformaciones: KSG"} value={num(spreadK, 3)} />
           <Callout tone={spread > 0.1 ? 'warn' : 'info'}>
             <RichText
               text={
-                spread > 0.1
+                en ? (spread > 0.1
+                  ? `The fixed-width histogram changes by ${num(spread, 2)} nats merely by relabeling $Y$: with a $g$ that stretches tails, nearly all points fall into a few bins.`
+                  : truth < 0.05
+                    ? `With almost no dependence the histogram has only positive sampling bias, of order $(B-1)^2/(2n) = ${num(((B - 1) * (B - 1)) / (2 * N), 3)}$ nats. Increase $B$ and it grows quadratically.`
+                    : 'With few bins the histogram is stable but downward biased (discretization loses information); increase them and the opposite bias appears.')
+                : spread > 0.1
                   ? `El histograma de anchura fija cambia ${num(spread, 2)} nats solo por reetiquetar $Y$: con una $g$ que estira las colas, casi todos los puntos caen en unas pocas celdas.`
                   : truth < 0.05
                     ? `Sin apenas dependencia el histograma solo tiene el sesgo de muestreo, que es positivo: del orden de $(B-1)^2/(2n) = ${num(((B - 1) * (B - 1)) / (2 * N), 3)}$ nats. Sube $B$ y crecerá con el cuadrado.`
@@ -130,9 +138,9 @@ export default function InvarianceTest() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-          <RichText text={`Nube $(x, g(y))$ con $g(y) = ${TEXG[g]}$ y la rejilla del histograma`} />
+          <RichText text={en ? `Cloud $(x, g(y))$ with $g(y) = ${TEXG[g]}$ and histogram grid` : `Nube $(x, g(y))$ con $g(y) = ${TEXG[g]}$ y la rejilla del histograma`} />
         </div>
-        <svg width={w} height={sH} role="img" aria-label="Nube de puntos transformada con la rejilla del histograma" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={sH} role="img" aria-label={en ? "Transformed point cloud with histogram grid" : "Nube de puntos transformada con la rejilla del histograma"} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={sm.l} y={sm.t} width={px(sw)} height={px(sh)} fill="none" stroke="var(--viz-axis)" />
           {Array.from({ length: B - 1 }, (_, q) => (
             <g key={q}>
@@ -155,16 +163,16 @@ export default function InvarianceTest() {
           ))}
         </svg>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-          Estimaciones para las cuatro transformaciones (nats)
+          {en ? 'Estimates for all four transformations (nats)' : 'Estimaciones para las cuatro transformaciones (nats)'}
         </div>
-        <svg width={w} height={dH} role="img" aria-label="Estimaciones de información mutua para cada transformación" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={dH} role="img" aria-label={en ? "Mutual information estimates for each transformation" : "Estimaciones de información mutua para cada transformación"} style={{ display: 'block', maxWidth: '100%' }}>
           {GS.map((t, r) => {
             const yy = dTop + r * rowH + rowH / 2;
             return (
               <g key={t}>
                 {t === g && <rect x={0} y={dTop + r * rowH + 2} width={w} height={rowH - 4} rx={4} fill="var(--accent)" opacity={0.08} />}
                 <text x={dm.l - 10} y={yy} textAnchor="end" dominantBaseline="middle" style={{ ...txt, fill: t === g ? 'var(--ink)' : 'var(--ink-2)', fontWeight: t === g ? 700 : 400 }}>
-                  {LABEL[t]}
+                  {labels[t]}
                 </text>
                 <line x1={dm.l} x2={w - dm.r} y1={yy} y2={yy} stroke="var(--viz-grid)" />
                 {table && (
@@ -186,10 +194,10 @@ export default function InvarianceTest() {
         </svg>
         <Legend
           items={[
-            { label: `histograma ${B} × ${B}`, color: 'var(--viz-2)', kind: 'area' },
+            { label: `${en ? 'histogram' : 'histograma'} ${B} × ${B}`, color: 'var(--viz-2)', kind: 'area' },
             { label: 'KSG ($k = 3$)', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'KSG sobre rangos', color: 'var(--viz-5)', kind: 'dot' },
-            { label: '$I$ verdadera', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'KSG on ranks' : 'KSG sobre rangos', color: 'var(--viz-5)', kind: 'dot' },
+            { label: en ? 'true $I$' : '$I$ verdadera', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

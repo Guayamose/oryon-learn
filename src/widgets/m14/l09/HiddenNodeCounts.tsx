@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Button, Readout, Callout, Legend, RichText, useWidth, r2, num, ROLE } from '@/widgets/kit';
 import { hiddenData, hiddenResp, hiddenCounts, hiddenMStep, hiddenLogLik, patternBits, TRUE_NET, N_ROWS, NSYM, type HiddenNet, type HiddenCounts } from './lib';
@@ -79,7 +81,8 @@ function Grid({ title, cells, head, color }: { title: string; head: string[]; ce
   );
 }
 
-export default function HiddenNodeCounts() {
+export default function HiddenNodeCounts({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [mode, setMode] = useState<'hidden' | 'complete'>('hidden');
   const [theta, setTheta] = useState<HiddenNet>(THETA0);
   const [ctr, setCtr] = useState<Ctr | null>(() => eStep(THETA0));
@@ -141,47 +144,47 @@ export default function HiddenNodeCounts() {
   ]);
 
   return (
-    <Widget layout="bottom"
+    <Widget locale={localeOverride} layout="bottom"
       onReset={reset}
-      hint="Recorre un paso E y un paso M a mano y mira la tabla de conteos. Luego cambia a «D observada»: es el mismo cálculo, pero con conteos enteros."
+      hint={en ? "Step through an E-step and M-step by hand and inspect the counts table. Then switch to “D observed”: it is the same calculation, but with integer counts." : "Recorre un paso E y un paso M a mano y mira la tabla de conteos. Luego cambia a «D observada»: es el mismo cálculo, pero con conteos enteros."}
       controls={
         <>
-          <Segmented label="Datos" value={mode} onChange={(v) => setMode(v)} options={[{ value: 'hidden', label: 'D oculta (EM)' }, { value: 'complete', label: 'D observada' }]} />
+          <Segmented label={en ? "Data" : "Datos"} value={mode} onChange={(v) => setMode(v)} options={[{ value: 'hidden', label: (en ? "D hidden (EM)" : "D oculta (EM)") }, { value: 'complete', label: (en ? "D observed" : "D observada") }]} />
           {!complete && (
             <>
-              <Button onClick={doE} disabled={!!ctr} variant="primary" title="Reparte cada patrón entre D = 0 y D = 1 con la posterior">
-                Paso E
+              <Button onClick={doE} disabled={!!ctr} variant="primary" title={en ? "Distribute each pattern between D = 0 and D = 1 using the posterior" : "Reparte cada patrón entre D = 0 y D = 1 con la posterior"}>
+                {en?'E-step':'Paso E'}
               </Button>
-              <Button onClick={() => doM()} disabled={!ctr} variant="primary" title="Normaliza los conteos esperados">
-                Paso M
+              <Button onClick={() => doM()} disabled={!ctr} variant="primary" title={en ? "Normalize expected counts" : "Normaliza los conteos esperados"}>
+                {en?'M-step':'Paso M'}
               </Button>
-              <Button onClick={() => iterate(1)}>Una iteración completa</Button>
-              <Button onClick={() => iterate(50)}>50 iteraciones</Button>
+              <Button onClick={() => iterate(1)}>{en?'One complete iteration':'Una iteración completa'}</Button>
+              <Button onClick={() => iterate(50)}>{en?'50 iterations':'50 iteraciones'}</Button>
             </>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Log-verosimilitud de las filas observadas" value={num(ll, 3)} emphasis />
-          <Readout label={complete ? 'Iteraciones' : 'Iteraciones de EM'} value={complete ? 'ninguna: un paso M' : String(hist.length - 1)} />
-          <Readout label="Error máximo de los 7 parámetros (salvo permutar $D$)" value={num(err, 3)} color={ROLE.w} />
-          <Readout label="Conteos no enteros" value={shown ? (fracs ? 'sí' : 'no') : 'tras el paso E'} color={fracs ? ROLE.v : undefined} />
+          <Readout label={en ? "Log likelihood of observed rows" : "Log-verosimilitud de las filas observadas"} value={num(ll, 3)} emphasis />
+          <Readout label={complete ? (en?'Iterations':'Iteraciones') : (en?'EM iterations':'Iteraciones de EM')} value={complete ? (en?'none: one M-step':'ninguna: un paso M') : String(hist.length - 1)} />
+          <Readout label={en ? "Maximum error of the 7 parameters (up to permutation of $D$)" : "Error máximo de los 7 parámetros (salvo permutar $D$)"} value={num(err, 3)} color={ROLE.w} />
+          <Readout label={en ? "Noninteger counts" : "Conteos no enteros"} value={shown ? (fracs ? (en?'yes':'sí') : 'no') : (en?'after the E-step':'tras el paso E')} color={fracs ? ROLE.v : undefined} />
           {complete && (
             <Callout tone="good">
-              <RichText text="Con $D$ observada, los conteos son enteros y el estimador de máxima verosimilitud se obtiene de una vez, sin iterar." />
+              <RichText text={en ? "With $D$ observed, counts are integers and the maximum-likelihood estimator is obtained in one step, without iteration." : "Con $D$ observada, los conteos son enteros y el estimador de máxima verosimilitud se obtiene de una vez, sin iterar."} />
             </Callout>
           )}
           {!complete && ctr && (
             <Callout tone="info">
-              <RichText text="Cada patrón se reparte en fracciones entre los valores de D. En cada familia, al contar todos los estados, la suma es el número de filas observadas." />
+              <RichText text={en ? "Each pattern is split fractionally across D values. In each family, counting all states sums to the number of observed rows." : "Cada patrón se reparte en fracciones entre los valores de D. En cada familia, al contar todos los estados, la suma es el número de filas observadas."} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'grid', gap: '0.65rem' }}>
-        <svg width={W} height={124} viewBox={`0 0 ${W} 124`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Red con una causa oculta y tres síntomas">
+        <svg width={W} height={124} viewBox={`0 0 ${W} 124`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Network with one hidden cause and three symptoms" : "Red con una causa oculta y tres síntomas"}>
           {nodes.S.map((p, i) => (
             <g key={i}>
               <line x1={nodes.D[0]} y1={nodes.D[1] + 20} x2={p[0]} y2={p[1] - 20} stroke="var(--ink-3)" strokeWidth={1.5} />
@@ -191,15 +194,15 @@ export default function HiddenNodeCounts() {
           ))}
           <circle cx={nodes.D[0]} cy={nodes.D[1]} r={20} fill="var(--surface)" stroke={complete ? ROLE.u : ROLE.e1} strokeWidth={3} strokeDasharray={complete ? undefined : '5 3'} />
           <text x={nodes.D[0]} y={nodes.D[1] + 4} textAnchor="middle" fontSize={12} style={{ fill: 'var(--ink)', fontFamily: 'var(--font-sans)', fontWeight: 650 }}>D</text>
-          <text x={r2(nodes.D[0] + 30)} y={nodes.D[1] + 4} fontSize={11} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>{complete ? 'observada' : 'oculta'}</text>
+          <text x={r2(nodes.D[0] + 30)} y={nodes.D[1] + 4} fontSize={11} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>{complete ? (en?'observed':'observada') : (en?'hidden':'oculta')}</text>
         </svg>
 
         <div>
           <div style={{ display: 'grid', gridTemplateColumns: `${narrow ? 62 : 70}px 34px minmax(0, 1fr) ${narrow ? 74 : 92}px`, gap: '3px 8px', alignItems: 'center', fontSize: 12, ...mono }}>
             <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>S₁ S₂ S₃</span>
-            <span style={{ color: 'var(--ink-3)', fontSize: 11, textAlign: 'right' }}>filas</span>
-            <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>reparto del patrón entre D = 0 y D = 1</span>
-            <span style={{ color: 'var(--ink-3)', fontSize: 11, textAlign: 'right' }}>conteos</span>
+            <span style={{ color: 'var(--ink-3)', fontSize: 11, textAlign: 'right' }}>{en?'rows':'filas'}</span>
+            <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>{en?'pattern split between D = 0 and D = 1':'reparto del patrón entre D = 0 y D = 1'}</span>
+            <span style={{ color: 'var(--ink-3)', fontSize: 11, textAlign: 'right' }}>{en?'counts':'conteos'}</span>
             {Array.from({ length: 8 }, (_, x) => {
               const bits = patternBits(x);
               const n = DATA.n[x];
@@ -231,14 +234,14 @@ export default function HiddenNodeCounts() {
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.7rem' }}>
-          <Grid title={complete ? 'Conteos $N$ (enteros)' : shown ? 'Conteos esperados $\\bar N$ (fracciones)' : 'Conteos esperados (falta el paso E)'} head={['$N(D)$', '$N(S_1,D)$', '$N(S_2,D)$', '$N(S_3,D)$']} cells={countCells} color={C1} />
-          <Grid title={complete ? 'Estimador de máxima verosimilitud (verdad debajo)' : 'Parámetros actuales (verdad debajo)'} head={['$\\pi_d$', '$P(S_1\\!\\mid\\! d)$', '$P(S_2\\!\\mid\\! d)$', '$P(S_3\\!\\mid\\! d)$']} cells={paramCells} />
+          <Grid title={complete ? (en?'Counts $N$ (integers)':'Conteos $N$ (enteros)') : shown ? (en?'Expected counts $\\bar N$ (fractions)':'Conteos esperados $\\bar N$ (fracciones)') : (en?'Expected counts (E-step missing)':'Conteos esperados (falta el paso E)')} head={['$N(D)$', '$N(S_1,D)$', '$N(S_2,D)$', '$N(S_3,D)$']} cells={countCells} color={C1} />
+          <Grid title={complete ? (en?'Maximum-likelihood estimate (truth below)':'Estimador de máxima verosimilitud (verdad debajo)') : (en?'Current parameters (truth below)':'Parámetros actuales (verdad debajo)')} head={['$\\pi_d$', '$P(S_1\\!\\mid\\! d)$', '$P(S_2\\!\\mid\\! d)$', '$P(S_3\\!\\mid\\! d)$']} cells={paramCells} />
         </div>
       </div>
       <Legend
         items={[
-          { label: 'parte del patrón con $D = 0$', color: C0, kind: 'area' },
-          { label: 'parte con $D = 1$', color: C1, kind: 'area' },
+          { label: (en ? "part of pattern with $D = 0$" : "parte del patrón con $D = 0$"), color: C0, kind: 'area' },
+          { label: (en ? "part with $D = 1$" : "parte con $D = 1$"), color: C1, kind: 'area' },
         ]}
       />
     </Widget>

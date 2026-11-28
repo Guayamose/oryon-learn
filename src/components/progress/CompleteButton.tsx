@@ -1,8 +1,9 @@
 import { CheckCircle2, Circle } from 'lucide-react';
 import { useHydrated, useProgress } from '@/lib/progress/store';
+import type { Locale } from '@/lib/i18n';
 
 /** Botón para marcar la lección como dominada (alimenta el progreso y el grafo). */
-export default function CompleteButton({ lessonId }: { lessonId: string }) {
+export default function CompleteButton({ lessonId, locale = 'es' }: { lessonId: string; locale?: Locale }) {
   const hydrated = useHydrated();
   const done = useProgress((s) => !!s.lessons[lessonId]?.completedAt);
   const setCompleted = useProgress((s) => s.setCompleted);
@@ -28,7 +29,7 @@ export default function CompleteButton({ lessonId }: { lessonId: string }) {
       }}
     >
       {isDone ? <CheckCircle2 size={18} aria-hidden="true" /> : <Circle size={18} aria-hidden="true" />}
-      {isDone ? 'Lección dominada' : 'Marcar como dominada'}
+      {locale === 'en' ? (isDone ? 'Lesson mastered' : 'Mark as mastered') : (isDone ? 'Lección dominada' : 'Marcar como dominada')}
     </button>
   );
 }

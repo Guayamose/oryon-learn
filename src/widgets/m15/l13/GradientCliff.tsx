@@ -26,7 +26,8 @@ function trajectory(eta: number, maxNorm: number | null): Vec2[] {
 }
 
 /** Compara dos descensos en el mismo paisaje y muestra el efecto del recorte global. */
-export default function GradientCliff() {
+export default function GradientCliff({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [eta, setEta] = useState(0.25);
   const [limit, setLimit] = useState(3);
   const narrow = useNarrow();
@@ -38,28 +39,28 @@ export default function GradientCliff() {
   const beforeNorm = Math.hypot(...gradient(previous));
   const afterNorm = Math.min(beforeNorm, limit);
   return <Widget layout="bottom"
-    hint="Retrocede al primer paso y compara ambos descensos; cambia la tasa y el umbral."
+    hint={en ? 'Return to the first step and compare both descents; change rate and threshold.' : 'Retrocede al primer paso y compara ambos descensos; cambia la tasa y el umbral.'}
     onReset={() => { setEta(0.25); setLimit(3); stepper.reset(); stepper.setStep(STEPS); }}
     controls={<>
-      <Slider label="Tasa η" min={0.02} max={0.3} step={0.01} value={eta} onChange={v => { setEta(v); stepper.reset(); }} format={v => num(v, 2)} />
-      <Slider label="Umbral de norma c" min={0.5} max={10} step={0.5} value={limit} onChange={v => { setLimit(v); stepper.reset(); }} format={v => num(v, 1)} />
+      <Slider label={en ? 'Rate η' : 'Tasa η'} min={0.02} max={0.3} step={0.01} value={eta} onChange={v => { setEta(v); stepper.reset(); }} format={v => num(v, 2)} />
+      <Slider label={en ? 'Norm threshold c' : 'Umbral de norma c'} min={0.5} max={10} step={0.5} value={limit} onChange={v => { setLimit(v); stepper.reset(); }} format={v => num(v, 1)} />
     </>}
     readouts={<>
-      <Readout label="Paso" value={String(step)} />
-      <Readout label="Pérdida sin recorte" value={formatLoss(loss(...plain[step]))} />
-      <Readout label="Pérdida con recorte" value={formatLoss(loss(...clipped[step]))} />
-      <Readout label={step === 0 ? 'Norma inicial del gradiente' : 'Norma antes de recortar, último paso'} value={num(beforeNorm, 3)} />
-      <Readout label={step === 0 ? 'Norma aplicada al primer paso' : 'Norma aplicada, último paso'} value={num(afterNorm, 3)} />
+      <Readout label={en ? 'Step' : 'Paso'} value={String(step)} />
+      <Readout label={en ? 'Loss without clipping' : 'Pérdida sin recorte'} value={formatLoss(loss(...plain[step]))} />
+      <Readout label={en ? 'Loss with clipping' : 'Pérdida con recorte'} value={formatLoss(loss(...clipped[step]))} />
+      <Readout label={step === 0 ? (en ? 'Initial gradient norm' : 'Norma inicial del gradiente') : (en ? 'Norm before clipping, last step' : 'Norma antes de recortar, último paso')} value={num(beforeNorm, 3)} />
+      <Readout label={step === 0 ? (en ? 'Norm applied to first step' : 'Norma aplicada al primer paso') : (en ? 'Applied norm, last step' : 'Norma aplicada, último paso')} value={num(afterNorm, 3)} />
     </>}
   >
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0 0 0.6rem' }}>Los dos descensos parten de (0,8; 0,9). El muro está en x &gt; 0; las curvas de nivel pertenecen a una función explícita. La trayectoria recortada limita la norma del gradiente, no la de cada coordenada.</p>
-    <Player stepper={stepper} label={s => `paso ${s} / ${STEPS}`} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0 0 0.6rem' }}>{en ? 'Both descents start at (0.8, 0.9). The wall is at x > 0; contours belong to an explicit function. The clipped trajectory limits gradient norm, not each coordinate.' : 'Los dos descensos parten de (0,8; 0,9). El muro está en x > 0; las curvas de nivel pertenecen a una función explícita. La trayectoria recortada limita la norma del gradiente, no la de cada coordenada.'}</p>
+    <Player stepper={stepper} label={s => `${en ? 'step' : 'paso'} ${s} / ${STEPS}`} />
     <div style={{ marginTop: '0.5rem' }}><Legend items={[
-      { label: 'Sin recorte', color: 'var(--viz-1)', kind: 'line' },
-      { label: 'Con recorte global', color: 'var(--viz-2)', kind: 'line' },
-      { label: 'Curvas de nivel', color: 'var(--ink-3)', kind: 'line' },
+      { label: en ? 'Without clipping' : 'Sin recorte', color: 'var(--viz-1)', kind: 'line' },
+      { label: en ? 'With global clipping' : 'Con recorte global', color: 'var(--viz-2)', kind: 'line' },
+      { label: en ? 'Contours' : 'Curvas de nivel', color: 'var(--ink-3)', kind: 'line' },
     ]} /></div>
-    <Plot x={[-10, 1.5]} y={[-1.5, 1.5]} equal={false} height={narrow ? 220 : 300} xStep={2} yStep={0.5} grid="major" ticks={!narrow} margin={{ left: 42, right: 14, top: 12, bottom: 30 }} xLabel="x" yLabel="y" ariaLabel="Curvas de nivel y trayectorias con y sin recorte de gradiente">
+    <Plot x={[-10, 1.5]} y={[-1.5, 1.5]} equal={false} height={narrow ? 220 : 300} xStep={2} yStep={0.5} grid="major" ticks={!narrow} margin={{ left: 42, right: 14, top: 12, bottom: 30 }} xLabel="x" yLabel="y" ariaLabel={en ? 'Contours and trajectories with and without gradient clipping' : 'Curvas de nivel y trayectorias con y sin recorte de gradiente'}>
       <Contours f={loss} levels={LEVELS} color="var(--ink-3)" resolution={160} />
       <Segment from={[0, -1.5]} to={[0, 1.5]} color="var(--line-strong)" dashed />
       <Curve points={plain.slice(0, step + 1)} color="var(--viz-1)" width={2.5} />
@@ -67,7 +68,7 @@ export default function GradientCliff() {
       <PointMark at={plain[step]} color="var(--viz-1)" r={5} />
       <PointMark at={clipped[step]} color="var(--viz-2)" r={4} />
     </Plot>
-    {narrow && <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.25rem 0' }}>Ventana: x de −10 a 1,5; y de −1,5 a 1,5. La línea discontinua marca x = 0.</p>}
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>L(x,y) = (x+1)²/2 + y²/2 + 20·max(0,x)². Su gradiente es (x+1+40·max(0,x), y). Para g ≠ 0, el descenso recortado usa g·min(1,c/‖g‖₂); si g = 0, usa cero. El desplazamiento por paso es como máximo ηc. Las curvas y lecturas se calculan con estos pasos, sin ruido ni datos externos. El recorte no garantiza que la pérdida baje, ni corrige por sí solo gradientes pequeños.</p>
+    {narrow && <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.25rem 0' }}>{en ? 'Window: x from −10 to 1.5; y from −1.5 to 1.5. The dashed line marks x = 0.' : 'Ventana: x de −10 a 1,5; y de −1,5 a 1,5. La línea discontinua marca x = 0.'}</p>}
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{en ? 'L(x,y) = (x+1)²/2 + y²/2 + 20·max(0,x)². Its gradient is (x+1+40·max(0,x), y). For g ≠ 0, clipped descent uses g·min(1,c/‖g‖₂); for g = 0, it uses zero. Per-step displacement is at most ηc. Curves and readouts are computed from these steps, without noise or external data. Clipping does not guarantee loss decreases or fix small gradients by itself.' : 'L(x,y) = (x+1)²/2 + y²/2 + 20·max(0,x)². Su gradiente es (x+1+40·max(0,x), y). Para g ≠ 0, el descenso recortado usa g·min(1,c/‖g‖₂); si g = 0, usa cero. El desplazamiento por paso es como máximo ηc. Las curvas y lecturas se calculan con estos pasos, sin ruido ni datos externos. El recorte no garantiza que la pérdida baje, ni corrige por sí solo gradientes pequeños.'}</p>
   </Widget>;
 }

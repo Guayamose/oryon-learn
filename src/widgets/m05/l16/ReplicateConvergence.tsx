@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, logTicks, linePath, rng, f2, pctf, POPS, bootReps, drawSample, sdOf, meanOf, sortedCopy, quantSorted, type Tick } from './lib';
@@ -20,7 +22,8 @@ const C_RUN = 'var(--viz-1)';
 const C_TH = 'var(--viz-2)';
 const C_SEL = 'var(--viz-5)';
 
-export default function ReplicateConvergence() {
+export default function ReplicateConvergence({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [stat, setStat] = useState<'mean' | 'median'>('mean');
   const [gi, setGi] = useState(6);
@@ -118,7 +121,7 @@ export default function ReplicateConvergence() {
         : `Con $B = ${B}$ hasta los extremos del intervalo se mueven poco (${f2(sdLo, 2)} y ${f2(sdHi, 2)} errores estándar). Más réplicas ya no cambian el intervalo: lo que queda es el error estadístico de la muestra, que ningún $B$ elimina.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setStat('mean');
@@ -126,26 +129,26 @@ export default function ReplicateConvergence() {
         setDataSeed(1);
         setRunSeed(1);
       }}
-      hint="Mueve $B$ de 10 a 4000 y mira las dos figuras. El error estándar (izquierda) se agrupa pronto; los extremos del intervalo (derecha) tardan mucho más. Cambia a la mediana: es un estadístico más irregular y sus extremos son más ruidosos."
+      hint={en ? "Move $B$ from 10 to 4000 and watch both figures. The standard error (left) settles quickly; the interval endpoints (right) take much longer. Switch to the median: it is a more irregular statistic and its endpoints are noisier." : "Mueve $B$ de 10 a 4000 y mira las dos figuras. El error estándar (izquierda) se agrupa pronto; los extremos del intervalo (derecha) tardan mucho más. Cambia a la mediana: es un estadístico más irregular y sus extremos son más ruidosos."}
       controls={
         <>
-          <Segmented label="Estadístico" value={stat} options={[{ value: 'mean', label: 'media' }, { value: 'median', label: 'mediana' }]} onChange={(v) => setStat(v as 'mean' | 'median')} />
-          <Slider label="Réplicas $B$" value={gi} min={0} max={GRID.length - 1} step={1} onChange={(v) => setGi(Math.round(v))} format={(v) => String(GRID[Math.round(v)])} />
+          <Segmented label={en ? "Statistic" : "Estadístico"} value={stat} options={[{ value: 'mean', label: (en ? "mean" : 'media') }, { value: 'median', label: (en ? "median" : 'mediana') }]} onChange={(v) => setStat(v as 'mean' | 'median')} />
+          <Slider label={en ? "Replicates $B$" : "Réplicas $B$"} value={gi} min={0} max={GRID.length - 1} step={1} onChange={(v) => setGi(Math.round(v))} format={(v) => String(GRID[Math.round(v)])} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setRunSeed((s) => s + 1)}>Otras 24 ejecuciones</Button>
-            <Button onClick={() => setDataSeed((s) => s + 1)}>Otros datos</Button>
+            <Button onClick={() => setRunSeed((s) => s + 1)}>{en ? "Another 24 runs" : "Otras 24 ejecuciones"}</Button>
+            <Button onClick={() => setDataSeed((s) => s + 1)}>{en ? "Different data" : "Otros datos"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Error estándar ideal ($B \to \infty$)" value={f2(sim.seRef, 4)} />
-          <Readout label="Intervalo percentil ideal del 95 %" value={`[${f2(sim.qLoRef, 3)}, ${f2(sim.qHiRef, 3)}]`} />
-          <Readout label={`CV del error estándar con $B = ${B}$: simulado | teoría`} value={`${pctf(cvEmp, 1)} | ${pctf(cvTh, 1)}`} emphasis color={C_RUN} />
-          <Readout label="Sd del extremo inferior, en errores estándar: simulada | teoría" value={`${f2(sdLo, 3)} | ${f2(sdLoTh, 3)}`} emphasis color={C_SEL} />
-          <Readout label="Sd del extremo superior, en errores estándar: simulada | teoría" value={`${f2(sdHi, 3)} | ${f2(sdHiTh, 3)}`} />
+          <Readout label={en ? "Ideal standard error ($B \\to \\infty$)" : "Error estándar ideal ($B \\to \\infty$)"} value={f2(sim.seRef, 4)} />
+          <Readout label={en ? "Ideal 95% percentile interval" : "Intervalo percentil ideal del 95 %"} value={`[${f2(sim.qLoRef, 3)}, ${f2(sim.qHiRef, 3)}]`} />
+          <Readout label={en ? `Standard error CV with $B = ${B}$: simulated | theory` : `CV del error estándar con $B = ${B}$: simulado | teoría`} value={`${pctf(cvEmp, 1)} | ${pctf(cvTh, 1)}`} emphasis color={C_RUN} />
+          <Readout label={en ? "Lower endpoint SD, in standard errors: simulated | theory" : "Sd del extremo inferior, en errores estándar: simulada | teoría"} value={`${f2(sdLo, 3)} | ${f2(sdLoTh, 3)}`} emphasis color={C_SEL} />
+          <Readout label={en ? "Upper endpoint SD, in standard errors: simulated | theory" : "Sd del extremo superior, en errores estándar: simulada | teoría"} value={`${f2(sdHi, 3)} | ${f2(sdHiTh, 3)}`} />
           <Callout tone={B < 1000 ? 'warn' : 'good'}>
-            <RichText text={msg} />
+            <RichText text={en ? (B < 200 ? `With $B = ${B}$ the standard error varies ${pctf(cvEmp, 0)} across runs (its coefficient of variation), and interval endpoints vary more: their standard deviations across runs are ${f2(sdLo, 2)} and ${f2(sdHi, 2)} standard errors. Two analysts with the same data would obtain different intervals.` : B < 1000 ? `With $B = ${B}$ the standard error is stable (CV ${pctf(cvEmp, 1)}), but the endpoints still move ${f2(sdLo, 2)} and ${f2(sdHi, 2)} standard errors between runs.` : `With $B = ${B}$ even the interval endpoints move little (${f2(sdLo, 2)} and ${f2(sdHi, 2)} standard errors). More replicates no longer change the interval: what remains is the sampling error, which no $B$ removes.`) : msg} />
           </Callout>
         </>
       }
@@ -153,10 +156,10 @@ export default function ReplicateConvergence() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error estándar bootstrap con $B$ réplicas, dividido por su valor ideal (24 ejecuciones)" />
+            <RichText text={en ? "Bootstrap standard error with $B$ replicates, divided by its ideal value (24 runs)" : "Error estándar bootstrap con $B$ réplicas, dividido por su valor ideal (24 ejecuciones)"} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel="réplicas B (escala logarítmica)" ariaLabel="Convergencia del error estándar bootstrap al aumentar el número de réplicas">
+            <Frame width={wA} height={hP} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel={en ? "replicates B (logarithmic scale)" : "réplicas B (escala logarítmica)"} ariaLabel={en ? "Convergence of the bootstrap standard error as the number of replicates increases" : "Convergencia del error estándar bootstrap al aumentar el número de réplicas"}>
               <path d={bandPath} fill={C_RUN} fillOpacity={0.14} />
               {pathsA}
               <line x1={sxA(lgx(10))} x2={sxA(lgx(BMAX))} y1={syA(1)} y2={syA(1)} stroke="var(--ink)" strokeWidth={1.2} strokeDasharray="4 3" />
@@ -168,20 +171,20 @@ export default function ReplicateConvergence() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'una ejecución', color: C_RUN, kind: 'line' },
-                { label: 'percentiles 10 a 90', color: C_RUN, kind: 'area' },
-                { label: 'teoría: 1 ± 1.28·√((κ−1)/4B)', color: C_TH, kind: 'dash' },
-                { label: 'B elegido', color: C_SEL, kind: 'line' },
+                { label: (en ? "one run" : 'una ejecución'), color: C_RUN, kind: 'line' },
+                { label: (en ? "10th to 90th percentiles" : 'percentiles 10 a 90'), color: C_RUN, kind: 'area' },
+                { label: (en ? "theory: 1 ± 1.28·√((κ−1)/4B)" : 'teoría: 1 ± 1.28·√((κ−1)/4B)'), color: C_TH, kind: 'dash' },
+                { label: (en ? "selected B" : 'B elegido'), color: C_SEL, kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Intervalo percentil del 95 % de cada ejecución con $B = ${B}$`} />
+            <RichText text={en ? `95% percentile interval from each run with $B = ${B}$` : `Intervalo percentil del 95 % de cada ejecución con $B = ${B}$`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hQ} m={mA} sx={sxQ} sy={syQ} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={`${stat === 'mean' ? 'media' : 'mediana'} (unidades de los datos)`} ariaLabel="Intervalos percentil obtenidos por veinticuatro ejecuciones con el mismo número de réplicas">
+            <Frame width={wB} height={hQ} m={mA} sx={sxQ} sy={syQ} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel={`${stat === 'mean' ? (en ? "mean" : 'media') : (en ? "median" : 'mediana')} ${en ? '(data units)' : '(unidades de los datos)'}`} ariaLabel={en ? "Percentile intervals obtained from twenty-four runs with the same number of replicates" : "Intervalos percentil obtenidos por veinticuatro ejecuciones con el mismo número de réplicas"}>
               <rect x={sxQ(sim.qLoRef)} y={mA.t} width={Math.max(0, sxQ(sim.qHiRef) - sxQ(sim.qLoRef))} height={hQ - mA.b - mA.t} fill="var(--ink-3)" fillOpacity={0.12} />
               <line x1={sxQ(sim.qLoRef)} x2={sxQ(sim.qLoRef)} y1={mA.t} y2={hQ - mA.b} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
               <line x1={sxQ(sim.qHiRef)} x2={sxQ(sim.qHiRef)} y1={mA.t} y2={hQ - mA.b} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="5 3" />
@@ -200,8 +203,8 @@ export default function ReplicateConvergence() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'intervalo de una ejecución', color: C_SEL, kind: 'line' },
-                { label: 'intervalo ideal (B → ∞)', color: 'var(--ink)', kind: 'dash' },
+                { label: (en ? "interval from one run" : 'intervalo de una ejecución'), color: C_SEL, kind: 'line' },
+                { label: (en ? "ideal interval (B → ∞)" : 'intervalo ideal (B → ∞)'), color: 'var(--ink)', kind: 'dash' },
               ]}
             />
           </div>

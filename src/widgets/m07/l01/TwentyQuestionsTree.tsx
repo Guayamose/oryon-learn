@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
 import { Widget, Segmented, Button, Readout, Legend, Callout, RichText, ControlGroup } from '@/widgets/kit';
 import { entropyBits, h2, huffmanDepths, bestHalfSplit, redistribute, r2, f2 } from './lib';
@@ -15,11 +16,11 @@ type TNode = { objs: number[]; yes?: TNode; no?: TNode };
 type Laid = { node: TNode; path: string; depth: number; x: number; y: number; kids?: [Laid, Laid] };
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
-const PRESETS: Record<string, { label: string; p: number[] }> = {
-  sesgada: { label: 'Sesgada', p: [0.34, 0.22, 0.16, 0.1, 0.07, 0.05, 0.04, 0.02] },
-  uniforme: { label: 'Uniforme', p: Array(8).fill(0.125) },
-  geometrica: { label: 'Diádica', p: [1 / 2, 1 / 4, 1 / 8, 1 / 16, 1 / 32, 1 / 64, 1 / 128, 1 / 128] },
-  favorito: { label: 'Un favorito', p: [0.72, 0.06, 0.05, 0.04, 0.04, 0.03, 0.03, 0.03] },
+const PRESETS: Record<string, { label: string; labelEn: string; p: number[] }> = {
+  sesgada: { label: 'Sesgada', labelEn: 'Skewed', p: [0.34, 0.22, 0.16, 0.1, 0.07, 0.05, 0.04, 0.02] },
+  uniforme: { label: 'Uniforme', labelEn: 'Uniform', p: Array(8).fill(0.125) },
+  geometrica: { label: 'Diádica', labelEn: 'Dyadic', p: [1 / 2, 1 / 4, 1 / 8, 1 / 16, 1 / 32, 1 / 64, 1 / 128, 1 / 128] },
+  favorito: { label: 'Un favorito', labelEn: 'One favorite', p: [0.72, 0.06, 0.05, 0.04, 0.04, 0.03, 0.03, 0.03] },
 };
 type PresetKey = keyof typeof PRESETS;
 
@@ -109,7 +110,8 @@ function collect(l: Laid, out: Laid[] = []): Laid[] {
 
 const effColor = (h: number) => (h >= 0.97 ? 'var(--viz-3)' : h >= 0.85 ? 'var(--viz-4)' : 'var(--viz-8)');
 
-export default function TwentyQuestionsTree() {
+export default function TwentyQuestionsTree({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [p, setP] = useState<number[]>(PRESETS.sesgada.p);
   const [preset, setPreset] = useState<PresetKey | 'custom'>('sesgada');
   const [tree, setTree] = useState<TNode>(() => byCount([0, 1, 2, 3, 4, 5, 6, 7]));
@@ -221,43 +223,43 @@ export default function TwentyQuestionsTree() {
   };
 
   const status = !complete
-    ? { tone: 'warn' as const, text: `Quedan ${pending.length} nodo${pending.length > 1 ? 's' : ''} por resolver. Llevas $${f2(Iacc, 2)}$ de los $${f2(H, 2)}$ bits de $H(X)$ y te quedan $${f2(Hrest, 2)}$.` }
+    ? { tone: 'warn' as const, text: (en ? `Unresolved nodes: ${pending.length}. You have gained $${f2(Iacc, 2)}$ out of $${f2(H, 2)}$ bits of $H(X)$, with $${f2(Hrest, 2)}$ remaining.` : `Quedan ${pending.length} nodo${pending.length > 1 ? 's' : ''} por resolver. Llevas $${f2(Iacc, 2)}$ de los $${f2(H, 2)}$ bits de $H(X)$ y te quedan $${f2(Hrest, 2)}$.`) }
     : Math.abs(L - Lopt) < 1e-9
-      ? { tone: 'good' as const, text: `Óptimo: ningún árbol de preguntas sí/no baja de $L^* = ${f2(Lopt, 3)}$ de media, y está entre $H$ y $H+1$.` }
-      : { tone: 'info' as const, text: `Te sobran $${f2(L - Lopt, 3)}$ preguntas de media sobre el óptimo. Busca los nodos rojos y amarillos: son preguntas que no parten la probabilidad por la mitad.` };
+      ? { tone: 'good' as const, text: (en ? `Optimal. The fewest possible yes/no questions on average is $L^* = ${f2(Lopt, 3)}$, between $H$ and $H+1$.` : `Óptimo: ningún árbol de preguntas sí/no baja de $L^* = ${f2(Lopt, 3)}$ de media, y está entre $H$ y $H+1$.`) }
+      : { tone: 'info' as const, text: (en ? `The average is $${f2(L - Lopt, 3)}$ questions above the optimum. Red and yellow nodes mark questions that split probability unevenly.` : `Te sobran $${f2(L - Lopt, 3)}$ preguntas de media sobre el óptimo. Busca los nodos rojos y amarillos: son preguntas que no parten la probabilidad por la mitad.`) };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="side"
       onReset={reset}
-      hint="Arrastra una barra para repartir probabilidad. Pulsa un nodo interno para deshacer su pregunta y rehacerla; en un nodo discontinuo, elige qué objetos responden «sí»."
+      hint={en ? "Drag a bar to redistribute probability. Select an internal node to undo and redo its question. In a dashed node, choose the objects that answer yes." : "Arrastra una barra para repartir probabilidad. Pulsa un nodo interno para deshacer su pregunta y rehacerla; en un nodo discontinuo, elige qué objetos responden «sí»."}
       controls={
         <>
           <Segmented<PresetKey | 'custom'>
-            label="Reparto de probabilidad"
+            label={en ? "Probability distribution" : "Reparto de probabilidad"}
             value={preset}
             onChange={(k) => {
               if (k === 'custom') return;
               setP(PRESETS[k].p);
               setPreset(k);
             }}
-            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? PRESETS[k].labelEn : PRESETS[k].label }))}
           />
-          <ControlGroup title="Construir el árbol">
-            <Button onClick={() => { setTree(byCount([0, 1, 2, 3, 4, 5, 6, 7])); choose(null); }}>Partir objetos por la mitad</Button>
-            <Button onClick={() => { setTree(byHalves([0, 1, 2, 3, 4, 5, 6, 7], p)); choose(null); }}>Partir probabilidad por la mitad</Button>
-            <Button onClick={() => { setTree(huffmanTree(p)); choose(null); }}>Árbol óptimo (Huffman)</Button>
-            <Button onClick={() => { const t = { objs: [0, 1, 2, 3, 4, 5, 6, 7] }; setTree(t); choose(''); }} variant="primary">Vaciar y empezar</Button>
+          <ControlGroup title={en ? "Build the tree" : "Construir el árbol"}>
+            <Button onClick={() => { setTree(byCount([0, 1, 2, 3, 4, 5, 6, 7])); choose(null); }}>{en ? "Split objects in half" : "Partir objetos por la mitad"}</Button>
+            <Button onClick={() => { setTree(byHalves([0, 1, 2, 3, 4, 5, 6, 7], p)); choose(null); }}>{en ? "Split probability in half" : "Partir probabilidad por la mitad"}</Button>
+            <Button onClick={() => { setTree(huffmanTree(p)); choose(null); }}>{en ? "Optimal tree (Huffman)" : "Árbol óptimo (Huffman)"}</Button>
+            <Button onClick={() => { const t = { objs: [0, 1, 2, 3, 4, 5, 6, 7] }; setTree(t); choose(''); }} variant="primary">{en ? "Clear and start" : "Vaciar y empezar"}</Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Entropía $H(X)$" value={`${f2(H, 3)} bits`} emphasis />
-          <Readout label="Preguntas medias $L$ del árbol" value={complete ? `${f2(L, 3)}` : 'árbol incompleto'} />
-          <Readout label="Exceso $L - H$" value={complete ? `${f2(L - H, 3)}` : 'sin terminar'} />
-          <Readout label="Mínimo posible $L^*$ (Huffman)" value={`${f2(Lopt, 3)}`} />
-          <Readout label="Bits que han aportado las preguntas" value={`${f2(Iacc, 3)} bits`} />
+          <Readout label={en ? "Entropy $H(X)$" : "Entropía $H(X)$"} value={`${f2(H, 3)} bits`} emphasis />
+          <Readout label={en ? "Mean tree questions $L$" : "Preguntas medias $L$ del árbol"} value={complete ? `${f2(L, 3)}` : (en ? "incomplete tree" : "árbol incompleto")} />
+          <Readout label={en ? "Excess $L - H$" : "Exceso $L - H$"} value={complete ? `${f2(L - H, 3)}` : (en ? "unfinished" : "sin terminar")} />
+          <Readout label={en ? "Minimum possible $L^*$ (Huffman)" : "Mínimo posible $L^*$ (Huffman)"} value={`${f2(Lopt, 3)}`} />
+          <Readout label={en ? "Bits gained from the questions" : "Bits que han aportado las preguntas"} value={`${f2(Iacc, 3)} bits`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -266,7 +268,7 @@ export default function TwentyQuestionsTree() {
     >
       <div style={{ paddingBottom: 2 }}>
         <div style={{ minWidth: 0 }}>
-          <svg ref={barSvg} viewBox={`0 0 ${W} ${BAR_H}`} style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'none' }} role="group" aria-label="Probabilidades de los ocho objetos, arrastrables">
+          <svg ref={barSvg} viewBox={`0 0 ${W} ${BAR_H}`} style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'none' }} role="group" aria-label={en ? "Draggable probabilities of the eight objects" : "Probabilidades de los ocho objetos, arrastrables"}>
             <line x1={PAD} x2={W - PAD} y1={BAR_BASE} y2={BAR_BASE} stroke="var(--viz-axis)" strokeWidth={1} />
             {p.map((v, i) => {
               const cw = (W - 2 * PAD) / 8;
@@ -293,7 +295,7 @@ export default function TwentyQuestionsTree() {
                     style={{ cursor: 'ns-resize' }}
                     tabIndex={0}
                     role="slider"
-                    aria-label={`Probabilidad del objeto ${LETTERS[i]}`}
+                    aria-label={(en ? `Probability of object ${LETTERS[i]}` : `Probabilidad del objeto ${LETTERS[i]}`)}
                     aria-valuemin={0}
                     aria-valuemax={1}
                     aria-valuenow={Number(v.toFixed(3))}
@@ -307,7 +309,7 @@ export default function TwentyQuestionsTree() {
               );
             })}
           </svg>
-          <svg viewBox={`0 0 ${W} ${svgH}`} style={{ display: 'block', width: '100%', height: 'auto', marginTop: 6 }} role="group" aria-label="Árbol de preguntas sí/no">
+          <svg viewBox={`0 0 ${W} ${svgH}`} style={{ display: 'block', width: '100%', height: 'auto', marginTop: 6 }} role="group" aria-label={en ? "Yes/no question tree" : "Árbol de preguntas sí/no"}>
             {internals.map((n) =>
               n.kids!.map((k, ci) => {
                 const yes = ci === 0;
@@ -319,7 +321,7 @@ export default function TwentyQuestionsTree() {
                   <g key={n.path + ci}>
                     <path d={`M${n.x},${y1} C${n.x},${r2(midY)} ${k.x},${r2(midY)} ${k.x},${y2}`} fill="none" stroke={yes ? YES : NO} strokeWidth={r2(w)} opacity={0.55} strokeLinecap="butt" />
                     <text x={r2((n.x + k.x) / 2 + (yes ? -9 : 9))} y={r2(midY + 1)} textAnchor="middle" fontSize={11} fontWeight={600} fill="var(--ink)" style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
-                      {yes ? 'Sí' : 'No'}
+                      {yes ? (en ? "Yes" : "Sí") : 'No'}
                     </text>
                   </g>
                 );
@@ -328,8 +330,8 @@ export default function TwentyQuestionsTree() {
             {internals.map((n) => {
               const inf = info.find((v) => v.path === n.path)!;
               return (
-                <g key={'i' + n.path} role="button" tabIndex={0} aria-label={`Pregunta con respuesta de entropía ${f2(inf.h, 2)} bits; pulsa para deshacerla`} style={{ cursor: 'pointer' }} onClick={() => collapse(n.path)} onKeyDown={(e) => onNodeKey(e, () => collapse(n.path))}>
-                  <title>{`P(nodo) = ${f2(inf.m, 2)}; P(sí) = ${f2(inf.q, 2)}; la respuesta aporta ${f2(inf.h, 2)} bits (máximo 1). Pulsa para deshacer.`}</title>
+                <g key={'i' + n.path} role="button" tabIndex={0} aria-label={(en ? `Question with ${f2(inf.h, 2)} bits of answer entropy. Select to undo.` : `Pregunta con respuesta de entropía ${f2(inf.h, 2)} bits; pulsa para deshacerla`)} style={{ cursor: 'pointer' }} onClick={() => collapse(n.path)} onKeyDown={(e) => onNodeKey(e, () => collapse(n.path))}>
+                  <title>{(en ? `P(node) = ${f2(inf.m, 2)}. P(yes) = ${f2(inf.q, 2)}. The answer gives ${f2(inf.h, 2)} bits (maximum 1). Select to undo.` : `P(nodo) = ${f2(inf.m, 2)}; P(sí) = ${f2(inf.q, 2)}; la respuesta aporta ${f2(inf.h, 2)} bits (máximo 1). Pulsa para deshacer.`)}</title>
                   <circle cx={n.x} cy={n.y} r={15} fill="var(--viz-surface)" stroke={effColor(inf.h)} strokeWidth={3} />
                   <text x={n.x} y={n.y + 4} textAnchor="middle" fontSize={10.5} fontWeight={600} fill="var(--ink)">
                     {f2(inf.h, 2)}
@@ -343,7 +345,7 @@ export default function TwentyQuestionsTree() {
               if (objs.length === 1) {
                 const i = objs[0];
                 return (
-                  <g key={'l' + n.path} role="button" tabIndex={0} aria-label={`Objeto ${LETTERS[i]} a profundidad ${n.depth}; pulsa para deshacer su pregunta`} style={{ cursor: n.path ? 'pointer' : 'default' }} onClick={() => n.path && collapse(n.path.slice(0, -1))} onKeyDown={(e) => n.path && onNodeKey(e, () => collapse(n.path.slice(0, -1)))}>
+                  <g key={'l' + n.path} role="button" tabIndex={0} aria-label={(en ? `Object ${LETTERS[i]} at depth ${n.depth}. Select to undo its question.` : `Objeto ${LETTERS[i]} a profundidad ${n.depth}; pulsa para deshacer su pregunta`)} style={{ cursor: n.path ? 'pointer' : 'default' }} onClick={() => n.path && collapse(n.path.slice(0, -1))} onKeyDown={(e) => n.path && onNodeKey(e, () => collapse(n.path.slice(0, -1)))}>
                     <rect x={r2(n.x - 17)} y={n.y - 15} width={34} height={30} rx={7} fill="var(--surface-2)" stroke="var(--ink-3)" strokeWidth={1.5} />
                     <text x={n.x} y={n.y + 5} textAnchor="middle" fontSize={14} fontWeight={700} fill="var(--ink)">
                       {LETTERS[i]}
@@ -360,7 +362,7 @@ export default function TwentyQuestionsTree() {
               const w = 13 * objs.length + 14;
               const selected = sel === n.path;
               return (
-                <g key={'l' + n.path} role="button" tabIndex={0} aria-label={`Nodo sin resolver con los objetos ${objs.map((o) => LETTERS[o]).join(', ')}`} style={{ cursor: 'pointer' }} onClick={() => choose(n.path)} onKeyDown={(e) => onNodeKey(e, () => choose(n.path))}>
+                <g key={'l' + n.path} role="button" tabIndex={0} aria-label={(en ? `Unresolved node with objects ${objs.map((o) => LETTERS[o]).join(', ')}` : `Nodo sin resolver con los objetos ${objs.map((o) => LETTERS[o]).join(', ')}`)} style={{ cursor: 'pointer' }} onClick={() => choose(n.path)} onKeyDown={(e) => onNodeKey(e, () => choose(n.path))}>
                   <rect x={r2(n.x - w / 2)} y={n.y - 15} width={r2(w)} height={30} rx={8} fill={selected ? 'var(--accent-soft)' : 'var(--surface-2)'} stroke={selected ? 'var(--accent)' : 'var(--ink-3)'} strokeWidth={selected ? 2.5 : 1.5} strokeDasharray="5 3" />
                   <text x={n.x} y={n.y + 5} textAnchor="middle" fontSize={13} fontWeight={700} letterSpacing={1} fill="var(--ink)">
                     {objs.map((o) => LETTERS[o]).join('')}
@@ -377,7 +379,7 @@ export default function TwentyQuestionsTree() {
       {selObjs && (
         <div style={{ marginTop: '0.5rem', padding: '0.65rem 0.8rem', border: '1px solid var(--line-strong)', borderRadius: 10, background: 'var(--surface-2)' }}>
           <div style={{ fontSize: '0.86rem', color: 'var(--ink-2)', marginBottom: 8 }}>
-            <RichText text="Elige los objetos que responden **sí** a la pregunta (los demás responden no):" />
+            <RichText text={en ? "Choose the objects that answer **yes**. The remaining objects answer no." : "Elige los objetos que responden **sí** a la pregunta (los demás responden no):"} />
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
             {selObjs.map((i) => {
@@ -397,12 +399,12 @@ export default function TwentyQuestionsTree() {
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: '0.84rem', color: 'var(--ink-2)' }}>
             <span>
-              <RichText text={draftValid ? `$P(\\text{sí}) = ${f2(qDraft, 2)}$, $P(\\text{no}) = ${f2(1 - qDraft, 2)}$: la respuesta aporta $h_2 = ${f2(h2(qDraft), 2)}$ bits de 1 posible.` : 'Marca al menos un objeto y deja al menos uno sin marcar.'} />
+              <RichText text={draftValid ? (en ? `$P(\\text{yes}) = ${f2(qDraft, 2)}$, $P(\\text{no}) = ${f2(1 - qDraft, 2)}$. The answer gives $h_2 = ${f2(h2(qDraft), 2)}$ out of 1 possible bit.` : `$P(\\text{sí}) = ${f2(qDraft, 2)}$, $P(\\text{no}) = ${f2(1 - qDraft, 2)}$: la respuesta aporta $h_2 = ${f2(h2(qDraft), 2)}$ bits de 1 posible.`) : (en ? "Select at least one object and leave at least one unselected." : "Marca al menos un objeto y deja al menos uno sin marcar.")} />
             </span>
             <span style={{ flex: 1 }} />
-            <Button onClick={() => setDraft(bestHalfSplit(selObjs, p))}>Sugerir la mitad de probabilidad</Button>
+            <Button onClick={() => setDraft(bestHalfSplit(selObjs, p))}>{en ? "Suggest a half-probability split" : "Sugerir la mitad de probabilidad"}</Button>
             <Button onClick={ask} variant="primary" disabled={!draftValid}>
-              Preguntar
+              {en ? 'Ask' : 'Preguntar'}
             </Button>
           </div>
         </div>
@@ -410,11 +412,11 @@ export default function TwentyQuestionsTree() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'nodo: bits que aporta la respuesta, $h_2 \\ge 0.97$', color: 'var(--viz-3)', kind: 'dot' },
-            { label: '$h_2$ entre $0.85$ y $0.97$', color: 'var(--viz-4)', kind: 'dot' },
-            { label: '$h_2 < 0.85$: desperdicia', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'grosor de la rama $\\propto$ probabilidad', color: YES, kind: 'line' },
-            { label: 'hoja: $d$ preguntas, sorpresa $s=-\\log_2 p$', color: 'var(--ink-3)', kind: 'dot' },
+            { label: (en ? "node: bits from the answer, $h_2 \\\\ge 0.97$" : "nodo: bits que aporta la respuesta, $h_2 \\\\ge 0.97$"), color: 'var(--viz-3)', kind: 'dot' },
+            { label: (en ? "$h_2$ between $0.85$ and $0.97$" : "$h_2$ entre $0.85$ y $0.97$"), color: 'var(--viz-4)', kind: 'dot' },
+            { label: (en ? "$h_2 < 0.85$: uneven split" : "$h_2 < 0.85$: desperdicia"), color: 'var(--viz-8)', kind: 'dot' },
+            { label: (en ? "branch width $\\\\propto$ probability" : "grosor de la rama $\\\\propto$ probabilidad"), color: YES, kind: 'line' },
+            { label: (en ? "leaf: $d$ questions, surprisal $s=-\\\\log_2 p$" : "hoja: $d$ preguntas, sorpresa $s=-\\\\log_2 p$"), color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />
       </div>

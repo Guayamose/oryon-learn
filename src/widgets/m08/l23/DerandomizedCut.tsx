@@ -41,7 +41,8 @@ function trajectory(g: GraphSpec, mode: Mode, seed: number) {
   return { side, E, options };
 }
 
-export default function DerandomizedCut() {
+export default function DerandomizedCut({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [gseed, setGseed] = useState(4);
   const [cseed, setCseed] = useState(2);
   const [mode, setMode] = useState<Mode>('greedy');
@@ -72,6 +73,7 @@ export default function DerandomizedCut() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setGseed(4);
         setCseed(2);
@@ -79,22 +81,22 @@ export default function DerandomizedCut() {
         stepper.setPlaying(false);
         stepper.setStep(Number.MAX_SAFE_INTEGER);
       }}
-      hint="Avanza vértice a vértice. En cada paso se comparan las dos esperanzas condicionadas y se elige la mayor; con «Monedas», el lado lo decide una moneda."
+      hint={en ? 'Advance vertex by vertex. At each step compare the two conditional expectations and choose the larger; with “Coins,” a coin decides the side.' : 'Avanza vértice a vértice. En cada paso se comparan las dos esperanzas condicionadas y se elige la mayor; con «Monedas», el lado lo decide una moneda.'}
       controls={
         <>
           <Segmented
-            label="Cómo se elige el lado"
+            label={en ? 'How the side is chosen' : 'Cómo se elige el lado'}
             value={mode}
             onChange={(v) => {
               setMode(v);
               stepper.setStep(0);
             }}
             options={[
-              { value: 'greedy', label: 'Esperanzas condicionadas' },
-              { value: 'coin', label: 'Monedas' },
+              { value: 'greedy', label: en ? 'Conditional expectations' : 'Esperanzas condicionadas' },
+              { value: 'coin', label: en ? 'Coins' : 'Monedas' },
             ]}
           />
-          <ControlGroup title="Otros datos">
+          <ControlGroup title={en ? 'Other inputs' : 'Otros datos'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button
                 onClick={() => {
@@ -103,7 +105,7 @@ export default function DerandomizedCut() {
                   stepper.setStep(g.n);
                 }}
               >
-                Otras monedas
+                {en ? 'New coins' : 'Otras monedas'}
               </Button>
               <Button
                 onClick={() => {
@@ -111,7 +113,7 @@ export default function DerandomizedCut() {
                   stepper.setStep(0);
                 }}
               >
-                Otro grafo
+                {en ? 'Another graph' : 'Otro grafo'}
               </Button>
             </div>
           </ControlGroup>
@@ -119,20 +121,20 @@ export default function DerandomizedCut() {
       }
       readouts={
         <>
-          <Readout label="$\E[\text{corte} \mid \text{decisiones}]$" value={fx(tr.E[i], 1)} emphasis />
-          <Readout label="Ya cortadas + pendientes / 2" value={`${decidedCut} + ${pending}/2`} />
-          {opts && <Readout label={`Si el vértice ${next + 1} va a A · a B`} value={`${fx(opts[0], 1)} · ${fx(opts[1], 1)}`} />}
-          <Readout label="$m/2$ · óptimo" value={`${fx(m / 2, 1)} · ${opt.value}`} />
+          <Readout label={en ? '$\\E[\\text{cut} \\mid \\text{decisions}]$' : '$\\E[\\text{corte} \\mid \\text{decisiones}]$'} value={fx(tr.E[i], 1)} emphasis />
+          <Readout label={en ? 'Already cut + pending / 2' : 'Ya cortadas + pendientes / 2'} value={`${decidedCut} + ${pending}/2`} />
+          {opts && <Readout label={en ? `If vertex ${next + 1} goes to A · to B` : `Si el vértice ${next + 1} va a A · a B`} value={`${fx(opts[0], 1)} · ${fx(opts[1], 1)}`} />}
+          <Readout label={en ? '$m/2$ · optimum' : '$m/2$ · óptimo'} value={`${fx(m / 2, 1)} · ${opt.value}`} />
           {status && (
             <Callout tone={status.tone}>
-              <RichText text={status.text} />
+              <RichText text={en ? (mode === 'greedy' ? `Final cut ${tr.E[g.n]} ≥ m/2 = ${fx(m / 2, 1)}, guaranteed: the conditional expectation never fell. The optimum is ${opt.value}.` : `With coins the final cut is ${tr.E[g.n]}${tr.E[g.n] < m / 2 ? `, below m/2 = ${fx(m / 2, 1)}: expectation only promises the mean` : ''}. The optimum is ${opt.value}.`) : status.text} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Grafo con los lados decididos hasta ahora" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Graph with sides decided so far' : 'Grafo con los lados decididos hasta ahora'} style={{ display: 'block', maxWidth: '100%' }}>
           {g.edges.map(([a, b], k) => {
             const decided = a < i && b < i;
             const cut = decided && tr.side[a] !== tr.side[b];
@@ -167,27 +169,27 @@ export default function DerandomizedCut() {
           <g transform={`translate(8 ${H - 10})`}>
             <circle cx={5} cy={-4} r={5} fill={SIDE[0]} />
             <text x={14} y={0} fontSize={11} fill="var(--ink-2)">
-              lado A
+              {en ? 'side A' : 'lado A'}
             </text>
             <circle cx={64} cy={-4} r={5} fill={SIDE[1]} />
             <text x={73} y={0} fontSize={11} fill="var(--ink-2)">
-              lado B
+              {en ? 'side B' : 'lado B'}
             </text>
           </g>
         </svg>
-        <Player stepper={stepper} label={(k) => `${k} de ${g.n} decididos`} />
+        <Player locale={locale} stepper={stepper} label={(k) => en ? `${k} of ${g.n} decided` : `${k} de ${g.n} decididos`} />
         <div style={{ marginTop: '0.5rem' }}>
           <LineChart
             height={210}
             endDots={false}
             marker={i}
-            x={{ label: 'vértices decididos', domain: [0, g.n], ticks: 5, format: (v) => String(Math.round(v)) }}
-            y={{ label: 'E[corte | decisiones]', domain: [Math.min(m / 2, ...coin.E) - 1.5, opt.value + 1], ticks: 5 }}
+            x={{ label: en ? 'vertices decided' : 'vértices decididos', domain: [0, g.n], ticks: 5, format: (v) => String(Math.round(v)) }}
+            y={{ label: en ? 'E[cut | decisions]' : 'E[corte | decisiones]', domain: [Math.min(m / 2, ...coin.E) - 1.5, opt.value + 1], ticks: 5 }}
             series={[
-              { name: 'esperanzas condicionadas', color: C_CUT, points: greedy.E.map((e, k) => [k, e] as [number, number]) },
-              { name: 'monedas', color: 'var(--viz-4)', points: coin.E.map((e, k) => [k, e] as [number, number]) },
+              { name: en ? 'conditional expectations' : 'esperanzas condicionadas', color: C_CUT, points: greedy.E.map((e, k) => [k, e] as [number, number]) },
+              { name: en ? 'coins' : 'monedas', color: 'var(--viz-4)', points: coin.E.map((e, k) => [k, e] as [number, number]) },
               { name: 'm/2', color: 'var(--ink-3)', dashed: true, points: [[0, m / 2], [g.n, m / 2]] },
-              { name: 'óptimo', color: 'var(--ink-2)', points: [[0, opt.value], [g.n, opt.value]] },
+              { name: en ? 'optimum' : 'óptimo', color: 'var(--ink-2)', points: [[0, opt.value], [g.n, opt.value]] },
             ]}
           />
         </div>

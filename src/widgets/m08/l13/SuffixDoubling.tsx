@@ -136,7 +136,21 @@ function buildFrames(t: string): Frame[] {
   return frames;
 }
 
-export default function SuffixDoubling() {
+function englishFrame(fr: Frame, n: number): string {
+  const distinct = fr.rank ? new Set(fr.rank).size : 0;
+  switch (fr.phase) {
+    case 'text': return `The ${n} suffixes of $T$ in text order. Each row is a suffix identified by starting position $i$: the suffix array stores only these positions, never the strings.`;
+    case 'first': return `Round 0: counting sort by the first character. Each suffix's rank is that of its length-1 prefix; identical starts tie (bands). There are ${distinct} distinct ranks out of ${n}.`;
+    case 'pairs': return `Round ${fr.round}: the length-${2 * fr.L} prefix of suffix $i$ is its length-${fr.L} prefix (blue) followed by the length-${fr.L} prefix of suffix $i + ${fr.L}$ (orange). Its key is the already-known pair $(\\mathrm{rank}[i], \\mathrm{rank}[i + ${fr.L}])$: no character needs to be examined.`;
+    case 'pass1': return `Pass 1: stable counting sort by the second component $\\mathrm{rank}[i + ${fr.L}]$ (using $-1$, “−”, if $i + ${fr.L} \\ge n$: the suffix already contains the sentinel and its prefix is shorter).`;
+    case 'pass2': return 'Pass 2: stable counting sort by the first component. Stability preserves pass 1 order among ties, so rows are sorted by pairs. This is a two-digit radix sort, $\\bigO(n)$.';
+    case 'ranks': return `New ranks: equal pairs receive the same rank. Each rank now represents a length-${fr.L} prefix: ${distinct} distinct out of ${n}.${distinct === n ? ' No ties remain.' : ''}`;
+    case 'done': return `All ranks are distinct, so row order is suffix order: $\\mathrm{SA} = [${fr.order.join(', ')}]$. ${fr.round} doubling round${fr.round === 1 ? '' : 's'} sufficed, with no character comparisons after round 0.`;
+  }
+}
+
+export default function SuffixDoubling({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('mississippi');
   const [raw, setRaw] = useState(PRESETS.mississippi);
   const [hover, setHover] = useState<number | null>(null);
@@ -225,18 +239,19 @@ export default function SuffixDoubling() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Avanza paso a paso con el reproductor. En las fases de pares, pasa el ratón por una fila para ver de dónde sale cada mitad de la clave en la fila de rangos de arriba."
+      hint={en ? "Advance step by step with the player. During the pair phases, hover over a row to see where each half of the key comes from in the ranks above." : "Avanza paso a paso con el reproductor. En las fases de pares, pasa el ratón por una fila para ver de dónde sale cada mitad de la clave en la fila de rangos de arriba."}
       controls={
         <>
-          <Select label="Texto" value={preset} options={Object.keys(PRESET_LABEL).map((k) => ({ value: k, label: PRESET_LABEL[k] }))} onChange={choose} />
-          <ControlGroup title="Escribe un texto (hasta 14 caracteres)">
+          <Select label={en ? "Text" : "Texto"} value={preset} options={Object.keys(PRESET_LABEL).map((k) => ({ value: k, label: en ? PRESET_LABEL[k].replace('(peor caso)', '(worst case)').replace('(todo distinto)', '(all distinct)').replace('Texto propio', 'Your text') : PRESET_LABEL[k] }))} onChange={choose} />
+          <ControlGroup title={en ? "Enter text (up to 14 characters)" : "Escribe un texto (hasta 14 caracteres)"}>
             <input
               type="text"
               value={raw}
               spellCheck={false}
-              aria-label="Texto cuyo array de sufijos se construye"
+              aria-label={en ? "Text whose suffix array is being built" : "Texto cuyo array de sufijos se construye"}
               onChange={(e) => {
                 setRaw(e.target.value.replace(/\$/g, '').slice(0, MAXLEN));
                 setPreset('custom');
@@ -249,19 +264,19 @@ export default function SuffixDoubling() {
       }
       readouts={
         <>
-          <Readout label="Longitud del prefijo $L$" value={fr.phase === 'text' ? '0' : showPairs ? `${fr.L} → ${2 * fr.L}` : String(fr.L)} color={colA} emphasis />
-          <Readout label="Rangos distintos" value={fr.rank ? `${distinctNow} / ${n}` : `· / ${n}`} />
-          <Readout label="Ronda de duplicación" value={String(fr.round)} />
-          <Readout label="Pasadas de counting sort" value={String(fr.passes)} />
-          <Readout label="Rondas necesarias $\lceil \log_2(\mathrm{LCP}_{\max} + 1) \rceil$" value={`${roundsNeeded}  (LCP máx = ${maxLcp})`} />
+          <Readout label={en ? "Prefix length $L$" : "Longitud del prefijo $L$"} value={fr.phase === 'text' ? '0' : showPairs ? `${fr.L} → ${2 * fr.L}` : String(fr.L)} color={colA} emphasis />
+          <Readout label={en ? "Distinct ranks" : "Rangos distintos"} value={fr.rank ? `${distinctNow} / ${n}` : `· / ${n}`} />
+          <Readout label={en ? "Doubling round" : "Ronda de duplicación"} value={String(fr.round)} />
+          <Readout label={en ? "Counting-sort passes" : "Pasadas de counting sort"} value={String(fr.passes)} />
+          <Readout label={en ? "Required rounds $\\lceil \\log_2(\\mathrm{LCP}_{\\max} + 1) \\rceil$" : "Rondas necesarias $\\lceil \\log_2(\\mathrm{LCP}_{\\max} + 1) \\rceil$"} value={`${roundsNeeded}  (${en ? 'max LCP' : 'LCP máx'} = ${maxLcp})`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={totalW} height={H} role="img" aria-label="Filas de sufijos que se reordenan en cada ronda de la duplicación de prefijos" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={totalW} height={H} role="img" aria-label={en ? "Suffix rows reordered in each round of prefix doubling" : "Filas de sufijos que se reordenan en cada ronda de la duplicación de prefijos"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* fila de rangos por posición */}
           <text x={xI} y={14} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Lo que guarda el algoritmo: rank[i] por posición
+            {en ? 'Stored by the algorithm: rank[i] per position' : 'Lo que guarda el algoritmo: rank[i] por posición'}
           </text>
           {Array.from({ length: n }, (_, i) => {
             const x = px(xS + i * cw);
@@ -297,14 +312,14 @@ export default function SuffixDoubling() {
               i
             </text>
             <text x={xS} y={tableTop - 8}>
-              sufijo T[i:]
+              {en ? 'suffix T[i:]' : 'sufijo T[i:]'}
             </text>
             <text x={xR} y={tableTop - 8}>
-              rango
+              {en ? 'rank' : 'rango'}
             </text>
             {showPairs && (
               <text x={xP} y={tableTop - 8}>
-                par
+                {en ? 'pair' : 'par'}
               </text>
             )}
           </g>
@@ -361,16 +376,16 @@ export default function SuffixDoubling() {
         </svg>
         <Legend
           items={[
-            { label: 'primera mitad: rank[i]', color: colA, kind: 'area' },
-            { label: 'segunda mitad: rank[i + L]', color: colB, kind: 'area' },
-            { label: 'sufijos que todavía empatan', color: 'var(--viz-7)', kind: 'dash' },
+            { label: en ? 'first half: rank[i]' : 'primera mitad: rank[i]', color: colA, kind: 'area' },
+            { label: en ? 'second half: rank[i + L]' : 'segunda mitad: rank[i + L]', color: colB, kind: 'area' },
+            { label: en ? 'suffixes still tied' : 'sufijos que todavía empatan', color: 'var(--viz-7)', kind: 'dash' },
           ]}
         />
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(s) => `paso ${s + 1} / ${frames.length}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} / ${frames.length}`} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '4.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
-          <RichText text={fr.msg} />
+          <RichText text={en ? englishFrame(fr, n) : fr.msg} />
         </div>
       </div>
     </Widget>

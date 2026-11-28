@@ -26,6 +26,7 @@ const KIND_LABEL: Record<string, string> = {
 const COL = { ac: VIZ(8), up: VIZ(2), fixed: VIZ(1) };
 
 interface ChipProps {
+  locale: 'es' | 'en';
   a: number;
   user: 'removed' | 'assigned' | null;
   state: 'out' | 'fixed' | 'in';
@@ -35,7 +36,7 @@ interface ChipProps {
   narrow: boolean;
 }
 
-function Chip({ a, user, state, color, warn, onClick, narrow }: ChipProps) {
+function Chip({ locale, a, user, state, color, warn, onClick, narrow }: ChipProps) {
   const size = narrow ? 30 : 34;
   const base: CSSProperties = {
     position: 'relative',
@@ -67,7 +68,7 @@ function Chip({ a, user, state, color, warn, onClick, narrow }: ChipProps) {
   if (warn) base.boxShadow = `0 0 0 2.5px var(--viz-surface), 0 0 0 4.5px ${COL.ac}`;
   const struck = user === 'removed' || state === 'out';
   return (
-    <button type="button" style={base} onClick={onClick} aria-label={`valor ${a}${struck ? ', eliminado' : ''}`}>
+    <button type="button" style={base} onClick={onClick} aria-label={locale === 'en' ? `value ${a}${struck ? ', removed' : ''}` : `valor ${a}${struck ? ', eliminado' : ''}`}>
       {a}
       {struck && (
         <svg width={size} height={size} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} aria-hidden="true">
@@ -78,7 +79,9 @@ function Chip({ a, user, state, color, warn, onClick, narrow }: ChipProps) {
   );
 }
 
-export default function EncodingPropagation() {
+export default function EncodingPropagation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"directa":"direct","de soporte":"support","de orden":"order","al menos uno":"at least one","a lo sumo uno":"at most one","conflicto":"conflict","soporte":"support","axioma de orden":"order axiom","restricción":"constraint","tuya":"yours"};
   const [enc, setEnc] = useState<Encoding>('direct');
   const [mode, setMode] = useState<Mode>('remove');
   const [ops, setOps] = useState<CspOps>(EMPTY);
@@ -130,7 +133,7 @@ export default function EncodingPropagation() {
   const clauseText = (lits: number[]) => (lits.length ? `(${lits.map(E.name).join(' ∨ ')})` : '□');
   const traceLines = up.trace.slice(0, 14).map((t, i) => {
     const c = E.clauses[t.reason];
-    return { key: i, lit: E.name(t.lit), clause: clauseText(c.lits), kind: KIND_LABEL[c.kind] };
+    return { key: i, lit: E.name(t.lit), clause: clauseText(c.lits), kind: tr(KIND_LABEL[c.kind], globalsEn[KIND_LABEL[c.kind]] ?? KIND_LABEL[c.kind]) };
   });
 
   const counts: Record<string, number> = {};
@@ -143,10 +146,10 @@ export default function EncodingPropagation() {
         const u = userState(v, a);
         if (side === 'ac') {
           const st = acWipe && u === null ? 'out' : ac[v].includes(a) ? (ac[v].length === 1 ? 'fixed' : 'in') : 'out';
-          return <Chip key={a} a={a} user={u} state={u ? 'in' : st} color={COL.ac} onClick={() => click(v, a)} narrow={narrow} />;
+          return <Chip locale={locale} key={a} a={a} user={u} state={u ? 'in' : st} color={COL.ac} onClick={() => click(v, a)} narrow={narrow} />;
         }
         const st = upState(v, a);
-        return <Chip key={a} a={a} user={u} state={u ? 'in' : st} color={COL.up} warn={acOut(v, a) && !upOut(v, a) && up.conflict < 0} onClick={() => click(v, a)} narrow={narrow} />;
+        return <Chip locale={locale} key={a} a={a} user={u} state={u ? 'in' : st} color={COL.up} warn={acOut(v, a) && !upOut(v, a) && up.conflict < 0} onClick={() => click(v, a)} narrow={narrow} />;
       })}
     </div>
   );
@@ -155,69 +158,69 @@ export default function EncodingPropagation() {
   const title: CSSProperties = { font: '600 13px var(--font-sans)', color: 'var(--ink-2)', margin: 0 };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setOps(EMPTY);
         setEnc('direct');
         setMode('remove');
       }}
-      hint="Pulsa un valor para quitarlo (o asignarlo, según el modo). Cambia de codificación y compara las dos columnas."
+      hint={tr("Pulsa un valor para quitarlo (o asignarlo, según el modo). Cambia de codificación y compara las dos columnas.", "Select a value to remove it (or assign it, depending on mode). Change encoding and compare both columns.")}
       controls={
         <>
           <Segmented<Encoding>
-            label="Codificación"
+            label={tr("Codificación", "Encoding")}
             value={enc}
             onChange={setEnc}
             options={[
-              { value: 'direct', label: 'Directa' },
-              { value: 'support', label: 'Soporte' },
-              { value: 'order', label: 'Orden' },
+              { value: 'direct', label: tr("Directa", "Direct") },
+              { value: 'support', label: tr("Soporte", "Support") },
+              { value: 'order', label: tr("Orden", "Order") },
             ]}
           />
           <Segmented<Mode>
-            label="Al pulsar un valor"
+            label={tr("Al pulsar un valor", "When selecting a value")}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'remove', label: 'Quitarlo' },
-              { value: 'assign', label: 'Asignarlo' },
+              { value: 'remove', label: tr("Quitarlo", "Remove it") },
+              { value: 'assign', label: tr("Asignarlo", "Assign it") },
             ]}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setOps({ removed: { x: [], y: [4] }, assigned: { x: null, y: null } })}>Hueco: quita y = 4</Button>
-            <Button onClick={() => setOps({ removed: { x: [], y: [6] }, assigned: { x: null, y: null } })}>Cota: quita y = 6</Button>
-            <Button onClick={() => setOps({ removed: { x: [], y: [] }, assigned: { x: 2, y: null } })}>Asigna x = 2</Button>
+            <Button onClick={() => setOps({ removed: { x: [], y: [4] }, assigned: { x: null, y: null } })}>{tr("Hueco: quita y = 4", "Gap: remove y = 4")}</Button>
+            <Button onClick={() => setOps({ removed: { x: [], y: [6] }, assigned: { x: null, y: null } })}>{tr("Cota: quita y = 6", "Bound: remove y = 6")}</Button>
+            <Button onClick={() => setOps({ removed: { x: [], y: [] }, assigned: { x: 2, y: null } })}>{tr("Asigna x = 2", "Assign x = 2")}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="AC-3 elimina" value={acWipe ? 'todo: dominio vacío' : `${nAc} valores`} color={COL.ac} />
-          <Readout label={`Propagación unitaria (${ENC_LABEL[enc]}) elimina`} value={up.conflict >= 0 ? 'conflicto: cláusula vacía' : `${nUp} valores`} color={COL.up} emphasis />
-          <Readout label="Variables / cláusulas sin las tuyas: directa · soporte · orden" value={sizes.map((s) => `${s.vars}/${s.clauses}`).join(' · ')} />
+          <Readout label={tr("AC-3 elimina", "AC-3 removes")} value={acWipe ? tr("todo: dominio vacío", "everything: empty domain") : (locale === 'en' ? `${nAc} values` : `${nAc} valores`)} color={COL.ac} />
+          <Readout label={(locale === 'en' ? `Unit propagation (${tr(ENC_LABEL[enc], globalsEn[ENC_LABEL[enc]] ?? ENC_LABEL[enc])}) removes` : `Propagación unitaria (${tr(ENC_LABEL[enc], globalsEn[ENC_LABEL[enc]] ?? ENC_LABEL[enc])}) elimina`)} value={up.conflict >= 0 ? tr("conflicto: cláusula vacía", "conflict: empty clause") : (locale === 'en' ? `${nUp} values` : `${nUp} valores`)} color={COL.up} emphasis />
+          <Readout label={tr("Variables / cláusulas sin las tuyas: directa · soporte · orden", "Variables / clauses excluding yours: direct · support · order")} value={sizes.map((s) => `${s.vars}/${s.clauses}`).join(' · ')} />
           {up.conflict >= 0 || acWipe ? (
             <Callout tone={up.conflict >= 0 && acWipe ? 'good' : 'warn'}>
               {up.conflict >= 0 && acWipe
-                ? 'Los dos detectan que no hay solución.'
+                ? tr("Los dos detectan que no hay solución.", "Both detect that there is no solution.")
                 : acWipe
-                  ? 'AC-3 vacía un dominio, pero la propagación unitaria no llega al conflicto.'
-                  : 'La propagación llega a la cláusula vacía.'}
+                  ? tr("AC-3 vacía un dominio, pero la propagación unitaria no llega al conflicto.", "AC-3 empties a domain, but unit propagation does not reach conflict.")
+                  : tr("La propagación llega a la cláusula vacía.", "Propagation reaches the empty clause.")}
             </Callout>
           ) : missed.length ? (
             <Callout tone="warn">
-              <RichText text={`AC-3 elimina ${missed.join(', ')} y la propagación unitaria no (anillo rojo).`} />
+              <RichText text={(locale === 'en' ? `AC-3 removes ${missed.join(', ')} but unit propagation does not (red ring).` : `AC-3 elimina ${missed.join(', ')} y la propagación unitaria no (anillo rojo).`)} />
             </Callout>
           ) : (
-            <Callout tone="good">La propagación unitaria elimina exactamente lo mismo que AC-3.</Callout>
+            <Callout tone="good">{tr("La propagación unitaria elimina exactamente lo mismo que AC-3.", "Unit propagation removes exactly the same values as AC-3.")}</Callout>
           )}
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: narrow ? 14 : 18 }}>
         <div style={panel}>
-          <p style={title}>Red de restricciones y AC-3</p>
-          <svg width="100%" viewBox="0 0 240 64" style={{ maxWidth: 260, display: 'block' }} role="img" aria-label="Red con dos variables x e y unidas por dos restricciones">
+          <p style={title}>{tr("Red de restricciones y AC-3", "Constraint network and AC-3")}</p>
+          <svg width="100%" viewBox="0 0 240 64" style={{ maxWidth: 260, display: 'block' }} role="img" aria-label={tr("Red con dos variables x e y unidas por dos restricciones", "Network with two variables x and y connected by two constraints")}>
             <path d="M 46 32 Q 120 0 194 32" fill="none" stroke="var(--ink-2)" strokeWidth={1.5} />
             <path d="M 46 32 Q 120 64 194 32" fill="none" stroke="var(--ink-2)" strokeWidth={1.5} />
             <text x={120} y={13} textAnchor="middle" style={{ font: '12px var(--font-sans)', fill: 'var(--ink-2)' }}>x &lt; y</text>
@@ -229,27 +232,26 @@ export default function EncodingPropagation() {
           </svg>
           {row('x', 'ac')}
           {row('y', 'ac')}
-          <p style={{ ...title, fontWeight: 400, fontSize: 12.5, color: 'var(--ink-3)' }}>Dominios finales tras AC-3: x ∈ {`{${ac.x.join(', ')}}`}, y ∈ {`{${ac.y.join(', ')}}`}</p>
+          <p style={{ ...title, fontWeight: 400, fontSize: 12.5, color: 'var(--ink-3)' }}>{tr("Dominios finales tras AC-3: x ∈ ", "Final domains after AC-3: x ∈ ")}{`{${ac.x.join(', ')}}`}, y ∈ {`{${ac.y.join(', ')}}`}</p>
         </div>
         <div style={panel}>
-          <p style={title}>CNF {ENC_LABEL[enc]} y propagación unitaria</p>
+          <p style={title}>CNF {tr(ENC_LABEL[enc], globalsEn[ENC_LABEL[enc]] ?? ENC_LABEL[enc])} {tr(" y propagación unitaria", " and unit propagation")}</p>
           <p style={{ ...title, fontWeight: 400, fontSize: 12.5 }}>
-            {E.nVars} variables, {E.clauses.length} cláusulas: {Object.entries(counts).map(([k, c]) => `${c} ${KIND_LABEL[k]}`).join(', ')}
+            {E.nVars} {tr(" variables, ", " variables, ")}{E.clauses.length} {tr(" cláusulas: ", " clauses: ")}{Object.entries(counts).map(([k, c]) => `${c} ${tr(KIND_LABEL[k], globalsEn[KIND_LABEL[k]] ?? KIND_LABEL[k])}`).join(', ')}
           </p>
           {row('x', 'up')}
           {row('y', 'up')}
           <div style={{ font: '12px var(--font-mono)', color: 'var(--ink-2)', maxHeight: 168, overflowY: 'auto', overflowX: 'hidden', borderLeft: '2px solid var(--line, var(--ink-3))', paddingLeft: 8, minWidth: 0 }}>
-            {traceLines.length === 0 && up.conflict < 0 && <div>La propagación no deduce nada.</div>}
+            {traceLines.length === 0 && up.conflict < 0 && <div>{tr("La propagación no deduce nada.", "Propagation deduces nothing.")}</div>}
             {traceLines.map((t) => (
               <div key={t.key} style={{ overflowWrap: 'anywhere' }}>
-                <span style={{ color: COL.up, fontWeight: 600 }}>{t.lit}</span> por {t.clause} <span style={{ color: 'var(--ink-3)' }}>({t.kind})</span>
+                <span style={{ color: COL.up, fontWeight: 600 }}>{t.lit}</span> {tr(" por ", " by ")}{t.clause} <span style={{ color: 'var(--ink-3)' }}>({t.kind})</span>
               </div>
             ))}
-            {up.trace.length > traceLines.length && <div>… y {up.trace.length - traceLines.length} más</div>}
+            {up.trace.length > traceLines.length && <div>{tr("… y ", "… and ")}{up.trace.length - traceLines.length} {tr(" más", " more")}</div>}
             {up.conflict >= 0 && (
               <div style={{ color: COL.ac, fontWeight: 600, overflowWrap: 'anywhere' }}>
-                conflicto: {clauseText(E.clauses[up.conflict].lits)} tiene todos sus literales falsos
-              </div>
+                {tr(" conflicto: ", " conflict: ")}{clauseText(E.clauses[up.conflict].lits)} {tr(" tiene todos sus literales falsos ", " has all literals false ")}</div>
             )}
           </div>
         </div>
@@ -257,10 +259,10 @@ export default function EncodingPropagation() {
       <div style={{ marginTop: 8 }}>
         <Legend
           items={[
-            { label: 'lo quitas tú', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'lo quita AC-3', color: COL.ac, kind: 'area' },
-            { label: 'lo quita la propagación unitaria', color: COL.up, kind: 'area' },
-            { label: 'valor fijado', color: COL.fixed, kind: 'area' },
+            { label: tr("lo quitas tú", "removed by you"), color: 'var(--ink-3)', kind: 'area' },
+            { label: tr("lo quita AC-3", "removed by AC-3"), color: COL.ac, kind: 'area' },
+            { label: tr("lo quita la propagación unitaria", "removed by unit propagation"), color: COL.up, kind: 'area' },
+            { label: tr("valor fijado", "fixed value"), color: COL.fixed, kind: 'area' },
           ]}
         />
       </div>

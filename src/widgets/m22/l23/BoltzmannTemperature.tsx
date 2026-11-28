@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, num } from '@/widgets/kit';
 
@@ -8,7 +10,8 @@ const scores = grid.map(q);
 const maximum = Math.max(...scores);
 
 /** Política continua por cuadratura y valor suave respecto de una referencia uniforme. */
-export default function BoltzmannTemperature() {
+export default function BoltzmannTemperature({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [alpha, setAlpha] = useState(.5);
   const result = useMemo(() => {
     const exp = scores.map(v => Math.exp((v - maximum) / alpha));
@@ -18,15 +21,15 @@ export default function BoltzmannTemperature() {
     return { density, soft: maximum + alpha * Math.log(integral / 4) };
   }, [alpha]);
   return (
-    <Widget hint="Reduce la temperatura y observa dónde se concentra la densidad."
+    <Widget locale={localeOverride} hint={en ? "Reduce the temperature and observe where density concentrates." : "Reduce la temperatura y observa dónde se concentra la densidad."}
       onReset={() => setAlpha(.5)}
-      controls={<Slider label="Temperatura α" value={alpha} min={.05} max={2} step={.05} onChange={setAlpha} />}
-      readouts={<><Readout label="Máximo de Q en la rejilla" value={num(maximum, 3)} />
-        <Readout label="Valor suave relativo" value={num(result.soft, 3)} /></>}>
+      controls={<Slider label={en ? "Temperature α" : "Temperatura α"} value={alpha} min={.05} max={2} step={.05} onChange={setAlpha} />}
+      readouts={<><Readout label={en ? "Maximum Q on the grid" : "Máximo de Q en la rejilla"} value={num(maximum, 3)} />
+        <Readout label={en ? "Relative soft value" : "Valor suave relativo"} value={num(result.soft, 3)} /></>}>
       <LineChart series={[{ name: 'Q', points: grid.map((a, i): [number, number] => [a, scores[i]]), color: 'var(--ink-2)' }]}
-        x={{ label: 'acción', domain: [-2, 2] }} y={{ label: 'Q(a)' }} height={180} />
-      <LineChart series={[{ name: 'Densidad', points: grid.map((a, i): [number, number] => [a, result.density[i]]), color: 'var(--viz-1)' }]}
-        x={{ label: 'acción', domain: [-2, 2] }} y={{ label: 'densidad' }} height={210} />
+        x={{ label: (en ? "action" : 'acción'), domain: [-2, 2] }} y={{ label: 'Q(a)' }} height={180} />
+      <LineChart series={[{ name: (en ? "Density" : 'Densidad'), points: grid.map((a, i): [number, number] => [a, result.density[i]]), color: 'var(--viz-1)' }]}
+        x={{ label: (en ? "action" : 'acción'), domain: [-2, 2] }} y={{ label: (en ? "density" : 'densidad') }} height={210} />
     </Widget>
   );
 }

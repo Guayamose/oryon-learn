@@ -83,7 +83,8 @@ function tvd(shape: Shape, a: number, th: number): number {
   return Math.min(1, simpson((x) => 0.5 * Math.abs(Math.exp(lpdf(shape, a, x)) - Math.exp(lpdf(shape, a, x - th))), lo, hi, 1400));
 }
 
-export default function GanSaturation() {
+export default function GanSaturation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [shape, setShape] = useState<Shape>('unif');
   const [a, setA] = useState(1);
   const [th, setTh] = useState(3);
@@ -169,12 +170,12 @@ export default function GanSaturation() {
   const status = (() => {
     if (train && train.k >= FRAMES) {
       if (train.j > th - 0.05 && th > 0.1)
-        return { tone: 'warn' as const, text: `Con la JSD el generador no se ha movido (θ = ${fth(train.j)}): su gradiente es ${shape === 'gauss' ? 'minúsculo' : 'exactamente 0'}. Con $W_1$ ha llegado a los datos.` };
-      return { tone: 'good' as const, text: `Los soportes se solapaban: la JSD sí da gradiente y el generador avanza (θ = ${fth(train.j)}). Aléjalo más y repite.` };
+        return { tone: 'warn' as const, text: en ? `With JSD the generator has not moved (θ = ${fth(train.j)}): its gradient is ${shape === 'gauss' ? 'tiny' : 'exactly 0'}. With $W_1$ it reached the data.` : `Con la JSD el generador no se ha movido (θ = ${fth(train.j)}): su gradiente es ${shape === 'gauss' ? 'minúsculo' : 'exactamente 0'}. Con $W_1$ ha llegado a los datos.` };
+      return { tone: 'good' as const, text: en ? `Supports overlapped: JSD gives a gradient and the generator advances (θ = ${fth(train.j)}). Move it farther away and repeat.` : `Los soportes se solapaban: la JSD sí da gradiente y el generador avanza (θ = ${fth(train.j)}). Aléjalo más y repite.` };
     }
     if (overlapGone)
-      return { tone: 'warn' as const, text: `Sin solape, el discriminador óptimo separa perfectamente, con $D^* = 1$ en $P$ y $D^* = 0$ en $Q$, y la JSD vale $\\log 2$ sea cual sea θ: no hay pendiente que seguir.` };
-    return { tone: 'info' as const, text: 'Mientras los soportes se solapan, la JSD crece con θ y su gradiente empuja al generador hacia los datos.' };
+      return { tone: 'warn' as const, text: en ? `Without overlap the optimal discriminator separates perfectly, with $D^* = 1$ on $P$ and $D^* = 0$ on $Q$, and JSD equals $\\log 2$ for any θ: there is no slope to follow.` : `Sin solape, el discriminador óptimo separa perfectamente, con $D^* = 1$ en $P$ y $D^* = 0$ en $Q$, y la JSD vale $\\log 2$ sea cual sea θ: no hay pendiente que seguir.` };
+    return { tone: 'info' as const, text: en ? 'While supports overlap, JSD grows with θ and its gradient pushes the generator toward the data.' : 'Mientras los soportes se solapan, la JSD crece con θ y su gradiente empuja al generador hacia los datos.' };
   })();
 
   const tanJ: [Vec2, Vec2] = [
@@ -185,14 +186,14 @@ export default function GanSaturation() {
   return (
     <Widget
       onReset={reset}
-      hint="Aleja Q de P con θ y observa la pendiente de cada curva. Pulsa «Entrenar» para bajar θ por gradiente con la JSD y con W₁ a la vez."
+      hint={en ? "Move Q away from P using θ and observe each curve's slope. Select “Train” to reduce θ by gradient using JSD and W₁ simultaneously." : "Aleja Q de P con θ y observa la pendiente de cada curva. Pulsa «Entrenar» para bajar θ por gradiente con la JSD y con W₁ a la vez."}
       controls={
         <>
-          <Select label="Forma de las densidades" value={shape} options={(Object.keys(SHAPES) as Shape[]).map((k) => ({ value: k, label: SHAPES[k] }))} onChange={(k) => { setShape(k); setTrain(null); }} />
-          <Slider label="Desplazamiento θ del generador" value={th} min={0} max={TMAX} step={0.05} onChange={(v) => { setTh(v); setTrain(null); setRunning(false); }} color={C_Q} />
-          <Slider label="Semianchura a" value={a} min={0.4} max={2} step={0.05} onChange={(v) => { setA(v); setTrain(null); }} />
+          <Select label={en ? "Density shape" : "Forma de las densidades"} value={shape} options={(Object.keys(SHAPES) as Shape[]).map((k) => ({ value: k, label: en ? ({unif:'Uniform',tri:'Triangular',gauss:'Gaussian'} as Record<Shape,string>)[k] : SHAPES[k] }))} onChange={(k) => { setShape(k); setTrain(null); }} />
+          <Slider label={en ? "Generator displacement θ" : "Desplazamiento θ del generador"} value={th} min={0} max={TMAX} step={0.05} onChange={(v) => { setTh(v); setTrain(null); setRunning(false); }} color={C_Q} />
+          <Slider label={en ? "Half-width a" : "Semianchura a"} value={a} min={0.4} max={2} step={0.05} onChange={(v) => { setA(v); setTrain(null); }} />
           <Button variant="primary" onClick={start} disabled={running}>
-            Entrenar el generador
+            {en ? 'Train generator' : 'Entrenar el generador'}
           </Button>
         </>
       }
@@ -201,11 +202,11 @@ export default function GanSaturation() {
           <Readout label="JSD (bits)" value={fmt(J / LN2)} color={C_JS} emphasis />
           <Readout label="$\log 2 - \mathrm{JSD}$ (nats)" value={fmt(LN2 - J)} />
           <Readout label="$\partial\,\mathrm{JSD}/\partial\theta$ (nats)" value={fmt(dJ)} color={C_JS} />
-          <Readout label="Variación total" value={fmt(TV)} />
+          <Readout label={en ? "Total variation" : "Variación total"} value={fmt(TV)} />
           <Readout label="$W_1(P, Q_\theta)$" value={fmt(th, 2)} color={C_W} emphasis />
           <Readout label="$\partial W_1/\partial\theta$" value={th > 0 ? '1.000' : '0'} color={C_W} />
-          {train && <Readout label="θ entrenando con JSD" value={fth(train.j, 3)} color={C_JS} />}
-          {train && <Readout label="θ entrenando con $W_1$" value={fth(train.w, 3)} color={C_W} />}
+          {train && <Readout label={en ? "θ training with JSD" : "θ entrenando con JSD"} value={fth(train.j, 3)} color={C_JS} />}
+          {train && <Readout label={en ? "θ training with $W_1$" : "θ entrenando con $W_1$"} value={fth(train.w, 3)} color={C_W} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -213,9 +214,9 @@ export default function GanSaturation() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Datos $p$ (fijos) y generador $q_\theta$; discontinuas, las posiciones del generador durante el entrenamiento" />
+        <RichText text={en ? "Data $p$ (fixed) and generator $q_\\theta$; dashed curves show generator positions during training" : "Datos $p$ (fijos) y generador $q_\\theta$; discontinuas, las posiciones del generador durante el entrenamiento"} />
       </div>
-      <Plot x={[X0, X1]} y={[0, yTop]} equal={false} height={narrow ? 165 : 185} xStep={1} grid="major" margin={{ bottom: 22, left: 30 }} ariaLabel="Densidades de los datos y del generador">
+      <Plot x={[X0, X1]} y={[0, yTop]} equal={false} height={narrow ? 165 : 185} xStep={1} grid="major" margin={{ bottom: 22, left: 30 }} ariaLabel={en ? "Data and generator densities" : "Densidades de los datos y del generador"}>
         <Region f={p} a={X0} b={X1} color={C_P} opacity={0.18} samples={440} />
         <Region f={(x) => q(x)} a={X0} b={X1} color={C_Q} opacity={0.18} samples={440} />
         <FunctionGraph f={p} color={C_P} width={2.25} samples={440} />
@@ -224,9 +225,9 @@ export default function GanSaturation() {
         {train && <FunctionGraph f={(x) => q(x, train.w)} color={C_W} width={1.75} dashed samples={440} />}
       </Plot>
       <div style={panelTitle}>
-        <RichText text="Discriminador óptimo $D^*(x) = p/(p + q_\theta)$" />
+        <RichText text={en ? "Optimal discriminator $D^*(x) = p/(p + q_\\theta)$" : "Discriminador óptimo $D^*(x) = p/(p + q_\\theta)$"} />
       </div>
-      <Plot x={[X0, X1]} y={[-0.15, 1.2]} equal={false} height={narrow ? 84 : 92} grid={false} ticks={false} axes={false} margin={{ left: 30 }} ariaLabel="Discriminador óptimo (1, ½ y 0 marcados a la izquierda)">
+      <Plot x={[X0, X1]} y={[-0.15, 1.2]} equal={false} height={narrow ? 84 : 92} grid={false} ticks={false} axes={false} margin={{ left: 30 }} ariaLabel={en ? "Optimal discriminator (1, ½ and 0 marked on left)" : "Discriminador óptimo (1, ½ y 0 marcados a la izquierda)"}>
         <Segment from={[X0, 0]} to={[X1, 0]} color="var(--viz-axis)" width={1} />
         <Segment from={[X0, 1]} to={[X1, 1]} color="var(--viz-grid)" width={1} dashed />
         <Segment from={[X0, 0.5]} to={[X1, 0.5]} color="var(--viz-grid)" width={1} dashed />
@@ -243,8 +244,8 @@ export default function GanSaturation() {
       </Plot>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem', marginTop: '0.35rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>JSD (bits) y TV frente a θ</div>
-          <Plot x={[0, TMAX]} y={[0, 1.15]} equal={false} height={narrow ? 170 : 190} xStep={1} yStep={0.25} grid="major" margin={{ left: 34, bottom: 20 }} ariaLabel="JSD y TV frente al desplazamiento">
+          <div style={panelTitle}>{en ? 'JSD (bits) and TV versus θ' : 'JSD (bits) y TV frente a θ'}</div>
+          <Plot x={[0, TMAX]} y={[0, 1.15]} equal={false} height={narrow ? 170 : 190} xStep={1} yStep={0.25} grid="major" margin={{ left: 34, bottom: 20 }} ariaLabel={en ? "JSD and TV versus displacement" : "JSD y TV frente al desplazamiento"}>
             {/* la TV va encima y discontinua: con la forma uniforme coincide con la JSD en bits */}
             <Curve points={curves.J} color={C_JS} width={2.75} />
             <Curve points={curves.T} color={C_TV} width={1.5} dashed />
@@ -255,9 +256,9 @@ export default function GanSaturation() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Wasserstein $W_1$ frente a θ" />
+            <RichText text={en ? "Wasserstein $W_1$ versus θ" : "Wasserstein $W_1$ frente a θ"} />
           </div>
-          <Plot x={[0, TMAX]} y={[0, TMAX * 1.1]} equal={false} height={narrow ? 170 : 190} xStep={1} yStep={1} grid="major" margin={{ left: 24, bottom: 20 }} ariaLabel="Distancia de Wasserstein frente al desplazamiento">
+          <Plot x={[0, TMAX]} y={[0, TMAX * 1.1]} equal={false} height={narrow ? 170 : 190} xStep={1} yStep={1} grid="major" margin={{ left: 24, bottom: 20 }} ariaLabel={en ? "Wasserstein distance versus displacement" : "Distancia de Wasserstein frente al desplazamiento"}>
             <FunctionGraph f={(t) => t} color={C_W} width={2.75} />
             <Segment from={[Math.max(0, th - 1), Math.max(0, th - 1)]} to={[Math.min(TMAX, th + 1), Math.min(TMAX, th + 1)]} color="var(--ink)" width={1.5} opacity={0.7} />
             <PointMark at={[th, th]} color={C_W} r={5.5} />
@@ -268,10 +269,10 @@ export default function GanSaturation() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'datos $p$', color: C_P, kind: 'area' },
-            { label: 'generador $q_\\theta$', color: C_Q, kind: 'area' },
+            { label: en ? 'data $p$' : 'datos $p$', color: C_P, kind: 'area' },
+            { label: en ? 'generator $q_\\theta$' : 'generador $q_\\theta$', color: C_Q, kind: 'area' },
             { label: 'JSD', color: C_JS },
-            { label: 'variación total', color: C_TV, kind: 'dash' },
+            { label: en ? 'total variation' : 'variación total', color: C_TV, kind: 'dash' },
             { label: '$W_1$', color: C_W },
           ]}
         />

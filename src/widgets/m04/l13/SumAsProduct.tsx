@@ -89,7 +89,8 @@ function PmfBars({ p, color, label, onChange }: { p: number[]; color: string; la
   );
 }
 
-export default function SumAsProduct() {
+export default function SumAsProduct({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [a, setA] = useState(PRESETS.irregular.a);
   const [b, setB] = useState(PRESETS.irregular.b);
   const [preset, setPreset] = useState<PresetId | 'custom'>('irregular');
@@ -134,43 +135,43 @@ export default function SumAsProduct() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra las barras de A y de B hacia arriba o abajo: la masa restante se reparte para que sumen 1. Mueve $t$ y mira cómo el producto de las flechas azul y aguamarina es la flecha magenta."
+      hint={tr("Arrastra las barras de A y de B hacia arriba o abajo: la masa restante se reparte para que sumen 1. Mueve $t$ y mira cómo el producto de las flechas azul y aguamarina es la flecha magenta.", "Drag the bars for A and B up or down: remaining mass is redistributed so they sum to 1. Move $t$ and see how the product of the blue and aqua arrows is the magenta arrow.")}
       controls={
         <>
           <Segmented
-            label="Ejemplos"
+            label={tr("Ejemplos", "Examples")}
             value={preset === 'custom' ? ('' as PresetId) : preset}
             onChange={choose}
             options={[
-              { value: 'irregular', label: 'Irregulares' },
-              { value: 'dados', label: 'Dos dados' },
-              { value: 'binomiales', label: 'Binomiales' },
-              { value: 'dirac', label: 'Átomo + ley' },
+              { value: 'irregular', label: tr("Irregulares", "Irregular") },
+              { value: 'dados', label: tr("Dos dados", "Two dice") },
+              { value: 'binomiales', label: tr("Binomiales", "Binomials") },
+              { value: 'dirac', label: tr("Átomo + ley", "Atom + law") },
             ]}
           />
-          <Slider label="Parámetro $t$ de la transformada" value={t} min={0} max={2 * Math.PI} step={0.01} onChange={setT} format={(v) => v.toFixed(2)} />
+          <Slider label={tr("Parámetro $t$ de la transformada", "Transform parameter $t$")} value={t} min={0} max={2 * Math.PI} step={0.01} onChange={setT} format={(v) => v.toFixed(2)} />
         </>
       }
       readouts={
         <>
           <Readout label="$\abs{\varphi_A}\,\abs{\varphi_B}$ = $\abs{\varphi_{A+B}}$" value={`${num(cAbs(phiA), 3)} × ${num(cAbs(phiB), 3)} = ${num(cAbs(prod), 3)}`} emphasis />
           <Readout label="$\arg\varphi_A + \arg\varphi_B$" value={`${deg(cArg(phiA))} + ${deg(cArg(phiB))} ≡ ${deg(cArg(phiS))}`} />
-          <Readout label="mayor $\abs{\varphi_{A+B} - \varphi_A\varphi_B}$ en $[0, 2\pi]$" value={sci(err)} color={COL_S} />
-          <Readout label="$\E$ de A, B y A + B" value={`${num(pmfMean(a), 2)} + ${num(pmfMean(b), 2)} = ${num(pmfMean(s), 2)}`} />
-          <Readout label="$\Var$ de A, B y A + B" value={`${num(pmfVar(a), 2)} + ${num(pmfVar(b), 2)} = ${num(pmfVar(s), 2)}`} />
+          <Readout label={tr("mayor $\\abs{\\varphi_{A+B} - \\varphi_A\\varphi_B}$ en $[0, 2\\pi]$", "maximum $\\abs{\\varphi_{A+B} - \\varphi_A\\varphi_B}$ on $[0, 2\\pi]$")} value={sci(err)} color={COL_S} />
+          <Readout label={tr("$\\E$ de A, B y A + B", "$\\E$ of A, B and A + B")} value={`${num(pmfMean(a), 2)} + ${num(pmfMean(b), 2)} = ${num(pmfMean(s), 2)}`} />
+          <Readout label={tr("$\\Var$ de A, B y A + B", "$\\Var$ of A, B and A + B")} value={`${num(pmfVar(a), 2)} + ${num(pmfVar(b), 2)} = ${num(pmfVar(s), 2)}`} />
           {dirac && (
             <Callout tone="info">
-              Una pmf concentrada en $k$ tiene {String.raw`$\varphi(t) = e^{itk}$`}, un giro de ángulo $kt$: sumar una constante desplaza la ley y gira la curva.
-            </Callout>
+              {tr("Una pmf concentrada en $k$ tiene ", "A pmf concentrated at $k$ has ")}{String.raw`$\varphi(t) = e^{itk}$`}{tr(", un giro de ángulo $kt$: sumar una constante desplaza la ley y gira la curva.", ", a rotation through angle $kt$: adding a constant shifts the law and rotates the curve.")}</Callout>
           )}
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.05fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ display: 'grid', gap: '0.15rem', minWidth: 0 }}>
-          <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-3)' }}>Ley: convolución</div>
+          <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-3)' }}>{tr("Ley: convolución", "Law: convolution")}</div>
           <PmfBars
             p={a}
             color={COL_A}
@@ -193,9 +194,9 @@ export default function SumAsProduct() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-3)', marginBottom: 2 }}>
-            <RichText text="Transformada: producto, con $t \in [0, 2\pi]$" />
+            <RichText text={tr("Transformada: producto, con $t \\in [0, 2\\pi]$", "Transform: product, with $t \\in [0, 2\\pi]$")} />
           </div>
-          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} height={narrow ? 280 : 300} grid={false} axes={false} ariaLabel="Curvas de las funciones características de A, B y A más B en el plano complejo">
+          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} height={narrow ? 280 : 300} grid={false} axes={false} ariaLabel={tr("Curvas de las funciones características de A, B y A más B en el plano complejo", "Characteristic-function curves of A, B and A plus B in the complex plane")}>
             <Curve points={circle} color="var(--ink-3)" width={1} dashed opacity={0.7} />
             <Curve points={[[-1.25, 0], [1.25, 0]]} color="var(--viz-grid)" width={1} />
             <Curve points={[[0, -1.25], [0, 1.25]]} color="var(--viz-grid)" width={1} />
@@ -216,7 +217,7 @@ export default function SumAsProduct() {
             items={[
               { label: '$\\varphi_A(t)$', color: COL_A, kind: 'line' },
               { label: '$\\varphi_B(t)$', color: COL_B, kind: 'line' },
-              { label: '$\\varphi_{A+B}$ (de la pmf de la suma); flecha: $\\varphi_A\\varphi_B$', color: COL_S, kind: 'line' },
+              { label: tr("$\\varphi_{A+B}$ (de la pmf de la suma); flecha: $\\varphi_A\\varphi_B$", "$\\varphi_{A+B}$ (from the sum pmf); arrow: $\\varphi_A\\varphi_B$"), color: COL_S, kind: 'line' },
             ]}
           />
         </div>

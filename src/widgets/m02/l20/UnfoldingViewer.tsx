@@ -74,12 +74,12 @@ const SLICE = ['var(--viz-2)', 'var(--viz-3)'];
 const TH0 = -0.5, PH0 = 0.4;
 
 /** Interactivo de m02-l20: matricización de un tensor de orden 3, fibra a fibra. */
-export default function UnfoldingViewer() {
+export default function UnfoldingViewer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner en={locale === 'en'} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ en }: { en: boolean }) {
   const [mode, setMode] = useState<Mode>('1');
   const [kind, setKind] = useState<Kind>('count');
   const [open, setOpen] = useState(false);
@@ -166,7 +166,7 @@ function Inner() {
 
   return (
     <Widget
-      hint="Elige el modo y pulsa «Desplegar». Arrastra el bloque para girarlo; pulsa un cubo para seleccionar su fibra."
+      hint={en ? "Choose a mode and select “Unfold”. Drag the block to rotate it; select a cube to choose its fiber." : "Elige el modo y pulsa «Desplegar». Arrastra el bloque para girarlo; pulsa un cubo para seleccionar su fibra."}
       onReset={() => {
         setMode('1');
         setKind('count');
@@ -177,46 +177,49 @@ function Inner() {
       controls={
         <>
           <Segmented
-            label="Modo $n$"
+            label={en ? "Mode $n$" : "Modo $n$"}
             value={mode}
             onChange={(m) => {
               setMode(m);
               setFiber(0);
             }}
             options={[
-              { value: '1', label: 'modo 1' },
-              { value: '2', label: 'modo 2' },
-              { value: '3', label: 'modo 3' },
+              { value: '1', label: en ? 'mode 1' : 'modo 1' },
+              { value: '2', label: en ? 'mode 2' : 'modo 2' },
+              { value: '3', label: en ? 'mode 3' : 'modo 3' },
             ]}
           />
           <Button variant="primary" onClick={() => setOpen((o) => !o)}>
-            {open ? 'Plegar' : 'Desplegar'}
+            {open ? (en ? 'Fold' : 'Plegar') : (en ? 'Unfold' : 'Desplegar')}
           </Button>
-          <Slider label={`Fibra (columna de $\\mat{X}_{(${mode})}$)`} value={f + 1} min={1} max={nc} step={1} onChange={(v) => setFiber(v - 1)} format={(v) => String(v)} />
+          <Slider label={en ? `Fiber (column of $\\mat{X}_{(${mode})}$)` : `Fibra (columna de $\\mat{X}_{(${mode})}$)`} value={f + 1} min={1} max={nc} step={1} onChange={(v) => setFiber(v - 1)} format={(v) => String(v)} />
           <Select
             label="Tensor"
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'count', label: 'Numerado 1 a 24' },
+              { value: 'count', label: en ? 'Numbered 1 to 24' : 'Numerado 1 a 24' },
               { value: 'tucker', label: 'Tucker (2, 2, 1)' },
-              { value: 'rank1', label: 'Rango uno a∘b∘c' },
-              { value: 'random', label: 'Genérico' },
+              { value: 'rank1', label: en ? 'Rank one a∘b∘c' : 'Rango uno a∘b∘c' },
+              { value: 'random', label: en ? 'Generic' : 'Genérico' },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="forma del desplegado" value={`X(${mode}): ${nr} × ${nc}`} />
-          <Readout label={`columna de $x_{ijk}$ en $\\mat{X}_{(${mode})}$`} value={colFormula} tex />
-          <Readout label="fibra seleccionada" value={fiberIdx} tex emphasis />
-          <Readout label="rangos de $\mat{X}_{(1)}, \mat{X}_{(2)}, \mat{X}_{(3)}$" value={`(${ranks.join(', ')})`} emphasis />
-          <Readout label={`valores singulares de $\\mat{X}_{(${mode})}$`} value={sv.map((x) => (x < 1e-9 * (sv[0] || 1) ? '0' : nf(x, 2, true))).join(', ')} />
+          <Readout label={en ? "unfolded shape" : "forma del desplegado"} value={`X(${mode}): ${nr} × ${nc}`} />
+          <Readout label={en ? `column of $x_{ijk}$ in $\\mat{X}_{(${mode})}$` : `columna de $x_{ijk}$ en $\\mat{X}_{(${mode})}$`} value={colFormula} tex />
+          <Readout label={en ? "selected fiber" : "fibra seleccionada"} value={fiberIdx} tex emphasis />
+          <Readout label={en ? "ranks of $\\mat{X}_{(1)}, \\mat{X}_{(2)}, \\mat{X}_{(3)}$" : "rangos de $\\mat{X}_{(1)}, \\mat{X}_{(2)}, \\mat{X}_{(3)}$"} value={`(${ranks.join(', ')})`} emphasis />
+          <Readout label={en ? `singular values of $\\mat{X}_{(${mode})}$` : `valores singulares de $\\mat{X}_{(${mode})}$`} value={sv.map((x) => (x < 1e-9 * (sv[0] || 1) ? '0' : nf(x, 2, true))).join(', ')} />
           <Callout tone="info">
             <RichText
               text={
-                kind === 'count' && mode === '1'
+                en ? (kind === 'count' && mode === '1'
+                  ? 'With vec numbering, $\\mat{X}_{(1)}$ reads $1, 2, 3, \\dots$ column by column: $\\vecop(\\mat{\\mathcal{X}}) = \\vecop(\\mat{X}_{(1)})$.'
+                  : `The multilinear rank is $(${ranks.join(', ')})$. HOSVD takes the left singular vectors of $\\mat{X}_{(${mode})}$ as $\\mat{U}_${mode}$: only ${ranks[Number(mode) - 1]} are needed.`)
+                : kind === 'count' && mode === '1'
                   ? 'Con la numeración de vec, $\\mat{X}_{(1)}$ se lee $1, 2, 3, \\dots$ columna a columna: $\\vecop(\\mat{\\mathcal{X}}) = \\vecop(\\mat{X}_{(1)})$.'
                   : `El rango multilineal es $(${ranks.join(', ')})$. La HOSVD toma como $\\mat{U}_${mode}$ los vectores singulares izquierdos de $\\mat{X}_{(${mode})}$: solo hacen falta ${ranks[Number(mode) - 1]}.`
               }
@@ -228,16 +231,16 @@ function Inner() {
       <div ref={ref} style={{ minWidth: 0 }}>
         <Legend
           items={[
-            { label: 'corte frontal $k = 1$', color: SLICE[0], kind: 'area' },
-            { label: 'corte frontal $k = 2$', color: SLICE[1], kind: 'area' },
-            { label: 'fibra seleccionada', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'frontal slice $k = 1$' : 'corte frontal $k = 1$', color: SLICE[0], kind: 'area' },
+            { label: en ? 'frontal slice $k = 2$' : 'corte frontal $k = 2$', color: SLICE[1], kind: 'area' },
+            { label: en ? 'selected fiber' : 'fibra seleccionada', color: 'var(--ink)', kind: 'line' },
           ]}
         />
         <svg
           width={W}
           height={H}
           role="img"
-          aria-label={`tensor de 3 por 4 por 2 ${open ? 'desplegado en modo ' + mode : 'plegado'}`}
+          aria-label={en ? `3 by 4 by 2 tensor ${open ? 'unfolded in mode ' + mode : 'folded'}` : `tensor de 3 por 4 por 2 ${open ? 'desplegado en modo ' + mode : 'plegado'}`}
           style={{ display: 'block', margin: '6px auto 0', touchAction: u < 0.02 ? 'none' : 'auto', cursor: u < 0.02 ? 'grab' : 'default', userSelect: 'none' }}
           onPointerDown={onDown}
           onPointerMove={onMove}
@@ -362,7 +365,7 @@ function Inner() {
                       }
                       return (
                         <text x={r2(tx)} y={r2(ty)} textAnchor={anchor} fontSize={11} fill="var(--ink-2)" fontFamily="var(--font-sans)">
-                          {a.label}
+                          {en ? a.label.replace('modo', 'mode') : a.label}
                         </text>
                       );
                     })()}

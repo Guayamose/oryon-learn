@@ -277,6 +277,7 @@ export interface TableauOptions {
   record?: boolean;
   maxNodes?: number;
   maxFrames?: number;
+  locale?: 'es' | 'en';
 }
 
 const clone = (s: TState): TState => ({
@@ -291,7 +292,8 @@ const clone = (s: TState): TState => ({
  * las etiquetas de los antepasados ya están completas.
  */
 export function runTableau(initial: { nodes: { name: string; named: boolean; concepts: Concept[] }[]; edges: TEdge[] }, T: TBox, opts: TableauOptions = {}): TableauResult {
-  const { blocking = true, record = true, maxNodes = 26, maxFrames = 600 } = opts;
+  const { blocking = true, record = true, maxNodes = 26, maxFrames = 600, locale = 'es' } = opts;
+  const en = locale === 'en';
   const dict = new Map<string, Concept>();
   const key = (c: Concept) => {
     const k = show(c);
@@ -319,7 +321,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
   const push = (st: TState, f: Omit<Frame, 'state'>) => {
     if (record) frames.push({ ...f, state: clone(st) });
   };
-  push(s0, { rule: 'init', text: generalKeys.length ? 'Etiqueta inicial: el concepto en forma normal de negación y los axiomas internalizados.' : 'Etiqueta inicial: el concepto en forma normal de negación.', node: 0, added: [...(s0.nodes[0]?.label ?? [])], branch: 0 });
+  push(s0, { rule: 'init', text: en ? (generalKeys.length ? 'Initial label: the concept in negation normal form and the internalized axioms.' : 'Initial label: the concept in negation normal form.') : (generalKeys.length ? 'Etiqueta inicial: el concepto en forma normal de negación y los axiomas internalizados.' : 'Etiqueta inicial: el concepto en forma normal de negación.'), node: 0, added: [...(s0.nodes[0]?.label ?? [])], branch: 0 });
 
   const has = (n: TNode, k: string) => n.label.includes(k);
   const isAncestor = (st: TState, n: TNode): TNode[] => {
@@ -338,7 +340,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
     for (;;) {
       if (++framesUsed > maxFrames) {
         branches[branch].limitAt = frames.length;
-        push(st, { rule: 'limit', text: 'Demasiados pasos: el ejemplo se corta aquí.', node: null, added: [], branch });
+        push(st, { rule: 'limit', text: en ? 'Too many steps: the example stops here.' : 'Demasiados pasos: el ejemplo se corta aquí.', node: null, added: [], branch });
         return 'limit';
       }
       // choque
@@ -356,7 +358,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
         if (pair) {
           stats.clashes++;
           branches[branch].closedAt = frames.length;
-          push(st, { rule: 'clash', text: pair[0] === '⊥' ? `Choque en ${n.name}: contiene ⊥.` : `Choque en ${n.name}: contiene ${pair[0]} y ${pair[1]}.`, node: n.id, added: [], clash: pair, branch });
+          push(st, { rule: 'clash', text: en ? (pair[0] === '⊥' ? `Clash at ${n.name}: it contains ⊥.` : `Clash at ${n.name}: it contains ${pair[0]} and ${pair[1]}.`) : (pair[0] === '⊥' ? `Choque en ${n.name}: contiene ⊥.` : `Choque en ${n.name}: contiene ${pair[0]} y ${pair[1]}.`), node: n.id, added: [], clash: pair, branch });
           return 'unsat';
         }
       }
@@ -369,7 +371,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
             const add = [key(c.a), key(c.b)].filter((x) => !has(n, x));
             if (add.length) {
               n.label.push(...add);
-              push(st, { rule: 'and', text: `Regla ⊓ en ${n.name}: ${k} se descompone en sus dos miembros.`, node: n.id, added: add, branch });
+              push(st, { rule: 'and', text: en ? `⊓ rule at ${n.name}: ${k} is decomposed into its two members.` : `Regla ⊓ en ${n.name}: ${k} se descompone en sus dos miembros.`, node: n.id, added: add, branch });
               done = true;
               break;
             }
@@ -388,7 +390,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
           const add = rhs.map(key).filter((x) => !has(n, x));
           if (add.length) {
             n.label.push(...add);
-            push(st, { rule: 'tbox', text: `Regla TBox en ${n.name}: ${c.n} ⊑ ${add.join(' ⊓ ')}.`, node: n.id, added: add, branch });
+            push(st, { rule: 'tbox', text: en ? `TBox rule at ${n.name}: ${c.n} ⊑ ${add.join(' ⊓ ')}.` : `Regla TBox en ${n.name}: ${c.n} ⊑ ${add.join(' ⊓ ')}.`, node: n.id, added: add, branch });
             done = true;
             break;
           }
@@ -406,7 +408,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
             const d = key(c.c);
             if (!has(y, d)) {
               y.label.push(d);
-              push(st, { rule: 'forall', text: `Regla ∀: ${k} en ${x.name} y ${y.name} es un ${e.role}-sucesor, así que ${y.name} recibe ${d}.`, node: y.id, added: [d], branch });
+              push(st, { rule: 'forall', text: en ? `∀ rule: ${k} holds at ${x.name} and ${y.name} is an ${e.role}-successor, so ${y.name} receives ${d}.` : `Regla ∀: ${k} en ${x.name} y ${y.name} es un ${e.role}-sucesor, así que ${y.name} recibe ${d}.`, node: y.id, added: [d], branch });
               done = true;
               break;
             }
@@ -429,12 +431,12 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
             branches.push(b);
             const st2 = clone(st);
             st2.nodes[n.id].label.push(d);
-            push(st2, { rule: 'or', text: `Regla ⊔ en ${n.name}: ${k}. ${i === 0 ? 'Se prueba primero' : 'La primera rama se cerró; se prueba'} ${d}.`, node: n.id, added: [d], branch: b.id });
+            push(st2, { rule: 'or', text: en ? `⊔ rule at ${n.name}: ${k}. ${i === 0 ? 'First try' : 'The first branch closed; try'} ${d}.` : `Regla ⊔ en ${n.name}: ${k}. ${i === 0 ? 'Se prueba primero' : 'La primera rama se cerró; se prueba'} ${d}.`, node: n.id, added: [d], branch: b.id });
             const r = search(st2, b.id);
             if (r !== 'unsat') return r;
           }
           branches[branch].closedAt = frames.length;
-          push(st, { rule: 'backtrack', text: `Las dos ramas de ${k} en ${n.name} se cierran: esta rama también.`, node: n.id, added: [], branch });
+          push(st, { rule: 'backtrack', text: en ? `Both branches of ${k} at ${n.name} close: so does this branch.` : `Las dos ramas de ${k} en ${n.name} se cierran: esta rama también.`, node: n.id, added: [], branch });
           return 'unsat';
         }
       }
@@ -451,7 +453,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
             if (st.blocked[n.id] === undefined) {
               st.blocked[n.id] = anc.id;
               stats.blocks++;
-              push(st, { rule: 'block', text: `${n.name} está bloqueado: su etiqueta está contenida en la de su antepasado ${anc.name}. No se le crean sucesores; en el modelo, la arista que llega a ${n.name} se redirige a ${anc.name}.`, node: n.id, added: [], branch });
+              push(st, { rule: 'block', text: en ? `${n.name} is blocked: its label is contained in that of its ancestor ${anc.name}. No successors are created; in the model, the edge to ${n.name} is redirected to ${anc.name}.` : `${n.name} está bloqueado: su etiqueta está contenida en la de su antepasado ${anc.name}. No se le crean sucesores; en el modelo, la arista que llega a ${n.name} se redirige a ${anc.name}.`, node: n.id, added: [], branch });
               done = true;
               break;
             }
@@ -460,7 +462,7 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
         }
         if (st.nodes.length >= maxNodes) {
           branches[branch].limitAt = frames.length;
-          push(st, { rule: 'limit', text: `Sin bloqueo el árbol no deja de crecer: se para en ${st.nodes.length} nodos.`, node: n.id, added: [], branch });
+          push(st, { rule: 'limit', text: en ? `Without blocking the tree keeps growing: stop at ${st.nodes.length} nodes.` : `Sin bloqueo el árbol no deja de crecer: se para en ${st.nodes.length} nodos.`, node: n.id, added: [], branch });
           return 'limit';
         }
         const c = dict.get(pend[0]) as { k: 'some'; r: string; c: Concept };
@@ -470,13 +472,13 @@ export function runTableau(initial: { nodes: { name: string; named: boolean; con
         st.nodes.push({ id, name: `x${anon++}`, named: false, parent: n.id, depth: n.depth + 1, label });
         st.edges.push({ from: n.id, to: id, role: c.r });
         stats.nodes++;
-        push(st, { rule: 'exists', text: `Regla ∃ en ${n.name}: ${pend[0]} exige un ${c.r}-sucesor nuevo, ${st.nodes[id].name}, con ${show(c.c)}.`, node: id, added: label, branch });
+        push(st, { rule: 'exists', text: en ? `∃ rule at ${n.name}: ${pend[0]} requires a new ${c.r}-successor, ${st.nodes[id].name}, with ${show(c.c)}.` : `Regla ∃ en ${n.name}: ${pend[0]} exige un ${c.r}-sucesor nuevo, ${st.nodes[id].name}, con ${show(c.c)}.`, node: id, added: label, branch });
         done = true;
         break;
       }
       if (done) continue;
       for (let b: number | null = branch; b !== null; b = branches[b].parent) if (branches[b].openAt === null) branches[b].openAt = frames.length;
-      push(st, { rule: 'open', text: 'Ninguna regla es aplicable y no hay choques: el árbol está completo y define un modelo.', node: null, added: [], branch });
+      push(st, { rule: 'open', text: en ? 'No rule applies and there are no clashes: the tree is complete and defines a model.' : 'Ninguna regla es aplicable y no hay choques: el árbol está completo y define un modelo.', node: null, added: [], branch });
       finalState = st;
       return 'sat';
     }

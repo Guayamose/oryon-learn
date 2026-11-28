@@ -30,7 +30,9 @@ const NAME: Record<WinMethod, string> = {
   bonf: 'Simultáneo (Bonferroni)',
 };
 
-export default function WinnersInterval() {
+export default function WinnersInterval({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names: Record<WinMethod, string> = en ? { naive: 'Naive', sel: 'Selective (truncated normal)', split: 'Sample splitting', bonf: 'Simultaneous (Bonferroni)' } : NAME;
   const narrow = useNarrow();
   const [mode, setMode] = useState<EffectMode>('null');
   const [size, setSize] = useState(3);
@@ -62,8 +64,8 @@ export default function WinnersInterval() {
     const misses = rows.filter((r) => !(r.lo[k] <= r.target[k] && r.target[k] <= r.hi[k])).length;
     return (
       <div key={k} style={{ minWidth: 0 }}>
-        <div style={{ ...panelTitle, color: WIN_COLOR[k], marginBottom: 0 }}>{NAME[k]}</div>
-        <div style={{ ...panelTitle, fontWeight: 400, marginTop: 0 }}>{`${misses} de ${ROWS} fallan`}</div>
+        <div style={{ ...panelTitle, color: WIN_COLOR[k], marginBottom: 0 }}>{names[k]}</div>
+        <div style={{ ...panelTitle, fontWeight: 400, marginTop: 0 }}>{en ? `${misses} of ${ROWS} miss` : `${misses} de ${ROWS} fallan`}</div>
         <Frame
           width={pw}
           height={ROWS * 9 + 12 + mF.t + mF.b}
@@ -73,7 +75,7 @@ export default function WinnersInterval() {
           xTicks={[-6, -3, 0, 3, 6].map((v) => ({ v, label: v === 0 ? '0' : `${v > 0 ? '+' : '−'}${Math.abs(v)}` }))}
           yTicks={[]}
           yAxis={false}
-          ariaLabel={`Intervalos del método ${NAME[k]} en ${ROWS} repeticiones, centrados en el parámetro que estiman`}
+          ariaLabel={en ? `${names[k]} intervals in ${ROWS} repetitions, centered on the parameter estimated` : `Intervalos del método ${names[k]} en ${ROWS} repeticiones, centrados en el parámetro que estiman`}
         >
           <line x1={sx(0)} x2={sx(0)} y1={mF.t} y2={mF.t + ROWS * 9 + 12} stroke="var(--ink-2)" strokeWidth={1.4} />
           {rows.map((r, i) => {
@@ -100,6 +102,11 @@ export default function WinnersInterval() {
   });
 
   const sel = sim.coverage;
+  const msgEn = mode === 'null'
+    ? `All effects are zero and the winner overestimates by ${f2(sim.bias, 2)} on average: expected for the maximum of ${m} normal variables. The naive interval covers ${pctf(sel.naive, 0)} of the time; the other three cover 95% apart from Monte Carlo error.`
+    : mode === 'one'
+      ? `The true effect is chosen ${pctf(sim.rightWinner, 0)} of the time. The clearer the winner, the less selection matters and the narrower the selective interval becomes.`
+      : `With staggered effects the winner is the true largest ${pctf(sim.rightWinner, 0)} of the time; winner bias is ${f2(sim.bias, 2)}.`;
   const msg =
     mode === 'null'
       ? `Todos los efectos son cero y el ganador sobreestima en promedio ${f2(sim.bias, 2)}: es lo que se espera del máximo de ${m} normales. El intervalo ingenuo cubre el ${pctf(sel.naive, 0)} de las veces; los otros tres, el 95 % salvo error de Monte Carlo.`
@@ -109,23 +116,24 @@ export default function WinnersInterval() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cada fila es una repetición del experimento: el intervalo se dibuja restándole el efecto verdadero del elegido, así que la línea vertical es la verdad. Las filas rojas fallan. Cambia el escenario y observa qué métodos se adaptan."
+      hint={en ? 'Each row is an experiment repetition: the interval is drawn after subtracting the chosen candidate’s true effect, so the vertical line is truth. Red rows miss. Change scenarios to see which methods adapt.' : 'Cada fila es una repetición del experimento: el intervalo se dibuja restándole el efecto verdadero del elegido, así que la línea vertical es la verdad. Las filas rojas fallan. Cambia el escenario y observa qué métodos se adaptan.'}
       controls={
         <>
           <Segmented
-            label="Efectos verdaderos"
+            label={en ? "True effects" : "Efectos verdaderos"}
             value={mode}
             options={[
-              { value: 'null', label: 'Todos nulos' },
-              { value: 'one', label: 'Uno destaca' },
-              { value: 'spread', label: 'Escalonados' },
+              { value: 'null', label: en ? 'All zero' : 'Todos nulos' },
+              { value: 'one', label: en ? 'One stands out' : 'Uno destaca' },
+              { value: 'spread', label: en ? 'Staggered' : 'Escalonados' },
             ]}
             onChange={setMode}
           />
           <Slider
-            label={mode === 'one' ? 'Tamaño $\\delta$ del efecto real' : 'Dispersión de los efectos'}
+            label={mode === 'one' ? (en ? 'True effect size $\\delta$' : 'Tamaño $\\delta$ del efecto real') : (en ? 'Effect spread' : 'Dispersión de los efectos')}
             value={size}
             min={0}
             max={mode === 'one' ? 6 : 3}
@@ -134,20 +142,20 @@ export default function WinnersInterval() {
             onChange={setSize}
             format={(v) => f2(v, 1)}
           />
-          <Slider label="Número de candidatos $m$" value={m} min={2} max={50} step={1} onChange={(v) => setM(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Fracción de datos para elegir (división)" value={p} min={0.2} max={0.8} step={0.05} onChange={setP} format={(v) => pctf(v, 0)} color={WIN_COLOR.split} />
+          <Slider label={en ? "Number of candidates $m$" : "Número de candidatos $m$"} value={m} min={2} max={50} step={1} onChange={(v) => setM(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? "Fraction of data for selection (split)" : "Fracción de datos para elegir (división)"} value={p} min={0.2} max={0.8} step={0.05} onChange={setP} format={(v) => pctf(v, 0)} color={WIN_COLOR.split} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otras {R} repeticiones</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? `Another ${R} repetitions` : `Otras ${R} repeticiones`}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Sesgo del ganador $\E[X_{i^*} - \mu_{i^*}]$" value={f2(sim.bias, 3)} />
-          <Readout label="Cobertura ingenua | selectiva" value={`${pctf(sel.naive, 1)} | ${pctf(sel.sel, 1)}`} emphasis />
-          <Readout label="Cobertura división | simultánea" value={`${pctf(sel.split, 1)} | ${pctf(sel.bonf, 1)}`} />
+          <Readout label={en ? 'Winner bias $\\E[X_{i^*} - \\mu_{i^*}]$' : 'Sesgo del ganador $\\E[X_{i^*} - \\mu_{i^*}]$'} value={f2(sim.bias, 3)} />
+          <Readout label={en ? "Coverage: naive | selective" : "Cobertura ingenua | selectiva"} value={`${pctf(sel.naive, 1)} | ${pctf(sel.sel, 1)}`} emphasis />
+          <Readout label={en ? "Coverage: split | simultaneous" : "Cobertura división | simultánea"} value={`${pctf(sel.split, 1)} | ${pctf(sel.bonf, 1)}`} />
           <Callout tone={sel.naive < 0.9 ? 'warn' : 'info'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -155,22 +163,22 @@ export default function WinnersInterval() {
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: `0.4rem ${gap}px` }}>{panels}</div>
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-          <RichText text={`Cobertura del parámetro seleccionado y anchura mediana en ${R} repeticiones (línea: 95 %)`} />
+          <RichText text={en ? `Selected-parameter coverage and median width over ${R} repetitions (line: 95%)` : `Cobertura del parámetro seleccionado y anchura mediana en ${R} repeticiones (línea: 95 %)`} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 13rem) minmax(0, 1fr) minmax(0, 9.5rem)', gap: narrow ? '0.15rem' : '0.35rem 0.8rem', alignItems: 'center' }}>
           {WIN_METHODS.map((k) => (
-            <CoverageRow key={k} name={NAME[k]} color={WIN_COLOR[k]} cov={sim.coverage[k]} width={sim.medianWidth[k]} narrow={narrow} />
+            <CoverageRow key={k} name={names[k]} color={WIN_COLOR[k]} cov={sim.coverage[k]} width={sim.medianWidth[k]} narrow={narrow} en={en} />
           ))}
         </div>
         <div style={{ ...panelTitle, fontWeight: 400, marginTop: '0.35rem' }}>
-          <RichText text="Eje de los paneles: extremos del intervalo menos el efecto verdadero del candidato elegido. Las flechas indican que el intervalo sigue fuera del dibujo." />
+          <RichText text={en ? 'Panel axis: interval endpoints minus the selected candidate’s true effect. Arrows show intervals extending outside the plot.' : 'Eje de los paneles: extremos del intervalo menos el efecto verdadero del candidato elegido. Las flechas indican que el intervalo sigue fuera del dibujo.'} />
         </div>
       </div>
     </Widget>
   );
 }
 
-function CoverageRow({ name, color, cov, width, narrow }: { name: string; color: string; cov: number; width: number; narrow: boolean }) {
+function CoverageRow({ name, color, cov, width, narrow, en }: { name: string; color: string; cov: number; width: number; narrow: boolean; en: boolean }) {
   const bar = (
     <div style={{ position: 'relative', height: 14, background: 'var(--viz-grid)', borderRadius: 3, minWidth: 0 }}>
       <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${Math.max(0, Math.min(1, cov)) * 100}%`, background: cov < 0.93 ? MISS : color /* 0.93: más de 4 errores de Monte Carlo por debajo del 95 % con 2000 repeticiones */, opacity: 0.85, borderRadius: 3 }} />
@@ -185,7 +193,7 @@ function CoverageRow({ name, color, cov, width, narrow }: { name: string; color:
   );
   const text = (
     <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums', minWidth: 0, whiteSpace: 'nowrap' }}>
-      {`${pctf(cov, 1)} · anchura ${f2(width, 2)}`}
+      {`${pctf(cov, 1)} · ${en ? "width" : "anchura"} ${f2(width, 2)}`}
     </div>
   );
   if (narrow)

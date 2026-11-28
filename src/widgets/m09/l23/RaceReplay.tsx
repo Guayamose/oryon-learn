@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Legend, Callout, RichText, Button, rng, useWidth, useNarrow, r2 } from '@/widgets/kit';
 
@@ -63,7 +64,9 @@ function worstSchedule(K: number): T[] {
 const classic = (K: number): T[] => ['A', 'B', 'A', 'B', 'A', 'B', ...Array.from({ length: 3 * (K - 1) }, () => 'A' as T), ...Array.from({ length: 3 * (K - 1) }, () => 'B' as T)];
 const sequential = (n: number): T[] => [...Array.from({ length: n }, () => 'A' as T), ...Array.from({ length: n }, () => 'B' as T)];
 
-export default function RaceReplay() {
+export default function RaceReplay({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const opText = (op: OpKind) => locale === 'en' ? OP_TEXT[op].replace('atómico', 'atomic') : OP_TEXT[op];
   const [mode, setMode] = useState<Mode>('race');
   const [K, setK] = useState(2);
   const [hist, setHist] = useState<T[]>(() => classic(2));
@@ -116,9 +119,9 @@ export default function RaceReplay() {
 
   const threadCol = (t: T) => (
     <div style={{ minWidth: 0, border: `1.5px solid ${COLOR[t]}`, borderRadius: 8, padding: '0.45rem 0.5rem', background: 'var(--surface)' }}>
-      <div style={{ font: '650 0.85rem var(--font-sans)', color: COLOR[t], marginBottom: 4 }}>{`Hilo ${t}`}</div>
+      <div style={{ font: '650 0.85rem var(--font-sans)', color: COLOR[t], marginBottom: 4 }}>{`${tr('Hilo', 'Thread')} ${t}`}</div>
       <div style={{ font: '0.78rem var(--font-mono)', color: 'var(--ink-2)', marginBottom: 6 }}>
-        {mode === 'local' ? `l = ${st.reg[t]}` : mode === 'race' ? `${narrow ? '' : 'registro '}r = ${st.reg[t]}` : 'sin registro'}
+        {mode === 'local' ? `l = ${st.reg[t]}` : mode === 'race' ? `${narrow ? '' : tr("registro ", "register ")}r = ${st.reg[t]}` : tr("sin registro", "no register")}
       </div>
       <ol style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 2, maxHeight: 190, overflowY: 'auto' }}>
         {prog.map((op, i) => {
@@ -126,65 +129,65 @@ export default function RaceReplay() {
           const past = i < st.pc[t];
           return (
             <li key={i} style={{ font: '0.76rem var(--font-mono)', padding: '1px 4px', borderRadius: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: past ? 'var(--ink-3)' : 'var(--ink)', background: isNext ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'transparent', textDecoration: past ? 'line-through' : 'none' }}>
-              {OP_TEXT[op]}
+              {opText(op)}
             </li>
           );
         })}
       </ol>
       <div style={{ marginTop: 6 }}>
-        <Button onClick={() => step(t)} disabled={st.pc[t] >= prog.length} variant="primary">{`Paso de ${t}`}</Button>
+        <Button onClick={() => step(t)} disabled={st.pc[t] >= prog.length} variant="primary">{`${tr('Paso de', 'Step')} ${t}`}</Button>
       </div>
     </div>
   );
 
   const lost = expected - st.x;
-  const msg = !done
+  const msg = locale === 'en' ? (!done ? `${prog.length - st.pc.A} operations remain for A and ${prog.length - st.pc.B} for B. Choose who advances.` : lost > 0 ? `${lost} of ${expected} increments were lost: a thread wrote a value read before the other wrote its own.` : `Correct result: x = ${expected}.${mode === 'race' ? ' This interleaving did not overwrite a write, but others do.' : ' With indivisible operations, no interleaving loses updates.'}`) : !done
     ? `Faltan ${prog.length - st.pc.A} operaciones de A y ${prog.length - st.pc.B} de B. Elige quién avanza.`
     : lost > 0
       ? `Se han perdido ${lost} de ${expected} incrementos: algún hilo escribió un valor leído antes de que el otro escribiera el suyo.`
       : `Resultado correcto: x = ${expected}.${mode === 'race' ? ' Este entrelazado no pisó ninguna escritura, pero otros sí lo hacen.' : ' Con operaciones indivisibles, ningún entrelazado puede perder actualizaciones.'}`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setMode('race');
         setK(2);
         setHist(classic(2));
       }}
-      hint="Pulsa «Paso de A» o «Paso de B» para decidir el entrelazado, o carga uno de los ejemplos."
+      hint={tr("Pulsa «Paso de A» o «Paso de B» para decidir el entrelazado, o carga uno de los ejemplos.", "Press “Step A” or “Step B” to choose the interleaving, or load an example.")}
       controls={
         <>
           <Segmented
-            label="Incremento"
+            label={tr("Incremento", "Increment")}
             value={mode}
             options={[
-              { value: 'race', label: 'Sin protección' },
-              { value: 'atomic', label: 'Atómico' },
-              { value: 'local', label: 'Reducción por hilo' },
+              { value: 'race', label: tr("Sin protección", "Unprotected") },
+              { value: 'atomic', label: tr("Atómico", "Atomic") },
+              { value: 'local', label: tr("Reducción por hilo", "Per-thread reduction") },
             ]}
             onChange={changeMode}
           />
           <Segmented
-            label="Incrementos por hilo K"
+            label={tr("Incrementos por hilo K", "Increments per thread K")}
             value={String(K)}
             options={[1, 2, 3, 4].map((k) => ({ value: String(k), label: String(k) }))}
             onChange={(v) => changeK(Number(v))}
           />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <Button onClick={() => setHist([])}>Empezar de cero</Button>
-            <Button onClick={() => setHist((h) => h.slice(0, -1))} disabled={!hist.length}>Deshacer</Button>
-            <Button onClick={() => setHist(sequential(prog.length))}>A entero, luego B</Button>
-            {mode === 'race' && <Button onClick={() => setHist(classic(K))}>Intercalado clásico</Button>}
-            {mode === 'race' && <Button onClick={() => setHist(worstSchedule(K))}>El peor caso</Button>}
+            <Button onClick={() => setHist([])}>{tr("Empezar de cero", "Start over")}</Button>
+            <Button onClick={() => setHist((h) => h.slice(0, -1))} disabled={!hist.length}>{tr("Deshacer", "Undo")}</Button>
+            <Button onClick={() => setHist(sequential(prog.length))}>{tr("A entero, luego B", "All A, then B")}</Button>
+            {mode === 'race' && <Button onClick={() => setHist(classic(K))}>{tr("Intercalado clásico", "Classic interleaving")}</Button>}
+            {mode === 'race' && <Button onClick={() => setHist(worstSchedule(K))}>{tr("El peor caso", "Worst case")}</Button>}
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="x en memoria" value={String(st.x)} emphasis />
-          <Readout label="Valor correcto 2K" value={String(expected)} />
-          <Readout label="Incrementos perdidos" value={done ? String(lost) : 'sin terminar'} color={done && lost > 0 ? 'var(--viz-8)' : undefined} />
-          <Readout label="Mínimo visto en 2000 al azar" value={String(minSeen)} />
+          <Readout label={tr("x en memoria", "x in memory")} value={String(st.x)} emphasis />
+          <Readout label={tr("Valor correcto 2K", "Correct value 2K")} value={String(expected)} />
+          <Readout label={tr("Incrementos perdidos", "Lost increments")} value={done ? String(lost) : tr("sin terminar", "unfinished")} color={done && lost > 0 ? 'var(--viz-8)' : undefined} />
+          <Readout label={tr("Mínimo visto en 2000 al azar", "Minimum seen in 2000 random runs")} value={String(minSeen)} />
         </>
       }
     >
@@ -192,23 +195,23 @@ export default function RaceReplay() {
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr)', gap: 8, alignItems: 'start' }}>
           {threadCol('A')}
           <div style={{ minWidth: 0, textAlign: 'center', padding: '0.4rem 0.2rem', border: '1.5px solid var(--viz-1)', borderRadius: 8, background: 'color-mix(in srgb, var(--viz-1) 8%, transparent)' }}>
-            <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--viz-1)' }}>Memoria compartida</div>
+            <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--viz-1)' }}>{tr("Memoria compartida", "Shared memory")}</div>
             <div style={{ font: '700 clamp(1.25rem, 5vw, 2rem) var(--font-mono)', color: 'var(--ink)', margin: '0.3rem 0', whiteSpace: 'nowrap' }}>{`x = ${st.x}`}</div>
-            <div style={{ font: '0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>{`${st.log.length} de ${2 * prog.length} operaciones`}</div>
+            <div style={{ font: '0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>{`${st.log.length} ${tr('de', 'of')} ${2 * prog.length} ${tr('operaciones', 'operations')}`}</div>
           </div>
           {threadCol('B')}
         </div>
         {/* traza */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 10, minHeight: 28 }} aria-label="Traza de operaciones ejecutadas">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 10, minHeight: 28 }} aria-label={tr("Traza de operaciones ejecutadas", "Trace of executed operations")}>
           {st.log.map((e, i) => (
-            <span key={i} title={`${e.t}: ${OP_TEXT[e.op]}`} style={{ font: '0.72rem var(--font-mono)', padding: '2px 5px', borderRadius: 4, border: `1px solid ${COLOR[e.t]}`, color: 'var(--ink)', background: e.op === 'write' || e.op === 'fetchadd' || e.op === 'combine' ? `color-mix(in srgb, ${COLOR[e.t]} 22%, transparent)` : 'transparent', whiteSpace: 'nowrap' }}>
-              {`${e.t}: ${OP_TEXT[e.op]}${e.op === 'write' || e.op === 'fetchadd' || e.op === 'combine' ? ` → x=${e.x}` : e.op === 'read' ? ` (r=${e.reg})` : ''}`}
+            <span key={i} title={`${e.t}: ${opText(e.op)}`} style={{ font: '0.72rem var(--font-mono)', padding: '2px 5px', borderRadius: 4, border: `1px solid ${COLOR[e.t]}`, color: 'var(--ink)', background: e.op === 'write' || e.op === 'fetchadd' || e.op === 'combine' ? `color-mix(in srgb, ${COLOR[e.t]} 22%, transparent)` : 'transparent', whiteSpace: 'nowrap' }}>
+              {`${e.t}: ${opText(e.op)}${e.op === 'write' || e.op === 'fetchadd' || e.op === 'combine' ? ` → x=${e.x}` : e.op === 'read' ? ` (r=${e.reg})` : ''}`}
             </span>
           ))}
         </div>
         {/* histograma */}
-        <svg width={HW} height={HH} viewBox={`0 0 ${HW} ${HH}`} role="img" aria-label="Distribución del resultado en 2000 entrelazados al azar" style={{ display: 'block', marginTop: 10, fontFamily: 'var(--font-sans)' }}>
-          <text x={pad.l} y={pad.t} fontSize={10.5} fill="var(--ink-2)">Resultado en 2000 entrelazados al azar</text>
+        <svg width={HW} height={HH} viewBox={`0 0 ${HW} ${HH}`} role="img" aria-label={tr("Distribución del resultado en 2000 entrelazados al azar", "Result distribution over 2000 random interleavings")} style={{ display: 'block', marginTop: 10, fontFamily: 'var(--font-sans)' }}>
+          <text x={pad.l} y={pad.t} fontSize={10.5} fill="var(--ink-2)">{tr("Resultado en 2000 entrelazados al azar", "Result over 2000 random interleavings")}</text>
           {dist.map((c, v) => {
             const h = ((HH - pad.t - pad.b - 22) * c) / maxC;
             const x = pad.l + v * bw;
@@ -228,11 +231,11 @@ export default function RaceReplay() {
       </div>
       <Legend
         items={[
-          { label: 'hilo A', color: COLOR.A, kind: 'dot' },
-          { label: 'hilo B', color: COLOR.B, kind: 'dot' },
-          { label: 'resultado correcto', color: 'var(--viz-6)', kind: 'area' },
-          { label: 'actualizaciones perdidas', color: 'var(--viz-8)', kind: 'area' },
-          { label: 'tu entrelazado', color: 'var(--viz-5)', kind: 'area' },
+          { label: tr("hilo A", "thread A"), color: COLOR.A, kind: 'dot' },
+          { label: tr("hilo B", "thread B"), color: COLOR.B, kind: 'dot' },
+          { label: tr("resultado correcto", "correct result"), color: 'var(--viz-6)', kind: 'area' },
+          { label: tr("actualizaciones perdidas", "lost updates"), color: 'var(--viz-8)', kind: 'area' },
+          { label: tr("tu entrelazado", "your interleaving"), color: 'var(--viz-5)', kind: 'area' },
         ]}
       />
       <Callout tone={!done ? 'info' : lost > 0 ? 'warn' : 'good'}>

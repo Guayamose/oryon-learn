@@ -19,6 +19,7 @@ import {
 } from '@/widgets/kit';
 import { Scene3D, Surface, Points3D, Curve3D } from '@/widgets/kit/Scene3D';
 import { FAMS, famById, quadFam, eigSym, inertia, kindOf, indexOf, KIND_LABEL, KIND_COLOR, PlotText, num, type Kind, type Fam } from './lib';
+import { KIND_LABEL_EN, FAMILY_LABEL_EN, FAMILY_TRUTH_EN } from './libEn';
 
 /*
   Interactivo 1 de m06-l01 (diseño: critical-point-zoo): el zoológico de puntos críticos.
@@ -65,7 +66,8 @@ function quadTruth(la: number, lb: number): string | null {
   return null;
 }
 
-export default function CriticalPointZoo() {
+export default function CriticalPointZoo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [famId, setFamId] = useState<FamId>('quad');
   const [la, setLa] = useState(1.2);
   const [lb, setLb] = useState(-0.8);
@@ -126,8 +128,16 @@ export default function CriticalPointZoo() {
   pts.forEach((q) => counts[q.kind]++);
   const morse = pts.reduce((s, q) => s + (-1) ** indexOf(q.l, TOL), 0);
 
-  const truth = cur.kind === 'degenerate' ? (quad ? quadTruth(la, lb) : fam.truth ?? null) : null;
+  const truth = cur.kind === 'degenerate' ? (quad ? en ? (Math.abs(la) < TOL && Math.abs(lb) < TOL ? '$f \\equiv 0$: every point is both a minimum and a maximum, neither strict.' : (Math.abs(la) < TOL ? lb : la) > 0 ? 'There is a flat valley: $f \\ge 0$ and equals $0$ along a line. All its points are global minima, none strict.' : 'There is a flat ridge: $f \\le 0$ and equals $0$ along a line. All its points are maxima, none strict.') : quadTruth(la, lb) : en ? FAMILY_TRUTH_EN[famId] ?? null : fam.truth ?? null) : null;
   const verdict = (() => {
+    if (en) {
+      switch (cur.kind) {
+        case 'min': return { tone: 'good' as const, text: 'Both eigenvalues are positive ($\\mat{H} \\succ 0$): a strict local minimum. The function rises in every direction.' };
+        case 'max': return { tone: 'good' as const, text: 'Both eigenvalues are negative ($\\mat{H} \\prec 0$): a strict local maximum. The function falls in every direction.' };
+        case 'saddle': return { tone: 'info' as const, text: 'Eigenvalues have opposite signs: a saddle point. It rises in one principal direction and falls in the other, so it is not a local extremum even though $\\grad f = \\vb{0}$.' };
+        default: return { tone: 'warn' as const, text: `One eigenvalue is zero: the Hessian is inconclusive. ${truth ?? ''}` };
+      }
+    }
     switch (cur.kind) {
       case 'min':
         return { tone: 'good' as const, text: 'Los dos autovalores son positivos ($\\mat{H} \\succ 0$): mínimo local estricto. La función sube en todas las direcciones.' };
@@ -154,31 +164,31 @@ export default function CriticalPointZoo() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el punto del plano $(\lambda_1, \lambda_2)$ (o los deslizadores) y gira la superficie con el ratón. Lleva un autovalor a $0$ y mira qué pasa con la prueba. Cambia de familia para ver puntos críticos reales."
+      hint={en ? String.raw`Drag the point in the $(\lambda_1, \lambda_2)$ plane (or the sliders) and rotate the surface with the mouse. Set an eigenvalue to $0$ and observe the test. Change families to see actual critical points.` : String.raw`Arrastra el punto del plano $(\lambda_1, \lambda_2)$ (o los deslizadores) y gira la superficie con el ratón. Lleva un autovalor a $0$ y mira qué pasa con la prueba. Cambia de familia para ver puntos críticos reales.`}
       controls={
         <>
-          <Select label="Función" value={famId} options={OPTIONS} onChange={(v) => { setFamId(v); setSel(0); }} />
+          <Select label={en ? 'Function' : 'Función'} value={famId} options={en ? OPTIONS.map((o) => ({ ...o, label: FAMILY_LABEL_EN[o.value] })) : OPTIONS} onChange={(v) => { setFamId(v); setSel(0); }} />
           {quad && (
             <>
               <Slider label="$\lambda_1$" value={la} min={-2.5} max={2.5} step={0.1} onChange={setLa} format={(v) => num(v, 1)} color="var(--viz-1)" />
               <Slider label="$\lambda_2$" value={lb} min={-2.5} max={2.5} step={0.1} onChange={setLb} format={(v) => num(v, 1)} color="var(--viz-3)" />
-              <Slider label="Giro de los ejes $\varphi$" value={phi} min={0} max={1.57} step={0.01} onChange={setPhi} format={(v) => `${num((v * 180) / Math.PI, 0)}°`} />
+              <Slider label={en ? String.raw`Axis rotation $\varphi$` : String.raw`Giro de los ejes $\varphi$`} value={phi} min={0} max={1.57} step={0.01} onChange={setPhi} format={(v) => `${num((v * 180) / Math.PI, 0)}°`} />
             </>
           )}
           {!quad && pts.length > 1 && (
-            <Segmented<string> label="Punto crítico" value={String(si)} options={pts.map((_, i) => ({ value: String(i), label: String(i + 1) }))} onChange={(v) => setSel(Number(v))} />
+            <Segmented<string> label={en ? 'Critical point' : 'Punto crítico'} value={String(si)} options={pts.map((_, i) => ({ value: String(i), label: String(i + 1) }))} onChange={(v) => setSel(Number(v))} />
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Punto" value={`(${num(cur.p[0], 3)}, ${num(cur.p[1], 3)})`} />
+          <Readout label={en ? 'Point' : 'Punto'} value={`(${num(cur.p[0], 3)}, ${num(cur.p[1], 3)})`} />
           <Readout label="$f$" value={num(cur.fv, 3)} />
-          <Readout label="Autovalores de $\mat{H}$" value={`${num(cur.l[0], 3)},  ${num(cur.l[1], 3)}`} emphasis />
-          <Readout label="Inercia $(n_+, n_-, n_0)$" value={`(${inert.pos}, ${inert.neg}, ${inert.zero})`} />
-          <Readout label="Veredicto" value={KIND_LABEL[cur.kind]} color={KIND_COLOR[cur.kind]} />
-          {!quad && pts.length > 1 && <Readout label="Recuento" value={`${counts.min} mín, ${counts.saddle} sillas, ${counts.max} máx`} />}
-          {fam.coercive && !quad && pts.length > 1 && <Readout label="$\sum (-1)^{\text{índice}}$" value={String(morse)} />}
+          <Readout label={en ? String.raw`Eigenvalues of $\mat{H}$` : String.raw`Autovalores de $\mat{H}$`} value={`${num(cur.l[0], 3)},  ${num(cur.l[1], 3)}`} emphasis />
+          <Readout label={en ? 'Inertia $(n_+, n_-, n_0)$' : 'Inercia $(n_+, n_-, n_0)$'} value={`(${inert.pos}, ${inert.neg}, ${inert.zero})`} />
+          <Readout label={en ? 'Verdict' : 'Veredicto'} value={en ? KIND_LABEL_EN[cur.kind] : KIND_LABEL[cur.kind]} color={KIND_COLOR[cur.kind]} />
+          {!quad && pts.length > 1 && <Readout label={en ? 'Count' : 'Recuento'} value={en ? `${counts.min} min, ${counts.saddle} saddles, ${counts.max} max` : `${counts.min} mín, ${counts.saddle} sillas, ${counts.max} máx`} />}
+          {fam.coercive && !quad && pts.length > 1 && <Readout label={en ? String.raw`$\sum (-1)^{\text{index}}$` : String.raw`$\sum (-1)^{\text{índice}}$`} value={String(morse)} />}
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -187,7 +197,7 @@ export default function CriticalPointZoo() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.5fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Scene3D height={narrow ? 300 : 380} camera={[6.5, -8, 5.5]} extent={W} axisLabels={false} ariaLabel={`Superficie ${fam.label} con sus puntos críticos`}>
+          <Scene3D height={narrow ? 300 : 380} camera={[6.5, -8, 5.5]} extent={W} axisLabels={false} ariaLabel={en ? `${FAMILY_LABEL_EN[famId]} surface with its critical points` : `Superficie ${fam.label} con sus puntos críticos`}>
             <Surface f={surf} x={[-W, W]} y={[-W, W]} resolution={72} />
             {sections.map((s, i) => (
               <Curve3D key={i} points={s.arr} color={s.col} width={3.2} />
@@ -202,22 +212,22 @@ export default function CriticalPointZoo() {
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'mínimo', color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'silla', color: 'var(--viz-2)', kind: 'dot' },
-                { label: 'máximo', color: 'var(--viz-8)', kind: 'dot' },
-                { label: 'degenerado', color: 'var(--viz-7)', kind: 'dot' },
-                { label: 'sección con $\\lambda > 0$', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'sección con $\\lambda < 0$', color: 'var(--viz-8)', kind: 'line' },
-                { label: 'sección con $\\lambda = 0$', color: 'var(--viz-7)', kind: 'line' },
+                { label: en ? 'minimum' : 'mínimo', color: 'var(--viz-1)', kind: 'dot' },
+                { label: en ? 'saddle' : 'silla', color: 'var(--viz-2)', kind: 'dot' },
+                { label: en ? 'maximum' : 'máximo', color: 'var(--viz-8)', kind: 'dot' },
+                { label: en ? 'degenerate' : 'degenerado', color: 'var(--viz-7)', kind: 'dot' },
+                { label: en ? 'section with $\\lambda > 0$' : 'sección con $\\lambda > 0$', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'section with $\\lambda < 0$' : 'sección con $\\lambda < 0$', color: 'var(--viz-8)', kind: 'line' },
+                { label: en ? 'section with $\\lambda = 0$' : 'sección con $\\lambda = 0$', color: 'var(--viz-7)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text="Plano de autovalores $(\lambda_1, \lambda_2)$ del hessiano" />
+            <RichText text={en ? String.raw`Hessian eigenvalue plane $(\lambda_1, \lambda_2)$` : String.raw`Plano de autovalores $(\lambda_1, \lambda_2)$ del hessiano`} />
           </div>
-          <Plot x={[-R, R]} y={[-R, R]} height={planeH} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel="Plano de autovalores del hessiano con las regiones mínimo, silla y máximo">
+          <Plot x={[-R, R]} y={[-R, R]} height={planeH} grid={false} ticks={false} margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel={en ? 'Hessian eigenvalue plane with minimum, saddle and maximum regions' : 'Plano de autovalores del hessiano con las regiones mínimo, silla y máximo'}>
             <Polygon points={[[0, 0], [R, 0], [R, R], [0, R]]} fill="var(--viz-1)" fillOpacity={0.16} stroke="none" />
             <Polygon points={[[0, 0], [-R, 0], [-R, -R], [0, -R]]} fill="var(--viz-8)" fillOpacity={0.16} stroke="none" />
             <Polygon points={[[0, 0], [-R, 0], [-R, R], [0, R]]} fill="var(--viz-2)" fillOpacity={0.16} stroke="none" />
@@ -225,10 +235,10 @@ export default function CriticalPointZoo() {
             <Segment from={[-R, 0]} to={[R, 0]} color="var(--viz-7)" width={2.5} />
             <Segment from={[0, -R]} to={[0, R]} color="var(--viz-7)" width={2.5} />
             {!quad && <Segment from={[-R, -R]} to={[R, R]} color="var(--ink-3)" width={1} dashed opacity={0.7} />}
-            <PlotText at={[0.55 * R, 0.55 * R]} style={{ fill: 'var(--viz-1)' }}>mínimo</PlotText>
-            <PlotText at={[-0.55 * R, -0.55 * R]} style={{ fill: 'var(--viz-8)' }}>máximo</PlotText>
-            <PlotText at={[-0.55 * R, 0.55 * R]} style={{ fill: 'var(--viz-2)' }}>silla</PlotText>
-            <PlotText at={[0.55 * R, -0.55 * R]} style={{ fill: 'var(--viz-2)' }}>silla</PlotText>
+            <PlotText at={[0.55 * R, 0.55 * R]} style={{ fill: 'var(--viz-1)' }}>{en ? 'minimum' : 'mínimo'}</PlotText>
+            <PlotText at={[-0.55 * R, -0.55 * R]} style={{ fill: 'var(--viz-8)' }}>{en ? 'maximum' : 'máximo'}</PlotText>
+            <PlotText at={[-0.55 * R, 0.55 * R]} style={{ fill: 'var(--viz-2)' }}>{en ? 'saddle' : 'silla'}</PlotText>
+            <PlotText at={[0.55 * R, -0.55 * R]} style={{ fill: 'var(--viz-2)' }}>{en ? 'saddle' : 'silla'}</PlotText>
             <PlotText at={[R, 0]} anchor="end" offset={[-4, -10]}>{'λ₁'}</PlotText>
             <PlotText at={[0, R]} anchor="start" offset={[6, 8]}>{'λ₂'}</PlotText>
             {quad ? (
@@ -240,7 +250,7 @@ export default function CriticalPointZoo() {
                 }}
                 color={colorOf(cur.kind)}
                 r={8}
-                name="autovalores del hessiano"
+                name={en ? 'Hessian eigenvalues' : 'autovalores del hessiano'}
                 snap={0.1}
               />
             ) : (
@@ -248,7 +258,7 @@ export default function CriticalPointZoo() {
             )}
           </Plot>
           <div style={{ font: '400 0.75rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.3rem 0 0 0.25rem' }}>
-            <RichText text={quad ? 'Los ejes violetas son los casos degenerados ($\\lambda_i = 0$).' : 'Cada punto crítico es un punto del plano. Los ejes violetas son los degenerados.'} />
+            <RichText text={en ? (quad ? 'The purple axes are degenerate cases ($\\lambda_i = 0$).' : 'Each critical point is a point in the plane. The purple axes are the degenerate cases.') : (quad ? 'Los ejes violetas son los casos degenerados ($\\lambda_i = 0$).' : 'Cada punto crítico es un punto del plano. Los ejes violetas son los degenerados.')} />
           </div>
         </div>
       </div>

@@ -80,7 +80,8 @@ function SmallHeat({ M, title, cell }: { M: Mat; title: string; cell: number }) 
  * Editor: Â como mapa de calor, con las barras de u (izquierda, una por fila) y de v (arriba, una por columna)
  * de la capa activa. Se arrastra sobre las barras para «pintar» valores; con el teclado, flechas.
  */
-function Editor({ M, u, v, cell, onU, onV, index }: { M: Mat; u: number[]; v: number[]; cell: number; onU: (i: number, x: number) => void; onV: (j: number, x: number) => void; index: number }) {
+function Editor({ M, u, v, cell, onU, onV, index, locale }: { M: Mat; u: number[]; v: number[]; cell: number; onU: (i: number, x: number) => void; onV: (j: number, x: number) => void; index: number; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const BW = 66; // ancho de la zona de barras de u
   const BH = 66; // alto de la zona de barras de v
   const pad = 8;
@@ -138,12 +139,12 @@ function Editor({ M, u, v, cell, onU, onV, index }: { M: Mat; u: number[]; v: nu
   };
   return (
     <div style={{ position: 'relative', width: W, flex: 'none' }}>
-      <svg ref={svgRef} width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', touchAction: 'none' }} role="group" aria-label="Editor de la capa activa">
+      <svg ref={svgRef} width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', touchAction: 'none' }} role="group" aria-label={en ? "Active layer editor" : "Editor de la capa activa"}>
         {/* zona de u */}
         <rect x={0} y={y0} width={BW} height={S} fill="var(--surface-2)" rx={4} />
         <line x1={BW / 2} x2={BW / 2} y1={y0 - 3} y2={y0 + S + 3} stroke="var(--line-strong)" />
         {u.map((val, i) => (
-          <g key={i} tabIndex={0} role="slider" aria-label={`u, fila ${i + 1}`} aria-valuenow={val} aria-valuemin={-VMAX} aria-valuemax={VMAX} onKeyDown={keyU(i)} style={{ outline: 'none' }}>
+          <g key={i} tabIndex={0} role="slider" aria-label={(en ? `u, row ${i + 1}` : `u, fila ${i + 1}`)} aria-valuenow={val} aria-valuemin={-VMAX} aria-valuemax={VMAX} onKeyDown={keyU(i)} style={{ outline: 'none' }}>
             <rect x={Math.min(BW / 2, BW / 2 + clampV(val) * k)} y={y0 + i * cell + 4} width={Math.max(1, Math.abs(clampV(val)) * k)} height={cell - 8} rx={2} fill="var(--ink-2)" opacity={0.9} />
           </g>
         ))}
@@ -152,7 +153,7 @@ function Editor({ M, u, v, cell, onU, onV, index }: { M: Mat; u: number[]; v: nu
         <rect x={x0} y={0} width={S} height={BH} fill="var(--surface-2)" rx={4} />
         <line x1={x0 - 3} x2={x0 + S + 3} y1={BH / 2} y2={BH / 2} stroke="var(--line-strong)" />
         {v.map((val, j) => (
-          <g key={j} tabIndex={0} role="slider" aria-label={`v, columna ${j + 1}`} aria-valuenow={val} aria-valuemin={-VMAX} aria-valuemax={VMAX} onKeyDown={keyV(j)} style={{ outline: 'none' }}>
+          <g key={j} tabIndex={0} role="slider" aria-label={(en ? `v, column ${j + 1}` : `v, columna ${j + 1}`)} aria-valuenow={val} aria-valuemin={-VMAX} aria-valuemax={VMAX} onKeyDown={keyV(j)} style={{ outline: 'none' }}>
             <rect x={x0 + j * cell + 4} y={Math.min(BH / 2, BH / 2 - clampV(val) * k)} width={cell - 8} height={Math.max(1, Math.abs(clampV(val)) * k)} rx={2} fill="var(--ink-2)" opacity={0.9} />
           </g>
         ))}
@@ -171,7 +172,8 @@ function Editor({ M, u, v, cell, onU, onV, index }: { M: Mat; u: number[]; v: nu
 
 const clampV = (x: number) => Math.max(-VMAX, Math.min(VMAX, x));
 
-export default function RankOneMosaic() {
+export default function RankOneMosaic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [target, setTarget] = useState<Target>('cruz');
   const [us, setUs] = useState<number[][]>(INIT.us);
   const [vs, setVs] = useState<number[][]>(INIT.vs);
@@ -263,26 +265,37 @@ export default function RankOneMosaic() {
       </Callout>
     );
 
+
+  if (en) {
+    if (exact)
+      status = <Callout tone="good"><RichText text={`Exact reconstruction with ${K} layer${K > 1 ? 's' : ''}: $\\rank \\mat{A} \\le ${K}$.${K > rankA ? ` In fact ${rankA} suffice.` : ''}`} /></Callout>;
+    else if (K < rankA)
+      status = <Callout tone="info"><RichText text={`$\\rank \\mat{A} = ${rankA}$: ${K} layer${K > 1 ? 's' : ''} cannot reconstruct exactly, because ${K > 1 ? `a sum of ${K} outer products has` : 'an outer product has'} rank $\\le ${K}$.${target === 'valoraciones' && K >= 2 ? ' But look at the error: almost everything fits in 2.' : ''}`} /></Callout>;
+    else
+      status = <Callout tone="info"><RichText text={`There are enough layers ($\\rank \\mat{A} = ${rankA}$), but they are not well chosen. Press Fit or edit the active layer while watching the residual.`} /></Callout>;
+  }
+
   return (
     <Widget
-      hint="Arrastra sobre las barras de $\vb{u}$ (izquierda) y $\vb{v}\T$ (arriba) de la capa activa. «Ajustar» calcula la mejor capa para lo que falta."
+      locale={locale}
+      hint={en ? "Drag over the active layer's $\\vb{u}$ bars (left) and $\\vb{v}\\T$ bars (top). Fit calculates the best layer for what remains." : "Arrastra sobre las barras de $\\vb{u}$ (izquierda) y $\\vb{v}\\T$ (arriba) de la capa activa. «Ajustar» calcula la mejor capa para lo que falta."}
       onReset={reset}
       controls={
         <>
-          <Select label="Objetivo $\mat{A}$" value={target} onChange={chooseTarget} options={(Object.keys(TARGETS) as Target[]).map((k) => ({ value: k, label: TARGETS[k].name }))} />
-          <Segmented label="Capa activa" value={String(active)} onChange={(v) => setActive(Number(v))} options={us.map((_, k) => ({ value: String(k), label: `$${k + 1}$` }))} />
+          <Select label={en ? "Target $\\mat{A}$" : "Objetivo $\\mat{A}$"} value={target} onChange={chooseTarget} options={(Object.keys(TARGETS) as Target[]).map((k) => ({ value: k, label: en ? ({ cruz: 'Cross', tablero: 'Checkerboard (±1)', valoraciones: 'Ratings (users × films)', triangulo: 'Triangle' } as const)[k] : TARGETS[k].name }))} />
+          <Segmented label={en ? "Active layer" : "Capa activa"} value={String(active)} onChange={(v) => setActive(Number(v))} options={us.map((_, k) => ({ value: String(k), label: `$${k + 1}$` }))} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <Button onClick={fitActive} variant="primary">
-              Ajustar esta capa
+              {en ? 'Fit this layer' : 'Ajustar esta capa'}
             </Button>
-            <Button onClick={fitAll}>Ajustar todas</Button>
+            <Button onClick={fitAll}>{en ? 'Fit all' : 'Ajustar todas'}</Button>
             <Button onClick={addLayer} disabled={K >= MAX_LAYERS}>
-              Añadir capa
+              {en ? 'Add layer' : 'Añadir capa'}
             </Button>
             <Button onClick={removeLayer} disabled={K <= 1}>
-              Quitar capa
+              {en ? 'Remove layer' : 'Quitar capa'}
             </Button>
-            <Button onClick={clearLayer}>Poner a cero</Button>
+            <Button onClick={clearLayer}>{en ? 'Set to zero' : 'Poner a cero'}</Button>
           </div>
         </>
       }
@@ -290,8 +303,8 @@ export default function RankOneMosaic() {
         <>
           <Readout label="Error $\norm{\mat{A} - \hat{\mat{A}}}_F / \norm{\mat{A}}_F$" value={`${fmt(100 * err, 1)} %`} emphasis />
           <Readout label="$\rank \mat{A}$" value={String(rankA)} />
-          <Readout label="Capas $k$ (así que $\rank \hat{\mat{A}} \le k$)" value={String(K)} />
-          <Readout label="Números guardados $k(m + n)$" value={`${K * 2 * N} de ${N * N}`} />
+          <Readout label={en ? "Layers $k$ (so $\\rank \\hat{\\mat{A}} \\le k$)" : "Capas $k$ (así que $\\rank \\hat{\\mat{A}} \\le k$)"} value={String(K)} />
+          <Readout label={en ? "Stored numbers $k(m + n)$" : "Números guardados $k(m + n)$"} value={(en ? `${K * 2 * N} of ${N * N}` : `${K * 2 * N} de ${N * N}`)} />
           {status}
         </>
       }
@@ -299,26 +312,26 @@ export default function RankOneMosaic() {
       <div ref={ref} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <Legend
           items={[
-            { label: 'positivo', color: 'var(--div-pos)', kind: 'area' },
-            { label: 'negativo', color: 'var(--div-neg)', kind: 'area' },
-            { label: 'entradas de $\\vb{u}$ y $\\vb{v}$ de la capa activa', color: 'var(--ink-2)', kind: 'area' },
+            { label: (en ? 'positive' : 'positivo'), color: 'var(--div-pos)', kind: 'area' },
+            { label: (en ? 'negative' : 'negativo'), color: 'var(--div-neg)', kind: 'area' },
+            { label: (en ? 'entries of $\\vb{u}$ and $\\vb{v}$ of the active layer' : 'entradas de $\\vb{u}$ y $\\vb{v}$ de la capa activa'), color: 'var(--ink-2)', kind: 'area' },
           ]}
         />
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: narrow ? 14 : 22, alignItems: 'flex-start' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-              <RichText text={`Suma de las capas $\\hat{\\mat{A}} = \\sum_{k} \\vb{u}_k\\vb{v}_k\\T$ (editas la capa ${active + 1})`} />
+              <RichText text={(en ? `Sum of layers $\\hat{\\mat{A}} = \\sum_{k} \\vb{u}_k\\vb{v}_k\\T$ (editing layer ${active + 1})` : `Suma de las capas $\\hat{\\mat{A}} = \\sum_{k} \\vb{u}_k\\vb{v}_k\\T$ (editas la capa ${active + 1})`)} />
             </div>
-            <Editor M={Ahat} u={us[active]} v={vs[active]} cell={cellBig} onU={setU} onV={setV} index={active} />
+            <Editor locale={locale} M={Ahat} u={us[active]} v={vs[active]} cell={cellBig} onU={setU} onV={setV} index={active} />
           </div>
           <div style={{ display: 'flex', flexDirection: narrow ? 'row' : 'column', gap: 14, flexWrap: 'wrap' }}>
-            <SmallHeat M={A} title="Objetivo $\mat{A}$" cell={cellSmall} />
-            <SmallHeat M={R} title="Residuo $\mat{A} - \hat{\mat{A}}$" cell={cellSmall} />
+            <SmallHeat M={A} title={en ? "Target $\\mat{A}$" : "Objetivo $\\mat{A}$"} cell={cellSmall} />
+            <SmallHeat M={R} title={en ? "Residual $\\mat{A} - \\hat{\\mat{A}}$" : "Residuo $\\mat{A} - \\hat{\\mat{A}}$"} cell={cellSmall} />
           </div>
         </div>
         <div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', marginBottom: 4 }}>
-            <RichText text="Las capas (pulsa una para editarla):" />
+            <RichText text={en ? "Layers (click one to edit it):" : "Las capas (pulsa una para editarla):"} />
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {layers.map((L, k) => (
@@ -328,7 +341,7 @@ export default function RankOneMosaic() {
                   type="button"
                   onClick={() => setActive(k)}
                   aria-pressed={k === active}
-                  aria-label={`Capa ${k + 1}`}
+                  aria-label={(en ? `Layer ${k + 1}` : `Capa ${k + 1}`)}
                   style={{ padding: 2, border: 0, borderRadius: 4, background: 'transparent', cursor: 'pointer', lineHeight: 0 }}
                 >
                   <svg width={N * cellThumb + 2} height={N * cellThumb + 2} viewBox={`-1 -1 ${N * cellThumb + 2} ${N * cellThumb + 2}`}>
@@ -338,7 +351,7 @@ export default function RankOneMosaic() {
               </div>
             ))}
             <span style={{ color: 'var(--ink-2)', fontSize: 16 }}>=</span>
-            <svg width={N * cellThumb + 2} height={N * cellThumb + 2} viewBox={`-1 -1 ${N * cellThumb + 2} ${N * cellThumb + 2}`} role="img" aria-label="Suma de las capas">
+            <svg width={N * cellThumb + 2} height={N * cellThumb + 2} viewBox={`-1 -1 ${N * cellThumb + 2} ${N * cellThumb + 2}`} role="img" aria-label={en ? "Sum of layers" : "Suma de las capas"}>
               <Heat M={Ahat} cell={cellThumb} />
             </svg>
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginLeft: 4 }}>

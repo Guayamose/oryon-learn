@@ -85,7 +85,8 @@ function SceneHead({ title, items }: { title: string; items: { label: string; co
   );
 }
 
-export default function FourSubspaces3D() {
+export default function FourSubspaces3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [A, setA] = useState<Mat>(PRESETS[0].A);
   const [x, setX] = useState<Vec3>(X0);
@@ -130,25 +131,25 @@ export default function FourSubspaces3D() {
   if (r === 3)
     status = (
       <Callout tone="info">
-        <RichText text="$\mat{A}$ es invertible: $\nullsp(\mat{A}) = \{\vb{0}\}$, así que $\vb{x}_n = \vb{0}$ y la salida determina la entrada." />
+        <RichText text={en ? "$\\mat{A}$ is invertible: $\\nullsp(\\mat{A}) = \\{\\vb{0}\\}$, so $\\vb{x}_n = \\vb{0}$ and the output determines the input." : "$\\mat{A}$ es invertible: $\\nullsp(\\mat{A}) = \\{\\vb{0}\\}$, así que $\\vb{x}_n = \\vb{0}$ y la salida determina la entrada."} />
       </Callout>
     );
   else if (r === 0)
     status = (
       <Callout tone="info">
-        <RichText text="La matriz nula: todo $\R^3$ es núcleo y la única salida posible es $\vb{0}$." />
+        <RichText text={en ? "The zero matrix: all of $\\R^3$ is null space and the only possible output is $\\vb{0}$." : "La matriz nula: todo $\\R^3$ es núcleo y la única salida posible es $\\vb{0}$."} />
       </Callout>
     );
   else if (mode === 'fijaR')
     status = (
       <Callout tone="good">
-        <RichText text="Solo cambia $\vb{x}_n$: arrastra $\vb{x}$ y comprueba que $\mat{A}\vb{x}$ no se mueve." />
+        <RichText text={en ? "Only $\\vb{x}_n$ changes: drag $\\vb{x}$ and check that $\\mat{A}\\vb{x}$ does not move." : "Solo cambia $\\vb{x}_n$: arrastra $\\vb{x}$ y comprueba que $\\mat{A}\\vb{x}$ no se mueve."} />
       </Callout>
     );
   else if (mode === 'fijaN')
     status = (
       <Callout tone="info">
-        <RichText text="Solo cambia $\vb{x}_r$: cada posición distinta de $\vb{x}_r$ da una salida distinta." />
+        <RichText text={en ? "Only $\\vb{x}_r$ changes: every distinct position of $\\vb{x}_r$ gives a distinct output." : "Solo cambia $\\vb{x}_r$: cada posición distinta de $\\vb{x}_r$ da una salida distinta."} />
       </Callout>
     );
 
@@ -163,29 +164,30 @@ export default function FourSubspaces3D() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra la punta de $\vb{x}$ en la escena de la izquierda; gira cada escena arrastrando el fondo. Edita $\mat{A}$ o elige un ejemplo."
+      hint={en ? "Drag the tip of $\\vb{x}$ in the left scene; rotate each scene by dragging the background. Edit $\\mat{A}$ or choose an example." : "Arrastra la punta de $\\vb{x}$ en la escena de la izquierda; gira cada escena arrastrando el fondo. Edita $\\mat{A}$ o elige un ejemplo."}
       onReset={reset}
       controls={
         <>
-          <ControlGroup title="Matriz $\mat{A}$">
+          <ControlGroup title={en ? "Matrix $\\mat{A}$" : "Matriz $\\mat{A}$"}>
             <MatrixInput value={A} onChange={(m) => setA(m)} step={0.5} min={-5} max={5} name="A" />
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {PRESETS.map((p) => (
-                <Button key={p.name} onClick={() => setA(p.A)}>
+                <Button key={en ? ({ 'Rango 2': 'Rank 2', 'Rango 1': 'Rank 1', 'Invertible': 'Invertible', 'Nula': 'Zero' } as Record<string, string>)[p.name] : p.name} onClick={() => setA(p.A)}>
                   {p.name}
                 </Button>
               ))}
             </div>
           </ControlGroup>
           <Segmented
-            label="Al arrastrar $\vb{x}$"
+            label={en ? "When dragging $\\vb{x}$" : "Al arrastrar $\\vb{x}$"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'libre', label: 'Libre' },
-              { value: 'fijaR', label: 'Fija $\\vb{x}_r$' },
-              { value: 'fijaN', label: 'Fija $\\vb{x}_n$' },
+              { value: 'libre', label: (en ? 'Free' : 'Libre') },
+              { value: 'fijaR', label: (en ? 'Fix $\\vb{x}_r$' : 'Fija $\\vb{x}_r$') },
+              { value: 'fijaN', label: (en ? 'Fix $\\vb{x}_n$' : 'Fija $\\vb{x}_n$') },
             ]}
           />
         </>
@@ -193,7 +195,7 @@ export default function FourSubspaces3D() {
       readouts={
         <>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: '12.5rem' }}>
-            <Readout label="Rango $r$" value={String(r)} emphasis />
+            <Readout label={en ? "Rank $r$" : "Rango $r$"} value={String(r)} emphasis />
             <Readout label="$\dim\col(\mat{A}\T) = r$" value={String(r)} color={SUB.row} />
             <Readout label="$\dim\nullsp(\mat{A}) = 3 - r$" value={String(3 - r)} color={SUB.null} />
             <Readout label="$\dim\col(\mat{A}) = r$" value={String(r)} color={SUB.col} />
@@ -201,7 +203,7 @@ export default function FourSubspaces3D() {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 18rem' }}>
             <LiveTex tex={`\\mat{A}\\vb{x} = \\underbrace{${texCol(Axr)}}_{\\mat{A}\\vb{x}_r} + \\underbrace{${texCol(Axn)}}_{\\mat{A}\\vb{x}_n} = ${texCol(Ax)}`} />
-            <Readout label="$\vb{x}_r\T\vb{x}_n$ (perpendiculares)" value={fmt(dot3(xr, xn), 2)} />
+            <Readout label={en ? "$\\vb{x}_r\\T\\vb{x}_n$ (perpendicular)" : "$\\vb{x}_r\\T\\vb{x}_n$ (perpendiculares)"} value={fmt(dot3(xr, xn), 2)} />
             {status}
           </div>
         </>
@@ -218,10 +220,10 @@ export default function FourSubspaces3D() {
       >
         <div style={{ minWidth: 0 }}>
           <SceneHead
-            title="Entrada: $\R^3 = \col(\mat{A}\T) \oplus \nullsp(\mat{A})$"
+            title={en ? "Input: $\\R^3 = \\col(\\mat{A}\\T) \\oplus \\nullsp(\\mat{A})$" : "Entrada: $\\R^3 = \\col(\\mat{A}\\T) \\oplus \\nullsp(\\mat{A})$"}
             items={[
-              { label: 'espacio fila $\\col(\\mat{A}\\T)$', color: SUB.row, kind: 'area' },
-              { label: 'núcleo $\\nullsp(\\mat{A})$', color: SUB.null, kind: 'area' },
+              { label: (en ? 'row space $\\col(\\mat{A}\\T)$' : 'espacio fila $\\col(\\mat{A}\\T)$'), color: SUB.row, kind: 'area' },
+              { label: (en ? 'null space $\\nullsp(\\mat{A})$' : 'núcleo $\\nullsp(\\mat{A})$'), color: SUB.null, kind: 'area' },
               { label: '$\\vb{x}$', color: 'var(--ink)', kind: 'arrow' },
             ]}
           />
@@ -245,7 +247,7 @@ export default function FourSubspaces3D() {
               {showXr && showXn && <Label3D at={tipLabel(xr, 0.3)} tex="\vb{x}_r" />}
               {showXr && showXn && <Label3D at={add3(add3(xr, scale3(xn, 0.5)), scale3(xr, 0.28 / Math.max(norm3(xr), 1e-6)))} tex="\vb{x}_n" />}
             </>,
-            'Dominio: espacio fila, núcleo y la descomposición de x',
+            (en ? 'Domain: row space, null space and the decomposition of x' : 'Dominio: espacio fila, núcleo y la descomposición de x'),
           )}
         </div>
         {!narrow && (
@@ -258,10 +260,10 @@ export default function FourSubspaces3D() {
         )}
         <div style={{ minWidth: 0 }}>
           <SceneHead
-            title="Salida: $\R^3 = \col(\mat{A}) \oplus \nullsp(\mat{A}\T)$"
+            title={en ? "Output: $\\R^3 = \\col(\\mat{A}) \\oplus \\nullsp(\\mat{A}\\T)$" : "Salida: $\\R^3 = \\col(\\mat{A}) \\oplus \\nullsp(\\mat{A}\\T)$"}
             items={[
-              { label: 'espacio columna $\\col(\\mat{A})$', color: SUB.col, kind: 'area' },
-              { label: 'núcleo izquierdo $\\nullsp(\\mat{A}\\T)$', color: SUB.leftNull, kind: 'area' },
+              { label: (en ? 'column space $\\col(\\mat{A})$' : 'espacio columna $\\col(\\mat{A})$'), color: SUB.col, kind: 'area' },
+              { label: (en ? 'left null space $\\nullsp(\\mat{A}\\T)$' : 'núcleo izquierdo $\\nullsp(\\mat{A}\\T)$'), color: SUB.leftNull, kind: 'area' },
               { label: '$\\mat{A}\\vb{x}$', color: SUB.result, kind: 'arrow' },
             ]}
           />
@@ -272,7 +274,7 @@ export default function FourSubspaces3D() {
               {norm3(Ax) > 0.04 ? <Arrow3D to={Ax} color={c.res} width={0.05} /> : <Dot at={[0, 0, 0]} color={c.res} r={0.09} />}
               {norm3(Ax) > 0.04 && <Label3D at={tipLabel(Ax, 0.42)} tex="\mat{A}\vb{x}" />}
             </>,
-            'Codominio: espacio columna, núcleo izquierdo y la imagen Ax',
+            (en ? 'Codomain: column space, left null space and the image Ax' : 'Codominio: espacio columna, núcleo izquierdo y la imagen Ax'),
           )}
         </div>
       </div>

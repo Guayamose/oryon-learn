@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -73,7 +74,8 @@ function Slice({ kind, p, d, title, color }: { kind: Kind; p: Vec2; d: Vec2; tit
   );
 }
 
-export default function StuckOnRidge() {
+export default function StuckOnRidge({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<Kind>('coupled');
   const [p0, setP0] = useState<Vec2>(P0);
   const [ends, setEnds] = useState(false);
@@ -101,20 +103,21 @@ export default function StuckOnRidge() {
   let note: { tone: 'info' | 'good' | 'warn'; text: string };
   if (gap < 1e-6) {
     note = kind === 'coupled'
-      ? { tone: 'good', text: 'Has llegado al mínimo $(2, 2)$: es el único punto de la diagonal en el que tampoco se puede bajar en esa dirección. Prueba otro arranque.' }
-      : { tone: 'good', text: 'Mínimo alcanzado: $f^\\star = 3$ en cualquier punto del segmento $x + y = 2$, $x, y \\ge 0$.' };
+      ? { tone: 'good', text: en ? 'You reached the minimum $(2, 2)$: it is the only point on the diagonal where that direction cannot decrease the objective. Try another start.' : 'Has llegado al mínimo $(2, 2)$: es el único punto de la diagonal en el que tampoco se puede bajar en esa dirección. Prueba otro arranque.' }
+      : { tone: 'good', text: en ? 'Minimum reached: $f^\\star = 3$ at any point on the segment $x + y = 2$, $x, y \\ge 0$.' : 'Mínimo alcanzado: $f^\\star = 3$ en cualquier punto del segmento $x + y = 2$, $x, y \\ge 0$.' };
   } else if (stuck) {
-    note = { tone: 'warn', text: `**Atascado.** Las cuatro pendientes sobre los ejes son $\\ge 0$, así que ninguna actualización de coordenada puede bajar $f$. Pero a lo largo de la diagonal la pendiente es $${f(minDiag, 2)} < 0$: hay descenso, solo que en una dirección que el método no puede tomar.` };
+    note = { tone: 'warn', text: en ? `**Stuck.** All four axis slopes are $\\ge 0$, so no coordinate update can decrease $f$. Along the diagonal, however, the slope is $${f(minDiag, 2)} < 0$: descent exists in a direction the method cannot take.` : `**Atascado.** Las cuatro pendientes sobre los ejes son $\\ge 0$, así que ninguna actualización de coordenada puede bajar $f$. Pero a lo largo de la diagonal la pendiente es $${f(minDiag, 2)} < 0$: hay descenso, solo que en una dirección que el método no puede tomar.` };
   } else if (kind === 'coupled') {
-    note = { tone: 'info', text: 'Todavía hay pendiente negativa sobre algún eje. Reproduce las actualizaciones hasta que el punto caiga sobre la diagonal $y = x$.' };
+    note = { tone: 'info', text: en ? 'There is still a negative slope on an axis. Play updates until the point reaches the diagonal $y = x$.' : 'Todavía hay pendiente negativa sobre algún eje. Reproduce las actualizaciones hasta que el punto caiga sobre la diagonal $y = x$.' };
   } else {
-    note = { tone: 'info', text: 'Con $\\abs{x} + \\abs{y}$, cada coordenada solo tropieza con su propio vértice; basta seguir actualizando para llegar a un mínimo.' };
+    note = { tone: 'info', text: en ? 'With $\\abs{x} + \\abs{y}$, each coordinate encounters only its own kink; keep updating to reach a minimum.' : 'Con $\\abs{x} + \\abs{y}$, cada coordenada solo tropieza con su propio vértice; basta seguir actualizando para llegar a un mínimo.' };
   }
 
   const h = narrow ? 320 : 420;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setKind('coupled');
         setP0(P0);
@@ -122,11 +125,11 @@ export default function StuckOnRidge() {
         stepper.setPlaying(false);
         stepper.setStep(N);
       }}
-      hint="Arrastra el punto inicial (violeta) y reproduce. Cuando se detenga, mira las tres secciones de la derecha: sobre los ejes el punto es un mínimo, sobre la diagonal no. Cambia a $\abs{x} + \abs{y}$."
+      hint={en ? "Drag the starting point (purple) and play. When it stops, inspect the three sections on the right: the point is a minimum along the axes but not along the diagonal. Switch to $\\abs{x} + \\abs{y}$." : "Arrastra el punto inicial (violeta) y reproduce. Cuando se detenga, mira las tres secciones de la derecha: sobre los ejes el punto es un mínimo, sobre la diagonal no. Cambia a $\\abs{x} + \\abs{y}$."}
       controls={
         <>
           <Segmented<Kind>
-            label="Término no suave"
+            label={en ? "Nonsmooth term" : "Término no suave"}
             value={kind}
             onChange={(k) => {
               setKind(k);
@@ -134,20 +137,20 @@ export default function StuckOnRidge() {
               stepper.setStep(N);
             }}
             options={[
-              { value: 'coupled', label: '|x − y| (acoplado)' },
+              { value: 'coupled', label: en ? '|x − y| (coupled)' : '|x − y| (acoplado)' },
               { value: 'separable', label: '|x| + |y| (separable)' },
             ]}
           />
-          <Toggle label="Dónde terminan 14 arranques" checked={ends} onChange={setEnds} color={COL.stuck} />
-          <Player stepper={stepper} label={() => `${s} actualizaciones`} />
+          <Toggle label={en ? "Endpoints of 14 starts" : "Dónde terminan 14 arranques"} checked={ends} onChange={setEnds} color={COL.stuck} />
+          <Player locale={locale} stepper={stepper} label={() => `${s} ${en ? 'updates' : 'actualizaciones'}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Punto actual $(x, y)$" value={`(${f(p[0], 3)}, ${f(p[1], 3)})`} />
+          <Readout label={en ? "Current point $(x, y)$" : "Punto actual $(x, y)$"} value={`(${f(p[0], 3)}, ${f(p[1], 3)})`} />
           <Readout label="$f - f^\star$" value={f(gap, 4)} emphasis />
-          <Readout label="Pendiente mínima sobre los ejes" value={f(minAxis, 3)} color={COL.cd} />
-          <Readout label="Pendiente mínima sobre la diagonal" value={f(minDiag, 3)} color={COL.gd} />
+          <Readout label={en ? "Minimum axis slope" : "Pendiente mínima sobre los ejes"} value={f(minAxis, 3)} color={COL.cd} />
+          <Readout label={en ? "Minimum diagonal slope" : "Pendiente mínima sobre la diagonal"} value={f(minDiag, 3)} color={COL.gd} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -157,16 +160,16 @@ export default function StuckOnRidge() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={kind === 'coupled' ? 'Curvas de nivel de $\\abs{x - y} + ((x + y)/2 - 2)^2$' : 'Curvas de nivel de $\\abs{x} + \\abs{y} + ((x + y)/2 - 2)^2$'} />
+            <RichText text={kind === 'coupled' ? (en ? 'Contours of $\\abs{x - y} + ((x + y)/2 - 2)^2$' : 'Curvas de nivel de $\\abs{x - y} + ((x + y)/2 - 2)^2$') : (en ? 'Contours of $\\abs{x} + \\abs{y} + ((x + y)/2 - 2)^2$' : 'Curvas de nivel de $\\abs{x} + \\abs{y} + ((x + y)/2 - 2)^2$')} />
           </div>
-          <Plot x={XR} y={YR} height={h} grid={false} ticks={false} ariaLabel="Trayectoria del descenso por coordenadas sobre las curvas de nivel de f">
+          <Plot x={XR} y={YR} height={h} grid={false} ticks={false} ariaLabel={en ? "Coordinate descent path on contours of f" : "Trayectoria del descenso por coordenadas sobre las curvas de nivel de f"}>
             <Contours f={fCont} levels={levels} color="var(--viz-4)" width={1} resolution={180} />
             {kind === 'coupled' ? (
               <>
                 <Segment from={[-0.6, -0.6]} to={[5.4, 5.4]} color="var(--ink-3)" width={1} dashed />
                 <Segment from={[1, 1]} to={[3, 3]} color={COL.stuck} width={6} opacity={0.55} />
                 <PlotText at={[3, 3]} offset={[14, -12]} color={COL.stuck}>
-                  se atasca aquí
+                  {en ? 'gets stuck here' : 'se atasca aquí'}
                 </PlotText>
                 <PointMark at={[2, 2]} color="var(--ink)" r={6} hollow />
                 <PlotText at={[2, 2]} offset={[24, 14]} color="var(--ink)">
@@ -177,7 +180,7 @@ export default function StuckOnRidge() {
               <>
                 <Segment from={[0, 2]} to={[2, 0]} color={COL.warm} width={6} opacity={0.6} />
                 <PlotText at={[1, 1]} offset={[22, 4]} color="var(--ink)">
-                  mínimos
+                  {en ? 'minima' : 'mínimos'}
                 </PlotText>
               </>
             )}
@@ -199,24 +202,24 @@ export default function StuckOnRidge() {
               r={7}
               label="p₀"
               labelOffset={[-8, -14]}
-              name="Punto inicial"
+              name={en ? "Starting point" : "Punto inicial"}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.5rem' }}>
-          <Slice kind={kind} p={p} d={[1, 0]} title="$f$ al mover solo $x$ (el eje 1)" color={COL.cd} />
-          <Slice kind={kind} p={p} d={[0, 1]} title="$f$ al mover solo $y$ (el eje 2)" color={COL.cd} />
-          <Slice kind={kind} p={p} d={[R2, R2]} title="$f$ a lo largo de la diagonal $(1, 1)/\sqrt{2}$" color={COL.gd} />
+          <Slice kind={kind} p={p} d={[1, 0]} title={en ? "$f$ moving only $x$ (axis 1)" : "$f$ al mover solo $x$ (el eje 1)"} color={COL.cd} />
+          <Slice kind={kind} p={p} d={[0, 1]} title={en ? "$f$ moving only $y$ (axis 2)" : "$f$ al mover solo $y$ (el eje 2)"} color={COL.cd} />
+          <Slice kind={kind} p={p} d={[R2, R2]} title={en ? "$f$ along the diagonal $(1, 1)/\\sqrt{2}$" : "$f$ a lo largo de la diagonal $(1, 1)/\\sqrt{2}$"} color={COL.gd} />
         </div>
       </div>
       <Legend
         items={[
-          { label: 'descenso por coordenadas', color: COL.cd },
+          { label: en ? 'coordinate descent' : 'descenso por coordenadas', color: COL.cd },
           ...(kind === 'coupled'
-            ? [{ label: 'puntos de atasco $(t, t)$, $1 \\le t \\le 3$', color: COL.stuck }]
-            : [{ label: 'mínimos de $f$ ($x + y = 2$, $x, y \\ge 0$)', color: COL.warm }]),
-          ...(ends ? [{ label: kind === 'coupled' ? 'final de un arranque (rojo: atascado)' : 'final de un arranque', color: kind === 'coupled' ? COL.stuck : 'var(--ink)', kind: 'dot' as const }] : []),
-          { label: 'sección a lo largo de la diagonal', color: COL.gd },
+            ? [{ label: en ? 'stuck points $(t, t)$, $1 \\le t \\le 3$' : 'puntos de atasco $(t, t)$, $1 \\le t \\le 3$', color: COL.stuck }]
+            : [{ label: en ? 'minima of $f$ ($x + y = 2$, $x, y \\ge 0$)' : 'mínimos de $f$ ($x + y = 2$, $x, y \\ge 0$)', color: COL.warm }]),
+          ...(ends ? [{ label: kind === 'coupled' ? (en ? 'endpoint (red: stuck)' : 'final de un arranque (rojo: atascado)') : (en ? 'endpoint' : 'final de un arranque'), color: kind === 'coupled' ? COL.stuck : 'var(--ink)', kind: 'dot' as const }] : []),
+          { label: en ? 'section along the diagonal' : 'sección a lo largo de la diagonal', color: COL.gd },
         ]}
       />
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Button, Readout, Callout, Legend, RichText, num, r2, useWidth } from '@/widgets/kit';
 import { rationals, mergeIntervals } from './lib';
@@ -12,7 +14,8 @@ import { rationals, mergeIntervals } from './lib';
 
 const DEF = { logEps: Math.log10(0.2), Q: 12, z: 0, c: 0.5 };
 
-export default function RationalCover() {
+export default function RationalCover({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [logEps, setLogEps] = useState(DEF.logEps);
   const [Q, setQ] = useState(DEF.Q);
   const [z, setZ] = useState(DEF.z); // log10 del aumento
@@ -85,9 +88,9 @@ export default function RationalCover() {
   const tickVals = [lo, lo + w / 2, hi];
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
-      hint="Baja $\varepsilon$, sube el denominador máximo y acerca la vista (arrastra sobre el dibujo para desplazarte). La suma de longitudes nunca pasa de $\varepsilon$ y los huecos aparecen a todas las escalas."
+      hint={en?'Lower $\\varepsilon$, raise the maximum denominator and zoom in (drag the diagram to pan). Total length never exceeds $\\varepsilon$ and gaps appear at every scale.':'Baja $\\varepsilon$, sube el denominador máximo y acerca la vista (arrastra sobre el dibujo para desplazarte). La suma de longitudes nunca pasa de $\\varepsilon$ y los huecos aparecen a todas las escalas.'}
       onReset={() => {
         setLogEps(DEF.logEps);
         setQ(DEF.Q);
@@ -96,27 +99,27 @@ export default function RationalCover() {
       }}
       controls={
         <>
-          <Slider label="Longitud total permitida $\varepsilon$" value={logEps} min={-3} max={0} step={0.02} onChange={setLogEps} format={() => num(eps, eps < 0.01 ? 4 : 3)} color="var(--viz-1)" />
-          <Slider label="Denominador máximo $q$" value={Q} min={2} max={30} step={1} onChange={setQ} format={(v) => `${v}  (${rationals(v).length} racionales)`} color="var(--viz-2)" />
-          <Slider label="Aumento" value={z} min={0} max={6} step={0.02} onChange={setZ} format={() => `×${w >= 1e-2 ? Math.round(1 / w) : (1 / w).toExponential(1).replace('e+', '·10^')}`} color="var(--viz-7)" />
-          <Slider label="Centro de la ventana" value={lo + w / 2} min={0} max={1} step={0.0005} onChange={setC} format={(v) => num(v, 4)} color="var(--viz-7)" />
+          <Slider label={en?'Allowed total length $\\varepsilon$':'Longitud total permitida $\\varepsilon$'} value={logEps} min={-3} max={0} step={0.02} onChange={setLogEps} format={() => num(eps, eps < 0.01 ? 4 : 3)} color="var(--viz-1)" />
+          <Slider label={en?'Maximum denominator $q$':'Denominador máximo $q$'} value={Q} min={2} max={30} step={1} onChange={setQ} format={(v) => `${v}  (${rationals(v).length} ${en?'rationals':'racionales'})`} color="var(--viz-2)" />
+          <Slider label={en?'Magnification':'Aumento'} value={z} min={0} max={6} step={0.02} onChange={setZ} format={() => `×${w >= 1e-2 ? Math.round(1 / w) : (1 / w).toExponential(1).replace('e+', '·10^')}`} color="var(--viz-7)" />
+          <Slider label={en?'Window center':'Centro de la ventana'} value={lo + w / 2} min={0} max={1} step={0.0005} onChange={setC} format={(v) => num(v, 4)} color="var(--viz-7)" />
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => zoomTo(0.5, 1)}>Ver todo</Button>
-            <Button onClick={() => zoomTo((biggest[0] + biggest[1]) / 2, 3 * (biggest[1] - biggest[0]))}>Acercar al mayor hueco</Button>
-            <Button onClick={() => zoomTo(1 / 3, 6 * (eps / 2 ** 4))}>Acercar a 1/3</Button>
-            <Button onClick={() => zoomTo(0.5, 6 * (eps / 2 ** 3))}>Acercar a 1/2</Button>
+            <Button onClick={() => zoomTo(0.5, 1)}>{en?'Show all':'Ver todo'}</Button>
+            <Button onClick={() => zoomTo((biggest[0] + biggest[1]) / 2, 3 * (biggest[1] - biggest[0]))}>{en?'Zoom to largest gap':'Acercar al mayor hueco'}</Button>
+            <Button onClick={() => zoomTo(1 / 3, 6 * (eps / 2 ** 4))}>{en?'Zoom to 1/3':'Acercar a 1/3'}</Button>
+            <Button onClick={() => zoomTo(0.5, 6 * (eps / 2 ** 3))}>{en?'Zoom to 1/2':'Acercar a 1/2'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="racionales cubiertos" value={String(N)} />
-          <Readout label="suma de longitudes $\sum \varepsilon/2^n$" value={`${num(sumLen, 5)}  (≤ ε)`} emphasis />
-          <Readout label="medida de la unión en $[0,1]$" value={num(unionLen, 5)} />
-          <Readout label="parte de $[0,1]$ sin cubrir" value={`≥ ${num(1 - eps, 3)}  (real: ${num(1 - unionLen, 5)})`} />
-          <Readout label="en la ventana: sin cubrir" value={`${num((100 * gapLenWin) / w, 2)} %  en ${gapsWin.length} hueco${gapsWin.length === 1 ? '' : 's'}`} color="var(--viz-3)" />
+          <Readout label={en?'rationals covered':'racionales cubiertos'} value={String(N)} />
+          <Readout label={en?'sum of lengths $\\sum \\varepsilon/2^n$':'suma de longitudes $\\sum \\varepsilon/2^n$'} value={`${num(sumLen, 5)}  (≤ ε)`} emphasis />
+          <Readout label={en?'union measure in $[0,1]$':'medida de la unión en $[0,1]$'} value={num(unionLen, 5)} />
+          <Readout label={en?'uncovered part of $[0,1]$':'parte de $[0,1]$ sin cubrir'} value={`≥ ${num(1 - eps, 3)}  (real: ${num(1 - unionLen, 5)})`} />
+          <Readout label={en?'in window: uncovered':'en la ventana: sin cubrir'} value={`${num((100 * gapLenWin) / w, 2)} %  ${en?'in':'en'} ${gapsWin.length} ${en?'gap':'hueco'}${gapsWin.length === 1 ? '' : 's'}`} color="var(--viz-3)" />
           <Callout tone="info">
-            <RichText text="Los racionales son densos y, aun así, caben en una unión de intervalos de longitud total $\le \varepsilon$. Como $\varepsilon$ es arbitrario, $\lambda^*(\mathbb{Q} \cap [0,1]) = 0$." />
+            <RichText text={en?'Rationals are dense yet fit in a union of intervals of total length $\\le \\varepsilon$. As $\\varepsilon$ is arbitrary, $\\lambda^*(\\mathbb{Q} \\cap [0,1]) = 0$.':'Los racionales son densos y, aun así, caben en una unión de intervalos de longitud total $\\le \\varepsilon$. Como $\\varepsilon$ es arbitrario, $\\lambda^*(\\mathbb{Q} \\cap [0,1]) = 0$.'} />
           </Callout>
         </>
       }
@@ -128,15 +131,15 @@ export default function RationalCover() {
           viewBox={`0 0 ${W} ${H}`}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'grab' }}
           role="img"
-          aria-label="Intervalos que cubren los racionales, su unión y los huecos sin cubrir en la ventana actual"
+          aria-label={en?'Intervals covering rationals, their union and uncovered gaps in the current window':'Intervalos que cubren los racionales, su unión y los huecos sin cubrir en la ventana actual'}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={() => (drag.current = null)}
         >
           {[
-            'intervalos de longitud ε/2ⁿ centrados en cada racional (los puntos)',
-            'su unión',
-            `sin cubrir (${gapsWin.length} hueco${gapsWin.length === 1 ? '' : 's'} en la ventana)`,
+            en?'intervals of length ε/2ⁿ centered on each rational (points)':'intervalos de longitud ε/2ⁿ centrados en cada racional (los puntos)',
+            en?'their union':'su unión',
+            `${en?'uncovered':'sin cubrir'} (${gapsWin.length} ${en?'gap':'hueco'}${gapsWin.length === 1 ? '' : 's'} ${en?'in the window':'en la ventana'})`,
           ].map((t, i) => (
             <text key={i} x={PL} y={rowY[i] - 6} fontSize={10.5} fill="var(--ink-2)">
               {t}
@@ -179,17 +182,17 @@ export default function RationalCover() {
         </svg>
         <div style={{ marginTop: '0.2rem', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
           {w < 1 ? (
-            <RichText text={`Ventana $[${lo.toFixed(digits)}, ${hi.toFixed(digits)}]$ de anchura $${w >= 0.01 ? num(w, 3) : w.toExponential(1).replace('e-', '\\cdot 10^{-') + '}'}$: contiene ${ratsWin} racional${ratsWin === 1 ? '' : 'es'} de los ${N} cubiertos. Los intervalos menores de un píxel se dibujan como una raya.`} />
+            <RichText text={`${en?'Window':'Ventana'} $[${lo.toFixed(digits)}, ${hi.toFixed(digits)}]$ ${en?'of width':'de anchura'} $${w >= 0.01 ? num(w, 3) : w.toExponential(1).replace('e-', '\\cdot 10^{-') + '}'}$: contiene ${ratsWin} racional${ratsWin === 1 ? '' : 'es'} de los ${N} cubiertos. Los intervalos menores de un píxel se dibujan como una raya.`} />
           ) : (
-            <RichText text="Vista completa de $[0, 1]$. Los primeros intervalos son grandes, los siguientes se reducen a la mitad cada vez." />
+            <RichText text={en?'Full view of $[0, 1]$. Initial intervals are large; each subsequent one halves.':'Vista completa de $[0, 1]$. Los primeros intervalos son grandes, los siguientes se reducen a la mitad cada vez.'} />
           )}
         </div>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'intervalo $I_n$ de longitud $\\varepsilon/2^n$', color: 'var(--viz-1)', kind: 'area' },
-              { label: 'racional $r_n$', color: 'var(--ink)', kind: 'dot' },
-              { label: 'puntos sin cubrir', color: 'var(--viz-3)', kind: 'area' },
+              { label: en?'interval $I_n$ of length $\\varepsilon/2^n$':'intervalo $I_n$ de longitud $\\varepsilon/2^n$', color: 'var(--viz-1)', kind: 'area' },
+              { label: en?'rational $r_n$':'racional $r_n$', color: 'var(--ink)', kind: 'dot' },
+              { label: en?'uncovered points':'puntos sin cubrir', color: 'var(--viz-3)', kind: 'area' },
             ]}
           />
         </div>

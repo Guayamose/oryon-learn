@@ -35,7 +35,8 @@ const thin = <T,>(a: T[], max: number) => {
   return a.filter((_, i) => i % st === 0 || i === a.length - 1);
 };
 
-export default function OdeVsDiscrete() {
+export default function OdeVsDiscrete({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [r, setR] = useState(3);
   const [logS, setLogS] = useState(-1);
   const [logK, setLogK] = useState(1.7);
@@ -59,8 +60,8 @@ export default function OdeVsDiscrete() {
   const env = r >= 3 && restart === 'none' ? Array.from({ length: 60 }, (_, i) => 1 + (i * (T - 1)) / 59).map((tt) => [tt, ((r - 1) ** 2 * R2) / (2 * tt * tt)] as [number, number]).filter(([, v]) => v < 3) : [];
   const series = [
     ...disc.map((d, i) => ({ name: i === 0 ? 'Nesterov, s' : i === 1 ? 'Nesterov, s/4' : 'Nesterov, s/16', color: discColors[i], points: toSeries(d.ts, d.fs) })),
-    { name: 'EDO', color: 'var(--ink)', points: toSeries(ode.ts, ode.fs) },
-    ...(env.length ? [{ name: 'cota ∝ 1/t²', color: 'var(--ink-3)', points: env, dashed: true }] : []),
+    { name: en ? 'ODE' : 'EDO', color: 'var(--ink)', points: toSeries(ode.ts, ode.fs) },
+    ...(env.length ? [{ name: en ? 'bound ∝ 1/t²' : 'cota ∝ 1/t²', color: 'var(--ink-3)', points: env, dashed: true }] : []),
   ];
 
   const iO = indexAt(ode.ts, t);
@@ -83,6 +84,23 @@ export default function OdeVsDiscrete() {
   const h = narrow ? 240 : 330;
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (restart !== 'none') {
+    status = { tone: 'good', text: `With restart, friction becomes large again whenever the ball starts to rise, cutting off oscillation. The ODE restarted ${ode.restarts} times and the method with step $s$, ${disc[0].restarts}.` };
+  } else if (r < 3) {
+    status = {
+      tone: 'warn',
+      text:
+        r < 2
+          ? 'With $r < 2$ the friction $r/t$ is too weak: energy rises (see the readouts) and on this quadratic $f - f^\\star$ decays only as $t^{-r}$, slower than $1/t^2$.'
+          : 'With $2 \\le r < 3$ the proof of $1/t^2$ no longer holds for arbitrary convex $f$. In this quadratic, where $\\nabla f(x)^\\top x = 2f$, energy still does not grow: lower $r$ below 2 to see it rise.',
+    };
+  } else if (Math.abs(r - 3) < 0.05) {
+    status = { tone: 'info', text: 'With $r = 3$, Nesterov’s value, the energy $E(t) = t^2(f - f^\\star) + 2\\|x + \\tfrac{t}{2}\\dot x - x^\\star\\|^2$ never increases, which yields $f - f^\\star \\le E(0)/t^2$.' };
+  } else {
+    status = { tone: 'info', text: 'More initial friction ($r > 3$) gives the same $1/t^2$ rate and smooths the start, but damping $r/t$ keeps decreasing: sooner or later the direction with curvature $\\mu$ becomes underdamped.' };
+  }
+  } else {
   if (restart !== 'none') {
     status = { tone: 'good', text: `Con reinicio la fricción vuelve a ser enorme cada vez que la bola empieza a subir: se corta la oscilación. La EDO se reinició ${ode.restarts} veces y el método con paso $s$, ${disc[0].restarts}.` };
   } else if (r < 3) {
@@ -98,9 +116,11 @@ export default function OdeVsDiscrete() {
   } else {
     status = { tone: 'info', text: 'Más fricción inicial ($r > 3$) da la misma tasa $1/t^2$ y suaviza el arranque, pero el amortiguamiento $r/t$ sigue decayendo: tarde o temprano la dirección de curvatura $\\mu$ queda subamortiguada.' };
   }
+  }
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setR(3);
         setLogS(-1);
@@ -109,32 +129,32 @@ export default function OdeVsDiscrete() {
         stepper.setPlaying(false);
         stepper.setStep(STEPS);
       }}
-      hint="Pon $r = 3$ y baja el paso: las curvas de Nesterov se pegan a la EDO. Después activa un reinicio y mira desaparecer las ondulaciones de la gráfica."
+      hint={en ? "Set $r = 3$ and reduce the step: Nesterov’s curves approach the ODE. Then enable restart and watch the ripples disappear." : "Pon $r = 3$ y baja el paso: las curvas de Nesterov se pegan a la EDO. Después activa un reinicio y mira desaparecer las ondulaciones de la gráfica."}
       controls={
         <>
-          <Slider label="Fricción $r$ (Nesterov: 3)" value={r} min={1} max={8} step={0.1} onChange={setR} format={(v) => num(v, 1)} color={COL.hb} />
-          <Slider label="Paso $sL$ del método" value={logS} min={-2} max={0} step={0.05} onChange={setLogS} format={(v) => num(Math.pow(10, v), 3)} color={COL.nag} />
+          <Slider label={en ? "Friction $r$ (Nesterov: 3)" : "Fricción $r$ (Nesterov: 3)"} value={r} min={1} max={8} step={0.1} onChange={setR} format={(v) => num(v, 1)} color={COL.hb} />
+          <Slider label={en ? "Method step $sL$" : "Paso $sL$ del método"} value={logS} min={-2} max={0} step={0.05} onChange={setLogS} format={(v) => num(Math.pow(10, v), 3)} color={COL.nag} />
           <Slider label="$\kappa = L/\mu$" value={logK} min={1} max={2.6} step={0.01} onChange={setLogK} format={(v) => num(Math.pow(10, v), 0)} />
           <Segmented<Restart>
-            label="Reinicio adaptativo"
+            label={en ? "Adaptive restart" : "Reinicio adaptativo"}
             value={restart}
             onChange={setRestart}
             options={[
-              { value: 'none', label: 'Ninguno' },
-              { value: 'function', label: 'Por función' },
-              { value: 'gradient', label: 'Por gradiente' },
+              { value: 'none', label: en ? 'None' : 'Ninguno' },
+              { value: 'function', label: en ? 'By function' : 'Por función' },
+              { value: 'gradient', label: en ? 'By gradient' : 'Por gradiente' },
             ]}
           />
-          <Player stepper={stepper} label={() => `t = ${num(t, 1)}`} />
+          <Player locale={locale} stepper={stepper} label={() => `t = ${num(t, 1)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="$f(\vb{x}(t)) - f^\star$ en la EDO" value={sci(ode.fs[iO])} color="var(--ink)" emphasis />
-          <Readout label="$f(\vb{x}_k) - f^\star$ del método con paso $s$" value={sci(d0.fs[iD])} color={COL.nag} emphasis />
-          <Readout label="Iteraciones del método en que $f$ sube" value={String(rises)} />
-          <Readout label="$E(t)/E(0)$ en la EDO" value={Number.isFinite(E) ? num(E / E0, 4) : 'n/d'} />
-          <Readout label="Mayor subida de $E$ hasta ahora" value={Number.isFinite(E) ? (eMaxRise < 1e-7 ? '0 (no crece)' : sci(eMaxRise)) : 'n/d'} />
+          <Readout label={en ? "$f(\\vb{x}(t)) - f^\\star$ in the ODE" : "$f(\\vb{x}(t)) - f^\\star$ en la EDO"} value={sci(ode.fs[iO])} color="var(--ink)" emphasis />
+          <Readout label={en ? "$f(\\vb{x}_k) - f^\\star$ for the method with step $s$" : "$f(\\vb{x}_k) - f^\\star$ del método con paso $s$"} value={sci(d0.fs[iD])} color={COL.nag} emphasis />
+          <Readout label={en ? "Method iterations where $f$ rises" : "Iteraciones del método en que $f$ sube"} value={String(rises)} />
+          <Readout label={en ? "$E(t)/E(0)$ in the ODE" : "$E(t)/E(0)$ en la EDO"} value={Number.isFinite(E) ? num(E / E0, 4) : (en ? 'n/a' : 'n/d')} />
+          <Readout label={en ? "Largest increase in $E$ so far" : "Mayor subida de $E$ hasta ahora"} value={Number.isFinite(E) ? (eMaxRise < 1e-7 ? (en ? '0 (no increase)' : '0 (no crece)') : sci(eMaxRise)) : (en ? 'n/a' : 'n/d')} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -143,7 +163,7 @@ export default function OdeVsDiscrete() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1.1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-0.55, 1.2]} y={[-1.15, 1.15]} height={h} grid={false} ticks={false} ariaLabel="Trayectorias de la EDO y del método de Nesterov sobre las curvas de nivel">
+          <Plot x={[-0.55, 1.2]} y={[-1.15, 1.15]} height={h} grid={false} ticks={false} ariaLabel={en ? "ODE and Nesterov trajectories on the contours" : "Trayectorias de la EDO y del método de Nesterov sobre las curvas de nivel"}>
             <Contours f={(x, y) => fQ(q, [x, y])} levels={levels} color="var(--viz-4)" width={1} />
             <Curve points={thin(ode.xs.slice(0, iO + 1), 500)} color="var(--ink)" width={2.25} />
             <Curve points={thin(d0.xs.slice(0, iD + 1), 500)} color={COL.nag} width={1.75} />
@@ -158,8 +178,8 @@ export default function OdeVsDiscrete() {
             height={h}
             marker={t}
             series={series}
-            x={{ label: 'tiempo t = k√s', domain: [0, T] }}
-            y={{ label: 'f(x) − f* (escala log)', log: true, domain: [1e-12, 2] }}
+            x={{ label: en ? 'time t = k√s' : 'tiempo t = k√s', domain: [0, T] }}
+            y={{ label: en ? 'f(x) − f* (log scale)' : 'f(x) − f* (escala log)', log: true, domain: [1e-12, 2] }}
           />
         </div>
       </div>

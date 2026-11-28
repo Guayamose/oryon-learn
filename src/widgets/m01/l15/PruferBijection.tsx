@@ -1,4 +1,5 @@
 import { useMemo, useState, type CSSProperties } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Button, Readout, Segmented, Player, useStepper, RichText, useWidth, useNarrow, rng, r2 } from '@/widgets/kit';
 import { MATH_FONT, pruferDecode, pruferEncode, layoutRooted, ek } from './lib';
 
@@ -30,7 +31,8 @@ const groupInt = (x: number) => String(x).replace(/\B(?=(\d{3})+(?!\d))/g, ' '
 const C_LEAF = 'var(--viz-8)';
 const C_NB = 'var(--viz-1)';
 
-export default function PruferBijection() {
+export default function PruferBijection({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(7);
   const [seq, setSeq] = useState<number[]>(DEFAULTS[7]);
   const [mode, setMode] = useState<Mode>('enc');
@@ -107,6 +109,13 @@ export default function PruferBijection() {
   const seqCurrent = (i: number) => act !== null && !isFinal && i === s - 1;
 
   const narrative = (() => {
+    if (en) {
+      if (summary) return 'A tree and its Prüfer sequence. Play to see how each is obtained from the other.';
+      if (s === 0) return mode === 'enc' ? 'Complete tree. At each step remove the **smallest labeled leaf** and record its neighbor.' : 'Complete sequence and no edges. A vertex becomes available as a leaf when it no longer appears in the remaining sequence.';
+      if (isFinal) return `Two vertices remain, ${act!.leaf} and ${act!.nb}: the last edge joins them. ${mode === 'enc' ? 'The sequence is complete.' : 'The tree is complete.'}`;
+      const cands = act!.candidates.join(', ');
+      return mode === 'enc' ? `Leaves now: ${cands}. The smallest is **${act!.leaf}**; its neighbor ${act!.nb} is recorded at position ${s}.` : `Vertices no longer in the remainder and not yet used: ${cands}. The smallest, **${act!.leaf}**, joins ${act!.nb}, the first remaining number.`;
+    }
     if (summary) return 'Un árbol y su sucesión de Prüfer. Pulsa reproducir para ver cómo se obtiene uno del otro.';
     if (s === 0)
       return mode === 'enc'
@@ -123,24 +132,25 @@ export default function PruferBijection() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Cambia los números de la sucesión con las flechas: el árbol cambia en directo. Reproduce la animación en los dos sentidos."
+      hint={en ? 'Change the sequence numbers with the arrows: the tree updates live. Play the animation in both directions.' : 'Cambia los números de la sucesión con las flechas: el árbol cambia en directo. Reproduce la animación en los dos sentidos.'}
       controls={
         <>
           <Segmented
-            label="Sentido"
+            label={en ? 'Direction' : 'Sentido'}
             value={mode}
             onChange={(m) => {
               setMode(m);
               stepper.reset();
             }}
             options={[
-              { value: 'enc', label: 'Codificar' },
-              { value: 'dec', label: 'Decodificar' },
+              { value: 'enc', label: en ? 'Encode' : 'Codificar' },
+              { value: 'dec', label: en ? 'Decode' : 'Decodificar' },
             ]}
           />
           <Slider
-            label="Vértices $n$"
+            label={en ? 'Vertices $n$' : 'Vértices $n$'}
             value={n}
             min={3}
             max={9}
@@ -158,7 +168,7 @@ export default function PruferBijection() {
                 edit(Array.from({ length: n - 2 }, () => 1 + Math.floor(r() * n)));
               }}
             >
-              Aleatoria
+              {en ? 'Random' : 'Aleatoria'}
             </Button>
             <Button
               onClick={() => {
@@ -169,26 +179,26 @@ export default function PruferBijection() {
                 if (i >= 0) next[i]++;
                 edit(next);
               }}
-              title="Siguiente sucesión en orden lexicográfico"
+              title={en ? 'Next sequence in lexicographic order' : 'Siguiente sucesión en orden lexicográfico'}
             >
-              Siguiente
+              {en ? 'Next' : 'Siguiente'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Árbol número" value={`${groupInt(index)} de ${groupInt(totalTrees)}`} />
-          <Readout label={`$n^{n-2}$ con $n = ${n}$`} value={groupInt(totalTrees)} />
-          <Readout label="Hojas (no aparecen)" value={Array.from({ length: n }, (_, i) => i + 1).filter((v) => counts[v] === 0).join(', ')} />
-          <Readout label="codificar(decodificar(s)) = s" value={roundTrip ? 'sí' : 'no'} emphasis={roundTrip} />
+          <Readout label={en ? 'Tree number' : 'Árbol número'} value={`${groupInt(index)} ${en ? 'of' : 'de'} ${groupInt(totalTrees)}`} />
+          <Readout label={`$n^{n-2}$ ${en ? 'with' : 'con'} $n = ${n}$`} value={groupInt(totalTrees)} />
+          <Readout label={en ? 'Leaves (absent from sequence)' : 'Hojas (no aparecen)'} value={Array.from({ length: n }, (_, i) => i + 1).filter((v) => counts[v] === 0).join(', ')} />
+          <Readout label={en ? 'encode(decode(s)) = s' : 'codificar(decodificar(s)) = s'} value={roundTrip ? (en ? 'yes' : 'sí') : 'no'} emphasis={roundTrip} />
         </>
       }
     >
       {/* sucesión */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.3rem' }}>
         <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
-          <RichText text="Sucesión de Prüfer $s$" />
+          <RichText text={en ? 'Prüfer sequence $s$' : 'Sucesión de Prüfer $s$'} />
         </span>
         <div style={{ display: 'flex', gap: '0.25rem' }}>
           {seq.map((v, i) => {
@@ -197,7 +207,7 @@ export default function PruferBijection() {
             const used = seqConsumed(i);
             return (
               <div key={i} style={{ display: 'grid', justifyItems: 'center', width: boxW }}>
-                <button type="button" aria-label={`subir la posición ${i + 1}`} onClick={() => bump(i, 1)} style={arrowBtn}>
+                <button type="button" aria-label={`${en ? 'increase position' : 'subir la posición'} ${i + 1}`} onClick={() => bump(i, 1)} style={arrowBtn}>
                   ▲
                 </button>
                 <div
@@ -216,7 +226,7 @@ export default function PruferBijection() {
                 >
                   {v}
                 </div>
-                <button type="button" aria-label={`bajar la posición ${i + 1}`} onClick={() => bump(i, -1)} style={arrowBtn}>
+                <button type="button" aria-label={`${en ? 'decrease position' : 'bajar la posición'} ${i + 1}`} onClick={() => bump(i, -1)} style={arrowBtn}>
                   ▼
                 </button>
               </div>
@@ -224,9 +234,9 @@ export default function PruferBijection() {
           })}
         </div>
       </div>
-      <Player stepper={stepper} label={(k) => (k === 0 ? 'inicio' : k === n ? 'completo' : k === n - 1 ? 'última arista' : `paso ${k} de ${n - 2}`)} />
+      <Player locale={locale} stepper={stepper} label={(k) => (k === 0 ? (en ? 'start' : 'inicio') : k === n ? (en ? 'complete' : 'completo') : k === n - 1 ? (en ? 'last edge' : 'última arista') : `${en ? 'step' : 'paso'} ${k} ${en ? 'of' : 'de'} ${n - 2}`)} />
       <div ref={boxRef} style={{ width: '100%', marginTop: '0.3rem' }}>
-        <svg width={W} height={H} role="img" aria-label={`Árbol etiquetado con ${n} vértices: ${edges.map(([a, b]) => `${a}-${b}`).join(', ')}`} style={{ display: 'block' }}>
+        <svg width={W} height={H} role="img" aria-label={`${en ? 'Labeled tree with' : 'Árbol etiquetado con'} ${n} ${en ? 'vertices' : 'vértices'}: ${edges.map(([a, b]) => `${a}-${b}`).join(', ')}`} style={{ display: 'block' }}>
           {edges.map(([a, b]) => {
             const k = ek(a, b);
             const isAct = k === actEdge;
@@ -283,21 +293,21 @@ export default function PruferBijection() {
       {/* grados frente a apariciones */}
       <div style={{ marginTop: '0.35rem', border: '1px solid var(--line)', borderRadius: 10, padding: '0.45rem 0.55rem', background: 'var(--surface-2)', overflowX: 'auto' }}>
         <div style={{ display: 'grid', gridTemplateColumns: `minmax(0, 6.2rem) repeat(${n}, minmax(1.6rem, 1fr))`, gap: '0.15rem 0.2rem', fontSize: '0.8rem', alignItems: 'center', minWidth: 0 }}>
-          <span style={{ color: 'var(--ink-2)' }}>vértice</span>
+          <span style={{ color: 'var(--ink-2)' }}>{en ? 'vertex' : 'vértice'}</span>
           {Array.from({ length: n }, (_, i) => (
             <span key={`v${i}`} style={{ textAlign: 'center', font: `15px ${MATH_FONT}`, color: 'var(--ink)' }}>
               {i + 1}
             </span>
           ))}
           <span style={{ color: 'var(--ink-2)' }}>
-            <RichText text="veces en $s$" />
+            <RichText text={en ? 'occurrences in $s$' : 'veces en $s$'} />
           </span>
           {Array.from({ length: n }, (_, i) => (
             <span key={`c${i}`} style={{ textAlign: 'center', fontFamily: 'var(--font-mono)', color: counts[i + 1] === 0 ? C_LEAF : 'var(--ink)', fontWeight: 650 }}>
               {counts[i + 1]}
             </span>
           ))}
-          <span style={{ color: 'var(--ink-2)' }}>grado</span>
+          <span style={{ color: 'var(--ink-2)' }}>{en ? 'degree' : 'grado'}</span>
           {Array.from({ length: n }, (_, i) => (
             <span key={`d${i}`} style={{ textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--ink)', fontWeight: 650 }}>
               {deg[i + 1]}
@@ -305,7 +315,7 @@ export default function PruferBijection() {
           ))}
         </div>
         <div style={{ fontSize: '0.76rem', color: 'var(--ink-2)', marginTop: '0.3rem' }}>
-          <RichText text="Siempre $\operatorname{grado}(v) = 1 + $ (veces que $v$ aparece en $s$). En rojo, las hojas." />
+          <RichText text={en ? 'Always $\\operatorname{degree}(v) = 1 + $ (number of times $v$ appears in $s$). Leaves are red.' : 'Siempre $\\operatorname{grado}(v) = 1 + $ (veces que $v$ aparece en $s$). En rojo, las hojas.'} />
         </div>
       </div>
     </Widget>

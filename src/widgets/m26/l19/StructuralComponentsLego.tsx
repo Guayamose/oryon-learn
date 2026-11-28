@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { LineChart, Readout, Select, Slider, Toggle, Widget, num, type Vec2 } from '@/widgets/kit';
 
@@ -134,7 +136,8 @@ function matrixText(matrix: Matrix): string {
 }
 
 /** Apila componentes y observa sus matrices y sus estimaciones suavizadas. */
-export default function StructuralComponentsLego() {
+export default function StructuralComponentsLego({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [slope, setSlope] = useState(true);
   const [period, setPeriod] = useState('12');
   const [harmonics, setHarmonics] = useState(3);
@@ -152,37 +155,37 @@ export default function StructuralComponentsLego() {
   const trend = slope ? projection(fit, () => select([1])) : null;
   const raw: Vec2[] = PASSENGERS.map((v, t) => [t + 1, Math.log(v)]);
   const periodChange = (value: string) => { setPeriod(value); setHarmonics((old) => Math.min(old, Math.floor(Number(value) / 2))); };
-  return <Widget layout="bottom" hint="Añade componentes y observa cómo cambian las matrices y el reparto de la señal suavizada."
+  return <Widget locale={locale} layout="bottom" hint={tr("Añade componentes y observa cómo cambian las matrices y el reparto de la señal suavizada.")}
     onReset={() => { setSlope(true); setPeriod('12'); setHarmonics(3); setRegression(false); setObsSd(0.05); setMonth(72); }}
     controls={<>
-      <Toggle label="Pendiente local" checked={slope} onChange={setSlope} />
-      <Toggle label="Regresor escalón ilustrativo" checked={regression} onChange={setRegression} />
-      <Select label="Periodo s en meses" value={period} onChange={periodChange} options={[{ value: '5', label: '5' }, { value: '6', label: '6' }, { value: '12', label: '12' }, { value: '13', label: '13' }]} />
-      <Slider label="Armónicos k" value={k} min={0} max={Math.floor(s / 2)} step={1} onChange={setHarmonics} />
-      <Slider label="Desviación observacional" value={obsSd} min={0.01} max={0.15} step={0.01} onChange={setObsSd} />
-      <Slider label="Mes para mostrar Zₜ" value={month} min={1} max={144} step={1} onChange={setMonth} />
+      <Toggle label={tr("Pendiente local")} checked={slope} onChange={setSlope} />
+      <Toggle label={tr("Regresor escalón ilustrativo")} checked={regression} onChange={setRegression} />
+      <Select label={tr("Periodo s en meses")} value={period} onChange={periodChange} options={[{ value: '5', label: '5' }, { value: '6', label: '6' }, { value: '12', label: '12' }, { value: '13', label: '13' }]} />
+      <Slider label={tr("Armónicos k")} value={k} min={0} max={Math.floor(s / 2)} step={1} onChange={setHarmonics} />
+      <Slider label={tr("Desviación observacional")} value={obsSd} min={0.01} max={0.15} step={0.01} onChange={setObsSd} />
+      <Slider label={tr("Mes para mostrar Zₜ")} value={month} min={1} max={144} step={1} onChange={setMonth} />
     </>}
     readouts={<>
-      <Readout label="Dimensión del estado" value={String(n)} />
-      <Readout label="Frecuencias estacionales" value={String(k)} />
-      <Readout label="Log-verosimilitud aproximada" value={num(fit.loglik, 2)} />
-      <Readout label="Señal suavizada, mes 144" value={num(signal.points[143][1], 4)} />
+      <Readout label={tr("Dimensión del estado")} value={String(n)} />
+      <Readout label={tr("Frecuencias estacionales")} value={String(k)} />
+      <Readout label={tr("Log-verosimilitud aproximada")} value={num(fit.loglik, 2)} />
+      <Readout label={tr("Señal suavizada, mes 144")} value={num(signal.points[143][1], 4)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Datos reales: logaritmo de AirPassengers mensual, 1949 a 1960, miles de pasajeros. <a href="https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/AirPassengers.html" target="_blank" rel="noreferrer">Fuente: R Datasets</a>. El ajuste usa toda la muestra y no es una predicción fuera de muestra.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Modelo: aₜ=T aₜ₋₁+Rηₜ, yₜ=Zₜaₜ+εₜ, con Var(η)=Q y Var(ε)=σ². Nivel y estacionalidad reciben varianzas 0,0003 y 0,0001 por estado; pendiente 0,00001; el coeficiente del escalón es constante. La inicialización usa a₀=0, P₀=10 000 I: es difusa aproximada. Las varianzas son elecciones explícitas, no estimaciones.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El indicador ficticio vale 0 hasta el mes 72 y 1 a partir del 73; sirve para explorar una intervención hipotética, sin interpretación causal. El nivel y el coeficiente pueden repartirse la señal de maneras inciertas. Los armónicos usan rotaciones de 2πj/s; si s es par, el último armónico j=s/2 tiene un único estado alternante.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Datos reales: logaritmo de AirPassengers mensual, 1949 a 1960, miles de pasajeros.")}{" "}<a href="https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/AirPassengers.html" target="_blank" rel="noreferrer">{""}{tr("Fuente: R Datasets")}{""}</a>{""}{tr(". El ajuste usa toda la muestra y no es una predicción fuera de muestra.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Modelo: aₜ=T aₜ₋₁+Rηₜ, yₜ=Zₜaₜ+εₜ, con Var(η)=Q y Var(ε)=σ². Nivel y estacionalidad reciben varianzas 0,0003 y 0,0001 por estado; pendiente 0,00001; el coeficiente del escalón es constante. La inicialización usa a₀=0, P₀=10 000 I: es difusa aproximada. Las varianzas son elecciones explícitas, no estimaciones.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El indicador ficticio vale 0 hasta el mes 72 y 1 a partir del 73; sirve para explorar una intervención hipotética, sin interpretación causal. El nivel y el coeficiente pueden repartirse la señal de maneras inciertas. Los armónicos usan rotaciones de 2πj/s; si s es par, el último armónico j=s/2 tiene un único estado alternante.")}{""}</p>
     <details style={{ margin: '0.8rem 0', minWidth: 0 }}>
-      <summary>Ver matrices y orden de los estados</summary>
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Estados: {model.names.join(', ')}. Z corresponde al mes {month}; R es identidad. Q muestra las varianzas de las perturbaciones, con cero para un coeficiente fijo. H=σ²={num(obsSd * obsSd, 4)}.</p>
+      <summary>{""}{tr("Ver matrices y orden de los estados")}{""}</summary>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Estados:")}{" "}{model.names.map(tr).join(', ')}{""}{tr(". Z corresponde al mes")}{" "}{month}{""}{tr("; R es identidad. Q muestra las varianzas de las perturbaciones, con cero para un coeficiente fijo. H=σ²=")}{""}{num(obsSd * obsSd, 4)}.</p>
       <div style={{ overflowX: 'auto', maxWidth: '100%' }}><pre style={{ fontSize: '0.72rem', lineHeight: 1.45 }}>{`T =\n${matrixText(model.T)}\n\nZₜ =\n${matrixText([design(model, month - 1)])}\n\nR =\n${matrixText(model.R)}\n\nQ =\n${matrixText(model.Q)}`}</pre></div>
     </details>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Las bandas al 95 % son marginales para la señal o componente latente, condicionadas a los parámetros fijados. La banda de la señal incluye las covarianzas entre componentes y no incluye ruido observacional futuro.</p>
-    <LineChart series={[{ name: 'Log de datos', points: raw, color: 'var(--ink-2)' }, { name: 'Señal suavizada', ...signal, color: 'var(--viz-1)' }]} x={{ label: 'Mes', domain: [1, 144] }} height={240} hover={false} endDots={false} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Las bandas al 95 % son marginales para la señal o componente latente, condicionadas a los parámetros fijados. La banda de la señal incluye las covarianzas entre componentes y no incluye ruido observacional futuro.")}{""}</p>
+    <LineChart series={[{ name: tr("Log de datos"), points: raw, color: 'var(--ink-2)' }, { name: tr("Señal suavizada"), ...signal, color: 'var(--viz-1)' }]} x={{ label: tr("Mes"), domain: [1, 144] }} height={240} hover={false} endDots={false} />
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 20rem), 1fr))', gap: '1rem' }}>
-      <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Nivel suavizado</p><LineChart series={[{ name: 'Nivel', ...level, color: 'var(--viz-1)' }]} x={{ label: 'Mes', domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>
-      {trend && <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Pendiente suavizada</p><LineChart series={[{ name: 'Pendiente', ...trend, color: 'var(--viz-2)' }]} x={{ label: 'Mes', domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>}
-      {k > 0 && <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Estacionalidad suavizada</p><LineChart series={[{ name: 'Estacionalidad', ...seasonal, color: 'var(--viz-3)' }]} x={{ label: 'Mes', domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>}
-      {regression && <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Efecto del escalón suavizado</p><LineChart series={[{ name: 'Efecto del escalón', ...reg, color: 'var(--viz-4)' }]} x={{ label: 'Mes', domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>}
+      <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Nivel suavizado")}{""}</p><LineChart series={[{ name: tr("Nivel"), ...level, color: 'var(--viz-1)' }]} x={{ label: tr("Mes"), domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>
+      {trend && <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Pendiente suavizada")}{""}</p><LineChart series={[{ name: tr("Pendiente"), ...trend, color: 'var(--viz-2)' }]} x={{ label: tr("Mes"), domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>}
+      {k > 0 && <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Estacionalidad suavizada")}{""}</p><LineChart series={[{ name: tr("Estacionalidad"), ...seasonal, color: 'var(--viz-3)' }]} x={{ label: tr("Mes"), domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>}
+      {regression && <div style={{ minWidth: 0 }}><p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Efecto del escalón suavizado")}{""}</p><LineChart series={[{ name: tr("Efecto del escalón"), ...reg, color: 'var(--viz-4)' }]} x={{ label: tr("Mes"), domain: [1, 144] }} height={210} hover={false} endDots={false} /></div>}
     </div>
   </Widget>;
 }

@@ -27,7 +27,8 @@ const INIT = { mode: 'radial' as Mode, t: 1, h: 1.45, kind: 'elipse' as ConicKin
 const S2 = Math.SQRT2;
 const phi = (p: P2) => [1, S2 * p[0], S2 * p[1], p[0] * p[0], S2 * p[0] * p[1], p[1] * p[1]];
 
-export default function KernelLift3D() {
+export default function KernelLift3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const t = useThemeTokens();
   const [mode, setMode] = useState<Mode>(INIT.mode);
@@ -99,20 +100,20 @@ export default function KernelLift3D() {
 
   const disc = conic.B * conic.B - 4 * conic.A * conic.Cq;
   const scaleTerm = Math.max(Math.abs(conic.A), Math.abs(conic.B), Math.abs(conic.Cq)) ** 2;
-  const conicType = Math.abs(disc) < 0.02 * scaleTerm ? 'casi parábola' : disc < 0 ? 'elipse' : 'hipérbola';
+  const conicType = Math.abs(disc) < 0.02 * scaleTerm ? (en ? 'nearly a parabola' : 'casi parábola') : disc < 0 ? (en ? 'ellipse' : 'elipse') : (en ? 'hyperbola' : 'hipérbola');
   const norm = Math.max(Math.abs(conic.A), Math.abs(conic.Cq), Math.abs(conic.B)) || 1;
   const cf = (v: number) => sn(v / norm, 2);
 
   const msg =
     mode === 'radial'
       ? lift < 0.05
-        ? { tone: 'info' as const, text: 'Sin elevar, ningún plano (ninguna recta en el plano) separa un anillo del otro. Sube la elevación.' }
+        ? { tone: 'info' as const, text: (en ? 'Without lifting, no plane (no line in the plane) separates the rings. Increase elevation.' : 'Sin elevar, ningún plano (ninguna recta en el plano) separa un anillo del otro. Sube la elevación.') }
         : radial === 1
-          ? { tone: 'good' as const, text: `El plano $z = ${num(h, 2)}$ separa las dos clases; abajo, su corte con la superficie se proyecta en el círculo $t\\,(x_1^2 + x_2^2) = h$, de radio ${num(rad, 2)}.` }
-          : { tone: 'info' as const, text: `El plano $z = ${num(h, 2)}$ clasifica bien el ${pct(radial, 1)}. Muévelo hasta que separe las dos nubes.` }
+          ? { tone: 'good' as const, text: (en ? `The plane $z = ${num(h, 2)}$ separates both classes; below, its intersection with the surface projects to the circle $t\\,(x_1^2 + x_2^2) = h$, with radius ${num(rad, 2)}.` : `El plano $z = ${num(h, 2)}$ separa las dos clases; abajo, su corte con la superficie se proyecta en el círculo $t\\,(x_1^2 + x_2^2) = h$, de radio ${num(rad, 2)}.`) }
+          : { tone: 'info' as const, text: (en ? `The plane $z = ${num(h, 2)}$ correctly classifies ${pct(radial, 1)}. Move it until it separates both clouds.` : `El plano $z = ${num(h, 2)}$ clasifica bien el ${pct(radial, 1)}. Muévelo hasta que separe las dos nubes.`) }
       : {
           tone: 'info' as const,
-          text: `La frontera $${cf(conic.A)}x_1^2 ${conic.B / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.B / norm), 2)}x_1x_2 ${conic.Cq / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.Cq / norm), 2)}x_2^2 ${conic.Dl / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.Dl / norm), 2)}x_1 ${conic.E / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.E / norm), 2)}x_2 ${conic.F / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.F / norm), 2)} = 0$ es una ${conicType} ($B^2 - 4AC ${disc < 0 ? '<' : '>'} 0$).`,
+          text: (en ? `The boundary $${cf(conic.A)}x_1^2 ${conic.B / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.B / norm), 2)}x_1x_2 ${conic.Cq / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.Cq / norm), 2)}x_2^2 ${conic.Dl / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.Dl / norm), 2)}x_1 ${conic.E / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.E / norm), 2)}x_2 ${conic.F / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.F / norm), 2)} = 0$ is a ${conicType} ($B^2 - 4AC ${disc < 0 ? '<' : '>'} 0$).` : `La frontera $${cf(conic.A)}x_1^2 ${conic.B / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.B / norm), 2)}x_1x_2 ${conic.Cq / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.Cq / norm), 2)}x_2^2 ${conic.Dl / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.Dl / norm), 2)}x_1 ${conic.E / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.E / norm), 2)}x_2 ${conic.F / norm >= 0 ? '+' : '−'} ${sn(Math.abs(conic.F / norm), 2)} = 0$ es una ${conicType} ($B^2 - 4AC ${disc < 0 ? '<' : '>'} 0$).`),
         };
 
   return (
@@ -123,31 +124,31 @@ export default function KernelLift3D() {
         setH(INIT.h);
         setKind(INIT.kind);
       }}
-      hint="Gira la escena arrastrando. En el modo radial, baja la elevación a 0 y vuelve a subirla; mueve la altura del plano."
+      hint={en ? "Drag to rotate the scene. In radial mode, lower elevation to 0 and raise it again; change the plane height." : "Gira la escena arrastrando. En el modo radial, baja la elevación a 0 y vuelve a subirla; mueve la altura del plano."}
       controls={
         <>
           <Segmented
-            label="Espacio de características"
+            label={en ? "Feature space" : "Espacio de características"}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'radial', label: '(x₁, x₂, x₁² + x₂²)' },
-              { value: 'cuadratico', label: 'Grado 2 completo' },
+              { value: 'cuadratico', label: en ? "Full degree 2" : "Grado 2 completo" },
             ]}
           />
           {mode === 'radial' ? (
-            <ControlGroup title="Levantamiento">
-              <Slider label="Elevación $t$ en $z = t\,(x_1^2 + x_2^2)$" value={lift} min={0} max={1} step={0.01} onChange={setLift} />
-              <Slider label="Altura del plano $h$" value={h} min={0.2} max={4} step={0.01} onChange={setH} color="var(--viz-5)" />
+            <ControlGroup title={en ? "Lifting" : "Levantamiento"}>
+              <Slider label={en ? "Elevation $t$ in $z = t\\,(x_1^2 + x_2^2)$" : "Elevación $t$ en $z = t\\,(x_1^2 + x_2^2)$"} value={lift} min={0} max={1} step={0.01} onChange={setLift} />
+              <Slider label={en ? "Plane height $h$" : "Altura del plano $h$"} value={h} min={0.2} max={4} step={0.01} onChange={setH} color="var(--viz-5)" />
             </ControlGroup>
           ) : (
             <Segmented
-              label="Datos"
+              label={en ? "Data" : "Datos"}
               value={kind}
               onChange={setKind}
               options={[
-                { value: 'elipse', label: 'Elipse inclinada' },
-                { value: 'xor', label: 'Signo de x₁x₂' },
+                { value: 'elipse', label: en ? "Tilted ellipse" : "Elipse inclinada" },
+                { value: 'xor', label: en ? "Sign of x₁x₂" : "Signo de x₁x₂" },
               ]}
             />
           )}
@@ -156,19 +157,19 @@ export default function KernelLift3D() {
       readouts={
         mode === 'radial' ? (
           <>
-            <Readout label="Exactitud del plano $z = h$" value={pct(radial, 1)} emphasis />
-            <Readout label="Radio del círculo proyectado $\sqrt{h/t}$" value={Number.isFinite(rad) ? num(rad, 2) : 'ninguno'} />
-            <Readout label="Dimensión" value="de 2 a 3" />
+            <Readout label={en ? "Accuracy of plane $z = h$" : "Exactitud del plano $z = h$"} value={pct(radial, 1)} emphasis />
+            <Readout label={en ? "Radius of projected circle $\\sqrt{h/t}$" : "Radio del círculo proyectado $\\sqrt{h/t}$"} value={Number.isFinite(rad) ? num(rad, 2) : (en ? 'none' : 'ninguno')} />
+            <Readout label={en ? "Dimension" : "Dimensión"} value={en ? "from 2 to 3" : "de 2 a 3"} />
             <Callout tone={msg.tone}>
               <RichText text={msg.text} />
             </Callout>
           </>
         ) : (
           <>
-            <Readout label="Exactitud de entrenamiento" value={pct(conic.acc, 1)} emphasis />
-            <Readout label="Vectores soporte" value={`${conic.nSV} de ${conic.X.length}`} />
-            <Readout label="$k(\vb{x}_1, \vb{x}_2)$ y $\phi(\vb{x}_1)\T\phi(\vb{x}_2)$" value={`${num(conic.k01, 4)} y ${num(conic.ph01, 4)}`} />
-            <Readout label="Discriminante $B^2 - 4AC$ (normalizado)" value={sn(disc / norm / norm, 3)} />
+            <Readout label={en ? "Training accuracy" : "Exactitud de entrenamiento"} value={pct(conic.acc, 1)} emphasis />
+            <Readout label={en ? "Support vectors" : "Vectores soporte"} value={`${conic.nSV} ${en ? 'of' : 'de'} ${conic.X.length}`} />
+            <Readout label={en ? "$k(\\vb{x}_1, \\vb{x}_2)$ and $\\phi(\\vb{x}_1)\\T\\phi(\\vb{x}_2)$" : "$k(\\vb{x}_1, \\vb{x}_2)$ y $\\phi(\\vb{x}_1)\\T\\phi(\\vb{x}_2)$"} value={`${num(conic.k01, 4)} ${en ? 'and' : 'y'} ${num(conic.ph01, 4)}`} />
+            <Readout label={en ? "Discriminant $B^2 - 4AC$ (normalized)" : "Discriminante $B^2 - 4AC$ (normalizado)"} value={sn(disc / norm / norm, 3)} />
             <Callout tone={msg.tone}>
               <RichText text={msg.text} />
             </Callout>
@@ -181,20 +182,20 @@ export default function KernelLift3D() {
           items={
             mode === 'radial'
               ? [
-                  { label: 'clase +1 (anillo interior)', color: 'var(--viz-2)', kind: 'dot' },
-                  { label: 'clase −1 (anillo exterior)', color: 'var(--viz-1)', kind: 'dot' },
-                  { label: 'plano $z = h$ y su círculo', color: 'var(--viz-5)', kind: 'line' },
+                  { label: en ? "class +1 (inner ring)" : "clase +1 (anillo interior)", color: 'var(--viz-2)', kind: 'dot' },
+                  { label: en ? "class −1 (outer ring)" : "clase −1 (anillo exterior)", color: 'var(--viz-1)', kind: 'dot' },
+                  { label: en ? "plane $z = h$ and its circle" : "plano $z = h$ y su círculo", color: 'var(--viz-5)', kind: 'line' },
                 ]
               : [
-                  { label: 'clase +1', color: 'var(--viz-2)', kind: 'dot' },
-                  { label: 'clase −1', color: 'var(--viz-1)', kind: 'dot' },
-                  { label: 'superficie $z = f(\\vb{x})$', color: 'var(--seq-400)', kind: 'area' },
-                  { label: 'frontera $f(\\vb{x}) = 0$', color: 'var(--viz-5)', kind: 'line' },
+                  { label: en ? "class +1" : "clase +1", color: 'var(--viz-2)', kind: 'dot' },
+                  { label: en ? "class −1" : "clase −1", color: 'var(--viz-1)', kind: 'dot' },
+                  { label: en ? 'surface $z = f(\\vb{x})$' : 'superficie $z = f(\\vb{x})$', color: 'var(--seq-400)', kind: 'area' },
+                  { label: en ? 'boundary $f(\\vb{x}) = 0$' : 'frontera $f(\\vb{x}) = 0$', color: 'var(--viz-5)', kind: 'line' },
                 ]
           }
         />
       </div>
-      <Scene3D height={narrow ? 330 : 400} extent={EXT} axisLabels={false} camera={narrow ? [6.2, -7.4, 5.4] : [5.4, -6.6, 4.6]} ariaLabel="Datos del plano elevados a un espacio de características de tres dimensiones">
+      <Scene3D height={narrow ? 330 : 400} extent={EXT} axisLabels={false} camera={narrow ? [6.2, -7.4, 5.4] : [5.4, -6.6, 4.6]} ariaLabel={en ? "Plane data lifted to a three-dimensional feature space" : "Datos del plano elevados a un espacio de características de tres dimensiones"}>
         {mode === 'radial' ? (
           <>
             <Surface f={surfR} x={[-EXT, EXT]} y={[-EXT, EXT]} resolution={40} opacity={0.18} />

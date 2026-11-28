@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Readout, Callout, RichText, num, pct, rng, useWidth, r2 } from '@/widgets/kit';
 
@@ -38,7 +39,8 @@ function simulate(m: number, D: number, seed: number) {
   return { train, test, neg, sdTest };
 }
 
-function Strips({ rows }: { rows: { label: string; v: number[]; color: string }[] }) {
+function Strips({ rows, locale }: { rows: { label: string; v: number[]; color: string }[]; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useWidth<HTMLDivElement>(560);
   const L = 120;
   const R = 12;
@@ -50,7 +52,7 @@ function Strips({ rows }: { rows: { label: string; v: number[]; color: string }[
   const jit = rng(5);
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Márgenes en entrenamiento, test y en el conjunto negado">
+      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Margins on training, test and noise-negated samples" : "Márgenes en entrenamiento, test y en el conjunto negado"}>
         <rect x={L} y={4} width={X(0) - L} height={rows.length * rowH} fill="var(--div-pos)" opacity={0.08} />
         {[-60, -40, -20, 0, 20, 40, 60].map((t) => (
           <g key={t}>
@@ -61,7 +63,7 @@ function Strips({ rows }: { rows: { label: string; v: number[]; color: string }[
           </g>
         ))}
         <text x={(L + width - R) / 2} y={H - 4} textAnchor="middle" fontSize={11} fill="var(--ink-2)">
-          margen y·h(x) (a la izquierda de 0, error)
+          {en ? "margin y·h(x) (negative values are errors)" : "margen y·h(x) (a la izquierda de 0, error)"}
         </text>
         {rows.map((row, i) => (
           <g key={row.label}>
@@ -78,7 +80,8 @@ function Strips({ rows }: { rows: { label: string; v: number[]; color: string }[
   );
 }
 
-export default function UniformConvergenceTrap() {
+export default function UniformConvergenceTrap({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [logM, setLogM] = useState(6);
   const [logD, setLogD] = useState(14);
   const [seed, setSeed] = useState(1);
@@ -90,36 +93,36 @@ export default function UniformConvergenceTrap() {
   const eTe = err(res.test);
   const eNeg = err(res.neg);
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setLogM(6);
         setLogD(14);
         setSeed(1);
       }}
-      hint="Sube $D$ para que el clasificador generalice y fíjate en la fila de abajo. Después baja $D$ hasta que sea comparable a $m$."
+      hint={en ? "Raise $D$ to see the classifier generalize, then inspect the bottom row. Lower $D$ until it is comparable to $m$." : "Sube $D$ para que el clasificador generalice y fíjate en la fila de abajo. Después baja $D$ hasta que sea comparable a $m$."}
       controls={
         <>
-          <Slider label="Ejemplos de entrenamiento $m$" value={logM} min={3} max={7} step={1} onChange={(v) => setLogM(Math.round(v))} format={(v) => String(2 ** Math.round(v))} />
-          <Slider label="Dimensiones de ruido $D$" value={logD} min={6} max={15} step={1} onChange={(v) => setLogD(Math.round(v))} format={(v) => (2 ** Math.round(v)).toLocaleString('es-ES')} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Slider label={en ? "Training points $m$" : "Ejemplos de entrenamiento $m$"} value={logM} min={3} max={7} step={1} onChange={(v) => setLogM(Math.round(v))} format={(v) => String(2 ** Math.round(v))} />
+          <Slider label={en ? "Noise dimensions $D$" : "Dimensiones de ruido $D$"} value={logD} min={6} max={15} step={1} onChange={(v) => setLogD(Math.round(v))} format={(v) => (2 ** Math.round(v)).toLocaleString(en ? 'en-US' : 'es-ES')} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New sample" : "Otra muestra"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error en entrenamiento S" value={pct(eTr)} color="var(--viz-1)" />
-          <Readout label="Error de test (400 puntos nuevos)" value={pct(eTe)} color="var(--viz-3)" emphasis />
-          <Readout label="Error en S′ (ruido negado)" value={pct(eNeg)} color="var(--viz-8)" emphasis />
-          <Readout label="Desviación típica de y·w₂·x₂ en test" value={num(res.sdTest, 2)} />
+          <Readout label={en ? "Training error on S" : "Error en entrenamiento S"} value={pct(eTr)} color="var(--viz-1)" />
+          <Readout label={en ? "Test error (400 new points)" : "Error de test (400 puntos nuevos)"} value={pct(eTe)} color="var(--viz-3)" emphasis />
+          <Readout label={en ? "Error on S′ (noise negated)" : "Error en S′ (ruido negado)"} value={pct(eNeg)} color="var(--viz-8)" emphasis />
+          <Readout label={en ? "Test standard deviation of y·w₂·x₂" : "Desviación típica de y·w₂·x₂ en test"} value={num(res.sdTest, 2)} />
           <Callout tone={eTe < 0.05 && eNeg > 0.95 ? 'warn' : 'info'}>
-            <RichText text={`$S'$ tiene la misma distribución que $S$, y el clasificador aprendido con $S$ falla en ${pct(eNeg, 0)} de sus puntos. Una cota uniforme sobre los clasificadores que produce el algoritmo debe cubrir el par $(h_S, S')$: su valor no puede bajar de $|${num(eTe, 2)} - ${num(eNeg, 2)}|$.`} />
+            <RichText text={(en ? `$S'$ has the same distribution as $S$. The classifier trained on $S$ misclassifies ${pct(eNeg, 0)} of its points. A uniform bound over the algorithm’s classifiers must cover $(h_S, S')$, so it is at least $|${num(eTe, 2)} - ${num(eNeg, 2)}|$.` : `$S'$ tiene la misma distribución que $S$, y el clasificador aprendido con $S$ falla en ${pct(eNeg, 0)} de sus puntos. Una cota uniforme sobre los clasificadores que produce el algoritmo debe cubrir el par $(h_S, S')$: su valor no puede bajar de $|${num(eTe, 2)} - ${num(eNeg, 2)}|$.`)} />
           </Callout>
         </>
       }
     >
-      <Strips
+      <Strips locale={locale}
         rows={[
-          { label: 'entrenamiento S', v: res.train, color: 'var(--viz-1)' },
+          { label: (en ? "training S" : 'entrenamiento S'), v: res.train, color: 'var(--viz-1)' },
           { label: 'test', v: res.test.slice(0, 160), color: 'var(--viz-3)' },
           { label: 'S′ (x₂ → −x₂)', v: res.neg, color: 'var(--viz-8)' },
         ]}

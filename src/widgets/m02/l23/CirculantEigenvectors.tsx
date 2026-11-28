@@ -61,7 +61,7 @@ const PRESETS: Record<PresetKey, { label: string; c: number[] }> = {
 type InputKind = 'fourier' | 'pulse' | 'random';
 
 /** Puntos clicables con los autovalores en el plano complejo. */
-function EigenPoints({ lam, sel, onPick }: { lam: C[]; sel: number; onPick: (m: number) => void }) {
+function EigenPoints({ lam, sel, onPick, english }: { lam: C[]; sel: number; onPick: (m: number) => void; english: boolean }) {
   const { sx, sy } = usePlot();
   return (
     <g>
@@ -76,7 +76,7 @@ function EigenPoints({ lam, sel, onPick }: { lam: C[]; sel: number; onPick: (m: 
             onClick={() => onPick(m)}
             tabIndex={0}
             role="button"
-            aria-label={`Autovalor ${m}`}
+            aria-label={`${english ? 'Eigenvalue' : 'Autovalor'} ${m}`}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -101,7 +101,9 @@ function EigenPoints({ lam, sel, onPick }: { lam: C[]; sel: number; onPick: (m: 
   );
 }
 
-export default function CirculantEigenvectors() {
+export default function CirculantEigenvectors({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const presetNames: Record<PresetKey, string> = { causal: 'Causal smoothing', delay: 'Two-step delay', avg: 'Three-point average (symmetric)', diff: 'Difference (1, −1)', random: 'Random' };
   const [preset, setPreset] = useState<PresetKey>('causal');
   const [c, setC] = useState<number[]>(PRESETS.causal.c);
   const [m, setM] = useState(1);
@@ -199,43 +201,43 @@ export default function CirculantEigenvectors() {
   const tex = (() => {
     if (input === 'fourier') return String.raw`\mat{C}\,\vb{w}_{${m}} = \underbrace{(${ctex(lamSel)})}_{\lambda_{${m}}}\,\vb{w}_{${m}}`;
     if (isEig) return String.raw`\mat{C}\vb{x} = (${ctex(lamHat)})\,\vb{x}`;
-    return String.raw`\mat{C}\vb{x} \neq \lambda\,\vb{x}\ \text{para todo } \lambda`;
+    return english ? String.raw`\mat{C}\vb{x} \neq \lambda\,\vb{x}\ \text{for all } \lambda` : String.raw`\mat{C}\vb{x} \neq \lambda\,\vb{x}\ \text{para todo } \lambda`;
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra las barras de $\vb{c}$ para cambiar la matriz, elige una frecuencia $m$ (o pulsa un punto del plano complejo) y compara entrada y salida. Prueba con el pulso y con el vector aleatorio."
+      hint={english ? String.raw`Drag the bars of $\vb{c}$ to change the matrix, choose a frequency $m$ (or click a point in the complex plane), and compare input and output. Try the pulse and random vector.` : String.raw`Arrastra las barras de $\vb{c}$ para cambiar la matriz, elige una frecuencia $m$ (o pulsa un punto del plano complejo) y compara entrada y salida. Prueba con el pulso y con el vector aleatorio.`}
       controls={
         <>
-          <Select label="Primera columna c" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={setPresetKey} />
-          <ControlGroup title="Edita c (arrastra las barras)">
-            <BarEditor values={c} onChange={setC} domain={[-1, 1]} step={0.1} height={96} color={ROLE.e1} tickLabel={(i) => String(i)} ariaLabel="Primera columna c de la circulante" />
+          <Select label={english ? 'First column c' : 'Primera columna c'} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: english ? presetNames[k] : PRESETS[k].label }))} onChange={setPresetKey} />
+          <ControlGroup title={english ? 'Edit c (drag bars)' : 'Edita c (arrastra las barras)'}>
+            <BarEditor locale={locale} values={c} onChange={setC} domain={[-1, 1]} step={0.1} height={96} color={ROLE.e1} tickLabel={(i) => String(i)} ariaLabel={english ? 'First column c of the circulant' : 'Primera columna c de la circulante'} />
           </ControlGroup>
-          <Slider label="Frecuencia $m$ de la onda" value={m} min={0} max={N - 1} step={1} onChange={setM} format={(v) => String(v)} color={ROLE.w} />
+          <Slider label={english ? 'Wave frequency $m$' : 'Frecuencia $m$ de la onda'} value={m} min={0} max={N - 1} step={1} onChange={setM} format={(v) => String(v)} color={ROLE.w} />
           <Segmented<InputKind>
-            label="Entrada"
+            label={english ? 'Input' : 'Entrada'}
             value={input}
             options={[
-              { value: 'fourier', label: 'Onda $\\vb{w}_m$' },
-              { value: 'pulse', label: 'Pulso' },
-              { value: 'random', label: 'Aleatorio' },
+              { value: 'fourier', label: english ? 'Wave $\\vb{w}_m$' : 'Onda $\\vb{w}_m$' },
+              { value: 'pulse', label: english ? 'Pulse' : 'Pulso' },
+              { value: 'random', label: english ? 'Random' : 'Aleatorio' },
             ]}
             onChange={setInput}
           />
-          <Toggle label="Animar la fase" checked={animate} onChange={setAnimate} />
+          <Toggle label={english ? 'Animate phase' : 'Animar la fase'} checked={animate} onChange={setAnimate} />
         </>
       }
       readouts={
         <>
           <Readout label="$\lambda_m = \mathrm{DFT}(\vb{c})_m$" value={cfmt(lamSel)} emphasis={input === 'fourier'} />
-          <Readout label="$\abs{\lambda_m}$ (cambio de amplitud)" value={num(cabs(lamSel), 3)} />
-          <Readout label="$\arg\lambda_m$ (desfase)" value={`${num((carg(lamSel) * 180) / Math.PI, 1)}°`} />
-          <Readout label="Desviación de un múltiplo de la entrada" value={`${num(dev * 100, 1)} %`} emphasis={!isEig} />
+          <Readout label={english ? String.raw`$\abs{\lambda_m}$ (amplitude change)` : String.raw`$\abs{\lambda_m}$ (cambio de amplitud)`} value={num(cabs(lamSel), 3)} />
+          <Readout label={english ? String.raw`$\arg\lambda_m$ (phase shift)` : String.raw`$\arg\lambda_m$ (desfase)`} value={`${num((carg(lamSel) * 180) / Math.PI, 1)}°`} />
+          <Readout label={english ? 'Deviation from an input multiple' : 'Desviación de un múltiplo de la entrada'} value={`${num(dev * 100, 1)} %`} emphasis={!isEig} />
           <Callout tone={isEig ? 'good' : 'warn'}>
             <RichText
               text={
-                isEig && input !== 'fourier'
+                english ? (isEig && input !== 'fourier' ? 'With this $\\vb{c}$, the output is a multiple of the input: $\\mat{C}$ acts as a scalar on it, so it is also an eigenvector. Try another $\\vb{c}$.' : isEig ? 'The output is **the same wave**: amplitude $\\times\\abs{\\lambda_m}$ and phase shift $\\arg\\lambda_m$. It is an eigenvector of $\\mat{C}$.' : 'The shape **changes**: this vector is not an eigenvector of $\\mat{C}$; no complex scale reproduces it.') : isEig && input !== 'fourier'
                   ? 'Con esta $\\vb{c}$ la salida es un múltiplo de la entrada: $\\mat{C}$ actúa sobre ella como un escalar y también es autovector. Prueba con otra $\\vb{c}$.'
                   : isEig
                   ? 'La salida es **la misma onda**: amplitud $\\times\\abs{\\lambda_m}$ y desfase $\\arg\\lambda_m$. Es un autovector de $\\mat{C}$.'
@@ -249,39 +251,39 @@ export default function CirculantEigenvectors() {
       <div style={col(2)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Matriz circulante $\mat{C}$ (cada columna es la anterior desplazada)" />
+            <RichText text={english ? String.raw`Circulant matrix $\mat{C}$ (each column shifts the previous one)` : String.raw`Matriz circulante $\mat{C}$ (cada columna es la anterior desplazada)`} />
           </div>
-          <MatrixHeat M={Cm} maxCell={36} showValues decimals={1} hiCols={[0]} colors={[ROLE.e1, ROLE.e3]} ariaLabel="Mapa de calor de la matriz circulante 8 por 8" rowLabel={(i) => String(i)} colLabel={(j) => String(j)} />
+          <MatrixHeat M={Cm} maxCell={36} showValues decimals={1} hiCols={[0]} colors={[ROLE.e1, ROLE.e3]} ariaLabel={english ? 'Heat map of the 8 by 8 circulant matrix' : 'Mapa de calor de la matriz circulante 8 por 8'} rowLabel={(i) => String(i)} colLabel={(j) => String(j)} />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Autovalores $\lambda_0, \dots, \lambda_7$ en el plano complejo (pulsa uno)" />
+            <RichText text={english ? String.raw`Eigenvalues $\lambda_0, \dots, \lambda_7$ in the complex plane (select one)` : String.raw`Autovalores $\lambda_0, \dots, \lambda_7$ en el plano complejo (pulsa uno)`} />
           </div>
-          <Plot x={[-R, R]} y={[-R, R]} height={plotH} grid="major" xStep={R > 3 ? 1 : 0.5} yStep={R > 3 ? 1 : 0.5} ticks={false} ariaLabel="Autovalores de la circulante en el plano complejo">
+          <Plot x={[-R, R]} y={[-R, R]} height={plotH} grid="major" xStep={R > 3 ? 1 : 0.5} yStep={R > 3 ? 1 : 0.5} ticks={false} ariaLabel={english ? 'Circulant eigenvalues in the complex plane' : 'Autovalores de la circulante en el plano complejo'}>
             <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, TWO_PI]} color="var(--ink-3)" width={1.25} dashed opacity={0.7} />
             <Segment from={[0, 0]} to={[lamSel[0], lamSel[1]]} color="var(--accent)" width={2} opacity={0.7} />
-            <EigenPoints lam={lam} sel={m} onPick={setM} />
+            <EigenPoints lam={lam} sel={m} onPick={setM} english={english} />
           </Plot>
         </div>
       </div>
 
       <div style={{ marginTop: '0.55rem', minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={input === 'fourier' ? 'Entrada $\\vb{w}_m$: parte real de $e^{i\\varphi}\\vb{w}_m$ (la onda de frecuencia $m$ girando en fase)' : 'Entrada $\\vb{x}$'} />
+          <RichText text={english ? (input === 'fourier' ? 'Input $\\vb{w}_m$: real part of $e^{i\\varphi}\\vb{w}_m$ (frequency-$m$ wave rotating in phase)' : 'Input $\\vb{x}$') : (input === 'fourier' ? 'Entrada $\\vb{w}_m$: parte real de $e^{i\\varphi}\\vb{w}_m$ (la onda de frecuencia $m$ girando en fase)' : 'Entrada $\\vb{x}$')} />
         </div>
-        <BarEditor values={xs} domain={[-A, A]} height={narrow ? 84 : 92} color={ROLE.u} tickLabel={(i) => String(i)} ariaLabel="Muestras de la entrada" front={waveFront(xs, ROLE.u)} />
+        <BarEditor locale={locale} values={xs} domain={[-A, A]} height={narrow ? 84 : 92} color={ROLE.u} tickLabel={(i) => String(i)} ariaLabel={english ? 'Input samples' : 'Muestras de la entrada'} front={waveFront(xs, ROLE.u)} />
         <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-          <RichText text="Salida $\mat{C}\vb{x}$. Los círculos huecos son la predicción «entrada por un escalar»; la línea azul discontinua, la entrada" />
+          <RichText text={english ? String.raw`Output $\mat{C}\vb{x}$. Hollow circles predict “input times a scalar”; the dashed blue line is the input` : String.raw`Salida $\mat{C}\vb{x}$. Los círculos huecos son la predicción «entrada por un escalar»; la línea azul discontinua, la entrada`} />
         </div>
-        <BarEditor values={ys} domain={[-A, A]} height={narrow ? 84 : 92} color={ROLE.w} tickLabel={(i) => String(i)} ariaLabel="Muestras de la salida" front={waveFront(ys, ROLE.w, xs, ps)} />
+        <BarEditor locale={locale} values={ys} domain={[-A, A]} height={narrow ? 84 : 92} color={ROLE.w} tickLabel={(i) => String(i)} ariaLabel={english ? 'Output samples' : 'Muestras de la salida'} front={waveFront(ys, ROLE.w, xs, ps)} />
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <LiveTex tex={tex} />
         <Legend
           items={[
-            { label: 'entrada', color: ROLE.u, kind: 'line' },
-            { label: 'salida $\\mat{C}\\vb{x}$', color: ROLE.w, kind: 'line' },
-            { label: 'autovalor seleccionado', color: 'var(--accent)', kind: 'dot' },
+            { label: english ? 'input' : 'entrada', color: ROLE.u, kind: 'line' },
+            { label: english ? 'output $\\mat{C}\\vb{x}$' : 'salida $\\mat{C}\\vb{x}$', color: ROLE.w, kind: 'line' },
+            { label: english ? 'selected eigenvalue' : 'autovalor seleccionado', color: 'var(--accent)', kind: 'dot' },
           ]}
         />
       </div>

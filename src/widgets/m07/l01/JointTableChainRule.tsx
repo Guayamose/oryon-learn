@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
 import { Widget, Select, Button, Readout, Legend, Callout, RichText, rng, useNarrow } from '@/widgets/kit';
 import { tableStats, redistribute, flat, unflat, r2, f2 } from './lib';
@@ -18,13 +19,13 @@ const COLY = 'var(--viz-3)';
 const COLXY = 'var(--viz-5)';
 
 type Key = 'raro' | 'indep' | 'copia' | 'ruido' | 'funcion' | 'azar';
-const PRESET_LABELS: { value: Key; label: string }[] = [
-  { value: 'raro', label: 'Una fila rara (por defecto)' },
-  { value: 'indep', label: 'Independientes' },
-  { value: 'copia', label: 'Copia: Y = X' },
-  { value: 'ruido', label: 'Canal ruidoso' },
-  { value: 'funcion', label: 'Y = f(X), con f no inyectiva' },
-  { value: 'azar', label: 'Aleatoria' },
+const PRESET_LABELS: { value: Key; label: string; labelEn: string }[] = [
+  { value: 'raro', label: 'Una fila rara (por defecto)', labelEn: 'One rare row (default)' },
+  { value: 'indep', label: 'Independientes', labelEn: 'Independent' },
+  { value: 'copia', label: 'Copia: Y = X', labelEn: 'Copy: Y = X' },
+  { value: 'ruido', label: 'Canal ruidoso', labelEn: 'Noisy channel' },
+  { value: 'funcion', label: 'Y = f(X), con f no inyectiva', labelEn: 'Y = f(X), with noninjective f' },
+  { value: 'azar', label: 'Aleatoria', labelEn: 'Random' },
 ];
 
 const outer = (a: number[], b: number[]) => a.map((x) => b.map((y) => x * y));
@@ -75,7 +76,8 @@ const SU = 50; // píxeles por bit
 const SW = 350;
 const SH = 292;
 
-export default function JointTableChainRule() {
+export default function JointTableChainRule({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('raro');
   const [seed, setSeed] = useState(7);
@@ -121,11 +123,11 @@ export default function JointTableChainRule() {
     nOver > 0
       ? {
           tone: 'warn' as const,
-          text: `${nOver > 1 ? 'Las filas' : 'La fila'} ${over.map((o, i) => (o ? `$x_${i + 1}$` : null)).filter(Boolean).join(', ')} ${nOver > 1 ? 'tienen' : 'tiene'} $H(Y\\mid X{=}x) > H(Y)$: saber que $X$ vale ese $x$ te deja MÁS incertidumbre sobre $Y$. Pero la media $H(Y\\mid X) = ${f2(HYgX, 2)} \\le H(Y) = ${f2(HY, 2)}$.`,
+          text: (en ? `${nOver > 1 ? 'Rows' : 'Row'} ${over.map((o, i) => (o ? `$x_${i + 1}$` : null)).filter(Boolean).join(', ')} ${nOver > 1 ? 'have' : 'has'} $H(Y\\mid X{=}x) > H(Y)$. Knowing this value of $X$ increases uncertainty about $Y$. The average still satisfies $H(Y\\mid X) = ${f2(HYgX, 2)} \\le H(Y) = ${f2(HY, 2)}$.` : `${nOver > 1 ? 'Las filas' : 'La fila'} ${over.map((o, i) => (o ? `$x_${i + 1}$` : null)).filter(Boolean).join(', ')} ${nOver > 1 ? 'tienen' : 'tiene'} $H(Y\\mid X{=}x) > H(Y)$: saber que $X$ vale ese $x$ te deja MÁS incertidumbre sobre $Y$. Pero la media $H(Y\\mid X) = ${f2(HYgX, 2)} \\le H(Y) = ${f2(HY, 2)}$.`),
         }
       : I < 1e-6
-        ? { tone: 'good' as const, text: '$X$ e $Y$ son independientes: $H(Y\\mid X) = H(Y)$, y todas las filas son iguales a $p(y)$.' }
-        : { tone: 'info' as const, text: `Ninguna fila supera a $H(Y)$ aquí. Arrastra masa hacia una fila poco probable y repartida hasta que alguna lo haga.` };
+        ? { tone: 'good' as const, text: (en ? "$X$ and $Y$ are independent. $H(Y\\\\mid X) = H(Y)$ and every row equals $p(y)$." : "$X$ e $Y$ son independientes: $H(Y\\\\mid X) = H(Y)$, y todas las filas son iguales a $p(y)$.") }
+        : { tone: 'info' as const, text: (en ? `Every row is at or below $H(Y)$. Drag mass toward a low-probability, diffuse row until a row exceeds it.` : `Ninguna fila supera a $H(Y)$ aquí. Arrastra masa hacia una fila poco probable y repartida hasta que alguna lo haga.`) };
 
   // segmentos de las barras apiladas
   const sy = (v: number) => r2(v * SU);
@@ -145,16 +147,16 @@ export default function JointTableChainRule() {
   const BW2 = 52;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setSeed(7);
         load('raro', 7);
       }}
-      hint="Arrastra una celda hacia arriba o abajo: su masa sube o baja y las demás se reescalan. Cada fila muestra $H(Y\mid X{=}x)$ frente a $H(Y)$."
+      hint={en ? "Drag a cell up or down to change its mass and rescale the others. Each row compares $H(Y\\mid X{=}x)$ with $H(Y)$." : "Arrastra una celda hacia arriba o abajo: su masa sube o baja y las demás se reescalan. Cada fila muestra $H(Y\\mid X{=}x)$ frente a $H(Y)$."}
       controls={
         <>
-          <Select label="Tabla de partida" value={key} onChange={(k) => { load(k); }} options={PRESET_LABELS} />
+          <Select label={en ? "Starting table" : "Tabla de partida"} value={key} onChange={(k) => { load(k); }} options={PRESET_LABELS.map(({ value, label, labelEn }) => ({ value, label: en ? labelEn : label }))} />
           <Button
             onClick={() => {
               const s = seed + 1;
@@ -162,7 +164,7 @@ export default function JointTableChainRule() {
               load('azar', s);
             }}
           >
-            Otra tabla aleatoria
+            {en ? 'Another random table' : 'Otra tabla aleatoria'}
           </Button>
         </>
       }
@@ -174,8 +176,8 @@ export default function JointTableChainRule() {
           <Readout label="$H(Y)$" value={f2(HY, 3)} color={COLY} />
           <Readout label="$H(X\mid Y)$" value={f2(HXgY, 3)} color={COLXY} />
           <Readout label="$H(Y) + H(X\mid Y)$" value={f2(HY + HXgY, 3)} emphasis />
-          <Readout label="$H(X,Y)$ de la tabla" value={f2(HXY, 3)} />
-          <Readout label="Reducción $H(Y) - H(Y\mid X)$" value={f2(I, 3)} />
+          <Readout label={en ? "$H(X,Y)$ from the table" : "$H(X,Y)$ de la tabla"} value={f2(HXY, 3)} />
+          <Readout label={en ? "Reduction $H(Y) - H(Y\\mid X)$" : "Reducción $H(Y) - H(Y\\mid X)$"} value={f2(I, 3)} />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -184,7 +186,7 @@ export default function JointTableChainRule() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.45fr) minmax(0, 1fr)', gap: '0.5rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <svg ref={svgT} viewBox={`0 0 ${VBW} ${VBH}`} style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'none' }} role="group" aria-label="Tabla conjunta editable y entropía condicional de cada fila">
+          <svg ref={svgT} viewBox={`0 0 ${VBW} ${VBH}`} style={{ display: 'block', width: '100%', height: 'auto', touchAction: 'none' }} role="group" aria-label={en ? "Editable joint table and conditional entropy of each row" : "Tabla conjunta editable y entropía condicional de cada fila"}>
             {Array.from({ length: N }, (_, j) => (
               <text key={'h' + j} x={r2(TX + CS * (j + 0.5))} y={TY - 10} textAnchor="middle" fontSize={12} fill="var(--ink-2)">
                 y<tspan fontSize={9} dy={3}>{j + 1}</tspan>
@@ -244,7 +246,7 @@ export default function JointTableChainRule() {
                       style={{ cursor: 'ns-resize' }}
                       tabIndex={0}
                       role="slider"
-                      aria-label={`Masa de la celda x${i + 1}, y${j + 1}`}
+                      aria-label={(en ? `Mass in cell x${i + 1}, y${j + 1}` : `Masa de la celda x${i + 1}, y${j + 1}`)}
                       aria-valuemin={0}
                       aria-valuemax={1}
                       aria-valuenow={Number(v.toFixed(3))}
@@ -269,7 +271,7 @@ export default function JointTableChainRule() {
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${SW} ${SH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 420, margin: '0 auto' }} role="img" aria-label="Dos descomposiciones de la entropía conjunta en barras apiladas">
+          <svg viewBox={`0 0 ${SW} ${SH}`} style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 420, margin: '0 auto' }} role="img" aria-label={en ? "Two stacked-bar decompositions of joint entropy" : "Dos descomposiciones de la entropía conjunta en barras apiladas"}>
             {[0, 1, 2, 3, 4].map((b) => (
               <g key={b}>
                 <line x1={32} x2={SW - 6} y1={SB - sy(b)} y2={SB - sy(b)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -321,7 +323,7 @@ export default function JointTableChainRule() {
             { label: '$H(Y\\mid X)$', color: COLYX, kind: 'area' },
             { label: '$H(Y)$', color: COLY, kind: 'area' },
             { label: '$H(X\\mid Y)$', color: COLXY, kind: 'area' },
-            { label: 'fila con $H(Y\\mid X{=}x) > H(Y)$ (▲)', color: 'var(--viz-8)', kind: 'area' },
+            { label: (en ? "row with $H(Y\\\\mid X{=}x) > H(Y)$ (▲)" : "fila con $H(Y\\\\mid X{=}x) > H(Y)$ (▲)"), color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
       </div>

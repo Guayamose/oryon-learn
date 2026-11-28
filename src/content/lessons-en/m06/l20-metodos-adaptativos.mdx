@@ -1,0 +1,669 @@
+---
+lesson: m06-l20
+status: completa
+summary: "Introduce methods adapting each coordinate's step from its gradient history. Derive AdaGrad from online convex optimization and regret, then RMSProp's exponential average and Adam's bias correction, interpreting all as diagonal preconditioning."
+objectives:
+  - "Define regret in online convex optimization and prove online gradient descent's O(√T) bound."
+  - "Derive AdaGrad as online gradient descent with adaptive diagonal preconditioning and explain its advantage for sparse gradients."
+  - "Explain why RMSProp replaces the sum with an exponential average and which AdaGrad problem this solves."
+  - "Write Adam with bias correction, justify the correction under stationarity and implement it from scratch."
+  - "Interpret adaptive methods as diagonal preconditioning and reason about their invariance and non-invariance to rescaling."
+---
+
+import OptimizerRace from '@/widgets/m06/l20/OptimizerRace';
+import RegretGame from '@/widgets/m06/l20/RegretGame';
+import SparseFeatures from '@/widgets/m06/l20/SparseFeatures';
+import PerCoordinateSteps from '@/widgets/m06/l20/PerCoordinateSteps';
+import BiasCorrection from '@/widgets/m06/l20/BiasCorrection';
+
+## Motivation: one learning rate for dissimilar parameters
+
+Everything so far, from <Ref to="m06.gd-on-quadratics">gradient descent on quadratics</Ref> to <Ref to="m06.stochastic-momentum">stochastic momentum</Ref>, shares a decision: **one step $\eta$ for every parameter**. Convenient, but often poor for two distinct reasons worth separating.
+
+The first is **scale**. In a network, output-layer and first-layer gradients can differ by orders of magnitude, as can a bias and a weight matrix. An $\eta$ that does not explode on the large-gradient coordinate leaves the small-gradient coordinate nearly motionless, the coordinate-wise analogue of <Ref to="m06.condition-number-of-function">lesson 3's</Ref> ill-conditioning. The second is **frequency**. In a language model, the embedding-matrix row for “of” gets a gradient on nearly every example; a rare word's row gets one every million steps. With fixed $\eta$ the common word moves at full speed and the rare one barely learns, yet the rare one often carries more information.
+
+The lesson's idea is simple to state: **look at each coordinate's gradient history and divide its step by the scale that history reveals**. Coordinates with large or frequent gradients get small steps; those with small or rare gradients get large ones. Three methods follow: AdaGrad (2011), RMSProp (2012) and Adam (2014), now among the most widely used for network training. We examine exactly what they promise and what they do not.
+
+Three questions guide us. What guarantee can such a method offer when problem scale is unknown? What changes from AdaGrad to RMSProp and then Adam, and why is each change needed? What kind of ill-conditioning do they **not** fix? The next figure maps what follows: six methods, four surfaces and the ability to tune each step for fair comparison.
+
+<Figure title="Optimizer race" interactive caption="Six methods start at the same point on the selected surface (empty circle is the minimum). Above: paths on contours; below: $f - f^\star$ on a log scale. Play and select tune η to give each method its best step from a grid: the only honest comparison. Choose the bowl with $\kappa = 10^4$ and $\theta = 0$: with the best step, AdaGrad, RMSProp and Adam reach $f \approx 0$ while SGD remains at $2 \cdot 10^{-4}$. Rotate to $\theta = 45^\circ$: what happens to the adaptive advantage? Notice momentum, adapting nothing, does much of the work. Add noise and see which method settles and which orbits the minimum.">
+  <OptimizerRace client:visible locale="en" />
+</Figure>
+
+Take this from the figure, confirmed below. On the axis-aligned bowl, dividing each coordinate by its scale **completely undoes ill-conditioning**, while SGD at its best step still needs around $\kappa$ iterations. Rotate the bowl $45^\circ$ and the advantage disappears: AdaGrad and RMSProp match SGD ($2 \cdot 10^{-4}$), Adam stays at $2 \cdot 10^{-5}$, while momentum, adapting nothing, reaches $6 \cdot 10^{-6}$ with or without rotation: **scaling coordinates is not rotating**, and a method seeing only axes cannot fix a slow direction tilted relative to them. On nonquadratic surfaces like Rosenbrock or Beale, results depend on the problem: no method always wins, so we need to understand each one.
+
+## Online convex optimization and regret
+
+AdaGrad analysis arises from a broader framework than descent on a fixed dataset: decisions made **one after another, without seeing the future**. It underlies adaptive methods and is also the language of bandits and recommendation systems.
+
+<Definition title="Online convex optimization and regret">
+Let $\mathcal{K} \subset \R^d$ be convex, closed and bounded. In <Concept id="m06.online-convex-optimization">online convex optimization</Concept> (OCO), at each round $t = 1, \dots, T$ the player chooses $\vb{x}_t \in \mathcal{K}$ and **then** an adversary reveals convex function $f_t : \mathcal{K} \to \R$, so the player suffers loss $f_t(\vb{x}_t)$ and observes subgradient $\vb{g}_t \in \partial f_t(\vb{x}_t)$. **Regret** relative to fixed point $\vb{u} \in \mathcal{K}$ and total regret are
+
+$$
+R_T(\vb{u}) = \sum_{t=1}^{T} f_t(\vb{x}_t) - \sum_{t=1}^{T} f_t(\vb{u}), \qquad R_T = \max_{\vb{u} \in \mathcal{K}} R_T(\vb{u}) = \sum_{t=1}^{T} f_t(\vb{x}_t) - \min_{\vb{u} \in \mathcal{K}} \sum_{t=1}^{T} f_t(\vb{u}).
+$$
+</Definition>
+
+Regret measures what is lost by not knowing functions in advance, versus someone who chose the best **fixed** point in hindsight. No probabilistic assumptions: the adversary can be worst possible, even adapting to the player. An algorithm with **sublinear** regret $R_T = o(T)$ has average loss per round tending to the best fixed point's. Two examples: prediction with arriving examples $(\vb{z}_t, y_t)$ and $f_t$ their logistic loss, and SGD training where $f_t$ is minibatch $t$'s loss.
+
+The first method is natural: take a gradient step on the last loss and project. The whole analysis fits in a one-step lemma, stated with an arbitrary **metric** because we will reuse it for AdaGrad. For symmetric positive definite $\mat{H}$, write $\norm{\vb{z}}_{\mat{H}}^2 = \vb{z}\T\mat{H}\vb{z}$ and $\Pi_{\mathcal{K}}^{\mat{H}}(\vb{y}) = \argmin_{\vb{u} \in \mathcal{K}}\norm{\vb{u} - \vb{y}}_{\mat{H}}$.
+
+<Theorem title="One-step lemma with a metric">
+Let $\mat{H}$ be symmetric positive definite, $\eta > 0$, $\vb{x} \in \mathcal{K}$, $\vb{g} \in \R^d$ and $\vb{x}^+ = \Pi_{\mathcal{K}}^{\mat{H}}\big(\vb{x} - \eta\,\mat{H}\inv\vb{g}\big)$. For every $\vb{u} \in \mathcal{K}$,
+
+$$
+\vb{g}\T(\vb{x} - \vb{u}) \le \frac{\norm{\vb{x} - \vb{u}}_{\mat{H}}^2 - \norm{\vb{x}^+ - \vb{u}}_{\mat{H}}^2}{2\eta} + \frac{\eta}{2}\,\norm{\vb{g}}_{\mat{H}\inv}^2.
+$$
+</Theorem>
+
+<Proof>
+With inner product $\inner{\vb{a}}{\vb{b}}_{\mat{H}} = \vb{a}\T\mat{H}\vb{b}$, $\R^d$ is Euclidean and $\Pi_{\mathcal{K}}^{\mat{H}}$ is Euclidean projection onto $\mathcal{K}$ in that space, which **does not increase distances** to points of $\mathcal{K}$. Thus $\norm{\vb{x}^+ - \vb{u}}_{\mat{H}}^2 \le \norm{\vb{x} - \eta\mat{H}\inv\vb{g} - \vb{u}}_{\mat{H}}^2$, and expanding the square,
+
+$$
+\norm{\vb{x} - \eta\mat{H}\inv\vb{g} - \vb{u}}_{\mat{H}}^2 = \norm{\vb{x} - \vb{u}}_{\mat{H}}^2 - 2\eta\,(\mat{H}\inv\vb{g})\T\mat{H}(\vb{x} - \vb{u}) + \eta^2\,\vb{g}\T\mat{H}\inv\mat{H}\mat{H}\inv\vb{g} = \norm{\vb{x} - \vb{u}}_{\mat{H}}^2 - 2\eta\,\vb{g}\T(\vb{x} - \vb{u}) + \eta^2\norm{\vb{g}}_{\mat{H}\inv}^2.
+$$
+
+Solving for $\vb{g}\T(\vb{x} - \vb{u})$ gives the result.
+</Proof>
+
+With $\mat{H} = \mat{I}$ this is projected online gradient descent, $\vb{x}_{t+1} = \Pi_{\mathcal{K}}(\vb{x}_t - \eta\vb{g}_t)$, and the lemma is the inequality used for <Ref to="m06.projected-gradient-descent">projected gradient convergence</Ref>. Summing over $t$ and using convexity, $f_t(\vb{x}_t) - f_t(\vb{u}) \le \vb{g}_t\T(\vb{x}_t - \vb{u})$, gives the classical bound. Its proof is the first exercise; the statement is:
+
+<Theorem title="Online gradient descent regret">
+Let $\mathcal{K}$ have diameter $\le D$ and suppose $\norm{\vb{g}_t}_2 \le G$ for every $t$. Projected online gradient descent with constant step $\eta = D/(G\sqrt{T})$ satisfies, for any sequence of convex functions,
+
+$$
+R_T \le \frac{D^2}{2\eta} + \frac{\eta}{2}\,G^2 T = D\,G\,\sqrt{T}.
+$$
+</Theorem>
+
+Regret grows as $\sqrt{T}$, and **average** regret $R_T/T$ tends to zero as $1/\sqrt{T}$. This is a worst-case bound and **cannot be improved** without extra assumptions (with linear losses of random signs any algorithm loses $\Omega(DG\sqrt{T})$ in expectation, and this is the same $1/\sqrt{T}$ rate seen in <Ref to="m06.sgd-convex-convergence">SGD convergence</Ref>). The crucial condition is knowing $D$, $G$ and $T$ to set $\eta$. AdaGrad aims to avoid exactly that.
+
+The connection to SGD is a two-line result justifying online analysis even when the goal is optimization:
+
+<Theorem title="Online to stochastic">
+Let $F(\vb{x}) = \E_\xi[\ell(\vb{x}; \xi)]$ be convex, $\xi_1, \dots, \xi_T$ iid and $f_t = \ell(\cdot\,; \xi_t)$. If $\vb{x}_t$ depends only on $\xi_1, \dots, \xi_{t-1}$ and $\bar{\vb{x}} = \frac{1}{T}\sum_t \vb{x}_t$, then for fixed $\vb{u} \in \mathcal{K}$, $\;\E[F(\bar{\vb{x}})] - F(\vb{u}) \le \E[R_T(\vb{u})]/T$.
+</Theorem>
+
+<Proof>
+Since $\vb{x}_t$ does not depend on $\xi_t$, $\E[f_t(\vb{x}_t) \mid \xi_{1:t-1}] = F(\vb{x}_t)$ and $\E[f_t(\vb{u})] = F(\vb{u})$. Thus $\E[R_T(\vb{u})] = \sum_t \E[F(\vb{x}_t) - F(\vb{u})]$, and Jensen's inequality, by convexity of $F$, gives $F(\bar{\vb{x}}) \le \frac1T\sum_t F(\vb{x}_t)$.
+</Proof>
+
+With online gradient descent this gives $\E[F(\bar{\vb{x}})] - F^\star \le DG/\sqrt{T}$, the rate of SGD's <Ref to="m06.iterate-averaging">iterate average</Ref>. Any improvement in online regret improves what training can guarantee.
+
+Before continuing, play with regret. The figure pits online gradient descent (one step for all coordinates, $\eta/\sqrt{t}$, the version not needing $T$ and also achieving regret $\bigO(DG\sqrt{T})$) against AdaGrad, not yet defined but whose coordinate step you can guess, on linear losses in $[-1, 1]^{20}$ where each coordinate has its own appearance frequency.
+
+<Figure title="Regret live" interactive caption="Twenty parameters in $[-1,1]^{20}$ receive linear losses $f_t(\vb{x}) = \vb{g}_t\T\vb{x}$. Feature $i$ appears with probability $0.9\,i^{-s}$ and, when present, its gradient is $\pm 1$ with probability $q$ of being $+1$. Online GD uses $\eta/\sqrt{t}$ for every coordinate; AdaGrad uses $\eta/\sqrt{n_i(t)}$ for coordinate $i$. With defaults and step scale 1 for both, online GD accumulates regret 181 at $T = 2000$ and AdaGrad 134. Select tune: online GD's best step is ×1.78 and regret falls to 160, still above untuned AdaGrad, which reaches 106 at its best scale (×0.56). Lower $s$ to 0 so features are equally frequent and retune: what happens to the gap? Bottom readouts measure $\sum_i\sqrt{n_i}$ against $\sqrt{d\sum_i n_i}$, the quantities controlling the bounds, and their ratio.">
+  <RegretGame client:visible locale="en" />
+</Figure>
+
+Two observations prepare the next sections. No single step is good for all coordinates: online GD at its best step loses more than untuned AdaGrad. And AdaGrad's advantage depends on unequal frequencies, a data property rather than an algorithm property: with $s = 0$ and each at its best step, both accumulate the same regret (291 and 292), because when all $n_i(t)$ are similar, $\eta/\sqrt{n_i(t)}$ is the same step for every coordinate.
+
+## Diagonal preconditioning: changing the metric coordinate by coordinate
+
+Before AdaGrad, understand its change. Let $\mat{D} = \diag(\delta_1, \dots, \delta_d)$ with $\delta_i > 0$. **Preconditioned gradient descent** is $\vb{x}_{k+1} = \vb{x}_k - \eta\,\mat{D}\inv\grad f(\vb{x}_k)$. This is ordinary gradient descent in other coordinates: if $\vb{z} = \mat{D}^{1/2}\vb{x}$ and $\tilde f(\vb{z}) = f(\mat{D}^{-1/2}\vb{z})$, then $\grad\tilde f(\vb{z}) = \mat{D}^{-1/2}\grad f(\vb{x})$, and a GD step on $\tilde f$, transformed back, is $\vb{x} \leftarrow \vb{x} - \eta\mat{D}\inv\grad f(\vb{x})$. Thus <Ref to="m06.gd-on-quadratics">lesson 7</Ref> rates apply using the **preconditioned** problem's condition number. For quadratic Hessian $\mat{A}$, it is $\kappa(\mat{D}^{-1/2}\mat{A}\mat{D}^{-1/2})$ instead of $\kappa(\mat{A})$.
+
+<Definition title="Adaptive diagonal preconditioning">
+A method of **<Concept id="m06.diagonal-preconditioning">adaptive diagonal preconditioning</Concept>** updates
+$$
+\vb{x}_{t+1} = \vb{x}_t - \eta\,\mat{D}_t\inv\,\vb{d}_t, \qquad \mat{D}_t = \diag(\delta_{t,1}, \dots, \delta_{t,d}),
+$$
+where $\vb{d}_t$ is the direction (gradient or average) and each scale $\delta_{t,i}$ is computed **only from coordinate $i$'s gradient history**, $g_{1,i}, \dots, g_{t,i}$, without knowing the Hessian. AdaGrad, RMSProp and Adam are instances differing in how they summarize that history.
+</Definition>
+
+When does a diagonal help? There is an exact two-dimensional answer, explaining the rotated-bowl figure. The two directions of a $2 \times 2$ quadratic form angle $\theta$ with the coordinate axes.
+
+<Theorem title="How much a diagonal fixes in two dimensions">
+Let $\mat{A} = \mat{R}_\theta\diag(\mu, L)\mat{R}_\theta\T$ with $0 < \mu < L$, $\mat{R}_\theta$ rotation through angle $\theta$ and $\kappa = L/\mu$. With $\mat{D} = \diag(\mat{A})$, scaling $\mat{D}^{-1/2}\mat{A}\mat{D}^{-1/2}$ has unit diagonal and condition number
+$$
+\kappa_\theta = \frac{1 + \rho}{1 - \rho}, \qquad \rho = \frac{(L - \mu)\,\abs{\sin\theta\cos\theta}}{\sqrt{A_{11}A_{22}}},
+$$
+with $A_{11} = \mu\cos^2\theta + L\sin^2\theta$ and $A_{22} = \mu\sin^2\theta + L\cos^2\theta$. At $\theta = 0$ it is $1$ (perfect conditioning); at $\theta = 45^\circ$ it is $\kappa$ (**no gain**). Moreover, among positive diagonals, $\diag(\mat{A})$ minimizes condition number.
+</Theorem>
+
+<Proof>
+The scaling is $\begin{bmatrix} 1 & \rho \\ \rho & 1\end{bmatrix}$ with $\rho = A_{12}/\sqrt{A_{11}A_{22}}$ and $\abs{A_{12}} = (L - \mu)\abs{\sin\theta\cos\theta}$; its eigenvalues are $1 \pm \rho$, yielding $\kappa_\theta = (1 + \rho)/(1 - \rho)$. At $\theta = 0$, $A_{12} = 0$ and $\rho = 0$. At $\theta = 45^\circ$, $A_{11} = A_{22} = (\mu + L)/2$ and $\abs{A_{12}} = (L - \mu)/2$, so $\rho = (L - \mu)/(L + \mu)$ and $\kappa_\theta = \frac{2L}{2\mu} = \kappa$. For optimality, scaling $\diag(s_1, s_2)\mat{A}\diag(s_1, s_2)$ has determinant $s_1^2s_2^2\det\mat{A}$ and trace $A_{11}s_1^2 + A_{22}s_2^2$. For symmetric positive definite $2 \times 2$ matrix with eigenvalues $\lambda_1 \ge \lambda_2$, $(\tr)^2/\det = (\lambda_1 + \lambda_2)^2/(\lambda_1\lambda_2) = \kappa + 1/\kappa + 2$, increasing for $\kappa \ge 1$: minimizing $\kappa$ means minimizing that ratio. The ratio $(A_{11}s_1^2 + A_{22}s_2^2)^2/(s_1^2s_2^2\det\mat{A})$ is minimal when $A_{11}s_1^2 = A_{22}s_2^2$ (arithmetic–geometric mean inequality, $(a + b)^2 \ge 4ab$), the unit diagonal up to a common factor irrelevant to $\kappa$.
+</Proof>
+
+With $\kappa = 10^4$, scaling gives $\kappa_\theta = 1$ at $\theta = 0^\circ$, $2501$ at $15^\circ$, $7500$ at $30^\circ$ and $10000$ at $45^\circ$. This is exactly the bowl figure: **a diagonal fixes only scale mismatch between axes, not correlation between them**. In high dimensions, van der Sluis's (1969) result says $\mat{A}$'s diagonal is never more than a dimension-order factor from optimal, so $\diag(\mat{A})$ is reasonable but still cannot touch off-axis structure.
+
+One practical question remains: the method does not know $\mat{A}$. It does know gradients, and adaptive methods posit that each coordinate's gradient scale is an acceptable substitute, learned along the way and useful even for nonquadratic functions. AdaGrad is the first guaranteed realization.
+
+## AdaGrad: the self-adjusting step
+
+<MarginNote label="Two names, one year">AdaGrad was published in 2011 (Duchi, Hazan and Singer, JMLR; an earlier version appeared at COLT 2010), while McMahan and Streeter independently proposed an almost identical rule at COLT 2010. It originated this family and was motivated by text classification with very sparse features, not network training.</MarginNote>
+
+Apply the one-step lemma with $\mat{H}_t = \diag(\sqrt{G_{t,1}}, \dots, \sqrt{G_{t,d}})$, where $G_{t,i} = \sum_{s \le t} g_{s,i}^2$ is the sum of squared gradients of coordinate $i$ through round $t$. With this $\mat{H}_t$ the lemma bounds regret by a controllable sum. The resulting update is AdaGrad.
+
+<Definition title="AdaGrad">
+Let $\vb{g}_t$ be the (sub)gradient at round $t$ and $G_{t,i} = \sum_{s=1}^{t} g_{s,i}^2$. Diagonal <Concept id="m06.adagrad">AdaGrad</Concept> with step $\eta > 0$ updates each coordinate $i$ as
+
+$$
+x_{t+1,i} = x_{t,i} - \frac{\eta}{\sqrt{G_{t,i}} + \eps}\,g_{t,i}.
+$$
+
+Equivalently $\vb{x}_{t+1} = \vb{x}_t - \eta\,\mat{D}_t\inv\vb{g}_t$ with $\mat{D}_t = \diag(\sqrt{G_t}) + \eps\mat{I}$: **each coordinate has its own step $\eta/\sqrt{G_{t,i}}$, inversely proportional to the norm of its gradient history**. The term $\eps > 0$ (typically $10^{-8}$) only avoids division by zero.
+</Definition>
+
+A large or frequent gradient quickly increases $G_{t,i}$, damping that coordinate's step. A coordinate with almost no past gradient keeps a small accumulator, and when it finally receives one, the step is large: with $G_{t,i} = g_{t,i}^2$ the movement is $\eta\,\mathrm{signo}(g_{t,i})$, of length $\eta$, **regardless of gradient scale**. This answers the opening concern, as the next theorem proves.
+
+<Theorem title="AdaGrad regret">
+Let $\mathcal{K}$ be convex and closed with $\norm{\vb{x} - \vb{u}}_\infty \le D_\infty$ for all $\vb{x}, \vb{u} \in \mathcal{K}$, and suppose $G_{1,i} > 0$ for all $i$. If $\vb{x}_1 \in \mathcal{K}$ and $\vb{x}_{t+1} = \Pi_{\mathcal{K}}^{\mat{H}_t}\big(\vb{x}_t - \eta\mat{H}_t\inv\vb{g}_t\big)$ with $\mat{H}_t = \diag(\sqrt{G_t})$, then for any sequence of convex functions,
+
+$$
+R_T \le \Big(\frac{D_\infty^2}{2\eta} + \eta\Big)\sum_{i=1}^{d}\norm{g_{1:T,i}}_2, \qquad \norm{g_{1:T,i}}_2 = \sqrt{\textstyle\sum_{t=1}^{T} g_{t,i}^2}.
+$$
+
+With $\eta = D_\infty/\sqrt{2}$ the factor is $\sqrt{2}\,D_\infty$, and **there is no need to know $T$, $G$ or the gradients in advance**.
+</Theorem>
+
+<Proof>
+Let $\vb{u} \in \mathcal{K}$ be arbitrary. By convexity and the one-step lemma with $\mat{H} = \mat{H}_t$,
+
+$$
+R_T(\vb{u}) \le \sum_{t=1}^{T}\vb{g}_t\T(\vb{x}_t - \vb{u}) \le \frac{1}{2\eta}\sum_{t=1}^{T}\Big(\norm{\vb{x}_t - \vb{u}}_{\mat{H}_t}^2 - \norm{\vb{x}_{t+1} - \vb{u}}_{\mat{H}_t}^2\Big) + \frac{\eta}{2}\sum_{t=1}^{T}\norm{\vb{g}_t}_{\mat{H}_t\inv}^2.
+$$
+
+*First sum.* Regroup terms: they telescope except for the metric change,
+
+$$
+\sum_{t=1}^{T}\Big(\norm{\vb{x}_t - \vb{u}}_{\mat{H}_t}^2 - \norm{\vb{x}_{t+1} - \vb{u}}_{\mat{H}_t}^2\Big) = \norm{\vb{x}_1 - \vb{u}}_{\mat{H}_1}^2 + \sum_{t=2}^{T}\norm{\vb{x}_t - \vb{u}}_{\mat{H}_t - \mat{H}_{t-1}}^2 - \norm{\vb{x}_{T+1} - \vb{u}}_{\mat{H}_T}^2.
+$$
+
+Since $\mat{H}_t - \mat{H}_{t-1}$ is diagonal with entries $\ge 0$, each term is $\le D_\infty^2\,\tr(\mat{H}_t - \mat{H}_{t-1})$, and the whole is bounded by $D_\infty^2\tr(\mat{H}_T) = D_\infty^2\sum_i\sqrt{G_{T,i}}$.
+
+*Second sum.* $\sum_t\norm{\vb{g}_t}_{\mat{H}_t\inv}^2 = \sum_i\sum_t g_{t,i}^2/\sqrt{G_{t,i}}$. For $a_t \ge 0$ and $A_t = \sum_{s \le t}a_s > 0$, we have $a_t/\sqrt{A_t} \le 2(\sqrt{A_t} - \sqrt{A_{t-1}})$, since $A_t - A_{t-1} = (\sqrt{A_t} - \sqrt{A_{t-1}})(\sqrt{A_t} + \sqrt{A_{t-1}}) \le 2\sqrt{A_t}(\sqrt{A_t} - \sqrt{A_{t-1}})$. Summing over $t$ (telescoping), $\sum_t a_t/\sqrt{A_t} \le 2\sqrt{A_T}$. Applied to each coordinate, the second sum is $\le 2\sum_i\sqrt{G_{T,i}}$.
+
+Combining them, $R_T(\vb{u}) \le \big(\frac{D_\infty^2}{2\eta} + \eta\big)\sum_i\sqrt{G_{T,i}}$. Since $\vb{u}$ was arbitrary, this holds for $R_T$. Minimizing over $\eta$ (minimum of $a/\eta + b\eta$ is $2\sqrt{ab}$ at $\eta = \sqrt{a/b}$) gives $\eta = D_\infty/\sqrt{2}$ and factor $\sqrt{2}\,D_\infty$.
+</Proof>
+
+The bound contains what we wanted. If **all** gradients are bounded by $G_\infty$, then $\norm{g_{1:T,i}}_2 \le G_\infty\sqrt{T}$ and regret is $\bigO(D_\infty G_\infty\,d\sqrt{T})$, the same order as online gradient descent (which has $D \le \sqrt{d}\,D_\infty$ and $G \le \sqrt{d}\,G_\infty$) up to a constant: in the worst case AdaGrad does not lose, and gains independence from $T$ and $G$. But for **sparse** gradients, coordinate $i$ is active only $n_i$ rounds and $\norm{g_{1:T,i}}_2 \le G_\infty\sqrt{n_i}$. Against online gradient descent tuned with knowledge of the future (giving $D\sqrt{\sum_t\norm{\vb{g}_t}_2^2} \le D_\infty G_\infty\sqrt{d\sum_i n_i}$ on the cube), the ratio of bounds is, up to factor $\sqrt{2}$,
+
+$$
+\frac{\sum_{i}\sqrt{n_i}}{\sqrt{d\sum_{i}n_i}} \le 1 \quad \text{(Cauchy-Schwarz)}.
+$$
+
+The ratio is 1 when all $n_i$ are equal and can be very small when very unequal. With frequencies $p_i = 1/i^2$, the inequality of an extreme Zipf law, and $d = 1000$ features, it is $0.18$: a bound about five times smaller; with $d = 10^4$ it is $0.076$, about thirteen times. These are exactly the regret figure's readouts. This is why the rule just seen trained word vectors with rare features (GloVe, [Pennington et al., 2014](https://aclanthology.org/D14-1162/), used AdaGrad) and linear classifiers for advertising or text with millions of features.
+
+<Figure title="Rare and frequent features" interactive caption="Logistic regression with 24 binary features of frequency $p_i = 0.9\,i^{-s}$ and larger true weights for rare features. SGD and AdaGrad traverse the same stream of 4000 examples, each with its best step. Each heatmap shows, per feature (rows, frequent to rare) and over time (columns), the fraction of its true weight learned. With $s = 1.5$, after 4000 examples SGD has learned 64% of the 12 rare weights and AdaGrad 92%; with $s = 2$, 19% versus 69%. Play and watch bottom rows. Mistune SGD's step: can it catch AdaGrad on rare features without destabilizing frequent ones?">
+  <SparseFeatures client:visible locale="en" />
+</Figure>
+
+There is a cost in the same mechanism: $G_{t,i}$ **only grows**. Step $\eta/\sqrt{G_{t,i}}$ can only fall, and if gradients do not vanish (as with SGD noise or a nonconvex loss explored for a long time), it decays as $1/\sqrt{t}$ until nearly extinguished. For convex online optimization that is desirable, guaranteeing convergence. In long training it is not.
+
+## RMSProp: forgetting to avoid switching off
+
+Imagine a constant-size gradient $g$ on one coordinate. AdaGrad has $G_t = t\,g^2$ and step $\eta g/\sqrt{t\,g^2} = \eta/\sqrt{t}$: after $10^4$ steps one hundredth of the initial step. Sensible for a static convex problem. In a network, where the landscape changes as the model moves and gradient magnitudes decrease or increase in phases, what happened ten thousand iterations ago should not govern the current step. The remedy is **forgetting**: instead of summing all squares, use an exponential average weighting recent ones more.
+
+<MarginNote label="A famous slide">RMSProp was never published as a paper. It appeared in 2012 in lesson 6 of Geoffrey Hinton's Coursera course, on a slide with a recipe and name: divide gradient by the square root of a moving average of its square, its *root mean square*. It spread into libraries and is usually cited as Tieleman and Hinton (2012). A rare central method whose primary source is lecture slides.</MarginNote>
+
+<Definition title="RMSProp">
+With forgetting factor $\beta_2 \in [0, 1)$ and $v_{0,i} = 0$, <Concept id="m06.rmsprop">RMSProp</Concept> updates
+
+$$
+v_{t,i} = \beta_2\,v_{t-1,i} + (1 - \beta_2)\,g_{t,i}^2, \qquad x_{t+1,i} = x_{t,i} - \frac{\eta}{\sqrt{v_{t,i}} + \eps}\,g_{t,i}.
+$$
+</Definition>
+
+This is AdaGrad with one change: sum $G_{t,i}$ is replaced by an **exponential average** $v_{t,i}$ of squares. Unrolling makes it clear: $v_{t,i} = (1 - \beta_2)\sum_{s \le t}\beta_2^{t-s}g_{s,i}^2$, a weighted average with geometric weights and **effective window $1/(1 - \beta_2)$ iterations**: 100 steps with $\beta_2 = 0.99$, 1000 with $0.999$. With constant gradient $g$, $v_t = (1 - \beta_2^t)g^2 \to g^2$ and the step tends to $\eta$ without switching off (compare $\eta/\sqrt{t}$). For stationary gradients, $v_{t,i}$ estimates $\E[g_i^2]$, and RMSProp's step is $\eta\,g_i/\sqrt{\E[g_i^2]}$: a **normalized** gradient with magnitude around $\eta$.
+
+A simple bound measures what one step can do: since $v_{t,i} \ge (1 - \beta_2)\,g_{t,i}^2$, we have $\abs{g_{t,i}}/\sqrt{v_{t,i}} \le 1/\sqrt{1 - \beta_2}$, and with negligible $\eps$, **each coordinate moves at most $\eta/\sqrt{1 - \beta_2}$ per iteration**: $10\,\eta$ with $\beta_2 = 0.99$ and $31.6\,\eta$ with $0.999$. The first step reaches this limit, when $v$ contains only one gradient, explaining why RMSProp's $\eta$ is usually small ($10^{-3}$ or less).
+
+Forgetting costs AdaGrad's guarantee: no comparably clean regret theorem exists for RMSProp, and small convex problems where it fails to converge are known (see <Ref to="m06-l21">next lesson</Ref> with Adam). In return, the step stays alive and adapts to the present. The next figure shows each coordinate's behavior when two parameters have gradient scales 100 and 1.
+
+<Figure title="Steps by coordinate" interactive caption="Quadratic $f = \tfrac12\big(a_1(x_1 - 1)^2 + a_2(x_2 - 1)^2\big)$ with $a_1/a_2 = 100$. Each log-scale panel shows, for both coordinates, gradient, square root of accumulator, multiplier $\eta/(\sqrt{v} + \eps)$ and actual step. With Adam, $\eta = 0.1$ and $\beta_2 = 0.999$, multipliers differ by 100, exactly the inverse gradient ratio, and both coordinates fall together: at $t = 150$ error is $1.3 \cdot 10^{-4}$ in both, while SGD with step $1/a_1$, solving the fast coordinate at once, leaves the slow one at $0.22$. Switch to AdaGrad and watch the multiplier only decrease. Increase $\eps$ to $10$: the slow coordinate multiplier stays at $\eta/\eps = 0.01$, SGD's step, and its error remains $0.22$ again. Add noise and watch $\sqrt{v}$ when the gradient stops vanishing.">
+  <PerCoordinateSteps client:visible locale="en" />
+</Figure>
+
+Three lessons from the figure. **Adaptation works**: each coordinate's multiplier calibrates itself to its gradient scale. It balances two forces: small $\beta_2$ closely follows the gradient and gets noisy, while large $\beta_2$ smooths more but reacts slowly. And $\eps$ sets **a floor** on the denominator: while $\sqrt{v}$ greatly exceeds $\eps$ the multiplier is $\eta/\sqrt{v}$, and when $\sqrt{v}$ falls below it the multiplier stays at $\eta/\eps$ and the method behaves like SGD at that step. This regime change causes one common mistake below.
+
+## Adam: first and second moments, and bias correction
+
+RMSProp normalizes the gradient, but it normalizes the current iteration's gradient with all its noise. <Ref to="m06.stochastic-momentum">Momentum</Ref> averages past gradients and filters noise. Adam, *adaptive moment estimation* (Kingma and Ba, 2014), combines both: an exponential gradient average $\vb{m}_t$ estimating its first moment, and a squared-gradient average $\vb{v}_t$ estimating the second, used together for the step. There is also a technical detail without which the method would fail initially.
+
+<Definition title="Adam">
+With $\beta_1, \beta_2 \in [0, 1)$ and $\vb{m}_0 = \vb{v}_0 = \vb{0}$, <Concept id="m06.adam">Adam</Concept> updates, for $t \ge 1$,
+
+$$
+\begin{aligned}
+\vb{m}_t &= \beta_1\,\vb{m}_{t-1} + (1 - \beta_1)\,\vb{g}_t, & \vb{v}_t &= \beta_2\,\vb{v}_{t-1} + (1 - \beta_2)\,\vb{g}_t \odot \vb{g}_t,\\
+\hat{\vb{m}}_t &= \frac{\vb{m}_t}{1 - \beta_1^t}, & \hat{\vb{v}}_t &= \frac{\vb{v}_t}{1 - \beta_2^t},\\
+\vb{x}_{t+1} &= \vb{x}_t - \eta\,\frac{\hat{\vb{m}}_t}{\sqrt{\hat{\vb{v}}_t} + \eps},
+\end{aligned}
+$$
+
+with operations (square, root and division) coordinate-wise. Recommended values are $\eta = 10^{-3}$, $\beta_1 = 0.9$, $\beta_2 = 0.999$ and $\eps = 10^{-8}$.
+</Definition>
+
+The first two equations are exponential averages: $\vb{m}$ with window about $1/(1 - \beta_1) = 10$ steps and $\vb{v}$ with window $1000$. The third row is **bias correction**, distinguishing Adam from “RMSProp with momentum”. Why? Since $\vb{m}_0 = \vb{0}$, the average carries the initial zero. At $t = 1$, $\vb{m}_1 = (1 - \beta_1)\vb{g}_1 = 0.1\,\vb{g}_1$, only one tenth of what it should estimate, and $\vb{v}_1 = 0.001\,\vb{g}_1^2$, one thousandth. Dividing by $1 - \beta^t$ exactly compensates for this carryover, as the next theorem proves.
+
+<Theorem title="Correction removes initialization bias">
+Let $\vb{g}_1, \dots, \vb{g}_t$ be a stream with $\E[\vb{g}_s] = \vb{\mu}$ and $\E[\vb{g}_s \odot \vb{g}_s] = \vb{\nu}$ for every $s$ (stationary). Then
+
+$$
+\E[\vb{m}_t] = (1 - \beta_1^t)\,\vb{\mu}, \qquad \E[\vb{v}_t] = (1 - \beta_2^t)\,\vb{\nu},
+$$
+
+and hence $\E[\hat{\vb{m}}_t] = \vb{\mu}$ and $\E[\hat{\vb{v}}_t] = \vb{\nu}$ for every $t \ge 1$. If the mean is not constant, $\E[\hat{\vb{m}}_t] = \vb{\mu}_t + \vb{\zeta}$, with error $\vb{\zeta}$ small when $\E[\vb{g}_s]$ changes slowly relative to the $\beta_1$ window.
+</Theorem>
+
+<Proof>
+Unrolling, $\vb{m}_t = (1 - \beta_1)\sum_{s=1}^{t}\beta_1^{t-s}\vb{g}_s$. By linearity, $\E[\vb{m}_t] = (1 - \beta_1)\,\vb{\mu}\sum_{s=1}^{t}\beta_1^{t-s} = (1 - \beta_1)\,\vb{\mu}\,\frac{1 - \beta_1^t}{1 - \beta_1} = (1 - \beta_1^t)\,\vb{\mu}$, and dividing by $1 - \beta_1^t$ gives $\vb{\mu}$. Identically for $\vb{v}$ with $\beta_2$ and $\vb{\nu}$. If $\E[\vb{g}_s] = \vb{\mu}_s$, subtract $\vb{\mu}_t$ to get $\frac{1 - \beta_1}{1 - \beta_1^t}\sum_s\beta_1^{t-s}(\vb{\mu}_s - \vb{\mu}_t)$, vanishing when $\vb{\mu}_s \approx \vb{\mu}_t$ within the window.
+</Proof>
+
+The practical consequence is key and less obvious than it seems. Factor $1/(1 - \beta^t)$ is huge initially and 1 at the end: with $\beta_2 = 0.999$ it is $1000$ at $t = 1$, about $100.5$ at $t = 10$, $1.58$ at $t = 1000$ and $1.05$ at $t = 3000$. Without $\vb{v}$ correction the denominator starts $\sqrt{1000}$ times too small and steps become absurdly large; without $\vb{m}$ correction the numerator starts too small. The corrections do not cancel because $\beta_1 \ne \beta_2$: without either, the step is multiplied by $(1 - \beta_1^t)/\sqrt{1 - \beta_2^t}$, equal to $0.1/\sqrt{0.001} \approx 3.16$ at $t = 1$ and $6.5$ at $t = 10$: several times too large. Easier to see than reason through:
+
+<Figure title="Why correct bias" interactive caption="A stationary stream $g_t \sim \mathcal{N}(\mu, \sigma^2)$ with $\mu = 1$ and $\sigma = 0.5$ feeds both averages. Top and middle: $m_t$ and $v_t$ uncorrected and corrected against exact expected values (dashed). Bottom: step size $\abs{m}/\sqrt{v}$ in $\eta$ units depending on correction. Uncorrected with $\beta_2 = 0.999$, first step is $3.16\,\eta$ ($(1-\beta_1)/\sqrt{1-\beta_2}$ regardless of gradient); using expected values the step rises to $5.8\,\eta$ at $t = 10$ and remains $1.76\,\eta$ at $t = 300$ (select horizon 300), while the correct stationary step is $0.89\,\eta$. Change to $\beta_2 = 0.99$ and compare. Try correcting only $m$ or only $v$ and explain why the resulting step is better or worse.">
+  <BiasCorrection client:visible locale="en" />
+</Figure>
+
+The step panel contains a third result deeper than bias. At stationarity, Adam's step in one coordinate is $\eta\,\E[g]/\sqrt{\E[g^2]}$, equal to $\eta$ if the gradient is deterministic and reduced to $\eta\,\mu/\sqrt{\mu^2 + \sigma^2}$ with noise standard deviation $\sigma$ (in the figure, $0.894\,\eta$). Adam is thus a **signal-to-noise method**: it advances at speed $\eta$ in coordinates with consistent direction and slows noise-dominated ones. Kingma and Ba use this to justify that the effective step is approximately bounded by $\eta$ (§2.1): $\eta$ acts as a trust radius around the current point in parameter units.
+
+One implementation detail: the paper writes an efficient version with $\eta_t = \eta\sqrt{1 - \beta_2^t}/(1 - \beta_1^t)$ and $\hat{\eps}$ added to uncorrected $\sqrt{\vb{v}_t}$: since $\sqrt{1 - \beta_2^t}/(\sqrt{\vb{v}_t} + \hat{\eps}) = 1/(\sqrt{\hat{\vb{v}}_t} + \hat{\eps}/\sqrt{1 - \beta_2^t})$, this equals the equation above with $\eps = \hat{\eps}/\sqrt{1 - \beta_2^t}$, larger than $\hat\eps$ initially (about $32$ times at $t = 1$ with $\beta_2 = 0.999$). PyTorch uses the form above, adding $\eps$ to the corrected $\hat{\vb{v}}_t$ root, which we implement.
+
+## What adaptive methods preserve and break
+
+All three share an algebraic property explaining why Adam's learning rate looks so different from SGD's. When $\eps$ is negligible, **the step is independent of gradient scale**.
+
+<Theorem title="Invariance to gradient scaling">
+Let $\mat{S}$ be diagonal with **fixed** positive entries. If an oracle returns $\mat{S}\vb{g}_t$ instead of $\vb{g}_t$, AdaGrad, RMSProp and Adam with $\eps = 0$ have **identical** iterates (provided accumulators do not vanish, so quotients are defined). SGD and SGD with momentum do not: their step is multiplied by $\mat{S}$.
+</Theorem>
+
+<Proof>
+Induction on $t$. With gradient $\mat{S}\vb{g}_t$, sums $G_{t,i}$ and averages $v_{t,i}$ are multiplied by $s_i^2$ and $m_{t,i}$ by $s_i$ (linear in $g$ and $g^2$, with bias correction depending only on $t$). Then $\sqrt{G_{t,i}}$, $\sqrt{v_{t,i}}$ and $\sqrt{\hat v_{t,i}}$ are multiplied by $s_i$, as are $g_{t,i}$ or $\hat m_{t,i}$ by $s_i$, so the quotient multiplying $\eta$ is unchanged and trajectories agree at $t + 1$. In SGD, step $-\eta\mat{S}\vb{g}_t$ does change.
+</Proof>
+
+The key case is $\mat{S} = c\,\mat{I}$: **multiplying loss by a constant $c > 0$ does not change Adam's trajectory**, and multiplies SGD's step by $c$ (the “Multiply loss by 1000” quiz and first code cell check this: with $c = 1000$, Adam's trajectory changes by $10^{-12}$ and SGD's explodes). This is a real virtue: no need to retune $\eta$ when loss normalization changes, and in a network with very different layer gradients each parameter has its own scale. But mind what it **does not** say. With $\eps \ne 0$ invariance breaks when $\sqrt{v}$ is not large relative to $\eps$. A **nondiagonal** variable change (rotation) is not $\mat{S}\vb{g}$ and changes the trajectory, as in the rotated bowl. The step is measured in parameter units, so rescaling **parameters** ($x = c\,z$) changes the path in $x$: $\eta$ is a length in parameter space, and if two parameters have very different scales the same $\eta$ is too large for one and too small for the other.
+
+<Connection>
+For likelihood losses, what Adam divides by $\sqrt{\hat v_i}$ is approximately (with minibatch gradients and an exponential rather than exact average) the square root of the diagonal of **empirical Fisher information**, $\E[g_i^2]$. Natural gradient, covered in <Ref to="m06-l26">lesson 26</Ref>, divides by the **full** Fisher matrix (not just its diagonal), without a square root. Adam is, in that sense, a diagonal “halfway” approximation (exponent $1/2$) to a second-order method, explaining both why it works and why it is not Newton in disguise.
+</Connection>
+
+## Reading hyperparameters
+
+Each Adam hyperparameter has a concrete interpretation for choosing it and diagnosing troubled training. Keep a small reference table.
+
+| Hyperparameter | Typical value | What it controls | Increase it | Decrease it |
+|---|---|---|---|---|
+| $\eta$ | $10^{-3}$ (small networks); large transformers around $10^{-4}$ ($6 \cdot 10^{-5}$ to $6 \cdot 10^{-4}$ in GPT-3, smaller for larger models) | Coordinate step length in parameter units | Larger steps and divergence risk | Slow progress |
+| $\beta_1$ | $0.9$ | $\vb{m}$ window: $1/(1-\beta_1) \approx 10$ steps | More gradient smoothing, more inertia | Closer to RMSProp |
+| $\beta_2$ | $0.999$; often $0.95$ to $0.98$ in language models | $\vb{v}$ window: $1/(1-\beta_2) \approx 1000$ steps | Very stable scale, slow adaptation | Agile but noisy scale; step may be large after a small gradient |
+| $\eps$ | $10^{-8}$ | Denominator floor | More like SGD with momentum, step $\eta/\eps$ | More adaptation, risk of huge steps if $\sqrt{v} \to 0$ |
+
+Why these numbers? $\beta_2$ is much larger than $\beta_1$ because gradient scale is better measured with a long window, while direction should be followed quickly. With large language models, where gradients have occasional spikes, $\beta_2$ of $0.999$ may remember a spike for a thousand iterations and unnecessarily damp the step or react slowly to a regime change; hence $0.95$ is common (for example GPT-3 used $\beta_1 = 0.9$, $\beta_2 = 0.95$, $\eps = 10^{-8}$ according to [Brown et al., 2020](https://arxiv.org/abs/2005.14165)). $\eps$ is rarely changed until something fails; then its effect matters: the third code cell shows that with gradient scale $10^{-8}$ actual step is half expected.
+
+## Implementation from scratch
+
+First, all three methods share an interface: a stateful object with `step(x, g)` returning the new point. State consists of accumulators, and Adam's bias correction uses counter $t$. The cell compares them on the coordinate-step figure's problem, checks invariance to loss scale, and reproduces the Rosenbrock comparison with each best step from a grid.
+
+```python run title="AdaGrad, RMSProp and Adam from scratch"
+import numpy as np
+
+class SGD:
+    def __init__(self, lr):
+        self.lr = lr
+    def step(self, x, g):
+        return x - self.lr * g
+
+class AdaGrad:
+    def __init__(self, lr, eps=1e-8):
+        self.lr, self.eps, self.G = lr, eps, 0.0
+    def step(self, x, g):
+        self.G = self.G + g * g                      # suma de cuadrados: no olvida nada
+        return x - self.lr * g / (np.sqrt(self.G) + self.eps)
+
+class RMSProp:
+    def __init__(self, lr, beta2=0.99, eps=1e-8):
+        self.lr, self.beta2, self.eps, self.v = lr, beta2, eps, 0.0
+    def step(self, x, g):
+        self.v = self.beta2 * self.v + (1 - self.beta2) * g * g   # media exponencial
+        return x - self.lr * g / (np.sqrt(self.v) + self.eps)
+
+class Adam:
+    def __init__(self, lr, beta1=0.9, beta2=0.999, eps=1e-8):
+        self.lr, self.beta1, self.beta2, self.eps = lr, beta1, beta2, eps
+        self.m, self.v, self.t = 0.0, 0.0, 0
+    def step(self, x, g):
+        self.t += 1
+        self.m = self.beta1 * self.m + (1 - self.beta1) * g
+        self.v = self.beta2 * self.v + (1 - self.beta2) * g * g
+        m_hat = self.m / (1 - self.beta1 ** self.t)               # corrección de sesgo
+        v_hat = self.v / (1 - self.beta2 ** self.t)
+        return x - self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
+
+def run(opt, grad, x0, steps):
+    x = np.array(x0, dtype=float)
+    path = [x]
+    for _ in range(steps):
+        x = opt.step(x, grad(x))
+        path.append(x)
+    return np.array(path)
+
+# Dos parámetros con curvaturas 100 y 1; el mínimo está en (3, 3)
+a = np.array([100.0, 1.0])
+grad = lambda x: a * (x - 3)
+def hit(path, tol=1e-3):
+    err = np.abs(path - 3).max(axis=1)
+    idx = np.flatnonzero(err < tol)
+    return int(idx[0]) if len(idx) else None
+
+methods = {
+    "SGD (1/100)": lambda: SGD(1 / 100),
+    "AdaGrad": lambda: AdaGrad(0.9),
+    "RMSProp": lambda: RMSProp(0.1),
+    "Adam": lambda: Adam(0.1),
+}
+print("iteraciones hasta |x - 3| < 1e-3 en las dos coordenadas")
+for name, make in methods.items():
+    print(f"  {name:12s}", hit(run(make(), grad, [0, 0], 3000)))
+
+# Invariancia frente a la escala de la pérdida: multiplicar f por 1000 no cambia a Adam
+scaled = lambda x: 1000 * grad(x)
+d_adam = np.abs(run(Adam(0.1, eps=1e-12), grad, [0, 0], 200) - run(Adam(0.1, eps=1e-12), scaled, [0, 0], 200)).max()
+d_sgd = np.abs(run(SGD(1 / 100), grad, [0, 0], 20) - run(SGD(1 / 100), scaled, [0, 0], 20)).max()
+print("pérdida x1000, máxima diferencia de trayectoria: Adam", f"{d_adam:.1e}", " SGD", f"{d_sgd:.1e}")
+
+# Rosenbrock: mejor f tras 600 pasos con el mejor paso de una rejilla
+def f_r(p): return (1 - p[0]) ** 2 + 100 * (p[1] - p[0] ** 2) ** 2
+def g_r(p): return np.array([-2 * (1 - p[0]) - 400 * p[0] * (p[1] - p[0] ** 2), 200 * (p[1] - p[0] ** 2)])
+etas = 10 ** (np.arange(-12, 5) / 4)
+print("Rosenbrock, 600 pasos desde (-1.2, 1)")
+for name, make in {"SGD": SGD, "AdaGrad": AdaGrad, "RMSProp": RMSProp, "Adam": Adam}.items():
+    best = (np.inf, None)
+    for e in etas:
+        with np.errstate(all="ignore"):
+            path = run(make(e), g_r, [-1.2, 1.0], 600)
+        if not np.all(np.isfinite(path)) or np.abs(path).max() > 1e4:
+            continue
+        fin = f_r(path[-1])
+        if fin < best[0]:
+            best = (fin, e)
+    print(f"  {name:8s} mejor eta = {best[1]:.4f}  f(x_600) = {best[0]:.2e}")
+```
+
+Paths confirm theory. With curvatures $100$ and $1$, SGD at step $1/L = 1/100$ needs 797 iterations because the curvature-$1$ coordinate contracts by $0.99$ each step (even optimal step $2/(L + \mu) = 2/101$ takes at least 401). AdaGrad and RMSProp take 35 and 27 iterations, Adam 115 (its inertia $\beta_1 = 0.9$ overshoots and oscillates slightly before settling). Scale invariance holds to arithmetic limits: multiplying loss by $1000$ changes Adam's path by $10^{-12}$ and sends SGD to $10^{60}$, i.e. divergence. On Rosenbrock, with each best step, Adam reaches $9 \cdot 10^{-7}$, AdaGrad $5 \cdot 10^{-4}$, while SGD and RMSProp remain at $4 \cdot 10^{-2}$ and $3.5 \cdot 10^{-2}$ (in the figure, momentum at its best step beats all): a curved surface is not corrected by scaling alone, but inertia and a normalized step progress much better down the valley.
+
+Second cell: sparse-feature logistic regression, the figure's model with a different data sample. Compare SGD with AdaGrad using the class above, each at its best grid step, in one pass through data (**online loss**, measured before each example's update).
+
+```python run title="AdaGrad with sparse features"
+rng = np.random.default_rng(3)
+n, d = 4000, 24
+p = 0.9 * np.arange(1, d + 1) ** -1.5
+w_star = rng.choice([-1.0, 1.0], d) * (0.8 + 3.2 * (np.arange(d) / (d - 1)) ** 1.3)
+X = (rng.random((n, d)) < p).astype(float)
+X = X[X.sum(axis=1) > 0]
+n = len(X)
+y = np.where(rng.random(n) < 1 / (1 + np.exp(-X @ w_star)), 1.0, -1.0)
+
+def stream_loss(opt):
+    """Una sola pasada: pérdida de cada ejemplo antes de actualizar con él (pérdida online)."""
+    w, tot = np.zeros(d), 0.0
+    for xi, yi in zip(X, y):
+        z = xi @ w
+        tot += np.logaddexp(0, -yi * z)
+        g = -yi / (1 + np.exp(yi * z)) * xi        # gradiente de log(1 + e^{-y z})
+        w = opt.step(w, g)
+    return tot / n, w
+
+oracle = np.mean(np.logaddexp(0, -y * (X @ w_star)))
+print(f"{n} ejemplos, {d} rasgos; pérdida con los pesos verdaderos: {oracle:.3f}")
+rare = slice(d // 2, d)
+for name, make in [("SGD", SGD), ("AdaGrad", AdaGrad)]:
+    best = min(((stream_loss(make(lr))[0], lr) for lr in 10 ** np.linspace(-1.2, 0.8, 9)))
+    loss, w = stream_loss(make(best[1]))
+    learned = np.clip(w * np.sign(w_star) / np.abs(w_star), 0, 1.5)
+    print(f"{name:8s} mejor lr = {best[1]:.2f}  pérdida online = {loss:.3f}  "
+          f"fracción aprendida de los 12 raros = {learned[rare].mean():.2f}, de los 12 frecuentes = {learned[:12].mean():.2f}")
+```
+
+With each best step, online loss falls from $0.601$ (SGD, $\eta = 0.20$) to $0.577$ (AdaGrad, $\eta = 0.63$), versus $0.559$ with true weights. The difference lies in rare features: SGD recovers $59\,\%$ of their weight and AdaGrad $81\,\%$, with nearly equal results on frequent features ($83\,\%$ and $88\,\%$). SGD cannot step more on rare features without destabilizing frequent ones; AdaGrad can because its step is inversely proportional to each feature's accumulated history. This moderately improves loss and greatly changes what the model knows about important features.
+
+The third cell checks bias correction by measuring $\E[\hat m]$ on a stationary stream (as in the theorem) and $\eps$'s effect on Adam's first step.
+
+```python run title="Adam bias and the role of ε"
+# Flujo estacionario g_t ~ N(mu, sigma^2), 20000 repeticiones independientes
+rng = np.random.default_rng(0)
+mu, sigma, T, R = 1.0, 0.5, 50, 20000
+g = mu + sigma * rng.normal(size=(R, T))
+beta1, beta2 = 0.9, 0.999
+m = np.zeros(R); v = np.zeros(R)
+print("   t   E[m_t]  E[m_t^]   E[v_t]  E[v_t^]    (verdad: E[g] = 1, E[g^2] = 1.25)")
+for t in range(1, T + 1):
+    m = beta1 * m + (1 - beta1) * g[:, t - 1]
+    v = beta2 * v + (1 - beta2) * g[:, t - 1] ** 2
+    if t in (1, 2, 5, 10, 50):
+        c1, c2 = 1 - beta1 ** t, 1 - beta2 ** t
+        print(f"{t:4d}  {m.mean():7.3f}  {(m / c1).mean():7.3f}  {v.mean():8.4f}  {(v / c2).mean():7.3f}")
+
+# Primer paso sin corregir: (1 - beta1) / sqrt(1 - beta2), sea cual sea el gradiente
+print("primer paso sin corregir / lr:", round((1 - beta1) / np.sqrt(1 - beta2), 3), "con beta2 = 0.99:", round((1 - beta1) / np.sqrt(1 - 0.99), 3))
+
+# El papel de epsilon: primer paso de Adam (corregido) = lr * |g| / (|g| + eps)
+print("\n escala del gradiente   paso/lr con eps=1e-8   con eps=1e-3")
+for scale in (1.0, 1e-3, 1e-6, 1e-8, 1e-10):
+    row = [scale / (scale + eps) for eps in (1e-8, 1e-3)]
+    print(f"{scale:20.0e}   {row[0]:20.4f}   {row[1]:12.4f}")
+```
+
+The first table expresses the theorem in numbers. $\E[m_t]$ is $0.100$ at $t = 1$, $0.652$ at $t = 10$ and $0.996$ at $t = 50$, versus exact $(1 - 0.9^t)\cdot 1$ values $0.100$, $0.651$ and $0.995$; $\E[\hat m_t]$ is $1$ in every row (apart from Monte Carlo error of a few thousandths), likewise $\hat v$ with $1.25 = \mu^2 + \sigma^2$. The second table shows $\eps$'s effect: with $\eps = 10^{-8}$ the step is $\eta$ while the gradient exceeds $10^{-6}$, falls to $\eta/2$ when the gradient equals $\eps$, and vanishes below. With $\eps = 10^{-3}$ half the step is already lost for gradients $10^{-3}$. The preceding figure's regime change, now measured.
+
+### The professional version: `torch.optim.Adam`
+
+In a real network the loop is not written by hand: use a `torch.optim.Optimizer` over a module's `parameters()`, with the gradient <Ref to="m00.autograd-dynamic-graph">autograd</Ref> leaves in `p.grad` in the usual <Ref to="m00.training-loop">training loop</Ref>. The next cell writes Adam as an `Optimizer` subclass and compares it to `torch.optim.Adam` on an MLP, in `float64` on CPU. It also measures state memory: two <Ref to="m00.torch-tensor">tensors</Ref> per parameter.
+
+```python run runtime=local title="Custom Adam versus torch.optim.Adam and state memory"
+import torch
+
+torch.manual_seed(0)
+torch.set_default_dtype(torch.float64)          # float64: la comparación es de fórmulas, no de redondeo
+
+class MiAdam(torch.optim.Optimizer):
+    """Adam con corrección de sesgo, escrito como una subclase de Optimizer."""
+    def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8):
+        super().__init__(params, dict(lr=lr, betas=betas, eps=eps))
+
+    @torch.no_grad()
+    def step(self):
+        for grupo in self.param_groups:
+            b1, b2 = grupo["betas"]
+            for p in grupo["params"]:
+                if p.grad is None:
+                    continue
+                st = self.state[p]
+                if not st:                                   # estado perezoso: se crea en el primer paso
+                    st["t"] = 0
+                    st["m"] = torch.zeros_like(p)
+                    st["v"] = torch.zeros_like(p)
+                st["t"] += 1
+                st["m"].mul_(b1).add_(p.grad, alpha=1 - b1)                  # m <- b1 m + (1-b1) g
+                st["v"].mul_(b2).addcmul_(p.grad, p.grad, value=1 - b2)      # v <- b2 v + (1-b2) g^2
+                c1, c2 = 1 - b1 ** st["t"], 1 - b2 ** st["t"]
+                denom = (st["v"] / c2).sqrt().add_(grupo["eps"])
+                p.addcdiv_(st["m"], denom, value=-grupo["lr"] / c1)
+
+def mlp():
+    torch.manual_seed(1)
+    return torch.nn.Sequential(torch.nn.Linear(8, 16), torch.nn.Tanh(), torch.nn.Linear(16, 16), torch.nn.Tanh(), torch.nn.Linear(16, 1))
+
+X = torch.randn(200, 8)
+y = torch.sin(X[:, :1] * 2) + 0.1 * torch.randn(200, 1)
+
+def entrenar(opt_cls, pasos=100, **kw):
+    red = mlp()
+    opt = opt_cls(red.parameters(), **kw)
+    for _ in range(pasos):
+        opt.zero_grad()
+        torch.nn.functional.mse_loss(red(X), y).backward()
+        opt.step()
+    return red, opt
+
+r1, o1 = entrenar(MiAdam, lr=1e-2)
+r2, o2 = entrenar(torch.optim.Adam, lr=1e-2)
+dif = max((p1 - p2).abs().max().item() for p1, p2 in zip(r1.parameters(), r2.parameters()))
+print(f"máxima diferencia de parámetros tras 100 pasos: {dif:.2e}")
+
+def bytes_estado(opt):
+    return sum(t.numel() * t.element_size() for s in opt.state.values() for t in s.values() if torch.is_tensor(t))
+
+n_par = sum(p.numel() for p in r2.parameters())
+b_par = sum(p.numel() * p.element_size() for p in r2.parameters())
+_, o3 = entrenar(torch.optim.SGD, lr=1e-2, momentum=0.9)
+print(f"{n_par} parámetros ({b_par} B en float64)")
+print(f"estado de Adam: {bytes_estado(o2)} B = {bytes_estado(o2) / b_par:.3f} x los parámetros; SGD con momentum: {bytes_estado(o3) / b_par:.3f} x")
+print("tensores de estado por parámetro en torch.optim.Adam:", sorted(next(iter(o2.state.values())).keys()))
+```
+
+The implementations differ by $3 \cdot 10^{-15}$ after 100 steps: same formula, rounding differences. Adam state occupies $2.014$ times parameter memory (the two tensors `exp_avg` and `exp_avg_sq`, plus a `step` counter per parameter tensor), versus $1.000$ for SGD momentum. In `float32` including gradients, each parameter costs $4 + 4 + 8 = 16$ bytes with Adam and $8$ with SGD without momentum.
+
+| What you need | Option | Note |
+|---|---|---|
+| Train a network with Adam | `torch.optim.Adam(params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8)` | This lesson's formula, with $\eps$ added to $\sqrt{\hat v}$. |
+| Sparse features, huge embeddings | `torch.optim.Adagrad(params, lr)` or `SparseAdam` | PyTorch AdaGrad defaults to $\eps = 10^{-10}$. `SparseAdam` updates only rows with gradients. |
+| RMSProp | `torch.optim.RMSprop(params, lr, alpha=0.99)` | `alpha` is $\beta_2$. Other frameworks use different defaults (e.g. $0.9$ in Keras) and place $\eps$ differently. |
+| Another update rule | Subclass `torch.optim.Optimizer` | Like `MiAdam`: state lives in `self.state[p]`. |
+| Inspect state memory | Sum `numel() * element_size()` from `opt.state` | Adam: two tensors per parameter, 8 bytes per parameter in `float32`. |
+
+## Common mistakes
+
+<Warning title="Believing Adam removes learning-rate tuning">
+Normalizing by $\sqrt{\hat v}$ removes dependence on **gradient scale**, not on $\eta$: $\eta$ is coordinate step length in parameter units and the most important hyperparameter. If $\eta$ is too large Adam diverges, and if $\eta$ is too small it crawls. What changes is that a reasonable value does not depend on loss normalization, and $10^{-3}$ is a starting point often useful across problems, not a guarantee.
+</Warning>
+
+<Warning title="Treating ε as a numerical detail">
+When one coordinate's gradients are small (parameters barely affecting loss, layers with highly attenuated outputs, reduced precision where $10^{-8}$ is not even representable), $\sqrt{\hat v}$ falls below $\eps$ and Adam silently becomes **SGD with momentum at rate $\eta/\eps$**. The cell above measures it: with gradients $10^{-8}$ the first step is half expected. If adaptive training behaves like slow SGD, try lowering $\eps$; if unstable with tiny gradients, increase it.
+</Warning>
+
+<Warning title="Forgetting state memory cost">
+Adam stores **two tensors per parameter**. In `float32`, state uses twice parameter memory and, with parameters themselves, three times: for $7 \cdot 10^9$ parameters, $28$ GB of weights and $56$ GB for $\vb{m}$ and $\vb{v}$ alone, before gradients and activations. Optimizer state therefore dominates large-model training memory (and techniques like ZeRO or FSDP distribute it across GPUs).
+</Warning>
+
+<Warning title="Using AdaGrad for long nonconvex training">
+Accumulator $G_{t,i}$ only grows: if gradients do not vanish, the step decays as $1/\sqrt{t}$ and training shuts down before reaching a minimum. AdaGrad's guarantees are for convex online settings. For a network or any long noisy problem, forgetting methods RMSProp or Adam are natural choices.
+</Warning>
+
+<Warning title="Expecting an adaptive method to fix all ill-conditioning">
+A diagonal preconditioner corrects only scale mismatch **between axes**. If the slow direction is tilted relative to axes (correlated parameters), the Hessian diagonal is nearly equal across coordinates and does not help: at $45^\circ$ condition number does not change. Momentum, a second-order method or a decorrelating reparameterization works better there.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="regret-ogd" title="The DG√T bound for online gradient descent" difficulty={3} statement="Let $\mathcal{K} \subset \R^d$ be convex and closed with diameter $\le D$, and let $f_1, \dots, f_T$ be convex with subgradients $\vb{g}_t \in \partial f_t(\vb{x}_t)$ of norm $\le G$. With $\vb{x}_1 \in \mathcal{K}$ and $\vb{x}_{t+1} = \Pi_{\mathcal{K}}(\vb{x}_t - \eta\vb{g}_t)$, prove $R_T \le \frac{D^2}{2\eta} + \frac{\eta}{2}G^2T$ and deduce that with $\eta = D/(G\sqrt{T})$ regret is at most $DG\sqrt{T}$." setup="Fix arbitrary $\vb{u} \in \mathcal{K}$ and call $\vb{g}_t \in \partial f_t(\vb{x}_t)$ the subgradient observed in round $t$." steps={[
+  { prompt: String.raw`Start with one round. What inequality holds for $\norm{\vb{x}_{t+1} - \vb{u}}^2$?`, options: [String.raw`$\norm{\vb{x}_{t+1} - \vb{u}}^2 \le \norm{\vb{x}_t - \vb{u}}^2 - 2\eta\,\vb{g}_t\T(\vb{x}_t - \vb{u}) + \eta^2\norm{\vb{g}_t}^2$: projection does not increase distance to $\vb{u} \in \mathcal{K}$; expand the square.`, String.raw`$\norm{\vb{x}_{t+1} - \vb{u}}^2 = \norm{\vb{x}_t - \vb{u}}^2 - 2\eta\,\vb{g}_t\T(\vb{x}_t - \vb{u}) + \eta^2\norm{\vb{g}_t}^2$, with equality because this is a gradient step.`, String.raw`$\norm{\vb{x}_{t+1} - \vb{u}}^2 \le \norm{\vb{x}_t - \vb{u}}^2 - \eta^2\norm{\vb{g}_t}^2$, because every step approaches $\vb{u}$.`], answer: 0, optionNotes: [String.raw`Correct: nonexpansivity of projection onto a closed convex set, applied to $\vb{u} = \Pi_{\mathcal{K}}(\vb{u})$, followed by expansion of $\vb{x}_t - \eta\vb{g}_t - \vb{u}$.`, String.raw`Projection yields only an inequality: if $\vb{x}_t - \eta\vb{g}_t$ leaves $\mathcal{K}$, projection brings it closer to $\vb{u}$, reducing distance.`, String.raw`There is no reason the step approaches $\vb{u}$: $f_t$'s gradient need not point toward $\vb{u}$ and the cross term may be positive.`] },
+  { prompt: "Solve for the inner product. What bound on per-round regret follows from convexity of $f_t$?", options: [String.raw`$f_t(\vb{x}_t) - f_t(\vb{u}) \le \vb{g}_t\T(\vb{x}_t - \vb{u}) \le \dfrac{\norm{\vb{x}_t - \vb{u}}^2 - \norm{\vb{x}_{t+1} - \vb{u}}^2}{2\eta} + \dfrac{\eta}{2}\norm{\vb{g}_t}^2$.`, String.raw`$f_t(\vb{x}_t) - f_t(\vb{u}) \ge \vb{g}_t\T(\vb{x}_t - \vb{u})$, giving a lower regret bound.`, String.raw`$f_t(\vb{x}_t) - f_t(\vb{u}) \le \dfrac{\norm{\vb{x}_t - \vb{u}}^2 - \norm{\vb{x}_{t+1} - \vb{u}}^2}{\eta} + \eta\norm{\vb{g}_t}^2$, without factors $1/2$.`], answer: 0, optionNotes: [String.raw`Correct: the first inequality is the subgradient definition, $f_t(\vb{u}) \ge f_t(\vb{x}_t) + \vb{g}_t\T(\vb{u} - \vb{x}_t)$, and the second rearranges the previous inequality.`, String.raw`The direction is reversed: by convexity $f_t(\vb{u}) \ge f_t(\vb{x}_t) + \vb{g}_t\T(\vb{u} - \vb{x}_t)$, i.e. $f_t(\vb{x}_t) - f_t(\vb{u}) \le \vb{g}_t\T(\vb{x}_t - \vb{u})$. We need an upper bound.`, String.raw`Solving for $2\eta\,\vb{g}_t\T(\vb{x}_t - \vb{u})$ divides by $2\eta$, leaving $\eta/2$ before $\norm{\vb{g}_t}^2$, not $\eta$.`] },
+  { prompt: String.raw`Sum over $t = 1, \dots, T$. What remains?`, options: [String.raw`Distance terms telescope: $R_T(\vb{u}) \le \dfrac{\norm{\vb{x}_1 - \vb{u}}^2 - \norm{\vb{x}_{T+1} - \vb{u}}^2}{2\eta} + \dfrac{\eta}{2}\sum_t\norm{\vb{g}_t}^2 \le \dfrac{D^2}{2\eta} + \dfrac{\eta}{2}G^2T$.`, String.raw`Distance terms add to $T D^2/(2\eta)$, so regret grows linearly.`, String.raw`Distance terms telescope, but $\norm{\vb{x}_{T+1} - \vb{u}}^2$ has sign $+$ and must be bounded by $D^2$.`], answer: 0, optionNotes: [String.raw`Correct: summing $\norm{\vb{x}_t - \vb{u}}^2 - \norm{\vb{x}_{t+1} - \vb{u}}^2$ leaves $\norm{\vb{x}_1 - \vb{u}}^2 - \norm{\vb{x}_{T+1} - \vb{u}}^2$. Bound the first by $D^2$ and discard the second, which is $\ge 0$ and subtracted.`, String.raw`Terms are differences, not just a sum: they telescope, leaving only first and last.`, String.raw`The sign of $\norm{\vb{x}_{T+1} - \vb{u}}^2$ is negative after telescoping: discard it without losing the upper bound.`] },
+  { prompt: String.raw`Choose $\eta$. Which minimizes the bound, and what value results?`, options: [String.raw`$\eta = D/(G\sqrt{T})$, balancing the two terms (each $DG\sqrt{T}/2$) and giving $R_T \le DG\sqrt{T}$.`, String.raw`$\eta = D/(GT)$, making the second term $\le DG/2$ and giving constant regret.`, String.raw`$\eta = \sqrt{T}\,D/G$, so the first term decreases as $1/\sqrt{T}$.`], answer: 0, optionNotes: [String.raw`Correct: $a/\eta + b\eta$ with $a = D^2/2$ and $b = G^2T/2$ is minimized at $\eta = \sqrt{a/b} = D/(G\sqrt{T})$ with value $2\sqrt{ab} = DG\sqrt{T}$.`, String.raw`At that $\eta$ the first term $D^2/(2\eta) = DGT/2$ grows linearly: regret is linear, not constant, and the method does not learn.`, String.raw`At that $\eta$ the second term $\eta G^2T/2 = DGT^{3/2}/2$ grows as $T^{3/2}$, much worse than linear.`] }
+]} conclusion="Thus $R_T(\vb{u}) \le DG\sqrt{T}$ for every $\vb{u}$, so $R_T \le DG\sqrt{T}$. AdaGrad's proof is the same with a changing metric $\mat{H}_t$ and telescoping that accounts for the change." />
+
+<ProofExercise id="sesgo-primer-momento" title="Correction 1/(1 − β₁ᵗ) removes bias" difficulty={2} statement="Let $m_t = \beta_1 m_{t-1} + (1 - \beta_1)g_t$ with $m_0 = 0$ and $\E[g_s] = \mu$ for every $s$. Prove $\E[m_t] = (1 - \beta_1^t)\mu$ and hence $\hat m_t = m_t/(1 - \beta_1^t)$ satisfies $\E[\hat m_t] = \mu$." setup="Work with one coordinate. Expectation is linear, so independence of the $g_s$ is unnecessary." steps={[
+  { prompt: "What results from unrolling the recurrence?", options: [String.raw`$m_t = (1 - \beta_1)\sum_{s=1}^{t}\beta_1^{t-s}g_s$, because round $s$'s gradient undergoes $t - s$ multiplications by $\beta_1$.`, String.raw`$m_t = (1 - \beta_1)\sum_{s=1}^{t}\beta_1^{s}g_s$, with greatest weight on the oldest rounds.`, String.raw`$m_t = \sum_{s=1}^{t}\beta_1^{t-s}g_s$, because $1 - \beta_1$ affects only the last term.`], answer: 0, optionNotes: [String.raw`Correct: the last observation gets weight $1 - \beta_1$, the previous $(1 - \beta_1)\beta_1$, and so on. This is a geometrically weighted mean, with $m_0 = 0$ contributing no weight.`, String.raw`The exponent is $t - s$, not $s$: recent gradients weigh more, as expected for an average with forgetting.`, String.raw`Factor $1 - \beta_1$ multiplies every $g_s$, not only the last: each recurrence step introduces it.`] },
+  { prompt: "Take expectations. What does the geometric sum become?", options: [String.raw`$\E[m_t] = (1 - \beta_1)\mu\sum_{s=1}^{t}\beta_1^{t-s} = (1 - \beta_1)\mu\,\dfrac{1 - \beta_1^t}{1 - \beta_1} = (1 - \beta_1^t)\mu$.`, String.raw`$\E[m_t] = (1 - \beta_1)\mu\sum_{s=1}^{t}\beta_1^{t-s} = \mu$, because weights sum to 1.`, String.raw`$\E[m_t] = (1 - \beta_1)\mu\,\dfrac{1 - \beta_1^t}{\beta_1}$, because the sum starts at $s = 0$.`], answer: 0, optionNotes: [String.raw`Correct: $\sum_{j=0}^{t-1}\beta_1^j = (1 - \beta_1^t)/(1 - \beta_1)$, canceling factor $1 - \beta_1$. Weights do **not** sum to 1 at finite $t$: they sum to $1 - \beta_1^t$, and the missing part is the weight of $m_0 = 0$.`, String.raw`Weights sum to $1 - \beta_1^t$, not 1: exactly the weight of $m_0$ is missing. They reach 1 only as $t \to \infty$.`, String.raw`The sum $\sum_{s=1}^{t}\beta_1^{t-s}$ has exponents $0, \dots, t - 1$ and equals $(1 - \beta_1^t)/(1 - \beta_1)$.`] },
+  { prompt: String.raw`How do you conclude, and why does $\beta_1^t \to 0$ matter?`, options: [String.raw`Dividing by $1 - \beta_1^t > 0$ gives $\E[\hat m_t] = \mu$ for all $t \ge 1$; the correction factor tends to 1 and matters only initially.`, String.raw`Dividing by $1 - \beta_1^t$ gives $\E[\hat m_t] = \mu$ only as $t \to \infty$.`, String.raw`Multiply by $1 - \beta_1^t$, the bias correction.`], answer: 0, optionNotes: [String.raw`Correct: correction is exact in expectation, not asymptotic, for a stationary stream. Since $\beta_1^t \to 0$, the factor tends to 1 and is irrelevant for $t \gg 1/(1 - \beta_1)$.`, String.raw`It is exact for all $t$ under stationarity. In the limit correction ceases to be necessary.`, String.raw`Divide, do not multiply: $\E[m_t]$ is $\mu$ multiplied by $1 - \beta_1^t < 1$, so invert that factor to recover $\mu$.`] }
+]} conclusion="With $\beta_1 = 0.9$, $\E[\hat m_1] = \E[m_1]/0.1 = \mu$ even though $\E[m_1] = 0.1\,\mu$. The same calculation with $\beta_2$ and $\E[g^2]$ corrects $v_t$; factor $1/(1 - \beta_2^t)$ is much larger because window $1/(1 - \beta_2) = 1000$ steps versus $10$ is a hundred times longer." />
+
+<NumericExercise id="factor-sesgo" title="Correction factor for v at t = 10" difficulty={1} question="With $\beta_2 = 0.999$, what is correction factor $1/(1 - \beta_2^t)$ by which Adam divides $v_t$ at step $t = 10$?" answer={100.45} rtol={0.001} hints={[String.raw`Compute $\beta_2^{10} = 0.999^{10}$ and subtract from 1.`, String.raw`$0.999^{10} \approx 0.99004$, so $1 - \beta_2^{10} \approx 0.00996$.`]} solution="$0.999^{10} = 0.990045$, so $1 - \beta_2^{10} = 0.009955$ and the factor is $1/0.009955 \approx 100.45$. For small $t$ it is nearly $1/(t(1 - \beta_2))$, i.e. $1/(10 \cdot 0.001) = 100$: $v_t$ has accumulated only $t$ terms of weight $1 - \beta_2$. At $t = 1$ it is $1000$ and at $t = 100$, $10.5$." commonMistakes={{ "10": String.raw`That is the $m$ factor with $\beta_1 = 0.9$ at $t = 1$. This asks for $v$ with $\beta_2 = 0.999$ at $t = 10$, much larger because its window is a hundred times longer.`, "1000": String.raw`That is the factor at $t = 1$, $1/(1 - \beta_2)$. At $t = 10$ ten terms have accumulated and the factor is ten times smaller.`, "1.0000": String.raw`That is the factor as $t \to \infty$. At $t = 10$ the thousand-step $v$ window is barely filled.` }} />
+
+<NumericExercise id="razon-dispersion" title="AdaGrad's gain with Zipf-like features" difficulty={2} question="There are $d = 1000$ features and feature $i$ is active in fraction $p_i = 1/i^2$ of rounds, so $n_i = p_i T$. AdaGrad's bound is proportional to $\sum_i\sqrt{n_i}$ and tuned online gradient descent's to $\sqrt{d\sum_i n_i}$. What is the ratio $\sum_i\sqrt{n_i}\,/\,\sqrt{d\sum_i n_i}$?" answer={0.1846} rtol={0.01} hints={[String.raw`Factor $T$ out of both quantities and cancel: calculate $\sum_i\sqrt{p_i} = \sum_i 1/i$ and $\sum_i p_i = \sum_i 1/i^2$ for $i$ from 1 to 1000.`, String.raw`$\sum_{i=1}^{1000}1/i \approx 7.485$ and $\sum_{i=1}^{1000}1/i^2 \approx 1.644$.`]} solution="$\sum_{i \le 1000}\sqrt{p_i} = H_{1000} \approx 7.485$ and $\sum_i p_i \approx 1.6439$ (nearly $\pi^2/6$). The denominator is $\sqrt{1000 \cdot 1.6439} = 40.54$, giving $7.485/40.54 = 0.1846$. With $d = 10^4$ it falls to $0.076$. By Cauchy–Schwarz it is always $\le 1$, with equality $1$ only for equal frequencies." commonMistakes={{ "0.0075": String.raw`You divided $\sum_i\sqrt{p_i}$ by $d$. The denominator is $\sqrt{d\sum_i p_i}$.`, "5.84": String.raw`You left $d$ outside the square root: the denominator is $\sqrt{d\sum_i p_i} = 40.5$, not $\sqrt{\sum_i p_i} = 1.28$.`, "5.42": String.raw`That is the inverse ratio $\sqrt{d\sum_i n_i}/\sum_i\sqrt{n_i}$. Put AdaGrad's quantity in the numerator: the result must be $\le 1$ by Cauchy–Schwarz.`, "4.55": String.raw`You divided $\sum_i\sqrt{p_i}$ by $\sum_i p_i$, without $d$ or a square root. The denominator is $\sqrt{d\sum_i p_i}$.`, "1": String.raw`That is the bound for equal frequencies. With $p_i = 1/i^2$ frequencies are very unequal and the ratio is much smaller than 1.` }} />
+
+<NumericExercise id="jacobi-kappa" title="Condition number reduction by a diagonal" difficulty={2} question="A quadratic has Hessian $\mat{A} = \begin{bmatrix} 100 & 9 \\ 9 & 1 \end{bmatrix}$, condition number $\kappa(\mat{A}) \approx 535$. Precondition with its diagonal $\mat{D} = \diag(100, 1)$. What is $\kappa(\mat{D}^{-1/2}\mat{A}\mat{D}^{-1/2})$?" answer={19} rtol={0.001} hints={[String.raw`The scaling has unit diagonal: $\mat{D}^{-1/2}\mat{A}\mat{D}^{-1/2} = \begin{bmatrix} 1 & \rho \\ \rho & 1\end{bmatrix}$ with $\rho = 9/\sqrt{100 \cdot 1}$.`, String.raw`Its eigenvalues are $1 \pm \rho$, and condition ratio is $(1 + \rho)/(1 - \rho)$.`]} solution="$\rho = 9/\sqrt{100\cdot 1} = 0.9$, and the scaling is $\begin{bmatrix}1 & 0.9\\0.9 & 1\end{bmatrix}$ with eigenvalues $1.9$ and $0.1$, so $\kappa = 1.9/0.1 = 19$. It fell from $535$ to $19$, but not $1$: correlation $\rho = 0.9$ remains between coordinates and a diagonal cannot remove it." commonMistakes={{ "535": String.raw`That is the unpreconditioned condition number. The question asks for the scaled one.`, "1": String.raw`That occurs only if $\mat{A}$ is diagonal. Correlation $\rho = 0.9$ is untouched by scaling.`, "1.9": String.raw`That is the largest eigenvalue. Condition number is largest divided by smallest, $1.9/0.1$.` }} />
+
+<NumericExercise id="memoria-adam" title="Adam state memory" difficulty={1} question="You train a $7 \cdot 10^9$-parameter model with Adam, storing $\vb{m}$ and $\vb{v}$ in `float32` (4 bytes per value). How many GB ($10^9$ bytes) does optimizer state alone occupy (excluding parameters, gradients and activations)?" answer={56} rtol={0.001} hints={[String.raw`There are two parameter-sized tensors.`, String.raw`$2 \cdot 4\ \text{B} \cdot 7 \cdot 10^9 = 56 \cdot 10^9\ \text{B}$.`]} solution="Two tensors ($\vb{m}$ and $\vb{v}$) of $7\cdot 10^9$ values at 4 bytes: $2 \cdot 4 \cdot 7\cdot 10^9 = 56\cdot 10^9$ bytes, or 56 GB. Parameters occupy 28 GB and with gradients (another 28) the fixed total is 112 GB, excluding activations: more than fits on one GPU, hence state distribution across devices." commonMistakes={{ "28": String.raw`That is parameter memory, or one state tensor. Adam stores two.`, "84": String.raw`You added parameters, $\vb{m}$ and $\vb{v}$. The question asks only for state.`, "112": String.raw`That includes parameters, gradients, $\vb{m}$ and $\vb{v}$. State is only $\vb{m}$ and $\vb{v}$.` }} />
+
+<Quiz id="escala-perdida" title="Multiply loss by 1000" difficulty={2} question="You train with Adam (negligible $\eps$) and SGD, each with its own $\eta$. You multiply loss by $1000$ without changing anything else. What happens to trajectories?" options={[String.raw`Adam's does not change; SGD behaves as if $\eta$ were multiplied by $1000$, and probably diverges.`, String.raw`Both change proportionally: both take $1000$ times larger steps.`, String.raw`SGD's does not change because gradient is normalized, while Adam takes $1000$ times larger steps.`, String.raw`Neither changes: loss scale does not affect the minimum and first-order methods depend only on it.`]} answer={0} optionNotes={[String.raw`Correct: gradient is multiplied by $1000$ and Adam's ratio $\hat m/\sqrt{\hat v}$ stays unchanged (invariant to $\mat{S} = 1000\,\mat{I}$). SGD step $\eta\,\vb{g}$ becomes $1000\,\eta\,\vb{g}$.`, String.raw`Adam is unchanged: gradient scale cancels between numerator and denominator.`, String.raw`Reversed. SGD normalizes nothing; Adam stays the same.`, String.raw`The minimum is unchanged, but SGD's path changes: its step is proportional to gradient and loss scale decides convergence or divergence.`]} explanation="This is invariance to gradient scale, why reasonable Adam $\eta$ does not depend on loss normalization (sum versus batch mean, for example). With $\eps$ comparable to $\sqrt{\hat v}$ it is no longer exact." />
+
+<Quiz id="adagrad-se-apaga" title="AdaGrad's multiplier with constant gradient" difficulty={2} question="A coordinate receives constant gradient $g \ne 0$ every round. With $\eta = 0.5$ and negligible $\eps$, how do AdaGrad and RMSProp with $\beta_2 = 0.99$ steps evolve?" options={[String.raw`AdaGrad: $\eta/\sqrt{t}$, tending to zero. RMSProp: tends to $\eta$ (with $v_t = (1 - \beta_2^t)g^2 \to g^2$).`, String.raw`Both tend to $\eta$, because gradient is constant and ratio $g/\sqrt{v}$ equals 1.`, String.raw`AdaGrad: constant $\eta$. RMSProp: tends to zero as $v_t$ grows.`, String.raw`Both tend to zero: normalization always reduces step size.`]} answer={0} optionNotes={[String.raw`Correct: AdaGrad has $G_t = t\,g^2$ and step $\eta g/(\sqrt{t}\,\abs{g}) = \eta/\sqrt{t}$. RMSProp's $v_t$ stabilizes at $g^2$ and step at $\eta$ (at $t = 1$ it is $\eta/\sqrt{1 - \beta_2} = 10\,\eta$).`, String.raw`That holds for RMSProp, not AdaGrad: its accumulator is an unbounded sum, not an average.`, String.raw`The reverse: AdaGrad's accumulator grows with $t$ and RMSProp's average stabilizes.`, String.raw`RMSProp does not die with constant gradients: its average converges to $g^2$ and step to $\eta\,\mathrm{signo}(g)$.`]} explanation="This is the AdaGrad flaw RMSProp fixes: an accumulator that never forgets turns a nonvanishing gradient into a step dying as $1/\sqrt{t}$. After $10^4$ steps with $\eta = 0.5$, AdaGrad's step is $0.005$, one hundredth of the first." />
+
+<Quiz id="diagonal-no-ayuda" title="When diagonal preconditioning does not help" difficulty={3} question="On a quadratic with $\kappa = 10^4$ you compare SGD at its best step with AdaGrad. When do you expect AdaGrad to add almost nothing?" options={[String.raw`When the minimum-curvature direction is $45^\circ$ to the axes: the Hessian has the same diagonal in both coordinates and scaling leaves $\kappa_\theta = \kappa$.`, String.raw`When axes coincide with eigenvectors: then both coordinates are independent and there is nothing to adapt.`, String.raw`When $\kappa$ is very large: a diagonal cannot compensate such a high curvature ratio.`, String.raw`When gradient is deterministic: AdaGrad helps only with noise.`]} answer={0} optionNotes={[String.raw`Correct: with $\theta = 45^\circ$, $A_{11} = A_{22}$ and $\rho = (\kappa - 1)/(\kappa + 1)$, so $(1 + \rho)/(1 - \rho) = \kappa$. This is the first figure's rotated bowl.`, String.raw`That is where it helps **most**: with aligned axes the diagonal scales both curvatures and yields $\kappa_\theta = 1$.`, String.raw`$\kappa$ itself does not decide: with aligned axes the diagonal reduces it to 1 regardless. Orientation to axes matters.`, String.raw`AdaGrad is deterministic and helps without noise (as the first figure and code cell show). Noise adds effects but is not required.`]} explanation="The diagonal fixes coordinate scale differences, not correlations. With a Hessian whose slow direction is tilted, use another remedy: momentum, a second-order method, or reparameterization." />
+
+<CodeExercise id="adam-step" title="A vectorized Adam step" difficulty={2} prompt="Implement `adam_step(params, grads, state, lr=1e-3, betas=(0.9, 0.999), eps=1e-8)`, returning **new parameters** (an array of the same shape as `params` without modifying the original) and updating `state` in place. `state` is an initially empty dictionary that must hold `'t'` (step counter), `'m'` and `'v'`. Use bias correction $\hat m = m/(1 - \beta_1^t)$, $\hat v = v/(1 - \beta_2^t)$ and update $\vb{x} - \eta\,\hat m/(\sqrt{\hat v} + \eps)$. It must work with arrays of any shape." starter={`import numpy as np
+
+def adam_step(params, grads, state, lr=1e-3, betas=(0.9, 0.999), eps=1e-8):
+    """Un paso de Adam: devuelve los nuevos parámetros y actualiza state ('t', 'm', 'v')."""
+    b1, b2 = betas
+    if not state:
+        state["t"] = 0
+        state["m"] = np.zeros_like(params, dtype=float)
+        state["v"] = np.zeros_like(params, dtype=float)
+    # tu código: actualiza t, m y v, corrige el sesgo y calcula el nuevo punto
+    return params - lr * grads`} tests={`import numpy as np
+
+def _referencia(grad_fn, x0, pasos, lr, betas, eps):
+    "Adam escrito con bucles escalares, independiente de la solución"
+    b1, b2 = betas
+    x = np.array(x0, dtype=float).ravel().tolist()
+    m = [0.0] * len(x); v = [0.0] * len(x)
+    for t in range(1, pasos + 1):
+        g = grad_fn(np.array(x)).tolist()
+        for i in range(len(x)):
+            m[i] = b1 * m[i] + (1 - b1) * g[i]
+            v[i] = b2 * v[i] + (1 - b2) * g[i] ** 2
+            mh = m[i] / (1 - b1 ** t); vh = v[i] / (1 - b2 ** t)
+            x[i] = x[i] - lr * mh / (vh ** 0.5 + eps)
+    return np.array(x)
+
+def test_estado_y_forma():
+    "state guarda t, m y v; la forma se conserva y los parámetros de entrada no se modifican"
+    p = np.arange(6, dtype=float).reshape(2, 3)
+    p0 = p.copy()
+    g = np.ones((2, 3))
+    st = {}
+    q = adam_step(p, g, st)
+    assert q.shape == (2, 3), f"forma {q.shape}, esperaba (2, 3)"
+    assert np.array_equal(p, p0), "adam_step no debe modificar params en su sitio"
+    assert st["t"] == 1, f"t = {st['t']} tras el primer paso, esperaba 1"
+    assert np.allclose(st["m"], 0.1 * g) and np.allclose(st["v"], 0.001 * g * g), "m y v tras un paso con g = 1"
+
+def test_primer_paso_es_signo():
+    "Con la corrección de sesgo, el primer paso mide lr en cada coordenada, sea cual sea la escala del gradiente"
+    g = np.array([1e3, -2.0, 0.5, -1e-3])
+    q = adam_step(np.zeros(4), g, {}, lr=0.1, eps=1e-12)
+    assert np.allclose(q, -0.1 * np.sign(g), atol=1e-9), f"paso {q}, esperaba -lr * signo(g)"
+
+def test_trayectoria_larga():
+    "10^4 pasos sobre una cuadrática con ruido coinciden con la referencia"
+    rng = np.random.default_rng(0)
+    lam = np.array([100.0, 3.0, 0.1])
+    ruido = rng.normal(size=(10000, 3))
+    contador = {"i": 0}
+    def grad_fn(x):
+        i = contador["i"]; contador["i"] += 1
+        return lam * (x - 1.0) + 0.5 * ruido[i]
+    ref = _referencia(grad_fn, [0.0, 0.0, 0.0], 10000, 1e-2, (0.9, 0.999), 1e-8)
+    contador["i"] = 0
+    x = np.zeros(3); st = {}
+    for _ in range(10000):
+        x = adam_step(x, grad_fn(x), st, lr=1e-2, betas=(0.9, 0.999), eps=1e-8)
+    assert np.allclose(x, ref, rtol=1e-8, atol=1e-8), f"{x} frente a {ref}"
+
+def test_invariancia_escala():
+    "Multiplicar el gradiente por 1000 no cambia la trayectoria (eps despreciable)"
+    lam = np.array([5.0, 0.2])
+    def correr(c):
+        x = np.array([2.0, -1.0]); st = {}
+        for _ in range(300):
+            x = adam_step(x, c * lam * x, st, lr=0.05, eps=1e-14)
+        return x
+    assert np.allclose(correr(1.0), correr(1000.0), atol=1e-9), "la trayectoria depende de la escala del gradiente"
+`} solution={`import numpy as np
+
+def adam_step(params, grads, state, lr=1e-3, betas=(0.9, 0.999), eps=1e-8):
+    b1, b2 = betas
+    if not state:
+        state["t"] = 0
+        state["m"] = np.zeros_like(params, dtype=float)
+        state["v"] = np.zeros_like(params, dtype=float)
+    state["t"] += 1
+    t = state["t"]
+    state["m"] = b1 * state["m"] + (1 - b1) * grads
+    state["v"] = b2 * state["v"] + (1 - b2) * grads * grads
+    m_hat = state["m"] / (1 - b1 ** t)
+    v_hat = state["v"] / (1 - b2 ** t)
+    return params - lr * m_hat / (np.sqrt(v_hat) + eps)`} hints={[String.raw`First update the counter, then $m$ and $v$ with the two exponential averages, and only then correct bias with $1 - \beta^t$ (the already incremented $t$).`, String.raw`Do not modify params in place: return params - ..., creating a new array. With state["m"] = b1 * state["m"] + ... state updates without touching grads.`, String.raw`The first step must measure exactly lr in every coordinate when $\eps$ is negligible: this checks that both $m$ and $v$ were corrected.`]} />
+
+## Summary
+
+<KeyIdea>Adaptive methods divide each coordinate's step by its gradient-history scale: AdaGrad sums squares and guarantees $\bigO(\sqrt{T})$ regret adapting to sparsity, RMSProp averages with forgetting to keep the step alive, and Adam adds a gradient average and bias correction. All are diagonal preconditioners: they fix scale mismatch between axes, not a tilted slow direction.</KeyIdea>
+
+- Online convex optimization measures **regret** against the best fixed point. Projected online gradient descent with $\eta = D/(G\sqrt{T})$ satisfies $R_T \le DG\sqrt{T}$, and iterate averaging leads to SGD rate $\bigO(1/\sqrt{T})$.
+- **AdaGrad** updates $x_{t+1,i} = x_{t,i} - \eta\,g_{t,i}/\sqrt{G_{t,i}}$ with $G_{t,i} = \sum_{s \le t}g_{s,i}^2$. Its regret is $\le(D_\infty^2/(2\eta) + \eta)\sum_i\norm{g_{1:T,i}}_2$, without knowing $T$ or $G$, much smaller than online GD for sparse gradients (rare features receive large steps). Its drawback is that $G$ only grows and the step dies as $1/\sqrt{t}$.
+- **RMSProp** replaces the sum with exponential average $v_t = \beta_2v_{t-1} + (1 - \beta_2)g_t^2$ (window $1/(1 - \beta_2)$), keeping the step alive, with size $\le\eta/\sqrt{1 - \beta_2}$.
+- **Adam** adds gradient average $m_t$ and divides by $1 - \beta^t$ to remove zero-start bias: $\E[\hat m_t] = \E[g]$ under stationarity. Without correction, with $\beta_2 = 0.999$ the first step is $3.16\,\eta$ instead of $\eta$. The stationary step is $\eta\,\E[g]/\sqrt{\E[g^2]}$: a signal-to-noise ratio.
+- They are invariant to gradient scale ($f \to cf$ does not change trajectory with $\eps = 0$), but **not** rotations: with $\theta = 45^\circ$ diagonal scaling leaves $\kappa_\theta = \kappa$. $\eta$ remains the main hyperparameter, $\eps$ marks the transition to SGD with momentum, and state costs two tensors per parameter.

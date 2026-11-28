@@ -132,7 +132,8 @@ const VLAB: { tex: string; off: Vec2 }[] = [
 ];
 const YMAX = 0.24;
 
-export default function ExpGradientSimplex() {
+export default function ExpGradientSimplex({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [prob, setProb] = useState<Prob>('lineal');
   const [x0, setX0] = useState<Vec3>(X0);
   const [logEta, setLogEta] = useState(ETA0);
@@ -163,13 +164,13 @@ export default function ExpGradientSimplex() {
   const NFINE = useMemo(() => Array.from({ length: 60 }, (_, i) => Math.pow(10, Math.log10(2) + (i * (3 - Math.log10(2))) / 59)), []);
   const clipPts = (pts: [number, number][]) => pts.filter(([, v]) => v <= YMAX);
   const series = [
-    { name: 'Cota del gradiente proyectado, √(n/K)', color: COL.pgd, dashed: true, points: clipPts(NFINE.map((n) => [n, Math.sqrt(n / Kn)] as [number, number])) },
-    { name: 'Cota del gradiente exponenciado, √(2 log n / K)', color: COL.eg, dashed: true, points: clipPts(NFINE.map((n) => [n, Math.sqrt((2 * Math.log(n)) / Kn)] as [number, number])) },
-    { name: 'Sin aprender nada (uniforme)', color: 'var(--ink-3)', dashed: true, points: NFINE.map((n) => [n, DELTA * (1 - 1 / n)] as [number, number]) },
+    { name: en ? 'Projected gradient bound, √(n/K)' : 'Cota del gradiente proyectado, √(n/K)', color: COL.pgd, dashed: true, points: clipPts(NFINE.map((n) => [n, Math.sqrt(n / Kn)] as [number, number])) },
+    { name: en ? 'Exponentiated gradient bound, √(2 log n / K)' : 'Cota del gradiente exponenciado, √(2 log n / K)', color: COL.eg, dashed: true, points: clipPts(NFINE.map((n) => [n, Math.sqrt((2 * Math.log(n)) / Kn)] as [number, number])) },
+    { name: en ? 'No learning (uniform)' : 'Sin aprender nada (uniforme)', color: 'var(--ink-3)', dashed: true, points: NFINE.map((n) => [n, DELTA * (1 - 1 / n)] as [number, number]) },
     ...(dim
       ? [
-          { name: 'Gradiente proyectado (medido)', color: COL.pgd, points: N_LIST.map((n, i) => [n, dim.pgd[i]] as [number, number]) },
-          { name: 'Gradiente exponenciado (medido)', color: COL.eg, points: N_LIST.map((n, i) => [n, dim.eg[i]] as [number, number]) },
+          { name: en ? 'Projected gradient (measured)' : 'Gradiente proyectado (medido)', color: COL.pgd, points: N_LIST.map((n, i) => [n, dim.pgd[i]] as [number, number]) },
+          { name: en ? 'Exponentiated gradient (measured)' : 'Gradiente exponenciado (medido)', color: COL.eg, points: N_LIST.map((n, i) => [n, dim.eg[i]] as [number, number]) },
         ]
       : []),
   ];
@@ -192,26 +193,27 @@ export default function ExpGradientSimplex() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el punto de partida y cambia el paso. Abajo, sube el factor de los pasos y compara las dos curvas medidas en n = 1000."
+      hint={en ? "Drag the starting point and change the step. Below, increase the step factor and compare the measured curves at n = 1000." : "Arrastra el punto de partida y cambia el paso. Abajo, sube el factor de los pasos y compara las dos curvas medidas en n = 1000."}
       controls={
         <>
-          <ControlGroup title="Triángulo">
+          <ControlGroup title={en ? "Triangle" : "Triángulo"}>
             <Segmented<Prob>
-              label="Función"
+              label={en ? "Function" : "Función"}
               value={prob}
               onChange={setProb}
               options={[
-                { value: 'lineal', label: 'Lineal' },
-                { value: 'cuadratica', label: 'Cuadrática' },
+                { value: 'lineal', label: en ? 'Linear' : 'Lineal' },
+                { value: 'cuadratica', label: en ? 'Quadratic' : 'Cuadrática' },
               ]}
             />
-            <Slider label="Paso $\eta$" value={logEta} min={-1.3} max={0.4} step={0.01} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 2)} />
-            <Player stepper={stepper} label={() => `k = ${k}`} />
+            <Slider label={en ? "Step $\\eta$" : "Paso $\\eta$"} value={logEta} min={-1.3} max={0.4} step={0.01} onChange={setLogEta} format={(v) => num(Math.pow(10, v), 2)} />
+            <Player locale={locale} stepper={stepper} label={() => `k = ${k}`} />
           </ControlGroup>
-          <ControlGroup title="Dimensión">
+          <ControlGroup title={en ? "Dimension" : "Dimensión"}>
             <Segmented<'300' | '1000'>
-              label="Iteraciones $K$"
+              label={en ? "Iterations $K$" : "Iteraciones $K$"}
               value={K}
               onChange={setK}
               options={[
@@ -219,24 +221,24 @@ export default function ExpGradientSimplex() {
                 { value: '1000', label: '1000' },
               ]}
             />
-            <Slider label="Factor sobre los pasos teóricos" value={logMult} min={-2} max={4} step={0.5} onChange={setLogMult} format={(v) => `× ${num(Math.pow(2, v), v < 0 ? 2 : 0)}`} />
+            <Slider label={en ? "Factor on theoretical step sizes" : "Factor sobre los pasos teóricos"} value={logMult} min={-2} max={4} step={0.5} onChange={setLogMult} format={(v) => `× ${num(Math.pow(2, v), v < 0 ? 2 : 0)}`} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label={`Proyectado en k = ${k}: $f - f^\\star$`} value={sci(Math.max(0, fOf(prob, xp) - fstar))} color={COL.pgd} emphasis />
-          <Readout label="Proyectado: coordenadas exactamente nulas" value={String(zerosP)} color={COL.pgd} />
-          <Readout label={`Exponenciado en k = ${k}: $f - f^\\star$`} value={sci(Math.max(0, fOf(prob, xe) - fstar))} color={COL.eg} emphasis />
-          <Readout label="Exponenciado: coordenada más pequeña" value={sci(Math.min(...xe))} color={COL.eg} />
-          <Readout label="Expertos, $n = 1000$: proyectado" value={dim && !stale ? num(dim.pgd[last], 3) : '…'} color={COL.pgd} emphasis />
-          <Readout label="Expertos, $n = 1000$: exponenciado" value={dim && !stale ? num(dim.eg[last], 3) : '…'} color={COL.eg} emphasis />
+          <Readout label={`${en ? 'Projected at' : 'Proyectado en'} k = ${k}: $f - f^\\star$`} value={sci(Math.max(0, fOf(prob, xp) - fstar))} color={COL.pgd} emphasis />
+          <Readout label={en ? "Projected: exactly zero coordinates" : "Proyectado: coordenadas exactamente nulas"} value={String(zerosP)} color={COL.pgd} />
+          <Readout label={`${en ? 'Exponentiated at' : 'Exponenciado en'} k = ${k}: $f - f^\\star$`} value={sci(Math.max(0, fOf(prob, xe) - fstar))} color={COL.eg} emphasis />
+          <Readout label={en ? "Exponentiated: smallest coordinate" : "Exponenciado: coordenada más pequeña"} value={sci(Math.min(...xe))} color={COL.eg} />
+          <Readout label={en ? "Experts, $n = 1000$: projected" : "Expertos, $n = 1000$: proyectado"} value={dim && !stale ? num(dim.pgd[last], 3) : '…'} color={COL.pgd} emphasis />
+          <Readout label={en ? "Experts, $n = 1000$: exponentiated" : "Expertos, $n = 1000$: exponenciado"} value={dim && !stale ? num(dim.eg[last], 3) : '…'} color={COL.eg} emphasis />
           <Callout tone="info">
             <RichText
               text={
                 zerosP > 0
-                  ? 'El gradiente proyectado ha llegado al borde: tiene coordenadas exactamente nulas. El exponenciado multiplica cada peso por $e^{-\\eta g_i}$, que nunca es cero: se acerca al borde de forma geométrica sin tocarlo.'
-                  : 'Con este paso el gradiente proyectado aún no ha tocado el borde. Sube $\\eta$ o reproduce hasta el final.'
+                  ? (en ? 'Projected gradient has reached the boundary: some coordinates are exactly zero. Exponentiated gradient multiplies each weight by $e^{-\\eta g_i}$, which is never zero: it approaches the boundary geometrically without touching it.' : 'El gradiente proyectado ha llegado al borde: tiene coordenadas exactamente nulas. El exponenciado multiplica cada peso por $e^{-\\eta g_i}$, que nunca es cero: se acerca al borde de forma geométrica sin tocarlo.')
+                  : (en ? 'At this step projected gradient has not yet touched the boundary. Increase $\\eta$ or play to the end.' : 'Con este paso el gradiente proyectado aún no ha tocado el borde. Sube $\\eta$ o reproduce hasta el final.')
               }
             />
           </Callout>
@@ -244,7 +246,7 @@ export default function ExpGradientSimplex() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={[-0.14, 1.14]} y={[-0.1, 0.96]} height={narrow ? 280 : 340} grid={false} ticks={false} axes={false} ariaLabel="Trayectorias del gradiente proyectado y del exponenciado sobre el símplex">
+        <Plot x={[-0.14, 1.14]} y={[-0.1, 0.96]} height={narrow ? 280 : 340} grid={false} ticks={false} axes={false} ariaLabel={en ? "Projected and exponentiated gradient trajectories on the simplex" : "Trayectorias del gradiente proyectado y del exponenciado sobre el símplex"}>
           <Polygon points={TRI} fill={COL.set} fillOpacity={0.07} stroke="none" width={0} />
           <ClipToPolygon poly={TRI}>
             <Contours f={fTri} levels={levels} color={COL.level} width={1} resolution={110} />
@@ -272,15 +274,15 @@ export default function ExpGradientSimplex() {
             r={6}
             label="\vb{x}_0"
             labelOffset={[10, -16]}
-            name="punto de partida"
+            name={en ? "starting point" : "punto de partida"}
           />
         </Plot>
       </div>
       <div style={{ minWidth: 0, marginTop: '0.6rem', opacity: stale ? 0.55 : 1, transition: 'opacity 0.2s' }}>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', margin: '0 0 0.25rem 0.25rem' }}>
-          <RichText text={`Expertos con pérdidas aleatorias: error $f(\\bar{\\vb{x}}_K) - f^\\star$ frente a la dimensión $n$ (media de ${SEEDS} semillas).`} />
+          <RichText text={`${en ? 'Experts with random losses: error' : 'Expertos con pérdidas aleatorias: error'} $f(\\bar{\\vb{x}}_K) - f^\\star$ ${en ? 'versus dimension' : 'frente a la dimensión'} $n$ (${en ? 'mean over' : 'media de'} ${SEEDS} ${en ? 'seeds' : 'semillas'}).`} />
         </div>
-        <LineChart height={narrow ? 230 : 260} series={series} endDots={false} x={{ label: 'dimensión n', log: true, domain: [2, 1000] }} y={{ label: 'f(x̄) − f*', domain: [0, YMAX] }} />
+        <LineChart height={narrow ? 230 : 260} series={series} endDots={false} x={{ label: en ? 'dimension n' : 'dimensión n', log: true, domain: [2, 1000] }} y={{ label: 'f(x̄) − f*', domain: [0, YMAX] }} />
       </div>
     </Widget>
   );

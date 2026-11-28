@@ -47,12 +47,13 @@ const ballP = (p: number, radius: number, n = 200): Vec2[] =>
 const schatten = (s1: number, s2: number, p: number) => (p >= P_INF ? Math.max(s1, s2) : (s1 ** p + s2 ** p) ** (1 / p));
 
 /** Interactivo de m02-l16: invariancia unitaria de las normas de Schatten frente a ‖·‖₁, ‖·‖∞ y el máximo de las entradas. */
-export default function NormasInvariantes() {
+export default function NormasInvariantes({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [s1, setS1] = useState(1.4);
   const [s2, setS2] = useState(0.6);
   const [phi, setPhi] = useState(0.5);
@@ -72,14 +73,14 @@ function Inner() {
     const ths = Array.from({ length: 181 }, (_, i) => (i * Math.PI) / 180);
     const rows = ths.map((th) => ({ d: (th * 180) / Math.PI, n: allNorms2(mul2(mul2(rot(phi), diag2(s1, s2)), tr2(rot(th)))) }));
     return [
-      { name: 'espectral', color: C_SPEC, points: rows.map((r) => [r.d, r.n.spec] as [number, number]) },
+      { name: (en ? 'spectral' : 'espectral'), color: C_SPEC, points: rows.map((r) => [r.d, r.n.spec] as [number, number]) },
       { name: 'Frobenius', color: C_FROB, points: rows.map((r) => [r.d, r.n.frob] as [number, number]) },
       { name: 'nuclear', color: C_NUC, points: rows.map((r) => [r.d, r.n.nuc] as [number, number]) },
-      { name: 'inducida ℓ₁', color: C_ONE, dashed: true, points: rows.map((r) => [r.d, r.n.one] as [number, number]) },
-      { name: 'inducida ℓ∞', color: C_INF, dashed: true, points: rows.map((r) => [r.d, r.n.inf] as [number, number]) },
-      { name: 'máx. |aᵢⱼ|', color: C_MAX, dashed: true, points: rows.map((r) => [r.d, r.n.maxEntry] as [number, number]) },
+      { name: (en ? 'induced ℓ₁' : 'inducida ℓ₁'), color: C_ONE, dashed: true, points: rows.map((r) => [r.d, r.n.one] as [number, number]) },
+      { name: (en ? 'induced ℓ∞' : 'inducida ℓ∞'), color: C_INF, dashed: true, points: rows.map((r) => [r.d, r.n.inf] as [number, number]) },
+      { name: (en ? 'max |aᵢⱼ|' : 'máx. |aᵢⱼ|'), color: C_MAX, dashed: true, points: rows.map((r) => [r.d, r.n.maxEntry] as [number, number]) },
     ];
-  }, [s1, s2, phi]);
+  }, [s1, s2, phi, en]);
   const yMax = Math.max(0.5, ...series.flatMap((s) => s.points.map((q) => q[1]))) * 1.08;
 
   const spin = () => {
@@ -90,15 +91,16 @@ function Inner() {
 
   const lim = Math.max(1.2, N.nuc * 1.18);
   const legendPlane: LegendItem[] = [
-    { label: 'bola $\\ell_\\infty$ (espectral)', color: C_SPEC, kind: 'line' },
-    { label: 'bola $\\ell_2$ (Frobenius)', color: C_FROB, kind: 'line' },
-    { label: 'bola $\\ell_1$ (nuclear)', color: C_NUC, kind: 'line' },
-    { label: `bola $\\ell_{${pTex}}$`, color: 'var(--ink-2)', kind: 'dash' },
+    { label: (en ? '$\\ell_\\infty$ ball (spectral)' : 'bola $\\ell_\\infty$ (espectral)'), color: C_SPEC, kind: 'line' },
+    { label: (en ? '$\\ell_2$ ball (Frobenius)' : 'bola $\\ell_2$ (Frobenius)'), color: C_FROB, kind: 'line' },
+    { label: (en ? '$\\ell_1$ ball (nuclear)' : 'bola $\\ell_1$ (nuclear)'), color: C_NUC, kind: 'line' },
+    { label: (en ? `$\\ell_{${pTex}}$ ball` : `bola $\\ell_{${pTex}}$`), color: 'var(--ink-2)', kind: 'dash' },
   ];
 
   return (
     <Widget
-      hint="Fija los valores singulares y gira la entrada ($\theta$) o la salida ($\varphi$). Pulsa «Girar la entrada» y mira qué curvas se mueven."
+      locale={locale}
+      hint={en ? "Fix the singular values and rotate input ($\\theta$) or output ($\\varphi$). Press Rotate input and watch which curves move." : "Fija los valores singulares y gira la entrada ($\\theta$) o la salida ($\\varphi$). Pulsa «Girar la entrada» y mira qué curvas se mueven."}
       onReset={() => {
         setS1(1.4);
         setS2(0.6);
@@ -120,13 +122,13 @@ function Inner() {
             }}
             format={(v) => v.toFixed(2)}
           />
-          <Slider label="$\sigma_2$ (como mucho $\sigma_1$)" value={s2} min={0} max={1.6} step={0.01} onChange={(v) => setS2(Math.min(v, s1))} format={(v) => v.toFixed(2)} />
-          <Slider label="Giro de entrada $\theta$ ($\mat{V}$)" value={theta} min={0} max={Math.PI} step={0.01} onChange={setTheta} format={(v) => `${deg(v).toFixed(0)}°`} />
-          <Slider label="Giro de salida $\varphi$ ($\mat{U}$)" value={phi} min={0} max={Math.PI} step={0.01} onChange={setPhi} format={(v) => `${deg(v).toFixed(0)}°`} />
+          <Slider label={en ? "$\\sigma_2$ (at most $\\sigma_1$)" : "$\\sigma_2$ (como mucho $\\sigma_1$)"} value={s2} min={0} max={1.6} step={0.01} onChange={(v) => setS2(Math.min(v, s1))} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? "Input rotation $\\theta$ ($\\mat{V}$)" : "Giro de entrada $\\theta$ ($\\mat{V}$)"} value={theta} min={0} max={Math.PI} step={0.01} onChange={setTheta} format={(v) => `${deg(v).toFixed(0)}°`} />
+          <Slider label={en ? "Output rotation $\\varphi$ ($\\mat{U}$)" : "Giro de salida $\\varphi$ ($\\mat{U}$)"} value={phi} min={0} max={Math.PI} step={0.01} onChange={setPhi} format={(v) => `${deg(v).toFixed(0)}°`} />
           <Slider label="Schatten $p$" value={p} min={1} max={P_INF} step={0.1} onChange={setP} format={(v) => (v >= P_INF ? '∞' : v.toFixed(1))} />
           <div>
             <Button onClick={spin} variant="primary" disabled={spinning}>
-              Girar la entrada
+              {en ? 'Rotate input' : 'Girar la entrada'}
             </Button>
           </div>
         </>
@@ -145,8 +147,8 @@ function Inner() {
             <RichText
               text={
                 N.s2 < 0.02
-                  ? 'Rango 1: las tres bolas pasan por un vértice común y $\\norm{\\mat{A}}_2 = \\norm{\\mat{A}}_F = \\norm{\\mat{A}}_*$. La desigualdad $\\norm{\\mat{A}}_F \\le \\sqrt{r}\\,\\norm{\\mat{A}}_2$ se cumple con igualdad.'
-                  : 'Las normas de Schatten solo ven $(\\sigma_1, \\sigma_2)$: ningún giro las cambia. Las otras tres miden la matriz en una base concreta y oscilan al girarla.'
+                  ? (en ? 'Rank 1: all three balls pass through a common vertex and $\\norm{\\mat{A}}_2 = \\norm{\\mat{A}}_F = \\norm{\\mat{A}}_*$. The inequality $\\norm{\\mat{A}}_F \\le \\sqrt{r}\\,\\norm{\\mat{A}}_2$ holds with equality.' : 'Rango 1: las tres bolas pasan por un vértice común y $\\norm{\\mat{A}}_2 = \\norm{\\mat{A}}_F = \\norm{\\mat{A}}_*$. La desigualdad $\\norm{\\mat{A}}_F \\le \\sqrt{r}\\,\\norm{\\mat{A}}_2$ se cumple con igualdad.')
+                  : (en ? 'Schatten norms see only $(\\sigma_1, \\sigma_2)$: no rotation changes them. The other three measure the matrix in a particular basis and vary as it rotates.' : 'Las normas de Schatten solo ven $(\\sigma_1, \\sigma_2)$: ningún giro las cambia. Las otras tres miden la matriz en una base concreta y oscilan al girarla.')
               }
             />
           </Callout>
@@ -156,9 +158,9 @@ function Inner() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.85fr) minmax(0, 1.15fr)', gap: 14 }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', padding: '0 4px 4px' }}>
-            <RichText text="Plano de los valores singulares: bolas que pasan por $(\sigma_1, \sigma_2)$" />
+            <RichText text={en ? "Singular-value plane: balls passing through $(\\sigma_1, \\sigma_2)$" : "Plano de los valores singulares: bolas que pasan por $(\\sigma_1, \\sigma_2)$"} />
           </div>
-          <Plot x={[-lim, lim]} y={[-lim, lim]} height={narrow ? 300 : 300} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel="Bolas l1, l2 y l-infinito en el plano de los valores singulares">
+          <Plot x={[-lim, lim]} y={[-lim, lim]} height={narrow ? 300 : 300} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel={en ? "l1, l2 and l-infinity balls in the singular-value plane" : "Bolas l1, l2 y l-infinito en el plano de los valores singulares"}>
             <Curve points={ballP(P_INF, N.spec)} color={C_SPEC} width={2} />
             <Curve points={ballP(2, N.frob)} color={C_FROB} width={2} />
             <Curve points={ballP(1, N.nuc)} color={C_NUC} width={2} />
@@ -174,9 +176,9 @@ function Inner() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', padding: '0 4px 4px' }}>
-            <RichText text={`Cada norma de $\\mat{A}$ al girar la entrada $\\theta$ de $0°$ a $180°$ (con $\\varphi = ${deg(phi).toFixed(0)}°$)`} />
+            <RichText text={(en ? `Each norm of $\\mat{A}$ as input rotates $\\theta$ from $0°$ to $180°$ (with $\\varphi = ${deg(phi).toFixed(0)}°$)` : `Cada norma de $\\mat{A}$ al girar la entrada $\\theta$ de $0°$ a $180°$ (con $\\varphi = ${deg(phi).toFixed(0)}°$)`)} />
           </div>
-          <LineChart series={series} x={{ label: 'θ (grados)', domain: [0, 180], format: (v) => `${v}°` }} y={{ label: 'valor de la norma', domain: [0, yMax] }} height={narrow ? 260 : 330} marker={deg(theta)} endDots={false} />
+          <LineChart series={series} x={{ label: (en ? 'θ (degrees)' : 'θ (grados)'), domain: [0, 180], format: (v) => `${v}°` }} y={{ label: (en ? 'norm value' : 'valor de la norma'), domain: [0, yMax] }} height={narrow ? 260 : 330} marker={deg(theta)} endDots={false} />
         </div>
       </div>
     </Widget>

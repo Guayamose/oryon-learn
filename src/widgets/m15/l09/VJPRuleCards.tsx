@@ -184,7 +184,9 @@ const OPERATIONS: Record<Operation, { label: string; forward: string; shapes: st
 };
 
 /** Compara una regla escrita en un lenguaje limitado con diferencias finitas reales. */
-export default function VJPRuleCards() {
+export default function VJPRuleCards({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const englishLabels: Record<Operation, string> = { add: 'Addition and bias', multiply: 'Broadcast product', matmul: 'Matrix multiplication', sum: 'Sum over rows', mean: 'Mean over rows', reshape: 'Reshape', transpose: 'Transpose', gather: 'Repeated indices', tanh: 'Tanh activation' };
   const [op, setOp] = useState<Operation>('add');
   const [target, setTarget] = useState<Target>('b');
   const [source, setSource] = useState('g');
@@ -195,7 +197,26 @@ export default function VJPRuleCards() {
   const resetCheck = () => { setResult(null); setError(''); };
   const run = () => {
     try { setResult(checkRule(source, op, target)); setError(''); }
-    catch (e) { setResult(null); setError(e instanceof Error ? e.message : 'No se pudo comprobar la regla.'); }
+    catch (e) {
+      setResult(null);
+      const message = e instanceof Error ? e.message : 'No se pudo comprobar la regla.';
+      const translated: Record<string, string> = {
+        'Formas incompatibles para broadcasting.': 'Incompatible shapes for broadcasting.',
+        'Las dimensiones contraídas de @ no coinciden.': 'The contracted dimensions of @ do not match.',
+        'reshapeA necesita el mismo número de elementos que A.': 'reshapeA needs the same number of elements as A.',
+        'scatter necesita forma (m, 3).': 'scatter requires shape (m, 3).',
+        'Símbolo no admitido.': 'Unsupported symbol.',
+        'Falta una expresión.': 'An expression is missing.',
+        'Falta un paréntesis de cierre.': 'A closing parenthesis is missing.',
+        'La función necesita paréntesis.': 'The function requires parentheses.',
+        'Escribe una regla.': 'Enter a rule.',
+        'Texto inesperado después de la regla.': 'Unexpected text after the rule.',
+        'La regla produjo un valor no finito.': 'The rule produced a non-finite value.',
+        'La regla no puede superar 100 caracteres.': 'The rule cannot exceed 100 characters.',
+        'No se pudo comprobar la regla.': 'The rule could not be checked.',
+      };
+      setError(en ? (translated[message] ?? message.replace('Nombre no admitido:', 'Unsupported name:').replace('Forma recibida ', 'Received shape ').replace('; se esperaba ', '; expected ')) : message);
+    }
   };
   const visibleValues = result ? [...result.reference, ...result.predicted] : [];
   const low = result ? Math.min(0, ...visibleValues) : -1;
@@ -206,59 +227,57 @@ export default function VJPRuleCards() {
 
   return <Widget
     layout="bottom"
-    hint="Elige una operación y un operando. Escribe su VJP y compruébala en tres casos reproducibles."
+    hint={en ? 'Choose an operation and an operand. Write its VJP and check it on three reproducible cases.' : 'Elige una operación y un operando. Escribe su VJP y compruébala en tres casos reproducibles.'}
     onReset={() => { setOp('add'); setTarget('b'); setSource('g'); setShowHint(false); resetCheck(); }}
     controls={<>
-      <Select label="Operación" value={op} onChange={(v) => { setOp(v); if (v !== 'add' && v !== 'multiply' && v !== 'matmul') setTarget('a'); resetCheck(); setShowHint(false); }} options={[
-        { value: 'add', label: 'Suma con bias' }, { value: 'multiply', label: 'Producto difundido' }, { value: 'matmul', label: 'Producto matricial' },
-        { value: 'sum', label: 'Suma por filas' }, { value: 'mean', label: 'Media por filas' },
-        { value: 'reshape', label: 'Cambio de forma' }, { value: 'transpose', label: 'Transpuesta' },
-        { value: 'gather', label: 'Índices repetidos' }, { value: 'tanh', label: 'Activación tanh' },
+      <Select label={en ? 'Operation' : 'Operación'} value={op} onChange={(v) => { setOp(v); if (v !== 'add' && v !== 'multiply' && v !== 'matmul') setTarget('a'); resetCheck(); setShowHint(false); }} options={[
+        { value: 'add', label: en ? 'Addition with bias' : 'Suma con bias' }, { value: 'multiply', label: en ? 'Broadcast product' : 'Producto difundido' }, { value: 'matmul', label: en ? 'Matrix multiplication' : 'Producto matricial' },
+        { value: 'sum', label: en ? 'Sum over rows' : 'Suma por filas' }, { value: 'mean', label: en ? 'Mean over rows' : 'Media por filas' },
+        { value: 'reshape', label: en ? 'Reshape' : 'Cambio de forma' }, { value: 'transpose', label: en ? 'Transpose' : 'Transpuesta' },
+        { value: 'gather', label: en ? 'Repeated indices' : 'Índices repetidos' }, { value: 'tanh', label: en ? 'Tanh activation' : 'Activación tanh' },
       ]} />
-      {(op === 'add' || op === 'multiply' || op === 'matmul') && <Segmented label="Gradiente buscado" value={target} onChange={(v) => { setTarget(v); resetCheck(); setShowHint(false); }} options={[{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }]} />}
+      {(op === 'add' || op === 'multiply' || op === 'matmul') && <Segmented label={en ? 'Requested gradient' : 'Gradiente buscado'} value={target} onChange={(v) => { setTarget(v); resetCheck(); setShowHint(false); }} options={[{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }]} />}
       <label style={{ display: 'block', minWidth: 0, color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Regla candidata
+        {en ? 'Candidate rule' : 'Regla candidata'}
         <input type="text" value={source} maxLength={100} onChange={(e) => { setSource(e.target.value); resetCheck(); }} spellCheck={false} style={{ boxSizing: 'border-box', display: 'block', width: '100%', minWidth: 0, marginTop: '0.3rem', padding: '0.5rem', border: '1px solid var(--line-strong)', borderRadius: '0.35rem', background: 'var(--surface)', color: 'var(--ink)' }} />
       </label>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-        <Button variant="primary" onClick={run}>Comprobar regla</Button>
-        <Button onClick={() => setShowHint(!showHint)}>{showHint ? 'Ocultar regla' : 'Mostrar regla'}</Button>
+        <Button variant="primary" onClick={run}>{en ? 'Check rule' : 'Comprobar regla'}</Button>
+        <Button onClick={() => setShowHint(!showHint)}>{showHint ? (en ? 'Hide rule' : 'Ocultar regla') : (en ? 'Show rule' : 'Mostrar regla')}</Button>
       </div>
     </>}
     readouts={<>
-      <Readout label="Operando" value={target.toUpperCase()} />
-      {result && <Readout label="Error absoluto máximo" value={result.maxError < 0.001 ? result.maxError.toExponential(2) : num(result.maxError, 6)} />}
-      {result && <Readout label="Formas verificadas" value="3" />}
+      <Readout label={en ? 'Operand' : 'Operando'} value={target.toUpperCase()} />
+      {result && <Readout label={en ? 'Maximum absolute error' : 'Error absoluto máximo'} value={result.maxError < 0.001 ? result.maxError.toExponential(2) : num(result.maxError, 6)} />}
+      {result && <Readout label={en ? 'Shapes checked' : 'Formas verificadas'} value="3" />}
     </>}
   >
     <div style={{ border: '1px solid var(--line-strong)', borderRadius: '0.5rem', padding: '0.8rem', background: 'var(--surface-2)' }}>
-      <div style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 650 }}>{OPERATIONS[op].label}</div>
-      <div style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', marginTop: '0.35rem' }}>{OPERATIONS[op].forward}</div>
+      <div style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 650 }}>{en ? englishLabels[op] : OPERATIONS[op].label}</div>
+      <div style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', marginTop: '0.35rem' }}>{en && op === 'reshape' ? 'Z = A flattened to a row' : OPERATIONS[op].forward}</div>
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.25rem' }}>{OPERATIONS[op].shapes}</div>
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.4rem' }}>
-        G es el adjunto de Z. Buscas el adjunto de {target.toUpperCase()} con su forma original.
+        {en ? 'G is the adjoint of Z. Find the adjoint of ' : 'G es el adjunto de Z. Buscas el adjunto de '}{target.toUpperCase()}{en ? ' in its original shape.' : ' con su forma original.'}
       </div>
-      {showHint && <div style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', marginTop: '0.4rem' }}>Una regla válida: <code>{OPERATIONS[op].rules[target]}</code></div>}
+      {showHint && <div style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', marginTop: '0.4rem' }}>{en ? 'A valid rule:' : 'Una regla válida:'} <code>{OPERATIONS[op].rules[target]}</code></div>}
     </div>
     <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.6rem' }}>
-      Lenguaje: a, b, g, +, -, *, / elemento a elemento, @ matricial y paréntesis. T transpone; sum0 y sum1 conservan el eje; ones crea unos de la misma forma y rows devuelve el número de filas.
-      reshapeA devuelve los elementos en la forma original de A; scatter acumula las tres columnas en los índices [0, 0, 1] de A; tanhprime calcula 1 − tanh² por elemento.
-      Se calcula la derivada de la función escalar suma(G ⊙ Z), variando cada entrada por diferencias centrales con paso 10⁻⁵. El test usa tres formas y valores generados con semilla fija.
+      {en ? 'Language: a, b, g, elementwise +, -, *, /, matrix @, and parentheses. T transposes; sum0 and sum1 retain the axis; ones creates ones of the same shape and rows returns the row count. reshapeA returns elements in A’s original shape; scatter accumulates the three columns at indices [0, 0, 1] of A; tanhprime computes 1 − tanh² elementwise. The derivative of the scalar function sum(G ⊙ Z) is computed by varying each input with central differences at step 10⁻⁵. The test uses three shapes and values generated with a fixed seed.' : 'Lenguaje: a, b, g, +, -, *, / elemento a elemento, @ matricial y paréntesis. T transpone; sum0 y sum1 conservan el eje; ones crea unos de la misma forma y rows devuelve el número de filas. reshapeA devuelve los elementos en la forma original de A; scatter acumula las tres columnas en los índices [0, 0, 1] de A; tanhprime calcula 1 − tanh² por elemento. Se calcula la derivada de la función escalar suma(G ⊙ Z), variando cada entrada por diferencias centrales con paso 10⁻⁵. El test usa tres formas y valores generados con semilla fija.'}
     </div>
     {error && <div role="alert" style={{ marginTop: '0.5rem' }}><Callout tone="warn">{error}</Callout></div>}
     {result && <>
-      <div style={{ marginTop: '0.5rem' }}><Callout tone={result.passed ? 'good' : 'warn'}>{result.reason + ' Forma: ' + result.shape + '.'}</Callout></div>
-      <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.6rem' }}>Primer caso, entradas aplanadas: valores calculados por diferencias finitas y por la regla candidata.</div>
-      <Plot x={[-0.5, Math.max(1, result.reference.length - 0.5)]} y={[low - padding, high + padding]} equal={false} height={narrow ? 210 : 250} grid="major" ariaLabel="Comparación de VJP numérica y regla candidata por componente">
+      <div style={{ marginTop: '0.5rem' }}><Callout tone={result.passed ? 'good' : 'warn'}>{(en ? (result.passed ? 'Matches all three cases tested.' : 'Some differences exceed tolerance.') : result.reason) + (en ? ' Shape: ' : ' Forma: ') + result.shape + '.'}</Callout></div>
+      <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.6rem' }}>{en ? 'First case, flattened inputs: values computed by finite differences and by the candidate rule.' : 'Primer caso, entradas aplanadas: valores calculados por diferencias finitas y por la regla candidata.'}</div>
+      <Plot x={[-0.5, Math.max(1, result.reference.length - 0.5)]} y={[low - padding, high + padding]} equal={false} height={narrow ? 210 : 250} grid="major" ariaLabel={en ? 'Comparison of numerical VJP and candidate rule by component' : 'Comparación de VJP numérica y regla candidata por componente'}>
         <Curve points={refPoints} color={REFERENCE} width={2.5} />
         <Curve points={userPoints} color={CANDIDATE} width={2} dashed />
         {refPoints.map((p, i) => <PointMark key={'r' + i} at={p} color={REFERENCE} r={4} />)}
         {userPoints.map((p, i) => <PointMark key={'u' + i} at={p} color={CANDIDATE} r={4} hollow />)}
       </Plot>
-      <Legend items={[{ label: 'Diferencias finitas', color: REFERENCE, kind: 'line' }, { label: 'Tu regla', color: CANDIDATE, kind: 'dash' }]} />
+      <Legend items={[{ label: en ? 'Finite differences' : 'Diferencias finitas', color: REFERENCE, kind: 'line' }, { label: en ? 'Your rule' : 'Tu regla', color: CANDIDATE, kind: 'dash' }]} />
     </>}
     <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.5rem' }}>
-      <RichText text="Se acepta si cada diferencia no supera $10^{-6}(1+|\mathrm{referencia}|)$. Coincidir en una batería finita no demuestra la fórmula para todas las formas." />
+      <RichText text={en ? String.raw`Accepted if each difference is at most $10^{-6}(1+|\mathrm{reference}|)$. Agreement on a finite suite does not prove the formula for all shapes.` : String.raw`Se acepta si cada diferencia no supera $10^{-6}(1+|\mathrm{referencia}|)$. Coincidir en una batería finita no demuestra la fórmula para todas las formas.`} />
     </div>
   </Widget>;
 }

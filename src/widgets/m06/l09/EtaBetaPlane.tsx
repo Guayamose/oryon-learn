@@ -63,7 +63,8 @@ const ROOT_L = 'var(--viz-4)';
 
 const fmtN = (n: number) => (Number.isFinite(n) ? String(Math.ceil(n)) : '∞');
 
-export default function EtaBetaPlane() {
+export default function EtaBetaPlane({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logK, setLogK] = useState(2);
   const [method, setMethod] = useState<M>('hb');
   const [cur, setCur] = useState<Vec2>([1, 0.82]);
@@ -111,6 +112,17 @@ export default function EtaBetaPlane() {
   const clampCur = (p: Vec2): Vec2 => [clamp(p[0], 0.02, ETA_MAX - 0.02), clamp(p[1], 0, 0.995)];
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (!(rho < 1)) {
+    status = { tone: 'warn', text: 'A root lies outside (or on) the unit circle: error does not tend to zero for this pair. It lies in the blank region of the map.' };
+  } else if (method === 'hb' && regMu !== 'over' && regL !== 'over') {
+    status = { tone: 'good', text: `All roots are complex (or repeated at critical damping) and lie on the circle of radius $\\sqrt{\\beta} = ${num(Math.sqrt(beta), 3)}$: $\\rho$ depends only on $\\beta$.` };
+  } else if (method === 'hb') {
+    status = { tone: 'info', text: `For this pair, $\\lambda = \\mu$ is ${{under: 'underdamped', critical: 'critical', over: 'overdamped', unstable: 'unstable'}[regMu]} and $\\lambda = L$, ${{under: 'underdamped', critical: 'critical', over: 'overdamped', unstable: 'unstable'}[regL]}. The largest real root limits the rate.` };
+  } else {
+    status = { tone: 'info', text: 'Nesterov with constant momentum: the product of the roots is $\\beta(1 - \\eta\\lambda)$, which changes with $\\lambda$, so there is no longer a common circle.' };
+  }
+  } else {
   if (!(rho < 1)) {
     status = { tone: 'warn', text: 'Hay una raíz fuera del círculo unidad (o sobre él): el error no tiende a cero con este par. Está en la zona en blanco del mapa.' };
   } else if (method === 'hb' && regMu !== 'over' && regL !== 'over') {
@@ -120,6 +132,7 @@ export default function EtaBetaPlane() {
   } else {
     status = { tone: 'info', text: 'Nesterov con momentum constante: el producto de las raíces es $\\beta(1 - \\eta\\lambda)$, que cambia con $\\lambda$, así que ya no hay un círculo común.' };
   }
+  }
 
   const goOpt = () => setCur(method === 'hb' ? [opt.eta * L, opt.beta] : [nagQ.eta * L, nagQ.beta]);
   const goStd = () => setCur(method === 'hb' ? [1, opt.beta] : [nagC.eta * L, nagC.beta]);
@@ -127,39 +140,40 @@ export default function EtaBetaPlane() {
   const h = narrow ? 260 : 340;
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setLogK(2);
         setMethod('hb');
         setCur([1, 0.82]);
         setShowEdges(true);
       }}
-      hint="Arrastra el cursor del plano de la izquierda: a la derecha ves dónde caen las raíces de cada dirección propia. Prueba a llevarlo al vértice donde se cruzan las curvas."
+      hint={en ? "Drag the cursor in the left plane: on the right see where the roots of each eigendirection fall. Try moving it to the vertex where the curves cross." : "Arrastra el cursor del plano de la izquierda: a la derecha ves dónde caen las raíces de cada dirección propia. Prueba a llevarlo al vértice donde se cruzan las curvas."}
       controls={
         <>
           <Segmented<M>
-            label="Método"
+            label={en ? "Method" : "Método"}
             value={method}
             onChange={setMethod}
             options={[
-              { value: 'hb', label: 'Bola pesada' },
+              { value: 'hb', label: en ? 'Heavy ball' : 'Bola pesada' },
               { value: 'nag', label: 'Nesterov' },
             ]}
           />
           <Slider label="$\kappa = L/\mu$" value={logK} min={0.7} max={4} step={0.01} onChange={setLogK} format={(v) => num(Math.pow(10, v), 0)} />
-          <Slider label="Paso $\eta L$" value={etaL} min={0.02} max={ETA_MAX - 0.02} step={0.005} onChange={(v) => setCur([v, beta])} format={(v) => num(v, 3)} color={COL.gd} />
-          <Slider label="Inercia $\beta$" value={beta} min={0} max={0.995} step={0.005} onChange={(v) => setCur([etaL, v])} format={(v) => num(v, 3)} color={COL.hb} />
+          <Slider label={en ? "Step $\\eta L$" : "Paso $\\eta L$"} value={etaL} min={0.02} max={ETA_MAX - 0.02} step={0.005} onChange={(v) => setCur([v, beta])} format={(v) => num(v, 3)} color={COL.gd} />
+          <Slider label={en ? "Momentum $\\beta$" : "Inercia $\\beta$"} value={beta} min={0} max={0.995} step={0.005} onChange={(v) => setCur([etaL, v])} format={(v) => num(v, 3)} color={COL.hb} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button onClick={goOpt} variant="primary">{method === 'hb' ? 'Ir al óptimo de Polyak' : 'Ir al ajuste para cuadráticas'}</Button>
-            <Button onClick={goStd}>{method === 'hb' ? 'Paso 1/L' : 'Paso 1/L, β de Nesterov'}</Button>
+            <Button onClick={goOpt} variant="primary">{method === 'hb' ? (en ? 'Go to Polyak optimum' : 'Ir al óptimo de Polyak') : (en ? 'Go to quadratic optimum' : 'Ir al ajuste para cuadráticas')}</Button>
+            <Button onClick={goStd}>{method === 'hb' ? (en ? 'Step 1/L' : 'Paso 1/L') : (en ? 'Step 1/L, Nesterov β' : 'Paso 1/L, β de Nesterov')}</Button>
           </div>
           {method === 'hb' && (
             <Segmented<'on' | 'off'>
-              label="Bordes de la zona subamortiguada"
+              label={en ? "Underdamped region boundaries" : "Bordes de la zona subamortiguada"}
               value={showEdges ? 'on' : 'off'}
               onChange={(v) => setShowEdges(v === 'on')}
               options={[
-                { value: 'on', label: 'Ver' },
-                { value: 'off', label: 'Ocultar' },
+                { value: 'on', label: en ? 'Show' : 'Ver' },
+                { value: 'off', label: en ? 'Hide' : 'Ocultar' },
               ]}
             />
           )}
@@ -167,11 +181,11 @@ export default function EtaBetaPlane() {
       }
       readouts={
         <>
-          <Readout label="$\rho$ en el cursor (sobre $[\mu, L]$)" value={num(rho, 4)} emphasis />
-          <Readout label="Iteraciones para reducir el error $10^{6}$ veces" value={fmtN(N)} emphasis />
-          <Readout label="Mejor GD: $\rho = (\kappa-1)/(\kappa+1)$" value={`${num(gdBest, 4)}, ${fmtN(itersFor(gdBest, EPS))} it.`} color={COL.gd} />
-          <Readout label="Mejor bola pesada: $\rho = (\sqrt\kappa-1)/(\sqrt\kappa+1)$" value={`${num(q, 4)}, ${fmtN(itersFor(q, EPS))} it.`} color={COL.hb} />
-          {method === 'nag' && <Readout label="Mejor Nesterov en cuadráticas: $1 - 2/\sqrt{3\kappa+1}$" value={`${num(1 - 2 / Math.sqrt(3 * kappa + 1), 4)}`} color={COL.nag} />}
+          <Readout label={en ? "$\\rho$ at cursor (over $[\\mu, L]$)" : "$\\rho$ en el cursor (sobre $[\\mu, L]$)"} value={num(rho, 4)} emphasis />
+          <Readout label={en ? "Iterations to reduce error by a factor of $10^{6}$" : "Iteraciones para reducir el error $10^{6}$ veces"} value={fmtN(N)} emphasis />
+          <Readout label={en ? "Best GD: $\\rho = (\\kappa-1)/(\\kappa+1)$" : "Mejor GD: $\\rho = (\\kappa-1)/(\\kappa+1)$"} value={`${num(gdBest, 4)}, ${fmtN(itersFor(gdBest, EPS))} it.`} color={COL.gd} />
+          <Readout label={en ? "Best heavy ball: $\\rho = (\\sqrt\\kappa-1)/(\\sqrt\\kappa+1)$" : "Mejor bola pesada: $\\rho = (\\sqrt\\kappa-1)/(\\sqrt\\kappa+1)$"} value={`${num(q, 4)}, ${fmtN(itersFor(q, EPS))} it.`} color={COL.hb} />
+          {method === 'nag' && <Readout label={en ? "Best Nesterov on quadratics: $1 - 2/\\sqrt{3\\kappa+1}$" : "Mejor Nesterov en cuadráticas: $1 - 2/\\sqrt{3\\kappa+1}$"} value={`${num(1 - 2 / Math.sqrt(3 * kappa + 1), 4)}`} color={COL.nag} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -180,7 +194,7 @@ export default function EtaBetaPlane() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, ETA_MAX]} y={[0, 1]} equal={false} height={h} xStep={1} yStep={0.25} xLabel="paso η·L" yLabel="inercia β" margin={{ left: 34, bottom: 30 }} ariaLabel="Mapa de calor de las iteraciones necesarias según el paso y la inercia">
+          <Plot x={[0, ETA_MAX]} y={[0, 1]} equal={false} height={h} xStep={1} yStep={0.25} xLabel={en ? "step η·L" : "paso η·L"} yLabel={en ? "momentum β" : "inercia β"} margin={{ left: 34, bottom: 30 }} ariaLabel={en ? "Heatmap of required iterations by step and momentum" : "Mapa de calor de las iteraciones necesarias según el paso y la inercia"}>
             <HeatmapImage f={heat} color={ramp} resolution={300} />
             {method === 'hb' && showEdges && (
               <>
@@ -189,8 +203,8 @@ export default function EtaBetaPlane() {
                 <Curve points={edges.LEdge} color="var(--viz-8)" width={1.75} dashed />
               </>
             )}
-            <PlotText at={[3.45, 0.12]} size={11}>no converge</PlotText>
-            <PlotText at={[0.08, 0.94]} anchor="start" size={11} color="var(--ink)">inercia β</PlotText>
+            <PlotText at={[3.45, 0.12]} size={11}>{en ? 'does not converge' : 'no converge'}</PlotText>
+            <PlotText at={[0.08, 0.94]} anchor="start" size={11} color="var(--ink)">{en ? 'momentum β' : 'inercia β'}</PlotText>
             <PointMark at={[2 / (1 + 1 / kappa), 0]} color={COL.gd} r={5} />
             {method === 'hb' ? (
               <PointMark at={[opt.eta * L, opt.beta]} color="var(--ink)" r={6} hollow />
@@ -200,44 +214,44 @@ export default function EtaBetaPlane() {
                 <PointMark at={[nagQ.eta * L, nagQ.beta]} color="var(--ink)" r={6} />
               </>
             )}
-            <Draggable value={cur} onChange={(p) => setCur(clampCur(p))} constrain={clampCur} color={COL.restart} r={8} name="paso y inercia" />
+            <Draggable value={cur} onChange={(p) => setCur(clampCur(p))} constrain={clampCur} color={COL.restart} r={8} name={en ? "step and momentum" : "paso y inercia"} />
           </Plot>
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'color: iteraciones (claro = rápido)', color: 'var(--viz-3)', kind: 'area' },
+                { label: en ? 'color: iterations (light = fast)' : 'color: iteraciones (claro = rápido)', color: 'var(--viz-3)', kind: 'area' },
                 { label: 'cursor $(\\eta, \\beta)$', color: COL.restart, kind: 'dot' },
-                { label: 'mejor GD', color: COL.gd, kind: 'dot' },
+                { label: en ? 'best GD' : 'mejor GD', color: COL.gd, kind: 'dot' },
                 ...(method === 'hb'
                   ? [
-                      { label: 'óptimo de Polyak (hueco)', color: 'var(--ink)', kind: 'dot' as const },
-                      { label: 'bordes de la zona subamortiguada', color: 'var(--viz-8)', kind: 'dash' as const },
-                      { label: 'límite de estabilidad $\\eta L = 2(1 + \\beta)$', color: 'var(--ink)', kind: 'line' as const },
+                      { label: en ? 'Polyak optimum (hollow)' : 'óptimo de Polyak (hueco)', color: 'var(--ink)', kind: 'dot' as const },
+                      { label: en ? 'underdamped region boundaries' : 'bordes de la zona subamortiguada', color: 'var(--viz-8)', kind: 'dash' as const },
+                      { label: en ? 'stability limit $\\eta L = 2(1 + \\beta)$' : 'límite de estabilidad $\\eta L = 2(1 + \\beta)$', color: 'var(--ink)', kind: 'line' as const },
                     ]
                   : [
-                      { label: 'paso $1/L$ y $\\beta$ de Nesterov (hueco)', color: 'var(--ink)', kind: 'dot' as const },
-                      { label: 'ajuste para cuadráticas (relleno)', color: 'var(--ink)', kind: 'dot' as const },
+                      { label: en ? 'step $1/L$ and Nesterov $\\beta$ (hollow)' : 'paso $1/L$ y $\\beta$ de Nesterov (hueco)', color: 'var(--ink)', kind: 'dot' as const },
+                      { label: en ? 'quadratic optimum (filled)' : 'ajuste para cuadráticas (relleno)', color: 'var(--ink)', kind: 'dot' as const },
                     ]),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} height={h} grid={false} ticks={false} ariaLabel="Raíces de la matriz de iteración de cada autodirección en el plano complejo">
+          <Plot x={[-1.25, 1.25]} y={[-1.25, 1.25]} height={h} grid={false} ticks={false} ariaLabel={en ? "Iteration matrix roots for each eigendirection in the complex plane" : "Raíces de la matriz de iteración de cada autodirección en el plano complejo"}>
             <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.5} />
             {method === 'hb' && <Parametric f={(t) => [Math.sqrt(beta) * Math.cos(t), Math.sqrt(beta) * Math.sin(t)]} t={[0, 2 * Math.PI]} color={COL.hb} width={1.5} dashed />}
             <RootDots pts={rootDots} color="var(--ink-3)" r={2.6} />
             <RootDots pts={rL} color={ROOT_L} r={6} />
             <RootDots pts={rMu} color={ROOT_MU} r={6} />
-            <PlotText at={[1.2, -1.15]} anchor="end" size={11}>círculo unidad</PlotText>
+            <PlotText at={[1.2, -1.15]} anchor="end" size={11}>{en ? 'unit circle' : 'círculo unidad'}</PlotText>
           </Plot>
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'raíces en $\\lambda = \\mu$', color: ROOT_MU, kind: 'dot' },
-                { label: 'raíces en $\\lambda = L$', color: ROOT_L, kind: 'dot' },
-                ...(method === 'hb' ? [{ label: 'círculo de radio $\\sqrt{\\beta}$', color: COL.hb, kind: 'dash' as const }] : []),
-                { label: 'raíces intermedias', color: 'var(--ink-3)', kind: 'dot' },
+                { label: en ? 'roots at $\\lambda = \\mu$' : 'raíces en $\\lambda = \\mu$', color: ROOT_MU, kind: 'dot' },
+                { label: en ? 'roots at $\\lambda = L$' : 'raíces en $\\lambda = L$', color: ROOT_L, kind: 'dot' },
+                ...(method === 'hb' ? [{ label: en ? 'circle of radius $\\sqrt{\\beta}$' : 'círculo de radio $\\sqrt{\\beta}$', color: COL.hb, kind: 'dash' as const }] : []),
+                { label: en ? 'intermediate roots' : 'raíces intermedias', color: 'var(--ink-3)', kind: 'dot' },
               ]}
             />
           </div>

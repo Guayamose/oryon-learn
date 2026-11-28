@@ -1,8 +1,12 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Readout, LineChart, rng, num } from '@/widgets/kit';
 
 /** Atención sintética: error Frobenius relativo de la mejor aproximación de rango uno. */
-export default function RankCollapse() {
+export default function RankCollapse({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [depth,setDepth]=useState(12);const [scale,setScale]=useState(0.7);const [residual,setResidual]=useState(false);const [mlp,setMlp]=useState(false);
   const points=useMemo(()=>{
     const random=rng(43);const n=6,d=4;
@@ -25,9 +29,9 @@ export default function RankCollapse() {
     }
     return result;
   },[depth,scale,residual,mlp]);
-  return <Widget layout="bottom" hint="Sin residual ni MLP, las filas se mezclan. El error mide distancia a rango uno, no una garantía para todas las arquitecturas." onReset={()=>{setDepth(12);setScale(0.7);setResidual(false);setMlp(false);}}
-    controls={<><Slider label="Profundidad" min={1} max={24} step={1} value={depth} onChange={setDepth}/><Slider label="Escala de Q y K" min={0.2} max={1.4} step={0.1} value={scale} onChange={setScale}/><Toggle label="Con residual" checked={residual} onChange={setResidual}/><Toggle label="Con MLP de juguete" checked={mlp} onChange={setMlp}/></>}
-    readouts={<Readout label="Error relativo de rango uno" value={num(points[points.length-1][1],5)}/> }>
-    <LineChart series={[{name:'Error relativo',points,color:'var(--viz-1)'}]} x={{label:'Capa'}} y={{label:'Error relativo',domain:[0,1]}} height={260}/>
+  return <Widget locale={locale} layout="bottom" hint={tr("Sin residual ni MLP, las filas se mezclan. El error mide distancia a rango uno, no una garantía para todas las arquitecturas.", "Without residuals or an MLP, rows mix. Error measures distance to rank one and is not a guarantee for every architecture.")} onReset={()=>{setDepth(12);setScale(0.7);setResidual(false);setMlp(false);}}
+    controls={<><Slider label={tr("Profundidad", "Depth")} min={1} max={24} step={1} value={depth} onChange={setDepth}/><Slider label={tr("Escala de Q y K", "Q and K scale")} min={0.2} max={1.4} step={0.1} value={scale} onChange={setScale}/><Toggle label={tr("Con residual", "With residual")} checked={residual} onChange={setResidual}/><Toggle label={tr("Con MLP de juguete", "With toy MLP")} checked={mlp} onChange={setMlp}/></>}
+    readouts={<Readout label={tr("Error relativo de rango uno", "Relative rank-one error")} value={num(points[points.length-1][1],5)}/> }>
+    <LineChart series={[{name:tr("Error relativo", "Relative error"),points,color:'var(--viz-1)'}]} x={{label:tr("Capa", "Layer")}} y={{label:tr("Error relativo", "Relative error"),domain:[0,1]}} height={260}/>
   </Widget>;
 }

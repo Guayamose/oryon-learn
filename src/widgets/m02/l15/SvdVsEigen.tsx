@@ -80,12 +80,13 @@ const lineAngle = (p: Vec2, q: Vec2) => {
 };
 
 /** Interactivo de m02-l15: autovectores (invariantes, no ortogonales) frente a vectores singulares (ortogonales, no invariantes). */
-export default function SvdVsEigen() {
+export default function SvdVsEigen({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key | 'custom'>('gen');
   const [A0, setA0] = useState<Mat2>(PRESETS.gen.A);
   const [s, setS] = useState(0);
@@ -114,26 +115,26 @@ function Inner() {
     E.kind === 'complex'
       ? `${nf(E.values[0])} ± ${nf(E.imag)}i`
       : E.kind === 'scalar'
-        ? `${nf(E.values[0])} (doble)`
+        ? `${nf(E.values[0])} ${en ? "double" : "doble"}`
         : E.kind === 'defective'
-          ? `${nf(E.values[0])} (doble)`
+          ? `${nf(E.values[0])} ${en ? "double" : "doble"}`
           : `${nf(E.values[0])}, ${nf(E.values[1])}`;
 
   let callout: { tone: 'info' | 'good' | 'warn'; text: string };
   if (E.kind === 'complex')
-    callout = { tone: 'warn', text: 'Autovalores complejos: ninguna recta real es invariante y no hay autovectores que dibujar. La SVD existe igual: siempre hay dos direcciones ortogonales que salen ortogonales.' };
+    callout = { tone: 'warn', text: (en ? 'Complex eigenvalues: no real line is invariant, so there are no eigenvectors to draw. The SVD still exists: there are always two orthogonal directions whose images are orthogonal.' : 'Autovalores complejos: ninguna recta real es invariante y no hay autovectores que dibujar. La SVD existe igual: siempre hay dos direcciones ortogonales que salen ortogonales.') };
   else if (E.kind === 'defective')
-    callout = { tone: 'warn', text: 'Matriz defectiva: un autovalor doble con una sola recta invariante, así que los autovectores no forman base. La SVD no tiene este problema.' };
-  else if (E.kind === 'scalar') callout = { tone: 'info', text: '$\\mat{A} = \\lambda\\mat{I}$: toda dirección es propia y toda base ortonormal es singular.' };
+    callout = { tone: 'warn', text: (en ? 'Defective matrix: a double eigenvalue has only one invariant line, so its eigenvectors do not form a basis. The SVD has no such problem.' : 'Matriz defectiva: un autovalor doble con una sola recta invariante, así que los autovectores no forman base. La SVD no tiene este problema.') };
+  else if (E.kind === 'scalar') callout = { tone: 'info', text: (en ? '$\\mat{A} = \\lambda\\mat{I}$: every direction is an eigendirection and every orthonormal basis is a singular basis.' : '$\\mat{A} = \\lambda\\mat{I}$: toda dirección es propia y toda base ortonormal es singular.') };
   else if (asym < 1e-6)
-    callout = { tone: 'good', text: 'Simétrica: los autovectores ya son ortogonales y coinciden con los $\\vb{v}_i$ (salvo signo), y $\\sigma_i = \\abs{\\lambda_i}$. Si un $\\lambda_i < 0$, entonces $\\vb{u}_i = -\\vb{v}_i$.' };
+    callout = { tone: 'good', text: (en ? 'Symmetric: the eigenvectors are orthogonal and agree with the $\\vb{v}_i$ up to sign, and $\\sigma_i = \\abs{\\lambda_i}$. If $\\lambda_i < 0$, then $\\vb{u}_i = -\\vb{v}_i$.' : 'Simétrica: los autovectores ya son ortogonales y coinciden con los $\\vb{v}_i$ (salvo signo), y $\\sigma_i = \\abs{\\lambda_i}$. Si un $\\lambda_i < 0$, entonces $\\vb{u}_i = -\\vb{v}_i$.') };
   else
-    callout = { tone: 'info', text: `Autovectores a ${nf(eigAngle ?? 0, 0)}° entre sí (no ortogonales). Los $\\vb{v}_i$ son ortogonales, pero $\\mat{A}\\vb{v}_1$ se desvía ${nf(invAngle, 0)}° de la recta de $\\vb{v}_1$. Sube $s$.` };
+    callout = { tone: 'info', text: (en ? `Eigenvectors are ${nf(eigAngle ?? 0, 0)}° apart (not orthogonal). The $\\vb{v}_i$ are orthogonal, but $\\mat{A}\\vb{v}_1$ deviates ${nf(invAngle, 0)}° from the line of $\\vb{v}_1$. Increase $s$.` : `Autovectores a ${nf(eigAngle ?? 0, 0)}° entre sí (no ortogonales). Los $\\vb{v}_i$ son ortogonales, pero $\\mat{A}\\vb{v}_1$ se desvía ${nf(invAngle, 0)}° de la recta de $\\vb{v}_1$. Sube $s$.`) };
 
   const legend: LegendItem[] = [
-    { label: 'autovectores $\\vb{x}_i$ y $\\lambda_i\\vb{x}_i$', color: EIG, kind: 'arrow' },
-    { label: 'singulares $\\vb{v}_i$ y $\\sigma_i\\vb{u}_i$', color: SING, kind: 'arrow' },
-    { label: 'discontinua: entrada; continua: imagen', color: 'var(--ink-3)', kind: 'dash' },
+    { label: (en ? 'eigenvectors ' : 'autovectores ') + '$\\vb{x}_i$ y $\\lambda_i\\vb{x}_i$', color: EIG, kind: 'arrow' },
+    { label: (en ? 'singular vectors ' : 'singulares ') + '$\\vb{v}_i$ y $\\sigma_i\\vb{u}_i$', color: SING, kind: 'arrow' },
+    { label: (en ? "dashed: input; solid: image" : "discontinua: entrada; continua: imagen"), color: 'var(--ink-3)', kind: 'dash' },
   ];
 
   // Etiquetas de las imágenes con un reparto sencillo de colisiones (en píxeles aproximados del plano).
@@ -167,7 +168,8 @@ function Inner() {
 
   return (
     <Widget
-      hint="Elige una matriz y sube $s$ para simetrizarla. Compara las flechas naranjas (autovectores) con las azules (vectores singulares)."
+      locale={locale}
+      hint={en ? "Choose a matrix and increase $s$ to symmetrize it. Compare the orange arrows (eigenvectors) with the blue ones (singular vectors)." : "Elige una matriz y sube $s$ para simetrizarla. Compara las flechas naranjas (autovectores) con las azules (vectores singulares)."}
       onReset={() => {
         setKey('gen');
         setA0(PRESETS.gen.A);
@@ -176,18 +178,18 @@ function Inner() {
       controls={
         <>
           <Select
-            label="Matriz de partida"
+            label={en ? "Starting matrix" : "Matriz de partida"}
             value={key}
             onChange={(k) => {
               setKey(k);
               if (k !== 'custom') setA0(PRESETS[k].A);
               setS(0);
             }}
-            options={[...(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k as Key | 'custom', label: PRESETS[k].label })), { value: 'custom', label: 'Personalizada' }]}
+            options={[...(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k as Key | 'custom', label: en ? ({ gen: 'Non-symmetric', shear: 'Shear (defective)', complex: 'Complex eigenvalues', indef: 'One negative eigenvalue', transient: 'Highly non-normal' } as Record<Key, string>)[k] : PRESETS[k].label })), { value: 'custom', label: (en ? "Custom" : "Personalizada") }]}
           />
           <div>
             <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 4 }}>
-              <RichText text="$\mat{A}$ de partida (editable)" />
+              <RichText text={en ? "Starting $\\mat{A}$ (editable)" : "$\\mat{A}$ de partida (editable)"} />
             </div>
             <MatrixInput
               value={A0}
@@ -201,20 +203,20 @@ function Inner() {
               step={0.1}
               min={-1.8}
               max={1.8}
-              name="matriz de partida"
+              name={en ? "starting matrix" : "matriz de partida"}
             />
           </div>
-          <Slider label="Simetrización $s$" value={s} min={0} max={1} step={0.01} onChange={setS} />
+          <Slider label={en ? "Symmetrization $s$" : "Simetrización $s$"} value={s} min={0} max={1} step={0.01} onChange={setS} />
         </>
       }
       readouts={
         <>
           <Readout label="$\lambda_1, \lambda_2$" value={lamText} color={EIG} emphasis />
           <Readout label="$\sigma_1, \sigma_2$" value={`${nf(S.s[0])}, ${nf(S.s[1])}`} color={SING} emphasis />
-          <Readout label="ángulo entre autovectores" value={eigAngle === null ? '·' : `${nf(eigAngle, 1)}°`} />
-          <Readout label="desvío de $\mat{A}\vb{v}_1$ respecto a $\vb{v}_1$" value={`${nf(invAngle, 1)}°`} />
+          <Readout label={en ? "angle between eigenvectors" : "ángulo entre autovectores"} value={eigAngle === null ? '·' : `${nf(eigAngle, 1)}°`} />
+          <Readout label={en ? "angle between $\\mat{A}\\vb{v}_1$ and $\\vb{v}_1$" : "desvío de $\\mat{A}\\vb{v}_1$ respecto a $\\vb{v}_1$"} value={`${nf(invAngle, 1)}°`} />
           <Readout label="$\abs{\lambda_1\lambda_2} = \sigma_1\sigma_2 = \abs{\det\mat{A}}$" value={nf(Math.abs(det), 3)} />
-          <Readout label="$\abs{\lambda}$ mín. y máx. (entre $\sigma_2$ y $\sigma_1$)" value={`${nf(minAbsL)}, ${nf(maxAbsL)}`} />
+          <Readout label={en ? "minimum and maximum $\\abs{\\lambda}$ (between $\\sigma_2$ and $\\sigma_1$)" : "$\\abs{\\lambda}$ mín. y máx. (entre $\\sigma_2$ y $\\sigma_1$)"} value={`${nf(minAbsL)}, ${nf(maxAbsL)}`} />
           <Callout tone={callout.tone}>
             <RichText text={callout.text} />
           </Callout>
@@ -225,7 +227,7 @@ function Inner() {
         <div style={{ padding: '0 2px 4px' }}>
           <Legend items={legend} />
         </div>
-        <Plot x={narrow ? [-2.6, 2.6] : [-3, 3]} y={[-2.6, 2.6]} height={narrow ? 340 : 430} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel="Autovectores y vectores singulares de A">
+        <Plot x={narrow ? [-2.6, 2.6] : [-3, 3]} y={[-2.6, 2.6]} height={narrow ? 340 : 430} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel={en ? "Eigenvectors and singular vectors of A" : "Autovectores y vectores singulares de A"}>
           <Curve points={CIRCLE} color="var(--ink-3)" width={1.1} dashed />
           <Polygon points={ellipse} fill="var(--ink-3)" fillOpacity={0.08} stroke="var(--ink-3)" width={1.3} />
           {E.vectors.map((x, i) => (

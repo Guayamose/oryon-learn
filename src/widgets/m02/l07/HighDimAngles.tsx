@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Legend, RichText, rng } from '@/widgets/kit';
 import { C, fixU, lgamma, panelTitle, useElementWidth } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   En alta dimensión casi todo es ortogonal.
@@ -93,7 +95,9 @@ function simulateAll(d: number, dist: Dist, seed: number, di: number): Acc {
 
 const sd = (s: number, s2: number, n: number) => (n > 1 ? Math.sqrt(Math.max(0, (s2 - (s * s) / n) / (n - 1))) : NaN);
 
-export default function HighDimAngles() {
+export default function HighDimAngles({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [di, setDi] = useState(D0);
   const [dist, setDist] = useState<Dist>('gauss');
   const [seed, setSeed] = useState(1);
@@ -240,67 +244,70 @@ export default function HighDimAngles() {
   return (
     <Widget
       layout="bottom"
-      hint="Mueve $d$ y observa cómo se estrechan los histogramas. Cada $d$ que visitas deja un punto en la gráfica log-log."
+      locale={locale}
+      hint={english ? 'Move $d$ and watch the histograms narrow. Each $d$ you visit adds a point to the log-log plot.' : 'Mueve $d$ y observa cómo se estrechan los histogramas. Cada $d$ que visitas deja un punto en la gráfica log-log.'}
       onReset={reset}
       controls={
         <>
-          <Slider label="Dimensión $d$" value={di} min={0} max={DS.length - 1} step={1} onChange={setDi} format={() => String(d)} color={C.x} />
+          <Slider label={english ? 'Dimension $d$' : 'Dimensión $d$'} value={di} min={0} max={DS.length - 1} step={1} onChange={setDi} format={() => String(d)} color={C.x} />
           <Segmented
-            label="Componentes"
+            label={english ? 'Components' : 'Componentes'}
             value={dist}
             onChange={setDist}
             options={[
-              { value: 'gauss', label: 'Gaussianas' },
-              { value: 'sign', label: 'Signos ±1' },
+              { value: 'gauss', label: english ? 'Gaussian' : 'Gaussianas' },
+              { value: 'sign', label: english ? 'Signs ±1' : 'Signos ±1' },
             ]}
           />
           <div style={{ alignSelf: 'end' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'New samples' : 'Nuevas muestras'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pares simulados" value={`${n} / ${NPAIRS}`} />
-          <Readout label="Ángulo medio" value={`${fixU(meanA, 2)}°`} />
-          <Readout label="Desv. típica del ángulo" value={`${fixU(sdA, 2)}°`} />
-          <Readout label="Predicción $\tfrac{180°}{\pi\sqrt{d}}$" value={`${fixU(predA, 2)}°`} />
-          <Readout label="Desv. típica de $\cos\theta$" value={fixU(sdC, 4)} color={C.result} emphasis />
+          <Readout label={english ? 'Simulated pairs' : 'Pares simulados'} value={`${n} / ${NPAIRS}`} />
+          <Readout label={english ? 'Mean angle' : 'Ángulo medio'} value={`${fixU(meanA, 2)}°`} />
+          <Readout label={english ? 'Angle standard deviation' : 'Desv. típica del ángulo'} value={`${fixU(sdA, 2)}°`} />
+          <Readout label={english ? 'Prediction $\\tfrac{180°}{\\pi\\sqrt{d}}$' : 'Predicción $\\tfrac{180°}{\\pi\\sqrt{d}}$'} value={`${fixU(predA, 2)}°`} />
+          <Readout label={english ? 'Standard deviation of $\\cos\\theta$' : 'Desv. típica de $\\cos\\theta$'} value={fixU(sdC, 4)} color={C.result} emphasis />
           <Readout label="$1/\sqrt{d}$" value={fixU(1 / Math.sqrt(d), 4)} />
-          <Readout label="$\norm{\vb{x}}/\sqrt{d}$: media, desv." value={`${fixU(meanR, 3)}, ${fixU(sdR, 3)}`} />
+          <Readout label={english ? '$\\norm{\\vb{x}}/\\sqrt{d}$: mean, SD' : '$\\norm{\\vb{x}}/\\sqrt{d}$: media, desv.'} value={`${fixU(meanR, 3)}, ${fixU(sdR, 3)}`} />
           <Readout label="$1/\sqrt{2d}$" value={fixU(1 / Math.sqrt(2 * d), 3)} />
-          <Readout label={`Máx. $\\abs{\\cos}$ entre ${K} vectores`} value={fixU(gram.maxOff, 3)} />
+          <Readout label={`${english ? 'Max.' : 'Máx.'} $\\abs{\\cos}$ ${english ? 'among' : 'entre'} ${K} ${english ? 'vectors' : 'vectores'}`} value={fixU(gram.maxOff, 3)} />
         </>
       }
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '22px 24px' }}>
         <HistPanel
-          title="Ángulo entre los dos vectores de cada par (grados)"
+          english={english}
+          title={english ? 'Angle between the two vectors in each pair (degrees)' : 'Ángulo entre los dos vectores de cada par (grados)'}
           bins={acc.ang}
           domain={[0, 180]}
           total={n}
           density={angDensity}
-          densityName={dist === 'gauss' ? 'densidad exacta $\\propto \\sin^{d-2}\\theta$' : 'aproximación normal'}
+          densityName={dist === 'gauss' ? (english ? 'exact density $\\propto \\sin^{d-2}\\theta$' : 'densidad exacta $\\propto \\sin^{d-2}\\theta$') : (english ? 'normal approximation' : 'aproximación normal')}
           ticks={[0, 45, 90, 135, 180]}
           fmt={(v) => `${v}°`}
           refLine={90}
           width={colW}
         />
         <HistPanel
-          title="Norma dividida por $\sqrt{d}$"
+          english={english}
+          title={english ? 'Norm divided by $\\sqrt{d}$' : 'Norma dividida por $\\sqrt{d}$'}
           bins={acc.rr}
           domain={[0, R_MAX]}
           total={2 * n}
           density={rDensity}
-          densityName="densidad exacta (ji con $d$ grados)"
+          densityName={english ? 'exact density (chi with $d$ degrees)' : 'densidad exacta (ji con $d$ grados)'}
           ticks={[0, 0.5, 1, 1.5, 2]}
           fmt={(v) => String(v)}
           refLine={1}
           width={colW}
-          note={dist === 'sign' ? 'Con signos ±1, ‖x‖ = √d exactamente.' : undefined}
+          note={dist === 'sign' ? (english ? 'With signs ±1, ‖x‖ = √d exactly.' : 'Con signos ±1, ‖x‖ = √d exactamente.') : undefined}
         />
-        <GramPanel G={gram.G} width={colW} />
-        <LogLogPanel pts={pts[dist]} d={d} current={n >= NPAIRS ? sdC : NaN} width={colW} />
+        <GramPanel G={gram.G} width={colW} english={english} />
+        <LogLogPanel pts={pts[dist]} d={d} current={n >= NPAIRS ? sdC : NaN} width={colW} english={english} />
       </div>
     </Widget>
   );
@@ -313,6 +320,7 @@ export default function HighDimAngles() {
 const tickText: CSSProperties = { fill: 'var(--viz-text)', fontFamily: 'var(--font-sans)', fontSize: 11 };
 
 function HistPanel({
+  english,
   title,
   bins,
   domain,
@@ -325,6 +333,7 @@ function HistPanel({
   width,
   note,
 }: {
+  english: boolean;
   title: string;
   bins: number[];
   domain: [number, number];
@@ -381,7 +390,7 @@ function HistPanel({
       <div style={{ marginTop: 6 }}>
         <Legend
           items={[
-            { label: 'simulación', color: C.x, kind: 'area' },
+            { label: english ? 'simulation' : 'simulación', color: C.x, kind: 'area' },
             ...(density ? [{ label: densityName, color: 'var(--ink-2)', kind: 'line' as const }] : []),
           ]}
         />
@@ -397,17 +406,17 @@ function divColor(c: number): string {
   return c >= 0 ? `color-mix(in srgb, var(--div-pos) ${a}%, var(--div-mid))` : `color-mix(in srgb, var(--div-neg) ${a}%, var(--div-mid))`;
 }
 
-function GramPanel({ G, width }: { G: number[][]; width: number }) {
+function GramPanel({ G, width, english }: { G: number[][]; width: number; english: boolean }) {
   const side = Math.min(width - 70, 260);
   const cell = side / G.length;
   const barH = 10;
   return (
     <div>
       <div style={panelTitle}>
-        <RichText text={`Cosenos entre ${G.length} vectores al azar, $\\cos\\theta_{ij}$`} />
+        <RichText text={`${english ? 'Cosines among' : 'Cosenos entre'} ${G.length} ${english ? 'random vectors' : 'vectores al azar'}, $\\cos\\theta_{ij}$`} />
       </div>
       <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-        <svg width={side} height={side} viewBox={`0 0 ${side} ${side}`} style={{ display: 'block', flex: '0 1 auto', maxWidth: 'calc(100% - 68px)', height: 'auto', borderRadius: 4 }} role="img" aria-label="Matriz de cosenos entre vectores aleatorios">
+        <svg width={side} height={side} viewBox={`0 0 ${side} ${side}`} style={{ display: 'block', flex: '0 1 auto', maxWidth: 'calc(100% - 68px)', height: 'auto', borderRadius: 4 }} role="img" aria-label={english ? 'Cosine matrix of random vectors' : 'Matriz de cosenos entre vectores aleatorios'}>
           {G.map((row, i) => row.map((c, j) => <rect key={`${i}-${j}`} x={j * cell} y={i * cell} width={cell + 0.4} height={cell + 0.4} fill={divColor(c)} />))}
         </svg>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12, color: 'var(--ink-2)', minWidth: 0 }}>
@@ -433,13 +442,13 @@ function GramPanel({ G, width }: { G: number[][]; width: number }) {
         </div>
       </div>
       <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.45, color: 'var(--ink-3)', maxWidth: side + 70 }}>
-        La diagonal vale 1: cada vector consigo mismo. Fuera de ella, cuanto más gris, más cerca de la ortogonalidad.
+        {english ? 'The diagonal is 1: each vector compared with itself. Off the diagonal, grayer means closer to orthogonal.' : 'La diagonal vale 1: cada vector consigo mismo. Fuera de ella, cuanto más gris, más cerca de la ortogonalidad.'}
       </div>
     </div>
   );
 }
 
-function LogLogPanel({ pts, d, current, width }: { pts: Record<number, number>; d: number; current: number; width: number }) {
+function LogLogPanel({ pts, d, current, width, english }: { pts: Record<number, number>; d: number; current: number; width: number; english: boolean }) {
   const H = 230;
   const m = { l: 46, r: 14, t: 10, b: 30 };
   const lx0 = 1;
@@ -452,9 +461,9 @@ function LogLogPanel({ pts, d, current, width }: { pts: Record<number, number>; 
   return (
     <div>
       <div style={panelTitle}>
-        <RichText text="Desviación típica de $\cos\theta$ frente a $d$ (escala log-log)" />
+        <RichText text={english ? 'Standard deviation of $\\cos\\theta$ versus $d$ (log-log scale)' : 'Desviación típica de $\\cos\\theta$ frente a $d$ (escala log-log)'} />
       </div>
-      <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Desviación típica del coseno frente a la dimensión, con la recta 1 entre raíz de d">
+      <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={english ? 'Cosine standard deviation versus dimension, with the 1 over square root of d line' : 'Desviación típica del coseno frente a la dimensión, con la recta 1 entre raíz de d'}>
         {[2, 8, 32, 128, 512, 2048].map((t) => (
           <g key={t}>
             <line x1={X(t)} x2={X(t)} y1={m.t} y2={H - m.b} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -472,7 +481,7 @@ function LogLogPanel({ pts, d, current, width }: { pts: Record<number, number>; 
           </g>
         ))}
         <text x={(m.l + width - m.r) / 2} y={H - 0} textAnchor="middle" style={{ ...tickText, fontWeight: 600 }}>
-          dimensión <tspan style={{ fontStyle: 'italic', fontFamily: 'var(--font-serif)' }}>d</tspan>
+          {english ? 'dimension' : 'dimensión'} <tspan style={{ fontStyle: 'italic', fontFamily: 'var(--font-serif)' }}>d</tspan>
         </text>
         <line x1={X(2)} y1={Y(1 / Math.sqrt(2))} x2={X(4096)} y2={Y(1 / 64)} stroke="var(--ink-2)" strokeWidth={2} strokeDasharray="6 4" />
         <line x1={X(d)} x2={X(d)} y1={m.t} y2={H - m.b} stroke={C.result} strokeWidth={1.25} opacity={0.7} />
@@ -484,9 +493,9 @@ function LogLogPanel({ pts, d, current, width }: { pts: Record<number, number>; 
       <div style={{ marginTop: 6 }}>
         <Legend
           items={[
-            { label: 'predicción $1/\\sqrt{d}$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'estimaciones ya hechas', color: C.x, kind: 'dot' },
-            { label: '$d$ actual', color: C.result, kind: 'dot' },
+            { label: english ? 'prediction $1/\\sqrt{d}$' : 'predicción $1/\\sqrt{d}$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: english ? 'previous estimates' : 'estimaciones ya hechas', color: C.x, kind: 'dot' },
+            { label: english ? 'current $d$' : '$d$ actual', color: C.result, kind: 'dot' },
           ]}
         />
       </div>

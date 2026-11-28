@@ -31,7 +31,8 @@ function makeData(key: Key, sep: number): Dataset {
   return customBlobs(CENTERS[key], key === 'pairs' ? 38 : 50, 7400 + (key === 'line' ? 1 : key === 'tri' ? 2 : 3), sep);
 }
 
-export default function GapStatistic() {
+export default function GapStatistic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [key, setKey] = useState<Key>(INIT.key);
@@ -80,33 +81,33 @@ export default function GapStatistic() {
   const ok = kk === TRUE_K[key];
   const msg =
     key === 'unif'
-      ? `Sin estructura, el gap fluctúa alrededor de 0 (el mayor es ${num(Math.max(...g.gap), 2)} en $k = ${kGlobal}$, apenas por encima de su error ${num(g.s[kGlobal - 1], 2)}), y la regla elige $\\hat k = ${kk}$: el estadístico sabe decir «aquí no hay grupos». Fíjate en que $\\log W_k$ baja igual que la referencia.`
+      ? (en ? `Without structure, the gap fluctuates around 0 (the largest is ${num(Math.max(...g.gap), 2)} at $k = ${kGlobal}$, just above its error ${num(g.s[kGlobal - 1], 2)}), and the rule selects $\\hat k = ${kk}$: the statistic can indicate “there are no groups here”. Notice that $\\log W_k$ drops just like the reference.` : `Sin estructura, el gap fluctúa alrededor de 0 (el mayor es ${num(Math.max(...g.gap), 2)} en $k = ${kGlobal}$, apenas por encima de su error ${num(g.s[kGlobal - 1], 2)}), y la regla elige $\\hat k = ${kk}$: el estadístico sabe decir «aquí no hay grupos». Fíjate en que $\\log W_k$ baja igual que la referencia.`)
       : ok
-        ? `La regla elige $\\hat k = ${kk}$, los grupos que generaron los datos. $\\log W_k$ cae en picado hasta $k = ${TRUE_K[key]}$, bastante más que la referencia, y el gap marca el máximo ahí (${num(g.gap[TRUE_K[key] - 1], 2)}).`
-        : `La regla elige $\\hat k = ${kk}$, no los ${TRUE_K[key]} grupos verdaderos. El máximo global del gap sí está en $k = ${kGlobal}$ (${num(g.gap[kGlobal - 1], 2)}), pero antes ya se cumple $\\mathrm{Gap}(${kk}) = ${num(g.gap[kk - 1], 2)} \\ge \\mathrm{Gap}(${kk + 1}) - s_{${kk + 1}} = ${num(nextLow ?? 0, 2)}$ y la regla se detiene en el primer candidato.`;
+        ? (en ? `The rule selects $\\hat k = ${kk}$, the groups that generated the data. $\\log W_k$ drops sharply until $k = ${TRUE_K[key]}$, much more than the reference, and the gap peaks there (${num(g.gap[TRUE_K[key] - 1], 2)}).` : `La regla elige $\\hat k = ${kk}$, los grupos que generaron los datos. $\\log W_k$ cae en picado hasta $k = ${TRUE_K[key]}$, bastante más que la referencia, y el gap marca el máximo ahí (${num(g.gap[TRUE_K[key] - 1], 2)}).`)
+        : (en ? `The rule selects $\\hat k = ${kk}$, not the ${TRUE_K[key]} grupos verdaderos. El máximo global del gap sí está at $k = ${kGlobal}$ (${num(g.gap[kGlobal - 1], 2)}), but earlier the condition already holds $\\mathrm{Gap}(${kk}) = ${num(g.gap[kk - 1], 2)} \\ge \\mathrm{Gap}(${kk + 1}) - s_{${kk + 1}} = ${num(nextLow ?? 0, 2)}$ and the rule stops at the first candidate.` : `La regla elige $\\hat k = ${kk}$, no los ${TRUE_K[key]} grupos verdaderos. El máximo global del gap sí está en $k = ${kGlobal}$ (${num(g.gap[kGlobal - 1], 2)}), pero antes ya se cumple $\\mathrm{Gap}(${kk}) = ${num(g.gap[kk - 1], 2)} \\ge \\mathrm{Gap}(${kk + 1}) - s_{${kk + 1}} = ${num(nextLow ?? 0, 2)}$ y la regla se detiene en el primer candidato.`);
 
   return (
     <Widget
       onReset={reset}
-      hint="El estado inicial es el triángulo: la regla de una desviación típica se detiene en $k = 1$ aunque el máximo del gap esté en $k = 3$. Cambia a «en fila» y compara; luego acerca los grupos con la separación."
+      hint={en ? "The initial state is the triangle: the one-standard-error rule stops at $k = 1$ even though the gap peaks at $k = 3$. Switch to “in a row” and compare; then reduce separation." : "El estado inicial es el triángulo: la regla de una desviación típica se detiene en $k = 1$ aunque el máximo del gap esté en $k = 3$. Cambia a «en fila» y compara; luego acerca los grupos con la separación."}
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={key}
-            options={(['line', 'tri', 'pairs', 'unif'] as Key[]).map((k) => ({ value: k, label: LABEL[k] }))}
+            options={(['line', 'tri', 'pairs', 'unif'] as Key[]).map((k) => ({ value: k, label: en ? ({ line: '3 clouds in a row', tri: '3 clouds in a triangle', pairs: 'two pairs of clouds', unif: 'no structure' })[k] : LABEL[k] }))}
             onChange={(v) => setKey(v as Key)}
           />
-          <Slider label="Separación (× la de partida)" value={sep} min={0.4} max={1.4} step={0.05} onChange={setSep} format={(v) => num(v, 2)} disabled={key === 'unif'} color="var(--viz-5)" />
-          <Slider label="Muestras de referencia $B$" value={B} min={5} max={40} step={5} onChange={setB} format={(v) => String(v)} />
-          <Toggle label="Mostrar una muestra de referencia" checked={showRef} onChange={setShowRef} />
+          <Slider label={en ? "Separation (× initial)" : "Separación (× la de partida)"} value={sep} min={0.4} max={1.4} step={0.05} onChange={setSep} format={(v) => num(v, 2)} disabled={key === 'unif'} color="var(--viz-5)" />
+          <Slider label={en ? "Reference samples $B$" : "Muestras de referencia $B$"} value={B} min={5} max={40} step={5} onChange={setB} format={(v) => String(v)} />
+          <Toggle label={en ? "Show a reference sample" : "Mostrar una muestra de referencia"} checked={showRef} onChange={setShowRef} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\hat k$ (regla de una desv. típica)" value={String(kk)} color={ok ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
-          <Readout label="$k$ del máximo global del gap" value={String(kGlobal)} />
-          <Readout label="$k$ verdadero" value={String(TRUE_K[key])} color="var(--ink-2)" />
+          <Readout label={en ? "$\\hat k$ (one-standard-error rule)" : "$\\hat k$ (regla de una desv. típica)"} value={String(kk)} color={ok ? 'var(--viz-3)' : 'var(--viz-8)'} emphasis />
+          <Readout label={en ? "$k$ at the global gap maximum" : "$k$ del máximo global del gap"} value={String(kGlobal)} />
+          <Readout label={en ? "$k$ true" : "$k$ verdadero"} value={String(TRUE_K[key])} color="var(--ink-2)" />
           <Callout tone={ok ? 'good' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -116,9 +117,9 @@ export default function GapStatistic() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${W1}fr) minmax(0, ${W2}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Datos (color: k-means con $k = ${kk}$)${showRef ? ' y una muestra uniforme de referencia (huecos)' : ''}`} />
+            <RichText text={`${en ? "Data (color: k-means with" : "Datos (color: k-means con"} $k = ${kk}$)${showRef ? (en ? " and a uniform reference sample (hollow)" : " y una muestra uniforme de referencia (huecos)") : ""}`} />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H1}`} width={W1} height={H1} role="img" aria-label="Datos y muestra de referencia" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W1} ${H1}`} width={W1} height={H1} role="img" aria-label={en ? "Data and reference sample" : "Datos y muestra de referencia"} style={{ display: 'block', maxWidth: '100%' }}>
             {showRef
               ? sample.map((p, i) => <circle key={`r${i}`} cx={sx(p[0])} cy={sy(p[1])} r={2.6} fill="none" stroke="var(--ink-3)" strokeWidth={1} />)
               : null}
@@ -129,9 +130,9 @@ export default function GapStatistic() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$\log W_k$ observado y esperado bajo la referencia (banda: $\pm s_k$)" />
+            <RichText text={en ? "$\\log W_k$ observed and expected under the reference (band: $\\pm s_k$)" : "$\\log W_k$ observado y esperado bajo la referencia (banda: $\\pm s_k$)"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label="Logaritmo de la dispersión intra-cluster frente a k" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label={en ? "Log within-cluster dispersion versus k" : "Logaritmo de la dispersión intra-cluster frente a k"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(lo1, hi1, 3).map((t) => (
                 <g key={t.v}>
@@ -160,9 +161,9 @@ export default function GapStatistic() {
             ))}
           </svg>
           <div style={panelTitle}>
-            <RichText text="$\mathrm{Gap}(k)$ con barras de error $s_k$; la regla se detiene en el primer $k$ marcado" />
+            <RichText text={en ? "$\\mathrm{Gap}(k)$ with error bars $s_k$; the rule stops at the first marked $k$" : "$\\mathrm{Gap}(k)$ con barras de error $s_k$; la regla se detiene en el primer $k$ marcado"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label="Estadístico gap frente a k" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H2}`} width={W2} height={H2} role="img" aria-label={en ? "Gap statistic versus k" : "Estadístico gap frente a k"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(gmin * 1.1, gmax, 3).map((t) => (
                 <g key={t.v}>
@@ -197,17 +198,17 @@ export default function GapStatistic() {
               </>
             ) : null}
             <SvgText x={W2 - mg.r} y={mg.t + 9} anchor="end" color="var(--ink-2)">
-              {`Gap(${kk}) = ${minus(num(g.gap[kk - 1], 2))}${nextLow !== null ? `  frente a  Gap(${kk + 1}) − s = ${minus(num(nextLow, 2))}` : ''}`}
+              {`Gap(${kk}) = ${minus(num(g.gap[kk - 1], 2))}${nextLow !== null ? `  ${en ? "versus" : "frente a"}  Gap(${kk + 1}) − s = ${minus(num(nextLow, 2))}` : ''}`}
             </SvgText>
           </svg>
         </div>
       </div>
       <Legend
         items={[
-          { label: '$\\log W_k$ de tus datos', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'media de $\\log W_k$ en la referencia', color: 'var(--ink-2)', kind: 'dash' },
-          { label: '$k$ elegido por la regla de una desv. típica', color: 'var(--viz-5)', kind: 'area' },
-          { label: 'máximo global del gap', color: 'var(--viz-3)', kind: 'area' },
+          { label: (en ? '$\\log W_k$ of your data' : '$\\log W_k$ de tus datos'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? 'mean $\\log W_k$ in the reference' : 'media de $\\log W_k$ en la referencia'), color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? '$k$ chosen by the one-standard-error rule' : '$k$ elegido por la regla de una desv. típica'), color: 'var(--viz-5)', kind: 'area' },
+          { label: (en ? 'global gap maximum' : 'máximo global del gap'), color: 'var(--viz-3)', kind: 'area' },
         ]}
       />
     </Widget>

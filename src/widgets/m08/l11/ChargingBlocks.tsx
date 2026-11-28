@@ -24,7 +24,8 @@ const FINDS: { key: string; label: string; f: (n: number) => number }[] = [
 
 const compact = (v: number) => (v >= 1e6 ? `${num(v / 1e6, 1)} M` : v >= 1e4 ? `${num(v / 1e3, 0)} k` : v >= 1e3 ? `${num(v / 1e3, 1)} k` : String(Math.round(v)));
 
-export default function ChargingBlocks() {
+export default function ChargingBlocks({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState(4096);
   const [mode, setMode] = useState<Mode>('torneo');
   const [fk, setFk] = useState('1');
@@ -61,40 +62,41 @@ export default function ChargingBlocks() {
 
   const status = {
     tone: 'info' as const,
-    text: `Con ${compact(st.allFinds)} búsquedas (contando las de las uniones) se han seguido ${compact(st.steps)} punteros: ${num(st.steps / st.allFinds, 2)} por búsqueda. La cota del teorema permite hasta ${compact(boundTotal)}, con $B$ = ${B} bloques en uso y $m'$ las búsquedas. Cargo A: ${compact(st.chargeA)} (cota ${compact(boundA)}); cargo B: ${compact(sumB)} (cota ${compact(boundBtot)}); cargo C: ${compact(st.chargeC)} (cota ${compact(boundC)}).`,
+    text: en ? `Across ${compact(st.allFinds)} finds (including those in unions), ${compact(st.steps)} pointers were followed: ${num(st.steps / st.allFinds, 2)} per find. The theorem allows up to ${compact(boundTotal)}, with $B$ = ${B} blocks in use and $m'$ finds. Charge A: ${compact(st.chargeA)} (bound ${compact(boundA)}); charge B: ${compact(sumB)} (bound ${compact(boundBtot)}); charge C: ${compact(st.chargeC)} (bound ${compact(boundC)}).` : `Con ${compact(st.allFinds)} búsquedas (contando las de las uniones) se han seguido ${compact(st.steps)} punteros: ${num(st.steps / st.allFinds, 2)} por búsqueda. La cota del teorema permite hasta ${compact(boundTotal)}, con $B$ = ${B} bloques en uso y $m'$ las búsquedas. Cargo A: ${compact(st.chargeA)} (cota ${compact(boundA)}); cargo B: ${compact(sumB)} (cota ${compact(boundBtot)}); cargo C: ${compact(st.chargeC)} (cota ${compact(boundC)}).`,
   };
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setN(4096);
         setMode('torneo');
         setFk('1');
         setSeed(3);
       }}
-      hint="Empieza con uniones en torneo: el número de nodos de cada rango cae a la mitad con cada rango, paralelo a la cota n/2ʳ y a un factor 2 del rombo. Cada bloque cubre un tramo de rangos cada vez más largo, y los cargos tipo B de cada bloque quedan muy por debajo de la cota n. Con uniones aleatorias los rangos son mucho menores y el total sigue varias veces por debajo de la cota: la demostración es una cota de peor caso, no una predicción."
+      hint={en ? "Start with tournament unions: the number of nodes at each rank halves with each rank, parallel to the n/2ʳ bound and within a factor of 2 of the diamond. Each block covers a longer range of ranks, and type B charges in each block stay well below n. With random unions, ranks are much smaller and the total remains several times below the bound: the proof is a worst-case bound, not a prediction." : "Empieza con uniones en torneo: el número de nodos de cada rango cae a la mitad con cada rango, paralelo a la cota n/2ʳ y a un factor 2 del rombo. Cada bloque cubre un tramo de rangos cada vez más largo, y los cargos tipo B de cada bloque quedan muy por debajo de la cota n. Con uniones aleatorias los rangos son mucho menores y el total sigue varias veces por debajo de la cota: la demostración es una cota de peor caso, no una predicción."}
       controls={
         <>
-          <Segmented<string> label="Elementos" value={String(n)} options={SIZES.map((v) => ({ value: String(v), label: v >= 1000 ? `${v / 1024}K` : String(v) }))} onChange={(v) => setN(Number(v))} />
+          <Segmented<string> label={en ? "Elements" : "Elementos"} value={String(n)} options={SIZES.map((v) => ({ value: String(v), label: v >= 1000 ? `${v / 1024}K` : String(v) }))} onChange={(v) => setN(Number(v))} />
           <Segmented<Mode>
-            label="Cómo se unen"
+            label={en ? "Union method" : "Cómo se unen"}
             value={mode}
             options={[
-              { value: 'torneo', label: 'Torneo' },
-              { value: 'aleatoria', label: 'Al azar' },
+              { value: 'torneo', label: en ? 'Tournament' : 'Torneo' },
+              { value: 'aleatoria', label: en ? 'Random' : 'Al azar' },
             ]}
             onChange={setMode}
           />
-          <Segmented<string> label="Búsquedas posteriores" value={fk} options={FINDS.map((x) => ({ value: x.key, label: x.label }))} onChange={setFk} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra semilla</Button>
+          <Segmented<string> label={en ? "Subsequent finds" : "Búsquedas posteriores"} value={fk} options={FINDS.map((x) => ({ value: x.key, label: x.label }))} onChange={setFk} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another seed' : 'Otra semilla'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Bloques en uso" value={String(B)} />
-          <Readout label="Rango máximo" value={String(maxRank)} />
-          <Readout label="Punteros seguidos" value={compact(st.steps)} emphasis />
-          <Readout label="Cota $m'B + nB$" value={compact(boundTotal)} />
+          <Readout label={en ? "Blocks in use" : "Bloques en uso"} value={String(B)} />
+          <Readout label={en ? "Maximum rank" : "Rango máximo"} value={String(maxRank)} />
+          <Readout label={en ? "Pointers followed" : "Punteros seguidos"} value={compact(st.steps)} emphasis />
+          <Readout label={en ? "Bound $m'B + nB$" : "Cota $m'B + nB$"} value={compact(boundTotal)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -102,9 +104,9 @@ export default function ChargingBlocks() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Rangos por bloques y cargos de la demostración de log estrella" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Ranks by block and charges in the log-star proof" : "Rangos por bloques y cargos de la demostración de log estrella"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={mL - 30} y={16} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            Nodos de cada rango (escala logarítmica); rombo: cota n/2ʳ
+            {en ? 'Nodes per rank (log scale); diamond: n/2ʳ bound' : 'Nodos de cada rango (escala logarítmica); rombo: cota n/2ʳ'}
           </text>
           <line x1={mL} x2={W - mR} y1={yH + hH} y2={yH + hH} stroke="var(--line-strong)" />
           {[1, 10, 100, 1000, 10000, 100000].filter((v) => v <= n).map((v) => (
@@ -130,12 +132,12 @@ export default function ChargingBlocks() {
             );
           })}
           <text x={W - mR} y={yH + hH + 26} textAnchor="end" style={{ ...txt, fontSize: 9 }}>
-            rango r (color = bloque)
+            {en ? 'rank r (color = block)' : 'rango r (color = bloque)'}
           </text>
 
           {/* cargos de tipo B por bloque */}
           <text x={mL - 30} y={yB - 14} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            {W < 480 ? 'Cargos B por bloque: medidos y cota' : 'Cargos de tipo B de cada bloque: medidos (sólido) y cota nodos × anchura (contorno)'}
+            {W < 480 ? (en ? 'B charges per block: measured and bound' : 'Cargos B por bloque: medidos y cota') : (en ? 'Type B charges per block: measured (solid) and nodes × width bound (outline)' : 'Cargos de tipo B de cada bloque: medidos (sólido) y cota nodos × anchura (contorno)')}
           </text>
           {Array.from({ length: B }, (_, j) => {
             const [lo, hi] = blockRange(j);
@@ -144,7 +146,7 @@ export default function ChargingBlocks() {
             return (
               <g key={j}>
                 <text x={mL - 30} y={y0 + 9} style={{ ...txt, fontSize: 9.5, fontWeight: 700, fill: 'var(--ink-2)' }}>
-                  bloque {j}: {lo === hi ? `rango ${lo}` : `rangos ${lo} a ${Math.min(hi, maxRank)}`}{hi > maxRank ? ' (y más)' : ''}, {compact(st.blockNodes[j])} nodos
+                  {en ? 'block' : 'bloque'} {j}: {lo === hi ? `${en ? 'rank' : 'rango'} ${lo}` : `${en ? 'ranks' : 'rangos'} ${lo} ${en ? 'to' : 'a'} ${Math.min(hi, maxRank)}`}{hi > maxRank ? (en ? ' (and higher)' : ' (y más)') : ''}, {compact(st.blockNodes[j])} {en ? 'nodes' : 'nodos'}
                 </text>
                 <rect x={mL} y={y0 + 14} width={px(wBar)} height={9} rx={3} fill="var(--surface-3)" opacity={0.5} />
                 <rect x={mL} y={y0 + 14} width={px(Math.max(0, xScale(bound)))} height={9} rx={3} fill="none" stroke={BCOL[j]} strokeWidth={1.6} strokeDasharray="4 2" />

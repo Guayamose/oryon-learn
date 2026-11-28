@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as THREE from 'three';
 import { useThree } from '@react-three/fiber';
@@ -22,7 +23,7 @@ const CFG: Record<Mode, { shape: number[]; names: string[]; seed: number }> = {
   cubo: { shape: [4, 3, 5], names: ['eje 0', 'eje 1', 'eje 2'], seed: 7 },
   imagenes: { shape: [2, 3, 4, 5], names: ['N', 'C', 'H', 'W'], seed: 11 },
 };
-const AXIS_OPTS: Record<Mode, { value: string; label: string }[]> = {
+const AXIS_OPTS: Record<Mode, { value: string; label: string; labelEn?: string }[]> = {
   cubo: [
     { value: '0', label: 'axis=0' },
     { value: '1', label: 'axis=1' },
@@ -30,14 +31,14 @@ const AXIS_OPTS: Record<Mode, { value: string; label: string }[]> = {
     { value: '0,1', label: 'axis=(0, 1)' },
     { value: '0,2', label: 'axis=(0, 2)' },
     { value: '1,2', label: 'axis=(1, 2)' },
-    { value: 'none', label: 'axis=None (todos)' },
+    { value: 'none', label: 'axis=None (todos)', labelEn: 'axis=None (all)' },
   ],
   imagenes: [
-    { value: '0,2,3', label: 'axis=(0, 2, 3): por canal' },
-    { value: '0', label: 'axis=0: media del lote' },
-    { value: '1', label: 'axis=1: por píxel' },
-    { value: '2,3', label: 'axis=(2, 3): por imagen y canal' },
-    { value: 'none', label: 'axis=None (todos)' },
+    { value: '0,2,3', label: 'axis=(0, 2, 3): por canal', labelEn: 'axis=(0, 2, 3): per channel' },
+    { value: '0', label: 'axis=0: media del lote', labelEn: 'axis=0: batch mean' },
+    { value: '1', label: 'axis=1: por píxel', labelEn: 'axis=1: per pixel' },
+    { value: '2,3', label: 'axis=(2, 3): por imagen y canal', labelEn: 'axis=(2, 3): per image and channel' },
+    { value: 'none', label: 'axis=None (todos)', labelEn: 'axis=None (all)' },
   ],
 };
 const INIT = { mode: 'cubo' as Mode, axis: '1', op: 'sum' as Op, keep: false };
@@ -103,7 +104,8 @@ function Cell({ at, size, color, opacity, edge, edgeOpacity = 0.9 }: { at: Vec3;
   );
 }
 
-export default function ReductionCube() {
+export default function ReductionCube({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const [mode, setMode] = useState<Mode>(INIT.mode);
   const [axisKey, setAxisKey] = useState(INIT.axis);
@@ -204,8 +206,8 @@ export default function ReductionCube() {
     const e = numpyError([shape, outShape]);
     if (e) return { tone: 'warn' as const, text: e };
     const r = broadcastPair(shape, outShape).shape as number[];
-    if (r.join() === shape.join()) return { tone: 'good' as const, text: `x − r tiene forma ${shapeStr(r)}: cada valor se combina con el resultado de su grupo.` };
-    return { tone: 'warn' as const, text: `Sin error, pero x − r tiene forma ${shapeStr(r)}: las dimensiones se han emparejado mal.` };
+    if (r.join() === shape.join()) return { tone: 'good' as const, text: (en ? `x − r has shape ${shapeStr(r)}. Each value combines with its own group result.` : `x − r tiene forma ${shapeStr(r)}: cada valor se combina con el resultado de su grupo.`) };
+    return { tone: 'warn' as const, text: (en ? `The operation runs, but x − r has shape ${shapeStr(r)} because the dimensions were paired incorrectly.` : `Sin error, pero x − r tiene forma ${shapeStr(r)}: las dimensiones se han emparejado mal.`) };
   })();
 
   const axisArg = axisKey === 'none' ? 'None' : axes.length === 1 ? String(axes[0]) : `(${axes.join(', ')})`;
@@ -274,14 +276,14 @@ export default function ReductionCube() {
   }
 
   const legend = [
-    { label: 'x (más oscuro, mayor valor)', color: t.seq[4] || 'var(--seq-500)', kind: 'area' as const },
-    { label: op === 'argmax' ? 'r: índice del máximo' : 'r: resultado', color: 'var(--viz-5)', kind: 'area' as const },
-    ...(op === 'argmax' || op === 'max' ? [{ label: 'celda ganadora', color: 'var(--viz-5)', kind: 'line' as const }] : []),
+    { label: (en ? "x (darker means larger)" : "x (más oscuro, mayor valor)"), color: t.seq[4] || 'var(--seq-500)', kind: 'area' as const },
+    { label: op === 'argmax' ? (en ? "r: index of the maximum" : "r: índice del máximo") : (en ? "r: result" : "r: resultado"), color: 'var(--viz-5)', kind: 'area' as const },
+    ...(op === 'argmax' || op === 'max' ? [{ label: (en ? "winning cell" : "celda ganadora"), color: 'var(--viz-5)', kind: 'line' as const }] : []),
   ];
 
   return (
-    <Widget
-      hint="Elige los ejes y la operación: las celdas viajan por los ejes reducidos hasta el resultado. Gira la escena arrastrando."
+    <Widget locale={locale}
+      hint={en ? "Choose the axes and operation. Cells move along the reduced axes to the result. Drag to rotate." : "Elige los ejes y la operación: las celdas viajan por los ejes reducidos hasta el resultado. Gira la escena arrastrando."}
       onReset={reset}
       controls={
         <>
@@ -297,20 +299,20 @@ export default function ReductionCube() {
             }}
             options={[
               { value: 'cubo', label: '(4, 3, 5)' },
-              { value: 'imagenes', label: 'Imágenes' },
+              { value: 'imagenes', label: (en ? "Images" : "Imágenes") },
             ]}
           />
           <Select
-            label="Ejes reducidos"
+            label={en ? "Reduced axes" : "Ejes reducidos"}
             value={axisKey}
             onChange={(v) => {
               setAxisKey(v);
               replay();
             }}
-            options={AXIS_OPTS[mode]}
+            options={AXIS_OPTS[mode].map(({ value, label, labelEn }) => ({ value, label: en ? labelEn ?? label : label }))}
           />
           <Segmented
-            label="Operación"
+            label={en ? "Operation" : "Operación"}
             value={op}
             onChange={(v) => {
               setOp(v);
@@ -324,7 +326,7 @@ export default function ReductionCube() {
             ]}
           />
           <Toggle label="keepdims=True" checked={keep} onChange={setKeep} color="var(--viz-5)" />
-          <Button onClick={replay}>Repetir el colapso</Button>
+          <Button onClick={replay}>{en ? 'Replay reduction' : 'Repetir el colapso'}</Button>
         </>
       }
       readouts={
@@ -332,18 +334,18 @@ export default function ReductionCube() {
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', padding: '0.4rem 0.5rem', borderRadius: 'var(--r-sm)', background: 'var(--surface)', border: '1px solid var(--line)', overflowWrap: 'anywhere' }}>
             r = {call}
           </div>
-          <Readout label="Forma de x" value={shapeStr(shape)} />
-          <Readout label="Forma de r" value={argmaxBad ? 'TypeError' : shapeStr(outShape)} emphasis color="var(--viz-5)" />
-          {!argmaxBad && <Readout label="Valores por salida" value={String(resultVals[0]?.n ?? 0)} />}
-          {!argmaxBad && resultVals.length <= 6 && <Readout label="Valores de r" value={resultVals.map((r) => fmtV(r.v)).join(', ')} />}
+          <Readout label={en ? "Shape of x" : "Forma de x"} value={shapeStr(shape)} />
+          <Readout label={en ? "Shape of r" : "Forma de r"} value={argmaxBad ? 'TypeError' : shapeStr(outShape)} emphasis color="var(--viz-5)" />
+          {!argmaxBad && <Readout label={en ? "Values per output" : "Valores por salida"} value={String(resultVals[0]?.n ?? 0)} />}
+          {!argmaxBad && resultVals.length <= 6 && <Readout label={en ? "Values of r" : "Valores de r"} value={resultVals.map((r) => fmtV(r.v)).join(', ')} />}
           {argmaxBad && (
             <Callout tone="warn">
-              <RichText text="np.argmax solo acepta un eje (o None): con varios, el índice del máximo no tendría una sola coordenada." />
+              <RichText text={en ? "np.argmax accepts one axis or None. Reducing across several axes would require more than one index coordinate." : "np.argmax solo acepta un eje (o None): con varios, el índice del máximo no tendría una sola coordenada."} />
             </Callout>
           )}
           {op === 'argmax' && axisKey === 'none' && !argmaxBad && (
             <Callout tone="info">
-              <RichText text="Con axis=None, argmax devuelve un índice plano sobre x.ravel(); np.unravel_index lo convierte en coordenadas." />
+              <RichText text={en ? "With axis=None, argmax returns a flat index into x.ravel(). np.unravel_index converts it to coordinates." : "Con axis=None, argmax devuelve un índice plano sobre x.ravel(); np.unravel_index lo convierte en coordenadas."} />
             </Callout>
           )}
           {nextCheck && (
@@ -360,7 +362,7 @@ export default function ReductionCube() {
         <Legend items={legend} />
       </div>
       <div ref={ref} style={{ position: 'relative' }}>
-        <Scene3D height={narrow ? 340 : 440} camera={cam} grid={false} axes={false} ariaLabel="Array tridimensional cuyas celdas colapsan a lo largo de los ejes reducidos">
+        <Scene3D height={narrow ? 340 : 440} camera={cam} grid={false} axes={false} ariaLabel={en ? "Three-dimensional array collapsing along its reduced axes" : "Array tridimensional cuyas celdas colapsan a lo largo de los ejes reducidos"}>
           <WheelZoomWithModifier />
           {children}
           {shape.map((s, k) => {
@@ -373,7 +375,7 @@ export default function ReductionCube() {
             return (
               <group key={`ax${k}`}>
                 <Arrow3D from={st} to={end} color={axisColors[k]} width={hot ? 0.05 : 0.028} />
-                <Label3D at={lab} text={`${names[k]} (${s})${hot ? ' ✕' : ''}`} color={hot ? 'var(--ink)' : 'var(--ink-2)'} />
+                <Label3D at={lab} text={`${en && mode === 'cubo' ? `axis ${k}` : names[k]} (${s})${hot ? ' ✕' : ''}`} color={hot ? 'var(--ink)' : 'var(--ink-2)'} />
               </group>
             );
           })}

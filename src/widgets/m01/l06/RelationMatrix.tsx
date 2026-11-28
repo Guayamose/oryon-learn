@@ -1,4 +1,5 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Slider, Select, Button, Readout, Callout, RichText, Tex, Player, Legend, useStepper, useWidth, r2 } from '@/widgets/kit';
 import { type Rel, fromPairs, cloneRel, resize, countPairs, relProps, reflexiveClosure, symmetricClosure, warshall } from './lib';
 
@@ -45,7 +46,8 @@ const PROP_INFO: Record<Prop, { name: string; tex: string }> = {
 const key = (i: number, j: number) => `${i},${j}`;
 
 /** Interactivo 1 de m01-l06: matriz booleana de una relación, sus propiedades con testigos y la clausura de Warshall. */
-export default function RelationMatrix() {
+export default function RelationMatrix({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(5);
   const [R, setR] = useState<Rel>(() => fromPairs(5, PRESETS.ciclo.pairs(5)));
   const [preset, setPreset] = useState<Preset>('ciclo');
@@ -140,6 +142,19 @@ export default function RelationMatrix() {
       witText = `No es transitiva: $${lab(i)}\\,R\\,${lab(j)}$ y $${lab(j)}\\,R\\,${lab(k)}$, pero falta $(${lab(i)}, ${lab(k)})$.`;
     } else witText = 'Transitiva: todo camino de dos pasos tiene su atajo directo.';
   }
+  if (en) {
+    if (inspect === 'refl') witText = P.reflW !== null ? `Not reflexive: the diagonal pair $(${lab(P.reflW)}, ${lab(P.reflW)})$ is missing.` : 'Reflexive: the entire diagonal is 1.';
+    else if (inspect === 'sym') {
+      if (P.symW) { const [i, j] = P.symW; witText = `Not symmetric: $${lab(i)}\\,R\\,${lab(j)}$ but not $${lab(j)}\\,R\\,${lab(i)}$ (the cell reflected across the diagonal is empty).`; }
+      else witText = 'Symmetric: the matrix equals its transpose.';
+    } else if (inspect === 'anti') {
+      if (P.antiW) { const [i, j] = P.antiW; witText = `Not antisymmetric: $${lab(i)}\\,R\\,${lab(j)}$ and $${lab(j)}\\,R\\,${lab(i)}$ with $${lab(i)} \\ne ${lab(j)}$.`; }
+      else witText = 'Antisymmetric: no off-diagonal pair has its reflection. The diagonal does not count.';
+    } else {
+      if (P.transW) { const [i, j, k] = P.transW; witText = `Not transitive: $${lab(i)}\\,R\\,${lab(j)}$ and $${lab(j)}\\,R\\,${lab(k)}$, but $(${lab(i)}, ${lab(k)})$ is missing.`; }
+      else witText = 'Transitive: every two-step path has a direct shortcut.';
+    }
+  }
   // durante la animación de Warshall manda el algoritmo: los testigos solo se dibujan al editar
   if (mode !== 'edit') {
     witOn.clear();
@@ -158,6 +173,10 @@ export default function RelationMatrix() {
               .slice(0, 5)
               .map(([i, j]) => `$${lab(i)} \\to ${pivot + 1} \\to ${lab(j)}$`)
               .join(', ')}${steps[step].added.length > 5 ? ` y ${steps[step].added.length - 5} más` : ''}.`;
+  const stepTextEn = mode !== 'warshall' ? '' : step === 0
+    ? `$W_0 = R$: only one-step paths, with no intermediate vertices. Advance to allow paths via $1$, then via $1$ or $2$, and so on up to $${n}$.`
+    : steps[step].added.length === 0 ? `$k = ${pivot + 1}$: passing through $${pivot + 1}$ creates no new paths (its row or column contributes nothing).`
+      : `$k = ${pivot + 1}$: ${steps[step].added.slice(0, 5).map(([i, j]) => `$${lab(i)} \\to ${pivot + 1} \\to ${lab(j)}$`).join(', ')}${steps[step].added.length > 5 ? ` and ${steps[step].added.length - 5} more` : ''}.`;
 
   /* ------------------------------ dibujo ------------------------------ */
   const cellFill = (i: number, j: number) => {
@@ -174,9 +193,9 @@ export default function RelationMatrix() {
   };
 
   const matrix = (
-    <svg width={matW} height={matH} viewBox={`0 0 ${matW} ${matH}`} role="group" aria-label="Matriz booleana de la relación" style={{ display: 'block', margin: side ? undefined : '0 auto', overflow: 'visible' }}>
-      <text x={r2(m0x + (cs * n) / 2)} y={10} textAnchor="middle" fontSize={11} fill="var(--ink-3)">destino j</text>
-      <text x={8} y={r2(m0y + (cs * n) / 2)} textAnchor="middle" fontSize={11} fill="var(--ink-3)" transform={`rotate(-90 8 ${r2(m0y + (cs * n) / 2)})`}>origen i</text>
+    <svg width={matW} height={matH} viewBox={`0 0 ${matW} ${matH}`} role="group" aria-label={en ? 'Boolean matrix of the relation' : 'Matriz booleana de la relación'} style={{ display: 'block', margin: side ? undefined : '0 auto', overflow: 'visible' }}>
+      <text x={r2(m0x + (cs * n) / 2)} y={10} textAnchor="middle" fontSize={11} fill="var(--ink-3)">{en ? 'destination j' : 'destino j'}</text>
+      <text x={8} y={r2(m0y + (cs * n) / 2)} textAnchor="middle" fontSize={11} fill="var(--ink-3)" transform={`rotate(-90 8 ${r2(m0y + (cs * n) / 2)})`}>{en ? 'source i' : 'origen i'}</text>
       {Array.from({ length: n }, (_, j) => (
         <text key={`c${j}`} x={r2(m0x + cs * j + cs / 2)} y={m0y - 6} textAnchor="middle" fontSize={12} fontWeight={pivot === j ? 700 : 500} fill={pivot === j ? 'var(--ink)' : 'var(--ink-2)'}>
           {j + 1}
@@ -207,7 +226,7 @@ export default function RelationMatrix() {
               key={k}
               role={mode === 'edit' ? 'button' : undefined}
               tabIndex={mode === 'edit' ? 0 : undefined}
-              aria-label={`par (${i + 1}, ${j + 1}): ${W[i][j] ? 'en la relación' : 'fuera'}`}
+              aria-label={`${en ? 'pair' : 'par'} (${i + 1}, ${j + 1}): ${W[i][j] ? (en ? 'in the relation' : 'en la relación') : en ? 'outside' : 'fuera'}`}
               aria-pressed={mode === 'edit' ? W[i][j] : undefined}
               onClick={() => toggle(i, j)}
               onKeyDown={onCellKey(i, j)}
@@ -268,7 +287,7 @@ export default function RelationMatrix() {
   const markerOf = (c: string) => (c === C_NEW ? 'new' : c === C_WIT ? 'wit' : c === C_MISS ? 'miss' : 'ink');
 
   const graph = (
-    <svg width={gW} height={gH} viewBox={`0 0 ${gW} ${gH}`} role="img" aria-label="Grafo dirigido de la relación" style={{ display: 'block', margin: side ? undefined : '0.4rem auto 0' }}>
+    <svg width={gW} height={gH} viewBox={`0 0 ${gW} ${gH}`} role="img" aria-label={en ? 'Directed graph of the relation' : 'Grafo dirigido de la relación'} style={{ display: 'block', margin: side ? undefined : '0.4rem auto 0' }}>
       <defs>
         {markers.map(([k, c]) => (
           <marker key={k} id={`rm-${k}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
@@ -335,7 +354,7 @@ export default function RelationMatrix() {
         }}
       >
         <span style={{ minWidth: 0 }}>
-          <span style={{ fontWeight: 600 }}>{PROP_INFO[p].name}</span>{' '}
+          <span style={{ fontWeight: 600 }}>{en ? ({ refl: 'Reflexive', sym: 'Symmetric', anti: 'Antisymmetric', trans: 'Transitive' } as const)[p] : PROP_INFO[p].name}</span>{' '}
           <span style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>
             <Tex>{PROP_INFO[p].tex}</Tex>
           </span>
@@ -350,7 +369,7 @@ export default function RelationMatrix() {
             border: `1px solid ${ok ? 'var(--status-good)' : 'var(--viz-8)'}`,
           }}
         >
-          {ok ? 'sí' : 'no'}
+          {ok ? (en ? 'yes' : 'sí') : 'no'}
         </span>
       </button>
     );
@@ -358,7 +377,8 @@ export default function RelationMatrix() {
 
   return (
     <Widget
-      hint={mode === 'edit' ? 'Pulsa casillas para añadir o quitar pares. Pulsa una propiedad para ver qué la rompe.' : 'Avanza paso a paso: en el paso $k$ se permite pasar por el vértice $k$.'}
+      locale={locale}
+      hint={en ? (mode === 'edit' ? 'Select cells to add or remove pairs. Select a property to see what breaks it.' : 'Advance step by step: at step $k$, paths may pass through vertex $k$.') : mode === 'edit' ? 'Pulsa casillas para añadir o quitar pares. Pulsa una propiedad para ver qué la rompe.' : 'Avanza paso a paso: en el paso $k$ se permite pasar por el vértice $k$.'}
       onReset={() => {
         loadPreset('ciclo');
         setMode('edit');
@@ -367,7 +387,7 @@ export default function RelationMatrix() {
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -375,23 +395,23 @@ export default function RelationMatrix() {
               stepper.reset();
             }}
             options={[
-              { value: 'edit', label: 'Editar' },
+              { value: 'edit', label: en ? 'Edit' : 'Editar' },
               { value: 'warshall', label: 'Warshall' },
             ]}
           />
           <Select
-            label="Ejemplos"
+            label={en ? 'Examples' : 'Ejemplos'}
             value={preset}
             onChange={(p) => {
               if (p !== 'custom') loadPreset(p);
             }}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as Preset, label: 'Personalizada' }] : []),
-              ...(Object.keys(PRESETS) as Exclude<Preset, 'custom'>[]).map((k) => ({ value: k as Preset, label: PRESETS[k].label })),
+              ...(preset === 'custom' ? [{ value: 'custom' as Preset, label: en ? 'Custom' : 'Personalizada' }] : []),
+              ...(Object.keys(PRESETS) as Exclude<Preset, 'custom'>[]).map((k) => ({ value: k as Preset, label: en ? ({ ciclo: 'Cycle with tail', cadena: 'Chain 1 → 2 → … → n', menor: 'Order ≤', equiv: 'Same parity', divide: 'Divides', vacia: 'Empty' } as const)[k] : PRESETS[k].label })),
             ]}
           />
           <Slider
-            label="Elementos $n$"
+            label={en ? 'Elements $n$' : 'Elementos $n$'}
             value={n}
             min={3}
             max={6}
@@ -406,10 +426,10 @@ export default function RelationMatrix() {
           />
           {mode === 'edit' && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-              <Button onClick={() => applyClosure(reflexiveClosure(R))}>Clausura reflexiva</Button>
-              <Button onClick={() => applyClosure(symmetricClosure(R))}>Clausura simétrica</Button>
+              <Button onClick={() => applyClosure(reflexiveClosure(R))}>{en ? 'Reflexive closure' : 'Clausura reflexiva'}</Button>
+              <Button onClick={() => applyClosure(symmetricClosure(R))}>{en ? 'Symmetric closure' : 'Clausura simétrica'}</Button>
               <Button onClick={() => applyClosure(steps[n].W)} variant="primary">
-                Clausura transitiva
+                {en ? 'Transitive closure' : 'Clausura transitiva'}
               </Button>
             </div>
           )}
@@ -418,10 +438,10 @@ export default function RelationMatrix() {
       readouts={
         <>
           <div style={{ display: 'grid', gap: '0.3rem', minWidth: 0 }}>{(['refl', 'sym', 'anti', 'trans'] as Prop[]).map(propRow)}</div>
-          <Readout label="Pares en la relación" value={`${countPairs(W)} de ${n * n}`} />
-          {mode === 'warshall' && <Readout label="Añadidos por la clausura" value={`${addedSoFar}`} color={C_NEW} emphasis />}
+          <Readout label={en ? 'Pairs in the relation' : 'Pares en la relación'} value={`${countPairs(W)} ${en ? 'of' : 'de'} ${n * n}`} />
+          {mode === 'warshall' && <Readout label={en ? 'Added by closure' : 'Añadidos por la clausura'} value={`${addedSoFar}`} color={C_NEW} emphasis />}
           <Callout tone={mode === 'warshall' ? 'info' : witMiss.size || witOn.size ? 'warn' : 'good'}>
-            <RichText text={mode === 'warshall' ? stepText : witText} />
+            <RichText text={mode === 'warshall' ? (en ? stepTextEn : stepText) : witText} />
           </Callout>
         </>
       }
@@ -433,21 +453,21 @@ export default function RelationMatrix() {
         </div>
         {mode === 'warshall' && (
           <div style={{ marginTop: '0.4rem' }}>
-            <Player stepper={stepper} label={(s) => (s === 0 ? 'W₀ = R' : `k = ${Math.min(s, n)} de ${n}`)} />
+            <Player locale={locale} stepper={stepper} label={(s) => (s === 0 ? 'W₀ = R' : `k = ${Math.min(s, n)} ${en ? 'of' : 'de'} ${n}`)} />
           </div>
         )}
         <div style={{ padding: '0.35rem 0.25rem 0' }}>
           <Legend
             items={[
-              { label: 'par de $R$', color: C_BASE, kind: 'area' },
-              { label: mode === 'warshall' ? 'añadido por la clausura' : 'añadido por la última clausura', color: C_NEW, kind: 'area' },
-              ...(mode === 'warshall' ? [{ label: 'fila y columna del vértice intermedio $k$', color: C_PIVOT, kind: 'area' as const }] : []),
+              { label: en ? 'pair in $R$' : 'par de $R$', color: C_BASE, kind: 'area' },
+              { label: en ? (mode === 'warshall' ? 'added by closure' : 'added by the last closure') : mode === 'warshall' ? 'añadido por la clausura' : 'añadido por la última clausura', color: C_NEW, kind: 'area' },
+              ...(mode === 'warshall' ? [{ label: en ? 'row and column of intermediate vertex $k$' : 'fila y columna del vértice intermedio $k$', color: C_PIVOT, kind: 'area' as const }] : []),
               ...(mode === 'edit'
                 ? [
-                    { label: 'testigo', color: C_WIT, kind: 'line' as const },
-                    { label: 'par que falta', color: C_MISS, kind: 'dash' as const },
+                    { label: en ? 'witness' : 'testigo', color: C_WIT, kind: 'line' as const },
+                    { label: en ? 'missing pair' : 'par que falta', color: C_MISS, kind: 'dash' as const },
                   ]
-                : [{ label: 'añadido en este paso', color: 'var(--ink)', kind: 'line' as const }]),
+                : [{ label: en ? 'added in this step' : 'añadido en este paso', color: 'var(--ink)', kind: 'line' as const }]),
             ]}
           />
         </div>

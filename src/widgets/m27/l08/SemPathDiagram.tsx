@@ -42,7 +42,8 @@ function CovarianceTable({ title, matrix, residual = false }: { title: string; m
 }
 
 /** Explora medición, covarianza implicada y modelos latentes equivalentes. */
-export default function SemPathDiagram() {
+export default function SemPathDiagram({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [load2,setLoad2] = useState(.5), [load5,setLoad5] = useState(.6), [b,setB] = useState(.3);
   const [mode,setMode] = useState<Mode>('forward'), [correlation,setCorrelation] = useState(.35);
   const [ref,width] = useWidth<HTMLDivElement>(650,260);
@@ -59,25 +60,25 @@ export default function SemPathDiagram() {
   const arrowFrom = mode === 'reverse' ? bx-26 : ax+26;
   const arrowTo = mode === 'reverse' ? ax+26 : bx-26;
   const paragraph = {color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'.6rem 0'};
-  return <Widget layout="bottom" hint="Ajusta las cargas y b; después cambia de modelo y compara las matrices."
+  return <Widget layout="bottom" hint={english ? "Adjust loadings and b; then change model and compare matrices." : "Ajusta las cargas y b; después cambia de modelo y compara las matrices."}
     onReset={() => {setLoad2(.5);setLoad5(.6);setB(.3);setMode('forward');setCorrelation(.35);}}
     controls={<>
-      <Slider label="Carga de X₂" min={.2} max={1.2} step={.05} value={load2} onChange={setLoad2} />
-      <Slider label="Carga de X₅" min={.2} max={1.2} step={.05} value={load5} onChange={setLoad5} />
-      <Slider label="Covarianza latente b" min={-.8} max={.8} step={.05} value={b} onChange={setB} />
-      <Segmented label="Modelo latente" value={mode} onChange={setMode} options={[
-        {value:'forward',label:'A → B'},{value:'reverse',label:'B → A'},{value:'redundant',label:'Añadir camino'}]} />
-      {mode === 'redundant' && <Slider label="Covarianza A y error de B, c" min={-.8} max={.8} step={.05} value={correlation} onChange={setCorrelation} />}
+      <Slider label={english ? "Loading of X₂" : "Carga de X₂"} min={.2} max={1.2} step={.05} value={load2} onChange={setLoad2} />
+      <Slider label={english ? "Loading of X₅" : "Carga de X₅"} min={.2} max={1.2} step={.05} value={load5} onChange={setLoad5} />
+      <Slider label={english ? "Latent covariance b" : "Covarianza latente b"} min={-.8} max={.8} step={.05} value={b} onChange={setB} />
+      <Segmented label={english ? "Latent model" : "Modelo latente"} value={mode} onChange={setMode} options={[
+        {value:'forward',label:'A → B'},{value:'reverse',label:'B → A'},{value:'redundant',label:english ? 'Add path' : 'Añadir camino'}]} />
+      {mode === 'redundant' && <Slider label={english ? "Covariance of A and B error, c" : "Covarianza A y error de B, c"} min={-.8} max={.8} step={.05} value={correlation} onChange={setCorrelation} />}
     </>}
     readouts={<>
-      <Readout label="Coeficiente de la flecha" value={num(structural,3)} emphasis />
-      <Readout label="Varianza del error latente" value={num(noiseVariance,3)} />
-      <Readout label="Mayor |S − Σ|" value={num(maxResidual,3)} />
-      <Readout label="Norma de S − Σ" value={num(frobenius,3)} />
+      <Readout label={english ? "Arrow coefficient" : "Coeficiente de la flecha"} value={num(structural,3)} emphasis />
+      <Readout label={english ? "Latent error variance" : "Varianza del error latente"} value={num(noiseVariance,3)} />
+      <Readout label={english ? "Largest |S − Σ|" : "Mayor |S − Σ|"} value={num(maxResidual,3)} />
+      <Readout label={english ? "Norm of S − Σ" : "Norma de S − Σ"} value={num(frobenius,3)} />
     </>}>
-    <p style={paragraph}>Dos latentes producen seis indicadores. X₁ y X₄ fijan la escala con carga 1; las otras cargas fijas son 0,7. Los colores de la tabla residual muestran S − Σ: azul positivo, naranja negativo.</p>
+    <p style={paragraph}>{english ? "Two latent variables produce six indicators. X₁ and X₄ fix scale with loading 1; the other fixed loadings are 0.7. Residual table colors show S − Σ: blue positive, orange negative." : <> Dos latentes producen seis indicadores. X₁ y X₄ fijan la escala con carga 1; las otras cargas fijas son 0,7. Los colores de la tabla residual muestran S − Σ: azul positivo, naranja negativo.</>}</p>
     <div ref={ref} style={{width:'100%',minWidth:0}}>
-      <svg width="100%" height="250" viewBox={'0 0 '+width+' 250'} role="img" aria-label="Diagrama de latentes A y B, sus indicadores y sus caminos">
+      <svg width="100%" height="250" viewBox={'0 0 '+width+' 250'} role="img" aria-label={english ? "Diagram of latents A and B, their indicators and paths" : "Diagrama de latentes A y B, sus indicadores y sus caminos"}>
         <defs>
           <marker id="sem-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="var(--viz-1)" /></marker>
           <marker id="sem-arrow-alt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="var(--viz-2)" /></marker>
@@ -97,14 +98,14 @@ export default function SemPathDiagram() {
         {positions.map((x,i) => <g key={labels[i]}><rect x={r2(x-14)} y={indicators-35} width="28" height="13" fill="var(--surface)" /><text x={r2(x)} y={indicators-24} textAnchor="middle" fontSize="10" fill="var(--ink-2)">{num([1,load2,.7,1,load5,.7][i],2)}</text><rect x={r2(x-18)} y={indicators-17} width="36" height="30" rx="4" fill="var(--surface)" stroke="var(--viz-1)" strokeWidth="1.5" /><text x={r2(x)} y={indicators+3} textAnchor="middle" fontSize="11" fill="var(--ink)">{labels[i]}</text></g>)}
       </svg>
     </div>
-    <Legend items={[{label:'Medida',color:'var(--viz-1)'},{label:'Relación latente',color:'var(--viz-2)'}]} />
-    <p style={paragraph}>La matriz S procede de {N} observaciones simuladas con semilla {SEED}, A ∼ N(0,1), B = 0,6A + ζ y ζ ∼ N(0,1), independiente de A. Cargas: (1; 0,8; 0,7) para A y (1; 0,9; 0,7) para B; errores de medida independientes, normales y de varianza 0,5. S usa denominador n−1. No son datos externos.</p>
+    <Legend items={[{label:english ? 'Measurement' : 'Medida',color:'var(--viz-1)'},{label:english ? 'Latent relation' : 'Relación latente',color:'var(--viz-2)'}]} />
+    <p style={paragraph}>{english ? <> Matrix S comes from {N} simulated observations with seed {SEED}, A ∼ N(0,1), B = 0.6A + ζ and ζ ∼ N(0,1) independent of A. Loadings are (1; 0.8; 0.7) for A and (1; 0.9; 0.7) for B; measurement errors are independent normals with variance 0.5. S uses denominator n−1. These are not external data.</> : <> La matriz S procede de {N} observaciones simuladas con semilla {SEED}, A ∼ N(0,1), B = 0,6A + ζ y ζ ∼ N(0,1), independiente de A. Cargas: (1; 0,8; 0,7) para A y (1; 0,9; 0,7) para B; errores de medida independientes, normales y de varianza 0,5. S usa denominador n−1. No son datos externos.</>}</p>
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 19rem), 1fr))',gap:'1rem',minWidth:0}}>
-      <CovarianceTable title="Observada S" matrix={observed} />
-      <CovarianceTable title="Implicada Σ" matrix={implied} />
-      <CovarianceTable title="Residuo S − Σ" matrix={residual} residual />
+      <CovarianceTable title={english ? "Observed S" : "Observada S"} matrix={observed} />
+      <CovarianceTable title={english ? "Implied Σ" : "Implicada Σ"} matrix={implied} />
+      <CovarianceTable title={english ? "Residual S − Σ" : "Residuo S − Σ"} matrix={residual} residual />
     </div>
-    <p style={paragraph}>El modelo directo usa Var(A)=1 y B=bA+ζ con Var(ζ)=1. Sus covarianzas latentes son Var(B)=1+b² y Cov(A,B)=b; los seis errores de medida tienen varianza 0,5 y son independientes entre sí y de las latentes. Σ=ΛΦΛᵀ+Θ. Las restricciones fijadas permiten recuperar b=Cov(X₁,X₄), la carga de X₂=Cov(X₁,X₂) y la de X₅=Cov(X₄,X₅)/(1+b²) en población. No basta contar momentos para identificar un SEM general.</p>
-    <p style={paragraph}>En el modelo seleccionado, la varianza de la latente que origina la flecha es {num(parentVariance,3)}. Al invertirla, A=[b/(1+b²)]B+η, con Var(η)=1/(1+b²) y η independiente de B en este modelo gaussiano: produce exactamente la misma Φ. También puedes añadir el camino bidireccional Cov(A,ζ)=c: usando B=(b−c)A+ζ y Var(ζ)=1+c² se conserva Φ para cualquier c mostrado. Cambian las ecuaciones, no Σ ni su ajuste. El camino bidireccional hace que el error se correlacione con A y la pendiente estructural deje de identificarse; la igualdad de ajuste no decide una dirección causal.</p>
+    <p style={paragraph}>{english ? "The forward model uses Var(A)=1 and B=bA+ζ with Var(ζ)=1. Latent covariances are Var(B)=1+b² and Cov(A,B)=b; the six measurement errors have variance 0.5 and are mutually independent and independent of latents. Σ=ΛΦΛᵀ+Θ. Fixed restrictions recover b=Cov(X₁,X₄), X₂ loading=Cov(X₁,X₂), and X₅ loading=Cov(X₄,X₅)/(1+b²) in the population. Counting moments alone does not identify a general SEM." : <> El modelo directo usa Var(A)=1 y B=bA+ζ con Var(ζ)=1. Sus covarianzas latentes son Var(B)=1+b² y Cov(A,B)=b; los seis errores de medida tienen varianza 0,5 y son independientes entre sí y de las latentes. Σ=ΛΦΛᵀ+Θ. Las restricciones fijadas permiten recuperar b=Cov(X₁,X₄), la carga de X₂=Cov(X₁,X₂) y la de X₅=Cov(X₄,X₅)/(1+b²) en población. No basta contar momentos para identificar un SEM general.</>}</p>
+    <p style={paragraph}>{english ? <> In the selected model, the variance of the latent at the arrow origin is {num(parentVariance,3)}. Reversing it gives A=[b/(1+b²)]B+η, Var(η)=1/(1+b²), and η independent of B in this Gaussian model: exactly the same Φ. You can add the bidirectional path Cov(A,ζ)=c: B=(b−c)A+ζ and Var(ζ)=1+c² preserve Φ for every shown c. Equations change, not Σ or fit. The bidirectional path correlates the error with A and the structural slope is no longer identified; equal fit does not decide causal direction.</> : <> En el modelo seleccionado, la varianza de la latente que origina la flecha es {num(parentVariance,3)}. Al invertirla, A=[b/(1+b²)]B+η, con Var(η)=1/(1+b²) y η independiente de B en este modelo gaussiano: produce exactamente la misma Φ. También puedes añadir el camino bidireccional Cov(A,ζ)=c: usando B=(b−c)A+ζ y Var(ζ)=1+c² se conserva Φ para cualquier c mostrado. Cambian las ecuaciones, no Σ ni su ajuste. El camino bidireccional hace que el error se correlacione con A y la pendiente estructural deje de identificarse; la igualdad de ajuste no decide una dirección causal.</>}</p>
   </Widget>;
 }

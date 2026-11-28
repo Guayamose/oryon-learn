@@ -25,18 +25,19 @@ function simulate(mode:Mode, alpha:number) {
   }
   return points;
 }
-export default function PendulumDAE() {
+export default function PendulumDAE({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [alpha,setAlpha]=useState(1);
   const curves=useMemo(()=>[
-    {name:'Reducción a aceleración',points:simulate('reduced',alpha),color:'var(--viz-1)'},
+    {name:en ? 'Acceleration reduction' : 'Reducción a aceleración',points:simulate('reduced',alpha),color:'var(--viz-1)'},
     {name:'Baumgarte',points:simulate('baumgarte',alpha),color:'var(--viz-2)'},
-    {name:'Proyección de restricciones',points:simulate('projected',alpha),color:'var(--viz-3)'},
-  ],[alpha]);
+    {name:en ? 'Constraint projection' : 'Proyección de restricciones',points:simulate('projected',alpha),color:'var(--viz-3)'},
+  ],[alpha,en]);
   const last=curves[1].points.at(-1)?.[1] ?? 0;
-  return <Widget layout="bottom" hint="Ajusta la estabilización. Compara la deriva de la restricción con la proyección de posición y velocidad." onReset={()=>setAlpha(1)}
-    controls={<Slider label="Estabilización $a$" value={alpha} min={.1} max={3} step={.1} onChange={setAlpha}/>}
-    readouts={<Readout label="Último error de Baumgarte" value={num(last,4)}/> }>
-    <LineChart series={curves} x={{label:'tiempo'}} y={{label:'error',log:true}} height={280}/>
-    <p>Euler explícito, paso 0.02, longitud y gravedad iguales a 1. La curva proyectada impone ambas restricciones tras cada paso; el suelo 10⁻¹⁵ permite representarla en escala logarítmica.</p>
+  return <Widget layout="bottom" hint={en ? 'Adjust stabilization. Compare constraint drift with position and velocity projection.' : 'Ajusta la estabilización. Compara la deriva de la restricción con la proyección de posición y velocidad.'} onReset={()=>setAlpha(1)}
+    controls={<Slider label={en ? 'Stabilization $a$' : 'Estabilización $a$'} value={alpha} min={.1} max={3} step={.1} onChange={setAlpha}/>}
+    readouts={<Readout label={en ? 'Last Baumgarte error' : 'Último error de Baumgarte'} value={num(last,4)}/> }>
+    <LineChart series={curves} x={{label:en ? 'time' : 'tiempo'}} y={{label:'error',log:true}} height={280}/>
+    <p>{en ? 'Explicit Euler, step 0.02, unit length and gravity. The projected curve imposes both constraints after each step; the 10⁻¹⁵ floor allows display on a logarithmic scale.' : 'Euler explícito, paso 0.02, longitud y gravedad iguales a 1. La curva proyectada impone ambas restricciones tras cada paso; el suelo 10⁻¹⁵ permite representarla en escala logarítmica.'}</p>
   </Widget>;
 }

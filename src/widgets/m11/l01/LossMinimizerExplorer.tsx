@@ -29,7 +29,10 @@ const FUNCTIONAL: Record<RegLoss, string> = {
 const COL = { mean: 'var(--viz-1)', median: 'var(--viz-3)', star: 'var(--viz-5)', dens: 'var(--ink-2)' };
 const RANGE: Record<Family, [number, number]> = { lognormal: [-0.4, 7.6], mixture: [-4, 11] };
 
-export default function LossMinimizerExplorer() {
+export default function LossMinimizerExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const lossLabels: Record<RegLoss, string> = { sq: 'Squared', abs: 'Absolute', huber: 'Huber', pinball: 'Pinball (quantile)', expectile: 'Asymmetric squared' };
+  const functionalLabels: Record<RegLoss, string> = { sq: 'mean', abs: 'median', huber: 'Huber location', pinball: 'quantile', expectile: 'expectile' };
   const narrow = useNarrow();
   const [family, setFamily] = useState<Family>('lognormal');
   const [sigma, setSigma] = useState(1);
@@ -89,6 +92,13 @@ export default function LossMinimizerExplorer() {
   const vis = (v: number) => clamp(v, x0, x1);
 
   const message = (() => {
+    if (en) {
+      if (loss === 'sq') return `The mean is at percentile ${num(100 * d.cdf(d.mean), 0)}: the tail pulls it far from the typical value.`;
+      if (loss === 'abs') return 'The median leaves half the mass on each side; the tail does not move it, however far away.';
+      if (loss === 'huber') return `Huber treats residuals below $\\delta$ (${pct(inBand, 0)} of the mass) quadratically and the rest absolutely.`;
+      if (loss === 'pinball') return `At the minimizer, $F(c^\\star) = ${num(Fstar, 3)} = \\tau$: the $\\tau$ quantile.`;
+      return `The expectile balances $\\tau\\,\\E(Y - c)_+$ with $(1 - \\tau)\\,\\E(c - Y)_+$. It lies at percentile ${num(100 * Fstar, 0)}, not ${num(100 * tau, 0)}.`;
+    }
     if (loss === 'sq') return `La media está en el percentil ${num(100 * d.cdf(d.mean), 0)}: la cola la arrastra lejos del valor típico.`;
     if (loss === 'abs') return 'La mediana deja la mitad de la masa a cada lado; la cola no la mueve, por lejos que esté.';
     if (loss === 'huber') return `Huber trata como cuadráticos los residuos de menos de $\\delta$ (el ${pct(inBand, 0)} de la masa) y como absolutos el resto.`;
@@ -107,36 +117,36 @@ export default function LossMinimizerExplorer() {
         setDelta(1);
         setTau(0.9);
       }}
-      hint="Elige la pérdida y deforma la distribución. El punto magenta es el minimizador de la pérdida esperada."
+      hint={en ? 'Choose the loss and reshape the distribution. The magenta point minimizes expected loss.' : 'Elige la pérdida y deforma la distribución. El punto magenta es el minimizador de la pérdida esperada.'}
       controls={
         <>
           <Segmented
-            label="Distribución de $Y \mid x$"
+            label={en ? 'Distribution of $Y \\mid x$' : 'Distribución de $Y \\mid x$'}
             value={family}
             options={[
-              { value: 'lognormal', label: 'Cola larga' },
-              { value: 'mixture', label: 'Con outliers' },
+              { value: 'lognormal', label: en ? 'Long tail' : 'Cola larga' },
+              { value: 'mixture', label: en ? 'With outliers' : 'Con outliers' },
             ]}
             onChange={setFamily}
           />
           {family === 'lognormal' ? (
-            <Slider label="Asimetría $\sigma$ de $\log Y$" value={sigma} min={0.1} max={1.3} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+            <Slider label={en ? 'Skew $\\sigma$ of $\\log Y$' : 'Asimetría $\\sigma$ de $\\log Y$'} value={sigma} min={0.1} max={1.3} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
           ) : (
             <>
-              <Slider label="Peso $\pi$ de los outliers" value={w} min={0} max={0.3} step={0.01} onChange={setW} format={(v) => num(v, 2)} />
-              <Slider label="Posición $\mu_o$ de los outliers" value={muO} min={2} max={10} step={0.1} onChange={setMuO} format={(v) => num(v, 1)} />
+              <Slider label={en ? 'Outlier weight $\\pi$' : 'Peso $\\pi$ de los outliers'} value={w} min={0} max={0.3} step={0.01} onChange={setW} format={(v) => num(v, 2)} />
+              <Slider label={en ? 'Outlier position $\\mu_o$' : 'Posición $\\mu_o$ de los outliers'} value={muO} min={2} max={10} step={0.1} onChange={setMuO} format={(v) => num(v, 1)} />
             </>
           )}
-          <Select label="Pérdida" value={loss} options={LOSSES} onChange={setLoss} />
-          {loss === 'huber' && <Slider label="Umbral $\delta$ de Huber" value={delta} min={0.05} max={5} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />}
-          {(loss === 'pinball' || loss === 'expectile') && <Slider label="Nivel $\tau$" value={tau} min={0.05} max={0.95} step={0.01} onChange={setTau} format={(v) => num(v, 2)} />}
+          <Select label={en ? 'Loss' : 'Pérdida'} value={loss} options={LOSSES.map((item) => ({ ...item, label: en ? lossLabels[item.value] : item.label }))} onChange={setLoss} />
+          {loss === 'huber' && <Slider label={en ? 'Huber threshold $\\delta$' : 'Umbral $\\delta$ de Huber'} value={delta} min={0.05} max={5} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />}
+          {(loss === 'pinball' || loss === 'expectile') && <Slider label={en ? 'Level $\\tau$' : 'Nivel $\\tau$'} value={tau} min={0.05} max={0.95} step={0.01} onChange={setTau} format={(v) => num(v, 2)} />}
         </>
       }
       readouts={
         <>
-          <Readout label={`Minimizador $c^\\star$ (${FUNCTIONAL[loss]})`} value={num(star, 3)} color={COL.star} emphasis />
-          <Readout label="Media $\E Y$" value={num(d.mean, 3)} color={COL.mean} />
-          <Readout label="Mediana" value={num(median, 3)} color={COL.median} />
+          <Readout label={`${en ? 'Minimizer' : 'Minimizador'} $c^\\star$ (${en ? functionalLabels[loss] : FUNCTIONAL[loss]})`} value={num(star, 3)} color={COL.star} emphasis />
+          <Readout label={en ? 'Mean $\\E Y$' : 'Media $\\E Y$'} value={num(d.mean, 3)} color={COL.mean} />
+          <Readout label={en ? 'Median' : 'Mediana'} value={num(median, 3)} color={COL.median} />
           <Readout label="$\Pr(Y \le c^\star)$" value={num(Fstar, 3)} />
           <Readout label="$\E[L(Y, c^\star)]$" value={num(minVal, 3)} />
           <Callout tone="info">
@@ -146,9 +156,9 @@ export default function LossMinimizerExplorer() {
       }
     >
       <div style={{ ...panelTitle, marginBottom: '0.15rem' }}>
-        <RichText text={`Densidad de $${tex}$`} />
+        <RichText text={`${en ? 'Density of' : 'Densidad de'} $${tex}$`} />
       </div>
-      <Plot x={[x0, x1]} y={[-dMax * 0.16, dMax]} equal={false} height={narrow ? 150 : 175} grid={false} axes={false} ticks={false} margin={{ left: 10, right: 10, top: 6, bottom: 2 }} ariaLabel="Densidad de Y con la media, la mediana y el minimizador de la pérdida elegida">
+      <Plot x={[x0, x1]} y={[-dMax * 0.16, dMax]} equal={false} height={narrow ? 150 : 175} grid={false} axes={false} ticks={false} margin={{ left: 10, right: 10, top: 6, bottom: 2 }} ariaLabel={en ? 'Y density with mean, median, and chosen loss minimizer' : 'Densidad de Y con la media, la mediana y el minimizador de la pérdida elegida'}>
         <Region f={d.pdf} a={x0} b={x1} color={COL.dens} opacity={0.08} samples={240} />
         <Curve points={dens} color={COL.dens} width={2} />
         <Segment from={[x0, 0]} to={[x1, 0]} color="var(--viz-axis)" width={1} />
@@ -173,14 +183,14 @@ export default function LossMinimizerExplorer() {
             constrain={(p) => [clamp(p[0], 2, 10), Math.min(dMax * 0.95, d.pdf(muO) + dMax * 0.08)]}
             color="var(--viz-8)"
             r={7}
-            name="posición del grupo de outliers"
+            name={en ? 'outlier group position' : 'posición del grupo de outliers'}
           />
         )}
       </Plot>
       <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-        <RichText text="Pérdida esperada $\E[L(Y, c)]$ menos su mínimo, según la constante $c$" />
+        <RichText text={en ? 'Expected loss $\\E[L(Y, c)]$ minus its minimum, against constant $c$' : 'Pérdida esperada $\\E[L(Y, c)]$ menos su mínimo, según la constante $c$'} />
       </div>
-      <Plot x={[x0, x1]} y={[-lMax * 0.14, lMax * 1.3]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 10, right: 10, top: 6, bottom: 2 }} ariaLabel="Pérdida esperada en función de la constante c">
+      <Plot x={[x0, x1]} y={[-lMax * 0.14, lMax * 1.3]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 10, right: 10, top: 6, bottom: 2 }} ariaLabel={en ? 'Expected loss against constant c' : 'Pérdida esperada en función de la constante c'}>
         <Segment from={[x0, 0]} to={[x1, 0]} color="var(--viz-axis)" width={1} />
         {ticks.map((v) => (
           <PlotText key={v} at={[v, 0]} offset={[0, 10]} style={lbl}>
@@ -195,10 +205,10 @@ export default function LossMinimizerExplorer() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'media', color: COL.mean, kind: 'dash' },
-            { label: 'mediana', color: COL.median, kind: 'dash' },
-            { label: 'minimizador $c^\\star$ de la pérdida elegida', color: COL.star, kind: 'line' },
-            ...(family === 'mixture' ? [{ label: 'arrastra el grupo de outliers', color: 'var(--viz-8)', kind: 'dot' as const }] : []),
+            { label: en ? 'mean' : 'media', color: COL.mean, kind: 'dash' },
+            { label: en ? 'median' : 'mediana', color: COL.median, kind: 'dash' },
+            { label: en ? 'chosen loss minimizer $c^\\star$' : 'minimizador $c^\\star$ de la pérdida elegida', color: COL.star, kind: 'line' },
+            ...(family === 'mixture' ? [{ label: en ? 'drag the outlier group' : 'arrastra el grupo de outliers', color: 'var(--viz-8)', kind: 'dot' as const }] : []),
           ]}
         />
       </div>

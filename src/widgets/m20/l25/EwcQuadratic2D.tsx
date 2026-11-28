@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Legend, Plot, Slider, Widget, num, usePlot } from '@/widgets/kit';
 
@@ -31,15 +33,17 @@ function Landscape({lambda,time}:{lambda:number,time:number}) {
     <circle cx={sx(point[0])} cy={sy(point[1])} r="4.5" fill="var(--viz-3)" />
   </>;
 }
-export default function EwcQuadratic2D() {
+export default function EwcQuadratic2D({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [lambda,setLambda]=useState(1),[time,setTime]=useState(2);
   const point=useMemo(()=>trajectory(lambda,time),[lambda,time]);
   const target=useMemo(()=>optimum(lambda),[lambda]);
-  return <Widget layout="bottom" hint="Cambia la protección y el tiempo de ajuste para observar el compromiso entre tareas." onReset={()=>{setLambda(1);setTime(2);}}
-    controls={<><Slider label="Intensidad λ" value={lambda} min={0} max={8} step={.1} onChange={setLambda} /><Slider label="Tiempo del flujo de gradiente" value={time} min={0} max={5} step={.1} onChange={setTime} /></>}
-    readouts={<><div><span>Posición actual θ</span><br/><strong>({num(point[0],3)}; {num(point[1],3)})</strong></div><div><span>Pérdida A</span><br/><strong>{num(loss(point,a,fisher),4)}</strong></div><div><span>Pérdida B</span><br/><strong>{num(loss(point,b,curvatureB),4)}</strong></div><div><span>Óptimo EWC</span><br/><strong>({num(target[0],3)}; {num(target[1],3)})</strong></div></>}>
-    <Plot x={[-3.2,3.2]} y={[-3.2,3.2]} equal={false} height={280} xLabel="parámetro θ₁" yLabel="parámetro θ₂" ariaLabel="Contornos cuadráticos y trayectorias de ajuste con y sin EWC"><Landscape lambda={lambda} time={time}/></Plot>
-    <Legend items={[{label:'pérdida A',color:'var(--viz-1)'},{label:'pérdida B y ajuste sin EWC',color:'var(--viz-2)'},{label:'ajuste con EWC',color:'var(--viz-3)'}]} />
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)'}}>Modelo analítico: A tiene centro (−1,5; −1) y Hessiana diagonal (4; 0,5), que tomamos como Fisher positiva F. B tiene centro (1,5; 1) y Hessiana diagonal (1; 1,5). Se minimiza L_B(θ) + λ/2 Σ Fᵢ(θᵢ−θᵢᴬ)². Las curvas son soluciones exactas del flujo de gradiente desde A; el círculo hueco es el mínimo del objetivo penalizado. Aquí F coincide con la curvatura de A por construcción, no es una estimación de Fisher de un modelo real.</p>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia la protección y el tiempo de ajuste para observar el compromiso entre tareas.")} onReset={()=>{setLambda(1);setTime(2);}}
+    controls={<><Slider label={tr("Intensidad λ")} value={lambda} min={0} max={8} step={.1} onChange={setLambda} /><Slider label={tr("Tiempo del flujo de gradiente")} value={time} min={0} max={5} step={.1} onChange={setTime} /></>}
+    readouts={<><div><span>{""}{tr("Posición actual θ")}{""}</span><br/><strong>({num(point[0],3)}; {num(point[1],3)})</strong></div><div><span>{""}{tr("Pérdida A")}{""}</span><br/><strong>{num(loss(point,a,fisher),4)}</strong></div><div><span>{""}{tr("Pérdida B")}{""}</span><br/><strong>{num(loss(point,b,curvatureB),4)}</strong></div><div><span>{""}{tr("Óptimo EWC")}{""}</span><br/><strong>({num(target[0],3)}; {num(target[1],3)})</strong></div></>}>
+    <Plot x={[-3.2,3.2]} y={[-3.2,3.2]} equal={false} height={280} xLabel={tr("parámetro θ₁")} yLabel={tr("parámetro θ₂")} ariaLabel={tr("Contornos cuadráticos y trayectorias de ajuste con y sin EWC")}><Landscape lambda={lambda} time={time}/></Plot>
+    <Legend items={[{label:tr("pérdida A"),color:'var(--viz-1)'},{label:tr("pérdida B y ajuste sin EWC"),color:'var(--viz-2)'},{label:tr("ajuste con EWC"),color:'var(--viz-3)'}]} />
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)'}}>{""}{tr("Modelo analítico: A tiene centro (−1,5; −1) y Hessiana diagonal (4; 0,5), que tomamos como Fisher positiva F. B tiene centro (1,5; 1) y Hessiana diagonal (1; 1,5). Se minimiza L_B(θ) + λ/2 Σ Fᵢ(θᵢ−θᵢᴬ)². Las curvas son soluciones exactas del flujo de gradiente desde A; el círculo hueco es el mínimo del objetivo penalizado. Aquí F coincide con la curvatura de A por construcción, no es una estimación de Fisher de un modelo real.")}{""}</p>
   </Widget>;
 }

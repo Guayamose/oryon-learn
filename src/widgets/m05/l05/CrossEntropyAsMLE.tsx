@@ -28,7 +28,8 @@ const shuffled = (seed: number) => {
   return a;
 };
 
-export default function CrossEntropyAsMLE() {
+export default function CrossEntropyAsMLE({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [z, setZ] = useState<number[]>(Z0);
   const [seed, setSeed] = useState(0);
@@ -92,41 +93,41 @@ export default function CrossEntropyAsMLE() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Mueve los logits $z_v$ (el modelo es $q = \softmax(z)$). La pérdida media por token baja hasta $H(\hat p)$ cuando $q$ coincide con las frecuencias del corpus. Baraja el corpus: la pérdida no cambia."
+      hint={en ? 'Move logits $z_v$ (the model is $q = \\softmax(z)$). Mean loss per token falls to $H(\\hat p)$ when $q$ matches corpus frequencies. Shuffle the corpus: loss does not change.' : 'Mueve los logits $z_v$ (el modelo es $q = \\softmax(z)$). La pérdida media por token baja hasta $H(\\hat p)$ cuando $q$ coincide con las frecuencias del corpus. Baraja el corpus: la pérdida no cambia.'}
       controls={
         <>
           {VOCAB.map((v, i) => (
-            <Slider key={v} label={`Logit de «${v}»`} value={z[i]} min={-3} max={3} step={0.05} onChange={(x) => setZi(i, x)} color={COLORS[i]} format={(x) => f2(x, 2)} />
+            <Slider key={v} label={en ? `Logit of “${v}”` : `Logit de «${v}»`} value={z[i]} min={-3} max={3} step={0.05} onChange={(x) => setZi(i, x)} color={COLORS[i]} format={(x) => f2(x, 2)} />
           ))}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button onClick={toEmpirical} variant="primary">
-              q = p̂ (frecuencias)
+              q = p̂ ({en ? 'frequencies' : 'frecuencias'})
             </Button>
-            <Button onClick={() => setZ([0, 0, 0, 0, 0])}>q uniforme</Button>
-            <Button onClick={() => setSeed((s) => s + 1)}>Barajar el corpus</Button>
+            <Button onClick={() => setZ([0, 0, 0, 0, 0])}>{en ? 'uniform q' : 'q uniforme'}</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Shuffle corpus' : 'Barajar el corpus'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pérdida media por token $\frac1N\sum_t -\ln q(x_t)$" value={f2(ceTokens, 4)} emphasis color="var(--viz-1)" />
-          <Readout label="Por símbolos $\sum_v \hat p_v(-\ln q_v)$" value={f2(ce, 4)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'Mean loss per token $\\frac1N\\sum_t -\\ln q(x_t)$' : 'Pérdida media por token $\\frac1N\\sum_t -\\ln q(x_t)$'} value={f2(ceTokens, 4)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? 'By symbol $\\sum_v \\hat p_v(-\\ln q_v)$' : 'Por símbolos $\\sum_v \\hat p_v(-\\ln q_v)$'} value={f2(ce, 4)} emphasis color="var(--viz-1)" />
           <Readout label="$H(\hat p) + \KL(\hat p\,\|\,q)$" value={`${f2(H, 4)} + ${f2(kl, 4)}`} />
-          <Readout label="Perplejidad $e^{\text{pérdida}}$" value={f2(ppl, 3)} />
-          <Readout label="Log-verosimilitud del corpus $\ell = -N\cdot$pérdida" value={f2(-N * ce, 2)} />
-          <Readout label="Referencias: uniforme $\ln 5$ | mínimo $H(\hat p)$" value={`${f2(Math.log(5), 4)} | ${f2(H, 4)}`} />
+          <Readout label={en ? 'Perplexity $e^{\\text{loss}}$' : 'Perplejidad $e^{\\text{pérdida}}$'} value={f2(ppl, 3)} />
+          <Readout label={en ? 'Corpus log likelihood $\\ell = -N\\cdot$loss' : 'Log-verosimilitud del corpus $\\ell = -N\\cdot$pérdida'} value={f2(-N * ce, 2)} />
+          <Readout label={en ? 'References: uniform $\\ln 5$ | minimum $H(\\hat p)$' : 'Referencias: uniforme $\\ln 5$ | mínimo $H(\\hat p)$'} value={`${f2(Math.log(5), 4)} | ${f2(H, 4)}`} />
         </>
       }
     >
       <div style={{ minWidth: 0, marginBottom: '0.5rem' }}>
         <div style={panelTitle}>
-          <RichText text={`El corpus: ${N} tokens. Cada barra es $-\\ln q(x_t)$, la sorpresa del modelo ante ese token; la línea discontinua es su media, la pérdida`} />
+          <RichText text={en ? `Corpus: ${N} tokens. Each bar is $-\\ln q(x_t)$, the model’s surprise at that token; the dashed line is the mean loss` : `El corpus: ${N} tokens. Cada barra es $-\\ln q(x_t)$, la sorpresa del modelo ante ese token; la línea discontinua es su media, la pérdida`} />
         </div>
         <div ref={refT} style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${wT} ${hT}`} width={wT} height={hT} role="img" aria-label="Corpus de tokens y sorpresa del modelo en cada uno" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wT} ${hT}`} width={wT} height={hT} role="img" aria-label={en ? 'Token corpus and model surprise for each' : 'Corpus de tokens y sorpresa del modelo en cada uno'} style={{ display: 'block', maxWidth: '100%' }}>
             {corpus.map((t, i) => {
               const x = Math.round((4 + i * chipW) * 100) / 100;
               const s = -Math.log(q[t]);
@@ -145,7 +146,7 @@ export default function CrossEntropyAsMLE() {
             })}
             <line x1={4} x2={wT - 4} y1={syT(Math.min(nMax, ceTokens))} y2={syT(Math.min(nMax, ceTokens))} stroke="var(--ink)" strokeWidth={1.8} strokeDasharray="6 4" />
             <SvgText x={wT - 6} y={syT(Math.min(nMax, ceTokens)) - 7} anchor="end" color="var(--ink)" size={10.5}>
-              {`pérdida media ${f2(ceTokens, 3)}`}
+              {`${en ? 'mean loss' : 'pérdida media'} ${f2(ceTokens, 3)}`}
             </SvgText>
             <line x1={4} x2={wT - 4} y1={barBase} y2={barBase} stroke="var(--viz-axis)" />
           </svg>
@@ -154,10 +155,10 @@ export default function CrossEntropyAsMLE() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Frecuencias del corpus $\hat p$ (vacías) y modelo $q$ (llenas); encima, la contribución $-\hat p_v \ln q_v$" />
+            <RichText text={en ? 'Corpus frequencies $\\hat p$ (hollow) and model $q$ (filled); above, contribution $-\\hat p_v \\ln q_v$' : 'Frecuencias del corpus $\\hat p$ (vacías) y modelo $q$ (llenas); encima, la contribución $-\\hat p_v \\ln q_v$'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hP} m={mP} sx={sxA} sy={syA} xTicks={VOCAB.map((v, i) => ({ v: i + 0.5, label: v }))} yTicks={linearTicks(0, 0.6, 3)} ariaLabel="Frecuencias empíricas y probabilidades del modelo por símbolo">
+            <Frame width={wA} height={hP} m={mP} sx={sxA} sy={syA} xTicks={VOCAB.map((v, i) => ({ v: i + 0.5, label: v }))} yTicks={linearTicks(0, 0.6, 3)} ariaLabel={en ? 'Empirical frequencies and model probabilities by symbol' : 'Frecuencias empíricas y probabilidades del modelo por símbolo'}>
               {VOCAB.map((v, i) => {
                 const cx = sxA(i + 0.5);
                 return (
@@ -175,7 +176,7 @@ export default function CrossEntropyAsMLE() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Pérdida al variar solo $q_{\\text{${VOCAB[j]}}}$ (el resto se reescala): el mínimo está en $\\hat p$`} />
+            <RichText text={en ? `Loss varying only $q_{\\text{${VOCAB[j]}}}$ (the rest rescaled): minimum at $\\hat p$` : `Pérdida al variar solo $q_{\\text{${VOCAB[j]}}}$ (el resto se reescala): el mínimo está en $\\hat p$`} />
           </div>
           <div style={{ margin: '0 0 0.3rem 0.25rem' }}>
             <Segmented
@@ -185,7 +186,7 @@ export default function CrossEntropyAsMLE() {
             />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hP} m={mP} sx={sxB} sy={syB} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(yLo, yHi, 4)} xLabel={`probabilidad q de «${VOCAB[j]}»`} ariaLabel="Entropía cruzada al variar la probabilidad de un símbolo">
+            <Frame width={wB} height={hP} m={mP} sx={sxB} sy={syB} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(yLo, yHi, 4)} xLabel={en ? `q probability of “${VOCAB[j]}”` : `probabilidad q de «${VOCAB[j]}»`} ariaLabel={en ? 'Cross-entropy as one symbol probability varies' : 'Entropía cruzada al variar la probabilidad de un símbolo'}>
               <path d={bandPath(tGrid, tGrid.map(() => H), slice.map((v) => Math.max(H, v)), sxB, syB)} fill="var(--viz-2)" fillOpacity={0.2} />
               <line x1={mP.l} x2={wB - mP.r} y1={syB(H)} y2={syB(H)} stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="6 4" />
               <SvgText x={wB - mP.r - 4} y={syB(H) - 5} anchor="end" color="var(--ink-2)" size={10.5}>
@@ -202,9 +203,9 @@ export default function CrossEntropyAsMLE() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'pérdida actual', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'mínimo del corte en $q = \\hat p$', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'exceso sobre $H(\\hat p)$', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'current loss' : 'pérdida actual', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'slice minimum at $q = \\hat p$' : 'mínimo del corte en $q = \\hat p$', color: 'var(--viz-2)', kind: 'dot' },
+            { label: en ? 'excess over $H(\\hat p)$' : 'exceso sobre $H(\\hat p)$', color: 'var(--viz-2)', kind: 'area' },
           ]}
         />
       </div>

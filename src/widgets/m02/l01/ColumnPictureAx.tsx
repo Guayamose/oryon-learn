@@ -45,7 +45,8 @@ const XMAX = 2;
  * pesos acotados y la retícula de combinaciones enteras; al alinear las columnas, la envolvente colapsa a una
  * recta y los b fuera de ella dejan de ser alcanzables (y, cerca de alinearse, hacen falta pesos enormes).
  */
-export default function ColumnPictureAx() {
+export default function ColumnPictureAx({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a1, setA1] = useState<Vec2>(A1);
   const [a2, setA2] = useState<Vec2>(A2);
   const [x, setX] = useState<Vec2>(X0);
@@ -146,19 +147,33 @@ export default function ColumnPictureAx() {
       text: `$\\vb{b}$ está fuera de la región sombreada: hace falta algún peso con $\\abs{x_i} > ${XMAX}$.`,
     };
 
+
+  if (en) {
+    if (zero) status = { tone: 'warn', text: 'Both columns are zero: their span is only the origin.' };
+    else if (collinear) status = showB
+      ? bOnLine
+        ? { tone: 'info', text: 'The columns are aligned, but $\\vb{b}$ lies on their line: infinitely many combinations reach it.' }
+        : { tone: 'warn', text: 'The columns are aligned: their span has collapsed to a line and $\\vb{b}$ lies outside it. No choice of $x_1, x_2$ reaches it.' }
+      : { tone: 'warn', text: 'The columns are aligned: all combinations lie on a line.' };
+    else if (sinAng < 0.2) status = { tone: 'warn', text: 'The columns are nearly aligned: the parallelogram flattens and reaching points away from their line requires huge weights.' };
+    else if (hit) status = { tone: 'good', text: 'You reached $\\vb{b}$! These weights solve $\\mat{A}\\vb{x} = \\vb{b}$.' };
+    else if (showB && xb && !xbInRange) status = { tone: 'info', text: `$\\vb{b}$ lies outside the shaded region: some weight must satisfy $\\abs{x_i} > ${XMAX}$.` };
+  }
+
   const spanText = zero
     ? "\\{\\vb{0}\\}"
     : collinear
-      ? "\\text{una recta}"
-      : "\\text{todo } \\R^2";
+      ? (en ? "\\text{a line}" : "\\text{una recta}")
+      : (en ? "\\text{all of } \\R^2" : "\\text{todo } \\R^2");
 
   return (
     <Widget
-      hint="Arrastra las puntas de $\vb{a}_1$, $\vb{a}_2$ y el objetivo $\vb{b}$; mueve los pesos $x_1, x_2$."
+      locale={locale}
+      hint={en ? "Drag the tips of $\\vb{a}_1$, $\\vb{a}_2$ and the target $\\vb{b}$; move the weights $x_1, x_2$." : "Arrastra las puntas de $\\vb{a}_1$, $\\vb{a}_2$ y el objetivo $\\vb{b}$; mueve los pesos $x_1, x_2$."}
       onReset={reset}
       controls={
         <>
-          <ControlGroup title="Pesos">
+          <ControlGroup title={en ? "Weights" : "Pesos"}>
             <Slider
               label="$x_1$"
               value={x[0]}
@@ -185,7 +200,7 @@ export default function ColumnPictureAx() {
             />
           </ControlGroup>
           <Toggle
-            label="Objetivo $\vb{b}$"
+            label={en ? "Target $\\vb{b}$" : "Objetivo $\\vb{b}$"}
             checked={showB}
             onChange={setShowB}
             color={C.result}
@@ -195,12 +210,12 @@ export default function ColumnPictureAx() {
               variant="primary"
               onClick={() => xb && goTo(xb)}
               disabled={!showB || !xb || !xbInRange}
-              title="Pone los pesos que resuelven Ax = b"
+              title={en ? "Set the weights that solve Ax = b" : "Pone los pesos que resuelven Ax = b"}
             >
-              <RichText text="Llegar a $\vb{b}$" />
+              <RichText text={en ? "Reach $\\vb{b}$" : "Llegar a $\\vb{b}$"} />
             </Button>
             <Button onClick={align} disabled={collinear}>
-              <RichText text="Alinear $\vb{a}_2$ con $\vb{a}_1$" />
+              <RichText text={en ? "Align $\\vb{a}_2$ with $\\vb{a}_1$" : "Alinear $\\vb{a}_2$ con $\\vb{a}_1$"} />
             </Button>
           </div>
         </>
@@ -216,13 +231,13 @@ export default function ColumnPictureAx() {
           <Readout label="$\spn\{\vb{a}_1, \vb{a}_2\}$" value={spanText} tex />
           {showB && (
             <Readout
-              label="Pesos que llevan a $\vb{b}$"
+              label={en ? "Weights that reach $\\vb{b}$" : "Pesos que llevan a $\\vb{b}$"}
               value={
                 xb
                   ? `(${numU(xb[0])}, ${numU(xb[1])})`
                   : bOnLine
-                    ? "infinitos"
-                    : "no existen"
+                    ? (en ? "infinitely many" : "infinitos")
+                    : (en ? "none" : "no existen")
               }
             />
           )}
@@ -238,18 +253,18 @@ export default function ColumnPictureAx() {
         <Legend
           items={[
             {
-              label: "$\\vb{a}_1$ y $x_1\\vb{a}_1$",
+              label: (en ? "$\\vb{a}_1$ and $x_1\\vb{a}_1$" : "$\\vb{a}_1$ y $x_1\\vb{a}_1$"),
               color: C.a1,
               kind: "arrow",
             },
             {
-              label: "$\\vb{a}_2$ y $x_2\\vb{a}_2$",
+              label: (en ? "$\\vb{a}_2$ and $x_2\\vb{a}_2$" : "$\\vb{a}_2$ y $x_2\\vb{a}_2$"),
               color: C.a2,
               kind: "arrow",
             },
             { label: "$\\mat{A}\\vb{x}$", color: C.result, kind: "arrow" },
             {
-              label: `alcanzable con $\\abs{x_i} \\le ${XMAX}$`,
+              label: (en ? `reachable with $\\abs{x_i} \\le ${XMAX}$` : `alcanzable con $\\abs{x_i} \\le ${XMAX}$`),
               color: C.result,
               kind: "area",
             },
@@ -260,7 +275,7 @@ export default function ColumnPictureAx() {
         x={[-5, 5]}
         y={[-3.5, 3.5]}
         grid="major"
-        ariaLabel="Construcción de Ax como combinación de las columnas de A"
+        ariaLabel={en ? "Construction of Ax as a combination of the columns of A" : "Construcción de Ax como combinación de las columnas de A"}
       >
         <TransformedGrid
           matrix={A}
@@ -315,7 +330,7 @@ export default function ColumnPictureAx() {
           color={C.a1}
           label="\vb{a}_1"
           snap={0.25}
-          name="columna a1"
+          name={en ? "column a1" : "columna a1"}
         />
         <DraggableVector
           value={a2}
@@ -323,7 +338,7 @@ export default function ColumnPictureAx() {
           color={C.a2}
           label="\vb{a}_2"
           snap={0.25}
-          name="columna a2"
+          name={en ? "column a2" : "columna a2"}
         />
         {showB && (
           <Draggable
@@ -334,7 +349,7 @@ export default function ColumnPictureAx() {
             label={hit ? "\\mat{A}\\vb{x} = \\vb{b}" : "\\vb{b}"}
             labelOffset={hit ? labelOff(b) : [13, -13]}
             snap={0.25}
-            name="objetivo b"
+            name={en ? "target b" : "objetivo b"}
           />
         )}
       </Plot>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Player, useStepper, useThemeTokens, type ThemeTokens } from '@/widgets/kit';
 import { useNarrow, useWidth, num, svt, soft, panelTitle } from './lib';
@@ -108,7 +109,8 @@ function paint(cv: HTMLCanvasElement | null, rows: number, cols: number, get: (r
 
 type State = { L: Float64Array; S: Float64Array; it: number; rank: number; res: number; done: boolean };
 
-export default function RobustPcaVideo() {
+export default function RobustPcaVideo({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const tokens = useThemeTokens();
@@ -211,17 +213,17 @@ export default function RobustPcaVideo() {
   }, [st, t, pal, vid, panelW, W0]);
 
   const f = 2 ** lf;
-  let msg = 'Resolviendo…';
+  let msg = (en ? "Solving…" : 'Resolviendo…');
   let tone: 'info' | 'good' | 'warn' = 'info';
   if (st && stats) {
     if (stats.err < 0.01 && stats.prec > 0.95) {
-      msg = `Separación exacta: $\\mat{L}$ tiene rango ${st.rank} (el fondo con su iluminación) y $\\mat{S}$ contiene solo los objetos. Error relativo del fondo ${stats.err.toExponential(1).replace('-', '−')} tras ${st.it} iteraciones.`;
+      msg = (en ? `Exact separation. $\\mat{L}$ has rank ${st.rank} and contains the background and its lighting. $\\mat{S}$ contains only moving objects. Relative background error is ${stats.err.toExponential(1).replace("-", "−")} after ${st.it} iterations.` : `Separación exacta: $\\mat{L}$ tiene rango ${st.rank} (el fondo con su iluminación) y $\\mat{S}$ contiene solo los objetos. Error relativo del fondo ${stats.err.toExponential(1).replace('-', '−')} tras ${st.it} iteraciones.`);
       tone = 'good';
     } else if (f < 1) {
-      msg = `$\\lambda$ pequeño abarata $\\norm{\\mat{S}}_1$: ${num(100 * stats.nz, 1)} % de las entradas pasan a $\\mat{S}$ y el fondo se filtra a la parte dispersa (precisión ${num(stats.prec, 2)}).`;
+      msg = (en ? `Small $\\lambda$ makes $\\norm{\\mat{S}}_1$ cheap. ${num(100 * stats.nz, 1)}% of entries move into $\\mat{S}$, including some background, giving precision ${num(stats.prec, 2)}.` : `$\\lambda$ pequeño abarata $\\norm{\\mat{S}}_1$: ${num(100 * stats.nz, 1)} % de las entradas pasan a $\\mat{S}$ y el fondo se filtra a la parte dispersa (precisión ${num(stats.prec, 2)}).`);
       tone = 'warn';
     } else {
-      msg = `$\\lambda$ grande encarece $\\mat{S}$: los objetos se quedan en $\\mat{L}$, que necesita rango ${st.rank} para explicarlos como estelas (error del fondo ${num(stats.err, 3)}, recall ${num(stats.rec, 2)}).${st.done && st.res > 1e-7 ? ' ADMM no ha convergido en 300 iteraciones.' : ''}`;
+      msg = (en ? `Large $\\lambda$ penalizes $\\mat{S}$ heavily. Moving objects remain in $\\mat{L}$, which needs rank ${st.rank} to explain them as streaks (background error ${num(stats.err, 3)}, recall ${num(stats.rec, 2)}).${st.done && st.res > 1e-7 ? " ADMM did not converge in 300 iterations." : ""}` : `$\\lambda$ grande encarece $\\mat{S}$: los objetos se quedan en $\\mat{L}$, que necesita rango ${st.rank} para explicarlos como estelas (error del fondo ${num(stats.err, 3)}, recall ${num(stats.rec, 2)}).${st.done && st.res > 1e-7 ? ' ADMM no ha convergido en 300 iteraciones.' : ''}`);
       tone = 'warn';
     }
   }
@@ -229,28 +231,28 @@ export default function RobustPcaVideo() {
   const canvasStyle = { display: 'block', width: '100%', maxWidth: '100%', imageRendering: 'pixelated' as const, border: '1px solid var(--viz-axis)', borderRadius: 2 };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setLf(0);
         stepper.reset();
       }}
-      hint="Reproduce el vídeo y mira las tres columnas. Después mueve $\lambda$ hacia los extremos: ¿qué se rompe por cada lado?"
+      hint={en ? "Play the video and compare the three columns. Move $\\lambda$ to either extreme and see what breaks." : "Reproduce el vídeo y mira las tres columnas. Después mueve $\\lambda$ hacia los extremos: ¿qué se rompe por cada lado?"}
       controls={
         <>
-          <Slider label="Factor $f$ en $\lambda = f/\sqrt{432}$" value={lf} min={-3} max={3} step={0.25} onChange={setLf} format={(v) => `× ${num(2 ** v, v < 0 ? 3 : 2)}`} color="var(--viz-5)" />
-          <Player stepper={stepper} label={(s) => `fotograma ${s + 1} de ${T}`} />
+          <Slider label={en ? "Factor $f$ in $\\lambda = f/\\sqrt{432}$" : "Factor $f$ en $\\lambda = f/\\sqrt{432}$"} value={lf} min={-3} max={3} step={0.25} onChange={setLf} format={(v) => `× ${num(2 ** v, v < 0 ? 3 : 2)}`} color="var(--viz-5)" />
+          <Player locale={locale} stepper={stepper} label={(s) => (en ? `frame ${s + 1} of ${T}` : `fotograma ${s + 1} de ${T}`)} />
         </>
       }
       readouts={
         <>
           <Readout label="$\lambda$" value={num(lam, 4)} />
-          <Readout label="Iteraciones de ADMM" value={st ? String(st.it) : '…'} />
-          <Readout label="Residuo relativo" value={st ? st.res.toExponential(1).replace('-', '−') : '…'} />
-          <Readout label="Rango de $\mat{L}$" value={st ? String(st.rank) : '…'} emphasis />
-          <Readout label="Entradas no nulas de $\mat{S}$" value={stats ? `${num(100 * stats.nz, 1)} %` : '…'} />
-          <Readout label="Entradas de los objetos" value={stats ? `${num(100 * stats.truth, 1)} %` : '…'} />
-          <Readout label="Error relativo del fondo" value={stats ? num(stats.err, 4) : '…'} />
-          <Readout label="Precisión y recall" value={stats ? `${num(stats.prec, 2)} y ${num(stats.rec, 2)}` : '…'} />
+          <Readout label={en ? "ADMM iterations" : "Iteraciones de ADMM"} value={st ? String(st.it) : '…'} />
+          <Readout label={en ? "Relative residual" : "Residuo relativo"} value={st ? st.res.toExponential(1).replace('-', '−') : '…'} />
+          <Readout label={en ? "Rank of $\\mat{L}$" : "Rango de $\\mat{L}$"} value={st ? String(st.rank) : '…'} emphasis />
+          <Readout label={en ? "Nonzero entries in $\\mat{S}$" : "Entradas no nulas de $\\mat{S}$"} value={stats ? `${num(100 * stats.nz, 1)} %` : '…'} />
+          <Readout label={en ? "Object entries" : "Entradas de los objetos"} value={stats ? `${num(100 * stats.truth, 1)} %` : '…'} />
+          <Readout label={en ? "Relative background error" : "Error relativo del fondo"} value={stats ? num(stats.err, 4) : '…'} />
+          <Readout label={en ? "Precision and recall" : "Precisión y recall"} value={stats ? (en ? `${num(stats.prec, 2)} and ${num(stats.rec, 2)}` : `${num(stats.prec, 2)} y ${num(stats.rec, 2)}`) : '…'} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -260,9 +262,9 @@ export default function RobustPcaVideo() {
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap, alignItems: 'end' }}>
           {[
-            { r: cM, title: narrow ? `$\\mat{M}$, $t = ${t + 1}$` : `Fotograma $t = ${t + 1}$ de $\\mat{M}$` },
-            { r: cL, title: narrow ? '$\\mat{L}$ (fondo)' : 'Rango bajo $\\mat{L}$ (fondo)' },
-            { r: cS, title: narrow ? '$\\mat{S}$' : 'Dispersa $\\mat{S}$ (rojo +, azul −)' },
+            { r: cM, title: narrow ? `$\\mat{M}$, $t = ${t + 1}$` : (en ? `Frame $t = ${t + 1}$ of $\\mat{M}$` : `Fotograma $t = ${t + 1}$ de $\\mat{M}$`) },
+            { r: cL, title: narrow ? (en ? "$\\mat{L}$ (background)" : '$\\mat{L}$ (fondo)') : (en ? "Low-rank $\\mat{L}$ (background)" : 'Rango bajo $\\mat{L}$ (fondo)') },
+            { r: cS, title: narrow ? '$\\mat{S}$' : (en ? "Sparse $\\mat{S}$ (red +, blue −)" : 'Dispersa $\\mat{S}$ (rojo +, azul −)') },
           ].map((p, i) => (
             <div key={i} style={{ minWidth: 0 }}>
               <div style={panelTitle}>
@@ -273,7 +275,7 @@ export default function RobustPcaVideo() {
           ))}
         </div>
         <div style={{ ...panelTitle, marginTop: 14 }}>
-          <RichText text="$\mat{M} = \mat{L} + \mat{S}$ enteras y traspuestas: cada fila es un fotograma (432 píxeles); el marco señala el actual" />
+          <RichText text={en ? "Full transposed matrices $\\mat{M} = \\mat{L} + \\mat{S}$. Each row is one frame (432 pixels). The outline marks the current frame." : "$\\mat{M} = \\mat{L} + \\mat{S}$ enteras y traspuestas: cada fila es un fotograma (432 píxeles); el marco señala el actual"} />
         </div>
         {[
           { r: sM, label: '$\\mat{M}$' },
@@ -284,7 +286,7 @@ export default function RobustPcaVideo() {
             <div style={{ ...panelTitle, margin: 0, textAlign: 'right' }}>
               <RichText text={p.label} />
             </div>
-            <canvas ref={p.r} width={Math.max(200, W0 - 50)} height={stripH} style={{ ...canvasStyle, height: stripH }} aria-label="Matriz completa" role="img" />
+            <canvas ref={p.r} width={Math.max(200, W0 - 50)} height={stripH} style={{ ...canvasStyle, height: stripH }} aria-label={en ? "Full matrix" : "Matriz completa"} role="img" />
           </div>
         ))}
       </div>

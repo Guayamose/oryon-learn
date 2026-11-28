@@ -29,7 +29,8 @@ const PRESETS: Record<PresetKey, { label: string; lens: number[] }> = {
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function KraftBudget() {
+export default function KraftBudget({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [lens, setLens] = useState<number[]>(PRESETS.start.lens);
   const [preset, setPreset] = useState<PresetKey | 'custom'>('start');
   const [wrapRef, w] = useWidth<HTMLDivElement>(560, 280);
@@ -70,49 +71,49 @@ export default function KraftBudget() {
   const status = (() => {
     if (!lay.ok) {
       const f = failing[0];
-      const who = f.clash.length ? ` Probando de nuevo desde la izquierda, el candidato ${f.word} empieza por la palabra de ${f.clash.map((c) => `${LETTERS[c]} (${bySym(c).word})`).join(' y ')}, que sería prefijo suyo.` : '';
+      const who = f.clash.length ? (en ? ` Trying again from the left, candidate ${f.word} starts with the word of ${f.clash.map((c) => `${LETTERS[c]} (${bySym(c).word})`).join(' and ')}, which would be its prefix.` : ` Probando de nuevo desde la izquierda, el candidato ${f.word} empieza por la palabra de ${f.clash.map((c) => `${LETTERS[c]} (${bySym(c).word})`).join(' y ')}, que sería prefijo suyo.`) : '';
       return {
         tone: 'warn' as const,
-        text: `$\\sum 2^{-\\ell} = ${num(S, 4)} > 1$: no existe ningún código prefijo con estas longitudes. Al símbolo ${LETTERS[f.sym]} no le queda sitio.${who}`,
+        text: en ? `$\\sum 2^{-\\ell} = ${num(S, 4)} > 1$: no prefix code exists with these lengths. There is no room for symbol ${LETTERS[f.sym]}.${who}` : `$\\sum 2^{-\\ell} = ${num(S, 4)} > 1$: no existe ningún código prefijo con estas longitudes. Al símbolo ${LETTERS[f.sym]} no le queda sitio.${who}`,
       };
     }
     if (lay.units === KU)
-      return { tone: 'good' as const, text: `$\\sum 2^{-\\ell} = 1$: el árbol queda **lleno**, sin hojas libres. Ninguna palabra se puede acortar sin chocar con otra.` };
+      return { tone: 'good' as const, text: en ? '$\\sum 2^{-\\ell} = 1$: the tree is **full**, with no free leaves. No word can be shortened without colliding with another.' : `$\\sum 2^{-\\ell} = 1$: el árbol queda **lleno**, sin hojas libres. Ninguna palabra se puede acortar sin chocar con otra.` };
     const free = (KU - lay.units) / KU;
     const shorter = lens
       .map((l, i) => ({ i, l }))
       .filter(({ i, l }) => l > 1 && bySym(i).size <= KU - lay.units)
       .map(({ i }) => LETTERS[i]);
-    const hint = shorter.length ? ` Puedes acortar una palabra de ${shorter.join(', ')} en un bit y seguirá existiendo el código.` : '';
-    return { tone: 'info' as const, text: `$\\sum 2^{-\\ell} = ${num(S, 4)} \\le 1$: existe un código prefijo y sobra presupuesto $${num(free, 4)}$ (los nodos discontinuos).${hint}` };
+    const hint = shorter.length ? (en ? ` You can shorten a word for ${shorter.join(', ')} by one bit and a code still exists.` : ` Puedes acortar una palabra de ${shorter.join(', ')} en un bit y seguirá existiendo el código.`) : '';
+    return { tone: 'info' as const, text: en ? `$\\sum 2^{-\\ell} = ${num(S, 4)} \\le 1$: a prefix code exists and $${num(free, 4)}$ budget remains (dashed nodes).${hint}` : `$\\sum 2^{-\\ell} = ${num(S, 4)} \\le 1$: existe un código prefijo y sobra presupuesto $${num(free, 4)}$ (los nodos discontinuos).${hint}` };
   })();
 
   const letterFit = (width: number) => (width >= 52 ? 'full' : width >= 15 ? 'letter' : 'none');
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => pickPreset('start')}
-      hint="Mueve las longitudes. El ancho de cada nodo es lo que cuesta: una palabra de $\ell$ bits consume $2^{-\ell}$ del presupuesto 1 y bloquea todo lo que cuelga de ella."
+      hint={en ? 'Change the lengths. Each node width is its cost: a word of $\\ell$ bits consumes $2^{-\\ell}$ of the budget 1 and blocks everything below it.' : 'Mueve las longitudes. El ancho de cada nodo es lo que cuesta: una palabra de $\\ell$ bits consume $2^{-\\ell}$ del presupuesto 1 y bloquea todo lo que cuelga de ella.'}
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? 'Example' : 'Ejemplo'}
             value={preset}
-            options={[...(preset === 'custom' ? [{ value: 'custom' as PresetKey | 'custom', label: 'Personalizado' }] : []), ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: PRESETS[k].label }))]}
+            options={[...(preset === 'custom' ? [{ value: 'custom' as PresetKey | 'custom', label: en ? 'Custom' : 'Personalizado' }] : []), ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k as PresetKey | 'custom', label: en ? ({ start: 'Initial: 1 2 3 3 4', complete: 'Full tree: 1 2 3 4 4', balanced: 'Balanced: 2 2 2 3 3', slack: 'With slack: 2 2 3 3 4', flat: 'All 3 bits', short: 'Short: 1 1 2 2 2' } as const)[k] : PRESETS[k].label }))]}
             onChange={(k) => {
               if (k !== 'custom') pickPreset(k);
             }}
           />
           {Array.from({ length: NSYM }, (_, i) => (
-            <Slider key={i} label={`Longitud de ${LETTERS[i]}`} value={lens[i]} min={1} max={KD} step={1} onChange={(v) => setLen(i, v)} color={SYMCOL(i)} format={(v) => `${v} bit${v > 1 ? 's' : ''}`} />
+            <Slider key={i} label={en ? `Length of ${LETTERS[i]}` : `Longitud de ${LETTERS[i]}`} value={lens[i]} min={1} max={KD} step={1} onChange={(v) => setLen(i, v)} color={SYMCOL(i)} format={(v) => `${v} bit${v > 1 ? 's' : ''}`} />
           ))}
         </>
       }
       readouts={
         <>
           <Readout label="$\sum 2^{-\ell}$" value={`${num(S, 4)}  (${lay.units}/${KU})`} emphasis color={lay.ok ? undefined : RED} />
-          <Readout label="Presupuesto libre" value={lay.ok ? num((KU - lay.units) / KU, 4) : '0 (desbordado)'} />
-          <Readout label="Palabras sin sitio" value={String(failing.length)} color={failing.length ? RED : undefined} />
+          <Readout label={en ? 'Free budget' : 'Presupuesto libre'} value={lay.ok ? num((KU - lay.units) / KU, 4) : (en ? '0 (overflow)' : '0 (desbordado)')} />
+          <Readout label={en ? 'Words without room' : 'Palabras sin sitio'} value={String(failing.length)} color={failing.length ? RED : undefined} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -120,7 +121,7 @@ export default function KraftBudget() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={svgH} role="img" aria-label="Árbol binario con las palabras colocadas y presupuesto de Kraft" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={svgH} role="img" aria-label={en ? 'Binary tree with assigned words and Kraft budget' : 'Árbol binario con las palabras colocadas y presupuesto de Kraft'} style={{ display: 'block', maxWidth: '100%' }}>
           {/* rejilla del árbol: nodo (d, j) ocupa [j/2^d, (j+1)/2^d) */}
           {Array.from({ length: rows }, (_, r) => {
             const d = r + 1;
@@ -146,7 +147,7 @@ export default function KraftBudget() {
                   <rect x={px(xAt(f.pos) + 1)} y={rowY(d) + 1} width={px(wAt(f.size) - 2)} height={rowH - 5} rx={3} fill="none" stroke="var(--ink-3)" strokeWidth={1.5} strokeDasharray="4 3" />
                   {wAt(f.size) >= 44 && (
                     <text x={px(xAt(f.pos) + wAt(f.size) / 2)} y={px(rowY(d) + rowH / 2 - 1)} textAnchor="middle" dominantBaseline="middle" style={{ ...txt, fontStyle: 'italic' }}>
-                      libre
+                      {en ? 'free' : 'libre'}
                     </text>
                   )}
                 </g>
@@ -199,7 +200,7 @@ export default function KraftBudget() {
 
           {/* barra de presupuesto */}
           <text x={padL} y={barTop - 5} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            Presupuesto consumido, palabra a palabra
+            {en ? 'Budget consumed, word by word' : 'Presupuesto consumido, palabra a palabra'}
           </text>
           {lay.slots.map((s, idx) => {
             const before = lay.slots.slice(0, idx).reduce((a, t) => a + t.size, 0);

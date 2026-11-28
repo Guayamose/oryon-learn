@@ -37,7 +37,8 @@ const BLUE = 'var(--viz-1)';
 const clampN = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 
-export default function SubgradientNotDescent() {
+export default function SubgradientNotDescent({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [x0, setX0] = useState<Vec2>([3, 0]);
   const [eta, setEta] = useState(0.6);
@@ -109,6 +110,20 @@ export default function SubgradientNotDescent() {
 
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg: string;
+  if (en) {
+  if (cur.f < 1e-9) {
+    msg = 'You reached the optimum: $f(\\vb{x}) = 0$.';
+  } else if (dD2 >= 0) {
+    tone = 'warn';
+    msg = `This step moves **away** from the optimum: $\\eta = ${fnum(eNow, 3)}$ exceeds the limit $2(f - f^\\star)/\\norm{\\vb{g}_k}^2 = ${fnum(limit, 3)}$.`;
+  } else if (dF > 1e-9) {
+    tone = 'info';
+    msg = `$f$ **increases** by ${fnum(dF, 3)}, but squared distance to the optimum **decreases** by ${fnum(-dD2, 3)}: the subgradient is not a descent direction yet the step approaches $\\vb{x}^\\star$.`;
+  } else {
+    tone = 'good';
+    msg = `This step decreases $f$ by ${fnum(-dF, 3)} and moves toward the optimum. Change $t$ on the edge $y = 0$: con $\\vb{g} = (1, 2t)$ and $\\abs{t} > 1/4$ the step increases $f$.`;
+  }
+  } else {
   if (cur.f < 1e-9) {
     msg = 'Has llegado al óptimo: $f(\\vb{x}) = 0$.';
   } else if (dD2 >= 0) {
@@ -120,6 +135,7 @@ export default function SubgradientNotDescent() {
   } else {
     tone = 'good';
     msg = `Este paso baja $f$ en ${fnum(-dF, 3)} y acerca al óptimo. Cambia $t$ en la arista $y = 0$: con $\\vb{g} = (1, 2t)$ y $\\abs{t} > 1/4$ el paso sube $f$.`;
+  }
   }
 
   const f0 = steps[0].f || 1;
@@ -134,6 +150,7 @@ export default function SubgradientNotDescent() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setX0([3, 0]);
         setEta(0.6);
@@ -141,23 +158,23 @@ export default function SubgradientNotDescent() {
         setPolyak(false);
         st.reset();
       }}
-      hint="Arrastra el punto inicial por un eje y, en el paso 0, el punto de llegada a lo largo de la franja azul clara: cada posición es un subgradiente distinto. Reproduce y compara las dos curvas."
+      hint={en ? "Drag the starting point along an axis and, at step 0, the landing point along the light blue strip: each position is a different subgradient. Play and compare the curves." : "Arrastra el punto inicial por un eje y, en el paso 0, el punto de llegada a lo largo de la franja azul clara: cada posición es un subgradiente distinto. Reproduce y compara las dos curvas."}
       controls={
         <>
-          <Slider label="Paso $\eta$" value={eta} min={0.05} max={1.6} step={0.01} onChange={(v) => { setEta(v); st.reset(); }} format={(v) => fnum(v, 3)} disabled={polyak} color={ORANGE} />
-          <Slider label="Elección $t$ del subgradiente" value={t} min={-1} max={1} step={0.01} onChange={(v) => { setT(v); st.reset(); }} format={(v) => fnum(v, 2)} color={BLUE} />
-          <Toggle label="Paso de Polyak $\eta_k = f(\vb{x}_k)/\norm{\vb{g}_k}^2$" checked={polyak} onChange={(v) => { setPolyak(v); st.reset(); }} />
+          <Slider label={en ? "Step $\\eta$" : "Paso $\\eta$"} value={eta} min={0.05} max={1.6} step={0.01} onChange={(v) => { setEta(v); st.reset(); }} format={(v) => fnum(v, 3)} disabled={polyak} color={ORANGE} />
+          <Slider label={en ? "Subgradient choice $t$" : "Elección $t$ del subgradiente"} value={t} min={-1} max={1} step={0.01} onChange={(v) => { setT(v); st.reset(); }} format={(v) => fnum(v, 2)} color={BLUE} />
+          <Toggle label={en ? "Polyak step $\\eta_k = f(\\vb{x}_k)/\\norm{\\vb{g}_k}^2$" : "Paso de Polyak $\\eta_k = f(\\vb{x}_k)/\\norm{\\vb{g}_k}^2$"} checked={polyak} onChange={(v) => { setPolyak(v); st.reset(); }} />
         </>
       }
       readouts={
         <>
-          <Readout label="iteración $k$" value={String(k)} />
+          <Readout label={en ? "iteration $k$" : "iteración $k$"} value={String(k)} />
           <Readout label="$\vb{x}_k$" value={`(${fnum(xk[0], 3)}, ${fnum(xk[1], 3)})`} />
-          <Readout label="subgradiente $\vb{g}_k$" value={`(${fnum(g[0], 2)}, ${fnum(g[1], 2)})`} color={BLUE} />
-          <Readout label="paso $\eta_k$" value={fnum(eNow, 3)} color={ORANGE} />
+          <Readout label={en ? "subgradient $\\vb{g}_k$" : "subgradiente $\\vb{g}_k$"} value={`(${fnum(g[0], 2)}, ${fnum(g[1], 2)})`} color={BLUE} />
+          <Readout label={en ? "step $\\eta_k$" : "paso $\\eta_k$"} value={fnum(eNow, 3)} color={ORANGE} />
           <Readout label="$f(\vb{x}_{k+1}) - f(\vb{x}_k)$" value={fnum(dF, 3)} color={dF > 1e-9 ? 'var(--viz-8)' : 'var(--viz-3)'} emphasis />
           <Readout label="$\norm{\vb{x}_{k+1}}^2 - \norm{\vb{x}_k}^2$" value={fnum(dD2, 3)} color={dD2 > 0 ? 'var(--viz-8)' : 'var(--viz-3)'} emphasis />
-          <Readout label="límite $2(f - f^\star)/\norm{\vb{g}_k}^2$" value={fnum(limit, 3)} />
+          <Readout label={en ? "limit $2(f - f^\\star)/\\norm{\\vb{g}_k}^2$" : "límite $2(f - f^\\star)/\\norm{\\vb{g}_k}^2$"} value={fnum(limit, 3)} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -166,7 +183,7 @@ export default function SubgradientNotDescent() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.7rem' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-3.6, 4.4]} y={[-3.2, 3.2]} height={narrow ? 250 : 300} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 8 }} ariaLabel="Plano con el rombo de nivel, la bola de distancia y el paso">
+          <Plot x={[-3.6, 4.4]} y={[-3.2, 3.2]} height={narrow ? 250 : 300} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 8 }} ariaLabel={en ? "Plane with level-set diamond, distance ball and step" : "Plano con el rombo de nivel, la bola de distancia y el paso"}>
             <Polygon points={diamond} fill={ORANGE} fillOpacity={0.12} stroke={ORANGE} width={2} />
             <Curve points={circ} color={BLUE} width={1.8} dashed closed />
             <InfiniteLine point={xk} direction={perp} color="var(--ink-3)" width={1.2} dashed />
@@ -175,12 +192,12 @@ export default function SubgradientNotDescent() {
             <PointMark at={[0, 0]} color="var(--ink)" r={4} label="x*" labelOffset={[-12, 12]} />
             <Arrow from={xk} to={xNext} color={dF > 1e-9 ? 'var(--viz-8)' : 'var(--viz-3)'} width={3} />
             {k === 0 && ambiguous ? (
-              <Draggable value={xNext} onChange={onLanding} constrain={(p) => p} color={BLUE} r={7} name="subgradiente elegido (punto de llegada)" />
+              <Draggable value={xNext} onChange={onLanding} constrain={(p) => p} color={BLUE} r={7} name={en ? "chosen subgradient (landing point)" : "subgradiente elegido (punto de llegada)"} />
             ) : (
               <PointMark at={xNext} color={dF > 1e-9 ? 'var(--viz-8)' : 'var(--viz-3)'} r={5} hollow />
             )}
             {k === 0 ? (
-              <Draggable value={x0} onChange={onStart} color={ORANGE} r={8} name="punto inicial" />
+              <Draggable value={x0} onChange={onStart} color={ORANGE} r={8} name={en ? "starting point" : "punto inicial"} />
             ) : (
               <PointMark at={xk} color={ORANGE} r={7} />
             )}
@@ -189,7 +206,7 @@ export default function SubgradientNotDescent() {
             </PlotText>
           </Plot>
           <div style={{ marginTop: 4 }}>
-            <Player stepper={st} label={(s) => `k = ${s}`} />
+            <Player locale={locale} stepper={st} label={(s) => `k = ${s}`} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
@@ -198,23 +215,23 @@ export default function SubgradientNotDescent() {
               { name: '$f(\\vb{x}_k)/f(\\vb{x}_0)$', points: fSeries, color: ORANGE },
               { name: '$\\norm{\\vb{x}_k - \\vb{x}^\\star}^2/\\norm{\\vb{x}_0 - \\vb{x}^\\star}^2$', points: dSeries, color: BLUE },
             ]}
-            x={{ label: 'iteración k', domain: [0, K] }}
-            y={{ label: 'relativo al inicio', domain: [0, yMax] }}
+            x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
+            y={{ label: en ? 'relative to start' : 'relativo al inicio', domain: [0, yMax] }}
             height={narrow ? 250 : 300}
             marker={k}
             endDots={false}
           />
           <p style={{ margin: '0.35rem 0 0', fontSize: '0.82rem', color: 'var(--ink-3)' }}>
-            <RichText text="La naranja sube desde el primer paso; la azul baja mientras $\eta$ no supere el límite. La del análisis es la azul. Con paso fijo, cerca del óptimo ese límite se encoge y las dos rebotan; con Polyak la azul baja siempre." />
+            <RichText text={en ? "The orange curve rises from the first step; blue falls while $\\eta$ stays below the limit. The analysis concerns the blue curve. With a fixed step, the limit shrinks near the optimum and both bounce; with Polyak the blue curve always falls." : "La naranja sube desde el primer paso; la azul baja mientras $\\eta$ no supere el límite. La del análisis es la azul. Con paso fijo, cerca del óptimo ese límite se encoge y las dos rebotan; con Polyak la azul baja siempre."} />
           </p>
         </div>
       </div>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'conjunto de nivel $\\{f \\le f(\\vb{x}_k)\\}$', color: ORANGE, kind: 'area' },
-            { label: 'bola $\\norm{\\vb{y}} \\le \\norm{\\vb{x}_k}$ (distancia al óptimo)', color: BLUE, kind: 'dash' },
-            { label: 'hiperplano $\\vb{g}_k\\T(\\vb{y} - \\vb{x}_k) = 0$', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'level set $\\{f \\le f(\\vb{x}_k)\\}$' : 'conjunto de nivel $\\{f \\le f(\\vb{x}_k)\\}$', color: ORANGE, kind: 'area' },
+            { label: en ? 'ball $\\norm{\\vb{y}} \\le \\norm{\\vb{x}_k}$ (distance to optimum)' : 'bola $\\norm{\\vb{y}} \\le \\norm{\\vb{x}_k}$ (distancia al óptimo)', color: BLUE, kind: 'dash' },
+            { label: en ? 'hyperplane $\\vb{g}_k\\T(\\vb{y} - \\vb{x}_k) = 0$' : 'hiperplano $\\vb{g}_k\\T(\\vb{y} - \\vb{x}_k) = 0$', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

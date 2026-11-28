@@ -65,7 +65,9 @@ const R = 1500;
 const SHOWN = 700;
 const NBIN = 36;
 
-export default function CramerWoldProjection() {
+export default function CramerWoldProjection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Exponencial correlacionada":"Correlated exponential","Cuatro pasos en cruz":"Four cross-shaped steps","Tres pasos a 120°":"Three steps at 120°"};
   const narrow = useNarrow();
   const [bk, setBk] = useState<BaseKey>('exp');
   const [ln, setLn] = useState(0.7);
@@ -199,33 +201,34 @@ export default function CramerWoldProjection() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Gira la dirección $\vb{u}$: la proyección $\vb{u}\T\vb{Z}$ es escalar y el TCL de una dimensión se aplica a cada una. Con $n$ pequeño, busca el ángulo que peor se parece a una campana."
+      hint={tr("Gira la dirección $\\vb{u}$: la proyección $\\vb{u}\\T\\vb{Z}$ es escalar y el TCL de una dimensión se aplica a cada una. Con $n$ pequeño, busca el ángulo que peor se parece a una campana.", "Rotate direction $\\vb{u}$: projection $\\vb{u}\\T\\vb{Z}$ is scalar, so the one-dimensional CLT applies to each direction. With small $n$, find the angle least like a bell curve.")}
       controls={
         <>
-          <Select label="Ley de $\vb{X}_i$" value={bk} options={OPTIONS} onChange={(v) => setBk(v)} />
+          <Select label={tr("Ley de $\\vb{X}_i$", "Law of $\\vb{X}_i$")} value={bk} options={OPTIONS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={(v) => setBk(v)} />
           <Slider label="$n$" value={ln} min={0} max={2.4} step={0.02} onChange={setLn} format={() => String(n)} />
-          <Slider label="Dirección $\theta$ de $\vb{u}$" value={theta} min={0} max={179} step={1} onChange={setTheta} format={(v) => `${v}°`} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de {R}</Button>
+          <Slider label={tr("Dirección $\\theta$ de $\\vb{u}$", "Direction $\\theta$ of $\\vb{u}$")} value={theta} min={0} max={179} step={1} onChange={setTheta} format={(v) => `${v}°`} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otra tanda de ", "Another set of ")}{R}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\vb{u}\T\mat{\Sigma}\vb{u}$ (teórica)" value={num(varProj, 3)} />
-          <Readout label="Varianza simulada de $\vb{u}\T\vb{Z}$" value={num(empVar, 3)} />
-          <Readout label="$D$ de Kolmogorov en esta dirección" value={num(ksHere, 3)} emphasis />
-          <Readout label="Peor dirección (cada 5°)" value={`${num(worst.best, 3)} en ${worst.at}°`} />
+          <Readout label={tr("$\\vb{u}\\T\\mat{\\Sigma}\\vb{u}$ (teórica)", "$\\vb{u}\\T\\mat{\\Sigma}\\vb{u}$ (theoretical)")} value={num(varProj, 3)} />
+          <Readout label={tr("Varianza simulada de $\\vb{u}\\T\\vb{Z}$", "Simulated variance of $\\vb{u}\\T\\vb{Z}$")} value={num(empVar, 3)} />
+          <Readout label={tr("$D$ de Kolmogorov en esta dirección", "Kolmogorov $D$ in this direction")} value={num(ksHere, 3)} emphasis />
+          <Readout label={tr("Peor dirección (cada 5°)", "Worst direction (every 5°)")} value={(locale === 'en' ? `${num(worst.best, 3)} at ${worst.at}°` : `${num(worst.best, 3)} en ${worst.at}°`)} />
         </>
       }
     >
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`${SHOWN} réplicas de $\\vb{Z} = \\sqrt{n}(\\bar{\\vb{X}}_n - \\vb{\\mu})$ ($n = ${n}$) y elipses de $\\mat{\\Sigma}$`} />
+            <RichText text={(locale === 'en' ? `${SHOWN} replicas of $\\vb{Z} = \\sqrt{n}(\\bar{\\vb{X}}_n - \\vb{\\mu})$ ($n = ${n}$) and ellipses of $\\mat{\\Sigma}$` : `${SHOWN} réplicas de $\\vb{Z} = \\sqrt{n}(\\bar{\\vb{X}}_n - \\vb{\\mu})$ ($n = ${n}$) y elipses de $\\mat{\\Sigma}$`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-Wd, Wd, 6)} yTicks={linearTicks(-Wd, Wd, 6)} ariaLabel="Nube de réplicas del vector y dirección de proyección">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-Wd, Wd, 6)} yTicks={linearTicks(-Wd, Wd, 6)} ariaLabel={tr("Nube de réplicas del vector y dirección de proyección", "Cloud of vector replicas and projection direction")}>
               {Array.from({ length: SHOWN }, (_, i) => (
                 <circle key={i} cx={sxA(Z.xs[i])} cy={syA(Z.ys[i])} r={1.8} fill="var(--viz-1)" fillOpacity={0.4} />
               ))}
@@ -241,19 +244,19 @@ export default function CramerWoldProjection() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'réplicas de $\\vb{Z}$', color: 'var(--viz-1)', kind: 'dot' },
-                { label: 'elipses $1\\sigma$ y $2\\sigma$ de $\\Normal(\\vb{0}, \\mat{\\Sigma})$', color: 'var(--ink)', kind: 'line' },
-                { label: 'dirección $\\vb{u}$', color: 'var(--viz-7)', kind: 'line' },
+                { label: tr("réplicas de $\\vb{Z}$", "replicas of $\\vb{Z}$"), color: 'var(--viz-1)', kind: 'dot' },
+                { label: tr("elipses $1\\sigma$ y $2\\sigma$ de $\\Normal(\\vb{0}, \\mat{\\Sigma})$", "$1\\sigma$ and $2\\sigma$ ellipses of $\\Normal(\\vb{0}, \\mat{\\Sigma})$"), color: 'var(--ink)', kind: 'line' },
+                { label: tr("dirección $\\vb{u}$", "direction $\\vb{u}$"), color: 'var(--viz-7)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Proyección $\\vb{u}\\T\\vb{Z}$ frente a $\\Normal(0, \\vb{u}\\T\\mat{\\Sigma}\\vb{u})$, $\\theta = ${theta}°$`} />
+            <RichText text={(locale === 'en' ? `Projection $\\vb{u}\\T\\vb{Z}$ versus $\\Normal(0, \\vb{u}\\T\\mat{\\Sigma}\\vb{u})$, $\\theta = ${theta}°$` : `Proyección $\\vb{u}\\T\\vb{Z}$ frente a $\\Normal(0, \\vb{u}\\T\\mat{\\Sigma}\\vb{u})$, $\\theta = ${theta}°$`)} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-Wb, Wb, 6)} yTicks={linearTicks(0, yMax, 4)} xLabel="uᵀZ" yLabel="densidad" ariaLabel="Histograma de la proyección">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-Wb, Wb, 6)} yTicks={linearTicks(0, yMax, 4)} xLabel="uᵀZ" yLabel={tr("densidad", "density")} ariaLabel={tr("Histograma de la proyección", "Projection histogram")}>
               {hist.map((d, i) => (
                 <rect key={i} x={sxB(-Wb + i * bw)} y={syB(d)} width={Math.max(0.5, sxB(-Wb + (i + 1) * bw) - sxB(-Wb + i * bw) - 0.6)} height={Math.max(0, syB(0) - syB(d))} fill="var(--viz-7)" fillOpacity={0.4} />
               ))}
@@ -263,7 +266,7 @@ export default function CramerWoldProjection() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'histograma de la proyección', color: 'var(--viz-7)', kind: 'area' },
+                { label: tr("histograma de la proyección", "projection histogram"), color: 'var(--viz-7)', kind: 'area' },
                 { label: '$\\Normal(0, \\vb{u}\\T\\mat{\\Sigma}\\vb{u})$', color: 'var(--ink)', kind: 'dash' },
               ]}
             />

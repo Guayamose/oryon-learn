@@ -29,7 +29,10 @@ const DEFAULT_GROUPS: Group[] = [
 
 type Call = 'step' | 'epoch';
 
-export default function ParamGroupsSchedule() {
+export default function ParamGroupsSchedule({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const groupNames: Record<string, string> = { pesos: 'weights', 'sesgos y normas': 'biases and norms', embeddings: 'embeddings' };
+  const groupName = (name: string) => en ? (groupNames[name] ?? name) : name;
   const [kind, setKind] = useState<ScheduleKind>('cosine');
   const [call, setCall] = useState<Call>('step');
   const [W, setW] = useState(100);
@@ -78,17 +81,17 @@ export default function ParamGroupsSchedule() {
         for (let k = 0; k < T; k += stride) pts.push([k, sim.lrs[i][k] * 1e3]);
         pts.push([T, sim.lrs[i][T - 1] * 1e3]);
       }
-      return { name: g.name, points: pts, color: g.color, dashed: g.dashed };
+      return { name: groupName(g.name), points: pts, color: g.color, dashed: g.dashed };
     });
     if (call === 'epoch' && kind !== 'const') {
       const pts: [number, number][] = [];
       for (let k = 0; k < T; k += stride) pts.push([k, groups[0].lr * lam(k)]);
       pts.push([T, groups[0].lr * lam(T - 1)]);
-      out.unshift({ name: 'previsto (pesos)', points: pts, color: 'var(--ink-3)', dashed: true });
+      out.unshift({ name: en ? 'planned (weights)' : 'previsto (pesos)', points: pts, color: 'var(--ink-3)', dashed: true });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sim, call, kind, groups]);
+  }, [sim, call, kind, groups, en]);
 
   const yMax = Math.max(0.5, ...groups.map((g) => g.lr)) * 1.08;
 
@@ -98,9 +101,9 @@ export default function ParamGroupsSchedule() {
       const pts: [number, number][] = [];
       for (let k = 0; k <= T; k += stride) pts.push([k, sim.shrink[i][k]]);
       if (T % stride) pts.push([T, sim.shrink[i][T]]);
-      return { name: g.name, points: pts, color: g.color, dashed: g.dashed };
+      return { name: groupName(g.name), points: pts, color: g.color, dashed: g.dashed };
     });
-  }, [sim, groups, T]);
+  }, [sim, groups, T, en]);
   const minShrink = Math.min(...sim.shrinkAtT);
   const shrinkLo = Math.max(0, Math.min(0.9, 1 - (1 - minShrink) * 1.25));
 
@@ -108,21 +111,21 @@ export default function ParamGroupsSchedule() {
   let diag: { tone: 'good' | 'warn' | 'info'; text: string } | null = null;
   const peakReached = Math.max(...Array.from(sim.lrs[0])) / (groups[0].lr * 1e-3 || 1);
   if (kind === 'cosine') {
-    if (call === 'step') diag = { tone: 'good', text: `Warmup de ${int(W)} pasos: el lr de cada grupo llega a su pico en el paso ${int(W)} y baja por un coseno hasta el ${Math.round(FLOOR * 100)} % del pico en el paso ${int(T)}.` };
+    if (call === 'step') diag = { tone: 'good', text: en ? `${int(W)} warmup steps: each group's lr peaks at step ${int(W)} and follows a cosine down to ${Math.round(FLOOR * 100)}% of the peak at step ${int(T)}.` : `Warmup de ${int(W)} pasos: el lr de cada grupo llega a su pico en el paso ${int(W)} y baja por un coseno hasta el ${Math.round(FLOOR * 100)} % del pico en el paso ${int(T)}.` };
     else if (W === 0)
       diag = {
         tone: 'warn',
-        text: `Sin warmup, el coseno está escrito en pasos pero el scheduler cuenta épocas: avanza un paso por época y en los ${int(T)} pasos del entrenamiento el lr solo baja hasta el ${num(lam(EPOCHS - 1) * 100, 1)} % del pico, en lugar de llegar al ${Math.round(FLOOR * 100)} %.`,
+        text: en ? `Without warmup, the cosine is written in steps but the scheduler counts epochs: it advances one step per epoch and over ${int(T)} training steps the lr only falls to ${num(lam(EPOCHS - 1) * 100, 1)}% of its peak, rather than reaching ${Math.round(FLOOR * 100)}%.` : `Sin warmup, el coseno está escrito en pasos pero el scheduler cuenta épocas: avanza un paso por época y en los ${int(T)} pasos del entrenamiento el lr solo baja hasta el ${num(lam(EPOCHS - 1) * 100, 1)} % del pico, en lugar de llegar al ${Math.round(FLOOR * 100)} %.`,
       };
     else
       diag = {
         tone: 'warn',
-        text: `El scheduler cuenta épocas, pero $f$ está escrita en pasos: el warmup previsto de ${int(W)} pasos duraría ${int(W * spe)} pasos (${int(W)} épocas). En los ${int(T)} pasos del entrenamiento el lr no pasa del ${num(peakReached * 100, 1)} % del pico y el coseno no llega a empezar.`,
+        text: en ? `The scheduler counts epochs, but $f$ is written in steps: the planned ${int(W)}-step warmup would last ${int(W * spe)} steps (${int(W)} epochs). Over ${int(T)} training steps the lr never exceeds ${num(peakReached * 100, 1)}% of its peak, and the cosine never begins.` : `El scheduler cuenta épocas, pero $f$ está escrita en pasos: el warmup previsto de ${int(W)} pasos duraría ${int(W * spe)} pasos (${int(W)} épocas). En los ${int(T)} pasos del entrenamiento el lr no pasa del ${num(peakReached * 100, 1)} % del pico y el coseno no llega a empezar.`,
       };
   } else if (kind === 'multistep') {
-    if (call === 'step') diag = { tone: 'good', text: `Hitos en los pasos ${int(0.5 * T)} y ${int(0.75 * T)}: el lr se divide por 10 en cada uno.` };
-    else diag = { tone: 'warn', text: `Con los hitos escritos en pasos y el scheduler contando épocas, el primer hito llegaría en el paso ${int(0.5 * T * spe)}: el lr no decae en todo el entrenamiento.` };
-  } else diag = { tone: 'info', text: 'Con lr constante da igual dónde se llame a `scheduler.step()`. El error solo aparece cuando $f$ depende del contador.' };
+    if (call === 'step') diag = { tone: 'good', text: en ? `Milestones at steps ${int(0.5 * T)} and ${int(0.75 * T)}: lr is divided by 10 at each.` : `Hitos en los pasos ${int(0.5 * T)} y ${int(0.75 * T)}: el lr se divide por 10 en cada uno.` };
+    else diag = { tone: 'warn', text: en ? `With milestones written in steps and the scheduler counting epochs, the first milestone would occur at step ${int(0.5 * T * spe)}: lr does not decay during training.` : `Con los hitos escritos en pasos y el scheduler contando épocas, el primer hito llegaría en el paso ${int(0.5 * T * spe)}: el lr no decae en todo el entrenamiento.` };
+  } else diag = { tone: 'info', text: en ? 'With constant lr, it does not matter where `scheduler.step()` is called. The error only appears when $f$ depends on the counter.' : 'Con lr constante da igual dónde se llame a `scheduler.step()`. El error solo aparece cuando $f$ depende del contador.' };
 
   const setG = (i: number, patch: Partial<Group>) => setGroups((gs) => gs.map((g, j) => (j === i ? { ...g, ...patch } : g)));
 
@@ -138,7 +141,7 @@ export default function ParamGroupsSchedule() {
 
   return (
     <Widget
-      hint="Cambia «scheduler.step()» a «por época» y mira hasta dónde llega el warmup. Después pon weight decay en otro grupo."
+      hint={en ? 'Change “scheduler.step()” to “per epoch” and see how far the warmup gets. Then add weight decay to another group.' : 'Cambia «scheduler.step()» a «por época» y mira hasta dónde llega el warmup. Después pon weight decay en otro grupo.'}
       onReset={() => {
         setKind('cosine');
         setCall('step');
@@ -154,9 +157,9 @@ export default function ParamGroupsSchedule() {
               value={kind}
               onChange={setKind}
               options={[
-                { value: 'const', label: 'constante' },
-                { value: 'cosine', label: 'warmup + coseno' },
-                { value: 'multistep', label: 'escalonado' },
+                { value: 'const', label: en ? 'constant' : 'constante' },
+                { value: 'cosine', label: en ? 'warmup + cosine' : 'warmup + coseno' },
+                { value: 'multistep', label: en ? 'multistep' : 'escalonado' },
               ]}
             />
             <Segmented
@@ -164,17 +167,17 @@ export default function ParamGroupsSchedule() {
               value={call}
               onChange={setCall}
               options={[
-                { value: 'step', label: 'por paso' },
-                { value: 'epoch', label: 'por época' },
+                { value: 'step', label: en ? 'per step' : 'por paso' },
+                { value: 'epoch', label: en ? 'per epoch' : 'por época' },
               ]}
             />
-            {kind === 'cosine' && <Slider label="pasos de warmup $W$" value={W} min={0} max={400} step={10} onChange={setW} format={(v) => int(v)} />}
-            <Slider label={`pasos por época (${EPOCHS} épocas)`} value={spe} min={20} max={300} step={10} onChange={setSpe} format={(v) => int(v)} />
-            <Slider label="paso inspeccionado $t$" value={tq} min={0} max={1} step={0.005} onChange={setTq} format={() => int(t)} color="var(--ink-3)" />
+            {kind === 'cosine' && <Slider label={en ? 'warmup steps $W$' : 'pasos de warmup $W$'} value={W} min={0} max={400} step={10} onChange={setW} format={(v) => int(v)} />}
+            <Slider label={en ? `steps per epoch (${EPOCHS} epochs)` : `pasos por época (${EPOCHS} épocas)`} value={spe} min={20} max={300} step={10} onChange={setSpe} format={(v) => int(v)} />
+            <Slider label={en ? 'inspected step $t$' : 'paso inspeccionado $t$'} value={tq} min={0} max={1} step={0.005} onChange={setTq} format={() => int(t)} color="var(--ink-3)" />
           </ControlGroup>
           {groups.map((g, i) => (
-            <ControlGroup key={g.name} title={g.name}>
-              <Slider label="lr base (×10⁻³)" value={g.lr} min={0.1} max={3} step={0.1} onChange={(v) => setG(i, { lr: v })} color={g.color} />
+            <ControlGroup key={g.name} title={groupName(g.name)}>
+              <Slider label={en ? 'base lr (×10⁻³)' : 'lr base (×10⁻³)'} value={g.lr} min={0.1} max={3} step={0.1} onChange={(v) => setG(i, { lr: v })} color={g.color} />
               <Slider label="weight decay $\lambda$" value={g.wd} min={0} max={0.3} step={0.01} onChange={(v) => setG(i, { wd: v })} color={g.color} />
             </ControlGroup>
           ))}
@@ -182,15 +185,16 @@ export default function ParamGroupsSchedule() {
       }
       readouts={
         <>
-          <Readout label="contador del scheduler en $t$" value={int(counter(t))} />
-          <Readout label="factor $f$ en $t$" value={num(lam(counter(t)), 3)} emphasis />
-          <Readout label="pico alcanzado (pesos)" value={`${num(peakReached * 100, 1)} %`} />
+          <Readout label={en ? 'scheduler counter at $t$' : 'contador del scheduler en $t$'} value={int(counter(t))} />
+          <Readout label={en ? 'factor $f$ at $t$' : 'factor $f$ en $t$'} value={num(lam(counter(t)), 3)} emphasis />
+          <Readout label={en ? 'peak reached (weights)' : 'pico alcanzado (pesos)'} value={`${num(peakReached * 100, 1)} %`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+        {en && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>The code below retains the original Spanish comments.</div>}
         <pre
-          aria-label="Dónde se llama al scheduler"
+          aria-label={en ? 'Where the scheduler is called' : 'Dónde se llama al scheduler'}
           style={{
             margin: 0,
             padding: '0.45rem 0',
@@ -225,7 +229,7 @@ export default function ParamGroupsSchedule() {
           height={narrow ? 210 : 240}
           endDots={false}
           marker={t}
-          x={{ label: 'paso del optimizador', domain: [0, T], format: (v) => int(v) }}
+          x={{ label: en ? 'optimizer step' : 'paso del optimizador', domain: [0, T], format: (v) => int(v) }}
           y={{ label: 'lr (×10⁻³)', domain: [0, yMax] }}
         />
         {diag && (
@@ -233,7 +237,7 @@ export default function ParamGroupsSchedule() {
             <RichText text={diag.text} />
           </Callout>
         )}
-        <div role="table" aria-label="Estado de cada grupo" style={{ fontSize: narrow ? '0.72rem' : '0.8rem', minWidth: 0 }}>
+        <div role="table" aria-label={en ? 'State of each group' : 'Estado de cada grupo'} style={{ fontSize: narrow ? '0.72rem' : '0.8rem', minWidth: 0 }}>
           <div
             role="row"
             style={{
@@ -246,15 +250,15 @@ export default function ParamGroupsSchedule() {
               paddingBottom: '0.2rem',
             }}
           >
-            <span role="columnheader">grupo</span>
+            <span role="columnheader">{en ? 'group' : 'grupo'}</span>
             <span role="columnheader" style={{ textAlign: 'right' }}>
-              <RichText text={narrow ? 'lr en $t$' : 'lr en el paso $t$'} />
+              <RichText text={en ? (narrow ? 'lr at $t$' : 'lr at step $t$') : (narrow ? 'lr en $t$' : 'lr en el paso $t$')} />
             </span>
             <span role="columnheader" style={{ textAlign: 'right' }}>
-              <RichText text={narrow ? '$\\textstyle\\sum_k \\eta_k$' : 'lr acumulado $\\textstyle\\sum_k \\eta_k$'} />
+              <RichText text={narrow ? '$\\textstyle\\sum_k \\eta_k$' : en ? 'cumulative lr $\\textstyle\\sum_k \\eta_k$' : 'lr acumulado $\\textstyle\\sum_k \\eta_k$'} />
             </span>
             <span role="columnheader" style={{ textAlign: 'right' }}>
-              <RichText text={narrow ? 'contracción' : 'contracción final'} />
+              <RichText text={en ? (narrow ? 'shrinkage' : 'final shrinkage') : (narrow ? 'contracción' : 'contracción final')} />
             </span>
           </div>
           {groups.map((g, i) => (
@@ -265,7 +269,7 @@ export default function ParamGroupsSchedule() {
             >
               <span role="cell" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0 }}>
                 <span aria-hidden="true" style={{ flex: 'none', width: 10, height: 10, borderRadius: 3, background: g.color }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.name}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{groupName(g.name)}</span>
               </span>
               <span role="cell" style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
                 {num(sim.lrs[i][t] * 1e3, 3)}e−3
@@ -281,14 +285,14 @@ export default function ParamGroupsSchedule() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', margin: '0.2rem 0 0.1rem' }}>
-            <RichText text="Contracción acumulada por weight decay, $\textstyle\prod_{k < t} (1 - \eta_k\lambda)$: el factor por el que el decay, por sí solo, habría multiplicado los parámetros de cada grupo." />
+            <RichText text={en ? String.raw`Cumulative shrinkage from weight decay, $\textstyle\prod_{k < t} (1 - \eta_k\lambda)$: the factor by which decay alone would have multiplied each group's parameters.` : String.raw`Contracción acumulada por weight decay, $\textstyle\prod_{k < t} (1 - \eta_k\lambda)$: el factor por el que el decay, por sí solo, habría multiplicado los parámetros de cada grupo.`} />
           </div>
           <LineChart
             series={shrinkSeries}
             height={narrow ? 150 : 165}
             endDots={false}
             marker={t}
-            x={{ label: 'paso del optimizador', domain: [0, T], format: (v) => int(v) }}
+            x={{ label: en ? 'optimizer step' : 'paso del optimizador', domain: [0, T], format: (v) => int(v) }}
             y={{ domain: [shrinkLo, 1], format: (v) => num(v, 2) }}
           />
         </div>

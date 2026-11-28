@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Readout, Button, Callout, RichText, Legend, useAnimationFrame, useWidth, r2, rng } from '@/widgets/kit';
 import { allPerms, permRank, factorial, cycles } from './lib';
 
@@ -92,7 +93,8 @@ function initialState(n: number, alt: Alt) {
   return { fy, other, N: INITIAL_RUNS, g };
 }
 
-export default function ShuffleBias() {
+export default function ShuffleBias({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(3);
   const [alt, setAlt] = useState<Alt>('naive');
   const [state, setState] = useState(() => initialState(3, 'naive'));
@@ -154,10 +156,12 @@ export default function ShuffleBias() {
   const yTicks = yMax > 3 ? [0, 1, 2, 3, 4] : [0, 0.5, 1, 1.5];
   const isNCycle = (p: number[]) => cycles(p).length === 1;
 
-  const altName = alt === 'naive' ? 'ingenuo' : 'con error de uno';
+  const altName = alt === 'naive' ? (en ? 'naive' : 'ingenuo') : en ? 'off by one' : 'con error de uno';
   const ALT_COLOR = 'var(--viz-8)';
 
   const status = (() => {
+    if (en && alt === 'naive') return `There are $${n}^${n} = ${ex.paths}$ equally likely paths and $${n}! = ${m}$ permutations. To be uniform, each permutation would need $${ex.paths}/${m} = ${(ex.paths / m).toFixed(n === 3 ? 1 : 3)}$ paths: this is not an integer, so the naive algorithm **cannot** be uniform. Exact probabilities range from $${Math.round(exMinPos * ex.paths)}/${ex.paths}$ to $${Math.round(exMax * ex.paths)}/${ex.paths}$.`;
+    if (en) return `With $j$ in $[0, i)$ there are only $(${n} - 1)! = ${ex.paths}$ paths and no element is left in place: only the ${ex.paths} cycles of length ${n} occur, each with probability $1/${ex.paths}$. The other ${zeroCount} permutations never occur.`;
     if (alt === 'naive') {
       return `Hay $${n}^${n} = ${ex.paths}$ trayectorias equiprobables y $${n}! = ${m}$ permutaciones. Para ser uniforme, cada permutación debería recibir $${ex.paths}/${m} = ${(ex.paths / m).toFixed(n === 3 ? 1 : 3)}$ trayectorias: no es entero, así que el ingenuo **no puede** ser uniforme. Exactas: entre $${Math.round(exMinPos * ex.paths)}/${ex.paths}$ y $${Math.round(exMax * ex.paths)}/${ex.paths}$.`;
     }
@@ -166,17 +170,18 @@ export default function ShuffleBias() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => restart(3, 'naive')}
-      hint="Pulsa «Barajar» para lanzar un millón de barajados con cada algoritmo. La recta discontinua es la frecuencia uniforme; las marcas, la probabilidad exacta del algoritmo alternativo."
+      hint={en ? 'Select “Shuffle” to run one million shuffles with each algorithm. The dashed line is the uniform frequency; marks show the alternative algorithm’s exact probability.' : 'Pulsa «Barajar» para lanzar un millón de barajados con cada algoritmo. La recta discontinua es la frecuencia uniforme; las marcas, la probabilidad exacta del algoritmo alternativo.'}
       controls={
         <>
-          <Segmented label="Longitud de la lista" options={[{ value: '3', label: '$n = 3$' }, { value: '4', label: '$n = 4$' }]} value={String(n) as '3' | '4'} onChange={(v) => restart(Number(v), alt)} />
+          <Segmented label={en ? 'List length' : 'Longitud de la lista'} options={[{ value: '3', label: '$n = 3$' }, { value: '4', label: '$n = 4$' }]} value={String(n) as '3' | '4'} onChange={(v) => restart(Number(v), alt)} />
           <Segmented
-            label="Comparar Fisher-Yates con"
+            label={en ? 'Compare Fisher-Yates with' : 'Comparar Fisher-Yates con'}
             options={[
-              { value: 'naive', label: 'ingenuo: $j \\in [0, n)$' },
-              { value: 'sattolo', label: 'error de uno: $j \\in [0, i)$' },
+              { value: 'naive', label: en ? 'naive: $j \\in [0, n)$' : 'ingenuo: $j \\in [0, n)$' },
+              { value: 'sattolo', label: en ? 'off by one: $j \\in [0, i)$' : 'error de uno: $j \\in [0, i)$' },
             ]}
             value={alt}
             onChange={(v) => restart(n, v as Alt)}
@@ -190,20 +195,20 @@ export default function ShuffleBias() {
                 setRunning(true);
               }}
             >
-              Barajar 1 000 000 más
+              {en ? 'Shuffle 1,000,000 more' : 'Barajar 1 000 000 más'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Barajados por algoritmo" value={String(N).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} emphasis />
-          <Readout label={`$\\chi^2$ de Fisher-Yates (umbral 99.9 %: ${crit})`} value={chiFy.toFixed(1)} color="var(--viz-1)" />
-          <Readout label={`$\\chi^2$ ${alt === 'naive' ? 'del ingenuo' : 'con el error de uno'}`} value={chiOt >= 1e5 ? chiOt.toExponential(2) : chiOt.toFixed(1)} color={ALT_COLOR} emphasis={chiOt > crit} />
-          <Readout label="Probabilidad exacta, Fisher-Yates" value={`1/${Math.round(1 / exFy.probs[0])} para todas`} />
+          <Readout label={en ? 'Shuffles per algorithm' : 'Barajados por algoritmo'} value={String(N).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} emphasis />
+          <Readout label={`$\\chi^2$ ${en ? 'for' : 'de'} Fisher-Yates (${en ? '99.9% threshold' : 'umbral 99.9 %'}: ${crit})`} value={chiFy.toFixed(1)} color="var(--viz-1)" />
+          <Readout label={`$\\chi^2$ ${en ? (alt === 'naive' ? 'for naive' : 'off by one') : alt === 'naive' ? 'del ingenuo' : 'con el error de uno'}`} value={chiOt >= 1e5 ? chiOt.toExponential(2) : chiOt.toFixed(1)} color={ALT_COLOR} emphasis={chiOt > crit} />
+          <Readout label={en ? 'Exact probability, Fisher-Yates' : 'Probabilidad exacta, Fisher-Yates'} value={`1/${Math.round(1 / exFy.probs[0])} ${en ? 'for all' : 'para todas'}`} />
           <Readout
-            label={`Probabilidad exacta, ${altName}`}
-            value={alt === 'naive' ? `de ${Math.round(exMinPos * ex.paths)}/${ex.paths} a ${Math.round(exMax * ex.paths)}/${ex.paths}` : `1/${ex.paths} los ${n}-ciclos, 0 el resto`}
+            label={`${en ? 'Exact probability' : 'Probabilidad exacta'}, ${altName}`}
+            value={alt === 'naive' ? `${en ? 'from' : 'de'} ${Math.round(exMinPos * ex.paths)}/${ex.paths} ${en ? 'to' : 'a'} ${Math.round(exMax * ex.paths)}/${ex.paths}` : en ? `1/${ex.paths} for ${n}-cycles, 0 otherwise` : `1/${ex.paths} los ${n}-ciclos, 0 el resto`}
           />
           <div style={{ gridColumn: '1 / -1' }}>
             <Callout tone="warn">
@@ -214,7 +219,7 @@ export default function ShuffleBias() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Frecuencia relativa de cada permutación con los dos algoritmos" style={{ display: 'block', width: '100%', height: 'auto' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Relative frequency of each permutation with both algorithms' : 'Frecuencia relativa de cada permutación con los dos algoritmos'} style={{ display: 'block', width: '100%', height: 'auto' }}>
           {yTicks.map((t) => (
             <g key={t}>
               <line x1={mL} x2={W - mR} y1={r2(Y(t))} y2={r2(Y(t))} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -224,7 +229,7 @@ export default function ShuffleBias() {
             </g>
           ))}
           <text x={10} y={r2(mT + plotH / 2)} textAnchor="middle" transform={`rotate(-90 10 ${r2(mT + plotH / 2)})`} style={{ font: '500 11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            frecuencia × n!
+            {en ? 'frequency × n!' : 'frecuencia × n!'}
           </text>
           {perms.map((p, i) => {
             const x = X(i);
@@ -267,9 +272,9 @@ export default function ShuffleBias() {
           <Legend
             items={[
               { label: 'Fisher-Yates', color: 'var(--viz-1)', kind: 'area' },
-              { label: alt === 'naive' ? 'ingenuo' : 'con error de uno (Sattolo)', color: ALT_COLOR, kind: 'area' },
-              { label: 'probabilidad exacta del alternativo', color: 'var(--ink)', kind: 'line' },
-              { label: 'uniforme, $1/n!$', color: 'var(--ink-2)', kind: 'dash' },
+              { label: alt === 'naive' ? (en ? 'naive' : 'ingenuo') : en ? 'off by one (Sattolo)' : 'con error de uno (Sattolo)', color: ALT_COLOR, kind: 'area' },
+              { label: en ? 'alternative exact probability' : 'probabilidad exacta del alternativo', color: 'var(--ink)', kind: 'line' },
+              { label: en ? 'uniform, $1/n!$' : 'uniforme, $1/n!$', color: 'var(--ink-2)', kind: 'dash' },
             ]}
           />
         </div>

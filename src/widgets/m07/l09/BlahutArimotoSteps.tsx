@@ -98,7 +98,8 @@ function TriangleLayer({ f, levels, path, current, star, children }: { f: (x: nu
 const BW = 300;
 const BH = 184;
 
-export default function BlahutArimotoSteps() {
+export default function BlahutArimotoSteps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('asim');
   const [W, setW] = useState<Mat>(PRESETS.asim.W);
@@ -144,12 +145,12 @@ export default function BlahutArimotoSteps() {
   const yHi = hi + 0.05 * (hi - lo) + 0.01;
   const upTo = (g: (t: (typeof traj)[number]) => number): [number, number][] => traj.map((t, k) => [k, g(t)]);
   const bounds = [
-    { name: 'Cota superior $U_k$', points: upTo((t) => t.U), color: ROLE.v },
-    { name: 'Cota inferior $L_k$', points: upTo((t) => t.L), color: ROLE.u },
+    { name: en ? 'Upper bound $U_k$' : 'Cota superior $U_k$', points: upTo((t) => t.U), color: ROLE.v },
+    { name: en ? 'Lower bound $L_k$' : 'Cota inferior $L_k$', points: upTo((t) => t.L), color: ROLE.u },
     { name: '$I(p_k)$', points: upTo((t) => t.I), color: ROLE.w, dashed: true },
-    { name: 'Capacidad $C$', points: [[0, C], [N, C]] as [number, number][], color: 'var(--ink-3)', dashed: true },
+    { name: en ? 'Capacity $C$' : 'Capacidad $C$', points: [[0, C], [N, C]] as [number, number][], color: 'var(--ink-3)', dashed: true },
   ];
-  const gaps = [{ name: 'Brecha $U_k - L_k$', points: upTo((t) => Math.max(1.2e-10, t.U - t.L)), color: ROLE.v }];
+  const gaps = [{ name: en ? 'Gap $U_k - L_k$' : 'Brecha $U_k - L_k$', points: upTo((t) => Math.max(1.2e-10, t.U - t.L)), color: ROLE.v }];
 
   // barras
   // desviación de cada D_k(x) respecto a L_k = log2 Σ p_k 2^{D_k}: el factor del paso es 2^{D_k(x) − L_k},
@@ -165,22 +166,23 @@ export default function BlahutArimotoSteps() {
   const unused = opt.p.map((v, i) => (v < 1e-4 && opt.C - cur.D[i] > 0.01 ? i : -1)).filter((i) => i >= 0);
   const note =
     gap < 1e-3
-      ? { tone: 'good' as const, text: `La brecha ya es menor que $10^{-3}$ bits: $L_k \\le C \\le U_k$ garantiza que $C$ está en $[${num(cur.L, 4)},\\, ${num(cur.U, 4)}]$.` }
+      ? { tone: 'good' as const, text: en ? `The gap is now less than $10^{-3}$ bits: $L_k \\le C \\le U_k$ guarantees that $C$ is in $[${num(cur.L, 4)},\\, ${num(cur.U, 4)}]$.` : `La brecha ya es menor que $10^{-3}$ bits: $L_k \\le C \\le U_k$ garantiza que $C$ está en $[${num(cur.L, 4)},\\, ${num(cur.U, 4)}]$.` }
       : unused.length > 0
-        ? { tone: 'info' as const, text: `En el óptimo la entrada ${unused.map((i) => NAMES[i]).join(', ')} no se usa: su $D$ queda por debajo de $C$ (KKT con desigualdad). Su barra se queda bajo el cero y su masa se multiplica por menos de 1 en cada paso.` }
-        : { tone: 'info' as const, text: 'Las entradas con barra por encima de $L_k$ ganan masa en el paso siguiente; las que están por debajo la pierden. $L_k$ es una media exponencial de las $D_k(x)$, algo mayor que la media aritmética $I(p_k)$.' };
+        ? { tone: 'info' as const, text: en ? `At the optimum, input ${unused.map((i) => NAMES[i]).join(', ')} is unused: its $D$ is below $C$ (KKT inequality). Its bar remains below zero and its mass is multiplied by less than 1 at each step.` : `En el óptimo la entrada ${unused.map((i) => NAMES[i]).join(', ')} no se usa: su $D$ queda por debajo de $C$ (KKT con desigualdad). Su barra se queda bajo el cero y su masa se multiplica por menos de 1 en cada paso.` }
+        : { tone: 'info' as const, text: en ? 'Inputs with bars above $L_k$ gain mass at the next step; those below lose it. $L_k$ is an exponential mean of the $D_k(x)$, slightly larger than the arithmetic mean $I(p_k)$.' : 'Las entradas con barra por encima de $L_k$ ganan masa en el paso siguiente; las que están por debajo la pierden. $L_k$ es una media exponencial de las $D_k(x)$, algo mayor que la media aritmética $I(p_k)$.' };
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa ▶ o avanza paso a paso. Arrastra $p_0$ (punto magenta) para cambiar el inicio y edita la matriz $\mat{W}$ (cada fila suma 1)."
+      hint={en ? "Press ▶ or advance one step at a time. Drag $p_0$ (magenta point) to change the starting point and edit the matrix $\\mat{W}$ (each row sums to 1)." : "Pulsa ▶ o avanza paso a paso. Arrastra $p_0$ (punto magenta) para cambiar el inicio y edita la matriz $\\mat{W}$ (cada fila suma 1)."}
       controls={
         <>
           <Select
-            label="Canal"
+            label={en ? "Channel" : "Canal"}
             value={key}
-            options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: en ? ({ asim: "Asymmetric (all three inputs used)", abandona: "One input is unused", borrosa: "One noisy, nearly useless input", gemelas: "Two identical rows", simetrico: "Symmetric (one step suffices)" } as Record<Key, string>)[k] : PRESETS[k].label }))}
             onChange={(k) => {
               setKey(k);
               setW(PRESETS[k].W);
@@ -189,7 +191,7 @@ export default function BlahutArimotoSteps() {
           />
           <div>
             <div style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0', letterSpacing: '0.04em' }}>
-              <RichText text="MATRIZ DEL CANAL (FILA = ENTRADA, COLUMNA = SALIDA)" />
+              <RichText text={en ? "CHANNEL MATRIX (ROW = INPUT, COLUMN = OUTPUT)" : "MATRIZ DEL CANAL (FILA = ENTRADA, COLUMNA = SALIDA)"} />
             </div>
             <MatrixInput value={W} onChange={changeW} step={0.05} min={0} max={1} digits={2} name="W" />
           </div>
@@ -200,7 +202,7 @@ export default function BlahutArimotoSteps() {
                 stepper.reset();
               }}
             >
-              Partir de la uniforme
+              {en ? "Start from uniform" : "Partir de la uniforme"}
             </Button>
             <Button
               onClick={() => {
@@ -208,21 +210,21 @@ export default function BlahutArimotoSteps() {
                 stepper.reset();
               }}
             >
-              Partir de x₁ casi seguro
+              {en ? "Start with x₁ almost certain" : "Partir de x₁ casi seguro"}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $k$" value={`${step}`} />
+          <Readout label={en ? "Iteration $k$" : "Iteración $k$"} value={`${step}`} />
           <Readout label="$I(p_k)$" value={`${num(cur.I, 4)} bits`} color={ROLE.w} />
-          <Readout label="Cota inferior $L_k$" value={`${num(cur.L, 4)} bits`} color={ROLE.u} />
-          <Readout label="Cota superior $U_k$" value={`${num(cur.U, 4)} bits`} color={ROLE.v} />
-          <Readout label="Brecha $U_k - L_k$" value={`${gap < 1e-4 ? gap.toExponential(1).replace('-', '−') : num(gap, 4)} bits`} emphasis />
-          <Readout label="Capacidad $C$" value={`${num(C, 4)} bits`} emphasis />
+          <Readout label={en ? "Lower bound $L_k$" : "Cota inferior $L_k$"} value={`${num(cur.L, 4)} bits`} color={ROLE.u} />
+          <Readout label={en ? "Upper bound $U_k$" : "Cota superior $U_k$"} value={`${num(cur.U, 4)} bits`} color={ROLE.v} />
+          <Readout label={en ? "Gap $U_k - L_k$" : "Brecha $U_k - L_k$"} value={`${gap < 1e-4 ? gap.toExponential(1).replace('-', '−') : num(gap, 4)} bits`} emphasis />
+          <Readout label={en ? "Capacity $C$" : "Capacidad $C$"} value={`${num(C, 4)} bits`} emphasis />
           <Readout label="$p_k$" value={`(${cur.p.map((v) => num(v, 3)).join(', ')})`} />
-          <Readout label="Pasos hasta brecha $< 10^{-3}$" value={hit < 0 ? `más de ${N}` : `${hit}`} />
+          <Readout label={en ? "Steps until gap $< 10^{-3}$" : "Pasos hasta brecha $< 10^{-3}$"} value={hit < 0 ? (en ? `more than ${N}` : `más de ${N}`) : `${hit}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -232,9 +234,9 @@ export default function BlahutArimotoSteps() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: narrow ? '0.5rem' : '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-            <RichText text="Distribuciones de entrada y curvas de nivel de $I(p)$" />
+            <RichText text={en ? "Input distributions and contours of $I(p)$" : "Distribuciones de entrada y curvas de nivel de $I(p)$"} />
           </div>
-          <Plot x={[-0.1, 1.1]} y={[-0.1, 0.97]} grid={false} axes={false} ticks={false} ariaLabel="Símplex de distribuciones de entrada con las curvas de nivel de la información mutua y la trayectoria de Blahut-Arimoto" margin={{ left: 2, right: 2, top: 2, bottom: 2 }}>
+          <Plot x={[-0.1, 1.1]} y={[-0.1, 0.97]} grid={false} axes={false} ticks={false} ariaLabel={en ? "Input distribution simplex with mutual information contours and Blahut–Arimoto trajectory" : "Símplex de distribuciones de entrada con las curvas de nivel de la información mutua y la trayectoria de Blahut-Arimoto"} margin={{ left: 2, right: 2, top: 2, bottom: 2 }}>
             <TriangleLayer f={f} levels={levels} path={path} current={step > 0 ? fromBary(cur.p) : null} star={fromBary(opt.p)}>
               {NAMES.map((n, i) => (
                 <PointMark key={n} at={TRI[i]} color={COLS[i]} r={5} label={`x_${i + 1}`} labelOffset={i === 0 ? [-16, 12] : i === 1 ? [10, 12] : [-6, -18]} />
@@ -249,25 +251,25 @@ export default function BlahutArimotoSteps() {
                 r={7}
                 label="p_0"
                 labelOffset={[-8, -22]}
-                name="distribución inicial p₀"
+                name={en ? "initial distribution p₀" : "distribución inicial p₀"}
                 constrain={constrainSimplex}
               />
             </TriangleLayer>
           </Plot>
           <div style={{ margin: '0.2rem 0 0.6rem 0.25rem', font: '400 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>
-            <RichText text="Anillo: $p^*$ (un óptimo). Punto negro y rastro: $p_k$. Más información hacia el centro de las curvas." />
+            <RichText text={en ? "Ring: $p^*$ (an optimum). Black point and trail: $p_k$. More information toward the center of the contours." : "Anillo: $p^*$ (un óptimo). Punto negro y rastro: $p_k$. Más información hacia el centro de las curvas."} />
           </div>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0 0.25rem', textAlign: 'center' }}>
-            <RichText text="Brecha $U_k - L_k$ (escala logarítmica)" />
+            <RichText text={en ? "Gap $U_k - L_k$ (logarithmic scale)" : "Brecha $U_k - L_k$ (escala logarítmica)"} />
           </div>
-          <LineChart series={gaps} x={{ domain: [0, N], label: 'iteración k' }} y={{ domain: [1e-10, 2], log: true }} height={narrow ? 150 : 170} marker={step} endDots={false} hover={false} />
+          <LineChart series={gaps} x={{ domain: [0, N], label: en ? 'iteration k' : 'iteración k' }} y={{ domain: [1e-10, 2], log: true }} height={narrow ? 150 : 170} marker={step} endDots={false} hover={false} />
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.5rem' }}>
           <div>
             <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
-              <RichText text="Cuánto rinde cada entrada: $D_k(x) = D(W(\cdot\mid x)\,\|\,q_k)$ frente a $L_k$" />
+              <RichText text={en ? "Contribution of each input: $D_k(x) = D(W(\\cdot\\mid x)\\,\\|\\,q_k)$ versus $L_k$" : "Cuánto rinde cada entrada: $D_k(x) = D(W(\\cdot\\mid x)\\,\\|\\,q_k)$ frente a $L_k$"} />
             </div>
-            <svg viewBox={`0 0 ${BW} ${BH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Barras con la divergencia de cada fila del canal respecto a la salida actual">
+            <svg viewBox={`0 0 ${BW} ${BH}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Bars showing the divergence of each channel row from the current output" : "Barras con la divergencia de cada fila del canal respecto a la salida actual"}>
               <text x={11} y={yMid} fontSize={10.5} fill="var(--viz-text)" textAnchor="middle" transform={`rotate(-90 11 ${yMid})`}>
                 D − L (bits)
               </text>
@@ -307,19 +309,19 @@ export default function BlahutArimotoSteps() {
               <line x1={bx0} x2={bx1} y1={yMid} y2={yMid} stroke="var(--viz-5)" strokeWidth={2} />
             </svg>
             <div style={{ margin: '0.1rem 0 0 0.25rem', font: '400 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>
-              <RichText text="Línea magenta = $L_k$. Bajo cada barra: $p_k(x)$ y el factor ×$2^{D_k(x)-L_k}$ del paso siguiente (mayor que 1 si la barra sube)." />
+              <RichText text={en ? "Magenta line = $L_k$. Below each bar: $p_k(x)$ and the factor ×$2^{D_k(x)-L_k}$ for the next step (greater than 1 if the bar rises)." : "Línea magenta = $L_k$. Bajo cada barra: $p_k(x)$ y el factor ×$2^{D_k(x)-L_k}$ del paso siguiente (mayor que 1 si la barra sube)."} />
             </div>
           </div>
           <div>
             <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0 0.25rem', textAlign: 'center' }}>
-              <RichText text="Cotas de $C$ en cada iteración (bits)" />
+              <RichText text={en ? "Bounds on $C$ at each iteration (bits)" : "Cotas de $C$ en cada iteración (bits)"} />
             </div>
-            <LineChart series={bounds} x={{ domain: [0, N], label: 'iteración k' }} y={{ domain: [yLo, yHi] }} height={narrow ? 190 : 230} marker={step} endDots={false} hover={false} />
+            <LineChart series={bounds} x={{ domain: [0, N], label: en ? 'iteration k' : 'iteración k' }} y={{ domain: [yLo, yHi] }} height={narrow ? 190 : 230} marker={step} endDots={false} hover={false} />
           </div>
         </div>
       </div>
       <div style={{ marginTop: '0.5rem' }}>
-        <Player stepper={stepper} label={(s) => `k = ${s}`} />
+        <Player locale={locale} stepper={stepper} label={(s) => `k = ${s}`} />
       </div>
     </Widget>
   );

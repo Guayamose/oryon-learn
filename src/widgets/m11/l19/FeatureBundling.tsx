@@ -66,7 +66,8 @@ function bundle(K: number) {
   return { bundles, conflicts, trace };
 }
 
-export default function FeatureBundling() {
+export default function FeatureBundling({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(640, 260);
   const [K, setK] = useState(0);
@@ -117,29 +118,29 @@ export default function FeatureBundling() {
         stepper.setPlaying(false);
         stepper.setStep(F);
       }}
-      hint="Reproduce el algoritmo voraz paso a paso. Después sube K, el número de conflictos tolerados por grupo."
+      hint={en ? "Play the greedy algorithm step by step. Then increase K, the conflicts tolerated per bundle." : "Reproduce el algoritmo voraz paso a paso. Después sube K, el número de conflictos tolerados por grupo."}
       controls={
         <>
-          <Player stepper={stepper} label={(st) => (st === 0 ? 'inicio' : `variable ${st} de ${F}: ${NAMES[res.trace[st - 1].f]}`)} />
-          <Slider label="Conflictos tolerados $K$" value={K} min={0} max={6} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Player stepper={stepper} label={(st) => (st === 0 ? (en ? 'start' : 'inicio') : `${en ? 'feature' : 'variable'} ${st} ${en ? 'of' : 'de'} ${F}: ${NAMES[res.trace[st - 1].f]}`)} />
+          <Slider label={en ? "Tolerated conflicts $K$" : "Conflictos tolerados $K$"} value={K} min={0} max={6} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Orden de búsqueda (por grado)" value={ORDER.map((j) => NAMES[j]).join(', ')} />
-          <Readout label="Grupos" value={`${done ? res.bundles.length : nB} (de ${F} variables)`} emphasis />
-          <Readout label="Coste de un histograma: filas × columnas" value={`${ROWS} × ${F} = ${ROWS * F} → ${ROWS} × ${res.bundles.length} = ${ROWS * res.bundles.length}`} />
-          <Readout label="Filas con conflicto (información perdida)" value={String(res.conflicts.reduce((a, b) => a + b, 0))} />
+          <Readout label={en ? "Search order (by degree)" : "Orden de búsqueda (por grado)"} value={ORDER.map((j) => NAMES[j]).join(', ')} />
+          <Readout label={en ? "Bundles" : "Grupos"} value={`${done ? res.bundles.length : nB} (${en ? 'of' : 'de'} ${F} ${en ? 'features' : 'variables'})`} emphasis />
+          <Readout label={en ? "Histogram cost: rows × columns" : "Coste de un histograma: filas × columnas"} value={`${ROWS} × ${F} = ${ROWS * F} → ${ROWS} × ${res.bundles.length} = ${ROWS * res.bundles.length}`} />
+          <Readout label={en ? "Rows with conflict (information lost)" : "Filas con conflicto (información perdida)"} value={String(res.conflicts.reduce((a, b) => a + b, 0))} />
           <Callout tone={cur && cur.cnt > 0 ? 'warn' : 'info'}>
             <RichText
               text={
                 !cur
-                  ? 'Las aristas unen variables que alguna vez son no nulas en la misma fila; el número es cuántas filas comparten. Agrupar sin conflictos es colorear el grafo: variables unidas no pueden ir en el mismo grupo.'
+                  ? (en ? 'Edges connect features that are ever nonzero in the same row; the number counts shared rows. Conflict-free bundling is graph coloring: connected features cannot share a bundle.' : 'Las aristas unen variables que alguna vez son no nulas en la misma fila; el número es cuántas filas comparten. Agrupar sin conflictos es colorear el grafo: variables unidas no pueden ir en el mismo grupo.')
                   : cur.cnt > 0
-                    ? `${NAMES[cur.f]} entra en el grupo ${cur.to + 1} aunque choca con él en ${cur.cnt} fila${cur.cnt > 1 ? 's' : ''}: lo permite $K = ${K}$. En esas filas el valor fusionado solo puede decir una de las dos variables.`
+                    ? (en ? `${NAMES[cur.f]} enters bundle ${cur.to + 1} despite conflicting in ${cur.cnt} row${cur.cnt > 1 ? 's' : ''}: $K = ${K}$ allows it. In those rows the merged value can identify only one feature.` : `${NAMES[cur.f]} entra en el grupo ${cur.to + 1} aunque choca con él en ${cur.cnt} fila${cur.cnt > 1 ? 's' : ''}: lo permite $K = ${K}$. En esas filas el valor fusionado solo puede decir una de las dos variables.`)
                     : s === 1
-                      ? `${NAMES[cur.f]}, la de mayor grado, abre el primer grupo.`
-                      : `${NAMES[cur.f]} va al grupo ${cur.to + 1}${cur.to === nB - 1 && res.trace.slice(0, s - 1).every((t) => t.to !== cur.to) ? ', que abre nuevo: choca con todos los grupos anteriores' : ': no comparte ninguna fila no nula con él'}.`
+                      ? (en ? `${NAMES[cur.f]}, with highest degree, opens the first bundle.` : `${NAMES[cur.f]}, la de mayor grado, abre el primer grupo.`)
+                      : (en ? `${NAMES[cur.f]} goes to bundle ${cur.to + 1}${cur.to === nB - 1 && res.trace.slice(0, s - 1).every((t) => t.to !== cur.to) ? ', opening it because it conflicts with all previous bundles' : ': it shares no nonzero row with it'}.` : `${NAMES[cur.f]} va al grupo ${cur.to + 1}${cur.to === nB - 1 && res.trace.slice(0, s - 1).every((t) => t.to !== cur.to) ? ', que abre nuevo: choca con todos los grupos anteriores' : ': no comparte ninguna fila no nula con él'}.`)
               }
             />
           </Callout>
@@ -148,8 +149,8 @@ export default function FeatureBundling() {
     >
       <div ref={ref} style={{ minWidth: 0, display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${gw}fr) minmax(0, ${mw}fr)`, gap: 16 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Grafo de conflictos (color = grupo)</div>
-          <svg viewBox={`0 0 ${gw} ${gh}`} width={gw} height={gh} role="img" aria-label="Grafo de conflictos entre variables" style={{ display: 'block', maxWidth: '100%' }}>
+          <div style={panelTitle}>{en ? 'Conflict graph (color = bundle)' : 'Grafo de conflictos (color = grupo)'}</div>
+          <svg viewBox={`0 0 ${gw} ${gh}`} width={gw} height={gh} role="img" aria-label={en ? "Conflict graph between features" : "Grafo de conflictos entre variables"} style={{ display: 'block', maxWidth: '100%' }}>
             {CONF.flatMap((row, i) =>
               row.map((c, j) => {
                 if (j <= i || c === 0) return null;
@@ -184,8 +185,8 @@ export default function FeatureBundling() {
           </svg>
         </div>
         <div style={{ minWidth: 0, overflowX: 'auto' }}>
-          <div style={panelTitle}>Matriz dispersa y columnas fusionadas{done ? '' : ' (al terminar)'}</div>
-          <svg viewBox={`0 0 ${70 + (F + 1 + res.bundles.length) * cellW} ${mh}`} width={70 + (F + 1 + res.bundles.length) * cellW} height={mh} role="img" aria-label="Matriz de variables y columnas agrupadas" style={{ display: 'block', maxWidth: '100%' }}>
+          <div style={panelTitle}>{en ? 'Sparse matrix and merged columns' : 'Matriz dispersa y columnas fusionadas'}{done ? '' : (en ? ' (when complete)' : ' (al terminar)')}</div>
+          <svg viewBox={`0 0 ${70 + (F + 1 + res.bundles.length) * cellW} ${mh}`} width={70 + (F + 1 + res.bundles.length) * cellW} height={mh} role="img" aria-label={en ? "Feature matrix and bundled columns" : "Matriz de variables y columnas agrupadas"} style={{ display: 'block', maxWidth: '100%' }}>
             {NAMES.map((nm, j) => (
               <SvgText key={nm} x={40 + j * cellW + cellW / 2} y={26} anchor="middle" size={9.5}>
                 {nm}

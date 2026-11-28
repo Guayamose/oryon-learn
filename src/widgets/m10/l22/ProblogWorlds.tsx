@@ -18,7 +18,8 @@ const FALSE = 'var(--ink-3)';
 const HIT = VIZ(1);
 const OUT = VIZ(8);
 
-export default function ProblogWorlds() {
+export default function ProblogWorlds({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [probs, setProbs] = useState<number[]>(PL_DEFAULT);
   const [query, setQuery] = useState<Q>('db');
   const [evid, setEvid] = useState<E>('ninguna');
@@ -44,10 +45,10 @@ export default function ProblogWorlds() {
     setSorted(true);
   };
   const evLabel: Record<E, string> = {
-    ninguna: 'ninguna',
-    app0: 'app no comprometida',
-    app1: 'app comprometida',
-    db1: 'db comprometida',
+    ninguna: en ? 'none' : 'ninguna',
+    app0: en ? 'app not compromised' : 'app no comprometida',
+    app1: en ? 'app compromised' : 'app comprometida',
+    db1: en ? 'db compromised' : 'db comprometida',
   };
 
   const cols = narrow ? '18px repeat(4, minmax(0, 0.7fr)) 30px minmax(0, 2fr)' : '26px repeat(4, minmax(0, 1fr)) minmax(0, 1.1fr) minmax(0, 1.6fr)';
@@ -55,27 +56,28 @@ export default function ProblogWorlds() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cada fila es un mundo: una elección de los cuatro hechos. Mueve una probabilidad y mira qué filas cambian de peso; añade evidencia y mira cuáles se descartan."
+      hint={en ? 'Each row is a world: a choice of the four facts. Change a probability to see which row weights change; add evidence to see which are discarded.' : 'Cada fila es un mundo: una elección de los cuatro hechos. Mueve una probabilidad y mira qué filas cambian de peso; añade evidencia y mira cuáles se descartan.'}
       controls={
         <>
             {PL_FACTS.map((f, j) => (
               <Slider key={f} label={`${f}`} value={probs[j]} min={0} max={1} step={0.05} onChange={(v) => setProbs(probs.map((p, k) => (k === j ? v : p)))} format={(v) => num(v, 2)} />
             ))}
-            <Segmented label="Consulta" value={query} onChange={setQuery} options={[{ value: 'app', label: 'comp(app)' }, { value: 'db', label: 'comp(db)' }]} />
+            <Segmented label={en ? 'Query' : 'Consulta'} value={query} onChange={setQuery} options={[{ value: 'app', label: 'comp(app)' }, { value: 'db', label: 'comp(db)' }]} />
             <Segmented
-              label="Evidencia"
+              label={en ? 'Evidence' : 'Evidencia'}
               value={evid}
               onChange={setEvid}
               options={[
-                { value: 'ninguna', label: 'ninguna' },
-                { value: 'app0', label: 'app = falso' },
-                { value: 'app1', label: 'app = cierto' },
-                { value: 'db1', label: 'db = cierto' },
+                { value: 'ninguna', label: en ? 'none' : 'ninguna' },
+                { value: 'app0', label: en ? 'app = false' : 'app = falso' },
+                { value: 'app1', label: en ? 'app = true' : 'app = cierto' },
+                { value: 'db1', label: en ? 'db = true' : 'db = cierto' },
               ]}
             />
-            <Toggle label="Ordenar por probabilidad" checked={sorted} onChange={setSorted} />
+            <Toggle label={en ? 'Sort by probability' : 'Ordenar por probabilidad'} checked={sorted} onChange={setSorted} />
         </>
       }
       readouts={
@@ -83,19 +85,19 @@ export default function ProblogWorlds() {
           <Readout label={`P(comp(${query}))`} value={num(pQ, 4)} color={HIT} emphasis={evid === 'ninguna'} />
           {evid !== 'ninguna' && (
             <>
-              <Readout label={`P(evidencia: ${evLabel[evid]})`} value={num(pE, 4)} />
-              <Readout label={`P(comp(${query}) | evidencia)`} value={pE > 0 ? num(pQE / pE, 4) : 'indefinida'} color={HIT} emphasis />
+              <Readout label={`P(${en ? 'evidence' : 'evidencia'}: ${evLabel[evid]})`} value={num(pE, 4)} />
+              <Readout label={`P(comp(${query}) | ${en ? 'evidence' : 'evidencia'})`} value={pE > 0 ? num(pQE / pE, 4) : (en ? 'undefined' : 'indefinida')} color={HIT} emphasis />
             </>
           )}
-          <Readout label="Mundos que hacen cierta la consulta" value={`${nTrue} de ${evid === 'ninguna' ? 16 : worlds.filter(consistent).length}`} />
+          <Readout label={en ? 'Worlds satisfying the query' : 'Mundos que hacen cierta la consulta'} value={`${nTrue} ${en ? 'of' : 'de'} ${evid === 'ninguna' ? 16 : worlds.filter(consistent).length}`} />
           {query === 'db' && evid === 'ninguna' && (
             <Callout tone="info">
-              <RichText text={`Las dos demostraciones de comp(db) suman ${num(probs[0] * probs[2], 3)} + ${num(probs[0] * probs[1] * probs[3], 3)} = ${num(probs[0] * probs[2] + probs[0] * probs[1] * probs[3], 3)}, más que ${num(pQ, 3)}: los mundos donde se cumplen las dos se contarían dos veces.`} />
+              <RichText text={en ? `The two proofs of comp(db) sum to ${num(probs[0] * probs[2], 3)} + ${num(probs[0] * probs[1] * probs[3], 3)} = ${num(probs[0] * probs[2] + probs[0] * probs[1] * probs[3], 3)}, more than ${num(pQ, 3)}: worlds satisfying both would be counted twice.` : `Las dos demostraciones de comp(db) suman ${num(probs[0] * probs[2], 3)} + ${num(probs[0] * probs[1] * probs[3], 3)} = ${num(probs[0] * probs[2] + probs[0] * probs[1] * probs[3], 3)}, más que ${num(pQ, 3)}: los mundos donde se cumplen las dos se contarían dos veces.`} />
             </Callout>
           )}
           {evid === 'db1' && query === 'app' && (
             <Callout tone="info">
-              <RichText text={`Saber que la base de datos cayó sube $P(\\text{comp(app)})$ de ${num(pQ, 3)} a ${num(pQE / pE, 3)}: razonamiento de efecto a causa, que ninguna regla del programa escribe.`} />
+              <RichText text={en ? `Knowing that the database fell raises $P(\\text{comp(app)})$ from ${num(pQ, 3)} to ${num(pQE / pE, 3)}: reasoning from effect to cause, which no program rule explicitly states.` : `Saber que la base de datos cayó sube $P(\\text{comp(app)})$ de ${num(pQ, 3)} a ${num(pQE / pE, 3)}: razonamiento de efecto a causa, que ninguna regla del programa escribe.`} />
             </Callout>
           )}
         </>
@@ -113,8 +115,8 @@ export default function ProblogWorlds() {
               {s}
             </span>
           ))}
-          <span>{narrow ? 'M' : 'modelo'}</span>
-          <span>P(mundo)</span>
+          <span>{narrow ? 'M' : (en ? 'model' : 'modelo')}</span>
+          <span>P({en ? 'world' : 'mundo'})</span>
         </div>
         <div style={{ display: 'grid', gap: 2 }}>
           {list.map((w) => {
@@ -159,7 +161,7 @@ export default function ProblogWorlds() {
           })}
         </div>
         <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-2)', marginTop: 6 }}>
-          ✓ hecho elegido, ✗ hecho descartado. {narrow ? '«M»' : '«Modelo»'}: máquinas comprometidas en el modelo mínimo de ese mundo{narrow ? ' (w = web, a = app, d = db)' : ''}. Filas azules: hacen cierta la consulta{evid !== 'ninguna' ? '; filas tenues: contradicen la evidencia y se descartan' : ''}.
+          {en ? `✓ selected fact, ✗ discarded fact. ${narrow ? '“M”' : '“Model”'}: compromised machines in that world's least model${narrow ? ' (w = web, a = app, d = db)' : ''}. Blue rows satisfy the query${evid !== 'ninguna' ? '; dim rows contradict the evidence and are discarded' : ''}.` : `✓ hecho elegido, ✗ hecho descartado. ${narrow ? '«M»' : '«Modelo»'}: máquinas comprometidas en el modelo mínimo de ese mundo${narrow ? ' (w = web, a = app, d = db)' : ''}. Filas azules: hacen cierta la consulta${evid !== 'ninguna' ? '; filas tenues: contradicen la evidencia y se descartan' : ''}.`}
         </div>
       </div>
     </Widget>

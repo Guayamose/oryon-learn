@@ -34,7 +34,8 @@ export function layerNormGeometry(factor: number, shift: number, eps: number, ga
 }
 
 /** Proyección por características y círculo afín de LayerNorm en tres dimensiones. */
-export default function LayerNormSphere() {
+export default function LayerNormSphere({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [factor, setFactor] = useState(1);
   const [shift, setShift] = useState(0.5);
   const [epsilon, setEpsilon] = useState('0.2');
@@ -53,37 +54,37 @@ export default function LayerNormSphere() {
   };
 
   return <Widget layout="bottom"
-    hint="Cambia el factor y el desplazamiento, ajusta ε y deforma el círculo con γ y β. Arrastra la escena para girarla."
+    hint={en ? 'Change factor and shift, adjust ε, and deform the circle with γ and β. Drag the scene to rotate.' : 'Cambia el factor y el desplazamiento, ajusta ε y deforma el círculo con γ y β. Arrastra la escena para girarla.'}
     onReset={() => { setFactor(1); setShift(0.5); setEpsilon('0.2'); setGamma(DEFAULT_GAMMA); setBeta(DEFAULT_BETA); }}
     controls={<>
-      <Slider label="Factor del vector c" min={-2} max={2} step={0.1} value={factor} onChange={setFactor} format={v => num(v, 1)} />
-      <Slider label="Desplazamiento común b" min={-1} max={1} step={0.1} value={shift} onChange={setShift} format={v => num(v, 1)} />
-      <Select label="Estabilizador ε" value={epsilon} onChange={setEpsilon} options={[
-        { value: '0', label: '0' }, { value: '0.00001', label: '0,00001' },
-        { value: '0.01', label: '0,01' }, { value: '0.2', label: '0,2' }, { value: '1', label: '1' },
+      <Slider label={en ? 'Vector factor c' : 'Factor del vector c'} min={-2} max={2} step={0.1} value={factor} onChange={setFactor} format={v => num(v, 1)} />
+      <Slider label={en ? 'Common shift b' : 'Desplazamiento común b'} min={-1} max={1} step={0.1} value={shift} onChange={setShift} format={v => num(v, 1)} />
+      <Select label={en ? 'Stabilizer ε' : 'Estabilizador ε'} value={epsilon} onChange={setEpsilon} options={[
+        { value: '0', label: '0' }, { value: '0.00001', label: en ? '0.00001' : '0,00001' },
+        { value: '0.01', label: en ? '0.01' : '0,01' }, { value: '0.2', label: en ? '0.2' : '0,2' }, { value: '1', label: '1' },
       ]} />
-      {([0, 1, 2] as const).map(i => <Slider key={'g' + i} label={'Escala γ' + (i + 1)} min={-1.5} max={1.5} step={0.1} value={gamma[i]} onChange={v => setGamma(g => update(g, i, v))} format={v => num(v, 1)} />)}
-      {([0, 1, 2] as const).map(i => <Slider key={'b' + i} label={'Desplazamiento β' + (i + 1)} min={-0.5} max={0.5} step={0.1} value={beta[i]} onChange={v => setBeta(b => update(b, i, v))} format={v => num(v, 1)} />)}
+      {([0, 1, 2] as const).map(i => <Slider key={'g' + i} label={(en ? 'Scale γ' : 'Escala γ') + (i + 1)} min={-1.5} max={1.5} step={0.1} value={gamma[i]} onChange={v => setGamma(g => update(g, i, v))} format={v => num(v, 1)} />)}
+      {([0, 1, 2] as const).map(i => <Slider key={'b' + i} label={(en ? 'Shift β' : 'Desplazamiento β') + (i + 1)} min={-0.5} max={0.5} step={0.1} value={beta[i]} onChange={v => setBeta(b => update(b, i, v))} format={v => num(v, 1)} />)}
     </>}
     readouts={<>
-      <Readout label="Entrada x" value={vector(x)} />
-      <Readout label="Media de x" value={display(mean)} />
-      <Readout label="Varianza de x" value={display(variance)} />
-      <Readout label="Radio de x̂" value={radius === null ? 'Indefinido' : display(radius)} emphasis />
-      <Readout label="Vector normalizado x̂" value={normalized ? vector(normalized) : 'Indefinido'} />
-      <Readout label="Salida γ⊙x̂ + β" value={output ? vector(output) : 'Indefinida'} />
+      <Readout label={en ? 'Input x' : 'Entrada x'} value={vector(x)} />
+      <Readout label={en ? 'Mean of x' : 'Media de x'} value={display(mean)} />
+      <Readout label={en ? 'Variance of x' : 'Varianza de x'} value={display(variance)} />
+      <Readout label={en ? 'Radius of x̂' : 'Radio de x̂'} value={radius === null ? (en ? 'Undefined' : 'Indefinido') : display(radius)} emphasis />
+      <Readout label={en ? 'Normalized vector x̂' : 'Vector normalizado x̂'} value={normalized ? vector(normalized) : (en ? 'Undefined' : 'Indefinido')} />
+      <Readout label={en ? 'Output γ⊙x̂ + β' : 'Salida γ⊙x̂ + β'} value={output ? vector(output) : (en ? 'Undefined' : 'Indefinida')} />
     </>}
   >
     <div style={{ padding: '0.4rem 0.55rem', color: 'var(--ink-2)' }}>
-      <p style={{ margin: '0 0 0.6rem' }}>Un ejemplo tiene tres características: x = c·(1, 0,3, −0,8) + b·(1, 1, 1). Centrar equivale a proyectarlo sobre el plano ortogonal a (1, 1, 1); después se divide entre √(v + ε) y se aplica el afín por característica.</p>
+      <p style={{ margin: '0 0 0.6rem' }}>{en ? 'One example has three features: x = c·(1, 0.3, −0.8) + b·(1, 1, 1). Centering projects it onto the plane orthogonal to (1, 1, 1); it is then divided by √(v + ε) and the per-feature affine transform is applied.' : 'Un ejemplo tiene tres características: x = c·(1, 0,3, −0,8) + b·(1, 1, 1). Centrar equivale a proyectarlo sobre el plano ortogonal a (1, 1, 1); después se divide entre √(v + ε) y se aplica el afín por característica.'}</p>
       <Legend items={[
-        { label: 'Entrada x', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'Proyección centrada', color: 'var(--viz-2)', kind: 'line' },
-        { label: 'Normalizada x̂', color: 'var(--viz-3)', kind: 'line' },
-        { label: 'Salida afín y', color: 'var(--viz-4)', kind: 'line' },
-        { label: 'Imagen afín del círculo', color: 'var(--viz-5)', kind: 'line' },
+        { label: en ? 'Input x' : 'Entrada x', color: 'var(--viz-1)', kind: 'line' },
+        { label: en ? 'Centered projection' : 'Proyección centrada', color: 'var(--viz-2)', kind: 'line' },
+        { label: en ? 'Normalized x̂' : 'Normalizada x̂', color: 'var(--viz-3)', kind: 'line' },
+        { label: en ? 'Affine output y' : 'Salida afín y', color: 'var(--viz-4)', kind: 'line' },
+        { label: en ? 'Affine image of circle' : 'Imagen afín del círculo', color: 'var(--viz-5)', kind: 'line' },
       ]} />
-      <Scene3D height={320} camera={[3.9, 2.6, 4.55]} extent={1} grid={false} ariaLabel="Vectores de entrada, proyección, normalización y salida afín, con círculo y su imagen elíptica">
+      <Scene3D height={320} camera={[3.9, 2.6, 4.55]} extent={1} grid={false} ariaLabel={en ? 'Input, projection, normalization and affine output vectors with circle and its elliptical image' : 'Vectores de entrada, proyección, normalización y salida afín, con círculo y su imagen elíptica'}>
         <group scale={sceneScale}>
           <Arrow3D to={x} color={colors.viz[0]} width={0.035} />
           <Arrow3D to={centered} color={colors.viz[1]} width={0.035} />
@@ -95,10 +96,10 @@ export default function LayerNormSphere() {
           {output && <Points3D points={[output]} color={colors.viz[3]} size={0.07} />}
         </group>
       </Scene3D>
-      <p style={{ fontSize: 'var(--text-xs)', margin: '0.3rem 0 0.6rem' }}>El círculo gris está en el plano centrado y corresponde al radio de la entrada actual. La curva de color es la imagen del círculo al aplicar γ⊙x̂ + β; puede degenerar en un segmento o un punto. Los vectores parten del origen y pueden solaparse. Para encajar la escena, todos los objetos comparten una escala que puede cambiar con los controles. Compara las lecturas numéricas para valorar tamaños entre estados.</p>
-      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0' }}>El radio exacto es √(3v/(v + ε)), con v = ‖x − media(x)‖²/3. Solo vale √3 para v &gt; 0 y ε = 0. Con ε positivo disminuye al reducir el factor; si c = 0 y ε &gt; 0, la entrada es constante, x̂ = 0 y la salida es β.</p>
-      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0 0' }}>El desplazamiento común se cancela exactamente. Con ε = 0 y c distinto de cero, cambiar su magnitud no cambia la normalización, pero un factor negativo invierte su dirección. Con ε positivo, cambiar la magnitud también cambia el radio. Si ε = 0 y c = 0, la varianza es cero y LayerNorm no está definido.</p>
-      {!defined && <p role="status" style={{ color: 'var(--ink)', margin: '0.7rem 0 0', fontWeight: 600 }}>Varianza y ε son cero: no existe salida normalizada. Cambia el factor o selecciona ε positivo.</p>}
+      <p style={{ fontSize: 'var(--text-xs)', margin: '0.3rem 0 0.6rem' }}>{en ? 'The gray circle lies in the centered plane and has the current input radius. The colored curve is the circle’s image under γ⊙x̂ + β; it can degenerate to a segment or point. Vectors start at the origin and can overlap. To fit the scene, all objects share a scale that can change with controls. Compare numeric readouts for sizes across states.' : 'El círculo gris está en el plano centrado y corresponde al radio de la entrada actual. La curva de color es la imagen del círculo al aplicar γ⊙x̂ + β; puede degenerar en un segmento o un punto. Los vectores parten del origen y pueden solaparse. Para encajar la escena, todos los objetos comparten una escala que puede cambiar con los controles. Compara las lecturas numéricas para valorar tamaños entre estados.'}</p>
+      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0' }}>{en ? 'The exact radius is √(3v/(v + ε)), with v = ‖x − mean(x)‖²/3. It equals √3 only for v > 0 and ε = 0. With positive ε it decreases as the factor shrinks; if c = 0 and ε > 0, input is constant, x̂ = 0 and output is β.' : 'El radio exacto es √(3v/(v + ε)), con v = ‖x − media(x)‖²/3. Solo vale √3 para v > 0 y ε = 0. Con ε positivo disminuye al reducir el factor; si c = 0 y ε > 0, la entrada es constante, x̂ = 0 y la salida es β.'}</p>
+      <p style={{ fontSize: 'var(--text-sm)', margin: '0.5rem 0 0' }}>{en ? 'The common shift cancels exactly. With ε = 0 and nonzero c, changing its magnitude does not change normalization, but a negative factor reverses direction. With positive ε, changing magnitude also changes radius. If ε = 0 and c = 0, variance is zero and LayerNorm is undefined.' : 'El desplazamiento común se cancela exactamente. Con ε = 0 y c distinto de cero, cambiar su magnitud no cambia la normalización, pero un factor negativo invierte su dirección. Con ε positivo, cambiar la magnitud también cambia el radio. Si ε = 0 y c = 0, la varianza es cero y LayerNorm no está definido.'}</p>
+      {!defined && <p role="status" style={{ color: 'var(--ink)', margin: '0.7rem 0 0', fontWeight: 600 }}>{en ? 'Variance and ε are zero: no normalized output exists. Change the factor or select positive ε.' : 'Varianza y ε son cero: no existe salida normalizada. Cambia el factor o selecciona ε positivo.'}</p>}
     </div>
   </Widget>;
 }

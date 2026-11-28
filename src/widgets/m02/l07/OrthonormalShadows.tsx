@@ -20,6 +20,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { C, num, fixU, r9, r9v, RightAngleMark, chipStyle, chipActive } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Coordenadas como sombras.
@@ -37,7 +39,9 @@ const PRESETS = [
   { name: 'Oblicua', skew: 35, len: 1 },
 ];
 
-export default function OrthonormalShadows() {
+export default function OrthonormalShadows({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [theta, setTheta] = useState(25);
   const [skew, setSkew] = useState(0);
   const [len2, setLen2] = useState(1);
@@ -81,7 +85,8 @@ export default function OrthonormalShadows() {
 
   return (
     <Widget
-      hint="Arrastra $\vb{v}$ y gira la base desde la punta de $\vb{b}_1$. Luego deforma la base con los deslizadores."
+      locale={locale}
+      hint={english ? 'Drag $\\vb{v}$ and rotate the basis from the tip of $\\vb{b}_1$. Then deform the basis with the sliders.' : 'Arrastra $\\vb{v}$ y gira la base desde la punta de $\\vb{b}_1$. Luego deforma la base con los deslizadores.'}
       onReset={reset}
       controls={
         <>
@@ -98,37 +103,37 @@ export default function OrthonormalShadows() {
                   if (p.skew !== 0) setShowCoords(true);
                 }}
               >
-                {p.name}
+                {english ? ['Orthonormal', 'Orthogonal, non-unit', 'Oblique'][i] : p.name}
               </button>
             ))}
           </div>
-          <Slider label="Giro de la base" value={theta} min={-180} max={180} step={1} onChange={setTheta} format={(x) => `${x.toFixed(0)}°`} color={C.b1} />
-          <ControlGroup title="Deformar la base">
-            <Slider label="Desviación del ángulo recto" value={skew} min={-50} max={50} step={1} onChange={setSkew} format={(x) => `${x.toFixed(0)}°`} color={C.b2} />
-            <Slider label="Longitud de $\vb{b}_2$" value={len2} min={0.4} max={2} step={0.05} onChange={setLen2} color={C.b2} />
+          <Slider label={english ? 'Basis rotation' : 'Giro de la base'} value={theta} min={-180} max={180} step={1} onChange={setTheta} format={(x) => `${x.toFixed(0)}°`} color={C.b1} />
+          <ControlGroup title={english ? 'Deform the basis' : 'Deformar la base'}>
+            <Slider label={english ? 'Deviation from right angle' : 'Desviación del ángulo recto'} value={skew} min={-50} max={50} step={1} onChange={setSkew} format={(x) => `${x.toFixed(0)}°`} color={C.b2} />
+            <Slider label={english ? 'Length of $\\vb{b}_2$' : 'Longitud de $\\vb{b}_2$'} value={len2} min={0.4} max={2} step={0.05} onChange={setLen2} color={C.b2} />
           </ControlGroup>
-          <Toggle label="Coordenadas verdaderas" checked={showCoords} onChange={setShowCoords} />
+          <Toggle label={english ? 'True coordinates' : 'Coordenadas verdaderas'} checked={showCoords} onChange={setShowCoords} />
         </>
       }
       readouts={
         <>
-          <LiveTex tex={`\\mat{G} = \\begin{bmatrix} ${num(g11, 2)} & ${num(g12, 2)} \\\\ ${num(g12, 2)} & ${num(g22, 2)} \\end{bmatrix}`} caption="Matriz de Gram, $g_{ij} = \inner{\vb{b}_i}{\vb{b}_j}$" />
-          <ControlGroup title="Sombras y coordenadas">
-            <Readout label="$\inner{\vb{v}}{\vb{b}_1}$ y $c_1$" value={`${fixU(s1, 2)} | ${fixU(c1, 2)}`} color={C.b1} />
-            <Readout label="$\inner{\vb{v}}{\vb{b}_2}$ y $c_2$" value={`${fixU(s2, 2)} | ${fixU(c2, 2)}`} color={C.b2} />
+          <LiveTex tex={`\\mat{G} = \\begin{bmatrix} ${num(g11, 2)} & ${num(g12, 2)} \\\\ ${num(g12, 2)} & ${num(g22, 2)} \\end{bmatrix}`} caption={english ? 'Gram matrix, $g_{ij} = \\inner{\\vb{b}_i}{\\vb{b}_j}$' : 'Matriz de Gram, $g_{ij} = \\inner{\\vb{b}_i}{\\vb{b}_j}$'} />
+          <ControlGroup title={english ? 'Shadows and coordinates' : 'Sombras y coordenadas'}>
+            <Readout label={english ? '$\\inner{\\vb{v}}{\\vb{b}_1}$ and $c_1$' : '$\\inner{\\vb{v}}{\\vb{b}_1}$ y $c_1$'} value={`${fixU(s1, 2)} | ${fixU(c1, 2)}`} color={C.b1} />
+            <Readout label={english ? '$\\inner{\\vb{v}}{\\vb{b}_2}$ and $c_2$' : '$\\inner{\\vb{v}}{\\vb{b}_2}$ y $c_2$'} value={`${fixU(s2, 2)} | ${fixU(c2, 2)}`} color={C.b2} />
           </ControlGroup>
-          <Readout label="Error de la suma de sombras" value={fixU(err, 3)} color={C.y} emphasis />
+          <Readout label={english ? 'Error in sum of shadows' : 'Error de la suma de sombras'} value={fixU(err, 3)} color={C.y} emphasis />
           <ControlGroup title="Parseval">
             <Readout label="$\norm{\vb{v}}^2$" value={fixU(nv2, 3)} />
             <Readout label="$\inner{\vb{v}}{\vb{b}_1}^2 + \inner{\vb{v}}{\vb{b}_2}^2$" value={fixU(pars, 3)} />
           </ControlGroup>
           {orthonormal ? (
             <Callout tone="good">
-              <RichText text="Base ortonormal: $\mat{G} = \mat{I}$, las sombras son las coordenadas y se cumple Parseval." />
+              <RichText text={english ? 'Orthonormal basis: $\\mat{G} = \\mat{I}$, shadows are coordinates and Parseval holds.' : 'Base ortonormal: $\\mat{G} = \\mat{I}$, las sombras son las coordenadas y se cumple Parseval.'} />
             </Callout>
           ) : (
             <Callout tone="warn">
-              <RichText text={Math.abs(skew) < 1e-9 ? 'Ortogonal pero no unitaria: el término $\\inner{\\vb{v}}{\\vb{b}_2}\\vb{b}_2$ sale multiplicado por $\\norm{\\vb{b}_2}^2$. La coordenada verdadera es $c_2 = \\inner{\\vb{v}}{\\vb{b}_2}/\\norm{\\vb{b}_2}^2$.' : 'Base oblicua: $\\mat{G} \\neq \\mat{I}$ y las sombras ya no son coordenadas. Las verdaderas resuelven $\\mat{G}\\vb{c} = (\\inner{\\vb{v}}{\\vb{b}_i})_i$.'} />
+              <RichText text={Math.abs(skew) < 1e-9 ? (english ? 'Orthogonal but non-unit: the term $\\inner{\\vb{v}}{\\vb{b}_2}\\vb{b}_2$ is multiplied by $\\norm{\\vb{b}_2}^2$. The true coordinate is $c_2 = \\inner{\\vb{v}}{\\vb{b}_2}/\\norm{\\vb{b}_2}^2$.' : 'Ortogonal pero no unitaria: el término $\\inner{\\vb{v}}{\\vb{b}_2}\\vb{b}_2$ sale multiplicado por $\\norm{\\vb{b}_2}^2$. La coordenada verdadera es $c_2 = \\inner{\\vb{v}}{\\vb{b}_2}/\\norm{\\vb{b}_2}^2$.') : (english ? 'Oblique basis: $\\mat{G} \\neq \\mat{I}$ and shadows are no longer coordinates. The true coordinates solve $\\mat{G}\\vb{c} = (\\inner{\\vb{v}}{\\vb{b}_i})_i$.' : 'Base oblicua: $\\mat{G} \\neq \\mat{I}$ y las sombras ya no son coordenadas. Las verdaderas resuelven $\\mat{G}\\vb{c} = (\\inner{\\vb{v}}{\\vb{b}_i})_i$.')} />
             </Callout>
           )}
         </>
@@ -140,13 +145,13 @@ export default function OrthonormalShadows() {
             { label: '$\\vb{v}$', color: C.x, kind: 'arrow' },
             { label: '$\\inner{\\vb{v}}{\\vb{b}_1}\\vb{b}_1$', color: C.b1, kind: 'line' },
             { label: '$\\inner{\\vb{v}}{\\vb{b}_2}\\vb{b}_2$', color: C.b2, kind: 'line' },
-            { label: 'suma de sombras', color: C.result, kind: 'dot' },
+            { label: english ? 'sum of shadows' : 'suma de sombras', color: C.result, kind: 'dot' },
             ...(err > 0.02 ? [{ label: 'error', color: C.y, kind: 'dash' as const }] : []),
-            ...(showCoords ? [{ label: 'coordenadas verdaderas', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            ...(showCoords ? [{ label: english ? 'true coordinates' : 'coordenadas verdaderas', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>
-      <Plot x={[-3, 3.4]} y={[-2.4, 3.4]} grid="major" xStep={1} yStep={1} ariaLabel="Un vector, una base y las sombras del vector sobre cada vector de la base">
+      <Plot x={[-3, 3.4]} y={[-2.4, 3.4]} grid="major" xStep={1} yStep={1} ariaLabel={english ? 'A vector, a basis, and the shadows on each basis vector' : 'Un vector, una base y las sombras del vector sobre cada vector de la base'}>
         <Parametric f={(s) => r9v([Math.cos(s), Math.sin(s)])} color="var(--ink-3)" width={1} dashed />
         <InfiniteLine point={[0, 0]} direction={b1} color={C.b1} width={1} opacity={0.45} />
         <InfiniteLine point={[0, 0]} direction={b2} color={C.b2} width={1} opacity={0.45} />
@@ -181,7 +186,7 @@ export default function OrthonormalShadows() {
           r={5.5}
           label="\vb{b}_1"
           labelOffset={[Math.sin(th) * 16 - 4, Math.cos(th) * 16 - 2]}
-          name="vector b1 (gira la base)"
+          name={english ? 'vector b1 (rotate the basis)' : 'vector b1 (gira la base)'}
         />
         <DraggableVector value={v} onChange={setV} color={C.x} label="\vb{v}" snap={0.1} name="vector v" />
       </Plot>

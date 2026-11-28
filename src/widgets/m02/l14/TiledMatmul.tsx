@@ -85,7 +85,8 @@ const Op = ({ children }: { children: ReactNode }) => <div style={{ fontSize: 18
  * Producto por teselas: C_IJ = Σ_L A_IL B_LJ animado, con la reutilización de datos que lo hace rápido,
  * y los dos repartos de una capa lineal entre GPUs (por columnas y por filas).
  */
-export default function TiledMatmul() {
+export default function TiledMatmul({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('tiles');
   const [b, setB] = useState(4);
   const T = N / b;
@@ -166,36 +167,37 @@ export default function TiledMatmul() {
 
   let banner = '';
   if (mode === 'tiles') {
-    banner = `Paso ${s + 1} de ${total}: $\\mat{C}_{${I + 1}${J + 1}} \\mathrel{+}= \\mat{A}_{${I + 1}${L + 1}}\\,\\mat{B}_{${L + 1}${J + 1}}$. La tesela de $\\mat{C}$ lleva sumados ${(L + 1) * b} de los ${N} términos de cada producto escalar. Mientras se acumula, $\\mat{C}_{${I + 1}${J + 1}}$ no sale de la memoria rápida, y cada número de las teselas de $\\mat{A}$ y $\\mat{B}$ se usa ${b} veces.`;
+    banner = (en ? `Step ${s + 1} of ${total}: $\\mat{C}_{${I + 1}${J + 1}} \\mathrel{+}= \\mat{A}_{${I + 1}${L + 1}}\\,\\mat{B}_{${L + 1}${J + 1}}$. The $\\mat{C}$ tile has accumulated ${(L + 1) * b} of the ${N} terms of each dot product. While it accumulates, $\\mat{C}_{${I + 1}${J + 1}}$ stays in fast memory, and each number in the $\\mat{A}$ and $\\mat{B}$ tiles is used ${b} times.` : `Paso ${s + 1} de ${total}: $\\mat{C}_{${I + 1}${J + 1}} \\mathrel{+}= \\mat{A}_{${I + 1}${L + 1}}\\,\\mat{B}_{${L + 1}${J + 1}}$. La tesela de $\\mat{C}$ lleva sumados ${(L + 1) * b} de los ${N} términos de cada producto escalar. Mientras se acumula, $\\mat{C}_{${I + 1}${J + 1}}$ no sale de la memoria rápida, y cada número de las teselas de $\\mat{A}$ y $\\mat{B}$ se usa ${b} veces.`);
   } else if (mode === 'col') {
-    banner = 'Paralelismo por columnas: $\\mat{B} = [\\,\\mat{B}_1 \\;\\, \\mat{B}_2\\,]$ y $\\mat{A}\\mat{B} = [\\,\\mat{A}\\mat{B}_1 \\;\\, \\mat{A}\\mat{B}_2\\,]$. Cada GPU necesita una copia entera de $\\mat{A}$ (gris), calcula su mitad de columnas de $\\mat{C}$ y no tiene que hablar con la otra.';
+    banner = (en ? 'Column parallelism: $\\mat{B} = [\\,\\mat{B}_1 \\;\\, \\mat{B}_2\\,]$ and $\\mat{A}\\mat{B} = [\\,\\mat{A}\\mat{B}_1 \\;\\, \\mat{A}\\mat{B}_2\\,]$. Each GPU needs a full copy of $\\mat{A}$ (gray), computes its half of the columns of $\\mat{C}$, and does not need to communicate with the other.' : 'Paralelismo por columnas: $\\mat{B} = [\\,\\mat{B}_1 \\;\\, \\mat{B}_2\\,]$ y $\\mat{A}\\mat{B} = [\\,\\mat{A}\\mat{B}_1 \\;\\, \\mat{A}\\mat{B}_2\\,]$. Cada GPU necesita una copia entera de $\\mat{A}$ (gris), calcula su mitad de columnas de $\\mat{C}$ y no tiene que hablar con la otra.');
   } else {
-    banner = 'Paralelismo por filas: $\\mat{A} = [\\,\\mat{A}_1 \\;\\, \\mat{A}_2\\,]$ por columnas y $\\mat{B}$ por filas, así que $\\mat{A}\\mat{B} = \\mat{A}_1\\mat{B}_1 + \\mat{A}_2\\mat{B}_2$. Cada GPU calcula una matriz $n \\times n$ entera pero incompleta (cada celda de $\\mat{C}$ mezcla las dos aportaciones) y hay que sumarlas: una reducción global (all-reduce).';
+    banner = (en ? 'Row parallelism: $\\mat{A} = [\\,\\mat{A}_1 \\;\\, \\mat{A}_2\\,]$ is split by columns and $\\mat{B}$ by rows, so $\\mat{A}\\mat{B} = \\mat{A}_1\\mat{B}_1 + \\mat{A}_2\\mat{B}_2$. Each GPU computes an entire but incomplete $n \\times n$ matrix (each cell of $\\mat{C}$ mixes both contributions), and they must be added by an all-reduce.' : 'Paralelismo por filas: $\\mat{A} = [\\,\\mat{A}_1 \\;\\, \\mat{A}_2\\,]$ por columnas y $\\mat{B}$ por filas, así que $\\mat{A}\\mat{B} = \\mat{A}_1\\mat{B}_1 + \\mat{A}_2\\mat{B}_2$. Cada GPU calcula una matriz $n \\times n$ entera pero incompleta (cada celda de $\\mat{C}$ mezcla las dos aportaciones) y hay que sumarlas: una reducción global (all-reduce).');
   }
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint={mode === 'tiles' ? 'Pulsa ▶ o avanza paso a paso; cambia el tamaño de tesela $b$. Después mira los dos repartos entre GPUs.' : 'Compara qué guarda cada GPU y qué tiene que comunicar.'}
+      hint={mode === 'tiles' ? (en ? "Press ▶ or advance step by step; change the tile size $b$. Then inspect the two GPU partitions." : "Pulsa ▶ o avanza paso a paso; cambia el tamaño de tesela $b$. Después mira los dos repartos entre GPUs.") : (en ? "Compare what each GPU stores and communicates." : "Compara qué guarda cada GPU y qué tiene que comunicar.")}
       controls={
         <>
           <Segmented
-            label="Vista"
+            label={en ? "View" : "Vista"}
             value={mode}
             onChange={(v) => {
               setMode(v);
               stepper.setPlaying(false);
             }}
             options={[
-              { value: 'tiles', label: 'Teselas' },
-              { value: 'col', label: '2 GPU: columnas' },
-              { value: 'row', label: '2 GPU: filas' },
+              { value: 'tiles', label: (en ? "Tiles" : "Teselas") },
+              { value: 'col', label: (en ? "2 GPUs: columns" : "2 GPU: columnas") },
+              { value: 'row', label: (en ? "2 GPUs: rows" : "2 GPU: filas") },
             ]}
           />
           {mode === 'tiles' && (
             <Segmented
-              label="Tamaño de tesela $b$"
+              label={en ? "Tile size $b$" : "Tamaño de tesela $b$"}
               value={String(b)}
               onChange={chooseB}
               options={[2, 3, 4, 6].map((v) => ({ value: String(v), label: `${v}×${v}` }))}
@@ -206,40 +208,40 @@ export default function TiledMatmul() {
       readouts={
         mode === 'tiles' ? (
           <>
-            <Readout label="Productos de teselas $(n/b)^3$" value={`${total}`} />
-            <Readout label="Memoria rápida necesaria $3b^2$" value={`${fastWords} números`} />
-            <Readout label="Lecturas de memoria lenta" value={`${Math.round(loadsTiled)} (sin teselas: ${2 * N ** 3 + N * N})`} />
-            <Readout label="Operaciones por número leído" value={`${intensity.toFixed(2)} ≈ b`} emphasis />
+            <Readout label={en ? "Tile products $(n/b)^3$" : "Productos de teselas $(n/b)^3$"} value={`${total}`} />
+            <Readout label={en ? "Fast memory needed $3b^2$" : "Memoria rápida necesaria $3b^2$"} value={`${fastWords} ${en ? "numbers" : "números"}`} />
+            <Readout label={en ? "Slow memory reads" : "Lecturas de memoria lenta"} value={`${Math.round(loadsTiled)} (${en ? "without tiling" : "sin teselas"}: ${2 * N ** 3 + N * N})`} />
+            <Readout label={en ? "Operations per number read" : "Operaciones por número leído"} value={`${intensity.toFixed(2)} ≈ b`} emphasis />
           </>
         ) : mode === 'col' ? (
           <>
-            <Readout label="Cada GPU guarda" value={`A entera + ½ de B y de C`} />
-            <Readout label="Comunicación" value="ninguna" emphasis />
-            <Readout label="Salida" value="repartida por columnas" />
+            <Readout label={en ? "Each GPU stores" : "Cada GPU guarda"} value={(en ? `all of A + ½ of B and C` : `A entera + ½ de B y de C`)} />
+            <Readout label={en ? "Communication" : "Comunicación"} value={en ? "none" : "ninguna"} emphasis />
+            <Readout label={en ? "Output" : "Salida"} value={en ? "distributed by columns" : "repartida por columnas"} />
           </>
         ) : (
           <>
-            <Readout label="Cada GPU guarda" value="½ de A, ½ de B, C parcial" />
-            <Readout label="Comunicación" value={`all-reduce de n² = ${N * N} números`} emphasis />
-            <Readout label="Salida" value="completa en las dos GPU" />
+            <Readout label={en ? "Each GPU stores" : "Cada GPU guarda"} value={en ? "½ of A, ½ of B, partial C" : "½ de A, ½ de B, C parcial"} />
+            <Readout label={en ? "Communication" : "Comunicación"} value={`all-reduce ${en ? "of" : "de"} n² = ${N * N} ${en ? "numbers" : "números"}`} emphasis />
+            <Readout label={en ? "Output" : "Salida"} value={en ? "complete on both GPUs" : "completa en las dos GPU"} />
           </>
         )
       }
     >
       <div ref={wrapRef} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '2px 2px 4px' }}>
-        {mode === 'tiles' && <Player stepper={stepper} label={(st) => `${st + 1} / ${total}`} />}
+        {mode === 'tiles' && <Player locale={locale} stepper={stepper} label={(st) => `${st + 1} / ${total}`} />}
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'flex-start', gap: Math.max(6, Math.min(16, width / 60)) }}>
-          <Labeled tex="\mat{A}" sub={mode === 'tiles' ? 'fila de teselas $I$' : mode === 'col' ? 'copia completa en cada GPU' : 'partida por columnas'}>
+          <Labeled tex="\mat{A}" sub={mode === 'tiles' ? (en ? "tile row $I$" : "fila de teselas $I$") : mode === 'col' ? (en ? "full copy on each GPU" : "copia completa en cada GPU") : (en ? "split by columns" : "partida por columnas")}>
             {grids.A}
           </Labeled>
           <Op>
             <Tex>{'\\cdot'}</Tex>
           </Op>
-          <Labeled tex="\mat{B}" sub={mode === 'tiles' ? 'columna de teselas $J$' : mode === 'col' ? 'partida por columnas' : 'partida por filas'}>
+          <Labeled tex="\mat{B}" sub={mode === 'tiles' ? (en ? "tile column $J$" : "columna de teselas $J$") : mode === 'col' ? (en ? "split by columns" : "partida por columnas") : (en ? "split by rows" : "partida por filas")}>
             {grids.B}
           </Labeled>
           <Op>=</Op>
-          <Labeled tex="\mat{C}" sub={mode === 'tiles' ? 'fracción acumulada' : mode === 'col' ? 'cada GPU, su mitad' : 'suma de dos parciales'}>
+          <Labeled tex="\mat{C}" sub={mode === 'tiles' ? (en ? "accumulated fraction" : "fracción acumulada") : mode === 'col' ? (en ? "each GPU, its half" : "cada GPU, su mitad") : (en ? "sum of two partial results" : "suma de dos parciales")}>
             {grids.C}
           </Labeled>
         </div>
@@ -250,14 +252,14 @@ export default function TiledMatmul() {
           items={
             mode === 'tiles'
               ? [
-                  { label: 'tesela de $\\mat{A}$ en uso', color: COL.A, kind: 'area' },
-                  { label: 'tesela de $\\mat{B}$ en uso', color: COL.B, kind: 'area' },
-                  { label: '$\\mat{C}$ acumulada', color: COL.C, kind: 'area' },
+                  { label: (en ? 'tile of ' : 'tesela de ') + '$\\mat{A}$' + (en ? ' in use' : ' en uso'), color: COL.A, kind: 'area' },
+                  { label: (en ? 'tile of ' : 'tesela de ') + '$\\mat{B}$' + (en ? ' in use' : ' en uso'), color: COL.B, kind: 'area' },
+                  { label: (en ? '$\\mat{C}$ accumulated' : '$\\mat{C}$ acumulada'), color: COL.C, kind: 'area' },
                 ]
               : [
                   { label: 'GPU 1', color: COL.g1, kind: 'area' },
                   { label: 'GPU 2', color: COL.g2, kind: 'area' },
-                  ...(mode === 'col' ? [{ label: 'replicada', color: 'var(--ink-3)', kind: 'area' as const }] : []),
+                  ...(mode === 'col' ? [{ label: (en ? "replicated" : "replicada"), color: 'var(--ink-3)', kind: 'area' as const }] : []),
                 ]
           }
         />

@@ -1,5 +1,7 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Readout, LineChart, rng, num } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 
 type State = { weights: number[]; ess: number; ancestors: number };
 /** Modelo x_t = 0.95 x_(t-1) + N(0, 0.4²), y_t = x_t + N(0, 0.7²). */
@@ -38,18 +40,19 @@ function simulate(resample: boolean): State[] {
 }
 
 /** Hace visibles el colapso de pesos y la pérdida de ancestros por remuestreo. */
-export default function WeightDegeneracy() {
+export default function WeightDegeneracy({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [adaptive, setAdaptive] = useState(false);
   const [time, setTime] = useState(12);
   const states = useMemo(() => simulate(adaptive), [adaptive]);
   const state = states[time];
   const sorted = [...state.weights].sort((a, b) => b - a);
   return (
-    <Widget layout="bottom" hint="Avanza en el tiempo y activa el remuestreo por ESS. La escala vertical se adapta al mayor peso; compáralo con los ancestros supervivientes." onReset={() => { setAdaptive(false); setTime(12); }}
-      controls={<><Slider label="Tiempo" min={0} max={24} step={1} value={time} onChange={setTime} /><Toggle label="Remuestreo adaptativo" checked={adaptive} onChange={setAdaptive} /></>}
-      readouts={<><Readout label="ESS tras posible remuestreo" value={num(state.ess, 1)} /><Readout label="Peso máximo" value={num(sorted[0], 3)} /><Readout label="Ancestros iniciales distintos" value={String(state.ancestors)} /></>}>
-      <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', padding: '0.3rem 0.5rem' }}>Peso normalizado</div>
-      <LineChart series={[{ name: 'Pesos ordenados', points: sorted.map((y, i): [number, number] => [i + 1, y]), color: 'var(--viz-1)' }]} x={{ label: 'Rango de la partícula' }} y={{ domain: [0, Math.max(0.01, sorted[0] * 1.1)] }} height={240} />
+    <Widget locale={localeOverride} layout="bottom" hint={en?'Advance through time and enable ESS resampling. The vertical scale adapts to the largest weight; compare it with surviving ancestors.':'Avanza en el tiempo y activa el remuestreo por ESS. La escala vertical se adapta al mayor peso; compáralo con los ancestros supervivientes.'} onReset={() => { setAdaptive(false); setTime(12); }}
+      controls={<><Slider label={en?'Time':'Tiempo'} min={0} max={24} step={1} value={time} onChange={setTime} /><Toggle label={en?'Adaptive resampling':'Remuestreo adaptativo'} checked={adaptive} onChange={setAdaptive} /></>}
+      readouts={<><Readout label={en?'ESS after possible resampling':'ESS tras posible remuestreo'} value={num(state.ess, 1)} /><Readout label={en?'Maximum weight':'Peso máximo'} value={num(sorted[0], 3)} /><Readout label={en?'Distinct initial ancestors':'Ancestros iniciales distintos'} value={String(state.ancestors)} /></>}>
+      <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', padding: '0.3rem 0.5rem' }}>{en?'Normalized weight':'Peso normalizado'}</div>
+      <LineChart series={[{ name: en?'Sorted weights':'Pesos ordenados', points: sorted.map((y, i): [number, number] => [i + 1, y]), color: 'var(--viz-1)' }]} x={{ label: en?'Particle rank':'Rango de la partícula' }} y={{ domain: [0, Math.max(0.01, sorted[0] * 1.1)] }} height={240} />
     </Widget>
   );
 }

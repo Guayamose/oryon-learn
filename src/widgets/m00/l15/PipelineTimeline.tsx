@@ -21,7 +21,8 @@ const EPOCH_N = 50000;
 
 const DEFAULTS = { W: 0, c: 0.75, logB: 6, pf: 2, C: 15, P: 8, pin: true, u8: false, cv: 0.3, persistent: true };
 
-export default function PipelineTimeline() {
+export default function PipelineTimeline({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [W, setW] = useState(DEFAULTS.W);
   const [c, setC] = useState(DEFAULTS.c);
   const [logB, setLogB] = useState(DEFAULTS.logB);
@@ -137,14 +138,14 @@ export default function PipelineTimeline() {
         tone: 'warn' as const,
         text:
           W === 0
-            ? `Limitado por los datos: el proceso principal carga cada lote él mismo (${fmtMs(sim.L)}) mientras la GPU calcula ${fmtMs(C)}. Añade trabajadores: harían falta unos ${wStar}.`
+            ? en ? `Data-bound: the main process loads each batch itself (${fmtMs(sim.L)}) while the GPU computes for ${fmtMs(C)}. Add workers: about ${wStar} are needed.` : `Limitado por los datos: el proceso principal carga cada lote él mismo (${fmtMs(sim.L)}) mientras la GPU calcula ${fmtMs(C)}. Añade trabajadores: harían falta unos ${wStar}.`
             : W < wStar
-              ? `Limitado por los datos: ${W} trabajadores producen un lote cada ${fmtMs(sim.L / W)} y la GPU consume uno cada ${fmtMs(C + sim.X)}. Harían falta unos ${wStar}.`
-              : `Los trabajadores bastan en media, pero la variabilidad de la carga deja huecos: sube prefetch_factor o añade uno o dos trabajadores.`,
+              ? en ? `Data-bound: ${W} workers produce a batch every ${fmtMs(sim.L / W)} and the GPU consumes one every ${fmtMs(C + sim.X)}. About ${wStar} are needed.` : `Limitado por los datos: ${W} trabajadores producen un lote cada ${fmtMs(sim.L / W)} y la GPU consume uno cada ${fmtMs(C + sim.X)}. Harían falta unos ${wStar}.`
+              : en ? 'Workers are sufficient on average, but variable loading leaves gaps: increase prefetch_factor or add one or two workers.' : `Los trabajadores bastan en media, pero la variabilidad de la carga deja huecos: sube prefetch_factor o añade uno o dos trabajadores.`,
       };
-    if (W > P) return { tone: 'info' as const, text: `Más trabajadores que núcleos (${P}): compiten por la CPU y cada lote tarda más. No mejora nada y gasta RAM.` };
-    if (W > wStar + 1) return { tone: 'info' as const, text: `Limitado por la GPU desde ${wStar} trabajadores: los ${W - wStar} de más solo llenan la cola y ocupan RAM.` };
-    return { tone: 'good' as const, text: `La GPU ya no espera: el límite es su propio paso (${fmtMs(C + sim.X)} con la copia). Para ir más deprisa hay que acelerar el modelo, no los datos.` };
+    if (W > P) return { tone: 'info' as const, text: en ? `More workers than cores (${P}): they compete for CPU and each batch takes longer. This wastes RAM without improving performance.` : `Más trabajadores que núcleos (${P}): compiten por la CPU y cada lote tarda más. No mejora nada y gasta RAM.` };
+    if (W > wStar + 1) return { tone: 'info' as const, text: en ? `GPU-bound from ${wStar} workers: the extra ${W - wStar} only fill the queue and use RAM.` : `Limitado por la GPU desde ${wStar} trabajadores: los ${W - wStar} de más solo llenan la cola y ocupan RAM.` };
+    return { tone: 'good' as const, text: en ? `The GPU no longer waits: its own step is the limit (${fmtMs(C + sim.X)} including the copy). To go faster, accelerate the model, not the data.` : `La GPU ya no espera: el límite es su propio paso (${fmtMs(C + sim.X)} con la copia). Para ir más deprisa hay que acelerar el modelo, no los datos.` };
   })();
 
   const reset = () => {
@@ -161,28 +162,28 @@ export default function PipelineTimeline() {
   };
 
   const rows: { y: number; h: number; label: string }[] = [];
-  for (let w = 0; w < nWorkerRows; w++) rows.push({ y: workerTop + w * (rowH + 2), h: rowH, label: narrow ? `trab. ${w + 1}` : `trabajador ${w + 1}` });
-  rows.push({ y: mainTop, h: mainH, label: 'principal' });
+  for (let w = 0; w < nWorkerRows; w++) rows.push({ y: workerTop + w * (rowH + 2), h: rowH, label: en ? `worker ${w + 1}` : narrow ? `trab. ${w + 1}` : `trabajador ${w + 1}` });
+  rows.push({ y: mainTop, h: mainH, label: en ? 'main' : 'principal' });
   rows.push({ y: gpuTop, h: gpuH, label: 'GPU' });
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube num_workers desde 0 y mira cómo se cierran los huecos de la fila GPU. Después sube el coste por muestra o baja el cómputo: el codo de la curva se desplaza."
+      hint={en ? 'Increase num_workers from 0 and watch the gaps in the GPU row close. Then increase the cost per sample or decrease compute: the curve’s elbow moves.' : 'Sube num_workers desde 0 y mira cómo se cierran los huecos de la fila GPU. Después sube el coste por muestra o baja el cómputo: el codo de la curva se desplaza.'}
       controls={
         <>
-          <ControlGroup title="Carga en la CPU">
+          <ControlGroup title={en ? 'CPU loading' : 'Carga en la CPU'}>
             <Slider label="num_workers" value={W} min={0} max={12} step={1} onChange={setW} format={(v) => `${v}`} />
-            <Slider label="Coste por muestra" value={c} min={0.05} max={3} step={0.05} onChange={setC} format={(v) => `${v.toFixed(2)} ms`} />
-            <Slider label="Variabilidad de la carga" value={cv} min={0} max={0.8} step={0.05} onChange={setCv} format={(v) => `${Math.round(v * 100)} %`} />
-            <Slider label="Núcleos libres" value={P} min={1} max={16} step={1} onChange={setP} format={(v) => `${v}`} />
+            <Slider label={en ? 'Cost per sample' : 'Coste por muestra'} value={c} min={0.05} max={3} step={0.05} onChange={setC} format={(v) => `${v.toFixed(2)} ms`} />
+            <Slider label={en ? 'Loading variability' : 'Variabilidad de la carga'} value={cv} min={0} max={0.8} step={0.05} onChange={setCv} format={(v) => `${Math.round(v * 100)} %`} />
+            <Slider label={en ? 'Available cores' : 'Núcleos libres'} value={P} min={1} max={16} step={1} onChange={setP} format={(v) => `${v}`} />
           </ControlGroup>
-          <ControlGroup title="Lote y GPU">
+          <ControlGroup title={en ? 'Batch and GPU' : 'Lote y GPU'}>
             <Slider label="batch_size" value={logB} min={4} max={8} step={1} onChange={setLogB} format={() => `${B}`} />
-            <Slider label="Cómputo por paso" value={C} min={2} max={80} step={1} onChange={setComp} format={(v) => `${v} ms`} />
+            <Slider label={en ? 'Compute per step' : 'Cómputo por paso'} value={C} min={2} max={80} step={1} onChange={setComp} format={(v) => `${v} ms`} />
             <Segmented
-              label="Muestra que cruza PCIe (3×224×224)"
+              label={en ? 'Sample crossing PCIe (3×224×224)' : 'Muestra que cruza PCIe (3×224×224)'}
               value={u8 ? 'u8' : 'f32'}
               onChange={(v) => setU8(v === 'u8')}
               options={[
@@ -192,22 +193,22 @@ export default function PipelineTimeline() {
             />
           </ControlGroup>
           <ControlGroup title="DataLoader">
-            <Slider label="prefetch_factor" value={pf} min={1} max={6} step={1} onChange={setPf} format={(v) => (W === 0 ? `${v} (sin efecto)` : `${v}`)} disabled={W === 0} />
-            <Toggle label="pin_memory y non_blocking" checked={pin} onChange={setPin} />
+            <Slider label="prefetch_factor" value={pf} min={1} max={6} step={1} onChange={setPf} format={(v) => (W === 0 ? `${v} (${en ? 'no effect' : 'sin efecto'})` : `${v}`)} disabled={W === 0} />
+            <Toggle label={en ? 'pin_memory and non_blocking' : 'pin_memory y non_blocking'} checked={pin} onChange={setPin} />
             <Toggle label="persistent_workers" checked={persistent} onChange={setPersistent} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="GPU calculando" value={pct(sim.util)} emphasis color={C_COMP} />
-          <Readout label="paso (régimen estacionario)" value={fmtMs(sim.step)} />
-          <Readout label="espera de datos por paso" value={fmtMs(sim.wait)} color={C_WAIT} />
-          <Readout label="rendimiento" value={`${fmtInt(throughput)} muestras/s`} />
-          <Readout label="carga de un lote en un proceso" value={fmtMs(sim.L)} color={C_LOAD} />
-          <Readout label="trabajadores necesarios" value={`${wStar}${wStar > P ? ` (hay ${P} núcleos)` : ''}`} />
-          <Readout label="lotes en vuelo" value={W > 0 ? `${W * pf} (${fmtBytes(inflightBytes)})` : `1 (${fmtBytes(inflightBytes)})`} />
-          <Readout label={`época de ${fmtInt(EPOCH_N)} muestras`} value={`${fmtMs(epochCompute + startup)}${startup ? `, ${pct(startup / (epochCompute + startup))} arrancando` : ''}`} />
+          <Readout label={en ? 'GPU computing' : 'GPU calculando'} value={pct(sim.util)} emphasis color={C_COMP} />
+          <Readout label={en ? 'step (steady state)' : 'paso (régimen estacionario)'} value={fmtMs(sim.step)} />
+          <Readout label={en ? 'data wait per step' : 'espera de datos por paso'} value={fmtMs(sim.wait)} color={C_WAIT} />
+          <Readout label={en ? 'throughput' : 'rendimiento'} value={`${fmtInt(throughput)} ${en ? 'samples/s' : 'muestras/s'}`} />
+          <Readout label={en ? 'batch load in one process' : 'carga de un lote en un proceso'} value={fmtMs(sim.L)} color={C_LOAD} />
+          <Readout label={en ? 'workers needed' : 'trabajadores necesarios'} value={`${wStar}${wStar > P ? en ? ` (${P} cores available)` : ` (hay ${P} núcleos)` : ''}`} />
+          <Readout label={en ? 'batches in flight' : 'lotes en vuelo'} value={W > 0 ? `${W * pf} (${fmtBytes(inflightBytes)})` : `1 (${fmtBytes(inflightBytes)})`} />
+          <Readout label={en ? `epoch of ${fmtInt(EPOCH_N)} samples` : `época de ${fmtInt(EPOCH_N)} muestras`} value={`${fmtMs(epochCompute + startup)}${startup ? `, ${pct(startup / (epochCompute + startup))} ${en ? 'starting up' : 'arrancando'}` : ''}`} />
           <Callout tone={regime.tone}>
             <RichText text={regime.text} />
           </Callout>
@@ -216,9 +217,9 @@ export default function PipelineTimeline() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ padding: '0 0.2rem 0.35rem', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-          Primeros {SHOWN} pasos de una época{W > 0 ? `, con los ${W} trabajadores ya vivos` : ''}. Los números son el índice del lote.
+          {en ? `First ${SHOWN} steps of an epoch${W > 0 ? `, with all ${W} workers already running` : ''}. Numbers are batch indices.` : `Primeros ${SHOWN} pasos de una época${W > 0 ? `, con los ${W} trabajadores ya vivos` : ''}. Los números son el índice del lote.`}
         </div>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Diagrama de Gantt de trabajadores, proceso principal y GPU">
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Gantt chart of workers, main process and GPU' : 'Diagrama de Gantt de trabajadores, proceso principal y GPU'}>
           <defs>
             <pattern id="l15-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="6" height="6" fill={C_WAIT} fillOpacity={0.12} />
@@ -255,12 +256,12 @@ export default function PipelineTimeline() {
           {sim.computes.filter(visible).map((b) => bar(b.t0, b.t1, gpuTop, gpuH, C_COMP, `k${b.k}`, `${b.k}`))}
           {/* cola de lotes listos */}
           <text x={LW - 6} y={qTop + qH / 2 + 3.8} textAnchor="end" fontSize={narrow ? 10 : 11} fill="var(--ink-2)">
-            {narrow ? 'listos' : 'lotes listos'}
+            {en ? (narrow ? 'ready' : 'ready batches') : (narrow ? 'listos' : 'lotes listos')}
           </text>
           <line x1={LW} x2={LW + iw} y1={qTop} y2={qTop} stroke={C_QUEUE} strokeDasharray="3 3" strokeWidth={1} opacity={0.8} />
           <path d={qPath} fill={C_QUEUE} fillOpacity={0.3} stroke={C_QUEUE} strokeWidth={1.4} />
           <text x={LW + iw - 2} y={qTop - 3} textAnchor="end" fontSize={10} fill="var(--ink-3)">
-            {W > 0 ? `máximo W·prefetch_factor = ${W * pf}` : 'sin cola: num_workers = 0'}
+            {W > 0 ? `${en ? 'maximum' : 'máximo'} W·prefetch_factor = ${W * pf}` : en ? 'no queue: num_workers = 0' : 'sin cola: num_workers = 0'}
           </text>
           {/* eje */}
           <line x1={LW} x2={LW + iw} y1={axisY} y2={axisY} stroke="var(--ink-3)" />
@@ -276,17 +277,17 @@ export default function PipelineTimeline() {
         <div style={{ padding: '0.15rem 0.2rem 0.5rem', minWidth: 0 }}>
           <Legend
             items={[
-              { label: 'carga y collate de un lote', color: C_LOAD, kind: 'area' },
-              { label: 'copia CPU → GPU', color: C_COPY, kind: 'area' },
-              { label: 'cómputo del paso', color: C_COMP, kind: 'area' },
-              { label: 'espera (GPU ociosa o principal bloqueado)', color: C_WAIT, kind: 'area' },
+              { label: en ? 'batch loading and collation' : 'carga y collate de un lote', color: C_LOAD, kind: 'area' },
+              { label: en ? 'CPU → GPU copy' : 'copia CPU → GPU', color: C_COPY, kind: 'area' },
+              { label: en ? 'step compute' : 'cómputo del paso', color: C_COMP, kind: 'area' },
+              { label: en ? 'waiting (GPU idle or main process blocked)' : 'espera (GPU ociosa o principal bloqueado)', color: C_WAIT, kind: 'area' },
             ]}
           />
         </div>
 
         {/* ocupación frente a num_workers */}
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.3rem 0 0.1rem 0.2rem' }}>Fracción del tiempo que la GPU calcula, según num_workers</div>
-        <svg width={width} height={CH} viewBox={`0 0 ${width} ${CH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Ocupación de la GPU frente al número de trabajadores">
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.3rem 0 0.1rem 0.2rem' }}>{en ? 'Fraction of time the GPU computes, by num_workers' : 'Fracción del tiempo que la GPU calcula, según num_workers'}</div>
+        <svg width={width} height={CH} viewBox={`0 0 ${width} ${CH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'GPU utilization versus number of workers' : 'Ocupación de la GPU frente al número de trabajadores'}>
           {[0, 0.25, 0.5, 0.75, 1].map((u) => (
             <g key={u}>
               <line x1={CL} x2={CL + cw} y1={r2(cy(u))} y2={r2(cy(u))} stroke="var(--line)" />
@@ -297,7 +298,7 @@ export default function PipelineTimeline() {
             <g>
               <rect x={r2(cx(P))} y={CT} width={r2(cx(12) - cx(P))} height={chh} fill="var(--ink-3)" fillOpacity={0.07} />
               <text x={r2(cx(12) - 4)} y={CT + chh - 6} textAnchor="end" fontSize={10.5} fill="var(--ink-3)">
-                más trabajadores que núcleos
+                {en ? 'more workers than cores' : 'más trabajadores que núcleos'}
               </text>
             </g>
           )}
@@ -311,7 +312,7 @@ export default function PipelineTimeline() {
             fill="var(--ink-2)"
             style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}
           >
-            {`techo C/(C + copia) = ${pct(ceilUtil)}`}
+            {en ? `ceiling C/(C + copy) = ${pct(ceilUtil)}` : `techo C/(C + copia) = ${pct(ceilUtil)}`}
           </text>
           {wStar <= 12 && <line x1={r2(cx(wStar))} x2={r2(cx(wStar))} y1={CT} y2={CT + chh} stroke="var(--ink-2)" strokeDasharray="2 3" />}
           <path d={curve.map((u, w) => `${w ? 'L' : 'M'}${r2(cx(w))},${r2(cy(u))}`).join(' ')} fill="none" stroke={C_COMP} strokeWidth={2.2} />
@@ -326,7 +327,7 @@ export default function PipelineTimeline() {
               </text>
             ))}
           <text x={CL + cw} y={CH - 2} textAnchor="end" fontSize={11} fill="var(--ink-2)">
-            {wStar <= 12 ? `num_workers (línea de puntos: ⌈L/(C + copia)⌉ = ${wStar})` : 'num_workers'}
+            {wStar <= 12 ? en ? `num_workers (dotted line: ⌈L/(C + copy)⌉ = ${wStar})` : `num_workers (línea de puntos: ⌈L/(C + copia)⌉ = ${wStar})` : 'num_workers'}
           </text>
         </svg>
       </div>

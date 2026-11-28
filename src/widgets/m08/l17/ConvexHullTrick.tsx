@@ -46,7 +46,8 @@ const color = (j: number) => VIZ(j + 1);
 
 type Mode = 'ptr' | 'bin';
 
-export default function ConvexHullTrick() {
+export default function ConvexHullTrick({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [bs, setBs] = useState<number[]>(B0);
   const [x, setX] = useState(2.4);
   const [queries, setQueries] = useState<number[]>([2.4]);
@@ -132,57 +133,57 @@ export default function ConvexHullTrick() {
   return (
     <Widget
       onReset={reset}
-      hint="Avanza las inserciones, arrastra los puntos para mover las rectas y desliza la consulta $x$. Prueba a mover $x$ hacia la izquierda en modo puntero."
+      hint={en ? 'Advance insertions, drag points to move lines, and slide query $x$. Try moving $x$ left in pointer mode.' : 'Avanza las inserciones, arrastra los puntos para mover las rectas y desliza la consulta $x$. Prueba a mover $x$ hacia la izquierda en modo puntero.'}
       controls={
         <>
-          <ControlGroup title="Inserción de rectas">
-            <Player stepper={stepper} label={(s) => `${s + 1} de ${NL}`} />
+          <ControlGroup title={en ? 'Line insertion' : 'Inserción de rectas'}>
+            <Player stepper={stepper} label={(s) => `${s + 1} ${en ? 'of' : 'de'} ${NL}`} />
           </ControlGroup>
-          <Slider label="Consulta $x$" value={x} min={X0} max={X1} step={0.05} onChange={onX} format={(v) => v.toFixed(2)} color="var(--ink)" />
+          <Slider label={en ? 'Query $x$' : 'Consulta $x$'} value={x} min={X0} max={X1} step={0.05} onChange={onX} format={(v) => v.toFixed(2)} color="var(--ink)" />
           <Segmented<Mode>
-            label="Cómo se responde"
+            label={en ? 'Query method' : 'Cómo se responde'}
             value={mode}
             options={[
-              { value: 'ptr', label: 'Puntero' },
-              { value: 'bin', label: 'Búsqueda binaria' },
+              { value: 'ptr', label: en ? 'Pointer' : 'Puntero' },
+              { value: 'bin', label: en ? 'Binary search' : 'Búsqueda binaria' },
             ]}
             onChange={setMode}
           />
           {mode === 'ptr' && (
-            <Button onClick={() => setQueries([x])}>Nueva serie de consultas</Button>
+            <Button onClick={() => setQueries([x])}>{en ? 'New query sequence' : 'Nueva serie de consultas'}</Button>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Rectas en la envolvente" value={`${hull.length} de ${inserted}`} />
-          <Readout label={`Mínimo en x = ${x.toFixed(2)}`} value={`${short(yMin, 2)}  (ℓ${best})`} emphasis />
-          <Readout label="Respuesta del método" value={`ℓ${answerLine}`} color={color(answerLine)} />
+          <Readout label={en ? 'Lines on the envelope' : 'Rectas en la envolvente'} value={`${hull.length} ${en ? 'of' : 'de'} ${inserted}`} />
+          <Readout label={`${en ? 'Minimum' : 'Mínimo'} ${en ? 'at' : 'en'} x = ${x.toFixed(2)}`} value={`${short(yMin, 2)}  (ℓ${best})`} emphasis />
+          <Readout label={en ? 'Method answer' : 'Respuesta del método'} value={`ℓ${answerLine}`} color={color(answerLine)} />
           {mode === 'ptr' ? (
-            <Readout label="Avances del puntero / consultas" value={`${moves} / ${queries.length}`} />
+            <Readout label={en ? 'Pointer advances / queries' : 'Avances del puntero / consultas'} value={`${moves} / ${queries.length}`} />
           ) : (
-            <Readout label="Comparaciones de la búsqueda" value={`${comps}  (⌈log₂ ${hull.length}⌉ = ${Math.ceil(Math.log2(Math.max(1, hull.length)))})`} />
+            <Readout label={en ? 'Search comparisons' : 'Comparaciones de la búsqueda'} value={`${comps}  (⌈log₂ ${hull.length}⌉ = ${Math.ceil(Math.log2(Math.max(1, hull.length)))})`} />
           )}
-          <Readout label="Evaluaciones del método ingenuo" value={`${inserted} por consulta`} />
+          <Readout label={en ? 'Naive method evaluations' : 'Evaluaciones del método ingenuo'} value={`${inserted} ${en ? 'per query' : 'por consulta'}`} />
           {ptrWrong ? (
             <Callout tone="warn">
-              <RichText text={`El puntero se quedó en $\\ell_{${ptrLine}}$, pero el mínimo en $x$ es $\\ell_{${best}}$: una consulta retrocedió y el puntero no vuelve atrás. Con consultas no monótonas hace falta la búsqueda binaria.`} />
+              <RichText text={en ? `The pointer stayed at $\\ell_{${ptrLine}}$, but the minimum at $x$ is $\\ell_{${best}}$: a query moved backward and the pointer never moves back. Nonmonotone queries require binary search.` : `El puntero se quedó en $\\ell_{${ptrLine}}$, pero el mínimo en $x$ es $\\ell_{${best}}$: una consulta retrocedió y el puntero no vuelve atrás. Con consultas no monótonas hace falta la búsqueda binaria.`} />
             </Callout>
           ) : popInfo ? (
             <Callout tone="info">
               <RichText
-                text={`Al insertar $\\ell_{${ev.added}}$ sobra $\\ell_{${pop.j}}$: $\\ell_{${pop.prev}}$ y $\\ell_{${ev.added}}$ se cortan en $x = ${popInfo.a.toFixed(2)}$, a la izquierda de donde $\\ell_{${pop.j}}$ empezaría a ganar ($x = ${popInfo.b.toFixed(2)}$).`}
+                text={en ? `Inserting $\\ell_{${ev.added}}$ makes $\\ell_{${pop.j}}$ redundant: $\\ell_{${pop.prev}}$ and $\\ell_{${ev.added}}$ intersect at $x = ${popInfo.a.toFixed(2)}$, left of where $\\ell_{${pop.j}}$ would start winning ($x = ${popInfo.b.toFixed(2)}$).` : `Al insertar $\\ell_{${ev.added}}$ sobra $\\ell_{${pop.j}}$: $\\ell_{${pop.prev}}$ y $\\ell_{${ev.added}}$ se cortan en $x = ${popInfo.a.toFixed(2)}$, a la izquierda de donde $\\ell_{${pop.j}}$ empezaría a ganar ($x = ${popInfo.b.toFixed(2)}$).`}
               />
             </Callout>
           ) : mode === 'ptr' && decreasing ? (
             <Callout tone="info">
-              <RichText text="Ha habido consultas decrecientes; esta vez el puntero acierta, pero no está garantizado." />
+              <RichText text={en ? 'Some queries decreased; this time the pointer is correct, but that is not guaranteed.' : 'Ha habido consultas decrecientes; esta vez el puntero acierta, pero no está garantizado.'} />
             </Callout>
           ) : null}
         </>
       }
     >
-      <Plot x={[X0, X1]} y={[Y0, Y1]} equal={false} height={narrow ? 320 : 400} grid="major" xStep={1} yStep={2} ticks={!narrow} ariaLabel="Rectas, envolvente inferior y consulta">
+      <Plot x={[X0, X1]} y={[Y0, Y1]} equal={false} height={narrow ? 320 : 400} grid="major" xStep={1} yStep={2} ticks={!narrow} ariaLabel={en ? 'Lines, lower envelope and query' : 'Rectas, envolvente inferior y consulta'}>
         {/* rectas eliminadas en pasos anteriores, muy tenues */}
         {lines.map((l, j) =>
           j < inserted && poppedEver.has(j) && !poppedNow.has(j) ? (
@@ -266,7 +267,7 @@ export default function ConvexHullTrick() {
                 constrain={(p) => [hx, Math.min(Y1 - 0.2, Math.max(Y0 + 0.8, p[1]))]}
                 color={color(j)}
                 r={5.5}
-                name={`recta ${j}`}
+                name={`${en ? 'line' : 'recta'} ${j}`}
               />
             </g>
           );
@@ -275,9 +276,9 @@ export default function ConvexHullTrick() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'envolvente inferior', color: 'var(--ink)', kind: 'line' },
-            { label: 'recta eliminada en este paso', color: 'var(--viz-8)', kind: 'dash' },
-            { label: 'franjas: qué recta gana en cada tramo de $x$; el marco es el tramo del método', color: 'var(--accent)', kind: 'area' },
+            { label: en ? 'lower envelope' : 'envolvente inferior', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'line removed this step' : 'recta eliminada en este paso', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'bands: winning line for each $x$ interval; the frame is the method’s interval' : 'franjas: qué recta gana en cada tramo de $x$; el marco es el tramo del método', color: 'var(--accent)', kind: 'area' },
           ]}
         />
       </div>

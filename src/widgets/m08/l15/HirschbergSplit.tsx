@@ -26,7 +26,8 @@ const COL_SUM = VIZ(5);
 const DEPTH_COLORS = [7, 3, 8, 6, 4];
 const depthColor = (d: number) => VIZ(DEPTH_COLORS[d % DEPTH_COLORS.length]);
 
-export default function HirschbergSplit() {
+export default function HirschbergSplit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState('agtacgca');
   const [a, setA] = useState(PRESETS.agtacgca.a);
   const [b, setB] = useState(PRESETS.agtacgca.b);
@@ -93,19 +94,19 @@ export default function HirschbergSplit() {
   let explain: string;
   const sub = `$[${i0}, ${i1}] \\times [${j0}, ${j1}]$`;
   if (f.kind === 'start') {
-    explain = `La tabla clásica tiene ${classic} celdas y la reconstrucción necesita guardarlas todas. Hirschberg guardará solo unas pocas filas: cada paso resuelve **un rectángulo** y lo parte en dos. Pulsa reproducir.`;
+    explain = en ? `The classical table has ${classic} cells and reconstruction must store them all. Hirschberg stores only a few rows: each step solves **one rectangle** and splits it in two. Press play.` : `La tabla clásica tiene ${classic} celdas y la reconstrucción necesita guardarlas todas. Hirschberg guardará solo unas pocas filas: cada paso resuelve **un rectángulo** y lo parte en dos. Pulsa reproducir.`;
   } else if (f.kind === 'call') {
-    explain = `Rectángulo ${sub} (profundidad ${f.depth}). Se toma la fila central $i = ${f.mid}$ y se calcula la distancia de cada prefijo de $b$ a los prefijos de $a$ hasta esa fila, guardando solo la última fila.`;
+    explain = en ? `Rectangle ${sub} (depth ${f.depth}). Take the middle row $i = ${f.mid}$ and calculate the distance from each prefix of $b$ to prefixes of $a$ up to that row, storing only the last row.` : `Rectángulo ${sub} (profundidad ${f.depth}). Se toma la fila central $i = ${f.mid}$ y se calcula la distancia de cada prefijo de $b$ a los prefijos de $a$ hasta esa fila, guardando solo la última fila.`;
   } else if (f.kind === 'forward') {
-    explain = `Hacia delante: $F[j]$ es la distancia entre $a_{${i0 + 1}..${f.mid}}$ y los primeros $j$ caracteres del rango de $b$. Son ${len + 1} números, calculados con dos filas de trabajo.`;
+    explain = en ? `Forward: $F[j]$ is the distance between $a_{${i0 + 1}..${f.mid}}$ and the first $j$ characters in the range of $b$. These ${len + 1} numbers use two working rows.` : `Hacia delante: $F[j]$ es la distancia entre $a_{${i0 + 1}..${f.mid}}$ y los primeros $j$ caracteres del rango de $b$. Son ${len + 1} números, calculados con dos filas de trabajo.`;
   } else if (f.kind === 'backward') {
-    explain = `Hacia atrás: $B[j]$ es la distancia entre $a_{${f.mid + 1}..${i1}}$ y los caracteres de $b$ desde $j$ hasta el final del rango. Se calcula igual, con las cadenas invertidas.`;
+    explain = en ? `Backward: $B[j]$ is the distance between $a_{${f.mid + 1}..${i1}}$ and the characters of $b$ from $j$ to the end of the range. It is calculated the same way with reversed strings.` : `Hacia atrás: $B[j]$ es la distancia entre $a_{${f.mid + 1}..${i1}}$ y los caracteres de $b$ desde $j$ hasta el final del rango. Se calcula igual, con las cadenas invertidas.`;
   } else if (f.kind === 'cut') {
-    explain = `Un camino óptimo atraviesa la fila ${f.mid} en la columna $j = ${j0 + f.k}$: es donde $F + B$ es mínimo (**${f.fwd[f.k] + f.bwd[f.k]}**). Quedan dos rectángulos, cada uno con la mitad de filas, y se resuelven por separado.`;
+    explain = en ? `An optimal path crosses row ${f.mid} at column $j = ${j0 + f.k}$, where $F + B$ is minimal (**${f.fwd[f.k] + f.bwd[f.k]}**). Two rectangles remain, each with half the rows, solved separately.` : `Un camino óptimo atraviesa la fila ${f.mid} en la columna $j = ${j0 + f.k}$: es donde $F + B$ es mínimo (**${f.fwd[f.k] + f.bwd[f.k]}**). Quedan dos rectángulos, cada uno con la mitad de filas, y se resuelven por separado.`;
   } else if (f.kind === 'base') {
-    explain = `Caso base en ${sub}. ${f.note}`;
+    explain = en ? `Base case in ${sub}. ${i1 === i0 ? 'Rectangle without rows: only insertions remain.' : len === 0 ? 'Rectangle without columns: only deletions remain.' : 'One row: solve directly with a one-row table.'}` : `Caso base en ${sub}. ${f.note}`;
   } else {
-    explain = `Camino completo con ${nCalls} rectángulos. Su coste es **${finalCost}**, igual a la distancia de la tabla completa (**${table.D[m][n]}**), y se calcularon ${f.cells} celdas (${ratio.toFixed(2)} veces $m \\cdot n$) con memoria máxima de ${f.mem} celdas, frente a las ${classic} de la tabla.`;
+    explain = en ? `Complete path with ${nCalls} rectangles. Its cost is **${finalCost}**, equal to the full table distance (**${table.D[m][n]}**); ${f.cells} cells were calculated (${ratio.toFixed(2)} times $m \\cdot n$), with peak memory of ${f.mem} cells versus ${classic} for the table.` : `Camino completo con ${nCalls} rectángulos. Su coste es **${finalCost}**, igual a la distancia de la tabla completa (**${table.D[m][n]}**), y se calcularon ${f.cells} celdas (${ratio.toFixed(2)} veces $m \\cdot n$) con memoria máxima de ${f.mem} celdas, frente a las ${classic} de la tabla.`;
   }
 
   // barras de la franja F+B
@@ -117,34 +118,34 @@ export default function HirschbergSplit() {
   return (
     <Widget
       onReset={reset}
-      hint="Reproduce paso a paso: fila central hacia delante (azul), hacia atrás (naranja), punto de corte (magenta) y los dos subrectángulos. Activa «Mostrar la tabla completa» para ver lo que el algoritmo evita guardar."
+      hint={en ? 'Play step by step: forward middle row (blue), backward (orange), split point (magenta) and the two subrectangles. Enable “Show full table” to see what the algorithm avoids storing.' : 'Reproduce paso a paso: fila central hacia delante (azul), hacia atrás (naranja), punto de corte (magenta) y los dos subrectángulos. Activa «Mostrar la tabla completa» para ver lo que el algoritmo evita guardar.'}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} onChange={pickPreset} options={Object.entries(PRESETS).map(([value, v]) => ({ value, label: v.label }))} />
+          <Select label={en ? 'Example' : 'Ejemplo'} value={preset} onChange={pickPreset} options={Object.entries(PRESETS).map(([value, v]) => ({ value, label: en && value === 'custom' ? 'Enter my own' : v.label }))} />
           <label style={{ display: 'grid', gap: 3, font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>
-            PRIMERA CADENA (FILAS)
-            <input value={a} onChange={(e) => edit('a', e.target.value)} spellCheck={false} maxLength={12} aria-label="Cadena de las filas" style={{ font: '0.92rem var(--font-mono)', padding: '0.3rem 0.45rem', border: '1px solid var(--viz-axis)', borderRadius: 6, background: 'var(--surface)', color: 'var(--ink)', minWidth: 0 }} />
+            {en ? 'FIRST STRING (ROWS)' : 'PRIMERA CADENA (FILAS)'}
+            <input value={a} onChange={(e) => edit('a', e.target.value)} spellCheck={false} maxLength={12} aria-label={en ? 'Row string' : 'Cadena de las filas'} style={{ font: '0.92rem var(--font-mono)', padding: '0.3rem 0.45rem', border: '1px solid var(--viz-axis)', borderRadius: 6, background: 'var(--surface)', color: 'var(--ink)', minWidth: 0 }} />
           </label>
           <label style={{ display: 'grid', gap: 3, font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>
-            SEGUNDA CADENA (COLUMNAS)
-            <input value={b} onChange={(e) => edit('b', e.target.value)} spellCheck={false} maxLength={12} aria-label="Cadena de las columnas" style={{ font: '0.92rem var(--font-mono)', padding: '0.3rem 0.45rem', border: '1px solid var(--viz-axis)', borderRadius: 6, background: 'var(--surface)', color: 'var(--ink)', minWidth: 0 }} />
+            {en ? 'SECOND STRING (COLUMNS)' : 'SEGUNDA CADENA (COLUMNAS)'}
+            <input value={b} onChange={(e) => edit('b', e.target.value)} spellCheck={false} maxLength={12} aria-label={en ? 'Column string' : 'Cadena de las columnas'} style={{ font: '0.92rem var(--font-mono)', padding: '0.3rem 0.45rem', border: '1px solid var(--viz-axis)', borderRadius: 6, background: 'var(--surface)', color: 'var(--ink)', minWidth: 0 }} />
           </label>
-          <Toggle label="Mostrar la tabla completa (que no se guarda)" checked={showFull} onChange={setShowFull} />
+          <Toggle label={en ? 'Show full table (not stored)' : 'Mostrar la tabla completa (que no se guarda)'} checked={showFull} onChange={setShowFull} />
         </>
       }
       readouts={
         <>
-          <Readout label="Celdas calculadas hasta ahora" value={String(f.cells)} color={VIZ(2)} emphasis />
-          <Readout label="Trabajo / (m·n)" value={m * n > 0 ? ratio.toFixed(2) : '0'} />
-          <Readout label="Memoria máxima usada (celdas)" value={String(f.mem)} color={VIZ(1)} />
-          <Readout label="Memoria de la tabla clásica (celdas)" value={String(classic)} />
-          <Readout label="Rectángulos resueltos o abiertos" value={String(nCalls)} />
-          {done && <Readout label="Coste del camino / distancia" value={`${finalCost} / ${table.D[m][n]}`} color={VIZ(3)} />}
+          <Readout label={en ? 'Cells calculated so far' : 'Celdas calculadas hasta ahora'} value={String(f.cells)} color={VIZ(2)} emphasis />
+          <Readout label={en ? 'Work / (m·n)' : 'Trabajo / (m·n)'} value={m * n > 0 ? ratio.toFixed(2) : '0'} />
+          <Readout label={en ? 'Peak memory used (cells)' : 'Memoria máxima usada (celdas)'} value={String(f.mem)} color={VIZ(1)} />
+          <Readout label={en ? 'Classical table memory (cells)' : 'Memoria de la tabla clásica (celdas)'} value={String(classic)} />
+          <Readout label={en ? 'Rectangles solved or opened' : 'Rectángulos resueltos o abiertos'} value={String(nCalls)} />
+          {done && <Readout label={en ? 'Path cost / distance' : 'Coste del camino / distancia'} value={`${finalCost} / ${table.D[m][n]}`} color={VIZ(3)} />}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={Ht} role="img" aria-label="Tabla de alineamiento con los rectángulos anidados de Hirschberg, la fila central y el punto de corte" style={{ display: 'block', maxWidth: '100%', margin: '0 auto' }}>
+        <svg width={W} height={Ht} role="img" aria-label={en ? 'Alignment table with nested Hirschberg rectangles, middle row and split point' : 'Tabla de alineamiento con los rectángulos anidados de Hirschberg, la fila central y el punto de corte'} style={{ display: 'block', maxWidth: '100%', margin: '0 auto' }}>
           {Array.from({ length: n + 1 }, (_, j) => (
             <text key={`t${j}`} x={cx(j)} y={cy(-1)} textAnchor="middle" dominantBaseline="central" style={{ font: `700 ${small ? 12 : 14}px var(--font-mono)`, fill: j === 0 ? 'var(--ink-3)' : VIZ(5) }}>
               {j === 0 ? 'ε' : b[j - 1]}
@@ -232,7 +233,7 @@ export default function HirschbergSplit() {
           ))}
           {/* franja de F + B */}
           <text x={2} y={barY + 8} style={{ font: '600 0.72rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            {sums.length ? 'F + B por columna (el mínimo marca el punto de corte)' : 'F + B por columna (aparece al calcular las dos filas)'}
+            {en ? (sums.length ? 'F + B by column (minimum marks the split)' : 'F + B by column (shown after both rows are calculated)') : (sums.length ? 'F + B por columna (el mínimo marca el punto de corte)' : 'F + B por columna (aparece al calcular las dos filas)')}
           </text>
           {sums.map((v, t) => {
             const j = j0 + t;
@@ -250,15 +251,15 @@ export default function HirschbergSplit() {
         </svg>
         <Legend
           items={[
-            { label: '$F$: hacia delante', color: COL_F, kind: 'dot' },
-            { label: '$B$: hacia atrás', color: COL_B, kind: 'dot' },
-            { label: 'punto de corte', color: COL_SUM, kind: 'dot' },
-            { label: 'camino ya resuelto', color: VIZ(2), kind: 'line' },
-            { label: 'rectángulos anidados (un color por profundidad)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? '$F$: forward' : '$F$: hacia delante', color: COL_F, kind: 'dot' },
+            { label: en ? '$B$: backward' : '$B$: hacia atrás', color: COL_B, kind: 'dot' },
+            { label: en ? 'split point' : 'punto de corte', color: COL_SUM, kind: 'dot' },
+            { label: en ? 'solved path' : 'camino ya resuelto', color: VIZ(2), kind: 'line' },
+            { label: en ? 'nested rectangles (one color per depth)' : 'rectángulos anidados (un color por profundidad)', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => `paso ${k + 1} / ${H.frames.length}`} />
+          <Player stepper={stepper} label={(k) => `${en ? 'step' : 'paso'} ${k + 1} / ${H.frames.length}`} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '4.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={explain} />

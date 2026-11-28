@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, Legend, Callout, RichText, ControlGroup, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { REF } from './lib';
@@ -31,7 +32,9 @@ const KEYS = Object.keys(KERNELS) as KernelKey[];
 const IMIN = 1 / 32;
 const IMAX = 4096;
 
-export default function RooflineBuilder() {
+export default function RooflineBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const kernelLabel = (k: KernelKey) => locale === 'en' ? ({ triad: 'Triad a = b + q·c', dot: 'Dot product', matvec: 'Matrix-vector product', stencil: '5-point stencil', softmax: 'Fused softmax', matmul: 'Matmul n × n' })[k] : KERNELS[k].label;
   const [machine, setMachine] = useState<Machine>('cpu');
   const [dtype, setDtype] = useState<DType>('float64');
   const [wa, setWa] = useState(true);
@@ -102,7 +105,7 @@ export default function RooflineBuilder() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setMachine('cpu');
         setDtype('float64');
@@ -111,55 +114,55 @@ export default function RooflineBuilder() {
         setLog2n(5);
         setShowMeasured(true);
       }}
-      hint="Elige máquina, tipo de dato y kernel. Con el matmul, sube n y mira cómo cruza el punto de equilibrio."
+      hint={tr("Elige máquina, tipo de dato y kernel. Con el matmul, sube n y mira cómo cruza el punto de equilibrio.", "Choose a machine, data type and kernel. With matmul, raise n and watch it cross the balance point.")}
       controls={
         <>
           <Segmented
-            label="Máquina"
+            label={tr("Máquina", "Machine")}
             value={machine}
             options={[
               { value: 'cpu', label: 'CPU' },
               { value: 'gpu', label: 'GPU' },
-              { value: 'custom', label: 'Propia' },
+              { value: 'custom', label: tr("Propia", "Custom") },
             ]}
             onChange={pickMachine}
           />
           <Segmented
-            label="Tipo de dato"
+            label={tr("Tipo de dato", "Data type")}
             value={dtype}
             options={(machine === 'cpu' ? (['float64', 'float32'] as DType[]) : (['float64', 'float32', 'float16'] as DType[])).map((d) => ({ value: d, label: d }))}
             onChange={setDtype}
           />
           {machine === 'custom' && (
-            <ControlGroup title="Techos">
-              <Slider label="Pico de cómputo $P$" value={logP} min={0} max={5} step={0.01} onChange={setLogP} format={(x) => fmtFlops(10 ** x)} color="var(--viz-2)" />
-              <Slider label="Ancho de banda $B$" value={logB} min={0} max={3.5} step={0.01} onChange={setLogB} format={(x) => `${num(10 ** x, 10 ** x < 10 ? 1 : 0)} GB/s`} color="var(--viz-1)" />
+            <ControlGroup title={tr("Techos", "Ceilings")}>
+              <Slider label={tr("Pico de cómputo $P$", "Compute peak $P$")} value={logP} min={0} max={5} step={0.01} onChange={setLogP} format={(x) => fmtFlops(10 ** x)} color="var(--viz-2)" />
+              <Slider label={tr("Ancho de banda $B$", "Bandwidth $B$")} value={logB} min={0} max={3.5} step={0.01} onChange={setLogB} format={(x) => `${num(10 ** x, 10 ** x < 10 ? 1 : 0)} GB/s`} color="var(--viz-1)" />
             </ControlGroup>
           )}
-          <Toggle label="Las escrituras traen antes la línea (CPU)" checked={wa} onChange={setWa} />
+          <Toggle label={tr("Las escrituras traen antes la línea (CPU)", "Writes first fetch the line (CPU)")} checked={wa} onChange={setWa} />
           <Segmented
             label="Kernel"
             value={kernel}
             options={KEYS.map((k) => ({ value: k, label: KERNELS[k].short }))}
             onChange={setKernel}
           />
-          <Slider label="Tamaño del matmul $n$" value={log2n} min={2} max={14} step={1} onChange={(x) => { setLog2n(x); setKernel('matmul'); }} format={(x) => `${2 ** x}`} />
-          {machine === 'cpu' && dtype === 'float64' && wa && <Toggle label="Kernels medidos en el laboratorio" checked={showMeasured} onChange={setShowMeasured} />}
+          <Slider label={tr("Tamaño del matmul $n$", "Matmul size $n$")} value={log2n} min={2} max={14} step={1} onChange={(x) => { setLog2n(x); setKernel('matmul'); }} format={(x) => `${2 ** x}`} />
+          {machine === 'cpu' && dtype === 'float64' && wa && <Toggle label={tr("Kernels medidos en el laboratorio", "Kernels measured in the lab")} checked={showMeasured} onChange={setShowMeasured} />}
         </>
       }
       readouts={
         <>
-          <Readout label="Pico $P$" value={fmtFlops(P)} color="var(--viz-2)" />
-          <Readout label="Ancho de banda $B$" value={`${num(B, 0)} GB/s`} color="var(--viz-1)" />
-          <Readout label="Punto de equilibrio $P/B$" value={`${num(ridge, ridge < 10 ? 2 : 1)} flops/B`} />
-          <Readout label={`Intensidad de ${Ksel.short}${kernel === 'matmul' ? ` (n = ${n})` : ''}`} value={`${num(Isel, Isel < 1 ? 3 : 1)} flops/B`} emphasis />
-          <Readout label="Techo para ese kernel" value={`${num(attain(Isel), attain(Isel) < 10 ? 2 : 0)} GFLOP/s`} />
-          {kernel === 'matmul' && <Readout label="Tiempo mínimo $\max(W/P,\ Q/B)$" value={fmtSec(Math.max(W / (P * 1e9), Q / (B * 1e9)))} />}
+          <Readout label={tr("Pico $P$", "Peak $P$")} value={fmtFlops(P)} color="var(--viz-2)" />
+          <Readout label={tr("Ancho de banda $B$", "Bandwidth $B$")} value={`${num(B, 0)} GB/s`} color="var(--viz-1)" />
+          <Readout label={tr("Punto de equilibrio $P/B$", "Balance point $P/B$")} value={`${num(ridge, ridge < 10 ? 2 : 1)} flops/B`} />
+          <Readout label={`${tr('Intensidad de', 'Intensity of')} ${Ksel.short}${kernel === 'matmul' ? ` (n = ${n})` : ''}`} value={`${num(Isel, Isel < 1 ? 3 : 1)} flops/B`} emphasis />
+          <Readout label={tr("Techo para ese kernel", "Ceiling for this kernel")} value={`${num(attain(Isel), attain(Isel) < 10 ? 2 : 0)} GFLOP/s`} />
+          {kernel === 'matmul' && <Readout label={tr("Tiempo mínimo $\\max(W/P,\\ Q/B)$", "Minimum time $\\max(W/P,\\ Q/B)$")} value={fmtSec(Math.max(W / (P * 1e9), Q / (B * 1e9)))} />}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Modelo roofline en escala logarítmica con los kernels colocados según su intensidad aritmética" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={tr("Modelo roofline en escala logarítmica con los kernels colocados según su intensidad aritmética", "Log-scale roofline model with kernels placed by arithmetic intensity")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {xTicks.map((I) => (
             <g key={`x${I}`}>
               <line x1={X(I)} x2={X(I)} y1={m.t} y2={H - m.b} stroke="var(--viz-grid)" />
@@ -172,7 +175,7 @@ export default function RooflineBuilder() {
               <text x={m.l - 6} y={Y(p) + 3.5} textAnchor="end" fontSize={10.5} fill="var(--viz-text)">{fmtP(p)}</text>
             </g>
           ))}
-          <text x={r2((m.l + w - m.r) / 2)} y={H - 6} textAnchor="middle" fontSize={11} fill="var(--viz-text)">intensidad aritmética I (flops por byte de DRAM)</text>
+          <text x={r2((m.l + w - m.r) / 2)} y={H - 6} textAnchor="middle" fontSize={11} fill="var(--viz-text)">{tr("intensidad aritmética I (flops por byte de DRAM)", "arithmetic intensity I (FLOPs per DRAM byte)")}</text>
           <text transform={`translate(12, ${r2((m.t + H - m.b) / 2)}) rotate(-90)`} textAnchor="middle" fontSize={11} fill="var(--viz-text)">GFLOP/s</text>
           <path d={areaPath} fill="var(--viz-1)" fillOpacity={0.07} />
           <line x1={X(roofPts[0][0])} y1={Y(roofPts[0][1])} x2={X(roofPts[1][0])} y2={Y(roofPts[1][1])} stroke="var(--viz-1)" strokeWidth={3} />
@@ -220,16 +223,16 @@ export default function RooflineBuilder() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'techo de memoria $I \\cdot B$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'techo de cómputo $P$', color: 'var(--viz-2)', kind: 'line' },
-            ...(measured.length ? [{ label: 'medido en el laboratorio (CPU, float64)', color: 'var(--viz-5)', kind: 'dot' as const }] : []),
+            { label: tr('techo de memoria $I \\cdot B$', 'memory ceiling $I \\cdot B$'), color: 'var(--viz-1)', kind: 'line' },
+            { label: tr("techo de cómputo $P$", "compute ceiling $P$"), color: 'var(--viz-2)', kind: 'line' },
+            ...(measured.length ? [{ label: tr("medido en el laboratorio (CPU, float64)", "measured in the lab (CPU, float64)"), color: 'var(--viz-5)', kind: 'dot' as const }] : []),
           ]}
         />
       </div>
       <Callout tone={memBound ? 'warn' : 'good'}>
         <RichText
           text={
-            memBound
+            locale === 'en' ? (memBound ? `${kernelLabel(kernel)} performs ${num(Isel, Isel < 1 ? 3 : 1)} FLOPs per byte, below the balance point: it is memory-bound and reaches at most ${num((100 * Isel * B) / P, 1)}% of peak compute.` : `${kernelLabel(kernel)} performs ${num(Isel, 1)} FLOPs per byte, above the balance point: compute is the ceiling and memory is no longer the bottleneck.`) : memBound
               ? `${Ksel.label} hace ${num(Isel, Isel < 1 ? 3 : 1)} flops por byte, menos que el punto de equilibrio: está limitado por la memoria y como mucho llega al ${num((100 * Isel * B) / P, 1)} % del pico de cómputo.`
               : `${Ksel.label} hace ${num(Isel, 1)} flops por byte, más que el punto de equilibrio: el techo es el de cómputo y la memoria deja de ser el cuello de botella.`
           }

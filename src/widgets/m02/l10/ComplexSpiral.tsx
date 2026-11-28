@@ -23,6 +23,8 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { complexBasis, eig2x2, mv, num, tn, px, ClientOnly, useNarrow } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 5 de m02-l10: autovalores complejos como rotación más escala.
@@ -65,7 +67,9 @@ function OrbitDots({ pts, upto }: { pts: Vec2[]; upto: number }) {
   );
 }
 
-export default function ComplexSpiral() {
+export default function ComplexSpiral({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('out');
   const [A, setA] = useState<Mat2>(PRESETS.out.A);
   const [x0, setX0] = useState<Vec2>(X0);
@@ -132,17 +136,18 @@ export default function ComplexSpiral() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         choose('out');
         setX0(X0);
         stepper.setPlaying(false);
         stepper.setStep(K);
       }}
-      hint="Reproduce la órbita y después cambia a la base $(\vb{u}, \vb{w})$: la elipse se vuelve círculo."
+      hint={english ? 'Play the orbit and then switch to the $(\\vb{u}, \\vb{w})$ basis: the ellipse becomes a circle.' : 'Reproduce la órbita y después cambia a la base $(\\vb{u}, \\vb{w})$: la elipse se vuelve círculo.'}
       controls={
         <>
-          <Select label="Matriz" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((key) => ({ value: key, label: PRESETS[key].label }))} onChange={choose} />
-          <ControlGroup title="Entradas de A">
+          <Select label={english ? 'Matrix' : 'Matriz'} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((key) => ({ value: key, label: english ? ({ out: 'Outward spiral', closed: 'Closed orbit (det = 1)', in: 'Inward spiral', rot: '90° rotation' })[key] : PRESETS[key].label }))} onChange={choose} />
+          <ControlGroup title={english ? 'Entries of A' : 'Entradas de A'}>
             <ClientOnly minHeight={64}>
               <MatrixInput
                 value={A}
@@ -156,10 +161,10 @@ export default function ComplexSpiral() {
             </ClientOnly>
           </ControlGroup>
           <Segmented
-            label="Coordenadas"
+            label={english ? 'Coordinates' : 'Coordenadas'}
             value={view}
             options={[
-              { value: 'std', label: 'Estándar' },
+              { value: 'std', label: english ? 'Standard' : 'Estándar' },
               { value: 'can', label: 'Base (u, w)' },
             ]}
             onChange={(v) => cb && setView(v)}
@@ -171,21 +176,21 @@ export default function ComplexSpiral() {
         cb ? (
           <>
             <LiveTex tex={`\\lambda = ${tn(cb.a)} \\pm ${tn(cb.b)}\\,i`} />
-            <Readout label="$|\lambda|$ (escala por paso)" value={num(rho, 3)} emphasis />
-            <Readout label="$\varphi = \arg\lambda$ (giro por paso)" value={`${num((phi * 180) / Math.PI, 1)}°`} emphasis />
-            <LiveTex tex={`\\mat{C} = \\begin{bmatrix} ${tn(cb.a)} & ${tn(-cb.b)} \\\\ ${tn(cb.b)} & ${tn(cb.a)} \\end{bmatrix}`} caption="Matriz de A en la base (u, w)" />
+            <Readout label={english ? '$|\\lambda|$ (scale per step)' : '$|\\lambda|$ (escala por paso)'} value={num(rho, 3)} emphasis />
+            <Readout label={english ? '$\\varphi = \\arg\\lambda$ (rotation per step)' : '$\\varphi = \\arg\\lambda$ (giro por paso)'} value={`${num((phi * 180) / Math.PI, 1)}°`} emphasis />
+            <LiveTex tex={`\\mat{C} = \\begin{bmatrix} ${tn(cb.a)} & ${tn(-cb.b)} \\\\ ${tn(cb.b)} & ${tn(cb.a)} \\end{bmatrix}`} caption={english ? 'Matrix of A in the (u, w) basis' : 'Matriz de A en la base (u, w)'} />
             <Readout label="$\|\vb{x}_k\|$" value={num(Math.hypot(...orbit[k]), 3)} />
           </>
         ) : (
           <Callout tone="warn">
             <RichText
-              text={`Autovalores reales (${e.kind === 'real' ? `$${tn(e.l1)}$ y $${tn(e.l2)}$` : `$${tn(e.l1)}$ doble`}): no hay plano de rotación. Prueba a hacer $a_{12}a_{21}$ más negativo.`}
+              text={english ? `Real eigenvalues (${e.kind === 'real' ? `$${tn(e.l1)}$ and $${tn(e.l2)}$` : `double $${tn(e.l1)}$`}): there is no rotation plane. Try making $a_{12}a_{21}$ more negative.` : `Autovalores reales (${e.kind === 'real' ? `$${tn(e.l1)}$ y $${tn(e.l2)}$` : `$${tn(e.l1)}$ doble`}): no hay plano de rotación. Prueba a hacer $a_{12}a_{21}$ más negativo.`}
             />
           </Callout>
         )
       }
     >
-      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 340 : 470} grid="major" ticks={false} ariaLabel="Órbita de x bajo potencias de A">
+      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 340 : 470} grid="major" ticks={false} ariaLabel={english ? 'Orbit of x under powers of A' : 'Órbita de x bajo potencias de A'}>
         {P && <Parametric f={spiral} t={[0, K]} samples={600} color={ROLE.w} width={1.25} opacity={0.4} />}
         {P && Pinv && (
           <Parametric
@@ -215,16 +220,16 @@ export default function ComplexSpiral() {
           r={6.5}
           label="\vb{x}_0"
           labelOffset={[10, 6]}
-          name="vector inicial x0"
+          name={english ? 'initial vector x0' : 'vector inicial x0'}
         />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'iterados $\\vb{x}_k = \\mat{A}^k\\vb{x}_0$', color: ROLE.w, kind: 'dot' },
+            { label: english ? 'iterates $\\vb{x}_k = \\mat{A}^k\\vb{x}_0$' : 'iterados $\\vb{x}_k = \\mat{A}^k\\vb{x}_0$', color: ROLE.w, kind: 'dot' },
             { label: '$\\vb{u} = \\operatorname{Re}\\vb{v}$', color: ROLE.e1, kind: 'arrow' },
             { label: '$\\vb{w} = \\operatorname{Im}\\vb{v}$', color: ROLE.e2, kind: 'arrow' },
-            { label: 'órbita de $\\vb{x}_0$ si $|\\lambda| = 1$', color: 'var(--ink-3)', kind: 'dash' },
+            { label: english ? 'orbit of $\\vb{x}_0$ if $|\\lambda| = 1$' : 'órbita de $\\vb{x}_0$ si $|\\lambda| = 1$', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

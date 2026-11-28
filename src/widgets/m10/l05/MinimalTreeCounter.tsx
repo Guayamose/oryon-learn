@@ -35,7 +35,8 @@ function measure(b: number): { d: number; leaves: number; trees: number }[] {
   return out;
 }
 
-export default function MinimalTreeCounter() {
+export default function MinimalTreeCounter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [b, setB] = useState(8);
   const [logN, setLogN] = useState(6);
   const N = Math.pow(10, logN);
@@ -46,10 +47,10 @@ export default function MinimalTreeCounter() {
   const ds = Array.from({ length: DMAX }, (_, i) => i + 1);
   const series = [
     { name: 'minimax: $b^d$', color: VIZ(8), points: ds.map((d) => [d, Math.pow(b, d)] as [number, number]) },
-    { name: 'orden aleatorio, medido', color: VIZ(1), points: meas.map((m) => [m.d, m.leaves] as [number, number]) },
-    { name: 'regla $b^{3d/4}$', color: VIZ(1), dashed: true, points: ds.map((d) => [d, Math.pow(b, 0.75 * d)] as [number, number]) },
-    { name: 'orden perfecto: $b^{\\lceil d/2\\rceil} + b^{\\lfloor d/2\\rfloor} - 1$', color: VIZ(3), points: ds.map((d) => [d, kmLeaves(b, d)] as [number, number]) },
-    { name: 'presupuesto', color: 'var(--ink-2)', dashed: true, points: [[1, N], [DMAX, N]] as [number, number][] },
+    { name: en ? 'random order, measured' : 'orden aleatorio, medido', color: VIZ(1), points: meas.map((m) => [m.d, m.leaves] as [number, number]) },
+    { name: en ? 'rule $b^{3d/4}$' : 'regla $b^{3d/4}$', color: VIZ(1), dashed: true, points: ds.map((d) => [d, Math.pow(b, 0.75 * d)] as [number, number]) },
+    { name: en ? 'perfect order: $b^{\\lceil d/2\\rceil} + b^{\\lfloor d/2\\rfloor} - 1$' : 'orden perfecto: $b^{\\lceil d/2\\rceil} + b^{\\lfloor d/2\\rfloor} - 1$', color: VIZ(3), points: ds.map((d) => [d, kmLeaves(b, d)] as [number, number]) },
+    { name: en ? 'budget' : 'presupuesto', color: 'var(--ink-2)', dashed: true, points: [[1, N], [DMAX, N]] as [number, number][] },
   ];
 
   // profundidades alcanzables con el presupuesto
@@ -66,29 +67,32 @@ export default function MinimalTreeCounter() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setB(8);
         setLogN(6);
       }}
-      hint="Mueve el factor de ramificación y el presupuesto de hojas: compara dónde corta cada curva la línea del presupuesto."
+      hint={en ? 'Adjust branching factor and leaf budget: compare where each curve crosses the budget line.' : 'Mueve el factor de ramificación y el presupuesto de hojas: compara dónde corta cada curva la línea del presupuesto.'}
       controls={
         <>
-          <Slider label="Factor de ramificación $b$" value={b} min={2} max={40} step={1} onChange={(v) => setB(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Presupuesto de hojas" value={logN} min={3} max={12} step={0.5} onChange={setLogN} format={(v) => (Number.isInteger(v) ? `1e${v}` : `${(Math.pow(10, v) / Math.pow(10, Math.floor(v))).toFixed(1)}e${Math.floor(v)}`)} />
+          <Slider label={en ? 'Branching factor $b$' : 'Factor de ramificación $b$'} value={b} min={2} max={40} step={1} onChange={(v) => setB(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Leaf budget' : 'Presupuesto de hojas'} value={logN} min={3} max={12} step={0.5} onChange={setLogN} format={(v) => (Number.isInteger(v) ? `1e${v}` : `${(Math.pow(10, v) / Math.pow(10, Math.floor(v))).toFixed(1)}e${Math.floor(v)}`)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Profundidad con minimax" value={String(dMM)} />
-          <Readout label="Con alfa-beta y orden perfecto" value={String(dKM)} emphasis />
-          <Readout label="Con orden aleatorio (regla $b^{3d/4}$)" value={String(dRule)} />
-          <Readout label="Exponente medido, $\log_b(\text{hojas})/d$" value={Number.isFinite(expMeas) ? `${expMeas.toFixed(3)} (d = ${last.d})` : '−'} />
-          <Readout label="Pendiente medida en los últimos niveles" value={Number.isFinite(slope) ? slope.toFixed(3) : '−'} />
-          <Readout label="Pearl, $\log_b R_b$ (asintótico)" value={(Math.log(R) / Math.log(b)).toFixed(3)} />
+          <Readout label={en ? 'Depth with minimax' : 'Profundidad con minimax'} value={String(dMM)} />
+          <Readout label={en ? 'With alpha-beta and perfect order' : 'Con alfa-beta y orden perfecto'} value={String(dKM)} emphasis />
+          <Readout label={en ? 'With random order ($b^{3d/4}$ rule)' : 'Con orden aleatorio (regla $b^{3d/4}$)'} value={String(dRule)} />
+          <Readout label={en ? String.raw`Measured exponent, $\log_b(\text{leaves})/d$` : String.raw`Exponente medido, $\log_b(\text{hojas})/d$`} value={Number.isFinite(expMeas) ? `${expMeas.toFixed(3)} (d = ${last.d})` : '−'} />
+          <Readout label={en ? 'Measured slope in last levels' : 'Pendiente medida en los últimos niveles'} value={Number.isFinite(slope) ? slope.toFixed(3) : '−'} />
+          <Readout label={en ? String.raw`Pearl, $\log_b R_b$ (asymptotic)` : String.raw`Pearl, $\log_b R_b$ (asintótico)`} value={(Math.log(R) / Math.log(b)).toFixed(3)} />
           <Callout tone="info">
             <RichText
               text={
-                dMM > 0
+                en ? (dMM > 0
+                  ? `With ${pow10(N) || N.toExponential(1)} leaves, perfect order reaches depth ${dKM} versus ${dMM} for minimax: ${ratio.toFixed(2)} times deeper.`
+                  : `With this budget minimax cannot complete even one level; alpha-beta with perfect order reaches ${dKM}.`) : dMM > 0
                   ? `Con ${pow10(N) || N.toExponential(1)} hojas, el orden perfecto llega a profundidad ${dKM} frente a ${dMM} de minimax: ${ratio.toFixed(2)} veces más hondo.`
                   : `Con este presupuesto minimax no completa ni un nivel; alfa-beta con orden perfecto llega a ${dKM}.`
               }
@@ -102,11 +106,11 @@ export default function MinimalTreeCounter() {
         height={320}
         hover={false}
         endDots={false}
-        x={{ label: 'profundidad d', domain: [1, DMAX], ticks: 6, format: (v) => String(v) }}
-        y={{ label: 'hojas evaluadas', log: true, domain: [1, Math.max(1e4, Math.pow(b, DMAX))], format: (v) => pow10(v) }}
+        x={{ label: en ? 'depth d' : 'profundidad d', domain: [1, DMAX], ticks: 6, format: (v) => String(v) }}
+        y={{ label: en ? 'evaluated leaves' : 'hojas evaluadas', log: true, domain: [1, Math.max(1e4, Math.pow(b, DMAX))], format: (v) => pow10(v) }}
       />
       <div style={{ font: '400 0.75rem var(--font-sans)', color: 'var(--ink-3)', marginTop: 4 }}>
-        <RichText text={`Orden aleatorio: media de alfa-beta sobre ${meas.length ? `${Math.min(...meas.map((m) => m.trees))} a ${Math.max(...meas.map((m) => m.trees))}` : '0'} árboles uniformes (más cuanto más baratos) con hojas iid uniformes en $[0, 1)$, medidos en tu navegador hasta $d = ${last ? last.d : 0}$.`} />
+        <RichText text={en ? `Random order: mean alpha-beta over ${meas.length ? `${Math.min(...meas.map((m) => m.trees))} to ${Math.max(...meas.map((m) => m.trees))}` : '0'} uniform trees (more when cheaper) with iid uniform leaves in $[0, 1)$, measured in your browser up to $d = ${last ? last.d : 0}$.` : `Orden aleatorio: media de alfa-beta sobre ${meas.length ? `${Math.min(...meas.map((m) => m.trees))} a ${Math.max(...meas.map((m) => m.trees))}` : '0'} árboles uniformes (más cuanto más baratos) con hojas iid uniformes en $[0, 1)$, medidos en tu navegador hasta $d = ${last ? last.d : 0}$.`} />
       </div>
     </Widget>
   );

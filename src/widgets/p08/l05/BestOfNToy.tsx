@@ -1,8 +1,12 @@
 import { useState } from 'react';
 import { Widget, Slider, Readout, LineChart, num, pct } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /** Modelo explícito de selector binario imperfecto, no datos de una ejecución. */
-export default function BestOfNToy() {
+export default function BestOfNToy({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [quality, setQuality] = useState(25);
   const [sensitivity, setSensitivity] = useState(80);
   const [falsePositive, setFalsePositive] = useState(25);
@@ -16,23 +20,23 @@ export default function BestOfNToy() {
     return { q, correct, kl, bound: Math.log(k) - (k - 1) / k };
   }
   const selected = values(n);
-  return <Widget layout="bottom" hint="Cambia la sensibilidad y los falsos positivos: observa si al aumentar n la recompensa también garantiza más aciertos."
+  return <Widget locale={locale} layout="bottom" hint={english ? 'Change sensitivity and false positives. Does increasing n guarantee more correct answers as well as higher reward?' : 'Cambia la sensibilidad y los falsos positivos: observa si al aumentar n la recompensa también garantiza más aciertos.'}
     onReset={() => { setQuality(25); setSensitivity(80); setFalsePositive(25); setN(4); }}
     controls={<>
-      <Slider label="Acierto de cada muestra" value={quality} min={5} max={90} step={5} onChange={setQuality} format={v => `${v} %`} />
-      <Slider label="Puntuación alta si acierta" value={sensitivity} min={5} max={95} step={5} onChange={setSensitivity} format={v => `${v} %`} />
-      <Slider label="Puntuación alta si falla" value={falsePositive} min={5} max={95} step={5} onChange={setFalsePositive} format={v => `${v} %`} />
-      <Slider label="Muestras n" value={n} min={1} max={16} step={1} onChange={setN} />
+      <Slider label={english ? 'Per-sample accuracy' : 'Acierto de cada muestra'} value={quality} min={5} max={90} step={5} onChange={setQuality} format={v => `${v} %`} />
+      <Slider label={english ? 'High score when correct' : 'Puntuación alta si acierta'} value={sensitivity} min={5} max={95} step={5} onChange={setSensitivity} format={v => `${v} %`} />
+      <Slider label={english ? 'High score when incorrect' : 'Puntuación alta si falla'} value={falsePositive} min={5} max={95} step={5} onChange={setFalsePositive} format={v => `${v} %`} />
+      <Slider label={english ? 'Samples n' : 'Muestras n'} value={n} min={1} max={16} step={1} onChange={setN} />
     </>}
     readouts={<>
-      <Readout label="Puntuación alta" value={pct(selected.q)} />
-      <Readout label="Acierto seleccionado" value={pct(selected.correct)} />
-      <Readout label="KL de la clasificación" value={num(selected.kl, 3)} />
-      <Readout label="Cota de KL" value={num(selected.bound, 3)} />
+      <Readout label={english ? 'High score' : 'Puntuación alta'} value={pct(selected.q)} />
+      <Readout label={english ? 'Selected accuracy' : 'Acierto seleccionado'} value={pct(selected.correct)} />
+      <Readout label={english ? 'Classification KL' : 'KL de la clasificación'} value={num(selected.kl, 3)} />
+      <Readout label={english ? 'KL bound' : 'Cota de KL'} value={num(selected.bound, 3)} />
     </>}>
     <LineChart series={[
-      { name: 'Puntuación alta', color: 'var(--viz-1)', points: Array.from({length: 16}, (_, i) => [i + 1, values(i + 1).q] as [number, number]) },
-      { name: 'Acierto', color: 'var(--viz-5)', points: Array.from({length: 16}, (_, i) => [i + 1, values(i + 1).correct] as [number, number]) },
-    ]} x={{label: 'Muestras n', domain: [1, 16]}} y={{label: 'Probabilidad', domain: [0, 1]}} height={250} />
+      { name: english ? 'High score' : 'Puntuación alta', color: 'var(--viz-1)', points: Array.from({length: 16}, (_, i) => [i + 1, values(i + 1).q] as [number, number]) },
+      { name: english ? 'Accuracy' : 'Acierto', color: 'var(--viz-5)', points: Array.from({length: 16}, (_, i) => [i + 1, values(i + 1).correct] as [number, number]) },
+    ]} x={{label: english ? 'Samples n' : 'Muestras n', domain: [1, 16]}} y={{label: english ? 'Probability' : 'Probabilidad', domain: [0, 1]}} height={250} />
   </Widget>;
 }

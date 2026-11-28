@@ -20,7 +20,8 @@ type Snap = (typeof SNAPS)[number];
 const COLOR: Record<Snap, string> = { 5: 'var(--viz-4)', 50: 'var(--viz-3)', 500: 'var(--viz-1)', 1000: 'var(--viz-7)' };
 type Zoom = 'full' | 'zoom';
 
-export default function MarginDistribution() {
+export default function MarginDistribution({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(660, 260);
   const [seed, setSeed] = useState(1);
@@ -96,30 +97,30 @@ export default function MarginDistribution() {
 
   const after = T0 > 0 && sel >= T0;
   const msg = after
-    ? `Tras ${sel} rondas el error de entrenamiento lleva en 0 desde la ronda ${T0}, pero el voto sigue cambiando: el margen mínimo es ${sn(a[0], 3)} y solo ${pct(pTheta, 1)} de los ejemplos tiene $\\rho \\le ${theta.toFixed(3)}$. El error de test es ${pct(r.testErr, 1)} (en la ronda ${T0} era ${pct(run.rounds[T0 - 1].testErr, 1)}).`
-    : `Tras ${sel} rondas aún hay ejemplos mal clasificados (margen negativo): error de entrenamiento ${pct(r.trainErr, 1)}. Compara con 500 y 1000 rondas: la cola izquierda de la distribución se desplaza a la derecha.`;
+    ? (en ? `After ${sel} rounds training error has been zero since round ${T0}, but the vote keeps changing: minimum margin is ${sn(a[0], 3)} and only ${pct(pTheta, 1)} of examples have $\\rho \\le ${theta.toFixed(3)}$. Test error is ${pct(r.testErr, 1)} (at round ${T0} it was ${pct(run.rounds[T0 - 1].testErr, 1)}).` : `Tras ${sel} rondas el error de entrenamiento lleva en 0 desde la ronda ${T0}, pero el voto sigue cambiando: el margen mínimo es ${sn(a[0], 3)} y solo ${pct(pTheta, 1)} de los ejemplos tiene $\\rho \\le ${theta.toFixed(3)}$. El error de test es ${pct(r.testErr, 1)} (en la ronda ${T0} era ${pct(run.rounds[T0 - 1].testErr, 1)}).`)
+    : (en ? `After ${sel} rounds some examples remain misclassified (negative margin): training error ${pct(r.trainErr, 1)}. Compare with 500 and 1000 rounds: the distribution’s left tail moves right.` : `Tras ${sel} rondas aún hay ejemplos mal clasificados (margen negativo): error de entrenamiento ${pct(r.trainErr, 1)}. Compara con 500 y 1000 rondas: la cola izquierda de la distribución se desplaza a la derecha.`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Elige el número de rondas que se resalta y mueve θ: la lectura compara la fracción de márgenes ≤ θ con la cota del teorema."
+      hint={en ? "Choose the highlighted round count and move θ: the readout compares the fraction of margins ≤ θ with the theorem’s bound." : "Elige el número de rondas que se resalta y mueve θ: la lectura compara la fracción de márgenes ≤ θ con la cota del teorema."}
       controls={
         <>
-          <Segmented label="Resaltar" value={String(sel)} onChange={(v) => setSel(Number(v) as Snap)} options={SNAPS.map((k) => ({ value: String(k), label: `${k} rondas` }))} />
-          <Slider label="Umbral $\theta$" value={theta} min={0} max={0.3} step={0.005} onChange={setTheta} format={(v) => v.toFixed(3)} color="var(--accent)" />
-          <Segmented label="Eje de márgenes" value={zoom} onChange={setZoom} options={[{ value: 'full', label: '[−1, 1]' }, { value: 'zoom', label: '[−0.4, 0.6]' }]} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros datos</Button>
+          <Segmented label={en ? "Highlight" : "Resaltar"} value={String(sel)} onChange={(v) => setSel(Number(v) as Snap)} options={SNAPS.map((k) => ({ value: String(k), label: `${k} ${en ? 'rounds' : 'rondas'}` }))} />
+          <Slider label={en ? "Threshold $\\theta$" : "Umbral $\\theta$"} value={theta} min={0} max={0.3} step={0.005} onChange={setTheta} format={(v) => v.toFixed(3)} color="var(--accent)" />
+          <Segmented label={en ? "Margin axis" : "Eje de márgenes"} value={zoom} onChange={setZoom} options={[{ value: 'full', label: '[−1, 1]' }, { value: 'zoom', label: '[−0.4, 0.6]' }]} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other data' : 'Otros datos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error de entrenamiento" value={pct(r.trainErr, 1)} color="var(--ink-2)" />
-          <Readout label="Error de test" value={pct(r.testErr, 2)} color="var(--viz-8)" emphasis />
-          <Readout label="Margen mínimo" value={sn(a[0], 3)} color={COLOR[sel]} />
+          <Readout label={en ? "Training error" : "Error de entrenamiento"} value={pct(r.trainErr, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "Test error" : "Error de test"} value={pct(r.testErr, 2)} color="var(--viz-8)" emphasis />
+          <Readout label={en ? "Minimum margin" : "Margen mínimo"} value={sn(a[0], 3)} color={COLOR[sel]} />
           <Readout label="$\hat P(\rho \le \theta)$" value={pct(pTheta, 1)} color={COLOR[sel]} />
-          <Readout label="Cota $\prod_t 2\sqrt{\varepsilon_t^{1-\theta}(1-\varepsilon_t)^{1+\theta}}$" value={bnd >= 1 ? `${bnd < 1e4 ? bnd.toFixed(2) : bnd.toExponential(1)} (vacía)` : pct(bnd, 2)} />
-          <Readout label="Primera ronda con error de entrenamiento 0" value={T0 > 0 ? String(T0) : 'no llega'} />
+          <Readout label={en ? "Bound $\\prod_t 2\\sqrt{\\varepsilon_t^{1-\\theta}(1-\\varepsilon_t)^{1+\\theta}}$" : "Cota $\\prod_t 2\\sqrt{\\varepsilon_t^{1-\\theta}(1-\\varepsilon_t)^{1+\\theta}}$"} value={bnd >= 1 ? `${bnd < 1e4 ? bnd.toFixed(2) : bnd.toExponential(1)} (${en ? 'vacuous' : 'vacía'})` : pct(bnd, 2)} />
+          <Readout label={en ? "First round with zero training error" : "Primera ronda con error de entrenamiento 0"} value={T0 > 0 ? String(T0) : (en ? 'not reached' : 'no llega')} />
           <Callout tone={after ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -128,9 +129,9 @@ export default function MarginDistribution() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Distribución acumulada de los márgenes normalizados $\rho_i = y_i f(\mathbf{x}_i)/\sum_t\alpha_t$ de los 500 ejemplos de entrenamiento" />
+          <RichText text={en ? "Cumulative distribution of normalized margins $\\rho_i = y_i f(\\mathbf{x}_i)/\\sum_t\\alpha_t$ for 500 training examples" : "Distribución acumulada de los márgenes normalizados $\\rho_i = y_i f(\\mathbf{x}_i)/\\sum_t\\alpha_t$ de los 500 ejemplos de entrenamiento"} />
         </div>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel="margen normalizado ρ" ariaLabel="Funciones de distribución acumulada de los márgenes tras 5, 50, 500 y 1000 rondas">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "normalized margin ρ" : "margen normalizado ρ"} ariaLabel={en ? "Cumulative margin distributions after 5, 50, 500 and 1000 rounds" : "Funciones de distribución acumulada de los márgenes tras 5, 50, 500 y 1000 rondas"}>
           <line x1={sx(0)} x2={sx(0)} y1={sy(0)} y2={sy(1)} stroke="var(--ink-3)" strokeWidth={1} />
           {SNAPS.filter((k) => k !== sel).map((k) => (
             <path key={k} d={cdfPath(sorted.get(k)!)} fill="none" stroke={COLOR[k]} strokeWidth={1.5} opacity={0.55} />
@@ -145,9 +146,9 @@ export default function MarginDistribution() {
             mal clasificados
           </SvgText>
         </Frame>
-        <Legend items={SNAPS.map((k) => ({ label: `${k} rondas`, color: COLOR[k], kind: 'line' as const }))} />
-        <div style={{ ...panelTitle, marginTop: '0.6rem' }}>Error de entrenamiento y de test frente al número de rondas (eje logarítmico)</div>
-        <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={xT2} yTicks={yT2} xLabel="rondas" ariaLabel="Error de entrenamiento y de test frente a las rondas">
+        <Legend items={SNAPS.map((k) => ({ label: `${k} ${en ? 'rounds' : 'rondas'}`, color: COLOR[k], kind: 'line' as const }))} />
+        <div style={{ ...panelTitle, marginTop: '0.6rem' }}>{en ? "Training and test error versus number of rounds (log axis)" : "Error de entrenamiento y de test frente al número de rondas (eje logarítmico)"}</div>
+        <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={xT2} yTicks={yT2} xLabel={en ? "rounds" : "rondas"} ariaLabel={en ? "Training and test error versus rounds" : "Error de entrenamiento y de test frente a las rondas"}>
           {T0 > 0 && (
             <>
               <line x1={sx2(T0)} x2={sx2(T0)} y1={sy2(0)} y2={sy2(0.5)} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="4 3" />
@@ -167,8 +168,8 @@ export default function MarginDistribution() {
         </Frame>
         <Legend
           items={[
-            { label: 'error de entrenamiento', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'error de test', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? "training error" : "error de entrenamiento", color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? "test error" : "error de test", color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
       </div>

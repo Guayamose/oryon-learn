@@ -36,7 +36,13 @@ const NAME: Record<PropTest, { inv: string; direct: string; note: string }> = {
   },
 };
 
-export default function CiTestInversion() {
+export default function CiTestInversion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const notes: Record<PropTest, string> = {
+    wald: 'The Wald test uses the standard error at $\\hat p$, independent of $\\theta_0$: inverting it gives the symmetric interval $\\hat p \\pm z\\,\\mathrm{SE}(\\hat p)$. When $x = 0$ or $x = n$ the standard error is 0 and the interval collapses to a point.',
+    score: 'The score test uses the standard error at $\\theta_0$, $\\sqrt{\\theta_0(1 - \\theta_0)/n}$. Inverting it gives the Wilson interval: asymmetric, within $[0, 1]$, and with good coverage even for small $n$.',
+    exact: 'The exact test sums binomial probabilities (twice the smaller tail). Inverting it gives the Clopper-Pearson interval, which guarantees coverage $\\ge 1 - \\alpha$ and is therefore somewhat conservative: the discrete p value does not reach $\\alpha$.',
+  };
   const narrow = useNarrow();
   const [test, setTest] = useState<PropTest>('score');
   const [n, setN] = useState(40);
@@ -146,36 +152,36 @@ export default function CiTestInversion() {
   };
 
   const level = `${f2(100 * (1 - alpha), 0)} %`;
-  const fmtI = (iv: [number, number] | null) => (iv ? `[${f2(iv[0], 3)}, ${f2(iv[1], 3)}]` : 'vacío');
+  const fmtI = (iv: [number, number] | null) => (iv ? `[${f2(iv[0], 3)}, ${f2(iv[1], 3)}]` : (en ? 'empty' : 'vacío'));
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Pulsa reproducir: cada $\theta_0$ se contrasta y se pinta. Cambia de test con $x$ y $n$ pequeños y mira qué intervalo sale. Haz clic en la figura para fijar un $\theta_0$."
+      hint={en ? "Press play: each $\\theta_0$ is tested and colored. Change tests with small $x$ and $n$ and see which interval results. Click the figure to select a $\\theta_0$." : "Pulsa reproducir: cada $\\theta_0$ se contrasta y se pinta. Cambia de test con $x$ y $n$ pequeños y mira qué intervalo sale. Haz clic en la figura para fijar un $\\theta_0$."}
       controls={
         <>
-          <Segmented label="Test que se invierte" value={test} options={TEST_OPTS} onChange={(v) => { setTest(v); replay(); }} />
-          <Slider label="Tamaño muestral $n$" value={n} min={5} max={200} step={1} onChange={(v) => { setN(Math.round(v)); replay(); }} format={(v) => String(v)} />
-          <Slider label="Éxitos observados $x$" value={xx} min={0} max={n} step={1} onChange={(v) => { setX(Math.round(v)); replay(); }} format={(v) => `${v}  (p̂ = ${f2(v / n, 3)})`} color="var(--viz-1)" />
-          <Slider label="Nivel de significación $\alpha$" value={alpha} min={0.01} max={0.2} step={0.01} onChange={setAlpha} format={(v) => f2(v, 2)} color="var(--viz-8)" />
-          <Player stepper={st} label={(s) => `${Math.round(((s + 1) / STEPS) * M)} de ${M} valores de θ₀`} />
+          <Segmented label={en ? "Test to invert" : "Test que se invierte"} value={test} options={TEST_OPTS.map(o => ({ ...o, label: en && o.value === 'exact' ? 'Exact' : o.label }))} onChange={(v) => { setTest(v); replay(); }} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={n} min={5} max={200} step={1} onChange={(v) => { setN(Math.round(v)); replay(); }} format={(v) => String(v)} />
+          <Slider label={en ? "Observed successes $x$" : "Éxitos observados $x$"} value={xx} min={0} max={n} step={1} onChange={(v) => { setX(Math.round(v)); replay(); }} format={(v) => `${v}  (p̂ = ${f2(v / n, 3)})`} color="var(--viz-1)" />
+          <Slider label={en ? "Significance level $\\alpha$" : "Nivel de significación $\\alpha$"} value={alpha} min={0.01} max={0.2} step={0.01} onChange={setAlpha} format={(v) => f2(v, 2)} color="var(--viz-8)" />
+          <Player stepper={st} label={(s) => en ? `${Math.round(((s + 1) / STEPS) * M)} of ${M} θ₀ values` : `${Math.round(((s + 1) / STEPS) * M)} de ${M} valores de θ₀`} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Intervalo por inversión (${NAME[test].inv}, ${level})`} value={fmtI(done ? inv : null)} emphasis color="var(--viz-3)" />
-          <Readout label={`Intervalo directo (${NAME[test].direct})`} value={fmtI(direct)} />
-          <Readout label="Diferencia máxima entre extremos" value={done && Number.isFinite(gap) ? f2(gap, 4) : done ? 'n/d' : '...'} />
-          <Readout label={`$H_0: \\theta = ${f2(theta0, 3)}$`} value={`p ${pfmt(p0).startsWith('<') ? pfmt(p0) : `= ${pfmt(p0)}`}  →  ${p0 <= alpha ? 'se rechaza' : 'no se rechaza'}`} color={p0 <= alpha ? 'var(--viz-8)' : 'var(--viz-3)'} />
+          <Readout label={`${en ? 'Interval by inversion' : 'Intervalo por inversión'} (${en && test === 'exact' ? 'Exact' : NAME[test].inv}, ${level})`} value={fmtI(done ? inv : null)} emphasis color="var(--viz-3)" />
+          <Readout label={`${en ? 'Direct interval' : 'Intervalo directo'} (${NAME[test].direct})`} value={fmtI(direct)} />
+          <Readout label={en ? "Maximum endpoint difference" : "Diferencia máxima entre extremos"} value={done && Number.isFinite(gap) ? f2(gap, 4) : done ? (en ? 'n/a' : 'n/d') : '...'} />
+          <Readout label={`$H_0: \\theta = ${f2(theta0, 3)}$`} value={`p ${pfmt(p0).startsWith('<') ? pfmt(p0) : `= ${pfmt(p0)}`}  →  ${en ? (p0 <= alpha ? 'rejected' : 'not rejected') : (p0 <= alpha ? 'se rechaza' : 'no se rechaza')}`} color={p0 <= alpha ? 'var(--viz-8)' : 'var(--viz-3)'} />
           <Callout tone="info">
-            <RichText text={NAME[test].note} />
+            <RichText text={en ? notes[test] : NAME[test].note} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Valor p del test de $H_0: \\theta = \\theta_0$ en función de $\\theta_0$, con $x = ${xx}$ éxitos de $n = ${n}$`} />
+        <RichText text={en ? `P value of the test of $H_0: \\theta = \\theta_0$ versus $\\theta_0$, with $x = ${xx}$ successes out of $n = ${n}$` : `Valor p del test de $H_0: \\theta = \\theta_0$ en función de $\\theta_0$, con $x = ${xx}$ éxitos de $n = ${n}$`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -186,9 +192,9 @@ export default function CiTestInversion() {
           sy={sy}
           xTicks={xTicks}
           yTicks={yTicks}
-          xLabel="valor candidato θ₀"
-          yLabel="valor p"
-          ariaLabel="Valor p del contraste en función del valor candidato; la región donde supera alfa es el intervalo de confianza"
+          xLabel={en ? "candidate value θ₀" : "valor candidato θ₀"}
+          yLabel={en ? "p value" : "valor p"}
+          ariaLabel={en ? "Test p value versus candidate value; the region above alpha is the confidence interval" : "Valor p del contraste en función del valor candidato; la región donde supera alfa es el intervalo de confianza"}
           svgProps={svgProps}
           overlay={
             <g>
@@ -196,7 +202,7 @@ export default function CiTestInversion() {
                 <rect key={i} x={sx(grid[i]) - 0.5} y={stripY} width={Math.max(1, (w - m.l - m.r) / (M / 2)) + 0.6} height={stripH} fill={pv[i] > alpha ? 'var(--viz-3)' : 'var(--viz-8)'} fillOpacity={pv[i] > alpha ? 0.85 : 0.3} />
               ))}
               <text x={w - m.r} y={stripY + stripH + 12} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fill: 'var(--ink-3)' }}>
-                {'verde: no se rechaza · rojo: se rechaza'}
+                {en ? 'green: not rejected · red: rejected' : 'verde: no se rechaza · rojo: se rechaza'}
               </text>
             </g>
           }
@@ -221,10 +227,10 @@ export default function CiTestInversion() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'valor p del test de $\\theta_0$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'región con $p > \\alpha$ (intervalo)', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'umbral $\\alpha$', color: 'var(--viz-8)', kind: 'dash' },
-            { label: 'extremos de la fórmula directa', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'p value of test of $\\theta_0$' : 'valor p del test de $\\theta_0$', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'region with $p > \\alpha$ (interval)' : 'región con $p > \\alpha$ (intervalo)', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? '$\\alpha$ threshold' : 'umbral $\\alpha$', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'direct formula endpoints' : 'extremos de la fórmula directa', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

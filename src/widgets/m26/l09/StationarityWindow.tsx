@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, Plot, Curve, Polygon, Segment, PointMark, Draggable, usePlot, rng, num, r2, type Vec2 } from '@/widgets/kit';
 
@@ -40,7 +42,9 @@ function AxisLabels({ xTicks, yTicks }: { xTicks: number[]; yTicks: number[] }) 
   </g>;
 }
 
-export default function StationarityWindow() {
+export default function StationarityWindow({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [level, setLevel] = useState(2);
   const [varianceFactor, setVarianceFactor] = useState(3);
   const [length, setLength] = useState(60);
@@ -60,54 +64,52 @@ export default function StationarityWindow() {
   const right = start + length - 0.5;
   const center = start + length / 2;
   const moveWindow = (x: number) => setStart(Math.max(0, Math.min(SIZE - length, Math.round(x - length / 2))));
-  const fmtAcf = (lag: number) => local.acf[lag] === null ? 'No definida' : num(local.acf[lag]!, 3);
+  const fmtAcf = (lag: number) => local.acf[lag] === null ? tr("No definida") : num(local.acf[lag]!, 3);
 
   return (
-    <Widget
-      hint="Desplaza la ventana por la serie y compara sus medidas con las globales. Después elimina o introduce cambios."
+    <Widget locale={locale}
+      hint={tr("Desplaza la ventana por la serie y compara sus medidas con las globales. Después elimina o introduce cambios.")}
       onReset={() => { setLevel(2); setVarianceFactor(3); setLength(60); setStart(0); setSeed(1); }}
       controls={
         <>
-          <Slider label="Cambio de nivel desde t = 120" value={level} min={-3} max={3} step={0.1} onChange={setLevel} format={(v) => num(v, 1)} color="var(--viz-5)" />
-          <Slider label="Factor de varianza desde t = 120" value={varianceFactor} min={0.25} max={4} step={0.25} onChange={setVarianceFactor} format={(v) => num(v, 2)} />
-          <Slider label="Longitud de ventana" value={length} min={20} max={100} step={10} onChange={(n) => { setLength(n); setStart((previous) => Math.min(previous, SIZE - n)); }} />
-          <Slider label="Índice inicial de ventana" value={start} min={0} max={SIZE - length} step={1} onChange={setStart} />
-          <Slider label="Muestra reproducible" value={seed} min={1} max={10} step={1} onChange={setSeed} />
+          <Slider label={tr("Cambio de nivel desde t = 120")} value={level} min={-3} max={3} step={0.1} onChange={setLevel} format={(v) => num(v, 1)} color="var(--viz-5)" />
+          <Slider label={tr("Factor de varianza desde t = 120")} value={varianceFactor} min={0.25} max={4} step={0.25} onChange={setVarianceFactor} format={(v) => num(v, 2)} />
+          <Slider label={tr("Longitud de ventana")} value={length} min={20} max={100} step={10} onChange={(n) => { setLength(n); setStart((previous) => Math.min(previous, SIZE - n)); }} />
+          <Slider label={tr("Índice inicial de ventana")} value={start} min={0} max={SIZE - length} step={1} onChange={setStart} />
+          <Slider label={tr("Muestra reproducible")} value={seed} min={1} max={10} step={1} onChange={setSeed} />
         </>
       }
       readouts={
         <>
-          <Readout label="Ventana, índices incluidos" value={`${start} a ${start + length - 1}`} />
-          <Readout label="Media de la ventana" value={num(local.mean, 3)} color="var(--viz-5)" emphasis />
-          <Readout label="Varianza de la ventana" value={num(local.variance, 3)} />
-          <Readout label="ACF local, retardo 1" value={fmtAcf(1)} />
-          <Readout label="ACF local, retardo 5" value={fmtAcf(5)} />
-          <Readout label="Media global de la trayectoria" value={num(global.mean, 3)} />
-          <Readout label="Varianza global de la trayectoria" value={num(global.variance, 3)} />
+          <Readout label={tr("Ventana, índices incluidos")} value={`${start}${en ? " to " : " a "}${start + length - 1}`} />
+          <Readout label={tr("Media de la ventana")} value={num(local.mean, 3)} color="var(--viz-5)" emphasis />
+          <Readout label={tr("Varianza de la ventana")} value={num(local.variance, 3)} />
+          <Readout label={tr("ACF local, retardo 1")} value={fmtAcf(1)} />
+          <Readout label={tr("ACF local, retardo 5")} value={fmtAcf(5)} />
+          <Readout label={tr("Media global de la trayectoria")} value={num(global.mean, 3)} />
+          <Readout label={tr("Varianza global de la trayectoria")} value={num(global.variance, 3)} />
         </>
       }
     >
       <div style={{ minWidth: 0, padding: '0.25rem' }}>
         <Legend items={[
-          { label: 'Trayectoria observada', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'Ventana', color: 'var(--viz-2)', kind: 'area' },
-          { label: 'Media local', color: 'var(--viz-5)', kind: 'dash' },
+          { label: tr("Trayectoria observada"), color: 'var(--viz-1)', kind: 'line' },
+          { label: tr("Ventana"), color: 'var(--viz-2)', kind: 'area' },
+          { label: tr("Media local"), color: 'var(--viz-5)', kind: 'dash' },
         ]} />
-        <Plot x={[-25, 250]} y={[low, high]} equal={false} height={260} xStep={40} axes={false} ariaLabel="Trayectoria de 240 observaciones con ventana móvil resaltada; eje horizontal, índice">
+        <Plot x={[-25, 250]} y={[low, high]} equal={false} height={260} xStep={40} axes={false} ariaLabel={tr("Trayectoria de 240 observaciones con ventana móvil resaltada; eje horizontal, índice")}>
           <Polygon points={[[left, low], [right, low], [right, high], [left, high]]} fill="var(--viz-2)" fillOpacity={0.12} stroke="var(--viz-2)" width={1} />
           <Segment from={[CHANGE, low]} to={[CHANGE, high]} color="var(--ink-3)" width={1.3} dashed />
           <Curve points={trace} color="var(--viz-1)" width={1.8} />
           <Segment from={[left, local.mean]} to={[right, local.mean]} color="var(--viz-5)" width={2} dashed />
-          <Draggable value={[center, r2(handleY)]} onChange={(v) => moveWindow(v[0])} constrain={(v) => [Math.max(length / 2, Math.min(SIZE - length / 2, v[0])), r2(handleY)]} snap={1} color="var(--viz-2)" r={5} name="centro de la ventana" />
+          <Draggable value={[center, r2(handleY)]} onChange={(v) => moveWindow(v[0])} constrain={(v) => [Math.max(length / 2, Math.min(SIZE - length / 2, v[0])), r2(handleY)]} snap={1} color="var(--viz-2)" r={5} name={tr("centro de la ventana")} />
           <AxisLabels xTicks={[0, 40, 80, 120, 160, 200, 240]} yTicks={yTicks} />
         </Plot>
         <p style={{ margin: '0.6rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          La región coloreada contiene exactamente los índices indicados. Arrastra su control superior o usa el deslizador. La línea vertical señala el instante 120, donde se aplican los cambios elegidos.
-        </p>
+          {"\n          "}{tr("La región coloreada contiene exactamente los índices indicados. Arrastra su control superior o usa el deslizador. La línea vertical señala el instante 120, donde se aplican los cambios elegidos.")}{"\n        "}</p>
         <p style={{ margin: '0.7rem 0 0.3rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          ACF muestral dentro de la ventana, centrada por su propia media. El retardo cero, que vale 1 cuando hay varianza, se omite.
-        </p>
-        <Plot x={[-1.6, 11]} y={[-1.35, 1.2]} equal={false} height={200} xStep={2} yStep={0.5} axes={false} ariaLabel="Autocorrelaciones de la ventana para retardos uno a diez">
+          {"\n          "}{tr("ACF muestral dentro de la ventana, centrada por su propia media. El retardo cero, que vale 1 cuando hay varianza, se omite.")}{"\n        "}</p>
+        <Plot x={[-1.6, 11]} y={[-1.35, 1.2]} equal={false} height={200} xStep={2} yStep={0.5} axes={false} ariaLabel={tr("Autocorrelaciones de la ventana para retardos uno a diez")}>
           <Segment from={[0, 0]} to={[10.5, 0]} color="var(--viz-axis)" width={1.4} />
           {Array.from({ length: MAX_LAG }, (_, i) => {
             const lag = i + 1;
@@ -120,11 +122,9 @@ export default function StationarityWindow() {
           <AxisLabels xTicks={[2, 4, 6, 8, 10]} yTicks={[-1, -0.5, 0, 0.5, 1]} />
         </Plot>
         <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          Se genera una sola trayectoria AR(1) estacionaria con coeficiente {num(PHI, 2)}, media 0 y varianza 1. Desde el índice 120 se suma el cambio de nivel y se multiplica por la raíz del factor de varianza; cambiar estos controles conserva el mismo ruido de base. La varianza muestral divide entre la longitud de la ventana y la ACF divide los productos centrados por la suma total de cuadrados centrados. Con varianza nula la ACF no está definida.
-        </p>
+          {"\n          "}{tr("Se genera una sola trayectoria AR(1) estacionaria con coeficiente")}{" "}{num(PHI, 2)}{""}{tr(", media 0 y varianza 1. Desde el índice 120 se suma el cambio de nivel y se multiplica por la raíz del factor de varianza; cambiar estos controles conserva el mismo ruido de base. La varianza muestral divide entre la longitud de la ventana y la ACF divide los productos centrados por la suma total de cuadrados centrados. Con varianza nula la ACF no está definida.")}{"\n        "}</p>
         <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-          Diferencias entre ventanas pueden sugerir cambios, pero también aparecen por fluctuación muestral. La semejanza entre unas pocas ventanas tampoco demuestra estacionariedad: esta es una propiedad de la ley del proceso, no de una sola trayectoria.
-        </p>
+          {"\n          "}{tr("Diferencias entre ventanas pueden sugerir cambios, pero también aparecen por fluctuación muestral. La semejanza entre unas pocas ventanas tampoco demuestra estacionariedad: esta es una propiedad de la ley del proceso, no de una sola trayectoria.")}{"\n        "}</p>
       </div>
     </Widget>
   );

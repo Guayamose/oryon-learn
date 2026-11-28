@@ -65,7 +65,8 @@ const scaleM = (A: M2, s: number): M2 => [
 ];
 const det = (A: M2) => A[0][0] * A[1][1] - A[0][1] * A[1][0];
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('quad');
   const [lam, setLam] = useState(6);
   const [adapt, setAdapt] = useState<Adapt>('full');
@@ -137,6 +138,14 @@ function Inner() {
     setFollow(false);
   };
 
+  const statusEn =
+    adapt === 'sigma'
+      ? { tone: 'warn' as const, text: 'Without adapting $\\mat{C}$ the distribution remains a circle: $\\sigma$ is limited by the steepest direction and progress through the valley is slow. Compare the required generations.' }
+      : G.psRatio > 1.25
+        ? { tone: 'info' as const, text: 'Long evolution path: recent steps point in the same direction, so $\\sigma$ increases.' }
+        : G.psRatio < 0.75
+          ? { tone: 'info' as const, text: 'Short evolution path: steps cancel each other, so $\\sigma$ decreases.' }
+          : null;
   const status =
     adapt === 'sigma'
       ? { tone: 'warn' as const, text: 'Sin adaptar $\\mat{C}$ la distribución es siempre un círculo: $\\sigma$ queda limitado por la dirección más curvada y el avance por el valle es lento. Compara las generaciones necesarias.' }
@@ -148,54 +157,55 @@ function Inner() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce la animación y mira la elipse: primero crece, después se alarga a lo largo del valle y por último se encoge sobre el mínimo."
+      hint={en ? "Play and watch the ellipse: it first expands, then stretches along the valley, and finally shrinks over the minimum." : "Reproduce la animación y mira la elipse: primero crece, después se alarga a lo largo del valle y por último se encoge sobre el mínimo."}
       controls={
         <>
           <Segmented
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={key}
             options={[
-              { value: 'quad', label: 'Cuadrática rotada' },
+              { value: 'quad', label: en ? 'Rotated quadratic' : 'Cuadrática rotada' },
               { value: 'rosen', label: 'Rosenbrock' },
             ]}
             onChange={setKey}
           />
           <Segmented
-            label="Qué se adapta"
+            label={en ? "What adapts" : "Qué se adapta"}
             value={adapt}
             options={[
-              { value: 'full', label: 'Covarianza y paso' },
-              { value: 'sigma', label: 'Solo el paso' },
+              { value: 'full', label: en ? 'Covariance and step' : 'Covarianza y paso' },
+              { value: 'sigma', label: en ? 'Step only' : 'Solo el paso' },
             ]}
             onChange={setAdapt}
           />
-          <Slider label="Población $\lambda$" value={lam} min={3} max={30} step={1} onChange={(v) => setLam(Math.round(v))} format={(v) => `${Math.round(v)} (μ = ${Math.floor(Math.round(v) / 2)})`} />
-          <Player stepper={stepper} label={(s) => `generación ${s}`} />
+          <Slider label={en ? "Population $\\lambda$" : "Población $\\lambda$"} value={lam} min={3} max={30} step={1} onChange={(v) => setLam(Math.round(v))} format={(v) => `${Math.round(v)} (μ = ${Math.floor(Math.round(v) / 2)})`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'generation' : 'generación'} ${s}`} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra semilla</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another seed' : 'Otra semilla'}</Button>
           </div>
-          <Toggle label="Seguir la media (zoom)" checked={follow} onChange={setFollow} />
+          <Toggle label={en ? "Follow the mean (zoom)" : "Seguir la media (zoom)"} checked={follow} onChange={setFollow} />
         </>
       }
       readouts={
         <>
-          <Readout label="Evaluaciones de $f$" value={String(G.evals)} />
+          <Readout label={en ? "Evaluations of $f$" : "Evaluaciones de $f$"} value={String(G.evals)} />
           <Readout label="$f(\vb{m}) - f^\star$" value={fnum(G.fm - fstar, 3)} emphasis />
-          <Readout label="Tamaño de paso $\sigma$" value={fnum(G.sigma, 3)} />
-          <Readout label={kH ? `$\\kappa(\\mat{C})$ frente a $\\kappa(\\mat{H}) = ${fnum(kH, 3)}$` : '$\\kappa(\\mat{C})$'} value={fnum(kC, 3)} />
-          {angle !== null && <Readout label="Ángulo entre el eje mayor de $\mat{C}$ y el eje lento de $\mat{H}$" value={`${angle.toFixed(1)}°`} />}
+          <Readout label={en ? "Step size $\\sigma$" : "Tamaño de paso $\\sigma$"} value={fnum(G.sigma, 3)} />
+          <Readout label={kH ? `$\\kappa(\\mat{C})$ ${en ? 'versus' : 'frente a'} $\\kappa(\\mat{H}) = ${fnum(kH, 3)}$` : '$\\kappa(\\mat{C})$'} value={fnum(kC, 3)} />
+          {angle !== null && <Readout label={en ? "Angle between major axis of $\\mat{C}$ and slow axis of $\\mat{H}$" : "Ángulo entre el eje mayor de $\\mat{C}$ y el eje lento de $\\mat{H}$"} value={`${angle.toFixed(1)}°`} />}
           <Readout label="$\|\vb{p}_\sigma\| / \E\|\Normal(\vb{0}, \mat{I})\|$" value={fnum(G.psRatio, 2)} />
-          <Readout label="Generaciones hasta $f - f^\star < 10^{-12}$" value={gens.length >= MAXGEN ? `más de ${MAXGEN}` : String(gens.length)} />
-          {status && (
-            <Callout tone={status.tone}>
-              <RichText text={status.text} />
+          <Readout label={en ? "Generations to $f - f^\\star < 10^{-12}$" : "Generaciones hasta $f - f^\\star < 10^{-12}$"} value={gens.length >= MAXGEN ? `${en ? 'more than' : 'más de'} ${MAXGEN}` : String(gens.length)} />
+          {(en ? statusEn : status) && (
+            <Callout tone={(en ? statusEn : status)!.tone}>
+              <RichText text={(en ? statusEn : status)!.text} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={win.x} y={win.y} height={narrow ? 320 : 440} grid={false} ticks={!narrow && !follow} ariaLabel="Muestras de CMA-ES y elipse de la distribución de búsqueda">
+      <Plot x={win.x} y={win.y} height={narrow ? 320 : 440} grid={false} ticks={!narrow && !follow} ariaLabel={en ? "CMA-ES samples and search distribution ellipse" : "Muestras de CMA-ES y elipse de la distribución de búsqueda"}>
         <g opacity={0.5}>
           <Contours f={prob.f} levels={levels} color="var(--ink-3)" width={1} resolution={narrow ? 110 : 150} />
         </g>
@@ -212,11 +222,11 @@ function Inner() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: `las $\\mu = ${G.mu}$ mejores muestras`, color: C_SEL, kind: 'dot' },
-            { label: 'descartadas (huecas)', color: 'var(--ink-3)', kind: 'dot' },
-            { label: '$\\Normal(\\vb{m}, \\sigma^2\\mat{C})$ a 1 y 2 desviaciones', color: C_DIST, kind: 'area' },
-            { label: 'paso de la media', color: C_STEP, kind: 'arrow' },
-            ...(prob.H ? [{ label: 'forma de $\\mat{H}^{-1}$ (misma área)', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            { label: `${en ? 'the best' : 'las'} $\\mu = ${G.mu}$ ${en ? 'samples' : 'mejores muestras'}`, color: C_SEL, kind: 'dot' },
+            { label: en ? 'discarded (hollow)' : 'descartadas (huecas)', color: 'var(--ink-3)', kind: 'dot' },
+            { label: en ? '$\\Normal(\\vb{m}, \\sigma^2\\mat{C})$ at 1 and 2 standard deviations' : '$\\Normal(\\vb{m}, \\sigma^2\\mat{C})$ a 1 y 2 desviaciones', color: C_DIST, kind: 'area' },
+            { label: en ? 'mean step' : 'paso de la media', color: C_STEP, kind: 'arrow' },
+            ...(prob.H ? [{ label: en ? 'shape of $\\mat{H}^{-1}$ (same area)' : 'forma de $\\mat{H}^{-1}$ (misma área)', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>
@@ -225,18 +235,18 @@ function Inner() {
           height={narrow ? 200 : 220}
           marker={g}
           series={series}
-          x={{ label: 'generación', domain: [0, Math.max(1, gens.length - 1)] }}
-          y={{ label: 'escala logarítmica', log: true, domain: [1e-12, 1e4], format: logTick }}
+          x={{ label: en ? 'generation' : 'generación', domain: [0, Math.max(1, gens.length - 1)] }}
+          y={{ label: en ? 'log scale' : 'escala logarítmica', log: true, domain: [1e-12, 1e4], format: logTick }}
         />
       </div>
     </Widget>
   );
 }
 
-export default function CmaEsEllipse() {
+export default function CmaEsEllipse({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   return (
     <ClientOnly minHeight={820}>
-      <Inner />
+      <Inner locale={locale} />
     </ClientOnly>
   );
 }

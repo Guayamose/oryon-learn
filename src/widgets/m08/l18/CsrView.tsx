@@ -51,7 +51,8 @@ function probes(indices: number[], lo: number, hi: number, target: number) {
   return { seq, found };
 }
 
-export default function CsrView() {
+export default function CsrView({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
   const [preset, setPreset] = useState('disperso');
   const [edges, setEdges] = useState<Edge[]>(SPARSE);
   const [op, setOp] = useState<Op>('vecinos');
@@ -100,6 +101,10 @@ export default function CsrView() {
   const posXY = (p: number) => ({ x: 56 + (p % perRow) * bw, y: yIdx + Math.floor(p / perRow) * 42 });
 
   const callout = (() => {
+    if (en) {
+      if (op === 'vecinos') return {tone:'info' as const, text:`Neighbors of ${u}: ${deg ? adj[u].join(', ') : 'none'}. The matrix scans its whole row (${N} cells) even with few neighbors; lists and CSR read only ${deg}. CSR stores them contiguously, between indptr[${u}] = ${lo} and indptr[${u + 1}] = ${hi}.`};
+      return {tone:(exists ? 'good' : 'warn') as 'good' | 'warn',text:`Does ${u}→${v} exist? ${exists ? 'Yes' : 'No'}. The matrix reads one cell. The list of ${u} is scanned ${exists ? `up to position ${listPos + 1}` : `in full (${deg} items)`}. Because the CSR row is sorted, binary search examines ${deg} items with ${pr.seq.length} probe(s).`};
+    }
     if (op === 'vecinos')
       return {
         tone: 'info' as const,
@@ -120,13 +125,13 @@ export default function CsrView() {
         setU(0);
         setV(4);
       }}
-      hint="Pulsa una celda de la matriz para añadir o quitar una arista (el eje vertical es el origen). Cambia de operación y de vértices para ver qué lee cada estructura. En el grafo denso, la ventaja de la lista casi desaparece."
+      hint={en?"Click a matrix cell to add or remove an edge (vertical axis is the source). Change operation and vertices to see what each structure reads. In the dense graph, the list advantage nearly disappears.":"Pulsa una celda de la matriz para añadir o quitar una arista (el eje vertical es el origen). Cambia de operación y de vértices para ver qué lee cada estructura. En el grafo denso, la ventaja de la lista casi desaparece."}
       controls={
         <>
           <Segmented<string>
-            label="Grafo"
+            label={en?"Graph":"Grafo"}
             value={preset}
-            options={[...PRESETS.map((p) => ({ value: p.id, label: p.label })), ...(preset === 'libre' ? [{ value: 'libre', label: 'Editado' }] : [])]}
+            options={[...PRESETS.map((p) => ({ value: p.id, label: en ? ({disperso:"Sparse",medio:"Medium",denso:"Dense"} as Record<string,string>)[p.id] : p.label })), ...(preset === 'libre' ? [{ value: 'libre', label: (en?"Edited":"Editado") }] : [])]}
             onChange={(id) => {
               const p = PRESETS.find((q) => q.id === id);
               if (p) {
@@ -136,33 +141,33 @@ export default function CsrView() {
             }}
           />
           <Segmented<Op>
-            label="Operación"
+            label={en?"Operation":"Operación"}
             value={op}
             options={[
-              { value: 'vecinos', label: 'Vecinos de u' },
-              { value: 'arista', label: '¿Existe u→v?' },
+              { value: 'vecinos', label: (en?"Neighbors of u":"Vecinos de u") },
+              { value: 'arista', label: (en?"Does u→v exist?":"¿Existe u→v?") },
             ]}
             onChange={setOp}
           />
-          <Slider label="Origen u" value={u} min={0} max={N - 1} step={1} onChange={(x) => setU(Math.round(x))} format={(x) => String(Math.round(x))} />
-          {op === 'arista' && <Slider label="Destino v" value={v} min={0} max={N - 1} step={1} onChange={(x) => setV(Math.round(x))} format={(x) => String(Math.round(x))} />}
+          <Slider label={en?"Source u":"Origen u"} value={u} min={0} max={N - 1} step={1} onChange={(x) => setU(Math.round(x))} format={(x) => String(Math.round(x))} />
+          {op === 'arista' && <Slider label={en?"Destination v":"Destino v"} value={v} min={0} max={N - 1} step={1} onChange={(x) => setV(Math.round(x))} format={(x) => String(Math.round(x))} />}
           <Button
             onClick={() => {
               setEdges([]);
               setPreset('libre');
             }}
-            title="Quita todas las aristas"
+            title={en?"Remove all edges":"Quita todas las aristas"}
           >
-            Vaciar
+            {en ? "Clear" : "Vaciar"}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Vértices, aristas" value={`${N}, ${m}`} />
-          <Readout label="Lecturas en la matriz" value={String(matReads)} emphasis={matReads <= Math.min(listReads, csrReads)} color={C_ROW} />
-          <Readout label="Lecturas en las listas" value={String(listReads)} emphasis={listReads < Math.min(matReads, csrReads)} color={C_ROW} />
-          <Readout label="Lecturas en el CSR" value={`${csrReads} (2 de indptr${op === 'vecinos' ? '' : ' y búsqueda binaria'})`} emphasis={csrReads < Math.min(matReads, listReads)} color={C_ROW} />
+          <Readout label={en?"Vertices, edges":"Vértices, aristas"} value={`${N}, ${m}`} />
+          <Readout label={en?"Matrix reads":"Lecturas en la matriz"} value={String(matReads)} emphasis={matReads <= Math.min(listReads, csrReads)} color={C_ROW} />
+          <Readout label={en?"List reads":"Lecturas en las listas"} value={String(listReads)} emphasis={listReads < Math.min(matReads, csrReads)} color={C_ROW} />
+          <Readout label={en?"CSR reads":"Lecturas en el CSR"} value={en ? `${csrReads} (2 from indptr${op === 'vecinos' ? '' : ' and binary search'})` : `${csrReads} (2 de indptr${op === 'vecinos' ? '' : ' y búsqueda binaria'})`} emphasis={csrReads < Math.min(matReads, listReads)} color={C_ROW} />
           <Callout tone={callout.tone}>
             <RichText text={callout.text} />
           </Callout>
@@ -170,13 +175,13 @@ export default function CsrView() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Matriz de adyacencia, listas de adyacencia y CSR del mismo grafo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en?"Adjacency matrix, adjacency lists and CSR of the same graph":"Matriz de adyacencia, listas de adyacencia y CSR del mismo grafo"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* matriz */}
           <text x={4} y={12} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            Matriz (n² celdas)
+            {en ? "Matrix (n² cells)" : "Matriz (n² celdas)"}
           </text>
           <text x={listX} y={12} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            Listas de adyacencia
+            {en ? "Adjacency lists" : "Listas de adyacencia"}
           </text>
           {Array.from({ length: N }, (_, c) => (
             <text key={`c${c}`} x={px(mx(c) + cell / 2)} y={y0 - 6} textAnchor="middle" style={{ ...txt, fill: op === 'arista' && c === v ? C_PROBE : 'var(--ink-3)', fontWeight: op === 'arista' && c === v ? 800 : 500 }}>
@@ -235,7 +240,7 @@ export default function CsrView() {
 
           {/* CSR */}
           <text x={4} y={yPtr - 22} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            CSR: dos arrays contiguos
+            {en ? "CSR: two contiguous arrays" : "CSR: dos arrays contiguos"}
           </text>
           <text x={4} y={yPtr + 15} style={{ ...txt, fontWeight: 700, fill: 'var(--ink-2)', fontSize: 10.5 }}>
             indptr
@@ -283,7 +288,7 @@ export default function CsrView() {
           })}
           {m === 0 && (
             <text x={56} y={yIdx + 15} style={txt}>
-              (vacío)
+              {en ? "(empty)" : "(vacío)"}
             </text>
           )}
         </svg>

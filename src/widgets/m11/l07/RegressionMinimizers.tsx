@@ -14,7 +14,8 @@ import { lognormalAbsDev, PlotText } from './lib';
 const C0 = 0.1;
 const C1 = 3;
 
-export default function RegressionMinimizers() {
+export default function RegressionMinimizers({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [s, setS] = useState(0.75);
   const [c, setC] = useState(1.6);
@@ -58,11 +59,11 @@ export default function RegressionMinimizers() {
         setS(0.75);
         setC(1.6);
       }}
-      hint="Arrastra la predicción constante $c$ y cambia la asimetría $\sigma$. Cada métrica tiene su mínimo en un punto distinto de la distribución."
+      hint={en ? "Drag constant prediction $c$ and change skew $\\sigma$. Each metric is minimized at a different point of the distribution." : "Arrastra la predicción constante $c$ y cambia la asimetría $\\sigma$. Cada métrica tiene su mínimo en un punto distinto de la distribución."}
       controls={
         <>
-          <Slider label="Predicción constante $c$" value={c} min={C0} max={C1} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
-          <Slider label="Asimetría $\sigma$ de $\log Y$" value={s} min={0.2} max={1.2} step={0.01} onChange={setS} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Constant prediction $c$" : "Predicción constante $c$"} value={c} min={C0} max={C1} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Skew $\\sigma$ of $\\log Y$" : "Asimetría $\\sigma$ de $\\log Y$"} value={s} min={0.2} max={1.2} step={0.01} onChange={setS} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
@@ -71,14 +72,14 @@ export default function RegressionMinimizers() {
           <Readout label="MAE(c)" value={num(mae(c), 3)} color={COLS.mae} />
           <Readout label="MAPE(c)" value={`${num(100 * mape(c), 1)} %`} color={COLS.mape} />
           <Readout label="R²(c)" value={num(rsq, 3)} />
-          <Readout label="Mínimo del RMSE: media $e^{\sigma^2/2}$" value={num(mean, 3)} color={COLS.rmse} emphasis />
-          <Readout label="Mínimo del MAE: mediana" value={num(med, 3)} color={COLS.mae} emphasis />
-          <Readout label="Mínimo del MAPE: $e^{-\sigma^2}$" value={num(mapeMin, 3)} color={COLS.mape} emphasis />
+          <Readout label={en ? "RMSE minimum: mean $e^{\\sigma^2/2}$" : "Mínimo del RMSE: media $e^{\\sigma^2/2}$"} value={num(mean, 3)} color={COLS.rmse} emphasis />
+          <Readout label={en ? "MAE minimum: median" : "Mínimo del MAE: mediana"} value={num(med, 3)} color={COLS.mae} emphasis />
+          <Readout label={en ? "MAPE minimum: $e^{-\\sigma^2}$" : "Mínimo del MAPE: $e^{-\\sigma^2}$"} value={num(mapeMin, 3)} color={COLS.mape} emphasis />
         </>
       }
     >
-      <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 0.1rem 0.2rem' }}>Densidad de Y y las tres «mejores» constantes</div>
-      <Plot x={[0, C1 + 0.12]} y={[-dMax * 0.16, dMax]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 12, right: 12, top: 6, bottom: 2 }} ariaLabel="Densidad lognormal con media, mediana y minimizador del MAPE">
+      <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0 0 0.1rem 0.2rem' }}>{en ? "Density of Y and the three “best” constants" : "Densidad de Y y las tres «mejores» constantes"}</div>
+      <Plot x={[0, C1 + 0.12]} y={[-dMax * 0.16, dMax]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 12, right: 12, top: 6, bottom: 2 }} ariaLabel={en ? "Lognormal density with mean, median and MAPE minimizer" : "Densidad lognormal con media, mediana y minimizador del MAPE"}>
         <Segment from={[0, 0]} to={[C1, 0]} color="var(--viz-axis)" width={1} />
         <FunctionGraph f={dens} domain={[0.005, C1]} color="var(--ink-2)" width={2} />
         <Segment from={[mean, 0]} to={[mean, dMax * 0.9]} color={COLS.rmse} width={2} />
@@ -91,8 +92,8 @@ export default function RegressionMinimizers() {
           </PlotText>
         ))}
       </Plot>
-      <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.2rem' }}>Exceso de cada métrica sobre su propio mínimo (0 = óptimo)</div>
-      <Plot x={[-(narrow ? 0.6 : 0.3), C1 + 0.12]} y={[-0.1, 1.08]} equal={false} height={narrow ? 200 : 240} grid={false} axes={false} ticks={false} margin={{ left: 2, right: 12, top: 6, bottom: 2 }} ariaLabel="Exceso relativo de RMSE, MAE y MAPE frente a la predicción constante">
+      <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.2rem' }}>{en ? "Each metric’s excess above its own minimum (0 = optimum)" : "Exceso de cada métrica sobre su propio mínimo (0 = óptimo)"}</div>
+      <Plot x={[-(narrow ? 0.6 : 0.3), C1 + 0.12]} y={[-0.1, 1.08]} equal={false} height={narrow ? 200 : 240} grid={false} axes={false} ticks={false} margin={{ left: 2, right: 12, top: 6, bottom: 2 }} ariaLabel={en ? "Relative excess of RMSE, MAE and MAPE versus constant prediction" : "Exceso relativo de RMSE, MAE y MAPE frente a la predicción constante"}>
         {[0.25, 0.5, 0.75, 1].map((v) => (
           <g key={v}>
             <Segment from={[0, v]} to={[C1, v]} color="var(--viz-grid)" width={1} />
@@ -114,15 +115,15 @@ export default function RegressionMinimizers() {
         <PointMark at={[med, 0]} color={COLS.mae} r={5} />
         <PointMark at={[mapeMin, 0]} color={COLS.mape} r={5} />
         <Segment from={[c, 0]} to={[c, 1.08]} color="var(--ink)" width={1.5} dashed />
-        <Draggable value={[c, 0.98]} onChange={(p) => setC(clamp(Math.round(p[0] * 100) / 100, C0, C1))} constrain={(p) => [clamp(p[0], C0, C1), 0.98]} color="var(--ink)" r={7} name="predicción constante c" />
+        <Draggable value={[c, 0.98]} onChange={(p) => setC(clamp(Math.round(p[0] * 100) / 100, C0, C1))} constrain={(p) => [clamp(p[0], C0, C1), 0.98]} color="var(--ink)" r={7} name={en ? "constant prediction c" : "predicción constante c"} />
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'RMSE (mínimo en la media)', color: COLS.rmse, kind: 'line' },
-            { label: 'MAE (mínimo en la mediana)', color: COLS.mae, kind: 'line' },
-            { label: 'MAPE (mínimo por debajo de la mediana)', color: COLS.mape, kind: 'line' },
-            { label: 'tu predicción $c$', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'RMSE (minimum at mean)' : 'RMSE (mínimo en la media)', color: COLS.rmse, kind: 'line' },
+            { label: en ? 'MAE (minimum at median)' : 'MAE (mínimo en la mediana)', color: COLS.mae, kind: 'line' },
+            { label: en ? 'MAPE (minimum below median)' : 'MAPE (mínimo por debajo de la mediana)', color: COLS.mape, kind: 'line' },
+            { label: en ? 'your prediction $c$' : 'tu predicción $c$', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

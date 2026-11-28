@@ -44,7 +44,8 @@ function Dots({ pts, f, colorOf }: { pts: Vec2[]; f: (p: Vec2) => number; colorO
   );
 }
 
-export default function HarmonicDisk() {
+export default function HarmonicDisk({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [vals, setVals] = useState<number[]>(initVals);
   const [kind, setKind] = useState<'harm' | 'x2'>('harm');
   const [p, setP] = useState<Vec2>([0.25, -0.15]);
@@ -108,42 +109,43 @@ export default function HarmonicDisk() {
 
   const harmonic = kind === 'harm';
   const note = harmonic
-    ? `La media de $u$ sobre el círculo de radio ${num(rEff, 2)} coincide con $u$ en su centro, sea cual sea el círculo. Por eso $u$ no puede tener un máximo en el interior: el centro de un máximo sería mayor que su media. Máx. en el disco: ${num(ext.imax, 3)}; máx. en la frontera: ${num(ext.bmax, 3)}.`
-    : `Aquí $\\Delta u = 2$: la media sobre el círculo supera al valor en el centro en $r^2\\,\\Delta u / 4 = ${num((rEff * rEff * 2) / 4, 4)}$. El laplaciano mide esa diferencia a primer orden en $r^2$; para un polinomio de grado 2 como este, la fórmula es exacta.`;
+    ? en ? `The average of $u$ over a circle of radius ${num(rEff, 2)} equals $u$ at its center, for every circle. Thus $u$ cannot have an interior maximum: its center would exceed its average. Max in disk: ${num(ext.imax, 3)}; max on boundary: ${num(ext.bmax, 3)}.` : `La media de $u$ sobre el círculo de radio ${num(rEff, 2)} coincide con $u$ en su centro, sea cual sea el círculo. Por eso $u$ no puede tener un máximo en el interior: el centro de un máximo sería mayor que su media. Máx. en el disco: ${num(ext.imax, 3)}; máx. en la frontera: ${num(ext.bmax, 3)}.`
+    : en ? `Here $\\Delta u = 2$: the circle average exceeds the center value by $r^2\\,\\Delta u / 4 = ${num((rEff * rEff * 2) / 4, 4)}$. The Laplacian measures this difference to first order in $r^2$; for a degree-2 polynomial like this, the formula is exact.` : `Aquí $\\Delta u = 2$: la media sobre el círculo supera al valor en el centro en $r^2\\,\\Delta u / 4 = ${num((rEff * rEff * 2) / 4, 4)}$. El laplaciano mide esa diferencia a primer orden en $r^2$; para un polinomio de grado 2 como este, la fórmula es exacta.`;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra los puntos de la gráfica de abajo para cambiar la temperatura en el borde del disco. Mueve la sonda y cambia el radio: la media sobre el círculo siempre iguala al centro."
+      hint={en ? "Drag the points in the graph below to change the temperature on the disk boundary. Move the probe and change its radius: the circle average always equals the center." : "Arrastra los puntos de la gráfica de abajo para cambiar la temperatura en el borde del disco. Mueve la sonda y cambia el radio: la media sobre el círculo siempre iguala al centro."}
       controls={
         <>
           <Segmented<'harm' | 'x2'>
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'harm', label: 'Armónica (tus datos)' },
-              { value: 'x2', label: 'No armónica: $x^2 - 0.2$' },
+              { value: 'harm', label: en ? 'Harmonic (your data)' : 'Armónica (tus datos)' },
+              { value: 'x2', label: en ? 'Nonharmonic: $x^2 - 0.2$' : 'No armónica: $x^2 - 0.2$' },
             ]}
           />
-          <Slider label={'Radio $r$ del círculo'} value={rho} min={0.05} max={0.9} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-4)" />
+          <Slider label={(en ? 'Circle radius $r$' : 'Radio $r$ del círculo')} value={rho} min={0.05} max={0.9} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-4)" />
         </>
       }
       readouts={
         <>
-          <Readout label={'$u$ en el centro'} value={num(up, 5)} color="var(--viz-4)" />
-          <Readout label={'Media de $u$ sobre el círculo'} value={num(avg, 5)} color="var(--viz-4)" />
-          <Readout label={'Media $-$ centro'} value={sci(avg - up, 1)} emphasis />
-          <Readout label={'$\\Delta u$ en el centro (diferencias finitas)'} value={Math.abs(lap) < 1e-6 ? sci(lap, 0) : num(lap, 3)} />
-          <Readout label={'Máx. / mín. en el interior'} value={`${num(ext.imax, 3)} / ${num(ext.imin, 3)}`} />
-          <Readout label={'Máx. / mín. en la frontera'} value={`${num(ext.bmax, 3)} / ${num(ext.bmin, 3)}`} />
+          <Readout label={(en ? '$u$ at the center' : '$u$ en el centro')} value={num(up, 5)} color="var(--viz-4)" />
+          <Readout label={(en ? 'Average of $u$ on the circle' : 'Media de $u$ sobre el círculo')} value={num(avg, 5)} color="var(--viz-4)" />
+          <Readout label={(en ? 'Average $-$ center' : 'Media $-$ centro')} value={sci(avg - up, 1)} emphasis />
+          <Readout label={(en ? '$\\Delta u$ at the center (finite differences)' : '$\\Delta u$ en el centro (diferencias finitas)')} value={Math.abs(lap) < 1e-6 ? sci(lap, 0) : num(lap, 3)} />
+          <Readout label={(en ? 'Max / min in the interior' : 'Máx. / mín. en el interior')} value={`${num(ext.imax, 3)} / ${num(ext.imin, 3)}`} />
+          <Readout label={(en ? 'Max / min on the boundary' : 'Máx. / mín. en la frontera')} value={`${num(ext.bmax, 3)} / ${num(ext.bmin, 3)}`} />
           <Callout tone={harmonic ? 'good' : 'warn'}>
             <RichText text={note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-1.2, 1.2]} y={[-1.2, 1.2]} height={330} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 8, right: 8, top: 8 }} ariaLabel="Temperatura estacionaria en un disco">
+      <Plot x={[-1.2, 1.2]} y={[-1.2, 1.2]} height={330} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 8, right: 8, top: 8 }} ariaLabel={en ? "Steady-state temperature in a disk" : "Temperatura estacionaria en un disco"}>
         <HeatmapImage f={heatF} color={heatColor} resolution={170} />
         <Curve points={ring} color="var(--ink)" width={2.4} />
         <Curve points={circle} color="var(--ink)" width={1.6} dashed />
@@ -156,11 +158,11 @@ export default function HarmonicDisk() {
           }}
           color="var(--viz-4)"
           r={7}
-          name="Centro del círculo"
+          name={en ? "Circle center" : "Centro del círculo"}
         />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
-        <Plot x={[0, 2 * Math.PI]} y={[-1.9, 1.9]} equal={false} height={170} xStep={1} yStep={1} margin={{ left: 44, bottom: 24, right: 12, top: 8 }} ariaLabel="Datos de contorno">
+        <Plot x={[0, 2 * Math.PI]} y={[-1.9, 1.9]} equal={false} height={170} xStep={1} yStep={1} margin={{ left: 44, bottom: 24, right: 12, top: 8 }} ariaLabel={en ? "Boundary data" : "Datos de contorno"}>
           <Curve points={gCurve} color={ROLE.u} width={2.6} />
           {harmonic &&
             THETAS.map((th, k) => (
@@ -171,7 +173,7 @@ export default function HarmonicDisk() {
                 constrain={(q) => [th, clamp(q[1], -1.7, 1.7)]}
                 color={ROLE.e1}
                 r={5.5}
-                name={`Dato de contorno ${k + 1}`}
+                name={`${en ? 'Boundary value' : 'Dato de contorno'} ${k + 1}`}
               />
             ))}
         </Plot>
@@ -179,9 +181,9 @@ export default function HarmonicDisk() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'rojo: $u > 0$ (cálido), azul: $u < 0$ (frío)', color: 'var(--div-pos)', kind: 'area' },
-            { label: 'círculo de la sonda y sus puntos de muestreo', color: 'var(--ink)', kind: 'dash' },
-            { label: 'dato de contorno $g(\\theta)$ frente al ángulo $\\theta \\in [0, 2\\pi]$ (puntos arrastrables)', color: ROLE.u, kind: 'line' },
+            { label: en ? 'red: $u > 0$ (warm), blue: $u < 0$ (cold)' : 'rojo: $u > 0$ (cálido), azul: $u < 0$ (frío)', color: 'var(--div-pos)', kind: 'area' },
+            { label: en ? 'probe circle and its sample points' : 'círculo de la sonda y sus puntos de muestreo', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'boundary data $g(\\theta)$ versus angle $\\theta \\in [0, 2\\pi]$ (draggable points)' : 'dato de contorno $g(\\theta)$ frente al ángulo $\\theta \\in [0, 2\\pi]$ (puntos arrastrables)', color: ROLE.u, kind: 'line' },
           ]}
         />
       </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Button, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, num, rng, clamp, thinSvd, gaussMatrix, orthonormal, scaleOf, linearTicks, panelTitle, TXT, SvgText } from './lib';
@@ -58,7 +59,8 @@ function simulate(seed: number) {
   return { y, err, ymed };
 }
 
-export default function GavishDonohoThreshold() {
+export default function GavishDonohoThreshold({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [tau, setTau] = useState(INIT.tau);
@@ -122,41 +124,41 @@ export default function GavishDonohoThreshold() {
   let msg: string;
   let tone: 'info' | 'good' | 'warn' = 'info';
   if (sr < 0.95 && rankAt(gdT) > best + 2) {
-    msg = `Con $\\hat\\sigma$ por debajo de la real, el umbral $(4/\\sqrt3)\\sqrt n\\,\\hat\\sigma$ cae dentro del bulk y deja pasar ${rankAt(gdT) - best} direcciones de puro ruido: el error sube a ${num(eGD, 3)}.`;
+    msg = (en ? `When $\\hat\\sigma$ exceeds the true value, the threshold discards ${best - rankAt(gdT)} useful ${best - rankAt(gdT) === 1 ? "component" : "components"}. Error is ${num(eGD, 3)} versus a minimum of ${num(eBest, 3)}.` : `Con $\\hat\\sigma$ por debajo de la real, el umbral $(4/\\sqrt3)\\sqrt n\\,\\hat\\sigma$ cae dentro del bulk y deja pasar ${rankAt(gdT) - best} direcciones de puro ruido: el error sube a ${num(eGD, 3)}.`);
     tone = 'warn';
   } else if (sr > 1.05 && rankAt(gdT) < best) {
     msg = `Con $\\hat\\sigma$ por encima de la real, el umbral descarta ${best - rankAt(gdT)} componente${best - rankAt(gdT) > 1 ? 's' : ''} útil${best - rankAt(gdT) > 1 ? 'es' : ''}: error ${num(eGD, 3)} frente al mínimo ${num(eBest, 3)}.`;
     tone = 'warn';
   } else if (rk === best) {
-    msg = `Este umbral conserva ${rk} componentes, las del mínimo (${num(eBest, 3)}). Las señales débiles ($x = 1.5$ y $1.2$, por debajo de $\\sqrt 3$) quedan pegadas al borde del bulk y añadirlas empeora el error: sus vectores singulares están demasiado desalineados.`;
+    msg = (en ? `This threshold retains ${rk} components, giving the minimum error of ${num(eBest, 3)}. The weak signals ($x = 1.5$ and $1.2$, below $\\sqrt 3$) cling to the bulk edge. Keeping them worsens error because their singular vectors are poorly aligned.` : `Este umbral conserva ${rk} componentes, las del mínimo (${num(eBest, 3)}). Las señales débiles ($x = 1.5$ y $1.2$, por debajo de $\\sqrt 3$) quedan pegadas al borde del bulk y añadirlas empeora el error: sus vectores singulares están demasiado desalineados.`);
     tone = 'good';
   } else if (rk > best) {
     const extra = rk - best;
-    msg = `Conservas ${rk} componentes y el error es ${num(e, 3)}. ${extra === 1 ? 'La que sobra asoma' : `Las ${extra} que sobran asoman`} (o casi) sobre el bulk, pero ${extra === 1 ? 'aporta' : 'aportan'} más ruido que señal: el mínimo, ${num(eBest, 3)}, está en ${best}.`;
+    msg = (en ? `You retain ${rk} components and the error is ${num(e, 3)}. ${extra === 1 ? "The extra component reaches" : `The ${extra} extra components reach`} the bulk edge or just beyond it, but add more noise than signal. The minimum is ${num(eBest, 3)} at ${best} components.` : `Conservas ${rk} componentes y el error es ${num(e, 3)}. ${extra === 1 ? 'La que sobra asoma' : `Las ${extra} que sobran asoman`} (o casi) sobre el bulk, pero ${extra === 1 ? 'aporta' : 'aportan'} más ruido que señal: el mínimo, ${num(eBest, 3)}, está en ${best}.`);
   } else {
-    msg = `Conservas solo ${rk}: tiras señal recuperable. El mínimo, ${num(eBest, 3)}, se alcanza con ${best} componentes.`;
+    msg = (en ? `You retain only ${rk} and discard recoverable signal. The minimum error ${num(eBest, 3)} comes from retaining ${best} components.` : `Conservas solo ${rk}: tiras señal recuperable. El mínimo, ${num(eBest, 3)}, se alcanza con ${best} componentes.`);
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra sobre el histograma (o usa el deslizador) para mover el umbral y busca el mínimo del error. Después cambia $\hat\sigma/\sigma$."
+      hint={en ? "Drag on the histogram or use the slider to move the threshold and find the minimum error. Then change $\\hat\\sigma/\\sigma$." : "Arrastra sobre el histograma (o usa el deslizador) para mover el umbral y busca el mínimo del error. Después cambia $\\hat\\sigma/\\sigma$."}
       controls={
         <>
-          <Slider label="Umbral $\tau$ (en unidades de $\sqrt{n}\,\sigma$)" value={tau} min={TMIN} max={TMAX} step={0.01} onChange={setTau} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Slider label="$\hat\sigma/\sigma$ supuesta" value={sr} min={0.5} max={2} step={0.05} onChange={setSr} format={(v) => num(v, 2)} color="var(--viz-3)" />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra de ruido</Button>
+          <Slider label={en ? "Threshold $\\tau$ (in units of $\\sqrt{n}\\,\\sigma$)" : "Umbral $\\tau$ (en unidades de $\\sqrt{n}\\,\\sigma$)"} value={tau} min={TMIN} max={TMAX} step={0.01} onChange={setTau} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Assumed $\\hat\\sigma/\\sigma$" : "$\\hat\\sigma/\\sigma$ supuesta"} value={sr} min={0.5} max={2} step={0.05} onChange={setSr} format={(v) => num(v, 2)} color="var(--viz-3)" />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Resample noise' : 'Otra muestra de ruido'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Tu umbral: componentes" value={String(rk)} color="var(--viz-5)" />
-          <Readout label="Tu umbral: error relativo" value={num(e, 3)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Your threshold: components" : "Tu umbral: componentes"} value={String(rk)} color="var(--viz-5)" />
+          <Readout label={en ? "Your threshold: relative error" : "Tu umbral: error relativo"} value={num(e, 3)} color="var(--viz-5)" emphasis />
           <Readout label="Gavish-Donoho" value={`${num(eGD, 3)} (${rankAt(gdT)} comp.)`} color="var(--viz-3)" />
-          <Readout label="Borde del bulk" value={`${num(eEdge, 3)} (${rankAt(edgeT)} comp.)`} color="var(--viz-8)" />
-          <Readout label="Mínimo posible" value={`${num(eBest, 3)} (${best} comp.)`} />
-          <Readout label="Truncar al rango verdadero" value={`${num(eOracle, 3)} (6 comp.)`} />
-          <Readout label="Umbral sin conocer $\sigma$: $2.858\,y_{\mathrm{med}}$" value={num(2.858 * r.ymed, 3)} />
+          <Readout label={en ? "Bulk edge" : "Borde del bulk"} value={`${num(eEdge, 3)} (${rankAt(edgeT)} comp.)`} color="var(--viz-8)" />
+          <Readout label={en ? "Minimum possible" : "Mínimo posible"} value={`${num(eBest, 3)} (${best} comp.)`} />
+          <Readout label={en ? "Truncate to true rank" : "Truncar al rango verdadero"} value={`${num(eOracle, 3)} (6 comp.)`} />
+          <Readout label={en ? "Threshold with unknown $\\sigma$: $2.858\\,y_{\\mathrm{med}}$" : "Umbral sin conocer $\\sigma$: $2.858\\,y_{\\mathrm{med}}$"} value={num(2.858 * r.ymed, 3)} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -166,7 +168,7 @@ export default function GavishDonohoThreshold() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Valores singulares $y_i = s_i/(\sqrt n\,\sigma)$ de $\mat{Y}$" />
+            <RichText text={en ? "Singular values $y_i = s_i/(\\sqrt n\\,\\sigma)$ of $\\mat{Y}$" : "Valores singulares $y_i = s_i/(\\sqrt n\\,\\sigma)$ de $\\mat{Y}$"} />
           </div>
           <svg
             ref={svgA}
@@ -174,7 +176,7 @@ export default function GavishDonohoThreshold() {
             width={Wa}
             height={H}
             role="img"
-            aria-label="Histograma de valores singulares con el umbral"
+            aria-label={en ? "Singular value histogram with threshold" : "Histograma de valores singulares con el umbral"}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'ew-resize' }}
             onPointerDown={(ev) => {
               (ev.currentTarget as SVGSVGElement).setPointerCapture(ev.pointerId);
@@ -218,9 +220,9 @@ export default function GavishDonohoThreshold() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error relativo $\norm{\hat{\mat{X}}_\tau - \mat{X}}_F^2/\norm{\mat{X}}_F^2$ según $\tau$" />
+            <RichText text={en ? "Relative error $\\norm{\\hat{\\mat{X}}_\\tau - \\mat{X}}_F^2/\\norm{\\mat{X}}_F^2$ as a function of $\\tau$" : "Error relativo $\\norm{\\hat{\\mat{X}}_\\tau - \\mat{X}}_F^2/\\norm{\\mat{X}}_F^2$ según $\\tau$"} />
           </div>
-          <svg viewBox={`0 0 ${Wb} ${H}`} width={Wb} height={H} role="img" aria-label="Error de reconstrucción frente al umbral" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wb} ${H}`} width={Wb} height={H} role="img" aria-label={en ? "Reconstruction error versus threshold" : "Error de reconstrucción frente al umbral"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(0, YMAX, 4).map((t) => (
                 <g key={t.v}>
@@ -246,17 +248,17 @@ export default function GavishDonohoThreshold() {
             {gdT >= TMIN && gdT <= TMAX && <line x1={bx(gdT)} x2={bx(gdT)} y1={mg.t} y2={H - mg.b} stroke="var(--viz-3)" strokeWidth={1.75} strokeDasharray="2 3" />}
             <circle cx={bx(tau)} cy={by(Math.min(YMAX, e))} r={5.5} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={1.5} />
             <SvgText x={Wb - mg.r - 4} y={by(eBest) - 5} anchor="end" color="var(--ink-2)">
-              {`mínimo ${num(eBest, 3)}`}
+              {(en ? `minimum ${num(eBest, 3)}` : `mínimo ${num(eBest, 3)}`)}
             </SvgText>
           </svg>
         </div>
       </div>
       <Legend
         items={[
-          { label: 'tu umbral $\\tau$', color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? "your threshold $\\tau$" : 'tu umbral $\\tau$'), color: 'var(--viz-5)', kind: 'line' },
           { label: 'Gavish-Donoho $(4/\\sqrt3)\\,\\hat\\sigma/\\sigma$', color: 'var(--viz-3)', kind: 'dash' },
-          { label: 'borde del bulk $2\\,\\hat\\sigma/\\sigma$', color: 'var(--viz-8)', kind: 'dash' },
-          { label: 'valores singulares conservados', color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? "bulk edge $2\\,\\hat\\sigma/\\sigma$" : 'borde del bulk $2\\,\\hat\\sigma/\\sigma$'), color: 'var(--viz-8)', kind: 'dash' },
+          { label: (en ? "retained singular values" : 'valores singulares conservados'), color: 'var(--viz-1)', kind: 'area' },
         ]}
       />
     </Widget>

@@ -58,7 +58,8 @@ function scan(pres: { x: number; y: number }[], Gm: number, Hm: number): Scan {
 
 const argmax = (a: number[]) => a.reduce((b, v, i) => (v > a[b] ? i : b), 0);
 
-export default function DefaultDirection() {
+export default function DefaultDirection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, wpx] = useWidth<HTMLDivElement>(640, 260);
   const [mech, setMech] = useState<Mech>('label');
@@ -114,13 +115,13 @@ export default function DefaultDirection() {
   const perRow = Math.max(1, Math.floor((boxW - 10) / 9));
 
   const msg = (() => {
-    if (!R.mis.length) return 'No falta ningún valor: los dos recorridos coinciden y la dirección por defecto es irrelevante para el entrenamiento.';
+    if (!R.mis.length) return (en ? 'No values are missing: both passes coincide and the default direction does not affect training.' : 'No falta ningún valor: los dos recorridos coinciden y la dirección por defecto es irrelevante para el entrenamiento.');
     const dir = goLeft ? 'izquierda' : 'derecha';
     if (mech === 'mcar')
-      return `Al azar, los faltantes se parecen a la media del nodo: las dos curvas casi coinciden (${num(bestL, 3)} frente a ${num(bestR, 3)}) y la dirección elegida (${dir}) importa poco.`;
+      return (en ? `With random missingness, missing points resemble the node average: both curves nearly coincide (${num(bestL, 3)} versus ${num(bestR, 3)}) and the chosen direction (${goLeft ? "left" : "right"}) matters little.` : `Al azar, los faltantes se parecen a la media del nodo: las dos curvas casi coinciden (${num(bestL, 3)} frente a ${num(bestR, 3)}) y la dirección elegida (${dir}) importa poco.`);
     if (mech === 'label')
-      return `Los faltantes son sobre todo unos (${num(100 * yMis, 0)} % frente a ${num(100 * yPres, 0)} % entre los presentes): van a la ${dir}, ${goLeft ? 'con los $x$ pequeños' : 'con los $x$ grandes'}, ${best > R.impBest + 1e-9 ? 'y la ganancia supera a la de imputar la media' : 'pero imputar la media da una ganancia igual o mayor'} (${num(R.impBest, 3)}).`;
-    return `Faltan más los $x$ grandes, que suelen ser unos: los faltantes se van a la ${dir}${goLeft ? '' : ', con ellos'}. La ausencia aquí es informativa por $x$, aunque el árbol no vea el valor.`;
+      return (en ? `Missing values are mostly ones (${num(100 * yMis, 0)}% versus ${num(100 * yPres, 0)}% among present values): they go ${goLeft ? "left with small $x$" : "right with large $x$"}, ${best > R.impBest + 1e-9 ? "and gain exceeds mean imputation" : "but mean imputation gains as much or more"} (${num(R.impBest, 3)}).` : `Los faltantes son sobre todo unos (${num(100 * yMis, 0)} % frente a ${num(100 * yPres, 0)} % entre los presentes): van a la ${dir}, ${goLeft ? 'con los $x$ pequeños' : 'con los $x$ grandes'}, ${best > R.impBest + 1e-9 ? 'y la ganancia supera a la de imputar la media' : 'pero imputar la media da una ganancia igual o mayor'} (${num(R.impBest, 3)}).`);
+    return (en ? `Large $x$ values, usually ones, are more often missing: they go ${goLeft ? "left" : "right with them"}. Missingness is informative about $x$, even though the tree does not see the value.` : `Faltan más los $x$ grandes, que suelen ser unos: los faltantes se van a la ${dir}${goLeft ? '' : ', con ellos'}. La ausencia aquí es informativa por $x$, aunque el árbol no vea el valor.`);
   })();
 
   return (
@@ -130,31 +131,31 @@ export default function DefaultDirection() {
         setMech('label');
         setPi(0.25);
       }}
-      hint="Cambia el mecanismo de ausencia y la fracción de faltantes. Las dos curvas son los dos recorridos del algoritmo 3."
+      hint={en ? "Change the missingness mechanism and fraction missing. The two curves are the two passes of algorithm 3." : "Cambia el mecanismo de ausencia y la fracción de faltantes. Las dos curvas son los dos recorridos del algoritmo 3."}
       controls={
         <>
           <Segmented
-            label="Mecanismo de ausencia"
+            label={en ? "Missingness mechanism" : "Mecanismo de ausencia"}
             value={mech}
             onChange={setMech}
             options={[
-              { value: 'mcar', label: 'Al azar' },
-              { value: 'label', label: 'Ligado a $y$' },
-              { value: 'xdep', label: 'Ligado a $x$' },
+              { value: 'mcar', label: en ? "Random" : "Al azar" },
+              { value: 'label', label: en ? "Linked to $y$" : "Ligado a $y$" },
+              { value: 'xdep', label: en ? "Linked to $x$" : "Ligado a $x$" },
             ]}
           />
-          <Slider label="Intensidad $\pi$ de la ausencia" value={pi} min={0} max={0.5} step={0.01} onChange={setPi} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Missingness intensity $\\pi$" : "Intensidad $\\pi$ de la ausencia"} value={pi} min={0} max={0.5} step={0.01} onChange={setPi} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Faltantes" value={`${R.mis.length} de ${N}`} />
-          <Readout label="Fracción de unos: faltantes / presentes" value={R.mis.length ? `${num(yMis, 2)} / ${num(yPres, 2)}` : 'sin faltantes'} />
-          <Readout label="Mejor con faltantes a la izquierda" value={R.sc.thr.length ? `x < ${num(R.sc.thr[R.iL], 2)}: ${num(bestL, 3)}` : 'sin cortes'} color="var(--viz-2)" />
-          <Readout label="Mejor con faltantes a la derecha" value={R.sc.thr.length ? `x < ${num(R.sc.thr[R.iR], 2)}: ${num(bestR, 3)}` : 'sin cortes'} color="var(--viz-3)" />
-          <Readout label="Corte elegido" value={R.mis.length ? `x < ${num(bestThr, 2)}, faltantes a la ${goLeft ? 'izquierda' : 'derecha'}` : `x < ${num(bestThr, 2)}`} emphasis />
-          <Readout label="Solo «presente contra faltante»" value={num(R.presVsMiss, 3)} />
-          <Readout label="Imputando la media de x" value={R.mis.length ? `x < ${num(R.impAt, 2)}: ${num(R.impBest, 3)}` : 'sin faltantes'} color="var(--ink-2)" />
+          <Readout label={en ? "Missing values" : "Faltantes"} value={`${R.mis.length} ${en ? 'of' : 'de'} ${N}`} />
+          <Readout label={en ? "Fraction of ones: missing / present" : "Fracción de unos: faltantes / presentes"} value={R.mis.length ? `${num(yMis, 2)} / ${num(yPres, 2)}` : (en ? 'no missing values' : 'sin faltantes')} />
+          <Readout label={en ? "Best with missing sent left" : "Mejor con faltantes a la izquierda"} value={R.sc.thr.length ? `x < ${num(R.sc.thr[R.iL], 2)}: ${num(bestL, 3)}` : (en ? 'no splits' : 'sin cortes')} color="var(--viz-2)" />
+          <Readout label={en ? "Best with missing sent right" : "Mejor con faltantes a la derecha"} value={R.sc.thr.length ? `x < ${num(R.sc.thr[R.iR], 2)}: ${num(bestR, 3)}` : (en ? 'no splits' : 'sin cortes')} color="var(--viz-3)" />
+          <Readout label={en ? "Chosen split" : "Corte elegido"} value={R.mis.length ? en ? `x < ${num(bestThr, 2)}, missing sent ${goLeft ? 'left' : 'right'}` : `x < ${num(bestThr, 2)}, faltantes a la ${goLeft ? 'izquierda' : 'derecha'}` : `x < ${num(bestThr, 2)}`} emphasis />
+          <Readout label={en ? "Only “present versus missing”" : "Solo «presente contra faltante»"} value={num(R.presVsMiss, 3)} />
+          <Readout label={en ? "Imputing mean x" : "Imputando la media de x"} value={R.mis.length ? `x < ${num(R.impAt, 2)}: ${num(R.impBest, 3)}` : (en ? 'no missing values' : 'sin faltantes')} color="var(--ink-2)" />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -163,9 +164,9 @@ export default function DefaultDirection() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Muestras del nodo: valores presentes sobre el eje y faltantes en la caja NaN" />
+          <RichText text={en ? "Node samples: present values on the axis and missing values in the NaN box" : "Muestras del nodo: valores presentes sobre el eje y faltantes en la caja NaN"} />
         </div>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={(v) => v} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={[]} grid={false} clip={false} xLabel="x" ariaLabel="Muestras presentes y faltantes">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={(v) => v} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={[]} grid={false} clip={false} xLabel="x" ariaLabel={en ? "Present and missing samples" : "Muestras presentes y faltantes"}>
           <SvgText x={mg.l - 6} y={rowY(1) + 4} anchor="end" size={10.5} weight={500}>
             y=1
           </SvgText>
@@ -193,9 +194,9 @@ export default function DefaultDirection() {
           )}
         </Frame>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="Ganancia de cada umbral en los dos recorridos (λ = 1)" />
+          <RichText text={en ? "Gain at each threshold in the two passes (λ = 1)" : "Ganancia de cada umbral en los dos recorridos (λ = 1)"} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={linearTicks(0, gTop, 4)} xLabel="umbral" ariaLabel="Ganancia con los faltantes a la izquierda y a la derecha">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={linearTicks(0, 10, narrow ? 5 : 10)} yTicks={linearTicks(0, gTop, 4)} xLabel={en ? "threshold" : "umbral"} ariaLabel={en ? "Gain with missing values sent left and right" : "Ganancia con los faltantes a la izquierda y a la derecha"}>
           {R.mis.length > 0 && <line x1={sx(0)} x2={sx(10)} y1={sy2(R.impBest)} y2={sy2(R.impBest)} stroke="var(--ink-2)" strokeWidth={1.2} strokeDasharray="2 3" />}
           <path d={curve(R.sc.gL)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
           <path d={curve(R.sc.gR)} fill="none" stroke="var(--viz-3)" strokeWidth={2.4} strokeDasharray={R.mis.length ? undefined : '6 4'} />
@@ -213,9 +214,9 @@ export default function DefaultDirection() {
         </Frame>
         <Legend
           items={[
-            { label: 'faltantes a la izquierda', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'faltantes a la derecha', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'mejor ganancia imputando la media', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? "missing sent left" : "faltantes a la izquierda", color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? "missing sent right" : "faltantes a la derecha", color: 'var(--viz-3)', kind: 'line' },
+            { label: en ? "best gain with mean imputation" : "mejor ganancia imputando la media", color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

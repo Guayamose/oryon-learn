@@ -25,7 +25,8 @@ function initial(nextId: () => number): Version[] {
   ];
 }
 
-export default function PathCopying() {
+export default function PathCopying({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const idRef = useRef(0);
   const nextId = () => ++idRef.current;
   const [versions, setVersions] = useState<Version[]>(() => initial(nextId));
@@ -63,32 +64,33 @@ export default function PathCopying() {
   const mem = distinctNodes(versions.map((v) => v.root));
   const naive = versions.reduce((a, v) => a + pSize(v.root), 0);
 
-  const desc = cur.key === null ? `Versión 0: el árbol original, con ${sizeHere} nodos.` : `Versión ${sel} = versión ${cur.from} + inserción de ${cur.key}. Solo se han creado ${newHere} nodos nuevos (el camino de la raíz a la hoja nueva); los otros ${sizeHere - newHere} se comparten con versiones anteriores.`;
+  const desc = cur.key === null ? (en ? `Version 0: the original tree, with ${sizeHere} nodes.` : `Versión 0: el árbol original, con ${sizeHere} nodos.`) : (en ? `Version ${sel} = version ${cur.from} + insertion of ${cur.key}. Only ${newHere} new nodes were created (the path from root to the new leaf); the other ${sizeHere - newHere} are shared with earlier versions.` : `Versión ${sel} = versión ${cur.from} + inserción de ${cur.key}. Solo se han creado ${newHere} nodos nuevos (el camino de la raíz a la hoja nueva); los otros ${sizeHere - newHere} se comparten con versiones anteriores.`);
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Elige una versión antigua e inserta en ella: la versión nueva sale de ahí y las demás no cambian. Cada inserción solo añade a la memoria los nodos de un camino."
+      hint={en ? "Choose an older version and insert into it: the new version branches from it and the others stay unchanged. Each insertion adds only the nodes on one path to memory." : "Elige una versión antigua e inserta en ella: la versión nueva sale de ahí y las demás no cambian. Cada inserción solo añade a la memoria los nodos de un camino."}
       controls={
         <>
-          <Slider label="Clave a insertar" value={keyVal} min={1} max={99} step={1} onChange={setKeyVal} format={(v) => String(v)} color="var(--viz-2)" />
+          <Slider label={en ? "Key to insert" : "Clave a insertar"} value={keyVal} min={1} max={99} step={1} onChange={setKeyVal} format={(v) => String(v)} color="var(--viz-2)" />
           <Button variant="primary" onClick={insert} disabled={exists || versions.length >= 14}>
-            {exists ? `${keyVal} ya está en v${sel}` : `Insertar ${keyVal} en v${sel}`}
+            {exists ? (en ? `${keyVal} is already in v${sel}` : `${keyVal} ya está en v${sel}`) : (en ? `Insert ${keyVal} into v${sel}` : `Insertar ${keyVal} en v${sel}`)}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos de la versión mostrada" value={String(sizeHere)} />
-          <Readout label="Nodos creados por esta versión" value={String(newHere)} color="var(--viz-2)" emphasis />
-          <Readout label="Nodos en memoria (todas las versiones)" value={String(mem)} color="var(--viz-1)" />
-          <Readout label="Si cada versión fuera una copia entera" value={String(naive)} />
-          <Readout label="Ahorro" value={`${num(naive / mem, 2)}×`} />
+          <Readout label={en ? "Nodes in the displayed version" : "Nodos de la versión mostrada"} value={String(sizeHere)} />
+          <Readout label={en ? "Nodes created by this version" : "Nodos creados por esta versión"} value={String(newHere)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Nodes in memory (all versions)" : "Nodos en memoria (todas las versiones)"} value={String(mem)} color="var(--viz-1)" />
+          <Readout label={en ? "If each version were a complete copy" : "Si cada versión fuera una copia entera"} value={String(naive)} />
+          <Readout label={en ? "Savings" : "Ahorro"} value={`${num(naive / mem, 2)}×`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <div role="group" aria-label="Versiones" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+        <div role="group" aria-label={en ? "Versions" : "Versiones"} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
           {versions.map((v, i) => (
             <button
               key={i}
@@ -108,7 +110,7 @@ export default function PathCopying() {
             </button>
           ))}
         </div>
-        <svg width={w} height={Hsvg} role="img" aria-label="Árbol de la versión elegida, con los nodos nuevos resaltados y los compartidos en gris" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Tree of the selected version, with new nodes highlighted and shared nodes in gray" : "Árbol de la versión elegida, con los nodos nuevos resaltados y los compartidos en gris"} style={{ display: 'block', maxWidth: '100%' }}>
           <TreeSvg
             tree={tree}
             pos={anim}
@@ -124,8 +126,8 @@ export default function PathCopying() {
         </svg>
         <Legend
           items={[
-            { label: 'nodo copiado o creado en esta versión', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'nodo compartido (su etiqueta dice en qué versión nació)', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'node copied or created in this version' : 'nodo copiado o creado en esta versión', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'shared node (label shows the version in which it was created)' : 'nodo compartido (su etiqueta dice en qué versión nació)', color: 'var(--ink-3)', kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.45rem', minHeight: '2.9em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">

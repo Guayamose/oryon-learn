@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Button, Readout, Callout, Legend, RichText, rng } from '@/widgets/kit';
 import { type TailKey, clamp, fx, panelTitle, posLaw, r2, svgHalo, svgText, useNarrow, useWidth } from './lib';
@@ -14,7 +16,8 @@ const MAXCOLS = 60;
 const NS = [20, 50, 200, 1000, 5000];
 const GRID = 360;
 
-export default function TailLayers() {
+export default function TailLayers({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [key, setKey] = useState<TailKey>('exp');
   const [alpha, setAlpha] = useState(1.5);
   const [p, setP] = useState(1);
@@ -117,13 +120,13 @@ export default function TailLayers() {
 
   const infinite = !Number.isFinite(exactMoment);
   const status = infinite
-    ? { tone: 'warn' as const, text: `Con $p = ${fx(p, 2)} \\ge \\alpha$ la cola decae como $t^{${fx(p - 1 - alpha, 2)}}$ y el área bajo la curva es infinita: $\\E[X^p] = \\infty$. La media muestral no se estabiliza: cambia $n$ o la semilla y mira cómo salta.` }
+    ? { tone: 'warn' as const, text: (en ? `With $p = ${fx(p, 2)} \\ge \\alpha$ the tail decays like $t^{${fx(p - 1 - alpha, 2)}}$ and the area under the curve is infinite: $\\E[X^p] = \\infty$. The sample mean does not stabilize: change $n$ or the seed and watch it jump.` : `Con $p = ${fx(p, 2)} \\ge \\alpha$ la cola decae como $t^{${fx(p - 1 - alpha, 2)}}$ y el área bajo la curva es infinita: $\\E[X^p] = \\infty$. La media muestral no se estabiliza: cambia $n$ o la semilla y mira cómo salta.`) }
     : key === 'pareto' && 2 * p >= alpha
-      ? { tone: 'info' as const, text: `Columnas y capas siguen dando el mismo número. Pero aquí $\\E[X^p] = ${fx(exactMoment, 3)}$ es finita y $\\E[X^{2p}] = \\infty$ (porque $2p \\ge \\alpha$): la varianza de $X^p$ es infinita y la media muestral se acerca muy despacio y a saltos. Cambia la semilla con $n$ grande y compáralo.` }
-      : { tone: 'good' as const, text: `Las dos cuentas coinciden: la media de las $X_i^p$ (por columnas) y el área bajo $p\\,t^{p-1}\\hat S_n(t)$ (por capas) son el mismo número, porque es intercambiar el orden de integración en la región $\\{(\\omega, t) : t < X(\\omega)\\}$.` };
+      ? { tone: 'info' as const, text: (en ? `Columns and layers still give the same number. But here $\\E[X^p] = ${fx(exactMoment, 3)}$ is finite and $\\E[X^{2p}] = \\infty$ (because $2p \\ge \\alpha$): variance of $X^p$ is infinite and the sample mean approaches slowly and in jumps. Change the seed at large $n$ and compare.` : `Columnas y capas siguen dando el mismo número. Pero aquí $\\E[X^p] = ${fx(exactMoment, 3)}$ es finita y $\\E[X^{2p}] = \\infty$ (porque $2p \\ge \\alpha$): la varianza de $X^p$ es infinita y la media muestral se acerca muy despacio y a saltos. Cambia la semilla con $n$ grande y compáralo.`) }
+      : { tone: 'good' as const, text: (en ? `The two calculations agree: the mean of $X_i^p$ (columns) and the area under $p\\,t^{p-1}\\hat S_n(t)$ (layers) are the same number because this exchanges integration order in the region $\\{(\\omega, t) : t < X(\\omega)\\}$.` : `Las dos cuentas coinciden: la media de las $X_i^p$ (por columnas) y el área bajo $p\\,t^{p-1}\\hat S_n(t)$ (por capas) son el mismo número, porque es intercambiar el orden de integración en la región $\\{(\\omega, t) : t < X(\\omega)\\}$.`) };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setKey('exp');
@@ -134,40 +137,40 @@ export default function TailLayers() {
         setSorted(false);
         setSeed(7);
       }}
-      hint="Mueve $t^*$ para cortar las columnas, ordénalas, sube $p$ y $n$. En la Pareto, baja $\alpha$ por debajo de 1 y mira qué hace la media."
+      hint={en ? "Move $t^*$ to cut the columns, sort them, and increase $p$ and $n$. For Pareto, lower $\\alpha$ below 1 and watch the mean." : "Mueve $t^*$ para cortar las columnas, ordénalas, sube $p$ y $n$. En la Pareto, baja $\\alpha$ por debajo de 1 y mira qué hace la media."}
       controls={
         <>
           <Segmented<TailKey>
-            label="Ley de $X \ge 0$"
+            label={en ? "Law of $X \\ge 0$" : "Ley de $X \\ge 0$"}
             value={key}
             onChange={setKey}
             options={[
-              { value: 'exp', label: 'exponencial' },
-              { value: 'unif', label: 'uniforme' },
-              { value: 'mixed', label: 'mixta' },
+              { value: 'exp', label: (en ? "exponential" : 'exponencial') },
+              { value: 'unif', label: (en ? "uniform" : 'uniforme') },
+              { value: 'mixed', label: (en ? "mixed" : 'mixta') },
               { value: 'pareto', label: 'Pareto' },
             ]}
           />
-          <Slider label="Exponente $p$" value={p} min={0.5} max={3} step={0.25} onChange={setP} format={(v) => fx(v, 2)} color="var(--viz-1)" />
-          <Slider label="Cola de la Pareto, $\alpha$" value={alpha} min={0.8} max={3} step={0.1} onChange={setAlpha} format={(v) => fx(v, 1)} color="var(--viz-8)" disabled={key !== 'pareto'} />
-          <Slider label="Nivel $t^*$" value={tFrac} min={0} max={1} step={0.01} onChange={setTFrac} format={(v) => fx(v * tmax, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Exponent $p$" : "Exponente $p$"} value={p} min={0.5} max={3} step={0.25} onChange={setP} format={(v) => fx(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Pareto tail, $\\alpha$" : "Cola de la Pareto, $\\alpha$"} value={alpha} min={0.8} max={3} step={0.1} onChange={setAlpha} format={(v) => fx(v, 1)} color="var(--viz-8)" disabled={key !== 'pareto'} />
+          <Slider label={en ? "Level $t^*$" : "Nivel $t^*$"} value={tFrac} min={0} max={1} step={0.01} onChange={setTFrac} format={(v) => fx(v * tmax, 2)} color="var(--viz-5)" />
           <Segmented<string>
-            label="Muestras $n$"
+            label={en ? "Samples $n$" : "Muestras $n$"}
             value={String(n)}
             onChange={(v) => setN(Number(v))}
             options={NS.map((k) => ({ value: String(k), label: String(k) }))}
           />
-          <Toggle label="Ordenar las columnas de mayor a menor" checked={sorted} onChange={setSorted} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+          <Toggle label={en ? "Sort columns from highest to lowest" : "Ordenar las columnas de mayor a menor"} checked={sorted} onChange={setSorted} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New samples" : "Nuevas muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\E[X^p]$ exacta" value={Number.isFinite(exactMoment) ? fx(exactMoment, 4) : '∞'} emphasis />
-          <Readout label={`Media de las $X_i^p$, $n = ${n}$ (por columnas)`} value={fx(meanP, 4)} color="var(--viz-1)" />
-          <Readout label="Área total bajo $p\,t^{p-1}\hat S_n$ (por capas)" value={fx(areaEmp, 4)} color="var(--viz-5)" />
-          <Readout label="Área exacta bajo $p\,t^{p-1}S$ hasta $t_{\max}$" value={fx(areaTrue, 4)} />
-          <Readout label="$\Pr(X > t^*)$ exacta y empírica" value={`${fx(law.S(tStar), 3)} y ${fx(sEmp(tStar), 3)}`} />
+          <Readout label={en ? "$\\E[X^p]$ exact" : "$\\E[X^p]$ exacta"} value={Number.isFinite(exactMoment) ? fx(exactMoment, 4) : '∞'} emphasis />
+          <Readout label={(en ? `Mean of $X_i^p$, $n = ${n}$ (columns)` : `Media de las $X_i^p$, $n = ${n}$ (por columnas)`)} value={fx(meanP, 4)} color="var(--viz-1)" />
+          <Readout label={en ? "Total area under $p\\,t^{p-1}\\hat S_n$ (layers)" : "Área total bajo $p\\,t^{p-1}\\hat S_n$ (por capas)"} value={fx(areaEmp, 4)} color="var(--viz-5)" />
+          <Readout label={en ? "Exact area under $p\\,t^{p-1}S$ up to $t_{\\max}$" : "Área exacta bajo $p\\,t^{p-1}S$ hasta $t_{\\max}$"} value={fx(areaTrue, 4)} />
+          <Readout label={en ? "$\\Pr(X > t^*)$ exact and empirical" : "$\\Pr(X > t^*)$ exacta y empírica"} value={(en ? `${fx(law.S(tStar), 3)} and ${fx(sEmp(tStar), 3)}` : `${fx(law.S(tStar), 3)} y ${fx(sEmp(tStar), 3)}`)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -177,9 +180,9 @@ export default function TailLayers() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.4rem 0.8rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Columnas: las ${m} primeras muestras $X_i$ (altura $= X_i$)`} />
+            <RichText text={(en ? `Columns: the first ${m} samples $X_i$ (height $= X_i$)` : `Columnas: las ${m} primeras muestras $X_i$ (altura $= X_i$)`)} />
           </div>
-          <svg width="100%" viewBox={`0 0 ${r2(colW)} ${H}`} role="img" aria-label="Muestras como columnas cortadas por un nivel horizontal" style={{ display: 'block' }}>
+          <svg width="100%" viewBox={`0 0 ${r2(colW)} ${H}`} role="img" aria-label={en ? "Samples as columns cut by a horizontal level" : "Muestras como columnas cortadas por un nivel horizontal"} style={{ display: 'block' }}>
             {tTicks.map((v) => (
               <g key={v}>
                 <line x1={mg.l} x2={r2(colW - mg.r)} y1={r2(yL(v))} y2={r2(yL(v))} stroke={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} />
@@ -200,18 +203,18 @@ export default function TailLayers() {
             })}
             <line x1={mg.l} x2={r2(colW - mg.r)} y1={r2(yL(tStar))} y2={r2(yL(tStar))} stroke="var(--viz-5)" strokeWidth={2} strokeDasharray="6 3" />
             <text x={r2(colW - mg.r - 2)} y={r2(yL(tStar) - 5)} textAnchor="end" style={{ ...svgHalo, fontWeight: 700, fill: 'var(--viz-5)' }}>
-              {`t* = ${fx(tStar, 2)}: ${above} de ${m} columnas la superan`}
+              {(en ? `t* = ${fx(tStar, 2)}: ${above} of ${m} columns exceed it` : `t* = ${fx(tStar, 2)}: ${above} de ${m} columnas la superan`)}
             </text>
             <text x={r2(mg.l + iw / 2)} y={H - 6} textAnchor="middle" style={{ ...svgText, fontSize: 10.5, fill: 'var(--ink-3)' }}>
-              {sorted ? 'columnas ordenadas: los extremos trazan la función de supervivencia girada' : 'índice de la muestra'}
+              {sorted ? (en ? "sorted columns: endpoints trace the rotated survival function" : 'columnas ordenadas: los extremos trazan la función de supervivencia girada') : (en ? "sample index" : 'índice de la muestra')}
             </text>
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Capas: $p\\,t^{p-1}\\Pr(X > t)$ (área $= \\E[X^p]$), con $p = ${fx(p, 2)}$`} />
+            <RichText text={(en ? `Layers: $p\\,t^{p-1}\\Pr(X > t)$ (area $= \\E[X^p]$), with $p = ${fx(p, 2)}$` : `Capas: $p\\,t^{p-1}\\Pr(X > t)$ (área $= \\E[X^p]$), con $p = ${fx(p, 2)}$`)} />
           </div>
-          <svg width="100%" viewBox={`0 0 ${r2(colW)} ${H}`} role="img" aria-label="Curva de cola ponderada y su área" style={{ display: 'block' }}>
+          <svg width="100%" viewBox={`0 0 ${r2(colW)} ${H}`} role="img" aria-label={en ? "Weighted tail curve and its area" : "Curva de cola ponderada y su área"} style={{ display: 'block' }}>
             {wTicks.map((v) => (
               <g key={v}>
                 <line x1={mg.l} x2={r2(colW - mg.r)} y1={r2(yR(v))} y2={r2(yR(v))} stroke={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} />
@@ -237,10 +240,10 @@ export default function TailLayers() {
       </div>
       <Legend
         items={[
-          { label: 'columnas por debajo de $t^*$', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'columnas por encima de $t^*$', color: 'var(--viz-5)', kind: 'area' },
-          { label: '$p\\,t^{p-1}\\hat S_n(t)$ (empírica)', color: 'var(--viz-5)', kind: 'line' },
-          { label: '$p\\,t^{p-1}S(t)$ (exacta)', color: 'var(--ink)', kind: 'dash' },
+          { label: (en ? "columns below $t^*$" : 'columnas por debajo de $t^*$'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? "columns above $t^*$" : 'columnas por encima de $t^*$'), color: 'var(--viz-5)', kind: 'area' },
+          { label: (en ? "$p\\,t^{p-1}\\hat S_n(t)$ (empirical)" : '$p\\,t^{p-1}\\hat S_n(t)$ (empírica)'), color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? "$p\\,t^{p-1}S(t)$ (exact)" : '$p\\,t^{p-1}S(t)$ (exacta)'), color: 'var(--ink)', kind: 'dash' },
         ]}
       />
     </Widget>

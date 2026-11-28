@@ -61,7 +61,9 @@ function bestLossStep(h: SimHist): number {
   return at;
 }
 
-export default function InstrumentationDashboard() {
+export default function InstrumentationDashboard({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const presetNames: Record<Exclude<Preset, 'custom'>, string> = { high: 'High lr (0.2)', healthy: 'Healthy (lr 0.01)', tiny: 'Tiny initialization', huge: 'Huge initialization', negbias: 'Negative initial bias' };
   const [preset, setPreset] = useState<Preset>('high');
   const [cfg, setCfg] = useState<SimCfg>(PRESETS.high.cfg);
   const [inspect, setInspect] = useState<number | null>(null); // null: sigue al último paso
@@ -209,7 +211,7 @@ export default function InstrumentationDashboard() {
         ))}
         {n > 0 && fin.length === 0 && (
           <text x={px((M.l + w - M.r) / 2)} y={px((M.t + hgt - M.b) / 2)} fontSize={11} textAnchor="middle" fill="var(--ink-2)">
-            todas nulas
+            {english ? 'all zero' : 'todas nulas'}
           </text>
         )}
         {n > 1 && fin.length > 0 && <path d={vals.map((v, i) => `${i ? 'L' : 'M'} ${x(i)} ${y(v)}`).join(' ')} fill="none" stroke={opts.color} strokeWidth={1.5} opacity={0.6} />}
@@ -239,6 +241,16 @@ export default function InstrumentationDashboard() {
   const gRatio = gAt.length ? gAt[0] / Math.max(1e-300, gAt[NL - 1]) : NaN;
 
   const diagnosis = (() => {
+    if (english) {
+      if (!h || T === 0) return { tone: 'info' as const, text: 'Training…' };
+      if (h.diverged !== null && k >= T - 1) return { tone: 'warn' as const, text: `Loss became nonfinite at step ${h.diverged}.` };
+      if (dMaxS >= 0.9 && rMaxS < 1e-3) return { tone: 'warn' as const, text: 'Almost all ReLUs in a layer are dead: no gradient passes, weights stop moving and loss stays near $\\log 3$. The damage is irreversible at this lr.' };
+      if (rMaxS > 1e-2) return { tone: 'warn' as const, text: `Update ratio $${sciTex(rMaxS)}$: each step changes some layer's weights by over 1%. This signals too high an lr and often precedes dead units.` };
+      if (k >= 5 && rMaxS < 1e-5) return { tone: 'warn' as const, text: `Weights barely move: ratio $${sciTex(rMaxS)}$. Inspect the $\\norm{\\nabla \\mat{W}}$ profile: if it falls from layer to layer, gradients vanish with depth.` };
+      if (dMaxS > 0.5) return { tone: 'warn' as const, text: `${pct(dMaxS)} of units in a layer activate for no example in the batch: that layer has lost capacity.` };
+      if (gRatio < 1e-2) return { tone: 'warn' as const, text: 'The first layer gradient is over a hundred times smaller than the last: it vanishes with depth.' };
+      return { tone: 'good' as const, text: 'Healthy readings: update ratio between $10^{-4}$ and $10^{-2}$ in all layers, few dead units and similarly sized gradients across depth.' };
+    }
     if (!h || T === 0) return { tone: 'info' as const, text: 'Entrenando…' };
     if (h.diverged !== null && k >= T - 1) return { tone: 'warn' as const, text: `La pérdida dejó de ser finita en el paso ${h.diverged}.` };
     if (dMaxS >= 0.9 && rMaxS < 1e-3) return { tone: 'warn' as const, text: 'Casi todas las ReLU de alguna capa están muertas: no pasa gradiente, los pesos dejan de moverse y la pérdida se queda cerca de $\\log 3$. El daño es irreversible con este lr.' };
@@ -257,13 +269,13 @@ export default function InstrumentationDashboard() {
         setCfg(PRESETS.high.cfg);
         setInspect(null);
       }}
-      hint="Empiezas con un lr alto: compara cuándo avisa el tablero (línea naranja) y cuándo la pérdida deja de bajar. Mueve el paso inspeccionado para ver el perfil en profundidad."
+      hint={english ? 'Start with a high lr: compare when the dashboard warns (orange line) with when loss stops falling. Move the inspected step to see the depth profile.' : 'Empiezas con un lr alto: compara cuándo avisa el tablero (línea naranja) y cuándo la pérdida deja de bajar. Mueve el paso inspeccionado para ver el perfil en profundidad.'}
       controls={
         <>
           <Select
-            label="Configuración"
+            label={english ? 'Configuration' : 'Configuración'}
             value={preset}
-            options={[...(Object.keys(PRESETS) as Exclude<Preset, 'custom'>[]).map((p) => ({ value: p, label: PRESETS[p].label })), { value: 'custom' as Preset, label: 'Personalizada' }]}
+            options={[...(Object.keys(PRESETS) as Exclude<Preset, 'custom'>[]).map((p) => ({ value: p, label: english ? presetNames[p] : PRESETS[p].label })), { value: 'custom' as Preset, label: english ? 'Custom' : 'Personalizada' }]}
             onChange={(p) => {
               setPreset(p);
               if (p !== 'custom') setCfg(PRESETS[p].cfg);
@@ -271,7 +283,7 @@ export default function InstrumentationDashboard() {
           />
           <Slider label="Learning rate, $\eta$" value={Math.log10(cfg.lr)} min={-3} max={0} step={0.05} onChange={(v) => set({ lr: Number((10 ** v).toPrecision(2)) })} format={() => num(cfg.lr, cfg.lr < 0.01 ? 4 : cfg.lr < 0.1 ? 3 : 2)} />
           <Segmented
-            label="Inicialización de los pesos"
+            label={english ? 'Weight initialization' : 'Inicialización de los pesos'}
             value={cfg.init}
             options={[
               { value: 'small' as InitKind, label: '$\\sigma = 0.01$' },
@@ -280,20 +292,20 @@ export default function InstrumentationDashboard() {
             ]}
             onChange={(v) => set({ init: v })}
           />
-          <Slider label="Sesgo inicial de las capas ocultas" value={cfg.bias} min={-1} max={0.5} step={0.1} onChange={(v) => set({ bias: Number(v.toFixed(1)) })} format={(v) => num(v, 1)} />
-          <Slider label="Paso inspeccionado" value={k} min={0} max={Math.max(1, T - 1)} step={1} onChange={(v) => setInspect(Math.round(v))} format={(v) => String(Math.round(v))} disabled={!done} />
-          <Button onClick={() => set({ seed: cfg.seed + 1 })}>Otra semilla</Button>
+          <Slider label={english ? 'Initial hidden-layer bias' : 'Sesgo inicial de las capas ocultas'} value={cfg.bias} min={-1} max={0.5} step={0.1} onChange={(v) => set({ bias: Number(v.toFixed(1)) })} format={(v) => num(v, 1)} />
+          <Slider label={english ? 'Inspected step' : 'Paso inspeccionado'} value={k} min={0} max={Math.max(1, T - 1)} step={1} onChange={(v) => setInspect(Math.round(v))} format={(v) => String(Math.round(v))} disabled={!done} />
+          <Button onClick={() => set({ seed: cfg.seed + 1 })}>{english ? 'Another seed' : 'Otra semilla'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Pérdida del lote en el paso inspeccionado" value={T ? num(h!.loss[k], 3) : '…'} />
-          <Readout label="$\norm{\Delta \mat{W}} / \norm{\mat{W}}$: mínimo y máximo entre capas" value={rAt.length ? `${sciTex(Math.min(...rAt))} \\text{ a } ${sciTex(Math.max(...rAt))}` : '…'} tex={rAt.length > 0} emphasis />
-          <Readout label="$\norm{\nabla \mat{W}_1} / \norm{\nabla \mat{W}_6}$" value={!gAt.length ? '…' : gAt[NL - 1] === 0 ? 'sin gradiente' : sciTex(gRatio)} tex={gAt.length > 0 && gAt[NL - 1] !== 0} />
-          <Readout label="ReLU muertas (peor capa)" value={dAt.length ? pct(Math.max(...dAt)) : '…'} />
-          <Readout label="Primer aviso del tablero" value={done ? (warn === null ? 'ninguno' : `paso ${warn}`) : '…'} emphasis={warn !== null} />
-          <Readout label="Última mejora de la pérdida (media móvil)" value={done && best !== null ? `paso ${best}` : '…'} />
-          <Readout label="Exactitud final sobre los 300 puntos" value={done && Number.isFinite(h!.acc) ? pct(h!.acc) : '…'} />
+          <Readout label={english ? 'Batch loss at inspected step' : 'Pérdida del lote en el paso inspeccionado'} value={T ? num(h!.loss[k], 3) : '…'} />
+          <Readout label={english ? String.raw`$\norm{\Delta \mat{W}} / \norm{\mat{W}}$: minimum and maximum across layers` : String.raw`$\norm{\Delta \mat{W}} / \norm{\mat{W}}$: mínimo y máximo entre capas`} value={rAt.length ? `${sciTex(Math.min(...rAt))} \\text{ ${english ? 'to' : 'a'} } ${sciTex(Math.max(...rAt))}` : '…'} tex={rAt.length > 0} emphasis />
+          <Readout label="$\norm{\nabla \mat{W}_1} / \norm{\nabla \mat{W}_6}$" value={!gAt.length ? '…' : gAt[NL - 1] === 0 ? (english ? 'no gradient' : 'sin gradiente') : sciTex(gRatio)} tex={gAt.length > 0 && gAt[NL - 1] !== 0} />
+          <Readout label={english ? 'Dead ReLUs (worst layer)' : 'ReLU muertas (peor capa)'} value={dAt.length ? pct(Math.max(...dAt)) : '…'} />
+          <Readout label={english ? 'First dashboard warning' : 'Primer aviso del tablero'} value={done ? (warn === null ? (english ? 'none' : 'ninguno') : `${english ? 'step' : 'paso'} ${warn}`) : '…'} emphasis={warn !== null} />
+          <Readout label={english ? 'Last loss improvement (moving average)' : 'Última mejora de la pérdida (media móvil)'} value={done && best !== null ? `${english ? 'step' : 'paso'} ${best}` : '…'} />
+          <Readout label={english ? 'Final accuracy over 300 points' : 'Exactitud final sobre los 300 puntos'} value={done && Number.isFinite(h!.acc) ? pct(h!.acc) : '…'} />
           <Callout tone={diagnosis.tone}>
             <RichText text={diagnosis.text} />
           </Callout>
@@ -301,7 +313,7 @@ export default function InstrumentationDashboard() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        {title('Pérdida del lote')}
+        {title(english ? 'Batch loss' : 'Pérdida del lote')}
         {timePanel({
           w: W,
           hgt: hgtTS,
@@ -311,11 +323,11 @@ export default function InstrumentationDashboard() {
           ticks: (lossMax > 2.5 ? [0, 1, 2, 3, 4] : [0, 0.5, 1, 1.5]).filter((t) => t <= lossMax + 1e-9),
           fmt: (v) => num(v, lossMax > 2.5 ? 0 : 1),
           refLine: { v: LOG3, label: 'log 3' },
-          aria: 'Pérdida del lote frente al paso',
+          aria: english ? 'Batch loss versus step' : 'Pérdida del lote frente al paso',
         })}
         <div style={{ display: 'grid', gridTemplateColumns: two ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', columnGap: gap }}>
           <div style={{ minWidth: 0 }}>
-            {title('$\\norm{\\Delta \\mat{W}} / \\norm{\\mat{W}}$ por capa (banda: $10^{-4}$ a $10^{-2}$)')}
+            {title(english ? '$\\norm{\\Delta \\mat{W}} / \\norm{\\mat{W}}$ by layer (band: $10^{-4}$ to $10^{-2}$)' : '$\\norm{\\Delta \\mat{W}} / \\norm{\\mat{W}}$ por capa (banda: $10^{-4}$ a $10^{-2}$)')}
             {timePanel({
               w: halfW,
               hgt: hgtTS + 14,
@@ -326,11 +338,11 @@ export default function InstrumentationDashboard() {
               series: h ? h.ratio.map((r, i) => ({ v: r, c: LAYER_COLORS[i] })) : [],
               ticks: [1e-8, 1e-6, 1e-4, 1e-2, 1],
               fmt: (v) => pow10Label(Math.round(Math.log10(v))),
-              aria: 'Ratio de actualización frente a peso por capa',
+              aria: english ? 'Update-to-weight ratio by layer' : 'Ratio de actualización frente a peso por capa',
             })}
           </div>
           <div style={{ minWidth: 0 }}>
-            {title('Fracción de ReLU muertas por capa oculta')}
+            {title(english ? 'Fraction of dead ReLUs by hidden layer' : 'Fracción de ReLU muertas por capa oculta')}
             {timePanel({
               w: halfW,
               hgt: hgtTS + 14,
@@ -339,24 +351,24 @@ export default function InstrumentationDashboard() {
               series: h ? h.dead.map((d, i) => ({ v: d, c: LAYER_COLORS[i] })) : [],
               ticks: [0, 0.5, 1],
               fmt: (v) => pct(v),
-              aria: 'Fracción de unidades muertas por capa',
+              aria: english ? 'Fraction of dead units by layer' : 'Fracción de unidades muertas por capa',
             })}
           </div>
           <div style={{ minWidth: 0 }}>
-            {title(`$\\norm{\\nabla \\mat{W}}$ por capa en el paso ${k}`)}
-            {depthPanel({ w: halfW, hgt: hgtTS, vals: gAt, color: 'var(--ink-3)', title: '', aria: 'Norma del gradiente por capa' })}
+            {title(english ? `$\\norm{\\nabla \\mat{W}}$ by layer at step ${k}` : `$\\norm{\\nabla \\mat{W}}$ por capa en el paso ${k}`)}
+            {depthPanel({ w: halfW, hgt: hgtTS, vals: gAt, color: 'var(--ink-3)', title: '', aria: english ? 'Gradient norm by layer' : 'Norma del gradiente por capa' })}
           </div>
           <div style={{ minWidth: 0 }}>
-            {title(`Desviación típica de la activación por capa oculta en el paso ${k}`)}
-            {depthPanel({ w: halfW, hgt: hgtTS, vals: sAt, color: 'var(--ink-3)', title: '', aria: 'Desviación típica de la activación por capa' })}
+            {title(english ? `Activation standard deviation by hidden layer at step ${k}` : `Desviación típica de la activación por capa oculta en el paso ${k}`)}
+            {depthPanel({ w: halfW, hgt: hgtTS, vals: sAt, color: 'var(--ink-3)', title: '', aria: english ? 'Activation standard deviation by layer' : 'Desviación típica de la activación por capa' })}
           </div>
         </div>
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              ...LAYER_COLORS.map((c, i) => ({ label: i === 0 ? 'capa 1 (entrada)' : i === NL - 1 ? `capa ${i + 1} (salida)` : `capa ${i + 1}`, color: c, kind: 'line' as const })),
-              { label: 'primer aviso', color: 'var(--status-serious)', kind: 'dash' as const },
-              { label: 'paso inspeccionado', color: 'var(--accent)', kind: 'line' as const },
+              ...LAYER_COLORS.map((c, i) => ({ label: english ? (i === 0 ? 'layer 1 (input)' : i === NL - 1 ? `layer ${i + 1} (output)` : `layer ${i + 1}`) : (i === 0 ? 'capa 1 (entrada)' : i === NL - 1 ? `capa ${i + 1} (salida)` : `capa ${i + 1}`), color: c, kind: 'line' as const })),
+              { label: english ? 'first warning' : 'primer aviso', color: 'var(--status-serious)', kind: 'dash' as const },
+              { label: english ? 'inspected step' : 'paso inspeccionado', color: 'var(--accent)', kind: 'line' as const },
             ]}
           />
         </div>

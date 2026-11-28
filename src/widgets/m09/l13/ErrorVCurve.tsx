@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Select, Toggle, LiveTex, Callout, RichText, useNarrow } from '@/widgets/kit';
 import LogLog, { LLLegend, sci, sup } from './LogLog';
@@ -18,7 +19,9 @@ const K_MIN = -400; // h = 10^(k/20)
 const K_MAX = -10;
 const FLOOR = 1e-17;
 
-export default function ErrorVCurve() {
+export default function ErrorVCurve({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const methodLabel = (m: MethodKey) => locale === 'en' ? ({ fwd: 'Forward', cen: 'Central', c4: 'Fourth order', cs: 'Complex step' })[m] : METHOD_INFO[m].label;
   const narrow = useNarrow();
   const [key, setKey] = useState<TestFn['key']>('exp');
   const [logh, setLogh] = useState(-11);
@@ -54,7 +57,7 @@ export default function ErrorVCurve() {
   const fwdBest = data[0].best;
 
   const series = [
-    ...(showModel ? data.filter((d) => d.m !== 'cs').map((d) => ({ name: `${d.m}-modelo`, points: d.model, color: METHOD_INFO[d.m].color, kind: 'dash' as const, width: 1.5, opacity: 0.85 })) : []),
+    ...(showModel ? data.filter((d) => d.m !== 'cs').map((d) => ({ name: `${d.m}-${tr('modelo', 'model')}`, points: d.model, color: METHOD_INFO[d.m].color, kind: 'dash' as const, width: 1.5, opacity: 0.85 })) : []),
     ...data.map((d) => ({ name: d.m, points: d.pts, color: METHOD_INFO[d.m].color, width: d.m === 'cs' ? 2.5 : 1.75 })),
   ];
 
@@ -64,34 +67,34 @@ export default function ErrorVCurve() {
   } else if (h < fwdBest[0] / 30 && fwdNow > 30 * fwdBest[1]) {
     status = {
       tone: 'warn',
-      text: `Con $h = ${texSci(h)}$ la progresiva pierde ${num1(Math.log10(fwdNow / fwdBest[1]))} cifras respecto a su mejor paso, $h \\approx ${texSci(fwdBest[0])}$: estás en la rama del redondeo, la de pendiente $-1$.`,
+      text: locale === 'en' ? `With $h = ${texSci(h)}$ forward differences lose ${num1(Math.log10(fwdNow / fwdBest[1]))} digits relative to the best step, $h \\approx ${texSci(fwdBest[0])}$: this is the rounding branch, with slope $-1$.` : `Con $h = ${texSci(h)}$ la progresiva pierde ${num1(Math.log10(fwdNow / fwdBest[1]))} cifras respecto a su mejor paso, $h \\approx ${texSci(fwdBest[0])}$: estás en la rama del redondeo, la de pendiente $-1$.`,
     };
   } else if (h > fwdBest[0] * 30 && fwdNow > 30 * fwdBest[1]) {
-    status = { tone: 'info', text: 'Rama del truncamiento: cada método baja con pendiente igual a su orden (1, 2 y 4). Desliza $h$ hacia la izquierda.' };
+    status = { tone: 'info', text: tr("Rama del truncamiento: cada método baja con pendiente igual a su orden (1, 2 y 4). Desliza $h$ hacia la izquierda.", "Truncation branch: each method descends with a slope equal to its order (1, 2 and 4). Slide $h$ left.") };
   } else {
-    status = { tone: 'good', text: 'Cerca del fondo de la V de la progresiva: truncamiento y redondeo pesan lo mismo.' };
+    status = { tone: 'good', text: tr("Cerca del fondo de la V de la progresiva: truncamiento y redondeo pesan lo mismo.", "Near the bottom of the forward-difference V: truncation and rounding contribute equally.") };
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setKey('exp');
         setLogh(-11);
         setShowModel(false);
       }}
-      hint="Desliza $h$ o pulsa sobre la gráfica. Busca el fondo de cada V y compara con el paso complejo."
+      hint={tr("Desliza $h$ o pulsa sobre la gráfica. Busca el fondo de cada V y compara con el paso complejo.", "Slide $h$ or click the plot. Find the bottom of each V and compare with the complex step.")}
       controls={
         <>
-          <Select label="Función" value={key} options={TEST_FNS.map((f) => ({ value: f.key, label: f.label }))} onChange={(k) => setKey(k)} />
-          <Slider label="Paso $h$" value={logh} min={-20} max={-0.5} step={0.05} onChange={setLogh} format={(v) => `10${sup(Math.round(v * 10) / 10)}`} />
-          <Toggle label="Modelo truncamiento + redondeo" checked={showModel} onChange={setShowModel} />
+          <Select label={tr("Función", "Function")} value={key} options={TEST_FNS.map((f) => ({ value: f.key, label: locale === 'en' ? f.label.replace(' en x = ', ' at x = ') : f.label }))} onChange={(k) => setKey(k)} />
+          <Slider label={tr("Paso $h$", "Step $h$")} value={logh} min={-20} max={-0.5} step={0.05} onChange={setLogh} format={(v) => `10${sup(Math.round(v * 10) / 10)}`} />
+          <Toggle label={tr("Modelo truncamiento + redondeo", "Truncation + rounding model")} checked={showModel} onChange={setShowModel} />
         </>
       }
       readouts={
         <>
           {showModel && (
             <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.35rem' }}>
-              Paso óptimo del modelo: progresiva {sci(modelStep('fwd', F))}, centrada {sci(modelStep('cen', F))}, cuarto orden {sci(modelStep('c4', F))}.
+              {tr('Paso óptimo del modelo: progresiva', 'Model optimal step: forward')} {sci(modelStep('fwd', F))}, {tr('centrada', 'central')} {sci(modelStep('cen', F))}, {tr('cuarto orden', 'fourth order')} {sci(modelStep('c4', F))}.
             </div>
           )}
           {status && (
@@ -103,10 +106,10 @@ export default function ErrorVCurve() {
       }
     >
       <LiveTex tex={F.tex} />
-      <LLLegend items={METHODS.map((m) => ({ label: METHOD_INFO[m].label, color: METHOD_INFO[m].color }))} />
+      <LLLegend items={METHODS.map((m) => ({ label: methodLabel(m), color: METHOD_INFO[m].color }))} />
       <LogLog
-        x={{ domain: [1e-20, 10 ** -0.5], label: 'paso h' }}
-        y={{ domain: [FLOOR, 10], label: 'error relativo de f′(x₀)' }}
+        x={{ domain: [1e-20, 10 ** -0.5], label: tr("paso h", "step h") }}
+        y={{ domain: [FLOOR, 10], label: tr("error relativo de f′(x₀)", "relative error of f′(x₀)") }}
         series={series}
         rules={[{ at: 2 ** -53, dir: 'h', label: 'u = 2⁻⁵³', color: 'var(--ink-3)' }]}
         marker={h}
@@ -114,18 +117,18 @@ export default function ErrorVCurve() {
         onPick={(v) => setLogh(Math.max(-20, Math.min(-0.5, Math.round(Math.log10(v) * 20) / 20)))}
         height={narrow ? 260 : 330}
         xStep={narrow ? 4 : 2}
-        ariaLabel="Error relativo de cuatro fórmulas de derivación frente al paso h, en escala log-log"
+        ariaLabel={tr("Error relativo de cuatro fórmulas de derivación frente al paso h, en escala log-log", "Relative error of four differentiation formulas versus step h on a log-log scale")}
       />
       <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-        Los errores exactamente nulos se dibujan en el suelo de la gráfica, 10⁻¹⁷.
+        {tr("Los errores exactamente nulos se dibujan en el suelo de la gráfica, 10⁻¹⁷.", "Exactly zero errors are plotted at the graph floor, 10⁻¹⁷.")}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.2fr)', gap: '0.2rem 0.75rem', font: '0.8rem var(--font-sans)', color: 'var(--ink-2)', alignItems: 'baseline', marginTop: '0.6rem', maxWidth: 560 }}>
-        <span style={{ fontWeight: 600 }}>Método</span>
-        <span style={{ fontWeight: 600 }}>Error en h</span>
-        <span style={{ fontWeight: 600 }}>Cifras</span>
-        <span style={{ fontWeight: 600 }}>Mejor h</span>
+        <span style={{ fontWeight: 600 }}>{tr("Método", "Method")}</span>
+        <span style={{ fontWeight: 600 }}>{tr("Error en h", "Error at h")}</span>
+        <span style={{ fontWeight: 600 }}>{tr("Cifras", "Digits")}</span>
+        <span style={{ fontWeight: 600 }}>{tr("Mejor h", "Best h")}</span>
         {now.map(({ m, e }, i) => (
-          <Row key={m} color={METHOD_INFO[m].color} label={METHOD_INFO[m].label} err={mounted ? sci(e) : '…'} dig={mounted ? digits(e) : '…'} best={m === 'cs' ? '≤ 10⁻⁸' : mounted ? sci(data[i].best[0]) : '…'} />
+          <Row key={m} color={METHOD_INFO[m].color} label={methodLabel(m)} err={mounted ? sci(e) : '…'} dig={mounted ? digits(e) : '…'} best={m === 'cs' ? '≤ 10⁻⁸' : mounted ? sci(data[i].best[0]) : '…'} />
         ))}
       </div>
     </Widget>

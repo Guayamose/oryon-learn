@@ -161,6 +161,37 @@ const SCENARIOS: Scenario[] = [
   },
 ];
 
+const LABELS_EN: Record<string, string> = { ft: 'Fine-tuning', td: 'TD target', ac: 'Actor-critic' };
+const GOALS_EN: Record<string, string> = {
+  ft: String.raw`Freeze the encoder: only $\theta_h$ should receive gradients, without building the encoder graph.`,
+  td: String.raw`TD semi-gradient: target $y = r + \gamma\,\theta\,\phi(s')$ must count as constant. $\theta$ receives gradients only through $q$ (with $\delta = q - y$, the semi-gradient is $\delta\,\phi(s)$).`,
+  ac: String.raw`Update only the actor with $L = -Q_\psi(s, a)$: $\phi$ must receive a gradient through the critic, while $\psi$ receives none.`,
+};
+const blockEn = (id: string) => ({ enc: 'encoder', tgt: 'target', actor: 'actor', critic: 'critic' } as Record<string, string>)[id] ?? id;
+function checkEnglish(key: string, r: Result): { tone: 'good' | 'warn' | 'info'; text: string } {
+  if (key === 'ft') {
+    if (r.error) return { tone: 'warn', text: 'The loss no longer requires gradients: all paths have been cut.' };
+    const okH = r.grad.th !== null, okE = r.grad.te === null;
+    if (okH && okE && r.wasted === 0) return { tone: 'good', text: String.raw`Done: $\theta_h$ receives a gradient, $\theta_e$ does not, and the encoder records nothing. This is fine-tuning with a frozen encoder.` };
+    if (okH && okE) return { tone: 'info', text: `Gradients are correct, but the encoder still records ${r.wasted} \`grad_fn\` nodes and saves tensors no backward uses. \`no_grad\` or \`requires_grad_(False)\` avoids building the graph.` };
+    if (!okH) return { tone: 'warn', text: String.raw`$\theta_h$ receives no gradient: its path is cut.` };
+    if (r.state.cut['h>lt'] || r.state.cut['h>lr']) return { tone: 'warn', text: String.raw`$\theta_e$ still receives a gradient. $h$ is used twice: ` + '`detach`' + ' cuts one use, not the tensor.' };
+    return { tone: 'warn', text: String.raw`$\theta_e$ receives gradients along both branches from $h$: error and regularizer.` };
+  }
+  if (key === 'td') {
+    if (r.error) return { tone: 'warn', text: String.raw`Loss requires no gradient: $\theta$ would learn nothing.` };
+    const semi = (r.values.q - r.values.y) * 1;
+    if (r.grad.t === null) return { tone: 'warn', text: String.raw`$\theta$ receives no gradient: the $q$ branch is also cut.` };
+    if (r.flows['y>L']) return { tone: 'warn', text: String.raw`Gradient also passes through the target: $\partial L/\partial\theta = \delta\,(\phi(s) - \gamma\phi(s')) = ${num(r.grad.t!, 4)}$. This is the residual gradient; the TD semi-gradient would be $\delta\,\phi(s) = ${num(semi, 4)}$.` };
+    if (r.wasted > 0) return { tone: 'info', text: String.raw`Correct semi-gradient $\delta\,\phi(s) = ${num(r.grad.t!, 4)}$, but the target needlessly records ${r.wasted} ` + '`grad_fn`' + ' nodes. Computing it inside `torch.no_grad()` saves the graph.' };
+    return { tone: 'good', text: String.raw`Done: $\partial L/\partial\theta = \delta\,\phi(s) = ${num(r.grad.t!, 4)}$, the TD and DQN semi-gradient, and the target records nothing.` };
+  }
+  if (r.error) return { tone: 'warn', text: 'With the critic inside `no_grad`, $L$ has no graph and `L.backward()` fails. Freezing the critic does not mean stopping differentiation through it: the gradient must reach $a$.' };
+  if (r.grad.p === null) return { tone: 'warn', text: String.raw`The actor receives no gradient: cutting $a$ (or not recording the actor) separates $\phi$ from loss. The action must stay connected to the critic.` };
+  if (r.grad.ps !== null) return { tone: 'warn', text: String.raw`$\psi$ receives $\partial L/\partial\psi = ${num(r.grad.ps, 4)}$: this backward pollutes the critic's ` + '`.grad`' + ', which its optimizer would add to its own loss unless cleared first.' };
+  return { tone: 'good', text: String.raw`Done: $\partial L/\partial\phi = -(\psi - a)(1 - a^2)s = ${num(r.grad.p!, 4)}$ passes through the critic and $\psi$ has no ` + '`.grad`' + '. This is the DDPG or SAC actor update.' };
+}
+
 const ek = (a: string, b: string) => `${a}>${b}`;
 
 function evaluate(sc: Scenario, st: State): Result {
@@ -218,14 +249,15 @@ const initialState = (sc: Scenario): State => ({
   noGrad: {},
 });
 
-export default function GraphScissors() {
+export default function GraphScissors({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState('ft');
   const sc = SCENARIOS.find((s) => s.key === key)!;
   const [states, setStates] = useState<Record<string, State>>(() => Object.fromEntries(SCENARIOS.map((s) => [s.key, initialState(s)])));
   const st = states[key];
   const set = (next: State) => setStates({ ...states, [key]: next });
   const res = useMemo(() => evaluate(sc, st), [sc, st]);
-  const verdict = sc.check(res);
+  const verdict = en ? checkEnglish(key, res) : sc.check(res);
   const [ref, W] = useElementWidth<HTMLDivElement>(640);
   const vertical = W < 560;
 
@@ -282,12 +314,12 @@ export default function GraphScissors() {
   return (
     <Widget
       onReset={() => setStates(Object.fromEntries(SCENARIOS.map((s) => [s.key, initialState(s)])))}
-      hint="Pulsa una arista (✂) para cortarla con `.detach()`, la pestaña de un bloque para envolverlo en `torch.no_grad()` o un parámetro para cambiar su `requires_grad`."
+      hint={en ? 'Click an edge (✂) to cut it with `.detach()`, a block tab to wrap it in `torch.no_grad()`, or a parameter to change `requires_grad`.' : 'Pulsa una arista (✂) para cortarla con `.detach()`, la pestaña de un bloque para envolverlo en `torch.no_grad()` o un parámetro para cambiar su `requires_grad`.'}
       controls={
         <>
-          <Segmented value={key} onChange={setKey} options={SCENARIOS.map((s) => ({ value: s.key, label: s.label }))} />
+          <Segmented value={key} onChange={setKey} options={SCENARIOS.map((s) => ({ value: s.key, label: en ? LABELS_EN[s.key] : s.label }))} />
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', lineHeight: 1.4 }}>
-            <RichText text={`**Objetivo.** ${sc.goal}`} />
+            <RichText text={`${en ? '**Goal.**' : '**Objetivo.**'} ${en ? GOALS_EN[key] : sc.goal}`} />
           </div>
           <ControlGroup title="requires_grad">
             {params.map((p) => (
@@ -296,7 +328,7 @@ export default function GraphScissors() {
           </ControlGroup>
           <ControlGroup title="torch.no_grad()">
             {sc.blocks.map((b) => (
-              <Toggle key={b.id} label={`bloque ${b.label}`} checked={!!st.noGrad[b.id]} onChange={() => toggleNg(b.id)} color={C_OFF} />
+              <Toggle key={b.id} label={en ? `${blockEn(b.id)} block` : `bloque ${b.label}`} checked={!!st.noGrad[b.id]} onChange={() => toggleNg(b.id)} color={C_OFF} />
             ))}
           </ControlGroup>
         </>
@@ -306,9 +338,9 @@ export default function GraphScissors() {
           {params.map((p) => (
             <Readout key={p.id} label={`\`${p.py}.grad\``} value={res.grad[p.id] === null ? 'None' : num(res.grad[p.id]!, 4)} color={C_GRAD} emphasis={res.grad[p.id] !== null} />
           ))}
-          <Readout label="Nodos grad_fn registrados" value={String(res.recorded)} />
-          <Readout label="Tensores guardados" value={String(res.saved)} />
-          <Readout label="Registrados que backward no visita" value={String(res.wasted)} />
+          <Readout label={en ? 'Recorded grad_fn nodes' : 'Nodos grad_fn registrados'} value={String(res.recorded)} />
+          <Readout label={en ? 'Saved tensors' : 'Tensores guardados'} value={String(res.saved)} />
+          <Readout label={en ? 'Recorded nodes backward does not visit' : 'Registrados que backward no visita'} value={String(res.wasted)} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -316,7 +348,7 @@ export default function GraphScissors() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Grafo de cómputo con cortes" style={{ display: 'block', overflow: 'visible' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Computation graph with cuts' : 'Grafo de cómputo con cortes'} style={{ display: 'block', overflow: 'visible' }}>
           <defs>
             <marker id="gs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M0,0 L10,5 L0,10 z" fill={C_GRAD} />
@@ -335,12 +367,12 @@ export default function GraphScissors() {
             const y0 = r2(Math.min(...ns.map((p) => p.y)) - nodeH / 2 - blockPad - (bottom ? 0 : tabH - 4));
             const y1 = r2(Math.max(...ns.map((p) => p.y)) + nodeH / 2 + blockPad + (bottom ? tabH - 4 : 0));
             const on = !!st.noGrad[b.id];
-            const tab = on ? (vertical ? 'no_grad()' : 'with torch.no_grad()') : b.label;
+            const tab = on ? (vertical ? 'no_grad()' : 'with torch.no_grad()') : (en ? blockEn(b.id) : b.label);
             const tabW = r2(Math.min(x1 - x0, tab.length * 6.4 + 22));
             const tx = where === 'tl' ? r2(x0 + 6) : r2(x1 - 6 - tabW);
             const ty = bottom ? r2(y1 - tabH + 1) : r2(y0 + 3);
             return (
-              <g key={b.id} onClick={() => toggleNg(b.id)} style={{ cursor: 'pointer' }} role="button" aria-label={`alternar no_grad en ${b.label}`}>
+              <g key={b.id} onClick={() => toggleNg(b.id)} style={{ cursor: 'pointer' }} role="button" aria-label={en ? `toggle no_grad on ${blockEn(b.id)}` : `alternar no_grad en ${b.label}`}>
                 <rect x={x0} y={y0} width={r2(x1 - x0)} height={r2(y1 - y0)} rx={10} fill={on ? 'color-mix(in srgb, var(--ink-3) 14%, transparent)' : 'transparent'} stroke={on ? 'var(--ink-2)' : 'var(--line-strong)'} strokeDasharray="5 4" strokeWidth={1.2} />
                 <rect x={tx} y={ty} width={tabW} height={tabH - 4} rx={5} fill={on ? 'var(--ink-2)' : 'var(--surface-2)'} stroke="var(--line-strong)" strokeWidth={0.8} />
                 <text x={r2(tx + tabW / 2)} y={r2(ty + (tabH - 4) / 2 + 3.6)} textAnchor="middle" fontSize={10} fontFamily={mono} fontWeight={600} fill={on ? 'var(--viz-surface)' : 'var(--ink-2)'}>
@@ -394,7 +426,7 @@ export default function GraphScissors() {
                   </text>
                 )}
                 {!isData && (
-                  <g onClick={() => toggleCut(e)} style={{ cursor: 'pointer' }} role="button" aria-label={`${cut ? 'quitar' : 'poner'} detach entre ${byId[from].py} y ${byId[to].py}`}>
+                  <g onClick={() => toggleCut(e)} style={{ cursor: 'pointer' }} role="button" aria-label={en ? `${cut ? 'remove' : 'add'} detach between ${byId[from].py} and ${byId[to].py}` : `${cut ? 'quitar' : 'poner'} detach entre ${byId[from].py} y ${byId[to].py}`}>
                     <circle cx={mx} cy={my} r={11} fill={cut ? C_CUT : 'var(--viz-surface)'} stroke={cut ? C_CUT : 'var(--line-strong)'} strokeWidth={1.2} />
                     <text x={mx} y={r2(my + 4)} textAnchor="middle" fontSize={11.5} fill={cut ? 'var(--viz-surface)' : 'var(--ink-2)'} style={{ pointerEvents: 'none' }}>
                       ✂
@@ -414,10 +446,10 @@ export default function GraphScissors() {
             const g = res.grad[n.id];
             const stroke = isParam ? (rq ? C_PARAM : C_OFF) : n.kind === 'op' ? (rq ? C_PARAM : C_OFF) : 'var(--line-strong)';
             const fill = isParam && rq ? `color-mix(in srgb, ${C_PARAM} 16%, var(--viz-surface))` : n.kind === 'op' && rq ? `color-mix(in srgb, ${C_PARAM} 6%, var(--viz-surface))` : 'var(--viz-surface)';
-            const l2 = isParam ? `${num(n.value!, 2)} · rg=${rq ? 'True' : 'False'}` : n.kind === 'op' ? (rq ? n.gradFn! : 'sin grad_fn') : 'dato';
+            const l2 = isParam ? `${num(n.value!, 2)} · rg=${rq ? 'True' : 'False'}` : n.kind === 'op' ? (rq ? n.gradFn! : (en ? 'no grad_fn' : 'sin grad_fn')) : (en ? 'data' : 'dato');
             const l3 = isParam ? `.grad = ${g === null ? 'None' : num(g, 3)}` : n.kind === 'op' ? `= ${num(res.values[n.id], 3)}` : '';
             return (
-              <g key={n.id} onClick={isParam ? () => toggleRg(n.id) : undefined} style={{ cursor: isParam ? 'pointer' : 'default' }} role={isParam ? 'button' : undefined} aria-label={isParam ? `alternar requires_grad de ${n.py}` : undefined}>
+              <g key={n.id} onClick={isParam ? () => toggleRg(n.id) : undefined} style={{ cursor: isParam ? 'pointer' : 'default' }} role={isParam ? 'button' : undefined} aria-label={isParam ? (en ? `toggle requires_grad for ${n.py}` : `alternar requires_grad de ${n.py}`) : undefined}>
                 <rect x={x} y={y} width={nodeW} height={nodeH} rx={isParam ? 12 : 7} fill={fill} stroke={stroke} strokeWidth={rq ? 1.6 : 1.1} strokeDasharray={rq || n.kind === 'data' ? undefined : '4 3'} />
                 <text x={p.x} y={r2(y + (l3 ? 15 : 20))} textAnchor="middle" fontSize={fs} fontWeight={700} fill={rq || n.kind === 'data' ? 'var(--ink)' : 'var(--ink-3)'} fontFamily="var(--font-sans)">
                   {n.label}
@@ -437,10 +469,10 @@ export default function GraphScissors() {
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'el gradiente fluye (con su valor)', color: C_GRAD, kind: 'arrow' },
-              { label: 'registrado, sin gradiente', color: 'var(--line-strong)', kind: 'line' },
-              { label: 'fuera del grafo', color: C_OFF, kind: 'dash' },
-              { label: '`.detach()` en ese uso', color: C_CUT, kind: 'dot' },
+              { label: en ? 'gradient flows (with value)' : 'el gradiente fluye (con su valor)', color: C_GRAD, kind: 'arrow' },
+              { label: en ? 'recorded, no gradient' : 'registrado, sin gradiente', color: 'var(--line-strong)', kind: 'line' },
+              { label: en ? 'outside the graph' : 'fuera del grafo', color: C_OFF, kind: 'dash' },
+              { label: en ? '`.detach()` on that use' : '`.detach()` en ese uso', color: C_CUT, kind: 'dot' },
             ]}
           />
         </div>
@@ -464,6 +496,7 @@ export default function GraphScissors() {
             </div>
           ))}
         </pre>
+        {en && <div style={{ fontSize: '0.75rem', color: 'var(--ink-3)' }}>Generated code retains the original Spanish block comments.</div>}
       </div>
     </Widget>
   );

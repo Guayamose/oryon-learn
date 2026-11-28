@@ -25,7 +25,8 @@ const zOf = (L: number) => (ZMAX * Math.log1p(Math.min(L, CAP))) / Math.log1p(CA
 const LEVELS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 40];
 const REP_LABEL: Record<Rep, string> = { x1: 'original', q: '$c = 1/4$', x8: '$c = 8$' };
 
-export default function LandscapeSlicer() {
+export default function LandscapeSlicer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [arch, setArch] = useState<Arch>('plain');
   const [batch, setBatch] = useState<Batch>('l');
   const [filt, setFilt] = useState(true);
@@ -69,6 +70,17 @@ export default function LandscapeSlicer() {
   const color = useCallback((v: number) => ramp(stops, (v - Math.log10(0.03)) / (Math.log10(40) - Math.log10(0.03))), [stops]);
   const fillLevel = useCallback((lv: number) => color(Math.log10(lv)), [color]);
 
+  const statusEn = (() => {
+    if (rep !== 'x1' && filt)
+      return { tone: 'good' as const, text: `Same function as the original network and **same slice**: with filter normalization, rescaling one layer by $c$ and the next by $1/c$ changes nothing (maximum measured difference: ${num(LANDSCAPE.maxdiff, 0)}). But $\\lambda_{\\max}$ has changed: ${num(model.x1.lam, 1)} → ${num(sub.lam, 1)}.` };
+    if (rep !== 'x1' && !filt)
+      return { tone: 'warn' as const, text: `Same function, **different slice**: without normalization, the same perturbation is relatively large for layers with small weights. Mean loss in the slice changes from ${fmtLoss(model.x1.raw.reduce((a, b) => a + b, 0) / (N * N))} to ${fmtLoss(stats.mean)}.` };
+    if (arch === 'plain' && batch === 'l' && filt)
+      return { tone: 'info' as const, text: 'Full batch and no residuals: the narrowest of the four valleys and the one with largest $\\lambda_{\\max}$. Compare the residual network or batch 16.' };
+    if (arch === 'res' && filt)
+      return { tone: 'info' as const, text: 'With residual connections the slice is wider and smoother, as in Li et al. (2018) ResNets, though this network is small and the difference moderate.' };
+    return { tone: 'info' as const, text: 'Toggle filter normalization and try the reparameterizations: what changes in the picture and in the readouts?' };
+  })();
   const status = (() => {
     if (rep !== 'x1' && filt)
       return { tone: 'good' as const, text: `Misma función que la red original y **mismo corte**: con normalización por filtros, reescalar una capa por $c$ y la siguiente por $1/c$ no cambia nada (diferencia máxima medida: ${num(LANDSCAPE.maxdiff, 0)}). Pero $\\lambda_{\\max}$ sí ha cambiado: ${num(model.x1.lam, 1)} → ${num(sub.lam, 1)}.` };
@@ -85,32 +97,33 @@ export default function LandscapeSlicer() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setArch('plain');
         setBatch('l');
         setFilt(true);
         setRep('x1');
       }}
-      hint="Gira la superficie arrastrando. Cambia de red, alterna la normalización por filtros y aplica reparametrizaciones que no cambian la función."
+      hint={en ? "Drag to rotate the surface. Change network, toggle filter normalization, and apply reparameterizations that preserve the function." : "Gira la superficie arrastrando. Cambia de red, alterna la normalización por filtros y aplica reparametrizaciones que no cambian la función."}
       controls={
         <>
-          <Segmented<Arch> label="Arquitectura" value={arch} onChange={setArch} options={[{ value: 'plain', label: 'sin residuales' }, { value: 'res', label: 'residual' }]} />
-          <Segmented<Batch> label="Tamaño de lote" value={batch} onChange={setBatch} options={[{ value: 's', label: '16' }, { value: 'l', label: '600 (completo)' }]} />
-          <Toggle label="Normalización por filtros" checked={filt} onChange={setFilt} />
-          <Segmented<Rep> label="Reescalado (misma función)" value={rep} onChange={setRep} options={(['x1', 'q', 'x8'] as Rep[]).map((r) => ({ value: r, label: REP_LABEL[r] }))} />
+          <Segmented<Arch> label={en ? "Architecture" : "Arquitectura"} value={arch} onChange={setArch} options={[{ value: 'plain', label: en ? 'without residuals' : 'sin residuales' }, { value: 'res', label: 'residual' }]} />
+          <Segmented<Batch> label={en ? "Batch size" : "Tamaño de lote"} value={batch} onChange={setBatch} options={[{ value: 's', label: '16' }, { value: 'l', label: en ? '600 (full)' : '600 (completo)' }]} />
+          <Toggle label={en ? "Filter normalization" : "Normalización por filtros"} checked={filt} onChange={setFilt} />
+          <Segmented<Rep> label={en ? "Rescaling (same function)" : "Reescalado (misma función)"} value={rep} onChange={setRep} options={(['x1', 'q', 'x8'] as Rep[]).map((r) => ({ value: r, label: REP_LABEL[r] }))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Pérdida en $\theta^\star$" value={fmtLoss(Lc)} />
-          <Readout label="Pérdida media en el disco $\alpha^2 + \beta^2 \le 1/4$" value={fmtLoss(stats.inner)} emphasis />
-          <Readout label="$\lambda_{\max}$ del Hessiano completo" value={num(sub.lam, 2)} emphasis />
-          <Readout label="Curvatura en $\vb{\delta}_1$: $\hat{\vb{\delta}}_1\T\mat{H}\hat{\vb{\delta}}_1$" value={num(rq, 4)} />
-          <Readout label="Fracción de $\lambda_{\max}$ que ve $\vb{\delta}_1$" value={`${num(100 * ratio, 2)} %`} />
+          <Readout label={en ? "Loss at $\\theta^\\star$" : "Pérdida en $\\theta^\\star$"} value={fmtLoss(Lc)} />
+          <Readout label={en ? "Mean loss in disk $\\alpha^2 + \\beta^2 \\le 1/4$" : "Pérdida media en el disco $\\alpha^2 + \\beta^2 \\le 1/4$"} value={fmtLoss(stats.inner)} emphasis />
+          <Readout label={en ? "$\\lambda_{\\max}$ of full Hessian" : "$\\lambda_{\\max}$ del Hessiano completo"} value={num(sub.lam, 2)} emphasis />
+          <Readout label={en ? "Curvature along $\\vb{\\delta}_1$: $\\hat{\\vb{\\delta}}_1\\T\\mat{H}\\hat{\\vb{\\delta}}_1$" : "Curvatura en $\\vb{\\delta}_1$: $\\hat{\\vb{\\delta}}_1\\T\\mat{H}\\hat{\\vb{\\delta}}_1$"} value={num(rq, 4)} />
+          <Readout label={en ? "Fraction of $\\lambda_{\\max}$ seen by $\\vb{\\delta}_1$" : "Fracción de $\\lambda_{\\max}$ que ve $\\vb{\\delta}_1$"} value={`${num(100 * ratio, 2)} %`} />
           <Readout label="$\norm{\theta^\star}_2$" value={num(sub.norm, 1)} />
-          <Readout label="Precisión de test" value={`${num(100 * model.accTe, 1)} %`} />
-          <Callout tone={status.tone}>
-            <RichText text={status.text} />
+          <Readout label={en ? "Test accuracy" : "Precisión de test"} value={`${num(100 * model.accTe, 1)} %`} />
+          <Callout tone={(en ? statusEn : status).tone}>
+            <RichText text={(en ? statusEn : status).text} />
           </Callout>
         </>
       }
@@ -118,7 +131,7 @@ export default function LandscapeSlicer() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           {mounted ? (
-            <Scene3D height={h} extent={2} camera={[5.4, -6.4, 4.8]} axisLabels={false} ariaLabel="Superficie de log(1 + pérdida) sobre el plano de dos direcciones aleatorias">
+            <Scene3D height={h} extent={2} camera={[5.4, -6.4, 4.8]} axisLabels={false} ariaLabel={en ? "Surface of log(1 + loss) on the plane of two random directions" : "Superficie de log(1 + pérdida) sobre el plano de dos direcciones aleatorias"}>
               <Surface f={fSurf} x={[-2, 2]} y={[-2, 2]} resolution={60} opacity={0.95} colors={stops} />
               <Points3D points={[[0, 0, zOf(Lc) + 0.05] as Vec3]} color={tk.viz[7]} size={0.08} />
             </Scene3D>
@@ -127,7 +140,7 @@ export default function LandscapeSlicer() {
           )}
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-1, 1]} y={[-1, 1]} height={h} grid={false} ticks={false} axes={false} ariaLabel="Curvas de nivel de la pérdida en el corte 2D">
+          <Plot x={[-1, 1]} y={[-1, 1]} height={h} grid={false} ticks={false} axes={false} ariaLabel={en ? "Loss contours in the 2D slice" : "Curvas de nivel de la pérdida en el corte 2D"}>
             {mounted && <HeatmapImage f={fLog} color={color} resolution={120} />}
             <Contours f={fL} levels={LEVELS} color="var(--viz-surface)" width={0.9} resolution={90} />
             <PointMark at={[0, 0]} color="var(--viz-8)" r={5} />
@@ -137,12 +150,12 @@ export default function LandscapeSlicer() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'solución entrenada $\\theta^\\star$ (centro del corte)', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'curvas de nivel: pérdida 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 40', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'trained solution $\\theta^\\star$ (slice center)' : 'solución entrenada $\\theta^\\star$ (centro del corte)', color: 'var(--viz-8)', kind: 'dot' },
+            { label: en ? 'contours: loss 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 40' : 'curvas de nivel: pérdida 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 40', color: 'var(--ink-3)', kind: 'line' },
           ]}
         />
         <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.2rem' }}>
-          <RichText text={`Altura: $\\log(1 + L)$, recortada en $L = ${CAP}$; color: $\\log_{10} L$, en la misma escala para las cuatro redes. Corte $L(\\theta^\\star + \\alpha\\vb{\\delta}_1 + \\beta\\vb{\\delta}_2)$ con $\\alpha, \\beta \\in [-1, 1]$.`} />
+          <RichText text={`${en ? 'Height' : 'Altura'}: $\\log(1 + L)$, ${en ? 'clipped at' : 'recortada en'} $L = ${CAP}$; ${en ? 'color' : 'color'}: $\\log_{10} L$, ${en ? 'on the same scale for all four networks. Slice' : 'en la misma escala para las cuatro redes. Corte'} $L(\\theta^\\star + \\alpha\\vb{\\delta}_1 + \\beta\\vb{\\delta}_2)$ ${en ? 'with' : 'con'} $\\alpha, \\beta \\in [-1, 1]$.`} />
         </div>
       </div>
     </Widget>

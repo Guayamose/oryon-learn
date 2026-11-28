@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Segment, Curve, PointMark, Slider, Readout, Legend, Callout, num, rng, type Vec2 } from '@/widgets/kit';
 
@@ -25,7 +27,9 @@ function jsGaussian(d: number): number {
 }
 
 /** Dos segmentos trasladados muestran la singularidad de KL y JS y el efecto de convolucionarlos con ruido gaussiano. */
-export default function DisjointSupport() {
+export default function DisjointSupport({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [theta, setTheta] = useState(0.8);
   const [sigma, setSigma] = useState(0);
   const points = useMemo(() => {
@@ -53,32 +57,32 @@ export default function DisjointSupport() {
   const klValue = sigma === 0 ? (theta === 0 ? 0 : Infinity) : theta * theta / (2 * sigma * sigma);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Separa los segmentos y después añade ruido. Acerca la separación a cero y compara el salto sin ruido con las curvas suavizadas."
+      hint={tr("Separa los segmentos y después añade ruido. Acerca la separación a cero y compara el salto sin ruido con las curvas suavizadas.")}
       onReset={() => { setTheta(0.8); setSigma(0); }}
       controls={<>
-        <Slider label="Separación θ" value={theta} min={0} max={1.5} step={0.05} onChange={setTheta} />
-        <Slider label="Ruido gaussiano σ" value={sigma} min={0} max={0.6} step={0.05} onChange={setSigma} />
+        <Slider label={tr("Separación θ")} value={theta} min={0} max={1.5} step={0.05} onChange={setTheta} />
+        <Slider label={tr("Ruido gaussiano σ")} value={sigma} min={0} max={0.6} step={0.05} onChange={setSigma} />
       </>}
       readouts={<>
-        <Readout label="KL directa (nats)" value={Number.isFinite(klValue) ? num(klValue, 3) : '∞'} color={KL} />
+        <Readout label={tr("KL directa (nats)")} value={Number.isFinite(klValue) ? num(klValue, 3) : '∞'} color={KL} />
         <Readout label="JS (nats)" value={num(jsValue, 3)} color={JS} />
         <Readout label="W₁" value={num(theta, 2)} color={W} emphasis />
-        {sigma === 0 && theta > 0 && <Callout tone="warn">Los soportes son disjuntos: KL es infinita y JS permanece constante para toda separación positiva.</Callout>}
+        {sigma === 0 && theta > 0 && <Callout tone="warn">{""}{tr("Los soportes son disjuntos: KL es infinita y JS permanece constante para toda separación positiva.")}{""}</Callout>}
       </>}
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ maxWidth: 520, margin: '0 auto' }}>
-        <Plot x={[-2.8, 2.8]} y={[-1.8, 2.8]} height={380} equal ariaLabel="Dos segmentos paralelos y muestras con ruido">
+        <Plot x={[-2.8, 2.8]} y={[-1.8, 2.8]} height={380} equal ariaLabel={tr("Dos segmentos paralelos y muestras con ruido")}>
           <Segment from={[-1, 0]} to={[1, 0]} color={DATA} width={3} />
           <Segment from={[-1, theta]} to={[1, theta]} color={MODEL} width={3} />
           {sigma > 0 && points.map((p, i) => <PointMark key={`p${i}`} at={[p.x + sigma * p.dx, sigma * p.dy]} color={DATA} r={2.4} />)}
           {sigma > 0 && points.map((p, i) => <PointMark key={`q${i}`} at={[p.x + sigma * p.dx, theta + sigma * p.dy]} color={MODEL} r={2.4} />)}
         </Plot>
         </div>
-        <Legend items={[{ label: 'Datos', color: DATA }, { label: 'Modelo trasladado', color: MODEL }]} />
-        <Plot x={[0, 1.5]} y={[0, 2]} equal={false} height={250} margin={{ left: 38, right: 18, top: 12, bottom: 30 }} xStep={0.3} yStep={0.5} xLabel="separación θ" yLabel="divergencia / distancia" ariaLabel="Divergencias frente a la separación">
+        <Legend items={[{ label: tr("Datos"), color: DATA }, { label: tr("Modelo trasladado"), color: MODEL }]} />
+        <Plot x={[0, 1.5]} y={[0, 2]} equal={false} height={250} margin={{ left: 38, right: 18, top: 12, bottom: 30 }} xStep={0.3} yStep={0.5} xLabel={tr("separación θ")} yLabel={tr("divergencia / distancia")} ariaLabel={tr("Divergencias frente a la separación")}>
           <Curve points={curves.wasserstein} color={W} width={2.5} />
           <Curve points={curves.js} color={JS} width={2.5} />
           {sigma === 0 && <PointMark at={[0, 0]} color={JS} r={3} />}
@@ -87,10 +91,9 @@ export default function DisjointSupport() {
           <PointMark at={[theta, jsValue]} color={JS} r={4} />
           {klValue <= 2 && <PointMark at={[theta, klValue]} color={KL} r={4} />}
         </Plot>
-        <Legend items={[{ label: 'W₁', color: W }, { label: 'JS', color: JS }, { label: 'KL (si cabe en el eje)', color: KL }]} />
+        <Legend items={[{ label: 'W₁', color: W }, { label: 'JS', color: JS }, { label: tr("KL (si cabe en el eje)"), color: KL }]} />
         <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0' }}>
-          Las líneas son los soportes antes del ruido. Los puntos usan una muestra fija y el mismo desplazamiento aleatorio en ambas distribuciones; las curvas calculan las medidas completas, no las distancias entre esos puntos. Sin ruido, KL es infinita para θ &gt; 0 y JS salta de 0 a log 2.
-        </p>
+          {"\n          "}{tr("Las líneas son los soportes antes del ruido. Los puntos usan una muestra fija y el mismo desplazamiento aleatorio en ambas distribuciones; las curvas calculan las medidas completas, no las distancias entre esos puntos. Sin ruido, KL es infinita para θ > 0 y JS salta de 0 a log 2.")}{"\n        "}</p>
       </div>
     </Widget>
   );

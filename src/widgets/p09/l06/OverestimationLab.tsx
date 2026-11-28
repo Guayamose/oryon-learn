@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Polygon, Segment, Label, Slider, Readout, Legend, Callout, RichText, rng, useNarrow } from '@/widgets/kit';
 import { fx, normals, normCdf } from './lib';
@@ -32,7 +33,8 @@ function expectedMax(K: number) {
   return acc;
 }
 
-export default function OverestimationLab() {
+export default function OverestimationLab({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [K, setK] = useState(10);
   const [sigma, setSigma] = useState(1);
   const [rho, setRho] = useState(0);
@@ -96,40 +98,40 @@ export default function OverestimationLab() {
         setSigma(1);
         setRho(0);
       }}
-      hint="Sube K (cuántas acciones compara el actor) y observa cómo se aleja la curva roja de cero. Después sube ρ: ¿qué le pasa al mínimo cuando los dos críticos se equivocan igual?"
+      hint={en ? "Increase K, the number of actions the actor compares, and watch how far the red curve moves from zero. Then raise ρ and check what the minimum does when the critics share errors." : "Sube K (cuántas acciones compara el actor) y observa cómo se aleja la curva roja de cero. Después sube ρ: ¿qué le pasa al mínimo cuando los dos críticos se equivocan igual?"}
       controls={
         <>
-          <Slider label="Acciones comparadas $K$" value={K} min={1} max={50} step={1} onChange={setK} format={(v) => String(v)} />
-          <Slider label="Ruido de cada crítico $\sigma$" value={sigma} min={0.1} max={2} step={0.05} onChange={setSigma} format={(v) => fx(v, 2)} />
-          <Slider label="Correlación entre críticos $\rho$" value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => fx(v, 2)} />
+          <Slider label={en ? "Actions compared $K$" : "Acciones comparadas $K$"} value={K} min={1} max={50} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? "Noise per critic $\\sigma$" : "Ruido de cada crítico $\\sigma$"} value={sigma} min={0.1} max={2} step={0.05} onChange={setSigma} format={(v) => fx(v, 2)} />
+          <Slider label={en ? "Correlation between critics $\\rho$" : "Correlación entre críticos $\\rho$"} value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => fx(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Sesgo de $\max_k \hat Q_1$" value={fx(sim.m.single, 3)} color={C.single} />
-          <Readout label="Teoría: $\sigma\,\E[\max_k Z_k]$" value={fx(theoryMax, 3)} />
-          <Readout label="Sesgo de doble Q desacoplado" value={fx(sim.m.double, 3)} color={C.double} />
-          <Readout label="Sesgo de $\max_k \min(\hat Q_1, \hat Q_2)$" value={fx(sim.m.clipped, 3)} color={C.clipped} emphasis />
-          <Readout label="Sesgo de un crítico realimentado, $\gamma b/(1-\gamma)$ con $\gamma=0.99$" value={fx((gamma * sim.m.single) / (1 - gamma), 1)} />
+          <Readout label={en ? "Bias of $\\max_k \\hat Q_1$" : "Sesgo de $\\max_k \\hat Q_1$"} value={fx(sim.m.single, 3)} color={C.single} />
+          <Readout label={en ? "Theory: $\\sigma\\,\\E[\\max_k Z_k]$" : "Teoría: $\\sigma\\,\\E[\\max_k Z_k]$"} value={fx(theoryMax, 3)} />
+          <Readout label={en ? "Decoupled Double Q bias" : "Sesgo de doble Q desacoplado"} value={fx(sim.m.double, 3)} color={C.double} />
+          <Readout label={en ? "Bias of $\\max_k \\min(\\hat Q_1, \\hat Q_2)$" : "Sesgo de $\\max_k \\min(\\hat Q_1, \\hat Q_2)$"} value={fx(sim.m.clipped, 3)} color={C.clipped} emphasis />
+          <Readout label={en ? "Bias with critic feedback, $\\gamma b/(1-\\gamma)$ at $\\gamma=0.99$" : "Sesgo de un crítico realimentado, $\\gamma b/(1-\\gamma)$ con $\\gamma=0.99$"} value={fx((gamma * sim.m.single) / (1 - gamma), 1)} />
           {rho > 0.9 && (
             <Callout tone="warn">
-              <RichText text="Con críticos casi idénticos el mínimo apenas corrige: el error compartido sobrevive. Por eso cada crítico tiene su propia inicialización." />
+              <RichText text={en ? "The minimum barely corrects the values when critics are nearly identical, because shared errors survive. Each critic therefore has its own initialization." : "Con críticos casi idénticos el mínimo apenas corrige: el error compartido sobrevive. Por eso cada crítico tiene su propia inicialización."} />
             </Callout>
           )}
           {K === 1 && (
             <Callout tone="info">
-              <RichText text={`Con una sola acción no hay selección: un crítico es insesgado y el mínimo subestima en $\\sigma\\sqrt{(1-\\rho)/\\pi} = ${fx(sigma * Math.sqrt((1 - rho) / Math.PI), 3)}$.`} />
+              <RichText text={`${en ? 'With one action, selection is fixed. One critic is unbiased and the minimum underestimates by' : 'Con una sola acción no hay selección: un crítico es insesgado y el mínimo subestima en'} $\\sigma\\sqrt{(1-\\rho)/\\pi} = ${fx(sigma * Math.sqrt((1 - rho) / Math.PI), 3)}$.`} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-        <RichText text="Error del valor usado en el objetivo (el verdadero es 0), 6000 repeticiones" />
+        <RichText text={en ? "Error of the value used in the target (true value 0), 6000 repetitions" : "Error del valor usado en el objetivo (el verdadero es 0), 6000 repeticiones"} />
       </div>
-      <Plot x={[lo, hi]} y={[0, yMax]} equal={false} height={narrow ? 220 : 280} grid="major" ticks ariaLabel="Histogramas del error de los tres estimadores">
+      <Plot x={[lo, hi]} y={[0, yMax]} equal={false} height={narrow ? 220 : 280} grid="major" ticks ariaLabel={en ? "Error histograms for the three estimators" : "Histogramas del error de los tres estimadores"}>
         <Segment from={[0, 0]} to={[0, yMax]} color="var(--ink-2)" width={1.5} />
-        <Label at={[0, yMax * 0.95]} text="verdad" offset={[30, 0]} color="var(--ink-2)" size={12} />
+        <Label at={[0, yMax * 0.95]} text={en ? "true value" : "verdad"} offset={[30, 0]} color="var(--ink-2)" size={12} />
         {(['double', 'clipped', 'single'] as const).map((k) => (
           <g key={k}>
             <Polygon points={curves[k]} fill={C[k]} fillOpacity={0.22} stroke={C[k]} width={1.75} />
@@ -140,9 +142,9 @@ export default function OverestimationLab() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'un crítico: $\\max_k \\hat Q_1(a_k)$', color: C.single, kind: 'area' },
-            { label: 'doble Q: $\\hat Q_2$ en $\\arg\\max_k \\hat Q_1$', color: C.double, kind: 'area' },
-            { label: 'mínimo de dos: $\\max_k \\min_i \\hat Q_i(a_k)$', color: C.clipped, kind: 'area' },
+            { label: (en ? "single critic: $\\max_k \\hat Q_1(a_k)$" : "un crítico: $\\max_k \\hat Q_1(a_k)$"), color: C.single, kind: 'area' },
+            { label: (en ? "Double Q: $\\hat Q_2$ at $\\arg\\max_k \\hat Q_1$" : "doble Q: $\\hat Q_2$ en $\\arg\\max_k \\hat Q_1$"), color: C.double, kind: 'area' },
+            { label: (en ? "minimum of two: $\\max_k \\min_i \\hat Q_i(a_k)$" : "mínimo de dos: $\\max_k \\min_i \\hat Q_i(a_k)$"), color: C.clipped, kind: 'area' },
           ]}
         />
       </div>

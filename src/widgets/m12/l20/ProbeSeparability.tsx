@@ -34,7 +34,9 @@ function decode(b64: string): { x: number[]; y: number[] } {
   return { x, y };
 }
 
-export default function ProbeSeparability() {
+export default function ProbeSeparability({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names = en ? ['T-shirt', 'Trouser', 'Pullover', 'Dress', 'Coat', 'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot'] : NAMES;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [pi, setPi] = useState(0);
@@ -83,21 +85,21 @@ export default function ProbeSeparability() {
         setRep('enc');
         setEi(ENC_EPOCHS.length - 1);
       }}
-      hint="Elige un par de clases difícil y recorre las épocas del codificador (época 0: sin entrenar). A la izquierda, la frontera de la sonda es la línea vertical; a la derecha, la sonda y el k-NN de 10 clases en todas las épocas, frente a los píxeles."
+      hint={en ? "Choose a difficult class pair and step through encoder epochs (epoch 0: untrained). Left: the probe boundary is the vertical line; right: the ten-class probe and k-NN at every epoch versus pixels." : "Elige un par de clases difícil y recorre las épocas del codificador (época 0: sin entrenar). A la izquierda, la frontera de la sonda es la línea vertical; a la derecha, la sonda y el k-NN de 10 clases en todas las épocas, frente a los píxeles."}
       controls={
         <>
-          <Segmented label="Par de clases" value={String(pi)} options={PAIR_LIST.map(([p, q], i) => ({ value: String(i), label: `${NAMES[p]} / ${NAMES[q]}` }))} onChange={(s) => setPi(Number(s))} />
-          <Segmented label="Representación" value={rep} options={REP_OPTS} onChange={setRep} />
-          <Slider label="Época de preentrenamiento" value={ei} min={0} max={ENC_EPOCHS.length - 1} step={1} disabled={rep !== 'enc'} onChange={(v) => setEi(Math.round(v))} format={(v) => (rep === 'enc' ? (ENC_EPOCHS[Math.round(v)] === 0 ? '0 (aleatorio)' : String(ENC_EPOCHS[Math.round(v)])) : '-')} />
+          <Segmented label={en ? "Class pair" : "Par de clases"} value={String(pi)} options={PAIR_LIST.map(([p, q], i) => ({ value: String(i), label: `${names[p]} / ${names[q]}` }))} onChange={(s) => setPi(Number(s))} />
+          <Segmented label={en ? "Representation" : "Representación"} value={rep} options={en ? REP_OPTS.map(o => ({ ...o, label: o.value === 'pix' ? 'Pixels' : o.value === 'enc' ? 'Rotation encoder' : o.label })) : REP_OPTS} onChange={setRep} />
+          <Slider label={en ? "Pretraining epoch" : "Época de preentrenamiento"} value={ei} min={0} max={ENC_EPOCHS.length - 1} step={1} disabled={rep !== 'enc'} onChange={(v) => setEi(Math.round(v))} format={(v) => (rep === 'enc' ? (ENC_EPOCHS[Math.round(v)] === 0 ? (en ? '0 (random)' : '0 (aleatorio)') : String(ENC_EPOCHS[Math.round(v)])) : '-')} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Sonda lineal ${NAMES[a]} / ${NAMES[b]} (2000 imágenes de test)`} value={pct(cell.acc, 1)} emphasis />
-          <Readout label="Sonda de 10 clases (test completo)" value={pct(tenProbe, 1)} />
-          <Readout label="k-NN de 10 clases (k = 20)" value={pct(tenKnn, 1)} />
+          <Readout label={`${en ? 'Linear probe' : 'Sonda lineal'} ${names[a]} / ${names[b]} (2000 ${en ? 'test images' : 'imágenes de test'})`} value={pct(cell.acc, 1)} emphasis />
+          <Readout label={en ? "10-class probe (full test set)" : "Sonda de 10 clases (test completo)"} value={pct(tenProbe, 1)} />
+          <Readout label={en ? "10-class k-NN (k = 20)" : "k-NN de 10 clases (k = 20)"} value={pct(tenKnn, 1)} />
           <Callout tone="info">
-            <RichText text="El eje vertical es la dirección de mayor varianza de lo que la sonda **no** usa: da altura a los puntos, no cambia la frontera ni la exactitud." />
+            <RichText text={en ? "The vertical axis is the highest-variance direction of what the probe does **not** use: it gives points height without changing the boundary or accuracy." : "El eje vertical es la dirección de mayor varianza de lo que la sonda **no** usa: da altura a los puntos, no cambia la frontera ni la exactitud."} />
           </Callout>
         </>
       }
@@ -105,8 +107,8 @@ export default function ProbeSeparability() {
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: twoCols ? `minmax(0, ${sw}fr) minmax(0, ${cw}fr)` : 'minmax(0, 1fr)', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={panelTitle}>{`Test: ${NAMES[a]} (azul) y ${NAMES[b]} (naranja), 120 imágenes de cada una`}</div>
-            <svg viewBox={`0 0 ${sw} ${sh}`} width={sw} height={sh} role="img" aria-label="Puntuación de la sonda lineal para dos clases" style={{ display: 'block', maxWidth: '100%' }}>
+            <div style={panelTitle}>{en ? `Test: ${names[a]} (blue) and ${names[b]} (orange), 120 images each` : `Test: ${names[a]} (azul) y ${names[b]} (naranja), 120 imágenes de cada una`}</div>
+            <svg viewBox={`0 0 ${sw} ${sh}`} width={sw} height={sh} role="img" aria-label={en ? "Linear probe score for two classes" : "Puntuación de la sonda lineal para dos clases"} style={{ display: 'block', maxWidth: '100%' }}>
               <rect x={ml} y={6} width={sx(0) - ml} height={sh - mb - 6} fill={`color-mix(in oklab, ${colA} 7%, transparent)`} />
               <rect x={sx(0)} y={6} width={sw - 6 - sx(0)} height={sh - mb - 6} fill={`color-mix(in oklab, ${colB} 7%, transparent)`} />
               <rect x={ml} y={6} width={sw - 6 - ml} height={sh - mb - 6} fill="none" stroke="var(--viz-grid)" />
@@ -127,19 +129,19 @@ export default function ProbeSeparability() {
                 </text>
               ))}
               <SvgText x={sw - 8} y={sh - mb - 6} anchor="end" size={10.5} weight={500} color="var(--ink-3)">
-                puntuación de la sonda (desv. típicas)
+                {en ? "probe score (standard deviations)" : "puntuación de la sonda (desv. típicas)"}
               </SvgText>
               <SvgText x={sx(0) - 6} y={20} anchor="end" size={10.5} color={colA}>
-                {`sonda dice ${NAMES[a]}`}
+                {`${en ? 'probe says' : 'sonda dice'} ${names[a]}`}
               </SvgText>
               <SvgText x={sx(0) + 6} y={20} size={10.5} color={colB}>
-                {`sonda dice ${NAMES[b]}`}
+                {`${en ? 'probe says' : 'sonda dice'} ${names[b]}`}
               </SvgText>
             </svg>
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={panelTitle}>Exactitud de 10 clases según la época</div>
-            <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label="Exactitud de la sonda de 10 clases frente a la época de preentrenamiento" style={{ display: 'block', maxWidth: '100%' }}>
+            <div style={panelTitle}>{en ? '10-class accuracy by epoch' : 'Exactitud de 10 clases según la época'}</div>
+            <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label={en ? "10-class probe accuracy versus pretraining epoch" : "Exactitud de la sonda de 10 clases frente a la época de preentrenamiento"} style={{ display: 'block', maxWidth: '100%' }}>
               {[0.8, 0.82, 0.84, 0.86, 0.88, 0.9].map((v) => (
                 <g key={v}>
                   <line x1={cm.l} x2={cw - cm.r} y1={ya(v)} y2={ya(v)} stroke="var(--viz-grid)" />
@@ -156,10 +158,10 @@ export default function ProbeSeparability() {
               <line x1={cm.l} x2={cw - cm.r} y1={ya(FIXED_REPS['píxeles (784)'].probe)} y2={ya(FIXED_REPS['píxeles (784)'].probe)} stroke="var(--ink-2)" strokeDasharray="5 4" strokeWidth={1.6} />
               <line x1={cm.l} x2={cw - cm.r} y1={ya(FIXED_REPS['píxeles (784)'].knn)} y2={ya(FIXED_REPS['píxeles (784)'].knn)} stroke="var(--ink-3)" strokeDasharray="1 3" strokeWidth={1.8} />
               <SvgText x={cw - cm.r - 2} y={ya(FIXED_REPS['píxeles (784)'].probe) + 13} anchor="end" size={10} weight={500} color="var(--ink-2)">
-                píxeles: sonda
+                {en ? "pixels: probe" : "píxeles: sonda"}
               </SvgText>
               <SvgText x={cw - cm.r - 2} y={ya(FIXED_REPS['píxeles (784)'].knn) - 5} anchor="end" size={10} weight={500} color="var(--ink-3)">
-                píxeles: k-NN
+                {en ? "pixels: k-NN" : "píxeles: k-NN"}
               </SvgText>
               <path d={path(knnLine)} fill="none" stroke="var(--viz-3)" strokeWidth={2} />
               <path d={path(rotLine)} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} />
@@ -167,17 +169,17 @@ export default function ProbeSeparability() {
               {rep === 'enc' && <circle cx={xe(ep)} cy={ya(EPOCH_CURVE[String(ep)].rot[1])} r={5.5} fill="var(--viz-3)" stroke="var(--viz-surface)" strokeWidth={2} />}
               {rep === 'enc' && <line x1={xe(ep)} x2={xe(ep)} y1={cm.t} y2={ch - cm.b} stroke="var(--ink-3)" strokeDasharray="3 3" />}
               <SvgText x={cw - cm.r} y={ch - cm.b - 6} anchor="end" size={10.5} weight={500} color="var(--ink-3)">
-                época (eje con raíz cuadrada)
+                {en ? "epoch (square-root axis)" : "época (eje con raíz cuadrada)"}
               </SvgText>
             </svg>
           </div>
         </div>
         <Legend
           items={[
-            { label: 'codificador: sonda', color: 'var(--viz-8)', kind: 'line' },
-            { label: 'codificador: k-NN', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'píxeles: sonda', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'píxeles: k-NN', color: 'var(--ink-3)', kind: 'dash' },
+            { label: (en ? "encoder: probe" : 'codificador: sonda'), color: 'var(--viz-8)', kind: 'line' },
+            { label: (en ? "encoder: k-NN" : 'codificador: k-NN'), color: 'var(--viz-3)', kind: 'line' },
+            { label: (en ? "pixels: probe" : 'píxeles: sonda'), color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "pixels: k-NN" : 'píxeles: k-NN'), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

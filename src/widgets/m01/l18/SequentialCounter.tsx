@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Readout, Callout, RichText, Legend, Button, useWidth } from '@/widgets/kit';
 import { edgeGeom, arrowHead, sub, r2, type Pt } from './lib';
 
@@ -18,7 +19,8 @@ const binom = (n: number, k: number) => {
   return Math.round(r);
 };
 
-export default function SequentialCounter() {
+export default function SequentialCounter({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(8);
   const [k, setK] = useState(2);
   const [x, setX] = useState<boolean[]>([false, true, false, false, true, false, false, false, false, false]);
@@ -67,34 +69,37 @@ export default function SequentialCounter() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setN(8);
         setK(2);
         setX([false, true, false, false, true, false, false, false, false, false]);
       }}
-      hint="Pulsa las variables x para encenderlas o apagarlas y mira qué fuerza la propagación unitaria en el registro."
+      hint={en ? 'Toggle the x variables and see what unit propagation forces in the register.' : 'Pulsa las variables x para encenderlas o apagarlas y mira qué fuerza la propagación unitaria en el registro.'}
       controls={
         <>
-          <Slider label="Número de variables $n$" value={n} min={3} max={10} step={1} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Cota $k$ (a lo sumo $k$ verdaderas)" value={k} min={1} max={4} step={1} onChange={setK} format={(v) => String(v)} />
-          <Button onClick={() => setX(Array(10).fill(false))}>Apagar todas</Button>
+          <Slider label={en ? 'Number of variables $n$' : 'Número de variables $n$'} value={n} min={3} max={10} step={1} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? 'Bound $k$ (at most $k$ true)' : 'Cota $k$ (a lo sumo $k$ verdaderas)'} value={k} min={1} max={4} step={1} onChange={setK} format={(v) => String(v)} />
+          <Button onClick={() => setX(Array(10).fill(false))}>{en ? 'Turn all off' : 'Apagar todas'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Verdaderas / cota $k$" value={`${total} / ${kk}`} />
-          <Readout label="Cláusulas del contador, $2nk + n - 3k - 1$" value={String(clauses)} emphasis />
-          <Readout label="Variables auxiliares, $(n - 1)k$" value={String(aux)} />
-          <Readout label={String.raw`Sin auxiliares, $\binom{n}{k+1}$ cláusulas de ${kk + 1} literales`} value={String(naive)} />
+          <Readout label={en ? 'True / bound $k$' : 'Verdaderas / cota $k$'} value={`${total} / ${kk}`} />
+          <Readout label={en ? 'Counter clauses, $2nk + n - 3k - 1$' : 'Cláusulas del contador, $2nk + n - 3k - 1$'} value={String(clauses)} emphasis />
+          <Readout label={en ? 'Auxiliary variables, $(n - 1)k$' : 'Variables auxiliares, $(n - 1)k$'} value={String(aux)} />
+          <Readout label={en ? String.raw`Without auxiliaries, $\binom{n}{k+1}$ clauses of ${kk + 1} literals` : String.raw`Sin auxiliares, $\binom{n}{k+1}$ cláusulas de ${kk + 1} literales`} value={String(naive)} />
           {cut > 0 ? (
             <Callout tone="warn">
-              <RichText text={`**Conflicto.** $x_{${cut}}$ es verdadera y $s_{${cut - 1},${kk}}$ ya está forzada (había ${kk} verdaderas antes): la cláusula $\\lnot x_{${cut}} \\lor \\lnot s_{${cut - 1},${kk}}$ es falsa. La propagación lo detecta sin buscar.`} />
+              <RichText text={en ? `**Conflict.** $x_{${cut}}$ is true and $s_{${cut - 1},${kk}}$ was already forced (${kk} were true before): clause $\\lnot x_{${cut}} \\lor \\lnot s_{${cut - 1},${kk}}$ is false. Propagation detects this without search.` : `**Conflicto.** $x_{${cut}}$ es verdadera y $s_{${cut - 1},${kk}}$ ya está forzada (había ${kk} verdaderas antes): la cláusula $\\lnot x_{${cut}} \\lor \\lnot s_{${cut - 1},${kk}}$ es falsa. La propagación lo detecta sin buscar.`} />
             </Callout>
           ) : (
             <Callout tone="good">
               <RichText
                 text={
-                  saturated
+                  en ? (saturated
+                    ? `All clauses hold: ${total} = ${kk} are true. The bound is reached, and unit propagation forces every other $x$ to 0 (gray with dashed border): later ones through the cutoff, earlier ones through the sum read backwards.`
+                    : `All clauses hold with these $s$ values: ${total} ≤ ${kk} are true.`) : saturated
                     ? `Todas las cláusulas se cumplen: hay ${total} = ${kk} verdaderas. La cota está alcanzada y la propagación unitaria fuerza a 0 todas las demás $x$ (en gris, con borde discontinuo): las posteriores por el corte, las anteriores por la suma leída al revés.`
                     : `Todas las cláusulas se cumplen con estos valores de $s$: hay ${total} ≤ ${kk} verdaderas.`
                 }
@@ -105,7 +110,7 @@ export default function SequentialCounter() {
       }
     >
       <div ref={wref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Registro del contador secuencial">
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label={en ? 'Sequential counter register' : 'Registro del contador secuencial'}>
           {Array.from({ length: kk }, (_, j) => (
             <text key={j} x={10} y={r2(rowY(j + 1) + 4.5 * fs)} style={{ font: `600 ${r2(11 * fs)}px var(--font-sans)`, fill: 'var(--ink-3)' }}>
               {`≥ ${j + 1}`}
@@ -149,7 +154,7 @@ export default function SequentialCounter() {
               style={{ cursor: 'pointer' }}
               role="button"
               tabIndex={0}
-              aria-label={`x${i + 1} ${v ? 'verdadera' : 'falsa'}`}
+              aria-label={`x${i + 1} ${v ? (en ? 'true' : 'verdadera') : en ? 'false' : 'falsa'}`}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -175,12 +180,12 @@ export default function SequentialCounter() {
         <div style={{ marginTop: '0.45rem' }}>
           <Legend
             items={[
-              { label: 'x verdadera', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'x forzada a 0 (cota alcanzada)', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 's forzada a 1', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'arrastre: ¬s(i−1,j) ∨ s(i,j)', color: 'var(--viz-1)', kind: 'line' },
-              { label: 'suma: ¬x(i) ∨ ¬s(i−1,j−1) ∨ s(i,j)', color: 'var(--viz-2)', kind: 'line' },
-              { label: 'corte violado', color: 'var(--viz-8)', kind: 'dash' },
+              { label: en ? 'x true' : 'x verdadera', color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? 'x forced to 0 (bound reached)' : 'x forzada a 0 (cota alcanzada)', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 's forced to 1' : 's forzada a 1', color: 'var(--viz-1)', kind: 'dot' },
+              { label: en ? 'carry: ¬s(i−1,j) ∨ s(i,j)' : 'arrastre: ¬s(i−1,j) ∨ s(i,j)', color: 'var(--viz-1)', kind: 'line' },
+              { label: en ? 'sum: ¬x(i) ∨ ¬s(i−1,j−1) ∨ s(i,j)' : 'suma: ¬x(i) ∨ ¬s(i−1,j−1) ∨ s(i,j)', color: 'var(--viz-2)', kind: 'line' },
+              { label: en ? 'violated cutoff' : 'corte violado', color: 'var(--viz-8)', kind: 'dash' },
             ]}
           />
         </div>

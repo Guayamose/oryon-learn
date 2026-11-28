@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Button, Readout, Callout, RichText, Player, Legend, useStepper, useWidth, r2, rng } from '@/widgets/kit';
 import { type Pair, lexLess } from './lib';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Terminación por orden lexicográfico.
@@ -40,7 +41,8 @@ function simulate(x0: number, y0: number, policy: Policy, seed: number, ymax: nu
 }
 
 /** Interactivo 4 de m01-l06: un bucle que termina porque el par (x, y) desciende en el orden lexicográfico. */
-export default function LexTermination() {
+export default function LexTermination({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [x0, setX0] = useState(X0);
   const [y0, setY0] = useState(Y0);
   const [policy, setPolicy] = useState<Policy>('manual');
@@ -108,11 +110,16 @@ export default function LexTermination() {
     setManual([...manual, ...add]);
   };
 
-  const status = done
+  const statusEs = done
     ? `Terminado en ${t} pasos, con ${ups} subidas de $x + y$ por el camino. El par ha bajado en el orden lexicográfico en todos y cada uno de los pasos.`
     : atReset
       ? `$y = 0$: toca bajar $x$ a $${cur[0] - 1}$ y elegir el nuevo $y$${policy === 'manual' ? ' con el deslizador' : ''}. Por grande que sea, $(${cur[0] - 1}, y)$ está en una fila inferior: cae en la región sombreada.`
       : `Quedan ${cur[1]} pasos en esta fila y, como mucho, ${cur[0]} reinicios. Cada reinicio puede alargar el bucle tanto como quieras, pero no puede evitar que acabe.`;
+  const status = !en ? statusEs : done
+    ? `Finished in ${t} steps, with ${ups} increases of $x + y$ along the way. The pair decreased in lexicographic order at every single step.`
+    : atReset
+      ? `$y = 0$: decrease $x$ to $${cur[0] - 1}$ and choose the new $y$${policy === 'manual' ? ' with the slider' : ''}. However large it is, $(${cur[0] - 1}, y)$ lies in a lower row: it falls in the shaded region.`
+      : `${cur[1]} steps remain in this row and at most ${cur[0]} resets. Each reset can extend the loop as much as you like, but cannot prevent it from ending.`;
 
   // región sombreada: los pares lexicográficamente menores que el actual (filas inferiores enteras y la izquierda de la fila actual)
   const shade = (
@@ -147,7 +154,8 @@ export default function LexTermination() {
 
   return (
     <Widget
-      hint={policy === 'manual' ? 'Eres el adversario: elige el nuevo $y$ tan grande como quieras e intenta que el bucle no acabe.' : 'Reproduce el bucle o cambia la semilla.'}
+      locale={locale}
+      hint={en ? (policy === 'manual' ? 'You are the adversary: choose the new $y$ as large as you like and try to prevent the loop from ending.' : 'Play the loop or change the seed.') : policy === 'manual' ? 'Eres el adversario: elige el nuevo $y$ tan grande como quieras e intenta que el bucle no acabe.' : 'Reproduce el bucle o cambia la semilla.'}
       onReset={() => {
         setX0(X0);
         setY0(Y0);
@@ -160,46 +168,46 @@ export default function LexTermination() {
       controls={
         <>
           <Segmented
-            label="¿Quién elige el nuevo $y$?"
+            label={en ? 'Who chooses the new $y$?' : '¿Quién elige el nuevo $y$?'}
             value={policy}
             onChange={(p) => {
               setPolicy(p);
               restart();
             }}
             options={[
-              { value: 'manual', label: 'Tú' },
-              { value: 'random', label: 'Azar' },
+              { value: 'manual', label: en ? 'You' : 'Tú' },
+              { value: 'random', label: en ? 'Random' : 'Azar' },
               { value: 'grow', label: 'y ← t' },
             ]}
           />
-          <Slider label="$x$ inicial" value={x0} min={1} max={5} step={1} onChange={(v) => { setX0(v); restart(v, y0); }} />
-          <Slider label="$y$ inicial" value={y0} min={0} max={10} step={1} onChange={(v) => { setY0(v); restart(x0, v); }} />
+          <Slider label={en ? 'Initial $x$' : '$x$ inicial'} value={x0} min={1} max={5} step={1} onChange={(v) => { setX0(v); restart(v, y0); }} />
+          <Slider label={en ? 'Initial $y$' : '$y$ inicial'} value={y0} min={0} max={10} step={1} onChange={(v) => { setY0(v); restart(x0, v); }} />
           {policy === 'manual' ? (
             <>
-              <Slider label="Nuevo $y$ en el próximo reinicio" value={choice} min={0} max={60} step={1} onChange={setChoice} color={C_JUMP} />
+              <Slider label={en ? 'New $y$ at the next reset' : 'Nuevo $y$ en el próximo reinicio'} value={choice} min={0} max={60} step={1} onChange={setChoice} color={C_JUMP} />
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
                 <Button onClick={stepManual} disabled={done} variant="primary">
-                  {atReset ? 'Reiniciar: bajar x' : 'Paso: y − 1'}
+                  {atReset ? (en ? 'Reset: decrease x' : 'Reiniciar: bajar x') : (en ? 'Step: y − 1' : 'Paso: y − 1')}
                 </Button>
                 <Button onClick={runRow} disabled={done || atReset}>
-                  Recorrer la fila
+                  {en ? 'Traverse the row' : 'Recorrer la fila'}
                 </Button>
               </div>
             </>
           ) : (
             policy === 'random' && (
-              <Button onClick={() => { setSeed((s) => s + 1); stepper.reset(); }}>Otra semilla</Button>
+              <Button onClick={() => { setSeed((s) => s + 1); stepper.reset(); }}>{en ? 'Another seed' : 'Otra semilla'}</Button>
             )
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Paso $t$" value={`${t}`} />
-          <Readout label="Estado $(x, y)$" value={`(${cur[0]}, ${cur[1]})`} color={C_PT} emphasis />
+          <Readout label={en ? 'Step $t$' : 'Paso $t$'} value={`${t}`} />
+          <Readout label={en ? 'State $(x, y)$' : 'Estado $(x, y)$'} value={`(${cur[0]}, ${cur[1]})`} color={C_PT} emphasis />
           <Readout label="$x + y$" value={`${cur[0] + cur[1]}`} />
-          <Readout label="Veces que $x + y$ ha subido" value={`${ups}`} color={ups ? C_UP : undefined} />
-          <Readout label="¿El par baja en cada paso?" value={allDown ? 'sí, siempre' : 'no'} />
+          <Readout label={en ? 'Increases in $x + y$' : 'Veces que $x + y$ ha subido'} value={`${ups}`} color={ups ? C_UP : undefined} />
+          <Readout label={en ? 'Does the pair decrease at every step?' : '¿El par baja en cada paso?'} value={allDown ? (en ? 'yes, always' : 'sí, siempre') : 'no'} />
           <Callout tone={done ? 'good' : 'info'}>
             <RichText text={status} />
           </Callout>
@@ -210,7 +218,7 @@ export default function LexTermination() {
         <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--ink-2)', background: 'var(--surface-sunken)', borderRadius: 'var(--r-sm)', padding: '0.4rem 0.6rem', marginBottom: '0.4rem', overflowX: 'auto', whiteSpace: 'pre' }}>
           {'while (x, y) != (0, 0):\n    if y > 0: y -= 1\n    else:     x -= 1; y = elegir()'}
         </div>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Trayectoria del par (x, y) en N × N" style={{ display: 'block' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={en ? 'Trajectory of the pair (x, y) in N × N' : 'Trayectoria del par (x, y) en N × N'} style={{ display: 'block' }}>
           <defs>
             <marker id="lx-jump" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
               <path d="M0,0 L10,5 L0,10 z" fill={C_JUMP} />
@@ -246,13 +254,13 @@ export default function LexTermination() {
         </svg>
         {policy !== 'manual' && (
           <div style={{ marginTop: '0.3rem' }}>
-            <Player stepper={stepper} label={(s) => `t = ${Math.min(s, auto.length - 1)} de ${auto.length - 1}`} />
+            <Player locale={locale} stepper={stepper} label={(s) => `t = ${Math.min(s, auto.length - 1)} ${en ? 'of' : 'de'} ${auto.length - 1}`} />
           </div>
         )}
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem', fontWeight: 600 }}>
-          <RichText text="$x + y$ a lo largo del bucle: sube en los reinicios" />
+          <RichText text={en ? '$x + y$ through the loop: it increases on resets' : '$x + y$ a lo largo del bucle: sube en los reinicios'} />
         </div>
-        <svg width={w} height={chartH} viewBox={`0 0 ${w} ${chartH}`} role="img" aria-label="Evolución de x + y" style={{ display: 'block' }}>
+        <svg width={w} height={chartH} viewBox={`0 0 ${w} ${chartH}`} role="img" aria-label={en ? 'Evolution of x + y' : 'Evolución de x + y'} style={{ display: 'block' }}>
           <line x1={cl} x2={r2(w - cr)} y1={TY(0)} y2={TY(0)} stroke="var(--line)" />
           <text x={cl - 6} y={TY(0)} textAnchor="end" dominantBaseline="central" fontSize={10} fill="var(--ink-3)">0</text>
           <text x={cl - 6} y={TY(sMax)} textAnchor="end" dominantBaseline="central" fontSize={10} fill="var(--ink-3)">{sMax}</text>
@@ -265,9 +273,9 @@ export default function LexTermination() {
         <div style={{ padding: '0.35rem 0.25rem 0' }}>
           <Legend
             items={[
-              { label: 'pares menores que el actual', color: C_DOWN, kind: 'area' },
-              { label: 'reinicio: baja $x$, $y$ salta', color: C_JUMP, kind: 'dash' },
-              { label: '$x + y$ sube', color: C_UP, kind: 'line' },
+              { label: en ? 'pairs smaller than the current one' : 'pares menores que el actual', color: C_DOWN, kind: 'area' },
+              { label: en ? 'reset: $x$ decreases, $y$ jumps' : 'reinicio: baja $x$, $y$ salta', color: C_JUMP, kind: 'dash' },
+              { label: en ? '$x + y$ increases' : '$x + y$ sube', color: C_UP, kind: 'line' },
             ]}
           />
         </div>

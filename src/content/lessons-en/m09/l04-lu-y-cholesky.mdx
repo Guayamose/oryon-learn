@@ -1,0 +1,960 @@
+---
+lesson: m09-l04
+status: completa
+summary: "Study finite-precision LU and Cholesky, Wilkinson's backward-error analysis and pivoting, operation counts, banded systems, factor reuse and iterative refinement."
+objectives:
+  - "Implement in-place partial-pivoting LU, forward and backward substitution, and Cholesky."
+  - "Count factorization flops and predict scaling."
+  - "State Gaussian elimination's backward-error bound and explain growth-factor effects."
+  - "Solve multiple systems and compute log determinants reusing one factorization."
+  - "Apply iterative refinement and predict when it improves accuracy."
+  - "Choose SciPy solve, lu_factor, cho_factor or solve_banded for matrix structure."
+---
+
+import GaussianEliminationStepper from '@/widgets/m09/l04/GaussianEliminationStepper';
+import GrowthFactorExplorer from '@/widgets/m09/l04/GrowthFactorExplorer';
+import CholeskyEllipse from '@/widgets/m09/l04/CholeskyEllipse';
+import FillInOrdering from '@/widgets/m09/l04/FillInOrdering';
+import RefinementConvergence from '@/widgets/m09/l04/RefinementConvergence';
+
+## Motivation: a matrix that resists factorization
+
+Solving $\mat{A}\vb{x} = \vb{b}$ is the most repeated operation in scientific computing. A <Ref to="m14.gaussian-process">Gaussian process</Ref> needs $\mat{K}\inv\vb{y}$ and $\log\det\mat{K}$ for each hyperparameter value; each <Ref to="m06.newton-method">Newton method</Ref> iteration solves a Hessian system; an implicit simulation solves one per time step. In linear algebra you saw <Ref to="m02.gaussian-elimination">Gaussian elimination</Ref> produce <Ref to="m02.lu-decomposition">LU factorization</Ref> and symmetric positive definite matrices admit <Ref to="m02.cholesky-decomposition">Cholesky factorization</Ref>. That was exact arithmetic. See what happens with a Gaussian-kernel matrix, the most common Gaussian-process covariance matrix, built on 200 points of $[0, 1]$:
+
+```python run title="A Gaussian kernel that resists factorization"
+import numpy as np
+
+x = np.linspace(0, 1, 200)
+K = np.exp(-(x[:, None] - x[None, :]) ** 2 / (2 * 0.3 ** 2))   # k(s, t) = exp(-(s - t)^2 / (2 * 0.3^2))
+lam = np.linalg.eigvalsh(K)
+print(f"autovalores calculados: máximo {lam[-1]:.4g}, mínimo {lam[0]:.3e}, negativos: {(lam < 0).sum()} de 200")
+try:
+    np.linalg.cholesky(K)
+except np.linalg.LinAlgError as e:
+    print("np.linalg.cholesky(K):", e)
+print("np.linalg.det(K)     =", np.linalg.det(K))
+print("np.linalg.slogdet(K) =", np.linalg.slogdet(K))
+```
+
+In exact arithmetic $\mat{K}$ is positive definite: the Gaussian kernel on distinct points always produces a positive definite matrix. But the computer says otherwise. Cholesky refuses, determinant is exactly 0, 90 of 200 computed eigenvalues are negative (of order $10^{-14}$), and `slogdet` returns log determinant $-6669$ with no meaning: it depends on rounding. On native NumPy with another LAPACK, the same cell gives $-6447$ and a negative sign: a negative determinant for a positive definite matrix. None of these routines has a programming error. This lesson explains why and what to do: what floating-point Gaussian elimination actually guarantees (Wilkinson's analysis), why pivoting makes it reliable, why Cholesky needs no pivoting and when it fails, costs, band structure, why not to invert a matrix and how iterative refinement restores precision. It builds on <Ref to="m09.backward-stability">backward stability</Ref>, <Ref to="m09.linear-system-sensitivity">linear-system sensitivity</Ref> and the <Ref to="m09.forward-error-bound">forward error $\lesssim \kappa\cdot$ backward error bound</Ref>.
+
+Notation: $u$ is <Ref to="m09.machine-epsilon">unit roundoff</Ref> ($2^{-53} \approx 1.1\times 10^{-16}$ in float64, $2^{-24} \approx 6\times 10^{-8}$ in float32) and the <Ref to="m09.standard-model-floating-point">standard model</Ref> is $\operatorname{fl}(a \circ b) = (a \circ b)(1 + \delta)$ with $\abs{\delta} \le u$. As in the previous two lessons, $\gamma_n = nu/(1 - nu)$ (assuming $nu < 1$). For matrices, $\abs{\mat{A}}$ is the matrix of absolute values and inequalities are entrywise.
+
+## Triangular systems
+
+Every factorization ends with triangular systems, so start there. If $\mat{L}$ is lower triangular with nonzero diagonal, equation $i$ of $\mat{L}\vb{y} = \vb{b}$ contains only $y_1, \dots, y_i$, and solve $y_i$ in order:
+
+$$
+y_i = \frac{1}{l_{ii}}\Big(b_i - \sum_{j=1}^{i-1} l_{ij}\,y_j\Big), \qquad i = 1, \dots, n.
+$$
+
+This is **forward substitution**; **back substitution** for upper-triangular $\mat{U}$ traverses rows bottom to top. Together they form <Concept id="m09.triangular-solve">forward and backward substitution</Concept>. Row $i$ costs $i - 1$ multiplications, $i - 1$ subtractions and one division: $\sum_{i=1}^{n}(2i - 1) = n^2$ floating-point operations (**flops**) total. A triangular system costs $n^2$ flops, like half a matrix-vector product.
+
+<Theorem title="Backward stability of substitution">
+Let $\mat{T} \in \R^{n\times n}$ be triangular with nonzero diagonal and $\hat{\vb{x}}$ the solution of $\mat{T}\vb{x} = \vb{b}$ computed by floating-point substitution. Then there exists $\Delta\mat{T}$ with
+
+$$
+(\mat{T} + \Delta\mat{T})\,\hat{\vb{x}} = \vb{b}, \qquad \abs{\Delta\mat{T}} \le \gamma_n\,\abs{\mat{T}}.
+$$
+</Theorem>
+
+<Proof>
+For forward substitution, row $i$ evaluates $c = b_i - \sum_{j<i} l_{ij}\hat y_j$ by subtracting products one by one, then divides by $l_{ii}$. In the standard model each product $l_{ij}\hat y_j$ carries its own factor $(1 + \delta)$ and each subtraction another affecting everything accumulated so far; division adds one more. Moving the division factor across (if $\hat y_i = (c/l_{ii})(1 + \delta)$, then $l_{ii}\hat y_i (1 + \delta)^{-1} = c$) and dividing the equality by the product of $i - 1$ subtraction factors accumulated by $b_i$ (leaving $b_i$ unperturbed) gives
+
+$$
+l_{ii}\,\hat y_i\,(1 + \theta_{ii}) = b_i - \sum_{j<i} l_{ij}\,\hat y_j\,(1 + \theta_{ij}),
+$$
+
+where, counting factors, each $1 + \theta$ is a product of at most $i$ factors $(1 + \delta)^{\pm 1}$ (product $j$ retains its multiplication and receives $j - 1$ inverses; the left side receives division and $i - 1$ inverses). A product of $k$ such factors satisfies $\abs{\theta} \le \gamma_k$ by the accumulation lemma in <Ref to="m09-l02">rounding errors</Ref>. Define $(\Delta\mat{T})_{ij} = \theta_{ij}\,l_{ij}$: since $i \le n$, $\abs{\theta_{ij}} \le \gamma_i \le \gamma_n$.
+</Proof>
+
+Backward error is small **entrywise**: each coefficient of $\mat{T}$ is perturbed relatively by at most $\gamma_n \approx nu$, and zeros remain zero. Forward error is another story: triangular systems can be terribly ill conditioned. Viswanath and Trefethen (1998) showed that for triangular matrices with independent Gaussian entries $\kappa_n^{1/n} \to 2$ almost surely: condition number grows like $2^n$ despite the innocent-looking matrix. The cell checks and measures both. Backward error uses the entrywise analogue of Rigal-Gaches, Oettli-Prager (1964), $\omega = \max_i \abs{r_i}/(\abs{\mat{T}}\abs{\hat{\vb{x}}})_i$; forward error is compared with 60-digit substitution.
+
+```python run title="Forward and backward substitution from scratch"
+import numpy as np
+import mpmath as mp
+
+def forward_sub(L, b, unit=False):
+    """Resuelve L y = b con L triangular inferior (unit=True: diagonal de unos implícita)."""
+    n = len(b)
+    y = np.empty(n)
+    for i in range(n):
+        s = b[i] - L[i, :i] @ y[:i]
+        y[i] = s if unit else s / L[i, i]
+    return y
+
+def back_sub(U, y):
+    """Resuelve U x = y con U triangular superior."""
+    n = len(y)
+    x = np.empty(n)
+    for i in range(n - 1, -1, -1):
+        x[i] = (y[i] - U[i, i + 1:] @ x[i + 1:]) / U[i, i]
+    return x
+
+u = 2.0 ** -53
+mp.mp.dps = 60
+
+def exacta(T, b):                                   # la misma sustitución con 60 cifras
+    n = len(b)
+    Tm, bm = mp.matrix(T.tolist()), mp.matrix(b.tolist())
+    xe = [mp.mpf(0)] * n
+    for i in range(n):
+        xe[i] = (bm[i] - mp.fsum(Tm[i, j] * xe[j] for j in range(i))) / Tm[i, i]
+    return np.array([float(v) for v in xe])
+
+rng = np.random.default_rng(0)
+print("  n   mediana kappa(T)   mediana kappa^(1/n)   máx omega/u   máx error hacia delante   mediana kappa*u")
+for n in (10, 20, 30, 40):
+    ks, omegas, fwds = [], [], []
+    for _ in range(10):                             # 10 matrices de cada tamaño
+        T = np.tril(rng.standard_normal((n, n)))
+        b = rng.standard_normal(n)
+        xh = forward_sub(T, b)
+        omegas.append(np.max(np.abs(b - T @ xh) / (np.abs(T) @ np.abs(xh))))
+        xe = exacta(T, b)
+        fwds.append(np.max(np.abs(xh - xe)) / np.max(np.abs(xe)))
+        ks.append(np.linalg.cond(T))
+    k = np.median(ks)
+    print(f"{n:3d}   {k:14.3e}   {np.median(np.array(ks) ** (1 / n)):14.3f}   {max(omegas) / u:12.2f}"
+          f"   {max(fwds):18.2e}   {k * u:16.2e}")
+```
+
+Three observations. Condition number explodes: its median grows about three orders of magnitude whenever $n$ increases by 10, exactly as $2^{10} \approx 10^3$ predicts, and $\kappa^{1/n}$ decreases toward 2 (from 2.6 with $n = 10$ to 2.1 with $n = 40$). Backward error stays at one or two units of roundoff, as the theorem promises. Forward error is **much smaller** than $\kappa u$: a worst-case bound is a bound, not a prediction. Higham devotes chapter 8 to this: substitution often yields more accurate solutions than $\kappa$ suggests because its backward error is entrywise and respects structure, so an entrywise condition number matters, often much smaller than $\kappa$.
+
+## Gaussian elimination as $\mat{P}\mat{A} = \mat{L}\mat{U}$
+
+Recall the LU mechanism. Elimination step $k$ chooses pivot $a^{(k)}_{kk} \neq 0$, computes **multipliers** $l_{ik} = a^{(k)}_{ik}/a^{(k)}_{kk}$ for $i > k$ and updates each row $i$ by subtracting row $k$ times $l_{ik}$. In block form, with active matrix $\mat{A}^{(k)}$ split into pivot, row, column and remainder,
+
+$$
+\mat{A}^{(k)} = \begin{bmatrix} \alpha & \vb{w}\T \\ \vb{v} & \mat{B} \end{bmatrix}
+\quad\Longrightarrow\quad
+\vb{l} = \vb{v}/\alpha, \qquad \mat{A}^{(k+1)} = \mat{B} - \vb{l}\,\vb{w}\T.
+$$
+
+$\mat{A}^{(k+1)}$ is the **Schur complement** of $\alpha$, obtained by a **rank-one update**. If rows are swapped before each step to bring the chosen pivot into position, the result is $\mat{P}\mat{A} = \mat{L}\mat{U}$ with permutation matrix $\mat{P}$, unit lower triangular $\mat{L}$ (its columns are vectors $\vb{l}$) and upper triangular $\mat{U}$ (its rows are pivots with their $\vb{w}\T$). Two implementation details used by libraries:
+
+- **In place.** Each multiplier $l_{ik}$ is stored at $(i, k)$, just zeroed by elimination. At the end, the matrix contains $\mat{U}$ in its upper triangle and $\mat{L}$ without its unit diagonal below: no extra matrix memory. The permutation is stored as an integer vector.
+- **Swaps apply to entire rows**, including already stored multipliers. Thus the lower triangle finally is exactly the $\mat{L}$ of $\mat{P}\mat{A} = \mat{L}\mat{U}$.
+
+### Cost: counting flops
+
+Step $k$ (from $1$ to $n - 1$) calculates $n - k$ multipliers (divisions) and updates block $(n - k)\times(n - k)$ with one multiplication and subtraction per entry:
+
+$$
+\sum_{k=1}^{n-1}\Big[2(n - k)^2 + (n - k)\Big] = 2\sum_{m=1}^{n-1} m^2 + \sum_{m=1}^{n-1} m = \frac{2n^3}{3} - \frac{n^2}{2} - \frac{n}{6}.
+$$
+
+This <Concept id="m09.flop-count">flop count</Concept> says LU costs $\frac{2}{3}n^3$ flops plus lower-order terms. Solving afterward costs two triangular systems, $2n^2$ flops; Cholesky costs half LU: $\frac{1}{3}n^3$. Three practical consequences:
+
+- **Scaling.** Doubling $n$ multiplies factorization time by 8 and solving with factors by 4. If factoring $1000\times 1000$ takes 10 ms on your machine, $10\,000\times 10\,000$ takes about 10 s.
+- **Factor once.** With $k$ right-hand sides, factor-and-solve costs $\frac{2}{3}n^3 + 2kn^2$: for $k \ll n$ factorization dominates and extra right-hand sides are almost free.
+- **Flops are not time.** Libraries reorganize elimination into blocks so most flops are matrix products (LAPACK routine `getrf` on level-3 BLAS), reusing each cached datum many times. The flop count is unchanged; achieved flops per second change. Study this in the <Ref to="m09.roofline-model">roofline lesson</Ref>.
+
+```python run title="In-place LU with partial pivoting"
+import numpy as np
+import scipy.linalg as sl
+
+def lu_inplace(A):
+    """Eliminación con pivoteo parcial sobre una copia de A.
+    Devuelve (LU, perm): U en el triángulo superior, L (sin su diagonal de unos) en el inferior,
+    y perm[i] = fila original de A que ocupa la posición i, de modo que A[perm] = L U."""
+    A = np.array(A, dtype=float)
+    n = A.shape[0]
+    perm = np.arange(n)
+    for k in range(n - 1):
+        p = k + np.argmax(np.abs(A[k:, k]))              # pivote: el mayor en módulo de la columna
+        if A[p, k] == 0.0:
+            raise np.linalg.LinAlgError(f"matriz singular: columna {k} nula bajo la diagonal")
+        if p != k:
+            A[[k, p]] = A[[p, k]]                         # filas enteras, multiplicadores incluidos
+            perm[[k, p]] = perm[[p, k]]
+        A[k + 1:, k] /= A[k, k]                                    # multiplicadores: columna k de L
+        A[k + 1:, k + 1:] -= np.outer(A[k + 1:, k], A[k, k + 1:])  # actualización de rango uno
+    if A[n - 1, n - 1] == 0.0:
+        raise np.linalg.LinAlgError("matriz singular: último pivote nulo")
+    return A, perm
+
+def lu_solve_mine(LU, perm, b):
+    y = forward_sub(LU, b[perm], unit=True)      # L y = P b: la permutación va al lado derecho
+    return back_sub(LU, y)
+
+rng = np.random.default_rng(1)
+A = rng.standard_normal((300, 300))
+b = rng.standard_normal(300)
+LU, perm = lu_inplace(A)
+L, U = np.tril(LU, -1) + np.eye(300), np.triu(LU)
+print(f"max |A[perm] - L U|              = {np.max(np.abs(A[perm] - L @ U)):.2e}")
+print(f"max |l_ij| (pivoteo parcial: <= 1) = {np.max(np.abs(L)):.3f}")
+
+lu_sp, piv = sl.lu_factor(A)                      # getrf de LAPACK: misma disposición in situ
+perm_sp = np.arange(300)
+for i, p in enumerate(piv):                       # piv[i] = fila con la que se intercambió la i (estilo LAPACK)
+    perm_sp[[i, p]] = perm_sp[[p, i]]
+print("misma permutación que LAPACK:", np.array_equal(perm, perm_sp))
+print(f"max |LU_mio - LU_lapack|         = {np.max(np.abs(LU - lu_sp)):.2e}")
+x = lu_solve_mine(LU, perm, b)
+print(f"max |x_mio - x_lapack|           = {np.max(np.abs(x - sl.lu_solve((lu_sp, piv), b))):.2e}")
+```
+
+The custom factorization chooses the same pivots as `getrf` and produces the same factors up to rounding: LAPACK groups the same operations into blocks in another order. Notice LAPACK vector `piv`: it is not the permutation but a list of swaps ($\text{piv}[i]$ is the row swapped with row $i$ at step $i$). Confusing them is a classic mistake.
+
+## Wilkinson's error analysis
+
+Is Gaussian elimination backward stable? Wilkinson's early-1960s answer depends on one quantity and is the lesson's central result.
+
+<Theorem title="Backward error of Gaussian elimination (Wilkinson)">
+Let $\mat{A} \in \R^{n\times n}$ and suppose floating-point Gaussian elimination finishes without zero pivots (rows of $\mat{A}$ are assumed already permuted by the pivoting choice $\mat{P}$). Then computed factors satisfy
+
+$$
+\hat{\mat{L}}\hat{\mat{U}} = \mat{A} + \Delta\mat{A}, \qquad \abs{\Delta\mat{A}} \le \gamma_n\,\abs{\hat{\mat{L}}}\,\abs{\hat{\mat{U}}},
+$$
+
+and solution $\hat{\vb{x}}$ calculated from them by forward and backward substitution satisfies
+
+$$
+(\mat{A} + \Delta\mat{A}')\,\hat{\vb{x}} = \vb{b}, \qquad \abs{\Delta\mat{A}'} \le \gamma_{3n}\,\abs{\hat{\mat{L}}}\,\abs{\hat{\mat{U}}}.
+$$
+</Theorem>
+
+<Proof>
+*Factors.* Each entry of $\hat{\mat{U}}$ ($i \le j$) is obtained by subtracting from $a_{ij}$, one by one, products $\hat l_{ik}\hat u_{kj}$ with $k < i$: exactly the substitution calculation with $\hat l_{ii} = 1$ and no division. The previous proof's argument gives $\hat u_{ij} = a_{ij} - \sum_{k<i}\hat l_{ik}\hat u_{kj}(1 + \theta_{ijk})$ except for factor $(1 + \theta)$ on $\hat u_{ij}$, with $\abs{\theta} \le \gamma_i$; rearranging,
+
+$$
+\Big|a_{ij} - \sum_{k=1}^{i}\hat l_{ik}\,\hat u_{kj}\Big| \le \gamma_i\sum_{k=1}^{i}\abs{\hat l_{ik}}\,\abs{\hat u_{kj}}.
+$$
+
+For $i > j$, multiplier $\hat l_{ij}$ comes from taking $a_{ij}$, subtracting products $\hat l_{ik}\hat u_{kj}$ with $k < j$ and dividing by $\hat u_{jj}$; the same calculation gives the inequality with sum through $j$ and $\gamma_j$. Since $\gamma_i, \gamma_j \le \gamma_n$ and the left sum is entry $(i, j)$ of $\hat{\mat{L}}\hat{\mat{U}}$, $\abs{\mat{A} - \hat{\mat{L}}\hat{\mat{U}}} \le \gamma_n\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}}$ follows. Rank-one-update elimination performs exactly these subtractions in this order, so the bound applies.
+
+*Solution.* By the substitution theorem, $(\hat{\mat{L}} + \Delta\mat{L})\hat{\vb{y}} = \vb{b}$ and $(\hat{\mat{U}} + \Delta\mat{U})\hat{\vb{x}} = \hat{\vb{y}}$ with $\abs{\Delta\mat{L}} \le \gamma_n\abs{\hat{\mat{L}}}$ and $\abs{\Delta\mat{U}} \le \gamma_n\abs{\hat{\mat{U}}}$. Multiplying gives $\vb{b} = (\hat{\mat{L}} + \Delta\mat{L})(\hat{\mat{U}} + \Delta\mat{U})\hat{\vb{x}} = (\mat{A} + \Delta\mat{A}')\hat{\vb{x}}$ with
+
+$$
+\Delta\mat{A}' = \Delta\mat{A} + \hat{\mat{L}}\,\Delta\mat{U} + \Delta\mat{L}\,\hat{\mat{U}} + \Delta\mat{L}\,\Delta\mat{U}, \qquad \abs{\Delta\mat{A}'} \le (3\gamma_n + \gamma_n^2)\,\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}} \le \gamma_{3n}\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}},
+$$
+
+where the last inequality is $3\gamma_n + \gamma_n^2 \le \gamma_{3n}$, following from $\gamma_j + \gamma_k + \gamma_j\gamma_k \le \gamma_{j+k}$ applied twice.
+</Proof>
+
+Read this <Concept id="m09.gaussian-elimination-error-analysis">Gaussian elimination error analysis</Concept> as follows: elimination is backward stable **if and only if** $\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}}$ is not much greater than $\abs{\mat{A}}$. It is never smaller (because $\abs{\mat{A}} \approx \abs{\hat{\mat{L}}\hat{\mat{U}}} \le \abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}}$), but may be enormously larger: product $\hat{\mat{L}}\hat{\mat{U}}$ can reconstruct $\mat{A}$ of size 1 from mutually cancelling factors of size $10^{16}$, and the theorem guarantees error of order $u$ times factor size, not $\mat{A}$ size. Pivoting is about preventing factor growth.
+
+## Partial pivoting and growth factor
+
+### The tiny pivot
+
+The smallest possible example shows everything. Let
+
+$$
+\mat{A} = \begin{bmatrix} \varepsilon & 1 \\ 1 & 1 \end{bmatrix}, \qquad \vb{b} = \begin{bmatrix} 1 \\ 2 \end{bmatrix}, \qquad \vb{x} = \frac{1}{1 - \varepsilon}\begin{bmatrix} 1 \\ 1 - 2\varepsilon \end{bmatrix} \approx \begin{bmatrix} 1 \\ 1 \end{bmatrix}.
+$$
+
+The matrix is harmless: for small $\varepsilon$, $\kappa_\infty(\mat{A}) \approx 4$. Without pivoting, the multiplier is $l_{21} = 1/\varepsilon$ and
+
+$$
+\mat{L} = \begin{bmatrix} 1 & 0 \\ 1/\varepsilon & 1 \end{bmatrix}, \qquad \mat{U} = \begin{bmatrix} \varepsilon & 1 \\ 0 & 1 - 1/\varepsilon \end{bmatrix}.
+$$
+
+If $\varepsilon < u$, floating-point $\operatorname{fl}(1 - 1/\varepsilon) = -1/\varepsilon$: the 1 at position $(2, 2)$ **disappears**, absorbed by a number $10^{20}$ times larger. Computed factors are exact for matrix $\hat{\mat{L}}\hat{\mat{U}} = \left[\begin{smallmatrix} \varepsilon & 1 \\ 1 & 0 \end{smallmatrix}\right]$, unlike $\mat{A}$: $\abs{\Delta\mat{A}} = 1$ at entry $(2, 2)$, and $\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}}$ has $2/\varepsilon$ there, so the theorem's bound holds comfortably without saying anything useful. Solving gives $\hat x_2 = \operatorname{fl}\big((2 - 1/\varepsilon)/(1 - 1/\varepsilon)\big) = 1$ and $\hat x_1 = (1 - \hat x_2)/\varepsilon = 0$: 100% error in a problem with $\kappa \approx 4$. Swapping rows first gives pivot 1, multiplier $\varepsilon$, and a good result.
+
+```python run title="The tiny pivot, with and without a swap"
+import numpy as np
+
+def lu_nopivot(A):
+    A = np.array(A, dtype=float)
+    n = A.shape[0]
+    for k in range(n - 1):
+        A[k + 1:, k] /= A[k, k]
+        A[k + 1:, k + 1:] -= np.outer(A[k + 1:, k], A[k, k + 1:])
+    return A
+
+b = np.array([1.0, 2.0])
+for eps in (1e-4, 1e-10, 1e-20):
+    A = np.array([[eps, 1.0], [1.0, 1.0]])
+    LU = lu_nopivot(A)
+    L, U = np.tril(LU, -1) + np.eye(2), np.triu(LU)
+    x_sin = back_sub(U, forward_sub(L, b, unit=True))
+    LUp, perm = lu_inplace(A)
+    x_con = lu_solve_mine(LUp, perm, b)
+    x_exacta = np.array([1.0, 1.0 - 2.0 * eps]) / (1.0 - eps)
+    print(f"eps = {eps:.0e}:  L U = {np.array2string(L @ U, precision=3).replace(chr(10), '')},"
+          f"  error sin pivoteo {np.max(np.abs(x_sin - x_exacta)):.1e},  con pivoteo {np.max(np.abs(x_con - x_exacta)):.1e}")
+```
+
+With $\varepsilon = 10^{-4}$ unpivoted error is order $u/\varepsilon \approx 10^{-12}$; with $10^{-10}$, $10^{-7}$; with $10^{-20}$, total. Error grows like $u/\varepsilon$, exactly $u$ times factor size. The interactive does the same with matrix $5\times 5$ with condition number $\kappa_2 \approx 3.8$, showing the in-place matrix at each step.
+
+<Figure title="Gaussian elimination step by step" interactive caption="The in-place matrix after each eliminated column: $\mat{L}$ multipliers in orange, completed $\hat{\mat{U}}$ rows in blue, and active Schur complement uncolored; labels f1 to f5 identify the original row in each position. The right-hand side is $\vb{b} = \mat{A}\,(1, \dots, 1)\T$ computed in double, so the data solution is $(1, \dots, 1)$ up to relative error of order $\kappa u$. Elimination really runs in your browser, in double or exact float32 (each operation rounded with Math.fround). Start at the end: without pivoting and with $\varepsilon = 10^{-13}$, multipliers are order $10^{13}$, as is entry $(2, 2)$ of $\hat{\mat{U}}$, and the solution has lost about 13 digits. Step back to see where information is lost and enable pivoting.">
+  <GaussianEliminationStepper locale="en" client:visible />
+</Figure>
+
+The “information lost” readout, $\max\abs{\hat{\mat{L}}\hat{\mat{U}} - \mat{P}\mat{A}}$, is the theorem's $\Delta\mat{A}$ actually measured: without pivoting it grows like $u/\varepsilon$ until, with $\varepsilon \approx 10^{-16}$, it is as large as entries of $\mat{A}$ themselves. With pivoting enabled, the tiny-pivot row moves down and all multipliers have magnitude below 1. In float32 the same happens with pivots a billion times larger: $\varepsilon \approx 10^{-7}$ suffices to lose everything.
+
+### Growth factor
+
+The strategy of <Concept id="m09.partial-pivoting">partial pivoting and growth factor</Concept> is as simple as possible: at step $k$ choose as pivot the largest-magnitude entry in column $k$ among rows $k, \dots, n$ and move its row up. This guarantees $\abs{l_{ik}} \le 1$: factor $\hat{\mat{L}}$ is controlled. The size of $\hat{\mat{U}}$ is measured by the
+
+<Definition title="Growth factor">
+If $a^{(k)}_{ij}$ are entries of intermediate elimination matrices ($\mat{A}^{(1)} = \mat{A}$),
+
+$$
+\rho_n = \frac{\max_{i,j,k}\abs{a^{(k)}_{ij}}}{\max_{i,j}\abs{a_{ij}}}.
+$$
+</Definition>
+
+With partial pivoting, $\abs{\hat l_{ij}} \le 1$ and $\abs{\hat u_{ij}} \le \rho_n\max\abs{a_{ij}}$, so $(\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}})_{ij} \le n\,\rho_n\max\abs{a_{ij}}$, and summing rows Wilkinson's theorem gives
+
+$$
+\norm{\Delta\mat{A}'}_\infty \le n^2\,\gamma_{3n}\,\rho_n\,\norm{\mat{A}}_\infty.
+$$
+
+Constant $n^2$ is pessimistic (Higham refines it in chapter 9, and observed backward error is typically order $u$ times a small constant); what matters is **partial-pivoting elimination is backward stable exactly when $\rho_n$ is small**. Is it always? Each step performs $a^{(k+1)}_{ij} = a^{(k)}_{ij} - l_{ik}a^{(k)}_{kj}$ with $\abs{l_{ik}} \le 1$, so maximum entry magnitude can at most double per step:
+
+$$
+\rho_n \le 2^{n-1}.
+$$
+
+The bound is attained. The **Wilkinson matrix** has ones on the diagonal and last column, $-1$ below the diagonal and zeros elsewhere. Every first-column entry has magnitude 1, so partial pivoting makes no swaps (choosing the first on ties), multipliers equal $-1$, and each step adds the pivot row's entry to the last column: that column becomes $1, 2, 4, \dots, 2^{n-1}$.
+
+```python run title="Wilkinson matrix: 2^(n-1) growth with κ ≈ n"
+import numpy as np
+import scipy.linalg as sl
+
+def wilkinson(n):
+    W = np.eye(n) - np.tril(np.ones((n, n)), -1)
+    W[:, -1] = 1.0
+    return W
+
+def growth(A):
+    """Factor de crecimiento de la eliminación con pivoteo parcial."""
+    A = np.array(A, dtype=float)
+    n = A.shape[0]
+    m0 = np.max(np.abs(A))
+    mx = m0
+    for k in range(n - 1):
+        p = k + np.argmax(np.abs(A[k:, k]))
+        A[[k, p]] = A[[p, k]]
+        A[k + 1:, k] /= A[k, k]
+        A[k + 1:, k + 1:] -= np.outer(A[k + 1:, k], A[k, k + 1:])
+        mx = max(mx, np.max(np.abs(A[k + 1:, k + 1:])))
+    return mx / m0
+
+print("U de Wilkinson 5x5:\n", np.triu(lu_inplace(wilkinson(5))[0]))
+rng = np.random.default_rng(2)
+for n in (20, 40, 60):
+    W = wilkinson(n)
+    x = rng.standard_normal(n)
+    b = W @ x
+    xh = sl.solve(W, b)                           # getrf + getrs: eliminación con pivoteo parcial
+    eta = np.linalg.norm(b - W @ xh) / (np.linalg.norm(W, 2) * np.linalg.norm(xh) + np.linalg.norm(b))
+    print(f"n = {n}: rho = {growth(W):.3e} (2^(n-1) = {2.0 ** (n - 1):.3e}),  kappa_2 = {np.linalg.cond(W):5.1f},  "
+          f"error hacia delante = {np.linalg.norm(xh - x) / np.linalg.norm(x):.1e},  error hacia atrás = {eta:.1e}")
+```
+
+The Wilkinson matrix is **well conditioned** ($\kappa_2 \approx 27$ with $n = 60$), yet partial-pivoting elimination, as in `scipy.linalg.solve`, loses digits at the rate of $2^{n-1}$: with $n = 40$ the solution has error $2.6\times 10^{-6}$ (about ten digits lost), and with $n = 60$ error is 17% and backward error $6\times 10^{-3}$ is over $10^{13}$ times $u$. With $n = 60$, $\rho = 2^{59} \approx 5.8\times 10^{17}$ exceeds $1/u$: the theorem promises nothing. Partial-pivoting elimination is **not backward stable** in the previous lesson's strict sense: its backward-error constant depends on $\rho_n$, which may be exponential.
+
+### Why it rarely appears in practice
+
+Yet it is the algorithm everyone has used for sixty years to solve dense systems. The reason is empirical and, recently, theoretical: matrices with large growth are extremely rare.
+
+<Figure title="The growth factor" interactive caption="Growth factor $\rho$ of partial-pivoting elimination for random $n\times n$ matrices generated and factored in your browser (fixed seed; computation proceeds in batches and the counter shows progress). Above on a full log scale: random-matrix cloud, Wilkinson-matrix diamond ($2^{n-1}$, computed with the same code) and float64 line $1/u = 2^{53}$. Center: the same cloud enlarged on a linear scale; right: observed median and maximum versus $n$ on a log scale. Choose $n = 128$: theoretical worst case is 37 orders of magnitude beyond what you see. Change the entry distribution: does anything change?">
+  <GrowthFactorExplorer locale="en" client:visible />
+</Figure>
+
+For Gaussian matrices median $\rho$ rises only from 1.3 with $n = 8$ to 6 with $n = 128$, and the maximum of 200 samples at $n = 128$ is 10; worst case is $2^{127} \approx 1.7\times 10^{38}$. With signs $\pm 1$ values are higher (median 25 at $n = 128$), but still far from worst case. The distribution difference is mainly normalization: $\rho$ divides by the largest entry of $\mat{A}$, which with signs $\pm 1$ is 1 and with unit-variance Gaussians much larger (around 4 for $n = 128$). The next cell measures this in Python with two literature normalizations:
+
+```python run title="Typical versus worst-case growth"
+import numpy as np
+
+rng = np.random.default_rng(3)
+print("   n    mediana rho   máximo rho   mediana de max|a^(k)| / sigma   n^(2/3)")
+for n, muestras in ((8, 100), (16, 100), (32, 60), (64, 30), (128, 20)):
+    rhos, absol = [], []
+    for _ in range(muestras):
+        A = rng.standard_normal((n, n))                 # sigma = 1
+        r = growth(A)
+        rhos.append(r)
+        absol.append(r * np.max(np.abs(A)))
+    print(f"{n:4d}   {np.median(rhos):10.2f}   {np.max(rhos):10.2f}   {np.median(absol):20.2f}   {n ** (2 / 3):14.2f}")
+
+W60 = wilkinson(60)
+print("\nWilkinson 60x60 + ruido gaussiano de desviación 1e-12, cinco veces:",
+      [round(float(growth(W60 + 1e-12 * rng.standard_normal((60, 60)))), 4) for _ in range(5)])
+```
+
+The first column normalizes by the largest entry of $\mat{A}$, as in the definition; the third by entry standard deviation ($\sigma = 1$), as Trefethen and Schreiber used in *Average-case stability of Gaussian elimination* (1990). They found that across distributions and $n \le 1024$, mean growth is within a few percentage points of $n^{2/3}$; the cell's median with far fewer samples fits as well. The difference between first and third columns is only the largest of $n^2$ Gaussians, growing roughly like $\sqrt{2\ln n^2}$ (about 4.4 for $n = 128$). Three facts complete the picture:
+
+- **It is a measure phenomenon.** Huang and Tikhomirov (2022) proved that for Gaussian matrices partial-pivoting growth factor is bounded by a polynomial in $n$ with probability near 1. Exponential-growth matrices exist, but form a tiny set.
+- **It is not impossible in real problems.** Wright (1993) found systems from multiple-shooting boundary-value discretization with exponential growth, and Foster (1994) others from Volterra integral equations. They are rare but exist, so check residuals (as in iterative refinement).
+- **The Wilkinson matrix is fragile.** Growth depends on all pivot candidates tying in magnitude and the first always winning. The cell's last line shows adding Gaussian noise of deviation $10^{-12}$ breaks ties and growth falls from $2^{59}$ to 2.
+
+Costlier strategies offer stronger guarantees. **Complete pivoting** searches the entire active submatrix for its largest entry (swapping rows and columns), adding $\bigO(n^3)$ comparisons; Wilkinson proved growth bounded by a function slower than any exponential, of order $n^{1/2}\,n^{\frac14\ln n}$. **Rook pivoting** seeks an entry maximal in its row and column, at intermediate cost. In practice LAPACK uses partial pivoting for general dense matrices and complete pivoting is paid for mainly to reveal rank.
+
+## Cholesky in finite precision
+
+If $\mat{A}$ is symmetric positive definite, $\mat{A} = \mat{L}\mat{L}\T$ with lower-triangular $\mat{L}$ having positive diagonal. Equating column $j$ on both sides gives the column-by-column algorithm:
+
+$$
+l_{jj} = \sqrt{a_{jj} - \sum_{k<j} l_{jk}^2}, \qquad l_{ij} = \frac{1}{l_{jj}}\Big(a_{ij} - \sum_{k<j} l_{ik}\,l_{jk}\Big), \quad i > j.
+$$
+
+By symmetry only half the products are computed and stored, costing $\frac{1}{3}n^3$ flops (plus $n$ square roots): **half of LU**. The radicand of $l_{jj}$ is the Gaussian-elimination pivot, entry $(j, j)$ of the Schur complement, positive exactly when the matrix is positive definite: in exact arithmetic Cholesky finishes if and only if $\mat{A}$ is positive definite.
+
+### Why it needs no pivoting
+
+The diagonal equation says more. Since $a_{ii} = \sum_{k \le i} l_{ik}^2$ is a sum of squares,
+
+$$
+\abs{l_{ij}} \le \sqrt{a_{ii}} \qquad\text{para todo } j \le i.
+$$
+
+No factor entry can exceed the square root of its corresponding diagonal, **without any pivoting**. (You will prove this in the guided exercise, along with non-growth of intermediate matrices.) Cholesky's analogue of Wilkinson's theorem (Higham, chapter 10) says that if the algorithm finishes, $\hat{\mat{L}}\hat{\mat{L}}\T = \mat{A} + \Delta\mat{A}$ with $\abs{\Delta\mat{A}} \le \gamma_{n+1}\abs{\hat{\mat{L}}}\abs{\hat{\mat{L}}\T}$. The dangerous term is bounded by Cauchy-Schwarz:
+
+$$
+\big(\abs{\mat{L}}\abs{\mat{L}\T}\big)_{ij} = \sum_k \abs{l_{ik}}\,\abs{l_{jk}} \le \Big(\sum_k l_{ik}^2\Big)^{1/2}\Big(\sum_k l_{jk}^2\Big)^{1/2} = \sqrt{a_{ii}\,a_{jj}}.
+$$
+
+Thus $\abs{\Delta a_{ij}} \lesssim \gamma_{n+1}\sqrt{a_{ii}a_{jj}}$ (for computed factors, up to terms of order $u^2$): backward error is bounded **by the matrix itself**, without a growth factor. In 2-norm, $\norm{\Delta\mat{A}}_2 \le \gamma_{n+1}\norm{\abs{\mat{L}}}_2^2 \le \gamma_{n+1}\,n\,\norm{\mat{A}}_2$, because $\norm{\abs{\mat{L}}}_2 \le \norm{\mat{L}}_F \le \sqrt{n}\,\norm{\mat{L}}_2$. This is <Concept id="m09.cholesky-stability-jitter">finite-precision Cholesky stability and jitter</Concept>: Cholesky is unconditionally backward stable and costs half as much. For a symmetric positive definite matrix there is no reason to use LU.
+
+<Figure title="Cholesky transforms a circle into an ellipse" interactive caption="Symmetric $2\times 2$ matrix with entries $a_{11}$, $a_{12} = a_{21}$, $a_{22}$ and added diagonal $\delta$. If $\mat{A} + \delta\mat{I}$ is positive definite, factor $\mat{L}$ maps the unit circle (gray) to magenta ellipse $\{\vb{y} : \vb{y}\T\mat{A}^{-1}\vb{y} = 1\}$, the one-standard-deviation ellipse of $\mathcal{N}(\vb{0}, \mat{A})$; arrows are columns of $\mat{L}$, images of $\vb{e}_1$ and $\vb{e}_2$. Right: the algorithm's three numerical steps. Raise $a_{12}$ from the initial state: the ellipse flattens, $l_{22}$ approaches 0 and, when $a_{12}^2 > a_{11}a_{22}$, step 2's radicand becomes negative and the conic becomes a hyperbola. Then try “almost semidefinite” and increase jitter.">
+  <CholeskyEllipse locale="en" client:visible />
+</Figure>
+
+The interactive shows factorization geometry: $\mat{L}$ is a square root of $\mat{A}$ deforming the unit sphere into the ellipsoid of $\mat{A}$, making it the tool for <Ref to="m04.gaussian-sampling-cholesky">sampling multivariate normals</Ref> ($\vb{x} = \mat{L}\vb{z}$ with $\vb{z} \sim \mathcal{N}(\vb{0}, \mat{I})$). It also shows failure: the algorithm does not “know” the matrix is not positive definite until finding a negative radicand, exactly when Schur complement $a_{22} - a_{21}^2/a_{11}$ ceases to be positive, i.e. when $\det\mat{A} = a_{11}(a_{22} - a_{21}^2/a_{11}) \le 0$.
+
+### Failure as a numerical test and jitter
+
+This makes Cholesky the cheapest way to **check** whether a symmetric matrix is positive definite: attempt factorization ($\frac13 n^3$ flops versus several $n^3$ for eigenvalues). In floating point the question changes. Backward error is order $nu\max_i a_{ii}$, so the algorithm works with a matrix indistinguishable from $\mat{A} + \Delta\mat{A}$; if $\lambda_{\min}(\mat{A})$ is below that noise, the matrix is effectively semidefinite in float64 and Cholesky may fail or finish depending on rounding. (Demmel in 1989 gave the precise sufficient condition for completion: $\lambda_{\min}$ of the unit-diagonal-rescaled matrix greater than an amount of order $n\gamma_{n+1}$.) This happened in the motivation: Gaussian-kernel eigenvalues decay exponentially, hundreds fall below $200u \approx 2\times 10^{-14}$, and the matrix is singular in float64.
+
+The usual solution is **jitter**: factor $\mat{A} + \delta\mat{I}$ with small $\delta > 0$. It raises every eigenvalue by $\delta$ and brings condition number to $(\lambda_{\max} + \delta)/(\lambda_{\min} + \delta) \le (\lambda_{\max} + \delta)/\delta$. But it changes the problem: you solve another system and compute another matrix's log determinant, $\sum_i\log(\lambda_i + \delta)$, potentially very different when many $\lambda_i$ are below $\delta$. In a Gaussian process $\delta$ is interpreted as added observation noise (the “nugget”); use the smallest working amount relative to diagonal scale and acknowledge it. Scikit-learn, for example, adds `alpha=1e-10` to the diagonal by default in `GaussianProcessRegressor`.
+
+```python run title="Cholesky from scratch, failure and jitter"
+import numpy as np
+import scipy.linalg as sl
+
+def cholesky(A):
+    """Factor de Cholesky L (A = L L^T), columna a columna. Lanza LinAlgError si un radicando es <= 0."""
+    A = np.asarray(A, dtype=float)
+    n = A.shape[0]
+    L = np.zeros_like(A)
+    for j in range(n):
+        d = A[j, j] - L[j, :j] @ L[j, :j]
+        if not d > 0:
+            raise np.linalg.LinAlgError(f"no es definida positiva: radicando {d:.3e} en la columna {j}")
+        L[j, j] = np.sqrt(d)
+        L[j + 1:, j] = (A[j + 1:, j] - L[j + 1:, :j] @ L[j, :j]) / L[j, j]
+    return L
+
+rng = np.random.default_rng(4)
+B = rng.standard_normal((300, 300))
+S = B @ B.T + 300 * np.eye(300)
+Lm = cholesky(S)
+c, lower = sl.cho_factor(S, lower=True)            # potrf; el otro triángulo de c no se usa
+print(f"max |L_mio - L_cho_factor|        = {np.max(np.abs(Lm - np.tril(c))):.2e}")
+print(f"max_ij |l_ij| / sqrt(a_ii)        = {np.max(np.abs(Lm) / np.sqrt(np.diag(S))[:, None]):.4f}")
+
+try:
+    cholesky(K)
+except np.linalg.LinAlgError as e:
+    print("\nnúcleo gaussiano de la motivación:", e)
+
+print("\n  jitter   ¿factoriza?   log det(K + jitter I)")
+for d in (1e-16, 1e-15, 1e-14, 1e-12, 1e-10, 1e-8, 1e-6):
+    try:
+        Lk = cholesky(K + d * np.eye(200))
+        print(f"{d:8.0e}   sí            {2 * np.sum(np.log(np.diag(Lk))):10.1f}")
+    except np.linalg.LinAlgError:
+        print(f"{d:8.0e}   no")
+
+# con ruido de observación de verdad (sigma^2 = 1e-4) el jitter apenas importa
+print("\ncon ruido sigma^2 = 1e-4 en la diagonal:")
+for d in (0.0, 1e-10, 1e-8):
+    Lk = cholesky(K + (1e-4 + d) * np.eye(200))
+    print(f"  jitter {d:7.0e}: log det = {2 * np.sum(np.log(np.diag(Lk))):.6f}")
+```
+
+The implementation matches LAPACK up to rounding and bound $\abs{l_{ij}} \le \sqrt{a_{ii}}$ holds (maximum ratio exactly 1, at $l_{11} = \sqrt{a_{11}}$). With the Gaussian kernel, the radicand becomes negative already at column 5. Minimum working jitter here is $10^{-14}$, rounding-noise level, but observe the last column: between $\delta = 10^{-14}$ and $\delta = 10^{-6}$ log determinant changes by about 3400 nats because 190 of 200 exact eigenvalues of $\mat{K}$ are below $10^{-6}$ and each contributes $\log(\lambda_i + \delta) \approx \log\delta$. Jitter would dominate a maximized likelihood. With realistic observation noise $\sigma^2 = 10^{-4}$, all eigenvalues exceed $10^{-4}$ ($\kappa \approx 10^6$), factorization needs no jitter and the effect of $\delta$ is first-order $\delta\,\operatorname{tr}\big((\mat{K} + \sigma^2\mat{I})\inv\big) \lesssim \delta n/\sigma^2$: adding $10^{-10}$ changes the fourth decimal of log determinant and $10^{-8}$ the second. Jitter patches rounding; it does not replace the model's noise term.
+
+## Banded and tridiagonal matrices
+
+Many large matrices have almost all entries zero, with nonzeros concentrated near the diagonal. Discretizing $-y'' = f$ on a grid of $n$ points with <Ref to="m29.finite-difference-stencil">finite differences</Ref> gives the tridiagonal matrix $\operatorname{tridiag}(-1, 2, -1)$; cubic splines, smoothing filters and the implicit Crank–Nicolson scheme for the heat equation give tridiagonal or pentadiagonal matrices. A matrix has **lower bandwidth $p$ and upper bandwidth $q$** if $a_{ij} = 0$ when $i > j + p$ or $j > i + q$.
+
+The key observation is that elimination **without pivoting** creates no entries outside the band: step $k$ only touches rows $k + 1, \dots, k + p$ (the only ones with $a_{ik} \neq 0$) and columns $k + 1, \dots, k + q$ within them. Thus $\mat{L}$ has lower bandwidth $p$ and $\mat{U}$ upper bandwidth $q$, and the cost is $\bigO(npq)$ instead of $\bigO(n^3)$: about $2npq$ flops. With partial pivoting, swaps can bring up rows with $p$ more entries, and the upper bandwidth of $\mat{U}$ becomes $p + q$; the cost remains linear in $n$.
+
+For a tridiagonal matrix ($p = q = 1$) with subdiagonal $a_i$, diagonal $b_i$ and superdiagonal $c_i$, elimination without pivoting is the **Thomas algorithm**:
+
+$$
+c'_1 = \frac{c_1}{b_1},\quad d'_1 = \frac{d_1}{b_1},\qquad
+c'_i = \frac{c_i}{b_i - a_i c'_{i-1}},\quad d'_i = \frac{d_i - a_i d'_{i-1}}{b_i - a_i c'_{i-1}},\qquad
+x_n = d'_n,\quad x_i = d'_i - c'_i\,x_{i+1}.
+$$
+
+That takes about $8n$ flops: **linear time**. The denominator $b_i - a_ic'_{i-1}$ is the pivot $u_{ii}$, and the usual question is whether it can be tiny. It cannot in the two cases covering almost all applications: if $\mat{A}$ is symmetric positive definite (this is Cholesky in disguise, and the previous section's argument applies) or **diagonally dominant** by rows or columns, in which case elimination without pivoting has $\rho_n \le 2$ (Wilkinson). The finite-difference matrix has both properties. These <Concept id="m09.banded-tridiagonal-solvers">banded systems and the Thomas algorithm</Concept> explain why implicit methods for one-dimensional partial differential equations are as cheap as explicit ones.
+
+```python run title="The Thomas algorithm versus solve_banded"
+import time
+import numpy as np
+import scipy.linalg as sl
+
+def thomas(a, b, c, d):
+    """Resuelve un sistema tridiagonal: a subdiagonal (n-1), b diagonal (n), c superdiagonal (n-1)."""
+    a, b, c, d = (list(map(float, v)) for v in (a, b, c, d))   # listas: el bucle es Python puro
+    n = len(b)
+    cp, dp = [0.0] * n, [0.0] * n
+    cp[0], dp[0] = (c[0] / b[0] if n > 1 else 0.0), d[0] / b[0]
+    for i in range(1, n):
+        piv = b[i] - a[i - 1] * cp[i - 1]                       # pivote u_ii
+        cp[i] = c[i] / piv if i < n - 1 else 0.0
+        dp[i] = (d[i] - a[i - 1] * dp[i - 1]) / piv
+    x = [0.0] * n
+    x[-1] = dp[-1]
+    for i in range(n - 2, -1, -1):
+        x[i] = dp[i] - cp[i] * x[i + 1]
+    return np.array(x)
+
+def poisson(n):                                                # tridiag(-1, 2, -1)
+    return -np.ones(n - 1), 2 * np.ones(n), -np.ones(n - 1)
+
+n = 1000
+a, bdiag, c = poisson(n)
+d = np.random.default_rng(5).standard_normal(n)
+ab = np.vstack([np.r_[0.0, c], bdiag, np.r_[a, 0.0]])          # formato de banda de LAPACK: ab[1 + i - j, j] = A[i, j]
+x_t = thomas(a, bdiag, c, d)
+x_b = sl.solve_banded((1, 1), ab, d)
+x_d = np.linalg.solve(np.diag(bdiag) + np.diag(a, -1) + np.diag(c, 1), d)
+print(f"max |thomas - solve_banded| = {np.max(np.abs(x_t - x_b)):.2e},  max |thomas - denso| = {np.max(np.abs(x_t - x_d)):.2e}")
+
+for n in (20_000, 200_000):
+    a, bdiag, c = poisson(n)
+    d = np.ones(n)
+    t0 = time.perf_counter(); thomas(a, bdiag, c, d); t1 = time.perf_counter()
+    print(f"Thomas en Python puro, n = {n:7d}: {t1 - t0:.3f} s")
+for n in (200_000, 2_000_000):
+    a, bdiag, c = poisson(n)
+    ab = np.vstack([np.r_[0.0, c], bdiag, np.r_[a, 0.0]])
+    t0 = time.perf_counter(); sl.solve_banded((1, 1), ab, np.ones(n)); t1 = time.perf_counter()
+    print(f"solve_banded (LAPACK gtsv),  n = {n:7d}: {t1 - t0:.3f} s")
+```
+
+Thomas in pure Python agrees with LAPACK and the dense solution to $3\times 10^{-12}$, the $\kappa u$ level for this matrix ($\kappa_2 \approx 4(n+1)^2/\pi^2 \approx 4\times 10^5$), and multiplying $n$ by 10 multiplies its time by about 10: it is linear. `solve_banded` solves two million unknowns in a fraction of a second; the dense version would need $32$ TB just to store the matrix.
+
+### Beyond the band: fill-in
+
+The structure elimination preserves is not merely sparsity but the **pattern**. When eliminating variable $k$, every row with a nonzero in column $k$ receives a multiple of row $k$, and every pair of neighbors of $k$ becomes connected. Zero entries of $\mat{A}$ that become nonzero in $\mat{L}$ are called **fill-in**. An arrow matrix, with the diagonal and a single dense row and column, is the extreme example:
+
+<Figure title="Ordering matters: fill-in in sparse matrices" interactive caption="Pattern of a symmetric positive definite matrix and its Cholesky factor $\mat{L}$ obtained by symbolic factorization (assuming no exact cancellations). Step $k$ connects all rows with a nonzero in column $k$; red marks zero entries of $\mat{A}$ made nonzero by the step. Initially the arrow has its dense row first and is already factored: $\mat{L}$ is full. Go back to step 1 to see why, then switch to the dense row last. The flop count is $\sum_k c_k^2$, where $c_k$ is the number of nonzeros below the diagonal in column $k$ of $\mat{L}$.">
+  <FillInOrdering locale="en" client:visible />
+</Figure>
+
+With the dense row first, the first step connects all variables and $\mat{L}$ becomes completely full: $n(n+1)/2$ nonzeros and $\bigO(n^3)$ flops. With the same matrix and unknowns in another order (the dense variable last), there is no fill-in: $2n - 1$ nonzeros and $\bigO(n)$ flops. Symmetrically reordering rows and columns, $\mat{P}\mat{A}\mat{P}\T$, does not change the solution (only its order), and can change the cost from cubic to linear. Choosing that permutation is a combinatorial problem (finding minimum fill is NP-hard) that programs solve using heuristics such as minimum degree or nested dissection. You will revisit it in <Ref to="m09.sparse-cholesky-fill-in">sparse Cholesky factorization</Ref>, in the iterative methods lesson.
+
+## Never invert a matrix
+
+Writing $\vb{x} = \mat{A}\inv\vb{b}$ on paper is correct; writing `np.linalg.inv(A) @ b` in a program almost never is. There are two reasons.
+
+**Cost.** Forming $\mat{A}\inv$ costs about $2n^3$ flops with LAPACK's dedicated routine (`getri`, which exploits the factors' structure) and $\frac83 n^3$ if $\mat{A}\mat{X} = \mat{I}$ is solved by brute force, as `np.linalg.inv` does. Solving one system costs $\frac23 n^3$. For one right-hand side, the inverse costs three to four times as many flops and gains nothing: multiplying by $\mat{A}\inv$ costs $2n^2$, the same as solving with the computed factors.
+
+**Accuracy.** You saw this in the previous lesson's stability map: $\operatorname{fl}(\hat{\mat{X}}\vb{b})$ with $\hat{\mat{X}} \approx \mat{A}\inv$ has forward error similar to elimination, but its residual is of order $\kappa(\mat{A})\,u\norm{\mat{A}}\norm{\hat{\vb{x}}}$: it is not backward stable.
+
+The same applies to the determinant. $\det\mat{A}$ follows from LU at no extra cost, $\det\mat{A} = \det(\mat{P})^{-1}\prod_i u_{ii} = \pm\prod_i u_{ii}$, with the permutation's sign (the parity of the number of swaps); with Cholesky, $\det\mat{A} = \prod_i l_{ii}^2$. But the product of $n$ numbers readily overflows or underflows: the determinant of $0.1\,\mat{I}_{400}$ is $10^{-400}$, which cannot be represented in float64. What is almost always needed is the **log-determinant**:
+
+$$
+\log\abs{\det\mat{A}} = \sum_{i=1}^n \log\abs{u_{ii}}, \qquad \log\det\mat{A} = 2\sum_{i=1}^n\log l_{ii}\ \text{(Cholesky)}.
+$$
+
+This is how `np.linalg.slogdet` and the log-likelihood of any multivariate normal work, as the next laboratory section shows.
+
+## Iterative refinement
+
+Suppose you already have the factors $\hat{\mat{L}}\hat{\mat{U}}$ and a solution $\hat{\vb{x}}_0$. Its residual $\vb{r}_0 = \vb{b} - \mat{A}\hat{\vb{x}}_0$ satisfies $\mat{A}(\vb{x} - \hat{\vb{x}}_0) = \vb{r}_0$: the error is the solution of another system with the same matrix. Solving it using the factors you already have ($2n^2$ flops) and adding the correction gives **iterative refinement**:
+
+$$
+\vb{r}_k = \vb{b} - \mat{A}\hat{\vb{x}}_k, \qquad \hat{\mat{L}}\hat{\mat{U}}\,\vb{d}_k = \mat{P}\vb{r}_k, \qquad \hat{\vb{x}}_{k+1} = \hat{\vb{x}}_k + \vb{d}_k.
+$$
+
+Why does it not always give the exact solution in one step? Because the factors belong to $\mat{A} + \Delta\mat{A}$, not $\mat{A}$. If the operations in the step were exact, $\vb{d}_k = (\mat{A} + \Delta\mat{A})\inv\mat{A}(\vb{x} - \hat{\vb{x}}_k)$, and therefore
+
+$$
+\vb{x} - \hat{\vb{x}}_{k+1} = \big(\mat{I} - (\mat{A} + \Delta\mat{A})\inv\mat{A}\big)(\vb{x} - \hat{\vb{x}}_k) = (\mat{A} + \Delta\mat{A})\inv\Delta\mat{A}\,(\vb{x} - \hat{\vb{x}}_k).
+$$
+
+At each step the error is multiplied by a matrix with norm
+
+$$
+\norm{(\mat{A} + \Delta\mat{A})\inv\Delta\mat{A}} \le \frac{\norm{\mat{A}\inv}\norm{\Delta\mat{A}}}{1 - \norm{\mat{A}\inv}\norm{\Delta\mat{A}}} \approx \kappa(\mat{A})\,\frac{\norm{\Delta\mat{A}}}{\norm{\mat{A}}} \approx c_n\,\rho_n\,\kappa(\mat{A})\,u_f,
+$$
+
+where $u_f$ is the unit roundoff of the precision used for factorization. **Refinement converges linearly, with a rate bounded by something of order $\kappa u_f$, if $\kappa(\mat{A})\,u_f$ is clearly less than 1.** This is a sufficient worst-case condition: in practice the rate is often smaller, as you will soon see. How far does it converge? Until errors ignored in the calculation above dominate: the residual error, computed with unit $u_r$, and the error in the sum $\hat{\vb{x}}_k + \vb{d}_k$, with unit $u$. Roughly (Higham, chapter 12), the final error is of order $u + \kappa(\mat{A})\,u_r$. This gives three uses of <Concept id="m09.iterative-refinement">iterative refinement</Concept>:
+
+- **Classical** (Wilkinson, Moler 1967): factor in working precision and compute the residual in double precision, $u_r = u^2$. The final error falls to $\approx u$, **independent of $\kappa$**, provided $\kappa u < 1$.
+- **Fixed precision** ($u_r = u$): it does not improve forward error beyond $\kappa u$, but Skeel (1980) proved that a single step makes backward error small **entry by entry**, fixing poorly scaled systems.
+- **Mixed precision**: factor in low precision (float32 or less), which is much faster, and compute the residual and update in float64. With $u_f = 2^{-24}$ it converges if $\kappa \ll 1/u_f \approx 1.7\times 10^7$, and the result has the accuracy of float64 elimination ($\approx\kappa u_{64}$) for the price of a float32 factorization. Langou and coauthors popularized it in 2006, and it is LAPACK's `dsgesv` routine. With GPU tensor units, which factor in float16 or bfloat16 at much higher speeds, it underpins <Ref to="m09.mixed-precision-iterative-refinement">mixed-precision refinement</Ref> in the frontier lesson.
+
+<Figure title="Mixed-precision iterative refinement" interactive caption="A $40\times 40$ matrix with prescribed $\kappa_2(\mat{A})$ ($\mat{U}\operatorname{diag}(\vb{s})\mat{V}\T$ with logarithmically spaced singular values), factored with partial pivoting in exact float32 in your browser. Blue: the dsgesv mixed scheme, with residual and update in float64 and correction in float32. Orange: everything in float32. Error is measured against the exact solution of the stored data (double-precision elimination refined with double-double residuals). Dashed lines: $\kappa u_{32}$ (factorization alone), $\kappa u_{64}$ (float64 elimination), and $u_{64}$. With $\kappa = 10^4$, each iteration gains about 4 digits and two reach the float64 level. Increase $\kappa$ to $10^9$ and compare observed and predicted contraction.">
+  <RefinementConvergence locale="en" client:visible />
+</Figure>
+
+The interactive shows both theoretical predictions and a nuance. The blue curve stops at $\kappa u_{64}$, the level of float64 elimination, as the bound $u + \kappa u_r$ with $u_r = u_{64}$ says; the orange curve, without extra residual precision, stays at $\kappa u_{32}$ from the first iteration: refinement in the same precision does not improve forward error. Observed contraction grows in proportion to $\kappa u_{32}$, but is 15 to 30 times smaller: $4\times 10^{-5}$ per step with $\kappa = 10^4$, $3\times 10^{-3}$ with $10^6$, $0.03$ with $10^7$ and $0.44$ with $10^8$, where $\kappa u_{32} \approx 6$ and iteration still converges, slowly. With $10^9$ it diverges. The bound $\norm{\mat{A}\inv}\norm{\Delta\mat{A}}$ assumes $\Delta\mat{A}$ points in the worst possible direction, which factorization roundoff does not; the threshold's order of magnitude, $\kappa \approx 1/u_f$, remains unchanged.
+
+## Lab: from scratch versus LAPACK
+
+You now have the pieces: `forward_sub`, `back_sub`, `lu_inplace`, `cholesky` and `thomas`. Two claims remain to be measured: that cost scales as $n^3$ and that inversion is more expensive and less reliable than solving.
+
+```python run title="Measuring cubic scaling"
+import time
+import numpy as np
+import scipy.linalg as sl
+
+def mejor_tiempo(f, rep=3):
+    t = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); t.append(time.perf_counter() - t0)
+    return min(t)
+
+rng = np.random.default_rng(6)
+prev = None
+print("   n    lu_inplace (s)   cociente   lu_factor (s)   cociente")
+for n in (100, 200, 400, 800):
+    A = rng.standard_normal((n, n))
+    t_mio = mejor_tiempo(lambda: lu_inplace(A), rep=1 if n == 800 else 2)
+    t_lap = mejor_tiempo(lambda: sl.lu_factor(A))
+    if prev:
+        print(f"{n:4d}   {t_mio:12.4f}   {t_mio / prev[0]:8.1f}   {t_lap:12.4f}   {t_lap / prev[1]:8.1f}")
+    else:
+        print(f"{n:4d}   {t_mio:12.4f}   {'':8s}   {t_lap:12.4f}")
+    prev = (t_mio, t_lap)
+```
+
+The ratio when doubling $n$ rises toward 8 as $n$ grows (platform checker runs produced 6.6 to 7.7 when going from 400 to 800; browser times vary from run to run). At small sizes it stays below this because non-cubic costs (the Python loop of `lu_inplace`, which performs $n$ iterations, and call overhead) still matter. Note also the roughly tenfold factor between the two columns: the same flops execute much faster when arranged in blocks that reuse the cache.
+
+```python run title="solve versus inv(A) @ b: time and error"
+import time
+import numpy as np
+import scipy.linalg as sl
+
+def matriz_con_kappa(n, kappa, seed):
+    r = np.random.default_rng(seed)
+    U, _ = np.linalg.qr(r.standard_normal((n, n)))
+    V, _ = np.linalg.qr(r.standard_normal((n, n)))
+    return (U * kappa ** (-np.arange(n) / (n - 1))) @ V.T
+
+n = 500
+A = matriz_con_kappa(n, 1e10, 7)
+x = np.random.default_rng(8).standard_normal(n)
+b = A @ x
+t_solve = mejor_tiempo(lambda: np.linalg.solve(A, b))
+t_inv = mejor_tiempo(lambda: np.linalg.inv(A) @ b)
+nA = np.linalg.norm(A, 2)
+for nombre, xh, t in (("solve", np.linalg.solve(A, b), t_solve), ("inv(A) @ b", np.linalg.inv(A) @ b, t_inv)):
+    fwd = np.linalg.norm(xh - x) / np.linalg.norm(x)
+    eta = np.linalg.norm(b - A @ xh) / (nA * np.linalg.norm(xh) + np.linalg.norm(b))
+    print(f"{nombre:11s}: {t:.4f} s,  error hacia delante {fwd:.1e},  error hacia atrás {eta / 2**-53:8.1f} u")
+print(f"cociente de tiempos inv / solve = {t_inv / t_solve:.1f}   (cociente de flops con A X = I: (8/3) / (2/3) = 4)")
+```
+
+With $\kappa = 10^{10}$, both solutions have forward errors of order $\kappa u \approx 10^{-6}$ or less (larger for the inverse), but the inverse has backward error hundreds of millions of times larger than $u$ (it grows with $\kappa$, as you saw previously), and takes about three times longer. The time ratio need not be exactly 4: flops predict scaling, not time, because routines use memory differently, and browser measurements for matrices of this size are noisy. There is no case where `inv(A) @ b` is better than `solve(A, b)`. Computing $\mat{A}\inv$ is justified only when its entries are needed (for example, the diagonal of a posterior covariance matrix), and even then shortcuts often exist.
+
+## Lab: refinement and log-determinants
+
+First, mixed-precision refinement with SciPy routines: `lu_factor` on a float32 matrix calls `sgetrf`, LAPACK's single-precision LU, and `lu_solve` with those factors solves in float32. Residual and update use float64.
+
+```python run title="Float32 LU, float64 residuals"
+import numpy as np
+import scipy.linalg as sl
+
+n = 200
+rng = np.random.default_rng(9)
+print("  kappa   error de cada iteración (relativo, norma inf)                      solve en float64")
+for lk in (2, 4, 6, 7, 8):
+    A = matriz_con_kappa(n, 10.0 ** lk, lk)
+    x = rng.standard_normal(n)
+    b = A @ x
+    lu32 = sl.lu_factor(A.astype(np.float32))                  # sgetrf: factorización en float32
+    xk = sl.lu_solve(lu32, b.astype(np.float32)).astype(np.float64)
+    errs = [np.max(np.abs(xk - x)) / np.max(np.abs(x))]
+    for _ in range(8):
+        r = b - A @ xk                                         # residuo en float64
+        d = sl.lu_solve(lu32, r.astype(np.float32))            # corrección con los factores de float32
+        xk = xk + d                                            # actualización en float64
+        errs.append(np.max(np.abs(xk - x)) / np.max(np.abs(x)))
+    x64 = sl.solve(A, b)
+    print(f"  1e{lk}   " + " ".join(f"{e:.0e}" for e in errs) + f"   {np.max(np.abs(x64 - x)) / np.max(np.abs(x)):.0e}")
+```
+
+Read each row from left to right. With $\kappa = 10^2$, two iterations suffice to reach float64 level. With $10^4$ and $10^6$ more steps are needed, each dividing the error by a factor following $1/(\kappa u_{32})$ with a favorable constant: about $10^4$ times with $\kappa = 10^4$ ($\kappa u_{32} \approx 6\times 10^{-4}$), and about 100 with $\kappa = 10^6$ ($\kappa u_{32} \approx 0.06$). Finally the solution has the same error as `solve` in float64. With $10^7$, $\kappa u_{32} \approx 0.6$ is no longer small, but for these matrices actual contraction is 0.05 to 0.1 per step and iteration still converges slowly; with $10^8$ ($\kappa u_{32} \approx 6$) it stalls at error of order 0.1. Theory predicts the threshold's order of magnitude well, not its exact value: the constant depends on the matrix. Here error is measured against the $\vb{x}$ used to construct $\vb{b}$, so it includes rounding error in $\vb{b}$, of order $\kappa u_{64}$: that is the floor for refinement and `solve`.
+
+Next, the log-determinant. The log-likelihood of $\vb{y} \sim \mathcal{N}(\vb{0}, \mat{\Sigma})$ is
+
+$$
+\log p(\vb{y}) = -\tfrac12\,\vb{y}\T\mat{\Sigma}\inv\vb{y} - \tfrac12\log\det\mat{\Sigma} - \tfrac{n}{2}\log 2\pi,
+$$
+
+and with $\mat{\Sigma} = \mat{L}\mat{L}\T$ the two difficult terms come from the same factorization: $\vb{y}\T\mat{\Sigma}\inv\vb{y} = \norm{\mat{L}\inv\vb{y}}_2^2$ (forward substitution) and $\log\det\mat{\Sigma} = 2\sum_i\log l_{ii}$. This is how a Gaussian process evaluates its <Ref to="m05.log-likelihood">log-likelihood</Ref>.
+
+```python run title="Gaussian log-likelihood without overflow"
+import numpy as np
+import scipy.linalg as sl
+
+n = 400
+t = np.linspace(0, 10, n)
+Sigma = np.exp(-(t[:, None] - t[None, :]) ** 2 / 2) + 0.01 * np.eye(n)    # núcleo gaussiano + ruido
+L = cholesky(Sigma)
+y = L @ np.random.default_rng(10).standard_normal(n)                     # una muestra de N(0, Sigma)
+
+def loglik(y, L):
+    z = forward_sub(L, y)                                                 # z = L^{-1} y
+    return -0.5 * z @ z - np.sum(np.log(np.diag(L))) - 0.5 * len(y) * np.log(2 * np.pi)
+
+print("np.linalg.det(Sigma)       =", np.linalg.det(Sigma))
+print("np.linalg.det(1e3 * Sigma) =", np.linalg.det(1e3 * Sigma))
+print(f"log det por Cholesky       = {2 * np.sum(np.log(np.diag(L))):.6f}")
+print(f"np.linalg.slogdet          = {np.linalg.slogdet(Sigma)[1]:.6f}")
+print(f"log p(y) con Cholesky      = {loglik(y, L):.6f}")
+c_and_lower = sl.cho_factor(Sigma, lower=True)
+ref = -0.5 * y @ sl.cho_solve(c_and_lower, y) - np.sum(np.log(np.diag(c_and_lower[0]))) - 0.5 * n * np.log(2 * np.pi)
+print(f"log p(y) con cho_factor    = {ref:.6f}")
+```
+
+The direct determinant underflows (it is $e^{-1748} \approx 10^{-759}$) and, scaling the matrix by $10^3$, overflows to infinity; the Cholesky log-determinant is a well-behaved four-digit number and agrees with `slogdet`. The log-likelihood never uses $\mat{\Sigma}\inv$ or $\det\mat{\Sigma}$.
+
+## In libraries
+
+| Situation | SciPy | What it calls |
+|---|---|---|
+| One general system | `scipy.linalg.solve(A, b)` or `np.linalg.solve` | `gesv`: LU with partial pivoting and substitutions |
+| Many right-hand sides arriving separately | `lu, piv = lu_factor(A)` then `lu_solve((lu, piv), b)` | `getrf` once, `getrs` ($2n^2$) each time |
+| Symmetric positive definite | `c = cho_factor(A)`, `cho_solve(c, b)`, or `solve(A, b, assume_a="pos")` | `potrf` and `potrs`: Cholesky, half the flops |
+| Banded | `solve_banded((p, q), ab, b)`; if also positive definite, `solveh_banded` | `gbsv`, `pbsv`, `gtsv` |
+| Explicit factors | `P, L, U = scipy.linalg.lu(A)` (convention $\mat{A} = \mat{P}\mat{L}\mat{U}$) | `getrf` and reconstruction |
+| Direct access | `scipy.linalg.lapack.dgetrf`, `dpotrf` | LAPACK without wrapper |
+
+Three useful details. `solve` with `assume_a=None`, the default in recent SciPy, inspects the matrix for structure (symmetry, triangular or banded form) and chooses a routine; if you already know it is positive definite, specify `assume_a="pos"` to skip inspection. `scipy.linalg.lu` uses convention $\mat{A} = \mat{P}\mat{L}\mat{U}$, opposite to $\mat{P}\mat{A} = \mat{L}\mat{U}$ in textbooks: to solve, apply $\mat{P}\T$ to the right-hand side. And `lu_factor` returns LAPACK swaps, not the permutation.
+
+```python run title="Factor once, solve many times"
+import time
+import numpy as np
+import scipy.linalg as sl
+
+n, k = 100, 200
+rng = np.random.default_rng(11)
+A = rng.standard_normal((n, n))
+B = rng.standard_normal((n, k))
+
+t0 = time.perf_counter()
+X1 = np.column_stack([sl.solve(A, B[:, j]) for j in range(k)])    # 200 factorizaciones
+t1 = time.perf_counter()
+fac = sl.lu_factor(A)                                             # una factorización...
+X2 = np.column_stack([sl.lu_solve(fac, B[:, j]) for j in range(k)])   # ... y 200 sustituciones
+t2 = time.perf_counter()
+print(f"solve en un bucle: {t1 - t0:.3f} s;  lu_factor + lu_solve: {t2 - t1:.3f} s;  misma solución: {np.allclose(X1, X2)}")
+
+# el error de olvidar la permutación con el convenio A = P L U de scipy.linalg.lu
+P, L, U = sl.lu(A)
+b = B[:, 0]
+x_bien = sl.solve_triangular(U, sl.solve_triangular(L, P.T @ b, lower=True, unit_diagonal=True))
+x_mal = sl.solve_triangular(U, sl.solve_triangular(L, b, lower=True, unit_diagonal=True))
+print(f"con P^T b: residuo {np.linalg.norm(A @ x_bien - b):.1e};  sin P: residuo {np.linalg.norm(A @ x_mal - b):.1e}")
+print("solve con assume_a='pos' en una matriz SPD:", np.allclose(sl.solve(A @ A.T + n * np.eye(n), b, assume_a="pos"),
+                                                       np.linalg.solve(A @ A.T + n * np.eye(n), b)))
+```
+
+In PyTorch, `torch.linalg.solve`, `torch.linalg.lu_factor` and `torch.linalg.lu_solve`, `torch.linalg.cholesky` and `torch.cholesky_solve` do the same on a GPU and in matrix batches; `torch.linalg.cholesky_ex` returns an error code instead of raising an exception, useful in a training loop trying increasing jitters.
+
+## Common mistakes
+
+<Warning title="Writing inv(A) @ b">
+It takes three to four times as many flops as `solve(A, b)` and is not backward stable: its residual grows with $\kappa(\mat{A})$. For many right-hand sides, factor once (`lu_factor`, `cho_factor`) and solve with the factors; if all are available at once, `solve(A, B)` with a matrix $\mat{B}$ of several columns factors only once. The same applies to expressions like $\vb{y}\T\mat{\Sigma}\inv\vb{y}$: compute them by substitution, never by forming $\mat{\Sigma}\inv$.
+</Warning>
+
+<Warning title="Forgetting the permutation when reusing LU">
+The factors of $\mat{P}\mat{A} = \mat{L}\mat{U}$ solve $\mat{A}\vb{x} = \vb{b}$ only if the permutation is applied to the right-hand side: $\mat{L}\vb{y} = \mat{P}\vb{b}$. With `scipy.linalg.lu`, whose convention is $\mat{A} = \mat{P}\mat{L}\mat{U}$, use $\mat{P}\T\vb{b}$. With `lu_factor`, vector `piv` contains successive swaps, not the final permutation, and using it as an index gives a wrong result. The safe approach is to avoid manual manipulation: `lu_solve((lu, piv), b)`.
+</Warning>
+
+<Warning title="Adding jitter without considering its effect">
+When Cholesky fails on a nearly semidefinite covariance, adding $\delta\mat{I}$ is valid but changes the model: the log-determinant becomes $\sum\log(\lambda_i + \delta)$, and if many eigenvalues are below $\delta$ the difference is huge (about 3400 nats in the lesson's example). Use the smallest $\delta$ that works, relative to the diagonal's scale (for example, $10^{-10}$ to $10^{-8}$ times its mean in float64), increase it gradually only if needed, and do not confuse it with the model's observation noise.
+</Warning>
+
+<Warning title="Checking singularity with the determinant">
+`np.linalg.det(A) == 0` does not say whether $\mat{A}$ is singular: the determinant of $0.1\,\mat{I}_{400}$ underflows in float64 although the matrix is perfect, and rounding makes the determinant of a singular matrix almost always a small nonzero number. $1/\kappa(\mat{A})$ measures distance to singularity: estimate it with `np.linalg.cond` or, if already factored, with LAPACK's estimator. To check whether a symmetric matrix is positive definite, try Cholesky: it is the cheapest test, and failure is the answer in your working precision.
+</Warning>
+
+<Connection>
+- **Gaussian processes.** Training uses Cholesky, substitutions, log-determinants and jitter; cost $\frac13 n^3$ limits an exact <Ref to="m14.gaussian-process">Gaussian process</Ref> to tens of thousands of points and motivates sparse approximations.
+- **Optimization.** Each step of <Ref to="m06.newton-method">Newton's method</Ref> solves $\hess f\,\vb{p} = -\grad f$; near a minimum the Hessian is positive definite and Cholesky both solves and checks curvature. If it fails, damped Newton adds a diagonal: the same jitter under another name.
+- **Quantitative finance.** To simulate correlated returns, multiply independent normal variates by the Cholesky factor of the covariance matrix. Matrices estimated from little data are nearly semidefinite, so Cholesky failure and jitter arise with many assets.
+- **Partial differential equations.** One-dimensional implicit methods solve tridiagonal systems with Thomas at each time step; in two and three dimensions matrices are sparse and reordering to reduce fill can determine whether they can be solved.
+- **Linear algebra.** LU and Cholesky existence and meaning are established in the <Ref to="m02.lu-decomposition">linear algebra block</Ref>; here you have seen their floating-point behavior. The next lesson does the same for QR and least squares.
+</Connection>
+
+## Exercises
+
+<NumericExercise id="flops-lu-1000" title="The price of LU" difficulty={1} question="Approximately how many flops does LU factorization of a dense $1000\times 1000$ matrix cost? Give the number of flops (floating-point additions, subtractions, multiplications and divisions)." answer={666666666.67} rtol={1e-2} hints={[String.raw`Step $k$ updates an $(n-k)\times(n-k)$ block with one multiplication and subtraction per entry.`, String.raw`$\sum_{m=1}^{n-1} m^2 \approx n^3/3$.`]} solution="Step $k$ costs $2(n-k)^2 + (n-k)$ flops; summing gives $\frac{2}{3}n^3 - \frac{1}{2}n^2 - \frac{1}{6}n \approx \frac{2}{3}n^3$. With $n = 1000$, about $6.67\times 10^8$ flops (the exact value, $666\,166\,500$, differs by less than 0.1 %). A desktop CPU with optimized BLAS does of order $10^{11}$ flops per second, so factorization takes milliseconds; pure Python loops take thousands of times longer." commonMistakes={{ "333333333.33": String.raw`That is Cholesky's cost, $n^3/3$: it exploits symmetry and computes only half the products. LU cannot.`, "1000000000": String.raw`$n^3$ counts one flop per updated entry per step, but each update $a_{ij} - l_{ik}u_{kj}$ uses two flops, and the block shrinks each step: the correct factor is $2 \cdot \tfrac13 = \tfrac23$.`, "2000000000": String.raw`$2n^3$ is the cost of forming the inverse with LAPACK, not of factorization.` }} />
+
+<NumericExercise id="wilkinson-30" title="Worst-case partial pivoting" difficulty={1} question="What is the growth factor $\rho_{30}$ of elimination with partial pivoting (breaking ties in favor of the first row) on the $30\times 30$ Wilkinson matrix?" answer={536870912} rtol={1e-6} hints={[String.raw`Follow the last column: at each step the pivot row is added to every row below the pivot.`]} solution="The multipliers equal $-1$, so at step $k$ the last-column entry of each row $i > k$ changes from $c$ to $c + c_k$, where $c_k$ is the pivot row entry. Starting with all equal to 1, after step $k$ the entry of row $k + 1$ is $2^k$, and the last is $u_{nn} = 2^{n-1} = 2^{29} = 536\,870\,912$. Since $\max\abs{a_{ij}} = 1$, $\rho_{30} = 2^{29}$: the solution can lose up to about 9 digits even though $\kappa_2 \approx 13$." commonMistakes={{ "1073741824": String.raw`That is $2^{30}$. There are $n - 1 = 29$ elimination steps, each doubling the maximum at most.`, "30": String.raw`Growth is not linear: each step **doubles** the last-column entry.`, "2": String.raw`That is the growth in one step, or for a diagonally dominant matrix.` }} />
+
+<NumericExercise id="relleno-flecha" title="An arrow pointing the wrong way" difficulty={2} question="Let $\mat{A} \in \R^{100\times 100}$ be symmetric positive definite with an arrow pattern: a dense diagonal, first row and first column, with zeros elsewhere. Assuming no exact cancellations, how many nonzero entries does its Cholesky factor $\mat{L}$ have (including the diagonal)?" answer={5050} rtol={0} hints={[String.raw`The first step connects all rows with a nonzero in column 1.`]} solution="After the first step, the Schur complement $\mat{A}_{22} - \vb{l}\vb{l}\T$ is dense because $\vb{l} = \vb{a}_{21}/\sqrt{a_{11}}$ has no zeros. Thereafter factorization is dense: $\mat{L}$ is full lower triangular, with $n(n+1)/2 = 5050$ nonzeros. With the dense row last, the same $\mat{L}$ would have only $2n - 1 = 199$." commonMistakes={{ "199": String.raw`That is the result with the dense row and column at the **end**: variable ordering changes everything.`, "298": String.raw`That counts nonzeros in the lower triangle of $\mat{A}$ ($n$ on the diagonal and $n - 1$ in the first column) plus the first row: $\mat{L}$ does not retain the pattern of $\mat{A}$ when there is fill.`, "4950": String.raw`You forgot the diagonal: $n(n-1)/2$ counts only strictly lower entries.` }} />
+
+<Quiz id="quinientos-lados" title="Five hundred right-hand sides" difficulty={2} question="You must solve $\mat{A}\vb{x}_i = \vb{b}_i$ for 500 vectors $\vb{b}_i$ arriving one by one, with dense, well-conditioned $\mat{A}$ of size $2000\times 2000$. Which option is best in cost and accuracy?" options={["Compute inv(A) once and multiply inv(A) @ b_i for each vector.", "Call solve(A, b_i) for each vector.", "Call lu_factor(A) once and lu_solve for each vector.", "All three are equivalent: they cost the same per vector."]} answer={2} optionNotes={[String.raw`The cost per vector matches LU ($2n^2$ flops), but forming the inverse costs about $2n^3$ versus $\tfrac23 n^3$, and each product $\hat{\mat{X}}\vb{b}_i$ has a residual of order $\kappa u$: it is not backward stable.`, String.raw`Each call factors again: $500 \cdot \tfrac23 n^3 \approx 2.7\times 10^{12}$ flops, versus $5.3\times 10^9 + 500\cdot 8\times 10^6 \approx 9.3\times 10^9$ for factoring once. About 290 times more expensive.`, String.raw`Correct: $\tfrac23 n^3 \approx 5.3\times 10^9$ flops once and $2n^2 = 8\times 10^6$ per vector, with the backward stability of pivoted elimination for each solution.`, String.raw`Per vector the inverse and LU cost the same, but solve in a loop does not: it refactors every time. Even with similar cost per vector, the inverse and LU differ in accuracy.`]} explanation="Factorization is expensive and is done once; solving with the factors is quadratic. The inverse saves nothing over LU and loses backward stability." />
+
+<Quiz id="garantia-pivoteo" title="What does partial pivoting guarantee?" difficulty={2} question="For float64 Gaussian elimination with partial pivoting, which statement is true for every invertible $\mat{A} \in \R^{n\times n}$?" options={[String.raw`$\abs{l_{ij}} \le 1$ and backward error is bounded by a constant of order $n^2 u$ times $\rho_n \le 2^{n-1}$.`, String.raw`It is backward stable with a polynomial constant in $n$: backward error is always $\bigO(n^3 u)$.`, String.raw`Forward error is at most $n\,u$, because multipliers are bounded by 1.`, String.raw`The growth factor is at most $n$, because each step subtracts only multiples less than 1.`]} answer={0} optionNotes={[String.raw`Correct: $\abs{l_{ij}} \le 1$ by construction, and Wilkinson's bound with $\abs{\hat{\mat{U}}} \le \rho_n\max\abs{a_{ij}}$ gives $\norm{\Delta\mat{A}}_\infty \le n^2\gamma_{3n}\rho_n\norm{\mat{A}}_\infty$, with $\rho_n \le 2^{n-1}$ attainable.`, String.raw`False in the worst case: Wilkinson's matrix has $\rho_n = 2^{n-1}$, and with $n = 60$ observed backward error is $6\times 10^{-3}$, over $10^{13}$ times $u$. A polynomial constant is typical, not guaranteed.`, String.raw`Forward error depends on $\kappa(\mat{A})$: even a perfectly backward-stable algorithm gives errors up to $\kappa u$. Bounding multipliers does not bound conditioning.`, String.raw`Each step can **double** the maximum ($\abs{a - lb} \le \abs{a} + \abs{b}$ with $\abs{l} \le 1$), giving $2^{n-1}$ after $n - 1$ steps, attained by Wilkinson's matrix.`]} explanation="Partial pivoting controls $\mat{L}$ completely and $\mat{U}$ only through $\rho_n$. Stability in practice is an empirical (and probabilistic) fact, not a worst-case guarantee." />
+
+<Quiz id="cholesky-falla-gp" title="Cholesky fails in a Gaussian process" difficulty={2} question="You fit a Gaussian process with 3000 very close points and a Gaussian kernel, without a noise term. np.linalg.cholesky(K) raises LinAlgError. What do you do?" options={[String.raw`Add $\delta\mat{I}$ with $\delta$ of order $10^{-10}$ to $10^{-8}$ times the mean diagonal, increase only if it still fails, and remember it changes the log-determinant.`, "Factor with LU, which does not require positive definiteness.", String.raw`Add $\delta = 1$ to the diagonal to make $\kappa$ small and avoid further trouble.`, "Compute eigenvalues, replace negatives by their absolute values and reconstruct the matrix."]} answer={0} optionNotes={[String.raw`Correct: the matrix is positive definite in exact arithmetic but semidefinite in float64; jitter at the scale of relative rounding noise makes it factorizable with minimal bias. If the model should have observation noise, add that term instead of jitter.`, String.raw`LU will finish, but its matrix is numerically indefinite: the resulting log-determinant is meaningless and its sign may be negative (in the motivation, slogdet returned $-6669$ in your browser and $-6447$ with negative sign in a native installation); the underlying float64 singularity remains. It also costs twice as much.`, String.raw`With $\delta = 1$ you are fitting another model, with observation-noise variance 1. Predictions and likelihood change completely.`, String.raw`The negative eigenvalues are rounding noise of size $\sim nu\norm{\mat{K}}$; taking absolute values leaves eigenvalues of that size, the matrix remains nearly singular and Cholesky may still fail. It also costs an order of magnitude more than Cholesky.`]} explanation="Cholesky failure is the correct answer to 'is it positive definite in float64?'. Jitter changes the question; choose it small and knowingly." />
+
+<Quiz id="refinamiento-kappa" title="When does refinement converge?" difficulty={2} question="You factor $\mat{A}$ in float32 ($u_{32} \approx 6\times 10^{-8}$) and refine with residual and update in float64. In which case do you expect float64 elimination accuracy in a few iterations?" options={[String.raw`$\kappa(\mat{A}) \approx 10^3$.`, String.raw`$\kappa(\mat{A}) \approx 10^9$: it always converges with enough iterations.`, String.raw`None: the factors have float32 error and the solution cannot be better.`, String.raw`$\kappa(\mat{A}) \approx 10^{12}$, provided the residual is computed in float64.`]} answer={0} optionNotes={[String.raw`Correct: the convergence rate is of order $\kappa u_{32} \approx 6\times 10^{-5}$ or less, so each iteration gains at least about 4 digits and two or three reach the $\kappa u_{64}$ level of float64 elimination.`, String.raw`With $\kappa u_{32} \approx 60 > 1$, $(\mat{A} + \Delta\mat{A})\inv\Delta\mat{A}$ can have norm greater than 1 and iteration diverges: the float32 factors are not even a useful approximation of $\mat{A}$.`, String.raw`The factors only need to approximate $\mat{A}$ well enough to give contraction. Final accuracy is set by the float64 residual and update, not factorization.`, String.raw`Computing the residual in float64 sets the accuracy limit, but convergence requires $\kappa u_f < 1$ with $u_f$ the factorization unit roundoff: $10^{12}\cdot 6\times 10^{-8} \gg 1$.`]} explanation="Two distinct conditions: convergence depends on $\kappa u_f$ (factorization precision), and the accuracy limit on $u + \kappa u_r$ (residual and sum precision)." />
+
+<Quiz id="permutacion-scipy" title="Factors from scipy.linalg.lu" difficulty={1} question="With P, L, U = scipy.linalg.lu(A), using convention $\mat{A} = \mat{P}\mat{L}\mat{U}$, how do you solve $\mat{A}\vb{x} = \vb{b}$?" options={["x = solve_triangular(U, solve_triangular(L, b, lower=True))", "x = solve_triangular(U, solve_triangular(L, P @ b, lower=True))", "x = solve_triangular(U, solve_triangular(L, P.T @ b, lower=True))", "x = solve_triangular(L, solve_triangular(U, P.T @ b), lower=True)"]} answer={2} optionNotes={[String.raw`This forgets the permutation: it solves $\mat{L}\mat{U}\vb{x} = \vb{b}$, a different system unless $\mat{P} = \mat{I}$. The last library-section cell shows a residual of order 10 instead of $10^{-13}$.`, String.raw`With convention $\mat{A} = \mat{P}\mat{L}\mat{U}$, $\mat{L}\mat{U}\vb{x} = \mat{P}^{-1}\vb{b} = \mat{P}\T\vb{b}$. Using $\mat{P}\vb{b}$ is correct for convention $\mat{P}\mat{A} = \mat{L}\mat{U}$, not this one (they agree only if $\mat{P}$ is symmetric, as with one swap).`, String.raw`Correct: $\mat{P}\mat{L}\mat{U}\vb{x} = \vb{b}$ is equivalent to $\mat{L}(\mat{U}\vb{x}) = \mat{P}\T\vb{b}$ because permutations are orthogonal. First forward substitution with $\mat{L}$, then backward substitution with $\mat{U}$.`, String.raw`The substitutions are reversed: $\mat{L}$ is the outer factor and must be undone first.`]} explanation="Permutations are orthogonal: $\mat{P}^{-1} = \mat{P}\T$. Each library has its convention; safely use lu_factor and lu_solve, which handle it." />
+
+<ProofExercise id="cholesky-sin-crecimiento" title="Cholesky needs no pivoting" difficulty={2} statement="Let $\mat{A} \in \R^{n\times n}$ be symmetric positive definite with Cholesky factor $\mat{L}$ ($\mat{A} = \mat{L}\mat{L}\T$, positive diagonal). Prove $\abs{l_{ij}} \le \sqrt{a_{ii}}$ for $j \le i$, that intermediate elimination matrices have no entries larger than $\max_{i,j}\abs{a_{ij}}$, and that $(\abs{\mat{L}}\abs{\mat{L}\T})_{ij} \le \sqrt{a_{ii}a_{jj}}$." setup="Recall that a symmetric positive definite matrix has its largest absolute entry on the diagonal, because $a_{ij}^2 < a_{ii}a_{jj}$ for $i \neq j$ (the determinant of the corresponding positive definite $2\times 2$ submatrix)." steps={[
+  { prompt: String.raw`What relation does entry $(i, i)$ of $\mat{A} = \mat{L}\mat{L}\T$ give?`, options: [String.raw`$a_{ii} = \sum_{k=1}^{i} l_{ik}^2$: row $i$ of $\mat{L}$ dotted with itself.`, String.raw`$a_{ii} = l_{ii}^2$.`, String.raw`$a_{ii} = \sum_{k=i}^{n} l_{ki}^2$: the squared norm of column $i$ of $\mat{L}$.`], answer: 0, optionNotes: [String.raw`Correct: $(\mat{L}\mat{L}\T)_{ii} = \sum_k l_{ik}l_{ik}$, and $l_{ik} = 0$ for $k > i$.`, String.raw`True only for $i = 1$. In general row $i$ of $\mat{L}$ has $i$ nonzero entries, all contributing.`, String.raw`That is entry $(i, i)$ of $\mat{L}\T\mat{L}$, not $\mat{L}\mat{L}\T$. Confusing rows and columns is a common mistake.`] },
+  { prompt: String.raw`How does $\abs{l_{ij}} \le \sqrt{a_{ii}}$ follow for $j \le i$?`, options: [String.raw`Each term in the sum is nonnegative, so $l_{ij}^2 \le \sum_k l_{ik}^2 = a_{ii}$.`, String.raw`From pivoting: the algorithm always selects the largest entry, so $\abs{l_{ij}} \le l_{ii}$.`, String.raw`Because $\mat{L}$ is triangular, forcing $\abs{l_{ij}} \le \abs{l_{jj}}$.`], answer: 0, optionNotes: [String.raw`Correct. This factor bound needs no pivoting, only $\mat{A} = \mat{L}\mat{L}\T$.`, String.raw`Cholesky does not pivot, and $\abs{l_{ij}} \le l_{ii}$ is false in general: with $\mat{A} = \left[\begin{smallmatrix} 1 & 0.9 \\ 0.9 & 1 \end{smallmatrix}\right]$, $l_{21} = 0.9$ and $l_{22} = \sqrt{0.19} \approx 0.44$.`, String.raw`Triangularity imposes no relationship between entry sizes: the same counterexample has $l_{21} = 0.9 > l_{22} \approx 0.44$.`] },
+  { prompt: String.raw`Why do the intermediate matrices not grow either?`, options: [String.raw`The active matrix after $k$ steps is the Schur complement $\mat{S}_k = \mat{A}_{22} - \mat{L}_{21}\mat{L}_{21}\T$, symmetric positive definite, with diagonal $a_{ii} - \sum_{m\le k} l_{im}^2 \le a_{ii}$; by the observation in the statement, its largest entry is on its diagonal, hence is $\le \max_i a_{ii} = \max_{i,j}\abs{a_{ij}}$.`, String.raw`Because $\abs{l_{ij}} \le \sqrt{a_{ii}}$ directly implies each subtraction $a_{ij} - l_{ik}l_{jk}$ is less than $a_{ij}$.`, String.raw`Because Cholesky multipliers have magnitude less than 1, as in partial pivoting.`], answer: 0, optionNotes: [String.raw`Correct: a block Schur complement of a positive definite matrix is positive definite, and subtracting squares can only decrease the diagonal. The growth factor is $\rho_n \le 1$.`, String.raw`A subtraction $a_{ij} - l_{ik}l_{jk}$ can increase magnitude depending on signs (for example, $a_{ij} < 0$ and $l_{ik}l_{jk} > 0$). The whole matrix's positive definiteness is needed, not a termwise bound.`, String.raw`Elimination multipliers for a positive definite matrix need not be less than 1: with $\mat{A} = \left[\begin{smallmatrix} 1 & 2 \\ 2 & 5 \end{smallmatrix}\right]$, $l_{21} = 2$. Entry sizes are bounded for another reason.`] },
+  { prompt: String.raw`How do we bound $(\abs{\mat{L}}\abs{\mat{L}\T})_{ij}$, the term in the backward error?`, options: [String.raw`By Cauchy–Schwarz: $\sum_k \abs{l_{ik}}\abs{l_{jk}} \le \big(\sum_k l_{ik}^2\big)^{1/2}\big(\sum_k l_{jk}^2\big)^{1/2} = \sqrt{a_{ii}a_{jj}}$.`, String.raw`Since $\abs{\mat{L}}\abs{\mat{L}\T} = \abs{\mat{L}\mat{L}\T} = \abs{\mat{A}}$, the bound is $\abs{a_{ij}}$.`, String.raw`Adding bounds: $\sum_k \abs{l_{ik}}\abs{l_{jk}} \le n\sqrt{a_{ii}a_{jj}}$, and it cannot be improved.`], answer: 0, optionNotes: [String.raw`Correct. Thus Cholesky backward error, $\abs{\Delta a_{ij}} \le \gamma_{n+1}(\abs{\hat{\mat{L}}}\abs{\hat{\mat{L}}\T})_{ij}$, is bounded by $\gamma_{n+1}\sqrt{a_{ii}a_{jj}}$ (to first order): no growth factor.`, String.raw`$\abs{\mat{L}}\abs{\mat{L}\T} \ge \abs{\mat{L}\mat{L}\T}$, strictly whenever opposite signs cancel. Such cancellation is exactly what makes general elimination dangerous.`, String.raw`This bound is valid but loses a factor $n$: Cauchy–Schwarz gives $\sqrt{a_{ii}a_{jj}}$ without it.`] }
+]} conclusion="Therefore in Cholesky the factors and intermediate matrices are bounded by the diagonal of $\mat{A}$ ($\rho_n \le 1$), and backward error $\abs{\Delta\mat{A}} \le \gamma_{n+1}\abs{\hat{\mat{L}}}\abs{\hat{\mat{L}}\T}$ is bounded entrywise by $\gamma_{n+1}\sqrt{a_{ii}a_{jj}}$ to first order. Cholesky is backward stable without pivoting." />
+
+<CodeExercise id="solve-spd" title="A positive definite solver with diagnostics" difficulty={2} prompt="Implement `solve_spd(A, b)` to solve $\mat{A}\vb{x} = \vb{b}$ for symmetric positive definite $\mat{A}$ using Cholesky and two substitutions, **without `np.linalg` or `scipy.linalg`** (NumPy operations such as `@`, `np.sqrt` and slicing are allowed). Raise `ValueError` with a clear message if $\mat{A}$ is not square, is not symmetric (relative tolerance $10^{-12}$ on $\max\abs{a_{ij}}$), or a Cholesky radicand is $\le 0$ (not positive definite at working precision). `b` may be a vector or a matrix with several columns." starter={`import numpy as np
+
+def solve_spd(A, b):
+    """Resuelve A x = b con A simétrica definida positiva, por Cholesky."""
+    A = np.asarray(A, dtype=float)
+    b = np.asarray(b, dtype=float)
+    # tu código: comprobaciones, factor L columna a columna, L y = b, L^T x = y
+    return np.zeros_like(b)`} tests={`import numpy as np
+
+def _lanza_value_error(f):
+    try:
+        f()
+    except ValueError:
+        return True
+    return False
+
+def test_aleatoria():
+    "Coincide con np.linalg.solve en una matriz SPD aleatoria"
+    rng = np.random.default_rng(0)
+    B = rng.standard_normal((30, 30))
+    A = B @ B.T + 30 * np.eye(30)
+    b = rng.standard_normal(30)
+    x = solve_spd(A, b)
+    assert np.allclose(x, np.linalg.solve(A, b), rtol=1e-10, atol=1e-12), "la solución no coincide con np.linalg.solve"
+
+def test_varias_columnas():
+    "Acepta un lado derecho con varias columnas"
+    rng = np.random.default_rng(1)
+    B = rng.standard_normal((10, 10))
+    A = B @ B.T + np.eye(10)
+    Bm = rng.standard_normal((10, 3))
+    assert np.allclose(A @ solve_spd(A, Bm), Bm, atol=1e-10), "A X debe ser B"
+
+def test_casi_singular():
+    "Hilbert 10x10 (kappa ~ 1.6e13) es SPD: la solución debe tener residuo relativo del orden de u"
+    n = 10
+    H = 1.0 / (np.arange(1, n + 1)[:, None] + np.arange(n)[None, :])
+    b = H @ np.ones(n)
+    x = solve_spd(H, b)
+    eta = np.linalg.norm(b - H @ x) / (np.linalg.norm(H, 2) * np.linalg.norm(x) + np.linalg.norm(b))
+    assert eta < 1e-14, f"error hacia atrás {eta:.2e}: Cholesky es estable hacia atrás"
+
+def test_no_simetrica():
+    "Una matriz no simétrica se rechaza, aunque su triángulo inferior sea el de una SPD"
+    A = np.array([[2.0, 1.0], [0.0, 2.0]])
+    assert _lanza_value_error(lambda: solve_spd(A, np.ones(2))), "debe lanzar ValueError si A no es simétrica"
+
+def test_indefinida_y_semidefinida():
+    "Indefinida y semidefinida singular: ValueError"
+    assert _lanza_value_error(lambda: solve_spd(np.array([[1.0, 2.0], [2.0, 1.0]]), np.ones(2))), "indefinida: debe lanzar ValueError"
+    assert _lanza_value_error(lambda: solve_spd(np.ones((3, 3)), np.ones(3))), "semidefinida singular: debe lanzar ValueError"
+
+def test_no_cuadrada():
+    "Una matriz rectangular se rechaza"
+    assert _lanza_value_error(lambda: solve_spd(np.ones((2, 3)), np.ones(2))), "rectangular: debe lanzar ValueError"`} solution={`import numpy as np
+
+def solve_spd(A, b):
+    A = np.asarray(A, dtype=float)
+    b = np.asarray(b, dtype=float)
+    if A.ndim != 2 or A.shape[0] != A.shape[1]:
+        raise ValueError(f"A debe ser cuadrada, tiene forma {A.shape}")
+    n = A.shape[0]
+    escala = np.max(np.abs(A)) if A.size else 0.0
+    if np.max(np.abs(A - A.T)) > 1e-12 * escala:
+        raise ValueError("A no es simétrica")
+    L = np.zeros_like(A)
+    for j in range(n):
+        d = A[j, j] - L[j, :j] @ L[j, :j]
+        if not d > 0:
+            raise ValueError(f"A no es definida positiva: radicando {d:.3e} en la columna {j}")
+        L[j, j] = np.sqrt(d)
+        L[j + 1:, j] = (A[j + 1:, j] - L[j + 1:, :j] @ L[j, :j]) / L[j, j]
+    y = np.zeros_like(b)
+    for i in range(n):                               # L y = b
+        y[i] = (b[i] - L[i, :i] @ y[:i]) / L[i, i]
+    x = np.zeros_like(b)
+    for i in range(n - 1, -1, -1):                   # L^T x = y
+        x[i] = (y[i] - L[i + 1:, i] @ x[i + 1:]) / L[i, i]
+    return x`} hints={[String.raw`First check shape and symmetry; then factor column by column as in the lesson cell, raising an exception when the radicand is not positive (use \`not d > 0\` to catch NaN too).`, String.raw`For $\mat{L}\T\vb{x} = \vb{y}$ there is no need to transpose: row $i$ of $\mat{L}\T$ is column $i$ of $\mat{L}$, \`L[i+1:, i]\`.`, String.raw`If substitutions use \`L[i, :i] @ y[:i]\`, they also work when \`b\` has several columns.`]} />
+
+<CodeExercise id="slogdet-lu" title="Sign and log-determinant from LU" difficulty={3} prompt="Implement `slogdet_lu(A)` returning `(sign, logabsdet)` like `np.linalg.slogdet`: the determinant sign ($+1$, $-1$, or $0$ if singular) and $\log\abs{\det\mat{A}}$ ($-\infty$ if singular). Use your own elimination with partial pivoting (no `np.linalg.det`, `slogdet` or `scipy.linalg`): the sign is the product of pivot signs times $(-1)^{\text{número de intercambios}}$, and the logarithm is the sum of $\log\abs{u_{ii}}$. It must work when the determinant overflows or underflows in float64." starter={`import numpy as np
+
+def slogdet_lu(A):
+    """Devuelve (sign, logabsdet) de A mediante LU con pivoteo parcial."""
+    A = np.array(A, dtype=float)
+    n = A.shape[0]
+    # tu código
+    return 1.0, 0.0`} tests={`import numpy as np
+
+def test_aleatorias():
+    "Coincide con np.linalg.slogdet en matrices aleatorias de varios tamaños"
+    rng = np.random.default_rng(0)
+    for n in (1, 2, 5, 40):
+        A = rng.standard_normal((n, n))
+        s, l = slogdet_lu(A)
+        s_ref, l_ref = np.linalg.slogdet(A)
+        assert s == s_ref, f"n = {n}: signo {s}, esperado {s_ref}"
+        assert abs(l - l_ref) < 1e-10 * max(1.0, abs(l_ref)), f"n = {n}: log|det| = {l}, esperado {l_ref}"
+
+def test_permutacion():
+    "Un intercambio cambia el signo"
+    s, l = slogdet_lu([[0.0, 1.0], [1.0, 0.0]])
+    assert s == -1 and abs(l) < 1e-15, f"esperaba (-1, 0), obtuve ({s}, {l})"
+    s, l = slogdet_lu([[0.0, 0.0, 2.0], [0.0, 3.0, 0.0], [4.0, 0.0, 0.0]])
+    assert s == -1 and abs(l - np.log(24.0)) < 1e-12, f"esperaba (-1, log 24), obtuve ({s}, {l})"
+
+def test_sin_desbordamiento():
+    "det(1000 * A) desborda en float64, el log-determinante no"
+    rng = np.random.default_rng(1)
+    A = 1000 * rng.standard_normal((200, 200))
+    s, l = slogdet_lu(A)
+    s_ref, l_ref = np.linalg.slogdet(A)
+    assert np.isinf(np.linalg.det(A)), "la prueba supone que det desborda"
+    assert s == s_ref and abs(l - l_ref) < 1e-9 * abs(l_ref), f"obtuve ({s}, {l}), esperaba ({s_ref}, {l_ref})"
+
+def test_singular():
+    "Una matriz singular da (0, -inf)"
+    s, l = slogdet_lu([[1.0, 2.0], [2.0, 4.0]])
+    assert s == 0 and l == -np.inf, f"esperaba (0, -inf), obtuve ({s}, {l})"`} solution={`import numpy as np
+
+def slogdet_lu(A):
+    A = np.array(A, dtype=float)
+    n = A.shape[0]
+    sign = 1.0
+    logabs = 0.0
+    for k in range(n):
+        p = k + int(np.argmax(np.abs(A[k:, k])))
+        if A[p, k] == 0.0:
+            return 0.0, -np.inf
+        if p != k:
+            A[[k, p]] = A[[p, k]]
+            sign = -sign                          # cada intercambio cambia el signo
+        piv = A[k, k]
+        sign *= np.sign(piv)
+        logabs += np.log(abs(piv))
+        if k < n - 1:
+            l = A[k + 1:, k] / piv
+            A[k + 1:, k + 1:] -= np.outer(l, A[k, k + 1:])
+    return sign, logabs`} hints={[String.raw`$\det(\mat{P}\mat{A}) = \det\mat{P}\,\det\mat{A}$ and $\det\mat{P} = (-1)^{s}$, with $s$ the number of swaps. Since $\det\mat{L} = 1$, $\det\mat{A} = (-1)^s\prod_i u_{ii}$.`, String.raw`Do not multiply the pivots: accumulate the sign and sum of $\log\abs{u_{ii}}$ separately.`, String.raw`If the best pivot candidate in a column is exactly 0, the entire active column is zero and the matrix is singular: return $(0, -\infty)$ at that point.`]} />
+
+## Summary
+
+<KeyIdea>Floating-point Gaussian elimination gives the exact factorization of a nearby matrix, $\hat{\mat{L}}\hat{\mat{U}} = \mat{P}\mat{A} + \Delta\mat{A}$ with $\abs{\Delta\mat{A}} \le \gamma_n\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}}$: it is backward stable as long as the factors do not grow. Partial pivoting bounds $\mat{L}$ and leaves the size of $\mat{U}$ to the growth factor, which can be $2^{n-1}$ but is small in practice. Cholesky needs no pivoting because positive definiteness bounds its factors by the diagonal.</KeyIdea>
+
+- Triangular systems cost $n^2$ flops and substitution is entrywise backward stable, although triangular matrices may be very ill conditioned.
+- LU costs $\frac23 n^3$ flops, Cholesky $\frac13 n^3$ and solving with the factors $2n^2$: factor once and reuse. The flop count predicts scaling ($\times 8$ when doubling $n$), not absolute time.
+- Without pivoting, a pivot $\varepsilon$ produces multipliers $1/\varepsilon$ that erase matrix information. With partial pivoting $\abs{l_{ij}} \le 1$ and $\rho_n \le 2^{n-1}$; Wilkinson's matrix reaches the bound, but for random matrices $\rho$ grows as a small power of $n$.
+- Cholesky is backward stable without pivoting ($\abs{l_{ij}} \le \sqrt{a_{ii}}$); failure tests positive definiteness in working precision, and jitter avoids it by changing the problem: keep it small and remember it changes the log-determinant.
+- Banded matrices factor in $\bigO(npq)$ and tridiagonal ones in $\bigO(n)$ using Thomas; in sparse matrices variable ordering determines fill.
+- Never form $\mat{A}\inv$ to solve: it costs more and is not backward stable. The log-determinant comes from the diagonal of $\mat{U}$ or $\mat{L}$ without overflow.
+- Iterative refinement converges at a rate proportional to $\kappa u_f$ (smaller in practice) and reaches error $\approx u + \kappa u_r$: factor in float32 and refine in float64 for float64 accuracy if $\kappa \ll 1/u_{32}$.

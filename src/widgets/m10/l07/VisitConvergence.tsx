@@ -60,7 +60,9 @@ function runSearch(seed: number, c: number): { snaps: Snap[]; lockIn: number } {
 
 const fmtIt = (v: number) => (v >= 1000 ? `${num(v / 1000, 0)} k` : num(v, 0));
 
-export default function VisitConvergence() {
+export default function VisitConvergence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<number, string> = en ? {6:'col 7 (win)', 2:'col 3 (draw)', 0:'col 1 (loss)', 1:'col 2 (loss)', 4:'col 5 (loss)'} : LABEL;
   const mounted = useMounted();
   const [seed, setSeed] = useState<'1' | '2' | '3'>('1');
   const [ck, setCk] = useState<CKey>('std');
@@ -73,19 +75,19 @@ export default function VisitConvergence() {
   const cur = snaps.length ? snaps[Math.min(idx ?? snaps.length - 1, snaps.length - 1)] : null;
 
   const shareSeries = COLS.map((c) => ({
-    name: LABEL[c],
+    name: labels[c],
     color: COLOR[c],
     points: snaps.filter((s) => s.share[c] !== undefined).map((s) => [s.it, s.share[c]] as [number, number]),
   }));
   const qSeries = [
     ...COLS.map((c) => ({
-      name: LABEL[c],
+      name: labels[c],
       color: COLOR[c],
       points: snaps.filter((s) => s.q[c] !== undefined).map((s) => [s.it, s.q[c]] as [number, number]),
     })),
-    { name: 'minimax: gana', color: VIZ(1), dashed: true, points: [[5, 1], [TOTAL, 1]] as [number, number][] },
-    { name: 'minimax: tablas', color: VIZ(2), dashed: true, points: [[5, 0.5], [TOTAL, 0.5]] as [number, number][] },
-    { name: 'minimax: pierde', color: 'var(--ink-2)', dashed: true, points: [[5, 0], [TOTAL, 0]] as [number, number][] },
+    { name: (en ? "minimax: win" : 'minimax: gana'), color: VIZ(1), dashed: true, points: [[5, 1], [TOTAL, 1]] as [number, number][] },
+    { name: (en ? "minimax: draw" : 'minimax: tablas'), color: VIZ(2), dashed: true, points: [[5, 0.5], [TOTAL, 0.5]] as [number, number][] },
+    { name: (en ? "minimax: loss" : 'minimax: pierde'), color: 'var(--ink-2)', dashed: true, points: [[5, 0], [TOTAL, 0]] as [number, number][] },
   ];
 
   // tablero de la posición
@@ -103,14 +105,14 @@ export default function VisitConvergence() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Mueve el deslizador de iteraciones para ver cómo estaban repartidas las visitas en cada momento; cambia la semilla y la constante c."
+      hint={en ? "Move the iteration slider to see how visits were distributed over time; change the seed and constant c." : "Mueve el deslizador de iteraciones para ver cómo estaban repartidas las visitas en cada momento; cambia la semilla y la constante c."}
       controls={
         <>
-          <Segmented label="Semilla" value={seed} onChange={(v) => { setSeed(v); setIdx(null); }} options={[{ value: '1', label: '1' }, { value: '2', label: '2' }, { value: '3', label: '3' }]} />
-          <Segmented label="Constante de exploración" value={ck} onChange={(v) => { setCk(v); setIdx(null); }} options={(Object.keys(CS) as CKey[]).map((k) => ({ value: k, label: CS[k].label }))} />
+          <Segmented label={en ? "Seed" : "Semilla"} value={seed} onChange={(v) => { setSeed(v); setIdx(null); }} options={[{ value: '1', label: '1' }, { value: '2', label: '2' }, { value: '3', label: '3' }]} />
+          <Segmented label={en ? "Exploration constant" : "Constante de exploración"} value={ck} onChange={(v) => { setCk(v); setIdx(null); }} options={(Object.keys(CS) as CKey[]).map((k) => ({ value: k, label: CS[k].label }))} />
           {snaps.length > 0 && (
             <Slider
-              label="Iteraciones"
+              label={en ? "Iterations" : "Iteraciones"}
               value={idx ?? snaps.length - 1}
               min={0}
               max={snaps.length - 1}
@@ -124,24 +126,24 @@ export default function VisitConvergence() {
       readouts={
         cur ? (
           <>
-            <Readout label="Iteraciones" value={num(cur.it, 0)} />
-            <Readout label="Visitas a la columna 7" value={pct(cur.share[6] ?? 0, 1)} emphasis />
-            <Readout label="Media Q de la columna 7" value={num(cur.q[6] ?? 0, 3)} />
-            <Readout label="Media Q de la columna 3 (tablas)" value={num(cur.q[2] ?? 0, 3)} />
-            <Readout label="La columna 7 es la más visitada desde" value={data && data.lockIn <= TOTAL ? `la iteración ${num(data.lockIn, 0)}` : 'nunca'} />
+            <Readout label={en ? "Iterations" : "Iteraciones"} value={num(cur.it, 0)} />
+            <Readout label={en ? "Visits to column 7" : "Visitas a la columna 7"} value={pct(cur.share[6] ?? 0, 1)} emphasis />
+            <Readout label={en ? "Column 7 mean Q" : "Media Q de la columna 7"} value={num(cur.q[6] ?? 0, 3)} />
+            <Readout label={en ? "Column 3 mean Q (draw)" : "Media Q de la columna 3 (tablas)"} value={num(cur.q[2] ?? 0, 3)} />
+            <Readout label={en ? "Column 7 is most visited since" : "La columna 7 es la más visitada desde"} value={data && data.lockIn <= TOTAL ? `${en ? 'iteration' : 'la iteración'} ${num(data.lockIn, 0)}` : (en ? "never" : 'nunca')} />
             {cur.it >= 3000 && <Callout tone="info">
-              <RichText text={`Las jugadas perdedoras se quedan con medias entre ${num(Math.min(cur.q[0] ?? 1, cur.q[1] ?? 1, cur.q[4] ?? 1), 2)} y ${num(Math.max(cur.q[0] ?? 0, cur.q[1] ?? 0, cur.q[4] ?? 0), 2)}, lejos de su valor exacto 0: en cuanto se ve que son peores, UCT casi deja de visitarlas.`} />
+              <RichText text={(en ? `Losing moves have means between ${num(Math.min(cur.q[0] ?? 1, cur.q[1] ?? 1, cur.q[4] ?? 1), 2)} and ${num(Math.max(cur.q[0] ?? 0, cur.q[1] ?? 0, cur.q[4] ?? 0), 2)}, far from their exact value of 0: once they appear worse, UCT nearly stops visiting them.` : `Las jugadas perdedoras se quedan con medias entre ${num(Math.min(cur.q[0] ?? 1, cur.q[1] ?? 1, cur.q[4] ?? 1), 2)} y ${num(Math.max(cur.q[0] ?? 0, cur.q[1] ?? 0, cur.q[4] ?? 0), 2)}, lejos de su valor exacto 0: en cuanto se ve que son peores, UCT casi deja de visitarlas.`)} />
             </Callout>}
           </>
         ) : (
-          <Readout label="Estado" value="calculando…" />
+          <Readout label={en ? "Status" : "Estado"} value={en ? "calculating…" : "calculando…"} />
         )
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 13rem) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div ref={bref} style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>Juega X. Valor exacto de cada columna</div>
-          <svg width={bwPx} height={cell * 6 + 34} role="img" aria-label="Posición de Conecta 4 con los valores exactos de cada jugada">
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? "X to play. Exact value of each column" : "Juega X. Valor exacto de cada columna"}</div>
+          <svg width={bwPx} height={cell * 6 + 34} role="img" aria-label={en ? "Connect Four position with exact move values" : "Posición de Conecta 4 con los valores exactos de cada jugada"}>
             <rect x={0} y={0} width={bwPx} height={cell * 6} rx={4} fill="var(--viz-surface)" stroke="var(--viz-grid)" />
             {Array.from({ length: 42 }, (_, i) => {
               const c = Math.floor(i / 6);
@@ -170,13 +172,13 @@ export default function VisitConvergence() {
               </g>
             ))}
           </svg>
-          <div style={{ font: '400 0.72rem var(--font-sans)', color: 'var(--ink-2)', marginTop: 2 }}>X: fichas rellenas. O: huecas. Bajo cada columna jugable, su color en las gráficas y su valor exacto (+1 gana, ½ tablas, 0 pierde).</div>
+          <div style={{ font: '400 0.72rem var(--font-sans)', color: 'var(--ink-2)', marginTop: 2 }}>{en ? "X: filled pieces. O: hollow pieces. Under each playable column are its chart color and exact value (+1 win, ½ draw, 0 loss)." : "X: fichas rellenas. O: huecas. Bajo cada columna jugable, su color en las gráficas y su valor exacto (+1 gana, ½ tablas, 0 pierde)."}</div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 2px 0.25rem' }}>Proporción de visitas de cada hijo de la raíz</div>
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 2px 0.25rem' }}>{en ? "Visit share for each root child" : "Proporción de visitas de cada hijo de la raíz"}</div>
           <LineChart
             series={shareSeries}
-            x={{ label: 'iteraciones', log: true, domain: [5, TOTAL], format: fmtIt }}
+            x={{ label: (en ? "iterations" : 'iteraciones'), log: true, domain: [5, TOTAL], format: fmtIt }}
             y={{ domain: [0, 1], format: (v) => pct(v, 0) }}
             height={narrow ? 190 : 210}
             marker={cur?.it}
@@ -184,8 +186,8 @@ export default function VisitConvergence() {
         </div>
       </div>
       <div style={{ marginTop: '0.5rem', minWidth: 0 }}>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 2px 0.25rem' }}>Media Q = W/N de cada hijo y su valor minimax exacto (discontinuo)</div>
-        <LineChart series={qSeries} x={{ label: 'iteraciones', log: true, domain: [5, TOTAL], format: fmtIt }} y={{ domain: [0, 1], format: (v) => num(v, 1) }} height={narrow ? 200 : 230} marker={cur?.it} endDots={false} />
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 2px 0.25rem' }}>{en ? "Mean Q = W/N for each child and exact minimax value (dashed)" : "Media Q = W/N de cada hijo y su valor minimax exacto (discontinuo)"}</div>
+        <LineChart series={qSeries} x={{ label: (en ? "iterations" : 'iteraciones'), log: true, domain: [5, TOTAL], format: fmtIt }} y={{ domain: [0, 1], format: (v) => num(v, 1) }} height={narrow ? 200 : 230} marker={cur?.it} endDots={false} />
       </div>
     </Widget>
   );

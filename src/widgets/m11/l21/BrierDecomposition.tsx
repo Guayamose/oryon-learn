@@ -72,7 +72,8 @@ const PRESETS = [
   { name: 'Discriminante y sobreconfiado (τ = 0.5, γ = 2.5)', tau: 0.5, gamma: 2.5, delta: 0 },
 ];
 
-export default function BrierDecomposition() {
+export default function BrierDecomposition({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [tau, setTau] = useState(0.5);
   const [gamma, setGamma] = useState(1.8);
@@ -80,14 +81,14 @@ export default function BrierDecomposition() {
 
   const rows = useMemo(
     () =>
-      PRESETS.map((pr) => {
+      PRESETS.map((pr, index) => {
         const b = baseModel(pr.constant ? 1 : pr.tau);
-        return { name: pr.name, ...decompose(b, pr.gamma, pr.delta, pr.constant) };
+        return { name: english ? ['Constant prevalence', 'Calibrated, low information (τ = 3)', 'Calibrated, informative (τ = 0.5)', 'Discriminative and overconfident (τ = 0.5, γ = 2.5)'][index] : pr.name, ...decompose(b, pr.gamma, pr.delta, pr.constant) };
       }),
-    [],
+    [english],
   );
   const mine = useMemo(() => decompose(baseModel(tau), gamma, delta), [tau, gamma, delta]);
-  const all = [...rows, { name: 'Tu modelo', ...mine }];
+  const all = [...rows, { name: english ? 'Your model' : 'Tu modelo', ...mine }];
 
   const XMAX = 0.3;
   const rowH = 1;
@@ -102,29 +103,29 @@ export default function BrierDecomposition() {
         setGamma(1.8);
         setDelta(0.5);
       }}
-      hint="Las cuatro primeras filas son modelos fijos; la última la controlas tú. Mueve $\tau$ (información) y luego $\gamma$ y $\delta$ (calibración) y mira qué término cambia en cada caso."
+      hint={english ? "The first four rows are fixed models; you control the last one. Move $\\tau$ (information), then $\\gamma$ and $\\delta$ (calibration), and observe which term changes each time." : "Las cuatro primeras filas son modelos fijos; la última la controlas tú. Mueve $\\tau$ (información) y luego $\\gamma$ y $\\delta$ (calibración) y mira qué término cambia en cada caso."}
       controls={
         <>
-          <Slider label="Ruido de la variable $\tau$" value={tau} min={0} max={4} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
-          <Slider label="Pendiente $\gamma$ en log-odds" value={gamma} min={0.1} max={4} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} />
-          <Slider label="Desplazamiento $\delta$" value={delta} min={-2} max={2} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />
+          <Slider label={english ? "Feature noise $\\tau$" : "Ruido de la variable $\\tau$"} value={tau} min={0} max={4} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
+          <Slider label={english ? "Log-odds slope $\\gamma$" : "Pendiente $\\gamma$ en log-odds"} value={gamma} min={0.1} max={4} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} />
+          <Slider label={english ? "Shift $\\delta$" : "Desplazamiento $\\delta$"} value={delta} min={-2} max={2} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Fiabilidad (sube el Brier)" value={num(mine.rel, 4)} color={C_GAP} emphasis />
-          <Readout label="Resolución (lo baja)" value={num(mine.res, 4)} color={C_RES} emphasis />
-          <Readout label="Incertidumbre $\pi(1 - \pi)$" value={num(mine.unc, 4)} />
-          <Readout label="Brier = fiab. − resol. + incert." value={num(mine.brier, 4)} />
-          <Readout label="Log-loss esperada" value={num(mine.ll, 4)} />
+          <Readout label={english ? "Reliability (increases Brier)" : "Fiabilidad (sube el Brier)"} value={num(mine.rel, 4)} color={C_GAP} emphasis />
+          <Readout label={english ? "Resolution (decreases Brier)" : "Resolución (lo baja)"} value={num(mine.res, 4)} color={C_RES} emphasis />
+          <Readout label={english ? "Uncertainty $\\pi(1 - \\pi)$" : "Incertidumbre $\\pi(1 - \\pi)$"} value={num(mine.unc, 4)} />
+          <Readout label={english ? "Brier = reliability − resolution + uncertainty" : "Brier = fiab. − resol. + incert."} value={num(mine.brier, 4)} />
+          <Readout label={english ? "Expected log-loss" : "Log-loss esperada"} value={num(mine.ll, 4)} />
           <Readout label="AUC" value={num(mine.auc, 4)} />
           <Callout tone="info">
-            <RichText text="$\gamma$ y $\delta$ son transformaciones monótonas: no cambian el orden, así que la resolución y el AUC no se mueven. Solo $\tau$, que cambia lo que el modelo sabe, los mueve." />
+            <RichText text={english ? "$\\gamma$ and $\\delta$ are monotonic transformations: they do not change the order, so resolution and AUC do not change. Only $\\tau$, which changes what the model knows, changes them." : "$\\gamma$ y $\\delta$ son transformaciones monótonas: no cambian el orden, así que la resolución y el AUC no se mueven. Solo $\\tau$, que cambia lo que el modelo sabe, los mueve."} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.012, XMAX + 0.005]} y={[-0.55, Y0 + 0.05]} equal={false} height={narrow ? 330 : 360} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 8, top: 4, bottom: 4 }} ariaLabel="Descomposición de Murphy del Brier para cinco modelos">
+      <Plot x={[-0.012, XMAX + 0.005]} y={[-0.55, Y0 + 0.05]} equal={false} height={narrow ? 330 : 360} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 8, top: 4, bottom: 4 }} ariaLabel={english ? "Murphy decomposition of Brier score for five models" : "Descomposición de Murphy del Brier para cinco modelos"}>
         {[0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3].map((v) => (
           <g key={v}>
             <Segment from={[v, 0]} to={[v, Y0]} color="var(--viz-grid)" width={1} />
@@ -157,10 +158,10 @@ export default function BrierDecomposition() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'incertidumbre $\\pi(1 - \\pi)$', color: C_UNC, kind: 'area' },
-            { label: 'resolución (se resta)', color: C_RES, kind: 'area' },
-            { label: 'fiabilidad (se suma)', color: C_GAP, kind: 'area' },
-            { label: 'Brier resultante', color: 'var(--ink)', kind: 'line' },
+            { label: english ? 'uncertainty $\\pi(1 - \\pi)$' : 'incertidumbre $\\pi(1 - \\pi)$', color: C_UNC, kind: 'area' },
+            { label: english ? 'resolution (subtracted)' : 'resolución (se resta)', color: C_RES, kind: 'area' },
+            { label: english ? 'reliability (added)' : 'fiabilidad (se suma)', color: C_GAP, kind: 'area' },
+            { label: english ? 'resulting Brier' : 'Brier resultante', color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

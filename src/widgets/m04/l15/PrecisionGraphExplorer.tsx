@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { Widget, Segmented, Select, Readout, RichText } from '@/widgets/kit';
 import { panelTitle, smallNote, useNarrow, num, eye, invSPD, sub, schur, type Mat } from './lib';
@@ -110,7 +112,8 @@ function MatrixHeat({ M, active, kind, pair, onPick, title }: { M: Mat; active: 
   );
 }
 
-export default function PrecisionGraphExplorer() {
+export default function PrecisionGraphExplorer({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState('chain');
   const [edges, setEdges] = useState<Set<string>>(() => toSet(PRESETS.chain.edges));
@@ -147,7 +150,7 @@ export default function PrecisionGraphExplorer() {
   const pj = pos.get(pair[1]) ?? 0;
   const margCorr = pairOk ? S2[pi][pj] / Math.sqrt(S2[pi][pi] * S2[pj][pj]) : NaN;
   const partCorr = pairOk ? -L2[pi][pj] / Math.sqrt(L2[pi][pi] * L2[pj][pj]) : NaN;
-  const fmtC = (v: number) => (Number.isNaN(v) ? 'no aplica' : Math.abs(v) < 5e-10 ? '0 (exacto)' : num(v, 3));
+  const fmtC = (v: number) => (Number.isNaN(v) ? (en ? "not applicable" : 'no aplica') : Math.abs(v) < 5e-10 ? (en ? "0 (exact)" : '0 (exacto)') : num(v, 3));
 
   const clickNode = (i: number) => {
     if (pending === null) setPending(i);
@@ -180,13 +183,13 @@ export default function PrecisionGraphExplorer() {
 
   const kName = `X_{${kk + 1}}`;
   const titles: Record<Mode, [string, string]> = {
-    joint: ['$\\mat{\\Sigma}$: covarianza', '$\\mat{\\Lambda} = \\mat{\\Sigma}^{-1}$: precisión'],
-    cond: [`$\\mat{\\Sigma}$ dado $${kName}$: Schur`, `$\\mat{\\Lambda}$ dado $${kName}$: el mismo bloque`],
-    marg: [`$\\mat{\\Sigma}$ sin $${kName}$: el mismo bloque`, `$\\mat{\\Lambda}$ sin $${kName}$: Schur`],
+    joint: [(en ? "$\\mat{\\Sigma}$: covariance" : '$\\mat{\\Sigma}$: covarianza'), (en ? "$\\mat{\\Lambda} = \\mat{\\Sigma}^{-1}$: precision" : '$\\mat{\\Lambda} = \\mat{\\Sigma}^{-1}$: precisión')],
+    cond: [`${en ? "$\\mat{\\Sigma}$ given" : "$\\mat{\\Sigma}$ dado"} $${kName}$: Schur`, `${en ? "$\\mat{\\Lambda}$ given" : "$\\mat{\\Lambda}$ dado"} $${kName}$: ${en ? "same block" : "el mismo bloque"}`],
+    marg: [`${en ? "$\\mat{\\Sigma}$ without" : "$\\mat{\\Sigma}$ sin"} $${kName}$: ${en ? "same block" : "el mismo bloque"}`, `${en ? "$\\mat{\\Lambda}$ without" : "$\\mat{\\Lambda}$ sin"} $${kName}$: Schur`],
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         load('chain');
@@ -194,17 +197,17 @@ export default function PrecisionGraphExplorer() {
         setK('2');
         setPair([0, 2]);
       }}
-      hint="Pulsa un nodo y después otro para crear o quitar la arista entre ellos. Pulsa una celda de una matriz para comparar la correlación marginal con la parcial."
+      hint={en ? "Click one node and then another to add or remove the edge between them. Click a matrix cell to compare marginal and partial correlation." : "Pulsa un nodo y después otro para crear o quitar la arista entre ellos. Pulsa una celda de una matriz para comparar la correlación marginal con la parcial."}
       controls={
         <>
-          <Select label="Grafo" value={preset} options={[...Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: p.label })), ...(preset === 'custom' ? [{ value: 'custom', label: 'Personalizado' }] : [])]} onChange={load} />
+          <Select label={en ? "Graph" : "Grafo"} value={preset} options={[...Object.entries(PRESETS).map(([v, p]) => ({ value: v, label: en ? ({ chain: "Markov chain", star: "Star (X₁ at center)", cycle: "Cycle", tree: "Tree", blocks: "Two groups joined by X₃ and X₄", empty: "No edges (independent)", full: "Complete" } as Record<string, string>)[v] : p.label })), ...(preset === 'custom' ? [{ value: 'custom', label: (en ? "Custom" : 'Personalizado') }] : [])]} onChange={load} />
           <Segmented
-            label="Operación"
+            label={en ? "Operation" : "Operación"}
             value={mode}
             options={[
-              { value: 'joint', label: 'Conjunta' },
-              { value: 'cond', label: `Condicionar en $${kName}$` },
-              { value: 'marg', label: `Marginalizar $${kName}$` },
+              { value: 'joint', label: (en ? "Joint" : 'Conjunta') },
+              { value: 'cond', label: `${en ? "Condition on" : "Condicionar en"} $${kName}$` },
+              { value: 'marg', label: `${en ? "Marginalize" : "Marginalizar"} $${kName}$` },
             ]}
             onChange={(v) => setMode(v as Mode)}
           />
@@ -213,20 +216,20 @@ export default function PrecisionGraphExplorer() {
       }
       readouts={
         <>
-          <Readout label="Ceros de $\mat{\Lambda}$ fuera de la diagonal" value={`${zerosOff(L2)} de ${totalPairs}`} color="var(--viz-1)" emphasis />
-          <Readout label="Ceros de $\mat{\Sigma}$ fuera de la diagonal" value={`${zerosOff(S2)} de ${totalPairs}`} />
-          <Readout label="Aristas nuevas (relleno)" value={String(fill.length)} color="var(--viz-5)" />
-          <Readout label={`Correlación marginal de $X_{${pair[0] + 1}}, X_{${pair[1] + 1}}$`} value={fmtC(margCorr)} />
-          <Readout label={`Correlación parcial dado el resto`} value={fmtC(partCorr)} />
+          <Readout label={en ? "Off-diagonal zeros of $\\mat{\\Lambda}$" : "Ceros de $\\mat{\\Lambda}$ fuera de la diagonal"} value={`${zerosOff(L2)} ${en ? "of" : "de"} ${totalPairs}`} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Off-diagonal zeros of $\\mat{\\Sigma}$" : "Ceros de $\\mat{\\Sigma}$ fuera de la diagonal"} value={`${zerosOff(S2)} ${en ? "of" : "de"} ${totalPairs}`} />
+          <Readout label={en ? "New edges (fill-in)" : "Aristas nuevas (relleno)"} value={String(fill.length)} color="var(--viz-5)" />
+          <Readout label={`${en ? "Marginal correlation of" : "Correlación marginal de"} $X_{${pair[0] + 1}}, X_{${pair[1] + 1}}$`} value={fmtC(margCorr)} />
+          <Readout label={en ? `Partial correlation given the rest` : `Correlación parcial dado el resto`} value={fmtC(partCorr)} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem 0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0, gridColumn: narrow ? '1 / -1' : undefined }}>
           <div style={panelTitle}>
-            <RichText text="Grafo: una arista por cada $\Lambda_{ij} \neq 0$" />
+            <RichText text={en ? "Graph: one edge per $\\Lambda_{ij} \\neq 0$" : "Grafo: una arista por cada $\\Lambda_{ij} \\neq 0$"} />
           </div>
-          <svg viewBox="0 0 300 250" style={{ width: '100%', maxWidth: narrow ? 250 : 340, display: 'block', margin: '0 auto' }} role="group" aria-label="Grafo de independencias condicionales de seis variables">
+          <svg viewBox="0 0 300 250" style={{ width: '100%', maxWidth: narrow ? 250 : 340, display: 'block', margin: '0 auto' }} role="group" aria-label={en ? "Graph of conditional independences among six variables" : "Grafo de independencias condicionales de seis variables"}>
             {pairOk && !shownEdges.some(([i, j]) => key(i, j) === key(pair[0], pair[1])) && (
               <line x1={POS[pair[0]][0]} y1={POS[pair[0]][1]} x2={POS[pair[1]][0]} y2={POS[pair[1]][1]} stroke="var(--ink-3)" strokeWidth={1.4} strokeDasharray="2 4" />
             )}
@@ -257,7 +260,7 @@ export default function PrecisionGraphExplorer() {
               const observed = removed && mode === 'cond';
               const ghost = removed && mode === 'marg';
               return (
-                <g key={i} role="button" tabIndex={0} aria-label={`nodo ${xl(i)}${pending === i ? ' (seleccionado)' : ''}`} onClick={() => clickNode(i)} onKeyDown={(e) => onKey(e, i)} style={{ cursor: 'pointer' }}>
+                <g key={i} role="button" tabIndex={0} aria-label={`${en ? "node" : "nodo"} ${xl(i)}${pending === i ? (en ? ' (selected)' : ' (seleccionado)') : ''}`} onClick={() => clickNode(i)} onKeyDown={(e) => onKey(e, i)} style={{ cursor: 'pointer' }}>
                   {pending === i && <circle cx={p[0]} cy={p[1]} r={24} fill="none" stroke="var(--viz-2)" strokeWidth={2.5} />}
                   <circle cx={p[0]} cy={p[1]} r={18} fill={observed ? 'var(--ink-3)' : 'var(--viz-surface)'} stroke={ghost ? 'var(--ink-3)' : 'var(--ink)'} strokeWidth={ghost ? 1.5 : 2} strokeDasharray={ghost ? '4 3' : undefined} opacity={ghost ? 0.7 : 1} />
                   <text x={p[0]} y={p[1] + 4.5} textAnchor="middle" style={{ fontSize: 13, fontWeight: 600, fontFamily: 'var(--font-sans)', fill: observed ? 'var(--viz-surface)' : ghost ? 'var(--ink-3)' : 'var(--ink)', pointerEvents: 'none' }}>
@@ -268,7 +271,7 @@ export default function PrecisionGraphExplorer() {
             })}
           </svg>
           <div style={{ ...smallNote, textAlign: 'center' }}>
-            <RichText text={mode === 'cond' ? 'Nodo relleno: variable observada. El resto del grafo no cambia.' : mode === 'marg' ? 'Nodo discontinuo: variable integrada. En magenta, las aristas de relleno.' : 'Azul: aristas del grafo. Punteado: el par elegido, si no es arista.'} />
+            <RichText text={mode === 'cond' ? (en ? "Filled node: observed variable. The rest of the graph stays unchanged." : 'Nodo relleno: variable observada. El resto del grafo no cambia.') : mode === 'marg' ? (en ? "Dashed node: integrated variable. Fill-in edges are magenta." : 'Nodo discontinuo: variable integrada. En magenta, las aristas de relleno.') : (en ? "Blue: graph edges. Dotted: the chosen pair if it is not an edge." : 'Azul: aristas del grafo. Punteado: el par elegido, si no es arista.')} />
           </div>
         </div>
         <MatrixHeat M={S2} active={active} kind="cov" pair={pair} onPick={setPair} title={titles[mode][0]} />

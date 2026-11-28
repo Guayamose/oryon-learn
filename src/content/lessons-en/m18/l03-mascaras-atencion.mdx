@@ -1,0 +1,190 @@
+---
+lesson: m18-l03
+status: completa
+summary: "Build causal, padding, and document masks as additive biases before softmax. Study parallel autoregressive training, packed sequences, empty rows, numerical safety, ALiBi, and FlexAttention."
+objectives:
+  - "Construct and combine causal, padding, and document masks using broadcasting."
+  - "Prove that causal attention at position t depends only on earlier inputs and verify it with gradients."
+  - "Explain parallel autoregressive training with shifted targets."
+  - "Diagnose fully masked rows and NaNs and apply numerically safe solutions."
+  - "Express masks and positional biases as additive score biases."
+---
+
+import MaskComposer from '@/widgets/m18/l03/MaskComposer';
+import GradientProbe from '@/widgets/m18/l03/GradientProbe';
+import ParallelTraining from '@/widgets/m18/l03/ParallelTraining';
+
+## See only what is allowed
+
+A language model predicts the next token from the prefix. During training you know the entire sequence and want to calculate all predictions simultaneously, but a position must not query future tokens. The previous lesson's <Ref to="m18.scaled-dot-product-attention">scaled attention</Ref> lets each query see all keys; now we restrict its connections.
+
+<Figure title="Mask composer" interactive caption="Select a sequence and combine causality, padding, documents, and a window. Each row is a query; compare allowed connections with the weights and observe empty rows.">
+  <MaskComposer client:visible locale="en" />
+</Figure>
+
+The figure uses explicit scores $\cos(i-j)$, three lengths, and two documents of three positions. These are not model measurements. Rules are combined by conjunction: a connection survives only if every active rule allows it. To make the edge case visible, padding queries are also masked; the figure returns zeros in their empty rows, which are not probability distributions and must be excluded from the loss.
+
+## A mask is a bias before normalization
+
+For query $i$ and key $j$, let $S_{ij}=\vb{q}_i\T\vb{k}_j/\sqrt{d_k}$. An <Concept id="m18.additive-attention-bias">additive attention bias</Concept> modifies the calculation to $A=\softmax(S+M)$ row-wise. For a Boolean mask, $M_{ij}=0$ if the connection is valid and $-\infty$ if it is forbidden. Provided at least one valid key exists, $e^{-\infty}=0$ and mass is redistributed among the remaining keys.
+
+Multiplying by zero after softmax is insufficient: if a row originally assigns $(0.2,0.3,0.5)$ and you forbid the last key, $(0.2,0.3,0)$ sums to 0.5. Renormalizing over valid keys could reconstruct the mathematical result, but must explicitly handle empty rows and is not equivalent to omitting that renormalization. Before normalization the mask can also be combined with finite biases, for example a distance cost.
+
+The <Concept id="m18.causal-mask">causal mask</Concept> allows $j\le i$ and blocks $j>i$: it is a lower triangular matrix when queries and keys share positions. Index $i$ queries the present and preceding tokens. With a cache or different query and key lengths, absolute indices must be aligned: a rectangular triangular mask without that offset may represent a different causal relation.
+
+## Causality of a layer and a stack
+
+If $q_t$ depends only on $x_t$ and each $k_j,v_j$ only on $x_j$, the output $y_t=\sum_{j\le t}a_{tj}v_j$ depends exclusively on $x_1,\ldots,x_t$. Its scores and softmax denominator also use only those positions. By induction, if every layer is causal and its normalizations and MLP operate per position, its outputs preserve that property; a local residual connection preserves it too. A mask within attention is insufficient if another operation mixes the entire sequence.
+
+<Figure title="Who influences whom?" interactive caption="Choose the output and compare sensitivity to each input. Enable the global mean to introduce leakage despite the causal mask.">
+  <GradientProbe client:visible locale="en" />
+</Figure>
+
+The figure calculates central differences with step $10^{-5}$ for scalar attention and six fixed inputs. Bars are absolute approximate derivatives rounded to three decimals, not a universal proof. Subtracting the mean of the *entire* sequence before attention lets a future input change even earlier representations: the mask cannot undo this leakage. By contrast, normalization over each token's features does not mix positions. The lab verifies causality through perturbations and automatic gradients.
+
+## Parallel predictions and shifted targets
+
+<Ref to="m17.autoregressive-factorization">Autoregressive factorization</Ref> writes $p(x_1,\ldots,x_T)=\prod_t p(x_t\mid x_{<t})$. With <Ref to="m17.teacher-forcing">teacher forcing</Ref>, known inputs are, for example, $(\mathrm{BOS},x_1,\ldots,x_{T-1})$ and targets are $(x_1,\ldots,x_T)$. The causal mask prevents row $t$ from reading later inputs, and the $T$ losses are calculated in parallel. <Concept id="m18.parallel-autoregressive-training">Parallel autoregressive training</Concept> does not remove the sequential dependency of generation, where the next token is not yet known.
+
+<Figure title="T predictions in one pass" interactive caption="Play the schedule: the same fixed probability table is evaluated in two computation orders. Equal losses come from using the same logits, not from different trained RNNs and transformers matching.">
+  <ParallelTraining client:visible locale="en" />
+</Figure>
+
+The figure compares dependency schedules, not times or trained architectures. An RNN computes consecutive sequence states, although its internal products and batch examples may run in parallel. In a transformer, each causal layer computes its positions simultaneously; layers remain sequential with respect to one another. If inputs and targets are not shifted, a position can see exactly the token it is trying to predict and learn a trivial copy.
+
+## Padding, documents, and windows
+
+The <Concept id="m18.padding-mask">padding mask</Concept> prevents a valid query from assigning mass to positions added to equalize batch lengths. Padding queries must also be excluded from the loss. With right padding, a dummy query row may have earlier valid keys, but its output must not be treated as a real prediction. With left padding, blocking padding keys while applying causality can leave the first dummy rows empty.
+
+The <Concept id="m18.sequence-packing-mask">packed-document mask</Concept> lets $i$ read $j$ only when both have the same document ID. Combined with causality it produces triangular blocks; without it, a later document can read text from an earlier one. This can be a deliberate corpus decision, but is not equivalent to training on independent documents. Full equivalence also requires controlling positions, boundary targets, and any operation that mixes documents.
+
+A causal window of size $w$ permits $0\le i-j<w$. ALiBi adds, for a head with positive slope $m_h$, a finite bias $-m_h(i-j)$ at causal positions; by itself it does not replace the mask that prevents seeing the future. [FlexAttention](https://pytorch.org/blog/flexattention/) distinguishes score modifications from a `BlockMask`: the latter can skip completely forbidden blocks. Savings depend on block shape, not only the percentage of forbidden elements.
+
+## Empty rows and numerical types
+
+For a row of only $-\infty$, stable softmax calculates $-\infty-(-\infty)$, an indeterminate operation that produces NaN. The relationship with <Ref to="m09.special-values-subnormals">special values</Ref> and <Ref to="m09.ieee-754-formats">IEEE formats</Ref> matters: $-10^9$ cannot fit as a finite float16 number and may become $-\infty$ or cause a conversion error. Replacing it with the minimum finite value avoids that overflow, but a *complete* row of equal finite values produces a uniform distribution, not a zero row. Even in mixed rows, a finite sentinel is not an absolute mathematical prohibition for arbitrary logits.
+
+One safe policy is to check for valid keys, return zeros for an empty row, and exclude that output from the loss. That zero row must not be called a distribution. If every real query has at least one valid key, another approach is to process only real queries. In any case, do not ignore NaNs with a later average: prevent them or explicitly handle the empty case before normalization.
+
+## Lab: masks and a causality test
+
+This code uses right padding and shape $(B,1,T,T)$, which broadcasts over heads. `doc_ids` assigns a document to each position; padding positions are excluded by length. Dummy query rows are empty by design.
+
+```python run title="Build and combine masks"
+import numpy as np
+def build_mask(lengths, causal=True, doc_ids=None):
+    lengths=np.asarray(lengths)
+    B=len(lengths)
+    T=doc_ids.shape[1] if doc_ids is not None else int(lengths.max(initial=0))
+    i=np.arange(T)[None,:,None]; j=np.arange(T)[None,None,:]
+    ok=(i<lengths[:,None,None]) & (j<lengths[:,None,None])
+    if causal: ok &= (j<=i)
+    if doc_ids is not None: ok &= doc_ids[:,:,None] == doc_ids[:,None,:]
+    return np.where(ok[:,None,:,:], 0., -np.inf)
+docs=np.array([[0,0,0,1,1,1],[0,0,1,1,-1,-1],[0,0,-1,-1,-1,-1]])
+mask=build_mask([6,4,2],True,docs)
+print('forma:',mask.shape,'filas vacías:',np.isneginf(mask).all(axis=-1).sum())
+```
+
+```python run title="Safe softmax and future perturbation"
+def safe_attention(x, bias):
+    s=x @ x.T / np.sqrt(x.shape[-1]) + bias
+    valid=np.isfinite(s).any(axis=-1,keepdims=True)
+    maximum=np.max(np.where(valid,s,0.),axis=-1,keepdims=True)
+    e=np.where(np.isfinite(s),np.exp(np.where(np.isfinite(s),s-maximum,-np.inf)),0.)
+    z=e.sum(axis=-1,keepdims=True)
+    return np.divide(e,z,out=np.zeros_like(e),where=z>0) @ x
+rng=np.random.default_rng(18); x=rng.normal(size=(6,3))
+bias=build_mask([6],True,np.zeros((1,6),int))[0,0]
+y=safe_attention(x,bias); altered=x.copy(); altered[4:]+=10
+yp=safe_attention(altered,bias)
+print('máximo cambio de posiciones 1 a 4:',np.max(np.abs(y[:4]-yp[:4])))
+assert np.allclose(y[:4],yp[:4])
+empty=safe_attention(x, np.full((6,6),-np.inf))
+assert np.isfinite(empty).all() and np.all(empty==0)
+```
+
+## PyTorch and sparse blocks
+
+In `scaled_dot_product_attention`, a Boolean mask `True` means that the connection participates. This convention does not necessarily match other APIs. Compare the triangular mask with `is_causal=True` and verify zero future gradients. The optional FlexAttention block requires Linux, CUDA, Triton, and `torch.compile`; it compares a window implemented by `score_mod` with `BlockMask`, times both after compilation, and validates against SDPA. Mask construction and compilation are excluded from those timings, so they do not describe the cost of one call from scratch.
+
+```python run runtime=local title="SDPA, gradients, and FlexAttention"
+import sys, time
+import torch
+import torch.nn.functional as F
+torch.manual_seed(18)
+device='cuda' if torch.cuda.is_available() else 'cpu'
+x=torch.randn(1,1,6,4,device=device,requires_grad=True)
+tri=torch.ones(6,6,dtype=torch.bool,device=device).tril()
+a=F.scaled_dot_product_attention(x,x,x,attn_mask=tri,dropout_p=0.)
+b=F.scaled_dot_product_attention(x,x,x,is_causal=True,dropout_p=0.)
+assert torch.allclose(a,b,atol=1e-5,rtol=1e-5)
+grad=torch.autograd.grad(a[0,0,2].sum(),x)[0]
+print('error máscaras:',(a-b).abs().max().item(),'gradiente futuro:',grad[0,0,3:].abs().max().item())
+assert torch.allclose(grad[0,0,3:],torch.zeros_like(grad[0,0,3:]))
+if sys.platform.startswith('linux') and torch.cuda.is_available():
+    import triton
+    from torch.nn.attention.flex_attention import flex_attention, create_block_mask
+    T=1024; W=128
+    q=torch.randn(1,4,T,32,device=device); k=torch.randn_like(q); v=torch.randn_like(q)
+    def window(b,h,qi,ki): return (qi>=ki)&(qi-ki<W)
+    def score_mod(score,b,h,qi,ki): return torch.where(window(b,h,qi,ki),score,-float('inf'))
+    block=create_block_mask(window,B=None,H=None,Q_LEN=T,KV_LEN=T,device=device)
+    flex=torch.compile(flex_attention)
+    dense=flex(q,k,v,score_mod=score_mod); sparse=flex(q,k,v,block_mask=block)
+    idx=torch.arange(T,device=device); allowed=(idx[:,None]>=idx[None,:])&((idx[:,None]-idx[None,:])<W)
+    reference=F.scaled_dot_product_attention(q,k,v,attn_mask=allowed,dropout_p=0.)
+    assert torch.allclose(sparse,reference,atol=2e-4,rtol=2e-4)
+    assert torch.allclose(dense,sparse,atol=2e-4,rtol=2e-4)
+    print('error Flex:',(sparse-reference).abs().max().item(),'bloques omitidos (%):',block.sparsity())
+    for label,kw in [('score_mod',dict(score_mod=score_mod)),('block_mask',dict(block_mask=block))]:
+        for _ in range(5): flex(q,k,v,**kw)
+        torch.cuda.synchronize(); start=time.perf_counter()
+        for _ in range(30): flex(q,k,v,**kw)
+        torch.cuda.synchronize(); print(label,'segundos:',(time.perf_counter()-start)/30)
+else:
+    print('FlexAttention compilado requiere el entorno Linux CUDA con Triton.')
+```
+
+The reference run for this lesson was also checked on Linux with CUDA and Triton: a 128-position window over 1024 had maximum error of approximately $2.6\cdot10^{-6}$ against SDPA. `BlockMask.sparsity()` reports 76.5625% skipped blocks in that configuration, compared with 88.2751% forbidden elements. Times depend on GPU, compilation, shape, and workload; repeat the measurement in your environment and count setup cost if the mask is not reused.
+
+## Exercises
+
+<ProofExercise id="causalidad-pila" statement="A stack of causal attention and per-position MLPs is causal." setup="Assume projections, normalization, and residual connections are local to each position." steps={[
+ {prompt:"On which inputs does an attention output at t depend?",options:["On positions up to t, including those participating in the denominator.","On all positions, because softmax sums all logits.","Only on x_t, because the query is local."],answer:0,optionNotes:["The mask excludes future keys from numerator and denominator.","Future positions have zero weight before normalization.","Earlier values can contribute."]},
+ {prompt:"Why is a second layer still causal?",options:["Each input to the second layer up to t depends only on original inputs up to t; local MLP and residual connections do not mix in the future.","Because any normalization preserves causality.","Because softmax is applied twice."],answer:0,optionNotes:["This is the inductive step.","A mean over the entire sequence introduces leakage.","The number of softmax operations does not establish dependencies."]}
+]} conclusion="By induction, the stack does not depend on inputs after t." />
+
+<NumericExercise id="fraccion-causal" question="For T=1024, what fraction of square-matrix entries is allowed by a causal mask that includes the diagonal?" answer={0.50048828125} rtol={1e-8} solution="There are T(T+1)/2 allowed entries out of T²: $(T+1)/(2T)=1025/2048=0.50048828125$. The forbidden fraction is 0.49951171875." />
+
+<NumericExercise id="fraccion-prohibida" question="For the same matrix, what fraction of entries is forbidden and would be calculated unnecessarily if the full dense product were materialized?" answer={0.49951171875} rtol={1e-8} solution="The forbidden fraction is $1-1025/2048=1023/2048=0.49951171875$. A specialized kernel can avoid some of this work; counting entries does not predict time." />
+
+<Quiz id="relleno-perdida" question="How are positions added as padding treated, on both the left and right?" options={["They must not contribute as keys to real queries or as targets to the loss; empty query rows must be handled explicitly.","They are excluded only from the loss: real queries may read them.","They are excluded only from attention: their targets may enter the loss."]} answer={0} optionNotes={["Correct: attention and loss are separate decisions.","Padding values would contaminate the mixture.","The loss would learn to predict dummy positions."]} explanation="Left padding and a causal mask can produce empty rows at the start; target shifting must also remain correct." />
+
+<CodeExercise id="mascara-lote" prompt="Implement build_mask(lengths, causal, doc_ids) for right padding. doc_ids is an array of shape (B,T). Return a bias of shape (B,1,T,T), zero only for real queries and keys in the same document and, when causal is True, j≤i; return -inf elsewhere." starter={`import numpy as np
+def build_mask(lengths, causal, doc_ids):
+    pass`} tests={`import numpy as np
+def test_causal_documentos():
+    d=np.array([[0,0,1,1],[0,0,-1,-1]])
+    m=build_mask([4,2],True,d)
+    assert m is not None and m.shape==(2,1,4,4)
+    assert np.isfinite(m[0,0,1,0]) and np.isneginf(m[0,0,0,1])
+    assert np.isneginf(m[0,0,2,1]) and np.isfinite(m[0,0,3,2])
+    assert np.isneginf(m[1,0,2:,:]).all()
+def test_no_causal_y_vacio():
+    d=np.zeros((1,3),int)
+    assert np.isfinite(build_mask([3],False,d)).all()
+    assert np.isneginf(build_mask([0],True,d)).all()
+`} solution={`import numpy as np
+def build_mask(lengths, causal, doc_ids):
+    lengths=np.asarray(lengths)
+    B,T=doc_ids.shape
+    i=np.arange(T)[None,:,None]; j=np.arange(T)[None,None,:]
+    ok=(i<lengths[:,None,None]) & (j<lengths[:,None,None])
+    ok &= doc_ids[:,:,None] == doc_ids[:,None,:]
+    if causal: ok &= j<=i
+    return np.where(ok[:,None,:,:],0.,-np.inf)`} hints={["First build a Boolean matrix, then convert it to an additive bias.","Add the head axis with size 1."]} />
+
+<Warning>The mask is applied before softmax; a fully forbidden row needs an explicit policy. The finite minimum prevents sentinel overflow, but does not turn a completely masked row into zeros. Remember to exclude padding from the loss and shift targets.</Warning>
+
+<KeyIdea>A mask specifies valid connections and is added to the logits before normalization. Causality of the entire network requires every operation to respect the prefix; padding, documents, and empty rows must be handled in both attention and the loss.</KeyIdea>

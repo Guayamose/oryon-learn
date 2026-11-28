@@ -76,7 +76,8 @@ function runGD(H: [number, number, number], d0: Vec2, eta: number, toBeta: (d: V
   return { path, sub, iters, diverged };
 }
 
-export default function GdConditioning() {
+export default function GdConditioning({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const base = useMemo(() => gdBase(), []);
   const [m, setM] = useState(M_INIT);
@@ -153,8 +154,8 @@ export default function GdConditioning() {
   const rate = Math.max(Math.abs(1 - eta * e.l1), Math.abs(1 - eta * e.l2));
 
   const series = [
-    { name: 'sin estandarizar', color: ROLE.model, points: raw.sub.slice(0, Math.min(shown, raw.sub.length - 1) + 1).map((v, i) => [i, Math.max(v, 1e-12)] as [number, number]) },
-    ...(stdz ? [{ name: 'estandarizado', color: ROLE.e2, points: std.sub.slice(0, Math.min(shown, std.sub.length - 1) + 1).map((v, i) => [i, Math.max(v, 1e-12)] as [number, number]) }] : []),
+    { name: en ? 'unstandardized' : 'sin estandarizar', color: ROLE.model, points: raw.sub.slice(0, Math.min(shown, raw.sub.length - 1) + 1).map((v, i) => [i, Math.max(v, 1e-12)] as [number, number]) },
+    ...(stdz ? [{ name: en ? 'standardized' : 'estandarizado', color: ROLE.e2, points: std.sub.slice(0, Math.min(shown, std.sub.length - 1) + 1).map((v, i) => [i, Math.max(v, 1e-12)] as [number, number]) }] : []),
   ];
   const fmtIters = (r: Run) => (r.diverged ? 'diverge' : r.iters === null ? `> ${MAXIT}` : `${r.iters}`);
 
@@ -166,38 +167,38 @@ export default function GdConditioning() {
   };
 
   const status = raw.diverged
-    ? { tone: 'warn' as const, text: 'Con $\\eta > 2/\\lambda_{\\max}$ la componente de mayor curvatura se multiplica por $\\abs{1 - \\eta\\lambda_{\\max}} > 1$ en cada paso: la trayectoria diverge.' }
+    ? { tone: 'warn' as const, text: en ? 'With $\\eta > 2/\\lambda_{\\max}$ the highest-curvature component is multiplied by $\\abs{1 - \\eta\\lambda_{\\max}} > 1$ each step: the trajectory diverges.' : 'Con $\\eta > 2/\\lambda_{\\max}$ la componente de mayor curvatura se multiplica por $\\abs{1 - \\eta\\lambda_{\\max}} > 1$ en cada paso: la trayectoria diverge.' }
     : kappa > 50
-      ? { tone: 'warn' as const, text: 'Elipses muy alargadas: la tasa la fija la dirección plana del valle, que solo avanza un factor $1 - \\eta\\lambda_{\\min}$ por paso.' }
-      : { tone: 'good' as const, text: 'Elipses casi circulares: todas las direcciones convergen a ritmo parecido.' };
+      ? { tone: 'warn' as const, text: en ? 'Very elongated ellipses: the flat valley direction determines speed, advancing only by a factor $1 - \\eta\\lambda_{\\min}$ per step.' : 'Elipses muy alargadas: la tasa la fija la dirección plana del valle, que solo avanza un factor $1 - \\eta\\lambda_{\\min}$ por paso.' }
+      : { tone: 'good' as const, text: en ? 'Almost circular ellipses: all directions converge at similar rates.' : 'Elipses casi circulares: todas las direcciones convergen a ritmo parecido.' };
 
   return (
     <Widget
       onReset={reset}
-      hint="Aleja la media de $x$ de cero o cambia su escala y mira cómo se alargan las elipses; después activa «Estandarizar»."
+      hint={en ? 'Move the mean of $x$ away from zero or change its scale and watch the ellipses elongate; then enable “Standardize”.' : 'Aleja la media de $x$ de cero o cambia su escala y mira cómo se alargan las elipses; después activa «Estandarizar».'}
       controls={
         <>
-          <Slider label="Media de $x$, $m$" value={m} min={-4} max={4} step={0.1} color={ROLE.e2} onChange={setM} format={(v) => num(v, 1)} />
-          <Slider label="Desviación típica de $x$, $s$" value={s} min={0.25} max={4} step={0.05} color={ROLE.e2} onChange={setS} />
+          <Slider label={en ? 'Mean of $x$, $m$' : 'Media de $x$, $m$'} value={m} min={-4} max={4} step={0.1} color={ROLE.e2} onChange={setM} format={(v) => num(v, 1)} />
+          <Slider label={en ? 'Standard deviation of $x$, $s$' : 'Desviación típica de $x$, $s$'} value={s} min={0.25} max={4} step={0.05} color={ROLE.e2} onChange={setS} />
           <Slider label="$\eta\,\lambda_{\max}/2$" value={c} min={0.05} max={1.1} step={0.01} color={ROLE.model} onChange={setC} />
-          <Toggle label="Estandarizar" checked={stdz} onChange={setStdz} color={ROLE.e2} />
-          <Button onClick={() => { setShown(0); setPlaying(true); }}>Repetir animación</Button>
+          <Toggle label={en ? 'Standardize' : 'Estandarizar'} checked={stdz} onChange={setStdz} color={ROLE.e2} />
+          <Button onClick={() => { setShown(0); setPlaying(true); }}>{en ? 'Replay animation' : 'Repetir animación'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\lambda_{\max}, \lambda_{\min}$ de $\mat{X}\T\mat{X}/n$" value={`${num(e.l1, 3)}, ${num(e.l2, 4)}`} />
-          <Readout label="$\kappa$ sin estandarizar" value={num(kappa, 1)} emphasis />
-          <Readout label="$\eta$ y factor por paso" value={`${num(eta, 4)} y ${num(rate, 4)}`} />
-          <Readout label="Iteraciones hasta $10^{-6}$, sin estandarizar" value={fmtIters(raw)} color={ROLE.model} emphasis />
-          {stdz && <Readout label="Iteraciones, estandarizado ($\kappa = 1$)" value={fmtIters(std)} color={ROLE.e2} emphasis />}
+          <Readout label={en ? '$\\lambda_{\\max}, \\lambda_{\\min}$ of $\\mat{X}\\T\\mat{X}/n$' : '$\\lambda_{\\max}, \\lambda_{\\min}$ de $\\mat{X}\\T\\mat{X}/n$'} value={`${num(e.l1, 3)}, ${num(e.l2, 4)}`} />
+          <Readout label={en ? '$\\kappa$ unstandardized' : '$\\kappa$ sin estandarizar'} value={num(kappa, 1)} emphasis />
+          <Readout label={en ? '$\\eta$ and per-step factor' : '$\\eta$ y factor por paso'} value={`${num(eta, 4)} ${en ? 'and' : 'y'} ${num(rate, 4)}`} />
+          <Readout label={en ? 'Iterations to $10^{-6}$, unstandardized' : 'Iteraciones hasta $10^{-6}$, sin estandarizar'} value={fmtIters(raw)} color={ROLE.model} emphasis />
+          {stdz && <Readout label={en ? 'Iterations, standardized ($\\kappa = 1$)' : 'Iteraciones, estandarizado ($\\kappa = 1$)'} value={fmtIters(std)} color={ROLE.e2} emphasis />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-3, 3.5]} y={[-1.5, 3]} equal={false} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={0.5} xLabel="β₀" yLabel="β₁" ariaLabel="Curvas de nivel de la pérdida cuadrática y trayectorias del descenso por gradiente">
+      <Plot x={[-3, 3.5]} y={[-1.5, 3]} equal={false} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={0.5} xLabel="β₀" yLabel="β₁" ariaLabel={en ? 'Squared-loss contours and gradient descent paths' : 'Curvas de nivel de la pérdida cuadrática y trayectorias del descenso por gradiente'}>
         <Contours f={f} levels={levels} color="var(--ink-3)" width={1} resolution={140} />
         <Curve points={rawShown} color={ROLE.model} width={1.6} />
         {rawShown.slice(0, 40).map((p, i) => (
@@ -211,21 +212,21 @@ export default function GdConditioning() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'curvas de nivel de $L(\\beta_0, \\beta_1)$', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'GD sobre $x$', color: ROLE.model, kind: 'line' },
-            ...(stdz ? [{ label: 'GD sobre $z = (x - m)/s$, devuelto a $\\beta$', color: ROLE.e2, kind: 'line' as const }] : []),
-            { label: 'inicio y $\\hat\\beta$', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'contours of $L(\\beta_0, \\beta_1)$' : 'curvas de nivel de $L(\\beta_0, \\beta_1)$', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'GD on $x$' : 'GD sobre $x$', color: ROLE.model, kind: 'line' },
+            ...(stdz ? [{ label: en ? 'GD on $z = (x - m)/s$, converted back to $\\beta$' : 'GD sobre $z = (x - m)/s$, devuelto a $\\beta$', color: ROLE.e2, kind: 'line' as const }] : []),
+            { label: en ? 'start and $\\hat\\beta$' : 'inicio y $\\hat\\beta$', color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0 0.25rem' }}>
-        <RichText text="Suboptimalidad relativa $(L - L^\star)/(L_0 - L^\star)$, en escala logarítmica" />
+        <RichText text={en ? 'Relative suboptimality $(L - L^\\star)/(L_0 - L^\\star)$, log scale' : 'Suboptimalidad relativa $(L - L^\\star)/(L_0 - L^\\star)$, en escala logarítmica'} />
       </div>
       <LineChart
         series={series}
         height={narrow ? 170 : 190}
         endDots={false}
-        x={{ label: 'iteración', domain: [0, Math.max(10, total)] }}
+        x={{ label: en ? 'iteration' : 'iteración', domain: [0, Math.max(10, total)] }}
         y={{ log: true, domain: [1e-12, Math.max(10, ...series.flatMap((sr) => sr.points.map((p) => p[1])).filter((v) => v < 1e9))] }}
       />
     </Widget>

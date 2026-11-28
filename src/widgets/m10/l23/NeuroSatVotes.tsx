@@ -39,7 +39,8 @@ const verdadero = (i: number) => (i < n ? FINAL[i] : !FINAL[i - n]);
 
 type Color = 'final' | 'voto';
 
-export default function NeuroSatVotes() {
+export default function NeuroSatVotes({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const st = useStepper(T, { interval: 450, startAtEnd: true });
   const [color, setColor] = useState<Color>('final');
   const [pares, setPares] = useState(false);
@@ -74,40 +75,41 @@ export default function NeuroSatVotes() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         st.setPlaying(false);
         st.setStep(T - 1);
         setColor('final');
         setPares(false);
       }}
-      hint="Empiezas en la última iteración. Vuelve a la primera, reproduce y mira cuándo se separan los dos colores: compáralo con el voto medio y las cláusulas incumplidas de abajo."
+      hint={en ? 'You start at the last iteration. Return to the first, play, and see when the colors separate; compare this with the mean vote and unsatisfied clauses below.' : 'Empiezas en la última iteración. Vuelve a la primera, reproduce y mira cuándo se separan los dos colores: compáralo con el voto medio y las cláusulas incumplidas de abajo.'}
       controls={
         <>
-          <Player stepper={st} label={(s) => `iteración ${s + 1} de ${T}`} />
+          <Player locale={locale} stepper={st} label={(s) => `${en ? 'iteration' : 'iteración'} ${s + 1} ${en ? 'of' : 'de'} ${T}`} />
           <Segmented
-            label="Color de cada literal"
+            label={en ? 'Color of each literal' : 'Color de cada literal'}
             value={color}
             options={[
-              { value: 'final', label: 'su valor en la asignación final' },
-              { value: 'voto', label: 'el signo de su voto ahora' },
+              { value: 'final', label: en ? 'its value in the final assignment' : 'su valor en la asignación final' },
+              { value: 'voto', label: en ? 'the sign of its current vote' : 'el signo de su voto ahora' },
             ]}
             onChange={setColor}
           />
-          <Toggle label="Unir cada literal con su complementario" checked={pares} onChange={setPares} />
+          <Toggle label={en ? 'Connect each literal to its complement' : 'Unir cada literal con su complementario'} checked={pares} onChange={setPares} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $t$" value={`${t + 1}`} emphasis />
-          <Readout label="Voto medio (logit de «satisfacible»)" value={num(P.media, 2)} color={VIZ(5)} />
-          <Readout label="Cláusulas incumplidas por la asignación decodificada" value={`${P.insat} de ${CL.length}`} color={VIZ(3)} />
-          <Readout label="Varianza explicada por las 2 componentes" value={pct(P.var[0] + P.var[1], 0)} />
+          <Readout label={en ? 'Iteration $t$' : 'Iteración $t$'} value={`${t + 1}`} emphasis />
+          <Readout label={en ? 'Mean vote (logit of “satisfiable”)' : 'Voto medio (logit de «satisfacible»)'} value={num(P.media, 2)} color={VIZ(5)} />
+          <Readout label={en ? 'Clauses unsatisfied by the decoded assignment' : 'Cláusulas incumplidas por la asignación decodificada'} value={`${P.insat} ${en ? 'of' : 'de'} ${CL.length}`} color={VIZ(3)} />
+          <Readout label={en ? 'Variance explained by the 2 components' : 'Varianza explicada por las 2 componentes'} value={pct(P.var[0] + P.var[1], 0)} />
           <Callout tone={resuelta ? 'good' : 'info'}>
             <RichText
               text={
                 resuelta
-                  ? `Agrupar los 40 vectores en dos grupos ya da una asignación que satisface las ${CL.length} cláusulas (desde la iteración ${PRIMERO}).`
-                  : `Todavía no: la mejor asignación que sale de agrupar los vectores deja ${P.insat} cláusulas sin cumplir.`
+                  ? (en ? `Clustering the 40 vectors into two groups already yields an assignment satisfying all ${CL.length} clauses (since iteration ${PRIMERO}).` : `Agrupar los 40 vectores en dos grupos ya da una asignación que satisface las ${CL.length} cláusulas (desde la iteración ${PRIMERO}).`)
+                  : (en ? `Not yet: the best assignment from clustering leaves ${P.insat} clauses unsatisfied.` : `Todavía no: la mejor asignación que sale de agrupar los vectores deja ${P.insat} cláusulas sin cumplir.`)
               }
             />
           </Callout>
@@ -116,9 +118,9 @@ export default function NeuroSatVotes() {
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-          {`Los ${2 * n} vectores de literales proyectados con PCA (fórmula de SR(${n}) con ${CL.length} cláusulas)`}
+          {en ? `${2 * n} literal vectors projected with PCA (SR(${n}) formula with ${CL.length} clauses)` : `Los ${2 * n} vectores de literales proyectados con PCA (fórmula de SR(${n}) con ${CL.length} cláusulas)`}
         </div>
-        <svg width={W} height={H1} viewBox={`0 0 ${W} ${H1}`} role="img" aria-label="Proyección en dos dimensiones de los vectores de los literales" style={{ display: 'block' }}>
+        <svg width={W} height={H1} viewBox={`0 0 ${W} ${H1}`} role="img" aria-label={en ? 'Two-dimensional projection of literal vectors' : 'Proyección en dos dimensiones de los vectores de los literales'} style={{ display: 'block' }}>
           <rect x={r2(cx)} y={M.t} width={r2(side)} height={r2(side)} fill="none" stroke="var(--viz-grid)" />
           <line x1={r2(xs(0))} x2={r2(xs(0))} y1={M.t} y2={r2(M.t + side)} stroke="var(--viz-grid)" />
           <line x1={r2(cx)} x2={r2(cx + side)} y1={r2(ys(0))} y2={r2(ys(0))} stroke="var(--viz-grid)" />
@@ -128,12 +130,12 @@ export default function NeuroSatVotes() {
             ))}
           {P.p.map(([x, y], i) => (
             <circle key={i} cx={r2(xs(x))} cy={r2(ys(y))} r={narrow ? 4 : 5} fill={i < n ? colorDe(i) : 'var(--viz-surface)'} fillOpacity={0.85} stroke={colorDe(i)} strokeWidth={1.6}>
-              <title>{`${i < n ? '' : '¬'}x${(i % n) + 1}: voto ${num(P.votos[i], 2)}`}</title>
+              <title>{`${i < n ? '' : '¬'}x${(i % n) + 1}: ${en ? 'vote' : 'voto'} ${num(P.votos[i], 2)}`}</title>
             </circle>
           ))}
         </svg>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.15rem 0.25rem' }}>Voto medio (izquierda) y cláusulas incumplidas (derecha) en cada iteración</div>
-        <svg width={W} height={H2} viewBox={`0 0 ${W} ${H2}`} role="img" aria-label="Voto medio y cláusulas incumplidas a lo largo de las iteraciones" style={{ display: 'block' }}>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.15rem 0.25rem' }}>{en ? 'Mean vote (left) and unsatisfied clauses (right) at each iteration' : 'Voto medio (izquierda) y cláusulas incumplidas (derecha) en cada iteración'}</div>
+        <svg width={W} height={H2} viewBox={`0 0 ${W} ${H2}`} role="img" aria-label={en ? 'Mean vote and unsatisfied clauses across iterations' : 'Voto medio y cláusulas incumplidas a lo largo de las iteraciones'} style={{ display: 'block' }}>
           <line x1={B.l} x2={W - B.r} y1={r2(yv(0))} y2={r2(yv(0))} stroke="var(--viz-axis)" />
           {yv.ticks(4).map((v) => (
             <text key={`v${v}`} x={B.l - 5} y={r2(yv(v) + 3.5)} textAnchor="end" fontSize={10} fill="var(--viz-text)">
@@ -151,7 +153,7 @@ export default function NeuroSatVotes() {
             </text>
           ))}
           <text x={r2((B.l + W - B.r) / 2)} y={H2 - 3} textAnchor="middle" fontSize={10.5} fill="var(--viz-text)">
-            iteración
+            {en ? 'iteration' : 'iteración'}
           </text>
           <path d={PASOS.map((q, i) => `${i ? 'L' : 'M'}${r2(xt(i + 1))},${r2(yi(q.insat))}`).join(' ')} fill="none" stroke={VIZ(3)} strokeWidth={1.6} strokeDasharray="4 3" />
           <path d={PASOS.map((q, i) => `${i ? 'L' : 'M'}${r2(xt(i + 1))},${r2(yv(q.media))}`).join(' ')} fill="none" stroke={VIZ(5)} strokeWidth={2} />
@@ -163,11 +165,11 @@ export default function NeuroSatVotes() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: color === 'final' ? 'literal verdadero en la asignación final' : 'voto positivo («satisfacible»)', color: VIZ(8), kind: 'dot' },
-            { label: color === 'final' ? 'literal falso en la asignación final' : 'voto negativo', color: VIZ(1), kind: 'dot' },
-            { label: 'relleno: $x_i$; hueco: $\\neg x_i$', color: 'var(--ink-3)', kind: 'dot' },
-            { label: 'voto medio', color: VIZ(5), kind: 'line' },
-            { label: 'cláusulas incumplidas', color: VIZ(3), kind: 'dash' },
+            { label: color === 'final' ? (en ? 'true literal in final assignment' : 'literal verdadero en la asignación final') : (en ? 'positive vote (“satisfiable”)' : 'voto positivo («satisfacible»)'), color: VIZ(8), kind: 'dot' },
+            { label: color === 'final' ? (en ? 'false literal in final assignment' : 'literal falso en la asignación final') : (en ? 'negative vote' : 'voto negativo'), color: VIZ(1), kind: 'dot' },
+            { label: en ? 'filled: $x_i$; hollow: $\\neg x_i$' : 'relleno: $x_i$; hueco: $\\neg x_i$', color: 'var(--ink-3)', kind: 'dot' },
+            { label: en ? 'mean vote' : 'voto medio', color: VIZ(5), kind: 'line' },
+            { label: en ? 'unsatisfied clauses' : 'cláusulas incumplidas', color: VIZ(3), kind: 'dash' },
           ]}
         />
       </div>

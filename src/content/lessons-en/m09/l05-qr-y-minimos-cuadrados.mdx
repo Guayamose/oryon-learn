@@ -1,0 +1,945 @@
+---
+lesson: m09-l05
+status: completa
+summary: "Orthogonal transformations avoid amplifying errors. Study orthogonalization with Householder reflections and Givens rotations, losses of orthogonality in Gram–Schmidt, implicit Householder QR, updating factorizations with Givens, and rank-deficient least squares with pivoted QR and truncated SVD."
+objectives:
+  - "Implement Householder QR by saving reflectors without forming Q."
+  - "Measure and explain loss of orthogonality in classical, modified and reorthogonalized Gram–Schmidt."
+  - "Solve least squares by QR and SVD, and explain why normal equations square κ."
+  - "Update a QR factorization when adding rows using Givens rotations."
+  - "Determine numerical rank and the minimum-norm solution of a rank-deficient problem."
+---
+
+import HouseholderMirror from '@/widgets/m09/l05/HouseholderMirror';
+import OrthogonalityLoss from '@/widgets/m09/l05/OrthogonalityLoss';
+import NormalEquationsVsQR from '@/widgets/m09/l05/NormalEquationsVsQR';
+import GivensUpdate from '@/widgets/m09/l05/GivensUpdate';
+import RankTolerance from '@/widgets/m09/l05/RankTolerance';
+
+## Motivation: a regression gone wrong
+
+You have 40 measurements of a noisy periodic signal and want to fit a polynomial of moderate degree $p$, between 4 and 12. The independent variable is a date or temperature in $[1, 2]$, so you write the model in powers $1, t, t^2, \dots, t^p$ and solve the <Ref to="m02.least-squares">least-squares</Ref> problem $\min_{\vb{c}}\norm{\mat{X}\vb{c} - \vb{y}}_2$ in the most direct way you know, with the <Ref to="m02.normal-equations">normal equations</Ref> $\mat{X}\T\mat{X}\vb{c} = \mat{X}\T\vb{y}$.
+
+```python run title="A regression gone wrong"
+import numpy as np
+
+rng = np.random.default_rng(1)
+s = np.linspace(0, 1, 40)
+y = np.sin(2 * np.pi * s) + 0.1 * rng.standard_normal(40)
+t = 1 + s                                    # las mismas medidas, con la variable en [1, 2]
+tt = np.linspace(1, 2, 400)
+
+print("grado  kappa(X)  kappa(X)^2  Cholesky  dif. coeficientes  residuo NE / lstsq  distancia curvas")
+for p in range(4, 13):
+    X = np.vander(t, p + 1, increasing=True)    # columnas 1, t, ..., t^p
+    G, h = X.T @ X, X.T @ y
+    try:                                        # según la plataforma, Cholesky lanza un error o devuelve NaN
+        chol = "funciona" if np.all(np.isfinite(np.linalg.cholesky(G))) else "falla"
+    except np.linalg.LinAlgError:
+        chol = "falla"
+    c_ne = np.linalg.solve(G, h)                # ecuaciones normales por eliminación gaussiana
+    c_ls = np.linalg.lstsq(X, y, rcond=None)[0] # LAPACK: SVD
+    k = np.linalg.cond(X)
+    dif = np.linalg.norm(c_ne - c_ls) / np.linalg.norm(c_ls)
+    exceso = np.linalg.norm(X @ c_ne - y) / np.linalg.norm(X @ c_ls - y)
+    dist = np.max(np.abs(np.vander(tt, p + 1, increasing=True) @ (c_ne - c_ls)))
+    print(f"{p:4d}   {k:9.1e}  {k * k:9.1e}   {chol:8s}  {dif:12.1e}        {exceso:12.4f}       {dist:9.1e}")
+print(f"\n1/u = {2.0**53:.1e}")
+```
+
+Read the table from top to bottom. Through degree 6 the solutions agree to at least three digits. At degree 7 coefficients differ by 3 %, and from degree 8 they have **no** digits in common: relative differences are 91 % and then 100 %. At degree 9 two other symptoms appear. Cholesky, which should work for any full-rank $\mat{X}\T\mat{X}$, fails. And the normal-equations residual is 29 % **greater** than that of `lstsq`: this is not another equally good answer to an ill-conditioned problem; the problem has not been solved, because a coefficient vector fits the same data better. The curves, however, differ by at most $0.13$, and much less at other degrees: normal-equation errors lie in directions that barely change the curve over the data, so the failure goes unnoticed if you only look at the graph. (A practical detail: depending on the platform, `np.linalg.cholesky` raises an error or silently returns a matrix with `NaN`; the cell checks both.)
+
+The $\kappa$ columns diagnose the problem. At degree 8, $\kappa_2(\mat{X}) \approx 3\times 10^{9}$ is high but manageable in double precision: a stable algorithm can give about 6 coefficient digits. But normal equations work with $\mat{X}\T\mat{X}$, whose condition number is $\kappa_2(\mat{X})^2 \approx 10^{19}$, a thousand times greater than $1/u \approx 9\times 10^{15}$. By <Ref to="m09.linear-system-sensitivity">linear-system perturbation theory</Ref>, rounding just when forming $\mat{X}\T\mat{X}$ is enough to make the matrix indistinguishable from a singular one; Cholesky completing at degree 8 and failing at degree 9 depends on rounding luck. The threshold is where the table says: coefficients deteriorate as $\kappa^2$ approaches $1/u$ (degree 7) and are lost completely when it exceeds it. In the <Ref to="m09-l03">conditioning</Ref> lesson you saw the same with $t \in [0, 1]$ and degree 12; here degree 8 suffices because the powers of $t \in [1, 2]$ are even more alike.
+
+This lesson gives the full numerical answer. <Ref to="m02.orthogonal-matrix">Orthogonal matrices</Ref> do not amplify errors, making them the tools for stable least-squares, eigenvalue and SVD algorithms. From the linear algebra <Ref to="m02-l09">orthogonality lesson</Ref> you already know Gram–Schmidt, Householder reflectors and Givens rotations. Here we study their floating-point behavior and actual implementation: why classical Gram–Schmidt loses orthogonality in proportion to $\kappa^2$ and modified Gram–Schmidt to $\kappa$, how LAPACK stores reflectors without forming $\mat{Q}$, how to update a factorization when new data arrive, why normal equations square $\kappa$, and what to do with a rank-deficient matrix.
+
+## Why orthogonal transformations are stable
+
+An $\mat{Q}$ matrix with $\mat{Q}\T\mat{Q} = \mat{I}$ preserves the Euclidean norm: $\norm{\mat{Q}\vb{x}}_2^2 = \vb{x}\T\mat{Q}\T\mat{Q}\vb{x} = \norm{\vb{x}}_2^2$. Consequently $\norm{\mat{Q}}_2 = \norm{\mat{Q}\T}_2 = 1$ and $\kappa_2(\mat{Q}) = 1$: an input error $\delta\vb{x}$ emerges with exactly the same norm. Applied to a chain of transformations, this property makes orthogonal algorithms stable.
+
+Compare Gaussian elimination. Each step multiplies by a Gauss transformation $\mat{L}_k = \mat{I} - \boldsymbol{\ell}_k\vb{e}_k\T$, which is not orthogonal: $\norm{\mat{L}_k}$ can be large, and errors in one step are amplified in later steps. That is why <Ref to="m09.gaussian-elimination-error-analysis">Gaussian elimination</Ref> analysis needs the <Ref to="m09.partial-pivoting">growth factor</Ref>, which can reach $2^{n-1}$ with partial pivoting. Orthogonal transformations have no such growth.
+
+<Theorem title="Errors in an orthogonal chain add rather than multiply">
+Let $\mat{Q}_1, \dots, \mat{Q}_k$ be orthogonal and $\mat{P}_j = \mat{Q}_j + \mat{E}_j$ with $\norm{\mat{E}_j}_2 \le \eps$. Then
+
+$$
+\mat{P}_k\cdots\mat{P}_1 = \mat{Q}_k\cdots\mat{Q}_1(\mat{I} + \mat{F}), \qquad \norm{\mat{F}}_2 \le (1 + \eps)^k - 1 = k\eps + \bigO(\eps^2).
+$$
+</Theorem>
+
+<Proof>
+By induction on $k$. For $k = 1$, $\mat{P}_1 = \mat{Q}_1(\mat{I} + \mat{Q}_1\T\mat{E}_1)$ and $\norm{\mat{Q}_1\T\mat{E}_1}_2 = \norm{\mat{E}_1}_2 \le \eps$. Assume the result for $k - 1$ and define $\mat{W} = \mat{Q}_{k-1}\cdots\mat{Q}_1$, which is orthogonal. Then
+
+$$
+\mat{P}_k\mat{P}_{k-1}\cdots\mat{P}_1 = (\mat{Q}_k + \mat{E}_k)\mat{W}(\mat{I} + \mat{F}_{k-1}) = \mat{Q}_k\mat{W}\big(\mat{I} + \mat{W}\T\mat{Q}_k\T\mat{E}_k\mat{W}\big)(\mat{I} + \mat{F}_{k-1}).
+$$
+
+The middle factor has $\norm{\mat{W}\T\mat{Q}_k\T\mat{E}_k\mat{W}}_2 = \norm{\mat{E}_k}_2 \le \eps$, because multiplication by orthogonal matrices preserves the 2-norm. Thus $\mat{I} + \mat{F}_k = (\mat{I} + \mat{G})(\mat{I} + \mat{F}_{k-1})$ with $\norm{\mat{G}}_2 \le \eps$, and $\norm{\mat{F}_k}_2 \le \norm{\mat{G}} + \norm{\mat{F}_{k-1}} + \norm{\mat{G}}\norm{\mat{F}_{k-1}} \le (1 + \eps)(1 + \eps)^{k-1} - 1$.
+</Proof>
+
+The key step is $\norm{\mat{W}\T\mat{Q}_k\T\mat{E}_k\mat{W}} = \norm{\mat{E}_k}$: the error at step $k$ can be moved back to the start of the chain without growing. If the $\mat{Q}_j$ were arbitrary matrices, this would multiply $\norm{\mat{E}_k}$ by $\kappa(\mat{W})$, and with $k$ ill-conditioned factors the bound would be exponential. Applying a Householder reflector in floating point is equivalent, column by column, to multiplying by an $\mat{P}_j$ of this kind with $\eps$ of order $mu$ (Higham, chapter 19), yielding the lesson's central result.
+
+<Theorem title="Householder QR is backward stable">
+Let $\hat{\mat{R}}$ be the triangular factor computed by Householder QR of $\mat{A} \in \R^{m\times n}$, $m \ge n$, in arithmetic with unit roundoff $u$. There is an **exactly** orthogonal matrix $\mat{Q} \in \R^{m\times m}$ such that
+
+$$
+\mat{A} + \Delta\mat{A} = \mat{Q}\hat{\mat{R}}, \qquad \norm{\Delta\vb{a}_j}_2 \le \tilde\gamma_{mn}\norm{\vb{a}_j}_2, \quad j = 1, \dots, n,
+$$
+
+where $\tilde\gamma_{mn} = c\,mn\,u/(1 - c\,mn\,u)$ with $c$ a small constant. Moreover, $\hat{\mat{Q}}$ formed by accumulating the computed reflectors is orthogonal up to error of order $u$ times a small polynomial in $m$ and $n$, regardless of $\kappa(\mat{A})$.
+</Theorem>
+
+This is the theorem in chapter 19 of Higham (2002), and the normwise version of Trefethen and Bau (lecture 16). Three observations: the bound is **columnwise**: each column of $\mat{A}$ is perturbed little relative to its own norm, even if columns have very different scales. The theorem's $\mat{Q}$ is exactly orthogonal, and the computed one is orthogonal to $u$, **independently of $\kappa(\mat{A})$**: Gram–Schmidt does not achieve this. Nor does it say $\hat{\mat{R}}$ is close to the exact $\mat{R}$: if $\mat{A}$ is ill-conditioned, $\hat{\mat{R}}$ may differ greatly entrywise and still be the exact $\mat{R}$ of a nearby matrix. This is pure <Ref to="m09.backward-stability">backward stability</Ref>; final accuracy depends on conditioning of the problem solved with it.
+
+## Gram–Schmidt in floating point
+
+In <Ref to="m02.gram-schmidt">Gram–Schmidt orthogonalization</Ref>, column $k$ is orthogonalized against earlier columns by subtracting its projections. There are three ways to organize these subtractions, identical in exact arithmetic:
+
+- **Classical (CGS):** $r_{jk} = \vb{q}_j\T\vb{a}_k$ for every $j < k$ with the original vector, and $\vb{v}_k = \vb{a}_k - \sum_{j<k} r_{jk}\vb{q}_j$. In matrix form, $\vb{v}_k = (\mat{I} - \mat{Q}_{k-1}\mat{Q}_{k-1}\T)\vb{a}_k$: two matrix-vector products, which parallelize well.
+- **Modified (MGS):** $r_{jk} = \vb{q}_j\T\vb{v}_k^{(j)}$ with the already partially cleaned vector, and $\vb{v}_k^{(j+1)} = \vb{v}_k^{(j)} - r_{jk}\vb{q}_j$. This successively applies projectors $(\mat{I} - \vb{q}_{k-1}\vb{q}_{k-1}\T)\cdots(\mat{I} - \vb{q}_1\vb{q}_1\T)$.
+- **With reorthogonalization (CGS2):** repeat the classical step twice, $\vb{w} = (\mat{I} - \mat{Q}_{k-1}\mat{Q}_{k-1}\T)\vb{a}_k$ and $\vb{v}_k = (\mat{I} - \mat{Q}_{k-1}\mat{Q}_{k-1}\T)\vb{w}$, adding both coefficient sets in $\mat{R}$.
+
+CGS and MGS cost about $2mn^2$ flops; CGS2 costs twice as much. All three give factorizations $\hat{\mat{Q}}\hat{\mat{R}}$ that reconstruct $\mat{A}$ to $u$. They differ in orthogonality of $\hat{\mat{Q}}$: this is <Concept id="m09.gram-schmidt-stability">the stability of classical and modified Gram–Schmidt</Concept>, a quantitative result with precise assumptions.
+
+<Theorem title="Loss of orthogonality in the three variants">
+Let $\mat{A} \in \R^{m\times n}$ have full rank and $\kappa = \kappa_2(\mat{A})$. There are constants $c_i$ depending polynomially on $m$ and $n$ such that, for computed $\hat{\mat{Q}}$:
+
+1. **MGS** (Björck, 1967). If $c_1 u\kappa < 1$, $\ \norm{\mat{I} - \hat{\mat{Q}}\T\hat{\mat{Q}}}_2 \le \dfrac{c_2\,u\kappa}{1 - c_1 u\kappa}$.
+2. **CGS** (Giraud, Langou, Rozložník and van den Eshof, 2005). If $c_3 u\kappa^2 < 1$, $\ \norm{\mat{I} - \hat{\mat{Q}}\T\hat{\mat{Q}}}_2 \le \dfrac{c_4\,u\kappa^2}{1 - c_3 u\kappa^2}$.
+3. **CGS2** (the same authors, 2005). If $c_5 u\kappa < 1$, $\ \norm{\mat{I} - \hat{\mat{Q}}\T\hat{\mat{Q}}}_2 \le c_6\,u$.
+</Theorem>
+
+The assumptions matter: CGS requires $u\kappa^2 \ll 1$, meaning $\mat{A}\T\mat{A}$ must be numerically nonsingular; MGS and CGS2 require only $u\kappa \ll 1$, that $\mat{A}$ have numerical full rank. Outside these assumptions there is no guarantee: in the lab CGS with $\kappa = 10^{10}$ produces vectors that are not orthogonal even to one digit. The previous theorem's Householder bounds assume nothing about $\kappa$. The 2005 paper is in [Numerische Mathematik 101](https://doi.org/10.1007/s00211-005-0615-4).
+
+<Figure title="Loss of orthogonality versus κ" interactive caption="For each $\kappa$, construct $\mat{A} = \mat{U}\diag(\sigma)\mat{V}\T$ of size $60\times 15$ with singular values in geometric progression from 1 to $1/\kappa$, and factor it using all four algorithms in double precision in your browser. On log-log axes, CGS follows guide $u\kappa^2$ (slope 2) until saturation, MGS follows $u\kappa$ (slope 1), and CGS2 and Householder stay at the $u$ floor. Switch to Reconstruction: all four reconstruct $\mat{A}$ to $u$. Under Least squares, with exactly $\vb{b} = \mat{A}\vb{x}$, compare MGS using $\hat{\mat{Q}}\T\vb{b}$ with MGS applied to the augmented matrix $[\mat{A}\ \vb{b}]$.">
+  <OrthogonalityLoss locale="en" client:visible />
+</Figure>
+
+Where does the $\kappa^2$ of CGS come from? The key to Giraud and coauthors' proof is that **the CGS $\hat{\mat{R}}$ is a backward-stable Cholesky factor of $\mat{A}\T\mat{A}$**: $\hat{\mat{R}}\T\hat{\mat{R}} = \mat{A}\T\mat{A} + \mat{E}$ with $\norm{\mat{E}} \le c\,u\norm{\mat{A}}^2$. If also $\mat{A} + \Delta\mat{A} = \hat{\mat{Q}}\hat{\mat{R}}$ with small $\Delta\mat{A}$ (reconstruction is good), then
+
+$$
+\hat{\mat{Q}}\T\hat{\mat{Q}} = \hat{\mat{R}}^{-\mathsf{T}}(\mat{A} + \Delta\mat{A})\T(\mat{A} + \Delta\mat{A})\hat{\mat{R}}^{-1} = \mat{I} - \hat{\mat{R}}^{-\mathsf{T}}\big(\mat{E} - \mat{A}\T\Delta\mat{A} - \Delta\mat{A}\T\mat{A} - \Delta\mat{A}\T\Delta\mat{A}\big)\hat{\mat{R}}^{-1},
+$$
+
+and since $\norm{\hat{\mat{R}}^{-1}}_2 \approx 1/\sigma_{\min}(\mat{A})$, the parenthesized term, of size $u\norm{\mat{A}}^2$, is divided by $\sigma_{\min}^2$: $\norm{\mat{I} - \hat{\mat{Q}}\T\hat{\mat{Q}}} \lesssim c\,u\kappa^2$. In other words, **inside, CGS is a Cholesky factorization of the normal equations**, and inherits their $\kappa^2$. This is not an analogy: the argument is the same as for the failure of normal equations in the motivation.
+
+MGS avoids that mechanism because each projection is computed on the corrected vector, which has lost components introduced by rounding in earlier steps. The clearest analysis is by Björck and Paige (1992, *Loss and recapture of orthogonality in the modified Gram-Schmidt algorithm*, SIAM J. Matrix Anal. Appl.): MGS applied to $\mat{A}$ is **numerically equivalent to Householder QR applied to the augmented matrix** $\begin{bmatrix} \mat{O}_n \\ \mat{A} \end{bmatrix}$, with $n$ rows of zeros above. Two everyday consequences follow:
+
+- **MGS's $\hat{\mat{R}}$ is as good as Householder's**, although its $\hat{\mat{Q}}$ loses orthogonality in proportion to $u\kappa$.
+- **For least squares, do not compute $\hat{\mat{Q}}\T\vb{b}$.** Apply MGS to $[\mat{A}\ \vb{b}]$ and take the last column of $\hat{\mat{R}}$ as $\mat{Q}\T\vb{b}$: the same dot products, but with the progressively cleaned vector. This is backward stable; with $\hat{\mat{Q}}\T\vb{b}$ it is not. The interactive shows this in Least squares mode.
+
+CGS2 is the practical remedy when vectors must be orthogonalized one by one and orthogonality is wanted to $u$: the second pass cleans up what the first left, and a third adds nothing (“twice is enough,” an observation Parlett attributes to Kahan). It costs twice as much as CGS, but its matrix-vector products distribute well across threads and nodes, whereas MGS is inherently sequential within each column. Hence its common use in Arnoldi's process for <Ref to="m09.krylov-subspaces">Krylov methods</Ref>.
+
+## Householder in practice
+
+<Concept id="m09.householder-qr-implementation">Householder QR in practice</Concept> involves three implementation decisions (the destination sign, compact reflector storage and implicit application of $\mat{Q}\T$) that turn the <Ref to="m02.householder-reflection">Householder reflection</Ref> into LAPACK routine `geqrf`.
+
+### A closer look at the sign
+
+To zero all of $\vb{x} \in \R^m$ except its first entry there are two destinations of equal length, $\pm\norm{\vb{x}}\vb{e}_1$, and the reflector uses $\vb{v} = \vb{x} - (\text{destino})$. The remaining entries of $\vb{v}$ are those of $\vb{x}$, copied without error; all arithmetic is in $v_1$. With destination $+\norm{\vb{x}}\vb{e}_1$ and $x_1 > 0$, $v_1 = x_1 - \norm{\vb{x}}$ subtracts nearly equal numbers when $\vb{x}$ is nearly aligned with $\vb{e}_1$. The interactive simulates 11- or 24-bit mantissa arithmetic (float16 and float32), rounding each operation so the phenomenon is visible at larger angles; float64 behaves the same with $u = 2^{-53}$.
+
+<Figure title="The Householder mirror" interactive caption="Left: $\vb{x}$, the two possible destinations, the vector $\vb{v}$ joining the chosen destination to $\vb{x}$, and the mirror perpendicular to $\vb{v}$. Right: a magnified view near $+\norm{\vb{x}}\vb{e}_1$ with different scales on each axis; vertical lines represent numbers representable with $p$ bits. With the naive formula and small $\theta$, $v_1 \approx -\norm{\vb{x}}\theta^2/2$ spans a few grid spacings, and the error in computed $\norm{\vb{x}}$ (up to half a spacing) is comparable to all of $v_1$: the dashed $\hat{\vb{v}}$ points elsewhere. Below, the entry that should vanish, $\abs{(\hat{\mat{H}}\vb{x})_2}/\norm{\vb{x}}$, for all angles (mean of 12 radii): the naive formula follows guide $u/\theta$ down to $\theta \approx \sqrt{u}$ and guide $\theta$ below; the stable and Parlett formulas stay at $u$ or below.">
+  <HouseholderMirror locale="en" client:visible />
+</Figure>
+
+The magnified view shows a detail standard analysis misses. The subtraction $x_1 - \hat\sigma$, with $\hat\sigma$ the computed value of $\norm{\vb{x}}$, is **exact** in floating point when $\hat\sigma/2 \le x_1 \le 2\hat\sigma$ (Sterbenz's lemma from <Ref to="m09.catastrophic-cancellation">catastrophic cancellation</Ref>). Subtraction adds no error: it **reveals** the error already present in $\hat\sigma$. That absolute error, about $u\norm{\vb{x}}$, is small relative to $\norm{\vb{x}}$ but enormous relative to $v_1 \approx -\norm{\vb{x}}\theta^2/2$: relative error in $\hat v_1$ is of order $2u/\theta^2$, and normwise error in $\hat{\vb{v}}$ is $u/\theta$, because $\norm{\vb{v}} \approx \norm{\vb{x}}\theta$. You will prove this in the guided exercise at the end. The entry that should vanish is then about $u\norm{\vb{x}}/\theta$.
+
+The lower graph shows what happens for still smaller angles. When $\norm{\vb{x}}\theta^2/2$ drops below half a grid spacing, that is, when $\theta \lesssim \sqrt{u}$, the computed value is $\hat v_1 = 0$: the computed mirror is the $\vb{e}_1$ axis itself, sending $(x_1, x_2)$ to $(x_1, -x_2)$ and zeroing nothing, and the remaining entry is $\abs{x_2} \approx \norm{\vb{x}}\theta$. The branches $u/\theta$ and $\theta$ cross at $\theta \approx \sqrt{u}$, where error reaches its maximum, about $\sqrt{u}\,\norm{\vb{x}}$. In float64 this is $10^{-8}$: **Householder QR with the naive sign loses half its digits in the worst case**. The interactive starts there: with $p = 11$ ($u = 2^{-11} \approx 4.9\times 10^{-4}$, $\sqrt{u} \approx 0.022$) and $\theta \approx 1.44° = 0.025$ rad, the exact $v_1$, $-5.05\times 10^{-4}$, spans half a grid spacing; the computed one, $-9.77\times 10^{-4}$, spans a full spacing, with 93 % relative error, and the entry that should vanish is $0.023\,\norm{\vb{x}}$, 48 times $u$.
+
+There are two remedies, both in the interactive:
+
+- **Choose destination $-\operatorname{sign}(x_1)\norm{\vb{x}}\vb{e}_1$** so $v_1 = x_1 + \operatorname{sign}(x_1)\norm{\vb{x}}$ is a sum of two numbers with the same sign. LAPACK does this with $\operatorname{sign}(0) = +1$.
+- **Keep the positive destination and rewrite the subtraction**: $v_1 = x_1 - \norm{\vb{x}} = -(x_2^2 + \cdots + x_m^2)/(x_1 + \norm{\vb{x}})$ if $x_1 > 0$. This is Parlett's formula (Golub and Van Loan, section 5.1.3), useful when a positive diagonal of $\mat{R}$ is desired.
+
+### How LAPACK stores reflectors
+
+LAPACK routine `dlarfg` normalizes the reflector so its first entry is 1. Given $\vb{x} = (\alpha, \vb{x}_2)$, it computes
+
+$$
+\beta = -\operatorname{sign}(\alpha)\sqrt{\alpha^2 + \norm{\vb{x}_2}^2}, \qquad \tau = \frac{\beta - \alpha}{\beta}, \qquad \vb{v} = \begin{bmatrix} 1 \\ \vb{x}_2/(\alpha - \beta) \end{bmatrix},
+$$
+
+and $\mat{H} = \mat{I} - \tau\vb{v}\vb{v}\T$ then satisfies $\mat{H}\vb{x} = \beta\vb{e}_1$. Denominator $\alpha - \beta$ is a sum of two numbers with the same sign, so it does not cancel either. Since $\alpha/\beta \in [-1, 0]$, scalar $\tau = 1 - \alpha/\beta$ is always in $[1, 2]$ (it equals $2/\vb{v}\T\vb{v}$, as required for $\mat{H}$ to be orthogonal). If $\vb{x}_2 = \vb{0}$ there is nothing to zero and `dlarfg` returns $\tau = 0$, that is, $\mat{H} = \mat{I}$.
+
+The advantage of $v_1 = 1$ is that it need not be stored. In step $k$, entries $k+1, \dots, m$ of column $k$ are zeroed, leaving exactly enough space for entries $2, \dots, m - k + 1$ of $\vb{v}_k$. The matrix is overwritten as follows, for $m = 5$ and $n = 3$:
+
+$$
+\begin{bmatrix}
+r_{11} & r_{12} & r_{13} \\
+v^{(1)}_2 & r_{22} & r_{23} \\
+v^{(1)}_3 & v^{(2)}_2 & r_{33} \\
+v^{(1)}_4 & v^{(2)}_3 & v^{(3)}_2 \\
+v^{(1)}_5 & v^{(2)}_4 & v^{(3)}_3
+\end{bmatrix}, \qquad \boldsymbol{\tau} = (\tau_1, \tau_2, \tau_3).
+$$
+
+$\mat{R}$ occupies the upper triangle and reflectors the lower: no additional memory except the $n$ scalars $\tau_k$. This is exactly what `np.linalg.qr(A, mode="raw")` returns (transposed, since LAPACK stores by columns), and your lab implementation will reproduce it.
+
+### Apply $\mat{Q}\T$ without forming $\mat{Q}$
+
+With $\mat{Q} = \mat{H}_1\mat{H}_2\cdots\mat{H}_n$, product $\mat{Q}\T\vb{b} = \mat{H}_n\cdots\mat{H}_1\vb{b}$ is computed reflector by reflector. Each $\mat{H}_k$ touches only entries $k, \dots, m$ and costs one dot product and one update:
+
+$$
+\vb{b}_{k:m} \leftarrow \vb{b}_{k:m} - \tau_k\,\vb{v}_k\,(\vb{v}_k\T\vb{b}_{k:m}),
+$$
+
+with $4(m - k + 1)$ flops. In total, $\sum_k 4(m - k + 1) \approx 4mn - 2n^2$ flops and no $m\times m$ matrix in memory. Forming the thin $\mat{Q}$ ($m\times n$) by backward accumulation, $\mat{Q}_1 = \mat{H}_1(\mat{H}_2(\cdots(\mat{H}_n[\mat{I}_n; \mat{0}])))$, costs as much as factorization itself, and forming full $\mat{Q}$ $m\times m$ costs still more and stores $m^2$ numbers: with $m = 10^6$ observations, 8 TB. Least squares needs only $\mat{Q}\T\vb{b}$.
+
+### Cost
+
+<Derivation steps={[
+  { tex: String.raw`\text{paso } k:\ \vb{x} = \mat{A}_{k:m,\,k} \in \R^{m-k+1},\quad \text{bloque restante } \mat{B} = \mat{A}_{k:m,\,k+1:n} \in \R^{(m-k+1)\times(n-k)}`, note: "Step k constructs the reflector for column k and applies it to the rest of the active submatrix." },
+  { tex: String.raw`\vb{w}\T = \vb{v}\T\mat{B}:\ 2(m-k+1)(n-k), \qquad \mat{B} \leftarrow \mat{B} - \tau\vb{v}\vb{w}\T:\ 2(m-k+1)(n-k)`, note: "One vector-matrix product and one rank-1 update, each with a multiplication and addition per block entry. Constructing the reflector costs O(m - k), a lower-order term." },
+  { tex: String.raw`\text{flops} \approx \sum_{k=1}^{n} 4(m-k)(n-k) \approx 4\int_0^n (m-t)(n-t)\,\dd t`, note: "Approximate the sum of a degree-2 polynomial by its integral; the error is of order mn." },
+  { tex: String.raw`= 4\Big(mn^2 - \frac{(m+n)\,n^2}{2} + \frac{n^3}{3}\Big) = 2mn^2 - \frac{2}{3}n^3`, note: "Integrating (m - t)(n - t) = mn - (m + n)t + t²." }
+]} />
+
+If $m \gg n$, $2mn^2$, the same as Gram–Schmidt; if $m = n$, $\tfrac{4}{3}n^3$, twice LU. This is the <Ref to="m09.flop-count">flop count</Ref> needed to compare with normal equations.
+
+<MarginNote label="BLAS-3">As written, the algorithm uses matrix-vector products (BLAS-2), which do not exploit cache. LAPACK groups $b$ reflectors in compact WY form, $\mat{H}_1\cdots\mat{H}_b = \mat{I} - \mat{V}\mat{T}\mat{V}\T$ with triangular $\mat{T}$ $b\times b$ (Schreiber and Van Loan, 1989), and applies them with matrix products. You will see this in the <Ref to="m09.blas-lapack-stack">BLAS and LAPACK stack</Ref>.</MarginNote>
+
+## Updating QR with Givens rotations
+
+A <Ref to="m02.givens-rotation">Givens rotation</Ref> zeros one entry by mixing two rows. For a dense matrix it costs more than Householder, but when the matrix is already almost triangular, zeroing the few remaining entries with rotations costs $\bigO(n^2)$ instead of $\bigO(mn^2)$ for refactorization. This is <Concept id="m09.qr-updating">updating QR factorizations</Concept>.
+
+### Computing the rotation
+
+To zero $b$ against $a$, find $c, s$ with $c^2 + s^2 = 1$ and
+
+$$
+\begin{bmatrix} c & s \\ -s & c \end{bmatrix}\begin{bmatrix} a \\ b \end{bmatrix} = \begin{bmatrix} r \\ 0 \end{bmatrix}, \qquad r = \sqrt{a^2 + b^2}, \quad c = a/r, \quad s = b/r.
+$$
+
+Two numerical details. $r$ is computed with `hypot`, which scales before squaring: $a^2$ overflows in float64 if $\abs{a} > 10^{154}$ even when $r$ easily fits. No angle or trigonometric function is needed: $c$ and $s$ come from division. LAPACK routine `dlartg` does exactly this, taking extra care with $a = 0$ or $b = 0$. Applying the rotation to two rows of length $L$ costs $6L$ flops (four products and two sums per column).
+
+### Adding an observation
+
+Suppose you have the QR of a least-squares problem with $m$ data points and observation $m + 1$ arrives, a row $\vb{a}\T$ with response $\beta$. The trick is to factor the **augmented** matrix $[\mat{A}\ \vb{b}]$: its triangular factor is
+
+$$
+\tilde{\mat{R}} = \begin{bmatrix} \mat{R} & \vb{z} \\ \vb{0}\T & \rho \end{bmatrix}, \qquad \vb{z} = \mat{Q}_1\T\vb{b}, \qquad \rho = \norm{\mat{A}\vb{x}^\star - \vb{b}}_2,
+$$
+
+because the first $n$ columns give the QR of $\mat{A}$, the projected last column is $\mat{Q}_1\T\vb{b}$, and what remains of $\vb{b}$ outside $\col(\mat{A})$ has norm $\rho$, the residual of solution $\vb{x}^\star = \mat{R}^{-1}\vb{z}$. All problem information, whatever $m$, fits in an $(n+1)\times(n+1)$ matrix.
+
+<Theorem title="A row update">
+Let $\tilde{\mat{R}}$ be the triangular factor of $[\mat{A}\ \vb{b}] = \mat{Q}\begin{bmatrix} \tilde{\mat{R}} \\ \mat{0} \end{bmatrix}$. If $\mat{G}$ is the product of the $n + 1$ rotations that zero, left to right, entries of row $\vb{w}\T = [\vb{a}\T\ \beta]$ against the diagonal of $\tilde{\mat{R}}$, so $\mat{G}\begin{bmatrix} \tilde{\mat{R}} \\ \vb{w}\T \end{bmatrix} = \begin{bmatrix} \tilde{\mat{R}}' \\ \vb{0}\T \end{bmatrix}$, then $\tilde{\mat{R}}'$ is the triangular factor of $\begin{bmatrix} \mat{A} & \vb{b} \\ \vb{a}\T & \beta \end{bmatrix}$. The cost is $\sum_{k=1}^{n+1} 6(n + 2 - k) \approx 3n^2$ flops, independent of $m$, and the new residual norm is $\rho' = \sqrt{\rho^2 + \gamma^2}$, where $\gamma$ remains in the new row's final entry before the last rotation.
+</Theorem>
+
+<Proof>
+Write the matrix with the new observation as $\begin{bmatrix} \mat{Q} & \vb{0} \\ \vb{0}\T & 1 \end{bmatrix}\begin{bmatrix} \tilde{\mat{R}} \\ \mat{0} \\ \vb{w}\T \end{bmatrix}$. Moving row $\vb{w}\T$ immediately below $\tilde{\mat{R}}$ and applying $\mat{G}$ are orthogonal transformations, leaving the matrix as (orthogonal) times $\begin{bmatrix} \tilde{\mat{R}}' \\ \mat{0} \end{bmatrix}$: a QR. Rotation $k$ mixes row $k$ of $\tilde{\mat{R}}$, which has zeros in columns $1, \dots, k - 1$, with the new row, which already has them from earlier rotations; it creates no fill and operates only on columns $k, \dots, n + 1$, using $6(n + 2 - k)$ flops. The last rotation acts on pair $(\rho, \gamma)$ in column $n + 1$ and converts it to $(\sqrt{\rho^2 + \gamma^2}, 0)$.
+</Proof>
+
+This is **QR-form recursive least squares**. With forgetting factor $\lambda \in (0, 1]$, multiply $\tilde{\mat{R}}$ by $\sqrt{\lambda}$ before each new observation, and the solution is weighted least squares with weights $\lambda^{t - i}$: the observation $j$ steps ago weighs $\lambda^j$ and effective memory is about $1/(1 - \lambda)$ observations. It is natural for rolling factor regressions in <Ref to="m28.time-series-factor-regression">factor regressions</Ref>, and you implement it in the lab. Classical recursive least squares, which updates $(\mat{A}\T\mat{A})^{-1}$ using Sherman–Morrison, works with the normal-equations matrix and inherits its $\kappa^2$; QR works with $\mat{R}$, whose condition number is $\kappa(\mat{A})$.
+
+### Hessenberg matrices and removing columns or rows
+
+An upper **Hessenberg** matrix has zeros below the first subdiagonal: just one entry to zero per column. Its QR uses $n - 1$ rotations of adjacent rows and $\bigO(n^2)$ flops. This step is repeated in every iteration of the <Ref to="m09.qr-algorithm">QR eigenvalue algorithm</Ref>, which works with Hessenberg matrices.
+
+Removing a column produces a Hessenberg matrix. If column $k$ of $\mat{R}$ is deleted, later columns shift left and each retains an entry below the new diagonal: $n - k$ adjacent-row rotations restore triangular form. Backward variable selection and active-set methods need this operation. Adding a column $\vb{a}$ requires $\mat{Q}\T\vb{a}$, so reflectors or $\mat{Q}$ must be retained; then a reflector or rotations zero its lower part.
+
+Removing a row (for a fixed-size sliding window) is harder. Without $\mat{Q}$, it uses **hyperbolic** rotations, which are not orthogonal and can amplify errors when the removed row strongly influenced the solution; the problem is inherently worse conditioned because removing data can bring the matrix closer to rank deficiency. Björck (1996, chapter 3) analyzes alternatives. In practice either retain $\mat{Q}$ (as `scipy.linalg.qr_delete` does), or use exponential forgetting, which only adds rows.
+
+<Figure title="Givens rotations one by one" interactive caption="Each step applies a Givens rotation to the two highlighted rows and zeros the marked entry. In Add a row, the matrix is $\tilde{\mat{R}}$ for a quadratic regression with 12 observations, $[\mat{A}\ \vb{b}]$ with columns $1, x, x^2$ and $b$, plus a new observation below. Four rotations, whose flop count you can compare with redoing QR on 13 observations, give new coefficients matching QR from scratch, and the bottom-right entry becomes the new residual norm. Also try Hessenberg (one rotation per column) and Remove a column (R without its second column is Hessenberg from there).">
+  <GivensUpdate locale="en" client:visible />
+</Figure>
+
+## Least squares: three algorithms and a bound
+
+Let $\mat{A} \in \R^{m\times n}$ with $m \ge n$ and rank $n$. <Concept id="m09.least-squares-numerics">Numerical least squares</Concept> has three standard algorithms:
+
+| Algorithm | Steps | Flops (leading order) | Order of relative error in $\vb{x}$ (bound) |
+|---|---|---|---|
+| Normal equations | $\mat{G} = \mat{A}\T\mat{A}$, Cholesky $\mat{G} = \mat{L}\mat{L}\T$, two substitutions | $mn^2 + n^3/3$ | $\approx u\kappa^2$ always |
+| Householder QR | $\mat{A} = \mat{Q}\mat{R}$, $\vb{z} = \mat{Q}\T\vb{b}$, $\mat{R}\vb{x} = \vb{z}_{1:n}$ | $2mn^2 - 2n^3/3$ | $\approx u(\kappa + \kappa^2\tan\theta/\eta)$ |
+| SVD | $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T$, $\vb{x} = \mat{V}\mat{\Sigma}^{-1}\mat{U}\T\vb{b}$ | several times QR | like QR, also handles rank deficiency |
+
+For $m \gg n$ normal equations cost half as much as Householder ($\mat{A}\T\mat{A}$ is symmetric, so only half is computed). This is their only advantage; its price is in the last column. To understand it, we need to know how data perturbations affect the problem.
+
+<Theorem title="Least-squares sensitivity">
+Let $\vb{x}$ be the solution, $\vb{y} = \mat{A}\vb{x}$ the projection of $\vb{b}$ onto $\col(\mat{A})$, $\theta \in [0, \pi/2)$ the angle between $\vb{b}$ and $\col(\mat{A})$ (that is, $\cos\theta = \norm{\vb{y}}/\norm{\vb{b}}$), and $\eta = \norm{\mat{A}}\norm{\vb{x}}/\norm{\vb{y}} \in [1, \kappa]$, with $\kappa = \kappa_2(\mat{A})$. Relative 2-norm condition numbers are:
+
+| | with respect to $\vb{b}$ | with respect to $\mat{A}$ |
+|---|---|---|
+| $\vb{y}$ | $\dfrac{1}{\cos\theta}$ | $\dfrac{\kappa}{\cos\theta}$ |
+| $\vb{x}$ | $\dfrac{\kappa}{\eta\cos\theta}$ | $\kappa + \dfrac{\kappa^2\tan\theta}{\eta}$ |
+</Theorem>
+
+This is theorem 18.1 of Trefethen and Bau. The key cell is the bottom right. If the residual is small ($\theta \approx 0$), the problem's condition number is $\approx \kappa$, as for a square system. If not, $\kappa^2$ appears, moderated by $\tan\theta/\eta$: **the problem itself** becomes sensitive to the square of $\kappa$, which no algorithm can avoid. Since Householder QR is backward stable for least squares (Higham, chapter 20; Trefethen and Bau, lecture 19), its error is bounded by a modest multiple of $u$ times that condition number. Normal equations instead solve a system with matrix $\mat{A}\T\mat{A}$, condition number $\kappa^2$, **even when $\theta = 0$**: they lose twice as many digits as QR precisely when unnecessary.
+
+```python run title="Angle θ determines when κ² matters"
+import numpy as np
+import scipy.linalg as sl
+
+def matriz_kappa(m, n, kappa, rng):
+    """A = U diag(sigma) V^T con valores singulares de 1 a 1/kappa en progresión geométrica."""
+    U, _ = np.linalg.qr(rng.standard_normal((m, n)))
+    V, _ = np.linalg.qr(rng.standard_normal((n, n)))
+    return (U * np.logspace(0, -np.log10(kappa), n)) @ V.T
+
+def lstsq_normales(A, b):
+    L = np.linalg.cholesky(A.T @ A)
+    return sl.solve_triangular(L.T, sl.solve_triangular(L, A.T @ b, lower=True))
+
+def lstsq_qr(A, b):
+    Q, R = np.linalg.qr(A)                       # Householder de LAPACK
+    return sl.solve_triangular(R, Q.T @ b)
+
+rng = np.random.default_rng(2)
+m, n, kappa, u = 60, 15, 1e6, 2.0**-53
+A = matriz_kappa(m, n, kappa, rng)
+x = rng.standard_normal(n)
+y = A @ x
+eta = np.linalg.norm(A, 2) * np.linalg.norm(x) / np.linalg.norm(y)
+Qc, _ = np.linalg.qr(A, mode="complete")
+r = Qc[:, n:] @ rng.standard_normal(m - n)
+r /= np.linalg.norm(r)                           # dirección ortogonal a col(A)
+
+E = rng.standard_normal((m, n))
+E *= 1e-10 * np.linalg.norm(A, 2) / np.linalg.norm(E, 2)   # perturbación aleatoria de tamaño relativo 1e-10
+
+print(f"kappa = {kappa:.0e}   eta = {eta:.1f}   kappa u = {kappa * u:.1e}   kappa^2 u = {kappa**2 * u:.1e}")
+print(" tan(theta)   condición teórica   amplificación medida   error QR   error normales")
+for tan in (0, 1e-8, 1e-6, 1e-4, 1e-2, 1):
+    b = y + tan * np.linalg.norm(y) * r          # el residuo de x es exactamente tan(theta) ||y|| r
+    cond = kappa + kappa**2 * tan / eta
+    x_pert = np.linalg.lstsq(A + E, b, rcond=None)[0]
+    amp = np.linalg.norm(x_pert - x) / np.linalg.norm(x) / 1e-10
+    e_qr = np.linalg.norm(lstsq_qr(A, b) - x) / np.linalg.norm(x)
+    e_ne = np.linalg.norm(lstsq_normales(A, b) - x) / np.linalg.norm(x)
+    print(f"{tan:9.0e}      {cond:10.1e}          {amp:10.1e}        {e_qr:8.1e}    {e_ne:8.1e}")
+
+# Läuchli: formar A^T A ya destruye la información
+eps = 1e-8
+L3 = np.array([[1, 1], [eps, 0], [0, eps]])
+print("\nLäuchli, eps = 1e-8:  fl(A^T A) =", (L3.T @ L3).tolist(), "  rango", np.linalg.matrix_rank(L3.T @ L3), " frente a rango(A) =", np.linalg.matrix_rank(L3))
+```
+
+The table separates problem from algorithm. The first two numerical columns concern the **problem**: theoretical conditioning and amplification measured by randomly perturbing $\mat{A}$ by one part in $10^{10}$ and solving with `lstsq`. Random perturbation is not worst-case and amplifies 12 to 14 times less than the bound, but follows exactly the same law: constant ($7\times 10^4$) while $\kappa$ dominates, and proportional to $\tan\theta$ once $\kappa^2\tan\theta/\eta$ exceeds it, which with $\eta \approx 19$ happens near $\tan\theta \approx 2\times 10^{-5}$. With $\tan\theta = 1$, relative data error $10^{-10}$ causes error $0.44$ in $\vb{x}$, whatever the algorithm. The last two columns concern **algorithms** with exact data: QR stays between $1.5\times 10^{-12}$ and $4\times 10^{-12}$ throughout, below $\kappa u \approx 10^{-10}$ (backward stability guarantees a bound, and QR's equivalent perturbation need not point in the worst direction); normal equations give $1.4\times 10^{-5}$ from the first row, the $\kappa^2 u \approx 10^{-4}$ level, although the problem with $\theta = 0$ would justify only $10^{-10}$. They are never more accurate than QR; at best they match in order of magnitude when the residual is so large that $\kappa^2$ governs the problem itself.
+
+The last line is Läuchli's example: $\mat{A} = \begin{bmatrix} 1 & 1 \\ \eps & 0 \\ 0 & \eps \end{bmatrix}$ has rank 2 and $\kappa \approx \sqrt{2}/\eps$, but $\mat{A}\T\mat{A} = \begin{bmatrix} 1 + \eps^2 & 1 \\ 1 & 1 + \eps^2 \end{bmatrix}$ and, with $\eps = 10^{-8}$, $1 + \eps^2$ rounds to 1: the computed matrix is exactly singular. Information was present in the data and lost in the first product. No later algorithm, however good, can recover it.
+
+<Figure title="Normal equations versus QR" interactive caption="The 40 observations from the motivation and least-squares polynomials computed in your browser using normal equations, Householder QR and SVD. Change degree with $t \in [1, 2]$: from degree 7, $\kappa(\mat{X})^2$ approaches $1/u$ and normal-equation coefficients deteriorate; from degree 8 they retain no digits and their residual is no longer minimal, although the curve differs by only hundredths. Switch to $t \in [-1, 1]$: the same polynomials are written in another variable and the exact fit is the same curve, but at degree 9 $\kappa(\mat{X})$ falls from $6\times 10^{10}$ to $10^3$ and all three solutions agree through degree 20. With $t \in [1, 2]$ and degree 15 or higher, $\kappa(\mat{X})$ exceeds $1/u$: the matrix is numerically rank deficient, lstsq's cutoff discards singular values and even QR and SVD disagree.">
+  <NormalEquationsVsQR locale="en" client:visible />
+</Figure>
+
+The interactive shows two separate things. First, the theorem: with the same matrix, normal equations fail where QR does not. Second, $\kappa(\mat{X})$ **depends on how the model is written**. Columns $t^j$ with $t \in [1, 2]$ are nearly parallel (all grow similarly over the interval); centering and scaling the variable to $[-1, 1]$ separates them, and an orthogonal basis such as Chebyshev separates them further. For variables on different scales, the minimum remedy is **column scaling**: a theorem of van der Sluis (1969) says dividing each column by its norm puts $\kappa_2(\mat{A}\mat{D})$ within factor $\sqrt{n}$ of the minimum across diagonal scalings $\mat{D}$. A variable in euros (of order $10^6$) alongside another in unit fractions can multiply $\kappa$ by a factor of order $10^6$ without changing the statistical problem.
+
+## Rank deficiency
+
+If $\mat{A}$ has rank $r < n$, least squares has infinitely many solutions, all those of $\vb{x}_0 + \nullsp(\mat{A})$, and $\mat{R}$ has zeros on its diagonal. In floating point these zeros appear as small numbers, and the question changes from “what is the rank?” to “which singular values are noise?”. The <Ref to="m02.numerical-rank">numerical rank</Ref> at tolerance $\tau$ is the number of singular values greater than $\tau$, and it gives two tools.
+
+### Column-pivoted QR
+
+<Concept id="m09.column-pivoted-qr">Column-pivoted QR</Concept> (Businger and Golub, 1965) selects at each step the remaining column with greatest active-row norm, swaps it into position $k$ and applies the reflector:
+
+$$
+\mat{A}\mat{\Pi} = \mat{Q}\mat{R}, \qquad \abs{r_{11}} \ge \abs{r_{22}} \ge \cdots \ge \abs{r_{nn}}.
+$$
+
+Remaining column norms are updated instead of recomputed, subtracting the square of the entry just moved to row $k$, $\norm{\vb{a}_j^{(k+1)}}^2 = \norm{\vb{a}_j^{(k)}}^2 - r_{kj}^2$, and recomputing when subtraction cancels too much (LAPACK routine `geqp3` does this). Extra cost over unpivoted QR is of order $mn$.
+
+<Theorem title="What the diagonal of R guarantees">
+Let $\mat{A}\mat{\Pi} = \mat{Q}\mat{R}$ be any QR with column permutation, and partition $\mat{R} = \begin{bmatrix} \mat{R}_{11} & \mat{R}_{12} \\ \mat{0} & \mat{R}_{22} \end{bmatrix}$ with $\mat{R}_{11} \in \R^{k\times k}$. Then
+
+$$
+\sigma_{\min}(\mat{R}_{11}) \le \sigma_k(\mat{A}), \qquad \sigma_{k+1}(\mat{A}) \le \norm{\mat{R}_{22}}_2 .
+$$
+</Theorem>
+
+<Proof>
+$\mat{Q}$ and $\mat{\Pi}$ are orthogonal, so $\mat{A}$ and $\mat{R}$ have the same singular values. For the first inequality, the first $k$ columns of $\mat{R}$ form $\begin{bmatrix} \mat{R}_{11} \\ \mat{0} \end{bmatrix}$, with the same singular values as $\mat{R}_{11}$, and removing columns does not increase singular values (interlacing): $\sigma_k(\mat{R}_{11}) \le \sigma_k(\mat{R})$. For the second, zeroing $\mat{R}_{22}$ yields a matrix of rank at most $k$ at distance $\norm{\mat{R}_{22}}_2$ from $\mat{R}$; by the <Ref to="m02.eckart-young-theorem">Eckart–Young theorem</Ref>, no rank-$\le k$ matrix is closer to $\mat{R}$ than $\sigma_{k+1}(\mat{R})$.
+</Proof>
+
+If $\norm{\mat{R}_{22}}$ is small, the matrix is near one of rank $k$; any permutation guarantees that. Pivoting does not guarantee the reverse: that large $\mat{R}_{22}$ or $\abs{r_{kk}}$ implies large $\sigma_{k+1}$. Kahan's matrix is the classic counterexample: with LAPACK column pivoting (and minimal rescaling of its columns, all of norm 1, to break ties), all $\abs{r_{kk}}$ are moderate yet the matrix is nearly singular. You will see it in the lab. Algorithms guarantee both directions (the “strong” rank-revealing QR of Gu and Eisenstat, 1996), but simple pivoting almost never fails in practice, making it the usual inexpensive numerical-rank estimate.
+
+### The minimum-norm solution
+
+With pivoted QR and numerical rank $k$, the most direct solution discards $\mat{R}_{22}$ and solves $\mat{R}_{11}\vb{x}_B = (\mat{Q}\T\vb{b})_{1:k}$, setting the remaining $n - k$ variables to zero. This is the **basic solution**: it uses only $k$ columns of $\mat{A}$, chosen by pivoting. It is not the minimum-norm solution and changes when column scales change.
+
+The solution independent of these choices is the <Ref to="m02.minimum-norm-solution">minimum-norm</Ref> solution $\vb{x}^\dagger = \mat{A}\pinv\vb{b}$, which with SVD $\mat{A} = \sum_i \sigma_i\vb{u}_i\vb{v}_i\T$ and a tolerance gives the **truncated SVD**:
+
+$$
+\vb{x}_k = \sum_{i=1}^{k} \frac{\vb{u}_i\T\vb{b}}{\sigma_i}\,\vb{v}_i, \qquad k = \#\{i : \sigma_i > \tau\,\sigma_1\}.
+$$
+
+This is the heart of <Concept id="m09.rank-deficient-least-squares">rank-deficient least squares</Concept>: the result depends on tolerance, which data should determine. Suppose $\vb{b} = \mat{A}\vb{x}_\star + \delta\vb{e}$, with noise of size $\delta$ per component. Then $\vb{u}_i\T\vb{b} = \sigma_i(\vb{v}_i\T\vb{x}_\star) + \delta\,\vb{u}_i\T\vb{e}$ and
+
+$$
+\vb{x}_k - \vb{x}_\star = \underbrace{\sum_{i=1}^{k}\frac{\delta\,\vb{u}_i\T\vb{e}}{\sigma_i}\vb{v}_i}_{\text{ruido amplificado}} - \underbrace{\sum_{i>k}(\vb{v}_i\T\vb{x}_\star)\,\vb{v}_i}_{\text{sesgo por truncar}} .
+$$
+
+Keeping term $i$ adds noise of size $\delta/\sigma_i$; discarding it loses $\abs{\vb{v}_i\T\vb{x}_\star}$. It is worthwhile to keep it while $\sigma_i$ exceeds $\delta/\abs{\vb{v}_i\T\vb{x}_\star}$, meaning signal $\sigma_i\abs{\vb{v}_i\T\vb{x}_\star}$ exceeds noise $\delta$. The default relative tolerance of `np.linalg.lstsq`, $\eps\max(m, n) \approx 10^{-14}$, is designed for machine rounding, not measurement noise, and if $\delta$ is larger it lets through terms that are merely noise multiplied by $1/\sigma_i$.
+
+<Figure title="Tolerance versus noise" interactive caption="A problem with singular values from 1 to $10^{-12}$ and a true solution with the same component along each $\vb{v}_i$. Left, the Picard plot: $\sigma_i$, coefficients $\abs{\vb{u}_i\T\vb{b}}$, and ratios $\abs{\vb{u}_i\T\vb{b}}/\sigma_i$ entering the solution. While signal dominates, $\abs{\vb{u}_i\T\vb{b}}$ falls with $\sigma_i$ and the ratio stays steady; when $\abs{\vb{u}_i\T\vb{b}}$ hits the noise floor $\delta$, the ratio shoots up. Right, truncated SVD error versus tolerance, with lstsq's default cutoff marked. Start there and raise it until the horizontal line reaches the noise; then change $\delta$ and see how the best cutoff moves.">
+  <RankTolerance locale="en" client:visible />
+</Figure>
+
+Initially $\delta = 10^{-6}$ and tolerance is lstsq's default: all 10 singular values are kept. Since signal in direction $i$ is $\sigma_i/\sqrt{10}$, the last five (with $\sigma_i$ from $2\times 10^{-7}$ to $10^{-12}$) are below noise, and relative solution error is $2.2\times 10^{5}$. A cutoff at the noise level (rank 5) reduces it to $0.72$. It does not reach zero: half the true solution lies in directions hidden by noise, and no algorithm can recover it from these data; the only option is not to invent it. No tolerance fits every problem: the right one depends on $\delta$, so `rcond` requires thought, not just a technical setting. Ridge regularization, covered in <Ref to="m11.ridge-svd-shrinkage">ridge spectral shrinkage</Ref>, replaces the hard cutoff with smooth factor $\sigma_i^2/(\sigma_i^2 + \lambda)$.
+
+## Implementation from scratch
+
+The first lab implements the three Gram–Schmidt variants and Householder QR with reflectors in LAPACK format, and checks that the latter reproduces LAPACK's output.
+
+```python run title="Three Gram–Schmidt variants and Householder"
+import numpy as np
+
+def cgs(A):
+    """Gram-Schmidt clásico: todas las sombras de a_k se calculan con el vector original."""
+    A = np.asarray(A, dtype=float)
+    m, n = A.shape
+    Q, R = np.zeros((m, n)), np.zeros((n, n))
+    for k in range(n):
+        R[:k, k] = Q[:, :k].T @ A[:, k]
+        v = A[:, k] - Q[:, :k] @ R[:k, k]
+        R[k, k] = np.linalg.norm(v)
+        Q[:, k] = v / R[k, k]
+    return Q, R
+
+def mgs(A):
+    """Gram-Schmidt modificado (por filas de R): q_k se resta de todas las columnas en cuanto se conoce."""
+    Q = np.array(A, dtype=float)
+    n = Q.shape[1]
+    R = np.zeros((n, n))
+    for k in range(n):
+        R[k, k] = np.linalg.norm(Q[:, k])
+        Q[:, k] /= R[k, k]
+        R[k, k + 1:] = Q[:, k] @ Q[:, k + 1:]
+        Q[:, k + 1:] -= np.outer(Q[:, k], R[k, k + 1:])
+    return Q, R
+
+def cgs2(A):
+    """Gram-Schmidt clásico con reortogonalización: cada proyección se hace dos veces."""
+    A = np.asarray(A, dtype=float)
+    m, n = A.shape
+    Q, R = np.zeros((m, n)), np.zeros((n, n))
+    for k in range(n):
+        v = A[:, k].copy()
+        for _ in range(2):
+            h = Q[:, :k].T @ v
+            v -= Q[:, :k] @ h
+            R[:k, k] += h
+        R[k, k] = np.linalg.norm(v)
+        Q[:, k] = v / R[k, k]
+    return Q, R
+
+def householder_qr(A):
+    """QR de Householder en el formato de LAPACK (geqrf): R en el triángulo superior y, bajo la
+    diagonal de la columna k, el reflector v_k sin su primera entrada (que vale 1); H_k = I - tau_k v_k v_k^T."""
+    QR = np.array(A, dtype=float)
+    m, n = QR.shape
+    tau = np.zeros(n)
+    for k in range(min(m - 1, n)):
+        alpha, x = QR[k, k], QR[k + 1:, k]
+        sigma = np.linalg.norm(x)
+        if sigma == 0.0:                                     # nada que anular: H_k = I
+            continue
+        beta = -np.copysign(np.hypot(alpha, sigma), alpha)    # destino -sign(x1) ||x|| e1
+        tau[k] = (beta - alpha) / beta
+        QR[k + 1:, k] = x / (alpha - beta)                   # alpha - beta: mismo signo, no cancela
+        QR[k, k] = beta
+        v = QR[k + 1:, k]
+        w = QR[k, k + 1:] + v @ QR[k + 1:, k + 1:]           # w = v^T A[k:, k+1:] con v[0] = 1
+        QR[k, k + 1:] -= tau[k] * w
+        QR[k + 1:, k + 1:] -= tau[k] * np.outer(v, w)
+    return QR, tau
+
+def apply_qt(QR, tau, b):
+    """Q^T b = H_n ... H_1 b sin formar Q: unos 4mn flops."""
+    b = np.array(b, dtype=float)
+    for k in range(len(tau)):
+        if tau[k] != 0.0:
+            v = np.concatenate(([1.0], QR[k + 1:, k]))
+            b[k:] -= tau[k] * v * (v @ b[k:])
+    return b
+
+def form_q(QR, tau):
+    """Q delgada (m x n) por acumulación hacia atrás: Q = H_1 (H_2 (... H_n [I; 0]))."""
+    m, n = QR.shape
+    Q = np.eye(m, n)
+    for k in reversed(range(len(tau))):
+        if tau[k] != 0.0:
+            v = np.concatenate(([1.0], QR[k + 1:, k]))
+            Q[k:, k:] -= tau[k] * np.outer(v, v @ Q[k:, k:])
+    return Q
+
+rng = np.random.default_rng(0)
+A = rng.standard_normal((7, 4))
+QR, tau = householder_qr(A)
+h, tau_lapack = np.linalg.qr(A, mode="raw")                  # LAPACK, en orden de Fortran
+print("mismos reflectores, R y tau que LAPACK:", np.allclose(QR, h.T), np.allclose(tau, tau_lapack))
+print("tau en [1, 2]:", np.round(tau, 4))
+Q, R = form_q(QR, tau), np.triu(QR[:4])
+b = rng.standard_normal(7)
+print(f"||A - QR|| = {np.linalg.norm(A - Q @ R):.1e}   ||I - Q^T Q|| = {np.linalg.norm(np.eye(4) - Q.T @ Q):.1e}")
+print("Q^T b sin formar Q coincide:", np.allclose(apply_qt(QR, tau, b)[:4], Q.T @ b))
+```
+
+The first three functions differ in two lines. In `cgs`, all coefficients of column $k$ come from `A[:, k]`, the original vector; in `mgs` the loop is organized by rows of $\mat{R}$: once $\vb{q}_k$ is normalized, its projection is subtracted from every later column, which reaches its turn already cleared of earlier directions. `householder_qr` reproduces LAPACK's format bit for bit, as comparison with `mode="raw"` confirms, and $\tau_k$ fall in $[1, 2]$ as the formula predicts.
+
+Now the measurement summarizing this section: orthogonality of each $\hat{\mat{Q}}$ against $\kappa$, with the same matrix model as the interactive.
+
+```python run title="Orthogonality versus κ"
+import numpy as np
+import matplotlib.pyplot as plt
+
+def matriz_kappa(m, n, kappa, rng):
+    U, _ = np.linalg.qr(rng.standard_normal((m, n)))
+    V, _ = np.linalg.qr(rng.standard_normal((n, n)))
+    return (U * np.logspace(0, -np.log10(kappa), n)) @ V.T
+
+rng = np.random.default_rng(0)
+m, n, u = 60, 15, 2.0**-53
+I = np.eye(n)
+exps = np.arange(0, 17, 2)
+perdida = {"CGS": [], "MGS": [], "CGS2": [], "Householder": []}
+print(" kappa       CGS       MGS      CGS2   Householder   peor ||A-QR||/||A||")
+for e in exps:
+    A = matriz_kappa(m, n, 10.0**e, rng)
+    QR, tau = householder_qr(A)
+    fact = {"CGS": cgs(A), "MGS": mgs(A), "CGS2": cgs2(A), "Householder": (form_q(QR, tau), np.triu(QR[:n]))}
+    peor = 0.0
+    for nombre, (Q, R) in fact.items():
+        perdida[nombre].append(np.linalg.norm(I - Q.T @ Q, 2))
+        peor = max(peor, np.linalg.norm(A - Q @ R, 2) / np.linalg.norm(A, 2))
+    print(f"1e{e:<4d}" + "".join(f"{perdida[k][-1]:10.1e}" for k in perdida) + f"      {peor:.1e}")
+
+for nombre in ("CGS", "MGS"):
+    p = np.array(perdida[nombre])
+    ok = (p > 1e-14) & (p < 1e-2)                      # tramo entre el suelo u y la saturación
+    print(f"pendiente de {nombre} en escala log-log: {np.polyfit(exps[ok], np.log10(p[ok]), 1)[0]:.2f}")
+
+k = 10.0**exps
+for nombre, marca in zip(perdida, "os^d"):
+    plt.loglog(k, perdida[nombre], marca + "-", label=nombre)
+plt.loglog(k, u * k**2, "k:", label="uκ²")
+plt.loglog(k, u * k, "k--", label="uκ")
+plt.ylim(1e-17, 1e2); plt.xlabel("κ₂(A)"); plt.ylabel("‖I − QᵀQ‖₂"); plt.legend(); plt.show()
+```
+
+The measured slopes match the theorem: $1.86$ for CGS (near 2: the theorem's constant is not uniform across the range) and $1.02$ for MGS. With $\kappa = 10^8$, CGS's $\hat{\mat{Q}}$ has $\norm{\mat{I} - \hat{\mat{Q}}\T\hat{\mat{Q}}} \approx 3\times 10^{-2}$; with $10^{10}$ it is 3, no longer orthogonal to any digit, and beyond that saturates between 3 and 7. MGS retains $2\times 10^{-9}$ with $\kappa = 10^8$, about 8 digits. CGS2 and Householder never exceed $1.1\times 10^{-15}$, even at $\kappa = 10^{16}$, where CGS2's assumptions no longer hold and theory guarantees nothing. The last column is most often forgotten: all four factorizations reconstruct $\mat{A}$ with error of order $u$. Looking only at $\norm{\mat{A} - \hat{\mat{Q}}\hat{\mat{R}}}$ never warns that $\hat{\mat{Q}}$ is not orthogonal.
+
+Finally, least squares with the lesson's algorithms and two library routines, for zero-residual problems where a stable method's error should be of order $u\kappa$.
+
+```python run title="Least squares: six ways"
+import numpy as np
+import scipy.linalg as sl
+
+def lstsq_householder(A, b):
+    QR, tau = householder_qr(A)
+    n = A.shape[1]
+    return sl.solve_triangular(QR[:n], apply_qt(QR, tau, b)[:n])        # solve_triangular mira solo el triángulo superior
+
+def lstsq_mgs(A, b):                     # MGS y después Q^T b con la Q calculada
+    Q, R = mgs(A)
+    return sl.solve_triangular(R, Q.T @ b)
+
+def lstsq_mgs_ampliada(A, b):            # MGS sobre [A b]: la última columna de R es Q^T b
+    n = A.shape[1]
+    _, R = mgs(np.column_stack([A, b]))
+    return sl.solve_triangular(R[:n, :n], R[:n, n])
+
+def lstsq_scipy_qr(A, b):
+    Q, R = sl.qr(A, mode="economic")
+    return sl.solve_triangular(R, Q.T @ b)
+
+metodos = {"normales": lstsq_normales, "MGS, Q^T b": lstsq_mgs, "MGS [A b]": lstsq_mgs_ampliada,
+           "Householder": lstsq_householder, "scipy qr": lstsq_scipy_qr,
+           "np lstsq": lambda A, b: np.linalg.lstsq(A, b, rcond=None)[0]}
+rng = np.random.default_rng(1)
+m, n, u = 60, 15, 2.0**-53
+print("kappa " + "".join(f"{k:>13s}" for k in metodos) + "   u*kappa")
+for e in (2, 4, 6, 8, 10, 12):
+    A = matriz_kappa(m, n, 10.0**e, rng)
+    x = rng.standard_normal(n)
+    b = A @ x                                         # residuo nulo: theta = 0
+    errores = []
+    for f in metodos.values():
+        try:
+            errores.append(np.linalg.norm(f(A, b) - x) / np.linalg.norm(x))
+        except (np.linalg.LinAlgError, ValueError):
+            errores.append(np.nan)                    # Cholesky falla o devuelve NaN
+    print(f"1e{e:<4d}" + "".join(f"{v:13.1e}" for v in errores) + f"   {10.0**e * u:.0e}")
+```
+
+Four of six columns stay below the last, $u\kappa$: Householder (ours), SciPy QR, `lstsq` and MGS applied to $[\mat{A}\ \vb{b}]$. The other two diverge: normal equations have error $\approx 5\times 10^{-2}$ with $\kappa = 10^{8}$ and from $10^{10}$ Cholesky does not even finish (`nan`); MGS with $\hat{\mat{Q}}\T\vb{b}$ is just as bad ($6\times 10^{-2}$ with $\kappa = 10^8$), and with $\kappa = 10^{12}$ gives error $5\times 10^{5}$, no correct digits. The difference between columns two and three is Björck and Paige's result: the same algorithm, the same poorly orthogonal $\hat{\mat{Q}}$, only where $\mat{Q}\T\vb{b}$ is computed changes.
+
+## Lab: online regression and rank deficiency
+
+The second lab applies row updates to a rolling factor regression and studies nearly collinear columns. The series is synthetic with an explicit model: daily asset return is $0.0002 + \beta_t\,f^{\text{mkt}}_t + 0.3\,f^{\text{tam}}_t - 0.2\,f^{\text{val}}_t + \varepsilon_t$, with three independent Gaussian factors and a market beta changing regime halfway through the sample. Regression uses exponential forgetting with $\lambda = 0.98$, an effective memory of about 50 days.
+
+```python run title="Online regression with Givens"
+import numpy as np
+import scipy.linalg as sl
+import matplotlib.pyplot as plt
+
+def givens(a, b):
+    """(c, s, r) con [c s; -s c] [a; b] = [r; 0] y r = hypot(a, b) >= 0."""
+    if b == 0.0:
+        return (1.0, 0.0, a) if a >= 0 else (-1.0, 0.0, -a)
+    r = np.hypot(a, b)
+    return a / r, b / r, r
+
+def anadir_fila(Rt, fila, lam=1.0):
+    """Rt: triangular (n+1) x (n+1) de [A b]. Devuelve la de [sqrt(lam) [A b]; fila]: unos 3n^2 flops."""
+    Rt = np.sqrt(lam) * Rt                         # olvido exponencial
+    w = np.array(fila, dtype=float)
+    for k in range(len(w)):
+        c, s, r = givens(Rt[k, k], w[k])
+        fila_k = Rt[k, k + 1:].copy()
+        Rt[k, k] = r
+        Rt[k, k + 1:] = c * fila_k + s * w[k + 1:]
+        w[k + 1:] = -s * fila_k + c * w[k + 1:]
+        w[k] = 0.0
+    return Rt
+
+def resolver(Rt):
+    """Coeficientes y norma del residuo (ponderado) a partir de la R de [A b]."""
+    n = Rt.shape[0] - 1
+    return sl.solve_triangular(Rt[:n, :n], Rt[:n, n]), abs(Rt[n, n])
+
+rng = np.random.default_rng(7)
+T = 750
+F = rng.standard_normal((T, 3)) * np.array([0.010, 0.006, 0.005])      # mercado, tamaño, valor
+dias = np.arange(T)
+beta_mkt = 0.8 + 0.6 * (dias > 375) + 0.1 * np.sin(dias / 40)
+r = 0.0002 + beta_mkt * F[:, 0] + 0.3 * F[:, 1] - 0.2 * F[:, 2] + 0.004 * rng.standard_normal(T)
+X = np.column_stack([np.ones(T), F])
+lam = 0.98
+
+Rt = np.zeros((5, 5))
+betas, dif = np.full(T, np.nan), 0.0
+for t in range(T):
+    Rt = anadir_fila(Rt, np.append(X[t], r[t]), lam)
+    if t >= 4:
+        coef, rho = resolver(Rt)
+        betas[t] = coef[1]
+        if t % 50 == 0 or t == T - 1:              # comprobación: mínimos cuadrados ponderados desde cero
+            w = np.sqrt(lam ** (t - dias[:t + 1]))
+            ref = np.linalg.lstsq(w[:, None] * X[:t + 1], w * r[:t + 1], rcond=None)[0]
+            dif = max(dif, np.linalg.norm(coef - ref) / np.linalg.norm(ref))
+print(f"máxima diferencia relativa con lstsq rehecho desde cero: {dif:.1e}")
+for t in (300, 450, 700):
+    print(f"t = {t}: beta estimada {betas[t]:.3f}, verdadera {beta_mkt[t]:.3f}")
+
+plt.plot(dias, beta_mkt, color="gray", label="beta verdadera")
+plt.plot(dias, betas, label="estimación en línea (λ = 0.98)")
+plt.ylim(0, 2); plt.xlabel("día"); plt.ylabel("beta de mercado"); plt.legend(); plt.show()
+```
+
+Rotation updates agree with weighted least squares recomputed from scratch to relative $3\times 10^{-15}$, and each step costs the same on day 10 as day 700: the entire state is an $5\times 5$ matrix. The graph shows the statistical tradeoff of forgetting: with 50 days' memory the estimate is noisy (on day 300 it is $0.849$ versus true beta $0.894$) and adapts slowly to the day-376 jump: on day 450 it is still $1.225$ versus $1.303$. A larger $\lambda$ smooths it and slows adaptation. This tradeoff is statistical; the algebra is exact for any $\lambda$.
+
+Now rank deficiency: six variables, two nearly linear combinations of the others, with deviations of size $10^{-6}$ and $10^{-10}$, and responses with noise of size $10^{-3}$.
+
+```python run title="Nearly collinear columns: pivoting, tolerance and Kahan"
+import numpy as np
+import scipy.linalg as sl
+
+rng = np.random.default_rng(3)
+m = 200
+Z = rng.standard_normal((m, 4))
+X = np.column_stack([Z,
+                     0.5 * Z[:, 0] + 0.5 * Z[:, 1] + 1e-6 * rng.standard_normal(m),   # x5 casi (x1 + x2)/2
+                     Z[:, 2] - Z[:, 3] + 1e-10 * rng.standard_normal(m)])           # x6 casi x3 - x4
+beta = np.array([1.0, -1.0, 0.5, 2.0, 0.0, 0.0])
+ruido = 1e-3
+y = X @ beta + ruido * rng.standard_normal(m)
+
+Q, R, piv = sl.qr(X, mode="economic", pivoting=True)
+print("orden de las columnas elegido por el pivoteo (desde 1):", piv + 1)
+print("|r_kk|:            ", np.array2string(np.abs(np.diag(R)), precision=1))
+print("valores singulares:", np.array2string(np.linalg.svd(X, compute_uv=False), precision=1))
+
+def tsvd(X, y, tol):
+    """Solución de norma mínima descartando los sigma_i <= tol * sigma_1."""
+    U, s, Vt = np.linalg.svd(X, full_matrices=False)
+    k = int(np.sum(s > tol * s[0]))
+    return Vt[:k].T @ ((U[:, :k].T @ y) / s[:k]), k
+
+y2 = X @ beta + ruido * rng.standard_normal(m)      # otra realización del ruido
+print("\n tolerancia  rango    ||x||     residuo   cambio de x con otro ruido")
+for tol in (np.finfo(float).eps * m, 1e-12, 1e-8, 1e-5, 1e-2):
+    x1, k = tsvd(X, y, tol)
+    x2, _ = tsvd(X, y2, tol)
+    print(f"{tol:9.1e}    {k}   {np.linalg.norm(x1):9.3g}  {np.linalg.norm(X @ x1 - y):9.4f}   {np.linalg.norm(x1 - x2):9.3g}")
+
+k = 4
+xb = np.zeros(6)
+xb[piv[:k]] = sl.solve_triangular(R[:k, :k], Q[:, :k].T @ y)
+xm, _ = tsvd(X, y, 1e-5)
+print("\nsolución básica (QR pivotada, rango 4):", np.round(xb, 3), f"  norma {np.linalg.norm(xb):.3f}")
+print("solución de norma mínima (SVD):        ", np.round(xm, 3), f"  norma {np.linalg.norm(xm):.3f}")
+
+# la matriz de Kahan: el pivoteo de columnas no ve que es casi singular
+n, c = 90, 0.285
+s_ = np.sqrt(1 - c * c)
+K = np.diag(s_ ** np.arange(n)) @ (np.eye(n) - c * np.triu(np.ones((n, n)), 1))
+K = K @ np.diag((1 - 1e-12) ** np.arange(n))        # rompe los empates de normas: el pivoteo no permuta
+_, RK, pK = sl.qr(K, pivoting=True)
+sK = np.linalg.svd(K, compute_uv=False)
+print(f"\nKahan {n}x{n}: sin permutar: {np.all(pK == np.arange(n))}   min |r_kk| = {np.abs(np.diag(RK)).min():.2e}   sigma_min = {sK[-1]:.2e}")
+```
+
+Read the output from top to bottom:
+
+- **Pivoting reveals rank.** The first four $\abs{r_{kk}}$ are of order 10, and the last two, $1.4\times 10^{-5}$ and $1.3\times 10^{-9}$, are of the order of the two small singular values ($1.2\times 10^{-5}$ and $7.5\times 10^{-10}$). The diagonal of $\mat{R}$ tracks singular values much more cheaply than SVD. Note which columns it leaves last: 5 and 3. It does not identify “the culprits” $x_5, x_6$; it picks one well-conditioned set of four columns among several possibilities.
+- **Default tolerance does not suit noisy data.** With $\eps m \approx 4\times 10^{-14}$ all six singular values are retained and solution norm is $2\times 10^{5}$ (the true norm is $2.5$): noise $10^{-3}$ divided by $\sigma_6 \approx 7.5\times 10^{-10}$. It is unstable: another noise realization changes it by $5\times 10^{5}$. Meanwhile **the residual is the same** in every row, $0.0129$ or $0.013$: it cannot distinguish a sensible solution from an absurd one. With tolerances between $10^{-5}$ and $10^{-2}$, above relative noise, rank is 4 and solution change between realizations is $10^{-4}$.
+- **Basic is not minimum norm.** Both rank-4 solutions fit equally well, but the basic one uses pivot-selected columns and has norm $2.9$; minimum norm spreads weight over collinear columns and has norm $2.3$.
+- **Pivoting can fail.** In Kahan's $90\times 90$ matrix, pivoting makes no swaps and the smallest $\abs{r_{kk}}$ is $2.3\times 10^{-2}$, while $\sigma_{\min} \approx 8.8\times 10^{-12}$. A rule like “rank $= \#\{\abs{r_{kk}} > \tau\}$” would call the matrix full rank and well conditioned. This is deliberately constructed, but remember pivoted QR is a very reliable heuristic, not a two-way theorem.
+
+## In libraries
+
+| Function | What it does |
+|---|---|
+| `np.linalg.qr(A)` | Thin Householder QR (`geqrf` + `orgqr`). `mode="r"` only $\mat{R}$; `mode="complete"` $\mat{Q}$ of $m\times m$; `mode="raw"` reflectors and $\tau$, like your `householder_qr` |
+| `scipy.linalg.qr(A, pivoting=True)` | Column-pivoted QR (`geqp3`); returns permutation as an index vector |
+| `scipy.linalg.qr_multiply(A, c)` | factors and multiplies by $\mat{Q}$ or $\mat{Q}\T$ without forming it |
+| `scipy.linalg.qr_insert`, `qr_delete`, `qr_update` | updates with Givens rotations; need $\mat{Q}$ and $\mat{R}$ |
+| `np.linalg.lstsq(A, b, rcond=None)` | SVD (`gelsd`) with cutoff at $\sigma_i \le$ `rcond` $\cdot\,\sigma_1$; default `rcond` $= \eps\max(m, n)$ |
+| `scipy.linalg.lstsq(A, b, cond, lapack_driver)` | `gelsd` (divide-and-conquer SVD, default), `gelss` (classical SVD) or `gelsy` (pivoted QR with complete orthogonal factorization) |
+
+```python run title="QR and least squares in NumPy and SciPy"
+import numpy as np
+import scipy
+import scipy.linalg as sl
+
+print("NumPy", np.__version__, "  SciPy", scipy.__version__)
+A = np.random.default_rng(0).standard_normal((1000, 5))
+b = np.ones(1000)
+print("formas de np.linalg.qr:", [M.shape for M in np.linalg.qr(A)], " mode='r':", np.linalg.qr(A, mode="r").shape,
+      " mode='raw':", [M.shape for M in np.linalg.qr(A, mode="raw")])
+
+qtb_t, R = sl.qr_multiply(A, b, mode="right")    # devuelve b^T Q (Q delgada) sin formar Q
+Q, _ = np.linalg.qr(A)
+print("qr_multiply da Q^T b sin formar Q:", np.allclose(qtb_t, Q.T @ b))
+
+Qf, Rf = sl.qr(A[:999])                            # Q completa de 999 x 999
+Q2, R2 = sl.qr_insert(Qf, Rf, A[999], 999, which="row")
+print("qr_insert de una fila reproduce A:", np.allclose(Q2 @ R2, A))
+
+# el problema casi colineal del laboratorio: tolerancias y drivers
+x_def, _, rk_def, _ = np.linalg.lstsq(X, y, rcond=None)
+x_tol, _, rk_tol, _ = np.linalg.lstsq(X, y, rcond=1e-5)
+print(f"\nnp.linalg.lstsq por defecto: rango {rk_def}, ||x|| = {np.linalg.norm(x_def):.3g}")
+print(f"np.linalg.lstsq rcond=1e-5:  rango {rk_tol}, ||x|| = {np.linalg.norm(x_tol):.3g}")
+for drv in ("gelsd", "gelss", "gelsy"):
+    x, _, rk, _ = sl.lstsq(X, y, cond=1e-5, lapack_driver=drv)
+    print(f"scipy lstsq {drv}: rango {rk}, distancia a la SVD truncada {np.linalg.norm(x - xm):.1e}")
+```
+
+All three SciPy drivers give the minimum-norm solution at the same tolerance: `gelsd` and `gelss` match truncated SVD to $u$, and `gelsy`, which does not compute singular values, reproduces it to $4\times 10^{-11}$ because its complete orthogonal factorization $\mat{A}\mat{\Pi} = \mat{Q}\begin{bmatrix} \mat{T}_{11} & \mat{0} \\ \mat{0} & \mat{0} \end{bmatrix}\mat{Z}\T$ also yields minimum norm. `gelsy` is usually fastest; `gelsd` most robust. None chooses the tolerance for you.
+
+## Common mistakes
+
+<Warning title="Solving least squares with inv(X.T @ X) @ X.T @ y">
+This combines both drawbacks: it squares $\kappa$ when forming $\mat{X}\T\mat{X}$ and computes an explicit inverse, more expensive and less accurate than solving. Use `np.linalg.lstsq`, `scipy.linalg.lstsq` or QR. If normal equations are really needed (for instance, $m$ is enormous and only $\mat{X}\T\mat{X}$ can be accumulated in blocks), first check $\kappa(\mat{X})^2 u \ll 1$ and use Cholesky, not `inv`.
+</Warning>
+
+<Warning title="Forming Q when you only need Qᵀb">
+`Q, R = np.linalg.qr(X)` followed by `Q.T @ y` works, but forms an unnecessary $m\times n$ matrix at cost comparable to factorization. For least squares, `lstsq` or `scipy.linalg.qr_multiply` apply reflectors directly. Never request `mode="complete"` with large $m$: that is $m^2$ numbers.
+</Warning>
+
+<Warning title="Ignoring column scales">
+A variable in euros (of order $10^6$) alongside another in unit fractions multiplies $\kappa(\mat{X})$ by roughly the scale ratio without changing the model. The same happens when a variable's mean is large compared with its variation, like powers of $t \in [1, 2]$ in the interactive. Center and scale columns before factorization, or use a better-conditioned basis; by van der Sluis's theorem, column normalization puts $\kappa$ within factor $\sqrt{n}$ of the best diagonal scaling.
+</Warning>
+
+<Warning title="Accepting the default rcond with noisy data">
+The default cutoff, $\eps\max(m, n)$, treats everything above machine rounding as information. If data have 3 significant digits, relative singular value $10^{-8}$ is noise amplified $10^5$ times, even if the residual does not reveal it. Choose `rcond` from relative data noise, inspect the Picard plot and compare solutions at several tolerances.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="cifras-normales" title="Digits surviving normal equations" difficulty={1} question="A design matrix has $\kappa_2(\mat{A}) = 10^6$ and the problem's residual is small. You solve least squares with normal equations and Cholesky in float64 ($u \approx 1.1\times 10^{-16}$). At most how many correct decimal digits can you expect in the solution?" answer={4} rtol={0.05} hints={["What is the condition number of the matrix used by normal equations?", String.raw`A stably solved system with condition number $K$ loses about $\log_{10} K$ of float64's 16 digits.`]} solution="Normal equations solve a system with $\mat{A}\T\mat{A}$, whose condition number is $\kappa_2(\mat{A})^2 = 10^{12}$. Expected relative error is of order $\kappa^2 u \approx 10^{12}\cdot 1.1\times 10^{-16} \approx 10^{-4}$: about 4 digits. With QR, since the residual is small, the problem's condition number is $\approx\kappa = 10^6$ and about 10 digits remain." commonMistakes={{ "10": "Those are the digits QR would give: the small-residual problem has condition number κ. Normal equations use κ².", "12": "12 is the exponent of κ², not the remaining digits: 12 of 16 are lost.", "6": "You subtracted 10 digits (16 − 10), as if the condition number were 10¹⁰. It is κ² = 10¹²." }} />
+
+<NumericExercise id="condicion-lstsq" title="Condition number with a residual" difficulty={2} question="In a least-squares problem, $\kappa_2(\mat{A}) = 10^6$, the angle between $\vb{b}$ and $\col(\mat{A})$ satisfies $\tan\theta = 10^{-3}$, and $\eta = \norm{\mat{A}}\norm{\vb{x}}/\norm{\mat{A}\vb{x}} = 10$. What is the relative condition number of $\vb{x}$ with respect to perturbations of $\mat{A}$?" answer={101000000} rtol={0.01} hints={["Use the bottom-right cell in the sensitivity theorem's table.", "There are two terms: one linear in κ and one quadratic, moderated by tan θ and η."]} solution="$\kappa + \kappa^2\tan\theta/\eta = 10^6 + 10^{12}\cdot 10^{-3}/10 = 10^6 + 10^8 = 1.01\times 10^8$. Even though the residual has a small angle ($\theta \approx 0.06°$), the quadratic term dominates: $\tan\theta/\eta$ only needs to exceed $1/\kappa$. QR can be expected to give about $16 - 8 = 8$ digits." commonMistakes={{ "1000000": "That is only the first term, κ; κ² tan θ / η is a hundred times larger.", "1000000000": "You forgot to divide by η = 10.", "1000000000000": "That is κ², the condition number of the normal equations, not the problem." }} />
+
+<Quiz id="cgs-mgs" title="Same numbers, different rounding" difficulty={2} question="Classical and modified Gram–Schmidt produce the same $\mat{Q}$ in exact arithmetic. Why not in floating point?" options={[String.raw`MGS computes each $r_{jk}$ with the corrected vector $\vb{v}_k^{(j)}$, from which earlier components, including those introduced by rounding, have been subtracted; CGS computes all with $\vb{a}_k$ and the identities $\vb{q}_j\T\vb{q}_i = 0$ making the formulas equivalent do not hold for computed $\hat{\vb{q}}$.`, "MGS performs more operations and therefore accumulates less relative error.", String.raw`CGS divides by $r_{kk}$ and MGS does not.`, String.raw`MGS reorthogonalizes each vector twice, like CGS2.`]} answer={0} optionNotes={[String.raw`Correct. Exact equivalence uses $\vb{q}_j\T\vb{v}_k^{(j)} = \vb{q}_j\T\vb{a}_k - \sum_{i<j} r_{ik}\vb{q}_j\T\vb{q}_i$ with $\vb{q}_j\T\vb{q}_i = 0$. With nonorthogonal $\hat{\vb{q}}$, CGS carries forward orthogonality errors of earlier $\hat{\vb{q}}$, while MGS corrects them progressively. Internally CGS behaves like Cholesky of $\mat{A}\T\mat{A}$, hence its $\kappa^2$.`, "They perform exactly the same number of operations, about 2mn² flops. The difference is order and which vector is projected.", String.raw`Both normalize by dividing by $r_{kk} = \norm{\vb{v}_k}$.`, "No: MGS projects each vector against each q_j once. Reorthogonalization is another variant (CGS2), costing twice as much."]} explanation="The difference is not the amount of arithmetic but which quantities are computed: MGS projects the partially cleaned vector, changing orthogonality loss from O(uκ²) to O(uκ)." />
+
+<Quiz id="mgs-minimos" title="MGS for least squares" difficulty={2} question="You computed the QR of $\mat{A}$ with $\kappa_2(\mat{A}) = 10^{9}$ by MGS and want to solve $\min\norm{\mat{A}\vb{x} - \vb{b}}$ with a small residual. What do you do?" options={[String.raw`Compute $\vb{x} = \hat{\mat{R}}^{-1}\hat{\mat{Q}}\T\vb{b}$; MGS's $\hat{\mat{R}}$ is as good as Householder's.`, String.raw`Apply MGS to augmented matrix $[\mat{A}\ \vb{b}]$ and take the last column of its $\hat{\mat{R}}$ as $\mat{Q}\T\vb{b}$.`, String.raw`Reorthogonalize $\hat{\mat{Q}}$ with another MGS pass and use $\hat{\mat{Q}}\T\vb{b}$.`, String.raw`Use normal equations with MGS's $\hat{\mat{R}}$: $\hat{\mat{R}}\T\hat{\mat{R}}\vb{x} = \mat{A}\T\vb{b}$.`]} answer={1} optionNotes={[String.raw`The first half is true, but orthogonality of $\hat{\mat{Q}}$ is at level $u\kappa \approx 10^{-7}$ (about 9 of 16 digits lost) and $\hat{\mat{Q}}\T\vb{b}$ is not $\mat{Q}\T\vb{b}$: error grows like $u\kappa^2$, here of order 100. In the lab, with $\kappa = 10^{10}$, error is $3.6\times 10^{2}$.`, String.raw`Correct. This follows from Björck and Paige's equivalence: MGS on $[\mat{A}\ \vb{b}]$ is Householder on an augmented matrix, and the resulting method is backward stable.`, String.raw`Orthogonality of $\hat{\mat{Q}}$ would be restored, but the new $\hat{\mat{Q}}$ no longer corresponds to your $\hat{\mat{R}}$ ($\mat{A} \neq \hat{\mat{Q}}_{\text{nueva}}\hat{\mat{R}}$), so $\hat{\mat{R}}$ also needs correction. This is costly and not the usual approach.`, String.raw`These are the “seminormal equations”. They avoid forming $\mat{A}\T\mat{A}$, but error still scales with $\kappa^2$ without a refinement step; they are not the direct stable approach.`]} explanation="With MGS, obtain $\mat{Q}\T\vb{b}$ by treating $\vb{b}$ as another column: the same dot products as $\hat{\mat{Q}}\T\vb{b}$, but on the progressively cleaned vector." />
+
+<Quiz id="tolerancia-ruido" title="Which tolerance?" difficulty={2} question="You fit a linear model with 5 variables to $m = 200$ measurements with about 4 significant digits (relative error $\approx 10^{-4}$). The design matrix's relative singular values, $\sigma_i/\sigma_1$, are $1,\ 0.3,\ 2\times 10^{-2},\ 3\times 10^{-7},\ 10^{-13}$. What rank would you use for the minimum-norm solution?" options={["5: all singular values exceed lstsq's default cutoff.", "4: 10⁻¹³ is rounding noise; the rest is information.", "3: values below relative data noise only amplify noise.", "1: keep only the dominant direction."]} answer={2} optionNotes={[String.raw`The default cutoff is $\eps\max(m, n) = 200\,\eps \approx 4\times 10^{-14}$, below $10^{-13}$, and is designed for machine rounding. With 4-digit data, the $10^{-13}$ term multiplies noise by $10^{13}$.`, String.raw`$3\times 10^{-7}$ is also far below relative noise $10^{-4}$: keeping it multiplies noise in that direction by about $3\times 10^{6}$.`, String.raw`Correct. $2\times 10^{-2}$ is above $10^{-4}$ and retained; $3\times 10^{-7}$ and $10^{-13}$ are below. If the true solution had a large fourth-direction component there would be bias, but the data cannot estimate it.`, String.raw`Discarding $0.3$ and $2\times 10^{-2}$, far above noise, introduces large bias without gain: those directions are well determined by the data.`]} explanation="A rule of thumb: retain directions whose signal exceeds noise. With true-solution components of comparable size, cut where σᵢ/σ₁ crosses relative data noise." />
+
+<Quiz id="cuando-normales" title="When are normal equations reasonable?" difficulty={3} question="In which case is it reasonable to solve least squares with normal equations and float64 Cholesky?" options={[String.raw`$m = 10^8$ observations arriving in blocks, $n = 20$ standardized variables with $\kappa_2(\mat{A}) \approx 30$, and only $\mat{A}\T\mat{A}$ and $\mat{A}\T\vb{b}$ can be accumulated.`, String.raw`Degree-15 polynomial regression in $t \in [0, 1]$ using monomials, because the residual is large and the problem is already governed by $\kappa^2$.`, String.raw`Any problem where Cholesky finishes without error: if $\mat{A}\T\mat{A}$ is positive definite in float64 the solution is reliable.`, String.raw`A problem with $\kappa_2(\mat{A}) = 10^{9}$ and zero residual, because when $\theta = 0$ normal equations also have condition number $\kappa$.`]} answer={0} optionNotes={[String.raw`Correct. $\kappa^2 u \approx 10^{-13}$: about 3 of 16 digits are lost, and in exchange the algorithm uses one pass, parallelizes trivially and costs half as much. For well-conditioned matrices it is legitimate and used in many large-scale regression systems.`, String.raw`At degree 15 on $[0, 1]$, $\kappa \approx 10^{11}$ and $\kappa^2 \approx 10^{22} \gg 1/u$: Cholesky fails. A large residual gives the problem a $\kappa^2\tan\theta/\eta$ term moderated by $\tan\theta/\eta$; normal equations suffer the full $\kappa^2$.`, String.raw`Cholesky completing only says $\kappa^2$ does not greatly exceed $1/u$. With $\kappa^2 u = 10^{-2}$ it finishes but the solution has only 2 digits.`, String.raw`The reverse: with $\theta = 0$ the problem has condition number $\kappa$, but normal equations still solve a system with $\kappa^2 = 10^{18} > 1/u$. This is exactly when they lose most.`]} explanation="Normal equations cost half as much and accumulate in blocks; their price is κ². If κ²u is small enough for your accuracy requirement, they are reasonable." />
+
+<ProofExercise id="signo-householder" title="The reflector's sign" difficulty={3} statement="Let $\vb{x} \in \R^m$ with $x_1 > 0$, $\sigma = \norm{\vb{x}}$ and $\theta$ the angle between $\vb{x}$ and $\vb{e}_1$. Suppose $\sigma$ is computed as $\hat\sigma = \sigma(1 + \delta_1)$, $\abs{\delta_1} \le cu$, and each addition or subtraction introduces a factor $(1 + \delta)$ with $\abs{\delta} \le u$. With $\vb{v} = \vb{x} - \alpha\vb{e}_1$, destination $\alpha = +\sigma$ gives $\hat v_1$ relative error of order $2cu/\theta^2$ for small $\theta$, while destination $\alpha = -\sigma$ bounds it by $(c + 1)u + \bigO(u^2)$." setup="Only $v_1$ involves arithmetic: $v_i = x_i$ for $i \ge 2$ are copied exactly. Write $x_1 = \sigma\cos\theta$." steps={[
+  { prompt: String.raw`What is exact $v_1$ with $\alpha = +\sigma$?`, options: [String.raw`$v_1 = \sigma(\cos\theta - 1) = -2\sigma\sin^2(\theta/2) \approx -\sigma\theta^2/2$.`, String.raw`$v_1 = \sigma\cos\theta \approx \sigma$.`, String.raw`$v_1 = -\sigma\sin\theta \approx -\sigma\theta$.`], answer: 0, optionNotes: [String.raw`Correct: it is much smaller than the two subtracted numbers, of size $\sigma\theta^2/2$.`, String.raw`That is $x_1$; subtract $\alpha = \sigma$.`, String.raw`$\sigma\sin\theta$ is the norm of the remaining components, $\norm{(x_2, \dots, x_m)}$, not $v_1$. Thus $\norm{\vb{v}} \approx \sigma\theta$, but $v_1$ is order $\theta^2$.`] },
+  { prompt: String.raw`You compute $\hat v_1 = \operatorname{fl}(x_1 - \hat\sigma)$. Where does error come from?`, options: [String.raw`From $\hat\sigma$: $\hat v_1 = (x_1 - \sigma - \sigma\delta_1)(1 + \delta_2)$, and term $\sigma\delta_1$, of size up to $c\,u\,\sigma$, does not get small even when $v_1$ does. Relative error is $\le cu\,\sigma/\abs{v_1} + u + \bigO(u^2) \approx 2cu/\theta^2$.`, String.raw`From subtraction: subtracting nearby numbers introduces large relative error in the operation itself.`, String.raw`From $x_1$, rounded to working precision.`], answer: 0, optionNotes: [String.raw`Correct. In fact if $\hat\sigma/2 \le x_1 \le 2\hat\sigma$, Sterbenz's lemma says subtraction is exact ($\delta_2 = 0$): cancellation adds no error, it reveals the error already in $\hat\sigma$.`, String.raw`Floating-point subtraction has relative error $\le u$ relative to its exact result, and with such close operands is even exact (Sterbenz). The problem is that one operand already had absolute error $\sim u\sigma$.`, String.raw`$x_1$ is input: the statement treats $\vb{x}$ as exact. Even if originally erroneous, algorithm analysis treats data as given.`] },
+  { prompt: String.raw`With $\alpha = -\sigma$, how is error in $\hat v_1 = \operatorname{fl}(x_1 + \hat\sigma)$ bounded?`, options: [String.raw`$\hat v_1 = (x_1 + \sigma + \sigma\delta_1)(1 + \delta_2)$ and, since $x_1 > 0$, $v_1 = x_1 + \sigma \ge \sigma$; hence $\abs{\hat v_1 - v_1} \le \sigma\abs{\delta_1} + \abs{v_1}u + \bigO(u^2) \le ((c + 1)u + \bigO(u^2))\abs{v_1}$.`, String.raw`As before: $\abs{\hat v_1 - v_1}/\abs{v_1} \le cu\sigma/\abs{v_1} + u$, which is large.`, String.raw`It cannot be bounded without knowing $\theta$.`], answer: 0, optionNotes: [String.raw`Correct: absolute error is the same, $\sim cu\sigma$, but now divided by $\abs{v_1} \ge \sigma$ instead of $\sigma\theta^2/2$.`, String.raw`The expression is the same but no longer large: $\sigma/\abs{v_1} \le 1$ because both summands have the same sign.`, String.raw`The bound $(c + 1)u$ is uniform in $\theta$: it holds for any $\vb{x}$ with $x_1 > 0$ (and by symmetry with $x_1 < 0$ and $\alpha = +\sigma$).`] },
+  { prompt: String.raw`What happens to normwise relative error of $\hat{\vb{v}}$?`, options: [String.raw`Since only $v_1$ has error, $\norm{\hat{\vb{v}} - \vb{v}}/\norm{\vb{v}} = \abs{\hat v_1 - v_1}/\norm{\vb{v}}$. With $\alpha = +\sigma$, $\norm{\vb{v}} = 2\sigma\sin(\theta/2) \approx \sigma\theta$ and error is $\approx cu/\theta$; with $\alpha = -\sigma$, $\norm{\vb{v}} \ge \sigma$ and it is $\le (c + 1)u$.`, String.raw`It equals that of $\hat v_1$, $2cu/\theta^2$, in both cases.`, String.raw`It is always of order $u$, because the other components are exact.`], answer: 0, optionNotes: [String.raw`Correct. This is the interactive's $u/\theta$ guide: the computed mirror direction deviates by an angle of that order, and the entry that should vanish remains $\sim u\sigma/\theta$ instead of $\sim u\sigma$.`, String.raw`Normwise, $v_1$ error is compared with $\norm{\vb{v}} \approx \sigma\theta$, much larger than $\abs{v_1} \approx \sigma\theta^2/2$: normwise error is smaller than componentwise error, $u/\theta$ versus $u/\theta^2$.`, String.raw`Exact remaining components do not compensate: $\norm{\vb{v}} \approx \sigma\theta$ is small, and absolute error $cu\sigma$ in $v_1$ is large relative to it.`] }
+]} conclusion="With the same-sign destination as $x_1$, relative error of $\hat{\vb{v}}$ is of order $u/\theta$ and grows without bound as $\vb{x}$ aligns with $\vb{e}_1$; with the opposite sign it is bounded by $(c + 1)u$ for every $\vb{x}$. Hence LAPACK uses $\beta = -\operatorname{sign}(x_1)\norm{\vb{x}}$." />
+
+<CodeExercise id="householder-compacto" title="Householder without forming Q" difficulty={3} prompt="Implement `householder_qr(A)` returning `(V, R)`: `V` is an $m\times n$ matrix whose column $k$ is the **unit** vector $\vb{v}_k$ of reflector $\mat{H}_k = \mat{I} - 2\vb{v}_k\vb{v}_k\T$ (with zeros before entry $k$), and `R` is the $n\times n$ upper triangular factor. Also implement `apply_qt(V, b)` returning $\mat{Q}\T\vb{b} = \mat{H}_n\cdots\mat{H}_1\vb{b}$ (a vector of length $m$) without forming $\mat{Q}$. Handle the sign and $x_1 = 0$ carefully. Assume $m \ge n$." starter={`import numpy as np
+
+def householder_qr(A):
+    A = np.array(A, dtype=float)
+    m, n = A.shape
+    V = np.zeros((m, n))
+    # tu código: para cada k, el reflector de A[k:, k] y su aplicación a A[k:, k:]
+    R = np.triu(A[:n])
+    return V, R
+
+def apply_qt(V, b):
+    b = np.array(b, dtype=float)
+    # tu código
+    return b`} tests={`import numpy as np
+
+def _q_de(V):
+    m = V.shape[0]
+    Qt = np.column_stack([apply_qt(V, e) for e in np.eye(m)])          # columnas Q^T e_i: es Q^T
+    return Qt.T
+
+def _comprobar(A, nombre):
+    A = np.asarray(A, dtype=float)
+    m, n = A.shape
+    V, R = householder_qr(A)
+    assert V.shape == (m, n) and R.shape == (n, n), f"{nombre}: formas {V.shape}, {R.shape}"
+    assert np.allclose(R, np.triu(R)), f"{nombre}: R no es triangular superior"
+    Q = _q_de(V)
+    err_o = np.linalg.norm(Q.T @ Q - np.eye(m))
+    assert err_o < 1e-13, f"{nombre}: ||Q^T Q - I|| = {err_o:.1e}"
+    err_r = np.linalg.norm(A - Q[:, :n] @ R) / max(np.linalg.norm(A), 1e-300)
+    assert err_r < 1e-13, f"{nombre}: ||A - QR|| / ||A|| = {err_r:.1e}"
+
+def test_aleatoria():
+    "Matriz aleatoria 8 x 5: Q ortogonal y A = QR"
+    _comprobar(np.random.default_rng(0).standard_normal((8, 5)), "aleatoria")
+
+def test_signo():
+    "Una columna casi alineada con e1: hace falta el signo estable"
+    A = np.array([[1.0, 2.0], [1e-9, 1.0], [0.0, 3.0], [0.0, 1.0]])
+    _comprobar(A, "casi alineada")
+
+def test_cero():
+    "Primera entrada nula: sign(0) debe valer +1"
+    A = np.array([[0.0, 1.0], [3.0, 2.0], [4.0, 5.0]])
+    _comprobar(A, "x1 = 0")
+
+def test_qt_sin_formar():
+    "apply_qt coincide con Q^T b de NumPy (salvo signos de las filas)"
+    rng = np.random.default_rng(1)
+    A = rng.standard_normal((30, 6))
+    b = rng.standard_normal(30)
+    V, R = householder_qr(A)
+    Qn, Rn = np.linalg.qr(A)
+    z = apply_qt(V, b)[:6]
+    assert np.allclose(np.abs(z), np.abs(Qn.T @ b)), "Q^T b no coincide en valor absoluto con el de np.linalg.qr"
+
+def test_minimos_cuadrados():
+    "Con R y Q^T b se resuelve mínimos cuadrados como lstsq"
+    rng = np.random.default_rng(2)
+    A = rng.standard_normal((40, 5))
+    b = rng.standard_normal(40)
+    V, R = householder_qr(A)
+    x = np.linalg.solve(R, apply_qt(V, b)[:5])
+    assert np.allclose(x, np.linalg.lstsq(A, b, rcond=None)[0]), "la solución no coincide con lstsq"`} solution={`import numpy as np
+
+def householder_qr(A):
+    A = np.array(A, dtype=float)
+    m, n = A.shape
+    V = np.zeros((m, n))
+    for k in range(n):
+        x = A[k:, k].copy()
+        signo = 1.0 if x[0] >= 0 else -1.0             # sign(0) = +1
+        v = x.copy()
+        v[0] += signo * np.linalg.norm(x)              # destino -sign(x1) ||x|| e1: sin cancelación
+        nv = np.linalg.norm(v)
+        if nv == 0.0:                                  # columna nula: no hay nada que reflejar
+            continue
+        v /= nv
+        V[k:, k] = v
+        A[k:, k:] -= 2.0 * np.outer(v, v @ A[k:, k:])
+    return V, np.triu(A[:n])
+
+def apply_qt(V, b):
+    b = np.array(b, dtype=float)
+    for k in range(V.shape[1]):
+        v = V[k:, k]
+        b[k:] -= 2.0 * v * (v @ b[k:])
+    return b`} hints={[String.raw`The unnormalized vector is $\vb{v} = \vb{x} + \operatorname{sign}(x_1)\norm{\vb{x}}\vb{e}_1$ with $\operatorname{sign}(0) = 1$; do not use np.sign, which returns 0 at 0.`, String.raw`Applying $\mat{H} = \mat{I} - 2\vb{v}\vb{v}\T$ to block $\mat{B}$ gives $\mat{B} - 2\vb{v}(\vb{v}\T\mat{B})$: a vector-matrix product and rank-1 update without forming $\mat{H}$.`, "If a column is already zero from the diagonal downward, v = 0: leave that column of V zero (H = I) and apply nothing."]} />
+
+<CodeExercise id="givens-fila" title="Add a row to QR" difficulty={3} prompt="Implement `anadir_fila(R, a)`: given $\mat{R}$ ($n\times n$, upper triangular) from the QR of $\mat{A}$ and a new row $\vb{a} \in \R^n$, return $\mat{R}$ for matrix $\begin{bmatrix} \mat{A} \\ \vb{a}\T \end{bmatrix}$ using $n$ Givens rotations without $\mat{A}$ or $\mat{Q}$. The returned $\mat{R}$ must have nonnegative diagonal and work with entries of size $10^{200}$." starter={`import numpy as np
+
+def anadir_fila(R, a):
+    R = np.array(R, dtype=float)
+    w = np.array(a, dtype=float)
+    # tu código: para k = 0..n-1, una rotación entre la fila k de R y w que anule w[k]
+    return R`} tests={`import numpy as np
+
+def _ref(A):
+    R = np.linalg.qr(A, mode="r")
+    return R * np.sign(np.where(np.diag(R) == 0, 1, np.diag(R)))[:, None]   # diagonal no negativa
+
+def _r0(A):
+    return _ref(np.asarray(A, dtype=float))
+
+def test_una_fila():
+    "Coincide con recalcular la QR desde cero"
+    rng = np.random.default_rng(0)
+    A = rng.standard_normal((10, 4))
+    a = rng.standard_normal(4)
+    R = anadir_fila(_r0(A), a)
+    assert np.allclose(R, _ref(np.vstack([A, a]))), "la R actualizada no coincide con la de la QR desde cero"
+
+def test_muchas_filas():
+    "Añadir 50 filas una a una da la R de todos los datos"
+    rng = np.random.default_rng(1)
+    A = rng.standard_normal((60, 5))
+    R = _r0(A[:5])
+    for fila in A[5:]:
+        R = anadir_fila(R, fila)
+    assert np.allclose(R, _ref(A)), "tras 55 actualizaciones la R no coincide"
+    assert np.all(np.diag(R) >= 0), "la diagonal debe ser no negativa"
+
+def test_triangular():
+    "El resultado es triangular superior"
+    rng = np.random.default_rng(2)
+    R = anadir_fila(_r0(rng.standard_normal((6, 3))), rng.standard_normal(3))
+    assert np.allclose(R, np.triu(R), atol=0), "hay entradas no nulas bajo la diagonal"
+
+def test_ceros():
+    "Filas con ceros (b = 0 en alguna rotación)"
+    R0 = np.array([[2.0, 1.0, 0.0], [0.0, 3.0, 1.0], [0.0, 0.0, 1.0]])
+    R = anadir_fila(R0, [0.0, 4.0, 0.0])
+    A = np.vstack([R0, [0.0, 4.0, 0.0]])
+    assert np.allclose(R, _ref(A)), "falla con entradas nulas en la fila nueva"
+
+def test_escala():
+    "Sin desbordamiento con entradas de 1e200"
+    R0 = 1e200 * np.array([[3.0, 1.0], [0.0, 2.0]])
+    R = anadir_fila(R0, 1e200 * np.array([4.0, 1.0]))
+    assert np.all(np.isfinite(R)), "hay infinitos o NaN: usa np.hypot"
+    assert np.allclose(R / 1e200, _ref(np.array([[3.0, 1.0], [0.0, 2.0], [4.0, 1.0]]))), "valores incorrectos a gran escala"`} solution={`import numpy as np
+
+def anadir_fila(R, a):
+    R = np.array(R, dtype=float)
+    w = np.array(a, dtype=float)
+    n = R.shape[0]
+    for k in range(n):
+        x, y = R[k, k], w[k]
+        if y == 0.0:
+            if x < 0:                                   # solo hay que fijar el signo de la diagonal
+                R[k, k:] = -R[k, k:]
+            continue
+        r = np.hypot(x, y)
+        c, s = x / r, y / r
+        fila = R[k, k:].copy()
+        R[k, k:] = c * fila + s * w[k:]
+        w[k:] = -s * fila + c * w[k:]
+        R[k, k] = r
+        w[k] = 0.0
+    return R`} hints={[String.raw`At step $k$, $c = R_{kk}/r$ and $s = w_k/r$ with $r = \operatorname{hypot}(R_{kk}, w_k)$; the rotation transforms $(R_{k,k:}, w_{k:})$ into $(c R_{k,k:} + s w_{k:},\ -s R_{k,k:} + c w_{k:})$.`, "Rows of R and the new row have nonzeros only from column k: operate only on k: to avoid extra work.", "If w[k] is already 0 no rotation is needed, but check the diagonal sign."]} />
+
+## Summary
+
+<KeyIdea>Orthogonal transformations do not amplify errors, so a factorization built from them (Householder, Givens) is backward stable regardless of κ. Gram–Schmidt constructs Q instead of applying it and loses orthogonality in proportion to κ (MGS) or κ² (CGS), while normal equations always solve a problem with κ².</KeyIdea>
+
+- Errors in a chain of orthogonal transformations add instead of multiplying; Householder QR is therefore columnwise backward stable and its $\hat{\mat{Q}}$ orthogonal to $u$ for any $\kappa$.
+- CGS loses orthogonality as $u\kappa^2$ because its $\hat{\mat{R}}$ is essentially Cholesky of $\mat{A}\T\mat{A}$; MGS as $u\kappa$, and its $\hat{\mat{R}}$ is as good as Householder's; CGS2 maintains $u$ if $u\kappa \ll 1$. For MGS least squares, factor $[\mat{A}\ \vb{b}]$.
+- Householder in practice: destination $-\operatorname{sign}(x_1)\norm{\vb{x}}\vb{e}_1$ (or Parlett's formula), reflectors normalized with $v_1 = 1$ stored below the diagonal, $\mat{Q}\T\vb{b}$ in $4mn$ flops without forming $\mat{Q}$, and $2mn^2 - 2n^3/3$ flops total.
+- With $\tilde{\mat{R}}$ of $[\mat{A}\ \vb{b}]$, a new observation is incorporated using $n + 1$ Givens rotations and about $3n^2$ flops, updating the residual automatically; exponential forgetting gives rolling regressions. Row removal is more delicate.
+- The least-squares problem has condition number $\kappa + \kappa^2\tan\theta/\eta$; QR and SVD achieve it, normal equations always pay $\kappa^2$ and can lose information when forming $\mat{A}\T\mat{A}$. Column scaling reduces $\kappa$ for free.
+- With deficient rank, pivoted QR cheaply estimates rank (but can fail, as with Kahan's matrix) and truncated SVD yields the minimum-norm solution. Data noise determines tolerance, not machine epsilon.
+
+<Connection>
+Linear and ridge regression in <Ref to="m11.linear-regression-model">machine learning</Ref> use these factorizations; PCA uses SVD of the centered matrix rather than covariance (<Ref to="m12.pca">PCA</Ref>); econometric multicollinearity diagnosis examines $\kappa$ of the design matrix (<Ref to="m27.ols-large-sample-theory">OLS</Ref>); and rolling factor regressions are updated with Givens rotations (<Ref to="m28.time-series-factor-regression">factor regressions</Ref>). The next lesson, <Ref to="m09.svd-computation">eigenvalues and SVD on a computer</Ref>, uses reflectors to reduce to Hessenberg or bidiagonal form and rotations to iterate.
+</Connection>

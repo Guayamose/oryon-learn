@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Segmented, Readout, BarChart, num } from '@/widgets/kit';
 
@@ -8,12 +9,15 @@ const DATA = {
 };
 
 /** Compara una configuración publicada de atención estándar y FlashAttention en A100. */
-export default function Published() {
+export default function Published({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [metric,setMetric] = useState<keyof typeof DATA>('traffic');
   const data=DATA[metric];
-  return <Widget hint="Cambia la métrica. Son resultados publicados de una configuración A100, no mediciones de tu equipo." onReset={() => setMetric('traffic')}
-    controls={<Segmented label="Métrica" value={metric} onChange={setMetric} options={[{value:'work',label:'FLOPs'},{value:'traffic',label:'HBM'},{value:'time',label:'Tiempo'}]} />}
-    readouts={<Readout label="Flash / estándar" value={num(data.flash/data.standard,2)} />}>
-    <BarChart data={[{label:'Estándar',value:data.standard},{label:'Flash',value:data.flash}]} y={{label:data.label}} height={240} />
+  return <Widget locale={locale} hint={tr("Cambia la métrica. Son resultados publicados de una configuración A100, no mediciones de tu equipo.", "Change the metric. These are published results for an A100 configuration, not measurements from your computer.")} onReset={() => setMetric('traffic')}
+    controls={<Segmented label={tr("Métrica", "Metric")} value={metric} onChange={setMetric} options={[{value:'work',label:'FLOPs'},{value:'traffic',label:'HBM'},{value:'time',label:tr("Tiempo", "Time")}]} />}
+    readouts={<Readout label={tr("Flash / estándar", "Flash / standard")} value={num(data.flash/data.standard,2)} />}>
+    <BarChart data={[{label:tr("Estándar", "Standard"),value:data.standard},{label:'Flash',value:data.flash}]} y={{label:data.label}} height={240} />
   </Widget>;
 }

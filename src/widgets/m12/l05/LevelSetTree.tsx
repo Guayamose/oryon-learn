@@ -27,7 +27,8 @@ const FIELDS: Record<Dim, { F: Field; T: LevelTree; max: number; color: Map<numb
   return { '1d': mk(field1D()), '2d': mk(field2D()) };
 })();
 
-export default function LevelSetTree() {
+export default function LevelSetTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [dim, setDim] = useState<Dim>('1d');
@@ -106,8 +107,8 @@ export default function LevelSetTree() {
 
   const msg =
     nComp === 1
-      ? 'Con este nivel hay una sola componente: todo está conectado.'
-      : `Con este nivel hay ${nComp} componentes. Cada una será un cluster; lo que queda por debajo del nivel no pertenece a ninguno.`;
+      ? (en ? 'At this level there is one component: everything is connected.' : 'Con este nivel hay una sola componente: todo está conectado.')
+      : (en ? `At this level there are ${nComp} components. Each is a cluster; points below the level belong to none.` : `Con este nivel hay ${nComp} componentes. Cada una será un cluster; lo que queda por debajo del nivel no pertenece a ninguno.`);
 
   return (
     <Widget
@@ -115,33 +116,33 @@ export default function LevelSetTree() {
         setDim('1d');
         setJ(30);
       }}
-      hint="Sube λ: las componentes de {f ≥ λ} se parten, se encogen y desaparecen. A la derecha, el árbol de clusters: cada rama vive mientras su componente existe y la línea horizontal es tu nivel."
+      hint={en ? "Increase λ: the components of {f ≥ λ} split, shrink and disappear. On the right, each branch of the cluster tree exists while its component does, and the horizontal line is your level." : "Sube λ: las componentes de {f ≥ λ} se parten, se encogen y desaparecen. A la derecha, el árbol de clusters: cada rama vive mientras su componente existe y la línea horizontal es tu nivel."}
       controls={
         <>
           <Segmented<Dim>
-            label="Densidad"
+            label={en ? "Density" : "Densidad"}
             value={dim}
             onChange={(v) => {
               setDim(v);
               setJ(v === '1d' ? 30 : 12);
             }}
             options={[
-              { value: '1d', label: 'En una dimensión' },
-              { value: '2d', label: 'En el plano' },
+              { value: '1d', label: (en ? 'One dimension' : 'En una dimensión') },
+              { value: '2d', label: (en ? 'In the plane' : 'En el plano') },
             ]}
           />
-          <Slider label="Nivel $\lambda$" value={j} min={0} max={m - 1} step={1} onChange={setJ} format={() => num(lam, 3)} color="var(--viz-5)" />
+          <Slider label={en ? "Level $\\lambda$" : "Nivel $\\lambda$"} value={j} min={0} max={m - 1} step={1} onChange={setJ} format={() => num(lam, 3)} color="var(--viz-5)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Componentes de $\{f \ge \lambda\}$ (clusters)" value={String(nComp)} emphasis />
-          <Readout label="Masa dentro de $\{f \ge \lambda\}$" value={`${num(100 * T.mass[Math.min(j, m - 1)], 1)} %`} color="var(--viz-1)" />
-          <Readout label="Hojas del árbol (modas)" value={String(leaves)} />
-          <Readout label="Máximo de componentes en un único nivel" value={String(max)} color="var(--viz-8)" />
-          <Readout label="Radio $\varepsilon$ equivalente ($n = 1000$, $k = 10$)" value={Number.isFinite(eqEps) ? num(eqEps, 3) : '∞'} />
+          <Readout label={en ? "Components of $\\{f \\ge \\lambda\\}$ (clusters)" : "Componentes de $\\{f \\ge \\lambda\\}$ (clusters)"} value={String(nComp)} emphasis />
+          <Readout label={en ? "Mass inside $\\{f \\ge \\lambda\\}$" : "Masa dentro de $\\{f \\ge \\lambda\\}$"} value={`${num(100 * T.mass[Math.min(j, m - 1)], 1)} %`} color="var(--viz-1)" />
+          <Readout label={en ? "Tree leaves (modes)" : "Hojas del árbol (modas)"} value={String(leaves)} />
+          <Readout label={en ? "Maximum components at one level" : "Máximo de componentes en un único nivel"} value={String(max)} color="var(--viz-8)" />
+          <Readout label={en ? "Equivalent radius $\\varepsilon$ ($n = 1000$, $k = 10$)" : "Radio $\\varepsilon$ equivalente ($n = 1000$, $k = 10$)"} value={Number.isFinite(eqEps) ? num(eqEps, 3) : '∞'} />
           <Callout tone={max < leaves ? 'warn' : 'info'}>
-            <RichText text={max < leaves ? `${msg} Ningún nivel único muestra las ${leaves} modas a la vez: el máximo es ${max}.` : msg} />
+            <RichText text={max < leaves ? (en ? `${msg} No single level shows all ${leaves} modes at once: the maximum is ${max}.` : `${msg} Ningún nivel único muestra las ${leaves} modas a la vez: el máximo es ${max}.`) : msg} />
           </Callout>
         </>
       }
@@ -149,9 +150,9 @@ export default function LevelSetTree() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 3fr) minmax(0, 2fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={dim === '1d' ? 'Densidad $f$ y conjunto $\\{f \\ge \\lambda\\}$ coloreado' : 'Densidad en el plano (gris) y componentes de $\\{f \\ge \\lambda\\}$'} />
+            <RichText text={dim === '1d' ? (en ? 'Density $f$ and colored set $\\{f \\ge \\lambda\\}$' : 'Densidad $f$ y conjunto $\\{f \\ge \\lambda\\}$ coloreado') : (en ? 'Density in the plane (gray) and components of $\\{f \\ge \\lambda\\}$' : 'Densidad en el plano (gris) y componentes de $\\{f \\ge \\lambda\\}$')} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Densidad y componentes del conjunto de nivel" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Density and level-set components" : "Densidad y componentes del conjunto de nivel"} style={{ display: 'block', maxWidth: '100%' }}>
             {left.kind === '1d' ? (
               <g>
                 <path d={left.full} fill={NEUTRAL} opacity={0.14} />
@@ -181,9 +182,9 @@ export default function LevelSetTree() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Árbol de clusters: altura = nivel $\lambda$" />
+            <RichText text={en ? "Cluster tree: height = level $\\lambda$" : "Árbol de clusters: altura = nivel $\\lambda$"} />
           </div>
-          <svg viewBox={`0 0 ${Wq} ${Hq}`} width={Wq} height={Hq} role="img" aria-label="Árbol de clusters de Hartigan" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wq} ${Hq}`} width={Wq} height={Hq} role="img" aria-label={en ? "Hartigan cluster tree" : "Árbol de clusters de Hartigan"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(0, peak * 1.08, 5).map((tk) => (
                 <g key={tk.v}>
@@ -218,9 +219,9 @@ export default function LevelSetTree() {
       </div>
       <Legend
         items={[
-          { label: 'componente de $\\{f \\ge \\lambda\\}$ (color = rama del árbol)', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'por debajo del nivel (no es de ningún cluster)', color: NEUTRAL, kind: 'area' },
-          { label: 'nivel $\\lambda$', color: 'var(--viz-5)', kind: 'dash' },
+          { label: (en ? 'component of $\\{f \\ge \\lambda\\}$ (color = tree branch)' : 'componente de $\\{f \\ge \\lambda\\}$ (color = rama del árbol)'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? 'below the level (not in any cluster)' : 'por debajo del nivel (no es de ningún cluster)'), color: NEUTRAL, kind: 'area' },
+          { label: (en ? 'level $\\lambda$' : 'nivel $\\lambda$'), color: 'var(--viz-5)', kind: 'dash' },
         ]}
       />
     </Widget>

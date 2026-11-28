@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Plot, Polygon, Segment, Draggable, Label, Slider, Select, Readout, Callout, RichText, Legend, ControlGroup, useWidth, useNarrow, r2, num, clamp } from '@/widgets/kit';
 
@@ -32,7 +33,8 @@ const sci = (x: number) => {
   return `${num(mnt, 1)}·10${sup(e)}`;
 };
 
-export default function ForwardVsReverse() {
+export default function ForwardVsReverse({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [preset, setPreset] = useState('net');
   const [ln, setLn] = useState(9);
@@ -56,16 +58,16 @@ export default function ForwardVsReverse() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el punto (n, m) o elige un caso. Por encima de la diagonal hay más salidas que entradas y gana el modo forward; por debajo, el reverse."
+      hint={tr("Arrastra el punto (n, m) o elige un caso. Por encima de la diagonal hay más salidas que entradas y gana el modo forward; por debajo, el reverse.", "Drag the point (n, m) or choose a case. Above the diagonal there are more outputs than inputs and forward mode wins; below it, reverse wins.")}
       controls={
         <>
           <Select
-            label="Caso"
+            label={tr("Caso", "Case")}
             value={preset}
-            options={PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+            options={PRESETS.map((p) => ({ value: p.value, label: locale === 'en' ? ({ net: 'Network loss: n = 10⁹, m = 1', heat: 'Lab heat equation: n = 500, m = 1', sim: 'Trajectory with 3 parameters: n = 3, m = 10⁴', square: 'Square layer: n = m = 1000', free: 'Custom' } as Record<string, string>)[p.value] : p.label }))}
             onChange={(v) => {
               setPreset(v);
               const p = PRESETS.find((q) => q.value === v)!;
@@ -73,26 +75,26 @@ export default function ForwardVsReverse() {
               setLm(p.m);
             }}
           />
-          <ControlGroup title="Dimensiones">
-            <Slider label="entradas $n$" value={ln} min={0} max={9} step={0.1} onChange={(v) => { setLn(v); setPreset('free'); }} format={() => sci(n)} color={FWD} />
-            <Slider label="salidas $m$" value={lm} min={0} max={9} step={0.1} onChange={(v) => { setLm(v); setPreset('free'); }} format={() => sci(m)} color={REV} />
+          <ControlGroup title={tr("Dimensiones", "Dimensions")}>
+            <Slider label={tr("entradas $n$", "inputs $n$")} value={ln} min={0} max={9} step={0.1} onChange={(v) => { setLn(v); setPreset('free'); }} format={() => sci(n)} color={FWD} />
+            <Slider label={tr("salidas $m$", "outputs $m$")} value={lm} min={0} max={9} step={0.1} onChange={(v) => { setLm(v); setPreset('free'); }} format={() => sci(m)} color={REV} />
           </ControlGroup>
-          <ControlGroup title="Memoria">
-            <Slider label="cinta / memoria viva de $f$, $r$" value={lr} min={0} max={6} step={0.1} onChange={setLr} format={() => sci(r)} />
+          <ControlGroup title={tr("Memoria", "Memory")}>
+            <Slider label={tr("cinta / memoria viva de $f$, $r$", "tape / live memory of $f$, $r$")} value={lr} min={0} max={6} step={0.1} onChange={setLr} format={() => sci(r)} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Forward: $n$ pasadas" value={`${sci(costF)} evals. de f`} color={FWD} emphasis={best === 'forward'} />
-          <Readout label="Reverse: $m$ pasadas" value={`${sci(costR)} evals. de f`} color={REV} emphasis={best === 'reverse'} />
+          <Readout label={tr("Forward: $n$ pasadas", "Forward: $n$ passes")} value={`${sci(costF)} ${tr('evals. de f', 'f evals.')}`} color={FWD} emphasis={best === 'forward'} />
+          <Readout label={tr("Reverse: $m$ pasadas", "Reverse: $m$ passes")} value={`${sci(costR)} ${tr('evals. de f', 'f evals.')}`} color={REV} emphasis={best === 'reverse'} />
           <Readout label="Forward / reverse" value={sci(costF / costR)} />
-          <Readout label="Memoria forward" value={`${num(memF, 0)} M`} color={FWD} />
-          <Readout label="Memoria reverse" value={`${sci(memR)} M`} color={REV} />
+          <Readout label={tr("Memoria forward", "Forward memory")} value={`${num(memF, 0)} M`} color={FWD} />
+          <Readout label={tr("Memoria reverse", "Reverse memory")} value={`${sci(memR)} M`} color={REV} />
           <Callout tone={best === 'empate' ? 'info' : 'good'}>
             <RichText
               text={
-                best === 'reverse'
+                locale === 'en' ? (best === 'reverse' ? `Reverse wins by a factor of ${sci(costF / costR)}${m === 1 ? ': the full gradient costs as much as a few evaluations of $f$, whatever $n$' : ''}. In exchange, the tape occupies ${sci(r)} times the live memory of $f$.` : best === 'forward' ? `Forward wins by a factor of ${sci(costR / costF)}, without a tape: its memory is twice that of $f$.` : 'With $n = m$ both modes cost the same in this model; memory (forward) or Jacobian structure decides.') : best === 'reverse'
                   ? `Gana el reverse por un factor ${sci(costF / costR)}${m === 1 ? ': el gradiente entero cuesta lo mismo que unas pocas evaluaciones de $f$, sea cual sea $n$' : ''}. A cambio, la cinta ocupa ${sci(r)} veces la memoria viva de $f$.`
                   : best === 'forward'
                     ? `Gana el forward por un factor ${sci(costR / costF)}, y sin cinta: su memoria es el doble de la de $f$.`
@@ -103,13 +105,13 @@ export default function ForwardVsReverse() {
         </>
       }
     >
-      <PlanePlot ln={ln} lm={lm} narrow={narrow} onMove={(a, b) => { setLn(a); setLm(b); setPreset('free'); }} />
-      <Bars costF={costF} costR={costR} memF={memF} memR={memR} narrow={narrow} />
+      <PlanePlot locale={locale} ln={ln} lm={lm} narrow={narrow} onMove={(a, b) => { setLn(a); setLm(b); setPreset('free'); }} />
+      <Bars locale={locale} costF={costF} costR={costR} memF={memF} memR={memR} narrow={narrow} />
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'modo forward', color: FWD, kind: 'area' },
-            { label: 'modo reverse', color: REV, kind: 'area' },
+            { label: tr("modo forward", "forward mode"), color: FWD, kind: 'area' },
+            { label: tr("modo reverse", "reverse mode"), color: REV, kind: 'area' },
           ]}
         />
       </div>
@@ -117,10 +119,11 @@ export default function ForwardVsReverse() {
   );
 }
 
-function PlanePlot({ ln, lm, narrow, onMove }: { ln: number; lm: number; narrow: boolean; onMove: (a: number, b: number) => void }) {
+function PlanePlot({ ln, lm, narrow, onMove, locale }: { ln: number; lm: number; narrow: boolean; onMove: (a: number, b: number) => void; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const ticks = [0, 3, 6, 9];
   return (
-    <Plot x={[-0.6, 9.6]} y={[-0.6, 9.6]} height={narrow ? 300 : 340} grid={false} axes={false} ticks={false} ariaLabel="Plano log n frente a log m con la región en la que gana cada modo">
+    <Plot x={[-0.6, 9.6]} y={[-0.6, 9.6]} height={narrow ? 300 : 340} grid={false} axes={false} ticks={false} ariaLabel={tr("Plano log n frente a log m con la región en la que gana cada modo", "Log n versus log m plane showing where each mode wins")}>
       {/* región forward: m > n (por encima de la diagonal) */}
       <Polygon points={[[0, 0], [9, 9], [0, 9]]} fill={FWD} fillOpacity={0.12} />
       <Polygon points={[[0, 0], [9, 0], [9, 9]]} fill={REV} fillOpacity={0.12} />
@@ -133,10 +136,10 @@ function PlanePlot({ ln, lm, narrow, onMove }: { ln: number; lm: number; narrow:
           {t > 0 && <Label at={[-0.35, t]} tex={`10^{${t}}`} size={11} />}
         </g>
       ))}
-      <Label at={[4.5, -0.05]} text="entradas n →" size={11} offset={[0, 26]} />
-      <Label at={[0.15, 9.3]} text="↑ salidas m" size={11} offset={[24, 0]} />
-      <Label at={[2.2, 7.6]} text="gana forward (m > n)" size={12} color="var(--ink-2)" />
-      <Label at={[6.8, 1.4]} text="gana reverse (n > m)" size={12} color="var(--ink-2)" />
+      <Label at={[4.5, -0.05]} text={tr("entradas n →", "inputs n →")} size={11} offset={[0, 26]} />
+      <Label at={[0.15, 9.3]} text={tr("↑ salidas m", "↑ outputs m")} size={11} offset={[24, 0]} />
+      <Label at={[2.2, 7.6]} text={tr("gana forward (m > n)", "forward wins (m > n)")} size={12} color="var(--ink-2)" />
+      <Label at={[6.8, 1.4]} text={tr("gana reverse (n > m)", "reverse wins (n > m)")} size={12} color="var(--ink-2)" />
       <Label at={[7.6, 8.3]} text="n = m" size={11} color="var(--ink-2)" />
       <Draggable
         value={[ln, lm]}
@@ -145,13 +148,14 @@ function PlanePlot({ ln, lm, narrow, onMove }: { ln: number; lm: number; narrow:
         r={8}
         label="(n, m)"
         labelOffset={ln > 7 ? [-52, -12] : [12, -12]}
-        name="punto (log n, log m)"
+        name={tr("punto (log n, log m)", "point (log n, log m)")}
       />
     </Plot>
   );
 }
 
-function Bars({ costF, costR, memF, memR, narrow }: { costF: number; costR: number; memF: number; memR: number; narrow: boolean }) {
+function Bars({ costF, costR, memF, memR, narrow, locale }: { costF: number; costR: number; memF: number; memR: number; narrow: boolean; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(620, 260);
   const labW = narrow ? 92 : 128;
   const valW = narrow ? 62 : 80;
@@ -169,7 +173,7 @@ function Bars({ costF, costR, memF, memR, narrow }: { costF: number; costR: numb
   let y = 0;
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0, marginTop: '1rem' }}>
-      <svg width={width} height={height} role="img" aria-label="Barras de coste y memoria en escala logarítmica" style={{ display: 'block' }}>
+      <svg width={width} height={height} role="img" aria-label={tr("Barras de coste y memoria en escala logarítmica", "Cost and memory bars on a log scale")} style={{ display: 'block' }}>
         {rows.map((rw, i) => {
           const header = i === 0 || rows[i - 1].group !== rw.group;
           if (header) y += 18;
@@ -179,7 +183,7 @@ function Bars({ costF, costR, memF, memR, narrow }: { costF: number; costR: numb
             <g key={i}>
               {header && (
                 <text x={0} y={r2(yy - 5)} style={{ font: '600 11.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
-                  {rw.group === 'Tiempo' ? 'Tiempo del jacobiano (evaluaciones de f, escala log)' : 'Memoria (múltiplos de la memoria viva M de f)'}
+                  {rw.group === 'Tiempo' ? tr("Tiempo del jacobiano (evaluaciones de f, escala log)", "Jacobian time (f evaluations, log scale)") : tr("Memoria (múltiplos de la memoria viva M de f)", "Memory (multiples of live memory M for f)")}
                 </text>
               )}
               <text x={labW - 6} y={r2(yy + 14)} textAnchor="end" style={{ font: '11.5px var(--font-sans)', fill: 'var(--ink-2)' }}>

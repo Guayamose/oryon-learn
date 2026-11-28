@@ -128,12 +128,26 @@ function buildSteps(v: Variant, i: number): Step[] {
   return steps;
 }
 
-export default function TracingStaticVsTraced() {
+function englishStep(s: Step, v: Variant, i: number): Step {
+  const call = CALLS[i];
+  const notes: Record<number, string> = {
+    0: v === 'static' ? 'jit replaces x with a tracer: only its shape and dtype are known. n is static and arrives as a Python value.' : 'jit replaces each argument with a tracer: an object that knows only the shape and dtype, not the values. The tilde in ~int32 indicates a weak type (from a Python int).',
+    1: 'print is ordinary Python: it runs now, during tracing, and prints tracers. It leaves nothing in the jaxpr, so it will not run again when the compiled binary is called.',
+    2: 'Each jax.numpy operation on a tracer computes nothing: it adds an equation to the jaxpr and returns another tracer.',
+    3: v === 'if' ? 'n > 0 is another tracer of type bool[]. Python if needs True or False now, during tracing, but the tracer does not have that value: a concretization error.' : v === 'static' ? 'Python evaluates the if while tracing. The jaxpr contains only the path taken for n = ' + call.nText + '.' : v === 'cond' ? 'lax.cond traces both branches as subprograms and defers the choice until execution: a cond primitive receives the branch index. Only one branch runs.' : 'jnp.where computes both alternatives and selects element by element (select_n). There are no jumps: it also works inside vmap, but pays for both branches.',
+    4: v === 'static' ? 'The addition enters the jaxpr. The branch not taken does not exist for XLA: another n value requires tracing and compiling again.' : 'Tracing ends: a single jaxpr works for any n value. The cache is indexed by the shape and dtype of x and n, not their values.',
+    5: 'Tracing ends: the jaxpr goes to XLA for compilation. The executable is cached under the key (shape and dtype of x, value of n).',
+  };
+  return { ...s, note: notes[s.line], env: s.env.map(([name, value, kind]) => [name, value.replace('int de Python, estático', 'static Python int').replace('float de Python, estático', 'static Python float'), kind]) };
+}
+
+export default function TracingStaticVsTraced({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [v, setV] = useState<Variant>('if');
   const [call, setCall] = useState(0);
   const narrow = useNarrow();
   const compiled = v === 'if' ? true : D.counts[v][call] > 0;
-  const steps = useMemo(() => (compiled ? buildSteps(v, call) : []), [v, call, compiled]);
+  const steps = useMemo(() => (compiled ? buildSteps(v, call).map((step) => english ? englishStep(step, v, call) : step) : []), [v, call, compiled, english]);
   const stepper = useStepper(Math.max(1, steps.length), { interval: 1500, startAtEnd: true });
   useEffect(() => {
     stepper.setStep(Math.max(0, steps.length - 1));
@@ -165,7 +179,7 @@ export default function TracingStaticVsTraced() {
   return (
     <Widget
       layout="bottom"
-      hint="Elige una variante y una llamada; reproduce la traza paso a paso. Fíjate en qué llamadas compilan y en cuáles imprime print."
+      hint={english ? 'Choose a variant and a call; play the trace step by step. Notice which calls compile and when print produces output.' : 'Elige una variante y una llamada; reproduce la traza paso a paso. Fíjate en qué llamadas compilan y en cuáles imprime print.'}
       onReset={() => {
         setV('if');
         setCall(0);
@@ -173,11 +187,11 @@ export default function TracingStaticVsTraced() {
       controls={
         <>
           <Segmented
-            label="Cómo se escribe la condición"
+            label={english ? 'How the condition is written' : 'Cómo se escribe la condición'}
             value={v}
             onChange={setV}
             options={[
-              { value: 'if', label: 'if de Python' },
+              { value: 'if', label: english ? 'Python if' : 'if de Python' },
               { value: 'static', label: 'static_argnums' },
               { value: 'cond', label: 'lax.cond' },
               { value: 'where', label: 'jnp.where' },
@@ -187,20 +201,20 @@ export default function TracingStaticVsTraced() {
       }
       readouts={
         <>
-          <Readout label={`Compilaciones hasta la llamada ${call + 1}`} value={String(nComp)} emphasis />
-          <Readout label="Compilaciones en las 7 llamadas" value={String(nTotal)} />
-          <Readout label="Resultado de esta llamada" value={v === 'if' ? 'error' : (D.ys[v][call] ?? 0).toFixed(4).replace('-', '−')} />
+          <Readout label={english ? `Compilations through call ${call + 1}` : `Compilaciones hasta la llamada ${call + 1}`} value={String(nComp)} emphasis />
+          <Readout label={english ? 'Compilations across 7 calls' : 'Compilaciones en las 7 llamadas'} value={String(nTotal)} />
+          <Readout label={english ? 'Result of this call' : 'Resultado de esta llamada'} value={v === 'if' ? 'error' : (D.ys[v][call] ?? 0).toFixed(4).replace('-', '−')} />
           {v === 'if' ? (
             <Callout tone="warn">
-              <RichText text="Ninguna llamada llega a compilar: todas fallan al trazar en el `if`. Las otras tres variantes son las salidas." />
+              <RichText text={english ? 'No call compiles: they all fail while tracing the `if`. The other three variants are the alternatives.' : 'Ninguna llamada llega a compilar: todas fallan al trazar en el `if`. Las otras tres variantes son las salidas.'} />
             </Callout>
           ) : v === 'static' ? (
             <Callout tone="info">
-              <RichText text={`Un ejecutable por cada combinación distinta de forma, dtype y valor de n: ${nTotal} compilaciones en 7 llamadas. Incluso \`n=1.0\` compila aparte de \`n=1\`.`} />
+              <RichText text={english ? `One executable for each distinct combination of shape, dtype and n value: ${nTotal} compilations in 7 calls. Even n=1.0 compiles separately from n=1.` : `Un ejecutable por cada combinación distinta de forma, dtype y valor de n: ${nTotal} compilaciones en 7 llamadas. Incluso \`n=1.0\` compila aparte de \`n=1\`.`} />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text={`n es un dato más: ${nTotal} compilaciones, solo cuando cambian la forma o el dtype (también el de n: \`1.0\` es un float).`} />
+              <RichText text={english ? `n is just another input: ${nTotal} compilations, only when the shape or dtype changes (including n: 1.0 is a float).` : `n es un dato más: ${nTotal} compilaciones, solo cuando cambian la forma o el dtype (también el de n: \`1.0\` es un float).`} />
             </Callout>
           )}
         </>
@@ -208,9 +222,9 @@ export default function TracingStaticVsTraced() {
     >
       {/* llamadas */}
       <div style={{ minWidth: 0, marginBottom: '0.6rem' }}>
-        {title('Llamadas sucesivas a f (pulsa una)')}
+        {title(english ? 'Successive calls to f (select one)' : 'Llamadas sucesivas a f (pulsa una)')}
         <div style={{ fontSize: '0.7rem', color: 'var(--ink-2)', marginBottom: 4 }}>
-          <RichText text="Con `x = 0.5 * jnp.arange(k)` en float32 y `x = jnp.arange(3)` en int32." />
+          <RichText text={english ? 'With `x = 0.5 * jnp.arange(k)` in float32 and `x = jnp.arange(3)` in int32.' : 'Con `x = 0.5 * jnp.arange(k)` en float32 y `x = jnp.arange(3)` en int32.'} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(2, minmax(0, 1fr))' : 'repeat(7, minmax(0, 1fr))', gap: '0.28rem' }}>
           {CALLS.map((_, i) => {
@@ -237,7 +251,7 @@ export default function TracingStaticVsTraced() {
                 <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500, fontSize: '0.66rem', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{`${i + 1}. ${argX(i)}`}</span>
                 <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, fontSize: '0.7rem', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{argN(i)}</span>
                 <span style={{ display: 'block', fontWeight: 400, fontSize: '0.64rem', color: 'var(--ink-2)' }}>
-                  {c < 0 ? 'error al trazar' : c > 0 ? 'traza y compila' : `caché (de la ${firstCompile(i) + 1})`}
+                  {c < 0 ? (english ? 'tracing error' : 'error al trazar') : c > 0 ? (english ? 'traces and compiles' : 'traza y compila') : (english ? `cache (from call ${firstCompile(i) + 1})` : `caché (de la ${firstCompile(i) + 1})`)}
                 </span>
               </button>
             );
@@ -274,7 +288,7 @@ export default function TracingStaticVsTraced() {
           {compiled && s ? (
             <>
               <div style={panel}>
-                {title('Entorno durante la traza')}
+                {title(english ? 'Environment during tracing' : 'Entorno durante la traza')}
                 {s.env.map(([name, val, kind]) => (
                   <div key={name} style={{ ...mono, display: 'flex', gap: 8, alignItems: 'baseline', minWidth: 0 }}>
                     <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: kind === 'tracer' ? 4 : 1, background: kind === 'tracer' ? C_TRACER : C_STATIC, flex: 'none' }} />
@@ -284,14 +298,14 @@ export default function TracingStaticVsTraced() {
                 ))}
               </div>
               <div style={panel}>
-                {title('Salida de print')}
-                <div style={{ ...mono, color: s.out.length ? 'var(--ink)' : 'var(--ink-3)', overflowWrap: 'anywhere' }}>{s.out.length ? s.out[0] : '(todavía nada)'}</div>
+                {title(english ? 'print output' : 'Salida de print')}
+                <div style={{ ...mono, color: s.out.length ? 'var(--ink)' : 'var(--ink-3)', overflowWrap: 'anywhere' }}>{s.out.length ? s.out[0] : (english ? '(nothing yet)' : '(todavía nada)')}</div>
               </div>
             </>
           ) : (
             <div style={panel}>
               <div style={{ fontSize: '0.8rem', color: 'var(--ink)', lineHeight: 1.5 }}>
-                <RichText text={`Esta llamada no traza: su clave (\`${cacheKey(call)}\`) ya está en la caché desde la llamada ${firstCompile(call) + 1}. Se ejecuta directamente el binario de XLA, sin pasar por Python: **print no imprime nada**.`} />
+                <RichText text={english ? `This call does not trace: its key (${cacheKey(call)}) has been cached since call ${firstCompile(call) + 1}. The XLA binary runs directly, without Python: **print produces no output**.` : `Esta llamada no traza: su clave (\`${cacheKey(call)}\`) ya está en la caché desde la llamada ${firstCompile(call) + 1}. Se ejecuta directamente el binario de XLA, sin pasar por Python: **print no imprime nada**.`} />
               </div>
             </div>
           )}
@@ -301,12 +315,12 @@ export default function TracingStaticVsTraced() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', minWidth: 0 }}>
           {compiled && s && (
             <>
-              <Player stepper={stepper} label={(k) => `Paso ${k + 1} de ${steps.length}`} />
+              <Player stepper={stepper} label={(k) => english ? `Step ${k + 1} of ${steps.length}` : `Paso ${k + 1} de ${steps.length}`} />
               <div style={{ fontSize: '0.8rem', color: 'var(--ink)', lineHeight: 1.5, minHeight: narrow ? undefined : '4.4em' }}>
                 <RichText text={s.note} />
               </div>
               <div style={{ ...panel, overflowX: 'auto' }}>
-                {title(s.error ? 'jaxpr: la traza se interrumpe' : s.done ? 'jaxpr completo' : 'jaxpr en construcción')}
+                {title(s.error ? (english ? 'jaxpr: trace interrupted' : 'jaxpr: la traza se interrumpe') : s.done ? (english ? 'complete jaxpr' : 'jaxpr completo') : (english ? 'jaxpr under construction' : 'jaxpr en construcción'))}
                 <div style={{ ...mono, fontSize: narrow ? '0.64rem' : '0.7rem', color: 'var(--ink)' }}>
                   <div style={{ whiteSpace: 'pre', color: 'var(--ink-2)' }}>{v === 'if' ? D.tj.cond[call].h : D.tj[v][call].h}</div>
                   {s.eqs.map((q, k) => (
@@ -326,14 +340,14 @@ export default function TracingStaticVsTraced() {
             </>
           )}
           <div style={panel}>
-            {title('Caché de ejecutables de f')}
+            {title(english ? 'Executable cache for f' : 'Caché de ejecutables de f')}
             {entries.length === 0 ? (
-              <div style={{ fontSize: '0.76rem', color: 'var(--ink-3)' }}>vacía</div>
+              <div style={{ fontSize: '0.76rem', color: 'var(--ink-3)' }}>{english ? 'empty' : 'vacía'}</div>
             ) : (
               entries.map((i) => (
                 <div key={i} style={{ ...mono, display: 'flex', justifyContent: 'space-between', gap: 8, minWidth: 0 }}>
                   <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{`(${cacheKey(i)})`}</span>
-                  <span style={{ color: 'var(--ink-3)', flex: 'none' }}>{`llamada ${i + 1}`}</span>
+                  <span style={{ color: 'var(--ink-3)', flex: 'none' }}>{english ? `call ${i + 1}` : `llamada ${i + 1}`}</span>
                 </div>
               ))
             )}
@@ -343,10 +357,10 @@ export default function TracingStaticVsTraced() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'tracer (forma y dtype)', color: C_TRACER, kind: 'dot' },
-            { label: 'valor estático', color: C_STATIC, kind: 'dot' },
-            { label: 'traza y compila', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'reutiliza', color: 'var(--viz-3)', kind: 'area' },
+            { label: english ? 'tracer (shape and dtype)' : 'tracer (forma y dtype)', color: C_TRACER, kind: 'dot' },
+            { label: english ? 'static value' : 'valor estático', color: C_STATIC, kind: 'dot' },
+            { label: english ? 'traces and compiles' : 'traza y compila', color: 'var(--viz-2)', kind: 'area' },
+            { label: english ? 'reuses' : 'reutiliza', color: 'var(--viz-3)', kind: 'area' },
             { label: 'error', color: C_ERR, kind: 'area' },
           ]}
         />

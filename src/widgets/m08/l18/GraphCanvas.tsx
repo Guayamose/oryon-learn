@@ -46,11 +46,12 @@ interface Props {
   /** vértice marcado como origen de una arista que se está dibujando */
   pick?: number | null;
   ariaLabel: string;
+  locale?: 'es' | 'en';
 }
 
 const SANS = 'var(--font-sans)';
 
-export default function GraphCanvas({ W, H, pos, nodes, edges, directed = true, onNodeClick, onEdgeClick, onMove, pick = null, ariaLabel }: Props) {
+export default function GraphCanvas({ W, H, pos, nodes, edges, directed = true, onNodeClick, onEdgeClick, onMove, pick = null, ariaLabel, locale = 'es' }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<{ v: number; sx: number; sy: number; moved: boolean } | null>(null);
   const R = W < 420 ? 14 : 16;
@@ -171,7 +172,7 @@ export default function GraphCanvas({ W, H, pos, nodes, edges, directed = true, 
             }}
             role={onNodeClick ? 'button' : undefined}
             tabIndex={onNodeClick ? 0 : undefined}
-            aria-label={`Vértice ${nd.label}`}
+            aria-label={`${locale === 'en' ? 'Vertex' : 'Vértice'} ${nd.label}`}
             style={{ cursor: onMove ? 'grab' : onNodeClick ? 'pointer' : 'default', outline: 'none', opacity: nd.dim ? 0.4 : 1 }}
           >
             {nd.ring && <circle cx={p.x} cy={p.y} r={R + 4.5} fill="var(--viz-surface)" stroke={nd.ring} strokeWidth={2.4} />}

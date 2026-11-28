@@ -32,7 +32,8 @@ function equivalentLabels(pix: number[], acc: number): number | null {
   return null;
 }
 
-export default function LabelEfficiency() {
+export default function LabelEfficiency({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [k, setK] = useState(16);
@@ -91,15 +92,15 @@ export default function LabelEfficiency() {
         setVs('km');
         setOn({ pix: true, pca: true, nmf: true, rp: true, km: true });
       }}
-      hint="Mueve el presupuesto de etiquetas y compara cada curva con la de píxeles. Cambia la dimensión de PCA y de la proyección aleatoria: con 64 la PCA ya no comprime nada."
+      hint={en ? "Change the label budget and compare each curve with pixels. Change the PCA and random projection dimensions: at 64 PCA no longer compresses anything." : "Mueve el presupuesto de etiquetas y compara cada curva con la de píxeles. Cambia la dimensión de PCA y de la proyección aleatoria: con 64 la PCA ya no comprime nada."}
       controls={
         <>
-          <Slider label="Etiquetas disponibles" value={bi} min={0} max={BUDGETS.length - 1} step={1} onChange={(v) => setBi(Math.round(v))} format={(v) => `${BUDGETS[Math.round(v)]} (${num((100 * BUDGETS[Math.round(v)]) / 1347, 0)} %)`} />
-          <Slider label="Dimensión de PCA y de la proyección" value={DIMS.indexOf(k)} min={0} max={DIMS.length - 1} step={1} onChange={(v) => setK(DIMS[Math.round(v)])} format={(v) => String(DIMS[Math.round(v)])} />
-          <Segmented label="Comparar con píxeles" value={vs} options={KEYS.filter((key) => key !== 'pix').map((key) => ({ value: key, label: key === 'pca' ? 'PCA' : key === 'nmf' ? 'NMF' : key === 'rp' ? 'Aleatoria' : 'k-means' }))} onChange={setVs} />
+          <Slider label={en ? "Available labels" : "Etiquetas disponibles"} value={bi} min={0} max={BUDGETS.length - 1} step={1} onChange={(v) => setBi(Math.round(v))} format={(v) => `${BUDGETS[Math.round(v)]} (${num((100 * BUDGETS[Math.round(v)]) / 1347, 0)} %)`} />
+          <Slider label={en ? "PCA and projection dimension" : "Dimensión de PCA y de la proyección"} value={DIMS.indexOf(k)} min={0} max={DIMS.length - 1} step={1} onChange={(v) => setK(DIMS[Math.round(v)])} format={(v) => String(DIMS[Math.round(v)])} />
+          <Segmented label={en ? "Compare with pixels" : "Comparar con píxeles"} value={vs} options={KEYS.filter((key) => key !== 'pix').map((key) => ({ value: key, label: key === 'pca' ? 'PCA' : key === 'nmf' ? 'NMF' : key === 'rp' ? (en ? "Random" : 'Aleatoria') : 'k-means' }))} onChange={setVs} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 0.9rem' }}>
             {KEYS.map((key) => (
-              <Toggle key={key} label={REP_LABEL[key] === 'PCA' ? `PCA (${k})` : key === 'rp' ? `Aleatoria (${k})` : REP_LABEL[key]} checked={on[key]} onChange={(v) => setOn((o) => ({ ...o, [key]: v }))} color={COLOR[key]} />
+              <Toggle key={key} label={(en && key === 'pix' ? 'Pixels' : REP_LABEL[key]) === 'PCA' ? `PCA (${k})` : key === 'rp' ? `${en ? 'Random' : 'Aleatoria'} (${k})` : (en && key === 'pix' ? 'Pixels' : REP_LABEL[key])} checked={on[key]} onChange={(v) => setOn((o) => ({ ...o, [key]: v }))} color={COLOR[key]} />
             ))}
           </div>
         </>
@@ -107,21 +108,21 @@ export default function LabelEfficiency() {
       readouts={
         <>
           {KEYS.filter((key) => on[key]).map((key) => (
-            <Readout key={key} label={`${key === 'pca' ? `PCA (${k})` : key === 'rp' ? `Aleatoria (${k})` : REP_LABEL[key]}, ${current} etiquetas`} value={curves[key] ? num(curves[key]![bi], 3) : '...'} color={COLOR[key]} />
+            <Readout key={key} label={`${key === 'pca' ? `PCA (${k})` : key === 'rp' ? `${en ? 'Random' : 'Aleatoria'} (${k})` : (en && key === 'pix' ? 'Pixels' : REP_LABEL[key])}, ${current} ${en ? 'labels' : 'etiquetas'}`} value={curves[key] ? num(curves[key]![bi], 3) : '...'} color={COLOR[key]} />
           ))}
           <Readout
-            label={`Etiquetas de píxeles para igualar a ${vs === 'pca' ? `PCA (${k})` : vs === 'rp' ? `aleatoria (${k})` : REP_LABEL[vs]}`}
-            value={!ready ? '...' : eq === null ? 'más de 1347' : eq <= BUDGETS[0] + 0.5 ? `${BUDGETS[0]} o menos` : `unas ${num(eq, 0)}`}
+            label={`${en ? 'Pixel labels to match' : 'Etiquetas de píxeles para igualar a'} ${vs === 'pca' ? `PCA (${k})` : vs === 'rp' ? `${en ? 'random' : 'aleatoria'} (${k})` : (en && vs === 'pix' ? 'Pixels' : REP_LABEL[vs])}`}
+            value={!ready ? '...' : eq === null ? (en ? "more than 1347" : 'más de 1347') : eq <= BUDGETS[0] + 0.5 ? `${BUDGETS[0]} ${en ? 'or fewer' : 'o menos'}` : `${en ? 'about' : 'unas'} ${num(eq, 0)}`}
             emphasis
           />
           <Callout tone="info">
             <RichText
               text={
                 vs === 'km'
-                  ? 'La activación triangular de k-means es **no lineal**: agrupa los dígitos por parecido y una frontera lineal sobre ella separa clases que sobre los píxeles no. Con pocas etiquetas el ahorro es grande.'
+                  ? (en ? "The k-means triangle activation is **nonlinear**: it groups similar digits and a linear boundary on it separates classes that pixels do not. With few labels the savings are large." : 'La activación triangular de k-means es **no lineal**: agrupa los dígitos por parecido y una frontera lineal sobre ella separa clases que sobre los píxeles no. Con pocas etiquetas el ahorro es grande.')
                   : vs === 'nmf'
-                    ? 'NMF también es no lineal (cada código resuelve un problema con restricción de no negatividad), pero 16 átomos comprimen demasiado: ayuda algo con muy pocas etiquetas y queda por debajo de los píxeles cuando hay suficientes.'
-                    : 'PCA y la proyección aleatoria son aplicaciones **lineales** de los píxeles: el mejor riesgo de una sonda lineal sobre ellas nunca mejora el de una sonda sobre los píxeles. Con datos finitos solo pueden ayudar regularizando (menos dimensiones, menos parámetros que ajustar).'
+                    ? (en ? "NMF is also nonlinear (each code solves a nonnegative constrained problem), but 16 atoms compress too much: it helps somewhat with very few labels and falls below pixels when there are enough." : 'NMF también es no lineal (cada código resuelve un problema con restricción de no negatividad), pero 16 átomos comprimen demasiado: ayuda algo con muy pocas etiquetas y queda por debajo de los píxeles cuando hay suficientes.')
+                    : (en ? "PCA and random projection are **linear** maps of the pixels: the best risk of a linear probe on them never improves on a probe over pixels. With finite data they can only help through regularization (fewer dimensions and parameters to fit)." : 'PCA y la proyección aleatoria son aplicaciones **lineales** de los píxeles: el mejor riesgo de una sonda lineal sobre ellas nunca mejora el de una sonda sobre los píxeles. Con datos finitos solo pueden ayudar regularizando (menos dimensiones, menos parámetros que ajustar).')
               }
             />
           </Callout>
@@ -129,8 +130,8 @@ export default function LabelEfficiency() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <div style={panelTitle}>Exactitud de la sonda lineal en el test frente a las etiquetas usadas (eje horizontal logarítmico)</div>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Exactitud frente al número de etiquetas para cinco representaciones" style={{ display: 'block', maxWidth: '100%' }}>
+        <div style={panelTitle}>{en ? 'Linear probe test accuracy versus labels used (logarithmic horizontal axis)' : 'Exactitud de la sonda lineal en el test frente a las etiquetas usadas (eje horizontal logarítmico)'}</div>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Accuracy versus number of labels for five representations" : "Exactitud frente al número de etiquetas para cinco representaciones"} style={{ display: 'block', maxWidth: '100%' }}>
           {[0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].map((a) => (
             <g key={a}>
               <line x1={m.l} x2={W - m.r} y1={sy(a)} y2={sy(a)} stroke="var(--viz-grid)" />
@@ -160,10 +161,10 @@ export default function LabelEfficiency() {
             </g>
           ))}
           <SvgText x={W - m.r} y={H - m.b - 6} anchor="end" size={10.5} weight={500} color="var(--ink-3)">
-            etiquetas de entrenamiento usadas
+            {en ? 'training labels used' : 'etiquetas de entrenamiento usadas'}
           </SvgText>
         </svg>
-        <Legend items={KEYS.map((key) => ({ label: key === 'pca' ? `PCA (${k})` : key === 'rp' ? `aleatoria (${k})` : REP_LABEL[key], color: COLOR[key], kind: key === 'pix' ? ('dash' as const) : ('line' as const) }))} />
+        <Legend items={KEYS.map((key) => ({ label: key === 'pca' ? `PCA (${k})` : key === 'rp' ? `${en ? 'random' : 'aleatoria'} (${k})` : (en && key === 'pix' ? 'Pixels' : REP_LABEL[key]), color: COLOR[key], kind: key === 'pix' ? ('dash' as const) : ('line' as const) }))} />
       </div>
     </Widget>
   );

@@ -21,7 +21,9 @@ const CAPS = [
   { value: '30', label: 'Banca de 2³⁰ ≈ 10⁹' },
 ];
 
-export default function StPetersburg() {
+export default function StPetersburg({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Sin límite (banca infinita)":"Unlimited (infinite bankroll)","Banca de 2¹⁰ = 1 024":"Bankroll 2¹⁰ = 1,024","Banca de 2²⁰ ≈ 10⁶":"Bankroll 2²⁰ ≈ 10⁶","Banca de 2³⁰ ≈ 10⁹":"Bankroll 2³⁰ ≈ 10⁹"};
   const narrow = useNarrow();
   const [players, setPlayers] = useState(12);
   const [gkey, setGkey] = useState<GamesKey>('10000');
@@ -117,37 +119,38 @@ export default function StPetersburg() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Sin límite, la media no se estabiliza: sube como $\log_2 n$ y da saltos. Limita la banca y verás cómo cada jugador converge por fin a $M + 1$. Mueve $n$ para ver quién aporta a la suma."
+      hint={tr("Sin límite, la media no se estabiliza: sube como $\\log_2 n$ y da saltos. Limita la banca y verás cómo cada jugador converge por fin a $M + 1$. Mueve $n$ para ver quién aporta a la suma.", "Without a limit, the mean does not stabilize: it rises like $\\log_2 n$ with jumps. Limit the bankroll and each player eventually converges to $M + 1$. Move $n$ to see contributions to the sum.")}
       controls={
         <>
-          <Slider label="Jugadores" value={players} min={1} max={30} step={1} onChange={setPlayers} format={(v) => String(v)} />
-          <Segmented label="Partidas por jugador" value={gkey} options={GAMES.map((g) => ({ value: g, label: g === '1000' ? '10³' : g === '10000' ? '10⁴' : '10⁵' }))} onChange={(v) => { setGkey(v); setCi(-1); }} />
-          <Select label="Banca" value={capKey} options={CAPS} onChange={setCapKey} />
+          <Slider label={tr("Jugadores", "Players")} value={players} min={1} max={30} step={1} onChange={setPlayers} format={(v) => String(v)} />
+          <Segmented label={tr("Partidas por jugador", "Games per player")} value={gkey} options={GAMES.map((g) => ({ value: g, label: g === '1000' ? '10³' : g === '10000' ? '10⁴' : '10⁵' }))} onChange={(v) => { setGkey(v); setCi(-1); }} />
+          <Select label={tr("Banca", "Bankroll")} value={capKey} options={CAPS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={setCapKey} />
           <Slider label="$n$" value={idx} min={0} max={C - 1} step={1} onChange={setCi} format={() => String(n)} />
-          <Toggle label="Mediana de los jugadores" checked={showMed} onChange={setShowMed} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Jugar otra vez</Button>
+          <Toggle label={tr("Mediana de los jugadores", "Median across players")} checked={showMed} onChange={setShowMed} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr("Jugar otra vez", "Play again")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Ganancia media del jugador resaltado" value={num(mean0, 2)} emphasis />
+          <Readout label={tr("Ganancia media del jugador resaltado", "Highlighted player's mean winnings")} value={num(mean0, 2)} emphasis />
           <Readout label="$\log_2 n$" value={num(logn, 2)} />
-          <Readout label="Mediana de los jugadores" value={num(stats.med[idx], 2)} />
-          <Readout label={expected ? 'Esperanza con banca $2^M$: $M + 1$' : 'Esperanza $\\E[2^K]$'} value={expected ? String(expected) : '∞'} />
-          <Readout label="Mayor premio del jugador resaltado" value={num(best0, 0)} />
-          <Readout label="Peso de ese premio en la suma" value={pct(share0, 1)} />
+          <Readout label={tr("Mediana de los jugadores", "Median across players")} value={num(stats.med[idx], 2)} />
+          <Readout label={expected ? tr("Esperanza con banca $2^M$: $M + 1$", "Expectation with bankroll $2^M$: $M + 1$") : tr("Esperanza $\\E[2^K]$", "Expectation $\\E[2^K]$")} value={expected ? String(expected) : '∞'} />
+          <Readout label={tr("Mayor premio del jugador resaltado", "Highlighted player's largest prize")} value={num(best0, 0)} />
+          <Readout label={tr("Peso de ese premio en la suma", "Share of that prize in the sum")} value={pct(share0, 1)} />
         </>
       }
     >
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Ganancia media acumulada por partida, $S_n / n$, de cada jugador" />
+            <RichText text={tr("Ganancia media acumulada por partida, $S_n / n$, de cada jugador", "Running mean winnings per game, $S_n / n$, for each player")} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={linearTicks(0, ymax, 5)} xLabel="n (escala logarítmica)" yLabel="ganancia media" ariaLabel="Ganancia media acumulada de varios jugadores de San Petersburgo">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicks} yTicks={linearTicks(0, ymax, 5)} xLabel={tr("n (escala logarítmica)", "n (logarithmic scale)")} yLabel={tr("ganancia media", "mean winnings")} ariaLabel={tr("Ganancia media acumulada de varios jugadores de San Petersburgo", "Running mean winnings of several St. Petersburg players")}>
               {stats.means.slice(1).map((m, i) => (
                 <path key={i} d={linePath(xs, m, sxA, syA)} fill="none" stroke="var(--viz-1)" strokeOpacity={0.38} strokeWidth={1.1} strokeLinejoin="round" />
               ))}
@@ -159,7 +162,7 @@ export default function StPetersburg() {
               <circle cx={sxA(xs[idx])} cy={Math.max(mA.t - 6, syA(Math.min(mean0, ymax * 1.05)))} r={4.5} fill="var(--viz-2)" stroke="var(--viz-surface)" strokeWidth={1.5} />
               {expected && (
                 <SvgText x={mA.l + 8} y={syA(expected) - 6} color="var(--ink)">
-                  {`esperanza M + 1 = ${expected}`}
+                  {(locale === 'en' ? `expectation M + 1 = ${expected}` : `esperanza M + 1 = ${expected}`)}
                 </SvgText>
               )}
             </Frame>
@@ -167,9 +170,9 @@ export default function StPetersburg() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'jugador resaltado', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'otros jugadores', color: 'var(--viz-1)', kind: 'line' },
-                ...(showMed ? [{ label: 'mediana (trazo grueso)', color: 'var(--viz-1)', kind: 'line' as const }] : []),
+                { label: tr("jugador resaltado", "highlighted player"), color: 'var(--viz-2)', kind: 'line' },
+                { label: tr("otros jugadores", "other players"), color: 'var(--viz-1)', kind: 'line' },
+                ...(showMed ? [{ label: tr("mediana (trazo grueso)", "median (thick line)"), color: 'var(--viz-1)', kind: 'line' as const }] : []),
                 { label: '$\\log_2 n$', color: 'var(--ink-2)', kind: 'dash' },
                 ...(expected ? [{ label: '$M + 1$', color: 'var(--ink)', kind: 'line' as const }] : []),
               ]}
@@ -178,10 +181,10 @@ export default function StPetersburg() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Qué aporta a la suma cada nivel $k$ (jugador resaltado, $n = ${n}$): nº de partidas con $K = k$ por el premio, entre $n$`} />
+            <RichText text={(locale === 'en' ? `Contribution to the sum by each level $k$ (highlighted player, $n = ${n}$): number of games with $K = k$ times prize, divided by $n$` : `Qué aporta a la suma cada nivel $k$ (jugador resaltado, $n = ${n}$): nº de partidas con $K = k$ por el premio, entre $n$`)} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(0, BY, 4)} xLabel="nivel k (lanzamientos hasta la primera cara)" ariaLabel="Aporte de cada nivel de premio a la suma de ganancias">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={xTicksB} yTicks={linearTicks(0, BY, 4)} xLabel={tr("nivel k (lanzamientos hasta la primera cara)", "level k (tosses until first heads)")} ariaLabel={tr("Aporte de cada nivel de premio a la suma de ganancias", "Contribution of each prize level to total winnings")}>
               <line x1={mB.l} x2={wB - mB.r} y1={syB(1)} y2={syB(1)} stroke="var(--ink-2)" strokeWidth={1.5} strokeDasharray="5 4" />
               {levels.map((v, j) => {
                 if (v <= 0) return null;
@@ -200,15 +203,15 @@ export default function StPetersburg() {
                 );
               })}
               <SvgText x={mB.l + 6} y={syB(1) - 6} color="var(--ink-2)" size={10.5}>
-                {'1 por nivel'}
+                {tr("1 por nivel", "1 per level")}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '$2^k \\le n$: aporta $\\approx 1$', color: 'var(--viz-1)', kind: 'area' },
-                { label: '$2^k > n$: llega a golpes', color: 'var(--viz-8)', kind: 'area' },
+                { label: tr("$2^k \\le n$: aporta $\\approx 1$", "$2^k \\le n$: contributes $\\approx 1$"), color: 'var(--viz-1)', kind: 'area' },
+                { label: tr("$2^k > n$: llega a golpes", "$2^k > n$: arrives in jumps"), color: 'var(--viz-8)', kind: 'area' },
               ]}
             />
           </div>

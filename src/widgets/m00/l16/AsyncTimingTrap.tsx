@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Segmented, Readout, Callout, RichText, Legend, Player, useStepper } from '@/widgets/kit';
 import { simulateTimeline, measured, fmtUs, r2, useWidth, type Clock, type Box } from './lib';
@@ -19,10 +20,10 @@ const C_INIT = 'var(--viz-4)';
 const C_EVENT = 'var(--viz-5)';
 const C_MEAS = 'var(--viz-3)';
 
-const CLOCKS: { value: Clock; label: string }[] = [
+const CLOCKS: { value: Clock; label: string; englishLabel?: string }[] = [
   { value: 'naive', label: 'perf_counter' },
   { value: 'sync', label: '+ synchronize' },
-  { value: 'events', label: 'eventos CUDA' },
+  { value: 'events', label: 'eventos CUDA', englishLabel: 'CUDA events' },
 ];
 
 const HEAD: Record<Clock, string> = {
@@ -46,7 +47,8 @@ function codeFor(clock: Clock, item: boolean, cpuWork: number): string {
 const FRAMES = 121;
 const DEF = { n: 10, gpu: 150, cpuWork: 0, item: false, warm: true, clock: 'naive' as Clock };
 
-export default function AsyncTimingTrap() {
+export default function AsyncTimingTrap({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(DEF.n);
   const [gpuUs, setGpuUs] = useState(DEF.gpu);
   const [cpuWork, setCpuWork] = useState(DEF.cpuWork);
@@ -132,16 +134,16 @@ export default function AsyncTimingTrap() {
   const factor = wall / Math.max(1e-9, meas);
   const status = (() => {
     if (clock === 'naive' && !item && cpuWork < gpuUs)
-      return { tone: 'warn' as const, text: `Has medido el encolado: ${fmtUs(meas)}. La GPU sigue trabajando hasta ${fmtUs(tl.gpuEnd)}: el cronómetro marca ${factor >= 10 ? Math.round(factor) : factor.toFixed(1)} veces menos de lo que tarda de verdad.` };
-    if (clock === 'naive' && item) return { tone: 'info' as const, text: 'Cada `.item()` obliga a la CPU a esperar, así que el cronómetro ingenuo casi acierta. Pero ahora la GPU se queda parada mientras la CPU paga la sincronización, hace su trabajo y lanza el siguiente kernel: mira las burbujas. Cada iteración cuesta la suma de CPU y GPU, no el máximo.' };
-    if (clock === 'naive') return { tone: 'info' as const, text: 'Con más trabajo de CPU que de GPU, la cola nunca se llena y la GPU espera a la CPU: el cronómetro ingenuo se acerca a la verdad porque el cuello de botella es la CPU.' };
-    if (!warm) return { tone: 'warn' as const, text: 'Medida correcta de un bucle frío: incluye la inicialización perezosa de la primera llamada (cuBLAS, carga de módulos). Calienta antes de medir.' };
-    if (clock === 'sync') return { tone: 'good' as const, text: 'Correcto: el segundo `synchronize()` espera a que la GPU vacíe la cola. Incluye el coste de sincronizar, que pesa si el intervalo es corto: repite el bucle muchas veces.' };
-    return { tone: 'good' as const, text: 'Correcto: los eventos se sellan en la propia cola de la GPU, así que miden tiempo de GPU entre los dos sellos, sin el coste de sincronizar ni el ruido del planificador de la CPU.' };
+      return { tone: 'warn' as const, text: (en ? `The timer measured queue submission: ${fmtUs(meas)}. The GPU continues working until ${fmtUs(tl.gpuEnd)}, so the actual time is ${factor >= 10 ? Math.round(factor) : factor.toFixed(1)} times the reading.` : `Has medido el encolado: ${fmtUs(meas)}. La GPU sigue trabajando hasta ${fmtUs(tl.gpuEnd)}: el cronómetro marca ${factor >= 10 ? Math.round(factor) : factor.toFixed(1)} veces menos de lo que tarda de verdad.`) };
+    if (clock === 'naive' && item) return { tone: 'info' as const, text: (en ? "Each `.item()` makes the CPU wait, so the naive timer is nearly correct. Now the GPU goes idle while the CPU synchronizes, does its work and launches the next kernel. Look at the gaps. Each iteration takes the sum of CPU and GPU time." : 'Cada `.item()` obliga a la CPU a esperar, así que el cronómetro ingenuo casi acierta. Pero ahora la GPU se queda parada mientras la CPU paga la sincronización, hace su trabajo y lanza el siguiente kernel: mira las burbujas. Cada iteración cuesta la suma de CPU y GPU, no el máximo.') };
+    if (clock === 'naive') return { tone: 'info' as const, text: (en ? "When there is more CPU than GPU work, the queue never fills and the GPU waits for the CPU. The naive timer is close because the CPU is the bottleneck." : 'Con más trabajo de CPU que de GPU, la cola nunca se llena y la GPU espera a la CPU: el cronómetro ingenuo se acerca a la verdad porque el cuello de botella es la CPU.') };
+    if (!warm) return { tone: 'warn' as const, text: (en ? "This is a correct measurement of a cold loop, including lazy initialization on the first call, such as loading modules or cuBLAS setup. Warm up before timing." : 'Medida correcta de un bucle frío: incluye la inicialización perezosa de la primera llamada (cuBLAS, carga de módulos). Calienta antes de medir.') };
+    if (clock === 'sync') return { tone: 'good' as const, text: (en ? "The second `synchronize()` waits for the GPU to drain its queue. Synchronization overhead can dominate short intervals, so time a loop with many repeats." : 'Correcto: el segundo `synchronize()` espera a que la GPU vacíe la cola. Incluye el coste de sincronizar, que pesa si el intervalo es corto: repite el bucle muchas veces.') };
+    return { tone: 'good' as const, text: (en ? "CUDA events are recorded in the GPU queue. They measure elapsed device time between events, excluding synchronization overhead and CPU scheduling noise." : 'Correcto: los eventos se sellan en la propia cola de la GPU, así que miden tiempo de GPU entre los dos sellos, sin el coste de sincronizar ni el ruido del planificador de la CPU.') };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setN(DEF.n);
@@ -153,29 +155,29 @@ export default function AsyncTimingTrap() {
         stepper.setPlaying(false);
         stepper.setStep(FRAMES - 1);
       }}
-      hint="Pulsa reproducir y mira dónde se para el cronómetro. Después activa `.item()` y añade trabajo de CPU entre kernels."
+      hint={en ? "Press play and see where the timer stops. Then enable `.item()` and add CPU work between kernels." : "Pulsa reproducir y mira dónde se para el cronómetro. Después activa `.item()` y añade trabajo de CPU entre kernels."}
       controls={
         <>
           {/* envoltorio: evita la regla del kit que hace ocupar dos columnas a Segmented y desborda en móvil */}
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
-            <Segmented label="Cronómetro" value={clock} options={CLOCKS} onChange={setClock} />
+            <Segmented label={en ? "Timer" : "Cronómetro"} value={clock} options={CLOCKS.map(({ value, label, englishLabel }) => ({ value, label: en && englishLabel ? englishLabel : label }))} onChange={setClock} />
           </div>
-          <Player stepper={stepper} label={() => `t = ${fmtUs(T)}`} />
-          <Slider label="Kernels en el bucle" value={n} min={3} max={20} step={1} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Duración de cada kernel" value={gpuUs} min={10} max={400} step={10} onChange={setGpuUs} format={(v) => `${v} µs`} color={C_KERNEL} />
-          <Slider label="Trabajo de CPU entre kernels" value={cpuWork} min={0} max={300} step={10} onChange={setCpuWork} format={(v) => `${v} µs`} color={C_CPU} />
-          <Toggle label="`.item()` tras cada kernel" checked={item} onChange={setItem} color={C_WAIT} />
-          <Toggle label="Calentamiento antes de medir" checked={warm} onChange={setWarm} color={C_INIT} />
+          <Player locale={locale} stepper={stepper} label={() => `t = ${fmtUs(T)}`} />
+          <Slider label={en ? "Kernels in the loop" : "Kernels en el bucle"} value={n} min={3} max={20} step={1} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? "Kernel duration" : "Duración de cada kernel"} value={gpuUs} min={10} max={400} step={10} onChange={setGpuUs} format={(v) => `${v} µs`} color={C_KERNEL} />
+          <Slider label={en ? "CPU work between kernels" : "Trabajo de CPU entre kernels"} value={cpuWork} min={0} max={300} step={10} onChange={setCpuWork} format={(v) => `${v} µs`} color={C_CPU} />
+          <Toggle label={en ? "`.item()` after each kernel" : "`.item()` tras cada kernel"} checked={item} onChange={setItem} color={C_WAIT} />
+          <Toggle label={en ? "Warm up before measuring" : "Calentamiento antes de medir"} checked={warm} onChange={setWarm} color={C_INIT} />
         </>
       }
       readouts={
         <>
-          <Readout label="Medido por el cronómetro" value={fmtUs(meas)} emphasis color={C_MEAS} />
-          <Readout label="Hasta que la GPU termina" value={fmtUs(wall)} />
-          <Readout label="Trabajo real de la GPU" value={fmtUs(tl.busy)} />
-          <Readout label="GPU ocupada" value={`${Math.round(occupancy * 100)} %`} />
-          <Readout label="Kernels en cola en t" value={`${queued}${running ? ' (+1 en ejecución)' : ''}`} />
-          <Readout label="Cola máxima" value={String(maxQueue)} />
+          <Readout label={en ? "Timer reading" : "Medido por el cronómetro"} value={fmtUs(meas)} emphasis color={C_MEAS} />
+          <Readout label={en ? "Time until the GPU finishes" : "Hasta que la GPU termina"} value={fmtUs(wall)} />
+          <Readout label={en ? "GPU busy time" : "Trabajo real de la GPU"} value={fmtUs(tl.busy)} />
+          <Readout label={en ? "GPU utilization" : "GPU ocupada"} value={`${Math.round(occupancy * 100)} %`} />
+          <Readout label={en ? "Kernels queued at t" : "Kernels en cola en t"} value={`${queued}${running ? (en ? " (+1 running)" : ' (+1 en ejecución)') : ''}`} />
+          <Readout label={en ? "Maximum queue length" : "Cola máxima"} value={String(maxQueue)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -183,7 +185,7 @@ export default function AsyncTimingTrap() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Líneas de tiempo de la CPU y de la GPU con el intervalo que mide el cronómetro">
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? "CPU and GPU timelines showing the interval measured by the timer" : "Líneas de tiempo de la CPU y de la GPU con el intervalo que mide el cronómetro"}>
           <defs>
             <pattern id="l16-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="6" height="6" fill={C_WAIT} fillOpacity={0.12} />
@@ -247,7 +249,7 @@ export default function AsyncTimingTrap() {
                 fill="var(--ink)"
                 style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}
               >
-                {stopped ? `medido: ${fmtUs(meas)}` : 'midiendo…'}
+                {stopped ? (en ? `measured: ${fmtUs(meas)}` : `medido: ${fmtUs(meas)}`) : (en ? "measuring…" : 'midiendo…')}
               </text>
             </>
           )}
@@ -257,7 +259,7 @@ export default function AsyncTimingTrap() {
           <line x1={X(T)} x2={X(T)} y1={yCpu - 8} y2={yAxis} stroke="var(--ink)" strokeWidth={1} strokeOpacity={0.55} />
           {/* cola del stream */}
           <text x={PL - 8} y={yQ + 4} textAnchor="end" fontSize={10.5} fill="var(--ink-3)">
-            cola
+            {en ? 'queue' : 'cola'}
           </text>
           <text x={PL} y={yQ + 4} fontSize={10.5} fill="var(--ink-3)" fontFamily="var(--font-mono)">
             {String(queued).padStart(2, ' ')}
@@ -266,18 +268,18 @@ export default function AsyncTimingTrap() {
             <rect key={`q${i}`} x={r2(PL + 22 + i * 9)} y={yQ - 4} width={7} height={9} rx={1.5} fill={C_KERNEL} fillOpacity={0.6} />
           ))}
         </svg>
-        <pre style={{ margin: '0.35rem 0 0.4rem', padding: '0.45rem 0.6rem', background: 'var(--surface-2)', borderRadius: 6, fontSize: '0.74rem', lineHeight: 1.45, overflowX: 'auto', fontFamily: 'var(--font-mono)', color: 'var(--ink-2)' }}>
+        <pre lang="es" style={{ margin: '0.35rem 0 0.4rem', padding: '0.45rem 0.6rem', background: 'var(--surface-2)', borderRadius: 6, fontSize: '0.74rem', lineHeight: 1.45, overflowX: 'auto', fontFamily: 'var(--font-mono)', color: 'var(--ink-2)' }}>
           {codeFor(clock, item, cpuWork)}
         </pre>
         <Legend
           items={[
-            { label: 'lanzar un kernel (10 µs)', color: C_LAUNCH, kind: 'area' },
-            { label: 'kernel en la GPU', color: C_KERNEL, kind: 'area' },
-            { label: 'trabajo de CPU', color: C_CPU, kind: 'area' },
-            { label: 'CPU esperando (sincroniza)', color: C_WAIT, kind: 'area' },
-            { label: 'primera llamada (inicialización)', color: C_INIT, kind: 'area' },
-            { label: 'evento CUDA', color: C_EVENT, kind: 'dot' },
-            { label: 'intervalo medido', color: C_MEAS, kind: 'line' },
+            { label: (en ? "launch a kernel (10 µs)" : 'lanzar un kernel (10 µs)'), color: C_LAUNCH, kind: 'area' },
+            { label: (en ? "GPU kernel" : 'kernel en la GPU'), color: C_KERNEL, kind: 'area' },
+            { label: (en ? "CPU work" : 'trabajo de CPU'), color: C_CPU, kind: 'area' },
+            { label: (en ? "CPU waiting (synchronizing)" : 'CPU esperando (sincroniza)'), color: C_WAIT, kind: 'area' },
+            { label: (en ? "first call (initialization)" : 'primera llamada (inicialización)'), color: C_INIT, kind: 'area' },
+            { label: (en ? "CUDA event" : 'evento CUDA'), color: C_EVENT, kind: 'dot' },
+            { label: (en ? "measured interval" : 'intervalo medido'), color: C_MEAS, kind: 'line' },
           ]}
         />
       </div>

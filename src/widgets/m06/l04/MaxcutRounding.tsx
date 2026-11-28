@@ -108,7 +108,9 @@ function circlePaths(e1: Vec3, e2: Vec3, az: number, el: number) {
   return { front, back };
 }
 
-export default function MaxcutRounding() {
+export default function MaxcutRounding({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const graphNames: Record<string, string> = { c5: 'Pentagon C5', k4: 'Complete K4', k33: 'Bipartite K3,3', prism: 'Triangular prism', wheel: 'Wheel with 5 spokes', triangle: 'Triangle' };
   const [gkey, setGkey] = useState('c5');
   const [n, setN] = useState(GRAPHS.c5.n);
   const [edges, setEdges] = useState<Edge[]>(GRAPHS.c5.edges);
@@ -268,12 +270,12 @@ export default function MaxcutRounding() {
         setEl(EL0);
         setSpin(false);
       }}
-      hint="Pulsa dos vértices para añadir o quitar una arista. Arrastra el punto de la esfera para mover el hiperplano y el fondo para girar la vista."
+      hint={en ? 'Click two vertices to add or remove an edge. Drag the point on the sphere to move the hyperplane and the background to rotate the view.' : 'Pulsa dos vértices para añadir o quitar una arista. Arrastra el punto de la esfera para mover el hiperplano y el fondo para girar la vista.'}
       controls={
         <>
-          <Select label="Grafo" value={gkey in GRAPHS ? gkey : 'c5'} options={Object.entries(GRAPHS).map(([k, g]) => ({ value: k, label: g.label }))} onChange={loadGraph} />
-          <Slider label="Vértices $n$" value={n} min={3} max={6} step={1} onChange={changeN} format={(v) => String(v)} />
-          <ControlGroup title="Hiperplano aleatorio">
+          <Select label={en ? 'Graph' : 'Grafo'} value={gkey in GRAPHS ? gkey : 'c5'} options={Object.entries(GRAPHS).map(([k, g]) => ({ value: k, label: en ? graphNames[k] : g.label }))} onChange={loadGraph} />
+          <Slider label={en ? 'Vertices $n$' : 'Vértices $n$'} value={n} min={3} max={6} step={1} onChange={changeN} format={(v) => String(v)} />
+          <ControlGroup title={en ? 'Random hyperplane' : 'Hiperplano aleatorio'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button
                 variant="primary"
@@ -283,31 +285,31 @@ export default function MaxcutRounding() {
                   setR(unit3([g.normal(), g.normal(), g.normal()]));
                 }}
               >
-                Sortear
+                {en ? 'Sample' : 'Sortear'}
               </Button>
-              <Button onClick={() => setSpin((s) => !s)}>{spin ? 'Detener' : 'Girar'}</Button>
-              <Button onClick={() => setBatches((b) => Math.min(b + 10, 300))}>Lanzar 1000 más</Button>
+              <Button onClick={() => setSpin((s) => !s)}>{spin ? (en ? 'Stop' : 'Detener') : (en ? 'Rotate' : 'Girar')}</Button>
+              <Button onClick={() => setBatches((b) => Math.min(b + 10, 300))}>{en ? 'Sample 1000 more' : 'Lanzar 1000 más'}</Button>
             </div>
-            <Toggle label="Mostrar $\theta_{ij}/\pi$ en las aristas" checked={showProb} onChange={setShowProb} />
+            <Toggle label={en ? String.raw`Show $\theta_{ij}/\pi$ on edges` : String.raw`Mostrar $\theta_{ij}/\pi$ en las aristas`} checked={showProb} onChange={setShowProb} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Cota SDP" value={num(sol.sdp, 3)} emphasis />
-          <Readout label="Óptimo (fuerza bruta)" value={String(sol.bf.value)} />
-          <Readout label="Corte del hiperplano actual" value={`${cut} de ${m}`} />
-          <Readout label="$\mathbb{E}[\text{corte}]$ exacta" value={num(sol.E, 3)} />
-          <Readout label={`Media de ${trials.total} hiperplanos`} value={num(trials.mean, 3)} />
-          <Readout label="$0.878 \times$ cota SDP" value={num(ALPHA * sol.sdp, 3)} />
-          <Readout label="Óptimo / cota" value={num(ratio, 3)} />
+          <Readout label={en ? 'SDP bound' : 'Cota SDP'} value={num(sol.sdp, 3)} emphasis />
+          <Readout label={en ? 'Optimum (brute force)' : 'Óptimo (fuerza bruta)'} value={String(sol.bf.value)} />
+          <Readout label={en ? 'Current hyperplane cut' : 'Corte del hiperplano actual'} value={`${cut} ${en ? 'of' : 'de'} ${m}`} />
+          <Readout label={en ? String.raw`Exact $\mathbb{E}[\text{cut}]$` : String.raw`$\mathbb{E}[\text{corte}]$ exacta`} value={num(sol.E, 3)} />
+          <Readout label={en ? `Mean of ${trials.total} hyperplanes` : `Media de ${trials.total} hiperplanos`} value={num(trials.mean, 3)} />
+          <Readout label={en ? String.raw`$0.878 \times$ SDP bound` : String.raw`$0.878 \times$ cota SDP`} value={num(ALPHA * sol.sdp, 3)} />
+          <Readout label={en ? 'Optimum / bound' : 'Óptimo / cota'} value={num(ratio, 3)} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.75rem', alignItems: 'start' }}>
         {/* grafo */}
         <div style={{ minWidth: 0 }}>
-          <svg viewBox="0 0 320 300" style={{ width: '100%', height: 'auto', display: 'block' }} role="group" aria-label="Grafo con el corte producido por el hiperplano">
+          <svg viewBox="0 0 320 300" style={{ width: '100%', height: 'auto', display: 'block' }} role="group" aria-label={en ? 'Graph with the cut produced by the hyperplane' : 'Grafo con el corte producido por el hiperplano'}>
             {edges.map(([i, j], k) => {
               const a = gpos(i);
               const b = gpos(j);
@@ -342,7 +344,7 @@ export default function MaxcutRounding() {
                   key={i}
                   role="button"
                   tabIndex={0}
-                  aria-label={`vértice ${i + 1}`}
+                  aria-label={`${en ? 'vertex' : 'vértice'} ${i + 1}`}
                   style={{ cursor: 'pointer' }}
                   onClick={() => clickVertex(i)}
                   onKeyDown={(e) => {
@@ -361,7 +363,7 @@ export default function MaxcutRounding() {
               );
             })}
             <text x={160} y={292} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 600, fill: 'var(--ink-2)' }}>
-              {`corte actual: ${cut} de ${m} aristas`}
+              {en ? `current cut: ${cut} of ${m} edges` : `corte actual: ${cut} de ${m} aristas`}
             </text>
           </svg>
         </div>
@@ -374,7 +376,7 @@ export default function MaxcutRounding() {
             style={{ width: '100%', height: 'auto', display: 'block', touchAction: 'none', cursor: 'grab', outline: 'none' }}
             role="application"
             tabIndex={0}
-            aria-label="Esfera con los vectores de la solución SDP y el hiperplano aleatorio. Flechas del teclado: mover el hiperplano."
+            aria-label={en ? 'Sphere with SDP solution vectors and random hyperplane. Arrow keys move the hyperplane.' : 'Esfera con los vectores de la solución SDP y el hiperplano aleatorio. Flechas del teclado: mover el hiperplano.'}
             onPointerDown={onDown}
             onPointerMove={onMove}
             onPointerUp={onUp}
@@ -418,9 +420,9 @@ export default function MaxcutRounding() {
       {/* histograma */}
       <div ref={histRef} style={{ minWidth: 0, marginTop: '0.5rem' }}>
         <div style={{ fontFamily: 'var(--font-sans)', fontSize: 12, fontWeight: 600, color: 'var(--ink-2)', margin: '0.25rem 0 0.1rem 0.25rem' }}>
-          Tamaño del corte de {trials.total} hiperplanos aleatorios
+          {en ? `Cut size for ${trials.total} random hyperplanes` : `Tamaño del corte de ${trials.total} hiperplanos aleatorios`}
         </div>
-        <svg width={HW} height={hh} viewBox={`0 0 ${HW} ${hh}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Histograma del tamaño del corte con hiperplanos aleatorios">
+        <svg width={HW} height={hh} viewBox={`0 0 ${HW} ${hh}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Histogram of cut size with random hyperplanes' : 'Histograma del tamaño del corte con hiperplanos aleatorios'}>
           <line x1={mg.l} x2={HW - mg.r} y1={hh - mg.b} y2={hh - mg.b} stroke="var(--viz-axis)" strokeWidth={1.25} />
           {trials.counts.map((cnt, v) => {
             const h = ((hh - mg.b - mg.t) * cnt) / maxCount;
@@ -438,28 +440,28 @@ export default function MaxcutRounding() {
           {marker(sol.bf.value, 'var(--ink)', undefined, 2)}
           {marker(sol.E, ROLE.w, undefined, 2.5)}
           <text x={4} y={mg.t + 4} style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fill: 'var(--viz-text)' }}>
-            frecuencia
+            {en ? 'frequency' : 'frecuencia'}
           </text>
         </svg>
       </div>
       <Legend
         items={[
-          { label: '$\\mathbb{E}[\\text{corte}]$ exacta', color: ROLE.w, kind: 'line' },
-          { label: 'óptimo', color: 'var(--ink)', kind: 'line' },
-          { label: 'cota SDP', color: 'var(--viz-6)', kind: 'dash' },
-          { label: '$0.878\\times$ cota', color: 'var(--viz-7)', kind: 'dash' },
-          { label: 'lado A', color: SIDE_A, kind: 'dot' },
-          { label: 'lado B', color: SIDE_B, kind: 'dot' },
+          { label: en ? 'exact $\\mathbb{E}[\\text{cut}]$' : '$\\mathbb{E}[\\text{corte}]$ exacta', color: ROLE.w, kind: 'line' },
+          { label: en ? 'optimum' : 'óptimo', color: 'var(--ink)', kind: 'line' },
+          { label: en ? 'SDP bound' : 'cota SDP', color: 'var(--viz-6)', kind: 'dash' },
+          { label: en ? '$0.878\\times$ bound' : '$0.878\\times$ cota', color: 'var(--viz-7)', kind: 'dash' },
+          { label: en ? 'side A' : 'lado A', color: SIDE_A, kind: 'dot' },
+          { label: en ? 'side B' : 'lado B', color: SIDE_B, kind: 'dot' },
         ]}
       />
       {!sol.exact && (
         <Callout tone="warn">
-          <RichText text="La mejor solución sobre la esfera $S^2$ queda por debajo de la SDP completa: aquí hacen falta más de 3 dimensiones y la esfera solo muestra una relajación algo más débil." />
+          <RichText text={en ? 'The best solution on the sphere $S^2$ is below the full SDP: more than 3 dimensions are needed here, so the sphere shows a slightly weaker relaxation.' : 'La mejor solución sobre la esfera $S^2$ queda por debajo de la SDP completa: aquí hacen falta más de 3 dimensiones y la esfera solo muestra una relajación algo más débil.'} />
         </Callout>
       )}
       {sol.exact && m > 0 && (
         <Callout tone="info">
-          <RichText text={`La esperanza exacta ${num(sol.E, 3)} es al menos $0.878\\times$ ${num(sol.sdp, 3)} = ${num(ALPHA * sol.sdp, 3)}, y la cota SDP es al menos el óptimo ${sol.bf.value}.`} />
+          <RichText text={en ? `The exact expectation ${num(sol.E, 3)} is at least $0.878\\times$ ${num(sol.sdp, 3)} = ${num(ALPHA * sol.sdp, 3)}, and the SDP bound is at least the optimum ${sol.bf.value}.` : `La esperanza exacta ${num(sol.E, 3)} es al menos $0.878\\times$ ${num(sol.sdp, 3)} = ${num(ALPHA * sol.sdp, 3)}, y la cota SDP es al menos el óptimo ${sol.bf.value}.`} />
         </Callout>
       )}
     </Widget>

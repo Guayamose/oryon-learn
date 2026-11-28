@@ -91,7 +91,8 @@ function fit(X: Pt[], y: number[], K: number) {
 
 const FITS = { 3: fit(makeData(3).X, makeData(3).y, 3), 4: fit(makeData(4).X, makeData(4).y, 4) };
 
-export default function SoftmaxRegions() {
+export default function SoftmaxRegions({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const t = useThemeTokens();
   const narrow = useNarrow();
   const [K, setK] = useState<3 | 4>(3);
@@ -143,11 +144,11 @@ export default function SoftmaxRegions() {
         setS(1);
         setProbe([0.4, 0.2]);
       }}
-      hint="Arrastra las puntas de los $\vb{w}_k$ y el punto de prueba. Después arrastra el asa gris $\vb{c}$, que suma el mismo vector a todos."
+      hint={en ? "Drag the tips of $\\vb{w}_k$ and the test point. Then drag the gray $\\vb{c}$ handle, adding the same vector to all." : "Arrastra las puntas de los $\\vb{w}_k$ y el punto de prueba. Después arrastra el asa gris $\\vb{c}$, que suma el mismo vector a todos."}
       controls={
         <>
           <Segmented
-            label="Clases"
+            label={en ? "Classes" : "Clases"}
             value={String(K) as '3' | '4'}
             options={[
               { value: '3', label: 'K = 3' },
@@ -155,17 +156,17 @@ export default function SoftmaxRegions() {
             ]}
             onChange={(v) => switchK(Number(v) as 3 | 4)}
           />
-          <Slider label="Escala de los logits $s$" value={s} min={0.2} max={5} step={0.05} onChange={setS} />
-          <ControlGroup title="Términos independientes">
+          <Slider label={en ? "Logit scale $s$" : "Escala de los logits $s$"} value={s} min={0.2} max={5} step={0.05} onChange={setS} />
+          <ControlGroup title={en ? "Intercepts" : "Términos independientes"}>
             {b.map((v, k) => (
               <Slider key={k} label={`$b_${k + 1}$`} value={v} min={-4} max={4} step={0.05} color={COLORS[k]} onChange={(nv) => setB(b.map((u, j) => (j === k ? nv : u)))} />
             ))}
           </ControlGroup>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button variant="primary" onClick={() => { setW(FITS[K].W); setB(FITS[K].b); setC([0, 0]); setS(1); }}>
-              Ajustar
+              {en ? 'Fit' : 'Ajustar'}
             </Button>
-            <Button onClick={() => setC([0, 0])}>Quitar c</Button>
+            <Button onClick={() => setC([0, 0])}>{en ? 'Remove c' : 'Quitar c'}</Button>
           </div>
         </>
       }
@@ -174,8 +175,8 @@ export default function SoftmaxRegions() {
           {pProbe.map((p, k) => (
             <Readout key={k} label={`$p_${k + 1}(\\vb{x})$`} value={num(p, 3)} color={COLORS[k]} emphasis={k === pProbe.indexOf(Math.max(...pProbe))} />
           ))}
-          <Readout label="Entropía cruzada media" value={num(nll, 4)} />
-          <Readout label="Aciertos" value={`${correct} / ${data.X.length}`} />
+          <Readout label={en ? "Mean cross-entropy" : "Entropía cruzada media"} value={num(nll, 4)} />
+          <Readout label={en ? "Correct" : "Aciertos"} value={`${correct} / ${data.X.length}`} />
           <Readout label="$\vb{c}$" value={`(${num(c[0], 2)}, ${num(c[1], 2)})`} />
           <Readout label="$\sum_k \vb{w}_k$" value={`(${num(sumW[0], 2)}, ${num(sumW[1], 2)})`} />
           <Readout label="$\vb{w}_1 - \vb{w}_2$" value={`(${num(d12[0], 2)}, ${num(d12[1], 2)})`} />
@@ -183,15 +184,15 @@ export default function SoftmaxRegions() {
             <RichText
               text={
                 cMoved
-                  ? 'Todos los $\\vb{w}_k$ llevan sumado el vector común $\\vb{c}$, pero las probabilidades, la pérdida y las regiones son las mismas que con $\\vb{c} = \\vb{0}$ (pulsa «Quitar c» o arrastra el asa): solo cuentan las diferencias $\\vb{w}_k - \\vb{w}_j$.'
-                  : 'Con los pesos ajustados (penalización L2) $\\sum_k \\vb{w}_k = \\vb{0}$: la penalización elige un representante de cada clase de parámetros equivalentes.'
+                  ? (en ? 'All $\\vb{w}_k$ have the common vector $\\vb{c}$, added, but probabilities, loss and regions are the same as with $\\vb{c} = \\vb{0}$ (press “Remove c” or drag the handle): only differences matter $\\vb{w}_k - \\vb{w}_j$.' : (en ? 'Todos los $\\vb{w}_k$ llevan sumado el common vector $\\vb{c}$, pero las probabilidades, la pérdida y las regiones son las mismas que con $\\vb{c} = \\vb{0}$ (pulsa «Quitar c» o arrastra el asa): solo cuentan las diferencias $\\vb{w}_k - \\vb{w}_j$.' : 'Todos los $\\vb{w}_k$ llevan sumado el vector común $\\vb{c}$, pero las probabilidades, la pérdida y las regiones son las mismas que con $\\vb{c} = \\vb{0}$ (pulsa «Quitar c» o arrastra el asa): solo cuentan las diferencias $\\vb{w}_k - \\vb{w}_j$.'))
+                  : (en ? 'With fitted weights (L2 penalty) $\\sum_k \\vb{w}_k = \\vb{0}$: the penalty chooses a representative of each class of equivalent parameters.' : 'Con los pesos ajustados (penalización L2) $\\sum_k \\vb{w}_k = \\vb{0}$: la penalización elige un representante de cada clase de parámetros equivalentes.')
               }
             />
           </Callout>
         </>
       }
     >
-      <Plot x={[-R, R]} y={[-R, R]} grid="major" xStep={1} yStep={1} height={narrow ? 330 : 420} ariaLabel="Plano con las regiones de decisión de una regresión softmax coloreadas por probabilidad y los vectores de pesos de cada clase">
+      <Plot x={[-R, R]} y={[-R, R]} grid="major" xStep={1} yStep={1} height={narrow ? 330 : 420} ariaLabel={en ? "Softmax decision regions colored by probability and class weight vectors" : "Plano con las regiones de decisión de una regresión softmax coloreadas por probabilidad y los vectores de pesos de cada clase"}>
         <RgbImage rgbAt={rgbAt} depKey={depKey} resolution={narrow ? 90 : 120} />
         {data.X.map((x, i) => (
           <PointMark key={i} at={x} color={COLORS[data.y[i]]} r={4} />
@@ -203,17 +204,17 @@ export default function SoftmaxRegions() {
             onChange={(v) => setW(W.map((u, j) => (j === k ? ([Math.round((v[0] - c[0]) * 100) / 100, Math.round((v[1] - c[1]) * 100) / 100] as Pt) : u)))}
             color={COLORS[k]}
             label={`\\vb{w}_${k + 1}`}
-            name={`pesos de la clase ${k + 1}`}
+            name={`${en ? 'class weights' : 'pesos de la clase'} ${k + 1}`}
           />
         ))}
         {cMoved && <Arrow to={c} color="var(--ink-3)" width={1.6} />}
-        <Draggable value={c} onChange={(v) => setC([Math.round(v[0] * 100) / 100, Math.round(v[1] * 100) / 100])} color="var(--ink-3)" r={6} label="\vb{c}" labelOffset={[8, 14]} name="vector común c" />
-        <Draggable value={probe} onChange={(v) => setProbe([Math.round(v[0] * 100) / 100, Math.round(v[1] * 100) / 100])} color="var(--ink)" r={5} label="\vb{x}" labelOffset={[8, -14]} name="punto de prueba" />
+        <Draggable value={c} onChange={(v) => setC([Math.round(v[0] * 100) / 100, Math.round(v[1] * 100) / 100])} color="var(--ink-3)" r={6} label="\vb{c}" labelOffset={[8, 14]} name={en ? "common vector c" : "vector común c"} />
+        <Draggable value={probe} onChange={(v) => setProbe([Math.round(v[0] * 100) / 100, Math.round(v[1] * 100) / 100])} color="var(--ink)" r={5} label="\vb{x}" labelOffset={[8, -14]} name={en ? "test point" : "punto de prueba"} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            ...Array.from({ length: K }, (_, k) => ({ label: `clase ${k + 1} y $\\vb{w}_${k + 1}$`, color: COLORS[k], kind: 'arrow' as const })),
+            ...Array.from({ length: K }, (_, k) => ({ label: `${en ? 'class' : 'clase'} ${k + 1} ${en ? 'and' : 'y'} $\\vb{w}_${k + 1}$`, color: COLORS[k], kind: 'arrow' as const })),
             { label: 'vector común $\\vb{c}$', color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />

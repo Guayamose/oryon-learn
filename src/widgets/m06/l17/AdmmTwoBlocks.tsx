@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -135,7 +136,9 @@ const PHASE_TEXT = [
   'Paso $\\vb{u}$: $\\vb{u}^{k+1} = \\vb{u}^k + \\vb{x}^{k+1} - \\vb{z}^{k+1}$ acumula el desacuerdo.',
 ];
 
-export default function AdmmTwoBlocks() {
+export default function AdmmTwoBlocks({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const phaseEn = ['Step $\\vb{x}$: $\\vb{x}^{k+1} = \\operatorname{prox}_{f/\\rho}(\\vb{z}^k - \\vb{u}^k)$ balances reducing $f$ with staying near $\\vb{z}^k - \\vb{u}^k$.', 'Step $\\vb{z}$: $\\vb{z}^{k+1} = \\operatorname{prox}_{g/\\rho}(\\vb{x}^{k+1} + \\vb{u}^k)$.', 'Step $\\vb{u}$: $\\vb{u}^{k+1} = \\vb{u}^k + \\vb{x}^{k+1} - \\vb{z}^{k+1}$ accumulates disagreement.'];
   const [g, setG] = useState<G>('box');
   const [logRho, setLogRho] = useState(-1);
   const [adaptive, setAdaptive] = useState(false);
@@ -174,8 +177,8 @@ export default function AdmmTwoBlocks() {
 
   const status = (() => {
     if (it < 3) return null;
-    if (!adaptive && rk > MU * sk) return { tone: 'warn' as const, text: '$\\|\\vb{r}\\| \\gg \\|\\vb{s}\\|$: $\\vb{x}$ y $\\vb{z}$ siguen lejos uno de otro. Subir $\\rho$ los obliga a ponerse de acuerdo.' };
-    if (!adaptive && sk > MU * rk) return { tone: 'warn' as const, text: '$\\|\\vb{s}\\| \\gg \\|\\vb{r}\\|$: $\\vb{x}$ y $\\vb{z}$ coinciden pero avanzan a pasitos hacia el óptimo. Bajar $\\rho$ los suelta.' };
+    if (!adaptive && rk > MU * sk) return { tone: 'warn' as const, text: en ? '$\\|\\vb{r}\\| \\gg \\|\\vb{s}\\|$: $\\vb{x}$ and $\\vb{z}$ remain far apart. Increasing $\\rho$ pushes them toward agreement.' : '$\\|\\vb{r}\\| \\gg \\|\\vb{s}\\|$: $\\vb{x}$ y $\\vb{z}$ siguen lejos uno de otro. Subir $\\rho$ los obliga a ponerse de acuerdo.' };
+    if (!adaptive && sk > MU * rk) return { tone: 'warn' as const, text: en ? '$\\|\\vb{s}\\| \\gg \\|\\vb{r}\\|$: $\\vb{x}$ and $\\vb{z}$ agree but move slowly toward the optimum. Lowering $\\rho$ frees them.' : '$\\|\\vb{s}\\| \\gg \\|\\vb{r}\\|$: $\\vb{x}$ y $\\vb{z}$ coinciden pero avanzan a pasitos hacia el óptimo. Bajar $\\rho$ los suelta.' };
     return null;
   })();
 
@@ -220,6 +223,7 @@ export default function AdmmTwoBlocks() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setG('box');
@@ -227,14 +231,14 @@ export default function AdmmTwoBlocks() {
         setAdaptive(false);
         stepper.reset();
       }}
-      hint="Avanza subpaso a subpaso y mira qué mueve cada actualización. Después barre $\rho$ y compara las dos curvas de residuos."
+      hint={en ? "Advance one substep at a time and see what each update moves. Then vary $\\rho$ and compare the residual curves." : "Avanza subpaso a subpaso y mira qué mueve cada actualización. Después barre $\\rho$ y compara las dos curvas de residuos."}
       controls={
         <>
           <Segmented
-            label="Término g"
+            label={en ? "Term g" : "Término g"}
             value={g}
             options={[
-              { value: 'box', label: 'Caja [−1, 1]²' },
+              { value: 'box', label: en ? 'Box [−1, 1]²' : 'Caja [−1, 1]²' },
               { value: 'l1', label: 'λ‖z‖₁' },
             ]}
             onChange={(v) => {
@@ -242,28 +246,28 @@ export default function AdmmTwoBlocks() {
               stepper.reset();
             }}
           />
-          <Slider label="$\rho$ inicial (escala logarítmica)" value={logRho} min={-2} max={2} step={0.05} onChange={setLogRho} format={(v) => fmtRho(10 ** v)} color={ROLE.v} />
-          <Toggle label="$\rho$ adaptativo (balance de residuos)" checked={adaptive} onChange={setAdaptive} color={ROLE.v} />
-          <Player stepper={stepper} label={(st) => (st === 0 ? 'inicio' : `k = ${Math.ceil(st / 3)}, ${['x', 'z', 'u'][(st - 1) % 3]}`)} />
+          <Slider label={en ? "Initial $\\rho$ (logarithmic scale)" : "$\\rho$ inicial (escala logarítmica)"} value={logRho} min={-2} max={2} step={0.05} onChange={setLogRho} format={(v) => fmtRho(10 ** v)} color={ROLE.v} />
+          <Toggle label={en ? "Adaptive $\\rho$ (residual balancing)" : "$\\rho$ adaptativo (balance de residuos)"} checked={adaptive} onChange={setAdaptive} color={ROLE.v} />
+          <Player locale={locale} stepper={stepper} label={(st) => (st === 0 ? (en ? 'start' : 'inicio') : `k = ${Math.ceil(st / 3)}, ${['x', 'z', 'u'][(st - 1) % 3]}`)} />
         </>
       }
       readouts={
         <>
           {phase >= 0 ? (
             <Callout tone="info">
-              <RichText text={PHASE_TEXT[phase]} />
+              <RichText text={en ? phaseEn[phase] : PHASE_TEXT[phase]} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Inicio: $\vb{z}^0 = (-1, -1)$ y $\vb{u}^0 = \vb{0}$. Pulsa reproducir o avanza un subpaso." />
+              <RichText text={en ? "Start: $\\vb{z}^0 = (-1, -1)$ and $\\vb{u}^0 = \\vb{0}$. Press play or advance one substep." : "Inicio: $\\vb{z}^0 = (-1, -1)$ y $\\vb{u}^0 = \\vb{0}$. Pulsa reproducir o avanza un subpaso."} />
             </Callout>
           )}
-          <Readout label="$\rho$ en esta iteración" value={fmtRho(rhoNow)} />
-          <Readout label="Residuo primal $\|\vb{x}^k - \vb{z}^k\|$" value={Number.isFinite(rk) ? sci(rk, 2) : '·'} color={ROLE.w} />
-          <Readout label="Residuo dual $\rho\|\vb{z}^k - \vb{z}^{k-1}\|$" value={Number.isFinite(sk) ? sci(sk, 2) : '·'} color={ROLE.e2} />
+          <Readout label={en ? "$\\rho$ on this iteration" : "$\\rho$ en esta iteración"} value={fmtRho(rhoNow)} />
+          <Readout label={en ? "Primal residual $\\|\\vb{x}^k - \\vb{z}^k\\|$" : "Residuo primal $\\|\\vb{x}^k - \\vb{z}^k\\|$"} value={Number.isFinite(rk) ? sci(rk, 2) : '·'} color={ROLE.w} />
+          <Readout label={en ? "Dual residual $\\rho\\|\\vb{z}^k - \\vb{z}^{k-1}\\|$" : "Residuo dual $\\rho\\|\\vb{z}^k - \\vb{z}^{k-1}\\|$"} value={Number.isFinite(sk) ? sci(sk, 2) : '·'} color={ROLE.e2} />
           <Readout label="$f(\vb{x}) + g(\vb{z}) - p^\star$" value={sci(gap, 2)} />
-          <Readout label="Iteraciones hasta $10^{-6}$" value={full.iters >= MAXIT ? `> ${MAXIT}` : String(full.iters)} emphasis />
-          <Readout label="Mejor $\rho$ fijo de la gráfica" value={`${fmtRho(bestFixed[0])} (${bestFixed[1]} it.)`} />
+          <Readout label={en ? "Iterations to $10^{-6}$" : "Iteraciones hasta $10^{-6}$"} value={full.iters >= MAXIT ? `> ${MAXIT}` : String(full.iters)} emphasis />
+          <Readout label={en ? "Best fixed $\\rho$ on chart" : "Mejor $\\rho$ fijo de la gráfica"} value={`${fmtRho(bestFixed[0])} (${bestFixed[1]} it.)`} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -274,7 +278,7 @@ export default function AdmmTwoBlocks() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-2.1, 2.9]} y={[-1.7, 2.4]} height={narrow ? 300 : 380} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Iterados de ADMM sobre las curvas de nivel de f">
+          <Plot x={[-2.1, 2.9]} y={[-1.7, 2.4]} height={narrow ? 300 : 380} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "ADMM iterates over contours of f" : "Iterados de ADMM sobre las curvas de nivel de f"}>
             <Contours f={F} levels={levels} color="var(--seq-300)" width={1} resolution={narrow ? 100 : 140} />
             {g === 'box' ? <Polygon points={boxPoly} fill={ROLE.e1} fillOpacity={0.1} stroke={ROLE.e1} width={1.5} /> : <Curve points={diamond} color={ROLE.e1} width={1.25} dashed opacity={0.8} />}
             <PointMark at={P} color="var(--ink-3)" r={3.5} hollow />
@@ -292,11 +296,11 @@ export default function AdmmTwoBlocks() {
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: '$\\vb{x}^k$ (bloque de $f$)', color: ROLE.u, kind: 'dot' },
-                { label: '$\\vb{z}^k$ (bloque de $g$)', color: ROLE.e1, kind: 'dot' },
-                { label: 'óptimo', color: 'var(--ink)', kind: 'dot' },
-                { label: g === 'box' ? 'caja $[-1, 1]^2$' : 'rombo $\\|\\vb{z}\\|_1 = \\|\\vb{z}^\\star\\|_1$', color: ROLE.e1, kind: g === 'box' ? 'area' : 'dash' },
-                { label: 'curvas de nivel de $f$', color: 'var(--seq-300)', kind: 'line' },
+                { label: en ? '$\\vb{x}^k$ ($f$ block)' : '$\\vb{x}^k$ (bloque de $f$)', color: ROLE.u, kind: 'dot' },
+                { label: en ? '$\\vb{z}^k$ ($g$ block)' : '$\\vb{z}^k$ (bloque de $g$)', color: ROLE.e1, kind: 'dot' },
+                { label: en ? 'optimum' : 'óptimo', color: 'var(--ink)', kind: 'dot' },
+                { label: g === 'box' ? (en ? 'box $[-1, 1]^2$' : 'caja $[-1, 1]^2$') : (en ? 'diamond $\\|\\vb{z}\\|_1 = \\|\\vb{z}^\\star\\|_1$' : 'rombo $\\|\\vb{z}\\|_1 = \\|\\vb{z}^\\star\\|_1$'), color: ROLE.e1, kind: g === 'box' ? 'area' : 'dash' },
+                { label: en ? 'contours of $f$' : 'curvas de nivel de $f$', color: 'var(--seq-300)', kind: 'line' },
               ]}
             />
           </div>
@@ -309,18 +313,18 @@ export default function AdmmTwoBlocks() {
               { name: 'primal ‖r‖', points: rSeries, color: ROLE.w },
               { name: 'dual ‖s‖', points: sSeries, color: ROLE.e2 },
             ]}
-            x={{ label: 'iteración k', domain: [1, K] }}
+            x={{ label: en ? 'iteration k' : 'iteración k', domain: [1, K] }}
             y={{ log: true, domain: [1e-8, 10] }}
           />
           <LineChart
             height={narrow ? 200 : 210}
             marker={rho0}
             series={[
-              { name: 'ρ fijo', points: SWEEP[g].fixed, color: ROLE.v },
-              { name: 'ρ adaptativo', points: SWEEP[g].adapt, color: 'var(--ink-3)', dashed: true },
+              { name: en ? 'fixed ρ' : 'ρ fijo', points: SWEEP[g].fixed, color: ROLE.v },
+              { name: en ? 'adaptive ρ' : 'ρ adaptativo', points: SWEEP[g].adapt, color: 'var(--ink-3)', dashed: true },
             ]}
-            x={{ label: 'ρ (inicial)', log: true, domain: [0.01, 100] }}
-            y={{ label: 'iteraciones hasta 10⁻⁶', log: true, domain: [5, MAXIT] }}
+            x={{ label: en ? 'ρ (initial)' : 'ρ (inicial)', log: true, domain: [0.01, 100] }}
+            y={{ label: en ? 'iterations to 10⁻⁶' : 'iteraciones hasta 10⁻⁶', log: true, domain: [5, MAXIT] }}
           />
         </div>
       </div>

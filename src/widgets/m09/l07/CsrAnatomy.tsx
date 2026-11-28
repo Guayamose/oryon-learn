@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, Player, useStepper, useWidth, r2, fmtBytes, ROLE } from '@/widgets/kit';
 
@@ -84,7 +85,8 @@ function ArrayRow({ name, values, hl, soft, note }: { name: string; values: (num
   );
 }
 
-export default function CsrAnatomy() {
+export default function CsrAnatomy({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [fmt, setFmt] = useState<Fmt>('csr');
   const [mode, setMode] = useState<Mode>('explorar');
   const [entries, setEntries] = useState<Entry[]>(INITIAL);
@@ -188,19 +190,27 @@ export default function CsrAnatomy() {
     stepper.reset();
   };
 
-  const lineWord = fmt === 'csc' ? 'columna' : 'fila';
+  const lineWord = fmt === 'csc' ? tr('columna', 'column') : tr('fila', 'row');
   const selInfo = (() => {
     if (mode !== 'explorar' || !sel) return null;
     const e = at(sel.i, sel.j);
     if (!e) return null;
     const k = sorted.findIndex((q) => q.i === sel.i && q.j === sel.j);
+    if (fmt === 'coo' && locale === 'en') return `$a_{${sel.i},${sel.j}} = ${e.v}$ is at position ${k}: ` + `\`row[${k}] = ${sel.i}\`, \`col[${k}] = ${sel.j}\`, \`data[${k}] = ${e.v}\`.`;
     if (fmt === 'coo') return `$a_{${sel.i},${sel.j}} = ${e.v}$ está en la posición ${k}: \`row[${k}] = ${sel.i}\`, \`col[${k}] = ${sel.j}\`, \`data[${k}] = ${e.v}\`.`;
     const line = fmt === 'csr' ? sel.i : sel.j;
+    if (locale === 'en') return `The ${lineWord} ${line} occupies \`data[${ptr[line]}:${ptr[line + 1]}]\`, between \`indptr[${line}] = ${ptr[line]}\` and \`indptr[${line + 1}] = ${ptr[line + 1]}\`. Its entry $a_{${sel.i},${sel.j}} = ${e.v}$ is at position ${k}, with \`indices[${k}] = ${fmt === 'csr' ? sel.j : sel.i}\`.`;
     return `La ${lineWord} ${line} ocupa \`data[${ptr[line]}:${ptr[line + 1]}]\`, entre \`indptr[${line}] = ${ptr[line]}\` e \`indptr[${line + 1}] = ${ptr[line + 1]}\`. Su entrada $a_{${sel.i},${sel.j}} = ${e.v}$ está en la posición ${k}, con \`indices[${k}] = ${fmt === 'csr' ? sel.j : sel.i}\`.`;
   })();
 
   const lastInfo = (() => {
     if (mode !== 'insertar') return null;
+    if (locale === 'en') {
+      if (!last || last.fmt !== fmt) return { tone: 'info' as const, text: 'Click an empty cell to insert a nonzero, or an existing one to delete it.' };
+      const verb = last.kind === 'insert' ? 'Inserting' : 'Deleting';
+      if (fmt === 'coo') return { tone: 'good' as const, text: last.kind === 'insert' ? 'Inserting in COO appends: 0 entries moved. That is why matrices are built in COO and converted once.' : `Deleting in COO shifts ${last.moved} entries (or it can be marked and compacted later).` };
+      return { tone: 'warn' as const, text: `${verb} $a_{${last.i},${last.j}}$ shifts ${last.moved} of ${last.kind === 'insert' ? nnz - 1 : nnz + 1} entries in \`data\` and \`indices\`, and updates ${last.ptrs} \`indptr\` pointers. With $10^7$ nonzeros, one number moves megabytes.` };
+    }
     if (!last || last.fmt !== fmt) return { tone: 'info' as const, text: 'Pulsa una casilla vacía para insertar un no nulo, o uno existente para borrarlo.' };
     const verb = last.kind === 'insert' ? 'Insertar' : 'Borrar';
     if (fmt === 'coo') return { tone: 'good' as const, text: last.kind === 'insert' ? `${verb} en COO es añadir al final: 0 entradas desplazadas. Por eso se construye en COO y se convierte una vez.` : `${verb} en COO desplaza ${last.moved} entradas (o se marca y se compacta después).` };
@@ -208,14 +218,14 @@ export default function CsrAnatomy() {
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Pulsa un no nulo para ver dónde vive en cada array; cambia de formato y de modo."
+      hint={tr("Pulsa un no nulo para ver dónde vive en cada array; cambia de formato y de modo.", "Click a nonzero to see where it lives in each array; change format and mode.")}
       controls={
         <>
           <Segmented
-            label="Formato"
+            label={tr("Formato", "Format")}
             value={fmt}
             options={[
               { value: 'coo', label: 'COO' },
@@ -228,26 +238,26 @@ export default function CsrAnatomy() {
             }}
           />
           <Segmented
-            label="Modo"
+            label={tr("Modo", "Mode")}
             value={mode}
             options={[
-              { value: 'explorar', label: 'Explorar' },
-              { value: 'insertar', label: 'Insertar o borrar' },
-              { value: 'producto', label: 'Producto y = Ax' },
+              { value: 'explorar', label: tr("Explorar", "Explore") },
+              { value: 'insertar', label: tr("Insertar o borrar", "Insert or delete") },
+              { value: 'producto', label: tr("Producto y = Ax", "Product y = Ax") },
             ]}
             onChange={(m) => {
               setMode(m);
               stepper.reset();
             }}
           />
-          {mode === 'producto' && <Player stepper={stepper} label={(st) => (st === 0 ? 'inicio' : fmt === 'coo' ? `entrada ${st - 1}` : `${lineWord} ${st - 1}`)} />}
+          {mode === 'producto' && <Player stepper={stepper} label={(st) => (st === 0 ? tr("inicio", "start") : fmt === 'coo' ? `${tr('entrada', 'entry')} ${st - 1}` : `${lineWord} ${st - 1}`)} />}
         </>
       }
       readouts={
         <>
-          <Readout label="no nulos" value={String(nnz)} />
-          <Readout label={`memoria ${fmt.toUpperCase()} (float64, índices int32)`} value={fmtBytes(bytes)} />
-          <Readout label="memoria densa" value={fmtBytes(N * N * 8)} />
+          <Readout label={tr("no nulos", "nonzeros")} value={String(nnz)} />
+          <Readout label={`${tr('memoria', 'memory')} ${fmt.toUpperCase()} (float64, ${tr('índices', 'indices')} int32)`} value={fmtBytes(bytes)} />
+          <Readout label={tr("memoria densa", "dense memory")} value={fmtBytes(N * N * 8)} />
           {selInfo && (
             <Callout tone="info">
               <RichText text={selInfo} />
@@ -262,7 +272,7 @@ export default function CsrAnatomy() {
             <Callout tone={fmt === 'csc' ? 'warn' : 'info'}>
               <RichText
                 text={
-                  fmt === 'csr'
+                  locale === 'en' ? (fmt === 'csr' ? 'CSR: each $y_i$ is a dot product of a contiguous section of `data` with the $\\vb{x}$ entries indicated by `indices`. Each $y_i$ is written once.' : fmt === 'csc' ? 'CSC: each step adds $x_j$ times column $j$ to scattered rows of $\\vb{y}$. This works, but writes jump, and threads splitting columns may write the same $y_i$ concurrently. For $\\mat{A}\\T\\vb{x}$, CSC is the good traversal: one dot product per output.' : 'COO: each entry adds $a_{ij}x_j$ to $y_i$. It works, but reads three arrays per nonzero and does not know where each row starts.') : fmt === 'csr'
                     ? 'CSR: cada $y_i$ es un producto escalar de un tramo contiguo de `data` con las entradas de $\\vb{x}$ que indica `indices`. Cada $y_i$ se escribe una sola vez.'
                     : fmt === 'csc'
                       ? 'CSC: cada paso suma $x_j$ veces la columna $j$ en filas dispersas de $\\vb{y}$. Funciona, pero las escrituras en $\\vb{y}$ saltan, y si repartes las columnas entre hilos, dos hilos pueden escribir a la vez en el mismo $y_i$. Para $\\mat{A}\\T\\vb{x}$, en cambio, CSC es el recorrido bueno: un producto escalar por salida.'
@@ -276,7 +286,7 @@ export default function CsrAnatomy() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>
-          <svg width={W + 22} height={W + 22} role="img" aria-label="Matriz dispersa de 6 por 6">
+          <svg width={W + 22} height={W + 22} role="img" aria-label={tr("Matriz dispersa de 6 por 6", "6 by 6 sparse matrix")}>
             {Array.from({ length: N }, (_, q) => (
               <g key={q}>
                 <text x={r2(22 + q * cs + cs / 2)} y={13} textAnchor="middle" fontSize={11} fill="var(--ink-3)">
@@ -332,13 +342,13 @@ export default function CsrAnatomy() {
           <>
             <ArrayRow name="row" values={sorted.map((e) => e.i)} hl={hl} soft={soft} />
             <ArrayRow name="col" values={sorted.map((e) => e.j)} hl={hl} soft={soft} />
-            <ArrayRow name="data" values={sorted.map((e) => e.v)} hl={hl} soft={soft} note="Tripletas en el orden en que se añadieron: sin orden obligatorio y con duplicados permitidos (se suman al convertir)." />
+            <ArrayRow name="data" values={sorted.map((e) => e.v)} hl={hl} soft={soft} note={tr("Tripletas en el orden en que se añadieron: sin orden obligatorio y con duplicados permitidos (se suman al convertir).", "Triplets in insertion order: no required ordering and duplicates allowed (summed on conversion).")} />
           </>
         ) : (
           <>
             <ArrayRow name="data" values={sorted.map((e) => e.v)} hl={hl} soft={soft} />
-            <ArrayRow name="indices" values={sorted.map((e) => (fmt === 'csr' ? e.j : e.i))} hl={hl} soft={soft} note={fmt === 'csr' ? 'columna de cada no nulo' : 'fila de cada no nulo'} />
-            <ArrayRow name={ptrName} values={ptr} hl={ptrHl} soft={new Set()} note={`la ${lineWord} $r$ ocupa las posiciones \`indptr[r]\` a \`indptr[r+1] − 1\`; \`indptr[${N}] = nnz\``} />
+            <ArrayRow name="indices" values={sorted.map((e) => (fmt === 'csr' ? e.j : e.i))} hl={hl} soft={soft} note={fmt === 'csr' ? tr("columna de cada no nulo", "column of each nonzero") : tr("fila de cada no nulo", "row of each nonzero")} />
+            <ArrayRow name={ptrName} values={ptr} hl={ptrHl} soft={new Set()} note={locale === 'en' ? `the ${lineWord} $r$ occupies positions \`indptr[r]\` to \`indptr[r+1] − 1\`; \`indptr[${N}] = nnz\`` : `la ${lineWord} $r$ ocupa las posiciones \`indptr[r]\` a \`indptr[r+1] − 1\`; \`indptr[${N}] = nnz\``} />
           </>
         )}
       </div>

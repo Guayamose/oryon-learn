@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Plot, Curve, Histogram, usePlot, rng, num, pct, r2, type Vec2 } from '@/widgets/kit';
 
@@ -123,7 +125,8 @@ function domain(values: number[]): [number, number] {
   return [lo - pad, hi + pad];
 }
 
-export default function SpuriousRegressionLab() {
+export default function SpuriousRegressionLab({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [n, setN] = useState(200);
   const [seed, setSeed] = useState(1);
   const [mode, setMode] = useState<Mode>('levels');
@@ -139,46 +142,43 @@ export default function SpuriousRegressionLab() {
   const mcSe = rate === null ? null : Math.sqrt(rate * (1 - rate) / values.length);
   const outside = values.filter((t) => Math.abs(t) > HIST_LIMIT).length;
   const p = fit ? studentP(fit.t, n - 2) : null;
-  const pDisplay = p === null ? 'No definido' : p < 0.0001 ? '< 0.0001' : num(p, 4);
+  const pDisplay = p === null ? tr("No definido") : p < 0.0001 ? '< 0.0001' : num(p, 4);
   const xd = domain(x), yd = domain(y);
   const line: Vec2[] = fit ? [[xd[0], fit.intercept + fit.slope * xd[0]], [xd[1], fit.intercept + fit.slope * xd[1]]] : [];
 
-  return <Widget
-    hint="Alterna entre niveles y diferencias con las mismas innovaciones. Aumenta n y observa la frecuencia de falsas alarmas."
+  return <Widget locale={locale}
+    hint={tr("Alterna entre niveles y diferencias con las mismas innovaciones. Aumenta n y observa la frecuencia de falsas alarmas.")}
     onReset={() => { setN(200); setSeed(1); setMode('levels'); }}
     controls={<>
-      <Segmented label="Regresión" value={mode} onChange={setMode} options={[{ value: 'levels', label: 'Niveles' }, { value: 'differences', label: 'Diferencias' }]} />
-      <Slider label="Observaciones n" value={n} min={50} max={800} step={50} onChange={setN} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={10} step={1} onChange={setSeed} />
+      <Segmented label={tr("Regresión")} value={mode} onChange={setMode} options={[{ value: 'levels', label: tr("Niveles") }, { value: 'differences', label: tr("Diferencias") }]} />
+      <Slider label={tr("Observaciones n")} value={n} min={50} max={800} step={50} onChange={setN} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={10} step={1} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="R² del par visible" value={fit ? num(fit.r2, 3) : 'No definido'} emphasis />
-      <Readout label="t de la pendiente" value={fit ? num(fit.t, 3) : 'No definido'} />
-      <Readout label="Durbin-Watson" value={fit ? num(fit.dw, 3) : 'No definido'} />
-      <Readout label="p convencional bilateral" value={pDisplay} />
-      <Readout label="Falsas alarmas simuladas" value={rate === null ? 'No definido' : `${rejected}/${values.length} (${pct(rate, 1)})`} emphasis />
-      <Readout label="Error MC estimado, una desviación" value={mcSe === null ? 'No definido' : pct(mcSe, 1)} />
-      <Readout label="Valores fuera del histograma" value={`${outside} / ${values.length}`} />
+      <Readout label={tr("R² del par visible")} value={fit ? num(fit.r2, 3) : tr("No definido")} emphasis />
+      <Readout label={tr("t de la pendiente")} value={fit ? num(fit.t, 3) : tr("No definido")} />
+      <Readout label="Durbin-Watson" value={fit ? num(fit.dw, 3) : tr("No definido")} />
+      <Readout label={tr("p convencional bilateral")} value={pDisplay} />
+      <Readout label={tr("Falsas alarmas simuladas")} value={rate === null ? tr("No definido") : `${rejected}/${values.length} (${pct(rate, 1)})`} emphasis />
+      <Readout label={tr("Error MC estimado, una desviación")} value={mcSe === null ? tr("No definido") : pct(mcSe, 1)} />
+      <Readout label={tr("Valores fuera del histograma")} value={`${outside} / ${values.length}`} />
     </>}
   >
     <div style={{ minWidth: 0, padding: '0.25rem' }}>
-      <p style={{ margin: '0 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Par visible: puntos observados y recta OLS con intercepto.</p>
-      <Plot x={xd} y={yd} height={230} equal={false} grid="major" xLabel="X" yLabel="Y" ariaLabel="Dispersión y recta de regresión del par simulado">
+      <p style={{ margin: '0 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Par visible: puntos observados y recta OLS con intercepto.")}{""}</p>
+      <Plot x={xd} y={yd} height={230} equal={false} grid="major" xLabel="X" yLabel="Y" ariaLabel={tr("Dispersión y recta de regresión del par simulado")}>
         <Dots x={x} y={y} />
         {line.length === 2 && <Curve points={line} color="var(--viz-2)" width={2.5} />}
       </Plot>
-      <p style={{ margin: '0.65rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Distribución de t en {REPLICAS} pares nuevos, comparada con la referencia t convencional.</p>
-      <Histogram values={values} bins={48} domain={[-HIST_LIMIT, HIST_LIMIT]} density height={230} name="Estadístico simulado" x={{ label: 'estadístico t' }}
-        overlay={{ name: `Referencia t(${n - 2})`, f: (v) => studentDensity(v, n - 2), color: 'var(--viz-2)' }} />
+      <p style={{ margin: '0.65rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Distribución de t en")}{" "}{REPLICAS} {""}{tr("pares nuevos, comparada con la referencia t convencional.")}{""}</p>
+      <Histogram values={values} bins={48} domain={[-HIST_LIMIT, HIST_LIMIT]} density height={230} name={tr("Estadístico simulado")} x={{ label: tr("estadístico t") }}
+        overlay={{ name: `${en ? "t reference" : "Referencia t"}(${n - 2})`, f: (v) => studentDensity(v, n - 2), color: 'var(--viz-2)' }} />
       <p style={{ margin: '0.6rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Los dos paseos parten de cero y suman innovaciones normales estándar independientes. La vista de diferencias usa exactamente esas innovaciones, con el mismo número de filas. La simulación para el histograma usa otro flujo reproducible, independiente del par visible.
-      </p>
+        {""}{tr("Los dos paseos parten de cero y suman innovaciones normales estándar independientes. La vista de diferencias usa exactamente esas innovaciones, con el mismo número de filas. La simulación para el histograma usa otro flujo reproducible, independiente del par visible.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        El contraste bilateral rechaza si |t| supera {num(critical, 3)}, el cuantil 97.5 % de t con n−2 grados de libertad. Bajo independencia, cada rechazo es una falsa alarma. Las tasas se calculan con las réplicas válidas; el error mostrado mide la variación Monte Carlo aproximada. El histograma muestra solo t entre −{HIST_LIMIT} y {HIST_LIMIT}, pero el contador de falsas alarmas incluye también las colas omitidas.
-      </p>
+        {""}{tr("El contraste bilateral rechaza si |t| supera")}{" "}{num(critical, 3)}{""}{tr(", el cuantil 97.5 % de t con n−2 grados de libertad. Bajo independencia, cada rechazo es una falsa alarma. Las tasas se calculan con las réplicas válidas; el error mostrado mide la variación Monte Carlo aproximada. El histograma muestra solo t entre −")}{""}{HIST_LIMIT} y {HIST_LIMIT}{""}{tr(", pero el contador de falsas alarmas incluye también las colas omitidas.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        En niveles, la referencia t convencional y su p no son válidos: la dependencia temporal de los residuos altera la inferencia. Para las diferencias, bajo este modelo iid gaussiano, el contraste convencional tiene tamaño 5 %; eso permite falsas alarmas y no garantiza el mismo resultado en cada muestra. Diferenciar no soluciona por sí solo cualquier problema de series temporales.
-      </p>
+        {""}{tr("En niveles, la referencia t convencional y su p no son válidos: la dependencia temporal de los residuos altera la inferencia. Para las diferencias, bajo este modelo iid gaussiano, el contraste convencional tiene tamaño 5 %; eso permite falsas alarmas y no garantiza el mismo resultado en cada muestra. Diferenciar no soluciona por sí solo cualquier problema de series temporales.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

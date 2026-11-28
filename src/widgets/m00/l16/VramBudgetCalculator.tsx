@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Segmented, Select, Readout, Callout, RichText, Legend, Button, ControlGroup } from '@/widgets/kit';
 import { budgetTransformer, budgetParams, gptParams, fmtGiB, fmtCount, GiB, MiB, r2, useWidth, num, type Precision, type OptKind, type Budget, type TransformerCfg } from './lib';
@@ -21,12 +22,12 @@ const PRESETS: Record<Exclude<PresetKey, 'custom'>, { label: string; cfg: Transf
 };
 
 const SEG = [
-  { key: 'weights', label: 'pesos', color: 'var(--viz-1)' },
-  { key: 'grads', label: 'gradientes', color: 'var(--viz-3)' },
-  { key: 'optim', label: 'estado del optimizador', color: 'var(--viz-7)' },
-  { key: 'copies', label: 'copias de 16 bits de los pesos', color: 'var(--viz-4)' },
-  { key: 'acts', label: 'activaciones guardadas', color: 'var(--viz-2)' },
-  { key: 'work', label: 'trabajo del backward (logits)', color: 'var(--viz-5)' },
+  { key: 'weights', label: 'pesos', englishLabel: 'weights', color: 'var(--viz-1)' },
+  { key: 'grads', label: 'gradientes', englishLabel: 'gradients', color: 'var(--viz-3)' },
+  { key: 'optim', label: 'estado del optimizador', englishLabel: 'optimizer state', color: 'var(--viz-7)' },
+  { key: 'copies', label: 'copias de 16 bits de los pesos', englishLabel: '16-bit copies of weights', color: 'var(--viz-4)' },
+  { key: 'acts', label: 'activaciones guardadas', englishLabel: 'saved activations', color: 'var(--viz-2)' },
+  { key: 'work', label: 'trabajo del backward (logits)', englishLabel: 'backward workspace (logits)', color: 'var(--viz-5)' },
 ] as const;
 
 const PREC: { value: Precision; label: string }[] = [
@@ -68,7 +69,8 @@ function compute(c: Cfg): Budget {
   return { ...B, acts, total: B.total - B.acts + acts };
 }
 
-export default function VramBudgetCalculator() {
+export default function VramBudgetCalculator({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [c, setC] = useState<Cfg>(DEF);
   const [others, setOthers] = useState(1.0);
   const [ref, W] = useWidth<HTMLDivElement>(640);
@@ -88,14 +90,14 @@ export default function VramBudgetCalculator() {
   const levers = useMemo(() => {
     const out: { label: string; next: Partial<Cfg>; saved: number }[] = [];
     const tryL = (label: string, next: Partial<Cfg>) => out.push({ label, next, saved: B.total - compute({ ...c, ...next }).total });
-    if (c.b > 1) tryL('Lote a la mitad (con acumulación de gradientes, mismo lote efectivo)', { b: Math.max(1, Math.floor(c.b / 2)) });
-    if (c.prec === 'fp32') tryL('Precisión mixta con autocast en bf16', { prec: 'bf16' });
-    if (c.mode === 'gpt' && !c.sdpa) tryL('Atención eficiente (SDPA)', { sdpa: true });
-    if (c.opt === 'adam') tryL('SGD con momentum en lugar de Adam', { opt: 'momentum' });
-    if (c.mode === 'gpt' && !c.ckpt) tryL('Checkpointing de activaciones (m21)', { ckpt: true });
-    if (c.mode === 'gpt' && c.t.s > 128) tryL('Contexto a la mitad', { t: { ...c.t, s: c.t.s / 2 }, preset: 'custom' });
+    if (c.b > 1) tryL((en ? "Halve the batch and use gradient accumulation to keep the effective batch size" : 'Lote a la mitad (con acumulación de gradientes, mismo lote efectivo)'), { b: Math.max(1, Math.floor(c.b / 2)) });
+    if (c.prec === 'fp32') tryL((en ? "Mixed precision with bf16 autocast" : 'Precisión mixta con autocast en bf16'), { prec: 'bf16' });
+    if (c.mode === 'gpt' && !c.sdpa) tryL((en ? "Memory-efficient attention (SDPA)" : 'Atención eficiente (SDPA)'), { sdpa: true });
+    if (c.opt === 'adam') tryL((en ? "Momentum SGD instead of Adam" : 'SGD con momentum en lugar de Adam'), { opt: 'momentum' });
+    if (c.mode === 'gpt' && !c.ckpt) tryL((en ? "Activation checkpointing (m21)" : 'Checkpointing de activaciones (m21)'), { ckpt: true });
+    if (c.mode === 'gpt' && c.t.s > 128) tryL((en ? "Halve the context length" : 'Contexto a la mitad'), { t: { ...c.t, s: c.t.s / 2 }, preset: 'custom' });
     return out.sort((a, b) => b.saved - a.saved);
-  }, [B.total, c]);
+  }, [B.total, c, en]);
 
   // geometría de la barra
   const PL = 8;
@@ -115,76 +117,76 @@ export default function VramBudgetCalculator() {
 
   const ampNote = c.prec !== 'fp32';
   const status = fits
-    ? { tone: 'good' as const, text: `Cabe, con un margen de ${fmtGiB(avail - B.total)}. ${Number.isFinite(bMax) ? `El lote máximo con esta configuración es ${bMax}.` : ''}` }
+    ? { tone: 'good' as const, text: en ? `Fits with ${fmtGiB(avail - B.total)} to spare. ${Number.isFinite(bMax) ? `The largest batch with these settings is ${bMax}.` : ""}` : `Cabe, con un margen de ${fmtGiB(avail - B.total)}. ${Number.isFinite(bMax) ? `El lote máximo con esta configuración es ${bMax}.` : ''}` }
     : {
         tone: 'warn' as const,
-        text: `No cabe: faltan ${fmtGiB(B.total - avail)}. En Linux verías un \`OutOfMemoryError\`; en Windows, con la política del driver por defecto, lo que sobra se desborda a la RAM por PCIe y el entrenamiento sigue, pero unas 20 veces más despacio en los accesos a esa memoria.`,
+        text: (en ? `Exceeds the budget by ${fmtGiB(B.total - avail)}. On Linux this can raise an \`OutOfMemoryError\`. On Windows, the default driver policy can spill into system RAM over PCIe, allowing training to continue with accesses to that memory around 20 times slower.` : `No cabe: faltan ${fmtGiB(B.total - avail)}. En Linux verías un \`OutOfMemoryError\`; en Windows, con la política del driver por defecto, lo que sobra se desborda a la RAM por PCIe y el entrenamiento sigue, pero unas 20 veces más despacio en los accesos a esa memoria.`),
       };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setC(DEF);
         setOthers(1.0);
       }}
-      hint="Cambia de precisión y mira qué barras se mueven. Pulsa una palanca para aplicarla."
+      hint={en ? "Change precision and see which bars move. Select Apply to try an option." : "Cambia de precisión y mira qué barras se mueven. Pulsa una palanca para aplicarla."}
       controls={
         <>
           <Segmented
-            label="Modelo"
+            label={en ? "Model" : "Modelo"}
             value={c.mode}
             options={[
               { value: 'gpt', label: 'Transformer' },
-              { value: 'params', label: 'Solo parámetros' },
+              { value: 'params', label: (en ? "Parameter count only" : 'Solo parámetros') },
             ]}
             onChange={(m) => set({ mode: m })}
           />
           {c.mode === 'gpt' ? (
-            <ControlGroup title="Transformer (pesos atados)">
+            <ControlGroup title={en ? "Transformer (tied weights)" : "Transformer (pesos atados)"}>
               <Select
-                label="Configuración"
+                label={en ? "Configuration" : "Configuración"}
                 value={c.preset}
-                options={[...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((k) => ({ value: k as PresetKey, label: PRESETS[k].label })), { value: 'custom', label: 'Personalizada' }]}
+                options={[...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((k) => ({ value: k as PresetKey, label: PRESETS[k].label })), { value: 'custom', label: (en ? "Custom" : 'Personalizada') }]}
                 onChange={(k) => {
                   if (k === 'custom') return set({ preset: 'custom' });
                   set({ preset: k, t: PRESETS[k].cfg, b: PRESETS[k].b });
                 }}
               />
-              <Slider label="Capas $L$" value={c.t.L} min={1} max={48} step={1} onChange={(v) => setT({ L: v })} format={(v) => String(v)} />
-              <Slider label="Dimensión $h$" value={c.t.h} min={128} max={2048} step={64} onChange={(v) => setT({ h: v })} format={(v) => `${v} (${Math.max(1, Math.round(v / 64))} cabezas)`} />
-              <Slider label="Contexto $s$" value={CTX.indexOf(c.t.s) < 0 ? 3 : CTX.indexOf(c.t.s)} min={0} max={CTX.length - 1} step={1} onChange={(i) => setT({ s: CTX[i] })} format={(i) => String(CTX[i])} />
+              <Slider label={en ? "Layers $L$" : "Capas $L$"} value={c.t.L} min={1} max={48} step={1} onChange={(v) => setT({ L: v })} format={(v) => String(v)} />
+              <Slider label={en ? "Width $h$" : "Dimensión $h$"} value={c.t.h} min={128} max={2048} step={64} onChange={(v) => setT({ h: v })} format={(v) => `${v} (${Math.max(1, Math.round(v / 64))} ${en ? "heads" : "cabezas"})`} />
+              <Slider label={en ? "Context $s$" : "Contexto $s$"} value={CTX.indexOf(c.t.s) < 0 ? 3 : CTX.indexOf(c.t.s)} min={0} max={CTX.length - 1} step={1} onChange={(i) => setT({ s: CTX[i] })} format={(i) => String(CTX[i])} />
             </ControlGroup>
           ) : (
-            <ControlGroup title="Modelo genérico">
-              <Slider label="Parámetros" value={c.logP} min={6} max={9.5} step={0.05} onChange={(v) => set({ logP: v })} format={(v) => fmtCount(10 ** v)} />
-              <Slider label="Activaciones por ejemplo (fp32)" value={c.actMiB} min={0} max={400} step={5} onChange={(v) => set({ actMiB: v })} format={(v) => `${v} MiB`} color="var(--viz-2)" />
+            <ControlGroup title={en ? "Generic model" : "Modelo genérico"}>
+              <Slider label={en ? "Parameters" : "Parámetros"} value={c.logP} min={6} max={9.5} step={0.05} onChange={(v) => set({ logP: v })} format={(v) => fmtCount(10 ** v)} />
+              <Slider label={en ? "Activations per example (fp32)" : "Activaciones por ejemplo (fp32)"} value={c.actMiB} min={0} max={400} step={5} onChange={(v) => set({ actMiB: v })} format={(v) => `${v} MiB`} color="var(--viz-2)" />
             </ControlGroup>
           )}
-          <Slider label="Lote $b$" value={c.b} min={1} max={128} step={1} onChange={(v) => set({ b: v })} format={(v) => String(v)} />
-          <Segmented label="Precisión" value={c.prec} options={PREC} onChange={(p) => set({ prec: p })} />
-          <Segmented label="Optimizador" value={c.opt} options={OPTS} onChange={(o) => set({ opt: o })} />
+          <Slider label={en ? "Batch $b$" : "Lote $b$"} value={c.b} min={1} max={128} step={1} onChange={(v) => set({ b: v })} format={(v) => String(v)} />
+          <Segmented label={en ? "Precision" : "Precisión"} value={c.prec} options={PREC} onChange={(p) => set({ prec: p })} />
+          <Segmented label={en ? "Optimizer" : "Optimizador"} value={c.opt} options={OPTS} onChange={(o) => set({ opt: o })} />
           {c.mode === 'gpt' && (
             <>
-              <Toggle label="Atención eficiente (SDPA)" checked={c.sdpa} onChange={(v) => set({ sdpa: v })} />
-              <Toggle label="Checkpointing de activaciones" checked={c.ckpt} onChange={(v) => set({ ckpt: v })} />
+              <Toggle label={en ? "Memory-efficient attention (SDPA)" : "Atención eficiente (SDPA)"} checked={c.sdpa} onChange={(v) => set({ sdpa: v })} />
+              <Toggle label={en ? "Activation checkpointing" : "Checkpointing de activaciones"} checked={c.ckpt} onChange={(v) => set({ ckpt: v })} />
             </>
           )}
-          <Slider label="Ocupado por otros (escritorio, contexto CUDA)" value={others} min={0} max={2} step={0.1} onChange={setOthers} format={(v) => `${num(v, 1)} GiB`} color="var(--ink-3)" />
+          <Slider label={en ? "Used by other processes (desktop, CUDA context)" : "Ocupado por otros (escritorio, contexto CUDA)"} value={others} min={0} max={2} step={0.1} onChange={setOthers} format={(v) => `${num(v, 1)} GiB`} color="var(--ink-3)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Parámetros $P$" value={fmtCount(P)} />
-          <Readout label="Estado por parámetro" value={`${4 * (2 + ({ sgd: 0, momentum: 1, adam: 2 } as const)[c.opt])} bytes`} />
-          <Readout label="Activaciones + trabajo" value={fmtGiB(B.acts + B.work)} color="var(--viz-2)" />
-          <Readout label="Total del paso" value={fmtGiB(B.total)} emphasis />
-          <Readout label="Disponible" value={fmtGiB(avail)} />
-          <Readout label="Lote máximo que cabe" value={Number.isFinite(bMax) ? (bMax >= 1 ? String(bMax) : 'ninguno') : 'sin límite'} />
+          <Readout label={en ? "Parameters $P$" : "Parámetros $P$"} value={fmtCount(P)} />
+          <Readout label={en ? "State per parameter" : "Estado por parámetro"} value={`${4 * (2 + ({ sgd: 0, momentum: 1, adam: 2 } as const)[c.opt])} bytes`} />
+          <Readout label={en ? "Activations and workspace" : "Activaciones + trabajo"} value={fmtGiB(B.acts + B.work)} color="var(--viz-2)" />
+          <Readout label={en ? "Step total" : "Total del paso"} value={fmtGiB(B.total)} emphasis />
+          <Readout label={en ? "Available" : "Disponible"} value={fmtGiB(avail)} />
+          <Readout label={en ? "Largest batch that fits" : "Lote máximo que cabe"} value={Number.isFinite(bMax) ? (bMax >= 1 ? String(bMax) : (en ? "none" : 'ninguno')) : (en ? "unlimited" : 'sin límite')} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={BY + BH + 34} viewBox={`0 0 ${W} ${BY + BH + 34}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`Memoria de un paso de entrenamiento: ${fmtGiB(B.total)} frente a 8 GiB`}>
+        <svg width={W} height={BY + BH + 34} viewBox={`0 0 ${W} ${BY + BH + 34}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={(en ? `Memory for one training step: ${fmtGiB(B.total)} versus 8 GiB` : `Memoria de un paso de entrenamiento: ${fmtGiB(B.total)} frente a 8 GiB`)}>
           <text x={PL} y={14} fontSize={12} fontWeight={600} fill="var(--ink-2)">
             {`Memoria de un paso: ${fmtGiB(B.total)} + ${num(others, 1)} GiB ocupados`}
           </text>
@@ -222,8 +224,8 @@ export default function VramBudgetCalculator() {
         </svg>
         <Legend
           items={[
-            { label: 'otros procesos y contexto', color: 'var(--ink-3)', kind: 'area' },
-            ...SEG.filter((s) => B[s.key] > 0).map((s) => ({ label: `${s.label} (${fmtGiB(B[s.key])})`, color: s.color, kind: 'area' as const })),
+            { label: (en ? "other processes and context" : 'otros procesos y contexto'), color: 'var(--ink-3)', kind: 'area' },
+            ...SEG.filter((s) => B[s.key] > 0).map((s) => ({ label: `${en ? s.englishLabel : s.label} (${fmtGiB(B[s.key])})`, color: s.color, kind: 'area' as const })),
           ]}
         />
         <div style={{ marginTop: '0.5rem' }}>
@@ -234,11 +236,11 @@ export default function VramBudgetCalculator() {
         {ampNote && (
           <div style={{ marginTop: '0.4rem' }}>
             <Callout tone="info">
-              <RichText text="Con autocast los parámetros, sus gradientes y el estado de Adam siguen en float32: las tres primeras barras no cambian. Aparecen copias de 16 bits de los pesos y cambian las activaciones. Sin SDPA, la matriz de atención crece: softmax se guarda en float32 y además en 16 bits para el producto siguiente." />
+              <RichText text={en ? "With autocast, parameters, gradients and Adam state remain float32, so the first three bars stay the same. It adds 16-bit weight copies and changes activation storage. Without SDPA the attention matrix grows because softmax is saved in float32 and also in 16 bits for the next multiplication." : "Con autocast los parámetros, sus gradientes y el estado de Adam siguen en float32: las tres primeras barras no cambian. Aparecen copias de 16 bits de los pesos y cambian las activaciones. Sin SDPA, la matriz de atención crece: softmax se guarda en float32 y además en 16 bits para el producto siguiente."} />
             </Callout>
           </div>
         )}
-        <div style={{ marginTop: '0.75rem', font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>Palancas, de más a menos memoria liberada</div>
+        <div style={{ marginTop: '0.75rem', font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'Options ranked by memory saved' : 'Palancas, de más a menos memoria liberada'}</div>
         <div style={{ display: 'grid', gap: '0.3rem', marginTop: '0.35rem' }}>
           {levers.map((l) => {
             const frac = Math.max(0, Math.min(1, l.saved / Math.max(1, B.total)));
@@ -256,7 +258,7 @@ export default function VramBudgetCalculator() {
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: l.saved >= 0 ? 'var(--ink-2)' : 'var(--viz-8)', minWidth: '5.6rem', textAlign: 'right' }}>
                     {l.saved >= 0 ? `−${fmtGiB(l.saved)}` : `+${fmtGiB(-l.saved)}`}
                   </span>
-                  <Button onClick={() => set(l.next)}>Aplicar</Button>
+                  <Button onClick={() => set(l.next)}>{en ? 'Apply' : 'Aplicar'}</Button>
                 </div>
               </div>
             );

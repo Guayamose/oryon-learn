@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Parametric, Draggable, PointMark, Toggle, Button, Readout, Callout, RichText, Legend, LiveTex, usePlot, useNarrow, num, r2, type Vec2 } from '@/widgets/kit';
 import { sci } from './lib';
@@ -131,7 +132,10 @@ function Path({ pts, color, dash }: { pts: P[]; color: string; dash?: boolean })
   );
 }
 
-export default function NewtonSystem2D() {
+export default function NewtonSystem2D({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const methodLabel = (s: string) => locale === 'en' ? s.replace('Newton puro', 'Pure Newton').replace('Newton amortiguado', 'Damped Newton') : s;
+  const failText = (s: string) => locale === 'en' ? s.replace('se escapa', 'escapes').replace('jacobiano inicial singular', 'singular initial Jacobian').replace('actualización degenerada', 'degenerate update').replace('no converge', 'does not converge').replace('calculando', 'computing').replace('jacobiano singular', 'singular Jacobian') : s;
   const [x0, setX0] = useState<Vec2>([0.5, 0.3]);
   const [show, setShow] = useState({ pure: true, damped: true, broyden: true });
   const narrow = useNarrow();
@@ -144,50 +148,50 @@ export default function NewtonSystem2D() {
   const detJ0 = 2 * x0[0] - 2 * x0[1] * Math.exp(x0[0]);
 
   const which = (r: Run) => {
-    if (r.fail) return r.fail;
+    if (r.fail) return failText(r.fail);
     const last = r.path[r.path.length - 1];
     const i = nrm([last[0] - ROOTS[0][0], last[1] - ROOTS[0][1]]) < 1e-6 ? 0 : 1;
-    return `raíz ${i === 0 ? 'A' : 'B'} (${r.path.length - 1} it.)`;
+    return `${tr('raíz', 'root')} ${i === 0 ? 'A' : 'B'} (${r.path.length - 1} it.)`;
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setX0([0.5, 0.3]);
         setShow({ pure: true, damped: true, broyden: true });
       }}
-      hint="Arrastra $\vb{x}_0$ cerca de la curva discontinua, donde el jacobiano es singular, y compara las tres trayectorias."
+      hint={tr("Arrastra $\\vb{x}_0$ cerca de la curva discontinua, donde el jacobiano es singular, y compara las tres trayectorias.", "Drag $\\vb{x}_0$ near the dashed curve, where the Jacobian is singular, and compare the three paths.")}
       controls={
         <>
           <LiveTex tex={String.raw`\vb{F}(x, y) = \begin{bmatrix} x^2 + y^2 - 4 \\ e^{x} + y - 1 \end{bmatrix}`} />
           {METHODS.map((m) => (
-            <Toggle key={m.key} label={m.label} checked={show[m.key]} onChange={(v) => setShow({ ...show, [m.key]: v })} color={m.color} />
+            <Toggle key={m.key} label={methodLabel(m.label)} checked={show[m.key]} onChange={(v) => setShow({ ...show, [m.key]: v })} color={m.color} />
           ))}
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setX0([0.5, 0.3])}>Cerca de det J = 0</Button>
-            <Button onClick={() => setX0([1, 1])}>Fácil</Button>
-            <Button onClick={() => setX0([-0.4, -0.5])}>Lejos</Button>
+            <Button onClick={() => setX0([0.5, 0.3])}>{tr("Cerca de det J = 0", "Near det J = 0")}</Button>
+            <Button onClick={() => setX0([1, 1])}>{tr("Fácil", "Easy")}</Button>
+            <Button onClick={() => setX0([-0.4, -0.5])}>{tr("Lejos", "Far")}</Button>
           </div>
         </>
       }
       readouts={
         <>
           {METHODS.map((m) => (
-            <Readout key={m.key} label={`${m.label}, ${runs[m.key].evals} eval. de F`} value={which(runs[m.key])} color={m.color} />
+            <Readout key={m.key} label={`${methodLabel(m.label)}, ${runs[m.key].evals} ${tr('eval. de F', 'F evals')}`} value={which(runs[m.key])} color={m.color} />
           ))}
           <div style={{ font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginTop: '0.35rem' }}>
             <RichText text={`$\\det\\mat{J}(\\vb{x}_0) = ${num(detJ0, 3)}$, $\\ \\|\\vb{F}(\\vb{x}_0)\\| = ${num(nrm(F(x0 as P)), 3)}$`} />
           </div>
           {Math.abs(detJ0) < 0.15 && (
             <Callout tone="warn">
-              <RichText text="El jacobiano es casi singular en $\vb{x}_0$: el paso de Newton $-\mat{J}^{-1}\vb{F}$ es enorme. La búsqueda lineal lo acorta hasta que $\|\vb{F}\|$ baja de verdad." />
+              <RichText text={tr("El jacobiano es casi singular en $\\vb{x}_0$: el paso de Newton $-\\mat{J}^{-1}\\vb{F}$ es enorme. La búsqueda lineal lo acorta hasta que $\\|\\vb{F}\\|$ baja de verdad.", "The Jacobian is nearly singular at $\\vb{x}_0$: the Newton step $-\\mat{J}^{-1}\\vb{F}$ is huge. Line search shortens it until $\\|\\vb{F}\\|$ actually decreases.")} />
             </Callout>
           )}
-          <div style={{ font: '500 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>{`Residuo final: puro ${sci(runs.pure.res, 1)}, amortiguado ${sci(runs.damped.res, 1)}, Broyden ${sci(runs.broyden.res, 1)}`}</div>
+          <div style={{ font: '500 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>{`${tr('Residuo final: puro', 'Final residual: pure')} ${sci(runs.pure.res, 1)}, ${tr('amortiguado', 'damped')} ${sci(runs.damped.res, 1)}, Broyden ${sci(runs.broyden.res, 1)}`}</div>
         </>
       }
     >
-      <Plot x={[-3, 3]} y={[-3, 3]} height={narrow ? 340 : 440} grid ticks={!narrow} xStep={1} yStep={1} onClick={(p) => setX0(p)} ariaLabel="Ceros de F y trayectorias de los tres métodos">
+      <Plot x={[-3, 3]} y={[-3, 3]} height={narrow ? 340 : 440} grid ticks={!narrow} xStep={1} yStep={1} onClick={(p) => setX0(p)} ariaLabel={tr("Ceros de F y trayectorias de los tres métodos", "Zeros of F and paths of all three methods")}>
         <Parametric f={(t) => [2 * Math.cos(t), 2 * Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--viz-7)" width={2} />
         <FunctionGraph f={(x) => 1 - Math.exp(x)} color="var(--viz-3)" width={2} />
         <FunctionGraph f={(x) => x * Math.exp(-x)} color="var(--ink-3)" width={1.25} dashed />
@@ -195,7 +199,7 @@ export default function NewtonSystem2D() {
         {ROOTS.map((r, i) => (
           <PointMark key={i} at={r} color="var(--ink)" r={5} hollow label={i === 0 ? 'A' : 'B'} labelOffset={i === 0 ? [-18, -12] : [10, 10]} />
         ))}
-        <Draggable value={x0} onChange={(p) => setX0([Math.max(-3, Math.min(3, p[0])), Math.max(-3, Math.min(3, p[1]))])} color="var(--ink)" r={7} label="\vb{x}_0" labelOffset={[10, -12]} name="punto inicial x0" />
+        <Draggable value={x0} onChange={(p) => setX0([Math.max(-3, Math.min(3, p[0])), Math.max(-3, Math.min(3, p[1]))])} color="var(--ink)" r={7} label="\vb{x}_0" labelOffset={[10, -12]} name={tr("punto inicial x0", "initial point x0")} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
@@ -203,7 +207,7 @@ export default function NewtonSystem2D() {
             { label: '$x^2 + y^2 = 4$', color: 'var(--viz-7)', kind: 'line' },
             { label: '$y = 1 - e^x$', color: 'var(--viz-3)', kind: 'line' },
             { label: '$\\det\\mat{J} = 0$', color: 'var(--ink-3)', kind: 'dash' },
-            ...METHODS.map((m) => ({ label: m.label, color: m.color, kind: (m.key === 'broyden' ? 'dash' : 'line') as 'dash' | 'line' })),
+            ...METHODS.map((m) => ({ label: methodLabel(m.label), color: m.color, kind: (m.key === 'broyden' ? 'dash' : 'line') as 'dash' | 'line' })),
           ]}
         />
       </div>

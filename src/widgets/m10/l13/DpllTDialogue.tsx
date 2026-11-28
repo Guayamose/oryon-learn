@@ -90,14 +90,14 @@ function Bubble({ who, color, children, align }: { who: string; color: string; c
   );
 }
 
-function Gantt({ inst, model }: { inst: SchedInstance; model: Record<string, number> }) {
+function Gantt({ inst, model, locale }: { inst: SchedInstance; model: Record<string, number>; locale: 'es' | 'en' }) {
   const W = 300;
   const rowH = 18;
   const H = inst.H;
   const sx = (t: number) => 28 + (t / H) * (W - 40);
   const h = inst.tasks.length * rowH + 22;
   return (
-    <svg width="100%" viewBox={`0 0 ${W} ${h}`} style={{ display: 'block', maxWidth: 380 }} role="img" aria-label="Calendario que da el modelo de la teoría">
+    <svg width="100%" viewBox={`0 0 ${W} ${h}`} style={{ display: 'block', maxWidth: 380 }} role="img" aria-label={locale === 'en' ? 'Schedule given by the theory model' : 'Calendario que da el modelo de la teoría'}>
       {Array.from({ length: H + 1 }, (_, t) => (
         <g key={t}>
           <line x1={sx(t)} x2={sx(t)} y1={2} y2={h - 16} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -118,7 +118,8 @@ function Gantt({ inst, model }: { inst: SchedInstance; model: Record<string, num
   );
 }
 
-export default function DpllTDialogue() {
+export default function DpllTDialogue({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<InstKey>('three');
   const [H, setH] = useState(INSTANCES.three.H[2]);
   const [mode, setMode] = useState<'min' | 'full'>('min');
@@ -157,22 +158,23 @@ export default function DpllTDialogue() {
   const conflictInfo = cur.verdict.ok ? null : cur.expl!;
   const final =
     isLast && run.result === 'unsat'
-      ? `Con la última cláusula, la abstracción booleana ya no tiene modelos: insatisfacible módulo la teoría tras ${run.steps.length} vueltas.`
+      ? (en ? `With the last clause the Boolean abstraction has no models: unsatisfiable modulo theory after ${run.steps.length} rounds.` : `Con la última cláusula, la abstracción booleana ya no tiene modelos: insatisfacible módulo la teoría tras ${run.steps.length} vueltas.`)
       : isLast && run.result === 'sat'
-        ? `La teoría acepta la asignación: satisfacible tras ${run.steps.length} vueltas.`
+        ? (en ? `The theory accepts the assignment: satisfiable after ${run.steps.length} rounds.` : `La teoría acepta la asignación: satisfacible tras ${run.steps.length} vueltas.`)
         : null;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Avanza el diálogo con el reproductor. Cambia el tipo de explicación y el horizonte H y compara cuántas vueltas hacen falta."
+      hint={en ? 'Advance the dialogue with the player. Change the explanation and horizon H, and compare the number of rounds.' : 'Avanza el diálogo con el reproductor. Cambia el tipo de explicación y el horizonte H y compara cuántas vueltas hacen falta.'}
       controls={
         <>
           <Select
-            label="Instancia"
+            label={en ? 'Instance' : 'Instancia'}
             value={key}
-            options={(Object.keys(INSTANCES) as InstKey[]).map((x) => ({ value: x, label: INSTANCES[x].label }))}
+            options={(Object.keys(INSTANCES) as InstKey[]).map((x) => ({ value: x, label: en ? ({ three: 'Three tasks, A before C', four: 'Four tasks, no precedence constraints' } as const)[x] : INSTANCES[x].label }))}
             onChange={(x) => {
               setKey(x);
               setH(INSTANCES[x].H[2]);
@@ -180,7 +182,7 @@ export default function DpllTDialogue() {
             }}
           />
           <Slider
-            label="Horizonte H (todas acaban antes de H)"
+            label={en ? 'Horizon H (all finish by H)' : 'Horizonte H (todas acaban antes de H)'}
             value={H}
             min={spec.H[0]}
             max={spec.H[1]}
@@ -192,42 +194,42 @@ export default function DpllTDialogue() {
             format={(v) => `${Math.round(v)}`}
           />
           <Segmented
-            label="La teoría explica con"
+            label={en ? 'Theory explains using' : 'La teoría explica con'}
             value={mode}
             options={[
-              { value: 'min', label: 'el ciclo negativo' },
-              { value: 'full', label: 'toda la asignación' },
+              { value: 'min', label: en ? 'the negative cycle' : 'el ciclo negativo' },
+              { value: 'full', label: en ? 'the full assignment' : 'toda la asignación' },
             ]}
             onChange={(m) => {
               setMode(m);
               stepper.reset();
             }}
           />
-          <Player stepper={stepper} label={(s) => `vuelta ${s + 1} de ${run.steps.length}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => en ? `round ${s + 1} of ${run.steps.length}` : `vuelta ${s + 1} de ${run.steps.length}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Vueltas con el ciclo negativo" value={`${runs.min.steps.length} (${runs.min.result === 'sat' ? 'sat' : 'unsat'})`} color={VIZ(1)} emphasis={mode === 'min'} />
-          <Readout label="Vueltas con toda la asignación" value={`${runs.full.steps.length} (${runs.full.result === 'sat' ? 'sat' : 'unsat'})`} color={VIZ(8)} emphasis={mode === 'full'} />
-          <Readout label="Longitud media de la cláusula: ciclo · asignación" value={`${avgLen('min')} · ${avgLen('full')}`} />
-          <Readout label="Suma de duraciones (una máquina: hace falta H ≥ suma)" value={String(spec.tasks.reduce((a, t) => a + t.d, 0))} />
+          <Readout label={en ? 'Rounds with negative cycle' : 'Vueltas con el ciclo negativo'} value={`${runs.min.steps.length} (${runs.min.result === 'sat' ? 'sat' : 'unsat'})`} color={VIZ(1)} emphasis={mode === 'min'} />
+          <Readout label={en ? 'Rounds with full assignment' : 'Vueltas con toda la asignación'} value={`${runs.full.steps.length} (${runs.full.result === 'sat' ? 'sat' : 'unsat'})`} color={VIZ(8)} emphasis={mode === 'full'} />
+          <Readout label={en ? 'Mean clause length: cycle · assignment' : 'Longitud media de la cláusula: ciclo · asignación'} value={`${avgLen('min')} · ${avgLen('full')}`} />
+          <Readout label={en ? 'Total duration (one machine: H must be at least the sum)' : 'Suma de duraciones (una máquina: hace falta H ≥ suma)'} value={String(spec.tasks.reduce((a, t) => a + t.d, 0))} />
         </>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
         <div style={{ font: '12.5px var(--font-sans)', color: 'var(--ink-2)' }}>
-          Duraciones:{' '}
+          {en ? 'Durations:' : 'Duraciones:'}{' '}
           {spec.tasks.map((t, i) => (
             <span key={t.name}>
               <b style={{ color: TASK_COLOR[t.name] }}>{t.name}</b> = {t.d}
               {i < spec.tasks.length - 1 ? ', ' : ''}
             </span>
           ))}
-          {spec.prec.length ? `. Además, ${spec.prec.map(([a, b]) => `${a} termina antes de que empiece ${b}`).join('; ')}.` : '.'} «X &lt; Y» significa que X termina antes de que empiece Y.
+          {spec.prec.length ? (en ? `. Also, ${spec.prec.map(([a, b]) => `${a} finishes before ${b} starts`).join('; ')}.` : `. Además, ${spec.prec.map(([a, b]) => `${a} termina antes de que empiece ${b}`).join('; ')}.`) : '.'} {en ? '“X < Y” means X finishes before Y starts.' : '«X < Y» significa que X termina antes de que empiece Y.'}
         </div>
-        <div style={{ font: '700 12.5px var(--font-sans)', color: 'var(--ink-2)' }}>Vuelta {k + 1}</div>
-        <Bubble who="SAT: propongo esta asignación de la abstracción booleana" color={VIZ(1)} align="left">
+        <div style={{ font: '700 12.5px var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'Round' : 'Vuelta'} {k + 1}</div>
+        <Bubble who={en ? 'SAT: I propose this assignment of the Boolean abstraction' : 'SAT: propongo esta asignación de la abstracción booleana'} color={VIZ(1)} align="left">
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
             {pairView.map(({ p, q, tp, tq }) => (
               <span key={p} style={{ display: 'inline-flex', gap: 3 }}>
@@ -236,11 +238,11 @@ export default function DpllTDialogue() {
               </span>
             ))}
           </div>
-          <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)', marginTop: 4 }}>más las unidades: cotas de inicio y fin{spec.prec.length ? ' y la precedencia' : ''}</div>
+          <div style={{ font: '11.5px var(--font-sans)', color: 'var(--ink-3)', marginTop: 4 }}>{en ? `plus unit constraints: start and end bounds${spec.prec.length ? ' and precedence' : ''}` : `más las unidades: cotas de inicio y fin${spec.prec.length ? ' y la precedencia' : ''}`}</div>
         </Bubble>
-        <Bubble who={cur.verdict.ok ? 'Teoría: consistente; este es un modelo' : 'Teoría: inconsistente; la explicación es'} color={cur.verdict.ok ? VIZ(3) : VIZ(8)} align="right">
+        <Bubble who={cur.verdict.ok ? (en ? 'Theory: consistent; here is a model' : 'Teoría: consistente; este es un modelo') : (en ? 'Theory: inconsistent; the explanation is' : 'Teoría: inconsistente; la explicación es')} color={cur.verdict.ok ? VIZ(3) : VIZ(8)} align="right">
           {cur.verdict.ok ? (
-            <Gantt inst={inst} model={cur.verdict.model} />
+            <Gantt inst={inst} model={cur.verdict.model} locale={locale} />
           ) : (
             <>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -251,7 +253,7 @@ export default function DpllTDialogue() {
                 ))}
               </div>
               <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-2)', marginTop: 6, overflowWrap: 'anywhere' }}>
-                Cláusula de bloqueo ({conflictInfo!.length} literales): {conflictInfo!.map((l) => litText(inst.atoms, -l)).join(' ∨ ')}
+                {en ? 'Blocking clause' : 'Cláusula de bloqueo'} ({conflictInfo!.length} {en ? 'literals' : 'literales'}): {conflictInfo!.map((l) => litText(inst.atoms, -l)).join(' ∨ ')}
               </div>
             </>
           )}
@@ -260,21 +262,21 @@ export default function DpllTDialogue() {
         {shownLearned.length > 0 && (
           <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-2)', minWidth: 0 }}>
             <div style={{ fontWeight: 600, marginBottom: 2 }}>
-              Cláusulas aprendidas: {learned.length}
-              {learned.length > shownLearned.length ? ' (las últimas)' : ''}
+              {en ? 'Learned clauses' : 'Cláusulas aprendidas'}: {learned.length}
+              {learned.length > shownLearned.length ? (en ? ' (latest)' : ' (las últimas)') : ''}
             </div>
             {shownLearned.map((s, i) => (
               <div key={i} style={{ overflowWrap: 'anywhere', color: i === shownLearned.length - 1 && !cur.verdict.ok ? 'var(--ink)' : 'var(--ink-3)' }}>
-                {s.expl!.length > 8 && narrow ? `${s.expl!.length} literales: ${s.expl!.slice(0, 3).map((l) => litText(inst.atoms, -l)).join(' ∨ ')} ∨ …` : s.expl!.map((l) => litText(inst.atoms, -l)).join(' ∨ ')}
+                {s.expl!.length > 8 && narrow ? `${s.expl!.length} ${en ? 'literals' : 'literales'}: ${s.expl!.slice(0, 3).map((l) => litText(inst.atoms, -l)).join(' ∨ ')} ∨ …` : s.expl!.map((l) => litText(inst.atoms, -l)).join(' ∨ ')}
               </div>
             ))}
           </div>
         )}
         <Legend
           items={[
-            { label: 'átomo cierto', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'átomo falso', color: 'var(--viz-grid)', kind: 'line' },
-            { label: 'las dos órdenes a la vez (o la explicación)', color: VIZ(8), kind: 'area' },
+            { label: en ? 'true atom' : 'átomo cierto', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'false atom' : 'átomo falso', color: 'var(--viz-grid)', kind: 'line' },
+            { label: en ? 'both orders at once (or explanation)' : 'las dos órdenes a la vez (o la explicación)', color: VIZ(8), kind: 'area' },
           ]}
         />
       </div>

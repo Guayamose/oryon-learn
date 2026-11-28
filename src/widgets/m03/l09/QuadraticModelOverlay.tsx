@@ -36,7 +36,8 @@ import { SURFS, taylorModels, trustProfile, profilePolygon, eigSym, classifyEigs
 const COL_Q = ROLE.model; // naranja
 const COL_L = 'var(--viz-3)'; // aguamarina
 
-export default function QuadraticModelOverlay() {
+export default function QuadraticModelOverlay({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<SurfKey>('rosenbrock');
   const S = SURFS[key];
   const [a, setA] = useState<Vec2>(SURFS.rosenbrock.a0);
@@ -68,15 +69,15 @@ export default function QuadraticModelOverlay() {
   const shapeText =
     cls.kind === 'min'
       ? crit
-        ? 'punto crítico con hessiano definido positivo: mínimo local'
-        : 'hessiano definido positivo: $q$ es un cuenco y $f$ es localmente convexa, pero $\\vb{a}$ no es un punto crítico ($\\grad f \\neq \\vb{0}$)'
+        ? (en ? 'critical point with positive definite Hessian: local minimum' : 'punto crítico con hessiano definido positivo: mínimo local')
+        : (en ? 'positive definite Hessian: $q$ is a bowl and $f$ is locally convex, but $\\vb{a}$ is not a critical point ($\\grad f \\neq \\vb{0}$)' : 'hessiano definido positivo: $q$ es un cuenco y $f$ es localmente convexa, pero $\\vb{a}$ no es un punto crítico ($\\grad f \\neq \\vb{0}$)')
       : cls.kind === 'max'
         ? crit
-          ? 'punto crítico con hessiano definido negativo: máximo local'
-          : 'hessiano definido negativo: $q$ es un cuenco invertido y $f$ es localmente cóncava, pero $\\vb{a}$ no es un punto crítico'
+          ? (en ? 'critical point with negative definite Hessian: local maximum' : 'punto crítico con hessiano definido negativo: máximo local')
+          : (en ? 'negative definite Hessian: $q$ is an inverted bowl and $f$ is locally concave, but $\\vb{a}$ is not a critical point' : 'hessiano definido negativo: $q$ es un cuenco invertido y $f$ es localmente cóncava, pero $\\vb{a}$ no es un punto crítico')
         : cls.kind === 'saddle'
-          ? 'hessiano indefinido: $f$ se curva hacia arriba en una dirección propia y hacia abajo en la otra (forma de silla)'
-          : 'hessiano singular: curvatura casi nula en alguna dirección';
+          ? (en ? 'indefinite Hessian: $f$ curves upward along one eigendirection and downward along the other (saddle shape)' : 'hessiano indefinido: $f$ se curva hacia arriba en una dirección propia y hacia abajo en la otra (forma de silla)')
+          : (en ? 'singular Hessian: nearly zero curvature in some direction' : 'hessiano singular: curvatura casi nula en alguna dirección');
 
   const change = (k: SurfKey) => {
     setKey(k);
@@ -113,41 +114,42 @@ export default function QuadraticModelOverlay() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el punto $\vb{a}$ por el mapa. La región naranja es donde el modelo cuadrático acierta (dentro del círculo discontinuo se dibuja $q$); la verde, la del lineal. Prueba a moverte por el valle de Rosenbrock y a cambiar la superficie."
+      hint={en ? "Drag $\\vb{a}$ across the map. The orange region is where the quadratic model is accurate ($q$ is drawn inside the dashed circle); the green region is for the linear model. Try moving along the Rosenbrock valley and changing the surface." : "Arrastra el punto $\\vb{a}$ por el mapa. La región naranja es donde el modelo cuadrático acierta (dentro del círculo discontinuo se dibuja $q$); la verde, la del lineal. Prueba a moverte por el valle de Rosenbrock y a cambiar la superficie."}
       controls={
         <>
           <Segmented<SurfKey>
-            label="Superficie"
+            label={en ? "Surface" : "Superficie"}
             value={key}
             options={[
               { value: 'rosenbrock', label: 'Rosenbrock' },
               { value: 'himmelblau', label: 'Himmelblau' },
-              { value: 'perceptron', label: 'Perceptrón' },
+              { value: 'perceptron', label: en ? 'Perceptron' : 'Perceptrón' },
             ]}
             onChange={change}
           />
-          <Slider label="Radio del disco $\rho$" value={rho} min={0.02} max={W * 0.45} step={0.01} onChange={setRho} color={COL_Q} format={(v) => num(v, 2)} />
-          <Slider label="Tolerancia del error relativo" value={tau} min={0.02} max={0.4} step={0.01} onChange={setTau} format={(v) => `${Math.round(v * 100)} %`} />
-          <Toggle label="Comparar con el modelo lineal" checked={showLin} onChange={setShowLin} color={COL_L} />
+          <Slider label={en ? "Disk radius $\\rho$" : "Radio del disco $\\rho$"} value={rho} min={0.02} max={W * 0.45} step={0.01} onChange={setRho} color={COL_Q} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Relative error tolerance" : "Tolerancia del error relativo"} value={tau} min={0.02} max={0.4} step={0.01} onChange={setTau} format={(v) => `${Math.round(v * 100)} %`} />
+          <Toggle label={en ? "Compare with linear model" : "Comparar con el modelo lineal"} checked={showLin} onChange={setShowLin} color={COL_L} />
           <Button onClick={() => setRho(Math.max(0.02, Math.min(W * 0.45, rQ)))}>Ajustar ρ al radio de confianza</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Punto $\vb{a}$" value={`(${num(a[0], 2)}, ${num(a[1], 2)})`} />
+          <Readout label={en ? "Point $\\vb{a}$" : "Punto $\\vb{a}$"} value={`(${num(a[0], 2)}, ${num(a[1], 2)})`} />
           <Readout label="$f(\vb{a})$" value={num(M.f0, 3)} />
           <Readout label="$\norm{\grad f(\vb{a})}$" value={num(gn, 3)} />
-          <Readout label="Autovalores de $\hess f(\vb{a})$" value={`${num(eig.l1, 2)},  ${num(eig.l2, 2)}`} />
-          <Readout label="Radio de confianza cuadrático" value={num(rQ, 3)} color={COL_Q} emphasis />
-          {showLin && <Readout label="Radio de confianza lineal" value={num(rL, 3)} color={COL_L} />}
+          <Readout label={en ? "Eigenvalues of $\\hess f(\\vb{a})$" : "Autovalores de $\\hess f(\\vb{a})$"} value={`${num(eig.l1, 2)},  ${num(eig.l2, 2)}`} />
+          <Readout label={en ? "Quadratic trust radius" : "Radio de confianza cuadrático"} value={num(rQ, 3)} color={COL_Q} emphasis />
+          {showLin && <Readout label={en ? "Linear trust radius" : "Radio de confianza lineal"} value={num(rL, 3)} color={COL_L} />}
           <Callout tone={cls.kind === 'saddle' ? 'warn' : 'info'}>
-            <RichText text={`En $\\vb{a}$: ${shapeText}.`} />
+            <RichText text={`${en ? 'At' : 'En'} $\\vb{a}$: ${shapeText}.`} />
           </Callout>
         </>
       }
     >
-      <Plot x={S.x} y={S.y} height={narrow ? 320 : 380} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={`Mapa de contornos de ${S.label} con el modelo de Taylor de segundo orden en el punto a`}>
+      <Plot x={S.x} y={S.y} height={narrow ? 320 : 380} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 4, top: 4, bottom: 4 }} ariaLabel={en ? `Contour map of ${S.label} with the second-order Taylor model at point a` : `Mapa de contornos de ${S.label} con el modelo de Taylor de segundo orden en el punto a`}>
         <Contours f={S.f} levels={S.levels} color="var(--ink-3)" width={1} resolution={120} />
         {showLin && <Polygon points={polyL} fill={COL_L} fillOpacity={0.16} stroke={COL_L} width={1.75} />}
         <Polygon points={polyQ} fill={COL_Q} fillOpacity={0.2} stroke={COL_Q} width={2} />
@@ -158,22 +160,22 @@ export default function QuadraticModelOverlay() {
         </ClipDisk>
         <DiskOutline center={a} radius={rho} color={COL_Q} />
         {gn > 1e-9 && <RoundedArrow from={a} to={[a[0] + arrowUp[0], a[1] + arrowUp[1]]} color={ROLE.u} width={2.25} label="-\grad f" labelOffset={[8, -12]} />}
-        <Draggable value={a} onChange={(p) => setA(clampA(p))} color={ROLE.u} r={7} label="\vb{a}" labelOffset={[12, 14]} name="punto a" />
+        <Draggable value={a} onChange={(p) => setA(clampA(p))} color={ROLE.u} r={7} label="\vb{a}" labelOffset={[12, 14]} name={en ? "point a" : "punto a"} />
         <PlotText at={[S.x[0] + 0.02 * W, S.y[1] - 0.04 * W]} anchor="start" style={{ fontWeight: 500, fontSize: 11.5 }}>
-          {`contornos: f en gris, modelo cuadrático en naranja`}
+          {en ? `contours: f in gray, quadratic model in orange` : `contornos: f en gris, modelo cuadrático en naranja`}
         </PlotText>
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: '$f$ (verdad)', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'modelo cuadrático $q$ y su región de confianza', color: COL_Q, kind: 'area' },
-            ...(showLin ? [{ label: 'región del modelo lineal', color: COL_L, kind: 'area' as const }] : []),
+            { label: en ? '$f$ (true)' : '$f$ (verdad)', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'quadratic model $q$ and its trust region' : 'modelo cuadrático $q$ y su región de confianza', color: COL_Q, kind: 'area' },
+            ...(showLin ? [{ label: en ? 'linear model region' : 'región del modelo lineal', color: COL_L, kind: 'area' as const }] : []),
           ]}
         />
       </div>
       <div style={{ marginTop: '0.5rem' }}>
-        <Scene3D height={narrow ? 260 : 320} camera={[7.8, -8.6, 6.8]} extent={3} axes={false} ariaLabel={`Superficie ${S.label} con el parche del modelo cuadrático en el punto a`}>
+        <Scene3D height={narrow ? 260 : 320} camera={[7.8, -8.6, 6.8]} extent={3} axes={false} ariaLabel={en ? `${S.label} surface with the quadratic model patch at point a` : `Superficie ${S.label} con el parche del modelo cuadrático en el punto a`}>
           <Surface f={f3} x={[-3, 3]} y={[-3, 3]} resolution={64} opacity={0.92} />
           <Surface f={q3} x={patch.x} y={patch.y} resolution={36} colors={[t.viz[1], t.viz[1]]} opacity={0.62} />
           <Points3D points={[a3]} color={t.viz[0]} size={0.1} />

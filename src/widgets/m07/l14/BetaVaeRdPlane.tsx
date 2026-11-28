@@ -34,7 +34,7 @@ function lowerHull(pts: Vec2[]): Vec2[] {
   return h;
 }
 
-function Digits({ rows }: { rows: string[][] }) {
+function Digits({ rows, en }: { rows: string[][]; en: boolean }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   const t = useThemeTokens();
   const cols = rows[0].length;
@@ -76,7 +76,7 @@ function Digits({ rows }: { rows: string[][] }) {
     );
     ctx.putImageData(img, 0, 0);
   }, [rows, t, W, H]);
-  return <canvas ref={ref} width={W} height={H} style={{ width: '100%', height: 'auto', imageRendering: 'pixelated', display: 'block', borderRadius: 4 }} aria-label="Dígitos originales y reconstrucciones del modelo elegido" role="img" />;
+  return <canvas ref={ref} width={W} height={H} style={{ width: '100%', height: 'auto', imageRendering: 'pixelated', display: 'block', borderRadius: 4 }} aria-label={en ? 'Original digits and selected model reconstructions' : 'Dígitos originales y reconstrucciones del modelo elegido'} role="img" />;
 }
 
 function ClickTargets({ pts, onPick }: { pts: Vec2[]; onPick: (i: number) => void }) {
@@ -90,7 +90,8 @@ function ClickTargets({ pts, onPick }: { pts: Vec2[]; onPick: (i: number) => voi
   );
 }
 
-export default function BetaVaeRdPlane() {
+export default function BetaVaeRdPlane({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [sel, setSel] = useState(SEL0);
   const [mode, setMode] = useState<'muestra' | 'media'>('muestra');
@@ -119,12 +120,12 @@ export default function BetaVaeRdPlane() {
 
   const note =
     m.beta < 1
-      ? { tone: 'info' as const, text: `Con $\\beta = ${num(m.beta, 2)} < 1$ el modelo paga mucha tasa (${num(m.R, 1)} bits) para bajar poco la distorsión: está en la parte plana de la curva, donde cada bit extra compra muy poco.` }
+      ? { tone: 'info' as const, text: en ? `With $\\beta = ${num(m.beta, 2)} < 1$ the model pays much rate (${num(m.R, 1)} bits) to reduce distortion little: it is on the flat part where each extra bit buys very little.` : `Con $\\beta = ${num(m.beta, 2)} < 1$ el modelo paga mucha tasa (${num(m.R, 1)} bits) para bajar poco la distorsión: está en la parte plana de la curva, donde cada bit extra compra muy poco.` }
       : m.beta === 1
-        ? { tone: 'good' as const, text: `$\\beta = 1$ es el VAE estándar: minimiza $R + D = ${num(m.R + m.D, 1)}$ bits, el menos ELBO. Sus vecinos de la curva tienen un ELBO casi igual y reparten la información de forma muy distinta.` }
+        ? { tone: 'good' as const, text: en ? `$\\beta = 1$ is the standard VAE: it minimizes $R + D = ${num(m.R + m.D, 1)}$ bits, negative ELBO. Its neighbors have almost equal ELBO and allocate information very differently.` : `$\\beta = 1$ es el VAE estándar: minimiza $R + D = ${num(m.R + m.D, 1)}$ bits, el menos ELBO. Sus vecinos de la curva tienen un ELBO casi igual y reparten la información de forma muy distinta.` }
         : m.beta < 4
-          ? { tone: 'info' as const, text: `Con $\\beta = ${num(m.beta, 1)}$ la tasa baja a ${num(m.R, 1)} bits y la distorsión sube: se pierden los trazos finos, aunque los dígitos, en general, conservan su identidad.` }
-          : { tone: 'warn' as const, text: `Con $\\beta = ${num(m.beta, 0)}$ la tasa cae a ${num(m.R, 1)} bits: el latente solo guarda la forma gruesa y algunos dígitos cambian de identidad. La reconstrucción es plausible, no fiel.` };
+          ? { tone: 'info' as const, text: en ? `With $\\beta = ${num(m.beta, 1)}$ rate falls to ${num(m.R, 1)} bits and distortion rises: fine strokes disappear, though digits generally retain their identity.` : `Con $\\beta = ${num(m.beta, 1)}$ la tasa baja a ${num(m.R, 1)} bits y la distorsión sube: se pierden los trazos finos, aunque los dígitos, en general, conservan su identidad.` }
+          : { tone: 'warn' as const, text: en ? `With $\\beta = ${num(m.beta, 0)}$ rate falls to ${num(m.R, 1)} bits: the latent keeps only coarse shape and some digits change identity. Reconstruction is plausible, not faithful.` : `Con $\\beta = ${num(m.beta, 0)}$ la tasa cae a ${num(m.R, 1)} bits: el latente solo guarda la forma gruesa y algunos dígitos cambian de identidad. La reconstrucción es plausible, no fiel.` };
 
   const reset = () => {
     setSel(SEL0);
@@ -136,38 +137,38 @@ export default function BetaVaeRdPlane() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Pulsa un punto o mueve el control para elegir un modelo; compara sus reconstrucciones con los originales (fila de arriba)."
+      hint={en ? 'Click a point or move the control to choose a model; compare reconstructions with originals (top row).' : 'Pulsa un punto o mueve el control para elegir un modelo; compara sus reconstrucciones con los originales (fila de arriba).'}
       controls={
         <>
-          <Slider label="Modelo: $\beta$ del β-VAE" value={sel} min={0} max={VAE_MODELS.length - 1} step={1} onChange={(v) => setSel(Math.round(v))} format={(i) => num(VAE_MODELS[Math.round(i)].beta, 2)} color="var(--viz-5)" />
+          <Slider label={en ? String.raw`Model: β-VAE $\beta$` : String.raw`Modelo: $\beta$ del β-VAE`} value={sel} min={0} max={VAE_MODELS.length - 1} step={1} onChange={(v) => setSel(Math.round(v))} format={(i) => num(VAE_MODELS[Math.round(i)].beta, 2)} color="var(--viz-5)" />
           <Segmented
-            label="Reconstrucción"
+            label={en ? 'Reconstruction' : 'Reconstrucción'}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'muestra', label: 'Con una muestra z ~ q(z | x)' },
-              { value: 'media', label: 'Con la media de q(z | x)' },
+              { value: 'muestra', label: en ? 'With a sample z ~ q(z | x)' : 'Con una muestra z ~ q(z | x)' },
+              { value: 'media', label: en ? 'With mean of q(z | x)' : 'Con la media de q(z | x)' },
             ]}
           />
           <Segmented
-            label="Rectas"
+            label={en ? 'Lines' : 'Rectas'}
             value={elbo ? 'si' : 'no'}
             onChange={(v) => setElbo(v === 'si')}
             options={[
-              { value: 'si', label: 'Mostrar ELBO' },
-              { value: 'no', label: 'Ocultar' },
+              { value: 'si', label: en ? 'Show ELBO' : 'Mostrar ELBO' },
+              { value: 'no', label: en ? 'Hide' : 'Ocultar' },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="$\beta$ (pérdida $D + \beta R$)" value={num(m.beta, 2)} color="var(--viz-5)" />
-          <Readout label="Tasa $R = \E\,\KL(q(z \mid x)\,\|\,p(z))$" value={`${num(m.R, 1)} bits`} emphasis color="var(--viz-1)" />
-          <Readout label="Distorsión $D = -\E \log_2 p(x \mid z)$" value={`${num(m.D, 1)} bits`} emphasis />
-          <Readout label="$R + D$ (menos ELBO)" value={`${num(m.R + m.D, 1)} bits`} />
-          <Readout label="Mejor $R + D$ de todos" value={`${num(neg, 1)} bits (β = ${num(best.beta, 1)})`} />
-          <Readout label="Tasa cero: $D$ sin latente" value={`${num(VAE_D0, 1)} bits`} />
+          <Readout label={en ? String.raw`$\beta$ (loss $D + \beta R$)` : String.raw`$\beta$ (pérdida $D + \beta R$)`} value={num(m.beta, 2)} color="var(--viz-5)" />
+          <Readout label={en ? String.raw`Rate $R = \E\,\KL(q(z \mid x)\,\|\,p(z))$` : String.raw`Tasa $R = \E\,\KL(q(z \mid x)\,\|\,p(z))$`} value={`${num(m.R, 1)} bits`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? String.raw`Distortion $D = -\E \log_2 p(x \mid z)$` : String.raw`Distorsión $D = -\E \log_2 p(x \mid z)$`} value={`${num(m.D, 1)} bits`} emphasis />
+          <Readout label={en ? '$R + D$ (negative ELBO)' : '$R + D$ (menos ELBO)'} value={`${num(m.R + m.D, 1)} bits`} />
+          <Readout label={en ? 'Best $R + D$ overall' : 'Mejor $R + D$ de todos'} value={`${num(neg, 1)} bits (β = ${num(best.beta, 1)})`} />
+          <Readout label={en ? 'Zero rate: $D$ without latent' : 'Tasa cero: $D$ sin latente'} value={`${num(VAE_D0, 1)} bits`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -176,7 +177,7 @@ export default function BetaVaeRdPlane() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[xMin, xMax]} y={[0, yMax]} equal={false} height={narrow ? 260 : 320} grid="major" margin={{ left: 44, bottom: 38, top: 10, right: 12 }} xLabel="D (bits)" yLabel="R (bits)" ariaLabel="Modelos β-VAE en el plano tasa-distorsión con la frontera estimada">
+          <Plot x={[xMin, xMax]} y={[0, yMax]} equal={false} height={narrow ? 260 : 320} grid="major" margin={{ left: 44, bottom: 38, top: 10, right: 12 }} xLabel="D (bits)" yLabel="R (bits)" ariaLabel={en ? 'β-VAE models in the rate-distortion plane with estimated frontier' : 'Modelos β-VAE en el plano tasa-distorsión con la frontera estimada'}>
             <Curve points={[...hull, [xMax, 0], [xMax, yMax], [hull[0][0], yMax]]} closed fill="var(--viz-1)" color="none" opacity={0.08} />
             <Curve points={hull} color="var(--ink-2)" width={1.75} dashed />
             {elbo && <Segment from={elboA} to={elboB} color="var(--viz-2)" width={1.5} dashed />}
@@ -192,21 +193,21 @@ export default function BetaVaeRdPlane() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.25rem', textAlign: 'center' }}>
-            <RichText text={`Arriba, originales; abajo, reconstrucciones con $\\beta = ${num(m.beta, 2)}$`} />
+            <RichText text={en ? `Above, originals; below, reconstructions with $\\beta = ${num(m.beta, 2)}$` : `Arriba, originales; abajo, reconstrucciones con $\\beta = ${num(m.beta, 2)}$`} />
           </div>
-          <Digits rows={rows} />
+          <Digits rows={rows} en={en} />
           <div style={{ margin: '0.5rem 0 0 0.25rem', font: '400 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>
-            <RichText text={`Cada modelo: codificador y decodificador MLP de 784-256-16, entrenado 8 épocas en 20 000 imágenes binarizadas; $R$ y $D$ medidos en 2000 imágenes de test. La reconstrucción muestra $\\Pr(x_j = 1 \\mid z)$.`} />
+            <RichText text={en ? `Each model: 784-256-16 MLP encoder and decoder, trained for 8 epochs on 20,000 binarized images; $R$ and $D$ measured on 2000 test images. Reconstruction shows $\\Pr(x_j = 1 \\mid z)$.` : `Cada modelo: codificador y decodificador MLP de 784-256-16, entrenado 8 épocas en 20 000 imágenes binarizadas; $R$ y $D$ medidos en 2000 imágenes de test. La reconstrucción muestra $\\Pr(x_j = 1 \\mid z)$.`} />
           </div>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'β-VAE entrenados', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'frontera estimada (envolvente convexa)', color: 'var(--ink-2)', kind: 'dash' },
-            ...(elbo ? [{ label: '$R + D$ constante (mismo ELBO)', color: 'var(--viz-2)', kind: 'dash' as const }] : []),
-            { label: 'recta $D + \\beta R$ del modelo elegido', color: 'var(--viz-5)', kind: 'dash' },
+            { label: en ? 'trained β-VAEs' : 'β-VAE entrenados', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'estimated frontier (convex envelope)' : 'frontera estimada (envolvente convexa)', color: 'var(--ink-2)', kind: 'dash' },
+            ...(elbo ? [{ label: en ? 'constant $R + D$ (same ELBO)' : '$R + D$ constante (mismo ELBO)', color: 'var(--viz-2)', kind: 'dash' as const }] : []),
+            { label: en ? 'selected model line $D + \\beta R$' : 'recta $D + \\beta R$ del modelo elegido', color: 'var(--viz-5)', kind: 'dash' },
           ]}
         />
       </div>

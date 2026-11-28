@@ -134,7 +134,8 @@ function Chart({ W, H, domain, title, shown, children, hline }: ChartProps) {
   );
 }
 
-export default function GradAccumulationTrap() {
+export default function GradAccumulationTrap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [zero, setZero] = useState(false);
   const [mode, setMode] = useState<Mode>('one');
   const [retain, setRetain] = useState(true);
@@ -151,6 +152,17 @@ export default function GradAccumulationTrap() {
   const eff = eta * sim.effK; // paso efectivo con zero_grad
   const regime = (() => {
     if (sim.error) return null;
+    if (en) {
+      if (zero) {
+        const r = Math.abs(1 - eff);
+        if (r < 1 - 1e-6) return { tone: 'good' as const, text: String.raw`Gradient descent with effective step $\eta_{\text{ef}} = ${num(eff, 2)}$: error is multiplied by $1 - \eta_{\text{ef}} = ${num(1 - eff, 2)}$ each iteration.` };
+        if (r < 1 + 1e-6) return { tone: 'warn' as const, text: String.raw`Effective step $\eta_{\text{ef}} = 2$ is at the boundary: error is multiplied by $-1$ and $w$ alternates without converging. Above 2 it diverges.` };
+        return { tone: 'warn' as const, text: String.raw`Effective step $\eta_{\text{ef}} = ${num(eff, 2)} > 2$: error is multiplied by $${num(1 - eff, 2)}$ and diverges.` };
+      }
+      const c = 2 - eff;
+      if (Math.abs(c) < 2 - 1e-6) return { tone: 'warn' as const, text: String.raw`Without ` + '`zero_grad`' + String.raw`, $\texttt{.grad}$ accumulates past gradients: $e_{t+1} = ${num(c, 2)}\,e_t - e_{t-1}$. It oscillates forever with period about ${num((2 * Math.PI) / Math.acos(c / 2), 1)} iterations and never converges.` };
+      return { tone: 'warn' as const, text: String.raw`Without ` + '`zero_grad`' + String.raw` and with $\eta_{\text{ef}} = ${num(eff, 2)} \ge 4$, recurrence $e_{t+1} = (2 - \eta_{\text{ef}})e_t - e_{t-1}$ has a root with modulus at least 1: it diverges.` };
+    }
     if (zero) {
       const r = Math.abs(1 - eff);
       if (r < 1 - 1e-6) return { tone: 'good' as const, text: `Descenso por gradiente con paso efectivo $\\eta_{\\text{ef}} = ${num(eff, 2)}$: el error se multiplica por $1 - \\eta_{\\text{ef}} = ${num(1 - eff, 2)}$ en cada iteración.` };
@@ -178,7 +190,7 @@ export default function GradAccumulationTrap() {
   /* código del bucle */
   const lines: { text: string; off?: boolean; note?: string }[] = [];
   lines.push({ text: 'for t in range(30):' });
-  lines.push({ text: '    optimizer.zero_grad()', off: !zero, note: zero ? undefined : 'quitado' });
+  lines.push({ text: '    optimizer.zero_grad()', off: !zero, note: zero ? undefined : (en ? 'removed' : 'quitado') });
   if (mode === 'one') {
     lines.push({ text: '    loss = L(w, y)' });
     lines.push({ text: '    loss.backward()' });
@@ -210,33 +222,33 @@ export default function GradAccumulationTrap() {
         setEta(0.6);
         stepper.setStep(T);
       }}
-      hint="Activa y desactiva `zero_grad`, cambia cuántos backward hay por iteración y mueve $\eta$. La línea gris es el descenso por gradiente correcto."
+      hint={en ? 'Toggle `zero_grad`, change backward calls per iteration and adjust $\\eta$. The gray line is correct gradient descent.' : 'Activa y desactiva `zero_grad`, cambia cuántos backward hay por iteración y mueve $\\eta$. La línea gris es el descenso por gradiente correcto.'}
       controls={
         <>
-          <ControlGroup title="Bucle de entrenamiento">
+          <ControlGroup title={en ? 'Training loop' : 'Bucle de entrenamiento'}>
             <Toggle label="`optimizer.zero_grad()`" checked={zero} onChange={setZero} color={C_W} />
             <Segmented
               value={mode}
               onChange={setMode}
               options={[
                 { value: 'one', label: '1 backward' },
-                { value: 'same2', label: '2 sobre la misma' },
-                { value: 'micro4', label: '4 micro-lotes' },
+                { value: 'same2', label: en ? '2 on same loss' : '2 sobre la misma' },
+                { value: 'micro4', label: en ? '4 microbatches' : '4 micro-lotes' },
               ]}
             />
-            {mode === 'same2' && <Toggle label="`retain_graph=True` en el primero" checked={retain} onChange={setRetain} color={C_GRAD} />}
-            {mode === 'micro4' && <Toggle label="dividir cada pérdida por 4" checked={divide} onChange={setDivide} color={C_GRAD} />}
+            {mode === 'same2' && <Toggle label={en ? '`retain_graph=True` on first' : '`retain_graph=True` en el primero'} checked={retain} onChange={setRetain} color={C_GRAD} />}
+            {mode === 'micro4' && <Toggle label={en ? 'divide each loss by 4' : 'dividir cada pérdida por 4'} checked={divide} onChange={setDivide} color={C_GRAD} />}
           </ControlGroup>
           <Slider label="$\eta$ (lr)" value={eta} min={0.05} max={2.5} step={0.05} onChange={setEta} format={(v) => num(v, 2)} />
-          <Player stepper={stepper} label={(s) => (sim.error ? 'el bucle se detiene en t = 0' : `iteración ${s} de ${T}`)} />
+          <Player stepper={stepper} label={(s) => (sim.error ? (en ? 'loop stops at t = 0' : 'el bucle se detiene en t = 0') : (en ? `iteration ${s} of ${T}` : `iteración ${s} de ${T}`))} />
         </>
       }
       readouts={
         <>
-          <Readout label={`$w$ tras ${shown} iteraciones`} value={num(sim.w[shown], 3)} color={C_W} emphasis />
+          <Readout label={en ? `$w$ after ${shown} iterations` : `$w$ tras ${shown} iteraciones`} value={num(sim.w[shown], 3)} color={C_W} emphasis />
           <Readout label="$\abs{w - w^\star}$" value={num(Math.abs(sim.w[shown] - W_STAR), 3)} />
-          <Readout label="Descenso correcto" value={num(ref_w[shown], 3)} color={C_REF} />
-          <Readout label="$\texttt{w.grad} / \nabla L(w)$ en el último paso" value={Number.isFinite(ratio) ? num(ratio, 2) : '(sin datos)'} color={C_GRAD} />
+          <Readout label={en ? 'Correct descent' : 'Descenso correcto'} value={num(ref_w[shown], 3)} color={C_REF} />
+          <Readout label={en ? String.raw`$\texttt{w.grad} / \nabla L(w)$ at last step` : String.raw`$\texttt{w.grad} / \nabla L(w)$ en el último paso`} value={Number.isFinite(ratio) ? num(ratio, 2) : (en ? '(no data)' : '(sin datos)')} color={C_GRAD} />
           {sim.error && (
             <Callout tone="warn">
               <code style={{ fontFamily: mono, fontSize: '0.74rem', wordBreak: 'break-word' }}>{sim.error}</code>
@@ -272,7 +284,8 @@ export default function GradAccumulationTrap() {
             </div>
           ))}
         </pre>
-        <Chart W={W} H={narrow ? 190 : 215} domain={[wLo, wHi]} title="Trayectoria del parámetro w" shown={shown} hline={{ v: W_STAR, label: 'w* = 3' }}>
+        {en && <div style={{ fontSize: '0.75rem', color: 'var(--ink-3)' }}>The code example retains its original Spanish comment.</div>}
+        <Chart W={W} H={narrow ? 190 : 215} domain={[wLo, wHi]} title={en ? 'Parameter w trajectory' : 'Trayectoria del parámetro w'} shown={shown} hline={{ v: W_STAR, label: 'w* = 3' }}>
           {(sx, sy) => (
             <>
               <path d={trajPath(ref_w, shown, sx, sy)} fill="none" stroke={C_REF} strokeWidth={1.8} strokeDasharray="5 4" />
@@ -282,7 +295,7 @@ export default function GradAccumulationTrap() {
           )}
         </Chart>
         <div style={{ height: 6 }} />
-        <Chart W={W} H={narrow ? 150 : 165} domain={[-gMax, gMax]} title="w.grad al llamar a step() frente al gradiente verdadero" shown={shown}>
+        <Chart W={W} H={narrow ? 150 : 165} domain={[-gMax, gMax]} title={en ? 'w.grad at step() versus the true gradient' : 'w.grad al llamar a step() frente al gradiente verdadero'} shown={shown}>
           {(sx, sy) => {
             const bw = Math.max(2, r2(((W - 50) / T) * 0.55));
             return (
@@ -302,9 +315,9 @@ export default function GradAccumulationTrap() {
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: '$w_t$ con este bucle', color: C_W, kind: 'line' },
-              { label: 'descenso por gradiente correcto', color: C_REF, kind: 'dash' },
-              { label: '`w.grad` que usa `step()`', color: C_GRAD, kind: 'area' },
+              { label: en ? '$w_t$ with this loop' : '$w_t$ con este bucle', color: C_W, kind: 'line' },
+              { label: en ? 'correct gradient descent' : 'descenso por gradiente correcto', color: C_REF, kind: 'dash' },
+              { label: en ? '`w.grad` used by `step()`' : '`w.grad` que usa `step()`', color: C_GRAD, kind: 'area' },
               { label: '$\\nabla L(w_t) = w_t - 3$', color: C_TRUE, kind: 'dot' },
             ]}
           />

@@ -1,0 +1,1046 @@
+---
+lesson: p09-l06
+status: completa
+summary: "Implement Soft Actor-Critic with replay, twin critics and soft targets, a tanh-squashed Gaussian and automatic temperature, then compare SAC and PPO in environment steps and wall time."
+objectives:
+  - "Implement the replay buffer and double-Q critic updates with soft targets."
+  - "Implement the tanh-squashed policy and Jacobian correction in log probability."
+  - "Adjust temperature automatically toward target entropy."
+  - "Compare SAC and PPO in sample efficiency and wall time."
+---
+
+import BoltzmannProjection from '@/widgets/p09/l06/BoltzmannProjection';
+import OverestimationLab from '@/widgets/p09/l06/OverestimationLab';
+import TanhDensity from '@/widgets/p09/l06/TanhDensity';
+import TemperatureTuner from '@/widgets/p09/l06/TemperatureTuner';
+
+## A million steps PPO throws away
+
+In <Ref to="p09-l04">PPO from scratch</Ref> you trained a cheetah for one million environment steps with five seeds. The five policies’ HalfCheetah-v5 IQM was 1331 (95% bootstrap interval: 1265 to 1916). Each transition was used in four epochs of its own 2000-step rollout and then discarded: PPO’s clipped objective is valid only for data from the generating policy or a very similar one. At the end the agent retains no memory of step 10,000.
+
+Off-policy algorithms break this restriction. They store each transition $(s, a, r, s')$ in a buffer and reuse it in thousands of updates long after the generating policy changes. Soft Actor-Critic (SAC) is a canonical continuous-control example, and with the same million steps reference implementations reach returns around 9500 on HalfCheetah: [CleanRL’s table](https://docs.cleanrl.dev/rl-algorithms/sac/) gives $9634.89 \pm 1423.73$ and the [Stable-Baselines3 zoo](https://github.com/DLR-RM/rl-baselines3-zoo/blob/master/benchmark.md) $9535.45$. Seven times more return with the same data.
+
+That figure hides a catch this lesson measures: a SAC step costs much more computation than a PPO step, because every new transition accompanies one gradient step for two critics and actor with batch size 256, plus passes through two target copies. If simulation is cheap, minutes rather than steps are scarce, so an honest comparison has two axes: return versus steps and return versus wall time.
+
+SAC combines four ideas, each addressing a specific problem:
+
+1. **Maximum entropy.** Reward and policy randomness are both valued. The optimal policy becomes a Boltzmann distribution over actions rather than deterministic, providing exploration and robustness without noise heuristics.
+2. **Two critics and target networks.** Bellman target uses the minimum of two $Q$ estimates and slow-moving copies so the actor does not exploit optimistic critic errors.
+3. **A Gaussian squashed by `tanh`.** Actions live in a box; policy is a Gaussian transformed by `tanh`, whose log density needs Jacobian correction.
+4. **Automatic temperature.** Instead of fixing entropy weight, specify desired entropy and adapt temperature like a Lagrange multiplier.
+
+## Maximum entropy: objective and optimal policy
+
+You saw the idea in the <Ref to="m22.sac">reinforcement-learning module</Ref>. Here precision matters because every SAC loss term follows from these definitions.
+
+<Definition title="Maximum-entropy objective and soft values">
+
+Let an MDP have discount $\gamma \in [0, 1)$ and temperature $\alpha > 0$. The maximum-entropy objective for policy $\pi$ is
+
+$$
+J(\pi) = \E_\pi\Bigl[\sum_{t \ge 0} \gamma^t \bigl(r_t + \alpha\,\Ent(\pi(\cdot \given s_t))\bigr)\Bigr],
+$$
+
+where $\Ent$ is <Ref to="m07.differential-entropy">differential entropy</Ref> for continuous actions. Soft values for $\pi$ are
+
+$$
+Q^\pi(s, a) = r(s, a) + \gamma\,\E_{s'}\bigl[V^\pi(s')\bigr], \qquad V^\pi(s) = \E_{a \sim \pi(\cdot \given s)}\bigl[Q^\pi(s, a) - \alpha \log \pi(a \given s)\bigr].
+$$
+
+</Definition>
+
+Notice entropy’s position: $Q^\pi(s, a)$ excludes the current step’s entropy (action is already chosen) but includes all future entropy because $V^\pi(s')$ accumulates it. Term $-\alpha\log\pi(a \given s)$ is a one-sample unbiased estimator of $\alpha\Ent$: its expectation is exactly $\alpha\,\Ent(\pi(\cdot \given s))$. This makes everything below implementable without integrating entropy: evaluate sampled action log density instead.
+
+Now fix the critic and consider one state. Which action distribution maximizes $\E_\pi[Q(s, a)] + \alpha\,\Ent(\pi)$? A classical statistical-physics result answers.
+
+<Theorem title="Gibbs variational principle">
+
+Let $Q(s, \cdot)$ be measurable with $Z(s) = \int \exp\bigl(Q(s, a)/\alpha\bigr) \dd a < \infty$, and let $p_Q(a \given s) = \exp\bigl(Q(s, a)/\alpha\bigr)/Z(s)$ be the Boltzmann distribution. For every density $\pi$ with $\E_\pi[\abs{Q}] < \infty$ and finite entropy,
+
+$$
+\E_{\pi}[Q(s, a)] + \alpha\,\Ent(\pi) = \alpha \log Z(s) - \alpha\,\KL\bigl(\pi \,\|\, p_Q\bigr) \le \alpha\log Z(s),
+$$
+
+with equality if and only if $\pi = p_Q$ almost everywhere.
+
+</Theorem>
+
+<Proof>
+
+Since $\log p_Q(a \given s) = Q(s, a)/\alpha - \log Z(s)$, we have $Q(s, a) = \alpha\log p_Q(a \given s) + \alpha\log Z(s)$. Take expectation under $\pi$ and add $\alpha\,\Ent(\pi) = -\alpha\,\E_\pi[\log \pi]$:
+
+$$
+\E_\pi[Q] + \alpha\,\Ent(\pi) = \alpha\log Z(s) + \alpha\,\E_\pi\bigl[\log p_Q - \log \pi\bigr] = \alpha\log Z(s) - \alpha\,\KL(\pi \,\|\, p_Q).
+$$
+
+Kullback-Leibler divergence is nonnegative and zero only when the densities coincide almost everywhere (Gibbs inequality).
+
+</Proof>
+
+Two immediate readings. Optimal-policy state value is $V(s) = \alpha\log\int\exp(Q/\alpha)\dd a$, a soft maximum: as $\alpha \to 0$ it tends to $\max_a Q(s, a)$ and the distribution concentrates on the argmax (recovering classical control); as $\alpha$ grows, if the action set is bounded (a box as in MuJoCo), policy approaches uniform. And any policy’s gap to optimum in the objective is exactly $\alpha\,\KL(\pi\,\|\,p_Q)$.
+
+The practical problem is that $p_Q$ cannot be sampled: with actions in $\R^6$ and a network-defined $Q$, constant $Z(s)$ is an intractable integral. SAC settles for the best policy in a tractable family $\Pi$ (squashed Gaussians here), defining improvement as projection:
+
+$$
+\pi_{\text{nueva}}(\cdot \given s) = \argmin_{\pi' \in \Pi} \KL\Bigl(\pi'(\cdot \given s) \,\Big\|\, \frac{\exp\bigl(Q^{\pi_{\text{vieja}}}(s, \cdot)/\alpha\bigr)}{Z(s)}\Bigr).
+$$
+
+By the theorem, minimizing that divergence equals maximizing $\E_{\pi'}[Q] + \alpha\,\Ent(\pi')$, and $Z(s)$ disappears: it does not depend on $\pi'$. The figure shows what projection means when the family is too limited.
+
+<Figure title="Policy improvement projects a Boltzmann distribution" interactive caption="Above: fixed two-peaked critic $Q(a)$. Below in blue: Boltzmann policy $p_Q \propto e^{Q/\alpha}$, the unrestricted optimum; orange: best Gaussian found by gradient ascent from the chosen side. Readouts show both objective parts and the gap to bound $\alpha\log Z$, exactly $\alpha\,\KL(\pi\,\|\,p_Q)$. With small $\alpha$ the Gaussian chooses one peak; with large $\alpha$ it covers both. Try manual mode too.">
+  <BoltzmannProjection client:visible locale="en" />
+</Figure>
+
+The figure teaches three facts recurring in real training. At low temperature projection is a narrow Gaussian over one mode and depends on starting point: two initializations reach different local optima and gradient ascent does not jump between them. At high temperature the Gaussian widens to cover both peaks despite paying for mass in the valley: exploration purchased by entropy. And gap $\alpha\,\KL$ is never zero unless $p_Q$ is Gaussian: the family limits what can be reached.
+
+<Theorem title="Soft policy improvement (Haarnoja et al., 2018)">
+
+Let $\pi_{\text{vieja}} \in \Pi$ and let $\pi_{\text{nueva}}$ be the projection above at every state. Then $Q^{\pi_{\text{nueva}}}(s, a) \ge Q^{\pi_{\text{vieja}}}(s, a)$ for every $(s, a)$, assuming bounded action entropies and rewards so soft values are well defined.
+
+</Theorem>
+
+<Proof>
+
+Since $\pi_{\text{vieja}} \in \Pi$, the projection cannot be worse than it under the minimized objective. By Gibbs’ principle this means, in every state,
+
+$$
+\E_{a \sim \pi_{\text{nueva}}}\bigl[Q^{\pi_{\text{vieja}}}(s, a) - \alpha\log\pi_{\text{nueva}}(a \given s)\bigr] \ge \E_{a \sim \pi_{\text{vieja}}}\bigl[Q^{\pi_{\text{vieja}}}(s, a) - \alpha\log\pi_{\text{vieja}}(a \given s)\bigr] = V^{\pi_{\text{vieja}}}(s).
+$$
+
+Expand the soft Bellman equation of $\pi_{\text{vieja}}$ and apply that inequality at each next state:
+
+$$
+Q^{\pi_{\text{vieja}}}(s_0, a_0) = r_0 + \gamma\,\E_{s_1}\bigl[V^{\pi_{\text{vieja}}}(s_1)\bigr] \le r_0 + \gamma\,\E_{s_1, a_1 \sim \pi_{\text{nueva}}}\bigl[Q^{\pi_{\text{vieja}}}(s_1, a_1) - \alpha\log\pi_{\text{nueva}}(a_1 \given s_1)\bigr].
+$$
+
+Repeating for $Q^{\pi_{\text{vieja}}}(s_1, a_1)$ and so on turns the upper bound into discounted reward and entropy sum of $\pi_{\text{nueva}}$ starting at $(s_0, a_0)$, which is $Q^{\pi_{\text{nueva}}}(s_0, a_0)$. The series remainder is multiplied by $\gamma^n$ and tends to zero because values are bounded.
+
+</Proof>
+
+Alternating soft evaluation (iterating $Q^\pi$’s Bellman equation, a sup-norm contraction for the same reason as the classical one) and soft improvement gives soft policy iteration, converging to the optimum within $\Pi$ in the tabular case. SAC approximates it with one gradient step for each per environment step. The tabular guarantee does not transfer to neural networks, but the structure does: each loss implemented below is one of these steps.
+
+The cell checks Gibbs’ principle in one state with four discrete actions, where everything is exact: no random policy exceeds the bound, Boltzmann reaches it, and the two temperature limits yield argmax and uniform.
+
+```python run title="The Gibbs principle in a discrete state"
+import numpy as np
+
+q = np.array([1.0, 0.8, -0.5, 0.2])
+rng = np.random.default_rng(0)
+
+def objetivo(P, alpha):
+    """E_pi[Q] + alpha H(pi) para cada fila de P (una política por fila)."""
+    P = np.atleast_2d(P)
+    plogp = np.where(P > 0, P * np.log(np.where(P > 0, P, 1.0)), 0.0)
+    return P @ q - alpha * plogp.sum(axis=1)
+
+al_azar = rng.dirichlet(np.ones(4), size=20000)              # 20000 políticas aleatorias
+for alpha in (0.05, 0.3, 3.0):
+    cota = alpha * np.log(np.sum(np.exp(q / alpha)))       # alpha * log Z
+    boltz = np.exp((q - q.max()) / alpha)
+    boltz /= boltz.sum()
+    j_boltz, mejor = objetivo(boltz, alpha)[0], objetivo(al_azar, alpha).max()
+    print(f'alpha = {alpha:4.2f}  cota = {cota:.4f}  Boltzmann = {j_boltz:.4f}  '
+          f'mejor de 20000 al azar = {mejor:.4f}  pi = {np.round(boltz, 3)}')
+    assert abs(j_boltz - cota) < 1e-12 and mejor <= cota
+```
+
+With $\alpha = 0.05$ the policy places 98% of mass on the best action and the bound lies $0.001$ from maximum $Q$; with $\alpha = 3$ distribution is nearly uniform and the bound greatly exceeds the maximum because entropy also scores.
+
+## Critics: double Q, target networks and soft updates
+
+With a transition buffer $(s, a, r, s', d)$, where $d = 1$ if the episode truly terminated in $s'$, soft evaluation becomes regression. Sample a new action $a' \sim \pi_\phi(\cdot \given s')$ from the **current** policy (not the buffer) and fit each critic to target
+
+$$
+y = r + \gamma(1 - d)\Bigl[\min_{i = 1, 2} Q_{\bar\theta_i}(s', a') - \alpha\log\pi_\phi(a' \given s')\Bigr], \qquad \Loss(\theta_i) = \E_{\text{búfer}}\bigl[(Q_{\theta_i}(s, a) - y)^2\bigr],
+$$
+
+without propagating gradients through $y$. Sampling the next action from the current policy makes this target valid off-policy: the buffer only supplies $(s, a)$ pairs where the function is fitted, just as in <Ref to="m22.q-learning">Q-learning</Ref>, and the expectation over $a'$ defining $V^\pi(s')$ is estimated using the policy being evaluated. No importance ratio is needed. Buffer pair distribution $(s, a)$ only determines where regression fits best.
+
+This extends DQN <Ref to="m22.experience-replay">experience replay</Ref> to continuous actions. Two pieces remain: the minimum and bars over $\theta$.
+
+### Why the minimum of two critics
+
+The actor seeks actions where the critic is high. With critic errors, chosen actions systematically have positive error: <Ref to="m22.maximization-bias">maximization bias</Ref>. With $K$ equal-true-value actions and independent errors $\eps_k \sim \Normal(0, \sigma^2)$, the chosen action’s estimated value is $\E[\max_k \eps_k] > 0 = \max_k \E[\eps_k]$ by Jensen applied to convex $\max$. At $K = 10$ bias is $1.539\,\sigma$. Bellman target feeds it back: overestimated $s'$ enters $y$, the critic learns it and error accumulates over effective horizon $1/(1-\gamma) = 100$ steps.
+
+Tabular <Ref to="m22.double-q-learning">double Q</Ref> decouples selection and evaluation. For actor-critic, [Fujimoto, van Hoof and Meger (2018)](https://arxiv.org/abs/1802.09477) observe critics are too correlated for decoupling and propose clipped double Q: evaluate with the **minimum** of two independently trained critics. ICML 2018 SAC already uses it citing that work; the 2018b version retains it.
+
+<Figure title="Bias in the value entering the target" interactive caption="All actions truly have value 0; each critic sees value with noise deviation $\sigma$, and the two critics have correlation $\rho$ on the same action. Compare three estimators for the chosen action’s value over 6000 fixed-seed repeats: one critic’s maximum (red), decoupled double Q (aqua), and maximum of two critics’ minimum as in TD3 and SAC (blue). Dashed lines are means.">
+  <OverestimationLab client:visible locale="en" />
+</Figure>
+
+The minimum does not remove optimism; it clips it. With $K = 10$ actions and independent critics, bias of one critic’s maximum is $1.54\,\sigma$ and maximum of the minimum $0.68\,\sigma$; at $K = 2$ it is already slightly negative, and with one action and no selection clearly pessimistic. Decoupled double Q is unbiased with independent critics, but independence is exactly what fails in actor-critic. Everything depends on critic disagreement. Raise $\rho$ toward 1 and the minimum stops correcting: identical estimates have the same error, preserved by the minimum. Hence critics have different initializations and separate gradients despite a shared target. Pessimism without selection has a closed form.
+
+<Theorem title="Bias of the minimum of two estimates">
+
+Let $X, Y$ be jointly Gaussian with mean $\mu$, variance $\sigma^2$ each and correlation $\rho \in [-1, 1]$. Then
+
+$$
+\E\bigl[\min(X, Y)\bigr] = \mu - \sigma\sqrt{\frac{1 - \rho}{\pi}}.
+$$
+
+</Theorem>
+
+<Proof>
+
+For real numbers, $\min(x, y) = \tfrac{1}{2}(x + y) - \tfrac{1}{2}\abs{x - y}$. Difference $X - Y$ is Gaussian with mean 0 and variance $2\sigma^2(1 - \rho)$, and for $W \sim \Normal(0, \tau^2)$ we have $\E\abs{W} = \tau\sqrt{2/\pi}$. Therefore $\E[\min(X, Y)] = \mu - \tfrac12\sqrt{2\sigma^2(1-\rho)}\sqrt{2/\pi} = \mu - \sigma\sqrt{(1-\rho)/\pi}$.
+
+</Proof>
+
+With independent critics and $\sigma = 1$, the minimum underestimates by $0.564$; at $\rho = 0.5$ by $0.399$; at $\rho = 1$ it does nothing. The minimum therefore trades some optimistic bias for pessimistic bias across all actions, an attractive trade for an asymmetric reason: the actor pursues and amplifies positive errors, whereas a negative action error merely causes the actor to avoid that action, which then leaves the target. The cell reproduces figure and theorem numbers.
+
+```python run title="Maximization bias and the minimum of two critics"
+import numpy as np
+from scipy import integrate, stats
+
+g = np.random.default_rng(1)
+n, K, sigma = 200_000, 10, 1.0
+e_max = integrate.quad(lambda x: x * K * stats.norm.pdf(x) * stats.norm.cdf(x) ** (K - 1), -10, 10)[0]
+print(f'teoría E[max de {K} normales] = {e_max:.4f}')
+for rho in (0.0, 0.5, 0.9):
+    z1 = g.standard_normal((n, K))
+    z2 = rho * z1 + np.sqrt(1 - rho**2) * g.standard_normal((n, K))
+    q1, q2 = sigma * z1, sigma * z2
+    un_critico = q1.max(axis=1).mean()
+    doble = q2[np.arange(n), q1.argmax(axis=1)].mean()
+    minimo = np.minimum(q1, q2).max(axis=1).mean()
+    sin_seleccion = np.minimum(q1[:, 0], q2[:, 0]).mean()
+    print(f'rho = {rho:.1f}: un crítico {un_critico:+.3f}   doble Q {doble:+.3f}   '
+          f'max del mínimo {minimo:+.3f}   mínimo sin selección {sin_seleccion:+.3f} '
+          f'(teoría {-sigma * np.sqrt((1 - rho) / np.pi):+.3f})')
+```
+
+### Target networks with Polyak averaging
+
+Target $y$ uses critic copies $\bar\theta_i$ not updated by gradient: after each step they mix with live parameters, $\bar\theta \leftarrow (1 - \tau)\bar\theta + \tau\theta$, with $\tau = 0.005$. Expanding the recurrence,
+
+$$
+\bar\theta_t = \sum_{j \ge 0} \tau(1 - \tau)^j\,\theta_{t - j} \quad (\text{más un término inicial que decae como } (1-\tau)^t),
+$$
+
+an exponential moving average of recent parameters. Weights sum to 1, mean delay is $(1 - \tau)/\tau = 199$ updates and parameters from 200 or more updates ago collectively retain $(1 - \tau)^{200} = 36.7\,\%$ of weight. As with DQN’s target network, if $y$ depended on the same parameters being fitted, every regression step would move the target too; function approximation, bootstrap and off-policy data (the deadly triad) can diverge together. A slow copy makes each update regression toward a nearly fixed target.
+
+### Termination is not truncation
+
+Factor $(1 - d)$ zeroes future value only if $s'$ is MDP terminal. HalfCheetah never terminates: episodes **truncate** at 1000 steps due to an external time limit. The cheetah at step 1000 keeps running; value of $s'$ is not zero. Saving `done = terminated or truncated` teaches the critic at each episode end that running has no future value. Since observation excludes time, the critic cannot even know which states are near the cutoff: step-1000 state resembles any running state, so the false end creates contradictory targets for ordinary states (sometimes $r + \gamma V$, sometimes only $r$) and, through bootstrap, downward bias spreading to neighbors. As in the <Ref to="p09.ppo-implementation-details">PPO implementation</Ref>, store `terminated` and the **actual** next observation, not the reset observation.
+
+## Actor: reparameterization, `tanh` and corrected log probability
+
+Soft improvement minimizes, at buffer states,
+
+$$
+\Loss(\phi) = \E_{s \sim \text{búfer}}\,\E_{a \sim \pi_\phi(\cdot \given s)}\Bigl[\alpha\log\pi_\phi(a \given s) - \min_i Q_{\theta_i}(s, a)\Bigr].
+$$
+
+The inner expectation depends on $\phi$ through the distribution of $a$. PPO handled this with the score-function estimator $\grad_\phi\log\pi_\phi$ times a weight. Here there is a better option: the critic is differentiable in action, so express action deterministically in $\phi$ and noise independent of $\phi$, $a = f_\phi(\eps; s)$ with $\eps \sim \Normal(\vb{0}, \mat{I})$, and differentiate inside the expectation:
+
+$$
+\grad_\phi\Loss = \E_{s, \eps}\Bigl[\alpha\grad_\phi\log\pi_\phi\bigl(f_\phi(\eps; s) \given s\bigr) - \grad_a \min_i Q_{\theta_i}(s, a)\big|_{a = f_\phi(\eps; s)}\,\grad_\phi f_\phi(\eps; s)\Bigr].
+$$
+
+This is the variational autoencoder reparameterization trick. The critic term uses slope $\grad_a Q$: it says which way to move the action, not just whether it was good or bad. This first-order information makes SAC actor gradient much lower variance than the score-function gradient, and explains why SAC needs a $Q(s, a)$ critic rather than just $V(s)$.
+
+### A Gaussian inside a box
+
+In PPO’s <Ref to="p09.gaussian-policy-parameterization">Gaussian parameterization</Ref>, actions were clipped to bounds when sent to the environment and log probability computed before clipping. For PPO this is a detail: the probability ratio uses the same unclipped action in numerator and denominator. In SAC it does not work: log density enters the objective as entropy, and a clipped Gaussian places point mass at boundaries where its density does not exist. The solution is a smooth bijection from latent space to the box.
+
+<Definition title="Squashed Gaussian policy">
+
+A <Concept id="p09.tanh-squashed-gaussian">tanh-squashed Gaussian policy</Concept> generates a box action $\prod_i (\ell_i, h_i)$ in three steps: $\vb{u} = \vb{\mu}_\phi(s) + \vb{\sigma}_\phi(s) \odot \vb{\eps}$ with $\vb{\eps} \sim \Normal(\vb{0}, \mat{I}_d)$; $z_i = \tanh u_i$; and $a_i = b_i + c_i z_i$, with center $b_i = (h_i + \ell_i)/2$ and half-width $c_i = (h_i - \ell_i)/2 > 0$.
+
+</Definition>
+
+<Theorem title="Log density of a squashed action">
+
+With the notation above and $\vb{a}$ inside the box,
+
+$$
+\log\pi(\vb{a} \given s) = \sum_{i=1}^{d}\Bigl[\log\Normal(u_i; \mu_i, \sigma_i^2) - \log\bigl(1 - \tanh^2 u_i\bigr) - \log c_i\Bigr], \qquad u_i = \operatorname{artanh}\Bigl(\frac{a_i - b_i}{c_i}\Bigr).
+$$
+
+</Theorem>
+
+<Proof>
+
+Map $g(\vb{u}) = \vb{b} + \vb{c}\odot\tanh(\vb{u})$ is a differentiable bijection from $\R^d$ into the box interior with differentiable inverse, acting componentwise, so its Jacobian is diagonal with entries $\partial a_i/\partial u_i = c_i(1 - \tanh^2 u_i) > 0$. By <Ref to="m04.change-of-variables-density">change of variables in densities</Ref>, $p_{\vb{A}}(\vb{a}) = p_{\vb{U}}(\vb{u})\,\abs{\det \partial g/\partial \vb{u}}^{-1}$ with $\vb{u} = g^{-1}(\vb{a})$. A diagonal determinant is the product of entries and its logarithm their log sum (the <Ref to="m04.log-det-jacobian-composition">log-determinant composition</Ref> rule also separates `tanh` and affine parts). Since $\vb{u}$ components are independent, $\log p_{\vb{U}}$ is also a componentwise sum.
+
+</Proof>
+
+The minus sign has a geometric reading: `tanh` contracts the line, and compressing the same mass into a shorter interval increases density. Near boundaries contraction is enormous because $1 - \tanh^2 u \approx 4e^{-2\abs{u}}$, and a wide latent Gaussian accumulates mass against box walls.
+
+<Figure title="Squashing a Gaussian with tanh" interactive caption="Top: latent variable $U$ density; middle: map $a = \tanh u$; bottom: action density. Orange band $[u - \delta, u + \delta]$ and its aqua image have equal mass: the image is narrower by factor $1 - \tanh^2 u$ and therefore taller. Drag the point or use slider $u$ through 12, and compare stably computed Jacobian term with naive float32 calculation.">
+  <TanhDensity client:visible locale="en" />
+</Figure>
+
+Three observations. Initially $\mu = 0.5$ and $\sigma = 0.8$, the latent Gaussian is an ordinary bell but action density already peaks at $a \approx 0.94$ near a boundary. With $\sigma = 1.4$ and $\mu = 0.8$ the peak, pressed against $a = 1$, reaches density near 18, and raising $\sigma$ to 3 gives two boundary peaks and a central valley: more latent variance does not mean more action randomness. Entropy confirms it: $\Ent(U)$ grows without bound with $\sigma$, but $\Ent(A)$ rises, peaks and falls. At $u = 9$ naive float32 already gives the wrong number ($-15.94$ instead of $-16.61$); from $u \approx 9.01$, $-\infty$.
+
+### The Jacobian without cancellation
+
+In float32, `tanh(u)` is exactly 1 for $u \gtrsim 9.01$, and `log(1 - tanh(u)**2)` returns $\log 0 = -\infty$; before then subtraction $1 - \tanh^2 u$ has already lost nearly all digits. One $-\infty$ in a batch makes actor loss NaN. The stable form comes from writing $\tanh$ using exponentials:
+
+$$
+1 - \tanh^2 u = \frac{1}{\cosh^2 u} = \frac{4}{(e^{u} + e^{-u})^2} = \frac{4e^{-2u}}{(1 + e^{-2u})^2},
+$$
+
+and taking logarithms,
+
+$$
+\log\bigl(1 - \tanh^2 u\bigr) = 2\bigl(\log 2 - u - \operatorname{softplus}(-2u)\bigr), \qquad \operatorname{softplus}(x) = \log(1 + e^x).
+$$
+
+The expression is exact for every real $u$ and never subtracts nearly equal numbers: for large $u$, `softplus(-2u)` is tiny and result is $\approx 2\log 2 - 2u$; for very negative $u$, `softplus(-2u)` $\approx -2u = 2\abs{u}$ and result is $\approx 2\log 2 - 2\abs{u}$: $\abs{u}$ and $2\abs{u}$, numbers of different magnitudes, are subtracted without catastrophic cancellation, provided `softplus` is stably implemented (as in PyTorch and `np.logaddexp`). It is evaluated at $u$, always available when sampling: `tanh` never needs to be inverted from the action, which also fails at boundaries.
+
+<MarginNote label="CleanRL">The [CleanRL SAC script](https://github.com/vwxyzjn/cleanrl/blob/master/cleanrl/sac_continuous_action.py) uses `log(scale * (1 - y**2) + 1e-6)`: $10^{-6}$ avoids $-\infty$ at the cost of slight boundary bias. It works in practice; the exact identity needs no such compromise.</MarginNote>
+
+### What the box does to entropy
+
+Integrating log density under $U$ gives a useful per-dimension formula:
+
+$$
+\Ent(A) = \Ent(U) + \E\bigl[\log(1 - \tanh^2 U)\bigr] \le \Ent(U),
+$$
+
+because the second term is negative. There is also an absolute ceiling: maximum-entropy distribution on $(-1, 1)$ is uniform with $\log 2 \approx 0.693$ nats. No squashed Gaussian reaches it: the family maximum is $0.684$ nats at $\mu = 0$ and $\sigma \approx 0.874$. This constrains reasonable target entropies.
+
+Finally the deterministic evaluation action $\vb{b} + \vb{c}\odot\tanh(\vb{\mu})$ is the image of the latent median and therefore each action component’s median, not its mean: `tanh` is monotone and preserves quantiles, not expectations. The cell checks normalization, stability and that entropy maximum in NumPy.
+
+```python run title="Checking the squashed density"
+import numpy as np
+from scipy.integrate import quad
+from scipy.optimize import minimize_scalar
+
+def log_jac(u):
+    return 2 * (np.log(2.0) - u - np.logaddexp(0.0, -2 * u))   # logaddexp(0, x) = softplus(x)
+
+def log_pa(u, mu, s):
+    return -0.5 * ((u - mu) / s) ** 2 - np.log(s) - 0.5 * np.log(2 * np.pi) - log_jac(u)
+
+for mu, s in [(0.8, 1.4), (0.0, 3.0), (2.0, 0.3)]:
+    area = quad(lambda a: np.exp(log_pa(np.arctanh(a), mu, s)), -1, 1, limit=200)[0]
+    print(f'mu = {mu}, sigma = {s}: integral de p_A en (-1, 1) = {area:.8f}')
+
+u = np.array([3.0, 6.0, 9.0, 10.0, 12.0], dtype=np.float32)
+with np.errstate(divide='ignore'):
+    ingenua = np.log(np.float32(1) - np.tanh(u) ** 2)
+print('float32 ingenua:', ingenua)
+print('estable        :', log_jac(u.astype(np.float64)).round(4))
+
+def entropia_a(s, mu=0.0):
+    f = lambda u: np.exp(-0.5 * ((u - mu) / s) ** 2) / (s * np.sqrt(2 * np.pi)) * log_jac(u)
+    return 0.5 * np.log(2 * np.pi * np.e * s * s) + quad(f, mu - 12 * s, mu + 12 * s)[0]
+
+r = minimize_scalar(lambda s: -entropia_a(s), bounds=(0.1, 5), method='bounded')
+print(f'máxima entropía de tanh(U): {-r.fun:.4f} nats en sigma = {r.x:.3f}; uniforme: log 2 = {np.log(2):.4f}')
+```
+
+## Automatic temperature and target entropy
+
+Fixed $\alpha$ creates a scale problem: the objective adds reward and entropy, while reward units are arbitrary. Multiplying all rewards by 10 makes the optimum much more deterministic at the same $\alpha$. [Haarnoja and colleagues (2018b)](https://arxiv.org/abs/1812.05905) reformulate: maximize return subject to mean entropy staying above a minimum,
+
+$$
+\max_\pi\ \E_\pi\Bigl[\sum_t \gamma^t r_t\Bigr] \quad \text{sujeto a} \quad \E_{s_t}\bigl[\Ent(\pi(\cdot \given s_t))\bigr] \ge \bar{\mathcal H} \ \text{ para todo } t.
+$$
+
+Temperature appears as a Lagrange multiplier for the constraint. The dual alternates maximization in $\pi$ with fixed $\alpha$ (already done by actor and critics) and minimization over $\alpha \ge 0$ of
+
+$$
+\Loss(\alpha) = \E_{s \sim \text{búfer},\, a \sim \pi}\bigl[-\alpha\bigl(\log\pi(a \given s) + \bar{\mathcal H}\bigr)\bigr] = \alpha\,\bigl(\Ent(\pi) - \bar{\mathcal H}\bigr) \text{ en esperanza}.
+$$
+
+The multiplier sign works as follows: if entropy is below target, $\Ent - \bar{\mathcal H} < 0$, loss falls as $\alpha$ increases and gradient descent raises it; the policy widens with more entropy reward. With excess entropy $\alpha$ falls. To avoid projection onto $\alpha \ge 0$ optimize $\beta = \log\alpha$; this lesson uses that variable’s loss $-\beta(\log\pi + \bar{\mathcal H})$, whose gradient is exactly batch-estimated $\Ent(\pi) - \bar{\mathcal H}$. CleanRL uses $-e^\beta(\log\pi + \bar{\mathcal H})$, whose gradient carries factor $\alpha$: same fixed point, different step scale, which Adam nearly equalizes by normalizing gradient magnitude.
+
+<Figure title="A self-adjusting temperature" interactive caption="One state, fixed critic $Q(a) = -k(a - 0.5)^2$ and a squashed Gaussian policy. Each iteration applies an Adam policy step on $\E[Q] + \alpha\Ent$ and another to $\log\alpha$ with gradient $\Ent - \bar{\mathcal H}$, starting at $\alpha = 1$. Expectations are calculated by quadrature. Move the iteration slider to view the policy at any point.">
+  <TemperatureTuner client:visible locale="en" />
+</Figure>
+
+The key experiment is reward scale $k$. With $\bar{\mathcal H} = -1$ and $k = 1$, temperature converges to $\alpha \approx 0.0165$; with $k = 100$ to $\alpha \approx 1.65$: one hundred times larger. Final entropy is the same $-1$ nats in both. This is the goal: fix behavior (randomness) while temperature absorbs reward units. Without `tanh` it takes one line: with $\pi = \Normal(m, s^2)$, $\E[Q] + \alpha\Ent = -k\bigl(s^2 + (m - 0.5)^2\bigr) + \tfrac{\alpha}{2}\log(2\pi e s^2)$, whose optimum is $m = 0.5$ and $s^2 = \alpha/(2k)$; imposing $\Ent = \bar{\mathcal H}$ gives
+
+$$
+\alpha^\star = \frac{k\,e^{2\bar{\mathcal H}}}{\pi e},
+$$
+
+proportional to $k$. For $\bar{\mathcal H} = -1$ it is $\alpha^\star/k = 0.0159$, close to $0.0165$ found by the figure with `tanh` (policy is at $a = 0.5$, where `tanh` contraction is moderate).
+
+The other two experiments are practical failures. Too high a temperature learning rate makes the system oscillate because $\alpha$ changes faster than the policy can follow: the loops need separate timescales. A target above $0.684$ nats is unattainable for the family, so $\alpha$ grows without bound and the policy becomes as uniform as possible, forgetting reward.
+
+### The convention $\bar{\mathcal H} = -\dim\mathcal A$
+
+The paper uses $\bar{\mathcal H} = -d$ with $d$ action dimension, copied by almost all implementations; for HalfCheetah $d = 6$ and $\bar{\mathcal H} = -6$. What does it mean? Per dimension it is $-1$ nats, entropy of a uniform distribution on an interval of length $e^{-1} \approx 0.37$ (in a width-2 box), or a Gaussian of deviation $e^{-1}/\sqrt{2\pi e} \approx 0.089$. It is moderate exploration, well below the family ceiling $6 \times 0.684 = 4.10$ nats. It is not a law: this default depends on action scale because differential entropy changes by $\log c$ on rescaling. If robot actions live in $[-10, 10]$, the same behavior has $\log 10 \approx 2.3$ more nats per dimension.
+
+## The complete algorithm
+
+Putting the pieces together, our <Concept id="p09.sac-implementation">SAC implementation</Concept> maintains actor $\pi_\phi$, two critics $Q_{\theta_1}, Q_{\theta_2}$ with targets $Q_{\bar\theta_1}, Q_{\bar\theta_2}$, temperature $\alpha = e^\beta$ and a circular buffer. At each environment step:
+
+1. **Act.** For the first `inicio` steps, uniform action in the box (filling the buffer with diverse data before the critic is meaningful); then sampled $a \sim \pi_\phi(\cdot \given s)$, not deterministic.
+2. **Store** $(s, a, r, s', \text{terminated})$ with the actual next observation.
+3. **Critics.** With 256 uniformly sampled buffer transitions, compute $y$ with new current-policy actions at $s'$, the target-copy minimum and $-\alpha\log\pi$ term; one Adam step on $\sum_i (Q_{\theta_i} - y)^2$.
+4. **Actor.** Same batch of states, new reparameterized actions; one Adam step on $\alpha\log\pi_\phi - \min_i Q_{\theta_i}$ with frozen critics.
+5. **Temperature.** One Adam step on $-\beta(\log\pi_\phi + \bar{\mathcal H})$ with the previous step’s detached log density.
+6. **Target copies.** $\bar\theta_i \leftarrow (1 - \tau)\bar\theta_i + \tau\theta_i$.
+
+| Hyperparameter | Paper (2018b, Appendix D) | CleanRL | This lab |
+|---|---|---|---|
+| Hidden layers | 2 of 256, ReLU | 2 of 256, ReLU | 2 of 256, ReLU |
+| Batch | 256 | 256 | 256 |
+| Buffer | $10^6$ | $10^6$ | $10^6$ (20,000 in short run) |
+| $\gamma$, $\tau$ | 0.99, 0.005 | 0.99, 0.005 | 0.99, 0.005 |
+| Adam: critics, actor, $\alpha$ | $3\cdot 10^{-4}$ for all | $10^{-3}$, $3\cdot 10^{-4}$, $10^{-3}$ | $10^{-3}$, $3\cdot 10^{-4}$, $10^{-3}$ |
+| Target entropy | $-\dim\mathcal A$ | $-\dim\mathcal A$ | $-\dim\mathcal A$ |
+| Actor updates | 1 per step | 2 every 2 steps | 1 per step |
+| Initial uniform steps | not stated in table | 5000 | 5000 |
+
+The left table comes from Appendix D of [Haarnoja et al. (2018b)](https://arxiv.org/abs/1812.05905); CleanRL values are script defaults. The actor bounds $\log\sigma$ to $[-5, 2]$ using a smooth `tanh`, like CleanRL: without bounds, rare buffer states can make the network request $\sigma \approx 0$ and log density diverge.
+
+## Lab: SAC from scratch in PyTorch
+
+The full lab is on this page: cells do not depend on other lessons. It needs local Python with PyTorch, Gymnasium and MuJoCo and uses a GPU if available. As in previous module lessons, default execution is short (a few minutes to verify operation); the full experiment is launched by changing two constants and takes hours.
+
+The first cell defines squashed log density in PyTorch and tests it: numerically integrate action density on $(-1, 1)$ for four Gaussians, including a very wide one and a very narrow one near the boundary, and compare naive with stable float32 Jacobian.
+
+```python run runtime=local title="Squashed log density and its check"
+import math
+import torch
+from torch.nn import functional as F
+from scipy.integrate import quad
+
+LOG_2PI = math.log(2 * math.pi)
+
+
+def log_jacobiano_tanh(u):
+    """log(1 - tanh(u)^2) sin cancelación: 2 (log 2 - u - softplus(-2u))."""
+    return 2.0 * (math.log(2.0) - u - F.softplus(-2.0 * u))
+
+
+def squashed_log_prob(u, media, log_std, escala=None):
+    """log pi(a) para a = escala * tanh(u) + sesgo, u ~ N(media, exp(log_std)^2) diagonal.
+    Se calcula desde u (nunca desde a) y se suma sobre la última dimensión."""
+    z = (u - media) * torch.exp(-log_std)
+    log_normal = -0.5 * z * z - log_std - 0.5 * LOG_2PI
+    log_p = log_normal - log_jacobiano_tanh(u)
+    if escala is not None:
+        log_p = log_p - torch.log(escala)
+    return log_p.sum(dim=-1)
+
+
+# 1) La densidad de la acción integra 1 en (-1, 1): integración numérica en el eje de a.
+for mu, sigma in [(0.0, 1.0), (0.5, 0.7), (-1.0, 2.5), (2.0, 0.3)]:
+    m = torch.tensor([mu], dtype=torch.float64)
+    ls = torch.tensor([math.log(sigma)], dtype=torch.float64)
+
+    def densidad(a):
+        u = torch.tensor([math.atanh(a)], dtype=torch.float64)
+        return math.exp(squashed_log_prob(u, m, ls).item())
+
+    area, error = quad(densidad, -1.0, 1.0, limit=500, epsabs=1e-12)
+    print(f'mu = {mu:5.2f}, sigma = {sigma:4.2f}: integral de p_A = {area:.10f}')
+    assert abs(area - 1.0) < 1e-7
+
+# 2) Estabilidad en float32: la fórmula ingenua da -inf en cuanto tanh(u) se redondea a 1.
+u = torch.tensor([0.0, 3.0, 6.0, 9.0, 12.0, 30.0], requires_grad=True)
+ingenua = torch.log(1 - torch.tanh(u) ** 2)
+estable = log_jacobiano_tanh(u)
+for x, a, b in zip(u.tolist(), ingenua.tolist(), estable.tolist()):
+    print(f'u = {x:5.1f}   ingenua = {a:12.4f}   estable = {b:12.4f}')
+estable.sum().backward()
+print('gradiente estable, finito en todos los puntos:', bool(torch.isfinite(u.grad).all()))
+assert torch.isfinite(estable).all() and torch.isfinite(u.grad).all()
+```
+
+All four integrals equal 1 to nine or ten digits, and the table shows three failure phases: at $u = 6$ the naive formula is already wrong in the fourth digit, at $u = 9$ in the first ($-15.94$ versus $-16.61$), and at $u = 12$ it returns $-\infty$.
+
+The second cell contains networks, buffer and update. Two implementation decisions merit comment. The buffer stores each transition as a row in one float32 GPU tensor, `[obs | acción | recompensa | obs siguiente | terminado]`, so storage is one copy and batch sampling is indexing without CPU transfer; for HalfCheetah ($17 + 6 + 1 + 17 + 1 = 42$ numbers per row) one million transitions occupy 168 MB. The update returns tensors without converting to Python numbers: each `.item()` waits for the GPU, so conversion occurs only during logging.
+
+```python run runtime=local title="SAC networks, buffer and update"
+import copy
+import numpy as np
+from torch import nn
+
+DISPOSITIVO = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+if DISPOSITIVO.type == 'cuda':
+    # Tope de 3 GB de VRAM para este proceso: SAC con HalfCheetah usa bastante menos.
+    total = torch.cuda.get_device_properties(0).total_memory
+    torch.cuda.set_per_process_memory_fraction(min(1.0, 3 * 2**30 / total))
+
+
+class Actor(nn.Module):
+    LOG_STD_MIN, LOG_STD_MAX = -5.0, 2.0
+
+    def __init__(self, obs_dim, act_dim, bajo, alto, oculto=256):
+        super().__init__()
+        self.cuerpo = nn.Sequential(nn.Linear(obs_dim, oculto), nn.ReLU(),
+                                    nn.Linear(oculto, oculto), nn.ReLU())
+        self.media = nn.Linear(oculto, act_dim)
+        self.log_std = nn.Linear(oculto, act_dim)
+        self.register_buffer('escala', torch.as_tensor((alto - bajo) / 2, dtype=torch.float32))
+        self.register_buffer('sesgo', torch.as_tensor((alto + bajo) / 2, dtype=torch.float32))
+
+    def forward(self, obs):
+        h = self.cuerpo(obs)
+        t = torch.tanh(self.log_std(h))  # log_std acotado con suavidad en [-5, 2]
+        log_std = self.LOG_STD_MIN + 0.5 * (self.LOG_STD_MAX - self.LOG_STD_MIN) * (t + 1)
+        return self.media(h), log_std
+
+    def muestrear(self, obs):
+        media, log_std = self(obs)
+        u = media + log_std.exp() * torch.randn_like(media)  # reparametrización
+        accion = torch.tanh(u) * self.escala + self.sesgo
+        return accion, squashed_log_prob(u, media, log_std, self.escala)
+
+    @torch.no_grad()
+    def determinista(self, obs):
+        media, _ = self(obs)
+        return torch.tanh(media) * self.escala + self.sesgo
+
+
+class DobleQ(nn.Module):
+    """Dos críticos independientes (inicializaciones distintas) evaluados a la vez."""
+
+    def __init__(self, obs_dim, act_dim, oculto=256):
+        super().__init__()
+
+        def red():
+            return nn.Sequential(nn.Linear(obs_dim + act_dim, oculto), nn.ReLU(),
+                                 nn.Linear(oculto, oculto), nn.ReLU(), nn.Linear(oculto, 1))
+        self.q1, self.q2 = red(), red()
+
+    def forward(self, obs, accion):
+        x = torch.cat([obs, accion], dim=-1)
+        return self.q1(x).squeeze(-1), self.q2(x).squeeze(-1)
+
+
+class Repeticion:
+    """Búfer circular en float32 dentro del dispositivo: una fila por transición,
+    [obs | acción | recompensa | obs siguiente | terminado], una sola copia por paso."""
+
+    def __init__(self, capacidad, obs_dim, act_dim, dispositivo, semilla=0):
+        self.d_obs, self.d_act = obs_dim, act_dim
+        self.datos = torch.zeros((capacidad, 2 * obs_dim + act_dim + 2), dtype=torch.float32, device=dispositivo)
+        self.capacidad, self.i, self.n = capacidad, 0, 0
+        self.gen = torch.Generator(device=dispositivo).manual_seed(semilla)
+
+    def guardar(self, obs, accion, recompensa, obs_sig, terminado):
+        fila = np.concatenate([obs, accion, [recompensa], obs_sig, [float(terminado)]]).astype(np.float32)
+        self.datos[self.i] = torch.from_numpy(fila).to(self.datos.device)
+        self.i = (self.i + 1) % self.capacidad
+        self.n = min(self.n + 1, self.capacidad)
+
+    def muestra(self, lote):
+        idx = torch.randint(0, self.n, (lote,), device=self.datos.device, generator=self.gen)
+        f = self.datos[idx]
+        o, a = self.d_obs, self.d_act
+        return (f[:, :o], f[:, o:o + a], f[:, o + a], f[:, o + a + 1:2 * o + a + 1], f[:, -1])
+
+
+def actualizar_sac(lote, actor, critico, objetivo, log_alfa, opts, gamma, tau, h_objetivo):
+    opt_actor, opt_critico, opt_alfa = opts
+    obs, acc, rec, sig, term = lote
+    alfa = log_alfa.exp().detach()
+
+    # 1) Críticos: objetivo suave con el mínimo de las dos redes objetivo.
+    with torch.no_grad():
+        acc_sig, logp_sig = actor.muestrear(sig)
+        q1_o, q2_o = objetivo(sig, acc_sig)
+        y = rec + gamma * (1.0 - term) * (torch.minimum(q1_o, q2_o) - alfa * logp_sig)
+    q1, q2 = critico(obs, acc)
+    perdida_q = F.mse_loss(q1, y) + F.mse_loss(q2, y)
+    opt_critico.zero_grad(set_to_none=True)
+    perdida_q.backward()
+    opt_critico.step()
+
+    # 2) Actor: el gradiente pasa por la acción reparametrizada; los críticos, congelados.
+    for p in critico.parameters():
+        p.requires_grad_(False)
+    acc_pi, logp = actor.muestrear(obs)
+    q1_pi, q2_pi = critico(obs, acc_pi)
+    perdida_pi = (alfa * logp - torch.minimum(q1_pi, q2_pi)).mean()
+    opt_actor.zero_grad(set_to_none=True)
+    perdida_pi.backward()
+    opt_actor.step()
+    for p in critico.parameters():
+        p.requires_grad_(True)
+
+    # 3) Temperatura en escala logarítmica: d/d(log alfa) = H(pi) - H_objetivo.
+    perdida_alfa = -(log_alfa * (logp.detach() + h_objetivo)).mean()
+    opt_alfa.zero_grad(set_to_none=True)
+    perdida_alfa.backward()
+    opt_alfa.step()
+
+    # 4) Redes objetivo: media móvil exponencial (Polyak) con peso tau.
+    with torch.no_grad():
+        for p, p_obj in zip(critico.parameters(), objetivo.parameters()):
+            p_obj.lerp_(p, tau)
+    return {'perdida_q': perdida_q.detach(), 'q': q1.detach().mean(),
+            'entropia': -logp.detach().mean(), 'alfa': alfa}
+
+
+# Comprobación rápida del búfer y de una actualización con datos sintéticos (sin entorno).
+_b = Repeticion(8, 3, 2, DISPOSITIVO)
+for k in range(11):  # 11 > 8: el índice vuelve al principio
+    _b.guardar(np.full(3, k, np.float32), np.zeros(2, np.float32), float(k), np.full(3, k + 1, np.float32), k == 10)
+print('búfer: n =', _b.n, 'posición =', _b.i, 'recompensas guardadas =', sorted(_b.datos[:, 5].tolist()))
+_actor = Actor(3, 2, np.array([-1., -1.]), np.array([1., 1.])).to(DISPOSITIVO)
+_crit = DobleQ(3, 2).to(DISPOSITIVO)
+_obj = copy.deepcopy(_crit)
+_la = torch.zeros(1, requires_grad=True, device=DISPOSITIVO)
+_opts = (torch.optim.Adam(_actor.parameters(), 3e-4), torch.optim.Adam(_crit.parameters(), 1e-3), torch.optim.Adam([_la], 1e-3))
+_m = actualizar_sac(_b.muestra(4), _actor, _crit, _obj, _la, _opts, 0.99, 0.005, -2.0)
+print('una actualización:', {k: round(float(v), 4) for k, v in _m.items()})
+with torch.no_grad():  # Adam mueve cada peso unos lr = 1e-3 y la copia objetivo solo tau de eso
+    _dif = max(float((p - q).abs().max()) for p, q in zip(_crit.parameters(), _obj.parameters()))
+print('máxima diferencia crítico-objetivo tras una actualización:', round(_dif, 6))
+del _b, _actor, _crit, _obj, _la, _opts, _m
+```
+
+Three final checks detect common buffer and update failures: after 11 insertions in an 8-slot buffer, rewards 3 through 10 remain and write position is 3; update produces finite numbers; and maximum difference between a critic and its copy after one Adam step (moving each weight by about $10^{-3}$, the learning rate) is $(1 - \tau)\cdot 10^{-3} \approx 0.000995$.
+
+The training loop uses a nonvectorized environment that does not autoreset: `obs_sig` is thus always the actual final observation on both termination and truncation. It separately measures environment time (simulate, choose action, store), update time and evaluation time, and monitors process memory to abort before exceeding 4 GB. Evaluations use deterministic action and their own fixed seeds, distinct from training, following the module’s <Ref to="p09.rl-evaluation-protocol">evaluation protocol</Ref>.
+
+```python run runtime=local title="Training and evaluation loop"
+import gc
+import json
+import random
+import time
+from pathlib import Path
+import gymnasium as gym
+import psutil
+
+
+def evaluar(actor, env, episodios, semilla_base):
+    """Retorno de la política determinista b + c tanh(media) en episodios con semillas fijas."""
+    retornos = []
+    for k in range(episodios):
+        obs, _ = env.reset(seed=semilla_base + k)
+        total, fin = 0.0, False
+        while not fin:
+            a = actor.determinista(torch.as_tensor(obs, dtype=torch.float32, device=DISPOSITIVO).unsqueeze(0))
+            obs, r, terminado, truncado, _ = env.step(a[0].cpu().numpy())
+            total += float(r)
+            fin = terminado or truncado
+        retornos.append(total)
+    return retornos
+
+
+def entrenar_sac(env_id='HalfCheetah-v5', pasos=1_000_000, semilla=0, capacidad=1_000_000,
+                 inicio=5_000, lote=256, gamma=0.99, tau=0.005, lr_actor=3e-4, lr_critico=1e-3,
+                 lr_alfa=1e-3, evaluar_cada=10_000, episodios_eval=5, carpeta=None, limite_ram_gb=4.0):
+    proceso = psutil.Process()
+    random.seed(semilla); np.random.seed(semilla); torch.manual_seed(semilla)
+    env, env_eval = gym.make(env_id), gym.make(env_id)
+    obs, _ = env.reset(seed=semilla)
+    env.action_space.seed(semilla)
+    d_obs, d_act = env.observation_space.shape[0], env.action_space.shape[0]
+    bajo, alto = env.action_space.low, env.action_space.high
+
+    actor = Actor(d_obs, d_act, bajo, alto).to(DISPOSITIVO)
+    critico = DobleQ(d_obs, d_act).to(DISPOSITIVO)
+    objetivo = copy.deepcopy(critico).requires_grad_(False)
+    log_alfa = torch.zeros(1, requires_grad=True, device=DISPOSITIVO)  # alfa inicial = 1
+    fusionado = DISPOSITIVO.type == 'cuda'  # Adam fusionado: muchos menos lanzamientos de kernels
+    opts = (torch.optim.Adam(actor.parameters(), lr_actor, fused=fusionado),
+            torch.optim.Adam(critico.parameters(), lr_critico, fused=fusionado),
+            torch.optim.Adam([log_alfa], lr_alfa, fused=fusionado))
+    h_objetivo = -float(d_act)  # convención de Haarnoja et al. (2018b): -dim(A)
+    buf = Repeticion(min(capacidad, pasos), d_obs, d_act, DISPOSITIVO, semilla)
+
+    historia, metricas = [], None
+    reloj = {'entorno': 0.0, 'actualizar': 0.0, 'evaluar': 0.0}
+    sincronizar = torch.cuda.synchronize if DISPOSITIVO.type == 'cuda' else (lambda: None)
+    try:
+        for paso in range(1, pasos + 1):
+            t0 = time.perf_counter()
+            if paso <= inicio:
+                accion = env.action_space.sample()  # exploración uniforme inicial
+            else:
+                with torch.no_grad():
+                    a, _ = actor.muestrear(torch.as_tensor(obs, dtype=torch.float32, device=DISPOSITIVO).unsqueeze(0))
+                accion = a[0].cpu().numpy()
+            obs_sig, r, terminado, truncado, _ = env.step(accion)
+            # Se guarda 'terminado', nunca 'terminado or truncado': al truncar, obs_sig es el
+            # estado real en el que se cortó el episodio y el objetivo debe hacer bootstrap.
+            buf.guardar(obs, accion, r, obs_sig, terminado)
+            obs = obs_sig
+            if terminado or truncado:
+                obs, _ = env.reset()
+            t1 = time.perf_counter()
+            reloj['entorno'] += t1 - t0
+            if paso > inicio:
+                metricas = actualizar_sac(buf.muestra(lote), actor, critico, objetivo, log_alfa, opts,
+                                          gamma, tau, h_objetivo)
+                sincronizar()  # para que el reloj atribuya a la actualización su propio coste
+                reloj['actualizar'] += time.perf_counter() - t1
+            if paso % 1000 == 0 and proceso.memory_info().rss > limite_ram_gb * 2**30:
+                raise MemoryError(f'RAM del proceso por encima de {limite_ram_gb} GB')
+            if paso % evaluar_cada == 0 or paso == pasos:
+                t2 = time.perf_counter()
+                retornos = evaluar(actor, env_eval, episodios_eval, 10_000)
+                reloj['evaluar'] += time.perf_counter() - t2
+                fila = {'pasos': paso, 'retorno': float(np.mean(retornos)), 'retornos': retornos,
+                        'segundos': reloj['entorno'] + reloj['actualizar'], **dict(reloj)}
+                if metricas is not None:
+                    fila.update({k: float(v) for k, v in metricas.items()})
+                historia.append(fila)
+                print(f"paso {paso:>8}  retorno {fila['retorno']:9.1f}  alfa {fila.get('alfa', 1.0):.3f}  "
+                      f"entropía {fila.get('entropia', float('nan')):6.2f}  minutos {fila['segundos'] / 60:6.2f}", flush=True)
+        if carpeta is not None:
+            ruta = Path(carpeta) / f'sac-{env_id}-semilla{semilla}.json'
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            ruta.write_text(json.dumps({'env_id': env_id, 'semilla': semilla, 'pasos': pasos, 'inicio': inicio,
+                                        'dispositivo': str(DISPOSITIVO), 'historia': historia}, indent=1), encoding='utf-8')
+            torch.save(actor.state_dict(), ruta.with_suffix('.pt'))
+        return historia, reloj
+    finally:
+        env.close(); env_eval.close()
+        del actor, critico, objetivo, log_alfa, opts, buf
+        gc.collect()
+        if DISPOSITIVO.type == 'cuda':
+            torch.cuda.empty_cache()
+```
+
+### Short run and full experiment
+
+The next cell trains for 20,000 steps with one seed: 5000 uniform steps and 15,000 updates, a few minutes on a laptop GPU. For the full experiment change `PASOS` to `1_000_000` and `SEMILLAS` to `[0, 1, 2, 3, 4]`. Each seed writes history and actor weights to `ATLAS_RUNS/p09-l06` (default `atlas_runs` under the working directory). Use a clean folder per experiment: final comparison reads every history it finds.
+
+```python run runtime=local title="Short verification run"
+import os
+
+# Experimento completo: PASOS = 1_000_000 y SEMILLAS = [0, 1, 2, 3, 4] (horas por semilla).
+PASOS = 20_000
+SEMILLAS = [0]
+EVALUAR_CADA = 5_000 if PASOS < 100_000 else 10_000
+CARPETA = Path(os.environ.get('ATLAS_RUNS', 'atlas_runs')) / 'p09-l06'
+
+resultados_sac = {}
+for semilla in SEMILLAS:
+    historia, reloj = entrenar_sac(pasos=PASOS, semilla=semilla, evaluar_cada=EVALUAR_CADA,
+                                   episodios_eval=3 if PASOS < 100_000 else 5, carpeta=CARPETA)
+    resultados_sac[semilla] = historia
+
+n_act = PASOS - 5_000
+print(f"\ncoste por paso de entorno (simulación + acción + guardar): {1e3 * reloj['entorno'] / PASOS:.3f} ms")
+print(f"coste por actualización de SAC (lote 256, {DISPOSITIVO}):       {1e3 * reloj['actualizar'] / n_act:.3f} ms")
+print(f"evaluación (aparte del reloj de entrenamiento):          {reloj['evaluar']:.1f} s")
+print('RAM del proceso:', round(psutil.Process().memory_info().rss / 2**30, 2), 'GB')
+if DISPOSITIVO.type == 'cuda':
+    print('pico de VRAM reservada:', round(torch.cuda.max_memory_reserved() / 2**30, 3), 'GB')
+```
+
+Lesson verification ran two variants of this cell with seed 0 on a shared laptop’s 8 GB GPU: the shown fused-Adam version and an identical standard-Adam version. In both, evaluation return was negative at 10,000 steps ($-602$ fused, $-140$ standard) and clearly positive at 20,000 ($1376$ and $482$), with temperature between $0.01$ and $0.02$ and batch entropy approaching target $-6$ (fused: $-4.4$ at 10,000 and $-5.8$ at 20,000). Repeating fused reproduced exact figures. The distinction is instructive: optimizers are mathematically the same but add in a different order, and in RL a rounding difference changes sampled action, which changes data and everything afterward. One seed is not an experiment. These short runs show the algorithm learns, not how much. Published references set expectations at one million steps: roughly 9500 to 11,000 HalfCheetah return (next table).
+
+Also notice temperature: it starts at 1 and falls two orders of magnitude in the first few thousand updates because an initial policy with large $\sigma$ has much higher entropy than target $-6$. This is the temperature figure’s curve at real scale.
+
+### Where time goes
+
+The short run measured something worth examining: each SAC update took 15–19 ms depending on machine load despite modest computation: each network has about 73,000 parameters, one 256-batch pass is about 37 megaflops, and the full update (target, critic and actor passes with backpropagation) is under one gigaflop, a fraction of a millisecond for a laptop GPU. The next cell profiles ten updates and separates CPU kernel-launch time from GPU compute time.
+
+```python run runtime=local title="Profiling one update"
+from torch.profiler import profile, ProfilerActivity
+
+_b = Repeticion(10_000, 17, 6, DISPOSITIVO)
+for _ in range(10_000):
+    _b.guardar(np.random.randn(17), np.random.uniform(-1, 1, 6), 0.1, np.random.randn(17), False)
+_actor = Actor(17, 6, -np.ones(6), np.ones(6)).to(DISPOSITIVO)
+_crit = DobleQ(17, 6).to(DISPOSITIVO)
+_obj = copy.deepcopy(_crit).requires_grad_(False)
+_la = torch.zeros(1, requires_grad=True, device=DISPOSITIVO)
+_f = DISPOSITIVO.type == 'cuda'
+_opts = (torch.optim.Adam(_actor.parameters(), 3e-4, fused=_f), torch.optim.Adam(_crit.parameters(), 1e-3, fused=_f),
+         torch.optim.Adam([_la], 1e-3, fused=_f))
+for _ in range(20):  # calentamiento
+    actualizar_sac(_b.muestra(256), _actor, _crit, _obj, _la, _opts, 0.99, 0.005, -6.0)
+actividades = [ProfilerActivity.CPU] + ([ProfilerActivity.CUDA] if _f else [])
+with profile(activities=actividades) as prof:
+    t = time.perf_counter()
+    for _ in range(10):
+        actualizar_sac(_b.muestra(256), _actor, _crit, _obj, _la, _opts, 0.99, 0.005, -6.0)
+    if _f:
+        torch.cuda.synchronize()
+    pared = (time.perf_counter() - t) / 10
+eventos = prof.key_averages()
+lanzamientos = sum(e.count for e in eventos if e.key == 'cudaLaunchKernel')
+gpu = sum(e.self_device_time_total for e in eventos) / 1e3 / 10 if _f else float('nan')
+print(f'tiempo de pared por actualización (con el perfilador activo): {1e3 * pared:.2f} ms')
+print(f'kernels lanzados por actualización: {lanzamientos / 10:.0f}')
+print(f'tiempo de cálculo en la GPU por actualización: {gpu:.2f} ms')
+del _b, _actor, _crit, _obj, _la, _opts
+```
+
+On the verification machine each update launched 251 kernels and GPU was busy about 2 ms of the 15–19 ms unprofiled update: the remainder is Python launch cost, tens of microseconds per kernel on Windows. With such small networks SAC is launch-latency limited, not arithmetic-limited. Reducing launches helps: fused Adam (`fused=True`, one kernel for all parameters rather than several per tensor), and in faster implementations capturing the whole update in a CUDA graph or compiling it. This also explains a surprising result: a separate verification-machine test found the same standard-Adam update took nearly as long on CPU (about 15 ms) as GPU.
+
+## SAC versus PPO in steps and wall time
+
+<Concept id="p09.sample-efficiency-comparison">Comparing sample efficiency</Concept> asks return per transition; wall-time comparison asks return per minute. These differ, and the verdict can reverse. Published sources suggest the following HalfCheetah results at one million steps:
+
+| Source | Algorithm | Environment | Return at $10^6$ steps | Measurement |
+|---|---|---|---:|---|
+| [CleanRL](https://docs.cleanrl.dev/rl-algorithms/sac/) | SAC | HalfCheetah-v2 | $9634.89 \pm 1423.73$ | training return, 3 seeds |
+| [CleanRL](https://docs.cleanrl.dev/rl-algorithms/sac/), reading paper figure | SAC (2018b) | HalfCheetah | $\approx 11\,250$ | deterministic evaluation |
+| [SB3 Zoo](https://github.com/DLR-RM/rl-baselines3-zoo/blob/master/benchmark.md) | SAC | HalfCheetah-v3 | $9535.45$ | deterministic evaluation, 1 run |
+| [SB3 Zoo](https://github.com/DLR-RM/rl-baselines3-zoo/blob/master/benchmark.md) | PPO | HalfCheetah-v3 | $5819.10$ | deterministic evaluation, 1 run |
+| <Ref to="p09-l04">p09-l04</Ref> | Custom PPO | HalfCheetah-v5 | IQM $1331$ | deterministic evaluation, 5 seeds |
+
+Rows are not directly comparable: environment version, protocol and seed count differ. The zoo warns each figure is one training run and hyperparameters are tuned per environment, unlike our generic PPO configuration. Even so, order of magnitude is clear: per environment step SAC performs several times better on this task.
+
+For wall time, measure PPO step cost using p09-l04’s computation: single-threaded CPU, 64-unit networks, 2000-step rollouts, four epochs and eight minibatches. The cell does not reproduce full PPO (no evaluation or normalization); it only measures per-step cost, constant over training.
+
+```python run runtime=local title="PPO and SAC cost per step"
+from torch.distributions import Normal
+
+
+def coste_ppo_por_paso(env_id='HalfCheetah-v5', rollouts=3, n=2000, epocas=4, minilotes=8, semilla=0):
+    """Mide el coste de reloj de PPO por paso de entorno con la forma de cálculo de p09-l04:
+    CPU con un hilo, redes 64-64 tanh, rollouts de 2000 pasos, 4 épocas y 8 minilotes, GAE."""
+    hilos = torch.get_num_threads()
+    torch.set_num_threads(1)
+    torch.manual_seed(semilla)
+    env = gym.make(env_id)
+    d_obs, d_act = env.observation_space.shape[0], env.action_space.shape[0]
+
+    def mlp(salida):
+        return nn.Sequential(nn.Linear(d_obs, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, salida))
+    pi, v = mlp(d_act), mlp(1)
+    log_std = nn.Parameter(torch.zeros(d_act))
+    opt = torch.optim.Adam([*pi.parameters(), *v.parameters(), log_std], lr=3e-4, eps=1e-5)
+    obs, _ = env.reset(seed=semilla)
+    t_rollout = t_update = 0.0
+    try:
+        for _ in range(rollouts):
+            t0 = time.perf_counter()
+            O, A, LP, R, T, V = [], [], [], [], [], []
+            for _ in range(n):
+                o = torch.as_tensor(obs, dtype=torch.float32)
+                with torch.no_grad():
+                    dist = Normal(pi(o), log_std.exp())
+                    a = dist.sample()
+                    O.append(o); A.append(a); LP.append(dist.log_prob(a).sum()); V.append(v(o)[0])
+                obs, r, term, trunc, _ = env.step(np.clip(a.numpy(), -1, 1))
+                R.append(r); T.append(term)
+                if term or trunc:
+                    obs, _ = env.reset()
+            O, A, LP, V = torch.stack(O), torch.stack(A), torch.stack(LP), torch.stack(V)
+            R, T = torch.tensor(R, dtype=torch.float32), torch.tensor(T, dtype=torch.float32)
+            with torch.no_grad():  # GAE(0.99, 0.95); el detalle de truncamientos no cambia el coste
+                v_fin = v(torch.as_tensor(obs, dtype=torch.float32))[0]
+                ventaja, acumulado = torch.zeros(n), 0.0
+                for t in reversed(range(n)):
+                    v_sig = v_fin if t == n - 1 else V[t + 1]
+                    delta = R[t] + 0.99 * (1 - T[t]) * v_sig - V[t]
+                    acumulado = delta + 0.99 * 0.95 * (1 - T[t]) * acumulado
+                    ventaja[t] = acumulado
+                retorno = ventaja + V
+            t1 = time.perf_counter()
+            for _ in range(epocas):
+                for idx in torch.randperm(n).chunk(minilotes):
+                    dist = Normal(pi(O[idx]), log_std.exp())
+                    razon = (dist.log_prob(A[idx]).sum(-1) - LP[idx]).exp()
+                    adv = (ventaja[idx] - ventaja[idx].mean()) / (ventaja[idx].std() + 1e-8)
+                    l_pi = -torch.minimum(razon * adv, razon.clamp(0.8, 1.2) * adv).mean()
+                    l_v = 0.5 * ((v(O[idx]).squeeze(-1) - retorno[idx]) ** 2).mean()
+                    opt.zero_grad(); (l_pi + l_v).backward()
+                    nn.utils.clip_grad_norm_([*pi.parameters(), *v.parameters(), log_std], 0.5)
+                    opt.step()
+            t_rollout += t1 - t0
+            t_update += time.perf_counter() - t1
+    finally:
+        env.close()
+        torch.set_num_threads(hilos)
+    pasos = rollouts * n
+    return 1e3 * t_rollout / pasos, 1e3 * t_update / pasos
+
+
+ms_rollout, ms_update = coste_ppo_por_paso()
+ms_ppo = ms_rollout + ms_update
+ms_sac = 1e3 * (reloj['entorno'] / PASOS + reloj['actualizar'] / n_act)  # un paso y una actualización
+print(f'PPO: {ms_rollout:.3f} ms de rollout + {ms_update:.3f} ms de actualización = {ms_ppo:.3f} ms por paso')
+print(f'SAC en régimen (un paso de entorno y una actualización): {ms_sac:.3f} ms por paso')
+print(f'cociente SAC / PPO por paso: {ms_sac / ms_ppo:.1f}')
+for nombre, ms in (('PPO', ms_ppo), ('SAC', ms_sac)):
+    print(f'{nombre}: un millón de pasos costaría {ms * 1e6 / 3.6e6:.2f} h de reloj a este ritmo, sin evaluaciones')
+```
+
+Across five verification-machine runs, a PPO step cost 0.8–1.5 ms and a SAC steady-state step (environment plus update) 17–21.5 ms: factor 12–23. One million steps take 13–25 minutes for PPO versus 5–6 hours for SAC. Exact figures depend on machine and load, but the factor is structural: PPO makes 32 gradient steps per 2000-transition rollout (four epochs of eight minibatches of 250), one per 62.5 transitions with 64-unit networks; SAC makes one per transition with batch 256, three learned networks and two target copies.
+
+These numbers allow reasoning about wall-time verdict. In the hours SAC takes for a million steps, PPO could make twelve to twenty-three million. If PPO reached SAC return in that budget it would win on wall time; otherwise SAC would. Table references do not settle this, stopping at one million, and this lesson’s full experiment does not completely settle it either: its wall-time panel shows PPO’s first minutes against SAC’s hours. To resolve it, extend PPO until SAC wall time is matched by raising `total_steps` in p09-l04. Three levers change the calculation:
+
+- **Environment cost.** A real robot or slow simulator makes each step expensive, making sample efficiency paramount: SAC wins between these two there. With cheap massively parallel GPU simulators, PPO with thousands of parallel environments turns sample inefficiency into wall-time advantage.
+- **Update-to-data ratio (UTD).** SAC makes one update per step; raising it extracts more per transition while multiplying wall cost.
+- **Implementation.** SAC update is launch-latency limited: compilation or CUDA graph capture can cut cost severalfold without changing the algorithm.
+
+The last cell plots both comparisons using available disk data: SAC histories from the previous cell and, if `ATLAS_P09_L04` names the folder containing p09-l04 runs, PPO curves from that lesson, whose wall time is reconstructed by multiplying steps by measured cost. With multiple seeds it plots IQM and a 95% bootstrap interval resampling seeds; with one, only the curve.
+
+```python run runtime=local title="SAC and PPO curves against steps and wall time"
+import matplotlib.pyplot as plt
+from scipy.stats import trim_mean
+
+
+def iqm_con_intervalo(matriz, n_boot=5000, semilla=0):
+    """matriz: semillas x puntos de evaluación. IQM por columna e intervalo bootstrap del 95 %
+    remuestreando semillas (con menos de 3 semillas no se calcula intervalo)."""
+    matriz = np.asarray(matriz, dtype=float)
+    iqm = trim_mean(matriz, 0.25, axis=0)
+    if matriz.shape[0] < 3:
+        return iqm, None, None
+    g = np.random.default_rng(semilla)
+    idx = g.integers(0, matriz.shape[0], size=(n_boot, matriz.shape[0]))
+    replicas = trim_mean(matriz[idx], 0.25, axis=1)
+    return iqm, np.percentile(replicas, 2.5, axis=0), np.percentile(replicas, 97.5, axis=0)
+
+
+def cargar_sac(carpeta):
+    curvas = [json.loads(p.read_text(encoding='utf-8'))['historia']
+              for p in sorted(Path(carpeta).glob('sac-HalfCheetah-v5-semilla*.json'))]
+    n = min(len(c) for c in curvas)
+    pasos = np.array([f['pasos'] for f in curvas[0][:n]])
+    minutos = np.mean([[f['segundos'] / 60 for f in c[:n]] for c in curvas], axis=0)
+    return pasos, minutos, np.array([[f['retorno'] for f in c[:n]] for c in curvas])
+
+
+def cargar_ppo(carpeta):
+    """Historias que guarda el PPO de p09-l04: own-HalfCheetah-v5-seed{s}.json."""
+    curvas = [json.loads(p.read_text(encoding='utf-8')) for p in sorted(Path(carpeta).glob('own-HalfCheetah-v5-seed*.json'))]
+    if not curvas:
+        return None
+    n = min(len(c) for c in curvas)
+    pasos = np.array([f['steps'] for f in curvas[0][:n]])
+    return pasos, np.array([[np.mean([e['return'] for e in f['evaluation']]) for f in c[:n]] for c in curvas])
+
+
+pasos_sac, min_sac, R_sac = cargar_sac(CARPETA)
+curvas = {'SAC': (pasos_sac, min_sac, *iqm_con_intervalo(R_sac))}
+dir_ppo = os.environ.get('ATLAS_P09_L04')
+ppo = cargar_ppo(dir_ppo) if dir_ppo else None
+if ppo is not None:
+    pasos_ppo, R_ppo = ppo
+    curvas['PPO'] = (pasos_ppo, pasos_ppo * ms_ppo / 6e4, *iqm_con_intervalo(R_ppo))
+else:
+    print('Sin corridas de PPO de p09-l04 (define ATLAS_P09_L04): se dibuja solo SAC.')
+
+print('semillas de SAC:', R_sac.shape[0])
+for p, m, r in zip(pasos_sac, min_sac, curvas['SAC'][2]):
+    print(f'SAC  pasos {p:>8}  minutos {m:6.2f}  IQM {r:8.1f}')
+
+fig, ejes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
+for nombre, (pasos, minutos, iqm, lo, hi) in curvas.items():
+    for ax, x in zip(ejes, (pasos, minutos)):
+        ax.plot(x, iqm, label=nombre)
+        if lo is not None:
+            ax.fill_between(x, lo, hi, alpha=0.25)
+ejes[0].set_xlabel('pasos de entorno'); ejes[1].set_xlabel('minutos de reloj (sin evaluación)')
+ejes[0].set_ylabel('retorno de evaluación (IQM)'); ejes[0].legend()
+fig.tight_layout()
+fig.savefig(CARPETA / 'sac-frente-a-ppo.png', dpi=120)
+print('figura guardada en', CARPETA / 'sac-frente-a-ppo.png')
+```
+
+### The CleanRL reference
+
+To compare your implementation with an independent one, run CleanRL’s SAC script (MIT license) at a pinned revision. It targets Gymnasium 0.28, which handles vectorized episode ends differently, and pinned dependencies require Python 3.8–3.10: install it in a separate environment, not the lab environment. That Gymnasium version lacks HalfCheetah-v5, so use v4; versions differ in documented details, so compare cautiously. Remember two further differences: CleanRL stores its buffer on CPU (Stable-Baselines3’s) and copies each batch to device, and its table reports **training** return under the stochastic policy, not deterministic evaluation return from our loop.
+
+```powershell
+git clone https://github.com/vwxyzjn/cleanrl.git
+cd cleanrl
+git checkout 35896b1fefa9898b904f7e09bcbe6e168e15d2a9
+py -3.10 -m venv .venv-cleanrl
+.venv-cleanrl\Scripts\python.exe -m pip install -r requirements/requirements-mujoco.txt
+.venv-cleanrl\Scripts\python.exe cleanrl/sac_continuous_action.py --env-id HalfCheetah-v4 --seed 0 --total-timesteps 1000000
+```
+
+## Common mistakes
+
+<Warning title="Computing log(1 − tanh²u) naively">
+In float32 `tanh(u)` is exactly 1 from $u \approx 9$ and the expression gives $-\infty$; even before that it loses digits. One such batch value makes actor loss NaN, and since $\sigma$ can reach $e^2$ with the usual bound, $u$ occurs. Use $2(\log 2 - u - \operatorname{softplus}(-2u))$ computed at $u$, never $\operatorname{artanh}(a)$.
+</Warning>
+
+<Warning title="Saving done = terminated or truncated">
+In HalfCheetah every episode ending is truncation. Zeroing bootstrap teaches the critic that value after step 1000 is zero; since observation excludes time it cannot distinguish those states from others, making targets contradictory and downward-biased for otherwise ordinary states. Store only `terminated` and the actual next observation: with autoreset vector environments, `final_obs`, not reset observation.
+</Warning>
+
+<Warning title="Comparing SAC and PPO only in environment steps">
+Per step SAC clearly wins in MuJoCo; per minute it depends on simulator cost, parallelism and implementation, and on the verification machine SAC steps cost 12–23 times PPO steps. A comparison without a wall-time axis, or without stating what it includes (evaluation, CPU–GPU transfer, initialization), does not determine which algorithm to use.
+</Warning>
+
+<Warning title="Using buffer action in actor loss">
+Actor loss evaluates $Q(s, a)$ at a **new** reparameterized action $a = f_\phi(\eps; s)$. If using the buffer action, $Q(s, a)$ does not depend on $\phi$, the only remaining gradient is entropy and the actor merely widens. Symptoms are actor loss unresponsive to the critic and a policy that does not improve even as critics learn.
+</Warning>
+
+<Warning title="Comparing training with evaluation returns">
+The CleanRL table reports training-episode return under a stochastic policy with active entropy; the zoo and our loop evaluate deterministic action $\tanh(\vb{\mu})$, which usually performs somewhat better on HalfCheetah. Compare your curve with a reference using the same measurement.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="jacobiano-tanh" title="The log-probability correction" difficulty={3} statement="Let $U \sim \Normal(\mu, \sigma^2)$ and $A = \tanh U$. Prove that for $a \in (-1, 1)$ and $u = \operatorname{artanh} a$, $\log p_A(a) = \log p_U(u) - \log(1 - \tanh^2 u)$." setup="Use the distribution function of $A$ and that $\tanh$ is an increasing bijection from $\R$ to $(-1, 1)$." steps={[
+ { prompt: String.raw`How is $F_A(a) = \Pr(A \le a)$ expressed in terms of $U$?`, options: [String.raw`$F_A(a) = \Pr(U \le \operatorname{artanh} a) = F_U(\operatorname{artanh} a)$, because $\tanh$ increases.`, String.raw`$F_A(a) = F_U(\tanh a)$.`, String.raw`$F_A(a) = 1 - F_U(\operatorname{artanh} a)$.`], answer: 0, optionNotes: [String.raw`Correct: $\tanh U \le a \iff U \le \operatorname{artanh} a$ by strict monotonicity.`, String.raw`Use the inverse, not the forward map: event $\{A \le a\}$ becomes $U$ by undoing the transformation.`, "That sign would apply to a decreasing transformation; tanh is increasing."] },
+ { prompt: String.raw`What follows by differentiating with respect to $a$?`, options: [String.raw`$p_A(a) = p_U(\operatorname{artanh} a)\cdot\dfrac{1}{1 - a^2}$.`, String.raw`$p_A(a) = p_U(\operatorname{artanh} a)\cdot(1 - a^2)$.`, String.raw`$p_A(a) = p_U(a)$.`], answer: 0, optionNotes: [String.raw`Correct: $\dfrac{\mathrm d}{\mathrm da}\operatorname{artanh} a = \dfrac{1}{1 - a^2}$ by the chain rule.`, String.raw`That factor is the derivative of $\tanh$ at $u$, not of its inverse. Density would not integrate to 1.`, "Density changes under variable transformation; equality would require unit Jacobian."] },
+ { prompt: String.raw`How is $1/(1 - a^2)$ written in terms of $u$ and what remains in logarithms?`, options: [String.raw`Since $a = \tanh u$, $1 - a^2 = 1 - \tanh^2 u$ and $\log p_A(a) = \log p_U(u) - \log(1 - \tanh^2 u)$.`, String.raw`$1 - a^2 = \cosh^2 u$ and $\log p_A(a) = \log p_U(u) - 2\log\cosh u$.`, String.raw`$\log p_A(a) = \log p_U(u) + \log(1 - \tanh^2 u)$.`], answer: 0, optionNotes: [String.raw`Correct. Term $-\log(1 - \tanh^2 u) = 2\log\cosh u \ge 0$ increases log density: contraction concentrates mass.`, String.raw`$1 - \tanh^2 u = 1/\cosh^2 u$, not $\cosh^2 u$. With the correct identity, correction is $+2\log\cosh u$.`, "That sign multiplies by the forward Jacobian instead of dividing, violating normalization."] },
+ { prompt: String.raw`If also $a' = b + c\,a$ with $c > 0$ (actions in $[b - c, b + c]$), what changes?`, options: [String.raw`Subtract $\log c$: $\log p_{A'}(a') = \log p_U(u) - \log(1 - \tanh^2 u) - \log c$.`, String.raw`Add $\log c$.`, "Nothing: an affine transformation does not change density."], answer: 0, optionNotes: [String.raw`Correct: the affine Jacobian is $c$, and in $d$ independent dimensions one such correction is summed per component.`, String.raw`Stretching the box spreads mass over greater length: density falls, not rises.`, "Density and entropy change by log c per dimension; target entropy thus depends on action scale."] }
+]} conclusion="This is change of variables for an increasing bijection. SAC sums over d components, evaluates at sampled u and uses the stable softplus identity." />
+
+<CodeExercise id="log-prob-tanh" title="Stable squashed log density" difficulty={3} prompt="Implement `squashed_log_prob(u, mu, log_std)` for a diagonal Gaussian followed by `tanh`, with no additional scale. Inputs are NumPy arrays with action dimensions on the last axis (`mu` and `log_std` may broadcast against `u`). Return log density summed on that axis. It must give finite and accurate values for large absolute `u`: use `np.logaddexp` for softplus." starter={`import numpy as np
+
+def squashed_log_prob(u, mu, log_std):
+    u = np.asarray(u, dtype=float)
+    normal = -0.5 * ((u - mu) / np.exp(log_std))**2 - log_std - 0.5 * np.log(2 * np.pi)
+    return np.sum(normal - np.log(1 - np.tanh(u)**2), axis=-1)
+`} tests={`import numpy as np
+
+def test_origen_y_forma():
+    u = np.array([[0., 1.], [-1., 0.]])
+    out = squashed_log_prob(u, np.zeros_like(u), np.zeros_like(u))
+    expected = (-0.5 * u**2 - 0.5 * np.log(2 * np.pi)
+                - np.log(1 - np.tanh(u)**2)).sum(axis=-1)
+    assert out.shape == (2,)
+    assert np.allclose(out, expected)
+
+def test_extremos_finitos():
+    u = np.array([[20., -20.], [100., -100.]])
+    out = squashed_log_prob(u, np.zeros_like(u), np.zeros_like(u))
+    assert np.isfinite(out).all()
+    correction = 2 * (np.log(2.) - u - np.logaddexp(0., -2 * u))
+    expected = (-0.5 * u**2 - 0.5 * np.log(2 * np.pi) - correction).sum(axis=-1)
+    assert np.allclose(out, expected)
+
+def test_parametros_y_broadcast():
+    u = np.array([[0.3, -0.8], [0.7, 0.2]])
+    mu = np.array([0.1, -0.4])
+    log_std = np.log(np.array([0.7, 1.3]))
+    direct = (-0.5 * ((u - mu) / np.exp(log_std))**2 - log_std
+              - 0.5 * np.log(2 * np.pi) - np.log(1 - np.tanh(u)**2)).sum(axis=-1)
+    assert np.allclose(squashed_log_prob(u, mu, log_std), direct)
+
+def test_referencia_extrema_independiente():
+    # referencia con 2 log cosh(u) en precisión extendida (mpmath, 50 cifras)
+    u = np.array([[20., -20.]])
+    mu = np.array([2., -1.])
+    log_std = np.log(np.array([2., 0.5]))
+    assert np.allclose(squashed_log_prob(u, mu, log_std), [-687.1104657886491], rtol=1e-12)
+`} solution={`import numpy as np
+
+def squashed_log_prob(u, mu, log_std):
+    u, mu, log_std = np.asarray(u, dtype=float), np.asarray(mu, dtype=float), np.asarray(log_std, dtype=float)
+    normal = -0.5 * ((u - mu) / np.exp(log_std))**2 - log_std - 0.5 * np.log(2 * np.pi)
+    log_jac = 2 * (np.log(2.) - u - np.logaddexp(0., -2 * u))
+    return np.sum(normal - log_jac, axis=-1)
+`} hints={[String.raw`The starter code fails at $u = 20$: in float64, $\tanh 20$ already rounds to 1.`, String.raw`Replace the term with $2(\log 2 - u - \operatorname{softplus}(-2u))$, con $\operatorname{softplus}(x) = \log(1 + e^x)$ calculated as np.logaddexp(0, x).`]} />
+
+<NumericExercise id="entropia-objetivo" title="HalfCheetah target entropy" difficulty={1} question="HalfCheetah actions lie in $[-1, 1]^6$. Under Haarnoja et al.’s convention, what target entropy $\bar{\mathcal H}$ in nats does SAC use?" answer={-6} atol={1e-9} hints={["The convention is the negative action-space dimension.", "Differential entropy can be negative: this is not a sign error."]} solution="$\bar{\mathcal H} = -\dim\mathcal A = -6$ nats, or $-1$ per dimension: entropy of a uniform distribution over length $e^{-1} \approx 0.37$ inside a width-2 box. This is a default, not a law: it depends on action scale." commonMistakes={{ "6": "The sign is negative: the convention requests low entropy, below uniform entropy on an interval of length 1 (zero).", "-1": "That is per dimension; joint target sums all six.", "4.1588830834": "That is 6 log 2, maximum possible box entropy (uniform), not the target." }} />
+
+<NumericExercise id="techo-entropia" title="The box ceiling" difficulty={2} question="What maximum differential entropy in nats can any policy with actions in $[-1, 1]^6$ have over all possible distributions?" answer={4.1588830833596715} rtol={1e-4} hints={["The maximum-entropy distribution on a bounded interval is uniform.", "Uniform entropy on length L is log L, and independent-product entropies sum."]} solution="Uniform on $[-1, 1]^6$ has entropy $6\log 2 \approx 4.159$ nats, maximal by the bounded-support maximum-entropy principle. A squashed Gaussian cannot reach it: its maximum is $6 \times 0.684 \approx 4.10$ nats. Any higher target is infeasible and makes $\alpha$ grow without bound." commonMistakes={{ "4.1018133816": "That is the maximum within squashed Gaussians, not all distributions.", "0.6931471806": "That is one dimension’s maximum; there are six independent dimensions.", "-6": "That is the usual target entropy, not the maximum." }} />
+
+<NumericExercise id="sesgo-minimo" title="Pessimism of the minimum" difficulty={2} question="Two critics estimate an action’s value with zero-mean Gaussian errors of deviation 2 and correlation 0.5. What is expected bias of $\min(\hat Q_1, \hat Q_2)$?" answer={-0.7978845608} rtol={1e-4} hints={["Use min(x, y) = (x + y)/2 − |x − y|/2.", "The error difference has variance 2σ²(1 − ρ), and E|W| = τ√(2/π) for centered normal W of deviation τ."]} solution="By the theorem, bias is $-\sigma\sqrt{(1-\rho)/\pi} = -2\sqrt{0.5/\pi} \approx -0.798$. It is pessimistic, grows with critic noise and vanishes only when $\rho = 1$, where the minimum adds nothing." commonMistakes={{ "-0.3989422804": "You used σ = 1: the result is proportional to σ, here 2.", "-1.1283791671": "That is bias at ρ = 0; correlation 0.5 reduces it by √0.5.", "0.7978845608": "The minimum underestimates: sign is negative." }} />
+
+<NumericExercise id="polyak-peso" title="Target network memory" difficulty={2} question="With soft update $\bar\theta \leftarrow (1 - \tau)\bar\theta + \tau\theta$ and $\tau = 0.005$, what fraction of total weight is collectively retained by parameters from 200 or more updates ago? Ignore the initial term." answer={0.36695782172616703} rtol={1e-3} hints={["Weights are τ(1 − τ)^j for j = 0, 1, 2, ...", "Sum the geometric tail from j = 200."]} solution="The tail sums to $\sum_{j \ge 200}\tau(1-\tau)^j = (1-\tau)^{200} = 0.995^{200} \approx 0.367$. Over one third of the target depends on critics from over 200 updates ago; mean delay is $(1-\tau)/\tau = 199$." commonMistakes={{ "0.0018348": "That is only the j = 200 term, not the entire tail.", "0.633": "That is the most recent 200 updates’ fraction, the complement.", "199": "That is mean delay, not a fraction." }} />
+
+<Quiz id="dos-criticos" title="Why the minimum?" difficulty={2} question="What justifies using the minimum of two critics in the SAC target?" options={["The actor selects actions with high critic values, favoring positive errors; the minimum clips optimism fed back by bootstrap at the cost of pessimism on actions without competition.", "For two unbiased independent estimators, their minimum is also unbiased with lower variance.", "The minimum is always a lower bound on true value.", "If both critics share the same positive error, the minimum removes it."]} answer={0} optionNotes={["Correct: it guards against actor-exploited optimism, not an unbiased estimate. A negative error also makes the actor avoid the action, stopping its propagation.", "The minimum of two unbiased estimators is downward biased: for independent Gaussian errors of deviation σ, by σ/√π.", "If both critics overestimate an action, their minimum overestimates too. It only reduces bias on average.", "With identical errors (correlation 1), the minimum equals both and preserves error. Critics are initialized separately for this reason."]} explanation="This is Fujimoto et al.’s (2018) TD3 argument adopted by SAC: prefer bounded pessimism to optimism amplified by actor and bootstrap." />
+
+<Quiz id="bootstrap-tras-fin" title="Two endings with different observations" difficulty={3} question="Two transitions have reward 1 and discount 0.9. The first truly terminates; the second truncates at a time limit. For the second, estimated soft value of the actual final observation is 4 and reset observation 10. What are the Bellman targets in order?" options={["1 and 4.6", "4.6 and 4.6", "1 and 10", "1 and 1"]} answer={0} optionNotes={["Correct: termination cancels bootstrap; truncation retains it with actual final observation: 1 + 0.9 · 4 = 4.6.", "The first transition ends the problem: no future value remains.", "The second used reset observation (1 + 0.9 · 10 = 10), not the reached state.", "You also zeroed truncation bootstrap although physical process continues: the terminated or truncated error."]} explanation="A time limit cuts recording, not dynamics. In autoreset vector environments the actual final observation is in final_obs." />
+
+<Quiz id="reloj-ppo-sac" title="Which algorithm would you choose?" difficulty={2} question="A simulator yields 200,000 steps per second across 4096 parallel GPU environments, and you have one hour. Which argument is correct?" options={["With cheap parallel steps, update computation limits progress; PPO, spreading each gradient step over tens or thousands of transitions, can consume far more data per hour, so measure wall time before rejecting it.", "SAC is always preferable because it is more sample-efficient.", "PPO is always preferable in simulation because it is on-policy.", "It makes no difference: both converge to the same policy."]} answer={0} optionNotes={["Correct: sample efficiency matters when steps are expensive; here scarce currency is update computation time.", "More return per step does not imply more per hour: on the verification machine SAC cost 12–23 times more per step.", "Being on-policy is not itself an advantage; cheaper updates per transition matter when data are abundant.", "They optimize different objectives (SAC includes entropy), and neither guarantees a global optimum with function approximation."]} explanation="Ask return per unit of the scarce resource. With real robots interaction is scarce and SAC wins; with massive GPU simulation, computation often is." />
+
+## Summary
+
+<KeyIdea>SAC learns off-policy a stochastic policy maximizing reward plus entropy: two critics with a minimum and slow copies estimate soft value from a buffer; the actor projects onto the critic’s Boltzmann distribution using reparameterized gradients through a tanh-squashed Gaussian; and temperature self-adjusts to maintain target entropy.</KeyIdea>
+
+- The optimal maximum-entropy policy at a state is Boltzmann, $\pi \propto e^{Q/\alpha}$, and any other policy’s objective gap is $\alpha\,\KL(\pi\,\|\,p_Q)$. SAC projects onto a Gaussian family minimizing $\E[\alpha\log\pi - Q]$, and soft improvement guarantees $Q$ does not worsen in the tabular case.
+- Critic target uses a new current-policy action at $s'$, the minimum of two target networks and $-\alpha\log\pi$; the minimum clips optimistic maximization bias at the cost of pessimism, equal to $-\sigma\sqrt{(1-\rho)/\pi}$ without selection. Copies form an exponential average with mean delay $(1-\tau)/\tau$.
+- Action $\vb{b} + \vb{c}\odot\tanh(\vb{u})$ has log density $\sum_i[\log\Normal(u_i) - \log(1 - \tanh^2 u_i) - \log c_i]$, evaluated at $u$ with $2(\log 2 - u - \operatorname{softplus}(-2u))$. Box entropy is bounded by $d\log 2$ ($0.684\,d$ within the family).
+- Temperature is a Lagrange multiplier: its $\log\alpha$ gradient is $\Ent - \bar{\mathcal H}$. It makes behavior invariant to reward scale ($\alpha^\star \propto k$); $\bar{\mathcal H} = -\dim\mathcal A$ is a convention.
+- Per step SAC yields several times PPO return on HalfCheetah; per minute each SAC step costs an order of magnitude more, and with small networks that cost is kernel-launch latency. An honest comparison has both axes.

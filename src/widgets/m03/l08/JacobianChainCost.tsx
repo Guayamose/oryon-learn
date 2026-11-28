@@ -98,7 +98,9 @@ const side = (n: number) => 10 + 12 * Math.log10(n);
  * Cada jacobiano es un rectángulo con lados proporcionales al logaritmo de sus dimensiones. El lector elige la cadena y la
  * estrategia, recorre los productos paso a paso y compara multiplicaciones y memoria de las tres estrategias.
  */
-export default function JacobianChainCost() {
+export default function JacobianChainCost({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const strategyLabel = (t: Strategy) => en ? ({ fwd: 'Forward (JVP)', rev: 'Backward (VJP)', opt: 'Optimal order' } as const)[t] : STRAT_LABEL[t];
   const [preset, setPreset] = useState<PresetKey>('red');
   const [custom, setCustom] = useState<number[]>(PRESETS.red.e);
   const [strategy, setStrategy] = useState<Strategy>('rev');
@@ -160,7 +162,8 @@ export default function JacobianChainCost() {
 
   return (
     <Widget
-      hint="Elige una cadena y una estrategia, y recorre los productos con el reproductor. Cada rectángulo es una matriz con lados proporcionales al logaritmo de sus dimensiones."
+      locale={locale}
+      hint={en ? "Choose a chain and a strategy, then step through the products using the player. Each rectangle is a matrix with sides proportional to the logarithm of its dimensions." : "Elige una cadena y una estrategia, y recorre los productos con el reproductor. Cada rectángulo es una matriz con lados proporcionales al logaritmo de sus dimensiones."}
       onReset={() => {
         setPreset('red');
         setCustom(PRESETS.red.e);
@@ -170,7 +173,7 @@ export default function JacobianChainCost() {
       controls={
         <>
           <Select
-            label="Cadena"
+            label={en ? "Chain" : "Cadena"}
             value={preset}
             onChange={(v) => {
               if (v === 'custom') setCustom(e);
@@ -178,23 +181,23 @@ export default function JacobianChainCost() {
               stepper.reset();
             }}
             options={[
-              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((key) => ({ value: key as PresetKey, label: PRESETS[key].label })),
-              { value: 'custom', label: 'Personalizada' },
+              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'custom'>[]).map((key) => ({ value: key as PresetKey, label: en ? ({ red: 'Network with scalar loss', escalar: 'Scalar input', cuello: 'Bottleneck' } as const)[key] : PRESETS[key].label })),
+              { value: 'custom', label: en ? 'Custom' : 'Personalizada' },
             ]}
           />
           <Segmented
-            label="Estrategia"
+            label={en ? "Strategy" : "Estrategia"}
             value={strategy}
             onChange={(v) => {
               setStrategy(v);
               stepper.reset();
             }}
-            options={(['fwd', 'rev', 'opt'] as Strategy[]).map((t) => ({ value: t, label: STRAT_LABEL[t] }))}
+            options={(['fwd', 'rev', 'opt'] as Strategy[]).map((t) => ({ value: t, label: strategyLabel(t) }))}
           />
           {preset === 'custom' && (
             <>
               <Slider
-                label="Número de funciones $k$"
+                label={en ? "Number of functions $k$" : "Número de funciones $k$"}
                 value={k}
                 min={2}
                 max={5}
@@ -211,7 +214,7 @@ export default function JacobianChainCost() {
               {custom.map((x, i) => (
                 <Slider
                   key={i}
-                  label={i === 0 ? `$n_0$ (entrada)` : i === k ? `$n_${i}$ (salida)` : `$n_${i}$`}
+                  label={i === 0 ? `$n_0$ (${en ? 'input' : 'entrada'})` : i === k ? `$n_${i}$ (${en ? 'output' : 'salida'})` : `$n_${i}$`}
                   value={x}
                   min={0}
                   max={7}
@@ -231,33 +234,33 @@ export default function JacobianChainCost() {
       }
       readouts={
         <>
-          <Readout label="Multiplicaciones escalares" value={sciTex(total)} tex emphasis color={STRAT_COLOR[strategy]} />
-          <Readout label="Entradas del mayor producto formado" value={sciTex(mem)} tex />
-          <Readout label="Su memoria en float32" value={fmtBytes(4 * mem)} />
-          <Readout label="Delante / atrás" value={ratio >= 1 ? `${sci(ratio)} ×` : `1 / ${sci(1 / ratio)}`} />
+          <Readout label={en ? "Scalar multiplications" : "Multiplicaciones escalares"} value={sciTex(total)} tex emphasis color={STRAT_COLOR[strategy]} />
+          <Readout label={en ? "Entries in the largest product formed" : "Entradas del mayor producto formado"} value={sciTex(mem)} tex />
+          <Readout label={en ? "Its memory in float32" : "Su memoria en float32"} value={fmtBytes(4 * mem)} />
+          <Readout label={en ? "Forward / backward" : "Delante / atrás"} value={ratio >= 1 ? `${sci(ratio)} ×` : `1 / ${sci(1 / ratio)}`} />
           {n[k] === 1 && n[0] > 1 && (
             <Callout tone="info">
-              <RichText text="Salida escalar: hacia atrás, cada paso es un vector fila por una matriz (un VJP) y nunca se forma nada mayor que $1 \times n$." />
+              <RichText text={en ? "Scalar output: going backward, each step is a row vector times a matrix (a VJP), and nothing larger than $1 \\times n$ is formed." : "Salida escalar: hacia atrás, cada paso es un vector fila por una matriz (un VJP) y nunca se forma nada mayor que $1 \\times n$."} />
             </Callout>
           )}
           {n[0] === 1 && n[k] > 1 && (
             <Callout tone="info">
-              <RichText text="Entrada escalar: hacia delante, cada paso es una matriz por un vector columna (un JVP)." />
+              <RichText text={en ? "Scalar input: going forward, each step is a matrix times a column vector (a JVP)." : "Entrada escalar: hacia delante, cada paso es una matriz por un vector columna (un JVP)."} />
             </Callout>
           )}
           {all.opt.total < 0.5 * Math.min(all.fwd.total, all.rev.total) && (
             <Callout tone="good">
-              <RichText text="Ni delante ni atrás: el orden óptimo empieza por el cuello de botella y gana a las dos." />
+              <RichText text={en ? "Neither forward nor backward: the optimal order starts with the bottleneck and beats both." : "Ni delante ni atrás: el orden óptimo empieza por el cuello de botella y gana a las dos."} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', textAlign: 'center', marginBottom: '0.25rem' }}>
-        <RichText text={`Dimensiones $n_0 \\to \\cdots \\to n_${k}$: ${dimsText}`} />
+        <RichText text={`${en ? 'Dimensions' : 'Dimensiones'} $n_0 \\to \\cdots \\to n_${k}$: ${dimsText}`} />
       </div>
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label="Factores de la cadena de jacobianos y productos ya formados" style={{ display: 'block' }}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={en ? "Jacobian chain factors and products formed so far" : "Factores de la cadena de jacobianos y productos ya formados"} style={{ display: 'block' }}>
           {laid.map((r, i) => {
             const merged = r.a !== r.b;
             const fresh = last && r.a === last.a && r.b === last.c;
@@ -292,13 +295,13 @@ export default function JacobianChainCost() {
         </svg>
       </div>
       <div style={{ margin: '0.25rem 0 0.5rem' }}>
-        <Player stepper={stepper} label={(t) => (t === 0 ? 'inicio' : `producto ${t} de ${steps.length}`)} />
+        <Player locale={locale} stepper={stepper} label={(t) => (t === 0 ? (en ? 'start' : 'inicio') : (en ? `product ${t} of ${steps.length}` : `producto ${t} de ${steps.length}`))} />
       </div>
       <div style={{ minHeight: '2.6em', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', textAlign: 'center', overflowX: 'auto', overflowY: 'hidden' }}>
         {last ? (
-          <Tex>{`\\underbrace{${pow10Tex(p[last.a - 1])}\\times ${pow10Tex(p[last.b])}}_{\\text{${blockName(last.a, last.b, k)}}}\\;\\cdot\\;\\underbrace{${pow10Tex(p[last.b])}\\times ${pow10Tex(p[last.c])}}_{\\text{${blockName(last.b + 1, last.c, k)}}}\\;:\\; ${sciTex(last.cost)}\\ \\text{multiplicaciones}`}</Tex>
+          <Tex>{`\\underbrace{${pow10Tex(p[last.a - 1])}\\times ${pow10Tex(p[last.b])}}_{\\text{${blockName(last.a, last.b, k)}}}\\;\\cdot\\;\\underbrace{${pow10Tex(p[last.b])}\\times ${pow10Tex(p[last.c])}}_{\\text{${blockName(last.b + 1, last.c, k)}}}\\;:\\; ${sciTex(last.cost)}\\ \\text{${en ? "multiplications" : "multiplicaciones"}}`}</Tex>
         ) : (
-          <RichText text="Pulsa reproducir o avanza paso a paso. Cada producto de una matriz $p \times q$ por otra $q \times r$ cuesta $pqr$ multiplicaciones." />
+          <RichText text={en ? "Press play or advance step by step. Each product of a $p \\times q$ matrix by a $q \\times r$ matrix costs $pqr$ multiplications." : "Pulsa reproducir o avanza paso a paso. Cada producto de una matriz $p \\times q$ por otra $q \\times r$ cuesta $pqr$ multiplicaciones."} />
         )}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 7.5rem) minmax(0, 1fr)', gap: '0.35rem 0.6rem', alignItems: 'center', marginTop: '0.6rem' }}>
@@ -306,7 +309,7 @@ export default function JacobianChainCost() {
           const frac = Math.log10(Math.max(10, all[t].total)) / maxLog;
           return [
             <span key={`${t}l`} style={{ fontSize: 'var(--text-xs)', color: t === strategy ? 'var(--ink)' : 'var(--ink-3)', fontWeight: t === strategy ? 650 : 500 }}>
-              {STRAT_LABEL[t]}
+              {strategyLabel(t)}
             </span>,
             <div key={`${t}b`} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', minWidth: 0 }}>
               <div style={{ height: 12, width: `${Math.max(3, frac * 78)}%`, background: STRAT_COLOR[t], opacity: t === strategy ? 0.95 : 0.45, borderRadius: 3 }} />
@@ -316,7 +319,7 @@ export default function JacobianChainCost() {
         })}
       </div>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center', marginTop: '0.35rem' }}>
-        Longitud de cada barra proporcional al logaritmo del número de multiplicaciones.
+        {en ? "Each bar length is proportional to the logarithm of the number of multiplications." : "Longitud de cada barra proporcional al logaritmo del número de multiplicaciones."}
       </div>
     </Widget>
   );

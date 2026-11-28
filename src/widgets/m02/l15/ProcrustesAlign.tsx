@@ -56,12 +56,13 @@ const TARGET = 'var(--viz-1)';
 const RESID = 'var(--ink-3)';
 
 /** Interactivo de m02-l15: Procrustes ortogonal y algoritmo de Kabsch en el plano, con el caso en que la solución ingenua es una reflexión. */
-export default function ProcrustesAlign() {
+export default function ProcrustesAlign({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 660 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 660 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [data, setData] = useState<DataKind>('rot');
   const [noise, setNoise] = useState(0.12);
   const [seed, setSeed] = useState(1);
@@ -143,30 +144,31 @@ function Inner() {
   };
 
   const legend: LegendItem[] = [
-    { label: 'objetivo $\\vb{y}_i$', color: TARGET, kind: 'line' },
-    { label: 'modelo $\\mat{Q}\\vb{x}_i$', color: MODEL, kind: 'line' },
-    { label: 'residuos', color: RESID, kind: 'line' },
+    { label: (en ? 'target ' : 'objetivo ') + '$\\vb{y}_i$', color: TARGET, kind: 'line' },
+    { label: (en ? 'model ' : 'modelo ') + '$\\mat{Q}\\vb{x}_i$', color: MODEL, kind: 'line' },
+    { label: (en ? "residuals" : "residuos"), color: RESID, kind: 'line' },
   ];
   const legendChart: LegendItem[] = [
-    { label: 'rotaciones $\\mat{R}_\\theta$', color: 'var(--viz-1)', kind: 'line' },
-    { label: 'reflexiones $\\mat{R}_\\theta\\mat{F}$', color: 'var(--viz-2)', kind: 'dash' },
+    { label: (en ? 'rotations ' : 'rotaciones ') + '$\\mat{R}_\\theta$', color: 'var(--viz-1)', kind: 'line' },
+    { label: (en ? 'reflections ' : 'reflexiones ') + '$\\mat{R}_\\theta\\mat{F}$', color: 'var(--viz-2)', kind: 'dash' },
   ];
 
   let callout: { tone: 'info' | 'good' | 'warn'; text: string };
   if (data === 'refl' && reflect && atOptimum)
-    callout = { tone: 'warn', text: 'Encaja mejor, pero es una reflexión: $\\det\\mat{Q} = -1$. Ningún movimiento rígido del plano produce esta pose. Si buscas una rotación, pulsa «Kabsch».' };
+    callout = { tone: 'warn', text: (en ? 'It fits better, but it is a reflection: $\\det\\mat{Q} = -1$. No rigid motion in the plane produces this pose. For a rotation, press “Kabsch”.' : 'Encaja mejor, pero es una reflexión: $\\det\\mat{Q} = -1$. Ningún movimiento rígido del plano produce esta pose. Si buscas una rotación, pulsa «Kabsch».') };
   else if (data === 'refl')
-    callout = { tone: 'info', text: `Datos reflejados: el factor polar $\\mat{U}\\mat{V}\\T$ tiene $\\det = ${dsign}$. Kabsch cambia el signo de $\\vb{u}_2\\vb{v}_2\\T$ y obtiene la mejor rotación, que encaja peor que la reflexión.` };
+    callout = { tone: 'info', text: (en ? `Reflected data: the polar factor $\\mat{U}\\mat{V}\\T$ has $\\det = ${dsign}$. Kabsch changes the sign of $\\vb{u}_2\\vb{v}_2\\T$ and finds the best rotation, which fits worse than the reflection.` : `Datos reflejados: el factor polar $\\mat{U}\\mat{V}\\T$ tiene $\\det = ${dsign}$. Kabsch cambia el signo de $\\vb{u}_2\\vb{v}_2\\T$ y obtiene la mejor rotación, que encaja peor que la reflexión.`) };
   else if (atOptimum)
-    callout = { tone: 'good', text: 'Mínimo alcanzado: lo que queda es ruido. $\\mat{U}\\mat{V}\\T$ ya es una rotación ($\\det = 1$) y coincide con Kabsch.' };
-  else callout = { tone: 'info', text: 'Gira el modelo a mano. La curva de abajo muestra el error para todos los ángulos: una sinusoide, con un único mínimo.' };
+    callout = { tone: 'good', text: (en ? 'Minimum reached: what remains is noise. $\\mat{U}\\mat{V}\\T$ is already a rotation ($\\det = 1$) and agrees with Kabsch.' : 'Mínimo alcanzado: lo que queda es ruido. $\\mat{U}\\mat{V}\\T$ ya es una rotación ($\\det = 1$) y coincide con Kabsch.') };
+  else callout = { tone: 'info', text: (en ? 'Rotate the model by hand. The curve below shows the error for every angle: a sinusoid with a single minimum.' : 'Gira el modelo a mano. La curva de abajo muestra el error para todos los ángulos: una sinusoide, con un único mínimo.') };
 
   const tScale = deg(theta);
   const yMax = (Sx + Sy + 2 * Math.max(ampRot, ampRef)) * 1.05;
 
   return (
     <Widget
-      hint="Gira el modelo con el deslizador $\theta$ y observa el error. Después pulsa «Kabsch». Cambia a datos reflejados y compara."
+      locale={locale}
+      hint={en ? "Rotate the model with the $\\theta$ slider and observe the error. Then press “Kabsch”. Switch to reflected data and compare." : "Gira el modelo con el deslizador $\\theta$ y observa el error. Después pulsa «Kabsch». Cambia a datos reflejados y compara."}
       onReset={() => {
         setData('rot');
         setNoise(0.12);
@@ -177,7 +179,7 @@ function Inner() {
       controls={
         <>
           <Segmented
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={data}
             onChange={(v) => {
               setData(v);
@@ -185,32 +187,32 @@ function Inner() {
               setTheta(0);
             }}
             options={[
-              { value: 'rot', label: 'Girados' },
-              { value: 'refl', label: 'Girados y reflejados' },
+              { value: 'rot', label: (en ? "Rotated" : "Girados") },
+              { value: 'refl', label: (en ? "Rotated and reflected" : "Girados y reflejados") },
             ]}
           />
-          <Slider label="Ruido" value={noise} min={0} max={0.35} step={0.01} onChange={setNoise} />
-          <Slider label="Giro del modelo $\theta$" value={((tScale + 540) % 360) - 180} min={-180} max={180} step={1} onChange={(v) => setTheta((v * Math.PI) / 180)} format={(v) => `${Math.round(v)}°`} color={MODEL} />
-          <Toggle label="Reflejar el modelo" checked={reflect} onChange={setReflect} />
+          <Slider label={en ? "Noise" : "Ruido"} value={noise} min={0} max={0.35} step={0.01} onChange={setNoise} />
+          <Slider label={en ? "Model rotation $\\theta$" : "Giro del modelo $\\theta$"} value={((tScale + 540) % 360) - 180} min={-180} max={180} step={1} onChange={(v) => setTheta((v * Math.PI) / 180)} format={(v) => `${Math.round(v)}°`} color={MODEL} />
+          <Toggle label={en ? "Reflect the model" : "Reflejar el modelo"} checked={reflect} onChange={setReflect} />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button onClick={goKabsch} variant="primary">
               Kabsch
             </Button>
             <Button onClick={goPolar}>
-              <RichText text="Factor polar $\mat{U}\mat{V}\T$" />
+              <RichText text={en ? "Polar factor $\\mat{U}\\mat{V}\\T$" : "Factor polar $\\mat{U}\\mat{V}\\T$"} />
             </Button>
-            <Button onClick={() => setSeed((k) => k + 1)}>Nuevo ruido</Button>
+            <Button onClick={() => setSeed((k) => k + 1)}>{en ? "New noise" : "Nuevo ruido"}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\mat{M} = \\textstyle\\sum_i \\vb{y}_i\\vb{x}_i\\T = \\begin{bmatrix} ${tx(M[0][0])} & ${tx(M[0][1])} \\\\ ${tx(M[1][0])} & ${tx(M[1][1])} \\end{bmatrix}`} />
-          <Readout label="$\sigma_1, \sigma_2$ de $\mat{M}$" value={`${nf(S.s[0])}, ${nf(S.s[1])}`} />
+          <Readout label={en ? "$\\sigma_1, \\sigma_2$ of $\\mat{M}$" : "$\\sigma_1, \\sigma_2$ de $\\mat{M}$"} value={`${nf(S.s[0])}, ${nf(S.s[1])}`} />
           <Readout label="$\det(\mat{U}\mat{V}\T)$" value={dsign > 0 ? '+1' : '−1'} emphasis />
-          <Readout label="Error actual $E$" value={nf(eNow, 3)} color={MODEL} emphasis />
-          <Readout label="$E$ mín. con rotación" value={`${nf(eRot, 3)} en ${nf(deg(thetaKabsch), 1)}°`} />
-          <Readout label="$E$ mín. con ortogonal" value={nf(eOrth, 3)} />
+          <Readout label={en ? "Current error $E$" : "Error actual $E$"} value={nf(eNow, 3)} color={MODEL} emphasis />
+          <Readout label={en ? "Minimum $E$ with rotation" : "$E$ mín. con rotación"} value={`${nf(eRot, 3)} ${en ? "at" : "en"} ${nf(deg(thetaKabsch), 1)}°`} />
+          <Readout label={en ? "Minimum $E$ with an orthogonal matrix" : "$E$ mín. con ortogonal"} value={nf(eOrth, 3)} />
           <Callout tone={callout.tone}>
             <RichText text={callout.text} />
           </Callout>
@@ -221,7 +223,7 @@ function Inner() {
         <div style={{ padding: '0 2px 4px' }}>
           <Legend items={legend} />
         </div>
-        <Plot x={[-2.3, 2.3]} y={[-2, 2]} height={narrow ? 300 : 360} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel="Nube objetivo y modelo girado">
+        <Plot x={[-2.3, 2.3]} y={[-2, 2]} height={narrow ? 300 : 360} ticks={false} grid="major" xStep={1} yStep={1} ariaLabel={en ? "Target point cloud and rotated model" : "Nube objetivo y modelo girado"}>
           {X.map((x, i) => (
             <Segment key={`r${i}`} from={QX[i]} to={Y[i]} color={RESID} width={1.4} opacity={0.75} />
           ))}
@@ -241,11 +243,11 @@ function Inner() {
         </Plot>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', gap: 6, padding: '10px 4px 0' }}>
           <span style={{ fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-            <RichText text="Error $E(\theta) = \sum_i \norm{\mat{Q}\vb{x}_i - \vb{y}_i}^2$" />
+            <RichText text={en ? "Error $E(\\theta) = \\sum_i \\norm{\\mat{Q}\\vb{x}_i - \\vb{y}_i}^2$" : "Error $E(\\theta) = \\sum_i \\norm{\\mat{Q}\\vb{x}_i - \\vb{y}_i}^2$"} />
           </span>
           <Legend items={legendChart} />
         </div>
-        <Plot x={[-Math.PI, Math.PI]} y={[0, yMax]} equal={false} height={narrow ? 120 : 140} grid="major" xStep={Math.PI / 2} yStep={yMax > 30 ? 10 : 5} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 22 }} ariaLabel="Error en función del ángulo">
+        <Plot x={[-Math.PI, Math.PI]} y={[0, yMax]} equal={false} height={narrow ? 120 : 140} grid="major" xStep={Math.PI / 2} yStep={yMax > 30 ? 10 : 5} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 22 }} ariaLabel={en ? "Error as a function of angle" : "Error en función del ángulo"}>
           <FunctionGraph f={Erot} color="var(--viz-1)" width={2} samples={200} />
           <FunctionGraph f={Eref} color="var(--viz-2)" width={1.8} dashed samples={200} />
           <PointMark at={[wrapPi(thetaKabsch), eRot]} r={3.5} color="var(--viz-1)" hollow />

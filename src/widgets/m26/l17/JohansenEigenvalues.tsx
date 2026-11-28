@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Readout, Slider, Widget, num, r2, rng } from '@/widgets/kit';
 
@@ -123,7 +125,8 @@ export function johansenNoDeterministics(data: Matrix) {
   return { eigenvalues, trace, effectiveN: tCount, estimatedRank: firstNonReject < 0 ? D : firstNonReject };
 }
 
-export default function JohansenEigenvalues() {
+export default function JohansenEigenvalues({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [rank, setRank] = useState(2);
   const [n, setN] = useState(200);
   const [seed, setSeed] = useState(2617);
@@ -134,42 +137,42 @@ export default function JohansenEigenvalues() {
   const value = result.value;
   const maxTrace = value ? Math.max(...value.trace, ...TRACE_CRITICAL) * 1.05 : 1;
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.3rem' };
-  return <Widget layout="bottom" hint="Cambia el rango y el tamaño muestral. Genera otra muestra y observa cuándo el contraste secuencial se equivoca." onReset={() => { setRank(2); setN(200); setSeed(2617); }} controls={<>
-    <Slider label="Rango verdadero de Π" value={rank} min={0} max={4} step={1} onChange={setRank} />
-    <Slider label="Observaciones n" value={n} min={80} max={800} step={20} onChange={setN} />
-    <button type="button" onClick={() => setSeed((previous) => previous + 1)} style={{ color: 'var(--ink)', background: 'var(--surface)', border: '1px solid var(--line-strong)', borderRadius: '0.35rem', padding: '0.5rem 0.8rem', cursor: 'pointer' }}>Generar otra muestra</button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia el rango y el tamaño muestral. Genera otra muestra y observa cuándo el contraste secuencial se equivoca.")} onReset={() => { setRank(2); setN(200); setSeed(2617); }} controls={<>
+    <Slider label={tr("Rango verdadero de Π")} value={rank} min={0} max={4} step={1} onChange={setRank} />
+    <Slider label={tr("Observaciones n")} value={n} min={80} max={800} step={20} onChange={setN} />
+    <button type="button" onClick={() => setSeed((previous) => previous + 1)} style={{ color: 'var(--ink)', background: 'var(--surface)', border: '1px solid var(--line-strong)', borderRadius: '0.35rem', padding: '0.5rem 0.8rem', cursor: 'pointer' }}>{""}{tr("Generar otra muestra")}{""}</button>
   </>} readouts={<>
-    <Readout label="Rango verdadero" value={String(rank)} />
-    <Readout label="Rango estimado por traza" value={value ? String(value.estimatedRank) : 'No disponible'} />
-    <Readout label="Filas efectivas T" value={value ? String(value.effectiveN) : 'No disponible'} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Rango verdadero")} value={String(rank)} />
+    <Readout label={tr("Rango estimado por traza")} value={value ? String(value.estimatedRank) : tr("No disponible")} />
+    <Readout label={tr("Filas efectivas T")} value={value ? String(value.effectiveN) : tr("No disponible")} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    {!value ? <p style={paragraph}>{result.error}</p> : <>
+    {!value ? <p style={paragraph}>{tr(result.error)}</p> : <>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '1.2rem', padding: '0.3rem' }}>
-        <section aria-label="Correlaciones canónicas al cuadrado">
-          <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 700, margin: '0 0 0.7rem' }}>Autovalores λ: correlaciones canónicas al cuadrado</p>
+        <section aria-label={tr("Correlaciones canónicas al cuadrado")}>
+          <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 700, margin: '0 0 0.7rem' }}>{""}{tr("Autovalores λ: correlaciones canónicas al cuadrado")}{""}</p>
           {value.eigenvalues.map((eigen, i) => <div key={i} style={{ marginBottom: '0.65rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}><span>λ{i + 1}</span><span>{num(eigen, 3)}</span></div>
-            <div role="img" aria-label={`Autovalor ${i + 1}: ${num(eigen, 3)}, escala de cero a uno`} style={{ height: '0.7rem', background: 'var(--line)', borderRadius: '0.25rem', overflow: 'hidden' }}><div style={{ height: '100%', width: `${r2(100 * eigen)}%`, background: 'var(--viz-1)' }} /></div>
+            <div role="img" aria-label={`${en ? "Eigenvalue" : "Autovalor"} ${i + 1}: ${num(eigen, 3)}, ${en ? "scale from zero to one" : "escala de cero a uno"}`} style={{ height: '0.7rem', background: 'var(--line)', borderRadius: '0.25rem', overflow: 'hidden' }}><div style={{ height: '100%', width: `${r2(100 * eigen)}%`, background: 'var(--viz-1)' }} /></div>
           </div>)}
-          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Las barras comparten la escala de 0 a 1.</div>
+          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Las barras comparten la escala de 0 a 1.")}{""}</div>
         </section>
-        <section aria-label="Pruebas de traza">
-          <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 700, margin: '0 0 0.7rem' }}>Traza frente al valor crítico asintótico del 5 %</p>
+        <section aria-label={tr("Pruebas de traza")}>
+          <p style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)', fontWeight: 700, margin: '0 0 0.7rem' }}>{""}{tr("Traza frente al valor crítico asintótico del 5 %")}{""}</p>
           {value.trace.map((statistic, i) => <div key={i} style={{ marginBottom: '0.65rem' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: '0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}><span>H₀: rango ≤ {i}{i > value.estimatedRank ? ' · fuera de secuencia' : ''}</span><span>{num(statistic, 2)} / {num(TRACE_CRITICAL[i], 2)}</span></div>
-            <div role="img" aria-label={`Rango hasta ${i}: estadístico ${num(statistic, 2)}, valor crítico ${num(TRACE_CRITICAL[i], 2)}`} style={{ height: '0.7rem', background: 'var(--line)', borderRadius: '0.25rem', position: 'relative' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: '0.5rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}><span>{""}{tr("H₀: rango ≤")}{" "}{i}{i > value.estimatedRank ? tr(" · fuera de secuencia") : ''}</span><span>{num(statistic, 2)} / {num(TRACE_CRITICAL[i], 2)}</span></div>
+            <div role="img" aria-label={`${en ? "Rank up to" : "Rango hasta"} ${i}: ${en ? "statistic" : "estadístico"} ${num(statistic, 2)}, ${en ? "critical value" : "valor crítico"} ${num(TRACE_CRITICAL[i], 2)}`} style={{ height: '0.7rem', background: 'var(--line)', borderRadius: '0.25rem', position: 'relative' }}>
               <div style={{ height: '100%', width: `${r2(100 * statistic / maxTrace)}%`, background: 'var(--viz-3)', borderRadius: '0.25rem' }} />
               <div style={{ position: 'absolute', top: '-0.18rem', bottom: '-0.18rem', left: `${r2(100 * TRACE_CRITICAL[i] / maxTrace)}%`, width: '2px', background: 'var(--ink)' }} />
             </div>
           </div>)}
-          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Barra: estadístico. Marca: crítico. Los números son estadístico / crítico.</div>
+          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Barra: estadístico. Marca: crítico. Los números son estadístico / crítico.")}{""}</div>
         </section>
       </div>
-      <p style={paragraph}>Se empieza por rango 0 y se rechaza cuando la barra supera la marca. El rango estimado es el primer valor que no se rechaza; si se rechazan los cuatro, es 4. Las pruebas posteriores a la primera no rechazable se muestran solo como información. {rank === 4 ? 'Con rango verdadero 4, todos los modos del sistema son estacionarios.' : `Con rango verdadero ${rank}, hay ${4 - rank} modos de raíz unitaria.`}</p>
+      <p style={paragraph}>{""}{tr("Se empieza por rango 0 y se rechaza cuando la barra supera la marca. El rango estimado es el primer valor que no se rechaza; si se rechazan los cuatro, es 4. Las pruebas posteriores a la primera no rechazable se muestran solo como información.")}{" "}{rank === 4 ? tr("Con rango verdadero 4, todos los modos del sistema son estacionarios.") : en ? `With true rank ${rank}, there are ${4 - rank} unit-root modes.` : `Con rango verdadero ${rank}, hay ${4 - rank} modos de raíz unitaria.`}</p>
     </>}
-    <p style={paragraph}>Modelo generado: en cuatro modos independientes, Δzₜ = −0,3 D zₜ₋₁ + 0,2 Δzₜ₋₁ + εₜ, con D diagonal y unos en los primeros r puestos, εₜ normal estándar, z₀ = z₁ = 0. Las series observadas son Yₜ = Qzₜ, donde Q es la matriz de Hadamard de orden cuatro dividida entre 2, con filas (++++) , (+−+−), (++−−), (+−−+). Cada muestra es reproducible por su semilla.</p>
-    <p style={paragraph}>Se eliminan de ΔYₜ y Yₜ₋₁ las proyecciones sobre ΔYₜ₋₁, sin constante ni tendencia. Los autovalores proceden de las correlaciones canónicas entre ambos residuos y τ(r) = −T Σᵢ₌ᵣ₊₁⁴ log(1 − λᵢ), con T = n − 2. El rango 4 corresponde a un sistema estacionario; con rango menor hay tendencias estocásticas. Las condiciones iniciales generan un transitorio.</p>
-    <p style={paragraph}>Los críticos son asintóticos, para cuatro variables, sin términos deterministas y con un retardo en diferencias. En muestras finitas el nivel real puede diferir del 5 %, y el rango seleccionado puede ser erróneo; cambiar la especificación determinista exige otros críticos. Fuente: <a href="https://github.com/statsmodels/statsmodels/blob/main/statsmodels/tsa/coint_tables.py" target="_blank" rel="noreferrer">tablas de Johansen de statsmodels</a> (c_sjt, det_order = −1).</p>
+    <p style={paragraph}>{""}{tr("Modelo generado: en cuatro modos independientes, Δzₜ = −0,3 D zₜ₋₁ + 0,2 Δzₜ₋₁ + εₜ, con D diagonal y unos en los primeros r puestos, εₜ normal estándar, z₀ = z₁ = 0. Las series observadas son Yₜ = Qzₜ, donde Q es la matriz de Hadamard de orden cuatro dividida entre 2, con filas (++++) , (+−+−), (++−−), (+−−+). Cada muestra es reproducible por su semilla.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Se eliminan de ΔYₜ y Yₜ₋₁ las proyecciones sobre ΔYₜ₋₁, sin constante ni tendencia. Los autovalores proceden de las correlaciones canónicas entre ambos residuos y τ(r) = −T Σᵢ₌ᵣ₊₁⁴ log(1 − λᵢ), con T = n − 2. El rango 4 corresponde a un sistema estacionario; con rango menor hay tendencias estocásticas. Las condiciones iniciales generan un transitorio.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Los críticos son asintóticos, para cuatro variables, sin términos deterministas y con un retardo en diferencias. En muestras finitas el nivel real puede diferir del 5 %, y el rango seleccionado puede ser erróneo; cambiar la especificación determinista exige otros críticos. Fuente:")}{" "}<a href="https://github.com/statsmodels/statsmodels/blob/main/statsmodels/tsa/coint_tables.py" target="_blank" rel="noreferrer">{""}{tr("tablas de Johansen de statsmodels")}{""}</a> (c_sjt, det_order = −1).</p>
   </Widget>;
 }

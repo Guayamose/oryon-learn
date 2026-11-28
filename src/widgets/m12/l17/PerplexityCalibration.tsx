@@ -28,7 +28,8 @@ function sigmasFor(perp: number): Float64Array {
   return s;
 }
 
-export default function PerplexityCalibration() {
+export default function PerplexityCalibration({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(640, 280);
   const [sel, setSel] = useState(70);
   const [perp, setPerp] = useState(15);
@@ -106,26 +107,26 @@ export default function PerplexityCalibration() {
         setAdaptive(true);
         setLogSig(-0.3);
       }}
-      hint="Pulsa un punto para elegirlo. La perplejidad es el número efectivo de vecinos: $2^{H}$ con $H$ la entropía de $p_{\cdot\mid i}$ en bits."
+      hint={en ? "Click a point to select it. Perplexity is the effective number of neighbors: $2^{H}$ with $H$ the entropy of $p_{\\cdot\\mid i}$ in bits." : "Pulsa un punto para elegirlo. La perplejidad es el número efectivo de vecinos: $2^{H}$ con $H$ la entropía de $p_{\\cdot\\mid i}$ en bits."}
       controls={
         <>
-          <Toggle label="Calibrar $\sigma_i$ de cada punto con la perplejidad" checked={adaptive} onChange={setAdaptive} />
+          <Toggle label={en ? "Calibrate each point’s $\\sigma_i$ using perplexity" : "Calibrar $\\sigma_i$ de cada punto con la perplejidad"} checked={adaptive} onChange={setAdaptive} />
           {adaptive ? (
-            <Slider label="Perplejidad objetivo" value={perp} min={2} max={60} step={1} onChange={setPerp} format={(v) => String(v)} />
+            <Slider label={en ? "Target perplexity" : "Perplejidad objetivo"} value={perp} min={2} max={60} step={1} onChange={setPerp} format={(v) => String(v)} />
           ) : (
-            <Slider label="$\sigma$ común a todos los puntos" value={logSig} min={-1.5} max={0.8} step={0.01} onChange={setLogSig} format={(v) => num(Math.pow(10, v), 2)} />
+            <Slider label={en ? "$\\sigma$ shared by all points" : "$\\sigma$ común a todos los puntos"} value={logSig} min={-1.5} max={0.8} step={0.01} onChange={setLogSig} format={(v) => num(Math.pow(10, v), 2)} />
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="$\sigma_i$ del punto elegido" value={num(model.sigma, 3)} color="var(--viz-2)" />
-          <Readout label="Perplejidad $2^{H}$" value={num(model.pp, 2)} emphasis />
-          <Readout label="Entropía $H$ (bits)" value={num(model.H, 3)} />
+          <Readout label={en ? "$\\sigma_i$ of selected point" : "$\\sigma_i$ del punto elegido"} value={num(model.sigma, 3)} color="var(--viz-2)" />
+          <Readout label={en ? "Perplexity $2^{H}$" : "Perplejidad $2^{H}$"} value={num(model.pp, 2)} emphasis />
+          <Readout label={en ? "Entropy $H$ (bits)" : "Entropía $H$ (bits)"} value={num(model.H, 3)} />
           {adaptive ? (
-            <Readout label="Pasos de bisección hasta 1e-5" value={String(model.steps)} />
+            <Readout label={en ? "Bisection steps to 1e-5" : "Pasos de bisección hasta 1e-5"} value={String(model.steps)} />
           ) : (
-            <Readout label="Perplejidad en los 110 puntos (mín a máx)" value={spread ?? ''} />
+            <Readout label={en ? "Perplexity over 110 points (min to max)" : "Perplejidad en los 110 puntos (mín a máx)"} value={spread ?? ''} />
           )}
         </>
       }
@@ -133,8 +134,8 @@ export default function PerplexityCalibration() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: two ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: 12 }}>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text={"Vecinos del punto elegido: tamaño $\\propto p_{j\\mid i}$"} />
-          <svg viewBox={`0 0 ${colW} ${hSc}`} width={colW} height={hSc} role="img" aria-label="Nube de puntos con el punto elegido y su anchura gaussiana" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "Neighbors of selected point: size $\\propto p_{j\\mid i}$" : "Vecinos del punto elegido: tamaño $\\propto p_{j\\mid i}$"} />
+          <svg viewBox={`0 0 ${colW} ${hSc}`} width={colW} height={hSc} role="img" aria-label={en ? "Point cloud with selected point and Gaussian width" : "Nube de puntos con el punto elegido y su anchura gaussiana"} style={{ display: 'block', maxWidth: '100%' }}>
             <rect x={0.5} y={0.5} width={colW - 1} height={hSc - 1} fill="none" stroke="var(--viz-grid)" />
             <circle cx={sx(X[sel][0])} cy={sy(X[sel][1])} r={Math.round(2 * model.sigma * k * 100) / 100} fill="none" stroke="var(--viz-2)" strokeWidth={1} strokeDasharray="4 3" opacity={0.8} />
             <circle cx={sx(X[sel][0])} cy={sy(X[sel][1])} r={Math.round(model.sigma * k * 100) / 100} fill="var(--viz-2)" fillOpacity={0.12} stroke="var(--viz-2)" strokeWidth={1.4} />
@@ -147,8 +148,8 @@ export default function PerplexityCalibration() {
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text={"Perplejidad de $p_{\\cdot\\mid i}$ frente a $\\sigma$ (la bisección busca el corte con la recta)"} />
-          <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label="Perplejidad en función de sigma con los pasos de la bisección" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "Perplexity of $p_{\\cdot\\mid i}$ versus $\\sigma$ (bisection finds the intersection with the line)" : "Perplejidad de $p_{\\cdot\\mid i}$ frente a $\\sigma$ (la bisección busca el corte con la recta)"} />
+          <svg viewBox={`0 0 ${cw} ${ch}`} width={cw} height={ch} role="img" aria-label={en ? "Perplexity versus sigma with bisection steps" : "Perplejidad en función de sigma con los pasos de la bisección"} style={{ display: 'block', maxWidth: '100%' }}>
             {yT.map((t) => (
               <g key={t.v}>
                 <line x1={mL} x2={cw - 10} y1={ly(t.v)} y2={ly(t.v)} stroke="var(--viz-grid)" />
@@ -161,7 +162,7 @@ export default function PerplexityCalibration() {
                 <SvgText x={lx(s)} y={ch - mB + 15} anchor="middle" weight={500} size={10.5}>{minus(String(s))}</SvgText>
               </g>
             ))}
-            <SvgText x={cw - 10} y={ch - 3} anchor="end" weight={500} size={10.5}>σ (escala log)</SvgText>
+            <SvgText x={cw - 10} y={ch - 3} anchor="end" weight={500} size={10.5}>{en ? "σ (log scale)" : "σ (escala log)"}</SvgText>
             <line x1={mL} x2={cw - 10} y1={ly(adaptive ? perp : model.pp)} y2={ly(adaptive ? perp : model.pp)} stroke="var(--ink-2)" strokeDasharray="5 4" />
             <path d={curvePath} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
             {adaptive &&
@@ -178,23 +179,23 @@ export default function PerplexityCalibration() {
             <circle cx={lx(Math.min(10, Math.max(0.02, model.sigma)))} cy={ly(model.pp)} r={5} fill="var(--viz-2)" stroke="var(--ink)" strokeWidth={1.4} />
           </svg>
         <div style={{ minWidth: 0, marginTop: 10 }}>
-            <PanelTitle text={"Los 36 vecinos más cercanos, ordenados por distancia: $p_{j\\mid i}$ (escala propia)"} />
-            <svg viewBox={`0 0 ${bw} ${bh}`} width={bw} height={bh} role="img" aria-label="Probabilidades de vecindad ordenadas por distancia" style={{ display: 'block', maxWidth: '100%' }}>
+            <PanelTitle text={en ? "The 36 nearest neighbors, sorted by distance: $p_{j\\mid i}$ (own scale)" : "Los 36 vecinos más cercanos, ordenados por distancia: $p_{j\\mid i}$ (escala propia)"} />
+            <svg viewBox={`0 0 ${bw} ${bh}`} width={bw} height={bh} role="img" aria-label={en ? "Neighbor probabilities sorted by distance" : "Probabilidades de vecindad ordenadas por distancia"} style={{ display: 'block', maxWidth: '100%' }}>
               <line x1={mL} x2={bw - 8} y1={bh - 22} y2={bh - 22} stroke="var(--viz-axis)" />
               {near.map((j, r) => (
                 <rect key={j} x={Math.round((bx(r) + 0.5) * 100) / 100} y={by(model.p[j])} width={Math.max(1, Math.round(((bw - mL - 8) / nb - 1.5) * 100) / 100)} height={Math.round((bh - 22 - by(model.p[j])) * 100) / 100} fill="var(--viz-1)" opacity={0.85} />
               ))}
               <SvgText x={mL - 5} y={14} anchor="end" weight={500} size={10.5}>{num(bmax, 3)}</SvgText>
-              <SvgText x={bw - 8} y={bh - 5} anchor="end" weight={500} size={10.5}>rango de distancia (1 = más cercano)</SvgText>
+              <SvgText x={bw - 8} y={bh - 5} anchor="end" weight={500} size={10.5}>{en ? "distance rank (1 = nearest)" : "rango de distancia (1 = más cercano)"}</SvgText>
             </svg>
           </div>
         </div>
       </div>
       <Legend
         items={[
-          { label: 'punto elegido y su $\\sigma_i$ (círculo) y $2\\sigma_i$ (discontinuo)', color: 'var(--viz-2)', kind: 'dot' },
-          { label: 'resto de puntos', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'pasos de la bisección (0 es la semilla)', color: 'var(--viz-5)', kind: 'dot' },
+          { label: (en ? 'selected point and its $\\sigma_i$ (circle) and $2\\sigma_i$ (dashed)' : 'punto elegido y su $\\sigma_i$ (círculo) y $2\\sigma_i$ (discontinuo)'), color: 'var(--viz-2)', kind: 'dot' },
+          { label: (en ? 'other points' : 'resto de puntos'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? 'bisection steps (0 is the seed)' : 'pasos de la bisección (0 es la semilla)'), color: 'var(--viz-5)', kind: 'dot' },
         ]}
       />
     </Widget>

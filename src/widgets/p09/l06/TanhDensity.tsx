@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Curve, Region, Segment, Draggable, PointMark, Slider, Readout, Legend, Callout, RichText, useNarrow } from '@/widgets/kit';
 import { fx, logJacobian, logJacobianNaiveF32, normalLogPdf, normCdf, squashedEntropy, squashedLogPdf } from './lib';
@@ -16,7 +17,8 @@ const U_VIEW = 4;
 const DELTA = 0.12;
 const EDGE = Math.atanh(0.99);
 
-export default function TanhDensity() {
+export default function TanhDensity({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mu, setMu] = useState(0.5);
   const [sigma, setSigma] = useState(0.8);
   const [u, setU] = useState(1.2);
@@ -72,46 +74,46 @@ export default function TanhDensity() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el punto u. Sube σ por encima de 1.5: ¿dónde se acumula la masa de la acción? Lleva u a 10 con el deslizador y compara las dos formas de calcular el jacobiano."
+      hint={en ? "Drag point u. Raise σ above 1.5 and check where the action probability mass accumulates. Set u to 10 with the slider and compare the two Jacobian calculations." : "Arrastra el punto u. Sube σ por encima de 1.5: ¿dónde se acumula la masa de la acción? Lleva u a 10 con el deslizador y compara las dos formas de calcular el jacobiano."}
       controls={
         <>
-          <Slider label="Media latente $\mu$" value={mu} min={-2} max={2} step={0.05} onChange={setMu} format={(v) => fx(v, 2)} color="var(--viz-1)" />
-          <Slider label="Desviación latente $\sigma$" value={sigma} min={0.2} max={3} step={0.05} onChange={setSigma} format={(v) => fx(v, 2)} color="var(--viz-1)" />
-          <Slider label="Muestra latente $u$" value={u} min={-12} max={12} step={0.05} onChange={setU} format={(v) => fx(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Latent mean $\\mu$" : "Media latente $\\mu$"} value={mu} min={-2} max={2} step={0.05} onChange={setMu} format={(v) => fx(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Latent standard deviation $\\sigma$" : "Desviación latente $\\sigma$"} value={sigma} min={0.2} max={3} step={0.05} onChange={setSigma} format={(v) => fx(v, 2)} color="var(--viz-1)" />
+          <Slider label={en ? "Latent sample $u$" : "Muestra latente $u$"} value={u} min={-12} max={12} step={0.05} onChange={setU} format={(v) => fx(v, 2)} color="var(--viz-2)" />
         </>
       }
       readouts={
         <>
           <Readout label="$a = \tanh u$" value={fx(a, 6)} color="var(--viz-3)" />
           <Readout label="$\log p_U(u)$" value={fx(logPU, 4)} color="var(--viz-1)" />
-          <Readout label="$\log(1-\tanh^2 u)$ estable" value={fx(logJ, 4)} />
-          <Readout label="Lo mismo ingenuo en float32" value={fx(logJNaive, 4)} color={Number.isFinite(logJNaive) && Math.abs(logJNaive - logJ) < 0.01 ? undefined : 'var(--viz-8)'} />
-          <Readout label="$\log p_A(a)$ corregida" value={fx(logPA, 4)} color="var(--viz-3)" emphasis />
-          <Readout label="Masa de cada franja" value={fx(mass, 4)} />
-          <Readout label="$\Ent(U)$ / $\Ent(A)$ en nats" value={`${fx(hU, 3)} / ${fx(hA, 3)}`} />
+          <Readout label={en ? "Stable $\\log(1-\\tanh^2 u)$" : "$\\log(1-\\tanh^2 u)$ estable"} value={fx(logJ, 4)} />
+          <Readout label={en ? "Naive calculation in float32" : "Lo mismo ingenuo en float32"} value={fx(logJNaive, 4)} color={Number.isFinite(logJNaive) && Math.abs(logJNaive - logJ) < 0.01 ? undefined : 'var(--viz-8)'} />
+          <Readout label={en ? "Corrected $\\log p_A(a)$" : "$\\log p_A(a)$ corregida"} value={fx(logPA, 4)} color="var(--viz-3)" emphasis />
+          <Readout label={en ? "Probability mass in each band" : "Masa de cada franja"} value={fx(mass, 4)} />
+          <Readout label={en ? "$\\Ent(U)$ / $\\Ent(A)$ in nats" : "$\\Ent(U)$ / $\\Ent(A)$ en nats"} value={`${fx(hU, 3)} / ${fx(hA, 3)}`} />
           <Readout label="$\Pr(\abs{A} > 0.99)$" value={`${fx(100 * pEdge, 1)} %`} />
           {!Number.isFinite(logJNaive) && (
             <Callout tone="warn">
-              <RichText text="En float32, $\tanh u$ ya vale exactamente 1: la fórmula ingenua da $\log 0 = -\infty$ y $\log \pi = +\infty$. La forma estable sigue siendo exacta." />
+              <RichText text={en ? "In float32, $\\tanh u$ rounds to exactly 1. The naive formula gives $\\log 0 = -\\infty$ and $\\log \\pi = +\\infty$. The stable form still gives the correct value." : "En float32, $\\tanh u$ ya vale exactamente 1: la fórmula ingenua da $\\log 0 = -\\infty$ y $\\log \\pi = +\\infty$. La forma estable sigue siendo exacta."} />
             </Callout>
           )}
           {clipped && (
             <Callout tone="info">
-              <RichText text={`La densidad de $A$ llega a ${fx(peakA, 1)} cerca de los bordes: se recorta la escala. Una densidad alta no es una probabilidad.`} />
+              <RichText text={(en ? `The density of $A$ reaches ${fx(peakA, 1)} near the edges, so the vertical axis is clipped. Probability comes from integrating the density over an interval.` : `La densidad de $A$ llega a ${fx(peakA, 1)} cerca de los bordes: se recorta la escala. Una densidad alta no es una probabilidad.`)} />
             </Callout>
           )}
         </>
       }
     >
-      {title('Densidad de la variable latente $U \\sim \\Normal(\\mu, \\sigma^2)$', true)}
-      <Plot x={[-U_VIEW, U_VIEW]} y={[0, yTopU]} equal={false} height={narrow ? 120 : 135} grid="major" xStep={1} ticks ariaLabel="Densidad gaussiana de la variable latente">
+      {title((en ? "Density of latent variable $U \\sim \\Normal(\\mu, \\sigma^2)$" : "Densidad de la variable latente $U \\sim \\Normal(\\mu, \\sigma^2)$"), true)}
+      <Plot x={[-U_VIEW, U_VIEW]} y={[0, yTopU]} equal={false} height={narrow ? 120 : 135} grid="major" xStep={1} ticks ariaLabel={en ? "Gaussian density of the latent variable" : "Densidad gaussiana de la variable latente"}>
         <Region f={densU} a={u1} b={u2} color="var(--viz-2)" opacity={0.35} samples={30} />
         <FunctionGraph f={densU} color="var(--viz-1)" width={2.5} samples={400} />
         <Segment from={[uIn, 0]} to={[uIn, densU(uIn)]} color="var(--viz-2)" width={1.5} dashed />
-        <Draggable value={[uIn, 0]} onChange={(p) => setU(Math.round(Math.max(-U_VIEW, Math.min(U_VIEW, p[0])) * 100) / 100)} constrain={(p) => [p[0], 0]} color="var(--viz-2)" name="muestra u" />
+        <Draggable value={[uIn, 0]} onChange={(p) => setU(Math.round(Math.max(-U_VIEW, Math.min(U_VIEW, p[0])) * 100) / 100)} constrain={(p) => [p[0], 0]} color="var(--viz-2)" name={en ? "sample u" : "muestra u"} />
       </Plot>
-      {title(`La aplicación $a = \\tanh u$ ${outside ? '(u fuera de la vista: se marca el borde)' : ''}`)}
-      <Plot x={[-U_VIEW, U_VIEW]} y={[-1.15, 1.15]} equal={false} height={narrow ? 105 : 120} grid="major" xStep={1} yStep={1} ticks ariaLabel="Curva tangente hiperbólica">
+      {title(`${en ? 'The map' : 'La aplicación'} $a = \\tanh u$ ${outside ? (en ? "(u beyond the plot, marker at the edge)" : "(u fuera de la vista: se marca el borde)") : ''}`)}
+      <Plot x={[-U_VIEW, U_VIEW]} y={[-1.15, 1.15]} equal={false} height={narrow ? 105 : 120} grid="major" xStep={1} yStep={1} ticks ariaLabel={en ? "Hyperbolic tangent curve" : "Curva tangente hiperbólica"}>
         <Segment from={[u1, -1.15]} to={[u1, Math.tanh(u1)]} color="var(--viz-2)" width={1} opacity={0.6} />
         <Segment from={[u2, -1.15]} to={[u2, Math.tanh(u2)]} color="var(--viz-2)" width={1} opacity={0.6} />
         <Segment from={[-U_VIEW, Math.tanh(u1)]} to={[u1, Math.tanh(u1)]} color="var(--viz-3)" width={1} opacity={0.6} />
@@ -119,8 +121,8 @@ export default function TanhDensity() {
         <FunctionGraph f={Math.tanh} color="var(--ink-2)" width={2.25} samples={200} />
         <PointMark at={[uIn, Math.tanh(uIn)]} color="var(--viz-2)" r={5} />
       </Plot>
-      {title('Densidad de la acción $A = \\tanh U$')}
-      <Plot x={[-1.05, 1.05]} y={[0, yTopA]} equal={false} height={narrow ? 120 : 135} grid="major" xStep={0.5} ticks ariaLabel="Densidad de la acción aplastada">
+      {title((en ? "Density of action $A = \\tanh U$" : "Densidad de la acción $A = \\tanh U$"))}
+      <Plot x={[-1.05, 1.05]} y={[0, yTopA]} equal={false} height={narrow ? 120 : 135} grid="major" xStep={0.5} ticks ariaLabel={en ? "Density of the squashed action" : "Densidad de la acción aplastada"}>
         <Region f={densA} a={Math.tanh(u1)} b={Math.tanh(u2)} color="var(--viz-3)" opacity={0.35} samples={30} />
         <Curve points={pA.map(([x, y]) => [x, Math.min(yTopA, y)] as [number, number])} color="var(--viz-3)" width={2.5} />
         <Segment from={[-1, 0]} to={[-1, yTopA]} color="var(--ink-3)" width={1} dashed />
@@ -132,8 +134,8 @@ export default function TanhDensity() {
           items={[
             { label: '$p_U(u)$', color: 'var(--viz-1)', kind: 'line' },
             { label: '$p_A(a)$', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'franja $[u-\\delta, u+\\delta]$', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'su imagen por tanh: misma masa', color: 'var(--viz-3)', kind: 'area' },
+            { label: (en ? "band $[u-\\delta, u+\\delta]$" : "franja $[u-\\delta, u+\\delta]$"), color: 'var(--viz-2)', kind: 'area' },
+            { label: (en ? "image under tanh: same probability mass" : "su imagen por tanh: misma masa"), color: 'var(--viz-3)', kind: 'area' },
           ]}
         />
       </div>

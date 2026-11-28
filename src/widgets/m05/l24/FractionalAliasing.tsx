@@ -31,7 +31,8 @@ const nameOf = (w: number) => (w === 0 ? 'I' : LETTERS.filter((_, i) => w & (1 <
 const popc = (w: number) => LETTERS.filter((_, i) => w & (1 << i)).length;
 const DEFAULTS = { gen: 'AB', inter: '10', size: 8, sigma: 1 };
 
-export default function FractionalAliasing() {
+export default function FractionalAliasing({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [gen, setGen] = useState(DEFAULTS.gen);
   const [inter, setInter] = useState(DEFAULTS.inter);
@@ -104,7 +105,15 @@ export default function FractionalAliasing() {
   const vmax = Math.max(12, ...d.classes.map((c) => Math.abs(c.est)), ...d.classes.map((c) => Math.abs(c.truth))) * 1.1;
   const sx = scaleOf(-vmax, vmax, mL, wA - 12);
 
-  const verdict =
+  const verdict = en
+    ? contaminated.length > 0
+      ? { tone: 'warn' as const, text: `**Contamination.** With generator ${GENS[gen].label} (resolution ${roman}), the contrast of ${contaminated.map(({ w }) => nameOf(w)).join(', ')} measures ${contaminated.map(({ c }) => c.members.map(nameOf).join(' + ')).join('; ')}. Real interaction ${nameOf(iw)} = ${f2(size, 1)} enters a main effect, biasing it by ${f2(contaminated[0].c.truth - MAIN_TRUE[contaminated[0].w], 1)}.` }
+      : { tone: 'good' as const, text: Math.abs(size) < 1e-9
+          ? `**No real interaction.** With all interactions zero, each main-effect contrast measures that effect. Change interaction ${nameOf(iw)} to see the problem.`
+          : resolution >= 4
+            ? `**Clean main effects.** Interaction ${nameOf(iw)} falls in class {${iClass.members.map(nameOf).join(', ')}} and contaminates only interaction ${nameOf(iClass.members.find((m) => m !== iw)!)}. Resolution ${roman} guarantees that main effects are confounded only with interactions of three or more factors.`
+            : `**Clean by luck.** Interaction ${nameOf(iw)} falls in class {${iClass.members.map(nameOf).join(', ')}} and affects no main effect, but resolution ${roman} does not guarantee this: ${riskyInter.join(', ')} would contaminate one.` }
+    :
     contaminated.length > 0
       ? {
           tone: 'warn' as const,
@@ -134,22 +143,22 @@ export default function FractionalAliasing() {
         setSigma(DEFAULTS.sigma);
         setSeed(0);
       }}
-      hint="Estado inicial: resolución III y una interacción real BD de tamaño 8. Cambia el generador a D = ABC (resolución IV) y la contaminación se va de los efectos principales; elige otra interacción y mira a quién ensucia."
+      hint={en ? 'Initially: resolution III and real BD interaction of size 8. Change the generator to D = ABC (resolution IV) and main-effect contamination disappears; choose another interaction and see what it contaminates.' : 'Estado inicial: resolución III y una interacción real BD de tamaño 8. Cambia el generador a D = ABC (resolución IV) y la contaminación se va de los efectos principales; elige otra interacción y mira a quién ensucia.'}
       controls={
         <>
-          <Segmented label="Generador de la fracción" value={gen} onChange={setGen} options={Object.entries(GENS).map(([k, v]) => ({ value: k, label: v.label }))} />
-          <Select label="Interacción real distinta de cero" value={inter} onChange={setInter} options={INTERACTIONS} />
-          <Slider label="Tamaño de esa interacción" value={size} min={-12} max={12} step={0.5} onChange={setSize} format={(v) => f2(v, 1)} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0} max={4} step={0.25} onChange={setSigma} format={(v) => v.toFixed(2)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otro ruido</Button>
+          <Segmented label={en ? 'Fraction generator' : 'Generador de la fracción'} value={gen} onChange={setGen} options={Object.entries(GENS).map(([k, v]) => ({ value: k, label: v.label }))} />
+          <Select label={en ? 'Nonzero real interaction' : 'Interacción real distinta de cero'} value={inter} onChange={setInter} options={INTERACTIONS} />
+          <Slider label={en ? 'Interaction size' : 'Tamaño de esa interacción'} value={size} min={-12} max={12} step={0.5} onChange={setSize} format={(v) => f2(v, 1)} />
+          <Slider label={en ? 'Noise $\\sigma$' : 'Ruido $\\sigma$'} value={sigma} min={0} max={4} step={0.25} onChange={setSigma} format={(v) => v.toFixed(2)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other noise' : 'Otro ruido'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Relación definidora" value={`I = ${nameOf(dw)}`} />
-          <Readout label="Resolución | corridas | efectos estimables" value={`${roman} | 8 de 16 | 7 + media`} emphasis={resolution === 3} />
-          <Readout label="Alias de A | de B" value={`${classOf(1).members.map(nameOf).join(' + ')} | ${classOf(2).members.map(nameOf).join(' + ')}`} />
-          <Readout label="Contraste de A: estimado | efecto principal verdadero" value={`${f2(classOf(1).est, 2)} | ${f2(MAIN_TRUE[1], 1)}`} emphasis={Math.abs(classOf(1).truth - MAIN_TRUE[1]) > 1e-9} />
+          <Readout label={en ? 'Defining relation' : 'Relación definidora'} value={`I = ${nameOf(dw)}`} />
+          <Readout label={en ? 'Resolution | runs | estimable effects' : 'Resolución | corridas | efectos estimables'} value={en ? `${roman} | 8 of 16 | 7 + mean` : `${roman} | 8 de 16 | 7 + media`} emphasis={resolution === 3} />
+          <Readout label={en ? 'Aliases of A | B' : 'Alias de A | de B'} value={`${classOf(1).members.map(nameOf).join(' + ')} | ${classOf(2).members.map(nameOf).join(' + ')}`} />
+          <Readout label={en ? 'A contrast: estimated | true main effect' : 'Contraste de A: estimado | efecto principal verdadero'} value={`${f2(classOf(1).est, 2)} | ${f2(MAIN_TRUE[1], 1)}`} emphasis={Math.abs(classOf(1).truth - MAIN_TRUE[1]) > 1e-9} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -159,12 +168,12 @@ export default function FractionalAliasing() {
       <div style={twoCols(narrow, 0.62)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Tabla de diseño ${GENS[gen].label}: 8 corridas`} />
+            <RichText text={en ? `Design table ${GENS[gen].label}: 8 runs` : `Tabla de diseño ${GENS[gen].label}: 8 corridas`} />
           </div>
-          <table style={{ borderCollapse: 'collapse', width: '100%', maxWidth: 330 }} aria-label="Tabla de diseño del factorial fraccionado">
+          <table style={{ borderCollapse: 'collapse', width: '100%', maxWidth: 330 }} aria-label={en ? 'Fractional factorial design table' : 'Tabla de diseño del factorial fraccionado'}>
             <thead>
               <tr>
-                <th style={th}>corrida</th>
+                <th style={th}>{en ? 'run' : 'corrida'}</th>
                 {LETTERS.map((l) => (
                   <th key={l} style={{ ...th, color: l === 'D' ? COL.res : 'var(--ink-2)' }}>
                     {l}
@@ -188,14 +197,14 @@ export default function FractionalAliasing() {
             </tbody>
           </table>
           <div style={{ fontSize: '0.76rem', color: 'var(--ink-2)', marginTop: '0.3rem' }}>
-            <RichText text={`La columna D (magenta) es el producto de las columnas de ${nameOf(word).split('').join(' y ')}: por eso no es independiente de ellas.`} />
+            <RichText text={en ? `Column D (magenta) is the product of columns ${nameOf(word).split('').join(' and ')}: it is therefore not independent of them.` : `La columna D (magenta) es el producto de las columnas de ${nameOf(word).split('').join(' y ')}: por eso no es independiente de ellas.`} />
           </div>
         </div>
         <div ref={ref} style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Lo que mide cada contraste (barra) frente a lo que quisieras medir (rombo: efecto principal verdadero)" />
+            <RichText text={en ? 'What each contrast measures (bar) versus the target (diamond: true main effect)' : 'Lo que mide cada contraste (barra) frente a lo que quisieras medir (rombo: efecto principal verdadero)'} />
           </div>
-          <svg viewBox={`0 0 ${wA} ${hB}`} width={wA} height={hB} role="img" aria-label="Estimaciones de los siete contrastes y sus alias" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${wA} ${hB}`} width={wA} height={hB} role="img" aria-label={en ? 'Seven contrast estimates and their aliases' : 'Estimaciones de los siete contrastes y sus alias'} style={{ display: 'block', maxWidth: '100%' }}>
             {linearTicks(-vmax, vmax, 6).map((t, i) => (
               <g key={i}>
                 <line x1={sx(t.v)} x2={sx(t.v)} y1={4} y2={hB - 26} stroke="var(--viz-grid)" />
@@ -228,11 +237,11 @@ export default function FractionalAliasing() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'efecto principal limpio', color: COL.ctrl, kind: 'area' },
-                { label: 'efecto principal contaminado', color: COL.bad, kind: 'area' },
-                { label: 'clase con la interacción real', color: COL.trt, kind: 'area' },
-                { label: 'otros contrastes (interacciones)', color: COL.alt, kind: 'area' },
-                { label: 'efecto principal verdadero', color: 'var(--ink)', kind: 'dot' },
+                { label: en ? 'clean main effect' : 'efecto principal limpio', color: COL.ctrl, kind: 'area' },
+                { label: en ? 'contaminated main effect' : 'efecto principal contaminado', color: COL.bad, kind: 'area' },
+                { label: en ? 'class with real interaction' : 'clase con la interacción real', color: COL.trt, kind: 'area' },
+                { label: en ? 'other contrasts (interactions)' : 'otros contrastes (interacciones)', color: COL.alt, kind: 'area' },
+                { label: en ? 'true main effect' : 'efecto principal verdadero', color: 'var(--ink)', kind: 'dot' },
               ]}
             />
           </div>

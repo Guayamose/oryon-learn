@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, Legend, RichText, rng } from '@/widgets/kit';
 import { type Grid, clamp, colSums, frob, fx, maxMinor, mutualInfoBits, normalize, productOf, rowSums, singularValues, svgHalo, svgText, panelTitle, r2, useNarrow, useWidth } from './lib';
@@ -144,7 +146,8 @@ function MatrixPanel({
   );
 }
 
-export default function RankOneIndependence() {
+export default function RankOneIndependence({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [kind, setKind] = useState<Kind>('dep');
   const [seed, setSeed] = useState(3);
   const [base, setBase] = useState<Grid>(() => make('dep'));
@@ -188,11 +191,11 @@ export default function RankOneIndependence() {
   const bw = (specW - bx0 - 10) / R;
 
   const status = indep
-    ? { tone: 'good' as const, text: 'Rango uno: $\\mat{P} = \\vb{p}_X \\vb{p}_Y\\T$ es un producto exterior, todos los menores $2 \\times 2$ se anulan y $X \\indep Y$.' }
-    : { tone: 'warn' as const, text: `Rango ${rank}: hay dependencia, porque $\\sigma_2 / \\sigma_1 = ${fx(sv[1] / sv[0], 3)}$ no es cero y el menor $2 \\times 2$ más grande vale $${fx(minor, 4)}$ en lugar de $0$. Mezclar con el producto no baja el rango hasta llegar exactamente a $\\lambda = 1$.${lam > 0 ? ' (Con $\\lambda > 0$ la tabla no se edita: vuelve a $\\lambda = 0$ para arrastrar celdas.)' : ''}` };
+    ? { tone: 'good' as const, text: (en ? "Rank one: $\\mat{P} = \\vb{p}_X \\vb{p}_Y\\T$ is an outer product, all $2 \\times 2$ minors vanish and $X \\indep Y$." : 'Rango uno: $\\mat{P} = \\vb{p}_X \\vb{p}_Y\\T$ es un producto exterior, todos los menores $2 \\times 2$ se anulan y $X \\indep Y$.') }
+    : { tone: 'warn' as const, text: (en ? `Rank ${rank}: there is dependence because $\\sigma_2 / \\sigma_1 = ${fx(sv[1] / sv[0], 3)}$ is nonzero and the largest $2 \\times 2$ minor equals $${fx(minor, 4)}$ instead of $0$. Mixing with the product does not reduce rank until exactly $\\lambda = 1$.${lam > 0 ? ' (With $\\lambda > 0$ the table cannot be edited: return to $\\lambda = 0$ to drag cells.)' : ''}` : `Rango ${rank}: hay dependencia, porque $\\sigma_2 / \\sigma_1 = ${fx(sv[1] / sv[0], 3)}$ no es cero y el menor $2 \\times 2$ más grande vale $${fx(minor, 4)}$ en lugar de $0$. Mezclar con el producto no baja el rango hasta llegar exactamente a $\\lambda = 1$.${lam > 0 ? ' (Con $\\lambda > 0$ la tabla no se edita: vuelve a $\\lambda = 0$ para arrastrar celdas.)' : ''}`) };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setKind('dep');
@@ -200,23 +203,23 @@ export default function RankOneIndependence() {
         setBase(make('dep'));
         setLam(0);
       }}
-      hint="Arrastra una celda hacia arriba o abajo (o usa las flechas con la celda enfocada). Después mueve $\lambda$ y observa los valores singulares."
+      hint={en ? "Drag a cell up or down (or use arrow keys when it is focused). Then move $\\lambda$ and observe the singular values." : "Arrastra una celda hacia arriba o abajo (o usa las flechas con la celda enfocada). Después mueve $\\lambda$ y observa los valores singulares."}
       controls={
         <>
           <Segmented<Kind>
-            label="Tabla de partida"
+            label={en ? "Starting table" : "Tabla de partida"}
             value={kind}
             onChange={setPreset}
             options={[
-              { value: 'dep', label: 'dependiente' },
-              { value: 'prod', label: 'producto' },
-              { value: 'near', label: 'casi producto' },
+              { value: 'dep', label: (en ? "dependent" : 'dependiente') },
+              { value: 'prod', label: (en ? "product" : 'producto') },
+              { value: 'near', label: (en ? "almost product" : 'casi producto') },
               { value: 'diag', label: 'diagonal' },
-              { value: 'block', label: 'bloques' },
-              { value: 'rand', label: 'al azar' },
+              { value: 'block', label: (en ? "blocks" : 'bloques') },
+              { value: 'rand', label: (en ? "random" : 'al azar') },
             ]}
           />
-          <Slider label="Mezcla con el producto $\lambda$" value={lam} min={0} max={1} step={0.01} onChange={setLam} format={(v) => fx(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Mix with product $\\lambda$" : "Mezcla con el producto $\\lambda$"} value={lam} min={0} max={1} step={0.01} onChange={setLam} format={(v) => fx(v, 2)} color="var(--viz-5)" />
           <Button
             onClick={() => {
               setSeed((s) => s + 1);
@@ -224,19 +227,17 @@ export default function RankOneIndependence() {
               setBase(make('rand', seed + 1));
               setLam(0);
             }}
-          >
-            Otra tabla al azar
-          </Button>
+          >{en ? "Another random table" : "\n            Otra tabla al azar\n          "}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Rango de $\mat{P}$" value={String(rank)} emphasis />
+          <Readout label={en ? "Rank of $\\mat{P}$" : "Rango de $\\mat{P}$"} value={String(rank)} emphasis />
           <Readout label="$\sigma_2 / \sigma_1$" value={fx(sv[1] / sv[0], 4)} />
-          <Readout label="Mayor menor $2 \times 2$" value={fx(minor, 5)} />
+          <Readout label={en ? "Largest $2 \\times 2$ minor" : "Mayor menor $2 \\times 2$"} value={fx(minor, 5)} />
           <Readout label="$I(X; Y)$" value={`${fx(mi, 4)} bits`} />
           <Readout label="$\norm{\mat{P} - \vb{p}_X\vb{p}_Y\T}_F$" value={fx(dProd, 4)} />
-          <Readout label="Mejor rango uno (Eckart-Young), error" value={fx(dBest, 4)} />
+          <Readout label={en ? "Best rank one (Eckart–Young), error" : "Mejor rango uno (Eckart-Young), error"} value={fx(dBest, 4)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -244,13 +245,13 @@ export default function RankOneIndependence() {
       }
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.4rem 0.8rem', minWidth: 0 }}>
-        <MatrixPanel title="Conjunta $\mat{P}$ (filas $=$ valores de $Y$)" g={P} editable={lam === 0} highlight={pr} onEdit={onEdit} W={colW} tone="var(--viz-1)" />
-        <MatrixPanel title="Producto de marginales $\vb{p}_X\vb{p}_Y\T$" g={pr} editable={false} W={colW} tone="var(--viz-5)" />
+        <MatrixPanel title={en ? "Joint $\\mat{P}$ (rows $=$ values of $Y$)" : "Conjunta $\\mat{P}$ (filas $=$ valores de $Y$)"} g={P} editable={lam === 0} highlight={pr} onEdit={onEdit} W={colW} tone="var(--viz-1)" />
+        <MatrixPanel title={en ? "Product of marginals $\\vb{p}_X\\vb{p}_Y\\T$" : "Producto de marginales $\\vb{p}_X\\vb{p}_Y\\T$"} g={pr} editable={false} W={colW} tone="var(--viz-5)" />
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Valores singulares de $\mat{P}$" />
+            <RichText text={en ? "Singular values of $\\mat{P}$" : "Valores singulares de $\\mat{P}$"} />
           </div>
-          <svg width="100%" viewBox={`0 0 ${r2(specW)} ${specH}`} role="img" aria-label="Valores singulares de la tabla conjunta" style={{ display: 'block', maxWidth: 320, margin: '0 auto' }}>
+          <svg width="100%" viewBox={`0 0 ${r2(specW)} ${specH}`} role="img" aria-label={en ? "Singular values of the joint table" : "Valores singulares de la tabla conjunta"} style={{ display: 'block', maxWidth: 320, margin: '0 auto' }}>
             {[0, 0.5, 1].map((t) => (
               <g key={t}>
                 <line x1={bx0} x2={r2(specW - 8)} y1={r2(120 - t * 100)} y2={r2(120 - t * 100)} stroke={t === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} />
@@ -278,11 +279,11 @@ export default function RankOneIndependence() {
       </div>
       <Legend
         items={[
-          { label: 'celdas rojas: $\\Pr(x, y) \\ne p_X(x)p_Y(y)$', color: 'var(--viz-8)', kind: 'line' },
+          { label: (en ? "red cells: $\\Pr(x, y) \\ne p_X(x)p_Y(y)$" : 'celdas rojas: $\\Pr(x, y) \\ne p_X(x)p_Y(y)$'), color: 'var(--viz-8)', kind: 'line' },
           { label: '$\\sigma_1$', color: 'var(--viz-1)', kind: 'area' },
-          { label: '$\\sigma_2, \\sigma_3, \\sigma_4$: cero si y solo si hay independencia', color: 'var(--viz-8)', kind: 'area' },
-          { label: 'marginal de $Y$ (derecha)', color: 'var(--viz-3)', kind: 'dot' },
-          { label: 'marginal de $X$ (abajo)', color: 'var(--viz-2)', kind: 'dot' },
+          { label: (en ? "$\\sigma_2, \\sigma_3, \\sigma_4$: zero if and only if independent" : '$\\sigma_2, \\sigma_3, \\sigma_4$: cero si y solo si hay independencia'), color: 'var(--viz-8)', kind: 'area' },
+          { label: (en ? "marginal of $Y$ (right)" : 'marginal de $Y$ (derecha)'), color: 'var(--viz-3)', kind: 'dot' },
+          { label: (en ? "marginal of $X$ (bottom)" : 'marginal de $X$ (abajo)'), color: 'var(--viz-2)', kind: 'dot' },
         ]}
       />
     </Widget>

@@ -25,7 +25,8 @@ const PRESETS = [
 ] as const;
 type PresetKey = (typeof PRESETS)[number]['value'] | 'x';
 
-export default function BetaBinomialUpdating() {
+export default function BetaBinomialUpdating({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [a0, setA0] = useState(2);
   const [b0, setB0] = useState(2);
   const [x, setX] = useState(3);
@@ -112,40 +113,46 @@ export default function BetaBinomialUpdating() {
       : wPrior > 0.5
         ? { tone: 'warn' as const, text: `Con $n = ${n}$ el prior pesa el ${pctf(wPrior, 0)}: la media posterior (${f2(mean, 3)}) queda lejos del EMV (${f2(mle, 3)}).` }
         : { tone: 'good' as const, text: `Con $n = ${n}$ el prior solo pesa el ${pctf(wPrior, 0)}: la media posterior (${f2(mean, 3)}) ya está cerca del EMV (${f2(mle, 3)}) y el posterior se ha estrechado.` };
+  const statusEn = n === 0
+    ? 'Without data the posterior is the prior. Add successes and failures and watch the magenta curve move.'
+    : wPrior > 0.5
+      ? `With $n = ${n}$ the prior has weight ${pctf(wPrior, 0)}: the posterior mean (${f2(mean, 3)}) is far from the MLE (${f2(mle, 3)}).`
+      : `With $n = ${n}$ the prior has only ${pctf(wPrior, 0)} weight: the posterior mean (${f2(mean, 3)}) is now close to the MLE (${f2(mle, 3)}) and the posterior has narrowed.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Empieza con $x = 3$, $n = 3$: el EMV es 1, pero el posterior no. Añade fracasos y mira cómo el posterior se desplaza hacia el EMV. Compara un prior uniforme con el informado: ¿cuántos datos hacen falta para que se parezcan?"
+      hint={en ? 'Start with $x = 3$, $n = 3$: the MLE is 1, but the posterior is not. Add failures and watch the posterior move toward the MLE. Compare a uniform prior with the informed one: how much data makes them similar?' : 'Empieza con $x = 3$, $n = 3$: el EMV es 1, pero el posterior no. Añade fracasos y mira cómo el posterior se desplaza hacia el EMV. Compara un prior uniforme con el informado: ¿cuántos datos hacen falta para que se parezcan?'}
       controls={
         <>
-          <Segmented<PresetKey> label="Prior" value={preset} options={[...PRESETS.map((p) => ({ value: p.value as PresetKey, label: p.label })), { value: 'x', label: 'Libre' }]} onChange={applyPreset} />
-          <Slider label="Prior: $\alpha$ (pseudo-éxitos)" value={a0} min={0.5} max={30} step={0.5} color={C_PRIOR} onChange={(v) => { setA0(v); setPreset('x'); }} format={(v) => f2(v, 1)} />
-          <Slider label="Prior: $\beta$ (pseudo-fracasos)" value={b0} min={0.5} max={30} step={0.5} color={C_PRIOR} onChange={(v) => { setB0(v); setPreset('x'); }} format={(v) => f2(v, 1)} />
+          <Segmented<PresetKey> label="Prior" value={preset} options={[...PRESETS.map((p) => ({ value: p.value as PresetKey, label: en ? ({ u: 'Uniform', j: 'Jeffreys', d: 'Weak', i: 'Informed' } as Record<string, string>)[p.value] : p.label })), { value: 'x', label: en ? 'Custom' : 'Libre' }]} onChange={applyPreset} />
+          <Slider label={en ? 'Prior: $\\alpha$ (pseudo-successes)' : 'Prior: $\\alpha$ (pseudo-éxitos)'} value={a0} min={0.5} max={30} step={0.5} color={C_PRIOR} onChange={(v) => { setA0(v); setPreset('x'); }} format={(v) => f2(v, 1)} />
+          <Slider label={en ? 'Prior: $\\beta$ (pseudo-failures)' : 'Prior: $\\beta$ (pseudo-fracasos)'} value={b0} min={0.5} max={30} step={0.5} color={C_PRIOR} onChange={(v) => { setB0(v); setPreset('x'); }} format={(v) => f2(v, 1)} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button variant="primary" onClick={() => setX((v) => v + 1)}>+1 éxito</Button>
-            <Button onClick={() => setF((v) => v + 1)}>+1 fracaso</Button>
-            <Button onClick={simulate}>+10 simulados</Button>
-            <Button onClick={() => { setX(0); setF(0); }} disabled={n === 0}>Borrar datos</Button>
+            <Button variant="primary" onClick={() => setX((v) => v + 1)}>{en ? '+1 success' : '+1 éxito'}</Button>
+            <Button onClick={() => setF((v) => v + 1)}>{en ? '+1 failure' : '+1 fracaso'}</Button>
+            <Button onClick={simulate}>{en ? '+10 simulated' : '+10 simulados'}</Button>
+            <Button onClick={() => { setX(0); setF(0); }} disabled={n === 0}>{en ? 'Clear data' : 'Borrar datos'}</Button>
           </div>
-          <Slider label="$\theta$ verdadero del simulador" value={thetaTrue} min={0.05} max={0.95} step={0.05} onChange={setThetaTrue} format={(v) => f2(v, 2)} />
+          <Slider label={en ? 'True $\\theta$ for the simulator' : '$\\theta$ verdadero del simulador'} value={thetaTrue} min={0.05} max={0.95} step={0.05} onChange={setThetaTrue} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
         <>
-          <ReadRow label="Posterior" value={`Beta(${f2(a, 1)}, ${f2(b, 1)}) con $x = ${x}$, $n = ${n}$`.replace(/\$/g, '')} color={C_POST} emphasis />
-          <ReadRow label="Media posterior · moda (MAP) · EMV" value={`${f2(mean, 3)} · ${Number.isFinite(map) ? f2(map, 3) : 'en el borde'} · ${Number.isFinite(mle) ? f2(mle, 3) : 'no definido'}`} />
-          <ReadRow label="HPD 95 % · colas iguales 95 %" value={`${hpdLabel(post.hpd.parts)} · ${ivl(post.et[0], post.et[1])}`} />
-          <ReadRow label="Peso del prior $(\alpha+\beta)/(\alpha+\beta+n)$ · $\Pr(\theta>0.5 \mid x)$" value={`${pctf(wPrior, 0)} · ${pctf(probHalf, 1)}`} />
+          <ReadRow label="Posterior" value={`Beta(${f2(a, 1)}, ${f2(b, 1)}) ${en ? 'with' : 'con'} x = ${x}, n = ${n}`} color={C_POST} emphasis />
+          <ReadRow label={en ? 'Posterior mean · mode (MAP) · MLE' : 'Media posterior · moda (MAP) · EMV'} value={`${f2(mean, 3)} · ${Number.isFinite(map) ? f2(map, 3) : en ? 'at boundary' : 'en el borde'} · ${Number.isFinite(mle) ? f2(mle, 3) : en ? 'undefined' : 'no definido'}`} />
+          <ReadRow label={en ? '95% HPD · 95% equal tails' : 'HPD 95 % · colas iguales 95 %'} value={`${hpdLabel(post.hpd.parts)} · ${ivl(post.et[0], post.et[1])}`} />
+          <ReadRow label={en ? 'Prior weight $(\\alpha+\\beta)/(\\alpha+\\beta+n)$ · $\\Pr(\\theta>0.5 \\mid x)$' : 'Peso del prior $(\\alpha+\\beta)/(\\alpha+\\beta+n)$ · $\\Pr(\\theta>0.5 \\mid x)$'} value={`${pctf(wPrior, 0)} · ${pctf(probHalf, 1)}`} />
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Prior, verosimilitud normalizada y posterior de $\theta$ (la tasa de éxito)" />
+        <RichText text={en ? 'Prior, normalized likelihood, and posterior of $\\theta$ (the success rate)' : 'Prior, verosimilitud normalizada y posterior de $\\theta$ (la tasa de éxito)'} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <Frame
@@ -157,11 +164,11 @@ export default function BetaBinomialUpdating() {
           xTicks={xt}
           yTicks={yt}
           xLabel="θ"
-          ariaLabel="Prior beta, verosimilitud normalizada y posterior beta de la tasa de éxito, con el intervalo HPD del 95 por ciento"
+          ariaLabel={en ? 'Beta prior, normalized likelihood and beta posterior of the success rate with the 95 percent HPD interval' : 'Prior beta, verosimilitud normalizada y posterior beta de la tasa de éxito, con el intervalo HPD del 95 por ciento'}
           overlay={
             <g>
               {Number.isFinite(mle) && (
-                <SvgText x={Math.min(w - m1.r - 2, Math.max(m1.l + 2, sx(mle) + 4))} y={m1.t + 10} anchor={mle > 0.8 ? 'end' : 'start'} color={C_LIK}>{`EMV ${f2(mle, 2)}`}</SvgText>
+                <SvgText x={Math.min(w - m1.r - 2, Math.max(m1.l + 2, sx(mle) + 4))} y={m1.t + 10} anchor={mle > 0.8 ? 'end' : 'start'} color={C_LIK}>{`${en ? 'MLE' : 'EMV'} ${f2(mle, 2)}`}</SvgText>
               )}
             </g>
           }
@@ -178,9 +185,9 @@ export default function BetaBinomialUpdating() {
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-        <RichText text={`Predictiva de los próximos ${M_NEXT} ensayos: cuántos éxitos habrá`} />
+        <RichText text={en ? `Predictive distribution for the next ${M_NEXT} trials: how many successes` : `Predictiva de los próximos ${M_NEXT} ensayos: cuántos éxitos habrá`} />
       </div>
-      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={xt2} yTicks={yt2} xLabel="éxitos en los próximos 10 ensayos" ariaLabel="Distribución predictiva beta-binomial de los éxitos en los próximos diez ensayos frente a la binomial con el EMV">
+      <Frame width={w} height={h2} m={m2} sx={sx2} sy={sy2} xTicks={xt2} yTicks={yt2} xLabel={en ? 'successes in the next 10 trials' : 'éxitos en los próximos 10 ensayos'} ariaLabel={en ? 'Beta-binomial predictive distribution of successes in the next ten trials versus binomial with the MLE' : 'Distribución predictiva beta-binomial de los éxitos en los próximos diez ensayos frente a la binomial con el EMV'}>
         {pred.map((p, k) => (
           <rect key={k} x={sx2(k) - bw / 2} y={sy2(p)} width={bw} height={Math.max(0, sy2(0) - sy2(p))} fill={C_POST} opacity={0.5} />
         ))}
@@ -192,9 +199,9 @@ export default function BetaBinomialUpdating() {
         <Legend
           items={[
             { label: 'prior', color: C_PRIOR, kind: 'dash' },
-            { label: 'verosimilitud normalizada', color: C_LIK, kind: 'line' },
-            { label: 'posterior y predictiva', color: C_POST, kind: 'line' },
-            { label: 'binomial con el EMV (enchufe)', color: C_LIK, kind: 'area' },
+            { label: en ? 'normalized likelihood' : 'verosimilitud normalizada', color: C_LIK, kind: 'line' },
+            { label: en ? 'posterior and predictive' : 'posterior y predictiva', color: C_POST, kind: 'line' },
+            { label: en ? 'binomial with MLE (plug-in)' : 'binomial con el EMV (enchufe)', color: C_LIK, kind: 'area' },
           ]}
         />
       </div>

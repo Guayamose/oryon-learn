@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Select, Button, Toggle, Readout, Callout, RichText, useWidth, r2 } from '@/widgets/kit';
 import {
   type Cube,
@@ -58,7 +59,8 @@ interface Feedback {
   preview?: Cube;
 }
 
-export default function KarnaughMap() {
+export default function KarnaughMap({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey | 'custom'>('texto');
   const [vals, setVals] = useState<Val[]>(() => valsOf('texto'));
   const [mode, setMode] = useState<Mode>('group');
@@ -162,7 +164,7 @@ export default function KarnaughMap() {
 
   const propose = () => {
     if (sel.length === 0) {
-      setFb({ tone: 'info', text: 'Selecciona primero las celdas del grupo (pulsa o arrastra sobre ellas).' });
+      setFb({ tone: 'info', text: en ? 'First select the group cells (select or drag across them).' : 'Selecciona primero las celdas del grupo (pulsa o arrastra sobre ellas).' });
       return;
     }
     const c = asCube(sel);
@@ -170,7 +172,7 @@ export default function KarnaughMap() {
       const pow = [1, 2, 4, 8, 16].includes(sel.length);
       setFb({
         tone: 'warn',
-        text: pow
+        text: en ? (pow ? `Those ${sel.length} cells do not form a subcube: a group is a rectangle on the torus (opposite edges are joined) in which every variable is fixed or takes both values.` : `A group has $1, 2, 4, 8$ or $16$ cells because it is a subcube: $2^k$ cells when $k$ variables are free. You selected ${sel.length}.`) : pow
           ? `Esas ${sel.length} celdas no forman un subcubo: un grupo es un rectángulo del toro (los bordes opuestos están pegados) en el que cada variable o es fija o recorre sus dos valores.`
           : `Un grupo tiene $1, 2, 4, 8$ o $16$ celdas, porque es un subcubo: $2^k$ celdas si deja libres $k$ variables. Has seleccionado ${sel.length}.`,
       });
@@ -178,15 +180,15 @@ export default function KarnaughMap() {
     }
     const zero = cubeVertices(c, N).find((x) => vals[x] === 0);
     if (zero !== undefined) {
-      setFb({ tone: 'warn', text: `El grupo contiene la celda ${zero}, que vale 0: el término $${cubeTex(c, N)}$ no es un implicante (valdría 1 donde $f$ vale 0).` });
+      setFb({ tone: 'warn', text: en ? `The group contains cell ${zero}, which is 0: term $${cubeTex(c, N)}$ is not an implicant (it would be 1 where $f$ is 0).` : `El grupo contiene la celda ${zero}, que vale 0: el término $${cubeTex(c, N)}$ no es un implicante (valdría 1 donde $f$ vale 0).` });
       return;
     }
     if (!cubeVertices(c, N).some((x) => vals[x] === 1)) {
-      setFb({ tone: 'warn', text: 'Solo contiene celdas indiferentes: no cubre ningún 1 y no aporta nada a la suma.' });
+      setFb({ tone: 'warn', text: en ? 'It contains only don’t-care cells: it covers no 1 and contributes nothing to the sum.' : 'Solo contiene celdas indiferentes: no cubre ningún 1 y no aporta nada a la suma.' });
       return;
     }
     if (groups.some((g) => sameCube(g, c))) {
-      setFb({ tone: 'info', text: `El grupo $${cubeTex(c, N)}$ ya está en tu cobertura.` });
+      setFb({ tone: 'info', text: en ? `Group $${cubeTex(c, N)}$ is already in your cover.` : `El grupo $${cubeTex(c, N)}$ ya está en tu cobertura.` });
       setSel([]);
       return;
     }
@@ -195,7 +197,7 @@ export default function KarnaughMap() {
       const bigger = primes.filter((p) => contains(p, c)).sort((a, b) => cubeDim(b) - cubeDim(a))[0];
       setFb({
         tone: 'warn',
-        text: `$${cubeTex(c, N)}$ es un implicante, pero no primo: cabe en el grupo mayor $${cubeTex(bigger, N)}$ (discontinuo), que cubre más celdas con ${cubeLits(bigger, N)} literales en vez de ${cubeLits(c, N)}.`,
+        text: en ? `$${cubeTex(c, N)}$ is an implicant, but not prime: it fits in the larger group $${cubeTex(bigger, N)}$ (dashed), which covers more cells with ${cubeLits(bigger, N)} literals instead of ${cubeLits(c, N)}.` : `$${cubeTex(c, N)}$ es un implicante, pero no primo: cabe en el grupo mayor $${cubeTex(bigger, N)}$ (discontinuo), que cubre más celdas con ${cubeLits(bigger, N)} literales en vez de ${cubeLits(c, N)}.`,
         preview: bigger,
       });
       return;
@@ -206,7 +208,7 @@ export default function KarnaughMap() {
     setSel([]);
     setFb({
       tone: 'good',
-      text: `Implicante primo $${cubeTex(c, N)}$ (${cubeVertices(c, N).length} celdas, ${cubeLits(c, N)} literales).${isEss ? ` Es esencial: es el único primo que cubre la celda ${witness}.` : ' No es esencial: cada uno de sus unos lo cubre también otro primo.'}`,
+      text: en ? `Prime implicant $${cubeTex(c, N)}$ (${cubeVertices(c, N).length} cells, ${cubeLits(c, N)} literals).${isEss ? ` It is essential: it is the only prime covering cell ${witness}.` : ' It is not essential: every one it covers is also covered by another prime.'}` : `Implicante primo $${cubeTex(c, N)}$ (${cubeVertices(c, N).length} celdas, ${cubeLits(c, N)} literales).${isEss ? ` Es esencial: es el único primo que cubre la celda ${witness}.` : ' No es esencial: cada uno de sus unos lo cubre también otro primo.'}`,
     });
   };
 
@@ -222,6 +224,13 @@ export default function KarnaughMap() {
 
   /* ------------------------------ estado ------------------------------ */
   const status: Feedback | null = (() => {
+    if (en) {
+      if (ones.length === 0) return { tone: 'info', text: 'The function is constant 0: the empty sum is already minimal.' };
+      if (!allCovered) return null;
+      if (redundant.length) return { tone: 'warn', text: `All ones are covered, but $${cubeTex(redundant[0], N)}$ is redundant: other groups cover all its ones.` };
+      if (userCost.terms === minCost.terms && userCost.lits === minCost.lits) return { tone: 'good', text: `Minimal cover: ${userCost.terms} terms and ${userCost.lits} literals.${mins.length > 1 ? ` There are ${mins.length} distinct minimal covers.` : ''}` };
+      return { tone: 'warn', text: `All ones are covered with no redundant group, but the cover is not minimal: ${userCost.terms} terms and ${userCost.lits} literals versus ${minCost.terms} and ${minCost.lits}. Try another choice of primes.` };
+    }
     if (ones.length === 0) return { tone: 'info', text: 'La función es constante 0: la suma vacía ya es mínima.' };
     if (!allCovered) return null;
     if (redundant.length) return { tone: 'warn', text: `Cubre todos los unos, pero $${cubeTex(redundant[0], N)}$ sobra: todos sus unos ya los cubren otros grupos.` };
@@ -259,14 +268,15 @@ export default function KarnaughMap() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint={mode === 'edit' ? 'Pulsa una celda para cambiar su valor: 0, 1 o indiferente (×).' : 'Pulsa o arrastra para seleccionar celdas y pulsa «Proponer grupo». Los bordes opuestos son adyacentes.'}
+      hint={en ? (mode === 'edit' ? 'Select a cell to change its value: 0, 1 or don’t care (×).' : 'Select or drag over cells and select “Propose group”. Opposite edges are adjacent.') : mode === 'edit' ? 'Pulsa una celda para cambiar su valor: 0, 1 o indiferente (×).' : 'Pulsa o arrastra para seleccionar celdas y pulsa «Proponer grupo». Los bordes opuestos son adyacentes.'}
       controls={
         <>
           <Select
-            label="Función"
+            label={en ? 'Function' : 'Función'}
             value={preset}
-            options={[...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Personalizada' }] : []), ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))]}
+            options={[...(preset === 'custom' ? [{ value: 'custom' as const, label: en ? 'Custom' : 'Personalizada' }] : []), ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? PRESETS[k].label.replace('Ejemplo del texto', 'Text example').replace('¿Dígito BCD primo?', 'Prime BCD digit?').replace('Esquinas y centro', 'Corners and center').replace('Núcleo cíclico', 'Cyclic core').replace('Paridad', 'Parity').replace('Vacía', 'Empty') : PRESETS[k].label }))]}
             onChange={(k) => {
               if (k === 'custom') return;
               setGroups([]);
@@ -274,7 +284,7 @@ export default function KarnaughMap() {
             }}
           />
           <Segmented
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -282,32 +292,32 @@ export default function KarnaughMap() {
               setFb(null);
             }}
             options={[
-              { value: 'edit', label: 'Definir función' },
-              { value: 'group', label: 'Agrupar' },
+              { value: 'edit', label: en ? 'Define function' : 'Definir función' },
+              { value: 'group', label: en ? 'Group' : 'Agrupar' },
             ]}
           />
           {mode === 'group' && (
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button variant="primary" onClick={propose} disabled={sel.length === 0}>
-                Proponer grupo
+                {en ? 'Propose group' : 'Proponer grupo'}
               </Button>
               <Button onClick={() => { setSel([]); setFb(null); }} disabled={sel.length === 0}>
-                Deseleccionar
+                {en ? 'Deselect' : 'Deseleccionar'}
               </Button>
               <Button onClick={() => { setGroups((g) => g.slice(0, -1)); setFb(null); }} disabled={groups.length === 0}>
-                Quitar último
+                {en ? 'Remove last' : 'Quitar último'}
               </Button>
             </div>
           )}
-          <Toggle label="Mostrar una cobertura mínima" checked={showMin} onChange={setShowMin} />
+          <Toggle label={en ? 'Show a minimal cover' : 'Mostrar una cobertura mínima'} checked={showMin} onChange={setShowMin} />
         </>
       }
       readouts={
         <>
-          <Readout label="Unos cubiertos" value={`${covered.length} de ${ones.length}`} emphasis={allCovered && ones.length > 0} />
-          <Readout label="Términos: tuyos / mínimo" value={`${userCost.terms} / ${minCost.terms}`} />
-          <Readout label="Literales: tuyos / mínimo" value={`${userCost.lits} / ${minCost.lits}`} />
-          <Readout label="Primos (esenciales)" value={`${primes.length} (${ess.length})`} />
+          <Readout label={en ? 'Ones covered' : 'Unos cubiertos'} value={`${covered.length} ${en ? 'of' : 'de'} ${ones.length}`} emphasis={allCovered && ones.length > 0} />
+          <Readout label={en ? 'Terms: yours / minimum' : 'Términos: tuyos / mínimo'} value={`${userCost.terms} / ${minCost.terms}`} />
+          <Readout label={en ? 'Literals: yours / minimum' : 'Literales: tuyos / mínimo'} value={`${userCost.lits} / ${minCost.lits}`} />
+          <Readout label={en ? 'Primes (essential)' : 'Primos (esenciales)'} value={`${primes.length} (${ess.length})`} />
           {fb && (
             <Callout tone={fb.tone}>
               <RichText text={fb.text} />
@@ -333,7 +343,7 @@ export default function KarnaughMap() {
           onPointerUp={onUp}
           onPointerCancel={onUp}
           role="group"
-          aria-label="Mapa de Karnaugh de cuatro variables"
+          aria-label={en ? 'Four-variable Karnaugh map' : 'Mapa de Karnaugh de cuatro variables'}
         >
           {/* rótulos */}
           <text x={ml - 14} y={mt - 30} textAnchor="end" fontSize={12} fill="var(--ink-3)">
@@ -356,7 +366,7 @@ export default function KarnaughMap() {
               const v = vals[x];
               const s = sel.includes(x);
               return (
-                <g key={x} role="button" tabIndex={0} aria-label={`celda ${x}: ${v === 1 ? 'uno' : v === 2 ? 'indiferente' : 'cero'}${s ? ', seleccionada' : ''}`} onKeyDown={onKey(x)} style={{ cursor: 'pointer', outline: 'none' }}>
+                <g key={x} role="button" tabIndex={0} aria-label={`${en ? 'cell' : 'celda'} ${x}: ${v === 1 ? (en ? 'one' : 'uno') : v === 2 ? (en ? 'don’t care' : 'indiferente') : en ? 'zero' : 'cero'}${s ? (en ? ', selected' : ', seleccionada') : ''}`} onKeyDown={onKey(x)} style={{ cursor: 'pointer', outline: 'none' }}>
                   <rect x={r2(cx(c))} y={r2(cy(r))} width={cs} height={cs} fill={v === 1 ? 'var(--accent-soft)' : 'var(--surface)'} stroke="var(--line-strong)" strokeWidth={1} />
                   <text x={r2(cx(c) + 5)} y={r2(cy(r) + 13)} fontSize={10} fill="var(--ink-muted)" fontFamily="var(--font-mono)">
                     {x}
@@ -382,7 +392,7 @@ export default function KarnaughMap() {
           })}
         </svg>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.9rem', justifyContent: 'center', alignItems: 'center', marginTop: '0.4rem', fontSize: 'var(--text-sm)' }}>
-          <span style={{ color: 'var(--ink-2)', fontWeight: 600 }}>Tu suma{groups.length ? ':' : ': vacía'}</span>
+          <span style={{ color: 'var(--ink-2)', fontWeight: 600 }}>{en ? 'Your sum' : 'Tu suma'}{groups.length ? ':' : en ? ': empty' : ': vacía'}</span>
           {groups.map((g, i) => (
               <span key={cubeKey(g)} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                 <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 3, border: `2.5px solid ${GROUP_COLORS[i % GROUP_COLORS.length]}` }} />
@@ -392,7 +402,7 @@ export default function KarnaughMap() {
         </div>
         {showMin && (
           <div style={{ textAlign: 'center', marginTop: '0.35rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
-            <RichText text={`Una suma mínima (discontinua): $f = ${sopTex(mins[0], N)}$${mins.length > 1 ? ` (hay ${mins.length})` : ''}`} />
+            <RichText text={`${en ? 'A minimal sum (dashed)' : 'Una suma mínima (discontinua)'}: $f = ${sopTex(mins[0], N)}$${mins.length > 1 ? ` (${en ? 'there are' : 'hay'} ${mins.length})` : ''}`} />
           </div>
         )}
       </div>

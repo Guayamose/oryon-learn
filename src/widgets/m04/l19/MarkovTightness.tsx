@@ -59,7 +59,9 @@ const presetAtoms = (k: PresetKey, t: number): Atom[] => {
   ];
 };
 
-export default function MarkovTightness() {
+export default function MarkovTightness({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Un reparto cualquiera":"An arbitrary distribution","Dos puntos: 0 y t":"Two points: 0 and t","Pegada a la media":"Near the mean","Muy dispersa":"Very spread out"};
   const narrow = useNarrow();
   const [t, setT] = useState(3);
   const [atoms, setAtoms] = useState<Atom[]>(() => presetAtoms('start', 3));
@@ -124,6 +126,7 @@ export default function MarkovTightness() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setT(3);
@@ -131,36 +134,36 @@ export default function MarkovTightness() {
         setAtoms(presetAtoms('start', 3));
         setBest(0);
       }}
-      hint="Arrastra cada punto: en horizontal cambia la posición del átomo y en vertical su masa. Objetivo: acercar la barra naranja (la cola $\Pr(X \ge t)$) al marcador amarillo, $\E[X]/t$. ¿Puedes pasarlo?"
+      hint={tr("Arrastra cada punto: en horizontal cambia la posición del átomo y en vertical su masa. Objetivo: acercar la barra naranja (la cola $\\Pr(X \\ge t)$) al marcador amarillo, $\\E[X]/t$. ¿Puedes pasarlo?", "Drag each point: horizontally changes atom position, vertically its mass. Aim to bring the orange bar (tail $\\Pr(X \\ge t)$) close to the yellow marker $\\E[X]/t$. Can you pass it?")}
       controls={
         <>
-          <Slider label="Umbral $t$" value={t} min={1} max={6} step={0.05} onChange={onT} format={(x) => x.toFixed(2)} color={COL.cheb} />
-          <Select label="Ejemplos" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k] }))} onChange={setPresetAndAtoms} />
-          <Button onClick={() => setBest(ratio)}>Borrar récord</Button>
+          <Slider label={tr("Umbral $t$", "Threshold $t$")} value={t} min={1} max={6} step={0.05} onChange={onT} format={(x) => x.toFixed(2)} color={COL.cheb} />
+          <Select label={tr("Ejemplos", "Examples")} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: tr(PRESETS[k], globalsEn[PRESETS[k]] ?? PRESETS[k]) }))} onChange={setPresetAndAtoms} />
+          <Button onClick={() => setBest(ratio)}>{tr("Borrar récord", "Reset record")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media $\E[X]$" value={mu.toFixed(3)} />
-          <Readout label="Varianza $\Var(X)$" value={v.toFixed(3)} />
-          <Readout label="Cola $\Pr(X \ge t)$" value={tail.toFixed(3)} color={COL.cheb} emphasis />
+          <Readout label={tr("Media $\\E[X]$", "Mean $\\E[X]$")} value={mu.toFixed(3)} />
+          <Readout label={tr("Varianza $\\Var(X)$", "Variance $\\Var(X)$")} value={v.toFixed(3)} />
+          <Readout label={tr("Cola $\\Pr(X \\ge t)$", "Tail $\\Pr(X \\ge t)$")} value={tail.toFixed(3)} color={COL.cheb} emphasis />
           <Readout label="Markov $\E[X]/t$" value={markov.toFixed(3)} color={COL.markov} emphasis />
-          <Readout label="Razón cola / Markov" value={ratio.toFixed(3)} emphasis={tight} />
-          <Readout label="Récord de la razón con este $t$" value={best.toFixed(3)} />
-          <Readout label="Markov sobre $X^2$: $\E[X^2]/t^2$" value={markov2.toFixed(3)} color={COL.markov} />
-          <Readout label="Cantelli (usa la varianza)" value={cantelli.toFixed(3)} color={COL.chernoff} />
+          <Readout label={tr("Razón cola / Markov", "Tail / Markov ratio")} value={ratio.toFixed(3)} emphasis={tight} />
+          <Readout label={tr("Récord de la razón con este $t$", "Best ratio at this $t$")} value={best.toFixed(3)} />
+          <Readout label={tr("Markov sobre $X^2$: $\\E[X^2]/t^2$", "Markov on $X^2$: $\\E[X^2]/t^2$")} value={markov2.toFixed(3)} color={COL.markov} />
+          <Readout label={tr("Cantelli (usa la varianza)", "Cantelli (uses variance)")} value={cantelli.toFixed(3)} color={COL.chernoff} />
           {tight && (
             <Callout tone="good">
-              <RichText text="Casi toda la masa está en $0$ o en $t$: ahí Markov es una igualdad. Cualquier otra forma deja hueco." />
+              <RichText text={tr("Casi toda la masa está en $0$ o en $t$: ahí Markov es una igualdad. Cualquier otra forma deja hueco.", "Almost all mass lies at $0$ or $t$: there Markov is an equality. Any other shape leaves a gap.")} />
             </Callout>
           )}
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Ley de $X \ge 0$ con cuatro átomos (altura = masa; la suma siempre es 1)" />
+        <RichText text={tr("Ley de $X \\ge 0$ con cuatro átomos (altura = masa; la suma siempre es 1)", "Law of $X \\ge 0$ with four atoms (height = mass; the sum is always 1)")} />
       </div>
-      <Plot x={[-0.4, XMAX + 0.2]} y={[0, 1]} equal={false} height={narrow ? 250 : 300} grid="major" xStep={1} yStep={0.25} ariaLabel="Cuatro átomos de masa sobre la semirrecta positiva" margin={{ left: 34, bottom: 28, top: 10, right: 12 }}>
+      <Plot x={[-0.4, XMAX + 0.2]} y={[0, 1]} equal={false} height={narrow ? 250 : 300} grid="major" xStep={1} yStep={0.25} ariaLabel={tr("Cuatro átomos de masa sobre la semirrecta positiva", "Four probability atoms on the positive half-line")} margin={{ left: 34, bottom: 28, top: 10, right: 12 }}>
         <Segment from={[t, 0]} to={[t, 1]} color={COL.cheb} width={2} dashed />
         <Label at={[t, 1]} text={`t = ${t.toFixed(2)}`} offset={[tRight ? 34 : -34, 14]} color={COL.cheb} />
         <Segment from={[mu, 0]} to={[mu, 1]} color="var(--ink)" width={1.6} />
@@ -175,7 +178,7 @@ export default function MarkovTightness() {
             onChange={(pos) => move(i, pos)}
             color={a.x >= t - 1e-9 ? 'var(--viz-2)' : colors[i]}
             r={7}
-            name={`átomo ${i + 1}`}
+            name={(locale === 'en' ? `atom ${i + 1}` : `átomo ${i + 1}`)}
             constrain={(pt) => [snapX(pt[0]), snapP(pt[1])]}
             snap={0.01}
           />
@@ -183,7 +186,7 @@ export default function MarkovTightness() {
       </Plot>
       <div style={{ margin: '0.5rem 0.25rem 0.2rem' }}>
         <div style={{ ...panelTitle, margin: '0 0 0.3rem 0' }}>
-          <RichText text="Probabilidad: la cola frente a las cotas" />
+          <RichText text={tr("Probabilidad: la cola frente a las cotas", "Probability: tail versus bounds")} />
         </div>
         <div style={{ position: 'relative', height: 22, borderRadius: 6, background: 'var(--surface-2, color-mix(in srgb, var(--ink) 7%, transparent))', border: '1px solid var(--border, var(--viz-grid))' }}>
           <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: gaugeW(tail), background: COL.cheb, borderRadius: 5, opacity: 0.9 }} />
@@ -193,7 +196,7 @@ export default function MarkovTightness() {
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: 'cola $\\Pr(X \\ge t)$', color: COL.cheb, kind: 'area' },
+              { label: tr("cola $\\Pr(X \\ge t)$", "tail $\\Pr(X \\ge t)$"), color: COL.cheb, kind: 'area' },
               { label: 'Markov $\\E[X]/t$', color: COL.markov, kind: 'dot' },
               { label: 'Cantelli', color: COL.chernoff, kind: 'dot' },
             ]}

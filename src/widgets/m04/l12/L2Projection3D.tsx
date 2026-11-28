@@ -145,7 +145,8 @@ function WheelZoomWithModifier() {
   return null;
 }
 
-export default function L2Projection3D() {
+export default function L2Projection3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const t = useThemeTokens();
   const [y, setY] = useState<Vec3>(Y_INIT);
   const [pp, setPp] = useState<[number, number]>(P_INIT);
@@ -209,12 +210,13 @@ export default function L2Projection3D() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra la punta de $Y$ o usa los deslizadores; gira la escena arrastrando el fondo (Ctrl + rueda acerca)."
+      hint={tr("Arrastra la punta de $Y$ o usa los deslizadores; gira la escena arrastrando el fondo (Ctrl + rueda acerca).", "Drag the tip of $Y$ or use the sliders; rotate the scene by dragging the background (Ctrl + wheel zooms).")}
       controls={
         <>
-          <Segmented label="Información $\mathcal{G}$" value={g} onChange={setG} options={(Object.keys(GOPTS) as GKey[]).map((k) => ({ value: k, label: GOPTS[k].label }))} />
-          <ControlGroup title="Probabilidades">
+          <Segmented label={tr("Información $\\mathcal{G}$", "Information $\\mathcal{G}$")} value={g} onChange={setG} options={(Object.keys(GOPTS) as GKey[]).map((k) => ({ value: k, label: k === 'total' ? tr(GOPTS[k].label, 'all $\\mathcal{F}$') : GOPTS[k].label }))} />
+          <ControlGroup title={tr("Probabilidades", "Probabilities")}>
             <Slider label="$p_1$" value={pp[0]} min={0.05} max={0.9} step={0.01} onChange={(v) => setP(0, v)} color={ROLE.e1} />
             <Slider label="$p_2$" value={pp[1]} min={0.05} max={0.9} step={0.01} onChange={(v) => setP(1, v)} color={ROLE.e2} />
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -222,8 +224,7 @@ export default function L2Projection3D() {
                 <RichText text={`$p_3 = ${num(p[2], 2)}$`} />
               </span>
               <button type="button" style={chipStyle} onClick={() => setPp([1 / 3, 1 / 3])}>
-                Uniforme
-              </button>
+                {tr("Uniforme", "Uniform")}</button>
             </div>
           </ControlGroup>
           <ControlGroup title="Variable $Y$">
@@ -231,25 +232,25 @@ export default function L2Projection3D() {
               <Slider key={i} label={`$Y(\\omega_${i + 1})$`} value={y[i]} min={-2} max={2} step={0.05} color={ROLE.u} onChange={(v) => setY(y.map((c, j) => (j === i ? v : c)) as Vec3)} />
             ))}
           </ControlGroup>
-          <Toggle label="Geometría de $L^2$" checked={weighted} onChange={setWeighted} />
-          <Toggle label="Torre: proyectar después sobre las constantes" checked={tower} onChange={setTower} color={ROLE.e3} />
+          <Toggle label={tr("Geometría de $L^2$", "$L^2$ geometry")} checked={weighted} onChange={setWeighted} />
+          <Toggle label={tr("Torre: proyectar después sobre las constantes", "Tower: then project onto constants")} checked={tower} onChange={setTower} color={ROLE.e3} />
         </>
       }
       readouts={
         <>
           <Readout label="$Z$" value={`(${z.map((c) => num(c, 2)).join(', ')})`} color={ROLE.w} emphasis />
-          {blocks.length < 3 && <Readout label="$\E[(Y - Z)\,\ind_B]$ por bloque" value={blockDots.map((d) => num(d, 4)).join(',  ')} />}
+          {blocks.length < 3 && <Readout label={tr("$\\E[(Y - Z)\\,\\ind_B]$ por bloque", "$\\E[(Y - Z)\\,\\ind_B]$ per block")} value={blockDots.map((d) => num(d, 4)).join(',  ')} />}
           <Readout label="$\E[Y^2]$" value={num(ey2, 3)} />
           <Readout label="$\E[Z^2] + \E[(Y - Z)^2]$" value={`${num(ez2, 3)} + ${num(er2, 3)}`} />
-          <Readout label="$\E[Z]$ y $\E[Y]$" value={`${num(dot(p, z), 3)} y ${num(ey, 3)}`} />
+          <Readout label={tr("$\\E[Z]$ y $\\E[Y]$", "$\\E[Z]$ and $\\E[Y]$")} value={(locale === 'en' ? `${num(dot(p, z), 3)} and ${num(ey, 3)}` : `${num(dot(p, z), 3)} y ${num(ey, 3)}`)} />
           {naiveDiffers && (
             <Callout tone="warn">
-              <RichText text={`Sin los pesos, el residuo no se ve perpendicular al plano: la perpendicular euclídea cae en $(${naive.map((c) => num(c, 2)).join(', ')})$, el promedio sin ponderar, que no es $\\E[Y \\given X]$.`} />
+              <RichText text={(locale === 'en' ? `Without weights the residual does not look perpendicular to the plane: the Euclidean perpendicular lands at $(${naive.map((c) => num(c, 2)).join(', ')})$, the unweighted mean, which is not $\\E[Y \\given X]$.` : `Sin los pesos, el residuo no se ve perpendicular al plano: la perpendicular euclídea cae en $(${naive.map((c) => num(c, 2)).join(', ')})$, el promedio sin ponderar, que no es $\\E[Y \\given X]$.`)} />
             </Callout>
           )}
           {!naiveDiffers && tower && (
             <Callout tone="good">
-              <RichText text="Proyectar $Y$ sobre el plano y después sobre la recta de las constantes da $\E[Y]\,\mathbf{1}$, lo mismo que proyectar $Y$ directamente: es la torre, $\E[\E[Y \given X]] = \E[Y]$." />
+              <RichText text={tr("Proyectar $Y$ sobre el plano y después sobre la recta de las constantes da $\\E[Y]\\,\\mathbf{1}$, lo mismo que proyectar $Y$ directamente: es la torre, $\\E[\\E[Y \\given X]] = \\E[Y]$.", "Projecting $Y$ onto the plane and then onto the line of constants gives $\\E[Y]\\,\\mathbf{1}$, the same as projecting $Y$ directly: the tower property, $\\E[\\E[Y \\given X]] = \\E[Y]$.")} />
             </Callout>
           )}
         </>
@@ -260,14 +261,14 @@ export default function L2Projection3D() {
           items={[
             { label: '$Y$', color: ROLE.u, kind: 'arrow' },
             { label: `$${zLabel}$`, color: ROLE.w, kind: 'arrow' },
-            { label: 'residuo $Y - Z$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'variables $\\mathcal{G}$-medibles', color: 'var(--viz-4)', kind: 'area' },
+            { label: tr("residuo $Y - Z$", "residual $Y - Z$"), color: 'var(--ink-2)', kind: 'dash' },
+            { label: tr("variables $\\mathcal{G}$-medibles", "$\\mathcal{G}$-measurable variables"), color: 'var(--viz-4)', kind: 'area' },
             ...(tower ? [{ label: '$\\E[Y]\\,\\mathbf{1}$', color: ROLE.e3, kind: 'arrow' as const }] : []),
           ]}
         />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 380 : 580} extent={2} grid={false} axisLabels={false} camera={narrow ? [0.55, -5.8, 3.2] : [0.45, -5.0, 2.8]} ariaLabel="Y, su proyección sobre el subespacio de variables G-medibles y el residuo perpendicular">
+        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 380 : 580} extent={2} grid={false} axisLabels={false} camera={narrow ? [0.55, -5.8, 3.2] : [0.45, -5.0, 2.8]} ariaLabel={tr("Y, su proyección sobre el subespacio de variables G-medibles y el residuo perpendicular", "Y, its projection onto the G-measurable subspace, and perpendicular residual")}>
           <WheelZoomWithModifier />
           <OrbitTarget target={[0.5, 0.2, 0.45]} />
           <Label3D at={[2.85, 0, 0]} tex="\omega_1" color={t.ink2} />

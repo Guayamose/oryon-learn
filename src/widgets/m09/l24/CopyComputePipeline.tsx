@@ -15,7 +15,8 @@ import { simulatePipeline, type IssueOrder, type Engine } from './lib';
 const T_COPY = 11; // ms: 128 MiB a unos 12 GB/s, el orden de lo que mide el laboratorio con memoria fijada
 const COLOR: Record<Engine, string> = { h2d: 'var(--viz-2)', k: 'var(--viz-1)', d2h: 'var(--viz-3)' };
 
-export default function CopyComputePipeline() {
+export default function CopyComputePipeline({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [streams, setStreams] = useState(4);
   const [chunks, setChunks] = useState(8);
   const [ratio, setRatio] = useState(0.6);
@@ -28,9 +29,9 @@ export default function CopyComputePipeline() {
   const seq = 2 * T_COPY + tK;
   const copyLoad = engines === 1 ? 2 * T_COPY : T_COPY;
   const bound = Math.max(copyLoad, tK);
-  const bottleneck = copyLoad >= tK ? (engines === 1 ? 'el motor de copia (las dos direcciones)' : 'el bus PCIe en cada dirección') : 'el cómputo';
+  const bottleneck = english ? copyLoad >= tK ? (engines === 1 ? 'the copy engine (both directions)' : 'the PCIe bus in each direction') : 'compute' : copyLoad >= tK ? (engines === 1 ? 'el motor de copia (las dos direcciones)' : 'el bus PCIe en cada dirección') : 'el cómputo';
 
-  const lanes = engines === 1 ? [{ id: 0, name: 'copia' }, { id: 1, name: 'cómputo' }] : [{ id: 0, name: 'CPU→GPU' }, { id: 1, name: 'cómputo' }, { id: 2, name: 'GPU→CPU' }];
+  const lanes = engines === 1 ? [{ id: 0, name: english ? 'copy' : 'copia' }, { id: 1, name: english ? 'compute' : 'cómputo' }] : [{ id: 0, name: 'CPU→GPU' }, { id: 1, name: english ? 'compute' : 'cómputo' }, { id: 2, name: 'GPU→CPU' }];
   const labelW = 70;
   const plotW = w - labelW - 8;
   const tMax = seq;
@@ -54,28 +55,29 @@ export default function CopyComputePipeline() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Con un motor de copia, cambia el orden de emisión a «por fases». Después sube r hasta que el cómputo domine, y prueba con dos motores."
+      hint={english ? 'With one copy engine, change the issue order to “By phase”. Then increase r until compute dominates, and try two engines.' : 'Con un motor de copia, cambia el orden de emisión a «por fases». Después sube r hasta que el cómputo domine, y prueba con dos motores.'}
       controls={
         <>
           <Segmented label="Streams" value={String(streams)} options={['1', '2', '4'].map((v) => ({ value: v, label: v }))} onChange={(v) => setStreams(Number(v))} />
-          <Slider label="Trozos (el lote se parte en)" value={chunks} min={1} max={16} step={1} onChange={(v) => setChunks(Math.round(v))} format={(v) => `${Math.round(v)} de ${num(128 / Math.round(v), 1)} MiB`} />
-          <Slider label="r = tiempo del kernel / tiempo de una copia" value={ratio} min={0.1} max={3} step={0.05} onChange={setRatio} format={(v) => v.toFixed(2)} />
+          <Slider label={english ? 'Chunks (batch is split into)' : 'Trozos (el lote se parte en)'} value={chunks} min={1} max={16} step={1} onChange={(v) => setChunks(Math.round(v))} format={(v) => `${Math.round(v)} ${english ? 'of' : 'de'} ${num(128 / Math.round(v), 1)} MiB`} />
+          <Slider label={english ? 'r = kernel time / one copy time' : 'r = tiempo del kernel / tiempo de una copia'} value={ratio} min={0.1} max={3} step={0.05} onChange={setRatio} format={(v) => v.toFixed(2)} />
           <Segmented
-            label="Motores de copia"
+            label={english ? 'Copy engines' : 'Motores de copia'}
             value={String(engines)}
             options={[
-              { value: '1', label: '1 (esta RTX 4060)' },
-              { value: '2', label: '2 (uno por sentido)' },
+              { value: '1', label: english ? '1 (this RTX 4060)' : '1 (esta RTX 4060)' },
+              { value: '2', label: english ? '2 (one per direction)' : '2 (uno por sentido)' },
             ]}
             onChange={(v) => setEngines(Number(v) as 1 | 2)}
           />
           <Segmented
-            label="Orden de emisión"
+            label={english ? 'Issue order' : 'Orden de emisión'}
             value={order}
             options={[
-              { value: 'chunk', label: 'Trozo a trozo' },
-              { value: 'phase', label: 'Por fases' },
+              { value: 'chunk', label: english ? 'Chunk by chunk' : 'Trozo a trozo' },
+              { value: 'phase', label: english ? 'By phase' : 'Por fases' },
             ]}
             onChange={setOrder}
           />
@@ -83,15 +85,15 @@ export default function CopyComputePipeline() {
       }
       readouts={
         <>
-          <Readout label="Tiempo total" value={`${num(sim.makespan, 1)} ms`} emphasis />
-          <Readout label="Sin solapar (copia + kernel + copia)" value={`${num(seq, 1)} ms`} />
-          <Readout label="Aceleración" value={`${num(gain, 2)}×`} />
-          <Readout label={`Cota inferior: ${bottleneck}`} value={`${num(bound, 1)} ms`} />
+          <Readout label={english ? 'Total time' : 'Tiempo total'} value={`${num(sim.makespan, 1)} ms`} emphasis />
+          <Readout label={english ? 'Without overlap (copy + kernel + copy)' : 'Sin solapar (copia + kernel + copia)'} value={`${num(seq, 1)} ms`} />
+          <Readout label={english ? 'Speedup' : 'Aceleración'} value={`${num(gain, 2)}×`} />
+          <Readout label={`${english ? 'Lower bound' : 'Cota inferior'}: ${bottleneck}`} value={`${num(bound, 1)} ms`} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label="Línea temporal de las copias y los kernels de cada trozo en sus motores" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={r2(svgH)} viewBox={`0 0 ${w} ${r2(svgH)}`} role="img" aria-label={english ? 'Timeline of copies and kernels for each chunk on their engines' : 'Línea temporal de las copias y los kernels de cada trozo en sus motores'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {lanes.map((l, i) => (
             <g key={l.id}>
               <text x={labelW - 6} y={r2(top + i * (laneH + 6) + laneH * 0.65)} textAnchor="end" fontSize={10.5} fill="var(--viz-text)">{l.name}</text>
@@ -113,7 +115,7 @@ export default function CopyComputePipeline() {
           })}
           <line x1={xs(sim.makespan)} x2={xs(sim.makespan)} y1={top - 4} y2={r2(top + lanes.length * (laneH + 6))} stroke="var(--ink)" strokeWidth={1.5} strokeDasharray="4 3" />
           {/* referencia: sin solapamiento */}
-          <text x={labelW - 6} y={r2(seqY + laneH * 0.65)} textAnchor="end" fontSize={10.5} fill="var(--viz-text)">en serie</text>
+          <text x={labelW - 6} y={r2(seqY + laneH * 0.65)} textAnchor="end" fontSize={10.5} fill="var(--viz-text)">{english ? 'serial' : 'en serie'}</text>
           <rect x={xs(0)} y={seqY} width={r2(xs(T_COPY) - xs(0))} height={laneH} fill={COLOR.h2d} opacity={0.75} />
           <rect x={xs(T_COPY)} y={seqY} width={r2(xs(T_COPY + tK) - xs(T_COPY))} height={laneH} fill={COLOR.k} opacity={0.75} />
           <rect x={xs(T_COPY + tK)} y={seqY} width={r2(xs(seq) - xs(T_COPY + tK))} height={laneH} fill={COLOR.d2h} opacity={0.75} />
@@ -129,15 +131,24 @@ export default function CopyComputePipeline() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'copia CPU→GPU', color: COLOR.h2d, kind: 'area' },
+            { label: english ? 'CPU→GPU copy' : 'copia CPU→GPU', color: COLOR.h2d, kind: 'area' },
             { label: 'kernel', color: COLOR.k, kind: 'area' },
-            { label: 'copia GPU→CPU', color: COLOR.d2h, kind: 'area' },
-            { label: 'fin (el número es el trozo; la intensidad, el stream)', color: 'var(--ink)', kind: 'dash' },
+            { label: english ? 'GPU→CPU copy' : 'copia GPU→CPU', color: COLOR.d2h, kind: 'area' },
+            { label: english ? 'end (number is chunk; intensity is stream)' : 'fin (el número es el trozo; la intensidad, el stream)', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>
       <Callout tone={gain > 1.15 ? 'good' : 'warn'}>
-        {streams === 1
+        {english ? streams === 1
+          ? 'With one stream, each operation waits for the previous one: no overlap is possible, regardless of how many chunks you use.'
+          : gain <= 1.05
+            ? engines === 1 && order === 'chunk'
+              ? 'False dependency: in the only copy queue, the return copy of chunk 0 waits for its kernel, and the upload of chunk 1 waits behind it. Everything runs in series.'
+              : 'There is almost no gain: check the issue order and engines.'
+            : sim.makespan < 1.1 * bound
+              ? `Near the bound: ${bottleneck} dominates. More streams cannot reduce it below ${num(bound, 1)} ms.`
+              : `Overlap saves ${num(seq - sim.makespan, 1)} ms, but gaps remain: filling and draining the pipeline cost one chunk each; try more chunks.`
+        : streams === 1
           ? 'Con un solo stream cada operación espera a la anterior: no hay solapamiento posible, da igual cuántos trozos hagas.'
           : gain <= 1.05
             ? engines === 1 && order === 'chunk'

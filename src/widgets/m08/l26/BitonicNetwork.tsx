@@ -31,7 +31,8 @@ const DEFAULT_BITS: Record<number, number[]> = {
   16: [1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0],
 };
 
-export default function BitonicNetwork() {
+export default function BitonicNetwork({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [n, setN] = useState<8 | 16>(8);
   const [mode, setMode] = useState<'bits' | 'ints'>('bits');
   const [bits, setBits] = useState<number[]>(DEFAULT_BITS[8]);
@@ -104,9 +105,14 @@ export default function BitonicNetwork() {
         tone: 'info',
         text: `La red completa ordena las $2^{${n}} = ${2 ** n}$ entradas de ceros y unos; por el principio 0-1, ordena cualquier entrada. Haz clic en un comparador para romperlo.`,
       };
+  const msgEn = broken.size
+    ? zo.fails ? `With ${broken.size} broken comparator(s), ${zo.fails} of the $2^{${n}}$ zero–one inputs come out unsorted${permFails ? '' : ', although all 200 random test permutations pass'}. Load the counterexample.`
+      : 'The breakages are harmless: the network still sorts all $2^n$ zero–one inputs and, by the zero–one principle, every input.'
+    : `The complete network sorts all $2^{${n}} = ${2 ** n}$ zero–one inputs; by the zero–one principle it sorts every input. Click a comparator to break it.`;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setN(8);
         setMode('bits');
@@ -116,11 +122,11 @@ export default function BitonicNetwork() {
         stepper.setPlaying(false);
         stepper.setStep(S);
       }}
-      hint="Haz clic en las entradas para cambiar sus bits y en un comparador para romperlo o repararlo."
+      hint={en ? 'Click the inputs to change their bits and a comparator to break or repair it.' : 'Haz clic en las entradas para cambiar sus bits y en un comparador para romperlo o repararlo.'}
       controls={
         <>
           <Segmented<'8' | '16'>
-            label="Cables n"
+            label={en ? 'Wires n' : 'Cables n'}
             value={String(n) as '8' | '16'}
             options={[
               { value: '8', label: '8' },
@@ -135,11 +141,11 @@ export default function BitonicNetwork() {
             }}
           />
           <Segmented<'bits' | 'ints'>
-            label="Entradas"
+            label={en ? 'Inputs' : 'Entradas'}
             value={mode}
             options={[
-              { value: 'bits', label: 'Ceros y unos' },
-              { value: 'ints', label: 'Permutación' },
+              { value: 'bits', label: en ? 'Zeros and ones' : 'Ceros y unos' },
+              { value: 'ints', label: en ? 'Permutation' : 'Permutación' },
             ]}
             onChange={setMode}
           />
@@ -153,7 +159,7 @@ export default function BitonicNetwork() {
                 setSeed((x) => x + 1);
               }}
             >
-              Entrada aleatoria
+              {en ? 'Random input' : 'Entrada aleatoria'}
             </Button>
             {zo.first && (
               <Button
@@ -164,29 +170,29 @@ export default function BitonicNetwork() {
                   stepper.setStep(S);
                 }}
               >
-                Cargar contraejemplo
+                {en ? 'Load counterexample' : 'Cargar contraejemplo'}
               </Button>
             )}
-            {broken.size > 0 && <Button onClick={() => setBroken(new Set())}>Reparar todo</Button>}
+            {broken.size > 0 && <Button onClick={() => setBroken(new Set())}>{en ? 'Repair all' : 'Reparar todo'}</Button>}
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Comparadores activos" value={`${net.comps.length - broken.size} de ${net.comps.length}`} />
-          <Readout label="Etapas (profundidad)" value={String(S)} />
-          <Readout label="Salida ordenada" value={sorted ? 'sí' : 'no'} emphasis color={sorted ? 'var(--viz-3)' : 'var(--viz-8)'} />
-          <Readout label="Entradas 0-1 bien ordenadas" value={`${2 ** n - zo.fails} de ${2 ** n}`} />
-          <Readout label="Permutaciones aleatorias mal ordenadas" value={`${permFails} de 200`} />
+          <Readout label={en ? 'Active comparators' : 'Comparadores activos'} value={`${net.comps.length - broken.size} ${en ? 'of' : 'de'} ${net.comps.length}`} />
+          <Readout label={en ? 'Stages (depth)' : 'Etapas (profundidad)'} value={String(S)} />
+          <Readout label={en ? 'Sorted output' : 'Salida ordenada'} value={sorted ? (en ? 'yes' : 'sí') : 'no'} emphasis color={sorted ? 'var(--viz-3)' : 'var(--viz-8)'} />
+          <Readout label={en ? 'Correctly sorted 0–1 inputs' : 'Entradas 0-1 bien ordenadas'} value={`${2 ** n - zo.fails} ${en ? 'of' : 'de'} ${2 ** n}`} />
+          <Readout label={en ? 'Unsorted random permutations' : 'Permutaciones aleatorias mal ordenadas'} value={`${permFails} ${en ? 'of' : 'de'} 200`} />
           <Callout tone={msg.tone}>
-            <RichText text={msg.text} />
+            <RichText text={en ? msgEn : msg.text} />
           </Callout>
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <Player stepper={stepper} label={(k) => `etapa ${k} de ${S}`} />
-        <svg width={W} height={H} role="img" aria-label="Red de ordenación bitónica con los valores que fluyen por los cables" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+        <Player locale={locale} stepper={stepper} label={(k) => en ? `stage ${k} of ${S}` : `etapa ${k} de ${S}`} />
+        <svg width={W} height={H} role="img" aria-label={en ? 'Bitonic sorting network with values flowing through the wires' : 'Red de ordenación bitónica con los valores que fluyen por los cables'} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
           {/* fases de fusión: bloques de tamaño k */}
           {Array.from(new Set(net.stages.map((st) => st.k))).map((k, pi) => {
             const idx = net.stages.map((st, i) => (st.k === k ? i : -1)).filter((i) => i >= 0);
@@ -196,13 +202,13 @@ export default function BitonicNetwork() {
               <g key={`ph${k}`}>
                 <rect x={px(x0)} y={top - 20} width={px(x1 - x0)} height={px(H - top + 16)} rx={5} fill={pi % 2 ? 'var(--surface-2)' : 'var(--surface-sunken)'} opacity={0.7} />
                 <text x={px((x0 + x1) / 2)} y={top - 9} textAnchor="middle" style={{ ...txt, fontSize: 10, fill: 'var(--ink-3)' }}>
-                  {x1 - x0 > 34 ? `de ${k}` : String(k)}
+                  {x1 - x0 > 34 ? `${en ? 'of' : 'de'} ${k}` : String(k)}
                 </text>
               </g>
             );
           })}
           <text x={px(stageX[0] - 0.55 * unit - 4)} y={top - 9} textAnchor="end" style={{ ...txt, fontSize: 9, fill: 'var(--ink-3)' }}>
-            bloques
+            {en ? 'blocks' : 'bloques'}
           </text>
           {/* cables */}
           {Array.from({ length: n }, (_, w) => {
@@ -280,9 +286,9 @@ export default function BitonicNetwork() {
         </svg>
         <Legend
           items={[
-            { label: 'comparador ascendente (mínimo arriba)', color: C_ASC, kind: 'line' },
-            { label: 'descendente (máximo arriba)', color: C_DESC, kind: 'line' },
-            ...(mode === 'bits' ? [{ label: 'cable que lleva un 1', color: C_ONE, kind: 'line' as const }] : []),
+            { label: en ? 'ascending comparator (minimum above)' : 'comparador ascendente (mínimo arriba)', color: C_ASC, kind: 'line' },
+            { label: en ? 'descending (maximum above)' : 'descendente (máximo arriba)', color: C_DESC, kind: 'line' },
+            ...(mode === 'bits' ? [{ label: en ? 'wire carrying a 1' : 'cable que lleva un 1', color: C_ONE, kind: 'line' as const }] : []),
           ]}
         />
       </div>

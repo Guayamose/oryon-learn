@@ -22,6 +22,8 @@ import {
 } from '@/widgets/kit';
 import { Scene3D, Arrow3D, PlaneSpan, Label3D } from '@/widgets/kit/Scene3D';
 import { gramSchmidt3, makeArith, orthLoss3, angleDeg3, add3, sub3, scale3, norm3, fmtSci, useElementWidth, useMounted, type GSVariant } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Gram-Schmidt paso a paso en R³.
@@ -66,6 +68,27 @@ const STEP_LABELS = [
   '$\\vb{q}_2 = \\vb{v}_2 / r_{22}$',
   'Sombra de $\\vb{a}_3$ sobre el plano de $\\vb{q}_1, \\vb{q}_2$',
   'Resto $\\vb{v}_3 = \\vb{a}_3 - r_{13}\\vb{q}_1 - r_{23}\\vb{q}_2$',
+  '$\\vb{q}_3 = \\vb{v}_3 / r_{33}$',
+];
+
+const STEP_NOTES_EN = [
+  String.raw`The columns of $\mat{A}$. $\mat{R}$ will fill up one column at a time.`,
+  String.raw`$r_{11} = \norm{\vb{a}_1}$: the first column is only normalized.`,
+  String.raw`$r_{12} = \vb{q}_1\T\vb{a}_2$ is the signed length of the shadow of $\vb{a}_2$ on the line of $\vb{q}_1$.`,
+  String.raw`What remains is perpendicular to $\vb{q}_1$. Its length $r_{22}$ is the distance from $\vb{a}_2$ to that line.`,
+  String.raw`Normalizing the remainder gives the second basis vector.`,
+  String.raw`$r_{13} = \vb{q}_1\T\vb{a}_3$ and $r_{23} = \vb{q}_2\T\vb{a}_3$: the shadow of $\vb{a}_3$ on the plane is $r_{13}\vb{q}_1 + r_{23}\vb{q}_2$ (gray arrow).`,
+  String.raw`$r_{33} = \norm{\vb{v}_3}$ is the height of $\vb{a}_3$ above the plane of $\vb{a}_1, \vb{a}_2$.`,
+  String.raw`Complete orthonormal basis: $\mat{A} = \mat{Q}\mat{R}$.`,
+];
+const STEP_LABELS_EN = [
+  'Starting vectors',
+  '$\\vb{q}_1 = \\vb{a}_1 / r_{11}$',
+  'Shadow of $\\vb{a}_2$ on $\\vb{q}_1$',
+  'Remainder $\\vb{v}_2 = \\vb{a}_2 - r_{12}\\vb{q}_1$',
+  '$\\vb{q}_2 = \\vb{v}_2 / r_{22}$',
+  'Shadow of $\\vb{a}_3$ on the plane of $\\vb{q}_1, \\vb{q}_2$',
+  'Remainder $\\vb{v}_3 = \\vb{a}_3 - r_{13}\\vb{q}_1 - r_{23}\\vb{q}_2$',
   '$\\vb{q}_3 = \\vb{v}_3 / r_{33}$',
 ];
 
@@ -186,12 +209,14 @@ const CAM_NARROW: { position: Vec3; target: Vec3 } = { position: [5.9, -4.6, 3.5
  * Interactivo de m02-l09: Gram-Schmidt clásico y modificado, paso a paso, sobre tres vectores arrastrables de R³,
  * en doble precisión o con una aritmética de 3 cifras que hace visible la pérdida de ortogonalidad.
  */
-export default function GramSchmidt3D() {
+export default function GramSchmidt3D({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
   const mounted = useMounted();
-  return mounted ? <GS /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <GS locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function GS() {
+function GS({ locale }: { locale: Locale }) {
+  const english = locale === 'en';
   const t = useThemeTokens();
   const [sceneRef, sceneW] = useElementWidth<HTMLDivElement>();
   const narrow = sceneW < 520;
@@ -253,35 +278,36 @@ function GS() {
 
   const status = (() => {
     if (bd !== null && step >= [1, 4, 7][bd])
-      return { tone: 'warn' as const, text: `El resto $\\vb{v}_${bd + 1}$ es exactamente cero en esta aritmética: $\\vb{a}_${bd + 1}$ es (numéricamente) combinación de los anteriores y no hay $\\vb{q}_${bd + 1}$.` };
+      return { tone: 'warn' as const, text: english ? `The remainder $\\vb{v}_${bd + 1}$ is exactly zero in this arithmetic: $\\vb{a}_${bd + 1}$ is (numerically) a combination of the previous vectors, and there is no $\\vb{q}_${bd + 1}$.` : `El resto $\\vb{v}_${bd + 1}$ es exactamente cero en esta aritmética: $\\vb{a}_${bd + 1}$ es (numéricamente) combinación de los anteriores y no hay $\\vb{q}_${bd + 1}$.` };
     if (step >= 7 && prec === '3' && loss > 0.05)
       return {
         tone: 'warn' as const,
-        text: `Con 3 cifras, el $\\vb{q}_3$ calculado se desvía ${q3dev.toFixed(1)}° del exacto y $\\max_{i \\neq j}\\abs{\\vb{q}_i\\T\\vb{q}_j} = ${loss.toFixed(3)}$. ${variant === 'cgs' ? 'Cambia a «Modificado» y compara.' : 'El modificado conserva bastante mejor la ortogonalidad.'}`,
+        text: english ? `With 3 digits, the computed $\\vb{q}_3$ deviates ${q3dev.toFixed(1)}° from the exact one and $\\max_{i \\neq j}\\abs{\\vb{q}_i\\T\\vb{q}_j} = ${loss.toFixed(3)}$. ${variant === 'cgs' ? 'Switch to “Modified” and compare.' : 'The modified method preserves orthogonality much better.'}` : `Con 3 cifras, el $\\vb{q}_3$ calculado se desvía ${q3dev.toFixed(1)}° del exacto y $\\max_{i \\neq j}\\abs{\\vb{q}_i\\T\\vb{q}_j} = ${loss.toFixed(3)}$. ${variant === 'cgs' ? 'Cambia a «Modificado» y compara.' : 'El modificado conserva bastante mejor la ortogonalidad.'}`,
       };
     const s3 = survive(2);
     const s2 = survive(1);
     if (step >= 6 && Number.isFinite(s3) && s3 < 0.15)
-      return { tone: 'warn' as const, text: `Solo sobrevive el ${(100 * s3).toFixed(1)} % de $\\vb{a}_3$: $\\vb{v}_3$ es la diferencia de dos vectores casi iguales y hereda los errores de ambos (cancelación).` };
+      return { tone: 'warn' as const, text: english ? `Only ${(100 * s3).toFixed(1)} % of $\\vb{a}_3$ survives: $\\vb{v}_3$ is the difference of two nearly equal vectors and inherits both errors (cancellation).` : `Solo sobrevive el ${(100 * s3).toFixed(1)} % de $\\vb{a}_3$: $\\vb{v}_3$ es la diferencia de dos vectores casi iguales y hereda los errores de ambos (cancelación).` };
     if (step >= 3 && Number.isFinite(s2) && s2 < 0.15)
-      return { tone: 'warn' as const, text: `Solo sobrevive el ${(100 * s2).toFixed(1)} % de $\\vb{a}_2$: la resta cancela casi todas las cifras.` };
-    if (step >= 7) return { tone: 'good' as const, text: 'Base ortonormal: $\\vb{q}_1, \\vb{q}_2, \\vb{q}_3$ son unitarios y perpendiculares, y $\\spn\\{\\vb{q}_1, \\dots, \\vb{q}_k\\} = \\spn\\{\\vb{a}_1, \\dots, \\vb{a}_k\\}$ para cada $k$.' };
-    return { tone: 'info' as const, text: 'Cada paso resta a $\\vb{a}_k$ su sombra sobre lo ya construido y normaliza lo que queda.' };
+      return { tone: 'warn' as const, text: english ? `Only ${(100 * s2).toFixed(1)} % of $\\vb{a}_2$ survives: subtraction cancels almost all digits.` : `Solo sobrevive el ${(100 * s2).toFixed(1)} % de $\\vb{a}_2$: la resta cancela casi todas las cifras.` };
+    if (step >= 7) return { tone: 'good' as const, text: english ? 'Orthonormal basis: $\\vb{q}_1, \\vb{q}_2, \\vb{q}_3$ are unit and perpendicular, and $\\spn\\{\\vb{q}_1, \\dots, \\vb{q}_k\\} = \\spn\\{\\vb{a}_1, \\dots, \\vb{a}_k\\}$ for each $k$.' : 'Base ortonormal: $\\vb{q}_1, \\vb{q}_2, \\vb{q}_3$ son unitarios y perpendiculares, y $\\spn\\{\\vb{q}_1, \\dots, \\vb{q}_k\\} = \\spn\\{\\vb{a}_1, \\dots, \\vb{a}_k\\}$ para cada $k$.' };
+    return { tone: 'info' as const, text: english ? 'Each step subtracts from $\\vb{a}_k$ its shadow on what has already been built and normalizes the remainder.' : 'Cada paso resta a $\\vb{a}_k$ su sombra sobre lo ya construido y normaliza lo que queda.' };
   })();
 
   const legend = [
-    { label: '$\\vb{a}_k$ (finos)', color: 'var(--ink-3)', kind: 'arrow' as const },
-    { label: '$\\vb{q}_k$ (gruesos, unitarios)', color: 'var(--ink)', kind: 'arrow' as const },
-    { label: 'sombra que se resta', color: 'var(--ink-2)', kind: 'dash' as const },
-    ...(step >= 5 && step <= 6 ? [{ label: 'plano de $\\vb{q}_1, \\vb{q}_2$', color: 'var(--viz-1)', kind: 'area' as const }] : []),
-    ...(showGhost ? [{ label: '$\\vb{q}_3$ exacto', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+    { label: english ? '$\\vb{a}_k$ (thin)' : '$\\vb{a}_k$ (finos)', color: 'var(--ink-3)', kind: 'arrow' as const },
+    { label: english ? '$\\vb{q}_k$ (thick, unit)' : '$\\vb{q}_k$ (gruesos, unitarios)', color: 'var(--ink)', kind: 'arrow' as const },
+    { label: english ? 'shadow being subtracted' : 'sombra que se resta', color: 'var(--ink-2)', kind: 'dash' as const },
+    ...(step >= 5 && step <= 6 ? [{ label: english ? 'plane of $\\vb{q}_1, \\vb{q}_2$' : 'plano de $\\vb{q}_1, \\vb{q}_2$', color: 'var(--viz-1)', kind: 'area' as const }] : []),
+    ...(showGhost ? [{ label: english ? 'exact $\\vb{q}_3$' : '$\\vb{q}_3$ exacto', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
   ];
 
   const svOrNaN = (k: number) => (step >= [1, 3, 6][k] && Number.isFinite(survive(k)) ? `${(100 * survive(k)).toFixed(prec === '3' ? 1 : 2)} %` : '·');
 
   return (
     <Widget
-      hint="Pulsa reproducir o avanza paso a paso. Arrastra las puntas de los vectores; Ctrl + rueda acerca la escena."
+      locale={locale}
+      hint={english ? 'Press play or advance step by step. Drag the vector tips; Ctrl + wheel zooms the scene.' : 'Pulsa reproducir o avanza paso a paso. Arrastra las puntas de los vectores; Ctrl + rueda acerca la escena.'}
       onReset={() => {
         setVs(PRESETS[0].vs);
         setPreset(PRESETS[0].name);
@@ -291,24 +317,24 @@ function GS() {
       }}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `paso ${s}/7`} />
-          <Segmented label="Variante" value={variant} onChange={setVariant} options={[{ value: 'cgs', label: 'Clásico' }, { value: 'mgs', label: 'Modificado' }]} />
-          <Segmented label="Aritmética" value={prec} onChange={setPrec} options={[{ value: 'd', label: 'Doble' }, { value: '3', label: '3 cifras' }]} />
+          <Player stepper={stepper} label={(s) => `${english ? 'step' : 'paso'} ${s}/7`} />
+          <Segmented label={english ? 'Variant' : 'Variante'} value={variant} onChange={setVariant} options={[{ value: 'cgs', label: english ? 'Classical' : 'Clásico' }, { value: 'mgs', label: english ? 'Modified' : 'Modificado' }]} />
+          <Segmented label={english ? 'Arithmetic' : 'Aritmética'} value={prec} onChange={setPrec} options={[{ value: 'd', label: english ? 'Double' : 'Doble' }, { value: '3', label: english ? '3 digits' : '3 cifras' }]} />
           <Select
-            label="Vectores de ejemplo"
+            label={english ? 'Example vectors' : 'Vectores de ejemplo'}
             value={preset}
             onChange={(v) => {
               setPreset(v);
               const p = PRESETS.find((pp) => pp.name === v);
               if (p) setVs(p.vs);
             }}
-            options={[...PRESETS.map((p) => ({ value: p.name, label: p.name })), ...(preset === CUSTOM ? [{ value: CUSTOM, label: CUSTOM }] : [])]}
+            options={[...PRESETS.map((p, i) => ({ value: p.name, label: english ? ['Well separated', 'Nearly coplanar', 'Nearly parallel'][i] : p.name })), ...(preset === CUSTOM ? [{ value: CUSTOM, label: english ? 'Custom' : CUSTOM }] : [])]}
           />
           <details className="l09-coords" style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Editar coordenadas (también con el teclado)</summary>
+            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>{english ? 'Edit coordinates (keyboard accessible)' : 'Editar coordenadas (también con el teclado)'}</summary>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-3)', marginTop: 'var(--s-3)' }}>
               <Segmented
-                label="Vector que editas"
+                label={english ? 'Vector to edit' : 'Vector que editas'}
                 value={String(sel)}
                 onChange={(v) => setSel(Number(v))}
                 options={NAMES_A.map((n, i) => ({ value: String(i), label: `$\\textcolor{${t.viz[VIZ_IDX[i]]}}{${n}}$` }))}
@@ -322,13 +348,13 @@ function GS() {
       }
       readouts={
         <>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600 }}>Lo que sobrevive a la resta</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600 }}>{english ? 'What survives subtraction' : 'Lo que sobrevive a la resta'}</div>
           <Readout label="$r_{22}/\norm{\vb{a}_2}$" value={svOrNaN(1)} emphasis={step >= 3 && survive(1) < 0.15} />
           <Readout label="$r_{33}/\norm{\vb{a}_3}$" value={svOrNaN(2)} emphasis={step >= 6 && survive(2) < 0.15} />
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600 }}>Ortogonalidad de lo calculado</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600 }}>{english ? 'Orthogonality of the computed vectors' : 'Ortogonalidad de lo calculado'}</div>
           <Readout label="$\max_{i \neq j}\abs{\vb{q}_i\T\vb{q}_j}$" value={qShown >= 2 ? fmtSci(loss, 1, [1e-3, 10]) : '·'} emphasis={loss > 0.01} />
           {prec === '3' && step >= 4 && Number.isFinite(q2dev) && (
-            <Readout label="Desvío de $\vb{q}_2$, $\vb{q}_3$" value={`${q2dev.toFixed(1)}°, ${step >= 7 && Number.isFinite(q3dev) ? `${q3dev.toFixed(1)}°` : '·'}`} />
+            <Readout label={english ? 'Deviation of $\\vb{q}_2$, $\\vb{q}_3$' : 'Desvío de $\\vb{q}_2$, $\\vb{q}_3$'} value={`${q2dev.toFixed(1)}°, ${step >= 7 && Number.isFinite(q3dev) ? `${q3dev.toFixed(1)}°` : '·'}`} />
           )}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
@@ -340,7 +366,7 @@ function GS() {
         <Legend items={legend} />
       </div>
       <div ref={sceneRef}>
-        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 360 : 460} extent={2} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel="Gram-Schmidt en R3: vectores, sombras y base ortonormal">
+        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 360 : 460} extent={2} camera={narrow ? CAM_NARROW.position : CAM_WIDE.position} ariaLabel={english ? 'Gram-Schmidt in R3: vectors, shadows, and orthonormal basis' : 'Gram-Schmidt en R3: vectores, sombras y base ortonormal'}>
           <WheelZoomWithModifier />
           <OrbitTarget target={narrow ? CAM_NARROW.target : CAM_WIDE.target} />
           {/* vectores de partida: llenos hasta que se usan, atenuados después */}
@@ -385,16 +411,16 @@ function GS() {
           {showGhost && exact.q[2] && (
             <group>
               <DashedArrow from={[0, 0, 0]} to={exact.q[2]} color={t.ink2} width={2} />
-              <Label3D at={scale3(exact.q[2], 1.55)} tex="\vb{q}_3^{\text{exacto}}" color={t.ink2} />
+              <Label3D at={scale3(exact.q[2], 1.55)} tex={english ? '\\vb{q}_3^{\\text{exact}}' : '\\vb{q}_3^{\\text{exacto}}'} color={t.ink2} />
             </group>
           )}
         </Scene3D>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--s-2) var(--s-4)', padding: 'var(--s-2) var(--s-2) 0', borderTop: '1px solid var(--line)', marginTop: 'var(--s-2)' }}>
         <div style={{ flex: '1 1 14rem', fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--ink)' }}>
-          <RichText text={`Paso ${step}. ${STEP_LABELS[step]}`} />
+          <RichText text={`${english ? 'Step' : 'Paso'} ${step}. ${(english ? STEP_LABELS_EN : STEP_LABELS)[step]}`} />
           <div style={{ fontWeight: 400, color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: 4 }}>
-            <RichText text={STEP_NOTES[step]} />
+            <RichText text={(english ? STEP_NOTES_EN : STEP_NOTES)[step]} />
           </div>
         </div>
         <div style={{ flex: '0 1 auto' }}>

@@ -16,7 +16,8 @@ import { skewedArc } from './data';
 const N = 150;
 const EPS = 0.05;
 
-export default function AlphaDensity() {
+export default function AlphaDensity({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [alpha, setAlpha] = useState(0);
@@ -57,10 +58,10 @@ export default function AlphaDensity() {
 
   const msg =
     beta < 0.05
-      ? 'Con muestreo uniforme todas las α dan la misma autofunción: no hay densidad que corregir.'
+      ? (en ? 'With uniform sampling all α give the same eigenfunction: no density correction is needed.' : 'Con muestreo uniforme todas las α dan la misma autofunción: no hay densidad que corregir.')
       : alpha > 0.95
-        ? `Con $\\alpha = 1$ la primera autofunción coincide con $\\cos(\\pi s)$ (error máximo ${num(res.err, 3)}) aunque la densidad varíe un factor ${num(Math.exp(beta), 1)}: el operador límite es el de Laplace-Beltrami y solo ve la geometría.`
-        : `Con $\\alpha = ${num(alpha, 2)}$ el operador límite tiene una deriva $2(1 - \\alpha)\\langle\\nabla\\log q, \\nabla f\\rangle$: la autofunción casi no varía en la zona densa y concentra su variación en la escasa (error máximo ${num(res.err, 3)}). Sube $\\alpha$ hasta 1.`;
+        ? (en ? `With $\\alpha = 1$ the first eigenfunction matches $\\cos(\\pi s)$ (maximum error ${num(res.err, 3)}) even though density varies by a factor of ${num(Math.exp(beta), 1)}: the limiting operator is Laplace–Beltrami and sees only geometry.` : `Con $\\alpha = 1$ la primera autofunción coincide con $\\cos(\\pi s)$ (error máximo ${num(res.err, 3)}) aunque la densidad varíe un factor ${num(Math.exp(beta), 1)}: el operador límite es el de Laplace-Beltrami y solo ve la geometría.`)
+        : (en ? `With $\\alpha = ${num(alpha, 2)}$ the limiting operator has drift $2(1 - \\alpha)\\langle\\nabla\\log q, \\nabla f\\rangle$: la autofunción casi no varía en la zona densa y concentra su variación en la escasa (maximum error ${num(res.err, 3)} ). Increase $\\alpha$ to 1.` : `Con $\\alpha = ${num(alpha, 2)}$ el operador límite tiene una deriva $2(1 - \\alpha)\\langle\\nabla\\log q, \\nabla f\\rangle$: la autofunción casi no varía en la zona densa y concentra su variación en la escasa (error máximo ${num(res.err, 3)}). Sube $\\alpha$ hasta 1.`);
 
   return (
     <Widget
@@ -68,19 +69,19 @@ export default function AlphaDensity() {
         setAlpha(0);
         setBeta(3);
       }}
-      hint="Sube α de 0 a 1 con la densidad sesgada; después pon β = 0."
+      hint={en ? "Increase α from 0 to 1 with biased density; then set β = 0." : "Sube α de 0 a 1 con la densidad sesgada; después pon β = 0."}
       controls={
         <>
-          <Slider label="Normalización $\alpha$" value={alpha} min={0} max={1} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} color="var(--viz-2)" />
-          <Slider label="Sesgo de la densidad $\beta$" value={beta} min={0} max={4.5} step={0.1} onChange={setBeta} format={(v) => num(v, 1)} />
+          <Slider label={en ? "Normalization $\\alpha$" : "Normalización $\\alpha$"} value={alpha} min={0} max={1} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} color="var(--viz-2)" />
+          <Slider label={en ? "Density bias $\\beta$" : "Sesgo de la densidad $\\beta$"} value={beta} min={0} max={4.5} step={0.1} onChange={setBeta} format={(v) => num(v, 1)} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={String.raw`\mathcal{L}_\alpha f = \Delta f + ${num(2 * (1 - alpha), 2)}\,\langle \nabla \log q, \nabla f \rangle`} />
-          <Readout label="Error máximo frente a $\cos(\pi s)$" value={num(res.err, 3)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Maximum error versus $\\cos(\\pi s)$" : "Error máximo frente a $\\cos(\\pi s)$"} value={num(res.err, 3)} color="var(--viz-2)" emphasis />
           <Readout label="$|\rho(\psi_1, \cos \pi s)|$" value={num(res.rho, 4)} />
-          <Readout label="Densidad en $s = 0$ frente a $s = 1$" value={`${num(Math.exp(beta), 1)} : 1`} />
+          <Readout label={en ? "Density at $s = 0$ versus $s = 1$" : "Densidad en $s = 0$ frente a $s = 1$"} value={`${num(Math.exp(beta), 1)} : 1`} />
           <Readout label="$\lambda_1$" value={num(res.lam, 4)} />
           <Callout tone={alpha > 0.95 || beta < 0.05 ? 'good' : 'info'}>
             <RichText text={msg} />
@@ -91,9 +92,9 @@ export default function AlphaDensity() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${W1}fr) minmax(0, ${W2}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Muestra sobre el arco, coloreada por $\psi_1$" />
+            <RichText text={en ? "Sample on the arc, colored by $\\psi_1$" : "Muestra sobre el arco, coloreada por $\\psi_1$"} />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label="Puntos sobre un arco con densidad variable" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label={en ? "Points on an arc with variable density" : "Puntos sobre un arco con densidad variable"} style={{ display: 'block', maxWidth: '100%' }}>
             {data.X.map((p, i) => (
               <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={3.2} fill={diverging(res.fitPsi[i], 1)} stroke="var(--ink-3)" strokeWidth={0.5} />
             ))}
@@ -107,9 +108,9 @@ export default function AlphaDensity() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$a\,\psi_1(s)$ frente a la autofunción de Laplace-Beltrami $\cos(\pi s)$" />
+            <RichText text={en ? "$a\\,\\psi_1(s)$ versus Laplace–Beltrami eigenfunction $\\cos(\\pi s)$" : "$a\\,\\psi_1(s)$ frente a la autofunción de Laplace-Beltrami $\\cos(\\pi s)$"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H}`} width={W2} height={H} role="img" aria-label="Primera coordenada de difusión frente a la abscisa de arco" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H}`} width={W2} height={H} role="img" aria-label={en ? "First diffusion coordinate versus arc position" : "Primera coordenada de difusión frente a la abscisa de arco"} style={{ display: 'block', maxWidth: '100%' }}>
             {linearTicks(-1, 1, 4).map((tk) => (
               <g key={tk.v}>
                 <line x1={mg.l} x2={W2 - mg.r} y1={cy(tk.v)} y2={cy(tk.v)} stroke="var(--viz-grid)" />
@@ -134,8 +135,8 @@ export default function AlphaDensity() {
       </div>
       <Legend
         items={[
-          { label: '$a\\,\\psi_1$ calculada (un punto de cada tres)', color: 'var(--viz-2)', kind: 'line' },
-          { label: '$\\cos(\\pi s)$, límite con $\\alpha = 1$', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'computed $a\\,\\psi_1$ (one point in three)' : '$a\\,\\psi_1$ calculada (un punto de cada tres)'), color: 'var(--viz-2)', kind: 'line' },
+          { label: (en ? '$\\cos(\\pi s)$, limit with $\\alpha = 1$' : '$\\cos(\\pi s)$, límite con $\\alpha = 1$'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

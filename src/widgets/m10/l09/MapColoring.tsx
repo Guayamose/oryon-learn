@@ -87,7 +87,10 @@ function layoutTree(tree: TreeNode[]) {
   return { xs, slots: Math.max(1, slot), roots };
 }
 
-export default function MapColoring() {
+export default function MapColoring({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const colorName = (i: number) => tr(COLOR_NAMES[i], ['blue', 'red', 'green', 'yellow'][i]);
+  const globalsEn: Record<string, string> = {};
   const [which, setWhich] = useState<'aus' | 'rand'>('aus');
   const [nReg, setNReg] = useState(30);
   const [seed, setSeed] = useState(1);
@@ -188,13 +191,13 @@ export default function MapColoring() {
     );
   }
 
-  const statusText = (r: ReturnType<typeof solve>) => (r.status === 'sol' ? `${r.nodes} nodos, ${r.backtracks} retrocesos` : r.status === 'unsat' ? `sin solución (${r.nodes} nodos)` : `más de ${MAX_NODES.toLocaleString('es-ES')} nodos`);
+  const statusText = (r: ReturnType<typeof solve>) => (r.status === 'sol' ? (locale === 'en' ? `${r.nodes} nodes, ${r.backtracks} backtracks` : `${r.nodes} nodos, ${r.backtracks} retrocesos`) : r.status === 'unsat' ? (locale === 'en' ? `no solution (${r.nodes} nodes)` : `sin solución (${r.nodes} nodos)`) : (locale === 'en' ? `more than ${MAX_NODES.toLocaleString('es-ES')} nodes` : `más de ${MAX_NODES.toLocaleString('es-ES')} nodos`));
   const curText = curNode
-    ? `Nodo ${step + 1}: ${map.names[curNode.x]} = ${COLOR_NAMES[curNode.a]} (profundidad ${curNode.depth + 1}).${curNode.wipe ? ' La inferencia vacía un dominio: se deshace al instante.' : curNode.fail ? ' Ningún valor de las variables siguientes funciona: se deshace.' : ''}`
+    ? (locale === 'en' ? `Node ${step + 1}: ${map.names[curNode.x]} = ${colorName(curNode.a)} (depth ${curNode.depth + 1}).${curNode.wipe ? ' Inference empties a domain: backtrack immediately.' : curNode.fail ? ' No value of the following variables works: backtrack.' : ''}` : `Nodo ${step + 1}: ${map.names[curNode.x]} = ${colorName(curNode.a)} (profundidad ${curNode.depth + 1}).${curNode.wipe ? ' La inferencia vacía un dominio: se deshace al instante.' : curNode.fail ? ' Ningún valor de las variables siguientes funciona: se deshace.' : ''}`)
     : '';
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setWhich('aus');
@@ -206,11 +209,11 @@ export default function MapColoring() {
         setLcv(false);
         setInf('none');
       }}
-      hint="Activa las heurísticas una a una y compara los contadores; recorre el árbol con el reproductor."
+      hint={tr("Activa las heurísticas una a una y compara los contadores; recorre el árbol con el reproductor.", "Enable heuristics one by one and compare counts; use the player to traverse the tree.")}
       controls={
         <>
           <Segmented<'aus' | 'rand'>
-            label="Mapa"
+            label={tr("Mapa", "Map")}
             value={which}
             onChange={(w) => {
               setWhich(w);
@@ -218,21 +221,21 @@ export default function MapColoring() {
             }}
             options={[
               { value: 'aus', label: 'Australia' },
-              { value: 'rand', label: 'Al azar' },
+              { value: 'rand', label: tr("Al azar", "Random") },
             ]}
           />
           <Segmented<Inference>
-            label="Inferencia"
+            label={tr("Inferencia", "Inference")}
             value={inf}
             onChange={setInf}
             options={[
-              { value: 'none', label: 'Ninguna' },
-              { value: 'fc', label: 'Hacia delante' },
+              { value: 'none', label: tr("Ninguna", "None") },
+              { value: 'fc', label: tr("Hacia delante", "Forward checking") },
               { value: 'mac', label: 'MAC' },
             ]}
           />
           <Segmented<'3' | '4'>
-            label="Colores"
+            label={tr("Colores", "Colors")}
             value={k}
             onChange={setK}
             options={[
@@ -240,55 +243,54 @@ export default function MapColoring() {
               { value: '4', label: '4' },
             ]}
           />
-          <Toggle label="MRV (variable con menos valores)" checked={mrv} onChange={setMrv} />
-          <Toggle label="Grado (desempate de MRV)" checked={deg && mrv} onChange={(v) => setDeg(v)} disabled={!mrv} />
-          <Toggle label="LCV (valor menos restrictivo)" checked={lcv && inf !== 'none'} onChange={setLcv} disabled={inf === 'none'} />
-          {which === 'rand' && <Slider label="Regiones" value={nReg} min={10} max={40} step={1} onChange={(v) => setNReg(Math.round(v))} format={(v) => String(Math.round(v))} />}
+          <Toggle label={tr("MRV (variable con menos valores)", "MRV (variable with fewest values)")} checked={mrv} onChange={setMrv} />
+          <Toggle label={tr("Grado (desempate de MRV)", "Degree (MRV tie-break)")} checked={deg && mrv} onChange={(v) => setDeg(v)} disabled={!mrv} />
+          <Toggle label={tr("LCV (valor menos restrictivo)", "LCV (least constraining value)")} checked={lcv && inf !== 'none'} onChange={setLcv} disabled={inf === 'none'} />
+          {which === 'rand' && <Slider label={tr("Regiones", "Regions")} value={nReg} min={10} max={40} step={1} onChange={(v) => setNReg(Math.round(v))} format={(v) => String(Math.round(v))} />}
           {which === 'rand' && (
             <div>
-              <Button onClick={() => setSeed(seed + 1)}>Otro mapa</Button>
+              <Button onClick={() => setSeed(seed + 1)}>{tr("Otro mapa", "Another map")}</Button>
             </div>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Esta configuración" value={statusText(res)} emphasis />
-          <Readout label="Sin heurísticas (misma inferencia)" value={statusText(base)} />
-          <Readout label={inf === 'none' ? 'MRV y grado' : 'MRV, grado y LCV'} value={statusText(all3)} />
-          <Readout label="Orden fijo de las variables" value={which === 'aus' ? 'WA, NSW, NT, Q, V, SA, T' : '1, 2, 3... (números al azar)'} />
+          <Readout label={tr("Esta configuración", "This configuration")} value={statusText(res)} emphasis />
+          <Readout label={tr("Sin heurísticas (misma inferencia)", "Without heuristics (same inference)")} value={statusText(base)} />
+          <Readout label={inf === 'none' ? tr("MRV y grado", "MRV and degree") : tr("MRV, grado y LCV", "MRV, degree and LCV")} value={statusText(all3)} />
+          <Readout label={tr("Orden fijo de las variables", "Fixed variable order")} value={which === 'aus' ? 'WA, NSW, NT, Q, V, SA, T' : tr("1, 2, 3... (números al azar)", "1, 2, 3... (random numbers)")} />
           {curNode && (
             <Callout tone={curNode.fail ? 'warn' : 'info'}>
               <RichText text={curText} />
             </Callout>
           )}
-          {tree.length >= TREE_CAP && <Callout tone="info">{`El árbol dibujado muestra los primeros ${TREE_CAP} nodos; los contadores son de la búsqueda completa.`}</Callout>}
+          {tree.length >= TREE_CAP && <Callout tone="info">{(locale === 'en' ? `The drawn tree shows the first ${TREE_CAP} nodes; counts cover the full search.` : `El árbol dibujado muestra los primeros ${TREE_CAP} nodos; los contadores son de la búsqueda completa.`)}</Callout>}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ display: 'flex', flexDirection: twoCol ? 'row' : 'column', gap: 16, alignItems: 'flex-start' }}>
-          <svg width={mapW} height={mapH} viewBox={`0 0 ${mapW} ${mapH}`} style={{ display: 'block', flex: 'none' }} role="img" aria-label="Mapa con la asignación parcial de colores">
+          <svg width={mapW} height={mapH} viewBox={`0 0 ${mapW} ${mapH}`} style={{ display: 'block', flex: 'none' }} role="img" aria-label={tr("Mapa con la asignación parcial de colores", "Map with partial color assignment")}>
             {regions}
             {labels}
           </svg>
-          <svg width={treeW} height={treeH} viewBox={`0 0 ${treeW} ${treeH}`} style={{ display: 'block', flex: 'none' }} role="img" aria-label="Árbol de búsqueda del backtracking">
+          <svg width={treeW} height={treeH} viewBox={`0 0 ${treeW} ${treeH}`} style={{ display: 'block', flex: 'none' }} role="img" aria-label={tr("Árbol de búsqueda del backtracking", "Backtracking search tree")}>
             <text x={4} y={11} style={{ font: '600 11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-              árbol de búsqueda
-            </text>
+              {tr(" árbol de búsqueda ", " search tree ")}</text>
             <circle cx={rootX} cy={TY(-1)} r={3} fill="var(--ink-2)" />
             {edges}
             {nodes}
           </svg>
         </div>
-        <Player stepper={st} label={(s) => `nodo ${s + 1} de ${tree.length}${tree.length >= TREE_CAP ? '+' : ''}`} />
+        <Player locale={locale} stepper={st} label={(s) => (locale === 'en' ? `node ${s + 1} of ${tree.length}${tree.length >= TREE_CAP ? '+' : ''}` : `nodo ${s + 1} de ${tree.length}${tree.length >= TREE_CAP ? '+' : ''}`)} />
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              ...COLORS.slice(0, nCol).map((c, i) => ({ label: COLOR_NAMES[i], color: c, kind: 'dot' as const })),
-              { label: 'camino actual', color: 'var(--ink)', kind: 'line' },
-              { label: 'rama deshecha (atenuada)', color: 'var(--ink-3)', kind: 'line' },
-              { label: '× la inferencia vacía un dominio', color: 'var(--ink)', kind: 'dash' },
+              ...COLORS.slice(0, nCol).map((c, i) => ({ label: colorName(i), color: c, kind: 'dot' as const })),
+              { label: tr("camino actual", "current path"), color: 'var(--ink)', kind: 'line' },
+              { label: tr("rama deshecha (atenuada)", "backtracked branch (faded)"), color: 'var(--ink-3)', kind: 'line' },
+              { label: tr("× la inferencia vacía un dominio", "× inference empties a domain"), color: 'var(--ink)', kind: 'dash' },
             ]}
           />
         </div>

@@ -29,7 +29,8 @@ const fmtInt = (t: number) => String(t).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
 const line = (v: V3) => levelLine([v[0], v[1]] as Pt, v[2], 0);
 
-export default function PegasosPath() {
+export default function PegasosPath({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [logLam, setLogLam] = useState(Math.log10(1 / 40));
   const [project, setProject] = useState(false);
@@ -61,26 +62,26 @@ export default function PegasosPath() {
         stepper.setPlaying(false);
         stepper.setStep(snaps.length - 1);
       }}
-      hint="Reproduce: el tiempo avanza en escala logarítmica hasta 20 000 pasos. Después cambia λ o la semilla."
+      hint={en ? "Play: time advances logarithmically to 20,000 steps. Then change λ or the seed." : "Reproduce: el tiempo avanza en escala logarítmica hasta 20 000 pasos. Después cambia λ o la semilla."}
       controls={
         <>
           <Player stepper={stepper} label={(q) => `t = ${fmtInt(snaps[Math.min(q, snaps.length - 1)].t)}`} />
           <Slider label="$\log_{10}\lambda$" value={logLam} min={-3} max={0} step={0.05} onChange={setLogLam} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <Toggle label="Proyectar sobre la bola de radio $1/\sqrt{\lambda}$" checked={project} onChange={setProject} />
-            <Button onClick={() => setSeed(seed + 1)}>Otra semilla</Button>
+            <Toggle label={en ? "Project onto the ball of radius $1/\\sqrt{\\lambda}$" : "Proyectar sobre la bola de radio $1/\\sqrt{\\lambda}$"} checked={project} onChange={setProject} />
+            <Button onClick={() => setSeed(seed + 1)}>{en ? 'Another seed' : 'Otra semilla'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Paso $t$ y $\eta_t = 1/(\lambda t)$" value={`${fmtInt(s.t)},  ${num(1 / (lam * s.t), 4)}`} />
-          <Readout label="$(F - F^\star)/F^\star$: último y media" value={`${num(rel(s.fLast), 4)} y ${num(rel(s.fAvg), 4)}`} emphasis />
-          <Readout label="$\lambda$, $C$ y $F^\star$" value={`${num(lam, 4)},  ${num(C, 2)},  ${num(opt.f, 5)}`} />
-          <Readout label="$\norm{\vb{v}_t}$ y radio $1/\sqrt{\lambda}$" value={`${num(nv, 3)} y ${num(1 / Math.sqrt(lam), 3)}`} />
+          <Readout label={en ? "Step $t$ and $\\eta_t = 1/(\\lambda t)$" : "Paso $t$ y $\\eta_t = 1/(\\lambda t)$"} value={`${fmtInt(s.t)},  ${num(1 / (lam * s.t), 4)}`} />
+          <Readout label={en ? "$(F - F^\\star)/F^\\star$: last and average" : "$(F - F^\\star)/F^\\star$: último y media"} value={`${num(rel(s.fLast), 4)} ${en ? 'and' : 'y'} ${num(rel(s.fAvg), 4)}`} emphasis />
+          <Readout label={en ? "$\\lambda$, $C$ and $F^\\star$" : "$\\lambda$, $C$ y $F^\\star$"} value={`${num(lam, 4)},  ${num(C, 2)},  ${num(opt.f, 5)}`} />
+          <Readout label={en ? "$\\norm{\\vb{v}_t}$ and radius $1/\\sqrt{\\lambda}$" : "$\\norm{\\vb{v}_t}$ y radio $1/\\sqrt{\\lambda}$"} value={`${num(nv, 3)} ${en ? 'and' : 'y'} ${num(1 / Math.sqrt(lam), 3)}`} />
           <Callout tone="info">
             <RichText
-              text={`Con $\\lambda = ${num(lam, 4)}$ (equivale a $C = ${num(C, 2)}$ con $n = 40$) el paso inicial es enorme, $\\eta_1 = ${num(1 / lam, 1)}$, y decrece como $1/t$. Cuanto menor es $\\lambda$, más tarda: la teoría da $\\tilde O(1/(\\lambda\\varepsilon))$ pasos.`}
+              text={en ? `With $\\lambda = ${num(lam, 4)}$ (equivalent to $C = ${num(C, 2)}$ with $n = 40$), the initial step $\\eta_1 = ${num(1 / lam, 1)}$ is enormous and decreases as $1/t$. Smaller $\\lambda$ takes longer: theory gives $\\tilde O(1/(\\lambda\\varepsilon))$ steps.` : `Con $\\lambda = ${num(lam, 4)}$ (equivale a $C = ${num(C, 2)}$ con $n = 40$) el paso inicial es enorme, $\\eta_1 = ${num(1 / lam, 1)}$, y decrece como $1/t$. Cuanto menor es $\\lambda$, más tarda: la teoría da $\\tilde O(1/(\\lambda\\varepsilon))$ pasos.`}
             />
           </Callout>
         </>
@@ -88,7 +89,7 @@ export default function PegasosPath() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={XR} y={YR} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Fronteras de Pegasos y óptimo exacto">
+          <Plot x={XR} y={YR} height={narrow ? 300 : 360} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? "Pegasos and exact optimum boundaries" : "Fronteras de Pegasos y óptimo exacto"}>
             <InfiniteLine {...line(opt.v)} color="var(--ink-2)" width={2} dashed />
             <InfiniteLine {...line(s.avg)} color="var(--viz-3)" width={2.25} />
             <InfiniteLine {...line(s.last)} color="var(--viz-7)" width={2.25} />
@@ -103,11 +104,11 @@ export default function PegasosPath() {
             marker={s.t}
             endDots={false}
             series={[
-              { name: 'último iterado', color: 'var(--viz-7)', points: lastSeries },
-              { name: 'media de los iterados', color: 'var(--viz-3)', points: avgSeries },
-              { name: 'pendiente −1', color: 'var(--ink-3)', dashed: true, points: guide },
+              { name: (en ? "last iterate" : 'último iterado'), color: 'var(--viz-7)', points: lastSeries },
+              { name: (en ? "average iterate" : 'media de los iterados'), color: 'var(--viz-3)', points: avgSeries },
+              { name: (en ? "slope −1" : 'pendiente −1'), color: 'var(--ink-3)', dashed: true, points: guide },
             ]}
-            x={{ label: 'paso t', log: true, domain: [CKPTS[0], T] }}
+            x={{ label: (en ? "step t" : 'paso t'), log: true, domain: [CKPTS[0], T] }}
             y={{ label: '(F − F*)/F*', log: true, domain: [1e-4, 1e3] }}
           />
         </div>
@@ -115,11 +116,11 @@ export default function PegasosPath() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'óptimo exacto', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'último iterado $\\vb{v}_t$', color: 'var(--viz-7)', kind: 'line' },
-            { label: 'media $\\bar{\\vb{v}}_t$', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'clase $+1$', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'clase $-1$', color: 'var(--viz-1)', kind: 'dot' },
+            { label: (en ? "exact optimum" : 'óptimo exacto'), color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'last iterate $\\vb{v}_t$' : 'último iterado $\\vb{v}_t$', color: 'var(--viz-7)', kind: 'line' },
+            { label: en ? 'average $\\bar{\\vb{v}}_t$' : 'media $\\bar{\\vb{v}}_t$', color: 'var(--viz-3)', kind: 'line' },
+            { label: (en ? "class $+1$" : 'clase $+1$'), color: 'var(--viz-2)', kind: 'dot' },
+            { label: (en ? "class $-1$" : 'clase $-1$'), color: 'var(--viz-1)', kind: 'dot' },
           ]}
         />
       </div>

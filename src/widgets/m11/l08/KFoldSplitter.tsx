@@ -33,7 +33,9 @@ function makeData() {
 }
 const DATA = makeData();
 
-export default function KFoldSplitter() {
+export default function KFoldSplitter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<Strategy, string> = en ? { kfold: 'k-fold', strat: 'Stratified', group: 'By group', expand: 'Temporal', slide: 'Sliding' } : LABELS;
   const narrow = useNarrow();
   const [strategy, setStrategy] = useState<Strategy>('kfold');
   const [k, setK] = useState(4);
@@ -104,17 +106,17 @@ export default function KFoldSplitter() {
 
   const status = (() => {
     if (strategy === 'kfold')
-      return { tone: 'warn' as const, text: `Cada pliegue mezcla pacientes y tiempos: en esta iteración, ${st.groupLeak.length} muestras de entrenamiento son de pacientes que también están en validación y ${st.future.length} son posteriores al comienzo de la validación. Además, la proporción de enfermos en validación oscila entre ${num(100 * Math.min(...fracs), 0)} % y ${num(100 * Math.max(...fracs), 0)} %.` };
+      return { tone: 'warn' as const, text: en ? `Each fold mixes patients and times: in this iteration, ${st.groupLeak.length} training samples belong to patients also in validation and ${st.future.length} come after validation starts. The fraction of sick patients in validation ranges from ${num(100 * Math.min(...fracs), 0)}% to ${num(100 * Math.max(...fracs), 0)}%.` : `Cada pliegue mezcla pacientes y tiempos: en esta iteración, ${st.groupLeak.length} muestras de entrenamiento son de pacientes que también están en validación y ${st.future.length} son posteriores al comienzo de la validación. Además, la proporción de enfermos en validación oscila entre ${num(100 * Math.min(...fracs), 0)} % y ${num(100 * Math.max(...fracs), 0)} %.` };
     if (strategy === 'strat')
-      return { tone: 'warn' as const, text: `La proporción de enfermos ya no baila (de ${num(100 * Math.min(...fracs), 0)} % a ${num(100 * Math.max(...fracs), 0)} %, frente a ${num(100 * globalFrac, 0)} % en total), pero los pacientes siguen repartidos a ambos lados: ${st.groupLeak.length} muestras de entrenamiento comparten paciente con la validación.` };
+      return { tone: 'warn' as const, text: en ? `The sick-patient fraction is now stable (from ${num(100 * Math.min(...fracs), 0)}% to ${num(100 * Math.max(...fracs), 0)}%, compared with ${num(100 * globalFrac, 0)}% overall), but patients still appear on both sides: ${st.groupLeak.length} training samples share a patient with validation.` : `La proporción de enfermos ya no baila (de ${num(100 * Math.min(...fracs), 0)} % a ${num(100 * Math.max(...fracs), 0)} %, frente a ${num(100 * globalFrac, 0)} % en total), pero los pacientes siguen repartidos a ambos lados: ${st.groupLeak.length} muestras de entrenamiento comparten paciente con la validación.` };
     if (strategy === 'group')
       return {
         tone: 'good' as const,
-        text: `Ningún paciente aparece a la vez en entrenamiento y validación. El precio: ${sizeMin === sizeMax ? `aunque aquí los ${k} pliegues miden lo mismo (${sizeMin}), ` : `los pliegues miden de ${sizeMin} a ${sizeMax} muestras y `}la proporción de enfermos va de ${num(100 * Math.min(...fracs), 0)} % a ${num(100 * Math.max(...fracs), 0)} %, porque la etiqueta es del paciente y no se puede partir.`,
+        text: en ? `No patient appears in both training and validation. The trade-off: ${sizeMin === sizeMax ? `although the ${k} folds here have the same size (${sizeMin}), ` : `folds contain ${sizeMin} to ${sizeMax} samples and `}the sick-patient fraction ranges from ${num(100 * Math.min(...fracs), 0)}% to ${num(100 * Math.max(...fracs), 0)}%, because the label belongs to the patient and cannot be split.` : `Ningún paciente aparece a la vez en entrenamiento y validación. El precio: ${sizeMin === sizeMax ? `aunque aquí los ${k} pliegues miden lo mismo (${sizeMin}), ` : `los pliegues miden de ${sizeMin} a ${sizeMax} muestras y `}la proporción de enfermos va de ${num(100 * Math.min(...fracs), 0)} % a ${num(100 * Math.max(...fracs), 0)} %, porque la etiqueta es del paciente y no se puede partir.`,
       };
     return {
       tone: 'good' as const,
-      text: `Siempre se entrena con el pasado y se valida con el bloque siguiente. ${strategy === 'slide' ? 'La ventana deslizante olvida lo más antiguo: útil si el proceso cambia con el tiempo.' : 'La ventana crece en cada iteración.'} Las ${n - used} primeras muestras nunca se validan${gap ? ` y el hueco de ${gap} deja sin usar las muestras pegadas a la validación` : ''}. Ojo: los pacientes siguen repartidos a ambos lados del corte.`,
+      text: en ? `Training always uses the past and validation uses the next block. ${strategy === 'slide' ? 'The sliding window forgets the oldest data: useful if the process changes over time.' : 'The window grows with each iteration.'} The first ${n - used} samples are never validated${gap ? ` and the gap of ${gap} leaves samples next to validation unused` : ''}. Note: patients still appear on both sides of the split.` : `Siempre se entrena con el pasado y se valida con el bloque siguiente. ${strategy === 'slide' ? 'La ventana deslizante olvida lo más antiguo: útil si el proceso cambia con el tiempo.' : 'La ventana crece en cada iteración.'} Las ${n - used} primeras muestras nunca se validan${gap ? ` y el hueco de ${gap} deja sin usar las muestras pegadas a la validación` : ''}. Ojo: los pacientes siguen repartidos a ambos lados del corte.`,
     };
   })();
 
@@ -134,37 +136,37 @@ export default function KFoldSplitter() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Cambia de estrategia y reproduce las iteraciones. Los anillos rojos señalan fugas por paciente; los rombos magenta, entrenamiento con datos del futuro. Ordena por paciente para ver los grupos."
+      hint={en ? "Change the strategy and play the iterations. Red rings mark patient leakage; magenta diamonds mark training on future data. Sort by patient to see the groups." : "Cambia de estrategia y reproduce las iteraciones. Los anillos rojos señalan fugas por paciente; los rombos magenta, entrenamiento con datos del futuro. Ordena por paciente para ver los grupos."}
       controls={
         <>
-          <Segmented label="Estrategia" value={strategy} onChange={(v) => { setStrategy(v); stepper.setStep(0); }} options={(Object.keys(LABELS) as Strategy[]).map((s) => ({ value: s, label: LABELS[s] }))} />
-          <Slider label="Número de pliegues $k$" value={k} min={2} max={8} step={1} onChange={(v) => { setK(v); stepper.setStep(0); }} format={(v) => String(v)} />
-          {temporal && <Slider label="Hueco entre entrenamiento y validación (gap)" value={gap} min={0} max={3} step={1} onChange={setGap} format={(v) => String(v)} />}
-          <Player stepper={stepper} label={(s) => `iteración ${s + 1} de ${k}`} />
-          <Toggle label="Ordenar las columnas por paciente" checked={byPatient} onChange={setByPatient} />
-          {(strategy === 'kfold' || strategy === 'strat') && <Button onClick={() => setSeed((s) => s + 1)}>Otro barajado</Button>}
+          <Segmented label={en ? "Strategy" : "Estrategia"} value={strategy} onChange={(v) => { setStrategy(v); stepper.setStep(0); }} options={(Object.keys(LABELS) as Strategy[]).map((s) => ({ value: s, label: labels[s] }))} />
+          <Slider label={en ? "Number of folds $k$" : "Número de pliegues $k$"} value={k} min={2} max={8} step={1} onChange={(v) => { setK(v); stepper.setStep(0); }} format={(v) => String(v)} />
+          {temporal && <Slider label={en ? "Gap between training and validation" : "Hueco entre entrenamiento y validación (gap)"} value={gap} min={0} max={3} step={1} onChange={setGap} format={(v) => String(v)} />}
+          <Player stepper={stepper} label={(s) => `${en ? 'iteration' : 'iteración'} ${s + 1} ${en ? 'of' : 'de'} ${k}`} />
+          <Toggle label={en ? "Sort columns by patient" : "Ordenar las columnas por paciente"} checked={byPatient} onChange={setByPatient} />
+          {(strategy === 'kfold' || strategy === 'strat') && <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Reshuffle' : 'Otro barajado'}</Button>}
         </>
       }
       readouts={
         <>
-          <Readout label="Entrenamiento / validación" value={`${cur.train.length} / ${cur.val.length}`} />
-          <Readout label="Enfermos en validación (global 37.5 %)" value={`${st.pos} de ${cur.val.length} (${num(100 * st.frac, 0)} %)`} emphasis />
-          <Readout label="Entrenamiento del mismo paciente que validación" value={String(st.groupLeak.length)} color="var(--viz-8)" emphasis={st.groupLeak.length > 0} />
-          <Readout label="Entrenamiento posterior al inicio de la validación" value={String(st.future.length)} color="var(--viz-5)" emphasis={st.future.length > 0} />
+          <Readout label={en ? "Training / validation" : "Entrenamiento / validación"} value={`${cur.train.length} / ${cur.val.length}`} />
+          <Readout label={en ? "Sick patients in validation (37.5% overall)" : "Enfermos en validación (global 37.5 %)"} value={`${st.pos} ${en ? 'of' : 'de'} ${cur.val.length} (${num(100 * st.frac, 0)} %)`} emphasis />
+          <Readout label={en ? "Training samples from validation patients" : "Entrenamiento del mismo paciente que validación"} value={String(st.groupLeak.length)} color="var(--viz-8)" emphasis={st.groupLeak.length > 0} />
+          <Readout label={en ? "Training samples after validation begins" : "Entrenamiento posterior al inicio de la validación"} value={String(st.future.length)} color="var(--viz-5)" emphasis={st.future.length > 0} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <div style={panelTitle}>{byPatient ? 'Muestras agrupadas por paciente (dentro de cada uno, en orden temporal)' : 'Muestras en orden temporal (de izquierda a derecha)'}</div>
+      <div style={panelTitle}>{byPatient ? (en ? 'Samples grouped by patient (chronological within each group)' : 'Muestras agrupadas por paciente (dentro de cada uno, en orden temporal)') : (en ? 'Samples in chronological order (left to right)' : 'Muestras en orden temporal (de izquierda a derecha)')}</div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${w} ${H}`} width={w} height={H} role="img" aria-label="Matriz de iteraciones por muestras con entrenamiento y validación" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${w} ${H}`} width={w} height={H} role="img" aria-label={en ? "Matrix of samples by iteration showing training and validation" : "Matriz de iteraciones por muestras con entrenamiento y validación"} style={{ display: 'block', maxWidth: '100%' }}>
           <SvgText x={x0 - 6} y={yClass + rowH / 2 + 3} anchor="end" size={10.5}>
-            clase
+            {en ? 'class' : 'clase'}
           </SvgText>
           <SvgText x={x0 - 6} y={yGroup + rowH / 2 + 3} anchor="end" size={10.5}>
-            paciente
+            {en ? 'patient' : 'paciente'}
           </SvgText>
           {Array.from({ length: n }, (_, i) => {
             const x = cx(i) + cell / 2;
@@ -206,10 +208,10 @@ export default function KFoldSplitter() {
           })}
           {/* fugas de la iteración activa */}
           <SvgText x={x0 - 6} y={yLeakG + rowH / 2 + 3} anchor="end" size={10.5} color="var(--viz-8)">
-            {narrow ? 'pac.' : 'paciente'}
+            {narrow ? (en ? 'pat.' : 'pac.') : (en ? 'patient' : 'paciente')}
           </SvgText>
           <SvgText x={x0 - 6} y={yLeakF + rowH / 2 + 3} anchor="end" size={10.5} color="var(--viz-5)">
-            futuro
+            {en ? 'future' : 'futuro'}
           </SvgText>
           {Array.from({ length: n }, (_, i) => {
             const x = cx(i) + cell / 2;
@@ -225,17 +227,17 @@ export default function KFoldSplitter() {
           })}
           <line x1={x0} x2={x0 + gridW} y1={r2(yLeakF + rowH + 6)} y2={r2(yLeakF + rowH + 6)} stroke="var(--viz-axis)" strokeWidth={1} />
           <SvgText x={x0 + gridW} y={yLeakF + rowH + 16} anchor="end" size={10.5} weight={500}>
-            {byPatient ? 'paciente A → H' : 'tiempo →'}
+            {byPatient ? (en ? 'patient A → H' : 'paciente A → H') : (en ? 'time →' : 'tiempo →')}
           </SvgText>
         </svg>
       </div>
       <Legend
         items={[
-          { label: 'entrenamiento', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'validación', color: 'var(--viz-2)', kind: 'area' },
-          { label: 'enfermo (●) o sano (○)', color: 'var(--ink)', kind: 'dot' },
-          { label: 'fuga por paciente', color: 'var(--viz-8)', kind: 'dot' },
-          { label: 'entrena con el futuro', color: 'var(--viz-5)', kind: 'dot' },
+          { label: en ? "training" : "entrenamiento", color: 'var(--viz-1)', kind: 'area' },
+          { label: en ? "validation" : "validación", color: 'var(--viz-2)', kind: 'area' },
+          { label: en ? "sick (●) or healthy (○)" : "enfermo (●) o sano (○)", color: 'var(--ink)', kind: 'dot' },
+          { label: en ? "patient leakage" : "fuga por paciente", color: 'var(--viz-8)', kind: 'dot' },
+          { label: en ? "trains on future data" : "entrena con el futuro", color: 'var(--viz-5)', kind: 'dot' },
         ]}
       />
     </Widget>

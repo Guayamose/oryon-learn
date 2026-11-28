@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Segment, Curve, Polygon, PointMark, Segmented, Select, Slider, Toggle, Button, Readout, Legend, RichText, useAnimationFrame, clamp, type Vec2 } from '@/widgets/kit';
 import { panelTitle, fx, normPdf, normCdf, useNarrow, prefersReducedMotion } from './lib';
@@ -37,7 +39,8 @@ const ZLO = -7;
 const NZ = Math.round(14 / HZ) + 1;
 const NMAX = 8;
 
-export default function ConvolutionSliding() {
+export default function ConvolutionSliding({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [mode, setMode] = useState<'slide' | 'repeat'>('slide');
   const [kx, setKx] = useState('unif');
   const [ky, setKy] = useState('unif');
@@ -147,25 +150,25 @@ export default function ConvolutionSliding() {
   const margin = { left: 30, right: 10, top: 8, bottom: 22 };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint={mode === 'slide' ? 'Mueve $s$ (o pulsa Reproducir): la densidad naranja es $p_Y$ reflejada y desplazada a $s$; el área magenta bajo el producto es el valor de la convolución en $s$.' : 'Sube $n$ y observa cómo la suma estandarizada se acerca a la campana, y cómo se encogen la asimetría y la curtosis.'}
+      hint={mode === 'slide' ? (en ? "Move $s$ (or press Play): the orange density is $p_Y$ reflected and shifted to $s$; the magenta area under the product is the convolution value at $s$." : 'Mueve $s$ (o pulsa Reproducir): la densidad naranja es $p_Y$ reflejada y desplazada a $s$; el área magenta bajo el producto es el valor de la convolución en $s$.') : (en ? "Raise $n$ and watch the standardized sum approach the bell, while skewness and kurtosis shrink." : 'Sube $n$ y observa cómo la suma estandarizada se acerca a la campana, y cómo se encogen la asimetría y la curtosis.')}
       controls={
         <>
-          <Segmented label="Qué ver" value={mode} options={[{ value: 'slide', label: 'Deslizar: $X + Y$' }, { value: 'repeat', label: 'Repetir: $X_1 + \\cdots + X_n$' }]} onChange={(v) => { setMode(v); setPlaying(false); }} />
+          <Segmented label={en ? "View" : "Qué ver"} value={mode} options={[{ value: 'slide', label: (en ? "Slide: $X + Y$" : 'Deslizar: $X + Y$') }, { value: 'repeat', label: (en ? "Repeat: $X_1 + \\cdots + X_n$" : 'Repetir: $X_1 + \\cdots + X_n$') }]} onChange={(v) => { setMode(v); setPlaying(false); }} />
           {mode === 'slide' ? (
             <>
-              <Select label="Ley de $X$" value={kx} options={OPTS} onChange={setKx} />
-              <Select label="Ley de $Y$ (independiente)" value={ky} options={OPTS} onChange={setKy} />
-              <Slider label="Desplazamiento $s$" value={sv} min={-4} max={8} step={0.05} onChange={setS} format={(v) => fx(v, 2)} />
-              <Toggle label="Dibujar solo lo recorrido" checked={reveal} onChange={setReveal} />
-              <Button variant="primary" onClick={() => { if (!playing && prefersReducedMotion()) setS(sv + 1); else setPlaying(!playing); }}>{playing ? 'Pausar' : 'Reproducir'}</Button>
+              <Select label={en ? "Law of $X$" : "Ley de $X$"} value={kx} options={en ? OPTS.map((o) => ({ ...o, label: ({ unif: "Uniform on [−1, 1]", exp: "Exponential (1)", bimodal: "Two peaks at ±1.2", ramp: "Ramp 2(1 − x) on [0, 1]", normal: "Normal (0, 1)" } as Record<string, string>)[o.value] })) : OPTS} onChange={setKx} />
+              <Select label={en ? "Law of $Y$ (independent)" : "Ley de $Y$ (independiente)"} value={ky} options={en ? OPTS.map((o) => ({ ...o, label: ({ unif: "Uniform on [−1, 1]", exp: "Exponential (1)", bimodal: "Two peaks at ±1.2", ramp: "Ramp 2(1 − x) on [0, 1]", normal: "Normal (0, 1)" } as Record<string, string>)[o.value] })) : OPTS} onChange={setKy} />
+              <Slider label={en ? "Shift $s$" : "Desplazamiento $s$"} value={sv} min={-4} max={8} step={0.05} onChange={setS} format={(v) => fx(v, 2)} />
+              <Toggle label={en ? "Draw only the traversed portion" : "Dibujar solo lo recorrido"} checked={reveal} onChange={setReveal} />
+              <Button variant="primary" onClick={() => { if (!playing && prefersReducedMotion()) setS(sv + 1); else setPlaying(!playing); }}>{playing ? (en ? "Pause" : 'Pausar') : (en ? "Play" : 'Reproducir')}</Button>
             </>
           ) : (
             <>
-              <Select label="Ley común de los sumandos" value={kr} options={OPTS} onChange={setKr} />
-              <Slider label="Número de sumandos $n$" value={n} min={1} max={NMAX} step={1} onChange={setN} />
+              <Select label={en ? "Common law of the summands" : "Ley común de los sumandos"} value={kr} options={en ? OPTS.map((o) => ({ ...o, label: ({ unif: "Uniform on [−1, 1]", exp: "Exponential (1)", bimodal: "Two peaks at ±1.2", ramp: "Ramp 2(1 − x) on [0, 1]", normal: "Normal (0, 1)" } as Record<string, string>)[o.value] })) : OPTS} onChange={setKr} />
+              <Slider label={en ? "Number of summands $n$" : "Número de sumandos $n$"} value={n} min={1} max={NMAX} step={1} onChange={setN} />
             </>
           )}
         </>
@@ -173,17 +176,17 @@ export default function ConvolutionSliding() {
       readouts={
         mode === 'slide' ? (
           <>
-            <Readout label="Desplazamiento $s$" value={fx(sv, 2)} />
+            <Readout label={en ? "Shift $s$" : "Desplazamiento $s$"} value={fx(sv, 2)} />
             <Readout label="$p_{X+Y}(s) = \int p_X(x)\,p_Y(s - x)\dd x$" value={fx(areaProd, 4)} emphasis />
-            <Readout label="$\E[X+Y]$ (de la curva) y $\E[X]+\E[Y]$" value={`${fx(TG.reduce((a, t, i) => a + t * conv[i], 0) * HT, 3)}  y  ${fx(dx.mean + dy.mean, 3)}`} />
-            <Readout label="$\int p_{X+Y}$ (comprobación)" value={fx(total, 4)} />
+            <Readout label={en ? "$\\E[X+Y]$ (from the curve) and $\\E[X]+\\E[Y]$" : "$\\E[X+Y]$ (de la curva) y $\\E[X]+\\E[Y]$"} value={`${fx(TG.reduce((a, t, i) => a + t * conv[i], 0) * HT, 3)}  ${en ? "and" : "y"}  ${fx(dx.mean + dy.mean, 3)}`} />
+            <Readout label={en ? "$\\int p_{X+Y}$ (check)" : "$\\int p_{X+Y}$ (comprobación)"} value={fx(total, 4)} />
           </>
         ) : (
           <>
-            <Readout label="Sumandos $n$" value={String(n)} />
+            <Readout label={en ? "Summands $n$" : "Sumandos $n$"} value={String(n)} />
             <Readout label="$\max\abs{g_n - \varphi}$ en $[-5, 5]$" value={fx(cr.err, 4)} emphasis />
-            <Readout label="Asimetría medida y teórica $\gamma_1/\sqrt{n}$" value={`${fx(cr.skew, 3)}  y  ${fx(skew1 / Math.sqrt(n), 3)}`} />
-            <Readout label="Curtosis en exceso medida y teórica $\kappa/n$" value={`${fx(cr.kurt, 3)}  y  ${fx(kurt1 / n, 3)}`} />
+            <Readout label={en ? "Measured and theoretical skewness $\\gamma_1/\\sqrt{n}$" : "Asimetría medida y teórica $\\gamma_1/\\sqrt{n}$"} value={`${fx(cr.skew, 3)}  ${en ? "and" : "y"}  ${fx(skew1 / Math.sqrt(n), 3)}`} />
+            <Readout label={en ? "Measured and theoretical excess kurtosis $\\kappa/n$" : "Curtosis en exceso medida y teórica $\\kappa/n$"} value={`${fx(cr.kurt, 3)}  ${en ? "and" : "y"}  ${fx(kurt1 / n, 3)}`} />
           </>
         )
       }
@@ -191,31 +194,31 @@ export default function ConvolutionSliding() {
       {mode === 'slide' ? (
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Arriba: $p_X(x)$ (azul), $p_Y(s - x)$ (naranja) y su producto (magenta). Abajo: $p_{X+Y}$, el área magenta de cada $s$" />
+            <RichText text={en ? "Above: $p_X(x)$ (blue), $p_Y(s - x)$ (orange) and their product (magenta). Below: $p_{X+Y}$, the magenta area for each $s$" : "Arriba: $p_X(x)$ (azul), $p_Y(s - x)$ (naranja) y su producto (magenta). Abajo: $p_{X+Y}$, el área magenta de cada $s$"} />
           </div>
-          <Plot x={[T0, T1]} y={[0, ymaxTop]} equal={false} height={narrow ? 190 : 210} grid="major" axes ticks margin={margin} ariaLabel="Las dos densidades, una reflejada y desplazada, y su producto">
+          <Plot x={[T0, T1]} y={[0, ymaxTop]} equal={false} height={narrow ? 190 : 210} grid="major" axes ticks margin={margin} ariaLabel={en ? "The two densities, one reflected and shifted, and their product" : "Las dos densidades, una reflejada y desplazada, y su producto"}>
             <Polygon points={[[T0, 0], ...asPts(px_), [T1, 0]]} fill="var(--viz-1)" fillOpacity={0.14} stroke="var(--viz-1)" width={2} />
             <Polygon points={[[T0, 0], ...asPts(refl), [T1, 0]]} fill="var(--viz-2)" fillOpacity={0.14} stroke="var(--viz-2)" width={2} />
             <Polygon points={[[T0, 0], ...asPts(prod), [T1, 0]]} fill="var(--viz-5)" fillOpacity={0.55} stroke="var(--viz-5)" width={1.5} />
           </Plot>
-          <Plot x={[T0, T1]} y={[0, ymaxBot]} equal={false} height={narrow ? 150 : 170} grid="major" axes ticks margin={margin} ariaLabel="Densidad de la suma">
+          <Plot x={[T0, T1]} y={[0, ymaxBot]} equal={false} height={narrow ? 150 : 170} grid="major" axes ticks margin={margin} ariaLabel={en ? "Density of the sum" : "Densidad de la suma"}>
             <Curve points={asPts(conv)} color="var(--viz-5)" width={1.5} dashed opacity={reveal ? 0.35 : 1} />
             {reveal && <Curve points={asPts(conv, jIdx)} color="var(--viz-5)" width={3} />}
             <Segment from={[sv, 0]} to={[sv, conv[jIdx] ?? 0]} color="var(--viz-5)" width={1.5} dashed />
             <PointMark at={[sv, conv[jIdx] ?? 0]} color="var(--viz-5)" r={6} />
           </Plot>
-          <Legend items={[{ label: '$p_X(x)$', color: 'var(--viz-1)', kind: 'area' }, { label: '$p_Y(s - x)$ (reflejada)', color: 'var(--viz-2)', kind: 'area' }, { label: 'producto y su área', color: 'var(--viz-5)', kind: 'area' }]} />
+          <Legend items={[{ label: '$p_X(x)$', color: 'var(--viz-1)', kind: 'area' }, { label: (en ? "$p_Y(s - x)$ (reflected)" : '$p_Y(s - x)$ (reflejada)'), color: 'var(--viz-2)', kind: 'area' }, { label: (en ? "product and its area" : 'producto y su área'), color: 'var(--viz-5)', kind: 'area' }]} />
         </div>
       ) : (
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Densidad de $(S_n - n\\mu)/(\\sigma\\sqrt{n})$ con $n = ${n}$ (naranja) frente a la normal estándar (trazo)`} />
+            <RichText text={en ? `Density of $(S_n - n\\mu)/(\\sigma\\sqrt{n})$ with $n = ${n}$ (orange) versus standard normal (line)` : `Densidad de $(S_n - n\\mu)/(\\sigma\\sqrt{n})$ con $n = ${n}$ (naranja) frente a la normal estándar (trazo)`} />
           </div>
-          <Plot x={[-4.4, 4.4]} y={[0, ymaxRep]} equal={false} height={narrow ? 250 : 300} grid="major" axes ticks margin={margin} ariaLabel="Suma estandarizada de n variables frente a la normal">
+          <Plot x={[-4.4, 4.4]} y={[0, ymaxRep]} equal={false} height={narrow ? 250 : 300} grid="major" axes ticks margin={margin} ariaLabel={en ? "Standardized sum of n variables versus normal" : "Suma estandarizada de n variables frente a la normal"}>
             <Polygon points={[[gPts[0][0], 0], ...gPts, [gPts[gPts.length - 1][0], 0]]} fill="var(--viz-2)" fillOpacity={0.22} stroke="var(--viz-2)" width={2.5} />
             <Curve points={phiPts} color="var(--ink)" width={2} dashed />
           </Plot>
-          <Legend items={[{ label: `suma de $n = ${n}$, estandarizada`, color: 'var(--viz-2)', kind: 'area' }, { label: 'normal estándar $\\varphi$', color: 'var(--ink)', kind: 'dash' }]} />
+          <Legend items={[{ label: en ? `sum of $n = ${n}$, standardized` : `suma de $n = ${n}$, estandarizada`, color: 'var(--viz-2)', kind: 'area' }, { label: (en ? "standard normal $\\varphi$" : 'normal estándar $\\varphi$'), color: 'var(--ink)', kind: 'dash' }]} />
         </div>
       )}
     </Widget>

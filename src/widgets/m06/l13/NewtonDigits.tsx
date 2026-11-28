@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Slider, Readout, Callout, LineChart, RichText, useNarrow } from '@/widgets/kit';
 import { lse, rosenbrock, logistic, sqrt1, runMethod, refMinimum, digits, fnum, type Method, type Problem, type Vec } from './lib';
 
@@ -22,7 +23,8 @@ const SCALE_MAX: Record<Key, number> = { rosen: 2.5, lse: 3, logit: 4, sqrt1: 2.
 const COLORS: Record<'gd' | 'pure' | 'damped', string> = { gd: 'var(--viz-2)', pure: 'var(--viz-7)', damped: 'var(--viz-1)' };
 const NAMES: Record<'gd' | 'pure' | 'damped', string> = { gd: 'Gradiente (Armijo)', pure: 'Newton puro', damped: 'Newton amortiguado' };
 
-export default function NewtonDigits() {
+export default function NewtonDigits({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('rosen');
   const [scale, setScale] = useState(SCALE0.rosen);
   const [iters, setIters] = useState(25);
@@ -49,13 +51,13 @@ export default function NewtonDigits() {
       const last = pts[pts.length - 1][1];
       for (let i = pts.length; i <= iters; i++) pts.push([i, last]);
     }
-    return { name: NAMES[m], points: pts, color: COLORS[m] };
+    return { name: en ? ({ gd: 'Gradient (Armijo)', pure: 'Pure Newton', damped: 'Damped Newton' } as const)[m] : NAMES[m], points: pts, color: COLORS[m] };
   });
 
   const itTo = (m: 'gd' | 'pure' | 'damped', d: number): string => {
     const r = runs[m];
     for (let i = 0; i < r.steps.length; i++) if (digits(r.steps[i].x, xStar) >= d) return String(i);
-    return `más de ${iters}`;
+    return en ? `more than ${iters}` : `más de ${iters}`;
   };
 
   const dmp = runs.damped.steps;
@@ -83,22 +85,22 @@ export default function NewtonDigits() {
     const x0v = x0[0];
     if (Math.abs(Math.abs(x0v) - 1) < 1e-9) {
       tone = 'warn';
-      msg = 'Con $\\abs{x_0} = 1$, Newton puro cumple $x_{k+1} = -x_k^3$ y oscila entre $1$ y $-1$ para siempre: es la frontera exacta entre converger y divergir. El amortiguado recorta el paso y converge.';
+      msg = en ? 'With $\\abs{x_0} = 1$, pure Newton obeys $x_{k+1} = -x_k^3$ and oscillates between $1$ and $-1$ forever: the exact boundary between convergence and divergence. Damped Newton shortens the step and converges.' : 'Con $\\abs{x_0} = 1$, Newton puro cumple $x_{k+1} = -x_k^3$ y oscila entre $1$ y $-1$ para siempre: es la frontera exacta entre converger y divergir. El amortiguado recorta el paso y converge.';
     } else if (Math.abs(x0v) > 1) {
       tone = 'warn';
-      msg = `Con $\\abs{x_0} = ${fnum(Math.abs(x0v), 3)} > 1$, Newton puro cumple $x_{k+1} = -x_k^3$ y se aleja: cada iterado es peor que el anterior. El amortiguado recorta el paso y converge.`;
+      msg = en ? `With $\\abs{x_0} = ${fnum(Math.abs(x0v), 3)} > 1$, pure Newton obeys $x_{k+1} = -x_k^3$ and moves away: each iterate is worse than the last. Damping shortens the step and converges.` : `Con $\\abs{x_0} = ${fnum(Math.abs(x0v), 3)} > 1$, Newton puro cumple $x_{k+1} = -x_k^3$ y se aleja: cada iterado es peor que el anterior. El amortiguado recorta el paso y converge.`;
     } else {
-      msg = `Con $\\abs{x_0} = ${fnum(Math.abs(x0v), 3)} < 1$, Newton puro cumple $x_{k+1} = -x_k^3$: convergencia cúbica, las cifras se triplican. A partir de $\\abs{x_0} = 1$ (factor 1.25) deja de converger.`;
+      msg = en ? `With $\\abs{x_0} = ${fnum(Math.abs(x0v), 3)} < 1$, pure Newton obeys $x_{k+1} = -x_k^3$: cubic convergence triples the digits. At $\\abs{x_0} = 1$ (factor 1.25) it stops converging.` : `Con $\\abs{x_0} = ${fnum(Math.abs(x0v), 3)} < 1$, Newton puro cumple $x_{k+1} = -x_k^3$: convergencia cúbica, las cifras se triplican. A partir de $\\abs{x_0} = 1$ (factor 1.25) deja de converger.`;
     }
   } else if (pureBad) {
     tone = 'warn';
-    msg = 'Newton puro no converge desde esta salida: el paso completo salta a un punto donde el modelo ya no vale. El amortiguado comprueba Armijo y recorta el paso hasta que mejora.';
+    msg = en ? 'Pure Newton does not converge from this start: a full step jumps to a point where the model no longer applies. Damped Newton checks Armijo and shortens the step until it improves.' : 'Newton puro no converge desde esta salida: el paso completo salta a un punto donde el modelo ya no vale. El amortiguado comprueba Armijo y recorta el paso hasta que mejora.';
   } else if (phase1 > 0) {
     tone = 'info';
-    msg = `La fase amortiguada de Newton dura ${phase1} iteraciones (${nShort} de ellas con el paso acortado, $t < 1$). Desde ahí acepta $t = 1$ y las cifras se duplican: fase cuadrática.`;
+    msg = en ? `Newton’s damped phase lasts ${phase1} iterations (${nShort} with shortened steps, $t < 1$). It then accepts $t = 1$ and digits double: the quadratic phase.` : `La fase amortiguada de Newton dura ${phase1} iteraciones (${nShort} de ellas con el paso acortado, $t < 1$). Desde ahí acepta $t = 1$ y las cifras se duplican: fase cuadrática.`;
   } else {
     tone = 'good';
-    msg = 'Desde esta salida Newton ya está en su fase cuadrática: todos los pasos son completos y las cifras se duplican.';
+    msg = en ? 'From this start Newton is already in its quadratic phase: all steps are full and digits double.' : 'Desde esta salida Newton ya está en su fase cuadrática: todos los pasos son completos y las cifras se duplican.';
   }
 
   const reset = () => {
@@ -115,22 +117,23 @@ export default function NewtonDigits() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Aleja la salida con el control de distancia: la fase amortiguada se alarga y Newton puro puede dejar de converger. Luego mira cómo se duplican las cifras en la tabla."
+      hint={en ? "Move the starting point farther away: the damped phase lengthens and pure Newton may stop converging. Then see the digits double in the table." : "Aleja la salida con el control de distancia: la fase amortiguada se alarga y Newton puro puede dejar de converger. Luego mira cómo se duplican las cifras en la tabla."}
       layout="bottom"
       controls={
         <>
-          <Segmented<Key> label="Problema" value={key} onChange={changeKey} options={(Object.keys(PROBS) as Key[]).map((k) => ({ value: k, label: LABEL[k] }))} />
-          <Slider label="Distancia de la salida a $\vb{x}^\star$ (factor)" value={scale} min={0.1} max={SCALE_MAX[key]} step={0.05} onChange={setScale} format={(v) => fnum(v, 3)} color="var(--viz-1)" />
-          <Slider label="Iteraciones" value={iters} min={5} max={40} step={1} onChange={setIters} format={(v) => String(v)} />
+          <Segmented<Key> label={en ? "Problem" : "Problema"} value={key} onChange={changeKey} options={(Object.keys(PROBS) as Key[]).map((k) => ({ value: k, label: en && k === 'logit' ? 'Logistic' : LABEL[k] }))} />
+          <Slider label={en ? "Starting distance to $\\vb{x}^\\star$ (factor)" : "Distancia de la salida a $\\vb{x}^\\star$ (factor)"} value={scale} min={0.1} max={SCALE_MAX[key]} step={0.05} onChange={setScale} format={(v) => fnum(v, 3)} color="var(--viz-1)" />
+          <Slider label={en ? "Iterations" : "Iteraciones"} value={iters} min={5} max={40} step={1} onChange={setIters} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteraciones hasta 10 cifras: gradiente" value={itTo('gd', 10)} />
-          <Readout label="Iteraciones hasta 10 cifras: Newton puro" value={itTo('pure', 10)} />
-          <Readout label="Iteraciones hasta 10 cifras: amortiguado" value={itTo('damped', 10)} emphasis />
-          <Readout label="Duración de la fase amortiguada" value={String(phase1)} />
+          <Readout label={en ? "Iterations to 10 digits: gradient" : "Iteraciones hasta 10 cifras: gradiente"} value={itTo('gd', 10)} />
+          <Readout label={en ? "Iterations to 10 digits: pure Newton" : "Iteraciones hasta 10 cifras: Newton puro"} value={itTo('pure', 10)} />
+          <Readout label={en ? "Iterations to 10 digits: damped" : "Iteraciones hasta 10 cifras: amortiguado"} value={itTo('damped', 10)} emphasis />
+          <Readout label={en ? "Length of damped phase" : "Duración de la fase amortiguada"} value={String(phase1)} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -139,7 +142,7 @@ export default function NewtonDigits() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.8rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <LineChart series={series} x={{ label: 'iteración k', domain: [0, iters] }} y={{ label: 'cifras correctas', domain: [0, 16] }} height={narrow ? 230 : 280} endDots={false} />
+          <LineChart series={series} x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, iters] }} y={{ label: en ? 'correct digits' : 'cifras correctas', domain: [0, 16] }} height={narrow ? 230 : 280} endDots={false} />
         </div>
         <div style={{ minWidth: 0, overflowX: 'auto' }}>
           <table style={{ borderCollapse: 'collapse', fontSize: '0.8rem', width: '100%' }}>
@@ -147,8 +150,8 @@ export default function NewtonDigits() {
               <tr style={{ color: 'var(--ink-2)', borderBottom: '1px solid var(--line, var(--ink-3))' }}>
                 <th style={cell}><i>k</i></th>
                 <th style={{ ...cell, color: COLORS.gd }}>Grad.</th>
-                <th style={{ ...cell, color: COLORS.pure }}>Puro</th>
-                <th style={{ ...cell, color: COLORS.damped }}>Amort.</th>
+                <th style={{ ...cell, color: COLORS.pure }}>{en ? 'Pure' : 'Puro'}</th>
+                <th style={{ ...cell, color: COLORS.damped }}>{en ? 'Damped' : 'Amort.'}</th>
                 <th style={cell}><i>t</i></th>
                 <th style={cell}>×</th>
               </tr>
@@ -173,7 +176,7 @@ export default function NewtonDigits() {
             </tbody>
           </table>
           <div style={{ fontSize: '0.74rem', color: 'var(--ink-2)', marginTop: '0.3rem' }}>
-            <RichText text="Cifras $= -\log_{10}\norm{\vb{x}_k - \vb{x}^\star}$. Sombreado: iteraciones con $t < 1$. «×»: cifras en $k+1$ entre cifras en $k$ (Newton amortiguado)." />
+            <RichText text={en ? "Digits $= -\\log_{10}\\norm{\\vb{x}_k - \\vb{x}^\\star}$. Shading: iterations with $t < 1$. “×”: digits at $k+1$ divided by digits at $k$ (damped Newton)." : "Cifras $= -\\log_{10}\\norm{\\vb{x}_k - \\vb{x}^\\star}$. Sombreado: iteraciones con $t < 1$. «×»: cifras en $k+1$ entre cifras en $k$ (Newton amortiguado)."} />
           </div>
         </div>
       </div>

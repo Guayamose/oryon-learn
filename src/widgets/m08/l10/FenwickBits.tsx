@@ -1,6 +1,7 @@
 import { useMemo, useState, useEffect } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Legend, Player, useStepper, RichText, useWidth, useNarrow } from '@/widgets/kit';
 import { FEN_N, FEN_START, bin, fenBuild, fenKthSteps, fenQuerySteps, fenUpdateSteps, log2floor, lowbit, px, sgn, type FenStep } from './lib';
+import { englishRangeMessage } from './englishRangeMessage';
 
 /*
   Interactivo 1 de m08-l10: los bits del árbol de Fenwick.
@@ -14,7 +15,8 @@ type Mode = 'query' | 'update' | 'kth';
 const BITS = 5;
 const MODE_COLOR: Record<Mode, string> = { query: 'var(--viz-1)', update: 'var(--viz-2)', kth: 'var(--viz-3)' };
 
-export default function FenwickBits() {
+export default function FenwickBits({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState<number[]>(FEN_START.slice());
   const [mode, setMode] = useState<Mode>('query');
   const [r, setR] = useState(13);
@@ -96,63 +98,64 @@ export default function FenwickBits() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Elige la operación y su parámetro; el reproductor la repite paso a paso. En «Actualizar», la vertical marca la posición: las franjas que atraviesa son justo las que se visitan."
+      hint={en ? "Choose the operation and its parameter; the player repeats it step by step. In “Update”, the vertical line marks the position: the bands it crosses are exactly those visited." : "Elige la operación y su parámetro; el reproductor la repite paso a paso. En «Actualizar», la vertical marca la posición: las franjas que atraviesa son justo las que se visitan."}
       controls={
         <>
           <Segmented
-            label="Operación"
+            label={en ? "Operation" : "Operación"}
             value={mode}
             options={[
-              { value: 'query', label: 'Suma prefija' },
-              { value: 'update', label: 'Actualizar' },
-              { value: 'kth', label: 'k-ésimo' },
+              { value: 'query', label: en ? 'Prefix sum' : 'Suma prefija' },
+              { value: 'update', label: en ? 'Update' : 'Actualizar' },
+              { value: 'kth', label: en ? 'kth' : 'k-ésimo' },
             ]}
             onChange={setMode}
           />
-          {mode === 'query' && <Slider label="Hasta el índice $r$" value={r} min={1} max={16} step={1} onChange={setR} format={(v) => String(v)} color={color} />}
+          {mode === 'query' && <Slider label={en ? "Through index $r$" : "Hasta el índice $r$"} value={r} min={1} max={16} step={1} onChange={setR} format={(v) => String(v)} color={color} />}
           {mode === 'update' && (
             <>
-              <Slider label="Posición $p$" value={p} min={1} max={16} step={1} onChange={setP} format={(v) => String(v)} color={color} />
-              <Slider label="Incremento $\delta$" value={d} min={-5} max={5} step={1} onChange={setD} format={sgn} color={color} />
-              <Button variant="primary" onClick={commit} disabled={d === 0 || a[p] + d < 0} title="Fija el cambio en el array">
-                Aplicar al array
+              <Slider label={en ? "Position $p$" : "Posición $p$"} value={p} min={1} max={16} step={1} onChange={setP} format={(v) => String(v)} color={color} />
+              <Slider label={en ? "Increment $\\delta$" : "Incremento $\\delta$"} value={d} min={-5} max={5} step={1} onChange={setD} format={sgn} color={color} />
+              <Button variant="primary" onClick={commit} disabled={d === 0 || a[p] + d < 0} title={en ? "Commit the change to the array" : "Fija el cambio en el array"}>
+                {en ? 'Apply to array' : 'Aplicar al array'}
               </Button>
             </>
           )}
-          {mode === 'kth' && <Slider label="Rango $k$ buscado" value={kk} min={1} max={total} step={1} onChange={setK} format={(v) => String(v)} color={color} />}
+          {mode === 'kth' && <Slider label={en ? "Target rank $k$" : "Rango $k$ buscado"} value={kk} min={1} max={total} step={1} onChange={setK} format={(v) => String(v)} color={color} />}
         </>
       }
       readouts={
         <>
           {mode === 'query' && (
             <>
-              <Readout label="Acumulado" value={String(st.acc)} color={color} emphasis />
-              <Readout label="Suma directa $a_1 + \dots + a_r$" value={String(direct)} />
-              <Readout label="Accesos a $t$" value={String(lastStep.visited.length)} />
-              <Readout label="Bits a 1 de $r$" value={`${pop}  (${bin(r, BITS)})`} />
+              <Readout label={en ? "Accumulator" : "Acumulado"} value={String(st.acc)} color={color} emphasis />
+              <Readout label={en ? "Direct sum $a_1 + \\dots + a_r$" : "Suma directa $a_1 + \\dots + a_r$"} value={String(direct)} />
+              <Readout label={en ? "Accesses to $t$" : "Accesos a $t$"} value={String(lastStep.visited.length)} />
+              <Readout label={en ? "Set bits in $r$" : "Bits a 1 de $r$"} value={`${pop}  (${bin(r, BITS)})`} />
             </>
           )}
           {mode === 'update' && (
             <>
-              <Readout label="Accesos a $t$" value={String(lastStep.visited.length)} color={color} emphasis />
-              <Readout label="Franjas que contienen $p$" value={String(Array.from({ length: FEN_N }, (_, j) => j + 1).filter((i) => i - lowbit(i) < p && p <= i).length)} />
-              <Readout label="Cota $\lfloor\log_2 n\rfloor + 1$" value="5" />
+              <Readout label={en ? "Accesses to $t$" : "Accesos a $t$"} value={String(lastStep.visited.length)} color={color} emphasis />
+              <Readout label={en ? "Bands containing $p$" : "Franjas que contienen $p$"} value={String(Array.from({ length: FEN_N }, (_, j) => j + 1).filter((i) => i - lowbit(i) < p && p <= i).length)} />
+              <Readout label={en ? "Bound $\\lfloor\\log_2 n\\rfloor + 1$" : "Cota $\\lfloor\\log_2 n\\rfloor + 1$"} value="5" />
             </>
           )}
           {mode === 'kth' && (
             <>
-              <Readout label="Posición / resto" value={`${st.pos} / ${st.acc}`} color={color} />
-              <Readout label="Respuesta" value={isLast ? String(lastStep.pos + 1) : '…'} emphasis />
+              <Readout label={en ? "Position / remainder" : "Posición / resto"} value={`${st.pos} / ${st.acc}`} color={color} />
+              <Readout label={en ? "Answer" : "Respuesta"} value={isLast ? String(lastStep.pos + 1) : '…'} emphasis />
               <Readout label="Total $t[16]$" value={String(total)} />
-              <Readout label="Accesos a $t$" value={String(lastStep.visited.length)} />
+              <Readout label={en ? "Accesses to $t$" : "Accesos a $t$"} value={String(lastStep.visited.length)} />
             </>
           )}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Franjas de responsabilidad del árbol de Fenwick sobre un array de 16 posiciones" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? "Responsibility bands of a Fenwick tree over a 16-element array" : "Franjas de responsabilidad del árbol de Fenwick sobre un array de 16 posiciones"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={m.l} y={14} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
             {narrow ? 't[i] cubre (i − lowbit(i), i]' : 'Cada t[i] guarda la suma de su franja (i − lowbit(i), i]; la fila es su lowbit'}
           </text>
@@ -237,9 +240,9 @@ export default function FenwickBits() {
         {/* cadena de índices en binario */}
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: '0.75rem', marginTop: '0.35rem' }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>Cadena de índices en binario</div>
+            <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>{en ? 'Index chain in binary' : 'Cadena de índices en binario'}</div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', lineHeight: 1.6, minHeight: '4.8em' }}>
-              {chain.length === 0 && <span style={{ color: 'var(--ink-3)' }}>todavía ninguno</span>}
+              {chain.length === 0 && <span style={{ color: 'var(--ink-3)' }}>{en ? 'none yet' : 'todavía ninguno'}</span>}
               {chain.map((i, ord) => {
                 const b = bin(i, BITS);
                 const lb = log2floor(lowbit(i));
@@ -254,16 +257,16 @@ export default function FenwickBits() {
                       </span>
                     ))}
                     {nx !== null && (
-                      <span style={{ color: 'var(--ink-3)' }}>{`  ${mode === 'query' ? '−' : '+'} ${lowbit(i)} → ${nx}${mode === 'query' && nx === 0 ? ' (fin)' : mode === 'update' && nx > FEN_N ? ' > 16 (fin)' : ''}`}</span>
+                      <span style={{ color: 'var(--ink-3)' }}>{`  ${mode === 'query' ? '−' : '+'} ${lowbit(i)} → ${nx}${mode === 'query' && nx === 0 ? (en ? ' (done)' : ' (fin)') : mode === 'update' && nx > FEN_N ? (en ? ' > 16 (done)' : ' > 16 (fin)') : ''}`}</span>
                     )}
-                    {mode === 'kth' && <span style={{ color: 'var(--ink-3)' }}>{`  ${steps.find((s) => s.cur === i)?.taken ? 'se toma' : 'no se toma'}`}</span>}
+                    {mode === 'kth' && <span style={{ color: 'var(--ink-3)' }}>{`  ${steps.find((s) => s.cur === i)?.taken ? (en ? 'taken' : 'se toma') : (en ? 'not taken' : 'no se toma')}`}</span>}
                   </div>
                 );
               })}
             </div>
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>Complemento a dos del paso actual</div>
+            <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>{en ? 'Two’s complement at the current step' : 'Complemento a dos del paso actual'}</div>
             {cur ? (
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', lineHeight: 1.6 }}>
                 <div>{`   i = ${bin(cur, BITS)}   (${cur})`}</div>
@@ -271,24 +274,24 @@ export default function FenwickBits() {
                 <div style={{ color }}>{`i&−i = ${bin(lowbit(cur), BITS)}   (${lowbit(cur)})`}</div>
               </div>
             ) : (
-              <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>Avanza un paso para ver el cálculo de lowbit(i) con 5 bits.</div>
+              <div style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'Advance one step to see lowbit(i) calculated with 5 bits.' : 'Avanza un paso para ver el cálculo de lowbit(i) con 5 bits.'}</div>
             )}
           </div>
         </div>
         <div style={{ marginTop: '0.4rem' }}>
           <Legend
             items={[
-              { label: mode === 'query' ? 'franja sumada' : mode === 'update' ? 'franja corregida' : 'bloque probado', color, kind: 'area' },
-              { label: 'franja del paso actual', color, kind: 'line' },
-              ...(mode === 'kth' ? [{ label: 'probado y no tomado', color, kind: 'dash' as const }] : []),
+              { label: mode === 'query' ? (en ? 'band added' : 'franja sumada') : mode === 'update' ? (en ? 'band updated' : 'franja corregida') : (en ? 'block tested' : 'bloque probado'), color, kind: 'area' },
+              { label: en ? 'band at current step' : 'franja del paso actual', color, kind: 'line' },
+              ...(mode === 'kth' ? [{ label: en ? 'tested and not taken' : 'probado y no tomado', color, kind: 'dash' as const }] : []),
             ]}
           />
         </div>
         <div style={{ marginTop: '0.45rem' }}>
-          <Player stepper={stepper} label={(s) => `paso ${s} / ${steps.length - 1}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'step' : 'paso'} ${s} / ${steps.length - 1}`} />
         </div>
         <div style={{ marginTop: '0.4rem', minHeight: '2.9em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
-          <RichText text={st.msg} />
+          <RichText text={en ? englishRangeMessage(st.msg) : st.msg} />
         </div>
       </div>
     </Widget>

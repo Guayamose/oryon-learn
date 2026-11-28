@@ -153,7 +153,8 @@ function fitNB(X: Float64Array[], y: number[], d: number): [number[], number] {
   return [w, b];
 }
 
-export default function NgJordanCurves() {
+export default function NgJordanCurves({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [d, setD] = useState<'4' | '10' | '20' | '40'>('20');
   const [rho, setRho] = useState(0.6);
@@ -219,21 +220,21 @@ export default function NgJordanCurves() {
   const ymax = Math.max(0.2, ...(ready ? [...res.nb, ...res.lr] : [0.3]));
 
   const msg = !ready
-    ? 'Calculando la primera repetición…'
+    ? (en ? 'Calculating the first repetition…' : 'Calculando la primera repetición…')
     : rho === 0
-      ? `Con $\\rho = 0$ la independencia condicional se cumple: las dos asíntotas coinciden con el error de Bayes (${pct(pb.bayes, 1)}) y Naive Bayes está por delante en ${nbAhead} de los ${NS.length} tamaños.`
+      ? (en ? `At $\\rho = 0$ conditional independence holds: both asymptotes match Bayes error (${pct(pb.bayes, 1)}) and Naive Bayes leads at ${nbAhead} of ${NS.length} sizes.` : `Con $\\rho = 0$ la independencia condicional se cumple: las dos asíntotas coinciden con el error de Bayes (${pct(pb.bayes, 1)}) y Naive Bayes está por delante en ${nbAhead} de los ${NS.length} tamaños.`)
       : cross === null
-        ? `Naive Bayes sigue por delante en el último tamaño: su asíntota (${pct(pb.nbInf, 1)}) aún no se ve superada. Sube $\\rho$ o $d$.`
+        ? (en ? `Naive Bayes remains ahead at the largest size: its asymptote (${pct(pb.nbInf, 1)}) has not yet been beaten. Increase $\\rho$ or $d$.` : `Naive Bayes sigue por delante en el último tamaño: su asíntota (${pct(pb.nbInf, 1)}) aún no se ve superada. Sube $\\rho$ o $d$.`)
         : cross === NS[0]
-          ? `La logística va por delante en todos los tamaños${C === '1' ? ': con $C = 1$ la penalización empuja a la logística hacia la diferencia de medias, una dirección muy parecida a la de Naive Bayes, y le quita su desventaja con pocos datos' : ''}.`
-          : `Dos regímenes: la logística va por delante desde $n = ${cross}$; por debajo, Naive Bayes gana en ${nbBelow} de los ${NS.indexOf(cross)} tamaños. La asíntota de Naive Bayes (${pct(pb.nbInf, 1)}) queda ${num(100 * (pb.nbInf - pb.bayes), 1)} puntos por encima de la de la logística.`;
+          ? (en ? `Logistic regression leads at every size${C === "1" ? ": with $C = 1$ regularization pushes logistic regression toward the mean-difference direction, close to Naive Bayes, removing its small-data disadvantage" : ""}.` : `La logística va por delante en todos los tamaños${C === '1' ? ': con $C = 1$ la penalización empuja a la logística hacia la diferencia de medias, una dirección muy parecida a la de Naive Bayes, y le quita su desventaja con pocos datos' : ''}.`)
+          : (en ? `Two regimes: logistic regression leads from $n = ${cross}$; below it Naive Bayes wins at ${nbBelow} of ${NS.indexOf(cross)} sizes. Its asymptote (${pct(pb.nbInf, 1)}) is ${num(100 * (pb.nbInf - pb.bayes), 1)} points above logistic regression’s.` : `Dos regímenes: la logística va por delante desde $n = ${cross}$; por debajo, Naive Bayes gana en ${nbBelow} de los ${NS.indexOf(cross)} tamaños. La asíntota de Naive Bayes (${pct(pb.nbInf, 1)}) queda ${num(100 * (pb.nbInf - pb.bayes), 1)} puntos por encima de la de la logística.`);
 
   const series = ready
     ? [
         { name: 'Naive Bayes', points: NS.map((n, t) => [n, res.nb[t]] as [number, number]), color: 'var(--viz-2)' },
-        { name: `logística (C = ${C})`, points: NS.map((n, t) => [n, res.lr[t]] as [number, number]), color: 'var(--viz-1)' },
-        { name: 'asíntota de Naive Bayes', points: [[NS[0], pb.nbInf], [NS[NS.length - 1], pb.nbInf]] as [number, number][], color: 'var(--viz-2)', dashed: true },
-        { name: 'error de Bayes (asíntota de la logística)', points: [[NS[0], pb.bayes], [NS[NS.length - 1], pb.bayes]] as [number, number][], color: 'var(--ink-2)', dashed: true },
+        { name: `${en ? 'logistic regression' : 'logística'} (C = ${C})`, points: NS.map((n, t) => [n, res.lr[t]] as [number, number]), color: 'var(--viz-1)' },
+        { name: en ? 'Naive Bayes asymptote' : 'asíntota de Naive Bayes', points: [[NS[0], pb.nbInf], [NS[NS.length - 1], pb.nbInf]] as [number, number][], color: 'var(--viz-2)', dashed: true },
+        { name: en ? 'Bayes error (logistic asymptote)' : 'error de Bayes (asíntota de la logística)', points: [[NS[0], pb.bayes], [NS[NS.length - 1], pb.bayes]] as [number, number][], color: 'var(--ink-2)', dashed: true },
       ]
     : [];
 
@@ -247,11 +248,11 @@ export default function NgJordanCurves() {
   return (
     <Widget
       onReset={reset}
-      hint="Mueve la correlación $\rho$ entre 0 y 0.9 y cambia la dimensión: mira dónde se cruzan las curvas y a qué altura se quedan."
+      hint={en ? "Move correlation $\\rho$ between 0 and 0.9 and change the dimension: see where the curves cross and where they settle." : "Mueve la correlación $\\rho$ entre 0 y 0.9 y cambia la dimensión: mira dónde se cruzan las curvas y a qué altura se quedan."}
       controls={
         <>
           <Segmented
-            label="Dimensión $d$"
+            label={en ? "Dimension $d$" : "Dimensión $d$"}
             value={d}
             onChange={setD}
             options={[
@@ -261,25 +262,25 @@ export default function NgJordanCurves() {
               { value: '40', label: '40' },
             ]}
           />
-          <Slider label="Correlación en el bloque $\rho$" value={rho} min={0} max={0.9} step={0.05} onChange={setRho} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? "Block correlation $\\rho$" : "Correlación en el bloque $\\rho$"} value={rho} min={0} max={0.9} step={0.05} onChange={setRho} format={(v) => v.toFixed(2)} />
           <Segmented
-            label="Regularización de la logística"
+            label={en ? "Logistic regression regularization" : "Regularización de la logística"}
             value={C}
             onChange={setC}
             options={[
-              { value: '100', label: 'Débil (C = 100)' },
-              { value: '1', label: 'Por defecto (C = 1)' },
+              { value: '100', label: en ? "Weak (C = 100)" : "Débil (C = 100)" },
+              { value: '1', label: en ? "Default (C = 1)" : "Por defecto (C = 1)" },
             ]}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Nuevas muestras</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New samples' : 'Nuevas muestras'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Repeticiones promediadas" value={`${res.done} de ${REPS}`} />
-          <Readout label="Asíntota de Naive Bayes" value={pct(pb.nbInf, 1)} color="var(--viz-2)" />
-          <Readout label="Error de Bayes (asíntota de la logística)" value={pct(pb.bayes, 1)} color="var(--ink-2)" />
-          <Readout label="La logística va por delante desde" value={cross === null ? 'no se cruzan' : `n = ${cross}`} emphasis />
+          <Readout label={en ? "Repetitions averaged" : "Repeticiones promediadas"} value={`${res.done} ${en ? 'of' : 'de'} ${REPS}`} />
+          <Readout label={en ? "Naive Bayes asymptote" : "Asíntota de Naive Bayes"} value={pct(pb.nbInf, 1)} color="var(--viz-2)" />
+          <Readout label={en ? "Bayes error (logistic asymptote)" : "Error de Bayes (asíntota de la logística)"} value={pct(pb.bayes, 1)} color="var(--ink-2)" />
+          <Readout label={en ? "Logistic regression leads from" : "La logística va por delante desde"} value={cross === null ? (en ? 'no crossing' : 'no se cruzan') : `n = ${cross}`} emphasis />
           <Callout tone={ready && cross !== null && cross > NS[0] ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -287,12 +288,12 @@ export default function NgJordanCurves() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Error de test exacto frente al tamaño de entrenamiento $n$ (escala logarítmica), media de ${res.done} muestras, $d = ${D}$, $\\rho = ${rho.toFixed(2)}$`} />
+        <RichText text={en ? `Exact test error versus training size $n$ (log scale), mean of ${res.done} samples, $d = ${D}$, $\\rho = ${rho.toFixed(2)}$` : `Error de test exacto frente al tamaño de entrenamiento $n$ (escala logarítmica), media de ${res.done} muestras, $d = ${D}$, $\\rho = ${rho.toFixed(2)}$`} />
       </div>
       <LineChart
         height={narrow ? 250 : 320}
         endDots={false}
-        x={{ label: 'n (ejemplos de entrenamiento)', domain: [NS[0], NS[NS.length - 1]], log: true }}
+        x={{ label: en ? 'n (training examples)' : 'n (ejemplos de entrenamiento)', domain: [NS[0], NS[NS.length - 1]], log: true }}
         y={{ label: 'error', domain: [0, Math.ceil(ymax * 20) / 20], format: (v) => `${Math.round(v * 100)} %` }}
         series={series}
       />

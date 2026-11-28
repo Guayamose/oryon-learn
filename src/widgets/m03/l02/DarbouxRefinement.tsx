@@ -146,7 +146,16 @@ function thomaePoints(Q: number) {
 }
 const THOMAE = thomaePoints(48);
 
-export default function DarbouxRefinement() {
+export default function DarbouxRefinement({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labelsEn: Record<FnKey, string> = { smooth: 'Continuous', monotone: 'Monotone with jumps', osc: '0.5 + 0.4 sin(1/x)', thomae: 'Thomae (1/q at p/q)', dirichlet: 'Dirichlet (1 on ℚ)' };
+  const notesEn: Record<FnKey, string> = {
+    smooth: 'Continuous on $[0, 1]$, hence uniformly continuous: on short intervals $M_i - m_i$ is simultaneously small and $U - L \\to 0$.',
+    monotone: 'Monotone: $U - L = \\sum_i (f(x_i) - f(x_{i-1}))\\,\\Delta x_i \\le (f(1) - f(0))\\,\\|P\\|$. Jumps do not prevent the gap from closing.',
+    osc: 'Infinitely many oscillations near 0 but just one discontinuity: the first interval contributes at most $0.8\\,\\Delta x_1$ and the rest is continuous.',
+    thomae: 'Discontinuous at every rational and continuous at every irrational. Nevertheless $U - L \\to 0$: only finitely many rationals have $1/q \\ge \\varepsilon$.',
+    dirichlet: 'Every interval contains rationals and irrationals: always $m_i = 0$ and $M_i = 1$, so $L = 0$, $U = 1$, and the gap never drops below 1.',
+  };
   const [fn, setFn] = useState<FnKey>('smooth');
   const [mode, setMode] = useState<'uniform' | 'free'>('uniform');
   const [n, setN] = useState(6);
@@ -202,30 +211,31 @@ export default function DarbouxRefinement() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Refina la partición y mira el área naranja: es exactamente $U - L$. Prueba Dirichlet y Thomae."
+      hint={en ? 'Refine the partition and observe the orange area: it is exactly $U - L$. Try Dirichlet and Thomae.' : 'Refina la partición y mira el área naranja: es exactamente $U - L$. Prueba Dirichlet y Thomae.'}
       controls={
         <>
-          <Select label="Función" value={fn} options={(Object.keys(FNS) as FnKey[]).map((k) => ({ value: k, label: FNS[k].label }))} onChange={(k) => { setFn(k); setHistory([]); }} />
+          <Select label={en ? 'Function' : 'Función'} value={fn} options={(Object.keys(FNS) as FnKey[]).map((k) => ({ value: k, label: en ? labelsEn[k] : FNS[k].label }))} onChange={(k) => { setFn(k); setHistory([]); }} />
           <Segmented
-            label="Partición"
+            label={en ? 'Partition' : 'Partición'}
             value={mode}
             options={[
-              { value: 'uniform', label: 'Uniforme' },
-              { value: 'free', label: 'Libre' },
+              { value: 'uniform', label: en ? 'Uniform' : 'Uniforme' },
+              { value: 'free', label: en ? 'Free' : 'Libre' },
             ]}
             onChange={(m) => setMode(m)}
           />
           {mode === 'uniform' ? (
-            <Slider label="Subintervalos $n$" value={n} min={1} max={128} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+            <Slider label={en ? 'Subintervals $n$' : 'Subintervalos $n$'} value={n} min={1} max={128} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
           ) : (
-            <ControlGroup title="Partición libre">
+            <ControlGroup title={en ? 'Free partition' : 'Partición libre'}>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <Button variant="primary" onClick={refine} disabled={free.length > 200}>
-                  Refinar donde más aporta
+                  {en ? 'Refine largest contribution' : 'Refinar donde más aporta'}
                 </Button>
                 <Button onClick={undo} disabled={!history.length}>
-                  Deshacer
+                  {en ? 'Undo' : 'Deshacer'}
                 </Button>
               </div>
             </ControlGroup>
@@ -234,21 +244,21 @@ export default function DarbouxRefinement() {
       }
       readouts={
         <>
-          <Readout label="Subintervalos" value={String(pts.length - 1)} />
-          <Readout label="Diámetro $\|P\|$" value={num(S.mesh, 4)} />
-          <Readout label="Suma inferior $L(f, P)$" value={num(S.L, 4)} color={ROLE.u} />
-          <Readout label="Suma superior $U(f, P)$" value={num(S.U, 4)} />
+          <Readout label={en ? 'Subintervals' : 'Subintervalos'} value={String(pts.length - 1)} />
+          <Readout label={en ? 'Mesh $\\|P\\|$' : 'Diámetro $\\|P\\|$'} value={num(S.mesh, 4)} />
+          <Readout label={en ? 'Lower sum $L(f, P)$' : 'Suma inferior $L(f, P)$'} value={num(S.L, 4)} color={ROLE.u} />
+          <Readout label={en ? 'Upper sum $U(f, P)$' : 'Suma superior $U(f, P)$'} value={num(S.U, 4)} />
           <Readout label="$U - L$" value={num(gap, 4)} color={ROLE.e1} emphasis />
-          {mode === 'free' && prevGap !== null && <Readout label="$U - L$ antes de refinar" value={num(prevGap, 4)} />}
-          {fn === 'monotone' && <Readout label="Cota $(f(1) - f(0))\,\|P\|$" value={num((mono(1) - mono(0)) * S.mesh, 4)} />}
-          <Readout label="$\int_0^1 f$" value={spec.exact === null ? 'no existe' : num(spec.exact, 4)} />
+          {mode === 'free' && prevGap !== null && <Readout label={en ? '$U - L$ before refining' : '$U - L$ antes de refinar'} value={num(prevGap, 4)} />}
+          {fn === 'monotone' && <Readout label={en ? 'Bound $(f(1) - f(0))\\,\\|P\\|$' : 'Cota $(f(1) - f(0))\\,\\|P\\|$'} value={num((mono(1) - mono(0)) * S.mesh, 4)} />}
+          <Readout label="$\int_0^1 f$" value={spec.exact === null ? (en ? 'does not exist' : 'no existe') : num(spec.exact, 4)} />
           <Callout tone={fn === 'dirichlet' ? 'warn' : 'info'}>
-            <RichText text={NOTES[fn]} />
+            <RichText text={en ? notesEn[fn] : NOTES[fn]} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.04, 1.04]} y={[-0.15, yTop + 0.06]} equal={false} height={narrow ? 270 : 340} grid={false} xStep={0.25} yStep={0.25} ariaLabel="Sumas de Darboux inferior y superior de f en [0, 1]">
+      <Plot x={[-0.04, 1.04]} y={[-0.15, yTop + 0.06]} equal={false} height={narrow ? 270 : 340} grid={false} xStep={0.25} yStep={0.25} ariaLabel={en ? 'Lower and upper Darboux sums of f on [0, 1]' : 'Sumas de Darboux inferior y superior de f en [0, 1]'}>
         <Rects rects={S.lows} fill={ROLE.u} fillOpacity={0.26} stroke={ROLE.u} strokeWidth={pts.length > 60 ? 0 : 1} strokeOpacity={0.55} />
         <Rects rects={S.gaps} fill={ROLE.e1} fillOpacity={0.3} stroke={ROLE.e1} strokeWidth={pts.length > 60 ? 0 : 1} strokeOpacity={0.7} />
         {fn === 'smooth' && <FunctionGraph f={smooth} domain={[0, 1]} color="var(--ink)" width={2} />}
@@ -275,10 +285,10 @@ export default function DarbouxRefinement() {
             <Segment from={[0, 1]} to={[1, 1]} color="var(--ink)" width={1.5} dashed />
             <Segment from={[0, 0]} to={[1, 0]} color="var(--ink)" width={1.5} dashed />
             <PlotText at={[0.5, 1]} offset={[0, -11]}>
-              f = 1 en los racionales
+              {en ? 'f = 1 on rationals' : 'f = 1 en los racionales'}
             </PlotText>
             <PlotText at={[0.5, 0]} offset={[0, -11]}>
-              f = 0 en los irracionales
+              {en ? 'f = 0 on irrationals' : 'f = 0 en los irracionales'}
             </PlotText>
           </>
         )}
@@ -294,7 +304,7 @@ export default function DarbouxRefinement() {
                 value={[x, handleY]}
                 r={6}
                 color={ROLE.w}
-                name={`punto x${i} de la partición`}
+                name={en ? `partition point x${i}` : `punto x${i} de la partición`}
                 constrain={(p) => {
                   const lo = free[i - 1] + 0.004;
                   const hi = free[i + 1] - 0.004;
@@ -312,23 +322,23 @@ export default function DarbouxRefinement() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'suma inferior $L$: rectángulos de altura $m_i$', color: ROLE.u, kind: 'area' },
-            { label: '$U - L$: franjas entre $m_i$ y $M_i$', color: ROLE.e1, kind: 'area' },
-            ...(mode === 'free' ? [{ label: 'puntos arrastrables', color: ROLE.w, kind: 'dot' as const }] : []),
+            { label: en ? 'lower sum $L$: rectangles of height $m_i$' : 'suma inferior $L$: rectángulos de altura $m_i$', color: ROLE.u, kind: 'area' },
+            { label: en ? '$U - L$: bands between $m_i$ and $M_i$' : '$U - L$: franjas entre $m_i$ y $M_i$', color: ROLE.e1, kind: 'area' },
+            ...(mode === 'free' ? [{ label: en ? 'draggable points' : 'puntos arrastrables', color: ROLE.w, kind: 'dot' as const }] : []),
           ]}
         />
       </div>
       <div style={{ marginTop: '0.6rem' }}>
         <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-          <RichText text="$U - L$ con $n$ subintervalos iguales (escalas logarítmicas)" />
+          <RichText text={en ? '$U - L$ with $n$ equal subintervals (logarithmic scales)' : '$U - L$ con $n$ subintervalos iguales (escalas logarítmicas)'} />
         </div>
         <LineChart
           height={narrow ? 190 : 210}
           marker={mode === 'uniform' ? n : undefined}
           series={[
-            { name: 'U − L, partición uniforme', points: curve, color: ROLE.e1 },
-            { name: 'referencia 1/n', points: [[1, 1], [NMAX, 1 / NMAX]], color: 'var(--ink-3)', dashed: true },
-            ...(mode === 'free' ? [{ name: 'tu partición', points: [[pts.length - 1, Math.max(1e-4, gap)]] as [number, number][], color: ROLE.w }] : []),
+            { name: en ? 'U − L, uniform partition' : 'U − L, partición uniforme', points: curve, color: ROLE.e1 },
+            { name: en ? 'reference 1/n' : 'referencia 1/n', points: [[1, 1], [NMAX, 1 / NMAX]], color: 'var(--ink-3)', dashed: true },
+            ...(mode === 'free' ? [{ name: en ? 'your partition' : 'tu partición', points: [[pts.length - 1, Math.max(1e-4, gap)]] as [number, number][], color: ROLE.w }] : []),
           ]}
           x={{ label: 'n', domain: [1, NMAX], log: true }}
           y={{ label: 'U − L', domain: [1e-3, 2], log: true }}

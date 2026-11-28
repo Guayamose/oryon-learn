@@ -34,7 +34,8 @@ function kl2(p: number[], b: number[]): number {
   return s;
 }
 
-export default function KellyHorseRace() {
+export default function KellyHorseRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PKey>('source');
   const [alpha, setAlpha] = useState(0);
   const [gamma, setGamma] = useState(1.8);
@@ -152,10 +153,10 @@ export default function KellyHorseRace() {
 
   const note = (() => {
     const dr = kl2(p, r);
-    if (dr < 0.002) return { tone: 'warn' as const, text: 'El mercado ya conoce $p$: $\\KL(p\\,\\|\\,r) = 0$ y ni la mejor estrategia crece. Cualquier otra, apostando todo, pierde riqueza de media.' };
-    if (growth[1] < -0.002) return { tone: 'warn' as const, text: `Tu creencia está tan sesgada que $\\KL(p\\,\\|\\,b) = ${num(kl2(p, bBelief), 3)}$ supera la ventaja $\\KL(p\\,\\|\\,r) = ${num(dr, 3)}$: la riqueza decrece a ${num(-growth[1], 3)} bits por carrera aunque tu apuesta «favorezca» a los caballos buenos.` };
-    if (Math.abs(gamma - 1) < 0.05) return { tone: 'good' as const, text: 'Con $\\gamma = 1$ tu creencia es la verdad y coincide con Kelly: las dos trayectorias se solapan.' };
-    return { tone: 'info' as const, text: `La pendiente de Kelly es $\\KL(p\\,\\|\\,r) = ${num(dr, 3)}$ bits por carrera. Con tu creencia pierdes $\\KL(p\\,\\|\\,b) = ${num(kl2(p, bBelief), 3)}$ y te quedas en ${num(growth[1], 3)}. El favorito en solitario se arruina: ${ruined[2]} de ${M} trayectorias en riqueza 0.` };
+    if (dr < 0.002) return { tone: 'warn' as const, text: en ? 'The market already knows $p$: $\\KL(p\\,\\|\\,r) = 0$, so even the best strategy does not grow. Any other full-stake strategy loses wealth on average.' : 'El mercado ya conoce $p$: $\\KL(p\\,\\|\\,r) = 0$ y ni la mejor estrategia crece. Cualquier otra, apostando todo, pierde riqueza de media.' };
+    if (growth[1] < -0.002) return { tone: 'warn' as const, text: en ? `Your belief is so biased that $\\KL(p\\,\\|\\,b) = ${num(kl2(p, bBelief), 3)}$ exceeds edge $\\KL(p\\,\\|\\,r) = ${num(dr, 3)}$: wealth falls by ${num(-growth[1], 3)} bits per race even though the bet favors strong horses.` : `Tu creencia está tan sesgada que $\\KL(p\\,\\|\\,b) = ${num(kl2(p, bBelief), 3)}$ supera la ventaja $\\KL(p\\,\\|\\,r) = ${num(dr, 3)}$: la riqueza decrece a ${num(-growth[1], 3)} bits por carrera aunque tu apuesta «favorezca» a los caballos buenos.` };
+    if (Math.abs(gamma - 1) < 0.05) return { tone: 'good' as const, text: en ? 'With $\\gamma = 1$ your belief is the truth and matches Kelly: the two paths overlap.' : 'Con $\\gamma = 1$ tu creencia es la verdad y coincide con Kelly: las dos trayectorias se solapan.' };
+    return { tone: 'info' as const, text: en ? `Kelly slope is $\\KL(p\\,\\|\\,r) = ${num(dr, 3)}$ bits per race. Your belief loses $\\KL(p\\,\\|\\,b) = ${num(kl2(p, bBelief), 3)}$, leaving ${num(growth[1], 3)}. Betting only on the favorite is ruined: ${ruined[2]} of ${M} paths have zero wealth.` : `La pendiente de Kelly es $\\KL(p\\,\\|\\,r) = ${num(dr, 3)}$ bits por carrera. Con tu creencia pierdes $\\KL(p\\,\\|\\,b) = ${num(kl2(p, bBelief), 3)}$ y te quedas en ${num(growth[1], 3)}. El favorito en solitario se arruina: ${ruined[2]} de ${M} trayectorias en riqueza 0.` };
   })();
 
   const reset = () => {
@@ -167,34 +168,34 @@ export default function KellyHorseRace() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Cambia la verdad, lo informado que está el mercado y lo sesgada que es tu creencia. Cada línea fina es una historia de carreras; la gruesa, la media de las 16."
+      hint={en ? 'Change the truth, market knowledge, and your belief bias. Each thin line is a race history; the thick line is the average of 16.' : 'Cambia la verdad, lo informado que está el mercado y lo sesgada que es tu creencia. Cada línea fina es una historia de carreras; la gruesa, la media de las 16.'}
       controls={
         <>
-          <Select label="Probabilidades verdaderas" value={preset} options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={setPreset} />
-          <Slider label="Lo que sabe el mercado $\alpha$" value={alpha} min={0} max={0.95} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
-          <Slider label="Sesgo de tu creencia $\gamma$" value={gamma} min={0} max={4} step={0.1} onChange={setGamma} format={(v) => num(v, 1)} color={C_BELIEF} />
-          <Slider label="Carreras $n$" value={n} min={20} max={NMAX} step={10} onChange={setN} format={(v) => String(Math.round(v))} />
+          <Select label={en ? 'True probabilities' : 'Probabilidades verdaderas'} value={preset} options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: en ? ({ source: 'p = (1/2, 1/4, 1/8, 1/8)', tight: 'Close race: p = (0.4, 0.3, 0.2, 0.1)', fav: 'Strong favorite: p = (0.7, 0.1, 0.1, 0.1)' } as const)[k] : PRESETS[k].label }))} onChange={setPreset} />
+          <Slider label={en ? 'Market knowledge $\\alpha$' : 'Lo que sabe el mercado $\\alpha$'} value={alpha} min={0} max={0.95} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Your belief bias $\\gamma$' : 'Sesgo de tu creencia $\\gamma$'} value={gamma} min={0} max={4} step={0.1} onChange={setGamma} format={(v) => num(v, 1)} color={C_BELIEF} />
+          <Slider label={en ? 'Races $n$' : 'Carreras $n$'} value={n} min={20} max={NMAX} step={10} onChange={setN} format={(v) => String(Math.round(v))} />
           <Button variant="primary" onClick={() => setSeed((s) => s + 1)}>
-            Nuevas carreras
+            {en ? 'New races' : 'Nuevas carreras'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\KL(p\,\|\,r)$ (ventaja sobre el mercado)" value={`${num(kl2(p, r), 3)} bits`} />
-          <Readout label="$\KL(p\,\|\,b)$ (coste de tu creencia)" value={`${num(kl2(p, bBelief), 3)} bits`} />
+          <Readout label={en ? '$\\KL(p\\,\\|\\,r)$ (edge over market)' : '$\\KL(p\\,\\|\\,r)$ (ventaja sobre el mercado)'} value={`${num(kl2(p, r), 3)} bits`} />
+          <Readout label={en ? '$\\KL(p\\,\\|\\,b)$ (cost of your belief)' : '$\\KL(p\\,\\|\\,b)$ (coste de tu creencia)'} value={`${num(kl2(p, bBelief), 3)} bits`} />
           {strategies.map((s, i) => (
             <Readout
               key={s.key}
-              label={`${['Kelly', 'Tu creencia', 'Favorito'][i]}, bits/carrera`}
+              label={en ? `${['Kelly', 'Your belief', 'Favorite'][i]}, bits/race` : `${['Kelly', 'Tu creencia', 'Favorito'][i]}, bits/carrera`}
               value={`${Number.isFinite(growth[i]) ? signed(growth[i], 3) : '−∞'} (${Number.isFinite(meanSlope[i]) ? signed(meanSlope[i], 3) : '−∞'})`}
               color={s.color}
               emphasis={i === 0}
             />
           ))}
-          <Readout label="Trayectorias arruinadas (favorito)" value={`${ruined[2]} de ${M}`} />
+          <Readout label={en ? 'Ruined paths (favorite)' : 'Trayectorias arruinadas (favorito)'} value={`${ruined[2]} ${en ? 'of' : 'de'} ${M}`} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -203,9 +204,9 @@ export default function KellyHorseRace() {
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={title}>
-          <RichText text="Reparto por caballo: verdad $p$, mercado $r$ (paga $1/r$ por 1) y tu creencia $b$" />
+          <RichText text={en ? 'Allocation by horse: truth $p$, market $r$ (pays $1/r$ per 1), and your belief $b$' : 'Reparto por caballo: verdad $p$, mercado $r$ (paga $1/r$ por 1) y tu creencia $b$'} />
         </div>
-        <svg width={w} height={HA} role="img" aria-label="Probabilidades verdaderas, del mercado y de la creencia por caballo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={HA} role="img" aria-label={en ? 'True, market and belief probabilities by horse' : 'Probabilidades verdaderas, del mercado y de la creencia por caballo'} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 0.5, 1].map((t) => (
             <g key={t}>
               <line x1={padL} x2={w - padR} y1={px(yA(t))} y2={px(yA(t))} stroke={t === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} strokeWidth={t === 0 ? 1.5 : 1} />
@@ -222,23 +223,23 @@ export default function KellyHorseRace() {
                 return <rect key={s.name} x={px(x0)} y={px(yA(s.vals[i]))} width={bwA} height={px(h)} rx={2} fill={s.color} opacity={0.9} />;
               })}
               <text x={px(padL + cw * (i + 0.5))} y={HA - 8} textAnchor="middle" style={{ ...txt, fill: 'var(--ink-2)', fontWeight: i === favIdx ? 700 : 400 }}>
-                {narrow ? `${i + 1}${i === favIdx ? ' (fav.)' : ''}` : `caballo ${i + 1}${i === favIdx ? ' (favorito)' : ''}`}
+                {narrow ? `${i + 1}${i === favIdx ? ' (fav.)' : ''}` : (en ? `horse ${i + 1}${i === favIdx ? ' (favorite)' : ''}` : `caballo ${i + 1}${i === favIdx ? ' (favorito)' : ''}`)}
               </text>
             </g>
           ))}
         </svg>
         <Legend
           items={[
-            { label: '$p$ verdadera', color: 'var(--viz-1)', kind: 'area' },
-            { label: '$r$ mercado', color: C_MARKET, kind: 'area' },
-            { label: '$b$ tu creencia', color: C_BELIEF, kind: 'area' },
+            { label: en ? 'true $p$' : '$p$ verdadera', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'market $r$' : '$r$ mercado', color: C_MARKET, kind: 'area' },
+            { label: en ? 'your belief $b$' : '$b$ tu creencia', color: C_BELIEF, kind: 'area' },
           ]}
         />
 
         <div style={{ ...title, marginTop: '0.5rem' }}>
-          <RichText text="Logaritmo en base 2 de la riqueza, empezando con 1: 16 historias por estrategia (línea fina) y su media (gruesa)" />
+          <RichText text={en ? 'Base-2 log wealth, starting at 1: 16 histories per strategy (thin) and their mean (thick)' : 'Logaritmo en base 2 de la riqueza, empezando con 1: 16 historias por estrategia (línea fina) y su media (gruesa)'} />
         </div>
-        <svg width={w} height={H} role="img" aria-label="Trayectorias de log-riqueza de las tres estrategias" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? 'Log-wealth paths of the three strategies' : 'Trayectorias de log-riqueza de las tres estrategias'} style={{ display: 'block', maxWidth: '100%' }}>
           {ticksBetween(lo, hi, yStep).map((v) => (
             <g key={v}>
               <line x1={m.l} x2={w - m.r} y1={px(Y(v))} y2={px(Y(v))} stroke={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} strokeWidth={v === 0 ? 1.5 : 1} />
@@ -253,10 +254,10 @@ export default function KellyHorseRace() {
             </text>
           ))}
           <text x={w - m.r} y={H - 3} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            carreras
+            {en ? 'races' : 'carreras'}
           </text>
           <text x={m.l + 6} y={px(Y(lo) - 6)} style={{ ...txt, fill: C_FAV, fontWeight: 600 }}>
-            riqueza 0 (ruina)
+            {en ? 'wealth 0 (ruin)' : 'riqueza 0 (ruina)'}
           </text>
           {[2, 1, 0].map((k) => (
             <g key={k}>
@@ -278,9 +279,9 @@ export default function KellyHorseRace() {
         <Legend
           items={[
             { label: 'Kelly $b = p$', color: C_KELLY, kind: 'line' },
-            { label: 'creencia $b \\propto p^{\\gamma}$', color: C_BELIEF, kind: 'line' },
-            { label: 'todo al favorito', color: C_FAV, kind: 'line' },
-            { label: 'pendiente teórica $\\KL(p\\,\\|\\,r) - \\KL(p\\,\\|\\,b)$', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'belief $b \\propto p^{\\gamma}$' : 'creencia $b \\propto p^{\\gamma}$', color: C_BELIEF, kind: 'line' },
+            { label: en ? 'all on favorite' : 'todo al favorito', color: C_FAV, kind: 'line' },
+            { label: en ? 'theoretical slope $\\KL(p\\,\\|\\,r) - \\KL(p\\,\\|\\,b)$' : 'pendiente teórica $\\KL(p\\,\\|\\,r) - \\KL(p\\,\\|\\,b)$', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

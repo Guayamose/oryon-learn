@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Button, rng, useWidth, useNarrow, r2, pct } from '@/widgets/kit';
 import { logBinomPmf, poissonDraw, Z95 } from './lib';
@@ -28,7 +29,8 @@ const pow10 = (e: number) => {
   return Math.abs(m - 1) < 0.05 ? `10${sup(ex)}` : `${m.toFixed(1)}·10${sup(ex)}`;
 };
 
-function Bars({ mass, zero }: { mass: number[]; zero: number }) {
+function Bars({ mass, zero, locale }: { mass: number[]; zero: number; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, w] = useWidth<HTMLDivElement>(560, 240);
   const H = 150;
   const L = 8;
@@ -41,7 +43,7 @@ function Bars({ mass, zero }: { mass: number[]; zero: number }) {
   const Y = (m: number) => r2(T + (1 - m / max) * (H - T - B));
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <svg width={w} height={H} role="img" aria-label="Distribución de la estimación relativa">
+      <svg width={w} height={H} role="img" aria-label={tr("Distribución de la estimación relativa", "Distribution of the relative estimate")}>
         {mass.map((m, j) =>
           m > 0 && j > 0 ? <rect key={j} x={r2(L + j * bw + 0.5)} y={Y(m)} width={r2(Math.max(1, bw - 1))} height={r2(H - B - Y(m))} fill={C_OK} opacity={0.75} /> : null,
         )}
@@ -58,7 +60,8 @@ function Bars({ mass, zero }: { mass: number[]; zero: number }) {
   );
 }
 
-function Intervals({ reps }: { reps: { r: number; lo: number; hi: number }[] }) {
+function Intervals({ reps, locale }: { reps: { r: number; lo: number; hi: number }[]; locale: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, w] = useWidth<HTMLDivElement>(560, 240);
   const rowH = 6;
   const T = 4;
@@ -68,7 +71,7 @@ function Intervals({ reps }: { reps: { r: number; lo: number; hi: number }[] }) 
   const X = (r: number) => r2(L + (Math.min(RMAX, Math.max(0, r)) / RMAX) * (w - L - R));
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <svg width={w} height={H} role="img" aria-label="Intervalos de 30 réplicas">
+      <svg width={w} height={H} role="img" aria-label={tr("Intervalos de 30 réplicas", "Intervals from 30 replicates")}>
         <line x1={X(1)} x2={X(1)} y1={0} y2={H - 4} stroke="var(--ink-2)" strokeDasharray="5 4" strokeWidth={1.5} />
         {reps.map((q, i) => {
           const y = r2(T + i * rowH + rowH / 2);
@@ -82,12 +85,13 @@ function Intervals({ reps }: { reps: { r: number; lo: number; hi: number }[] }) 
           );
         })}
       </svg>
-      <div style={{ font: '11px var(--font-sans)', color: 'var(--ink-3)' }}>Rojo: ningún suceso (intervalo [0, 0]); naranja: intervalo que no contiene p.</div>
+      <div style={{ font: '11px var(--font-sans)', color: 'var(--ink-3)' }}>{tr("Rojo: ningún suceso (intervalo [0, 0]); naranja: intervalo que no contiene p.", "Red: no events (interval [0, 0]); orange: interval that does not contain p.")}</div>
     </div>
   );
 }
 
-export default function RareEventCounter() {
+export default function RareEventCounter({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [lp, setLp] = useState(-4);
   const [lN, setLN] = useState(4);
@@ -131,31 +135,31 @@ export default function RareEventCounter() {
   const nZero = reps.filter((q) => q.r === 0).length;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setLp(-4);
         setLN(4);
         setSeed(1);
       }}
-      hint="Empieza con Np = 1: una de cada tres réplicas no ve ningún suceso y declara p̂ = 0 con un intervalo de anchura cero. Sube N hasta Np = 100 y mira cómo la distribución se concentra en torno a p con un 10 % de anchura."
+      hint={tr("Empieza con Np = 1: una de cada tres réplicas no ve ningún suceso y declara p̂ = 0 con un intervalo de anchura cero. Sube N hasta Np = 100 y mira cómo la distribución se concentra en torno a p con un 10 % de anchura.", "Start with Np = 1: one in three replicates sees no events and reports p̂ = 0 with a zero-width interval. Raise N to Np = 100 and see the distribution concentrate around p with 10% width.")}
       controls={
         <>
-          <Slider label="Probabilidad $p$" value={lp} min={-7} max={-2} step={0.25} onChange={setLp} format={(v) => pow10(v)} />
-          <Slider label="Muestras $N$" value={lN} min={2} max={9} step={0.25} onChange={setLN} format={(v) => pow10(v)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras réplicas ({seed})</Button>
+          <Slider label={tr("Probabilidad $p$", "Probability $p$")} value={lp} min={-7} max={-2} step={0.25} onChange={setLp} format={(v) => pow10(v)} />
+          <Slider label={tr("Muestras $N$", "Samples $N$")} value={lN} min={2} max={9} step={0.25} onChange={setLN} format={(v) => pow10(v)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{tr('Otras réplicas', 'Other replicates')} ({seed})</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Sucesos esperados Np" value={lam < 1000 ? (lam < 10 ? lam.toFixed(2) : lam.toFixed(0)) : pow10(Math.log10(lam))} emphasis />
-          <Readout label="Error relativo √((1 − p)/(Np))" value={relErr > 100 ? '> 100' : relErr.toFixed(3)} color={relErr > 0.3 ? C_ZERO : undefined} />
-          <Readout label="P(ningún suceso) = (1 − p)^N" value={pct(p0, 1)} color={p0 > 0.05 ? C_ZERO : undefined} />
-          <Readout label="N para un 10 % de error relativo" value={pow10(Math.log10(n10))} />
-          <Readout label="Réplicas sin ningún suceso" value={`${nZero} de ${REPS}`} />
+          <Readout label={tr("Sucesos esperados Np", "Expected events Np")} value={lam < 1000 ? (lam < 10 ? lam.toFixed(2) : lam.toFixed(0)) : pow10(Math.log10(lam))} emphasis />
+          <Readout label={tr("Error relativo √((1 − p)/(Np))", "Relative error √((1 − p)/(Np))")} value={relErr > 100 ? '> 100' : relErr.toFixed(3)} color={relErr > 0.3 ? C_ZERO : undefined} />
+          <Readout label={tr("P(ningún suceso) = (1 − p)^N", "P(no events) = (1 − p)^N")} value={pct(p0, 1)} color={p0 > 0.05 ? C_ZERO : undefined} />
+          <Readout label={tr("N para un 10 % de error relativo", "N for 10% relative error")} value={pow10(Math.log10(n10))} />
+          <Readout label={tr("Réplicas sin ningún suceso", "Replicates with no events")} value={`${nZero} ${tr('de', 'of')} ${REPS}`} />
           <Callout tone={lam < 10 ? 'warn' : 'good'}>
             <RichText
               text={
-                lam < 10
+                locale === 'en' ? (lam < 10 ? `With $Np = ${lam.toFixed(2)}$ the estimator is almost always 0 or several times $p$. If it is 0, the rule of three gives the 95% upper bound: $p \\le 3/N$, here ${pow10(Math.log10(3 / N))}.` : `With $Np = ${lam >= 1000 ? `10^{${Math.log10(lam).toFixed(2)}}` : lam.toFixed(0)}$ relative error is $${relErr.toFixed(3)}$: about $100/p$ attempts are needed for 10%.`) : lam < 10
                   ? `Con $Np = ${lam.toFixed(2)}$ el estimador es casi siempre 0 o varias veces $p$. Si sale 0, la regla del tres da la cota superior al 95 %: $p \\le 3/N$, aquí ${pow10(Math.log10(3 / N))}.`
                   : `Con $Np = ${lam >= 1000 ? `10^{${Math.log10(lam).toFixed(2)}}` : lam.toFixed(0)}$ el error relativo es $${relErr.toFixed(3)}$: hacen falta unos $100/p$ intentos para un 10 %.`
               }
@@ -165,10 +169,10 @@ export default function RareEventCounter() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.4rem' }}>
-        <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>Distribución exacta de la estimación p̂, en unidades de p (rojo: p̂ = 0)</div>
-        <Bars mass={dist.mass} zero={dist.zero} />
-        <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)', marginTop: narrow ? 4 : 8 }}>Intervalos al 95 % de 30 réplicas, en unidades de p</div>
-        <Intervals reps={reps} />
+        <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>{tr("Distribución exacta de la estimación p̂, en unidades de p (rojo: p̂ = 0)", "Exact distribution of estimate p̂ in units of p (red: p̂ = 0)")}</div>
+        <Bars mass={dist.mass} zero={dist.zero} locale={locale} />
+        <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)', marginTop: narrow ? 4 : 8 }}>{tr("Intervalos al 95 % de 30 réplicas, en unidades de p", "95% intervals from 30 replicates, in units of p")}</div>
+        <Intervals reps={reps} locale={locale} />
       </div>
     </Widget>
   );

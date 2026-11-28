@@ -47,7 +47,10 @@ function frames(p: Problema): Frame[] {
 const neg = (l: string) => (l.startsWith('¬') ? l.slice(1) : `¬${l}`);
 const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
-export default function GraphplanMutex() {
+export default function GraphplanMutex({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const wordsEn: Record<string, string> = { tengo: 'have', comida: 'eaten', basura: 'trash', manos: 'hands', silencio: 'quiet', cena: 'dinner', regalo: 'gift', Comer: 'Eat', Hornear: 'Bake', cocinar: 'cook', envolver: 'wrap', sacar: 'take out', carretilla: 'wheelbarrow', 'efectos inconsistentes': 'inconsistent effects', 'necesidades en competencia': 'competing needs', interferencia: 'interference', negación: 'negation', 'apoyo inconsistente': 'inconsistent support' };
+  const showEn = (s: string): string => { if (!en) return s; if (s.startsWith('mantener ')) return `keep ${showEn(s.slice(9))}`; if (s.startsWith('¬')) return `¬${showEn(s.slice(1))}`; return wordsEn[s] ?? s; };
   const [prob, setProb] = useState<PKey>('tarta');
   const P = PROBS[prob];
   const F = useMemo(() => frames(P), [P]);
@@ -108,7 +111,7 @@ export default function GraphplanMutex() {
 
   const lvl = P.niveles[k];
   const metasPresentes = P.metas.every((m) => lvl.lits.includes(m));
-  const metasMutex = P.metas.flatMap((a, i) => P.metas.slice(i + 1).filter((b) => lvl.mutexLits.some((m) => pairKey(m[0], m[1]) === pairKey(a, b))).map((b) => `${a} y ${b}`));
+  const metasMutex = P.metas.flatMap((a, i) => P.metas.slice(i + 1).filter((b) => lvl.mutexLits.some((m) => pairKey(m[0], m[1]) === pairKey(a, b))).map((b) => `${showEn(a)} ${en ? 'and' : 'y'} ${showEn(b)}`));
 
   // mutex del elemento seleccionado
   const selMutex = useMemo(() => {
@@ -146,6 +149,21 @@ export default function GraphplanMutex() {
   const txt = (s: string) => s.replace(/^mantener /, '');
   const evText = (() => {
     const e = fr.ev;
+    if (en) {
+      if (!e) {
+        if (k === 0) return 'Level 0: literals of the initial state (closed world).';
+        if (!metasPresentes) return `Level ${k}: at least one goal is still missing.`;
+        if (metasMutex.length) return `Level ${k}: all goals are present, but ${metasMutex.join(', ')} are mutually exclusive. Expand another level.`;
+        return `Level ${k}: goals are present without mutual exclusion. Try extracting a plan.`;
+      }
+      const [kind, lv, arg] = e;
+      const items = arg.map(showEn).join(', ');
+      if (kind === 'intento') return `Extract from level ${lv}: goals {${items}}.`;
+      if (kind === 'elige') return `Level ${lv}: choose ${items}, with no mutual exclusions. Their preconditions are the goals at level ${lv - 1}.`;
+      if (kind === 'falla') return `Level ${lv}: no combination of compatible actions achieves {${items}}. Record it as a nogood at this level.`;
+      if (kind === 'memo') return `Level ${lv}: {${items}} is already known impossible: discard without searching.`;
+      return `Level 0: goals {${items}} hold in the initial state. Plan found.`;
+    }
     if (!e) {
       if (k === 0) return 'Nivel 0: los literales del estado inicial (mundo cerrado).';
       if (!metasPresentes) return `Nivel ${k}: aún falta alguna meta.`;
@@ -178,10 +196,10 @@ export default function GraphplanMutex() {
     const f = failRing(level, l);
     const stroke = f ? VIZ(8) : g ? 'var(--accent)' : isOther ? VIZ(8) : isSel ? 'var(--ink)' : 'var(--ink-3)';
     return (
-      <g style={{ cursor: 'pointer' }} onClick={() => setSel(isSel ? null : { kind: 'lit', level, name: l })}>
+      <g style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={`${en ? 'Literal' : 'Literal'} ${showEn(l)}, ${en ? 'level' : 'nivel'} ${level}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(isSel ? null : { kind: 'lit', level, name: l }); } }} onClick={() => setSel(isSel ? null : { kind: 'lit', level, name: l })}>
         <rect x={r2(x - pillW / 2)} y={r2(y - rowH / 2 + 3)} width={pillW} height={rowH - 6} rx={9} fill={g ? 'color-mix(in srgb, var(--accent) 16%, var(--surface))' : 'var(--surface)'} stroke={stroke} strokeWidth={g || f || isSel || isOther ? 2 : 1} strokeDasharray={f && extr.fallo?.memo ? '3 2' : undefined} />
         <text x={x} y={r2(y + fs / 2 - 1.5)} textAnchor="middle" style={{ font: `${l.startsWith('¬') ? 400 : 600} ${fs}px var(--font-sans)`, fill: 'var(--ink)' }}>
-          {l}
+          {showEn(l)}
         </text>
       </g>
     );
@@ -189,37 +207,38 @@ export default function GraphplanMutex() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Avanza fotograma a fotograma. Toca un literal o una acción para ver con qué está en exclusión mutua en su nivel y por qué."
+      hint={en ? 'Advance frame by frame. Select a literal or action to see its mutual exclusions at that level and why they occur.' : 'Avanza fotograma a fotograma. Toca un literal o una acción para ver con qué está en exclusión mutua en su nivel y por qué.'}
       controls={
         <>
-          <Segmented label="Problema" value={prob} options={(Object.keys(PROBS) as PKey[]).map((p) => ({ value: p, label: INFO[p].label }))} onChange={(v) => { setProb(v); setSel(null); stepper.reset(); }} />
-          <Player stepper={stepper} label={(s) => `${s + 1} / ${F.length}`} />
+          <Segmented label={en ? 'Problem' : 'Problema'} value={prob} options={(Object.keys(PROBS) as PKey[]).map((p) => ({ value: p, label: en ? (p === 'tarta' ? 'Cake (AIMA)' : 'Surprise dinner') : INFO[p].label }))} onChange={(v) => { setProb(v); setSel(null); stepper.reset(); }} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${s + 1} / ${F.length}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Meta" value={INFO[prob].meta} />
-          <Readout label={`Literales en $S_${k}$`} value={String(lvl.lits.length)} />
-          <Readout label={`Pares en exclusión en $S_${k}$`} value={String(lvl.mutexLits.length)} />
-          {k > 0 && <Readout label={`Acciones en $A_${k - 1}$`} value={`${P.niveles[k - 1].acts!.filter((a) => !a.noop).length} (+${P.niveles[k - 1].acts!.filter((a) => a.noop).length} mant.)`} />}
-          {k > 0 && <Readout label={`Pares en exclusión en $A_${k - 1}$`} value={String(P.niveles[k - 1].mutexActs!.length)} />}
+          <Readout label={en ? 'Goal' : 'Meta'} value={en ? P.metas.map(showEn).join(' ∧ ') : INFO[prob].meta} />
+          <Readout label={`${en ? 'Literals in' : 'Literales en'} $S_${k}$`} value={String(lvl.lits.length)} />
+          <Readout label={`${en ? 'Mutex pairs in' : 'Pares en exclusión en'} $S_${k}$`} value={String(lvl.mutexLits.length)} />
+          {k > 0 && <Readout label={`${en ? 'Actions in' : 'Acciones en'} $A_${k - 1}$`} value={`${P.niveles[k - 1].acts!.filter((a) => !a.noop).length} (+${P.niveles[k - 1].acts!.filter((a) => a.noop).length} ${en ? 'noop' : 'mant.'})`} />}
+          {k > 0 && <Readout label={`${en ? 'Mutex pairs in' : 'Pares en exclusión en'} $A_${k - 1}$`} value={String(P.niveles[k - 1].mutexActs!.length)} />}
           {sel && (
             <Readout
-              label={`Exclusiones de ${sel.kind === 'lit' ? '' : 'la acción '}${txt(sel.name)}${sel.kind === 'act' && sel.name.startsWith('mantener') ? ' (mantenimiento)' : ''} en el nivel ${sel.level}`}
-              value={selMutex.length ? selMutex.map((m) => `${txt(m.other)}${m.other.startsWith('mantener') ? ' (mant.)' : ''}: ${m.why}`).join('; ') : 'ninguna'}
+              label={en ? `Mutexes of ${showEn(sel.name)} at level ${sel.level}` : `Exclusiones de ${sel.kind === 'lit' ? '' : 'la acción '}${txt(sel.name)}${sel.kind === 'act' && sel.name.startsWith('mantener') ? ' (mantenimiento)' : ''} en el nivel ${sel.level}`}
+              value={selMutex.length ? selMutex.map((m) => en ? `${showEn(m.other)}: ${showEn(m.why)}` : `${txt(m.other)}${m.other.startsWith('mantener') ? ' (mant.)' : ''}: ${m.why}`).join('; ') : (en ? 'none' : 'ninguna')}
             />
           )}
           <Callout tone={extr.exito ? 'good' : extr.fallo || (fr.ev === null && metasMutex.length) ? 'warn' : 'info'}>
             <RichText text={evText} />
           </Callout>
-          {extr.exito && <Readout label="Plan extraído (por pasos)" value={P.plan.map((s, i) => `${i + 1}: ${s.join(' ∥ ')}`).join('   ')} emphasis />}
+          {extr.exito && <Readout label={en ? 'Extracted plan (by steps)' : 'Plan extraído (por pasos)'} value={P.plan.map((s, i) => `${i + 1}: ${s.map(showEn).join(' ∥ ')}`).join('   ')} emphasis />}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={`Grafo de planificación del problema ${INFO[prob].label} hasta el nivel ${k}`}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? `Planning graph for ${prob === 'tarta' ? 'Cake' : 'Surprise dinner'} through level ${k}` : `Grafo de planificación del problema ${INFO[prob].label} hasta el nivel ${k}`}>
           {Array.from({ length: nCols }, (_, c) => (
             <text key={c} x={colX(c)} y={14} textAnchor="middle" style={{ font: `600 ${fs}px var(--font-sans)`, fill: c <= 2 * k ? 'var(--ink-2)' : 'var(--ink-3)', opacity: c <= 2 * k - (k > 0 ? 0 : 0) ? 1 : 0.35 }}>
               {c % 2 === 0 ? `S${c / 2}` : `A${(c - 1) / 2}`}
@@ -242,7 +261,7 @@ export default function GraphplanMutex() {
                   const isSel = sel?.kind === 'act' && sel.level === i && sel.name === a.n;
                   const isOther = sel?.kind === 'act' && sel.level === i && selOthers.has(a.n);
                   return (
-                    <g key={a.n} style={{ cursor: 'pointer' }} onClick={() => setSel(isSel ? null : { kind: 'act', level: i, name: a.n })}>
+                    <g key={a.n} style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={`${showEn(a.n)}, ${en ? 'level' : 'nivel'} ${i}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(isSel ? null : { kind: 'act', level: i, name: a.n }); } }} onClick={() => setSel(isSel ? null : { kind: 'act', level: i, name: a.n })}>
                       <line x1={r2(xl + pillW / 2)} x2={r2(xr - pillW / 2)} y1={y} y2={y} stroke={on ? 'var(--accent)' : isOther ? VIZ(8) : 'var(--viz-grid)'} strokeWidth={on ? 2.5 : isOther || isSel ? 2 : 1.2} strokeDasharray={on ? undefined : '4 3'} />
                       <rect x={r2(xa - 4)} y={r2(y - 4)} width={8} height={8} fill={on ? 'var(--accent)' : isOther ? VIZ(8) : 'var(--surface)'} stroke={isSel ? 'var(--ink)' : 'var(--ink-3)'} strokeWidth={1} />
                     </g>
@@ -284,10 +303,10 @@ export default function GraphplanMutex() {
               const isSel = sel?.kind === 'act' && sel.level === i && sel.name === a.n;
               const isOther = sel?.kind === 'act' && sel.level === i && selOthers.has(a.n);
               return (
-                <g key={`a${i}${a.n}`} style={{ cursor: 'pointer' }} onClick={() => setSel(isSel ? null : { kind: 'act', level: i, name: a.n })}>
+                <g key={`a${i}${a.n}`} style={{ cursor: 'pointer' }} role="button" tabIndex={0} aria-label={`${showEn(a.n)}, ${en ? 'level' : 'nivel'} ${i}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(isSel ? null : { kind: 'act', level: i, name: a.n }); } }} onClick={() => setSel(isSel ? null : { kind: 'act', level: i, name: a.n })}>
                   <rect x={r2(xa - actW / 2)} y={r2(y - rowH / 2 + 2)} width={actW} height={rowH - 4} rx={3} fill={on ? 'var(--accent)' : 'var(--surface-2)'} stroke={isOther ? VIZ(8) : isSel ? 'var(--ink)' : 'var(--ink-2)'} strokeWidth={isOther || isSel ? 2 : 1.2} />
                   <text x={xa} y={r2(y + fs / 2 - 1.5)} textAnchor="middle" style={{ font: `600 ${fs}px var(--font-sans)`, fill: on ? 'var(--on-accent)' : 'var(--ink)' }}>
-                    {a.n}
+                    {showEn(a.n)}
                   </text>
                 </g>
               );
@@ -299,11 +318,11 @@ export default function GraphplanMutex() {
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: 'efecto positivo', color: VIZ(3), kind: 'line' },
-              { label: 'efecto negativo', color: VIZ(2), kind: 'line' },
-              { label: 'mantener (no-op)', color: 'var(--ink-3)', kind: 'dash' },
-              { label: 'exclusión mutua', color: VIZ(8), kind: 'line' },
-              { label: 'elegida en la extracción', color: 'var(--accent)', kind: 'line' },
+              { label: en ? 'positive effect' : 'efecto positivo', color: VIZ(3), kind: 'line' },
+              { label: en ? 'negative effect' : 'efecto negativo', color: VIZ(2), kind: 'line' },
+              { label: en ? 'keep (no-op)' : 'mantener (no-op)', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'mutual exclusion' : 'exclusión mutua', color: VIZ(8), kind: 'line' },
+              { label: en ? 'chosen during extraction' : 'elegida en la extracción', color: 'var(--accent)', kind: 'line' },
             ]}
           />
         </div>

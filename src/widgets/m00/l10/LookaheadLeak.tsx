@@ -18,7 +18,8 @@ const SEEDS = 40;
 const NO_LEAKS: LeakConfig = { noShift: false, centered: false, globalNorm: false, bfill: false };
 const START: LeakConfig = { noShift: true, centered: false, globalNorm: false, bfill: false };
 
-export default function LookaheadLeak() {
+export default function LookaheadLeak({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [cfg, setCfg] = useState<LeakConfig>(START);
   const [seed, setSeed] = useState(3);
   const market = useMemo(() => simulateMarket(seed), [seed]);
@@ -106,14 +107,14 @@ export default function LookaheadLeak() {
         setSeed(3);
         setTau(null);
       }}
-      hint="Activa y desactiva las fugas y compara con la curva gris (sin fugas). Pulsa o arrastra sobre las gráficas para elegir el día que inspecciona la tira inferior."
+      hint={en ? 'Toggle leaks and compare with the gray curve (no leaks). Click or drag on the plots to choose the day inspected in the strip below.' : 'Activa y desactiva las fugas y compara con la curva gris (sin fugas). Pulsa o arrastra sobre las gráficas para elegir el día que inspecciona la tira inferior.'}
       controls={
         <>
-          <ControlGroup title="Errores de alineación">
-            <Toggle label="Sin `shift(1)`: se ejecuta al mismo cierre" checked={cfg.noShift} onChange={set('noShift')} color={C_LEAK} />
-            <Toggle label="Media móvil centrada" checked={cfg.centered} onChange={set('centered')} color={C_LEAK} />
-            <Toggle label="Normalizar con toda la muestra" checked={cfg.globalNorm} onChange={set('globalNorm')} color={C_LEAK} />
-            <Toggle label="Rellenar huecos con `bfill`" checked={cfg.bfill} onChange={set('bfill')} color={C_LEAK} />
+          <ControlGroup title={en ? 'Alignment errors' : 'Errores de alineación'}>
+            <Toggle label={en ? 'Without `shift(1)`: trade at the same close' : 'Sin `shift(1)`: se ejecuta al mismo cierre'} checked={cfg.noShift} onChange={set('noShift')} color={C_LEAK} />
+            <Toggle label={en ? 'Centered moving average' : 'Media móvil centrada'} checked={cfg.centered} onChange={set('centered')} color={C_LEAK} />
+            <Toggle label={en ? 'Normalize using the full sample' : 'Normalizar con toda la muestra'} checked={cfg.globalNorm} onChange={set('globalNorm')} color={C_LEAK} />
+            <Toggle label={en ? 'Fill gaps with `bfill`' : 'Rellenar huecos con `bfill`'} checked={cfg.bfill} onChange={set('bfill')} color={C_LEAK} />
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
@@ -122,25 +123,25 @@ export default function LookaheadLeak() {
                 setTau(null);
               }}
             >
-              Otro mercado
+              {en ? 'Another market' : 'Otro mercado'}
             </Button>
-            <Button onClick={() => setCfg(NO_LEAKS)}>Quitar todas</Button>
+            <Button onClick={() => setCfg(NO_LEAKS)}>{en ? 'Remove all' : 'Quitar todas'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Sharpe anualizado (este mercado)" value={num(res.sharpe, 2)} color={sharpeColor} emphasis />
-          <Readout label={`Sharpe medio en ${SEEDS} mercados`} value={num(avg, 2)} color={sharpeColor} />
-          <Readout label="Sin fugas, este mercado" value={num(clean.sharpe, 2)} />
-          <Readout label="Días acertados" value={`${num(res.hit * 100, 1)} %`} />
-          <Readout label={`Datos futuros usados el día ${day}`} value={cfg.globalNorm ? `${nFuture} + toda la muestra` : String(nFuture)} color={nFuture || cfg.globalNorm ? C_LEAK : undefined} />
+          <Readout label={en ? 'Annualized Sharpe (this market)' : 'Sharpe anualizado (este mercado)'} value={num(res.sharpe, 2)} color={sharpeColor} emphasis />
+          <Readout label={en ? `Mean Sharpe over ${SEEDS} markets` : `Sharpe medio en ${SEEDS} mercados`} value={num(avg, 2)} color={sharpeColor} />
+          <Readout label={en ? 'No leaks, this market' : 'Sin fugas, este mercado'} value={num(clean.sharpe, 2)} />
+          <Readout label={en ? 'Correct days' : 'Días acertados'} value={`${num(res.hit * 100, 1)} %`} />
+          <Readout label={en ? `Future data used on day ${day}` : `Datos futuros usados el día ${day}`} value={cfg.globalNorm ? `${nFuture} + ${en ? 'the full sample' : 'toda la muestra'}` : String(nFuture)} color={nFuture || cfg.globalNorm ? C_LEAK : undefined} />
           <Callout tone={leaky ? 'warn' : 'good'}>
             <RichText
               text={
                 leaky
-                  ? `El precio es un paseo aleatorio: ninguna regla causal puede ganar en promedio. Todo lo que la curva roja tiene por encima de la gris sale de datos que no existían al decidir.`
-                  : 'Sin fugas, el Sharpe medio ronda 0, como debe ser sobre un paseo aleatorio. Lo que ves en cada mercado es ruido.'
+                  ? (en ? 'Price follows a random walk: no causal rule can win on average. The red curve’s advantage over the gray curve comes from data unavailable at decision time.' : 'El precio es un paseo aleatorio: ninguna regla causal puede ganar en promedio. Todo lo que la curva roja tiene por encima de la gris sale de datos que no existían al decidir.')
+                  : (en ? 'Without leaks, mean Sharpe is near 0, as expected for a random walk. Individual market outcomes are noise.' : 'Sin fugas, el Sharpe medio ronda 0, como debe ser sobre un paseo aleatorio. Lo que ves en cada mercado es ruido.')
               }
             />
           </Callout>
@@ -148,7 +149,7 @@ export default function LookaheadLeak() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block', touchAction: 'pan-y' }} role="img" aria-label="Precio, curva de capital y datos usados por la posición de un día">
+        <svg viewBox={`0 0 ${r2(W)} ${r2(H)}`} width="100%" style={{ display: 'block', touchAction: 'pan-y' }} role="img" aria-label={en ? 'Price, equity curve and data used for one day’s position' : 'Precio, curva de capital y datos usados por la posición de un día'}>
           <defs>
             <pattern id="ll-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <line x1="0" y1="0" x2="0" y2="5" stroke="var(--ink-3)" strokeWidth="1.2" opacity="0.5" />
@@ -156,7 +157,7 @@ export default function LookaheadLeak() {
           </defs>
           {/* panel A: precio */}
           <text x={ML} y={yA0 - 6} fontSize={fs + 0.5} fontWeight={600} fill="var(--ink-2)">
-            Precio (paseo aleatorio) · bandas: días sin dato
+            {en ? 'Price (random walk) · bands: missing days' : 'Precio (paseo aleatorio) · bandas: días sin dato'}
           </text>
           {gaps.map(([a, b]) => (
             <rect key={a} x={r2(xA(a - 0.5))} y={yA0} width={r2(Math.max(1.5, xA(b + 0.5) - xA(a - 0.5)))} height={hA} fill="url(#ll-hatch)" />
@@ -174,7 +175,7 @@ export default function LookaheadLeak() {
 
           {/* panel B: capital */}
           <text x={ML} y={yB0 - 8} fontSize={fs + 0.5} fontWeight={600} fill="var(--ink-2)">
-            Rentabilidad acumulada (log, %)
+            {en ? 'Cumulative return (log, %)' : 'Rentabilidad acumulada (log, %)'}
           </text>
           {niceTicks(eMin, eMax, 4).map((v) => (
             <g key={v}>
@@ -194,7 +195,7 @@ export default function LookaheadLeak() {
 
           {/* tira: qué datos usa la posición que cobra el retorno del día τ */}
           <text x={8} y={yS0 - 24} fontSize={fs + 0.5} fontWeight={600} fill="var(--ink-2)">
-            {`Datos que usa la posición que cobra el retorno del día ${day}`}
+            {en ? `Data used by the position earning day ${day} return` : `Datos que usa la posición que cobra el retorno del día ${day}`}
           </text>
           {Array.from({ length: cells }, (_, i) => {
             const j = day - span + i;
@@ -226,25 +227,25 @@ export default function LookaheadLeak() {
           {/* línea de decisión entre τ−1 y τ */}
           <line x1={r2(sx0 + span * cw)} x2={r2(sx0 + span * cw)} y1={yS0 - 14} y2={yS0 + cw + 2} stroke="var(--ink)" strokeWidth={2} />
           <text x={r2(sx0 + span * cw - 4)} y={yS0 - 6} textAnchor="end" fontSize={fs - 1} fill="var(--ink-2)">
-            decisión (cierre τ−1)
+            {en ? 'decision (close τ−1)' : 'decisión (cierre τ−1)'}
           </text>
           <text x={r2(sx0 + span * cw + 4)} y={yS0 - 6} fontSize={fs - 1} fill={C_LEAK}>
-            futuro
+            {en ? 'future' : 'futuro'}
           </text>
           {cfg.globalNorm && (
             <text x={r2(W / 2)} y={r2(yS0 + cw + 32)} textAnchor="middle" fontSize={fs} fontWeight={600} fill={C_LEAK}>
-              … y los {n} días de la muestra, por la media y la desviación globales
+              {en ? `… and all ${n} sample days, through global mean and deviation` : `… y los ${n} días de la muestra, por la media y la desviación globales`}
             </text>
           )}
         </svg>
         <div style={{ padding: '0.35rem 0.25rem 0' }}>
           <Legend
             items={[
-              { label: leaky ? 'estrategia con fugas' : 'estrategia', color: leaky ? C_LEAK : C_DATA, kind: 'line' },
-              { label: 'misma estrategia sin fugas', color: C_REF, kind: 'dash' },
-              { label: cfg.bfill ? 'precio en los huecos, con bfill' : 'precio en los huecos, con ffill', color: cfg.bfill ? C_LEAK : 'var(--ink-3)', kind: 'dash' },
-              { label: 'dato conocido al decidir', color: C_DATA, kind: 'area' },
-              { label: 'dato del futuro', color: C_LEAK, kind: 'area' },
+              { label: en ? (leaky ? 'strategy with leaks' : 'strategy') : (leaky ? 'estrategia con fugas' : 'estrategia'), color: leaky ? C_LEAK : C_DATA, kind: 'line' },
+              { label: en ? 'same strategy without leaks' : 'misma estrategia sin fugas', color: C_REF, kind: 'dash' },
+              { label: en ? (cfg.bfill ? 'gap price, bfill' : 'gap price, ffill') : (cfg.bfill ? 'precio en los huecos, con bfill' : 'precio en los huecos, con ffill'), color: cfg.bfill ? C_LEAK : 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'data known at decision time' : 'dato conocido al decidir', color: C_DATA, kind: 'area' },
+              { label: en ? 'future data' : 'dato del futuro', color: C_LEAK, kind: 'area' },
             ]}
           />
         </div>

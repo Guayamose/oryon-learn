@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -63,7 +65,10 @@ const C_EXTRA = 'var(--viz-3)';
 
 type View = 'angle' | 'norm' | 'loss';
 
-export default function LogisticDirection() {
+export default function LogisticDirection({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [extraOn, setExtraOn] = useState(false);
   const [me, setMe] = useState(0.5);
   const [view, setView] = useState<View>('angle');
@@ -123,14 +128,14 @@ export default function LogisticDirection() {
 
   const yAxis =
     view === 'angle'
-      ? { label: 'ángulo (w_t, ŵ) en grados', domain: [0, 70] as [number, number] }
+      ? { label: tr("ángulo (w_t, ŵ) en grados", "angle (w_t, ŵ) in degrees"), domain: [0, 70] as [number, number] }
       : view === 'norm'
         ? { label: '‖w_t‖', domain: [0, 18] as [number, number] }
-        : { label: 'pérdida L(w_t)', log: true, domain: [1e-5, 30] as [number, number] };
-  const predName = view === 'angle' ? 'asíntota $\\angle(\\hat{\\vb{w}}\\log t + \\tilde{\\vb{w}}, \\hat{\\vb{w}})$' : view === 'norm' ? 'asíntota $\\|\\hat{\\vb{w}}\\log t + \\tilde{\\vb{w}}\\|$' : 'asíntota $\\|\\hat{\\vb{w}}\\|^2/(\\eta t)$';
+        : { label: tr("pérdida L(w_t)", "loss L(w_t)"), log: true, domain: [1e-5, 30] as [number, number] };
+  const predName = view === 'angle' ? tr("asíntota $\\angle(\\hat{\\vb{w}}\\log t + \\tilde{\\vb{w}}, \\hat{\\vb{w}})$", "asymptote $\\angle(\\hat{\\vb{w}}\\log t + \\tilde{\\vb{w}}, \\hat{\\vb{w}})$") : view === 'norm' ? tr("asíntota $\\|\\hat{\\vb{w}}\\log t + \\tilde{\\vb{w}}\\|$", "asymptote $\\|\\hat{\\vb{w}}\\log t + \\tilde{\\vb{w}}\\|$") : tr("asíntota $\\|\\hat{\\vb{w}}\\|^2/(\\eta t)$", "asymptote $\\|\\hat{\\vb{w}}\\|^2/(\\eta t)$");
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setExtraOn(false);
@@ -139,37 +144,37 @@ export default function LogisticDirection() {
         stepper.setPlaying(false);
         stepper.setStep(SNAPS.length - 1);
       }}
-      hint="Reproduce la animación: el eje del tiempo es logarítmico. Después añade el punto nuevo y acerca su margen a 1."
+      hint={tr("Reproduce la animación: el eje del tiempo es logarítmico. Después añade el punto nuevo y acerca su margen a 1.", "Play the animation: the time axis is logarithmic. Then add the new point and bring its margin close to 1.")}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `t = ${String(SNAPS[s]).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `t = ${String(SNAPS[s]).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`} />
           <Segmented
-            label="Gráfica"
+            label={tr("Gráfica", "Plot")}
             value={view}
             onChange={setView}
             options={[
-              { value: 'angle', label: 'Ángulo' },
-              { value: 'norm', label: 'Norma' },
-              { value: 'loss', label: 'Pérdida' },
+              { value: 'angle', label: tr("Ángulo", "Angle") },
+              { value: 'norm', label: tr("Norma", "Norm") },
+              { value: 'loss', label: tr("Pérdida", "Loss") },
             ]}
           />
-          <Toggle label="Añadir un punto nuevo" checked={extraOn} onChange={setExtraOn} />
-          <Slider label="Margen del punto nuevo bajo el $\hat{\vb{w}}$ original" value={me} min={0.3} max={1.2} step={0.01} onChange={setMe} format={(v) => num(v, 2)} color={C_EXTRA} disabled={!extraOn} />
+          <Toggle label={tr("Añadir un punto nuevo", "Add a new point")} checked={extraOn} onChange={setExtraOn} />
+          <Slider label={tr("Margen del punto nuevo bajo el $\\hat{\\vb{w}}$ original", "Margin of the new point under the original $\\hat{\\vb{w}}$")} value={me} min={0.3} max={1.2} step={0.01} onChange={setMe} format={(v) => num(v, 2)} color={C_EXTRA} disabled={!extraOn} />
         </>
       }
       readouts={
         <>
-          <Readout label="Ángulo entre $\vb{w}_t$ y $\hat{\vb{w}}$" value={`${num(ang, 2)}°`} emphasis color={C_W} />
-          <Readout label="$\|\vb{w}_t\|$ frente a $\|\hat{\vb{w}}\|\log t$" value={`${num(nrm, 2)} / ${num(nw * Math.log(t), 2)}`} />
-          <Readout label="Margen normalizado $\min_n y_n\vb{x}_n\T\vb{w}_t/\|\vb{w}_t\|$" value={`${num(margin, 4)} (máx. ${num(1 / nw, 4)})`} />
-          <Readout label="Pérdida $L(\vb{w}_t)$" value={logisticLoss(Z, w) < 0.01 ? logisticLoss(Z, w).toExponential(2).replace('-', '−') : num(logisticLoss(Z, w), 3)} />
-          <Readout label="Margen del siguiente ejemplo no soporte" value={num(nextMargin, 3)} />
+          <Readout label={tr("Ángulo entre $\\vb{w}_t$ y $\\hat{\\vb{w}}$", "Angle between $\\vb{w}_t$ and $\\hat{\\vb{w}}$")} value={`${num(ang, 2)}°`} emphasis color={C_W} />
+          <Readout label={tr("$\\|\\vb{w}_t\\|$ frente a $\\|\\hat{\\vb{w}}\\|\\log t$", "$\\|\\vb{w}_t\\|$ versus $\\|\\hat{\\vb{w}}\\|\\log t$")} value={`${num(nrm, 2)} / ${num(nw * Math.log(t), 2)}`} />
+          <Readout label={tr("Margen normalizado $\\min_n y_n\\vb{x}_n\\T\\vb{w}_t/\\|\\vb{w}_t\\|$", "Normalized margin $\\min_n y_n\\vb{x}_n\\T\\vb{w}_t/\\|\\vb{w}_t\\|$")} value={`${num(margin, 4)}${tr(" (máx. ", " (max. ")}${num(1 / nw, 4)})`} />
+          <Readout label={tr("Pérdida $L(\\vb{w}_t)$", "Loss $L(\\vb{w}_t)$")} value={logisticLoss(Z, w) < 0.01 ? logisticLoss(Z, w).toExponential(2).replace('-', '−') : num(logisticLoss(Z, w), 3)} />
+          <Readout label={tr("Margen del siguiente ejemplo no soporte", "Margin of the next non-support example")} value={num(nextMargin, 3)} />
           {extraOn && (
-            <Readout label="Giro de $\hat{\vb{w}}$ por el punto nuevo" value={`${num(angleDeg(what, BASE.w), 2)}°`} color={C_EXTRA} />
+            <Readout label={tr("Giro de $\\hat{\\vb{w}}$ por el punto nuevo", "Rotation of $\\hat{\\vb{w}}$ from the new point")} value={`${num(angleDeg(what, BASE.w), 2)}°`} color={C_EXTRA} />
           )}
           {nearTie && (
             <Callout tone="warn">
-              <RichText text={`Hay un ejemplo casi soporte, con margen $1 + \\varepsilon$, $\\varepsilon = ${num(nextMargin - 1, 3)}$. Su peso en el gradiente frente al de los vectores soporte decae solo como $t^{-\\varepsilon}$: la asíntota no describe bien la trayectoria en ningún tiempo razonable.`} />
+              <RichText text={`${tr("Hay un ejemplo casi soporte, con margen ", "There is an almost-support example with margin ")}$1 + \\varepsilon$, $\\varepsilon = ${num(nextMargin - 1, 3)}$${tr(". Su peso en el gradiente frente al de los vectores soporte decae solo como ", ". Its gradient weight relative to the support vectors decays only as ")}$t^{-\\varepsilon}$${tr(": la asíntota no describe bien la trayectoria en ningún tiempo razonable.", ": the asymptote does not describe the path well at any reasonable time.")}`} />
             </Callout>
           )}
         </>
@@ -177,7 +182,7 @@ export default function LogisticDirection() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.1fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-4.8, 4.8]} y={[-2.4, 2.6]} ariaLabel="Datos separables, dirección de w_t y separador de margen máximo">
+          <Plot x={[-4.8, 4.8]} y={[-2.4, 2.6]} ariaLabel={tr("Datos separables, dirección de w_t y separador de margen máximo", "Separable data, direction of w_t and maximum-margin separator")}>
             <InfiniteLine point={marginPoint(1)} direction={perp(what)} color={C_SVM} width={1} dashed opacity={0.6} />
             <InfiniteLine point={marginPoint(-1)} direction={perp(what)} color={C_SVM} width={1} dashed opacity={0.6} />
             <InfiniteLine point={[0, 0]} direction={perp(what)} color={C_SVM} width={1.75} />
@@ -197,10 +202,10 @@ export default function LogisticDirection() {
             height={narrow ? 220 : 270}
             marker={t}
             series={[
-              { name: 'GD medido', points: series.meas, color: C_W },
+              { name: tr("GD medido", "measured GD"), points: series.meas, color: C_W },
               { name: predName, points: series.pred, color: C_SVM, dashed: true },
             ]}
-            x={{ label: 'iteración t', log: true, domain: [1, 1e6] }}
+            x={{ label: tr("iteración t", "iteration t"), log: true, domain: [1, 1e6] }}
             y={yAxis}
           />
         </div>
@@ -208,11 +213,11 @@ export default function LogisticDirection() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'clase $+1$', color: C_POS, kind: 'dot' },
-            { label: 'clase $-1$', color: C_NEG, kind: 'dot' },
-            { label: 'frontera de $\\vb{w}_t$', color: C_W, kind: 'line' },
-            { label: 'SVM de margen máximo, sus márgenes y vectores soporte (anillos)', color: C_SVM, kind: 'line' },
-            ...(extraOn ? [{ label: 'punto nuevo (clase $+1$)', color: C_EXTRA, kind: 'dot' as const }] : []),
+            { label: tr("clase $+1$", "class $+1$"), color: C_POS, kind: 'dot' },
+            { label: tr("clase $-1$", "class $-1$"), color: C_NEG, kind: 'dot' },
+            { label: tr("frontera de $\\vb{w}_t$", "boundary of $\\vb{w}_t$"), color: C_W, kind: 'line' },
+            { label: tr("SVM de margen máximo, sus márgenes y vectores soporte (anillos)", "Maximum-margin SVM, its margins and support vectors (rings)"), color: C_SVM, kind: 'line' },
+            ...(extraOn ? [{ label: tr("punto nuevo (clase $+1$)", "new point (class $+1$)"), color: C_EXTRA, kind: 'dot' as const }] : []),
           ]}
         />
       </div>

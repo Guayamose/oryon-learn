@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english, translateSetError } from './translations';
 import { useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Widget, Select, Segmented, Toggle, Readout, Callout, RichText, Tex, useNarrow } from '@/widgets/kit';
 import {
@@ -62,6 +64,7 @@ const inputStyle = (color: string, ok: boolean): CSSProperties => ({
 const ellAttrs = (e: Ell) => ({ cx: e.cx, cy: e.cy, rx: e.rx, ry: e.ry, transform: `rotate(${e.rot} ${e.cx} ${e.cy})` });
 
 function VennSvg({
+  locale,
   ells,
   lit,
   color,
@@ -70,6 +73,7 @@ function VennSvg({
   onSelect,
   title,
 }: {
+  locale: Locale;
   ells: Ell[];
   lit: boolean[] | null;
   color: string;
@@ -109,7 +113,7 @@ function VennSvg({
       width="100%"
       style={{ display: 'block', maxWidth: 420, margin: '0 auto', cursor: 'pointer', touchAction: 'manipulation' }}
       role="img"
-      aria-label={`Diagrama de Venn de ${title}`}
+      aria-label={`${locale === 'en' ? 'Venn diagram of' : 'Diagrama de Venn de'} ${title}`}
       onPointerDown={pick}
     >
       <defs>
@@ -162,7 +166,8 @@ function VennSvg({
  * Dos expresiones son iguales para todos los conjuntos si y solo si iluminan las mismas regiones; cada región en la
  * que difieren es un contraejemplo de un solo elemento.
  */
-export default function VennExpression() {
+export default function VennExpression({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [preset, setPreset] = useState<PresetKey | 'custom'>(INITIAL);
   const [n, setN] = useState<3 | 4>(PRESETS[INITIAL].n);
   const [src, setSrc] = useState<[string, string]>(PRESETS[INITIAL].e);
@@ -239,9 +244,9 @@ export default function VennExpression() {
   const cellW = n === 3 ? 'minmax(0, 1fr)' : 'minmax(0, 1fr)';
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Escribe o elige dos expresiones. Toca una región del diagrama o una columna de la tabla para ver quién contiene a sus puntos."
+      hint={tr("Escribe o elige dos expresiones. Toca una región del diagrama o una columna de la tabla para ver quién contiene a sus puntos.")}
       onReset={() => {
         applyPreset(INITIAL);
         setLogic(false);
@@ -250,16 +255,16 @@ export default function VennExpression() {
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={tr("Ejemplos")}
             value={preset}
             onChange={(k) => k !== 'custom' && applyPreset(k)}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Tus expresiones' }] : []),
-              ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label })),
+              ...(preset === 'custom' ? [{ value: 'custom' as const, label: tr("Tus expresiones") }] : []),
+              ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: tr(PRESETS[k].label) })),
             ]}
           />
           <Segmented
-            label="Conjuntos"
+            label={tr("Conjuntos")}
             value={String(n) as '3' | '4'}
             onChange={(v) => {
               setN(v === '3' ? 3 : 4);
@@ -271,17 +276,17 @@ export default function VennExpression() {
               { value: '4', label: '4: $A, B, C, D$' },
             ]}
           />
-          <Toggle label="Leer como fórmula lógica" checked={logic} onChange={setLogic} />
+          <Toggle label={tr("Leer como fórmula lógica")} checked={logic} onChange={setLogic} />
         </>
       }
       readouts={
         <>
-          <Readout label="Regiones de $E_1$" value={`${count(lit[0])} de ${N}`} color={C1} />
-          <Readout label="Regiones de $E_2$" value={`${count(lit[1])} de ${N}`} color={C2} />
-          <Readout label="¿$E_1 = E_2$ para todo $A, B, \dots$?" value={!bothOk ? '?' : nDiff === 0 ? 'sí' : 'no'} emphasis />
+          <Readout label={tr("Regiones de $E_1$")} value={`${count(lit[0])} ${en ? 'of' : 'de'} ${N}`} color={C1} />
+          <Readout label={tr("Regiones de $E_2$")} value={`${count(lit[1])} ${en ? 'of' : 'de'} ${N}`} color={C2} />
+          <Readout label={tr("¿$E_1 = E_2$ para todo $A, B, \\dots$?")} value={!bothOk ? '?' : nDiff === 0 ? 'sí' : 'no'} emphasis />
           {sel !== null && bothOk && (
             <Readout
-              label={`Región tocada: $${regionTex(sel, n)}$`}
+              label={`${en ? 'Selected region' : 'Región tocada'}: $${regionTex(sel, n)}$`}
               value={`E₁: ${lit[0]![sel] ? '∈' : '∉'} · E₂: ${lit[1]![sel] ? '∈' : '∉'}`}
             />
           )}
@@ -290,8 +295,8 @@ export default function VennExpression() {
               <RichText
                 text={
                   nDiff === 0
-                    ? `Iluminan las mismas ${count(lit[0])} regiones: la igualdad vale para cualesquiera conjuntos, porque las dos fórmulas lógicas son equivalentes (coinciden en las ${N} filas).`
-                    : `Difieren en ${nDiff} ${nDiff === 1 ? 'región' : 'regiones'} (puntos rojos). Contraejemplo de un solo elemento: $U = \\{x\\}$ con $${regionTex(firstDiff, n)}$. Entonces $x ${lit[0]![firstDiff] ? '\\in' : '\\notin'} E_1$ y $x ${lit[1]![firstDiff] ? '\\in' : '\\notin'} E_2$.`
+                    ? (en ? `They highlight the same ${count(lit[0])} regions: equality holds for all sets because the logical formulas are equivalent (all ${N} rows agree).` : `Iluminan las mismas ${count(lit[0])} regiones: la igualdad vale para cualesquiera conjuntos, porque las dos fórmulas lógicas son equivalentes (coinciden en las ${N} filas).`)
+                    : (en ? `They differ in ${nDiff} ${nDiff === 1 ? tr("región") : tr("regiones")} (red points). A one-element counterexample: $U = \\{x\\}$ with $${regionTex(firstDiff, n)}$. Then $x ${lit[0]![firstDiff] ? '\\in' : '\\notin'} E_1$ and $x ${lit[1]![firstDiff] ? '\\in' : '\\notin'} E_2$.` : `Difieren en ${nDiff} ${nDiff === 1 ? tr("región") : tr("regiones")} (puntos rojos). Contraejemplo de un solo elemento: $U = \\{x\\}$ con $${regionTex(firstDiff, n)}$. Entonces $x ${lit[0]![firstDiff] ? '\\in' : '\\notin'} E_1$ y $x ${lit[1]![firstDiff] ? '\\in' : '\\notin'} E_2$.`)
                 }
               />
             </Callout>
@@ -317,18 +322,18 @@ export default function VennExpression() {
                 value={src[j]}
                 onFocus={() => setFocus(j)}
                 onChange={(e) => setOne(j, e.target.value)}
-                aria-label={`Expresión E${j + 1}`}
+                aria-label={`${en ? 'Expression' : 'Expresión'} E${j + 1}`}
                 aria-invalid={!p.ok}
                 style={inputStyle(color, p.ok)}
               />
               <span />
               <div style={{ minWidth: 0, minHeight: '1.6em', fontSize: 'var(--text-sm)', color: p.ok ? 'var(--ink-2)' : BAD, overflowX: 'auto', overflowY: 'hidden' }}>
-                {p.ok ? <Tex>{preview(j)!}</Tex> : <span>Error: {p.error} (posición {p.pos + 1})</span>}
+                {p.ok ? <Tex>{preview(j)!}</Tex> : <span>{""}{tr("Error:")}{" "}{en ? translateSetError(p.error) : p.error} {""}{tr("(posición")}{" "}{p.pos + 1})</span>}
               </div>
             </div>
           );
         })}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }} aria-label={`Teclado de símbolos: escribe en E${focus + 1}`}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }} aria-label={`${en ? 'Symbol keyboard: write in' : 'Teclado de símbolos: escribe en'} E${focus + 1}`}>
           {keys.map((k) => (
             <button
               key={k}
@@ -336,14 +341,13 @@ export default function VennExpression() {
               style={{ ...keyBtn, fontStyle: /^[A-D]$/.test(k) ? 'italic' : undefined }}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => insert(k)}
-              aria-label={k === '⌫' ? 'Borrar' : `Insertar ${k}`}
+              aria-label={k === '⌫' ? tr("Borrar") : `${en ? 'Insert' : 'Insertar'} ${k}`}
             >
               {k}
             </button>
           ))}
           <span style={{ alignSelf: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            escribe en <Tex>{`E_${focus + 1}`}</Tex>; también valen | &amp; - ^ y ' para ᶜ
-          </span>
+            {""}{tr("escribe en")}{" "}<Tex>{`E_${focus + 1}`}</Tex>{""}{tr("; también valen | & - ^ y ' para ᶜ")}{"\n          "}</span>
         </div>
       </div>
 
@@ -353,8 +357,8 @@ export default function VennExpression() {
             value={view}
             onChange={setView}
             options={[
-              { value: '0', label: 'Ver $E_1$' },
-              { value: '1', label: 'Ver $E_2$' },
+              { value: '0', label: tr("Ver $E_1$") },
+              { value: '1', label: tr("Ver $E_2$") },
             ]}
           />
         </div>
@@ -366,17 +370,18 @@ export default function VennExpression() {
               <span aria-hidden="true" style={{ width: 11, height: 11, borderRadius: 3, background: j === 0 ? C1 : C2, opacity: 0.8 }} />
               <Tex>{`E_${j + 1}`}</Tex>
             </div>
-            <VennSvg ells={ells} lit={lit[j]} color={j === 0 ? C1 : C2} diff={diff} selected={sel} onSelect={setSel} title={`E${j + 1}`} />
+            <VennSvg locale={locale} ells={ells} lit={lit[j]} color={j === 0 ? C1 : C2} diff={diff} selected={sel} onSelect={setSel} title={`E${j + 1}`} />
           </div>
         ))}
       </div>
 
-      <TruthTable n={n} lit={lit} diff={diff} sel={sel} onSelect={setSel} cellW={cellW} />
+      <TruthTable locale={locale} n={n} lit={lit} diff={diff} sel={sel} onSelect={setSel} cellW={cellW} />
     </Widget>
   );
 }
 
 function TruthTable({
+  locale,
   n,
   lit,
   diff,
@@ -384,6 +389,7 @@ function TruthTable({
   onSelect,
   cellW,
 }: {
+  locale: Locale;
   n: number;
   lit: (boolean[] | null)[];
   diff: boolean[];
@@ -401,7 +407,7 @@ function TruthTable({
   return (
     <div style={{ marginTop: '0.75rem', minWidth: 0 }}>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 4 }}>
-        Tabla de verdad: una columna por región ({N} en total). 1 significa «<Tex>{'x'}</Tex> pertenece».
+        {locale === 'en' ? 'Truth table: one column per region (' : 'Tabla de verdad: una columna por región ('}{N}{locale === 'en' ? ' total). 1 means “' : ' en total). 1 significa «'}<Tex>{'x'}</Tex>{locale === 'en' ? ' belongs”.' : ' pertenece».'}
       </div>
       <div role="table" style={{ display: 'grid', gridTemplateColumns: `2.1rem repeat(${N}, ${cellW})`, gap: 2, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: n === 4 ? '0.72rem' : '0.82rem' }}>
         {rows.map((r, ri) => (
@@ -419,7 +425,7 @@ function TruthTable({
                   type="button"
                   role="cell"
                   onClick={() => onSelect(c)}
-                  aria-label={`Región ${c}`}
+                  aria-label={`${locale === 'en' ? 'Region' : 'Región'} ${c}`}
                   style={{
                     minWidth: 0,
                     height: '1.55rem',

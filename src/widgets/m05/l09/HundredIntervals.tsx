@@ -57,7 +57,9 @@ function simulate(pop: Pop, n: number, level: number, seed: number, R: number): 
   return { lo, hi, mean, above: above / R, below: below / R, width: width / R };
 }
 
-export default function HundredIntervals() {
+export default function HundredIntervals({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const popLabel = (p: Pop) => en && p === 'expo' ? 'Exponential' : POPS[p].label;
   const narrow = useNarrow();
   const [pop, setPop] = useState<Pop>('normal');
   const [nIdx, setNIdx] = useState(2);
@@ -117,31 +119,31 @@ export default function HundredIntervals() {
   };
 
   const status = off
-    ? { tone: 'warn' as const, text: `A largo plazo cubre el ${pctf(covLong)} y no el ${pctf(level, 0)}: con esta población y $n = ${n}$ el intervalo $t$ no cumple lo que promete.` }
-    : { tone: 'good' as const, text: `A largo plazo cubre el ${pctf(covLong)}, compatible con el ${pctf(level, 0)} nominal (error de Monte Carlo $\\pm ${f2(196 * mc, 1)}$ puntos).` };
+    ? { tone: 'warn' as const, text: en ? `Long-run coverage is ${pctf(covLong)}, not ${pctf(level, 0)}: for this population and $n = ${n}$, the $t$ interval does not meet its promise.` : `A largo plazo cubre el ${pctf(covLong)} y no el ${pctf(level, 0)}: con esta población y $n = ${n}$ el intervalo $t$ no cumple lo que promete.` }
+    : { tone: 'good' as const, text: en ? `Long-run coverage is ${pctf(covLong)}, consistent with the nominal ${pctf(level, 0)} (Monte Carlo error $\\pm ${f2(196 * mc, 1)}$ points).` : `A largo plazo cubre el ${pctf(covLong)}, compatible con el ${pctf(level, 0)} nominal (error de Monte Carlo $\\pm ${f2(196 * mc, 1)}$ puntos).` };
 
   return (
     <Widget
       layout="side"
       onReset={reset}
-      hint="Pulsa reproducir y cuenta los intervalos rojos de cada tanda. Después elige la lognormal con $n = 10$: mira de qué lado fallan y compara con la cobertura a largo plazo."
+      hint={en ? "Press play and count the red intervals in each batch. Then choose the lognormal population with $n = 10$: see which side misses and compare with long-run coverage." : "Pulsa reproducir y cuenta los intervalos rojos de cada tanda. Después elige la lognormal con $n = 10$: mira de qué lado fallan y compara con la cobertura a largo plazo."}
       controls={
         <>
-          <Segmented label="Población" value={pop} options={POP_OPTS} onChange={(v) => restart(() => setPop(v))} />
-          <Slider label="Tamaño muestral $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => restart(() => setNIdx(Math.round(v)))} format={(v) => String(NS[Math.round(v)])} />
-          <Slider label="Nivel nominal $1 - \alpha$" value={lvIdx} min={0} max={LEVELS.length - 1} step={1} onChange={(v) => restart(() => setLvIdx(Math.round(v)))} format={(v) => pctf(LEVELS[Math.round(v)], 0)} />
-          <Player stepper={st} label={(s) => `${s + 1} intervalos`} />
+          <Segmented label={en ? "Population" : "Población"} value={pop} options={POP_OPTS.map(o => ({ ...o, label: popLabel(o.value) }))} onChange={(v) => restart(() => setPop(v))} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => restart(() => setNIdx(Math.round(v)))} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={en ? "Nominal level $1 - \\alpha$" : "Nivel nominal $1 - \\alpha$"} value={lvIdx} min={0} max={LEVELS.length - 1} step={1} onChange={(v) => restart(() => setLvIdx(Math.round(v)))} format={(v) => pctf(LEVELS[Math.round(v)], 0)} />
+          <Player stepper={st} label={(s) => en ? `${s + 1} intervals` : `${s + 1} intervalos`} />
           <div>
-            <Button onClick={() => restart(() => setSeed((s) => s + 1))}>Otras 100 muestras</Button>
+            <Button onClick={() => restart(() => setSeed((s) => s + 1))}>{en ? 'Another 100 samples' : 'Otras 100 muestras'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Cubren la media (esta tanda)" value={`${hits} de ${shown}`} />
-          <Readout label="Cobertura real a largo plazo" value={`${pctf(covLong)} ± ${f2(196 * mc, 1)}`} emphasis color={off ? 'var(--viz-8)' : undefined} />
-          <Readout label="Fallan con el intervalo por encima | por debajo" value={`${pctf(long.above)} | ${pctf(long.below)}`} />
-          <Readout label="Anchura media del intervalo" value={f2(long.width, 2)} />
+          <Readout label={en ? "Contain the mean (this batch)" : "Cubren la media (esta tanda)"} value={en ? `${hits} of ${shown}` : `${hits} de ${shown}`} />
+          <Readout label={en ? "Actual long-run coverage" : "Cobertura real a largo plazo"} value={`${pctf(covLong)} ± ${f2(196 * mc, 1)}`} emphasis color={off ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "Misses with interval above | below" : "Fallan con el intervalo por encima | por debajo"} value={`${pctf(long.above)} | ${pctf(long.below)}`} />
+          <Readout label={en ? "Mean interval width" : "Anchura media del intervalo"} value={f2(long.width, 2)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -149,10 +151,10 @@ export default function HundredIntervals() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Intervalos $t$ para la media, ${pctf(level, 0)}, de 100 muestras de tamaño $n = ${n}$ (${info.label.toLowerCase()})`} />
+        <RichText text={en ? `${pctf(level, 0)} $t$ intervals for the mean, from 100 samples of size $n = ${n}$ (${popLabel(pop).toLowerCase()})` : `Intervalos $t$ para la media, ${pctf(level, 0)}, de 100 muestras de tamaño $n = ${n}$ (${info.label.toLowerCase()})`} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={w} height={hgt} m={m} sx={sx} sy={(v) => v} xTicks={xTicks} yTicks={[]} xLabel="valor del parámetro (la línea vertical es la media verdadera μ)" ariaLabel="Cien intervalos de confianza como barras horizontales frente a la media verdadera; los que no la contienen están en rojo" overlay={<SvgText x={sx(info.mean)} y={13} anchor="middle" color="var(--ink)">μ</SvgText>}>
+        <Frame width={w} height={hgt} m={m} sx={sx} sy={(v) => v} xTicks={xTicks} yTicks={[]} xLabel={en ? "parameter value (vertical line is true mean μ)" : "valor del parámetro (la línea vertical es la media verdadera μ)"} ariaLabel={en ? "One hundred confidence intervals as horizontal bars against the true mean; intervals that miss it are red" : "Cien intervalos de confianza como barras horizontales frente a la media verdadera; los que no la contienen están en rojo"} overlay={<SvgText x={sx(info.mean)} y={13} anchor="middle" color="var(--ink)">μ</SvgText>}>
           {Array.from({ length: shown }, (_, r) => {
             const ok = run.lo[r] <= info.mean && info.mean <= run.hi[r];
             const y = sy(r);
@@ -169,9 +171,9 @@ export default function HundredIntervals() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'cubre μ', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'no cubre μ', color: 'var(--viz-8)', kind: 'line' },
-            { label: 'media verdadera', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'contains μ' : 'cubre μ', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'misses μ' : 'no cubre μ', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'true mean' : 'media verdadera', color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

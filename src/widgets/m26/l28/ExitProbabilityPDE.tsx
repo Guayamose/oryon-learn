@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Button, Legend, Readout, Segmented, Widget, num, pct, r2, rng, useWidth } from '@/widgets/kit';
 
@@ -76,7 +78,7 @@ export function simulate(board: Board, start: number, seed: number): MonteCarlo 
   return { successes, failures, censored, lower: Math.max(0, successes / REPLICAS - epsilon), upper: Math.min(1, (successes + censored) / REPLICAS + epsilon), paths };
 }
 
-function BoardView({ board, solution, monte, cursor, mode, apply, moveCursor }: { board: Board; solution: Solution; monte: MonteCarlo; cursor: number; mode: Mode; apply: (i: number, paint?: boolean) => void; moveCursor: (i: number) => void }) {
+function BoardView({ board, solution, monte, cursor, mode, apply, moveCursor, locale }: { board: Board; solution: Solution; monte: MonteCarlo; cursor: number; mode: Mode; apply: (i: number, paint?: boolean) => void; moveCursor: (i: number) => void; locale: Locale }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const drag = useRef<{ active: boolean; paint: boolean; last: number }>({ active: false, paint: true, last: -1 });
   const size = Math.max(200, Math.min(width, 520));
@@ -96,7 +98,7 @@ function BoardView({ board, solution, monte, cursor, mode, apply, moveCursor }: 
     } else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); apply(cursor); }
   };
   return <div ref={ref} style={{ width: '100%', minWidth: 0, textAlign: 'center' }}>
-    <svg width={size} height={size} viewBox={`0 0 ${SIDE} ${SIDE}`} role="application" tabIndex={0} aria-label={`Tablero ${SIDE} por ${SIDE}. Modo ${mode}. Usa flechas y pulsa espacio para actuar sobre la casilla ${xOf(cursor) + 1}, ${yOf(cursor) + 1}.`} onKeyDown={keyDown}
+    <svg width={size} height={size} viewBox={`0 0 ${SIDE} ${SIDE}`} role="application" tabIndex={0} aria-label={locale === "en" ? `Board ${SIDE} by ${SIDE}. Mode ${mode}. Use arrow keys and press space to act on cell ${xOf(cursor) + 1}, ${yOf(cursor) + 1}.` : `Tablero ${SIDE} por ${SIDE}. Modo ${mode}. Usa flechas y pulsa espacio para actuar sobre la casilla ${xOf(cursor) + 1}, ${yOf(cursor) + 1}.`} onKeyDown={keyDown}
       style={{ display: 'block', maxWidth: '100%', margin: '0 auto', touchAction: 'none', cursor: 'crosshair' }}
       onPointerDown={(event) => {
         const i = position(event); if (i === null) return;
@@ -118,7 +120,8 @@ function BoardView({ board, solution, monte, cursor, mode, apply, moveCursor }: 
   </div>;
 }
 
-export default function ExitProbabilityPDE() {
+export default function ExitProbabilityPDE({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [board, setBoard] = useState<Board>(initialBoard);
   const [start, setStart] = useState(index(10, 10));
   const [cursor, setCursor] = useState(index(10, 10));
@@ -143,25 +146,25 @@ export default function ExitProbabilityPDE() {
     if (!adjacent(board.domain, i)) return;
     const target = board.target.slice(); target[i] = paint ?? !target[i]; setBoard({ domain: board.domain, target });
   };
-  return <Widget layout="bottom" hint="Elige inicio, dibuja el dominio o marca la frontera objetivo. También puedes mover el cursor del tablero con flechas y pulsar espacio." onReset={() => { setBoard(initialBoard()); setStart(index(10, 10)); setCursor(index(10, 10)); setMode('start'); setSeed(INITIAL_SEED); }} controls={<>
-    <Segmented label="Herramienta" value={mode} onChange={setMode} options={[{ value: 'start', label: 'Elegir inicio' }, { value: 'domain', label: 'Dibujar dominio' }, { value: 'target', label: 'Marcar objetivo' }]} />
-    <Button onClick={() => setSeed((previous) => previous + 1)}>Nuevos paseos</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Elige inicio, dibuja el dominio o marca la frontera objetivo. También puedes mover el cursor del tablero con flechas y pulsar espacio.")} onReset={() => { setBoard(initialBoard()); setStart(index(10, 10)); setCursor(index(10, 10)); setMode('start'); setSeed(INITIAL_SEED); }} controls={<>
+    <Segmented label={tr("Herramienta")} value={mode} onChange={setMode} options={[{ value: 'start', label: tr("Elegir inicio") }, { value: 'domain', label: tr("Dibujar dominio") }, { value: 'target', label: tr("Marcar objetivo") }]} />
+    <Button onClick={() => setSeed((previous) => previous + 1)}>{""}{tr("Nuevos paseos")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Solución discreta en inicio" value={num(solution.values[start], 3)} />
-    <Readout label="Salidas al objetivo" value={`${monte.successes} / ${REPLICAS}`} />
-    <Readout label="Censurados" value={String(monte.censored)} />
-    <Readout label="Banda Monte Carlo, 95 %" value={`${pct(monte.lower, 1)} a ${pct(monte.upper, 1)}`} />
-    <Readout label="Residuo máximo" value={solution.residual.toExponential(2)} />
-    <Readout label="Barridos del solver" value={String(solution.sweeps)} />
-    <Readout label="Casillas objetivo activas" value={String(activeTargets)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Solución discreta en inicio")} value={num(solution.values[start], 3)} />
+    <Readout label={tr("Salidas al objetivo")} value={`${monte.successes} / ${REPLICAS}`} />
+    <Readout label={tr("Censurados")} value={String(monte.censored)} />
+    <Readout label={tr("Banda Monte Carlo, 95 %")} value={`${pct(monte.lower, 1)} ${en ? "to" : "a"} ${pct(monte.upper, 1)}`} />
+    <Readout label={tr("Residuo máximo")} value={solution.residual.toExponential(2)} />
+    <Readout label={tr("Barridos del solver")} value={String(solution.sweeps)} />
+    <Readout label={tr("Casillas objetivo activas")} value={String(activeTargets)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={paragraph}>En azul está el dominio de la retícula; la intensidad indica la probabilidad calculada. Las casillas verdes exteriores adyacentes son la frontera objetivo, las demás exteriores son salida no deseada. El punto oscuro es el inicio.</p>
-    <BoardView board={board} solution={solution} monte={monte} cursor={cursor} mode={mode} apply={apply} moveCursor={setCursor} />
-    <Legend items={[{ label: 'Dominio, intensidad = probabilidad', color: 'var(--viz-1)', kind: 'area' }, { label: 'Frontera objetivo', color: 'var(--viz-3)', kind: 'area' }, { label: 'Primeros pasos de tres paseos', color: 'var(--viz-4)' }]} />
-    <p style={paragraph}>Toca una casilla interior para elegir el inicio. En modo dominio, arrastra para añadir o borrar casillas; la banda exterior queda libre. En modo objetivo, toca o arrastra sobre casillas exteriores que compartan un lado con el dominio. Las líneas muestran solo los primeros {DISPLAY_STEPS} pasos de tres paseos; cada recorrido completo se usa en la estimación.</p>
-    <p style={paragraph}>Para browniano estándar, L = Δ/2 y la probabilidad de salida u satisface Lu = 0 con valor 1 en la frontera objetivo y 0 en el resto, bajo las hipótesis habituales del problema de Dirichlet. Aquí resolvemos su aproximación en una retícula de {SIDE} × {SIDE}: cada casilla interior vale el promedio de sus cuatro vecinas, y la frontera discreta son casillas exteriores adyacentes. La discretización desplaza la frontera y la rugosidad de los píxeles importa; el resultado no es una solución continua exacta.</p>
-    <p style={paragraph}>Los {REPLICAS} paseos saltan con igual probabilidad a cualquiera de las cuatro vecinas y usan exactamente la misma frontera que el sistema lineal. Un paseo que no ha salido tras {MAX_STEPS} pasos queda censurado, no se cuenta como fracaso. La banda conservadora al 95 % combina las posibles salidas futuras de los censurados con una cota de Hoeffding; depende de las simulaciones. El residuo mide la ecuación discreta, no el error frente al dominio continuo.</p>
-    {solution.residual >= TOLERANCE && <p style={paragraph}>El solver alcanzó el máximo de barridos antes de la tolerancia: interpreta el mapa como una aproximación y revisa el residuo.</p>}
+    <p style={paragraph}>{""}{tr("En azul está el dominio de la retícula; la intensidad indica la probabilidad calculada. Las casillas verdes exteriores adyacentes son la frontera objetivo, las demás exteriores son salida no deseada. El punto oscuro es el inicio.")}{""}</p>
+    <BoardView locale={locale} board={board} solution={solution} monte={monte} cursor={cursor} mode={mode} apply={apply} moveCursor={setCursor} />
+    <Legend items={[{ label: tr("Dominio, intensidad = probabilidad"), color: 'var(--viz-1)', kind: 'area' }, { label: tr("Frontera objetivo"), color: 'var(--viz-3)', kind: 'area' }, { label: tr("Primeros pasos de tres paseos"), color: 'var(--viz-4)' }]} />
+    <p style={paragraph}>{""}{tr("Toca una casilla interior para elegir el inicio. En modo dominio, arrastra para añadir o borrar casillas; la banda exterior queda libre. En modo objetivo, toca o arrastra sobre casillas exteriores que compartan un lado con el dominio. Las líneas muestran solo los primeros")}{" "}{DISPLAY_STEPS} {""}{tr("pasos de tres paseos; cada recorrido completo se usa en la estimación.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Para browniano estándar, L = Δ/2 y la probabilidad de salida u satisface Lu = 0 con valor 1 en la frontera objetivo y 0 en el resto, bajo las hipótesis habituales del problema de Dirichlet. Aquí resolvemos su aproximación en una retícula de")}{" "}{SIDE} × {SIDE}{""}{tr(": cada casilla interior vale el promedio de sus cuatro vecinas, y la frontera discreta son casillas exteriores adyacentes. La discretización desplaza la frontera y la rugosidad de los píxeles importa; el resultado no es una solución continua exacta.")}{""}</p>
+    <p style={paragraph}>{""}{tr("Los")}{" "}{REPLICAS} {""}{tr("paseos saltan con igual probabilidad a cualquiera de las cuatro vecinas y usan exactamente la misma frontera que el sistema lineal. Un paseo que no ha salido tras")}{" "}{MAX_STEPS} {""}{tr("pasos queda censurado, no se cuenta como fracaso. La banda conservadora al 95 % combina las posibles salidas futuras de los censurados con una cota de Hoeffding; depende de las simulaciones. El residuo mide la ecuación discreta, no el error frente al dominio continuo.")}{""}</p>
+    {solution.residual >= TOLERANCE && <p style={paragraph}>{""}{tr("El solver alcanzó el máximo de barridos antes de la tolerancia: interpreta el mapa como una aproximación y revisa el residuo.")}{""}</p>}
   </Widget>;
 }

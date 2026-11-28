@@ -28,7 +28,9 @@ const jobLen = FT06.map((o) => o.reduce((s, [, p]) => s + p, 0));
 const machLoad = Array.from({ length: 6 }, (_, m) => FT06.flat().filter(([mm]) => mm === m).reduce((s, [, p]) => s + p, 0));
 const LB = Math.max(...jobLen, ...machLoad);
 
-export default function JobShopGantt() {
+export default function JobShopGantt({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Óptimo (CP-SAT)":"Optimum (CP-SAT)","calendario de la celda de CP-SAT, demostrado óptimo":"schedule from the CP-SAT cell, proven optimal","más trabajo restante primero":"most work remaining first","la que está lista antes":"earliest ready first","operación más corta primero":"shortest operation first","operación más larga primero":"longest operation first","menos trabajo restante primero":"least work remaining first"};
   const [sched, setSched] = useState<Sched>('opt');
   const [view, setView] = useState<View>('machines');
   const [sel, setSel] = useState<[number, number] | null>(null);
@@ -84,29 +86,29 @@ export default function JobShopGantt() {
         const [j, k] = sel;
         const [m, p] = FT06[j][k];
         const s = starts[j][k];
-        return `Operación ${k + 1} del trabajo J${j + 1}: máquina M${m + 1}, duración ${p}, de $t = ${s}$ a $t = ${s + p}$${crit[j][k] ? ', en el camino crítico' : ''}.`;
+        return (locale === 'en' ? `Operation ${k + 1} of job J${j + 1}: machine M${m + 1}, duration ${p}, from $t = ${s}$ to $t = ${s + p}$${crit[j][k] ? ', on the critical path' : ''}.` : `Operación ${k + 1} del trabajo J${j + 1}: máquina M${m + 1}, duración ${p}, de $t = ${s}$ a $t = ${s + p}$${crit[j][k] ? ', en el camino crítico' : ''}.`);
       })()
     : null;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setSched('opt');
         setView('machines');
         setSel(null);
       }}
-      hint="Cambia de calendario y compara los makespans. Pulsa una operación para ver sus datos."
+      hint={tr("Cambia de calendario y compara los makespans. Pulsa una operación para ver sus datos.", "Change schedule and compare makespans. Select an operation to see its details.")}
       controls={
         <>
-          <Segmented<Sched> label="Calendario" value={sched} onChange={setSched} options={(Object.keys(LABEL) as Sched[]).map((k) => ({ value: k, label: LABEL[k] }))} />
+          <Segmented<Sched> label={tr("Calendario", "Schedule")} value={sched} onChange={setSched} options={(Object.keys(LABEL) as Sched[]).map((k) => ({ value: k, label: tr(LABEL[k], globalsEn[LABEL[k]] ?? LABEL[k]) }))} />
           <Segmented<View>
-            label="Filas"
+            label={tr("Filas", "Rows")}
             value={view}
             onChange={setView}
             options={[
-              { value: 'machines', label: 'Máquinas' },
-              { value: 'jobs', label: 'Trabajos' },
+              { value: 'machines', label: tr("Máquinas", "Machines") },
+              { value: 'jobs', label: tr("Trabajos", "Jobs") },
             ]}
           />
         </>
@@ -114,16 +116,16 @@ export default function JobShopGantt() {
       readouts={
         <>
           <Readout label="Makespan" value={String(mk)} emphasis />
-          <Readout label="Óptimo · cota max(carga, trabajo)" value={`55 · ${LB}`} />
-          <Readout label="Exceso sobre el óptimo" value={`${Math.round((100 * (mk - 55)) / 55)} %`} />
+          <Readout label={tr("Óptimo · cota max(carga, trabajo)", "Optimum · bound max(load, job)")} value={`55 · ${LB}`} />
+          <Readout label={tr("Exceso sobre el óptimo", "Excess over optimum")} value={`${Math.round((100 * (mk - 55)) / 55)} %`} />
           <Callout tone={sched === 'opt' ? 'good' : 'info'}>
-            <RichText text={`${LABEL[sched]}: ${RULE_TEXT[sched]}.${ok ? '' : ' (calendario no factible)'} ${selText ?? 'Las operaciones con borde grueso forman el camino crítico: retrasar cualquiera de ellas retrasa el final.'}`} />
+            <RichText text={(locale === 'en' ? `${tr(LABEL[sched], globalsEn[LABEL[sched]] ?? LABEL[sched])}: ${tr(RULE_TEXT[sched], globalsEn[RULE_TEXT[sched]] ?? RULE_TEXT[sched])}.${ok ? '' : ' (infeasible schedule)'} ${selText ?? 'Operations with thick borders form the critical path: delaying any delays completion.'}` : `${tr(LABEL[sched], globalsEn[LABEL[sched]] ?? LABEL[sched])}: ${tr(RULE_TEXT[sched], globalsEn[RULE_TEXT[sched]] ?? RULE_TEXT[sched])}.${ok ? '' : ' (calendario no factible)'} ${selText ?? 'Las operaciones con borde grueso forman el camino crítico: retrasar cualquiera de ellas retrasa el final.'}`)} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Diagrama de Gantt del taller ft06">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={tr("Diagrama de Gantt del taller ft06", "Gantt chart for ft06 workshop")}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={X(t)} x2={X(t)} y1={top} y2={top + 6 * rowH} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -144,18 +146,17 @@ export default function JobShopGantt() {
           <line x1={X(LB)} x2={X(LB)} y1={top - 4} y2={top + 6 * rowH + 2} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
           <line x1={X(mk)} x2={X(mk)} y1={top - 4} y2={top + 6 * rowH + 2} stroke="var(--ink)" strokeWidth={2} />
           <text x={X(T)} y={top + 6 * rowH + 26} textAnchor="end" style={{ font: '600 10px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            tiempo
-          </text>
+            {tr(" tiempo ", " time ")}</text>
         </svg>
         <p style={{ font: "500 12px var(--font-sans)", color: "var(--ink-2)", margin: "0.2rem 0 0.3rem" }}>
-          Makespan de cada calendario: {all.map(([s, v]) => `${LABEL[s].split(" ")[0]} ${v}`).join(" · ")}
+          {tr(" Makespan de cada calendario: ", " Makespan for each schedule: ")}{all.map(([s, v]) => `${tr(LABEL[s], globalsEn[LABEL[s]] ?? LABEL[s]).split(" ")[0]} ${v}`).join(" · ")}
         </p>
         <Legend
           items={[
             ...Array.from({ length: 6 }, (_, j) => ({ label: `J${j + 1}`, color: VIZ(j + 1), kind: 'area' as const })),
             { label: 'makespan', color: 'var(--ink)', kind: 'line' },
-            { label: "óptimo, 55", color: "var(--accent)", kind: "dash" },
-            { label: `cota inferior, ${LB}`, color: 'var(--ink-3)', kind: 'dash' },
+            { label: tr("óptimo, 55", "optimum, 55"), color: "var(--accent)", kind: "dash" },
+            { label: (locale === 'en' ? `lower bound, ${LB}` : `cota inferior, ${LB}`), color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

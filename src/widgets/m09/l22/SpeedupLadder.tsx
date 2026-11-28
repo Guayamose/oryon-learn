@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Toggle, Readout, Legend, Callout, RichText, Button, ControlGroup, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { REF, VERSIONS, SIZES, fmtSec, fmtTick, parseBench, type Bench, type VersionKey } from './lib';
@@ -14,7 +15,9 @@ import { REF, VERSIONS, SIZES, fmtSec, fmtTick, parseBench, type Bench, type Ver
 type Metric = 'time' | 'speedup' | 'rate';
 const pairs = (N: number) => N * (N - 1);
 
-export default function SpeedupLadder() {
+export default function SpeedupLadder({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const shortName = (name: string) => locale === 'en' ? name.replace('paralelo', 'parallel').replace('datos', 'data') : name;
   const [N, setN] = useState<number>(4096);
   const [metric, setMetric] = useState<Metric>('time');
   const [transfer, setTransfer] = useState(false);
@@ -102,7 +105,7 @@ export default function SpeedupLadder() {
   const load = () => {
     const b = parseBench(draft);
     if (!b) {
-      setErr('No reconozco el formato: pega la línea «datos del interactivo: {...}» que imprime el laboratorio.');
+      setErr(tr("No reconozco el formato: pega la línea «datos del interactivo: {...}» que imprime el laboratorio.", "Format not recognized: paste the “datos del interactivo: {...}” line printed by the lab."));
       return;
     }
     setErr('');
@@ -111,7 +114,7 @@ export default function SpeedupLadder() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setN(4096);
         setMetric('time');
@@ -120,24 +123,24 @@ export default function SpeedupLadder() {
         setSorted(true);
         setUseMine(false);
       }}
-      hint="Cambia N y mira cómo se reordenan las barras. Activa la ida y vuelta de datos o float32 en la GPU. Pega tus resultados para compararlos."
+      hint={tr("Cambia N y mira cómo se reordenan las barras. Activa la ida y vuelta de datos o float32 en la GPU. Pega tus resultados para compararlos.", "Change N and watch the bars reorder. Enable GPU data round-trip or float32. Paste your results to compare them.")}
       controls={
         <>
-          <Segmented label="Partículas N" value={String(N)} options={SIZES.map((n) => ({ value: String(n), label: String(n) }))} onChange={(v) => setN(Number(v))} />
+          <Segmented label={tr("Partículas N", "Particles N")} value={String(N)} options={SIZES.map((n) => ({ value: String(n), label: String(n) }))} onChange={(v) => setN(Number(v))} />
           <Segmented
-            label="Medida"
+            label={tr("Medida", "Metric")}
             value={metric}
             options={[
-              { value: 'time', label: 'tiempo' },
+              { value: 'time', label: tr("tiempo", "time") },
               { value: 'speedup', label: 'vs Python' },
-              { value: 'rate', label: 'pares/s' },
+              { value: 'rate', label: tr("pares/s", "pairs/s") },
             ]}
             onChange={setMetric}
           />
-          <Toggle label="GPU con ida y vuelta de los datos" checked={transfer} onChange={setTransfer} />
-          <Toggle label="Añadir GPU en float32 (otra precisión)" checked={f32} onChange={setF32} />
-          <Toggle label="Ordenar por tiempo" checked={sorted} onChange={setSorted} />
-          <ControlGroup title="Tus resultados">
+          <Toggle label={tr("GPU con ida y vuelta de los datos", "GPU with data round-trip")} checked={transfer} onChange={setTransfer} />
+          <Toggle label={tr("Añadir GPU en float32 (otra precisión)", "Add float32 GPU (different precision)")} checked={f32} onChange={setF32} />
+          <Toggle label={tr("Ordenar por tiempo", "Sort by time")} checked={sorted} onChange={setSorted} />
+          <ControlGroup title={tr("Tus resultados", "Your results")}>
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -145,24 +148,24 @@ export default function SpeedupLadder() {
               rows={2}
               style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', fontFamily: 'var(--font-mono)', fontSize: 11, background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--border)', borderRadius: 6, padding: 6 }}
             />
-            <Button onClick={load}>Cargar</Button>
-            {mine && <Toggle label="Mostrar los míos" checked={useMine} onChange={setUseMine} />}
+            <Button onClick={load}>{tr("Cargar", "Load")}</Button>
+            {mine && <Toggle label={tr("Mostrar los míos", "Show mine")} checked={useMine} onChange={setUseMine} />}
             {err && <div style={{ fontSize: 12, color: 'var(--viz-8)' }}>{err}</div>}
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Datos" value={useMine && mine ? 'tus resultados' : 'ejecución de referencia'} />
-          <Readout label={`La más rápida: ${best.meta.short}`} value={fmtSec(best.t)} emphasis color={best.meta.color} />
-          {py && <Readout label={`Python puro${py.extrap ? ' (extrapolado)' : ''}`} value={fmtSec(py.t)} />}
-          {py && <Readout label="Aceleración máxima frente a Python" value={`${num(py.t / best.t, 0)}×`} />}
-          {gpu && cpuBest && <Readout label="GPU / mejor CPU" value={`${num(ratio, 2)}× el tiempo`} color="var(--viz-5)" />}
+          <Readout label={tr("Datos", "Data")} value={useMine && mine ? tr("tus resultados", "your results") : tr("ejecución de referencia", "reference run")} />
+          <Readout label={tr(`La más rápida: ${best.meta.short}`, `Fastest: ${shortName(best.meta.short)}`)} value={fmtSec(best.t)} emphasis color={best.meta.color} />
+          {py && <Readout label={`${tr('Python puro', 'Pure Python')}${py.extrap ? tr(' (extrapolado)', ' (extrapolated)') : ''}`} value={fmtSec(py.t)} />}
+          {py && <Readout label={tr("Aceleración máxima frente a Python", "Maximum speedup versus Python")} value={`${num(py.t / best.t, 0)}×`} />}
+          {gpu && cpuBest && <Readout label={tr("GPU / mejor CPU", "GPU / best CPU")} value={`${num(ratio, 2)}× ${tr('el tiempo', 'the time')}`} color="var(--viz-5)" />}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Barras horizontales en escala logarítmica con el tiempo de cada versión del kernel" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={tr("Barras horizontales en escala logarítmica con el tiempo de cada versión del kernel", "Logarithmic horizontal bars showing time for each kernel version")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={X(t)} x2={X(t)} y1={top - 4} y2={H - 4} stroke="var(--viz-grid)" />
@@ -178,8 +181,8 @@ export default function SpeedupLadder() {
             return (
               <g key={r.k}>
                 <text x={narrow ? 2 : labelW} y={narrow ? y + 11 : yb + 4} textAnchor={narrow ? 'start' : 'end'} fontSize={11.5} fill="var(--ink)" fontWeight={r === best ? 700 : 500}>
-                  {r.meta.label}
-                  {r.extrap ? ' (extrapolado)' : ''}
+                  {locale === 'en' ? ({python:'Pure Python', numpy:'Blocked NumPy', numba:'Numba njit', numba_par:'Parallel Numba (8 threads)', cpp:'C++ with pybind11', cpp_omp:'C++ with OpenMP (8 threads)', torch_cpu:'PyTorch CPU (8 threads)', torch_gpu:'PyTorch GPU', torch_gpu_tr:'PyTorch GPU with round-trip', torch_gpu32:'PyTorch GPU float32'} as Record<VersionKey,string>)[r.k] : r.meta.label}
+                  {r.extrap ? tr(" (extrapolado)", " (extrapolated)") : ''}
                 </text>
                 <rect x={x0} y={yb - 7} width={Math.max(2, X(v) - x0)} height={14} rx={3} fill={r.meta.color} opacity={r.extrap ? 0.25 : 0.9} stroke={r.extrap ? r.meta.color : 'none'} strokeDasharray={r.extrap ? '4 3' : undefined} />
                 <text x={Math.max(2, X(v)) + 5} y={yb + 4} fontSize={11} fontWeight={600} fill="var(--ink-2)">
@@ -189,8 +192,8 @@ export default function SpeedupLadder() {
             );
           })}
         </svg>
-        <div style={{ fontSize: 12, color: 'var(--ink-2)', margin: '0.6rem 0 0.2rem' }}>Tiempo frente a N (escala log-log): los cruces son cambios de la mejor opción.</div>
-        <svg width={w} height={H2} viewBox={`0 0 ${w} ${H2}`} role="img" aria-label="Tiempo de cada versión frente al número de partículas" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <div style={{ fontSize: 12, color: 'var(--ink-2)', margin: '0.6rem 0 0.2rem' }}>{tr("Tiempo frente a N (escala log-log): los cruces son cambios de la mejor opción.", "Time versus N (log–log scale): crossings indicate changes in the best option.")}</div>
+        <svg width={w} height={H2} viewBox={`0 0 ${w} ${H2}`} role="img" aria-label={tr("Tiempo de cada versión frente al número de partículas", "Time for each version versus number of particles")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {SIZES.map((n) => (
             <g key={n}>
               <line x1={XN(n)} x2={XN(n)} y1={m2.t} y2={H2 - m2.b} stroke={n === N ? 'var(--ink-3)' : 'var(--viz-grid)'} strokeDasharray={n === N ? '4 3' : undefined} />
@@ -203,7 +206,7 @@ export default function SpeedupLadder() {
               <text x={m2.l - 5} y={YT(t) + 3.5} textAnchor="end" fontSize={10.5} fill="var(--viz-text)">{fmtTick(t)}</text>
             </g>
           ))}
-          <text x={r2((m2.l + w - m2.r) / 2)} y={H2 - 3} textAnchor="middle" fontSize={11} fill="var(--viz-text)">partículas N</text>
+          <text x={r2((m2.l + w - m2.r) / 2)} y={H2 - 3} textAnchor="middle" fontSize={11} fill="var(--viz-text)">{tr("partículas N", "particles N")}</text>
           {visible.map((k) => {
             const meta = VERSIONS.find((v) => v.key === k)!;
             const ptsM = SIZES.map((n) => [n, k === 'python' ? tPy(n) : data[n]?.[k] ? { t: data[n][k] as number, extrap: false } : null] as const).filter(([, p]) => p) as [number, { t: number; extrap: boolean }][];
@@ -225,10 +228,11 @@ export default function SpeedupLadder() {
             );
           })}
         </svg>
-        <Legend items={VERSIONS.filter((v) => visible.includes(v.key)).map((v) => ({ label: v.short, color: v.color, kind: 'line' as const }))} />
+        <Legend items={VERSIONS.filter((v) => visible.includes(v.key)).map((v) => ({ label: shortName(v.short), color: v.color, kind: 'line' as const }))} />
         <Callout tone="info">
           <RichText
             text={
+              locale === 'en' ? (gpu && cpuBest ? (tie ? `At N = ${N}, float64 GPU${transfer ? ' (including data round-trip)' : ''} and ${cpuBest.meta.short} tie within measurement noise: ${fmtSec(gpu.t)} versus ${fmtSec(cpuBest.t)}.${gpu32 ? ` Float32 GPU takes ${fmtSec(gpu32.t)} at different precision.` : ''}` : gpu.t > cpuBest.t ? `At N = ${N}, float64 GPU${transfer ? ' (including data round-trip)' : ''} takes ${num(ratio, 1)} times as long as ${cpuBest.meta.short}. ${N <= 1024 ? 'For so little work, fixed launch costs dominate, despite the 256-fold increase in work from N = 64 to N = 1024.' : 'PyTorch eager chains operations on b × N temporaries and is limited by memory traffic.'}${gpu32 ? ` Float32 takes ${fmtSec(gpu32.t)} at different precision.` : ''}` : `At N = ${N}, GPU${transfer ? ' (including data round-trip)' : ''} beats the best CPU version, ${cpuBest.meta.short}: ${fmtSec(gpu.t)} versus ${fmtSec(cpuBest.t)}.`) : 'No GPU data in these results.') :
               gpu && cpuBest
                 ? tie
                   ? `Con N = ${N}, la GPU en float64${transfer ? ' (con la ida y vuelta de datos)' : ''} y ${cpuBest.meta.short} empatan dentro del ruido: ${fmtSec(gpu.t)} frente a ${fmtSec(cpuBest.t)}, una diferencia menor que la que se ve entre dos ejecuciones de la misma versión en un equipo compartido.${gpu32 ? ` En float32 la GPU tarda ${fmtSec(gpu32.t)}: otro problema, con otra precisión.` : ''}`

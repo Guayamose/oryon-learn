@@ -20,7 +20,8 @@ function makeTree(seed: number): UTree {
   return { b: B, d: D, leaves: Array.from({ length: NL }, () => R.int(0, 99)) };
 }
 
-export default function WindowBounds() {
+export default function WindowBounds({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [seed, setSeed] = useState(5);
   const [alpha, setAlpha] = useState(20);
   const [beta, setBeta] = useState(40);
@@ -39,7 +40,7 @@ export default function WindowBounds() {
   }, [tree]);
 
   const interval = (v: number): [number, number] => (v <= alpha ? [0, v] : v >= beta ? [v, 99] : [v, v]);
-  const kind = (v: number) => (v <= alpha ? 'cota superior' : v >= beta ? 'cota inferior' : 'exacto');
+  const kind = (v: number) => (v <= alpha ? (en ? 'upper bound' : 'cota superior') : v >= beta ? (en ? 'lower bound' : 'cota inferior') : (en ? 'exact' : 'exacto'));
   const iS = interval(soft.value);
   const iH = interval(hard.value);
 
@@ -77,42 +78,47 @@ export default function WindowBounds() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setSeed(5);
         setAlpha(20);
         setBeta(40);
       }}
-      hint="Mueve α y β, por debajo del valor real, alrededor de él y por encima. Prueba la ventana nula: β = α + 1."
+      hint={en ? 'Move α and β below, around, and above the true value. Try a null window: β = α + 1.' : 'Mueve α y β, por debajo del valor real, alrededor de él y por encima. Prueba la ventana nula: β = α + 1.'}
       controls={
         <>
           <Slider label="$\alpha$" value={alpha} min={-1} max={98} step={1} onChange={setA} format={(v) => String(Math.round(v))} color="var(--accent)" />
           <Slider label="$\beta$" value={beta} min={0} max={100} step={1} onChange={setBt} format={(v) => String(Math.round(v))} color="var(--accent)" />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setBeta(alpha + 1)}>Ventana nula</Button>
+            <Button onClick={() => setBeta(alpha + 1)}>{en ? 'Null window' : 'Ventana nula'}</Button>
             <Button
               onClick={() => {
                 setAlpha(-1);
                 setBeta(100);
               }}
             >
-              Ventana completa
+              {en ? 'Full window' : 'Ventana completa'}
             </Button>
-            <Button onClick={() => setSeed(seed + 1)}>Otro árbol</Button>
+            <Button onClick={() => setSeed(seed + 1)}>{en ? 'Another tree' : 'Otro árbol'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Valor real $V$ de la raíz" value={String(V)} />
-          <Readout label="fail-soft devuelve" value={`${soft.value} (${kind(soft.value)})`} emphasis />
-          <Readout label="fail-hard devuelve" value={`${hard.value} (${kind(hard.value)})`} />
-          <Readout label="Hojas evaluadas con esta ventana" value={`${soft.leaves} de ${NL}`} />
-          <Readout label="Con la ventana completa" value={`${full} de ${NL}`} />
+          <Readout label={en ? 'True root value $V$' : 'Valor real $V$ de la raíz'} value={String(V)} />
+          <Readout label={en ? 'fail-soft returns' : 'fail-soft devuelve'} value={`${soft.value} (${kind(soft.value)})`} emphasis />
+          <Readout label={en ? 'fail-hard returns' : 'fail-hard devuelve'} value={`${hard.value} (${kind(hard.value)})`} />
+          <Readout label={en ? 'Leaves evaluated with this window' : 'Hojas evaluadas con esta ventana'} value={`${soft.leaves} ${en ? 'of' : 'de'} ${NL}`} />
+          <Readout label={en ? 'With full window' : 'Con la ventana completa'} value={`${full} ${en ? 'of' : 'de'} ${NL}`} />
           <Callout tone={soft.value > alpha && soft.value < beta ? 'good' : 'info'}>
             <RichText
               text={
-                soft.value <= alpha
+                en ? (soft.value <= alpha
+                  ? `Fail-low: all you know is $V \\le ${soft.value}$ (fail-soft) or $V \\le ${hard.value}$ (fail-hard). The fail-soft bound is ${soft.value < hard.value ? 'tighter' : 'equal'}.`
+                  : soft.value >= beta
+                    ? `Fail-high: all you know is $V \\ge ${soft.value}$ (fail-soft) or $V \\ge ${hard.value}$ (fail-hard). The fail-soft bound is ${soft.value > hard.value ? 'tighter' : 'equal'}.`
+                    : `$\\alpha < V < \\beta$: both return the exact value, ${soft.value}.`) : soft.value <= alpha
                   ? `Fallo por abajo: solo sabes que $V \\le ${soft.value}$ (fail-soft) o $V \\le ${hard.value}$ (fail-hard). La cota de fail-soft es ${soft.value < hard.value ? 'más ajustada' : 'igual'}.`
                   : soft.value >= beta
                     ? `Fallo por arriba: solo sabes que $V \\ge ${soft.value}$ (fail-soft) o $V \\ge ${hard.value}$ (fail-hard). La cota de fail-soft es ${soft.value > hard.value ? 'más ajustada' : 'igual'}.`
@@ -124,7 +130,7 @@ export default function WindowBounds() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="Recta de valores con la ventana, el valor real y lo que devuelve cada variante">
+        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={en ? 'Number line with window, true value and each variant’s return' : 'Recta de valores con la ventana, el valor real y lo que devuelve cada variante'}>
           <rect x={X(alpha)} y={14} width={Math.max(1, r2(X(beta) - X(alpha)))} height={yAxis - 14} fill="var(--accent)" opacity={0.1} />
           <line x1={X(alpha)} x2={X(alpha)} y1={14} y2={yAxis} stroke="var(--accent)" strokeWidth={1.5} />
           <line x1={X(beta)} x2={X(beta)} y1={14} y2={yAxis} stroke="var(--accent)" strokeWidth={1.5} />
@@ -150,26 +156,26 @@ export default function WindowBounds() {
         <div style={{ marginTop: '0.25rem' }}>
           <Legend
             items={[
-              { label: 'valor real V', color: 'var(--ink-2)', kind: 'dot' },
-              { label: 'fail-soft y lo que deja saber de V', color: VIZ(5), kind: 'line' },
-              { label: 'fail-hard y lo que deja saber de V', color: VIZ(2), kind: 'line' },
-              { label: 'ventana (α, β)', color: 'var(--accent)', kind: 'area' },
+              { label: en ? 'true value V' : 'valor real V', color: 'var(--ink-2)', kind: 'dot' },
+              { label: en ? 'fail-soft and what it reveals about V' : 'fail-soft y lo que deja saber de V', color: VIZ(5), kind: 'line' },
+              { label: en ? 'fail-hard and what it reveals about V' : 'fail-hard y lo que deja saber de V', color: VIZ(2), kind: 'line' },
+              { label: en ? 'window (α, β)' : 'ventana (α, β)', color: 'var(--accent)', kind: 'area' },
             ]}
           />
         </div>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.75rem 0 0.1rem 0.25rem' }}>
-          <RichText text="Hojas que cuesta una ventana nula $(\alpha, \alpha + 1)$ según $\alpha$; la línea vertical marca $V$" />
+          <RichText text={en ? String.raw`Leaves needed for null window $(\alpha, \alpha + 1)$ by $\alpha$; the vertical line marks $V$` : String.raw`Hojas que cuesta una ventana nula $(\alpha, \alpha + 1)$ según $\alpha$; la línea vertical marca $V$`} />
         </div>
         <LineChart
           series={[
-            { name: 'ventana nula', color: VIZ(1), points: nullCurve },
-            { name: 'ventana completa', color: 'var(--ink-3)', dashed: true, points: [[-1, full], [99, full]] },
+            { name: en ? 'null window' : 'ventana nula', color: VIZ(1), points: nullCurve },
+            { name: en ? 'full window' : 'ventana completa', color: 'var(--ink-3)', dashed: true, points: [[-1, full], [99, full]] },
           ]}
           height={narrow ? 200 : 220}
           marker={V}
           endDots={false}
           x={{ label: 'α', domain: [-1, 99], format: (v) => String(v) }}
-          y={{ label: 'hojas', domain: [0, Math.ceil(1.2 * Math.max(full, ...nullCurve.map((p) => p[1])))] }}
+          y={{ label: en ? 'leaves' : 'hojas', domain: [0, Math.ceil(1.2 * Math.max(full, ...nullCurve.map((p) => p[1])))] }}
         />
       </div>
     </Widget>

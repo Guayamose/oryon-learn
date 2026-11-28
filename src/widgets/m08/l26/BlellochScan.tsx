@@ -21,14 +21,25 @@ const soft = (c: string, p = 24) => `color-mix(in srgb, ${c} ${p}%, var(--viz-su
 
 const showRange = (r: Range) => (r === null ? '∅' : r[0] === r[1] ? String(r[0]) : `${r[0]}..${r[1]}`);
 
-function rowLabel(f: ScanFrame) {
+function rowLabel(f: ScanFrame, en = false) {
   if (f.phase === 'input') return 'x';
   if (f.phase === 'up') return `↑ ${f.s}`;
-  if (f.phase === 'clear') return 'raíz';
+  if (f.phase === 'clear') return en ? 'root' : 'raíz';
   return `↓ ${f.s}`;
 }
 
-function message(f: ScanFrame, last: boolean, mism: number, n: number, opKey: OpKey, swapped: boolean, witness: string): { tone: 'info' | 'good' | 'warn'; text: string } {
+function message(f: ScanFrame, last: boolean, mism: number, n: number, opKey: OpKey, swapped: boolean, witness: string, en = false): { tone: 'info' | 'good' | 'warn'; text: string } {
+  if (en) {
+    if (last) {
+      if (mism === 0) return { tone: 'good', text: opKey === 'affine' ? `All ${n} cells match the sequential scan: affine composition is associative and the downsweep respects order (prefix on the left, $P \\oplus L$).` : `All ${n} cells match the sequential exclusive scan, with $2(n-1) = ${2 * (n - 1)}$ operations in $2\\log_2 n = ${2 * Math.log2(n)}$ rounds.` };
+      if (opKey === 'sub') return { tone: 'warn', text: `${mism} of ${n} cells differ: subtraction is not associative${witness ? ` (${witness.replace('pero', 'but')})` : ''}, and the tree groups terms differently from the loop.` };
+      return { tone: 'warn', text: swapped ? `${mism} of ${n} cells differ: for a noncommutative operator, $L \\oplus P$ is not $P \\oplus L$. The ranges are correct but in the wrong order.` : `${mism} of ${n} cells differ from the sequential scan.` };
+    }
+    if (f.phase === 'input') return { tone: 'info', text: 'Each cell stores its element. Subsequent rows show the array after each parallel round: all operations in a row are independent.' };
+    if (f.phase === 'up') return { tone: 'info', text: `Upsweep, blocks of ${2 * f.s}: each block's right cell stores the block aggregate, $x_r \\leftarrow x_l \\oplus x_r$. This is tree reduction, and the last cell ends with the total.` };
+    if (f.phase === 'clear') return { tone: 'info', text: 'The identity $e$ is placed at the root. Downsweep invariant: each node holds the aggregate of everything to the left of its subtree.' };
+    return { tone: 'info', text: `Downsweep, blocks of ${2 * f.s}: the node passes its prefix $P$ to the left child and places $P \\oplus L$ in the right, where $L$ is the left subtree aggregate saved by the upsweep.` };
+  }
   if (last) {
     if (mism === 0)
       return {
@@ -63,7 +74,8 @@ function message(f: ScanFrame, last: boolean, mism: number, n: number, opKey: Op
   };
 }
 
-export default function BlellochScan() {
+export default function BlellochScan({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const [opKey, setOpKey] = useState<OpKey>('sum');
   // sin elección explícita, 16 casillas en pantallas anchas y 8 en estrechas
   const [nPick, setN] = useState<8 | 16 | null>(null);
@@ -112,11 +124,12 @@ export default function BlellochScan() {
     rec = { scan: incl[1], loop: x };
   }
 
-  const msg = message(fr, last, mism, n, opKey, swapped, witness);
+  const msg = message(fr, last, mism, n, opKey, swapped, witness, en);
   const rounds = fr.phase === 'input' ? 0 : fr.phase === 'up' ? Math.log2(fr.s) + 1 : fr.phase === 'clear' ? Math.log2(n) : Math.log2(n) + Math.log2(n / fr.s);
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setOpKey('sum');
         setN(null);
@@ -126,17 +139,17 @@ export default function BlellochScan() {
         stepper.setPlaying(false);
         stepper.setStep(frames.length - 1);
       }}
-      hint="Reproduce desde el principio y cambia de operador. Con «Rangos» verás qué trozo del array resume cada casilla."
+      hint={en ? 'Play from the start and change the operator. With “Ranges” you can see which part of the array each cell summarizes.' : 'Reproduce desde el principio y cambia de operador. Con «Rangos» verás qué trozo del array resume cada casilla.'}
       controls={
         <>
           <Segmented<OpKey>
-            label="Operador ⊕"
+            label={en ? 'Operator ⊕' : 'Operador ⊕'}
             value={opKey}
             options={[
-              { value: 'sum', label: 'Suma' },
-              { value: 'max', label: 'Máximo' },
-              { value: 'affine', label: 'Afín' },
-              { value: 'sub', label: 'Resta' },
+              { value: 'sum', label: en ? 'Sum' : 'Suma' },
+              { value: 'max', label: en ? 'Maximum' : 'Máximo' },
+              { value: 'affine', label: en ? 'Affine' : 'Afín' },
+              { value: 'sub', label: en ? 'Subtraction' : 'Resta' },
             ]}
             onChange={(v) => {
               setOpKey(v);
@@ -145,16 +158,16 @@ export default function BlellochScan() {
             }}
           />
           <Segmented<'vals' | 'ranges'>
-            label="Mostrar"
+            label={en ? 'Show' : 'Mostrar'}
             value={view}
             options={[
-              { value: 'vals', label: 'Valores' },
-              { value: 'ranges', label: 'Rangos' },
+              { value: 'vals', label: en ? 'Values' : 'Valores' },
+              { value: 'ranges', label: en ? 'Ranges' : 'Rangos' },
             ]}
             onChange={setView}
           />
           <Segmented<'8' | '16'>
-            label="Tamaño n"
+            label={en ? 'Size n' : 'Tamaño n'}
             value={String(n) as '8' | '16'}
             options={[
               { value: '8', label: '8' },
@@ -165,18 +178,18 @@ export default function BlellochScan() {
               stepper.setStep(Number(v) === 8 ? 7 : 9);
             }}
           />
-          <Toggle label="Bajada con el orden invertido, $L \oplus P$" checked={swapped} onChange={setSwapped} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros datos</Button>
+          <Toggle label={en ? 'Downsweep with reversed order, $L \\oplus P$' : 'Bajada con el orden invertido, $L \\oplus P$'} checked={swapped} onChange={setSwapped} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other data' : 'Otros datos'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Aplicaciones de $\oplus$" value={`${fr.ops} de ${2 * (n - 1)}`} emphasis />
-          <Readout label="Rondas paralelas" value={`${rounds} de ${2 * Math.log2(n)}`} />
-          <Readout label="Coincidencias con el bucle" value={`${n - mism} / ${n}`} color={mism ? C_BAD : C_OK} />
-          <Readout label="Operador asociativo" value={op.assoc ? 'sí' : 'no'} color={op.assoc ? C_OK : C_BAD} />
-          <Readout label="Operador conmutativo" value={op.commut ? 'sí' : 'no'} />
-          {rec && <Readout label="$x_n$ desde $x_0 = 0$: scan / bucle" value={`${rec.scan} / ${rec.loop}`.replace(/-/g, '−')} />}
+          <Readout label={en ? 'Applications of $\\oplus$' : 'Aplicaciones de $\\oplus$'} value={`${fr.ops} ${en ? 'of' : 'de'} ${2 * (n - 1)}`} emphasis />
+          <Readout label={en ? 'Parallel rounds' : 'Rondas paralelas'} value={`${rounds} ${en ? 'of' : 'de'} ${2 * Math.log2(n)}`} />
+          <Readout label={en ? 'Matches with loop' : 'Coincidencias con el bucle'} value={`${n - mism} / ${n}`} color={mism ? C_BAD : C_OK} />
+          <Readout label={en ? 'Associative operator' : 'Operador asociativo'} value={op.assoc ? (en ? 'yes' : 'sí') : 'no'} color={op.assoc ? C_OK : C_BAD} />
+          <Readout label={en ? 'Commutative operator' : 'Operador conmutativo'} value={op.commut ? (en ? 'yes' : 'sí') : 'no'} />
+          {rec && <Readout label={en ? '$x_n$ from $x_0 = 0$: scan / loop' : '$x_n$ desde $x_0 = 0$: scan / bucle'} value={`${rec.scan} / ${rec.loop}`.replace(/-/g, '−')} />}
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -184,8 +197,8 @@ export default function BlellochScan() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <Player stepper={stepper} label={(s) => `fila ${s} de ${frames.length - 1}`} />
-        <svg width={W} height={H} role="img" aria-label="Rondas del scan de Blelloch sobre el array" style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
+        <Player locale={locale} stepper={stepper} label={(s) => en ? `row ${s} of ${frames.length - 1}` : `fila ${s} de ${frames.length - 1}`} />
+        <svg width={W} height={H} role="img" aria-label={en ? 'Blelloch scan rounds over the array' : 'Rondas del scan de Blelloch sobre el array'} style={{ display: 'block', maxWidth: '100%', marginTop: 6 }}>
           {frames.map((f, ri) => {
             const y = ri * rowH + 4;
             const visible = ri <= k;
@@ -194,7 +207,7 @@ export default function BlellochScan() {
             return (
               <g key={`r${ri}`} opacity={visible ? 1 : 0.16}>
                 <text x={0} y={px(y + ch / 2 + 4)} style={{ ...txt, fontSize: 10.5, fontWeight: cur ? 700 : 500, fill: cur ? 'var(--ink)' : 'var(--ink-3)' }}>
-                  {rowLabel(f)}
+                  {rowLabel(f, en)}
                 </text>
                 {/* flechas desde la fila anterior */}
                 {visible &&
@@ -248,7 +261,7 @@ export default function BlellochScan() {
               <g>
                 <line x1={labelW} x2={W} y1={px(y - gap / 2)} y2={px(y - gap / 2)} stroke="var(--line-strong)" strokeDasharray="3 3" />
                 <text x={0} y={px(y + ch / 2 + 4)} style={{ ...txt, fontSize: 10.5, fontWeight: 600, fill: 'var(--ink-2)' }}>
-                  bucle
+                  {en ? 'loop' : 'bucle'}
                 </text>
                 {ref.map((v, i) => {
                   const st = last ? (match[i] ? C_OK : C_BAD) : 'var(--line)';
@@ -268,9 +281,9 @@ export default function BlellochScan() {
         </svg>
         <Legend
           items={[
-            { label: 'subida: $x_r \\leftarrow x_l \\oplus x_r$', color: C_UP, kind: 'area' },
-            { label: 'bajada: $x_r \\leftarrow P \\oplus L$', color: C_DOWN, kind: 'area' },
-            { label: 'bajada: $x_l \\leftarrow P$', color: C_COPY, kind: 'area' },
+            { label: en ? 'upsweep: $x_r \\leftarrow x_l \\oplus x_r$' : 'subida: $x_r \\leftarrow x_l \\oplus x_r$', color: C_UP, kind: 'area' },
+            { label: en ? 'downsweep: $x_r \\leftarrow P \\oplus L$' : 'bajada: $x_r \\leftarrow P \\oplus L$', color: C_DOWN, kind: 'area' },
+            { label: en ? 'downsweep: $x_l \\leftarrow P$' : 'bajada: $x_l \\leftarrow P$', color: C_COPY, kind: 'area' },
           ]}
         />
       </div>

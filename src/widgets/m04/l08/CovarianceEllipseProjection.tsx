@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import {
   Widget,
@@ -77,7 +79,8 @@ const PRESETS: Record<string, { label: string; shape: Shape }> = {
 const DEG = 180 / Math.PI;
 const dirOf = (t: number): Vec2 => [Math.cos(t), Math.sin(t)];
 
-export default function CovarianceEllipseProjection() {
+export default function CovarianceEllipseProjection({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const cloud = useMemo(whitenedCloud, []);
   const [preset, setPreset] = useState('pos');
@@ -148,35 +151,35 @@ export default function CovarianceEllipseProjection() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => load(preset)}
-      hint="Arrastra los dos extremos de los ejes de la elipse para cambiar $\Sigma$, y gira $\vb{u}$ por el círculo (o haz clic en la curva $v(\theta)$). La barra magenta es la sombra de la elipse sobre la recta de $\vb{u}$."
+      hint={en ? "Drag the two ellipse-axis endpoints to change $\\Sigma$, and rotate $\\vb{u}$ around the circle (or click the curve $v(\\theta)$). The magenta bar is the ellipse's shadow on the line of $\\vb{u}$." : "Arrastra los dos extremos de los ejes de la elipse para cambiar $\\Sigma$, y gira $\\vb{u}$ por el círculo (o haz clic en la curva $v(\\theta)$). La barra magenta es la sombra de la elipse sobre la recta de $\\vb{u}$."}
       controls={
         <>
-          <Select label="Covarianza" value={preset} options={Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: p.label }))} onChange={load} />
-          <Slider label="Dirección de $\vb{u}$" value={tdeg} min={0} max={180} step={1} onChange={(d) => setT(d / DEG)} format={(d) => `${Math.round(d)}°`} color={ROLE.v} />
-          <Toggle label="Ejes principales (autovectores)" checked={showAxes} onChange={setShowAxes} />
-          <Toggle label="Sombra de la elipse sobre la recta" checked={showShadow} onChange={setShowShadow} />
+          <Select label={en ? "Covariance" : "Covarianza"} value={preset} options={Object.entries(PRESETS).map(([k, p]) => ({ value: k, label: en ? ({ pos: 'Positive correlation', neg: 'Negative correlation', axes: 'Aligned with axes', thin: 'Nearly degenerate', round: 'Round (isotropic)' } as Record<string, string>)[k] : p.label }))} onChange={load} />
+          <Slider label={en ? "Direction of $\\vb{u}$" : "Dirección de $\\vb{u}$"} value={tdeg} min={0} max={180} step={1} onChange={(d) => setT(d / DEG)} format={(d) => `${Math.round(d)}°`} color={ROLE.v} />
+          <Toggle label={en ? "Principal axes (eigenvectors)" : "Ejes principales (autovectores)"} checked={showAxes} onChange={setShowAxes} />
+          <Toggle label={en ? "Ellipse shadow on the line" : "Sombra de la elipse sobre la recta"} checked={showShadow} onChange={setShowShadow} />
         </>
       }
       readouts={
         <>
           <Readout label="$\vb{u}\T\mat{\Sigma}\vb{u}$" value={num(v, 3)} emphasis color={ROLE.w} />
-          <Readout label="Varianza de las proyecciones (la nube)" value={num(empVar, 3)} />
+          <Readout label={en ? "Variance of projections (the cloud)" : "Varianza de las proyecciones (la nube)"} value={num(empVar, 3)} />
           <Readout label="$\sqrt{\vb{u}\T\mat{\Sigma}\vb{u}}$" value={num(sd, 3)} />
-          <Readout label="Fracción de la varianza total" value={`${num((100 * v) / (a11 + a22), 1)} %`} />
+          <Readout label={en ? "Fraction of total variance" : "Fracción de la varianza total"} value={`${num((100 * v) / (a11 + a22), 1)} %`} />
           <Readout label="$\Sigma_{11},\ \Sigma_{22},\ \Sigma_{12}$" value={`${num(a11, 2)},  ${num(a22, 2)},  ${num(a12, 2)}`} />
           <Readout label="$\rho = \Sigma_{12}/\sqrt{\Sigma_{11}\Sigma_{22}}$" value={num(rho, 3)} />
           <Readout label="$\lambda_{\max},\ \lambda_{\min}$" value={`${num(eig.l1, 3)},  ${num(eig.l2, 3)}`} color={ROLE.e1} />
           {isotropic && (
             <Callout tone="info">
-              <RichText text="Con $\Sigma = \sigma^2\mat{I}$ todas las direcciones tienen la misma varianza: la curva $v(\theta)$ es plana y no hay ejes privilegiados." />
+              <RichText text={en ? "With $\\Sigma = \\sigma^2\\mat{I}$ every direction has the same variance: $v(\\theta)$ is flat and no axis is preferred." : "Con $\\Sigma = \\sigma^2\\mat{I}$ todas las direcciones tienen la misma varianza: la curva $v(\\theta)$ es plana y no hay ejes privilegiados."} />
             </Callout>
           )}
           {nearEig && (
             <Callout tone="good">
-              <RichText text={nearMax ? `$\\vb{u}$ es el autovector de $\\lambda_{\\max}$: la dirección de mayor varianza, ${num(eig.l1, 3)}.` : `$\\vb{u}$ es el autovector de $\\lambda_{\\min}$: la dirección de menor varianza, ${num(eig.l2, 3)}.`} />
+              <RichText text={nearMax ? (en ? `$\\vb{u}$ is the eigenvector of $\\lambda_{\\max}$: the direction of maximum variance, ${num(eig.l1, 3)}.` : `$\\vb{u}$ es el autovector de $\\lambda_{\\max}$: la dirección de mayor varianza, ${num(eig.l1, 3)}.`) : (en ? `$\\vb{u}$ is the eigenvector of $\\lambda_{\\min}$: the direction of minimum variance, ${num(eig.l2, 3)}.` : `$\\vb{u}$ es el autovector de $\\lambda_{\\min}$: la dirección de menor varianza, ${num(eig.l2, 3)}.`)} />
             </Callout>
           )}
         </>
@@ -185,9 +188,9 @@ export default function CovarianceEllipseProjection() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Nube, elipse de covarianza y proyección sobre $\vb{u}$" />
+            <RichText text={en ? "Cloud, covariance ellipse and projection onto $\\vb{u}$" : "Nube, elipse de covarianza y proyección sobre $\\vb{u}$"} />
           </div>
-          <Plot x={[-LIM, LIM]} y={[-LIM * 0.8, LIM * 0.8]} height={plotH} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Nube gaussiana, su elipse de covarianza y un vector unitario">
+          <Plot x={[-LIM, LIM]} y={[-LIM * 0.8, LIM * 0.8]} height={plotH} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={en ? "Gaussian cloud, covariance ellipse and unit vector" : "Nube gaussiana, su elipse de covarianza y un vector unitario"}>
             <PointCloud points={pts} r={2.1} color={ROLE.u} opacity={0.32} stroke="none" />
             <Parametric f={(tt) => dirOf(tt)} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1} dashed opacity={0.8} />
             <Parametric f={ellipse(2)} t={[0, 2 * Math.PI]} color={ROLE.u} width={1.25} opacity={0.4} />
@@ -218,14 +221,14 @@ export default function CovarianceEllipseProjection() {
               r={7}
               label="\vb{u}"
               labelOffset={u[0] >= 0 ? [10, -12] : [-26, -12]}
-              name="vector unitario u"
+              name={en ? "unit vector u" : "vector unitario u"}
             />
             <Draggable
               value={[s1 * c, s1 * s]}
               onChange={(p) => setShape((sh) => ({ ...sh, phi: Math.atan2(p[1], p[0]), s1: clamp(Math.hypot(p[0], p[1]), Math.max(sh.s2, 0.3), 2.5) }))}
               color={ROLE.e1}
               r={6}
-              name="extremo del eje mayor"
+              name={en ? "major-axis endpoint" : "extremo del eje mayor"}
             />
             <Draggable
               value={[-s2 * s, s2 * c]}
@@ -236,13 +239,13 @@ export default function CovarianceEllipseProjection() {
               }}
               color={ROLE.e2}
               r={6}
-              name="extremo del eje menor"
+              name={en ? "minor-axis endpoint" : "extremo del eje menor"}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$v(\theta) = \vb{u}_\theta\T\mat{\Sigma}\vb{u}_\theta$ según el ángulo de $\vb{u}$" />
+            <RichText text={en ? "$v(\\theta) = \\vb{u}_\\theta\\T\\mat{\\Sigma}\\vb{u}_\\theta$ versus angle of $\\vb{u}$" : "$v(\\theta) = \\vb{u}_\\theta\\T\\mat{\\Sigma}\\vb{u}_\\theta$ según el ángulo de $\\vb{u}$"} />
           </div>
           <Plot
             x={[0, 180]}
@@ -253,7 +256,7 @@ export default function CovarianceEllipseProjection() {
             axes={false}
             ticks={false}
             margin={{ left: 12, bottom: 6, top: 8, right: 12 }}
-            ariaLabel="Varianza de la proyección según el ángulo"
+            ariaLabel={en ? "Projection variance versus angle" : "Varianza de la proyección según el ángulo"}
             onClick={(p) => setT(snap((clamp(p[0], 0, 180) / DEG)))}
           >
             {[0, 45, 90, 135, 180].map((d) => (
@@ -268,10 +271,10 @@ export default function CovarianceEllipseProjection() {
             <Segment from={[0, eig.l1]} to={[180, eig.l1]} color={ROLE.e1} width={1.5} dashed />
             <Segment from={[0, eig.l2]} to={[180, eig.l2]} color={ROLE.e2} width={1.5} dashed />
             <PlotText at={[178, eig.l1]} anchor="end" offset={[0, -10]} style={{ fill: ROLE.e1, fontSize: 11 }}>
-              {'λ máx'}
+              {(en ? "λ max" : 'λ máx')}
             </PlotText>
             <PlotText at={[178, eig.l2]} anchor="end" offset={[0, -10]} style={{ fill: ROLE.e2, fontSize: 11 }}>
-              {'λ mín'}
+              {(en ? "λ min" : 'λ mín')}
             </PlotText>
             {!isotropic && (
               <>
@@ -286,11 +289,11 @@ export default function CovarianceEllipseProjection() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'vector unitario $\\vb{u}$', color: ROLE.v, kind: 'arrow' },
-                { label: 'nube y elipses de nivel 1 y 2', color: ROLE.u, kind: 'line' },
-                { label: 'eje mayor: autovector de $\\lambda_{\\max}$', color: ROLE.e1, kind: 'dash' },
-                { label: 'eje menor: autovector de $\\lambda_{\\min}$', color: ROLE.e2, kind: 'dash' },
-                { label: 'varianza en la dirección $\\vb{u}$', color: ROLE.w, kind: 'line' },
+                { label: en ? 'unit vector $\\vb{u}$' : 'vector unitario $\\vb{u}$', color: ROLE.v, kind: 'arrow' },
+                { label: (en ? "cloud and level-1 and level-2 ellipses" : 'nube y elipses de nivel 1 y 2'), color: ROLE.u, kind: 'line' },
+                { label: (en ? "major axis: eigenvector of $\\lambda_{\\max}$" : 'eje mayor: autovector de $\\lambda_{\\max}$'), color: ROLE.e1, kind: 'dash' },
+                { label: (en ? "minor axis: eigenvector of $\\lambda_{\\min}$" : 'eje menor: autovector de $\\lambda_{\\min}$'), color: ROLE.e2, kind: 'dash' },
+                { label: (en ? "variance along $\\vb{u}$" : 'varianza en la dirección $\\vb{u}$'), color: ROLE.w, kind: 'line' },
               ]}
             />
           </div>

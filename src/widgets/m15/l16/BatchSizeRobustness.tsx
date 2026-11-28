@@ -12,7 +12,9 @@ const names: Record<Kind, string> = { batch:'BatchNorm', layer:'LayerNorm', grou
 const colors: Record<Kind, string> = { batch:'var(--viz-1)', layer:'var(--viz-2)', group:'var(--viz-3)' };
 
 /** Compara mediciones reales de tres normalizaciones al cambiar el tamaño de lote. */
-export default function BatchSizeRobustness() {
+export default function BatchSizeRobustness({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const label = (kind: Kind) => en && kind === 'group' ? 'GroupNorm (8 groups)' : names[kind];
   const [index, setIndex] = useState(0);
   const [seed, setSeed] = useState('13');
   const [ready, setReady] = useState(false);
@@ -21,30 +23,30 @@ export default function BatchSizeRobustness() {
   const batch = batches[index];
   const run = (kind: Kind, b: number) => records.find(r => r.seed === Number(seed) && r.batch === b && r.normalization === kind)!;
   const series: Series[] = kinds.map(kind => ({
-    name:names[kind], color:colors[kind],
+    name:label(kind), color:colors[kind],
     points:batches.map(b => [Math.log2(b), run(kind,b).final?.accuracy ?? NaN]),
   }));
   return <Widget layout="bottom"
-    hint="Cambia el tamaño de lote y la semilla. Compara las precisiones medidas y observa dónde se cruzan las curvas."
+    hint={en ? 'Change batch size and seed. Compare measured accuracies and observe where curves cross.' : 'Cambia el tamaño de lote y la semilla. Compara las precisiones medidas y observa dónde se cruzan las curvas.'}
     onReset={() => { setIndex(0); setSeed('13'); }}
     controls={<>
-      <Slider label="Tamaño de lote" min={0} max={7} step={1} value={index} onChange={setIndex} format={i => String(batches[i])} />
-      <Select label="Semilla" value={seed} onChange={setSeed} options={[{value:'13',label:'13'}, {value:'29',label:'29'}]} />
+      <Slider label={en ? 'Batch size' : 'Tamaño de lote'} min={0} max={7} step={1} value={index} onChange={setIndex} format={i => String(batches[i])} />
+      <Select label={en ? 'Seed' : 'Semilla'} value={seed} onChange={setSeed} options={[{value:'13',label:'13'}, {value:'29',label:'29'}]} />
     </>}
     readouts={<>
-      {kinds.map(kind => <Readout key={kind} label={names[kind]} value={run(kind,batch).final ? pct(run(kind,batch).final!.accuracy, 1) : 'No finito'} color={colors[kind]} />)}
-      <Readout label="Ejemplos procesados" value={String(batch*experiment.steps)} />
+      {kinds.map(kind => <Readout key={kind} label={label(kind)} value={run(kind,batch).final ? pct(run(kind,batch).final!.accuracy, 1) : (en ? 'Non-finite' : 'No finito')} color={colors[kind]} />)}
+      <Readout label={en ? 'Examples processed' : 'Ejemplos procesados'} value={String(batch*experiment.steps)} />
     </>}
   >
-    <p style={{ color:'var(--ink-2)', fontSize:'var(--text-sm)' }}>Estas curvas muestran precisión final de validación en ejecuciones cortas reales de Fashion-MNIST. La línea vertical indica el tamaño de lote seleccionado. Todas emplean la misma arquitectura y tasa, pero no todas las normalizaciones usan las mismas estadísticas en entrenamiento e inferencia.</p>
-    {ready ? <LineChart series={series} x={{ label:'Tamaño de lote (escala log₂)', domain:[1,8], ticks:narrow ? 4 : 8, format:v => String(2 ** v) }} y={{ label:'Precisión', domain:[0,1], format:v => pct(v,0) }} marker={Math.log2(batch)} endDots={false} height={280} /> : <div role="status" style={{height:280}}>Preparando la gráfica…</div>}
+    <p style={{ color:'var(--ink-2)', fontSize:'var(--text-sm)' }}>{en ? 'These curves show final validation accuracy in real short Fashion-MNIST runs. The vertical line marks selected batch size. All use the same architecture and rate, but not all normalizations use the same statistics in training and inference.' : 'Estas curvas muestran precisión final de validación en ejecuciones cortas reales de Fashion-MNIST. La línea vertical indica el tamaño de lote seleccionado. Todas emplean la misma arquitectura y tasa, pero no todas las normalizaciones usan las mismas estadísticas en entrenamiento e inferencia.'}</p>
+    {ready ? <LineChart series={series} x={{ label:en ? 'Batch size (log₂ scale)' : 'Tamaño de lote (escala log₂)', domain:[1,8], ticks:narrow ? 4 : 8, format:v => String(2 ** v) }} y={{ label:en ? 'Accuracy' : 'Precisión', domain:[0,1], format:v => pct(v,0) }} marker={Math.log2(batch)} endDots={false} height={280} /> : <div role="status" style={{height:280}}>{en ? 'Preparing chart…' : 'Preparando la gráfica…'}</div>}
     <div style={{ display:'flex', flexWrap:'wrap', gap:'0.45rem 1.2rem', fontSize:'var(--text-sm)', color:'var(--ink-2)', marginTop:'.4rem' }}>
       {kinds.map(kind => {
         const selected = run(kind,batch);
-        return <span key={kind}>{names[kind]}: {selected.final ? `pérdida ${num(selected.final.loss, 4)}` : `detenida (${selected.status})`}</span>;
+        return <span key={kind}>{label(kind)}: {selected.final ? `${en ? 'loss' : 'pérdida'} ${num(selected.final.loss, 4)}` : `${en ? 'stopped' : 'detenida'} (${selected.status})`}</span>;
       })}
     </div>
-    <p style={{ color:'var(--ink-2)', fontSize:'var(--text-xs)' }}>Por semilla hay un MLP 784→64→64→64→10, inicialización He y SGD con η=0,03. Se usa la misma inicialización y la misma secuencia de índices para las tres normalizaciones. Los datos constan de 4096 imágenes de entrenamiento y 512 de validación disjuntas; se mide en modo eval y el test oficial no se consulta. GroupNorm divide las 64 características en ocho grupos.</p>
-    <p style={{ color:'var(--ink-2)', fontSize:'var(--text-xs)' }}>El presupuesto es de 80 actualizaciones por condición. Un lote mayor procesa más ejemplos y los lotes se muestrean con reemplazo; por tanto, las curvas no aíslan el efecto del tamaño de lote a igual número de ejemplos. No prueban que una normalización gane siempre. El laboratorio reproduce el barrido y guarda sus resultados.</p>
+    <p style={{ color:'var(--ink-2)', fontSize:'var(--text-xs)' }}>{en ? 'Per seed there is a 784→64→64→64→10 MLP, He initialization, and SGD with η=0.03. The same initialization and index sequence are used for all three normalizations. Data comprise 4096 training images and 512 disjoint validation images; measurement uses eval mode and official test data are not consulted. GroupNorm divides 64 features into eight groups.' : 'Por semilla hay un MLP 784→64→64→64→10, inicialización He y SGD con η=0,03. Se usa la misma inicialización y la misma secuencia de índices para las tres normalizaciones. Los datos constan de 4096 imágenes de entrenamiento y 512 de validación disjuntas; se mide en modo eval y el test oficial no se consulta. GroupNorm divide las 64 características en ocho grupos.'}</p>
+    <p style={{ color:'var(--ink-2)', fontSize:'var(--text-xs)' }}>{en ? 'The budget is 80 updates per condition. Larger batches process more examples and batches are sampled with replacement; curves therefore do not isolate batch-size effects at equal example counts. They do not prove one normalization always wins. The lab reproduces the sweep and saves its results.' : 'El presupuesto es de 80 actualizaciones por condición. Un lote mayor procesa más ejemplos y los lotes se muestrean con reemplazo; por tanto, las curvas no aíslan el efecto del tamaño de lote a igual número de ejemplos. No prueban que una normalización gane siempre. El laboratorio reproduce el barrido y guarda sus resultados.'}</p>
   </Widget>;
 }

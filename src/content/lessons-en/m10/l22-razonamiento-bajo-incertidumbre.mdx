@@ -1,0 +1,1359 @@
+---
+lesson: m10-l22
+status: completa
+summary: "Real-world rules have exceptions and evidence is noisy. Study why MYCIN certainty factors failed, the contributions and failures of Dempster–Shafer, and how possible-world semantics joins logic and probability. The computational core covers model counting (#SAT), weighted model counting, knowledge compilation and probabilistic logic programming with ProbLog, directly reusing the module’s SAT machinery."
+objectives:
+  - "Explain why certainty factors are incoherent with probability."
+  - "Calculate belief, plausibility and Dempster combinations and recognize their failures."
+  - "Reduce discrete probabilistic inference to weighted model counting."
+  - "Implement a model counter with component decomposition and caching."
+  - "Model uncertain knowledge with ProbLog and reason about its distribution semantics."
+---
+
+import CFIncoherence from '@/widgets/m10/l22/CFIncoherence';
+import DempsterCombination from '@/widgets/m10/l22/DempsterCombination';
+import WmcCircuit from '@/widgets/m10/l22/WmcCircuit';
+import ProblogWorlds from '@/widgets/m10/l22/ProblogWorlds';
+
+## The problem: rules with exceptions and noisy evidence
+
+<Ref to="m10.production-system">Production-system</Ref> rules are logical truths: if premises hold, the conclusion is true. Expert knowledge brought to those systems rarely is. The <Ref to="m10-l18">expert-systems lesson</Ref> showed a MYCIN rule:
+
+> IF the organism's stain is gram-negative, morphology is bacillus, and it is anaerobic, THEN suggestive evidence (0.6) indicates it is *Bacteroides*.
+
+The 0.6 says two things. First, the rule has **exceptions**: some anaerobic gram-negative bacilli are not *Bacteroides*, and listing all as negated premises is impossible (the qualification problem in <Ref to="m10.nonmonotonic-reasoning">nonmonotonic reasoning</Ref>, which handles exceptions qualitatively without weights). Second, **evidence is noisy**: staining can fail, cultures become contaminated. A security operations analyst faces the same world: “IP on a reputation list” or “out-of-hours login” suggests account compromise, but does not prove it, and sources err.
+
+We need a number per rule and a way to combine numbers when rules share a conclusion or chain. The lesson's tension follows: rule systems want **modularity**, each rule contributing independently so rules can be added, removed and explained individually; probability is **global**, evidence value depending on everything else known. Three historic answers occupy the first half:
+
+1. MYCIN **certainty factors**, modular and, as Heckerman showed, probabilistically coherent only under independence assumptions rarely met.
+2. **Dempster–Shafer theory**, separating belief from plausibility and representing ignorance, but with a combination rule that misleads when sources conflict.
+3. **Possible-worlds semantics**, placing a probability distribution over models of a logical theory and joining both traditions.
+
+The second half is computational. With possible worlds, query probability sums exponentially many models: weighted **model counting**, #SAT. You will see how to count with the module's SAT machinery (DPLL, propagation, components and caching), how its trace is a compiled circuit answering thousands of queries, and how ProbLog packages this into logic programming where a rule with exceptions is written directly.
+
+## Certainty factors
+
+MYCIN associates each rule and conclusion with a number in $[-1, 1]$. Shortliffe and Buchanan (1975) defined it from two measures, belief and disbelief evidence $E$ adds to hypothesis $H$:
+
+$$
+\mathrm{MB}(H, E) = \frac{\max\{P(H \given E), P(H)\} - P(H)}{1 - P(H)}, \qquad \mathrm{MD}(H, E) = \frac{P(H) - \min\{P(H \given E), P(H)\}}{P(H)},
+$$
+
+The certainty factor is their difference. Since one is always zero, it can be written as one expression.
+
+<Definition title="Certainty factor">
+In MYCIN's original definition, the <Concept id="m10.certainty-factors">certainty factor</Concept> of hypothesis $H$ given evidence $E$ is
+
+$$
+\mathrm{CF}(H, E) = \mathrm{MB}(H, E) - \mathrm{MD}(H, E) = \begin{cases} \dfrac{P(H \given E) - P(H)}{1 - P(H)} & \text{si } P(H \given E) \ge P(H), \\[2ex] \dfrac{P(H \given E) - P(H)}{P(H)} & \text{si } P(H \given E) < P(H). \end{cases}
+$$
+
+$\mathrm{CF} = 1$ means $E$ proves $H$; $\mathrm{CF} = -1$ refutes it; $\mathrm{CF} = 0$ changes nothing. It measures **change** in belief, not absolute belief.
+</Definition>
+
+In practice experts gave rule numbers directly, not probabilities, and the system combined them using three fixed functions without returning to probabilities.
+
+- **Parallel combination.** Rules $E_1 \Rightarrow H$ and $E_2 \Rightarrow H$, factors $x$ and $y$, merge into one rule with factor
+$$
+x \oplus y = \begin{cases} x + y - xy & \text{si } x, y \ge 0, \\ x + y + xy & \text{si } x, y < 0, \\ \dfrac{x + y}{1 - \min(\abs{x}, \abs{y})} & \text{si tienen signos opuestos.} \end{cases}
+$$
+- **Sequential combination.** If $E' \Rightarrow E$ has factor $\mathrm{CF}(E, E')$ and $E \Rightarrow H$ has $\mathrm{CF}(H, E)$, chain $E' \Rightarrow H$ has $\mathrm{CF}(H, E') = \mathrm{CF}(H, E)\cdot\max\{0, \mathrm{CF}(E, E')\}$.
+- **Compound premises.** Conjunction takes the minimum premise factor, disjunction the maximum.
+
+These functions have useful properties. Parallel combination is commutative and associative (evidence arrival order does not matter), has neutral element $0$ and absorbing elements $\pm 1$ (except undefined $1 \oplus (-1)$: one item proves $H$ and another refutes it), and $x \oplus (-x) = 0$. They are **modular**: a rule factor is used identically regardless of other knowledge (locality), and an obtained conclusion is used without inspecting provenance (detachment). Modularity was the point: each rule could be elicited and explained separately.
+
+## Why certainty factors are incoherent
+
+David Heckerman analyzed the scheme in *Probabilistic Interpretations for MYCIN's Certainty Factors*, presented at the first Uncertainty in Artificial Intelligence conference (1985) and published in proceedings edited by Kanal and Lemmer (1986). He found two things.
+
+**The original definition contradicts the combination functions.** If $\mathrm{CF}$ is defined as above, parallel combination should follow from probability, but does not. Worse, as an update rule the original definition **does not commute**. Heckerman's example starts with $P(H) = 0.4$ and two evidence items with factors $+0.7$ and $-0.5$. Positive first: $0.7 = (P - 0.4)/0.6$ gives $P = 0.82$; then negative $-0.5 = (P' - 0.82)/0.82$ gives $P' = 0.41$. In reverse, negative gives $0.2$ and positive $0.76$. Final belief depends on arrival order, exactly what combination functions forbid. The cause is asymmetry: positive evidence is measured against distance from $P(H)$ to 1, negative against distance from $P(H)$ to 0.
+
+**Combination functions do have a probabilistic reading, but a restrictive one.** Heckerman treated desired factor properties (above) as axioms and sought probabilistic quantities satisfying them. All are monotone transformations of the <Ref to="m04.bayes-theorem">likelihood ratio</Ref>
+
+$$
+\lambda(H, E) = \frac{P(E \given H)}{P(E \given \neg H)}, \qquad O(H \given E) = \lambda(H, E)\, O(H),
+$$
+
+where $O(H) = P(H)/(1 - P(H))$ are odds and equality is Bayes' theorem in odds form. One transformation reproduces MYCIN's parallel combination **exactly**.
+
+<Theorem title="Certainty factors as likelihood ratios (Heckerman, 1985)">
+Define $\mathrm{CF}(H, E) = g(\lambda(H, E))$ by
+
+$$
+g(\lambda) = \begin{cases} (\lambda - 1)/\lambda & \text{si } \lambda \ge 1, \\ \lambda - 1 & \text{si } \lambda < 1. \end{cases}
+$$
+
+Then $g$ is an increasing bijection from $(0, \infty)$ to $(-1, 1)$, and for any factor pair $g\inv(x \oplus y) = g\inv(x)\, g\inv(y)$: MYCIN parallel combination is likelihood-ratio multiplication. Thus combining two rules with $\oplus$ gives the correct probability if and only if $\lambda(H, E_1 E_2) = \lambda(H, E_1)\,\lambda(H, E_2)$, in particular when $E_1$ and $E_2$ are <Ref to="m04.conditional-independence">conditionally independent</Ref> given $H$ and given $\neg H$.
+</Theorem>
+
+<Proof>
+The inverse is $g\inv(c) = 1/(1 - c)$ if $c \ge 0$ and $g\inv(c) = 1 + c$ if $c < 0$, with branches joining continuously at $c = 0$, $\lambda = 1$. Check three cases of $\oplus$.
+
+If $x, y \ge 0$: $1 - (x \oplus y) = 1 - x - y + xy = (1 - x)(1 - y)$, so $g\inv(x \oplus y) = \frac{1}{1 - x}\cdot\frac{1}{1 - y}$.
+
+If $x, y < 0$: $1 + (x \oplus y) = 1 + x + y + xy = (1 + x)(1 + y)$.
+
+If $x > 0 > y$, product $\lambda = (1 + y)/(1 - x)$ is at least 1 exactly when $x + y \ge 0$, i.e. when $\abs{y} \le x$ and the minimum is $\abs{y}$. Then $g(\lambda) = 1 - \frac{1 - x}{1 + y} = \frac{x + y}{1 + y} = \frac{x + y}{1 - \abs{y}}$. If $x + y < 0$, the minimum is $x$ and $g(\lambda) = \lambda - 1 = \frac{x + y}{1 - x}$. Both match the third branch of $\oplus$. Case $x < 0 < y$ swaps roles because both expressions are symmetric.
+
+Finally Bayes' theorem in odds form yields $O(H \given E_1 E_2) = \lambda(H, E_1 E_2)\,O(H)$ unconditionally, and conditional independence given $H$ and $\neg H$ factorizes $P(E_1 E_2 \given H) = P(E_1 \given H)P(E_2 \given H)$ and likewise $\neg H$, giving $\lambda(H, E_1 E_2) = \lambda(H, E_1)\lambda(H, E_2)$.
+</Proof>
+
+Heckerman goes further: the appendix shows the modularity axiom (factor $E$ independent of previous evidence) **forces** that conditional independence in any probabilistic interpretation, and propagation through a rule network is coherent only if the network is a tree. MYCIN's sequential combination admits no probabilistic interpretation: it implicitly assumes $\mathrm{CF}(H, \neg E) = 0$, i.e. absence of $E$ says nothing about $H$. In his example “likes parties” ($+0.8$) and “likes solo hikes” ($-0.5$) inform “is extroverted”, which informs “does volunteer work” ($+0.4$). The probabilistic version needs one more number, the effect of **not** being extroverted on volunteering, fixed at $-0.4$. With only the second evidence MYCIN concludes change 0 in volunteering because maximum with 0 cuts the chain, while the probabilistic interpretation gives $-0.2$: lower extroversion probability does convey information.
+
+```python run title="MYCIN versus Bayes"
+import numpy as np
+
+def combinar(x, y):
+    """Combinación paralela de MYCIN (dos reglas con la misma conclusión)."""
+    if x >= 0 and y >= 0:
+        return x + y - x * y
+    if x < 0 and y < 0:
+        return x + y + x * y
+    return (x + y) / (1 - min(abs(x), abs(y)))
+
+def cf_de_lambda(lam):
+    """Interpretación de Heckerman que reproduce exactamente la regla de MYCIN."""
+    return (lam - 1) / lam if lam >= 1 else lam - 1
+
+def lambda_de_cf(cf):
+    return 1 / (1 - cf) if cf >= 0 else 1 + cf
+
+def posterior(prior, lam):
+    o = lam * prior / (1 - prior)
+    return o / (1 + o)
+
+rng = np.random.default_rng(0)
+trios = rng.uniform(-0.99, 0.99, size=(20000, 3))
+e_prod = max(abs(lambda_de_cf(combinar(x, y)) / (lambda_de_cf(x) * lambda_de_cf(y)) - 1) for x, y, _ in trios)
+e_asoc = max(abs(combinar(combinar(x, y), z) - combinar(x, combinar(y, z))) for x, y, z in trios)
+print(f"máx error relativo de λ(x ⊕ y) = λ(x)·λ(y): {e_prod:.1e}")
+print(f"máx |(x ⊕ y) ⊕ z − x ⊕ (y ⊕ z)|:           {e_asoc:.1e}")
+
+def actualizar_original(p, cf):
+    """Definición de Shortliffe y Buchanan despejada: de (prior, CF) a la posterior."""
+    return p + cf * (1 - p) if cf >= 0 else p + cf * p
+
+p1 = actualizar_original(actualizar_original(0.4, 0.7), -0.5)
+p2 = actualizar_original(actualizar_original(0.4, -0.5), 0.7)
+print(f"\ndefinición original, prior 0.4: +0.7 y luego −0.5 → {p1:.2f};  al revés → {p2:.2f}")
+print(f"combinación de MYCIN de los mismos números: {combinar(0.7, -0.5):.2f} en cualquier orden")
+```
+
+The first two lines' errors are rounding ($10^{-13}$ and $10^{-14}$): the theorem's identity is exact and combination associative. Two updates of the original definition reproduce Heckerman's $0.41$ versus $0.76$.
+
+### Correlated evidence: double counting
+
+The theorem says when MYCIN works. In practice it breaks on evidence not conditionally independent, most commonly because **two rules ultimately read the same fact**. Imagine detection rules “source IP is on reputation list A $\Rightarrow$ compromised account”, likewise lists B and C. If lists share sources, the IP appearing in B after A adds little. Yet each rule evaluated alone is correct: its factor matches its likelihood ratio. The problem is combining them.
+
+The interactive's model is explicit. $H$ means “compromised account” with prior $P(H)$. Each list alone flags an IP with $P(\text{marca} \given H) = 0.5$ and $P(\text{marca} \given \neg H) = 0.5/\lambda$, so its rule has $\mathrm{CF} = (\lambda - 1)/\lambda$. List A decides independently; each other list **copies** A's flag with probability $c$ or decides independently with the same rates. Thus each retains exactly the same marginal reliability for any $c$, with only dependence changing. “Out-of-hours login” evidence, with $\lambda = 2$, is independent of everything else.
+
+<Figure title="When certainty factors mislead" interactive caption="Left: rules concluding $H$ with certainty factors; right: their claims. Red translates combined CF to probability under Heckerman's interpretation; blue is correct probability from the model's joint law. With $c = 1$, B and C copy A: increase list count and watch CF approach 1 while probability stays fixed. Reduce $c$ to 0 and the lower curves merge: MYCIN's assumed conditional independence.">
+  <CFIncoherence client:visible locale="en" />
+</Figure>
+
+With initial values (prior $0.05$, three lists with $\lambda = 4$ and $c = 1$, plus out-of-hours login), MYCIN multiplies odds by $4^3 \cdot 2 = 128$ and concludes $87.1\,\%$; real evidence justifies only $4 \cdot 2 = 8$, $29.6\,\%$. In evidence-weight units $\log \lambda$, it counts information $\log 128 / \log 8 = 7/3$ times. The next cell checks the interactive's closed formula by summing the complete joint law, including latent copy variables, without time-of-day evidence:
+
+```python run title="Copied lists: summing the joint distribution"
+import itertools
+import matplotlib.pyplot as plt
+
+def posterior_enumerando(prior, a, b, n, c):
+    """P(H | las n listas marcan) sumando la ley conjunta: H, la marca de A y,
+    para cada otra lista, si copia a A y cuál sería su marca propia."""
+    num = den = 0.0
+    for h in (1, 0):
+        ph = prior if h else 1 - prior
+        q = a if h else b                                  # P(marca propia | h)
+        for mA in (1, 0):
+            pA = q if mA else 1 - q
+            for resto in itertools.product((1, 0), repeat=2 * (n - 1)):
+                p, todas = ph * pA, mA == 1
+                for copia, propia in zip(resto[::2], resto[1::2]):
+                    p *= (c if copia else 1 - c) * (q if propia else 1 - q)
+                    todas &= (mA if copia else propia) == 1
+                if todas:
+                    den += p
+                    num += p * h
+    return num / den
+
+def posterior_mycin(prior, a, b, n):
+    cf1 = cf_de_lambda(a / b)
+    cf = cf1
+    for _ in range(n - 1):
+        cf = combinar(cf, cf1)
+    return posterior(prior, lambda_de_cf(cf)), cf
+
+prior, a, b = 0.05, 0.5, 0.125                             # cada lista sola: λ = 4, CF = 0.75
+print(f"{'n':>2} {'CF MYCIN':>9} {'P según CF':>11} {'P (c = 1)':>10} {'P (c = 0.5)':>12} {'P (c = 0)':>10}")
+for n in range(1, 7):
+    pm, cfn = posterior_mycin(prior, a, b, n)
+    fila = [posterior_enumerando(prior, a, b, n, c) for c in (1.0, 0.5, 0.0)]
+    print(f"{n:>2} {cfn:>9.4f} {pm:>11.4f} {fila[0]:>10.4f} {fila[1]:>12.4f} {fila[2]:>10.4f}")
+
+ns = range(1, 7)
+plt.plot(ns, [posterior_mycin(prior, a, b, n)[0] for n in ns], "o-", label="CF de MYCIN")
+for c, ls in ((1.0, "-"), (0.5, "--"), (0.0, ":")):
+    plt.plot(ns, [posterior_enumerando(prior, a, b, n, c) for n in ns], ls, marker="s", label=f"probabilidad, c = {c}")
+plt.xlabel("listas que marcan la IP"); plt.ylabel("P(H | evidencia)"); plt.legend(); plt.show()
+```
+
+With $c = 1$ the correct posterior remains $0.1739$ for any list count, that of one list, while MYCIN moves from $0.1739$ to $0.9954$ with six. With $c = 0$ lists are truly independent evidence and columns agree. With $c = 0.5$, the realistic case, probability grows slowly ($0.2192$, $0.2723$, ... to $0.4701$) and MYCIN remains far above. Naive Bayes makes the same assumption: adding evidence weights $\log \lambda_i$ is correct exactly under conditional independence. Heckerman notes Peirce proposed that evidence weight in 1878, Turing and Good rediscovered it, and INTERNIST-1's score closely resembles it. Any risk score adding indicators makes the interactive's error when two measure the same thing.
+
+<MarginNote label="Why did it work?">Heckerman notes MYCIN violated his analysis conditions (for example, sets of more than two exclusive hypotheses), and factors were elicited without an operational definition. Still it performed like experts. Cooper and Clancey's sensitivity analysis offers an explanation: MYCIN's performance depended little on exact factor values.</MarginNote>
+
+## Dempster–Shafer theory
+
+Certainty factors have a subtler flaw: one number cannot distinguish “I know nothing about $H$” from “balanced evidence for and against”. Nor can one probability: $P(H) = 0.5$ means both. Arthur Dempster (1967) and Glenn Shafer (*A Mathematical Theory of Evidence*, 1976) built a theory where evidence supports a **set** of hypotheses without distributing support among its elements.
+
+<Definition title="Mass, belief and plausibility">
+Let $\Theta$ be a finite set of mutually exclusive exhaustive hypotheses, the **frame of discernment**. A **mass function** is $m: 2^\Theta \to [0, 1]$ with $m(\emptyset) = 0$ and $\sum_{A \subseteq \Theta} m(A) = 1$; $A$ with $m(A) > 0$ are **focal elements**. Define
+
+$$
+\mathrm{Bel}(A) = \sum_{B \subseteq A} m(B), \qquad \mathrm{Pl}(A) = \sum_{B \cap A \neq \emptyset} m(B) = 1 - \mathrm{Bel}(\Theta \setminus A).
+$$
+
+<Concept id="m10.dempster-shafer">Dempster–Shafer theory</Concept> represents evidence by mass functions and combines it with Dempster's rule.
+</Definition>
+
+$m(A)$ is mass evidence assigns **exactly** to $A$ without knowing how to split it. Belief $\mathrm{Bel}(A)$ sums what implies $A$; plausibility $\mathrm{Pl}(A)$ what is compatible with $A$. Always $\mathrm{Bel}(A) \le \mathrm{Pl}(A)$ and $\mathrm{Bel}(A) + \mathrm{Bel}(\neg A) \le 1$: the gap is ignorance. Two extremes clarify. **Vacuous** mass $m(\Theta) = 1$ yields $\mathrm{Bel}(A) = 0$ and $\mathrm{Pl}(A) = 1$ for every $A \neq \Theta$: I know nothing. A **Bayesian** mass with singleton focal elements gives $\mathrm{Bel} = \mathrm{Pl} = P$: a probability.
+
+Dempster's reading explains the rest. A witness is reliable with probability $0.8$ and says “it was $a$”. If reliable the culprit is in $\{a\}$; otherwise testimony says nothing and the culprit is in $\Theta$. Mass is $m(\{a\}) = 0.8$, $m(\Theta) = 0.2$: a probability over witness states $\Omega$ transferred to $2^\Theta$ by multivalued mapping $\Gamma: \Omega \to 2^\Theta$ with $m(A) = P(\Gamma(\omega) = A)$. Thus $\mathrm{Bel}$ and $\mathrm{Pl}$ are lower and upper probabilities: every distribution over $\Theta$ compatible with the testimony satisfies $\mathrm{Bel}(A) \le P(A) \le \mathrm{Pl}(A)$.
+
+### Combination rule
+
+Two independent sources, with mappings $\Gamma_1$ and $\Gamma_2$, point to $\Gamma_1(\omega_1) \cap \Gamma_2(\omega_2)$. If the intersection is empty, source states conflict: Dempster discards them and **conditions** on compatibility.
+
+<Definition title="Dempster's combination rule">
+Given $m_1$ and $m_2$ on one frame, **conflict** is $K = \sum_{B \cap C = \emptyset} m_1(B)\,m_2(C)$ and, if $K < 1$,
+
+$$
+(m_1 \oplus m_2)(A) = \frac{1}{1 - K} \sum_{B \cap C = A} m_1(B)\,m_2(C) \quad (A \neq \emptyset), \qquad (m_1 \oplus m_2)(\emptyset) = 0.
+$$
+</Definition>
+
+It is commutative and associative, vacuous mass is neutral, and if either mass is Bayesian the result is too: with Bayesian masses $p$ and $q$, $(p \oplus q)(\{\theta\}) = p_\theta q_\theta / \sum_{\theta'} p_{\theta'} q_{\theta'}$, Bayes' rule with two likelihoods and uniform prior. General computation is expensive: Orponen (1990) proved evaluating Dempster's rule #P-complete, a first sign counting is central.
+
+```python run title="Dempster-Shafer from scratch"
+from itertools import combinations
+import numpy as np
+
+def masa(**kw):
+    """masa(a=0.5, ab=0.3, abc=0.2): cada clave es un subconjunto del marco escrito como cadena."""
+    return {frozenset(k): v for k, v in kw.items()}
+
+def creencia(m, A):
+    return sum(v for B, v in m.items() if B <= A)
+
+def plausibilidad(m, A):
+    return sum(v for B, v in m.items() if B & A)
+
+def combinar_ds(m1, m2, regla="dempster", marco=None):
+    bruto, K = {}, 0.0
+    for B, x in m1.items():
+        for C, y in m2.items():
+            I = B & C
+            if I:
+                bruto[I] = bruto.get(I, 0.0) + x * y
+            else:
+                K += x * y
+    if regla == "dempster":
+        if K >= 1:
+            raise ValueError("conflicto total: la regla de Dempster no está definida")
+        return {A: v / (1 - K) for A, v in bruto.items()}, K
+    if regla == "yager":                                   # el conflicto pasa a ser ignorancia
+        bruto[marco] = bruto.get(marco, 0.0) + K
+        return bruto, K
+    raise ValueError(regla)
+
+def mostrar(m):
+    orden = sorted(m.items(), key=lambda t: (len(t[0]), sorted(t[0])))
+    return "  ".join(f"{''.join(sorted(A))}: {v:.4f}" for A, v in orden)
+
+m1 = masa(a=0.5, ab=0.3, abc=0.2)
+m2 = masa(b=0.6, bc=0.2, abc=0.2)
+m12, K = combinar_ds(m1, m2)
+print("K =", round(K, 4), "  m1 ⊕ m2 →", mostrar(m12))
+for h in "abc":
+    A = frozenset(h)
+    print(f"  {h}: Bel = {creencia(m12, A):.4f}   Pl = {plausibilidad(m12, A):.4f}")
+
+# el ejemplo de Zadeh: dos médicos casi opuestos
+z1, z2 = masa(M=0.99, T=0.01), masa(C=0.99, T=0.01)
+mz, Kz = combinar_ds(z1, z2)
+print("\nZadeh, Dempster: K =", round(Kz, 4), " ", mostrar(mz))
+my, _ = combinar_ds(z1, z2, "yager", frozenset("MCT"))
+print("Zadeh, Yager:              ", mostrar(my))
+
+# masas bayesianas: Dempster es el producto normalizado; la masa vacía es el neutro
+p, q = np.array([0.6, 0.3, 0.1]), np.array([0.2, 0.5, 0.3])
+mb, _ = combinar_ds(masa(a=p[0], b=p[1], c=p[2]), masa(a=q[0], b=q[1], c=q[2]))
+print("\nbayesianas:", mostrar(mb), "  producto normalizado:", np.round(p * q / (p @ q), 4))
+print("con la masa vacía:", mostrar(combinar_ds(m1, masa(abc=1.0))[0]))
+
+# asociatividad en masas aleatorias sobre los 7 subconjuntos
+subs = [frozenset(s) for r in (1, 2, 3) for s in combinations("abc", r)]
+g = np.random.default_rng(1)
+peor = 0.0
+for _ in range(300):
+    x, y, z = (dict(zip(subs, g.dirichlet(np.ones(7)))) for _ in range(3))
+    izq = combinar_ds(combinar_ds(x, y)[0], z)[0]
+    der = combinar_ds(x, combinar_ds(y, z)[0])[0]
+    peor = max(peor, max(abs(izq.get(A, 0) - der.get(A, 0)) for A in subs))
+print(f"máx diferencia (x⊕y)⊕z frente a x⊕(y⊕z) en 300 tríos: {peor:.1e}")
+```
+
+In the first example, 40% of mass is conflict (one source's $\{a\}$ clashes with the other's $\{b\}$ and $\{b, c\}$), and the rest is rescaled by $1/0.6$. Hypothesis $b$ gets $\mathrm{Bel} = 0.6$ and $\mathrm{Pl} = 0.8333$; $c$ gets $\mathrm{Bel} = 0$ but $\mathrm{Pl} = 0.1333$: nothing supports it, but something is compatible.
+
+### Zadeh's critique
+
+Lotfi Zadeh, reviewing Shafer's book (*AI Magazine*, 1984), proposed his namesake example. One physician believes meningitis with probability $0.99$ or tumor $0.01$; another contusion $0.99$ or tumor $0.01$. Both consider tumor unlikely. Dempster's rule gives conflict $K = 0.9999$ and after normalization $m(\{T\}) = 1$: certainty in what neither believed. The cell shows it; the interactive shows why.
+
+<Figure title="Dempster combination" interactive caption="The square is the orthogonal sum: each column is a focal element of source 1, each row of source 2, their rectangle area $m_1(B)\,m_2(C)$ and color of $B \cap C$. Red-hatched rectangles have empty intersection: total area is conflict $K$. Start with Zadeh's example: nearly all is red, and Dempster rescales the tiny surviving corner to fill it. Switch to Yager and inspect where conflict goes. Then try an ignorant source and two Bayesian sources.">
+  <DempsterCombination client:visible locale="en" />
+</Figure>
+
+The rule's interpretation explains it: Dempster conditions on “the two sources are compatible”, here probability $1 - K = 0.0001$. High conflict discards nearly all evidence, leaving a residue representing neither. Haenni (2005) argued the issue is modeling (experts so confident and opposed cannot both be reliable independent sources) rather than the rule; either way high $K$ calls for model review, not normalization. Alternatives change conflict's destination: Yager (1987) assigns it to $\Theta$, acknowledging ignorance ($m(\Theta) = 0.9999$ in the example), while Smets' transferable belief model leaves it in $m(\emptyset)$ as a signal the frame may be incomplete.
+
+### Vagueness is not uncertainty
+
+Fuzzy logic (Zadeh, 1965), popularized around the same time, is often conflated with uncertainty. It addresses something else. “Juan is tall”, with Juan 1.78 m, is not uncertain: height is known exactly. The predicate “tall” is gradual, and fuzzy logic assigns **membership degree** $\mu_{\text{alto}}(1.78) = 0.7$. Probability measures uncertainty about a crisp fact, like “it will rain tomorrow”.
+
+The difference is formal. Fuzzy logic is **truth-functional**: the degree of $A \wedge B$ is a function of degrees of $A$ and $B$ (minimum in Zadeh's proposal). Probability cannot be: $P(A)$ and $P(B)$ only bound $P(A \wedge B)$ between $\max\{0, P(A) + P(B) - 1\}$ and $\min\{P(A), P(B)\}$ (Fréchet bounds), with any intermediate value possible depending on dependence. With $P(A) = P(B) = 0.5$, $P(A \wedge B)$ is $0.5$ if $B = A$, $0.25$ if independent and $0$ if $B = \neg A$; fuzzy minimum says $0.5$ in all three, also for “$A$ and not $A$”, impossible probabilistically. Fuzzy operators for uncertainty again ignore dependence.
+
+## Possible worlds: semantics joining logic and probability
+
+The previous three proposals invent calculi. The alternative is to take propositional logic unchanged and put a probability distribution **over its models**.
+
+<Definition title="Possible-worlds semantics">
+Let a vocabulary have $n$ atoms and $\Omega = \{0, 1\}^n$ be its interpretations, the **worlds**. A probabilistic knowledge base is distribution $P$ over $\Omega$; a formula's probability is the mass of worlds satisfying it:
+
+$$
+P(\varphi) = \sum_{\omega \in \Omega,\ \omega \models \varphi} P(\omega), \qquad P(\varphi \given \psi) = \frac{P(\varphi \wedge \psi)}{P(\psi)}.
+$$
+
+This is probabilistic <Concept id="m10.possible-worlds-semantics">possible-worlds semantics</Concept>.
+</Definition>
+
+Everything you know about logic and probability still holds: $P$ is a distribution over an $n$-bit <Ref to="m04.random-vector-joint-law">random vector</Ref>, formulas are events. Valid formulas have probability 1, equivalent ones the same probability, and <Ref to="m04.conditional-probability">conditional probability</Ref> is unchanged. Two consequences:
+
+- **Material implication is not a rule.** $P(A \to B) = P(\neg A \vee B)$ is not $P(B \given A)$. Since $P(\neg A \vee B) = P(\neg A) + P(A)\,P(B \given A)$, $P(A \to B) - P(B \given A) = P(\neg A)\,(1 - P(B \given A)) \ge 0$ holds: material implication is at least as probable, much more if $A$ is rare. A rule with exceptions “$A$ usually implies $B$” uses the conditional, not the arrow.
+- **Knowing probabilities of some formulas bounds, not determines, another's.** This is Nilsson's **probabilistic logic** (1986): constraints are linear in $2^n$ unknowns $P(\omega)$, and minimum and maximum $P(\varphi)$ come from two linear programs.
+
+```python run title="Nilsson probabilistic logic: bounds by linear programming"
+import itertools
+from scipy.optimize import linprog
+
+def cotas(n, restricciones, consulta):
+    """Mín y máx de P(consulta) sobre todas las distribuciones en {0,1}^n que cumplen P(f) = p para cada (f, p)."""
+    mundos = list(itertools.product((1, 0), repeat=n))
+    fila = lambda f: [1.0 if f(*w) else 0.0 for w in mundos]
+    A = [fila(f) for f, _ in restricciones] + [[1.0] * len(mundos)]
+    b = [p for _, p in restricciones] + [1.0]
+    c = fila(consulta)
+    lo = linprog(c, A_eq=A, b_eq=b, bounds=(0, 1)).fun
+    hi = -linprog([-x for x in c], A_eq=A, b_eq=b, bounds=(0, 1)).fun
+    return f"[{lo + 0.0:.2f}, {hi + 0.0:.2f}]"           # + 0.0 convierte un −0.0 en 0.0
+
+# modus ponens probabilístico
+print("P(A) = 0.7, P(A → B) = 0.8   ⟹  P(B) ∈", cotas(2, [(lambda A, B: A, 0.7), (lambda A, B: (not A) or B, 0.8)], lambda A, B: B))
+# conocer P(B | A) = 0.8 en lugar de P(A → B) = 0.8
+print("P(A) = 0.7, P(B | A) = 0.8   ⟹  P(B) ∈", cotas(2, [(lambda A, B: A, 0.7), (lambda A, B: A and B, 0.56)], lambda A, B: B))
+# las cotas de Fréchet: dos marginales no fijan la conjunción
+print("P(A) = P(B) = 0.5            ⟹  P(A ∧ B) ∈", cotas(2, [(lambda A, B: A, 0.5), (lambda A, B: B, 0.5)], lambda A, B: A and B))
+print("                                  P(A ∧ ¬A) =", cotas(1, [(lambda A: A, 0.5)], lambda A: A and not A))
+```
+
+With $P(A) = 0.7$ and $P(A \to B) = 0.8$, $P(B)$ can range from $0.5$ to $0.8$; conditional $P(B \given A) = 0.8$ (i.e. $P(A \wedge B) = 0.56$) changes the interval to $[0.56, 0.86]$. Marginals $0.5$ and $0.5$ leave $P(A \wedge B)$ throughout $[0, 0.5]$, as Fréchet bounds said.
+
+### Independence as representation
+
+An arbitrary distribution over $\Omega$ needs $2^n - 1$ numbers: over a billion for 30 atoms. No one can elicit or store them. The familiar <Ref to="m14.bayesian-network">Bayesian-network</Ref> solution assumes <Ref to="m04.conditional-independence">conditional independences</Ref> factorizing the distribution into small pieces. Independence is not just a property: it is **how the distribution is written**.
+
+For rule systems one factorization is natural. Take mutually independent **probabilistic facts** $f_1, \dots, f_m$ with $P(f_i) = p_i$, and deterministic rules defining other atoms from them. Each fact choice fixes one world by the rules, and its probability is a product:
+
+$$
+P(\omega) = \prod_{i:\ f_i \in \omega} p_i \prod_{i:\ f_i \notin \omega} (1 - p_i).
+$$
+
+MYCIN's rule with exceptions is then written without a rule number: $\mathit{bacteroides} \leftarrow \mathit{gramneg} \wedge \mathit{bacilo} \wedge \mathit{anaerobio} \wedge r_1$ with fact $r_1$ of probability $p$ saying “the rule applies in this case”. Exceptions are worlds where $r_1$ is false. Note $p$ is the fraction of premise-matching cases where the conclusion holds, a conditional probability to estimate; MYCIN's $0.6$ is not, since certainty factors measure belief change. Something certainty factors could not do comes for free: observing the conclusion raises cause probabilities (effect-to-cause reasoning), and one cause explaining the conclusion weakens others (*explaining away*), because all conditions one distribution. Binary <Ref to="m14.bayesian-network">Bayesian networks</Ref> can be written this way losslessly: each conditional probability table entry is a probabilistic fact. This is ProbLog's idea, seen later.
+
+Computation remains: $P(\varphi)$ sums $2^m$ terms, one per fact choice. We must **count**.
+
+## Counting models: #SAT
+
+<Definition title="Model counting">
+Given a CNF propositional formula $F$ over $n$ variables, **#SAT** asks the number of satisfying assignments $\#F = \abs{\{\omega \in \{0, 1\}^n : \omega \models F\}}$. This is <Concept id="m10.model-counting">model counting</Concept>.
+</Definition>
+
+#SAT is the archetypal #P-complete problem: it is in <Ref to="m08.sharp-p">#P</Ref> because it counts witnesses of an <Ref to="m08.class-np">NP</Ref> problem, and complete because Cook–Levin reductions preserve witness counts. Counting is much harder than decision. Valiant (1979) proved counting models of a **monotone two-literal-per-clause CNF** is already #P-complete, although deciding <Ref to="m01.two-sat">2-SAT</Ref> is in P (and this formula is satisfied by setting all true). Toda's theorem (1991) gives a #P oracle enough power for the entire polynomial hierarchy: $\mathrm{PH} \subseteq \mathrm{P}^{\#\mathrm{P}}$.
+
+### Counting DPLL
+
+The exact algorithm starts with familiar <Ref to="m01.dpll">DPLL</Ref> with three changes:
+
+1. **Do not stop at the first model.** Branch on $x$ and add: $\#F = \#(F \given x) + \#(F \given \neg x)$, where $F \given x$ is $F$ simplified with $x$ true. If a branch empties all clauses with $k$ variables unassigned, it contributes $2^k$ models.
+2. **Decompose into components.** If $F = F_1 \wedge F_2$ and $F_1$, $F_2$ share no variables, $\#F = \#F_1 \cdot \#F_2$, because each model of $F$ is a pair of independent models. After a few decisions the residual formula often splits: <Ref to="m10.csp-tree-decomposition">CSP tree decomposition</Ref> applied dynamically.
+3. **Cache each solved component.** The same residual formula appears through different search paths; caching counts it once.
+
+Bacchus, Dalmao and Pitassi (2003) proved component-caching DPLL theoretically competitive with the best Bayesian inference methods, exponential in <Ref to="m14.treewidth">treewidth</Ref>. In practice the key was combining caching with CDCL <Ref to="m10.conflict-analysis-1uip">conflict-analysis</Ref> clause learning, nontrivial because learned clauses cross components and grow without bound. Sang, Bacchus, Beame, Kautz and Pitassi (2004) solved this by analyzing components on the original formula without learned clauses. Their Cachet counter was often orders of magnitude faster than relsat, which decomposes but does not cache: on five random 75-variable 3-CNFs at ratio 1.0, their figure 2 times run 3809–31660 for relsat and 2–20 for Cachet, over three orders of magnitude, and Cachet recorded about twice as many cache hits as decisions.
+
+### Lab: a counter from scratch
+
+The counter implements all three changes. It represents CNF as lists of literal sets (signed integers as in DIMACS), simplifies by copying (no <Ref to="m10.two-watched-literals">watched literals</Ref>, for readability), and accepts literal weights from the start: all weights 1 count models; next section explains others. The branching variable appears most frequently in the component, as in Cachet.
+
+```python run title="#SAT and WMC from scratch: the counter"
+import itertools, random
+from collections import defaultdict
+
+def asignar(clausulas, lit):
+    """Hace cierto lit: quita las cláusulas satisfechas y el literal opuesto. None si alguna se vacía."""
+    salida = []
+    for c in clausulas:
+        if lit in c:
+            continue
+        if -lit in c:
+            c = c - {-lit}
+            if not c:
+                return None
+        salida.append(c)
+    return salida
+
+def propagar(clausulas):
+    """Propagación unitaria: (cláusulas restantes, literales forzados), o (None, None) si hay conflicto."""
+    forzados = []
+    while True:
+        unidad = next((c for c in clausulas if len(c) == 1), None)
+        if unidad is None:
+            return clausulas, forzados
+        (lit,) = unidad
+        forzados.append(lit)
+        clausulas = asignar(clausulas, lit)
+        if clausulas is None:
+            return None, None
+
+def componentes(clausulas):
+    """Agrupa las cláusulas que comparten variables (union-find sobre las variables)."""
+    padre = {}
+    def raiz(v):
+        while padre.setdefault(v, v) != v:
+            padre[v] = padre[padre[v]]
+            v = padre[v]
+        return v
+    for c in clausulas:
+        vs = [abs(l) for l in c]
+        for v in vs[1:]:
+            padre[raiz(v)] = raiz(vs[0])
+    grupos = defaultdict(list)
+    for c in clausulas:
+        grupos[raiz(abs(next(iter(c))))].append(c)
+    return list(grupos.values())
+
+class Contador:
+    """WMC exacto: DPLL con propagación unitaria, componentes y caché de componentes.
+    w[l] es el peso del literal l (±v). Con todos los pesos a 1 cuenta modelos (#SAT)."""
+    def __init__(self, w, cache=True):
+        self.w, self.usar_cache = w, cache
+        self.cache, self.llamadas, self.aciertos = {}, 0, 0
+
+    def contar(self, clausulas, variables):
+        """WMC de la conjunción de 'clausulas' sobre 'variables' (las que no aparecen quedan libres)."""
+        clausulas, forzados = propagar(clausulas)
+        if clausulas is None:
+            return 0.0
+        r = 1.0
+        for l in forzados:
+            r *= self.w[l]
+        usadas = {abs(l) for l in forzados}
+        for comp in componentes(clausulas):
+            vs = {abs(l) for c in comp for l in c}
+            usadas |= vs
+            r *= self.contar_componente(comp, vs)
+            if r == 0.0:
+                return 0.0
+        for v in variables - usadas:                      # libres: cualquier valor sirve
+            r *= self.w[v] + self.w[-v]
+        return r
+
+    def contar_componente(self, comp, vs):
+        self.llamadas += 1
+        clave = frozenset(comp)
+        if self.usar_cache and clave in self.cache:
+            self.aciertos += 1
+            return self.cache[clave]
+        frecuencia = defaultdict(int)
+        for c in comp:
+            for l in c:
+                frecuencia[abs(l)] += 1
+        x = max(frecuencia, key=lambda v: (frecuencia[v], -v))   # la variable que más aparece
+        total = 0.0
+        for lit in (x, -x):
+            sub = asignar(comp, lit)
+            if sub is not None:
+                total += self.w[lit] * self.contar(sub, vs - {x})
+        if self.usar_cache:
+            self.cache[clave] = total
+        return total
+
+def wmc(clausulas, variables, w, cache=True):
+    c = Contador(w, cache)
+    return c.contar([frozenset(x) for x in clausulas], set(variables)), c
+
+def wmc_enumerando(clausulas, variables, w):
+    variables, total = sorted(variables), 0.0
+    for signos in itertools.product((1, -1), repeat=len(variables)):
+        a = {v * s for v, s in zip(variables, signos)}
+        if all(any(l in a for l in c) for c in clausulas):
+            p = 1.0
+            for l in a:
+                p *= w[l]
+            total += p
+    return total
+
+azar = random.Random(0)
+for _ in range(300):
+    n = azar.randint(1, 9)
+    cls = [{azar.choice((1, -1)) * azar.randint(1, n) for _ in range(azar.randint(1, 3))} for _ in range(azar.randint(0, 14))]
+    cls = [c for c in cls if not any(-l in c for l in c)]
+    w = {s * v: azar.random() for v in range(1, n + 1) for s in (1, -1)}
+    a, _ = wmc(cls, range(1, n + 1), w)
+    assert abs(a - wmc_enumerando(cls, range(1, n + 1), w)) <= 1e-9 * max(1, a)
+uno = {s * v: 1.0 for v in range(1, 4) for s in (1, -1)}
+print("300 FNC aleatorias con pesos aleatorios: el contador coincide con la enumeración")
+print("#SAT de (x1 ∨ x2) ∧ (¬x2 ∨ x3):", wmc([[1, 2], [-2, 3]], {1, 2, 3}, uno)[0])
+```
+
+Enumeration checks use arbitrary weights, not just ones, and CNFs with free variables, repeated clauses and unsatisfiable formulas. The final example gives 4: of 8 assignments, $x_1 = x_2 = 0$ violates the first clause (2 assignments according to $x_3$) and $x_2 = 1, x_3 = 0$ violates the second (another 2).
+
+## Weighted model counting
+
+<Definition title="Weighted model counting">
+Given formula $F$ over variables $X$ and weight $w(\ell) \ge 0$ per literal $\ell \in \{x, \neg x : x \in X\}$, <Concept id="m10.weighted-model-counting">weighted model counting</Concept> (WMC) is
+
+$$
+\mathrm{WMC}(F, w) = \sum_{\omega \models F} \ \prod_{\ell \in \omega} w(\ell),
+$$
+
+where each model $\omega$ is viewed as the set of $n$ literals it makes true.
+</Definition>
+
+With $w \equiv 1$ this is #SAT. With $w(x) = p$ and $w(\neg x) = 1 - p$ per variable, each assignment weighs its independent-variable probability, and $\mathrm{WMC}(F, w) = P(F)$. The counter already calculates it: multiply the decided literal's weight in branches, forced literal weights in propagation, and for each free variable $w(x) + w(\neg x)$ instead of 2.
+
+### Probabilistic inference as WMC
+
+Return to possible-world factorization: independent probabilistic facts and deterministic rules. For an acyclic definite program with rules $R$, **Clark completion** writes each derived atom $h$ as equivalent to the disjunction of its rule bodies $h \leftrightarrow \bigvee_{(h \leftarrow B) \in R} \bigwedge B$ (with $h$ false if no rules). Let $\Delta$ be that formula converted to CNF by <Ref to="m01.tseitin-transformation">Tseitin transformation</Ref> (one auxiliary variable per multi-atom body). Weights are $w(f) = p_f$ and $w(\neg f) = 1 - p_f$ per fact, and $w(d) = w(\neg d) = 1$ for derived and auxiliary atoms.
+
+<Theorem title="Probability as a ratio of weighted counts">
+With that construction, for every atom $q$ and evidence $e$ (a conjunction of literals) with $P(e) > 0$,
+
+$$
+P(q) = \frac{\mathrm{WMC}(\Delta \wedge q)}{\mathrm{WMC}(\Delta)}, \qquad P(q \given e) = \frac{\mathrm{WMC}(\Delta \wedge q \wedge e)}{\mathrm{WMC}(\Delta \wedge e)}.
+$$
+</Theorem>
+
+The idea: $\Delta$ adds no uncertainty. In an acyclic program each fact choice has **one unique** extending model of $\Delta$, and derived atoms, weight 1 on either literal, do not change the product. You prove this step by step in the guided exercise. With normalized fact weights $\mathrm{WMC}(\Delta) = 1$, but the denominator matters with evidence or unnormalized weights, as in Markov logic networks.
+
+<Example title="A two-node Bayesian network as WMC">
+Burglary $B$ with $P(B) = 0.01$, and alarm $A$ with $P(A \given B) = 0.9$ and $P(A \given \neg B) = 0.05$. Introduce three probabilistic facts: $b$ weight $0.01$, $c_1$ with $0.9$ (“if burglary, alarm rings”) and $c_0$ with $0.05$ (“without burglary it still rings”), and rule $\Delta: a \leftrightarrow (b \wedge c_1) \vee (\neg b \wedge c_0)$. Then
+
+$$
+\mathrm{WMC}(\Delta \wedge a) = 0.01 \cdot 0.9 + 0.99 \cdot 0.05 = 0.0585, \qquad P(b \given a) = \frac{\mathrm{WMC}(\Delta \wedge a \wedge b)}{\mathrm{WMC}(\Delta \wedge a)} = \frac{0.009}{0.0585} = 0.1538.
+$$
+
+In $\mathrm{WMC}(\Delta \wedge a)$, sums over $c_0$ when $b$ is true (and $c_1$ when false) yield $w + \bar w = 1$ and disappear. This is Sang, Beame and Kautz's (2005) encoding idea translating Bayesian networks to WMC for Cachet using state and random variables associated with table entries.
+</Example>
+
+Chavira and Darwiche (2008) studied encodings with an indicator variable per value of each variable and a parameter variable per table entry. Their advantage over <Ref to="m14.variable-elimination">variable elimination</Ref> is **local structure**: parameter 0 or 1 becomes a clause unit propagation exploits (determinism), and equal parameters within a table let the counter decompose where graph structure does not (context-specific independence). Variable elimination and weighted counting are sides of the same calculation; the latter also sees numbers.
+
+### Lab: risk in an attack network
+
+A typical defensive analysis models how compromise of one machine can propagate to others. Each possible **entry** (exposed web server, VPN, a workstation compromised by *phishing*) and each **step** between machines (unpatched vulnerability, reused credentials) is a fact with the probability that condition exists. Two rules: a machine is compromised if it is an active entry, or another compromised machine has a step to it. With this example's probabilities (illustrative, not measured), ask the database's risk and, if backup falls, the likely entry.
+
+```python run title="#SAT and WMC from scratch: from program to CNF"
+class Programa:
+    """Programa definido acíclico y ya instanciado, con hechos probabilísticos p::f."""
+    def __init__(self):
+        self.ids, self.nombres, self.w = {}, [], {}
+        self.hechos, self.reglas = {}, defaultdict(list)
+
+    def var(self, atomo):
+        if atomo not in self.ids:
+            self.nombres.append(atomo)
+            v = self.ids[atomo] = len(self.nombres)
+            self.w[v] = self.w[-v] = 1.0           # derivados y auxiliares: peso 1 a los dos literales
+        return self.ids[atomo]
+
+    def hecho(self, p, atomo):
+        v = self.var(atomo)
+        self.hechos[atomo] = p
+        self.w[v], self.w[-v] = p, 1 - p
+
+    def regla(self, cabeza, *cuerpo):
+        self.var(cabeza)
+        for a in cuerpo:
+            self.var(a)
+        self.reglas[cabeza].append(cuerpo)
+
+    def cnf(self):
+        """Compleción de Clark, con una variable de Tseitin por cada cuerpo de más de un átomo."""
+        cls = []
+        for h in [a for a in self.nombres if a not in self.hechos and a[0] != "aux"]:
+            hv, cuerpos = self.ids[h], []
+            for k, cuerpo in enumerate(self.reglas.get(h, [])):
+                if len(cuerpo) == 1:
+                    cuerpos.append(self.ids[cuerpo[0]])
+                    continue
+                b, lits = self.var(("aux", h, k)), [self.ids[a] for a in cuerpo]
+                cls += [[-b, l] for l in lits] + [[b] + [-l for l in lits]]   # b ↔ ∧ cuerpo
+                cuerpos.append(b)
+            cls.append([-hv] + cuerpos)               # h → ∨ cuerpos (sin reglas: h falso)
+            cls += [[hv, -b] for b in cuerpos]        # cada cuerpo → h
+        return cls
+
+    def modelo_minimo(self, ciertos):
+        M, cambio = set(ciertos), True
+        while cambio:
+            cambio = False
+            for h, cuerpos in self.reglas.items():
+                if h not in M and any(all(a in M for a in c) for c in cuerpos):
+                    M.add(h)
+                    cambio = True
+        return M
+
+def red_de_ataque():
+    P = Programa()
+    for p, x in ((0.30, "web"), (0.10, "vpn"), (0.25, "ws")):
+        P.hecho(p, ("entrada", x))
+        P.regla(("comp", x), ("entrada", x))
+    for p, x, y in ((0.6, "web", "app"), (0.8, "vpn", "app"), (0.3, "ws", "app"), (0.4, "ws", "ad"),
+                    (0.5, "app", "db"), (0.7, "ad", "db"), (0.5, "ad", "backup"), (0.2, "db", "backup")):
+        P.hecho(p, ("paso", x, y))
+        P.regla(("comp", y), ("comp", x), ("paso", x, y))
+    return P
+
+P = red_de_ataque()
+delta = P.cnf()
+V = set(range(1, len(P.nombres) + 1))
+print(f"{len(P.hechos)} hechos, {len(V)} variables, {len(delta)} cláusulas;  WMC(Δ) = {wmc(delta, V, P.w)[0]:.6f}")
+
+def prob(consulta, evidencia=()):
+    """P(consulta | evidencia) = WMC(Δ ∧ q ∧ e) / WMC(Δ ∧ e); evidencia: pares (átomo, valor)."""
+    e = [[P.ids[a] if v else -P.ids[a]] for a, v in evidencia]
+    return wmc(delta + [[P.ids[consulta]]] + e, V, P.w)[0] / wmc(delta + e, V, P.w)[0]
+
+def prob_enumerando(consulta, evidencia=()):
+    """La semántica, sin atajos: suma sobre las 2^m elecciones de hechos con su modelo mínimo."""
+    hechos, num, den = list(P.hechos), 0.0, 0.0
+    for bits in itertools.product((1, 0), repeat=len(hechos)):
+        p = 1.0
+        for f, b in zip(hechos, bits):
+            p *= P.hechos[f] if b else 1 - P.hechos[f]
+        M = P.modelo_minimo([f for f, b in zip(hechos, bits) if b])
+        if all((a in M) == v for a, v in evidencia):
+            den += p
+            num += p * (consulta in M)
+    return num / den
+
+for x in ("app", "ad", "db", "backup"):
+    print(f"P(comp({x})) = {prob(('comp', x)):.6f}   enumerando 2^11 mundos: {prob_enumerando(('comp', x)):.6f}")
+ev = [(("comp", "backup"), True)]
+print("\nsabiendo que cayó la copia de seguridad:")
+for x in ("web", "vpn", "ws"):
+    a = ("entrada", x)
+    print(f"  P(entrada({x}) | comp(backup)) = {prob(a, ev):.4f}   (prior {P.hechos[a]:.2f})   enumerando: {prob_enumerando(a, ev):.4f}")
+```
+
+The eleven probabilities give $26$ variables (11 facts, 7 derived atoms, 8 auxiliaries) and 42 clauses, and $\mathrm{WMC}(\Delta) = 1$ as the theorem predicts. Database compromise probability is $0.2046$, backup $0.0832$, and counting matches enumeration of $2^{11}$ worlds to six figures. Diagnosis is interesting: if backup fell, workstation-entry probability rises from $0.25$ to $0.7786$, web from $0.30$ to $0.4206$ and VPN from $0.10$ to $0.1614$. Workstation dominates because it alone has a path to Active Directory (`ad`), from which backup falls directly with probability $0.5$; other entries only reach it through the database with an $0.2$ step. No program rule reasons effect-to-cause: conditioning does.
+
+### Why caching matters
+
+To see caching's effect we need many variables. The layered network below has two machines per layer, both layer-0 machines already compromised, and four possible steps between each pair of layers, each with probability $0.5$. With $L$ layers there are $4L$ facts and $2^{4L}$ worlds.
+
+```python run title="#SAT and WMC from scratch: components and caching at scale"
+import matplotlib.pyplot as plt
+
+def escalera(L, p=0.5):
+    """Red por capas: dos máquinas por capa, la capa 0 comprometida, cuatro pasos posibles entre capas."""
+    E = Programa()
+    for a in (0, 1):
+        E.hecho(1.0, ("entrada", (0, a)))
+        E.regla(("comp", (0, a)), ("entrada", (0, a)))
+    for i in range(L):
+        for a in (0, 1):
+            for b in (0, 1):
+                E.hecho(p, ("paso", (i, a), (i + 1, b)))
+                E.regla(("comp", (i + 1, b)), ("comp", (i, a)), ("paso", (i, a), (i + 1, b)))
+    return E
+
+print(f"{'L':>3} {'hechos':>6} {'P(comp(L,0))':>13} {'llamadas con caché':>19} {'sin caché':>10}")
+filas = []
+for L in (2, 4, 6, 8, 12, 16, 20):
+    E = escalera(L)
+    cls, VE, q = E.cnf(), set(range(1, len(E.nombres) + 1)), [[E.ids[("comp", (L, 0))]]]
+    val, c1 = wmc(cls + q, VE, E.w)
+    sin = wmc(cls + q, VE, E.w, cache=False)[1].llamadas if L <= 8 else None
+    filas.append((L, c1.llamadas, sin))
+    print(f"{L:>3} {4 * L:>6} {val:>13.6f} {c1.llamadas:>19} {sin if sin else '':>10}")
+
+Ls = [f[0] for f in filas]
+plt.semilogy(Ls, [f[1] for f in filas], "o-", label="con caché")
+plt.semilogy([f[0] for f in filas if f[2]], [f[2] for f in filas if f[2]], "s--", label="sin caché")
+plt.semilogy(Ls, [2.0 ** (4 * L) for L in Ls], ":", color="gray", label="mundos: 2^(4L)")
+plt.xlabel("capas L"); plt.ylabel("llamadas a contar_componente"); plt.legend(); plt.show()
+```
+
+With caching, calls grow linearly: from $L = 4$ exactly $40L - 79$ (81, 161, 241, ..., 721), 40 per layer. Without caching they quadruple roughly every two layers (23, 105, 433, 1745). With $L = 20$ there are $80$ facts and $2^{80} \approx 1.2 \times 10^{24}$ worlds, and the counter answers in 721 calls. Structure explains it: once steps entering layer $i$ are decided, all prior history reduces to which of its two machines are compromised, so the residual formula has few forms and caching recognizes them. This exploits the ladder's small treewidth without computing a decomposition.
+
+## Knowledge compilation
+
+Each call to `prob` repeats the entire search. For many queries on one base (all machines, varying evidence and probabilities), **save the search**. Component-DPLL's trace is a circuit: each decision on $x$ is an OR of two branches, $(x \wedge F \given x) \vee (\neg x \wedge F \given \neg x)$, and each decomposition an AND of components. Caching makes it a directed acyclic graph, not a tree, because a reused component has multiple parents.
+
+<Definition title="NNF languages and properties">
+A circuit in **negation normal form** (NNF) is a rooted directed acyclic graph with literal or constant leaves and AND/OR internal nodes. For node $N$, $\mathrm{vars}(N)$ are variables appearing below it. The circuit is:
+
+- **decomposable** if children of each AND share no variables: $\mathrm{vars}(N_i) \cap \mathrm{vars}(N_j) = \emptyset$;
+- **deterministic** if children of each OR are pairwise logically incompatible: $N_i \wedge N_j \models \bot$;
+- **smooth** if children of each OR mention the same variables: $\mathrm{vars}(N_i) = \mathrm{vars}(N_j)$.
+
+DNNF is decomposable NNF; d-DNNF decomposable and deterministic; sd-DNNF additionally smooth. An OBDD is a special d-DNNF (each node decides a variable in fixed order). <Concept id="m10.knowledge-compilation">Knowledge compilation</Concept> translates a formula once offline to one of these languages, after which many queries cost polynomial time in circuit size.
+</Definition>
+
+<Theorem title="WMC is evaluated bottom-up on an sd-DNNF">
+Let $N$ be an sd-DNNF circuit; define $v(\ell) = w(\ell)$ at leaves, $v(\top) = 1$, $v(\bot) = 0$, product of children at AND and sum at OR. For every node $v(N) = \mathrm{WMC}(N)$, counted over $\mathrm{vars}(N)$ variables. If $\mathrm{vars}(\text{raíz})$ are not all variables, multiply by $w(x) + w(\neg x)$ per missing variable. Cost is linear in edges.
+</Theorem>
+
+<Proof>
+Induct from leaves. At a leaf, definition. At an AND with children $N_1, \dots, N_k$ over disjoint variables, a model of $N$ over $\mathrm{vars}(N)$ is exactly a tuple of models of each $N_i$ over $\mathrm{vars}(N_i)$ (decomposability), with weight the product of part weights; summing over tuples, sum of products is product of sums. At OR, child model sets are disjoint (determinism), so $\mathrm{WMC}(N) = \sum_i \mathrm{WMC}(N_i)$ provided each $\mathrm{WMC}(N_i)$ is counted over the same variables as $N$, guaranteed by smoothness. If a child omitted $x$, its models over $\mathrm{vars}(N)$ would be its own with $x$ free, multiplying weight by $w(x) + w(\neg x)$.
+</Proof>
+
+Each property protects one proof step, failing concretely without it: without decomposability multiplication treats shared-variable parts as independent; without determinism addition counts common models repeatedly; without smoothness missing-variable factors are lost. Smoothness is cheapest: Darwiche and Marquis (2002) show any d-DNNF can be smoothed in polynomial time by adding $(x \vee \neg x)$ where $x$ is absent. With probability weights $w(x) + w(\neg x) = 1$, missing factors are 1 and smoothness unnecessary except when evidence sets a weight to 0.
+
+<Figure title="Weighted counting on a circuit" interactive caption="The ProbLog query below compiled to d-DNNF by component decomposition and Shannon expansion, as in the counter. Replay evaluation: each node computes its value from children. Then break properties: ‘proof DNF’ ORs two ways to compromise the database (not deterministic) and ‘cut CNF’ ANDs clauses sharing variables (not decomposable); compare roots with exact value. Switch to ‘count models’ to see why smoothing matters, and mark a fact as evidence: evidence zeroes a weight.">
+  <WmcCircuit client:visible locale="en" />
+</Figure>
+
+In the proof DNF for the bridge formula, the root is $1.434$, a “probability” above 1, because three ways from $s$ to $t$ overlap heavily. This is the certainty-factor error, counting nonindependent information twice, now in calculation structure rather than numbers.
+
+### Compilation map
+
+Darwiche and Marquis (2002) arranged languages by polynomial-time queries and transformations and **succinctness** (potential translation growth). From more to less succinct: DNNF, d-DNNF, FBDD, OBDD, fixed-order OBDD, explicit model list. Most relevant here:
+
+| Language | Counting (and WMC) | Conditioning | Conjunction of two circuits | Equivalence |
+|---|---|---|---|---|
+| DNNF | no (unless P = NP) | yes | no | no |
+| d-DNNF | yes | yes | no | unknown |
+| Fixed-order OBDD | yes | yes | yes, bounded (*apply*) | yes |
+
+d-DNNF answers consistency, validity, clause entailment, counting and model enumeration in polynomial time, but no target language is closed under conjunction of arbitrary circuits. OBDDs do combine circuits (Bryant's *apply*) at a substantial succinctness cost. **SDDs** (*sentential decision diagrams*, Darwiche 2011) are intermediate: a d-DNNF subset generalizing OBDDs (an OBDD is an SDD with a linear variable tree), canonical for a given variable tree and with polynomial-time *apply*. ProbLog2 defaults to them when PySDD is installed: build bottom-up, conjunction by conjunction.
+
+Top-down d-DNNF compilers are trace-saving counters: c2d (Darwiche, 2004), Dsharp (Muise et al., 2012) and d4 (Lagniez and Marquis, 2017) produce **decision-DNNF**, whose ORs are variable decisions (deterministic by construction) and ANDs are components (decomposable by construction). Your counter is too with small changes: construct corresponding AND/OR nodes instead of multiplying and adding numbers.
+
+```python run title="#SAT and WMC from scratch: compile once, query many times"
+class Compilador(Contador):
+    """El mismo DPLL, pero devuelve nodos de un circuito d-DNNF suave en lugar de números."""
+    def __init__(self):
+        super().__init__(w=None)
+        self.nodos, self.unicos = [], {}
+
+    def nodo(self, *n):                      # ('lit', l) | ('and', hijos) | ('or', hijos) | ('const', 0 o 1)
+        if n not in self.unicos:
+            self.unicos[n] = len(self.nodos)
+            self.nodos.append(n)
+        return self.unicos[n]
+
+    def contar(self, clausulas, variables):
+        clausulas, forzados = propagar(clausulas)
+        if clausulas is None:
+            return self.nodo("const", 0)
+        hijos = [self.nodo("lit", l) for l in forzados]
+        usadas = {abs(l) for l in forzados}
+        for comp in componentes(clausulas):
+            vs = {abs(l) for c in comp for l in c}
+            usadas |= vs
+            hijos.append(self.contar_componente(comp, vs))
+        for v in sorted(variables - usadas):  # suavidad: v ∨ ¬v por cada variable libre
+            hijos.append(self.nodo("or", (self.nodo("lit", v), self.nodo("lit", -v))))
+        return hijos[0] if len(hijos) == 1 else self.nodo("and", tuple(hijos))
+
+    def contar_componente(self, comp, vs):
+        clave = frozenset(comp)
+        if clave in self.cache:
+            return self.cache[clave]
+        frecuencia = defaultdict(int)
+        for c in comp:
+            for l in c:
+                frecuencia[abs(l)] += 1
+        x = max(frecuencia, key=lambda v: (frecuencia[v], -v))
+        ramas = []
+        for lit in (x, -x):
+            sub = asignar(comp, lit)
+            if sub is not None:
+                ramas.append(self.nodo("and", (self.nodo("lit", lit), self.contar(sub, vs - {x}))))
+        r = ramas[0] if len(ramas) == 1 else self.nodo("or", tuple(ramas))
+        self.cache[clave] = r
+        return r
+
+def evaluar(nodos, raiz, w):
+    """WMC de un d-DNNF suave: hojas con su peso, AND multiplica, OR suma (los hijos tienen índice menor)."""
+    val = [0.0] * (raiz + 1)
+    for i, n in enumerate(nodos[: raiz + 1]):
+        if n[0] == "lit":
+            val[i] = w[n[1]]
+        elif n[0] == "const":
+            val[i] = float(n[1])
+        elif n[0] == "and":
+            v = 1.0
+            for h in n[1]:
+                v *= val[h]
+            val[i] = v
+        else:
+            val[i] = sum(val[h] for h in n[1])
+    return val[raiz]
+
+compilador = Compilador()
+raiz = compilador.contar([frozenset(c) for c in delta], V)
+print(f"Δ compilada a d-DNNF suave: {raiz + 1} nodos")
+
+def p_circuito(q, w):
+    wq = dict(w)
+    wq[-P.ids[q]] = 0.0                       # condicionar a q es anular el peso de ¬q
+    return evaluar(compilador.nodos, raiz, wq) / evaluar(compilador.nodos, raiz, w)
+
+nombre = lambda f: f"{f[0]}({', '.join(f[1:])})"
+base = p_circuito(("comp", "db"), P.w)
+print(f"P(comp(db)) evaluando el circuito: {base:.6f}")
+print("\nreducción de P(comp(db)) al eliminar cada condición (p → 0):")
+efectos = []
+for f in P.hechos:
+    w = dict(P.w)
+    w[P.ids[f]], w[-P.ids[f]] = 0.0, 1.0
+    efectos.append((base - p_circuito(("comp", "db"), w), f))
+for d, f in sorted(efectos, reverse=True)[:5]:
+    print(f"  {nombre(f):16s} {d:.4f}")
+```
+
+The $\Delta$ circuit has 200 nodes and is compiled once; each later query is a linear pass, with query and evidence as zeroed weights (derived atoms are circuit variables too). This makes a mitigation question trivial: which condition should be removed first? Since $P(\text{comp(db)})$ is multilinear in fact probabilities, $\partial P / \partial p_i = P(q \given f_i) - P(q \given \neg f_i)$, and moving $p_i$ to 0 reduces risk by exactly $p_i\,\partial P/\partial p_i$. The application-to-database step is most profitable to close ($0.1346$ of $0.2046$), followed by *phishing* entry ($0.0818$); web-to-application and web entry tie at $0.0725$ because web threatens the database only through that step.
+
+## Probabilistic logic programming
+
+Everything above can be written by hand: facts, rules, completion, counter. ProbLog turns it into a language.
+
+<Definition title="Distribution semantics and ProbLog">
+A ProbLog program is a set $F$ of **probabilistic facts** $p_i :: f_i$ and set $R$ of definite rules. Each subset $L \subseteq F$ (a **total choice**, the facts occurring) has probability
+
+$$
+P(L) = \prod_{f_i \in L} p_i \prod_{f_i \in F \setminus L} (1 - p_i),
+$$
+
+and determines the <Ref to="m10.definite-programs-least-model">least model</Ref> $M(L \cup R)$ of definite program $L \cup R$. Query $q$'s probability is
+
+$$
+P(q) = \sum_{L \subseteq F:\ q \in M(L \cup R)} P(L).
+$$
+
+This is Sato's **distribution semantics** (1995); <Concept id="m10.probabilistic-logic-programming">probabilistic logic programming</Concept> is its language family: PRISM, ICL, ProbLog and LPAD, among others.
+</Definition>
+
+This is possible-world semantics factorized by independent facts, with the least model acting as deterministic rules. An important difference from completion: the least model is defined for **cyclic** programs too, like reachability, making distribution semantics more than a Bayesian network with different syntax. The interactive program has four facts, hence 16 worlds.
+
+<Figure title="Worlds of a ProbLog program" interactive caption="Each row is a total choice of four facts, with its resulting least model (compromised machines) and probability. Blue rows make the query true: their sum is $P(q)$. Change probabilities and watch world weights change. Add evidence: contradicting worlds dim and the rest renormalize. With evidence ‘db = true’ and query comp(app), observe how effect observation raises cause probability.">
+  <ProblogWorlds client:visible locale="en" />
+</Figure>
+
+With initial values $P(\text{comp(db)}) = 0.5\,(0.4 + 0.6 \cdot 0.7 \cdot 0.6) = 0.326$; adding probabilities of the two proofs, $0.5 \cdot 0.4 + 0.5 \cdot 0.7 \cdot 0.6 = 0.41$, overestimates because worlds with both paths are counted twice. This is the **disjoint-sum** problem: original ProbLog (De Raedt, Kimmig and Toivonen, 2007) gathered proofs into DNF and compiled it to a BDD precisely to make them disjoint.
+
+### How ProbLog infers
+
+Fierens, Van den Broeck et al. (2015) describe ProbLog2's pipeline, reusing this lesson:
+
+1. **Ground only relevant parts.** <Ref to="m10.backward-chaining-sld">SLD resolution</Ref> and tabling from queries and evidence collect ground rules influencing them. In their experiments, removing 17% of ground-program rules reduced formula clauses by up to 90%, as each removed rule may break formula-expanding cycles.
+2. **Convert to a formula.** For acyclic rules, Clark completion. With **positive cycles** (like `comp(Y) :- comp(X), paso(X, Y)` in a cyclic graph), completion is incorrect: it admits models in which atoms mutually support one another without external cause. ProbLog uses cycle-breaking conversion, rule-based (Janhunen, 2004) or proof-based (Mantadelis and Janssens, 2010).
+3. **Compile and count.** Compile the weighted formula to d-DNNF or SDD and evaluate with WMC. On WebKB, BDDs were manageable only for domains of size 3 or 4, while d-DNNFs reached 18.
+
+Unlike PRISM, which requires acyclic programs and mutually exclusive bodies for rules sharing a head, ProbLog admits cycles and overlapping bodies and must truly count. The translation also gives the most probable explanation (MPE) as weighted MaxSAT and supports **learning** fact probabilities from partial interpretations with EM (LFI-ProbLog, Gutmann et al., 2011): the E-step uses circuits to calculate each fact's probability given each observation.
+
+### Lab: ProbLog in practice
+
+The following cells need the local lab, with `pip install problog pysdd`. The first hidden cell repeats counter and attack-network definitions locally because that process does not share browser memory.
+
+```python run hidden runtime=local title="The counter and attack network in the local process"
+import itertools, random, time
+from collections import defaultdict
+
+def asignar(clausulas, lit):
+    salida = []
+    for c in clausulas:
+        if lit in c:
+            continue
+        if -lit in c:
+            c = c - {-lit}
+            if not c:
+                return None
+        salida.append(c)
+    return salida
+
+def propagar(clausulas):
+    forzados = []
+    while True:
+        unidad = next((c for c in clausulas if len(c) == 1), None)
+        if unidad is None:
+            return clausulas, forzados
+        (lit,) = unidad
+        forzados.append(lit)
+        clausulas = asignar(clausulas, lit)
+        if clausulas is None:
+            return None, None
+
+def componentes(clausulas):
+    padre = {}
+    def raiz(v):
+        while padre.setdefault(v, v) != v:
+            padre[v] = padre[padre[v]]
+            v = padre[v]
+        return v
+    for c in clausulas:
+        vs = [abs(l) for l in c]
+        for v in vs[1:]:
+            padre[raiz(v)] = raiz(vs[0])
+    grupos = defaultdict(list)
+    for c in clausulas:
+        grupos[raiz(abs(next(iter(c))))].append(c)
+    return list(grupos.values())
+
+class Contador:
+    def __init__(self, w, cache=True):
+        self.w, self.usar_cache = w, cache
+        self.cache, self.llamadas, self.aciertos = {}, 0, 0
+
+    def contar(self, clausulas, variables):
+        clausulas, forzados = propagar(clausulas)
+        if clausulas is None:
+            return 0.0
+        r = 1.0
+        for l in forzados:
+            r *= self.w[l]
+        usadas = {abs(l) for l in forzados}
+        for comp in componentes(clausulas):
+            vs = {abs(l) for c in comp for l in c}
+            usadas |= vs
+            r *= self.contar_componente(comp, vs)
+            if r == 0.0:
+                return 0.0
+        for v in variables - usadas:
+            r *= self.w[v] + self.w[-v]
+        return r
+
+    def contar_componente(self, comp, vs):
+        self.llamadas += 1
+        clave = frozenset(comp)
+        if self.usar_cache and clave in self.cache:
+            self.aciertos += 1
+            return self.cache[clave]
+        frecuencia = defaultdict(int)
+        for c in comp:
+            for l in c:
+                frecuencia[abs(l)] += 1
+        x = max(frecuencia, key=lambda v: (frecuencia[v], -v))
+        total = 0.0
+        for lit in (x, -x):
+            sub = asignar(comp, lit)
+            if sub is not None:
+                total += self.w[lit] * self.contar(sub, vs - {x})
+        if self.usar_cache:
+            self.cache[clave] = total
+        return total
+
+def wmc(clausulas, variables, w, cache=True):
+    c = Contador(w, cache)
+    return c.contar([frozenset(x) for x in clausulas], set(variables)), c
+
+class Programa:
+    def __init__(self):
+        self.ids, self.nombres, self.w = {}, [], {}
+        self.hechos, self.reglas = {}, defaultdict(list)
+
+    def var(self, atomo):
+        if atomo not in self.ids:
+            self.nombres.append(atomo)
+            v = self.ids[atomo] = len(self.nombres)
+            self.w[v] = self.w[-v] = 1.0
+        return self.ids[atomo]
+
+    def hecho(self, p, atomo):
+        v = self.var(atomo)
+        self.hechos[atomo] = p
+        self.w[v], self.w[-v] = p, 1 - p
+
+    def regla(self, cabeza, *cuerpo):
+        self.var(cabeza)
+        for a in cuerpo:
+            self.var(a)
+        self.reglas[cabeza].append(cuerpo)
+
+    def cnf(self):
+        cls = []
+        for h in [a for a in self.nombres if a not in self.hechos and a[0] != "aux"]:
+            hv, cuerpos = self.ids[h], []
+            for k, cuerpo in enumerate(self.reglas.get(h, [])):
+                if len(cuerpo) == 1:
+                    cuerpos.append(self.ids[cuerpo[0]])
+                    continue
+                b, lits = self.var(("aux", h, k)), [self.ids[a] for a in cuerpo]
+                cls += [[-b, l] for l in lits] + [[b] + [-l for l in lits]]
+                cuerpos.append(b)
+            cls.append([-hv] + cuerpos)
+            cls += [[hv, -b] for b in cuerpos]
+        return cls
+
+    def modelo_minimo(self, ciertos):
+        M, cambio = set(ciertos), True
+        while cambio:
+            cambio = False
+            for h, cuerpos in self.reglas.items():
+                if h not in M and any(all(a in M for a in c) for c in cuerpos):
+                    M.add(h)
+                    cambio = True
+        return M
+
+def red_de_ataque():
+    P = Programa()
+    for p, x in ((0.30, "web"), (0.10, "vpn"), (0.25, "ws")):
+        P.hecho(p, ("entrada", x))
+        P.regla(("comp", x), ("entrada", x))
+    for p, x, y in ((0.6, "web", "app"), (0.8, "vpn", "app"), (0.3, "ws", "app"), (0.4, "ws", "ad"),
+                    (0.5, "app", "db"), (0.7, "ad", "db"), (0.5, "ad", "backup"), (0.2, "db", "backup")):
+        P.hecho(p, ("paso", x, y))
+        P.regla(("comp", y), ("comp", x), ("paso", x, y))
+    return P
+
+def escalera(L, p=0.5):
+    E = Programa()
+    for a in (0, 1):
+        E.hecho(1.0, ("entrada", (0, a)))
+        E.regla(("comp", (0, a)), ("entrada", (0, a)))
+    for i in range(L):
+        for a in (0, 1):
+            for b in (0, 1):
+                E.hecho(p, ("paso", (i, a), (i + 1, b)))
+                E.regla(("comp", (i + 1, b)), ("comp", (i, a)), ("paso", (i, a), (i + 1, b)))
+    return E
+
+P = red_de_ataque()
+delta = P.cnf()
+V = set(range(1, len(P.nombres) + 1))
+
+def prob(consulta, evidencia=()):
+    e = [[P.ids[a] if v else -P.ids[a]] for a, v in evidencia]
+    return wmc(delta + [[P.ids[consulta]]] + e, V, P.w)[0] / wmc(delta + e, V, P.w)[0]
+
+def prob_enumerando(consulta, evidencia=()):
+    hechos, num, den = list(P.hechos), 0.0, 0.0
+    for bits in itertools.product((1, 0), repeat=len(hechos)):
+        p = 1.0
+        for f, b in zip(hechos, bits):
+            p *= P.hechos[f] if b else 1 - P.hechos[f]
+        M = P.modelo_minimo([f for f, b in zip(hechos, bits) if b])
+        if all((a in M) == v for a, v in evidencia):
+            den += p
+            num += p * (consulta in M)
+    return num / den
+```
+
+First, the same model in ProbLog. Notice its brevity: two variable rules rather than eight hand-written instances, query and evidence as language predicates. Then a positive cycle shows Clark completion failing.
+
+```python run runtime=local title="ProbLog in practice: queries, evidence and cycles"
+from problog.program import PrologString
+from problog import get_evaluatable
+
+RED = """
+0.30::entrada(web).  0.10::entrada(vpn).  0.25::entrada(ws).
+0.6::paso(web, app). 0.8::paso(vpn, app). 0.3::paso(ws, app). 0.4::paso(ws, ad).
+0.5::paso(app, db).  0.7::paso(ad, db).   0.5::paso(ad, backup). 0.2::paso(db, backup).
+comp(X) :- entrada(X).
+comp(Y) :- comp(X), paso(X, Y).
+"""
+
+def problog(programa, motor="sdd"):
+    """Evalúa todas las consultas del programa (con su evidencia): {consulta: probabilidad}."""
+    res = get_evaluatable(motor).create_from(PrologString(programa)).evaluate()
+    return {str(k): v for k, v in res.items()}
+
+r = problog(RED + "query(comp(app)). query(comp(db)). query(comp(backup)).")
+for x in ("app", "db", "backup"):
+    print(f"comp({x}):  ProbLog {r[f'comp({x})']:.6f}   contador propio {prob(('comp', x)):.6f}")
+
+r = problog(RED + "evidence(comp(backup), true). query(entrada(_)).")
+print("\ncon evidence(comp(backup), true):", {k: round(v, 4) for k, v in sorted(r.items())})
+
+# un ciclo positivo: desde la aplicación también se puede comprometer la web
+CICLO = RED + "0.5::paso(app, web).\n"
+print("\ncon el ciclo web → app → web, P(comp(web)) según ProbLog:", round(problog(CICLO + "query(comp(web)).")["comp(web)"], 6))
+P = red_de_ataque()
+P.hecho(0.5, ("paso", "app", "web"))
+P.regla(("comp", "web"), ("comp", "app"), ("paso", "app", "web"))
+delta = P.cnf()
+V = set(range(1, len(P.nombres) + 1))
+print(f"compleción de Clark: WMC(Δ) = {wmc(delta, V, P.w)[0]:.6f},  WMC(Δ ∧ comp(web)) / WMC(Δ) = {prob(('comp', 'web')):.6f}")
+print(f"suma sobre los modelos mínimos:          P(comp(web)) = {prob_enumerando(('comp', 'web')):.6f}")
+P = red_de_ataque()                                  # restablece la red acíclica
+delta = P.cnf()
+V = set(range(1, len(P.nombres) + 1))
+```
+
+ProbLog and the custom counter agree to six figures on all three queries and diagnosis with evidence ($0.4206$, $0.1614$, $0.7786$). With the cycle the difference is Fierens' prediction: completion gives $\mathrm{WMC}(\Delta) = 1.1787 > 1$ because worlds with both steps `paso(web, app)` and `paso(app, web)` where no entry reaches web or application admit two models (both compromised, mutually supporting, or neither), yielding false probability $0.4504$. Correct least-model probability is $0.3522$, as ProbLog returns.
+
+Now learning. Simulate incidents with the true model and retain only what responders would observe: which machines ended compromised, not entry or steps. LFI-ProbLog estimates eleven probabilities from those partial interpretations.
+
+```python run runtime=local title="ProbLog in practice: learning from partially observed incidents"
+from problog.logic import Term
+from problog.learning import lfi
+
+VERDAD = {("entrada", "web"): 0.30, ("entrada", "vpn"): 0.10, ("entrada", "ws"): 0.25,
+          ("paso", "web", "app"): 0.6, ("paso", "vpn", "app"): 0.8, ("paso", "ws", "app"): 0.3,
+          ("paso", "ws", "ad"): 0.4, ("paso", "app", "db"): 0.5, ("paso", "ad", "db"): 0.7,
+          ("paso", "ad", "backup"): 0.5, ("paso", "db", "backup"): 0.2}
+MAQUINAS = ["web", "vpn", "ws", "app", "ad", "db", "backup"]
+
+def interpretacion(azar):
+    """Un incidente simulado: se sortean los hechos y solo se observa qué máquinas acabaron comprometidas."""
+    ciertos = [f for f, p in VERDAD.items() if azar.random() < p]
+    M = P.modelo_minimo(ciertos)
+    return [(Term("comp", Term(m)), ("comp", m) in M) for m in MAQUINAS]
+
+PLANTILLA = "\n".join(f"t(_)::{f[0]}({', '.join(f[1:])})." for f in VERDAD) + """
+comp(X) :- entrada(X).
+comp(Y) :- comp(X), paso(X, Y).
+"""
+azar = random.Random(0)
+for n in (100, 1000):
+    datos = [interpretacion(azar) for _ in range(n)]
+    _, pesos, atomos, iters, _ = lfi.run_lfi(PrologString(PLANTILLA), datos, max_iter=500, min_improv=1e-6)
+    aprendido = {str(a).split("::")[1]: float(w) for a, w in zip(atomos, pesos)}
+    clave = lambda f: f"{f[0]}({','.join(f[1:])})"
+    err = [abs(aprendido[clave(f)] - p) for f, p in VERDAD.items()]
+    print(f"\n{n} incidentes, {iters} iteraciones de EM: error medio {sum(err) / len(err):.3f}, máximo {max(err):.3f}")
+    if n == 1000:
+        for f, p in VERDAD.items():
+            print(f"  {clave(f):20s} real {p:.2f}   aprendido {aprendido[clave(f)]:.3f}")
+```
+
+With 100 incidents mean error is $0.099$ and maximum $0.300$; with 1000 they fall to $0.024$ and $0.089$. Entries are learned well because `comp(web)`, `comp(vpn)` and `comp(ws)` can only be true via their entry. Worst-estimated steps are rarely tested: `paso(vpn, app)` ($0.711$ versus $0.80$) is observed only when VPN fell, 10% of 1000, and still confounded with two other paths to `app`. This limits learning from partial interpretations: a parameter is identified only as well as data exercise it.
+
+Finally compare timing against the custom counter on the ladder, where results must agree:
+
+```python run runtime=local title="ProbLog in practice: our counter versus ProbLog"
+print(f"{'L':>3} {'hechos':>6} {'contador propio (s)':>20} {'ProbLog con SDD (s)':>20} {'cociente':>9}")
+for L in (4, 8, 16, 32):
+    E = escalera(L)
+    cls, VE = E.cnf(), set(range(1, len(E.nombres) + 1))
+    t = time.perf_counter()
+    a = wmc(cls + [[E.ids[("comp", (L, 0))]]], VE, E.w)[0]
+    t1 = time.perf_counter() - t
+    prog = "1.0::entrada(n0_0). 1.0::entrada(n0_1).\n" + "".join(
+        f"0.5::paso(n{i}_{x}, n{i + 1}_{y}).\n" for i in range(L) for x in (0, 1) for y in (0, 1))
+    prog += "comp(X) :- entrada(X).\ncomp(Y) :- comp(X), paso(X, Y).\n" + f"query(comp(n{L}_0)).\n"
+    t = time.perf_counter()
+    b = problog(prog)[f"comp(n{L}_0)"]
+    t2 = time.perf_counter() - t
+    assert abs(a - b) < 1e-9, (a, b)
+    print(f"{L:>3} {4 * L:>6} {t1:>20.3f} {t2:>20.3f} {t2 / t1:>9.2f}")
+```
+
+Both give the same number in every row. Timing trends matter, not machine-dependent absolute values: with few layers the custom counter wins because ProbLog pays fixed grounding and compilation overhead; after about eight layers ProbLog is faster and the gap grows with $L$. The custom counter grows approximately with $L^2$: linearly many calls, but each copies the clause list without watched literals or incremental structures. This distinguishes a correct algorithm from production implementation.
+
+### A look at Markov logic networks
+
+ProbLog defines distribution generatively: independent facts and rules deriving the rest, with probabilities summing to 1 by construction. **Markov logic networks** (Richardson and Domingos, 2006) take the undirected route: first-order formulas $\varphi_i$ with real weights $w_i$, and for each grounded world $\omega$,
+
+$$
+P(\omega) = \frac{1}{Z} \exp\Big(\sum_i w_i\, n_i(\omega)\Big),
+$$
+
+where $n_i(\omega)$ counts instances of $\varphi_i$ true in $\omega$ and $Z$ normalizes. Infinite weight is a hard constraint and first-order logic the limiting case. With one formula $\mathit{Fuma}(x) \Rightarrow \mathit{Cancer}(x)$ of weight $w$ and one person there are four worlds; it is true in three weighing $e^w$ and false in one weighing $1$. Each formula multiplies odds of satisfying worlds by $e^{w}$ rather than prohibiting others.
+
+Inference is also WMC: auxiliary variable $a_i \leftrightarrow \varphi_i$ per instance, with $w(a_i) = e^{w_i}$ and $w(\neg a_i) = 1$, and weights 1 elsewhere. The denominator is no longer 1: $Z = \mathrm{WMC}(\Delta)$, hence the earlier ratio theorem. The modeling difference is directed versus undirected: in ProbLog each number is a locally readable, learnable probability; in a Markov network weights only make sense together.
+
+<Connection>
+
+The relationship between <Ref to="m14.variable-elimination">variable elimination</Ref> in <Ref to="m14.bayesian-network">Bayesian networks</Ref> and weighted counting is direct: both calculate the same sum of products, one following an elimination order whose cost is set by <Ref to="m14.treewidth">treewidth</Ref>, the other DPLL search also exploiting table zeros and equalities. LFI-ProbLog's EM probability learning is <Ref to="m14.bn-parameter-learning">Bayesian-network parameter learning</Ref> with incomplete data. The distinction between what a model does not know and world randomness, which Dempster–Shafer captured with belief and plausibility, recurs in <Ref to="m14.epistemic-aleatoric-decomposition">epistemic–aleatoric uncertainty decomposition</Ref> and <Ref to="m30.uncertainty-shift-evaluation">decision-system uncertainty evaluation</Ref>.
+
+</Connection>
+
+## Common mistakes
+
+<Warning title="Treating correlated evidence as independent">
+MYCIN parallel combination, adding evidence weights, naive Bayes and risk scores summing indicators assume conditional independence given the hypothesis. If two rules read one fact (lists copying sources, alerts from one event), evidence is double-counted and conclusions overestimated without bound: in the interactive three identical lists turn $29.6\,\%$ into $87.1\,\%$. Before combining, ask what common cause indicators share and model it.
+</Warning>
+
+<Warning title="Normalizing with Dempster's rule under high conflict">
+Dempster conditions on source compatibility. With $K$ near 1 this discards nearly all mass and can give certainty to what no source believed (Zadeh's example, $K = 0.9999$). Always calculate and show $K$; if high, review source reliability and independence or hypothesis frame before combining, or use a conflict-preserving rule like Yager's.
+</Warning>
+
+<Warning title="Evaluating a circuit without determinism">
+Adding at an OR whose children overlap counts common models repeatedly. The frequent case sums query proof probabilities (proof DNF): the interactive program gives $0.41$ instead of $0.326$, and the bridge $1.434$. Bottom-up evaluation requires deterministic OR: a variable decision, as in decision-DNNF or OBDD, or disjunction of incompatible cases.
+</Warning>
+
+<Warning title="Confusing vagueness and uncertainty">
+Fuzzy logic models gradual predicates (“tall”, “hot”) with membership degrees and truth-functional operators; probability models uncertainty over crisp facts and is not truth-functional. Combining probabilities by minima and maxima ignores event dependence and may give degree $0.5$ to “$A$ and not $A$”. If unsure whether something occurred, use probability; for a concept's boundary, fuzzy logic is legitimate.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="cf-posterior" title="Two MYCIN rules and their posterior" difficulty={2} question="Two rules conclude hypothesis $H$ with certainty factors $0.6$ and $0.5$. Combine them with MYCIN and interpret using Heckerman (CF $= (\lambda - 1)/\lambda$ for $\lambda \ge 1$). If prior $P(H) = 0.1$ and evidence is conditionally independent given $H$ and given $\neg H$, what is $P(H \given E_1, E_2)$?" answer={0.35714285714285715} rtol={1e-3} hints={["MYCIN combines positive factors as $x + y - xy$.", String.raw`Solve $\lambda$ from $\mathrm{CF} = (\lambda - 1)/\lambda$ and use Bayes in odds form: $O(H \given E) = \lambda\,O(H)$.`]} solution="$0.6 \oplus 0.5 = 0.6 + 0.5 - 0.3 = 0.8$. Heckerman gives $\lambda = 1/(1 - 0.8) = 5$, product of $\lambda_1 = 1/(1 - 0.6) = 2.5$ and $\lambda_2 = 1/(1 - 0.5) = 2$: exactly Bayes under conditional independence. Prior odds $0.1/0.9 = 1/9$; posterior odds $5/9$; $P(H \given E_1, E_2) = (5/9)/(1 + 5/9) = 5/14 \approx 0.3571$. CF $0.8$ is not a probability: prior $0.01$ gives $0.048$ for the same evidence, prior $0.5$ gives $0.833$." commonMistakes={{ "0.8": "That is the combined certainty factor, a belief change rather than posterior probability: combine it with the prior.", "0.8333333333": "You used prior 0.5 (odds 1). Prior 0.1 gives starting odds 1/9.", "0.5": String.raw`You multiplied probability by $\lambda = 5$, $0.1 \cdot 5$. Bayes multiplies odds, not probability.`, "0.1": "That is the prior: evidence changes it." }} />
+
+<NumericExercise id="cf-mixto" title="Evidence for and against" difficulty={1} question="Combine MYCIN certainty factors $0.6$ and $-0.4$ for the same hypothesis." answer={0.3333333333333333} rtol={1e-3} hints={[String.raw`With opposite signs, use $(x + y)/(1 - \min(\abs{x}, \abs{y}))$.`]} solution="$(0.6 - 0.4)/(1 - 0.4) = 0.2/0.6 = 1/3$. Check by likelihood ratios: $\lambda_1 = 1/(1 - 0.6) = 2.5$, $\lambda_2 = 1 - 0.4 = 0.6$, product $1.5 \ge 1$, and $g(1.5) = 0.5/1.5 = 1/3$." commonMistakes={{ "0.2": String.raw`You added factors without normalization: divide by $1 - \min(\abs{x}, \abs{y}) = 0.6$.`, "0.44": "You applied the positive-factor formula $x + y - xy$ with $y = -0.4$: $0.6 - 0.4 + 0.24$. Opposite signs use another rule.", "0.5": "You divided by $1 - 0.6$ rather than $1 - 0.4$: the smaller absolute value is 0.4." }} />
+
+<NumericExercise id="ds-conflicto" title="Conflict between two sources" difficulty={1} question="On frame $\Theta = \{a, b, c\}$, one source gives $m_1(\{a\}) = 0.4$, $m_1(\{a, b\}) = 0.4$, $m_1(\Theta) = 0.2$, and another $m_2(\{b\}) = 0.5$, $m_2(\{b, c\}) = 0.3$, $m_2(\Theta) = 0.2$. What is conflict $K$ in Dempster's rule?" answer={0.32} rtol={1e-6} hints={[String.raw`Examine the $3 \times 3$ focal-element pairs and keep those with empty intersection.`]} solution="Only $\{a\}$ has empty intersections: with $\{b\}$ ($0.4 \cdot 0.5 = 0.20$) and $\{b, c\}$ ($0.4 \cdot 0.3 = 0.12$). $\{a, b\}$ intersects $\{b\}$ and $\{b, c\}$ at $\{b\}$, and $\Theta$ intersects everything. $K = 0.20 + 0.12 = 0.32$." commonMistakes={{ "0.2": String.raw`You missed $\{a\}$ with $\{b, c\}$, also disjoint: $0.4 \cdot 0.3 = 0.12$.`, "0.44": String.raw`You counted $\{a, b\} \cap \{b, c\}$ ($0.4 \cdot 0.3 = 0.12$) as conflict, but they intersect at $\{b\}$.`, "0.68": "$1 - K = 0.68$ is surviving mass, not conflict." }} />
+
+<NumericExercise id="ds-masa-b" title="A hypothesis's combined mass" difficulty={2} question="With the same two sources as the previous exercise, what is $(m_1 \oplus m_2)(\{b\})$?" answer={0.6176470588235294} rtol={2e-3} hints={[String.raw`Sum products of pairs intersecting exactly at $\{b\}$.`, "Remember to divide by $1 - K$."]} solution="Pairs intersecting at $\{b\}$ are $\{a, b\} \cap \{b\}$ ($0.4 \cdot 0.5 = 0.20$), $\{a, b\} \cap \{b, c\}$ ($0.4 \cdot 0.3 = 0.12$) and $\Theta \cap \{b\}$ ($0.2 \cdot 0.5 = 0.10$). Sum $0.42$, divided by $1 - K = 0.68$, gives $0.6176$. The rest: $\{a\}$ and $\{a, b\}$ each receive $0.08/0.68 \approx 0.118$, $\{b, c\}$ gets $0.06/0.68 \approx 0.088$ and $\Theta$ $0.04/0.68 \approx 0.059$." commonMistakes={{ "0.42": "That is mass before normalization: divide by $1 - K = 0.68$.", "0.4411764706": String.raw`You missed $\{a, b\} \cap \{b, c\} = \{b\}$: only $0.20 + 0.10 = 0.30$ normalized gives $0.441$.`, "0.8823529412": String.raw`That is plausibility $\mathrm{Pl}(\{b\})$, summing all mass compatible with $b$. Mass is exactly $\{b\}$.` }} />
+
+<Quiz id="zadeh-diagnostico" title="Zadeh's diagnosis example" difficulty={2} question="Two physicians give $m_1(\{M\}) = 0.99$, $m_1(\{T\}) = 0.01$ and $m_2(\{C\}) = 0.99$, $m_2(\{T\}) = 0.01$; Dempster gives $m(\{T\}) = 1$. What explains this?" options={["The rule conditions on source compatibility, an event of probability $1 - K = 0.0001$; only $T$ is compatible with both, and normalization turns that residue into certainty.", String.raw`Rounding error: with exact arithmetic $m(\{T\})$ would be $0.0001$.`, String.raw`It happens because physicians leave no mass on $\Theta$; if each moved $0.01$ of their main hypothesis to $\Theta$, the result would remain $m(\{T\}) \approx 1$.`, String.raw`Yager's rule gives the same result because it also uses products $m_1(B)\,m_2(C)$.`]} answer={0} optionNotes={[String.raw`Correct. Before normalization $m(\{T\}) = 0.0001$ and conflict is $0.9999$; division by $1 - K$ turns $0.0001$ into 1. The issue is conditioning on an almost impossible event.`, "No rounding: $0.0001/0.0001 = 1$ exactly. Normalization is part of the rule.", String.raw`The reverse: with $m_i(\Theta) = 0.01$, compatible mass is no longer only $T$ and the result changes entirely: with $K = 0.98$, $\{M\}$ and $\{C\}$ each get $0.49$, $\{T\}$ gets $0.015$ and $\Theta$ $0.005$ (try the interactive sliders). A $0.01$ input change reversing the conclusion is another high-conflict normalization fragility symptom.`, String.raw`Yager uses the same products but sends conflict to $\Theta$ instead of normalizing: $m(\{T\}) = 0.0001$ and $m(\Theta) = 0.9999$, admitting ignorance.`]} explanation="Dempster's rule is conditioning. With high conflict inspect $K$ and review the model rather than trust the normalized result." />
+
+<Quiz id="difuso-probabilidad" title="Degrees and probabilities" difficulty={2} question="Juan is 1.78 m tall and $\mu_{\text{alto}}(\text{Juan}) = 0.7$. Tomorrow rain has probability $0.7$. Which claim is correct?" options={[String.raw`With Zadeh's minimum conjunction, “Juan is tall and not tall” has degree $\min(0.7, 0.3) = 0.3$, while “rain and no rain” has probability 0: the calculations answer different questions.`, "Both numbers mean the same: Juan has a 70% probability of being tall.", "Using product rather than minimum makes fuzzy logic coincide with probability.", String.raw`Probability is also truth-functional: $P(A \wedge B)$ is $P(A)\,P(B)$.`]} answer={0} optionNotes={["Correct. Degree measures how well Juan, of known height, fits a gradual predicate; probability measures uncertainty about a crisp fact. Fuzzy calculation can assign positive degree to contradiction, probability cannot.", "There is no uncertain fact about Juan: height is known. ‘Tall’ is gradual. Reading degree as probability confuses vagueness and uncertainty.", String.raw`The product is $P(A \wedge B)$ only if $A$ and $B$ are independent. “Rain” and “no rain” are not: product gives $0.21$ and probability is 0.`, String.raw`$P(A \wedge B) = P(A)P(B)$ only under independence. Marginals generally only bound conjunction (Fréchet bounds), so probability is not truth-functional.`]} explanation="Vagueness and uncertainty differ and have different calculi: one grades predicate truth on known facts; the other distributes belief over unknown crisp facts." />
+
+<Quiz id="sharp-sat" title="Counting versus deciding" difficulty={2} question="Which claims are true?" options={["Counting models of monotone CNF with two literals per clause is #P-complete, although deciding satisfiability is trivial.", "Since Horn-SAT is linear-time decidable, counting Horn formula models is also easy.", String.raw`If $F = F_1 \wedge F_2$ and $F_1$, $F_2$ share no variables, $\#F = \#F_1 \cdot \#F_2$, counting each over its own variables.`, "With component caching, DPLL counts any formula in polynomial time because it never solves a subformula twice."]} answer={[0, 2]} optionNotes={["True (Valiant, 1979). All true satisfies it, yet counting models is already as hard as any #P problem.", String.raw`False. CNF clauses $\neg x \vee \neg y$ are Horn, and their models are graph independent sets: counting them is #P-complete (replace $x$ with $\neg x$ in the first point's monotone formula). Easy decision does not imply easy counting.`, "True: each model of $F$ is an independently chosen pair of part models. This underlies component decomposition.", "False. Caching avoids repeated identical components, but distinct components can be exponential; cost depends on formula structure (treewidth), not size alone. If cached DPLL were always polynomial, #P-complete #SAT would be polynomial."]} explanation="Counting is practically much harder than deciding, and theory points the same way (Toda's theorem: a #P oracle solves the polynomial hierarchy). Structure makes exact counting viable: independent components and repeated subproblems." />
+
+<ProofExercise id="wmc-probabilidad" title="Probability as a ratio of counts" difficulty={3} statement="Consider a program with independent probabilistic facts $f_1, \dots, f_m$ (probabilities $p_i$) and acyclic definite rules $R$ over derived atoms $D$, and let $\Delta$ be Clark's completion of $R$. With weights $w(f_i) = p_i$, $w(\neg f_i) = 1 - p_i$ and $w(d) = w(\neg d) = 1$ for $d \in D$, $P(q) = \mathrm{WMC}(\Delta \wedge q)/\mathrm{WMC}(\Delta)$ holds for every atom $q$ in the program." setup="Call each assignment $L$ of facts a total choice, with $P(L) = \prod_{f_i \in L} p_i \prod_{f_i \notin L}(1 - p_i)$, and $M(L)$ the minimal model of $L \cup R$. By distribution semantics, $P(q) = \sum_{L:\ q \in M(L)} P(L)$." steps={[
+  { prompt: String.raw`How many models of $\Delta$ extend a given total choice $L$?`, options: [String.raw`Exactly one, which makes the atoms of $M(L)$ true and the rest false: in an acyclic program, completion fixes each derived atom from those at lower levels.`, String.raw`$2^{\abs{D}}$, because derived atoms have no weight and can take any value.`, String.raw`None or one, depending on whether $L$ is consistent with the rules.`, String.raw`Several: completion admits models in which derived atoms support each other.`], answer: 0, optionNotes: [String.raw`Correct. Order atoms by level (possible because the program is acyclic): each equivalence $d \leftrightarrow \bigvee \bigwedge B$ fixes $d$ in terms of already fixed lower-level atoms. By induction the unique model coincides with $M(L)$.`, String.raw`Weight 1 does not leave them free: completion ties them with equivalences. Otherwise each choice would count $2^{\abs{D}}$ times.`, String.raw`Definite rules impose no constraints on facts: every total choice has a minimal model, and completion, which only defines derived atoms, is always satisfiable.`, String.raw`That happens with positive cycles, as in the ProbLog lab. Acyclicity rules it out.`] },
+  { prompt: "What is the weight of that model?", options: [String.raw`$P(L)$: fact literals contribute $\prod p_i \prod (1 - p_i)$ and each derived literal contributes a factor of 1.`, String.raw`$P(L)\prod_{d \in M(L)} P(d)$: also multiply by the probability of every true derived atom.`, String.raw`$P(L)/2^{\abs{D}}$, to compensate for derived atoms.`], answer: 0, optionNotes: [String.raw`Correct. This is why both literals of derived atoms have weight 1: they do not change the product.`, String.raw`Derived probabilities are not model inputs but what we want to calculate; given $L$ the derived atoms are determined and introduce no uncertainty.`, String.raw`There is nothing to compensate for: there is one model per choice, not $2^{\abs{D}}$.`] },
+  { prompt: String.raw`What, then, is $\mathrm{WMC}(\Delta)$?`, options: [String.raw`$\sum_L P(L) = \prod_i (p_i + (1 - p_i)) = 1$: models of $\Delta$ are in bijection with total choices.`, String.raw`$P(q)$, because $\Delta$ already contains the rules deriving $q$.`, String.raw`$2^m$, the number of total choices.`], answer: 0, optionNotes: [String.raw`Correct. Without evidence the denominator is 1; the ratio remains correct with evidence or when weights do not sum to 1.`, String.raw`$\Delta$ does not assert $q$: it has models with $q$ false. The numerator gives $P(q)$.`, String.raw`That would be the unweighted count. With probability weights each choice counts $P(L)$, not 1.`] },
+  { prompt: String.raw`And $\mathrm{WMC}(\Delta \wedge q)$?`, options: [String.raw`The sum of $P(L)$ over choices whose unique model makes $q$ true, namely $L$ with $q \in M(L)$: this is $P(q)$ by distribution semantics.`, String.raw`The product of probabilities of facts appearing in any proof of $q$.`, String.raw`The sum of probabilities of proofs of $q$.`], answer: 0, optionNotes: [String.raw`Correct. Adding $q$ as a unit clause removes exactly the models where $q$ is false, and each choice still has at most one model.`, String.raw`That is true only if $q$ has a single proof. With several, sum over worlds rather than multiplying facts.`, String.raw`That is the disjoint-sum error: worlds satisfying multiple proofs would be counted multiple times. In the interactive network it gives 0.41 instead of 0.326.`] }
+]} conclusion="Therefore $P(q) = \mathrm{WMC}(\Delta \wedge q)/\mathrm{WMC}(\Delta)$. The same argument, with evidence $e$ added as unit clauses to numerator and denominator, gives $P(q \given e) = \mathrm{WMC}(\Delta \wedge q \wedge e)/\mathrm{WMC}(\Delta \wedge e)$." />
+
+<CodeExercise id="wmc-circuito" title="WMC over a d-DNNF, smooth or not" difficulty={3} prompt="Implement `wmc_circuito(nodos, raiz, w, variables)`, which calculates the weighted model count of a d-DNNF circuit (decomposable and deterministic) **which need not be smooth**. Nodes are tuples `('lit', l)` with `l` a signed integer, `('const', 0)` or `('const', 1)`, `('and', hijos)` or `('or', hijos)`, where `hijos` is a tuple of indices smaller than the node's own. `w` gives each literal's weight (`w[v]` and `w[-v]`), and `variables` is the set of variables counted over: those the circuit does not mention, or that are missing from an OR child, must contribute their factor `w[v] + w[-v]`." starter={`def wmc_circuito(nodos, raiz, w, variables):
+    """WMC de un d-DNNF no necesariamente suave, sobre el conjunto 'variables'."""
+    # tu código: para cada nodo, su valor y sus variables; en los OR, completa a cada hijo
+    # con las variables que le faltan; en la raíz, con las de 'variables' que no aparezcan
+    return None`} tests={`import itertools
+
+def _enum(f, variables, w):
+    vs, total = sorted(variables), 0.0
+    for bits in itertools.product((1, 0), repeat=len(vs)):
+        a = dict(zip(vs, bits))
+        if f(a):
+            p = 1.0
+            for v in vs:
+                p *= w[v] if a[v] else w[-v]
+            total += p
+    return total
+
+def _w(pairs):
+    w = {}
+    for v, (a, b) in pairs.items():
+        w[v], w[-v] = a, b
+    return w
+
+def test_suave():
+    "Un d-DNNF suave de x1 o x2 con probabilidades"
+    nodos = [("lit", 1), ("lit", 2), ("lit", -2), ("or", (1, 2)), ("and", (0, 3)), ("lit", -1), ("and", (5, 1)), ("or", (4, 6))]
+    w = _w({1: (0.3, 0.7), 2: (0.6, 0.4)})
+    r = wmc_circuito(nodos, 7, w, {1, 2})
+    assert r is not None and abs(r - 0.72) < 1e-12, f"esperaba 0.72, obtuve {r}"
+
+def test_no_suave_contar():
+    "Sin suavidad: contar modelos de x1 o x2 sobre {1, 2} y sobre {1, 2, 3}"
+    nodos = [("lit", 1), ("lit", -1), ("lit", 2), ("and", (1, 2)), ("or", (0, 3))]
+    uno = _w({1: (1, 1), 2: (1, 1), 3: (1, 1)})
+    r = wmc_circuito(nodos, 4, uno, {1, 2})
+    assert r == 3, f"x1 o x2 tiene 3 modelos sobre dos variables; obtuve {r}"
+    r = wmc_circuito(nodos, 4, uno, {1, 2, 3})
+    assert r == 6, f"con x3 libre son 6; obtuve {r}"
+
+def test_evidencia():
+    "Pesos anulados por evidencia en un circuito no suave"
+    nodos = [("lit", 1), ("lit", -1), ("lit", 2), ("and", (1, 2)), ("or", (0, 3))]
+    w = _w({1: (0.3, 0.7), 2: (0.0, 1.0), 3: (0.5, 0.5)})
+    r = wmc_circuito(nodos, 4, w, {1, 2, 3})
+    esperado = _enum(lambda a: a[1] or a[2], {1, 2, 3}, w)
+    assert r is not None and abs(r - esperado) < 1e-12, f"esperaba {esperado}, obtuve {r}"
+
+def test_constantes():
+    "Constantes y circuitos triviales"
+    w = _w({1: (0.2, 0.9), 2: (0.5, 0.25)})
+    assert wmc_circuito([("const", 0)], 0, w, {1, 2}) == 0
+    r = wmc_circuito([("const", 1)], 0, w, {1, 2})
+    assert abs(r - 1.1 * 0.75) < 1e-12, f"el circuito cierto vale el producto de (w + w̄): esperaba {1.1 * 0.75}, obtuve {r}"
+
+def _shannon(f, vs, nodos, memo):
+    # decision-DNNF por expansión de Shannon, sin suavizar: las ramas constantes pierden variables
+    if not vs:
+        return _nodo(nodos, memo, ("const", 1 if f({}) else 0))
+    vals = set()
+    for bits in itertools.product((1, 0), repeat=len(vs)):
+        vals.add(bool(f(dict(zip(vs, bits)))))
+    if len(vals) == 1:
+        return _nodo(nodos, memo, ("const", 1 if vals.pop() else 0))
+    x, resto = vs[0], vs[1:]
+    ramas = []
+    for b in (1, 0):
+        g = (lambda b: lambda a: f({**a, x: b}))(b)
+        sub = _shannon(g, resto, nodos, memo)
+        if nodos[sub] == ("const", 0):
+            continue
+        lit = _nodo(nodos, memo, ("lit", x if b else -x))
+        ramas.append(lit if nodos[sub] == ("const", 1) else _nodo(nodos, memo, ("and", (lit, sub))))
+    return ramas[0] if len(ramas) == 1 else _nodo(nodos, memo, ("or", tuple(ramas)))
+
+def _nodo(nodos, memo, n):
+    if n not in memo:
+        memo[n] = len(nodos)
+        nodos.append(n)
+    return memo[n]
+
+def test_aleatorias():
+    "Coincide con la enumeración en 200 funciones aleatorias de hasta 5 variables"
+    import random
+    azar = random.Random(3)
+    for _ in range(200):
+        n = azar.randint(1, 5)
+        tabla = {bits: azar.random() < 0.5 for bits in itertools.product((1, 0), repeat=n)}
+        vs = list(range(1, n + 1))
+        f = lambda a, tabla=tabla, vs=vs: tabla[tuple(a[v] for v in vs)]
+        nodos, memo = [], {}
+        raiz = _shannon(f, vs, nodos, memo)
+        todas = set(range(1, n + 2))
+        w = _w({v: (azar.random(), azar.random()) for v in todas})
+        esperado = _enum(lambda a: f({v: a[v] for v in vs}), todas, w)
+        r = wmc_circuito(nodos, raiz, w, todas)
+        assert r is not None and abs(r - esperado) < 1e-9 * max(1, esperado), f"n = {n}: esperaba {esperado}, obtuve {r}"
+`} solution={`def wmc_circuito(nodos, raiz, w, variables):
+    """WMC de un d-DNNF no necesariamente suave, sobre el conjunto 'variables'."""
+    val, vs = [], []
+    libre = lambda faltan: _producto(w[v] + w[-v] for v in faltan)
+    for n in nodos[: raiz + 1]:
+        if n[0] == "lit":
+            val.append(w[n[1]])
+            vs.append(frozenset([abs(n[1])]))
+        elif n[0] == "const":
+            val.append(float(n[1]))
+            vs.append(frozenset())
+        elif n[0] == "and":
+            val.append(_producto(val[h] for h in n[1]))
+            vs.append(frozenset().union(*(vs[h] for h in n[1])))
+        else:
+            todas = frozenset().union(*(vs[h] for h in n[1]))
+            val.append(sum(val[h] * libre(todas - vs[h]) for h in n[1]))
+            vs.append(todas)
+    return val[raiz] * libre(set(variables) - vs[raiz])
+
+def _producto(xs):
+    p = 1.0
+    for x in xs:
+        p *= x
+    return p`} hints={["Traverse nodes in order: their children have smaller indices, so their value and variable set are already available.", String.raw`In an OR, multiply each child's value by $\prod (w(v) + w(\neg v))$ over the OR variables that child does not mention: this smooths without building nodes.`, "Finally, multiply by the factor for variables in `variables` which the root does not mention. A constant 1 mentions none."]} />
+
+<Quiz id="propiedades-circuito" title="Requirements for bottom-up evaluation" difficulty={2} question="You evaluate an NNF circuit bottom-up, with each literal's weight at the leaves, products at ANDs and sums at ORs, and want the root to be WMC over all variables **for arbitrary weights**. What properties are needed if evaluation makes no corrections?" options={["Decomposability: children of each AND share no variables.", "Determinism: children of each OR are pairwise incompatible.", "Smoothness: children of each OR mention the same variables, and the root mentions them all.", "The circuit must be an OBDD.", "The formula must be monotone."]} answer={[0, 1, 2]} optionNotes={["Necessary. Without it, the product treats factors sharing variables as independent: in the interactive cut circuit the root gives 0.3116 instead of 0.326.", "Necessary. Without it, the sum counts models satisfying multiple children repeatedly: proof DNF gives 0.41.", String.raw`Necessary with arbitrary weights: a child missing $x$ lacks the factor $w(x) + w(\neg x)$. With probability weights this factor is 1 and can be omitted unless evidence sets a weight to zero.`, "Sufficient but not necessary: an OBDD (completed with nodes for skipped variables) is an sd-DNNF, but a general d-DNNF may be exponentially smaller.", "Irrelevant: the theorem says nothing about monotonicity. Interactive formulas are monotone for convenience, while the coding exercise uses arbitrary functions."]} explanation="Each property protects a step of the inductive proof: products at ANDs, sums at ORs and sums over the same variable space." />
+
+<NumericExercise id="problog-condicional" title="Conditioning on an effect" difficulty={2} question="Using the interactive ProbLog program but with probabilities $0.8$ for `entrada(web)`, $0.5$ for `salto(web,app)`, $0.3$ for `salto(web,db)` and $0.9$ for `salto(app,db)`, calculate the probability that the direct hop existed, $P(\text{salto(web,db)} \given \text{comp(db)})$. This is a forensic question: the database fell; did they enter by the direct path?" answer={0.4878048780487805} rtol={2e-3} hints={[String.raw`Calculate $P(\text{comp(db)})$ and $P(\text{salto(web,db)} \wedge \text{comp(db)})$ separately.`, "If the direct hop exists, what else must happen for the database to fall?"]} solution="$P(\text{db}) = 0.8\,(0.3 + 0.7 \cdot 0.5 \cdot 0.9) = 0.8 \cdot 0.615 = 0.492$. If the direct hop exists, the database falls as soon as the web falls: $P(\text{salto(web,db)} \wedge \text{db}) = 0.3 \cdot 0.8 = 0.24$. The ratio is $0.24/0.492 \approx 0.4878$, versus prior $0.3$. Observing the effect raises the probability of each cause that explains it." commonMistakes={{ "0.3": "That is the unconditional probability of the fact: evidence that the database fell increases it.", "0.24": String.raw`That is the joint probability $P(\text{salto(web,db)} \wedge \text{comp(db)})$; divide by $P(\text{comp(db)})$.`, "0.4": String.raw`You divided $0.24$ by $0.6$, the sum of the two proofs ($0.24 + 0.36$), instead of $P(\text{comp(db)}) = 0.492$: worlds with both paths are counted twice.`, "0.6097560976": String.raw`You calculated $0.3/0.492$, forgetting the direct hop works only if the web also falls ($0.8$).` }} />
+
+<NumericExercise id="mln-mundo" title="Markov logic network weights" difficulty={2} question="A Markov logic network has one formula, $\mathit{Fuma}(x) \Rightarrow \mathit{Cancer}(x)$, of weight $w = 1.5$, and one person. What is the probability of the world in which that person smokes and does not have cancer?" answer={0.069227784501931} rtol={2e-3} hints={["There are four worlds. In how many is the formula true?", String.raw`Each world has weight $\exp(w \cdot n(\omega))$; normalize by the sum $Z$.`]} solution="The implication is false only in world $\mathit{Fuma} \wedge \neg\mathit{Cancer}$, with weight $e^0 = 1$; the other three weigh $e^{1.5} \approx 4.4817$. $Z = 3e^{1.5} + 1 \approx 14.445$ and the requested probability is $1/Z \approx 0.0692$. Note that $P(\mathit{Cancer} \given \mathit{Fuma}) = e^{1.5}/(e^{1.5} + 1) = \sigma(1.5) \approx 0.818$: the weight is the logarithm of the odds added by the formula." commonMistakes={{ "0.25": "You assumed all four worlds equally likely: the formula's weight makes the three worlds satisfying it more likely.", "0.1824255238": String.raw`That is $1 - \sigma(1.5) = P(\neg\mathit{Cancer} \given \mathit{Fuma})$, a conditional probability, not the world's probability.`, "0.2231301601": "You took $e^{-1.5}$ as a probability: it still needs normalization by $Z$.", "0.0743767": "You normalized with $Z = 3e^{1.5}$, forgetting the world that violates the formula, with weight $e^0 = 1$." }} />
+
+## Summary
+
+<KeyIdea>Reasoning with uncertainty over rules is counting: a query's probability is the mass of worlds where it holds, calculated as a ratio of weighted model counts with the same machinery as SAT solvers.</KeyIdea>
+
+- MYCIN **certainty factors** are modular and therefore incoherent: parallel combination is equivalent to multiplying likelihood ratios (Heckerman), which is correct only when evidence is conditionally independent given the hypothesis and its negation. Correlated evidence is counted repeatedly.
+- **Dempster-Shafer** represents ignorance with masses on sets and bounds each hypothesis between belief and plausibility, but its rule conditions on source compatibility: with high conflict (Zadeh, $K = 0.9999$), the result represents neither source. **Fuzzy logic** models vagueness, not uncertainty, and cannot be probability because it is truth-functional.
+- **Possible-worlds semantics** puts a distribution over models of a theory; with independent probabilistic facts and deterministic rules, exceptions are worlds and reasoning from effect to cause follows from conditioning.
+- **#SAT** is #P-complete; DPLL with propagation, components and caching counts in practice, and with weights computes **WMC**: $P(q \given e) = \mathrm{WMC}(\Delta \wedge q \wedge e)/\mathrm{WMC}(\Delta \wedge e)$.
+- The counter trace is a **d-DNNF** circuit; in a decomposable, deterministic and smooth circuit, WMC is evaluated in linear time, and compiling once supports many queries. Without determinism models are counted repeatedly, as when adding proofs.
+- **ProbLog** defines probability through Sato's distribution semantics and computes it by instantiating what is relevant, converting to a formula (taking care with positive cycles, where Clark completion fails), compiling and counting; it also learns probabilities from partial data using EM. **Markov logic networks** are its undirected counterpart, with $Z = \mathrm{WMC}(\Delta)$.

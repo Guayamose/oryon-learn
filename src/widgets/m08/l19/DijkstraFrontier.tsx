@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Select, Toggle, Slider, Readout, Legend, Player, useStepper, RichText, useWidth, useNarrow, VIZ } from '@/widgets/kit';
 import GraphSvg, { type EdgeVis, type NodeVis } from './GraphSvg';
@@ -14,7 +15,8 @@ type Heap = 'indexed' | 'lazy';
 
 const S = 0;
 
-export default function DijkstraFrontier() {
+export default function DijkstraFrontier({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [presetKey, setPresetKey] = useState<string>('pos');
   const [ws, setWs] = useState<number[]>(() => DIJ_PRESETS.pos.graph.edges.map((e) => e.w));
   const [sel, setSel] = useState(-1);
@@ -27,7 +29,7 @@ export default function DijkstraFrontier() {
   const edges: GEdge[] = useMemo(() => base.edges.map((e, k) => ({ ...e, w: ws[k] ?? e.w })), [base, ws]);
   const n = base.names.length;
   const truth = useMemo(() => trueDistances(n, edges, S), [n, edges]);
-  const frames = useMemo(() => dijkstraFrames(n, edges, S, base.names, { lazy: heapKind === 'lazy', reopen }, truth), [n, edges, base.names, heapKind, reopen, truth]);
+  const frames = useMemo(() => dijkstraFrames(n, edges, S, base.names, { lazy: heapKind === 'lazy', reopen }, truth, locale), [n, edges, base.names, heapKind, reopen, truth, locale]);
   const stepper = useStepper(frames.length, { interval: 1100 });
   const s = Math.min(stepper.step, frames.length - 1);
   const f = frames[s];
@@ -111,12 +113,12 @@ export default function DijkstraFrontier() {
     const bad = base.names.filter((_, v) => f.d[v] !== truth[v]);
     if (f.kind === 'done') {
       explain += bad.length === 0
-        ? ' Todas las distancias coinciden con las reales: la respuesta es correcta.'
+        ? (en ? " All distances match the true distances. The result is correct." : ' Todas las distancias coinciden con las reales: la respuesta es correcta.')
         : ` **Respuesta incorrecta** en ${bad.join(', ')}: ${bad.map((nm) => `${nm} sale ${fd(f.d[base.names.indexOf(nm)])} y la real es ${fd(truth[base.names.indexOf(nm)])}`).join('; ')}.`;
     }
   }
 
-  const stateOf = (v: number) => (f.fixed[v] ? 'fijado' : f.heap.some((h) => h.v === v && !h.stale) ? 'frontera' : '·');
+  const stateOf = (v: number) => (f.fixed[v] ? (en ? "settled" : 'fijado') : f.heap.some((h) => h.v === v && !h.stale) ? (en ? "frontier" : 'frontera') : '·');
   const cell: CSSProperties = { padding: '0.22rem 0.4rem', textAlign: 'center', borderBottom: '1px solid var(--viz-grid)', fontVariantNumeric: 'tabular-nums' };
   const head: CSSProperties = { ...cell, fontWeight: 700, color: 'var(--ink)' };
   const lab: CSSProperties = { ...cell, textAlign: 'left', color: 'var(--ink-3)', fontSize: '0.74rem', whiteSpace: 'nowrap' };
@@ -124,26 +126,26 @@ export default function DijkstraFrontier() {
   const selEdge = sel >= 0 ? edges[sel] : null;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Pulsa una arista para editar su peso con el deslizador. Prueba el grafo con un peso negativo y reprodúcelo: busca el paso en que un vértice fijado recibe una distancia menor. Después activa la reapertura."
+      hint={en ? "Select an edge to edit its weight with the slider. Play the graph with a negative weight and find the step at which a settled vertex receives a shorter distance. Then enable reopening." : "Pulsa una arista para editar su peso con el deslizador. Prueba el grafo con un peso negativo y reprodúcelo: busca el paso en que un vértice fijado recibe una distancia menor. Después activa la reapertura."}
       controls={
         <>
-          <Select label="Grafo" value={presetKey} onChange={loadPreset} options={Object.entries(DIJ_PRESETS).map(([value, p]) => ({ value, label: p.label }))} />
+          <Select label={en ? "Graph" : "Grafo"} value={presetKey} onChange={loadPreset} options={Object.entries(DIJ_PRESETS).map(([value, p]) => ({ value, label: en ? ({ pos: 'Positive weights', neg: 'One negative weight (b→a)', cyc: 'One negative cycle (b→d→b)' } as Record<string, string>)[value] : p.label }))} />
           <Segmented<Heap>
-            label="Montículo"
+            label={en ? "Heap" : "Montículo"}
             value={heapKind}
             onChange={(v) => {
               setHeapKind(v);
               rewind();
             }}
             options={[
-              { value: 'indexed', label: 'Indexado' },
-              { value: 'lazy', label: 'Perezoso' },
+              { value: 'indexed', label: (en ? "Indexed" : 'Indexado') },
+              { value: 'lazy', label: (en ? "Lazy" : 'Perezoso') },
             ]}
           />
           <Toggle
-            label="Reabrir vértices fijados"
+            label={en ? "Reopen settled vertices" : "Reabrir vértices fijados"}
             checked={reopen}
             onChange={(c) => {
               setReopen(c);
@@ -151,7 +153,7 @@ export default function DijkstraFrontier() {
             }}
           />
           <Slider
-            label={selEdge ? `Peso de ${base.names[selEdge.u]}→${base.names[selEdge.v]}` : 'Peso (elige una arista)'}
+            label={selEdge ? (en ? `Weight of ${base.names[selEdge.u]}→${base.names[selEdge.v]}` : `Peso de ${base.names[selEdge.u]}→${base.names[selEdge.v]}`) : (en ? "Weight (select an edge)" : 'Peso (elige una arista)')}
             value={selEdge ? selEdge.w : 0}
             min={-6}
             max={12}
@@ -164,16 +166,16 @@ export default function DijkstraFrontier() {
       }
       readouts={
         <>
-          <Readout label="Extracciones" value={String(f.pops)} emphasis />
-          <Readout label="Entradas obsoletas" value={String(f.stales)} />
-          <Readout label="Aristas relajadas" value={String(f.relaxations)} />
-          <Readout label="Fijados con distancia errónea" value={String(f.wrong)} color={f.wrong > 0 ? VIZ(8) : VIZ(3)} />
-          <Readout label="Invariante" value={firstBroken >= 0 && s >= firstBroken ? `roto en el paso ${firstBroken}` : 'se cumple'} color={firstBroken >= 0 && s >= firstBroken ? VIZ(8) : VIZ(3)} />
+          <Readout label={en ? "Extractions" : "Extracciones"} value={String(f.pops)} emphasis />
+          <Readout label={en ? "Stale entries" : "Entradas obsoletas"} value={String(f.stales)} />
+          <Readout label={en ? "Relaxed edges" : "Aristas relajadas"} value={String(f.relaxations)} />
+          <Readout label={en ? "Settled with incorrect distance" : "Fijados con distancia errónea"} value={String(f.wrong)} color={f.wrong > 0 ? VIZ(8) : VIZ(3)} />
+          <Readout label={en ? "Invariant" : "Invariante"} value={firstBroken >= 0 && s >= firstBroken ? (en ? `broken at step ${firstBroken}` : `roto en el paso ${firstBroken}`) : (en ? "holds" : 'se cumple')} color={firstBroken >= 0 && s >= firstBroken ? VIZ(8) : VIZ(3)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <GraphSvg
+        <GraphSvg locale={locale}
           width={w}
           height={H}
           pos={base.pos}
@@ -183,20 +185,20 @@ export default function DijkstraFrontier() {
           selected={sel}
           onSelect={(k) => setSel(k === sel ? -1 : k)}
           narrow={narrow}
-          ariaLabel="Grafo ponderado dirigido con la ejecución paso a paso de Dijkstra: vértices fijados, frontera y distancias tentativas"
+          ariaLabel={en ? "Weighted directed graph with step-by-step Dijkstra execution showing settled vertices, the frontier, and tentative distances" : "Grafo ponderado dirigido con la ejecución paso a paso de Dijkstra: vértices fijados, frontera y distancias tentativas"}
         />
         <Legend
           items={[
-            { label: 'fijado', color: VIZ(1), kind: 'area' },
-            { label: 'en el montículo (frontera)', color: VIZ(4), kind: 'area' },
-            { label: 'fijado con distancia errónea', color: VIZ(8), kind: 'area' },
-            { label: 'árbol de predecesores', color: VIZ(1), kind: 'line' },
-            { label: 'arista que se relaja', color: VIZ(2), kind: 'line' },
+            { label: (en ? "settled" : 'fijado'), color: VIZ(1), kind: 'area' },
+            { label: (en ? "in the heap (frontier)" : 'en el montículo (frontera)'), color: VIZ(4), kind: 'area' },
+            { label: (en ? "settled at the wrong distance" : 'fijado con distancia errónea'), color: VIZ(8), kind: 'area' },
+            { label: (en ? "predecessor tree" : 'árbol de predecesores'), color: VIZ(1), kind: 'line' },
+            { label: (en ? "edge being relaxed" : 'arista que se relaja'), color: VIZ(2), kind: 'line' },
           ]}
         />
         <div style={{ margin: '0.55rem 0 0.35rem', display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', minWidth: 0 }}>
-          <span style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>Montículo (menor clave primero):</span>
-          {f.heap.length === 0 && <span style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>vacío</span>}
+          <span style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>{en ? "Heap (lowest key first):" : "Montículo (menor clave primero):"}</span>
+          {f.heap.length === 0 && <span style={{ font: '0.8rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? "empty" : "vacío"}</span>}
           {f.heap.map((h, i) => (
             <span
               key={`${h.v}-${h.key}-${i}`}
@@ -209,7 +211,7 @@ export default function DijkstraFrontier() {
                 color: h.stale ? 'var(--ink-3)' : 'var(--ink)',
                 textDecoration: h.stale ? 'line-through' : 'none',
               }}
-              title={h.stale ? 'entrada obsoleta: se descartará al extraerla' : undefined}
+              title={h.stale ? (en ? "stale entry: discarded when extracted" : 'entrada obsoleta: se descartará al extraerla') : undefined}
             >
               {base.names[h.v]}:{fd(h.key)}
             </span>
@@ -229,7 +231,7 @@ export default function DijkstraFrontier() {
             </thead>
             <tbody>
               <tr>
-                <td style={lab}>d tentativa</td>
+                <td style={lab}>{en ? "tentative d" : "d tentativa"}</td>
                 {base.names.map((nm, v) => (
                   <td key={nm} style={{ ...cell, fontWeight: 700, color: f.fixed[v] && f.d[v] !== truth[v] ? VIZ(8) : 'var(--ink)' }}>
                     {fd(f.d[v])}
@@ -237,7 +239,7 @@ export default function DijkstraFrontier() {
                 ))}
               </tr>
               <tr>
-                <td style={lab}>estado</td>
+                <td style={lab}>{en ? "state" : "estado"}</td>
                 {base.names.map((nm, v) => (
                   <td key={nm} style={{ ...cell, color: 'var(--ink-2)' }}>
                     {stateOf(v)}
@@ -245,7 +247,7 @@ export default function DijkstraFrontier() {
                 ))}
               </tr>
               <tr>
-                <td style={lab}>distancia real</td>
+                <td style={lab}>{en ? "true distance" : "distancia real"}</td>
                 {base.names.map((nm, v) => (
                   <td key={nm} style={{ ...cell, color: 'var(--ink-2)' }}>
                     {fd(truth[v])}
@@ -256,11 +258,11 @@ export default function DijkstraFrontier() {
           </table>
         </div>
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => `paso ${Math.min(k, frames.length - 1)} / ${frames.length - 1}`} />
+          <Player locale={locale} stepper={stepper} label={(k) => (en ? `step ${Math.min(k, frames.length - 1)} / ${frames.length - 1}` : `paso ${Math.min(k, frames.length - 1)} / ${frames.length - 1}`)} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '4.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={explain} />
-          {hasNeg && f.kind === 'init' && !reopen && <span style={{ color: 'var(--ink-3)' }}> Hay pesos negativos: el invariante de Dijkstra ya no está garantizado.</span>}
+          {hasNeg && f.kind === 'init' && !reopen && <span style={{ color: 'var(--ink-3)' }}>{en ? " Negative weights remove the guarantee that Dijkstra’s invariant holds." : " Hay pesos negativos: el invariante de Dijkstra ya no está garantizado."}</span>}
         </div>
       </div>
     </Widget>

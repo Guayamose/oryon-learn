@@ -78,7 +78,36 @@ const MSG: Partial<Record<Key, Partial<Record<Scales, string>>>> = {
   },
 };
 
-export default function LogScaleReveal() {
+const LABEL_EN: Record<Key, string> = { pow: 'power law', floor: 'power law with floor', geo: 'geometric convergence', spike: 'early spike', late: 'late instability' };
+const MSG_EN: Partial<Record<Key, Partial<Record<Scales, string>>>> = {
+  pow: {
+    linlin: String.raw`From $t \approx 2000$ it looks stalled. It is not: every tenfold increase in $t$ divides loss by $\sqrt{10} \approx 3.2$.`,
+    loglog: String.raw`A straight line on log-log axes is a power law: $\log L = \log a - \alpha \log t$. Its slope is the exponent, $-\alpha = -0.5$.`,
+    linlog: 'It curves on semilog axes: decreasing, but more slowly than any exponential.',
+  },
+  floor: {
+    loglog: String.raw`It bends toward a horizontal asymptote: floor $L_\infty$ cannot be reduced by more steps. Enable “Subtract floor”: $L - L_\infty$ becomes straight again.`,
+    linlin: 'On linear axes it differs from the pure power law mainly in final height.',
+  },
+  geo: {
+    linlog: String.raw`A straight semilog line is geometric convergence: $L_t = L_0\,\rho^{t}$ with slope $\log_{10}\rho$ per step. This is gradient descent's “linear” convergence on a strongly convex problem.`,
+    loglog: String.raw`It plunges on log-log axes: it decays faster than any power of $t$.`,
+    linlin: 'On linear axes it resembles the power law: both decrease and flatten.',
+  },
+  spike: {
+    linlin: String.raw`The spike occurs at steps 5–30, but occupies the first 0.3% of the axis and exceeds the fixed $y$ limit.`,
+    loglin: String.raw`A logarithmic $x$ axis gives steps 1–10 the same space as 1000–10,000: an early loss spike appears, typical of a learning rate without warmup.`,
+    loglog: 'The spike multiplies loss by 30 for a few steps, then the curve recovers: invisible on linear axes, obvious here.',
+  },
+  late: {
+    linlin: String.raw`It seems best, near zero at the end. But on linear $y$ values from 0.01 to 0.1 occupy only a few pixels.`,
+    linlog: String.raw`From $t = 3000$ loss grows exponentially: training begins to diverge. On linear axes it looked flat at zero.`,
+    loglog: String.raw`The line of slope $-0.75$ breaks at $t = 3000$ and rises: training is becoming unstable.`,
+  },
+};
+
+export default function LogScaleReveal({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [scales, setScales] = useState<Scales>('linlin');
   const [focus, setFocus] = useState<Key>('late');
   const [sub, setSub] = useState(false);
@@ -127,7 +156,8 @@ export default function LogScaleReveal() {
     setCursor(Math.round(Math.min(9990, Math.max(1.5, tt)) * 10) / 10);
   };
 
-  const msg = MSG[focus]?.[scales] ?? (scales === 'linlin' ? 'Prueba las otras escalas: ¿cuál convierte esta curva en una recta?' : 'Esta combinación de escalas no endereza la curva destacada. Prueba otra.');
+  const messages = en ? MSG_EN : MSG;
+  const msg = messages[focus]?.[scales] ?? (scales === 'linlin' ? (en ? 'Try the other scales: which makes this curve straight?' : 'Prueba las otras escalas: ¿cuál convierte esta curva en una recta?') : (en ? 'These scales do not straighten the highlighted curve. Try another.' : 'Esta combinación de escalas no endereza la curva destacada. Prueba otra.'));
   const pt = [X(t), Y(Math.max(val(focus, DEF[focus].f(t)), 1e-12))];
 
   const txt = { fill: 'var(--ink-2)', fontSize: 12, fontWeight: 600, fontFamily: 'var(--font-sans)' } as const;
@@ -140,31 +170,31 @@ export default function LogScaleReveal() {
         setSub(false);
         setCursor(6000);
       }}
-      hint="Cambia las escalas y elige la curva destacada. Mueve el puntero sobre el gráfico para leer las pendientes locales."
+      hint={en ? 'Change scales and select a highlighted curve. Move the pointer over the chart to read local slopes.' : 'Cambia las escalas y elige la curva destacada. Mueve el puntero sobre el gráfico para leer las pendientes locales.'}
       controls={
         <>
           <Segmented
-            label="Escalas ($x$, $y$)"
+            label={en ? 'Scales ($x$, $y$)' : 'Escalas ($x$, $y$)'}
             value={scales}
             onChange={setScales}
             options={[
-              { value: 'linlin', label: 'lineal' },
+              { value: 'linlin', label: en ? 'linear' : 'lineal' },
               { value: 'linlog', label: 'log $y$' },
               { value: 'loglin', label: 'log $x$' },
               { value: 'loglog', label: 'log-log' },
             ]}
           />
-          <Select label="Curva destacada" value={focus} onChange={setFocus} options={KEYS.map((k) => ({ value: k, label: DEF[k].label }))} />
-          <Toggle label={`Restar el suelo L∞ = ${FLOOR}`} checked={sub} onChange={setSub} />
+          <Select label={en ? 'Highlighted curve' : 'Curva destacada'} value={focus} onChange={setFocus} options={KEYS.map((k) => ({ value: k, label: en ? LABEL_EN[k] : DEF[k].label }))} />
+          <Toggle label={en ? `Subtract floor L∞ = ${FLOOR}` : `Restar el suelo L∞ = ${FLOOR}`} checked={sub} onChange={setSub} />
         </>
       }
       readouts={
         <>
-          <Readout label="Paso $t$" value={compact(t)} />
-          <Readout label="Pérdida en $t$" value={compact(L, 3)} color={DEF[focus].color} />
-          <Readout label="Pendiente log-log $\frac{d \log L}{d \log t}$" value={num(slopeLogLog, 2)} emphasis={scales === 'loglog'} />
-          <Readout label="Pendiente semilog ($\log_{10} L$ por 1000 pasos)" value={num(slopeSemi, 3)} emphasis={scales === 'linlog'} />
-          <Callout tone={MSG[focus]?.[scales] ? 'good' : 'info'}>
+          <Readout label={en ? 'Step $t$' : 'Paso $t$'} value={compact(t)} />
+          <Readout label={en ? 'Loss at $t$' : 'Pérdida en $t$'} value={compact(L, 3)} color={DEF[focus].color} />
+          <Readout label={en ? String.raw`Log-log slope $\frac{d \log L}{d \log t}$` : String.raw`Pendiente log-log $\frac{d \log L}{d \log t}$`} value={num(slopeLogLog, 2)} emphasis={scales === 'loglog'} />
+          <Readout label={en ? String.raw`Semilog slope ($\log_{10} L$ per 1000 steps)` : String.raw`Pendiente semilog ($\log_{10} L$ por 1000 pasos)`} value={num(slopeSemi, 3)} emphasis={scales === 'linlog'} />
+          <Callout tone={messages[focus]?.[scales] ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
         </>
@@ -178,7 +208,7 @@ export default function LogScaleReveal() {
           viewBox={`0 0 ${W} ${H}`}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-y' }}
           role="img"
-          aria-label="Cinco curvas de pérdida en la escala elegida"
+          aria-label={en ? 'Five loss curves on the selected scale' : 'Cinco curvas de pérdida en la escala elegida'}
           onPointerMove={onMove}
           onPointerDown={onMove}
         >
@@ -187,7 +217,7 @@ export default function LogScaleReveal() {
               <rect x={m.l} y={m.t - 2} width={W - m.l - m.r} height={H - m.t - m.b + 4} />
             </clipPath>
           </defs>
-          <Frame x={X} y={Y} xCount={narrow ? 4 : 6} xLabel="paso t"yLabel={sub ? 'pérdida (curva con suelo: L − L∞)' : 'pérdida'} />
+          <Frame x={X} y={Y} xCount={narrow ? 4 : 6} xLabel={en ? 'step t' : 'paso t'} yLabel={en ? (sub ? 'loss (floor curve: L − L∞)' : 'loss') : (sub ? 'pérdida (curva con suelo: L − L∞)' : 'pérdida')} />
           <g clipPath="url(#lsr-clip)">
             {KEYS.filter((k) => k !== focus).map((k) => (
               <path key={k} d={paths[k]} fill="none" stroke={DEF[k].color} strokeWidth={1.5} opacity={0.45} strokeLinejoin="round" />
@@ -203,7 +233,7 @@ export default function LogScaleReveal() {
           {pt[1] >= m.t && pt[1] <= H - m.b && <circle cx={r2(pt[0])} cy={r2(pt[1])} r={5} fill={DEF[focus].color} stroke="var(--viz-surface)" strokeWidth={1.5} />}
         </svg>
         <div style={{ marginTop: 4 }}>
-          <Legend items={KEYS.map((k) => ({ label: k === 'floor' && sub ? `${DEF[k].label} (menos el suelo)` : DEF[k].label, color: DEF[k].color, kind: 'line' as const }))} />
+          <Legend items={KEYS.map((k) => ({ label: `${en ? LABEL_EN[k] : DEF[k].label}${k === 'floor' && sub ? (en ? ' (minus floor)' : ' (menos el suelo)') : ''}`, color: DEF[k].color, kind: 'line' as const }))} />
         </div>
       </div>
     </Widget>

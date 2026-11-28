@@ -1,0 +1,881 @@
+---
+lesson: m06-l26
+status: completa
+summary: "Unify modern optimizers under a classical idea: steepest descent in a chosen norm. The ℓ∞ norm gives sign descent (signSGD, Lion), the Fisher metric gives natural gradient, and spectral norm on weight matrices gives Muon’s orthogonalized update, computed with Newton–Schulz iterations."
+objectives:
+  - "Derive steepest-descent steps for an arbitrary norm using its dual norm."
+  - "Obtain signSGD as ℓ∞ steepest descent and analyze Lion as the sign of interpolated momentum."
+  - "Derive natural gradient as steepest descent in the Fisher metric (local quadratic KL approximation) and explain reparameterization invariance."
+  - "Derive orthogonalized UVᵀ as spectral-norm steepest descent and implement Newton–Schulz without an SVD."
+  - "Implement Muon for hidden network matrices and explain its combination with AdamW for embeddings, biases and output."
+---
+
+import NormBallSteepest from '@/widgets/m06/l26/NormBallSteepest';
+import NewtonSchulzSpectrum from '@/widgets/m06/l26/NewtonSchulzSpectrum';
+import NaturalGradientReparam from '@/widgets/m06/l26/NaturalGradientReparam';
+import UpdateSpectrum from '@/widgets/m06/l26/UpdateSpectrum';
+
+## Motivation: the same algorithm with a different measure
+
+Recent optimizers have very different names and formulas: signSGD, Lion, natural gradient and K-FAC, Shampoo, Muon. Read separately they look like a bag of tricks. This lesson argues a more economical thesis, stated clearly by Bernstein and Newhouse (2024) in “Old Optimizer, New Norm”: **almost all are the same algorithm, steepest descent, using a different norm to measure step size**.
+
+The idea is old (Boyd and Vandenberghe devote section 9.4 to it) and begins with an observation hidden by <Ref to="m06.gradient-descent">gradient descent</Ref>. Calling $-\grad f$ “the steepest descent direction” presupposes a way to compare equal-size steps, namely Euclidean norm. Measure steps differently and the steepest direction changes. There is no reason Euclidean norm must be the right one:
+
+- **Coordinates at different scales.** If one parameter is a rate from 0 to 1 and another a bias around 100, a Euclidean-length 0.1 step means different things for each. Measuring coordinates separately ($\ell_\infty$) leads to gradient sign, then Adam and Lion.
+- **Parameters describing distributions.** If $\theta$ parameterizes a probabilistic model, what matters is not how far $\theta$ moves but how much the distribution changes. Measuring with Kullback–Leibler divergence leads to natural gradient.
+- **Matrices acting on vectors.** A linear layer $\vb{y} = \mat{W}\vb{x}$ is not a vector of $d_{\text{out}} d_{\text{in}}$ unrelated numbers: it is an operator. What matters about change $\Delta\mat{W}$ is how much it can change the output, measured by the <Ref to="m02.operator-norm">operator norm</Ref>. This leads to Muon's orthogonalized update $\mat{U}\mat{V}\T$.
+
+That is the lesson's program: a general theorem, three norms and three optimizers, with proofs, from-scratch implementations and honest evidence of when they work.
+
+## Steepest descent for any norm
+
+Let $f: \R^n \to \R$ be differentiable, $\vb{g} = \grad f(\vb{x})$, and $\norm{\cdot}$ any norm on $\R^n$. Near $\vb{x}$, $f(\vb{x} + \vb{d}) \approx f(\vb{x}) + \inner{\vb{g}}{\vb{d}}$. “Which unit-size step most reduces the linear model?” is an optimization problem cleanly answered by <Ref to="m02.dual-norm">dual norm</Ref> $\norm{\vb{g}}_* = \max_{\norm{\vb{d}} \le 1}\inner{\vb{g}}{\vb{d}}$.
+
+<Definition title="Steepest descent with respect to a norm">
+The **normalized steepest-descent direction** at $\vb{x}$ with respect to $\norm{\cdot}$ is any
+
+$$
+\vb{d}^\star \in \argmin_{\norm{\vb{d}} \le 1}\ \inner{\vb{g}}{\vb{d}}, \qquad \text{con valor}\quad \inner{\vb{g}}{\vb{d}^\star} = -\norm{\vb{g}}_*.
+$$
+
+The **steepest-descent step** at rate $\eta > 0$ minimizes the linear model plus a quadratic penalty in that norm,
+
+$$
+\Delta\vb{x} = \argmin_{\vb{d}}\Big(\inner{\vb{g}}{\vb{d}} + \frac{1}{2\eta}\norm{\vb{d}}^2\Big) = \eta\,\norm{\vb{g}}_*\,\vb{d}^\star,
+$$
+
+and method $\vb{x}_{t+1} = \vb{x}_t + \Delta\vb{x}_t$ is <Concept id="m06.steepest-descent-norm">steepest descent with respect to a norm</Concept>.
+</Definition>
+
+Verify the second equality by separating size and direction. Write $\vb{d} = c\,\vb{u}$ with $c \ge 0$ and $\norm{\vb{u}} = 1$. For fixed $c$ the best $\vb{u}$ is $\vb{d}^\star$ and the objective is $-c\norm{\vb{g}}_* + c^2/(2\eta)$, a parabola in $c$ minimized at $c = \eta\norm{\vb{g}}_*$. The versions differ: normalized steps have fixed size $\eta$ (gradient magnitude does not matter), while unnormalized steps scale by $\norm{\vb{g}}_*$. Modern optimizers usually use the normalized version, with rate and momentum controlling size. The minimizer set is always nonempty (a linear function on a compact set) and, if $\vb{g} \ne \vb{0}$, is a face of the unit ball: a point if strictly convex in that direction, otherwise an edge or whole face.
+
+The chosen norm's version of the <Ref to="m06.descent-lemma">descent lemma</Ref> explains why this step.
+
+<Theorem title="Descent guarantee in a general norm">
+Suppose $\grad f$ is $L$-Lipschitz from $(\R^n, \norm{\cdot})$ to $(\R^n, \norm{\cdot}_*)$: $\norm{\grad f(\vb{y}) - \grad f(\vb{x})}_* \le L\norm{\vb{y} - \vb{x}}$. Then the steepest-descent step with $\eta = 1/L$ satisfies
+
+$$
+f(\vb{x} + \Delta\vb{x}) \le f(\vb{x}) - \frac{\norm{\grad f(\vb{x})}_*^2}{2L},
+$$
+
+and if $f$ is bounded below, after $T$ steps from $\vb{x}_0$, $\displaystyle\min_{t < T}\norm{\grad f(\vb{x}_t)}_*^2 \le \frac{2L\,(f(\vb{x}_0) - \inf f)}{T}$.
+</Theorem>
+
+<Proof>
+By the fundamental theorem of calculus, $f(\vb{x} + \vb{d}) - f(\vb{x}) - \inner{\grad f(\vb{x})}{\vb{d}} = \int_0^1 \inner{\grad f(\vb{x} + s\vb{d}) - \grad f(\vb{x})}{\vb{d}}\dd s$. Inequality $\inner{\vb{a}}{\vb{b}} \le \norm{\vb{a}}_*\norm{\vb{b}}$ (the dual-norm definition) and the assumption bound the integrand by $L s\norm{\vb{d}}^2$, so
+
+$$
+f(\vb{x} + \vb{d}) \le f(\vb{x}) + \inner{\vb{g}}{\vb{d}} + \frac{L}{2}\norm{\vb{d}}^2.
+$$
+
+The right side is exactly the definition's objective with $\eta = 1/L$; its minimum occurs at $\Delta\vb{x}$ and equals $-\eta\norm{\vb{g}}_*^2 + \eta\norm{\vb{g}}_*^2/2 = -\norm{\vb{g}}_*^2/(2L)$. Summing from $t = 0$ to $T - 1$ telescopes to $\sum_t\norm{\grad f(\vb{x}_t)}_*^2 \le 2L(f(\vb{x}_0) - \inf f)$, and the minimum is at most the mean.
+</Proof>
+
+The theorem identifies what makes a method good: the ratio of its gain $\norm{\vb{g}}_*^2$ to its cost, constant $L$ measured **in the same norm**. Choosing a norm chooses pair $(\norm{\cdot}, L)$. A norm suited to the problem's geometry gives small $L$ and steps long where possible, short where necessary. The same idea applied to a trust region rather than linear model underlies <Ref to="m06.newton-method">Newton's method</Ref> and <Ref to="m06.mirror-descent">mirror descent</Ref>, which replaces norm by <Ref to="m06.bregman-divergence">Bregman divergence</Ref>.
+
+### A catalog of norms
+
+| Step norm | Dual norm | Direction $\vb{d}^\star$ | Resulting method |
+|---|---|---|---|
+| $\norm{\vb{d}}_2$ | $\norm{\vb{g}}_2$ | $-\vb{g}/\norm{\vb{g}}_2$ | gradient descent |
+| $\norm{\vb{d}}_\infty$ | $\norm{\vb{g}}_1$ | $-\operatorname{sign}(\vb{g})$ | sign descent (signSGD, Lion, Adam without averages) |
+| $\norm{\vb{d}}_1$ | $\norm{\vb{g}}_\infty$ | $-\operatorname{sign}(g_i)\,\vb{e}_i$, $i = \argmax_j\abs{g_j}$ | greedy <Ref to="m06.coordinate-descent">coordinate</Ref> descent (Gauss–Southwell rule) |
+| $\sqrt{\vb{d}\T\mat{P}\vb{d}}$, $\mat{P} \succ 0$ | $\sqrt{\vb{g}\T\mat{P}\inv\vb{g}}$ | $-\mat{P}\inv\vb{g}/\norm{\vb{g}}_{\mat{P}\inv}$ | preconditioned gradient; Newton if $\mat{P} = \hess f$ |
+| Fisher metric $\sqrt{\vb{d}\T\mat{F}\vb{d}}$ | $\sqrt{\vb{g}\T\mat{F}\inv\vb{g}}$ | $\propto -\mat{F}\inv\vb{g}$ | natural gradient |
+| spectral $\norm{\mat{D}}_2$ on matrices | nuclear $\norm{\mat{G}}_*$ | $-\mat{U}\mat{V}\T$ | spectral descent (Muon) |
+
+The elliptical row deserves more. With diagonal $\mat{P}$, step $-\mat{P}\inv\vb{g}$ is AdaGrad, RMSProp and Adam's <Ref to="m06.diagonal-preconditioning">diagonal preconditioning</Ref>. With $\mat{P}$ equal to the Hessian, it is Newton's direction. The adaptive-methods lesson's catalog fits in row four; rows five and six are this lesson's focus.
+
+<Figure title="The norm ball determines direction" interactive caption="The colored region is the selected norm's unit ball; dashed lines are level sets of linear model $\inner{\vb{g}}{\vb{d}}$, perpendicular to $\vb{g}$. Optimal direction $\vb{d}^\star$ is the ball point touching the lowest possible level, $\inner{\vb{g}}{\vb{d}} = -\norm{\vb{g}}_*$. With $\ell_\infty$ the optimum jumps between vertices as $\vb{g}$ rotates: only signs matter. With $\ell_1$ the step moves one coordinate; bring $\vb{g}$ near the diagonal to see the whole tied edge. With $\ell_p$, raise $p$ from 1.1 to 12 and watch $\vb{d}^\star$ travel from an axis to the diagonal. With the ellipse the step is no longer parallel to $-\vb{g}$: it is $-\mat{P}\inv\vb{g}$.">
+  <NormBallSteepest locale="en" client:visible />
+</Figure>
+
+Two readings matter. First: **the optimal direction is parallel to $-\vb{g}$ only in Euclidean norm**. In any other norm, the angle between $\vb{d}^\star$ and $-\vb{g}$ can be large: with $\ell_1$ and $\vb{g} = (1, 0.99)$ only the first coordinate moves, nearly $45°$ from $-\vb{g}$, and in dimension $n$ with all $\abs{g_i}$ similar the angle approaches $\arccos(1/\sqrt n)$, almost $90°$. Yet $\vb{d}^\star$ is always a <Ref to="m06.descent-direction">descent direction</Ref>, because $\inner{\vb{g}}{\vb{d}^\star} = -\norm{\vb{g}}_* < 0$. Second: **balls with vertices give “discrete” steps**. In $\ell_\infty$ and $\ell_1$ the optimum lies at vertices, so small gradient changes either do nothing or abruptly change direction. This causes both sign robustness and its noise.
+
+## ℓ∞ and sign descent
+
+In the <Ref to="m06-l21">AdamW lesson</Ref> you proved sign is steepest descent in $\ell_\infty$ and Adam with $\beta_1 = \beta_2 = 0$ is exactly that method. With the general framework in place, the definition is immediate.
+
+<Definition title="Sign descent">
+<Concept id="m06.sign-descent">Sign descent</Concept> is normalized steepest descent in $\ell_\infty$ applied to gradient estimate $\vb{c}_t$:
+
+$$
+\vb{x}_{t+1} = \vb{x}_t - \eta_t\operatorname{sign}(\vb{c}_t),
+$$
+
+with $\operatorname{sign}$ applied coordinatewise. With $\vb{c}_t = \vb{g}_t$, the stochastic gradient, it is **signSGD** (Bernstein et al., 2018); with $\vb{c}_t$ a moving gradient average, **Signum**; with Chen et al.'s (2023) interpolation of two moving averages, **Lion**.
+</Definition>
+
+Three properties distinguish it from gradient descent:
+
+1. **Each coordinate moves exactly $\eta$.** The step depends only on each gradient component's sign, not scale. Tiny-gradient coordinates (deep layers, rare parameters) advance as much as others. This is Adam's invariance to separately rescaling each gradient.
+2. **The geometry follows the axes.** Sign is not rotation-invariant: rotating the problem truly changes the step. The second cell shows sign going from winning to losing merely by rotating the Hessian.
+3. **Sign is a biased nonlinearity.** $\E[\operatorname{sign}(g)] \ne \operatorname{sign}(\E[g])$ in magnitude: for a Gaussian gradient of mean $\mu$ and standard deviation $\sigma$, $\E[\operatorname{sign}(g)] = 2\Phi(\mu/\sigma) - 1$, almost $\operatorname{sign}(\mu)$ at high signal and $\approx 0.8\,\mu/\sigma$ at low signal. With noise, sign **automatically damps** coordinates whose mean gradient is small relative to noise. It also clips extremes: a huge stochastic gradient from an outlier counts as much as a normal one. Thus sign is robust to heavy-tailed noise, as you will measure.
+
+<MarginNote label="1 bit">The original signSGD motivation was communication: in distributed training each worker sends one bit per parameter instead of 32, and the server decides by **majority vote** on signs. Bernstein et al. prove voting preserves convergence under unimodal symmetric noise.</MarginNote>
+
+### Lion: the sign of interpolated momentum
+
+Lion (EvoLved Sign Momentum) was not designed by hand. Chen et al. (2023) found it via symbolic program search over update rules, evaluating candidates on real tasks. The result is surprisingly simple:
+
+$$
+\begin{aligned}
+\vb{c}_t &= \beta_1\vb{m}_{t-1} + (1 - \beta_1)\vb{g}_t, \\
+\vb{x}_t &= \vb{x}_{t-1} - \eta_t\big(\operatorname{sign}(\vb{c}_t) + \lambda\vb{x}_{t-1}\big), \\
+\vb{m}_t &= \beta_2\vb{m}_{t-1} + (1 - \beta_2)\vb{g}_t,
+\end{aligned}
+$$
+
+with default $\beta_1 = 0.9$ and $\beta_2 = 0.99$. There are two moving averages of the same gradient, and the distinction matters. The stored one, $\vb{m}_t$, has long memory ($\beta_2 = 0.99$, about 100 steps); the one used for the step, $\vb{c}_t$, weights the current gradient more ($1 - \beta_1 = 0.1$ versus $0.01$). This resembles <Ref to="m06.stochastic-momentum">Nesterov momentum</Ref>: look a little ahead of the slow average. Term $\lambda\vb{x}_{t-1}$ is decoupled weight decay as in <Ref to="m06.adamw">AdamW</Ref>.
+
+Two practical consequences recommended by the paper. Since all $\operatorname{sign}(\vb{c}_t)$ entries have magnitude 1, Lion's step norm is larger than Adam's at the same rate (Adam's $\abs{\hat m/\sqrt{\hat v}}$ is usually well below 1). Lion's rate is therefore typically 3 to 10 times smaller than AdamW's and decay $\lambda$ 3 to 10 times larger to preserve product $\eta\lambda$. Lion stores one state vector versus Adam's two: real memory savings when optimizer state is a large fraction of total memory.
+
+## Fisher metric and natural gradient
+
+Now parameters describe a distribution. Let $p_\theta$ be a model with $\theta \in \R^n$ and $\Loss(\theta)$ a loss, e.g. mean negative log likelihood. Very different $\theta$ values can yield the same distribution (consider simultaneous rescaling of two ReLU layers), and very close values can yield very different distributions (near $\sigma = 0$ in a Gaussian). Euclidean distance in $\theta$ sees neither. <Ref to="m07.kl-divergence">KL divergence</Ref> does, and its local form is a metric.
+
+If $p_\theta$ is sufficiently regular, the second-order Taylor expansion of KL around $\vb{d} = \vb{0}$ is
+
+$$
+\KL\big(p_\theta \,\|\, p_{\theta + \vb{d}}\big) = \tfrac12\,\vb{d}\T\mat{F}(\theta)\,\vb{d} + \bigO(\norm{\vb{d}}^3), \qquad \mat{F}(\theta) = \E_{x \sim p_\theta}\big[\grad_\theta\log p_\theta(x)\,\grad_\theta\log p_\theta(x)\T\big],
+$$
+
+where $\mat{F}$ is the <Ref to="m05.fisher-information-matrix">Fisher information matrix</Ref>: the zeroth-order term is 0, first order vanishes because the score has zero mean, and KL's Hessian at $\vb{d} = \vb{0}$ is $\mat{F}$ (information theory's <Ref to="m07.kl-fisher-metric">Fisher metric</Ref>). Thus KL measures elliptical norm $\norm{\vb{d}}_{\mat{F}} = \sqrt{\vb{d}\T\mat{F}\vb{d}}$ to second order, and the catalog's fourth row gives the answer.
+
+<Definition title="Natural gradient">
+If $\mat{F}(\theta) \succ 0$, the <Concept id="m06.natural-gradient">natural gradient</Concept> (Amari, 1998) is
+
+$$
+\tilde\grad\Loss(\theta) = \mat{F}(\theta)\inv\grad\Loss(\theta),
+$$
+
+and natural-gradient descent is $\theta_{t+1} = \theta_t - \eta\,\mat{F}(\theta_t)\inv\grad\Loss(\theta_t)$. This is unnormalized steepest descent with respect to norm $\norm{\cdot}_{\mat{F}(\theta_t)}$: equivalently minimize the linear model of $\Loss$ with penalty $\frac{1}{2\eta}\vb{d}\T\mat{F}\vb{d} \approx \frac{1}{\eta}\KL(p_\theta \,\|\, p_{\theta + \vb{d}})$.
+</Definition>
+
+<Ref to="m05.fisher-information">Fisher information</Ref> appears as KL curvature rather than estimator variance. Both views yield the same matrix. For a well-specified model's negative log likelihood, $\mat{F}$ equals the expected Hessian at the optimum, so natural gradient resembles Newton; with exponential-family outputs it equals the generalized <Ref to="m06.gauss-newton">Gauss–Newton</Ref> Hessian (Martens, 2020), positive semidefinite even far from optimum.
+
+### Invariance to reparameterization
+
+Natural gradient became famous because it does not depend on how parameters are written.
+
+<Theorem title="Natural-gradient invariance">
+Let $\theta = \phi(\xi)$ be a differentiable reparameterization with invertible Jacobian $\mat{J} = \partial\theta/\partial\xi$, and $\tilde\Loss(\xi) = \Loss(\phi(\xi))$. Then $\mat{F}_\xi = \mat{J}\T\mat{F}_\theta\mat{J}$ and
+
+$$
+\mat{J}\,\tilde\grad_\xi\tilde\Loss = \tilde\grad_\theta\Loss.
+$$
+
+Consequently continuous flow $\dot\theta = -\tilde\grad_\theta\Loss$ and the image under $\phi$ of flow in $\xi$ are the same distribution curve, and a discrete step in each parameterization gives the same distribution up to error $\bigO(\eta^2)$. Ordinary gradient has none of these properties: $\mat{J}\grad_\xi\tilde\Loss = \mat{J}\mat{J}\T\grad_\theta\Loss$ depends on $\mat{J}$.
+</Theorem>
+
+<Proof>
+By the chain rule $\grad_\xi\log p_{\phi(\xi)} = \mat{J}\T\grad_\theta\log p_\theta$, and taking the expected outer product gives $\mat{F}_\xi = \mat{J}\T\mat{F}_\theta\mat{J}$. Likewise $\grad_\xi\tilde\Loss = \mat{J}\T\grad_\theta\Loss$. Then $\mat{J}\,\mat{F}_\xi\inv\grad_\xi\tilde\Loss = \mat{J}\,\mat{J}\inv\mat{F}_\theta\inv\mat{J}^{-\mathsf{T}}\mat{J}\T\grad_\theta\Loss = \mat{F}_\theta\inv\grad_\theta\Loss$. For the discrete step, $\phi(\xi - \eta\vb{v}) = \theta - \eta\mat{J}\vb{v} + \bigO(\eta^2)$ with $\vb{v} = \tilde\grad_\xi\tilde\Loss$, and $\mat{J}\vb{v}$ is the natural step in $\theta$. For the flow, $\frac{\dd}{\dd t}\phi(\xi(t)) = \mat{J}\dot\xi = -\tilde\grad_\theta\Loss$, the same differential equation with the same initial condition.
+</Proof>
+
+The smallest example is fitting a Gaussian. Take $p_{\mu,\sigma} = \Normal(\mu, \sigma^2)$ and loss $\Loss(\mu, \sigma) = \KL\big(\Normal(0, 1) \,\|\, \Normal(\mu, \sigma^2)\big) = \log\sigma + \frac{\mu^2 + 1}{2\sigma^2} - \frac12$, expected negative log likelihood on $\Normal(0, 1)$ data minus its minimum. Its gradient and Fisher are
+
+$$
+\grad\Loss = \begin{bmatrix} \mu/\sigma^2 \\ 1/\sigma - (\mu^2 + 1)/\sigma^3 \end{bmatrix}, \qquad \mat{F}(\mu, \sigma) = \begin{bmatrix} 1/\sigma^2 & 0 \\ 0 & 2/\sigma^2 \end{bmatrix}.
+$$
+
+The natural gradient in $(\mu, \sigma)$ is $\big(\mu,\ \tfrac{\sigma}{2}(1 - (\mu^2 + 1)/\sigma^2)\big)$: factors $1/\sigma^2$ and $1/\sigma^3$ making ordinary gradient explode near $\sigma = 0$ and stall for large $\sigma$ disappear. In parameterization $s = \log\sigma$, $\mat{F} = \diag(1/\sigma^2, 2)$, and the theorem guarantees the natural step in $s$ mapped to $\sigma$ is the same to first order.
+
+<Figure title="Natural-gradient invariance" interactive caption="Fit $\Normal(\mu, \sigma^2)$ to $\Normal(0, 1)$ with four dynamics: ordinary gradient in $(\mu, \sigma)$ (orange) and $(\mu, \log\sigma)$ (aqua), and natural gradient in both (wide blue and dashed violet). Each trajectory is drawn in both planes, since a point in either is the same Gaussian. Ordinary gradients follow different paths: changing coordinates changes the algorithm. Natural gradients trace almost the same curve: their largest KL along the way is about 800 times smaller than between ordinary gradients. Lower their rate and that KL collapses (from $3\cdot10^{-4}$ at $\eta = 0.1$ to $8\cdot10^{-6}$ at $\eta = 0.025$): the difference is pure discretization error. Drag the start toward small $\sigma$: ordinary gradient in $\sigma$ jumps enormously or leaves the domain.">
+  <NaturalGradientReparam locale="en" client:visible />
+</Figure>
+
+### True versus empirical Fisher
+
+$\mat{F}$ is an expectation **under the model**: in supervised learning, $\mat{F} = \E_{\vb{x}\sim\text{datos}}\E_{y \sim p_\theta(\cdot\given\vb{x})}[\grad\log p_\theta(y\given\vb{x})\grad\log p_\theta(y\given\vb{x})\T]$, with labels **sampled from the model**. Substituting real labels is tempting because the matrix then uses the same per-example gradients already available:
+
+$$
+\hat{\mat{F}}_{\text{emp}} = \frac1n\sum_{i=1}^n \grad\log p_\theta(y_i\given\vb{x}_i)\,\grad\log p_\theta(y_i\given\vb{x}_i)\T.
+$$
+
+This is **empirical Fisher**, and approximates Fisher only in one case: at the optimum of a well-specified model, where real labels follow the model distribution. Far away it can be arbitrarily poor (Kunstner, Balles and Hennig, 2019). One-line example: estimate mean $\mu$ of $\Normal(\mu, 1)$ using data from $\Normal(0, 1)$. True Fisher is 1 for every $\mu$; empirical Fisher is $\frac1n\sum_i(x_i - \mu)^2 \approx 1 + \mu^2$. The empirical “natural step” is $-\mu/(1 + \mu^2)$, which from $\abs{\mu} = 1$ **gets smaller farther from the optimum**: it tends to zero as $1/\mu$, while the true natural step is $-\mu$. Empirical Fisher is the gradient second-moment matrix, and far from optimum those gradients are large because the model errs, not because the surface is curved.
+
+<Note>
+Adam's second moment $\hat{\vb{v}}$ is the diagonal of a time-smoothed empirical Fisher, so Adam was sometimes presented as an approximation to natural gradient. The above shows why that reading is weak: besides the square root (natural gradient would use $\hat{\vb{v}}$, not $\sqrt{\hat{\vb{v}}}$), the matrix is not Fisher. Adam as damped sign is more faithful.
+</Note>
+
+Natural gradient has an obvious cost: $\mat{F}$ is $n\times n$, and with $n = 10^8$ it cannot be stored or inverted. Practical methods approximate $\mat{F}$ in Kronecker-product-structured blocks, one per layer: <Ref to="m06.kfac">K-FAC</Ref>, next lesson. The same idea with an explicit KL constraint instead of a penalty underlies TRPO in reinforcement learning.
+
+## Weight matrices as operators
+
+Return to a network. A linear layer's parameter is matrix $\mat{W} \in \R^{d_{\text{out}}\times d_{\text{in}}}$ and gradient $\mat{G} = \grad_{\mat{W}}\Loss$ another. Gradient descent treats it as a long vector under Frobenius norm. But the layer does $\vb{y} = \mat{W}\vb{x}$, and change $\Delta\mat{W}$ changes its output by $\Delta\mat{W}\vb{x}$, whose worst case is
+
+$$
+\norm{\Delta\mat{W}\vb{x}}_2 \le \norm{\Delta\mat{W}}_2\,\norm{\vb{x}}_2,
+$$
+
+with $\norm{\cdot}_2$ the spectral norm, largest singular value. To control how much a layer's output can change for any input, spectral norm is natural for the step. Its dual under inner product $\inner{\mat{A}}{\mat{B}}_F = \tr(\mat{A}\T\mat{B})$ is nuclear norm $\norm{\mat{G}}_* = \sum_i\sigma_i(\mat{G})$.
+
+<Theorem title="Steepest descent in spectral norm">
+Let $\mat{G} = \mat{U}\mat{\Sigma}\mat{V}\T$ be a reduced <Ref to="m02.svd">SVD</Ref> of $\mat{G} \in \R^{m\times n}$ of rank $r$, with $\mat{U} \in \R^{m\times r}$, $\mat{V} \in \R^{n\times r}$ and $\mat{\Sigma} = \diag(\sigma_1, \dots, \sigma_r)$, $\sigma_i > 0$. Then
+
+$$
+\min_{\norm{\mat{D}}_2 \le 1}\inner{\mat{G}}{\mat{D}}_F = -\sum_{i=1}^r\sigma_i = -\norm{\mat{G}}_*,
+$$
+
+and the minimum is attained at $\mat{D}^\star = -\mat{U}\mat{V}\T$. If $r = \min(m, n)$, it is the unique minimizer.
+</Theorem>
+
+An exercise proves it step by step; the idea fits in one line. $\inner{\mat{G}}{\mat{D}}_F = \sum_i\sigma_i\,\vb{u}_i\T\mat{D}\vb{v}_i$ and each $\abs{\vb{u}_i\T\mat{D}\vb{v}_i} \le \norm{\mat{D}}_2 \le 1$, so the sum is at least $-\sum_i\sigma_i$, with equality when $\mat{D}\vb{v}_i = -\vb{u}_i$ for all $i$.
+
+<Definition title="Spectral descent">
+<Concept id="m06.spectral-steepest-descent">Steepest descent in spectral norm</Concept> updates each weight matrix using
+
+$$
+\mat{W}_{t+1} = \mat{W}_t - \eta\,\mat{U}_t\mat{V}_t\T \quad\text{(normalizado)}, \qquad \mat{W}_{t+1} = \mat{W}_t - \eta\,\norm{\mat{G}_t}_*\,\mat{U}_t\mat{V}_t\T \quad\text{(sin normalizar)},
+$$
+
+where $\mat{G}_t = \mat{U}_t\mat{\Sigma}_t\mat{V}_t\T$. Matrix $\mat{U}\mat{V}\T = \mat{G}(\mat{G}\T\mat{G})^{-1/2}$ (using a pseudoinverse if $\mat{G}\T\mat{G}$ is singular) is the orthogonal factor of $\mat{G}$'s <Ref to="m02.polar-decomposition">polar decomposition</Ref>; write it $\operatorname{orth}(\mat{G})$.
+</Definition>
+
+Four useful views of $\operatorname{orth}(\mat{G})$:
+
+- **It is the sign of singular values.** $\operatorname{orth}(\mat{G}) = \mat{U}\operatorname{sign}(\mat{\Sigma})\mat{V}\T$. If $\mat{G}$ is diagonal, $\operatorname{orth}(\mat{G}) = \operatorname{sign}(\mat{G})$: spectral descent is sign descent in the gradient-diagonalizing basis. It preserves gradient input and output directions and discards magnitudes.
+- **It is the semiorthogonal matrix closest to $\mat{G}$** in Frobenius norm (orthogonal Procrustes).
+- **It is Shampoo without accumulation.** With $\mat{L} = \mat{G}\mat{G}\T$ and $\mat{R} = \mat{G}\T\mat{G}$, $\mat{L}^{-1/4}\mat{G}\mat{R}^{-1/4} = \mat{U}\mat{\Sigma}^{-1/2}\mat{U}\T\mat{U}\mat{\Sigma}\mat{V}\T\mat{V}\mat{\Sigma}^{-1/2}\mat{V}\T = \mat{U}\mat{V}\T$. <Ref to="m06.shampoo">Shampoo</Ref> accumulates $\mat{L}$ and $\mat{R}$ over time; with zero memory it is spectral descent.
+- **It is rotation-equivariant.** For orthogonal $\mat{Q}_1, \mat{Q}_2$, $\operatorname{orth}(\mat{Q}_1\mat{G}\mat{Q}_2) = \mat{Q}_1\operatorname{orth}(\mat{G})\mat{Q}_2$. Rotating layer inputs or outputs does not change the algorithm, as in SGD and unlike Adam or sign, which depend on the coordinate basis.
+
+Why discard magnitudes? Network-layer gradients have very low **stable rank** $\norm{\mat{G}}_F^2/\norm{\mat{G}}_2^2$: almost all energy lies in a few directions. A minibatch gradient sums $B$ outer products $\boldsymbol{\delta}_i\vb{x}_i\T$, so rank is at most $B$, and in practice a few directions dominate. SGD spends almost its entire step there; Muon weights all gradient-visible directions equally, including weak ones potentially important for learning but drowned out by SGD.
+
+<Figure title="The update's spectrum" interactive caption="A $16\times 32$ linear layer learns to imitate another with minibatch SGD. At step $t$ compare three updates, all normalized to $\norm{\Delta\mat{W}}_F = 1$: minibatch gradient (SGD), Adam ($\hat{\vb{m}}/\sqrt{\hat{\vb{v}}}$ on the same gradient sequence), and Muon (orthogonalized Nesterov momentum). The plot shows descending singular values on a log scale; heatmaps show entries. With anisotropic inputs ($\beta = 1$ or more), SGD concentrates energy in one to three directions: stable rank $\norm{\Delta\mat{W}}_F^2/\norm{\Delta\mat{W}}_2^2$ is about 1 to 3 of 16, and early heatmaps show stripes. Adam spreads it somewhat but coordinatewise, not directionwise. Muon forms a plateau: equal singular values with exact SVD (stable rank 16), almost all between 0.7 and 1.35 times the mean with Newton–Schulz (stable rank around 10). Set $t$ to 0 with batch 8: gradient rank is at most 8 and so is Muon's, because orthogonalization cannot create missing gradient directions.">
+  <UpdateSpectrum locale="en" client:visible />
+</Figure>
+
+## Newton–Schulz: polynomials taking singular values to 1
+
+An SVD at every step of every layer is expensive and, above all, parallelizes poorly on a GPU. The answer is elementary: an odd matrix polynomial acts separately on each singular value.
+
+<Theorem title="Odd matrix polynomials" label="Lemma">
+Let $\mat{X} = \mat{U}\mat{\Sigma}\mat{V}\T$ and $p(\sigma) = a\sigma + b\sigma^3 + c\sigma^5$. Then
+
+$$
+a\mat{X} + b(\mat{X}\mat{X}\T)\mat{X} + c(\mat{X}\mat{X}\T)^2\mat{X} = \mat{U}\,p(\mat{\Sigma})\,\mat{V}\T.
+$$
+</Theorem>
+
+<Proof>
+$\mat{X}\mat{X}\T = \mat{U}\mat{\Sigma}\mat{V}\T\mat{V}\mat{\Sigma}\mat{U}\T = \mat{U}\mat{\Sigma}^2\mat{U}\T$ because $\mat{V}\T\mat{V} = \mat{I}$, so $(\mat{X}\mat{X}\T)^k\mat{X} = \mat{U}\mat{\Sigma}^{2k}\mat{U}\T\mat{U}\mat{\Sigma}\mat{V}\T = \mat{U}\mat{\Sigma}^{2k+1}\mat{V}\T$. Summing with coefficients yields the result. Even powers would not work: $\mat{X}\mat{X}\T$ lives in $\mat{U}$ space and lacks form $\mat{U}(\cdot)\mat{V}\T$.
+</Proof>
+
+Thus to approximate $\operatorname{orth}(\mat{X}) = \mat{U}\mat{V}\T$, iterate a polynomial sending each $\sigma$ toward 1 a few times. Each iteration costs three matrix products: $\mat{A} = \mat{X}\mat{X}\T$, $\mat{B} = b\mat{A} + c\mat{A}^2$ and $\mat{X} \leftarrow a\mat{X} + \mat{B}\mat{X}$. In wide orientation ($m \le n$), $\mat{A}$ is $m\times m$ and iteration costs about $4m^2n + 2m^3$ operations, all dense products GPUs run at full throughput.
+
+### The classical cubic
+
+Newton–Schulz polar-factor iteration uses $p(\sigma) = \tfrac32\sigma - \tfrac12\sigma^3$, namely $\mat{X} \leftarrow \tfrac12\mat{X}(3\mat{I} - \mat{X}\T\mat{X})$. Its properties follow from the polynomial:
+
+- $p(1) = 1$ and $p'(1) = \tfrac32 - \tfrac32 = 0$: 1 is a superattracting fixed point and nearby convergence is quadratic (error $\sigma - 1$ becomes $-\tfrac32(\sigma - 1)^2 + \bigO((\sigma - 1)^3)$).
+- $p(\sqrt3) = 0$, and for $\sigma > \sqrt3$, $p(\sigma) < 0$: iteration works only in $(0, \sqrt3)$. Therefore **normalize** $\mat{X}_0 = \mat{G}/\norm{\mat{G}}_F$, guaranteeing $\sigma_i \le 1$ because $\norm{\mat{G}}_2 \le \norm{\mat{G}}_F$.
+- Near 0, $p(\sigma) \approx 1.5\,\sigma$: a small singular value grows only 50 % per step. From $\sigma = 10^{-3}$ it takes 19 iterations to reach $\abs{\sigma - 1} < 0.01$.
+
+The last point is the issue. After Frobenius normalization most singular values of a real gradient are tiny (consider $\sigma_i/\norm{\mat{G}}_F$ with a hundred singular values). Five cubic steps barely move them: they multiply by $1.5^5 \approx 7.6$, and $10^{-3}$ remains $0.008$.
+
+### Muon's quintic
+
+Keller Jordan proposed changing the goal. Singular values need not end **exactly** at 1; **near** 1 quickly suffices. With $p(\sigma) = 3.4445\,\sigma - 4.7750\,\sigma^3 + 2.0315\,\sigma^5$, slope at the origin is $3.4445$ (over double the cubic), at the cost of 1 no longer being fixed: $p(1) = 0.701$. Iterated five times, this polynomial takes any $\sigma_0 \in [2\cdot10^{-3}, 1]$ into band $[0.68, 1.21]$, oscillating there. The result is not $\mat{U}\mat{V}\T$ but $\mat{U}\mat{S}'\mat{V}\T$ with $\mat{S}'$ diagonal in that band, and empirical experience is that this does not hurt training.
+
+<Figure title="Newton–Schulz in action" interactive caption="Each blue dot is a singular value of a normalized $128\times 512$ gradient: initial value horizontally on a log scale, value after $k$ steps vertically. Magenta is $p\circ\cdots\circ p$, green is $\abs{\sigma - 1} < 0.35$. The figure starts after Muon's five steps; return to $k = 0$ and play: five steps bring all points into the band, including the smallest, around $2\cdot10^{-3}$ (raise $\alpha$ to 2 and values of $5\cdot10^{-4}$ appear, needing a sixth step). Switch to the classical cubic and count steps for small values: 15. Try normalization ‘None’, leaving the largest singular value at 2: the cubic sends it to $-1$ and leaves it there (red marks $\sqrt3$), while the quintic explodes. With ‘Custom coefficients’ try your own polynomial: what happens if slope $a$ rises without compensating $b$ and $c$?">
+  <NewtonSchulzSpectrum locale="en" client:visible />
+</Figure>
+
+Muon performs five iterations in `bfloat16`, with products in modern GPUs' 16-bit format (see <Ref to="m09.ieee-754-formats">IEEE 754 formats</Ref> and relatives). This is safe for two reasons: rounding error at one step acts as a small singular-value perturbation that the next returns to the band, and the result need only be inside the band, not exact. This is mixed precision's logic in <Ref to="m00.amp-autocast-usage">autocast training</Ref>: use low precision where errors do not accumulate.
+
+## Muon
+
+Muon (MomentUm Orthogonalized by Newton-Schulz, Jordan et al., 2024) combines the pieces. For each hidden matrix $\mat{W}$ with gradient $\mat{G}_t$:
+
+$$
+\begin{aligned}
+\mat{B}_t &= \mu\,\mat{B}_{t-1} + \mat{G}_t, \\
+\mat{O}_t &= \operatorname{NS}_5\big(\mat{G}_t + \mu\,\mat{B}_t\big), \\
+\mat{W}_t &= (1 - \eta\lambda)\,\mat{W}_{t-1} - \eta\,s(d_{\text{out}}, d_{\text{in}})\,\mat{O}_t,
+\end{aligned}
+$$
+
+with $\mu = 0.95$, five quintic steps (after Frobenius normalization), decoupled weight decay $\lambda$ and shape factor $s$. Momentum is orthogonalized **after** accumulation: the recent-gradient mean best estimates direction, and orthogonalization decides how to allocate the step among its directions.
+
+### Shape scaling
+
+Without factor $s$ the same rate $\eta$ produces very different step sizes in different-sized layers. $\operatorname{orth}(\mat{G})$ of a full-rank $m\times n$ matrix has $\min(m, n)$ singular values equal to 1, so $\norm{\operatorname{orth}(\mat{G})}_F^2 = \min(m, n)$ and its entries' root-mean-square is
+
+$$
+\operatorname{RMS}\big(\operatorname{orth}(\mat{G})\big) = \sqrt{\frac{\min(m, n)}{mn}} = \frac{1}{\sqrt{\max(m, n)}}.
+$$
+
+Two conventions are used:
+
+- **Original** uses $s = \sqrt{\max(1, d_{\text{out}}/d_{\text{in}})}$. It measures the step by operator norm between unit-RMS vectors, $\norm{\mat{W}}_{\text{RMS}\to\text{RMS}} = \sqrt{d_{\text{in}}/d_{\text{out}}}\,\norm{\mat{W}}_2$, whose steepest descent is $-\sqrt{d_{\text{out}}/d_{\text{in}}}\,\mat{U}\mat{V}\T$: the rate transfers between wide and narrow layers. $\max(1, \cdot)$ is a practical adjustment: it does not reduce steps for layers wider than tall.
+- **Moonshot** (Liu et al., 2025) uses $s = 0.2\sqrt{\max(d_{\text{out}}, d_{\text{in}})}$, giving each step RMS $0.2$, typical of AdamW updates. Muon can thereby reuse the rate and weight decay tuned for AdamW.
+
+Forgetting the factor is a silent error: training works, but each layer has a different optimal rate and no global value works for all.
+
+### Parameters excluded from Muon
+
+Muon optimizes **hidden-layer weight matrices**. Other parameters use AdamW in separate parameter groups (see PyTorch's <Ref to="m00.optimizer-api">optimizer API</Ref>):
+
+- **Biases, normalization gains and scalars.** These are vectors. For a vector $\operatorname{orth}(\vb{g}) = \vb{g}/\norm{\vb{g}}_2$: orthogonalization degenerates to normalization and no operator structure remains to exploit.
+- **Embedding table.** Its input is a one-hot vector: the layer selects a column rather than mixing input directions. The appropriate operator norm from one-hot vectors measures columns separately, and its steepest descent normalizes column by column, not orthogonalizes. Also a rare token's gradient is tiny and orthogonalization would amplify it to the same size as frequent ones.
+- **Output layer.** It produces softmax logits, which do not behave like unit-RMS activations. Empirically applying Muon worsens results, and Jordan and later work recommend AdamW instead.
+- **Convolutions.** Muon does handle them, flattening the filter of shape $(c_{\text{out}}, c_{\text{in}}, k, k)$ into matrix $c_{\text{out}}\times c_{\text{in}}k^2$.
+
+## Implementation from scratch
+
+First, steepest descent under the catalog's norms, checked by brute force: among two hundred thousand boundary points per ball, none should reduce the linear model more than $\vb{d}^\star$.
+
+```python run title="Steepest descent in four norms"
+import numpy as np
+
+def paso_mas_pronunciado(g, norma, P=None):
+    """Minimizador d de <g, d> en la bola unidad de la norma y valor de la norma dual ||g||_* = -<g, d>."""
+    if norma == "l2":
+        d = -g / np.linalg.norm(g)
+    elif norma == "linf":
+        d = -np.sign(g)
+    elif norma == "l1":
+        i = np.argmax(np.abs(g))
+        d = np.zeros_like(g)
+        d[i] = -np.sign(g[i])
+    elif norma == "P":                                   # ||d||_P = sqrt(d' P d)
+        h = np.linalg.solve(P, g)
+        d = -h / np.sqrt(g @ h)
+    return d, -(g @ d)
+
+def norma_de(Z, norma, P=None):
+    if norma == "l2":
+        return np.linalg.norm(Z, axis=1)
+    if norma == "linf":
+        return np.abs(Z).max(axis=1)
+    if norma == "l1":
+        return np.abs(Z).sum(axis=1)
+    return np.sqrt(np.einsum("ij,jk,ik->i", Z, P, Z))
+
+rng = np.random.default_rng(0)
+n = 6
+g = rng.standard_normal(n)
+A = rng.standard_normal((n, n))
+P = A @ A.T + 0.5 * np.eye(n)
+# puntos aleatorios llevados a la frontera de cada bola: ninguno debe mejorar a d
+Z = rng.standard_normal((200_000, n)) * rng.exponential(size=(200_000, 1)) ** 3
+print("norma   ||g||_*    mejor muestra   ||d||")
+for norma in ["l2", "linf", "l1", "P"]:
+    d, dual = paso_mas_pronunciado(g, norma, P)
+    U = Z / norma_de(Z, norma, P)[:, None]
+    print(f"{norma:5s}  {dual:8.4f}   {-(U @ g).min():12.4f}   {norma_de(d[None], norma, P)[0]:.3f}")
+```
+
+The sample approaches the optimum without exceeding it. Now the guarantee theorem in action. For $f(\vb{x}) = \tfrac12\vb{x}\T\mat{H}\vb{x}$, the smoothness constant under norm $\norm{\cdot}$ is $L = \max_{\norm{\vb{d}} \le 1}\vb{d}\T\mat{H}\vb{d}$, computed at vertices for $\ell_1$ and $\ell_\infty$ and by variable substitution for ellipses. Each method takes step $\Delta\vb{x} = (\norm{\vb{g}}_*/L)\,\vb{d}^\star$; measure iteration count and worst ratio of actual to guaranteed decrease, which the theorem says never falls below 1.
+
+```python run title="The same guarantee, five geometries"
+import itertools
+
+def constante_L(H, norma, P=None):
+    """L = max_{||d|| <= 1} d' H d para H semidefinida positiva: la suavidad de x'Hx/2 en esa norma."""
+    if norma == "l2":
+        return np.linalg.eigvalsh(H).max()
+    if norma == "l1":                        # el máximo de una forma convexa en la bola l1 está en un vértice ±e_i
+        return np.diag(H).max()
+    if norma == "linf":                      # ... y en la bola l-infinito, en un vértice (±1, ..., ±1)
+        V = np.array(list(itertools.product([-1.0, 1.0], repeat=H.shape[0])))
+        return np.einsum("ij,jk,ik->i", V, H, V).max()
+    R = np.linalg.cholesky(np.linalg.inv(P))  # d = R u con ||u||_2 = 1 recorre la bola de ||.||_P
+    return np.linalg.eigvalsh(R.T @ H @ R).max()
+
+def descenso(H, x0, norma, P=None, tol=1e-10, max_iter=100_000):
+    L = constante_L(H, norma, P)
+    f = lambda x: 0.5 * x @ H @ x
+    x, f0, peor = x0.copy(), f(x0), np.inf
+    for k in range(max_iter):
+        d, dual = paso_mas_pronunciado(H @ x, norma, P)
+        x_nuevo = x + (dual / L) * d
+        peor = min(peor, (f(x) - f(x_nuevo)) / (dual**2 / (2 * L)))
+        x = x_nuevo
+        if f(x) <= tol * f0:
+            return k + 1, peor
+    return max_iter, peor
+
+n = 8
+h = np.logspace(0, 2, n)                       # curvaturas de 1 a 100
+Q, _ = np.linalg.qr(np.random.default_rng(1).standard_normal((n, n)))
+x0 = np.random.default_rng(2).standard_normal(n)
+for nombre, H in {"alineada con los ejes": np.diag(h), "girada": Q @ np.diag(h) @ Q.T}.items():
+    print(f"hessiana {nombre}:")
+    for etiqueta, norma, P in [("l2", "l2", None), ("linf (signo)", "linf", None), ("l1 (coordenada)", "l1", None),
+                               ("P = diag(H)", "P", np.diag(np.diag(H))), ("P = H (Newton)", "P", H)]:
+        it, peor = descenso(H, x0, norma, P)
+        print(f"   {etiqueta:16s} iteraciones: {it:6d}   min(descenso / garantía) = {peor:.2f}")
+```
+
+The table summarizes the lesson. With axis-aligned Hessian, sign needs 135 iterations versus gradient's 719: its geometry fits the problem. Rotate the Hessian without changing eigenvalues and sign rises to 2778, worse than gradient, unaffected by rotation (903). Diagonal norm $\mat{P} = \diag(\mat{H})$ matches Newton in the aligned case and helps less when rotated (539), and $\mat{P} = \mat{H}$ solves both in one step. The minimum ratio never falls below 1, as promised.
+
+### Sign, Signum and Lion with noise
+
+Now stochastic gradients on a 100-dimensional quadratic with curvatures $10^{-3}$ to 1. Each method uses the same rate schedule (linear decay to zero) and its best rate among eleven. Compare no noise, Gaussian noise and Student $t$ noise with 1.5 degrees of freedom, which has infinite variance.
+
+```python run title="Sign versus gradient with Gaussian and heavy-tailed noise"
+import numpy as np
+
+d, T = 100, 400
+h = np.logspace(-3, 0, d)                        # curvaturas de 0.001 a 1, alineadas con los ejes
+x_ini = 3 * np.random.default_rng(5).standard_normal(d)
+f = lambda x: 0.5 * np.sum(h * x * x)
+
+def entrenar(regla, lr, sigma, colas=False, seed=0):
+    rng = np.random.default_rng(seed)
+    x, m = x_ini.copy(), np.zeros(d)
+    for t in range(T):
+        ruido = rng.standard_t(1.5, d) if colas else rng.standard_normal(d)
+        g = h * x + sigma * ruido
+        eta = lr * (1 - t / T)                       # decaimiento lineal hasta 0, igual para todos
+        if regla == "SGD+mom.":
+            m = 0.9 * m + g
+            x = x - eta * m
+        elif regla == "signSGD":
+            x = x - eta * np.sign(g)
+        elif regla == "Signum":                      # signo del momentum
+            m = 0.9 * m + 0.1 * g
+            x = x - eta * np.sign(m)
+        elif regla == "Lion":
+            c = 0.9 * m + 0.1 * g                    # beta1 = 0.9: interpolación para el paso
+            x = x - eta * np.sign(c)
+            m = 0.99 * m + 0.01 * g                  # beta2 = 0.99: memoria más larga
+        if not np.all(np.abs(x) < 1e6):
+            return np.inf
+    return f(x)
+
+tasas = np.logspace(-4, 1, 11)
+print(f"f inicial = {f(x_ini):.1f}; mejor f final tras ajustar la tasa en {len(tasas)} valores")
+print(f"{'ruido':22s}" + "".join(f"{r:>12s}" for r in ["SGD+mom.", "signSGD", "Signum", "Lion"]))
+for sigma, colas, nombre in [(0.0, False, "sin ruido"), (0.5, False, "gaussiano, σ = 0.5"), (0.5, True, "t de Student (ν = 1.5)")]:
+    fila = [min(entrenar(regla, lr, sigma, colas) for lr in tasas) for regla in ["SGD+mom.", "signSGD", "Signum", "Lion"]]
+    print(f"{nombre:22s}" + "".join(f"{v:12.2e}" for v in fila))
+```
+
+The result cautions against sweeping claims. On an aligned quadratic with Gaussian noise, momentum SGD beats all sign methods. With heavy-tailed noise the story reverses: SGD barely drops from 47.8 to 6.7 because its optimal rate must be tiny to survive occasional huge gradients, while signSGD reaches 1.8 by clipping each coordinate to $\pm\eta$. Lion is last: its long moving average ($\beta_2 = 0.99$) absorbs an outlier and retains it for tens of steps, so the sign of a mean can be less robust than the mean of signs. Zhang et al. (2020) argued transformer gradient noise is heavy-tailed; Kunstner et al. (2023) later noted sign advantages persist even without noise. This experiment shows one mechanism favoring sign under heavy tails, not that this mechanism acts in your model.
+
+### A Gaussian's natural gradient
+
+The next cell checks invariance numerically: traverse the same total time $t = \eta\cdot\text{pasos} = 2$ at progressively smaller rates in both parameterizations, measuring KL between final Gaussians. Then compare natural and empirical-Fisher steps.
+
+```python run title="Natural gradient: invariance and empirical Fisher"
+import numpy as np
+
+def grad_mu_sigma(mu, sig):                      # gradiente de KL(N(0,1) || N(mu, sig^2))
+    r = mu**2 + 1.0
+    return np.array([mu / sig**2, 1 / sig - r / sig**3])
+
+def kl(p, q):                                    # KL(N(p) || N(q)), con p = (mu, sigma)
+    return np.log(q[1] / p[1]) + (p[1]**2 + (p[0] - q[0])**2) / (2 * q[1]**2) - 0.5
+
+def natural(theta0, eta, pasos, coords):
+    mu, sig = theta0
+    for _ in range(pasos):
+        g = grad_mu_sigma(mu, sig)
+        if coords == "sigma":                    # F = diag(1/sig^2, 2/sig^2)
+            mu, sig = mu - eta * sig**2 * g[0], sig - eta * sig**2 / 2 * g[1]
+        else:                                    # s = log sig: F = diag(1/sig^2, 2), grad_s = sig * grad_sig
+            mu, sig = mu - eta * sig**2 * g[0], sig * np.exp(-eta * 0.5 * sig * g[1])
+    return np.array([mu, sig])
+
+def ordinario(theta0, eta, pasos, coords):
+    mu, sig = theta0
+    for _ in range(pasos):
+        g = grad_mu_sigma(mu, sig)
+        if coords == "sigma":
+            mu, sig = mu - eta * g[0], sig - eta * g[1]
+        else:
+            mu, sig = mu - eta * g[0], sig * np.exp(-eta * sig * g[1])
+    return np.array([mu, sig])
+
+theta0 = (-2.0, 2.5)
+print("tiempo total eta * pasos = 2 en todos los casos")
+print("  eta      KL entre naturales   KL entre ordinarios")
+for eta in [0.2, 0.1, 0.05, 0.025, 0.0125]:
+    pasos = round(2 / eta)
+    a, b = natural(theta0, eta, pasos, "sigma"), natural(theta0, eta, pasos, "log")
+    c, d = ordinario(theta0, eta, pasos, "sigma"), ordinario(theta0, eta, pasos, "log")
+    print(f"  {eta:<7}  {kl(a, b):.3e}            {kl(c, d):.3e}")
+
+# Fisher verdadera frente a Fisher empírica para la media de N(mu, 1) con datos de N(0, 1)
+x = np.random.default_rng(0).normal(0.0, 1.0, size=10_000)
+print("\n  mu    gradiente   Fisher verdadera   Fisher empírica   paso natural   paso con la empírica")
+for mu in [0.5, 2.0, 5.0, 20.0]:
+    puntuaciones = x - mu                        # d/dmu log p(x | mu) en cada dato, con las etiquetas reales
+    g = -puntuaciones.mean()                     # gradiente de la log-verosimilitud negativa media
+    F_emp = np.mean(puntuaciones**2)             # media de los gradientes por ejemplo al cuadrado
+    print(f"  {mu:4.1f}   {g:8.3f}      {1.0:6.2f}            {F_emp:8.2f}        {-g:8.3f}       {-g / F_emp:8.4f}")
+```
+
+The first table separates dynamics clearly. KL between natural gradients falls from $1.3\cdot10^{-4}$ to $3.9\cdot10^{-7}$, roughly a factor of 4 each time rate halves: parameter difference is $\bigO(\eta)$ and KL, quadratic in it, $\bigO(\eta^2)$. In the limit they are the same curve. Ordinary-gradient KL stays at $0.063$: different flows, not discretization error. The second table shows empirical Fisher's failure: with $\mu = 20$ the natural step is $-20$ (reaching optimum in one step with $\eta = 1$), and empirical step $-0.05$.
+
+### Newton–Schulz versus SVD
+
+```python run title="Newton–Schulz from scratch"
+import numpy as np
+
+def newton_schulz(G, pasos, coef=(3.4445, -4.7750, 2.0315)):
+    a, b, c = coef
+    alta = G.shape[0] > G.shape[1]
+    X = G.T if alta else G                           # orientación ancha: X X' es la matriz pequeña
+    X = X / (np.linalg.norm(X) + 1e-7)               # Frobenius >= espectral: todos los sigma en (0, 1]
+    for _ in range(pasos):
+        A = X @ X.T
+        B = b * A + c * A @ A
+        X = a * X + B @ X
+    return X.T if alta else X
+
+rng = np.random.default_rng(0)
+m, n = 64, 256
+# un "gradiente" con estructura: rango bajo dominante más ruido
+G = 5 * rng.standard_normal((m, 4)) @ rng.standard_normal((4, n)) + rng.standard_normal((m, n))
+s = np.linalg.svd(G, compute_uv=False)
+print(f"valores singulares de G: de {s[0]:.1f} a {s[-1]:.2f}; tras normalizar, de {s[0]/np.linalg.norm(s):.3f} a {s[-1]/np.linalg.norm(s):.4f}")
+nuclear = s.sum()                                    # norma dual de la espectral
+print("polinomio   pasos   sigma min   sigma max   <G, X> / (||X||_2 ||G||_*)")
+for nombre, coef in [("cúbico", (1.5, -0.5, 0.0)), ("Muon", (3.4445, -4.7750, 2.0315))]:
+    for pasos in [3, 5, 10, 20]:
+        X = newton_schulz(G, pasos, coef)
+        sx = np.linalg.svd(X, compute_uv=False)
+        print(f"{nombre:10s}  {pasos:4d}     {sx.min():.3f}       {sx.max():.3f}       {np.sum(G * X) / (sx[0] * nuclear):.4f}")
+flops = 5 * (4 * m * m * n + 2 * m**3)
+print(f"\n5 pasos sobre una matriz de {m}x{n}: {flops / 1e6:.1f} millones de operaciones, todas productos densos")
+```
+
+The last column is the fraction of optimal linear decrease $\norm{\mat{G}}_*$ achieved by each approximation once scaled to spectral norm 1. The cubic needs 20 steps to reach exact $\mat{U}\mat{V}\T$ (fraction 1). At 5 steps both approximations achieve 76 %, because the four large singular values dominate that measure; they differ on small ones: cubic leaves them at $0.05$ and quintic raises them to $0.68$. This is exactly what Muon seeks, moving weak directions too, and its polynomial pays by never converging to exact $\mat{U}\mat{V}\T$ (fraction plateaus around 0.8).
+
+### Muon from scratch on a linear layer
+
+To finish from scratch, compare Muon, momentum SGD and Adam on the spectrum interactive's problem: a teacher–student linear layer with highly anisotropic input covariance $\diag(j^{-1.5})$. Each method uses its best of five rates. Repeat with inputs **rotated** by a random orthogonal matrix and teacher rotated accordingly: the same problem in another basis.
+
+```python run title="Muon, SGD and Adam under input rotation"
+d_out, d_in, B, T = 24, 48, 16, 150
+lam = np.arange(1, d_in + 1) ** -1.5                     # covarianza de las entradas: diag(j^-1.5)
+W_ref = np.random.default_rng(1).standard_normal((d_out, d_in)) * 3 / np.sqrt(d_in)
+Q = np.linalg.qr(np.random.default_rng(3).standard_normal((d_in, d_in)))[0]   # un giro de las entradas
+
+def entrenar(metodo, lr, girar=False, seed=0):
+    """Capa y = W x con x = Q z (si se gira) o x = z, z ~ N(0, diag(lam)); maestro W* = W_ref Q'."""
+    R = Q if girar else np.eye(d_in)
+    W_star = W_ref @ R.T                                  # el mismo problema, escrito en otra base
+    rng = np.random.default_rng(seed)
+    W, m, v = np.zeros((d_out, d_in)), np.zeros((d_out, d_in)), np.zeros((d_out, d_in))
+    for t in range(1, T + 1):
+        X = (rng.standard_normal((B, d_in)) * np.sqrt(lam)) @ R.T
+        E = X @ (W - W_star).T + 0.1 * rng.standard_normal((B, d_out))
+        G = E.T @ X / B                                   # gradiente de minilote
+        eta = lr * min(1.0, 2 * (1 - t / T))              # constante y decaimiento lineal en la segunda mitad
+        if metodo == "SGD":                               # con momentum de Nesterov
+            m = 0.95 * m + G
+            W = W - eta * (G + 0.95 * m)
+        elif metodo == "Adam":
+            m = 0.9 * m + 0.1 * G
+            v = 0.95 * v + 0.05 * G**2
+            W = W - eta * (m / (1 - 0.9**t)) / (np.sqrt(v / (1 - 0.95**t)) + 1e-8)
+        else:                                             # Muon
+            m = 0.95 * m + G
+            W = W - eta * np.sqrt(max(1, d_out / d_in)) * newton_schulz(G + 0.95 * m, 5)
+        if not np.all(np.abs(W) < 1e6):
+            return np.inf
+    return 0.5 * np.sum(((W - W_star) @ R) ** 2 * lam)   # error poblacional
+
+tasas = np.logspace(-2.5, -0.5, 5)
+print("pérdida inicial:", round(0.5 * np.sum(W_ref**2 * lam), 3))
+print(f"método   ejes originales   entradas giradas   (mejor de {len(tasas)} tasas)")
+for metodo in ["SGD", "Adam", "Muon"]:
+    a = min(entrenar(metodo, lr) for lr in tasas)
+    b = min(entrenar(metodo, lr, girar=True) for lr in tasas)
+    print(f"{metodo:6s}   {a:.5f}           {b:.5f}")
+```
+
+Two lessons, neither “Muon wins.” First invariance: SGD and Muon give **exactly** the same loss with and without rotation because $\operatorname{orth}(\mat{G}\mat{Q}\T) = \operatorname{orth}(\mat{G})\mat{Q}\T$; Adam does not, because its diagonal preconditioner exploits axis-aligned covariance and loses that advantage under rotation. Second experimental honesty: in this linear convex problem, with each rate well tuned, Muon trails momentum SGD (0.026 versus 0.013), and Adam is best in original axes. Published advantages appear in deep networks with many layers and nonlinearities, where directional allocation matters for reasons this toy does not capture.
+
+## The professional version: PyTorch
+
+The next cell implements Muon as an `torch.optim.Optimizer` subclass and trains a four-layer MLP on synthetic classification with new data each batch, as in single-epoch pretraining. Two hidden matrices use Muon; first and output layers and all biases use AdamW. Both receive the same tuning budget: four rates each. It runs on CPU in under half a minute; on GPU change `DEVICE` and Newton–Schulz automatically uses `bfloat16`.
+
+```python run runtime=local title="Muon as a PyTorch optimizer"
+import time
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+torch.set_num_threads(2)
+DEVICE = "cpu"          # el experimento es pequeño; con una GPU, pon "cuda"
+
+@torch.no_grad()
+def newton_schulz5(G, pasos=5, eps=1e-7):
+    """Factor polar aproximado de G: valores singulares llevados a la banda [0.68, 1.21]."""
+    a, b, c = 3.4445, -4.7750, 2.0315
+    X = G.to(torch.bfloat16 if G.is_cuda else torch.float32)   # bfloat16 en GPU; en CPU sería muy lento
+    alta = X.size(0) > X.size(1)
+    if alta:
+        X = X.mT
+    X = X / (X.norm() + eps)
+    for _ in range(pasos):
+        A = X @ X.mT
+        B = b * A + c * (A @ A)
+        X = a * X + B @ X
+    if alta:
+        X = X.mT
+    return X.to(G.dtype)
+
+class Muon(torch.optim.Optimizer):
+    """Muon para parámetros 2D: momentum de Nesterov, ortogonalización y escalado por forma."""
+    def __init__(self, params, lr=0.02, momentum=0.95, nesterov=True, ns_pasos=5, weight_decay=0.0):
+        super().__init__(params, dict(lr=lr, momentum=momentum, nesterov=nesterov, ns_pasos=ns_pasos, weight_decay=weight_decay))
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        for grupo in self.param_groups:
+            for p in grupo["params"]:
+                if p.grad is None:
+                    continue
+                assert p.ndim == 2, "Muon solo para matrices: usa AdamW para sesgos, ganancias y embeddings"
+                estado = self.state[p]
+                if "buf" not in estado:
+                    estado["buf"] = torch.zeros_like(p)
+                buf = estado["buf"]
+                buf.mul_(grupo["momentum"]).add_(p.grad)
+                u = p.grad.add(buf, alpha=grupo["momentum"]) if grupo["nesterov"] else buf
+                o = newton_schulz5(u, grupo["ns_pasos"])
+                escala = max(1.0, p.size(0) / p.size(1)) ** 0.5     # escalado por forma de la versión original
+                p.mul_(1 - grupo["lr"] * grupo["weight_decay"])
+                p.add_(o, alpha=-grupo["lr"] * escala)
+        return loss
+
+# datos sintéticos sin fin: cada lote es nuevo, etiquetado por un MLP maestro aleatorio con 10 clases
+g = torch.Generator().manual_seed(0)
+d_in = 32
+maestro = [torch.randn(d_in, 64, generator=g) / d_in**0.25, torch.randn(64, 10, generator=g) / 2]
+def lote_nuevo(n, gen):
+    x = torch.randn(n, d_in, generator=gen)
+    return x, (torch.tanh(x @ maestro[0]) @ maestro[1]).argmax(1)
+x_te, y_te = lote_nuevo(8192, torch.Generator().manual_seed(123))
+
+def modelo():
+    torch.manual_seed(1)
+    return nn.Sequential(nn.Linear(d_in, 128), nn.GELU(), nn.Linear(128, 128), nn.GELU(),
+                         nn.Linear(128, 128), nn.GELU(), nn.Linear(128, 10)).to(DEVICE)
+
+def entrenar(opt_fn, pasos=600, lote=128):
+    gen = torch.Generator().manual_seed(2)                    # los mismos lotes para todos los optimizadores
+    red = modelo()
+    opts = opt_fn(red)
+    for t in range(pasos):
+        x, y = lote_nuevo(lote, gen)
+        perdida = F.cross_entropy(red(x.to(DEVICE)), y.to(DEVICE))
+        for o in opts:
+            o.zero_grad(set_to_none=True)
+        perdida.backward()
+        factor = min(1.0, 2 * (1 - t / pasos))                 # constante y luego decaimiento lineal
+        for o in opts:
+            for grupo in o.param_groups:
+                grupo["lr"] = grupo["lr_base"] * factor
+            o.step()
+    with torch.no_grad():
+        salida = red(x_te.to(DEVICE))
+        return F.cross_entropy(salida, y_te.to(DEVICE)).item(), (salida.argmax(1) == y_te.to(DEVICE)).float().mean().item()
+
+def con_base(opt):
+    for grupo in opt.param_groups:
+        grupo["lr_base"] = grupo["lr"]
+    return opt
+
+def solo_adamw(lr):
+    return lambda red: [con_base(torch.optim.AdamW(red.parameters(), lr=lr, weight_decay=0.01))]
+
+def muon_y_adamw(lr_muon, lr_adam=3e-3):
+    def f(red):
+        capas = [m for m in red if isinstance(m, nn.Linear)]
+        ocultas = [c.weight for c in capas[1:-1]]              # matrices ocultas: Muon
+        resto = [p for p in red.parameters() if all(p is not q for q in ocultas)]   # entrada, salida y sesgos
+        return [con_base(Muon(ocultas, lr=lr_muon)), con_base(torch.optim.AdamW(resto, lr=lr_adam, weight_decay=0.01))]
+    return f
+
+t0 = time.time()
+print("AdamW en todo:")
+for lr in [1e-3, 3e-3, 1e-2, 3e-2]:
+    ent, ex = entrenar(solo_adamw(lr))
+    print(f"   lr = {lr:.0e}   pérdida de prueba {ent:.3f}   exactitud de prueba {ex:.3f}")
+print("Muon en las ocultas + AdamW (lr 3e-3) en el resto:")
+for lr in [0.01, 0.03, 0.1, 0.3]:
+    ent, ex = entrenar(muon_y_adamw(lr))
+    print(f"   lr = {lr:.2f}    pérdida de prueba {ent:.3f}   exactitud de prueba {ex:.3f}")
+print(f"tiempo total: {time.time() - t0:.1f} s")
+```
+
+In this small MLP the two are close: best Muon test loss is 0.864 and best AdamW 0.877. This is comparable to seed variation; the right reading is “tie under this budget,” not “Muon wins.” Also notice we did not search more Muon rates than AdamW. (If anything Muon has an informational advantage: its remaining parameters' AdamW rate is the best from the AdamW sweep.) Unequal tuning is the optimizer literature's commonest trap.
+
+Recent PyTorch versions include `torch.optim.Muon` (the lab uses 2.11), with the same rule, default coefficients and both scaling conventions. Momentum is written as moving average $\mat{B}_t = \mu\mat{B}_{t-1} + (1 - \mu)\mat{G}_t$ and Newton–Schulz input as $(1 - \mu)\mat{G}_t + \mu\mat{B}_t$; both are $(1 - \mu)$ times those above, and normalization before iteration makes the step identical. Since `torch.optim.Muon`'s rate is multiplied by the chosen shape factor, with `"match_rms_adamw"` use the same rate as AdamW and with `"original"` one around 0.02:
+
+```python
+import torch
+
+matrices = [p for n, p in model.named_parameters() if p.ndim == 2 and "embed" not in n and "lm_head" not in n]
+otros = [p for n, p in model.named_parameters() if not (p.ndim == 2 and "embed" not in n and "lm_head" not in n)]
+opt_muon = torch.optim.Muon(matrices, lr=3e-4, weight_decay=0.1, momentum=0.95, ns_steps=5,
+                            adjust_lr_fn="match_rms_adamw")   # factor 0.2 sqrt(max(A, B)): misma tasa que AdamW
+# alternativa: adjust_lr_fn="original" (factor sqrt(max(1, A/B))) con lr del orden de 2e-2
+opt_adamw = torch.optim.AdamW(otros, lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1)
+# en cada paso: loss.backward(); opt_muon.step(); opt_adamw.step(); y zero_grad en los dos
+```
+
+With `adjust_lr_fn="match_rms_adamw"` the factor is Moonshot's $0.2\sqrt{\max(A, B)}$, and documentation says AdamW's rate and weight decay can then be reused. Names `embed` and `lm_head` depend on your model: inspect `named_parameters()`.
+
+## Evidence at scale and open questions
+
+What is known today, separating results from expectations:
+
+- **Speed records.** Muon began in public training-speed races: Jordan et al. used it to break NanoGPT (a small GPT-2) and CIFAR-10 training-time records in 2024. These are small, highly optimized tasks with all other details carefully tuned.
+- **LLM scale.** Liu et al. (2025, Moonshot AI) found two changes needed to scale: add weight decay and adjust shape scaling to match AdamW RMS. Their scaling-law experiments indicate compute efficiency around $2\times$ versus AdamW, and they trained Moonlight, a 16 000-million-parameter mixture of experts (3 000 million active), on 5.7 trillion tokens. Kimi K2 from the same group (2025) used MuonClip, rescaling attention query and key weights when logits exceed a threshold because Muon tended to make them grow uncontrollably.
+- **Careful comparisons.** Wen et al. (2025), “Fantastic Pretraining Optimizers and Where to Find Them,” tuned about ten optimizers equally carefully. Many published advantages came from poorly tuned baselines; matrix optimizers such as Muon and SOAP retained an advantage that shrinks with scale: from about $1.4\times$ at 100 million parameters to $1.1\times$ at 1 200 million (at that size, hyperparameters extrapolated by scaling law rather than a full sweep).
+
+What remains open:
+
+- **Why it works.** Spectral-norm reasoning says which step is optimal for a linear model in that norm, not why that norm describes network loss well. Hypotheses (low stable-rank gradients, learning rare directions, links to maximal update parameterization and Bernstein's modular norms) remain unsettled.
+- **Distributed cost.** Newton–Schulz needs the whole matrix. With parameters sharded across devices (ZeRO, FSDP), each matrix must be gathered before orthogonalization, adding communication elementwise AdamW does not need.
+- **Interactions.** With weight decay, rate schedules, attention stability (hence MuonClip), and fine-tuning models pretrained with another optimizer.
+
+The next lesson follows this thread: curvature-accumulating preconditioners (K-FAC, Shampoo, SOAP) and how to evaluate optimizers without fooling oneself.
+
+## Common mistakes
+
+<Warning title="Using empirical Fisher believing it is Fisher">
+Per-example squared gradients with real labels form empirical Fisher, matching Fisher only at the optimum of a well-specified model. Far away it measures model error rather than curvature, and the resulting “natural step” shrinks farther away ($-\mu/(1 + \mu^2)$ in the mean example). For true Fisher, sample model labels $y \sim p_\theta(\cdot\given\vb{x})$ or use Gauss–Newton.
+</Warning>
+
+<Warning title="Applying Newton–Schulz without normalization">
+Cubic $\tfrac32\sigma - \tfrac12\sigma^3$ sends only values in $(0, \sqrt3)$ to 1: with $\sigma = 2$ it yields $p(2) = -1$ and remains at $-1$, reversing direction. Muon's quintic diverges even earlier. Always divide by $\norm{\mat{G}}_F$ (plus $\eps$) before iterating: cheap and guarantees $\sigma_i \le 1$.
+</Warning>
+
+<Warning title="Comparing with poorly tuned AdamW">
+Tuning the new optimizer over ten rates and AdamW over one, or copying an AdamW configuration from another model, makes any optimizer “win.” An honest comparison gives each method the same tuning budget (rate, weight decay, warmup, $\beta$), same schedule and several seeds, comparing each best configuration. Unequal tuning is a major cause of advantages disappearing in careful comparisons.
+</Warning>
+
+<Warning title="Forgetting shape scaling">
+$\operatorname{orth}(\mat{G})$ has RMS $1/\sqrt{\max(m, n)}$: without correction a layer of $4096\times 1024$ receives entries half as large as $1024\times 1024$ at the same rate, and the optimum rate no longer transfers between layers or model sizes. Use $\sqrt{\max(1, d_{\text{out}}/d_{\text{in}})}$ or $0.2\sqrt{\max(d_{\text{out}}, d_{\text{in}})}$, and do not mix conventions when copying hyperparameters.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="signo-linf" title="Sign minimizes on the ℓ∞ ball" difficulty={2} statement="For $\vb{g} \in \R^n$, $\min_{\norm{\vb{d}}_\infty \le 1}\inner{\vb{g}}{\vb{d}} = -\norm{\vb{g}}_1$, with minimum attained at $\vb{d} = -\operatorname{sign}(\vb{g})$." setup="Let $\vb{d}$ satisfy $\abs{d_i} \le 1$ for every $i$." steps={[
+  { prompt: String.raw`What lower bound holds for each term $g_i d_i$?`, options: [String.raw`$g_i d_i \ge -\abs{g_i}\abs{d_i} \ge -\abs{g_i}$, because $\abs{d_i} \le 1$.`, String.raw`$g_i d_i \ge 0$, because $d_i$ can be chosen.`, String.raw`$g_i d_i \ge -g_i^2$, by Cauchy–Schwarz.`], answer: 0, optionNotes: [String.raw`Correct: inequality $xy \ge -\abs{x}\abs{y}$ followed by the ball constraint.`, String.raw`The bound must hold for every $\vb{d}$ in the ball, not one chosen vector; with $d_i = -\operatorname{sign}(g_i)$ the term is negative.`, String.raw`Cauchy–Schwarz gives $\abs{g_i d_i} \le \abs{g_i}\abs{d_i}$, not a bound involving $g_i^2$; that bound fails for $\abs{g_i} < 1$ and $d_i = -\operatorname{sign}(g_i)$.`] },
+  { prompt: "What follows by summing over $i$?", options: [String.raw`$\inner{\vb{g}}{\vb{d}} \ge -\sum_i\abs{g_i} = -\norm{\vb{g}}_1$ for every $\vb{d}$ in the ball.`, String.raw`$\inner{\vb{g}}{\vb{d}} \ge -\norm{\vb{g}}_2$.`, String.raw`$\inner{\vb{g}}{\vb{d}} \ge -n\max_i\abs{g_i}$, and that is the minimum.`], answer: 0, optionNotes: ["Correct: a lower bound throughout the ball.", String.raw`That is the bound on the $\ell_2$ ball. The larger $\ell_\infty$ ball allows more decrease: $\norm{\vb{g}}_1 \ge \norm{\vb{g}}_2$.`, String.raw`Valid but not tight unless all $\abs{g_i}$ are equal; not the general minimum.`] },
+  { prompt: "Where is the bound attained?", options: [String.raw`At $d_i = -\operatorname{sign}(g_i)$: then $g_i d_i = -\abs{g_i}$ coordinatewise and $\vb{d}$ lies in the ball. If $g_i = 0$, any $d_i \in [-1, 1]$ works.`, String.raw`At $\vb{d} = -\vb{g}/\norm{\vb{g}}_\infty$.`, String.raw`At $\vb{d} = -\vb{g}/\norm{\vb{g}}_1$.`], answer: 0, optionNotes: ["Correct. Both first-step inequalities are equalities exactly when $d_i$ has the opposite sign to $g_i$ and magnitude 1.", String.raw`This vector is in the ball but has magnitude 1 only at the largest coordinate; elsewhere $g_i d_i = -g_i^2/\norm{\vb{g}}_\infty > -\abs{g_i}$ if $\abs{g_i} < \norm{\vb{g}}_\infty$.`, String.raw`It gives $\inner{\vb{g}}{\vb{d}} = -\norm{\vb{g}}_2^2/\norm{\vb{g}}_1$, greater than $-\norm{\vb{g}}_1$: insufficient descent.`] },
+  { prompt: "What does this say about steepest descent in this norm?", options: [String.raw`The normalized step is $-\eta\operatorname{sign}(\vb{g})$ (signSGD), with linear decrease $\eta\norm{\vb{g}}_1$; the unnormalized version gives $-\eta\norm{\vb{g}}_1\operatorname{sign}(\vb{g})$.`, String.raw`Sign descent is gradient descent with another rate.`, String.raw`Linear decrease is $\eta\norm{\vb{g}}_\infty$.`], answer: 0, optionNotes: [String.raw`Correct: the dual norm of $\ell_\infty$ is $\ell_1$, and $\norm{\vb{g}}_* = \norm{\vb{g}}_1$ is exactly the linear-model decrease per unit step.`, String.raw`No: $\operatorname{sign}(\vb{g})$ is parallel to $\vb{g}$ only if all $\abs{g_i}$ are equal.`, String.raw`That is the dual of $\ell_1$, corresponding to greedy coordinate descent.`] }
+]} conclusion="Thus $\min_{\norm{\vb{d}}_\infty \le 1}\inner{\vb{g}}{\vb{d}} = -\norm{\vb{g}}_1$, attained at $-\operatorname{sign}(\vb{g})$ (uniquely in coordinates with $g_i \ne 0$). This is the general theorem's $\ell_\infty$ case with $\norm{\cdot}_* = \norm{\cdot}_1$." />
+
+<ProofExercise id="polar-espectral" title="UVᵀ is spectral steepest descent" difficulty={3} statement="If $\mat{G} = \mat{U}\mat{\Sigma}\mat{V}\T$ is a reduced SVD with $\sigma_i > 0$, then $\min_{\norm{\mat{D}}_2 \le 1}\inner{\mat{G}}{\mat{D}}_F = -\sum_i\sigma_i$, attained at $\mat{D} = -\mat{U}\mat{V}\T$." setup="Write $\mat{G} = \sum_{i=1}^r\sigma_i\vb{u}_i\vb{v}_i\T$ with orthonormal $\vb{u}_i$, $\vb{v}_i$, and let $\mat{D}$ satisfy $\norm{\mat{D}}_2 \le 1$." steps={[
+  { prompt: String.raw`How do you write $\inner{\mat{G}}{\mat{D}}_F$?`, options: [String.raw`$\inner{\mat{G}}{\mat{D}}_F = \tr(\mat{G}\T\mat{D}) = \sum_i\sigma_i\tr(\vb{v}_i\vb{u}_i\T\mat{D}) = \sum_i\sigma_i\,\vb{u}_i\T\mat{D}\vb{v}_i$.`, String.raw`$\inner{\mat{G}}{\mat{D}}_F = \sum_i\sigma_i\,\sigma_i(\mat{D})$.`, String.raw`$\inner{\mat{G}}{\mat{D}}_F = \tr(\mat{G})\tr(\mat{D})$.`], answer: 0, optionNotes: [String.raw`Correct: linearity of trace and $\tr(\vb{v}\vb{u}\T\mat{D}) = \vb{u}\T\mat{D}\vb{v}$ by cyclicity.`, String.raw`That would hold if $\mat{D}$ shared $\mat{G}$'s singular vectors, which must be deduced, not assumed. (Von Neumann's inequality bounds it in that form, but does not give equality.)`, String.raw`The trace of a product is not the product of traces; moreover $\mat{G}$ need not be square.`] },
+  { prompt: String.raw`What bounds each $\vb{u}_i\T\mat{D}\vb{v}_i$?`, options: [String.raw`$\abs{\vb{u}_i\T\mat{D}\vb{v}_i} \le \norm{\vb{u}_i}_2\norm{\mat{D}\vb{v}_i}_2 \le \norm{\mat{D}}_2 \le 1$.`, String.raw`$\abs{\vb{u}_i\T\mat{D}\vb{v}_i} \le \norm{\mat{D}}_F$.`, String.raw`$\vb{u}_i\T\mat{D}\vb{v}_i \ge 0$.`], answer: 0, optionNotes: [String.raw`Correct: Cauchy–Schwarz, unit vectors and the definition of spectral norm.`, String.raw`True, but $\norm{\mat{D}}_F$ may be much larger than 1 in the spectral ball (it is $\sqrt{\min(m, n)}$ for full-rank $\mat{U}\mat{V}\T$). Spectral norm gives the useful bound.`, String.raw`Nothing forces the sign; the optimum makes it negative.`] },
+  { prompt: "What is the bound and where is it attained?", options: [String.raw`$\inner{\mat{G}}{\mat{D}}_F \ge -\sum_i\sigma_i$, with equality if $\vb{u}_i\T\mat{D}\vb{v}_i = -1$ for every $i$; $\mat{D} = -\mat{U}\mat{V}\T$ satisfies it because $\mat{U}\mat{V}\T\vb{v}_i = \vb{u}_i$, and has spectral norm 1.`, String.raw`The bound is attained at $\mat{D} = -\mat{G}/\norm{\mat{G}}_2$.`, String.raw`The bound is attained at $\mat{D} = -\mat{G}/\norm{\mat{G}}_F$.`], answer: 0, optionNotes: [String.raw`Correct: all singular values of $\mat{U}\mat{V}\T$ are 1, placing it on the ball's boundary.`, String.raw`It gives $\inner{\mat{G}}{\mat{D}}_F = -\sum_i\sigma_i^2/\sigma_1$, greater than $-\sum_i\sigma_i$ unless all $\sigma_i$ are equal.`, String.raw`This is steepest descent in Frobenius norm (SGD), with value $-\norm{\mat{G}}_F \ge -\norm{\mat{G}}_*$. The spectral ball permits more descent.`] },
+  { prompt: String.raw`Why is the minimizer unique when $r = \min(m, n)$, say $r = n \le m$?`, options: [String.raw`Equality requires $\vb{u}_i\T\mat{D}\vb{v}_i = -1$ with $\norm{\mat{D}\vb{v}_i}_2 \le 1$; equality in Cauchy–Schwarz forces $\mat{D}\vb{v}_i = -\vb{u}_i$ for all $i$. Since the $\vb{v}_i$ form a basis of $\R^n$, this fixes all of $\mat{D}$.`, String.raw`Because the spectral ball is strictly convex.`, String.raw`Because the SVD is unique.`], answer: 0, optionNotes: [String.raw`Correct. If $r < n$, $\mat{D}$ is free on the complement of the $\vb{v}_i$ (with norm at most 1), yielding infinitely many minimizers.`, String.raw`It is not: it has flat faces (e.g. the segment between distinct orthogonal matrices sharing a singular vector).`, String.raw`The SVD is not unique (signs, repeated values), yet $\mat{U}\mat{V}\T$ is unique when $\mat{G}$ has full rank. Cauchy–Schwarz is the correct argument.`] }
+]} conclusion="Thus spectral-norm steepest descent is $-\mat{U}\mat{V}\T$, with value $-\norm{\mat{G}}_*$: nuclear norm is spectral norm's dual. If $\mat{G}$ is diagonal, $\mat{U}\mat{V}\T = \operatorname{sign}(\mat{G})$, containing the sign result." />
+
+<NumericExercise id="ns-un-paso" title="One cubic step" difficulty={1} question="For Newton–Schulz cubic $p(\sigma) = 1.5\sigma - 0.5\sigma^3$, what singular value results after one iteration from $\sigma = 0.5$?" answer={0.6875} rtol={1e-4} hints={[String.raw`Substitute: $1.5 \cdot 0.5$ and $0.5 \cdot 0.5^3$.`]} solution="$p(0.5) = 0.75 - 0.5 \cdot 0.125 = 0.75 - 0.0625 = 0.6875$. It rises from 0.5 to 0.6875, factor 1.375, slightly less than origin slope $1.5$. From $0.5$ it takes 4 iterations to reach $\abs{\sigma - 1} < 0.01$; from $10^{-3}$, 19." commonMistakes={{ "0.75": String.raw`You omitted cubic term $-0.5\sigma^3$.`, "0.5": "That is the starting value: 0.5 is not a fixed point of p, so it must move.", "0.8125": "You added the cubic term instead of subtracting it." }} />
+
+<NumericExercise id="norma-dual-eliptica" title="An ellipse's dual norm" difficulty={2} question="With norm $\norm{\vb{d}}_{\mat{P}} = \sqrt{\vb{d}\T\mat{P}\vb{d}}$ and $\mat{P} = \diag(4, 1)$, what is maximum linear decrease $\norm{\vb{g}}_* = -\min_{\norm{\vb{d}}_{\mat{P}} \le 1}\inner{\vb{g}}{\vb{d}}$ for $\vb{g} = (2, 1)$?" answer={1.4142135623730951} rtol={1e-4} hints={[String.raw`The dual of $\norm{\cdot}_{\mat{P}}$ is $\norm{\cdot}_{\mat{P}\inv}$.`, String.raw`$\vb{g}\T\mat{P}\inv\vb{g} = 2^2/4 + 1^2/1$.`]} solution="$\norm{\vb{g}}_* = \sqrt{\vb{g}\T\mat{P}\inv\vb{g}} = \sqrt{4/4 + 1} = \sqrt2 \approx 1.4142$. Optimal direction is $\vb{d}^\star = -\mat{P}\inv\vb{g}/\sqrt2 = -(0.5, 1)/\sqrt2$, no longer parallel to $-\vb{g}$: the first coordinate costs more to move because $P_{11} = 4$, so moves less. Check: $(\vb{d}^\star)\T\mat{P}\vb{d}^\star = (4 \cdot 0.25 + 1)/2 = 1$." commonMistakes={{ "2.23606797749979": String.raw`That is $\norm{\vb{g}}_2 = \sqrt5$, the Euclidean dual.`, "4.123105625617661": String.raw`You used $\mat{P}$ instead of $\mat{P}\inv$: $\sqrt{4 \cdot 4 + 1}$.`, "2": String.raw`You computed $\vb{g}\T\mat{P}\inv\vb{g}$ without the square root.` }} />
+
+<NumericExercise id="natural-sigma" title="A natural-gradient component" difficulty={2} question="Fit $\Normal(\mu, \sigma^2)$ to $\Normal(0, 1)$ with loss $\Loss = \log\sigma + (\mu^2 + 1)/(2\sigma^2) - 1/2$. At $(\mu, \sigma) = (2, 2)$, what is the $\sigma$ component of natural gradient $\mat{F}\inv\grad\Loss$, with $\mat{F} = \diag(1/\sigma^2, 2/\sigma^2)$?" answer={-0.25} rtol={1e-4} hints={[String.raw`$\partial\Loss/\partial\sigma = 1/\sigma - (\mu^2 + 1)/\sigma^3$.`, String.raw`Multiply by $(\mat{F}\inv)_{22} = \sigma^2/2$.`]} solution="$\partial\Loss/\partial\sigma = 1/2 - 5/8 = -0.125$, and $(\mat{F}\inv)_{22} = \sigma^2/2 = 2$, so the component is $2 \cdot (-0.125) = -0.25$. In closed form, $\tfrac{\sigma}{2}\big(1 - (\mu^2 + 1)/\sigma^2\big) = 1 \cdot (1 - 5/4) = -0.25$. A descent step at rate $\eta$ increases $\sigma$ by $0.25\,\eta$: the Gaussian widens to cover data far from its mean." commonMistakes={{ "-0.125": String.raw`That is the ordinary derivative; multiply by $\sigma^2/2 = 2$.`, "-0.5": String.raw`You multiplied by $\sigma^2 = 4$ rather than $\sigma^2/2$: Fisher for $\sigma$ is $2/\sigma^2$.`, "-0.0625": String.raw`You divided by $(\mat{F}\inv)_{22}$ rather than multiplying: that would be $\mat{F}\grad\Loss$.` }} />
+
+<NumericExercise id="escala-moonshot" title="Moonshot's factor" difficulty={2} question="A weight matrix has shape $1024\times 4096$ and full-rank gradient. By what number must $\mat{U}\mat{V}\T$ be multiplied so its entries have root-mean-square (RMS) $0.2$?" answer={12.8} rtol={1e-4} hints={[String.raw`$\norm{\mat{U}\mat{V}\T}_F^2 = \min(m, n)$.`, String.raw`RMS is $\norm{\cdot}_F/\sqrt{mn} = 1/\sqrt{\max(m, n)}$.`]} solution="$\operatorname{RMS}(\mat{U}\mat{V}\T) = \sqrt{1024/(1024 \cdot 4096)} = 1/\sqrt{4096} = 1/64 = 0.015625$. To reach $0.2$ multiply by $0.2 \cdot 64 = 12.8$, exactly $0.2\sqrt{\max(d_{\text{out}}, d_{\text{in}})}$, Liu et al.'s (2025) factor. Under the original convention, $\sqrt{\max(1, 1024/4096)} = 1$." commonMistakes={{ "6.4": String.raw`You used $\sqrt{1024} = 32$ instead of $\sqrt{4096} = 64$: RMS depends on the larger dimension.`, "0.015625": String.raw`That is the RMS of $\mat{U}\mat{V}\T$, not the factor.`, "409.6": String.raw`You multiplied by $0.2 \cdot 2048$; the factor uses the dimension's square root.` }} />
+
+<Quiz id="ns-sin-normalizar" title="Newton–Schulz without normalization" difficulty={2} question="Apply cubic $p(\sigma) = 1.5\sigma - 0.5\sigma^3$ to an unnormalized matrix with singular value $\sigma = 2$. What happens under iteration?" options={["It converges to 1, only more slowly.", String.raw`It becomes $-1$ on the first step and stays there: iteration returns $-\vb{u}\vb{v}\T$ in that direction.`, "It diverges to infinity.", "It becomes 0 and stays there."]} answer={1} optionNotes={[String.raw`The convergence basin to 1 is $(0, \sqrt3)$, and $2 > \sqrt3$.`, String.raw`Correct: $p(2) = 3 - 4 = -1$ and $p(-1) = -1.5 + 0.5 = -1$, a fixed point. The direction reverses: the step goes uphill there.`, String.raw`It diverges with alternating signs for $\sigma > \sqrt5 \approx 2.24$, where $\abs{p(\sigma)} > \sigma$ (e.g. $p(2.5) = -4.06$); $\sigma = 2$ lands exactly at fixed point $-1$.`, String.raw`That happens at $\sigma = \sqrt3$, a root of $p$.`]} explanation="Muon therefore normalizes by Frobenius norm before iterating: this guarantees $\sigma_i \le 1$ inside the basin. Spectral normalization also works but requires estimation." />
+
+<Quiz id="fisher-empirica" title="Which matrix is Fisher?" difficulty={2} question="For classifier $p_\theta(y \given \vb{x})$, which matrix is the Fisher information used by natural gradient?" options={[String.raw`The mean of $\grad\log p_\theta(y_i\given\vb{x}_i)\grad\log p_\theta(y_i\given\vb{x}_i)\T$ using real labels $y_i$.`, String.raw`The mean over $\vb{x}_i$ of $\E_{y\sim p_\theta(\cdot\given\vb{x}_i)}[\grad\log p_\theta(y\given\vb{x}_i)\grad\log p_\theta(y\given\vb{x}_i)\T]$.`, "The training-loss Hessian.", String.raw`The diagonal of Adam's second moment $\hat{\vb{v}}$.`]} answer={1} optionNotes={["This is empirical Fisher. It agrees with Fisher only at the optimum of a well-specified model; far away it measures model error, not curvature.", "Correct: expectation is over the model's own labels. It appears in the KL expansion and for exponential-family outputs equals generalized Gauss–Newton.", "The Hessian can be indefinite; in expectation it matches Fisher only at the optimum of a well-specified model.", "This is a time-smoothed empirical-Fisher diagonal, and Adam also takes its square root."]} explanation="The difference is only the label source, but behavior far from optimum changes: empirical Fisher shrinks the step precisely where the model is most wrong." />
+
+<Quiz id="muon-exclusiones" title="What Muon does not optimize" difficulty={2} question="Why is Muon not applied to a language model's embedding table or output layer?" options={["They are the largest matrices and Newton–Schulz is too expensive.", "They do not behave like operators between RMS-sized activations: embedding input is one-hot and output feeds a softmax, so spectral norm is not the right geometry and empirically works worse.", "They are not two-dimensional matrices.", "Their gradients are always full rank."]} answer={1} optionNotes={["Cost matters but is not the reason: a small model's output layer is cheap and still not recommended. Large models also have comparable hidden matrices that do use Muon.", "Correct. With one-hot inputs the layer selects one column; the appropriate norm measures columns separately and its steepest descent normalizes columns. Orthogonalizing would also amplify tiny rare-token gradients.", "Both are matrices. Biases and normalization gains are not.", "The opposite: a small-batch embedding gradient touches few rows and is low rank. Geometry, not rank, is the issue."]} explanation="Muon optimizes hidden layers. Embeddings, output, biases and gains use AdamW in another parameter group." />
+
+<CodeExercise id="newton-schulz-orth" title="Orthogonalize with Newton–Schulz" difficulty={3} prompt="Implement `newton_schulz_orthogonalize(G, steps, coef=(1.5, -0.5, 0.0))`, returning the approximation to $\mat{U}\mat{V}\T$ after `steps` iterations of $\mat{X} \leftarrow a\mat{X} + (b\mat{A} + c\mat{A}^2)\mat{X}$ with $\mat{A} = \mat{X}\mat{X}\T$. First normalize by Frobenius norm (plus `1e-12`), use wide orientation (transpose if $m > n$ and undo at the end), and return a matrix shaped like `G`. Also implement `desviacion(X)`, the maximum $\abs{\sigma_i - 1}$ over singular values of `X`." starter={`import numpy as np
+
+def newton_schulz_orthogonalize(G, steps, coef=(1.5, -0.5, 0.0)):
+    a, b, c = coef
+    X = np.array(G, dtype=float)
+    # tu código: normalizar, orientación ancha y las iteraciones
+    for _ in range(steps):
+        A = X @ X.T
+        X = a * X + (b * A + c * A @ A) @ X
+    return X
+
+def desviacion(X):
+    # tu código: max |sigma_i - 1|
+    return 0.0`} tests={`import numpy as np
+
+def _polar(G):
+    U, s, Vt = np.linalg.svd(G, full_matrices=False)
+    return U @ Vt
+
+def test_desviacion():
+    "desviacion mide max |sigma - 1|"
+    Q = np.linalg.qr(np.random.default_rng(0).standard_normal((5, 5)))[0]
+    assert desviacion(Q) < 1e-12, "una matriz ortogonal tiene desviación 0"
+    assert abs(desviacion(np.diag([2.0, 1.0, 0.5])) - 1.0) < 1e-12, "diag(2, 1, 0.5) tiene desviación 1"
+
+def test_converge_al_factor_polar():
+    "La cúbica con 30 pasos da U V' en una matriz bien condicionada"
+    rng = np.random.default_rng(1)
+    G = rng.standard_normal((8, 20))
+    X = newton_schulz_orthogonalize(G, 30)
+    assert X.shape == G.shape, f"forma {X.shape}, esperaba {G.shape}"
+    err = np.linalg.norm(X - _polar(G), 2)
+    assert err < 1e-6, f"||X - UV'||_2 = {err:.2e}"
+
+def test_normaliza():
+    "Escalar G por 1000 no cambia el resultado"
+    rng = np.random.default_rng(2)
+    G = rng.standard_normal((6, 10))
+    X1 = newton_schulz_orthogonalize(G, 30)
+    X2 = newton_schulz_orthogonalize(1000 * G, 30)
+    assert np.all(np.isfinite(X2)), "sin normalizar, los valores singulares grandes divergen"
+    assert np.allclose(X1, X2, atol=1e-8), "el resultado debe ser invariante a la escala de G"
+
+def test_alta():
+    "Funciona con matrices altas y devuelve su forma"
+    rng = np.random.default_rng(3)
+    G = rng.standard_normal((20, 8))
+    X = newton_schulz_orthogonalize(G, 30)
+    assert X.shape == (20, 8), f"forma {X.shape}"
+    assert np.linalg.norm(X - _polar(G), 2) < 1e-6, "no coincide con U V' en una matriz alta"
+
+def test_quintica():
+    "Con los coeficientes de Muon y 5 pasos, los sigma quedan en [0.6, 1.25]"
+    rng = np.random.default_rng(4)
+    G = rng.standard_normal((16, 48)) @ np.diag(np.logspace(0, -2, 48))
+    X = newton_schulz_orthogonalize(G, 5, (3.4445, -4.7750, 2.0315))
+    s = np.linalg.svd(X, compute_uv=False)
+    assert s.min() > 0.6 and s.max() < 1.25, f"sigma en [{s.min():.3f}, {s.max():.3f}]"
+    assert desviacion(X) < 0.4, f"desviación {desviacion(X):.3f}"
+`} solution={`import numpy as np
+
+def newton_schulz_orthogonalize(G, steps, coef=(1.5, -0.5, 0.0)):
+    a, b, c = coef
+    X = np.array(G, dtype=float)
+    alta = X.shape[0] > X.shape[1]
+    if alta:
+        X = X.T
+    X = X / (np.linalg.norm(X) + 1e-12)
+    for _ in range(steps):
+        A = X @ X.T
+        X = a * X + (b * A + c * A @ A) @ X
+    return X.T if alta else X
+
+def desviacion(X):
+    s = np.linalg.svd(np.asarray(X, dtype=float), compute_uv=False)
+    return float(np.max(np.abs(s - 1)))`} hints={[String.raw`Divide by the Frobenius norm of X before the loop: all singular values then lie in $(0, 1]$, inside the basin $(0, \sqrt3)$ of the cubic.`, String.raw`If the matrix is tall (more rows than columns), use its transpose so $\mat{X}\mat{X}\T$ is the smaller matrix, and transpose the result back.`, "For `desviacion`, `np.linalg.svd(X, compute_uv=False)` returns singular values."]} />
+
+## Summary
+
+<KeyIdea>An optimizer is a way to measure step size. Steepest descent in norm $\norm{\cdot}$ gives direction $\argmin_{\norm{\vb{d}} \le 1}\inner{\vb{g}}{\vb{d}}$ and decrease $\norm{\vb{g}}_*^2/(2L)$ per step; $\ell_\infty$ gives sign (signSGD, Lion, Adam without averages), Fisher metric gives natural gradient, and spectral norm on weight matrices gives Muon's orthogonalized update $\mat{U}\mat{V}\T$.</KeyIdea>
+
+- The normalized step measures $\eta$ in the chosen norm and decreases the linear model by $\eta\norm{\vb{g}}_*$; the descent-lemma guarantee depends on the pair (norm, constant $L$ in that norm), and good geometry makes $L$ small.
+- Sign is robust (clips outliers, invariant to coordinate scaling) but basis-dependent. Lion takes the sign of an interpolation of two moving averages and needs lower rates and higher weight decay than AdamW.
+- Natural gradient $\mat{F}\inv\grad\Loss$ is steepest descent for local KL, invariant under reparameterization (exact in flow, $\bigO(\eta^2)$ per step). Empirical Fisher with real labels is not Fisher.
+- For a matrix, spectral steepest descent is $-\mat{U}\mat{V}\T$, the sign of singular values; it distributes the step equally across gradient directions and is rotation-equivariant.
+- Newton–Schulz approximates $\mat{U}\mat{V}\T$ with odd polynomials and matrix products alone; normalize first. Muon's quintic trades accuracy for speed and takes values to $[0.68, 1.21]$ in five steps.
+- Muon = Nesterov momentum, Newton–Schulz and shape scaling, only on hidden matrices; embeddings, output, biases and gains use AdamW. Evidence at scale is real but decreases with well-tuned AdamW and larger models.

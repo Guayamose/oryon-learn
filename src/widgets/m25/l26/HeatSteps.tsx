@@ -3,7 +3,7 @@ import { Widget, Slider, Segmented, Readout, num, r2 } from '@/widgets/kit';
 import data from './heat.json';
 
 /** Tres etapas del método del calor, precalculadas con las celdas de la lección. */
-export default function HeatSteps() {
+export default function HeatSteps({locale='es'}:{locale?:'es'|'en'}) { const en=locale==='en';
   const [source,setSource] = useState(0);
   const [time,setTime] = useState('1');
   const [stage,setStage] = useState<'calor'|'campo'|'distancia'>('calor');
@@ -40,13 +40,13 @@ export default function HeatSteps() {
     });
   }) : [];
   const src = project(data.V[source]);
-  return <Widget hint="Selecciona origen, tiempo y etapa. Compara el error medio con el recorrido sobre aristas." onReset={()=>{setSource(0);setTime('1');setStage('calor');setView(-0.8);}}
-    controls={<><Slider label="Vértice fuente" min={0} max={11} step={1} value={source} onChange={setSource}/>
-      <Segmented label="Tiempo / h²" value={time} onChange={setTime} options={[{value:'0',label:'0.25'},{value:'1',label:'1'},{value:'2',label:'4'}]}/>
-      <Segmented label="Etapa" value={stage} onChange={setStage} options={[{value:'calor',label:'Calor'},{value:'campo',label:'Campo'},{value:'distancia',label:'Distancia'}]}/>
-      <Slider label="Giro de cámara" min={-3.1} max={3.1} step={0.05} value={view} onChange={setView}/></>}
-    readouts={<><Readout label="Tiempo t" value={num(result.t,3)}/><Readout label="Error medio calor" value={num(result.mae,3)}/><Readout label="Error medio aristas" value={num(result.edge_mae,3)}/></>}>
-    <svg viewBox="0 0 400 320" style={{display:'block',width:'100%'}} role="img" aria-label="Etapas del método del calor sobre una esfera triangulada">
+  return <Widget locale={locale} hint={en?"Select source, time and stage. Compare mean error with edge traversal.":"Selecciona origen, tiempo y etapa. Compara el error medio con el recorrido sobre aristas."} onReset={()=>{setSource(0);setTime('1');setStage('calor');setView(-0.8);}}
+    controls={<><Slider label={en?"Source vertex":"Vértice fuente"} min={0} max={11} step={1} value={source} onChange={setSource}/>
+      <Segmented label={en?"Time / h²":"Tiempo / h²"} value={time} onChange={setTime} options={[{value:'0',label:'0.25'},{value:'1',label:'1'},{value:'2',label:'4'}]}/>
+      <Segmented label={en?"Stage":"Etapa"} value={stage} onChange={setStage} options={[{value:'calor',label:en?'Heat':'Calor'},{value:'campo',label:en?'Field':'Campo'},{value:'distancia',label:en?'Distance':'Distancia'}]}/>
+      <Slider label={en?"Camera rotation":"Giro de cámara"} min={-3.1} max={3.1} step={0.05} value={view} onChange={setView}/></>}
+    readouts={<><Readout label={en?"Time t":"Tiempo t"} value={num(result.t,3)}/><Readout label={en?"Heat mean error":"Error medio calor"} value={num(result.mae,3)}/><Readout label={en?"Edge mean error":"Error medio aristas"} value={num(result.edge_mae,3)}/></>}>
+    <svg viewBox="0 0 400 320" style={{display:'block',width:'100%'}} role="img" aria-label={en?"Heat method stages on a triangulated sphere":"Etapas del método del calor sobre una esfera triangulada"}>
       {triangles.map(f=><polygon key={f.index} points={f.points} fill={`color-mix(in srgb, var(--viz-1) ${r2(100*Math.max(0.08,Math.min(0.9,0.1+0.8*f.value)))}%, var(--viz-surface))`} stroke="var(--line-strong)" strokeWidth="0.5"/>)}
       {stage === 'campo' && triangles.filter(f=>f.depth>0).map(f=><line key={f.index} x1={f.p[0]} y1={f.p[1]} x2={f.end[0]} y2={f.end[1]} stroke="var(--viz-5)" strokeWidth="2" />)}
       {isolines.map(line=><line key={line.key} x1={line.points[0][0]} y1={line.points[0][1]} x2={line.points[1][0]} y2={line.points[1][1]} stroke="var(--ink)" strokeWidth="1.5"/>)}

@@ -51,7 +51,8 @@ function analyse(x: Float64Array) {
   return { f0, f1, W, alt, logT };
 }
 
-export default function UniversalInferenceSplit() {
+export default function UniversalInferenceSplit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [delta, setDelta] = useState(0);
   const [seed, setSeed] = useState(3);
@@ -125,27 +126,27 @@ export default function UniversalInferenceSplit() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Con $\delta = 0$ los datos son una sola normal: cualquier rechazo es un error de tipo I. Pulsa «Simular» para medir en directo los dos tamaños."
+      hint={en ? "With $\\delta = 0$ the data come from one normal distribution: any rejection is a type I error. Press Simulate to measure both sizes live." : "Con $\\delta = 0$ los datos son una sola normal: cualquier rechazo es un error de tipo I. Pulsa «Simular» para medir en directo los dos tamaños."}
       controls={
         <>
-          <Slider label="Separación de las componentes $\delta$ ($0$ es $H_0$)" value={delta} min={0} max={4} step={0.25} onChange={(v) => setDelta(Math.round(v * 4) / 4)} format={(v) => f2(v, 2)} />
-          <Segmented label="Referencia del LRT clásico" value={refDf} options={[{ value: 'chi2', label: 'χ²₂ (4 − 2 parámetros)' }, { value: 'chi3', label: 'χ²₃' }]} onChange={(v) => { setRefDf(v); setLive(null); }} />
+          <Slider label={en ? "Component separation $\\delta$ ($0$ is $H_0$)" : "Separación de las componentes $\\delta$ ($0$ es $H_0$)"} value={delta} min={0} max={4} step={0.25} onChange={(v) => setDelta(Math.round(v * 4) / 4)} format={(v) => f2(v, 2)} />
+          <Segmented label={en ? "Classical LRT reference" : "Referencia del LRT clásico"} value={refDf} options={[{ value: 'chi2', label: en ? 'χ²₂ (4 − 2 parameters)' : 'χ²₂ (4 − 2 parámetros)' }, { value: 'chi3', label: 'χ²₃' }]} onChange={(v) => { setRefDf(v); setLive(null); }} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
             <Button variant="primary" disabled={!!live?.running} onClick={() => setLive({ delta, done: 0, cl: 0, un: 0, running: true, seed: (live?.seed ?? 0) + 1 })}>
-              {`Simular ${LIVE_R} réplicas con este δ`}
+              {en ? `Simulate ${LIVE_R} replicates at this δ` : `Simular ${LIVE_R} réplicas con este δ`}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label={`LRT clásico: $W$ y valor p con $\\chi^2_${df}$`} value={`${f2(A.W, 2)}  (p = ${pCl < 0.001 ? '< 0.001' : pCl.toFixed(3)})`} color={C_CL} emphasis />
-          <Readout label="Universal: $\log T$ (rechaza si $\ge \log 20 = 3.00$)" value={f2(A.logT, 2)} color={C_UN} emphasis />
+          <Readout label={en ? `Classical LRT: $W$ and p value with $\\chi^2_${df}$` : `LRT clásico: $W$ y valor p con $\\chi^2_${df}$`} value={`${f2(A.W, 2)}  (p = ${pCl < 0.001 ? '< 0.001' : pCl.toFixed(3)})`} color={C_CL} emphasis />
+          <Readout label={en ? "Universal: $\\log T$ (reject if $\\ge \\log 20 = 3.00$)" : "Universal: $\\log T$ (rechaza si $\\ge \\log 20 = 3.00$)"} value={f2(A.logT, 2)} color={C_UN} emphasis />
           {liveHere && (
             <>
-              <Readout label={`Réplicas en directo con $\\delta = ${f2(liveHere.delta, 2)}$`} value={`${liveHere.done} de ${LIVE_R}`} />
-              <Readout label="Rechazo: clásico | universal" value={`${pctf(liveHere.cl / liveHere.done, 1)} | ${pctf(liveHere.un / liveHere.done, 1)}`} emphasis />
+              <Readout label={en ? `Live replicates at $\\delta = ${f2(liveHere.delta, 2)}$` : `Réplicas en directo con $\\delta = ${f2(liveHere.delta, 2)}$`} value={en ? `${liveHere.done} of ${LIVE_R}` : `${liveHere.done} de ${LIVE_R}`} />
+              <Readout label={en ? "Rejection: classical | universal" : "Rechazo: clásico | universal"} value={`${pctf(liveHere.cl / liveHere.done, 1)} | ${pctf(liveHere.un / liveHere.done, 1)}`} emphasis />
             </>
           )}
           <Callout tone={delta === 0 ? (rejCl || rejUn ? 'warn' : 'info') : 'info'}>
@@ -153,9 +154,9 @@ export default function UniversalInferenceSplit() {
               text={
                 delta === 0
                   ? rejCl
-                    ? 'En esta muestra $H_0$ es cierta y el LRT clásico la rechaza: un error de tipo I. ¿Con qué frecuencia ocurre? Simula.'
-                    : 'Aquí $H_0$ es cierta. El universal casi nunca rechaza: su tamaño está garantizado por debajo del 5 %, pero a menudo muy por debajo.'
-                  : `Decisión al 5 %: clásico ${rejCl ? 'rechaza' : 'no rechaza'}, universal ${rejUn ? 'rechaza' : 'no rechaza'}. El universal necesita más separación: ese es el precio de la validez sin condiciones.`
+                    ? (en ? 'In this sample $H_0$ is true and the classical LRT rejects it: a type I error. How often does this happen? Simulate.' : 'En esta muestra $H_0$ es cierta y el LRT clásico la rechaza: un error de tipo I. ¿Con qué frecuencia ocurre? Simula.')
+                    : (en ? 'Here $H_0$ is true. The universal test almost never rejects: its size is guaranteed below 5%, but is often far below.' : 'Aquí $H_0$ es cierta. El universal casi nunca rechaza: su tamaño está garantizado por debajo del 5 %, pero a menudo muy por debajo.')
+                  : (en ? `Decision at 5%: classical ${rejCl ? 'rejects' : 'does not reject'}, universal ${rejUn ? 'rejects' : 'does not reject'}. The universal test needs more separation: that is the price of validity without conditions.` : `Decisión al 5 %: clásico ${rejCl ? 'rechaza' : 'no rechaza'}, universal ${rejUn ? 'rechaza' : 'no rechaza'}. El universal necesita más separación: ese es el precio de la validez sin condiciones.`)
               }
             />
           </Callout>
@@ -165,10 +166,10 @@ export default function UniversalInferenceSplit() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Una muestra de $n = ${N}$ con $\\delta = ${f2(delta, 2)}$ y los tres ajustes`} />
+            <RichText text={en ? `A sample of $n = ${N}$ with $\\delta = ${f2(delta, 2)}$ and the three fits` : `Una muestra de $n = ${N}$ con $\\delta = ${f2(delta, 2)}$ y los tres ajustes`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(XL, XR, 5)} yTicks={linearTicks(0, yMaxA, 4)} xLabel="x" ariaLabel="Histograma de una muestra con el ajuste normal, la mezcla ajustada con todos los datos y la mezcla ajustada con la mitad D1"
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(XL, XR, 5)} yTicks={linearTicks(0, yMaxA, 4)} xLabel="x" ariaLabel={en ? "Sample histogram with normal fit, mixture fitted on all data and mixture fitted on half D1" : "Histograma de una muestra con el ajuste normal, la mezcla ajustada con todos los datos y la mezcla ajustada con la mitad D1"}
               overlay={
                 <g aria-hidden="true">
                   {/* alfombras: D₁ arriba, D₀ abajo, bajo las marcas del eje */}
@@ -187,20 +188,20 @@ export default function UniversalInferenceSplit() {
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'una normal (EMV con todo)', color: 'var(--ink-2)', kind: 'dash' },
-                { label: 'mezcla con todo: LRT clásico', color: C_CL, kind: 'line' },
-                { label: 'mezcla con $D_1$ (marcas de arriba)', color: C_UN, kind: 'line' },
-                { label: '$D_0$, donde se evalúa $T$ (abajo)', color: C_D0, kind: 'line' },
+                { label: en ? 'one normal (MLE with all data)' : 'una normal (EMV con todo)', color: 'var(--ink-2)', kind: 'dash' },
+                { label: en ? 'mixture on all data: classical LRT' : 'mezcla con todo: LRT clásico', color: C_CL, kind: 'line' },
+                { label: en ? 'mixture on $D_1$ (upper marks)' : 'mezcla con $D_1$ (marcas de arriba)', color: C_UN, kind: 'line' },
+                { label: en ? '$D_0$, where $T$ is evaluated (below)' : '$D_0$, donde se evalúa $T$ (abajo)', color: C_D0, kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Tasa de rechazo al 5 % frente a $\delta$: en $\delta = 0$ es el tamaño real, después la potencia" />
+            <RichText text={en ? "Rejection rate at 5% versus $\\delta$: at $\\delta = 0$ it is actual size, then power" : "Tasa de rechazo al 5 % frente a $\\delta$: en $\\delta = 0$ es el tamaño real, después la potencia"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 4, 4)} yTicks={linearTicks(0, 1, 5)} xLabel="separación δ" ariaLabel="Tasa de rechazo del LRT clásico y del test universal frente a la separación">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 4, 4)} yTicks={linearTicks(0, 1, 5)} xLabel={en ? "separation δ" : "separación δ"} ariaLabel={en ? "Rejection rate of classical LRT and universal test versus separation" : "Tasa de rechazo del LRT clásico y del test universal frente a la separación"}>
               <line x1={sxB(0)} x2={sxB(4)} y1={syB(ALPHA)} y2={syB(ALPHA)} stroke="var(--ink-2)" strokeDasharray="2 3" />
               <path d={linePath(DELTAS, curCl, sxB, syB)} fill="none" stroke={C_CL} strokeWidth={2.4} />
               <path d={linePath(DELTAS, PRE.univ, sxB, syB)} fill="none" stroke={C_UN} strokeWidth={2.4} />
@@ -232,9 +233,9 @@ export default function UniversalInferenceSplit() {
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: `LRT clásico con $\\chi^2_${df}$`, color: C_CL, kind: 'line' },
+                { label: en ? `classical LRT with $\\chi^2_${df}$` : `LRT clásico con $\\chi^2_${df}$`, color: C_CL, kind: 'line' },
                 { label: 'universal (split LRT)', color: C_UN, kind: 'line' },
-                { label: 'cuadrados: réplicas en directo ± 1.96 errores de Monte Carlo', color: 'var(--ink-2)', kind: 'dot' },
+                { label: en ? 'squares: live replicates ± 1.96 Monte Carlo errors' : 'cuadrados: réplicas en directo ± 1.96 errores de Monte Carlo', color: 'var(--ink-2)', kind: 'dot' },
               ]}
             />
           </div>

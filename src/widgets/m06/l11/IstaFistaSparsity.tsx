@@ -59,7 +59,8 @@ const support = (w: ArrayLike<number>) => {
   return s;
 };
 
-export default function IstaFistaSparsity() {
+export default function IstaFistaSparsity({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logFrac, setLogFrac] = useState(-0.8);
   const [restart, setRestart] = useState(false);
   const stepper = useStepper(K + 1, { interval: 45, startAtEnd: true });
@@ -98,6 +99,10 @@ export default function IstaFistaSparsity() {
   const dual = lassoGap(prob, lam, fista.W[k]);
 
   const h = narrow ? 200 : 230;
+  const noteEn =
+    finalNnz === 0
+      ? { tone: 'warn' as const, text: 'With $\\lambda \\ge \\lambda_{\\max} = \\norm{\\mat{X}\\T\\vb{y}}_\\infty/n$ the optimum is $\\vb{w} = \\vb{0}$.' }
+      : { tone: 'info' as const, text: `The optimum has **${finalNnz}** nonzero coefficients out of ${D} (the true signal has 6). ${stI === null ? 'ISTA has not fixed its support within $300$ iterations' : `ISTA fixes its support at iteration ${stI}`}; ${stF === null ? 'neither has FISTA' : `FISTA does so at ${stF}`}.` };
   const note =
     finalNnz === 0
       ? { tone: 'warn' as const, text: 'Con $\\lambda \\ge \\lambda_{\\max} = \\norm{\\mat{X}\\T\\vb{y}}_\\infty/n$ el óptimo es $\\vb{w} = \\vb{0}$.' }
@@ -105,66 +110,67 @@ export default function IstaFistaSparsity() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setLogFrac(-0.8);
         setRestart(false);
         stepper.setPlaying(false);
         stepper.setStep(24);
       }}
-      hint="Reproduce y vigila los puntos grises sobre el eje: son coeficientes que valen exactamente 0. Mueve $\lambda$ y compara cuántos sobreviven y cuántas iteraciones tarda cada método en fijarlos."
+      hint={en ? "Play and watch the gray points on the axis: these coefficients are exactly zero. Change $\\lambda$ and compare how many survive and how many iterations each method takes to settle them." : "Reproduce y vigila los puntos grises sobre el eje: son coeficientes que valen exactamente 0. Mueve $\\lambda$ y compara cuántos sobreviven y cuántas iteraciones tarda cada método en fijarlos."}
       controls={
         <>
-          <Slider label="Regularización $\lambda/\lambda_{\max}$" value={logFrac} min={-1.8} max={-0.05} step={0.01} onChange={setLogFrac} format={(v) => f(Math.pow(10, v), 3)} color={COL.res} />
-          <Toggle label="FISTA con reinicio" checked={restart} onChange={setRestart} color={COL.fista} />
-          <Player stepper={stepper} label={() => `iteración k = ${k}`} />
+          <Slider label={en ? "Regularization $\\lambda/\\lambda_{\\max}$" : "Regularización $\\lambda/\\lambda_{\\max}$"} value={logFrac} min={-1.8} max={-0.05} step={0.01} onChange={setLogFrac} format={(v) => f(Math.pow(10, v), 3)} color={COL.res} />
+          <Toggle label={en ? "FISTA with restart" : "FISTA con reinicio"} checked={restart} onChange={setRestart} color={COL.fista} />
+          <Player locale={locale} stepper={stepper} label={() => `${en ? 'iteration' : 'iteración'} k = ${k}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="No nulos en ISTA" value={`${nnzI[k]}`} color={COL.ista} emphasis />
-          <Readout label="No nulos en FISTA" value={`${nnzF[k]}`} color={COL.fista} emphasis />
-          <Readout label="No nulos en el óptimo" value={`${finalNnz}`} />
-          <Readout label="Soporte final fijado desde (ISTA / FISTA)" value={`${stI ?? '> 300'} / ${stF ?? '> 300'}`} />
+          <Readout label={en ? "Nonzero in ISTA" : "No nulos en ISTA"} value={`${nnzI[k]}`} color={COL.ista} emphasis />
+          <Readout label={en ? "Nonzero in FISTA" : "No nulos en FISTA"} value={`${nnzF[k]}`} color={COL.fista} emphasis />
+          <Readout label={en ? "Nonzero at optimum" : "No nulos en el óptimo"} value={`${finalNnz}`} />
+          <Readout label={en ? "Final support fixed from (ISTA / FISTA)" : "Soporte final fijado desde (ISTA / FISTA)"} value={`${stI ?? '> 300'} / ${stF ?? '> 300'}`} />
           <Readout label="$F(\vb{w}_k) - F^\star$, ISTA" value={sci(ista.F[k] - sol.F)} color={COL.ista} />
           <Readout label="$F(\vb{w}_k) - F^\star$, FISTA" value={sci(fista.F[k] - sol.F)} color={COL.fista} />
-          <Readout label="Gap de dualidad de FISTA" value={sci(dual)} />
-          <Callout tone={note.tone}>
-            <RichText text={note.text} />
+          <Readout label={en ? "FISTA duality gap" : "Gap de dualidad de FISTA"} value={sci(dual)} />
+          <Callout tone={(en ? noteEn : note).tone}>
+            <RichText text={(en ? noteEn : note).text} />
           </Callout>
         </>
       }
     >
-      <Bars w={ista.W[k]} truth={prob.wTrue} color={COL.ista} title={`ISTA, iteración ${k}: ${nnzI[k]} coeficientes no nulos`} />
-      <Bars w={fista.W[k]} truth={prob.wTrue} color={COL.fista} title={`FISTA${restart ? ' con reinicio' : ''}, iteración ${k}: ${nnzF[k]} coeficientes no nulos`} />
+      <Bars w={ista.W[k]} truth={prob.wTrue} color={COL.ista} title={`ISTA, ${en ? 'iteration' : 'iteración'} ${k}: ${nnzI[k]} ${en ? 'nonzero coefficients' : 'coeficientes no nulos'}`} />
+      <Bars w={fista.W[k]} truth={prob.wTrue} color={COL.fista} title={`FISTA${restart ? (en ? ' with restart' : ' con reinicio') : ''}, ${en ? 'iteration' : 'iteración'} ${k}: ${nnzF[k]} ${en ? 'nonzero coefficients' : 'coeficientes no nulos'}`} />
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start', marginTop: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="Suboptimalidad $F(\vb{w}_k) - F^\star$ y cotas teóricas" /></div>
+          <div style={panelTitle}><RichText text={en ? "Suboptimality $F(\\vb{w}_k) - F^\\star$ and theoretical bounds" : "Suboptimalidad $F(\\vb{w}_k) - F^\\star$ y cotas teóricas"} /></div>
           <LineChart
             height={h}
             marker={k}
             series={[
               { name: 'ISTA', color: COL.ista, points: gap(ista.F) },
-              { name: restart ? 'FISTA con reinicio' : 'FISTA', color: COL.fista, points: gap(fista.F) },
-              { name: 'cota ISTA', color: COL.ista, points: boundI, dashed: true },
-              { name: 'cota FISTA', color: COL.fista, points: boundF, dashed: true },
+              { name: restart ? (en ? 'FISTA with restart' : 'FISTA con reinicio') : 'FISTA', color: COL.fista, points: gap(fista.F) },
+              { name: en ? 'ISTA bound' : 'cota ISTA', color: COL.ista, points: boundI, dashed: true },
+              { name: en ? 'FISTA bound' : 'cota FISTA', color: COL.fista, points: boundF, dashed: true },
             ]}
-            x={{ label: 'iteración k', domain: [0, K] }}
+            x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
             y={{ label: 'F − F*', log: true, domain: [1e-12, 10], format: (v) => (v === 1 ? '1' : v.toExponential(0).replace('e+', 'e')) }}
             endDots={false}
           />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="Coeficientes no nulos frente a $k$" /></div>
+          <div style={panelTitle}><RichText text={en ? "Nonzero coefficients versus $k$" : "Coeficientes no nulos frente a $k$"} /></div>
           <LineChart
             height={h}
             marker={k}
             series={[
               { name: 'ISTA', color: COL.ista, points: nnzI.map((v, i) => [i, v] as [number, number]) },
-              { name: restart ? 'FISTA con reinicio' : 'FISTA', color: COL.fista, points: nnzF.map((v, i) => [i, v] as [number, number]) },
-              { name: 'óptimo', color: COL.truth, points: [[0, finalNnz], [K, finalNnz]], dashed: true },
+              { name: restart ? (en ? 'FISTA with restart' : 'FISTA con reinicio') : 'FISTA', color: COL.fista, points: nnzF.map((v, i) => [i, v] as [number, number]) },
+              { name: en ? 'optimum' : 'óptimo', color: COL.truth, points: [[0, finalNnz], [K, finalNnz]], dashed: true },
             ]}
-            x={{ label: 'iteración k', domain: [0, K] }}
-            y={{ label: 'no nulos', domain: [0, D] }}
+            x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
+            y={{ label: en ? 'nonzero' : 'no nulos', domain: [0, D] }}
             endDots={false}
           />
         </div>
@@ -173,8 +179,8 @@ export default function IstaFistaSparsity() {
         items={[
           { label: 'ISTA', color: COL.ista },
           { label: 'FISTA', color: COL.fista },
-          { label: 'coeficiente verdadero', color: 'var(--ink)', kind: 'dot' },
-          { label: 'coeficiente exactamente 0', color: 'var(--ink-3)', kind: 'dot' },
+          { label: en ? 'true coefficient' : 'coeficiente verdadero', color: 'var(--ink)', kind: 'dot' },
+          { label: en ? 'coefficient exactly 0' : 'coeficiente exactamente 0', color: 'var(--ink-3)', kind: 'dot' },
         ]}
       />
     </Widget>

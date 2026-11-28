@@ -80,7 +80,8 @@ function fitCurve(x: Float64Array, y: Float64Array, mode: Mode, h: number, k: nu
   return out;
 }
 
-export default function KernelSmoother() {
+export default function KernelSmoother({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [mode, setMode] = useState<Mode>('nw');
@@ -183,49 +184,49 @@ export default function KernelSmoother() {
     setSeed(1);
   };
 
-  const modeName = mode === 'knn' ? 'media de los k vecinos' : mode === 'nw' ? 'Nadaraya-Watson' : 'lineal local';
+  const modeName = mode === 'knn' ? (en ? 'mean of k neighbors' : 'media de los k vecinos') : mode === 'nw' ? 'Nadaraya-Watson' : (en ? 'local linear' : 'lineal local');
 
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el punto de consulta $x_0$ (o pulsa sobre la gráfica). Lleva $x_0$ al borde izquierdo y compara Nadaraya-Watson con el lineal local."
+      hint={en ? "Drag the query point $x_0$ (or click the plot). Move $x_0$ to the left edge and compare Nadaraya–Watson with local linear regression." : "Arrastra el punto de consulta $x_0$ (o pulsa sobre la gráfica). Lleva $x_0$ al borde izquierdo y compara Nadaraya-Watson con el lineal local."}
       controls={
         <>
           <Segmented
-            label="Estimador"
+            label={en ? "Estimator" : "Estimador"}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'knn', label: 'k-NN' },
               { value: 'nw', label: 'N-W' },
-              { value: 'll', label: 'Lineal local' },
+              { value: 'll', label: en ? 'Local linear' : 'Lineal local' },
             ]}
           />
           {mode === 'knn' ? (
-            <Slider label="Vecinos $k$" value={k} min={1} max={N} step={1} onChange={setK} format={(v) => String(v)} />
+            <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={k} min={1} max={N} step={1} onChange={setK} format={(v) => String(v)} />
           ) : (
-            <Slider label="Ancho de banda $h$" value={logh} min={-2} max={-0.3} step={0.01} onChange={setLogh} format={(v) => num(10 ** v, 3)} />
+            <Slider label={en ? "Bandwidth $h$" : "Ancho de banda $h$"} value={logh} min={-2} max={-0.3} step={0.01} onChange={setLogh} format={(v) => num(10 ** v, 3)} />
           )}
-          <Toggle label="Media de 200 conjuntos, $\E[\hat f(x)]$" checked={showMean} onChange={setShowMean} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+          <Toggle label={en ? "Mean over 200 datasets, $\\E[\\hat f(x)]$" : "Media de 200 conjuntos, $\\E[\\hat f(x)]$"} checked={showMean} onChange={setShowMean} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$\hat f(x_0)$ y $f(x_0)$" value={`${sn(fhat0, 3)} y ${sn(f(x0), 3)}`} color="var(--viz-1)" />
-          {meanCurve && <Readout label="Sesgo en $x_0$, $\E[\hat f(x_0)] - f(x_0)$" value={sn(bias0, 3)} color="var(--viz-5)" emphasis />}
+          <Readout label={en ? "$\\hat f(x_0)$ and $f(x_0)$" : "$\\hat f(x_0)$ y $f(x_0)$"} value={`${sn(fhat0, 3)} ${en ? 'and' : 'y'} ${sn(f(x0), 3)}`} color="var(--viz-1)" />
+          {meanCurve && <Readout label={en ? "Bias at $x_0$, $\\E[\\hat f(x_0)] - f(x_0)$" : "Sesgo en $x_0$, $\\E[\\hat f(x_0)] - f(x_0)$"} value={sn(bias0, 3)} color="var(--viz-5)" emphasis />}
           <Readout label="$\sum_i l_i(x_0)$" value={num(m0, 3)} />
           <Readout label="$\sum_i l_i(x_0)(x_i - x_0)$" value={sn(m1, 4)} emphasis={mode !== 'll' && Math.abs(m1) > 0.01} />
-          <Readout label="Grados de libertad $\operatorname{tr}\mat{S}$" value={num(df, 1)} />
-          <Readout label="Error cuadrático integrado de esta muestra" value={num(ise, 4)} />
+          <Readout label={en ? "Degrees of freedom $\\operatorname{tr}\\mat{S}$" : "Grados de libertad $\\operatorname{tr}\\mat{S}$"} value={num(df, 1)} />
+          <Readout label={en ? "Integrated squared error of this sample" : "Error cuadrático integrado de esta muestra"} value={num(ise, 4)} />
           <Callout tone={mode === 'll' ? 'good' : Math.abs(m1) > 0.01 ? 'warn' : 'info'}>
             <RichText
               text={
                 mode === 'll'
-                  ? 'El ajuste lineal local fuerza $\\sum_i l_i(x_0)(x_i - x_0) = 0$ en cualquier $x_0$: el término de primer orden del sesgo desaparece también en el borde. El precio: algunos pesos son negativos (círculos huecos).'
+                  ? (en ? 'The local linear fit forces $\\sum_i l_i(x_0)(x_i - x_0) = 0$ at any $x_0$: first-order bias also vanishes at the boundary. The cost: some weights are negative (hollow circles).' : 'El ajuste lineal local fuerza $\\sum_i l_i(x_0)(x_i - x_0) = 0$ en cualquier $x_0$: el término de primer orden del sesgo desaparece también en el borde. El precio: algunos pesos son negativos (círculos huecos).')
                   : Math.abs(m1) > 0.01
-                    ? `El centro de masa de los pesos está a ${sn(m1, 3)} de $x_0$: el promedio mira hacia un solo lado y hereda un sesgo $\\approx f'(x_0)\\sum_i l_i(x_i - x_0)$.`
-                    : 'Lejos del borde los pesos están casi centrados en $x_0$ y el sesgo de primer orden casi se cancela.'
+                    ? (en ? `The weights’ center of mass is ${sn(m1, 3)} from $x_0$: the average looks to one side and inherits bias $\\approx f'(x_0)\\sum_i l_i(x_i - x_0)$.` : `El centro de masa de los pesos está a ${sn(m1, 3)} de $x_0$: el promedio mira hacia un solo lado y hereda un sesgo $\\approx f'(x_0)\\sum_i l_i(x_i - x_0)$.`)
+                    : (en ? 'Away from the boundary the weights are nearly centered at $x_0$ and first-order bias almost cancels.' : 'Lejos del borde los pesos están casi centrados en $x_0$ y el sesgo de primer orden casi se cancela.')
               }
             />
           </Callout>
@@ -233,7 +234,7 @@ export default function KernelSmoother() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`${modeName[0].toUpperCase()}${modeName.slice(1)}: estimación con esta muestra (azul), verdad $f$ (gris) y pesos $l_i(x_0)$ (tamaño de cada dato)`} />
+        <RichText text={en ? `${modeName[0].toUpperCase()}${modeName.slice(1)}: estimate from this sample (blue), truth $f$ (gray) and weights $l_i(x_0)$ (point size)` : `${modeName[0].toUpperCase()}${modeName.slice(1)}: estimación con esta muestra (azul), verdad $f$ (gris) y pesos $l_i(x_0)$ (tamaño de cada dato)`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, touchAction: 'none' }}>
         <svg
@@ -246,9 +247,9 @@ export default function KernelSmoother() {
           onPointerUp={() => setDrag(false)}
           onPointerLeave={() => setDrag(false)}
           role="img"
-          aria-label="Suavizado local: datos, estimación y verdad"
+          aria-label={en ? "Local smoothing: data, estimate and truth" : "Suavizado local: datos, estimación y verdad"}
         >
-          <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-1, 2, 3)} ariaLabel="ejes" xLabel="x">
+          <Frame width={W} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-1, 2, 3)} ariaLabel={en ? "axes" : "ejes"} xLabel="x">
             {mode !== 'knn' && (
               <path
                 d={Array.from({ length: GRID }, (_, g) => {
@@ -310,7 +311,7 @@ export default function KernelSmoother() {
           <g
             tabIndex={0}
             role="slider"
-            aria-label={`punto de consulta x0 = ${x0.toFixed(2)}`}
+            aria-label={`${en ? 'query point' : 'punto de consulta'} x0 = ${x0.toFixed(2)}`}
             aria-valuenow={Number(x0.toFixed(2))}
             aria-valuemin={0}
             aria-valuemax={1}
@@ -330,11 +331,11 @@ export default function KernelSmoother() {
       </div>
       <Legend
         items={[
-          { label: 'verdad $f(x) = \\sin 2\\pi x + x$', color: 'var(--ink-2)', kind: 'line' },
-          { label: 'estimación $\\hat f$ con esta muestra', color: 'var(--viz-1)', kind: 'line' },
-          ...(showMean ? [{ label: 'media $\\E[\\hat f]$ de 200 muestras', color: 'var(--viz-5)', kind: 'dash' as const }] : []),
-          { label: 'dato, tamaño según $\\lvert l_i(x_0)\\rvert$', color: 'var(--viz-2)', kind: 'dot' as const },
-          ...(mode === 'll' ? [{ label: 'peso negativo', color: 'var(--viz-8)', kind: 'dot' as const }, { label: 'recta local en $x_0$', color: 'var(--viz-7)', kind: 'line' as const }] : []),
+          { label: en ? "truth $f(x) = \\sin 2\\pi x + x$" : 'verdad $f(x) = \\sin 2\\pi x + x$', color: 'var(--ink-2)', kind: 'line' },
+          { label: en ? "estimate $\\hat f$ from this sample" : 'estimación $\\hat f$ con esta muestra', color: 'var(--viz-1)', kind: 'line' },
+          ...(showMean ? [{ label: en ? "mean $\\E[\\hat f]$ over 200 samples" : 'media $\\E[\\hat f]$ de 200 muestras', color: 'var(--viz-5)', kind: 'dash' as const }] : []),
+          { label: en ? "data point, size by $\\lvert l_i(x_0)\\rvert$" : 'dato, tamaño según $\\lvert l_i(x_0)\\rvert$', color: 'var(--viz-2)', kind: 'dot' as const },
+          ...(mode === 'll' ? [{ label: en ? "negative weight" : 'peso negativo', color: 'var(--viz-8)', kind: 'dot' as const }, { label: en ? "local line at $x_0$" : 'recta local en $x_0$', color: 'var(--viz-7)', kind: 'line' as const }] : []),
           ...(mode !== 'knn' ? [{ label: 'kernel $K_h(x - x_0)$', color: 'var(--viz-4)', kind: 'area' as const }] : []),
         ]}
       />

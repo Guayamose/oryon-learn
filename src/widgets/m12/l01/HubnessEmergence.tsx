@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, makeRng, num, pct, r2, Frame, SvgText, scaleOf, linearTicks, panelTitle } from './lib';
@@ -25,7 +26,8 @@ const Z = (() => {
 
 type Fix = 'none' | 'ls' | 'mp';
 
-export default function HubnessEmergence() {
+export default function HubnessEmergence({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [mi, setMi] = useState(6); // m = 50
@@ -94,20 +96,20 @@ export default function HubnessEmergence() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Baja $m$ a 1 y súbela paso a paso: mira nacer a la vez la cola de hubs y el montón de antihubs. Luego activa una corrección y compara el histograma."
+      hint={en ? "Set $m$ to 1 and increase it step by step. Watch the long tail of hubs and the pile of antihubs emerge together. Then enable a correction and compare the histograms." : "Baja $m$ a 1 y súbela paso a paso: mira nacer a la vez la cola de hubs y el montón de antihubs. Luego activa una corrección y compara el histograma."}
       controls={
         <>
-          <Slider label="Dimensión intrínseca $m$" value={mi} min={0} max={M_LIST.length - 1} step={1} onChange={setMi} format={(i) => String(M_LIST[i])} />
-          <Slider label="Vecinos $k$" value={k} min={1} max={20} step={1} onChange={setK} />
+          <Slider label={en ? "Intrinsic dimension $m$" : "Dimensión intrínseca $m$"} value={mi} min={0} max={M_LIST.length - 1} step={1} onChange={setMi} format={(i) => String(M_LIST[i])} />
+          <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={k} min={1} max={20} step={1} onChange={setK} />
           <Segmented
-            label="Corrección de las distancias"
+            label={en ? "Distance correction" : "Corrección de las distancias"}
             value={fix}
             onChange={setFix}
             options={[
-              { value: 'none', label: 'Ninguna' },
-              { value: 'ls', label: 'Escalado local' },
+              { value: 'none', label: (en ? "None" : 'Ninguna') },
+              { value: 'ls', label: (en ? "Local scaling" : 'Escalado local') },
               { value: 'mp', label: 'Mutual proximity' },
             ]}
           />
@@ -115,18 +117,18 @@ export default function HubnessEmergence() {
       }
       readouts={
         <>
-          <Readout label="Asimetría de $N_k$ (hubness)" value={num(res.skew, 2)} emphasis color="var(--viz-5)" />
-          <Readout label="Mayor $N_k$ y media" value={`${res.nmax} y ${k}`} />
-          <Readout label="Hubs ($N_k \ge 2k$) y antihubs ($N_k = 0$)" value={`${pct(res.hubs, 1)} y ${pct(res.anti, 1)}`} />
-          <Readout label="Correlación de $N_k$ con la distancia a la media" value={num(res.corr, 2)} />
+          <Readout label={en ? "Skewness of $N_k$ (hubness)" : "Asimetría de $N_k$ (hubness)"} value={num(res.skew, 2)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Maximum and mean $N_k$" : "Mayor $N_k$ y media"} value={(en ? `${res.nmax} and ${k}` : `${res.nmax} y ${k}`)} />
+          <Readout label={en ? "Hubs ($N_k \\ge 2k$) and antihubs ($N_k = 0$)" : "Hubs ($N_k \\ge 2k$) y antihubs ($N_k = 0$)"} value={(en ? `${pct(res.hubs, 1)} and ${pct(res.anti, 1)}` : `${pct(res.hubs, 1)} y ${pct(res.anti, 1)}`)} />
+          <Readout label={en ? "Correlation of $N_k$ with distance from the mean" : "Correlación de $N_k$ con la distancia a la media"} value={num(res.corr, 2)} />
           <Callout tone={res.skew > 1 ? 'warn' : 'info'}>
             <RichText
               text={
                 m === 1
-                  ? `En $m = 1$ ningún punto puede aparecer en más de $2k = ${2 * k}$ listas: cada lado aporta como mucho $k$. El mayor es ${res.nmax}.`
+                  ? (en ? `At $m = 1$, each point can appear in at most $2k = ${2 * k}$ lists, with at most $k$ from either side. The largest count is ${res.nmax}.` : `En $m = 1$ ningún punto puede aparecer en más de $2k = ${2 * k}$ listas: cada lado aporta como mucho $k$. El mayor es ${res.nmax}.`)
                   : res.skew > 1
-                    ? `La asimetría es ${num(res.skew, 2)}: unos pocos puntos cercanos a la media aparecen en hasta ${res.nmax} listas, y ${pct(res.anti, 0)} no aparecen en ninguna.`
-                    : `Con $m = ${m}$ la distribución de $N_k$ está concentrada alrededor de $k = ${k}$ y apenas hay hubs.`
+                    ? (en ? `The skewness is ${num(res.skew, 2)}. A few points near the mean appear in up to ${res.nmax} lists, while ${pct(res.anti, 0)} appear in none.` : `La asimetría es ${num(res.skew, 2)}: unos pocos puntos cercanos a la media aparecen en hasta ${res.nmax} listas, y ${pct(res.anti, 0)} no aparecen en ninguna.`)
+                    : (en ? `At $m = ${m}$, $N_k$ is concentrated around $k = ${k}$ and there are hardly any hubs.` : `Con $m = ${m}$ la distribución de $N_k$ está concentrada alrededor de $k = ${k}$ y apenas hay hubs.`)
               }
             />
           </Callout>
@@ -134,10 +136,10 @@ export default function HubnessEmergence() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Histograma de las k-ocurrencias $N_k$ de ${N} puntos${fix === 'ls' ? ' (distancias con escalado local)' : fix === 'mp' ? ' (distancias con mutual proximity)' : ''}`} />
+        <RichText text={(en ? `Histogram of k-occurrences $N_k$ for ${N} points${fix === "ls" ? " (locally scaled distances)" : fix === "mp" ? " (mutual-proximity distances)" : ""}` : `Histograma de las k-ocurrencias $N_k$ de ${N} puntos${fix === 'ls' ? ' (distancias con escalado local)' : fix === 'mp' ? ' (distancias con mutual proximity)' : ''}`)} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, nb * bwN, 6)} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel="N_k: veces que aparece en la lista de k vecinos de otro punto" ariaLabel="Histograma de k-ocurrencias">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, nb * bwN, 6)} yTicks={linearTicks(0, cmax * 1.1, 3)} xLabel={en ? "N_k: number of other points’ k-neighbor lists containing this point" : "N_k: veces que aparece en la lista de k vecinos de otro punto"} ariaLabel={en ? "Histogram of k-occurrences" : "Histograma de k-ocurrencias"}>
           {counts.map((c, b) => (
             <rect key={b} x={r2(mg.l + b * bw + 0.5)} y={sy(c)} width={r2(Math.max(0.5, bw - 1))} height={r2(Math.max(0, H1 - mg.b - sy(c)))} fill={b * bwN >= 2 * k ? 'var(--viz-8)' : b === 0 && bwN === 1 ? 'var(--viz-3)' : 'var(--viz-1)'} opacity={0.8} />
           ))}
@@ -147,14 +149,14 @@ export default function HubnessEmergence() {
           )}
           <line x1={sx(k)} x2={sx(k)} y1={mg.t} y2={H1 - mg.b} stroke="var(--ink-2)" strokeWidth={1.6} strokeDasharray="4 3" />
           <SvgText x={sx(k) + 5} y={mg.t + 10} size={10.5}>
-            {`media = k = ${k}`}
+            {(en ? `mean = k = ${k}` : `media = k = ${k}`)}
           </SvgText>
         </Frame>
       </div>
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="$N_k$ de cada punto frente a su distancia a la media de los datos (relativa a la mediana)" />
+        <RichText text={en ? "Each point’s $N_k$ versus its distance from the data mean, divided by the median distance" : "$N_k$ de cada punto frente a su distancia a la media de los datos (relativa a la mediana)"} />
       </div>
-      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={linearTicks(xlo, xhi, 5, (v) => v.toFixed(2))} yTicks={linearTicks(0, ymax2, 4)} xLabel="distancia a la media / mediana de esas distancias" ariaLabel="k-ocurrencias frente a la distancia a la media">
+      <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={linearTicks(xlo, xhi, 5, (v) => v.toFixed(2))} yTicks={linearTicks(0, ymax2, 4)} xLabel={en ? "distance from the mean / median distance" : "distancia a la media / mediana de esas distancias"} ariaLabel={en ? "k-occurrences versus distance from the mean" : "k-ocurrencias frente a la distancia a la media"}>
         <line x1={mg2.l} x2={W - mg2.r} y1={sy2(k)} y2={sy2(k)} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
         {Array.from(res.Nk, (v, i) => {
           const hub = v >= 2 * k;
@@ -176,9 +178,9 @@ export default function HubnessEmergence() {
       <Legend
         items={[
           { label: 'hub: $N_k \\ge 2k$', color: 'var(--viz-8)', kind: 'dot' },
-          { label: 'resto', color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? "other points" : 'resto'), color: 'var(--viz-1)', kind: 'dot' },
           { label: 'antihub: $N_k = 0$', color: 'var(--viz-3)', kind: 'dot' },
-          { label: 'media $= k$', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? "mean $= k$" : 'media $= k$'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Button, Callout, RichText, Toggle, useAnimationFrame, useThemeTokens, useWidth, num } from '@/widgets/kit';
 import { randu, pcg64Uniforms } from './lib';
@@ -30,7 +31,8 @@ const CUBE_EDGES: [number[], number[]][] = (() => {
   return out;
 })();
 
-export default function RanduPlanes() {
+export default function RanduPlanes({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [gen, setGen] = useState<Gen>('randu');
   const [n, setN] = useState(3000);
   const [yaw, setYaw] = useState(INIT.yaw);
@@ -151,13 +153,13 @@ export default function RanduPlanes() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra sobre el cubo para girarlo, o pulsa «Girar». Busca el ángulo en que la nube se parte en láminas."
+      hint={tr("Arrastra sobre el cubo para girarlo, o pulsa «Girar». Busca el ángulo en que la nube se parte en láminas.", "Drag the cube to rotate it, or press “Rotate”. Find the angle where the cloud splits into sheets.")}
       controls={
         <>
           <Segmented
-            label="Generador"
+            label={tr("Generador", "Generator")}
             value={gen}
             options={[
               { value: 'randu', label: 'RANDU' },
@@ -165,13 +167,13 @@ export default function RanduPlanes() {
             ]}
             onChange={(v) => setGen(v)}
           />
-          <Slider label="Ternas" value={n} min={500} max={6000} step={250} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Giro horizontal" value={yaw} min={0} max={360} step={0.1} onChange={(v) => { setSpin(false); setYaw(v); }} format={(v) => `${num(v, 1)}°`} />
-          <Slider label="Elevación" value={pitch} min={-89} max={89} step={0.1} onChange={(v) => { setSpin(false); setPitch(v); }} format={(v) => `${num(v, 1)}°`} />
-          <Toggle label="Colorear por el entero $u_3 - 6u_2 + 9u_1$" checked={colorPlanes} onChange={setColorPlanes} />
+          <Slider label={tr("Ternas", "Triples")} value={n} min={500} max={6000} step={250} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={tr("Giro horizontal", "Horizontal rotation")} value={yaw} min={0} max={360} step={0.1} onChange={(v) => { setSpin(false); setYaw(v); }} format={(v) => `${num(v, 1)}°`} />
+          <Slider label={tr("Elevación", "Elevation")} value={pitch} min={-89} max={89} step={0.1} onChange={(v) => { setSpin(false); setPitch(v); }} format={(v) => `${num(v, 1)}°`} />
+          <Toggle label={tr("Colorear por el entero $u_3 - 6u_2 + 9u_1$", "Color by the integer $u_3 - 6u_2 + 9u_1$")} checked={colorPlanes} onChange={setColorPlanes} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setSpin((s) => !s)}>
-              {spin ? 'Parar' : 'Girar'}
+              {spin ? tr("Parar", "Stop") : tr("Girar", "Rotate")}
             </Button>
             <Button
               onClick={() => {
@@ -180,28 +182,28 @@ export default function RanduPlanes() {
                 setPitch(0);
               }}
             >
-              Mirar de canto a los planos
+              {tr("Mirar de canto a los planos", "View the planes edge-on")}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Ángulo entre la vista y los planos de normal $(9, -6, 1)$" value={`${num(angleToPlanes, 1)}°`} emphasis={edgeOn} />
+          <Readout label={tr("Ángulo entre la vista y los planos de normal $(9, -6, 1)$", "Angle between the view and the planes with normal $(9, -6, 1)$")} value={`${num(angleToPlanes, 1)}°`} emphasis={edgeOn} />
           {gen === 'randu' ? (
-            <Readout label="Planos (valores distintos del entero)" value={`${distinct.count}: de ${num(distinct.min, 0)} a ${num(distinct.max, 0)}`} />
+            <Readout label={tr("Planos (valores distintos del entero)", "Planes (distinct integer values)")} value={`${distinct.count}: ${tr('de', 'from')} ${num(distinct.min, 0)} ${tr('a', 'to')} ${num(distinct.max, 0)}`} />
           ) : (
-            <Readout label="Distancia media de $u_3 - 6u_2 + 9u_1$ al entero más próximo" value={num(distinct.meanFrac, 3)} />
+            <Readout label={tr("Distancia media de $u_3 - 6u_2 + 9u_1$ al entero más próximo", "Mean distance of $u_3 - 6u_2 + 9u_1$ to the nearest integer")} value={num(distinct.meanFrac, 3)} />
           )}
-          <Readout label="Separación entre planos, $1/\sqrt{118}$" value={gen === 'randu' ? num(1 / Math.sqrt(118), 4) : 'no hay planos'} />
+          <Readout label={tr("Separación entre planos, $1/\\sqrt{118}$", "Spacing between planes, $1/\\sqrt{118}$")} value={gen === 'randu' ? num(1 / Math.sqrt(118), 4) : tr("no hay planos", "no planes")} />
           {edgeOn && (
             <Callout tone="warn">
-              <RichText text="Vista de canto: todas las ternas caen en 15 planos paralelos separados $0.092$. Entre ellos no hay ni un punto." />
+              <RichText text={tr("Vista de canto: todas las ternas caen en 15 planos paralelos separados $0.092$. Entre ellos no hay ni un punto.", "Edge-on view: all triples lie on 15 parallel planes separated by $0.092$. There is not a single point between them.")} />
             </Callout>
           )}
           {gen === 'pcg64' && (
             <Callout tone="info">
-              <RichText text="Son los números de `np.random.default_rng(0).random()`. La combinación $u_3 - 6u_2 + 9u_1$ no es entera: su distancia media al entero más próximo ronda $0.25$, la media de un uniforme en $[0, 0.5]$." />
+              <RichText text={tr("Son los números de `np.random.default_rng(0).random()`. La combinación $u_3 - 6u_2 + 9u_1$ no es entera: su distancia media al entero más próximo ronda $0.25$, la media de un uniforme en $[0, 0.5]$.", "These are the numbers from `np.random.default_rng(0).random()`. The combination $u_3 - 6u_2 + 9u_1$ is not an integer: its mean distance to the nearest integer is around $0.25$, the mean of a uniform distribution on $[0, 0.5]$.")} />
             </Callout>
           )}
         </>
@@ -216,7 +218,7 @@ export default function RanduPlanes() {
           onPointerUp={onUp}
           onPointerCancel={onUp}
           role="img"
-          aria-label="Ternas de salidas consecutivas del generador en el cubo unidad, en proyección que se puede girar"
+          aria-label={tr("Ternas de salidas consecutivas del generador en el cubo unidad, en proyección que se puede girar", "Triples of consecutive generator outputs in the unit cube, shown in a rotatable projection")}
         />
       </div>
     </Widget>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type ChangeEvent } from 'react';
 import { Widget, Segmented, Toggle, Readout, Legend, num, r2, useNarrow } from '@/widgets/kit';
 import { observed } from './observed';
@@ -8,7 +9,7 @@ type Size = typeof sizes[number];
 type View = 'global' | 'detail';
 const PROTOCOL = 'cifar10-train-bootstrap-clean-fid-0.1.35';
 const HO_FID = 3.17;
-const LESSON = 'ejecución del laboratorio de esta lección';
+const LESSON = { es: 'ejecución del laboratorio de esta lección', en: 'recorded run from this lesson' };
 
 /** Formato de enteros con espacio fino de millares a partir de cinco cifras (2000, 10 000, 50 000). */
 const fmtN = (n: number) => (n >= 10000 ? n.toLocaleString('en-US').replace(/,/g, ' ') : String(n));
@@ -23,7 +24,8 @@ function fit(rows: Row[]) {
   return { a: my - c * mx, c };
 }
 
-export default function SampleSize() {
+export default function SampleSize({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [rows, setRows] = useState<Row[]>(observed);
   const [selected, setSelected] = useState<Size>('2000');
@@ -31,21 +33,21 @@ export default function SampleSize() {
   const [showFit, setShowFit] = useState(true);
   const [showHo, setShowHo] = useState(true);
   const [error, setError] = useState('');
-  const [fileName, setFileName] = useState(LESSON);
+  const [fileName, setFileName] = useState(LESSON[locale]);
 
   async function load(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      if (file.size > 200000) throw Error('El archivo es demasiado grande.');
+      if (file.size > 200000) throw Error((en ? "The file is too large." : 'El archivo es demasiado grande.'));
       const result = JSON.parse(await file.text());
       if (result.protocol !== PROTOCOL || !Array.isArray(result.rows))
-        throw Error('No corresponde al protocolo de esta lección.');
+        throw Error((en ? "The file does not match this lesson's protocol." : 'No corresponde al protocolo de esta lección.'));
       const parsed = sizes.map((size) => {
         const row = result.rows.find((r: Row) => r.n === Number(size));
         if (!row || !Array.isArray(row.values) || row.values.length !== 5 ||
             row.values.some((v: unknown) => typeof v !== 'number' || !Number.isFinite(v) || v <= 0))
-          throw Error('Faltan los cinco valores positivos y finitos de cada tamaño.');
+          throw Error((en ? "Each sample size must contain five positive, finite values." : 'Faltan los cinco valores positivos y finitos de cada tamaño.'));
         const values = row.values as number[];
         const mean = values.reduce((a, b) => a + b, 0) / values.length;
         const sd = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / (values.length - 1));
@@ -53,7 +55,7 @@ export default function SampleSize() {
       });
       setRows(parsed); setFileName(file.name); setError('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Archivo inválido.');
+      setError(e instanceof Error ? e.message : (en ? "Invalid file." : 'Archivo inválido.'));
     }
     event.target.value = '';
   }
@@ -87,46 +89,46 @@ export default function SampleSize() {
 
   const reset = () => {
     setRows(observed); setSelected('2000'); setView('global'); setShowFit(true); setShowHo(true);
-    setError(''); setFileName(LESSON);
+    setError(''); setFileName(LESSON[locale]);
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       hint={view === 'global'
-        ? 'Las tres columnas casi caen sobre una recta de pendiente −1: el FID entre datos reales es puro sesgo c/n.'
-        : 'La dispersión entre repeticiones es mucho menor que el sesgo: repetir no corrige un FID con pocas muestras.'}
+        ? (en ? "The three columns nearly follow a line of slope −1. FID between real samples is entirely due to the c/n bias." : 'Las tres columnas casi caen sobre una recta de pendiente −1: el FID entre datos reales es puro sesgo c/n.')
+        : (en ? "The spread across repeats is much smaller than the bias. Repeating the estimate does not correct FID at small sample sizes." : 'La dispersión entre repeticiones es mucho menor que el sesgo: repetir no corrige un FID con pocas muestras.')}
       onReset={reset}
       controls={<>
-        <Segmented label="Vista" value={view} onChange={setView} options={[
-          { value: 'global', label: 'Log-log' }, { value: 'detail', label: 'Repeticiones' }]} />
-        <Segmented label="Imágenes por remuestra" value={selected} onChange={setSelected} options={
+        <Segmented label={en ? "View" : "Vista"} value={view} onChange={setView} options={[
+          { value: 'global', label: 'Log-log' }, { value: 'detail', label: (en ? "Repeats" : 'Repeticiones') }]} />
+        <Segmented label={en ? "Images per resample" : "Imágenes por remuestra"} value={selected} onChange={setSelected} options={
           sizes.map((s) => ({ value: s, label: fmtN(Number(s)) }))} />
         {view === 'global' && <>
-          <Toggle label="Ajuste a + c/n" checked={showFit} onChange={setShowFit} />
-          <Toggle label="DDPM de Ho (3.17)" checked={showHo} onChange={setShowHo} />
+          <Toggle label={en ? "Fit a + c/n" : "Ajuste a + c/n"} checked={showFit} onChange={setShowFit} />
+          <Toggle label={en ? "Ho DDPM (3.17)" : "DDPM de Ho (3.17)"} checked={showHo} onChange={setShowHo} />
         </>}
         <label style={{ display: 'grid', gap: 'var(--s-2)', fontSize: 'var(--text-sm)', minWidth: 0 }}>
-          Cargar tu fid_results.json
+          {en ? 'Load your fid_results.json' : 'Cargar tu fid_results.json'}
           <input type="file" accept=".json,application/json" onChange={load} style={{ maxWidth: '100%' }} />
         </label>
       </>}
       readouts={<>
-        <Readout label={`Media FID, n = ${fmtN(row.n)}`} value={num(row.mean, 3)} emphasis color="var(--viz-2)" />
-        <Readout label="Desviación (5 repeticiones)" value={num(row.sd, 3)} />
+        <Readout label={(en ? `Mean FID, n = ${fmtN(row.n)}` : `Media FID, n = ${fmtN(row.n)}`)} value={num(row.mean, 3)} emphasis color="var(--viz-2)" />
+        <Readout label={en ? "Standard deviation (5 repeats)" : "Desviación (5 repeticiones)"} value={num(row.sd, 3)} />
         <Readout label="n · FID" value={fmtN(Math.round(row.n * row.mean))} />
-        <Readout label="Ajuste: a (n → ∞)" value={num(model.a, 3)} color="var(--viz-3)" />
+        <Readout label={en ? "Fit: a (n → ∞)" : "Ajuste: a (n → ∞)"} value={num(model.a, 3)} color="var(--viz-3)" />
       </>}
     >
       {error && <p role="alert" style={{ color: 'var(--danger-ink)', margin: 0 }}>{error}</p>}
       {view === 'global' ? (
         <>
           <Legend items={[
-            { label: 'Repetición', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'Tamaño elegido', color: 'var(--viz-2)', kind: 'dot' },
+            { label: (en ? "Repeat" : 'Repetición'), color: 'var(--viz-1)', kind: 'dot' },
+            { label: (en ? "Selected size" : 'Tamaño elegido'), color: 'var(--viz-2)', kind: 'dot' },
             ...(showFit ? [{ label: 'a + c/n', color: 'var(--viz-3)', kind: 'dash' as const }] : []),
-            ...(showHo ? [{ label: 'Ho, 50 000 muestras', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+            ...(showHo ? [{ label: (en ? "Ho, 50,000 samples" : 'Ho, 50 000 muestras'), color: 'var(--ink-3)', kind: 'dash' as const }] : []),
           ]} />
-          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="FID frente a imágenes por remuestra en escala logarítmica" style={{ width: '100%', display: 'block' }}>
+          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? "FID versus images per resample on a log scale" : "FID frente a imágenes por remuestra en escala logarítmica"} style={{ width: '100%', display: 'block' }}>
             {yTicks.map((v) => <g key={v}>
               <line x1={L} x2={W - R} y1={py(v)} y2={py(v)} stroke="var(--grid)" />
               <text x={L - 6} y={py(v) + 4} textAnchor="end" fill="var(--ink-2)" fontSize="12">{v}</text>
@@ -137,12 +139,12 @@ export default function SampleSize() {
             </g>)}
             <line x1={L} x2={W - R} y1={H - B} y2={H - B} stroke="var(--axis)" />
             <line x1={L} x2={L} y1={T} y2={H - B} stroke="var(--axis)" />
-            <text x={r2((L + W - R) / 2)} y={H - 6} textAnchor="middle" fill="var(--ink-2)" fontSize="12">Imágenes por remuestra (escala log)</text>
+            <text x={r2((L + W - R) / 2)} y={H - 6} textAnchor="middle" fill="var(--ink-2)" fontSize="12">{en ? 'Images per resample (log scale)' : 'Imágenes por remuestra (escala log)'}</text>
             <text x={12} y={r2((T + H - B) / 2)} textAnchor="middle" fill="var(--ink-2)" fontSize="12"
               transform={`rotate(-90 12 ${r2((T + H - B) / 2)})`}>FID (escala log)</text>
             {showHo && <g>
               <line x1={L} x2={W - R} y1={py(HO_FID)} y2={py(HO_FID)} stroke="var(--ink-3)" strokeDasharray="5 4" />
-              <text x={W - R - 4} y={py(HO_FID) - 6} textAnchor="end" fill="var(--ink-2)" fontSize="11">DDPM de Ho: 3.17</text>
+              <text x={W - R - 4} y={py(HO_FID) - 6} textAnchor="end" fill="var(--ink-2)" fontSize="11">{en ? 'Ho DDPM: 3.17' : 'DDPM de Ho: 3.17'}</text>
             </g>}
             {showFit && <path d={curve.join('')} fill="none" stroke="var(--viz-3)" strokeWidth="2" strokeDasharray="6 4" />}
             {rows.map((r) => {
@@ -156,7 +158,7 @@ export default function SampleSize() {
           </svg>
         </>
       ) : (
-        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Las cinco repeticiones del tamaño elegido con eje lineal ampliado" style={{ width: '100%', display: 'block' }}>
+        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? "The five repeats at the selected size on a zoomed linear axis" : "Las cinco repeticiones del tamaño elegido con eje lineal ampliado"} style={{ width: '100%', display: 'block' }}>
           {[dMin, (dMin + dMax) / 2, dMax].map((v, i) => <g key={i}>
             <line x1={L} x2={W - R} y1={dy(v)} y2={dy(v)} stroke="var(--grid)" />
             <text x={L - 6} y={dy(v) + 4} textAnchor="end" fill="var(--ink-2)" fontSize="11">{num(v, row.n >= 50000 ? 3 : 2)}</text>
@@ -169,11 +171,11 @@ export default function SampleSize() {
             <circle cx={dx(i)} cy={dy(v)} r="5" fill="var(--viz-2)" />
             <text x={dx(i)} y={H - B + 18} textAnchor="middle" fill="var(--ink-2)" fontSize="12">{i + 1}</text>
           </g>)}
-          <text x={r2((L + W - R) / 2)} y={H - 6} textAnchor="middle" fill="var(--ink-2)" fontSize="12">Repetición (FID en eje lineal; línea: media)</text>
+          <text x={r2((L + W - R) / 2)} y={H - 6} textAnchor="middle" fill="var(--ink-2)" fontSize="12">{en ? 'Repeat (linear FID axis, line shows mean)' : 'Repetición (FID en eje lineal; línea: media)'}</text>
         </svg>
       )}
       <p style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', margin: 0 }}>
-        Datos: {fileName}. Dos remuestras con reemplazo de las 50 000 imágenes de entrenamiento: su FID poblacional es cero.
+        {en ? 'Data' : 'Datos'}: {fileName}. {en ? 'Two draws with replacement from the 50,000 training images have population FID zero.' : 'Dos remuestras con reemplazo de las 50 000 imágenes de entrenamiento: su FID poblacional es cero.'}
       </p>
     </Widget>
   );

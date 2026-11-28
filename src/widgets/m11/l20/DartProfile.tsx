@@ -85,7 +85,8 @@ function boost(tr: { X: Cols; y: Float64Array }, te: { X: Cols; y: Float64Array 
 const ETAS = ['1', '0.3', '0.1', '0.05'];
 const best = (m: number[]) => m.reduce((b, v, i) => (v < m[b] ? i : b), 0);
 
-export default function DartProfile() {
+export default function DartProfile({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [etaK, setEtaK] = useState('0.1');
@@ -122,7 +123,7 @@ export default function DartProfile() {
   const bd = best(dart.mse);
   const b1 = best(mart1.mse);
   const ratio = (c: number[]) => c[0] / c[99];
-  const msg =
+  const msg = english ? (dart.mse[bd] < mart.mse[bm] ? `With these values, DART beats MART with η = ${eta} at its best point (${num(dart.mse[bd], 3)} versus ${num(mart.mse[bm], 3)}).` : `DART (${num(dart.mse[bd], 3)}) greatly improves on MART without shrinkage (${num(mart1.mse[b1], 3)}), but not MART with η = ${eta} (${num(mart.mse[bm], 3)}). Its contribution profile is nearly flat.`) :
     dart.mse[bd] < mart.mse[bm]
       ? `Con estos valores, DART gana a MART con $\\eta = ${eta}$ en su mejor punto (${num(dart.mse[bd], 3)} frente a ${num(mart.mse[bm], 3)}).`
       : `DART (${num(dart.mse[bd], 3)}) mejora mucho a MART sin encogimiento (${num(mart1.mse[b1], 3)}), pero no a MART con $\\eta = ${eta}$ (${num(mart.mse[bm], 3)}). Su perfil de contribuciones, en cambio, es casi plano.`;
@@ -134,19 +135,19 @@ export default function DartProfile() {
         setEtaK('0.1');
         setPDrop(0.1);
       }}
-      hint="Compara la caída de las contribuciones de MART con el perfil plano de DART. Sube $p$ hacia 0.3 (más descarte, más parecido a un bosque) y bájala hacia 0.01; cambia $\eta$ en MART."
+      hint={english ? "Compare the decline of MART contributions with DART’s flat profile. Raise $p$ toward 0.3 (more dropout, closer to a forest) and lower it toward 0.01; change $\\eta$ in MART." : "Compara la caída de las contribuciones de MART con el perfil plano de DART. Sube $p$ hacia 0.3 (más descarte, más parecido a un bosque) y bájala hacia 0.01; cambia $\\eta$ en MART."}
       controls={
         <>
-          <Segmented label="Tasa $\eta$ de MART" value={etaK} onChange={setEtaK} options={ETAS.map((v) => ({ value: v, label: v }))} />
-          <Slider label="Probabilidad de descarte $p$ (DART)" value={pDrop} min={0.01} max={0.3} step={0.01} onChange={setPDrop} format={(v) => num(v, 2)} />
+          <Segmented label={english ? "MART learning rate $\\eta$" : "Tasa $\\eta$ de MART"} value={etaK} onChange={setEtaK} options={ETAS.map((v) => ({ value: v, label: v }))} />
+          <Slider label={english ? "Dropout probability $p$ (DART)" : "Probabilidad de descarte $p$ (DART)"} value={pDrop} min={0.01} max={0.3} step={0.01} onChange={setPDrop} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Mejor ECM de prueba, MART sin encoger" value={`${num(mart1.mse[b1], 3)} (${b1 + 1} árboles)`} color="var(--ink-2)" />
-          <Readout label={`Mejor ECM de prueba, MART η = ${eta}`} value={`${num(mart.mse[bm], 3)} (${bm + 1} árboles)`} color="var(--viz-8)" />
-          <Readout label="Mejor ECM de prueba, DART" value={`${num(dart.mse[bd], 3)} (${bd + 1} árboles)`} color="var(--viz-1)" emphasis />
-          <Readout label="Contribución árbol 1 / árbol 100" value={`MART ${num(ratio(mart.contrib), 0)}×, DART ${num(ratio(dart.contrib), 1)}×`} />
+          <Readout label={english ? "Best test MSE, MART without shrinkage" : "Mejor ECM de prueba, MART sin encoger"} value={`${num(mart1.mse[b1], 3)} (${b1 + 1} ${english ? "trees" : "árboles"})`} color="var(--ink-2)" />
+          <Readout label={english ? `Best test MSE, MART η = ${eta}` : `Mejor ECM de prueba, MART η = ${eta}`} value={`${num(mart.mse[bm], 3)} (${bm + 1} ${english ? "trees" : "árboles"})`} color="var(--viz-8)" />
+          <Readout label={english ? "Best test MSE, DART" : "Mejor ECM de prueba, DART"} value={`${num(dart.mse[bd], 3)} (${bd + 1} ${english ? "trees" : "árboles"})`} color="var(--viz-1)" emphasis />
+          <Readout label={english ? "Contribution of tree 1 / tree 100" : "Contribución árbol 1 / árbol 100"} value={`MART ${num(ratio(mart.contrib), 0)}×, DART ${num(ratio(dart.contrib), 1)}×`} />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -155,17 +156,17 @@ export default function DartProfile() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Contribución media de cada árbol, $\mathbb{E}_x\lvert w_t f_t(x)\rvert$ (escala logarítmica)" />
+          <RichText text={english ? "Mean contribution of each tree, $\\mathbb{E}_x\\lvert w_t f_t(x)\\rvert$ (log scale)" : "Contribución media de cada árbol, $\\mathbb{E}_x\\lvert w_t f_t(x)\\rvert$ (escala logarítmica)"} />
         </div>
-        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy1} xTicks={xTicks} yTicks={logTicks(cLo, cHi, [1])} xLabel="índice del árbol t" ariaLabel="Contribución media de cada árbol frente a su índice">
+        <Frame width={W} height={H1} m={mg} sx={sx} sy={sy1} xTicks={xTicks} yTicks={logTicks(cLo, cHi, [1])} xLabel={english ? "tree index t" : "índice del árbol t"} ariaLabel={english ? "Mean contribution of each tree against its index" : "Contribución media de cada árbol frente a su índice"}>
           <path d={cPath(mart1.contrib)} fill="none" stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
           <path d={cPath(mart.contrib)} fill="none" stroke="var(--viz-8)" strokeWidth={2} />
           <path d={cPath(dart.contrib)} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
         </Frame>
         <div style={panelTitle}>
-          <RichText text="Error cuadrático medio de prueba frente al número de árboles (el ruido aporta 1)" />
+          <RichText text={english ? "Test mean squared error against the number of trees (noise contributes 1)" : "Error cuadrático medio de prueba frente al número de árboles (el ruido aporta 1)"} />
         </div>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={xTicks} yTicks={linearTicks(eLo, eHi, 4)} xLabel="árboles" ariaLabel="Error de prueba frente al número de árboles">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy2} xTicks={xTicks} yTicks={linearTicks(eLo, eHi, 4)} xLabel={english ? "trees" : "árboles"} ariaLabel={english ? "Test error against the number of trees" : "Error de prueba frente al número de árboles"}>
           <path d={ePath(mart1.mse)} fill="none" stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="4 3" />
           <path d={ePath(mart.mse)} fill="none" stroke="var(--viz-8)" strokeWidth={2} />
           <path d={ePath(dart.mse)} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
@@ -173,7 +174,7 @@ export default function DartProfile() {
           <circle cx={sx(bm + 1)} cy={sy2(Math.min(eHi, mart.mse[bm]))} r={4} fill="var(--viz-surface)" stroke="var(--viz-8)" strokeWidth={2} />
           <line x1={mg.l} x2={W - mg.r} y1={sy2(1)} y2={sy2(1)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
           <SvgText x={W - mg.r - 4} y={sy2(1) - 5} anchor="end" size={10}>
-            ruido σ² = 1
+            {english ? 'noise σ² = 1' : 'ruido σ² = 1'}
           </SvgText>
         </Frame>
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, Readout, Segmented, Slider, Widget, num, pct, r2, rng, useNarrow, usePlot, useWidth, type Vec2 } from '@/widgets/kit';
 
@@ -54,7 +56,7 @@ export function evaluate(sample: Observation[], mode: Mode, offset: number, scal
   return { bins, reliability: below.map((n, i) => [(i + 1) / 10, n / count]), count, coverage: inside / count, crps: crps / count, logLoss: logLoss / count, pitPositive: pitPos / nPos, pitNegative: pitNeg / nNeg };
 }
 
-function PitHistogram({ result }: { result: Result }) {
+function PitHistogram({ result, locale }: { result: Result; locale: Locale }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const narrow = useNarrow();
   const height = narrow ? 195 : 220;
@@ -63,7 +65,7 @@ function PitHistogram({ result }: { result: Result }) {
   const maxFraction = Math.max(0.16, ...result.bins.map((n) => n / result.count)) * 1.12;
   const y = (v: number) => top + h * (1 - v / maxFraction);
   return <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Histograma de las probabilidades integrales transformadas, con referencia uniforme del diez por ciento por barra">
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={locale === 'en' ? 'Histogram of probability integral transforms, with a uniform reference of ten percent per bar' : 'Histograma de las probabilidades integrales transformadas, con referencia uniforme del diez por ciento por barra'}>
       <line x1={left} x2={r2(left + w)} y1={r2(y(0.1))} y2={r2(y(0.1))} stroke="var(--ink-2)" strokeDasharray="4 3" />
       {result.bins.map((n, i) => <rect key={i} x={r2(left + i * w / 10 + 2)} y={r2(y(n / result.count))} width={r2(Math.max(0, w / 10 - 4))} height={r2(top + h - y(n / result.count))} fill="var(--viz-1)" />)}
       <line x1={left} x2={r2(left + w)} y1={r2(top + h)} y2={r2(top + h)} stroke="var(--line-strong)" />
@@ -78,7 +80,8 @@ function ReliabilityPoints({ points }: { points: Vec2[] }) {
   return <g aria-hidden="true">{points.map(([x, y], i) => <circle key={i} cx={r2(sx(x))} cy={r2(sy(y))} r={3} fill="var(--viz-3)" />)}</g>;
 }
 
-export default function CalibrationSharpness() {
+export default function CalibrationSharpness({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [mode, setMode] = useState<Mode>('conditional');
   const [group, setGroup] = useState<Group>('all');
   const [offset, setOffset] = useState(0);
@@ -93,38 +96,38 @@ export default function CalibrationSharpness() {
   const forecast: Vec2[] = truth.map(([x]) => [x, density(x, meanAtOne, sigma)]);
   const yMax = Math.max(0.42, 1 / (sigma * SQRT_2PI)) * 1.12;
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.3rem' };
-  return <Widget layout="bottom" hint="Compara las dos predictivas con desplazamiento 0 y escala 1; después explora cómo cambia el PIT al desplazar o ensanchar la distribución." onReset={() => { setMode('conditional'); setGroup('all'); setOffset(0); setScale(1); setSeed(INITIAL_SEED); }} controls={<>
-    <Segmented label="Predictiva base" value={mode} onChange={setMode} options={[{ value: 'conditional', label: 'Condicional' }, { value: 'marginal', label: 'Marginal' }]} />
-    <Slider label="Desplazamiento de la media" value={offset} min={-2} max={2} step={0.1} onChange={setOffset} />
-    <Slider label="Multiplicador de la desviación" value={scale} min={0.3} max={3} step={0.1} onChange={setScale} />
-    <Segmented label="Evaluar observaciones" value={group} onChange={setGroup} options={[{ value: 'all', label: 'Todas' }, { value: 'positive', label: 'X ≥ 0' }, { value: 'negative', label: 'X < 0' }]} />
-    <Button onClick={() => setSeed((previous) => previous + 1)}>Nueva muestra</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Compara las dos predictivas con desplazamiento 0 y escala 1; después explora cómo cambia el PIT al desplazar o ensanchar la distribución.")} onReset={() => { setMode('conditional'); setGroup('all'); setOffset(0); setScale(1); setSeed(INITIAL_SEED); }} controls={<>
+    <Segmented label={tr("Predictiva base")} value={mode} onChange={setMode} options={[{ value: 'conditional', label: tr("Condicional") }, { value: 'marginal', label: tr("Marginal") }]} />
+    <Slider label={tr("Desplazamiento de la media")} value={offset} min={-2} max={2} step={0.1} onChange={setOffset} />
+    <Slider label={tr("Multiplicador de la desviación")} value={scale} min={0.3} max={3} step={0.1} onChange={setScale} />
+    <Segmented label={tr("Evaluar observaciones")} value={group} onChange={setGroup} options={[{ value: 'all', label: tr("Todas") }, { value: 'positive', label: 'X ≥ 0' }, { value: 'negative', label: 'X < 0' }]} />
+    <Button onClick={() => setSeed((previous) => previous + 1)}>{""}{tr("Nueva muestra")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Observaciones evaluadas" value={String(result.count)} />
-    <Readout label="Cobertura central 90 %" value={pct(result.coverage, 1)} />
-    <Readout label="CRPS medio" value={num(result.crps, 3)} />
-    <Readout label="Log-pérdida media" value={num(result.logLoss, 3)} />
-    <Readout label="PIT medio con X ≥ 0" value={num(result.pitPositive, 3)} />
-    <Readout label="PIT medio con X < 0" value={num(result.pitNegative, 3)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Observaciones evaluadas")} value={String(result.count)} />
+    <Readout label={tr("Cobertura central 90 %")} value={pct(result.coverage, 1)} />
+    <Readout label={tr("CRPS medio")} value={num(result.crps, 3)} />
+    <Readout label={tr("Log-pérdida media")} value={num(result.logLoss, 3)} />
+    <Readout label={tr("PIT medio con X ≥ 0")} value={num(result.pitPositive, 3)} />
+    <Readout label={tr("PIT medio con X < 0")} value={num(result.pitNegative, 3)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={paragraph}>Para una covariable conocida X = 1, compara la densidad verdadera con la que predices. La gráfica usa ese valor fijo; las métricas usan todas las observaciones del grupo seleccionado.</p>
-    <Plot x={[-7, 7]} y={[0, yMax]} equal={false} height={180} grid="major" axes={true} ariaLabel="Densidad verdadera condicional y densidad predictiva para X igual a uno">
+    <p style={paragraph}>{""}{tr("Para una covariable conocida X = 1, compara la densidad verdadera con la que predices. La gráfica usa ese valor fijo; las métricas usan todas las observaciones del grupo seleccionado.")}{""}</p>
+    <Plot x={[-7, 7]} y={[0, yMax]} equal={false} height={180} grid="major" axes={true} ariaLabel={tr("Densidad verdadera condicional y densidad predictiva para X igual a uno")}>
       <Curve points={truth} color="var(--ink-2)" width={2} dashed />
       <Curve points={forecast} color="var(--viz-1)" width={2.5} />
     </Plot>
-    <div style={{ marginTop: '0.8rem' }}><Legend items={[{ label: 'Verdadera, X = 1', color: 'var(--ink-2)', kind: 'dash' }, { label: 'Predictiva, X = 1', color: 'var(--viz-1)' }]} /></div>
-    <p style={paragraph}>Histograma PIT del grupo elegido: cada barra contiene una décima del intervalo [0, 1]. La línea señala el 10 % esperado por barra bajo uniformidad.</p>
-    <PitHistogram result={result} />
-    <p style={paragraph}>Fiabilidad de cuantiles: para cada nivel τ, la altura es la proporción observada de Y por debajo del cuantil predictivo τ. La diagonal es la referencia ideal; con muestras finitas aparecen desviaciones aunque la predictiva sea correcta.</p>
-    <Plot x={[0, 1]} y={[0, 1]} equal={false} height={180} grid="major" axes={true} ariaLabel="Fiabilidad de los cuantiles: nivel anunciado en horizontal y frecuencia empírica en vertical">
+    <div style={{ marginTop: '0.8rem' }}><Legend items={[{ label: tr("Verdadera, X = 1"), color: 'var(--ink-2)', kind: 'dash' }, { label: tr("Predictiva, X = 1"), color: 'var(--viz-1)' }]} /></div>
+    <p style={paragraph}>{""}{tr("Histograma PIT del grupo elegido: cada barra contiene una décima del intervalo [0, 1]. La línea señala el 10 % esperado por barra bajo uniformidad.")}{""}</p>
+    <PitHistogram locale={locale} result={result} />
+    <p style={paragraph}>{""}{tr("Fiabilidad de cuantiles: para cada nivel τ, la altura es la proporción observada de Y por debajo del cuantil predictivo τ. La diagonal es la referencia ideal; con muestras finitas aparecen desviaciones aunque la predictiva sea correcta.")}{""}</p>
+    <Plot x={[0, 1]} y={[0, 1]} equal={false} height={180} grid="major" axes={true} ariaLabel={tr("Fiabilidad de los cuantiles: nivel anunciado en horizontal y frecuencia empírica en vertical")}>
       <Curve points={[[0, 0], [1, 1]]} color="var(--ink-2)" width={1.5} dashed />
       <Curve points={result.reliability} color="var(--viz-3)" width={2} />
       <ReliabilityPoints points={result.reliability} />
     </Plot>
-    <div style={{ marginTop: '0.8rem' }}><Legend items={[{ label: 'Referencia ideal', color: 'var(--ink-2)', kind: 'dash' }, { label: 'Frecuencia observada', color: 'var(--viz-3)' }]} /></div>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Horizontal: nivel τ · vertical: frecuencia de Y ≤ qτ</div>
-    <p style={paragraph}>Generamos {N} pares independientes: X y ε son normales estándar independientes, Y = X + ε. La predictiva condicional base es N(X, 1) y la marginal base es N(0, 2), donde 2 es la varianza. La segunda ignora X: con desplazamiento 0 y escala 1 tiene PIT uniforme y cobertura correcta en conjunto, pero es menos nítida y está mal calibrada condicionalmente. Compara los PIT medios por signo de X y selecciona cada grupo.</p>
-    <p style={paragraph}>El desplazamiento se suma a la media base y la escala multiplica su desviación estándar. Una predictiva simplemente demasiado ancha no queda automáticamente calibrada: produce, en general, exceso de cobertura y un PIT concentrado en el centro. Las métricas son promedios de esta muestra, no garantías para cada realización. La log-pérdida es −log de la densidad; tanto ella como el CRPS se prefieren pequeños. El PIT usa una aproximación normal con error absoluto inferior a 0,000000075.</p>
+    <div style={{ marginTop: '0.8rem' }}><Legend items={[{ label: tr("Referencia ideal"), color: 'var(--ink-2)', kind: 'dash' }, { label: tr("Frecuencia observada"), color: 'var(--viz-3)' }]} /></div>
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Horizontal: nivel τ · vertical: frecuencia de Y ≤ qτ")}{""}</div>
+    <p style={paragraph}>{""}{tr("Generamos")}{" "}{N} {""}{tr("pares independientes: X y ε son normales estándar independientes, Y = X + ε. La predictiva condicional base es N(X, 1) y la marginal base es N(0, 2), donde 2 es la varianza. La segunda ignora X: con desplazamiento 0 y escala 1 tiene PIT uniforme y cobertura correcta en conjunto, pero es menos nítida y está mal calibrada condicionalmente. Compara los PIT medios por signo de X y selecciona cada grupo.")}{""}</p>
+    <p style={paragraph}>{""}{tr("El desplazamiento se suma a la media base y la escala multiplica su desviación estándar. Una predictiva simplemente demasiado ancha no queda automáticamente calibrada: produce, en general, exceso de cobertura y un PIT concentrado en el centro. Las métricas son promedios de esta muestra, no garantías para cada realización. La log-pérdida es −log de la densidad; tanto ella como el CRPS se prefieren pequeños. El PIT usa una aproximación normal con error absoluto inferior a 0,000000075.")}{""}</p>
   </Widget>;
 }

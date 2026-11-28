@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Select, Slider, Button, Readout, Callout, RichText, Segmented, ControlGroup, Legend, useAnimationFrame, useWidth, useThemeTokens } from '@/widgets/kit';
 import { MACHINES, compile, initRun, advance, stateName, isHalt, grp, r2, type TM, type Trans, type Run, type Move } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 1 de m01-l21: simulador de máquinas de Turing.
@@ -26,7 +28,9 @@ const cloneTM = (tm: TM): TM => ({ ...tm, table: Object.fromEntries(Object.entri
 const showT = (t: Trans | null) => (t ? `${t.w} ${t.m === 'L' ? '←' : '→'} ${t.n}` : '·');
 const symShow = (y: string) => (y === '_' ? '␣' : y);
 
-export default function TuringSim() {
+export default function TuringSim({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
+  const english = locale === 'en';
   const [key, setKey] = useState('bb4');
   const [tm, setTm] = useState<TM>(() => cloneTM(MACHINES.find((m) => m.key === 'bb4')!));
   const [input, setInput] = useState('');
@@ -166,7 +170,7 @@ export default function TuringSim() {
   const cellW = narrow ? Math.min(32, (width - 8) / NV) : Math.min(34, (width - 8) / NV);
   const tapeW = r2(cellW * NV);
   const cells = Array.from({ length: NV }, (_, i) => run.head - (NV >> 1) + i);
-  const curState = halted ? stateName(comp, run.state) : comp.states[run.state];
+  const curState = halted ? (english ? stateName(comp, run.state).replace('sin transición', 'no transition').replace('cinta agotada', 'tape exhausted') : stateName(comp, run.state)) : comp.states[run.state];
   const readSym = comp.symbols[run.tape[run.head]];
 
   // configuración u q v en una ventana de ±6 casillas alrededor del cabezal
@@ -185,15 +189,23 @@ export default function TuringSim() {
   const isBB = !!tm.bb && !edited;
   const status = (() => {
     if (run.state === -1) {
-      if (isBB) return { tone: 'good' as const, text: `Ha parado tras **${grp(run.steps)} pasos** con ${grp(run.nonBlank)} unos: es $S(${tm.bb!.n}) = ${grp(tm.bb!.S).replace(/ /g, '\\,')}$, el máximo entre todas las máquinas de ${tm.bb!.n} estados que paran.` };
-      return { tone: 'good' as const, text: `Ha parado tras ${grp(run.steps)} pasos.` };
+      if (isBB) return { tone: 'good' as const, text: english ? `Halted after **${grp(run.steps)} steps** with ${grp(run.nonBlank)} ones: this is $S(${tm.bb!.n}) = ${grp(tm.bb!.S).replace(/ /g, '\\,')}$, the maximum among all halting ${tm.bb!.n}-state machines.` : `Ha parado tras **${grp(run.steps)} pasos** con ${grp(run.nonBlank)} unos: es $S(${tm.bb!.n}) = ${grp(tm.bb!.S).replace(/ /g, '\\,')}$, el máximo entre todas las máquinas de ${tm.bb!.n} estados que paran.` };
+      return { tone: 'good' as const, text: english ? `Halted after ${grp(run.steps)} steps.` : `Ha parado tras ${grp(run.steps)} pasos.` };
     }
-    if (run.state === -2) return { tone: 'good' as const, text: `**Acepta** tras ${run.steps} pasos.` };
-    if (run.state === -3) return { tone: 'warn' as const, text: `**Rechaza** tras ${run.steps} pasos.` };
-    if (run.state === -4) return { tone: 'warn' as const, text: `No hay transición para $(q_{\\mathrm{${comp.states[run.lastState]}}}, \\texttt{${comp.symbols[run.lastRead] === '_' ? '\\textvisiblespace' : comp.symbols[run.lastRead]}})$: la máquina se detiene ahí.` };
-    if (run.state === -5) return { tone: 'warn' as const, text: 'La cinta simulada (65 536 casillas) se ha agotado. ¿Pararía con más cinta? En general, nadie puede saberlo de antemano: de eso trata esta lección.' };
-    if (edited && run.steps > 1e6) return { tone: 'info' as const, text: `Lleva ${grp(run.steps)} pasos. ¿Parará? Ningún algoritmo puede responder a esa pregunta para todas las máquinas.` };
-    return { tone: 'info' as const, text: tm.note };
+    if (run.state === -2) return { tone: 'good' as const, text: english ? `**Accepts** after ${run.steps} steps.` : `**Acepta** tras ${run.steps} pasos.` };
+    if (run.state === -3) return { tone: 'warn' as const, text: english ? `**Rejects** after ${run.steps} steps.` : `**Rechaza** tras ${run.steps} pasos.` };
+    if (run.state === -4) return { tone: 'warn' as const, text: `${english ? 'No transition for' : 'No hay transición para'} $(q_{\\mathrm{${comp.states[run.lastState]}}}, \\texttt{${comp.symbols[run.lastRead] === '_' ? '\\textvisiblespace' : comp.symbols[run.lastRead]}})$: ${english ? 'the machine stops there.' : 'la máquina se detiene ahí.'}` };
+    if (run.state === -5) return { tone: 'warn' as const, text: english ? 'The simulated tape (65,536 cells) has run out. Would it halt with more tape? In general, no one can know in advance: that is what this lesson is about.' : 'La cinta simulada (65 536 casillas) se ha agotado. ¿Pararía con más cinta? En general, nadie puede saberlo de antemano: de eso trata esta lección.' };
+    if (edited && run.steps > 1e6) return { tone: 'info' as const, text: english ? `It has run for ${grp(run.steps)} steps. Will it halt? No algorithm can answer that question for every machine.` : `Lleva ${grp(run.steps)} pasos. ¿Parará? Ningún algoritmo puede responder a esa pregunta para todas las máquinas.` };
+    const notes: Record<string, string> = {
+      inc: 'Moves to the end of the number and adds 1, propagating the carry left: 1 becomes 0 and continues; 0 or blank becomes 1 and halts.',
+      pal: 'Erases the first symbol and remembers it in the state (va or vb), goes to the end, checks that the last symbol matches, erases it and returns. Time is quadratic in length.',
+      bb2: 'The 2-state champion halts after 6 steps with 4 ones. No halting 2-state, 2-symbol machine starting on a blank tape takes more steps.',
+      bb3: 'The 3-state step champion: 21 steps (it leaves 5 ones; the 3-state ones record is 6, achieved by other machines that halt in 11 to 14 steps).',
+      bb4: 'The 4-state champion (Brady, 1983): 107 steps and 13 ones.',
+      bb5: 'The 5-state champion (Marxen and Buntrock, 1989): 47,176,870 steps and 4,098 ones. Its optimality was proved in 2024 (bbchallenge, verified in Coq). Set the speed to maximum.',
+    };
+    return { tone: 'info' as const, text: english ? notes[tm.key] : tm.note };
   })();
 
   const selT = sel ? tm.table[sel[0]][sel[1]] : null;
@@ -201,18 +213,19 @@ export default function TuringSim() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => pick('bb4', PRE)}
-      hint="Pulsa «Paso» o «Correr». Para reprogramar la máquina, pulsa una casilla de la tabla y elige qué escribe, adónde se mueve y a qué estado pasa."
+      hint={english ? 'Press “Step” or “Run”. To reprogram the machine, click a table cell and choose what it writes, where it moves, and its next state.' : 'Pulsa «Paso» o «Correr». Para reprogramar la máquina, pulsa una casilla de la tabla y elige qué escribe, adónde se mueve y a qué estado pasa.'}
       controls={
         <>
-          <Select label="Máquina" value={key} options={MACHINES.map((m) => ({ value: m.key, label: m.label }))} onChange={pick} />
+          <Select label={english ? 'Machine' : 'Máquina'} value={key} options={MACHINES.map((m) => ({ value: m.key, label: english ? (m.key === 'inc' ? 'Binary increment' : m.key === 'pal' ? 'Palindromes' : `${m.bb!.n}-state busy beaver`) : m.label }))} onChange={pick} />
           {tm.inputAlphabet && (
             <label style={{ display: 'grid', gap: 4, font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-              {`Entrada (símbolos ${tm.inputAlphabet.split('').join(', ')})`}
+              {`${english ? 'Input (symbols' : 'Entrada (símbolos'} ${tm.inputAlphabet.split('').join(', ')})`}
               <input
                 value={input}
                 spellCheck={false}
-                aria-label="Entrada de la máquina"
+                aria-label={english ? 'Machine input' : 'Entrada de la máquina'}
                 onChange={(e) => {
                   const v = e.target.value
                     .split('')
@@ -228,29 +241,29 @@ export default function TuringSim() {
           )}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => go(1)} disabled={halted || playing}>
-              Paso
+              {english ? 'Step' : 'Paso'}
             </Button>
             <Button variant="primary" onClick={() => setPlaying(!playing)} disabled={halted}>
-              {playing ? 'Pausar' : 'Correr'}
+              {playing ? (english ? 'Pause' : 'Pausar') : (english ? 'Run' : 'Correr')}
             </Button>
-            <Button onClick={() => restart()}>Reiniciar</Button>
+            <Button onClick={() => restart()}>{english ? 'Restart' : 'Reiniciar'}</Button>
           </div>
-          <Slider label="Velocidad" value={speed} min={0} max={8} step={0.1} onChange={setSpeed} format={(v) => {
+          <Slider label={english ? 'Speed' : 'Velocidad'} value={speed} min={0} max={8} step={0.1} onChange={setSpeed} format={(v) => {
               const r = Math.pow(10, v);
-              if (v < 3) return `${Math.round(r * 10) / 10} pasos/s`;
-              if (v < 6) return `${grp(r)} pasos/s`;
-              return `${Math.round(r / 1e5) / 10} millones de pasos/s`;
+              if (v < 3) return `${Math.round(r * 10) / 10} ${english ? 'steps/s' : 'pasos/s'}`;
+              if (v < 6) return `${grp(r)} ${english ? 'steps/s' : 'pasos/s'}`;
+              return `${Math.round(r / 1e5) / 10} ${english ? 'million steps/s' : 'millones de pasos/s'}`;
             }} />
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos" value={grp(run.steps)} emphasis />
-          {tm.bb && <Readout label={`$S(${tm.bb.n})$ conocido`} value={grp(tm.bb.S)} />}
-          <Readout label="Estado" value={curState} />
-          <Readout label={tm.symbols[0] === '0' ? 'Unos en la cinta' : 'Símbolos no blancos'} value={grp(run.nonBlank)} />
-          <Readout label="Casillas visitadas" value={grp(run.hi - run.lo + 1)} />
-          <Readout label="Configuración $u\,q\,v$" value={conf} tex />
+          <Readout label={english ? 'Steps' : 'Pasos'} value={grp(run.steps)} emphasis />
+          {tm.bb && <Readout label={`$S(${tm.bb.n})$ ${english ? 'known' : 'conocido'}`} value={grp(tm.bb.S)} />}
+          <Readout label={english ? 'State' : 'Estado'} value={curState} />
+          <Readout label={tm.symbols[0] === '0' ? (english ? 'Ones on tape' : 'Unos en la cinta') : (english ? 'Nonblank symbols' : 'Símbolos no blancos')} value={grp(run.nonBlank)} />
+          <Readout label={english ? 'Cells visited' : 'Casillas visitadas'} value={grp(run.hi - run.lo + 1)} />
+          <Readout label={english ? 'Configuration $u\\,q\\,v$' : 'Configuración $u\\,q\\,v$'} value={conf} tex />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -259,7 +272,7 @@ export default function TuringSim() {
     >
       <div ref={wref} style={{ minWidth: 0 }}>
         {/* cinta */}
-        <svg viewBox={`0 0 ${tapeW} 86`} width="100%" style={{ display: 'block', maxWidth: tapeW, margin: '0 auto' }} role="img" aria-label={`Cinta: cabezal en estado ${curState} leyendo ${readSym}`}>
+        <svg viewBox={`0 0 ${tapeW} 86`} width="100%" style={{ display: 'block', maxWidth: tapeW, margin: '0 auto' }} role="img" aria-label={english ? `Tape: head in state ${curState} reading ${readSym}` : `Cinta: cabezal en estado ${curState} leyendo ${readSym}`}>
           {cells.map((pos, i) => {
             const y = comp.symbols[run.tape[pos]];
             const isHead = pos === run.head;
@@ -298,7 +311,7 @@ export default function TuringSim() {
           {/* tabla de transiciones */}
           <div style={{ minWidth: 0 }}>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.1rem' }}>
-              <RichText text={'Tabla $\\delta(q, s)$: escribe, mueve, siguiente estado'} />
+              <RichText text={english ? 'Table $\\delta(q, s)$: write, move, next state' : 'Tabla $\\delta(q, s)$: escribe, mueve, siguiente estado'} />
             </div>
             <table style={{ borderCollapse: 'separate', borderSpacing: 3, width: '100%', tableLayout: 'fixed', font: `500 ${narrow ? 12 : 13}px var(--font-mono)` }}>
               <thead>
@@ -351,28 +364,28 @@ export default function TuringSim() {
             </table>
             {sel && (
               <div style={{ marginTop: '0.5rem', padding: '0.5rem 0.6rem', border: '1px solid var(--line)', borderRadius: 8, background: 'var(--viz-surface)', display: 'grid', gap: '0.4rem' }}>
-                <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>{`Editar δ(${sel[0]}, ${symShow(sel[1])})`}</div>
+                <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>{`${english ? 'Edit' : 'Editar'} δ(${sel[0]}, ${symShow(sel[1])})`}</div>
                 <ControlGroup>
-                  <Segmented label="Escribe" value={selT?.w ?? '·'} options={tm.symbols.map((y) => ({ value: y, label: symShow(y) }))} onChange={(w) => editCell(sel[0], sel[1], { w, m: selT?.m ?? 'R', n: selT?.n ?? tm.states[0] })} />
-                  <Segmented label="Mueve" value={selT?.m ?? '·'} options={[{ value: 'L', label: '← izquierda' }, { value: 'R', label: '→ derecha' }]} onChange={(m) => editCell(sel[0], sel[1], { w: selT?.w ?? tm.symbols[1], m: m as Move, n: selT?.n ?? tm.states[0] })} />
-                  <Segmented label="Pasa a" value={selT?.n ?? '·'} options={targets.map((q) => ({ value: q, label: q }))} onChange={(n) => editCell(sel[0], sel[1], { w: selT?.w ?? tm.symbols[1], m: selT?.m ?? 'R', n })} />
+                  <Segmented label={english ? 'Write' : 'Escribe'} value={selT?.w ?? '·'} options={tm.symbols.map((y) => ({ value: y, label: symShow(y) }))} onChange={(w) => editCell(sel[0], sel[1], { w, m: selT?.m ?? 'R', n: selT?.n ?? tm.states[0] })} />
+                  <Segmented label={english ? 'Move' : 'Mueve'} value={selT?.m ?? '·'} options={[{ value: 'L', label: english ? '← left' : '← izquierda' }, { value: 'R', label: english ? '→ right' : '→ derecha' }]} onChange={(m) => editCell(sel[0], sel[1], { w: selT?.w ?? tm.symbols[1], m: m as Move, n: selT?.n ?? tm.states[0] })} />
+                  <Segmented label={english ? 'Go to' : 'Pasa a'} value={selT?.n ?? '·'} options={targets.map((q) => ({ value: q, label: q }))} onChange={(n) => editCell(sel[0], sel[1], { w: selT?.w ?? tm.symbols[1], m: selT?.m ?? 'R', n })} />
                 </ControlGroup>
                 <div>
-                  <Button onClick={() => editCell(sel[0], sel[1], null)}>Sin transición</Button>
+                  <Button onClick={() => editCell(sel[0], sel[1], null)}>{english ? 'No transition' : 'Sin transición'}</Button>
                 </div>
               </div>
             )}
           </div>
           {/* espacio-tiempo */}
           <div style={{ minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.1rem' }}>{`Espacio-tiempo: una fila por paso (primeros ${HIST})`}</div>
-            <canvas ref={canvasRef} style={{ width: stW, maxWidth: '100%', height: stH, display: 'block', borderRadius: 6, border: '1px solid var(--line)' }} aria-label="Diagrama espacio-tiempo: cada fila es la cinta en un paso" />
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.1rem' }}>{english ? `Space-time: one row per step (first ${HIST})` : `Espacio-tiempo: una fila por paso (primeros ${HIST})`}</div>
+            <canvas ref={canvasRef} style={{ width: stW, maxWidth: '100%', height: stH, display: 'block', borderRadius: 6, border: '1px solid var(--line)' }} aria-label={english ? 'Space-time diagram: each row is the tape at one step' : 'Diagrama espacio-tiempo: cada fila es la cinta en un paso'} />
             <div style={{ marginTop: '0.35rem' }}>
               <Legend
                 items={[
                   { label: tm.symbols[0] === '0' ? '1' : tm.symbols[1], color: 'var(--viz-1)', kind: 'dot' },
                   ...(tm.symbols.length > 2 ? [{ label: tm.symbols[2], color: 'var(--viz-2)', kind: 'dot' as const }] : []),
-                  { label: 'cabezal', color: 'var(--ink)', kind: 'line' as const },
+                  { label: english ? 'head' : 'cabezal', color: 'var(--ink)', kind: 'line' as const },
                 ]}
               />
             </div>

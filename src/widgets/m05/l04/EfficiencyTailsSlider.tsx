@@ -62,7 +62,8 @@ const NU_STAR = (() => {
   return 0.5 * (lo + hi);
 })();
 
-export default function EfficiencyTailsSlider() {
+export default function EfficiencyTailsSlider({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [v, setV] = useState(0.6);
   const [alpha, setAlpha] = useState(0.2);
@@ -150,7 +151,7 @@ export default function EfficiencyTailsSlider() {
   const sxB = scaleOf(-W, W, mB.l, wB - mB.r);
   const syB = scaleOf(0, yMax, hB - mB.b, mB.t);
 
-  const best = here.am <= Math.min(here.amed, here.atr) ? 'la media' : here.atr <= here.amed ? `la media recortada ${Math.round(alpha * 100)} %` : 'la mediana';
+  const best = here.am <= Math.min(here.amed, here.atr) ? (en ? 'mean' : 'la media') : here.atr <= here.amed ? (en ? `${Math.round(alpha * 100)} % trimmed mean` : `la media recortada ${Math.round(alpha * 100)} %`) : (en ? 'median' : 'la mediana');
   const nuTxt = nu === Infinity ? '∞ (normal)' : f2(nu, 2);
   const emp = (x: number) => (Number.isFinite(x) ? f2(x, 2) : '∞');
 
@@ -162,47 +163,47 @@ export default function EfficiencyTailsSlider() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Desliza $\nu$ de la Cauchy ($\nu = 1$) a la normal. A la izquierda, la teoría exacta; a la derecha, tres estimadores en acción con $n$ datos. Con $\alpha$ casi $0.5$ la media recortada se convierte en la mediana."
+      hint={en ? 'Slide $\\nu$ from Cauchy ($\\nu = 1$) to normal. Left is exact theory; right are three estimators with $n$ observations. As $\\alpha$ approaches $0.5$, the trimmed mean becomes the median.' : 'Desliza $\\nu$ de la Cauchy ($\\nu = 1$) a la normal. A la izquierda, la teoría exacta; a la derecha, tres estimadores en acción con $n$ datos. Con $\\alpha$ casi $0.5$ la media recortada se convierte en la mediana.'}
       controls={
         <>
-          <Slider label="Grados de libertad $\nu$ de la t de Student" value={v} min={0} max={VMAX} step={0.01} onChange={setV} format={(x) => (x > 2.35 ? '∞ (normal)' : f2(10 ** x, 2))} />
-          <Slider label="Recorte $\alpha$ de la media recortada" value={alpha} min={0.05} max={0.45} step={0.05} onChange={setAlpha} format={(x) => `${Math.round(x * 100)} % por cada lado`} />
-          <Slider label="Tamaño muestral $n$" value={n} min={10} max={200} step={5} onChange={setN} format={(x) => String(x)} />
+          <Slider label={en ? 'Student t degrees of freedom $\\nu$' : 'Grados de libertad $\\nu$ de la t de Student'} value={v} min={0} max={VMAX} step={0.01} onChange={setV} format={(x) => (x > 2.35 ? '∞ (normal)' : f2(10 ** x, 2))} />
+          <Slider label={en ? 'Trim fraction $\\alpha$' : 'Recorte $\\alpha$ de la media recortada'} value={alpha} min={0.05} max={0.45} step={0.05} onChange={setAlpha} format={(x) => `${Math.round(x * 100)} % ${en ? 'per side' : 'por cada lado'}`} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={n} min={10} max={200} step={5} onChange={setN} format={(x) => String(x)} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de {R}</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another batch of' : 'Otra tanda de'} {R}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Datos" value={`t_{${nu === Infinity ? '\\infty' : f2(nu, 2)}}`} tex />
-          <Readout label="Mejor asintótico entre las tres" value={best} emphasis />
-          <Readout label="Eficiencia de la mediana frente a la media" value={Number.isFinite(here.effMed) ? f2(here.effMed, 3) : '∞'} color="var(--viz-2)" emphasis />
-          <Readout label={`Eficiencia de la recortada (${Math.round(alpha * 100)} %) frente a la media`} value={Number.isFinite(here.effTrim) ? f2(here.effTrim, 3) : '∞'} color="var(--viz-3)" />
-          <Readout label="$n\,\Var$ simulada: media | mediana | recortada" value={`${emp(sim.vMe)} | ${emp(sim.vMd)} | ${emp(sim.vTr)}`} />
-          <Readout label="$n\,\Var$ asintótica: media | mediana | recortada" value={`${emp(here.am)} | ${emp(here.amed)} | ${emp(here.atr)}`} />
+          <Readout label={en ? 'Data' : 'Datos'} value={`t_{${nu === Infinity ? '\\infty' : f2(nu, 2)}}`} tex />
+          <Readout label={en ? 'Best asymptotically among the three' : 'Mejor asintótico entre las tres'} value={best} emphasis />
+          <Readout label={en ? 'Median efficiency versus mean' : 'Eficiencia de la mediana frente a la media'} value={Number.isFinite(here.effMed) ? f2(here.effMed, 3) : '∞'} color="var(--viz-2)" emphasis />
+          <Readout label={en ? `Trimmed mean efficiency (${Math.round(alpha * 100)} %) versus mean` : `Eficiencia de la recortada (${Math.round(alpha * 100)} %) frente a la media`} value={Number.isFinite(here.effTrim) ? f2(here.effTrim, 3) : '∞'} color="var(--viz-3)" />
+          <Readout label={en ? 'Simulated $n\\,\\Var$: mean | median | trimmed' : '$n\\,\\Var$ simulada: media | mediana | recortada'} value={`${emp(sim.vMe)} | ${emp(sim.vMd)} | ${emp(sim.vTr)}`} />
+          <Readout label={en ? 'Asymptotic $n\\,\\Var$: mean | median | trimmed' : '$n\\,\\Var$ asintótica: media | mediana | recortada'} value={`${emp(here.am)} | ${emp(here.amed)} | ${emp(here.atr)}`} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Eficiencia relativa asintótica frente a la media: $\Var_{\mathrm{as}}(\bar X)\,/\,\Var_{\mathrm{as}}(T)$" />
+            <RichText text={en ? 'Asymptotic relative efficiency versus mean: $\\Var_{\\mathrm{as}}(\\bar X)\\,/\\,\\Var_{\\mathrm{as}}(T)$' : 'Eficiencia relativa asintótica frente a la media: $\\Var_{\\mathrm{as}}(\\bar X)\\,/\\,\\Var_{\\mathrm{as}}(T)$'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={Y_TICKS} xLabel="grados de libertad ν (escala logarítmica)" ariaLabel="Eficiencia relativa de la mediana y de la media recortada frente a la media según la cola">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={Y_TICKS} xLabel={en ? 'degrees of freedom ν (log scale)' : 'grados de libertad ν (escala logarítmica)'} ariaLabel={en ? 'Relative efficiency of median and trimmed mean versus mean by tail' : 'Eficiencia relativa de la mediana y de la media recortada frente a la media según la cola'}>
               <rect x={sxA(0)} y={mA.t} width={Math.max(0, sxA(Math.log10(2)) - sxA(0))} height={hA - mA.t - mA.b} fill="var(--viz-8)" fillOpacity={0.08} />
               <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--viz-1)" strokeWidth={2.4} />
               <path d={linePath(GRID, lTrim, sxA, syA)} fill="none" stroke="var(--viz-3)" strokeWidth={2.4} strokeLinejoin="round" />
               <path d={linePath(GRID, lMed, sxA, syA)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} strokeLinejoin="round" />
               <SvgText x={sxA(0) + 5} y={syA(Math.log10(0.45))} color="var(--viz-8)" size={10}>
-                media: varianza infinita
+                {en ? 'mean: infinite variance' : 'media: varianza infinita'}
               </SvgText>
               <SvgText x={wA - mA.r - 4} y={syA(0) - 6} anchor="end" color="var(--viz-1)" size={10.5}>
-                media = 1
+                {en ? 'mean = 1' : 'media = 1'}
               </SvgText>
               {/* cruce de la mediana con la media */}
               <line x1={sxA(Math.log10(NU_STAR))} x2={sxA(Math.log10(NU_STAR))} y1={mA.t} y2={hA - mA.b} stroke="var(--viz-2)" strokeDasharray="3 3" strokeOpacity={0.7} />
@@ -228,26 +229,26 @@ export default function EfficiencyTailsSlider() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'media', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'mediana', color: 'var(--viz-2)', kind: 'line' },
-                { label: `media recortada ${Math.round(alpha * 100)} %`, color: 'var(--viz-3)', kind: 'line' },
+                { label: en ? 'mean' : 'media', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'median' : 'mediana', color: 'var(--viz-2)', kind: 'line' },
+                { label: en ? `${Math.round(alpha * 100)} % trimmed mean` : `media recortada ${Math.round(alpha * 100)} %`, color: 'var(--viz-3)', kind: 'line' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Errores de estimación con $n = ${n}$ datos $t_{${nu === Infinity ? '\\infty' : f2(nu, 2)}}$ (${R} réplicas)`} />
+            <RichText text={en ? `Estimation errors with $n = ${n}$ observations $t_{${nu === Infinity ? '\\infty' : f2(nu, 2)}}$ (${R} replicates)` : `Errores de estimación con $n = ${n}$ datos $t_{${nu === Infinity ? '\\infty' : f2(nu, 2)}}$ (${R} réplicas)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-W, W, 5)} yTicks={[]} xLabel={`error de estimación (ventana ±${f2(W, 2)})`} ariaLabel="Distribuciones muestrales de media, mediana y media recortada">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-W, W, 5)} yTicks={[]} xLabel={en ? `estimation error (window ±${f2(W, 2)})` : `error de estimación (ventana ±${f2(W, 2)})`} ariaLabel={en ? 'Sampling distributions of mean, median and trimmed mean' : 'Distribuciones muestrales de media, mediana y media recortada'}>
               <path d={stepPath(dMe.dens, -W, dMe.bw, sxB, syB)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} strokeLinejoin="round" />
               <path d={stepPath(dMd.dens, -W, dMd.bw, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={2.2} strokeLinejoin="round" />
               <path d={stepPath(dTr.dens, -W, dTr.bw, sxB, syB)} fill="none" stroke="var(--viz-3)" strokeWidth={2.2} strokeLinejoin="round" />
               <line x1={sxB(0)} x2={sxB(0)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1.4} />
               {dMe.outside > 0.002 && (
                 <SvgText x={wB - mB.r - 4} y={mB.t + 12} anchor="end" color="var(--viz-1)" size={10}>
-                  {`media: ${f2(100 * dMe.outside, 1)} % fuera`}
+                  {`${en ? 'mean' : 'media'}: ${f2(100 * dMe.outside, 1)} % ${en ? 'outside' : 'fuera'}`}
                 </SvgText>
               )}
             </Frame>
@@ -255,10 +256,10 @@ export default function EfficiencyTailsSlider() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'media', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'mediana', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'recortada', color: 'var(--viz-3)', kind: 'line' },
-                { label: 'verdad', color: 'var(--ink)', kind: 'line' },
+                { label: en ? 'mean' : 'media', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'median' : 'mediana', color: 'var(--viz-2)', kind: 'line' },
+                { label: en ? 'trimmed' : 'recortada', color: 'var(--viz-3)', kind: 'line' },
+                { label: en ? 'truth' : 'verdad', color: 'var(--ink)', kind: 'line' },
               ]}
             />
           </div>

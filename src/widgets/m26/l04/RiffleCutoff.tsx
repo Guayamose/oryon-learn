@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { LineChart, Readout, Slider, Widget, num } from '@/widgets/kit';
 
@@ -37,36 +39,36 @@ function exactLaw(n: number, t: number, uniform: number[]) {
 }
 
 /** La distancia exacta del riffle GSR cae cerca de la escala asintótica n^(3/2). */
-export default function RiffleCutoff() {
+export default function RiffleCutoff({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [n, setN] = useState(52);
   const [t, setT] = useState(7);
   const uniform = useMemo(() => eulerianDistribution(n), [n]);
   const laws = useMemo(() => Array.from({ length: MAX_SHUFFLES + 1 }, (_, shuffles) => exactLaw(n, shuffles, uniform)), [n, uniform]);
   const selected = laws[t];
-  const tvSeries = [{ name: 'Distancia TV exacta', color: 'var(--viz-1)', points: laws.map((law, step): Point => [step, law.tv]) }];
+  const tvSeries = [{ name: tr("Distancia TV exacta"), color: 'var(--viz-1)', points: laws.map((law, step): Point => [step, law.tv]) }];
   const risingSeries = [
-    { name: 'Tras los barajados elegidos', color: 'var(--viz-2)', points: selected.shuffled.map((mass, k): Point => [k + 1, mass]) },
-    { name: 'Orden uniforme', color: 'var(--viz-1)', dashed: true, points: uniform.map((mass, k): Point => [k + 1, mass]) },
+    { name: tr("Tras los barajados elegidos"), color: 'var(--viz-2)', points: selected.shuffled.map((mass, k): Point => [k + 1, mass]) },
+    { name: tr("Orden uniforme"), color: 'var(--viz-1)', dashed: true, points: uniform.map((mass, k): Point => [k + 1, mass]) },
   ];
 
-  return <Widget layout="bottom" onReset={() => { setN(52); setT(7); }} hint="Cambia el tamaño y el número de barajados. Compara la curva de distancia con las distribuciones de secuencias crecientes." controls={<>
-    <Slider label="Número de cartas, n" value={n} min={8} max={100} step={1} onChange={setN} />
-    <Slider label="Barajados GSR, t" value={t} min={0} max={MAX_SHUFFLES} step={1} onChange={setT} />
+  return <Widget locale={locale} layout="bottom" onReset={() => { setN(52); setT(7); }} hint={tr("Cambia el tamaño y el número de barajados. Compara la curva de distancia con las distribuciones de secuencias crecientes.")} controls={<>
+    <Slider label={tr("Número de cartas, n")} value={n} min={8} max={100} step={1} onChange={setN} />
+    <Slider label={tr("Barajados GSR, t")} value={t} min={0} max={MAX_SHUFFLES} step={1} onChange={setT} />
   </>} readouts={<>
-    <Readout label="Distancia TV exacta" value={num(selected.tv, 5)} color="var(--viz-1)" emphasis />
-    <Readout label="Escala asintótica 1.5 log₂ n" value={`${num(1.5 * Math.log2(n), 2)} barajados`} />
-    <Readout label="Masa calculada" value={num(selected.shuffled.reduce((a, b) => a + b, 0), 5)} />
+    <Readout label={tr("Distancia TV exacta")} value={num(selected.tv, 5)} color="var(--viz-1)" emphasis />
+    <Readout label={tr("Escala asintótica 1.5 log₂ n")} value={`${num(1.5 * Math.log2(n), 2)}${en ? " shuffles" : " barajados"}`} />
+    <Readout label={tr("Masa calculada")} value={num(selected.shuffled.reduce((a, b) => a + b, 0), 5)} />
   </>}>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Se parte de un orden fijo y se aplican barajados independientes del modelo Gilbert-Shannon-Reeds. La línea une distancias calculadas en números enteros de barajados; la marca vertical indica el valor elegido.
-    </p>
-    <LineChart series={tvSeries} x={{ label: 'barajados', domain: [0, MAX_SHUFFLES], ticks: 6 }} y={{ label: 'distancia TV', domain: [0, 1] }} height={225} marker={t} endDots={false} hover={false} />
+      {"\n      "}{tr("Se parte de un orden fijo y se aplican barajados independientes del modelo Gilbert-Shannon-Reeds. La línea une distancias calculadas en números enteros de barajados; la marca vertical indica el valor elegido.")}{"\n    "}</p>
+    <LineChart series={tvSeries} x={{ label: tr("barajados"), domain: [0, MAX_SHUFFLES], ticks: 6 }} y={{ label: tr("distancia TV"), domain: [0, 1] }} height={225} marker={t} endDots={false} hover={false} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem 0' }}>
-      La estadística de secuencias crecientes agrupa los órdenes que tienen la misma probabilidad en este modelo. Su distribución conserva la distancia TV a la baraja uniforme; no es una muestra simulada.
-    </p>
-    <LineChart series={risingSeries} x={{ label: 'número de secuencias crecientes', domain: [1, n] }} y={{ label: 'probabilidad' }} height={225} endDots={false} hover={false} />
+      {"\n      "}{tr("La estadística de secuencias crecientes agrupa los órdenes que tienen la misma probabilidad en este modelo. Su distribución conserva la distancia TV a la baraja uniforme; no es una muestra simulada.")}{"\n    "}</p>
+    <LineChart series={risingSeries} x={{ label: tr("número de secuencias crecientes"), domain: [1, n] }} y={{ label: tr("probabilidad") }} height={225} endDots={false} hover={false} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0.4rem' }}>
-      Los números eulerianos cuentan los órdenes de cada grupo; la fórmula exacta del barajado asigna su masa. La escala 1.5 log₂ n describe el centro del corte al crecer n, no un umbral universal para barajas finitas. Fuente: <a href="https://www.stat.berkeley.edu/users/aldous/157/Papers/bayer_diaconis.pdf" target="_blank" rel="noreferrer">Bayer y Diaconis, 1992</a>.
+      {"\n      "}{tr("Los números eulerianos cuentan los órdenes de cada grupo; la fórmula exacta del barajado asigna su masa. La escala 1.5 log₂ n describe el centro del corte al crecer n, no un umbral universal para barajas finitas. Fuente:")}{" "}<a href="https://www.stat.berkeley.edu/users/aldous/157/Papers/bayer_diaconis.pdf" target="_blank" rel="noreferrer">{""}{tr("Bayer y Diaconis, 1992")}{""}</a>.
     </p>
   </Widget>;
 }

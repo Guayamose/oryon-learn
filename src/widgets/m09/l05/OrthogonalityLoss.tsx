@@ -112,7 +112,8 @@ function buildData(seed: number) {
   return rows;
 }
 
-function OrthogonalityLossInner() {
+function OrthogonalityLossInner({ locale }: { locale: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [seed, setSeed] = useState(11);
   const [le, setLe] = useState(8);
   const [metric, setMetric] = useState<Metric>('orto');
@@ -128,11 +129,11 @@ function OrthogonalityLossInner() {
       ? [
           { name: 'CGS, Q̂ᵀb', points: pts('cgs'), color: COL.cgs },
           { name: 'MGS, Q̂ᵀb', points: pts('mgs'), color: COL.mgs },
-          { name: 'MGS sobre [A b]', points: pts('mgsa'), color: COL.mgsa },
+          { name: english ? 'MGS on [A b]' : 'MGS sobre [A b]', points: pts('mgsa'), color: COL.mgsa },
           { name: 'CGS2', points: pts('cgs2'), color: COL.cgs2 },
           { name: 'Householder', points: pts('hh'), color: COL.hh },
-          { name: 'ecuaciones normales', points: rows.map((r) => [10 ** r.e, r.ls.ne] as [number, number]), color: COL.ne },
-          { name: 'uκ y uκ²', points: guide((k) => U53 * k), color: 'var(--ink-3)', kind: 'dash' as const },
+          { name: english ? 'normal equations' : 'ecuaciones normales', points: rows.map((r) => [10 ** r.e, r.ls.ne] as [number, number]), color: COL.ne },
+          { name: english ? 'uκ and uκ²' : 'uκ y uκ²', points: guide((k) => U53 * k), color: 'var(--ink-3)', kind: 'dash' as const },
           { name: ' ', points: guide((k) => U53 * k * k), color: 'var(--ink-3)', kind: 'dash' as const },
         ]
       : [
@@ -142,7 +143,7 @@ function OrthogonalityLossInner() {
           { name: 'Householder', points: pts('hh'), color: COL.hh },
           ...(metric === 'orto'
             ? [
-                { name: 'uκ² y uκ', points: guide((k) => U53 * k * k), color: 'var(--ink-3)', kind: 'dash' as const },
+                { name: english ? 'uκ² and uκ' : 'uκ² y uκ', points: guide((k) => U53 * k * k), color: 'var(--ink-3)', kind: 'dash' as const },
                 { name: ' ', points: guide((k) => U53 * k), color: 'var(--ink-3)', kind: 'dash' as const },
               ]
             : []),
@@ -150,11 +151,18 @@ function OrthogonalityLossInner() {
 
   const ylab = metric === 'orto' ? '‖I − QᵀQ‖₂' : metric === 'recon' ? '‖A − QR‖₂ / ‖A‖₂' : '‖x̂ − x‖ / ‖x‖';
   const v = at[metric];
-  const fmt = (t: number) => (Number.isNaN(t) ? 'Cholesky falla' : sci(t));
+  const fmt = (t: number) => (Number.isNaN(t) ? (english ? 'Cholesky fails' : 'Cholesky falla') : sci(t));
   const cgsDigits = Math.floor(-Math.log10(v.cgs));
   const cgsText = v.cgs >= 0.1 ? 'ya no es ortogonal en ninguna cifra' : `solo conserva ${cgsDigits} cifra${cgsDigits === 1 ? '' : 's'} de ortogonalidad`;
-  const msg =
-    metric === 'orto'
+  const msg = english
+    ? metric === 'orto'
+      ? at.e >= 7
+        ? `With $\\kappa = ${pow10(at.e).replace('×', '\\times')}$ the CGS $\\mat{Q}$ ${v.cgs >= 0.1 ? 'is no longer orthogonal to any digit' : `retains only ${cgsDigits} orthogonality digit${cgsDigits === 1 ? '' : 's'}`}; MGS has lost about ${Math.max(0, Math.round(Math.log10(v.mgs / U53)))} of its 16 digits; CGS2 and Householder remain at the $u$ level.`
+        : 'All four start at the $u$ level. Increase $\\kappa$: CGS separates with slope 2 on the log scale, MGS with slope 1.'
+      : metric === 'recon'
+        ? 'The residual $\\mat{A} - \\mat{Q}\\mat{R}$ is of order $u$ for all four, regardless of $\\kappa$: Gram-Schmidt fails in orthogonality, not reconstruction.'
+        : 'With zero residual, a backward-stable algorithm gives error of order $u\\kappa$. MGS with $\\hat{\\mat{Q}}\\T\\vb{b}$ moves toward $u\\kappa^2$ and beyond; applied to $[\\mat{A}\\ \\vb{b}]$ it behaves like Householder.'
+    : metric === 'orto'
       ? at.e >= 7
         ? `Con $\\kappa = ${pow10(at.e).replace('×', '\\times')}$ la $\\mat{Q}$ de CGS ${cgsText}; la de MGS ha perdido unas ${Math.max(0, Math.round(Math.log10(v.mgs / U53)))} de sus 16 cifras; CGS2 y Householder siguen al nivel de $u$.`
         : 'Las cuatro empiezan al nivel de $u$. Sube $\\kappa$: CGS se separa con pendiente 2 en la escala logarítmica, MGS con pendiente 1.'
@@ -165,36 +173,37 @@ function OrthogonalityLossInner() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setSeed(11);
         setLe(8);
         setMetric('orto');
       }}
-      hint="Mueve κ y cambia de medida. Las rectas discontinuas son las guías uκ² y uκ (y u en el suelo)."
+      hint={english ? 'Move κ and change the metric. Dashed lines are the guides uκ² and uκ (and u at the floor).' : 'Mueve κ y cambia de medida. Las rectas discontinuas son las guías uκ² y uκ (y u en el suelo).'}
       controls={
         <>
           <Segmented
-            label="Medida"
+            label={english ? 'Metric' : 'Medida'}
             value={metric}
             options={[
-              { value: 'orto', label: 'Ortogonalidad' },
-              { value: 'recon', label: 'Reconstrucción' },
-              { value: 'ls', label: 'Mínimos cuadrados' },
+              { value: 'orto', label: english ? 'Orthogonality' : 'Ortogonalidad' },
+              { value: 'recon', label: english ? 'Reconstruction' : 'Reconstrucción' },
+              { value: 'ls', label: english ? 'Least squares' : 'Mínimos cuadrados' },
             ]}
             onChange={(m) => setMetric(m as Metric)}
           />
-          <Slider label="Número de condición $\kappa_2(\mat{A})$" value={le} min={0} max={16} step={0.5} onChange={setLe} format={(t) => pow10(t)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra matriz aleatoria</Button>
+          <Slider label={english ? 'Condition number $\\kappa_2(\\mat{A})$' : 'Número de condición $\\kappa_2(\\mat{A})$'} value={le} min={0} max={16} step={0.5} onChange={setLe} format={(t) => pow10(t)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'Another random matrix' : 'Otra matriz aleatoria'}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="CGS" value={fmt(v.cgs)} color={COL.cgs} />
           <Readout label="MGS" value={fmt(v.mgs)} color={COL.mgs} />
-          {metric === 'ls' && <Readout label="MGS sobre $[\mat{A}\ \vb{b}]$" value={fmt(v.mgsa)} color={COL.mgsa} />}
+          {metric === 'ls' && <Readout label={english ? 'MGS on $[\\mat{A}\\ \\vb{b}]$' : 'MGS sobre $[\\mat{A}\\ \\vb{b}]$'} value={fmt(v.mgsa)} color={COL.mgsa} />}
           <Readout label="CGS2" value={fmt(v.cgs2)} color={COL.cgs2} />
           <Readout label="Householder" value={fmt(v.hh)} color={COL.hh} emphasis />
-          {metric === 'ls' && <Readout label="Ecuaciones normales" value={fmt(v.ne)} color={COL.ne} />}
+          {metric === 'ls' && <Readout label={english ? 'Normal equations' : 'Ecuaciones normales'} value={fmt(v.ne)} color={COL.ne} />}
           <Readout label="$u\kappa$ · $u\kappa^2$" value={`${sci(U53 * kap)} · ${sci(U53 * kap * kap)}`} />
           <Callout tone={metric === 'orto' && at.e >= 7 ? 'warn' : 'info'}>
             <RichText text={msg} />
@@ -204,7 +213,7 @@ function OrthogonalityLossInner() {
     >
       <LogChart
         height={narrow ? 280 : 340}
-        ariaLabel="Medida de error frente al número de condición, escala log-log"
+        ariaLabel={english ? 'Error metric versus condition number, log-log scale' : 'Medida de error frente al número de condición, escala log-log'}
         x={{ domain: [1, 1e16], label: 'κ₂(A)', log: true }}
         y={{ domain: metric === 'ls' ? [1e-17, 1e3] : [1e-17, 1e1], label: ylab, step: 2 }}
         marker={kap}
@@ -212,16 +221,16 @@ function OrthogonalityLossInner() {
         rules={[{ at: U53, dir: 'h', label: 'u ≈ 1.1 × 10⁻¹⁶' }]}
       />
       <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', marginTop: '0.3rem' }}>
-        <RichText text={`$\\mat{A} = \\mat{U}\\diag(\\sigma)\\mat{V}\\T$ de ${M} × ${N}, $\\sigma_i$ de 1 a $1/\\kappa$ en progresión geométrica. Semilla ${seed}.`} />
+        <RichText text={english ? `$\\mat{A} = \\mat{U}\\diag(\\sigma)\\mat{V}\\T$ of ${M} × ${N}, $\\sigma_i$ from 1 to $1/\\kappa$ in geometric progression. Seed ${seed}.` : `$\\mat{A} = \\mat{U}\\diag(\\sigma)\\mat{V}\\T$ de ${M} × ${N}, $\\sigma_i$ de 1 a $1/\\kappa$ en progresión geométrica. Semilla ${seed}.`} />
       </div>
     </Widget>
   );
 }
 
-export default function OrthogonalityLoss() {
+export default function OrthogonalityLoss({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   return (
     <ClientOnly minHeight={640}>
-      <OrthogonalityLossInner />
+      <OrthogonalityLossInner locale={locale} />
     </ClientOnly>
   );
 }

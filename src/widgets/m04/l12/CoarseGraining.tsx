@@ -68,7 +68,9 @@ function shifted(cuts: number[]): number[] {
   return base.map((c) => roundCut(Math.min(0.97, Math.max(0.03, c + 0.085))));
 }
 
-export default function CoarseGraining() {
+export default function CoarseGraining({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const shapeEn: Record<string, string> = {"Onda":"Wave","Escalones":"Steps","Rugosa":"Rough"};
   const [shape, setShape] = useState<Shape>('onda');
   const [cuts, setCuts] = useState<number[]>(INIT_CUTS);
   const [level, setLevel] = useState(2);
@@ -144,25 +146,26 @@ export default function CoarseGraining() {
   const showLabels = pieces.length <= (narrow ? 4 : 8);
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string } | null = null;
-  if (cuts.length === 0) status = { tone: 'info', text: 'Sin cortes, $\\mathcal{G} = \\{\\varnothing, \\Omega\\}$ y $\\E[Y \\given \\mathcal{G}] = \\E[Y]$: la única predicción posible sin información es la media.' };
-  else if (tower && towerMode === 'anidada') status = { tone: 'good', text: 'Cada pieza de $\\mathcal{H}$ es unión de piezas de $\\mathcal{G}$: promediar primero en $\\mathcal{G}$ y luego en $\\mathcal{H}$ es promediar directamente en $\\mathcal{H}$.' };
-  else if (tower) status = { tone: 'warn', text: 'Las piezas de $\\mathcal{H}$ cortan piezas de $\\mathcal{G}$: el promedio previo en $\\mathcal{G}$ reparte masa al lado equivocado y la torre falla.' };
+  if (cuts.length === 0) status = { tone: 'info', text: tr("Sin cortes, $\\mathcal{G} = \\{\\varnothing, \\Omega\\}$ y $\\E[Y \\given \\mathcal{G}] = \\E[Y]$: la única predicción posible sin información es la media.", "With no cuts, $\\mathcal{G} = \\{\\varnothing, \\Omega\\}$ and $\\E[Y \\given \\mathcal{G}] = \\E[Y]$: without information the only possible prediction is the mean.") };
+  else if (tower && towerMode === 'anidada') status = { tone: 'good', text: tr("Cada pieza de $\\mathcal{H}$ es unión de piezas de $\\mathcal{G}$: promediar primero en $\\mathcal{G}$ y luego en $\\mathcal{H}$ es promediar directamente en $\\mathcal{H}$.", "Each piece of $\\mathcal{H}$ is a union of pieces of $\\mathcal{G}$: averaging first on $\\mathcal{G}$ then on $\\mathcal{H}$ equals averaging directly on $\\mathcal{H}$.") };
+  else if (tower) status = { tone: 'warn', text: tr("Las piezas de $\\mathcal{H}$ cortan piezas de $\\mathcal{G}$: el promedio previo en $\\mathcal{G}$ reparte masa al lado equivocado y la torre falla.", "The pieces of $\\mathcal{H}$ cut across pieces of $\\mathcal{G}$: previous averaging on $\\mathcal{G}$ distributes mass to the wrong side and the tower property fails.") };
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa sobre el lienzo para poner un corte; pulsa cerca de un corte para quitarlo."
+      hint={tr("Pulsa sobre el lienzo para poner un corte; pulsa cerca de un corte para quitarlo.", "Click the canvas to add a cut; click near a cut to remove it.")}
       controls={
         <>
-          <Segmented label="Variable $Y(\omega)$" value={shape} onChange={setShape} options={(Object.keys(SHAPES) as Shape[]).map((k) => ({ value: k, label: SHAPES[k].label }))} />
-          <ControlGroup title="Partición">
+          <Segmented label="Variable $Y(\omega)$" value={shape} onChange={setShape} options={(Object.keys(SHAPES) as Shape[]).map((k) => ({ value: k, label: tr(SHAPES[k].label, shapeEn[SHAPES[k].label] ?? SHAPES[k].label) }))} />
+          <ControlGroup title={tr("Partición", "Partition")}>
             <Slider
-              label="Partición diádica de nivel $k$"
+              label={tr("Partición diádica de nivel $k$", "Dyadic partition at level $k$")}
               value={level}
               min={0}
               max={6}
               step={1}
-              format={(v) => `${2 ** v} piezas`}
+              format={(v) => (locale === 'en' ? `${2 ** v} pieces` : `${2 ** v} piezas`)}
               onChange={(v) => {
                 setLevel(v);
                 setCuts(dyadicCuts(v));
@@ -170,22 +173,20 @@ export default function CoarseGraining() {
             />
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button type="button" style={chipStyle} onClick={() => setCuts([])}>
-                Sin cortes
-              </button>
+                {tr("Sin cortes", "No cuts")}</button>
               <button type="button" style={chipStyle} onClick={() => setCuts([0.3, 0.55, 0.8])}>
-                Cortes en los saltos
-              </button>
+                {tr("Cortes en los saltos", "Cuts at jumps")}</button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Propiedad de la torre">
-            <Toggle label="Comparar con una partición más gruesa $\mathcal{H}$" checked={tower} onChange={setTower} color={ROLE.e3} />
+          <ControlGroup title={tr("Propiedad de la torre", "Tower property")}>
+            <Toggle label={tr("Comparar con una partición más gruesa $\\mathcal{H}$", "Compare with a coarser partition $\\mathcal{H}$")} checked={tower} onChange={setTower} color={ROLE.e3} />
             {tower && (
               <Segmented
                 value={towerMode}
                 onChange={setTowerMode}
                 options={[
                   { value: 'anidada', label: '$\\mathcal{H} \\subset \\mathcal{G}$' },
-                  { value: 'no-anidada', label: '$\\mathcal{H}$ no anidada' },
+                  { value: 'no-anidada', label: tr("$\\mathcal{H}$ no anidada", "$\\mathcal{H}$ not nested") },
                 ]}
               />
             )}
@@ -194,13 +195,13 @@ export default function CoarseGraining() {
       }
       readouts={
         <>
-          <Readout label="Piezas de $\mathcal{G}$" value={String(pieces.length)} />
+          <Readout label={tr("Piezas de $\\mathcal{G}$", "Pieces of $\\mathcal{G}$")} value={String(pieces.length)} />
           <Readout label="$\E[(Y - \E[Y \given \mathcal{G}])^2]$" value={num(mse, 4)} emphasis />
-          <Readout label="Varianza explicada $\Var(Z)/\Var(Y)$" value={`${num(100 * explained, 1)} %`} />
-          <Readout label="$\E[Z]$ frente a $\E[Y]$" value={`${num(gMean(z), 4)} = ${num(meanY, 4)}`} />
+          <Readout label={tr("Varianza explicada $\\Var(Z)/\\Var(Y)$", "Explained variance $\\Var(Z)/\\Var(Y)$")} value={`${num(100 * explained, 1)} %`} />
+          <Readout label={tr("$\\E[Z]$ frente a $\\E[Y]$", "$\\E[Z]$ versus $\\E[Y]$")} value={`${num(gMean(z), 4)} = ${num(meanY, 4)}`} />
           <Readout label="$\max_A \abs{\E[(Y - Z)\,\ind_A]}$, $A \in \mathcal{G}$" value={num(maxPieceDot, 6)} />
           <Readout label="$\E[(Y - Z)\,\omega]$" value={num(dotOmega, 4)} />
-          {tower && <Readout label="Brecha de la torre: máx. de $\abs{\E[Z \given \mathcal{H}] - \E[Y \given \mathcal{H}]}$" value={num(towerGap, 4)} emphasis color={towerMode === 'anidada' ? undefined : 'var(--viz-8)'} />}
+          {tower && <Readout label={tr("Brecha de la torre: máx. de $\\abs{\\E[Z \\given \\mathcal{H}] - \\E[Y \\given \\mathcal{H}]}$", "Tower gap: max of $\\abs{\\E[Z \\given \\mathcal{H}] - \\E[Y \\given \\mathcal{H}]}$")} value={num(towerGap, 4)} emphasis color={towerMode === 'anidada' ? undefined : 'var(--viz-8)'} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -209,7 +210,7 @@ export default function CoarseGraining() {
         </>
       }
     >
-      <Plot x={[0, 1]} y={[Y0, Y1]} equal={false} height={plotH} grid={false} axes={false} onClick={onClick} ariaLabel="Variable Y sobre Ω = [0, 1] y su esperanza condicional por piezas">
+      <Plot x={[0, 1]} y={[Y0, Y1]} equal={false} height={plotH} grid={false} axes={false} onClick={onClick} ariaLabel={tr("Variable Y sobre Ω = [0, 1] y su esperanza condicional por piezas", "Variable Y on Ω = [0, 1] and its piecewise conditional expectation")}>
         {[-1, 1].map((v) => (
           <Segment key={`g${v}`} from={[0, v]} to={[1, v]} color="var(--viz-grid)" width={1} />
         ))}
@@ -262,7 +263,7 @@ export default function CoarseGraining() {
         <Legend
           items={[
             { label: '$Y(\\omega)$', color: ROLE.data, kind: 'line' },
-            { label: '$Z = \\E[Y \\given \\mathcal{G}]$, promedio por pieza', color: 'var(--viz-5)', kind: 'line' },
+            { label: tr("$Z = \\E[Y \\given \\mathcal{G}]$, promedio por pieza", "$Z = \\E[Y \\given \\mathcal{G}]$, piecewise mean"), color: 'var(--viz-5)', kind: 'line' },
             ...(tower
               ? [
                   { label: '$\\E[Y \\given \\mathcal{H}]$', color: ROLE.e3, kind: 'dash' as const },

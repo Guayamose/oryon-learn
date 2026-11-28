@@ -1,8 +1,10 @@
 import {grid,gridN,gridMax,coords} from './lib';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 const rnd=(x:number)=>Math.round(x*100)/100;
 export function Surface({selected,onSelect,em,lbfgs}:{selected?:[number,number],onSelect?:(x:number,y:number)=>void,em?:number[][],lbfgs?:number[][]}){
+ const en=useWidgetLocale()==='en';
  const dx=300/(gridN-1),dy=180/(gridN-1),poly=(a:number[][])=>a.map(row=>coords(Math.log(row[0]),Math.log(row[1])).map(rnd).join(',')).join(' ');
- return <svg viewBox="0 0 380 250" style={{width:'100%',height:'auto',display:'block'}} role="img" aria-label="Superficie de log-verosimilitud sobre log q y log r">
+ return <svg viewBox="0 0 380 250" style={{width:'100%',height:'auto',display:'block'}} role="img" aria-label={en?'Log-likelihood surface over log q and log r':'Superficie de log-verosimilitud sobre log q y log r'}>
  <rect x="34" y="24" width="312" height="192" fill="var(--surface-2)"/>
  {grid.map(v=>{const [x,y]=coords(v.lq,v.lr),op=Math.round((.12+.88*Math.exp((v.ll-gridMax)/30))*100)/100;return <rect key={`${v.i}-${v.j}`} x={rnd(x-dx/2)} y={rnd(y-dy/2)} width={rnd(dx+.05)} height={rnd(dy+.05)} fill="var(--viz-1)" opacity={op} onClick={()=>onSelect?.(v.lq,v.lr)} style={{cursor:onSelect?'pointer':'default'}}/>;})}
  {em&&<polyline points={poly(em)} fill="none" stroke="var(--viz-2)" strokeWidth="2.5"/>}{lbfgs&&<polyline points={poly(lbfgs)} fill="none" stroke="var(--viz-5)" strokeWidth="2.5"/>}

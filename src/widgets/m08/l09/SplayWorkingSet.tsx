@@ -36,7 +36,8 @@ function recovery(c: number[]): [number, number][] {
   return pts;
 }
 
-export default function SplayWorkingSet() {
+export default function SplayWorkingSet({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [pattern, setPattern] = useState<Pattern>('trabajo');
   const [zipfS, setZipfS] = useState(1.2);
   const [ws, setWs] = useState(8);
@@ -67,13 +68,14 @@ export default function SplayWorkingSet() {
   const best = Math.min(sA, rA, oA);
   const verdict =
     sA === best
-      ? `El splay gana: ${num(sA, 2)} nodos por acceso frente a ${num(oA, 2)} del mejor árbol estático, que conoce la secuencia entera de antemano.`
+      ? en ? `Splay wins: ${num(sA, 2)} nodes per access versus ${num(oA, 2)} for the best static tree, which knows the entire sequence in advance.` : `El splay gana: ${num(sA, 2)} nodos por acceso frente a ${num(oA, 2)} del mejor árbol estático, que conoce la secuencia entera de antemano.`
       : oA === best
-        ? `El óptimo estático gana (${num(oA, 2)}), pero el splay (${num(sA, 2)}) queda a un factor ${num(sA / oA, 2)} sin saber nada de las frecuencias.`
-        : `El rojinegro gana (${num(rA, 2)}): con accesos sin estructura, el splay paga su constante (${num(sA, 2)}).`;
+        ? en ? `The optimal static tree wins (${num(oA, 2)}), but splay (${num(sA, 2)}) stays within a factor of ${num(sA / oA, 2)} without knowing the frequencies.` : `El óptimo estático gana (${num(oA, 2)}), pero el splay (${num(sA, 2)}) queda a un factor ${num(sA / oA, 2)} sin saber nada de las frecuencias.`
+        : en ? `The red-black tree wins (${num(rA, 2)}): with unstructured accesses, splay pays its constant-factor cost (${num(sA, 2)}).` : `El rojinegro gana (${num(rA, 2)}): con accesos sin estructura, el splay paga su constante (${num(sA, 2)}).`;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setPattern('trabajo');
         setZipfS(1.2);
@@ -81,24 +83,24 @@ export default function SplayWorkingSet() {
         setN(255);
         setSeed(1);
       }}
-      hint="Prueba los cuatro patrones. Con localidad, cada 300 accesos cambian las claves activas: la gráfica de abajo muestra cuánto tarda el splay en volver a su coste bajo tras cada cambio. Sube el tamaño del conjunto de trabajo y mira cómo se pierde la ventaja."
+      hint={en ? "Try the four patterns. With locality, the active keys change every 300 accesses: the chart below shows how long splay takes to regain its low cost after each change. Increase the working-set size and see its advantage diminish." : "Prueba los cuatro patrones. Con localidad, cada 300 accesos cambian las claves activas: la gráfica de abajo muestra cuánto tarda el splay en volver a su coste bajo tras cada cambio. Sube el tamaño del conjunto de trabajo y mira cómo se pierde la ventaja."}
       controls={
         <>
           <Segmented
-            label="Patrón de accesos"
+            label={en ? "Access pattern" : "Patrón de accesos"}
             value={pattern}
             options={[
-              { value: 'uniforme', label: 'Uniforme' },
+              { value: 'uniforme', label: en ? 'Uniform' : 'Uniforme' },
               { value: 'zipf', label: 'Zipf' },
-              { value: 'secuencial', label: 'Secuencial' },
-              { value: 'trabajo', label: 'Localidad' },
+              { value: 'secuencial', label: en ? 'Sequential' : 'Secuencial' },
+              { value: 'trabajo', label: en ? 'Locality' : 'Localidad' },
             ]}
             onChange={(v) => setPattern(v as Pattern)}
           />
-          {pattern === 'zipf' && <Slider label="Exponente de Zipf $s$" value={zipfS} min={0.5} max={2} step={0.05} onChange={setZipfS} format={(v) => num(v, 2)} color="var(--viz-2)" />}
-          {pattern === 'trabajo' && <Slider label="Tamaño del conjunto de trabajo" value={ws} min={2} max={64} step={1} onChange={setWs} format={(v) => String(v)} color="var(--viz-2)" />}
+          {pattern === 'zipf' && <Slider label={en ? "Zipf exponent $s$" : "Exponente de Zipf $s$"} value={zipfS} min={0.5} max={2} step={0.05} onChange={setZipfS} format={(v) => num(v, 2)} color="var(--viz-2)" />}
+          {pattern === 'trabajo' && <Slider label={en ? "Working-set size" : "Tamaño del conjunto de trabajo"} value={ws} min={2} max={64} step={1} onChange={setWs} format={(v) => String(v)} color="var(--viz-2)" />}
           <Segmented
-            label="Número de claves $n$"
+            label={en ? "Number of keys $n$" : "Número de claves $n$"}
             value={String(n)}
             options={[
               { value: '127', label: '127' },
@@ -107,16 +109,16 @@ export default function SplayWorkingSet() {
             ]}
             onChange={(v) => setN(Number(v))}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra secuencia</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sequence' : 'Otra secuencia'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Splay (nodos por acceso)" value={num(sA, 2)} color="var(--viz-1)" emphasis />
-          <Readout label="Rojinegro" value={num(rA, 2)} color="var(--viz-2)" />
-          <Readout label="Estático óptimo (offline)" value={num(oA, 2)} color="var(--viz-3)" />
-          <Readout label="Entropía de las frecuencias $H$" value={`${num(run.entropy, 2)} bits`} />
-          <Readout label="Media de $\log_2(t+1)$" value={num(run.wsBound, 2)} />
+          <Readout label={en ? "Splay (nodes per access)" : "Splay (nodos por acceso)"} value={num(sA, 2)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Red-black" : "Rojinegro"} value={num(rA, 2)} color="var(--viz-2)" />
+          <Readout label={en ? "Optimal static (offline)" : "Estático óptimo (offline)"} value={num(oA, 2)} color="var(--viz-3)" />
+          <Readout label={en ? "Frequency entropy $H$" : "Entropía de las frecuencias $H$"} value={`${num(run.entropy, 2)} bits`} />
+          <Readout label={en ? "Mean of $\\log_2(t+1)$" : "Media de $\\log_2(t+1)$"} value={num(run.wsBound, 2)} />
           <Readout label="$\log_2 n$" value={num(Math.log2(n), 2)} />
           <Callout tone={sA === best ? 'good' : 'info'}>
             <RichText text={verdict} />
@@ -126,36 +128,36 @@ export default function SplayWorkingSet() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>
-          {narrow ? `Coste por acceso (media móvil de ${WIN})` : `Nodos recorridos por acceso, media móvil de ${WIN} accesos (${M} accesos, n = ${n})`}
+          {narrow ? (en ? `Cost per access (${WIN}-access moving average)` : `Coste por acceso (media móvil de ${WIN})`) : (en ? `Nodes visited per access, ${WIN}-access moving average (${M} accesses, n = ${n})` : `Nodos recorridos por acceso, media móvil de ${WIN} accesos (${M} accesos, n = ${n})`)}
         </div>
         <LineChart
           height={narrow ? 240 : 300}
-          x={{ label: 'acceso', domain: [WIN, M] }}
-          y={{ label: 'nodos por acceso', domain: [0, yMax] }}
+          x={{ label: en ? 'access' : 'acceso', domain: [WIN, M] }}
+          y={{ label: en ? 'nodes per access' : 'nodos por acceso', domain: [0, yMax] }}
           series={[
             { name: 'splay', points: moving(run.splay), color: 'var(--viz-1)' },
-            { name: 'rojinegro', points: moving(run.rb), color: 'var(--viz-2)' },
-            { name: 'estático óptimo (offline)', points: moving(run.opt), color: 'var(--viz-3)' },
+            { name: en ? 'red-black' : 'rojinegro', points: moving(run.rb), color: 'var(--viz-2)' },
+            { name: en ? 'optimal static (offline)' : 'estático óptimo (offline)', points: moving(run.opt), color: 'var(--viz-3)' },
           ]}
         />
         <div style={{ marginTop: '0.35rem', font: '0.8rem/1.4 var(--font-sans)', color: 'var(--ink-3)' }}>
-          Altura del rojinegro: {run.rbHeight}. Altura del estático óptimo: {run.optHeight}. El splay parte de un árbol perfectamente equilibrado.
+          {en ? `Red-black height: ${run.rbHeight}. Optimal static height: ${run.optHeight}. Splay starts from a perfectly balanced tree.` : `Altura del rojinegro: ${run.rbHeight}. Altura del estático óptimo: ${run.optHeight}. El splay parte de un árbol perfectamente equilibrado.`}
         </div>
         {pattern === 'trabajo' && (
           <div style={{ marginTop: '0.9rem', minWidth: 0 }}>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>
               {narrow
-                ? `Tras cada cambio de conjunto (media de ${CHANGES})`
-                : `Coste por acceso tras cada cambio de conjunto de trabajo (media de los ${CHANGES} cambios, de ${BIN} en ${BIN} accesos)`}
+                ? (en ? `After each working-set change (mean of ${CHANGES})` : `Tras cada cambio de conjunto (media de ${CHANGES})`)
+                : (en ? `Cost per access after each working-set change (mean of ${CHANGES} changes, in groups of ${BIN} accesses)` : `Coste por acceso tras cada cambio de conjunto de trabajo (media de los ${CHANGES} cambios, de ${BIN} en ${BIN} accesos)`)}
             </div>
             <LineChart
               height={narrow ? 200 : 220}
-              x={{ label: 'accesos desde el cambio', domain: [0, K] }}
-              y={{ label: 'nodos por acceso', domain: [0, yRec] }}
+              x={{ label: en ? 'accesses since change' : 'accesos desde el cambio', domain: [0, K] }}
+              y={{ label: en ? 'nodes per access' : 'nodos por acceso', domain: [0, yRec] }}
               series={[
                 { name: 'splay', points: rec.splay, color: 'var(--viz-1)' },
-                { name: 'rojinegro', points: rec.rb, color: 'var(--viz-2)' },
-                { name: 'estático óptimo (offline)', points: rec.opt, color: 'var(--viz-3)' },
+                { name: en ? 'red-black' : 'rojinegro', points: rec.rb, color: 'var(--viz-2)' },
+                { name: en ? 'optimal static (offline)' : 'estático óptimo (offline)', points: rec.opt, color: 'var(--viz-3)' },
               ]}
             />
           </div>

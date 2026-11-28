@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Segment, Label, FunctionGraph, Slider, Readout, Legend, Callout, RichText, useNarrow } from '@/widgets/kit';
 import { adamStep, fx, logJacobian, squashedLogPdf, type AdamState } from './lib';
@@ -75,7 +76,8 @@ function simulate(target: number, k: number, lrAlpha: number): Frame[] {
   return frames;
 }
 
-export default function TemperatureTuner() {
+export default function TemperatureTuner({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [target, setTarget] = useState(-1);
   const [logK, setLogK] = useState(0);
   const [logLr, setLogLr] = useState(-2);
@@ -121,13 +123,13 @@ export default function TemperatureTuner() {
   return (
     <Widget
       onReset={reset}
-      hint="Multiplica la recompensa por 100 con k: ¿cambia la entropía final? ¿Y α? Después pide una entropía objetivo de 0.65 y de 0.7 nats."
+      hint={en ? "Set k to multiply rewards by 100. Check whether final entropy or α changes, then try an entropy target of 0.65 and 0.7 nats." : "Multiplica la recompensa por 100 con k: ¿cambia la entropía final? ¿Y α? Después pide una entropía objetivo de 0.65 y de 0.7 nats."}
       controls={
         <>
-          <Slider label="Entropía objetivo $\bar{\mathcal H}$ (nats)" value={target} min={-4} max={0.8} step={0.05} onChange={setTarget} format={(v) => fx(v, 2)} color="var(--viz-8)" />
-          <Slider label="Escala de la recompensa $k$" value={logK} min={-0.5} max={2} step={0.05} onChange={setLogK} format={(v) => fx(10 ** v, v < 0 ? 2 : 1)} />
-          <Slider label="Tasa de Adam para $\log\alpha$" value={logLr} min={-3} max={-0.7} step={0.05} onChange={setLogLr} format={(v) => (10 ** v).toPrecision(2)} />
-          <Slider label="Iteración mostrada $t$" value={T} min={0} max={N} step={1} onChange={setT} format={(v) => String(v)} color="var(--viz-2)" />
+          <Slider label={en ? "Target entropy $\\bar{\\mathcal H}$ (nats)" : "Entropía objetivo $\\bar{\\mathcal H}$ (nats)"} value={target} min={-4} max={0.8} step={0.05} onChange={setTarget} format={(v) => fx(v, 2)} color="var(--viz-8)" />
+          <Slider label={en ? "Reward scale $k$" : "Escala de la recompensa $k$"} value={logK} min={-0.5} max={2} step={0.05} onChange={setLogK} format={(v) => fx(10 ** v, v < 0 ? 2 : 1)} />
+          <Slider label={en ? "Adam learning rate for $\\log\\alpha$" : "Tasa de Adam para $\\log\\alpha$"} value={logLr} min={-3} max={-0.7} step={0.05} onChange={setLogLr} format={(v) => (10 ** v).toPrecision(2)} />
+          <Slider label={en ? "Selected iteration $t$" : "Iteración mostrada $t$"} value={T} min={0} max={N} step={1} onChange={setT} format={(v) => String(v)} color="var(--viz-2)" />
         </>
       }
       readouts={
@@ -135,46 +137,46 @@ export default function TemperatureTuner() {
           <Readout label="$\alpha_t$" value={f.alpha < 1e-3 || f.alpha > 1e4 ? f.alpha.toExponential(2).replace('-', '−') : fx(f.alpha, 4)} color="var(--viz-1)" emphasis />
           <Readout label="$\mathcal H(\pi_t)$ (nats)" value={fx(f.h, 3)} color="var(--viz-3)" />
           <Readout label="$\E_{\pi_t}[Q]$" value={fx(f.eq, 4)} />
-          <Readout label="Mediana $\tanh m$ y desviación latente $s$" value={`${fx(Math.tanh(f.m), 3)} y ${fx(f.s, 3)}`} />
+          <Readout label={en ? "Median $\\tanh m$ and latent standard deviation $s$" : "Mediana $\\tanh m$ y desviación latente $s$"} value={`${fx(Math.tanh(f.m), 3)} ${en ? 'and' : 'y'} ${fx(f.s, 3)}`} />
           <Readout label="$\alpha$ final $/\,k$" value={last.alpha / k > 1e4 ? '→ ∞' : fx(last.alpha / k, 4)} />
           {infeasible && (
             <Callout tone="warn">
-              <RichText text={`Ninguna gaussiana aplastada en 1D supera $\\approx ${fx(H_MAX, 3)}$ nats (el máximo absoluto en $(-1, 1)$ es $\\log 2 \\approx 0.693$, la uniforme). La restricción es infactible y $\\log\\alpha$ crece sin parar.`} />
+              <RichText text={`${en ? 'The maximum for a one-dimensional squashed Gaussian is' : 'Ninguna gaussiana aplastada en 1D supera'} $\\approx ${fx(H_MAX, 3)}$ nats (${en ? 'the absolute maximum on' : 'el máximo absoluto en'} $(-1, 1)$ ${en ? 'is' : 'es'} $\\log 2 \\approx 0.693$, ${en ? 'reached by the uniform distribution' : 'la uniforme'}). ${en ? 'The constraint is infeasible and' : 'La restricción es infactible y'} $\\log\\alpha$ ${en ? 'keeps growing' : 'crece sin parar'}.`} />
             </Callout>
           )}
           {!infeasible && osc > 0.15 && (
             <Callout tone="info">
-              <RichText text={`En las últimas 200 iteraciones la entropía aún oscila ${fx(osc, 2)} nats: la temperatura se mueve más deprisa de lo que la política puede seguirla.`} />
+              <RichText text={(en ? `Entropy still varies by ${fx(osc, 2)} nats over the last 200 iterations. The temperature changes faster than the policy can track.` : `En las últimas 200 iteraciones la entropía aún oscila ${fx(osc, 2)} nats: la temperatura se mueve más deprisa de lo que la política puede seguirla.`)} />
             </Callout>
           )}
         </>
       }
     >
-      {title('Entropía de la política frente a la iteración')}
-      <Plot x={[0, N]} y={[-4.5, 1.2]} equal={false} height={narrow ? 120 : 135} grid="major" xStep={300} yStep={1} ticks ariaLabel="Entropía de la política durante el ajuste">
+      {title((en ? "Policy entropy by iteration" : "Entropía de la política frente a la iteración"))}
+      <Plot x={[0, N]} y={[-4.5, 1.2]} equal={false} height={narrow ? 120 : 135} grid="major" xStep={300} yStep={1} ticks ariaLabel={en ? "Policy entropy during tuning" : "Entropía de la política durante el ajuste"}>
         <Segment from={[0, H_MAX]} to={[N, H_MAX]} color="var(--ink-3)" width={1} dashed />
         <Segment from={[0, target]} to={[N, target]} color="var(--viz-8)" width={1.75} dashed />
         <Curve points={hPts} color="var(--viz-3)" width={2.25} />
         <Segment from={[T, -4.5]} to={[T, 1.2]} color="var(--viz-2)" width={1.25} />
-        <Label at={[N, H_MAX]} text="máximo alcanzable" offset={[-118, -9]} color="var(--ink-3)" size={11} />
+        <Label at={[N, H_MAX]} text={en ? "attainable maximum" : "máximo alcanzable"} offset={[-118, -9]} color="var(--ink-3)" size={11} />
       </Plot>
-      {title('Temperatura $\\log_{10}\\alpha$ frente a la iteración')}
-      <Plot x={[0, N]} y={[aLo, aHi]} equal={false} height={narrow ? 110 : 125} grid="major" xStep={300} ticks ariaLabel="Logaritmo de la temperatura durante el ajuste">
+      {title((en ? "Temperature $\\log_{10}\\alpha$ by iteration" : "Temperatura $\\log_{10}\\alpha$ frente a la iteración"))}
+      <Plot x={[0, N]} y={[aLo, aHi]} equal={false} height={narrow ? 110 : 125} grid="major" xStep={300} ticks ariaLabel={en ? "Log temperature during tuning" : "Logaritmo de la temperatura durante el ajuste"}>
         <Curve points={aPts} color="var(--viz-1)" width={2.25} />
         <Segment from={[T, aLo]} to={[T, aHi]} color="var(--viz-2)" width={1.25} />
       </Plot>
-      {title(`Política en la iteración ${T} y acción óptima de $Q$ en $a = ${A_STAR}$`)}
-      <Plot x={[-1.05, 1.05]} y={[0, yTop]} equal={false} height={narrow ? 115 : 130} grid="major" xStep={0.5} ticks ariaLabel="Densidad de la acción en la iteración elegida">
+      {title((en ? `Policy at iteration ${T} and the optimal action for $Q$ at $a = ${A_STAR}$` : `Política en la iteración ${T} y acción óptima de $Q$ en $a = ${A_STAR}$`))}
+      <Plot x={[-1.05, 1.05]} y={[0, yTop]} equal={false} height={narrow ? 115 : 130} grid="major" xStep={0.5} ticks ariaLabel={en ? "Action density at the selected iteration" : "Densidad de la acción en la iteración elegida"}>
         <Segment from={[A_STAR, 0]} to={[A_STAR, yTop]} color="var(--ink-2)" width={1.5} dashed />
         <FunctionGraph f={(a) => Math.min(yTop, dens(a))} domain={[-0.9999, 0.9999]} color="var(--viz-3)" width={2.5} samples={500} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'entropía $\\mathcal H(\\pi_t)$ y densidad $\\pi_t$', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'objetivo $\\bar{\\mathcal H}$', color: 'var(--viz-8)', kind: 'dash' },
+            { label: (en ? "entropy $\\mathcal H(\\pi_t)$ and density $\\pi_t$" : "entropía $\\mathcal H(\\pi_t)$ y densidad $\\pi_t$"), color: 'var(--viz-3)', kind: 'line' },
+            { label: (en ? "target $\\bar{\\mathcal H}$" : "objetivo $\\bar{\\mathcal H}$"), color: 'var(--viz-8)', kind: 'dash' },
             { label: '$\\log_{10}\\alpha_t$', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'iteración mostrada', color: 'var(--viz-2)', kind: 'line' },
+            { label: (en ? "selected iteration" : "iteración mostrada"), color: 'var(--viz-2)', kind: 'line' },
           ]}
         />
       </div>

@@ -43,7 +43,8 @@ const KS: number[] = (() => {
   return out;
 })();
 
-export default function HypergradUnroll() {
+export default function HypergradUnroll({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [logLam, setLogLam] = useState(L0);
   const [logK, setLogK] = useState(K0);
   const narrow = useNarrow();
@@ -77,18 +78,18 @@ export default function HypergradUnroll() {
   };
 
   const top = [
-    { name: 'F(λ) con w⋆(λ)', color: C_TRUE, points: TRUE_CURVE },
-    { name: `F_K(λ) tras K = ${K} pasos`, color: C_UNR, dashed: true, points: truncCurve },
-    { name: 'tangente exacta', color: C_TRUE, points: tangent(truth.F, truth.hg) },
-    { name: 'tangente desenrollada', color: C_UNR, points: FK <= Y_HI ? tangent(FK, hgU) : [] },
-    { name: 'tangente implícita en w_K', color: C_IMP, dashed: true, points: FK <= Y_HI ? tangent(FK, hgI) : [] },
+    { name: en ? 'F(λ) with w⋆(λ)' : 'F(λ) con w⋆(λ)', color: C_TRUE, points: TRUE_CURVE },
+    { name: `F_K(λ) ${en ? 'after' : 'tras'} K = ${K} ${en ? 'steps' : 'pasos'}`, color: C_UNR, dashed: true, points: truncCurve },
+    { name: en ? 'exact tangent' : 'tangente exacta', color: C_TRUE, points: tangent(truth.F, truth.hg) },
+    { name: en ? 'unrolled tangent' : 'tangente desenrollada', color: C_UNR, points: FK <= Y_HI ? tangent(FK, hgU) : [] },
+    { name: en ? 'implicit tangent at w_K' : 'tangente implícita en w_K', color: C_IMP, dashed: true, points: FK <= Y_HI ? tangent(FK, hgI) : [] },
   ];
 
   const rel = (v: number) => Math.max(FLOOR, Math.abs(v - truth.hg) / Math.abs(truth.hg));
   const bottom = [
-    { name: 'desenrollado', color: C_UNR, points: KS.map((k) => [k, rel(trace.unrolled[k])] as P) },
-    { name: 'implícito con w_K', color: C_IMP, points: KS.map((k) => [k, rel(trace.implicit[k])] as P) },
-    { name: 'error interior ‖w_K − w⋆‖/‖w⋆‖', color: C_INNER, dashed: true, points: KS.map((k) => [k, Math.max(FLOOR, trace.inner[k])] as P) },
+    { name: en ? 'unrolled' : 'desenrollado', color: C_UNR, points: KS.map((k) => [k, rel(trace.unrolled[k])] as P) },
+    { name: en ? 'implicit with w_K' : 'implícito con w_K', color: C_IMP, points: KS.map((k) => [k, rel(trace.implicit[k])] as P) },
+    { name: en ? 'inner error ‖w_K − w⋆‖/‖w⋆‖' : 'error interior ‖w_K − w⋆‖/‖w⋆‖', color: C_INNER, dashed: true, points: KS.map((k) => [k, Math.max(FLOOR, trace.inner[k])] as P) },
   ];
 
   const memGB = (K * 1e8 * 4) / 1e9;
@@ -96,44 +97,45 @@ export default function HypergradUnroll() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setLogLam(L0);
         setLogK(K0);
       }}
-      hint="Con $K = 10$ las dos estimaciones apuntan al lado contrario de la verdadera. Sube $K$ y mira cuál converge antes."
+      hint={en ? "With $K = 10$ both estimates point opposite to the true one. Increase $K$ and see which converges sooner." : "Con $K = 10$ las dos estimaciones apuntan al lado contrario de la verdadera. Sube $K$ y mira cuál converge antes."}
       controls={
         <>
-          <Slider label="Hiperparámetro $\lambda$" value={logLam} min={X_MIN} max={X_MAX} step={0.01} onChange={setLogLam} format={(v) => sci(10 ** v, 2)} />
-          <Slider label="Pasos interiores $K$" value={logK} min={0} max={3} step={0.01} onChange={setLogK} format={(v) => String(Math.max(1, Math.round(10 ** v)))} color={C_UNR} />
+          <Slider label={en ? "Hyperparameter $\\lambda$" : "Hiperparámetro $\\lambda$"} value={logLam} min={X_MIN} max={X_MAX} step={0.01} onChange={setLogLam} format={(v) => sci(10 ** v, 2)} />
+          <Slider label={en ? "Inner steps $K$" : "Pasos interiores $K$"} value={logK} min={0} max={3} step={0.01} onChange={setLogK} format={(v) => String(Math.max(1, Math.round(10 ** v)))} color={C_UNR} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\mathrm{d}F/\mathrm{d}\lambda$ exacto" value={num(truth.hg, 4)} color={C_TRUE} emphasis />
-          <Readout label="Desenrollado (error relativo)" value={`${num(hgU, 4)} (${sci(errU, 2)})`} color={C_UNR} />
-          <Readout label="Implícito en $\vb{w}_K$ (error relativo)" value={`${num(hgI, 4)} (${sci(errI, 2)})`} color={C_IMP} />
-          <Readout label="Error del problema interior" value={sci(trace.inner[K], 2)} />
-          <Readout label="Memoria del desenrollado con $d = 10^8$" value={`${K} copias de w, ${memGB >= 10 ? Math.round(memGB) : num(memGB, 1)} GB`} color={C_UNR} />
-          <Readout label="Memoria del implícito con CG" value="unas 4 copias, 1.6 GB" color={C_IMP} />
+          <Readout label={en ? "Exact $\\mathrm{d}F/\\mathrm{d}\\lambda$" : "$\\mathrm{d}F/\\mathrm{d}\\lambda$ exacto"} value={num(truth.hg, 4)} color={C_TRUE} emphasis />
+          <Readout label={en ? "Unrolled (relative error)" : "Desenrollado (error relativo)"} value={`${num(hgU, 4)} (${sci(errU, 2)})`} color={C_UNR} />
+          <Readout label={en ? "Implicit at $\\vb{w}_K$ (relative error)" : "Implícito en $\\vb{w}_K$ (error relativo)"} value={`${num(hgI, 4)} (${sci(errI, 2)})`} color={C_IMP} />
+          <Readout label={en ? "Inner problem error" : "Error del problema interior"} value={sci(trace.inner[K], 2)} />
+          <Readout label={en ? "Unrolling memory with $d = 10^8$" : "Memoria del desenrollado con $d = 10^8$"} value={`${K} ${en ? 'copies of w' : 'copias de w'}, ${memGB >= 10 ? Math.round(memGB) : num(memGB, 1)} GB`} color={C_UNR} />
+          <Readout label={en ? "Implicit memory with CG" : "Memoria del implícito con CG"} value={en ? "about 4 copies, 1.6 GB" : "unas 4 copias, 1.6 GB"} color={C_IMP} />
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.9rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={title}>
-            <RichText text="Pérdida de validación y tangentes en el $\lambda$ elegido" />
+            <RichText text={en ? "Validation loss and tangents at selected $\\lambda$" : "Pérdida de validación y tangentes en el $\\lambda$ elegido"} />
           </div>
           <ClientOnly minHeight={narrow ? 300 : 330}>
-            <LineChart series={top} x={{ label: 'λ', log: true, domain: [10 ** X_MIN, 10 ** X_MAX] }} y={{ label: 'pérdida de validación', domain: [Y_LO, Y_HI] }} height={narrow ? 260 : 290} marker={lam} endDots={false} />
+            <LineChart series={top} x={{ label: 'λ', log: true, domain: [10 ** X_MIN, 10 ** X_MAX] }} y={{ label: en ? 'validation loss' : 'pérdida de validación', domain: [Y_LO, Y_HI] }} height={narrow ? 260 : 290} marker={lam} endDots={false} />
           </ClientOnly>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={title}>
-            <RichText text="Error relativo del hipergradiente frente a $K$" />
+            <RichText text={en ? "Relative hypergradient error versus $K$" : "Error relativo del hipergradiente frente a $K$"} />
           </div>
           <ClientOnly minHeight={narrow ? 300 : 330}>
-            <LineChart series={bottom} x={{ label: 'K', log: true, domain: [1, KMAX] }} y={{ label: 'error relativo', log: true, domain: [FLOOR, 30] }} height={narrow ? 260 : 290} marker={K} endDots={false} />
+            <LineChart series={bottom} x={{ label: 'K', log: true, domain: [1, KMAX] }} y={{ label: en ? 'relative error' : 'error relativo', log: true, domain: [FLOOR, 30] }} height={narrow ? 260 : 290} marker={K} endDots={false} />
           </ClientOnly>
         </div>
       </div>

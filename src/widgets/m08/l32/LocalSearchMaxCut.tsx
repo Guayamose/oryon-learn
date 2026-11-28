@@ -22,7 +22,8 @@ function startAssign(key: Key, seed: number, n: number): number[] {
   return Array.from({ length: n }, () => (r.uniform() < 0.5 ? 0 : 1));
 }
 
-export default function LocalSearchMaxCut() {
+export default function LocalSearchMaxCut({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('azar');
   const [gseed, setGseed] = useState(3);
   const [aseed, setAseed] = useState(1);
@@ -87,11 +88,12 @@ export default function LocalSearchMaxCut() {
   const R = narrow ? 13 : 15;
 
   const explain = local
-    ? `Óptimo local: ningún vértice gana al cambiar de lado, así que cada uno tiene al menos la mitad de sus aristas cortadas. Sumando sobre los vértices, $2 \\cdot \\text{corte} \\ge \\sum_v d(v) = 2m$: corte $= ${c} \\ge m/2 = ${num(m / 2, 1)}$. El óptimo es ${opt.value}${c < opt.value ? `, así que este óptimo local se queda en el ${num((100 * c) / opt.value, 1)} % del máximo` : ': aquí la búsqueda local lo ha encontrado'}.`
-    : `Hay vértices con anillo: tienen más aristas no cortadas que cortadas, y moverlos sube el corte en su ganancia $d(v) - 2\\,c(v)$. Cada movimiento suma al menos 1, así que en un grafo sin pesos la búsqueda para tras $m = ${m}$ movimientos como mucho.`;
+    ? (en ? `Local optimum: no vertex gains by switching sides, so each has at least half its edges cut. Summing over vertices, $2 \\cdot \\text{cut} \\ge \\sum_v d(v) = 2m$: cut $= ${c} \\ge m/2 = ${num(m / 2, 1)}$. The optimum is ${opt.value}${c < opt.value ? `, so this local optimum achieves ${num((100 * c) / opt.value, 1)}% of the maximum` : ': local search found it here'}.` : `Óptimo local: ningún vértice gana al cambiar de lado, así que cada uno tiene al menos la mitad de sus aristas cortadas. Sumando sobre los vértices, $2 \\cdot \\text{corte} \\ge \\sum_v d(v) = 2m$: corte $= ${c} \\ge m/2 = ${num(m / 2, 1)}$. El óptimo es ${opt.value}${c < opt.value ? `, así que este óptimo local se queda en el ${num((100 * c) / opt.value, 1)} % del máximo` : ': aquí la búsqueda local lo ha encontrado'}.`)
+    : (en ? `Ringed vertices have more uncut than cut edges, and moving them increases the cut by their gain $d(v) - 2\\,c(v)$. Each move adds at least 1, so on an unweighted graph the search stops after at most $m = ${m}$ moves.` : `Hay vértices con anillo: tienen más aristas no cortadas que cortadas, y moverlos sube el corte en su ganancia $d(v) - 2\\,c(v)$. Cada movimiento suma al menos 1, así que en un grafo sin pesos la búsqueda para tras $m = ${m}$ movimientos como mucho.`);
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setGseed(3);
         setAseed(1);
@@ -99,11 +101,11 @@ export default function LocalSearchMaxCut() {
         setX(startAssign('azar', 1, 10));
         setMoves(0);
       }}
-      hint="Pulsa un vértice para cambiarlo de lado, o deja que la búsqueda local mueva el de mayor ganancia. En K₄,₄ el punto de partida ya es un óptimo local."
+      hint={en ? "Click a vertex to switch sides, or let local search move the one with the greatest gain. In K₄,₄ the starting point is already a local optimum." : "Pulsa un vértice para cambiarlo de lado, o deja que la búsqueda local mueva el de mayor ganancia. En K₄,₄ el punto de partida ya es un óptimo local."}
       controls={
         <>
           <Segmented<Key>
-            label="Grafo"
+            label={en ? "Graph" : "Grafo"}
             value={key}
             onChange={(k) => load(k)}
             options={[
@@ -113,10 +115,10 @@ export default function LocalSearchMaxCut() {
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={oneStep} disabled={local}>
-              Un movimiento
+              {en ? 'One move' : 'Un movimiento'}
             </Button>
             <Button onClick={toLocal} disabled={local}>
-              Hasta un óptimo local
+              {en ? 'Until a local optimum' : 'Hasta un óptimo local'}
             </Button>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -128,7 +130,7 @@ export default function LocalSearchMaxCut() {
                 setMoves(0);
               }}
             >
-              Otro reparto al azar
+              {en ? 'Another random partition' : 'Otro reparto al azar'}
             </Button>
             {key === 'azar' && (
               <Button
@@ -139,7 +141,7 @@ export default function LocalSearchMaxCut() {
                   setMoves(0);
                 }}
               >
-                Otro grafo
+                {en ? 'Another graph' : 'Otro grafo'}
               </Button>
             )}
           </div>
@@ -147,16 +149,16 @@ export default function LocalSearchMaxCut() {
       }
       readouts={
         <>
-          <Readout label="Aristas cortadas" value={`${c}`} color={MAG} emphasis />
+          <Readout label={en ? "Cut edges" : "Aristas cortadas"} value={`${c}`} color={MAG} emphasis />
           <Readout label="$m/2$" value={num(m / 2, 1)} />
-          <Readout label="Óptimo (fuerza bruta)" value={`${opt.value}`} />
-          <Readout label="Mayor ganancia" value={bestGain > 0 ? `+${bestGain}` : `${bestGain}`} />
-          <Readout label="Movimientos" value={`${moves}`} />
+          <Readout label={en ? "Optimum (brute force)" : "Óptimo (fuerza bruta)"} value={`${opt.value}`} />
+          <Readout label={en ? "Largest gain" : "Mayor ganancia"} value={bestGain > 0 ? `+${bestGain}` : `${bestGain}`} />
+          <Readout label={en ? "Moves" : "Movimientos"} value={`${moves}`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Grafo con los vértices repartidos en dos lados y las aristas cortadas resaltadas" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Graph with vertices on two sides and cut edges highlighted" : "Grafo con los vértices repartidos en dos lados y las aristas cortadas resaltadas"} style={{ display: 'block', maxWidth: '100%' }}>
           {g.edges.map(([u, v], k) => {
             const [ax, ay] = P(u);
             const [bx, by] = P(v);
@@ -180,14 +182,14 @@ export default function LocalSearchMaxCut() {
         </svg>
         <Legend
           items={[
-            { label: 'lado 0', color: BLUE, kind: 'dot' },
-            { label: 'lado 1', color: ORANGE, kind: 'dot' },
-            { label: 'arista cortada', color: MAG, kind: 'line' },
-            { label: 'mejora al moverlo (anillo)', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'side 0' : 'lado 0', color: BLUE, kind: 'dot' },
+            { label: en ? 'side 1' : 'lado 1', color: ORANGE, kind: 'dot' },
+            { label: en ? 'cut edge' : 'arista cortada', color: MAG, kind: 'line' },
+            { label: en ? 'moving improves the cut (ring)' : 'mejora al moverlo (anillo)', color: 'var(--ink)', kind: 'line' },
           ]}
         />
         <div style={{ marginTop: '0.4rem', minHeight: '4.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
-          <RichText text={`Cada vértice muestra cortadas/grado. ${explain}`} />
+          <RichText text={`${en ? 'Each vertex shows cut edges / degree.' : 'Cada vértice muestra cortadas/grado.'} ${explain}`} />
         </div>
       </div>
     </Widget>

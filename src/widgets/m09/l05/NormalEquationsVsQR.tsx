@@ -62,7 +62,8 @@ function solveAll(dom: Dom, p: number) {
 
 const clip = (v: number) => Math.max(-3, Math.min(3, v));
 
-function NormalEquationsVsQRInner() {
+function NormalEquationsVsQRInner({ locale }: { locale: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [deg, setDeg] = useState(9);
   const [dom, setDom] = useState<Dom>('12');
   const narrow = useNarrow();
@@ -72,8 +73,13 @@ function NormalEquationsVsQRInner() {
   const k2u = r.kappa ** 2 * 2 ** -53;
   const k2uTex = sci(k2u).replace('×', '\\times');
   const worse = Math.round(100 * (r.rNE / r.rSVD - 1));
-  const status =
-    k2u >= 1
+  const status = english
+    ? k2u >= 1
+      ? { tone: 'warn' as const, text: `$\\kappa(\\mat{X})^2 u \\approx ${k2uTex}$: $\\mat{X}\\T\\mat{X}$ is numerically singular. Cholesky ${r.cholOk ? 'completes, but by chance' : 'fails'}; the normal-equations curve differs by ${sci(r.dNE)} from the good one${worse > 0 ? ` and its residual is ${worse}% larger` : ''}.` }
+      : r.dNE > 0.01
+        ? { tone: 'warn' as const, text: `$\\kappa(\\mat{X})^2 u \\approx ${k2uTex}$: the normal equations have already lost almost all digits and the curve differs by ${sci(r.dNE)}.` }
+        : { tone: 'good' as const, text: `$\\kappa(\\mat{X})^2 u \\approx ${k2uTex}$: all three curves visually coincide.` }
+    : k2u >= 1
       ? { tone: 'warn' as const, text: `$\\kappa(\\mat{X})^2 u \\approx ${k2uTex}$: $\\mat{X}\\T\\mat{X}$ es numéricamente singular. Cholesky ${r.cholOk ? 'termina, pero por casualidad' : 'falla'}; la curva de las ecuaciones normales se separa ${sci(r.dNE)} de la buena${worse > 0 ? ` y su residuo es un ${worse} % mayor` : ''}.` }
       : r.dNE > 0.01
         ? { tone: 'warn' as const, text: `$\\kappa(\\mat{X})^2 u \\approx ${k2uTex}$: las ecuaciones normales ya pierden casi todas las cifras y la curva se separa ${sci(r.dNE)}.` }
@@ -82,14 +88,15 @@ function NormalEquationsVsQRInner() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setDeg(9);
         setDom('12');
       }}
-      hint="Sube el grado y cambia la variable t: los polinomios son los mismos, solo cambia cómo se escriben."
+      hint={english ? 'Increase the degree and change variable t: the polynomials are the same, only their representation changes.' : 'Sube el grado y cambia la variable t: los polinomios son los mismos, solo cambia cómo se escriben.'}
       controls={
         <>
-          <Slider label="Grado del polinomio" value={deg} min={1} max={20} step={1} onChange={(v) => setDeg(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={english ? 'Polynomial degree' : 'Grado del polinomio'} value={deg} min={1} max={20} step={1} onChange={(v) => setDeg(Math.round(v))} format={(v) => String(Math.round(v))} />
           <Segmented label="Variable" value={dom} options={(Object.keys(DOMS) as Dom[]).map((k) => ({ value: k, label: DOMS[k].label }))} onChange={(v) => setDom(v as Dom)} />
         </>
       }
@@ -97,18 +104,18 @@ function NormalEquationsVsQRInner() {
         <>
           <Readout label="$\kappa_2(\mat{X})$" value={sci(r.kappa)} />
           <Readout label="$\kappa_2(\mat{X}\T\mat{X}) = \kappa_2(\mat{X})^2$" value={sci(r.kappa ** 2)} emphasis />
-          <Readout label="Cholesky de $\mat{X}\T\mat{X}$" value={r.cholOk ? 'funciona' : 'falla'} />
-          <Readout label="Separación de la curva: normales · QR" value={`${sci(r.dNE)} · ${sci(r.dQR)}`} />
-          <Readout label="Diferencia relativa de los coeficientes con SVD: normales · QR" value={`${sci(r.cNEdiff)} · ${sci(r.cQRdiff)}`} />
-          <Readout label="$\norm{\vb{r}}$ normales · QR · SVD" value={`${r.rNE.toFixed(4)} · ${r.rQR.toFixed(4)} · ${r.rSVD.toFixed(4)}`} />
-          {r.rank < deg + 1 && <Readout label="Rango numérico (corte de lstsq)" value={`${r.rank} de ${deg + 1}`} />}
+          <Readout label={english ? 'Cholesky of $\\mat{X}\\T\\mat{X}$' : 'Cholesky de $\\mat{X}\\T\\mat{X}$'} value={r.cholOk ? (english ? 'works' : 'funciona') : (english ? 'fails' : 'falla')} />
+          <Readout label={english ? 'Curve separation: normal equations · QR' : 'Separación de la curva: normales · QR'} value={`${sci(r.dNE)} · ${sci(r.dQR)}`} />
+          <Readout label={english ? 'Relative coefficient difference from SVD: normal equations · QR' : 'Diferencia relativa de los coeficientes con SVD: normales · QR'} value={`${sci(r.cNEdiff)} · ${sci(r.cQRdiff)}`} />
+          <Readout label={english ? '$\\norm{\\vb{r}}$ normal equations · QR · SVD' : '$\\norm{\\vb{r}}$ normales · QR · SVD'} value={`${r.rNE.toFixed(4)} · ${r.rQR.toFixed(4)} · ${r.rSVD.toFixed(4)}`} />
+          {r.rank < deg + 1 && <Readout label={english ? 'Numerical rank (lstsq cutoff)' : 'Rango numérico (corte de lstsq)'} value={`${r.rank} ${english ? 'of' : 'de'} ${deg + 1}`} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-0.04, 1.04]} y={[-2.2, 2.2]} equal={false} height={narrow ? 260 : 340} grid="major" xStep={0.25} yStep={1} ticks ariaLabel="Datos y polinomios ajustados por los tres métodos">
+      <Plot x={[-0.04, 1.04]} y={[-2.2, 2.2]} equal={false} height={narrow ? 260 : 340} grid="major" xStep={0.25} yStep={1} ticks ariaLabel={english ? 'Data and polynomials fitted by the three methods' : 'Datos y polinomios ajustados por los tres métodos'}>
         <Curve points={pts(r.fNE)} color={C_NE} width={3} />
         <Curve points={pts(r.fQR)} color={C_QR} width={2} />
         <Curve points={pts(r.fSVD)} color={C_SVD} width={2} dashed />
@@ -117,24 +124,24 @@ function NormalEquationsVsQRInner() {
         ))}
       </Plot>
       <div style={{ font: '0.78rem var(--font-sans)', color: 'var(--ink-3)', margin: '0.1rem 0 0.3rem 0.25rem' }}>
-        <RichText text={`Eje horizontal: $s \\in [0, 1]$; el polinomio se escribe en $t = ${dom === '01' ? 's' : dom === '12' ? '1 + s' : '2s - 1'}$.`} />
+        <RichText text={english ? `Horizontal axis: $s \\in [0, 1]$; the polynomial is written in $t = ${dom === '01' ? 's' : dom === '12' ? '1 + s' : '2s - 1'}$.` : `Eje horizontal: $s \\in [0, 1]$; el polinomio se escribe en $t = ${dom === '01' ? 's' : dom === '12' ? '1 + s' : '2s - 1'}$.`} />
       </div>
       <Legend
         items={[
-          { label: 'ecuaciones normales', color: C_NE, kind: 'line' },
-          { label: 'QR de Householder', color: C_QR, kind: 'line' },
+          { label: english ? 'normal equations' : 'ecuaciones normales', color: C_NE, kind: 'line' },
+          { label: english ? 'Householder QR' : 'QR de Householder', color: C_QR, kind: 'line' },
           { label: 'SVD (lstsq)', color: C_SVD, kind: 'dash' },
-          { label: 'datos', color: 'var(--ink-2)', kind: 'dot' },
+          { label: english ? 'data' : 'datos', color: 'var(--ink-2)', kind: 'dot' },
         ]}
       />
     </Widget>
   );
 }
 
-export default function NormalEquationsVsQR() {
+export default function NormalEquationsVsQR({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   return (
     <ClientOnly minHeight={600}>
-      <NormalEquationsVsQRInner />
+      <NormalEquationsVsQRInner locale={locale} />
     </ClientOnly>
   );
 }

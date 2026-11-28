@@ -1,0 +1,627 @@
+---
+lesson: m13-l19
+status: completa
+summary: "Study generalization when training and deployment distributions differ. Distinguish covariate, label and concept shift, derive importance weighting and its variance cost, estimate new label proportions, and use the Ben-David domain adaptation bound to understand what alignment can and cannot guarantee."
+objectives:
+  - "Classify real scenarios as covariate, label or concept shift and identify assumptions that make correction possible."
+  - "Prove unbiasedness of importance weighting and quantify its variance through effective sample size and Rényi divergence."
+  - "Implement BBSE and the Saerens et al. EM algorithm to estimate label shift and correct a classifier."
+  - "Prove the Ben-David et al. adaptation bound and estimate discrepancy using a domain classifier."
+  - "Explain Zhao et al.’s limitation of representation alignment and identify settings where adaptation is impossible."
+---
+
+import ShiftTypesSandbox from '@/widgets/m13/l19/ShiftTypesSandbox';
+import WeightVariance from '@/widgets/m13/l19/WeightVariance';
+import LabelShiftBBSE from '@/widgets/m13/l19/LabelShiftBBSE';
+import DomainDiscriminator from '@/widgets/m13/l19/DomainDiscriminator';
+import AlignmentTrap from '@/widgets/m13/l19/AlignmentTrap';
+
+## When benchmark performance fails to transfer
+
+A vulnerability detector trained on thousands of labeled Java functions does well on a random held-out split. When deployed on a customer’s Python repository, its false-positive rate spikes. A fraud model calibrated in autumn degrades over the holidays as purchasing patterns change. It degrades again when fraudulent behavior shifts. A return predictor trained in a low-rate environment ceases to be useful after a change in the interest-rate regime.
+
+All three cases violate the assumption behind the module’s previous guarantees: training and deployment data come from the same distribution. The <Ref to="m13.test-set-bound">test-set</Ref>, <Ref to="m13.vc-generalization-bound">VC</Ref> and <Ref to="m13.rademacher-generalization-bound">Rademacher</Ref> bounds control <Ref to="m13.population-risk">population risk</Ref> under the distribution that generates the sample. Applying the model to another distribution calls for additional assumptions.
+
+This lesson asks what holds when the training or **source** distribution $P_S$ differs from the deployment or **target** distribution $P_T$ and only unlabeled target inputs are available. Guarantees depend on how the distributions differ. Each assumption suggests a distinct correction, with its own cost and failure modes.
+
+Notation: $P_S$ and $P_T$ are distributions on $\mathcal{X}\times\mathcal{Y}$ with densities $p_S$ and $p_T$, or mass functions in the discrete case. Let $R_S(h) = \E_{S}[\ell(h(X), Y)]$ and $R_T(h) = \E_T[\ell(h(X), Y)]$ be risks of $h$ in the two domains. For 0–1 loss write $\epsilon_S(h)$ and $\epsilon_T(h)$. We have $n$ labeled examples from $P_S$ and $m$ unlabeled inputs from $P_T$.
+
+## Three ways a distribution can shift
+
+Factor the joint distribution in two ways, $p(x, y) = p(x)\,p(y \given x) = p(y)\,p(x \given y)$. Each factorization suggests which part can change while the other stays fixed.
+
+<Definition title="Distribution shift taxonomy">
+The <Concept id="m13.dataset-shift-taxonomy">distribution shift taxonomy</Concept> classifies changes from $P_S$ to $P_T$ by which factor stays invariant:
+
+- **Covariate shift:** $p_T(y \given x) = p_S(y \given x)$ and $p_T(x) \neq p_S(x)$. Inputs occur at different rates while the label mechanism given inputs stays fixed.
+- **Label shift**, also called **prior shift:** $p_T(x \given y) = p_S(x \given y)$ and $p_T(y) \neq p_S(y)$. Class proportions change while the input distribution within each class stays fixed.
+- **Concept shift:** $p_T(y \given x) \neq p_S(y \given x)$, often with $p_T(x) = p_S(x)$. The same input can acquire a different label distribution.
+
+A change in $p(x \given y)$ with fixed $p(y)$ is called conditional shift. General shifts can combine several changes.
+</Definition>
+
+Except in degenerate settings, a nontrivial shift cannot satisfy both of the first two definitions.
+
+<Theorem title="Joint implications of covariate- and label-shift assumptions">
+Suppose $P_T$ satisfies both covariate-shift and label-shift assumptions relative to $P_S$. Then $p_T(x)/p_S(x) = p_T(y)/p_S(y)$ for almost every pair $(x, y)$ with $p_S(x, y) > 0$. In particular, if a positive-source-probability set of inputs satisfies $p_S(y \given x) > 0$ for all classes, then $P_T = P_S$.
+</Theorem>
+
+<Proof>
+The two assumptions give $p_T(x, y) = p_T(x)\,p_S(y \given x)$ and $p_T(x, y) = p_T(y)\,p_S(x \given y)$. Divide each by the corresponding factorization of $p_S(x, y) = p_S(x)\,p_S(y \given x) = p_S(y)\,p_S(x \given y)$. The ratio $p_T(x, y)/p_S(x, y)$ equals both $p_T(x)/p_S(x)$, independent of $y$, and $p_T(y)/p_S(y)$, independent of $x$. For inputs compatible with every class, all $p_T(y)/p_S(y)$ must have the same constant value $c$. Since $\sum_y p_T(y) = \sum_y p_S(y) = 1$, we have $c = 1$. Then $p_T(y) = p_S(y)$ and, using $p_T(x \given y) = p_S(x \given y)$, we get $P_T = P_S$.
+</Proof>
+
+Choose the more plausible assumption before correcting a model. [Schölkopf et al. (2012)](https://arxiv.org/abs/1206.6471) give a criterion based on causal direction. If $X$ causes $Y$, as when a protein’s amino acid sequence determines how it folds, the causal mechanism $p(y \given x)$ can remain stable as sampled inputs change. Covariate shift is then natural. If $Y$ causes $X$, as when a disease produces symptoms or a writer’s intended digit produces an image, the stable mechanism is $p(x \given y)$. Prevalence $p(y)$ can vary across hospitals or populations, giving label shift. The <Ref to="m27.structural-causal-model">structural causal models</Ref> module formalizes this as mechanism invariance.
+
+<Figure title="Three forms of distribution shift" interactive caption="Source data follow $x \sim N(\vb{0}, \mat{I}_2)$ and $P_S(y = 1 \given x) = \sigmoid(3(x_2 - 0.35(x_1^2 - 1)))$ with gray parabolic boundary. Classifier $h_S$ (blue) deliberately uses misspecified linear logistic regression fitted to the source population. In covariate shift the target is $N(\vb{m}_T, 0.75^2\mat{I})$ and $P(y \given x)$ stays fixed. Drag the target center. In label shift, $p_T(x, y) = p_S(x, y)\,q_y/p_y$ with $q = P_T(y = 1)$. In concept shift, $P(x)$ stays fixed and the parabola rotates. Orange points are target samples, filled for $y = 1$. Corrections use exact weights $w(x) = p_T(x)/p_S(x)$ for weighted logistic ERM (magenta) or a logit shift $\log(r_1/r_0)$ with $r_y = q_y/p_y$ (teal). A grid integrates the errors. Initially the target lies where the parabola rises. $h_S$ misclassifies over half the examples and the weighted line aligns with the local boundary, close to Bayes error. Compare the corrections under label shift, then rotate the concept.">
+  <ShiftTypesSandbox client:visible locale="en" />
+</Figure>
+
+First, covariate shift increases error here because $h_S$ is misspecified. If the model could represent the parabola, the source Bayes classifier would remain optimal because $p(y \given x)$ stays fixed. The input shift changes where errors matter, so the linear model has to fit the target region. Second, for target center $(2.2, 0.8)$, readout $n_{\text{eff}}/n$ gives $0.02$. The population correction works, but in a finite sample a handful of source points can receive nearly all the weight. The next section quantifies that cost. Third, under concept shift, $P(x)$ stays fixed while the boundary rotates. The corrections leave the model unchanged. Unlabeled inputs do not reveal this change or how to correct it.
+
+## Covariate shift and importance weighting
+
+A <Ref to="m04.change-of-measure">change of measure</Ref> rewrites target risk as an expectation under the source distribution.
+
+<Definition title="Importance weighting">
+If $P_T^X \ll P_S^X$, every region with positive target probability also has positive source probability. The <Ref to="m04.radon-nikodym-theorem">Radon–Nikodym theorem</Ref> gives ratio $w = \dd P_T^X/\dd P_S^X$, equal to $w(x) = p_T(x)/p_S(x)$ for densities. <Concept id="m13.importance-weighting">Importance weighting</Concept> uses source data $(\vb{x}_i, y_i) \iid P_S$ to estimate target risk by
+$$
+\hat R_w(h) = \frac{1}{n}\sum_{i=1}^n w(\vb{x}_i)\,\ell(h(\vb{x}_i), y_i),
+$$
+and weighted ERM chooses $\hat h_w = \argmin_{h \in \Hyp} \hat R_w(h)$.
+</Definition>
+
+<Theorem title="Weighted risk is unbiased">
+Under covariate shift and $P_T^X \ll P_S^X$, for every fixed $h$ and loss with finite $R_T(h)$, we have $\E_S[w(X)\,\ell(h(X), Y)] = R_T(h)$ and therefore $\E[\hat R_w(h)] = R_T(h)$.
+</Theorem>
+
+The guided proof uses the covariate-shift factorization, support inclusion and linearity of expectation. Without support inclusion the same calculation gives $\E_S[w\ell] = \E_T[\ell\,\ind[p_S(X) > 0]]$. It misses the target region absent from the source, even with unlimited source data. Unbiasedness also requires **fixed** $h$. The minimizer $\hat h_w$ depends on the sample, so $\hat R_w(\hat h_w)$ is downward biased, as in ordinary empirical risk minimization.
+
+### When weighting helps
+
+[Shimodaira (2000)](https://doi.org/10.1016/S0378-3758(00)00115-4), who introduced the term *covariate shift*, analyzed weighted maximum likelihood. With a correctly specified model, unweighted maximum likelihood remains asymptotically optimal under covariate shift: the true parameter maximizes expected likelihood in every region, so weighting adds variance. Under misspecification, unweighted fitting converges to the best approximation in the **source** region. The asymptotically optimal choice under expected Kullback–Leibler loss is ratio $p_T/p_S$, which targets the best approximation in the **target** region. For moderate samples Shimodaira proposes choosing weights with a variant of an information criterion because exact ratios can be noisy. The previous widget illustrates this: weights determine which part of a parabola a line fits.
+
+Ordinary cross-validation estimates source risk, so its estimate of target risk is biased under covariate shift. [Sugiyama, Krauledat and Müller (2007)](https://www.jmlr.org/papers/v8/sugiyama07a.html) prove that cross-validation weighted by $w$ recovers unbiasedness.
+
+### Estimating a density ratio with a classifier
+
+In practice $p_S$ and $p_T$ are unknown. Instead of fitting both high-dimensional densities, pool the $n$ source inputs with domain label $D = 0$ and the $m$ target inputs with label $D = 1$. Fit a probabilistic domain classifier. Bayes’ rule under this mixture gives
+$$
+\frac{\Pr(D = 1 \given x)}{\Pr(D = 0 \given x)} = \frac{m\,p_T(x)}{n\,p_S(x)} \quad\Longrightarrow\quad w(x) = \frac{n}{m}\,\frac{\Pr(D = 1 \given x)}{\Pr(D = 0 \given x)} = \frac{n}{m}\,e^{\text{logit}(x)}.
+$$
+With <Ref to="m11.logistic-regression">logistic regression</Ref> on features $\phi(x)$, the population formula is exact when $\log(p_T/p_S)$ is linear in $\phi$. For two Gaussian inputs, $\phi(x) = (1, x, x^2)$ suffices, since their density ratio is the exponential of a quadratic. The quality of $\hat w$ depends on probability calibration as well as classification performance.
+
+The lab implements a regression example. The true function is $f(x) = -x + x^3$ with noise $N(0, 0.3^2)$, and the fitted model is a line. The source is $N(0.5, 0.5^2)$ and target is $N(0, 0.3^2)$. The ratio estimator uses 150 inputs per domain and a hand-written Newton solver for logistic regression.
+
+```python run title="Covariate shift from scratch: domain classification and weighted ERM"
+import numpy as np
+from scipy.stats import norm
+
+f = lambda x: -x + x**3                      # verdad no lineal; el modelo será una recta (mal especificado)
+mS, sS, mT, sT = 0.5, 0.5, 0.0, 0.3          # origen N(0.5, 0.5²), destino N(0, 0.3²)
+w_true = lambda x: norm.pdf(x, mT, sT) / norm.pdf(x, mS, sS)
+feats = lambda x: np.c_[np.ones_like(x), x, x**2]   # log(p_T/p_S) de dos gaussianas es cuadrático
+
+def logistic_newton(F, d, iters=30, lam=1e-6):
+    """Regresión logística por Newton: P(D = 1 | x) = sigmoid(F θ)."""
+    th = np.zeros(F.shape[1])
+    for _ in range(iters):
+        p = 1 / (1 + np.exp(-F @ th))
+        g = F.T @ (p - d) + lam * th
+        H = (F * (p * (1 - p))[:, None]).T @ F + lam * np.eye(F.shape[1])
+        th -= np.linalg.solve(H, g)
+    return th
+
+def weighted_ls(x, y, w):
+    X = np.c_[np.ones_like(x), x]
+    return np.linalg.solve((X * w[:, None]).T @ X, (X * w[:, None]).T @ y)
+
+rng = np.random.default_rng(1)
+xt = rng.normal(mT, sT, 20000)
+yt = f(xt) + rng.normal(0, 0.3, 20000)       # test de destino, solo para evaluar
+n = m = 150
+mse = {k: [] for k in ["sin pesos", "w exacto", "w estimado", "w estimado ^ 0.5"]}
+neff = []
+for rep in range(200):
+    xs = rng.normal(mS, sS, n); ys = f(xs) + rng.normal(0, 0.3, n)    # origen etiquetado
+    xu = rng.normal(mT, sT, m)                                         # destino sin etiquetas
+    th = logistic_newton(np.r_[feats(xs), feats(xu)], np.r_[np.zeros(n), np.ones(m)])
+    w_est = (n / m) * np.exp(feats(xs) @ th)                           # (n/m) · P(D=1|x)/P(D=0|x)
+    for k, w in [("sin pesos", np.ones(n)), ("w exacto", w_true(xs)),
+                 ("w estimado", w_est), ("w estimado ^ 0.5", np.sqrt(w_est))]:
+        b = weighted_ls(xs, ys, w)
+        mse[k].append(np.mean((yt - b[0] - b[1] * xt) ** 2))
+    neff.append(w_est.sum() ** 2 / (w_est ** 2).sum())
+
+for k, v in mse.items():
+    print(f"{k:17s} ECM en destino {np.mean(v):.3f} ± {np.std(v):.3f}")
+ES_w2 = np.mean(w_true(rng.normal(mS, sS, 10**6)) ** 2)
+print(f"n_eff medio con w estimado: {np.mean(neff):.1f} de n = {n};  n / E_S[w²] = {n / ES_w2:.1f}")
+xx = rng.normal(mT, sT, 10**6)
+b = np.polyfit(xx, f(xx), 1)
+print(f"mejor recta posible en destino: ECM = {np.mean((f(xx) - np.polyval(b, xx)) ** 2) + 0.09:.3f} (con el ruido 0.09)")
+
+# Control: si la verdad es una recta, el modelo está bien especificado y los pesos solo añaden varianza
+g = lambda x: 1 - 2 * x
+ctrl = {"sin pesos": [], "w exacto": []}
+for rep in range(200):
+    xs = rng.normal(mS, sS, n); ys = g(xs) + rng.normal(0, 0.3, n)
+    for k, w in [("sin pesos", np.ones(n)), ("w exacto", w_true(xs))]:
+        b = weighted_ls(xs, ys, w)
+        ctrl[k].append(np.mean((g(xt) + rng.normal(0, 0.3, 20000) - b[0] - b[1] * xt) ** 2))
+print("bien especificado:", {k: round(float(np.mean(v)), 4) for k, v in ctrl.items()})
+```
+
+Without weights, the line fits source region $x \approx 0.5$ and has target MSE 0.32 averaged over 200 runs. Exact weights bring it down to 0.096, close to the best target line’s 0.094, including 0.09 irreducible noise. Classifier-estimated weights give nearly the same result because quadratic logistic features include the true ratio. The flattened variant $\hat w^{1/2}$ lies between uniform and exact weighting. Effective sample size is about 61 out of 150, close to $n/\E_S[w^2] \approx 63$. The control matches Shimodaira’s analysis: when correctly specified, weighting increases error from 0.0915 to 0.0927 by adding variance.
+
+The library version uses classifier probabilities and the `sample_weight` argument supported by most relevant scikit-learn estimators.
+
+```python run title="The same workflow with scikit-learn"
+from sklearn.linear_model import LogisticRegression, LinearRegression
+
+xs = rng.normal(mS, sS, n); ys = f(xs) + rng.normal(0, 0.3, n); xu = rng.normal(mT, sT, m)
+Xd = np.r_[xs, xu]
+dom = LogisticRegression(C=1e6, max_iter=1000).fit(np.c_[Xd, Xd**2], np.r_[np.zeros(n), np.ones(m)])
+p = dom.predict_proba(np.c_[xs, xs**2])[:, 1]
+w = (n / m) * p / (1 - p)
+for nombre, sw in [("sin pesos", None), ("ponderado", w)]:
+    reg = LinearRegression().fit(xs[:, None], ys, sample_weight=sw)
+    print(f"{nombre:10s} ECM en destino {np.mean((yt - reg.predict(xt[:, None])) ** 2):.3f}")
+```
+
+[Byrd and Lipton (2019)](https://arxiv.org/abs/1812.03372) find that in deep networks that eventually separate training data, importance weights matter early and their effect fades over epochs. L2 regularization and batch normalization partly restore it, while dropout does not in their experiments. The <Ref to="m13-l15">implicit regularization</Ref> lesson explains the intuition. Once all training losses nearly vanish, scaling them by different constants can have little effect on the limit of gradient descent.
+
+## The cost of weighting: variance, effective sample size, and Rényi divergence
+
+Unbiased $\hat R_w$ can still have high variance. The variance determines how useful it is at finite $n$. For $\ell \in [0, 1]$ and fixed $h$,
+$$
+\Var\big(\hat R_w(h)\big) = \frac{\E_S[w^2\ell^2] - R_T(h)^2}{n} \le \frac{\E_S[w^2]}{n}.
+$$
+The second moment of the weights is a divergence between the distributions.
+
+<Definition title="Importance-weight variance and Rényi divergence">
+Rényi divergence of order $\alpha > 1$ is $D_\alpha(P \,\|\, Q) = \frac{1}{\alpha - 1}\log\int p^\alpha q^{1 - \alpha}$. As $\alpha \to 1$ it tends to <Ref to="m07.kl-divergence">KL divergence</Ref>, and it is nondecreasing in $\alpha$. With $\alpha = 2$, $\int p_T^2/p_S = \E_S[w^2]$, so the <Concept id="m13.importance-weight-variance">importance-weight variance</Concept> is
+$$
+\E_S[w] = 1, \qquad \E_S[w^2] = e^{D_2(P_T \,\|\, P_S)}, \qquad \Var_S(w) = e^{D_2(P_T \,\|\, P_S)} - 1.
+$$
+Kish’s empirical effective sample size is $n_{\text{eff}} = \big(\sum_i w_i\big)^2/\sum_i w_i^2$. The law of large numbers gives $n_{\text{eff}}/n \to 1/\E_S[w^2] = e^{-D_2(P_T \| P_S)}$.
+</Definition>
+
+[Cortes, Mansour and Mohri (2010)](https://papers.nips.cc/paper_files/paper/2010/hash/59c33016884a62116be975a9bb8257e3-Abstract.html) use base 2: $d_2(P \,\|\, Q) = 2^{D_2(P \| Q)} = \E_Q[w^2]$ in Lemma 1. $n_{\text{eff}}$ comes from survey statistics. If i.i.d. values have variance $s^2$ with fixed weights $w_i$, the self-normalized estimate $\sum_i w_i v_i/\sum_i w_i$ has variance $s^2\sum_i w_i^2/(\sum_i w_i)^2 = s^2/n_{\text{eff}}$, equal to the variance of an unweighted mean of $n_{\text{eff}}$ observations. The <Ref to="m14.importance-ess">importance sampling</Ref> lesson uses the same statistic.
+
+**Gaussian case.** For source $N(0, 1)$ and target $N(\mu, 1)$, $w(x) = e^{\mu x - \mu^2/2}$ and
+$$
+\E_S[w^2] = \E\big[e^{2\mu X - \mu^2}\big] = e^{2\mu^2 - \mu^2} = e^{\mu^2},
+$$
+using $\E[e^{tX}] = e^{t^2/2}$. Thus $D_2 = \mu^2$ and $n_{\text{eff}} \approx n e^{-\mu^2}$. Shifting the target by two standard deviations divides effective sample size by $e^4 \approx 55$, and three divides it by more than 8000. **Overlap alone does not control variance.** For source $N(0, s^2)$ and target $N(0, 1)$, supports are identical, but
+$$
+\E_S[w^2] = s^2\,\E\big[e^{(1/s^2 - 1)X^2}\big] = \frac{s^2}{\sqrt{2s^2 - 1}} \quad\text{si } s^2 > \tfrac12, \qquad \E_S[w^2] = \infty \quad\text{si } s^2 \le \tfrac12,
+$$
+because $\E[e^{tX^2}] = (1 - 2ts^2)^{-1/2}$ exists only for $t < 1/(2s^2)$. A narrow source gives little mass to the target’s tails, so the few sampled points there receive very large weights. Cortes et al., Section 4.1, give condition $\sigma_Q^2 > \sigma_P^2/2$ with $Q$ as source and $P$ as target.
+
+<Figure title="Effective sample size collapse" interactive caption="Source $N(0, 1)$, target $N(\mu, 1)$, exact weights $w(x) = e^{\mu x - \mu^2/2}$. A fixed classifier errs when $x > 1$ (red), so $R_T = \Pr_T(X > 1) = \Phi(\mu - 1)$. Top left: densities and the 260 most heavily weighted points of the first source sample. Each magenta stem is $0.6\sqrt{w_i/\sum_j w_j}$ high. The square root makes both 0.1% and 50% weights visible. A stem reaching 0.6 would carry all the weight. At right: Kish $n_{\text{eff}}/n$ (median of 40 samples) against $e^{-\mu^2}$ on a log scale. Bottom: 200 independent estimates of $R_T$, each using $n$ source points, with mean ± one standard deviation. Initially $\mu = 1.5$ and $n = 1000$, about 105 effective points with a widely dispersed estimator. Raise $\mu$ to 3. Most estimates fall below $R_T$ and a few far exceed it. Then clip at $\tau$ or switch to self-normalization.">
+  <WeightVariance client:visible locale="en" />
+</Figure>
+
+The next cell uses 2000 samples of $n = 1000$ at each $\mu$ and compares three estimators of $R_T$: weighted $\frac1n\sum_i w_i\ell_i$, self-normalized $\sum_i w_i\ell_i/\sum_i w_i$, and clipped $\frac1n\sum_i \min(w_i, \tau)\ell_i$ with $\tau = 10$.
+
+```python run title="Importance weights: effective sample size and estimator variance"
+import numpy as np
+from scipy.stats import norm
+
+rng = np.random.default_rng(0)
+n, reps = 1000, 2000
+Z = rng.standard_normal((reps, n))        # 2000 muestras de origen N(0, 1) de tamaño n
+loss = (Z > 1).astype(float)              # el clasificador fijo falla cuando x > 1
+
+print(" mu   E_S[w²]  n·e^(-mu²)  Kish(mediana)   R_T   | ponderado: media ± sd (mediana) | autonorm.: media ± sd | recorte τ=10: media ± sd")
+for mu in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]:
+    w = np.exp(mu * Z - mu**2 / 2)        # p_T / p_S exacto
+    R_T = norm.cdf(mu - 1)
+    iw = (w * loss).mean(axis=1)
+    sn = (w * loss).sum(axis=1) / w.sum(axis=1)
+    cl = (np.minimum(w, 10.0) * loss).mean(axis=1)
+    kish = w.sum(axis=1) ** 2 / (w**2).sum(axis=1)
+    print(f"{mu:3.1f} {np.exp(mu**2):9.1f} {n * np.exp(-mu**2):10.1f} {np.median(kish):12.1f} {R_T:8.3f}   |"
+          f"   {iw.mean():.3f} ± {iw.std():.3f} ({np.median(iw):.3f})    |   {sn.mean():.3f} ± {sn.std():.3f}     |"
+          f"   {cl.mean():.3f} ± {cl.std():.3f}")
+```
+
+Three patterns emerge. **The unbiased weighted estimator can be unreliable at large $\mu$.** With $\mu = 2$ its mean is 0.843 against $R_T = 0.841$, with standard deviation 0.220. At $\mu = 3$ some probability estimates exceed 1. Its median lies below $R_T$ because a few samples with one huge weight sustain the mean. A typical run underestimates risk. **The diagnostic $n_{\text{eff}}$ can also be misleading.** At $\mu = 2$ the prediction is $1000\,e^{-4} \approx 18$ and the Kish median is 52. At $\mu = 3$ the prediction is 0.1, below one effective point, while Kish gives about 12. Empirical $n_{\text{eff}}$ is a ratio of heavy-tailed sums. When events dominating $\E_S[w^2]$ are too rare to sample, the diagnostic overestimates precision. Low $n_{\text{eff}}$ flags a problem, and high values offer no guarantee. **Clipping trades variance for bias.** With $\tau = 10$ and $\mu = 2$ the standard deviation falls from 0.220 to 0.054, and the mean falls to 0.560 against 0.841. The self-normalized estimator, biased at finite $\bigO(1/n)$, has the smallest spread in this case, partly because loss is 1 where weight concentrates. This need not generalize.
+
+The next cell checks the shared-support case with infinite variance.
+
+```python run title="Identical supports with infinite weight variance"
+rng = np.random.default_rng(1)
+for s in [0.8, 0.6]:
+    x = s * rng.standard_normal(10**6)                 # origen N(0, s²); destino N(0, 1)
+    w = norm.pdf(x) / norm.pdf(x, scale=s)
+    teo = s**2 / np.sqrt(2 * s**2 - 1) if s**2 > 0.5 else np.inf
+    parciales = [np.mean(w[:k] ** 2) for k in (10**3, 10**4, 10**5, 10**6)]
+    print(f"s = {s}: E_S[w²] teórico = {teo:.3f}; media de w² con 1e3, 1e4, 1e5 y 1e6 muestras:", np.round(parciales, 3))
+```
+
+At $s = 0.8$ the empirical mean of $w^2$ stabilizes near 1.209. At $s = 0.6$ ($s^2 = 0.36 < 1/2$) it rises from 2.1 to 6.6, 7.2 and 8.9 as the sample grows geometrically by factors of ten. New extremes cause jumps. The finite-variance guarantee fails regardless of sample size.
+
+### Learning guarantees for weighted samples
+
+Cortes, Mansour and Mohri turn weight variance into bounds. When weights are bounded by $M = \sup_x w(x)$, Hoeffding gives $\abs{R(h) - \hat R_w(h)} \le M\sqrt{\log(2/\delta)/(2n)}$ (Proposition 1), with $M$ in place of 1 in the <Ref to="m13.test-set-bound">test-set bound</Ref>. Bernstein improves that dependence. With probability at least $1 - \delta$ for fixed $h$ (Theorem 1 with $\alpha = 1$),
+$$
+R_T(h) \le \hat R_w(h) + \frac{2M\log(1/\delta)}{3n} + \sqrt{\frac{2\,d_2(P_T \,\|\, P_S)\log(1/\delta)}{n}}.
+$$
+Variance term $\sqrt{d_2/n}$ dominates and behaves like a sample of $n/d_2 = n e^{-D_2}$ points. For a finite class add $\log\abs{\Hyp}$ to $\log(1/\delta)$ (Theorem 2). Proposition 2 gives a matching obstruction. If the class contains a constant-loss-1 hypothesis, with probability bounded below the uniform deviation $\sup_h \abs{R_T(h) - \hat R_w(h)}$ exceeds $\sqrt{(d_2 - 1)/(4n)}$. Hence dependence on $d_2$ is necessary. Theorem 3 also handles **unbounded weights** when $d_2 < \infty$, with a slower rate in $n$ (exponent $3/8$ instead of $1/2$). At $d_2 = \infty$ these bounds fail. Their Gaussian mixture example in Figure 1 shows weighted ERM near 50% error with 5000 points when the source scale is 0.3 times the target scale. It learns successfully at ratio 0.75. Condition $0.75^2 > 1/2 > 0.3^2$ separates the cases.
+
+**Clipping weights** ($w \mapsto \min(w, \tau)$) bounds $M$ and variance at the cost of bias $\E_S[(w - \tau)_+\ell]$, the target mass left uncorrected. Cortes et al. caution that arbitrary clipping can hurt and propose choosing weights through an explicit bias–variance trade-off.
+
+## Label shift and target class proportions
+
+With label shift the unknown is a vector of $K$ numbers rather than a function of $x$. Write $p_y = P_S(Y = y)$, $q_y = P_T(Y = y)$ and $w_y = q_y/p_y$. Since $p_T(x \given y) = p_S(x \given y)$, we have $p_T(x, y) = w_y\,p_S(x, y)$. Dividing by $p_T(x) = \sum_k w_k\,p_S(x, k)$ gives
+$$
+P_T(y \given x) = \frac{w_y\,P_S(y \given x)}{\sum_k w_k\,P_S(k \given x)}.
+$$
+With known $q$, multiply each source posterior by $w_y$ and renormalize to obtain the target Bayes classifier **without retraining**, by the <Ref to="m05.bayes-decision-rule">Bayes decision rule</Ref> for the new priors. With two classes, add $\log(w_1/w_0)$ to the logit, as in the prior correction in the first figure. The challenge is estimating $q$ with unlabeled target data.
+
+### BBSE and identifiability from a confusion matrix
+
+Take any fixed classifier $f$, even one with poor accuracy or calibration, and write $\hat y = f(x)$. Since $\hat y$ depends on $y$ only through $x$ and $p(x \given y)$ is unchanged, $p(\hat y \given y)$ is also unchanged. The law of total probability gives
+$$
+P_T(\hat y = i) = \sum_{j} P(\hat y = i \given y = j)\,q_j = \sum_j \underbrace{P_S(\hat y = i, y = j)}_{C_{ij}}\,w_j, \qquad\text{es decir}\qquad \vb{\mu} = \mat{C}\vb{w},
+$$
+where $\vb{\mu}$ is the target prediction distribution, estimated from $m$ unlabeled inputs. $\mat{C}$ is the **joint** source confusion matrix, estimated on labeled validation data.
+
+<Theorem title="Identifiability of label shift (Lipton, Wang and Smola, 2018)">
+Assume (A.1) $p_T(x \given y) = p_S(x \given y)$, (A.2) $q_y > 0 \Rightarrow p_y > 0$, and (A.3) the joint source confusion matrix $\mat{C}$ of $f$ is invertible. Then $\vb{w} = \mat{C}^{-1}\vb{\mu}$ and $q_y = p_y w_y$ are determined by $P_S$ and the distribution of $f(X)$ in the target. Also, $q = p$ if and only if $P_T(\hat y) = P_S(\hat y)$.
+</Theorem>
+
+<Concept id="m13.label-shift-estimation">Label shift estimation</Concept> by BBSE, short for *black box shift estimation*, plugs in counts: $\hat{\mat{C}}_{ij} = \frac{1}{n}\sum_l \ind[f(\vb{x}_l) = i, y_l = j]$ on source validation, $\hat\mu_i = \frac1m\sum_l \ind[f(\vb{x}'_l) = i]$ on the target, and $\hat{\vb{w}} = \hat{\mat{C}}^{-1}\hat{\vb{\mu}}$. [Lipton, Wang and Smola (2018)](https://arxiv.org/abs/1802.03916) prove consistency in Proposition 2. If (A.3) holds with separation from singularity and $\sigma_{\min}$ is the smallest singular value of $\mat{C}$, their Theorem 3 gives with high probability
+$$
+\norm{\hat{\vb{w}} - \vb{w}}_2^2 \le \frac{C}{\sigma_{\min}^2}\left(\frac{\norm{\vb{w}}_2^2\log n}{n} + \frac{K\log m}{m}\right).
+$$
+Confusing two classes makes $\sigma_{\min}$ small. Squared error scales as its inverse square. Noise comes from source validation ($n$) and the target sample ($m$). Negative estimated weights from sampling error are often clipped to zero. The theorem’s last result is their Proposition 4. Comparing prediction distributions across domains gives a **label shift test** requiring no target labels.
+
+### Saerens’ EM algorithm
+
+The maximum-likelihood alternative is due to [Saerens, Latinne and Decaestecker (2002)](https://doi.org/10.1162/089976602753284446). If target inputs follow mixture $p_T(x) = \sum_y q_y\,p(x \given y)$ with fixed components, the log likelihood of $m$ inputs is, up to constants independent of $q$,
+$$
+L(q) = \sum_{l=1}^m \log\sum_y \frac{q_y}{p_y}\,P_S(y \given \vb{x}'_l),
+$$
+EM alternates using the current priors to compute posteriors $\hat P^{(t)}(y \given \vb{x}'_l) \propto (q^{(t)}_y/p_y)\,P_S(y \given \vb{x}'_l)$ and averaging them for new priors $q^{(t+1)}_y = \frac1m\sum_l \hat P^{(t)}(y \given \vb{x}'_l)$. $L$ is concave in $q$, a sum of logs of linear functions, so EM can reach the simplex maximum from an interior initialization under the usual regularity conditions. It uses source probabilities and needs a **calibrated** classifier, while BBSE uses decisions. [Alexandari, Kundaje and Shrikumar (2020)](https://arxiv.org/abs/1901.06852) show that maximum likelihood with class-dependent bias correction outperforms BBSE on several datasets and shifts, while uncalibrated probabilities can cause it to fail. <Ref to="m11.classifier-calibration">Classifier calibration</Ref> is part of the procedure.
+
+<Figure title="BBSE step by step" interactive caption="Three classes in the plane with $x \given y \sim N(\vb{\mu}_y, \mat{I})$, means $(-1.3, -0.5)$, $(1.3, -0.5)$ and $(0, 1.2)$, and source priors $p = (0.5, 0.3, 0.2)$. The black box is the source Bayes classifier. Play four stages: joint confusion matrix from 1500 labeled source validation examples, prediction distribution on $m$ unlabeled target inputs, system solve, and posterior correction. Each triangle point is a vector of proportions. The open blue point is the source, the dark filled point the true target (drag it), and from step 3 the magenta and teal points are BBSE and EM. EM uses exact calibrated posteriors here. Below: $\norm{\hat q - q}_1$ versus $m$, median of 12 repetitions. Initially $q = (0.2, 0.2, 0.6)$, making class 3 the majority. At $m = 2000$ correction raises accuracy from 71.7% to 80.7% (BBSE), 80.8% (EM), and 80.8% with the oracle. Vary $m$ to see where BBSE plateaus.">
+  <LabelShiftBBSE client:visible locale="en" />
+</Figure>
+
+The EM error falls like $1/\sqrt{m}$ across the plot. The BBSE error flattens at large $m$ because of the $\log n/n$ term for confusion-matrix noise from 1500 source validation examples. Additional target inputs cannot reduce that term. EM avoids it here with exact posteriors. The second lab implements both methods on this model.
+
+```python run title="BBSE and EM from scratch"
+import numpy as np
+
+MU = np.array([[-1.3, -0.5], [1.3, -0.5], [0.0, 1.2]])
+p = np.array([0.5, 0.3, 0.2]); K = 3
+
+def sample(rng, m, pri):
+    y = rng.choice(K, size=m, p=pri)
+    return MU[y] + rng.standard_normal((m, 2)), y
+
+def posterior(X, pri):
+    L = np.log(pri) - 0.5 * ((X[:, None, :] - MU[None]) ** 2).sum(-1)
+    E = np.exp(L - L.max(1, keepdims=True))
+    return E / E.sum(1, keepdims=True)
+
+def bbse(yhat_val, y_val, yhat_tgt, K):
+    C = np.zeros((K, K))
+    np.add.at(C, (yhat_val, y_val), 1)
+    C /= len(y_val)                                        # C_ij = P_S(ŷ = i, y = j)
+    mu = np.bincount(yhat_tgt, minlength=K) / len(yhat_tgt)  # P_T(ŷ = i)
+    return np.clip(np.linalg.lstsq(C, mu, rcond=None)[0], 0, None)
+
+def em_saerens(P_src, p_src, iters=1000, tol=1e-7):
+    q = p_src.copy()
+    for _ in range(iters):
+        A = P_src * (q / p_src)
+        A /= A.sum(1, keepdims=True)                       # paso E: posteriores con los priors actuales
+        q_new = A.mean(0)                                  # paso M: priors nuevos
+        if np.abs(q_new - q).max() < tol:
+            return q_new
+        q = q_new
+    return q
+
+rng = np.random.default_rng(0)
+Xv, yv = sample(rng, 1500, p)
+yhat_v = posterior(Xv, p).argmax(1)                        # caja negra: Bayes de origen
+q = np.array([0.2, 0.2, 0.6])
+print("     m   ‖q̂−q‖₁ BBSE   ‖q̂−q‖₁ EM    exactitud: sin corregir / BBSE / EM / q verdadero")
+for m in [100, 1000, 10000]:
+    res = []
+    for r in range(20):
+        Xt, yt = sample(rng, m, q)
+        Pt = posterior(Xt, p)
+        w = bbse(yhat_v, yv, Pt.argmax(1), K)
+        qe = em_saerens(Pt, p)
+        acc = lambda wy: np.mean((Pt * wy).argmax(1) == yt)
+        res.append([np.abs(w * p - q).sum(), np.abs(qe - q).sum(), acc(np.ones(K)), acc(w), acc(qe / p), acc(q / p)])
+    a = np.mean(res, axis=0)
+    print(f"{m:6d}      {a[0]:.3f}         {a[1]:.3f}         {a[2]:.3f} / {a[3]:.3f} / {a[4]:.3f} / {a[5]:.3f}")
+```
+
+Accuracy rises from 0.71 to 0.81, matching correction with true $q$. The gain appears at $m = 100$ even though the error in $q$ is still large (0.20 in $\ell_1$ norm for BBSE). Decisions only change near boundaries, where the sign of the change matters. At $m = 10\,000$, BBSE error 0.050 is three times EM error 0.016, reflecting the source confusion matrix estimated on 1500 examples.
+
+The real-data lab uses scikit-learn’s `digits`, images of size $8\times 8$ for ten digits. This is an anticausal problem because the intended digit determines the image. The classifier is logistic regression on six principal components to leave room for improvement. To simulate imbalanced target priors, draw from Dirichlet$(0.5, \dots, 0.5)$ and resample each class from a partition the classifier has not seen. This preserves $p(x \given y)$.
+
+```python run title="Digits with different class proportions"
+from sklearn.datasets import load_digits
+from sklearn.decomposition import PCA
+from sklearn.linear_model import LogisticRegression
+
+X, y = load_digits(return_X_y=True)
+K = 10
+rows = []
+for seed in range(10):
+    rng = np.random.default_rng(seed)
+    idx = rng.permutation(len(y))
+    tr, va, te = idx[:700], idx[700:1100], idx[1100:]      # entrenamiento, validación de origen, reserva para el destino
+    Zf = PCA(6).fit(X[tr]).transform(X)
+    clf = LogisticRegression(max_iter=2000).fit(Zf[tr], y[tr])
+    p_src = np.bincount(y[tr], minlength=K) / len(tr)
+    q = rng.dirichlet(0.5 * np.ones(K))
+    yt = rng.choice(K, size=2000, p=q)
+    it = np.array([rng.choice(te[y[te] == k]) for k in yt])  # mismo p(x|y), proporciones q
+    Pt = clf.predict_proba(Zf[it])
+    w = bbse(clf.predict(Zf[va]), y[va], Pt.argmax(1), K)
+    qb = w * p_src / (w * p_src).sum()
+    qe = em_saerens(Pt, p_src)
+    acc = lambda wy: np.mean((Pt * wy).argmax(1) == yt)
+    rows.append([acc(np.ones(K)), acc(w), acc(qe / p_src), acc(q / p_src), np.abs(qb - q).sum(), np.abs(qe - q).sum()])
+a = np.mean(rows, axis=0)
+print(f"exactitud media en destino: sin corregir {a[0]:.3f} | BBSE {a[1]:.3f} | EM {a[2]:.3f} | q verdadero {a[3]:.3f}")
+print(f"error ‖q̂ − q‖₁ medio: BBSE {a[4]:.3f} | EM {a[5]:.3f}")
+```
+
+Across ten draws, correction increases accuracy from 0.860 to 0.888 with BBSE and 0.891 with EM, versus 0.894 with true proportions. EM estimates $q$ with about half the error of BBSE (0.094 versus 0.181 in $\ell_1$ norm). The lightly regularized logistic regression is reasonably calibrated, and the ten-class confusion matrix from 400 validation examples is noisy. Repeat with `LogisticRegression(C=0.01)` to flatten probabilities and compare how estimates of $q$ degrade. EM depends on calibration, whereas BBSE uses only decisions.
+
+## Ben-David et al.’s domain adaptation bound
+
+Without assuming either type of shift, we can ask how much a hypothesis trained on the source can degrade, in terms measurable without target labels. [Ben-David, Blitzer, Crammer, Kulesza, Pereira and Wortman Vaughan (2010)](https://doi.org/10.1007/s10994-009-5152-4) study binary classification with deterministic labels $f_S$ and $f_T$. They write $\epsilon_D(h, h') = \Pr_{x \sim D}[h(x) \neq h'(x)]$ for disagreement between two functions under marginal $D$, giving $\epsilon_S(h) = \epsilon_S(h, f_S)$.
+
+Their Theorem 1 uses total variation $d_1(D_S, D_T) = 2\sup_B\abs{\Pr_{D_S}(B) - \Pr_{D_T}(B)}$ to give $\epsilon_T(h) \le \epsilon_S(h) + d_1(D_S, D_T) + \min\{\E_{D_S}\abs{f_S - f_T}, \E_{D_T}\abs{f_S - f_T}\}$. In general $d_1$ cannot be estimated reliably from finite samples. It can also be pessimistic because it ranges over all measurable sets, including those the hypothesis class cannot distinguish.
+
+<Definition title="H divergence, HΔH divergence, and ideal joint hypothesis">
+For a class $\Hyp$ of functions $\mathcal{X} \to \{0, 1\}$:
+
+- The $\Hyp$ divergence is $d_{\Hyp}(D_S, D_T) = 2\sup_{h \in \Hyp}\lvert\Pr_{D_S}[h(x) = 1] - \Pr_{D_T}[h(x) = 1]\rvert$.
+- The symmetric difference class is $\Hyp\Delta\Hyp = \{x \mapsto h(x) \oplus h'(x) : h, h' \in \Hyp\}$, consisting of the sets on which pairs of hypotheses disagree, and $d_{\Hyp\Delta\Hyp}(D_S, D_T) = 2\sup_{h, h' \in \Hyp}\lvert\epsilon_S(h, h') - \epsilon_T(h, h')\rvert$.
+- The ideal joint hypothesis is $h^* = \argmin_{h \in \Hyp}\,\epsilon_S(h) + \epsilon_T(h)$, and $\lambda^* = \epsilon_S(h^*) + \epsilon_T(h^*)$.
+</Definition>
+
+One direct consequence is enough to prove the adaptation bound.
+
+<Theorem title="Ben-David et al., Lemma 3">
+For every pair $h, h' \in \Hyp$, $\abs{\epsilon_S(h, h') - \epsilon_T(h, h')} \le \frac12 d_{\Hyp\Delta\Hyp}(D_S, D_T)$.
+</Theorem>
+
+<Proof>
+$\epsilon_D(h, h') = \Pr_D[(h \oplus h')(x) = 1]$ and $h \oplus h' \in \Hyp\Delta\Hyp$, so $\abs{\epsilon_S(h, h') - \epsilon_T(h, h')}$ contributes one candidate to the supremum defining $\frac12 d_{\Hyp\Delta\Hyp}$.
+</Proof>
+
+<Theorem title="Domain adaptation bound (Ben-David et al. 2010)">
+The <Concept id="m13.domain-adaptation-bound">domain adaptation bound</Concept> gives, for all $h \in \Hyp$,
+$$
+\epsilon_T(h) \le \epsilon_S(h) + \tfrac12 d_{\Hyp\Delta\Hyp}(D_S, D_T) + \lambda^*.
+$$
+If $\Hyp$ has VC dimension $d$ and $U_S$ and $U_T$ are unlabeled samples of size $m'$ from the two domains, then with probability at least $1 - \delta$, for every $h \in \Hyp$ (Theorem 2),
+$$
+\epsilon_T(h) \le \epsilon_S(h) + \tfrac12 \hat d_{\Hyp\Delta\Hyp}(U_S, U_T) + 4\sqrt{\frac{2d\log(2m') + \log(2/\delta)}{m'}} + \lambda^*.
+$$
+</Theorem>
+
+The first inequality follows from three uses of triangle inequality $\epsilon(f_1, f_2) \le \epsilon(f_1, f_3) + \epsilon(f_3, f_2)$ and Lemma 3, through $h^*$. The guided proof develops it step by step. The finite-sample version replaces $d_{\Hyp\Delta\Hyp}$ by its empirical estimate using uniform convergence from Lemma 1 and the VC dimension bound $\Hyp\Delta\Hyp$ of at most $2d$.
+
+$\epsilon_S(h)$ is the source error minimized by ERM. Divergence measures how much pairs of hypotheses can change their disagreement across domains and is **estimable without target labels**. $\lambda^*$ measures how well a single hypothesis can do on both domains. If all hypotheses fit at most one domain well, the guarantee reflects that limitation. However, $\lambda^*$ depends on $f_T$, so assuming a small joint error requires information beyond unlabeled target data.
+
+### Estimating divergence with a domain discriminator
+
+Lemma 2 expresses divergence as a classification problem. Suppose $\mathcal{G}$ is symmetric under complementation. Label each example in $U_S$ as 0 and each in $U_T$ as 1. A classifier $g \in \mathcal{G}$ calling set $A$ target has balanced error $\epsilon(g) = \frac12[\Pr_{U_S}(A) + 1 - \Pr_{U_T}(A)]$. Minimizing over $\mathcal{G}$ gives
+$$
+\min_g \epsilon(g) = \frac12 - \frac12\sup_A\big(\Pr_{U_T}(A) - \Pr_{U_S}(A)\big) = \frac12 - \frac14\hat d_{\mathcal{G}} \quad\Longrightarrow\quad \hat d_{\mathcal{G}} = 2\big(1 - 2\min_g\epsilon(g)\big).
+$$
+A chance discriminator ($\epsilon = 1/2$) gives distance 0. A perfect discriminator ($\epsilon = 0$) gives the maximum 2. In practice this is called the *proxy distance* $\hat d_A = 2(1 - 2\epsilon)$. In Section 7 the authors note that a trained linear classifier gives a **lower** bound on $\hat d_{\Hyp}$ because it may miss the best discriminator, and that quantity is itself below $\hat d_{\Hyp\Delta\Hyp}$. The error guarantee needs an **upper** bound, which is computationally hard for half-spaces. A proxy alone does not certify the guarantee.
+
+<Figure title="Measuring divergence with a discriminator" interactive caption="1200 source points from $N(\vb{0}, \mat{I})$ (blue) and 1200 target points (orange). Labels are $y = \ind[x_2 > 0.35(x_1^2 - 1)]$ in both domains (gray boundary), or the target parabola is rotated by 40°. $\Hyp$ denotes half-spaces. $h_S$ (blue) minimizes source 0–1 error. Oracle $h^*$ (purple dashed) uses target labels and minimizes $\epsilon_S + \epsilon_T$. The discriminator searches for the set $A$ that best separates the sampled domains. The shaded area is called target. Its class can be half-spaces or two-half-space symmetric differences $\{u_1 > t_1\} \oplus \{u_2 > t_2\}$ of $\Hyp\Delta\Hyp$, tested over 24 directions and 21 quantile thresholds per line. The top bar stacks $\epsilon_S(h_S)$, $\frac12\hat d$ and $\lambda^*$, and the lower bar is actual target error. Drag the target center. At coincident domains $\hat d$ need not be exactly zero because the empirical supremum over 1200 points has sampling bias, reflected in the square-root term. Try the more dispersed target with a linear discriminator.">
+  <DomainDiscriminator client:visible locale="en" />
+</Figure>
+
+The bound is loose. Initially with target center $(1.5, 1)$, term $\frac12\hat d$ is already 0.65 and the bound is 0.96, while actual error is 0.27. Move the target away and the bound exceeds 1. The proof uses the particular pair $(h_S, h^*)$ and $\abs{\epsilon_S(h_S, h^*) - \epsilon_T(h_S, h^*)}$. The final readout shows that their discrepancy is much lower than the supremum over pairs. Also, $\lambda^*$ is sizable even without shift, since a half-space cannot fit the parabola. Finally, with the wider target $N(\vb{m}_T, 4\mat{I})$ and coincident centers, the best half-space detects less discrepancy than two lines around the source center. The measured discrepancy depends on discriminator capacity.
+
+```python run title="Proxy distance and the limits of a linear discriminator"
+from sklearn.linear_model import LogisticRegression
+
+rng = np.random.default_rng(0)
+N = 2000
+
+def proxy(XS, XT, feat):
+    """Distancia proxy 2(1 - 2 ε) con el error ε de un discriminador logístico en una partición reservada."""
+    Xd = np.r_[XS, XT]
+    d = np.r_[np.zeros(len(XS)), np.ones(len(XT))]
+    perm = rng.permutation(len(d)); tr, te = perm[: len(d) // 2], perm[len(d) // 2 :]
+    clf = LogisticRegression(max_iter=1000).fit(feat(Xd[tr]), d[tr])
+    eps = 1 - clf.score(feat(Xd[te]), d[te])
+    return eps, 2 * (1 - 2 * eps)
+
+lineal = lambda X: X
+cuadratico = lambda X: np.c_[X, X**2, X[:, :1] * X[:, 1:]]
+print("Destino desplazado N((δ, 0), I):   ε lineal, proxy lineal, d_1 exacta = 2(2Φ(δ/2) − 1)")
+for delta in [0.5, 1, 2, 3]:
+    XS = rng.standard_normal((N, 2)); XT = rng.standard_normal((N, 2)) + [delta, 0]
+    e, dh = proxy(XS, XT, lineal)
+    print(f"  δ = {delta}:  {e:.3f}  {dh:.3f}  {2 * (2 * norm.cdf(delta / 2) - 1):.3f}")
+print("Destino más ancho N(0, s² I):   ε logístico lineal, su proxy | d_H del mejor semiplano | proxy cuadrático | d_1 exacta")
+t = np.linspace(0, 8, 8001)
+for s in [2, 3]:
+    XS = rng.standard_normal((N, 2)); XT = s * rng.standard_normal((N, 2))
+    e_lin, d_lin = proxy(XS, XT, lineal)
+    d_H = 2 * np.max(norm.cdf(t) - norm.cdf(t / s))        # semiplano {u > t}: P_S - P_T = Φ(t) - Φ(t/s)
+    r2 = 2 * s**2 * np.log(s**2) / (s**2 - 1)               # radio² donde se cruzan las densidades
+    tv = np.exp(-r2 / (2 * s**2)) - np.exp(-r2 / 2)
+    print(f"  s = {s}:  {e_lin:.3f}  {d_lin:.3f}  |  {d_H:.3f}  |  {proxy(XS, XT, cuadratico)[1]:.3f}  |  {2 * tv:.3f}")
+```
+
+With a mean shift, the linear discriminator recovers exact total variation $d_1 = 2(2\Phi(\delta/2) - 1)$ up to sampling noise. For Gaussians with equal covariance, a half-space maximizes $\abs{\Pr_S(B) - \Pr_T(B)}$. Under scale shift, the best half-space $\{u > t\}$ with appropriate $t$ captures only $d_{\Hyp} = 0.32$ or $0.48$ of the total variation 0.95 or 1.35. Logistic regression, trained on logistic rather than 0–1 loss, misses even this solution: errors are worse than chance (0.57 and 0.63), and proxy values turn negative. The surrogate can yield an estimate below $\hat d_{\Hyp}$. Quadratic features recover total variation in this experiment.
+
+## What representation alignment can miss
+
+The bound suggests learning a representation $z = g(x)$ with indistinguishable source and target marginals and fitting a classifier $h$ on $z$ with low source error. [Ganin et al. (2016)](https://arxiv.org/abs/1505.07818) use this in domain-adversarial training (DANN). A domain classifier tries to distinguish representations and the extractor $g$ learns features that reduce its ability to do so. The representation can also change the bound’s third term $\lambda^*$.
+
+[Zhao, Tachet des Combes, Zhang and Gordon (2019)](https://arxiv.org/abs/1901.09453) give a simple counterexample in Section 4.1. Source $U(-1, 0)$ has $f_S(x) = \ind[x > -1/2]$, and target $U(1, 2)$ has $f_T(x) = \ind[x < 3/2]$. Interval hypothesis $\ind[-1/2 < x < 3/2]$ classifies both perfectly, giving $\lambda^* = 0$ among interval hypotheses. The representation $g(x) = x + 1$ for $x \le 0$ and $g(x) = x - 1$ for $x > 0$ maps both to $U(0, 1)$, yielding perfect marginal alignment. But in $z$ labels reverse, with $f_S = \ind[z > 1/2]$ and $f_T = \ind[z < 1/2]$. Every $h$ on $z$ therefore satisfies $\epsilon_S(h \circ g) + \epsilon_T(h \circ g) = \Pr[h \neq f_S] + \Pr[h = f_S] = 1$. Lower error on one domain implies higher error on the other.
+
+Different label proportions give a general obstruction.
+
+<Theorem title="Zhao et al.’s lower bound (2019, Theorem 4.3)">
+Let $X \to Z = g(X) \to \hat Y = h(Z)$ and let $d_{JS}(P, Q) = \sqrt{D_{JS}(P \,\|\, Q)}$ be the <Ref to="m07.jensen-shannon-divergence">Jensen–Shannon</Ref> distance with base-2 logarithms, so $0 \le D_{JS} \le 1$. If $d_{JS}(P_S^Y, P_T^Y) \ge d_{JS}(P_S^Z, P_T^Z)$,
+$$
+\epsilon_S(h \circ g) + \epsilon_T(h \circ g) \ge \tfrac12\big(d_{JS}(P_S^Y, P_T^Y) - d_{JS}(P_S^Z, P_T^Z)\big)^2.
+$$
+</Theorem>
+
+The <Concept id="m13.invariant-representation-limits">limits of invariant representations</Concept> follow. If label marginals differ but the representation aligns perfectly ($d_{JS}(P_S^Z, P_T^Z) = 0$), the sum of errors is at least $\frac12 D_{JS}(P_S^Y, P_T^Y)$. Stricter alignment can raise the lower bound. Under label shift the target marginal $z$ naturally differs from the source because the mixing proportions change.
+
+<Figure title="Alignment alone can increase error" interactive caption="One dimension: $x \given y = 0 \sim N(-1, 0.8^2)$ and $x \given y = 1 \sim N(1, 0.8^2)$, with $P_S(y = 1) = 0.5$ and $P_T(y = 1) = q$ (pure label shift). The aligned representation keeps source $z = x$ and uses monotone transport $z = F_S^{-1}(F_T(x))$ on target inputs, making both marginal distributions of $z$ identical. The classifier predicts 1 for $z > c$, and $c = 0$ is source Bayes. Top: each class weighted by its prior in $z$ space for each domain. Bottom: $\epsilon_S + \epsilon_T$ versus $q$ for the chosen threshold, with alignment (red), $z = x$ (blue), and Zhao et al.’s bound $\frac12 D_{JS}$ for any aligned representation and threshold (purple). Initially $q = 0.15$. Marginals match, but target class-0 mass occupies the source class-1 region in $z$, and target error goes from 11% to over 35%. Switch to $z = x$ and move the threshold.">
+  <AlignmentTrap client:visible locale="en" />
+</Figure>
+
+### Impossibility results
+
+Without assumptions linking $f_S$ and $f_T$, consider two worlds with identical source data and identical target inputs but opposite target labels $f_T$ and $1 - f_T$. An algorithm sees the same data in both and returns the same $h$. Since $\epsilon_T(h; f_T) + \epsilon_T(h; 1 - f_T) = 1$, it incurs at least half error in one world. [Ben-David, Lu, Luu and Pál (2010)](https://proceedings.mlr.press/v9/david10a.html) study three conditions: covariate shift, small marginal divergence, and a hypothesis with small error on both domains (small $\lambda^*$). With unlabeled targets alone, covariate shift and small divergence are insufficient without small $\lambda^*$. Small $\lambda^*$ also fails to suffice with large divergence. Their results limit source reweighting as a general solution and underscore the need for both terms in the adaptation guarantee.
+
+## Diagnosing shift before correcting it
+
+1. **Consider causal direction.** Does the label generate the input, as in diagnosis and recognition, or does the input cause the label? This informs whether label or covariate shift is plausible. The incompatibility theorem explains why the assumptions differ.
+2. **Look for evidence.** Train a sufficiently capable domain discriminator and evaluate on held-out inputs. AUC clearly above 0.5 indicates changed inputs. For label shift, compare prediction distributions from a fixed classifier across domains, as in Lipton et al., Proposition 4.
+3. **Under label shift,** estimate $q$ with BBSE or EM, using EM only with calibrated probabilities. Correct posteriors by multiplying by $\hat w_y$, and monitor $\sigma_{\min}(\hat{\mat{C}})$.
+4. **Under covariate shift,** estimate $w$ from a domain classifier. Check $n_{\text{eff}}$, consider clipping or flattening, and run weighted cross-validation. Reweighting can help under misspecification.
+5. **Collect a few labeled target examples.** They let you measure $\lambda^*$, check for concept shift and evaluate the correction. Ben-David et al., Theorem 3, bound the error of ERM combining source and target risks with weight $\alpha$. With optimal $\alpha$, this bound is at most the better single-domain bound.
+
+The next lesson on <Ref to="m13-l20">out-of-distribution generalization</Ref> asks how to find one predictor that works across a family of possible targets.
+
+## Common mistakes
+
+<Warning title="Weighting without adequate support overlap">
+If the target has positive mass outside the source support, $w$ does not exist and the estimator misses that region. Even identical supports can fail to control variance. With source $N(0, s^2)$ and target $N(0, 1)$, $\E_S[w^2] = \infty$ as soon as $s^2 \le 1/2$, yielding infinite weight variance. Check $n_{\text{eff}}$ before trusting a correction and remember that it can be optimistic.
+</Warning>
+
+<Warning title="Applying a correction for the wrong kind of shift">
+Under label shift, a domain classifier can detect a change in $p(x)$. Reweighting $x$ then fits the target marginal while retaining source $p(y \given x)$, which changed. With $q = 0.15$ the first widget gives 17.4% error using weights and 11.5% after updating priors. Updating priors under pure covariate shift can also move the boundary unnecessarily. Identify which conditional is invariant first.
+</Warning>
+
+<Warning title="Treating high discriminator error as evidence of identical domains">
+A linear logistic classifier separating $N(\vb{0}, \mat{I})$ from $N(\vb{0}, 9\mat{I})$ performs worse than chance. The best half-space captures only $d_{\Hyp} = 0.48$, while total variation is 1.35 out of 2. A 50% error can reflect limited discriminator capacity. Evaluate a capable model such as a tree or small network on held-out data to control overfitting.
+</Warning>
+
+<Warning title="Assuming the ideal joint error is observable">
+Only two of the three domain adaptation terms can be measured without target labels. Small $\hat d$ and small source error require a hypothesis that works in both domains to imply low target error. Representation alignment can increase $\lambda^*$ while decreasing $\hat d$, as in Zhao et al. Measuring $\lambda^*$ requires target labels.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="insesgadez-ponderado" title="Unbiasedness of weighted risk" difficulty={1} statement="Under covariate shift, suppose $p_S(x) > 0$ whenever $p_T(x) > 0$, and let $w = p_T/p_S$. For any fixed $h$ with finite $R_T(h)$, $\E_S[w(X)\,\ell(h(X), Y)] = R_T(h)$." setup="Write target risk as the integral $R_T(h) = \int\!\!\int \ell(h(x), y)\,p_T(x, y)\dd y\dd x$." steps={[
+  { prompt: "Which factorization of $p_T(x, y)$ should you use?", options: [String.raw`$p_T(x, y) = p_S(x)\,p_T(y \given x)$ because the labels change.`, String.raw`$p_T(x, y) = p_T(x)\,p_S(y \given x)$ by the covariate-shift assumption.`, String.raw`$p_T(x, y) = p_T(y)\,p_S(x \given y)$ because $p(x \given y)$ is stable.`], answer: 1, optionNotes: [String.raw`Under covariate shift the marginal $p(x)$ changes and the conditional $p(y \given x)$ stays fixed.`, String.raw`Correct. The inner integral $\int \ell(h(x), y)\,p_S(y \given x)\dd y$ now uses only source quantities.`, String.raw`That is the label-shift assumption. It is incompatible with covariate shift except in degenerate cases.`] },
+  { prompt: String.raw`You have $R_T(h) = \int p_T(x)\left[\int \ell\,p_S(y \given x)\dd y\right]\dd x$. How do you rewrite it as a source expectation?`, options: [String.raw`Use $p_T(x) = \frac{p_T(x)}{p_S(x)}\,p_S(x)$ where $p_S(x) > 0$. Support inclusion ensures $p_T(x) = 0$ elsewhere, so those points contribute zero.`, String.raw`Write $p_T(x) = \frac{p_T(x)}{p_S(x)}\,p_S(x)$. The identity holds for every $x$.`, String.raw`Use $p_T(x) \le \sup_x w(x)\,p_S(x)$ to get an inequality.`], answer: 0, optionNotes: [String.raw`Correct. This uses $P_T^X \ll P_S^X$. Without it the region with $p_S = 0 < p_T$ would be omitted, leaving $\E_T[\ell\,\ind[p_S(X) > 0]]$.`, String.raw`Where $p_S(x) = 0$, the quotient is undefined. This step requires support inclusion.`, String.raw`That gives a bound and needs bounded weights, which are beyond the assumptions.`] },
+  { prompt: String.raw`You obtain $\int p_S(x)\,w(x)\left[\int \ell(h(x), y)\,p_S(y \given x)\dd y\right]\dd x$. What is it?`, options: [String.raw`$\E_S[w(X)]\,\E_S[\ell(h(X), Y)]$, the product of expectations.`, String.raw`$\E_T[w(X)\,\ell(h(X), Y)]$.`, String.raw`$\E_S[w(X)\,\ell(h(X), Y)]$, because $p_S(x)\,p_S(y \given x) = p_S(x, y)$.`], answer: 2, optionNotes: [String.raw`That would require independence of $w(X)$ and $\ell(h(X), Y)$. Both depend on $X$.`, String.raw`The remaining density is the source density. $\E_T[w\ell]$ equals a different quantity, $\E_S[w^2\ell]$.`, String.raw`Correct. The integrand is $w(x)\ell(h(x), y)$ and the source joint density determines the expectation.`] },
+  { prompt: String.raw`What does this imply for $\hat R_w(h) = \frac1n\sum_i w(x_i)\ell(h(x_i), y_i)$?`, options: [String.raw`It is unbiased only when $w$ is bounded.`, String.raw`Linearity gives $\E[\hat R_w(h)] = R_T(h)$ for fixed $h$. The weighted risk of the sample-dependent minimizer $\hat h_w$ is biased.`, String.raw`It also gives $\E[\hat R_w(\hat h_w)] = R_T(\hat h_w)$ because the identity holds for every $h$.`], answer: 1, optionNotes: [String.raw`Existence of the expectation suffices, and $\E_S[w\ell] = R_T(h)$ is finite. Bounded $w$ matters for variance.`, String.raw`Correct. This is the distinction between empirical risk of a fixed $h$ and empirical risk of the ERM’s output.`, String.raw`The identity holds for $h$ fixed before observing the sample. $\hat h_w$ is selected to minimize $\hat R_w$, making its reported training risk downward biased.`] }
+]} conclusion="Thus $\E_S[w\ell] = R_T(h)$ and $\hat R_w(h)$ estimates target risk without bias. In measure-theoretic terms, $w = \dd P_T^X/\dd P_S^X$ exists by Radon–Nikodym because $P_T^X \ll P_S^X$. The equality applies $\int \varphi\,\dd P_T^X = \int \varphi\,w\,\dd P_S^X$ to $\varphi(x) = \E_S[\ell(h(x), Y) \given X = x]$." />
+
+<ProofExercise id="cota-ben-david" title="The Ben-David bound, step by step" difficulty={2} statement="For every $h \in \Hyp$, $\epsilon_T(h) \le \epsilon_S(h) + \frac12 d_{\Hyp\Delta\Hyp}(D_S, D_T) + \lambda^*$, where $\lambda^* = \epsilon_S(h^*) + \epsilon_T(h^*)$ and $h^*$ is the ideal joint hypothesis." setup="Use the disagreement triangle inequality $\epsilon_D(f_1, f_2) \le \epsilon_D(f_1, f_3) + \epsilon_D(f_3, f_2)$ for arbitrary functions and Lemma 3: $\abs{\epsilon_S(h, h') - \epsilon_T(h, h')} \le \frac12 d_{\Hyp\Delta\Hyp}$ for $h, h' \in \Hyp$." steps={[
+  { prompt: String.raw`What is the first step?`, options: [String.raw`$\epsilon_T(h) \le \epsilon_S(h) + \epsilon_T(h^*)$ because $h^*$ performs well on the target.`, String.raw`$\epsilon_T(h) = \epsilon_S(h) + (\epsilon_T(h) - \epsilon_S(h))$, and bound the difference by $\frac12 d_{\Hyp\Delta\Hyp}$.`, String.raw`$\epsilon_T(h) \le \epsilon_T(h^*) + \epsilon_T(h, h^*)$ by the triangle inequality through $h^*$.`], answer: 2, optionNotes: [String.raw`This compares errors from different domains without relating them.`, String.raw`$\epsilon_T(h) - \epsilon_S(h)$ compares $h$ with distinct labeling functions $f_T$ and $f_S$ outside $\Hyp$. Lemma 3 bounds changes in disagreement between hypotheses in $\Hyp$.`, String.raw`Correct. $\epsilon_T(h, f_T) \le \epsilon_T(h^*, f_T) + \epsilon_T(h, h^*)$. The new term is disagreement between hypotheses in $\Hyp$, so Lemma 3 controls its change across domains.`] },
+  { prompt: String.raw`How can you bound $\epsilon_T(h, h^*)$ without knowing $h^*$ on the target?`, options: [String.raw`$\epsilon_T(h, h^*) \le \epsilon_S(h, h^*) + \abs{\epsilon_T(h, h^*) - \epsilon_S(h, h^*)} \le \epsilon_S(h, h^*) + \frac12 d_{\Hyp\Delta\Hyp}$.`, String.raw`$\epsilon_T(h, h^*) \le \epsilon_S(h, h^*) + \frac12 d_{\Hyp}(D_S, D_T)$, using divergence for the hypothesis class itself.`, String.raw`Use $\epsilon_T(h, h^*) \le \epsilon_T(h) + \epsilon_T(h^*)$ and continue.`], answer: 0, optionNotes: [String.raw`Correct. Apply Lemma 3 to $(h, h^*)$. This is the only step introducing divergence.`, String.raw`The set $\{h \neq h^*\}$ is generally outside $\Hyp$. For half-spaces it can be a double wedge. Therefore $d_{\Hyp}$ need not control the change and the proof uses $\Hyp\Delta\Hyp$.`, String.raw`The inequality holds, but it puts $\epsilon_T(h)$ back on the right, making the proof circular.`] },
+  { prompt: String.raw`What do you do with the remaining $\epsilon_S(h, h^*)$?`, options: [String.raw`$\epsilon_S(h, h^*) = \epsilon_S(h) + \epsilon_S(h^*)$, since the errors of the classifiers add.`, String.raw`$\epsilon_S(h, h^*) \le \epsilon_S(h) + \epsilon_S(h^*)$ by the triangle inequality through $f_S$.`, String.raw`$\epsilon_S(h, h^*) \le \epsilon_S(h) - \epsilon_S(h^*)$ because $h^*$ is better than $h$.`], answer: 1, optionNotes: [String.raw`Equality requires the classifiers never to err together. Their joint errors count toward individual error but produce agreement.`, String.raw`Correct. $\epsilon_S(h, h^*) \le \epsilon_S(h, f_S) + \epsilon_S(f_S, h^*)$.`, String.raw`$h^*$ minimizes joint error and need not beat $h$ on the source. The triangle inequality gives a sum.`] },
+  { prompt: "How do the pieces combine?", options: [String.raw`$\epsilon_T(h) \le \epsilon_S(h) + \frac12 d_{\Hyp\Delta\Hyp} + \epsilon_T(h^*)$.`, String.raw`$\epsilon_T(h) \le \epsilon_S(h) + \frac12 d_{\Hyp\Delta\Hyp} + \frac12\lambda^*$ because $\lambda^*$ sums two errors.`, String.raw`$\epsilon_T(h) \le \epsilon_T(h^*) + \epsilon_S(h) + \epsilon_S(h^*) + \frac12 d_{\Hyp\Delta\Hyp} = \epsilon_S(h) + \frac12 d_{\Hyp\Delta\Hyp} + \lambda^*$.`], answer: 2, optionNotes: [String.raw`Include $\epsilon_S(h^*)$ from the third step.`, String.raw`There is no factor $\frac12$ on $\lambda^*$. The proof adds all of $\epsilon_T(h^*)$ from step one and all of $\epsilon_S(h^*)$ from step three.`, String.raw`Correct. The two errors of $h^*$ combine to give $\lambda^*$.`] }
+]} conclusion="Thus $\epsilon_T(h) \le \epsilon_S(h) + \frac12 d_{\Hyp\Delta\Hyp}(D_S, D_T) + \lambda^*$. The proof needs disagreements from $\Hyp\Delta\Hyp$ beyond the sets in $\Hyp$. The term $\lambda^*$ accounts for how well one hypothesis can approximate both $f_S$ and $f_T$. The triangle inequality holds for 0–1 loss. Other losses can change the form of $\lambda^*$." />
+
+<NumericExercise id="neff-gaussiano" title="Effective points after a mean shift" difficulty={1} question="Source $N(0, 1)$, target $N(2, 1)$, and $n = 10\,000$ source examples. Given $\E_S[w^2] = e^{\mu^2}$, what is effective sample size $n e^{-\mu^2}$? Round to the nearest integer." answer={183} rtol={0.004} hints={[String.raw`Here $\mu = 2$, so $\E_S[w^2] = e^4$.`]} solution="$n_{\text{eff}} \approx n/\E_S[w^2] = 10\,000\,e^{-4} = 10\,000 \times 0.0183 \approx 183$. Weighting leaves the equivalent of 183 out of ten thousand observations, under 2%. In the lab, empirical Kish $n_{\text{eff}}$ can overestimate this prediction." commonMistakes={{ "1353": String.raw`You used $e^{-2}$, corresponding to $e^{-\mu}$ or $e^{-\mu^2/2}$. The second moment is $e^{\mu^2} = e^4$.`, "3": String.raw`You used $\E_S[w^2] = e^{2\mu^2}$. Since $w^2 = e^{2\mu x - \mu^2}$ and $\E[e^{2\mu X}] = e^{2\mu^2}$, we get $\E_S[w^2] = e^{2\mu^2 - \mu^2} = e^{\mu^2}$.`, "9817": "That is the effective loss of examples. The question asks how many remain." }} />
+
+<NumericExercise id="neff-anchura" title="A narrower source" difficulty={2} question="Source $N(0, s^2)$ with $s = 0.75$, target $N(0, 1)$, and $n = 10\,000$. What is effective sample size $n/\E_S[w^2]$? Round to the nearest integer." answer={6285} rtol={0.002} hints={[String.raw`$w(x) = s\,e^{-x^2/2 + x^2/(2s^2)}$ and $\E[e^{tX^2}] = (1 - 2ts^2)^{-1/2}$ for $X \sim N(0, s^2)$.`, String.raw`With $t = 1/s^2 - 1$ you obtain $\E_S[w^2] = s^2/\sqrt{2s^2 - 1}$.`]} solution="$\E_S[w^2] = s^2\,\E[e^{(1/s^2 - 1)X^2}] = s^2(1 - 2(1/s^2 - 1)s^2)^{-1/2} = s^2/\sqrt{2s^2 - 1}$. At $s^2 = 0.5625$, $2s^2 - 1 = 0.125$, $\sqrt{0.125} = 0.3536$, and $\E_S[w^2] = 1.591$. Thus $n_{\text{eff}} \approx 10\,000/1.591 \approx 6285$. This is near the infinite-variance boundary: with $s^2 \le 1/2$ the second moment is infinite. The function $s^2/\sqrt{2s^2 - 1}$ diverges as $s^2$ approaches $1/2$." commonMistakes={{ "5625": String.raw`You multiplied $n$ by $s^2$. The effective size is $n\sqrt{2s^2 - 1}/s^2$.`, "2222": String.raw`You used $\E_S[w^2] = s^2/(2s^2 - 1)$. The square root comes from $\E[e^{tX^2}] = (1 - 2ts^2)^{-1/2}$.`, "3536": String.raw`You found $n\sqrt{2s^2 - 1}$. Divide by $s^2$.` }} />
+
+<Quiz id="hipotesis-bbse" title="What BBSE requires" difficulty={2} question="Which assumptions let BBSE identify target class proportions using a fixed classifier $f$?" options={[String.raw`$p(y \given x)$ agrees in both domains, and $f$ is calibrated.`, String.raw`Source and target input supports are disjoint, so a domain classifier separates them.`, String.raw`$p(x \given y)$ agrees in both domains, every target class appears in the source, and the joint confusion matrix of $f$ is invertible.`, String.raw`A few target labels are available to estimate the target confusion matrix.`]} answer={2} optionNotes={[String.raw`That is the covariate-shift condition, which generally conflicts with label shift. BBSE uses decisions of $f$ without calibration. EM uses calibrated probabilities.`, String.raw`With disjoint supports, even $p(x \given y)$ cannot agree across domains. BBSE uses the classifier for the prediction task.`, String.raw`Correct. These are Lipton et al.’s (A.1), (A.2) and (A.3). The first preserves $p(\hat y \given y)$, and the third makes $\vb{\mu} = \mat{C}\vb{w}$ uniquely solvable.`, String.raw`Estimate the matrix from **source** validation labels. Because $p(\hat y \given y)$ stays fixed across domains, target labels are unnecessary.`]} explanation="Invertibility requires linearly independent confusion patterns across classes. The error bound scales as $1/\sigma_{\min}^2$, so confusing two classes can make estimates noisy." />
+
+<Quiz id="diagnostico-tipo" title="What changed?" difficulty={2} question="An X-ray pneumonia classifier trains at a general hospital and is deployed in another hospital’s emergency department during a flu outbreak. Equipment and acquisition protocol match, and pneumonia prevalence is three times as high. Which shift is most plausible in this scenario, and what correction follows under that assumption?" options={[String.raw`Covariate shift because emergency department images differ. Reweight with a domain classifier.`, String.raw`Concept shift because the outbreak changes the meaning of each image. New labels are needed.`, String.raw`No shift because the classifier and equipment are the same. Accuracy is preserved.`, String.raw`Label shift. Disease produces the image and the same acquisition protocol suggests stable $p(x \given y)$. Estimate prevalence with BBSE or EM and update posteriors.`]} answer={3} optionNotes={[String.raw`The input marginal $p(x)$ does change through the higher pneumonia prevalence. This shift also changes $p(y \given x)$. Reweighting with $x$ retains source $p(y \given x)$ and would miss the needed posterior correction.`, String.raw`The scenario gives no direct evidence of a change in the disease-to-image mechanism. The prevalence change provides a simpler explanation.`, String.raw`Overall accuracy depends on class mix whenever class-conditional errors differ. Bayes thresholds can change even with a good source model.`, String.raw`Correct. This is the anticausal setup used to motivate (A.1): disease causes findings. A change in equipment could also change $p(x \given y)$ and would require reassessing the assumption.`]} explanation="In this example disease produces the image and prevalence differs. These facts point to label shift, for which posterior correction can reuse a classifier." />
+
+<NumericExercise id="cota-proxy" title="Computing the bound with a discriminator" difficulty={2} question="Classifier $h$ has source error 0.05. The best domain discriminator in $\Hyp\Delta\Hyp$ has balanced error 0.15 on held-out data, and a small labeled target sample suggests $\lambda^* \approx 0.10$. Ignoring finite-sample terms, what is the Ben-David et al. bound for $\epsilon_T(h)$?" answer={0.85} rtol={1e-6} hints={[String.raw`The proxy distance is $\hat d = 2(1 - 2\epsilon)$.`, String.raw`The bound uses $\frac12\hat d$.`]} solution="$\hat d = 2(1 - 2 \times 0.15) = 1.4$, so $\frac12\hat d = 0.7$, and the bound is $0.05 + 0.7 + 0.10 = 0.85$. A discriminator with 85% accuracy can already make this bound nearly vacuous. Divergence ranges over the worst pair, whereas the proof uses the particular pair $(h, h^*)$." commonMistakes={{ "1.55": String.raw`You added all of $\hat d$. The bound uses $\frac12\hat d$.`, "0.3": String.raw`You used discriminator error, or $\frac12 \cdot 2\epsilon$, in place of half the distance. Distance increases as error decreases: $\hat d = 2(1 - 2\epsilon)$.`, "0.75": String.raw`Include $\lambda^*$.` }} />
+
+<Quiz id="discriminador-ciego" title="A discriminator near chance" difficulty={2} question="You train linear logistic regression to distinguish 20,000 source and 20,000 target inputs. Held-out accuracy is 50.3%. What can you conclude?" options={[String.raw`$P_S^X = P_T^X$ and no correction is needed.`, String.raw`This discriminator finds little separation. Changes in scale or multimodality could still be present, so try a richer discriminator.`, String.raw`$d_{\Hyp\Delta\Hyp}$ is nearly zero for half-spaces, so the Ben-David et al. bound guarantees target error is at most source error plus $\lambda^*$.`, String.raw`Concept shift is occurring because covariate shift would have been detected.`]} answer={1} optionNotes={[String.raw`In the lab, linear logistic regression misses a difference between $N(\vb{0}, \mat{I})$ and $N(\vb{0}, 9\mat{I})$, whose total variation in this convention is 1.35. Chance accuracy can reflect limited discriminator capacity.`, String.raw`Correct. A linear discriminator fitted with logistic loss gives at best a lower bound on $d_{\Hyp}$, which is itself below $d_{\Hyp\Delta\Hyp}$ and total variation.`, String.raw`For half-spaces, $\Hyp\Delta\Hyp$ includes double wedges that separate distributions a single line cannot. Small linear discrepancy cannot upper-bound that of $\Hyp\Delta\Hyp$.`, String.raw`Concept shift can keep $P(x)$ fixed, so it is compatible with the result. A covariate shift invisible to a half-space also fits. The experiment does not distinguish them.`]} explanation="A discriminator can only detect differences its class can express. Use sufficient capacity and held-out evaluation. The resulting proxy still gives lower-bound evidence of divergence." />
+
+<NumericExercise id="cota-zhao" title="The lower bound under alignment" difficulty={3} question="The positive class is 50% in the source and 10% in the target. If representation $z$ has identical marginals, what is Zhao et al.’s lower bound on $\epsilon_S + \epsilon_T$? Use base-2 logarithms and give four decimal places." answer={0.0734} rtol={0.003} hints={[String.raw`With $d_{JS}(P_S^Z, P_T^Z) = 0$, the bound is $\frac12 d_{JS}(P_S^Y, P_T^Y)^2 = \frac12 D_{JS}(\text{Bern}(0.5) \,\|\, \text{Bern}(0.1))$.`, String.raw`$D_{JS}(P \,\|\, Q) = \frac12\KL(P \,\|\, M) + \frac12\KL(Q \,\|\, M)$ with $M = (P + Q)/2 = \text{Bern}(0.3)$.`]} solution="$M = \text{Bern}(0.3)$. Then $\KL(\text{Bern}(0.5) \,\|\, M) = 0.5\log_2(0.5/0.7) + 0.5\log_2(0.5/0.3) = -0.2427 + 0.3685 = 0.1258$ and $\KL(\text{Bern}(0.1) \,\|\, M) = 0.9\log_2(0.9/0.7) + 0.1\log_2(0.1/0.3) = 0.3263 - 0.1585 = 0.1678$. Thus $D_{JS} = (0.1258 + 0.1678)/2 = 0.1468$ and the bound is $0.1468/2 = 0.0734$. The bound can be loose. At $q = 0.1$ the transport-aligned representation in the widget yields $\epsilon_S + \epsilon_T \approx 0.51$." commonMistakes={{ "0.1468": String.raw`That is $D_{JS}$. The bound includes $\frac12$.`, "0.0509": "You used natural logarithms. Base 2 gives Jensen–Shannon divergence in the range 0 to 1 used in the theorem.", "0.1916": String.raw`You computed $\frac12 d_{JS}$ without squaring. Here $d_{JS} = \sqrt{D_{JS}} = 0.383$, and the bound is $\frac12 d_{JS}^2$.` }} />
+
+<Quiz id="alinear-o-no" title="When can alignment hurt?" difficulty={3} question="You train extractor $g$ with an adversarial term to match the source and target marginals of $z = g(x)$. When is this most likely to increase target error?" options={[String.raw`Source and target class proportions differ substantially.`, String.raw`$p(y \given x)$ is the same in both domains.`, String.raw`The input marginals $p(x)$ are already nearly equal.`, String.raw`The classifier class over $z$ is very expressive.`]} answer={0} optionNotes={[String.raw`Correct. With $P_S^Y \neq P_T^Y$ and $d_{JS}(P_S^Z, P_T^Z) = 0$, Zhao et al. give $\epsilon_S + \epsilon_T \ge \frac12 D_{JS}(P_S^Y, P_T^Y)$. Alignment can put target mass from one class in a region of $z$ associated with another class in the source.`, String.raw`If $p(y \given x)$ is stable and class proportions are nearly equal, the lower bound can be small. The obstruction is $P_S^Y \neq P_T^Y$, regardless of whether $p(y \given x)$ is stable.`, String.raw`Matching nearly equal marginals may change little. Label conditionals still matter.`, String.raw`Expressiveness cannot fix information lost by alignment. In the counterexample every $h$ over $z$ has $\epsilon_S + \epsilon_T = 1$.`]} explanation="Matching marginal representations can hurt when class proportions differ. Under label shift, use stable class-conditionals $p(z \given y)$ or correct the priors." />
+
+<CodeExercise id="bbse-weights" title="BBSE weights" difficulty={2} prompt="Implement `bbse_weights(confusion_source, pred_dist_target)`. Input `confusion_source` is the $K\times K$ joint source confusion matrix with `C[i, j] = P_S(ŷ = i, y = j)`, and `pred_dist_target` is a length-$K$ vector with entries `P_T(ŷ = i)`. Return the length-$K$ array `w` from $\mat{C}\vb{w} = \vb{\mu}$ with negative components clipped at 0. For a singular or ill-conditioned matrix, for example when the classifier never predicts a class, return the clipped minimum-norm least-squares solution without raising an error." starter={`import numpy as np
+
+def bbse_weights(confusion_source, pred_dist_target):
+    """Pesos w_y = q_y / p_y del cambio de etiquetas, no negativos."""
+    C = np.asarray(confusion_source, dtype=float)
+    mu = np.asarray(pred_dist_target, dtype=float)
+    # tu código: resolver C w = mu de forma robusta y recortar los negativos
+    return np.ones(len(mu))`} tests={`import numpy as np
+
+def _C(Ccond, p):
+    return np.asarray(Ccond, float) * np.asarray(p, float)[None, :]
+
+def test_exacto():
+    "Recupera los pesos exactos en un caso bien condicionado"
+    p = np.array([0.5, 0.3, 0.2])
+    C = _C([[0.8, 0.1, 0.1], [0.1, 0.7, 0.2], [0.1, 0.2, 0.7]], p)
+    w = np.array([0.4, 1.0, 2.5])
+    out = bbse_weights(C, C @ w)
+    assert np.shape(out) == (3,), f"esperaba forma (3,), obtuve {np.shape(out)}"
+    assert np.allclose(out, w, atol=1e-10), f"esperaba {w}, obtuve {out}"
+
+def test_listas():
+    "Acepta listas de Python y devuelve un array de NumPy"
+    out = bbse_weights([[0.45, 0.05], [0.05, 0.45]], [0.3, 0.7])
+    assert isinstance(out, np.ndarray), "debe devolver un np.ndarray"
+    assert np.allclose(out, [0.5, 1.5]), f"obtuve {out}"
+
+def test_recorte():
+    "Recorta a cero las componentes negativas de la solución"
+    C = np.array([[0.45, 0.05], [0.05, 0.45]])
+    mu = np.array([0.02, 0.98])
+    exacta = np.linalg.solve(C, mu)
+    assert exacta.min() < 0
+    out = bbse_weights(C, mu)
+    assert np.all(out >= 0), f"hay pesos negativos: {out}"
+    assert np.allclose(out, np.clip(exacta, 0, None)), f"esperaba {np.clip(exacta, 0, None)}, obtuve {out}"
+
+def test_singular():
+    "Una matriz singular no lanza errores y la solución explica los datos"
+    p = np.array([0.4, 0.3, 0.3])
+    # el clasificador nunca predice la clase 3 y confunde por igual las clases 2 y 3
+    C = _C([[0.9, 0.2, 0.2], [0.1, 0.8, 0.8], [0.0, 0.0, 0.0]], p)
+    mu = C @ np.array([1.0, 1.0, 1.0])
+    out = bbse_weights(C, mu)
+    assert np.all(np.isfinite(out)), f"pesos no finitos: {out}"
+    assert np.all(out >= 0)
+    assert np.linalg.norm(C @ out - mu) < 1e-9, "la solución no reproduce la distribución de predicciones"
+
+def test_mal_condicionado():
+    "Con una matriz casi singular la solución sigue explicando los datos"
+    p = np.array([0.5, 0.5])
+    C = _C([[0.5 + 1e-9, 0.5], [0.5 - 1e-9, 0.5]], p)
+    mu = C @ np.array([0.8, 1.2])
+    out = bbse_weights(C, mu)
+    assert np.all(np.isfinite(out)) and np.all(out >= 0), f"obtuve {out}"
+    assert np.linalg.norm(C @ out - mu) < 1e-8`} solution={`import numpy as np
+
+def bbse_weights(confusion_source, pred_dist_target):
+    """Pesos w_y = q_y / p_y del cambio de etiquetas, no negativos."""
+    C = np.asarray(confusion_source, dtype=float)
+    mu = np.asarray(pred_dist_target, dtype=float)
+    w = np.linalg.lstsq(C, mu, rcond=None)[0]   # norma mínima si C es singular
+    return np.clip(w, 0, None)`} hints={["`np.linalg.solve` raises on singular matrices. `np.linalg.lstsq` handles them.", "`np.clip(w, 0, None)` clips values below zero."]} />
+
+## Summary
+
+<KeyIdea>Adaptation requires assumptions about what changed. Under covariate shift, weighting by $w = p_T/p_S$ is unbiased and can help a misspecified model, with variance cost $e^{D_2(P_T \| P_S)}$. Under label shift, solve $\vb{\mu} = \mat{C}\vb{w}$ or use EM to estimate target proportions and update posteriors. The Ben-David et al. bound combines measurable divergence with joint error $\lambda^*$, which unlabeled target inputs do not identify. Matching representations can hurt when class proportions differ.</KeyIdea>
+
+- Factor the joint distribution as $p(x)p(y \given x)$ or $p(y)p(x \given y)$. Covariate shift preserves the first factorization’s conditional, label shift the second’s. They cannot both hold under nontrivial shifts except in degenerate cases. Causal direction informs the assumption.
+- Importance weighting is unbiased if $P_T^X \ll P_S^X$. A domain classifier estimates the ratio $w = (n/m)e^{\text{logit}}$. Shimodaira’s analysis shows when a well-specified model needs no weighting.
+- $\E_S[w^2] = e^{D_2}$ and $n_{\text{eff}} \approx n e^{-D_2}$. For $N(0, 1) \to N(\mu, 1)$, $n e^{-\mu^2}$. Cortes, Mansour and Mohri’s bounds depend on $d_2$. With $d_2 = \infty$, support overlap can still leave unbounded variance. Kish’s diagnostic can be optimistic, and clipping trades variance for bias.
+- Under label shift, $P_T(y \given x) \propto w_y P_S(y \given x)$. BBSE solves $\hat{\vb{w}} = \hat{\mat{C}}^{-1}\hat{\vb{\mu}}$ with a classifier whose confusion matrix is invertible (error $\propto 1/\sigma_{\min}^2$). Maximum-likelihood EM requires calibration.
+- $\epsilon_T(h) \le \epsilon_S(h) + \frac12 d_{\Hyp\Delta\Hyp} + \lambda^*$. A domain discriminator estimates divergence ($\hat d = 2(1 - 2\epsilon)$). A linear discriminator can underestimate it, and $\lambda^*$ requires target labels.
+- Zhao et al. show that with different label marginals, perfect alignment forces $\epsilon_S + \epsilon_T \ge \frac12 D_{JS}(P_S^Y, P_T^Y)$. Ben-David et al. show that with unlabeled targets, both small divergence and small $\lambda^*$ matter.

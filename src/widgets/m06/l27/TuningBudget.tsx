@@ -145,7 +145,11 @@ function curveFor(m: Method, space: SpaceId, noise: number, seed: number): Curve
 
 type View = 'true' | 'bias';
 
-export default function TuningBudget() {
+export default function TuningBudget({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const methodName = (m: Method) => en ? ({ sgd: 'SGD with momentum', adam: 'Adam', x: 'Method X' } as const)[m] : NAMES[m];
+  const spaceLabels: Record<SpaceId, string> = { wide: 'Wide', narrow: 'Narrow', paper: 'As in the paper', defaults: 'Default baselines' };
+  const spaceNotes: Record<SpaceId, string> = { wide: 'The same wide space for all methods. With few trials the method with the widest valley wins; with many, the one with the best optimum.', narrow: 'Narrow, well-centered spaces for all: method differences appear quickly, but Adam does not explore large ε.', paper: 'The proposed method uses a narrow space already known to its author, while baselines use a wide space: with the same K the comparison favors X.', defaults: 'Baselines use defaults (one configuration) while the proposed method is tuned: the most common trap.' };
   const [space, setSpace] = useState<SpaceId>('wide');
   const [kIdx, setKIdx] = useState(4);
   const [noise, setNoise] = useState(0.004);
@@ -169,14 +173,14 @@ export default function TuningBudget() {
     ? []
     : view === 'true'
       ? methods.map((m) => ({
-          name: NAMES[m],
+          name: methodName(m),
           color: COLORS[m],
           points: KS.map((k, i) => [k, cl(curves[m].mean[i])] as [number, number]),
           band: bands ? KS.map((k, i) => [k, cl(curves[m].lo[i]), cl(curves[m].hi[i])] as [number, number, number]) : undefined,
         }))
       : methods.flatMap((m) => [
-          { name: `${NAMES[m]}: observado`, color: COLORS[m], dashed: true, points: KS.map((k, i) => [k, cl(curves[m].observed[i])] as [number, number]) },
-          { name: `${NAMES[m]}: reevaluado`, color: COLORS[m], points: KS.map((k, i) => [k, cl(curves[m].reeval[i])] as [number, number]) },
+          { name: (en ? `${methodName(m)}: observed` : `${NAMES[m]}: observado`), color: COLORS[m], dashed: true, points: KS.map((k, i) => [k, cl(curves[m].observed[i])] as [number, number]) },
+          { name: (en ? `${methodName(m)}: reevaluated` : `${NAMES[m]}: reevaluado`), color: COLORS[m], points: KS.map((k, i) => [k, cl(curves[m].reeval[i])] as [number, number]) },
         ]);
 
   const at = (m: Method) => (curves ? curves[m].mean[kIdx] : NaN);
@@ -192,20 +196,21 @@ export default function TuningBudget() {
     setBands(true);
   };
 
-  let status = SPACES[space].note;
-  if (view === 'bias') status = 'Con muchas pruebas, el mejor valor observado está por debajo de lo que el elegido da con otras semillas: has seleccionado también el ruido. Informa siempre el valor reevaluado.';
+  let status = en ? spaceNotes[space] : SPACES[space].note;
+  if (view === 'bias') status = (en ? "With many trials, the best observed value is below what the selected configuration achieves with other seeds: noise was also selected. Always report the reevaluated value." : 'Con muchas pruebas, el mejor valor observado está por debajo de lo que el elegido da con otras semillas: has seleccionado también el ruido. Informa siempre el valor reevaluado.');
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve el presupuesto $K$ y cambia el espacio de búsqueda: mira cuándo se cruzan las curvas. En «Sesgo del ganador», compara lo observado con lo reevaluado."
+      hint={en ? "Move budget $K$ and change the search space: see when the curves cross. In “Winner’s bias”, compare the observed and reevaluated values." : "Mueve el presupuesto $K$ y cambia el espacio de búsqueda: mira cuándo se cruzan las curvas. En «Sesgo del ganador», compara lo observado con lo reevaluado."}
       controls={
         <>
-          <Segmented<SpaceId> label="Espacio de búsqueda" value={space} onChange={setSpace} options={(Object.keys(SPACES) as SpaceId[]).map((s) => ({ value: s, label: SPACES[s].label }))} />
-          <Slider label="Pruebas por método $K$" value={kIdx} min={0} max={KS.length - 1} step={1} onChange={setKIdx} format={(i) => String(KS[i])} />
-          <Slider label="Ruido entre semillas (desviación típica)" value={noise} min={0} max={0.015} step={0.0005} onChange={setNoise} format={(v) => num(v, 4)} />
-          <Segmented<View> label="Qué se muestra" value={view} onChange={setView} options={[{ value: 'true', label: 'Mejor de K' }, { value: 'bias', label: 'Sesgo del ganador' }]} />
-          {view === 'true' && <Toggle label="Banda del 25 al 75 %" checked={bands} onChange={setBands} />}
+          <Segmented<SpaceId> label={en ? "Search space" : "Espacio de búsqueda"} value={space} onChange={setSpace} options={(Object.keys(SPACES) as SpaceId[]).map((s) => ({ value: s, label: en ? spaceLabels[s] : SPACES[s].label }))} />
+          <Slider label={en ? "Trials per method $K$" : "Pruebas por método $K$"} value={kIdx} min={0} max={KS.length - 1} step={1} onChange={setKIdx} format={(i) => String(KS[i])} />
+          <Slider label={en ? "Seed noise (standard deviation)" : "Ruido entre semillas (desviación típica)"} value={noise} min={0} max={0.015} step={0.0005} onChange={setNoise} format={(v) => num(v, 4)} />
+          <Segmented<View> label={en ? "Display" : "Qué se muestra"} value={view} onChange={setView} options={[{ value: 'true', label: (en ? "Best of K" : 'Mejor de K') }, { value: 'bias', label: (en ? "Winner’s bias" : 'Sesgo del ganador') }]} />
+          {view === 'true' && <Toggle label={en ? "25–75% band" : "Banda del 25 al 75 %"} checked={bands} onChange={setBands} />}
         </>
       }
       readouts={
@@ -213,14 +218,14 @@ export default function TuningBudget() {
           {methods.map((m) => (
             <Readout
               key={m}
-              label={`${NAMES[m]}: mejor de ${K}`}
+              label={(en ? `${methodName(m)}: best of ${K}` : `${NAMES[m]}: mejor de ${K}`)}
               value={curves ? (view === 'true' ? num(at(m), 4) : `${num(curves[m].observed[kIdx], 4)} → ${num(curves[m].reeval[kIdx], 4)}`) : '…'}
               color={COLORS[m]}
               emphasis={ranking[0] === m}
             />
           ))}
-          <Readout label="De mejor a peor con este $K$" value={curves ? ranking.map((m) => (m === 'sgd' ? 'SGD' : m === 'adam' ? 'Adam' : 'X')).join(', ') : '…'} />
-          <Readout label="X supera a Adam desde" value={cross === undefined ? 'nunca (K ≤ 256)' : `K = ${cross}`} />
+          <Readout label={en ? "Best to worst at this $K$" : "De mejor a peor con este $K$"} value={curves ? ranking.map((m) => (m === 'sgd' ? 'SGD' : m === 'adam' ? 'Adam' : 'X')).join(', ') : '…'} />
+          <Readout label={en ? "X overtakes Adam from" : "X supera a Adam desde"} value={cross === undefined ? (en ? "never (K ≤ 256)" : 'nunca (K ≤ 256)') : `K = ${cross}`} />
           <Callout tone={space === 'paper' || space === 'defaults' ? 'warn' : 'info'}>
             <RichText text={status} />
           </Callout>
@@ -229,10 +234,10 @@ export default function TuningBudget() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-          <RichText text={view === 'true' ? 'Pérdida de validación esperada del mejor de $K$ pruebas aleatorias (menos es mejor)' : 'Discontinua: valor observado del elegido; continua: el mismo elegido, reevaluado'} />
+          <RichText text={view === 'true' ? (en ? "Expected validation loss of the best of $K$ random trials (lower is better)" : 'Pérdida de validación esperada del mejor de $K$ pruebas aleatorias (menos es mejor)') : (en ? "Dashed: observed value of the selected configuration; solid: the same selection, reevaluated" : 'Discontinua: valor observado del elegido; continua: el mismo elegido, reevaluado')} />
         </div>
         {curves ? (
-          <LineChart height={320} series={series} marker={K} endDots={false} x={{ label: 'pruebas por método K', log: true, domain: [1, 256] }} y={{ domain: [0.27, YTOP], label: 'pérdida' }} />
+          <LineChart height={320} series={series} marker={K} endDots={false} x={{ label: (en ? "trials per method K" : 'pruebas por método K'), log: true, domain: [1, 256] }} y={{ domain: [0.27, YTOP], label: (en ? "loss" : 'pérdida') }} />
         ) : (
           <div style={{ height: 340 }} />
         )}

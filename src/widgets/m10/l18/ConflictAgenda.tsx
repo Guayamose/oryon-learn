@@ -37,26 +37,28 @@ const STRATS: { value: Strategy; label: string }[] = [
 
 type Scen = 'triaje' | 'contador';
 
-function keyText(s: Strategy, i: Inst): string {
+function keyText(s: Strategy, i: Inst, en = false): string {
   const rec = `(${[...i.tags].sort((a, b) => b - a).join(',')})`;
   const sp = `esp ${specificity(i.rule)}`;
   switch (s) {
     case 'textual':
-      return 'posición en el fichero';
+      return en ? 'file position' : 'posición en el fichero';
     case 'prioridad':
       return `salience ${i.rule.salience ?? 0}`;
     case 'recencia':
-      return `recencia ${rec}`;
+      return `${en ? 'recency' : 'recencia'} ${rec}`;
     case 'especificidad':
       return sp;
     case 'LEX':
       return `${rec} · ${sp}`;
     case 'MEA':
-      return `1.º CE ${i.tags[0]} · ${rec}`;
+      return `${en ? '1st' : '1.º'} CE ${i.tags[0]} · ${rec}`;
   }
 }
 
-export default function ConflictAgenda() {
+export default function ConflictAgenda({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const strategiesEn: Record<Strategy, string> = { textual: 'File order', prioridad: 'Priority', recencia: 'Recency', especificidad: 'Specificity', LEX: 'LEX', MEA: 'MEA' };
   const [scen, setScen] = useState<Scen>('triaje');
   const [strategy, setStrategy] = useState<Strategy>('LEX');
   const [refraction, setRefraction] = useState(true);
@@ -80,10 +82,10 @@ export default function ConflictAgenda() {
   const outcome = (() => {
     if (scen === 'triaje') {
       const a = run.final.find(([, f]) => f[0] === 'alerta');
-      return a ? `alerta ${a[1][3]}` : '';
+      return a ? `${en ? 'alert' : 'alerta'} ${a[1][3]}` : '';
     }
     const c = run.final.find(([, f]) => f[0] === 'intentos');
-    return c ? `intentos = ${c[1][2]} (hay 2 fallos)` : '';
+    return c ? (en ? `intentos = ${c[1][2]} (there are 2 failures)` : `intentos = ${c[1][2]} (hay 2 fallos)`) : '';
   })();
 
   let msg: { tone: 'info' | 'good' | 'warn'; text: string };
@@ -98,6 +100,11 @@ export default function ConflictAgenda() {
   else if (scen === 'triaje')
     msg = { tone: 'info', text: `Con «${STRATS.find((s) => s.value === strategy)!.label}» la primera regla que toca la alerta decide: ${outcome}. Cambia de estrategia y compara.` };
   else msg = { tone: 'good', text: 'Retirar el fallo al contarlo hace que cada instancia desaparezca tras disparar: termina con la cuenta correcta.' };
+  if (en) {
+    if (run.end === 'límite') msg = { tone: 'warn', text: scen === 'triaje' ? 'Without refraction, the same activation wins every cycle: the system does not terminate (stopped at 12 cycles).' : 'modify retracts the fact and inserts it with a new tag: the instance changes and refraction does not stop it. Infinite loop (stopped at 12 cycles).' };
+    else if (scen === 'triaje') msg = { tone: 'info', text: `With “${strategiesEn[strategy]}”, the first rule to touch the alert decides: ${outcome}. Change strategy and compare.` };
+    else msg = { tone: 'good', text: 'Retracting a failure when counting it removes each instance after firing: the process terminates with the correct count.' };
+  }
 
   const panel = (title: string, children: ReactNode) => (
     <div style={{ minWidth: 0 }}>
@@ -109,6 +116,7 @@ export default function ConflictAgenda() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setScen('triaje');
@@ -116,37 +124,37 @@ export default function ConflictAgenda() {
         setRefraction(true);
         setConsume(false);
       }}
-      hint="Elige una estrategia y avanza ciclo a ciclo: la primera fila de la agenda es la que se dispara. Prueba también sin refracción y el escenario del contador."
+      hint={en ? 'Choose a strategy and advance cycle by cycle: the first agenda row fires. Also try disabling refraction and the counter scenario.' : 'Elige una estrategia y avanza ciclo a ciclo: la primera fila de la agenda es la que se dispara. Prueba también sin refracción y el escenario del contador.'}
       controls={
         <>
           <Segmented
-            label="Escenario"
+            label={en ? 'Scenario' : 'Escenario'}
             value={scen}
             options={[
-              { value: 'triaje', label: 'Triaje: el orden decide' },
-              { value: 'contador', label: 'Contador con modify' },
+              { value: 'triaje', label: en ? 'Triage: order decides' : 'Triaje: el orden decide' },
+              { value: 'contador', label: en ? 'Counter with modify' : 'Contador con modify' },
             ]}
             onChange={(v) => setScen(v)}
           />
-          <Segmented label="Estrategia" value={strategy} options={STRATS} onChange={setStrategy} />
+          <Segmented label={en ? 'Strategy' : 'Estrategia'} value={strategy} options={en ? STRATS.map((s) => ({ ...s, label: strategiesEn[s.value] })) : STRATS} onChange={setStrategy} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-            <Toggle label="Refracción" checked={refraction} onChange={setRefraction} />
-            {scen === 'contador' && <Toggle label="Consumir el fallo (retract)" checked={consume} onChange={setConsume} />}
+            <Toggle label={en ? 'Refraction' : 'Refracción'} checked={refraction} onChange={setRefraction} />
+            {scen === 'contador' && <Toggle label={en ? 'Consume the failure (retract)' : 'Consumir el fallo (retract)'} checked={consume} onChange={setConsume} />}
           </div>
-          <Player stepper={stepper} label={(s) => `ciclo ${Math.min(s, run.cycles.length - 1) + 1} de ${run.cycles.length}${run.end === 'límite' ? ' (límite)' : ''}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'cycle' : 'ciclo'} ${Math.min(s, run.cycles.length - 1) + 1} ${en ? 'of' : 'de'} ${run.cycles.length}${run.end === 'límite' ? (en ? ' (limit)' : ' (límite)') : ''}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Disparos hasta este ciclo" value={firedSoFar.map((c) => c.fired!.rule.name).join(' → ') || 'ninguno'} color={FIRE} emphasis />
-          <Readout label="Resultado al terminar" value={`${outcome} · ${run.end === 'reposo' ? 'agenda vacía' : 'no termina'}`} />
+          <Readout label={en ? 'Firings up to this cycle' : 'Disparos hasta este ciclo'} value={firedSoFar.map((c) => c.fired!.rule.name).join(' → ') || (en ? 'none' : 'ninguno')} color={FIRE} emphasis />
+          <Readout label={en ? 'Final outcome' : 'Resultado al terminar'} value={`${outcome} · ${run.end === 'reposo' ? (en ? 'empty agenda' : 'agenda vacía') : (en ? 'does not terminate' : 'no termina')}`} />
           <Callout tone={msg.tone}>{msg.text}</Callout>
         </>
       }
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 0.8fr) minmax(0, 1fr)', gap: 14 }}>
         {panel(
-          'Reglas',
+          en ? 'Rules' : 'Reglas',
           <div style={{ display: 'grid', gap: 6 }}>
             {rules.map((r) => {
               const on = cyc.fired?.rule.name === r.name;
@@ -167,7 +175,7 @@ export default function ConflictAgenda() {
           </div>,
         )}
         {panel(
-          'Memoria de trabajo',
+          en ? 'Working memory' : 'Memoria de trabajo',
           <div style={mono}>
             {cyc.wm.map(([t, f]) => {
               const gone = cyc.removed.includes(t);
@@ -182,9 +190,9 @@ export default function ConflictAgenda() {
           </div>,
         )}
         {panel(
-          `Agenda (${strategy === 'textual' ? 'orden del fichero' : strategy})`,
+          `Agenda (${strategy === 'textual' ? (en ? 'file order' : 'orden del fichero') : strategy})`,
           <div style={{ display: 'grid', gap: 4 }}>
-            {cyc.agenda.length === 0 && <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>vacía: el sistema se detiene</div>}
+            {cyc.agenda.length === 0 && <div style={{ font: '12px var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'empty: the system stops' : 'vacía: el sistema se detiene'}</div>}
             {cyc.agenda.map((i, n) => (
               <div
                 key={i.key}
@@ -197,12 +205,12 @@ export default function ConflictAgenda() {
                 }}
               >
                 <b style={{ color: n === 0 ? FIRE : 'var(--ink)' }}>{i.rule.name}</b>[{i.tags.join(',')}]
-                <div style={{ font: '10.5px var(--font-sans)', color: KEY }}>{keyText(strategy, i)}</div>
+                <div style={{ font: '10.5px var(--font-sans)', color: KEY }}>{keyText(strategy, i, en)}</div>
               </div>
             ))}
             {cyc.blocked.length > 0 && (
               <div style={{ font: '11px var(--font-sans)', color: 'var(--ink-3)', marginTop: 4 }}>
-                Ya disparadas (refracción): {cyc.blocked.map((i) => `${i.rule.name}[${i.tags.join(',')}]`).join(', ')}
+                {en ? 'Already fired (refraction)' : 'Ya disparadas (refracción)'}: {cyc.blocked.map((i) => `${i.rule.name}[${i.tags.join(',')}]`).join(', ')}
               </div>
             )}
           </div>,

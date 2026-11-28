@@ -1,9 +1,13 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Readout, LineChart, num } from '@/widgets/kit';
 import { sample, risk, erm } from './lib';
 
 /** Contraste entre riesgo poblacional conocido y escalera empírica del umbral. */
-export default function EmpiricalRisk() {
+export default function EmpiricalRisk({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
   const [n, setN] = useState(40);
   const [seed, setSeed] = useState(7);
   const data = useMemo(() => sample(seed, n), [seed, n]);
@@ -15,9 +19,9 @@ export default function EmpiricalRisk() {
     return [[x, value], [positions[i + 1], value]] as [number, number][];
   });
   const curve = Array.from({ length: 101 }, (_, i) => [i / 100, risk(i / 100)] as [number, number]);
-  return <Widget onReset={() => { setN(40); setSeed(7); }} hint="Cambia n y toma otra muestra. La escalera se minimiza en el umbral elegido; compara su valor con el riesgo de esa misma regla."
-    controls={<><Slider label="Tamaño de muestra n" min={10} max={200} step={10} value={n} onChange={setN} /><Button onClick={() => setSeed(s => s + 1)}>Nueva muestra</Button></>}
-    readouts={<><Readout label="Umbral ERM" value={num(chosen.t, 3)} /><Readout label="Riesgo empírico de ERM" value={num(chosen.err, 3)} /><Readout label="Riesgo poblacional de ERM" value={num(risk(chosen.t), 3)} /><Readout label="Brecha de esta muestra" value={num(risk(chosen.t) - chosen.err, 3)} emphasis /></>}>
-    <LineChart height={280} series={[{name:'riesgo poblacional',points:curve,color:'var(--ink-2)'},{name:'riesgo empírico',points:empirical,color:'var(--viz-1)'}]} x={{label:'umbral t',domain:[0,1]}} y={{label:'riesgo 0-1',domain:[0,1]}} />
+  return <Widget locale={locale} onReset={() => { setN(40); setSeed(7); }} hint={tr("Cambia n y toma otra muestra. La escalera se minimiza en el umbral elegido; compara su valor con el riesgo de esa misma regla.", "Change n and draw another sample. The step curve is minimized at the selected threshold; compare its value with that rule's risk.")}
+    controls={<><Slider label={tr("Tamaño de muestra n", "Sample size n")} min={10} max={200} step={10} value={n} onChange={setN} /><Button onClick={() => setSeed(s => s + 1)}>{tr("Nueva muestra", "New sample")}</Button></>}
+    readouts={<><Readout label={tr("Umbral ERM", "ERM threshold")} value={num(chosen.t, 3)} /><Readout label={tr("Riesgo empírico de ERM", "ERM empirical risk")} value={num(chosen.err, 3)} /><Readout label={tr("Riesgo poblacional de ERM", "ERM population risk")} value={num(risk(chosen.t), 3)} /><Readout label={tr("Brecha de esta muestra", "Gap for this sample")} value={num(risk(chosen.t) - chosen.err, 3)} emphasis /></>}>
+    <LineChart height={280} series={[{name:tr("riesgo poblacional", "population risk"),points:curve,color:'var(--ink-2)'},{name:tr("riesgo empírico", "empirical risk"),points:empirical,color:'var(--viz-1)'}]} x={{label:tr("umbral t", "threshold t"),domain:[0,1]}} y={{label:tr("riesgo 0-1", "0-1 risk"),domain:[0,1]}} />
   </Widget>;
 }

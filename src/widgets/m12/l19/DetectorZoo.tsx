@@ -35,6 +35,17 @@ const BLIND: Record<Key, string> = {
   ocsvm: 'Estima el soporte con un núcleo de ancho fijo: es sensible a la escala. Con $\\gamma = 4$ la frontera se pega a cada punto y solo detecta 6 de los 12 atípicos globales; con $\\gamma = 0.1$ la frontera es casi una elipse alrededor de los dos grupos: recupera los 12 globales pero sigue perdiendo uno de los dos locales y la mitad del microgrupo.',
 };
 
+const BLIND_EN: Record<Key, string> = {
+  "maha": "A single mean and ellipse for two groups: anything inside is considered normal even in a low-density gap. The two local outliers beside the dense group lie inside and are missed.",
+  "mcd": "Again a single ellipse: robustness addresses outliers, not two groups of normal points. The two local outliers remain inside and are missed.",
+  "gmm": "With $K = 4$, a component fits the microcluster and assigns it high density: the model learns the anomaly as normal (0 of 6 detected). With $K = 2$ or $3$ it detects these, but barely detects the local outlier.",
+  "kde": "One bandwidth for everything. With $h = 0.3$ it detects local outliers but not the microcluster (its six points give one another density); with $h ≥ 0.6$ the opposite happens. With $h ≤ 0.2$ it flags too many normal points.",
+  "knn": "Absolute distance: with $k ≥ 10$ it detects the six-point microcluster but not local outliers, which are closer to their neighbors than the edge of the sparse group; with $k ≤ 5$ the microcluster sees itself as a normal neighborhood.",
+  "lof": "It compares each point with its neighbors’ density: with $k = 10$ it detects local outliers beside the dense group that distance and ellipse miss, but not the microcluster (its neighbors are equally dense). With $k = 40$ it detects both; with $k = 1$ it is almost useless.",
+  "iforest": "Cuts are axis-parallel: the map resembles intersecting straight bands around the groups. The subsample determines what it sees: with $ψ = 64$ it isolates all six microcluster points, with $ψ = 256$ only three, and with $ψ = 16$ it misses global outliers.",
+  "ocsvm": "It estimates support with a fixed-width kernel and is sensitive to scale. With $γ = 4$ the boundary hugs each point and detects only 6 of 12 global outliers; with $γ = 0.1$ the boundary is almost an ellipse around both groups: it recovers all 12 global outliers but still misses one of two local ones and half of the microcluster."
+};
+
 const XR = [-5, 5] as const;
 const YR = [-3.8, 3.8] as const;
 const NX = 46;
@@ -73,7 +84,8 @@ function fitDetector(key: Key, X: Pt[], p: Params): Detector {
   }
 }
 
-export default function DetectorZoo() {
+export default function DetectorZoo({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [key, setKey] = useState<Key>('lof');
@@ -173,43 +185,43 @@ export default function DetectorZoo() {
         setCont(0.08);
         setShowMap(true);
       }}
-      hint="Cambia de detector y mira qué anomalías se escapan: las del anillo discontinuo no se marcan."
+      hint={en ? "Change the detector and see which anomalies are missed: dashed rings indicate unflagged points." : "Cambia de detector y mira qué anomalías se escapan: las del anillo discontinuo no se marcan."}
       controls={
         <>
-          <Select label="Detector" value={key} options={OPTIONS} onChange={setKey} />
-          {(key === 'knn' || key === 'lof') && <Slider label="Vecinos $k$" value={p.k} min={1} max={40} step={1} onChange={(v) => set({ k: v })} format={(v) => String(v)} />}
-          {key === 'kde' && <Slider label="Ancho de banda $h$" value={p.bw} min={0.08} max={1.2} step={0.01} onChange={(v) => set({ bw: v })} format={(v) => num(v, 2)} />}
-          {key === 'gmm' && <Slider label="Componentes $K$" value={p.comps} min={1} max={6} step={1} onChange={(v) => set({ comps: v })} format={(v) => String(v)} />}
-          {key === 'mcd' && <Slider label="Soporte $h/n$" value={p.hfrac} min={0.5} max={1} step={0.05} onChange={(v) => set({ hfrac: v })} format={(v) => num(v, 2)} />}
-          {key === 'iforest' && <Slider label="Submuestra $\psi$" value={p.psi} min={8} max={256} step={8} onChange={(v) => set({ psi: v })} format={(v) => String(Math.min(v, data.X.length))} />}
+          <Select label="Detector" value={key} options={en ? OPTIONS.map(o => ({ ...o, label: ({ maha: 'Classical Mahalanobis', mcd: 'Robust Mahalanobis (MCD)', gmm: 'Gaussian mixture (GMM)', kde: 'Kernel density (KDE)', knn: 'Distance to k-th neighbor', lof: 'LOF', iforest: 'Isolation Forest', ocsvm: 'One-Class SVM (RBF)' } as Record<Key, string>)[o.value] })) : OPTIONS} onChange={setKey} />
+          {(key === 'knn' || key === 'lof') && <Slider label={en ? "Neighbors $k$" : "Vecinos $k$"} value={p.k} min={1} max={40} step={1} onChange={(v) => set({ k: v })} format={(v) => String(v)} />}
+          {key === 'kde' && <Slider label={en ? "Bandwidth $h$" : "Ancho de banda $h$"} value={p.bw} min={0.08} max={1.2} step={0.01} onChange={(v) => set({ bw: v })} format={(v) => num(v, 2)} />}
+          {key === 'gmm' && <Slider label={en ? "Components $K$" : "Componentes $K$"} value={p.comps} min={1} max={6} step={1} onChange={(v) => set({ comps: v })} format={(v) => String(v)} />}
+          {key === 'mcd' && <Slider label={en ? "Support $h/n$" : "Soporte $h/n$"} value={p.hfrac} min={0.5} max={1} step={0.05} onChange={(v) => set({ hfrac: v })} format={(v) => num(v, 2)} />}
+          {key === 'iforest' && <Slider label={en ? "Subsample $\\psi$" : "Submuestra $\\psi$"} value={p.psi} min={8} max={256} step={8} onChange={(v) => set({ psi: v })} format={(v) => String(Math.min(v, data.X.length))} />}
           {key === 'ocsvm' && (
             <>
-              <Slider label="Fracción de atípicos $\nu$" value={p.nu} min={0.01} max={0.5} step={0.01} onChange={(v) => set({ nu: v })} format={(v) => num(v, 2)} />
-              <Slider label="Anchura del núcleo $\gamma$" value={p.gamma} min={0.05} max={4} step={0.05} onChange={(v) => set({ gamma: v })} format={(v) => num(v, 2)} />
+              <Slider label={en ? "Outlier fraction $\\nu$" : "Fracción de atípicos $\\nu$"} value={p.nu} min={0.01} max={0.5} step={0.01} onChange={(v) => set({ nu: v })} format={(v) => num(v, 2)} />
+              <Slider label={en ? "Kernel width $\\gamma$" : "Anchura del núcleo $\\gamma$"} value={p.gamma} min={0.05} max={4} step={0.05} onChange={(v) => set({ gamma: v })} format={(v) => num(v, 2)} />
             </>
           )}
-          <Slider label="Contaminación asumida (umbral)" value={cont} min={0.01} max={0.3} step={0.01} onChange={setCont} format={(v) => pct(v, 0)} color="var(--viz-8)" />
-          <Toggle label="Mapa de puntuaciones" checked={showMap} onChange={setShowMap} />
+          <Slider label={en ? "Assumed contamination (threshold)" : "Contaminación asumida (umbral)"} value={cont} min={0.01} max={0.3} step={0.01} onChange={setCont} format={(v) => pct(v, 0)} color="var(--viz-8)" />
+          <Toggle label={en ? "Score map" : "Mapa de puntuaciones"} checked={showMap} onChange={setShowMap} />
         </>
       }
       readouts={
         <>
-          <Readout label="Precisión media (PR-AUC)" value={num(res.ap, 3)} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Average precision (PR-AUC)" : "Precisión media (PR-AUC)"} value={num(res.ap, 3)} emphasis color="var(--viz-1)" />
           <Readout label="ROC-AUC" value={num(res.auc, 3)} />
-          <Readout label="Precisión en $k = 20$" value={pct(res.pk, 0)} />
-          <Readout label="Marcados / anomalías reales" value={`${res.nFlag} / 20`} />
-          <Readout label="Globales · locales · microgrupo detectados" value={`${res.glob[0]}/${res.glob[1]} · ${res.loc[0]}/${res.loc[1]} · ${res.micro[0]}/${res.micro[1]}`} />
+          <Readout label={en ? "Precision at $k = 20$" : "Precisión en $k = 20$"} value={pct(res.pk, 0)} />
+          <Readout label={en ? "Flagged / true anomalies" : "Marcados / anomalías reales"} value={`${res.nFlag} / 20`} />
+          <Readout label={en ? "Global · local · microcluster detected" : "Globales · locales · microgrupo detectados"} value={`${res.glob[0]}/${res.glob[1]} · ${res.loc[0]}/${res.loc[1]} · ${res.micro[0]}/${res.micro[1]}`} />
           <Callout tone="info">
-            <RichText text={BLIND[key]} />
+            <RichText text={en ? BLIND_EN[key] : BLIND[key]} />
           </Callout>
         </>
       }
     >
       <div ref={ref}>
         <div style={panelTitle}>
-          <RichText text="260 puntos con 20 anomalías. Fondo: percentil de la puntuación. Línea: umbral." />
+          <RichText text={en ? "260 points with 20 anomalies. Background: score percentile. Line: threshold." : "260 puntos con 20 anomalías. Fondo: percentil de la puntuación. Línea: umbral."} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Puntos del conjunto de datos con el mapa de puntuaciones del detector elegido" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Dataset points and selected detector score map" : "Puntos del conjunto de datos con el mapa de puntuaciones del detector elegido"} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={0} y={0} width={W} height={H} fill="var(--viz-surface)" stroke="var(--viz-grid)" />
           {showMap &&
             Array.from({ length: NY - 1 }, (_, j) =>
@@ -233,20 +245,20 @@ export default function DetectorZoo() {
             );
           })}
           <SvgText x={sx(-1.7)} y={sy(0.2) - 28} anchor="middle" size={10.5}>
-            grupo denso
+            {en ? 'dense group' : 'grupo denso'}
           </SvgText>
           <SvgText x={sx(1.8)} y={sy(0.4) - 52} anchor="middle" size={10.5}>
-            grupo disperso
+            {en ? 'sparse group' : 'grupo disperso'}
           </SvgText>
         </svg>
         <Legend
           items={[
-            { label: 'normales (denso)', color: KIND_COLOR.denso, kind: 'dot' },
-            { label: 'normales (disperso)', color: KIND_COLOR.disperso, kind: 'dot' },
+            { label: (en ? "normal (dense)" : 'normales (denso)'), color: KIND_COLOR.denso, kind: 'dot' },
+            { label: (en ? "normal (sparse)" : 'normales (disperso)'), color: KIND_COLOR.disperso, kind: 'dot' },
             { label: 'global', color: KIND_COLOR.global, kind: 'dot' },
             { label: 'local', color: KIND_COLOR.local, kind: 'dot' },
-            { label: 'microgrupo', color: KIND_COLOR.micro, kind: 'dot' },
-            { label: 'marcado (anillo continuo); anomalía no marcada (discontinuo)', color: 'var(--ink)', kind: 'line' },
+            { label: (en ? "microcluster" : 'microgrupo'), color: KIND_COLOR.micro, kind: 'dot' },
+            { label: (en ? "flagged (solid ring); unflagged anomaly (dashed)" : 'marcado (anillo continuo); anomalía no marcada (discontinuo)'), color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

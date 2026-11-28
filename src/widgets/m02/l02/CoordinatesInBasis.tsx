@@ -166,7 +166,7 @@ function BasisLabel({ at, other, tex }: { at: Vec2; other: Vec2; tex: string }) 
 }
 
 /** Marca en el borde de la vista cuando un punto queda fuera (las coordenadas se han disparado). */
-function OffscreenMarker({ at, color }: { at: Vec2; color: string }) {
+function OffscreenMarker({ at, color, locale }: { at: Vec2; color: string; locale: 'es' | 'en' }) {
   const { xDomain, yDomain } = usePlot();
   const inside = at[0] >= xDomain[0] && at[0] <= xDomain[1] && at[1] >= yDomain[0] && at[1] <= yDomain[1];
   if (inside || !Number.isFinite(at[0]) || !Number.isFinite(at[1])) return null;
@@ -180,7 +180,7 @@ function OffscreenMarker({ at, color }: { at: Vec2; color: string }) {
   return (
     <g>
       <Arrow from={q} to={p} color={color} width={2.5} headSize={11} />
-      <Label at={q} text="fuera de la vista" offset={[0, dy > 0 ? 16 : -16]} size={11} />
+      <Label at={q} text={locale === "en" ? "outside the view" : "fuera de la vista"} offset={[0, dy > 0 ? 16 : -16]} size={11} />
     </g>
   );
 }
@@ -190,7 +190,8 @@ function OffscreenMarker({ at, color }: { at: Vec2; color: string }) {
  * Muestra la descomposición v = c1 b1 + c2 b2, la cuadrícula de la base y, en el espacio de coordenadas,
  * cómo una incertidumbre de radio δ en v se amplifica cuando la base se acerca a ser dependiente.
  */
-export default function CoordinatesInBasis() {
+export default function CoordinatesInBasis({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [b1, setB1] = useState<Vec2>(B1);
   const [b2, setB2] = useState<Vec2>(B2);
   const [v, setV] = useState<Vec2>(V);
@@ -270,17 +271,18 @@ export default function CoordinatesInBasis() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra $\vb{b}_1$, $\vb{b}_2$ y $\vb{v}$. Acerca $\vb{b}_2$ a la dirección de $\vb{b}_1$ y mira el panel derecho."
+      hint={en ? "Drag $\\vb{b}_1$, $\\vb{b}_2$ and $\\vb{v}$. Move $\\vb{b}_2$ toward the direction of $\\vb{b}_1$ and watch the right panel." : "Arrastra $\\vb{b}_1$, $\\vb{b}_2$ y $\\vb{v}$. Acerca $\\vb{b}_2$ a la dirección de $\\vb{b}_1$ y mira el panel derecho."}
       onReset={reset}
       controls={
         <>
-          <Toggle label="Incertidumbre en $\vb{v}$ (disco de radio $\delta$)" checked={showNoise} onChange={setShowNoise} />
-          <Slider label="Radio $\delta$" value={delta} min={0.05} max={0.5} step={0.05} onChange={setDelta} color={ROLE.u} />
+          <Toggle label={en ? "Uncertainty in $\\vb{v}$ (disk of radius $\\delta$)" : "Incertidumbre en $\\vb{v}$ (disco de radio $\\delta$)"} checked={showNoise} onChange={setShowNoise} />
+          <Slider label={en ? "Radius $\\delta$" : "Radio $\\delta$"} value={delta} min={0.05} max={0.5} step={0.05} onChange={setDelta} color={ROLE.u} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
             {PRESETS.map((p) => (
               <Button
-                key={p.name}
+                key={en ? ({ 'Canónica': 'Standard', 'Oblicua': 'Oblique', 'Casi paralelas': 'Nearly parallel' } as Record<string, string>)[p.name] : p.name}
                 onClick={() => {
                   setB1(p.b1);
                   setB2(p.b2);
@@ -294,10 +296,10 @@ export default function CoordinatesInBasis() {
       }
       readouts={
         <>
-          <Readout label="$[\vb{v}]_{\mathcal{B}} = (c_1, c_2)$" value={c ? `(${fmt(c[0], 2)}, ${fmt(c[1], 2)})` : 'no existe'} emphasis />
+          <Readout label="$[\vb{v}]_{\mathcal{B}} = (c_1, c_2)$" value={c ? `(${fmt(c[0], 2)}, ${fmt(c[1], 2)})` : (en ? 'does not exist' : 'no existe')} emphasis />
           <Readout label="$\det \mat{B}$" value={fmt(d, 3)} />
-          <Readout label="Ángulo entre $\vb{b}_1$ y $\vb{b}_2$" value={Number.isFinite(ang) ? `${ang.toFixed(1)}°` : 'no definido'} />
-          <Readout label="Amplificación $1/\sigma_{\min}(\mat{B})$" value={Number.isFinite(amp) ? fmt(amp, 2) : '∞'} />
+          <Readout label={en ? "Angle between $\\vb{b}_1$ and $\\vb{b}_2$" : "Ángulo entre $\\vb{b}_1$ y $\\vb{b}_2$"} value={Number.isFinite(ang) ? `${ang.toFixed(1)}°` : (en ? 'undefined' : 'no definido')} />
+          <Readout label={en ? "Amplification $1/\\sigma_{\\min}(\\mat{B})$" : "Amplificación $1/\\sigma_{\\min}(\\mat{B})$"} value={Number.isFinite(amp) ? fmt(amp, 2) : '∞'} />
           <Readout label="$\kappa(\mat{B}) = \sigma_{\max}/\sigma_{\min}$" value={Number.isFinite(kappa) ? fmt(kappa, 1) : '∞'} />
         </>
       }
@@ -305,26 +307,26 @@ export default function CoordinatesInBasis() {
       <div style={{ padding: '0 2px 8px' }}>
         <Legend
           items={[
-            { label: '$\\vb{b}_1$ y $\\spn(\\vb{b}_1)$', color: ROLE.e1, kind: 'line' },
-            { label: '$\\vb{b}_2$ y $\\spn(\\vb{b}_2)$', color: ROLE.e2, kind: 'line' },
-            { label: 'cuadrícula de la base ($c_1$ o $c_2$ entero)', color: GRID, kind: 'line' },
-            { label: '$\\vb{v}$ y sus coordenadas', color: ROLE.u, kind: 'line' },
-            ...(showNoise ? [{ label: 'incertidumbre', color: ROLE.u, kind: 'area' as const }] : []),
+            { label: (en ? '$\\vb{b}_1$ and $\\spn(\\vb{b}_1)$' : '$\\vb{b}_1$ y $\\spn(\\vb{b}_1)$'), color: ROLE.e1, kind: 'line' },
+            { label: (en ? '$\\vb{b}_2$ and $\\spn(\\vb{b}_2)$' : '$\\vb{b}_2$ y $\\spn(\\vb{b}_2)$'), color: ROLE.e2, kind: 'line' },
+            { label: (en ? 'basis grid ($c_1$ or $c_2$ integer)' : 'cuadrícula de la base ($c_1$ o $c_2$ entero)'), color: GRID, kind: 'line' },
+            { label: (en ? '$\\vb{v}$ and its coordinates' : '$\\vb{v}$ y sus coordenadas'), color: ROLE.u, kind: 'line' },
+            ...(showNoise ? [{ label: (en ? 'uncertainty' : 'incertidumbre'), color: ROLE.u, kind: 'area' as const }] : []),
           ]}
         />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 'var(--s-4)' }}>
         <div ref={leftRef} onPointerDownCapture={() => setDragging(true)}>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: '2px 8px' }}>
-            {panelTitle('Plano: $\\vb{v} = c_1\\vb{b}_1 + c_2\\vb{b}_2$')}
+            {panelTitle((en ? 'Plane: $\\vb{v} = c_1\\vb{b}_1 + c_2\\vb{b}_2$' : 'Plano: $\\vb{v} = c_1\\vb{b}_1 + c_2\\vb{b}_2$'))}
             {(zL > 1.05 || stride > 1) && (
               <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {stride > 1 && badge(`una de cada ${stride} rectas`)}
-                {zL > 1.05 && badge(`vista alejada ×${zL.toFixed(1)}`)}
+                {stride > 1 && badge((en ? `one in every ${stride} lines` : `una de cada ${stride} rectas`))}
+                {zL > 1.05 && badge((en ? `zoomed out ×${zL.toFixed(1)}` : `vista alejada ×${zL.toFixed(1)}`))}
               </span>
             )}
           </div>
-          <Plot x={lx} y={ly} grid={false} ariaLabel="Plano con la cuadrícula de la base B">
+          <Plot x={lx} y={ly} grid={false} ariaLabel={en ? "Plane with the grid of basis B" : "Plano con la cuadrícula de la base B"}>
             <BasisGrid b1={b1} b2={b2} stride={stride} />
             {showNoise && <Parametric f={(t) => [v[0] + delta * Math.cos(t), v[1] + delta * Math.sin(t)]} color={ROLE.u} width={1.2} fill="color-mix(in srgb, var(--viz-1) 18%, transparent)" closed />}
             {c && p1 && (
@@ -338,15 +340,15 @@ export default function CoordinatesInBasis() {
             <DraggableVector value={v} onChange={setV} color={ROLE.u} label="\vb{v}" labelOffset={[-18, -12]} snap={0.1} name="v" />
             <BasisLabel at={b1} other={b2} tex="\vb{b}_1" />
             <BasisLabel at={b2} other={b1} tex="\vb{b}_2" />
-            {p1 && <OffscreenMarker at={p1} color={ROLE.e1} />}
+            {p1 && <OffscreenMarker locale={locale} at={p1} color={ROLE.e1} />}
           </Plot>
         </div>
         <div>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
-            {panelTitle('Coordenadas: $[\\vb{v}]_{\\mathcal{B}} = \\mat{B}^{-1}\\vb{v}$')}
-            {zoom > 1.05 && badge(`vista alejada ×${zoom.toFixed(1)}`)}
+            {panelTitle((en ? 'Coordinates: $[\\vb{v}]_{\\mathcal{B}} = \\mat{B}^{-1}\\vb{v}$' : 'Coordenadas: $[\\vb{v}]_{\\mathcal{B}} = \\mat{B}^{-1}\\vb{v}$'))}
+            {zoom > 1.05 && badge((en ? `zoomed out ×${zoom.toFixed(1)}` : `vista alejada ×${zoom.toFixed(1)}`))}
           </div>
-          <Plot x={cx} y={cy} grid={false} ariaLabel="Espacio de coordenadas">
+          <Plot x={cx} y={cy} grid={false} ariaLabel={en ? "Coordinate space" : "Espacio de coordenadas"}>
             <CoordGrid />
             <Arrow to={[1, 0]} color={ROLE.e1} width={2.25} label={zoom < 2.2 ? '\\vb{e}_1' : undefined} labelOffset={[6, -13]} />
             <Arrow to={[0, 1]} color={ROLE.e2} width={2.25} label={zoom < 2.2 ? '\\vb{e}_2' : undefined} labelOffset={[13, 4]} />
@@ -356,7 +358,7 @@ export default function CoordinatesInBasis() {
                 <Arrow to={[c[0], 0]} color={ROLE.e1} width={2} dashed opacity={0.95} />
                 <Arrow from={[c[0], 0]} to={c} color={ROLE.e2} width={2} dashed opacity={0.95} />
                 <PointMark at={c} color={ROLE.u} r={6} label="[\vb{v}]_{\mathcal{B}}" labelOffset={[30, -14]} />
-                <OffscreenMarker at={c} color={ROLE.u} />
+                <OffscreenMarker locale={locale} at={c} color={ROLE.u} />
               </>
             )}
           </Plot>
@@ -365,15 +367,15 @@ export default function CoordinatesInBasis() {
       <div style={{ marginTop: 'var(--s-3)' }}>
         {!c ? (
           <Callout tone="warn">
-            <RichText text="$\vb{b}_1$ y $\vb{b}_2$ son dependientes: no forman base. Un $\vb{v}$ fuera de su recta no tiene coordenadas, y uno sobre ella tiene infinitas." />
+            <RichText text={en ? "$\\vb{b}_1$ and $\\vb{b}_2$ are dependent: they do not form a basis. A $\\vb{v}$ outside their line has no coordinates, and one on it has infinitely many." : "$\\vb{b}_1$ y $\\vb{b}_2$ son dependientes: no forman base. Un $\\vb{v}$ fuera de su recta no tiene coordenadas, y uno sobre ella tiene infinitas."} />
           </Callout>
         ) : amp > 4 ? (
           <Callout tone="warn">
-            <RichText text={`Base casi degenerada: un error de tamaño $\\delta$ en $\\vb{v}$ puede mover las coordenadas hasta $\\delta/\\sigma_{\\min} = ${fmt(amp * delta, 2)}$.`} />
+            <RichText text={(en ? `Nearly degenerate basis: an error of size $\\delta$ in $\\vb{v}$ can move coordinates by up to $\\delta/\\sigma_{\\min} = ${fmt(amp * delta, 2)}$.` : `Base casi degenerada: un error de tamaño $\\delta$ en $\\vb{v}$ puede mover las coordenadas hasta $\\delta/\\sigma_{\\min} = ${fmt(amp * delta, 2)}$.`)} />
           </Callout>
         ) : (
           <Callout tone="info">
-            <RichText text={`$\\mat{B}^{-1}$ lleva la cuadrícula de la base a la canónica y el disco de radio $\\delta$ a una elipse de semiejes $\\delta/\\sigma_1 = ${fmt(delta / s[0], 2)}$ y $\\delta/\\sigma_2 = ${fmt(delta / s[1], 2)}$.`} />
+            <RichText text={(en ? `$\\mat{B}^{-1}$ maps the basis grid to the standard grid and the disk of radius $\\delta$ to an ellipse with semiaxes $\\delta/\\sigma_1 = ${fmt(delta / s[0], 2)}$ and $\\delta/\\sigma_2 = ${fmt(delta / s[1], 2)}$.` : `$\\mat{B}^{-1}$ lleva la cuadrícula de la base a la canónica y el disco de radio $\\delta$ a una elipse de semiejes $\\delta/\\sigma_1 = ${fmt(delta / s[0], 2)}$ y $\\delta/\\sigma_2 = ${fmt(delta / s[1], 2)}$.`)} />
           </Callout>
         )}
       </div>

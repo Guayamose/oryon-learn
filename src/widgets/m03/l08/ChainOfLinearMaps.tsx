@@ -74,7 +74,8 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
  * En cada panel se ve la imagen exacta del círculo (azul) y la elipse que predice la linealización (magenta discontinua):
  * coinciden hasta O(ε²). Con la opción del error, J_g se evalúa en x en lugar de en f(x) y la elipse deja de encajar.
  */
-export default function ChainOfLinearMaps() {
+export default function ChainOfLinearMaps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [x, setX] = useState<Vec2>(X0);
   const [eps, setEps] = useState(EPS0);
   const [phi, setPhi] = useState(PHI0);
@@ -136,8 +137,9 @@ export default function ChainOfLinearMaps() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra $\vb{x}$, cambia $\varepsilon$ y activa la lupa: al reducir $\varepsilon$, la imagen exacta y la elipse se confunden."
+      hint={en ? "Drag $\\vb{x}$, change $\\varepsilon$ and turn on the magnifier: as $\\varepsilon$ decreases, the exact image and ellipse become indistinguishable." : "Arrastra $\\vb{x}$, cambia $\\varepsilon$ y activa la lupa: al reducir $\\varepsilon$, la imagen exacta y la elipse se confunden."}
       onReset={() => {
         setX(X0);
         setEps(EPS0);
@@ -148,15 +150,15 @@ export default function ChainOfLinearMaps() {
       }}
       controls={
         <>
-          <Slider label="Radio $\varepsilon$ del círculo de perturbaciones" value={eps} min={0.04} max={0.6} step={0.01} onChange={setEps} color={TRUE_C} />
-          <Slider label="Dirección de $\vb{v}$ (ángulo)" value={phi} min={0} max={6.28} step={0.01} onChange={(p) => { setPlaying(false); setPhi(p); }} color={TAN} format={(p) => `${Math.round((p * 180) / Math.PI)}°`} />
+          <Slider label={en ? "Perturbation circle radius $\\varepsilon$" : "Radio $\\varepsilon$ del círculo de perturbaciones"} value={eps} min={0.04} max={0.6} step={0.01} onChange={setEps} color={TRUE_C} />
+          <Slider label={en ? "Direction of $\\vb{v}$ (angle)" : "Dirección de $\\vb{v}$ (ángulo)"} value={phi} min={0} max={6.28} step={0.01} onChange={(p) => { setPlaying(false); setPhi(p); }} color={TAN} format={(p) => `${Math.round((p * 180) / Math.PI)}°`} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => setPlaying((p) => !p)} variant={playing ? 'primary' : 'default'}>
-              {playing ? 'Pausar el giro de v' : 'Girar v'}
+              {playing ? (en ? 'Pause rotation of v' : 'Pausar el giro de v') : (en ? 'Rotate v' : 'Girar v')}
             </Button>
           </div>
-          <Toggle label="Lupa (escala $\propto \varepsilon$)" checked={zoom} onChange={setZoom} />
-          <Toggle label="Error típico: evaluar $\mat{J}_g$ en $\vb{x}$" checked={wrong} onChange={setWrong} color={BAD_C} />
+          <Toggle label={en ? "Magnifier (scale $\\propto \\varepsilon$)" : "Lupa (escala $\\propto \\varepsilon$)"} checked={zoom} onChange={setZoom} />
+          <Toggle label={en ? "Common mistake: evaluate $\\mat{J}_g$ at $\\vb{x}$" : "Error típico: evaluar $\\mat{J}_g$ en $\\vb{x}$"} checked={wrong} onChange={setWrong} color={BAD_C} />
         </>
       }
       readouts={
@@ -164,15 +166,15 @@ export default function ChainOfLinearMaps() {
           <div style={{ overflowX: 'auto', overflowY: 'hidden', padding: '0.1rem 0' }}>
             <Tex>{`\\underbrace{${texMat2(B)}}_{\\mat{J}_g(f(\\vb{x}))}\\,\\underbrace{${texMat2(A)}}_{\\mat{J}_f(\\vb{x})} = \\underbrace{${texMat2(J)}}_{\\mat{J}_{g\\circ f}(\\vb{x})}`}</Tex>
           </div>
-          <Readout label="Desviación máxima en el panel 3, dividida por $\varepsilon$" value={tn(geo.dev, 3).replace('-', '−')} emphasis color={LIN_C} />
-          {wrong && <Readout label="La misma, con $\mat{J}_g(\vb{x})$" value={tn(geo.devBad, 3).replace('-', '−')} color={BAD_C} />}
+          <Readout label={en ? "Maximum deviation in panel 3, divided by $\\varepsilon$" : "Desviación máxima en el panel 3, dividida por $\\varepsilon$"} value={tn(geo.dev, 3).replace('-', '−')} emphasis color={LIN_C} />
+          {wrong && <Readout label={en ? "The same, with $\\mat{J}_g(\\vb{x})$" : "La misma, con $\\mat{J}_g(\\vb{x})$"} value={tn(geo.devBad, 3).replace('-', '−')} color={BAD_C} />}
           {wrong ? (
             <Callout tone="warn">
-              <RichText text="Con $\mat{J}_g(\vb{x})$ la desviación dividida por $\varepsilon$ no tiende a cero al reducir $\varepsilon$: la elipse roja apunta a otra parte. $g$ actúa sobre $f(\vb{x})$, no sobre $\vb{x}$." />
+              <RichText text={en ? "With $\\mat{J}_g(\\vb{x})$ the deviation divided by $\\varepsilon$ does not tend to zero as $\\varepsilon$ decreases: the red ellipse points elsewhere. $g$ acts on $f(\\vb{x})$, not $\\vb{x}$." : "Con $\\mat{J}_g(\\vb{x})$ la desviación dividida por $\\varepsilon$ no tiende a cero al reducir $\\varepsilon$: la elipse roja apunta a otra parte. $g$ actúa sobre $f(\\vb{x})$, no sobre $\\vb{x}$."} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="Reduce $\varepsilon$ a la mitad: la desviación dividida por $\varepsilon$ también se reduce a la mitad, más o menos. El error es $O(\varepsilon^2)$." />
+              <RichText text={en ? "Halve $\\varepsilon$: the deviation divided by $\\varepsilon$ also roughly halves. The error is $O(\\varepsilon^2)$." : "Reduce $\\varepsilon$ a la mitad: la desviación dividida por $\\varepsilon$ también se reduce a la mitad, más o menos. El error es $O(\\varepsilon^2)$."} />
             </Callout>
           )}
         </>
@@ -181,16 +183,16 @@ export default function ChainOfLinearMaps() {
       <div style={{ padding: '0 0.25rem 0.5rem' }}>
         <Legend
           items={[
-            { label: 'imagen exacta del círculo', color: TRUE_C, kind: 'line' },
-            { label: 'predicción lineal (jacobianos)', color: LIN_C, kind: 'dash' },
-            { label: '$\\vb{v}$ y sus imágenes', color: TAN, kind: 'arrow' },
-            ...(wrong ? [{ label: 'con $\\mat{J}_g$ en el punto equivocado', color: BAD_C, kind: 'dash' as const }] : []),
+            { label: en ? 'exact image of the circle' : 'imagen exacta del círculo', color: TRUE_C, kind: 'line' },
+            { label: en ? 'linear prediction (Jacobians)' : 'predicción lineal (jacobianos)', color: LIN_C, kind: 'dash' },
+            { label: en ? '$\\vb{v}$ and its images' : '$\\vb{v}$ y sus imágenes', color: TAN, kind: 'arrow' },
+            ...(wrong ? [{ label: en ? 'with $\\mat{J}_g$ at the wrong point' : 'con $\\mat{J}_g$ en el punto equivocado', color: BAD_C, kind: 'dash' as const }] : []),
           ]}
         />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.75rem' }}>
-        <Panel title="1. Entrada: $\vb{x} + \varepsilon\,\vb{u}$">
-          <Plot x={box1.x} y={box1.y} height={ph} ticks={false} ariaLabel="Círculo de perturbaciones alrededor de x">
+        <Panel title={en ? "1. Input: $\\vb{x} + \\varepsilon\\,\\vb{u}$" : "1. Entrada: $\\vb{x} + \\varepsilon\\,\\vb{u}$"}>
+          <Plot x={box1.x} y={box1.y} height={ph} ticks={false} ariaLabel={en ? "Perturbation circle around x" : "Círculo de perturbaciones alrededor de x"}>
             {gridLines(grids.g1)}
             <Curve points={geo.c1} color="none" closed fill="var(--viz-1)" opacity={0.13} />
             <Curve points={geo.c1} color={TRUE_C} width={lw} closed />
@@ -202,12 +204,12 @@ export default function ChainOfLinearMaps() {
               r={6}
               label="\vb{x}"
               labelOffset={[-22, 16]}
-              name="punto x"
+              name={en ? "point x" : "punto x"}
             />
           </Plot>
         </Panel>
-        <Panel title="2. Tras $f$: $\mat{J}_f(\vb{x})$">
-          <Plot x={box2.x} y={box2.y} height={ph} ticks={false} ariaLabel="Imagen del círculo por f y elipse de la linealización">
+        <Panel title={en ? "2. After $f$: $\\mat{J}_f(\\vb{x})$" : "2. Tras $f$: $\\mat{J}_f(\\vb{x})$"}>
+          <Plot x={box2.x} y={box2.y} height={ph} ticks={false} ariaLabel={en ? "Image of the circle under f and linearization ellipse" : "Imagen del círculo por f y elipse de la linealización"}>
             {gridLines(grids.g2)}
             <Curve points={geo.t2} color="none" closed fill="var(--viz-1)" opacity={0.13} />
             <Curve points={geo.t2} color={TRUE_C} width={lw} closed />
@@ -217,8 +219,8 @@ export default function ChainOfLinearMaps() {
             <Label at={y} tex="f(\vb{x})" offset={[-26, 18]} />
           </Plot>
         </Panel>
-        <Panel title="3. Tras $g$: $\mat{J}_g(f(\vb{x}))\,\mat{J}_f(\vb{x})$">
-          <Plot x={box3.x} y={box3.y} height={ph} ticks={false} ariaLabel="Imagen del círculo por g compuesta con f y elipse del producto de jacobianos">
+        <Panel title={en ? "3. After $g$: $\\mat{J}_g(f(\\vb{x}))\\,\\mat{J}_f(\\vb{x})$" : "3. Tras $g$: $\\mat{J}_g(f(\\vb{x}))\\,\\mat{J}_f(\\vb{x})$"}>
+          <Plot x={box3.x} y={box3.y} height={ph} ticks={false} ariaLabel={en ? "Image of the circle under g composed with f and ellipse of the Jacobian product" : "Imagen del círculo por g compuesta con f y elipse del producto de jacobianos"}>
             {gridLines(grids.g3)}
             <Curve points={geo.t3} color="none" closed fill="var(--viz-1)" opacity={0.13} />
             <Curve points={geo.t3} color={TRUE_C} width={lw} closed />

@@ -7,7 +7,8 @@ const D=4, TRIALS=48;
 const budgets=[12,24,48,96];
 
 /** Competición determinista entre búsquedas en un árbol estocástico de juguete. */
-export default function SearchBudgetArena(){
+export default function SearchBudgetArena({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [q,setQ]=useState(.55), [noise,setNoise]=useState(.65), [budget,setBudget]=useState(48);
   const curves=useMemo(()=>{
     function run(method:number,B:number,seed:number){
@@ -70,12 +71,12 @@ export default function SearchBudgetArena(){
     }));
   },[q,noise]);
   const selected=budgets.indexOf(budget);
-  const labels=['Best-of-N','Haz','Haz diverso','MCTS'];
+  const labels=['Best-of-N',(en ? 'Beam' : 'Haz'),(en ? 'Diverse beam' : 'Haz diverso'),'MCTS'];
   const colors=['var(--viz-1)','var(--viz-2)','var(--viz-3)','var(--viz-5)'];
-  return <Widget layout="bottom" hint="Cambia dificultad y ruido. El presupuesto cuenta pasos propuestos y un verificador exacto reconoce los finales correctos." onReset={()=>{setQ(.55);setNoise(.65);setBudget(48);}}
-    controls={<><Slider label="Probabilidad de paso correcto" value={q} min={.25} max={.9} step={.05} onChange={setQ}/><Slider label="Ruido del evaluador" value={noise} min={.5} max={1} step={.05} onChange={setNoise}/><Slider label="Presupuesto mostrado" value={budget} min={12} max={96} step={12} onChange={v=>setBudget(budgets.reduce((a,b)=>Math.abs(b-v)<Math.abs(a-v)?b:a))}/></>}
+  return <Widget locale={locale} layout="bottom" hint={en ? "Adjust difficulty and noise. Budget counts proposed steps and an exact verifier recognizes correct endings." : "Cambia dificultad y ruido. El presupuesto cuenta pasos propuestos y un verificador exacto reconoce los finales correctos."} onReset={()=>{setQ(.55);setNoise(.65);setBudget(48);}}
+    controls={<><Slider label={en ? "Probability of a correct step" : "Probabilidad de paso correcto"} value={q} min={.25} max={.9} step={.05} onChange={setQ}/><Slider label={en ? "Evaluator noise" : "Ruido del evaluador"} value={noise} min={.5} max={1} step={.05} onChange={setNoise}/><Slider label={en ? "Displayed budget" : "Presupuesto mostrado"} value={budget} min={12} max={96} step={12} onChange={v=>setBudget(budgets.reduce((a,b)=>Math.abs(b-v)<Math.abs(a-v)?b:a))}/></>}
     readouts={<>{curves.map((curve,i)=><Readout key={labels[i]} label={labels[i]} value={pct(curve[selected][1])}/>)}</>}>
-    <LineChart series={curves.map((points,i)=>({name:labels[i],points,color:colors[i]}))} x={{label:'Pasos propuestos'}} y={{label:'Proporción de éxito',domain:[0,1]}} marker={budget} height={270}/>
-    <p style={{padding:'0 1rem',color:'var(--ink-2)'}}>Árbol sintético de profundidad 4, {TRIALS} ensayos por punto. El evaluador ve una señal ruidosa de si el prefijo sigue siendo viable; ningún fallo se recupera. Las curvas no son datos de un modelo de lenguaje.</p>
+    <LineChart series={curves.map((points,i)=>({name:labels[i],points,color:colors[i]}))} x={{label:(en ? 'Proposed steps' : 'Pasos propuestos')}} y={{label:(en ? 'Success rate' : 'Proporción de éxito'),domain:[0,1]}} marker={budget} height={270}/>
+    <p style={{padding:'0 1rem',color:'var(--ink-2)'}}>{en ? <>Synthetic tree of depth 4, {TRIALS} trials per point. The evaluator sees a noisy signal of prefix viability; failures cannot be recovered. The curves are not language-model data.</> : <>Árbol sintético de profundidad 4, {TRIALS} ensayos por punto. El evaluador ve una señal ruidosa de si el prefijo sigue siendo viable; ningún fallo se recupera. Las curvas no son datos de un modelo de lenguaje.</>}</p>
   </Widget>;
 }

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Readout, Player, Legend, RichText, useStepper, useWidth, useNarrow, num, rng } from '@/widgets/kit';
 import { bstFrom, depths, findKey, height, layoutTree, leftPath, potential, px, splayFrames, type Frame, type SplayKind, type Tree } from './lib';
 import { TreeSvg, useTween, soft } from './parts';
+import { englishFrameMessage } from './englishFrameMessage';
 
 /*
   Interactivo extra de m08-l09: splay frente a «rotar a la raíz».
@@ -27,7 +28,8 @@ function startTree(kind: Start): Tree {
 type Side = { base: Tree; frames: Frame[]; total: number; last: number | null };
 const fresh = (t: Tree): Side => ({ base: t, frames: [], total: 0, last: null });
 
-function Panel({ side, step, kind, w, narrow, target }: { side: Side; step: number; kind: SplayKind; w: number; narrow: boolean; target: number }) {
+function Panel({ side, step, kind, w, narrow, target, locale }: { side: Side; step: number; kind: SplayKind; w: number; narrow: boolean; target: number; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const fr = side.frames.length ? side.frames[Math.min(step, side.frames.length - 1)] : null;
   const tree = fr ? fr.tree : side.base;
   const R = narrow ? 10 : 11;
@@ -40,11 +42,11 @@ function Panel({ side, step, kind, w, narrow, target }: { side: Side; step: numb
   const focus = new Set(fr ? fr.focus : []);
   const color = kind === 'splay' ? 'var(--viz-1)' : 'var(--viz-2)';
   const tid = findKey(tree, target);
-  const msg = fr ? fr.msg : kind === 'splay' ? 'Splay: pares de rotaciones según la forma del camino.' : 'Rotar a la raíz: una rotación simple tras otra.';
+  const msg = fr ? (en ? englishFrameMessage(fr.msg) : fr.msg) : kind === 'splay' ? (en ? 'Splay: rotation pairs depend on the shape of the path.' : 'Splay: pares de rotaciones según la forma del camino.') : (en ? 'Move to root: one single rotation after another.' : 'Rotar a la raíz: una rotación simple tras otra.');
   return (
     <div style={{ minWidth: 0 }}>
-      <div style={{ font: '600 0.8rem var(--font-sans)', color, marginBottom: 2 }}>{kind === 'splay' ? 'Splay (zig-zig y zig-zag)' : 'Rotar a la raíz (rotaciones simples)'}</div>
-      <svg width={w} height={Hsvg} role="img" aria-label={kind === 'splay' ? 'Árbol con splay' : 'Árbol con rotaciones simples hasta la raíz'} style={{ display: 'block', maxWidth: '100%' }}>
+      <div style={{ font: '600 0.8rem var(--font-sans)', color, marginBottom: 2 }}>{kind === 'splay' ? (en ? 'Splay (zig-zig and zig-zag)' : 'Splay (zig-zig y zig-zag)') : (en ? 'Move to root (single rotations)' : 'Rotar a la raíz (rotaciones simples)')}</div>
+      <svg width={w} height={Hsvg} role="img" aria-label={kind === 'splay' ? (en ? 'Splay tree' : 'Árbol con splay') : (en ? 'Tree with single rotations to the root' : 'Árbol con rotaciones simples hasta la raíz')} style={{ display: 'block', maxWidth: '100%' }}>
         <TreeSvg
           tree={tree}
           pos={anim}
@@ -64,7 +66,8 @@ function Panel({ side, step, kind, w, narrow, target }: { side: Side; step: numb
   );
 }
 
-export default function SplayVsRotate() {
+export default function SplayVsRotate({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [start, setStart] = useState<Start>('camino');
   const [A, setA] = useState<Side>(() => fresh(startTree('camino')));
   const [B, setB] = useState<Side>(() => fresh(startTree('camino')));
@@ -122,48 +125,49 @@ export default function SplayVsRotate() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         restart('camino');
         setKey(1);
       }}
-      hint="Empieza por el camino y accede a 1: los dos hacen 14 rotaciones, pero el splay deja un árbol de altura 8 y el otro sigue con 14. Después recorre 1, 2, …, 15 varias veces y compara los costes acumulados."
+      hint={en ? "Start with the path and access 1: both use 14 rotations, but splay leaves a tree of height 8 while the other remains at 14. Then traverse 1, 2, …, 15 several times and compare cumulative costs." : "Empieza por el camino y accede a 1: los dos hacen 14 rotaciones, pero el splay deja un árbol de altura 8 y el otro sigue con 14. Después recorre 1, 2, …, 15 varias veces y compara los costes acumulados."}
       controls={
         <>
-          <Slider label="Clave a la que acceder" value={key} min={1} max={N} step={1} onChange={setKey} format={(v) => String(v)} color="var(--viz-5)" />
+          <Slider label={en ? "Key to access" : "Clave a la que acceder"} value={key} min={1} max={N} step={1} onChange={setKey} format={(v) => String(v)} color="var(--viz-5)" />
           <Button variant="primary" onClick={() => access(key)}>
-            Acceder a {key}
+            {en ? 'Access' : 'Acceder a'} {key}
           </Button>
-          <Button onClick={() => access(deepestKey(finalOf(B)))} title="La clave más profunda del árbol de la derecha: el peor caso para las rotaciones simples">
-            Acceder a la más profunda (derecha)
+          <Button onClick={() => access(deepestKey(finalOf(B)))} title={en ? "Deepest key in the right-hand tree: the worst case for single rotations" : "La clave más profunda del árbol de la derecha: el peor caso para las rotaciones simples"}>
+            {en ? 'Access the deepest (right)' : 'Acceder a la más profunda (derecha)'}
           </Button>
-          <Button onClick={sequential}>Recorrer 1, 2, …, 15</Button>
-          <Button onClick={() => restart(start === 'camino' ? 'azar' : 'camino')}>{start === 'camino' ? 'Empezar desde un BST aleatorio' : 'Empezar desde el camino'}</Button>
+          <Button onClick={sequential}>{en ? 'Traverse 1, 2, …, 15' : 'Recorrer 1, 2, …, 15'}</Button>
+          <Button onClick={() => restart(start === 'camino' ? 'azar' : 'camino')}>{start === 'camino' ? (en ? 'Start from a random BST' : 'Empezar desde un BST aleatorio') : (en ? 'Start from the path' : 'Empezar desde el camino')}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Accesos" value={String(count)} />
-          <Readout label="Último acceso (nodos): splay / simple" value={`${A.last ?? '·'} / ${B.last ?? '·'}`} />
-          <Readout label="Coste acumulado, splay" value={String(A.total)} color="var(--viz-1)" emphasis />
-          <Readout label="Coste acumulado, rotaciones simples" value={String(B.total)} color="var(--viz-2)" emphasis />
-          <Readout label="Altura: splay / simple" value={`${height(showA)} / ${height(showB)}`} />
-          <Readout label="Potencial $\Phi = \sum \log_2 s(x)$" value={`${num(potential(showA), 1)} / ${num(potential(showB), 1)}`} />
+          <Readout label={en ? "Accesses" : "Accesos"} value={String(count)} />
+          <Readout label={en ? "Last access (nodes): splay / single" : "Último acceso (nodos): splay / simple"} value={`${A.last ?? '·'} / ${B.last ?? '·'}`} />
+          <Readout label={en ? "Cumulative cost, splay" : "Coste acumulado, splay"} value={String(A.total)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Cumulative cost, single rotations" : "Coste acumulado, rotaciones simples"} value={String(B.total)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Height: splay / single" : "Altura: splay / simple"} value={`${height(showA)} / ${height(showB)}`} />
+          <Readout label={en ? "Potential $\\Phi = \\sum \\log_2 s(x)$" : "Potencial $\\Phi = \\sum \\log_2 s(x)$"} value={`${num(potential(showA), 1)} / ${num(potential(showB), 1)}`} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 16 }}>
-          <Panel side={A} step={stepper.step} kind="splay" w={panelW} narrow={narrow} target={key} />
-          <Panel side={B} step={stepper.step} kind="mtr" w={panelW} narrow={narrow} target={key} />
+          <Panel locale={locale} side={A} step={stepper.step} kind="splay" w={panelW} narrow={narrow} target={key} />
+          <Panel locale={locale} side={B} step={stepper.step} kind="mtr" w={panelW} narrow={narrow} target={key} />
         </div>
         <Legend
           items={[
-            { label: 'clave elegida, splay', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'clave elegida, rotaciones simples', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'nodos que rotan en este paso', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? 'selected key, splay' : 'clave elegida, splay', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'selected key, single rotations' : 'clave elegida, rotaciones simples', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'nodes rotating in this step' : 'nodos que rotan en este paso', color: 'var(--viz-5)', kind: 'line' },
           ]}
         />
-        {total > 1 && <Player stepper={stepper} label={(s) => `rotación ${s} / ${total - 1}`} />}
+        {total > 1 && <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'rotation' : 'rotación'} ${s} / ${total - 1}`} />}
       </div>
     </Widget>
   );

@@ -46,7 +46,8 @@ function nodeValues(kind: ProblemKind, spec: DagSpec): number[] {
   return v;
 }
 
-export default function SubproblemDagView() {
+export default function SubproblemDagView({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<ProblemKind>('fib');
   const [n, setN] = useState(RANGE.fib.start);
   const [view, setView] = useState<View>('tree');
@@ -113,7 +114,7 @@ export default function SubproblemDagView() {
     const maxSpan = Math.max(1, ...arcs.map((e) => e.a - e.b));
     const arcH = (span: number) => Math.min(baseY - padTop - 6, 14 + (span / maxSpan) * (baseY - padTop - 26));
     stage = (
-      <svg width={w} height={H} role="img" aria-label="Grafo acíclico de subproblemas: un nodo por subproblema distinto y una arista por dependencia" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg width={w} height={H} role="img" aria-label={en ? 'Acyclic subproblem graph: one node per distinct subproblem and one edge per dependency' : 'Grafo acíclico de subproblemas: un nodo por subproblema distinto y una arista por dependencia'} style={{ display: 'block', maxWidth: '100%' }}>
         {arcs.map((e, t) => {
           const x1 = X(e.a);
           const x2 = X(e.b);
@@ -159,10 +160,10 @@ export default function SubproblemDagView() {
           </g>
         ))}
         <text x={padX} y={14} style={{ font: '600 0.76rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-          {kind === 'lis' ? 'Un nodo por posición (con los centinelas −∞ y +∞) y una arista por par j < i con a_j < a_i' : kind === 'rod' ? 'Un nodo por longitud de varilla; la arista k → c corta un trozo de longitud k − c' : 'Un nodo por índice; cada F(k) depende de F(k−1) y F(k−2)'}
+          {en ? (kind === 'lis' ? 'One node per position (with sentinels −∞ and +∞) and one edge per pair j < i with a_j < a_i' : kind === 'rod' ? 'One node per rod length; edge k → c cuts a piece of length k − c' : 'One node per index; each F(k) depends on F(k−1) and F(k−2)') : (kind === 'lis' ? 'Un nodo por posición (con los centinelas −∞ y +∞) y una arista por par j < i con a_j < a_i' : kind === 'rod' ? 'Un nodo por longitud de varilla; la arista k → c corta un trozo de longitud k − c' : 'Un nodo por índice; cada F(k) depende de F(k−1) y F(k−2)')}
         </text>
         <text x={padX} y={H - 6} style={{ font: '500 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
-          {kind === 'lis' ? 'Bajo cada nodo, su valor a (si cabe) y la longitud L del mejor camino hasta él' : kind === 'rod' ? 'Bajo cada nodo, el mejor ingreso r(k)' : 'Bajo cada nodo, su valor'}
+          {en ? (kind === 'lis' ? 'Below each node, its value a (if it fits) and length L of its best path' : kind === 'rod' ? 'Below each node, the best revenue r(k)' : 'Below each node, its value') : (kind === 'lis' ? 'Bajo cada nodo, su valor a (si cabe) y la longitud L del mejor camino hasta él' : kind === 'rod' ? 'Bajo cada nodo, el mejor ingreso r(k)' : 'Bajo cada nodo, su valor')}
         </text>
       </svg>
     );
@@ -174,7 +175,7 @@ export default function SubproblemDagView() {
     const X = (x: number) => px(padX + (x + 0.5) * sp);
     const Y = (y: number) => px(padTop + 8 + y * gap);
     stage = (
-      <svg width={w} height={H} role="img" aria-label="Árbol de llamadas recursivas con los subproblemas repetidos en rojo" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg width={w} height={H} role="img" aria-label={en ? 'Recursive call tree with repeated subproblems in red' : 'Árbol de llamadas recursivas con los subproblemas repetidos en rojo'} style={{ display: 'block', maxWidth: '100%' }}>
         {tree.nodes.map((nd) =>
           nd.parent >= 0 ? (
             <line
@@ -212,7 +213,7 @@ export default function SubproblemDagView() {
           );
         })}
         <text x={padX} y={13} style={{ font: '600 0.76rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-          {view === 'memo' ? 'Recursión con memoización: un subproblema repetido se resuelve consultando la tabla' : 'Árbol de recursión: una llamada por nodo'}
+          {en ? (view === 'memo' ? 'Memoized recursion: a repeated subproblem is resolved by a table lookup' : 'Recursion tree: one call per node') : (view === 'memo' ? 'Recursión con memoización: un subproblema repetido se resuelve consultando la tabla' : 'Árbol de recursión: una llamada por nodo')}
         </text>
         {!tree.complete && (
           <text x={w - padX} y={H - 6} textAnchor="end" style={{ font: '500 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
@@ -234,7 +235,11 @@ export default function SubproblemDagView() {
   const decades = Array.from({ length: maxLog + 1 }, (_, d) => d).filter((d) => maxLog <= 6 || d % 2 === 0);
 
   const nDistinct = counts.dagNodes;
-  const explain =
+  const explain = en ? (view === 'tree'
+      ? `The ${answerLabel} recursion tree has **${fmtInt(counts.treeNodes)}** calls but only **${nDistinct}** distinct subproblems; the rest are repeats (red). Hover over a node to see its other occurrences.`
+      : view === 'memo'
+        ? `Memoization computes each subproblem once; each DAG edge causes a table lookup. Total: **${fmtInt(counts.memoNodes)}** calls (edges + 1) instead of ${fmtInt(counts.treeNodes)}.`
+        : `The DAG has **${nDistinct}** nodes and **${fmtInt(counts.dagEdges)}** edges. Dynamic programming time is the total work per node: here, proportional to the edges. Hover over a node to highlight its dependencies.`) :
     view === 'tree'
       ? `El árbol de recursión de ${answerLabel === 'LIS' ? 'la LIS' : answerLabel} tiene **${fmtInt(counts.treeNodes)}** llamadas, pero solo hay **${nDistinct}** subproblemas distintos: el resto son repeticiones (en rojo). Pasa el cursor por un nodo para ver dónde más aparece.`
       : view === 'memo'
@@ -244,50 +249,50 @@ export default function SubproblemDagView() {
   return (
     <Widget
       onReset={reset}
-      hint="Cambia de problema y sube n: el árbol explota y el DAG apenas crece. Alterna entre las tres vistas y pasa el cursor por un subproblema para ver todas sus apariciones."
+      hint={en ? 'Change the problem and increase n: the tree explodes while the DAG barely grows. Switch among the three views and hover over a subproblem to see every occurrence.' : 'Cambia de problema y sube n: el árbol explota y el DAG apenas crece. Alterna entre las tres vistas y pasa el cursor por un subproblema para ver todas sus apariciones.'}
       controls={
         <>
           <Select<ProblemKind>
-            label="Problema"
+            label={en ? 'Problem' : 'Problema'}
             value={kind}
             onChange={changeKind}
-            options={(Object.keys(PROBLEM_LABEL) as ProblemKind[]).map((k) => ({ value: k, label: PROBLEM_LABEL[k] }))}
+            options={(Object.keys(PROBLEM_LABEL) as ProblemKind[]).map((k) => ({ value: k, label: en ? ({ fib: 'Fibonacci', rod: 'Rod cutting', lis: 'Increasing subsequence' } as Record<ProblemKind, string>)[k] : PROBLEM_LABEL[k] }))}
           />
-          <Slider label={kind === 'lis' ? 'Longitud $n$ de la secuencia' : 'Tamaño $n$'} value={n} min={RANGE[kind].min} max={RANGE[kind].max} step={1} onChange={(v) => { setN(v); setHover(null); }} format={(v) => String(v)} />
+          <Slider label={kind === 'lis' ? (en ? 'Sequence length $n$' : 'Longitud $n$ de la secuencia') : (en ? 'Size $n$' : 'Tamaño $n$')} value={n} min={RANGE[kind].min} max={RANGE[kind].max} step={1} onChange={(v) => { setN(v); setHover(null); }} format={(v) => String(v)} />
           <Segmented<View>
-            label="Vista"
+            label={en ? 'View' : 'Vista'}
             value={view}
             onChange={(v) => { setView(v); setHover(null); }}
             options={[
-              { value: 'tree', label: 'Árbol' },
-              { value: 'memo', label: 'Con memo' },
+              { value: 'tree', label: en ? 'Tree' : 'Árbol' },
+              { value: 'memo', label: en ? 'Memoized' : 'Con memo' },
               { value: 'dag', label: 'DAG' },
             ]}
           />
           {kind === 'lis' && (
             <>
               <Segmented<Pattern>
-                label="Secuencia"
+                label={en ? 'Sequence' : 'Secuencia'}
                 value={pattern}
                 onChange={setPattern}
                 options={[
-                  { value: 'up', label: 'Creciente' },
-                  { value: 'random', label: 'Aleatoria' },
+                  { value: 'up', label: en ? 'Increasing' : 'Creciente' },
+                  { value: 'random', label: en ? 'Random' : 'Aleatoria' },
                 ]}
               />
-              <Button onClick={() => { setPattern('random'); setSeed((s) => s + 1); }}>Otra secuencia</Button>
+              <Button onClick={() => { setPattern('random'); setSeed((s) => s + 1); }}>{en ? 'Another sequence' : 'Otra secuencia'}</Button>
             </>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Nodos del árbol de recursión" value={fmtInt(counts.treeNodes)} color={VIZ(8)} emphasis />
-          <Readout label="Llamadas con memoización" value={fmtInt(counts.memoNodes)} color={VIZ(2)} />
-          <Readout label="Nodos del DAG" value={fmtInt(counts.dagNodes)} color={VIZ(1)} />
-          <Readout label="Aristas del DAG" value={fmtInt(counts.dagEdges)} color={VIZ(1)} />
-          <Readout label="Árbol / DAG (nodos)" value={`×${ratioText}`} />
-          <Readout label={answerLabel === 'LIS' ? 'Longitud de la LIS' : `Respuesta ${answerLabel}`} value={fmtInt(answer)} color={VIZ(3)} />
+          <Readout label={en ? 'Recursion tree nodes' : 'Nodos del árbol de recursión'} value={fmtInt(counts.treeNodes)} color={VIZ(8)} emphasis />
+          <Readout label={en ? 'Memoized calls' : 'Llamadas con memoización'} value={fmtInt(counts.memoNodes)} color={VIZ(2)} />
+          <Readout label={en ? 'DAG nodes' : 'Nodos del DAG'} value={fmtInt(counts.dagNodes)} color={VIZ(1)} />
+          <Readout label={en ? 'DAG edges' : 'Aristas del DAG'} value={fmtInt(counts.dagEdges)} color={VIZ(1)} />
+          <Readout label={en ? 'Tree / DAG (nodes)' : 'Árbol / DAG (nodos)'} value={`×${ratioText}`} />
+          <Readout label={answerLabel === 'LIS' ? (en ? 'LIS length' : 'Longitud de la LIS') : `${en ? 'Answer' : 'Respuesta'} ${answerLabel}`} value={fmtInt(answer)} color={VIZ(3)} />
         </>
       }
     >
@@ -302,22 +307,22 @@ export default function SubproblemDagView() {
           items={
             view === 'dag'
               ? [
-                  { label: 'subproblema (nodo)', color: VIZ(1), kind: 'dot' },
-                  { label: 'dependencia (arista)', color: 'var(--ink-3)', kind: 'line' },
-                  { label: 'dependencias del nodo señalado', color: VIZ(2), kind: 'line' },
+                  { label: en ? 'subproblem (node)' : 'subproblema (nodo)', color: VIZ(1), kind: 'dot' },
+                  { label: en ? 'dependency (edge)' : 'dependencia (arista)', color: 'var(--ink-3)', kind: 'line' },
+                  { label: en ? 'hovered node dependencies' : 'dependencias del nodo señalado', color: VIZ(2), kind: 'line' },
                 ]
               : [
-                  { label: 'primera vez que se resuelve', color: VIZ(1), kind: 'dot' },
-                  { label: view === 'memo' ? 'consulta a la tabla (ya estaba)' : 'repetición de un subproblema', color: VIZ(8), kind: 'dot' },
+                  { label: en ? 'first computation' : 'primera vez que se resuelve', color: VIZ(1), kind: 'dot' },
+                  { label: en ? (view === 'memo' ? 'table lookup (already computed)' : 'repeated subproblem') : (view === 'memo' ? 'consulta a la tabla (ya estaba)' : 'repetición de un subproblema'), color: VIZ(8), kind: 'dot' },
                 ]
           }
         />
         <div style={{ marginTop: '0.4rem', minHeight: '3.6em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={explain} />
         </div>
-        <svg width={w} height={GH} role="img" aria-label="Crecimiento del árbol de recursión y del trabajo del DAG con n, en escala logarítmica" style={{ display: 'block', maxWidth: '100%', marginTop: '0.2rem' }}>
+        <svg width={w} height={GH} role="img" aria-label={en ? 'Growth of recursion tree and DAG work with n, on a logarithmic scale' : 'Crecimiento del árbol de recursión y del trabajo del DAG con n, en escala logarítmica'} style={{ display: 'block', maxWidth: '100%', marginTop: '0.2rem' }}>
           <text x={gx0} y={9} style={{ font: '600 0.74rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Crecimiento con n (escala logarítmica)
+            {en ? 'Growth with n (log scale)' : 'Crecimiento con n (escala logarítmica)'}
           </text>
           {decades.map((d) => (
             <g key={d}>
@@ -342,10 +347,10 @@ export default function SubproblemDagView() {
             {n}
           </text>
           <text x={gx0 + gw} y={9} textAnchor="end" style={{ font: '600 10.5px var(--font-sans)', fill: VIZ(8) }}>
-            árbol
+            {en ? 'tree' : 'árbol'}
           </text>
           <text x={gx0 + gw} y={gY(growth[growth.length - 1].dagWork) + 15} textAnchor="end" style={{ font: '600 10.5px var(--font-sans)', fill: VIZ(1) }}>
-            DAG (nodos + aristas)
+            {en ? 'DAG (nodes + edges)' : 'DAG (nodos + aristas)'}
           </text>
         </svg>
       </div>

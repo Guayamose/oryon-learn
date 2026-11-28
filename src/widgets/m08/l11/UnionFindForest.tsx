@@ -82,10 +82,12 @@ function run(n: number, ops: Op[], byRank: boolean, comp: Compression): Run {
 
 const initialOps = () => buildPreset('cadena', 16);
 
-export default function UnionFindForest() {
+export default function UnionFindForest({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState(16);
   const [byRank, setByRank] = useState(false);
   const [comp, setComp] = useState<Compression>('none');
+  const compressionLabel = en ? ({ none: 'no compression', full: 'full compression', halving: 'path halving', splitting: 'path splitting' } as Record<Compression, string>)[comp] : COMPRESSION_LABEL[comp];
   const [mode, setMode] = useState<Mode>('unir');
   const [preset, setPreset] = useState<Preset>('cadena');
   const [ops, setOps] = useState<Op[]>(initialOps);
@@ -100,12 +102,12 @@ export default function UnionFindForest() {
   // las cuatro combinaciones sobre la misma secuencia
   const combos = useMemo(
     () => [
-      { key: 'nn', label: 'ninguna', rank: false, comp: 'none' as Compression },
-      { key: 'rn', label: 'solo rango', rank: true, comp: 'none' as Compression },
-      { key: 'nc', label: 'solo compresión', rank: false, comp: (comp === 'none' ? 'full' : comp) as Compression },
-      { key: 'rc', label: 'rango y compresión', rank: true, comp: (comp === 'none' ? 'full' : comp) as Compression },
+      { key: 'nn', label: en ? 'none' : 'ninguna', rank: false, comp: 'none' as Compression },
+      { key: 'rn', label: en ? 'rank only' : 'solo rango', rank: true, comp: 'none' as Compression },
+      { key: 'nc', label: en ? 'compression only' : 'solo compresión', rank: false, comp: (comp === 'none' ? 'full' : comp) as Compression },
+      { key: 'rc', label: en ? 'rank and compression' : 'rango y compresión', rank: true, comp: (comp === 'none' ? 'full' : comp) as Compression },
     ].map((c) => ({ ...c, res: replay(n, shown, c.rank, c.comp) })),
-    [n, shown, comp],
+    [n, shown, comp, en],
   );
   const barMax = Math.max(1, ...combos.map((c) => c.res.steps));
 
@@ -161,12 +163,13 @@ export default function UnionFindForest() {
 
   const status = (() => {
     if (shown.length === 0)
-      return { tone: 'info' as const, text: 'Cada nodo apunta a su padre y las raíces se apuntan a sí mismas. En modo «Unir», pulsa dos nodos; en modo «Buscar», uno.' };
-    return { tone: (lastCost >= 8 ? 'warn' : 'good') as 'warn' | 'good', text: cur.lastMsg };
+      return { tone: 'info' as const, text: en ? 'Each node points to its parent, and roots point to themselves. In “Union” mode, click two nodes; in “Find” mode, click one.' : 'Cada nodo apunta a su padre y las raíces se apuntan a sí mismas. En modo «Unir», pulsa dos nodos; en modo «Buscar», uno.' };
+    return { tone: (lastCost >= 8 ? 'warn' : 'good') as 'warn' | 'good', text: en ? cur.lastMsg.replace('puntero seguido', 'pointer followed').replace('punteros seguidos', 'pointers followed').replace(/, y la (.+) acorta el camino para la próxima vez/, `, and ${compressionLabel} shortens the path for next time`).replace(' en las dos búsquedas.', ' across the two finds.').replace('La raíz de rango menor cuelga de la de rango mayor; si empatan, la que queda arriba sube su rango en 1.', 'The lower-rank root becomes a child of the higher-rank root; on a tie, the root that stays above increases its rank by 1.').replace(/La raíz de (.+) cuelga de la de (.+), sin mirar tamaños\./, 'The root of $1 becomes a child of the root of $2, without considering sizes.').replace('Ya estaban en el mismo conjunto: no cambia nada.', 'They were already in the same set: nothing changes.') : cur.lastMsg };
   })();
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setN(16);
         setByRank(false);
@@ -178,64 +181,64 @@ export default function UnionFindForest() {
         setUpto(o.length);
         setPick(null);
       }}
-      hint="Estado inicial: una cadena de 16 nodos con seis búsquedas desde la hoja, sin ninguna heurística. Activa el rango y la compresión: la misma historia produce otro bosque y los punteros seguidos se desploman. Después prueba «Binomial» con solo compresión: es la secuencia que la obliga a trabajar sin tregua."
+      hint={en ? "Initial state: a chain of 16 nodes with six finds from the leaf, with no heuristics. Enable rank and compression: the same history produces a different forest and pointer traversals drop sharply. Then try “Binomial” with compression only: this sequence makes it work continuously." : "Estado inicial: una cadena de 16 nodos con seis búsquedas desde la hoja, sin ninguna heurística. Activa el rango y la compresión: la misma historia produce otro bosque y los punteros seguidos se desploman. Después prueba «Binomial» con solo compresión: es la secuencia que la obliga a trabajar sin tregua."}
       controls={
         <>
           <Segmented<Mode>
-            label="Clic en un nodo"
+            label={en ? "Click a node" : "Clic en un nodo"}
             value={mode}
             options={[
-              { value: 'unir', label: 'Unir dos' },
-              { value: 'buscar', label: 'Buscar' },
+              { value: 'unir', label: en ? 'Union two' : 'Unir dos' },
+              { value: 'buscar', label: en ? 'Find' : 'Buscar' },
             ]}
             onChange={(v) => {
               setMode(v);
               setPick(null);
             }}
           />
-          <Toggle label="Unión por rango" checked={byRank} onChange={setByRank} color={C_ROOT} />
+          <Toggle label={en ? "Union by rank" : "Unión por rango"} checked={byRank} onChange={setByRank} color={C_ROOT} />
           <Segmented<Compression>
-            label="Compresión de caminos"
+            label={en ? "Path compression" : "Compresión de caminos"}
             value={comp}
             options={[
-              { value: 'none', label: 'Ninguna' },
-              { value: 'full', label: 'Completa' },
-              { value: 'halving', label: 'Mitad' },
-              { value: 'splitting', label: 'División' },
+              { value: 'none', label: en ? 'None' : 'Ninguna' },
+              { value: 'full', label: en ? 'Full' : 'Completa' },
+              { value: 'halving', label: en ? 'Halving' : 'Mitad' },
+              { value: 'splitting', label: en ? 'Splitting' : 'División' },
             ]}
             onChange={setComp}
           />
           <Segmented<Preset>
-            label="Secuencia cargada"
+            label={en ? "Loaded sequence" : "Secuencia cargada"}
             value={preset}
             options={[
-              { value: 'cadena', label: 'Cadena' },
+              { value: 'cadena', label: en ? 'Chain' : 'Cadena' },
               { value: 'binomial', label: 'Binomial' },
-              { value: 'aleatoria', label: 'Aleatoria' },
-              { value: 'libre', label: 'Libre' },
+              { value: 'aleatoria', label: en ? 'Random' : 'Aleatoria' },
+              { value: 'libre', label: en ? 'Free' : 'Libre' },
             ]}
             onChange={(v) => loadPreset(v)}
           />
-          <Slider label="Operaciones aplicadas" value={upto} min={0} max={Math.max(1, ops.length)} step={1} onChange={(v) => setUpto(Math.round(v))} format={(v) => `${Math.round(v)} de ${ops.length}`} />
+          <Slider label={en ? "Operations applied" : "Operaciones aplicadas"} value={upto} min={0} max={Math.max(1, ops.length)} step={1} onChange={(v) => setUpto(Math.round(v))} format={(v) => `${Math.round(v)} ${en ? 'of' : 'de'} ${ops.length}`} />
           <Segmented<string>
-            label="Elementos"
+            label={en ? "Elements" : "Elementos"}
             value={String(n)}
             options={[8, 16, 32].map((v) => ({ value: String(v), label: String(v) }))}
             onChange={(v) => changeN(Number(v))}
           />
-          <Button onClick={() => loadPreset('libre')} title="Empieza con todos los elementos separados">
-            Vaciar
+          <Button onClick={() => loadPreset('libre')} title={en ? "Start with every element separate" : "Empieza con todos los elementos separados"}>
+            {en ? 'Clear' : 'Vaciar'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Conjuntos" value={String(comps)} />
-          <Readout label="Altura del bosque" value={String(h)} emphasis color={h >= 8 ? C_BAD : C_GOOD} />
-          <Readout label="Altura máxima alcanzada" value={String(cur.heightMax)} />
-          <Readout label="Punteros seguidos (total)" value={String(cur.steps)} emphasis />
-          <Readout label="Coste de la última operación" value={String(lastCost)} />
-          <Readout label="Coste medio por operación" value={shown.length ? num(cur.steps / shown.length, 2) : '·'} />
+          <Readout label={en ? "Sets" : "Conjuntos"} value={String(comps)} />
+          <Readout label={en ? "Forest height" : "Altura del bosque"} value={String(h)} emphasis color={h >= 8 ? C_BAD : C_GOOD} />
+          <Readout label={en ? "Maximum height reached" : "Altura máxima alcanzada"} value={String(cur.heightMax)} />
+          <Readout label={en ? "Pointers followed (total)" : "Punteros seguidos (total)"} value={String(cur.steps)} emphasis />
+          <Readout label={en ? "Last operation cost" : "Coste de la última operación"} value={String(lastCost)} />
+          <Readout label={en ? "Mean cost per operation" : "Coste medio por operación"} value={shown.length ? num(cur.steps / shown.length, 2) : '·'} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -243,9 +246,9 @@ export default function UnionFindForest() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Bosque de union-find y comparación de heurísticas" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? "Union-find forest and comparison of heuristics" : "Bosque de union-find y comparación de heurísticas"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={mX} y={14} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            {W < 480 ? `Bosque actual (${byRank ? 'con' : 'sin'} rango; ${COMPRESSION_LABEL[comp]})` : `Bosque actual (${byRank ? 'con rango' : 'sin rango'}, ${COMPRESSION_LABEL[comp]}); cada nodo apunta a su padre`}
+            {W < 480 ? (en ? `Current forest (${byRank ? 'with' : 'without'} rank; ${compressionLabel})` : `Bosque actual (${byRank ? 'con' : 'sin'} rango; ${COMPRESSION_LABEL[comp]})`) : (en ? `Current forest (${byRank ? 'with rank' : 'without rank'}, ${compressionLabel}); each node points to its parent` : `Bosque actual (${byRank ? 'con rango' : 'sin rango'}, ${COMPRESSION_LABEL[comp]}); cada nodo apunta a su padre`)}
           </text>
           {/* aristas */}
           {layout.nodes.map((nd) => {
@@ -275,7 +278,7 @@ export default function UnionFindForest() {
                 }}
                 role="button"
                 tabIndex={0}
-                aria-label={`Elemento ${nd.id}`}
+                aria-label={`${en ? 'Element' : 'Elemento'} ${nd.id}`}
                 style={{ cursor: 'pointer', outline: 'none' }}
               >
                 <circle
@@ -300,7 +303,7 @@ export default function UnionFindForest() {
 
           {/* comparación de las cuatro combinaciones */}
           <text x={mX} y={yBars - 12} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)', fontSize: 10.5 }}>
-            {W < 480 ? 'Misma secuencia: punteros (altura final)' : 'La misma secuencia con cada combinación: punteros seguidos (altura final)'}
+            {W < 480 ? (en ? 'Same sequence: pointers (final height)' : 'Misma secuencia: punteros (altura final)') : (en ? 'Same sequence for each combination: pointers followed (final height)' : 'La misma secuencia con cada combinación: punteros seguidos (altura final)')}
           </text>
           {combos.map((c, i) => {
             const y = yBars + i * rowB;

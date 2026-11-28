@@ -102,6 +102,13 @@ const FNS: Record<FnKey, FnSpec> = {
     note: 'Al acercarse $c$ a 1 las dos raíces chocan (raíz doble) y $r\'(c) \\to \\infty$.',
   },
 };
+const EN_NOTE: Record<FnKey, string> = {
+  log: 'Near $x = 1$ the result is nearly zero and any relative input error is amplified.',
+  tan: 'It explodes near $\\pi/2$ (pole) and near $\\pi$ (a zero of $\\tan$ with $x \\neq 0$).',
+  sqrt: 'Condition $1/2$ throughout the domain: square root halves relative errors.',
+  sub: 'Subtracting a nearby number gives a small result that inherits the input absolute error. This is cancellation.',
+  root: 'As $c$ approaches 1 the two roots collide (double root) and $r\\prime(c) \\to \\infty$.',
+};
 
 const kappaOf = (s: FnSpec, x: number) => {
   const fx = s.f(x);
@@ -109,7 +116,8 @@ const kappaOf = (s: FnSpec, x: number) => {
   return Math.abs((x * s.df(x)) / fx);
 };
 
-export default function ConditioningLens() {
+export default function ConditioningLens({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState<FnKey>('log');
   const spec = FNS[key];
@@ -172,6 +180,13 @@ export default function ConditioningLens() {
   const yAxisX = Math.max(vx[0], Math.min(vx[1], 0));
 
   const status = (() => {
+    if (english) {
+      if (!Number.isFinite(kappa)) return { tone: 'warn' as const, text: String.raw`Here $f(x) = 0$ and $\kappa = \infty$: no relative digit of the result is reliable.` };
+      if (kappa > 1e3) return { tone: 'warn' as const, text: String.raw`$\kappa \approx ` + texSci(kappa, 2) + `$: about ${num(Math.log10(kappa), 1)} of float64's 16 digits are lost.` };
+      if (kappa > 10) return { tone: 'warn' as const, text: `Danger zone: a relative input error is multiplied by about ${Math.round(kappa)}, losing about ${num(Math.log10(kappa), 1)} digits.` };
+      if (kappa <= 1) return { tone: 'good' as const, text: 'Well conditioned: the output relative error does not exceed the input relative error.' };
+      return null;
+    }
     if (!Number.isFinite(kappa)) return { tone: 'warn' as const, text: String.raw`Aquí $f(x) = 0$ y $\kappa = \infty$: ninguna cifra relativa del resultado es fiable.` };
     if (kappa > 1e3) return { tone: 'warn' as const, text: String.raw`$\kappa \approx ` + texSci(kappa, 2) + `$: se pierden unas ${num(Math.log10(kappa), 1)} de las 16 cifras de float64.` };
     if (kappa > 10) return { tone: 'warn' as const, text: `Zona peligrosa: un error relativo del dato sale multiplicado por unos ${Math.round(kappa)} y se pierden unas ${num(Math.log10(kappa), 1)} cifras.` };
@@ -181,21 +196,22 @@ export default function ConditioningLens() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset()}
-      hint="Arrastra el dato $x$ por el eje horizontal. Con $\delta$ pequeño, la ampliación medida coincide con $\kappa(x)$."
+      hint={english ? 'Drag input $x$ along the horizontal axis. For small $\\delta$, measured amplification agrees with $\\kappa(x)$.' : 'Arrastra el dato $x$ por el eje horizontal. Con $\\delta$ pequeño, la ampliación medida coincide con $\\kappa(x)$.'}
       controls={
         <>
           <Select
-            label="Problema"
+            label={english ? 'Problem' : 'Problema'}
             value={key}
-            options={(Object.keys(FNS) as FnKey[]).map((k) => ({ value: k, label: FNS[k].label }))}
+            options={(Object.keys(FNS) as FnKey[]).map((k) => ({ value: k, label: english && k === 'root' ? 'root of x² − 2x + c' : FNS[k].label }))}
             onChange={(k) => {
               setKey(k);
               reset(k);
             }}
           />
           <Slider
-            label={key === 'root' ? 'Dato $c$' : 'Dato $x$'}
+            label={key === 'root' ? (english ? 'Input $c$' : 'Dato $c$') : (english ? 'Input $x$' : 'Dato $x$')}
             value={x}
             min={spec.dom[0]}
             max={spec.dom[1]}
@@ -203,28 +219,28 @@ export default function ConditioningLens() {
             onChange={setX}
             format={(v) => num(v, 4)}
           />
-          <Slider label="Perturbación relativa $\delta$" value={logDelta} min={-4} max={-0.7} step={0.05} onChange={setLogDelta} format={(v) => `${sci(10 ** v, 2)}`} />
+          <Slider label={english ? 'Relative perturbation $\\delta$' : 'Perturbación relativa $\\delta$'} value={logDelta} min={-4} max={-0.7} step={0.05} onChange={setLogDelta} format={(v) => `${sci(10 ** v, 2)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Problema" value={spec.tex} tex />
-          <Readout label="Fórmula" value={spec.kappaTex} tex />
-          <Readout label="$\kappa$ en el dato" value={sci(kappa, 3)} color={ROLE.w} emphasis />
-          <Readout label="Ampliación medida con $\delta$" value={Number.isFinite(measured) ? sci(measured, 3) : 'sale del dominio o cruza un polo'} />
-          <Readout label="Cifras perdidas $\approx \log_{10}\kappa$" value={Number.isFinite(kappa) ? num(Math.max(0, Math.log10(kappa)), 1) : '∞'} />
+          <Readout label={english ? 'Problem' : 'Problema'} value={spec.tex} tex />
+          <Readout label={english ? 'Formula' : 'Fórmula'} value={spec.kappaTex} tex />
+          <Readout label={english ? '$\\kappa$ at input' : '$\\kappa$ en el dato'} value={sci(kappa, 3)} color={ROLE.w} emphasis />
+          <Readout label={english ? 'Measured amplification with $\\delta$' : 'Ampliación medida con $\\delta$'} value={Number.isFinite(measured) ? sci(measured, 3) : (english ? 'leaves domain or crosses a pole' : 'sale del dominio o cruza un polo')} />
+          <Readout label={english ? 'Digits lost $\\approx \\log_{10}\\kappa$' : 'Cifras perdidas $\\approx \\log_{10}\\kappa$'} value={Number.isFinite(kappa) ? num(Math.max(0, Math.log10(kappa)), 1) : '∞'} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
             </Callout>
           )}
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-3)' }}>
-            <RichText text={spec.note} />
+            <RichText text={english ? EN_NOTE[key] : spec.note} />
           </div>
         </>
       }
     >
-      <Plot x={vx} y={vy} equal={false} height={narrow ? 280 : 340} grid="major" ariaLabel="Gráfica de la función con el intervalo de perturbación del dato y su imagen">
+      <Plot x={vx} y={vy} equal={false} height={narrow ? 280 : 340} grid="major" ariaLabel={english ? 'Function graph with input perturbation interval and its image' : 'Gráfica de la función con el intervalo de perturbación del dato y su imagen'}>
         {/* banda del dato y banda de la imagen */}
         <Polygon
           points={[
@@ -270,16 +286,16 @@ export default function ConditioningLens() {
           r={7}
           label={key === 'root' ? 'c' : 'x'}
           labelOffset={[-4, 22]}
-          name="dato x"
+          name={english ? 'input x' : 'dato x'}
         />
         <PlotText at={[vx[1], vy[1]]} anchor="end" offset={[-6, 12]}>
-          {`ancho relativo de la salida / δ = ${Number.isFinite(measured) ? sci(measured, 3) : '∞'}`}
+          {`${english ? 'relative output width' : 'ancho relativo de la salida'} / δ = ${Number.isFinite(measured) ? sci(measured, 3) : '∞'}`}
         </PlotText>
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.25rem' }}>
-        <RichText text="$\log_{10}\kappa$ en todo el dominio: las cifras que se pierden en cada punto" />
+        <RichText text={english ? '$\\log_{10}\\kappa$ throughout the domain: digits lost at each point' : '$\\log_{10}\\kappa$ en todo el dominio: las cifras que se pierden en cada punto'} />
       </div>
-      <Plot x={[vx[0] - (narrow ? 0.16 : 0.1) * (vx[1] - vx[0]), vx[1]]} y={[kMin - 0.3, kMax + 0.5]} equal={false} height={narrow ? 110 : 130} grid={false} axes={false} ticks={false} margin={{ left: 34, right: 8, top: 6, bottom: 4 }} ariaLabel="Logaritmo del número de condición en el dominio">
+      <Plot x={[vx[0] - (narrow ? 0.16 : 0.1) * (vx[1] - vx[0]), vx[1]]} y={[kMin - 0.3, kMax + 0.5]} equal={false} height={narrow ? 110 : 130} grid={false} axes={false} ticks={false} margin={{ left: 34, right: 8, top: 6, bottom: 4 }} ariaLabel={english ? 'Logarithm of condition number over the domain' : 'Logaritmo del número de condición en el dominio'}>
         {[0, 1, 2, 3, 4].map((e) => (
           <g key={e}>
             <Segment from={[vx[0], e]} to={[vx[1], e]} color="var(--viz-grid)" width={1} />
@@ -305,9 +321,9 @@ export default function ConditioningLens() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'dato perturbado $x(1 \\pm \\delta)$', color: ROLE.u, kind: 'line' },
-            { label: 'imagen del intervalo', color: ROLE.w, kind: 'line' },
-            { label: 'zona con $\\kappa > 10$', color: 'var(--viz-8)', kind: 'area' },
+            { label: english ? 'perturbed input $x(1 \\pm \\delta)$' : 'dato perturbado $x(1 \\pm \\delta)$', color: ROLE.u, kind: 'line' },
+            { label: english ? 'image of interval' : 'imagen del intervalo', color: ROLE.w, kind: 'line' },
+            { label: english ? 'region with $\\kappa > 10$' : 'zona con $\\kappa > 10$', color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
       </div>

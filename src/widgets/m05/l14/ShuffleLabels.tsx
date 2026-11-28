@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Widget, Segmented, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, f2, pctf, rng, nctCdf, partialShuffle, enumerateStat, twoSampleStat, mean, variance, DATASETS, STAT_LABEL, thousands, type StatKind } from './lib';
@@ -57,7 +59,8 @@ function swarm(xs: number[], r: number): number[] {
   return out;
 }
 
-export default function ShuffleLabels() {
+export default function ShuffleLabels({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [dsIdx, setDsIdx] = useState(0);
   const [kind, setKind] = useState<StatKind>('mean');
@@ -220,40 +223,42 @@ export default function ShuffleLabels() {
 
   const message =
     m === 0
-      ? 'Las etiquetas están en su sitio. Pulsa «Barajar» y mira cómo se redistribuyen los puntos entre los dos grupos.'
+      ? (en ? "Labels are in their original places. Press “Shuffle” and watch points redistribute between the two groups." : 'Las etiquetas están en su sitio. Pulsa «Barajar» y mira cómo se redistribuyen los puntos entre los dos grupos.')
       : m < 30
         ? `Con ${m} barajados el valor p aún salta mucho: ${bcount} extremos de ${m}. Sigue.`
         : `Con ${thousands(m)} barajados, ${thousands(bcount)} fueron tan extremos como lo observado: $\\hat p = (${bcount} + 1)/(${m} + 1) = ${f2(pMC, 4)}$ frente al valor exacto ${f2(exactP.p, 4)}.`;
 
+  const statLabel = en ? ({ mean: "Mean difference", median: "Median difference", t: "Welch t statistic" } as Record<StatKind, string>)[kind] : STAT_LABEL[kind];
+  const messageEn = m === 0 ? "Labels are in their original places. Press Shuffle to see the groups redistribute." : m < 30 ? `With ${m} shuffles, the p-value still jumps: ${bcount} extreme out of ${m}. Keep going.` : `Of ${thousands(m)} shuffles, ${thousands(bcount)} were at least as extreme as observed: $\\hat p = (${bcount} + 1)/(${m} + 1) = ${f2(pMC, 4)}$ versus exact value ${f2(exactP.p, 4)}.`;
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Barajar ×1 varias veces para ver cada reparto. Luego ×1000: el histograma tiende a la curva gris y $\hat p$ se acerca al valor exacto. Cambia a «Sin efecto» y a «Con un atípico», y prueba la mediana."
+      hint={en ? "Shuffle ×1 several times to see each assignment. Then use ×1000: the histogram approaches the gray curve and $\\hat p$ approaches the exact value. Try “No effect” and “With an outlier”, and test the median." : "Barajar ×1 varias veces para ver cada reparto. Luego ×1000: el histograma tiende a la curva gris y $\\hat p$ se acerca al valor exacto. Cambia a «Sin efecto» y a «Con un atípico», y prueba la mediana."}
       controls={
         <>
-          <Segmented label="Datos" value={String(dsIdx)} options={DATASETS.map((d, i) => ({ value: String(i), label: d.label }))} onChange={(v) => { setPlaying(false); setDsIdx(Number(v)); }} />
-          <Segmented label="Estadístico" value={kind} options={(['mean', 'median', 't'] as StatKind[]).map((k) => ({ value: k, label: k === 'mean' ? 'Dif. de medias' : k === 'median' ? 'Dif. de medianas' : 't de Welch' }))} onChange={(v) => { setPlaying(false); setKind(v); }} />
+          <Segmented label={en ? "Data" : "Datos"} value={String(dsIdx)} options={DATASETS.map((d, i) => ({ value: String(i), label: en ? ({ moderate: "Moderate effect", null: "No effect", outlier: "With an outlier" } as Record<string, string>)[d.key] : d.label }))} onChange={(v) => { setPlaying(false); setDsIdx(Number(v)); }} />
+          <Segmented label={en ? "Statistic" : "Estadístico"} value={kind} options={(['mean', 'median', 't'] as StatKind[]).map((k) => ({ value: k, label: k === 'mean' ? (en ? "Mean difference" : 'Dif. de medias') : k === 'median' ? (en ? "Median difference" : 'Dif. de medianas') : (en ? "Welch t" : 't de Welch') }))} onChange={(v) => { setPlaying(false); setKind(v); }} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button variant="primary" onClick={() => add(1)}>Barajar ×1</Button>
+            <Button variant="primary" onClick={() => add(1)}>{en ? "Shuffle ×1" : "Barajar ×1"}</Button>
             <Button onClick={() => add(10)}>×10</Button>
             <Button onClick={() => add(100)}>×100</Button>
             <Button onClick={() => add(1000)}>×1000</Button>
-            <Button onClick={() => setPlaying((p) => !p)}>{playing ? 'Pausar' : 'Reproducir'}</Button>
-            <Button onClick={clear}>Vaciar</Button>
+            <Button onClick={() => setPlaying((p) => !p)}>{playing ? (en ? "Pause" : 'Pausar') : (en ? "Play" : 'Reproducir')}</Button>
+            <Button onClick={clear}>{en ? "Clear" : "Vaciar"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label={`${STAT_LABEL[kind]} observada (trat. − control)`} value={fmtStat(obs)} color={C_B} />
-          <Readout label="Barajados $m$ | tan extremos $b$" value={`${thousands(m)} | ${thousands(bcount)}`} />
-          <Readout label="Valor p de Monte Carlo $(b+1)/(m+1)$" value={m === 0 ? 'n/d' : f2(pMC, m < 1000 ? 3 : 4)} emphasis color={C_EXT} />
-          <Readout label={`Valor p exacto (${thousands(exactP.total)} asignaciones)`} value={`${f2(exactP.p, 4)}  (${thousands(exactP.c)}/${thousands(exactP.total)})`} />
-          <Readout label="Error típico de Monte Carlo" value={Number.isFinite(se) ? `±${f2(se, 4)}` : 'n/d'} />
-          <Readout label="Valor p del $t$ de Welch (referencia)" value={f2(welchP, 4)} />
+          <Readout label={`${statLabel} ${en ? "observed (treatment − control)" : "observada (trat. − control)"}`} value={fmtStat(obs)} color={C_B} />
+          <Readout label={en ? "Shuffles $m$ | at least as extreme $b$" : "Barajados $m$ | tan extremos $b$"} value={`${thousands(m)} | ${thousands(bcount)}`} />
+          <Readout label={en ? "Monte Carlo p-value $(b+1)/(m+1)$" : "Valor p de Monte Carlo $(b+1)/(m+1)$"} value={m === 0 ? (en ? "n/a" : 'n/d') : f2(pMC, m < 1000 ? 3 : 4)} emphasis color={C_EXT} />
+          <Readout label={`${en ? "Exact p-value" : "Valor p exacto"} (${thousands(exactP.total)} ${en ? "assignments" : "asignaciones"})`} value={`${f2(exactP.p, 4)}  (${thousands(exactP.c)}/${thousands(exactP.total)})`} />
+          <Readout label={en ? "Monte Carlo standard error" : "Error típico de Monte Carlo"} value={Number.isFinite(se) ? `±${f2(se, 4)}` : (en ? "n/a" : 'n/d')} />
+          <Readout label={en ? "Welch $t$ p-value (reference)" : "Valor p del $t$ de Welch (referencia)"} value={f2(welchP, 4)} />
           <Callout tone={m === 0 ? 'info' : Math.abs(pMC - exactP.p) < 2.5 * (se || 1) ? 'good' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
@@ -261,10 +266,10 @@ export default function ShuffleLabels() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={isTrue ? 'Etiquetas reales: tiempo de tarea (s) por grupo' : `Barajado nº ${thousands(m)}: las mismas 16 cifras con etiquetas repartidas al azar`} />
+            <RichText text={isTrue ? (en ? "True labels: task time (s) by group" : 'Etiquetas reales: tiempo de tarea (s) por grupo') : en ? `Shuffle ${thousands(m)}: the same 16 values with randomly assigned labels` : `Barajado nº ${thousands(m)}: las mismas 16 cifras con etiquetas repartidas al azar`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={scaleOf(0, 1, hA - mA.b, mA.t)} xTicks={linearTicks(lo, hi, 6)} yTicks={[]} xLabel="tiempo hasta completar la tarea (s)" ariaLabel="Diagrama de puntos de los 16 tiempos con las etiquetas actuales de control y tratamiento">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={scaleOf(0, 1, hA - mA.b, mA.t)} xTicks={linearTicks(lo, hi, 6)} yTicks={[]} xLabel={en ? "task completion time (s)" : "tiempo hasta completar la tarea (s)"} ariaLabel={en ? "Dot plot of 16 times with current control and treatment labels" : "Diagrama de puntos de los 16 tiempos con las etiquetas actuales de control y tratamiento"}>
               <line x1={mA.l} x2={wA - mA.r} y1={rowY[0] + 22} y2={rowY[0] + 22} stroke="var(--viz-grid)" />
               {y.map((v, i) => {
                 const g = lab[i] ? 1 : 0;
@@ -285,18 +290,18 @@ export default function ShuffleLabels() {
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={[{ label: 'control', color: C_A, kind: 'dot' }, { label: 'tratamiento', color: C_B, kind: 'dot' }, { label: 'media del grupo (trazo)', color: 'var(--ink-2)', kind: 'line' }]} />
+            <Legend items={[{ label: 'control', color: C_A, kind: 'dot' }, { label: (en ? "treatment" : 'tratamiento'), color: C_B, kind: 'dot' }, { label: (en ? "group mean (line)" : 'media del grupo (trazo)'), color: 'var(--ink-2)', kind: 'line' }]} />
           </div>
           <div style={{ ...panelTitle, marginTop: '0.2rem' }}>
-            <RichText text={`${STAT_LABEL[kind]} con estas etiquetas: $${f2(curStat, kind === 't' ? 2 : 1)}$`} />
+            <RichText text={`${statLabel} ${en ? "with these labels" : "con estas etiquetas"}: $${f2(curStat, kind === 't' ? 2 : 1)}$`} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Distribución de permutación del estadístico" />
+            <RichText text={en ? "Permutation distribution of the statistic" : "Distribución de permutación del estadístico"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-R, R, 6)} yTicks={[]} xLabel={`${STAT_LABEL[kind].toLowerCase()} con etiquetas barajadas`} ariaLabel="Histograma de los valores del estadístico en las asignaciones barajadas, con la distribución exacta y el valor observado">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-R, R, 6)} yTicks={[]} xLabel={`${statLabel.toLowerCase()} ${en ? "with shuffled labels" : "con etiquetas barajadas"}`} ariaLabel={en ? "Histogram of the statistic across shuffled assignments, with exact distribution and observed value" : "Histograma de los valores del estadístico en las asignaciones barajadas, con la distribución exacta y el valor observado"}>
               {bars}
               <path d={exactPath} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} />
               <line x1={sxB(obs)} x2={sxB(obs)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={2} strokeDasharray="5 3" />
@@ -305,7 +310,7 @@ export default function ShuffleLabels() {
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={[{ label: 'barajado tan extremo', color: C_EXT, kind: 'area' }, { label: 'barajado menos extremo', color: C_OTHER, kind: 'area' }, { label: 'distribución exacta', color: 'var(--ink-2)', kind: 'line' }, { label: 'observado (y su simétrico)', color: 'var(--ink)', kind: 'dash' }]} />
+            <Legend items={[{ label: (en ? "shuffle at least as extreme" : 'barajado tan extremo'), color: C_EXT, kind: 'area' }, { label: (en ? "less extreme shuffle" : 'barajado menos extremo'), color: C_OTHER, kind: 'area' }, { label: (en ? "exact distribution" : 'distribución exacta'), color: 'var(--ink-2)', kind: 'line' }, { label: (en ? "observed (and its symmetric counterpart)" : 'observado (y su simétrico)'), color: 'var(--ink)', kind: 'dash' }]} />
           </div>
         </div>
       </div>

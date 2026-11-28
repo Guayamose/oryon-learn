@@ -14,7 +14,8 @@ const D_MAX = 16;
 
 type Preset = 'eventos' | 'disperso' | 'denso' | 'libre';
 
-export default function DaryTradeoff() {
+export default function DaryTradeoff({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ln, setLn] = useState(6);
   const [rho, setRho] = useState(3);
   const [d, setD] = useState(4);
@@ -70,23 +71,23 @@ export default function DaryTradeoff() {
         setD(4);
         setPreset('disperso');
       }}
-      hint="Sin decrease-key ($\rho = 0$) el óptimo está entre $d = 3$ y $4$; al subir $\rho$ conviene una aridad mayor, porque las subidas (decrease-key) se abaratan al acortar el árbol y solo el extract-min paga el ancho."
+      hint={en ? "Without decrease-key ($\\rho = 0$), the optimum is between $d = 3$ and $4$; as $\\rho$ rises, a larger arity helps because a shorter tree makes decrease-key cheaper while only extract-min pays for its width." : "Sin decrease-key ($\\rho = 0$) el óptimo está entre $d = 3$ y $4$; al subir $\\rho$ conviene una aridad mayor, porque las subidas (decrease-key) se abaratan al acortar el árbol y solo el extract-min paga el ancho."}
       controls={
         <>
           <Segmented
-            label="Escenario"
+            label={en ? "Scenario" : "Escenario"}
             value={preset}
             options={[
-              { value: 'eventos', label: 'Eventos' },
-              { value: 'disperso', label: 'Grafo disperso' },
-              { value: 'denso', label: 'Grafo denso' },
-              { value: 'libre', label: 'Libre' },
+              { value: 'eventos', label: en ? 'Events' : 'Eventos' },
+              { value: 'disperso', label: en ? 'Sparse graph' : 'Grafo disperso' },
+              { value: 'denso', label: en ? 'Dense graph' : 'Grafo denso' },
+              { value: 'libre', label: en ? 'Custom' : 'Libre' },
             ]}
             onChange={setPresetRho}
           />
-          <Slider label="Tamaño del montículo $n$" value={ln} min={2} max={7} step={0.05} onChange={setLn} format={() => fmtCount(n)} />
+          <Slider label={en ? "Heap size $n$" : "Tamaño del montículo $n$"} value={ln} min={2} max={7} step={0.05} onChange={setLn} format={() => fmtCount(n)} />
           <Slider
-            label="Decrease-key por extract-min"
+            label={en ? "Decrease-key operations per extract-min" : "Decrease-key por extract-min"}
             value={rho}
             min={0}
             max={40}
@@ -98,29 +99,29 @@ export default function DaryTradeoff() {
             format={(v) => String(v)}
             color="var(--viz-2)"
           />
-          <Slider label="Aridad $d$ a inspeccionar" value={d} min={D_MIN} max={D_MAX} step={1} onChange={setD} format={(v) => String(v)} color="var(--viz-5)" />
+          <Slider label={en ? "Arity $d$ to inspect" : "Aridad $d$ a inspeccionar"} value={d} min={D_MIN} max={D_MAX} step={1} onChange={setD} format={(v) => String(v)} color="var(--viz-5)" />
         </>
       }
       readouts={
         <>
-          <Readout label="Mejor aridad del modelo" value={String(best.d)} color="var(--viz-3)" emphasis />
-          <Readout label="Regla de Johnson $\max(2,\lceil m/n \rceil)$" value={String(johnson)} />
-          <Readout label="Altura con $d = 2$ / con $d$ elegida" value={`${row2.h} / ${rowD.h}`} />
-          <Readout label="Coste por vértice, $d = 2$" value={String(row2.total)} color="var(--viz-1)" />
-          <Readout label="Coste por vértice, $d$ elegida" value={String(rowD.total)} color="var(--viz-5)" />
-          <Readout label="Ahorro del mejor frente al binario" value={`${num(gain, 2)}×`} />
+          <Readout label={en ? "Best arity in model" : "Mejor aridad del modelo"} value={String(best.d)} color="var(--viz-3)" emphasis />
+          <Readout label={en ? "Johnson's rule $\\max(2,\\lceil m/n \\rceil)$" : "Regla de Johnson $\\max(2,\\lceil m/n \\rceil)$"} value={String(johnson)} />
+          <Readout label={en ? "Height with $d = 2$ / chosen $d$" : "Altura con $d = 2$ / con $d$ elegida"} value={`${row2.h} / ${rowD.h}`} />
+          <Readout label={en ? "Cost per vertex, $d = 2$" : "Coste por vértice, $d = 2$"} value={String(row2.total)} color="var(--viz-1)" />
+          <Readout label={en ? "Cost per vertex, chosen $d$" : "Coste por vértice, $d$ elegida"} value={String(rowD.total)} color="var(--viz-5)" />
+          <Readout label={en ? "Best saving over binary" : "Ahorro del mejor frente al binario"} value={`${num(gain, 2)}×`} />
           <Callout tone="info">
             <RichText
-              text={`Con $n$ = ${fmtCount(n)} y $\\rho = ${rho}$, el montículo binario tiene altura ${row2.h} y el de aridad ${best.d}, ${best.h}. El extract-min cuesta ${best.d}·${best.h} = ${best.ext} comparaciones y las ${rho} bajadas de clave, ${best.dec}.`}
+              text={en ? `With $n$ = ${fmtCount(n)} and $\\rho = ${rho}$, the binary heap has height ${row2.h} and the heap with arity ${best.d} has height ${best.h}. Extract-min costs ${best.d}·${best.h} = ${best.ext} comparisons and the ${rho} decrease-key operations cost ${best.dec}.` : `Con $n$ = ${fmtCount(n)} y $\\rho = ${rho}$, el montículo binario tiene altura ${row2.h} y el de aridad ${best.d}, ${best.h}. El extract-min cuesta ${best.d}·${best.h} = ${best.ext} comparaciones y las ${rho} bajadas de clave, ${best.dec}.`}
             />
           </Callout>
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Comparaciones de peor caso por vértice según la aridad del montículo" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Worst-case comparisons per vertex by heap arity" : "Comparaciones de peor caso por vértice según la aridad del montículo"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={m.l - 40} y={12} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            {narrow ? 'Peor caso por vértice, según la aridad' : 'Comparaciones de peor caso por vértice, según la aridad'}
+            {narrow ? (en ? 'Worst case per vertex, by arity' : 'Peor caso por vértice, según la aridad') : (en ? 'Worst-case comparisons per vertex, by arity' : 'Comparaciones de peor caso por vértice, según la aridad')}
           </text>
           {ticks.map((t) => (
             <g key={t}>
@@ -160,15 +161,15 @@ export default function DaryTradeoff() {
           })}
           <path d={smoothPath} fill="none" stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="3 3" opacity={0.7} />
           <text x={w - m.r} y={YS(0) + 32} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            aridad d del montículo (★ mejor del modelo · J regla de Johnson)
+            {en ? 'heap arity d (★ best in model · J Johnson’s rule)' : 'aridad d del montículo (★ mejor del modelo · J regla de Johnson)'}
           </text>
         </svg>
         <Legend
           items={[
-            { label: 'inserción', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'extract-min ($d$ por nivel)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'decrease-key ($\\rho$ subidas)', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'modelo continuo $(d+1+\\rho)\\ln n/\\ln d$', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'insertion' : 'inserción', color: 'var(--ink-3)', kind: 'area' },
+            { label: en ? 'extract-min ($d$ per level)' : 'extract-min ($d$ por nivel)', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'decrease-key ($\\rho$ upward traversals)' : 'decrease-key ($\\rho$ subidas)', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'continuous model $(d+1+\\rho)\\ln n/\\ln d$' : 'modelo continuo $(d+1+\\rho)\\ln n/\\ln d$', color: 'var(--ink)', kind: 'dash' },
           ]}
         />
       </div>

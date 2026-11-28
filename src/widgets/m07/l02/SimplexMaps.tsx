@@ -100,7 +100,8 @@ function TriangleLayer({ f, c, quad, p, children }: { f: (x: number, y: number) 
   );
 }
 
-export default function SimplexMaps() {
+export default function SimplexMaps({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState<number[]>(P_PRESETS.interior.p);
   const [q, setQ] = useState<number[]>(Q0);
   const [pk, setPk] = useState<PKey>('interior');
@@ -143,12 +144,12 @@ export default function SimplexMaps() {
 
   const status = (() => {
     if (pEdge && p.some((x) => x > 0) && q.some((x, i) => x > 0 && p[i] === 0))
-      return { tone: 'warn' as const, text: 'p está en un borde: su soporte no incluye el tercer resultado, y $\\KL(q\\,\\|\\,p) = \\infty$ en cuanto $q$ da masa a ese resultado. A la derecha todo el interior tiene el color del nivel más alto.' };
-    if (Number.isFinite(dpq) && !Number.isFinite(dqp)) return { tone: 'warn' as const, text: '$\\KL(p\\,\\|\\,q)$ es finita pero $\\KL(q\\,\\|\\,p) = \\infty$: $q$ da masa donde $p$ no la da.' };
-    if (!Number.isFinite(dpq)) return { tone: 'warn' as const, text: '$q$ está en un borde donde $p$ tiene masa: $\\KL(p\\,\\|\\,q) = \\infty$, mientras $\\KL(q\\,\\|\\,p)$ sigue siendo finita.' };
+      return { tone: 'warn' as const, text: en ? 'p is on an edge: its support excludes the third outcome, and $\\KL(q\\,\\|\\,p) = \\infty$ when $q$ assigns it mass. The entire interior at right has the highest-level color.' : 'p está en un borde: su soporte no incluye el tercer resultado, y $\\KL(q\\,\\|\\,p) = \\infty$ en cuanto $q$ da masa a ese resultado. A la derecha todo el interior tiene el color del nivel más alto.' };
+    if (Number.isFinite(dpq) && !Number.isFinite(dqp)) return { tone: 'warn' as const, text: en ? '$\\KL(p\\,\\|\\,q)$ is finite but $\\KL(q\\,\\|\\,p) = \\infty$: $q$ assigns mass where $p$ does not.' : '$\\KL(p\\,\\|\\,q)$ es finita pero $\\KL(q\\,\\|\\,p) = \\infty$: $q$ da masa donde $p$ no la da.' };
+    if (!Number.isFinite(dpq)) return { tone: 'warn' as const, text: en ? '$q$ is on an edge where $p$ has mass: $\\KL(p\\,\\|\\,q) = \\infty$, while $\\KL(q\\,\\|\\,p)$ remains finite.' : '$q$ está en un borde donde $p$ tiene masa: $\\KL(p\\,\\|\\,q) = \\infty$, mientras $\\KL(q\\,\\|\\,p)$ sigue siendo finita.' };
     if (Math.max(dpq, dqp) > 0 && Math.max(dpq, dqp) / Math.max(1e-9, Math.min(dpq, dqp)) > 1.5)
-      return { tone: 'info' as const, text: 'Las dos divergencias ya difieren de forma notable: no hay un único «cuánto dista $q$ de $p$».' };
-    return { tone: 'info' as const, text: 'Cerca de $p$ las dos divergencias casi coinciden (la elipse discontinua las aproxima). Aléjate y mira cómo se separan.' };
+      return { tone: 'info' as const, text: en ? 'The two divergences now differ substantially: there is no single distance from $q$ to $p$.' : 'Las dos divergencias ya difieren de forma notable: no hay un único «cuánto dista $q$ de $p$».' };
+    return { tone: 'info' as const, text: en ? 'Near $p$ the divergences almost agree (the dashed ellipse approximates them). Move away and watch them separate.' : 'Cerca de $p$ las dos divergencias casi coinciden (la elipse discontinua las aproxima). Aléjate y mira cómo se separan.' };
   })();
 
   const panel = (title: string, f: (x: number, y: number) => number) => (
@@ -156,32 +157,32 @@ export default function SimplexMaps() {
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem', textAlign: 'center' }}>
         <RichText text={title} />
       </div>
-      <Plot x={[-0.08, 1.08]} y={[-0.08, 0.95]} grid={false} axes={false} ticks={false} ariaLabel={`Mapa de ${title}`} margin={{ left: 2, right: 2, top: 2, bottom: 2 }}>
+      <Plot x={[-0.08, 1.08]} y={[-0.08, 0.95]} grid={false} axes={false} ticks={false} ariaLabel={`${en ? 'Map of' : 'Mapa de'} ${title}`} margin={{ left: 2, right: 2, top: 2, bottom: 2 }}>
         <TriangleLayer f={f} c={c} quad={quad} p={p}>
-          <Draggable value={pXY} onChange={onP} color="var(--viz-1)" r={7} label="p" labelOffset={[-14, -14]} name="distribución p" constrain={constrainSimplex} />
-          <Draggable value={qXY} onChange={onQ} color="var(--viz-2)" r={7} label="q" labelOffset={[12, -14]} name="distribución q" constrain={constrainSimplex} />
+          <Draggable value={pXY} onChange={onP} color="var(--viz-1)" r={7} label="p" labelOffset={[-14, -14]} name={en ? 'distribution p' : 'distribución p'} constrain={constrainSimplex} />
+          <Draggable value={qXY} onChange={onQ} color="var(--viz-2)" r={7} label="q" labelOffset={[12, -14]} name={en ? 'distribution q' : 'distribución q'} constrain={constrainSimplex} />
         </TriangleLayer>
       </Plot>
     </div>
   );
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Arrastra $q$ (naranja) o $p$ (azul) por el triángulo. Acerca $q$ a un borde donde $p$ tiene masa; después baja $p$ a un borde."
+      hint={en ? 'Drag $q$ (orange) or $p$ (blue) around the triangle. Move $q$ toward an edge where $p$ has mass; then move $p$ to an edge.' : 'Arrastra $q$ (naranja) o $p$ (azul) por el triángulo. Acerca $q$ a un borde donde $p$ tiene masa; después baja $p$ a un borde.'}
       controls={
         <>
           <Select
-            label="Distribución p"
+            label={en ? 'Distribution p' : 'Distribución p'}
             value={pk}
-            options={(Object.keys(P_PRESETS) as PKey[]).map((k) => ({ value: k, label: P_PRESETS[k].label }))}
+            options={(Object.keys(P_PRESETS) as PKey[]).map((k) => ({ value: k, label: en ? ({ interior: 'Interior p (0.5, 0.3, 0.2)', center: 'Uniform p', vertex: 'p near a vertex', edge: 'p on an edge (p₃ = 0)' } as const)[k] : P_PRESETS[k].label }))}
             onChange={(k) => {
               setPk(k);
               setP(P_PRESETS[k].p);
             }}
           />
-          <Slider label="Nivel resaltado $c$ (bits)" value={c} min={0.02} max={1.5} step={0.01} onChange={setC} />
-          <Toggle label="Aproximación cuadrática de nivel $c$" checked={quad} onChange={setQuad} />
+          <Slider label={en ? 'Highlighted level $c$ (bits)' : 'Nivel resaltado $c$ (bits)'} value={c} min={0.02} max={1.5} step={0.01} onChange={setC} />
+          <Toggle label={en ? 'Quadratic approximation at level $c$' : 'Aproximación cuadrática de nivel $c$'} checked={quad} onChange={setQuad} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
               onClick={() => {
@@ -191,9 +192,9 @@ export default function SimplexMaps() {
                 setPk('interior');
               }}
             >
-              Intercambiar p y q
+              {en ? 'Swap p and q' : 'Intercambiar p y q'}
             </Button>
-            <Button onClick={() => setQ(p)}>Llevar q a p</Button>
+            <Button onClick={() => setQ(p)}>{en ? 'Move q to p' : 'Llevar q a p'}</Button>
           </div>
         </>
       }
@@ -210,8 +211,8 @@ export default function SimplexMaps() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: narrow ? '0.5rem' : '0.75rem' }}>
-        {panel('$\\KL(p\\,\\|\\,q)$ según $q$', fpq)}
-        {panel('$\\KL(q\\,\\|\\,p)$ según $q$', fqp)}
+        {panel(en ? '$\\KL(p\\,\\|\\,q)$ as a function of $q$' : '$\\KL(p\\,\\|\\,q)$ según $q$', fpq)}
+        {panel(en ? '$\\KL(q\\,\\|\\,p)$ as a function of $q$' : '$\\KL(q\\,\\|\\,p)$ según $q$', fqp)}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', margin: '0.5rem 0 0 0.25rem', font: '400 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -221,15 +222,15 @@ export default function SimplexMaps() {
               <span key={i} style={{ width: 22, height: 10, background: `var(--seq-${(i + 1) * 100})`, border: '1px solid var(--line)', marginRight: -1 }} />
             ))}
           </span>
-          <span>2.5 bits o más (incluye ∞)</span>
+          <span>{en ? '2.5 bits or more (includes ∞)' : '2.5 bits o más (incluye ∞)'}</span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 20, height: 0, borderTop: '2.6px solid var(--accent-strong)' }} aria-hidden="true" />
-          <RichText text="nivel $c$" />
+          <RichText text={en ? 'level $c$' : 'nivel $c$'} />
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 20, height: 0, borderTop: '2px dashed var(--ink)' }} aria-hidden="true" />
-          aproximación cuadrática
+          {en ? 'quadratic approximation' : 'aproximación cuadrática'}
         </span>
       </div>
     </Widget>

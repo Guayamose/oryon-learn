@@ -63,8 +63,14 @@ const REPS: { value: Rep; label: string }[] = [
   { value: 'ci', label: 'media e IC del 95 % (t)' },
   { value: 'pct', label: 'mediana y percentiles 10 a 90' },
 ];
+const REPS_EN: { value: Rep; label: string }[] = [
+  { value: 'one', label: 'one curve' }, { value: 'all', label: 'all curves' },
+  { value: 'sd', label: 'mean ± standard deviation' }, { value: 'se', label: 'mean ± standard error' },
+  { value: 'ci', label: 'mean and 95% CI (t)' }, { value: 'pct', label: 'median and 10th–90th percentiles' },
+];
 
-export default function SeedVarianceBands() {
+export default function SeedVarianceBands({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState<(typeof NS)[number]>(1);
   const [rep, setRep] = useState<Rep>('one');
   const [k, setK] = useState<number | null>(null);
@@ -185,6 +191,15 @@ export default function SeedVarianceBands() {
   const sideCurve = (f: (nn: number) => number) => pathD(nGrid.map((nn) => [XS(nn), YS(f(nn))]));
 
   const msg = (() => {
+    if (en) {
+      if (rep === 'one') return `One seed per method: ${winner} wins here. With $n = 1$, the conclusion reverses in ${num(100 * pFlip, 0)}% of draws. Press “Other seeds” several times.`;
+      if (n === 1 && rep !== 'all') return String.raw`One seed cannot estimate dispersion: sample standard deviation needs $n \ge 2$. A curve without a band does not show how much to trust it.`;
+      if (rep === 'sd') return 'The standard-deviation band describes variation in one run. Increasing $n$ does not narrow it: the estimate merely improves.';
+      if (rep === 'se') return String.raw`The standard-error band measures uncertainty in the mean and narrows as $1/\sqrt{n}$. With $n = 3$ and $\pm 1$ SE it covers the true mean only about 58% of the time.`;
+      if (rep === 'ci') return String.raw`95% CI for the mean: $\bar{x} \pm t_{0.975,\,n-1}\,s/\sqrt{n}$, with $t = ${num(T975[n - 2], 2)}$ for $n = ${n}$. ` + (n <= 3 ? 'With so few seeds, $t$ is much greater than 2 and the interval is wide.' : String.raw`With $n \ge 10$, $t$ approaches 2, but the band remains wider than $\pm 1$ SE.`);
+      if (rep === 'pct') return n < 10 ? 'With few seeds the 10th and 90th percentiles are nearly the minimum and maximum: estimating them needs many runs.' : 'Percentiles describe the distribution of runs without assuming normality: the band contains the central 80% of curves.';
+      return 'All curves: the most informative representation when $n$ is small. Notice how much the two methods overlap.';
+    }
     if (rep === 'one') return `Una sola semilla por método: aquí gana ${winner}. Con $n = 1$ la conclusión se invierte en el ${num(100 * pFlip, 0)} % de los sorteos. Pulsa «Otras semillas» varias veces.`;
     if (n === 1 && rep !== 'all') return 'Con una semilla no hay dispersión que estimar: la desviación típica muestral necesita $n \\ge 2$. Una curva sin banda no dice cuánto se fía uno de ella.';
     if (rep === 'sd') return 'La banda de la desviación típica describe cuánto varía una ejecución individual. Al aumentar $n$ no se estrecha: se estima mejor, nada más.';
@@ -204,11 +219,11 @@ export default function SeedVarianceBands() {
         setK(null);
         setTally({ draws: 0, flips: 0 });
       }}
-      hint="Empieza con una semilla y pulsa «Otras semillas». Después sube $n$ y compara las bandas."
+      hint={en ? 'Start with one seed and press “Other seeds.” Then increase $n$ and compare the bands.' : 'Empieza con una semilla y pulsa «Otras semillas». Después sube $n$ y compara las bandas.'}
       controls={
         <>
           <Segmented
-            label="Semillas por método, $n$"
+            label={en ? 'Seeds per method, $n$' : 'Semillas por método, $n$'}
             value={String(n)}
             onChange={(v) => {
               setN(Number(v) as (typeof NS)[number]);
@@ -218,29 +233,29 @@ export default function SeedVarianceBands() {
             options={NS.map((v) => ({ value: String(v), label: String(v) }))}
           />
           <Select
-            label="Representación"
+            label={en ? 'Representation' : 'Representación'}
             value={rep}
             onChange={(r) => {
               if ((r === 'one') !== (rep === 'one') && n > 1) setTally({ draws: 0, flips: 0 });
               setRep(r);
             }}
-            options={REPS}
+            options={en ? REPS_EN : REPS}
           />
           <Button
             variant="primary"
             onClick={reroll}
           >
-            Otras semillas
+            {en ? 'Other seeds' : 'Otras semillas'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Época 100: A / B" value={`${num(mA, 3)} / ${num(mB, 3)}`} />
-          <Readout label="Gana" value={winner === 'A' ? 'A' : 'B (¡invertido!)'} emphasis={winner === 'B'} color={winner === 'A' ? 'var(--viz-1)' : 'var(--viz-2)'} />
-          <Readout label="Semianchura de la banda de A" value={Number.isFinite(half) ? num(half, 3) : '·'} />
-          <Readout label="P(conclusión invertida) con este $n$" value={`${num(100 * pFlip, pFlip < 0.01 ? 2 : 1)} %`} />
-          <Readout label={`Sorteos invertidos / sorteos (n = ${rep === 'one' ? 1 : n})`} value={`${tally.flips} / ${tally.draws}`} />
+          <Readout label={en ? 'Epoch 100: A / B' : 'Época 100: A / B'} value={`${num(mA, 3)} / ${num(mB, 3)}`} />
+          <Readout label={en ? 'Winner' : 'Gana'} value={winner === 'A' ? 'A' : (en ? 'B (reversed!)' : 'B (¡invertido!)')} emphasis={winner === 'B'} color={winner === 'A' ? 'var(--viz-1)' : 'var(--viz-2)'} />
+          <Readout label={en ? 'A band half-width' : 'Semianchura de la banda de A'} value={Number.isFinite(half) ? num(half, 3) : '·'} />
+          <Readout label={en ? 'P(reversed conclusion) at this $n$' : 'P(conclusión invertida) con este $n$'} value={`${num(100 * pFlip, pFlip < 0.01 ? 2 : 1)} %`} />
+          <Readout label={en ? `Reversed draws / draws (n = ${rep === 'one' ? 1 : n})` : `Sorteos invertidos / sorteos (n = ${rep === 'one' ? 1 : n})`} value={`${tally.flips} / ${tally.draws}`} />
           <Callout tone={rep === 'one' || (n === 1 && rep !== 'all') ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -248,13 +263,13 @@ export default function SeedVarianceBands() {
       }
     >
       <div ref={ref} style={{ minWidth: 0, display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-        <svg width={mainW} height={H} viewBox={`0 0 ${mainW} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Curvas de pérdida de validación de los métodos A y B según la representación elegida">
+        <svg width={mainW} height={H} viewBox={`0 0 ${mainW} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Validation loss curves for methods A and B in the selected representation' : 'Curvas de pérdida de validación de los métodos A y B según la representación elegida'}>
           <defs>
             <clipPath id="svb-clip">
               <rect x={m.l} y={m.t - 1} width={mainW - m.l - m.r} height={H - m.t - m.b + 2} />
             </clipPath>
           </defs>
-          <Frame x={X} y={Y} xLabel="época" yLabel="pérdida de validación" />
+          <Frame x={X} y={Y} xLabel={en ? 'epoch' : 'época'} yLabel={en ? 'validation loss' : 'pérdida de validación'} />
           <g clipPath="url(#svb-clip)">
             {drawMethod(sB, runsB, 'var(--viz-2)', 'B')}
             {drawMethod(sA, runsA, 'var(--viz-1)', 'A')}
@@ -266,8 +281,8 @@ export default function SeedVarianceBands() {
             B
           </text>
         </svg>
-        <svg width={sideW} height={Hs} viewBox={`0 0 ${sideW} ${Hs}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Semianchura de cada banda frente al número de semillas, en escala log-log">
-          <Frame x={XS} y={YS} xLabel="semillas n" yLabel="semianchura en la época 100 (A)" fontSize={10.5} />
+        <svg width={sideW} height={Hs} viewBox={`0 0 ${sideW} ${Hs}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Each band half-width versus seed count on log-log axes' : 'Semianchura de cada banda frente al número de semillas, en escala log-log'}>
+          <Frame x={XS} y={YS} xLabel={en ? 'seeds n' : 'semillas n'} yLabel={en ? 'half-width at epoch 100 (A)' : 'semianchura en la época 100 (A)'} fontSize={10.5} />
           <path d={sideCurve(() => SIG.A)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
           <path d={sideCurve((nn) => SIG.A / Math.sqrt(nn))} fill="none" stroke="var(--viz-5)" strokeWidth={2} />
           <path d={pathD(Array.from({ length: 29 }, (_, i) => i + 2).map((nn) => [XS(nn), YS((tqOf(nn) * SIG.A) / Math.sqrt(nn))]))} fill="none" stroke="var(--viz-7)" strokeWidth={2} strokeDasharray="5 3" />
@@ -279,22 +294,22 @@ export default function SeedVarianceBands() {
             </>
           )}
           <text x={r2(XS(30))} y={r2(YS(SIG.A) - 8)} textAnchor="end" style={{ ...head, fontSize: 11 }}>
-            DT
+            {en ? 'SD' : 'DT'}
           </text>
           <text x={r2(XS(30))} y={r2(YS(SIG.A / Math.sqrt(30)) + 16)} textAnchor="end" style={{ ...head, fontSize: 11, fill: 'var(--viz-5)' }}>
-            EE ∝ 1/√n
+            {en ? 'SE ∝ 1/√n' : 'EE ∝ 1/√n'}
           </text>
           <text x={r2(XS(3.4))} y={r2(YS((T975[1] * SIG.A) / Math.sqrt(3)))} textAnchor="start" style={{ ...head, fontSize: 11, fill: 'var(--viz-7)' }}>
-            IC 95 %
+            {en ? '95% CI' : 'IC 95 %'}
           </text>
         </svg>
       </div>
       <div style={{ marginTop: 4 }}>
         <Legend
           items={[
-            { label: 'método A', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'método B', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'derecha: valores verdaderos (líneas) y estimados con estas semillas (puntos)', color: 'var(--ink-3)', kind: 'dot' },
+            { label: en ? 'method A' : 'método A', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'method B' : 'método B', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'right: true values (lines) and estimates from these seeds (points)' : 'derecha: valores verdaderos (líneas) y estimados con estas semillas (puntos)', color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />
       </div>

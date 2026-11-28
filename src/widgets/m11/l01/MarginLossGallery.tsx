@@ -17,7 +17,10 @@ const YMAX = 4;
 const XL = -3.5;
 const XR = 3.15;
 
-export default function MarginLossGallery() {
+export default function MarginLossGallery({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labels: Record<MarginLoss, string> = { zeroone: '0-1', hinge: 'Hinge', logistic: 'Logistic', exponential: 'Exponential', square: 'Squared' };
+  const lossLabel = (k: MarginLoss) => en ? labels[k] : MARGIN[k].label;
   const narrow = useNarrow();
   const [m, setM] = useState(-1.5);
   const [focus, setFocus] = useState<MarginLoss | 'all'>('all');
@@ -56,7 +59,7 @@ export default function MarginLossGallery() {
   const xt = [-3, -2, -1, 0, 1, 2, 3];
   const ratio = (k: MarginLoss) => MARGIN[k].d(m) / MARGIN[k].d(0);
 
-  const message =
+  const messageEs =
     m < -2
       ? `Un punto con margen ${num(m, 1)} (por ejemplo, una etiqueta errónea) empuja ${num(ratio('exponential'), 1)} veces más que uno en la frontera con la exponencial, ${num(ratio('square'), 1)} con la cuadrática, ${num(ratio('logistic'), 2)} con la logística y ${num(ratio('hinge'), 0)} con la bisagra.`
       : m > 1
@@ -65,33 +68,39 @@ export default function MarginLossGallery() {
           ? 'Bien clasificado pero con poco margen: todas las pérdidas convexas siguen empujando, aunque la 0-1 ya vale 0.'
           : 'Mal clasificado: la 0-1 vale 1 y su derivada es 0, así que no indica hacia dónde mover el modelo.';
 
+  const message = !en ? messageEs : m < -2
+    ? `A point with margin ${num(m, 1)} (for example, a wrong label) pushes ${num(ratio('exponential'), 1)} times as hard as one at the boundary with exponential loss, ${num(ratio('square'), 1)} with squared, ${num(ratio('logistic'), 2)} with logistic and ${num(ratio('hinge'), 0)} with hinge.`
+    : m > 1 ? 'Correct with a large margin: hinge no longer pushes, logistic and exponential barely push, and squared loss pushes backward as if being too correct were an error.'
+      : m >= 0 ? 'Correct with a small margin: all convex losses still push although 0-1 loss is already zero.'
+        : 'Misclassified: 0-1 loss is 1 and its derivative is 0, so it gives no direction for moving the model.';
+
   return (
     <Widget
       onReset={() => {
         setM(-1.5);
         setFocus('all');
       }}
-      hint="Arrastra el punto por el eje del margen $m = y\,f(\vb{x})$ y compara pérdida y empuje de cada sustituto."
+      hint={en ? 'Drag the point along margin $m = y\\,f(\\vb{x})$ and compare each surrogate’s loss and push.' : 'Arrastra el punto por el eje del margen $m = y\\,f(\\vb{x})$ y compara pérdida y empuje de cada sustituto.'}
       controls={
         <>
-          <Slider label="Margen $m = y\,f(\vb{x})$" value={m} min={M0} max={M1} step={0.01} onChange={setM} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Margin $m = y\\,f(\\vb{x})$' : 'Margen $m = y\\,f(\\vb{x})$'} value={m} min={M0} max={M1} step={0.01} onChange={setM} format={(v) => num(v, 2)} />
           <Select
-            label="Resaltar"
+            label={en ? 'Highlight' : 'Resaltar'}
             value={focus}
-            options={[{ value: 'all' as const, label: 'Todas' }, ...KEYS.map((k) => ({ value: k, label: MARGIN[k].label }))]}
+            options={[{ value: 'all' as const, label: en ? 'All' : 'Todas' }, ...KEYS.map((k) => ({ value: k, label: lossLabel(k) }))]}
             onChange={setFocus}
           />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => setM(-3)}>Etiqueta errónea (m = −3)</Button>
-            <Button onClick={() => setM(2)}>Muy seguro (m = 2)</Button>
+            <Button onClick={() => setM(-3)}>{en ? 'Wrong label (m = −3)' : 'Etiqueta errónea (m = −3)'}</Button>
+            <Button onClick={() => setM(2)}>{en ? 'Very confident (m = 2)' : 'Muy seguro (m = 2)'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Pérdida $\phi(m)$  |  empuje $-\phi'(m)$" value="" />
+          <Readout label={en ? "Loss $\\phi(m)$  |  push $-\\phi'(m)$" : "Pérdida $\\phi(m)$  |  empuje $-\\phi'(m)$"} value="" />
           {KEYS.map((k) => (
-            <Readout key={k} label={MARGIN[k].label} value={`${num(MARGIN[k].f(m), 2)}  |  ${num(-MARGIN[k].d(m), 2)}`} color={MARGIN[k].color} emphasis={focus === k} />
+            <Readout key={k} label={lossLabel(k)} value={`${num(MARGIN[k].f(m), 2)}  |  ${num(-MARGIN[k].d(m), 2)}`} color={MARGIN[k].color} emphasis={focus === k} />
           ))}
           <Callout tone={m < -2 ? 'warn' : 'info'}>
             <RichText text={message} />
@@ -100,9 +109,9 @@ export default function MarginLossGallery() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Pérdida $\phi(m)$" />
+        <RichText text={en ? 'Loss $\\phi(m)$' : 'Pérdida $\\phi(m)$'} />
       </div>
-      <Plot x={[XL, XR]} y={[-0.45, YMAX]} equal={false} height={narrow ? 190 : 220} grid={false} axes={false} ticks={false} margin={{ left: 22, right: 10, top: 6, bottom: 2 }} ariaLabel="Pérdidas de clasificación en función del margen">
+      <Plot x={[XL, XR]} y={[-0.45, YMAX]} equal={false} height={narrow ? 190 : 220} grid={false} axes={false} ticks={false} margin={{ left: 22, right: 10, top: 6, bottom: 2 }} ariaLabel={en ? 'Classification losses against margin' : 'Pérdidas de clasificación en función del margen'}>
         {[1, 2, 3].map((v) => (
           <g key={v}>
             <Segment from={[M0, v]} to={[M1, v]} color="var(--viz-grid)" width={1} />
@@ -133,12 +142,12 @@ export default function MarginLossGallery() {
           const v = MARGIN[k].f(m);
           return v <= YMAX ? <PointMark key={k} at={[m, v]} color={MARGIN[k].color} r={focus === k ? 6 : 4.5} /> : null;
         })}
-        <Draggable value={[m, -0.3]} onChange={(p) => setM(clamp(Math.round(p[0] * 100) / 100, M0, M1))} constrain={(p) => [clamp(p[0], M0, M1), -0.3]} color="var(--ink)" r={7} name="margen del punto" />
+        <Draggable value={[m, -0.3]} onChange={(p) => setM(clamp(Math.round(p[0] * 100) / 100, M0, M1))} constrain={(p) => [clamp(p[0], M0, M1), -0.3]} color="var(--ink)" r={7} name={en ? 'point margin' : 'margen del punto'} />
       </Plot>
       <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-        <RichText text="Empuje $-\phi'(m)$ sobre el punto (positivo: aumentar su margen)" />
+        <RichText text={en ? "Push $-\\phi'(m)$ on the point (positive: increase its margin)" : "Empuje $-\\phi'(m)$ sobre el punto (positivo: aumentar su margen)"} />
       </div>
-      <Plot x={[XL, XR]} y={[-2.6, YMAX]} equal={false} height={narrow ? 170 : 190} grid={false} axes={false} ticks={false} margin={{ left: 22, right: 10, top: 6, bottom: 2 }} ariaLabel="Derivada cambiada de signo de cada pérdida respecto al margen">
+      <Plot x={[XL, XR]} y={[-2.6, YMAX]} equal={false} height={narrow ? 170 : 190} grid={false} axes={false} ticks={false} margin={{ left: 22, right: 10, top: 6, bottom: 2 }} ariaLabel={en ? 'Negative derivative of each loss with respect to margin' : 'Derivada cambiada de signo de cada pérdida respecto al margen'}>
         {[-2, -1, 1, 2, 3].map((v) => (
           <g key={v}>
             <Segment from={[M0, v]} to={[M1, v]} color="var(--viz-grid)" width={1} />
@@ -164,12 +173,12 @@ export default function MarginLossGallery() {
         })}
         {-MARGIN.exponential.d(m) > YMAX && (
           <PlotText at={[m, YMAX - 0.3]} anchor={m < -2 ? 'start' : 'end'} offset={[m < -2 ? 8 : -8, 0]} style={{ fill: MARGIN.exponential.color }}>
-            {`exponencial: ${num(-MARGIN.exponential.d(m), 1)} ↑`}
+            {`${en ? 'exponential' : 'exponencial'}: ${num(-MARGIN.exponential.d(m), 1)} ↑`}
           </PlotText>
         )}
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
-        <Legend items={KEYS.map((k) => ({ label: k === 'logistic' ? 'logística (en base 2)' : MARGIN[k].label, color: MARGIN[k].color, kind: 'line' as const }))} />
+        <Legend items={KEYS.map((k) => ({ label: k === 'logistic' ? (en ? 'logistic (base 2)' : 'logística (en base 2)') : lossLabel(k), color: MARGIN[k].color, kind: 'line' as const }))} />
       </div>
     </Widget>
   );

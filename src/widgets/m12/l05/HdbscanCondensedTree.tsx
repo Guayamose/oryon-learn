@@ -46,7 +46,8 @@ function layoutTree(tree: CNode[], px: number[]): Geo {
   return { x, order: leaves };
 }
 
-export default function HdbscanCondensedTree() {
+export default function HdbscanCondensedTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [mcs, setMcs] = useState(10);
@@ -129,32 +130,32 @@ export default function HdbscanCondensedTree() {
   return (
     <Widget
       onReset={reset}
-      hint="Cambia min_cluster_size y min_samples y mira cómo se reparte el árbol. Pasa el ratón (o toca) una rama para ver sus puntos y su estabilidad. Compara «exceso de masa» con «hojas»."
+      hint={en ? "Change min_cluster_size and min_samples to see how the tree divides. Hover over or tap a branch to see its points and stability. Compare “excess of mass” with “leaves”." : "Cambia min_cluster_size y min_samples y mira cómo se reparte el árbol. Pasa el ratón (o toca) una rama para ver sus puntos y su estabilidad. Compara «exceso de masa» con «hojas»."}
       controls={
         <>
           <Slider label="min_cluster_size" value={mcs} min={3} max={50} step={1} onChange={setMcs} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="min_samples ($k$ de $c_k$)" value={ms} min={1} max={15} step={1} onChange={setMs} format={(v) => String(v)} color="var(--viz-5)" />
+          <Slider label={en ? "min_samples ($k$ of $c_k$)" : "min_samples ($k$ de $c_k$)"} value={ms} min={1} max={15} step={1} onChange={setMs} format={(v) => String(v)} color="var(--viz-5)" />
           <Segmented<'eom' | 'leaf'>
-            label="Selección"
+            label={en ? "Selection" : "Selección"}
             value={method}
             onChange={setMethod}
             options={[
-              { value: 'eom', label: 'Exceso de masa' },
-              { value: 'leaf', label: 'Hojas' },
+              { value: 'eom', label: (en ? "Excess of mass" : 'Exceso de masa') },
+              { value: 'leaf', label: (en ? "Leaves" : 'Hojas') },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Clusters elegidos" value={String(nSel)} emphasis />
-          <Readout label="Ruido" value={`${nNoise} puntos`} />
-          <Readout label="Nodos del árbol condensado" value={String(tree.length)} />
-          <Readout label={`Con ${method === 'eom' ? 'hojas' : 'exceso de masa'}`} value={`${nOther} clusters`} color="var(--viz-8)" />
-          {fn && <Readout label={`Rama ${fn.id}: puntos · $S(C)$`} value={`${fn.size} · ${num(fn.stability, 1)}`} color={colOf(fn.id)} />}
-          {fn && fn.children.length > 0 && <Readout label="Suma de lo mejor de los hijos" value={num(r.sel.childSum[fn.id], 1)} />}
+          <Readout label={en ? "Selected clusters" : "Clusters elegidos"} value={String(nSel)} emphasis />
+          <Readout label={en ? "Noise" : "Ruido"} value={`${nNoise} ${en ? "points" : "puntos"}`} />
+          <Readout label={en ? "Condensed tree nodes" : "Nodos del árbol condensado"} value={String(tree.length)} />
+          <Readout label={`${en ? "With" : "Con"} ${method === 'eom' ? (en ? "leaves" : 'hojas') : (en ? "excess of mass" : 'exceso de masa')}`} value={`${nOther} clusters`} color="var(--viz-8)" />
+          {fn && <Readout label={`${en ? "Branch" : "Rama"} ${fn.id}: ${en ? "points" : "puntos"} · $S(C)$`} value={`${fn.size} · ${num(fn.stability, 1)}`} color={colOf(fn.id)} />}
+          {fn && fn.children.length > 0 && <Readout label={en ? "Sum of best children" : "Suma de lo mejor de los hijos"} value={num(r.sel.childSum[fn.id], 1)} />}
           <Callout tone="info">
-            <RichText text="La estabilidad $S(C)$ es el área de la rama. Un nodo se queda con su padre solo si su área supera la que obtienen sus descendientes juntos." />
+            <RichText text={en ? "Stability $S(C)$ is the branch area. A node remains with its parent only if its area exceeds that of its descendants combined." : "La estabilidad $S(C)$ es el área de la rama. Un nodo se queda con su padre solo si su área supera la que obtienen sus descendientes juntos."} />
           </Callout>
         </>
       }
@@ -162,17 +163,17 @@ export default function HdbscanCondensedTree() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 2fr) minmax(0, 3fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Clusters elegidos (color), ruido (aspa) y la rama señalada" />
+            <RichText text={en ? "Selected clusters (color), noise (cross) and highlighted branch" : "Clusters elegidos (color), ruido (aspa) y la rama señalada"} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Puntos coloreados por el cluster que elige HDBSCAN" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Points colored by the cluster selected by HDBSCAN" : "Puntos coloreados por el cluster que elige HDBSCAN"} style={{ display: 'block', maxWidth: '100%' }}>
             <PointMarks pts={DS.pts} sx={sx} sy={sy} labels={labels} faded={faded} />
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Árbol condensado: altura $\lambda = 1/d$, ancho = puntos presentes" />
+            <RichText text={en ? "Condensed tree: height $\\lambda = 1/d$, width = points present" : "Árbol condensado: altura $\\lambda = 1/d$, ancho = puntos presentes"} />
           </div>
-          <svg viewBox={`0 0 ${Wq} ${Hq}`} width={Wq} height={Hq} role="img" aria-label="Árbol condensado de HDBSCAN" style={{ display: 'block', maxWidth: '100%' }} onPointerLeave={() => setHov(null)}>
+          <svg viewBox={`0 0 ${Wq} ${Hq}`} width={Wq} height={Hq} role="img" aria-label={en ? "HDBSCAN condensed tree" : "Árbol condensado de HDBSCAN"} style={{ display: 'block', maxWidth: '100%' }} onPointerLeave={() => setHov(null)}>
             <g aria-hidden="true">
               {linearTicks(0, lamMax, 5).map((tk) => (
                 <g key={tk.v}>
@@ -216,9 +217,9 @@ export default function HdbscanCondensedTree() {
       </div>
       <div style={{ marginTop: 8, minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Estabilidad $S(C)$ de cada nodo (barra rellena) frente a la suma de lo mejor de sus hijos (trazo)" />
+          <RichText text={en ? "Stability $S(C)$ of each node (filled bar) versus the sum of its best children (line)" : "Estabilidad $S(C)$ de cada nodo (barra rellena) frente a la suma de lo mejor de sus hijos (trazo)"} />
         </div>
-        <svg viewBox={`0 0 ${w} ${rows.length * rowH + 6}`} width={w} height={rows.length * rowH + 6} role="img" aria-label="Estabilidades de los nodos del árbol condensado" style={{ display: 'block', maxWidth: '100%', overflow: 'hidden' }}>
+        <svg viewBox={`0 0 ${w} ${rows.length * rowH + 6}`} width={w} height={rows.length * rowH + 6} role="img" aria-label={en ? "Condensed tree node stabilities" : "Estabilidades de los nodos del árbol condensado"} style={{ display: 'block', maxWidth: '100%', overflow: 'hidden' }}>
           {rows.map((nd, i) => {
             const y = 3 + i * rowH;
             const sel = r.sel.selected[nd.id];
@@ -245,9 +246,9 @@ export default function HdbscanCondensedTree() {
       </div>
       <Legend
         items={[
-          { label: 'rama seleccionada (color = cluster)', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'rama descartada', color: NEUTRAL, kind: 'area' },
-          { label: 'suma de lo mejor de los hijos', color: 'var(--ink)', kind: 'dash' },
+          { label: (en ? "selected branch (color = cluster)" : 'rama seleccionada (color = cluster)'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? "discarded branch" : 'rama descartada'), color: NEUTRAL, kind: 'area' },
+          { label: (en ? "sum of best children" : 'suma de lo mejor de los hijos'), color: 'var(--ink)', kind: 'dash' },
         ]}
       />
     </Widget>

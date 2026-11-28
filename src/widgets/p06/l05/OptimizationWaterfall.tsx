@@ -24,17 +24,17 @@ type Metric = 'tps' | 'mfu' | 'mem';
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-function parseRuns(value: unknown): Run[] {
+function parseRuns(value: unknown, english = false): Run[] {
   if (!value || typeof value !== 'object' || !('runs' in value) || !Array.isArray((value as { runs: unknown }).runs)) {
-    throw new Error('el JSON debe contener un array runs, como el runs.json del laboratorio');
+    throw new Error(english ? 'JSON must contain a runs array, as in the lab runs.json' : 'el JSON debe contener un array runs, como el runs.json del laboratorio');
   }
   const runs = (value as { runs: unknown[] }).runs;
-  if (runs.length === 0 || runs.length > 40) throw new Error('runs debe tener entre 1 y 40 mediciones');
+  if (runs.length === 0 || runs.length > 40) throw new Error(english ? 'runs must contain 1 to 40 measurements' : 'runs debe tener entre 1 y 40 mediciones');
   return runs.map((item, i) => {
-    if (!item || typeof item !== 'object') throw new Error(`la medición ${i + 1} no es un objeto`);
+    if (!item || typeof item !== 'object') throw new Error(english ? `measurement ${i + 1} is not an object` : `la medición ${i + 1} no es un objeto`);
     const r = item as Record<string, unknown>;
     if (typeof r.name !== 'string' || !finite(r.tokens_per_second) || r.tokens_per_second <= 0) {
-      throw new Error(`la medición ${i + 1} necesita name y tokens_per_second positivo`);
+      throw new Error(english ? `measurement ${i + 1} needs a name and positive tokens_per_second` : `la medición ${i + 1} necesita name y tokens_per_second positivo`);
     }
     const config = r.config && typeof r.config === 'object' ? (r.config as Record<string, unknown>) : {};
     const vocab = finite(config.vocab) ? config.vocab : 50257;
@@ -63,15 +63,17 @@ const CHANGE_LABELS: [string, string][] = [
   ['context', 'contexto'],
 ];
 
-function changeLabel(prev: Run | undefined, cur: Run): string {
-  if (!prev) return 'Línea base: ' + cur.name;
-  const changes = CHANGE_LABELS.filter(([key]) => (prev.config[key] ?? false) !== (cur.config[key] ?? false)).map(([, label]) => label);
+const EN_LABELS: Record<string, string> = { 'BF16 con autocast': 'BF16 autocast', 'atención cuDNN': 'cuDNN attention', 'atención flash': 'flash attention', 'AdamW fusionado': 'fused AdamW', 'vocabulario 50304': 'vocabulary 50304', 'recomputación': 'recomputation', 'microlote': 'microbatch', 'contexto': 'context' };
+
+function changeLabel(prev: Run | undefined, cur: Run, english: boolean): string {
+  if (!prev) return (english ? 'Baseline: ' + cur.name.replace('atención matemática', 'mathematical attention') : 'Línea base: ' + cur.name);
+  const changes = CHANGE_LABELS.filter(([key]) => (prev.config[key] ?? false) !== (cur.config[key] ?? false)).map(([, label]) => english ? EN_LABELS[label] ?? label : label);
   return changes.length ? '+ ' + changes.join(', ') : cur.name;
 }
 
 const value = (r: Run, m: Metric) => (m === 'tps' ? r.tps : m === 'mfu' ? r.mfu : r.mem);
-const show = (v: number | null, m: Metric) =>
-  v == null ? 'sin dato' : m === 'tps' ? `${Math.round(v)} tok/s` : m === 'mfu' ? pct(v) : `${num(v / 1e9, 2)} GB`;
+const show = (v: number | null, m: Metric, english: boolean) =>
+  v == null ? english ? 'no data' : 'sin dato' : m === 'tps' ? `${Math.round(v)} tok/s` : m === 'mfu' ? pct(v) : `${num(v / 1e9, 2)} GB`;
 
 const RECORDED = parseRuns(recordedMeasurements);
 const GOOD = 'var(--viz-6)';
@@ -79,9 +81,11 @@ const BAD = 'var(--viz-8)';
 const BASE = 'var(--viz-1)';
 
 /** Cascada de configuraciones medidas: tasa, MFU y memoria pico tras cada optimización. */
-export default function OptimizationWaterfall() {
+export default function OptimizationWaterfall({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const referenceSource = english ? 'lesson reference run' : 'ejecución de referencia de la lección';
   const [runs, setRuns] = useState<Run[]>(RECORDED);
-  const [source, setSource] = useState('ejecución de referencia de la lección');
+  const [source, setSource] = useState(referenceSource);
   const [metric, setMetric] = useState<Metric>('tps');
   const [applied, setApplied] = useState(RECORDED.length - 1);
   const [text, setText] = useState('');
@@ -97,19 +101,19 @@ export default function OptimizationWaterfall() {
 
   function load(raw: string, origin: string) {
     try {
-      const parsed = parseRuns(JSON.parse(raw));
+      const parsed = parseRuns(JSON.parse(raw), english);
       setRuns(parsed);
       setApplied(parsed.length - 1);
       setSource(origin);
       setError('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'no se pudo leer el JSON');
+      setError(e instanceof Error ? e.message : english ? 'could not read the JSON' : 'no se pudo leer el JSON');
     }
   }
 
   async function loadFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (file) load(await file.text(), `fichero ${file.name}`);
+    if (file) load(await file.text(), `${english ? 'file' : 'fichero'} ${file.name}`);
     event.target.value = '';
   }
 
@@ -130,10 +134,10 @@ export default function OptimizationWaterfall() {
   return (
     <Widget
       layout="bottom"
-      hint="Mueve el control o pulsa una fila para aplicar las optimizaciones hasta ese punto. Cambia de métrica para ver MFU y memoria."
+      hint={english ? 'Move the control or select a row to apply optimizations up to that point. Change the metric to view MFU and memory.' : 'Mueve el control o pulsa una fila para aplicar las optimizaciones hasta ese punto. Cambia de métrica para ver MFU y memoria.'}
       onReset={() => {
         setRuns(RECORDED);
-        setSource('ejecución de referencia de la lección');
+        setSource(referenceSource);
         setApplied(RECORDED.length - 1);
         setMetric('tps');
         setError('');
@@ -141,46 +145,46 @@ export default function OptimizationWaterfall() {
       controls={
         <>
           <Segmented
-            label="Métrica"
+            label={english ? 'Metric' : 'Métrica'}
             value={metric}
             onChange={setMetric}
             options={[
               { value: 'tps', label: 'tokens/s' },
               { value: 'mfu', label: 'MFU' },
-              { value: 'mem', label: 'memoria pico' },
+              { value: 'mem', label: english ? 'peak memory' : 'memoria pico' },
             ]}
           />
           <Slider
-            label="Optimizaciones aplicadas"
+            label={english ? 'Optimizations applied' : 'Optimizaciones aplicadas'}
             value={k}
             min={0}
             max={runs.length - 1}
             step={1}
             onChange={(v) => setApplied(Math.round(v))}
-            format={(v) => `${Math.round(v)} de ${runs.length - 1}`}
+            format={(v) => `${Math.round(v)} ${english ? 'of' : 'de'} ${runs.length - 1}`}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Último cambio" value={k === 0 ? 'ninguno (línea base)' : changeLabel(previous, current)} />
-          <Readout label="Tokens por segundo" value={show(current.tps, 'tps')} emphasis={metric === 'tps'} />
-          <Readout label="MFU (pico BF16 29.12 TFLOPS)" value={pct(current.mfu)} emphasis={metric === 'mfu'} />
-          <Readout label="Memoria pico asignada" value={show(current.mem, 'mem')} emphasis={metric === 'mem'} />
-          <Readout label="Aceleración sobre la base" value={`${num(current.tps / base.tps, 2)} ×`} />
-          <Readout label="Efecto del cambio" value={stepRatio == null ? 'línea base' : `${num(stepRatio, 3)} × en ${metric === 'tps' ? 'tokens/s' : metric === 'mfu' ? 'MFU' : 'memoria'}`} />
+          <Readout label={english ? 'Last change' : 'Último cambio'} value={k === 0 ? english ? 'none (baseline)' : 'ninguno (línea base)' : changeLabel(previous, current, english)} />
+          <Readout label={english ? 'Tokens per second' : 'Tokens por segundo'} value={show(current.tps, 'tps', english)} emphasis={metric === 'tps'} />
+          <Readout label={english ? 'MFU (BF16 peak 29.12 TFLOPS)' : 'MFU (pico BF16 29.12 TFLOPS)'} value={pct(current.mfu)} emphasis={metric === 'mfu'} />
+          <Readout label={english ? 'Peak allocated memory' : 'Memoria pico asignada'} value={show(current.mem, 'mem', english)} emphasis={metric === 'mem'} />
+          <Readout label={english ? 'Speedup over baseline' : 'Aceleración sobre la base'} value={`${num(current.tps / base.tps, 2)} ×`} />
+          <Readout label={english ? 'Effect of change' : 'Efecto del cambio'} value={stepRatio == null ? english ? 'baseline' : 'línea base' : `${num(stepRatio, 3)} × ${english ? 'in' : 'en'} ${metric === 'tps' ? 'tokens/s' : metric === 'mfu' ? 'MFU' : english ? 'memory' : 'memoria'}`} />
         </>
       }
     >
       <div style={{ minWidth: 0, color: 'var(--ink)' }}>
         <Legend
           items={[
-            { label: 'nivel de la fila anterior', color: BASE, kind: 'area' },
-            { label: lowerIsBetter ? 'reducción (mejor)' : 'ganancia', color: GOOD, kind: 'area' },
-            { label: lowerIsBetter ? 'aumento (peor)' : 'pérdida', color: BAD, kind: 'area' },
+            { label: english ? 'previous row level' : 'nivel de la fila anterior', color: BASE, kind: 'area' },
+            { label: lowerIsBetter ? english ? 'reduction (better)' : 'reducción (mejor)' : english ? 'gain' : 'ganancia', color: GOOD, kind: 'area' },
+            { label: lowerIsBetter ? english ? 'increase (worse)' : 'aumento (peor)' : english ? 'loss' : 'pérdida', color: BAD, kind: 'area' },
           ]}
         />
-        <div role="group" aria-label="Cascada de configuraciones medidas" style={{ display: 'grid', gap: '0.35rem', marginTop: '0.5rem' }}>
+        <div role="group" aria-label={english ? 'Measured configuration waterfall' : 'Cascada de configuraciones medidas'} style={{ display: 'grid', gap: '0.35rem', marginTop: '0.5rem' }}>
           {runs.map((run, i) => {
             const v = value(run, metric);
             const pv = i > 0 ? value(runs[i - 1], metric) : null;
@@ -216,8 +220,8 @@ export default function OptimizationWaterfall() {
                 }}
               >
                 <span style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '0.2rem 0.6rem', fontSize: '0.85rem' }}>
-                  <span style={{ minWidth: 0 }}>{changeLabel(runs[i - 1], run)}</span>
-                  <span style={{ color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>{show(v, metric)}</span>
+                  <span style={{ minWidth: 0 }}>{changeLabel(runs[i - 1], run, english)}</span>
+                  <span style={{ color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>{show(v, metric, english)}</span>
                 </span>
                 <span aria-hidden="true" style={{ position: 'relative', display: 'block', height: '0.75rem', marginTop: '0.25rem', background: 'var(--surface-2)', borderRadius: '2px' }}>
                   {bars.map((s, j) => (
@@ -230,26 +234,26 @@ export default function OptimizationWaterfall() {
           })}
         </div>
         <p style={{ fontSize: '0.82rem', color: 'var(--ink-2)', margin: '0.5rem 0 0', lineHeight: 1.45 }}>
-          Origen: {source}. Escala de las barras: {metric === 'mfu' ? 'de 0 a 100 % del pico' : metric === 'mem' ? 'de 0 a 8 GB; la línea discontinua marca el presupuesto de 7.5 GB' : 'de 0 a la mayor tasa medida'}.
-          {source.startsWith('ejecución de referencia') && ' Microlote 1, contexto 1024, datos ya en GPU, sin dropout. Los tres intentos con atención flash fallaron (sin kernel en Windows) y no aparecen.'}
+          {english ? 'Source' : 'Origen'}: {source}. {english ? 'Bar scale' : 'Escala de las barras'}: {metric === 'mfu' ? english ? '0 to 100% of peak' : 'de 0 a 100 % del pico' : metric === 'mem' ? english ? '0 to 8 GB; the dashed line marks the 7.5 GB budget' : 'de 0 a 8 GB; la línea discontinua marca el presupuesto de 7.5 GB' : english ? '0 to the highest measured rate' : 'de 0 a la mayor tasa medida'}.
+          {source === referenceSource && (english ? ' Microbatch 1, context 1024, data already on GPU, no dropout. The three flash attention attempts failed (no kernel on Windows) and are omitted.' : ' Microlote 1, contexto 1024, datos ya en GPU, sin dropout. Los tres intentos con atención flash fallaron (sin kernel en Windows) y no aparecen.')}
         </p>
         <details style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>
-          <summary style={{ cursor: 'pointer' }}>Cargar tus mediciones (runs.json del laboratorio)</summary>
+          <summary style={{ cursor: 'pointer' }}>{english ? 'Load your measurements (lab runs.json)' : 'Cargar tus mediciones (runs.json del laboratorio)'}</summary>
           <div style={{ display: 'grid', gap: '0.4rem', marginTop: '0.4rem', minWidth: 0 }}>
             <input type="file" accept="application/json,.json" onChange={loadFile} style={{ maxWidth: '100%', color: 'var(--ink)' }} />
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={3}
-              placeholder="o pega aquí el JSON"
+              placeholder={english ? 'or paste JSON here' : 'o pega aquí el JSON'}
               style={{ boxSizing: 'border-box', width: '100%', padding: '0.4rem', color: 'var(--ink)', background: 'var(--surface)', border: '1px solid var(--line-strong)', borderRadius: '0.3rem', resize: 'vertical', font: 'inherit' }}
             />
             <div>
-              <Button onClick={() => load(text, 'JSON pegado')}>Cargar texto</Button>
+              <Button onClick={() => load(text, english ? 'pasted JSON' : 'JSON pegado')}>{english ? 'Load text' : 'Cargar texto'}</Button>
             </div>
             {error && (
               <p role="alert" style={{ margin: 0, color: 'var(--ink)' }}>
-                No se cargó: {error}.
+                {english ? 'Could not load:' : 'No se cargó:'} {error}.
               </p>
             )}
           </div>

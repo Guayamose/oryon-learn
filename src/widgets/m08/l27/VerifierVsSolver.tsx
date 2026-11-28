@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Button, Readout, Legend, Callout, RichText, useWidth, useNarrow, VIZ } from '@/widgets/kit';
 import {
@@ -67,7 +68,11 @@ function nearMiss(kind: ProblemKind, inst: SubsetInstance | ColorInstance | Sudo
   return d;
 }
 
-export default function VerifierVsSolver() {
+export default function VerifierVsSolver({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const name = locale === 'en' ? { subset: 'Subset sum', color: '3-coloring', sudoku: '4×4 Sudoku' } : NAME;
+  const sizeLabel = locale === 'en' ? { subset: 'Numbers $n$', color: 'Vertices $n$', sudoku: 'Empty cells' } : SIZE_LABEL;
+  const costNote = locale === 'en' ? { subset: 'add the $n$ marked numbers and compare', color: 'check each edge', sudoku: 'read the 12 rows, columns and boxes, 48 cells in total' } : COST_NOTE;
   const [kind, setKind] = useState<ProblemKind>('subset');
   const [sizes, setSizes] = useState<Record<ProblemKind, number>>(DEFAULT_SIZE);
   const [seed, setSeed] = useState(1);
@@ -95,17 +100,17 @@ export default function VerifierVsSolver() {
   const verdict = useMemo(() => {
     if (kind === 'subset') {
       const v = verifySubset(inst as SubsetInstance, cert as boolean[]);
-      return { ok: v.ok, text: v.ok ? 'válido' : `la suma es ${v.sum}, no ${(inst as SubsetInstance).target}`, sum: v.sum, bad: [] as number[], conflict: new Set<number>() };
+      return { ok: v.ok, text: v.ok ? tr('válido', 'valid') : locale === 'en' ? `the sum is ${v.sum}, not ${(inst as SubsetInstance).target}` : `la suma es ${v.sum}, no ${(inst as SubsetInstance).target}`, sum: v.sum, bad: [] as number[], conflict: new Set<number>() };
     }
     if (kind === 'color') {
       const v = verifyColor(inst as ColorInstance, cert as number[]);
-      const text = v.ok ? 'válido' : v.bad.length > 0 ? `${v.bad.length} ${v.bad.length === 1 ? 'arista' : 'aristas'} del mismo color` : 'faltan vértices por colorear';
+      const text = v.ok ? tr('válido', 'valid') : v.bad.length > 0 ? (locale === 'en' ? `${v.bad.length} ${v.bad.length === 1 ? 'edge has' : 'edges have'} the same color` : `${v.bad.length} ${v.bad.length === 1 ? 'arista' : 'aristas'} del mismo color`) : tr('faltan vértices por colorear', 'some vertices remain uncolored');
       return { ok: v.ok, text, sum: 0, bad: v.bad, conflict: new Set<number>() };
     }
     const v = verifySudoku(sudokuGrid(inst as SudokuInstance, cert as number[]));
-    const text = v.ok ? 'válido' : v.conflict.size > 0 ? `${v.conflict.size} casillas en conflicto` : 'faltan casillas por rellenar';
+    const text = v.ok ? tr('válido', 'valid') : v.conflict.size > 0 ? (locale === 'en' ? `${v.conflict.size} conflicting cells` : `${v.conflict.size} casillas en conflicto`) : tr('faltan casillas por rellenar', 'some cells remain empty');
     return { ok: v.ok, text, sum: 0, bad: [] as number[], conflict: v.conflict };
-  }, [kind, inst, cert]);
+  }, [kind, inst, cert, locale]);
 
   const res = solved[key];
   const solve = () => {
@@ -134,66 +139,66 @@ export default function VerifierVsSolver() {
   const [lo, hi] = SIZE_RANGE[kind];
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Marca un certificado (pulsa chips, vértices o casillas) y mira cómo lo juzga el verificador. Después pulsa «Resolver por fuerza bruta» y sube el tamaño: los candidatos se multiplican."
+      hint={tr("Marca un certificado (pulsa chips, vértices o casillas) y mira cómo lo juzga el verificador. Después pulsa «Resolver por fuerza bruta» y sube el tamaño: los candidatos se multiplican.", "Mark a certificate (select chips, vertices, or cells) and see how the verifier judges it. Then select “Solve by brute force” and increase the size: the number of candidates multiplies.")}
       controls={
         <>
           <Segmented<ProblemKind>
-            label="Problema"
+            label={tr("Problema", "Problem")}
             value={kind}
             onChange={setKind}
             options={[
-              { value: 'subset', label: 'Subconjuntos' },
-              { value: 'color', label: '3-coloración' },
+              { value: 'subset', label: tr("Subconjuntos", "Subsets") },
+              { value: 'color', label: tr("3-coloración", "3-coloring") },
               { value: 'sudoku', label: 'Sudoku' },
             ]}
           />
-          <Slider label={SIZE_LABEL[kind]} value={size} min={lo} max={hi} step={1} onChange={(v) => setSizes((p) => ({ ...p, [kind]: v }))} format={(v) => String(v)} />
+          <Slider label={sizeLabel[kind]} value={size} min={lo} max={hi} step={1} onChange={(v) => setSizes((p) => ({ ...p, [kind]: v }))} format={(v) => String(v)} />
           <Button variant="primary" onClick={solve} disabled={busy}>
-            Resolver por fuerza bruta
+            {tr('Resolver por fuerza bruta', 'Solve by brute force')}
           </Button>
-          <Button onClick={clearCert}>Vaciar certificado</Button>
-          <Button onClick={() => setSeed(seed + 1)}>Otro caso</Button>
+          <Button onClick={clearCert}>{tr("Vaciar certificado", "Clear certificate")}</Button>
+          <Button onClick={() => setSeed(seed + 1)}>{tr("Otro caso", "Another instance")}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Tu certificado" value={verdict.ok ? 'válido' : 'no válido'} emphasis color={verdict.ok ? VIZ(3) : VIZ(8)} />
-          <Readout label="Pasos para verificar" value={fmtInt(cost)} color={VIZ(1)} />
-          <Readout label="Candidatos probados" value={res ? `${fmtInt(res.tried)} de ${fmtInt(count)}` : `0 de ${fmtInt(count)}`} color={VIZ(8)} />
-          <Readout label="Pasos de la fuerza bruta" value={res ? fmtInt(res.tried * cost) : 'sin ejecutar'} emphasis />
-          <Readout label="Peor caso" value={sci(count * cost) + ' pasos'} />
-          <Readout label={`A $10^9$ pasos/s con tamaño ${CHART_MAX[kind]}`} value={humanTime(candidateCount(kind, CHART_MAX[kind]) * verifyCost(kind, CHART_MAX[kind]))} />
+          <Readout label={tr("Tu certificado", "Your certificate")} value={verdict.ok ? tr('válido', 'valid') : tr('no válido', 'invalid')} emphasis color={verdict.ok ? VIZ(3) : VIZ(8)} />
+          <Readout label={tr("Pasos para verificar", "Steps to verify")} value={fmtInt(cost)} color={VIZ(1)} />
+          <Readout label={tr("Candidatos probados", "Candidates tried")} value={res ? `${fmtInt(res.tried)} ${tr('de', 'of')} ${fmtInt(count)}` : `0 ${tr('de', 'of')} ${fmtInt(count)}`} color={VIZ(8)} />
+          <Readout label={tr("Pasos de la fuerza bruta", "Brute-force steps")} value={res ? fmtInt(res.tried * cost) : tr('sin ejecutar', 'not run')} emphasis />
+          <Readout label={tr("Peor caso", "Worst case")} value={sci(count * cost) + tr(' pasos', ' steps')} />
+          <Readout label={`${tr('A', 'At')} $10^9$ ${tr('pasos/s con tamaño', 'steps/s at size')} ${CHART_MAX[kind]}`} value={(locale === 'en' ? humanTime(candidateCount(kind, CHART_MAX[kind]) * verifyCost(kind, CHART_MAX[kind])).replace('menos de', 'less than').replace('días', 'days').replace('años', 'years') : humanTime(candidateCount(kind, CHART_MAX[kind]) * verifyCost(kind, CHART_MAX[kind])))} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-          <RichText text={`${NAME[kind]}: ${kind === 'subset' ? `elige números que sumen el objetivo` : kind === 'color' ? 'colorea con 3 colores sin que dos vértices unidos coincidan' : 'rellena las casillas vacías'}`} />
+          <RichText text={`${name[kind]}: ${kind === 'subset' ? tr('elige números que sumen el objetivo', 'choose numbers that sum to the target') : kind === 'color' ? tr('colorea con 3 colores sin que dos vértices unidos coincidan', 'use 3 colors so connected vertices differ') : tr('rellena las casillas vacías', 'fill the empty cells')}`} />
         </div>
-        {kind === 'subset' && <SubsetView W={W} inst={inst as SubsetInstance} cert={cert as boolean[]} onChange={setCert} sum={verdict.sum} />}
-        {kind === 'color' && <ColorView W={W} narrow={narrow} inst={inst as ColorInstance} cert={cert as number[]} onChange={setCert} bad={verdict.bad} />}
-        {kind === 'sudoku' && <SudokuView W={W} inst={inst as SudokuInstance} cert={cert as number[]} onChange={setCert} conflict={verdict.conflict} />}
+        {kind === 'subset' && <SubsetView locale={locale} W={W} inst={inst as SubsetInstance} cert={cert as boolean[]} onChange={setCert} sum={verdict.sum} />}
+        {kind === 'color' && <ColorView locale={locale} W={W} narrow={narrow} inst={inst as ColorInstance} cert={cert as number[]} onChange={setCert} bad={verdict.bad} />}
+        {kind === 'sudoku' && <SudokuView locale={locale} W={W} inst={inst as SudokuInstance} cert={cert as number[]} onChange={setCert} conflict={verdict.conflict} />}
         <div style={{ margin: '0.25rem 0.25rem 0', font: '500 0.78rem var(--font-sans)', color: verdict.ok ? 'var(--success-ink)' : 'var(--ink-2)' }}>
-          {verdict.ok ? '✓ El verificador acepta el certificado.' : `✗ ${verdict.text}.`} Verificar cuesta {fmtInt(cost)} pasos (<RichText text={COST_NOTE[kind]} />).
+          {verdict.ok ? tr('✓ El verificador acepta el certificado.', '✓ The verifier accepts the certificate.') : `✗ ${verdict.text}.`} {tr('Verificar cuesta', 'Verification costs')} {fmtInt(cost)} {tr('pasos', 'steps')} (<RichText text={costNote[kind]} />).
         </div>
         {res && (
           <div style={{ marginTop: '0.4rem' }}>
             <Callout tone="info">
               <RichText
-                text={`La fuerza bruta probó **${fmtInt(res.tried)}** de los ${fmtInt(count)} candidatos (${fmtInt(res.tried * cost)} pasos, unos ${res.ms < 1 ? 'menos de 1' : Math.round(res.ms)} ms en este navegador) antes de dar con una solución. El verificador necesita ${fmtInt(cost)} pasos por candidato.`}
+                text={locale === 'en' ? `Brute force tried **${fmtInt(res.tried)}** of ${fmtInt(count)} candidates (${fmtInt(res.tried * cost)} steps, about ${res.ms < 1 ? 'less than 1' : Math.round(res.ms)} ms in this browser) before finding a solution. The verifier needs ${fmtInt(cost)} steps per candidate.` : `La fuerza bruta probó **${fmtInt(res.tried)}** de los ${fmtInt(count)} candidatos (${fmtInt(res.tried * cost)} pasos, unos ${res.ms < 1 ? 'menos de 1' : Math.round(res.ms)} ms en este navegador) antes de dar con una solución. El verificador necesita ${fmtInt(cost)} pasos por candidato.`}
               />
             </Callout>
           </div>
         )}
-        <GrowthChart kind={kind} size={size} W={W} narrow={narrow} runs={runs.filter((r) => r.kind === kind)} />
+        <GrowthChart locale={locale} kind={kind} size={size} W={W} narrow={narrow} runs={runs.filter((r) => r.kind === kind)} />
         <div style={{ marginTop: '0.2rem' }}>
           <Legend
             items={[
-              { label: 'verificar un certificado', color: VIZ(1), kind: 'line' },
-              { label: 'fuerza bruta, peor caso', color: VIZ(8), kind: 'line' },
-              { label: 'tus ejecuciones medidas', color: VIZ(2), kind: 'dot' },
+              { label: tr("verificar un certificado", "verify a certificate"), color: VIZ(1), kind: 'line' },
+              { label: tr("fuerza bruta, peor caso", "brute force, worst case"), color: VIZ(8), kind: 'line' },
+              { label: tr("tus ejecuciones medidas", "your measured runs"), color: VIZ(2), kind: 'dot' },
             ]}
           />
         </div>
@@ -204,7 +209,8 @@ export default function VerifierVsSolver() {
 
 /* ------------------------------ vistas ------------------------------ */
 
-function SubsetView({ W, inst, cert, onChange, sum }: { W: number; inst: SubsetInstance; cert: boolean[]; onChange: (c: boolean[]) => void; sum: number }) {
+function SubsetView({ locale, W, inst, cert, onChange, sum }: { locale: Locale; W: number; inst: SubsetInstance; cert: boolean[]; onChange: (c: boolean[]) => void; sum: number }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const { nums, target } = inst;
   const digits = String(Math.max(...nums)).length;
   const chipW = Math.round(digits * 8.4 + 16);
@@ -220,7 +226,7 @@ function SubsetView({ W, inst, cert, onChange, sum }: { W: number; inst: SubsetI
   const col = sum === target ? VIZ(3) : sum > target ? VIZ(8) : VIZ(1);
   const toggle = (k: number) => onChange(cert.map((b, i) => (i === k ? !b : b)));
   return (
-    <svg width={W} height={H} role="group" aria-label="Números disponibles y suma del subconjunto marcado" style={{ display: 'block', maxWidth: '100%' }}>
+    <svg width={W} height={H} role="group" aria-label={tr("Números disponibles y suma del subconjunto marcado", "Available numbers and sum of the marked subset")} style={{ display: 'block', maxWidth: '100%' }}>
       {nums.map((v, k) => {
         const r = Math.floor(k / perRow);
         const c = k % perRow;
@@ -232,7 +238,7 @@ function SubsetView({ W, inst, cert, onChange, sum }: { W: number; inst: SubsetI
             key={k}
             role="switch"
             aria-checked={on}
-            aria-label={`Número ${v}`}
+            aria-label={`${tr('Número', 'Number')} ${v}`}
             tabIndex={0}
             style={{ cursor: 'pointer' }}
             onClick={() => toggle(k)}
@@ -254,16 +260,17 @@ function SubsetView({ W, inst, cert, onChange, sum }: { W: number; inst: SubsetI
       <rect x={0} y={barY} width={px(Math.max(0, Math.min(1, sum / scale)) * W)} height={12} rx={6} fill={col} opacity={0.85} />
       <line x1={px((target / scale) * W)} x2={px((target / scale) * W)} y1={barY - 6} y2={barY + 18} stroke="var(--ink)" strokeWidth={2} />
       <text x={2} y={barY - 8} style={{ font: '600 12px var(--font-sans)', fill: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>
-        suma marcada = {sum}
+        {tr('suma marcada', 'marked sum')} = {sum}
       </text>
       <text x={px((target / scale) * W) + (target / scale > 0.7 ? -4 : 4)} y={barY + 26} textAnchor={target / scale > 0.7 ? 'end' : 'start'} style={{ font: '600 12px var(--font-sans)', fill: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>
-        objetivo = {target}
+        {tr('objetivo', 'target')} = {target}
       </text>
     </svg>
   );
 }
 
-function ColorView({ W, narrow, inst, cert, onChange, bad }: { W: number; narrow: boolean; inst: ColorInstance; cert: number[]; onChange: (c: number[]) => void; bad: number[] }) {
+function ColorView({ locale, W, narrow, inst, cert, onChange, bad }: { locale: Locale; W: number; narrow: boolean; inst: ColorInstance; cert: number[]; onChange: (c: number[]) => void; bad: number[] }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const H = narrow ? 240 : 270;
   const R = Math.min(W / 2, H / 2) - 26;
   const cx = W / 2;
@@ -276,7 +283,7 @@ function ColorView({ W, narrow, inst, cert, onChange, bad }: { W: number; narrow
   const badSet = new Set(bad);
   const cycle = (v: number) => onChange(cert.map((c, i) => (i === v ? (c + 1) % 4 : c)));
   return (
-    <svg width={W} height={H} role="group" aria-label="Grafo con la coloración propuesta" style={{ display: 'block', maxWidth: '100%' }}>
+    <svg width={W} height={H} role="group" aria-label={tr("Grafo con la coloración propuesta", "Graph with the proposed coloring")} style={{ display: 'block', maxWidth: '100%' }}>
       {inst.edges.map(([a, b], e) => {
         const [x1, y1] = pos(a);
         const [x2, y2] = pos(b);
@@ -291,7 +298,7 @@ function ColorView({ W, narrow, inst, cert, onChange, bad }: { W: number; narrow
             key={v}
             role="button"
             tabIndex={0}
-            aria-label={`Vértice ${v + 1}, ${c === 0 ? 'sin color' : `color ${c}`}`}
+            aria-label={`${tr('Vértice', 'Vertex')} ${v + 1}, ${c === 0 ? tr('sin color', 'uncolored') : `color ${c}`}`}
             style={{ cursor: 'pointer' }}
             onClick={() => cycle(v)}
             onKeyDown={(e) => {
@@ -312,13 +319,14 @@ function ColorView({ W, narrow, inst, cert, onChange, bad }: { W: number; narrow
   );
 }
 
-function SudokuView({ W, inst, cert, onChange, conflict }: { W: number; inst: SudokuInstance; cert: number[]; onChange: (c: number[]) => void; conflict: Set<number> }) {
+function SudokuView({ locale, W, inst, cert, onChange, conflict }: { locale: Locale; W: number; inst: SudokuInstance; cert: number[]; onChange: (c: number[]) => void; conflict: Set<number> }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const cell = Math.floor(Math.min(58, (W - 8) / 4));
   const S = cell * 4 + 6;
   const blankIdx = new Map(inst.blanks.map((b, k) => [b, k]));
   const cycle = (k: number) => onChange(cert.map((d, i) => (i === k ? (d + 1) % 5 : d)));
   return (
-    <svg width={S} height={S} role="group" aria-label="Sudoku de 4 por 4" style={{ display: 'block', margin: '0 auto', maxWidth: '100%' }}>
+    <svg width={S} height={S} role="group" aria-label={tr("Sudoku de 4 por 4", "4 by 4 Sudoku")} style={{ display: 'block', margin: '0 auto', maxWidth: '100%' }}>
       {Array.from({ length: 16 }, (_, c) => {
         const r = Math.floor(c / 4);
         const j = c % 4;
@@ -332,7 +340,7 @@ function SudokuView({ W, inst, cert, onChange, conflict }: { W: number; inst: Su
             key={c}
             role={k === undefined ? undefined : 'button'}
             tabIndex={k === undefined ? undefined : 0}
-            aria-label={k === undefined ? undefined : `Casilla vacía, fila ${r + 1}, columna ${j + 1}, valor ${v === 0 ? 'vacío' : v}`}
+            aria-label={k === undefined ? undefined : `${tr('Casilla vacía, fila', 'Empty cell, row')} ${r + 1}, ${tr('columna', 'column')} ${j + 1}, ${tr('valor', 'value')} ${v === 0 ? tr('vacío', 'empty') : v}`}
             style={{ cursor: k === undefined ? 'default' : 'pointer' }}
             onClick={() => k !== undefined && cycle(k)}
             onKeyDown={(e) => {
@@ -361,7 +369,8 @@ function SudokuView({ W, inst, cert, onChange, conflict }: { W: number; inst: Su
 
 /* ------------------------------ gráfica ------------------------------ */
 
-function GrowthChart({ kind, size, W, narrow, runs }: { kind: ProblemKind; size: number; W: number; narrow: boolean; runs: { size: number; steps: number }[] }) {
+function GrowthChart({ locale, kind, size, W, narrow, runs }: { locale: Locale; kind: ProblemKind; size: number; W: number; narrow: boolean; runs: { size: number; steps: number }[] }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const H = narrow ? 170 : 190;
   const m = { l: 40, r: 12, t: 12, b: 34 };
   const x0 = SIZE_RANGE[kind][0];
@@ -385,7 +394,7 @@ function GrowthChart({ kind, size, W, narrow, runs }: { kind: ProblemKind; size:
   const axisText = { font: '500 11px var(--font-sans)', fill: 'var(--ink-3)' } as const;
   const inRange = size >= x0 && size <= x1;
   return (
-    <svg width={W} height={H} role="img" aria-label="Pasos de verificar y de resolver por fuerza bruta en función del tamaño, en escala logarítmica" style={{ display: 'block', maxWidth: '100%', marginTop: '0.5rem' }}>
+    <svg width={W} height={H} role="img" aria-label={tr("Pasos de verificar y de resolver por fuerza bruta en función del tamaño, en escala logarítmica", "Verification and brute-force solving steps by size, on a logarithmic scale")} style={{ display: 'block', maxWidth: '100%', marginTop: '0.5rem' }}>
       {yTicks.map((v) => (
         <g key={v}>
           <line x1={m.l} x2={W - m.r} y1={sy(v)} y2={sy(v)} stroke="var(--viz-grid)" />
@@ -404,7 +413,7 @@ function GrowthChart({ kind, size, W, narrow, runs }: { kind: ProblemKind; size:
       ))}
       <line x1={m.l} x2={W - m.r} y1={H - m.b} y2={H - m.b} stroke="var(--viz-axis)" />
       <text x={px((m.l + W - m.r) / 2)} y={H - 4} textAnchor="middle" style={axisText}>
-        tamaño ({kind === 'subset' ? 'números' : kind === 'color' ? 'vértices' : 'casillas vacías'}); zona gris: solo curva, sin ejecución
+        {tr('tamaño', 'size')} ({kind === 'subset' ? tr('números', 'numbers') : kind === 'color' ? tr('vértices', 'vertices') : tr('casillas vacías', 'empty cells')}); {tr('zona gris: solo curva, sin ejecución', 'gray area: curve only, no run')}
       </text>
       {x1 > SIZE_RANGE[kind][1] && <rect x={sx(SIZE_RANGE[kind][1])} y={m.t} width={px(sx(x1) - sx(SIZE_RANGE[kind][1]))} height={H - m.t - m.b} fill="var(--ink-3)" opacity={0.06} />}
       <path d={path(worst)} fill="none" stroke={VIZ(8)} strokeWidth={2.4} />

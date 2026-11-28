@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Slider, Select, Readout, Legend, num, r2 } from '@/widgets/kit';
 import data from './circuit-heldout.json';
@@ -8,27 +10,28 @@ const point: Record<Head,[number,number]> = {'5.5':[45,130],'7.9':[135,130],'8.6
 const name = (x: number[]) => `${x[0]}.${x[1]}` as Head;
 
 /** Caminos medidos y ablaciones por media sobre las mismas parejas retenidas. */
-export default function CircuitProbe() {
+export default function CircuitProbe({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [removed,setRemoved] = useState<Head | null>(null);
   const [edgeIndex,setEdgeIndex] = useState('1');
   const [threshold,setThreshold] = useState(0.03);
   const selected=data.edges[Number(edgeIndex)];
   const metric=removed ? data.remove[removed] : data.circuit;
   const fidelity=(metric-data.mean_all)/(data.full-data.mean_all);
-  return <Widget layout="bottom" hint="Elige un camino y sustituye una cabeza por su media; cambia el umbral de aristas." onReset={()=>{setRemoved(null);setEdgeIndex('1');setThreshold(0.03);}}
+  return <Widget locale={localeOverride} layout="bottom" hint={en?'Choose a pathway and replace a head with its mean; change the edge threshold.':'Elige un camino y sustituye una cabeza por su media; cambia el umbral de aristas.'} onReset={()=>{setRemoved(null);setEdgeIndex('1');setThreshold(0.03);}}
     controls={<>
-      <Select label="Camino medido" value={edgeIndex} onChange={setEdgeIndex} options={data.edges.map((e,i)=>({value:String(i),label:`${name(e.sender)} → ${name(e.receiver)}`}))} />
-      <Slider label="Umbral absoluto de aristas" value={threshold} min={0} max={0.15} step={0.01} onChange={setThreshold} />
+      <Select label={en?'Measured pathway':'Camino medido'} value={edgeIndex} onChange={setEdgeIndex} options={data.edges.map((e,i)=>({value:String(i),label:`${name(e.sender)} → ${name(e.receiver)}`}))} />
+      <Slider label={en?'Absolute edge threshold':'Umbral absoluto de aristas'} value={threshold} min={0} max={0.15} step={0.01} onChange={setThreshold} />
     </>}
     readouts={<>
-      <Readout label="Camino: fracción recuperada" value={num(selected.recovered,3)} />
-      <Readout label="Métrica del circuito" value={num(metric,3)} emphasis />
-      <Readout label="Fidelidad normalizada" value={num(fidelity,3)} />
-      <Readout label="Cabeza sustituida por media" value={removed ?? 'ninguna'} />
+      <Readout label={en?'Pathway: fraction recovered':'Camino: fracción recuperada'} value={num(selected.recovered,3)} />
+      <Readout label={en?'Circuit metric':'Métrica del circuito'} value={num(metric,3)} emphasis />
+      <Readout label={en?'Normalized fidelity':'Fidelidad normalizada'} value={num(fidelity,3)} />
+      <Readout label={en?'Head replaced by mean':'Cabeza sustituida por media'} value={removed ?? (en?'none':'ninguna')} />
     </>}>
-    <Legend items={[{label:'Efecto positivo',color:'var(--div-pos)',kind:'line'},{label:'Efecto negativo',color:'var(--div-neg)',kind:'line'}]} />
+    <Legend items={[{label:en?'Positive effect':'Efecto positivo',color:'var(--div-pos)',kind:'line'},{label:en?'Negative effect':'Efecto negativo',color:'var(--div-neg)',kind:'line'}]} />
     <div style={{overflowX:'auto',minWidth:0}}>
-      <svg viewBox="0 0 490 260" width="100%" style={{display:'block'}} role="img" aria-label="Caminos medidos entre seis cabezas, con pesos por intervención">
+      <svg viewBox="0 0 490 260" width="100%" style={{display:'block'}} role="img" aria-label={en?'Measured pathways among six heads, with weights per intervention':'Caminos medidos entre seis cabezas, con pesos por intervención'}>
         <defs>
           <marker id="path-pos" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="var(--div-pos)" /></marker>
           <marker id="path-neg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="var(--div-neg)" /></marker>
@@ -55,8 +58,8 @@ export default function CircuitProbe() {
     </div>
     <div style={{display:'flex',flexWrap:'wrap',gap:'0.35rem',justifyContent:'center'}}>
       {heads.map(head=><button key={head} type="button" aria-pressed={head===removed} onClick={()=>setRemoved(head===removed?null:head)}
-        style={{border:'1px solid var(--line-strong)',background:head===removed?'var(--surface-3)':'var(--surface)',color:'var(--ink)',borderRadius:'var(--r-xs)',padding:'0.4rem 0.65rem',cursor:'pointer'}}>{head===removed?'Restaurar':'Ablacionar'} {head}</button>)}
+        style={{border:'1px solid var(--line-strong)',background:head===removed?'var(--surface-3)':'var(--surface)',color:'var(--ink)',borderRadius:'var(--r-xs)',padding:'0.4rem 0.65rem',cursor:'pointer'}}>{head===removed?(en?'Restore':'Restaurar'):(en?'Ablate':'Ablacionar')} {head}</button>)}
     </div>
-    <p style={{color:'var(--ink-2)',fontSize:'0.8rem'}}>Las aristas miden una intervención QKV con otras escrituras congeladas; sus valores no se recalculan al ablacionar. La métrica procede de un ensayo distinto: cabezas ajenas al conjunto y la elegida se sustituyen por la media, con MLP intactas.</p>
+    <p style={{color:'var(--ink-2)',fontSize:'0.8rem'}}>{en?'Edges measure a QKV intervention with other writes frozen; their values are not recomputed when ablating. The metric comes from a separate test: heads outside the set and the chosen head are replaced by their mean, with MLPs intact.':'Las aristas miden una intervención QKV con otras escrituras congeladas; sus valores no se recalculan al ablacionar. La métrica procede de un ensayo distinto: cabezas ajenas al conjunto y la elegida se sustituyen por la media, con MLP intactas.'}</p>
   </Widget>;
 }

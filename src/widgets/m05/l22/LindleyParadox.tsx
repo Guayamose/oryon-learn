@@ -25,16 +25,17 @@ const bf01 = (z: number, r: number) => Math.sqrt(1 + r) * Math.exp((-0.5 * z * z
 /** el menor BF₀₁ alcanzable variando τ (con un prior normal centrado en 0) */
 const minBf01 = (z: number) => (Math.abs(z) > 1 ? Math.abs(z) * Math.exp(-(z * z - 1) / 2) : 1);
 
-function kassRaftery(bf: number): string {
+function kassRaftery(bf: number, en = false): string {
   const fav = bf >= 1 ? 'H₀' : 'H₁';
   const b = bf >= 1 ? bf : 1 / bf;
-  if (b < 3) return `apenas digna de mención (${fav})`;
-  if (b < 20) return `positiva a favor de ${fav}`;
-  if (b < 150) return `fuerte a favor de ${fav}`;
-  return `muy fuerte a favor de ${fav}`;
+  if (b < 3) return en ? `barely worth mentioning (${fav})` : `apenas digna de mención (${fav})`;
+  if (b < 20) return en ? `positive for ${fav}` : `positiva a favor de ${fav}`;
+  if (b < 150) return en ? `strong for ${fav}` : `fuerte a favor de ${fav}`;
+  return en ? `very strong for ${fav}` : `muy fuerte a favor de ${fav}`;
 }
 
-export default function LindleyParadox() {
+export default function LindleyParadox({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [logN, setLogN] = useState(4);
   const [logTau, setLogTau] = useState(0);
@@ -86,33 +87,39 @@ export default function LindleyParadox() {
         : rejects
           ? `Aquí coinciden: $p = ${f2(pval, 4)}$ y $\\mathrm{BF}_{10} = ${f2(1 / bf, 2)}$ a favor de $H_1$. Sube $n$ o $\\tau$ sin tocar $z$ y observa la altura de la curva naranja en $z$.`
           : `El test no rechaza ($p = ${f2(pval, 4)}$), aunque el factor de Bayes favorece ligeramente a $H_1$ ($\\mathrm{BF}_{10} = ${f2(1 / bf, 2)}$). Sube $n$ o $\\tau$ sin tocar $z$ y observa la altura de la curva naranja en $z$.`;
+  const msgEn = bf > 1 && rejects
+    ? `The test rejects $H_0$ at 5% ($p = ${f2(pval, 4)}$), but the data are ${f2(bf, 1)} times more likely under $H_0$ than $H_1$. The estimated effect is $\\bar x/\\sigma = ${sci(effect, 2)}$: tiny compared with effects considered plausible by the $H_1$ prior (of order $\\tau/\\sigma = ${sci(tau, 2)}$).`
+    : bf > 1 ? `There is no conflict here: the test does not reject ($p = ${f2(pval, 4)}$) and the Bayes factor favors $H_0$ by ${f2(bf, 1)}. Increase $z$ above 1.96 and then increase $n$ or $\\tau$.`
+      : rejects ? `Here they agree: $p = ${f2(pval, 4)}$ and $\\mathrm{BF}_{10} = ${f2(1 / bf, 2)}$ in favor of $H_1$. Increase $n$ or $\\tau$ without changing $z$ and observe the height of the orange curve at $z$.`
+        : `The test does not reject ($p = ${f2(pval, 4)}$), although the Bayes factor slightly favors $H_1$ ($\\mathrm{BF}_{10} = ${f2(1 / bf, 2)}$). Increase $n$ or $\\tau$ without changing $z$ and observe the height of the orange curve at $z$.`;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setLogN(4);
         setLogTau(0);
         setZ(2.5);
       }}
-      hint="Sube $n$ (o la anchura $\tau$ del prior bajo $H_1$) sin cambiar $z$: el área sombreada, que es el valor p, no se mueve; la altura naranja en $z$ se hunde."
+      hint={en ? 'Increase $n$ (or prior width $\\tau$ under $H_1$) without changing $z$: the shaded area, the p-value, stays put; the orange height at $z$ falls.' : 'Sube $n$ (o la anchura $\\tau$ del prior bajo $H_1$) sin cambiar $z$: el área sombreada, que es el valor p, no se mueve; la altura naranja en $z$ se hunde.'}
       controls={
         <>
-          <Slider label="Tamaño muestral $n$" value={logN} min={N_LO} max={N_HI} step={0.05} onChange={setLogN} format={(v) => sci(10 ** v, 0)} />
-          <Slider label="Anchura del prior bajo $H_1$, $\tau/\sigma$" value={logTau} min={-1} max={2} step={0.05} onChange={setLogTau} format={(v) => sci(10 ** v, 2)} />
-          <Slider label="Estadístico observado $z$" value={z} min={0} max={4} step={0.05} onChange={setZ} format={(v) => f2(v, 2)} />
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={logN} min={N_LO} max={N_HI} step={0.05} onChange={setLogN} format={(v) => sci(10 ** v, 0)} />
+          <Slider label={en ? 'Prior width under $H_1$, $\\tau/\\sigma$' : 'Anchura del prior bajo $H_1$, $\\tau/\\sigma$'} value={logTau} min={-1} max={2} step={0.05} onChange={setLogTau} format={(v) => sci(10 ** v, 2)} />
+          <Slider label={en ? 'Observed statistic $z$' : 'Estadístico observado $z$'} value={z} min={0} max={4} step={0.05} onChange={setZ} format={(v) => f2(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="Valor p bilateral" value={f2(pval, 4)} color={C_H0} />
+          <Readout label={en ? 'Two-sided p-value' : 'Valor p bilateral'} value={f2(pval, 4)} color={C_H0} />
           <Readout label="$r = n\tau^2/\sigma^2$" value={sci(r, 2)} />
-          <Readout label="$\mathrm{BF}_{01}$ (cociente de alturas)" value={sci(bf, 2)} emphasis />
-          <Readout label="Evidencia (Kass y Raftery)" value={kassRaftery(bf)} />
-          <Readout label="$\Pr(H_0 \given \text{datos})$ con $\Pr(H_0) = \tfrac12$" value={f2(postH0, 3)} />
-          <Readout label="Menor $\mathrm{BF}_{01}$ posible con un prior normal" value={sci(minBf01(z), 3)} color={C_MIN} />
+          <Readout label={en ? '$\\mathrm{BF}_{01}$ (ratio of heights)' : '$\\mathrm{BF}_{01}$ (cociente de alturas)'} value={sci(bf, 2)} emphasis />
+          <Readout label={en ? 'Evidence (Kass and Raftery)' : 'Evidencia (Kass y Raftery)'} value={kassRaftery(bf, en)} />
+          <Readout label={en ? '$\\Pr(H_0 \\given \\text{data})$ with $\\Pr(H_0) = \\tfrac12$' : '$\\Pr(H_0 \\given \\text{datos})$ con $\\Pr(H_0) = \\tfrac12$'} value={f2(postH0, 3)} />
+          <Readout label={en ? 'Smallest possible $\\mathrm{BF}_{01}$ with a normal prior' : 'Menor $\\mathrm{BF}_{01}$ posible con un prior normal'} value={sci(minBf01(z), 3)} color={C_MIN} />
           <Callout tone={bf > 1 && pval < 0.05 ? 'warn' : 'info'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -120,9 +127,9 @@ export default function LindleyParadox() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem 1.1rem' }}>
         <div style={{ minWidth: 0 }} ref={refA}>
           <div style={panelTitle}>
-            <RichText text="Predictivas de $Z = \sqrt{n}\,\bar X/\sigma$: área = valor p, alturas = factor de Bayes" />
+            <RichText text={en ? 'Predictive distributions of $Z = \\sqrt{n}\\,\\bar X/\\sigma$: area = p-value, heights = Bayes factor' : 'Predictivas de $Z = \\sqrt{n}\\,\\bar X/\\sigma$: área = valor p, alturas = factor de Bayes'} />
           </div>
-          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-5, 5, 5)} yTicks={linearTicks(0, 0.4, 4)} xLabel="z" ariaLabel="Densidades predictivas de Z bajo la nula y bajo la alternativa">
+          <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(-5, 5, 5)} yTicks={linearTicks(0, 0.4, 4)} xLabel="z" ariaLabel={en ? 'Predictive densities of Z under the null and alternative' : 'Densidades predictivas de Z bajo la nula y bajo la alternativa'}>
             <path d={areaPath(zs, tailR, sxA, syA)} fill={C_H0} fillOpacity={0.3} />
             <path d={areaPath(zs, tailL, sxA, syA)} fill={C_H0} fillOpacity={0.3} />
             <path d={linePath(zs, f0, sxA, syA)} fill="none" stroke={C_H0} strokeWidth={2.4} />
@@ -155,10 +162,10 @@ export default function LindleyParadox() {
                     H₁
                   </SvgText>
                   <SvgText x={bx + 52} y={by + 14} size={10} color="var(--ink-2)">
-                    alturas
+                    {en ? 'heights' : 'alturas'}
                   </SvgText>
                   <SvgText x={bx + 52} y={by + 28} size={10} color="var(--ink-2)">
-                    en z
+                    {en ? 'at z' : 'en z'}
                   </SvgText>
                   <SvgText x={bx + 52} y={by + 48} size={11} color="var(--ink)">
                     {`×${sci(h0 >= h1 ? h0 / h1 : h1 / h0, 2)}`}
@@ -170,7 +177,7 @@ export default function LindleyParadox() {
         </div>
         <div style={{ minWidth: 0 }} ref={refB}>
           <div style={panelTitle}>
-            <RichText text="$\mathrm{BF}_{01}$ frente a $n$ con $z$ fijo (escalas logarítmicas)" />
+            <RichText text={en ? '$\\mathrm{BF}_{01}$ versus $n$ with fixed $z$ (logarithmic scales)' : '$\\mathrm{BF}_{01}$ frente a $n$ con $z$ fijo (escalas logarítmicas)'} />
           </div>
           <Frame
             width={wB}
@@ -181,14 +188,14 @@ export default function LindleyParadox() {
             xTicks={xTicksB}
             yTicks={yTicksB}
             xLabel="n"
-            ariaLabel="Factor de Bayes a favor de la nula en función del tamaño muestral"
+            ariaLabel={en ? 'Bayes factor in favor of the null versus sample size' : 'Factor de Bayes a favor de la nula en función del tamaño muestral'}
             overlay={
               <>
                 <SvgText x={wB - mB.r - 4} y={syB(0) - 6} anchor="end" size={10} color={C_H0}>
-                  a favor de H₀ ↑
+                  {en ? 'in favor of H₀ ↑' : 'a favor de H₀ ↑'}
                 </SvgText>
                 <SvgText x={wB - mB.r - 4} y={syB(0) + 14} anchor="end" size={10} color={C_H1}>
-                  a favor de H₁ ↓
+                  {en ? 'in favor of H₁ ↓' : 'a favor de H₁ ↓'}
                 </SvgText>
               </>
             }
@@ -208,10 +215,10 @@ export default function LindleyParadox() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: '$H_0$: $Z \\sim \\Normal(0, 1)$; sombreado, el valor p', color: C_H0, kind: 'line' },
+            { label: en ? '$H_0$: $Z \\sim \\Normal(0, 1)$; shading is the p-value' : '$H_0$: $Z \\sim \\Normal(0, 1)$; sombreado, el valor p', color: C_H0, kind: 'line' },
             { label: '$H_1$: $Z \\sim \\Normal(0, 1 + r)$', color: C_H1, kind: 'line' },
-            { label: 'mejor $\\tau$ posible (cota inferior de $\\mathrm{BF}_{01}$)', color: C_MIN, kind: 'dash' },
-            { label: 'umbrales 3, 20 y 150 de Kass y Raftery', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'best possible $\\tau$ (lower bound on $\\mathrm{BF}_{01}$)' : 'mejor $\\tau$ posible (cota inferior de $\\mathrm{BF}_{01}$)', color: C_MIN, kind: 'dash' },
+            { label: en ? 'Kass and Raftery thresholds 3, 20 and 150' : 'umbrales 3, 20 y 150 de Kass y Raftery', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

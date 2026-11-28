@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Parametric, PointMark, Segment, Slider, Readout, Callout, RichText, Legend, Player, useStepper, useNarrow, num } from '@/widgets/kit';
 import { dopri5, keplerInit, Dots, PlotText, sci, pow10, type RHS } from './lib';
@@ -32,7 +33,8 @@ function fitSlope(xs: number[], ys: number[]) {
   return sxy / sxx;
 }
 
-export default function AdaptiveStepComet() {
+export default function AdaptiveStepComet({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [e, setE] = useState(0.9);
   const [logTol, setLogTol] = useState(-6);
@@ -90,35 +92,35 @@ export default function AdaptiveStepComet() {
   for (let p = Math.ceil(lhData); p <= lhMax - 0.2; p++) yTicks.push(p);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setE(0.9);
         setLogTol(-6);
         stepper.setPlaying(false);
         stepper.setStep(acc.length);
       }}
-      hint="Reproduce la vuelta paso a paso y cambia la tolerancia: los pasos se apiñan en el perihelio, donde el cometa va más deprisa y la trayectoria se curva más, y se estiran lejos del Sol."
+      hint={tr("Reproduce la vuelta paso a paso y cambia la tolerancia: los pasos se apiñan en el perihelio, donde el cometa va más deprisa y la trayectoria se curva más, y se estiran lejos del Sol.", "Play one orbit step by step and change the tolerance: steps cluster near perihelion, where the comet moves faster and the path curves more, and lengthen far from the Sun.")}
       controls={
         <>
-          <Slider label="Excentricidad $e$" value={e} min={0.3} max={0.98} step={0.01} onChange={setE} format={(v) => num(v, 2)} />
-          <Slider label="Tolerancia (rtol = atol)" value={logTol} min={-10} max={-3} step={0.1} onChange={setLogTol} format={(v) => sci(10 ** v, 2)} />
-          <Player stepper={stepper} label={(s) => `paso ${Math.min(s, acc.length)} de ${acc.length}`} />
+          <Slider label={tr("Excentricidad $e$", "Eccentricity $e$")} value={e} min={0.3} max={0.98} step={0.01} onChange={setE} format={(v) => num(v, 2)} />
+          <Slider label={tr("Tolerancia (rtol = atol)", "Tolerance (rtol = atol)")} value={logTol} min={-10} max={-3} step={0.1} onChange={setLogTol} format={(v) => sci(10 ** v, 2)} />
+          <Player stepper={stepper} label={(s) => `${tr('paso', 'step')} ${Math.min(s, acc.length)} ${tr('de', 'of')} ${acc.length}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Pasos aceptados / rechazados" value={`${acc.length} / ${run.rejected.length}`} />
-          <Readout label="Evaluaciones de f" value={run.nfev.toLocaleString('es-ES')} />
+          <Readout label={tr("Pasos aceptados / rechazados", "Accepted / rejected steps")} value={`${acc.length} / ${run.rejected.length}`} />
+          <Readout label={tr("Evaluaciones de f", "f evaluations")} value={run.nfev.toLocaleString(locale === 'en' ? 'en-US' : 'es-ES')} />
           <Readout label="$h_{\max} / h_{\min}$" value={num(hMaxMin, 0)} />
-          <Readout label="Pendiente de $\log h$ frente a $\log r$" value={num(slope, 2)} emphasis />
-          <Readout label="Error de posición tras una vuelta" value={sci(posErr, 2)} />
+          <Readout label={tr("Pendiente de $\\log h$ frente a $\\log r$", "Slope of $\\log h$ versus $\\log r$")} value={num(slope, 2)} emphasis />
+          <Readout label={tr("Error de posición tras una vuelta", "Position error after one orbit")} value={sci(posErr, 2)} />
           <Callout tone="info">
-            <RichText text={`Con $e = ${num(e, 2)}$ el cometa va ${num((1 + e) / (1 - e), 0)} veces más deprisa en el perihelio que en el afelio. El paso sigue a ese ritmo: $h \\propto r^{3/2}$, la escala de tiempo local de la órbita.`} />
+            <RichText text={locale === 'en' ? `With $e = ${num(e, 2)}$ the comet moves ${num((1 + e) / (1 - e), 0)} times faster at perihelion than at aphelion. The step follows this pace: $h \\propto r^{3/2}$, the orbit’s local timescale.` : `Con $e = ${num(e, 2)}$ el cometa va ${num((1 + e) / (1 - e), 0)} veces más deprisa en el perihelio que en el afelio. El paso sigue a ese ritmo: $h \\propto r^{3/2}$, la escala de tiempo local de la órbita.`} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-2.1, 0.45]} y={[-0.95, 0.95]} height={narrow ? 220 : 300} grid={false} axes={false} ticks={false} ariaLabel="Órbita del cometa con los pasos del integrador adaptativo">
+      <Plot x={[-2.1, 0.45]} y={[-0.95, 0.95]} height={narrow ? 220 : 300} grid={false} axes={false} ticks={false} ariaLabel={tr("Órbita del cometa con los pasos del integrador adaptativo", "Comet orbit with adaptive integrator steps")}>
         <Parametric f={(t) => [Math.cos(t) - e, b * Math.sin(t)]} t={[0, TWO_PI]} color="var(--ink-3)" width={1.2} dashed />
         <PointMark at={[0, 0]} color="var(--viz-4)" r={7} />
         <Curve points={[[y0[0], y0[1]], ...shown]} color="var(--viz-1)" width={1} opacity={0.35} />
@@ -129,17 +131,17 @@ export default function AdaptiveStepComet() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'paso aceptado', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'intento rechazado (punto propuesto)', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'órbita exacta', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'Sol', color: 'var(--viz-4)', kind: 'dot' },
+            { label: tr("paso aceptado", "accepted step"), color: 'var(--viz-1)', kind: 'dot' },
+            { label: tr("intento rechazado (punto propuesto)", "rejected attempt (proposed point)"), color: 'var(--viz-8)', kind: 'dot' },
+            { label: tr("órbita exacta", "exact orbit"), color: 'var(--ink-3)', kind: 'dash' },
+            { label: tr("Sol", "Sun"), color: 'var(--viz-4)', kind: 'dot' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Tamaño del paso $h$ frente a la distancia $r$ al Sol (escala log-log)" />
+        <RichText text={tr("Tamaño del paso $h$ frente a la distancia $r$ al Sol (escala log-log)", "Step size $h$ versus distance $r$ to the Sun (log-log scale)")} />
       </div>
-      <Plot x={[lrMin, lrMax]} y={[lhMin, lhMax]} equal={false} height={narrow ? 200 : 220} grid={false} axes={false} ticks={false} ariaLabel="Tamaño del paso frente a la distancia al Sol">
+      <Plot x={[lrMin, lrMax]} y={[lhMin, lhMax]} equal={false} height={narrow ? 200 : 220} grid={false} axes={false} ticks={false} ariaLabel={tr("Tamaño del paso frente a la distancia al Sol", "Step size versus distance to the Sun")}>
         {yTicks.map((p) => (
           <g key={`y${p}`}>
             <Segment from={[lrData, p]} to={[lrMax, p]} color="var(--viz-grid)" width={1} />
@@ -164,7 +166,7 @@ export default function AdaptiveStepComet() {
         <Dots points={hr.map((p) => [p.lr, p.lh] as [number, number])} r={2.4} color="var(--viz-1)" opacity={0.85} />
         {hr.length > 0 && k > 2 && k < acc.length && <PointMark at={[hr[curIdx].lr, hr[curIdx].lh]} color="var(--viz-5)" r={5} />}
         <PlotText at={[lrData, lhMax]} anchor="start" offset={[8, 14]} size={11} weight={500} color="var(--ink-2)">
-          {'- - pendiente 3/2'}
+          {tr("- - pendiente 3/2", "- - slope 3/2")}
         </PlotText>
       </Plot>
     </Widget>

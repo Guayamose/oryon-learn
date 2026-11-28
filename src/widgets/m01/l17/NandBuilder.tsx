@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Button, Readout, Callout, RichText, ControlGroup, useWidth, r2 } from '@/widgets/kit';
 
 /*
@@ -126,7 +127,8 @@ function simulate(nIn: number, gates: [Sig, Sig][]) {
 
 type Pending = { kind: 'pin'; gate: number; slot: 0 | 1 } | { kind: 'out'; k: number } | null;
 
-export default function NandBuilder() {
+export default function NandBuilder({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [tkey, setTkey] = useState<TargetKey>('xor');
   const T = TARGETS[tkey];
   const nIn = T.inputs.length;
@@ -192,7 +194,7 @@ export default function NandBuilder() {
     if (!pending) return;
     if (pending.kind === 'pin') {
       if (dependsOn(gates, src, pending.gate)) {
-        setMsg(`No: ${sigName(src)} depende de g${pending.gate + 1} y se formaría un ciclo. Un circuito es un grafo acíclico.`);
+        setMsg(en ? `No: ${sigName(src)} depends on g${pending.gate + 1}, which would form a cycle. A circuit is an acyclic graph.` : `No: ${sigName(src)} depende de g${pending.gate + 1} y se formaría un ciclo. Un circuito es un grafo acíclico.`);
         return;
       }
       setGates((gs) => gs.map((g, k) => (k === pending.gate ? ((pending.slot === 0 ? [src, g[1]] : [g[0], src]) as [Sig, Sig]) : g)));
@@ -272,27 +274,28 @@ export default function NandBuilder() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => load('xor', true)}
-      hint="Pulsa una entrada de puerta (o una salida a la derecha) y después la señal que quieres conectar. Pulsa una fila de la tabla para ver los valores en los cables."
+      hint={en ? 'Select a gate input (or an output on the right), then the signal to connect. Select a table row to see wire values.' : 'Pulsa una entrada de puerta (o una salida a la derecha) y después la señal que quieres conectar. Pulsa una fila de la tabla para ver los valores en los cables.'}
       controls={
         <>
-          <Select label="Objetivo" value={tkey} options={(Object.keys(TARGETS) as TargetKey[]).map((k) => ({ value: k, label: TARGETS[k].label }))} onChange={(k) => load(k, true)} />
+          <Select label={en ? 'Target' : 'Objetivo'} value={tkey} options={(Object.keys(TARGETS) as TargetKey[]).map((k) => ({ value: k, label: en ? TARGETS[k].label.replace('Multiplexor', 'Multiplexer').replace('Sumador completo', 'Full adder') : TARGETS[k].label }))} onChange={(k) => load(k, true)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={addGate} disabled={gates.length >= 14}>
-              Añadir NAND
+              {en ? 'Add NAND' : 'Añadir NAND'}
             </Button>
             <Button onClick={() => sel !== null && removeGate(sel)} disabled={sel === null || gates.length <= 1}>
-              Quitar {sel !== null ? `g${sel + 1}` : 'puerta'}
+              {en ? 'Remove' : 'Quitar'} {sel !== null ? `g${sel + 1}` : en ? 'gate' : 'puerta'}
             </Button>
-            <Button onClick={() => load(tkey)}>Ver una solución</Button>
+            <Button onClick={() => load(tkey)}>{en ? 'Show a solution' : 'Ver una solución'}</Button>
           </div>
           {sel !== null && sel < gates.length && (
-            <ControlGroup title={`Entradas de g${sel + 1}`}>
+            <ControlGroup title={`${en ? 'Inputs of' : 'Entradas de'} g${sel + 1}`}>
               {[0, 1].map((slot) => (
                 <Select
                   key={slot}
-                  label={slot === 0 ? 'Superior' : 'Inferior'}
+                  label={slot === 0 ? (en ? 'Upper' : 'Superior') : en ? 'Lower' : 'Inferior'}
                   value={gates[sel][slot]}
                   options={sources(sel).map((s) => ({ value: s, label: sigName(s) }))}
                   onChange={(s) => setGates((gs) => gs.map((g, k) => (k === sel ? ((slot === 0 ? [s, g[1]] : [g[0], s]) as [Sig, Sig]) : g)))}
@@ -300,7 +303,7 @@ export default function NandBuilder() {
               ))}
             </ControlGroup>
           )}
-          <ControlGroup title="Salidas">
+          <ControlGroup title={en ? 'Outputs' : 'Salidas'}>
             {T.outputs.map((o, k) => (
               <Select key={o.name} label={o.name} value={outs[k]} options={sources(null).map((s) => ({ value: s, label: sigName(s) }))} onChange={(s) => setOuts((os) => os.map((x, j) => (j === k ? s : x)))} />
             ))}
@@ -309,9 +312,9 @@ export default function NandBuilder() {
       }
       readouts={
         <>
-          <Readout label="Filas correctas" value={`${nOk} de ${R}`} emphasis={solved} />
-          <Readout label="Puertas NAND usadas" value={`${nUsed}${gates.length > nUsed ? ` (+${gates.length - nUsed} sin usar)` : ''}`} />
-          <Readout label="Mínimo posible" value={`${T.min}`} />
+          <Readout label={en ? 'Correct rows' : 'Filas correctas'} value={`${nOk} ${en ? 'of' : 'de'} ${R}`} emphasis={solved} />
+          <Readout label={en ? 'NAND gates used' : 'Puertas NAND usadas'} value={`${nUsed}${gates.length > nUsed ? ` (+${gates.length - nUsed} ${en ? 'unused' : 'sin usar'})` : ''}`} />
+          <Readout label={en ? 'Minimum possible' : 'Mínimo posible'} value={`${T.min}`} />
           {msg && (
             <Callout tone="warn">
               <RichText text={msg} />
@@ -319,7 +322,7 @@ export default function NandBuilder() {
           )}
           {!msg && solved && (
             <Callout tone="good">
-              <RichText text={nUsed === T.min ? `Correcto y óptimo: ${nUsed} puertas. Ningún circuito de NAND con menos lo consigue (búsqueda exhaustiva).` : `Correcto con ${nUsed} puertas. Se puede con ${T.min}: ¿qué señal estás calculando dos veces?`} />
+              <RichText text={en ? (nUsed === T.min ? `Correct and optimal: ${nUsed} gates. No NAND circuit with fewer achieves it (exhaustive search).` : `Correct with ${nUsed} gates. It can be done with ${T.min}: which signal are you calculating twice?`) : nUsed === T.min ? `Correcto y óptimo: ${nUsed} puertas. Ningún circuito de NAND con menos lo consigue (búsqueda exhaustiva).` : `Correcto con ${nUsed} puertas. Se puede con ${T.min}: ¿qué señal estás calculando dos veces?`} />
             </Callout>
           )}
         </>
@@ -327,11 +330,11 @@ export default function NandBuilder() {
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>
-          <RichText text={`Objetivo: ${T.outputs.map((o) => `$${o.name.replace('⁺', '^{+}')} = ${o.tex}$`).join(', ')}. Fila: ${T.inputs.map((n, i) => `$${n} = ${(row >> (nIn - 1 - i)) & 1}$`).join(', ')}`} />
+          <RichText text={`${en ? 'Target' : 'Objetivo'}: ${T.outputs.map((o) => `$${o.name.replace('⁺', '^{+}')} = ${o.tex}$`).join(', ')}. ${en ? 'Row' : 'Fila'}: ${T.inputs.map((n, i) => `$${n} = ${(row >> (nIn - 1 - i)) & 1}$`).join(', ')}`} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) auto' : 'minmax(0, 1fr)', gap: '1rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%', height: 'auto', margin: '0 auto' }} role="group" aria-label="Circuito de puertas NAND">
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%', height: 'auto', margin: '0 auto' }} role="group" aria-label={en ? 'NAND gate circuit' : 'Circuito de puertas NAND'}>
           {/* cables a las puertas */}
           {gates.map(([p, q], k) =>
             ([p, q] as Sig[]).map((s, slot) => {
@@ -351,7 +354,7 @@ export default function NandBuilder() {
             const [x, y] = pos.get(s)!;
             const on = val(s) === 1;
             return (
-              <g key={s} onClick={() => pickable && connect(s)} style={{ cursor: pickable ? 'pointer' : 'default' }} role={pickable ? 'button' : undefined} aria-label={`entrada ${name}`}>
+              <g key={s} onClick={() => pickable && connect(s)} style={{ cursor: pickable ? 'pointer' : 'default' }} role={pickable ? 'button' : undefined} aria-label={`${en ? 'input' : 'entrada'} ${name}`}>
                 <circle cx={x} cy={y} r={14} fill={on ? C1 : 'var(--surface)'} fillOpacity={on ? 0.9 : 1} stroke={pickable ? 'var(--accent)' : 'var(--ink-2)'} strokeWidth={pickable ? 2.4 : 1.5} />
                 <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={14} fontWeight={650} fill={on ? '#fff' : 'var(--ink)'} fontStyle="italic">
                   {name}
@@ -379,7 +382,7 @@ export default function NandBuilder() {
                   }}
                   style={{ cursor: 'pointer' }}
                   role="button"
-                  aria-label={`puerta g${k + 1}`}
+                  aria-label={`${en ? 'gate' : 'puerta'} g${k + 1}`}
                 >
                   <path d={gatePath(x, y)} fill={isSel ? 'var(--accent-soft)' : 'var(--surface)'} stroke={canPick ? 'var(--accent)' : isSel ? 'var(--accent)' : 'var(--ink-2)'} strokeWidth={isSel || canPick ? 2.4 : 1.6} />
                   <circle cx={r2(x + gw / 2 + 4)} cy={y} r={4} fill="var(--surface)" stroke={isSel || canPick ? 'var(--accent)' : 'var(--ink-2)'} strokeWidth={1.6} />
@@ -404,7 +407,7 @@ export default function NandBuilder() {
                       strokeWidth={1.6}
                       style={{ cursor: 'pointer' }}
                       role="button"
-                      aria-label={`entrada ${slot === 0 ? 'superior' : 'inferior'} de g${k + 1}`}
+                      aria-label={en ? `${slot === 0 ? 'upper' : 'lower'} input of g${k + 1}` : `entrada ${slot === 0 ? 'superior' : 'inferior'} de g${k + 1}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         setSel(k);
@@ -423,7 +426,7 @@ export default function NandBuilder() {
             const on = val(outs[k]) === 1;
             const isPend = pending?.kind === 'out' && pending.k === k;
             return (
-              <g key={o.name} onClick={() => setPending(isPend ? null : { kind: 'out', k })} style={{ cursor: 'pointer' }} role="button" aria-label={`salida ${o.name}`}>
+              <g key={o.name} onClick={() => setPending(isPend ? null : { kind: 'out', k })} style={{ cursor: 'pointer' }} role="button" aria-label={`${en ? 'output' : 'salida'} ${o.name}`}>
                 <rect x={r2(x - 12)} y={r2(y - 13)} width={24} height={26} rx={5} fill={on ? C1 : 'var(--surface)'} fillOpacity={on ? 0.9 : 1} stroke={isPend ? 'var(--accent)' : 'var(--ink-2)'} strokeWidth={isPend ? 2.4 : 1.5} />
                 <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={13} fontWeight={650} fill={on ? '#fff' : 'var(--ink)'} fontStyle="italic">
                   {o.name}
@@ -445,7 +448,7 @@ export default function NandBuilder() {
                 ))}
                 {T.outputs.map((o) => (
                   <th key={o.name} style={{ padding: '0.15rem 0.5rem', color: 'var(--ink-2)', borderLeft: '1px solid var(--line)' }}>
-                    {o.name} <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}>(obj.)</span>
+                    {o.name} <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}>({en ? 'target' : 'obj.'})</span>
                   </th>
                 ))}
                 <th style={{ padding: '0.15rem 0.5rem' }} />

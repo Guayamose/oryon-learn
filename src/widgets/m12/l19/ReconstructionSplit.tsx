@@ -37,7 +37,8 @@ const PRESETS: Record<string, Pt> = {
   fuera: [0.5 * E1[0] + 0.65 * E2[0], 0.5 * E1[1] + 0.65 * E2[1]],
 };
 
-export default function ReconstructionSplit() {
+export default function ReconstructionSplit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [m, setM] = useState(0);
@@ -109,6 +110,9 @@ export default function ReconstructionSplit() {
   const msg = flagD && !flagQ ? 'Mahalanobis lo marca y la reconstrucción no: el punto está sobre el subespacio principal, solo que lejos a lo largo de él ($T^2$ grande, $Q$ pequeño).' : flagQ && !flagD ? 'La banda lo marca y la elipse no: la banda es un contraste de 1 grado de libertad (solo mira el residuo) y la elipse de 2, así que un residuo algo grande con $T^2$ pequeño sale de la banda sin salir de la elipse.' : flagD && flagQ ? 'Los dos lo marcan: se sale del subespacio y, además, es poco probable bajo la gaussiana.' : 'Ninguno lo marca: cae dentro de la elipse y dentro de la banda.';
   const contam = m > 0 ? (robust ? `Con MCD, la dirección principal se queda en ${num(est.ang, 0)}° (la verdadera es 30°) y la reconstrucción marca ${est.contQ} de ${m} contaminantes.` : `Con PCA clásica, los contaminantes giran la dirección principal a ${num(est.ang, 0)}° (la verdadera es 30°) e inflan $\\lambda_2$: la reconstrucción marca ${est.contQ} de ${m} y la elipse ${est.contD}.`) : '';
 
+  const msgEn = flagD && !flagQ ? 'Mahalanobis flags it but reconstruction does not: the point is on the principal subspace but far along it (large T², small Q).' : flagQ && !flagD ? 'The band flags it but the ellipse does not: the band tests one degree of freedom (residual only), while the ellipse tests two, so a moderately large residual with small T² can leave the band but remain inside the ellipse.' : flagD && flagQ ? 'Both flag it: it leaves the subspace and is also unlikely under the Gaussian.' : 'Neither flags it: it lies inside the ellipse and band.';
+  const contamEn = m > 0 ? (robust ? 'With MCD, the principal direction remains at ' + num(est.ang, 0) + '° (true: 30°) and reconstruction flags ' + est.contQ + ' of ' + m + ' contaminants.' : 'With classical PCA, contaminants rotate the principal direction to ' + num(est.ang, 0) + '° (true: 30°) and inflate λ₂: reconstruction flags ' + est.contQ + ' of ' + m + ', the ellipse ' + est.contD + '.') : '';
+
   return (
     <Widget
       onReset={() => {
@@ -116,39 +120,39 @@ export default function ReconstructionSplit() {
         setRobust(false);
         setQ(PRESETS.extremo);
       }}
-      hint="Arrastra el punto magenta; añade contaminantes y pasa a PCA robusta."
+      hint={en ? "Drag the magenta point; add contaminants and switch to robust PCA." : "Arrastra el punto magenta; añade contaminantes y pasa a PCA robusta."}
       controls={
         <>
-          <Slider label="Contaminantes $m$ (en la dirección menor)" value={m} min={0} max={40} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-8)" />
-          <Toggle label="Estimación robusta (MCD)" checked={robust} onChange={setRobust} color="var(--viz-2)" />
+          <Slider label={en ? "Contaminants $m$ (along minor direction)" : "Contaminantes $m$ (en la dirección menor)"} value={m} min={0} max={40} step={1} onChange={setM} format={(v) => String(v)} color="var(--viz-8)" />
+          <Toggle label={en ? "Robust estimate (MCD)" : "Estimación robusta (MCD)"} checked={robust} onChange={setRobust} color="var(--viz-2)" />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button onClick={() => setQ(PRESETS.extremo)}>Extremo sobre la recta</Button>
-            <Button onClick={() => setQ(PRESETS.fuera)}>Cerca del centro, fuera de la recta</Button>
+            <Button onClick={() => setQ(PRESETS.extremo)}>{en ? "Extreme on the line" : "Extremo sobre la recta"}</Button>
+            <Button onClick={() => setQ(PRESETS.fuera)}>{en ? "Near center, off the line" : "Cerca del centro, fuera de la recta"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$T^2 = y_1^2/\lambda_1$ (a lo largo)" value={num(t.T2, 2)} color="var(--viz-2)" />
-          <Readout label="$Q = y_2^2$ (error de reconstrucción)" value={num(t.Q, 2)} color="var(--viz-5)" emphasis />
-          <Readout label={`$d^2 = T^2 + y_2^2/\\lambda_2$ (umbral ${num(CUT2, 2)})`} value={num(t.d2, 1)} color="var(--viz-1)" emphasis />
-          <Readout label="Normales marcados: elipse · banda" value={`${est.normD} · ${est.normQ} de 140`} />
+          <Readout label={en ? "$T^2 = y_1^2/\\lambda_1$ (along the axis)" : "$T^2 = y_1^2/\\lambda_1$ (a lo largo)"} value={num(t.T2, 2)} color="var(--viz-2)" />
+          <Readout label={en ? "$Q = y_2^2$ (reconstruction error)" : "$Q = y_2^2$ (error de reconstrucción)"} value={num(t.Q, 2)} color="var(--viz-5)" emphasis />
+          <Readout label={`$d^2 = T^2 + y_2^2/\\lambda_2$ (${en ? "threshold" : "umbral"} ${num(CUT2, 2)})`} value={num(t.d2, 1)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Flagged normal points: ellipse · band" : "Normales marcados: elipse · banda"} value={`${est.normD} · ${est.normQ} ${en ? "of" : "de"} 140`} />
           <Callout tone="info">
-            <RichText text={`${msg} ${contam}`} />
+            <RichText text={`${en ? msgEn : msg} ${en ? contamEn : contam}`} />
           </Callout>
         </>
       }
     >
       <div ref={ref}>
         <div style={panelTitle}>
-          <RichText text="Recta principal, banda de reconstrucción (97.5 %) y elipse de Mahalanobis (97.5 %)" />
+          <RichText text={en ? "Principal line, reconstruction band (97.5%) and Mahalanobis ellipse (97.5%)" : "Recta principal, banda de reconstrucción (97.5 %) y elipse de Mahalanobis (97.5 %)"} />
         </div>
         <svg
           viewBox={`0 0 ${W} ${H}`}
           width={W}
           height={H}
           role="img"
-          aria-label="Datos, recta principal, banda de reconstrucción y elipse de Mahalanobis con un punto que se puede arrastrar"
+          aria-label={en ? "Data, principal line, reconstruction band and Mahalanobis ellipse with draggable point" : "Datos, recta principal, banda de reconstrucción y elipse de Mahalanobis con un punto que se puede arrastrar"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'crosshair', overflow: 'hidden' }}
           onPointerDown={(e) => {
             dragging.current = true;
@@ -172,11 +176,11 @@ export default function ReconstructionSplit() {
         </svg>
         <Legend
           items={[
-            { label: 'primer componente', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'banda $Q \\le \\lambda_2\\chi^2_{1,0.975}$', color: 'var(--viz-5)', kind: 'area' },
-            { label: 'elipse $d^2 \\le \\chi^2_{2,0.975}$', color: 'var(--viz-1)', kind: 'dash' },
-            { label: 'normales', color: 'var(--ink-3)', kind: 'dot' },
-            { label: 'contaminantes', color: 'var(--viz-8)', kind: 'dot' },
+            { label: (en ? 'first component' : 'primer componente'), color: 'var(--viz-2)', kind: 'line' },
+            { label: (en ? 'band $Q \\le \\lambda_2\\chi^2_{1,0.975}$' : 'banda $Q \\le \\lambda_2\\chi^2_{1,0.975}$'), color: 'var(--viz-5)', kind: 'area' },
+            { label: (en ? 'ellipse $d^2 \\le \\chi^2_{2,0.975}$' : 'elipse $d^2 \\le \\chi^2_{2,0.975}$'), color: 'var(--viz-1)', kind: 'dash' },
+            { label: (en ? 'normal points' : 'normales'), color: 'var(--ink-3)', kind: 'dot' },
+            { label: (en ? 'contaminants' : 'contaminantes'), color: 'var(--viz-8)', kind: 'dot' },
           ]}
         />
       </div>

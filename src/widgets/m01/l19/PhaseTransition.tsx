@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Segmented, Toggle, Button, Readout, Callout, RichText, LineChart, useWidth, type Series } from '@/widgets/kit';
 import { dpllGen, median, mulberry, randomKSat, type FastResult } from './lib';
 
@@ -25,7 +26,8 @@ interface Cell {
 type Table = Record<string, Cell>;
 const key = (n: number, a: number) => `${n}|${a}`;
 
-export default function PhaseTransition() {
+export default function PhaseTransition({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [K, setK] = useState<'15' | '30' | '60'>('30');
   const [with150, setWith150] = useState(true);
   const [alpha, setAlpha] = useState(4.2);
@@ -115,8 +117,8 @@ export default function PhaseTransition() {
   }, [table, with150]);
 
   const refP: Series[] = [
-    { name: 'α ≈ 4.27 (empírico)', points: [[4.27, 0], [4.27, 1]], color: 'var(--ink-2)', dashed: true },
-    { name: 'primer momento: 5.19', points: [[5.19, 0], [5.19, 1]], color: 'var(--viz-8)', dashed: true },
+    { name: en ? 'α ≈ 4.27 (empirical)' : 'α ≈ 4.27 (empírico)', points: [[4.27, 0], [4.27, 1]], color: 'var(--ink-2)', dashed: true },
+    { name: en ? 'first moment: 5.19' : 'primer momento: 5.19', points: [[5.19, 0], [5.19, 1]], color: 'var(--viz-8)', dashed: true },
   ];
   const refC: Series[] = [{ name: 'α ≈ 4.27', points: [[4.27, 1], [4.27, maxNodes * 1.5]], color: 'var(--ink-2)', dashed: true }];
 
@@ -129,39 +131,40 @@ export default function PhaseTransition() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setK('30');
         setWith150(true);
         setAlpha(4.2);
         setSeed(1);
       }}
-      hint="El cálculo avanza solo. Mueve α y compara las tres curvas: ¿dónde se cruzan y dónde está el pico de coste?"
+      hint={en ? 'The calculation runs automatically. Move α and compare the curves: where do they cross, and where is the cost peak?' : 'El cálculo avanza solo. Mueve α y compara las tres curvas: ¿dónde se cruzan y dónde está el pico de coste?'}
       controls={
         <>
-          <Slider label="Cociente α = m/n" value={alpha} min={3} max={6} step={0.2} onChange={setAlpha} format={(v) => v.toFixed(1)} />
-          <Segmented label="Fórmulas por punto (K)" value={K} options={[{ value: '15', label: '15' }, { value: '30', label: '30' }, { value: '60', label: '60' }]} onChange={setK} />
-          <Toggle label="Incluir n = 150 (más lento)" checked={with150} onChange={setWith150} />
-          <Button onClick={() => setSeed(seed + 1)}>Otras fórmulas</Button>
+          <Slider label={en ? 'Ratio α = m/n' : 'Cociente α = m/n'} value={alpha} min={3} max={6} step={0.2} onChange={setAlpha} format={(v) => v.toFixed(1)} />
+          <Segmented label={en ? 'Formulas per point (K)' : 'Fórmulas por punto (K)'} value={K} options={[{ value: '15', label: '15' }, { value: '30', label: '30' }, { value: '60', label: '60' }]} onChange={setK} />
+          <Toggle label={en ? 'Include n = 150 (slower)' : 'Incluir n = 150 (más lento)'} checked={with150} onChange={setWith150} />
+          <Button onClick={() => setSeed(seed + 1)}>{en ? 'Other formulas' : 'Otras fórmulas'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Fórmulas resueltas" value={`${done} / ${totalJobs}${running ? ' …' : ''}`} />
+          <Readout label={en ? 'Formulas solved' : 'Fórmulas resueltas'} value={`${done} / ${totalJobs}${running ? ' …' : ''}`} />
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginTop: '0.3rem' }}>
-            En α = {a.toFixed(1)}: satisfacibles · mediana de nodos
+            {en ? 'At' : 'En'} α = {a.toFixed(1)}: {en ? 'satisfiable · median nodes' : 'satisfacibles · mediana de nodos'}
           </div>
           {rows.map(({ n, c }) => (
-            <Readout key={n} label={`n = ${n}`} value={c && c.done ? `${c.sat}/${c.done} · ${Math.round(median(c.nodes))}` : 'calculando'} color={NCOL[n]} />
+            <Readout key={n} label={`n = ${n}`} value={c && c.done ? `${c.sat}/${c.done} · ${Math.round(median(c.nodes))}` : (en ? 'calculating' : 'calculando')} color={NCOL[n]} />
           ))}
-          <Readout label={`Primer momento con n = 100: $\\E[N] = 2^n (7/8)^{\\alpha n}$`} value={`10^{${rows[1].e.toFixed(1)}}`} tex />
+          <Readout label={`${en ? 'First moment with' : 'Primer momento con'} n = 100: $\\E[N] = 2^n (7/8)^{\\alpha n}$`} value={`10^{${rows[1].e.toFixed(1)}}`} tex />
           <Callout tone={a < 4.0 ? 'good' : a > 4.6 ? 'warn' : 'info'}>
             <RichText
               text={
                 a < 4.0
-                  ? 'Pocas restricciones: casi todas las fórmulas son satisfacibles y DPLL encuentra un modelo casi sin volver atrás.'
+                  ? en ? 'Few constraints: almost all formulas are satisfiable and DPLL finds a model with little backtracking.' : 'Pocas restricciones: casi todas las fórmulas son satisfacibles y DPLL encuentra un modelo casi sin volver atrás.'
                   : a > 4.6
-                    ? `Muchas restricciones: casi todas son insatisfacibles, y la propagación encuentra contradicciones pronto. ${a > 5.19 ? 'Aquí ya $\\E[N] \\to 0$: por la desigualdad de Markov, la probabilidad de ser satisfacible tiende a 0.' : 'Aún $\\E[N]$ crece con $n$, pero casi ninguna fórmula tiene modelo: la media la dominan unas pocas fórmulas con muchísimos modelos.'}`
-                    : 'Zona crítica: la fracción de satisfacibles cae de casi 1 a casi 0, cada vez más deprisa al crecer $n$, y encontrar un modelo o demostrar que no lo hay cuesta más que en ningún otro sitio.'
+                    ? en ? `Many constraints: almost all are unsatisfiable, and propagation finds contradictions early. ${a > 5.19 ? 'Here $\\E[N] \\to 0$: by Markov’s inequality the probability of satisfiability tends to 0.' : '$\\E[N]$ still grows with $n$, but almost no formula has a model: a few formulas with many models dominate the mean.'}` : `Muchas restricciones: casi todas son insatisfacibles, y la propagación encuentra contradicciones pronto. ${a > 5.19 ? 'Aquí ya $\\E[N] \\to 0$: por la desigualdad de Markov, la probabilidad de ser satisfacible tiende a 0.' : 'Aún $\\E[N]$ crece con $n$, pero casi ninguna fórmula tiene modelo: la media la dominan unas pocas fórmulas con muchísimos modelos.'}`
+                    : en ? 'Critical region: the satisfiable fraction drops from nearly 1 to nearly 0, increasingly fast as $n$ grows, and finding a model or proving there is none costs more than anywhere else.' : 'Zona crítica: la fracción de satisfacibles cae de casi 1 a casi 0, cada vez más deprisa al crecer $n$, y encontrar un modelo o demostrar que no lo hay cuesta más que en ningún otro sitio.'
               }
             />
           </Callout>
@@ -169,10 +172,10 @@ export default function PhaseTransition() {
       }
     >
       <div ref={wref} style={{ minWidth: 0 }}>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>Fracción de fórmulas satisfacibles</div>
-        <LineChart series={[...pSeries, ...refP]} x={{ label: 'α = m/n', domain: [3, 6] }} y={{ label: 'P(satisfacible)', domain: [0, 1] }} height={narrow ? 210 : 240} marker={a} endDots={false} />
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.2rem' }}>Mediana del tamaño del árbol de DPLL (nodos)</div>
-        <LineChart series={[...cSeries, ...refC]} x={{ label: 'α = m/n', domain: [3, 6] }} y={{ label: 'nodos', log: true, domain: [1, maxNodes * 1.5] }} height={narrow ? 210 : 240} marker={a} endDots={false} />
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.2rem' }}>{en ? 'Fraction of satisfiable formulas' : 'Fracción de fórmulas satisfacibles'}</div>
+        <LineChart series={[...pSeries, ...refP]} x={{ label: 'α = m/n', domain: [3, 6] }} y={{ label: en ? 'P(satisfiable)' : 'P(satisfacible)', domain: [0, 1] }} height={narrow ? 210 : 240} marker={a} endDots={false} />
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.2rem' }}>{en ? 'Median DPLL tree size (nodes)' : 'Mediana del tamaño del árbol de DPLL (nodos)'}</div>
+        <LineChart series={[...cSeries, ...refC]} x={{ label: 'α = m/n', domain: [3, 6] }} y={{ label: en ? 'nodes' : 'nodos', log: true, domain: [1, maxNodes * 1.5] }} height={narrow ? 210 : 240} marker={a} endDots={false} />
       </div>
     </Widget>
   );

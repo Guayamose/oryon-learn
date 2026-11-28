@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type ReactElement } from 'react';
 import { Widget, Slider, Segmented, Select, Toggle, Readout, Callout, RichText, Legend, useWidth, useNarrow, num, fmtCount, r2 } from '@/widgets/kit';
 import { parseExpr, plan, type Node } from './lib';
@@ -59,7 +60,9 @@ function passText(n: Node, label: Map<Node, string>): string {
 
 const opText = (n: Node) => (n.kind === 'bin' ? (n.op === '*' ? '×' : n.op === '-' ? '−' : n.op) : n.kind === 'neg' ? '−·' : n.kind === 'fn' ? n.name : '');
 
-export default function TemporariesCounter() {
+export default function TemporariesCounter({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const errorText = (error: string) => locale === 'en' ? error.replace('carácter no reconocido:', 'unrecognized character:').replace('escribe una expresión', 'enter an expression').replace('la expresión termina antes de tiempo', 'expression ends prematurely').replace('falta un paréntesis de cierre', 'missing closing parenthesis').replace('función desconocida:', 'unknown function:').replace('(usa ', '(use ').replace('símbolo inesperado:', 'unexpected symbol:').replace('sobra ', 'unexpected trailing ') : error;
   const [text, setText] = useState(PRESETS[0]);
   const [preset, setPreset] = useState(PRESETS[0]);
   const [p, setP] = useState(8); // n = 10^p
@@ -145,9 +148,9 @@ export default function TemporariesCounter() {
   const barL = 6;
   const barW = W - barL - 10;
   const rows = [
-    { name: 'NumPy: temporales nuevos', r: naive.r, w: naive.w, alloc: passes },
-    { name: 'Con out= (buffers reutilizados)', r: naive.r, w: naive.w, alloc: 0 },
-    { name: 'Fusionada: una pasada', r: fused.r, w: fused.w, alloc: 0 },
+    { name: tr("NumPy: temporales nuevos", "NumPy: new temporaries"), r: naive.r, w: naive.w, alloc: passes },
+    { name: tr("Con out= (buffers reutilizados)", "With out= (reused buffers)"), r: naive.r, w: naive.w, alloc: 0 },
+    { name: tr("Fusionada: una pasada", "Fused: one pass"), r: fused.r, w: fused.w, alloc: 0 },
   ];
   const rowStep = 40;
   const barsH = rows.length * rowStep + 8;
@@ -158,7 +161,7 @@ export default function TemporariesCounter() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setText(PRESETS[0]);
         setPreset(PRESETS[0]);
@@ -167,11 +170,11 @@ export default function TemporariesCounter() {
         setBw(25);
         setRfo(false);
       }}
-      hint="Escribe tu propia expresión (variables de una o más letras, + − × /, paréntesis y exp, log, sqrt, sin, cos, abs, tanh)."
+      hint={tr("Escribe tu propia expresión (variables de una o más letras, + − × /, paréntesis y exp, log, sqrt, sin, cos, abs, tanh).", "Enter your own expression (variables with one or more letters, + − × /, parentheses and exp, log, sqrt, sin, cos, abs, tanh).")}
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={tr("Ejemplos", "Examples")}
             value={preset}
             options={PRESETS.map((q) => ({ value: q, label: q }))}
             onChange={(q) => {
@@ -180,18 +183,18 @@ export default function TemporariesCounter() {
             }}
           />
           <label style={{ display: 'grid', gap: 4, font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-            Expresión
+            {tr("Expresión", "Expression")}
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
               spellCheck={false}
-              aria-label="Expresión de arrays"
+              aria-label={tr("Expresión de arrays", "Array expression")}
               style={{ font: '400 0.92rem var(--font-mono)', padding: '0.35rem 0.5rem', borderRadius: 6, border: `1px solid ${ok ? 'var(--line-strong)' : 'var(--viz-8)'}`, background: 'var(--surface)', color: 'var(--ink)', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
             />
           </label>
-          <Slider label="Elementos $n$" value={p} min={5} max={9} step={0.5} onChange={setP} format={(v) => fmtCount(10 ** v)} />
+          <Slider label={tr("Elementos $n$", "Elements $n$")} value={p} min={5} max={9} step={0.5} onChange={setP} format={(v) => fmtCount(10 ** v)} />
           <Segmented
-            label="Tipo"
+            label={tr("Tipo", "Type")}
             value={dtype}
             options={[
               { value: 'f64', label: 'float64' },
@@ -199,32 +202,32 @@ export default function TemporariesCounter() {
             ]}
             onChange={setDtype}
           />
-          <Slider label="Ancho de banda (GB/s)" value={bw} min={5} max={100} step={1} onChange={setBw} format={(v) => `${v}`} />
-          <Toggle label="Escritura con lectura previa (write-allocate)" checked={rfo} onChange={setRfo} />
+          <Slider label={tr("Ancho de banda (GB/s)", "Bandwidth (GB/s)")} value={bw} min={5} max={100} step={1} onChange={setBw} format={(v) => `${v}`} />
+          <Toggle label={tr("Escritura con lectura previa (write-allocate)", "Write with prior read (write-allocate)")} checked={rfo} onChange={setRfo} />
         </>
       }
       readouts={
         ok && pl ? (
           <>
-            <Readout label="Pasadas por memoria (ufuncs)" value={`${passes}`} />
-            <Readout label="Con temporales: lee · escribe" value={`${reads}n · ${writes}n${rfo ? ' (+ lecturas previas)' : ''}`} />
-            <Readout label="Fusionada: lee · escribe" value={`${nv}n · 1n`} />
-            <Readout label="Tráfico con temporales / fusionada" value={`${num(totN / Math.max(1, totF), 2)}×`} emphasis />
-            <Readout label="Arrays nuevos vivos a la vez (pico)" value={`${pl.peakLive}  (${gb(pl.peakLive * n * s)})`} />
+            <Readout label={tr("Pasadas por memoria (ufuncs)", "Memory passes (ufuncs)")} value={`${passes}`} />
+            <Readout label={tr("Con temporales: lee · escribe", "With temporaries: reads · writes")} value={`${reads}n · ${writes}n${rfo ? tr(' (+ lecturas previas)', ' (+ prior reads)') : ''}`} />
+            <Readout label={tr("Fusionada: lee · escribe", "Fused: reads · writes")} value={`${nv}n · 1n`} />
+            <Readout label={tr("Tráfico con temporales / fusionada", "Traffic with temporaries / fused")} value={`${num(totN / Math.max(1, totF), 2)}×`} emphasis />
+            <Readout label={tr("Arrays nuevos vivos a la vez (pico)", "New arrays alive at once (peak)")} value={`${pl.peakLive}  (${gb(pl.peakLive * n * s)})`} />
             {fitsL3 && (
               <Callout tone="warn">
-                <RichText text="Con este $n$ todos los arrays caben en la L3 de 36 MiB: los temporales no llegan a la DRAM y el modelo de bytes sobreestima el coste." />
+                <RichText text={tr("Con este $n$ todos los arrays caben en la L3 de 36 MiB: los temporales no llegan a la DRAM y el modelo de bytes sobreestima el coste.", "At this $n$ all arrays fit in 36 MiB of L3: temporaries do not reach DRAM and the byte model overestimates cost.")} />
               </Callout>
             )}
           </>
         ) : (
-          <Callout tone="warn">{'error' in parsed ? parsed.error : ''}</Callout>
+          <Callout tone="warn">{'error' in parsed ? errorText(parsed.error) : ''}</Callout>
         )
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         {ok && lay && (
-          <svg viewBox={`0 0 ${W} ${treeH}`} width="100%" height={treeH} style={{ display: 'block' }} role="img" aria-label="Árbol de evaluación con un temporal por operación">
+          <svg viewBox={`0 0 ${W} ${treeH}`} width="100%" height={treeH} style={{ display: 'block' }} role="img" aria-label={tr("Árbol de evaluación con un temporal por operación", "Evaluation tree with one temporary per operation")}>
             {renderTree(lay.tree)}
           </svg>
         )}
@@ -233,13 +236,13 @@ export default function TemporariesCounter() {
             {pl.passes.map((q, i) => (
               <div key={i} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                 <span style={{ color: q.out === 'y' ? 'var(--viz-3)' : 'var(--viz-5)', fontWeight: 700 }}>{q.out}</span>
-                {` = ${passText(q.node, pl.label)}   lee ${q.reads.length}n, escribe 1n`}
+                {` = ${passText(q.node, pl.label)}   ${tr('lee', 'reads')} ${q.reads.length}n, ${tr('escribe', 'writes')} 1n`}
               </div>
             ))}
           </div>
         )}
         {ok && pl && (
-          <svg viewBox={`0 0 ${W} ${barsH}`} width="100%" height={barsH} style={{ display: 'block' }} role="img" aria-label="Bytes movidos por cada estrategia">
+          <svg viewBox={`0 0 ${W} ${barsH}`} width="100%" height={barsH} style={{ display: 'block' }} role="img" aria-label={tr("Bytes movidos por cada estrategia", "Bytes moved by each strategy")}>
             {rows.map((row, i) => {
               const y0 = 4 + i * rowStep;
               const by = y0 + 16;
@@ -264,10 +267,10 @@ export default function TemporariesCounter() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'bytes leídos', color: 'var(--viz-1)', kind: 'area' },
-            { label: rfo ? 'bytes escritos (con su lectura previa)' : 'bytes escritos', color: 'var(--viz-2)', kind: 'area' },
-            { label: 'temporal', color: 'var(--viz-5)', kind: 'line' },
-            { label: 'resultado', color: 'var(--viz-3)', kind: 'line' },
+            { label: tr("bytes leídos", "bytes read"), color: 'var(--viz-1)', kind: 'area' },
+            { label: rfo ? tr("bytes escritos (con su lectura previa)", "bytes written (with prior read)") : tr("bytes escritos", "bytes written"), color: 'var(--viz-2)', kind: 'area' },
+            { label: tr("temporal", "temporary"), color: 'var(--viz-5)', kind: 'line' },
+            { label: tr("resultado", "result"), color: 'var(--viz-3)', kind: 'line' },
           ]}
         />
       </div>

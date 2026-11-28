@@ -114,7 +114,8 @@ function simulate(k: number, theta: number, N: number, prec: Prec): Run {
 
 const NS = [20, 30, 45, 60, 90, 120, 180];
 
-export default function AdjointBackwardPass() {
+export default function AdjointBackwardPass({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [k, setK] = useState(1);
   const [theta, setTheta] = useState(2);
   const [ni, setNi] = useState(3);
@@ -168,16 +169,17 @@ export default function AdjointBackwardPass() {
   const ampl = Math.exp(k * T);
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Reproduce: primero el pase hacia delante, después el adjunto hacia atrás. Sube la contracción $k$ hasta que la reconstrucción se rompa."
+      hint={en ? "Play: first the forward pass, then the backward adjoint. Increase contraction $k$ until reconstruction breaks." : "Reproduce: primero el pase hacia delante, después el adjunto hacia atrás. Sube la contracción $k$ hasta que la reconstrucción se rompa."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => (s <= half ? `adelante: paso ${Math.round((s / half) * N)}` : `atrás: t = ${fixed(T - ((s - half) / half) * T, 2)}`)} />
-          <Slider label="Contracción $k$" value={k} min={0} max={12} step={0.1} onChange={setK} format={(v) => fixed(v, 1)} color={ROLE.v} />
-          <Slider label="Parámetro $\theta$ (giro)" value={theta} min={0.5} max={3} step={0.05} onChange={setTheta} format={(v) => fixed(v, 2)} color={ROLE.u} />
-          <Slider label={`Pasos de RK4 $N = ${N}$`} value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={() => `h = ${fixed(T / N, 3)}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => (s <= half ? `${en ? 'forward: step' : 'adelante: paso'} ${Math.round((s / half) * N)}` : `${en ? 'backward' : 'atrás'}: t = ${fixed(T - ((s - half) / half) * T, 2)}`)} />
+          <Slider label={en ? "Contraction $k$" : "Contracción $k$"} value={k} min={0} max={12} step={0.1} onChange={setK} format={(v) => fixed(v, 1)} color={ROLE.v} />
+          <Slider label={en ? "Parameter $\\theta$ (rotation)" : "Parámetro $\\theta$ (giro)"} value={theta} min={0.5} max={3} step={0.05} onChange={setTheta} format={(v) => fixed(v, 2)} color={ROLE.u} />
+          <Slider label={`${en ? 'RK4 steps' : 'Pasos de RK4'} $N = ${N}$`} value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={() => `h = ${fixed(T / N, 3)}`} />
           <Segmented
-            label="Precisión"
+            label={en ? "Precision" : "Precisión"}
             value={prec}
             options={[
               { value: 'f32', label: 'float32' },
@@ -189,21 +191,21 @@ export default function AdjointBackwardPass() {
       }
       readouts={
         <>
-          <Readout label="Memoria: backprop por el integrador" value={`${stored} estados`} />
-          <Readout label="Memoria: método adjunto" value="1 estado" />
-          <Readout label="Error de reconstrucción $\|\tilde{\vb{z}}(t) - \vb{z}(t)\|$" value={forward ? 'aún no' : sci(recErr, 1)} emphasis={!forward && recErr > 1e-3} />
-          <Readout label="$\partial L/\partial\theta$, adjunto" value={sci(gAdj, 6)} />
-          <Readout label="$\partial L/\partial\theta$, backprop por RK4" value={sci(run.gDisc, 6)} />
-          <Readout label="$\partial L/\partial\theta$, EDO exacta" value={sci(run.gCont, 6)} />
-          <Readout label="Error relativo del adjunto" value={sci(relErr, 1)} emphasis />
-          <Readout label="Amplificación hacia atrás $e^{kT}$" value={sci(ampl, 1)} />
+          <Readout label={en ? "Memory: backprop through integrator" : "Memoria: backprop por el integrador"} value={`${stored} ${en ? 'states' : 'estados'}`} />
+          <Readout label={en ? "Memory: adjoint method" : "Memoria: método adjunto"} value={en ? "1 state" : "1 estado"} />
+          <Readout label={en ? "Reconstruction error $\\|\\tilde{\\vb{z}}(t) - \\vb{z}(t)\\|$" : "Error de reconstrucción $\\|\\tilde{\\vb{z}}(t) - \\vb{z}(t)\\|$"} value={forward ? (en ? 'not yet' : 'aún no') : sci(recErr, 1)} emphasis={!forward && recErr > 1e-3} />
+          <Readout label={en ? "$\\partial L/\\partial\\theta$, adjoint" : "$\\partial L/\\partial\\theta$, adjunto"} value={sci(gAdj, 6)} />
+          <Readout label={en ? "$\\partial L/\\partial\\theta$, backprop through RK4" : "$\\partial L/\\partial\\theta$, backprop por RK4"} value={sci(run.gDisc, 6)} />
+          <Readout label={en ? "$\\partial L/\\partial\\theta$, exact ODE" : "$\\partial L/\\partial\\theta$, EDO exacta"} value={sci(run.gCont, 6)} />
+          <Readout label={en ? "Adjoint relative error" : "Error relativo del adjunto"} value={sci(relErr, 1)} emphasis />
+          <Readout label={en ? "Backward amplification $e^{kT}$" : "Amplificación hacia atrás $e^{kT}$"} value={sci(ampl, 1)} />
           {bad ? (
             <Callout tone="warn">
-              <RichText text={`Hacia delante la dinámica contrae como $e^{-kt}$; hacia atrás expande como $e^{kt}$. El redondeo de $\\vb{z}(T)$ (unos $${prec === 'f32' ? '10^{-7}' : '10^{-16}'}$ relativos) se multiplica por $e^{kT} \\approx 10^{${Math.round((k * T) / Math.LN10)}}$ y la trayectoria reconstruida ya no es la real: el gradiente sale mal.`} />
+              <RichText text={en ? `Forward dynamics contracts as $e^{-kt}$; backward it expands as $e^{kt}$. Rounding of $\\vb{z}(T)$ (about $${prec === 'f32' ? '10^{-7}' : '10^{-16}'}$ relative) is multiplied by $e^{kT} \\approx 10^{${Math.round((k * T) / Math.LN10)}}$ and the reconstructed trajectory no longer matches the true one: the gradient is wrong.` : `Hacia delante la dinámica contrae como $e^{-kt}$; hacia atrás expande como $e^{kt}$. El redondeo de $\\vb{z}(T)$ (unos $${prec === 'f32' ? '10^{-7}' : '10^{-16}'}$ relativos) se multiplica por $e^{kT} \\approx 10^{${Math.round((k * T) / Math.LN10)}}$ y la trayectoria reconstruida ya no es la real: el gradiente sale mal.`} />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text={`Reconstrucción fiable (error en $t = 0$: ${sci(recErr0, 0)}). El adjunto coincide con el backprop hasta el error de discretización de RK4, sin guardar la trayectoria.`} />
+              <RichText text={en ? `Reliable reconstruction (error at $t = 0$: ${sci(recErr0, 0)}). The adjoint agrees with backprop up to RK4 discretization error, without storing the trajectory.` : `Reconstrucción fiable (error en $t = 0$: ${sci(recErr0, 0)}). El adjunto coincide con el backprop hasta el error de discretización de RK4, sin guardar la trayectoria.`} />
             </Callout>
           )}
         </>
@@ -211,7 +213,7 @@ export default function AdjointBackwardPass() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[box[0], box[1]]} y={[box[2], box[3]]} height={narrow ? 320 : 380} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Trayectoria hacia delante, reconstrucción hacia atrás y adjunto">
+          <Plot x={[box[0], box[1]]} y={[box[2], box[3]]} height={narrow ? 320 : 380} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={en ? "Forward trajectory, backward reconstruction and adjoint" : "Trayectoria hacia delante, reconstrucción hacia atrás y adjunto"}>
             <Curve points={run.fwd.slice(0, iFwd + 1)} color={ROLE.u} width={2.25} />
             {forward && <Dots points={run.fwd.slice(0, iFwd + 1)} color={ROLE.u} r={2} opacity={0.6} stroke={false} />}
             {!forward && <Curve points={recShown} color={ROLE.w} width={2.25} dashed />}
@@ -232,24 +234,24 @@ export default function AdjointBackwardPass() {
           </Plot>
           <Legend
             items={[
-              { label: 'z(t) hacia delante', color: ROLE.u, kind: 'line' },
-              { label: 'z reconstruido hacia atrás', color: ROLE.w, kind: 'dash' },
-              { label: 'adjunto a(t), dirección', color: ROLE.e1, kind: 'arrow' },
-              { label: 'objetivo z*', color: ROLE.e2, kind: 'dot' },
+              { label: en ? 'z(t) forward' : 'z(t) hacia delante', color: ROLE.u, kind: 'line' },
+              { label: en ? 'z reconstructed backward' : 'z reconstruido hacia atrás', color: ROLE.w, kind: 'dash' },
+              { label: en ? 'adjoint a(t), direction' : 'adjunto a(t), dirección', color: ROLE.e1, kind: 'arrow' },
+              { label: en ? 'target z*' : 'objetivo z*', color: ROLE.e2, kind: 'dot' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0, display: 'grid', gap: '0.6rem' }}>
-          <MemoryBars stored={stored} N={N} />
+          <MemoryBars stored={stored} N={N} locale={locale} />
           <LineChart
             height={narrow ? 190 : 210}
             marker={(T * iBwd) / N}
             series={[
               { name: 'g(t) = ∫ₜᵀ aᵀ ∂f/∂θ', points: gSeries, color: ROLE.e1 },
-              { name: 'gradiente exacto del integrador', points: [[0, run.gDisc], [T, run.gDisc]], color: 'var(--ink-2)', dashed: true },
+              { name: en ? 'exact integrator gradient' : 'gradiente exacto del integrador', points: [[0, run.gDisc], [T, run.gDisc]], color: 'var(--ink-2)', dashed: true },
             ]}
             x={{ label: 't', domain: [0, T] }}
-            y={{ label: 'acumulado', domain: [Math.min(-yAbs * 0.15, -yAbs), yAbs] }}
+            y={{ label: en ? 'accumulated' : 'acumulado', domain: [Math.min(-yAbs * 0.15, -yAbs), yAbs] }}
           />
         </div>
       </div>
@@ -257,7 +259,8 @@ export default function AdjointBackwardPass() {
   );
 }
 
-function MemoryBars({ stored, N }: { stored: number; N: number }) {
+function MemoryBars({ stored, N, locale }: { stored: number; N: number; locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const max = 181;
   const row = (label: string, n: number, color: string) => (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.15rem' }}>
@@ -272,9 +275,9 @@ function MemoryBars({ stored, N }: { stored: number; N: number }) {
   );
   return (
     <div style={{ display: 'grid', gap: '0.45rem', padding: '0.25rem 0.25rem 0' }}>
-      <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>Estados guardados para el gradiente (de {N + 1} posibles)</div>
-      {row('Backprop por el integrador', stored, ROLE.u)}
-      {row('Método adjunto', 1, ROLE.e1)}
+      <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'States stored for the gradient (of ' : 'Estados guardados para el gradiente (de '}{N + 1}{en ? ' possible)' : ' posibles)'}</div>
+      {row(en ? 'Backprop through integrator' : 'Backprop por el integrador', stored, ROLE.u)}
+      {row(en ? 'Adjoint method' : 'Método adjunto', 1, ROLE.e1)}
     </div>
   );
 }

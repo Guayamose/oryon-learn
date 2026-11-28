@@ -1,0 +1,1056 @@
+---
+lesson: m09-l26
+status: completa
+title: "Frontier: randomized numerical linear algebra and mixed precision"
+summary: "Study randomized sketches for least squares, kernel approximations and trace estimation, alongside mixed-precision iterative refinement and probabilistic numerics."
+objectives:
+  - Build Gaussian, SRHT and CountSketch sketches and measure subspace distortion.
+  - Solve least squares by sketch-and-solve and sketch-and-precondition and explain their accuracy.
+  - Approximate kernel matrices with RPCholesky and compare greedy and uniform pivoting.
+  - Estimate traces of implicit matrices using Hutchinson and Hutch++ matrix-vector products or HVPs.
+  - Implement mixed-precision iterative refinement on GPU and predict convergence.
+  - Critically read a recent RandNLA or mixed-precision paper and reproduce an experiment.
+---
+
+import RPCholeskyPivots from '@/widgets/m09/l26/RPCholeskyPivots';
+import SketchLeastSquares from '@/widgets/m09/l26/SketchLeastSquares';
+import HutchinsonTrace from '@/widgets/m09/l26/HutchinsonTrace';
+import PrecisionLadder from '@/widgets/m09/l26/PrecisionLadder';
+
+## Motivation: four problems that do not fit one factorization
+
+The entire module has relied on factorizations: LU, Cholesky, QR, SVD. They cost $\bigO(n^3)$ or $\bigO(mn^2)$, read the entire matrix repeatedly and work in one precision. Four situations, common in machine learning and scientific computing, make that recipe unsuitable:
+
+- **Matrices that are too tall.** Regression with $m = 10^6$ observations and $n = 500$ variables costs $2mn^2 = 5\times 10^{11}$ flops with QR. Almost all that work is spent on redundant information: the problem has only $n$ degrees of freedom.
+- **Matrices with expensive entries.** A kernel matrix of $N = 10^5$ points has $10^{10}$ entries (80 GB in `float64`) and each requires evaluating $k(\vb{x}_i, \vb{x}_j)$. A rank-100 approximation fits in 80 MB, but which entries should be examined to find it?
+- **Matrices you do not have.** For a network Hessian with $10^8$ parameters, even its diagonal cannot be explicitly stored, but products $\mat{H}\vb{v}$ can be computed for a few gradients (<Ref to="m03.hessian-vector-product">Hessian-vector products</Ref>, calculated with <Ref to="m09.mode-composition">automatic differentiation mode composition</Ref>). What is $\tr(\mat{H})$?
+- **Hardware favoring low precision.** GPU <Ref to="m09.tensor-cores">tensor units</Ref> multiply in FP16 or BF16 much faster than FP64, and consumer GPUs such as RTX 4060 have barely any FP64 units. In this lesson’s lab, an FP32 LU plus a few FP64 refinement steps solves a system of $4096\times 4096$ 6 to 9 times faster than `torch.linalg.solve` in FP64, with lower error.
+
+Modern answers share two ideas. The first is **random projection**: a well-chosen random matrix compresses $\R^m$ to $\R^d$, with $d$ of the order of problem dimension rather than $m$, preserving lengths of an entire subspace. This is **randomized numerical linear algebra** (RandNLA). The second is **compute cheaply and correct expensively**: do $\bigO(n^3)$ work at low precision and recover full accuracy with $\bigO(n^2)$ work at high precision. This is **mixed precision**. Both are active research areas with results from the past five years already in LAPACK, cuSOLVER and PyTorch, and both demand careful reading: a probabilistic guarantee or speedup factor says little without knowing the comparison.
+
+The lesson covers five tools, each with theorem, interactive and experiment: sketches and subspace embeddings; sketch-and-precondition least squares; RPCholesky for kernel matrices; Hutchinson and Hutch++ trace estimators; and three-precision iterative refinement with GMRES-IR. It ends with probabilistic numerics, reinterpreting numerical methods as inference, and a guide to reading and reproducing papers.
+
+## Starting point: randomized SVD
+
+The modern field begins largely with Halko, Martinsson and Tropp (2011), studied in <Ref to="m02.randomized-svd">randomized SVD</Ref>. To approximate $\mat{A} \in \R^{m\times n}$ at rank $k$, multiply by Gaussian $\mat{\Omega} \in \R^{n\times(k + p)}$, orthonormalize $\mat{Y} = \mat{A}\mat{\Omega}$ and work with small matrix $\mat{Q}\T\mat{A}$. Their expected bound (paper theorem 10.5), for $k \ge 2$ and oversampling $p \ge 2$, is
+
+$$
+\E\norm{(\mat{I} - \mat{Q}\mat{Q}\T)\mat{A}}_F \le \Big(1 + \frac{k}{p - 1}\Big)^{1/2}\Big(\sum_{j > k}\sigma_j^2\Big)^{1/2}.
+$$
+
+Three features of this bound recur throughout the lesson:
+
+1. **A random matrix “sees” a whole subspace.** $\mat{A}\mat{\Omega}$ is a random mixture of columns of $\mat{A}$ and, with a few extra columns ($p$), captures its dominant range with high probability.
+2. **Error is compared with optimum.** The right-hand factor is exactly the best rank-$k$ approximation error (<Ref to="m02.eckart-young-theorem">Eckart–Young theorem</Ref>). RandNLA guarantees have the form “$(1 + \eps)$ times the best possible,” not “small error.”
+3. **The guarantee is in expectation or probability.** One seed reveals nothing about spread; all experiments here therefore give medians or ranges over several seeds.
+
+Randomized SVD is also a building block. Hutch++ uses it to separate a matrix’s low-rank part, and multiplication by a random matrix to compress without losing information is the sketch idea coming next.
+
+## Sketching: compress without losing a subspace
+
+### From Johnson–Lindenstrauss to subspaces
+
+The <Ref to="m04.johnson-lindenstrauss-lemma">Johnson–Lindenstrauss lemma</Ref> says $N$ points in $\R^m$ can be projected to $\R^d$, with $d = \bigO(\eps^{-2}\log N)$, preserving all distances by factor $1 \pm \eps$. Linear algebra needs something stronger: preserve norms of **all** vectors in a subspace, infinitely many.
+
+<Definition title="Sketch and subspace embedding">
+A <Concept id="m09.matrix-sketching">sketch</Concept> is a random matrix $\mat{S} \in \R^{d\times m}$ with $d \ll m$ applied to compress data: $\mat{S}\mat{A} \in \R^{d\times n}$ instead of $\mat{A} \in \R^{m\times n}$. $\mat{S}$ is a **subspace embedding** with distortion $\eps \in (0, 1)$ for subspace $V \subseteq \R^m$ if
+
+$$
+(1 - \eps)\norm{\vb{v}}_2 \le \norm{\mat{S}\vb{v}}_2 \le (1 + \eps)\norm{\vb{v}}_2 \qquad \text{para todo } \vb{v} \in V.
+$$
+
+The sketch is **oblivious** if its distribution does not depend on $V$: it can be generated before seeing data.
+</Definition>
+
+If $\mat{U} \in \R^{m\times n}$ has orthonormal columns spanning $V$, every $\vb{v} \in V$ is $\mat{U}\vb{c}$ with $\norm{\vb{v}} = \norm{\vb{c}}$, and the condition is equivalent to **all singular values of $\mat{S}\mat{U}$ lying in $[1 - \eps, 1 + \eps]$**. This is how distortion is measured in practice: $\eps = \max\{\sigma_{\max}(\mat{S}\mat{U}) - 1,\ 1 - \sigma_{\min}(\mat{S}\mat{U})\}$.
+
+### The Gaussian sketch
+
+<Theorem title="Gaussian embedding">
+Let $\mat{S} = \mat{G}/\sqrt{d}$ with $\mat{G} \in \R^{d\times m}$ of independent $\Normal(0, 1)$ entries, and let $V$ be a subspace of dimension $n \le d$. For every $t \ge 0$, with probability at least $1 - 2e^{-t^2/2}$, $\mat{S}$ embeds $V$ with distortion
+
+$$
+\eps \le \sqrt{\frac{n}{d}} + \frac{t}{\sqrt{d}}.
+$$
+</Theorem>
+
+<Proof>
+Let $\mat{U}$ be an orthonormal basis of $V$. Rows of $\mat{G}$ are standard Gaussians in $\R^m$, rotation invariant, so each row of $\mat{G}\mat{U}$ is $\mat{U}\T$ applied to a standard Gaussian: a vector $\Normal(\vb{0}, \mat{U}\T\mat{U}) = \Normal(\vb{0}, \mat{I}_n)$. Therefore $\mat{G}\mat{U}$ is a matrix $d\times n$ of independent standard Gaussians, regardless of $V$. For such a matrix, Gordon’s inequality gives $\sqrt{d} - \sqrt{n} \le \E\sigma_{\min} \le \E\sigma_{\max} \le \sqrt{d} + \sqrt{n}$, and since $\sigma_{\max}$ and $\sigma_{\min}$ are 1-Lipschitz functions of entries (in Frobenius norm), <Ref to="m04.gaussian-lipschitz-concentration">Gaussian Lipschitz concentration</Ref> gives deviations above $t$ with probability at most $e^{-t^2/2}$ in each tail (Davidson–Szarek corollary; Vershynin, *High-Dimensional Probability*, theorem 7.3.3). Dividing by $\sqrt{d}$, singular values of $\mat{S}\mat{U}$ lie in $[1 - \sqrt{n/d} - t/\sqrt{d},\ 1 + \sqrt{n/d} + t/\sqrt{d}]$.
+</Proof>
+
+What **does not** appear is important: $m$. A sketch with $d = 4n$ rows has distortion around $1/2$ for any subspace of dimension $n$, whether it lives in $\R^{10^3}$ or $\R^{10^9}$. The issue is cost: forming $\mat{S}\mat{A}$ costs $2dmn$ flops, and with $d = 4n$ that is $8mn^2$, four times the QR we wanted to avoid. Faster sketches are needed.
+
+### SRHT: mix before sampling
+
+The cheapest idea would be to keep $d$ randomly selected rows of $\mat{A}$ (rescaled by $\sqrt{m/d}$). It works when information is spread across rows, and fails when a few rows concentrate it. The concentration measure is the **leverage scores** $\ell_i = \norm{\mat{U}_{i,:}}_2^2$, with $\sum_i \ell_i = n$: if a row has $\ell_i \approx 1$, it alone contains one range direction and uniform sampling misses it with probability $(1 - 1/m)^d \approx 1$. A matrix with very unequal leverage is called **coherent**.
+
+The **subsampled randomized Hadamard transform** (SRHT) fixes this by mixing first:
+
+$$
+\mat{S} = \sqrt{\frac{m}{d}}\,\mat{P}\,\frac{\mat{H}}{\sqrt{m}}\,\mat{D},
+$$
+
+where $\mat{D}$ is diagonal with random signs $\pm 1$, $\mat{H}$ is the order-$m$ Walsh–Hadamard matrix (a power of 2), with entries $\pm 1$ and $\mat{H}\T\mat{H} = m\mat{I}$, and $\mat{P}$ selects $d$ random rows. $\mat{H}\mat{D}/\sqrt{m}$ is orthogonal, so it changes no norm, but spreads each range direction across rows: with high probability, after mixing all leverage scores are near $n/m$ (up to logarithmic factors), and uniform sampling works. Applying $\mat{H}$ costs $m\log_2 m$ additions per column, like an FFT. In exchange for speed, theory requires $d$ of order $n\log n$ rows rather than $n$ (Martinsson and Tropp, 2020, section 9). Blendenpik uses the same idea with other fast transforms (including cosine).
+
+### CountSketch: one entry per column
+
+The cheapest sketch has a single $\pm 1$ per column in a random row: each row of $\mat{A}$ is added with random sign to one of $d$ rows of $\mat{S}\mat{A}$. This is **CountSketch** (Clarkson and Woodruff, 2013, brought it to regression), costing one data pass, $\bigO(\operatorname{nnz}(\mat{A}))$: unbeatable for sparse matrices. The price is size: embedding needs $d$ of order $n^2$, not $n$. The reason is the birthday paradox. If $\mat{A}$ has $n$ rows of leverage 1, each with one range direction, and two land in the same sketch row, they add into one vector and $\mat{S}\mat{A}$ loses a dimension. With $n$ rows and $d$ bins, collision probability is $1 - \prod_{i < n}(1 - i/d) \approx 1 - e^{-n^2/(2d)}$, small only if $d \gg n^2$.
+
+| Sketch | Cost of forming $\mat{S}\mat{A}$ | Rows $d$ for constant distortion | Coherence |
+|---|---|---|---|
+| Gaussian | $2dmn$ | $\bigO(n)$ | indifferent |
+| SRHT | $mn\log_2 m$ | $\bigO(n\log n)$ | indifferent (mixing) |
+| CountSketch | $\operatorname{nnz}(\mat{A})$ | $\bigO(n^2)$ | indifferent on average, collisions |
+| Uniform row sampling | $dn$ | $\bigO(n)$ only if incoherent | fails |
+
+The lab builds all four from scratch and measures distortion on orthonormal basis $\mat{U}$ of $2048\times 20$, first incoherent (orthonormalized Gaussian columns) and then coherent (20 rows with leverage near 1).
+
+```python run title="Four sketches and their distortion"
+import numpy as np
+import scipy.sparse as sp
+
+def fwht(X):
+    """Walsh-Hadamard sin normalizar por columnas (m potencia de 2): log2(m) pasadas de mariposas."""
+    X = np.array(X, dtype=float)
+    m = X.shape[0]
+    h = 1
+    while h < m:
+        X = X.reshape(m // (2 * h), 2, h, -1)
+        X = np.concatenate([X[:, :1] + X[:, 1:], X[:, :1] - X[:, 1:]], axis=1)
+        h *= 2
+    return X.reshape(m, -1)
+
+def gaussiano(m, d, rng):
+    S = rng.standard_normal((d, m)) / np.sqrt(d)
+    return lambda A: S @ A
+
+def srht(m, d, rng):
+    signos = rng.choice([-1.0, 1.0], size=m)
+    filas = rng.choice(m, size=d, replace=False)
+    return lambda A: fwht(signos[:, None] * A.reshape(m, -1))[filas] / np.sqrt(d)
+
+def countsketch(m, d, rng):
+    S = sp.csr_matrix((rng.choice([-1.0, 1.0], size=m), (rng.integers(0, d, size=m), np.arange(m))), shape=(d, m))
+    return lambda A: S @ A
+
+def uniforme(m, d, rng):
+    filas = rng.integers(0, m, size=d)
+    return lambda A: A[filas] * np.sqrt(m / d)
+
+SKETCHES = {"gaussiano": gaussiano, "SRHT": srht, "CountSketch": countsketch, "uniforme": uniforme}
+
+def distorsion(S, U):
+    s = np.linalg.svd(S(U), compute_uv=False)
+    return max(s[0] - 1, 1 - s[-1])
+
+rng = np.random.default_rng(0)
+m, n = 2048, 20
+U_inc, _ = np.linalg.qr(rng.standard_normal((m, n)))
+Ac = rng.standard_normal((m, n))
+Ac[:n] += 1e3 * np.eye(n)              # 20 filas que concentran el rango
+U_coh, _ = np.linalg.qr(Ac)
+print(f"influencia máxima: incoherente {(U_inc**2).sum(1).max():.3f}, coherente {(U_coh**2).sum(1).max():.3f}")
+ds = [2 * n, 4 * n, 8 * n, 16 * n]
+print("distorsión, mediana de 5 semillas;  d =", ds)
+for nombre_U, U in [("incoherente", U_inc), ("coherente", U_coh)]:
+    for nombre, fab in SKETCHES.items():
+        fila = [np.median([distorsion(fab(m, d, np.random.default_rng(s)), U) for s in range(5)]) for d in ds]
+        print(f"  {nombre_U:11s} {nombre:12s}", "  ".join(f"{e:5.2f}" for e in fila))
+print("  predicción gaussiana sqrt(n/d):     ", "  ".join(f"{np.sqrt(n / d):5.2f}" for d in ds))
+```
+
+With the incoherent basis all four sketches behave alike and closely follow theorem prediction $\sqrt{n/d}$: 0.65 to 0.68 with $d = 2n$ (prediction 0.71), 0.46 to 0.50 with $d = 4n$ and 0.22 to 0.27 with $d = 16n$. With the coherent basis everything changes. Gaussian does not notice, as the proof says: $\mat{G}\mat{U}$ has the same distribution regardless of $\mat{U}$. SRHT needs somewhat more margin ($0.97$ with $d = 2n$), but from $d = 8n$ matches Gaussian. Uniform sampling fails for every $d$: it misses leverage-1 rows (distortion $0.98$) or, if it catches them, rescaling $\sqrt{m/d}$ inflates them (distortions 1.5 to 2.6, above 1). CountSketch illustrates the birthday paradox: distortion is nearly 1 while the 20 important rows collide, and jumps to $0.02$ with $d = 16n = 320$. With $d = 320$ collision probability is still 45%, so other seeds would fail; that is why theory asks for $d \gg n^2 = 400$.
+
+<Warning title="One seed is not a result">
+Randomized algorithms have dispersion, sometimes heavy tails: CountSketch above fails or succeeds depending on where 20 rows land. A one-seed experiment may be in the good or bad tail. Repeat with several seeds and give median and range (20th and 80th quantiles, as Chen and coauthors do, or the maximum), never just one number.
+</Warning>
+
+## Least squares: solve the sketch or precondition with it
+
+Let $\mat{A} \in \R^{m\times n}$ have rank $n$ with $m \gg n$ and $\vb{x}^* = \argmin_{\vb{x}}\norm{\mat{A}\vb{x} - \vb{b}}_2$, with optimal residual $\vb{r}^* = \vb{b} - \mat{A}\vb{x}^*$. The classical solution is <Ref to="m09.householder-qr-implementation">Householder QR</Ref>, backward stable at cost $2mn^2 - \tfrac{2}{3}n^3$ flops (studied in <Ref to="m09.least-squares-numerics">least-squares numerics</Ref>). There are two ways to use a sketch.
+
+### Sketch-and-solve
+
+The most direct: solve small problem $\hat{\vb{x}} = \argmin_{\vb{x}}\norm{\mat{S}(\mat{A}\vb{x} - \vb{b})}_2$, of $d\times n$.
+
+<Theorem title="Sketch-and-solve quality">
+If $\mat{S}$ embeds subspace $\col([\mat{A}\;\vb{b}])$ of dimension $n + 1$ with distortion $\eps$, then
+
+$$
+\norm{\mat{A}\hat{\vb{x}} - \vb{b}}_2 \le \frac{1 + \eps}{1 - \eps}\,\norm{\mat{A}\vb{x}^* - \vb{b}}_2, \qquad \norm{\mat{A}(\hat{\vb{x}} - \vb{x}^*)}_2 \le \sqrt{\Big(\frac{1 + \eps}{1 - \eps}\Big)^2 - 1}\;\norm{\vb{r}^*}_2.
+$$
+</Theorem>
+
+<Proof>
+Vectors $\mat{A}\vb{x} - \vb{b}$ lie in $\col([\mat{A}\;\vb{b}])$ for every $\vb{x}$. Using the embedding lower bound, optimality of $\hat{\vb{x}}$ for the sketched problem and the upper bound,
+
+$$
+(1 - \eps)\norm{\mat{A}\hat{\vb{x}} - \vb{b}} \le \norm{\mat{S}(\mat{A}\hat{\vb{x}} - \vb{b})} \le \norm{\mat{S}(\mat{A}\vb{x}^* - \vb{b})} \le (1 + \eps)\norm{\mat{A}\vb{x}^* - \vb{b}}.
+$$
+
+For the second, $\vb{r}^*$ is orthogonal to $\col(\mat{A})$ (normal equations), so by Pythagoras $\norm{\mat{A}\hat{\vb{x}} - \vb{b}}^2 = \norm{\mat{A}(\hat{\vb{x}} - \vb{x}^*)}^2 + \norm{\vb{r}^*}^2$, and rearrange using the first bound.
+</Proof>
+
+The bound is relative to residual, making it useless for high precision. With $\eps = 1/2$ it guarantees only residual at most three times optimal and $\norm{\mat{A}(\hat{\vb{x}} - \vb{x}^*)}$ error up to $2.8\norm{\vb{r}^*}$. To make that error $10^{-8}\norm{\vb{r}^*}$ would require $\eps \approx 10^{-16}$, and with $\eps \sim \sqrt{n/d}$ that is $d \sim 10^{32}n$. Sketch-and-solve works when a couple of digits suffice (an initial estimate, a model with much greater statistical noise anyway) and never reaches machine precision while $\vb{r}^* \neq \vb{0}$.
+
+### Sketch-and-precondition
+
+The second way uses the sketch only to build a <Ref to="m09.preconditioning">preconditioner</Ref> and solves the original problem iteratively.
+
+<Definition title="Sketch-and-precondition">
+<Concept id="m09.sketch-and-precondition">Sketch-and-precondition</Concept> computes sketch QR, $\mat{S}\mat{A} = \mat{Q}\mat{R}$ with $\mat{R} \in \R^{n\times n}$, and solves $\min_{\vb{y}}\norm{(\mat{A}\mat{R}^{-1})\vb{y} - \vb{b}}_2$ with a least-squares Krylov method (LSQR), applying $\mat{A}\mat{R}^{-1}$ and its transpose as operators (a product with $\mat{A}$ and triangular substitution) without ever forming the matrix. The solution is $\vb{x} = \mat{R}^{-1}\vb{y}$.
+</Definition>
+
+<Theorem title="The sketch preconditioner">
+If $\mat{S}$ embeds $\col(\mat{A})$ with distortion $\eps$, singular values of $\mat{A}\mat{R}^{-1}$ lie in $[1/(1 + \eps),\ 1/(1 - \eps)]$, and therefore
+
+$$
+\kappa_2(\mat{A}\mat{R}^{-1}) \le \frac{1 + \eps}{1 - \eps},
+$$
+
+regardless of $\kappa(\mat{A})$.
+</Theorem>
+
+<Proof>
+For every $\vb{y}$, vector $\mat{A}\mat{R}^{-1}\vb{y}$ lies in $\col(\mat{A})$, and $\mat{S}\mat{A}\mat{R}^{-1} = \mat{Q}$ has orthonormal columns, so $\norm{\mat{S}\mat{A}\mat{R}^{-1}\vb{y}} = \norm{\vb{y}}$. By the embedding, $(1 - \eps)\norm{\mat{A}\mat{R}^{-1}\vb{y}} \le \norm{\vb{y}} \le (1 + \eps)\norm{\mat{A}\mat{R}^{-1}\vb{y}}$. Rearranging, $\norm{\mat{A}\mat{R}^{-1}\vb{y}}/\norm{\vb{y}} \in [1/(1 + \eps), 1/(1 - \eps)]$ for every $\vb{y} \neq \vb{0}$.
+</Proof>
+
+LSQR (Paige and Saunders, 1982) is mathematically equivalent to <Ref to="m09.conjugate-gradient">conjugate gradients</Ref> on normal equations, implemented with Golub–Kahan bidiagonalization to avoid forming $\mat{A}\T\mat{A}$. By conjugate gradient’s Chebyshev bound, with $\kappa = \kappa(\mat{A}\mat{R}^{-1})$,
+
+$$
+\norm{\mat{A}(\vb{x}_k - \vb{x}^*)}_2 \le 2\Big(\frac{\kappa - 1}{\kappa + 1}\Big)^k\norm{\mat{A}(\vb{x}_0 - \vb{x}^*)}_2.
+$$
+
+With $\eps = 1/2$, $\kappa \le 3$ and the ratio is $1/2$ per iteration: about 50 iterations suffice to go from $1$ to $10^{-15}$ for any full-rank $\mat{A}$. Sketch distortion no longer limits accuracy, only speed: this is the essential difference from sketch-and-solve.
+
+Cost is the sketch, plus $2dn^2$ for small QR, plus about $4mn$ flops per iteration (products with $\mat{A}$ and $\mat{A}\T$). Compared with QR’s $2mn^2$, the ratio is about $2k/n$ for $k$ iterations (plus sketch), so savings arrive when $n$ is considerably larger than twice the iteration count: with $n = 64$, as in the interactive, QR still wins in flops; with $n$ in the hundreds, as in Blendenpik, the randomized method wins. **Blendenpik** (Avron, Maymounkov and Toledo, 2010) combined fast mixing, row sampling and LSQR and, according to its abstract, outperforms LAPACK “by large factors” on very tall dense problems, with QR-like residuals. **LSRN** (Meng, Saunders and Mahoney, 2014) uses a Gaussian projection with $\lceil\gamma n\rceil$ rows (moderate $\gamma$, e.g. 2) and LSQR or Chebyshev semi-iteration, and parallelizes easily because Gaussian generation and application require no communication.
+
+<Figure title="Least squares with sketching" interactive caption="Explicit $2048\times 64$ problem with prescribed $\kappa(\mat{A})$, known solution $\vb{x}^*$ and optimal residual $10^{-3}\norm{\mat{A}\vb{x}^*}$. Orange line is sketch-and-solve error, independent of iterations; red is full QR error. Curves are unpreconditioned LSQR (gray) and LSQR on $\mat{A}\mat{R}^{-1}$ from zero (blue) and from the sketch-and-solve solution (aqua). Reduce $d$ to $1.25n$: the preconditioner worsens and LSQR slows but keeps decreasing. Enable the coherent matrix and try uniform sampling and CountSketch. Switch to $\kappa = 10^6$: unpreconditioned LSQR makes no progress and the preconditioned method stalls above QR, more from zero than from sketch-and-solve.">
+  <SketchLeastSquares client:visible locale="en" />
+</Figure>
+
+Initially (SRHT with $d = 4n = 256$, $\kappa = 10^2$), $\kappa(\mat{A}\mat{R}^{-1}) = 2.79$, the bound predicts ratio $0.47$ per iteration and preconditioned LSQR reaches QR level ($9.6\times 10^{-15}$) in 36 iterations. Unpreconditioned LSQR remains at $6.6\times 10^{-2}$ after 60, and sketch-and-solve at $9.0\times 10^{-3}$: relative residual ($10^{-3}$) amplified by distortion and conditioning. With $n = 64$ and 60 iterations, finite Krylov termination (in exact arithmetic LSQR ends in $n$ steps) cannot hide the difference: what is seen is the speed given by $\kappa(\mat{A}\mat{R}^{-1})$. Extremes teach most. With $d = 1.25n = 80$, $\kappa(\mat{A}\mat{R}^{-1}) \approx 12$ and LSQR does not arrive in 60 iterations although it keeps decreasing. With the coherent matrix (32 leverage-1 rows), uniform sampling and CountSketch leave $\mat{S}\mat{A}$ rank-deficient (with initial seed even at $d = 16n$), so there is no preconditioner; CountSketch succeeds for other seeds when the 32 rows do not collide. Flop accounting gives $1.37$: with $n = 64$ and 36 iterations the randomized method still costs more than QR.
+
+### LSQR from scratch
+
+LSQR maintains Golub–Kahan bidiagonalization, $\beta_1\vb{u}_1 = \vb{b}$, $\alpha_1\vb{v}_1 = \mat{A}\T\vb{u}_1$, and at each step $\beta_{k+1}\vb{u}_{k+1} = \mat{A}\vb{v}_k - \alpha_k\vb{u}_k$, $\alpha_{k+1}\vb{v}_{k+1} = \mat{A}\T\vb{u}_{k+1} - \beta_{k+1}\vb{v}_k$, updating the solution with one Givens rotation per step. The following code is the minimal Paige–Saunders version, without stopping criterion, and compares it with QR and sketch-and-solve on four problems: $\kappa(\mat{A}) \in \{10^2, 10^6\}$ and large ($10^{-2}$) or small ($10^{-6}$) optimal residual relative to $\norm{\mat{A}\vb{x}^*}$. The sketch is SRHT with $d = 4n$.
+
+```python run title="LSQR, sketch-and-solve and sketch-and-precondition"
+import numpy as np
+
+def lsqr(matvec, rmatvec, b, n, iters):
+    """LSQR de Paige y Saunders (1982) desde x0 = 0, con un número fijo de iteraciones."""
+    x = np.zeros(n)
+    beta = np.linalg.norm(b); u = b / beta
+    v = rmatvec(u); alfa = np.linalg.norm(v); v = v / alfa
+    w = v.copy(); phibar, rhobar = beta, alfa
+    for _ in range(iters):
+        u = matvec(v) - alfa * u; beta = np.linalg.norm(u); u = u / beta
+        v = rmatvec(u) - beta * v; alfa = np.linalg.norm(v); v = v / alfa
+        rho = np.hypot(rhobar, beta); c, s = rhobar / rho, beta / rho   # rotación de Givens
+        theta = s * alfa; rhobar = -c * alfa
+        phi = c * phibar; phibar = s * phibar
+        x = x + (phi / rho) * w
+        w = v - (theta / rho) * w
+    return x
+
+def problema(m, n, kappa, residuo, rng):
+    """A = U diag(s) V^T y b = A x* + r con r ortogonal al rango: x* es la solución exacta."""
+    U, _ = np.linalg.qr(rng.standard_normal((m, n)))
+    V, _ = np.linalg.qr(rng.standard_normal((n, n)))
+    A = (U * np.logspace(0, -np.log10(kappa), n)) @ V.T
+    x = rng.standard_normal(n)
+    z = rng.standard_normal(m)
+    r = z - U @ (U.T @ z)
+    r *= residuo * np.linalg.norm(A @ x) / np.linalg.norm(r)
+    return A, A @ x + r, x
+
+m, n = 4096, 20
+print("error relativo ||x - x*|| / ||x*||")
+for kappa in [1e2, 1e6]:
+    for residuo in [1e-2, 1e-6]:
+        A, b, x = problema(m, n, kappa, residuo, np.random.default_rng(1))
+        err = lambda y: np.linalg.norm(y - x) / np.linalg.norm(x)
+        Qa, Ra = np.linalg.qr(A)
+        x_qr = np.linalg.solve(Ra, Qa.T @ b)
+        S = srht(m, 4 * n, np.random.default_rng(7))          # de la celda anterior
+        SA, Sb = S(A), S(b[:, None])[:, 0]
+        Q, R = np.linalg.qr(SA)
+        x_ss = np.linalg.solve(R, Q.T @ Sb)                   # sketch-and-solve
+        mv = lambda v: A @ np.linalg.solve(R, v)              # A R^{-1}
+        rmv = lambda u: np.linalg.solve(R.T, A.T @ u)         # R^{-T} A^T
+        x_sp = np.linalg.solve(R, lsqr(mv, rmv, b, n, 60))    # sketch-and-precondition desde 0
+        d_w = np.linalg.solve(R, lsqr(mv, rmv, b - A @ x_ss, n, 60))
+        x_w = x_ss + d_w                                       # desde la solución sketch-and-solve
+        sv = np.linalg.svd(mv(np.eye(n)), compute_uv=False)
+        print(f"kappa {kappa:.0e}, residuo {residuo:.0e}: QR {err(x_qr):.1e} | sketch-and-solve {err(x_ss):.1e} | "
+              f"s&p desde 0 {err(x_sp):.1e} | s&p desde x_ss {err(x_w):.1e} | kappa(AR^-1) = {sv[0] / sv[-1]:.2f}")
+```
+
+Read columns in pairs. **Sketch-and-solve** always has error proportional to residual and conditioning: with $\kappa = 10^2$ it moves from $10^{-1}$ to $10^{-5}$ when residual drops from $10^{-2}$ to $10^{-6}$, and with $\kappa = 10^6$ relative error in $\vb{x}$ reaches hundreds. **Sketch-and-precondition** with $\kappa = 10^2$ matches or beats QR in both cases (errors $10^{-15}$ to $10^{-16}$ versus QR’s $1.6\times 10^{-14}$): sketch distortion ($\kappa(\mat{A}\mat{R}^{-1}) = 2.80$) only determines iteration count.
+
+With $\kappa = 10^6$ something appears that exact-arithmetic theory does not predict. QR gives $4.3\times 10^{-9}$ with large residual, allowed by least-squares conditioning (order $\kappa u + \kappa^2 u\norm{\vb{r}^*}/(\norm{\mat{A}}\norm{\vb{x}^*})$), and $9.2\times 10^{-12}$ with small residual. Preconditioned LSQR from zero stays at $6.1\times 10^{-8}$ and $1.8\times 10^{-8}$: one order worse than QR in the first case and over three in the second. Starting from sketch-and-solve reaches QR accuracy for small residual ($3.1\times 10^{-12}$) and improves little in the other ($1.7\times 10^{-8}$). This is not an implementation error. Meier, Nakatsukasa, Townsend and Webb (2023) proved sketch-and-precondition as used by Blendenpik and LSRN is **not stable** on ill-conditioned problems, and starting from sketch-and-solve, as Rokhlin and Tygert (2008) already proposed, often greatly improves accuracy, though not always backward stability. Epperly (2024) proved properly implemented *iterative sketching* is forward stable, and Epperly, Meier and Nakatsukasa (2024) proposed SPIR and FOSSILS, combining sketch-and-precondition with iterative refinement and backward stability at the same convergence rate. This is frontier work: a 2010 technique whose numerical stability was understood in 2023 and 2024.
+
+<MarginNote label="Rokhlin and Tygert">The 2008 PNAS paper “A fast randomized algorithm for overdetermined linear least-squares regression” already used the reduced-problem solution as the iterative method’s starting point.</MarginNote>
+
+### The library version
+
+SciPy has LSQR with stopping criteria and accepts a `LinearOperator`, so the preconditioner takes three lines. `scipy.linalg.solve_triangular` exploits the shape of $\mat{R}$.
+
+```python run title="Sketch-and-precondition with scipy.sparse.linalg.lsqr"
+import numpy as np
+import scipy.linalg as sla
+from scipy.sparse.linalg import LinearOperator, lsqr as lsqr_scipy
+
+A, b, x = problema(4096, 20, 1e2, 1e-2, np.random.default_rng(1))
+S = srht(4096, 80, np.random.default_rng(7))
+R = np.linalg.qr(S(A), mode="r")
+op = LinearOperator(A.shape, matvec=lambda v: A @ sla.solve_triangular(R, v),
+                    rmatvec=lambda u: sla.solve_triangular(R, A.T @ u, trans="T"), dtype=float)
+y, istop, itn = lsqr_scipy(op, b, atol=1e-14, btol=1e-14, iter_lim=200)[:3]
+x_sp = sla.solve_triangular(R, y)
+print(f"scipy lsqr: {itn} iteraciones, motivo de parada {istop}, error {np.linalg.norm(x_sp - x) / np.linalg.norm(x):.1e}")
+y0, _, itn0 = lsqr_scipy(A, b, atol=1e-14, btol=1e-14, iter_lim=200)[:3]
+print(f"sin precondicionar: {itn0} iteraciones, error {np.linalg.norm(y0 - x) / np.linalg.norm(x):.1e}")
+```
+
+## Kernel matrices: Cholesky with random pivots
+
+### Nyström and partial Cholesky are the same
+
+Let $\mat{A} \in \R^{N\times N}$ be positive semidefinite, for example kernel matrix $a_{ij} = k(\vb{x}_i, \vb{x}_j)$ with Gaussian kernel $k(\vb{x}, \vb{y}) = e^{-\norm{\vb{x} - \vb{y}}^2/(2h^2)}$. The <Ref to="m11.nystrom-approximation">Nyström approximation</Ref> using column set $\mathcal{S}$ is
+
+$$
+\hat{\mat{A}} = \mat{A}(:, \mathcal{S})\,\mat{A}(\mathcal{S}, \mathcal{S})\pinv\,\mat{A}(\mathcal{S}, :),
+$$
+
+and only needs columns of $\mathcal{S}$: $\abs{\mathcal{S}}N$ entries. Which columns should be chosen? The tool is **partial pivoted Cholesky**: at step $i$ choose pivot $s_i$, evaluate column $\vb{g} = \mat{A}(:, s_i)$, subtract contributions of previous steps and normalize,
+
+$$
+\vb{g} \leftarrow \vb{g} - \mat{F}_{:, 1:i-1}\mat{F}_{s_i, 1:i-1}\T, \qquad \mat{F}_{:, i} = \vb{g}/\sqrt{g_{s_i}}.
+$$
+
+After $k$ steps, $\hat{\mat{A}} = \mat{F}\mat{F}\T$ is exactly the Nyström approximation with columns $\mathcal{S} = \{s_1, \dots, s_k\}$ (each step is a Schur complement, as in Gaussian elimination in the <Ref to="m09.cholesky-stability-jitter">Cholesky lesson</Ref>), and residual $\mat{A} - \hat{\mat{A}}$ is positive semidefinite. Two facts make the algorithm cheap:
+
+- **The residual diagonal updates itself**: $\vb{d} \leftarrow \vb{d} - \mat{F}_{:, i}^{\odot 2}$. No new entry is needed.
+- **Trace-norm error can be read from it**: since residual is positive semidefinite, $\norm{\mat{A} - \hat{\mat{A}}}_* = \tr(\mat{A} - \hat{\mat{A}}) = \sum_j d_j$.
+
+In total, diagonal ($N$ entries) plus $k$ columns: $(k + 1)N$ kernel evaluations and $\bigO(k^2N)$ flops. One decision remains: pivot rule.
+
+### Three pivot rules
+
+- **Greedy.** Largest residual diagonal element, $s_i = \argmax_j d_j$. This is LAPACK full-pivoted Cholesky (`pstrf`). It looks optimal, removing the column with most variance each step. But an outlier column, from an isolated point, has residual diagonal 1 until selected and, once selected, explains only that point.
+- **Uniform.** Random $s_i$ among columns, classical Nyström of Williams and Seeger (2001). It explores without looking at the diagonal, so a small cluster (eyes of a face, a rare data regime) has low chance of any pivot.
+- **Random proportional to residual diagonal.** This section’s algorithm.
+
+<Definition title="RPCholesky">
+<Concept id="m09.randomly-pivoted-cholesky">Randomly pivoted Cholesky</Concept> (RPCholesky) is partial pivoted Cholesky where each pivot is chosen randomly with probability proportional to residual diagonal:
+
+$$
+\Pr(s_i = j) = \frac{d_j}{\sum_{l} d_l} = \frac{\big(\mat{A} - \hat{\mat{A}}^{(i-1)}\big)_{jj}}{\tr\big(\mat{A} - \hat{\mat{A}}^{(i-1)}\big)}.
+$$
+</Definition>
+
+Chen, Epperly, Tropp and Webber (2025) offer a unifying interpretation: if $s_i$ is chosen with probability proportional to $d_j^{\beta}$, $\beta \to \infty$ is greedy (“zero temperature”), $\beta = 0$ uniform (“infinite temperature”) and RPCholesky is $\beta = 1$, “neither too hot nor too cold.” Residual diagonal is the variance left to explain at each point: RPCholesky pursues it without obsessing over the maximum.
+
+<Figure title="Greedy, uniform and random pivots" interactive caption="Cloud of 392 points: one large cluster, one medium, one small compact cluster (bottom right), and 10 distant outliers, with Gaussian kernel of width 0.8. Each point is colored by residual diagonal (bright: unexplained variance); large points are pivots. Right: median of 15 seeds of relative trace error versus $k$, calculated in your browser. With $k = 20$, greedy has already spent 9 pivots on outliers; switch to uniform and press ‘Another seed’ several times: it often leaves the entire small cluster unexplained. Increase $k$ to 60: greedy recovers when it runs out of outliers and uniform stalls.">
+  <RPCholeskyPivots client:visible locale="en" />
+</Figure>
+
+The figure shows the “best rule” depends on budget. With $k = 20$ greedy leaves 49% trace error, uniform (median of 15 seeds) 14% and RPCholesky 10%: greedy spent 9 of 20 pivots on outliers explaining only themselves, and uniform missed the small cluster in 9 of 15 seeds. With $k = 60$ greedy has exhausted 10 outliers and ties RPCholesky (0.20% versus 0.22%), while uniform remains at 2.9%: an order worse because in 4 of 15 seeds it still misses the small cluster. RPCholesky is best or tied throughout the range, as its theorem says; greedy catches it only when budget suffices for all outliers.
+
+<Theorem title="RPCholesky guarantee (Chen, Epperly, Tropp and Webber, theorem 2.3; full version theorem 5.1)">
+Let $\mat{A}$ be positive semidefinite, $r \ge 1$ an integer and $\eps > 0$. Let $[\![\mat{A}]\!]_r$ be its best rank-$r$ approximation and $\eta = \tr(\mat{A} - [\![\mat{A}]\!]_r)/\tr(\mat{A})$ its relative error. Approximation $\hat{\mat{A}}^{(k)}$ produced by RPCholesky after $k$ steps satisfies
+
+$$
+\E\,\tr\big(\mat{A} - \hat{\mat{A}}^{(k)}\big) \le (1 + \eps)\,\tr\big(\mat{A} - [\![\mat{A}]\!]_r\big) \qquad \text{si} \qquad k \ge \frac{r}{\eps} + r\log\Big(\frac{1}{\eps\eta}\Big).
+$$
+</Theorem>
+
+The paper also proves no column Nyström method can beat about $r/\eps$ columns in the worst case, so the bound is optimal up to the logarithmic term (in their 20 real datasets $\log(1/\eta)$ ranges from 2.4 to 26). Greedy and uniform have no such guarantee: matrices exist where they fail, and the two in their figure 1, reproduced below, are designed to show this. In their benchmark of 20 LIBSVM, OpenML and UCI kernel matrices with $N = 10^4$, RPCholesky achieves lowest trace error on all.
+
+### Reproducing figure 1 of Chen and coauthors
+
+The paper’s figure 1 compares rules on two Gaussian kernel matrices of $10^4$ points in $\R^2$. **Smile**: a face of radius 10 with two eyes of $\lceil\sqrt{N}\rceil$ points, mouth of $\lceil N/10\rceil$ and the rest on the outline, with $h = 2$; eyes are easy to miss. **Spiral**: $(e^{0.2t}\cos t,\ e^{0.2t}\sin t)$ with $t = (2\tau)^6$ and $\tau$ equally spaced in $[0, 1]$, with $h = 1000$; the outside is so spread out it behaves like outliers. The following cells reproduce both with $N = 2000$ (the browser cannot handle $10^4$), following the authors’ public code, and give the median of 10 seeds.
+
+```python run title="Pivoted Cholesky: greedy, uniform and RPCholesky"
+import numpy as np
+
+def sonrisa(N):
+    ojos, boca = int(np.ceil(np.sqrt(N))), int(np.ceil(N / 10))
+    rng = np.random.default_rng(0)
+    P = []
+    for dx in (-4.0, 4.0):                                   # dos ojos: discos de radio 1
+        r, t = np.sqrt(rng.random(ojos)), 2 * np.pi * rng.random(ojos)
+        P.append(np.c_[dx + r * np.cos(t), 4 + r * np.sin(t)])
+    xb = np.linspace(-5, 5, boca)
+    P.append(np.c_[xb, xb**2 / 16 - 5])                      # boca
+    t = np.linspace(0, 2 * np.pi, N - 2 * ojos - boca)
+    P.append(np.c_[10 * np.cos(t), 10 * np.sin(t)])          # contorno
+    return np.vstack(P), 2.0
+
+def espiral(N):
+    t = np.linspace(0, 2, N) ** 6
+    return np.c_[np.exp(0.2 * t) * np.cos(t), np.exp(0.2 * t) * np.sin(t)], 1000.0
+
+def cholesky_pivotado(X, h, k, regla, rng):
+    """k pasos de Cholesky pivotado parcial sobre el núcleo gaussiano. Devuelve la traza residual relativa tras cada paso."""
+    N = len(X)
+    F, d, elegidos = np.zeros((N, k)), np.ones(N), []
+    traza = [1.0]
+    for i in range(k):
+        if regla == "voraz":
+            s = int(np.argmax(d))
+        elif regla == "rp":
+            s = int(rng.choice(N, p=d / d.sum()))
+        else:
+            s = int(rng.choice(np.setdiff1d(np.arange(N), elegidos)))
+        g = np.exp(-0.5 * ((X - X[s]) ** 2).sum(1) / h**2) - F[:, :i] @ F[s, :i]   # una columna nueva
+        F[:, i] = g / np.sqrt(g[s]) if g[s] > 1e-12 else 0.0
+        d = np.maximum(d - F[:, i] ** 2, 0.0)
+        elegidos.append(s)
+        traza.append(d.sum() / N)
+    return np.array(traza)
+
+def compara(X, h, kmax=100, semillas=10, ks=(10, 20, 40, 60, 100)):
+    for regla in ["voraz", "uniforme", "rp"]:
+        T = 1 if regla == "voraz" else semillas
+        curvas = [cholesky_pivotado(X, h, kmax, regla, np.random.default_rng(s)) for s in range(T)]
+        med = np.median(curvas, axis=0)
+        print(f"  {regla:9s}", "  ".join(f"{med[k]:.1e}" for k in ks))
+
+X, h = sonrisa(2000)
+print("Sonrisa, N = 2000: tr(A - Â)/tr(A) con k =", (10, 20, 40, 60, 100))
+compara(X, h)
+```
+
+```python run title="The spiral: outliers attract greedy pivots"
+X, h = espiral(2000)
+print("Espiral, N = 2000: tr(A - Â)/tr(A) con k =", (10, 20, 40, 60, 100))
+compara(X, h)
+```
+
+Both figure-1 failures appear as described. On the smile, uniform stalls: with $k = 100$ it leaves error $6\times 10^{-3}$ versus $2\times 10^{-7}$ for RPCholesky, over four orders of magnitude, because eyes (4.5% of points) often receive no pivot. Greedy matches RPCholesky, as in the paper. On the spiral roles reverse: uniform barely improves (8.8% to 7.6%) because almost all points are central and it chooses there; greedy takes exterior points one by one and with $k = 100$ leaves 5.1%; RPCholesky spreads choices and leaves 2.5%, half. With $N = 2000$ there are far fewer exterior points than in the paper, making this reduced reproduction: run in native NumPy with $N = 10^4$ and $k$ up to 200 (a few seconds) to see the greedy/RPCholesky gap persist for more steps.
+
+## Estimating trace with matrix-vector products
+
+### Why traces
+
+Many important quantities are traces of matrices accessible only via products: $\log\det\mat{A} = \tr(\log\mat{A})$ in Gaussian processes, effective parameter count $\tr(\mat{X}(\mat{X}\T\mat{X} + \lambda\mat{I})^{-1}\mat{X}\T)$ of ridge regression, Hessian trace as loss curvature measure, or divergence $\tr(\partial\vb{f}/\partial\vb{z})$ of a vector field, needed by <Ref to="m19.continuous-normalizing-flow">continuous normalizing flows</Ref>. In each case a product $\mat{A}\vb{z}$ is affordable (a system solve, gradient, Jacobian-vector product), while forming $\mat{A}$ is not.
+
+<Definition title="Hutchinson estimator">
+Hutchinson’s (1989) <Concept id="m09.randomized-trace-estimation">randomized trace estimator</Concept> is
+
+$$
+\widehat{\tr}_m(\mat{A}) = \frac{1}{m}\sum_{i=1}^m \vb{z}_i\T\mat{A}\vb{z}_i,
+$$
+
+with independent $\vb{z}_1, \dots, \vb{z}_m$, having independent components of mean 0 and variance 1. The two usual choices are **Rademacher** ($\pm 1$ with probability $1/2$) and **Gaussian**. It costs $m$ matrix-vector products.
+</Definition>
+
+It is unbiased because $\E[\vb{z}\T\mat{A}\vb{z}] = \sum_{i,j}a_{ij}\E[z_iz_j] = \sum_i a_{ii}$. For symmetric $\mat{A}$, the variance of one term with Rademacher vectors is
+
+$$
+\Var(\vb{z}\T\mat{A}\vb{z}) = 2\Big(\norm{\mat{A}}_F^2 - \sum_i a_{ii}^2\Big),
+$$
+
+and with Gaussians, $2\norm{\mat{A}}_F^2$. You will prove the first in exercises. Generally, if components have fourth moment $\mu_4$, variance is $2\sum_{i\neq j}a_{ij}^2 + (\mu_4 - 1)\sum_i a_{ii}^2$, and since $\mu_4 \ge (\E z^2)^2 = 1$ with equality only if $z^2 = 1$, Rademacher has minimum variance: with a diagonal matrix it is exact with one vector.
+
+Hutchinson is a <Ref to="m09.monte-carlo-error">Monte Carlo estimator</Ref>: its error is $\sigma/\sqrt{m}$. For a positive semidefinite matrix, $\norm{\mat{A}}_F \le \tr(\mat{A})$, so relative standard deviation is at most $\sqrt{2/m}$, and relative error $\eps$ needs order $1/\eps^2$ products. One percent costs about 20,000.
+
+### Hutch++: remove the large part first
+
+Hutchinson’s worst case is a matrix with few large eigenvalues: then $\norm{\mat{A}}_F \approx \tr(\mat{A})$ and relative variance is maximal. But that is exactly the part randomized SVD captures well. Meyer, Musco, Musco and Woodruff (2021) split the trace in two:
+
+$$
+\tr(\mat{A}) = \tr(\mat{Q}\T\mat{A}\mat{Q}) + \tr\big((\mat{I} - \mat{Q}\mat{Q}\T)\mat{A}(\mat{I} - \mat{Q}\mat{Q}\T)\big),
+$$
+
+where $\mat{Q}$ is an orthonormal basis of $\mat{A}\mat{S}$ with $\mat{S}$ of $m/3$ Rademacher columns (the randomized-SVD range finder, $m/3$ products). The first term is computed **exactly** with another $m/3$ products ($\mat{A}\mat{Q}$). The second is estimated by Hutchinson using the remaining $m/3$ products, applied to projected vectors $(\mat{I} - \mat{Q}\mat{Q}\T)\vb{g}$.
+
+Why does it win? For positive semidefinite $\mat{A}$ with eigenvalues $\lambda_1 \ge \lambda_2 \ge \cdots$, and $\mat{A}_k$ its best rank-$k$ approximation,
+
+$$
+\norm{\mat{A} - \mat{A}_k}_F^2 = \sum_{i > k}\lambda_i^2 \le \lambda_{k+1}\sum_{i > k}\lambda_i \le \frac{\tr(\mat{A})}{k}\,\tr(\mat{A}),
+$$
+
+because $\lambda_{k+1} \le \tr(\mat{A})/k$ (the first $k$ eigenvalues, all at least as large, sum to at most the trace). If $\mat{Q}$ captures the dominant range nearly as well as $\mat{A}_k$ (as the Halko–Martinsson–Tropp bound guarantees with high probability), the part left for Hutchinson has Frobenius norm of order $\tr(\mat{A})/\sqrt{m}$, and its error with $m/3$ vectors is order $\tr(\mat{A})/\sqrt{m}\cdot 1/\sqrt{m} = \tr(\mat{A})/m$. The paper’s theorem follows: for positive semidefinite $\mat{A}$, Hutch++ gives approximation $(1 \pm \eps)$ with $\bigO(1/\eps)$ products rather than $\bigO(1/\eps^2)$, and no algorithm using only matrix-vector products, even adaptively selected, can do better up to a logarithmic factor.
+
+<Figure title="The Hutchinson estimator live" interactive caption="Symmetric $100\times 100$ matrix with a spectrum you choose. Left: cumulative Hutchinson estimate divided by trace, with band $\pm 2\sigma/\sqrt{m}$ from its exact variance, and Hutch++ recalculated for each budget $m$. Right: median relative error over 20 seeds, on log–log scales. With spectrum $i^{-2}$, Hutchinson falls with slope $-1/2$ (and much noise) and Hutch++ with an even steeper slope than $-1$: with $m = 192$ it reaches $1.1\times 10^{-4}$ versus $4.1\times 10^{-2}$, over two orders lower. With flat spectrum Hutch++ loses: there is no low rank to capture and it spends two-thirds of budget on it. Switch to Gaussian vectors with the flat spectrum: the band widens.">
+  <HutchinsonTrace client:visible locale="en" />
+</Figure>
+
+### Laboratory: variance and both estimators
+
+First, check the variance formula without sampling: with $n = 2$ there are only four Rademacher vectors, and variance is exact. Then a random $6\times 6$ matrix with $2\times 10^5$ samples of each kind.
+
+```python run title="Hutchinson is unbiased and its variance follows the formula"
+import numpy as np
+from itertools import product
+
+def var_rademacher(A):
+    return 2 * (np.sum(A * A) - np.sum(np.diag(A) ** 2))
+
+A = np.array([[1.0, 3.0], [3.0, 2.0]])
+valores = [np.array(z) @ A @ np.array(z) for z in product([-1.0, 1.0], repeat=2)]
+print("z^T A z para los 4 vectores de Rademacher:", valores)
+print(f"media {np.mean(valores)} (traza {np.trace(A)}), varianza {np.var(valores)} (fórmula {var_rademacher(A)})")
+
+rng = np.random.default_rng(0)
+B = rng.standard_normal((6, 6)); B = B + B.T
+Z = rng.choice([-1.0, 1.0], size=(200_000, 6))
+q = np.einsum("ij,jk,ik->i", Z, B, Z)
+G = rng.standard_normal((200_000, 6))
+qg = np.einsum("ij,jk,ik->i", G, B, G)
+print(f"\nB 6x6: traza {np.trace(B):.3f}; Rademacher media {q.mean():.3f}, varianza {q.var():.2f} (fórmula {var_rademacher(B):.2f})")
+print(f"       gaussianos media {qg.mean():.3f}, varianza {qg.var():.2f} (fórmula 2||B||_F^2 = {2 * np.sum(B * B):.2f})")
+```
+
+Now Hutchinson versus Hutch++ at equal budget, on four spectra of an $200\times 200$ matrix, using median relative error over 30 seeds. The first two lines of `hutchpp` contain the randomized-SVD range finder.
+
+```python run title="Hutchinson and Hutch++ with equal product budgets"
+import numpy as np
+
+def hutchinson(matvec, n, m, rng):
+    Z = rng.choice([-1.0, 1.0], size=(n, m))
+    return np.sum(Z * matvec(Z)) / m
+
+def hutchpp(matvec, n, m, rng):
+    k = m // 3
+    Q, _ = np.linalg.qr(matvec(rng.choice([-1.0, 1.0], size=(n, k))))   # buscador de rango: k productos
+    G = rng.choice([-1.0, 1.0], size=(n, m - 2 * k))
+    G = G - Q @ (Q.T @ G)                                                # proyecta fuera del rango de Q
+    return np.trace(Q.T @ matvec(Q)) + np.sum(G * matvec(G)) / G.shape[1]
+
+n = 200
+rng = np.random.default_rng(0)
+Q0, _ = np.linalg.qr(rng.standard_normal((n, n)))
+i = np.arange(1, n + 1)
+espectros = {"plano": 0.5 + rng.random(n), "i^-1": 1 / i, "i^-2": 1 / i**2, "i^-3": 1 / i**3}
+print("mediana del error relativo (30 semillas)")
+for nombre, lam in espectros.items():
+    A = (Q0 * lam) @ Q0.T
+    tr, mv = lam.sum(), (lambda X, A=A: A @ X)
+    fila = []
+    for m in [12, 48, 192]:
+        eh = np.median([abs(hutchinson(mv, n, m, np.random.default_rng(s)) - tr) / tr for s in range(30)])
+        ep = np.median([abs(hutchpp(mv, n, m, np.random.default_rng(s)) - tr) / tr for s in range(30)])
+        fila.append(f"m={m:3d}: {eh:.1e} / {ep:.1e}")
+    print(f"  {nombre:5s} ||A||_F/tr = {np.linalg.norm(lam) / tr:.2f} |  Hutchinson / Hutch++  ", " | ".join(fila))
+```
+
+Ratio $\norm{\mat{A}}_F/\tr(\mat{A})$ in the second column predicts Hutchinson error. With flat spectrum it is 0.07 and Hutchinson excels ($1.5\times 10^{-3}$ with $m = 192$); Hutch++ is somewhat worse ($4.3\times 10^{-3}$), because only one-third of products goes to the important part. With decaying spectra, Hutchinson falls slowly at rate $1/\sqrt{m}$ and with much noise, while Hutch++ wins with $m = 192$ by factor 4 with $i^{-1}$, about 270 times with $i^{-2}$ ($3.0\times 10^{-2}$ versus $1.1\times 10^{-4}$), and over four orders with $i^{-3}$: the faster the spectrum decays, the more trace the exact part captures. Guarantee $\bigO(1/m)$ is worst-case, and for a specific spectrum Hutch++ can fall faster: with $\lambda_i = i^{-2}$, the tail after capturing $k = m/3$ eigenvalues has $\norm{\mat{A} - \mat{A}_k}_F \approx (\sum_{i > k}i^{-4})^{1/2} \approx k^{-3/2}/\sqrt{3}$, and divided by $\sqrt{m/3}$ gives error of order $m^{-2}$. In the table, from $m = 48$ to $m = 192$ Hutch++ error with $i^{-2}$ falls by factor 22, near $4^2 = 16$ from that calculation. This matches randomized SVD: dominant-range methods excel when spectra decay.
+
+### Trace of a network Hessian
+
+The intended application: estimate $\tr(\mat{H})$ of a small network’s loss Hessian using only Hessian-vector products. The product is a JVP of the gradient (forward over reverse), `torch.func.vmap` vectorizes over a block of vectors and, since the network has 1377 parameters, the exact Hessian can be formed for checking. This cell runs on your machine (CPU, seconds).
+
+```python run runtime=local title="tr(H) of a network with Hessian-vector products"
+import numpy as np
+import torch
+from torch.func import functional_call, grad, jvp, vmap
+
+torch.manual_seed(0)
+X = torch.randn(512, 8, dtype=torch.float64)
+y = torch.sin(X @ torch.randn(8, 1, dtype=torch.float64)) + 0.1 * torch.randn(512, 1, dtype=torch.float64)
+red = torch.nn.Sequential(torch.nn.Linear(8, 32), torch.nn.Tanh(), torch.nn.Linear(32, 32), torch.nn.Tanh(),
+                          torch.nn.Linear(32, 1)).double()
+opt = torch.optim.Adam(red.parameters(), lr=1e-2)
+for _ in range(300):
+    opt.zero_grad(); perdida_entreno = ((red(X) - y) ** 2).mean(); perdida_entreno.backward(); opt.step()
+
+nombres = [k for k, _ in red.named_parameters()]
+formas = [p.shape for p in red.parameters()]
+tam = [p.numel() for p in red.parameters()]
+theta = torch.cat([p.detach().reshape(-1) for p in red.parameters()])
+p = theta.numel()
+
+def perdida(t):
+    ps, i = {}, 0
+    for nm, sh, k in zip(nombres, formas, tam):
+        ps[nm] = t[i:i + k].reshape(sh); i += k
+    return ((functional_call(red, ps, (X,)) - y) ** 2).mean()
+
+g = grad(perdida)
+hvp = lambda v: jvp(g, (theta,), (v,))[1]      # H v: forward sobre reverse
+HVP = vmap(hvp)                                  # un bloque de vectores (por filas) de una vez
+
+H = torch.func.hessian(perdida)(theta)          # solo para comprobar: p x p
+traza = torch.trace(H).item()
+ev = torch.linalg.eigvalsh(H)
+print(f"p = {p} parámetros, pérdida {perdida(theta).item():.4f}, tr(H) = {traza:.4f}")
+print(f"autovalores: mayor {ev[-1].item():.2f}, 10.º {ev[-10].item():.2f}, 50.º {ev[-50].item():.3f}, menor {ev[0].item():.1e}")
+print(f"||H||_F / tr(H) = {torch.linalg.norm(H).item() / traza:.2f}")
+
+def rademacher(k, gen):
+    return torch.randint(0, 2, (k, p), generator=gen, dtype=torch.float64) * 2 - 1
+
+def hutchinson(m, gen):
+    Z = rademacher(m, gen)
+    return (Z * HVP(Z)).sum().item() / m
+
+def hutchpp(m, gen):
+    k = m // 3
+    Q, _ = torch.linalg.qr(HVP(rademacher(k, gen)).T)
+    G = rademacher(m - 2 * k, gen)
+    G = G - (G @ Q) @ Q.T
+    return (Q.T * HVP(Q.T)).sum().item() + (G * HVP(G)).sum().item() / (m - 2 * k)
+
+for m in [30, 90, 300]:
+    eh = [abs(hutchinson(m, torch.Generator().manual_seed(s)) - traza) / abs(traza) for s in range(10)]
+    ep = [abs(hutchpp(m, torch.Generator().manual_seed(100 + s)) - traza) / abs(traza) for s in range(10)]
+    print(f"m = {m:3d} HVPs: Hutchinson mediana {np.median(eh):.1e} (máx {max(eh):.1e}) | "
+          f"Hutch++ mediana {np.median(ep):.1e} (máx {max(ep):.1e})")
+```
+
+The trained network Hessian has the shape favoring Hutch++: one eigenvalue 24, the tenth already 1.6 and a long small-eigenvalue tail, with $\norm{\mat{H}}_F/\tr(\mat{H}) = 0.23$. With 300 HVPs, Hutchinson median error is 1.2% and Hutch++ 0.1%. The Hessian is not positive semidefinite (its smallest eigenvalue is $-0.02$): Hutch++’s guarantee is for positive semidefinite matrices, but the paper gives general bounds and it still works here because the negative part is tiny. With a network of $10^8$ parameters the cell would be the same except the line forming $\mat{H}$, which must be removed.
+
+## Mixed precision: compute cheaply and correct
+
+### Formats
+
+This section’s calculations depend on two numbers per <Ref to="m09.ieee-754-formats">IEEE format</Ref>: unit roundoff $u$, setting precision, and range. The table gives standard format parameters, as summarized by Higham and Mary (2022), with $u = 2^{-t}$ for $t$ significand bits:
+
+| Format | Significand bits | $u$ | Smallest normal | Largest finite |
+|---|---|---|---|---|
+| BF16 | 8 | $3.91\times 10^{-3}$ | $1.18\times 10^{-38}$ | $3.39\times 10^{38}$ |
+| FP16 | 11 | $4.88\times 10^{-4}$ | $6.10\times 10^{-5}$ | $6.55\times 10^{4}$ |
+| FP32 | 24 | $5.96\times 10^{-8}$ | $1.18\times 10^{-38}$ | $3.40\times 10^{38}$ |
+| FP64 | 53 | $1.11\times 10^{-16}$ | $2.22\times 10^{-308}$ | $1.80\times 10^{308}$ |
+
+BF16 retains FP32 range and sacrifices precision; FP16 has more precision and tiny range. Tensor units multiply blocks with FP16 or BF16 inputs and accumulate in FP32, improving factorization accuracy (Blanchard and coauthors reduce the backward-error bound of pure FP16 LU from order $nu_{16}$ to $u_{16} + nu_{32}$).
+
+### Iterative refinement in three precisions
+
+The LU lesson’s <Ref to="m09.iterative-refinement">iterative refinement</Ref> already used two precisions: FP32 factorization and FP64 residual. Carson and Higham (2018) generalized it to three: working precision $u$ (storing $\vb{x}$ and data), factorization precision $u_f$ and residual precision $u_r$, with $u_r \le u \le u_f$.
+
+<Definition title="Mixed-precision iterative refinement">
+<Concept id="m09.mixed-precision-iterative-refinement">Mixed-precision iterative refinement</Concept> solves $\mat{A}\vb{x} = \vb{b}$ as follows:
+
+1. Factor $\mat{A} \approx \hat{\mat{L}}\hat{\mat{U}}$ in precision $u_f$ (the only $\bigO(n^3)$ step) and solve $\vb{x}_0$ with the factors.
+2. For $i = 0, 1, \dots$: compute $\vb{r}_i = \vb{b} - \mat{A}\vb{x}_i$ in precision $u_r$; solve correction $\mat{A}\vb{d}_i = \vb{r}_i$ with an approximate solver; update $\vb{x}_{i+1} = \vb{x}_i + \vb{d}_i$ in precision $u$.
+
+If the correction uses factors (two substitutions), this is **LU-IR**. If it uses GMRES on preconditioned system $\hat{\mat{U}}^{-1}\hat{\mat{L}}^{-1}\mat{A}\vb{d}_i = \hat{\mat{U}}^{-1}\hat{\mat{L}}^{-1}\vb{r}_i$, it is **GMRES-IR**.
+</Definition>
+
+Carson and Higham’s (2018) analysis, reformulated by Higham and Mary (2022) for any correction solver, separates two questions that should not be confused:
+
+- **Does it converge?** If the correction solver has relative error $\xi$, forward error decreases per step by a factor of order $\xi$. With LU-IR, $\xi \approx 3n\,u_f\norm{\abs{\mat{A}^{-1}}\abs{\hat{\mat{L}}}\abs{\hat{\mat{U}}}}$, and with stable LU the condition reduces to $\kappa(\mat{A})\,u_f \ll 1$. Since $1/u_f$ equals $2048$ in FP16 and $256$ in BF16, LU-IR convergence with half-precision factorization is guaranteed only for very well-conditioned matrices with $\kappa(\mat{A})$ clearly below those values (and further below as $n$ grows).
+- **How far?** Limiting error is order $u + 4p\,u_r\operatorname{cond}(\mat{A}, \vb{x})$, with $p$ the maximum nonzeros per row. It **does not depend on $u_f$**: factorization precision determines only convergence and speed. With $u = u_r$ = FP64 the limit is that of FP64 elimination, order $\kappa u_{64}$; with $u_r = u^2$ (quadruple-precision residual) it reaches $u$ even if $\mat{A}$ is ill-conditioned.
+
+### GMRES-IR
+
+What if $\kappa(\mat{A})u_f \ge 1$? Low-precision factors still contain much information about $\mat{A}$ even if insufficient for fixed-point iteration. Carson and Higham (2017, 2018) use them to precondition <Ref to="m09.gmres">GMRES</Ref>: preconditioned matrix $\tilde{\mat{A}} = \hat{\mat{U}}^{-1}\hat{\mat{L}}^{-1}\mat{A}$ satisfies, in their worst-case analysis,
+
+$$
+\kappa_\infty(\tilde{\mat{A}}) \lesssim \big(1 + \gamma_n^f\kappa_\infty(\mat{A})\big)^2, \qquad \gamma_n^f = \frac{nu_f}{1 - nu_f},
+$$
+
+and its eigenvalues are often clustered near 1, so GMRES converges in few iterations even when $\kappa(\mat{A})u_f$ greatly exceeds 1. If products with $\tilde{\mat{A}}$ use precision $u^2$, the analysis guarantees convergence while $\kappa_\infty(\mat{A})$ is below $u^{-1/2}u_f^{-1}$, up to constants. With FP16 factorization that is $2^{12}\cdot 2^{11} \approx 8\times 10^6$ when working in FP32 and $2^{26.5}\cdot 2^{11} \approx 2\times 10^{11}$ in FP64, versus LU-IR’s few thousand. Amestoy and coauthors (2021) extended the analysis to five precisions and Haidar and coauthors use only two in practice (FP16 factorization, all else FP64), the interactive and lab variant.
+
+The authors stress one warning: if GMRES needs order $n$ iterations, each correction costs $\bigO(n^3)$ and all savings vanish. GMRES-IR expands applicability **while GMRES iterations are few**; the interactive shows them at each step.
+
+<Figure title="The precision ladder" interactive caption="System of $60\times 60$ with prescribed $\kappa(\mat{A})$. LU is computed with each operation rounded to FP16, BF16 or FP32 (exact format simulation, including subnormals and overflow); residual and sum use FP64. Left: LU-IR error (substitutions in low format) and GMRES-IR error (FP64 GMRES preconditioned with low factors) at each step; dashed line is $\kappa u_{64}$, the FP64 limit. Right: LU-IR error after 10 steps versus $\kappa$ for the three formats; the marker is your $\kappa$. Raise $\kappa$ in FP16: at $10^4$ LU-IR crawls (0.5 contraction per step) and at $10^5$ diverges, while GMRES-IR arrives with 16 and 28 GMRES iterations per step. Then multiply $\mat{A}$ by $10^6$ (overflow) or $10^{-7}$ (underflow) and enable scaling.">
+  <PrecisionLadder client:visible locale="en" />
+</Figure>
+
+The right-hand map makes the theory prediction an experiment. Each format has its threshold where $\kappa u_f$ ceases to be small: after 10 steps, LU-IR reaches FP64 precision up to $\kappa = 10^3$ in FP16 ($\kappa u_f \approx 0.5$) and $10^8$ in FP32 ($\kappa u_f \approx 6$); in BF16, with $\kappa = 10^2$ ($\kappa u_f \approx 0.4$), it is at $3\times 10^{-10}$ and still decreasing. For another order of magnitude it crawls (FP16 with $\kappa = 10^4$ ends at $10^{-3}$; BF16 with $10^3$ stalls at $0.2$), then diverges: from $10^{4.5}$ in FP16, $10^{3.5}$ in BF16 and $10^{9}$ in FP32. Convergence with $\kappa u_f$ somewhat above 1 does not contradict theory: $\kappa u_f < 1$ is sufficient, with normwise $\kappa$ and worst-case rounding, and in this small matrix LU errors are much smaller than that bound. With large $n$ constant $3n$ and factor growth matter more, lowering the threshold; the lab measures it with $n = 1024$.
+
+### Scale before rounding
+
+FP16 cannot represent numbers above $65504$ or, as normals, below $6.1\times 10^{-5}$. A matrix with entries of order $10^5$ overflows on conversion and factors fill with infinities; one with entries of order $10^{-8}$ becomes zeros. Higham, Pranesh and Zounon (2019) propose equilibrating rows and columns in working precision, multiplying by $\mu = \theta x_{\max}/\max_{ij}\abs{a_{ij}}$ with $\theta \in (0, 1]$ and only then rounding to FP16; the correction is unscaled in high precision. With $\theta = 0.1$ there is room for elimination growth, although Higham and Mary warn that with large growth factors (matrices with a very small singular value) $\theta = 0.1$ may not suffice. The interactive uses only scalar factor $\mu$ because its matrix is already equilibrated, and with $n = 60$ needs only $\theta = 0.1$; the lab shows that with $n = 1024$ it is insufficient.
+
+### RTX 4060 laboratory
+
+The next cell performs three GPU experiments. First, real FP32 LU (`torch.linalg.lu_factor`, calling cuSOLVER) with FP64 refinement versus `torch.linalg.solve` in FP64, for $n = 4096$ and increasing $\kappa$. Second, **simulated** FP16 and BF16 LU: a rank-1 update loop where every PyTorch operation on `half` or `bfloat16` tensors rounds its result to that format, with LU-IR and GMRES-IR for $n = 1024$ and randsvd matrices of prescribed $\kappa$ (singular values logarithmically spaced from 1 to $1/\kappa$), the same test type used by Carson and Higham (2018) and Higham and Mary (2022). Third, scaling. It runs locally and takes about a minute.
+
+```python run runtime=local title="Mixed precision on the RTX 4060"
+import time
+import torch
+
+dev = "cuda"
+torch.backends.cuda.matmul.allow_tf32 = False  # FP32 de verdad, sin TF32
+print(torch.cuda.get_device_name(0))
+
+def randsvd(n, kappa, seed):
+    """U diag(s) V^T con valores singulares logarítmicos de 1 a 1/kappa (FP64, en la GPU)."""
+    g = torch.Generator(device=dev).manual_seed(seed)
+    U, _ = torch.linalg.qr(torch.randn(n, n, dtype=torch.float64, device=dev, generator=g))
+    V, _ = torch.linalg.qr(torch.randn(n, n, dtype=torch.float64, device=dev, generator=g))
+    s = kappa ** (-torch.arange(n, dtype=torch.float64, device=dev) / (n - 1))
+    return (U * s) @ V.T
+
+def cronometra(f, rep=3):
+    best, out = float("inf"), None
+    for _ in range(rep):
+        torch.cuda.synchronize(); t0 = time.perf_counter()
+        out = f()
+        torch.cuda.synchronize(); best = min(best, time.perf_counter() - t0)
+    return best, out
+
+def error(y, x):
+    return (torch.linalg.norm(y - x) / torch.linalg.norm(x)).item()
+
+# ---------- 1. LU en FP32 en la GPU y refinamiento en FP64
+def lu_ir_fp32(A, b, max_pasos=30):
+    LU, piv = torch.linalg.lu_factor(A.float())                          # O(n^3) en FP32
+    x = torch.linalg.lu_solve(LU, piv, b.float()).double()
+    previo = float("inf")
+    for paso in range(1, max_pasos + 1):
+        r = b - A @ x                                                     # residuo en FP64
+        d = torch.linalg.lu_solve(LU, piv, r.float()).double()            # corrección con los factores FP32
+        x = x + d                                                         # suma en FP64
+        dn = (torch.linalg.norm(d) / torch.linalg.norm(x)).item()      # tamaño relativo de la corrección
+        if not torch.isfinite(x).all() or (dn > previo and dn > 1e-10):
+            return x, paso, "diverge"                                     # las correcciones crecen
+        if dn < 1e-15 or (paso > 3 and dn > 0.5 * previo):
+            return x, paso, "converge" if dn < 1e-10 else "se estanca"   # ya no mejora
+        previo = dn
+    return x, max_pasos, "límite"
+
+n = 4096
+print(f"\n1) n = {n}: solve en FP64 frente a LU en FP32 + refinamiento en FP64")
+for kappa in [1e2, 1e4, 1e6, 1e8]:
+    A = randsvd(n, kappa, 1)
+    x = torch.randn(n, 1, dtype=torch.float64, device=dev, generator=torch.Generator(device=dev).manual_seed(2))
+    b = A @ x
+    t64, x64 = cronometra(lambda: torch.linalg.solve(A, b))
+    tmix, (xm, pasos, estado) = cronometra(lambda: lu_ir_fp32(A, b))
+    print(f"  kappa = {kappa:.0e}: FP64 {t64 * 1e3:6.0f} ms, error {error(x64, x):.1e} | mixto {tmix * 1e3:5.0f} ms, "
+          f"{pasos:2d} pasos ({estado}), error {error(xm, x):.1e} | cociente de tiempos {t64 / tmix:.1f}")
+    del A, x, b
+torch.cuda.empty_cache()
+
+# ---------- 2. LU simulada en FP16 y BF16: cada operación redondeada al formato
+def lu_baja(A, dtype):
+    n = A.shape[0]
+    M = A.to(dtype).clone()
+    piv = torch.arange(n, device=dev)
+    for k in range(n - 1):
+        p = k + int(torch.argmax(M[k:, k].abs()))
+        if p != k:
+            M[[k, p]] = M[[p, k]]
+            piv[[k, p]] = piv[[p, k]]
+        M[k + 1:, k] = M[k + 1:, k] / M[k, k]                               # división redondeada
+        M[k + 1:, k + 1:] = M[k + 1:, k + 1:] - torch.outer(M[k + 1:, k], M[k, k + 1:])  # producto y resta redondeados
+    return M.double(), piv
+
+def aplica_lu(M, piv, r):
+    """(LU)^{-1} P r en FP64 con los factores de precisión baja."""
+    y = torch.linalg.solve_triangular(M, r[piv], upper=False, unitriangular=True)
+    return torch.linalg.solve_triangular(M, y, upper=True)
+
+def gmres(matvec, rhs, tol=1e-12, maxit=300):
+    """GMRES en FP64 con Gram-Schmidt repetido; devuelve solución e iteraciones."""
+    beta = torch.linalg.norm(rhs)
+    V = torch.zeros(rhs.shape[0], maxit + 1, dtype=torch.float64, device=dev)
+    H = torch.zeros(maxit + 1, maxit, dtype=torch.float64, device=dev)
+    V[:, 0] = rhs[:, 0] / beta
+    for j in range(maxit):
+        w = matvec(V[:, j:j + 1])[:, 0]
+        for _ in range(2):
+            h = V[:, :j + 1].T @ w
+            w = w - V[:, :j + 1] @ h
+            H[:j + 1, j] += h
+        H[j + 1, j] = torch.linalg.norm(w)
+        e1 = torch.zeros(j + 2, 1, dtype=torch.float64, device=dev); e1[0] = beta
+        y = torch.linalg.lstsq(H[:j + 2, :j + 1].cpu(), e1.cpu()).solution.to(dev)
+        if torch.linalg.norm(H[:j + 2, :j + 1] @ y - e1) < tol * beta:
+            return V[:, :j + 1] @ y, j + 1
+        V[:, j + 1] = w / H[j + 1, j]
+    return V[:, :maxit] @ y, maxit
+
+n = 1024
+print(f"\n2) n = {n}: LU simulada en precisión baja; LU-IR (10 pasos) y GMRES-IR")
+for nombre, dt in [("FP16", torch.float16), ("BF16", torch.bfloat16)]:
+    u = 2.0 ** -11 if dt == torch.float16 else 2.0 ** -8
+    for kappa in [1e1, 1e2, 1e3, 1e4, 1e5]:
+        A = randsvd(n, kappa, 3)
+        x = torch.randn(n, 1, dtype=torch.float64, device=dev, generator=torch.Generator(device=dev).manual_seed(4))
+        b = A @ x
+        M, piv = lu_baja(A, dt)
+        xl = aplica_lu(M, piv, b)
+        for _ in range(10):
+            xl = xl + aplica_lu(M, piv, b - A @ xl)
+        xg, its = aplica_lu(M, piv, b), []
+        for _ in range(4):
+            d, k = gmres(lambda v: aplica_lu(M, piv, A @ v), aplica_lu(M, piv, b - A @ xg))
+            xg, its = xg + d, its + [k]
+            if error(xg, x) < 1e-12:
+                break
+        print(f"  {nombre} kappa = {kappa:.0e} (kappa u_f = {kappa * u:7.2g}): LU-IR {error(xl, x):.1e} | "
+              f"GMRES-IR {error(xg, x):.1e} con {its} iteraciones de GMRES")
+        del A, M
+torch.cuda.empty_cache()
+
+# ---------- 3. Escalar antes de redondear a FP16
+print("\n3) Escalado (Higham, Pranesh y Zounon): A multiplicada por un factor y factorizada en FP16")
+A0 = randsvd(n, 1e2, 5)
+x = torch.randn(n, 1, dtype=torch.float64, device=dev, generator=torch.Generator(device=dev).manual_seed(6))
+print(f"  max |a_ij| de la matriz base: {A0.abs().max().item():.3f}")
+for factor in [1e6, 1e-7]:
+    A = factor * A0
+    b = A @ x
+    for theta in [None, 0.1, 0.01]:                       # None: sin escalar; si no, mu = theta * 65504 / max|a_ij|
+        mu = theta * 65504 / A.abs().max().item() if theta else 1.0
+        M, piv = lu_baja(mu * A, torch.float16)
+        ceros = int(((mu * A).half() == 0).sum())
+        U = torch.triu(M)
+        crec = (U[torch.isfinite(U)].abs().max() / (mu * A).abs().max()).item()   # crecimiento de la eliminación
+        xl = mu * aplica_lu(M, piv, b)
+        for _ in range(10):
+            xl = xl + mu * aplica_lu(M, piv, b - A @ xl)
+        nombre = "sin escalado" if theta is None else f"theta = {theta}"
+        print(f"  factor {factor:.0e}, {nombre:12s}: factores finitos {bool(torch.isfinite(M).all())}, "
+              f"entradas a 0 al redondear {ceros}, max|U|/max|mu A| = {crec:.1f}, error {error(xl, x):.1e}")
+del A0, A, M
+torch.cuda.empty_cache()
+```
+
+The three experiments say different things and should be read individually.
+
+**FP32 on GPU plus refinement.** For $\kappa$ from $10^2$ to $10^6$, FP32 LU plus 5 to 11 refinement steps takes 6 to 9 times less than `torch.linalg.solve` in FP64, with **lower** error: $3.9\times 10^{-15}$ versus $6.0\times 10^{-13}$ with $\kappa = 10^2$, $1.2\times 10^{-11}$ versus $6.3\times 10^{-10}$ with $\kappa = 10^6$. Direct solve leaves between 6 and 54 times $\kappa u_{64}$, the price of factor $n$ and elimination growth of $4096\times 4096$; refined stays below $\kappa u_{64}$ because iteration with residual in working precision becomes componentwise backward stable (Skeel, 1980), and error is then set by componentwise conditioning $\operatorname{cond}(\mat{A}, \vb{x}) \le \kappa_\infty(\mat{A})$, potentially much smaller, without elimination growth. With $\kappa = 10^8$, $\kappa u_{32} \approx 6$ and refinement diverges. The same FP32 converged with $\kappa = 10^8$ on the interactive’s $60\times 60$ matrix: threshold falls with $n$.
+
+**Simulated FP16 and BF16 with $n = 1024$.** The threshold falls much more than $\kappa u_f < 1$ suggests. In FP16, LU-IR reaches FP64 accuracy with $\kappa = 10$, crawls with $\kappa = 10^2$ ($4.7\times 10^{-10}$ after 10 steps) and diverges with $\kappa = 10^3$ when $\kappa u_f$ is only $0.49$. In BF16 it already crawls with $\kappa = 10$ and diverges with $10^2$. This is constant $3n$ in the convergence condition: with $n = 1024$ and **every** operation rounded to 11 or 8 bits (without real tensor units’ FP32 accumulation, the more pessimistic case), LU errors accumulate across a thousand elimination steps. GMRES-IR widens the range: FP16 converges up to $\kappa = 10^4$ and BF16 up to $10^2$. But note iteration counts: 44 and 46 per correction with $\kappa = 10^3$, and 252 and 279 with $\kappa = 10^4$, one quarter of $n$. Each GMRES iteration costs about $4n^2$ flops plus orthogonalization, so 250 iterations already cost more than LU itself ($\tfrac{2}{3}n^3$): Carson and Higham’s warning in numbers. With $\kappa = 10^5$ GMRES exhausts 300 iterations without convergence.
+
+**Scaling.** Base matrix entries are at most $0.048$. Multiplied by $10^6$, the matrix fits FP16 ($4.8\times 10^4 < 65504$), but elimination makes it grow and factors fill with infinities. Multiplied by $10^{-7}$, its $1\,048\,576$ entries round to zero. Scaling with $\theta = 0.1$ is insufficient: growth $\max\abs{u_{ij}}/\max\abs{\mu a_{ij}}$ is nearly 10, and $6550\times 10$ is already near the maximum, so an intermediate entry overflows. With $\theta = 0.01$ factors are finite and LU-IR converges again ($1.1\times 10^{-9}$ after 10 steps, same rate as unscaled with $\kappa = 10^2$). This is precisely Higham and Mary’s warning: $\theta$ must allow growth, which increases with $n$.
+
+## Probabilistic numerics: computation as inference
+
+Every method in this lesson returns an answer and at most a worst-case or expected error bound. <Concept id="m09.probabilistic-numerics">Probabilistic numerics</Concept> proposes something else: treat a computation result as an unknown quantity reasoned about probabilistically. Place a prior distribution on the unknown object (function to integrate, solution of a system), condition on evaluations made by the method and return a posterior: an estimate and uncertainty about computational error. Hennig, Osborne and Kersting (2022) develop the full program.
+
+The canonical example is **Bayesian quadrature**. To estimate $I = \int_0^1 f(t)\dd t$, assume $f$ a Gaussian process with kernel $k$. Since $I$ is linear in $f$, conditional on $f(t_1), \dots, f(t_n)$ it is Gaussian with mean $\vb{z}\T\mat{K}^{-1}\vb{f}$ and variance $\iint k - \vb{z}\T\mat{K}^{-1}\vb{z}$, where $\mat{K}_{ij} = k(t_i, t_j)$ and $z_i = \int_0^1 k(t, t_i)\dd t$. The mean is a quadrature rule with weights $\mat{K}^{-1}\vb{z}$. Diaconis (1988) observed that with Brownian motion as prior, that rule is the trapezoid rule: classical methods reappear as posterior means. Similarly, Hennig (2015) showed conjugate gradient arises as the posterior mean of Gaussian inference on a linear-system solution, and Cockayne, Oates, Ipsen and Girolami (2019) built Bayesian conjugate gradient that also returns covariance.
+
+```python run title="Bayesian quadrature: trapezoid rule as posterior mean"
+import numpy as np
+
+# a priori: f(t) = c + B(t), con c ~ N(0, 1) y B un movimiento browniano: k(s, t) = 1 + min(s, t)
+k = lambda s, t: 1 + np.minimum(s, t)
+z = lambda t: 1 + t - t**2 / 2              # ∫_0^1 k(s, t) ds
+kk = 1 + 1 / 3                              # ∫∫ k(s, t) ds dt
+
+def cuadratura_bayesiana(f, n):
+    t = np.linspace(0, 1, n)
+    K = k(t[:, None], t[None, :])
+    w = np.linalg.solve(K, z(t))            # pesos de la regla
+    media = w @ f(t)
+    var = kk - z(t) @ w
+    return media, np.sqrt(max(var, 0)), w
+
+f = lambda t: np.exp(np.sin(3 * t))
+t_ref = np.linspace(0, 1, 200_001)          # referencia: trapecio con 200 000 intervalos (error ~1e-11)
+I = np.trapezoid(f(t_ref), t_ref) if hasattr(np, "trapezoid") else np.trapz(f(t_ref), t_ref)
+for n in [5, 9, 17, 33, 65]:
+    media, sd, w = cuadratura_bayesiana(f, n)
+    h = 1 / (n - 1)
+    w_trap = np.full(n, h); w_trap[[0, -1]] = h / 2
+    print(f"n = {n:2d}: |pesos - trapecio| = {np.abs(w - w_trap).max():.1e} | error real {abs(media - I):.1e} | "
+          f"desviación a posteriori {sd:.1e} | cociente {sd / abs(media - I):6.0f}")
+```
+
+Weights exactly match the trapezoid rule: Bayesian quadrature with this prior **is** trapezoidal quadrature. But returned uncertainty is miscalibrated for this $f$, increasingly so: posterior deviation falls as $h$ (halves when $n$ doubles) and true error as $h^2$ (quarters), so their ratio rises from 2 with $n = 5$ to 35 with $n = 65$ and keeps doubling. The Brownian prior assumes functions as irregular as a random path, while $f$ is analytic. This is the general lesson of probabilistic numerics: uncertainty is only as good as its prior, and choosing one matching actual problem regularity (smoother Matérn kernels, for example) is difficult. This lesson’s randomized estimators are the opposite: their uncertainty (Hutchinson variance, median across seeds) is frequentist and comes from randomness introduced by the algorithm, not a prior over the problem.
+
+## How to read a paper in this area
+
+A RandNLA or mixed-precision paper often offers a probabilistic theorem and a timing table. Neither suffices alone. Questions to ask, using the research module’s <Ref to="m31.critical-reading-checklist">critical reading checklist</Ref> as a general framework:
+
+1. **What precision is achieved and how measured?** A “ten times faster” randomized solver with error $10^{-4}$ does not compete with LAPACK, which gives $10^{-15}$ (sketch-and-solve versus QR). Look for forward and backward error, not only relative residual.
+2. **What conditioning?** The least-squares section showed sketch-and-precondition matches QR with $\kappa = 10^2$ and loses one to three orders with $\kappa = 10^6$. An experiment only on Gaussian matrices (which have $\kappa \approx 1$) does not establish stability.
+3. **What matrix shape?** Randomized least-squares methods win when $m \gg n$ and $n$ is hundreds or thousands; with $n = 64$, as in the interactive, QR wins in flops. Coherent matrices break uniform sampling and CountSketch with few rows.
+4. **What baseline?** The most important question, made concrete in the next cell. A <Ref to="m31.strong-baseline">strong baseline</Ref> is the best classical method, well configured on the same hardware and thread count.
+5. **How many seeds and what spread?** A mean without dispersion hides tails. Chen and coauthors give medians with 20th and 80th quantiles over 100 runs; that is the standard to emulate.
+6. **Is the guarantee worst-case, in expectation or probabilistic?** For which matrix class (positive semidefinite, full rank)? Are theorem constants realistic or is it an order bound?
+
+<MarginNote label="Software">Murray and coauthors (2023) propose two libraries to give these methods BLAS/LAPACK-quality software: RandBLAS, with sketches as primitives (reproducibly generate and apply $\mat{S}$), and RandLAPACK, with complete algorithms (randomized least squares, SVD and Cholesky) built on it.</MarginNote>
+
+The following cell solves two least-squares problems of $2^{16}$ rows with four methods: `np.linalg.lstsq` (LAPACK `gelsd`, SVD-based, NumPy’s default), `scipy.linalg.lstsq` with `gelsy` (pivoted QR), Householder QR using `scipy.linalg.qr`, and Blendenpik-style sketch-and-precondition (random signs, cosine transform, $4n$ rows and LSQR). It runs on your CPU using all threads.
+
+```python run runtime=local title="What is the baseline? Four least-squares solvers"
+import time
+import numpy as np
+import scipy.linalg as sla
+import scipy.fft as sfft
+from scipy.sparse.linalg import LinearOperator, lsqr
+
+def mejor(f, rep=3):
+    t, out = float("inf"), None
+    for _ in range(rep):
+        t0 = time.perf_counter(); out = f(); t = min(t, time.perf_counter() - t0)
+    return t, out
+
+rng = np.random.default_rng(0)
+for m, n in [(2**16, 128), (2**16, 512)]:                           # la de n = 512 ocupa 256 MB
+    A = rng.standard_normal((m, n)) * np.logspace(0, -4, n)          # kappa del orden de 10^4
+    x = rng.standard_normal(n)
+    b = A @ x + 1e-3 * np.linalg.norm(A @ x) / np.sqrt(m) * rng.standard_normal(m)
+
+    def qr_householder():
+        Q, R = sla.qr(A, mode="economic", check_finite=False)
+        return sla.solve_triangular(R, Q.T @ b, check_finite=False)
+
+    def sketch_precondition():
+        signos = rng.choice([-1.0, 1.0], size=m)
+        M = sfft.dct(signos[:, None] * A, type=2, norm="ortho", axis=0, workers=-1)   # mezcla rápida
+        R = np.linalg.qr(M[rng.choice(m, size=4 * n, replace=False)], mode="r")
+        Ri = lambda v: sla.solve_triangular(R, v, check_finite=False)
+        RiT = lambda v: sla.solve_triangular(R, v, trans="T", check_finite=False)
+        op = LinearOperator((m, n), matvec=lambda v: A @ Ri(v), rmatvec=lambda u: RiT(A.T @ u), dtype=float)
+        y, istop, its = lsqr(op, b, atol=1e-14, btol=1e-14, iter_lim=200)[:3]
+        return Ri(y), its
+
+    t_svd, x_svd = mejor(lambda: np.linalg.lstsq(A, b, rcond=None)[0])
+    t_gelsy, x_gelsy = mejor(lambda: sla.lstsq(A, b, lapack_driver="gelsy", check_finite=False)[0])
+    t_qr, x_qr = mejor(qr_householder)
+    t_sp, (x_sp, its) = mejor(sketch_precondition)
+    dif = lambda y: np.linalg.norm(y - x_qr) / np.linalg.norm(x_qr)
+    print(f"m = {m}, n = {n}: gelsd {t_svd:.2f} s | gelsy {t_gelsy:.2f} s | QR {t_qr:.2f} s | "
+          f"sketch-and-precondition {t_sp:.2f} s ({its} iteraciones, diferencia con QR {dif(x_sp):.0e})")
+    print(f"   aceleración de sketch-and-precondition: {t_svd / t_sp:.1f}x frente a gelsd, {t_qr / t_sp:.1f}x frente a QR")
+```
+
+With the same sketch-and-precondition implementation (47 and 50 iterations, solution differing from QR by $10^{-13}$), “speedup” ranges from $0.6$ to $1.5$ depending on the comparison. With $n = 128$ it is slower than `gelsd` ($0.6\times$) and ties SciPy QR (between $0.9\times$ and $1.0\times$ depending on run). With $n = 512$ it ties `gelsd` ($1.0\times$) and beats QR by $1.5\times$. That SVD-based `gelsd` beats QR is no paradox: when $m \gg n$, LAPACK first reduces $\mat{A}$ to triangular using QR that never forms $\mat{Q}$, then computes SVD of an $n\times n$, while `scipy.linalg.qr(mode="economic")` explicitly forms an $\mat{Q}$ of $2^{16}\times n$, nearly doubling work. A paper comparing only that QR would announce a speedup that disappears against `gelsd`. The factor grows with $n$, as flop ratio $2k/n$ predicts: with 50 iterations, the randomized method clearly wins only when $n$ is in hundreds or thousands. Times vary across runs on a shared machine; ratios are what persist.
+
+## Common mistakes
+
+<Warning title="Expecting machine precision from sketch-and-solve">
+Sketch-and-solve error is a fixed fraction of optimal residual determined by sketch distortion: with $\eps = 1/2$, residual may be up to triple the optimum. Reducing that error to $10^{-8}$ would require astronomically large sketches. If full accuracy is needed, use the sketch as a preconditioner (sketch-and-precondition) or starting point.
+</Warning>
+
+<Warning title="Greedy pivoting on kernel matrices with outliers">
+Fully pivoted Cholesky (`pstrf`) always picks the largest residual diagonal, and an isolated point keeps all of it until assigned a pivot explaining only itself. With many outliers and a small budget, greedy spends almost all on them. RPCholesky costs the same, $(k + 1)N$ entries, without that failure mode.
+</Warning>
+
+<Warning title="Randomized results without seeds or dispersion">
+A randomized estimator is a random variable. Always give median and a range across several seeds, and fix seeds for reproducibility. Differences smaller than between-seed dispersion are not differences.
+</Warning>
+
+<Warning title="Factorizing in FP16 without scaling">
+Entries of magnitude 65520 or above (the largest finite value is 65504) convert to infinities, and those below about $3\times 10^{-8}$ (half the smallest subnormal, $2^{-24} \approx 6\times 10^{-8}$) to zeros; below $6.1\times 10^{-5}$ digits are already lost in subnormals. LU propagates all this. Scale the matrix (equilibration plus factor $\mu = \theta x_{\max}/\max\abs{a_{ij}}$) before rounding, scale the residual before each FP16 substitution and undo both scales in high precision.
+</Warning>
+
+<Warning title="Confusing convergence with limiting refinement accuracy">
+Factorization precision determines whether refinement converges ($\kappa u_f \ll 1$ for LU-IR); residual and working precision determine how far. FP64 factorization does not improve the limit if residual is computed in FP32, and FP16 factorization does not worsen it if convergence occurs.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="hutchinson-varianza" title="Hutchinson: unbiasedness and variance" difficulty={2} statement="Let $\mat{A} \in \R^{n\times n}$ be symmetric and $\vb{z}$ have independent Rademacher components. Then $\E[\vb{z}\T\mat{A}\vb{z}] = \tr(\mat{A})$ and $\Var(\vb{z}\T\mat{A}\vb{z}) = 2\big(\norm{\mat{A}}_F^2 - \sum_i a_{ii}^2\big)$." setup="Write $q = \vb{z}\T\mat{A}\vb{z} = \sum_{i,j}a_{ij}z_iz_j$ and use $z_i^2 = 1$." steps={[
+  { prompt: "How do you obtain the mean?", options: [String.raw`$\E[z_iz_j] = \delta_{ij}$ (independent with mean 0 if $i \neq j$, and $z_i^2 = 1$), so $\E q = \sum_i a_{ii} = \tr\mat{A}$.`, String.raw`$\E[z_iz_j] = 1$ for every $i, j$, so $\E q = \sum_{i,j}a_{ij}$.`, String.raw`$\E q = \E[\vb{z}]\T\mat{A}\E[\vb{z}] = 0$.`], answer: 0, optionNotes: ["Correct: only diagonal terms survive.", String.raw`Only if $i = j$. For $i \neq j$, $\E[z_iz_j] = \E z_i\,\E z_j = 0$ by independence. That sum would be $\vb{1}\T\mat{A}\vb{1}$, the biased estimator using the all-ones vector.`, String.raw`The expectation of a quadratic form is not the quadratic form of the expectation: term $\tr(\mat{A}\Cov(\vb{z}))$ is missing, precisely the trace.`] },
+  { prompt: String.raw`Separate $q = \tr\mat{A} + 2\sum_{i < j}a_{ij}z_iz_j$. Why is this legitimate?`, options: [String.raw`Because $z_i^2 = 1$ turns the diagonal part into constant $\sum_i a_{ii}$, and by symmetry terms $(i, j)$ and $(j, i)$ sum to $2a_{ij}z_iz_j$.`, String.raw`Because terms with $i \neq j$ have zero mean and can be removed.`, String.raw`Because $\mat{A}$ is diagonalizable.`], answer: 0, optionNotes: ["Correct. With Gaussian vectors the diagonal part would be random and contribute variance.", "They have zero mean, not zero variance: they are the source of variance and must remain.", "Diagonalization plays no role: the calculation uses the standard basis, where $z_i$ are independent."] },
+  { prompt: String.raw`What is $\Var\big(\sum_{i<j}a_{ij}z_iz_j\big)$?`, options: [String.raw`$\sum_{i<j}a_{ij}^2$: products $z_iz_j$ with $i < j$ have variance 1 and are mutually uncorrelated.`, String.raw`$\big(\sum_{i<j}a_{ij}\big)^2$.`, String.raw`$\sum_{i<j}a_{ij}^2\Var(z_i)\Var(z_j) + \sum\text{covarianzas}$, which cannot be simplified.`], answer: 0, optionNotes: [String.raw`Correct. $\E[z_iz_jz_kz_l]$ with $\{i,j\} \neq \{k,l\}$ contains an index only once and is 0; with the same pair it is 1. They are not independent (e.g. $z_1z_2$, $z_1z_3$ and $z_2z_3$), but are uncorrelated, what variance of a sum needs.`, "That would be the variance if every term were the same product; uncorrelated products add squared coefficients.", "Covariances do simplify: all are zero, as the correct option shows."] },
+  { prompt: "How do you conclude?", options: [String.raw`$\Var q = 4\sum_{i<j}a_{ij}^2 = 2\sum_{i\neq j}a_{ij}^2 = 2\big(\norm{\mat{A}}_F^2 - \sum_i a_{ii}^2\big)$.`, String.raw`$\Var q = \sum_{i<j}a_{ij}^2$, because constant $\tr\mat{A}$ contributes nothing.`, String.raw`$\Var q = 2\norm{\mat{A}}_F^2$.`], answer: 0, optionNotes: [String.raw`Correct: factor 2 before the sum is squared, and $2\sum_{i<j} = \sum_{i\neq j}$ by symmetry.`, "Factor $2^2 = 4$ from the coefficient 2 multiplying the sum is missing.", String.raw`That is Gaussian-vector variance, where the diagonal contributes $2\sum_i a_{ii}^2$ more because $z_i^2$ is no longer constant.`] }
+]} conclusion="The Rademacher Hutchinson estimator is unbiased, with variance $2\sum_{i\neq j}a_{ij}^2$ per vector. The diagonal contributes no variance: for a diagonal matrix one vector gives the exact trace." />
+
+<NumericExercise id="varianza-2x2" title="Variance with one vector" difficulty={1} question="For $\mat{A} = \begin{bmatrix} 2 & 1 \\ 1 & 3 \end{bmatrix}$, what is Hutchinson estimator variance with one Rademacher vector?" answer={4} hints={[String.raw`Use formula $2(\norm{\mat{A}}_F^2 - \sum_i a_{ii}^2)$.`, String.raw`Or enumerate the four vectors $(\pm 1, \pm 1)$: $\vb{z}\T\mat{A}\vb{z}$ takes only two distinct values.`]} solution="$\norm{\mat{A}}_F^2 = 4 + 1 + 1 + 9 = 15$ and $\sum a_{ii}^2 = 4 + 9 = 13$, so variance is $2(15 - 13) = 4$. Directly: $\vb{z}\T\mat{A}\vb{z} = 5 + 2z_1z_2$ is 7 or 3 with probability $1/2$, mean 5 (the trace) and variance $2^2 = 4$." commonMistakes={{ "30": String.raw`That is $2\norm{\mat{A}}_F^2$, variance with a Gaussian vector. With Rademacher the diagonal contributes nothing.`, "2": String.raw`You forgot factor 2 in the formula: $\norm{\mat{A}}_F^2 - \sum a_{ii}^2 = 2$.`, "8": String.raw`You double-counted off-diagonal terms: $2\sum_{i\neq j}a_{ij}^2 = 2\cdot 2 = 4$.` }} />
+
+<NumericExercise id="lsqr-iteraciones" title="Preconditioned LSQR iterations" difficulty={2} question="A regression with $\mat{A}$ of $10^6\times 50$ is solved by sketch-and-precondition, and the preconditioner leaves $\kappa(\mat{A}\mat{R}^{-1}) \approx 2$. According to bound $\big((\kappa - 1)/(\kappa + 1)\big)^k$ (without factor 2), what is the minimum LSQR iteration count reducing error by factor $10^{-10}$?" answer={21} hints={[String.raw`With $\kappa = 2$, the per-iteration ratio is $1/3$.`, String.raw`Solve $(1/3)^k \le 10^{-10}$ using logarithms and round up.`]} solution="The ratio is $(2 - 1)/(2 + 1) = 1/3$. We need $k \ge \ln(10^{-10})/\ln(1/3) = 23.03/1.0986 \approx 20.96$, that is $k = 21$. Each iteration costs about $4mn = 2\times 10^8$ flops, totaling about $4\times 10^9$, versus $2mn^2 = 5\times 10^9$ for QR: with $n = 50$ savings are small and grow with $n$. Iteration count depends on neither $\kappa(\mat{A})$ nor $m$." commonMistakes={{ "20": String.raw`$(1/3)^{20} \approx 2.9\times 10^{-10}$, still above $10^{-10}$: round up.`, "10": String.raw`You assumed each iteration gains one decimal digit; ratio $1/3$ gains $\log_{10}3 \approx 0.48$.`, "14": String.raw`You used $(\sqrt{\kappa} - 1)/(\sqrt{\kappa} + 1) \approx 0.17$ with $\kappa = 2$. The conjugate-gradient bound's square root applies to system-matrix conditioning, here $(\mat{A}\mat{R}^{-1})\T(\mat{A}\mat{R}^{-1})$, which is $\kappa(\mat{A}\mat{R}^{-1})^2 = 4$: its square root returns $\kappa = 2$ and ratio $1/3$.` }} />
+
+<NumericExercise id="sketch-solve-cota" title="What sketch-and-solve guarantees" difficulty={1} question="A sketch has distortion $\eps = 0.2$ on $\col([\mat{A}\;\vb{b}])$. What is the largest ratio $\norm{\mat{A}\hat{\vb{x}} - \vb{b}}/\norm{\mat{A}\vb{x}^* - \vb{b}}$ allowed by the sketch-and-solve bound?" answer={1.5} rtol={1e-3} hints={[String.raw`Chain the two embedding inequalities with optimality of $\hat{\vb{x}}$ for the reduced problem.`]} solution="$(1 + 0.2)/(1 - 0.2) = 1.2/0.8 = 1.5$: residual may be 50% larger than optimal. By Pythagoras, $\norm{\mat{A}(\hat{\vb{x}} - \vb{x}^*)} \le \sqrt{1.5^2 - 1}\,\norm{\vb{r}^*} \approx 1.12\,\norm{\vb{r}^*}$: prediction error can be as large as the optimal residual itself." commonMistakes={{ "1.2": String.raw`That is only the embedding upper bound; divide by $1 - \eps$ when applying the lower one.`, "2.25": "You squared it: the bound is on norms, not squared norms.", "0.2": "Distortion is not residual excess; excess is $1.5 - 1 = 0.5$." }} />
+
+<NumericExercise id="countsketch-colision" title="CountSketch's birthday" difficulty={2} question="A matrix has 20 leverage-1 rows (each alone contains one range direction). You apply a CountSketch of $d = 160$ rows, sending each row randomly to one of 160. What is the probability at least two of the 20 land in the same sketch row (and the sketch loses a dimension)?" answer={0.7103} rtol={5e-3} hints={["First calculate probability all 20 land in different rows: the second avoids one, the third two...", String.raw`$\Pr(\text{todas distintas}) = \prod_{i=0}^{19}(1 - i/160)$.`]} solution="$\Pr(\text{todas distintas}) = \prod_{i=0}^{19}(1 - i/160) \approx 0.290$, so collision probability is $\approx 0.710$. Approximation $1 - e^{-n(n-1)/(2d)} = 1 - e^{-190/160} \approx 0.695$ works well. This is why the lab's CountSketch median with coherent basis and $d = 8n = 160$ was $0.96$: it fails for most seeds. To make collision unlikely requires $d \gg n^2$." commonMistakes={{ "0.125": "You calculated $20/160$, the chance one particular row lands in an occupied bin at the end, not any collision among all pairs.", "0.29": "That is the probability of no collision; the complement is requested.", "1.1875": "You summed $190/160$, the expected count of colliding pairs; it is not a probability (it exceeds 1)." }} />
+
+<CodeExercise id="rp-cholesky" title="RPCholesky in eight lines" difficulty={3} prompt="Implement `rp_cholesky(diag, col, k, rng)`, performing $k$ partial pivoted Cholesky steps with random pivots proportional to residual diagonal on a positive semidefinite matrix where only the diagonal (`diag`, an array) and columns (`col(j)`, each call costs $N$ evaluations) can be requested. Return `(F, S)`: `F` of $N\times k$ with $\mat{A} \approx \mat{F}\mat{F}\T$ and pivot list `S` in order. Request only pivot columns, and do not fail if residual trace vanishes before $k$ steps (leave remaining columns zero)." starter={`import numpy as np
+
+def rp_cholesky(diag, col, k, rng):
+    """Devuelve (F, S): F de N x k con A ≈ F Fᵀ y la lista de pivotes S.
+    diag: array con la diagonal de A. col(j): columna j de A (cada llamada cuenta como N entradas).
+    rng: np.random.Generator para elegir los pivotes."""
+    diag = np.asarray(diag, dtype=float)
+    N = diag.shape[0]
+    F = np.zeros((N, k))
+    S = []
+    # tu código: k pasos de Cholesky pivotado con pivotes aleatorios proporcionales a la diagonal residual
+    return F, S`} tests={`import numpy as np
+
+def _kernel(X, h):
+    def col(j):
+        return np.exp(-((X - X[j]) ** 2).sum(1) / (2 * h * h))
+    return col
+
+def _nube():
+    r = np.random.default_rng(3)
+    X = np.vstack([r.normal([-2.0, 0.3], 0.75, (260, 2)), r.normal([2.2, 1.6], 0.45, (110, 2)),
+                   r.normal([2.4, -2.1], 0.18, (12, 2))])
+    a = r.uniform(0, 2 * np.pi, 10)
+    rad = r.uniform(4.6, 5.6, 10)
+    return np.vstack([X, np.c_[rad * np.cos(a), 0.75 * rad * np.sin(a)]])
+
+def _voraz(diag, col, k):
+    d = np.array(diag, float); N = len(d); F = np.zeros((N, k))
+    for i in range(k):
+        s = int(np.argmax(d)); g = col(s) - F[:, :i] @ F[s, :i]
+        F[:, i] = g / np.sqrt(g[s]); d = np.maximum(d - F[:, i] ** 2, 0)
+    return F
+
+def test_rango_bajo_exacto():
+    "Con una matriz de rango 3 y k = 3, la aproximación es exacta"
+    r = np.random.default_rng(0)
+    B = r.standard_normal((50, 3)); A = B @ B.T
+    F, S = rp_cholesky(np.diag(A).copy(), lambda j: A[:, j].copy(), 3, np.random.default_rng(1))
+    F = np.asarray(F)
+    assert F.shape == (50, 3), f"F debe ser 50 x 3 y es {F.shape}"
+    assert np.abs(A - F @ F.T).max() < 1e-9, "con rango 3 y 3 pivotes, F F^T debe reproducir A"
+    assert len(set(S)) == 3, "los tres pivotes deben ser distintos"
+
+def test_accesos():
+    "Solo se evalúan k columnas: (k + 1) N entradas contando la diagonal"
+    X = _nube(); col = _kernel(X, 0.8); llamadas = []
+    def col_contada(j):
+        llamadas.append(j); return col(j)
+    F, S = rp_cholesky(np.ones(len(X)), col_contada, 20, np.random.default_rng(2))
+    assert len(llamadas) == 20, f"se han pedido {len(llamadas)} columnas en lugar de 20"
+    assert list(S) == llamadas, "los pivotes devueltos deben ser las columnas evaluadas, en orden"
+
+def test_rango_deficiente():
+    "Si la diagonal residual se anula antes de k pasos, no hay divisiones por cero"
+    r = np.random.default_rng(4)
+    B = r.standard_normal((40, 2)); A = B @ B.T
+    F, S = rp_cholesky(np.diag(A).copy(), lambda j: A[:, j].copy(), 6, np.random.default_rng(5))
+    F = np.asarray(F)
+    assert np.isfinite(F).all(), "F tiene NaN o infinitos: comprueba la traza residual antes de muestrear"
+    assert np.abs(A - F @ F.T).max() < 1e-8, "la aproximación de una matriz de rango 2 debe ser exacta"
+
+def test_mejor_que_voraz_con_atipicos():
+    "Con atípicos, el error en traza de RPCholesky (mediana de 5 semillas) es menor que el del voraz"
+    X = _nube(); col = _kernel(X, 0.8); N = len(X)
+    traza = lambda F: (N - (np.asarray(F) ** 2).sum()) / N
+    e_voraz = traza(_voraz(np.ones(N), col, 20))
+    e_rp = np.median([traza(rp_cholesky(np.ones(N), col, 20, np.random.default_rng(s))[0]) for s in range(5)])
+    assert e_rp < 0.6 * e_voraz, f"RPCholesky: {e_rp:.3f}, voraz: {e_voraz:.3f}"
+`} solution={`import numpy as np
+
+def rp_cholesky(diag, col, k, rng):
+    diag = np.asarray(diag, dtype=float)
+    N = diag.shape[0]
+    F = np.zeros((N, k))
+    d = diag.copy()
+    S = []
+    for i in range(k):
+        total = d.sum()
+        if total <= 0:
+            break
+        s = int(rng.choice(N, p=d / total))                    # pivote proporcional a la diagonal residual
+        g = np.asarray(col(s), dtype=float) - F[:, :i] @ F[s, :i]
+        if g[s] <= 0:
+            break
+        F[:, i] = g / np.sqrt(g[s])
+        d = np.maximum(d - F[:, i] ** 2, 0.0)                  # la diagonal residual, sin entradas nuevas
+        S.append(s)
+    return F, S`} hints={[String.raw`Maintain the residual diagonal $\vb{d}$, which starts at `+"`diag`"+String.raw` and after each step loses $\mat{F}_{:,i}^{\odot 2}$.`, String.raw`The pivot is sampled with `+"`rng.choice(N, p=d / d.sum())`"+String.raw`; first check the sum is not 0.`, String.raw`The new column is $\vb{g} = \mat{A}(:, s) - \mat{F}_{:,1:i-1}\mat{F}_{s,1:i-1}\T$ and is normalized by $\sqrt{g_s}$.`]} />
+
+<Quiz id="fp16-gmres-ir" title="When FP16 refinement fails" difficulty={2} question="You factor $\mat{A}$ (moderate $n$) using FP16 LU ($u_f \approx 4.9\times 10^{-4}$) and refine with FP64 residual and sum. Which statement is correct?" options={[String.raw`LU-IR converges to FP64 precision if $\kappa(\mat{A})u_f$ is clearly below 1, i.e. $\kappa(\mat{A}) \ll 2000$; for larger $\kappa$, GMRES-IR uses FP16 factors as a preconditioner and may converge while GMRES needs few iterations.`, String.raw`LU-IR always converges if residual is FP64, because residual determines final precision.`, String.raw`GMRES-IR works by computing a new FP64 factorization when LU-IR diverges.`, String.raw`With $\kappa(\mat{A}) = 10^5$ use LU-IR with more steps: each step gains factor $\kappa u_f \approx 50$.`]} answer={0} optionNotes={[String.raw`Correct. LU-IR contraction is order $\kappa u_f$ (with constants growing with $n$), and GMRES-IR solves the correction with $\hat{\mat{U}}^{-1}\hat{\mat{L}}^{-1}\mat{A}$, whose conditioning is bounded by $(1 + \gamma_n^f\kappa)^2$ and eigenvalues cluster near 1.`, String.raw`This confuses convergence with limiting accuracy: FP64 residual sets the limit if convergence occurs, but convergence requires a contracting correction, depending on $\kappa u_f$.`, "GMRES-IR does not refactor: it uses the same FP16 factors as preconditioner instead of solver. Refactorizing in FP64 would remove savings.", String.raw`With $\kappa u_f \approx 50 > 1$ each step multiplies error by something of order 50: it diverges, as the interactive map shows.`]} explanation="Two distinct conditions: convergence depends on correction-solver quality ($\kappa u_f$ for LU-IR, preconditioned GMRES behavior for GMRES-IR), while limiting error depends on $u$ and $u_r$." />
+
+<Quiz id="paper-diez-veces" title="A ten-times-faster solver" difficulty={2} question="A paper presents a randomized least-squares solver ‘ten times faster than LAPACK.’ Which questions are essential before believing it?" options={[String.raw`What error it achieves (forward and backward) versus QR, and whether it is sketch-and-solve or an iterative method.`, String.raw`What $\kappa(\mat{A})$ and residual were tested: Gaussian matrices have $\kappa \approx 1$ and do not establish stability.`, String.raw`Which LAPACK routine is the baseline (gelsd, gelsy, geqrf), with how many threads and what hardware.`, String.raw`Matrix shape ($m/n$ and $n$) and whether matrices are coherent or sparse.`, String.raw`None: if the algorithm has a high-probability theorem, factor 10 is guaranteed.`]} answer={[0, 1, 2, 3]} optionNotes={[String.raw`Essential: sketch-and-solve with error $10^{-3}$ is much faster than QR, but does not solve the same problem.`, String.raw`Essential: sketch-and-precondition from zero loses accuracy with $\kappa = 10^6$ (Meier and coauthors, 2023), invisible on well-conditioned matrices.`, String.raw`Essential: in the lab, the same sketch-and-precondition is $1.5$ times faster than SciPy QR and ties gelsd (NumPy's default) with $n = 512$; the same method ‘speeds up’ more or less depending on the baseline.`, "Essential: with small $n$, QR wins in flops; on coherent matrices uniform sampling fails; on sparse matrices CountSketch changes cost.", "Theorems bound errors or iteration counts, not wall-clock times on specific hardware. Factor 10 is experimental and baseline-dependent."]} explanation="Accuracy, conditioning, baseline and problem shape: all four determine whether ‘ten times faster’ means anything." />
+
+<Quiz id="hutchpp-cuando" title="Hutchinson or Hutch++?" difficulty={2} question="You have 150 matrix-vector products to estimate the trace of a positive semidefinite matrix $1000\times 1000$. When will Hutch++ give, with high probability, a clearly worse estimate than Hutchinson at the same budget?" options={[String.raw`When all eigenvalues are similar (flat spectrum): there is no low rank to capture, and Hutch++ devotes only 50 of 150 products to the random part.`, String.raw`When eigenvalues decay as $i^{-2}$.`, String.raw`When the matrix has rank 20.`, "Never: Hutch++ is always at least as good because it uses randomized SVD."]} answer={0} optionNotes={[String.raw`Correct. With flat spectrum, $\norm{\mat{A}}_F/\tr\mat{A} \approx 1/\sqrt{n}$ and Hutchinson is already accurate; Hutch++ estimates the same quantity with a third of the vectors, so its deviation is order $\sqrt{3}$ times larger.`, "This favors Hutch++: the low-rank part concentrates trace and is computed exactly.", String.raw`With rank 20 and 50 range-finder vectors, $\mat{Q}$ captures the whole range and Hutch++ is exact up to roundoff.`, String.raw`Guarantee $\bigO(1/\eps)$ is asymptotic and worst-case; on flat spectra its constant works against it, as the lab shows.`]} explanation="Hutch++ wins when a low-rank part concentrates trace; it loses a constant factor for a flat spectrum." />
+
+## Summary
+
+<KeyIdea>Two ideas solve problems classical factorizations cannot address: random projection compresses a problem to its information dimension while preserving subspace lengths, and computing cheaply then correcting does cubic work in low precision and recovers full accuracy with quadratic work. In both cases randomness or low precision determines speed, and a well-designed iteration determines accuracy.</KeyIdea>
+
+- A **sketch** $\mat{S} \in \R^{d\times m}$ embeds a subspace of dimension $n$ if it preserves norms within $1 \pm \eps$. Gaussian does so with $d \approx n/\eps^2$ without seeing data; SRHT mixes before sampling and costs $mn\log m$; CountSketch costs one data pass but needs $d \sim n^2$ because of the birthday paradox.
+- **Sketch-and-solve** gives residual at most $(1 + \eps)/(1 - \eps)$ times optimum: useful for few digits, never machine precision. **Sketch-and-precondition** uses $\mat{R}$ from QR of $\mat{S}\mat{A}$: $\kappa(\mat{A}\mat{R}^{-1}) \le (1 + \eps)/(1 - \eps)$ and LSQR reaches QR accuracy in iterations independent of $\kappa(\mat{A})$; ill-conditioned problems need stability care (sketch-and-solve start, SPIR, FOSSILS).
+- **RPCholesky** chooses pivots proportional to residual diagonal: $(k + 1)N$ entries, $\bigO(k^2N)$ flops and nearly trace-optimal approximation with $k \approx r/\eps + r\log(1/(\eps\eta))$ columns, without greedy (outliers) or uniform (small clusters) failures.
+- **Hutchinson** estimates $\tr(\mat{A})$ with $m$ products and variance $2(\norm{\mat{A}}_F^2 - \sum a_{ii}^2)/m$ with Rademacher vectors; **Hutch++** exactly computes the low-rank part using randomized SVD and lowers cost from $\bigO(1/\eps^2)$ to $\bigO(1/\eps)$ products for positive semidefinite matrices.
+- **Three-precision iterative refinement** converges if the correction solver is a contraction ($\kappa u_f \ll 1$ for LU-IR), and limiting error is set by $u$ and $u_r$, not $u_f$. **GMRES-IR** uses low-precision factors as preconditioner and widens $\kappa$ range while GMRES needs few iterations. FP16 needs scaling before rounding.
+- **Probabilistic numerics** reinterprets methods as inference (trapezoid and conjugate gradient are posterior means), and its uncertainty is only as good as the prior. When reading a paper, ask about accuracy, conditioning, matrix shape, baseline and seed dispersion.

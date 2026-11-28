@@ -37,7 +37,8 @@ function Dots({ pts }: { pts: Vec2[] }) {
   return <path d={d} fill="var(--ink-3)" opacity={0.42} />;
 }
 
-export default function PinskerSimplex() {
+export default function PinskerSimplex({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [p, setP] = useState<number[]>(PRESETS.base.p);
   const [q, setQ] = useState<number[]>(PRESETS.base.q);
   const [preset, setPreset] = useState<PresetKey>('base');
@@ -80,11 +81,11 @@ export default function PinskerSimplex() {
 
   const status = (() => {
     if (!Number.isFinite(KL))
-      return { tone: 'warn' as const, text: `$\\KL = \\infty$: ${dir === 'pq' ? 'q' : 'p'} da probabilidad 0 a un resultado que ${dir === 'pq' ? 'p' : 'q'} produce. Pinsker se cumple trivialmente y no hay cota inversa: la TV puede ser pequeña con KL infinita.` };
-    if (TV < 1e-6) return { tone: 'good' as const, text: '$p = q$: las dos divergencias son 0.' };
-    if (ratio < 1.05) return { tone: 'good' as const, text: `Casi ajustada: la KL es solo un ${fmt((ratio - 1) * 100, 1)} % mayor que $2\\,\\mathrm{TV}^2$. Ocurre con pares cercanos que difieren en dos resultados que se reparten casi toda la masa, mitad y mitad.` };
-    if (bh && bhB > pin) return { tone: 'info' as const, text: 'Aquí la cota de Bretagnolle-Huber es mejor que la de Pinsker: con TV cerca de 1, $2\\,\\mathrm{TV}^2 \\le 2$ se queda corta y $-\\log(1 - \\mathrm{TV}^2)$ crece sin límite.' };
-    return { tone: 'info' as const, text: `La KL es ${fmt(ratio, 2)} veces $2\\,\\mathrm{TV}^2$. Busca el caso en que el cociente se acerca a 1.` };
+      return { tone: 'warn' as const, text: en ? `$\\KL = \\infty$: ${dir === 'pq' ? 'q' : 'p'} assigns probability 0 to an outcome produced by ${dir === 'pq' ? 'p' : 'q'}. Pinsker holds trivially and there is no inverse bound: TV may be small with infinite KL.` : `$\\KL = \\infty$: ${dir === 'pq' ? 'q' : 'p'} da probabilidad 0 a un resultado que ${dir === 'pq' ? 'p' : 'q'} produce. Pinsker se cumple trivialmente y no hay cota inversa: la TV puede ser pequeña con KL infinita.` };
+    if (TV < 1e-6) return { tone: 'good' as const, text: en ? '$p = q$: both divergences are 0.' : '$p = q$: las dos divergencias son 0.' };
+    if (ratio < 1.05) return { tone: 'good' as const, text: en ? `Nearly tight: KL is only ${fmt((ratio - 1) * 100, 1)}% greater than $2\\,\\mathrm{TV}^2$. This occurs for close pairs differing in two outcomes that share almost all mass equally.` : `Casi ajustada: la KL es solo un ${fmt((ratio - 1) * 100, 1)} % mayor que $2\\,\\mathrm{TV}^2$. Ocurre con pares cercanos que difieren en dos resultados que se reparten casi toda la masa, mitad y mitad.` };
+    if (bh && bhB > pin) return { tone: 'info' as const, text: en ? 'Here the Bretagnolle-Huber bound improves on Pinsker: near TV 1, $2\\,\\mathrm{TV}^2 \\le 2$ is weak while $-\\log(1 - \\mathrm{TV}^2)$ grows without bound.' : 'Aquí la cota de Bretagnolle-Huber es mejor que la de Pinsker: con TV cerca de 1, $2\\,\\mathrm{TV}^2 \\le 2$ se queda corta y $-\\log(1 - \\mathrm{TV}^2)$ crece sin límite.' };
+    return { tone: 'info' as const, text: en ? `KL is ${fmt(ratio, 2)} times $2\\,\\mathrm{TV}^2$. Find a case where the ratio approaches 1.` : `La KL es ${fmt(ratio, 2)} veces $2\\,\\mathrm{TV}^2$. Busca el caso en que el cociente se acerca a 1.` };
   })();
 
   const xy = (v: number[]) => toXY(v);
@@ -94,12 +95,12 @@ export default function PinskerSimplex() {
   return (
     <Widget
       onReset={() => reset('base')}
-      hint="Arrastra p y q por el triángulo. El punto grande del plano (TV, KL) nunca cruza la curva roja: busca dónde la toca."
+      hint={en ? "Drag p and q around the triangle. The large point in the (TV, KL) plane never crosses the red curve: find where it touches." : "Arrastra p y q por el triángulo. El punto grande del plano (TV, KL) nunca cruza la curva roja: busca dónde la toca."}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={(k) => reset(k)} />
+          <Select label={en ? "Example" : "Ejemplo"} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({base:'Starting point', tight:'Nearly tight', vertex:'Near a vertex', hole:'q has a zero'} as Record<PresetKey,string>)[k] : PRESETS[k].label }))} onChange={(k) => reset(k)} />
           <Segmented
-            label="Dirección de la KL"
+            label={en ? "KL direction" : "Dirección de la KL"}
             value={dir}
             onChange={setDir}
             options={[
@@ -107,7 +108,7 @@ export default function PinskerSimplex() {
               { value: 'qp', label: '$\\KL(q\\,\\|\\,p)$' },
             ]}
           />
-          <Toggle label="Cota de Bretagnolle-Huber" checked={bh} onChange={setBh} color={C_BH} />
+          <Toggle label={en ? "Bretagnolle-Huber bound" : "Cota de Bretagnolle-Huber"} checked={bh} onChange={setBh} color={C_BH} />
         </>
       }
       readouts={
@@ -117,8 +118,8 @@ export default function PinskerSimplex() {
           <Readout label="TV" value={fmt(TV)} emphasis />
           <Readout label={`$\\KL(${dir === 'pq' ? 'p\\,\\|\\,q' : 'q\\,\\|\\,p'})$ (nats)`} value={fmt(KL)} emphasis />
           <Readout label="Pinsker: $2\,\mathrm{TV}^2$" value={fmt(pin)} color={C_PIN} />
-          <Readout label="Cociente $\KL / 2\,\mathrm{TV}^2$" value={Number.isFinite(ratio) ? fmt(ratio) : 'no aplica'} />
-          <Readout label="TV máxima según Pinsker" value={Number.isFinite(KL) ? fmt(Math.sqrt(KL / 2)) : '∞'} />
+          <Readout label={en ? "Ratio $\\KL / 2\\,\\mathrm{TV}^2$" : "Cociente $\\KL / 2\\,\\mathrm{TV}^2$"} value={Number.isFinite(ratio) ? fmt(ratio) : (en ? 'n/a' : 'no aplica')} />
+          <Readout label={en ? "Maximum TV from Pinsker" : "TV máxima según Pinsker"} value={Number.isFinite(KL) ? fmt(Math.sqrt(KL / 2)) : '∞'} />
           {bh && <Readout label="Bretagnolle-Huber: $-\log(1 - \mathrm{TV}^2)$" value={fmt(bhB)} color={C_BH} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
@@ -128,8 +129,8 @@ export default function PinskerSimplex() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.85fr) minmax(0, 1.15fr)', gap: '0.6rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}>Símplex de 3 resultados (cada vértice es la certeza en uno)</div>
-          <Plot x={[-0.12, 1.12]} y={[-0.12, 0.97]} height={narrow ? 250 : 270} grid={false} axes={false} ticks={false} ariaLabel="Símplex con las distribuciones p y q">
+          <div style={panelTitle}>{en ? 'Three-outcome simplex (each vertex is certainty in one)' : 'Símplex de 3 resultados (cada vértice es la certeza en uno)'}</div>
+          <Plot x={[-0.12, 1.12]} y={[-0.12, 0.97]} height={narrow ? 250 : 270} grid={false} axes={false} ticks={false} ariaLabel={en ? "Simplex with distributions p and q" : "Símplex con las distribuciones p y q"}>
             <Polygon points={SIMPLEX_V} fill="var(--accent)" fillOpacity={0.05} stroke="var(--line-strong)" width={1.25} />
             <Segment from={xy(p)} to={xy(q)} color="var(--ink-3)" width={1.25} dashed />
             {SIMPLEX_V.map((v, i) => (
@@ -137,15 +138,15 @@ export default function PinskerSimplex() {
                 {String(i + 1)}
               </PlotText>
             ))}
-            <Draggable value={xy(p)} onChange={(v) => { setP(fromXY(v)); }} constrain={(v) => toXY(fromXY(v))} color={C_P} r={8} label="p" labelOffset={[11, -11]} name="distribución p" />
-            <Draggable value={xy(q)} onChange={(v) => { setQ(fromXY(v)); }} constrain={(v) => toXY(fromXY(v))} color={C_Q} r={8} label="q" labelOffset={[11, -11]} name="distribución q" />
+            <Draggable value={xy(p)} onChange={(v) => { setP(fromXY(v)); }} constrain={(v) => toXY(fromXY(v))} color={C_P} r={8} label="p" labelOffset={[11, -11]} name={en ? "distribution p" : "distribución p"} />
+            <Draggable value={xy(q)} onChange={(v) => { setQ(fromXY(v)); }} constrain={(v) => toXY(fromXY(v))} color={C_Q} r={8} label="q" labelOffset={[11, -11]} name={en ? "distribution q" : "distribución q"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Cada punto gris es un par aleatorio: $(\mathrm{TV}, \KL)$" />
+            <RichText text={en ? "Each gray point is a random pair: $(\\mathrm{TV}, \\KL)$" : "Cada punto gris es un par aleatorio: $(\\mathrm{TV}, \\KL)$"} />
           </div>
-          <Plot x={[0, 1]} y={[0, KMAX]} equal={false} height={hPl} xStep={0.2} yStep={0.5} grid="major" xLabel="TV" yLabel="KL" margin={{ left: 30, bottom: 20 }} ariaLabel="Plano TV frente a KL con la curva de Pinsker">
+          <Plot x={[0, 1]} y={[0, KMAX]} equal={false} height={hPl} xStep={0.2} yStep={0.5} grid="major" xLabel="TV" yLabel="KL" margin={{ left: 30, bottom: 20 }} ariaLabel={en ? "TV versus KL plane with Pinsker curve" : "Plano TV frente a KL con la curva de Pinsker"}>
             <Dots pts={cloud} />
             <FunctionGraph f={(t) => 2 * t * t} color={C_PIN} width={2.5} domain={[0, 1]} />
             {bh && <FunctionGraph f={(t) => (t < 1 ? -Math.log(1 - t * t) : NaN)} color={C_BH} width={2.25} dashed domain={[0, 0.9999]} samples={600} />}
@@ -159,10 +160,10 @@ export default function PinskerSimplex() {
           </Plot>
           <Legend
             items={[
-              { label: 'pares aleatorios', color: 'var(--ink-3)', kind: 'dot' },
+              { label: en ? 'random pairs' : 'pares aleatorios', color: 'var(--ink-3)', kind: 'dot' },
               { label: 'Pinsker: $\\KL = 2\\,\\mathrm{TV}^2$', color: C_PIN },
               ...(bh ? [{ label: 'Bretagnolle-Huber', color: C_BH, kind: 'dash' as const }] : []),
-              { label: 'tu par', color: 'var(--ink)', kind: 'dot' },
+              { label: en ? 'your pair' : 'tu par', color: 'var(--ink)', kind: 'dot' },
             ]}
           />
         </div>

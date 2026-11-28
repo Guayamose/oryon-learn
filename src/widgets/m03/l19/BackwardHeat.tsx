@@ -37,7 +37,8 @@ const ampText = (k: number, T: number) => {
 
 const PRESETS = HEAT_PRESETS.filter((p) => p.value === 'spikes' || p.value === 'steps' || p.value === 'noise');
 
-export default function BackwardHeat() {
+export default function BackwardHeat({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<HeatPresetKey>('spikes');
   const [T, setT] = useState(0.08);
   const [lg, setLg] = useState(-9);
@@ -95,9 +96,9 @@ export default function BackwardHeat() {
     };
     const amp = (s: Spec, m: number) => Math.sqrt(s.a[m] ** 2 + s.b[m] ** 2);
     return [
-      { name: 'señal medida $|\\hat u(k, T)|$ (con ruido)', points: ptsOf((m) => amp(obs, m)), color: ROLE.u },
-      { name: 'señal sin ruido', points: ptsOf((m) => amp(spec0, m) * Math.exp(-(kOf(m) ** 2) * T)), color: ROLE.truth, dashed: true },
-      { name: 'reconstrucción $|\\hat u(k, T)|\\,e^{k^2 T}$', points: ptsOf((m) => (noCut || kOf(m) <= kc ? amp(obs, m) * Math.min(Math.exp(kOf(m) ** 2 * T), CAP) : 1e-17)), color: ROLE.v },
+      { name: en ? 'measured signal $|\\hat u(k, T)|$ (with noise)' : 'señal medida $|\\hat u(k, T)|$ (con ruido)', points: ptsOf((m) => amp(obs, m)), color: ROLE.u },
+      { name: en ? 'noiseless signal' : 'señal sin ruido', points: ptsOf((m) => amp(spec0, m) * Math.exp(-(kOf(m) ** 2) * T)), color: ROLE.truth, dashed: true },
+      { name: en ? 'reconstruction $|\\hat u(k, T)|\\,e^{k^2 T}$' : 'reconstrucción $|\\hat u(k, T)|\\,e^{k^2 T}$', points: ptsOf((m) => (noCut || kOf(m) <= kc ? amp(obs, m) * Math.min(Math.exp(kOf(m) ** 2 * T), CAP) : 1e-17)), color: ROLE.v },
     ];
   }, [obs, spec0, T, kc, noCut]);
 
@@ -113,55 +114,56 @@ export default function BackwardHeat() {
 
   const note = noCut
     ? err > 0.5
-      ? `Sin corte, la reconstrucción es basura: el modo de $k = ${num(KNY, 1)}$ se multiplica por $e^{k^2T} \\approx 10^{${num((KNY * KNY * T) / Math.LN10, 0)}}$ y arrastra el ruido. Prueba a bajar $\\varepsilon$ hasta $10^{-15}$: el redondeo de la máquina ya basta para estropearlo.`
-      : 'Con este ruido tan pequeño y un tiempo tan corto, la reconstrucción aún sale razonable. Sube $T$ o el ruido.'
-    : `Cortando en $k \\le ${num(kc, 1)}$ se descartan los modos que la difusión ya había borrado. El error es ${num(100 * err, 2)} %: lo que se pierde es la información de las frecuencias altas, que no se puede recuperar.`;
+      ? en ? `Without cutoff the reconstruction is garbage: mode $k = ${num(KNY, 1)}$ is multiplied by $e^{k^2T} \\approx 10^{${num((KNY * KNY * T) / Math.LN10, 0)}}$, amplifying the noise. Try lowering $\\varepsilon$ to $10^{-15}$: machine rounding alone is enough to spoil it.` : `Sin corte, la reconstrucción es basura: el modo de $k = ${num(KNY, 1)}$ se multiplica por $e^{k^2T} \\approx 10^{${num((KNY * KNY * T) / Math.LN10, 0)}}$ y arrastra el ruido. Prueba a bajar $\\varepsilon$ hasta $10^{-15}$: el redondeo de la máquina ya basta para estropearlo.`
+      : (en ? 'With such low noise and a short time, reconstruction is still reasonable. Increase $T$ or the noise.' : 'Con este ruido tan pequeño y un tiempo tan corto, la reconstrucción aún sale razonable. Sube $T$ o el ruido.')
+    : en ? `Cutting off at $k \\le ${num(kc, 1)}$ discards modes already erased by diffusion. Error is ${num(100 * err, 2)}%: high-frequency information is lost and cannot be recovered.` : `Cortando en $k \\le ${num(kc, 1)}$ se descartan los modos que la difusión ya había borrado. El error es ${num(100 * err, 2)} %: lo que se pierde es la información de las frecuencias altas, que no se puede recuperar.`;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Sube el ruido o el tiempo de difusión y observa la reconstrucción. Después baja la frecuencia de corte, o pulsa «Corte óptimo»."
+      hint={en ? "Increase noise or diffusion time and observe the reconstruction. Then lower the cutoff frequency, or press “Optimal cutoff”." : "Sube el ruido o el tiempo de difusión y observa la reconstrucción. Después baja la frecuencia de corte, o pulsa «Corte óptimo»."}
       controls={
         <>
-          <Select label="Perfil original" value={preset} options={PRESETS} onChange={setPreset} />
-          <Slider label="Tiempo de difusión $T$" value={T} min={0.01} max={0.3} step={0.005} onChange={setT} format={(v) => num(v, 3)} color={ROLE.u} />
-          <Slider label="Ruido de medida $\varepsilon = 10^x$" value={lg} min={-15} max={-2} step={0.1} onChange={setLg} format={(v) => sci(10 ** v, 0)} color={ROLE.v} />
-          <Slider label="Frecuencia de corte $K$" value={kc} min={2} max={KNY} step={0.1} onChange={setKc} format={(v) => (v >= KNY - 0.5 ? 'sin corte' : num(v, 1))} color={ROLE.e2} />
-          <Button onClick={() => setKc(Math.max(2, Math.min(KNY, kStar)))}>Corte óptimo</Button>
+          <Select label={en ? "Original profile" : "Perfil original"} value={preset} options={en ? PRESETS.map((v) => ({ ...v, label: ({ steps: 'Two steps', spikes: 'Narrow and wide peaks', comb: 'Comb (high frequency)', noise: 'Smooth noise', delta: 'Almost a delta' } as const)[v.value] })) : PRESETS} onChange={setPreset} />
+          <Slider label={en ? "Diffusion time $T$" : "Tiempo de difusión $T$"} value={T} min={0.01} max={0.3} step={0.005} onChange={setT} format={(v) => num(v, 3)} color={ROLE.u} />
+          <Slider label={en ? "Measurement noise $\\varepsilon = 10^x$" : "Ruido de medida $\\varepsilon = 10^x$"} value={lg} min={-15} max={-2} step={0.1} onChange={setLg} format={(v) => sci(10 ** v, 0)} color={ROLE.v} />
+          <Slider label={en ? "Cutoff frequency $K$" : "Frecuencia de corte $K$"} value={kc} min={2} max={KNY} step={0.1} onChange={setKc} format={(v) => (v >= KNY - 0.5 ? (en ? 'no cutoff' : 'sin corte') : num(v, 1))} color={ROLE.e2} />
+          <Button onClick={() => setKc(Math.max(2, Math.min(KNY, kStar)))}>{en ? 'Optimal cutoff' : 'Corte óptimo'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label={'Amplificación máxima $e^{K^2 T}$'} value={ampText(noCut ? KNY : kc, T)} />
-          <Readout label={'Nivel de ruido por modo'} value={sci(noiseRms, 1)} />
-          <Readout label={'Corte óptimo $k_*$ (señal = ruido)'} value={num(kStar, 1)} color={ROLE.e2} />
-          <Readout label={'Error relativo $\\lVert u_{\\text{rec}} - u_0\\rVert / \\lVert u_0\\rVert$'} value={err > 1e4 ? sci(err, 0) : num(err, 4)} emphasis />
+          <Readout label={(en ? 'Maximum amplification $e^{K^2 T}$' : 'Amplificación máxima $e^{K^2 T}$')} value={ampText(noCut ? KNY : kc, T)} />
+          <Readout label={(en ? 'Noise level per mode' : 'Nivel de ruido por modo')} value={sci(noiseRms, 1)} />
+          <Readout label={(en ? 'Optimal cutoff $k_*$ (signal = noise)' : 'Corte óptimo $k_*$ (señal = ruido)')} value={num(kStar, 1)} color={ROLE.e2} />
+          <Readout label={(en ? 'Relative error $\\lVert u_{\\text{rec}} - u_0\\rVert / \\lVert u_0\\rVert$' : 'Error relativo $\\lVert u_{\\text{rec}} - u_0\\rVert / \\lVert u_0\\rVert$')} value={err > 1e4 ? sci(err, 0) : num(err, 4)} emphasis />
           <Callout tone={err > 0.5 ? 'warn' : 'good'}>
             <RichText text={note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-8, 8]} y={[-0.3, yTop]} equal={false} height={220} xStep={2} yStep={0.5} xLabel="x" yLabel="u" margin={{ left: 44, bottom: 34, right: 12, top: 8 }} ariaLabel="Perfil original, difundido y reconstruido">
+      <Plot x={[-8, 8]} y={[-0.3, yTop]} equal={false} height={220} xStep={2} yStep={0.5} xLabel="x" yLabel="u" margin={{ left: 44, bottom: 34, right: 12, top: 8 }} ariaLabel={en ? "Original, diffused and reconstructed profile" : "Perfil original, difundido y reconstruido"}>
         <Curve points={pts(u0)} color="var(--ink-3)" width={1.6} dashed />
         <Curve points={pts(uObs)} color={ROLE.u} width={2.4} />
         <Curve points={pts(rec)} color={ROLE.v} width={err > 0.5 ? 0.8 : 2.2} opacity={err > 0.5 ? 0.4 : 1} />
-        {recMax > yTop * 1.6 && <PlotText at={[0, yTop - 0.12]} style={{ fill: 'var(--viz-8)' }}>{`reconstrucción fuera de escala (máx. ${sci(recMax, 0)})`}</PlotText>}
+        {recMax > yTop * 1.6 && <PlotText at={[0, yTop - 0.12]} style={{ fill: 'var(--viz-8)' }}>{`${en ? 'reconstruction off scale (max.' : 'reconstrucción fuera de escala (máx.'} ${sci(recMax, 0)})`}</PlotText>}
       </Plot>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
             { label: '$u_0$ original', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'medido: $u(\\cdot, T)$ con ruido', color: ROLE.u, kind: 'line' },
-            { label: 'reconstrucción hacia atrás', color: ROLE.v, kind: 'line' },
+            { label: en ? 'measured: $u(\\cdot, T)$ with noise' : 'medido: $u(\\cdot, T)$ con ruido', color: ROLE.u, kind: 'line' },
+            { label: en ? 'backward reconstruction' : 'reconstrucción hacia atrás', color: ROLE.v, kind: 'line' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <LineChart
           series={series}
-          x={{ label: 'número de onda k', domain: [0, KNY] }}
-          y={{ label: 'amplitud', log: true, domain: [1e-16, 1e10] }}
+          x={{ label: en ? 'wavenumber k' : 'número de onda k', domain: [0, KNY] }}
+          y={{ label: en ? 'amplitude' : 'amplitud', log: true, domain: [1e-16, 1e10] }}
           height={220}
           marker={noCut ? undefined : kc}
           endDots={false}

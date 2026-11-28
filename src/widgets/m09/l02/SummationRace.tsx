@@ -21,6 +21,7 @@ const DIST_LABEL: Record<Dist, string> = {
   asc: 'de menor a mayor',
   big: 'un 1 y muchos diminutos',
 };
+const EN_DIST: Record<Dist, string> = { unif: 'uniform in [0, 1)', alt: 'alternating signs', desc: 'largest to smallest', asc: 'smallest to largest', big: 'one 1 and many tiny values' };
 const N = 1_000_000;
 const CHECKS = Array.from({ length: 21 }, (_, j) => Math.round(10 ** (1 + 0.25 * j)));
 const U = 2 ** -24;
@@ -133,7 +134,7 @@ function BitRow({ label, value, hi, lo, cell, ch, color, cut, y, lw }: { label: 
   );
 }
 
-function KahanZoom({ step, narrow }: { step: Step; narrow: boolean }) {
+function KahanZoom({ step, narrow, english }: { step: Step; narrow: boolean; english: boolean }) {
   const [ref, width] = useWidth<HTMLDivElement>(640, 260);
   const negC = -step.c;
   const vals = [step.s, step.y, step.t, negC].filter((v) => v !== 0);
@@ -147,10 +148,10 @@ function KahanZoom({ step, narrow }: { step: Step; narrow: boolean }) {
   const rowH = ch + 5;
   const H = 4 * rowH;
   const xCut = lw + (hi - cut + 1) * cell;
-  const labels = narrow ? ['s', 'y', 't', '−c'] : ['s (acumulada)', 'y = xₙ − c', 't = fl(s + y)', '−c (recuperado)'];
+  const labels = narrow ? ['s', 'y', 't', '−c'] : [english ? 's (accumulated)' : 's (acumulada)', 'y = xₙ − c', 't = fl(s + y)', english ? '−c (recovered)' : '−c (recuperado)'];
   return (
     <div ref={ref} style={{ minWidth: 0 }}>
-      <svg viewBox={`0 0 ${r2(width)} ${r2(H)}`} width="100%" height={r2(H)} style={{ display: 'block' }} role="img" aria-label="Bits del último paso de la suma de Kahan">
+      <svg viewBox={`0 0 ${r2(width)} ${r2(H)}`} width="100%" height={r2(H)} style={{ display: 'block' }} role="img" aria-label={english ? 'Bits of the final Kahan summation step' : 'Bits del último paso de la suma de Kahan'}>
         {cut > lo && <rect x={r2(xCut)} y={0} width={r2(Math.max(0, (cut - lo) * cell))} height={r2(H)} fill="var(--viz-8)" opacity={0.07} />}
         <BitRow label={labels[0]} value={step.s} hi={hi} lo={lo} cell={cell} ch={ch} color="var(--ink-2)" cut={cut} y={0} lw={lw} />
         <BitRow label={labels[1]} value={step.y} hi={hi} lo={lo} cell={cell} ch={ch} color={C_PAIR} cut={cut} y={rowH} lw={lw} />
@@ -158,14 +159,15 @@ function KahanZoom({ step, narrow }: { step: Step; narrow: boolean }) {
         <BitRow label={labels[3]} value={negC} hi={hi} lo={lo} cell={cell} ch={ch} color={C_KAHAN} cut={cut} y={3 * rowH} lw={lw} />
       </svg>
       <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginTop: '0.3rem' }}>
-        {narrow ? 's: suma acumulada; y = xₙ − c; t = fl(s + y); −c: lo recuperado. ' : ''}
-        La zona sombreada está por debajo del último bit de t: lo que cae ahí se pierde en t y reaparece en −c.
+        {narrow ? (english ? 's: accumulated sum; y = xₙ − c; t = fl(s + y); −c: recovered bits. ' : 's: suma acumulada; y = xₙ − c; t = fl(s + y); −c: lo recuperado. ') : ''}
+        {english ? 'The shaded region is below the last bit of t: what falls there is lost in t and reappears in −c.' : 'La zona sombreada está por debajo del último bit de t: lo que cae ahí se pierde en t y reaparece en −c.'}
       </div>
     </div>
   );
 }
 
-export default function SummationRace() {
+export default function SummationRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [dist, setDist] = useState<Dist>('unif');
   const [rows, setRows] = useState<Row[] | null>(null);
   const stepper = useStepper(CHECKS.length, { interval: 450, startAtEnd: true });
@@ -185,14 +187,14 @@ export default function SummationRace() {
     const pts = (f: (r: Row) => number) => upto.map((r) => [r.n, Math.max(f(r), FLOOR)] as [number, number]);
     const bound = (f: (n: number) => number) => CHECKS.map((n) => [n, Math.min(f(n), 1)] as [number, number]);
     return [
-      { name: 'recursiva', points: pts((r) => relErr(r.rec, r)), color: C_REC },
-      { name: 'por pares', points: pts((r) => relErr(r.pair, r)), color: C_PAIR },
+      { name: english ? 'recursive' : 'recursiva', points: pts((r) => relErr(r.rec, r)), color: C_REC },
+      { name: english ? 'pairwise' : 'por pares', points: pts((r) => relErr(r.pair, r)), color: C_PAIR },
       { name: 'Kahan', points: pts((r) => relErr(r.kahan, r)), color: C_KAHAN },
-      { name: 'cota γₙ₋₁', points: bound((n) => gamma(n - 1)), color: C_REC, dashed: true },
-      { name: 'cota γ⌈log₂ n⌉', points: bound((n) => gamma(Math.ceil(Math.log2(n)))), color: C_PAIR, dashed: true },
-      { name: 'cota 2u', points: bound(() => 2 * U), color: C_KAHAN, dashed: true },
+      { name: english ? 'bound γₙ₋₁' : 'cota γₙ₋₁', points: bound((n) => gamma(n - 1)), color: C_REC, dashed: true },
+      { name: english ? 'bound γ⌈log₂ n⌉' : 'cota γ⌈log₂ n⌉', points: bound((n) => gamma(Math.ceil(Math.log2(n)))), color: C_PAIR, dashed: true },
+      { name: english ? 'bound 2u' : 'cota 2u', points: bound(() => 2 * U), color: C_KAHAN, dashed: true },
     ];
-  }, [rows, j]);
+  }, [rows, j, english]);
 
   const row = rows?.[j];
   const status = (() => {
@@ -200,39 +202,40 @@ export default function SummationRace() {
     const er = relErr(row.rec, row);
     const ek = relErr(row.kahan, row);
     if (dist === 'big' && row.n >= 100)
-      return { tone: 'warn' as const, text: `Estancamiento: cada sumando es menor que media separación de float32 en 1, así que $\\operatorname{fl}(s + x_i) = s$ y la suma recursiva se queda en ${sci(row.rec, 6)}. Kahan guarda en $c$ lo que se pierde.` };
-    if (er > 100 * ek && ek > 0) return { tone: 'info' as const, text: `Con $n = ${row.n.toLocaleString('es-ES')}$ la suma recursiva tiene ${Math.round(er / ek)} veces el error de Kahan.` };
+      return { tone: 'warn' as const, text: english ? `Stagnation: each addend is less than half a float32 spacing at 1, so $\\operatorname{fl}(s + x_i) = s$ and the recursive sum stays at ${sci(row.rec, 6)}. Kahan stores what is lost in $c$.` : `Estancamiento: cada sumando es menor que media separación de float32 en 1, así que $\\operatorname{fl}(s + x_i) = s$ y la suma recursiva se queda en ${sci(row.rec, 6)}. Kahan guarda en $c$ lo que se pierde.` };
+    if (er > 100 * ek && ek > 0) return { tone: 'info' as const, text: english ? `With $n = ${row.n.toLocaleString('en-US')}$ recursive summation has ${Math.round(er / ek)} times Kahan's error.` : `Con $n = ${row.n.toLocaleString('es-ES')}$ la suma recursiva tiene ${Math.round(er / ek)} veces el error de Kahan.` };
     return null;
   })();
 
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setDist('unif');
         stepper.setPlaying(false);
         stepper.setStep(CHECKS.length - 1);
       }}
-      hint="Pulsa reproducir para ver crecer n. Cambia los datos: ¿qué algoritmo nota el orden y cuál no? Debajo, el último paso de Kahan en bits."
+      hint={english ? 'Press play to see n grow. Change the data: which algorithm is affected by order? Below is the last Kahan step in bits.' : 'Pulsa reproducir para ver crecer n. Cambia los datos: ¿qué algoritmo nota el orden y cuál no? Debajo, el último paso de Kahan en bits.'}
       controls={
         <>
           <Select<Dist>
-            label="Datos (float32)"
+            label={english ? 'Data (float32)' : 'Datos (float32)'}
             value={dist}
-            options={(Object.keys(DIST_LABEL) as Dist[]).map((d) => ({ value: d, label: DIST_LABEL[d] }))}
+            options={(Object.keys(DIST_LABEL) as Dist[]).map((d) => ({ value: d, label: english ? EN_DIST[d] : DIST_LABEL[d] }))}
             onChange={(d) => setDist(d)}
           />
-          <Player stepper={stepper} label={(s) => `n = ${CHECKS[s].toLocaleString('es-ES')}`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `n = ${CHECKS[s].toLocaleString(english ? 'en-US' : 'es-ES')}`} />
         </>
       }
       readouts={
         row ? (
           <>
-            <Readout label="$n$ sumandos" value={row.n.toLocaleString('es-ES')} />
-            <Readout label="Suma exacta" value={sci(row.exact, 8)} />
-            <Readout label="Error relativo, recursiva" value={sci(relErr(row.rec, row), 1)} color={C_REC} emphasis />
-            <Readout label="Error relativo, por pares" value={sci(relErr(row.pair, row), 1)} color={C_PAIR} />
-            <Readout label="Error relativo, Kahan" value={sci(relErr(row.kahan, row), 1)} color={C_KAHAN} />
+            <Readout label={english ? '$n$ addends' : '$n$ sumandos'} value={row.n.toLocaleString(english ? 'en-US' : 'es-ES')} />
+            <Readout label={english ? 'Exact sum' : 'Suma exacta'} value={sci(row.exact, 8)} />
+            <Readout label={english ? 'Relative error, recursive' : 'Error relativo, recursiva'} value={sci(relErr(row.rec, row), 1)} color={C_REC} emphasis />
+            <Readout label={english ? 'Relative error, pairwise' : 'Error relativo, por pares'} value={sci(relErr(row.pair, row), 1)} color={C_PAIR} />
+            <Readout label={english ? 'Relative error, Kahan' : 'Error relativo, Kahan'} value={sci(relErr(row.kahan, row), 1)} color={C_KAHAN} />
             {status && (
               <Callout tone={status.tone}>
                 <RichText text={status.text} />
@@ -240,7 +243,7 @@ export default function SummationRace() {
             )}
           </>
         ) : (
-          <Readout label="Estado" value="sumando 10⁶ valores…" />
+          <Readout label={english ? 'Status' : 'Estado'} value={english ? 'summing 10⁶ values…' : 'sumando 10⁶ valores…'} />
         )
       }
     >
@@ -249,21 +252,21 @@ export default function SummationRace() {
           height={narrow ? 260 : 320}
           marker={row ? row.n : undefined}
           endDots={false}
-          series={series.length ? series : [{ name: 'calculando', points: [[10, FLOOR]] }]}
-          x={{ label: 'n (número de sumandos)', log: true, domain: [10, N] }}
+          series={series.length ? series : [{ name: english ? 'calculating' : 'calculando', points: [[10, FLOOR]] }]}
+          x={{ label: english ? 'n (number of addends)' : 'n (número de sumandos)', log: true, domain: [10, N] }}
           y={{ label: '|ŝ − s| / Σ|xᵢ|', log: true, domain: [FLOOR, 1] }}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.25rem 0.2rem' }}>
-        <RichText text="Zoom: el último paso de Kahan, bit a bit (cada casilla es una potencia de 2; las llenas valen 1)" />
+        <RichText text={english ? 'Zoom: the last Kahan step, bit by bit (each box is a power of 2; filled boxes are 1)' : 'Zoom: el último paso de Kahan, bit a bit (cada casilla es una potencia de 2; las llenas valen 1)'} />
       </div>
-      {row ? <KahanZoom step={row.step} narrow={narrow} /> : <div style={{ height: 90 }} />}
+      {row ? <KahanZoom step={row.step} narrow={narrow} english={english} /> : <div style={{ height: 90 }} />}
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'medido', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'cota de peor caso (mismo color)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'error 0 se dibuja en $10^{-12}$', color: 'var(--ink-3)', kind: 'dot' },
+            { label: english ? 'measured' : 'medido', color: 'var(--ink-2)', kind: 'line' },
+            { label: english ? 'worst-case bound (same color)' : 'cota de peor caso (mismo color)', color: 'var(--ink-2)', kind: 'dash' },
+            { label: english ? 'zero error is drawn at $10^{-12}$' : 'error 0 se dibuja en $10^{-12}$', color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />
       </div>

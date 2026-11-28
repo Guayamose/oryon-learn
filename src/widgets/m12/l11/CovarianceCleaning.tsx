@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, num, rng, symEig, covariance, logScaleOf, scaleOf, logTicks, panelTitle, TXT, SvgText, type Rng } from './lib';
@@ -174,7 +175,8 @@ function evaluate(m: Model, X: Float64Array, n: number, wantEig: boolean): Resul
 
 type Agg = { g: number; muestral: number; recorte: number; lw: number; ins: number; shrink: number; kept: number };
 
-export default function CovarianceCleaning() {
+export default function CovarianceCleaning({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const model = useMemo(makeModel, []);
@@ -246,35 +248,35 @@ export default function CovarianceCleaning() {
 
   const COL = { muestral: 'var(--viz-8)', recorte: 'var(--viz-3)', lw: 'var(--viz-7)' };
   const best = cur ? (['muestral', 'recorte', 'lw'] as const).reduce((a, b) => (cur[a] < cur[b] ? a : b)) : null;
-  const NAME = { muestral: 'la muestral', recorte: 'el recorte', lw: 'Ledoit-Wolf' };
+  const NAME = { muestral: (en ? "sample covariance" : 'la muestral'), recorte: (en ? "clipping" : 'el recorte'), lw: 'Ledoit-Wolf' };
   const g = D / n;
-  let msg = 'Calculando la rejilla…';
+  let msg = (en ? "Computing the grid…" : 'Calculando la rejilla…');
   let tone: 'info' | 'good' | 'warn' = 'info';
   if (cur) {
     if (g > 0.4) {
-      msg = `Con $\\gamma = ${num(g, 2)}$ la cartera muestral cree tener un riesgo de ${num(cur.ins, 2)} veces el óptimo y en realidad tiene ${num(cur.muestral, 2)} (la teoría da $1-\\gamma = ${num(1 - g, 2)}$ y $1/(1-\\gamma) = ${num(1 / (1 - g), 2)}$). Limpiar la reduce a ${num(Math.min(cur.recorte, cur.lw), 2)}.`;
+      msg = (en ? `At $\\gamma = ${num(g, 2)}$, the sample-covariance portfolio predicts ${num(cur.ins, 2)} times optimal risk, while true risk is ${num(cur.muestral, 2)} times optimal. Theory gives $1-\\gamma = ${num(1 - g, 2)}$ and $1/(1-\\gamma) = ${num(1 / (1 - g), 2)}$. Cleaning lowers the ratio to ${num(Math.min(cur.recorte, cur.lw), 2)}.` : `Con $\\gamma = ${num(g, 2)}$ la cartera muestral cree tener un riesgo de ${num(cur.ins, 2)} veces el óptimo y en realidad tiene ${num(cur.muestral, 2)} (la teoría da $1-\\gamma = ${num(1 - g, 2)}$ y $1/(1-\\gamma) = ${num(1 / (1 - g), 2)}$). Limpiar la reduce a ${num(Math.min(cur.recorte, cur.lw), 2)}.`);
       tone = 'warn';
     } else if (best === 'muestral') {
-      msg = `Con $\\gamma = ${num(g, 2)}$ hay datos de sobra y la muestral ya es la mejor (${num(cur.muestral, 3)}); el recorte se queda en ${num(cur.recorte, 3)} porque aplana las varianzas idiosincrásicas, que aquí son señal.`;
+      msg = (en ? `At $\\gamma = ${num(g, 2)}$, there are enough observations for sample covariance to win (${num(cur.muestral, 3)}). Clipping remains at ${num(cur.recorte, 3)} because it flattens idiosyncratic variances that carry signal here.` : `Con $\\gamma = ${num(g, 2)}$ hay datos de sobra y la muestral ya es la mejor (${num(cur.muestral, 3)}); el recorte se queda en ${num(cur.recorte, 3)} porque aplana las varianzas idiosincrásicas, que aquí son señal.`);
     } else {
-      msg = `Con $\\gamma = ${num(g, 2)}$, el mejor es ${NAME[best as 'recorte' | 'lw']}: ${num(cur[best as 'recorte' | 'lw'], 3)} frente a ${num(cur.muestral, 3)} de la muestral. Fíjate en cómo el recorte se estanca hacia la derecha.`;
+      msg = (en ? `At $\\gamma = ${num(g, 2)}$, ${NAME[best as "recorte" | "lw"]} wins with ${num(cur[best as "recorte" | "lw"], 3)} versus ${num(cur.muestral, 3)} for sample covariance. Notice that clipping plateaus toward the right.` : `Con $\\gamma = ${num(g, 2)}$, el mejor es ${NAME[best as 'recorte' | 'lw']}: ${num(cur[best as 'recorte' | 'lw'], 3)} frente a ${num(cur.muestral, 3)} de la muestral. Fíjate en cómo el recorte se estanca hacia la derecha.`);
       tone = 'good';
     }
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => setIdx(INIT_I)}
-      hint="Lleva $n$ hacia 110 (γ cerca de 1) y luego hacia 1000. ¿Qué estimador gana en cada extremo, y por qué el recorte deja de mejorar?"
-      controls={<Slider label="Observaciones $n$ (con $d = 100$)" value={idx} min={0} max={NS.length - 1} step={1} onChange={setIdx} format={(v) => `${NS[v]}  (γ = ${num(D / NS[v], 2)})`} />}
+      hint={en ? "Move $n$ close to 110, where γ is near 1, then toward 1000. Compare which estimator wins at each end and why clipping stops improving." : "Lleva $n$ hacia 110 (γ cerca de 1) y luego hacia 1000. ¿Qué estimador gana en cada extremo, y por qué el recorte deja de mejorar?"}
+      controls={<Slider label={en ? "Observations $n$ (with $d = 100$)" : "Observaciones $n$ (con $d = 100$)"} value={idx} min={0} max={NS.length - 1} step={1} onChange={setIdx} format={(v) => `${NS[v]}  (γ = ${num(D / NS[v], 2)})`} />}
       readouts={
         <>
-          <Readout label="Riesgo real / óptimo: muestral" value={cur ? num(cur.muestral, 3) : '…'} color={COL.muestral} emphasis />
-          <Readout label="Recorte" value={cur ? num(cur.recorte, 3) : '…'} color={COL.recorte} emphasis />
+          <Readout label={en ? "Sample covariance: true risk / optimum" : "Riesgo real / óptimo: muestral"} value={cur ? num(cur.muestral, 3) : '…'} color={COL.muestral} emphasis />
+          <Readout label={en ? "Clipping" : "Recorte"} value={cur ? num(cur.recorte, 3) : '…'} color={COL.recorte} emphasis />
           <Readout label="Ledoit-Wolf" value={cur ? num(cur.lw, 3) : '…'} color={COL.lw} emphasis />
-          <Readout label="Riesgo previsto de la muestral" value={cur ? num(cur.ins, 3) : '…'} />
-          <Readout label="Autovalores fuera del bulk (media)" value={cur ? num(cur.kept, 1) : '…'} />
-          <Readout label="Contracción $\rho$ de Ledoit-Wolf" value={cur ? num(cur.shrink, 3) : '…'} />
+          <Readout label={en ? "Predicted risk from sample covariance" : "Riesgo previsto de la muestral"} value={cur ? num(cur.ins, 3) : '…'} />
+          <Readout label={en ? "Eigenvalues outside the bulk (mean)" : "Autovalores fuera del bulk (media)"} value={cur ? num(cur.kept, 1) : '…'} />
+          <Readout label={en ? "Ledoit–Wolf shrinkage $\\rho$" : "Contracción $\\rho$ de Ledoit-Wolf"} value={cur ? num(cur.shrink, 3) : '…'} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -284,9 +286,9 @@ export default function CovarianceCleaning() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${Wa}fr) minmax(0, ${Wb}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Riesgo de la cartera de mínima varianza / óptimo (media de ${REPS} muestras)`} />
+            <RichText text={(en ? `Minimum-variance portfolio risk / optimum (mean over ${REPS} samples)` : `Riesgo de la cartera de mínima varianza / óptimo (media de ${REPS} muestras)`)} />
           </div>
-          <svg viewBox={`0 0 ${Wa} ${H}`} width={Wa} height={H} role="img" aria-label="Riesgo fuera de muestra frente a gamma" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wa} ${H}`} width={Wa} height={H} role="img" aria-label={en ? "Out-of-sample risk versus gamma" : "Riesgo fuera de muestra frente a gamma"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {logTicks(0.08, 16)
                 .filter((t) => [0.1, 0.2, 0.5, 1, 2, 5, 10].includes(t.v))
@@ -327,9 +329,9 @@ export default function CovarianceCleaning() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Autovalores ordenados (una muestra con $n = ${n}$)`} />
+            <RichText text={(en ? `Sorted eigenvalues (one sample with $n = ${n}$)` : `Autovalores ordenados (una muestra con $n = ${n}$)`)} />
           </div>
-          <svg viewBox={`0 0 ${Wb} ${H}`} width={Wb} height={H} role="img" aria-label="Espectros de las covarianzas verdadera, muestral y limpiadas" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wb} ${H}`} width={Wb} height={H} role="img" aria-label={en ? "Spectra of true, sample and cleaned covariance matrices" : "Espectros de las covarianzas verdadera, muestral y limpiadas"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {logTicks(elo, ehi, true)
                 .map((t) => (
@@ -346,7 +348,7 @@ export default function CovarianceCleaning() {
                 </text>
               ))}
               <text x={(mg.l + Wb - mg.r) / 2} y={H - 3} textAnchor="middle" style={{ ...TXT, fill: 'var(--ink-2)' }}>
-                índice del autovalor
+                {en ? 'eigenvalue index' : 'índice del autovalor'}
               </text>
             </g>
             <path d={line(model.trueEig)} fill="none" stroke="var(--ink-2)" strokeWidth={2.5} />
@@ -362,10 +364,10 @@ export default function CovarianceCleaning() {
       </div>
       <Legend
         items={[
-          { label: 'muestral (punteada: riesgo previsto)', color: COL.muestral, kind: 'line' },
-          { label: 'recorte de autovalores', color: COL.recorte, kind: 'line' },
+          { label: (en ? "sample covariance (dotted: predicted risk)" : 'muestral (punteada: riesgo previsto)'), color: COL.muestral, kind: 'line' },
+          { label: (en ? "eigenvalue clipping" : 'recorte de autovalores'), color: COL.recorte, kind: 'line' },
           { label: 'Ledoit-Wolf', color: COL.lw, kind: 'line' },
-          { label: 'teoría para la muestral / covarianza verdadera', color: 'var(--ink-2)', kind: 'line' },
+          { label: (en ? "sample covariance theory / true covariance" : 'teoría para la muestral / covarianza verdadera'), color: 'var(--ink-2)', kind: 'line' },
         ]}
       />
     </Widget>

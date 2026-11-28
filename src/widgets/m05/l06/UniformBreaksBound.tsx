@@ -14,7 +14,8 @@ const R = 3000;
 const NS = [2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 100, 150, 200];
 const LNS = NS.map((n) => Math.log10(n));
 
-export default function UniformBreaksBound() {
+export default function UniformBreaksBound({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [n, setN] = useState(20);
   const [seed, setSeed] = useState(1);
@@ -78,22 +79,22 @@ export default function UniformBreaksBound() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Con $\theta=1$, la «cota» $\theta^2/n$ sale de aplicar la fórmula $1/(nI)$ con $I=E[s^2]=1/\theta^2$. Dos estimadores insesgados la cruzan hacia abajo, uno de ellos por un orden de magnitud: la fórmula no es una cota cuando el soporte depende de $\theta$."
+      hint={en ? 'With $\\theta=1$, the “bound” $\\theta^2/n$ comes from applying $1/(nI)$ with $I=E[s^2]=1/\\theta^2$. Two unbiased estimators cross below it, one by an order of magnitude: the formula is not a bound when support depends on $\\theta$.' : 'Con $\\theta=1$, la «cota» $\\theta^2/n$ sale de aplicar la fórmula $1/(nI)$ con $I=E[s^2]=1/\\theta^2$. Dos estimadores insesgados la cruzan hacia abajo, uno de ellos por un orden de magnitud: la fórmula no es una cota cuando el soporte depende de $\\theta$.'}
       controls={
         <>
-          <Slider label="Tamaño muestral $n$" value={n} min={2} max={200} step={1} onChange={setN} format={(x) => String(x)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda de {R}</Button>
+          <Slider label={en ? 'Sample size $n$' : 'Tamaño muestral $n$'} value={n} min={2} max={200} step={1} onChange={setN} format={(x) => String(x)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another batch of' : 'Otra tanda de'} {R}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="«Cota» ingenua $\theta^2/n$" value={f2(bound(n), 5)} emphasis color="var(--ink-2)" />
-          <Readout label="$\operatorname{Var}(2\bar X)$: simulada | exacta $\theta^2/(3n)$" value={`${f2(sim.vMom, 5)} | ${f2(vMomE(n), 5)}`} color="var(--viz-2)" />
-          <Readout label="$\operatorname{Var}\big(\tfrac{n+1}{n}X_{(n)}\big)$: simulada | exacta $\theta^2/(n(n+2))$" value={`${f2(sim.vCor, 6)} | ${f2(vCorE(n), 6)}`} color="var(--viz-1)" />
-          <Readout label="Varianza del corregido / «cota» (exacto $1/(n+2)$)" value={f2(vCorE(n) / bound(n), 4)} />
+          <Readout label={en ? 'Naive “bound” $\\theta^2/n$' : '«Cota» ingenua $\\theta^2/n$'} value={f2(bound(n), 5)} emphasis color="var(--ink-2)" />
+          <Readout label={en ? '$\\operatorname{Var}(2\\bar X)$: simulated | exact $\\theta^2/(3n)$' : '$\\operatorname{Var}(2\\bar X)$: simulada | exacta $\\theta^2/(3n)$'} value={`${f2(sim.vMom, 5)} | ${f2(vMomE(n), 5)}`} color="var(--viz-2)" />
+          <Readout label={en ? '$\\operatorname{Var}\\big(\\tfrac{n+1}{n}X_{(n)}\\big)$: simulated | exact $\\theta^2/(n(n+2))$' : '$\\operatorname{Var}\\big(\\tfrac{n+1}{n}X_{(n)}\\big)$: simulada | exacta $\\theta^2/(n(n+2))$'} value={`${f2(sim.vCor, 6)} | ${f2(vCorE(n), 6)}`} color="var(--viz-1)" />
+          <Readout label={en ? 'Corrected variance / “bound” (exact $1/(n+2)$)' : 'Varianza del corregido / «cota» (exacto $1/(n+2)$)'} value={f2(vCorE(n) / bound(n), 4)} />
           <Readout label="Score $s=-1/\theta$: $E[s]$ | $\operatorname{Var}(s)$ | $E[s^2]$" value="−1 | 0 | 1" />
         </>
       }
@@ -101,10 +102,10 @@ export default function UniformBreaksBound() {
       <div style={twoCols(narrow, 1.1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Varianza de dos estimadores insesgados de $\theta$ frente a $n$" />
+            <RichText text={en ? 'Variance of two unbiased $\\theta$ estimators versus $n$' : 'Varianza de dos estimadores insesgados de $\\theta$ frente a $n$'} />
           </div>
           <div ref={refL} style={{ minWidth: 0 }}>
-            <Frame width={wL} height={hP} m={mL} sx={sxL} sy={syL} xTicks={xT} yTicks={yT} xLabel="n (escala logarítmica)" yLabel="varianza" ariaLabel="Varianza de estimadores insesgados de la uniforme frente a la cota ingenua">
+            <Frame width={wL} height={hP} m={mL} sx={sxL} sy={syL} xTicks={xT} yTicks={yT} xLabel={en ? 'n (log scale)' : 'n (escala logarítmica)'} yLabel={en ? 'variance' : 'varianza'} ariaLabel={en ? 'Variance of unbiased uniform estimators versus naive bound' : 'Varianza de estimadores insesgados de la uniforme frente a la cota ingenua'}>
               <path d={linePath(LNS, NS.map((k) => Math.log10(bound(k))), sxL, syL)} fill="none" stroke="var(--ink)" strokeWidth={2} strokeDasharray="7 4" />
               <path d={linePath(LNS, NS.map((k) => Math.log10(vMomE(k))), sxL, syL)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} />
               <path d={linePath(LNS, NS.map((k) => Math.log10(vCorE(k))), sxL, syL)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} />
@@ -112,23 +113,23 @@ export default function UniformBreaksBound() {
               <circle cx={sxL(ln)} cy={syL(Math.log10(sim.vMom))} r={4.6} fill="var(--viz-surface)" stroke="var(--viz-2)" strokeWidth={2.2} />
               <circle cx={sxL(ln)} cy={syL(Math.log10(sim.vCor))} r={4.6} fill="var(--viz-surface)" stroke="var(--viz-1)" strokeWidth={2.2} />
               <SvgText x={sxL(Math.log10(32))} y={syL(Math.log10(bound(32))) - 9} anchor="middle" color="var(--ink)" size={10.5}>
-                «cota» θ²/n
+                {en ? '“bound” θ²/n' : '«cota» θ²/n'}
               </SvgText>
               <SvgText x={sxL(Math.log10(48))} y={syL(Math.log10(vMomE(48))) + 18} anchor="end" color="var(--viz-2)" size={10.5}>
-                2X̄: pendiente −1
+                {en ? '2X̄: slope −1' : '2X̄: pendiente −1'}
               </SvgText>
               <SvgText x={sxL(Math.log10(48))} y={syL(Math.log10(vCorE(48))) + 18} anchor="end" color="var(--viz-1)" size={10.5}>
-                máx. corregido: −2
+                {en ? 'corrected max: −2' : 'máx. corregido: −2'}
               </SvgText>
             </Frame>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución muestral con $n=${n}$ y banda $\\pm\\sqrt{\\text{«cota»}}$`} />
+            <RichText text={en ? `Sampling distribution with $n=${n}$ and band $\\pm\\sqrt{\\text{“bound”}}$` : `Distribución muestral con $n=${n}$ y banda $\\pm\\sqrt{\\text{«cota»}}$`} />
           </div>
           <div ref={refR} style={{ minWidth: 0 }}>
-            <Frame width={wR} height={hP} m={mR} sx={sxR} sy={syR} xTicks={linearTicks(lo, hi, 4)} yTicks={[]} xLabel="estimación de θ" ariaLabel="Distribuciones muestrales de los dos estimadores y banda de la cota ingenua">
+            <Frame width={wR} height={hP} m={mR} sx={sxR} sy={syR} xTicks={linearTicks(lo, hi, 4)} yTicks={[]} xLabel={en ? 'estimate of θ' : 'estimación de θ'} ariaLabel={en ? 'Sampling distributions of both estimators and naive bound band' : 'Distribuciones muestrales de los dos estimadores y banda de la cota ingenua'}>
               <rect x={sxR(Math.max(lo, 1 - sdB))} width={Math.max(0, sxR(Math.min(hi, 1 + sdB)) - sxR(Math.max(lo, 1 - sdB)))} y={mR.t} height={hP - mR.t - mR.b} fill="var(--ink-2)" fillOpacity={0.1} />
               <path d={stepPath(dM.dens, lo, dM.bw, sxR, syR)} fill="none" stroke="var(--viz-2)" strokeWidth={2.2} strokeLinejoin="round" />
               <path d={stepPath(dC.dens, lo, dC.bw, sxR, syR)} fill="none" stroke="var(--viz-1)" strokeWidth={2.4} strokeLinejoin="round" />
@@ -141,10 +142,10 @@ export default function UniformBreaksBound() {
         <Legend
           items={[
             { label: '$2\\bar X$', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'máximo corregido', color: 'var(--viz-1)', kind: 'line' },
-            { label: '«cota» ingenua $\\theta^2/n$', color: 'var(--ink)', kind: 'dash' },
-            { label: 'banda $\\pm$ raíz de la «cota»', color: 'var(--ink-2)', kind: 'area' },
-            { label: '$\\theta$ verdadero', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'corrected maximum' : 'máximo corregido', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? 'naive “bound” $\\theta^2/n$' : '«cota» ingenua $\\theta^2/n$', color: 'var(--ink)', kind: 'dash' },
+            { label: en ? 'band $\\pm$ square root of “bound”' : 'banda $\\pm$ raíz de la «cota»', color: 'var(--ink-2)', kind: 'area' },
+            { label: en ? 'true $\\theta$' : '$\\theta$ verdadero', color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

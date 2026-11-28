@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Legend, Plot, Curve, num, useNarrow, useThemeTokens, type Vec2 } from '@/widgets/kit';
 import { Scene3D, Surface } from '@/widgets/kit/Scene3D';
+import type { Locale } from '@/lib/i18n';
 
 /** Superpone una SSVI sin arbitraje y la volatilidad local analítica que induce. */
-export default function LocalSurface() {
+export default function LocalSurface({ locale = 'es' }: { locale?: Locale }) {
+  const english=locale==='en';
   const [rho,setRho]=useState(-.5); const tokens=useThemeTokens(); const narrow=useNarrow();
   const compute=useMemo(()=> (k:number,T:number) => {
     const theta=.04*T, phi=2/(1+theta), dphi=-2/(1+theta)**2, z=phi*k;
@@ -21,17 +23,17 @@ export default function LocalSurface() {
     const h=.0001,p=compute(h,.1),m=compute(-h,.1);
     return {iv,loc,ivSlope:(p.iv-m.iv)/(2*h),localSlope:(p.local-m.local)/(2*h)};
   },[compute]);
-  return <Widget layout="bottom" hint="Gira la escena y cambia ρ. El corte inferior usa T = 0.1: cerca de k = 0 compara las pendientes medidas, no solo alturas." onReset={()=>setRho(-.5)}
-    controls={<Slider label="Asimetría ρ" min={-.8} max={.8} step={.05} value={rho} onChange={setRho} format={v=>num(v,2)}/>}
-    readouts={<><Readout label="Pendiente implícita ATM" value={num(lines.ivSlope,4)}/><Readout label="Pendiente local ATM" value={num(lines.localSlope,4)}/></>}>
-    <Legend items={[{label:'Implícita',color:'var(--viz-1)',kind:'line'},{label:'Local',color:'var(--viz-8)',kind:'line'}]}/>
-    <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',padding:'0.4rem'}}>Escena: x = 4k, y = (T − 0.55)/0.225, altura = 5 × volatilidad.</div>
-    <Scene3D height={narrow?300:380} extent={2} camera={narrow?[6,-8,6]:[6,-8,5]} axisLabels={false} ariaLabel="Superficies de volatilidad implícita y local">
+  return <Widget layout="bottom" hint={english?'Rotate the scene and change ρ. The lower slice uses T = 0.1: near k = 0 compare measured slopes, not only heights.':'Gira la escena y cambia ρ. El corte inferior usa T = 0.1: cerca de k = 0 compara las pendientes medidas, no solo alturas.'} onReset={()=>setRho(-.5)}
+    controls={<Slider label={english?'Skew ρ':'Asimetría ρ'} min={-.8} max={.8} step={.05} value={rho} onChange={setRho} format={v=>num(v,2)}/>}
+    readouts={<><Readout label={english?'ATM implied slope':'Pendiente implícita ATM'} value={num(lines.ivSlope,4)}/><Readout label={english?'ATM local slope':'Pendiente local ATM'} value={num(lines.localSlope,4)}/></>}>
+    <Legend items={[{label:english?'Implied':'Implícita',color:'var(--viz-1)',kind:'line'},{label:'Local',color:'var(--viz-8)',kind:'line'}]}/>
+    <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',padding:'0.4rem'}}>{english?'Scene: x = 4k, y = (T − 0.55)/0.225, height = 5 × volatility.':'Escena: x = 4k, y = (T − 0.55)/0.225, altura = 5 × volatilidad.'}</div>
+    <Scene3D height={narrow?300:380} extent={2} camera={narrow?[6,-8,6]:[6,-8,5]} axisLabels={false} ariaLabel={english?'Implied and local volatility surfaces':'Superficies de volatilidad implícita y local'}>
       <Surface f={implied} x={[-2,2]} y={[-2,2]} resolution={36} colors={[tokens.viz[0],tokens.viz[0]]} opacity={.62}/>
       <Surface f={local} x={[-2,2]} y={[-2,2]} resolution={36} colors={[tokens.viz[7],tokens.viz[7]]} wireframe/>
     </Scene3D>
-    <strong>Corte para T = 0.1</strong>
-    <Plot x={[-.5,.5]} y={[.08,.36]} equal={false} height={210} xLabel="k" yLabel="volatilidad" ariaLabel="Corte de volatilidad local e implícita">
+    <strong>{english?'Slice for T = 0.1':'Corte para T = 0.1'}</strong>
+    <Plot x={[-.5,.5]} y={[.08,.36]} equal={false} height={210} xLabel="k" yLabel={english?'volatility':'volatilidad'} ariaLabel={english?'Local and implied volatility slice':'Corte de volatilidad local e implícita'}>
       <Curve points={lines.iv} color="var(--viz-1)"/><Curve points={lines.loc} color="var(--viz-8)"/>
     </Plot>
   </Widget>;

@@ -32,9 +32,12 @@ const TICKS = [0, 3, 6, 9, 12, 15, 18];
 const sup = (e: number) => (e === 0 ? '1' : `10${String(e).replace(/\d/g, (d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[+d])}`);
 
 /** n en texto: entero si es pequeño, científica si no. */
-const nText = (x: number, capped: boolean) => (capped ? `más de 10${String(X_MAX).replace(/\d/g, (d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[+d])}` : x < 5 ? String(Math.floor(10 ** x + 1e-9)) : sciFromLog10(x, 1));
+const nText = (x: number, capped: boolean, english: boolean) => (capped ? `${english ? 'over' : 'más de'} 10${String(X_MAX).replace(/\d/g, (d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[+d])}` : x < 5 ? String(Math.floor(10 ** x + 1e-9)) : sciFromLog10(x, 1));
 
-export default function GrowthRace() {
+export default function GrowthRace({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const budgetLabels = { sec: '1 second', day: '1 day', year: '1 year' };
+  const growthLabels: Record<GrowthKey, string> = { log: 'logarithmic', lin: 'linear', nlogn: 'near-linear', quad: 'quadratic', exp: 'exponential', fact: 'factorial' };
   const [budget, setBudget] = useState<BudgetKey>('day');
   const [speed, setSpeed] = useState(9); // log10 de operaciones por segundo
   const [on, setOn] = useState<Record<GrowthKey, boolean>>({ log: true, lin: true, nlogn: true, quad: true, exp: true, fact: true });
@@ -102,17 +105,17 @@ export default function GrowthRace() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Cada pista es el tamaño de entrada $n$ en escala logarítmica. Prueba «Máquina ×1000»: compara cuánto avanza $n^2$ y cuánto $2^n$."
+      hint={english ? 'Each track shows input size $n$ on a logarithmic scale. Try “Machine ×1000” and compare how far $n^2$ and $2^n$ advance.' : 'Cada pista es el tamaño de entrada $n$ en escala logarítmica. Prueba «Máquina ×1000»: compara cuánto avanza $n^2$ y cuánto $2^n$.'}
       controls={
         <>
-          <Segmented<BudgetKey> label="Presupuesto de tiempo" value={budget} onChange={setBudget} options={(Object.keys(BUDGETS) as BudgetKey[]).map((k) => ({ value: k, label: BUDGETS[k].label }))} />
-          <Slider label="Velocidad (operaciones por segundo)" value={speed} min={6} max={12} step={0.1} onChange={setSpeed} format={(v) => `10^${v.toFixed(1)}`} />
-          <ControlGroup title="Constante multiplicativa">
-            <Select<GrowthKey> label="Función" value={pick} onChange={setPick} options={GROWTH.map((g) => ({ value: g.key, label: g.name }))} />
-            <Slider label="Operaciones por paso" value={cexp[pick]} min={0} max={4} step={0.05} onChange={(v) => setCexp({ ...cexp, [pick]: v })} format={(v) => `×${v < 1 ? (10 ** v).toFixed(1) : Math.round(10 ** v)}`} color={COLOR[pick]} />
+          <Segmented<BudgetKey> label={english ? 'Time budget' : 'Presupuesto de tiempo'} value={budget} onChange={setBudget} options={(Object.keys(BUDGETS) as BudgetKey[]).map((k) => ({ value: k, label: english ? budgetLabels[k] : BUDGETS[k].label }))} />
+          <Slider label={english ? 'Speed (operations per second)' : 'Velocidad (operaciones por segundo)'} value={speed} min={6} max={12} step={0.1} onChange={setSpeed} format={(v) => `10^${v.toFixed(1)}`} />
+          <ControlGroup title={english ? 'Multiplicative constant' : 'Constante multiplicativa'}>
+            <Select<GrowthKey> label={english ? 'Function' : 'Función'} value={pick} onChange={setPick} options={GROWTH.map((g) => ({ value: g.key, label: english ? growthLabels[g.key] : g.name }))} />
+            <Slider label={english ? 'Operations per step' : 'Operaciones por paso'} value={cexp[pick]} min={0} max={4} step={0.05} onChange={(v) => setCexp({ ...cexp, [pick]: v })} format={(v) => `×${v < 1 ? (10 ** v).toFixed(1) : Math.round(10 ** v)}`} color={COLOR[pick]} />
           </ControlGroup>
           <div style={{ gridColumn: '1 / -1' }}>
-            <ControlGroup title="Funciones">
+            <ControlGroup title={english ? 'Functions' : 'Funciones'}>
               <div style={{ display: 'grid', gridTemplateColumns: `repeat(${narrow ? 3 : 6}, minmax(0, 1fr))`, gap: '0.35rem 0.5rem' }}>
                 {GROWTH.map((g) => (
                   <Toggle key={g.key} label={`$${g.tex}$`} checked={on[g.key]} onChange={(v) => setOn({ ...on, [g.key]: v })} color={COLOR[g.key]} />
@@ -122,22 +125,24 @@ export default function GrowthRace() {
           </div>
           <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <Button variant="primary" onClick={startRace} disabled={running}>
-              Correr
+              {english ? 'Run' : 'Correr'}
             </Button>
-            <Toggle label="Máquina ×1000" checked={fast} onChange={setFast} />
+            <Toggle label={english ? 'Machine ×1000' : 'Máquina ×1000'} checked={fast} onChange={setFast} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Operaciones que caben" value={sciFromLog10(B, 1)} emphasis />
-          {fast && <Readout label="Con la máquina ×1000" value={sciFromLog10(B2, 1)} />}
-          {bothOn && cross !== null && <Readout label={`$n^2$ supera a $n\\log n$ desde`} value={`n = ${cross}`} />}
-          {quad1?.f1 && !quad1.f1.capped && quad1.f2 && <Readout label="$n^2$ con ×1000" value={`n ×${(10 ** (quad1.f2.x - quad1.f1.x)).toFixed(1)}`} />}
-          {exp1?.f1 && exp1.f2 && !exp1.f2.capped && <Readout label="$2^n$ con ×1000" value={`n + ${(10 ** exp1.f2.x - 10 ** exp1.f1.x).toFixed(1)}`} />}
+          <Readout label={english ? 'Operations within budget' : 'Operaciones que caben'} value={sciFromLog10(B, 1)} emphasis />
+          {fast && <Readout label={english ? 'With machine ×1000' : 'Con la máquina ×1000'} value={sciFromLog10(B2, 1)} />}
+          {bothOn && cross !== null && <Readout label={english ? '$n^2$ exceeds $n\\log n$ from' : '$n^2$ supera a $n\\log n$ desde'} value={`n = ${cross}`} />}
+          {quad1?.f1 && !quad1.f1.capped && quad1.f2 && <Readout label={english ? '$n^2$ with ×1000' : '$n^2$ con ×1000'} value={`n ×${(10 ** (quad1.f2.x - quad1.f1.x)).toFixed(1)}`} />}
+          {exp1?.f1 && exp1.f2 && !exp1.f2.capped && <Readout label={english ? '$2^n$ with ×1000' : '$2^n$ con ×1000'} value={`n + ${(10 ** exp1.f2.x - 10 ** exp1.f1.x).toFixed(1)}`} />}
           {nlogn1 && bothOn && cross !== null && cexp.nlogn > cexp.quad && (
             <Callout tone="info">
-              <RichText text={`Aunque $n\\log n$ pague ×${Math.round(10 ** (cexp.nlogn - cexp.quad))} por paso, a partir de $n = ${cross}$ gana a $n^2$ y cada vez por más.`} />
+              <RichText text={english
+                ? `Even though $n\\log n$ costs ×${Math.round(10 ** (cexp.nlogn - cexp.quad))} per step, from $n = ${cross}$ it beats $n^2$ by a growing margin.`
+                : `Aunque $n\\log n$ pague ×${Math.round(10 ** (cexp.nlogn - cexp.quad))} por paso, a partir de $n = ${cross}$ gana a $n^2$ y cada vez por más.`} />
             </Callout>
           )}
         </>
@@ -145,7 +150,7 @@ export default function GrowthRace() {
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         {rows.length === 0 ? (
-          <div style={{ padding: '2rem 0', color: 'var(--ink-3)', textAlign: 'center' }}>Activa al menos una función.</div>
+          <div style={{ padding: '2rem 0', color: 'var(--ink-3)', textAlign: 'center' }}>{english ? 'Enable at least one function.' : 'Activa al menos una función.'}</div>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: `${narrow ? 4.4 : 6.2}rem minmax(0, 1fr)`, alignItems: 'start', columnGap: '0.5rem' }}>
             <div>
@@ -155,7 +160,7 @@ export default function GrowthRace() {
                 </div>
               ))}
             </div>
-            <svg viewBox={`0 0 ${trackW} ${svgH}`} width={trackW} height={svgH} style={{ display: 'block', width: '100%', height: 'auto', overflow: 'visible' }} role="img" aria-label="Mayor tamaño de entrada resoluble por cada función de coste en el presupuesto elegido">
+            <svg viewBox={`0 0 ${trackW} ${svgH}`} width={trackW} height={svgH} style={{ display: 'block', width: '100%', height: 'auto', overflow: 'visible' }} role="img" aria-label={english ? 'Largest input size solvable by each cost function within the chosen budget' : 'Mayor tamaño de entrada resoluble por cada función de coste en el presupuesto elegido'}>
               {TICKS.map((t) => (
                 <g key={t}>
                   <line x1={sx(t)} x2={sx(t)} y1={0} y2={rows.length * rowH} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -170,7 +175,7 @@ export default function GrowthRace() {
                 const shown = r.f1 ? Math.min(r.f1.x, p * X_MAX * 1.02) : 0;
                 const reached = r.f1 ? p * X_MAX * 1.02 >= r.f1.x : true;
                 const end = r.f1 ? sx(shown) : sx(0);
-                const label = r.f1 ? (r.f1.capped ? `${nText(r.f1.x, true)}` : `n ≈ ${nText(r.f1.x, false)}`) : 'ni n = 2';
+                const label = r.f1 ? (r.f1.capped ? `${nText(r.f1.x, true, english)}` : `n ≈ ${nText(r.f1.x, false, english)}`) : (english ? 'not even n = 2' : 'ni n = 2');
                 const anchor = end > trackW - 120 ? 'end' : 'start';
                 const lx = anchor === 'end' ? end - 8 : end + 8;
                 return (
@@ -185,7 +190,7 @@ export default function GrowthRace() {
                     {reached && (
                       <text x={lx} y={y - 12} textAnchor={anchor} style={{ fontSize: 12, fontWeight: 600, fill: 'var(--ink)', fontFamily: 'var(--font-sans)', fontVariantNumeric: 'tabular-nums', paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
                         {label}
-                        {fast && r.f2 && r.f1 && !r.f1.capped && !r.f2.capped ? `  →  ${nText(r.f2.x, false)}` : ''}
+                        {fast && r.f2 && r.f1 && !r.f1.capped && !r.f2.capped ? `  →  ${nText(r.f2.x, false, english)}` : ''}
                       </text>
                     )}
                   </g>
@@ -195,7 +200,9 @@ export default function GrowthRace() {
           </div>
         )}
         <div style={{ marginTop: 4, fontSize: '0.78rem', color: 'var(--ink-3)' }}>
-          <RichText text={`Eje: $n$ en escala logarítmica, de 1 a $10^{18}$. Tiempo disponible: ${BUDGETS[budget].short}; ${sciFromLog10(B, 1)} operaciones.`} />
+          <RichText text={english
+            ? `Axis: $n$ on a logarithmic scale from 1 to $10^{18}$. Available time: ${budgetLabels[budget]}; ${sciFromLog10(B, 1)} operations.`
+            : `Eje: $n$ en escala logarítmica, de 1 a $10^{18}$. Tiempo disponible: ${BUDGETS[budget].short}; ${sciFromLog10(B, 1)} operaciones.`} />
         </div>
       </div>
     </Widget>

@@ -17,7 +17,9 @@ type Method = 'seq' | 'tree' | 'atomic';
 const COLOR: Record<Method, string> = { seq: 'var(--viz-8)', tree: 'var(--viz-3)', atomic: 'var(--viz-7)' };
 const LABEL: Record<Method, string> = { seq: 'secuencial', tree: 'árbol', atomic: 'atómicas' };
 
-export default function ReductionOrder() {
+export default function ReductionOrder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const labels = english ? { seq: 'sequential', tree: 'tree', atomic: 'atomics' } : LABEL;
   const [log2n, setLog2n] = useState(16);
   const [method, setMethod] = useState<Method>('atomic');
   const [runs, setRuns] = useState(6);
@@ -95,8 +97,15 @@ export default function ReductionOrder() {
     setRuns(6);
   };
 
-  const msg =
-    method === 'atomic'
+  const msg = english
+    ? method === 'atomic'
+      ? distinct > 1
+        ? `${distinct} distinct results in ${runs} runs with the same data: warps reach atomicAdd in a different order, and floating-point addition is not associative. None is “the correct one”.`
+        : `With n = ${n} there ${n / 32 === 1 ? 'is' : 'are'} ${n / 32} warp${n / 32 > 1 ? 's' : ''}: ${n / 32 > 1 ? 'all runs agree this time, but nothing guarantees that; press “Another run”.' : 'a single atomicAdd, so the order cannot vary.'}`
+      : method === 'tree'
+        ? `The tree is deterministic and its error bound grows as log₂ n: with n = ${n}, ${num(Math.abs(errU(tree)), 1)} ulps versus ${num(Math.abs(errU(seq)), 1)} for the sequential sum.`
+        : `The sequential sum is deterministic, but its error bound grows as n: with n = ${n}, ${num(Math.abs(errU(seq)), 1)} ulps. A GPU only sums the few elements assigned to each thread this way; it combines the rest in a tree.`
+    : method === 'atomic'
       ? distinct > 1
         ? `${distinct} resultados distintos en ${runs} ejecuciones con los mismos datos: los warps llegan al atomicAdd en otro orden y la suma en coma flotante no es asociativa. Ninguno es «el correcto».`
         : `Con n = ${n} hay ${n / 32} warp${n / 32 > 1 ? 's' : ''}: ${n / 32 > 1 ? 'esta vez todas las ejecuciones coinciden, pero nada lo garantiza; pulsa «Otra ejecución».' : 'un solo atomicAdd, así que el orden no puede variar.'}`
@@ -106,40 +115,41 @@ export default function ReductionOrder() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Elige un método y un tamaño. Con atómicas, pulsa «Otra ejecución» varias veces: mismos datos, mismo código."
+      hint={english ? 'Choose a method and a size. With atomics, press “Another run” several times: same data, same code.' : 'Elige un método y un tamaño. Con atómicas, pulsa «Otra ejecución» varias veces: mismos datos, mismo código.'}
       controls={
         <>
           <Segmented
-            label="Método"
+            label={english ? 'Method' : 'Método'}
             value={method}
             options={[
-              { value: 'seq', label: 'Secuencial' },
-              { value: 'tree', label: 'Árbol' },
-              { value: 'atomic', label: 'Atómicas' },
+              { value: 'seq', label: english ? 'Sequential' : 'Secuencial' },
+              { value: 'tree', label: english ? 'Tree' : 'Árbol' },
+              { value: 'atomic', label: english ? 'Atomics' : 'Atómicas' },
             ]}
             onChange={setMethod}
           />
-          <Slider label="Número de valores $n$" value={log2n} min={5} max={22} step={1} onChange={setLog2n} format={(x) => `2^${x} = ${(2 ** x).toLocaleString('es-ES')}`} />
+          <Slider label={english ? 'Number of values $n$' : 'Número de valores $n$'} value={log2n} min={5} max={22} step={1} onChange={setLog2n} format={(x) => `2^${x} = ${(2 ** x).toLocaleString(english ? 'en-US' : 'es-ES')}`} />
           <Button onClick={() => setRuns((r) => Math.min(40, r + 1))} variant="primary" disabled={runs >= 40}>
-            Otra ejecución
+            {english ? 'Another run' : 'Otra ejecución'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Suma exacta (float64)" value={num(data.exact, 3)} />
-          <Readout label={`Resultado float32 (${LABEL[method]}, última)`} value={num(cur, 3)} color={COLOR[method]} />
-          <Readout label="Error en ulps de float32" value={num(errU(cur), 1)} emphasis />
-          <Readout label="Cota de error relativo" value={`${num(bound / u, 0)} u = ${num(bound, 7)}`} />
-          <Readout label={`Resultados distintos en ${runs} ejecuciones`} value={`${distinct}`} color={distinct > 1 ? 'var(--viz-8)' : undefined} />
+          <Readout label={english ? 'Exact sum (float64)' : 'Suma exacta (float64)'} value={num(data.exact, 3)} />
+          <Readout label={english ? `Float32 result (${labels[method]}, last)` : `Resultado float32 (${labels[method]}, última)`} value={num(cur, 3)} color={COLOR[method]} />
+          <Readout label={english ? 'Error in float32 ulps' : 'Error en ulps de float32'} value={num(errU(cur), 1)} emphasis />
+          <Readout label={english ? 'Relative error bound' : 'Cota de error relativo'} value={`${num(bound / u, 0)} u = ${num(bound, 7)}`} />
+          <Readout label={english ? `Distinct results in ${runs} runs` : `Resultados distintos en ${runs} ejecuciones`} value={`${distinct}`} color={distinct > 1 ? 'var(--viz-8)' : undefined} />
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Estructura de la suma de los primeros 32 valores y error de cada ejecución en ulps" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={english ? 'Sum structure for the first 32 values and error of each run in ulps' : 'Estructura de la suma de los primeros 32 valores y error de cada ejecución en ulps'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {method === 'atomic' && (
-            <text x={left} y={11} fontSize={10} fill="var(--ink-3)">cada warp: árbol de shuffles y un atomicAdd</text>
+            <text x={left} y={11} fontSize={10} fill="var(--ink-3)">{english ? 'each warp: shuffle tree and one atomicAdd' : 'cada warp: árbol de shuffles y un atomicAdd'}</text>
           )}
           {edges.map((e, i) => (
             <line key={i} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} stroke={COLOR[method]} strokeOpacity={0.55} strokeWidth={1.2} />
@@ -148,12 +158,14 @@ export default function ReductionOrder() {
             <circle key={i} cx={p.x} cy={p.y} r={r2(Math.min(3.5, cw * 0.28))} fill={i < 32 ? 'var(--viz-1)' : COLOR[method]} />
           ))}
           <text x={left} y={r2(diagH + 4)} fontSize={10} fill="var(--ink-3)">
-            {method === 'seq' ? `cadena de ${n - 1} sumas (32 primeros valores)` : method === 'tree' ? `${Math.log2(n)} niveles por parejas (dibujado un warp)` : `5 niveles por warp + ${n / 32} atomicAdd en orden variable`}
+            {english
+              ? method === 'seq' ? `chain of ${n - 1} additions (first 32 values)` : method === 'tree' ? `${Math.log2(n)} pairwise levels (one warp shown)` : `5 levels per warp + ${n / 32} atomicAdd in variable order`
+              : method === 'seq' ? `cadena de ${n - 1} sumas (32 primeros valores)` : method === 'tree' ? `${Math.log2(n)} niveles por parejas (dibujado un warp)` : `5 niveles por warp + ${n / 32} atomicAdd en orden variable`}
           </text>
-          <text x={left} y={stripTop - 6} fontSize={11} fontWeight={650} fill="var(--ink-2)">Error de cada ejecución, en ulps de float32</text>
+          <text x={left} y={stripTop - 6} fontSize={11} fontWeight={650} fill="var(--ink-2)">{english ? 'Error per run, in float32 ulps' : 'Error de cada ejecución, en ulps de float32'}</text>
           <line x1={SX(-spanU)} x2={SX(spanU)} y1={stripTop + stripH / 2} y2={stripTop + stripH / 2} stroke="var(--viz-grid)" />
           <line x1={SX(0)} x2={SX(0)} y1={stripTop} y2={stripTop + stripH} stroke="var(--ink-2)" strokeDasharray="3 3" />
-          <text x={SX(0)} y={stripTop + stripH + 14} textAnchor="middle" fontSize={10} fill="var(--viz-text)">exacto</text>
+          <text x={SX(0)} y={stripTop + stripH + 14} textAnchor="middle" fontSize={10} fill="var(--viz-text)">{english ? 'exact' : 'exacto'}</text>
           <text x={SX(-spanU)} y={stripTop + stripH + 14} textAnchor="start" fontSize={10} fill="var(--viz-text)">{`−${num(spanU, 1)}`}</text>
           <text x={SX(spanU)} y={stripTop + stripH + 14} textAnchor="end" fontSize={10} fill="var(--viz-text)">{`+${num(spanU, 1)}`}</text>
           {(['seq', 'tree'] as Method[]).map((m, q) => (
@@ -169,9 +181,9 @@ export default function ReductionOrder() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'secuencial', color: COLOR.seq, kind: 'dot' },
-            { label: 'árbol (determinista)', color: COLOR.tree, kind: 'dot' },
-            { label: 'atómicas: una ejecución', color: COLOR.atomic, kind: 'dot' },
+            { label: english ? 'sequential' : 'secuencial', color: COLOR.seq, kind: 'dot' },
+            { label: english ? 'tree (deterministic)' : 'árbol (determinista)', color: COLOR.tree, kind: 'dot' },
+            { label: english ? 'atomics: one run' : 'atómicas: una ejecución', color: COLOR.atomic, kind: 'dot' },
           ]}
         />
       </div>

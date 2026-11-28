@@ -33,7 +33,8 @@ const clampS = (v: number) => Math.max(SMIN, Math.min(SMAX, v));
 
 type Drag = { i: number; kind: 'y' | 's' } | null;
 
-export default function ForestPlotMeta() {
+export default function ForestPlotMeta({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [studies, setStudies] = useState<Study[]>(START);
   const [sel, setSel] = useState(0);
@@ -93,6 +94,11 @@ export default function ForestPlotMeta() {
   const ci = (c: number, s: number) => `[${fmt(c - 1.96 * s)}, ${fmt(c + 1.96 * s)}]`;
 
   const moved = Math.abs(meta.fe - meta.re);
+  const verdictEn = meta.tau2 <= 0
+    ? { tone: 'good' as const, text: `**No detectable heterogeneity.** $Q \\le k - 1$, so $\\hat\\tau^2 = 0$: both models agree and the pooled estimate is ${fmt(meta.fe)} with standard error ${fmt(meta.seFE)}.` }
+    : meta.I2 < 0.5
+      ? { tone: 'info' as const, text: `**${meta.I2 < 0.25 ? 'Low' : 'Moderate'} heterogeneity** ($I^2$ = ${pctf(meta.I2, 0)}). Random effects has standard error ${fmt(meta.seRE)} versus ${fmt(meta.seFE)} for fixed effect: ${f2(meta.seRE / meta.seFE, 2)} times wider, reflecting that studies estimate different effects.` }
+      : { tone: 'warn' as const, text: `**High heterogeneity** ($I^2$ = ${pctf(meta.I2, 0)}, $\\hat\\tau = ${fmt(Math.sqrt(meta.tau2))}$). Fixed effect gives ${fmt(meta.fe)} ± ${fmt(1.96 * meta.seFE)} and random effects ${fmt(meta.re)} ± ${fmt(1.96 * meta.seRE)}: they differ by ${fmt(moved)}. One common effect does not describe these data.` };
   const verdict =
     meta.tau2 <= 0
       ? { tone: 'good' as const, text: `**Sin heterogeneidad detectable.** $Q \\le k - 1$, así que $\\hat\\tau^2 = 0$: los dos modelos coinciden y la estimación combinada es ${fmt(meta.fe)} con error estándar ${fmt(meta.seFE)}.` }
@@ -110,61 +116,62 @@ export default function ForestPlotMeta() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setStudies(START);
         setSel(0);
         setSizeBy('fe');
       }}
-      hint="Arrastra un cuadrado para mover su estimación y el extremo derecho de su intervalo para cambiar su error estándar. Pulsa «Añadir estudio grande y discrepante» y compara cuánto se mueve el rombo naranja (efecto fijo) y el magenta (efectos aleatorios)."
+      hint={en ? "Drag a square to change its estimate and the right interval endpoint to change its standard error. Select “Add large discrepant study” and compare the orange fixed-effect and magenta random-effects diamonds." : "Arrastra un cuadrado para mover su estimación y el extremo derecho de su intervalo para cambiar su error estándar. Pulsa «Añadir estudio grande y discrepante» y compara cuánto se mueve el rombo naranja (efecto fijo) y el magenta (efectos aleatorios)."}
       controls={
         <>
-          <Slider label={`Estimación del estudio ${sel + 1}`} value={cur.y} min={XLO + 0.1} max={XHI - 0.1} step={0.05} onChange={(v) => update(sel, { y: v })} format={(v) => fmt(v)} />
-          <Slider label={`Error estándar del estudio ${sel + 1}`} value={cur.s} min={SMIN} max={SMAX} step={0.01} onChange={(v) => update(sel, { s: v })} format={(v) => fmt(v)} />
+          <Slider label={en ? `Study ${sel + 1} estimate` : `Estimación del estudio ${sel + 1}`} value={cur.y} min={XLO + 0.1} max={XHI - 0.1} step={0.05} onChange={(v) => update(sel, { y: v })} format={(v) => fmt(v)} />
+          <Slider label={en ? `Study ${sel + 1} standard error` : `Error estándar del estudio ${sel + 1}`} value={cur.s} min={SMIN} max={SMAX} step={0.01} onChange={(v) => update(sel, { s: v })} format={(v) => fmt(v)} />
           <Segmented<'fe' | 're'>
-            label="Tamaño de los cuadrados según el peso de"
+            label={en ? "Square sizes use weights from" : "Tamaño de los cuadrados según el peso de"}
             value={sizeBy}
             onChange={setSizeBy}
             options={[
-              { value: 'fe', label: 'efecto fijo' },
-              { value: 're', label: 'efectos aleatorios' },
+              { value: 'fe', label: en ? 'fixed effect' : 'efecto fijo' },
+              { value: 're', label: en ? 'random effects' : 'efectos aleatorios' },
             ]}
           />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
             <Button onClick={() => addStudy({ y: Math.round(meta.re * 100) / 100, s: 0.4 })} disabled={k >= KMAX}>
-              Añadir estudio
+              {en ? 'Add study' : 'Añadir estudio'}
             </Button>
             <Button onClick={() => addStudy({ y: 2.6, s: 0.12 })} disabled={k >= KMAX} variant="primary">
-              Añadir estudio grande y discrepante
+              {en ? 'Add large discrepant study' : 'Añadir estudio grande y discrepante'}
             </Button>
             <Button onClick={removeSel} disabled={k <= 2}>
-              Quitar el seleccionado
+              {en ? 'Remove selected study' : 'Quitar el seleccionado'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Efecto fijo: estimación | EE" value={`${fmt(meta.fe)} | ${fmt(meta.seFE)}`} color={COL.fe} />
-          <Readout label="Efecto fijo: IC 95 %" value={ci(meta.fe, meta.seFE)} color={COL.fe} />
-          <Readout label="Efectos aleatorios: estimación | EE" value={`${fmt(meta.re)} | ${fmt(meta.seRE)}`} color={COL.re} />
-          <Readout label="Efectos aleatorios: IC 95 %" value={ci(meta.re, meta.seRE)} color={COL.re} />
-          <Readout label={`Cochran $Q$ (${k - 1} g.l.) | valor $p$`} value={`${fmt(meta.Q)} | ${pfmt(meta.pQ)}`} />
+          <Readout label={en ? "Fixed effect: estimate | SE" : "Efecto fijo: estimación | EE"} value={`${fmt(meta.fe)} | ${fmt(meta.seFE)}`} color={COL.fe} />
+          <Readout label={en ? "Fixed effect: 95% CI" : "Efecto fijo: IC 95 %"} value={ci(meta.fe, meta.seFE)} color={COL.fe} />
+          <Readout label={en ? "Random effects: estimate | SE" : "Efectos aleatorios: estimación | EE"} value={`${fmt(meta.re)} | ${fmt(meta.seRE)}`} color={COL.re} />
+          <Readout label={en ? "Random effects: 95% CI" : "Efectos aleatorios: IC 95 %"} value={ci(meta.re, meta.seRE)} color={COL.re} />
+          <Readout label={en ? `Cochran $Q$ (${k - 1} df) | $p$-value` : `Cochran $Q$ (${k - 1} g.l.) | valor $p$`} value={`${fmt(meta.Q)} | ${pfmt(meta.pQ)}`} />
           <Readout label="$I^2$ | $\hat\tau^2$ (DerSimonian-Laird)" value={`${pctf(meta.I2, 0)} | ${f2(meta.tau2, 3)}`} emphasis />
-          <Readout label={`Peso del estudio ${sel + 1}: efecto fijo | efectos aleatorios`} value={`${pctf(meta.wFE[sel] / meta.wFE.reduce((a, b) => a + b, 0), 0)} | ${pctf(meta.wRE[sel] / meta.wRE.reduce((a, b) => a + b, 0), 0)}`} />
-          <Readout label="Intervalo de predicción de un estudio nuevo" value={meta.pred ? `[${fmt(meta.pred[0])}, ${fmt(meta.pred[1])}]` : 'hacen falta 3 estudios'} />
+          <Readout label={en ? `Study ${sel + 1} weight: fixed | random effects` : `Peso del estudio ${sel + 1}: efecto fijo | efectos aleatorios`} value={`${pctf(meta.wFE[sel] / meta.wFE.reduce((a, b) => a + b, 0), 0)} | ${pctf(meta.wRE[sel] / meta.wRE.reduce((a, b) => a + b, 0), 0)}`} />
+          <Readout label={en ? "Prediction interval for a new study" : "Intervalo de predicción de un estudio nuevo"} value={meta.pred ? `[${fmt(meta.pred[0])}, ${fmt(meta.pred[1])}]` : (en ? '3 studies required' : 'hacen falta 3 estudios')} />
           <Callout tone={verdict.tone}>
-            <RichText text={verdict.text} />
+            <RichText text={en ? verdictEn.text : verdict.text} />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Estimaciones de $k$ estudios (o semillas) con su intervalo al 95 % y las dos estimaciones combinadas" />
+        <RichText text={en ? "Estimates from $k$ studies (or seeds), their 95% intervals and both pooled estimates" : "Estimaciones de $k$ estudios (o semillas) con su intervalo al 95 % y las dos estimaciones combinadas"} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
         <div ref={box} onPointerMove={onMove} onPointerUp={stop} onPointerCancel={stop} style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Forest plot con estudios arrastrables y estimaciones combinadas de efecto fijo y de efectos aleatorios" style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-y' }}>
+          <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Forest plot with draggable studies and pooled fixed- and random-effects estimates" : "Forest plot con estudios arrastrables y estimaciones combinadas de efecto fijo y de efectos aleatorios"} style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-y' }}>
             {/* rejilla y eje */}
             {ticks.map((t, i) => (
               <g key={i}>
@@ -177,15 +184,15 @@ export default function ForestPlotMeta() {
             <line x1={x0} x2={x1} y1={top + nRows * rowH} y2={top + nRows * rowH} stroke="var(--viz-axis)" strokeWidth={1.25} />
             <line x1={sx(0)} x2={sx(0)} y1={top - 4} y2={top + nRows * rowH} stroke="var(--ink-2)" strokeWidth={1.4} />
             <text x={(x0 + x1) / 2} y={H - 6} textAnchor="middle" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fill: 'var(--ink-2)' }}>
-              efecto (mejora de la métrica, en puntos)
+              {en ? 'effect (metric improvement in points)' : 'efecto (mejora de la métrica, en puntos)'}
             </text>
             {!narrow && (
               <g>
                 <text x={x1 + 14} y={top - 6} style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fontWeight: 600, fill: 'var(--ink-2)' }}>
-                  estimación [IC 95 %]
+                  {en ? 'estimate [95% CI]' : 'estimación [IC 95 %]'}
                 </text>
                 <text x={W - 6} y={top - 6} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 10.5, fontWeight: 600, fill: 'var(--ink-2)' }}>
-                  peso EF | EA
+                  {en ? 'weight FE | RE' : 'peso EF | EA'}
                 </text>
               </g>
             )}
@@ -201,7 +208,7 @@ export default function ForestPlotMeta() {
                   {act && <rect x={0} y={cy - rowH / 2} width={W} height={rowH} fill="var(--viz-1)" fillOpacity={0.08} />}
                   <rect x={0} y={cy - rowH / 2} width={W} height={rowH} fill="transparent" onPointerDown={() => setSel(i)} style={{ cursor: 'pointer' }} />
                   <text x={x0 - 8} y={cy + 4} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fontWeight: act ? 700 : 500, fill: act ? 'var(--ink)' : 'var(--ink-2)' }}>
-                    {narrow ? i + 1 : `Estudio ${i + 1}`}
+                    {narrow ? i + 1 : en ? `Study ${i + 1}` : `Estudio ${i + 1}`}
                   </text>
                   <line x1={sx(Math.max(lo, XLO))} x2={sx(Math.min(hi, XHI))} y1={cy} y2={cy} stroke={COL.a} strokeWidth={2.2} />
                   <rect
@@ -233,15 +240,15 @@ export default function ForestPlotMeta() {
             <line x1={0} x2={W - 4} y1={top + k * rowH} y2={top + k * rowH} stroke="var(--viz-axis)" />
             {/* combinadas */}
             <text x={x0 - 8} y={ry(rowFE) + 4} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fontWeight: 700, fill: COL.fe }}>
-              {narrow ? 'EF' : 'Efecto fijo'}
+              {narrow ? (en ? 'FE' : 'EF') : (en ? 'Fixed effect' : 'Efecto fijo')}
             </text>
             <path d={diamond(ry(rowFE), meta.fe, meta.fe - 1.96 * meta.seFE, meta.fe + 1.96 * meta.seFE)} fill={COL.fe} fillOpacity={0.85} stroke="var(--viz-surface)" strokeWidth={1} />
             <text x={x0 - 8} y={ry(rowRE) + 4} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fontWeight: 700, fill: COL.re }}>
-              {narrow ? 'EA' : 'Ef. aleatorios'}
+              {narrow ? (en ? 'RE' : 'EA') : (en ? 'Random effects' : 'Ef. aleatorios')}
             </text>
             <path d={diamond(ry(rowRE), meta.re, meta.re - 1.96 * meta.seRE, meta.re + 1.96 * meta.seRE)} fill={COL.re} fillOpacity={0.85} stroke="var(--viz-surface)" strokeWidth={1} />
             <text x={x0 - 8} y={ry(rowPI) + 4} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fontWeight: 600, fill: 'var(--ink-2)' }}>
-              {narrow ? 'IP' : 'Predicción'}
+              {narrow ? (en ? 'PI' : 'IP') : (en ? 'Prediction' : 'Predicción')}
             </text>
             {meta.pred && (
               <g>
@@ -266,7 +273,7 @@ export default function ForestPlotMeta() {
               </g>
             )}
             <SvgText x={sx(0) + 4} y={top - 8} size={10.5}>
-              sin efecto
+              {en ? 'no effect' : 'sin efecto'}
             </SvgText>
           </svg>
         </div>
@@ -274,10 +281,10 @@ export default function ForestPlotMeta() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'estudio (cuadrado: estimación; círculo: extremo del IC)', color: COL.a, kind: 'dot' },
-            { label: 'efecto fijo', color: COL.fe, kind: 'area' },
-            { label: 'efectos aleatorios', color: COL.re, kind: 'area' },
-            { label: 'intervalo de predicción', color: COL.re, kind: 'dash' },
+            { label: en ? 'study (square: estimate; circle: CI endpoint)' : 'estudio (cuadrado: estimación; círculo: extremo del IC)', color: COL.a, kind: 'dot' },
+            { label: en ? 'fixed effect' : 'efecto fijo', color: COL.fe, kind: 'area' },
+            { label: en ? 'random effects' : 'efectos aleatorios', color: COL.re, kind: 'area' },
+            { label: en ? 'prediction interval' : 'intervalo de predicción', color: COL.re, kind: 'dash' },
           ]}
         />
       </div>

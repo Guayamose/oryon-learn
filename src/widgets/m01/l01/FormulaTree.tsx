@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english, translateParseError } from './translations';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Select, Toggle, Button, Readout, Callout, RichText, ControlGroup, Player, useStepper, useWidth } from '@/widgets/kit';
 import { parse, show, tex, evalF, varsOf, valuations, postorder, getAt, size, height, fmtVal, OPNAME, SYM, C_TRUE, C_FALSE, MATH_FONT, r2, type F, type Valuation } from './lib';
@@ -58,7 +60,8 @@ function layout(f: F): { nodes: Node[]; leaves: number } {
 
 const nodeSym = (f: F) => (f.k === 'var' ? f.name : f.k === 'const' ? (f.v ? '⊤' : '⊥') : f.k === 'not' ? '¬' : SYM[f.k]);
 
-export default function FormulaTree() {
+export default function FormulaTree({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [preset, setPreset] = useState<PresetKey>('prec');
   const [src, setSrc] = useState(PRESETS.prec.src);
   const [val, setVal] = useState<Valuation>(PRESETS.prec.v);
@@ -175,41 +178,41 @@ export default function FormulaTree() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Toca una hoja (o usa los interruptores) para cambiar su valor y mira qué nodos cambian. Toca un nodo interno para ver su subfórmula."
+      hint={tr("Toca una hoja (o usa los interruptores) para cambiar su valor y mira qué nodos cambian. Toca un nodo interno para ver su subfórmula.")}
       controls={
         <>
-          <Select label="Fórmula de ejemplo" value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
-          <ControlGroup title="Valoración">
+          <Select label={tr("Fórmula de ejemplo")} value={preset} options={(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: tr(PRESETS[k].label) }))} onChange={choose} />
+          <ControlGroup title={tr("Valoración")}>
             {vars.length <= 8 ? (
               vars.map((x) => <Toggle key={x} label={`$${x.length > 1 ? `\\mathit{${x}}` : x} = ${val[x] ? 1 : 0}$`} checked={!!val[x]} onChange={() => toggleVar(x)} color={C_TRUE} />)
             ) : (
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>Toca las hojas del árbol.</span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>{""}{tr("Toca las hojas del árbol.")}{""}</span>
             )}
           </ControlGroup>
-          <Toggle label="Leer sin precedencia, de izquierda a derecha" checked={flat} onChange={setFlat} />
+          <Toggle label={tr("Leer sin precedencia, de izquierda a derecha")} checked={flat} onChange={setFlat} />
         </>
       }
       readouts={
         <>
-          <Readout label="Conectiva principal" value={f.k === 'var' || f.k === 'const' ? 'ninguna (es atómica)' : `${nodeSym(f)}  (${OPNAME[f.k]})`} />
-          <Readout label="Valor de la fórmula" value={rootShown ? (rootVal ? '1 (verdadera)' : '0 (falsa)') : '?'} color={rootShown ? colorOf('') : undefined} emphasis />
-          <Readout label="Subfórmulas (nodos) y altura" value={`${size(f)} y ${height(f)}`} />
-          {kind && <Readout label="Filas de la tabla en que vale 1" value={`${kind.t} de ${kind.n}`} />}
+          <Readout label={tr("Conectiva principal")} value={f.k === 'var' || f.k === 'const' ? tr("ninguna (es atómica)") : `${nodeSym(f)}  (${tr(OPNAME[f.k])})`} />
+          <Readout label={tr("Valor de la fórmula")} value={rootShown ? (rootVal ? tr("1 (verdadera)") : tr("0 (falsa)")) : '?'} color={rootShown ? colorOf('') : undefined} emphasis />
+          <Readout label={tr("Subfórmulas (nodos) y altura")} value={`${size(f)} ${en ? 'and' : 'y'} ${height(f)}`} />
+          {kind && <Readout label={tr("Filas de la tabla en que vale 1")} value={`${kind.t} ${en ? 'of' : 'de'} ${kind.n}`} />}
           {kind && kind.t === kind.n && (
             <Callout tone="good">
-              <RichText text="Vale 1 en **todas** las valoraciones: es una tautología. Cambia las hojas como quieras: la raíz no se mueve." />
+              <RichText text={tr("Vale 1 en **todas** las valoraciones: es una tautología. Cambia las hojas como quieras: la raíz no se mueve.")} />
             </Callout>
           )}
           {flat && compare && (
             compare.witness ? (
               <Callout tone="warn">
-                <RichText text={`Las dos lecturas son fórmulas distintas y **no** equivalentes. Estándar: $${tex(compare.std)}$. Sin precedencia: $${tex(compare.flat, true)}$. Discrepan en ${fmtVal(compare.vars, compare.witness)}.`} />
+                <RichText text={en ? `The two readings are different and **not** equivalent. Standard: $${tex(compare.std)}$. Without precedence: $${tex(compare.flat, true)}$. They differ at ${fmtVal(compare.vars, compare.witness)}.` : `Las dos lecturas son fórmulas distintas y **no** equivalentes. Estándar: $${tex(compare.std)}$. Sin precedencia: $${tex(compare.flat, true)}$. Discrepan en ${fmtVal(compare.vars, compare.witness)}.`} />
               </Callout>
             ) : (
               <Callout tone="info">
-                <RichText text={`Aquí las dos lecturas ${show(compare.std, true) === show(compare.flat, true) ? 'dan el mismo árbol' : 'dan árboles distintos pero equivalentes'}.`} />
+                <RichText text={`${en ? 'Here the two readings' : 'Aquí las dos lecturas'} ${show(compare.std, true) === show(compare.flat, true) ? tr("dan el mismo árbol") : tr("dan árboles distintos pero equivalentes")}.`} />
               </Callout>
             )
           )}
@@ -220,16 +223,14 @@ export default function FormulaTree() {
                 setVal({ ...val, ...w });
               }}
             >
-              Ir a esa valoración
-            </Button>
+              {""}{tr("Ir a esa valoración")}{"\n            "}</Button>
           )}
         </>
       }
     >
       <div style={{ display: 'grid', gap: '0.4rem' }}>
         <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)' }} htmlFor="m01l01-formula">
-          Fórmula (admite ¬ ∧ ∨ → ↔, o bien ~ &amp; | -&gt; &lt;-&gt;)
-        </label>
+          {""}{tr("Fórmula (admite ¬ ∧ ∨ → ↔, o bien ~ & | -> <->)")}{"\n        "}</label>
         <input
           id="m01l01-formula"
           ref={inputRef}
@@ -253,7 +254,7 @@ export default function FormulaTree() {
             <button
               key={s}
               type="button"
-              aria-label={`Insertar ${name}`}
+              aria-label={`${en ? 'Insert' : 'Insertar'} ${tr(name)}`}
               onClick={() => insert(s)}
               style={{ font: `1rem ${MATH_FONT}`, minWidth: 34, height: 30, borderRadius: 6, border: '1px solid var(--line-strong)', background: 'var(--surface-2)', color: 'var(--ink)', cursor: 'pointer' }}
             >
@@ -263,16 +264,15 @@ export default function FormulaTree() {
         </div>
         <div style={{ minHeight: '1.3rem', fontSize: 'var(--text-sm)', color: parsed.ok ? 'var(--ink-2)' : 'var(--danger-ink)' }}>
           {parsed.ok ? (
-            <RichText text={`Con todos los paréntesis: $${tex(f, true)}$`} />
+            <RichText text={`${en ? 'With all parentheses' : 'Con todos los paréntesis'}: $${tex(f, true)}$`} />
           ) : (
             <span>
-              Error en la posición {parsed.error.pos + 1}: {parsed.error.message}. Se muestra el último árbol correcto.
-            </span>
+              {""}{tr("Error en la posición")}{" "}{parsed.error.pos + 1}: {en ? translateParseError(parsed.error.message) : parsed.error.message}{""}{tr(". Se muestra el último árbol correcto.")}{"\n            "}</span>
           )}
         </div>
       </div>
       <div ref={boxRef} style={{ width: '100%', overflowX: 'auto', marginTop: '0.25rem' }}>
-        <svg width={treeW} height={H} role="img" aria-label={`Árbol sintáctico de ${show(f)}`} style={{ display: 'block', opacity: parsed.ok ? 1 : 0.55 }}>
+        <svg width={treeW} height={H} role="img" aria-label={`${en ? 'Syntax tree of' : 'Árbol sintáctico de'} ${show(f)}`} style={{ display: 'block', opacity: parsed.ok ? 1 : 0.55 }}>
           {/* aristas */}
           {nodes.map((n) => {
             if (n.path === '') return null;
@@ -312,7 +312,7 @@ export default function FormulaTree() {
                 key={`n${n.path}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`${OPNAME[g.k]} ${label}${k ? `, vale ${values.get(n.path) ? 1 : 0}` : ''}`}
+                aria-label={`${tr(OPNAME[g.k])} ${label}${k ? `, ${en ? 'value' : 'vale'} ${values.get(n.path) ? 1 : 0}` : ''}`}
                 onClick={onAct}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -353,9 +353,9 @@ export default function FormulaTree() {
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 1rem', margin: '0.35rem 0.2rem 0', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
         {[
-          { c: C_TRUE, t: 'vale 1' },
-          { c: C_FALSE, t: 'vale 0' },
-          { c: 'var(--accent)', t: 'acaba de cambiar' },
+          { c: C_TRUE, t: tr("vale 1") },
+          { c: C_FALSE, t: tr("vale 0") },
+          { c: 'var(--accent)', t: tr("acaba de cambiar") },
         ].map((l) => (
           <span key={l.t}>
             <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: l.c, marginRight: 5, verticalAlign: '-1px' }} />
@@ -367,15 +367,15 @@ export default function FormulaTree() {
         <RichText
           text={
             known(selPath)
-              ? `Subfórmula seleccionada: $${tex(selNode)}$, que vale **${selVal ? 1 : 0}**${selNode.k === 'var' || selNode.k === 'const' ? '.' : `: se calcula solo con los valores de sus hijos.`}`
-              : `Subfórmula seleccionada: $${tex(selNode)}$, aún sin evaluar.`
+              ? `${en ? 'Selected subformula' : 'Subfórmula seleccionada'}: $${tex(selNode)}$, ${en ? 'with value' : 'que vale'} **${selVal ? 1 : 0}**${selNode.k === 'var' || selNode.k === 'const' ? '.' : (en ? ': calculated only from its children’s values.' : ': se calcula solo con los valores de sus hijos.')}`
+              : `${en ? 'Selected subformula' : 'Subfórmula seleccionada'}: $${tex(selNode)}$, ${en ? 'not yet evaluated' : 'aún sin evaluar'}.`
           }
         />
       </div>
       <div style={{ marginTop: '0.5rem' }}>
-        <Player
+        <Player locale={locale}
           stepper={stepper}
-          label={(s) => (s >= order.length ? 'evaluada entera' : s === 0 ? 'solo las hojas' : `nodo ${s} de ${order.length}`)}
+          label={(s) => (s >= order.length ? tr("evaluada entera") : s === 0 ? tr("solo las hojas") : `${en ? 'node' : 'nodo'} ${s} ${en ? 'of' : 'de'} ${order.length}`)}
         />
       </div>
     </Widget>

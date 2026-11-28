@@ -16,7 +16,8 @@ const C_V = 'var(--viz-3)';
 const C_LCA = 'var(--viz-5)';
 const C_TOUR = 'var(--viz-1)';
 
-export default function EulerTourLCA() {
+export default function EulerTourLCA({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [u, setU] = useState(9); // J
   const [v, setV] = useState(4); // E
   const [slot, setSlot] = useState<'u' | 'v'>('u');
@@ -94,12 +95,13 @@ export default function EulerTourLCA() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Haz clic en dos nodos del árbol (se alternan $u$ y $v$) o elige el hueco que quieres cambiar. Pulsa reproducir para ver cómo se escribe el recorrido."
+      hint={en ? "Click two nodes in the tree (alternating $u$ and $v$) or choose which slot to change. Press play to see how the tour is written." : "Haz clic en dos nodos del árbol (se alternan $u$ y $v$) o elige el hueco que quieres cambiar. Pulsa reproducir para ver cómo se escribe el recorrido."}
       controls={
         <>
           <Segmented
-            label="El próximo clic cambia"
+            label={en ? "Next click changes" : "El próximo clic cambia"}
             value={slot}
             options={[
               { value: 'u', label: `u = ${LCA_LABELS[u]}` },
@@ -111,17 +113,17 @@ export default function EulerTourLCA() {
       }
       readouts={
         <>
-          <Readout label="Primera aparición de $u$, $v$" value={`${FIRST[u]}, ${FIRST[v]}`} />
-          <Readout label="Rango de $E$" value={`[${i0}, ${i1}]`} color={C_TOUR} />
-          <Readout label="Profundidad mínima" value={queryOn ? `${LCA_DEPTH[lca]} (pos. ${kMin})` : '…'} />
-          <Readout label="LCA por RMQ" value={queryOn ? LCA_LABELS[lca] : '…'} color={C_LCA} emphasis />
-          <Readout label="LCA subiendo por padres" value={LCA_LABELS[truth]} />
-          <Readout label="Distancia $d(u) + d(v) - 2d(\mathrm{lca})$" value={queryOn ? String(dist) : '…'} />
+          <Readout label={en ? "First occurrence of $u$, $v$" : "Primera aparición de $u$, $v$"} value={`${FIRST[u]}, ${FIRST[v]}`} />
+          <Readout label={en ? "Range of $E$" : "Rango de $E$"} value={`[${i0}, ${i1}]`} color={C_TOUR} />
+          <Readout label={en ? "Minimum depth" : "Profundidad mínima"} value={queryOn ? `${LCA_DEPTH[lca]} (pos. ${kMin})` : '…'} />
+          <Readout label={en ? 'LCA via RMQ' : 'LCA por RMQ'} value={queryOn ? LCA_LABELS[lca] : '…'} color={C_LCA} emphasis />
+          <Readout label={en ? "LCA by climbing parents" : "LCA subiendo por padres"} value={LCA_LABELS[truth]} />
+          <Readout label={en ? "Distance $d(u) + d(v) - 2d(\\mathrm{lca})$" : "Distancia $d(u) + d(v) - 2d(\\mathrm{lca})$"} value={queryOn ? String(dist) : '…'} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Árbol, su recorrido de Euler y el perfil de profundidades con el rango entre las primeras apariciones de dos nodos" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? "Tree, its Euler tour and depth profile with the range between two nodes’ first occurrences" : "Árbol, su recorrido de Euler y el perfil de profundidades con el rango entre las primeras apariciones de dos nodos"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* aristas */}
           {LCA_PARENT.map((p, x) => {
             if (p < 0) return null;
@@ -143,7 +145,7 @@ export default function EulerTourLCA() {
             const c = nodeColor(x);
             const isCur = !queryOn && x === curNode;
             return (
-              <g key={`n${x}`} onClick={() => pick(x)} style={{ cursor: 'pointer' }} role="button" aria-label={`Nodo ${lab}, profundidad ${LCA_DEPTH[x]}`}>
+              <g key={`n${x}`} onClick={() => pick(x)} style={{ cursor: 'pointer' }} role="button" aria-label={en ? `Node ${lab}, depth ${LCA_DEPTH[x]}` : `Nodo ${lab}, profundidad ${LCA_DEPTH[x]}`}>
                 {isCur && <circle cx={cx} cy={cy} r={R + 6} fill="none" stroke={C_TOUR} strokeWidth={2} opacity={0.6} />}
                 <circle cx={cx} cy={cy} r={R} fill={c ? `color-mix(in srgb, ${c} 32%, var(--viz-surface))` : 'var(--viz-surface)'} stroke={c ?? 'var(--ink-3)'} strokeWidth={c ? 2.6 : 1.4} />
                 <text x={cx} y={cy} textAnchor="middle" dominantBaseline="central" style={{ fontFamily: 'var(--font-sans)', fontWeight: 700, fontSize: fsz + 1, fill: 'var(--ink)', pointerEvents: 'none' }}>
@@ -167,7 +169,7 @@ export default function EulerTourLCA() {
           })}
           {[0, 1, 2, 3].map((d) => (
             <text key={`dl${d}`} x={px(w - m.r)} y={px(treeTop + d * tdy + 4)} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 9.5, fill: 'var(--ink-3)' }}>
-              {narrow ? `d=${d}` : `prof. ${d}`}
+              {narrow ? `d=${d}` : `${en ? 'depth' : 'prof.'} ${d}`}
             </text>
           ))}
 
@@ -177,7 +179,7 @@ export default function EulerTourLCA() {
           )}
           {/* secuencia de Euler */}
           <text x={m.l} y={seqTop - 12} style={{ font: '600 0.72rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            {`Recorrido de Euler E (2n − 1 = ${L} posiciones)`}
+            {en ? `Euler tour E (2n − 1 = ${L} positions)` : `Recorrido de Euler E (2n − 1 = ${L} posiciones)`}
           </text>
           {EULER.map((x, k) => {
             const written = k <= shown;
@@ -225,26 +227,26 @@ export default function EulerTourLCA() {
             return <circle key={`p${k}`} cx={cellCx(k)} cy={profY(LCA_DEPTH[x])} r={isMin ? 6 : 3} fill={isMin ? C_LCA : C_TOUR} stroke={isMin ? 'var(--viz-surface)' : 'none'} strokeWidth={1.5} />;
           })}
           <text x={m.l} y={profY(3) + 20} style={{ font: '500 0.68rem var(--font-sans)', fill: 'var(--ink-3)' }}>
-            profundidad de E[k] (hacia abajo, más profundo)
+            {en ? 'depth of E[k] (deeper is lower)' : 'profundidad de E[k] (hacia abajo, más profundo)'}
           </text>
         </svg>
         <Legend
           items={[
-            { label: '$u$ y su primera aparición', color: C_U, kind: 'area' },
-            { label: '$v$ y su primera aparición', color: C_V, kind: 'area' },
-            { label: 'recorrido y perfil de profundidad', color: C_TOUR, kind: 'line' },
-            { label: 'mínimo del rango = LCA', color: C_LCA, kind: 'dot' },
+            { label: en ? '$u$ and its first occurrence' : '$u$ y su primera aparición', color: C_U, kind: 'area' },
+            { label: en ? '$v$ and its first occurrence' : '$v$ y su primera aparición', color: C_V, kind: 'area' },
+            { label: en ? 'tour and depth profile' : 'recorrido y perfil de profundidad', color: C_TOUR, kind: 'line' },
+            { label: en ? 'minimum of range = LCA' : 'mínimo del rango = LCA', color: C_LCA, kind: 'dot' },
           ]}
         />
         <div style={{ marginTop: '0.45rem' }}>
-          <Player stepper={stepper} label={(s) => (s >= L ? 'consulta RMQ' : `E[${s}] = ${LCA_LABELS[EULER[s]]}`)} />
+          <Player locale={locale} stepper={stepper} label={(s) => (s >= L ? (en ? 'RMQ query' : 'consulta RMQ') : `E[${s}] = ${LCA_LABELS[EULER[s]]}`)} />
         </div>
         <div style={{ marginTop: '0.4rem', minHeight: '2.9em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText
             text={
               queryOn
-                ? `Entre las primeras apariciones de $u = ${LCA_LABELS[u]}$ (posición ${FIRST[u]}) y $v = ${LCA_LABELS[v]}$ (posición ${FIRST[v]}) el recorrido nunca sube por encima de ${LCA_LABELS[lca]}, y pasa por él: el mínimo de profundidad es ${LCA_LABELS[lca]}${lca === truth ? ', que coincide con el LCA.' : '.'}`
-                : `Paso ${step}: ${step === 0 ? 'se entra en la raíz A' : LCA_DEPTH[EULER[step]] > LCA_DEPTH[EULER[step - 1]] ? `se baja a ${LCA_LABELS[EULER[step]]}` : `se vuelve a ${LCA_LABELS[EULER[step]]} desde un hijo`}. Cada paso cambia la profundidad en exactamente 1.`
+                ? (en ? `Between the first occurrences of $u = ${LCA_LABELS[u]}$ (position ${FIRST[u]}) and $v = ${LCA_LABELS[v]}$ (position ${FIRST[v]}), the tour never rises above ${LCA_LABELS[lca]} and passes through it: the minimum depth is ${LCA_LABELS[lca]}${lca === truth ? ', matching the LCA.' : '.'}` : `Entre las primeras apariciones de $u = ${LCA_LABELS[u]}$ (posición ${FIRST[u]}) y $v = ${LCA_LABELS[v]}$ (posición ${FIRST[v]}) el recorrido nunca sube por encima de ${LCA_LABELS[lca]}, y pasa por él: el mínimo de profundidad es ${LCA_LABELS[lca]}${lca === truth ? ', que coincide con el LCA.' : '.'}`)
+                : (en ? `Step ${step}: ${step === 0 ? 'enter root A' : LCA_DEPTH[EULER[step]] > LCA_DEPTH[EULER[step - 1]] ? `descend to ${LCA_LABELS[EULER[step]]}` : `return to ${LCA_LABELS[EULER[step]]} from a child`}. Each step changes depth by exactly 1.` : `Paso ${step}: ${step === 0 ? 'se entra en la raíz A' : LCA_DEPTH[EULER[step]] > LCA_DEPTH[EULER[step - 1]] ? `se baja a ${LCA_LABELS[EULER[step]]}` : `se vuelve a ${LCA_LABELS[EULER[step]]} desde un hijo`}. Cada paso cambia la profundidad en exactamente 1.`)
             }
           />
         </div>

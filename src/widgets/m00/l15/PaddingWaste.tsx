@@ -25,7 +25,8 @@ const STRATS: { value: Strategy; label: string }[] = [
   { value: 'sorted', label: 'Orden global' },
 ];
 
-export default function PaddingWaste() {
+export default function PaddingWaste({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [dist, setDist] = useState<LenDist>('lognormal');
   const [strategy, setStrategy] = useState<Strategy>('random');
   const [B, setB] = useState(16);
@@ -67,11 +68,11 @@ export default function PaddingWaste() {
   const bw = iw / batches.length;
 
   const message = (() => {
-    if (strategy === 'sorted') return 'Orden global: el mínimo relleno posible, pero sin aleatoriedad. Los lotes son siempre los mismos y salen ordenados de corto a largo, así que el modelo ve primero solo secuencias cortas y su gradiente cambia de carácter a lo largo de la época.';
+    if (strategy === 'sorted') return en ? 'Global order: the least possible padding, but no randomness. The batches are always the same and ordered from short to long, so the model first sees only short sequences and its gradient changes character over the epoch.' : 'Orden global: el mínimo relleno posible, pero sin aleatoriedad. Los lotes son siempre los mismos y salen ordenados de corto a largo, así que el modelo ve primero solo secuencias cortas y su gradiente cambia de carácter a lo largo de la época.';
     if (strategy === 'bucket')
-      return `Por cubos: se ordena dentro de grupos de ${pool} lotes y luego se barajan los lotes. El desperdicio baja del ${pct(wasteRandom)} al ${pct(waste)} y cada época sigue siendo distinta.`;
-    if (quad) return 'Con coste cuadrático (atención) el relleno pesa más: una fila de longitud $\\ell$ en un lote de longitud $T$ aprovecha solo $(\\ell/T)^2$ de su cómputo.';
-    return 'Muestreo aleatorio: cada lote se rellena hasta su secuencia más larga, y basta una larga para que todas paguen su longitud. Cambia a «Por cubos».';
+      return en ? `Bucketing: sort within groups of ${pool} batches, then shuffle the batches. Waste falls from ${pct(wasteRandom)} to ${pct(waste)} and each epoch remains different.` : `Por cubos: se ordena dentro de grupos de ${pool} lotes y luego se barajan los lotes. El desperdicio baja del ${pct(wasteRandom)} al ${pct(waste)} y cada época sigue siendo distinta.`;
+    if (quad) return en ? 'With quadratic cost (attention), padding matters more: a row of length $\\ell$ in a batch of length $T$ uses only $(\\ell/T)^2$ of its compute.' : 'Con coste cuadrático (atención) el relleno pesa más: una fila de longitud $\\ell$ en un lote de longitud $T$ aprovecha solo $(\\ell/T)^2$ de su cómputo.';
+    return en ? 'Random sampling: each batch is padded to its longest sequence, and one long sequence makes them all pay its length. Switch to “Bucketing”.' : 'Muestreo aleatorio: cada lote se rellena hasta su secuencia más larga, y basta una larga para que todas paguen su longitud. Cambia a «Por cubos».';
   })();
 
   const reset = () => {
@@ -87,37 +88,37 @@ export default function PaddingWaste() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Cada fila es una secuencia del lote y, a la vez, una fila de la máscara: azul = True (token real), rayado = relleno. Cambia entre «Aleatorio» y «Por cubos» y recorre los lotes."
+      hint={en ? 'Each row is both a sequence in the batch and a row of the mask: blue = True (real token), hatched = padding. Switch between “Random” and “Bucketing” and browse the batches.' : 'Cada fila es una secuencia del lote y, a la vez, una fila de la máscara: azul = True (token real), rayado = relleno. Cambia entre «Aleatorio» y «Por cubos» y recorre los lotes.'}
       controls={
         <>
-          <ControlGroup title="Datos y lotes">
-            <Segmented label="Longitudes" value={dist} onChange={setDist} options={DISTS} />
-            <Segmented label="Formación de los lotes" value={strategy} onChange={setStrategy} options={STRATS} />
+          <ControlGroup title={en ? 'Data and batches' : 'Datos y lotes'}>
+            <Segmented label={en ? 'Lengths' : 'Longitudes'} value={dist} onChange={setDist} options={en ? DISTS.map((o, i) => ({ ...o, label: ['Lognormal (text)', 'Uniform 1 to 128', 'Bimodal'][i] })) : DISTS} />
+            <Segmented label={en ? 'Batch formation' : 'Formación de los lotes'} value={strategy} onChange={setStrategy} options={en ? STRATS.map((o, i) => ({ ...o, label: ['Random', 'Bucketing', 'Global order'][i] })) : STRATS} />
             <Slider label="batch_size" value={B} min={4} max={64} step={4} onChange={setB} format={(v) => `${v}`} />
-            {strategy === 'bucket' && <Slider label="Tamaño del cubo" value={pool} min={2} max={64} step={1} onChange={setPool} format={(v) => `${v} lotes (${v * B} secuencias)`} />}
+            {strategy === 'bucket' && <Slider label={en ? 'Bucket size' : 'Tamaño del cubo'} value={pool} min={2} max={64} step={1} onChange={setPool} format={(v) => en ? `${v} batches (${v * B} sequences)` : `${v} lotes (${v * B} secuencias)`} />}
           </ControlGroup>
-          <ControlGroup title="Vista">
+          <ControlGroup title={en ? 'View' : 'Vista'}>
             <Segmented
-              label="Coste de una secuencia de longitud ℓ"
+              label={en ? 'Cost of a sequence of length ℓ' : 'Coste de una secuencia de longitud ℓ'}
               value={quad ? 'q' : 'l'}
               onChange={(v) => setQuad(v === 'q')}
               options={[
-                { value: 'l', label: 'lineal (∝ ℓ)' },
-                { value: 'q', label: 'atención (∝ ℓ²)' },
+                { value: 'l', label: en ? 'linear (∝ ℓ)' : 'lineal (∝ ℓ)' },
+                { value: 'q', label: en ? 'attention (∝ ℓ²)' : 'atención (∝ ℓ²)' },
               ]}
             />
-            <Slider label="Lote mostrado" value={bi} min={0} max={batches.length - 1} step={1} onChange={setSel} format={(v) => `${v} de ${batches.length - 1}`} />
+            <Slider label={en ? 'Displayed batch' : 'Lote mostrado'} value={bi} min={0} max={batches.length - 1} step={1} onChange={setSel} format={(v) => `${v} ${en ? 'of' : 'de'} ${batches.length - 1}`} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="forma del lote" value={`${batch.length} × ${T}`} />
-          <Readout label="relleno en este lote" value={pct(bWaste)} color={C_HL} />
-          <Readout label="desperdicio en la época" value={pct(waste)} emphasis />
-          <Readout label="cómputo pagado por cómputo útil" value={`×${(1 / (1 - waste)).toFixed(2)}`} />
-          <Readout label="longitud media / T medio por lote" value={`${meanLen.toFixed(1)} / ${meanT.toFixed(1)}`} />
-          {theory !== null && <Readout label={quad ? 'teoría: $1 - (B + 2)/(3B)$' : 'teoría: $1 - (B + 1)/(2B)$'} value={pct(theory, 1)} />}
+          <Readout label={en ? 'batch shape' : 'forma del lote'} value={`${batch.length} × ${T}`} />
+          <Readout label={en ? 'padding in this batch' : 'relleno en este lote'} value={pct(bWaste)} color={C_HL} />
+          <Readout label={en ? 'waste in the epoch' : 'desperdicio en la época'} value={pct(waste)} emphasis />
+          <Readout label={en ? 'total compute per useful compute' : 'cómputo pagado por cómputo útil'} value={`×${(1 / (1 - waste)).toFixed(2)}`} />
+          <Readout label={en ? 'mean length / mean batch T' : 'longitud media / T medio por lote'} value={`${meanLen.toFixed(1)} / ${meanT.toFixed(1)}`} />
+          {theory !== null && <Readout label={`${en ? 'theory' : 'teoría'}: ${quad ? '$1 - (B + 2)/(3B)$' : '$1 - (B + 1)/(2B)$'}`} value={pct(theory, 1)} />}
           <Callout tone={strategy === 'random' ? 'warn' : strategy === 'sorted' ? 'info' : 'good'}>
             <RichText text={message} />
           </Callout>
@@ -125,7 +126,7 @@ export default function PaddingWaste() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={width} height={H1} viewBox={`0 0 ${width} ${H1}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Secuencias del lote con su relleno">
+        <svg width={width} height={H1} viewBox={`0 0 ${width} ${H1}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Batch sequences with their padding' : 'Secuencias del lote con su relleno'}>
           <defs>
             <pattern id="l15-pad" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="5" height="5" fill={C_PAD} fillOpacity={0.1} />
@@ -133,7 +134,7 @@ export default function PaddingWaste() {
             </pattern>
           </defs>
           <text x={LW} y={11} fontSize={10.5} fill="var(--ink-3)">
-            posición del token (0 a {TMAX})
+            {en ? `token position (0 to ${TMAX})` : `posición del token (0 a ${TMAX})`}
           </text>
           <text x={LW + iw + RW} y={11} textAnchor="end" fontSize={10.5} fill="var(--ink-3)">
             ℓ
@@ -166,21 +167,21 @@ export default function PaddingWaste() {
             fontWeight={600}
             fill={C_HL}
           >
-            {`T = máx ℓ = ${T}`}
+            {`T = ${en ? 'max' : 'máx'} ℓ = ${T}`}
           </text>
         </svg>
         <div style={{ padding: '0.1rem 0.2rem 0.3rem', minWidth: 0 }}>
           <Legend
             items={[
-              { label: 'token real (máscara True)', color: C_TOK, kind: 'area' },
-              { label: 'relleno (máscara False)', color: C_PAD, kind: 'area' },
+              { label: en ? 'real token (mask True)' : 'token real (máscara True)', color: C_TOK, kind: 'area' },
+              { label: en ? 'padding (mask False)' : 'relleno (máscara False)', color: C_PAD, kind: 'area' },
             ]}
           />
         </div>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.3rem 0 0 0.2rem' }}>
-          Relleno de cada lote de la época ({batches.length} lotes, en el orden en que se entregan)
+          {en ? `Padding in each batch of the epoch (${batches.length} batches, in delivery order)` : `Relleno de cada lote de la época (${batches.length} lotes, en el orden en que se entregan)`}
         </div>
-        <svg width={width} height={SH} viewBox={`0 0 ${width} ${SH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Desperdicio por lote a lo largo de la época">
+        <svg width={width} height={SH} viewBox={`0 0 ${width} ${SH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Waste per batch across the epoch' : 'Desperdicio por lote a lo largo de la época'}>
           {[0, 0.5, 1].map((v) => (
             <g key={v}>
               <line x1={LW} x2={LW + iw} y1={r2(st + (1 - v) * sh)} y2={r2(st + (1 - v) * sh)} stroke="var(--line)" />
@@ -202,13 +203,13 @@ export default function PaddingWaste() {
           ))}
           <line x1={LW} x2={LW + iw} y1={r2(st + (1 - waste) * sh)} y2={r2(st + (1 - waste) * sh)} stroke="var(--ink)" strokeDasharray="5 4" strokeWidth={1.2} />
           <text x={LW + iw} y={r2(st + (1 - waste) * sh - 4)} textAnchor="end" fontSize={10.5} fill="var(--ink)" style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
-            {`época: ${pct(waste)}`}
+            {`${en ? 'epoch' : 'época'}: ${pct(waste)}`}
           </text>
           <text x={LW} y={SH - 4} fontSize={10.5} fill="var(--ink-3)">
-            primer lote
+            {en ? 'first batch' : 'primer lote'}
           </text>
           <text x={LW + iw} y={SH - 4} textAnchor="end" fontSize={10.5} fill="var(--ink-3)">
-            último lote
+            {en ? 'last batch' : 'último lote'}
           </text>
         </svg>
       </div>

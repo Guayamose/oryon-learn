@@ -96,7 +96,8 @@ function analyse(side: Set<number>) {
   return { frontier, crossing, lits, atDL, lbd, asserting, jump, kind, resolutions: side.size - 1 };
 }
 
-export default function ImplicationCut() {
+export default function ImplicationCut({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [side, setSide] = useState<Set<number>>(() => verticalSide(L4.length));
   const [gap, setGap] = useState<number | null>(L4.length);
   const [showUip, setShowUip] = useState(false);
@@ -132,11 +133,11 @@ export default function ImplicationCut() {
   const toggle = (v: number) => {
     if (v === KAPPA) return;
     if (isDecision(v)) {
-      setMsg(`${litName(v)} es una decisión: no está implicada por nada, así que no puede estar en el lado del conflicto.`);
+      setMsg(en ? `${litName(v)} is a decision, not implied by anything, so it cannot be on the conflict side.` : `${litName(v)} es una decisión: no está implicada por nada, así que no puede estar en el lado del conflicto.`);
       return;
     }
     if (!ANCESTORS.has(v)) {
-      setMsg(`${litName(v)} no lleva al conflicto: ningún corte la necesita.`);
+      setMsg(en ? `${litName(v)} does not lead to the conflict: no cut needs it.` : `${litName(v)} no lleva al conflicto: ningún corte la necesita.`);
       return;
     }
     const s = new Set(side);
@@ -179,15 +180,16 @@ export default function ImplicationCut() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el corte por la fila del nivel 4 o haz clic en los nodos para pasarlos de un lado a otro."
+      hint={en ? 'Drag the cut along the level-4 row or click nodes to move them between sides.' : 'Arrastra el corte por la fila del nivel 4 o haz clic en los nodos para pasarlos de un lado a otro.'}
       controls={
         <>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <Button onClick={() => setVertical(L4.length)}>La cláusula del conflicto</Button>
+            <Button onClick={() => setVertical(L4.length)}>{en ? 'Conflict clause' : 'La cláusula del conflicto'}</Button>
             <Button onClick={() => setVertical(gap === null ? L4.length - 1 : gap - 1)} disabled={gap !== null && gap <= 1}>
-              Un nodo más (una resolución)
+              {en ? 'One more node (one resolution)' : 'Un nodo más (una resolución)'}
             </Button>
             <Button
               onClick={() => {
@@ -196,26 +198,26 @@ export default function ImplicationCut() {
                 setMsg(null);
               }}
             >
-              Todas las decisiones
+              {en ? 'All decisions' : 'Todas las decisiones'}
             </Button>
           </div>
-          <Toggle label="Marcar las UIP del nivel 4" checked={showUip} onChange={setShowUip} />
+          <Toggle label={en ? 'Mark level-4 UIPs' : 'Marcar las UIP del nivel 4'} checked={showUip} onChange={setShowUip} />
         </>
       }
       readouts={
         <>
-          <Readout label="Cláusula aprendida" value={`(${clauseText(A.lits)})`} color={res} emphasis />
-          <Readout label="Literales · del nivel 4" value={`${A.lits.length} · ${A.atDL.length}`} />
-          <Readout label="LBD (niveles distintos)" value={String(A.lbd)} />
-          <Readout label="Nivel de salto" value={A.jump === null ? 'no es asertiva' : String(A.jump)} />
-          <Readout label="Resoluciones desde la del conflicto" value={String(A.resolutions)} />
+          <Readout label={en ? 'Learned clause' : 'Cláusula aprendida'} value={`(${clauseText(A.lits)})`} color={res} emphasis />
+          <Readout label={en ? 'Literals · at level 4' : 'Literales · del nivel 4'} value={`${A.lits.length} · ${A.atDL.length}`} />
+          <Readout label={en ? 'LBD (distinct levels)' : 'LBD (niveles distintos)'} value={String(A.lbd)} />
+          <Readout label={en ? 'Backjump level' : 'Nivel de salto'} value={A.jump === null ? (en ? 'not asserting' : 'no es asertiva') : String(A.jump)} />
+          <Readout label={en ? 'Resolutions from the conflict clause' : 'Resoluciones desde la del conflicto'} value={String(A.resolutions)} />
           <Callout tone={msg ? 'info' : tone}>
             {msg ??
               (A.asserting
-                ? `Asertiva, ${A.kind}: tras saltar al nivel ${A.jump} solo queda libre ${litName(A.atDL[0])}, así que la cláusula fuerza ${litName(-Math.abs(A.atDL[0]))}.`
+                ? (en ? `Asserting, ${A.kind === 'UIP de la decisión' ? 'decision UIP' : A.kind === 'cláusula de decisiones' ? 'decision clause' : A.kind.replace('.ª UIP', '-UIP')}: after backjumping to level ${A.jump}, only ${litName(A.atDL[0])} remains unassigned, so the clause forces ${litName(-Math.abs(A.atDL[0]))}.` : `Asertiva, ${A.kind}: tras saltar al nivel ${A.jump} solo queda libre ${litName(A.atDL[0])}, así que la cláusula fuerza ${litName(-Math.abs(A.atDL[0]))}.`)
                 : A.kind === 'cláusula de decisiones'
-                  ? `Cláusula de decisiones con ${A.atDL.length} literales del nivel 4.`
-                  : `No asertiva: tiene ${A.atDL.length} literales del nivel 4, y al volver atrás no forzaría nada.`)}
+                  ? (en ? `Decision clause with ${A.atDL.length} level-4 literals.` : `Cláusula de decisiones con ${A.atDL.length} literales del nivel 4.`)
+                  : (en ? `Not asserting: it has ${A.atDL.length} level-4 literals and would force nothing after backtracking.` : `No asertiva: tiene ${A.atDL.length} literales del nivel 4, y al volver atrás no forzaría nada.`))}
           </Callout>
         </>
       }
@@ -227,7 +229,7 @@ export default function ImplicationCut() {
           height={H}
           viewBox={`0 0 ${width} ${H}`}
           role="img"
-          aria-label="Grafo de implicaciones del ejemplo con un corte entre las decisiones y el conflicto"
+          aria-label={en ? 'Example implication graph with a cut between decisions and conflict' : 'Grafo de implicaciones del ejemplo con un corte entre las decisiones y el conflicto'}
           style={{ display: 'block', touchAction: 'none', userSelect: 'none' }}
           onPointerDown={(ev) => {
             if ((ev.target as Element).closest?.('[data-node]')) return;
@@ -258,13 +260,13 @@ export default function ImplicationCut() {
             <g key={i}>
               <rect x={0} y={r2(top + i * rowH)} width={width} height={rowH} style={{ fill: i % 2 ? 'transparent' : 'var(--viz-grid)', opacity: 0.35 }} />
               <text x={4} y={r2(top + (i + 0.5) * rowH + 4)} style={{ font: `600 ${narrow ? 10 : 11.5}px var(--font-sans)`, fill: 'var(--viz-text)' }}>
-                {narrow ? `N${i + 1}` : `nivel ${i + 1}`}
+                {narrow ? `${en ? 'L' : 'N'}${i + 1}` : `${en ? 'level' : 'nivel'} ${i + 1}`}
               </text>
             </g>
           ))}
           {/* posiciones del trail */}
           <text x={padL} y={12} style={{ font: `${narrow ? 9.5 : 11}px var(--font-sans)`, fill: 'var(--viz-text)' }}>
-            posición en el trail →
+            {en ? 'position in trail →' : 'posición en el trail →'}
           </text>
           {TRAIL.map((e) => (
             <text key={e.pos} x={r2(padL + (e.pos + 0.5) * colW)} y={25} textAnchor="middle" style={{ font: `${narrow ? 9 : 10.5}px var(--font-mono)`, fill: 'var(--ink-3)' }}>
@@ -295,7 +297,7 @@ export default function ImplicationCut() {
               <line x1={cutX} x2={cutX} y1={r2(top + (DL - 1) * rowH + 2)} y2={r2(H - 2)} style={{ stroke: red, strokeWidth: 2.5, strokeDasharray: '6 4' }} />
               <rect x={r2(cutX - 7)} y={r2(H - 18)} width={14} height={14} rx={3} style={{ fill: red, cursor: 'ew-resize' }} />
               <text x={r2(cutX - 5)} y={r2(H - 7)} textAnchor="end" display={narrow ? 'none' : undefined} style={{ font: `600 ${narrow ? 9.5 : 11}px var(--font-sans)`, fill: red }}>
-                corte
+                {en ? 'cut' : 'corte'}
               </text>
             </g>
           )}
@@ -308,7 +310,7 @@ export default function ImplicationCut() {
             const dim = !ANCESTORS.has(v);
             const uip = showUip && UIPS.includes(v);
             return (
-              <g key={v} data-node="1" onClick={() => toggle(v)} style={{ cursor: dec || dim ? 'not-allowed' : 'pointer', opacity: dim ? 0.45 : 1 }}>
+              <g key={v} data-node="1" role="button" tabIndex={0} aria-label={en ? `Toggle ${litName(e.lit)} at level ${e.level}` : `Cambiar ${litName(e.lit)} en el nivel ${e.level}`} aria-pressed={inSide} onClick={() => toggle(v)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(v); } }} style={{ cursor: dec || dim ? 'not-allowed' : 'pointer', opacity: dim ? 0.45 : 1 }}>
                 <circle
                   cx={cx(v)}
                   cy={cy(v)}
@@ -325,7 +327,7 @@ export default function ImplicationCut() {
                 </text>
                 {uip && (
                   <text x={cx(v)} y={r2(cy(v) + R + (narrow ? 11 : 13))} textAnchor="middle" style={{ font: `700 ${narrow ? 8.5 : 10}px var(--font-sans)`, fill: VIZ(2), pointerEvents: 'none' }}>
-                    {UIP_NAME.get(v) === '1-UIP' ? '1-UIP' : UIP_NAME.get(v) === 'UIP de la decisión' ? 'UIP' : '2.ª UIP'}
+                    {UIP_NAME.get(v) === '1-UIP' ? '1-UIP' : UIP_NAME.get(v) === 'UIP de la decisión' ? 'UIP' : en ? '2nd UIP' : '2.ª UIP'}
                   </text>
                 )}
               </g>
@@ -342,10 +344,10 @@ export default function ImplicationCut() {
         <div style={{ marginTop: 6 }}>
           <Legend
             items={[
-              { label: 'lado del conflicto', color: red, kind: 'area' },
-              { label: 'literales de la cláusula y aristas que cruzan el corte', color: res, kind: 'line' },
-              { label: 'decisión (doble borde)', color: 'var(--ink-2)', kind: 'dot' },
-              { label: 'no lleva al conflicto', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? 'conflict side' : 'lado del conflicto', color: red, kind: 'area' },
+              { label: en ? 'clause literals and edges crossing the cut' : 'literales de la cláusula y aristas que cruzan el corte', color: res, kind: 'line' },
+              { label: en ? 'decision (double outline)' : 'decisión (doble borde)', color: 'var(--ink-2)', kind: 'dot' },
+              { label: en ? 'does not lead to conflict' : 'no lleva al conflicto', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
         </div>

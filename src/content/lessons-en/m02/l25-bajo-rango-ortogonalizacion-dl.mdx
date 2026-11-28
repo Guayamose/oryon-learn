@@ -1,0 +1,851 @@
+---
+lesson: m02-l25
+status: completa
+summary: "Connect randomized SVD, singular-mode learning, low-rank optimizers, spectral steepest descent and Newton–Schulz orthogonalization."
+objectives:
+  - Derive randomized range-finder bounds and the effect of power iterations.
+  - Explain singular-mode dynamics in deep linear networks.
+  - Compare LoRA and GaLore gradient geometry and optimizer memory.
+  - Derive spectral-norm steepest descent and Newton–Schulz convergence.
+  - Distinguish optimizer theorems from empirical and speculative claims.
+---
+
+import RandomizedRangeFinder from '@/widgets/m02/l25/RandomizedRangeFinder';
+import DeepLinearDynamics from '@/widgets/m02/l25/DeepLinearDynamics';
+import SteepestDescentNorms from '@/widgets/m02/l25/SteepestDescentNorms';
+import NewtonSchulzPolynomial from '@/widgets/m02/l25/NewtonSchulzPolynomial';
+
+## Motivation: linear algebra inside the optimizer
+
+A transformer is primarily a collection of matrices $\mat{W} \in \R^{d_{\text{out}} \times d_{\text{in}}}$. During training each receives at every step a same-shaped gradient $\mat{G}$ and the optimizer turns it into update $\Delta\mat{W}$. Until recently optimizers treated matrices as long vectors: <Ref to="m06.adam">Adam</Ref> scales each entry separately and does not know $\mat{G}$ has rows and columns. Several influential recent ideas for training large models restore matrix structure to $\mat{G}$:
+
+- **LoRA** (Hu et al., 2021) adapts a pretrained model by restricting updates to low rank, $\Delta\mat{W} = \mat{B}\mat{A}$ with $\mat{B} \in \R^{d_{\text{out}} \times r}$, $\mat{A} \in \R^{r \times d_{\text{in}}}$ and $r \ll d$. This is <Ref to="m02.low-rank-approximation">low-rank approximation</Ref> as a design constraint.
+- **GaLore** (Zhao et al., 2024) restricts optimizer state rather than weights: it projects each gradient onto leading singular vectors and stores Adam moments in that small subspace.
+- **Muon** (Jordan, 2024) replaces the update with $-\mat{U}\mat{V}\T$, the orthogonal factor of the gradient’s <Ref to="m02.polar-decomposition">polar decomposition</Ref>, computing it without SVD using only matrix products.
+
+Behind all three is familiar linear algebra: <Ref to="m02.svd">SVD</Ref>, the <Ref to="m02.eckart-young-theorem">Eckart–Young theorem</Ref>, <Ref to="m02.schatten-norms">Schatten norms</Ref> and <Ref to="m02.matrix-function">matrix functions</Ref>. This lesson develops five pieces: randomized SVD for enormous matrices, the order in which deep linear networks learn target singular modes, why layer gradients have low-rank structure, which descent direction belongs to each matrix norm, and how a polynomial applied to a matrix sends all its singular values to 1.
+
+A methodological note before starting. This is active research where precise theorems, well-executed large-scale experiments and unreplicated blog claims coexist. We distinguish the three in each section and summarize them in a final table. The lesson follows <Ref to="m06.gradient-descent">gradient descent</Ref> and the <Ref to="m15.mlp">multilayer perceptron</Ref>; if you have not studied them, follow the algebra and return to training later.
+
+## Capturing range with randomness: randomized SVD
+
+The full SVD of $\mat{A} \in \R^{m \times n}$ costs $\bigO(mn\min(m, n))$ operations and, worse, requires many irregular matrix accesses. For an $10^5 \times 10^4$ matrix this is order $10^{13}$ operations, and usually only the first $k$ singular values matter, with $k$ between 10 and a few hundred. Halko, Martinsson and Tropp (2011) split the problem in two:
+
+1. **Find the range.** Seek a matrix $\mat{Q} \in \R^{m \times \ell}$ with orthonormal columns, $\ell$ slightly greater than $k$, such that $\mat{A} \approx \mat{Q}\mat{Q}\T\mat{A}$: a subspace of dimension $\ell$ containing nearly all action of $\mat{A}$.
+2. **Factorize the small problem.** Form $\mat{B} = \mat{Q}\T\mat{A} \in \R^{\ell \times n}$, which is small, calculate its exact SVD $\mat{B} = \tilde{\mat{U}}\mat{\Sigma}\mat{V}\T$ and return $\mat{U} = \mat{Q}\tilde{\mat{U}}$. Since $\mat{Q}\mat{Q}\T\mat{A} = \mat{Q}\mat{B} = (\mat{Q}\tilde{\mat{U}})\mat{\Sigma}\mat{V}\T$, factorization error is exactly that of step 1.
+
+Step 2 is cheap deterministic algebra. All interest lies in step 1, and the answer is surprising: multiplying $\mat{A}$ by a few Gaussian vectors suffices.
+
+### Why randomness works
+
+Write $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T$ and take $\vb{\omega} \sim \Normal(\vb{0}, \mat{I}_n)$. Then
+
+$$
+\mat{A}\vb{\omega} = \sum_{j} \sigma_j (\vb{v}_j\T\vb{\omega})\, \vb{u}_j = \sum_j \sigma_j g_j\, \vb{u}_j, \qquad g_j = \vb{v}_j\T\vb{\omega}.
+$$
+
+By <Ref to="m04.rotational-invariance">rotational invariance</Ref> of the <Ref to="m04.multivariate-gaussian-definition">multivariate Gaussian</Ref>, $\mat{V}\T\vb{\omega}$ is again $\Normal(\vb{0}, \mat{I})$: $g_j$ are independent and typically size 1. Thus $\mat{A}\vb{\omega}$ is a random combination of $\vb{u}_j$ **weighted by $\sigma_j$**: large-singular-value directions dominate. With $\ell$ vectors, the span of $\mat{A}\vb{\omega}_1, \dots, \mat{A}\vb{\omega}_\ell$ mainly points to leading singular directions. The same invariance has a practical consequence: algorithm behavior depends only on singular values of $\mat{A}$, not vectors. To study it, diagonal $\mat{A} = \mat{\Sigma}$ suffices, as in the next figure.
+
+<Definition title="Randomized SVD">
+Given $\mat{A} \in \R^{m\times n}$, target rank $k$, **oversampling** $p \ge 0$ and number of **power iterations** $q \ge 0$, with $\ell = k + p \le \min(m, n)$, <Concept id="m02.randomized-svd">randomized SVD</Concept> computes:
+
+1. $\mat{\Omega} \in \R^{n \times \ell}$ with independent entries $\Normal(0, 1)$ and $\mat{Y} = \mat{A}\mat{\Omega}$.
+2. $\mat{Q} = \operatorname{orth}(\mat{Y})$ and, $q$ times, $\mat{Q} \leftarrow \operatorname{orth}\big(\mat{A}\operatorname{orth}(\mat{A}\T\mat{Q})\big)$, where $\operatorname{orth}$ is the $\mat{Q}$ factor of a <Ref to="m02.qr-decomposition">QR factorization</Ref>.
+3. $\mat{B} = \mat{Q}\T\mat{A}$, its SVD $\mat{B} = \tilde{\mat{U}}\tilde{\mat{\Sigma}}\tilde{\mat{V}}\T$ and $\tilde{\mat{A}}_k = (\mat{Q}\tilde{\mat{U}}_k)\tilde{\mat{\Sigma}}_k\tilde{\mat{V}}_k\T$, truncating to the first $k$ components.
+
+Its cost is $(2q + 1)\ell$ products of $\mat{A}$ or $\mat{A}\T$ by a vector, plus $\bigO((m + n)\ell^2)$ small QR and SVD operations.
+</Definition>
+
+Products by $\mat{A}$ are batched, as $m\times n$ by $n\times\ell$ matrix multiplication, the most efficient operation on processors. If $\mat{A}$ is sparse or known only through a function computing $\mat{A}\vb{x}$ (a Hessian, a network operator), the algorithm still works: it never needs entries of $\mat{A}$.
+
+<Figure title="Capturing range with randomness" interactive caption="The matrix has 120 singular values and is shown in its singular-vector basis (rotational invariance makes this equivalent to a dense matrix with that spectrum). Above, each row is a column of the current stage’s sketch and its intensity is that column’s weight on each singular direction $j$, on a logarithmic scale. In the middle, the fraction of each $\vb{e}_j$ lying in the generated space. Below are true spectrum, estimated $\tilde\sigma_i$ and error against optimum $\sigma_{k+1}$. Play the stages with slow spectrum and $q = 0$: $\mat{\Omega}$ does not distinguish directions, $\mat{A}\mat{\Omega}$ already favors the leading ones, but the tail is so heavy that error stays far from optimum. Increase $p$ and then $q$: which improves more per product with $\mat{A}$? Switch to low-rank-plus-noise spectrum, where the effect of $q$ is clearer still.">
+  <RandomizedRangeFinder client:visible locale="en" />
+</Figure>
+
+The figure shows the two ingredients theory will justify. **Oversampling** is cheap and always helps: with $p = 0$ some of the leading $k$ directions are only half captured, while with $p = 5$ or $10$ nearly fully. **Power iterations** replace $\mat{A}$ with $(\mat{A}\mat{A}\T)^q\mat{A}$, with the same singular vectors and singular values $\sigma_j^{2q+1}$: the spectral tail sinks and the sketch concentrates on leading directions. Which is preferable for equal products with $\mat{A}$? It depends on the spectrum. For $1000\times500$ matrices, $k = 20$ and 60 products (mean of five seeds), in slow spectrum $\sigma_j = j^{-1/2}$ one power iteration without oversampling leaves error $1.21\,\sigma_{k+1}$ and 40 extra columns without powers $1.44\,\sigma_{k+1}$; with low rank plus noise floor, $1.06$ versus $3.83$. For a fast-decaying spectrum the reverse holds: 40 extra columns reach optimum and one power iteration without oversampling remains at $1.27$.
+
+### A deterministic bound
+
+To see these effects, split $\mat{\Sigma}$ into its leading $k$ singular-value block $\mat{\Sigma}_1$ and remainder $\mat{\Sigma}_2$, and similarly split $\mat{V}\T\mat{\Omega}$ into $\mat{\Omega}_1 \in \R^{k \times \ell}$ (projection onto the leading $k$ right singular vectors) and $\mat{\Omega}_2$ (onto the rest).
+
+<Theorem title="Structural range-finder bound">
+Let $\mat{Y} = \mat{A}\mat{\Omega}$ and $\mat{P}_{\mat{Y}}$ be the orthogonal projector onto $\col(\mat{Y})$. If $\mat{\Omega}_1$ has rank $k$ (full row rank), then
+
+$$
+\norm{(\mat{I} - \mat{P}_{\mat{Y}})\mat{A}}_2^2 \;\le\; \norm{\mat{\Sigma}_2}_2^2 + \norm{\mat{\Sigma}_2\mat{\Omega}_2\mat{\Omega}_1\pinv}_2^2 .
+$$
+</Theorem>
+
+<Proof>
+Since $\mat{\Omega}_1$ has full row rank, its <Ref to="m02.pseudoinverse">pseudoinverse</Ref> satisfies $\mat{\Omega}_1\mat{\Omega}_1\pinv = \mat{I}_k$. Define $\mat{Z} = \mat{Y}\mat{\Omega}_1\pinv$. Its columns combine those of $\mat{Y}$, so $\col(\mat{Z}) \subseteq \col(\mat{Y})$ and projecting onto the larger space leaves less residual: $\norm{(\mat{I} - \mat{P}_{\mat{Y}})\mat{A}}_2 \le \norm{(\mat{I} - \mat{P}_{\mat{Z}})\mat{A}}_2$. Calculate $\mat{Z}$:
+
+$$
+\mat{Y} = \mat{U}\mat{\Sigma}\mat{V}\T\mat{\Omega} = \mat{U}\begin{bmatrix} \mat{\Sigma}_1\mat{\Omega}_1 \\ \mat{\Sigma}_2\mat{\Omega}_2 \end{bmatrix}, \qquad \mat{Z} = \mat{U}\begin{bmatrix} \mat{\Sigma}_1 \\ \mat{F} \end{bmatrix}, \quad \mat{F} = \mat{\Sigma}_2\mat{\Omega}_2\mat{\Omega}_1\pinv .
+$$
+
+Call it $\mat{R} = \mat{I} - \mat{P}_{\mat{Z}}$. Since $\mat{R}\mat{Z} = \mat{0}$, $\mat{R}\mat{U}\begin{bmatrix} \mat{\Sigma}_1 \\ \mat{0} \end{bmatrix} = -\mat{R}\mat{U}\begin{bmatrix} \mat{0} \\ \mat{F} \end{bmatrix}$. Write $\mat{A}\mat{V} = \mat{U}\mat{\Sigma}$ by column blocks, the first $k$ and the rest:
+
+$$
+\mat{R}\mat{A}\mat{V} = \Big[\ \mat{R}\mat{U}\begin{bmatrix} \mat{\Sigma}_1 \\ \mat{0} \end{bmatrix}\ \ \Big|\ \ \mat{R}\mat{U}\begin{bmatrix} \mat{0} \\ \mat{\Sigma}_2 \end{bmatrix}\ \Big] = \mat{R}\mat{U}\begin{bmatrix} \mat{0} & \mat{0} \\ -\mat{F} & \mat{\Sigma}_2 \end{bmatrix}.
+$$
+
+$\mat{R}$ is a projector and $\mat{U}$, $\mat{V}$ are orthogonal, so $\norm{\mat{R}\mat{A}}_2 \le \norm{[-\mat{F}\ \ \mat{\Sigma}_2]}_2$. For a horizontal block matrix, $[\mat{X}\ \mat{W}][\mat{X}\ \mat{W}]\T = \mat{X}\mat{X}\T + \mat{W}\mat{W}\T$, hence $\norm{[\mat{X}\ \mat{W}]}_2^2 \le \norm{\mat{X}}_2^2 + \norm{\mat{W}}_2^2$. With $\mat{X} = -\mat{F}$ and $\mat{W} = \mat{\Sigma}_2$ the bound follows.
+</Proof>
+
+The two terms have direct interpretations. First, $\norm{\mat{\Sigma}_2}_2 = \sigma_{k+1}$ is the Eckart–Young optimum: no $k$-dimensional subspace improves it. Second is the price of randomness. It contains $\mat{\Sigma}_2\mat{\Omega}_2$, the whole spectral tail mixed by the Gaussian, large for a heavy tail; and $\norm{\mat{\Omega}_1\pinv}_2 = 1/\sigma_{\min}(\mat{\Omega}_1)$, the reciprocal of the smallest singular value of Gaussian $k\times(k + p)$. With $p = 0$ that matrix is square and its smallest singular value is order $1/\sqrt{k}$ with a tail toward zero; a few units of $p$ move it away from zero (by <Ref to="m02.marchenko-pastur-law">Marchenko–Pastur</Ref>, for large $k$ and fixed $p/k$ it approaches $\sqrt{k + p} - \sqrt{k}$). Oversampling controls $\norm{\mat{\Omega}_1\pinv}$; power iterations control the tail.
+
+### The mean bound and power iteration effect
+
+Taking expectations over the Gaussian, Halko, Martinsson and Tropp obtain explicit bounds (their theorems 10.5 and 10.6). For $k \ge 2$ and $p \ge 2$:
+
+$$
+\E\norm{(\mat{I} - \mat{P}_{\mat{Y}})\mat{A}}_F \le \Big(1 + \frac{k}{p - 1}\Big)^{1/2}\Big(\sum_{j > k}\sigma_j^2\Big)^{1/2},
+$$
+
+$$
+\E\norm{(\mat{I} - \mat{P}_{\mat{Y}})\mat{A}}_2 \le \Big(1 + \sqrt{\frac{k}{p - 1}}\Big)\sigma_{k+1} + \frac{e\sqrt{k + p}}{p}\Big(\sum_{j > k}\sigma_j^2\Big)^{1/2}.
+$$
+
+The Frobenius bound is striking: with $p = k + 1$ mean error is at most $\sqrt{2}$ times the Eckart–Young optimum in that norm. The spectral bound shows the slow-spectrum problem: the final term contains the **tail Frobenius norm**, potentially much greater than $\sigma_{k+1}$. With $\sigma_j = j^{-1/2}$ and large $n$, $\sum_{j > k}\sigma_j^2$ grows as $\log(n/k)$ and the bound deteriorates without limit. Power iterations fix this: since $\mat{A}_q = (\mat{A}\mat{A}\T)^q\mat{A}$ has singular values $\sigma_j^{2q+1}$ and, for any orthogonal projector $\mat{P}$, $\norm{(\mat{I} - \mat{P})\mat{A}}_2^{2q+1} \le \norm{(\mat{I} - \mat{P})\mat{A}_q}_2$ (proposition 8.6 of the same paper), apply the spectral bound with $\sigma_j^{2q+1}$ instead of $\sigma_j$ and take the $(2q+1)$-th root. The effective ratio between tail and $\sigma_{k+1}$ is raised to $2q + 1$: with $q = 2$ a gap $0.9$ between neighboring singular values becomes $0.9^5 \approx 0.59$.
+
+<Note>
+Powers have numerical cost. Without reorthogonalization, floating-point $(\mat{A}\mat{A}\T)^q\mat{A}\mat{\Omega}$ loses directions with $\sigma_j^{2q+1}$ below $\eps_{\text{máq}}\sigma_1^{2q+1}$, and with $q = 3$ this already occurs at $\sigma_j/\sigma_1 \approx 10^{-16/7} \approx 0.005$. The definition therefore interleaves QR after each product: **subspace iteration**, the block power method, which generates the same space in exact arithmetic.
+</Note>
+
+In practice $p = 10$ and $q$ between 1 and 3 nearly always suffice. scikit-learn defaults to $p = 10$ and $q = 4$ (or $q = 7$ if $k < 0.1\min(m, n)$), normalizing between iterations with LU when $q > 2$.
+
+## Learning by modes: deep linear networks
+
+SVD is not only computational. It also describes how a network learns. The provable case is **deep linear networks**, $f(\vb{x}) = \mat{W}_L\cdots\mat{W}_2\mat{W}_1\vb{x}$: without activations the represented function is linear, but loss is nonconvex in weights and training dynamics are surprisingly rich. Saxe, McClelland and Ganguli (2014) solved it exactly.
+
+Take whitened inputs $\E[\vb{x}\vb{x}\T] = \mat{I}$ and input–output correlation $\mat{S} = \E[\vb{y}\vb{x}\T]$ with SVD $\mat{S} = \sum_\alpha s_\alpha\vb{u}_\alpha\vb{v}_\alpha\T$. Expanding the square, population squared loss is
+
+$$
+\Loss = \tfrac12\E\norm{\vb{y} - \mat{W}_L\cdots\mat{W}_1\vb{x}}^2 = \tfrac12\norm{\mat{S} - \mat{W}_L\cdots\mat{W}_1}_F^2 + \text{cte}.
+$$
+
+Gradient descent with small step $\eta$ is approximated by gradient flow $\dot{\mat{W}}_\ell = -\partial\Loss/\partial\mat{W}_\ell$ with time $t = \eta\cdot(\text{pasos})$. With <Ref to="m02.linear-layer-gradients">linear-layer gradients</Ref>, for two layers:
+
+$$
+\dot{\mat{W}}_1 = \mat{W}_2\T(\mat{S} - \mat{W}_2\mat{W}_1), \qquad \dot{\mat{W}}_2 = (\mat{S} - \mat{W}_2\mat{W}_1)\mat{W}_1\T.
+$$
+
+The two equations couple all weights. The key is to seek solutions respecting the geometry of $\mat{S}$.
+
+<Theorem title="Dynamics by singular mode (Saxe, McClelland and Ganguli, 2014)">
+Let $\mat{S} = \mat{U}\diag(s_\alpha)\mat{V}\T$ with orthogonal $\mat{U}, \mat{V}$ (for simplicity $\mat{S}$ square and all layers the same width), and assume **aligned balanced** initialization: $\mat{W}_1(0) = \mat{R}\diag(a_\alpha(0))\mat{V}\T$ and $\mat{W}_2(0) = \mat{U}\diag(a_\alpha(0))\mat{R}\T$ with orthogonal $\mat{R}$ and $a_\alpha(0) > 0$. This form is preserved by gradient flow, the network is $\mat{W}_2\mat{W}_1 = \mat{U}\diag(u_\alpha(t))\mat{V}\T$ with $u_\alpha = a_\alpha^2$, and each mode evolves independently according to
+
+$$
+\dot u_\alpha = 2u_\alpha(s_\alpha - u_\alpha), \qquad u_\alpha(t) = \frac{s_\alpha}{1 + (s_\alpha/u_\alpha(0) - 1)\,e^{-2s_\alpha t}}.
+$$
+
+With $L$ balanced layers, $\dot u_\alpha = L\,u_\alpha^{2 - 2/L}(s_\alpha - u_\alpha)$.
+</Theorem>
+
+<Proof>
+Substitute ansatz $\mat{W}_1 = \mat{R}\diag(a)\mat{V}\T$, $\mat{W}_2 = \mat{U}\diag(a)\mat{R}\T$ into the flow. Since $\mat{R}\T\mat{R} = \mat{I}$, $\mat{W}_2\mat{W}_1 = \mat{U}\diag(a^2)\mat{V}\T$ and $\mat{S} - \mat{W}_2\mat{W}_1 = \mat{U}\diag(s - a^2)\mat{V}\T$. Then
+
+$$
+\mat{W}_2\T(\mat{S} - \mat{W}_2\mat{W}_1) = \mat{R}\diag\big(a(s - a^2)\big)\mat{V}\T, \qquad (\mat{S} - \mat{W}_2\mat{W}_1)\mat{W}_1\T = \mat{U}\diag\big(a(s - a^2)\big)\mat{R}\T.
+$$
+
+Both derivatives exactly match the ansatz form with $\dot a_\alpha = a_\alpha(s_\alpha - a_\alpha^2)$, so the ODE solution in $a_\alpha$ generates, via the ansatz, a matrix-flow solution; uniqueness for ODEs with locally Lipschitz field makes it the solution. For $u = a^2$: $\dot u = 2a\dot a = 2u(s - u)$, a logistic equation with the stated solution (check by differentiation). With $L$ layers, $\mat{W}_\ell = \mat{R}_\ell\diag(a)\mat{R}_{\ell-1}\T$ with $\mat{R}_0 = \mat{V}$, $\mat{R}_L = \mat{U}$; the same calculation gives $\dot a = a^{L-1}(s - a^L)$ and, with $u = a^L$, $\dot u = L a^{2L - 2}(s - u) = L u^{2 - 2/L}(s - u)$.
+</Proof>
+
+The logistic equation says much. If $u_\alpha(0)$ is small, the mode spends a long time near zero (a **plateau**), then grows abruptly and saturates at $s_\alpha$. Time to halfway is
+
+$$
+t_{1/2} = \frac{1}{2s_\alpha}\log\Big(\frac{s_\alpha}{u_\alpha(0)} - 1\Big) \approx \frac{1}{2s_\alpha}\log\frac{s_\alpha}{u_\alpha(0)},
+$$
+
+inversely proportional to $s_\alpha$. Strong modes are learned first and weak ones wait. This is <Concept id="m02.singular-mode-dynamics">singular-mode learning dynamics</Concept>: a deep linear network with small initialization learns input–output modes **one by one, in decreasing singular-value order**, and loss decreases in steps with plateaus at $\tfrac12\sum_{\beta > \alpha}s_\beta^2$. One layer behaves differently: $\dot{\mat{W}} = \mat{S} - \mat{W}$ is linear, each mode follows $u_\alpha = s_\alpha + (u_\alpha(0) - s_\alpha)e^{-t}$ and all advance with the same time constant. Depth changes dynamics even without adding expressive capacity.
+
+<Figure title="Stepwise learning" interactive caption="A width-8 linear network trains by gradient descent toward $\mat{S} = \diag(4, 3, 2, 1, 0, 0, 0, 0)$ from an **unaligned** Gaussian initialization with deviation $g/\sqrt{8}$. Solid curves show each mode’s strength; dashed curves show the theorem’s exact solution for an aligned balanced network with $u_\alpha(0) = g^L$. Play training with two layers and $g = 0.01$: the mode with $s = 4$ is learned first and the one with $s = 1$ waits; in the loss each step is a mode. Switch to one layer and enable “normalize by $s_\alpha$”: the curves nearly coincide. Return to two or three layers and increase $g$ toward 1: plateaus vanish. On the right, product $\mat{W}_L\cdots\mat{W}_1$: watch diagonal entries light up one after another as the rest fade.">
+  <DeepLinearDynamics client:visible locale="en" />
+</Figure>
+
+Three qualifications separate proof from observation:
+
+- **Exact** is the theorem with aligned balanced initialization. The figure shows that small random initialization with two layers closely resembles the prediction with order-one time offsets; with three layers plateaus and steps remain but times differ more from the aligned curve, and ordering among modes with similar $s_\alpha$ can change depending on initialization projection onto each. Saxe et al. argue the approximation heuristically. Later rigorous results relax assumptions for two-layer networks with vanishing initialization, such as Gidel, Bach and Lacoste-Julien (2019) for discrete gradient descent, but do not cover arbitrary initialization or depth.
+- **Large initialization.** When $g$ is order 1, the initial product is already comparable to target, the network moves little relative to its size and modes advance in parallel. This is a linear relative of lazy training (Chizat, Oyallon and Bach, 2019), where a network behaves almost like its linearization around initialization.
+- **Nonlinear networks.** Stepwise learning and preference for low-effective-rank solutions are often observed with activations, and broad literature studies implicit low-rank bias in deep factorizations (e.g. Arora, Cohen, Hu and Luo, 2019). But extending Saxe’s theorem to a transformer is a hypothesis, not a result.
+
+Another theorem detail matters later: with orthogonal balanced initialization, all product singular values begin equal and each mode’s dynamics depend only on its $s_\alpha$. Saxe et al. proposed **orthogonal initialization** from this analysis.
+
+## Low-rank gradients: from LoRA to GaLore
+
+What does a layer gradient look like? For $\vb{z} = \mat{W}\vb{x}$ in a network and a batch of $B$ examples, the chain rule with the <Ref to="m02.vector-jacobian-product">vector–Jacobian product</Ref> gives
+
+$$
+\mat{G} = \frac{\partial\Loss}{\partial\mat{W}} = \sum_{i=1}^{B}\vb{\delta}_i\vb{x}_i\T = \mat{\Delta}\T\mat{X}, \qquad \vb{\delta}_i = \frac{\partial\Loss}{\partial\vb{z}_i}.
+$$
+
+**The gradient is a sum of $B$ outer products**, so $\rank\mat{G} \le \min(B, d_{\text{out}}, d_{\text{in}})$. In a transformer, $B$ counts tokens and usually exceeds $d$, so the gradient is not literally low-rank. Empirically its spectrum decays quickly: a few directions contain most <Ref to="m02.frobenius-norm">Frobenius norm</Ref>, and its <Ref to="m02.effective-rank">effective rank</Ref> is small relative to $d$. Two ways exploit this.
+
+**LoRA** freezes $\mat{W}_0$ and trains only $\Delta\mat{W} = \frac{\alpha}{r}\mat{B}\mat{A}$, with $\mat{B} = \mat{0}$ initially so the starting model is unchanged. For a matrix $4096\times4096$ and $r = 8$, $2\cdot 4096\cdot 8 = 65\,536$ numbers are trained instead of $16.8$ million. Prior empirical motivation is that pretrained-model fine-tuning has low **intrinsic dimension**: Aghajanyan, Zettlemoyer and Gupta (2020) find, for example, that tuning RoBERTa on MRPC by optimizing only 200 parameters projected to full space by a random linear map reaches 90 % of full-tuning performance. The restriction is strong: total weight change has rank $r$ forever.
+
+**GaLore** does something else. It allows full-rank weight changes but compresses optimizer memory. For $\mat{W} \in \R^{m\times n}$ with $m \le n$:
+
+1. Every $T$ steps, calculate the leading $r$ left singular vectors of the current gradient, $\mat{P} \in \R^{m\times r}$.
+2. Each step project $\mat{R} = \mat{P}\T\mat{G} \in \R^{r\times n}$ and update Adam moments **on $\mat{R}$**, obtaining direction $\mat{N} \in \R^{r\times n}$.
+3. Return the update to full space: $\Delta\mat{W} = -\eta\,\alpha\,\mat{P}\mat{N}$.
+
+Adam moments occupy $2rn$ numbers instead of $2mn$, a factor $m/r$ less, at the cost of storing $\mat{P}$ ($mr$ numbers) and an SVD of $\mat{G}$ every $T$ steps (or the preceding randomized SVD). Since $\mat{P}$ changes over time, the sum of many updates can be full rank, unlike LoRA. Zhao et al. (2024) report up to 65.5 % reduction in optimizer-state memory while maintaining loss in pretraining 1B and 7B LLaMA models, and pretraining a 7B model on a 24 GB consumer GPU by combining an 8-bit optimizer. Their theoretical analysis proves gradient low-rankness during training for a restricted network class (reversible, with certain losses), excluding transformers: for those evidence is empirical.
+
+<Intuition>
+LoRA says “the change I need is small in rank”; GaLore says “within each time window the gradient lies near a small subspace, but that subspace moves.” These are different training-geometry hypotheses and thus have different uses: LoRA for adaptation, GaLore to save pretraining memory.
+</Intuition>
+
+## Steepest descent by norm
+
+<Ref to="m06.gradient-descent">Gradient descent</Ref> is usually presented as “move in direction $-\grad\Loss$”. But steepest descent depends on how step size is measured. If the budget is Euclidean length $\eta$, the best direction is $-\mat{G}/\norm{\mat{G}}_F$. Another norm changes the answer.
+
+<Definition title="Steepest-descent direction">
+Given norm $\norm{\cdot}$ on $\R^{m\times n}$ and gradient $\mat{G}$, a **steepest-descent direction** is
+
+$$
+\mat{D}^\star \in \argmax_{\norm{\mat{D}} \le 1}\ \inner{\mat{G}}{\mat{D}}_F, \qquad \inner{\mat{G}}{\mat{D}}_F = \tr(\mat{G}\T\mat{D}),
+$$
+
+and the step is $\Delta\mat{W} = -\eta\,\mat{D}^\star$. The maximum value is the <Ref to="m02.dual-norm">dual norm</Ref> $\norm{\mat{G}}_\dagger$.
+</Definition>
+
+If step size is penalized as well as budgeted, minimizing model $\inner{\mat{G}}{\Delta\mat{W}} + \tfrac{\lambda}{2}\norm{\Delta\mat{W}}^2$ yields $\Delta\mat{W} = -\frac{\norm{\mat{G}}_\dagger}{\lambda}\mat{D}^\star$: write $\Delta\mat{W} = -c\mat{D}$ with $\norm{\mat{D}} = 1$, maximize first in $\mat{D}$ then minimize $-c\norm{\mat{G}}_\dagger + \lambda c^2/2$ in $c \ge 0$. Bernstein and Newhouse (2024) show that several known optimizers with moving averages disabled are exactly this for different norms: Euclidean gives gradient descent; maximum-entry norm gives sign descent $-\operatorname{sign}(\mat{G})$, Adam without moving averages; and <Ref to="m02.operator-norm">spectral norm</Ref> gives Shampoo without accumulation. Spectral norm is our focus.
+
+<Theorem title="Steepest descent in spectral norm">
+Let $\mat{G} = \mat{U}\mat{\Sigma}\mat{V}\T$ be reduced SVD of $\mat{G}$, with $\mat{U} \in \R^{m\times r}$, $\mat{V} \in \R^{n\times r}$ and $r = \rank\mat{G}$. Then
+
+$$
+\max_{\norm{\mat{D}}_2 \le 1}\inner{\mat{G}}{\mat{D}}_F = \norm{\mat{G}}_* = \sum_{i=1}^r\sigma_i,
+$$
+
+and the maximum is attained at $\mat{D}^\star = \mat{U}\mat{V}\T$, the orthogonal factor of the polar decomposition of $\mat{G}$. Steepest-descent direction is $-\mat{U}\mat{V}\T$.
+</Theorem>
+
+This is <Concept id="m02.spectral-steepest-descent">spectral-norm steepest descent</Concept>. You will prove it in the first guided exercise using SVD and unit-vector inequality $\abs{\vb{u}\T\mat{D}\vb{v}} \le \norm{\mat{D}}_2$. The point is what it says: $\mat{U}\mat{V}\T$ preserves singular directions of $\mat{G}$ but **sets every singular value to 1**. If the gradient has $\sigma_1 = 10$ and $\sigma_{50} = 0.01$, Euclidean descent moves direction 50 a thousand times less than the first; spectral descent moves them equally. Whether that helps training is a hypothesis (weak gradient directions are no longer overwhelmed by dominant ones), not a theorem consequence.
+
+<Figure title="Steepest descent by norm" interactive caption="By von Neumann’s trace inequality, the maximizer shares singular vectors with $\mat{G}$, and the problem reduces to the singular-value plane $(d_1, d_2)$ of $\mathbf{D}$, where $\inner{\mat{G}}{\mat{D}} = \sigma_1d_1 + \sigma_2d_2$. The unit Frobenius, spectral and nuclear balls are disk, square and diamond; each norm chooses its ball’s furthest point in the direction of $\mat{G}$ (dashed lines show maximum level). Drag $\mat{G}$ toward the horizontal axis: Frobenius nearly ignores the second direction, while spectral stays at corner $(1, 1)$. Move it to diagonal $\sigma_1 = \sigma_2$, where the nuclear maximizer ceases to be unique. Enable the Schatten ball $p$ and move $p$ from 1 to 12: the maximizer travels from diamond vertex to square corner. At right, how each direction transforms the unit circle: $\mat{U}\mat{V}\T$ maps it to itself, rotated.">
+  <SteepestDescentNorms client:visible locale="en" />
+</Figure>
+
+The figure shows the general structure. In singular-value space Schatten norms are $\ell^p$ norms and the problem reduces to vectors: Frobenius ($p = 2$) gives $\vb{d} \propto \vb{\sigma}$; spectral ($p = \infty$), $\vb{d} = (1, \dots, 1)$; nuclear ($p = 1$), $\vb{d} = \vb{e}_1$. Readouts confirm attained value is the dual norm: Frobenius is self-dual, spectral and nuclear are mutually dual.
+
+Why spectral norm for network layers? It directly controls layer-output change: $\norm{\Delta\mat{W}\vb{x}}_2 \le \norm{\Delta\mat{W}}_2\norm{\vb{x}}_2$ for every input. If activations have typical size $\norm{\vb{x}}_2 \approx \sqrt{d_{\text{in}}}$ (order-one inputs), the natural norm is the operator norm between RMS norms, $\norm{\mat{W}}_{\text{RMS}\to\text{RMS}} = \sqrt{d_{\text{in}}/d_{\text{out}}}\,\norm{\mat{W}}_2$, and steepest descent under it is $-\sqrt{d_{\text{out}}/d_{\text{in}}}\,\mat{U}\mat{V}\T$. Original Muon implementation uses that shape factor clipped below, $\sqrt{\max(1, d_{\text{out}}/d_{\text{in}})}$.
+
+## Orthogonalizing without SVD: Newton–Schulz iteration
+
+Computing $\mat{U}\mat{V}\T$ by SVD at every step for every matrix is expensive and on GPU is also sequential, unable to exploit matrix-multiplication units. The alternative is a classical numerical-analysis idea: approximate the polar factor by an iteration using only matrix multiplication.
+
+<Theorem title="Odd polynomials act on singular values">
+Let $\mat{X} = \mat{U}\mat{\Sigma}\mat{V}\T$ be reduced SVD and $p(\sigma) = a\sigma + b\sigma^3 + c\sigma^5$. Then
+
+$$
+p(\mat{X}) := a\mat{X} + b(\mat{X}\mat{X}\T)\mat{X} + c(\mat{X}\mat{X}\T)^2\mat{X} = \mat{U}\,p(\mat{\Sigma})\,\mat{V}\T .
+$$
+</Theorem>
+
+<Proof>
+$\mat{X}\mat{X}\T\mat{X} = \mat{U}\mat{\Sigma}\mat{V}\T\mat{V}\mat{\Sigma}\mat{U}\T\mat{U}\mat{\Sigma}\mat{V}\T = \mat{U}\mat{\Sigma}^3\mat{V}\T$ because $\mat{V}\T\mat{V} = \mat{U}\T\mat{U} = \mat{I}_r$. Similarly $(\mat{X}\mat{X}\T)^2\mat{X} = \mat{U}\mat{\Sigma}^5\mat{V}\T$. Summing with coefficients gives $\mat{U}(a\mat{\Sigma} + b\mat{\Sigma}^3 + c\mat{\Sigma}^5)\mat{V}\T$.
+</Proof>
+
+This is a <Ref to="m02.matrix-function">matrix function</Ref> applied to singular values rather than eigenvalues, and works only for **odd** polynomials (an even term such as $\mat{X}\mat{X}\T$ would change matrix shape). If an iterated odd polynomial sends every $\sigma \in (0, 1]$ toward 1, iteration $\mat{X}_{k+1} = p(\mat{X}_k)$ converges to $\mat{U}\mat{V}\T$ without calculating $\mat{U}$ or $\mat{V}$.
+
+<Definition title="Newton–Schulz iteration">
+<Concept id="m02.newton-schulz-orthogonalization">Newton–Schulz orthogonalization</Concept> starts from $\mat{X}_0 = \mat{G}/\norm{\mat{G}}_F$ and repeats
+
+$$
+\mat{X}_{k+1} = \tfrac{3}{2}\mat{X}_k - \tfrac12\mat{X}_k\mat{X}_k\T\mat{X}_k,
+$$
+
+that is, it applies $p(\sigma) = \tfrac32\sigma - \tfrac12\sigma^3$ to each singular value. Each step costs two matrix products. Higher-degree polynomial variants change coefficients but not structure.
+</Definition>
+
+The name combines two ideas. Newton iteration for the polar factor is $\mat{X}_{k+1} = \tfrac12(\mat{X}_k + \mat{X}_k^{-\mathsf{T}})$, requiring inversion; Schulz approximates the inverse with Taylor expansion $(\mat{X}\T\mat{X})\inv \approx 2\mat{I} - \mat{X}\T\mat{X}$ when $\mat{X}\T\mat{X} \approx \mat{I}$. Substitution gives $\tfrac12\big(\mat{X} + \mat{X}(2\mat{I} - \mat{X}\T\mat{X})\big) = \tfrac32\mat{X} - \tfrac12\mat{X}\mat{X}\T\mat{X}$. Björck and Bowie (1971) studied it for the nearest orthogonal matrix, precisely the polar factor.
+
+Three properties of $p(\sigma) = \tfrac32\sigma - \tfrac12\sigma^3$ determine everything:
+
+- **Quadratic convergence near 1.** $p(1 + e) = 1 - \tfrac32e^2 - \tfrac12e^3$: error is squared each step because $p'(1) = 0$.
+- **Slow growth near 0.** $p(\sigma) \approx 1.5\sigma$: a small singular value is multiplied only by $1.5$ per step. From $\sigma = 10^{-3}$, 16 iterations merely exceed $0.5$ and 20 come within $10^{-3}$ of 1.
+- **A limited basin.** $p(\sqrt3) = 0$ and $p$ is positive on $(0, \sqrt3)$. If $\sigma \in (\sqrt3, \sqrt5)$, $p(\sigma)$ is negative and iteration can converge to $-1$ in that direction; if $\sigma > \sqrt5$, $\abs{p(\sigma)} > \sigma$ and it diverges. Frobenius normalization guarantees $\sigma_1 \le \norm{\mat{G}}_F/\norm{\mat{G}}_F = 1$ because $\norm{\cdot}_2 \le \norm{\cdot}_F$.
+
+<Figure title="Sending all singular values to 1" interactive caption="At left, polynomial $p(\sigma)$ with the diagonal, horizontal line at 1 (target), useful basin edge, and staircase for a test $\sigma$ draggable along the axis: each stair is an iteration. At right are ten singular values of a typical gradient (ratio $0.5$ between neighbors) across iterations on a logarithmic scale. With the cubic, large values reach 1 in few iterations and small ones rise slowly, at rate $1.5$ per step. Switch to Muon’s quintic: small values shoot up ($p'(0) = 3.4$), but none settles at 1. Disable normalization and increase scale above $\sqrt3$, or design your own polynomial with “Custom”: can you get a large slope at 0 without leaving the basin?">
+  <NewtonSchulzPolynomial client:visible locale="en" />
+</Figure>
+
+### Muon’s quintic
+
+An optimizer does not need exact $\mat{U}\mat{V}\T$; it needs something close in few iterations and low precision (bf16). Keller Jordan empirically chose quintic polynomial
+
+$$
+p(\sigma) = 3.4445\,\sigma - 4.7750\,\sigma^3 + 2.0315\,\sigma^5,
+$$
+
+with slope $3.4445$ at the origin so small singular values grow rapidly. The price is that iteration **does not converge**: its positive fixed points are $0.868$ and $1.264$, both unstable, and singular values eventually oscillate in a band. Computing with the polynomial, five iterations move any $\sigma \in [10^{-3}, 1]$ into interval $[0.47, 1.20]$, one more leaves them in $[0.68, 1.20]$, and $p$ maps that interval into itself: they do not escape, but do not stay still. The result is $\mat{U}\mat{S}'\mat{V}\T$ with diagonal $\mat{S}'$ near identity, empirically just as effective as an update direction. That last claim is empirical, not a theorem. Its basin also ends at $1.264$, closer to 1 than the cubic’s: prior normalization is even more necessary.
+
+With all this, **Muon** (MomentUm Orthogonalized by Newton–Schulz) for hidden matrix $\mat{W} \in \R^{d_{\text{out}}\times d_{\text{in}}}$ is:
+
+$$
+\mat{M}_t = \mu\mat{M}_{t-1} + \mat{G}_t, \qquad \mat{O}_t = \operatorname{NS}_5\big(\mat{G}_t + \mu\mat{M}_t\big), \qquad \mat{W}_{t+1} = \mat{W}_t - \eta\sqrt{\max(1, d_{\text{out}}/d_{\text{in}})}\;\mat{O}_t,
+$$
+
+with Nesterov <Ref to="m06.stochastic-momentum">momentum</Ref> $\mu = 0.95$ and five quintic bf16 steps. It applies only to hidden-layer 2D matrices; embeddings, output head and vector parameters (biases, normalization gains) remain on AdamW. Liu et al. (2025) identified two adjustments to scale it to large language models: adding weight decay and scaling the update by $0.2\sqrt{\max(d_{\text{out}}, d_{\text{in}})}$ to match typical AdamW update magnitude. From scaling-law experiments they report Muon reaches the same loss as AdamW with about half the compute.
+
+## Orthogonality at initialization and in parameterization
+
+Saxe’s theorem suggests starting the layer product with equal singular values. With Gaussian matrices of variance $1/n$ each layer preserves vector norm on average, but singular values follow Marchenko–Pastur between $0$ and $2$, and dispersion multiplies across a product of $L$ layers: the ratio of largest to smallest singular value grows exponentially with $L$ (measured below: with $L = 40$ layers of $64\times 64$ it exceeds $10^{17}$). With <Ref to="m02.orthogonal-matrix">orthogonal</Ref> matrices the product is orthogonal and all singular values equal 1 exactly at any depth. Having all input–output Jacobian singular values near 1 is **dynamical isometry**; Pennington, Schoenholz and Ganguli (2017) studied it in nonlinear networks. In PyTorch it is `torch.nn.init.orthogonal_`.
+
+Sometimes a matrix must remain orthogonal throughout training, for example in recurrent networks to avoid exploding or vanishing gradients, or normalizing flows to make the determinant $\pm 1$. Direct optimization over orthogonal matrices needs manifold methods; an alternative is to **parameterize**: write $\mat{Q} = \phi(\mat{A})$ with free $\mat{A}$ and $\phi$ mapping to orthogonal matrices. Two classical constructions start with antisymmetric $\mat{A}\T = -\mat{A}$:
+
+- **Exponential.** $\mat{Q} = e^{\mat{A}}$ with the <Ref to="m02.matrix-exponential">matrix exponential</Ref>. Since $\mat{A}$ and $\mat{A}\T = -\mat{A}$ commute, $\mat{Q}\T\mat{Q} = e^{\mat{A}\T}e^{\mat{A}} = e^{-\mat{A} + \mat{A}} = \mat{I}$ and $\det\mat{Q} = e^{\tr\mat{A}} = 1$. It covers all rotations.
+- **Cayley.** $\mat{Q} = (\mat{I} - \mat{A})(\mat{I} + \mat{A})\inv$. Eigenvalues of $\mat{A}$ are purely imaginary, so $\mat{I} + \mat{A}$ is invertible; since $\mat{I} - \mat{A}$ and $(\mat{I} + \mat{A})\inv$ commute, $\mat{Q}\T\mat{Q} = (\mat{I} - \mat{A})\inv(\mat{I} + \mat{A})(\mat{I} - \mat{A})(\mat{I} + \mat{A})\inv = \mat{I}$. It is cheaper (one linear solve), but cannot reach orthogonal matrices with eigenvalue $-1$.
+
+`torch.nn.utils.parametrizations.orthogonal` implements both (and a third using Householder reflections), letting the optimizer work on $\mat{A}$.
+
+## Implementation from scratch
+
+First randomized SVD. To construct dense matrices with known spectrum without QR of $n\times n$, mix $\diag(\vb{s})$ with a few Householder reflections on each side: the result is $\mat{U}\diag(\vb{s})\mat{V}\T$ with orthogonal $\mat{U}$ and $\mat{V}$, and exact $\sigma_j$ is known. Residual spectral norm is estimated by the power method, much cheaper than SVD of $1000\times500$.
+
+```python run title="Randomized SVD from scratch"
+import numpy as np
+import time
+
+def householder_mix(M, n_refl, rng, lado):
+    """Aplica n_refl reflexiones de Householder aleatorias por la izquierda (lado=0) o por la derecha (lado=1)."""
+    M = M.copy()
+    for _ in range(n_refl):
+        v = rng.standard_normal(M.shape[lado])
+        v /= np.linalg.norm(v)
+        if lado == 0:
+            M -= 2.0 * np.outer(v, v @ M)
+        else:
+            M -= 2.0 * np.outer(M @ v, v)
+    return M
+
+def matriz_con_espectro(m, n, s, rng):
+    """A = U diag(s) V^T densa, con U y V ortogonales (productos de reflexiones) y valores singulares s."""
+    A = np.zeros((m, n))
+    A[np.arange(n), np.arange(n)] = s
+    return householder_mix(householder_mix(A, 4, rng, 0), 4, rng, 1)
+
+def buscador_de_rango(A, l, q, rng):
+    """Base ortonormal Q (m x l) del rango aproximado de A, con q iteraciones de potencia reortogonalizadas."""
+    Omega = rng.standard_normal((A.shape[1], l))
+    Q, _ = np.linalg.qr(A @ Omega)
+    for _ in range(q):
+        Z, _ = np.linalg.qr(A.T @ Q)      # reortogonalizar tras cada producto: sin esto,
+        Q, _ = np.linalg.qr(A @ Z)        # los modos pequeños se pierden en el redondeo
+    return Q
+
+def svd_aleatorizada(A, k, p=10, q=1, rng=None):
+    rng = np.random.default_rng() if rng is None else rng
+    Q = buscador_de_rango(A, k + p, q, rng)
+    B = Q.T @ A                            # (k + p) x n: pequeña
+    Ub, s, Vt = np.linalg.svd(B, full_matrices=False)
+    return (Q @ Ub)[:, :k], s[:k], Vt[:k]
+
+def norma2(E, iters=60, seed=0):
+    """Estimación de ||E||_2 por iteración de la potencia sobre E^T E (cota inferior que converge deprisa)."""
+    x = np.random.default_rng(seed).standard_normal(E.shape[1])
+    for _ in range(iters):
+        x = E.T @ (E @ x)
+        x /= np.linalg.norm(x)
+    return np.linalg.norm(E @ x)
+
+m, n, k = 1000, 500, 20
+j = np.arange(1, n + 1)
+espectros = {"rápido": np.exp(-(j - 1) / 8), "lento": 1 / np.sqrt(j)}
+rng = np.random.default_rng(0)
+mats = {nombre: matriz_con_espectro(m, n, s, rng) for nombre, s in espectros.items()}
+
+print(f"{'espectro':8s} {'p':>3s} {'q':>2s}   ||A - A_k|| / sigma_k+1   err. rel. sigma_1   err. rel. sigma_k")
+for nombre, s in espectros.items():
+    A = mats[nombre]
+    for p, q in [(0, 0), (10, 0), (10, 1), (10, 2)]:
+        U, sk, Vt = svd_aleatorizada(A, k, p, q, np.random.default_rng(1))
+        e = norma2(A - (U * sk) @ Vt)
+        print(f"{nombre:8s} {p:3d} {q:2d}   {e / s[k]:22.3f}   {abs(sk[0] - s[0]) / s[0]:17.2e}   {abs(sk[-1] - s[k-1]) / s[k-1]:17.2e}")
+```
+
+The table reproduces the figure. With fast spectrum, $p = 10$ and one power iteration already reach the Eckart–Young optimum to three digits. With slow spectrum, without powers error is over twice optimum even with $p = 10$, and estimated $\tilde\sigma_1$ errs by 8 %: the heavy tail contaminates even the first direction. With $q = 2$ error falls to $1.004\,\sigma_{k+1}$. $\tilde\sigma_k$ is always least accurately estimated: it competes with the tail.
+
+```python run title="How much is gained over full SVD?"
+A = mats["lento"]
+t0 = time.perf_counter(); U_, s_, Vt_ = np.linalg.svd(A, full_matrices=False); t_svd = time.perf_counter() - t0
+t0 = time.perf_counter(); svd_aleatorizada(A, k, 10, 2, np.random.default_rng(2)); t_rsvd = time.perf_counter() - t0
+print(f"SVD completa: {t_svd:.2f} s    SVD aleatorizada (k=20, p=10, q=2): {t_rsvd:.3f} s    cociente: {t_svd / t_rsvd:.0f}x")
+print("¿coinciden los valores singulares exactos con los construidos?", np.allclose(s_, espectros["lento"]))
+```
+
+In the browser randomized SVD is about six times faster on this $1000\times500$ matrix (somewhat more with native NumPy), and the advantage grows with size: full SVD cost scales as $mn^2$ and randomized as $mn\ell$. On the machine used to write this lesson, with $2000\times1000$, full SVD took 1.5 s and randomized 0.05 s.
+
+Now Newton–Schulz. Construct an $64\times128$ “gradient” with singular values from 1 to $10^{-3}$ on a logarithmic scale, apply both iterations and measure distance of $\mat{X}_k$ from the polar factor.
+
+```python run title="Newton–Schulz versus the polar factor"
+import numpy as np
+import time
+
+def newton_schulz(G, pasos, coef=(1.5, -0.5, 0.0), normalizar=True):
+    """X <- aX + b(XX^T)X + c(XX^T)^2 X. Devuelve la lista de iterados X_0, ..., X_pasos."""
+    a, b, c = coef
+    X = G / np.linalg.norm(G) if normalizar else G.copy()   # ||G||_F >= ||G||_2: todos los sigma <= 1
+    traspuesta = X.shape[0] > X.shape[1]
+    if traspuesta:                       # trabajar con la cara corta: XX^T es min(m, n) x min(m, n)
+        X = X.T
+    iterados = [X]
+    for _ in range(pasos):
+        S = X @ X.T
+        P = b * S + c * (S @ S) if c else b * S
+        X = a * X + P @ X
+        iterados.append(X)
+    return [Y.T for Y in iterados] if traspuesta else iterados
+
+rng = np.random.default_rng(0)
+m, n = 64, 128
+U, _ = np.linalg.qr(rng.standard_normal((m, m)))
+V, _ = np.linalg.qr(rng.standard_normal((n, m)))
+s = np.logspace(0, -3, m)                          # de 1 a 1e-3, como un gradiente con cola larga
+G = (U * s) @ V.T
+polar = U @ V.T                                     # el objetivo: el factor polar U V^T
+
+MUON = (3.4445, -4.7750, 2.0315)
+for nombre, coef in [("cúbica", (1.5, -0.5, 0.0)), ("quíntica de Muon", MUON)]:
+    its = newton_schulz(G, 12, coef)
+    print(nombre)
+    for k in [0, 1, 2, 4, 6, 8, 12]:
+        sv = np.linalg.svd(its[k], compute_uv=False)
+        # X_k = U p(Σ) V^T, así que ||X_k - UV^T||_2 = max |σ_i - 1| (lo comprobamos en la celda siguiente)
+        print(f"  k = {k:2d}   sigma en [{sv.min():.4f}, {sv.max():.4f}]   ||X_k - UV^T||_2 = {np.max(np.abs(sv - 1)):.3f}")
+```
+
+Two facts stand out. Frobenius normalization, which guarantees the basin, shrinks the whole spectrum: $\sigma_1$ starts at $0.44$, not 1, and $\sigma_{\min}$ at $4\cdot10^{-4}$. With cubic, after 12 iterations the smallest singular value only reaches $0.06$. Quintic moves it into band $[0.68, 1.20]$ in six iterations and it remains there: polar-factor distance plateaus at $0.318$, namely $1 - 0.682$, the lower band edge. Neither reaches $\mat{U}\mat{V}\T$ in few steps with such a broad spectrum; quintic instead gives a matrix with all singular values order 1, what the optimizer needs.
+
+```python run title="Checks and cost"
+# ¿actúa de verdad sobre cada valor singular por separado? Comparar con el polinomio aplicado a s
+p3 = lambda x: 1.5 * x - 0.5 * x**3
+s_pred = s / np.linalg.norm(G)
+for _ in range(5):
+    s_pred = p3(s_pred)
+s_med = np.linalg.svd(newton_schulz(G, 5)[5], compute_uv=False)
+print("máx |sigma medido - p^5(sigma)|:", np.max(np.abs(np.sort(s_med) - np.sort(s_pred))))
+print("||X_5 - UV^T||_2 directa:", np.linalg.norm(newton_schulz(G, 5)[5] - polar, 2), "  max|sigma - 1|:", np.max(np.abs(s_med - 1)))
+
+# coste: productos de matrices frente a una SVD, en este Python (CPU, sin BLAS en el navegador)
+X = rng.standard_normal((256, 512))
+t0 = time.perf_counter(); newton_schulz(X, 5, MUON); t_ns = time.perf_counter() - t0
+t0 = time.perf_counter(); Ux, sx, Vtx = np.linalg.svd(X, full_matrices=False); t_svd = time.perf_counter() - t0
+mm, nn = X.shape
+print(f"5 pasos quínticos: {t_ns:.3f} s, unos {5 * (4 * mm * mm * nn + 2 * mm**3) / 1e9:.2f} GFLOP")
+print(f"SVD reducida:      {t_svd:.3f} s")
+```
+
+The first check confirms the theorem up to rounding ($10^{-15}$). The second teaches honesty: **in the browser, without BLAS, SVD wins**. Five quintic steps on an $256\times512$ matrix cost about $0.84$ GFLOP and take roughly three times as long as reduced SVD, which does a similar operation count; with native CPU NumPy the times are comparable. Newton–Schulz’s advantage is operation type, not count: dense matrix products execute in bf16 near GPU peak and batch together, versus sequential SVD requiring fp32 or fp64. The next section measures this on GPU.
+
+Finally, layer products and orthogonal parameterizations.
+
+```python run title="Stacked layers and orthogonal parameterizations"
+import numpy as np
+from scipy.linalg import expm
+
+rng = np.random.default_rng(0)
+n, L = 64, 40
+
+def espectro_del_producto(fabrica):
+    P = np.eye(n)
+    for _ in range(L):
+        P = fabrica() @ P
+    s = np.linalg.svd(P, compute_uv=False)
+    return s.max(), s.min()
+
+gauss = lambda: rng.standard_normal((n, n)) / np.sqrt(n)        # varianza 1/n: escala "correcta" en media
+orto = lambda: np.linalg.qr(rng.standard_normal((n, n)))[0]       # Q de una QR gaussiana
+for nombre, f in [("gaussiana 1/sqrt(n)", gauss), ("ortogonal", orto)]:
+    smax, smin = espectro_del_producto(f)
+    print(f"{nombre:20s}  producto de {L} capas: sigma_max = {smax:.3g}, sigma_min = {smin:.3g}, cociente = {smax / smin:.3g}")
+
+# parametrizaciones ortogonales: Cayley y exponencial de una antisimétrica
+M = rng.standard_normal((5, 5))
+A = (M - M.T) / 2                                   # antisimétrica: A^T = -A
+I = np.eye(5)
+Q_cay = (I - A) @ np.linalg.inv(I + A)
+Q_exp = expm(A)
+for nombre, Q in [("Cayley", Q_cay), ("exponencial", Q_exp)]:
+    print(f"{nombre:12s} ||Q^T Q - I|| = {np.linalg.norm(Q.T @ Q - I):.1e}   det = {np.linalg.det(Q):+.6f}")
+```
+
+The product of 40 Gaussian layers has an extreme singular-value ratio of order $10^{18}$: numerically it is rank deficient, as is a gradient passing through. The orthogonal product’s ratio is exactly 1.
+
+## The library version
+
+Randomized SVD is in scikit-learn (`sklearn.utils.extmath.randomized_svd`) and PyTorch (`torch.svd_lowrank`, also accepting sparse matrices). scikit-learn normalizes power iterations with LU (cheaper than QR and sufficient to avoid overflow); its documentation recommends increasing oversampling before iterations, adding that 0 or 1 iterations suffice if component count reaches effective rank and the spectrum does not decay slowly. This is what you measured: oversampling pays for fast spectra and powers for slow ones.
+
+```python
+from sklearn.utils.extmath import randomized_svd
+import torch
+
+A = mats["lento"]   # la matriz de 1000 x 500 de espectro lento de la primera celda
+
+# scikit-learn: n_oversamples es p y n_iter es q
+U, s, Vt = randomized_svd(A, n_components=20, n_oversamples=10, n_iter=2, random_state=0)
+
+# PyTorch: q es el número de columnas del sketch (k + p) y niter las iteraciones de potencia
+U, s, V = torch.svd_lowrank(torch.as_tensor(A), q=30, niter=2)   # devuelve V, no V^T
+```
+
+On the previous slow-spectrum matrix, scikit-learn `randomized_svd` gives error $2.03\,\sigma_{k+1}$ with `n_iter=0` and $1.02\,\sigma_{k+1}$ with `n_iter=2`, consistent with our implementation. Importing scikit-learn in the browser takes seconds, so this block does not execute here; try local Python.
+
+For Muon and GaLore the lab runs on GPU. A character MiniGPT (4 blocks, $d_{\text{model}} = 128$, context 128) trains on source code from Python standard-library modules, present in any installation. This is the usual <Ref to="m00.training-loop">training loop</Ref>, with <Ref to="m15.framework-pytorch-correspondence">correspondence</Ref> between hand-written operations and PyTorch.
+
+```python run runtime=local title="A character MiniGPT"
+import math, time, inspect
+import json.decoder, json.encoder, collections, argparse, textwrap, statistics, fractions, dataclasses
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+# corpus: código fuente de la biblioteca estándar (está en cualquier instalación de Python)
+modulos = [json.decoder, json.encoder, collections, argparse, textwrap, statistics, fractions, dataclasses]
+texto = "".join(inspect.getsource(m) for m in modulos)
+vocab = sorted(set(texto))
+stoi = {c: i for i, c in enumerate(vocab)}
+datos = torch.tensor([stoi[c] for c in texto], dtype=torch.long)
+corte = int(0.9 * len(datos))
+train, val = datos[:corte].to(dev), datos[corte:].to(dev)
+print(f"{len(texto)} caracteres, vocabulario {len(vocab)}, dispositivo {dev}")
+
+T, B, D, CAPAS, CABEZAS = 128, 32, 128, 4, 4
+
+class Bloque(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.ln1, self.ln2 = nn.LayerNorm(D), nn.LayerNorm(D)
+        self.qkv = nn.Linear(D, 3 * D, bias=False)
+        self.proj = nn.Linear(D, D, bias=False)
+        self.fc = nn.Linear(D, 4 * D, bias=False)
+        self.fc2 = nn.Linear(4 * D, D, bias=False)
+
+    def forward(self, x):
+        q, k, v = self.qkv(self.ln1(x)).split(D, dim=-1)
+        sep = lambda t: t.view(x.shape[0], x.shape[1], CABEZAS, D // CABEZAS).transpose(1, 2)
+        a = F.scaled_dot_product_attention(sep(q), sep(k), sep(v), is_causal=True)
+        x = x + self.proj(a.transpose(1, 2).reshape(x.shape))
+        return x + self.fc2(F.gelu(self.fc(self.ln2(x))))
+
+class MiniGPT(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.emb = nn.Embedding(len(vocab), D)
+        self.pos = nn.Parameter(0.02 * torch.randn(T, D))
+        self.bloques = nn.ModuleList([Bloque() for _ in range(CAPAS)])
+        self.ln = nn.LayerNorm(D)
+        self.cabeza = nn.Linear(D, len(vocab), bias=False)
+
+    def forward(self, idx):
+        x = self.emb(idx) + self.pos[: idx.shape[1]]
+        for b in self.bloques:
+            x = b(x)
+        return self.cabeza(self.ln(x))
+
+def lote(fuente, gen):
+    i = torch.randint(len(fuente) - T - 1, (B,), generator=gen).to(dev)
+    off = torch.arange(T, device=dev)
+    return fuente[i[:, None] + off], fuente[i[:, None] + off + 1]
+
+@torch.no_grad()
+def perdida_val(modelo, n=20):
+    gen = torch.Generator().manual_seed(123)
+    tot = 0.0
+    for _ in range(n):
+        x, y = lote(val, gen)
+        tot += F.cross_entropy(modelo(x).flatten(0, 1), y.flatten()).item()
+    return tot / n
+```
+
+All three optimizers share model, seed, data and step count. Muon and GaLore apply only to block matrices; remaining parameters use AdamW. Our GaLore always projects on the left for simplicity (the original chooses the short side) and resets moments on subspace change. Finally `torch.optim.Muon`, PyTorch’s official implementation, is added with our configuration.
+
+```python run runtime=local title="AdamW, Muon and GaLore in miniature"
+def ns5(G, pasos=5, eps=1e-7):
+    """Iteración quíntica de Newton-Schulz de Muon, en bf16 si hay GPU."""
+    a, b, c = 3.4445, -4.7750, 2.0315
+    X = G.to(torch.bfloat16 if G.is_cuda else torch.float32)
+    X = X / (X.norm() + eps)
+    alta = X.shape[0] > X.shape[1]
+    if alta:
+        X = X.T
+    for _ in range(pasos):
+        S = X @ X.T
+        X = a * X + (b * S + c * S @ S) @ X
+    return (X.T if alta else X).to(G.dtype)
+
+class Muon(torch.optim.Optimizer):
+    """Momento de Nesterov y ortogonalización: W <- W - lr * escala * NS5(M)."""
+    def __init__(self, params, lr=0.02, momento=0.95):
+        super().__init__(params, dict(lr=lr, momento=momento))
+
+    @torch.no_grad()
+    def step(self):
+        for g in self.param_groups:
+            for p in g["params"]:
+                st = self.state[p]
+                if "M" not in st:
+                    st["M"] = torch.zeros_like(p)
+                M = st["M"].mul_(g["momento"]).add_(p.grad)
+                O = ns5(p.grad + g["momento"] * M)                  # variante de Nesterov
+                escala = max(1.0, p.shape[0] / p.shape[1]) ** 0.5   # misma RMS de actualización para toda forma
+                p.add_(O, alpha=-g["lr"] * escala)
+                st["ultima"] = O
+
+class GaLoreAdam(torch.optim.Optimizer):
+    """Adam sobre R = PᵀG, con P los r primeros vectores singulares izquierdos de G (renovado cada `cada` pasos)."""
+    def __init__(self, params, lr=1e-2, rango=32, cada=100, alfa=0.25, betas=(0.9, 0.999), eps=1e-8):
+        super().__init__(params, dict(lr=lr, rango=rango, cada=cada, alfa=alfa, betas=betas, eps=eps))
+
+    @torch.no_grad()
+    def step(self):
+        for g in self.param_groups:
+            b1, b2 = g["betas"]
+            for p in g["params"]:
+                st = self.state[p]
+                G = p.grad
+                if "t" not in st:
+                    st["t"] = 0
+                if st["t"] % g["cada"] == 0:               # nuevo subespacio: SVD del gradiente actual
+                    U, _, _ = torch.linalg.svd(G.float(), full_matrices=False)
+                    st["P"] = U[:, : g["rango"]].to(G.dtype)
+                    st["m"] = torch.zeros(g["rango"], G.shape[1], device=G.device)
+                    st["v"] = torch.zeros_like(st["m"])
+                st["t"] += 1
+                R = st["P"].T @ G                           # r x n: aquí vive el estado del optimizador
+                st["m"].mul_(b1).add_(R, alpha=1 - b1)
+                st["v"].mul_(b2).addcmul_(R, R, value=1 - b2)
+                t = (st["t"] - 1) % g["cada"] + 1            # corrección de sesgo desde el último reinicio
+                N = (st["m"] / (1 - b1**t)) / ((st["v"] / (1 - b2**t)).sqrt() + g["eps"])
+                upd = g["alfa"] * (st["P"] @ N)             # de vuelta al espacio completo
+                p.add_(upd, alpha=-g["lr"])
+                st["ultima"] = upd
+
+def entrenar(metodo, pasos=600, semilla=0):
+    torch.manual_seed(semilla)
+    modelo = MiniGPT().to(dev)
+    es_oculta = lambda n, p: p.ndim == 2 and "bloques" in n
+    ocultas = [p for n, p in modelo.named_parameters() if es_oculta(n, p)]
+    resto = [p for n, p in modelo.named_parameters() if not es_oculta(n, p)]
+    adamw_resto = torch.optim.AdamW(resto, lr=3e-3, weight_decay=0.0)
+    if metodo == "AdamW":
+        opts = [torch.optim.AdamW(ocultas, lr=3e-3, weight_decay=0.0), adamw_resto]
+    elif metodo == "Muon":
+        opts = [Muon(ocultas, lr=0.02), adamw_resto]
+    elif metodo == "torch Muon":
+        opts = [torch.optim.Muon(ocultas, lr=0.02, weight_decay=0.0, momentum=0.95, nesterov=True), adamw_resto]
+    else:
+        opts = [GaLoreAdam(ocultas, lr=1e-2, rango=D // 4), adamw_resto]
+    gen = torch.Generator().manual_seed(semilla)
+    curva, t0 = [], time.perf_counter()
+    for paso in range(pasos + 1):
+        if paso % 100 == 0:
+            curva.append((paso, perdida_val(modelo)))
+        if paso == pasos:
+            break
+        x, y = lote(train, gen)
+        loss = F.cross_entropy(modelo(x).flatten(0, 1), y.flatten())
+        for o in opts:
+            o.zero_grad(set_to_none=True)
+        loss.backward()
+        for o in opts:
+            o.step()
+    if dev == "cuda":
+        torch.cuda.synchronize()
+    segundos = time.perf_counter() - t0
+    # números que guarda el optimizador para las matrices ocultas (sin contar la última actualización)
+    estado = sum(v.numel() for p in ocultas for k, v in opts[0].state[p].items() if torch.is_tensor(v) and v.ndim > 0 and k != "ultima")
+    W = modelo.bloques[1].fc.weight                      # una matriz oculta de 512 x 128
+    st = opts[0].state[W]
+    if metodo == "AdamW":
+        upd = (st["exp_avg"] / (1 - 0.9**pasos)) / ((st["exp_avg_sq"] / (1 - 0.999**pasos)).sqrt() + 1e-8)
+    elif metodo == "torch Muon":
+        upd = ns5(st["momentum_buffer"])
+    else:
+        upd = st["ultima"]
+    s = torch.linalg.svdvals(upd.float())
+    rango_estable = ((s**2).sum() / s[0] ** 2).item()
+    return curva, estado, rango_estable, segundos
+
+n_ocultas = sum(p.numel() for n, p in MiniGPT().named_parameters() if p.ndim == 2 and "bloques" in n)
+print(f"parámetros en matrices ocultas: {n_ocultas / 1e3:.0f}k")
+res = {}
+for metodo in ["AdamW", "Muon", "GaLore", "torch Muon"]:
+    res[metodo] = curva, estado, re, seg = entrenar(metodo)
+    print(f"{metodo:10s} val: " + "  ".join(f"{p}:{l:.3f}" for p, l in curva)
+          + f"  | estado {estado / 1e3:.0f}k | rango estable {re:.1f} | {seg:.1f} s")
+```
+
+In the run used to write this lesson (laptop RTX 4060), validation loss at 600 steps was 1.56 with AdamW, 1.45 with our Muon (and 1.45 with `torch.optim.Muon`, implementing the same algorithm and following nearly the same curve), and 2.02 with rank-32 GaLore. Repetition changes the third digit because GPU operations are nondeterministic. Hidden-matrix optimizer state occupied 1573k numbers with AdamW (two moments), 786k with Muon (one) and 377k with GaLore. <Ref to="m02-l17">Stable rank</Ref> $\norm{\Delta\mat{W}}_F^2/\norm{\Delta\mat{W}}_2^2$ of the last update of layer `fc` of $512\times128$ was about 80 with Muon versus 6 with AdamW and GaLore: Muon distributes the step across many directions, exactly as $\mat{U}\mat{V}\T$ predicts. Read these as **one seed, 600 steps, a tiny model and untuned learning rates**. The experiment cannot conclude Muon is better than AdamW or GaLore worse; it shows implementation works and each method’s spectral effect is expected. The next section explains what stronger conclusions require.
+
+Finally, the cost argument on hardware for which Muon was designed:
+
+```python run runtime=local title="NS5 versus SVD on GPU"
+def cronometrar(f, rep=10):
+    f()
+    if dev == "cuda":
+        torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(rep):
+        f()
+    if dev == "cuda":
+        torch.cuda.synchronize()
+    return (time.perf_counter() - t0) / rep
+
+for m, n in [(1024, 1024), (1024, 4096)]:
+    G = torch.randn(m, n, device=dev)
+    t_ns = cronometrar(lambda: ns5(G))
+    t_svd = cronometrar(lambda: torch.linalg.svd(G, full_matrices=False), rep=3)
+    O = ns5(G).float()
+    U, s, Vt = torch.linalg.svd(G, full_matrices=False)
+    sv = torch.linalg.svdvals(O)
+    print(f"{m}x{n}: NS5 en bf16 {1e3 * t_ns:7.2f} ms   SVD en fp32 {1e3 * t_svd:8.2f} ms   "
+          f"cociente {t_svd / t_ns:5.1f}x   sigma(NS5) en [{sv.min():.2f}, {sv.max():.2f}]   "
+          f"||NS5 - UV^T||_F / ||UV^T||_F = {((O - U @ Vt).norm() / (U @ Vt).norm()).item():.2f}")
+```
+
+On GPU the order reverses: in our runs NS5 was 20 to 65 times faster than SVD for these shapes (the exact number depends on GPU and load, but the gap exceeds an order of magnitude). Inspect singular values. For rectangular $1024\times4096$, all lie in $[0.68, 1.15]$ as the polynomial predicts; for the square matrix the minimum remains $0.02$, because a square Gaussian has singular values arbitrarily near 0 (Marchenko–Pastur ratio 1) and five steps cannot lift them. A real network orthogonalizes momentum, not a Gaussian, but the warning is general: NS5 is not $\mat{U}\mat{V}\T$.
+
+## What is proved and what is not
+
+| Claim | Status | Source |
+|---|---|---|
+| Randomized SVD with $p \ge 2$ satisfies the mean bounds above; powers reduce the tail to $\sigma_j^{2q+1}$ | Theorem | Halko, Martinsson and Tropp (2011) |
+| An aligned balanced deep linear network learns modes in singular-value order, with times $\propto 1/s_\alpha$ | Theorem | Saxe, McClelland and Ganguli (2014) |
+| With $\norm{\mat{D}}_2 \le 1$, steepest descent is $-\mat{U}\mat{V}\T$ | Theorem | Spectral–nuclear duality; Bernstein and Newhouse (2024) |
+| Newton–Schulz cubic converges quadratically to the polar factor if $0 \lt \sigma_i \lt \sqrt3$ | Theorem | Björck and Bowie (1971); this lesson’s exercise |
+| Fine-tuning has low intrinsic dimension | Empirical, for measured tasks and models | Aghajanyan et al. (2020) |
+| LoRA matches full GPT-3 fine-tuning with 10 000 times fewer trainable parameters | Empirical, in their experiments | Hu et al. (2021) |
+| GaLore maintains full-pretraining loss on LLaMA 1B and 7B | Empirical; theory only for reversible networks | Zhao et al. (2024) |
+| Muon needs half AdamW compute for the same loss | Empirical, with scaling laws and specific settings | Liu et al. (2025) |
+| Replacing $\mat{U}\mat{V}\T$ with quintic output does not worsen training | Empirical, no systematic study published in original source | Jordan (2024), blog post |
+| Muon works because networks learn singular modes like linear ones | Speculative | No proof |
+
+To replicate a claim like those in the lower table, a reasonable minimum is: state it precisely (metric and compute or token budget); tune learning rates of **all** methods equally, because a badly tuned baseline manufactures advantages; repeat over multiple seeds and report spread; check the conclusion under changed model size; and if possible isolate the mechanism (e.g. Muon with exact $\mat{U}\mat{V}\T$ versus quintic). The preceding lab does almost none of this and therefore concludes nothing about which optimizer is better.
+
+## Common mistakes
+
+<Warning title="Randomized SVD without power iterations on slow spectra">
+With $q = 0$ the spectral bound contains the entire tail Frobenius norm $(\sum_{j > k}\sigma_j^2)^{1/2}$, much greater than $\sigma_{k+1}$ for slow spectra or a noise floor. Symptoms are error two or three times optimum and estimated singular values below truth, starting with $\tilde\sigma_k$. One or two power iterations with reorthogonalization fix this at $2\ell$ products per iteration.
+</Warning>
+
+<Warning title="Applying Newton–Schulz without normalization">
+The cubic sends only values to $+1$ if singular values lie in $(0, \sqrt3)$: between $\sqrt3$ and $\sqrt5$ they can end at $-1$, and above $\sqrt5$ diverge. Muon’s quintic is stricter, with basin to $1.264$. Divide by $\norm{\mat{G}}_F$ (or any cheap upper bound for $\norm{\mat{G}}_2$) before iterating. Do not confuse normalization with convergence: if $\sigma_{\min}/\sigma_{\max}$ is very small, small values need many cubic iterations.
+</Warning>
+
+<Warning title="Extrapolating linear networks to nonlinear ones">
+Saxe’s theorem is exact for linear networks with aligned balanced initialization and approximately true for generic small initialization. A network with activations learning “strong directions first” is a common observation, not a theorem consequence. If a transformer argument relies on it, request experimental verification in that specific model.
+</Warning>
+
+<Warning title="Treating recent claims as established without replication">
+Optimizer improvement figures depend on baseline tuning, token budget and implementation details (update scale, weight decay, excluded parameters). A blog post or preprint starts evidence, not ends it. Before changing your project’s optimizer, reproduce at your scale with well-tuned baselines and multiple seeds.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="ns-un-paso" title="One cubic step" difficulty={1} question="Apply one cubic Newton–Schulz iteration step, $\sigma \mapsto \tfrac32\sigma - \tfrac12\sigma^3$, to singular value $\sigma = 0.5$." answer={0.6875} rtol={1e-6} hints={["Substitute into the polynomial: no matrix is needed."]} solution="$p(0.5) = 1.5\cdot0.5 - 0.5\cdot0.125 = 0.75 - 0.0625 = 0.6875$. The singular value grew by factor $1.375$; a small singular value would grow by almost $1.5$, and one equal to 1 would stay at 1." commonMistakes={{ "0.75": String.raw`You kept only the linear term, $1.5\sigma$. Subtract $0.5\sigma^3 = 0.0625$.`, "0.625": String.raw`You subtracted $0.5\sigma^2 = 0.125$ instead of $0.5\sigma^3 = 0.0625$.`, "0.5": "The singular value does not stay fixed: only 0 and 1 are fixed points on $[0, 1]$." }} />
+
+<NumericExercise id="galore-memoria" title="GaLore state memory" difficulty={1} question="A weight matrix of $4096\times4096$ is trained with Adam. By what factor does Adam-moment memory decrease if the gradient is projected to rank $r = 128$ on one side, as in GaLore?" answer={32} rtol={1e-6} hints={["Adam stores two matrices the size of what it optimizes.", String.raw`With GaLore it optimizes $\mat{R} = \mat{P}\T\mat{G}$, of shape $r\times n$.`]} solution="Without projection the two moments occupy $2\cdot4096\cdot4096$ numbers; with projection, $2\cdot128\cdot4096$. The ratio is $4096/128 = 32$. In exchange we must store $\mat{P} \in \R^{4096\times128}$ (half the space of both projected moments) and compute an SVD every $T$ steps. Counting $\mat{P}$, state changes from $2\cdot4096^2$ to $3\cdot128\cdot4096$ numbers: a factor of $21.3$." commonMistakes={{ "16": "You counted one moment in the full case and two in the projected case. Both store two moments, so factor 2 cancels.", "1024": "The factor is $m/r = 4096/128$, not $(m/r)^2$: only one side is projected.", "21.33333333": String.raw`That includes matrix $\mat{P}$. The question asks only about Adam moments.` }} />
+
+<NumericExercise id="hueco-potencias" title="The gap after power iterations" difficulty={2} question="Two consecutive singular values satisfy $\sigma_{k+1}/\sigma_k = 0.9$. After $q = 2$ power iterations, what is the ratio of corresponding singular values of $(\mat{A}\mat{A}\T)^q\mat{A}$?" answer={0.59049} rtol={1e-4} hints={[String.raw`$(\mat{A}\mat{A}\T)^q\mat{A}$ has the same singular vectors as $\mat{A}$.`, String.raw`Its singular values are $\sigma_j^{2q+1}$.`]} solution="With $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T$, $(\mat{A}\mat{A}\T)^q\mat{A} = \mat{U}\mat{\Sigma}^{2q+1}\mat{V}\T$. The ratio becomes $0.9^{5} = 0.59049$. A 10 % gap becomes 41 %, so the sketch distinguishes direction $k$ from $k+1$." commonMistakes={{ "0.81": "You squared it: that would be $q = 1$ with exponent $2q$. The exponent is $2q + 1 = 5$.", "0.6561": String.raw`You used exponent $2q = 4$; the final $\mat{A}$ is missing: it is $2q + 1 = 5$.`, "0.729": "Exponent 3 corresponds to $q = 1$." }} />
+
+<NumericExercise id="saxe-meseta" title="How long is the plateau?" difficulty={2} question="In an aligned balanced two-layer linear network, a mode with $s = 1$ starts at $u(0) = 10^{-3}$. Using the theorem’s logistic solution, at what time $t$ does it reach $u = s/2$?" answer={3.4534} rtol={2e-3} hints={["Set $s/(1 + (s/u_0 - 1)e^{-2st}) = s/2$.", "This leaves $(s/u_0 - 1)e^{-2st} = 1$."]} solution="$t_{1/2} = \frac{1}{2s}\log(s/u_0 - 1) = \frac12\log 999 \approx 3.4534$. With $s = 4$ and the same $u_0$ it would be $\frac18\log 3999 \approx 1.037$: more than three times earlier. That ratio, growing with the difference among $s_\alpha$ and with smallness of $u_0$, separates the steps." commonMistakes={{ "6.9068": String.raw`Missing factor $\frac{1}{2s}$: $\log 999 \approx 6.91$ must be divided by $2s = 2$.`, "1.0367": "That is the time for mode $s = 4$.", "0.0005": "You solved for $u$ instead of $t$: the question asks when the mode reaches half its final value." }} />
+
+<Quiz id="descenso-segun-norma" title="Each norm, its direction" difficulty={2} question="Let $\mat{G} = \mat{U}\diag(3, 1)\mat{V}\T$. What is the steepest-descent direction $\mat{D}^\star$ (before the minus sign) with budget $\norm{\mat{D}} \le 1$ in each norm?" options={[String.raw`Frobenius: $\mat{U}\diag(3, 1)\mat{V}\T/\sqrt{10}$; spectral: $\mat{U}\mat{V}\T$; nuclear: $\vb{u}_1\vb{v}_1\T$.`, String.raw`Frobenius: $\mat{U}\mat{V}\T$; spectral: $\mat{U}\diag(3, 1)\mat{V}\T/3$; nuclear: $\vb{u}_1\vb{v}_1\T$.`, String.raw`All three equal up to scale $\mat{G}$, because the gradient is always steepest descent.`, String.raw`Frobenius: $\mat{G}/\sqrt{10}$; spectral: $\vb{u}_1\vb{v}_1\T$; nuclear: $\mat{U}\mat{V}\T$.`]} answer={0} optionNotes={[String.raw`Correct. In singular-value space, disk, square and diamond give $(3, 1)/\sqrt{10}$, $(1, 1)$ and $(1, 0)$. Attained values are $\sqrt{10}$, $4$ and $3$: the dual norms of Frobenius, spectral and nuclear.`, String.raw`$\mat{U}\mat{V}\T$ has Frobenius norm $\sqrt 2 > 1$: it is outside the Frobenius ball. And $\mat{G}/3$ has spectral norm 1 but gives $\inner{\mat{G}}{\mat{G}/3} = 10/3 < 4 = \inner{\mat{G}}{\mat{U}\mat{V}\T}$.`, String.raw`Only under the Frobenius (Euclidean) norm is the gradient steepest descent. Under other norms ball geometry changes the answer.`, String.raw`You swapped spectral and nuclear. The spectral ball is the square (all $\abs{d_i} \le 1$), whose furthest point is corner $(1, 1)$, namely $\mat{U}\mat{V}\T$.`]} explanation="Schatten norms act on singular values like $\ell^p$ norms on vectors: steepest descent in $\ell^2$ is proportional to the gradient, in $\ell^\infty$ it is the sign (all components 1), and in $\ell^1$ it retains the largest component." />
+
+<Quiz id="clasificar-afirmaciones" title="Proved, empirical or speculative" difficulty={2} question="Which claims are proved as theorems under explicit assumptions?" options={[String.raw`With $\norm{\mat{D}}_2 \le 1$, the maximum of $\inner{\mat{G}}{\mat{D}}_F$ is $\norm{\mat{G}}_*$ and is attained at $\mat{U}\mat{V}\T$.`, String.raw`Muon reaches AdamW’s loss with about half the compute in language-model training.`, String.raw`Iteration $\mat{X} \leftarrow 1.5\mat{X} - 0.5\mat{X}\mat{X}\T\mat{X}$ converges to the polar factor if $\mat{X}_0$ has full rank and $\norm{\mat{X}_0}_2 \lt \sqrt3$.`, String.raw`GaLore loses no quality versus full-rank pretraining for any transformer.`, String.raw`In a two-layer linear network with small aligned balanced initialization, modes are learned in decreasing singular-value order.`, String.raw`Large models learn well with LoRA because every useful pretrained-model adaptation is low-rank.`]} answer={[0, 2, 4]} optionNotes={[String.raw`Theorem: spectral–nuclear duality (first guided exercise). Bernstein and Newhouse (2024) use it to interpret Muon and Shampoo.`, String.raw`Empirical: Liu et al. (2025) report scaling-law experiments with weight decay and a specific update scale. This is serious evidence, not a theorem, and depends on those conditions.`, String.raw`Theorem: the polynomial acts on each singular value and $\sigma \mapsto 1.5\sigma - 0.5\sigma^3$ sends $(0, \sqrt3)$ to 1 with quadratic convergence (Björck and Bowie, 1971; second guided exercise).`, String.raw`Speculative as written. Zhao et al. (2024) show empirical LLaMA 1B and 7B results with specific hyperparameters, and their theory covers reversible networks, not transformers. “Any transformer” is unsupported.`, String.raw`Saxe, McClelland and Ganguli’s theorem (2014): each mode follows a logistic curve with characteristic time $\propto 1/s_\alpha$.`, String.raw`Speculative. Aghajanyan et al. (2020) measure low intrinsic dimension on studied tasks and models, and LoRA works in their experiments; this does not imply “every useful adaptation” is low-rank, and rank matters for some tasks.`]} explanation="For each claim, ask whether there is a statement with assumptions and proof, an experiment table under specific conditions, or only a plausible explanation. All three are useful, but not interchangeable." />
+
+<ProofExercise id="dualidad-espectral-nuclear" title="The spectral steepest-descent direction" difficulty={2} statement="Let $\mat{G} = \mat{U}\mat{\Sigma}\mat{V}\T = \sum_{i=1}^r\sigma_i\vb{u}_i\vb{v}_i\T$ be the reduced SVD. Then $\max_{\norm{\mat{D}}_2 \le 1}\inner{\mat{G}}{\mat{D}}_F = \sum_i\sigma_i = \norm{\mat{G}}_*$, and the maximum is attained at $\mat{D} = \mat{U}\mat{V}\T$." setup="Take any $\mat{D}$ with $\norm{\mat{D}}_2 \le 1$." steps={[
+  { prompt: String.raw`How do you write $\inner{\mat{G}}{\mat{D}}_F$ using the SVD of $\mat{G}$?`, options: [String.raw`$\inner{\mat{G}}{\mat{D}}_F = \tr(\mat{G}\T\mat{D}) = \sum_i\sigma_i\tr(\vb{v}_i\vb{u}_i\T\mat{D}) = \sum_i\sigma_i\,\vb{u}_i\T\mat{D}\vb{v}_i$.`, String.raw`$\inner{\mat{G}}{\mat{D}}_F = \sum_i\sigma_i\,\sigma_i(\mat{D})$, pairing singular values.`, String.raw`$\inner{\mat{G}}{\mat{D}}_F = \norm{\mat{G}}_F\norm{\mat{D}}_F\cos\theta$ and it suffices to maximize cosine.`], answer: 0, optionNotes: [String.raw`Correct: linearity of trace and $\tr(\vb{v}\vb{u}\T\mat{D}) = \vb{u}\T\mat{D}\vb{v}$ (cyclic trace).`, String.raw`That is a bound (von Neumann’s inequality), not equality: equality holds only if $\mat{D}$ shares singular vectors with $\mat{G}$.`, String.raw`True, but the budget uses spectral norm rather than Frobenius, so maximizing cosine solves another problem (the disk, not square).`] },
+  { prompt: String.raw`What bound holds for each term $\vb{u}_i\T\mat{D}\vb{v}_i$?`, options: [String.raw`$\abs{\vb{u}_i\T\mat{D}\vb{v}_i} \le \norm{\vb{u}_i}_2\norm{\mat{D}\vb{v}_i}_2 \le \norm{\mat{D}}_2 \le 1$, by Cauchy–Schwarz and the operator norm definition.`, String.raw`$\abs{\vb{u}_i\T\mat{D}\vb{v}_i} \le \norm{\mat{D}}_F$.`, String.raw`$\vb{u}_i\T\mat{D}\vb{v}_i = \sigma_i(\mat{D})$.`], answer: 0, optionNotes: [String.raw`Exactly: $\vb{u}_i$ and $\vb{v}_i$ are unit vectors. Summing with weights $\sigma_i \ge 0$, $\inner{\mat{G}}{\mat{D}}_F \le \sum_i\sigma_i$.`, String.raw`True but unhelpful here: $\norm{\mat{D}}_F$ can reach $\sqrt{\min(m,n)}$ with $\norm{\mat{D}}_2 \le 1$, and the final bound would be too large.`, String.raw`Not generally: $\vb{u}_i$ and $\vb{v}_i$ are singular vectors of $\mat{G}$, not of $\mat{D}$.`] },
+  { prompt: String.raw`How do you check the bound is attained at $\mat{D} = \mat{U}\mat{V}\T$?`, options: [String.raw`$\norm{\mat{U}\mat{V}\T}_2 = 1$ (its nonzero singular values are 1) and $\vb{u}_i\T\mat{U}\mat{V}\T\vb{v}_i = \vb{e}_i\T\vb{e}_i = 1$, so $\inner{\mat{G}}{\mat{U}\mat{V}\T} = \sum_i\sigma_i$.`, String.raw`Since $\mat{U}\mat{V}\T$ is orthogonal, $\inner{\mat{G}}{\mat{U}\mat{V}\T} = \norm{\mat{G}}_F$.`, String.raw`Because $\mat{U}\mat{V}\T$ is the normalized gradient.`], answer: 0, optionNotes: [String.raw`Correct. Use $\mat{U}\T\vb{u}_i = \vb{e}_i$ and $\mat{V}\T\vb{v}_i = \vb{e}_i$. If $\mat{G}$ has full rank, $\mat{U}\mat{V}\T$ is orthogonal (or has orthonormal columns); otherwise it is a partial isometry and still has spectral norm 1.`, String.raw`The value is $\tr(\mat{V}\mat{\Sigma}\mat{U}\T\mat{U}\mat{V}\T) = \tr(\mat{\Sigma}) = \sum_i\sigma_i$, which is the nuclear norm, not the Frobenius norm $\big(\sum_i\sigma_i^2\big)^{1/2}$.`, String.raw`No: the normalized gradient is $\mat{G}/\norm{\mat{G}}_F = \mat{U}\mat{\Sigma}\mat{V}\T/\norm{\mat{\Sigma}}_F$, which preserves singular-value proportions. $\mat{U}\mat{V}\T$ sets them all to 1.`] },
+  { prompt: String.raw`What does the result say about norms?`, options: [String.raw`The spectral norm’s dual is nuclear: $\max_{\norm{\mat{D}}_2 \le 1}\inner{\mat{G}}{\mat{D}} = \norm{\mat{G}}_*$. And spectral-norm steepest descent is $-\mat{U}\mat{V}\T$, the polar factor with a minus sign.`, String.raw`The spectral norm is self-dual.`, String.raw`That $\norm{\mat{G}}_* \le \norm{\mat{G}}_2$.`], answer: 0, optionNotes: [String.raw`Exactly. By finite-dimensional duality symmetry, the nuclear dual is spectral: the maximum of $\inner{\mat{G}}{\mat{D}}$ with $\norm{\mat{D}}_* \le 1$ is $\sigma_1$, attained at $\vb{u}_1\vb{v}_1\T$.`, String.raw`The only self-dual Schatten norm is Frobenius ($p = 2$). Spectral ($p = \infty$) and nuclear ($p = 1$) are dual.`, String.raw`The reverse holds: $\norm{\mat{G}}_* = \sum_i\sigma_i \ge \sigma_1 = \norm{\mat{G}}_2$.`] }
+]} conclusion="Therefore $\max_{\norm{\mat{D}}_2 \le 1}\inner{\mat{G}}{\mat{D}}_F = \norm{\mat{G}}_*$, attained at $\mat{U}\mat{V}\T$. If $\mat{G}$ has full rank, $r = \min(m, n)$, the maximizer is unique: equality requires $\mat{D}\vb{v}_i = \vb{u}_i$ for every $i$, and with $\norm{\mat{D}}_2 \le 1$ this fixes $\mat{D}$. If $r \lt \min(m, n)$, also maximizes $\mat{U}\mat{V}\T + \mat{U}_\perp\mat{C}\mat{V}_\perp\T$ for any $\mat{C}$ with $\norm{\mat{C}}_2 \le 1$, where $\mat{U}_\perp$ and $\mat{V}_\perp$ complete the bases." />
+
+<ProofExercise id="newton-schulz-cubica" title="Convergence of the Newton–Schulz cubic" difficulty={3} statement="Iteration $\mat{X}_{k+1} = 1.5\mat{X}_k - 0.5\mat{X}_k\mat{X}_k\T\mat{X}_k$ acts on each singular value as $\sigma \mapsto p(\sigma) = 1.5\sigma - 0.5\sigma^3$, and if all singular values of $\mat{X}_0$ lie in $(0, \sqrt3)$, it converges to polar factor $\mat{U}\mat{V}\T$." setup="Let $\mat{X}_0 = \mat{U}\mat{\Sigma}_0\mat{V}\T$ be the reduced SVD, with $\sigma_i \in (0, \sqrt3)$." steps={[
+  { prompt: String.raw`Why does $\mat{X}_k$ retain the same singular vectors?`, options: [String.raw`If $\mat{X}_k = \mat{U}\mat{\Sigma}_k\mat{V}\T$, then $\mat{X}_k\mat{X}_k\T\mat{X}_k = \mat{U}\mat{\Sigma}_k^3\mat{V}\T$ and $\mat{X}_{k+1} = \mat{U}\,p(\mat{\Sigma}_k)\,\mat{V}\T$; by induction, $\mat{X}_k = \mat{U}\,p^{(k)}(\mat{\Sigma}_0)\,\mat{V}\T$.`, String.raw`Because $\mat{X}_k\mat{X}_k\T$ is symmetric and commutes with everything.`, String.raw`Because the iteration preserves the Frobenius norm.`], answer: 0, optionNotes: [String.raw`Correct. Note: if any $p^{(k)}(\sigma_i)$ became negative, $\mat{U}p(\mat{\Sigma})\mat{V}\T$ would no longer be an SVD (a column sign would need changing), but matrix equality remains true. Hence scalar iteration suffices.`, String.raw`A symmetric matrix does not commute with all matrices: it commutes with those sharing its eigenvectors. We use $\mat{U}\T\mat{U} = \mat{V}\T\mat{V} = \mat{I}$.`, String.raw`It does not preserve it: singular values change each step, exactly the goal.`] },
+  { prompt: String.raw`What happens to $\sigma \in (0, 1)$?`, options: [String.raw`$p(\sigma) - \sigma = 0.5\sigma(1 - \sigma^2) > 0$ and $1 - p(\sigma) = 0.5(1 - \sigma)^2(2 + \sigma) > 0$: the sequence increases and is bounded by 1, so converges to a positive fixed point of $p$, which can only be 1.`, String.raw`$p(\sigma) < \sigma$, so it decreases toward 0.`, String.raw`It oscillates around 1 without converging.`], answer: 0, optionNotes: [String.raw`Exactly. Fixed points of $p$ solve $0.5\sigma(1 - \sigma^2) = 0$: $0$ and $\pm1$. Since the sequence increases from $\sigma_0 > 0$, the limit is 1.`, String.raw`The reverse: on $(0, 1)$, $p(\sigma) - \sigma = 0.5\sigma(1 - \sigma^2)$ is positive.`, String.raw`That happens to Muon’s quintic, not the cubic: here $1 - p(\sigma) > 0$ on $(0, 1)$, so 1 is never exceeded.`] },
+  { prompt: String.raw`What about $\sigma \in [1, \sqrt3)$?`, options: [String.raw`$p$ is decreasing on $[1, \sqrt3]$ ($p'(\sigma) = 1.5(1 - \sigma^2) \le 0$) with $p(1) = 1$ and $p(\sqrt3) = 0$, so $p(\sigma) \in (0, 1]$ and the next step enters the preceding case.`, String.raw`It diverges because $\sigma > 1$.`, String.raw`It converges to $\sqrt3$.`], answer: 0, optionNotes: [String.raw`Correct. At $\sqrt3$ exactly, $p(\sqrt3) = 1.5\sqrt3 - 0.5\cdot3\sqrt3 = 0$: the singular value dies. Hence the interval is open.`, String.raw`No: $p$ maps $[1, \sqrt3)$ into $(0, 1]$. Divergence starts above $\sqrt5$, where $\abs{p(\sigma)} > \sigma$.`, String.raw`$\sqrt3$ is not a fixed point: $p(\sqrt3) = 0$.`] },
+  { prompt: String.raw`How fast does it converge near 1?`, options: [String.raw`With $\sigma = 1 + e$, $p(1 + e) = 1 - 1.5e^2 - 0.5e^3$: error is squared at each step (quadratic convergence), because $p'(1) = 0$.`, String.raw`Linearly at rate $1.5$.`, String.raw`Linearly at rate $0.5$.`], answer: 0, optionNotes: [String.raw`Exactly. Rate $1.5$ appears at the other extreme: near 0, $p(\sigma) \approx 1.5\sigma$, and small singular values grow only 50 % per step.`, String.raw`$1.5 = p'(0)$ describes growth of small singular values, not convergence to 1.`, String.raw`Linear convergence would require $0 < \abs{p'(1)} < 1$; here $p'(1) = 1.5 - 1.5 = 0$.`] }
+]} conclusion="Each singular value converges to 1, so $\mat{X}_k = \mat{U}p^{(k)}(\mat{\Sigma}_0)\mat{V}\T \to \mat{U}\mat{V}\T$, with quadratic convergence in the final phase. Normalization $\mat{X}_0 = \mat{G}/\norm{\mat{G}}_F$ guarantees the assumption $\sigma_i \le 1 \lt \sqrt3$." />
+
+<CodeExercise id="randomized-svd" title="Randomized SVD" difficulty={3} prompt="Implement `randomized_svd(A, k, p, q, rng)`, returning `(U, s, Vt)` with `U` of $m\times k$ with orthonormal columns, `s` of length $k$ in decreasing order and `Vt` of $k\times n$, such that $\mat{U}\diag(\vb{s})\mat{V}\T$ approximates $\mat{A}$ at rank $k$. Use a Gaussian of $n\times(k+p)$ generated with `rng`, `q` power iterations reorthogonalizing with QR after each product by $\mat{A}$ or $\mat{A}\T$, and the SVD of small matrix $\mat{Q}\T\mat{A}$. Do not compute the SVD of `A`. Tests check, among other things, that with $p = 10$ and $q = 2$ spectral error is within 10 % of the Eckart–Young optimum." starter={`import numpy as np
+
+def randomized_svd(A, k, p, q, rng):
+    """Devuelve (U, s, Vt) con U de m x k, s de longitud k y Vt de k x n."""
+    m, n = A.shape
+    l = min(k + p, m, n)
+    # 1. sketch: Y = A Omega con Omega gaussiana n x l, y Q = base ortonormal de Y
+    # 2. q iteraciones de potencia, reortogonalizando tras cada producto por A o por A^T
+    # 3. B = Q^T A, SVD pequeña de B y vuelta: U = Q U_B
+    return np.zeros((m, k)), np.zeros(k), np.zeros((k, n))`} tests={`import numpy as np
+
+def _matriz(m, n, s, semilla):
+    g = np.random.default_rng(semilla)
+    U, _ = np.linalg.qr(g.standard_normal((m, len(s))))
+    V, _ = np.linalg.qr(g.standard_normal((n, len(s))))
+    return (U * s) @ V.T
+
+def test_formas_y_orden():
+    "Formas, columnas ortonormales y valores singulares decrecientes"
+    s = 1 / np.sqrt(np.arange(1, 201))
+    A = _matriz(300, 200, s, 0)
+    U, sk, Vt = randomized_svd(A, 15, 10, 1, np.random.default_rng(1))
+    U, sk, Vt = np.asarray(U), np.asarray(sk), np.asarray(Vt)
+    assert U.shape == (300, 15) and sk.shape == (15,) and Vt.shape == (15, 200), f"formas {U.shape}, {sk.shape}, {Vt.shape}"
+    assert np.allclose(U.T @ U, np.eye(15), atol=1e-8), "las columnas de U no son ortonormales"
+    assert np.allclose(Vt @ Vt.T, np.eye(15), atol=1e-8), "las filas de Vt no son ortonormales"
+    assert np.all(np.diff(sk) <= 1e-12), "los valores singulares deben venir en orden decreciente"
+
+def test_cerca_de_eckart_young():
+    "Con p = 10 y q = 2, el error de rango k está a menos de un 10 % del óptimo sigma_k+1"
+    for nombre, s in [("rápido", np.exp(-np.arange(200) / 6)), ("lento", 1 / np.sqrt(np.arange(1, 201)))]:
+        A = _matriz(300, 200, s, 2)
+        k = 12
+        U, sk, Vt = randomized_svd(A, k, 10, 2, np.random.default_rng(3))
+        err = np.linalg.norm(A - (np.asarray(U) * np.asarray(sk)) @ np.asarray(Vt), 2)
+        assert err <= 1.10 * s[k], f"espectro {nombre}: error {err:.4g} frente a sigma_k+1 = {s[k]:.4g}"
+        assert np.allclose(sk[:3], s[:3], rtol=1e-3), f"espectro {nombre}: los primeros sigma no coinciden: {sk[:3]} frente a {s[:3]}"
+
+def test_las_iteraciones_de_potencia_ayudan():
+    "En un espectro casi plano, q = 3 da un error claramente menor que q = 0"
+    s = np.arange(1, 201) ** -0.25
+    A = _matriz(300, 200, s, 4)
+    k = 10
+    errs = []
+    for q in (0, 3):
+        U, sk, Vt = randomized_svd(A, k, 5, q, np.random.default_rng(5))
+        errs.append(np.linalg.norm(A - (np.asarray(U) * np.asarray(sk)) @ np.asarray(Vt), 2) / s[k])
+    assert errs[1] < errs[0] - 0.05, f"error relativo con q = 0: {errs[0]:.3f}; con q = 3: {errs[1]:.3f}"
+
+def test_reproducible():
+    "Mismo generador, mismo resultado: toda la aleatoriedad sale de rng"
+    A = _matriz(120, 80, 1 / np.arange(1, 81), 6)
+    a = randomized_svd(A, 5, 5, 1, np.random.default_rng(7))[1]
+    b = randomized_svd(A, 5, 5, 1, np.random.default_rng(7))[1]
+    assert np.allclose(a, b), "con la misma semilla deben salir los mismos valores singulares"
+`} solution={`import numpy as np
+
+def randomized_svd(A, k, p, q, rng):
+    m, n = A.shape
+    l = min(k + p, m, n)
+    Q, _ = np.linalg.qr(A @ rng.standard_normal((n, l)))
+    for _ in range(q):
+        Z, _ = np.linalg.qr(A.T @ Q)
+        Q, _ = np.linalg.qr(A @ Z)
+    Ub, s, Vt = np.linalg.svd(Q.T @ A, full_matrices=False)
+    return (Q @ Ub)[:, :k], s[:k], Vt[:k]`} hints={["For the sketch: `Omega = rng.standard_normal((n, l))` and `Q, _ = np.linalg.qr(A @ Omega)`.", "Each power iteration uses two QR factorizations: one of `A.T @ Q` and one of `A @ Z`.", "The small SVD is `np.linalg.svd(Q.T @ A, full_matrices=False)`; multiply its `U` by `Q` and truncate to `k`."]} />
+
+## Summary
+
+<KeyIdea>Network weights, gradients and updates are matrices whose spectra can be exploited: randomness and a few products capture rank, depth makes singular modes learned in order, and spectral-norm steepest descent $-\mat{U}\mat{V}\T$ is computed with an odd polynomial sending all singular values toward 1 using only matrix products.</KeyIdea>
+
+- **Randomized SVD** multiplies $\mat{A}$ by $k + p$ Gaussians, orthonormalizes and factorizes a small matrix. Its error is near the Eckart–Young optimum for fast spectral decay; for slow decay power iterations raise singular values to $2q + 1$ and separate the tail. Oversampling controls $\norm{\mat{\Omega}_1\pinv}$; powers control the tail.
+- In an aligned balanced **deep linear network**, each singular mode follows a logistic curve with time $\propto \frac{1}{s_\alpha}\log\frac{s_\alpha}{u_0}$: small initialization gives plateaus and learning in singular-value order. One layer or large initialization has no steps.
+- A layer gradient is a sum of outer products with rapidly decaying spectrum. **LoRA** restricts updates to rank $r$; **GaLore** stores Adam moments in a refreshed rank-$r$ subspace and saves factor $m/r$ in state memory.
+- **Steepest-descent** direction depends on norm: $\mat{G}/\norm{\mat{G}}_F$, $\operatorname{sign}(\mat{G})$ or $\mat{U}\mat{V}\T$. Spectral and nuclear norms are dual: $\max_{\norm{\mat{D}}_2\le1}\inner{\mat{G}}{\mat{D}} = \norm{\mat{G}}_*$.
+- **Newton–Schulz** applies $p(\sigma)$ to each singular value using matrix products. The cubic converges quadratically to $\mat{U}\mat{V}\T$ on $(0, \sqrt3)$ but raises small values slowly; **Muon’s** quintic raises them fast but remains in a band around 1. Always normalize first.
+- Separate theorems, empirical evidence and speculation, and replicate before adopting: this lesson’s lab illustrates what one seed on a tiny model can and cannot establish.

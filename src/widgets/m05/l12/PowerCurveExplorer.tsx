@@ -27,7 +27,8 @@ function densityCurve(center: number, se: number, nu: number, lam: number, xs: n
   return xs.map((x) => (Math.abs(x - center) > 10 * se + 1e-9 ? 0 : nctPdf(x / se, nu, lam) / se));
 }
 
-export default function PowerCurveExplorer() {
+export default function PowerCurveExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [alphaIdx, setAlphaIdx] = useState(1);
   const [nIdx, setNIdx] = useState(6);
@@ -118,12 +119,12 @@ export default function PowerCurveExplorer() {
   const tone = pw < 0.5 ? 'warn' : pw >= 0.8 ? 'good' : 'info';
   const msg =
     delta === 0
-      ? `Con $\\delta = 0$ no hay nada que detectar: la «potencia» es el nivel $\\alpha = ${f2(alpha, 2)}$, la tasa de falsos positivos.`
+      ? (en ? `With $\\delta = 0$ there is no effect to detect: “power” is the level $\\alpha = ${f2(alpha, 2)}$, the false positive rate.` : `Con $\\delta = 0$ no hay nada que detectar: la «potencia» es el nivel $\\alpha = ${f2(alpha, 2)}$, la tasa de falsos positivos.`)
       : pw < 0.5
-        ? `Potencia ${pctf(pw, 0)}: el estudio se pierde el efecto real en ${pctf(1 - pw, 0)} de los casos. Para llegar al 80 % con este $\\delta$ harían falta ${thousands(nNeeded)} por grupo.`
+        ? (en ? `Power ${pctf(pw, 0)}: the study misses the true effect ${pctf(1 - pw, 0)} of the time. To reach 80% at this $\\delta$ would require ${thousands(nNeeded)} per group.` : `Potencia ${pctf(pw, 0)}: el estudio se pierde el efecto real en ${pctf(1 - pw, 0)} de los casos. Para llegar al 80 % con este $\\delta$ harían falta ${thousands(nNeeded)} por grupo.`)
         : pw < 0.8
-          ? `Potencia ${pctf(pw, 0)}: mejor que una moneda, pero por debajo del 80 % habitual. Harían falta ${thousands(nNeeded)} por grupo.`
-          : `Potencia ${pctf(pw, 0)}: el estudio detecta este efecto al menos cuatro de cada cinco veces. El efecto mínimo detectable al 80 % es ${f2(mde, 2)}.`;
+          ? (en ? `Power ${pctf(pw, 0)}: better than a coin toss but below the usual 80%. It would require ${thousands(nNeeded)} per group.` : `Potencia ${pctf(pw, 0)}: mejor que una moneda, pero por debajo del 80 % habitual. Harían falta ${thousands(nNeeded)} por grupo.`)
+          : (en ? `Power ${pctf(pw, 0)}: the study detects this effect at least four times out of five. The minimum detectable effect at 80% is ${f2(mde, 2)}.` : `Potencia ${pctf(pw, 0)}: el estudio detecta este efecto al menos cuatro de cada cinco veces. El efecto mínimo detectable al 80 % es ${f2(mde, 2)}.`);
 
   const ptsLeft = (ys: number[]) => linePath(left.xs, ys, sxA, syA);
   const yTop = syA(left.peak * 1.12);
@@ -132,25 +133,25 @@ export default function PowerCurveExplorer() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube $n$ y mira cómo se estrechan las dos campanas y la región de rechazo se acerca al cero. Pulsa o arrastra sobre la curva de potencia para cambiar el efecto real $\delta$."
+      hint={en ? "Increase $n$ and watch the two bell curves narrow and the rejection region approach zero. Click or drag on the power curve to change the true effect $\\delta$." : "Sube $n$ y mira cómo se estrechan las dos campanas y la región de rechazo se acerca al cero. Pulsa o arrastra sobre la curva de potencia para cambiar el efecto real $\\delta$."}
       controls={
         <>
-          <Slider label="Tamaño por grupo $n$" value={nIdx} min={0} max={N_LIST.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(N_LIST[Math.round(v)])} />
-          <Slider label="Efecto real $\delta$ (diferencia de medias)" value={delta} min={0} max={30} step={0.5} onChange={setDelta} format={(v) => f2(v, 1)} />
-          <Slider label="Desviación típica $\sigma$" value={sigma} min={8} max={40} step={1} onChange={setSigma} format={(v) => f2(v, 0)} />
-          <Segmented label="Nivel $\alpha$" value={String(alphaIdx)} options={ALPHAS.map((a, i) => ({ value: String(i), label: String(a) }))} onChange={(v) => setAlphaIdx(Number(v))} />
-          <Toggle label="Comparar con $4n$" checked={show4} onChange={setShow4} color={C_4N} />
+          <Slider label={en ? "Size per group $n$" : "Tamaño por grupo $n$"} value={nIdx} min={0} max={N_LIST.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(N_LIST[Math.round(v)])} />
+          <Slider label={en ? "True effect $\\delta$ (difference in means)" : "Efecto real $\\delta$ (diferencia de medias)"} value={delta} min={0} max={30} step={0.5} onChange={setDelta} format={(v) => f2(v, 1)} />
+          <Slider label={en ? "Standard deviation $\\sigma$" : "Desviación típica $\\sigma$"} value={sigma} min={8} max={40} step={1} onChange={setSigma} format={(v) => f2(v, 0)} />
+          <Segmented label={en ? "Level $\\alpha$" : "Nivel $\\alpha$"} value={String(alphaIdx)} options={ALPHAS.map((a, i) => ({ value: String(i), label: String(a) }))} onChange={(v) => setAlphaIdx(Number(v))} />
+          <Toggle label={en ? "Compare with $4n$" : "Comparar con $4n$"} checked={show4} onChange={setShow4} color={C_4N} />
         </>
       }
       readouts={
         <>
-          <Readout label="Potencia (t exacta)" value={pctf(pw)} emphasis color={C_H1} />
-          <Readout label="Potencia (aproximación normal)" value={pctf(pwZ)} />
-          <Readout label="Error estándar $\mathrm{SE} = \sigma\sqrt{2/n}$" value={f2(se, 2)} />
-          <Readout label="No centralidad $\lambda = \delta/\mathrm{SE}$" value={f2(lam, 2)} />
-          <Readout label="$d = \delta/\sigma$ de Cohen" value={f2(delta / sigma, 2)} />
-          <Readout label="MDE al 80 % (este $n$)" value={f2(mde, 2)} emphasis color={C_H1} />
-          <Readout label="MDE al 80 % con $4n$" value={f2(mde4, 2)} color={C_4N} />
+          <Readout label={en ? "Power (exact t)" : "Potencia (t exacta)"} value={pctf(pw)} emphasis color={C_H1} />
+          <Readout label={en ? "Power (normal approximation)" : "Potencia (aproximación normal)"} value={pctf(pwZ)} />
+          <Readout label={en ? "Standard error $\\mathrm{SE} = \\sigma\\sqrt{2/n}$" : "Error estándar $\\mathrm{SE} = \\sigma\\sqrt{2/n}$"} value={f2(se, 2)} />
+          <Readout label={en ? "Noncentrality $\\lambda = \\delta/\\mathrm{SE}$" : "No centralidad $\\lambda = \\delta/\\mathrm{SE}$"} value={f2(lam, 2)} />
+          <Readout label={en ? "Cohen's $d = \\delta/\\sigma$" : "$d = \\delta/\\sigma$ de Cohen"} value={f2(delta / sigma, 2)} />
+          <Readout label={en ? "MDE at 80% (this $n$)" : "MDE al 80 % (este $n$)"} value={f2(mde, 2)} emphasis color={C_H1} />
+          <Readout label={en ? "MDE at 80% with $4n$" : "MDE al 80 % con $4n$"} value={f2(mde4, 2)} color={C_4N} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -160,10 +161,10 @@ export default function PowerCurveExplorer() {
       <div style={twoCols(narrow, 1.2)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Diferencia observada $\\hat D$ bajo $H_0$ y $H_1$ (rechazo si $|\\hat D| > ${f2(cD, 2)}$)`} />
+            <RichText text={en ? `Observed difference $\\hat D$ under $H_0$ and $H_1$ (reject if $|\\hat D| > ${f2(cD, 2)}$)` : `Diferencia observada $\\hat D$ bajo $H_0$ y $H_1$ (rechazo si $|\\hat D| > ${f2(cD, 2)}$)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(XLO, XHI, 7)} yTicks={[]} xLabel="diferencia observada D̂ (unidades originales)" ariaLabel="Densidades de la diferencia observada bajo la hipótesis nula y bajo la alternativa, con las regiones de error y de potencia">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(XLO, XHI, 7)} yTicks={[]} xLabel={en ? "observed difference D̂ (original units)" : "diferencia observada D̂ (unidades originales)"} ariaLabel={en ? "Densities of the observed difference under null and alternative, with error and power regions" : "Densidades de la diferencia observada bajo la hipótesis nula y bajo la alternativa, con las regiones de error y de potencia"}>
               <path d={areaPath(left.xs, left.d1, cD, XHI, sxA, syA)} fill={C_H1} fillOpacity={0.4} />
               <path d={areaPath(left.xs, left.d1, -cD, cD, sxA, syA)} fill={C_BETA} fillOpacity={0.3} />
               <path d={areaPath(left.xs, left.d1, XLO, -cD, sxA, syA)} fill={C_H1} fillOpacity={0.4} />
@@ -188,21 +189,21 @@ export default function PowerCurveExplorer() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'H₀: sin efecto', color: C_H0, kind: 'line' },
-                { label: 'H₁: efecto δ', color: C_H1, kind: 'line' },
-                { label: 'α: falso positivo', color: C_ALPHA, kind: 'area' },
-                { label: 'potencia 1 − β', color: C_H1, kind: 'area' },
-                { label: 'β: falso negativo', color: C_BETA, kind: 'area' },
+                { label: en ? 'H₀: no effect' : 'H₀: sin efecto', color: C_H0, kind: 'line' },
+                { label: en ? 'H₁: effect δ' : 'H₁: efecto δ', color: C_H1, kind: 'line' },
+                { label: en ? 'α: false positive' : 'α: falso positivo', color: C_ALPHA, kind: 'area' },
+                { label: en ? 'power 1 − β' : 'potencia 1 − β', color: C_H1, kind: 'area' },
+                { label: en ? 'β: false negative' : 'β: falso negativo', color: C_BETA, kind: 'area' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Función de potencia $\\pi(\\delta)$ de este test (pulsa para elegir $\\delta$)`} />
+            <RichText text={en ? `Power function $\\pi(\\delta)$ of this test (click to choose $\\delta$)` : `Función de potencia $\\pi(\\delta)$ de este test (pulsa para elegir $\\delta$)`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, dmax, 5)} yTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} xLabel="efecto real δ" ariaLabel="Potencia del test t en función del efecto real, para el tamaño muestral elegido y para el cuádruple" svgProps={svgProps}>
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, dmax, 5)} yTicks={[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => ({ v, label: `${Math.round(v * 100)} %` }))} xLabel={en ? "true effect δ" : "efecto real δ"} ariaLabel={en ? "Power of the t test versus true effect, for the selected sample size and four times that size" : "Potencia del test t en función del efecto real, para el tamaño muestral elegido y para el cuádruple"} svgProps={svgProps}>
               <line x1={sxB(0)} x2={sxB(dmax)} y1={syB(0.8)} y2={syB(0.8)} stroke="var(--viz-6)" strokeDasharray="4 3" />
               <line x1={sxB(0)} x2={sxB(dmax)} y1={syB(alpha)} y2={syB(alpha)} stroke={C_ALPHA} strokeDasharray="2 3" strokeOpacity={0.8} />
               {show4 && <path d={linePath(right.ds, right.big, sxB, syB)} fill="none" stroke={C_4N} strokeWidth={2.2} strokeDasharray="6 4" />}
@@ -232,10 +233,10 @@ export default function PowerCurveExplorer() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'n por grupo', color: C_H1, kind: 'line' },
-                { label: '4n por grupo', color: C_4N, kind: 'dash' },
-                { label: 'objetivo 80 %', color: 'var(--viz-6)', kind: 'dash' },
-                { label: 'δ elegido', color: 'var(--viz-5)', kind: 'line' },
+                { label: en ? 'n per group' : 'n por grupo', color: C_H1, kind: 'line' },
+                { label: en ? '4n per group' : '4n por grupo', color: C_4N, kind: 'dash' },
+                { label: en ? '80% target' : 'objetivo 80 %', color: 'var(--viz-6)', kind: 'dash' },
+                { label: en ? 'selected δ' : 'δ elegido', color: 'var(--viz-5)', kind: 'line' },
               ]}
             />
           </div>

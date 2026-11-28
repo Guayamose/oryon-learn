@@ -45,7 +45,8 @@ function MatrixCell({ label, value, sub, color, strong }: { label: string; value
   );
 }
 
-export default function ThresholdConfusion() {
+export default function ThresholdConfusion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [sep, setSep] = useState<SepKey>('mid');
   const [tau, setTau] = useState(1.6);
@@ -95,39 +96,39 @@ export default function ThresholdConfusion() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el umbral $\tau$ (o usa el deslizador): todo lo que queda a su derecha se predice positivo. Mira qué se mueve en la matriz y en las dos curvas, y qué lecturas no cambian nunca."
+      hint={en ? "Drag threshold $\\tau$ (or use the slider): everything to its right is predicted positive. Watch what moves in the matrix and both curves, and which readings never change." : "Arrastra el umbral $\\tau$ (o usa el deslizador): todo lo que queda a su derecha se predice positivo. Mira qué se mueve en la matriz y en las dos curvas, y qué lecturas no cambian nunca."}
       controls={
         <>
-          <Slider label="Umbral $\tau$" value={tau} min={LO} max={HI} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Threshold $\\tau$" : "Umbral $\\tau$"} value={tau} min={LO} max={HI} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
           <Segmented
-            label="Separación entre clases"
+            label={en ? "Class separation" : "Separación entre clases"}
             value={sep}
             onChange={(v) => setSep(v as SepKey)}
-            options={(Object.keys(SEP) as SepKey[]).map((k) => ({ value: k, label: `${SEP[k].label} (d′ = ${num(SEP[k].d, 1)})` }))}
+            options={(Object.keys(SEP) as SepKey[]).map((k) => ({ value: k, label: `${en ? ({low: 'weak', mid: 'moderate', high: 'strong'} as Record<string, string>)[k] : SEP[k].label} (d′ = ${num(SEP[k].d, 1)})` }))}
           />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Precisión VP/(VP+FP)" value={Number.isNaN(prec) ? 'sin predicciones' : num(prec, 3)} color={PR_C} emphasis />
-          <Readout label="Sensibilidad VP/P" value={num(recall, 3)} color={POS} emphasis />
-          <Readout label="Especificidad VN/N" value={num(spec, 3)} color={NEG} />
+          <Readout label={en ? "Precision TP/(TP+FP)" : "Precisión VP/(VP+FP)"} value={Number.isNaN(prec) ? (en ? 'no predictions' : 'sin predicciones') : num(prec, 3)} color={PR_C} emphasis />
+          <Readout label={en ? "Recall TP/P" : "Sensibilidad VP/P"} value={num(recall, 3)} color={POS} emphasis />
+          <Readout label={en ? "Specificity TN/N" : "Especificidad VN/N"} value={num(spec, 3)} color={NEG} />
           <Readout label="F1" value={num(f1, 3)} />
-          <Readout label="Exactitud" value={num(acc, 3)} />
-          <Readout label="AUC (no depende de τ)" value={num(auc, 3)} color={ROC_C} />
-          <Readout label="Precisión media (no depende de τ)" value={num(ap, 3)} color={PR_C} />
+          <Readout label={en ? "Accuracy" : "Exactitud"} value={num(acc, 3)} />
+          <Readout label={en ? "AUC (independent of τ)" : "AUC (no depende de τ)"} value={num(auc, 3)} color={ROC_C} />
+          <Readout label={en ? "Average precision (independent of τ)" : "Precisión media (no depende de τ)"} value={num(ap, 3)} color={PR_C} />
           {recall < 0.2 && acc >= 0.8 && (
             <Callout tone="warn">
-              <RichText text={`Exactitud ${num(acc, 2)} con una sensibilidad de ${num(recall, 2)}: predecir siempre «negativo» ya da $0.80$.`} />
+              <RichText text={`${en ? 'Accuracy' : 'Exactitud'} ${num(acc, 2)} ${en ? 'with recall' : 'con una sensibilidad de'} ${num(recall, 2)}: ${en ? 'always predicting “negative” already gives' : 'predecir siempre «negativo» ya da'} $0.80$.`} />
             </Callout>
           )}
         </>
       }
     >
-      <div style={panelLabel}>Puntuaciones de la muestra (60 positivos, 240 negativos) y umbral</div>
+      <div style={panelLabel}>{en ? "Sample scores (60 positives, 240 negatives) and threshold" : "Puntuaciones de la muestra (60 positivos, 240 negativos) y umbral"}</div>
       <Plot
         x={[LO, HI]}
         y={[-yMax * 0.1, yMax]}
@@ -138,7 +139,7 @@ export default function ThresholdConfusion() {
         ticks={false}
         margin={{ left: 8, bottom: 2, top: 6, right: 8 }}
         onClick={(p) => setTau(clamp(Math.round(p[0] * 20) / 20, LO, HI))}
-        ariaLabel="Histogramas de puntuaciones de positivos y negativos con el umbral"
+        ariaLabel={en ? "Positive and negative score histograms with the threshold" : "Histogramas de puntuaciones de positivos y negativos con el umbral"}
       >
         <RectXY x0={tau} x1={HI} y0={0} y1={yMax} fill="var(--ink-3)" opacity={0.07} />
         <Segment from={[LO, 0]} to={[HI, 0]} color="var(--viz-axis)" width={1} />
@@ -151,37 +152,37 @@ export default function ThresholdConfusion() {
         <Bars lo={LO} width={hp.width} counts={hp.counts} color={POS} opacity={0.45} />
         <Segment from={[tau, 0]} to={[tau, yMax]} color="var(--ink)" width={2} />
         <PlotText at={[tau, yMax * 0.97]} anchor={tau > HI - 2.6 ? 'end' : 'start'} offset={[tau > HI - 2.6 ? -12 : 12, 4]}>
-          {`τ = ${num(tau, 2)} → positivo`}
+          {`τ = ${num(tau, 2)} → ${en ? 'positive' : 'positivo'}`}
         </PlotText>
-        <Draggable value={[tau, handleY]} onChange={(p) => setTau(clamp(Math.round(p[0] * 20) / 20, LO, HI))} constrain={(p) => [clamp(p[0], LO, HI), handleY]} color="var(--ink)" r={7} name="umbral de decisión" />
+        <Draggable value={[tau, handleY]} onChange={(p) => setTau(clamp(Math.round(p[0] * 20) / 20, LO, HI))} constrain={(p) => [clamp(p[0], LO, HI), handleY]} color="var(--ink)" r={7} name={en ? "decision threshold" : "umbral de decisión"} />
       </Plot>
       <div style={{ margin: '0.2rem 0 0.4rem' }}>
         <Legend
           items={[
-            { label: 'positivos (clase 1)', color: POS, kind: 'area' },
-            { label: 'negativos (clase 0)', color: NEG, kind: 'area' },
-            { label: 'umbral τ', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'positives (class 1)' : 'positivos (clase 1)', color: POS, kind: 'area' },
+            { label: en ? 'negatives (class 0)' : 'negativos (clase 0)', color: NEG, kind: 'area' },
+            { label: en ? 'threshold τ' : 'umbral τ', color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'repeat(2, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0, gridColumn: narrow ? 'span 2' : undefined }}>
-          <div style={panelLabel}>Matriz de confusión</div>
+          <div style={panelLabel}>{en ? "Confusion matrix" : "Matriz de confusión"}</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) minmax(0, 1fr)', gap: '0.3rem', alignItems: 'center' }}>
             <div />
-            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'center' }}>pred. positivo</div>
-            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'center' }}>pred. negativo</div>
-            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'right' }}>real +</div>
-            <MatrixCell label="VP" value={c.tp} sub="aciertos" color={POS} strong />
-            <MatrixCell label="FN" value={c.fn} sub="se escapan" color={POS} strong={false} />
-            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'right' }}>real −</div>
-            <MatrixCell label="FP" value={c.fp} sub="falsas alarmas" color={NEG} strong={false} />
-            <MatrixCell label="VN" value={c.tn} sub="aciertos" color={NEG} strong />
+            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'center' }}>{en ? "predicted positive" : "pred. positivo"}</div>
+            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'center' }}>{en ? "predicted negative" : "pred. negativo"}</div>
+            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'right' }}>{en ? "actual +" : "real +"}</div>
+            <MatrixCell label={en ? "TP" : "VP"} value={c.tp} sub={en ? "correct" : "aciertos"} color={POS} strong />
+            <MatrixCell label="FN" value={c.fn} sub={en ? "missed" : "se escapan"} color={POS} strong={false} />
+            <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.7rem', color: 'var(--ink-2)', textAlign: 'right' }}>{en ? "actual −" : "real −"}</div>
+            <MatrixCell label="FP" value={c.fp} sub={en ? "false alarms" : "falsas alarmas"} color={NEG} strong={false} />
+            <MatrixCell label={en ? "TN" : "VN"} value={c.tn} sub={en ? "correct" : "aciertos"} color={NEG} strong />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelLabel}>ROC: sensibilidad frente a FPR</div>
-          <Plot x={[0, 1]} y={[0, 1]} equal grid={false} ticks xStep={0.5} yStep={0.5} margin={{ left: 28, bottom: 20, top: 8, right: 10 }} ariaLabel="Curva ROC de la muestra con el punto del umbral">
+          <div style={panelLabel}>{en ? "ROC: recall versus FPR" : "ROC: sensibilidad frente a FPR"}</div>
+          <Plot x={[0, 1]} y={[0, 1]} equal grid={false} ticks xStep={0.5} yStep={0.5} margin={{ left: 28, bottom: 20, top: 8, right: 10 }} ariaLabel={en ? "Sample ROC curve with threshold point" : "Curva ROC de la muestra con el punto del umbral"}>
             <Segment from={[0, 0]} to={[1, 1]} color="var(--ink-3)" width={1} dashed />
             <Curve points={rocPts} color={ROC_C} width={2} />
             <PointMark at={[fpr, recall]} color="var(--ink)" r={5} />
@@ -189,15 +190,15 @@ export default function ThresholdConfusion() {
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelLabel}>PR: precisión frente a sensibilidad</div>
-          <Plot x={[0, 1]} y={[0, 1]} equal grid={false} ticks xStep={0.5} yStep={0.5} margin={{ left: 28, bottom: 20, top: 8, right: 10 }} ariaLabel="Curva PR de la muestra con el punto del umbral">
+          <div style={panelLabel}>{en ? "PR: precision versus recall" : "PR: precisión frente a sensibilidad"}</div>
+          <Plot x={[0, 1]} y={[0, 1]} equal grid={false} ticks xStep={0.5} yStep={0.5} margin={{ left: 28, bottom: 20, top: 8, right: 10 }} ariaLabel={en ? "Sample PR curve with threshold point" : "Curva PR de la muestra con el punto del umbral"}>
             <Segment from={[0, 0.2]} to={[1, 0.2]} color="var(--ink-3)" width={1} dashed />
             <Curve points={prSteps} color={PR_C} width={2} />
             {!Number.isNaN(prec) && <PointMark at={[recall, prec]} color="var(--ink)" r={5} />}
             <PlotText at={[0.03, 0.12]} anchor="start" style={{ fontWeight: 500, fontSize: 10 }}>
-              azar: π = 0.2
+              {`${en ? 'chance' : 'azar'}: π = 0.2`}
             </PlotText>
-            <PlotText at={[0.04, 0.3]} anchor="start">{`PM = ${num(ap, 3)}`}</PlotText>
+            <PlotText at={[0.04, 0.3]} anchor="start">{`${en ? 'AP' : 'PM'} = ${num(ap, 3)}`}</PlotText>
           </Plot>
         </div>
       </div>

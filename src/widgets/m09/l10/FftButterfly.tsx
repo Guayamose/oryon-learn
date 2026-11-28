@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Slider, Readout, Callout, RichText, Legend, Player, useStepper, useNarrow, useWidth, num, fmtCount, r2 } from '@/widgets/kit';
 import { bitReverse } from './lib';
@@ -63,7 +64,8 @@ function fmtC([re, im]: C): string {
 /** Exponente j de W₈^j para el factor de giro W_m^j. */
 const w8 = (m: number, j: number) => (j * NPT) / m;
 
-export default function FftButterfly() {
+export default function FftButterfly({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [sig, setSig] = useState<SigKey>('ramp');
   const [logN, setLogN] = useState(10);
   const narrow = useNarrow();
@@ -85,32 +87,32 @@ export default function FftButterfly() {
   const fftM = (n / 2) * logN;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setSig('ramp');
         setLogN(10);
         stepper.reset();
       }}
-      hint="Avanza etapa a etapa: cada mariposa combina dos valores, $a \pm W b$, con una sola multiplicación compleja."
+      hint={tr("Avanza etapa a etapa: cada mariposa combina dos valores, $a \\pm W b$, con una sola multiplicación compleja.", "Advance stage by stage: each butterfly combines two values, $a \\pm W b$, with one complex multiplication.")}
       controls={
         <>
-          <Select label="Señal de entrada" value={sig} options={(Object.keys(SIGNALS) as SigKey[]).map((k) => ({ value: k, label: SIGNALS[k].label }))} onChange={setSig} />
-          <Player stepper={stepper} label={(s) => (s === 0 ? 'entrada reordenada' : `etapa ${s} de ${BITS}`)} />
-          <Slider label="Tamaño para el contador: $n = 2^{p}$" value={logN} min={3} max={24} step={1} onChange={setLogN} format={(v) => `2^${v} = ${fmtCount(2 ** v)}`} />
+          <Select label={tr("Señal de entrada", "Input signal")} value={sig} options={(Object.keys(SIGNALS) as SigKey[]).map((k) => ({ value: k, label: locale === 'en' ? ({ impulse: 'Impulse at n = 1', cos: 'cos(2πn/8)', ramp: 'Ramp 0, 1, …, 7', alt: 'Alternating (−1)ⁿ' })[k] : SIGNALS[k].label }))} onChange={setSig} />
+          <Player stepper={stepper} label={(s) => (s === 0 ? tr("entrada reordenada", "reordered input") : `${tr('etapa', 'stage')} ${s} ${tr('de', 'of')} ${BITS}`)} />
+          <Slider label={tr("Tamaño para el contador: $n = 2^{p}$", "Size for counter: $n = 2^{p}$")} value={logN} min={3} max={24} step={1} onChange={setLogN} format={(v) => `2^${v} = ${fmtCount(2 ** v)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Multiplicaciones hechas (n = 8)" value={`${mults} de ${(NPT / 2) * BITS}  ·  DFT directa: ${NPT * NPT}`} emphasis />
+          <Readout label={tr("Multiplicaciones hechas (n = 8)", "Multiplications completed (n = 8)")} value={`${mults} ${tr('de', 'of')} ${(NPT / 2) * BITS}  ·  ${tr('DFT directa', 'Direct DFT')}: ${NPT * NPT}`} emphasis />
           <Readout label={`FFT, n = 2^${logN}: (n/2)·log₂n`} value={fmtCount(fftM)} />
-          <Readout label="DFT directa: n²" value={fmtCount(n * n)} />
-          <Readout label="Cociente n² / ((n/2) log₂ n)" value={num((n * n) / fftM, 0)} />
+          <Readout label={tr("DFT directa: n²", "Direct DFT: n²")} value={fmtCount(n * n)} />
+          <Readout label={tr("Cociente n² / ((n/2) log₂ n)", "Ratio n² / ((n/2) log₂ n)")} value={num((n * n) / fftM, 0)} />
           <Callout tone={stage === BITS ? 'good' : 'info'}>
             <RichText
               text={
-                stage === 0
-                  ? 'La entrada se coloca en orden de **bits invertidos**: la posición $i = (b_2b_1b_0)_2$ recibe $x_{(b_0b_1b_2)_2}$. Así cada etapa combina vecinos a distancia 1, 2 y 4.'
+                locale === 'en' ? (stage === 0 ? 'Input is placed in **bit-reversed** order: position $i = (b_2b_1b_0)_2$ receives $x_{(b_0b_1b_2)_2}$. Each stage combines neighbors at distances 1, 2 and 4.' : stage === BITS ? 'Done: the last column is $X_k = \\sum_n x_n W_8^{kn}$ in natural order. Compare with `np.fft.fft`.' : `Stage ${stage}: size-$${2 ** stage}$ DFT from two size-$${2 ** (stage - 1)}$ DFTs. Twiddle factors $W_{${2 ** stage}}^j = e^{-2\\pi i j/${2 ** stage}}$.`) : stage === 0
+                  ? tr("La entrada se coloca en orden de **bits invertidos**: la posición $i = (b_2b_1b_0)_2$ recibe $x_{(b_0b_1b_2)_2}$. Así cada etapa combina vecinos a distancia 1, 2 y 4.", "Input is placed in **bit-reversed** order: position $i = (b_2b_1b_0)_2$ receives $x_{(b_0b_1b_2)_2}$. Each stage then combines neighbors at distances 1, 2 and 4.")
                   : stage === BITS
                     ? 'Fin: la última columna es $X_k = \\sum_n x_n W_8^{kn}$ en orden natural. Compáralo con `np.fft.fft`.'
                     : `Etapa ${stage}: DFT de tamaño $${2 ** stage}$ a partir de dos de tamaño $${2 ** (stage - 1)}$. Factores de giro $W_{${2 ** stage}}^j = e^{-2\\pi i j/${2 ** stage}}$.`
@@ -121,10 +123,10 @@ export default function FftButterfly() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Diagrama de mariposas de una FFT de 8 puntos">
+        <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={tr("Diagrama de mariposas de una FFT de 8 puntos", "Butterfly diagram of an 8-point FFT")}>
           {Array.from({ length: BITS + 1 }, (_, s) => (
             <text key={`h${s}`} x={colX(s)} y={14} textAnchor="middle" style={{ fill: s === stage ? 'var(--ink)' : 'var(--ink-3)', font: '600 11px var(--font-sans)' }}>
-              {s === 0 ? 'entrada' : s === BITS ? 'salida X_k' : `etapa ${s}`}
+              {s === 0 ? tr("entrada", "input") : s === BITS ? tr("salida X_k", "output X_k") : `${tr('etapa', 'stage')} ${s}`}
             </text>
           ))}
           {/* aristas de cada etapa */}
@@ -187,9 +189,9 @@ export default function FftButterfly() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'mariposa de la etapa actual: $a + Wb$ arriba', color: 'var(--viz-1)', kind: 'line' },
-            { label: '$a - Wb$ abajo (resta)', color: 'var(--viz-1)', kind: 'dash' },
-            { label: 'factor de giro $W_8^{j} = e^{-2\\pi i j/8}$, junto a la entrada que multiplica', color: 'var(--ink-2)', kind: 'line' },
+            { label: tr("mariposa de la etapa actual: $a + Wb$ arriba", "current stage butterfly: $a + Wb$ above"), color: 'var(--viz-1)', kind: 'line' },
+            { label: tr("$a - Wb$ abajo (resta)", "$a - Wb$ below (subtraction)"), color: 'var(--viz-1)', kind: 'dash' },
+            { label: tr('factor de giro $W_8^{j} = e^{-2\\pi i j/8}$, junto a la entrada que multiplica', 'twiddle factor $W_8^{j} = e^{-2\\pi i j/8}$, beside the input it multiplies'), color: 'var(--ink-2)', kind: 'line' },
           ]}
         />
       </div>
@@ -197,7 +199,7 @@ export default function FftButterfly() {
         <div style={{ marginTop: '0.4rem', display: 'grid', gridTemplateColumns: `repeat(${narrow ? 2 : 4}, minmax(0, 1fr))`, gap: '0.2rem 0.75rem', font: '400 0.8rem var(--font-sans)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>
           {cols[stage].map((v, i) => (
             <div key={i} style={{ minWidth: 0 }}>
-              <span style={{ color: 'var(--ink-3)' }}>{`fila ${i}: `}</span>
+              <span style={{ color: 'var(--ink-3)' }}>{`${tr('fila', 'row')} ${i}: `}</span>
               {fmtC(v)}
             </div>
           ))}

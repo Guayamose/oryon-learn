@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Widget,
@@ -46,12 +47,13 @@ const unit = (deg: number): Vec2 => [Math.cos(deg * DEG), Math.sin(deg * DEG)];
 const ang = (v: Vec2) => wrap180((Math.atan2(v[1], v[0]) * 180) / Math.PI);
 
 /** Interactivo de m02-l17: el problema de rango uno como maximización de uᵀAv sobre dos ángulos. */
-export default function RankOneLandscape() {
+export default function RankOneLandscape({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: Locale }) {
+  const en = locale === 'en';
   const [A, setA] = useState<Mat2>(A0);
   const [th, setTh] = useState(150); // ángulo de u
   const [ph, setPh] = useState(120); // ángulo de v
@@ -148,15 +150,15 @@ function Inner() {
   }, [trail]);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Arrastra el punto del mapa (o las puntas de $\vb{u}$ y $\vb{v}$). Pulsa «Subir por el gradiente» desde varios puntos de partida."
+      hint={en ? "Drag the point on the map or the tips of $\\vb{u}$ and $\\vb{v}$. Run gradient ascent from several starting points." : "Arrastra el punto del mapa (o las puntas de $\\vb{u}$ y $\\vb{v}$). Pulsa «Subir por el gradiente» desde varios puntos de partida."}
       onReset={reset}
       controls={
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start' }}>
           <div>
             <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginBottom: 4 }}>
-              <RichText text="Matriz $\mat{A}$" />
+              <RichText text={en ? "Matrix $\\mat{A}$" : "Matriz $\\mat{A}$"} />
             </div>
             <MatrixInput value={A} onChange={(m) => setA(m as Mat2)} step={0.1} name="A" />
           </div>
@@ -168,25 +170,25 @@ function Inner() {
                 setClimb(true);
               }}
             >
-              Subir por el gradiente
+              {en ? 'Run gradient ascent' : 'Subir por el gradiente'}
             </Button>
-            <Toggle label="Mostrar los vectores singulares" checked={showSvd} onChange={setShowSvd} />
+            <Toggle label={en ? "Show singular vectors" : "Mostrar los vectores singulares"} checked={showSvd} onChange={setShowSvd} />
           </div>
         </div>
       }
       readouts={
         <>
-          <Readout label="$\vb{u}\T\mat{A}\vb{v}$ (el mejor $s$)" value={nf(val, 3)} emphasis />
-          <Readout label="energía capturada $(\vb{u}\T\mat{A}\vb{v})^2 / \norm{\mat{A}}_F^2$" value={pct(energy)} />
-          <Readout label="error $\norm{\mat{A} - s\vb{u}\vb{v}\T}_F$" value={nf(errF, 3)} emphasis />
-          <Readout label="error espectral $\norm{\mat{A} - s\vb{u}\vb{v}\T}_2$" value={nf(err2, 3)} />
-          <Readout label="mínimo posible: $\sigma_2$" value={nf(s[1], 3)} />
+          <Readout label={en ? "$\\vb{u}\\T\\mat{A}\\vb{v}$ (optimal $s$)" : "$\\vb{u}\\T\\mat{A}\\vb{v}$ (el mejor $s$)"} value={nf(val, 3)} emphasis />
+          <Readout label={en ? "captured energy $(\\vb{u}\\T\\mat{A}\\vb{v})^2 / \\norm{\\mat{A}}_F^2$" : "energía capturada $(\\vb{u}\\T\\mat{A}\\vb{v})^2 / \\norm{\\mat{A}}_F^2$"} value={pct(energy)} />
+          <Readout label={en ? "error $\\norm{\\mat{A} - s\\vb{u}\\vb{v}\\T}_F$" : "error $\\norm{\\mat{A} - s\\vb{u}\\vb{v}\\T}_F$"} value={nf(errF, 3)} emphasis />
+          <Readout label={en ? "spectral error $\\norm{\\mat{A} - s\\vb{u}\\vb{v}\\T}_2$" : "error espectral $\\norm{\\mat{A} - s\\vb{u}\\vb{v}\\T}_2$"} value={nf(err2, 3)} />
+          <Readout label={en ? "minimum possible $\\sigma_2$" : "mínimo posible: $\\sigma_2$"} value={nf(s[1], 3)} />
           <Callout tone={atOpt ? 'good' : 'info'}>
             <RichText
               text={
                 atOpt
-                  ? 'Has llegado al máximo: $\\vb{u} = \\pm\\vb{u}_1$, $\\vb{v} = \\pm\\vb{v}_1$, $s = \\sigma_1$, y el error es $\\sigma_2$ en las dos normas.'
-                  : 'Para cualquier par $(\\vb{u}, \\vb{v})$, el error de Frobenius es $\\sqrt{\\norm{\\mat{A}}_F^2 - (\\vb{u}\\T\\mat{A}\\vb{v})^2} \\ge \\sigma_2$.'
+                  ? (en ? "You reached the maximum. At $\\vb{u} = \\pm\\vb{u}_1$, $\\vb{v} = \\pm\\vb{v}_1$ and $s = \\sigma_1$, the error is $\\sigma_2$ in both norms." : 'Has llegado al máximo: $\\vb{u} = \\pm\\vb{u}_1$, $\\vb{v} = \\pm\\vb{v}_1$, $s = \\sigma_1$, y el error es $\\sigma_2$ en las dos normas.')
+                  : (en ? "For any pair $(\\vb{u}, \\vb{v})$, the Frobenius error is $\\sqrt{\\norm{\\mat{A}}_F^2 - (\\vb{u}\\T\\mat{A}\\vb{v})^2} \\ge \\sigma_2$." : 'Para cualquier par $(\\vb{u}, \\vb{v})$, el error de Frobenius es $\\sqrt{\\norm{\\mat{A}}_F^2 - (\\vb{u}\\T\\mat{A}\\vb{v})^2} \\ge \\sigma_2$.')
               }
             />
           </Callout>
@@ -198,13 +200,13 @@ function Inner() {
           <div style={{ marginBottom: 6 }}>
             <Legend
               items={[
-                { label: '$\\vb{v}$ (entrada)', color: 'var(--viz-7)', kind: 'arrow' },
+                { label: (en ? "$\\vb{v}$ (input)" : '$\\vb{v}$ (entrada)'), color: 'var(--viz-7)', kind: 'arrow' },
                 { label: '$\\mat{A}\\vb{v}$', color: 'var(--viz-5)', kind: 'arrow' },
                 { label: '$(\\vb{u}\\T\\mat{A}\\vb{v})\\,\\vb{u}$', color: 'var(--viz-3)', kind: 'arrow' },
               ]}
             />
           </div>
-          <Plot x={[-lim, lim]} y={[-lim, lim]} grid axes ariaLabel="Geometría: v, Av y su proyección sobre u">
+          <Plot x={[-lim, lim]} y={[-lim, lim]} grid axes ariaLabel={en ? "Geometry of v, Av and the projection onto u" : "Geometría: v, Av y su proyección sobre u"}>
             <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} color="var(--ink-3)" width={1.25} />
             <Parametric f={(t) => [A[0][0] * Math.cos(t) + A[0][1] * Math.sin(t), A[1][0] * Math.cos(t) + A[1][1] * Math.sin(t)]} color="var(--viz-1)" width={1.5} opacity={0.6} />
             <InfiniteLine point={[0, 0]} direction={u} color="var(--viz-3)" width={1.25} dashed />
@@ -214,14 +216,14 @@ function Inner() {
             <Arrow to={v} color="var(--viz-7)" width={2.25} />
             {showSvd && <Arrow to={[s[0] * U[0][0], s[0] * U[1][0]]} color="var(--ink-2)" width={1.25} dashed label="\sigma_1\vb{u}_1" />}
             <Draggable value={v} onChange={(q) => setPh(ang(q[1] < 0 || (q[1] === 0 && q[0] < 0) ? [-q[0], -q[1]] : q))} constrain={(q) => { const n = Math.hypot(q[0], q[1]) || 1; return [q[0] / n, q[1] / n]; }} color="var(--viz-7)" r={6} label="\vb{v}" name="vector v" />
-            <Draggable value={[1.0 * u[0] * lim * 0.85, 1.0 * u[1] * lim * 0.85]} onChange={(q) => setTh(ang(q))} constrain={(q) => { const n = Math.hypot(q[0], q[1]) || 1; return [(q[0] / n) * lim * 0.85, (q[1] / n) * lim * 0.85]; }} color="var(--viz-3)" r={6} label="\vb{u}" name="dirección u" />
+            <Draggable value={[1.0 * u[0] * lim * 0.85, 1.0 * u[1] * lim * 0.85]} onChange={(q) => setTh(ang(q))} constrain={(q) => { const n = Math.hypot(q[0], q[1]) || 1; return [(q[0] / n) * lim * 0.85, (q[1] / n) * lim * 0.85]; }} color="var(--viz-3)" r={6} label="\vb{u}" name={en ? "direction u" : "dirección u"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginBottom: 6, lineHeight: 1.35 }}>
-            <RichText text="Energía capturada según el ángulo $\varphi$ de $\vb{v}$ (horizontal) y el ángulo $\theta$ de $\vb{u}$ (vertical), en grados." />
+            <RichText text={en ? "Captured energy as a function of $\\vb{v}$ angle $\\varphi$ (horizontal) and $\\vb{u}$ angle $\\theta$ (vertical), in degrees." : "Energía capturada según el ángulo $\\varphi$ de $\\vb{v}$ (horizontal) y el ángulo $\\theta$ de $\\vb{u}$ (vertical), en grados."} />
           </div>
-          <Plot x={[0, 180]} y={[0, 180]} grid={false} axes ticks equal xStep={45} yStep={45} xLabel="φ (grados)" yLabel="θ (grados)" margin={{ left: 34, bottom: 30 }} ariaLabel="Mapa de la energía capturada por s·u·vᵀ">
+          <Plot x={[0, 180]} y={[0, 180]} grid={false} axes ticks equal xStep={45} yStep={45} xLabel={en ? "φ (degrees)" : "φ (grados)"} yLabel={en ? "θ (degrees)" : "θ (grados)"} margin={{ left: 34, bottom: 30 }} ariaLabel={en ? "Map of energy captured by s·u·vᵀ" : "Mapa de la energía capturada por s·u·vᵀ"}>
             <HeatmapImage f={g} color={color} resolution={120} />
             <Contours f={g} levels={levels} color="var(--viz-surface)" width={0.9} resolution={90} />
             {trailPieces.map((seg, i) => (
@@ -229,11 +231,11 @@ function Inner() {
             ))}
             {showSvd && (
               <>
-                <PointMark at={[v1, u1]} color="var(--viz-2)" r={6} label="\text{máx: }(\vb{v}_1, \vb{u}_1)" labelOffset={v1 > 120 ? [-118, -14] : [10, -12]} />
-                <PointMark at={[v2, u2]} color="var(--viz-2)" r={5} hollow label="\text{silla: }(\vb{v}_2, \vb{u}_2)" labelOffset={v2 > 120 ? [-122, -14] : [10, -12]} />
+                <PointMark at={[v1, u1]} color="var(--viz-2)" r={6} label={en ? "\\text{max: }(\\vb{v}_1, \\vb{u}_1)" : "\\text{máx: }(\\vb{v}_1, \\vb{u}_1)"} labelOffset={v1 > 120 ? [-118, -14] : [10, -12]} />
+                <PointMark at={[v2, u2]} color="var(--viz-2)" r={5} hollow label={en ? "\\text{saddle: }(\\vb{v}_2, \\vb{u}_2)" : "\\text{silla: }(\\vb{v}_2, \\vb{u}_2)"} labelOffset={v2 > 120 ? [-122, -14] : [10, -12]} />
               </>
             )}
-            <Draggable value={[ph, th]} onChange={(q) => { setClimb(false); setPh(wrap180(q[0])); setTh(wrap180(q[1])); }} constrain={(q) => [Math.max(0, Math.min(179.9, q[0])), Math.max(0, Math.min(179.9, q[1]))]} color="var(--viz-5)" r={7} name="par de ángulos" />
+            <Draggable value={[ph, th]} onChange={(q) => { setClimb(false); setPh(wrap180(q[0])); setTh(wrap180(q[1])); }} constrain={(q) => [Math.max(0, Math.min(179.9, q[0])), Math.max(0, Math.min(179.9, q[1]))]} color="var(--viz-5)" r={7} name={en ? "angle pair" : "par de ángulos"} />
           </Plot>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, paddingLeft: 34, fontSize: '0.74rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>
             <span>0 %</span>
@@ -241,7 +243,7 @@ function Inner() {
               aria-hidden="true"
               style={{ flex: 1, height: 8, borderRadius: 4, background: `linear-gradient(to right, ${Array.from({ length: 11 }, (_, i) => color(i / 10)).join(', ')})` }}
             />
-            <span>100 % de la energía</span>
+            <span>{en ? '100% of energy' : '100 % de la energía'}</span>
           </div>
         </div>
       </div>

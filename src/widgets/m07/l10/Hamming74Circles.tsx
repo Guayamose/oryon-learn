@@ -56,7 +56,8 @@ function BitRow({ label, bits, mark, color, title }: { label: string; bits: numb
   );
 }
 
-export default function Hamming74Circles() {
+export default function Hamming74Circles({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [d, setD] = useState<number[]>(D0);
   const [err, setErr] = useState<number[]>(E0);
@@ -92,12 +93,12 @@ export default function Hamming74Circles() {
 
   const status =
     nErr === 0
-      ? { tone: 'good' as const, text: 'Sin errores: los tres círculos tienen paridad par y el síndrome es $000$. Pulsa cualquier bit del diagrama para invertirlo en el canal.' }
+      ? { tone: 'good' as const, text: en ? 'No errors: all three circles have even parity and the syndrome is $000$. Select any diagram bit to flip it in the channel.' : 'Sin errores: los tres círculos tienen paridad par y el síndrome es $000$. Pulsa cualquier bit del diagrama para invertirlo en el canal.' }
       : nErr === 1
-        ? { tone: 'good' as const, text: `Un error: los círculos que fallan son exactamente los que contienen la posición ${pos}, y el síndrome, leído en binario, es ese número. El decodificador lo corrige y recupera los datos.` }
+        ? { tone: 'good' as const, text: en ? `One error: the failing circles are exactly those containing position ${pos}, and the syndrome read in binary is that number. The decoder corrects it and recovers the data.` : `Un error: los círculos que fallan son exactamente los que contienen la posición ${pos}, y el síndrome, leído en binario, es ese número. El decodificador lo corrige y recupera los datos.` }
         : pos === 0
-            ? { tone: 'warn' as const, text: `${nErr} errores y síndrome $000$: el patrón de error es una palabra de código no nula y el receptor no ve nada. Error no detectado: ${dataWrong} de 4 bits de datos mal.` }
-            : { tone: 'warn' as const, text: `${nErr} errores: el síndrome apunta a la posición ${pos}, que ${err[pos - 1] ? 'era una de las erróneas, pero quedan otras' : 'estaba bien'}. Tras «corregir» quedan ${nResidual} bits mal y ${dataWrong} de 4 bits de datos equivocados: el decodificador supone siempre el error más probable, el de un solo bit.` };
+            ? { tone: 'warn' as const, text: en ? `${nErr} errors and syndrome $000$: the error pattern is a nonzero codeword and the receiver sees nothing. Undetected error: ${dataWrong} of 4 data bits are wrong.` : `${nErr} errores y síndrome $000$: el patrón de error es una palabra de código no nula y el receptor no ve nada. Error no detectado: ${dataWrong} de 4 bits de datos mal.` }
+            : { tone: 'warn' as const, text: en ? `${nErr} errors: the syndrome points to position ${pos}, which ${err[pos - 1] ? 'was erroneous, but others remain' : 'was correct'}. After “correction” ${nResidual} bits remain wrong, including ${dataWrong} of 4 data bits: the decoder assumes the most likely error, a single-bit error.` : `${nErr} errores: el síndrome apunta a la posición ${pos}, que ${err[pos - 1] ? 'era una de las erróneas, pero quedan otras' : 'estaba bien'}. Tras «corregir» quedan ${nResidual} bits mal y ${dataWrong} de 4 bits de datos equivocados: el decodificador supone siempre el error más probable, el de un solo bit.` };
 
   const failed = [0, 1, 2].map((j) => s[j] === 1);
   const halo = { paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 } as const;
@@ -105,17 +106,17 @@ export default function Hamming74Circles() {
   return (
     <Widget
       onReset={reset}
-      hint="Elige los datos y pulsa los bits del diagrama para invertirlos. Los círculos con un número impar de unos forman el síndrome."
+      hint={en ? "Choose data and select diagram bits to flip them. Circles with an odd number of ones form the syndrome." : "Elige los datos y pulsa los bits del diagrama para invertirlos. Los círculos con un número impar de unos forman el síndrome."}
       controls={
         <>
-          <ControlGroup title="Datos que se envían">
+          <ControlGroup title={en ? "Data to send" : "Datos que se envían"}>
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
               {d.map((b, i) => (
                 <button
                   key={i}
                   type="button"
                   onClick={() => setD((v) => v.map((x, j) => (j === i ? x ^ 1 : x)))}
-                  aria-label={`bit de datos d${i + 1}, vale ${b}`}
+                  aria-label={en ? `data bit d${i + 1}, value ${b}` : `bit de datos d${i + 1}, vale ${b}`}
                   style={{ ...mono, minWidth: 46, padding: '0.3rem 0.4rem', borderRadius: 8, border: '1.5px solid var(--viz-1)', background: b ? 'color-mix(in srgb, var(--viz-1) 18%, var(--surface))' : 'var(--surface)', color: 'var(--ink)', cursor: 'pointer', fontSize: '0.9rem' }}
                 >
                   d{['₁', '₂', '₃', '₄'][i]} = {b}
@@ -125,19 +126,19 @@ export default function Hamming74Circles() {
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => randomErrors(1)}>
-              Un error al azar
+              {en ? 'One random error' : 'Un error al azar'}
             </Button>
-            <Button onClick={() => randomErrors(2)}>Dos errores al azar</Button>
-            <Button onClick={() => setErr([0, 0, 0, 0, 0, 0, 0])}>Quitar errores</Button>
+            <Button onClick={() => randomErrors(2)}>{en ? 'Two random errors' : 'Dos errores al azar'}</Button>
+            <Button onClick={() => setErr([0, 0, 0, 0, 0, 0, 0])}>{en ? 'Clear errors' : 'Quitar errores'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Errores introducidos" value={String(nErr)} color={nErr ? 'var(--viz-8)' : undefined} />
-          <Readout label="Síndrome $(s_3 s_2 s_1)$" value={`${s[2]}${s[1]}${s[0]}₂ = ${pos}`} emphasis />
-          <Readout label="Posición que se corrige" value={pos === 0 ? 'ninguna' : `${pos} (${NAME[pos]})`} />
-          <Readout label="Datos decodificados" value={dHat.join(' ')} color={dataWrong ? 'var(--viz-8)' : 'var(--viz-6)'} emphasis />
+          <Readout label={en ? "Errors introduced" : "Errores introducidos"} value={String(nErr)} color={nErr ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "Syndrome $(s_3 s_2 s_1)$" : "Síndrome $(s_3 s_2 s_1)$"} value={`${s[2]}${s[1]}${s[0]}₂ = ${pos}`} emphasis />
+          <Readout label={en ? "Position corrected" : "Posición que se corrige"} value={pos === 0 ? (en ? 'none' : 'ninguna') : `${pos} (${NAME[pos]})`} />
+          <Readout label={en ? "Decoded data" : "Datos decodificados"} value={dHat.join(' ')} color={dataWrong ? 'var(--viz-8)' : 'var(--viz-6)'} emphasis />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -146,13 +147,13 @@ export default function Hamming74Circles() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 0.85fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <svg viewBox={`0 0 ${VBW} ${VBH}`} style={{ display: 'block', width: '100%', maxWidth: 420, height: 'auto', margin: '0 auto' }} role="img" aria-label="Diagrama de tres círculos de Hamming (7,4) con los siete bits">
+          <svg viewBox={`0 0 ${VBW} ${VBH}`} style={{ display: 'block', width: '100%', maxWidth: 420, height: 'auto', margin: '0 auto' }} role="img" aria-label={en ? "Hamming (7,4) three-circle diagram with all seven bits" : "Diagrama de tres círculos de Hamming (7,4) con los siete bits"}>
             {CIRCLES.map((ci, j) => (
               <circle key={j} cx={ci.cx} cy={ci.cy} r={RC} fill={CCOL[j]} fillOpacity={failed[j] ? 0.2 : 0.04} stroke={CCOL[j]} strokeWidth={failed[j] ? 3.2 : 1.8} strokeDasharray={failed[j] ? '7 4' : undefined} />
             ))}
             {CIRCLES.map((ci, j) => (
               <text key={`t${j}`} x={ci.lx} y={ci.ly} textAnchor={ci.anchor} fontSize={12} fontWeight={700} fill={CCOL[j]} style={halo}>
-                {ci.s}: {failed[j] ? 'impar ✗' : 'par ✓'}
+                {ci.s}: {failed[j] ? (en ? 'odd ✗' : 'impar ✗') : (en ? 'even ✓' : 'par ✓')}
               </text>
             ))}
             {POS.map((p) => {
@@ -165,7 +166,7 @@ export default function Hamming74Circles() {
                   key={p}
                   role="button"
                   tabIndex={0}
-                  aria-label={`posición ${p}, ${NAME[p]}, recibido ${r[p - 1]}${flipped ? ', invertido por el canal' : ''}. Pulsa para invertir.`}
+                  aria-label={en ? `position ${p}, ${NAME[p]}, received ${r[p - 1]}${flipped ? ', flipped by channel' : ''}. Select to flip.` : `posición ${p}, ${NAME[p]}, recibido ${r[p - 1]}${flipped ? ', invertido por el canal' : ''}. Pulsa para invertir.`}
                   onClick={() => flip(p)}
                   onKeyDown={(ev) => {
                     if (ev.key === 'Enter' || ev.key === ' ') {
@@ -197,11 +198,11 @@ export default function Hamming74Circles() {
               </span>
             ))}
           </div>
-          <BitRow label="c" bits={c} title="palabra enviada" />
-          <BitRow label="e" bits={err} mark={(i) => (err[i] ? 'err' : null)} color="var(--viz-8)" title="patrón de error del canal" />
-          <BitRow label="r" bits={r} mark={(i) => (err[i] ? 'err' : null)} title="palabra recibida r = c ⊕ e" />
-          <BitRow label="ĉ" bits={corrected} mark={(i) => (residual[i] ? 'bad' : pos === i + 1 ? 'fix' : null)} title="palabra corregida" />
-          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.45rem 0 0.1rem' }}>Matriz de comprobación H: la columna j es j en binario</div>
+          <BitRow label="c" bits={c} title={en ? "sent word" : "palabra enviada"} />
+          <BitRow label="e" bits={err} mark={(i) => (err[i] ? 'err' : null)} color="var(--viz-8)" title={en ? "channel error pattern" : "patrón de error del canal"} />
+          <BitRow label="r" bits={r} mark={(i) => (err[i] ? 'err' : null)} title={en ? "received word r = c ⊕ e" : "palabra recibida r = c ⊕ e"} />
+          <BitRow label="ĉ" bits={corrected} mark={(i) => (residual[i] ? 'bad' : pos === i + 1 ? 'fix' : null)} title={en ? "corrected word" : "palabra corregida"} />
+          <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.45rem 0 0.1rem' }}>{en ? 'Parity-check matrix H: column j is j in binary' : 'Matriz de comprobación H: la columna j es j en binario'}</div>
           {[0, 1, 2].map((j) => (
             <div key={j} style={{ display: 'grid', gridTemplateColumns: '2.6rem repeat(7, minmax(0, 1fr))', gap: 2, alignItems: 'center' }}>
               <span style={{ font: '600 0.78rem var(--font-sans)', color: CCOL[j] }}>
@@ -218,7 +219,7 @@ export default function Hamming74Circles() {
             </div>
           ))}
           <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginTop: '0.3rem', lineHeight: 1.4 }}>
-            <RichText text="$\vb{s} = \mat{H}\vb{r} = \mat{H}\vb{e} \pmod 2$: el síndrome solo depende del error, nunca de los datos." />
+            <RichText text={en ? "$\\vb{s} = \\mat{H}\\vb{r} = \\mat{H}\\vb{e} \\pmod 2$: the syndrome depends only on the error, never on the data." : "$\\vb{s} = \\mat{H}\\vb{r} = \\mat{H}\\vb{e} \\pmod 2$: el síndrome solo depende del error, nunca de los datos."} />
           </div>
         </div>
       </div>

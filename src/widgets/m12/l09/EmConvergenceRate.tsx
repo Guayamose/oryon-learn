@@ -35,7 +35,8 @@ function run(delta: number, w: number, p0: number) {
   return { f1, f2, ps, rate, traj, err, emp };
 }
 
-export default function EmConvergenceRate() {
+export default function EmConvergenceRate({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [delta, setDelta] = useState(1.5);
   const [w, setW] = useState(0.3);
   const [tauExp, setTauExp] = useState(6);
@@ -78,35 +79,35 @@ export default function EmConvergenceRate() {
         setW(0.3);
         setTauExp(6);
       }}
-      hint="Junta las dos componentes (Δ pequeño) y mira cómo se aplana la caída del error. Después endurece o relaja el criterio de parada."
+      hint={en ? "Bring the two components together (small Δ) and watch the error decrease flatten. Then tighten or relax the stopping criterion." : "Junta las dos componentes (Δ pequeño) y mira cómo se aplana la caída del error. Después endurece o relaja el criterio de parada."}
       controls={
         <>
-          <Slider label="Separación $\Delta$ entre las medias" value={delta} min={0.5} max={5} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />
-          <Slider label="Peso real de la componente izquierda $w$" value={w} min={0.1} max={0.5} step={0.01} onChange={setW} format={(v) => num(v, 2)} />
-          <Slider label="Criterio de parada: $|\ell_k - \ell_{k-1}| < 10^{-\tau}$, $\tau$" value={tauExp} min={2} max={10} step={1} onChange={setTauExp} format={(v) => String(v)} />
+          <Slider label={en ? "Separation $\\Delta$ entre las medias" : "Separación $\\Delta$ entre las medias"} value={delta} min={0.5} max={5} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />
+          <Slider label={en ? "True weight of the left component $w$" : "Peso real de la componente izquierda $w$"} value={w} min={0.1} max={0.5} step={0.01} onChange={setW} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Stopping criterion: $|\\ell_k - \\ell_{k-1}| < 10^{-\\tau}$, $\\tau$" : "Criterio de parada: $|\\ell_k - \\ell_{k-1}| < 10^{-\\tau}$, $\\tau$"} value={tauExp} min={2} max={10} step={1} onChange={setTauExp} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="EMV $\pi^\star$" value={num(R.ps, 4)} />
-          <Readout label="Fracción de información faltante $1 - I_{\mathrm{obs}}/I_c$" value={num(R.rate, 4)} emphasis color="var(--ink-2)" />
-          <Readout label="Tasa empírica de EM" value={num(R.emp, 4)} color="var(--viz-1)" />
-          <Readout label="Iteraciones hasta $|\pi_k - \pi^\star| < 10^{-8}$" value={itConv > 0 ? String(itConv) : `más de ${CAP}`} />
-          <Readout label="El criterio para en la iteración" value={kStop >= 0 ? String(kStop) : 'n/d'} color="var(--viz-2)" />
-          <Readout label="Error real al parar $|\pi_k - \pi^\star|$" value={kStop >= 0 ? errStop.toExponential(1).replace('-', '−') : 'n/d'} color="var(--viz-2)" />
-          <Readout label="Último paso $|\pi_k - \pi_{k-1}|$" value={kStop >= 1 ? stepStop.toExponential(1).replace('-', '−') : 'n/d'} />
+          <Readout label={en ? "MLE $\\pi^\\star$" : "EMV $\\pi^\\star$"} value={num(R.ps, 4)} />
+          <Readout label={en ? "Fraction of missing information $1 - I_{\\mathrm{obs}}/I_c$" : "Fracción de información faltante $1 - I_{\\mathrm{obs}}/I_c$"} value={num(R.rate, 4)} emphasis color="var(--ink-2)" />
+          <Readout label={en ? "Empirical EM rate" : "Tasa empírica de EM"} value={num(R.emp, 4)} color="var(--viz-1)" />
+          <Readout label={en ? "Iterations until $|\\pi_k - \\pi^\\star| < 10^{-8}$" : "Iteraciones hasta $|\\pi_k - \\pi^\\star| < 10^{-8}$"} value={itConv > 0 ? String(itConv) : `${en ? "more than" : "más de"} ${CAP}`} />
+          <Readout label={en ? "Criterion stops at iteration" : "El criterio para en la iteración"} value={kStop >= 0 ? String(kStop) : (en ? 'n/a' : 'n/d')} color="var(--viz-2)" />
+          <Readout label={en ? "Actual error at stopping $|\\pi_k - \\pi^\\star|$" : "Error real al parar $|\\pi_k - \\pi^\\star|$"} value={kStop >= 0 ? errStop.toExponential(1).replace('-', '−') : (en ? 'n/a' : 'n/d')} color="var(--viz-2)" />
+          <Readout label={en ? "Last step $|\\pi_k - \\pi_{k-1}|$" : "Último paso $|\\pi_k - \\pi_{k-1}|$"} value={kStop >= 1 ? stepStop.toExponential(1).replace('-', '−') : (en ? 'n/a' : 'n/d')} />
           <Callout tone={errStop > 30 * stepStop ? 'warn' : 'info'}>
             <RichText
-              text={`El error que queda al parar es unas $\\lambda/(1-\\lambda) = ${num(R.rate / (1 - R.rate), 1)}$ veces el último paso (predicción: ${predicted.toExponential(1).replace('-', '−')}). Con componentes solapadas, un paso diminuto no significa estar cerca.`}
+              text={en ? `Error remaining at stopping is about $\\lambda/(1-\\lambda) = ${num(R.rate / (1 - R.rate), 1)}$ times the last step (prediction: ${predicted.toExponential(1).replace('-', '−')}). With overlapping components, a tiny step does not mean proximity.` : `El error que queda al parar es unas $\\lambda/(1-\\lambda) = ${num(R.rate / (1 - R.rate), 1)}$ veces el último paso (predicción: ${predicted.toExponential(1).replace('-', '−')}). Con componentes solapadas, un paso diminuto no significa estar cerca.`}
             />
           </Callout>
         </>
       }
     >
       <div style={panelTitle}>
-        <RichText text="Error $\log_{10}|\pi_k - \pi^\star|$ frente a la iteración $k$" />
+        <RichText text={en ? "Error $\\log_{10}|\\pi_k - \\pi^\\star|$ versus iteration $k$" : "Error $\\log_{10}|\\pi_k - \\pi^\\star|$ frente a la iteración $k$"} />
       </div>
-      <ChartFrame c={c1} xLabel="iteración k" ariaLabel="Error de EM en escala logarítmica frente a la iteración" fmtY={(v) => (v === 0 ? '1' : `1e${v}`.replace('-', '−'))}>
+      <ChartFrame c={c1} xLabel={en ? "iteration k" : "iteración k"} ariaLabel={en ? "EM error on a log scale versus iteration" : "Error de EM en escala logarítmica frente a la iteración"} fmtY={(v) => (v === 0 ? '1' : `1e${v}`.replace('-', '−'))}>
         <path d={pathOf(theory, c1.sx, c1.sy)} fill="none" stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 4" />
         <path d={pathOf(logErr, c1.sx, c1.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.2} />
         {kStop >= 0 && kStop <= kMax && (
@@ -119,14 +120,14 @@ export default function EmConvergenceRate() {
       <Legend
         items={[
           { label: 'EM', color: 'var(--viz-1)' },
-          { label: 'pendiente $\\log_{10}\\lambda$ con $\\lambda = 1 - I_{\\mathrm{obs}}/I_c$', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'donde para el criterio', color: 'var(--viz-2)', kind: 'dash' },
+          { label: (en ? 'slope $\\log_{10}\\lambda$ with $\\lambda = 1 - I_{\\mathrm{obs}}/I_c$' : 'pendiente $\\log_{10}\\lambda$ con $\\lambda = 1 - I_{\\mathrm{obs}}/I_c$'), color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'where criterion stops' : 'donde para el criterio'), color: 'var(--viz-2)', kind: 'dash' },
         ]}
       />
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="Tasa lineal frente a la separación: teoría (línea) y medida (puntos)" />
+        <RichText text={en ? "Linear rate versus separation: theory (line) and measurement (points)" : "Tasa lineal frente a la separación: teoría (línea) y medida (puntos)"} />
       </div>
-      <ChartFrame c={c2} xLabel="separación Δ" ariaLabel="Tasa de EM frente a la separación" xTicks={[0.5, 1, 2, 3, 4, 5]} yTicks={[0, 0.25, 0.5, 0.75, 1]}>
+      <ChartFrame c={c2} xLabel={en ? "separation Δ" : "separación Δ"} ariaLabel={en ? "EM rate versus separation" : "Tasa de EM frente a la separación"} xTicks={[0.5, 1, 2, 3, 4, 5]} yTicks={[0, 0.25, 0.5, 0.75, 1]}>
         <path d={pathOf(curve, c2.sx, c2.sy)} fill="none" stroke="var(--ink-2)" strokeWidth={2} />
         <line x1={c2.sx(delta)} x2={c2.sx(delta)} y1={c2.sy(0)} y2={c2.sy(1.02)} stroke="var(--viz-2)" strokeWidth={1.4} strokeDasharray="5 4" />
         {emp.map((p) => (Number.isFinite(p[1]) ? <circle key={p[0]} cx={c2.sx(p[0])} cy={c2.sy(p[1])} r={4} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.2} /> : null))}
@@ -134,9 +135,9 @@ export default function EmConvergenceRate() {
       </ChartFrame>
       <Legend
         items={[
-          { label: 'fracción de información faltante', color: 'var(--ink-2)' },
-          { label: 'tasa medida en los iterados', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'separación actual', color: 'var(--viz-2)', kind: 'dash' },
+          { label: (en ? 'missing information fraction' : 'fracción de información faltante'), color: 'var(--ink-2)' },
+          { label: (en ? 'rate measured in iterates' : 'tasa medida en los iterados'), color: 'var(--viz-1)', kind: 'dot' },
+          { label: (en ? 'current separation' : 'separación actual'), color: 'var(--viz-2)', kind: 'dash' },
         ]}
       />
     </Widget>

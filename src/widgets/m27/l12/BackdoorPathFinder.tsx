@@ -42,22 +42,24 @@ export function allPaths(g:Graph, from:string, to:string):string[][] {
   };
   visit([from]); return result;
 }
-export function inspectPath(g:Graph,path:string[],adjust:string[]) {
+export function inspectPath(g:Graph,path:string[],adjust:string[],locale: 'es' | 'en' = 'es') {
+  const en = locale === 'en';
   const z=new Set(adjust), blockers:string[]=[], activators:string[]=[];
   for(let i=1;i<path.length-1;i++){
     const prev=path[i-1],n=path[i],next=path[i+1];
     const collider=arrow(g,prev,n)&&arrow(g,next,n);
     if(collider){
       const activated=adjust.filter(a=>a===n||descendants(g,n).has(a));
-      if(activated.length) activators.push(`${n} activado por ${activated.join(', ')}`);
-      else blockers.push(`${n} es colisionador sin condicionar ni descendiente condicionado`);
-    } else if(z.has(n)) blockers.push(`${n} es no colisionador condicionado`);
+      if(activated.length) activators.push(`${n} ${en ? "activated by" : "activado por"} ${activated.join(', ')}`);
+      else blockers.push(`${n} ${en ? "is an unconditioned collider with no conditioned descendant" : "es colisionador sin condicionar ni descendiente condicionado"}`);
+    } else if(z.has(n)) blockers.push(`${n} ${en ? "is a conditioned non-collider" : "es no colisionador condicionado"}`);
   }
   return {open:blockers.length===0, blockers, activators, backdoor:arrow(g,path[1],path[0])};
 }
 
 /** Detecta caminos activos y aplica el criterio backdoor clásico. */
-export default function BackdoorPathFinder() {
+export default function BackdoorPathFinder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [graphId,setGraphId]=useState('conf');
   const [treatment,setTreatment]=useState('X');
   const [outcome,setOutcome]=useState('Y');
@@ -66,7 +68,7 @@ export default function BackdoorPathFinder() {
   const graph=graphs.find(g=>g.id===graphId)!;
   const observed=graph.nodes.filter(n=>!graph.hidden.includes(n));
   const candidates=observed.filter(n=>n!==treatment&&n!==outcome);
-  const paths=useMemo(()=>allPaths(graph,treatment,outcome).map(path=>({path,...inspectPath(graph,path,adjust)})),[graph,treatment,outcome,adjust]);
+  const paths=useMemo(()=>allPaths(graph,treatment,outcome).map(path=>({path,...inspectPath(graph,path,adjust,locale)})),[graph,treatment,outcome,adjust,locale]);
   const activeBackdoors=paths.filter(p=>p.backdoor&&p.open);
   const forbidden=adjust.filter(n=>descendants(graph,treatment).has(n));
   const valid=activeBackdoors.length===0&&forbidden.length===0;
@@ -77,27 +79,27 @@ export default function BackdoorPathFinder() {
   };
   const reset=()=>{setGraphId('conf');setTreatment('X');setOutcome('Y');setAdjust([]);};
   const pos=(n:string):[number,number]=>[18+graph.positions[n][0]*(width-36),graph.positions[n][1]];
-  return <Widget layout="bottom" onReset={reset} hint="Cambia el grafo o marca covariables y observa qué caminos se abren."
+  return <Widget locale={locale} layout="bottom" onReset={reset} hint={en ? "Change the graph or select covariates and observe which paths open." : "Cambia el grafo o marca covariables y observa qué caminos se abren."}
     controls={<>
-      <Select label="Grafo" value={graphId} options={graphs.map(g=>({value:g.id,label:g.name}))} onChange={v=>{setGraphId(v);setTreatment('X');setOutcome('Y');setAdjust([]);}} />
-      <Select label="Tratamiento" value={treatment} options={observed.map(n=>({value:n,label:n}))} onChange={v=>updateEndpoint('x',v)} />
-      <Select label="Resultado" value={outcome} options={observed.map(n=>({value:n,label:n}))} onChange={v=>updateEndpoint('y',v)} />
+      <Select label={en ? "Graph" : "Grafo"} value={graphId} options={graphs.map(g=>({value:g.id,label:en ? ({conf:'Confounder and mediator',m:'M-bias',desc:'Collider descendant',proxy:'Latent confounder and proxy',butterfly:'Butterfly'} as Record<string,string>)[g.id] : g.name}))} onChange={v=>{setGraphId(v);setTreatment('X');setOutcome('Y');setAdjust([]);}} />
+      <Select label={en ? "Treatment" : "Tratamiento"} value={treatment} options={observed.map(n=>({value:n,label:n}))} onChange={v=>updateEndpoint('x',v)} />
+      <Select label={en ? "Outcome" : "Resultado"} value={outcome} options={observed.map(n=>({value:n,label:n}))} onChange={v=>updateEndpoint('y',v)} />
     </>}
-    readouts={<><Readout label="Caminos traseros abiertos" value={String(activeBackdoors.length)} /><Readout label="Criterio clásico" value={valid?'Satisfecho':'No satisfecho'} emphasis /></>}>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{graph.note} Esta descripción usa X como tratamiento e Y como resultado, aunque puedes elegir otros extremos abajo. Las líneas discontinuas rodean nodos latentes, que no puedes incluir en el ajuste.</p>
-    <Legend items={[{label:'Tratamiento',color:'var(--viz-1)',kind:'dot'},{label:'Resultado',color:'var(--viz-2)',kind:'dot'},{label:'Ajuste',color:'var(--viz-3)',kind:'dot'}]} />
-    <div ref={ref} style={{width:'100%',minWidth:0}}><svg width="100%" height="218" viewBox={`0 0 ${width} 218`} role="img" aria-label={`Grafo: tratamiento ${treatment}, resultado ${outcome}, ajuste ${adjust.length?adjust.join(', '):'vacío'}.`}>
+    readouts={<><Readout label={en ? "Open backdoor paths" : "Caminos traseros abiertos"} value={String(activeBackdoors.length)} /><Readout label={en ? "Classical criterion" : "Criterio clásico"} value={valid?(en ? 'Satisfied' : 'Satisfecho'):(en ? 'Not satisfied' : 'No satisfecho')} emphasis /></>}>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{en ? ({conf:'C confounds X and Y. M mediates part of the effect of X and descends from X.',m:'A and B are latent. Z is a pretreatment collider: adjusting for it opens the backdoor path.',desc:'Conditioning on D activates K, even when K is not in the adjustment set.',proxy:'P is an observed proxy for U. Adjusting for P does not block X←U→Y.',butterfly:'C is a confounder, I is an instrument, P causes Y, and D descends from Y.'} as Record<string,string>)[graph.id] : graph.note} {en ? 'This description uses X as treatment and Y as outcome, although you can choose other endpoints below. Dashed outlines mark latent nodes, which cannot be included in the adjustment.' : 'Esta descripción usa X como tratamiento e Y como resultado, aunque puedes elegir otros extremos abajo. Las líneas discontinuas rodean nodos latentes, que no puedes incluir en el ajuste.'}</p>
+    <Legend items={[{label:(en ? 'Treatment' : 'Tratamiento'),color:'var(--viz-1)',kind:'dot'},{label:(en ? 'Outcome' : 'Resultado'),color:'var(--viz-2)',kind:'dot'},{label:(en ? 'Adjustment' : 'Ajuste'),color:'var(--viz-3)',kind:'dot'}]} />
+    <div ref={ref} style={{width:'100%',minWidth:0}}><svg width="100%" height="218" viewBox={`0 0 ${width} 218`} role="img" aria-label={(en ? `Graph: treatment ${treatment}, outcome ${outcome}, adjustment ${adjust.length?adjust.join(', '):'empty'}.` : `Grafo: tratamiento ${treatment}, resultado ${outcome}, ajuste ${adjust.length?adjust.join(', '):'vacío'}.`)}>
       <defs><marker id="backdoor-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="var(--ink-2)" /></marker></defs>
       {graph.edges.map(([a,b])=>{const [x1,y1]=pos(a),[x2,y2]=pos(b),d=Math.hypot(x2-x1,y2-y1),dx=(x2-x1)/d,dy=(y2-y1)/d;return <line key={a+b} x1={r2(x1+19*dx)} y1={r2(y1+19*dy)} x2={r2(x2-22*dx)} y2={r2(y2-22*dy)} stroke="var(--ink-2)" strokeWidth="1.7" markerEnd="url(#backdoor-arrow)" />;})}
       {graph.nodes.map(n=>{const [x,y]=pos(n),color=n===treatment?'var(--viz-1)':n===outcome?'var(--viz-2)':adjust.includes(n)?'var(--viz-3)':'var(--ink-2)';return <g key={n}><circle cx={r2(x)} cy={y} r="19" fill="var(--surface)" stroke={color} strokeWidth={n===treatment||n===outcome||adjust.includes(n)?'3':'1.6'} strokeDasharray={graph.hidden.includes(n)?'4 3':undefined} /><text x={r2(x)} y={y+5} textAnchor="middle" fill="var(--ink)" fontSize="14" fontWeight="700">{n}</text></g>;})}
     </svg></div>
-    <p style={{color:'var(--ink)',fontSize:'var(--text-sm)',fontWeight:600}}>Conjunto de ajuste {adjust.length?`{${adjust.join(', ')}}`:'∅'}</p>
-    <div style={{display:'flex',flexWrap:'wrap',gap:'.5rem'}}>{candidates.length?candidates.map(n=><label key={n} style={{color:'var(--ink)',fontSize:'var(--text-sm)',display:'flex',gap:'.3rem',alignItems:'center'}}><input type="checkbox" checked={adjust.includes(n)} onChange={e=>setAdjust(e.target.checked?[...adjust,n]:adjust.filter(a=>a!==n))} /> {n}</label>):<span style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>No hay covariables observadas disponibles.</span>}</div>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',marginTop:'1rem'}}>Caminos simples entre {treatment} y {outcome}. Solo los que entran en {treatment} cuentan para el criterio backdoor.</p>
+    <p style={{color:'var(--ink)',fontSize:'var(--text-sm)',fontWeight:600}}>{en ? "Adjustment set" : "Conjunto de ajuste"} {adjust.length?`{${adjust.join(', ')}}`:'∅'}</p>
+    <div style={{display:'flex',flexWrap:'wrap',gap:'.5rem'}}>{candidates.length?candidates.map(n=><label key={n} style={{color:'var(--ink)',fontSize:'var(--text-sm)',display:'flex',gap:'.3rem',alignItems:'center'}}><input type="checkbox" checked={adjust.includes(n)} onChange={e=>setAdjust(e.target.checked?[...adjust,n]:adjust.filter(a=>a!==n))} /> {n}</label>):<span style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{en ? "No observed covariates are available." : "No hay covariables observadas disponibles."}</span>}</div>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',marginTop:'1rem'}}>{en ? <>Simple paths between {treatment} and {outcome}. Only those entering {treatment} count for the backdoor criterion.</> : <>Caminos simples entre {treatment} y {outcome}. Solo los que entran en {treatment} cuentan para el criterio backdoor.</>}</p>
     <div style={{display:'grid',gap:'.6rem'}}>{paths.length?paths.map(({path,open,backdoor,blockers,activators})=><div key={path.join('-')} style={{borderLeft:`3px solid ${open?'var(--viz-2)':'var(--viz-3)'}`,paddingLeft:'.6rem',color:'var(--ink)',fontSize:'var(--text-sm)'}}>
-      <strong>{path.map((n,i)=>i===0?n:` ${arrow(graph,path[i-1],n)?'→':'←'} ${n}`).join('')}</strong> <span> · {backdoor?'trasero':'no trasero'} · {open?'abierto':'bloqueado'}</span>
-      <div style={{color:'var(--ink-2)'}}>{[...blockers,...activators].join('; ')||'Sin nodos internos que bloqueen el camino.'}</div>
-    </div>):<p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>No hay caminos entre estos nodos.</p>}</div>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',marginTop:'1rem'}}>{forbidden.length?`El ajuste incluye descendientes de ${treatment}: ${forbidden.join(', ')}. `:''}El criterio clásico exige bloquear todos los caminos traseros y no ajustar descendientes del tratamiento. Es suficiente, no necesario, para identificar por ajuste; la estructura causal del grafo es un supuesto.</p>
+      <strong>{path.map((n,i)=>i===0?n:` ${arrow(graph,path[i-1],n)?'→':'←'} ${n}`).join('')}</strong> <span> · {backdoor?(en ? 'backdoor' : 'trasero'):(en ? 'not backdoor' : 'no trasero')} · {open?(en ? 'open' : 'abierto'):(en ? 'blocked' : 'bloqueado')}</span>
+      <div style={{color:'var(--ink-2)'}}>{[...blockers,...activators].join('; ')||(en ? 'No internal nodes block the path.' : 'Sin nodos internos que bloqueen el camino.')}</div>
+    </div>):<p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{en ? "There are no paths between these nodes." : "No hay caminos entre estos nodos."}</p>}</div>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',marginTop:'1rem'}}>{en ? <>{forbidden.length?`The adjustment includes descendants of ${treatment}: ${forbidden.join(', ')}. `:''}The classical criterion requires blocking all backdoor paths and excluding treatment descendants. It is sufficient, not necessary, for identification by adjustment; the graph’s causal structure is an assumption.</> : <>{forbidden.length?`El ajuste incluye descendientes de ${treatment}: ${forbidden.join(', ')}. `:''}El criterio clásico exige bloquear todos los caminos traseros y no ajustar descendientes del tratamiento. Es suficiente, no necesario, para identificar por ajuste; la estructura causal del grafo es un supuesto.</>}</p>
   </Widget>;
 }

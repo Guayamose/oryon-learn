@@ -47,7 +47,8 @@ function newSim(eta: number): Sim {
   return { pr, th, g, v, k: 0, eta, loss: [], sharp: [[0, lam0]], etaChanges: [[0, eta]], lam0, L0, maxEarlyLoss: L0, diverged: false };
 }
 
-export default function EdgeOfStabilityLab() {
+export default function EdgeOfStabilityLab({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const mounted = useMounted();
   const sim = useRef<Sim | null>(null);
   const [, setTick] = useState(0);
@@ -143,15 +144,25 @@ export default function EdgeOfStabilityLab() {
     });
   }
   const lossPts: [number, number][] = s && s.loss.length ? s.loss.map(([x, y]) => [x, Math.min(20, Math.max(1e-4, y))]) : [[0, s?.L0 ?? 0.5]];
-  const lossSeries: Series[] = [{ name: 'pérdida', points: lossPts, color: 'var(--viz-3)' }];
+  const lossSeries: Series[] = [{ name: en ? 'loss' : 'pérdida', points: lossPts, color: 'var(--viz-3)' }];
   const xMax = Math.max(200, Math.ceil(k / 200) * 200);
   const yS = Math.min(150, Math.max(...(s ? s.sharp.map((p) => p[1]).filter(Number.isFinite) : [1]), ...etaLine.map((p) => p[1]), 5) * 1.1);
   const sharpPts: [number, number][] = s ? s.sharp.filter((p) => Number.isFinite(p[1])).map(([x, y]) => [x, Math.min(yS, Math.max(0, y))]) : [];
   const sharpSeries: Series[] = [
-    { name: 'nitidez $\\lambda_{\\max}$', points: sharpPts, color: 'var(--viz-1)' },
+    { name: en ? 'sharpness $\\lambda_{\\max}$' : 'nitidez $\\lambda_{\\max}$', points: sharpPts, color: 'var(--viz-1)' },
     { name: '$2/\\eta$', points: etaLine.map(([x, y]) => [x, Math.min(yS, y)] as [number, number]), color: 'var(--viz-8)', dashed: true },
   ];
 
+  const statusEn = (() => {
+    if (!s) return null;
+    if (s.diverged) return { tone: 'warn' as const, text: `Divergence: with $\\eta = ${num(eta, 3)}$ the first step already multiplies the highest-curvature component by $\\abs{1 - \\eta\\lambda_0} = ${num(Math.abs(1 - eta * s.lam0), 2)}$ and the network does not find a sufficiently flat region in time.` };
+    if (k < 10) return { tone: 'info' as const, text: `Initially, $\\lambda_0 = ${num(s.lam0, 2)}$, so $2/\\lambda_0 = ${num(2 / s.lam0, 3)}$. Press “Play”.` };
+    if (s.lam0 * s.etaChanges[0][1] > 2 && s.maxEarlyLoss > 1.05 * s.L0 && k > 40)
+      return { tone: 'good' as const, text: `Catapult: you started with $\\eta\\lambda_0 = ${num(s.etaChanges[0][1] * s.lam0, 2)} > 2$. Loss rose (maximum ${fmtLoss(s.maxEarlyLoss)}) while the network moved to a less curved region than the initial one, with $\\lambda_{\\max}$ around $2/\\eta = ${num(2 / s.etaChanges[0][1], 2)}$; then it falls.` };
+    if (ratio < 0.85) return { tone: 'info' as const, text: `Progressive sharpening: $\\eta\\lambda_{\\max}/2 = ${num(ratio, 2)} < 1$. GD is stable in all directions, yet curvature keeps growing.` };
+    if (ratio <= 1.15) return { tone: 'good' as const, text: `At the edge of stability: $\\eta\\lambda_{\\max}/2 = ${num(ratio, 2)}$. Sharpness stays near $2/\\eta$ and loss falls unevenly. Try «$\\eta \\div 2$».` };
+    return { tone: 'warn' as const, text: `Above the edge: $\\eta\\lambda_{\\max}/2 = ${num(ratio, 2)} > 1$. The steepest direction is unstable, oscillation grows and pushes the network into a less curved region (self-stabilization).` };
+  })();
   const status = (() => {
     if (!s) return null;
     if (s.diverged) return { tone: 'warn' as const, text: `Divergencia: con $\\eta = ${num(eta, 3)}$ el primer paso ya multiplica la componente de máxima curvatura por $\\abs{1 - \\eta\\lambda_0} = ${num(Math.abs(1 - eta * s.lam0), 2)}$ y la red no encuentra una zona lo bastante plana a tiempo.` };
@@ -165,6 +176,7 @@ export default function EdgeOfStabilityLab() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         play(false);
@@ -172,45 +184,45 @@ export default function EdgeOfStabilityLab() {
         setSpeed('normal');
         restart(0.2);
       }}
-      hint="Los primeros 400 pasos corren solos. Divide $\eta$ por dos y pulsa «Reproducir»: la línea discontinua $2/\eta$ salta y la nitidez la sigue. Puedes mover $\eta$ en cualquier momento."
+      hint={en ? "The first 400 steps run automatically. Halve $\\eta$ and press “Play”: the dashed $2/\\eta$ line jumps and sharpness follows it. You can change $\\eta$ at any time." : "Los primeros 400 pasos corren solos. Divide $\\eta$ por dos y pulsa «Reproducir»: la línea discontinua $2/\\eta$ salta y la nitidez la sigue. Puedes mover $\\eta$ en cualquier momento."}
       controls={
         <>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <Button variant="primary" onClick={() => play(!running)} disabled={!s || s.diverged || k >= MAX_STEPS}>
-              {running ? 'Pausar' : 'Reproducir'}
+              {running ? (en ? 'Pause' : 'Pausar') : (en ? 'Play' : 'Reproducir')}
             </Button>
             <Button onClick={() => changeEta(Math.round((eta / 2) * 10000) / 10000)} disabled={!s}>
               η ÷ 2
             </Button>
             <Button onClick={() => restart()} disabled={!s}>
-              Reiniciar con este η
+              {en ? 'Restart with this η' : 'Reiniciar con este η'}
             </Button>
           </div>
-          <Slider label="Tasa de aprendizaje $\eta$" value={eta} min={0.02} max={1.4} step={0.005} onChange={changeEta} format={(x) => num(x, 3)} />
+          <Slider label={en ? "Learning rate $\\eta$" : "Tasa de aprendizaje $\\eta$"} value={eta} min={0.02} max={1.4} step={0.005} onChange={changeEta} format={(x) => num(x, 3)} />
           <Select<Preset>
-            label="Escenario"
+            label={en ? "Scenario" : "Escenario"}
             value={preset}
             onChange={applyPreset}
             options={[
-              { value: 'edge', label: 'Borde: η = 0.2' },
-              { value: 'small', label: 'η pequeña: 0.02' },
-              { value: 'catapult', label: 'Catapulta: η = 2.6/λ₀' },
-              { value: 'diverge', label: 'Divergencia: η = 4/λ₀' },
+              { value: 'edge', label: en ? 'Edge: η = 0.2' : 'Borde: η = 0.2' },
+              { value: 'small', label: en ? 'small η: 0.02' : 'η pequeña: 0.02' },
+              { value: 'catapult', label: en ? 'Catapult: η = 2.6/λ₀' : 'Catapulta: η = 2.6/λ₀' },
+              { value: 'diverge', label: en ? 'Divergence: η = 4/λ₀' : 'Divergencia: η = 4/λ₀' },
             ]}
           />
-          <Segmented<Speed> label="Velocidad" value={speed} onChange={setSpeed} options={[{ value: 'slow', label: 'lenta' }, { value: 'normal', label: 'normal' }, { value: 'fast', label: 'rápida' }]} />
+          <Segmented<Speed> label={en ? "Speed" : "Velocidad"} value={speed} onChange={setSpeed} options={[{ value: 'slow', label: en ? 'slow' : 'lenta' }, { value: 'normal', label: 'normal' }, { value: 'fast', label: en ? 'fast' : 'rápida' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Paso" value={String(k)} />
+          <Readout label={en ? "Step" : "Paso"} value={String(k)} />
           <Readout label="$2/\eta$" value={num(2 / eta, 2)} />
-          <Readout label="Nitidez $\lambda_{\max}$" value={Number.isFinite(Snow) ? num(Snow, 2) : 'calculando'} emphasis />
+          <Readout label={en ? "Sharpness $\\lambda_{\\max}$" : "Nitidez $\\lambda_{\\max}$"} value={Number.isFinite(Snow) ? num(Snow, 2) : (en ? 'calculating' : 'calculando')} emphasis />
           <Readout label="$\eta\lambda_{\max}/2$" value={Number.isFinite(ratio) ? num(ratio, 3) : '…'} emphasis />
-          <Readout label="Pérdida" value={fmtLoss(Lnow)} />
-          {status && (
-            <Callout tone={status.tone}>
-              <RichText text={status.text} />
+          <Readout label={en ? "Loss" : "Pérdida"} value={fmtLoss(Lnow)} />
+          {(en ? statusEn : status) && (
+            <Callout tone={(en ? statusEn : status)!.tone}>
+              <RichText text={(en ? statusEn : status)!.text} />
             </Callout>
           )}
         </>
@@ -218,12 +230,12 @@ export default function EdgeOfStabilityLab() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>Nitidez y umbral de estabilidad</div>
-          <LineChart series={sharpSeries} x={{ label: 'paso', domain: [0, xMax] }} y={{ label: 'λ_max', domain: [0, yS] }} height={250} />
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? 'Sharpness and stability threshold' : 'Nitidez y umbral de estabilidad'}</div>
+          <LineChart series={sharpSeries} x={{ label: en ? 'step' : 'paso', domain: [0, xMax] }} y={{ label: 'λ_max', domain: [0, yS] }} height={250} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>Pérdida de entrenamiento (escala log)</div>
-          <LineChart series={lossSeries} x={{ label: 'paso', domain: [0, xMax] }} y={{ label: 'pérdida', log: true, domain: [1e-4, 20] }} height={250} endDots={false} />
+          <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: 4 }}>{en ? 'Training loss (log scale)' : 'Pérdida de entrenamiento (escala log)'}</div>
+          <LineChart series={lossSeries} x={{ label: en ? 'step' : 'paso', domain: [0, xMax] }} y={{ label: en ? 'loss' : 'pérdida', log: true, domain: [1e-4, 20] }} height={250} endDots={false} />
         </div>
       </div>
     </Widget>

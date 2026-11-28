@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Toggle, Readout, Legend, Callout, RichText, useWidth, useNarrow, VIZ } from '@/widgets/kit';
 import { G_NAMES, G_POS, G_EDGES, gadgetSearch, gadgetOutColors, px } from './lib';
@@ -14,7 +15,8 @@ const COLORS = [VIZ(3), VIZ(2), VIZ(7)]; // T aguamarina, F naranja, B violeta
 const LETTER = ['T', 'F', 'B'];
 type V = '0' | '1'; // 0 = verdadero (T), 1 = falso (F)
 
-export default function ThreeColoringGadget() {
+export default function ThreeColoringGadget({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [inp, setInp] = useState<[V, V, V]>(['1', '1', '0']);
   const [forceOut, setForceOut] = useState(true);
   const [showBus, setShowBus] = useState(true);
@@ -66,60 +68,60 @@ export default function ThreeColoringGadget() {
 
   const name = (i: number) => (i < 3 ? LETTER[i] : G_NAMES[i]);
   const inputLetter = (k: number) => (arr[k] === 0 ? 'T' : 'F');
-  const listY = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
+  const listY = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${tr('y', 'and')} ${xs[xs.length - 1]}`);
 
   let tone: 'info' | 'good' | 'warn' = 'info';
   let text = '';
   if (forceOut) {
     if (res.count > 0) {
       tone = 'good';
-      text = `Con entradas ${inputLetter(0)}, ${inputLetter(1)}, ${inputLetter(2)} la salida $o_2$ puede ser T: hay ${res.count} ${res.count === 1 ? 'coloración propia' : 'coloraciones propias'} del resto del gadget. Al menos una entrada es verdadera.`;
+      text = locale === 'en' ? `With inputs ${inputLetter(0)}, ${inputLetter(1)}, ${inputLetter(2)}, output $o_2$ can be T: there ${res.count === 1 ? 'is' : 'are'} ${res.count} proper ${res.count === 1 ? 'coloring' : 'colorings'} of the rest of the gadget. At least one input is true.` : `Con entradas ${inputLetter(0)}, ${inputLetter(1)}, ${inputLetter(2)} la salida $o_2$ puede ser T: hay ${res.count} ${res.count === 1 ? 'coloración propia' : 'coloraciones propias'} del resto del gadget. Al menos una entrada es verdadera.`;
     } else {
       tone = 'warn';
-      text = `Con las tres entradas falsas no existe ninguna coloración: el mejor intento deja ${res.viol.length} ${res.viol.length === 1 ? 'arista' : 'aristas'} en rojo. Cada puerta OR deja a su salida solo el color F cuando sus dos entradas son F, y $o_2$ está unida a F.`;
+      text = locale === 'en' ? `With all three inputs false there is no coloring: the best attempt leaves ${res.viol.length} ${res.viol.length === 1 ? 'edge' : 'edges'} in red. Each OR gate only permits F at its output when both its inputs are F, and $o_2$ is connected to F.` : `Con las tres entradas falsas no existe ninguna coloración: el mejor intento deja ${res.viol.length} ${res.viol.length === 1 ? 'arista' : 'aristas'} en rojo. Cada puerta OR deja a su salida solo el color F cuando sus dos entradas son F, y $o_2$ está unida a F.`;
     }
   } else {
     tone = 'info';
-    text = `Sin las aristas finales, la salida $o_2$ puede tomar ${listY(outCols.map((c) => LETTER[c]))} con estas entradas${anyTrue ? '. La puerta permite T, pero no la obliga' : ': con las tres entradas falsas solo puede ser F, y esa es justo la que hay que prohibir'}. Vuelve a conectar $o_2$ a F y a B y la cláusula queda codificada.`;
+    text = locale === 'en' ? `Without the final edges, output $o_2$ can take ${listY(outCols.map((c) => LETTER[c]))} for these inputs${anyTrue ? '. The gate permits T but does not force it' : ': with all three inputs false it can only be F, and that is precisely what must be forbidden'}. Reconnect $o_2$ to F and B to encode the clause.` : `Sin las aristas finales, la salida $o_2$ puede tomar ${listY(outCols.map((c) => LETTER[c]))} con estas entradas${anyTrue ? '. La puerta permite T, pero no la obliga' : ': con las tres entradas falsas solo puede ser F, y esa es justo la que hay que prohibir'}. Vuelve a conectar $o_2$ a F y a B y la cláusula queda codificada.`;
   }
 
   const lbl = narrow ? 10.5 : 12;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Cambia los colores de las entradas (verdadero = T, falso = F) y mira si el resto del gadget se puede colorear. Desconecta la salida para ver qué hacen sus dos aristas."
+      hint={tr("Cambia los colores de las entradas (verdadero = T, falso = F) y mira si el resto del gadget se puede colorear. Desconecta la salida para ver qué hacen sus dos aristas.", "Change the input colors (true = T, false = F) and see whether the rest of the gadget can be colored. Disconnect the output to see what its two edges do.")}
       controls={
         <>
           {(['a', 'b', 'c'] as const).map((nm, k) => (
             <Segmented<V>
               key={nm}
-              label={`Entrada ${nm}`}
+              label={`${tr('Entrada', 'Input')} ${nm}`}
               value={inp[k]}
               onChange={(v) => set(k, v)}
               options={[
-                { value: '0', label: 'Verdadero' },
-                { value: '1', label: 'Falso' },
+                { value: '0', label: tr("Verdadero", "True") },
+                { value: '1', label: tr("Falso", "False") },
               ]}
             />
           ))}
-          <Toggle label="Salida unida a F y a B" checked={forceOut} onChange={setForceOut} />
-          <Toggle label="Mostrar aristas hacia B" checked={showBus} onChange={setShowBus} />
+          <Toggle label={tr("Salida unida a F y a B", "Output connected to F and B")} checked={forceOut} onChange={setForceOut} />
+          <Toggle label={tr("Mostrar aristas hacia B", "Show edges to B")} checked={showBus} onChange={setShowBus} />
         </>
       }
       readouts={
         <>
-          <Readout label="Cláusula" value="(a ∨ b ∨ c)" tex={false} />
-          <Readout label="Vale" value={anyTrue ? 'verdadera' : 'falsa'} color={anyTrue ? VIZ(3) : VIZ(8)} emphasis />
-          <Readout label="Coloraciones propias" value={`${res.count}`} color={res.count > 0 ? VIZ(3) : VIZ(8)} />
-          <Readout label="Aristas violadas en el mejor intento" value={`${res.viol.length}`} />
-          <Readout label="Vértices y aristas del gadget" value="6 y 13 (más 3 de unión a B)" />
+          <Readout label={tr("Cláusula", "Clause")} value="(a ∨ b ∨ c)" tex={false} />
+          <Readout label={tr("Vale", "Value")} value={anyTrue ? tr("verdadera", "true") : tr("falsa", "false")} color={anyTrue ? VIZ(3) : VIZ(8)} emphasis />
+          <Readout label={tr("Coloraciones propias", "Proper colorings")} value={`${res.count}`} color={res.count > 0 ? VIZ(3) : VIZ(8)} />
+          <Readout label={tr("Aristas violadas en el mejor intento", "Edges violated in the best attempt")} value={`${res.viol.length}`} />
+          <Readout label={tr("Vértices y aristas del gadget", "Gadget vertices and edges")} value={tr("6 y 13 (más 3 de unión a B)", "6 and 13 (plus 3 connecting to B)")} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Gadget de cláusula: paleta T, F, B, tres entradas, dos puertas OR encadenadas y la salida unida a F y B" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={tr("Gadget de cláusula: paleta T, F, B, tres entradas, dos puertas OR encadenadas y la salida unida a F y B", "Clause gadget: T, F, B palette, three inputs, two cascaded OR gates, and output connected to F and B")} style={{ display: 'block', maxWidth: '100%' }}>
           {G_EDGES.map((e, i) => {
             if (e.kind === 'bus' && !showBus && !res.viol.includes(i)) return null;
             if (e.kind === 'out' && !forceOut) return null;
@@ -147,37 +149,37 @@ export default function ThreeColoringGadget() {
                 )}
                 {isIn && (
                   <text x={x} y={px(y + r + 13)} textAnchor="middle" style={{ font: `600 ${lbl - 1}px var(--font-sans)`, fill: 'var(--ink-3)' }}>
-                    {arr[i - 3] === 0 ? 'verdadera' : 'falsa'}
+                    {arr[i - 3] === 0 ? tr("verdadera", "true") : tr("falsa", "false")}
                   </text>
                 )}
               </g>
             );
           })}
           <text x={px(mx)} y={14} style={{ font: `700 ${lbl}px var(--font-sans)`, fill: 'var(--ink-2)' }}>
-            paleta
+            {tr('paleta', 'palette')}
           </text>
           <text x={px(mx + G_POS[3][0] * (W - 2 * mx) - 4)} y={14} style={{ font: `700 ${lbl}px var(--font-sans)`, fill: 'var(--ink-2)' }}>
-            puerta OR 1
+            {tr('puerta OR 1', 'OR gate 1')}
           </text>
           <text x={px(mx + G_POS[9][0] * (W - 2 * mx) - 30)} y={px(my + G_POS[9][1] * (H - 2 * my) - r - 12)} style={{ font: `700 ${lbl}px var(--font-sans)`, fill: 'var(--ink-2)' }}>
-            puerta OR 2
+            {tr('puerta OR 2', 'OR gate 2')}
           </text>
         </svg>
       </div>
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'T (verdadero)', color: COLORS[0], kind: 'dot' },
-            { label: 'F (falso)', color: COLORS[1], kind: 'dot' },
-            { label: 'B (base)', color: COLORS[2], kind: 'dot' },
-            { label: 'o₂ unida a F y a B (fuerza T)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'arista violada', color: VIZ(8), kind: 'dash' },
+            { label: tr("T (verdadero)", "T (true)"), color: COLORS[0], kind: 'dot' },
+            { label: tr("F (falso)", "F (false)"), color: COLORS[1], kind: 'dot' },
+            { label: tr("B (base)", "B (base)"), color: COLORS[2], kind: 'dot' },
+            { label: tr("o₂ unida a F y a B (fuerza T)", "o₂ connected to F and B (forces T)"), color: 'var(--ink-2)', kind: 'dash' },
+            { label: tr("arista violada", "violated edge"), color: VIZ(8), kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.25rem' }}>
-          <RichText text="Coloraciones propias del gadget según las entradas $(a, b, c)$; pulsa una fila para cargarla" />
+          <RichText text={tr("Coloraciones propias del gadget según las entradas $(a, b, c)$; pulsa una fila para cargarla", "Proper gadget colorings by inputs $(a, b, c)$; select a row to load it")} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(5.6rem, 1fr))', gap: '0.35rem', minWidth: 0 }}>
           {table.map(({ t, count }) => {
@@ -188,7 +190,7 @@ export default function ThreeColoringGadget() {
                 key={t.join('')}
                 type="button"
                 onClick={() => setInp(t.map(String) as [V, V, V])}
-                aria-label={`Entradas ${t.map((x) => (x === 0 ? 'T' : 'F')).join(' ')}: ${count} coloraciones`}
+                aria-label={`${tr('Entradas', 'Inputs')} ${t.map((x) => (x === 0 ? 'T' : 'F')).join(' ')}: ${count} ${tr('coloraciones', 'colorings')}`}
                 style={{
                   minWidth: 0,
                   padding: '0.3rem 0.35rem',

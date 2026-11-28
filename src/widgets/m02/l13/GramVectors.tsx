@@ -33,13 +33,14 @@ const A2_0: Vec2 = [0.9, 1.9];
 const rot = (v: Vec2, t: number): Vec2 => [Math.cos(t) * v[0] - Math.sin(t) * v[1], Math.sin(t) * v[0] + Math.cos(t) * v[1]];
 
 /** Interactivo de m02-l13: matriz de Gram de dos vectores del plano. */
-export default function GramVectors() {
+export default function GramVectors({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   // solo en el cliente: las funciones trigonométricas pueden diferir en el último bit entre servidor y navegador
   const mounted = useMounted();
-  return mounted ? <Gram /> : <div style={{ minHeight: 470 }} aria-busy="true" />;
+  return mounted ? <Gram locale={locale} /> : <div style={{ minHeight: 470 }} aria-busy="true" />;
 }
 
-function Gram() {
+function Gram({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a1, setA1] = useState<Vec2>(A1_0);
   const [a2, setA2] = useState<Vec2>(A2_0);
   const [angTarget, setAngTarget] = useState(0);
@@ -81,7 +82,8 @@ function Gram() {
 
   return (
     <Widget
-      hint="Arrastra las puntas de $\vb{a}_1$ y $\vb{a}_2$. Luego gira o refleja los dos a la vez y mira $\mat{G}$."
+      locale={locale}
+      hint={en ? "Drag the tips of $\\vb{a}_1$ and $\\vb{a}_2$. Then rotate or reflect both together and watch $\\mat{G}$." : "Arrastra las puntas de $\\vb{a}_1$ y $\\vb{a}_2$. Luego gira o refleja los dos a la vez y mira $\\mat{G}$."}
       onReset={() => {
         setA1(A1_0);
         setA2(A2_0);
@@ -90,8 +92,8 @@ function Gram() {
       }}
       controls={
         <>
-          <Button onClick={() => setAngTarget((t) => t + Math.PI / 4)}>Girar ambos 45°</Button>
-          <Button onClick={() => setFlip((f) => -f)}>Reflejar ambos</Button>
+          <Button onClick={() => setAngTarget((t) => t + Math.PI / 4)}>{en ? "Rotate both 45°" : "Girar ambos 45°"}</Button>
+          <Button onClick={() => setFlip((f) => -f)}>{en ? "Reflect both" : "Reflejar ambos"}</Button>
           <Button
             onClick={() => {
               const n = Math.hypot(a1[0], a1[1]) || 1;
@@ -99,7 +101,7 @@ function Gram() {
               setA2([(a1[0] / n) * k, (a1[1] / n) * k]);
             }}
           >
-            <RichText text="Alinear $\vb{a}_2$ con $\vb{a}_1$" />
+            <RichText text={en ? "Align $\\vb{a}_2$ with $\\vb{a}_1$" : "Alinear $\\vb{a}_2$ con $\\vb{a}_1$"} />
           </Button>
         </>
       }
@@ -107,15 +109,15 @@ function Gram() {
         <>
           <LiveTex tex={`\\mat{G} = \\mat{A}\\T\\mat{A} = \\begin{bmatrix} ${tnc(g11)} & ${tnc(g12)} \\\\ ${tnc(g12)} & ${tnc(g22)} \\end{bmatrix}`} />
           <Readout label="$\norm{\vb{a}_1}^2,\ \norm{\vb{a}_2}^2$" value={`${fmt(g11, 2)}, ${fmt(g22, 2)}`} />
-          <Readout label="Ángulo entre ellos" value={`${fmt(angle, 1)}°`} />
+          <Readout label={en ? "Angle between them" : "Ángulo entre ellos"} value={`${fmt(angle, 1)}°`} />
           <Readout label="$\det\mat{G}$" value={fmt(detG, 3)} emphasis={singular} />
-          <Readout label="Área del paralelogramo al cuadrado" value={fmt(area * area, 3)} />
+          <Readout label={en ? "Squared area of the parallelogram" : "Área del paralelogramo al cuadrado"} value={fmt(area * area, 3)} />
           <Callout tone={singular ? 'warn' : 'good'}>
             <RichText
               text={
                 singular
-                  ? 'Vectores alineados: $\\det\\mat{G} = 0$, y $\\mat{G}$ es **semidefinida** pero no definida. $\\mat{G}\\vb{c} = \\vb{0}$ para los coeficientes de la dependencia.'
-                  : 'Vectores independientes: $\\mat{G}$ es **definida positiva** y $\\det\\mat{G}$ es el área al cuadrado.'
+                  ? (en ? 'Aligned vectors: $\\det\\mat{G} = 0$, and $\\mat{G}$ is **positive semidefinite** but not definite. $\\mat{G}\\vb{c} = \\vb{0}$ for the dependence coefficients.' : 'Vectores alineados: $\\det\\mat{G} = 0$, y $\\mat{G}$ es **semidefinida** pero no definida. $\\mat{G}\\vb{c} = \\vb{0}$ para los coeficientes de la dependencia.')
+                  : (en ? 'Independent vectors: $\\mat{G}$ is **positive definite** and $\\det\\mat{G}$ is the area squared.' : 'Vectores independientes: $\\mat{G}$ es **definida positiva** y $\\det\\mat{G}$ es el área al cuadrado.')
               }
             />
           </Callout>
@@ -127,11 +129,11 @@ function Gram() {
           items={[
             { label: '$\\vb{a}_1$', color: ROLE.e1, kind: 'arrow' },
             { label: '$\\vb{a}_2$', color: ROLE.e2, kind: 'arrow' },
-            { label: 'paralelogramo, área $\\sqrt{\\det\\mat{G}}$', color: ROLE.u, kind: 'area' },
+            { label: (en ? 'parallelogram, area $\\sqrt{\\det\\mat{G}}$' : 'paralelogramo, área $\\sqrt{\\det\\mat{G}}$'), color: ROLE.u, kind: 'area' },
           ]}
         />
       </div>
-      <Plot x={[-3.4, 3.4]} y={[-2.7, 2.7]} height={380} ariaLabel="Dos vectores, su paralelogramo y su matriz de Gram">
+      <Plot x={[-3.4, 3.4]} y={[-2.7, 2.7]} height={380} ariaLabel={en ? "Two vectors, their parallelogram, and their Gram matrix" : "Dos vectores, su paralelogramo y su matriz de Gram"}>
         <Polygon points={[[0, 0], v1, [v1[0] + v2[0], v1[1] + v2[1]], v2]} fill={ROLE.u} fillOpacity={0.13} stroke={ROLE.u} width={1} />
         <Curve points={arc} color="var(--ink-2)" width={1.4} />
         <DraggableVector value={v1} onChange={(w) => setA1(unshow(w))} color={ROLE.e1} label="\vb{a}_1" name="vector a1" />

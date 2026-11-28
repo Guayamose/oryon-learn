@@ -49,7 +49,10 @@ function place(st: SetState): P[] {
   return SHAPES[st.shape].pts.map((p): P => [q6(st.c[0] + st.s * (c * p[0] - s * p[1])), q6(st.c[1] + st.s * (s * p[0] + c * p[1]))]);
 }
 
-export default function SeparatingHyperplane() {
+export default function SeparatingHyperplane({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const shapeNames: Record<ShapeKey, string> = { ellipse: 'Ellipse', triangle: 'Triangle', square: 'Square', pentagon: 'Pentagon', cshape: 'Letter C (nonconvex)', lshape: 'Letter L (nonconvex)' };
+  const options = en ? OPTIONS.map((o) => ({ ...o, label: shapeNames[o.value] })) : OPTIONS;
   const [A, setA] = useState<SetState>(A0);
   const [B, setB] = useState<SetState>(B0);
   const narrow = useNarrow();
@@ -85,6 +88,11 @@ export default function SeparatingHyperplane() {
   const sidesOK = separable && polyA.every((p) => dot(n, p) >= cOff - 1e-9) && polyB.every((p) => dot(n, p) <= cOff + 1e-9);
 
   const status = (() => {
+    if (en) {
+      if (separable) return { tone: 'good' as const, text: `A separating hyperplane exists. Its normal follows the shortest segment between the convex hulls, and the margin is $${num(nw, 2)}$.` };
+      if (real.overlap) return { tone: 'warn' as const, text: 'The sets overlap: no separating hyperplane exists. Their distance is 0 and there is no shortest segment to orient the line.' };
+      return { tone: 'warn' as const, text: 'The sets **do not touch**, yet no line separates them: the convex hull of the nonconvex set intersects the other. The theorem fails because convexity is absent.' };
+    }
     if (separable) return { tone: 'good' as const, text: `Hay hiperplano separador. Su normal es la dirección del segmento más corto entre las envolventes convexas, y el margen vale $${num(nw, 2)}$.` };
     if (real.overlap) return { tone: 'warn' as const, text: 'Los conjuntos se solapan: no hay hiperplano separador. La distancia es 0 y no queda un segmento más corto que oriente la recta.' };
     return { tone: 'warn' as const, text: 'Los conjuntos **no se tocan** y aun así ninguna recta los separa: la envolvente convexa del conjunto no convexo corta al otro. Falla el teorema porque falta la convexidad.' };
@@ -99,37 +107,37 @@ export default function SeparatingHyperplane() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra los centros de $A$ y $B$. Pon la «C» en $B$ y mete $A$ en su hueco: disjuntos, pero sin separación posible."
+      hint={en ? 'Drag the centers of $A$ and $B$. Set $B$ to “C” and place $A$ inside its opening: the sets are disjoint but cannot be separated.' : 'Arrastra los centros de $A$ y $B$. Pon la «C» en $B$ y mete $A$ en su hueco: disjuntos, pero sin separación posible.'}
       controls={
         <>
-          <ControlGroup title="Conjunto $A$ (azul)">
-            <Select label="Forma" value={A.shape} options={OPTIONS} onChange={(shape) => setA({ ...A, shape })} />
-            <Slider label="Giro" value={A.rot} min={0} max={360} step={1} onChange={(rot) => setA({ ...A, rot })} format={(v) => `${v.toFixed(0)}°`} />
-            <Slider label="Tamaño" value={A.s} min={0.4} max={1.6} step={0.05} onChange={(s) => setA({ ...A, s })} />
+          <ControlGroup title={en ? 'Set $A$ (blue)' : 'Conjunto $A$ (azul)'}>
+            <Select label={en ? 'Shape' : 'Forma'} value={A.shape} options={options} onChange={(shape) => setA({ ...A, shape })} />
+            <Slider label={en ? 'Rotation' : 'Giro'} value={A.rot} min={0} max={360} step={1} onChange={(rot) => setA({ ...A, rot })} format={(v) => `${v.toFixed(0)}°`} />
+            <Slider label={en ? 'Size' : 'Tamaño'} value={A.s} min={0.4} max={1.6} step={0.05} onChange={(s) => setA({ ...A, s })} />
           </ControlGroup>
-          <ControlGroup title="Conjunto $B$ (naranja)">
-            <Select label="Forma" value={B.shape} options={OPTIONS} onChange={(shape) => setB({ ...B, shape })} />
-            <Slider label="Giro" value={B.rot} min={0} max={360} step={1} onChange={(rot) => setB({ ...B, rot })} format={(v) => `${v.toFixed(0)}°`} />
-            <Slider label="Tamaño" value={B.s} min={0.4} max={1.6} step={0.05} onChange={(s) => setB({ ...B, s })} />
+          <ControlGroup title={en ? 'Set $B$ (orange)' : 'Conjunto $B$ (naranja)'}>
+            <Select label={en ? 'Shape' : 'Forma'} value={B.shape} options={options} onChange={(shape) => setB({ ...B, shape })} />
+            <Slider label={en ? 'Rotation' : 'Giro'} value={B.rot} min={0} max={360} step={1} onChange={(rot) => setB({ ...B, rot })} format={(v) => `${v.toFixed(0)}°`} />
+            <Slider label={en ? 'Size' : 'Tamaño'} value={B.s} min={0.4} max={1.6} step={0.05} onChange={(s) => setB({ ...B, s })} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="$A$ convexo" value={convA ? 'sí' : 'no'} />
-          <Readout label="$B$ convexo" value={convB ? 'sí' : 'no'} />
-          <Readout label="Distancia $\operatorname{dist}(A, B)$" value={real.overlap ? '0 (solapan)' : num(real.d, 2)} />
-          <Readout label="¿Hay hiperplano separador?" value={separable ? 'sí' : 'no'} emphasis={separable} />
-          {separable && <Readout label="Normal unitaria $\vb{n}$" value={`(${num(n[0], 2)}, ${num(n[1], 2)})`} />}
-          {separable && <Readout label="Margen $\lVert\vb{a}^\ast - \vb{b}^\ast\rVert$" value={num(nw, 3)} />}
-          {separable && <Readout label="Todos los puntos a su lado" value={sidesOK ? 'sí' : 'no'} />}
+          <Readout label={en ? '$A$ convex' : '$A$ convexo'} value={convA ? (en ? 'yes' : 'sí') : 'no'} />
+          <Readout label={en ? '$B$ convex' : '$B$ convexo'} value={convB ? (en ? 'yes' : 'sí') : 'no'} />
+          <Readout label={en ? String.raw`Distance $\operatorname{dist}(A, B)$` : String.raw`Distancia $\operatorname{dist}(A, B)$`} value={real.overlap ? (en ? '0 (overlap)' : '0 (solapan)') : num(real.d, 2)} />
+          <Readout label={en ? 'Separating hyperplane?' : '¿Hay hiperplano separador?'} value={separable ? (en ? 'yes' : 'sí') : 'no'} emphasis={separable} />
+          {separable && <Readout label={en ? String.raw`Unit normal $\vb{n}$` : String.raw`Normal unitaria $\vb{n}$`} value={`(${num(n[0], 2)}, ${num(n[1], 2)})`} />}
+          {separable && <Readout label={en ? String.raw`Margin $\lVert\vb{a}^\ast - \vb{b}^\ast\rVert$` : String.raw`Margen $\lVert\vb{a}^\ast - \vb{b}^\ast\rVert$`} value={num(nw, 3)} />}
+          {separable && <Readout label={en ? 'All points on their side' : 'Todos los puntos a su lado'} value={sidesOK ? (en ? 'yes' : 'sí') : 'no'} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-5, 5]} y={[-3.2, 3.2]} height={narrow ? 340 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Dos conjuntos del plano, el par de puntos más cercanos y el hiperplano separador">
+      <Plot x={[-5, 5]} y={[-3.2, 3.2]} height={narrow ? 340 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? 'Two sets in the plane, their closest points and the separating hyperplane' : 'Dos conjuntos del plano, el par de puntos más cercanos y el hiperplano separador'}>
         {slab && <Polygon points={slab} fill="var(--accent)" fillOpacity={0.09} stroke="none" width={0} />}
         {/* envolventes convexas de los no convexos */}
         {!convA && <Polygon points={hullA} fill="none" fillOpacity={0} stroke="var(--viz-1)" width={1.5} />}
@@ -157,15 +165,15 @@ export default function SeparatingHyperplane() {
             <PointMark at={real.b} color="var(--viz-2)" r={4} />
           </>
         )}
-        <Draggable value={A.c} onChange={(p) => setA({ ...A, c: clampC(p) })} color="var(--viz-1)" r={8} label="A" labelOffset={[14, -14]} snap={0.05} name="centro de A" />
-        <Draggable value={B.c} onChange={(p) => setB({ ...B, c: clampC(p) })} color="var(--viz-2)" r={8} label="B" labelOffset={[14, -14]} snap={0.05} name="centro de B" />
+        <Draggable value={A.c} onChange={(p) => setA({ ...A, c: clampC(p) })} color="var(--viz-1)" r={8} label="A" labelOffset={[14, -14]} snap={0.05} name={en ? 'center of A' : 'centro de A'} />
+        <Draggable value={B.c} onChange={(p) => setB({ ...B, c: clampC(p) })} color="var(--viz-2)" r={8} label="B" labelOffset={[14, -14]} snap={0.05} name={en ? 'center of B' : 'centro de B'} />
       </Plot>
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'hiperplano separador (por el punto medio)', color: 'var(--ink)', kind: 'line' },
-            { label: 'margen: franja entre los dos apoyos', color: 'var(--accent)', kind: 'area' },
-            { label: 'recta que fallaría (par más cercano de los conjuntos)', color: 'var(--viz-8)', kind: 'dash' },
+            { label: en ? 'separating hyperplane (through midpoint)' : 'hiperplano separador (por el punto medio)', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'margin: band between supports' : 'margen: franja entre los dos apoyos', color: 'var(--accent)', kind: 'area' },
+            { label: en ? 'line that fails (closest pair of sets)' : 'recta que fallaría (par más cercano de los conjuntos)', color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
       </div>

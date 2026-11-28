@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend, LineChart, Player, useStepper, useWidth, useNarrow, num, r2 } from '@/widgets/kit';
 import { series, recSequential, recScan, recLogTrickConst } from './lib';
@@ -16,7 +17,8 @@ import { series, recSequential, recScan, recLogTrickConst } from './lib';
 const U = 2 ** -53;
 const FLOOR = 1e-17;
 
-export default function RecurrenceScan() {
+export default function RecurrenceScan({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [N, setN] = useState<'8' | '16'>('8');
   const [la, setLa] = useState(-1); // a = 1 − 10^la
   const [T, setT] = useState(8000);
@@ -115,7 +117,7 @@ export default function RecurrenceScan() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setN('8');
@@ -124,11 +126,11 @@ export default function RecurrenceScan() {
         stepper.setPlaying(false);
         stepper.setStep(3);
       }}
-      hint="Avanza nivel a nivel: cada flecha diagonal es una combinación $(a_1, x_1) \circ (a_2, x_2)$. Abajo, acerca $a$ a 1 o aléjalo y mira dónde se rompe el truco logarítmico."
+      hint={tr("Avanza nivel a nivel: cada flecha diagonal es una combinación $(a_1, x_1) \\circ (a_2, x_2)$. Abajo, acerca $a$ a 1 o aléjalo y mira dónde se rompe el truco logarítmico.", "Advance level by level: each diagonal arrow is a combination $(a_1, x_1) \\circ (a_2, x_2)$. Below, move $a$ towards or away from 1 and see where the logarithmic trick breaks.")}
       controls={
         <>
           <Segmented
-            label="Longitud del diagrama"
+            label={tr("Longitud del diagrama", "Diagram length")}
             value={N}
             options={[
               { value: '8', label: '8' },
@@ -139,27 +141,27 @@ export default function RecurrenceScan() {
               stepper.setStep(Math.log2(Number(v)));
             }}
           />
-          <Player stepper={stepper} label={(l) => (l === 0 ? 'entradas' : `nivel ${l} de ${levels}`)} />
-          <Slider label="Coeficiente $a$ (abajo)" value={la} min={-2} max={-0.15} step={0.05} onChange={setLa} format={() => num(a, a > 0.99 ? 4 : 3)} />
-          <Slider label="Longitud $T$ (abajo)" value={T} min={1000} max={10000} step={500} onChange={setT} format={(v) => `${v}`} />
+          <Player stepper={stepper} label={(l) => (l === 0 ? tr("entradas", "inputs") : `${tr('nivel', 'level')} ${l} ${tr('de', 'of')} ${levels}`)} />
+          <Slider label={tr("Coeficiente $a$ (abajo)", "Coefficient $a$ (below)")} value={la} min={-2} max={-0.15} step={0.05} onChange={setLa} format={() => num(a, a > 0.99 ? 4 : 3)} />
+          <Slider label={tr("Longitud $T$ (abajo)", "Length $T$ (below)")} value={T} min={1000} max={10000} step={500} onChange={setT} format={(v) => `${v}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Profundidad: secuencial · scan" value={`${nn - 1} · ${levels} niveles`} emphasis />
-          <Readout label="Combinaciones ∘ hasta este nivel" value={`${work(lev)}  (secuencial: ${nn - 1})`} />
-          <Readout label="Salidas ya finales" value={`${Math.min(nn, 2 ** lev)} de ${nn}`} />
-          <Readout label="Truco logarítmico: primer t no finito" value={!mounted ? '…' : prec.tBad >= 0 ? `${prec.tBad}  (predicción ≈ ${prec.tPred})` : `ninguno en T = ${T} (predicción ≈ ${prec.tPred})`} />
-          <Readout label="Error del truco justo antes" value={!mounted ? '…' : prec.lastLog > 0 ? prec.lastLog.toExponential(1) : '0'} />
-          <Readout label="Error máximo del scan" value={!mounted ? '…' : prec.maxScan > 0 ? prec.maxScan.toExponential(1) : '0'} />
+          <Readout label={tr("Profundidad: secuencial · scan", "Depth: sequential · scan")} value={`${nn - 1} · ${levels} ${tr('niveles', 'levels')}`} emphasis />
+          <Readout label={tr("Combinaciones ∘ hasta este nivel", "Combinations ∘ through this level")} value={`${work(lev)}  (${tr('secuencial', 'sequential')}: ${nn - 1})`} />
+          <Readout label={tr("Salidas ya finales", "Outputs already final")} value={`${Math.min(nn, 2 ** lev)} ${tr('de', 'of')} ${nn}`} />
+          <Readout label={tr("Truco logarítmico: primer t no finito", "Logarithmic trick: first non-finite t")} value={!mounted ? '…' : prec.tBad >= 0 ? `${prec.tBad}  (${tr('predicción', 'prediction')} ≈ ${prec.tPred})` : `${tr('ninguno en', 'none in')} T = ${T} (${tr('predicción', 'prediction')} ≈ ${prec.tPred})`} />
+          <Readout label={tr("Error del truco justo antes", "Trick error immediately before")} value={!mounted ? '…' : prec.lastLog > 0 ? prec.lastLog.toExponential(1) : '0'} />
+          <Readout label={tr("Error máximo del scan", "Maximum scan error")} value={!mounted ? '…' : prec.maxScan > 0 ? prec.maxScan.toExponential(1) : '0'} />
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${Wd} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label="Scan de Hillis y Steele sobre pares (a, x)">
+        <svg viewBox={`0 0 ${Wd} ${H}`} width="100%" height={H} style={{ display: 'block' }} role="img" aria-label={tr("Scan de Hillis y Steele sobre pares (a, x)", "Hillis–Steele scan over (a, x) pairs")}>
           {Array.from({ length: levels + 1 }, (_, l) => (
             <text key={`lab${l}`} x={4} y={cy(l) + 4} style={{ fill: l <= lev ? 'var(--ink-2)' : 'var(--ink-3)', font: '600 10.5px var(--font-sans)' }}>
-              {l === 0 ? (narrow ? 'x' : 'entrada') : narrow ? `${l}` : `nivel ${l}`}
+              {l === 0 ? (narrow ? 'x' : tr("entrada", "input")) : narrow ? `${l}` : `${tr('nivel', 'level')} ${l}`}
             </text>
           ))}
           {Array.from({ length: levels }, (_, li) => {
@@ -199,14 +201,14 @@ export default function RecurrenceScan() {
         <div style={{ margin: '0.1rem 0 0.4rem', font: '400 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>
           <RichText
             text={
-              lev === 0
+              locale === 'en' ? (lev === 0 ? `Each node starts with its pair $(a_t, x_t)$; here $a_t = 0.8$. The sequential recurrence needs ${nn - 1} combinations, one after another.` : `After level ${lev}, node $i$ summarizes inputs $\\max(0, i - ${2 ** lev - 1}), \\dots, i$. The first ${Math.min(nn, 2 ** lev)} (aquamarine) already equal $y_i$${showVals ? `: for example, $y_{${Math.min(nn, 2 ** lev) - 1}} = ${num(exact[Math.min(nn, 2 ** lev) - 1], 2)}$` : ''}.`) : lev === 0
                 ? `Cada nodo empieza con su par $(a_t, x_t)$; aquí $a_t = 0.8$. La recurrencia secuencial necesita ${nn - 1} combinaciones, una detrás de otra.`
                 : `Tras el nivel ${lev}, el nodo $i$ resume las entradas $\\max(0, i - ${2 ** lev - 1}), \\dots, i$. Las ${Math.min(nn, 2 ** lev)} primeras (aguamarina) ya valen $y_i$${showVals ? `: por ejemplo, $y_{${Math.min(nn, 2 ** lev) - 1}} = ${num(exact[Math.min(nn, 2 ** lev) - 1], 2)}$` : ''}.`
             }
           />
         </div>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.3rem 0 0.1rem 0.25rem' }}>
-          <RichText text={`Diferencia relativa con la recurrencia secuencial, $a_t = ${num(a, a > 0.99 ? 4 : 3)}$ (los ceros se dibujan en $10^{-17}$)`} />
+          <RichText text={`${tr('Diferencia relativa con la recurrencia secuencial', 'Relative difference from the sequential recurrence')}, $a_t = ${num(a, a > 0.99 ? 4 : 3)}$ (${tr('los ceros se dibujan en', 'zeros plotted at')} $10^{-17}$)`} />
         </div>
         <LineChart
           height={narrow ? 220 : 260}
@@ -215,23 +217,23 @@ export default function RecurrenceScan() {
           marker={prec.tBad >= 0 ? prec.tBad : undefined}
           endDots={false}
           series={[
-            { name: 'truco logarítmico', points: prec.logPts, color: 'var(--viz-8)' },
-            { name: 'scan de Hillis y Steele', points: prec.scanPts, color: 'var(--viz-1)' },
-            { name: 'predicción u·|L_t|', points: prec.predPts, color: 'var(--ink-2)', dashed: true },
+            { name: tr("truco logarítmico", "logarithmic trick"), points: prec.logPts, color: 'var(--viz-8)' },
+            { name: tr("scan de Hillis y Steele", "Hillis–Steele scan"), points: prec.scanPts, color: 'var(--viz-1)' },
+            { name: tr("predicción u·|L_t|", "prediction u·|L_t|"), points: prec.predPts, color: 'var(--ink-2)', dashed: true },
           ]}
         />
         {prec.tBad >= 0 && (
           <Callout tone="warn">
-            <RichText text={`En $t = ${prec.tBad}$, $e^{-L_t}$ ya no cabe en float64 (pasa de $1.8 \\times 10^{308}$) y el truco devuelve $\\infty$ o NaN; la línea vertical lo marca. El scan solo multiplica por potencias $\\le 1$ y nunca se rompe.`} />
+            <RichText text={locale === 'en' ? `At $t = ${prec.tBad}$, $e^{-L_t}$ no longer fits in float64 (it exceeds $1.8 \\times 10^{308}$) and the trick returns $\\infty$ or NaN; the vertical line marks it. The scan only multiplies by powers $\\le 1$ and never breaks.` : `En $t = ${prec.tBad}$, $e^{-L_t}$ ya no cabe en float64 (pasa de $1.8 \\times 10^{308}$) y el truco devuelve $\\infty$ o NaN; la línea vertical lo marca. El scan solo multiplica por potencias $\\le 1$ y nunca se rompe.`} />
           </Callout>
         )}
       </div>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'salida ya final', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'resumen parcial', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'combinación del nivel actual', color: 'var(--viz-1)', kind: 'line' },
+            { label: tr("salida ya final", "final output"), color: 'var(--viz-3)', kind: 'dot' },
+            { label: tr("resumen parcial", "partial summary"), color: 'var(--viz-1)', kind: 'dot' },
+            { label: tr("combinación del nivel actual", "combination at current level"), color: 'var(--viz-1)', kind: 'line' },
           ]}
         />
       </div>

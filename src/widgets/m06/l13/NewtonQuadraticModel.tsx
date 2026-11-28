@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -38,7 +39,8 @@ const START: Record<Key, V2> = { lse: [-1.4, 1.1], rosen: [-1.2, 1], himmel: [0.
 const MLABEL: Record<Method, string> = { pure: 'Puro', damped: 'Amortiguado', trust: 'Confianza', gd: 'Gradiente' };
 const KIND_LABEL = { min: 'cuenco: el paso baja', saddle: 'silla: hay direcciones de bajada y de subida', max: 'cúpula: el «mínimo» del modelo es un máximo' } as const;
 
-export default function NewtonQuadraticModel() {
+export default function NewtonQuadraticModel({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('himmel');
   const [method, setMethod] = useState<Method>('pure');
   const [start, setStart] = useState<V2>(START.himmel);
@@ -110,43 +112,43 @@ export default function NewtonQuadraticModel() {
     tone = lastKind === 'min' ? 'good' : 'warn';
     msg =
       lastKind === 'min'
-        ? `Convergió en ${k} iteraciones: $\\norm{\\nabla f} < 10^{-9}$ y el hessiano es definido positivo, un mínimo local.`
-        : `Terminó en un punto con $\\nabla f = 0$, pero el hessiano tiene autovalor mínimo $${fnum(lastPt.minEig)}$: es ${lastKind === 'max' ? 'un máximo local' : 'una silla'}, no un mínimo. Newton busca ceros del gradiente, no mínimos.`;
+        ? en ? `Converged in ${k} iterations: $\\norm{\\nabla f} < 10^{-9}$ and the Hessian is positive definite, a local minimum.` : `Convergió en ${k} iteraciones: $\\norm{\\nabla f} < 10^{-9}$ y el hessiano es definido positivo, un mínimo local.`
+        : en ? `Ended at $\\nabla f = 0$, but the Hessian has minimum eigenvalue $${fnum(lastPt.minEig)}$: this is ${lastKind === 'max' ? 'a local maximum' : 'a saddle'}, not a minimum. Newton finds gradient zeros, not minima.` : `Terminó en un punto con $\\nabla f = 0$, pero el hessiano tiene autovalor mínimo $${fnum(lastPt.minEig)}$: es ${lastKind === 'max' ? 'un máximo local' : 'una silla'}, no un mínimo. Newton busca ceros del gradiente, no mínimos.`;
   } else if (run.status === 'diverged' && !next) {
     tone = 'warn';
-    msg = 'El iterado se fue lejos de la región de interés: Newton puro no controla la longitud del paso.';
+    msg = (en ? "The iterate moved far outside the region of interest: pure Newton does not control step length." : "El iterado se fue lejos de la región de interés: Newton puro no controla la longitud del paso.");
   } else if (!next && run.status === 'stalled' && method === 'pure') {
     tone = 'warn';
-    msg = 'Newton puro se detuvo lejos del mínimo: en este iterado el hessiano es numéricamente singular y el sistema no tiene solución fiable. El salto completo lo llevó a una zona casi plana.';
+    msg = (en ? "Pure Newton stopped far from the minimum: the Hessian here is numerically singular and the system has no reliable solution. The full step took it to a nearly flat region." : "Newton puro se detuvo lejos del mínimo: en este iterado el hessiano es numéricamente singular y el sistema no tiene solución fiable. El salto completo lo llevó a una zona casi plana.");
   } else if (!next) {
-    msg = 'La búsqueda terminó sin llegar a la tolerancia.';
+    msg = (en ? "The search ended without reaching the tolerance." : "La búsqueda terminó sin llegar a la tolerancia.");
   } else if (qm.kind !== 'min' && method === 'pure') {
     tone = 'warn';
     msg =
       qm.kind === 'max'
-        ? `El modelo es una cúpula ($\\lambda_{\\min}(\\hess f) = ${fnum(qm.vals[0])}$): el paso de Newton va a su cima y ${df > 0 ? `$f$ sube ${fnum(df)}` : '$f$ cambia'}. El decremento $\\lambda^2 = \\nabla f\\T \\hess f^{-1} \\nabla f$ sale negativo.`
-        : `El modelo es una silla ($\\lambda_{\\min} = ${fnum(qm.vals[0])}$): el punto estacionario del modelo no es un mínimo y el paso puede subir ($\\Delta f = ${fnum(df)}$).`;
+        ? en ? `The model is a dome ($\\lambda_{\\min}(\\hess f) = ${fnum(qm.vals[0])}$): Newton steps to its peak and ${df > 0 ? `$f$ rises ${fnum(df)}` : '$f$ changes'}. The decrement $\\lambda^2 = \\nabla f\\T \\hess f^{-1} \\nabla f$ is negative.` : `El modelo es una cúpula ($\\lambda_{\\min}(\\hess f) = ${fnum(qm.vals[0])}$): el paso de Newton va a su cima y ${df > 0 ? `$f$ sube ${fnum(df)}` : '$f$ cambia'}. El decremento $\\lambda^2 = \\nabla f\\T \\hess f^{-1} \\nabla f$ sale negativo.`
+        : en ? `The model is a saddle ($\\lambda_{\\min} = ${fnum(qm.vals[0])}$): its stationary point is not a minimum and the step may increase the objective ($\\Delta f = ${fnum(df)}$).` : `El modelo es una silla ($\\lambda_{\\min} = ${fnum(qm.vals[0])}$): el punto estacionario del modelo no es un mínimo y el paso puede subir ($\\Delta f = ${fnum(df)}$).`;
   } else if (method === 'pure' && df > 0) {
     tone = 'warn';
-    msg = `Aunque el modelo es un cuenco, el salto completo cae fuera de donde el modelo es fiable y $f$ sube ${fnum(df)}. Newton puro no comprueba que el paso mejore.`;
+    msg = en ? `Although the model is bowl-shaped, the full step lands beyond the reliable region and $f$ rises ${fnum(df)}. Pure Newton does not check for improvement.` : `Aunque el modelo es un cuenco, el salto completo cae fuera de donde el modelo es fiable y $f$ sube ${fnum(df)}. Newton puro no comprueba que el paso mejore.`;
   } else if (method === 'damped') {
     msg =
       s.tau > 0
-        ? `El hessiano no es definido positivo: se le suma $\\tau = ${fnum(s.tau)}$ en la diagonal (Cholesky con desplazamiento) y el retroceso elige $t = ${fnum(s.t)}$.`
+        ? en ? `The Hessian is not positive definite: $\\tau = ${fnum(s.tau)}$ is added to its diagonal (shifted Cholesky), and backtracking selects $t = ${fnum(s.t)}$.` : `El hessiano no es definido positivo: se le suma $\\tau = ${fnum(s.tau)}$ en la diagonal (Cholesky con desplazamiento) y el retroceso elige $t = ${fnum(s.t)}$.`
         : s.t < 1
-          ? `Paso de Newton con retroceso: $t = ${fnum(s.t)}$ (el paso completo no cumple Armijo). Es la fase amortiguada.`
-          : 'Paso de Newton completo ($t = 1$) aceptado por Armijo: ya estás en la fase cuadrática o cerca.';
+          ? en ? `Newton step with backtracking: $t = ${fnum(s.t)}$ (the full step fails Armijo). This is the damped phase.` : `Paso de Newton con retroceso: $t = ${fnum(s.t)}$ (el paso completo no cumple Armijo). Es la fase amortiguada.`
+          : (en ? "A full Newton step ($t = 1$) was accepted by Armijo: you are in or near the quadratic phase." : "Paso de Newton completo ($t = 1$) aceptado por Armijo: ya estás en la fase cuadrática o cerca.");
   } else if (method === 'trust') {
     msg =
       s.rho === undefined
         ? ''
         : s.accepted && s.rho < 0.25
-          ? `Radio $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: $f$ baja, así que el paso se acepta, pero mucho menos de lo prometido y el radio se encoge.`
+          ? en ? `Radius $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: $f$ decreases, so the step is accepted, but by far less than predicted and the radius shrinks.` : `Radio $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: $f$ baja, así que el paso se acepta, pero mucho menos de lo prometido y el radio se encoge.`
         : s.accepted
-          ? `Radio $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: el modelo predijo bien, se acepta el paso${s.rho > 0.75 ? ' y el radio puede crecer' : ''}.`
-          : `Radio $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: el modelo no se fía a esta distancia, se rechaza el paso y el radio se encoge.`;
+          ? en ? `Radius $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: the model predicted well; the step is accepted${s.rho > 0.75 ? ' and the radius may grow' : ''}.` : `Radio $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: el modelo predijo bien, se acepta el paso${s.rho > 0.75 ? ' y el radio puede crecer' : ''}.`
+          : en ? `Radius $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: the model is unreliable at this distance; the step is rejected and the radius shrinks.` : `Radio $\\Delta = ${fnum(s.delta ?? 0)}$, $\\rho = ${fnum(s.rho)}$: el modelo no se fía a esta distancia, se rechaza el paso y el radio se encoge.`;
   } else {
-    msg = `Modelo convexo con $\\lambda_{\\min} = ${fnum(qm.vals[0])}$: el paso de Newton lleva exactamente al mínimo del paraboloide.`;
+    msg = en ? `Convex model with $\\lambda_{\\min} = ${fnum(qm.vals[0])}$: the Newton step goes exactly to the paraboloid minimum.` : `Modelo convexo con $\\lambda_{\\min} = ${fnum(qm.vals[0])}$: el paso de Newton lleva exactamente al mínimo del paraboloide.`;
   }
 
   const plotH = narrow ? 300 : 400;
@@ -154,38 +156,39 @@ export default function NewtonQuadraticModel() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa ▶ para ver las iteraciones. Arrastra el punto azul para cambiar la salida. Con Himmelblau, Newton puro sube a una cima: prueba Amortiguado y Confianza."
+      hint={en ? "Press ▶ to see iterations. Drag the blue point to change the start. On Himmelblau, pure Newton climbs to a peak: try damped and trust-region methods." : "Pulsa ▶ para ver las iteraciones. Arrastra el punto azul para cambiar la salida. Con Himmelblau, Newton puro sube a una cima: prueba Amortiguado y Confianza."}
       controls={
         <>
           <Segmented<Key>
-            label="Función"
+            label={en ? "Function" : "Función"}
             value={key}
             onChange={changeKey}
-            options={(Object.keys(PROBS) as Key[]).map((kk) => ({ value: kk, label: LABEL[kk] }))}
+            options={(Object.keys(PROBS) as Key[]).map((kk) => ({ value: kk, label: en && kk === 'lse' ? 'Convex' : LABEL[kk] }))}
           />
           <Segmented<Method>
-            label="Método"
+            label={en ? "Method" : "Método"}
             value={method}
             onChange={setMethod}
-            options={(['pure', 'damped', 'trust'] as Method[]).map((m) => ({ value: m, label: MLABEL[m] }))}
+            options={(['pure', 'damped', 'trust'] as Method[]).map((m) => ({ value: m, label: en ? ({ pure: 'Pure', damped: 'Damped', trust: 'Trust region', gd: 'Gradient' } as Record<Method, string>)[m] : MLABEL[m] }))}
           />
           {method === 'trust' && (
-            <Slider label="Radio inicial $\Delta_0$" value={delta0} min={0.1} max={4} step={0.1} onChange={setDelta0} format={(v) => fnum(v, 2)} color="var(--viz-3)" />
+            <Slider label={en ? "Initial radius $\\Delta_0$" : "Radio inicial $\\Delta_0$"} value={delta0} min={0.1} max={4} step={0.1} onChange={setDelta0} format={(v) => fnum(v, 2)} color="var(--viz-3)" />
           )}
-          <Toggle label="Mostrar el modelo cuadrático" checked={showModel} onChange={setShowModel} />
+          <Toggle label={en ? "Show quadratic model" : "Mostrar el modelo cuadrático"} checked={showModel} onChange={setShowModel} />
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración $k$" value={`${k} de ${total - 1}`} emphasis />
+          <Readout label={en ? "Iteration $k$" : "Iteración $k$"} value={`${k} ${en ? 'of' : 'de'} ${total - 1}`} emphasis />
           <Readout label="$f(\vb{x}_k)$" value={fnum(s.f)} />
           <Readout label="$\norm{\nabla f(\vb{x}_k)}$" value={fnum(s.gnorm)} />
           <Readout label="$\lambda_{\min}(\hess f)$" value={fnum(qm.vals[0])} color={qm.kind === 'min' ? undefined : 'var(--viz-8)'} />
-          <Readout label="Decremento $\lambda^2$" value={method === 'trust' && s.gnorm < 1e-9 ? '0' : fnum(s.lam2)} />
-          {method === 'damped' && <Readout label="Paso $t$ y $\tau$" value={`${fnum(s.t, 2)} y ${fnum(s.tau, 2)}`} />}
-          {method === 'trust' && s.rho !== undefined && <Readout label="$\Delta$ y $\rho$" value={`${fnum(s.delta ?? 0, 2)} y ${fnum(s.rho, 2)}`} />}
-          {next && <Readout label="Cambio de $f$ en este paso" value={fnum(df)} color={df > 0 ? 'var(--viz-8)' : undefined} />}
+          <Readout label={en ? "Decrement $\\lambda^2$" : "Decremento $\\lambda^2$"} value={method === 'trust' && s.gnorm < 1e-9 ? '0' : fnum(s.lam2)} />
+          {method === 'damped' && <Readout label={en ? "Step $t$ and $\\tau$" : "Paso $t$ y $\\tau$"} value={`${fnum(s.t, 2)} ${en ? 'and' : 'y'} ${fnum(s.tau, 2)}`} />}
+          {method === 'trust' && s.rho !== undefined && <Readout label={en ? "$\\Delta$ and $\\rho$" : "$\\Delta$ y $\\rho$"} value={`${fnum(s.delta ?? 0, 2)} ${en ? 'and' : 'y'} ${fnum(s.rho, 2)}`} />}
+          {next && <Readout label={en ? "Change in $f$ on this step" : "Cambio de $f$ en este paso"} value={fnum(df)} color={df > 0 ? 'var(--viz-8)' : undefined} />}
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -194,7 +197,7 @@ export default function NewtonQuadraticModel() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.5rem' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={win.x} y={win.y} height={plotH} grid="major" onClick={(p) => setStart(inWin(p) as V2)} ariaLabel={`Curvas de nivel de ${LABEL[key]}, modelo cuadrático local e iterados de Newton`}>
+          <Plot x={win.x} y={win.y} height={plotH} grid="major" onClick={(p) => setStart(inWin(p) as V2)} ariaLabel={en ? `Contours of ${LABEL[key]}, local quadratic model and Newton iterates` : `Curvas de nivel de ${LABEL[key]}, modelo cuadrático local e iterados de Newton`}>
             <Contours f={(a, b) => prob.f([a, b])} levels={prob.levels ?? []} color="var(--ink-3)" width={1.1} />
             {showModel && modelLevels.length > 0 && <Contours f={modelFn} levels={modelLevels} color="var(--viz-1)" width={1.7} resolution={110} />}
             {prob.minima.map((m, i) => (
@@ -208,25 +211,25 @@ export default function NewtonQuadraticModel() {
             {showModel && qm.stationary && <PointMark at={qm.stationary as Vec2} color="var(--viz-7)" r={6} hollow />}
             {target && <Arrow from={x} to={target} color={stepArrowColor} width={2.4} dashed={method === 'trust' && next !== null && next.x[0] === s.x[0] && next.x[1] === s.x[1]} />}
             <PointMark at={x} color="var(--viz-8)" r={5.5} />
-            <Draggable value={start} onChange={(p) => setStart(inWin(p) as V2)} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name="punto de partida" />
+            <Draggable value={start} onChange={(p) => setStart(inWin(p) as V2)} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name={en ? "starting point" : "punto de partida"} />
           </Plot>
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: 'curvas de nivel de $f$', color: 'var(--ink-3)', kind: 'line' },
-                { label: 'modelo cuadrático en $\\vb{x}_k$', color: 'var(--viz-1)', kind: 'line' },
-                { label: 'punto estacionario del modelo', color: 'var(--viz-7)', kind: 'dot' },
-                { label: 'iterados', color: 'var(--viz-8)', kind: 'line' },
-                { label: 'paso', color: stepArrowColor, kind: 'line' },
-                ...(method === 'trust' ? [{ label: 'región de confianza', color: 'var(--viz-3)', kind: 'line' as const }] : []),
-                { label: 'mínimos de $f$', color: 'var(--ink-2)', kind: 'dot' },
+                { label: en ? 'contours of $f$' : 'curvas de nivel de $f$', color: 'var(--ink-3)', kind: 'line' },
+                { label: en ? 'quadratic model at $\\vb{x}_k$' : 'modelo cuadrático en $\\vb{x}_k$', color: 'var(--viz-1)', kind: 'line' },
+                { label: en ? 'stationary point of the model' : 'punto estacionario del modelo', color: 'var(--viz-7)', kind: 'dot' },
+                { label: en ? 'iterates' : 'iterados', color: 'var(--viz-8)', kind: 'line' },
+                { label: en ? 'step' : 'paso', color: stepArrowColor, kind: 'line' },
+                ...(method === 'trust' ? [{ label: en ? 'trust region' : 'región de confianza', color: 'var(--viz-3)', kind: 'line' as const }] : []),
+                { label: en ? 'minima of $f$' : 'mínimos de $f$', color: 'var(--ink-2)', kind: 'dot' },
               ]}
             />
           </div>
         </div>
-        <Player stepper={stepper} label={(i) => `iteración ${i}`} />
+        <Player locale={locale} stepper={stepper} label={(i) => `${en ? 'iteration' : 'iteración'} ${i}`} />
         <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>
-          <RichText text={`En $\\vb{x}_k$ el modelo es ${KIND_LABEL[qm.kind]}.`} />
+          <RichText text={en ? `At $\\vb{x}_k$ the model is ${{ min: 'a bowl: the step descends', saddle: 'a saddle: there are ascending and descending directions', max: 'a dome: the model’s “minimum” is a maximum' }[qm.kind]}.` : `En $\\vb{x}_k$ el modelo es ${KIND_LABEL[qm.kind]}.`} />
         </div>
       </div>
     </Widget>

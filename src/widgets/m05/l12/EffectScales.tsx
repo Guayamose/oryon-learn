@@ -16,7 +16,8 @@ import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, line
 const C_CTRL = 'var(--viz-2)';
 const C_TRT = 'var(--viz-1)';
 
-export default function EffectScales() {
+export default function EffectScales({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<'bin' | 'cont'>('bin');
   const [p0, setP0] = useState(0.05);
@@ -56,7 +57,7 @@ export default function EffectScales() {
     return (
       <g>
         <SvgText x={10} y={y0 - 8} color="var(--ink-2)" size={11.5}>
-          {`${label}: ${f2(p * 100, 1)} de cada 100`}
+          {en ? `${label}: ${f2(p * 100, 1)} in 100` : `${label}: ${f2(p * 100, 1)} de cada 100`}
         </SvgText>
         {Array.from({ length: 100 }, (_, i) => {
           const r = Math.floor(i / cols);
@@ -95,25 +96,25 @@ export default function EffectScales() {
   const dMaxPlot = 2.5;
   const syS = scaleOf(0, dMaxPlot, hB - 38, 14);
 
-  const bandLabel = dC < 0.1 ? 'trivial' : dC < 0.35 ? 'pequeño' : dC < 0.65 ? 'mediano' : dC < 1.0 ? 'grande' : 'muy grande';
+  const bandLabel = dC < 0.1 ? 'trivial' : dC < 0.35 ? (en ? 'small' : 'pequeño') : dC < 0.65 ? (en ? 'medium' : 'mediano') : dC < 1.0 ? (en ? 'large' : 'grande') : (en ? 'very large' : 'muy grande');
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint={mode === 'bin' ? 'Mantén el odds ratio y cambia la tasa base: con OR = 1.5, la diferencia de riesgos va de medio punto (tasa base del 1 %) a unos diez puntos (hacia el 45 %).' : 'Mantén la diferencia $\\delta$ y cambia $\\sigma$: el mismo efecto en puntos pasa de «pequeño» a «grande» según la dispersión de la población.'}
+      hint={mode === 'bin' ? (en ? 'Keep the odds ratio fixed and change the baseline rate: with OR = 1.5, the risk difference ranges from half a point (1% baseline) to about ten points (near 45%).' : 'Mantén el odds ratio y cambia la tasa base: con OR = 1.5, la diferencia de riesgos va de medio punto (tasa base del 1 %) a unos diez puntos (hacia el 45 %).') : (en ? 'Keep the difference $\\delta$ fixed and change $\\sigma$: the same effect in points goes from small to large depending on population spread.' : 'Mantén la diferencia $\\delta$ y cambia $\\sigma$: el mismo efecto en puntos pasa de «pequeño» a «grande» según la dispersión de la población.')}
       controls={
         <>
-          <Segmented label="Tipo de resultado" value={mode} options={[{ value: 'bin', label: 'Binario (sí o no)' }, { value: 'cont', label: 'Continuo' }]} onChange={(v) => setMode(v as 'bin' | 'cont')} />
+          <Segmented label={en ? "Outcome type" : "Tipo de resultado"} value={mode} options={[{ value: 'bin', label: en ? 'Binary (yes or no)' : 'Binario (sí o no)' }, { value: 'cont', label: en ? 'Continuous' : 'Continuo' }]} onChange={(v) => setMode(v as 'bin' | 'cont')} />
           {mode === 'bin' ? (
             <>
-              <Slider label="Tasa base $p_0$ (control)" value={p0} min={0.01} max={0.8} step={0.01} onChange={setP0} format={(v) => pctf(v, 0)} />
+              <Slider label={en ? "Baseline rate $p_0$ (control)" : "Tasa base $p_0$ (control)"} value={p0} min={0.01} max={0.8} step={0.01} onChange={setP0} format={(v) => pctf(v, 0)} />
               <Slider label="Odds ratio" value={logOr} min={Math.log(0.4)} max={Math.log(4)} step={0.01} onChange={setLogOr} format={(v) => f2(Math.exp(v), 2)} />
             </>
           ) : (
             <>
-              <Slider label="Diferencia de medias $\delta$ (puntos)" value={delta} min={0} max={30} step={0.5} onChange={setDelta} format={(v) => f2(v, 1)} />
-              <Slider label="Desviación típica $\sigma$ (puntos)" value={sigma} min={2} max={40} step={1} onChange={setSigma} format={(v) => f2(v, 0)} />
+              <Slider label={en ? "Difference in means $\\delta$ (points)" : "Diferencia de medias $\\delta$ (puntos)"} value={delta} min={0} max={30} step={0.5} onChange={setDelta} format={(v) => f2(v, 1)} />
+              <Slider label={en ? "Standard deviation $\\sigma$ (points)" : "Desviación típica $\\sigma$ (puntos)"} value={sigma} min={2} max={40} step={1} onChange={setSigma} format={(v) => f2(v, 0)} />
             </>
           )}
         </>
@@ -121,23 +122,23 @@ export default function EffectScales() {
       readouts={
         mode === 'bin' ? (
           <>
-            <Readout label="Diferencia de riesgos" value={`${f2(rd * 100, 2)} pp`} emphasis color={C_TRT} />
-            <Readout label="Riesgo relativo" value={f2(rr, 2)} />
+            <Readout label={en ? "Risk difference" : "Diferencia de riesgos"} value={`${f2(rd * 100, 2)} pp`} emphasis color={C_TRT} />
+            <Readout label={en ? "Relative risk" : "Riesgo relativo"} value={f2(rr, 2)} />
             <Readout label="Odds ratio" value={f2(OR, 2)} />
-            <Readout label="NNT (1 / diferencia de riesgos)" value={Number.isFinite(nnt) ? f2(nnt, 0) : '∞'} />
-            <Readout label="$h$ de Cohen (arcsen)" value={f2(h, 3)} />
+            <Readout label={en ? "NNT (1 / risk difference)" : "NNT (1 / diferencia de riesgos)"} value={Number.isFinite(nnt) ? f2(nnt, 0) : '∞'} />
+            <Readout label={en ? "Cohen's $h$ (arcsine)" : "$h$ de Cohen (arcsen)"} value={f2(h, 3)} />
             <Callout tone="info">
-              <RichText text={`Con $p_0 = ${Math.round(p0 * 100)}\\,\\%$ y OR $= ${f2(OR, 2)}$, el riesgo pasa de ${pctf(p0, 1)} a ${pctf(p1, 1)}: RR $= ${f2(rr, 2)}$, que solo se parece al OR cuando el suceso es raro.`} />
+              <RichText text={en ? `With $p_0 = ${Math.round(p0 * 100)}\\,\\%$ and OR $= ${f2(OR, 2)}$, risk changes from ${pctf(p0, 1)} to ${pctf(p1, 1)}: RR $= ${f2(rr, 2)}$, which resembles OR only for rare events.` : `Con $p_0 = ${Math.round(p0 * 100)}\\,\\%$ y OR $= ${f2(OR, 2)}$, el riesgo pasa de ${pctf(p0, 1)} a ${pctf(p1, 1)}: RR $= ${f2(rr, 2)}$, que solo se parece al OR cuando el suceso es raro.`} />
             </Callout>
           </>
         ) : (
           <>
-            <Readout label="$d = \delta/\sigma$ de Cohen" value={f2(dC, 2)} emphasis color={C_TRT} />
-            <Readout label="Etiqueta convencional" value={bandLabel} />
-            <Readout label="Probabilidad de superioridad $\Phi(d/\sqrt 2)$" value={pctf(psup, 1)} />
-            <Readout label="Solapamiento $2\Phi(-|d|/2)$" value={pctf(ovl, 0)} />
+            <Readout label={en ? "Cohen's $d = \\delta/\\sigma$" : "$d = \\delta/\\sigma$ de Cohen"} value={f2(dC, 2)} emphasis color={C_TRT} />
+            <Readout label={en ? "Conventional label" : "Etiqueta convencional"} value={bandLabel} />
+            <Readout label={en ? "Probability of superiority $\\Phi(d/\\sqrt 2)$" : "Probabilidad de superioridad $\\Phi(d/\\sqrt 2)$"} value={pctf(psup, 1)} />
+            <Readout label={en ? "Overlap $2\\Phi(-|d|/2)$" : "Solapamiento $2\\Phi(-|d|/2)$"} value={pctf(ovl, 0)} />
             <Callout tone="info">
-              <RichText text={`$\\delta = ${f2(delta, 1)}$ puntos es siempre el mismo efecto en unidades originales; $d = ${f2(dC, 2)}$ depende de lo dispersa que sea la población en la que se mide.`} />
+              <RichText text={en ? `$\\delta = ${f2(delta, 1)}$ points is always the same effect in original units; $d = ${f2(dC, 2)}$ depends on the spread of the population measured.` : `$\\delta = ${f2(delta, 1)}$ puntos es siempre el mismo efecto en unidades originales; $d = ${f2(dC, 2)}$ depende de lo dispersa que sea la población en la que se mide.`} />
             </Callout>
           </>
         )
@@ -146,16 +147,16 @@ export default function EffectScales() {
       <div style={twoCols(narrow, 1.2)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={mode === 'bin' ? 'Dos grupos de 100 personas: cuántas tienen el suceso' : 'Las dos poblaciones: control y tratamiento'} />
+            <RichText text={mode === 'bin' ? (en ? 'Two groups of 100 people: how many experience the event' : 'Dos grupos de 100 personas: cuántas tienen el suceso') : (en ? 'The two populations: control and treatment' : 'Las dos poblaciones: control y tratamiento')} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             {mode === 'bin' ? (
-              <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label="Dos matrices de cien personas con la proporción que presenta el suceso en control y tratamiento" style={{ display: 'block', maxWidth: '100%' }}>
+              <svg viewBox={`0 0 ${wA} ${hA}`} width={wA} height={hA} role="img" aria-label={en ? "Two grids of one hundred people showing event rates in control and treatment" : "Dos matrices de cien personas con la proporción que presenta el suceso en control y tratamiento"} style={{ display: 'block', maxWidth: '100%' }}>
                 {people(p0, C_CTRL, 28, 'Control', wA)}
-                {people(p1, C_TRT, 62 + 5 * Math.min(22, (wA - 20) / 20), 'Tratamiento', wA)}
+                {people(p1, C_TRT, 62 + 5 * Math.min(22, (wA - 20) / 20), en ? 'Treatment' : 'Tratamiento', wA)}
               </svg>
             ) : (
-              <Frame width={wA} height={hA} m={{ l: 14, r: 14, t: 14, b: 38 }} sx={sxC} sy={syC} xTicks={linearTicks(XLO, XHI, 6)} yTicks={[]} xLabel="puntuación" ariaLabel="Densidades normales de control y tratamiento separadas por la diferencia de medias">
+              <Frame width={wA} height={hA} m={{ l: 14, r: 14, t: 14, b: 38 }} sx={sxC} sy={syC} xTicks={linearTicks(XLO, XHI, 6)} yTicks={[]} xLabel={en ? "score" : "puntuación"} ariaLabel={en ? "Normal densities for control and treatment separated by the difference in means" : "Densidades normales de control y tratamiento separadas por la diferencia de medias"}>
                 <path d={areaPath(gx, g0, XLO, XHI, sxC, syC)} fill={C_CTRL} fillOpacity={0.28} />
                 <path d={areaPath(gx, g1, XLO, XHI, sxC, syC)} fill={C_TRT} fillOpacity={0.28} />
                 <path d={linePath(gx, g0, sxC, syC)} fill="none" stroke={C_CTRL} strokeWidth={2.2} />
@@ -168,16 +169,16 @@ export default function EffectScales() {
             )}
           </div>
           <div style={{ marginTop: '0.3rem' }}>
-            <Legend items={[{ label: 'control', color: C_CTRL, kind: 'area' }, { label: 'tratamiento', color: C_TRT, kind: 'area' }]} />
+            <Legend items={[{ label: 'control', color: C_CTRL, kind: 'area' }, { label: en ? 'treatment' : 'tratamiento', color: C_TRT, kind: 'area' }]} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={mode === 'bin' ? `Riesgo con tratamiento frente a riesgo base, con OR $= ${f2(OR, 2)}$ fijo` : `$d = \\delta/\\sigma$ frente a $\\sigma$ con $\\delta = ${f2(delta, 1)}$ fijo`} />
+            <RichText text={mode === 'bin' ? (en ? `Treatment risk versus baseline risk with fixed OR $= ${f2(OR, 2)}$` : `Riesgo con tratamiento frente a riesgo base, con OR $= ${f2(OR, 2)}$ fijo`) : (en ? `$d = \\delta/\\sigma$ versus $\\sigma$ with fixed $\\delta = ${f2(delta, 1)}$` : `$d = \\delta/\\sigma$ frente a $\\sigma$ con $\\delta = ${f2(delta, 1)}$ fijo`)} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
             {mode === 'bin' ? (
-              <Frame width={wB} height={hB} m={mBm} sx={sxR} sy={syR} xTicks={linearTicks(0, 0.8, 4).map((t) => ({ ...t, label: `${Math.round(t.v * 100)} %` }))} yTicks={linearTicks(0, 1, 5).map((t) => ({ ...t, label: `${Math.round(t.v * 100)} %` }))} xLabel="riesgo base p₀" ariaLabel="Riesgo con tratamiento frente al riesgo base para un odds ratio fijo">
+              <Frame width={wB} height={hB} m={mBm} sx={sxR} sy={syR} xTicks={linearTicks(0, 0.8, 4).map((t) => ({ ...t, label: `${Math.round(t.v * 100)} %` }))} yTicks={linearTicks(0, 1, 5).map((t) => ({ ...t, label: `${Math.round(t.v * 100)} %` }))} xLabel={en ? "baseline risk p₀" : "riesgo base p₀"} ariaLabel={en ? "Treatment risk versus baseline risk for a fixed odds ratio" : "Riesgo con tratamiento frente al riesgo base para un odds ratio fijo"}>
                 <line x1={sxR(0)} x2={sxR(0.8)} y1={syR(0)} y2={syR(0.8)} stroke="var(--ink-2)" strokeDasharray="4 3" />
                 <path d={linePath(xs, p1c, sxR, syR)} fill="none" stroke={C_TRT} strokeWidth={2.4} />
                 <line x1={sxR(p0)} x2={sxR(p0)} y1={syR(p0)} y2={syR(p1)} stroke="var(--viz-5)" strokeWidth={3} />
@@ -187,16 +188,16 @@ export default function EffectScales() {
                   {`${f2(rd * 100, 1)} pp`}
                 </SvgText>
                 <SvgText x={mBm.l + 8} y={mBm.t + 14} color="var(--ink-2)" size={10.5}>
-                  {`brecha máxima ${f2(rdMax * 100, 0)} pp`}
+                  {en ? `maximum gap ${f2(rdMax * 100, 0)} pp` : `brecha máxima ${f2(rdMax * 100, 0)} pp`}
                 </SvgText>
               </Frame>
             ) : (
-              <Frame width={wB} height={hB} m={{ l: 40, r: 14, t: 14, b: 38 }} sx={sxS} sy={syS} xTicks={linearTicks(2, 40, 5)} yTicks={[0, 0.5, 1, 1.5, 2, 2.5].map((v) => ({ v, label: String(v) }))} xLabel="desviación típica σ" ariaLabel="d de Cohen frente a la desviación típica para una diferencia de medias fija">
+              <Frame width={wB} height={hB} m={{ l: 40, r: 14, t: 14, b: 38 }} sx={sxS} sy={syS} xTicks={linearTicks(2, 40, 5)} yTicks={[0, 0.5, 1, 1.5, 2, 2.5].map((v) => ({ v, label: String(v) }))} xLabel={en ? "standard deviation σ" : "desviación típica σ"} ariaLabel={en ? "Cohen's d versus standard deviation for a fixed difference in means" : "d de Cohen frente a la desviación típica para una diferencia de medias fija"}>
                 {[0.2, 0.5, 0.8].map((v) => (
                   <g key={v}>
                     <line x1={sxS(2)} x2={sxS(40)} y1={syS(v)} y2={syS(v)} stroke="var(--viz-6)" strokeDasharray="4 3" strokeOpacity={0.85} />
                     <SvgText x={sxS(40) - 3} y={syS(v) - 4} anchor="end" color="var(--viz-6)" size={10}>
-                      {v === 0.2 ? '0.2 pequeño' : v === 0.5 ? '0.5 mediano' : '0.8 grande'}
+                      {en ? (v === 0.2 ? '0.2 small' : v === 0.5 ? '0.5 medium' : '0.8 large') : (v === 0.2 ? '0.2 pequeño' : v === 0.5 ? '0.5 mediano' : '0.8 grande')}
                     </SvgText>
                   </g>
                 ))}
@@ -211,14 +212,14 @@ export default function EffectScales() {
               items={
                 mode === 'bin'
                   ? [
-                      { label: 'riesgo con tratamiento', color: C_TRT, kind: 'line' },
-                      { label: 'sin efecto (OR = 1)', color: 'var(--ink-2)', kind: 'dash' },
-                      { label: 'diferencia de riesgos', color: 'var(--viz-5)', kind: 'line' },
+                      { label: en ? 'treatment risk' : 'riesgo con tratamiento', color: C_TRT, kind: 'line' },
+                      { label: en ? 'no effect (OR = 1)' : 'sin efecto (OR = 1)', color: 'var(--ink-2)', kind: 'dash' },
+                      { label: en ? 'risk difference' : 'diferencia de riesgos', color: 'var(--viz-5)', kind: 'line' },
                     ]
                   : [
-                      { label: 'd de Cohen', color: C_TRT, kind: 'line' },
-                      { label: 'umbrales de Cohen', color: 'var(--viz-6)', kind: 'dash' },
-                      { label: 'σ elegida', color: 'var(--viz-5)', kind: 'line' },
+                      { label: en ? "Cohen's d" : 'd de Cohen', color: C_TRT, kind: 'line' },
+                      { label: en ? "Cohen's thresholds" : 'umbrales de Cohen', color: 'var(--viz-6)', kind: 'dash' },
+                      { label: en ? 'selected σ' : 'σ elegida', color: 'var(--viz-5)', kind: 'line' },
                     ]
               }
             />

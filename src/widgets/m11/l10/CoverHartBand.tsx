@@ -72,7 +72,8 @@ const FAM_INFO: Record<Fam, { label: string; param: string; min: number; max: nu
   linear: { label: '$\\eta$ lineal', param: 'Pendiente $s$', min: 0, max: 1, step: 0.01, init: 1, fmt: (v) => num(v, 2) },
 };
 
-export default function CoverHartBand() {
+export default function CoverHartBand({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [fam, setFam] = useState<Fam>('gauss');
@@ -126,10 +127,10 @@ export default function CoverHartBand() {
   const pos = upper - R.rs > 1e-9 ? (R.r1 - R.rs) / (upper - R.rs) : 0;
 
   const msg = (() => {
-    if (fam === 'const') return 'Si $\\eta$ es constante, $r(X)$ no varía y la desigualdad de Jensen es una igualdad: el 1-NN toca la cota superior $2R^*(1 - R^*)$.';
-    if (fam === 'mix') return 'Donde $r = 0$ el vecino acierta siempre y donde $r = 1/2$ ninguna regla puede hacer nada mejor que el azar: $2r(1 - r) = r$ en ambos casos y el 1-NN es asintóticamente óptimo.';
-    if (fam === 'linear') return `Con $\\eta$ lineal, $R^* = 1/2 - s/4$ y $R_{1\\text{NN}} = 1/2 - s^2/6$: con $s = 1$, $1/4$ y $1/3$, por debajo de la cota $3/8$.`;
-    return `El 1-NN cubre el ${Math.round(100 * pos)} % del recorrido entre $R^*$ y la cota superior. $k = 3$ y $k = 5$ fijos acercan el error asintótico a $R^*$.`;
+    if (fam === 'const') return en ? 'When $\\eta$ is constant, $r(X)$ does not vary and Jensen’s inequality is an equality: 1-NN reaches the upper bound $2R^*(1 - R^*)$.' : 'Si $\\eta$ es constante, $r(X)$ no varía y la desigualdad de Jensen es una igualdad: el 1-NN toca la cota superior $2R^*(1 - R^*)$.';
+    if (fam === 'mix') return en ? 'Where $r = 0$ the neighbor is always correct and where $r = 1/2$ no rule beats chance: $2r(1 - r) = r$ in both cases and 1-NN is asymptotically optimal.' : 'Donde $r = 0$ el vecino acierta siempre y donde $r = 1/2$ ninguna regla puede hacer nada mejor que el azar: $2r(1 - r) = r$ en ambos casos y el 1-NN es asintóticamente óptimo.';
+    if (fam === 'linear') return en ? `With linear $\\eta$, $R^* = 1/2 - s/4$ and $R_{1\\text{NN}} = 1/2 - s^2/6$: at $s = 1$, these are $1/4$ and $1/3$, below the bound $3/8$.` : `Con $\\eta$ lineal, $R^* = 1/2 - s/4$ y $R_{1\\text{NN}} = 1/2 - s^2/6$: con $s = 1$, $1/4$ y $1/3$, por debajo de la cota $3/8$.`;
+    return en ? `1-NN covers ${Math.round(100 * pos)}% of the distance between $R^*$ and the upper bound. Fixed $k = 3$ and $k = 5$ bring asymptotic error closer to $R^*$.` : `El 1-NN cubre el ${Math.round(100 * pos)} % del recorrido entre $R^*$ y la cota superior. $k = 3$ y $k = 5$ fijos acercan el error asintótico a $R^*$.`;
   })();
 
   return (
@@ -139,27 +140,27 @@ export default function CoverHartBand() {
         setFam('gauss');
         setT(1);
       }}
-      hint="Cambia de familia y mueve su parámetro. La recta inferior es el error de Bayes; la curva superior, la cota de Cover y Hart."
+      hint={en ? "Change the family and move its parameter. The lower line is Bayes error; the upper curve is the Cover–Hart bound." : "Cambia de familia y mueve su parámetro. La recta inferior es el error de Bayes; la curva superior, la cota de Cover y Hart."}
       controls={
         <>
           <Segmented
-            label="Problema"
+            label={en ? "Problem" : "Problema"}
             value={fam}
             onChange={(f) => {
               setFam(f);
               setT(FAM_INFO[f].init);
             }}
-            options={(Object.keys(FAM_INFO) as Fam[]).map((k) => ({ value: k, label: FAM_INFO[k].label }))}
+            options={(Object.keys(FAM_INFO) as Fam[]).map((k) => ({ value: k, label: en && k === 'gauss' ? 'Gaussians' : en && k === 'const' ? '$\\eta$ constant' : en && k === 'linear' ? 'linear $\\eta$' : FAM_INFO[k].label }))}
           />
-          <Slider label={info.param} value={t} min={info.min} max={info.max} step={info.step} onChange={setT} format={info.fmt} />
+          <Slider label={en ? ({ gauss: 'Separation $a$ (means $\\pm a$)', const: 'Value $p$ of $\\eta$', mix: 'Pure noise fraction $q$', linear: 'Slope $s$' } as Record<Fam, string>)[fam] : info.param} value={t} min={info.min} max={info.max} step={info.step} onChange={setT} format={info.fmt} />
         </>
       }
       readouts={
         <>
-          <Readout label="Error de Bayes $R^*$" value={num(R.rs, 4)} color="var(--ink-2)" />
-          <Readout label="1-NN asintótico $\E[2\eta(1-\eta)]$" value={num(R.r1, 4)} color="var(--viz-1)" emphasis />
-          <Readout label="Cota $2R^*(1 - R^*)$" value={num(upper, 4)} color="var(--viz-8)" />
-          <Readout label="3-NN y 5-NN asintóticos" value={`${num(R.r3, 4)} y ${num(R.r5, 4)}`} color="var(--viz-3)" />
+          <Readout label={en ? "Bayes error $R^*$" : "Error de Bayes $R^*$"} value={num(R.rs, 4)} color="var(--ink-2)" />
+          <Readout label={en ? "Asymptotic 1-NN $\\E[2\\eta(1-\\eta)]$" : "1-NN asintótico $\\E[2\\eta(1-\\eta)]$"} value={num(R.r1, 4)} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Bound $2R^*(1 - R^*)$" : "Cota $2R^*(1 - R^*)$"} value={num(upper, 4)} color="var(--viz-8)" />
+          <Readout label={en ? "Asymptotic 3-NN and 5-NN" : "3-NN y 5-NN asintóticos"} value={`${num(R.r3, 4)} ${en ? 'and' : 'y'} ${num(R.r5, 4)}`} color="var(--viz-3)" />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -169,9 +170,9 @@ export default function CoverHartBand() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: side ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem', minWidth: 0 }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error asintótico frente a $R^*$: banda de Cover y Hart" />
+            <RichText text={en ? "Asymptotic error versus $R^*$: Cover–Hart band" : "Error asintótico frente a $R^*$: banda de Cover y Hart"} />
           </div>
-          <Frame width={W1} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 0.5, 5)} yTicks={linearTicks(0, 0.5, 5)} xLabel="error de Bayes R*" yLabel="error" ariaLabel="Banda de Cover y Hart">
+          <Frame width={W1} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(0, 0.5, 5)} yTicks={linearTicks(0, 0.5, 5)} xLabel={en ? "Bayes error R*" : "error de Bayes R*"} yLabel="error" ariaLabel={en ? "Cover–Hart band" : "Banda de Cover y Hart"}>
             <path d={band} fill="var(--viz-8)" opacity={0.1} />
             <line x1={sx(0)} y1={sy(0)} x2={sx(0.5)} y2={sy(0.5)} stroke="var(--ink-2)" strokeWidth={1.6} />
             <path d={Array.from({ length: 101 }, (_, i) => `${i ? 'L' : 'M'}${sx((0.5 * i) / 100)},${sy(2 * ((0.5 * i) / 100) * (1 - (0.5 * i) / 100))}`).join('')} fill="none" stroke="var(--viz-8)" strokeWidth={1.8} />
@@ -190,9 +191,9 @@ export default function CoverHartBand() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Integrandos: $r(x)p(x)$ (Bayes) y $2\eta(1-\eta)p(x)$ (1-NN)" />
+            <RichText text={en ? "Integrands: $r(x)p(x)$ (Bayes) and $2\\eta(1-\\eta)p(x)$ (1-NN)" : "Integrandos: $r(x)p(x)$ (Bayes) y $2\\eta(1-\\eta)p(x)$ (1-NN)"} />
           </div>
-          <Frame width={W2} height={H} m={mg} sx={sx2} sy={sy2} xTicks={linearTicks(xr[0], xr[1], 4)} yTicks={linearTicks(0, ymax, 3)} xLabel="x" ariaLabel="Integrandos del error de Bayes y del 1-NN">
+          <Frame width={W2} height={H} m={mg} sx={sx2} sy={sy2} xTicks={linearTicks(xr[0], xr[1], 4)} yTicks={linearTicks(0, ymax, 3)} xLabel="x" ariaLabel={en ? "Bayes and 1-NN error integrands" : "Integrandos del error de Bayes y del 1-NN"}>
             <path d={area(fNN)} fill="var(--viz-1)" opacity={0.18} />
             <path d={curve(fNN)} fill="none" stroke="var(--viz-1)" strokeWidth={2} />
             <path d={area(fBayes)} fill="var(--ink-2)" opacity={0.18} />
@@ -202,11 +203,11 @@ export default function CoverHartBand() {
       </div>
       <Legend
         items={[
-          { label: 'error de Bayes $R^*$ (recta) y su integrando', color: 'var(--ink-2)', kind: 'line' },
-          { label: 'cota de Cover y Hart', color: 'var(--viz-8)', kind: 'line' },
-          { label: '1-NN asintótico (punto) y su integrando', color: 'var(--viz-1)', kind: 'dot' },
-          { label: 'recorrido de la familia', color: 'var(--viz-1)', kind: 'dash' },
-          { label: '3-NN y 5-NN', color: 'var(--viz-3)', kind: 'dot' },
+          { label: en ? "Bayes error $R^*$ (line) and its integrand" : "error de Bayes $R^*$ (recta) y su integrando", color: 'var(--ink-2)', kind: 'line' },
+          { label: en ? "Cover–Hart bound" : "cota de Cover y Hart", color: 'var(--viz-8)', kind: 'line' },
+          { label: en ? "asymptotic 1-NN (point) and its integrand" : "1-NN asintótico (punto) y su integrando", color: 'var(--viz-1)', kind: 'dot' },
+          { label: en ? "family trajectory" : "recorrido de la familia", color: 'var(--viz-1)', kind: 'dash' },
+          { label: en ? "3-NN and 5-NN" : "3-NN y 5-NN", color: 'var(--viz-3)', kind: 'dot' },
         ]}
       />
     </Widget>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Callout, Legend, LineChart, Plot, PointMark, Readout, Segment, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -49,8 +51,8 @@ function AcfLabels() {
   </g>;
 }
 
-function AcfPlot({ values, color, title }: { values: number[] | null; color: string; title: string }) {
-  if (!values) return <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', minHeight: 160 }}>La ACF no se calcula: hay muy pocas observaciones o varianza muestral nula.</div>;
+function AcfPlot({ values, color, title, locale }: { values: number[] | null; color: string; title: string; locale: Locale }) {
+  if (!values) return <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', minHeight: 160 }}>{locale === 'en' ? 'The ACF cannot be calculated: too few observations or zero sample variance.' : 'La ACF no se calcula: hay muy pocas observaciones o varianza muestral nula.'}</div>;
   return <>
     <Plot x={[-3, LAGS + 1]} y={[-1.32, 1.12]} equal={false} height={190} axes={false} grid="major" margin={{ left: 8, right: 8, top: 8, bottom: 8 }} ariaLabel={title}>
       <AcfLabels />
@@ -60,12 +62,13 @@ function AcfPlot({ values, color, title }: { values: number[] | null; color: str
         <PointMark at={[i + 1, value]} color={color} r={2.8} />
       </g>)}
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Retardo</div>
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{locale === 'en' ? 'Lag' : 'Retardo'}</div>
   </>;
 }
 
 /** Agrupación de volatilidad y dependencia de los cuadrados en un GARCH(1,1). */
-export default function GarchClustering() {
+export default function GarchClustering({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [omega, setOmega] = useState(0.04);
   const [alpha, setAlpha] = useState(0.12);
   const [beta, setBeta] = useState(0.82);
@@ -79,46 +82,46 @@ export default function GarchClustering() {
   const acfSquares = useMemo(() => sampleAcf(path.returns.map((v) => v * v)), [path]);
   const variance = finiteVariance ? omega / (1 - phi) : null;
   const asPoints = (values: number[]): Vec2[] => values.map((v, i) => [i + 1, v]);
-  return <Widget layout="bottom" hint="Ajusta α y β manteniendo las innovaciones; compara la ACF de rendimientos con la de sus cuadrados."
+  return <Widget locale={locale} layout="bottom" hint={tr("Ajusta α y β manteniendo las innovaciones; compara la ACF de rendimientos con la de sus cuadrados.")}
     onReset={() => { setOmega(0.04); setAlpha(0.12); setBeta(0.82); setSeed(INITIAL_SEED); }}
     controls={<>
-      <Slider label="Constante ω" value={omega} min={0.01} max={0.4} step={0.01} onChange={setOmega} />
-      <Slider label="Respuesta al choque α" value={alpha} min={0} max={0.4} step={0.01} onChange={setAlpha} />
-      <Slider label="Persistencia de h: β" value={beta} min={0} max={1} step={0.01} onChange={setBeta} />
-      <Button onClick={() => setSeed((value) => value + 1)}>Nuevas innovaciones</Button>
+      <Slider label={tr("Constante ω")} value={omega} min={0.01} max={0.4} step={0.01} onChange={setOmega} />
+      <Slider label={tr("Respuesta al choque α")} value={alpha} min={0} max={0.4} step={0.01} onChange={setAlpha} />
+      <Slider label={tr("Persistencia de h: β")} value={beta} min={0} max={1} step={0.01} onChange={setBeta} />
+      <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevas innovaciones")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Persistencia α + β" value={num(phi, 2)} />
-      <Readout label="Varianza estacionaria" value={variance === null ? 'Sin valor finito' : num(variance, 3)} />
-      <Readout label="Factor del cuarto momento" value={num(fourthCoefficient, 3)} />
-      <Readout label="Cuarto momento estacionario" value={finiteFourth ? 'Finito' : 'No finito'} />
-      <Readout label="Observaciones mostradas" value={`${path.returns.length} / ${N}`} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Persistencia α + β")} value={num(phi, 2)} />
+      <Readout label={tr("Varianza estacionaria")} value={variance === null ? tr("Sin valor finito") : num(variance, 3)} />
+      <Readout label={tr("Factor del cuarto momento")} value={num(fourthCoefficient, 3)} />
+      <Readout label={tr("Cuarto momento estacionario")} value={finiteFourth ? tr("Finito") : tr("No finito")} />
+      <Readout label={tr("Observaciones mostradas")} value={`${path.returns.length} / ${N}`} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El modelo es εₜ=√hₜ zₜ y hₜ₊₁=ω+αεₜ²+βhₜ, con zₜ normales estándar independientes. La primera varianza se fija en h₀={INITIAL_VARIANCE}; no se descarta ningún periodo de calentamiento. Las curvas muestran una trayectoria, no promedios de muchas réplicas.</p>
-    {path.truncated && <Callout tone="warn">La trayectoria se detuvo antes de {N} observaciones: la siguiente varianza superó {VARIANCE_LIMIT.toExponential(0)}. Las gráficas y ACF usan únicamente la secuencia mostrada, sin rellenar ni ocultar la truncación.</Callout>}
-    {!finiteVariance && <Callout tone="warn">Con α+β≥1 no hay varianza incondicional estacionaria finita. La simulación inicializada sigue teniendo varianza finita en cada instante finito; su trayectoria no es una muestra de ese régimen de segundo momento.</Callout>}
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("El modelo es εₜ=√hₜ zₜ y hₜ₊₁=ω+αεₜ²+βhₜ, con zₜ normales estándar independientes. La primera varianza se fija en h₀=")}{""}{INITIAL_VARIANCE}{""}{tr("; no se descarta ningún periodo de calentamiento. Las curvas muestran una trayectoria, no promedios de muchas réplicas.")}{""}</p>
+    {path.truncated && <Callout tone="warn">{""}{tr("La trayectoria se detuvo antes de")}{" "}{N} {""}{tr("observaciones: la siguiente varianza superó")}{" "}{VARIANCE_LIMIT.toExponential(0)}{""}{tr(". Las gráficas y ACF usan únicamente la secuencia mostrada, sin rellenar ni ocultar la truncación.")}{""}</Callout>}
+    {!finiteVariance && <Callout tone="warn">{""}{tr("Con α+β≥1 no hay varianza incondicional estacionaria finita. La simulación inicializada sigue teniendo varianza finita en cada instante finito; su trayectoria no es una muestra de ese régimen de segundo momento.")}{""}</Callout>}
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 20rem), 1fr))', gap: '1rem' }}>
       <div style={{ minWidth: 0 }}>
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Rendimientos simulados εₜ</p>
-        <LineChart series={[{ name: 'Rendimiento', points: asPoints(path.returns), color: 'var(--viz-1)' }]} x={{ label: 'Tiempo' }} height={210} hover={false} endDots={false} />
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Rendimientos simulados εₜ")}{""}</p>
+        <LineChart series={[{ name: tr("Rendimiento"), points: asPoints(path.returns), color: 'var(--viz-1)' }]} x={{ label: tr("Tiempo") }} height={210} hover={false} endDots={false} />
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Desviación condicional σₜ=√hₜ</p>
-        <LineChart series={[{ name: 'σ condicional', points: asPoints(path.sigma), color: 'var(--viz-2)' }]} x={{ label: 'Tiempo' }} height={210} hover={false} endDots={false} />
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Desviación condicional σₜ=√hₜ")}{""}</p>
+        <LineChart series={[{ name: tr("σ condicional"), points: asPoints(path.sigma), color: 'var(--viz-2)' }]} x={{ label: tr("Tiempo") }} height={210} hover={false} endDots={false} />
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>ACF muestral de εₜ</p>
-        <AcfPlot values={acfReturns} color="var(--viz-1)" title="Autocorrelación muestral de los rendimientos" />
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("ACF muestral de εₜ")}{""}</p>
+        <AcfPlot locale={locale} values={acfReturns} color="var(--viz-1)" title={tr("Autocorrelación muestral de los rendimientos")} />
       </div>
       <div style={{ minWidth: 0 }}>
-        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>ACF muestral de εₜ²</p>
-        <AcfPlot values={acfSquares} color="var(--viz-3)" title="Autocorrelación muestral de los rendimientos cuadrados" />
+        <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("ACF muestral de εₜ²")}{""}</p>
+        <AcfPlot locale={locale} values={acfSquares} color="var(--viz-3)" title={tr("Autocorrelación muestral de los rendimientos cuadrados")} />
       </div>
     </div>
-    <Legend items={[{ label: 'Rendimiento', color: 'var(--viz-1)', kind: 'line' }, { label: 'Volatilidad condicional', color: 'var(--viz-2)', kind: 'line' }, { label: 'ACF de cuadrados', color: 'var(--viz-3)', kind: 'dot' }]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La ACF muestral usa las observaciones disponibles, su media y un denominador común en todos los retardos. Los rendimientos pueden carecer de autocorrelación lineal y tener cuadrados dependientes. No se presentan las bandas iid como si fueran válidas para los cuadrados heterocedásticos; la muestra finita fluctúa.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Si α+β&lt;1, la solución estacionaria tiene E[ε²]=ω/(1−α−β). Su cuarto momento es finito cuando 3α²+2αβ+β²&lt;1 con innovaciones normales. Sin cuarto momento finito, la ACF poblacional usual de ε² no está definida, aunque siempre pueda calcularse una correlación de una muestra no constante.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La estacionariedad estricta es distinta de tener varianza finita: bajo las hipótesis de este modelo requiere E log(αz²+β)&lt;0. Por ejemplo, α+β puede ser igual o mayor que uno y cumplirse esa condición logarítmica. La trayectoria empieza con varianza fijada, así que incluso cuando existe un régimen estacionario su inicio es transitorio.</p>
+    <Legend items={[{ label: tr("Rendimiento"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Volatilidad condicional"), color: 'var(--viz-2)', kind: 'line' }, { label: tr("ACF de cuadrados"), color: 'var(--viz-3)', kind: 'dot' }]} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La ACF muestral usa las observaciones disponibles, su media y un denominador común en todos los retardos. Los rendimientos pueden carecer de autocorrelación lineal y tener cuadrados dependientes. No se presentan las bandas iid como si fueran válidas para los cuadrados heterocedásticos; la muestra finita fluctúa.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Si α+β<1, la solución estacionaria tiene E[ε²]=ω/(1−α−β). Su cuarto momento es finito cuando 3α²+2αβ+β²<1 con innovaciones normales. Sin cuarto momento finito, la ACF poblacional usual de ε² no está definida, aunque siempre pueda calcularse una correlación de una muestra no constante.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La estacionariedad estricta es distinta de tener varianza finita: bajo las hipótesis de este modelo requiere E log(αz²+β)<0. Por ejemplo, α+β puede ser igual o mayor que uno y cumplirse esa condición logarítmica. La trayectoria empieza con varianza fijada, así que incluso cuando existe un régimen estacionario su inicio es transitorio.")}{""}</p>
   </Widget>;
 }

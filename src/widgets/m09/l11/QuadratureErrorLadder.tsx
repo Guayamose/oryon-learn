@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Segment, PointMark, Select, Segmented, Slider, LiveTex, LineChart, Callout, RichText, useNarrow, num } from '@/widgets/kit';
 import { LADDER, LADDER_N, evalRule, ruleWithEvals, type LadderKey, type MethodKey } from './lib';
@@ -18,12 +19,15 @@ const METHODS: { key: MethodKey; label: string; color: string }[] = [
 ];
 const FLOOR = 1e-16;
 
-export default function QuadratureErrorLadder() {
+export default function QuadratureErrorLadder({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const methodLabel = (label: string) => locale === 'en' && label === 'Trapecio' ? 'Trapezoid' : label;
   const narrow = useNarrow();
   const [key, setKey] = useState<LadderKey>('smooth');
   const [show, setShow] = useState<MethodKey>('gauss');
   const [iN, setIN] = useState(LADDER_N.indexOf(9));
   const p = LADDER[key];
+  const note = locale === 'en' ? ({ smooth: 'Entire: trapezoid falls with slope −2 and Simpson with −4; Gauss and Clenshaw–Curtis reach machine precision with fewer than 15 points.', runge: 'Analytic, but with poles at ±i/5 close to the interval: Gauss and Clenshaw–Curtis converge geometrically, more slowly, and at the same rate.', kink: 'With an interior kink, all rules fall to order 2, oscillating depending on where the kink lies between nodes: high order no longer helps.', periodic: 'Periodic and analytic in a strip: trapezoid converges exponentially as (2 − √3)ᴺ and wins.', sqrt: 'The derivative diverges at x = −1: trapezoid and Simpson both fall at order 1.5; Gauss and Clenshaw–Curtis cluster nodes at the ends and achieve order 3.' })[key] : p.note;
   const N = LADDER_N[iN];
   // Los errores cercanos al redondeo difieren en el último bit entre el servidor y el navegador (exp, cos, sumas);
   // la gráfica log-log y la tabla se pintan solo tras montar para no provocar avisos de hidratación.
@@ -68,30 +72,30 @@ export default function QuadratureErrorLadder() {
   }, [p]);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setKey('smooth');
         setShow('gauss');
         setIN(LADDER_N.indexOf(9));
       }}
-      hint="Cambia de integrando y compara pendientes: −2 es el trapecio, −4 Simpson; las curvas que se doblan hacia abajo convergen más deprisa que cualquier potencia."
+      hint={tr("Cambia de integrando y compara pendientes: −2 es el trapecio, −4 Simpson; las curvas que se doblan hacia abajo convergen más deprisa que cualquier potencia.", "Change integrand and compare slopes: −2 is trapezoid, −4 Simpson; curves bending downward converge faster than any power.")}
       controls={
         <>
-          <Select label="Integrando" value={key} options={(Object.keys(LADDER) as LadderKey[]).map((k) => ({ value: k, label: LADDER[k].label }))} onChange={setKey} />
+          <Select label={tr("Integrando", "Integrand")} value={key} options={(Object.keys(LADDER) as LadderKey[]).map((k) => ({ value: k, label: locale === 'en' ? ({ smooth: 'Smooth: eˣ', runge: 'Peak: 1/(1 + 25x²)', kink: 'Kink: |x − x₀|', periodic: 'Periodic: 1/(2 + cos θ)', sqrt: 'Endpoint root: √(1 + x)' })[k] : LADDER[k].label }))} onChange={setKey} />
           <LiveTex tex={p.tex} />
-          <Segmented label="Nodos que se dibujan" value={show} options={METHODS.map((m) => ({ value: m.key, label: m.key === 'gauss' ? 'Gauss' : m.key === 'cc' ? 'C-C' : m.key === 'trap' ? 'Trap.' : 'Simp.' }))} onChange={setShow} />
-          <Slider label="Evaluaciones de f (aprox.)" value={iN} min={0} max={LADDER_N.length - 1} step={1} onChange={(v) => setIN(Math.round(v))} format={(v) => String(LADDER_N[Math.round(v)])} />
+          <Segmented label={tr("Nodos que se dibujan", "Nodes to draw")} value={show} options={METHODS.map((m) => ({ value: m.key, label: m.key === 'gauss' ? 'Gauss' : m.key === 'cc' ? 'C-C' : m.key === 'trap' ? 'Trap.' : 'Simp.' }))} onChange={setShow} />
+          <Slider label={tr("Evaluaciones de f (aprox.)", "f evaluations (approx.)")} value={iN} min={0} max={LADDER_N.length - 1} step={1} onChange={(v) => setIN(Math.round(v))} format={(v) => String(LADDER_N[Math.round(v)])} />
         </>
       }
       readouts={
         <>
           <Callout tone="info">
-            <RichText text={p.note} />
+            <RichText text={note} />
           </Callout>
         </>
       }
     >
-      <Plot x={[p.a === 0 ? -0.05 * p.b : p.a, p.b]} y={[ylo, yhi]} equal={false} height={narrow ? 150 : 170} grid ticks={!narrow} ariaLabel="Integrando con los nodos de la regla elegida">
+      <Plot x={[p.a === 0 ? -0.05 * p.b : p.a, p.b]} y={[ylo, yhi]} equal={false} height={narrow ? 150 : 170} grid ticks={!narrow} ariaLabel={tr("Integrando con los nodos de la regla elegida", "Integrand with nodes of the chosen rule")}>
         <Segment from={[p.a, 0]} to={[p.b, 0]} color="var(--viz-axis)" width={1.25} />
         {nodes.x.map((x, i) => (
           <Segment key={`s${i}`} from={[x, 0]} to={[x, p.f(x)]} color={col} width={1.25} opacity={0.55} />
@@ -103,18 +107,18 @@ export default function QuadratureErrorLadder() {
         <LineChart
           height={narrow ? 250 : 290}
           marker={stats.find((s) => s.key === show)!.evals}
-          series={data.map((m) => ({ name: m.label, points: ready ? m.pts : [], color: m.color }))}
-          x={{ label: 'evaluaciones de f', log: true, domain: [2, 1100] }}
-          y={{ label: 'error relativo', log: true, domain: [FLOOR, 10] }}
+          series={data.map((m) => ({ name: methodLabel(m.label), points: ready ? m.pts : [], color: m.color }))}
+          x={{ label: tr("evaluaciones de f", "f evaluations"), log: true, domain: [2, 1100] }}
+          y={{ label: tr("error relativo", "relative error"), log: true, domain: [FLOOR, 10] }}
         />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) repeat(3, minmax(0, 1fr))', gap: '0.2rem 0.75rem', marginTop: '0.6rem', font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>
         <span />
-        <span title="error relativo con el presupuesto actual">error ahora</span>
-        <span title="orden aparente al duplicar las evaluaciones">orden aparente</span>
-        <span title="evaluaciones para error relativo 1e-10">evals. hasta 10⁻¹⁰</span>
+        <span title={tr("error relativo con el presupuesto actual", "relative error at current budget")}>{tr("error ahora", "error now")}</span>
+        <span title={tr("orden aparente al duplicar las evaluaciones", "apparent order when doubling evaluations")}>{tr("orden aparente", "apparent order")}</span>
+        <span title={tr("evaluaciones para error relativo 1e-10", "evaluations for relative error 1e-10")}>{tr("evals. hasta 10⁻¹⁰", "evals. to 10⁻¹⁰")}</span>
         {stats.map((s) => (
-          <Row key={s.key} s={s} ready={ready} />
+          <Row key={s.key} s={{ ...s, label: methodLabel(s.label) }} ready={ready} />
         ))}
       </div>
     </Widget>

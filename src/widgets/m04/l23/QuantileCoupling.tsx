@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Button, Readout, Callout, RichText, Legend, Player, useStepper } from '@/widgets/kit';
 import { useNarrow, useWidth, rng, Frame, SvgText, linePath, linearTicks, scaleOf, fx, p2, panelTitle, twoCols, cellStyle, TXT } from './lib';
@@ -74,7 +76,8 @@ function uncross(x: number[], y: number[], s0: number[], p: number) {
   return seq;
 }
 
-export default function QuantileCoupling() {
+export default function QuantileCoupling({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [seed, setSeed] = useState(7);
   const [perm, setPerm] = useState(3);
   const [p, setP] = useState<'1' | '2'>('2');
@@ -142,23 +145,23 @@ export default function QuantileCoupling() {
   });
 
   const status = done
-    ? { tone: 'good' as const, text: `Sin cruces: es el emparejamiento ordenado, $x_{(i)} \\leftrightarrow y_{(i)}$. Su coste ${fx(optCost, 3)} es $W_${p}^${p}$ entre las dos muestras.` }
+    ? { tone: 'good' as const, text: en ? `No crossings: this is the ordered matching, $x_{(i)} \\leftrightarrow y_{(i)}$. Its cost ${fx(optCost, 3)} is $W_${p}^${p}$ between the two samples.` : `Sin cruces: es el emparejamiento ordenado, $x_{(i)} \\leftrightarrow y_{(i)}$. Su coste ${fx(optCost, 3)} es $W_${p}^${p}$ entre las dos muestras.` }
     : prev && Math.abs(delta) < 1e-9
-      ? { tone: 'info' as const, text: 'Este intercambio no cambia el coste: con $p = 1$ hay empates y varios planes óptimos, pero deshacer un cruce nunca empeora.' }
+      ? { tone: 'info' as const, text: (en ? "This swap does not change cost: with $p = 1$ ties and multiple optimal plans exist, but removing a crossing never makes things worse." : 'Este intercambio no cambia el coste: con $p = 1$ hay empates y varios planes óptimos, pero deshacer un cruce nunca empeora.') }
       : k === 0
-        ? { tone: 'info' as const, text: `Emparejamiento al azar con ${nCross} cruces. Pulsa reproducir: cada paso intercambia dos parejas cruzadas y deshace al menos un cruce.` }
+        ? { tone: 'info' as const, text: en ? `Random matching with ${nCross} crossings. Press play: each step swaps two crossing pairs and removes at least one crossing.` : `Emparejamiento al azar con ${nCross} cruces. Pulsa reproducir: cada paso intercambia dos parejas cruzadas y deshace al menos un cruce.` }
         : null;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce o avanza paso a paso. Cambia $p$, baraja el emparejamiento o saca muestras nuevas: el final siempre es el emparejamiento ordenado."
+      hint={en ? "Play or advance step by step. Change $p$, shuffle the matching or draw new samples: the result is always the ordered matching." : "Reproduce o avanza paso a paso. Cambia $p$, baraja el emparejamiento o saca muestras nuevas: el final siempre es el emparejamiento ordenado."}
       controls={
         <>
-          <Player stepper={stepper} label={(s) => `paso ${Math.min(s, seq.length - 1)} de ${seq.length - 1}`} />
+          <Player locale={localeOverride} stepper={stepper} label={(s) => `${en ? "step" : "paso"} ${Math.min(s, seq.length - 1)} ${en ? "of" : "de"} ${seq.length - 1}`} />
           <Segmented
-            label="Coste $|x - y|^p$"
+            label={en ? "Cost $|x - y|^p$" : "Coste $|x - y|^p$"}
             value={p}
             options={[
               { value: '1', label: '$p = 1$' },
@@ -175,27 +178,23 @@ export default function QuantileCoupling() {
                 setPerm((v) => v + 1);
                 stepper.reset();
               }}
-            >
-              Barajar emparejamiento
-            </Button>
+            >{en ? "Shuffle matching" : "\n              Barajar emparejamiento\n            "}</Button>
             <Button
               onClick={() => {
                 setSeed((v) => v + 1);
                 stepper.reset();
               }}
-            >
-              Muestras nuevas
-            </Button>
+            >{en ? "New samples" : "\n              Muestras nuevas\n            "}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Cruces que quedan" value={String(nCross)} emphasis={done} />
-          <Readout label={`Coste $\\frac1n\\sum_i |x_i - y_{\\sigma(i)}|^${p}$`} value={fx(costs[k], 3)} emphasis />
-          {prev && <Readout label="Cambio en este paso" value={fx(delta, 3)} color={C_SWAP} />}
-          <Readout label={`Coste ordenado $= W_${p}^${p}$`} value={fx(optCost, 3)} />
-          <Readout label={`$W_${p}$ entre las muestras`} value={fx(optCost ** (1 / pp), 3)} />
+          <Readout label={en ? "Remaining crossings" : "Cruces que quedan"} value={String(nCross)} emphasis={done} />
+          <Readout label={`${en ? "Cost" : "Coste"} $\\frac1n\\sum_i |x_i - y_{\\sigma(i)}|^${p}$`} value={fx(costs[k], 3)} emphasis />
+          {prev && <Readout label={en ? "Change at this step" : "Cambio en este paso"} value={fx(delta, 3)} color={C_SWAP} />}
+          <Readout label={`${en ? "Ordered cost" : "Coste ordenado"} $= W_${p}^${p}$`} value={fx(optCost, 3)} />
+          <Readout label={`$W_${p}$ ${en ? "between the samples" : "entre las muestras"}`} value={fx(optCost ** (1 / pp), 3)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -206,9 +205,9 @@ export default function QuantileCoupling() {
     >
       <div ref={refT} style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text="Emparejamiento $\sigma$ entre las muestras $x$ (arriba) e $y$ (abajo); en magenta, el último intercambio" />
+          <RichText text={en ? "Matching $\\sigma$ between samples $x$ (top) and $y$ (bottom); the last swap is magenta" : "Emparejamiento $\\sigma$ entre las muestras $x$ (arriba) e $y$ (abajo); en magenta, el último intercambio"} />
         </div>
-        <svg width={WT} height={HT} viewBox={`0 0 ${WT} ${HT}`} role="img" aria-label="Dos muestras en la recta unidas por un emparejamiento" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={WT} height={HT} viewBox={`0 0 ${WT} ${HT}`} role="img" aria-label={en ? "Two samples on the line connected by a matching" : "Dos muestras en la recta unidas por un emparejamiento"} style={{ display: 'block', maxWidth: '100%' }}>
           <line x1={sx(-3)} x2={sx(3)} y1={yTop} y2={yTop} stroke="var(--viz-axis)" strokeWidth={1} />
           <line x1={sx(-3)} x2={sx(3)} y1={yBot} y2={yBot} stroke="var(--viz-axis)" strokeWidth={1} />
           {[-3, -2, -1, 0, 1, 2, 3].map((t) => (
@@ -241,9 +240,9 @@ export default function QuantileCoupling() {
       <div style={{ ...twoCols(narrow, 1), marginTop: '0.4rem' }}>
         <div style={cellStyle} ref={refL}>
           <div style={panelTitle}>
-            <RichText text="Coste en cada paso: nunca sube" />
+            <RichText text={en ? "Cost at each step: it never increases" : "Coste en cada paso: nunca sube"} />
           </div>
-          <Frame width={WL} height={HL} m={mL} sx={sxL} sy={syL} xTicks={linearTicks(0, steps, Math.min(6, steps))} yTicks={linearTicks(0, cMax, 4)} xLabel="paso" ariaLabel="Coste del emparejamiento en cada paso">
+          <Frame width={WL} height={HL} m={mL} sx={sxL} sy={syL} xTicks={linearTicks(0, steps, Math.min(6, steps))} yTicks={linearTicks(0, cMax, 4)} xLabel={en ? "step" : "paso"} ariaLabel={en ? "Matching cost at each step" : "Coste del emparejamiento en cada paso"}>
             <path d={`M${sxL(0)},${syL(optCost)}L${sxL(steps)},${syL(optCost)}`} stroke="var(--ink-2)" strokeWidth={1.25} strokeDasharray="5 4" />
             <path d={linePath(costs.map((_, i) => i), costs, sxL, syL)} stroke={C_SWAP} strokeWidth={2} fill="none" />
             {costs.map((c, i) => (
@@ -253,9 +252,9 @@ export default function QuantileCoupling() {
         </div>
         <div style={cellStyle} ref={refR}>
           <div style={panelTitle}>
-            <RichText text={`Funciones cuantil $F^{-1}$, $G^{-1}$: ${p === '1' ? 'el área sombreada es $W_1$' : 'la integral de la diferencia al cuadrado es $W_2^2$'}`} />
+            <RichText text={`${en ? "Quantile functions" : "Funciones cuantil"} $F^{-1}$, $G^{-1}$: ${p === '1' ? (en ? 'the shaded area is $W_1$' : 'el área sombreada es $W_1$') : (en ? 'the integral of the squared difference is $W_2^2$' : 'la integral de la diferencia al cuadrado es $W_2^2$')}`} />
           </div>
-          <Frame width={WR} height={HR} m={mR} sx={sxR} sy={syR} xTicks={linearTicks(0, 1, 4)} yTicks={linearTicks(-3, 3, 3)} xLabel="t" ariaLabel="Funciones cuantil empíricas de las dos muestras">
+          <Frame width={WR} height={HR} m={mR} sx={sxR} sy={syR} xTicks={linearTicks(0, 1, 4)} yTicks={linearTicks(-3, 3, 3)} xLabel="t" ariaLabel={en ? "Empirical quantile functions of the two samples" : "Funciones cuantil empíricas de las dos muestras"}>
             {area}
             <path d={linePath(stepXs, qx, sxR, syR)} stroke={C_X} strokeWidth={2} fill="none" />
             <path d={linePath(stepXs, qy, sxR, syR)} stroke={C_Y} strokeWidth={2} fill="none" />
@@ -265,10 +264,10 @@ export default function QuantileCoupling() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'muestra $x \\sim P$ y su cuantil $F^{-1}$', color: C_X, kind: 'dot' },
-            { label: 'muestra $y \\sim Q$ y su cuantil $G^{-1}$', color: C_Y, kind: 'dot' },
-            { label: 'intercambio que deshace un cruce', color: C_SWAP, kind: 'line' },
-            { label: 'coste del emparejamiento ordenado', color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? "sample $x \\sim P$ and its quantile $F^{-1}$" : 'muestra $x \\sim P$ y su cuantil $F^{-1}$'), color: C_X, kind: 'dot' },
+            { label: (en ? "sample $y \\sim Q$ and its quantile $G^{-1}$" : 'muestra $y \\sim Q$ y su cuantil $G^{-1}$'), color: C_Y, kind: 'dot' },
+            { label: (en ? "swap removing a crossing" : 'intercambio que deshace un cruce'), color: C_SWAP, kind: 'line' },
+            { label: (en ? "ordered-matching cost" : 'coste del emparejamiento ordenado'), color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

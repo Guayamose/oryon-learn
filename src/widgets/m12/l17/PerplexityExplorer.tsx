@@ -45,7 +45,8 @@ const rel = (a: number[]) => a.map((v) => v / mean(a));
 const DATA_RAD = rel(S0.rad);
 const DATA_DIST = rel(pairD(S0));
 
-export default function PerplexityExplorer() {
+export default function PerplexityExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [perp, setPerp] = useState(30);
   const [applied, setApplied] = useState(30);
@@ -125,22 +126,22 @@ export default function PerplexityExplorer() {
         setApplied(30);
         setSeed(5);
       }}
-      hint="Cambia la perplejidad y compara tamaños y distancias. El resultado se recalcula en tu navegador (500 iteraciones). Prueba otra semilla para ver qué parte de la figura depende del azar."
+      hint={en ? "Change perplexity and compare sizes and distances. The result recomputes in your browser (500 iterations). Try another seed to see which features depend on randomness." : "Cambia la perplejidad y compara tamaños y distancias. El resultado se recalcula en tu navegador (500 iteraciones). Prueba otra semilla para ver qué parte de la figura depende del azar."}
       controls={
         <>
-          <Slider label="Perplejidad" value={perp} min={2} max={100} step={1} onChange={setPerp} format={(v) => String(v)} />
-          <Button onClick={() => setSeed((s) => (s % 9) + 1)}>Otra semilla (ahora {seed})</Button>
+          <Slider label={en ? "Perplexity" : "Perplejidad"} value={perp} min={2} max={100} step={1} onChange={setPerp} format={(v) => String(v)} />
+          <Button onClick={() => setSeed((s) => (s % 9) + 1)}>{en ? "Another seed (now" : "Otra semilla (ahora"} {seed})</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Iteración" value={`${iter} / ${ITERS}`} />
-          <Readout label="Coste $\mathrm{KL}(P\,\|\,Q)$" value={final ? num(final.kl, 3) : '...'} emphasis />
+          <Readout label={en ? "Iteration" : "Iteración"} value={`${iter} / ${ITERS}`} />
+          <Readout label={en ? "Cost $\\mathrm{KL}(P\\,\\|\\,Q)$" : "Coste $\\mathrm{KL}(P\\,\\|\\,Q)$"} value={final ? num(final.kl, 3) : '...'} emphasis />
           <table style={{ borderCollapse: 'collapse', fontSize: '0.8rem', width: '100%', opacity: dim }}>
             <thead>
               <tr>
-                <th style={{ ...head, textAlign: 'left' }}>Relativo a la media</th>
-                <th style={head}>datos</th>
+                <th style={{ ...head, textAlign: 'left' }}>{en ? "Relative to mean" : "Relativo a la media"}</th>
+                <th style={head}>{en ? "data" : "datos"}</th>
                 <th style={head}>t-SNE</th>
               </tr>
             </thead>
@@ -149,7 +150,7 @@ export default function PerplexityExplorer() {
                 <tr key={nm}>
                   <td style={{ ...cell, textAlign: 'left' }}>
                     <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: GROUP_COLORS[g], marginRight: 6 }} />
-                    radio de {nm}
+                    {en ? "radius of" : "radio de"} {nm}
                   </td>
                   <td style={cell}>{f2(DATA_RAD[g])}</td>
                   <td style={cell}>{eRad ? f2(eRad[g]) : '...'}</td>
@@ -157,7 +158,7 @@ export default function PerplexityExplorer() {
               ))}
               {pairs.map((pr, k) => (
                 <tr key={pr}>
-                  <td style={{ ...cell, textAlign: 'left' }}>distancia {pr}</td>
+                  <td style={{ ...cell, textAlign: 'left' }}>{en ? "distance" : "distancia"} {pr}</td>
                   <td style={cell}>{f2(DATA_DIST[k])}</td>
                   <td style={cell}>{eDist ? f2(eDist[k]) : '...'}</td>
                 </tr>
@@ -170,15 +171,15 @@ export default function PerplexityExplorer() {
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: stacked ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12 }}>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Datos (plano original)" />
-          <EmbeddingPlot Y={dataY} n={N} w={pw} h={ph} colors={COLORS} r={2.4} dom={dataDom} ariaLabel="Datos originales: tres grupos gaussianos" />
+          <PanelTitle text={en ? "Data (original plane)" : "Datos (plano original)"} />
+          <EmbeddingPlot Y={dataY} n={N} w={pw} h={ph} colors={COLORS} r={2.4} dom={dataDom} ariaLabel={en ? "Original data: three Gaussian groups" : "Datos originales: tres grupos gaussianos"} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text={`t-SNE con perplejidad ${applied}${live ? ' (calculando)' : ''}`} />
-          <EmbeddingPlot Y={Y} n={N} w={pw} h={ph} colors={COLORS} r={2.4} dom={embDom} ariaLabel="Incrustación de t-SNE" style={{ opacity: dim }} />
+          <PanelTitle text={`${en ? "t-SNE with perplexity" : "t-SNE con perplejidad"} ${applied}${live ? (en ? " (computing)" : " (calculando)") : ""}`} />
+          <EmbeddingPlot Y={Y} n={N} w={pw} h={ph} colors={COLORS} r={2.4} dom={embDom} ariaLabel={en ? "t-SNE embedding" : "Incrustación de t-SNE"} style={{ opacity: dim }} />
         </div>
       </div>
-      <Legend items={DATA.names.map((nm, g) => ({ label: nm, color: GROUP_COLORS[g], kind: 'dot' as const }))} />
+      <Legend items={DATA.names.map((nm, g) => ({ label: en ? nm.replace("difuso", "diffuse").replace("denso", "dense").replace("medio", "medium") : nm, color: GROUP_COLORS[g], kind: 'dot' as const }))} />
     </Widget>
   );
 }

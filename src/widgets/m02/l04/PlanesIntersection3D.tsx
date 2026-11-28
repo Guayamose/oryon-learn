@@ -102,7 +102,7 @@ function SolutionPoint({ p, color, ink }: { p: Vec3; color: string; ink: string 
 }
 
 /** Forma escalonada reducida de [A | b] con pivotes, variables libres y fila contradictoria marcados. */
-function RrefView({ R, pivots, free, fontSize }: { R: Mat; pivots: number[]; free: number[]; fontSize: number }) {
+function RrefView({ R, pivots, free, fontSize, locale }: { R: Mat; pivots: number[]; free: number[]; fontSize: number; locale: 'es' | 'en' }) {
   const cols = R[0].length;
   const pivRow = new Map(pivots.map((c, r) => [c, r]));
   const head: CSSProperties = { fontSize: 11, color: 'var(--ink-3)', textAlign: 'right', padding: '0 0.55ch', fontFamily: 'var(--font-sans)' };
@@ -131,7 +131,7 @@ function RrefView({ R, pivots, free, fontSize }: { R: Mat; pivots: number[]; fre
       {Array.from({ length: cols }, (_, j) => (
         <span key={`h${j}`} style={{ ...head, marginLeft: j === cols - 1 ? 6 : 0 }}>
           {j === cols - 1 ? <Tex>{'b'}</Tex> : <Tex>{`x_${j + 1}`}</Tex>}
-          {free.includes(j) && <span style={{ display: 'block', fontSize: 10, fontStyle: 'italic' }}>libre</span>}
+          {free.includes(j) && <span style={{ display: 'block', fontSize: 10, fontStyle: 'italic' }}>{locale === 'en' ? 'free' : 'libre'}</span>}
         </span>
       ))}
       <span />
@@ -171,7 +171,8 @@ function RrefView({ R, pivots, free, fontSize }: { R: Mat; pivots: number[]; fre
  * Tres planos de un sistema 3×3 en el espacio: punto único, recta común, prisma o planos paralelos,
  * con la forma escalonada reducida de [A | b] en vivo.
  */
-export default function PlanesIntersection3D() {
+export default function PlanesIntersection3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [M, setM] = useState<Mat>(PRESETS.unica.M);
   const [showLines, setShowLines] = useState(true);
   const [along, setAlong] = useState(false);
@@ -237,6 +238,20 @@ export default function PlanesIntersection3D() {
     message = `**Sin solución**: la fila ${(an.pivots.indexOf(3) + 1) || ''} de la forma escalonada es $[\\,0\\ \\ 0\\ \\ 0 \\mid 1\\,]$, es decir, $0 = 1$. $\\mat{A}$ tiene ${an.rankA} pivotes y $[\\mat{A} \\mid \\vb{b}]$ tiene ${an.rankAug}.`;
   }
 
+
+  if (en) {
+    if (an.kind === 'unique' && an.xp)
+      message = `**Unique solution**: $\\vb{x} = ${tupleTex(an.xp)}$${outside ? ', outside the drawn box' : ''}. Three pivots: no free variables.`;
+    else if (an.kind === 'line' && an.xp)
+      message = `**Infinitely many solutions, a line**: $\\vb{x} = ${tupleTex(an.xp)} + t\\,${tupleTex(an.special[0])}$, with free $t = x_${an.free[0] + 1}$.`;
+    else if (an.kind === 'plane' && an.xp)
+      message = `**Infinitely many solutions, a plane**: $\\vb{x} = ${tupleTex(an.xp)} + s\\,${tupleTex(an.special[0])} + t\\,${tupleTex(an.special[1])}$, with two free variables.`;
+    else if (an.kind === 'space')
+      message = '**All of $\\R^3$**: the three equations are $0 = 0$.';
+    else
+      message = `**No solution**: row ${(an.pivots.indexOf(3) + 1) || ''} of the reduced form is $[\\,0\\ \\ 0\\ \\ 0 \\mid 1\\,]$, that is, $0 = 1$. $\\mat{A}$ has ${an.rankA} pivots and $[\\mat{A} \\mid \\vb{b}]$ has ${an.rankAug}.`;
+  }
+
   // dirección común de los tres planos cuando las normales son coplanarias (A de rango 2): mirar a lo largo de ella
   // convierte el prisma en un triángulo y el haz en tres rectas concurrentes
   const common: Vec3 | null = useMemo(() => {
@@ -259,7 +274,8 @@ export default function PlanesIntersection3D() {
 
   return (
     <Widget
-      hint="Gira la escena arrastrando (Ctrl + rueda para acercar). Mueve $a_{33}$ hacia 1 con $b_3 = 1$ y con $b_3 = 2$."
+      locale={locale}
+      hint={en ? "Drag to rotate the scene (Ctrl + wheel zooms). Move $a_{33}$ toward 1 with $b_3 = 1$ and with $b_3 = 2$." : "Gira la escena arrastrando (Ctrl + rueda para acercar). Mueve $a_{33}$ hacia 1 con $b_3 = 1$ y con $b_3 = 2$."}
       onReset={() => {
         setM(PRESETS.unica.M);
         setShowLines(true);
@@ -268,17 +284,17 @@ export default function PlanesIntersection3D() {
       controls={
         <>
           <Select
-            label="Configuración"
+            label={en ? "Configuration" : "Configuración"}
             value={presetId}
             onChange={(id) => id !== 'custom' && setM(PRESETS[id as PresetId].M)}
-            options={[...(Object.keys(PRESETS) as PresetId[]).map((id) => ({ value: id, label: PRESETS[id].label })), ...(presetId === 'custom' ? [{ value: 'custom', label: 'Personalizada' }] : [])]}
+            options={[...(Object.keys(PRESETS) as PresetId[]).map((id) => ({ value: id, label: en ? ({ unica: 'Unique point', recta: 'Common line (pencil of planes)', prisma: 'Prism (no solution)', paralelos: 'Two parallel planes', plano: 'Three coincident planes' } as Record<string, string>)[id] : PRESETS[id].label })), ...(presetId === 'custom' ? [{ value: 'custom', label: (en ? "Custom" : "Personalizada") }] : [])]}
           />
           <Slider label="$a_{33}$" value={M[2][2]} min={-3} max={3} step={0.05} onChange={(v) => setEntry(2, 2, v)} color={planeCss[2]} format={(v) => fmtSig(v, 3)} />
           <Slider label="$b_3$" value={M[2][3]} min={-4} max={4} step={0.05} onChange={(v) => setEntry(2, 3, v)} color={planeCss[2]} format={(v) => fmtSig(v, 3)} />
-          <Toggle label="Rectas de corte dos a dos" checked={showLines} onChange={setShowLines} />
+          <Toggle label={en ? "Pairwise intersection lines" : "Rectas de corte dos a dos"} checked={showLines} onChange={setShowLines} />
           <div>
-            <Button onClick={() => setAlong((a) => !a)} disabled={!common} title={common ? undefined : 'Solo cuando las tres normales son coplanarias (A con 2 pivotes)'}>
-              {alongActive ? 'Vista inicial' : 'Mirar en la dirección común'}
+            <Button onClick={() => setAlong((a) => !a)} disabled={!common} title={common ? undefined : (en ? "Only when all three normals are coplanar (A has 2 pivots)" : "Solo cuando las tres normales son coplanarias (A con 2 pivotes)")}>
+              {alongActive ? (en ? "Initial view" : "Vista inicial") : (en ? "Look along the common direction" : "Mirar en la dirección común")}
             </Button>
           </div>
         </>
@@ -286,9 +302,9 @@ export default function PlanesIntersection3D() {
       readouts={
         <>
           <Readout label="$\det\mat{A}$" value={Math.abs(det) < 1e-12 ? '0' : fmtSig(det, 3)} />
-          <Readout label="Pivotes de $\mat{A}$" value={String(an.rankA)} />
-          <Readout label="Pivotes de $[\mat{A} \mid \vb{b}]$" value={String(an.rankAug)} />
-          <Readout label="Variables libres" value={an.kind === 'none' ? 'sin solución' :an.free.length ? an.free.map((j) => `x${'₁₂₃'[j]}`).join(', ') : 'ninguna'} emphasis />
+          <Readout label={en ? "Pivots of $\\mat{A}$" : "Pivotes de $\\mat{A}$"} value={String(an.rankA)} />
+          <Readout label={en ? "Pivots of $[\\mat{A} \\mid \\vb{b}]$" : "Pivotes de $[\\mat{A} \\mid \\vb{b}]$"} value={String(an.rankAug)} />
+          <Readout label={en ? "Free variables" : "Variables libres"} value={an.kind === 'none' ? (en ? "no solution" : "sin solución") :an.free.length ? an.free.map((j) => `x${'₁₂₃'[j]}`).join(', ') : (en ? "none" : "ninguna")} emphasis />
         </>
       }
     >
@@ -296,11 +312,11 @@ export default function PlanesIntersection3D() {
         <Legend
           items={[
             ...M.map((r, i) => ({ label: `$${eqTex(r)}$`, color: planeCss[i], kind: 'area' as const })),
-            { label: an.kind === 'unique' ? 'solución' : 'soluciones', color: 'var(--viz-5)', kind: 'line' as const },
-            ...(showLines ? [{ label: 'cortes dos a dos', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+            { label: an.kind === 'unique' ? (en ? "solution" : "solución") : (en ? "solutions" : "soluciones"), color: 'var(--viz-5)', kind: 'line' as const },
+            ...(showLines ? [{ label: (en ? "pairwise intersections" : "cortes dos a dos"), color: 'var(--ink-3)', kind: 'dash' as const }] : []),
           ]}
         />
-        <Scene3D height={narrow ? 330 : 380} extent={BOX} camera={camera} axisLabels={false} ariaLabel="Los tres planos del sistema y su intersección">
+        <Scene3D height={narrow ? 330 : 380} extent={BOX} camera={camera} axisLabels={false} ariaLabel={en ? "The system's three planes and their intersection" : "Los tres planos del sistema y su intersección"}>
           <WheelZoomWithModifier />
           <Label3D at={[BOX + 1, 0, 0]} tex="x_1" color={t.ink2} />
           <Label3D at={[0, BOX + 1, 0]} tex="x_2" color={t.ink2} />
@@ -327,7 +343,7 @@ export default function PlanesIntersection3D() {
             <div style={{ fontSize: 13 }}>
               <RichText text="$\operatorname{rref}([\mat{A} \mid \vb{b}])$" />
             </div>
-            <RrefView R={an.R} pivots={an.pivots} free={an.kind === 'none' ? [] : an.free} fontSize={fs} />
+            <RrefView locale={locale} R={an.R} pivots={an.pivots} free={an.kind === 'none' ? [] : an.free} fontSize={fs} />
           </div>
         </div>
         <Callout tone={tone}>

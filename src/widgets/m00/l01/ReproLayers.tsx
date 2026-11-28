@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Readout, Callout, RichText } from '@/widgets/kit';
 import { soft } from './lib';
@@ -115,6 +116,86 @@ const LAYERS: LayerDef[] = [
   },
 ];
 
+const EN_LAYERS: Record<string, Pick<LayerDef, 'name' | 'example' | 'why'>> = {
+  "code": {
+    "name": "Project code",
+    "example": "src/, scripts, configuration",
+    "why": "A Git commit identifies every byte of your code. An image can bundle the code for a specific commit."
+  },
+  "direct": {
+    "name": "Direct dependencies",
+    "example": "numpy, torch, pandas",
+    "why": "An unversioned requirements.txt lists the packages your project requests. pip freeze lists those packages alongside their transitive dependencies."
+  },
+  "versions": {
+    "name": "Versions across the dependency graph",
+    "example": "numpy==2.5.4 and its dependencies",
+    "why": "Pin exact versions of direct and transitive dependencies. pip freeze does this for the current platform. uv.lock can do it across platforms with markers such as sys_platform."
+  },
+  "hashes": {
+    "name": "Exact artifacts",
+    "example": "which .whl file, with its SHA-256",
+    "why": "A release can have several wheels for different platforms and Python versions. uv.lock stores artifact URLs and SHA-256 values and uv rejects a mismatch. pip freeze records package versions."
+  },
+  "python": {
+    "name": "Python interpreter",
+    "example": "CPython 3.12.13",
+    "why": "uv.lock records requires-python and .python-version pins the minor version 3.12. The exact patch depends on what uv finds or downloads. A container image pins the complete version."
+  },
+  "native": {
+    "name": "Native libraries inside wheels",
+    "example": "NumPy OpenBLAS, PyTorch cuBLAS and cuDNN",
+    "why": "Pinning the wheel also pins the native libraries it contains. With pip freeze, the same version often brings the same binary, with no artifact hash to check."
+  },
+  "system": {
+    "name": "System libraries",
+    "example": "glibc, libstdc++, MSVC runtime",
+    "why": "Wheels can depend on libraries from the host environment. An image pins those libraries, and an environment report can record the relevant ones."
+  },
+  "driver": {
+    "name": "NVIDIA driver",
+    "example": "596.49, CUDA 13.2",
+    "why": "The system supplies the NVIDIA driver, including for containers that use the GPU. An environment report can record which driver was used."
+  },
+  "os": {
+    "name": "Operating system",
+    "example": "Windows 11, Linux kernel",
+    "why": "A container image pins user space. The kernel comes from the host. A Windows venv works within the original host system."
+  },
+  "hw": {
+    "name": "Hardware",
+    "example": "RTX 4060 (8.9), CPU with AVX2",
+    "why": "The GPU, CPU, and instruction sets determine which kernels run and the order in which numbers are summed. Recording them helps explain differences."
+  }
+};
+const EN_TOOLS: Record<Tool, { label: string; short: string }> = {
+  "git": {
+    "label": "Git commit",
+    "short": "git"
+  },
+  "req": {
+    "label": "unversioned requirements.txt",
+    "short": "req"
+  },
+  "freeze": {
+    "label": "pip freeze",
+    "short": "freeze"
+  },
+  "lock": {
+    "label": "uv.lock + .python-version",
+    "short": "uv.lock"
+  },
+  "image": {
+    "label": "container image by digest",
+    "short": "image"
+  },
+  "report": {
+    "label": "environment report",
+    "short": "report"
+  }
+};
+const EN_CELL_LABEL: Record<Cell, string> = {"fix":"pinned","part":"partly pinned","rec":"recorded only","free":"unpinned"};
+
 const RANK: Record<Cell, number> = { fix: 3, part: 2, rec: 1, free: 0 };
 const CELL_LABEL: Record<Cell, string> = { fix: 'fijada', part: 'fijada a medias', rec: 'solo registrada', free: 'libre' };
 const CELL_COLOR: Record<Cell, string> = {
@@ -134,7 +215,8 @@ function combine(layer: LayerDef, active: Set<Tool>): { cell: Cell; by: Tool[] }
   return { cell: best, by };
 }
 
-export default function ReproLayers() {
+export default function ReproLayers({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [active, setActive] = useState<Set<Tool>>(new Set(['git', 'lock']));
   const [selected, setSelected] = useState('driver');
 
@@ -146,11 +228,14 @@ export default function ReproLayers() {
       return n;
     });
 
-  const states = LAYERS.map((l) => combine(l, active));
+  const layers = en ? LAYERS.map(layer => ({ ...layer, ...EN_LAYERS[layer.id] })) : LAYERS;
+  const availableTools = en ? TOOLS.map(tool => ({ ...tool, ...EN_TOOLS[tool.id] })) : TOOLS;
+  const stateLabels = en ? EN_CELL_LABEL : CELL_LABEL;
+  const states = layers.map((l) => combine(l, active));
   const count = (c: Cell) => states.filter((s) => s.cell === c).length;
-  const free = LAYERS.filter((_, i) => states[i].cell === 'free').map((l) => (l.id === 'driver' ? 'driver NVIDIA' : l.name.charAt(0).toLowerCase() + l.name.slice(1)));
-  const sel = LAYERS.find((l) => l.id === selected)!;
-  const toolShort = (t: Tool) => TOOLS.find((x) => x.id === t)!.short;
+  const free = layers.filter((_, i) => states[i].cell === 'free').map((l) => (l.id === 'driver' ? (en ? 'NVIDIA driver' : 'driver NVIDIA') : l.name.charAt(0).toLowerCase() + l.name.slice(1)));
+  const sel = layers.find((l) => l.id === selected)!;
+  const toolShort = (t: Tool) => availableTools.find((x) => x.id === t)!.short;
 
   return (
     <Widget
@@ -158,19 +243,19 @@ export default function ReproLayers() {
         setActive(new Set(['git', 'lock']));
         setSelected('driver');
       }}
-      hint="Activa herramientas y mira qué capas quedan fijadas. Pulsa una capa para ver por qué."
+      hint={en ? "Toggle tools to see which layers they pin. Select a layer for details." : "Activa herramientas y mira qué capas quedan fijadas. Pulsa una capa para ver por qué."}
       readouts={
         <>
-          <Readout label="Capas fijadas" value={`${count('fix')} de ${LAYERS.length}`} color={CELL_COLOR.fix} />
-          <Readout label="A medias" value={String(count('part'))} color={CELL_COLOR.part} />
-          <Readout label="Solo registradas" value={String(count('rec'))} color={CELL_COLOR.rec} />
-          <Readout label="Libres" value={String(count('free'))} color={CELL_COLOR.free} emphasis={count('free') > 0} />
+          <Readout label={en ? "Pinned layers" : "Capas fijadas"} value={(en ? `${count('fix')} of ${LAYERS.length}` : `${count('fix')} de ${LAYERS.length}`)} color={CELL_COLOR.fix} />
+          <Readout label={en ? "Partly pinned" : "A medias"} value={String(count('part'))} color={CELL_COLOR.part} />
+          <Readout label={en ? "Recorded only" : "Solo registradas"} value={String(count('rec'))} color={CELL_COLOR.rec} />
+          <Readout label={en ? "Unpinned" : "Libres"} value={String(count('free'))} color={CELL_COLOR.free} emphasis={count('free') > 0} />
           <Callout tone={count('free') === 0 ? 'good' : 'warn'}>
             <RichText
               text={
                 count('free') === 0
-                  ? 'Todo está fijado o, al menos, registrado. Ni así hay garantía de resultados bit a bit idénticos: driver y hardware siguen pudiendo cambiar, y la GPU tiene sus propias fuentes de no determinismo.'
-                  : `Siguen libres: ${free.join(', ')}. Si cambian, el experimento puede cambiar sin que nada lo delate.`
+                  ? (en ? "Every layer is pinned or recorded. Driver and hardware changes, as well as nondeterministic GPU operations, can still affect bitwise reproducibility." : "Todo está fijado o, al menos, registrado. Ni así hay garantía de resultados bit a bit idénticos: driver y hardware siguen pudiendo cambiar, y la GPU tiene sus propias fuentes de no determinismo.")
+                  : (en ? `Unpinned layers: ${free.join(', ')}. Changes to these layers can change the experiment without leaving a record.` : `Siguen libres: ${free.join(', ')}. Si cambian, el experimento puede cambiar sin que nada lo delate.`)
               }
             />
           </Callout>
@@ -179,8 +264,8 @@ export default function ReproLayers() {
     >
       <div style={{ display: 'grid', gap: '0.6rem', minWidth: 0 }}>
         {/* herramientas */}
-        <div role="group" aria-label="Herramientas" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-          {TOOLS.map((t) => {
+        <div role="group" aria-label={en ? "Tools" : "Herramientas"} style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+          {availableTools.map((t) => {
             const on = active.has(t.id);
             return (
               <button
@@ -208,7 +293,7 @@ export default function ReproLayers() {
         {/* capas */}
         <style>{ROW_CSS}</style>
         <div className="rl-rows">
-          {LAYERS.map((l, i) => {
+          {layers.map((l, i) => {
             const s = states[i];
             const c = CELL_COLOR[s.cell];
             const isSel = selected === l.id;
@@ -240,7 +325,7 @@ export default function ReproLayers() {
                 </span>
                 <span className="rl-ex-out" style={{ font: '500 0.72rem var(--font-sans)', color: 'var(--ink-3)', minWidth: 0 }}>{l.example}</span>
                 <span style={{ display: 'grid', justifyItems: 'end', gap: 1 }}>
-                  <span style={{ font: '700 0.7rem var(--font-sans)', color: 'var(--ink)', whiteSpace: 'nowrap' }}>{CELL_LABEL[s.cell]}</span>
+                  <span style={{ font: '700 0.7rem var(--font-sans)', color: 'var(--ink)', whiteSpace: 'nowrap' }}>{stateLabels[s.cell]}</span>
                   {s.by.length > 0 && <span style={{ font: '500 0.66rem var(--font-mono)', color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>{s.by.map(toolShort).join(' + ')}</span>}
                 </span>
               </button>
@@ -253,12 +338,12 @@ export default function ReproLayers() {
           <div style={{ font: '650 0.78rem var(--font-sans)', color: 'var(--ink)', marginBottom: '0.2rem' }}>{sel.name}</div>
           <div style={{ font: '450 0.76rem/1.5 var(--font-sans)', color: 'var(--ink-2)' }}>{sel.why}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 0.5rem', marginTop: '0.4rem' }}>
-            {TOOLS.map((t) => {
+            {availableTools.map((t) => {
               const cell = sel.cells[t.id] ?? 'free';
               return (
                 <span key={t.id} style={{ font: '500 0.68rem var(--font-sans)', color: active.has(t.id) ? 'var(--ink)' : 'var(--ink-3)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 8, background: CELL_COLOR[cell], opacity: active.has(t.id) ? 1 : 0.45 }} />
-                  {t.short}: {CELL_LABEL[cell]}
+                  {t.short}: {stateLabels[cell]}
                 </span>
               );
             })}

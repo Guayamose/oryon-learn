@@ -15,7 +15,9 @@ type Set = 'eu' | 'world';
 type Metric = 'gc' | 'chord';
 const C0 = 0.01;
 
-export default function MapFromDistances() {
+export default function MapFromDistances({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const cityName = (name: string) => en ? ({ Lisboa: 'Lisbon', París: 'Paris', Londres: 'London', Dublín: 'Dublin', Ámsterdam: 'Amsterdam', Berlín: 'Berlin', Roma: 'Rome', Viena: 'Vienna', Varsovia: 'Warsaw', Estocolmo: 'Stockholm', Atenas: 'Athens', 'Nueva York': 'New York', Tokio: 'Tokyo', Sídney: 'Sydney', 'El Cabo': 'Cape Town', Moscú: 'Moscow', Bombay: 'Mumbai', 'Los Ángeles': 'Los Angeles', 'Ciudad de México': 'Mexico City', 'El Cairo': 'Cairo', Pekín: 'Beijing' } as Record<string, string>)[name] ?? name : name;
   const [set, setSet] = useState<Set>('eu');
   const [metric, setMetric] = useState<Metric>('gc');
   const [noise, setNoise] = useState(0);
@@ -76,7 +78,9 @@ export default function MapFromDistances() {
         ? `Hay autovalores negativos que suman un ${pct(m.negMass, 1)} de la masa espectral: las distancias no son exactamente euclídeas y el mapa es una aproximación.`
         : `Los autovalores negativos suman un ${pct(m.negMass, 0)} de la masa espectral: estas distancias no son de ningún conjunto de puntos del espacio euclídeo, y el MDS clásico no tiene un mapa fiel que dar.`;
 
-  const cityOpts = cs.map((c, i) => ({ value: String(i), label: c.name }));
+  const msgEn = m.negMass < 1e-9 ? (m.expl > 0.995 ? 'There are no negative eigenvalues apart from rounding: distances are Euclidean, and the first two axes capture almost all mass, so the flat map is nearly exact.' : 'There are no negative eigenvalues apart from rounding: distances are Euclidean but correspond to 3D points. The two map axes capture only ' + pct(m.expl, 0) + ' of the mass and the third is lost.') : m.negMass < 0.003 ? 'Tiny negative eigenvalues (' + pct(m.negMass, 2) + ' of mass): at this scale Earth’s surface is nearly flat and its distances nearly Euclidean.' : m.negMass < 0.05 ? 'Negative eigenvalues sum to ' + pct(m.negMass, 1) + ' of spectral mass: distances are not exactly Euclidean and the map is approximate.' : 'Negative eigenvalues sum to ' + pct(m.negMass, 0) + ' of spectral mass: these distances cannot come from any Euclidean point set, so classical MDS cannot give a faithful map.';
+
+  const cityOpts = cs.map((c, i) => ({ value: String(i), label: cityName(c.name) }));
 
   return (
     <Widget
@@ -88,11 +92,11 @@ export default function MapFromDistances() {
         setA(0);
         setB(6);
       }}
-      hint="Cambia la tabla de distancias (círculo máximo o cuerda, Europa o el mundo, ruido) y mira qué mapa devuelve el MDS clásico y qué autovalores negativos aparecen en $\mat{B}$."
+      hint={en ? "Change the distance table (great-circle or chord, Europe or world, noise) and observe the map returned by classical MDS and negative eigenvalues in $\\mat{B}$." : "Cambia la tabla de distancias (círculo máximo o cuerda, Europa o el mundo, ruido) y mira qué mapa devuelve el MDS clásico y qué autovalores negativos aparecen en $\\mat{B}$."}
       controls={
         <>
           <Segmented
-            label="Ciudades"
+            label={en ? "Cityes" : "Ciudades"}
             value={set}
             onChange={(v: Set) => {
               setSet(v);
@@ -100,32 +104,32 @@ export default function MapFromDistances() {
             }}
             options={[
               { value: 'eu', label: 'Europa' },
-              { value: 'world', label: 'Mundo' },
+              { value: 'world', label: (en ? 'World' : 'Mundo') },
             ]}
           />
           <Segmented
-            label="Distancia"
+            label={en ? "Distance" : "Distancia"}
             value={metric}
             onChange={setMetric}
             options={[
-              { value: 'gc', label: 'Círculo máximo' },
-              { value: 'chord', label: 'Cuerda 3D' },
+              { value: 'gc', label: (en ? 'Great circle' : 'Círculo máximo') },
+              { value: 'chord', label: (en ? '3D chord' : 'Cuerda 3D') },
             ]}
           />
-          <Slider label="Ruido relativo $\sigma$ en cada distancia" value={noise} min={0} max={0.3} step={0.01} onChange={setNoise} format={(v) => pct(v, 0)} color="var(--viz-8)" />
-          <Toggle label="Superponer el mapa plano de referencia (Europa)" checked={showTrue && set === 'eu'} disabled={set !== 'eu'} onChange={setShowTrue} />
-          <Select label="Ciudad A" value={String(sa)} onChange={(v: string) => setA(Number(v))} options={cityOpts} />
-          <Select label="Ciudad B" value={String(sb)} onChange={(v: string) => setB(Number(v))} options={cityOpts} />
+          <Slider label={en ? "Relative noise $\\sigma$ in each distance" : "Ruido relativo $\\sigma$ en cada distancia"} value={noise} min={0} max={0.3} step={0.01} onChange={setNoise} format={(v) => pct(v, 0)} color="var(--viz-8)" />
+          <Toggle label={en ? "Overlay flat reference map (Europe)" : "Superponer el mapa plano de referencia (Europa)"} checked={showTrue && set === 'eu'} disabled={set !== 'eu'} onChange={setShowTrue} />
+          <Select label={en ? "City A" : "Ciudad A"} value={String(sa)} onChange={(v: string) => setA(Number(v))} options={cityOpts} />
+          <Select label={en ? "City B" : "Ciudad B"} value={String(sb)} onChange={(v: string) => setB(Number(v))} options={cityOpts} />
         </>
       }
       readouts={
         <>
-          <Readout label="Stress normalizado del mapa 2D" value={num(m.st, 4)} emphasis />
-          <Readout label="Masa de los 2 primeros ejes" value={pct(m.expl, 1)} />
-          <Readout label="Masa espectral negativa" value={pct(m.negMass, 2)} color={m.negMass > 0.003 ? 'var(--viz-8)' : undefined} />
-          <Readout label={`${cs[sa].short} a ${cs[sb].short}: tabla · mapa (km)`} value={`${num(dAB * 1000, 0)} · ${num(dMap * 1000, 0)}`} />
+          <Readout label={en ? "Normalized 2D map stress" : "Stress normalizado del mapa 2D"} value={num(m.st, 4)} emphasis />
+          <Readout label={en ? "Mass of first 2 axes" : "Masa de los 2 primeros ejes"} value={pct(m.expl, 1)} />
+          <Readout label={en ? "Negative spectral mass" : "Masa espectral negativa"} value={pct(m.negMass, 2)} color={m.negMass > 0.003 ? 'var(--viz-8)' : undefined} />
+          <Readout label={`${cs[sa].short} ${en ? "to" : "a"} ${cs[sb].short}: ${en ? "table · map" : "tabla · mapa"} (km)`} value={`${num(dAB * 1000, 0)} · ${num(dMap * 1000, 0)}`} />
           <Callout tone={m.negMass < 0.003 ? 'good' : m.negMass < 0.05 ? 'info' : 'warn'}>
-            <RichText text={msg} />
+            <RichText text={en ? msgEn : msg} />
           </Callout>
         </>
       }
@@ -133,10 +137,10 @@ export default function MapFromDistances() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.2fr) minmax(0, 0.8fr)', gap: '0.8rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panel}>
-            <RichText text="Mapa que reconstruye el MDS clásico a partir de la tabla (unidades de 1000 km)" />
+            <RichText text={en ? "Map reconstructed by classical MDS from the table (units of 1,000 km)" : "Mapa que reconstruye el MDS clásico a partir de la tabla (unidades de 1000 km)"} />
           </div>
           <div ref={mapRef} style={{ minWidth: 0 }}>
-            <svg viewBox={`0 0 ${mapW} ${H}`} width={mapW} height={H} role="img" aria-label="Mapa reconstruido por MDS clásico" style={{ display: 'block', maxWidth: '100%' }}>
+            <svg viewBox={`0 0 ${mapW} ${H}`} width={mapW} height={H} role="img" aria-label={en ? "Map reconstructed by classical MDS" : "Mapa reconstruido por MDS clásico"} style={{ display: 'block', maxWidth: '100%' }}>
               {showTrue &&
                 set === 'eu' &&
                 m.Y.map((p, i) => (
@@ -162,17 +166,17 @@ export default function MapFromDistances() {
           </div>
           <Legend
             items={[
-              { label: 'ciudad según el MDS (reflejada y girada para orientarla)', color: 'var(--viz-1)', kind: 'dot' },
-              { label: 'par elegido', color: 'var(--viz-5)', kind: 'dot' },
-              ...(showTrue && set === 'eu' ? [{ label: 'mapa plano de referencia (longitud por coseno de la latitud media)', color: 'var(--ink-2)', kind: 'dot' as const }] : []),
+              { label: (en ? 'city under MDS (reflected and rotated for orientation)' : 'ciudad según el MDS (reflejada y girada para orientarla)'), color: 'var(--viz-1)', kind: 'dot' },
+              { label: (en ? 'selected pair' : 'par elegido'), color: 'var(--viz-5)', kind: 'dot' },
+              ...(showTrue && set === 'eu' ? [{ label: (en ? 'flat reference map (longitude times cosine of mean latitude)' : 'mapa plano de referencia (longitud por coseno de la latitud media)'), color: 'var(--ink-2)', kind: 'dot' as const }] : []),
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panel}>
-            <RichText text="Autovalores de $\mat{B} = -\tfrac12\mat{J}\mat{D}^{(2)}\mat{J}$ (escala logarítmica con signo)" />
+            <RichText text={en ? "Eigenvalues of $\\mat{B} = -\\tfrac12\\mat{J}\\mat{D}^{(2)}\\mat{J}$ (signed logarithmic scale)" : "Autovalores de $\\mat{B} = -\\tfrac12\\mat{J}\\mat{D}^{(2)}\\mat{J}$ (escala logarítmica con signo)"} />
           </div>
-          <ChartFrame c={cS} xTicks={[1, 5, 10, n]} yTicks={tickVals.map((v) => slog(v, C0))} fmtY={(u) => num(slogInv(u, C0), Math.abs(slogInv(u, C0)) < 1 ? 1 : 0)} ariaLabel="Autovalores de la matriz de Gram doblemente centrada">
+          <ChartFrame c={cS} xTicks={[1, 5, 10, n]} yTicks={tickVals.map((v) => slog(v, C0))} fmtY={(u) => num(slogInv(u, C0), Math.abs(slogInv(u, C0)) < 1 ? 1 : 0)} ariaLabel={en ? "Eigenvalues of the doubly centered Gram matrix" : "Autovalores de la matriz de Gram doblemente centrada"}>
             {lam.map((v, i) => {
               const y0 = cS.sy(0);
               const y1 = cS.sy(slog(v, C0));
@@ -191,9 +195,9 @@ export default function MapFromDistances() {
           </ChartFrame>
           <Legend
             items={[
-              { label: 'los dos ejes del mapa', color: 'var(--viz-1)', kind: 'area' },
-              { label: 'otros autovalores positivos', color: 'var(--viz-3)', kind: 'area' },
-              { label: 'autovalores negativos', color: 'var(--viz-8)', kind: 'area' },
+              { label: (en ? 'the two map axes' : 'los dos ejes del mapa'), color: 'var(--viz-1)', kind: 'area' },
+              { label: (en ? 'other positive eigenvalues' : 'otros autovalores positivos'), color: 'var(--viz-3)', kind: 'area' },
+              { label: (en ? 'negative eigenvalues' : 'autovalores negativos'), color: 'var(--viz-8)', kind: 'area' },
             ]}
           />
         </div>

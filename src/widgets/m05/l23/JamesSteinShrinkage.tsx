@@ -73,7 +73,8 @@ function shrinkFactor(x: number[], nu: number, plus: boolean): number {
   return plus ? Math.max(0, f) : f;
 }
 
-export default function JamesSteinShrinkage() {
+export default function JamesSteinShrinkage({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [p, setP] = useState(10);
   const [tau, setTau] = useState(1);
@@ -180,48 +181,55 @@ export default function JamesSteinShrinkage() {
         : worse > 0
           ? { tone: 'info' as const, text: `James-Stein gana en el total aunque ${worse} de ${p} componentes empeoran (flechas rojas).` }
           : { tone: 'good' as const, text: 'James-Stein gana en el total y en esta realización ninguna componente empeora.' };
+  const statusEn = p < 3
+    ? `With $p = ${p}$ the factor $p - 2 \\le 0$: James–Stein does not shrink. In dimensions 1 and 2, $X$ is admissible.`
+    : lossJS > lossX
+      ? `In this realization James–Stein loses (${num(lossJS, 2)} versus ${num(lossX, 2)}). Not on average: for these $\\mu$ it wins in ${num(mc.win * 100, 1)}% of repetitions and its risk is ${num(mc.rj, 2)} $< p = ${p}$.`
+      : worse > 0 ? `James–Stein wins overall although ${worse} of ${p} components worsen (red arrows).`
+        : 'James–Stein wins overall and no component worsens in this realization.';
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el punto de contracción $\nu$ o muévelo con el deslizador. Cambia $p$ y la dispersión $\tau$; pide ruido nuevo varias veces y mira la curva de riesgo."
+      hint={en ? 'Drag the shrinkage target $\\nu$ or move it with the slider. Change $p$ and spread $\\tau$; request new noise several times and inspect the risk curve.' : 'Arrastra el punto de contracción $\\nu$ o muévelo con el deslizador. Cambia $p$ y la dispersión $\\tau$; pide ruido nuevo varias veces y mira la curva de riesgo.'}
       controls={
         <>
-          <Slider label="Dimensión $p$" value={p} min={1} max={50} step={1} onChange={(v) => setP(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Dispersión de las medias $\tau$" value={tau} min={0} max={3} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
-          <Slider label="Centro de las medias $m$" value={m} min={-3} max={3} step={0.05} onChange={setM} format={(v) => num(v, 2)} />
-          <Slider label="Punto de contracción $\nu$" value={nu} min={-4} max={4} step={0.05} onChange={setNu} format={(v) => num(v, 2)} color={C_JS} />
-          <Toggle label="Versión positive-part" checked={plus} onChange={setPlus} color={C_PP} />
-          <ControlGroup title="Nueva realización">
+          <Slider label={en ? 'Dimension $p$' : 'Dimensión $p$'} value={p} min={1} max={50} step={1} onChange={(v) => setP(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Spread of means $\\tau$' : 'Dispersión de las medias $\\tau$'} value={tau} min={0} max={3} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Center of means $m$' : 'Centro de las medias $m$'} value={m} min={-3} max={3} step={0.05} onChange={setM} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Shrinkage target $\\nu$' : 'Punto de contracción $\\nu$'} value={nu} min={-4} max={4} step={0.05} onChange={setNu} format={(v) => num(v, 2)} color={C_JS} />
+          <Toggle label={en ? 'Positive-part version' : 'Versión positive-part'} checked={plus} onChange={setPlus} color={C_PP} />
+          <ControlGroup title={en ? 'New realization' : 'Nueva realización'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button variant="primary" onClick={() => setSeedNoise(seedNoise + 1)}>
-                Nuevo ruido
+                {en ? 'New noise' : 'Nuevo ruido'}
               </Button>
-              <Button onClick={() => setSeedMu(seedMu + 1)}>Nuevas medias</Button>
+              <Button onClick={() => setSeedMu(seedMu + 1)}>{en ? 'New means' : 'Nuevas medias'}</Button>
             </div>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Factor de contracción común" value={num(f, 3)} emphasis />
-          <Readout label="Pérdida de $X$, $\|X - \mu\|^2$" value={num(lossX, 2)} color={C_X} />
-          <Readout label="Pérdida de James-Stein" value={num(lossJS, 2)} color={C_JS} />
-          <Readout label="Componentes que empeoran" value={`${worse} de ${p}`} />
-          <Readout label="Riesgo de JS (1000 rep.)" value={`${num(mc.rj, 2)} ${mc.rj < p - 0.005 ? '<' : '≈'} ${p}`} color={plus ? C_PP : C_JS} />
-          <Readout label="James-Stein gana en" value={`${num(mc.win * 100, 1)} %`} />
+          <Readout label={en ? 'Common shrinkage factor' : 'Factor de contracción común'} value={num(f, 3)} emphasis />
+          <Readout label={en ? 'Loss of $X$, $\\|X - \\mu\\|^2$' : 'Pérdida de $X$, $\\|X - \\mu\\|^2$'} value={num(lossX, 2)} color={C_X} />
+          <Readout label={en ? 'James–Stein loss' : 'Pérdida de James-Stein'} value={num(lossJS, 2)} color={C_JS} />
+          <Readout label={en ? 'Components that worsen' : 'Componentes que empeoran'} value={`${worse} ${en ? 'of' : 'de'} ${p}`} />
+          <Readout label={en ? 'JS risk (1000 reps)' : 'Riesgo de JS (1000 rep.)'} value={`${num(mc.rj, 2)} ${mc.rj < p - 0.005 ? '<' : '≈'} ${p}`} color={plus ? C_PP : C_JS} />
+          <Readout label={en ? 'James–Stein wins in' : 'James-Stein gana en'} value={`${num(mc.win * 100, 1)} %`} />
           {status && (
             <Callout tone={status.tone}>
-              <RichText text={status.text} />
+              <RichText text={en ? statusEn : status.text} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-        <RichText text="Cada fila es una componente $i$, ordenadas por $\mu_i$" />
+        <RichText text={en ? 'Each row is a component $i$, ordered by $\\mu_i$' : 'Cada fila es una componente $i$, ordenadas por $\\mu_i$'} />
       </div>
-      <Plot x={[lo, hi]} y={[-0.4, yTop + 0.3]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 18 }} ariaLabel="Observaciones, medias verdaderas y estimaciones de James-Stein por componente">
+      <Plot x={[lo, hi]} y={[-0.4, yTop + 0.3]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 18 }} ariaLabel={en ? 'Observations, true means and James–Stein estimates by component' : 'Observaciones, medias verdaderas y estimaciones de James-Stein por componente'}>
         {Array.from({ length: Math.floor(hi) - Math.ceil(lo) + 1 }, (_, k) => Math.ceil(lo) + k).map((t) => (
           <g key={t}>
             <Segment from={[t, 0]} to={[t, rowH]} color="var(--viz-grid)" width={1} />
@@ -241,20 +249,20 @@ export default function JamesSteinShrinkage() {
             </g>
           );
         })}
-        <Draggable value={[nu, yTop]} onChange={(q) => setNu(Math.max(-4, Math.min(4, Math.round(q[0] * 20) / 20)))} constrain={(q) => [q[0], yTop]} color={C_JS} r={7} label="\nu" labelOffset={[10, 4]} name="punto de contracción ν" />
+        <Draggable value={[nu, yTop]} onChange={(q) => setNu(Math.max(-4, Math.min(4, Math.round(q[0] * 20) / 20)))} constrain={(q) => [q[0], yTop]} color={C_JS} r={7} label="\nu" labelOffset={[10, 4]} name={en ? 'shrinkage target ν' : 'punto de contracción ν'} />
       </Plot>
       <div style={{ marginTop: '0.2rem' }}>
         <Legend
           items={[
-            { label: 'media verdadera $\\mu_i$', color: C_TRUE, kind: 'dot' },
-            { label: 'observación $X_i$', color: C_X, kind: 'dot' },
-            { label: 'James-Stein se acerca a $\\mu_i$', color: C_GOOD, kind: 'arrow' },
-            { label: 'se aleja', color: C_BAD, kind: 'arrow' },
+            { label: en ? 'true mean $\\mu_i$' : 'media verdadera $\\mu_i$', color: C_TRUE, kind: 'dot' },
+            { label: en ? 'observation $X_i$' : 'observación $X_i$', color: C_X, kind: 'dot' },
+            { label: en ? 'James–Stein approaches $\\mu_i$' : 'James-Stein se acerca a $\\mu_i$', color: C_GOOD, kind: 'arrow' },
+            { label: en ? 'moves away' : 'se aleja', color: C_BAD, kind: 'arrow' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.25rem' }}>
-        <RichText text="Riesgo total en función de la distancia $\|\mu - \nu\|$ (con $\sigma = 1$)" />
+        <RichText text={en ? 'Total risk versus distance $\\|\\mu - \\nu\\|$ (with $\\sigma = 1$)' : 'Riesgo total en función de la distancia $\\|\\mu - \\nu\\|$ (con $\\sigma = 1$)'} />
       </div>
       <Plot
         x={[0, xmaxR]}
@@ -264,8 +272,8 @@ export default function JamesSteinShrinkage() {
         grid
         margin={{ left: 34, bottom: 20, top: 6, right: 10 }}
         xLabel="‖μ − ν‖"
-        yLabel="riesgo"
-        ariaLabel="Riesgo exacto de James-Stein frente al riesgo constante de X"
+        yLabel={en ? 'risk' : 'riesgo'}
+        ariaLabel={en ? 'Exact James–Stein risk versus constant risk of X' : 'Riesgo exacto de James-Stein frente al riesgo constante de X'}
       >
         <Segment from={[0, p]} to={[xmaxR, p]} color={C_X} width={2.25} />
         {p >= 3 && <Curve points={curvePts.pts} color={C_JS} width={2.5} />}
@@ -278,10 +286,10 @@ export default function JamesSteinShrinkage() {
       <div style={{ marginTop: '0.2rem' }}>
         <Legend
           items={[
-            { label: 'riesgo de $X$: $p$', color: C_X, kind: 'line' },
-            { label: 'riesgo exacto de James-Stein', color: C_JS, kind: 'line' },
+            { label: en ? 'risk of $X$: $p$' : 'riesgo de $X$: $p$', color: C_X, kind: 'line' },
+            { label: en ? 'exact James–Stein risk' : 'riesgo exacto de James-Stein', color: C_JS, kind: 'line' },
             ...(plus ? [{ label: 'positive-part (Monte Carlo)', color: C_PP, kind: 'dash' as const }] : []),
-            { label: 'pérdidas de esta realización (huecos) y riesgo estimado con 1000 (lleno)', color: 'var(--ink-3)', kind: 'dot' as const },
+            { label: en ? 'losses in this realization (open) and risk estimated with 1000 (filled)' : 'pérdidas de esta realización (huecos) y riesgo estimado con 1000 (lleno)', color: 'var(--ink-3)', kind: 'dot' as const },
           ]}
         />
       </div>

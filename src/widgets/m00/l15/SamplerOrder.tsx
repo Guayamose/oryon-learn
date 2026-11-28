@@ -31,7 +31,8 @@ const CODE: Record<SamplerKind, string> = {
   weighted: 'WeightedRandomSampler(w, num_samples=len(ds))  # w = 1/frecuencia de la clase',
 };
 
-export default function SamplerOrder() {
+export default function SamplerOrder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [kind, setKind] = useState<SamplerKind>('seq');
   const [B, setB] = useState(6);
   const [dropLast, setDropLast] = useState(true);
@@ -136,14 +137,14 @@ export default function SamplerOrder() {
 
   const message = (() => {
     if (kind === 'seq')
-      return 'Con el sampler secuencial cada época es idéntica y los lotes heredan el orden del fichero: los primeros son solo de la clase A y la B se concentra al final, donde además drop_last descarta siempre las mismas muestras. Si los datos están ordenados por clase, por fecha o por longitud, el gradiente de cada paso está sesgado.';
-    if (sameEpochs) return 'Las tres épocas son idénticas: al volver a sembrar el generador al empezar cada época se repite la misma permutación. Siembra una vez, antes del bucle de épocas.';
-    if (kind === 'random') return dropLast && plans.some((p) => p.dropped) ? 'Sin reemplazo cada época es una permutación: nunca hay duplicados. Con drop_last, las muestras que caen en el lote incompleto cambian de una época a otra, así que es muy raro que una se pierda en todas.' : 'Sin reemplazo cada época es una permutación: cada muestra aparece exactamente una vez.';
-    if (kind === 'replace') return `Con reemplazo hay ${st.dup} repeticiones y ${N - st.seen} muestras sin ver en esta época. En media, una fracción $(1 - 1/n)^n \\approx e^{-1} \\approx 37\\,\\%$ se queda sin ver.`;
+      return en ? 'With the sequential sampler each epoch is identical and batches inherit the file order: the first contain only class A, while B is concentrated at the end, where drop_last always discards the same samples. If data is ordered by class, date or length, each step’s gradient is biased.' : 'Con el sampler secuencial cada época es idéntica y los lotes heredan el orden del fichero: los primeros son solo de la clase A y la B se concentra al final, donde además drop_last descarta siempre las mismas muestras. Si los datos están ordenados por clase, por fecha o por longitud, el gradiente de cada paso está sesgado.';
+    if (sameEpochs) return en ? 'All three epochs are identical: reseeding the generator at the start of each epoch repeats the same permutation. Seed once, before the epoch loop.' : 'Las tres épocas son idénticas: al volver a sembrar el generador al empezar cada época se repite la misma permutación. Siembra una vez, antes del bucle de épocas.';
+    if (kind === 'random') return dropLast && plans.some((p) => p.dropped) ? en ? 'Without replacement each epoch is a permutation: there are never duplicates. With drop_last, the samples in the incomplete batch change between epochs, so it is very rare for one to be missed in every epoch.' : 'Sin reemplazo cada época es una permutación: nunca hay duplicados. Con drop_last, las muestras que caen en el lote incompleto cambian de una época a otra, así que es muy raro que una se pierda en todas.' : en ? 'Without replacement each epoch is a permutation: each sample appears exactly once.' : 'Sin reemplazo cada época es una permutación: cada muestra aparece exactamente una vez.';
+    if (kind === 'replace') return en ? `With replacement there are ${st.dup} repeats and ${N - st.seen} unseen samples in this epoch. On average, a fraction $(1 - 1/n)^n \\approx e^{-1} \\approx 37\\,\\%$ remains unseen.` : `Con reemplazo hay ${st.dup} repeticiones y ${N - st.seen} muestras sin ver en esta época. En media, una fracción $(1 - 1/n)^n \\approx e^{-1} \\approx 37\\,\\%$ se queda sin ver.`;
     const all = [0, 1, 2].map(stats);
     const tot = all.reduce((a, x) => a + x.total, 0);
     const fb = tot ? all.reduce((a, x) => a + x.fracB * x.total, 0) / tot : 0;
-    return `Ponderado por clase: cada extracción es de la clase B con probabilidad 1/2, frente al 25 % de los datos (en estas tres épocas ha salido en el ${pct(fb)} de las extracciones; con tan pocas, el azar pesa). Se consigue repitiendo sus 5 muestras, cada una unas 2 veces por época, mientras muchas de la clase A no se ven.`;
+    return en ? `Weighted by class: each draw is from class B with probability 1/2, versus 25% in the data (in these three epochs it appeared in ${pct(fb)} of draws; with so few, chance matters). This is achieved by repeating its 5 samples, each about twice per epoch, while many class A samples are unseen.` : `Ponderado por clase: cada extracción es de la clase B con probabilidad 1/2, frente al 25 % de los datos (en estas tres épocas ha salido en el ${pct(fb)} de las extracciones; con tan pocas, el azar pesa). Se consigue repitiendo sus 5 muestras, cada una unas 2 veces por época, mientras muchas de la clase A no se ven.`;
   })();
 
   const reset = () => {
@@ -158,27 +159,27 @@ export default function SamplerOrder() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Elige un sampler y pulsa reproducir para ver cómo se llenan los lotes. Prueba «Con reemplazo» y «Ponderado por clase», y después vuelve a sembrar en cada época."
+      hint={en ? 'Choose a sampler and press play to watch batches fill. Try “With replacement” and “Weighted by class”, then reseed each epoch.' : 'Elige un sampler y pulsa reproducir para ver cómo se llenan los lotes. Prueba «Con reemplazo» y «Ponderado por clase», y después vuelve a sembrar en cada época.'}
       controls={
         <>
           <ControlGroup title="Sampler">
-            <Segmented label="Orden de los índices" value={kind} onChange={setKind} options={KINDS} />
+            <Segmented label={en ? 'Index order' : 'Orden de los índices'} value={kind} onChange={setKind} options={en ? KINDS.map((o, i) => ({ ...o, label: ['Sequential', 'Random', 'With replacement', 'Weighted by class'][i] })) : KINDS} />
             <Slider label="batch_size" value={B} min={3} max={8} step={1} onChange={setB} format={(v) => `${v}`} />
             <Toggle label="drop_last" checked={dropLast} onChange={setDropLast} />
           </ControlGroup>
-          <ControlGroup title="Generador">
-            <Slider label="Semilla" value={seed} min={0} max={9} step={1} onChange={setSeed} format={(v) => `${v}`} />
-            <Toggle label="Volver a sembrar al empezar cada época" checked={reseed} onChange={setReseed} />
+          <ControlGroup title={en ? 'Generator' : 'Generador'}>
+            <Slider label={en ? 'Seed' : 'Semilla'} value={seed} min={0} max={9} step={1} onChange={setSeed} format={(v) => `${v}`} />
+            <Toggle label={en ? 'Reseed at the start of each epoch' : 'Volver a sembrar al empezar cada época'} checked={reseed} onChange={setReseed} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="pasos por época" value={`${steps}${plans[0].dropped ? ` (se descartan ${plans[0].dropped.length})` : ''}`} />
-          <Readout label={`época ${curEpoch + 1}: muestras distintas vistas`} value={`${st.seen} de ${N}`} />
-          <Readout label={`época ${curEpoch + 1}: repeticiones`} value={`${st.dup}`} color={st.dup ? C_BAD : undefined} />
-          <Readout label={`época ${curEpoch + 1}: clase B en lo visto`} value={`${pct(st.fracB)} (datos: 25 %)`} color={C_B} />
-          <Readout label="nunca vistas en las 3 épocas" value={neverAll === null ? '…' : `${neverAll}`} emphasis={!!neverAll} />
+          <Readout label={en ? 'steps per epoch' : 'pasos por época'} value={`${steps}${plans[0].dropped ? en ? ` (${plans[0].dropped.length} discarded)` : ` (se descartan ${plans[0].dropped.length})` : ''}`} />
+          <Readout label={en ? `epoch ${curEpoch + 1}: distinct samples seen` : `época ${curEpoch + 1}: muestras distintas vistas`} value={`${st.seen} ${en ? 'of' : 'de'} ${N}`} />
+          <Readout label={en ? `epoch ${curEpoch + 1}: repeats` : `época ${curEpoch + 1}: repeticiones`} value={`${st.dup}`} color={st.dup ? C_BAD : undefined} />
+          <Readout label={en ? `epoch ${curEpoch + 1}: class B among seen` : `época ${curEpoch + 1}: clase B en lo visto`} value={`${pct(st.fracB)} (${en ? 'data' : 'datos'}: 25 %)`} color={C_B} />
+          <Readout label={en ? 'never seen in the 3 epochs' : 'nunca vistas en las 3 épocas'} value={neverAll === null ? '…' : `${neverAll}`} emphasis={!!neverAll} />
           <Callout tone={kind === 'seq' || sameEpochs ? 'warn' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -189,11 +190,11 @@ export default function SamplerOrder() {
         <div style={{ padding: '0 0.2rem 0.35rem', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', overflowWrap: 'anywhere' }}>
           <code>{CODE[kind]}</code>
         </div>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Índices de cada lote durante tres épocas">
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Indices in each batch over three epochs' : 'Índices de cada lote durante tres épocas'}>
           {layouts.map((lay, e) => (
             <g key={e}>
               <text x={0} y={epochTops[e] + 16 + padB + s / 2} fontSize={narrow ? 11 : 12} fontWeight={600} fill={e === curEpoch ? 'var(--ink)' : 'var(--ink-2)'}>
-                {`época ${e + 1}`}
+                {`${en ? 'epoch' : 'época'} ${e + 1}`}
               </text>
               {lay.items.map((it, b) => {
                 const bx = LW + lay.pos[b].x;
@@ -203,7 +204,7 @@ export default function SamplerOrder() {
                 return (
                   <g key={b} opacity={it.dropped ? 0.75 : 1}>
                     <text x={bx + 2} y={by - 3} fontSize={10} fill={it.dropped ? C_BAD : 'var(--ink-3)'}>
-                      {it.dropped ? 'descartado' : `lote ${b}`}
+                      {it.dropped ? (en ? 'discarded' : 'descartado') : `${en ? 'batch' : 'lote'} ${b}`}
                     </text>
                     <rect x={bx} y={by} width={boxW(B)} height={s + 2 * padB} rx={5} fill="none" stroke={it.dropped ? C_BAD : 'var(--line-strong, var(--ink-3))'} strokeOpacity={it.dropped ? 0.8 : 0.45} strokeDasharray={it.dropped ? '4 3' : undefined} />
                     {Array.from({ length: B }, (_, k) => {
@@ -237,10 +238,10 @@ export default function SamplerOrder() {
           ))}
         </svg>
         <div style={{ padding: '0.1rem 0.2rem 0.3rem' }}>
-          <Player stepper={stepper} label={(k) => `extracción ${k + 1} de ${draws.length}`} />
+          <Player stepper={stepper} label={(k) => en ? `draw ${k + 1} of ${draws.length}` : `extracción ${k + 1} de ${draws.length}`} />
         </div>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0 0.2rem' }}>Veces que el modelo ve cada muestra, por época</div>
-        <svg width={width} height={CH} viewBox={`0 0 ${width} ${CH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Conteo de apariciones de cada muestra por época">
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0 0.2rem' }}>{en ? 'Times the model sees each sample, per epoch' : 'Veces que el modelo ve cada muestra, por época'}</div>
+        <svg width={width} height={CH} viewBox={`0 0 ${width} ${CH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Count of each sample per epoch' : 'Conteo de apariciones de cada muestra por época'}>
           {LABELS.map((y, i) => (
             <text key={`i${i}`} x={r2(LW + i * (cs + cg) + cs / 2)} y={12} textAnchor="middle" fontSize={narrow ? 8.5 : 10} fill={y ? C_B : C_A} fontFamily="var(--font-mono)" fontWeight={600}>
               {i}
@@ -249,7 +250,7 @@ export default function SamplerOrder() {
           {counts.map((c, e) => (
             <g key={e}>
               <text x={0} y={r2(countsTop + e * (cs + 4) + cs / 2 + 4)} fontSize={narrow ? 10 : 11} fill="var(--ink-2)">
-                {`época ${e + 1}`}
+                {`${en ? 'epoch' : 'época'} ${e + 1}`}
               </text>
               {c.map((v, i) => {
                 const x = LW + i * (cs + cg);
@@ -274,9 +275,9 @@ export default function SamplerOrder() {
         <div style={{ padding: '0 0.2rem', minWidth: 0 }}>
           <Legend
             items={[
-              { label: 'clase A (índices 0 a 14)', color: C_A, kind: 'area' },
-              { label: 'clase B (índices 15 a 19)', color: C_B, kind: 'area' },
-              { label: 'repetida en la época / nunca vista', color: C_BAD, kind: 'dash' },
+              { label: en ? 'class A (indices 0 to 14)' : 'clase A (índices 0 a 14)', color: C_A, kind: 'area' },
+              { label: en ? 'class B (indices 15 to 19)' : 'clase B (índices 15 a 19)', color: C_B, kind: 'area' },
+              { label: en ? 'repeated in epoch / never seen' : 'repetida en la época / nunca vista', color: C_BAD, kind: 'dash' },
             ]}
           />
         </div>

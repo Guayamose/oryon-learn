@@ -47,7 +47,10 @@ const METHODS: { id: Spec; name: string; color: string }[] = [
   { id: 'nag', name: 'Nesterov', color: COL.nag },
 ];
 
-export default function MomentumBallValley() {
+export default function MomentumBallValley({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const methodName = (id: Spec) => en ? ({gd: 'Gradient descent', hb: 'Heavy ball', nag: 'Nesterov'} as Record<Spec, string>)[id] : METHODS.find(m => m.id === id)!.name;
+  const regimeText = (r: keyof typeof REGIME_TEXT) => en ? ({under: 'underdamped', critical: 'critical', over: 'overdamped', unstable: 'unstable'} as Record<keyof typeof REGIME_TEXT, string>)[r] : REGIME_TEXT[r];
   const [prob, setProb] = useState<Prob>('ellipse');
   const [logK, setLogK] = useState(2);
   const [etaL, setEtaL] = useState(1);
@@ -113,7 +116,7 @@ export default function MomentumBallValley() {
     setBeta(p === 'ellipse' ? 0.82 : 0.9);
   };
 
-  const lineNames = METHODS.map((m) => m.name);
+  const lineNames = METHODS.map((m) => methodName(m.id));
   const series = METHODS.map((m, i) => ({
     name: lineNames[i],
     color: m.color,
@@ -125,6 +128,22 @@ export default function MomentumBallValley() {
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
   const hbDiv = runs[1].diverged;
   const nagDiv = runs[2].diverged;
+  if (en) {
+  if (hbDiv || nagDiv) {
+    status = {
+      tone: 'warn',
+      text: `${hbDiv && nagDiv ? 'Heavy ball and Nesterov diverge' : hbDiv ? 'Heavy ball diverges' : 'Nesterov diverges'} with this step. Each method has its own stability limit: with $\\beta$ high, Nesterov tolerates a $\\eta$ much smaller than heavy ball.`,
+    };
+  } else if (prob === 'ellipse' && (regMu === 'under' || regMu === 'critical') && (regL === 'under' || regL === 'critical')) {
+    status = { tone: 'good', text: 'Heavy ball is underdamped (or critically damped) throughout the spectrum $[\\mu, L]$: its rate is $\\sqrt{\\beta}$, regardless of $\\eta$ or direction.' };
+  } else if (prob === 'ellipse' && regMu === 'over') {
+    status = { tone: 'info', text: 'In the slow direction ($\\lambda = \\mu$) heavy ball is overdamped: there is unused momentum. Increase $\\beta$ to the boundary of the underdamped region.' };
+  } else if (prob === 'rosen') {
+    status = { tone: 'info', text: 'Rosenbrock is not quadratic: curvature changes along the curved valley. Compare heavy ball and Nesterov with the same $\\eta$ and $\\beta$.' };
+  } else {
+    status = { tone: 'info', text: 'Drag the starting point and try the presets. With $\\beta = 0$ all three methods coincide with gradient descent.' };
+  }
+  } else {
   if (hbDiv || nagDiv) {
     status = {
       tone: 'warn',
@@ -138,6 +157,7 @@ export default function MomentumBallValley() {
     status = { tone: 'info', text: 'Rosenbrock no es cuadrática: la curvatura cambia a lo largo del valle curvo. Compara la bola pesada y Nesterov con los mismos $\\eta$ y $\\beta$.' };
   } else {
     status = { tone: 'info', text: 'Arrastra el punto de partida y prueba los ajustes. Con $\\beta = 0$ los tres métodos coinciden con el descenso por gradiente.' };
+  }
   }
 
   const reset = () => {
@@ -155,38 +175,39 @@ export default function MomentumBallValley() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el punto de partida, cambia $\eta$ y $\beta$ o pulsa un ajuste. Reproduce para ver cómo avanza cada método."
+      hint={en ? "Drag the starting point, change $\\eta$ and $\\beta$ or select a preset. Play to watch each method advance." : "Arrastra el punto de partida, cambia $\\eta$ y $\\beta$ o pulsa un ajuste. Reproduce para ver cómo avanza cada método."}
       controls={
         <>
           <Segmented<Prob>
-            label="Valle"
+            label={en ? "Valley" : "Valle"}
             value={prob}
             onChange={changeProb}
             options={[
-              { value: 'ellipse', label: 'Elipse' },
+              { value: 'ellipse', label: en ? 'Ellipse' : 'Elipse' },
               { value: 'rosen', label: 'Rosenbrock' },
             ]}
           />
           {prob === 'ellipse' && <Slider label="$\kappa = L/\mu$" value={logK} min={0.7} max={3} step={0.01} onChange={setLogK} format={(v) => num(Math.pow(10, v), 0)} />}
-          <Slider label="Paso $\eta L$" value={etaL} min={0.05} max={4} step={0.01} onChange={setEtaL} format={(v) => num(v, 2)} color={COL.gd} />
-          <Slider label="Inercia $\beta$" value={beta} min={0} max={0.99} step={0.005} onChange={setBeta} format={(v) => num(v, 3)} color={COL.hb} />
+          <Slider label={en ? "Step $\\eta L$" : "Paso $\\eta L$"} value={etaL} min={0.05} max={4} step={0.01} onChange={setEtaL} format={(v) => num(v, 2)} color={COL.gd} />
+          <Slider label={en ? "Momentum $\\beta$" : "Inercia $\\beta$"} value={beta} min={0} max={0.99} step={0.005} onChange={setBeta} format={(v) => num(v, 3)} color={COL.hb} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <Button onClick={() => setPreset('gd')} title="Paso 2/(L + μ) sin inercia">GD óptimo</Button>
-            <Button onClick={() => setPreset('polyak')} title="Parámetros de Polyak">Polyak</Button>
-            <Button onClick={() => setPreset('nag')} title="Paso 1/L y β = (√κ − 1)/(√κ + 1)">Nesterov</Button>
+            <Button onClick={() => setPreset('gd')} title={en ? "Step 2/(L + μ) without momentum" : "Paso 2/(L + μ) sin inercia"}>{en ? 'Optimal GD' : 'GD óptimo'}</Button>
+            <Button onClick={() => setPreset('polyak')} title={en ? "Polyak parameters" : "Parámetros de Polyak"}>Polyak</Button>
+            <Button onClick={() => setPreset('nag')} title={en ? "Step 1/L and β = (√κ − 1)/(√κ + 1)" : "Paso 1/L y β = (√κ − 1)/(√κ + 1)"}>Nesterov</Button>
           </div>
-          <Player stepper={stepper} label={() => `k = ${k}`} />
+          <Player locale={locale} stepper={stepper} label={() => `k = ${k}`} />
         </>
       }
       readouts={
         <>
           {METHODS.map((m, i) => (
-            <Readout key={m.id} label={`${m.name}: iteraciones hasta $f - f^\\star \\le 10^{-6}(f_0 - f^\\star)$`} value={fmtIt(counts[i])} color={m.color} emphasis />
+            <Readout key={m.id} label={`${methodName(m.id)}: ${en ? 'iterations to' : 'iteraciones hasta'} $f - f^\\star \\le 10^{-6}(f_0 - f^\\star)$`} value={fmtIt(counts[i])} color={m.color} emphasis />
           ))}
-          <Readout label={prob === 'ellipse' ? '$\\kappa$ y $\\sqrt{\\kappa}$' : '$\\kappa$ y $\\sqrt{\\kappa}$ de la hessiana en el mínimo'} value={`${num(kap, 0)} y ${num(Math.sqrt(kap), 1)}`} />
-          <Readout label="Bola pesada en $\lambda = \mu$" value={REGIME_TEXT[regMu]} />
-          <Readout label="Bola pesada en $\lambda = L$" value={REGIME_TEXT[regL]} />
+          <Readout label={en ? (prob === 'ellipse' ? '$\\kappa$ and $\\sqrt{\\kappa}$' : '$\\kappa$ and $\\sqrt{\\kappa}$ of the Hessian at the minimum') : (prob === 'ellipse' ? '$\\kappa$ y $\\sqrt{\\kappa}$' : '$\\kappa$ y $\\sqrt{\\kappa}$ de la hessiana en el mínimo')} value={`${num(kap, 0)} ${en ? 'and' : 'y'} ${num(Math.sqrt(kap), 1)}`} />
+          <Readout label={en ? "Heavy ball at $\\lambda = \\mu$" : "Bola pesada en $\\lambda = \\mu$"} value={regimeText(regMu)} />
+          <Readout label={en ? "Heavy ball at $\\lambda = L$" : "Bola pesada en $\\lambda = L$"} value={regimeText(regL)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -194,7 +215,7 @@ export default function MomentumBallValley() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={win.x} y={win.y} height={plotH} grid={false} ticks={false} ariaLabel="Curvas de nivel del valle y trayectorias de los tres métodos">
+        <Plot x={win.x} y={win.y} height={plotH} grid={false} ticks={false} ariaLabel={en ? "Valley contours and trajectories of the three methods" : "Curvas de nivel del valle y trayectorias de los tres métodos"}>
           <Contours f={(x, y) => problem.f([x, y])} levels={levels} color="var(--viz-4)" width={1.2} />
           {METHODS.map((m, i) => (
             <Curve key={m.id} points={runs[i].pts.slice(0, k + 1)} color={m.color} width={2.25} />
@@ -204,7 +225,7 @@ export default function MomentumBallValley() {
             return <PointMark key={m.id} at={p} color={m.color} r={4.5} />;
           })}
           <PointMark at={problem.xstar} color="var(--ink-2)" r={5} hollow />
-          <Draggable value={x0} onChange={(p) => setX0(clampWin(p))} constrain={clampWin} color="var(--ink-2)" r={7} label="x_0" labelOffset={[0, -16]} name="punto de partida" />
+          <Draggable value={x0} onChange={(p) => setX0(clampWin(p))} constrain={clampWin} color="var(--ink-2)" r={7} label="x_0" labelOffset={[0, -16]} name={en ? "starting point" : "punto de partida"} />
         </Plot>
       </div>
       <div style={{ minWidth: 0, marginTop: '0.5rem' }}>
@@ -212,7 +233,7 @@ export default function MomentumBallValley() {
           height={narrow ? 210 : 230}
           marker={k}
           series={series}
-          x={{ label: 'iteración k', domain: [0, K] }}
+          x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }}
           y={{ label: '(f − f*) / (f₀ − f*)', log: true, domain: [1e-7, 2] }}
         />
       </div>

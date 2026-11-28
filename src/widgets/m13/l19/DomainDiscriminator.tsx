@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, InfiniteLine, FunctionGraph, Parametric, PointMark, HeatmapImage, Segmented, Readout, Callout, RichText, Legend, num, pct, r2, useNarrow, useWidth, useThemeTokens, type Vec2 } from '@/widgets/kit';
 import { normals } from './lib';
@@ -135,7 +136,8 @@ function wedgeSup(XT: Vec2[]): { d: number; k1: number; k2: number; t1: number; 
   return { ...best, d: 2 * best.d, t1: th(best.k1, best.t1), t2: th(best.k2, best.t2) };
 }
 
-function BoundBars({ rs, half, lam, rt }: { rs: number; half: number; lam: number; rt: number }) {
+function BoundBars({ rs, half, lam, rt, locale }: { rs: number; half: number; lam: number; rt: number; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useWidth<HTMLDivElement>(560);
   const L = 104;
   const W = width - L - 12;
@@ -143,12 +145,12 @@ function BoundBars({ rs, half, lam, rt }: { rs: number; half: number; lam: numbe
   const xmax = Math.max(1, total, rt) * 1.02;
   const sx = (v: number) => r2((v / xmax) * W);
   const rows = [
-    { y: 8, label: 'cota' },
-    { y: 44, label: 'R_T(h_S) real' },
+    { y: 8, label: (en ? "bound" : 'cota') },
+    { y: 44, label: (en ? "observed R_T(h_S)" : 'R_T(h_S) real') },
   ];
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg viewBox={`0 0 ${width} 96`} width={width} height={96} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Términos de la cota frente al error real en destino">
+      <svg viewBox={`0 0 ${width} 96`} width={width} height={96} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={en ? "Bound terms versus observed target error" : "Términos de la cota frente al error real en destino"}>
         {rows.map((r) => (
           <text key={r.label} x={L - 8} y={r.y + 17} fontSize={12} textAnchor="end" fill="var(--ink-2)">{r.label}</text>
         ))}
@@ -164,7 +166,8 @@ function BoundBars({ rs, half, lam, rt }: { rs: number; half: number; lam: numbe
   );
 }
 
-export default function DomainDiscriminator() {
+export default function DomainDiscriminator({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const tk = useThemeTokens();
   const [mT, setMT] = useState<Vec2>([1.5, 1]);
@@ -232,36 +235,36 @@ export default function DomainDiscriminator() {
   const R = 4.5;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setMT([1.5, 1]);
         setCls('wedge');
         setRot(false);
         setWide(false);
       }}
-      hint="Arrastra el centro del destino. Compara la barra de la cota con el error real y cambia la clase del discriminador."
+      hint={en ? "Drag the target center. Compare the bound with the observed error and change the discriminator class." : "Arrastra el centro del destino. Compara la barra de la cota con el error real y cambia la clase del discriminador."}
       controls={
         <>
           <Segmented
-            label="Clase del discriminador"
+            label={en ? "Discriminator class" : "Clase del discriminador"}
             value={cls}
             options={[
-              { value: 'lin', label: 'Lineal: $\\mathcal{H}$' },
-              { value: 'wedge', label: 'Doble cuña: $\\mathcal{H}\\Delta\\mathcal{H}$' },
+              { value: 'lin', label: (en ? "Linear: $\\mathcal{H}$" : 'Lineal: $\\mathcal{H}$') },
+              { value: 'wedge', label: (en ? "Double wedge: $\\mathcal{H}\\Delta\\mathcal{H}$" : 'Doble cuña: $\\mathcal{H}\\Delta\\mathcal{H}$') },
             ]}
             onChange={(v) => setCls(v as 'lin' | 'wedge')}
           />
           <Segmented
-            label="Etiquetas en destino"
+            label={en ? "Target labels" : "Etiquetas en destino"}
             value={rot ? 'rot' : 'same'}
             options={[
-              { value: 'same', label: 'Mismo concepto' },
-              { value: 'rot', label: 'Concepto girado 40°' },
+              { value: 'same', label: (en ? "Same concept" : 'Mismo concepto') },
+              { value: 'rot', label: (en ? "Concept rotated 40°" : 'Concepto girado 40°') },
             ]}
             onChange={(v) => setRot(v === 'rot')}
           />
           <Segmented
-            label="Dispersión del destino"
+            label={en ? "Target spread" : "Dispersión del destino"}
             value={wide ? 'wide' : 'same'}
             options={[
               { value: 'same', label: '$N(m_T, \\mat{I})$' },
@@ -273,32 +276,32 @@ export default function DomainDiscriminator() {
       }
       readouts={
         <>
-          <Readout label="Error equilibrado del discriminador $\epsilon$" value={pct(eps)} />
+          <Readout label={en ? "Balanced discriminator error $\\epsilon$" : "Error equilibrado del discriminador $\\epsilon$"} value={pct(eps)} />
           <Readout label={cls === 'lin' ? '$\\hat d_{\\mathcal{H}} = 2(1 - 2\\epsilon)$' : '$\\hat d_{\\mathcal{H}\\Delta\\mathcal{H}} = 2(1 - 2\\epsilon)$'} value={num(d, 3)} color="var(--viz-2)" />
           <Readout label="$R_S(h_S)$" value={pct(res.rS)} color="var(--viz-1)" />
           <Readout label="$\lambda^* = R_S(h^*) + R_T(h^*)$" value={pct(res.lam)} color="var(--viz-7)" />
-          <Readout label="Cota $R_S + \tfrac12\hat d + \lambda^*$" value={pct(bound)} emphasis />
-          <Readout label="$R_T(h_S)$ real" value={pct(res.rT)} color="var(--viz-8)" emphasis />
+          <Readout label={en ? "Bound $R_S + \\tfrac12\\hat d + \\lambda^*$" : "Cota $R_S + \\tfrac12\\hat d + \\lambda^*$"} value={pct(bound)} emphasis />
+          <Readout label={en ? "Observed $R_T(h_S)$" : "$R_T(h_S)$ real"} value={pct(res.rT)} color="var(--viz-8)" emphasis />
           <Readout label="$|\epsilon_S(h_S, h^*) - \epsilon_T(h_S, h^*)|$" value={num(res.pair, 3)} />
           {!holds && (
             <Callout tone="warn">
-              <RichText text="Con el discriminador lineal la «cota» falla: $\hat d_{\mathcal{H}}$ infraestima la divergencia $d_{\mathcal{H}\Delta\mathcal{H}}$ que exige el teorema." />
+              <RichText text={en ? "The linear proxy can violate the guarantee. $\\hat d_{\\mathcal{H}}$ underestimates the divergence $d_{\\mathcal{H}\\Delta\\mathcal{H}}$ that the theorem requires." : "Con el discriminador lineal la «cota» falla: $\\hat d_{\\mathcal{H}}$ infraestima la divergencia $d_{\\mathcal{H}\\Delta\\mathcal{H}}$ que exige el teorema."} />
             </Callout>
           )}
           {cls === 'lin' && res.dWedge - res.dLin > 0.15 && (
             <Callout tone="warn">
-              <RichText text={`El discriminador lineal ve $\\hat d = ${num(res.dLin, 2)}$, la doble cuña ${num(res.dWedge, 2)}: con poca capacidad, un error alto no prueba que no haya cambio.`} />
+              <RichText text={(en ? `The linear discriminator sees $\\hat d = ${num(res.dLin, 2)}$ and the double wedge sees ${num(res.dWedge, 2)}. High error from a limited discriminator cannot rule out distribution shift.` : `El discriminador lineal ve $\\hat d = ${num(res.dLin, 2)}$, la doble cuña ${num(res.dWedge, 2)}: con poca capacidad, un error alto no prueba que no haya cambio.`)} />
             </Callout>
           )}
           {holds && bound > 1 && (
             <Callout tone="info">
-              <RichText text="La cota se cumple, pero pasa de 1: es vacía." />
+              <RichText text={en ? "The bound holds and exceeds 1, so it is vacuous." : "La cota se cumple, pero pasa de 1: es vacía."} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 320 : 420} grid={false} ticks={!narrow} xStep={1} yStep={1} ariaLabel="Nubes de origen y destino con la región del discriminador">
+      <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 320 : 420} grid={false} ticks={!narrow} xStep={1} yStep={1} ariaLabel={en ? "Source and target samples with the discriminator region" : "Nubes de origen y destino con la región del discriminador"}>
         <HeatmapImage f={region} color={(v) => (v > 0.5 ? tk.viz[1] : 'rgba(0, 0, 0, 0)')} resolution={110} opacity={0.13} />
         {res.XT.slice(0, 260).map((x, i) => (
           <PointMark key={`t${i}`} at={x} r={2.2} color="var(--viz-2)" />
@@ -320,16 +323,16 @@ export default function DomainDiscriminator() {
         )}
         <InfiniteLine {...lineH(H_S)} color="var(--viz-1)" width={2.5} />
         <InfiniteLine {...lineH(res.hStar)} color="var(--viz-7)" width={2} dashed />
-        <Draggable value={mT} onChange={(p) => setMT([Math.max(-3, Math.min(3, p[0])), Math.max(-3, Math.min(3, p[1]))])} color="var(--viz-2)" r={7} name="centro del destino" />
+        <Draggable value={mT} onChange={(p) => setMT([Math.max(-3, Math.min(3, p[0])), Math.max(-3, Math.min(3, p[1]))])} color="var(--viz-2)" r={7} name={en ? "target center" : "centro del destino"} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'origen', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'destino', color: 'var(--viz-2)', kind: 'dot' },
-            { label: 'región que el discriminador llama «destino»', color: 'var(--viz-2)', kind: 'area' },
+            { label: (en ? "source" : 'origen'), color: 'var(--viz-1)', kind: 'dot' },
+            { label: (en ? "target" : 'destino'), color: 'var(--viz-2)', kind: 'dot' },
+            { label: (en ? "region classified as target" : 'región que el discriminador llama «destino»'), color: 'var(--viz-2)', kind: 'area' },
             { label: '$h_S$', color: 'var(--viz-1)', kind: 'line' },
-            { label: '$h^*$ (oráculo)', color: 'var(--viz-7)', kind: 'dash' },
+            { label: (en ? "$h^*$ (oracle)" : '$h^*$ (oráculo)'), color: 'var(--viz-7)', kind: 'dash' },
           ]}
         />
       </div>
@@ -342,7 +345,7 @@ export default function DomainDiscriminator() {
             { label: '$R_T(h_S)$', color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
-        <BoundBars rs={res.rS} half={d / 2} lam={res.lam} rt={res.rT} />
+        <BoundBars rs={res.rS} half={d / 2} lam={res.lam} rt={res.rT} locale={locale} />
       </div>
     </Widget>
   );

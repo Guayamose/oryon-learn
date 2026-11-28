@@ -60,7 +60,8 @@ function term(a: number, v: string, first: boolean): string {
  * Derecha: las columnas a1, a2 se combinan con esos mismos pesos para llegar a b. Mover b desplaza las rectas;
  * hacerlas paralelas equivale a alinear las columnas.
  */
-export default function RowColumnPicture() {
+export default function RowColumnPicture({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [A, setA] = useState<Mat2>(A0);
   const [b, setB] = useState<Vec2>(B0);
   const [xs, setXs] = useState<Vec2>([2, 1]);
@@ -167,6 +168,21 @@ export default function RowColumnPicture() {
       text: "Rectas paralelas distintas y $\\vb{b}$ fuera de la recta de las columnas: no hay solución.",
     };
 
+
+  if (en) {
+    if (!singular) status = { tone: 'good', text: 'The lines meet at one point and the columns span the entire plane: a unique solution.' };
+    else if (zeroRow[0] && zeroRow[1]) status = consistent
+      ? { tone: 'info', text: '$\\mat{A} = \\mat{0}$ and $\\vb{b} = \\vb{0}$: both equations say $0 = 0$ and every $\\vb{x}$ is a solution.' }
+      : { tone: 'warn', text: '$\\mat{A} = \\mat{0}$: the equations say $0 = b_i$ and with $\\vb{b} \\neq \\vb{0}$ there is no solution.' };
+    else if (zeroRow[0] || zeroRow[1]) {
+      const i = zeroRow[0] ? 1 : 2;
+      status = consistent
+        ? { tone: 'info', text: `Equation ${i} is $0 = 0$ and imposes no constraint: the solutions form the other equation's entire line.` }
+        : { tone: 'warn', text: `Equation ${i} says $0 = b_${i}$ with $b_${i} \\neq 0$, which is impossible: no solution exists and $\\vb{b}$ is outside the columns' line.` };
+    } else if (consistent) status = { tone: 'info', text: 'Coincident lines and $\\vb{b}$ on the columns’ line: infinitely many solutions.' };
+    else status = { tone: 'warn', text: 'Distinct parallel lines and $\\vb{b}$ outside the columns’ line: no solution.' };
+  }
+
   const lhs = (r: number) =>
     `${term(A[r][0], "x_1", true)}${term(A[r][1], "x_2", Math.abs(A[r][0]) < 1e-9)}`;
   const eq1 = `${tc(tone(0), lhs(0))} &= ${num(b[0])}`;
@@ -194,8 +210,9 @@ export default function RowColumnPicture() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra $\vb{b}$ o las columnas (derecha) o la solución $\vb{x}$ (izquierda): las dos imágenes se mueven a la vez."
+      hint={en ? "Drag $\\vb{b}$ or the columns (right) or the solution $\\vb{x}$ (left): both pictures move together." : "Arrastra $\\vb{b}$ o las columnas (derecha) o la solución $\\vb{x}$ (izquierda): las dos imágenes se mueven a la vez."}
       onReset={reset}
       controls={
         <>
@@ -215,7 +232,7 @@ export default function RowColumnPicture() {
                 fontWeight: 560,
               }}
             >
-              <RichText text="Matriz $\mat{A}$" />
+              <RichText text={en ? "Matrix $\\mat{A}$" : "Matriz $\\mat{A}$"} />
             </span>
             <MatrixInput
               value={A}
@@ -234,12 +251,12 @@ export default function RowColumnPicture() {
             }}
           >
             <Toggle
-              label="Vectores fila"
+              label={en ? "Row vectors" : "Vectores fila"}
               checked={showRows}
               onChange={setShowRows}
             />
             <Button onClick={makeParallel} disabled={singular}>
-              <RichText text="Hacer $\vb{a}_2 = 2\vb{a}_1$" />
+              <RichText text={en ? "Set $\\vb{a}_2 = 2\\vb{a}_1$" : "Hacer $\\vb{a}_2 = 2\\vb{a}_1$"} />
             </Button>
           </div>
         </>
@@ -248,11 +265,11 @@ export default function RowColumnPicture() {
         <>
           <Readout label="$\det \mat{A}$" value={numU(det)} />
           <Readout
-            label="Solución $\vb{x}$"
+            label={en ? "Solution $\\vb{x}$" : "Solución $\\vb{x}$"}
             value={
               showX
-                ? `(${numU(x[0])}, ${numU(x[1])})${singular ? " (una de tantas)" : ""}`
-                : "no existe"
+                ? `(${numU(x[0])}, ${numU(x[1])})${singular ? (en ? " (one of many)" : " (una de tantas)") : ""}`
+                : (en ? "does not exist" : "no existe")
             }
             emphasis
           />
@@ -279,20 +296,20 @@ export default function RowColumnPicture() {
       >
         <div>
           <div style={panelTitle}>
-            <RichText text="Por filas: rectas en el plano $(x_1, x_2)$" />
+            <RichText text={en ? "By rows: lines in the $(x_1, x_2)$ plane" : "Por filas: rectas en el plano $(x_1, x_2)$"} />
           </div>
           <Legend
             items={[
-              { label: "ecuación 1", color: C.row1, kind: "line" },
-              { label: "ecuación 2", color: C.row2, kind: "line" },
-              { label: "solución $\\vb{x}$", color: "var(--ink)", kind: "dot" },
+              { label: (en ? "equation 1" : "ecuación 1"), color: C.row1, kind: "line" },
+              { label: (en ? "equation 2" : "ecuación 2"), color: C.row2, kind: "line" },
+              { label: (en ? "solution $\\vb{x}$" : "solución $\\vb{x}$"), color: "var(--ink)", kind: "dot" },
             ]}
           />
           <Plot
             x={[-4, 4]}
             y={[-3, 3]}
             grid="major"
-            ariaLabel="Imagen por filas: cada ecuación es una recta en el plano de x1 y x2"
+            ariaLabel={en ? "Row picture: each equation is a line in the x1–x2 plane" : "Imagen por filas: cada ecuación es una recta en el plano de x1 y x2"}
           >
             <RowLine
               r={r1}
@@ -338,7 +355,7 @@ export default function RowColumnPicture() {
                   label="\vb{x}"
                   labelOffset={[14, -14]}
                   snap={0.25}
-                  name="solución x"
+                  name={en ? "solution x" : "solución x"}
                 />
               </>
             )}
@@ -349,7 +366,7 @@ export default function RowColumnPicture() {
         </div>
         <div>
           <div style={panelTitle}>
-            <RichText text="Por columnas: combinación que llega a $\vb{b}$" />
+            <RichText text={en ? "By columns: combination reaching $\\vb{b}$" : "Por columnas: combinación que llega a $\\vb{b}$"} />
           </div>
           <Legend
             items={[
@@ -362,7 +379,7 @@ export default function RowColumnPicture() {
             x={[-6, 6]}
             y={[-4.5, 4.5]}
             grid="major"
-            ariaLabel="Imagen por columnas: combinación de columnas que alcanza b"
+            ariaLabel={en ? "Column picture: column combination reaching b" : "Imagen por columnas: combinación de columnas que alcanza b"}
           >
             {singular && Math.hypot(...a1) + Math.hypot(...a2) > 1e-9 && (
               <InfiniteLine
@@ -399,7 +416,7 @@ export default function RowColumnPicture() {
               color={C.a1}
               label="\vb{a}_1"
               snap={0.25}
-              name="columna a1"
+              name={en ? "column a1" : "columna a1"}
             />
             <DraggableVector
               value={a2}
@@ -407,7 +424,7 @@ export default function RowColumnPicture() {
               color={C.a2}
               label="\vb{a}_2"
               snap={0.25}
-              name="columna a2"
+              name={en ? "column a2" : "columna a2"}
             />
             <Draggable
               value={b}

@@ -18,7 +18,8 @@ const STAIR = 'var(--viz-2)';
 const DC = 'var(--viz-3)';
 const BAD = 'var(--viz-8)';
 
-export default function OptMonotonicity() {
+export default function OptMonotonicity({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [eps, setEps] = useState(0);
   const [seed, setSeed] = useState(7);
   const [dips, setDips] = useState<Set<string>>(() => new Set());
@@ -92,25 +93,25 @@ export default function OptMonotonicity() {
 
   const status =
     viol.length === 0 && breakRow < 0
-      ? { tone: 'good' as const, text: 'La matriz cumple la desigualdad cuadrangular: los argmin bajan en escalera hacia la derecha y divide y vencerás acierta en todas las filas.' }
+      ? { tone: 'good' as const, text: en ? 'The matrix satisfies the quadrangle inequality: argmins step down and right, and divide and conquer succeeds on every row.' : 'La matriz cumple la desigualdad cuadrangular: los argmin bajan en escalera hacia la derecha y divide y vencerás acierta en todas las filas.' }
       : breakRow > 0
         ? {
             tone: 'warn' as const,
-            text: `La escalera se rompe en la fila ${breakRow}: su mejor corte está a la izquierda del de la fila ${breakRow - 1}. ${wrongRows > 0 ? `Divide y vencerás falla en ${wrongRows} ${wrongRows === 1 ? 'fila' : 'filas'} sin dar ningún aviso.` : 'Esta vez divide y vencerás acierta por suerte.'}`,
+            text: en ? `The staircase breaks at row ${breakRow}: its best split is left of row ${breakRow - 1}'s. ${wrongRows > 0 ? `Divide and conquer fails on ${wrongRows} ${wrongRows === 1 ? 'row' : 'rows'} without warning.` : 'This time divide and conquer succeeds by luck.'}` : `La escalera se rompe en la fila ${breakRow}: su mejor corte está a la izquierda del de la fila ${breakRow - 1}. ${wrongRows > 0 ? `Divide y vencerás falla en ${wrongRows} ${wrongRows === 1 ? 'fila' : 'filas'} sin dar ningún aviso.` : 'Esta vez divide y vencerás acierta por suerte.'}`,
           }
         : {
             tone: 'info' as const,
-            text: `Hay ${viol.length} ${viol.length === 1 ? 'violación' : 'violaciones'} de la desigualdad cuadrangular, pero de momento los argmin siguen siendo monótonos: la condición es suficiente, no necesaria.`,
+            text: en ? `There ${viol.length === 1 ? 'is' : 'are'} ${viol.length} quadrangle inequality ${viol.length === 1 ? 'violation' : 'violations'}, but the argmins remain monotone: the condition is sufficient, not necessary.` : `Hay ${viol.length} ${viol.length === 1 ? 'violación' : 'violaciones'} de la desigualdad cuadrangular, pero de momento los argmin siguen siendo monótonos: la condición es suficiente, no necesaria.`,
           };
 
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa una celda para hundir su coste hasta el mínimo de su fila (otra vez para restaurarlo) o sube la perturbación $\varepsilon$. Observa la escalera de argmin."
+      hint={en ? String.raw`Click a cell to lower its cost to the row minimum (click again to restore it), or increase perturbation $\varepsilon$. Watch the argmin staircase.` : String.raw`Pulsa una celda para hundir su coste hasta el mínimo de su fila (otra vez para restaurarlo) o sube la perturbación $\varepsilon$. Observa la escalera de argmin.`}
       controls={
         <>
-          <Slider label="Perturbación $\varepsilon$" value={eps} min={0} max={1} step={0.01} onChange={setEps} format={(v) => v.toFixed(2)} />
-          <Toggle label="Ventanas de divide y vencerás" checked={showDc} onChange={setShowDc} color={DC} />
+          <Slider label={en ? String.raw`Perturbation $\varepsilon$` : String.raw`Perturbación $\varepsilon$`} value={eps} min={0} max={1} step={0.01} onChange={setEps} format={(v) => v.toFixed(2)} />
+          <Toggle label={en ? 'Divide-and-conquer windows' : 'Ventanas de divide y vencerás'} checked={showDc} onChange={setShowDc} color={DC} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button
               onClick={() => {
@@ -118,19 +119,19 @@ export default function OptMonotonicity() {
                 setDips(new Set());
               }}
             >
-              Otra secuencia
+              {en ? 'Another sequence' : 'Otra secuencia'}
             </Button>
-            <Button onClick={() => setDips(new Set())}>Quitar hundimientos</Button>
+            <Button onClick={() => setDips(new Set())}>{en ? 'Remove dips' : 'Quitar hundimientos'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Violaciones en 2×2 vecinos" value={String(viol.length)} color={viol.length ? BAD : undefined} />
-          <Readout label="Escalera de argmin" value={breakRow < 0 ? 'monótona' : `rota en la fila ${breakRow}`} emphasis={breakRow > 0} />
-          <Readout label="Evaluaciones: divide y vencerás / todas" value={`${dc.evals} / ${brute}`} />
-          <Readout label="Filas con corte erróneo" value={String(wrongRows)} color={wrongRows ? BAD : undefined} />
-          {wrongRows > 0 && <Readout label="Coste perdido (suma por filas)" value={short(extra, 3)} />}
+          <Readout label={en ? 'Adjacent 2×2 violations' : 'Violaciones en 2×2 vecinos'} value={String(viol.length)} color={viol.length ? BAD : undefined} />
+          <Readout label={en ? 'Argmin staircase' : 'Escalera de argmin'} value={breakRow < 0 ? (en ? 'monotone' : 'monótona') : en ? `broken at row ${breakRow}` : `rota en la fila ${breakRow}`} emphasis={breakRow > 0} />
+          <Readout label={en ? 'Evaluations: divide and conquer / all' : 'Evaluaciones: divide y vencerás / todas'} value={`${dc.evals} / ${brute}`} />
+          <Readout label={en ? 'Rows with incorrect split' : 'Filas con corte erróneo'} value={String(wrongRows)} color={wrongRows ? BAD : undefined} />
+          {wrongRows > 0 && <Readout label={en ? 'Extra cost (summed over rows)' : 'Coste perdido (suma por filas)'} value={short(extra, 3)} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -138,7 +139,7 @@ export default function OptMonotonicity() {
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={Wd} height={H} viewBox={`0 0 ${Wd} ${H}`} role="img" aria-label="Mapa de calor de la matriz de costes con los argmin de cada fila" style={{ display: 'block', margin: '0 auto', touchAction: 'manipulation' }}>
+        <svg width={Wd} height={H} viewBox={`0 0 ${Wd} ${H}`} role="img" aria-label={en ? 'Cost matrix heatmap with each row’s argmin' : 'Mapa de calor de la matriz de costes con los argmin de cada fila'} style={{ display: 'block', margin: '0 auto', touchAction: 'manipulation' }}>
           <text x={left - 6} y={top - 9} textAnchor="end" style={{ font: 'italic 11px var(--font-serif)', fill: 'var(--ink-3)' }}>
             i \ j
           </text>
@@ -225,10 +226,10 @@ export default function OptMonotonicity() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'argmin más a la izquierda de cada fila y su escalera', color: STAIR, kind: 'line' },
-            ...(showDc ? [{ label: 'columnas que examina divide y vencerás', color: DC, kind: 'line' as const }] : []),
-            { label: 'violación de la desigualdad cuadrangular o corte erróneo', color: BAD, kind: 'dot' },
-            { label: 'coste de cada celda dentro de su fila: más intenso, más barato', color: 'var(--seq-600)', kind: 'area' },
+            { label: en ? 'leftmost argmin of each row and staircase' : 'argmin más a la izquierda de cada fila y su escalera', color: STAIR, kind: 'line' },
+            ...(showDc ? [{ label: en ? 'columns examined by divide and conquer' : 'columnas que examina divide y vencerás', color: DC, kind: 'line' as const }] : []),
+            { label: en ? 'quadrangle inequality violation or incorrect split' : 'violación de la desigualdad cuadrangular o corte erróneo', color: BAD, kind: 'dot' },
+            { label: en ? 'cell cost within its row: darker means cheaper' : 'coste de cada celda dentro de su fila: más intenso, más barato', color: 'var(--seq-600)', kind: 'area' },
           ]}
         />
       </div>

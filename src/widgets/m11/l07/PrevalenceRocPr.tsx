@@ -42,7 +42,8 @@ function curves(d: number, pi: number) {
   return { roc, pr, ap };
 }
 
-export default function PrevalenceRocPr() {
+export default function PrevalenceRocPr({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [logPi, setLogPi] = useState(-2);
   const [aucKey, setAucKey] = useState<AucKey>('a95');
@@ -73,24 +74,24 @@ export default function PrevalenceRocPr() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Mueve la prevalencia entre el 50 % y el 0.1 %: las distribuciones de puntuación de cada clase no cambian, solo cuántos negativos hay por cada positivo."
+      hint={en ? "Move prevalence between 50% and 0.1%: class score distributions do not change, only the number of negatives per positive." : "Mueve la prevalencia entre el 50 % y el 0.1 %: las distribuciones de puntuación de cada clase no cambian, solo cuántos negativos hay por cada positivo."}
       controls={
         <>
-          <Slider label="Prevalencia $\pi$ (escala logarítmica)" value={logPi} min={-3} max={Math.log10(0.5)} step={0.01} onChange={setLogPi} format={fmtPi} />
-          <Segmented label="Capacidad de separación" value={aucKey} onChange={(v) => setAucKey(v as AucKey)} options={[{ value: 'a80', label: 'AUC 0.80' }, { value: 'a95', label: 'AUC 0.95' }, { value: 'a99', label: 'AUC 0.99' }]} />
-          <Slider label="Sensibilidad del punto de trabajo" value={target} min={0.3} max={0.98} step={0.01} onChange={setTarget} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Prevalence $\\pi$ (log scale)" : "Prevalencia $\\pi$ (escala logarítmica)"} value={logPi} min={-3} max={Math.log10(0.5)} step={0.01} onChange={setLogPi} format={fmtPi} />
+          <Segmented label={en ? "Separation ability" : "Capacidad de separación"} value={aucKey} onChange={(v) => setAucKey(v as AucKey)} options={[{ value: 'a80', label: 'AUC 0.80' }, { value: 'a95', label: 'AUC 0.95' }, { value: 'a99', label: 'AUC 0.99' }]} />
+          <Slider label={en ? "Operating-point recall" : "Sensibilidad del punto de trabajo"} value={target} min={0.3} max={0.98} step={0.01} onChange={setTarget} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
           <Readout label="AUC" value={num(AUCS[aucKey], 3)} color={ROC_C} />
-          <Readout label="Tasa de falsos positivos en el punto" value={num(fprOp, 4)} />
-          <Readout label="Precisión en el punto" value={num(precOp, 3)} color={PR_C} emphasis />
-          <Readout label="Falsas alarmas por cada acierto" value={num(fpPerTp, fpPerTp < 10 ? 2 : 0)} emphasis />
-          <Readout label="Precisión media (azar: π)" value={`${num(cur.ap, 3)}  (${num(pi, pi < 0.01 ? 4 : 3)})`} color={PR_C} />
+          <Readout label={en ? "False-positive rate at the point" : "Tasa de falsos positivos en el punto"} value={num(fprOp, 4)} />
+          <Readout label={en ? "Precision at the point" : "Precisión en el punto"} value={num(precOp, 3)} color={PR_C} emphasis />
+          <Readout label={en ? "False alarms per true positive" : "Falsas alarmas por cada acierto"} value={num(fpPerTp, fpPerTp < 10 ? 2 : 0)} emphasis />
+          <Readout label={en ? "Average precision (chance: π)" : "Precisión media (azar: π)"} value={`${num(cur.ap, 3)}  (${num(pi, pi < 0.01 ? 4 : 3)})`} color={PR_C} />
           {AUCS[aucKey] >= 0.95 && precOp < 0.25 && (
             <Callout tone="warn">
-              <RichText text={`Con un AUC de ${num(AUCS[aucKey], 2)}, de cada ${num(1 + fpPerTp, 0)} casos que marcas solo uno es positivo.`} />
+              <RichText text={`${en ? 'With AUC' : 'Con un AUC de'} ${num(AUCS[aucKey], 2)}, ${en ? 'only one in' : 'de cada'} ${num(1 + fpPerTp, 0)} ${en ? 'flagged cases is positive' : 'casos que marcas solo uno es positivo'}.`} />
             </Callout>
           )}
         </>
@@ -98,26 +99,26 @@ export default function PrevalenceRocPr() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: narrow ? '0.5rem' : '1rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelLabel}>ROC: no depende de π</div>
-          <Plot x={[0, 1]} y={[0, 1]} equal={false} height={narrow ? 210 : 300} grid="major" ticks xStep={0.25} yStep={0.25} margin={{ left: 30, bottom: 20, top: 8, right: 10 }} ariaLabel="Curva ROC del modelo binormal">
+          <div style={panelLabel}>{en ? 'ROC: independent of π' : 'ROC: no depende de π'}</div>
+          <Plot x={[0, 1]} y={[0, 1]} equal={false} height={narrow ? 210 : 300} grid="major" ticks xStep={0.25} yStep={0.25} margin={{ left: 30, bottom: 20, top: 8, right: 10 }} ariaLabel={en ? "Binormal model ROC curve" : "Curva ROC del modelo binormal"}>
             <Segment from={[0, 0]} to={[1, 1]} color="var(--ink-3)" width={1} dashed />
             <Curve points={cur.roc} color={ROC_C} width={2.5} />
             <PointMark at={[fprOp, target]} color="var(--ink)" r={5} />
             {!narrow && (
               <>
                 <PlotText at={[1, 0.08]} anchor="end" offset={[-4, 0]} style={{ fontWeight: 500, fontSize: 10.5 }}>
-                  tasa de falsos positivos
+                  {en ? "false-positive rate" : "tasa de falsos positivos"}
                 </PlotText>
                 <PlotText at={[0.03, 0.97]} anchor="start" style={{ fontWeight: 500, fontSize: 10.5 }}>
-                  sensibilidad
+                  {en ? "recall" : "sensibilidad"}
                 </PlotText>
               </>
             )}
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelLabel}>{`PR con π = ${fmtPi(logPi)}`}</div>
-          <Plot x={[0, 1]} y={[0, 1]} equal={false} height={narrow ? 210 : 300} grid="major" ticks xStep={0.25} yStep={0.25} margin={{ left: 30, bottom: 20, top: 8, right: 10 }} ariaLabel="Curva precisión-sensibilidad del modelo binormal">
+          <div style={panelLabel}>{`${en ? 'PR with' : 'PR con'} π = ${fmtPi(logPi)}`}</div>
+          <Plot x={[0, 1]} y={[0, 1]} equal={false} height={narrow ? 210 : 300} grid="major" ticks xStep={0.25} yStep={0.25} margin={{ left: 30, bottom: 20, top: 8, right: 10 }} ariaLabel={en ? "Binormal model precision-recall curve" : "Curva precisión-sensibilidad del modelo binormal"}>
             <Curve points={ref.pr} color={PR_C} width={1.5} opacity={0.3} dashed />
             <Segment from={[0, pi]} to={[1, pi]} color="var(--ink-3)" width={1} dashed />
             <Curve points={cur.pr} color={PR_C} width={2.5} />
@@ -125,10 +126,10 @@ export default function PrevalenceRocPr() {
             {!narrow && (
               <>
                 <PlotText at={[1, 0.97]} anchor="end" offset={[-4, 0]} style={{ fontWeight: 500, fontSize: 10.5 }}>
-                  precisión
+                  {en ? "precision" : "precisión"}
                 </PlotText>
                 <PlotText at={[0.03, pi + 0.05]} anchor="start" style={{ fontWeight: 500, fontSize: 10.5 }}>
-                  azar = π
+                  {en ? "chance = π" : "azar = π"}
                 </PlotText>
               </>
             )}
@@ -138,10 +139,10 @@ export default function PrevalenceRocPr() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'ROC (la misma para toda π)', color: ROC_C, kind: 'line' },
-            { label: 'PR con la π elegida', color: PR_C, kind: 'line' },
-            { label: 'PR con π = 0.5, de referencia', color: PR_C, kind: 'dash' },
-            { label: 'punto de trabajo', color: 'var(--ink)', kind: 'dot' },
+            { label: en ? 'ROC (same for every π)' : 'ROC (la misma para toda π)', color: ROC_C, kind: 'line' },
+            { label: en ? 'PR at selected π' : 'PR con la π elegida', color: PR_C, kind: 'line' },
+            { label: en ? 'PR at π = 0.5, reference' : 'PR con π = 0.5, de referencia', color: PR_C, kind: 'dash' },
+            { label: en ? 'operating point' : 'punto de trabajo', color: 'var(--ink)', kind: 'dot' },
           ]}
         />
       </div>

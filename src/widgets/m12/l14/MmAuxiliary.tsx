@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, Draggable, PointMark, Segment, Slider, Toggle, Segmented, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import { ChartFrame, useChart, pathOf } from './chart';
@@ -50,7 +51,8 @@ function ellipse(c: V2, A: number[][], r2: number, n = 120): V2[] {
   return pts;
 }
 
-export default function MmAuxiliary() {
+export default function MmAuxiliary({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [cs, setCs] = useState<CaseKey>('interior');
   const [h0, setH0] = useState<V2>([0.25, 1.8]);
   const [t, setT] = useState(1);
@@ -105,7 +107,7 @@ export default function MmAuxiliary() {
   const Gn = finiteK ? G(hn) : NaN;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setCs('interior');
         setH0([0.25, 1.8]);
@@ -113,25 +115,25 @@ export default function MmAuxiliary() {
         setZero2(false);
         setShowGd(false);
       }}
-      hint="Avanza la iteración t: la elipse de G (magenta) siempre cabe dentro de la de F (azul) y toca en hᵗ; el paso salta a su centro. Arrastra h⁰ y prueba a arrancar con h₂ = 0."
+      hint={en ? "Advance iteration t. The G ellipse (magenta) always fits inside the F ellipse (blue), touching it at hᵗ. The update jumps to its center. Drag h⁰ and try starting at h₂ = 0." : "Avanza la iteración t: la elipse de G (magenta) siempre cabe dentro de la de F (azul) y toca en hᵗ; el paso salta a su centro. Arrastra h⁰ y prueba a arrancar con h₂ = 0."}
       controls={
         <>
-          <Segmented label="Caso" value={cs} options={(Object.keys(CASES) as CaseKey[]).map((k) => ({ value: k, label: CASES[k].label }))} onChange={(v) => { setCs(v); setT(1); }} />
-          <Slider label="Iteración $t$" value={t} min={1} max={40} step={1} onChange={setT} format={(v) => String(v)} color="var(--viz-5)" />
-          <Toggle label="Arrancar con $h_2^{(0)} = 0$" checked={zero2} onChange={setZero2} />
-          <Toggle label="Comparar con gradiente proyectado (paso $1/L$)" checked={showGd} onChange={setShowGd} />
+          <Segmented label={en ? "Case" : "Caso"} value={cs} options={(Object.keys(CASES) as CaseKey[]).map((k) => ({ value: k, label: en ? (k === 'interior' ? 'Interior optimum' : 'Boundary optimum') : CASES[k].label }))} onChange={(v) => { setCs(v); setT(1); }} />
+          <Slider label={en ? "Iteration $t$" : "Iteración $t$"} value={t} min={1} max={40} step={1} onChange={setT} format={(v) => String(v)} color="var(--viz-5)" />
+          <Toggle label={en ? "Start at $h_2^{(0)} = 0$" : "Arrancar con $h_2^{(0)} = 0$"} checked={zero2} onChange={setZero2} />
+          <Toggle label={en ? "Compare with projected gradient (step $1/L$)" : "Comparar con gradiente proyectado (paso $1/L$)"} checked={showGd} onChange={setShowGd} />
         </>
       }
       readouts={
         <>
           <Readout label="$F(\mathbf{h}^{t-1})$" value={fx(Ft, 4)} />
-          <Readout label="$G(\mathbf{h}^{t}, \mathbf{h}^{t-1})$" value={finiteK ? fx(Gn, 4) : 'n/d'} color="var(--viz-5)" />
+          <Readout label="$G(\mathbf{h}^{t}, \mathbf{h}^{t-1})$" value={finiteK ? fx(Gn, 4) : (en ? "n/a" : 'n/d')} color="var(--viz-5)" />
           <Readout label="$F(\mathbf{h}^{t})$" value={fx(Fn, 4)} color="var(--viz-1)" emphasis />
-          <Readout label="Diagonal de $\mathbf{K}$ frente a $\lambda_{\max}(\mathbf{W}^\top\mathbf{W})$" value={finiteK ? `${fx(K[0], 2)}, ${fx(K[1], 2)}  |  ${fx(L, 2)}` : 'n/d'} />
+          <Readout label={en ? "Diagonal of $\\mathbf{K}$ versus $\\lambda_{\\max}(\\mathbf{W}^\\top\\mathbf{W})$" : "Diagonal de $\\mathbf{K}$ frente a $\\lambda_{\\max}(\\mathbf{W}^\\top\\mathbf{W})$"} value={finiteK ? `${fx(K[0], 2)}, ${fx(K[1], 2)}  |  ${fx(L, 2)}` : (en ? "n/a" : 'n/d')} />
           <Readout label="$\mathbf{h}^{t}$" value={`(${fx(hn[0], 3)}, ${fx(hn[1], 3)})`} />
           {stuck && (
             <Callout tone="warn">
-              <RichText text="Con $h_2 = 0$ la actualización multiplica por cero: $h_2$ ya no se mueve nunca y el algoritmo solo optimiza $h_1$." />
+              <RichText text={en ? "At $h_2 = 0$, the update multiplies by zero. The coordinate $h_2$ stays fixed, so the algorithm only optimizes $h_1$." : "Con $h_2 = 0$ la actualización multiplica por cero: $h_2$ ya no se mueve nunca y el algoritmo solo optimiza $h_1$."} />
             </Callout>
           )}
         </>
@@ -140,7 +142,7 @@ export default function MmAuxiliary() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Plano $(h_1, h_2)$ con $\mathbf{h} \ge 0$" />
+            <RichText text={en ? "Plane $(h_1, h_2)$ with $\\mathbf{h} \\ge 0$" : "Plano $(h_1, h_2)$ con $\\mathbf{h} \\ge 0$"} />
           </div>
           <Plot x={[-0.1, 2.4]} y={[-0.1, 2.1]} height={narrow ? 300 : 330} xLabel="h₁" yLabel="h₂">
             {bg.map((e, i) => (
@@ -156,22 +158,22 @@ export default function MmAuxiliary() {
             <Segment from={[q4(ht[0]), q4(ht[1])]} to={[q4(hn[0]), q4(hn[1])]} color="var(--viz-5)" width={2.5} />
             <PointMark at={[q4(hn[0]), q4(hn[1])]} color="var(--viz-5)" r={5} />
             {cs === 'interior' && <PointMark at={hu} color="var(--ink-2)" r={4} hollow />}
-            <Draggable value={start} onChange={(p) => setH0([Math.min(2.3, Math.max(0.02, p[0])), Math.min(2, Math.max(0.02, p[1]))])} color="var(--viz-3)" label="h⁰" name="punto inicial h⁰" />
+            <Draggable value={start} onChange={(p) => setH0([Math.min(2.3, Math.max(0.02, p[0])), Math.min(2, Math.max(0.02, p[1]))])} color="var(--viz-3)" label="h⁰" name={en ? "starting point h⁰" : "punto inicial h⁰"} />
           </Plot>
           <Legend
             items={[
-              { label: 'nivel de F por hᵗ⁻¹', color: 'var(--viz-1)' },
-              { label: 'nivel de G(·, hᵗ⁻¹) por hᵗ⁻¹', color: 'var(--viz-5)', kind: 'dash' },
-              { label: 'iterados MU', color: 'var(--viz-3)' },
-              ...(showGd ? [{ label: 'gradiente proyectado', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+              { label: (en ? "F contour through hᵗ⁻¹" : 'nivel de F por hᵗ⁻¹'), color: 'var(--viz-1)' },
+              { label: (en ? "G(·, hᵗ⁻¹) contour through hᵗ⁻¹" : 'nivel de G(·, hᵗ⁻¹) por hᵗ⁻¹'), color: 'var(--viz-5)', kind: 'dash' },
+              { label: (en ? "MU iterates" : 'iterados MU'), color: 'var(--viz-3)' },
+              ...(showGd ? [{ label: (en ? "projected gradient" : 'gradiente proyectado'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Corte por la recta del paso: $\mathbf{h}(s) = \mathbf{h}^{t-1} + s\,(\mathbf{h}^{t} - \mathbf{h}^{t-1})$" />
+            <RichText text={en ? "Slice along the update line $\\mathbf{h}(s) = \\mathbf{h}^{t-1} + s\\,(\\mathbf{h}^{t} - \\mathbf{h}^{t-1})$" : "Corte por la recta del paso: $\\mathbf{h}(s) = \\mathbf{h}^{t-1} + s\\,(\\mathbf{h}^{t} - \\mathbf{h}^{t-1})$"} />
           </div>
-          <ChartFrame c={c1} xLabel="s" xTicks={[-0.5, 0, 0.5, 1, 1.5, 2]} ariaLabel="F y G a lo largo de la recta del paso" fmtY={(v) => v.toPrecision(3)}>
+          <ChartFrame c={c1} xLabel="s" xTicks={[-0.5, 0, 0.5, 1, 1.5, 2]} ariaLabel={en ? "F and G along the update line" : "F y G a lo largo de la recta del paso"} fmtY={(v) => v.toPrecision(3)}>
             <path d={pathOf(fS, c1.sx, c1.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.2} />
             {finiteK && <path d={pathOf(gS, c1.sx, c1.sy)} fill="none" stroke="var(--viz-5)" strokeWidth={2.2} strokeDasharray="6 4" />}
             <circle cx={c1.sx(0)} cy={c1.sy(Ft)} r={4.5} fill="var(--viz-3)" stroke="var(--viz-surface)" strokeWidth={1.5} />
@@ -185,7 +187,7 @@ export default function MmAuxiliary() {
             ]}
           />
           <div style={{ ...panelTitle, fontWeight: 400 }}>
-            <RichText text="En $s = 0$ las dos curvas se tocan; $G$ queda siempre encima y su mínimo está en $s = 1$, el nuevo iterado. Por eso $F(\mathbf{h}^{t}) \le G(\mathbf{h}^{t}, \mathbf{h}^{t-1}) \le F(\mathbf{h}^{t-1})$." />
+            <RichText text={en ? "The curves touch at $s = 0$. The upper curve $G$ reaches its minimum at the new iterate $s = 1$. Thus $F(\\mathbf{h}^{t}) \\le G(\\mathbf{h}^{t}, \\mathbf{h}^{t-1}) \\le F(\\mathbf{h}^{t-1})$." : "En $s = 0$ las dos curvas se tocan; $G$ queda siempre encima y su mínimo está en $s = 1$, el nuevo iterado. Por eso $F(\\mathbf{h}^{t}) \\le G(\\mathbf{h}^{t}, \\mathbf{h}^{t-1}) \\le F(\\mathbf{h}^{t-1})$."} />
           </div>
         </div>
       </div>

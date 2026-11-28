@@ -43,7 +43,8 @@ function dlStudent(dh: number, nu: number): number {
   return Math.sqrt(Math.max(0, nu * inner));
 }
 
-export default function CrowdingKernels() {
+export default function CrowdingKernels({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [ref, w] = useWidth<HTMLDivElement>(700, 280);
   const [D, setD] = useState(10);
   const [logNu, setLogNu] = useState(0);
@@ -108,28 +109,28 @@ export default function CrowdingKernels() {
         setLogNu(0);
         setLogY(true);
       }}
-      hint="Sube la dimensión: las distancias entre pares se concentran. Después baja $\nu$ y mira cómo el núcleo de colas pesadas convierte afinidades diminutas en distancias grandes."
+      hint={en ? "Increase dimension: pairwise distances concentrate. Then lower $\\nu$ and see how the heavy-tailed kernel turns tiny affinities into large distances." : "Sube la dimensión: las distancias entre pares se concentran. Después baja $\\nu$ y mira cómo el núcleo de colas pesadas convierte afinidades diminutas en distancias grandes."}
       controls={
         <>
-          <Slider label="Dimensión $D$ de la bola" value={D} min={2} max={30} step={1} onChange={setD} format={(v) => String(v)} />
-          <Slider label="Grados de libertad $\nu$ del núcleo de Student" value={logNu} min={-0.5} max={1.5} step={0.01} onChange={setLogNu} format={(v) => num(Math.pow(10, v), 2)} />
-          <Toggle label="Escala logarítmica en el eje vertical de la figura central" checked={logY} onChange={setLogY} />
+          <Slider label={en ? "Dimension $D$ de la bola" : "Dimensión $D$ de la bola"} value={D} min={2} max={30} step={1} onChange={setD} format={(v) => String(v)} />
+          <Slider label={en ? "Degrees of freedom $\\nu$ of Student kernel" : "Grados de libertad $\\nu$ del núcleo de Student"} value={logNu} min={-0.5} max={1.5} step={0.01} onChange={setLogNu} format={(v) => num(Math.pow(10, v), 2)} />
+          <Toggle label={en ? "Logarithmic vertical scale in the central figure" : "Escala logarítmica en el eje vertical de la figura central"} checked={logY} onChange={setLogY} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Distancia mediana entre pares, $D = ${D}$`} value={`${num(stats.mD, 2)} R`} color="var(--viz-1)" />
-          <Readout label="Distancia mediana entre pares, 2D" value={`${num(stats.m2, 2)} R`} color="var(--viz-4)" />
-          <Readout label={`Con $\\nu = ${num(nu, 2)}$, un par a $3\\sigma$ pide en 2D`} value={`${fmtBig(dlAt3)}`} emphasis />
-          <Readout label="Con núcleo gaussiano, el mismo par pide" value="3" />
+          <Readout label={`${en ? "Median pairwise distance" : "Distancia mediana entre pares"}, $D = ${D}$`} value={`${num(stats.mD, 2)} R`} color="var(--viz-1)" />
+          <Readout label={en ? "Median pairwise distance, 2D" : "Distancia mediana entre pares, 2D"} value={`${num(stats.m2, 2)} R`} color="var(--viz-4)" />
+          <Readout label={`${en ? "With" : "Con"} $\\nu = ${num(nu, 2)}$, ${en ? "a pair at" : "un par a"} $3\\sigma$ ${en ? "requires in 2D" : "pide en 2D"}`} value={`${fmtBig(dlAt3)}`} emphasis />
+          <Readout label={en ? "With Gaussian kernel, the same pair requires" : "Con núcleo gaussiano, el mismo par pide"} value="3" />
         </>
       }
       layout="bottom"
     >
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap }}>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Distancia entre dos puntos uniformes en una bola" />
-          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label="Densidad de la distancia entre pares en dimensión D y en 2D" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "Distance between two uniform points in a ball" : "Distancia entre dos puntos uniformes en una bola"} />
+          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label={en ? "Density of pairwise distances in dimension D and in 2D" : "Densidad de la distancia entre pares en dimensión D y en 2D"} style={{ display: 'block', maxWidth: '100%' }}>
             {hy.map((t) => (
               <g key={t.v}>
                 <line x1={mL} x2={pw - mR} y1={py(t.v, 0, hmax)} y2={py(t.v, 0, hmax)} stroke="var(--viz-grid)" />
@@ -139,7 +140,7 @@ export default function CrowdingKernels() {
             {tx.map((t) => (
               <SvgText key={t.v} x={px(t.v, 0, 2)} y={ph - mB + 14} anchor="middle" {...axisText}>{t.label}</SvgText>
             ))}
-            <SvgText x={pw - mR} y={ph - 2} anchor="end" {...axisText}>distancia / R</SvgText>
+            <SvgText x={pw - mR} y={ph - 2} anchor="end" {...axisText}>{en ? "distance / R" : "distancia / R"}</SvgText>
             <path d={stepPath(stats.hD)} fill="var(--viz-1)" fillOpacity={0.22} stroke="var(--viz-1)" strokeWidth={1.6} />
             <path d={stepPath(stats.h2)} fill="none" stroke="var(--viz-4)" strokeWidth={2} strokeDasharray="5 3" />
             <line x1={px(stats.mD, 0, 2)} x2={px(stats.mD, 0, 2)} y1={py(0, 0, hmax)} y2={mT} stroke="var(--viz-1)" strokeDasharray="2 3" />
@@ -147,8 +148,8 @@ export default function CrowdingKernels() {
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Similitud de salida frente a la distancia en 2D" />
-          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label="Núcleo gaussiano y núcleo de Student" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "Output similarity versus 2D distance" : "Similitud de salida frente a la distancia en 2D"} />
+          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label={en ? "Gaussian and Student kernels" : "Núcleo gaussiano y núcleo de Student"} style={{ display: 'block', maxWidth: '100%' }}>
             {yTicksB.map((t) => (
               <g key={t.label}>
                 <line x1={mL} x2={pw - mR} y1={t.y} y2={t.y} stroke="var(--viz-grid)" />
@@ -158,7 +159,7 @@ export default function CrowdingKernels() {
             {[0, 2, 4, 6].map((v) => (
               <SvgText key={v} x={px(v, 0, dmax)} y={ph - mB + 14} anchor="middle" {...axisText}>{String(v)}</SvgText>
             ))}
-            <SvgText x={pw - mR} y={ph - 2} anchor="end" {...axisText}>distancia d en 2D</SvgText>
+            <SvgText x={pw - mR} y={ph - 2} anchor="end" {...axisText}>{en ? "distance d in 2D" : "distancia d en 2D"}</SvgText>
             <clipPath id="l17-crowding-clip-b">
               <rect x={mL} y={mT - 2} width={pw - mL - mR} height={ph - mB - mT + 2} />
             </clipPath>
@@ -170,8 +171,8 @@ export default function CrowdingKernels() {
           </svg>
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text="Distancia en 2D que pide un par a $d_h$ (en unidades de $\sigma$)" />
-          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label="Distancia en 2D pedida por un par según su distancia en alta dimensión" style={{ display: 'block', maxWidth: '100%' }}>
+          <PanelTitle text={en ? "2D distance required by a pair at $d_h$ (in units of $\\sigma$)" : "Distancia en 2D que pide un par a $d_h$ (en unidades de $\\sigma$)"} />
+          <svg viewBox={`0 0 ${pw} ${ph}`} width={pw} height={ph} role="img" aria-label={en ? "Required 2D pair distance versus high-dimensional distance" : "Distancia en 2D pedida por un par según su distancia en alta dimensión"} style={{ display: 'block', maxWidth: '100%' }}>
             {[-0.5, 0, 1, 2, 3].map((e) => (
               <g key={e}>
                 <line x1={mL} x2={pw - mR} y1={py(e, dlLo, dlHi)} y2={py(e, dlLo, dlHi)} stroke="var(--viz-grid)" />
@@ -191,12 +192,12 @@ export default function CrowdingKernels() {
       </div>
       <Legend
         items={[
-          { label: 'bola de dimensión $D$ (histograma)', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'disco (2D)', color: 'var(--viz-4)', kind: 'dash' },
-          { label: 'núcleo gaussiano', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'Student con $\\nu$ elegido', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'Student con $\\nu = 1$ (t-SNE)', color: 'var(--ink-2)', kind: 'dash' },
-          { label: 'referencia: $d_h = \\sigma$ pide $d = 1$', color: 'var(--viz-2)', kind: 'dot' },
+          { label: (en ? 'dimension-$D$ ball (histogram)' : 'bola de dimensión $D$ (histograma)'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? 'disk (2D)' : 'disco (2D)'), color: 'var(--viz-4)', kind: 'dash' },
+          { label: (en ? 'Gaussian kernel' : 'núcleo gaussiano'), color: 'var(--viz-3)', kind: 'line' },
+          { label: (en ? 'Student with chosen $\\nu$' : 'Student con $\\nu$ elegido'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? 'Student with $\\nu = 1$ (t-SNE)' : 'Student con $\\nu = 1$ (t-SNE)'), color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'reference: $d_h = \\sigma$ requires $d = 1$' : 'referencia: $d_h = \\sigma$ pide $d = 1$'), color: 'var(--viz-2)', kind: 'dot' },
         ]}
       />
     </Widget>

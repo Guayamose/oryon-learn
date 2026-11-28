@@ -57,7 +57,8 @@ function CovarianceBars({ gamma, lag }: { gamma: Float64Array; lag: number }) {
 }
 
 /** La misma realización y réplicas independientes, con una ventana ajustable. */
-export default function NeweyWestWindow() {
+export default function NeweyWestWindow({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [phi,setPhi] = useState(.6);
   const [lag,setLag] = useState(6);
   const [seed,setSeed] = useState(1);
@@ -77,31 +78,31 @@ export default function NeweyWestWindow() {
   const finite = 1+2*Array.from({length:N-1},(_,i) => (1-(i+1)/N)*phi**(i+1)).reduce((s,v) => s+v,0);
   const maxGamma = Math.max(.2,...Array.from(result.first.gamma,Math.abs))*1.12;
   const weights: Vec2[] = Array.from({ length: MAX_LAG+1 },(_,k) => [k,k <= lag ? 1-k/(lag+1) : 0]);
-  return <Widget layout="bottom" hint="Cambia la dependencia y la ventana; compara su estimación con la referencia y la cobertura."
+  return <Widget layout="bottom" hint={english ? "Change the dependence and window; compare the estimate with the reference and coverage." : "Cambia la dependencia y la ventana; compara su estimación con la referencia y la cobertura."}
     onReset={() => { setPhi(.6); setLag(6); setSeed(1); }}
     controls={<>
-      <Slider label="Autocorrelación φ" value={phi} min={-.9} max={.9} step={.1} onChange={setPhi} format={(v) => num(v,1)} />
-      <Slider label="Último retardo L" value={lag} min={0} max={MAX_LAG} step={1} onChange={setLag} />
-      <Slider label="Semilla" value={seed} min={1} max={5} step={1} onChange={setSeed} />
+      <Slider label={english ? "Autocorrelation φ" : "Autocorrelación φ"} value={phi} min={-.9} max={.9} step={.1} onChange={setPhi} format={(v) => num(v,1)} />
+      <Slider label={english ? "Maximum lag L" : "Último retardo L"} value={lag} min={0} max={MAX_LAG} step={1} onChange={setLag} />
+      <Slider label={english ? "Seed" : "Semilla"} value={seed} min={1} max={5} step={1} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="Varianza de largo plazo teórica" value={num(theoretical,3)} emphasis />
-      <Readout label="Primera serie: estimación HAC" value={num(result.firstEstimate,3)} />
-      <Readout label="Media HAC de las réplicas" value={num(result.avg,3)} />
-      <Readout label="n × varianza exacta de la media" value={num(finite,3)} />
-      <Readout label="Cobertura simulada" value={pct(result.covered/REPLICAS,1)} emphasis />
-      <Readout label="IC Monte Carlo 95 %" value={`${pct(result.ci[0],1)} a ${pct(result.ci[1],1)}`} />
+      <Readout label={english ? "Theoretical long-run variance" : "Varianza de largo plazo teórica"} value={num(theoretical,3)} emphasis />
+      <Readout label={english ? "First series: HAC estimate" : "Primera serie: estimación HAC"} value={num(result.firstEstimate,3)} />
+      <Readout label={english ? "Mean HAC across replicates" : "Media HAC de las réplicas"} value={num(result.avg,3)} />
+      <Readout label={english ? "n × exact variance of mean" : "n × varianza exacta de la media"} value={num(finite,3)} />
+      <Readout label={english ? "Simulated coverage" : "Cobertura simulada"} value={pct(result.covered/REPLICAS,1)} emphasis />
+      <Readout label={english ? "95% Monte Carlo CI" : "IC Monte Carlo 95 %"} value={`${pct(result.ci[0],1)} ${english ? "to" : "a"} ${pct(result.ci[1],1)}`} />
     </>}>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Una serie de {N} observaciones: las barras azules son autocovarianzas centradas, las naranjas son las mismas multiplicadas por Bartlett. Cada retardo positivo aporta dos veces su barra naranja a la estimación de largo plazo.</p>
-    <Plot x={[-1,MAX_LAG+1]} y={[-maxGamma,maxGamma]} equal={false} height={240} yLabel="Autocovarianza" margin={{left:48,bottom:38,right:12,top:10}} ariaLabel="Autocovarianzas y contribuciones ponderadas de la primera serie">
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? <> A series of {N} observations: blue bars are centered autocovariances; orange bars multiply them by Bartlett weights. Each positive lag contributes twice its orange bar to the long-run estimate.</> : <> Una serie de {N} observaciones: las barras azules son autocovarianzas centradas, las naranjas son las mismas multiplicadas por Bartlett. Cada retardo positivo aporta dos veces su barra naranja a la estimación de largo plazo.</>}</p>
+    <Plot x={[-1,MAX_LAG+1]} y={[-maxGamma,maxGamma]} equal={false} height={240} yLabel={english ? "Autocovariance" : "Autocovarianza"} margin={{left:48,bottom:38,right:12,top:10}} ariaLabel={english ? "Autocovariances and weighted contributions of first series" : "Autocovarianzas y contribuciones ponderadas de la primera serie"}>
       <CovarianceBars gamma={result.first.gamma} lag={lag} />
     </Plot>
-    <p style={{textAlign:'center',color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'-0.8rem 0 0.5rem'}}>Retardo k</p>
-    <Legend items={[{label:'Autocovarianza',color:'var(--viz-1)',kind:'line'},{label:'Con peso Bartlett',color:'var(--viz-2)',kind:'line'}]} />
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0.7rem 0 0.25rem'}}>Ventana wₖ=1−k/(L+1) para k≤L y cero después; en L=0 se conserva solo el retardo cero.</p>
-    <LineChart series={[{name:'Peso Bartlett',points:weights,color:'var(--viz-2)'}]} x={{label:'Retardo k',domain:[0,MAX_LAG]}} y={{label:'Peso',domain:[0,1]}} height={180} hover={false} endDots={false} />
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Generamos u₀ normal estándar y uₜ=φuₜ₋₁+√(1−φ²)εₜ, con innovaciones normales independientes. Así Var(uₜ)=1 y la varianza de largo plazo de la media es (1+φ)/(1−φ). La primera serie se conserva al variar L; cambiar φ o semilla genera otras series.</p>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>En cada una de {REPLICAS} series calculamos la media y un intervalo de Wald al 95 % con error √(HAC/{N}); el intervalo Wilson cuantifica la incertidumbre de la cobertura simulada. La referencia n × Var(media) tiene una fórmula finita distinta del límite. Ventanas cortas o largas pueden sesgar o hacer variable la estimación; el sentido depende de la dependencia y de la muestra.</p>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Este es el caso de una regresión con solo intercepto, donde el score coincide con el residuo. En regresiones generales Newey-West se aplica a los vectores xₜûₜ, no solo a los residuos, y requiere condiciones de dependencia y una elección de L apropiada.</p>
+    <p style={{textAlign:'center',color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'-0.8rem 0 0.5rem'}}>{english ? "Lag k" : <> Retardo k</>}</p>
+    <Legend items={[{label:english ? 'Autocovariance' : 'Autocovarianza',color:'var(--viz-1)',kind:'line'},{label:english ? 'Bartlett weighted' : 'Con peso Bartlett',color:'var(--viz-2)',kind:'line'}]} />
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0.7rem 0 0.25rem'}}>{english ? "Window wₖ=1−k/(L+1) for k≤L and zero afterward; L=0 retains only lag zero." : <> Ventana wₖ=1−k/(L+1) para k≤L y cero después; en L=0 se conserva solo el retardo cero.</>}</p>
+    <LineChart series={[{name:english ? 'Bartlett weight' : 'Peso Bartlett',points:weights,color:'var(--viz-2)'}]} x={{label:english ? 'Lag k' : 'Retardo k',domain:[0,MAX_LAG]}} y={{label:english ? 'Weight' : 'Peso',domain:[0,1]}} height={180} hover={false} endDots={false} />
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? "Generate standard normal u₀ and uₜ=φuₜ₋₁+√(1−φ²)εₜ with independent normal innovations. Thus Var(uₜ)=1 and the long-run variance of the mean is (1+φ)/(1−φ). The first series stays fixed as L changes; changing φ or seed generates new series." : <> Generamos u₀ normal estándar y uₜ=φuₜ₋₁+√(1−φ²)εₜ, con innovaciones normales independientes. Así Var(uₜ)=1 y la varianza de largo plazo de la media es (1+φ)/(1−φ). La primera serie se conserva al variar L; cambiar φ o semilla genera otras series.</>}</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? <> For each of {REPLICAS} series calculate the mean and a 95% Wald interval with standard error √(HAC/{N}); the Wilson interval quantifies uncertainty in simulated coverage. The reference n × Var(mean) has a finite-sample formula distinct from its limit. Short or long windows can bias the estimate or make it variable; the direction depends on dependence and sample.</> : <> En cada una de {REPLICAS} series calculamos la media y un intervalo de Wald al 95 % con error √(HAC/{N}); el intervalo Wilson cuantifica la incertidumbre de la cobertura simulada. La referencia n × Var(media) tiene una fórmula finita distinta del límite. Ventanas cortas o largas pueden sesgar o hacer variable la estimación; el sentido depende de la dependencia y de la muestra.</>}</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? "This is an intercept-only regression, where the score equals the residual. In general regressions Newey–West applies to vectors xₜûₜ, not just residuals, and requires dependence conditions and an appropriate choice of L." : <> Este es el caso de una regresión con solo intercepto, donde el score coincide con el residuo. En regresiones generales Newey-West se aplica a los vectores xₜûₜ, no solo a los residuos, y requiere condiciones de dependencia y una elección de L apropiada.</>}</p>
   </Widget>;
 }

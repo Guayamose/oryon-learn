@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, LineChart, Plot, Readout, Slider, Widget, num, pct, rng, type Vec2 } from '@/widgets/kit';
 
@@ -53,7 +55,8 @@ function summarize(paths: Float64Array[], mu: number, sigma: number, horizon: nu
 }
 
 /** Compara la media, la mediana y la probabilidad de terminar bajo S₀ en un GBM exacto. */
-export default function GBMMeanVsMedian() {
+export default function GBMMeanVsMedian({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [mu, setMu] = useState(0.05);
   const [sigma, setSigma] = useState(0.4);
   const [horizon, setHorizon] = useState(10);
@@ -63,42 +66,42 @@ export default function GBMMeanVsMedian() {
   const drift = mu - sigma * sigma / 2;
   const last = STEPS;
   const ymax = Math.max(S0, ...result.examples.flatMap((path) => path.map((p) => p[1]))) * 1.08;
-  return <Widget layout="bottom" hint="Cambia μ y σ: busca cuándo sube la media mientras baja la mediana; observa qué ocurre con σ=0."
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia μ y σ: busca cuándo sube la media mientras baja la mediana; observa qué ocurre con σ=0.")}
     onReset={() => { setMu(0.05); setSigma(0.4); setHorizon(10); setSeed(INITIAL_SEED); }}
     controls={<>
-      <Slider label="Deriva μ" value={mu} min={-0.1} max={0.2} step={0.01} onChange={setMu} format={(v) => num(v, 2)} />
-      <Slider label="Volatilidad σ" value={sigma} min={0} max={0.8} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
-      <Slider label="Horizonte T" value={horizon} min={1} max={20} step={1} onChange={setHorizon} />
-      <Button onClick={() => setSeed((s) => s + 1)}>Nuevas trayectorias</Button>
+      <Slider label={tr("Deriva μ")} value={mu} min={-0.1} max={0.2} step={0.01} onChange={setMu} format={(v) => num(v, 2)} />
+      <Slider label={tr("Volatilidad σ")} value={sigma} min={0} max={0.8} step={0.01} onChange={setSigma} format={(v) => num(v, 2)} />
+      <Slider label={tr("Horizonte T")} value={horizon} min={1} max={20} step={1} onChange={setHorizon} />
+      <Button onClick={() => setSeed((s) => s + 1)}>{""}{tr("Nuevas trayectorias")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Tasa de log S" value={num(drift, 4)} />
-      <Readout label="Media empírica al final" value={num(result.sampleMean[last][1], 2)} />
-      <Readout label="Error estándar de media" value={num(result.finalMeanSe, 2)} />
-      <Readout label="Media teórica al final" value={num(result.theoryMean[last][1], 2)} />
-      <Readout label="Mediana empírica al final" value={num(result.sampleMedian[last][1], 2)} />
-      <Readout label="Mediana teórica al final" value={num(result.theoryMedian[last][1], 2)} />
-      <Readout label="Bajo 100: muestra" value={pct(result.sampleBelow[last][1])} />
-      <Readout label="Error estándar de fracción" value={pct(result.finalBelowSe)} />
-      <Readout label="Bajo 100: teoría" value={pct(result.theoryBelow[last][1])} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Tasa de log S")} value={num(drift, 4)} />
+      <Readout label={tr("Media empírica al final")} value={num(result.sampleMean[last][1], 2)} />
+      <Readout label={tr("Error estándar de media")} value={num(result.finalMeanSe, 2)} />
+      <Readout label={tr("Media teórica al final")} value={num(result.theoryMean[last][1], 2)} />
+      <Readout label={tr("Mediana empírica al final")} value={num(result.sampleMedian[last][1], 2)} />
+      <Readout label={tr("Mediana teórica al final")} value={num(result.theoryMedian[last][1], 2)} />
+      <Readout label={tr("Bajo 100: muestra")} value={pct(result.sampleBelow[last][1])} />
+      <Readout label={tr("Error estándar de fracción")} value={pct(result.finalBelowSe)} />
+      <Readout label={tr("Bajo 100: teoría")} value={pct(result.theoryBelow[last][1])} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Simulamos exactamente en 65 fechas {PATHS} trayectorias de S(t)=100 exp[(μ−σ²/2)t+σB(t)]. Estas doce muestran solo una parte de la muestra; las curvas entre nodos son interpolaciones.</p>
-    <Legend items={[{ label: 'Doce trayectorias de precio frente al tiempo', color: 'var(--viz-1)', kind: 'line' }]} />
-    <Plot x={[0, horizon]} y={[0, ymax]} equal={false} height={235} margin={{ left: 62, right: 18, top: 10, bottom: 30 }} grid="major" xStep={horizon / 5} ariaLabel="Doce trayectorias geométricas muestreadas en la misma malla">
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Simulamos exactamente en 65 fechas")}{" "}{PATHS} {""}{tr("trayectorias de S(t)=100 exp[(μ−σ²/2)t+σB(t)]. Estas doce muestran solo una parte de la muestra; las curvas entre nodos son interpolaciones.")}{""}</p>
+    <Legend items={[{ label: tr("Doce trayectorias de precio frente al tiempo"), color: 'var(--viz-1)', kind: 'line' }]} />
+    <Plot x={[0, horizon]} y={[0, ymax]} equal={false} height={235} margin={{ left: 62, right: 18, top: 10, bottom: 30 }} grid="major" xStep={horizon / 5} ariaLabel={tr("Doce trayectorias geométricas muestreadas en la misma malla")}>
       {result.examples.map((path, i) => <Curve key={i} points={path} color="var(--viz-1)" opacity={0.42} />)}
     </Plot>
     <LineChart series={[
-      { name: 'Media teórica', points: result.theoryMean, color: 'var(--viz-1)' },
-      { name: 'Media empírica', points: result.sampleMean, color: 'var(--viz-1)', dashed: true },
-      { name: 'Mediana teórica', points: result.theoryMedian, color: 'var(--viz-2)' },
-      { name: 'Mediana empírica', points: result.sampleMedian, color: 'var(--viz-2)', dashed: true },
-    ]} x={{ label: 'Tiempo', domain: [0, horizon] }} height={250} hover={false} endDots={false} />
+      { name: tr("Media teórica"), points: result.theoryMean, color: 'var(--viz-1)' },
+      { name: tr("Media empírica"), points: result.sampleMean, color: 'var(--viz-1)', dashed: true },
+      { name: tr("Mediana teórica"), points: result.theoryMedian, color: 'var(--viz-2)' },
+      { name: tr("Mediana empírica"), points: result.sampleMedian, color: 'var(--viz-2)', dashed: true },
+    ]} x={{ label: tr("Tiempo"), domain: [0, horizon] }} height={250} hover={false} endDots={false} />
     <LineChart series={[
-      { name: 'Fracción empírica bajo 100', points: result.sampleBelow, color: 'var(--viz-3)' },
-      { name: 'Probabilidad teórica', points: result.theoryBelow, color: 'var(--viz-2)', dashed: true },
-    ]} x={{ label: 'Tiempo', domain: [0, horizon] }} y={{ label: 'Fracción', domain: [0, 1] }} height={220} hover={false} endDots={false} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La media teórica es 100e^(μt) y la mediana es 100e^((μ−σ²/2)t). {mu > 0 && drift < 0 ? 'Aquí la media crece y la mediana decrece.' : 'La dirección de cada curva depende del signo de su propia tasa.'} Las líneas discontinuas usan las mismas muestras y fluctúan: la media puede ser especialmente sensible a trayectorias grandes. El error estándar de la media es estimado; no mide el error de la mediana.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Para σ&gt;0 y t&gt;0, P(S(t)&lt;100)=Φ((σ²/2−μ)√t/σ). En t=0 la probabilidad estricta es cero, aunque para σ&gt;0 su límite por la derecha es 1/2; el gráfico une los nodos y aproxima ese salto. Con tasa logarítmica negativa la probabilidad tiende a uno, pero S permanece positivo en todo tiempo finito y tiende a cero sin alcanzarlo. Para σ=0 la trayectoria es determinista: está por debajo de 100 exactamente si μ&lt;0 y t&gt;0. El error estándar binomial estimado usa {PATHS} trayectorias; si la fracción observada es 0 o 1, su valor nulo no implica certeza sobre la probabilidad verdadera.</p>
+      { name: tr("Fracción empírica bajo 100"), points: result.sampleBelow, color: 'var(--viz-3)' },
+      { name: tr("Probabilidad teórica"), points: result.theoryBelow, color: 'var(--viz-2)', dashed: true },
+    ]} x={{ label: tr("Tiempo"), domain: [0, horizon] }} y={{ label: tr("Fracción"), domain: [0, 1] }} height={220} hover={false} endDots={false} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La media teórica es 100e^(μt) y la mediana es 100e^((μ−σ²/2)t).")}{" "}{mu > 0 && drift < 0 ? tr("Aquí la media crece y la mediana decrece.") : tr("La dirección de cada curva depende del signo de su propia tasa.")} {""}{tr("Las líneas discontinuas usan las mismas muestras y fluctúan: la media puede ser especialmente sensible a trayectorias grandes. El error estándar de la media es estimado; no mide el error de la mediana.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Para σ>0 y t>0, P(S(t)<100)=Φ((σ²/2−μ)√t/σ). En t=0 la probabilidad estricta es cero, aunque para σ>0 su límite por la derecha es 1/2; el gráfico une los nodos y aproxima ese salto. Con tasa logarítmica negativa la probabilidad tiende a uno, pero S permanece positivo en todo tiempo finito y tiende a cero sin alcanzarlo. Para σ=0 la trayectoria es determinista: está por debajo de 100 exactamente si μ<0 y t>0. El error estándar binomial estimado usa")}{" "}{PATHS} {""}{tr("trayectorias; si la fracción observada es 0 o 1, su valor nulo no implica certeza sobre la probabilidad verdadera.")}{""}</p>
   </Widget>;
 }

@@ -103,7 +103,18 @@ const C_LO = 'var(--viz-3)';
 const C_UP = 'var(--viz-8)';
 const C_TAN = 'var(--ink-2)';
 
-export default function MuLSandwich() {
+export default function MuLSandwich({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const names: Record<FKey, string> = { quad: 'Quadratic $x^2$', logreg: 'Regularized logistic', quartic: 'Quartic $x^4/8$', huber: 'Huber', abspq: '$|x| + x^2/2$', abs: 'Absolute value $|x|$', wavy: 'Nonconvex: $x^2/2 + 1.2\\cos 2x$' };
+  const notes: Record<FKey, string> = {
+    quad: 'When $\\mu = L$ both parabolas coincide with the function: $\\kappa = 1$.',
+    logreg: "$f(x) = \\log(1 + e^x) + \\tfrac{\\lambda}{2}x^2$ with $\\lambda = 0.1$: $f'' \\in (\\lambda,\\ \\lambda + 1/4]$ on the whole line.",
+    quartic: "Strictly convex, but $f''(0) = 0$: $\\mu = 0$. And $L$ grows with the window: there is no global constant.",
+    huber: 'Smooth ($L = 1$) but with straight segments: for a window larger than 1, $\\mu = 0$.',
+    abspq: 'Strongly convex ($\\mu = 1$) but not smooth: the kink at $0$ makes $L = \\infty$.',
+    abs: 'Convex, neither strongly convex ($\\mu = 0$) nor smooth ($L = \\infty$). It is treated in the subgradients lesson.',
+    wavy: 'Here $\\mu < 0$: the quadratic lower bound remains valid with negative “curvature”, but the function is no longer convex.',
+  };
   const [fk, setFk] = useState<FKey>('logreg');
   const [R, setR] = useState(3);
   const [x0, setX0] = useState(1.2);
@@ -202,6 +213,14 @@ export default function MuLSandwich() {
   const MARGIN_S = { left: 30, right: 12, top: 6, bottom: 20 };
 
   const status = (() => {
+    if (en) {
+      if (opt.mu < -1e-9) return { tone: 'warn' as const, text: `$f''$ reaches ${num(opt.mu, 2)}: the function is not convex. The lower bound with $\\mu = ${num(opt.mu, 2)} < 0$ still holds, but gives no useful guarantee.` };
+      if (mode === 'manual' && (!checks.lowAll || !checks.upAll)) {
+        const which = [!checks.lowAll ? `$\\mu = ${num(mu, 2)}$ is too large` : '', !checks.upAll ? (Lfinite ? `$L = ${num(L, 2)}$ is too small` : '$L = \\infty$ is not a bound') : ''].filter(Boolean).join(' and ');
+        return { tone: 'warn' as const, text: `${which}: a parabola crosses the function. Constants valid for every $x_0$ satisfy $\\mu \\le \\inf f''$ and $L \\ge \\sup f''$.` };
+      }
+      return { tone: 'info' as const, text: notes[fk] };
+    }
     if (opt.mu < -1e-9) return { tone: 'warn' as const, text: `$f''$ llega a ${num(opt.mu, 2)}: la función no es convexa. La cota inferior con $\\mu = ${num(opt.mu, 2)} < 0$ sí vale, pero no garantiza nada bueno.` };
     if (mode === 'manual' && (!checks.lowAll || !checks.upAll)) {
       const which = [!checks.lowAll ? `$\\mu = ${num(mu, 2)}$ es demasiado grande` : '', !checks.upAll ? (Lfinite ? `$L = ${num(L, 2)}$ es demasiado pequeña` : '$L = \\infty$ no es una cota') : ''].filter(Boolean).join(' y ');
@@ -218,24 +237,24 @@ export default function MuLSandwich() {
         setX0(1.2);
         setMode('opt');
       }}
-      hint="Arrastra el punto $x_0$ por la curva. En «Manual» sube $\mu$ o baja $L$ hasta que una parábola cruce a la función."
+      hint={en ? String.raw`Drag $x_0$ along the curve. In “Manual”, increase $\mu$ or decrease $L$ until a parabola crosses the function.` : String.raw`Arrastra el punto $x_0$ por la curva. En «Manual» sube $\mu$ o baja $L$ hasta que una parábola cruce a la función.`}
       controls={
         <>
-          <Select label="Función" value={fk} options={(Object.keys(FUNCS) as FKey[]).map((k) => ({ value: k, label: FUNCS[k].label }))} onChange={pickFn} />
-          <Slider label="Ventana $[-R, R]$" value={R} min={1} max={4} step={0.1} onChange={setR} format={(v) => num(v, 1)} />
+          <Select label={en ? 'Function' : 'Función'} value={fk} options={(Object.keys(FUNCS) as FKey[]).map((k) => ({ value: k, label: en ? names[k] : FUNCS[k].label }))} onChange={pickFn} />
+          <Slider label={en ? 'Window $[-R, R]$' : 'Ventana $[-R, R]$'} value={R} min={1} max={4} step={0.1} onChange={setR} format={(v) => num(v, 1)} />
           <Segmented<'opt' | 'manual'>
-            label="Constantes"
+            label={en ? 'Constants' : 'Constantes'}
             value={mode}
             onChange={switchMode}
             options={[
-              { value: 'opt', label: 'Óptimas' },
+              { value: 'opt', label: en ? 'Optimal' : 'Óptimas' },
               { value: 'manual', label: 'Manual' },
             ]}
           />
           {mode === 'manual' && (
             <>
-              <Slider label="$\mu$ (inferior)" value={muM} min={-4} max={8} step={0.05} onChange={setMuM} color={C_LO} format={(v) => num(v, 2)} />
-              <Slider label="$L$ (superior)" value={LM} min={0} max={Math.max(10, Number.isFinite(opt.L) ? Math.ceil(opt.L * 1.4) : 10)} step={0.05} onChange={setLM} color={C_UP} format={(v) => num(v, 2)} />
+              <Slider label={en ? String.raw`$\mu$ (lower)` : String.raw`$\mu$ (inferior)`} value={muM} min={-4} max={8} step={0.05} onChange={setMuM} color={C_LO} format={(v) => num(v, 2)} />
+              <Slider label={en ? '$L$ (upper)' : '$L$ (superior)'} value={LM} min={0} max={Math.max(10, Number.isFinite(opt.L) ? Math.ceil(opt.L * 1.4) : 10)} step={0.05} onChange={setLM} color={C_UP} format={(v) => num(v, 2)} />
             </>
           )}
         </>
@@ -246,15 +265,15 @@ export default function MuLSandwich() {
           <Readout label="$L = \sup f''$" value={Number.isFinite(opt.L) ? num(opt.L, 3) : '∞'} color={C_UP} />
           <Readout label="$\kappa = L/\mu$" value={kappaText} emphasis />
           <Readout label="$f'(x_0)$" value={num(g0, 3)} />
-          <Readout label="Cota inferior en $x_0$" value={checks.lowOK ? 'se cumple' : 'se viola'} emphasis={!checks.lowOK} />
-          <Readout label="Cota superior en $x_0$" value={!Lfinite ? 'no existe' : checks.upOK ? 'se cumple' : 'se viola'} emphasis={!checks.upOK} />
+          <Readout label={en ? 'Lower bound at $x_0$' : 'Cota inferior en $x_0$'} value={checks.lowOK ? (en ? 'holds' : 'se cumple') : (en ? 'violated' : 'se viola')} emphasis={!checks.lowOK} />
+          <Readout label={en ? 'Upper bound at $x_0$' : 'Cota superior en $x_0$'} value={!Lfinite ? (en ? 'does not exist' : 'no existe') : checks.upOK ? (en ? 'holds' : 'se cumple') : (en ? 'violated' : 'se viola')} emphasis={!checks.upOK} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={[-R, R]} y={[view.lo, view.hi]} equal={false} height={320} grid="major" margin={MARGIN} ariaLabel="Función entre su parábola inferior de curvatura mu y su parábola superior de curvatura L" xStep={1}>
+      <Plot x={[-R, R]} y={[view.lo, view.hi]} equal={false} height={320} grid="major" margin={MARGIN} ariaLabel={en ? 'Function between its lower parabola of curvature mu and upper parabola of curvature L' : 'Función entre su parábola inferior de curvatura mu y su parábola superior de curvatura L'} xStep={1}>
         {Lfinite && <Polygon points={sandwich} fill="var(--viz-4)" fillOpacity={0.14} stroke="none" width={0} />}
         <Curve points={xsC.map((x) => [x, clampY(lower(x))] as Vec2)} color={C_LO} width={2.25} />
         {Lfinite && <Curve points={xsC.map((x) => [x, clampY(upper(x))] as Vec2)} color={C_UP} width={2.25} />}
@@ -271,11 +290,11 @@ export default function MuLSandwich() {
           r={7}
           label="x_0"
           labelOffset={[0, 18]}
-          name="punto de tangencia x0"
+          name={en ? 'tangency point x0' : 'punto de tangencia x0'}
         />
         {!Lfinite && (
           <PlotText at={[0, view.hi - 0.08 * (view.hi - view.lo)]} style={{ fill: C_UP }}>
-            {mode === 'opt' ? 'sin parábola superior: L = ∞' : 'L = ∞: sin parábola superior'}
+            {en ? (mode === 'opt' ? 'no upper parabola: L = ∞' : 'L = ∞: no upper parabola') : (mode === 'opt' ? 'sin parábola superior: L = ∞' : 'L = ∞: sin parábola superior')}
           </PlotText>
         )}
       </Plot>
@@ -284,17 +303,17 @@ export default function MuLSandwich() {
         <Legend
           items={[
             { label: '$f$', color: C_F, kind: 'line' },
-            { label: 'parábola inferior (curvatura $\\mu$)', color: C_LO, kind: 'line' },
-            { label: 'parábola superior (curvatura $L$)', color: C_UP, kind: 'line' },
-            { label: 'tangente', color: C_TAN, kind: 'dash' },
+            { label: en ? 'lower parabola (curvature $\\mu$)' : 'parábola inferior (curvatura $\\mu$)', color: C_LO, kind: 'line' },
+            { label: en ? 'upper parabola (curvature $L$)' : 'parábola superior (curvatura $L$)', color: C_UP, kind: 'line' },
+            { label: en ? 'tangent' : 'tangente', color: C_TAN, kind: 'dash' },
           ]}
         />
       </div>
 
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0 0.25rem' }}>
-        <RichText text="Curvatura $f''(x)$ entre $\mu$ y $L$" />
+        <RichText text={en ? String.raw`Curvature $f''(x)$ between $\mu$ and $L$` : String.raw`Curvatura $f''(x)$ entre $\mu$ y $L$`} />
       </div>
-      <Plot x={[-R, R]} y={[d2lo, d2hi]} equal={false} height={118} grid="major" xStep={1} yStep={Math.max(1, Math.round((d2hi - d2lo) / 3))} margin={MARGIN_S} ariaLabel="Segunda derivada y las constantes mu y L">
+      <Plot x={[-R, R]} y={[d2lo, d2hi]} equal={false} height={118} grid="major" xStep={1} yStep={Math.max(1, Math.round((d2hi - d2lo) / 3))} margin={MARGIN_S} ariaLabel={en ? 'Second derivative and constants mu and L' : 'Segunda derivada y las constantes mu y L'}>
         {Lfinite && <Polygon points={[[-R, mu], [R, mu], [R, L], [-R, L]]} fill="var(--viz-4)" fillOpacity={0.14} stroke="none" width={0} />}
         <Segment from={[-R, 0]} to={[R, 0]} color="var(--viz-axis)" width={1.25} />
         <Segment from={[-R, mu]} to={[R, mu]} color={C_LO} width={2} />

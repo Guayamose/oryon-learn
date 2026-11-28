@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Button, Readout, Callout, RichText, LineChart, useNarrow, rng, num } from '@/widgets/kit';
 import { makeSketch, qr, solveUpper, solveUpperT, matvec, matTvec, lsqr, norm, singularValues, randOrth, zeros, gaussVec, sketchFlops, pow10, sci, type Mat, type SketchKind, useMounted } from './lib';
@@ -57,7 +58,8 @@ const relErr = (y: ArrayLike<number>, x: Float64Array) => {
   return Math.sqrt(s) / norm(x);
 };
 
-function SketchLeastSquaresInner() {
+function SketchLeastSquaresInner({ locale }: { locale: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const [kind, setKind] = useState<SketchKind>('srht');
   const [di, setDi] = useState(4);
   const [kexp, setKexp] = useState<'2' | '6'>('2');
@@ -133,27 +135,27 @@ function SketchLeastSquaresInner() {
   const flSP = flSk + 2 * d * N * N + its * (4 * M * N + 2 * N * N);
   const floorY = 1e-17;
   const series = [
-    { name: 'sketch-and-precondition (desde 0)', points: out.series.cold, color: 'var(--viz-1)' },
-    { name: 'sketch-and-precondition (desde sketch-and-solve)', points: out.series.warm, color: 'var(--viz-3)', dashed: true },
-    { name: 'LSQR sin precondicionar', points: out.series.plain, color: 'var(--ink-3)' },
+    { name: t("sketch-and-precondition (desde 0)", "sketch-and-precondition (from 0)"), points: out.series.cold, color: 'var(--viz-1)' },
+    { name: t("sketch-and-precondition (desde sketch-and-solve)", "sketch-and-precondition (from sketch-and-solve)"), points: out.series.warm, color: 'var(--viz-3)', dashed: true },
+    { name: t("LSQR sin precondicionar", "Unpreconditioned LSQR"), points: out.series.plain, color: 'var(--ink-3)' },
     ...(Number.isFinite(out.errSS)
       ? [{ name: 'sketch-and-solve', points: [[0, out.errSS], [ITERS, out.errSS]] as [number, number][], color: 'var(--viz-2)', dashed: true }]
       : []),
-    { name: 'QR de Householder', points: [[0, out.errQR], [ITERS, out.errQR]] as [number, number][], color: 'var(--viz-8)', dashed: true },
+    { name: t("QR de Householder", "Householder QR"), points: [[0, out.errQR], [ITERS, out.errQR]] as [number, number][], color: 'var(--viz-8)', dashed: true },
   ];
 
   const status = out.singular
-    ? { tone: 'warn' as const, text: 'El sketch ha perdido dimensiones del rango de $\\mat{A}$: $\\mat{S}\\mat{A}$ tiene rango deficiente y $\\mat{R}$ es singular. No es un embebimiento del subespacio.' }
+    ? { tone: 'warn' as const, text: t('El sketch ha perdido dimensiones del rango de $\\mat{A}$: $\\mat{S}\\mat{A}$ tiene rango deficiente y $\\mat{R}$ es singular. No es un embebimiento del subespacio.', 'The sketch lost dimensions of the range of $\\mat{A}$: $\\mat{S}\\mat{A}$ is rank deficient and $\\mat{R}$ is singular. It is not a subspace embedding.') }
     : out.kPre > 50
-      ? { tone: 'warn' as const, text: `$\\kappa(\\mat{A}\\mat{R}^{-1}) \\approx ${num(out.kPre, 0)}$: el sketch distorsiona mucho y LSQR converge despacio.` }
+      ? { tone: 'warn' as const, text: t(`$\\kappa(\\mat{A}\\mat{R}^{-1}) \\approx ${num(out.kPre, 0)}$: el sketch distorsiona mucho y LSQR converge despacio.`, `$\\kappa(\\mat{A}\\mat{R}^{-1}) \\approx ${num(out.kPre, 0)}$: the sketch distorts substantially and LSQR converges slowly.`) }
       : kexp === '6' && out.coldEnd > 3 * out.errQR
-        ? { tone: 'info' as const, text: `Con $\\kappa = 10^6$, LSQR precondicionado desde cero se estanca en ${sci(out.coldEnd)}, ${num(out.coldEnd / out.errQR, 0)} veces el error de QR; desde la solución sketch-and-solve llega a ${sci(out.warmEnd)}. Es la inestabilidad que analizan Meier y coautores (2023).` }
+        ? { tone: 'info' as const, text: t(`Con $\\kappa = 10^6$, LSQR precondicionado desde cero se estanca en ${sci(out.coldEnd)}, ${num(out.coldEnd / out.errQR, 0)} veces el error de QR; desde la solución sketch-and-solve llega a ${sci(out.warmEnd)}. Es la inestabilidad que analizan Meier y coautores (2023).`, `With $\\kappa = 10^6$, preconditioned LSQR from zero stalls at ${sci(out.coldEnd)}, ${num(out.coldEnd / out.errQR, 0)} times QR error; from sketch-and-solve it reaches ${sci(out.warmEnd)}. This instability is analyzed by Meier and coauthors (2023).`) }
         : kexp === '2'
-          ? { tone: 'good' as const, text: `LSQR sin precondicionar se queda en ${sci(out.series.plain[out.series.plain.length - 1][1])} tras ${ITERS} iteraciones; sobre $\\mat{A}\\mat{R}^{-1}$ gana un factor ${num(out.rate, 2)} por iteración, como predice la cota.` }
+          ? { tone: 'good' as const, text: t(`LSQR sin precondicionar se queda en ${sci(out.series.plain[out.series.plain.length - 1][1])} tras ${ITERS} iteraciones; sobre $\\mat{A}\\mat{R}^{-1}$ gana un factor ${num(out.rate, 2)} por iteración, como predice la cota.`, `Unpreconditioned LSQR remains at ${sci(out.series.plain[out.series.plain.length - 1][1])} after ${ITERS} iterations; on $\\mat{A}\\mat{R}^{-1}$ it gains a factor ${num(out.rate, 2)} per iteration, as predicted by the bound.`) }
           : null;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setKind('srht');
         setDi(4);
@@ -161,24 +163,24 @@ function SketchLeastSquaresInner() {
         setCoherent(false);
         setSeed(1);
       }}
-      hint="Cambia el tipo y el tamaño $d$ del sketch. La línea naranja (sketch-and-solve) no baja con las iteraciones: su error lo fija el sketch."
+      hint={t("Cambia el tipo y el tamaño $d$ del sketch. La línea naranja (sketch-and-solve) no baja con las iteraciones: su error lo fija el sketch.", "Change sketch type and size $d$. The orange line (sketch-and-solve) does not fall with iterations: its error is set by the sketch.")}
       controls={
         <>
-          <Segmented label="Sketch" value={kind} options={(Object.keys(KIND_NAME) as SketchKind[]).map((v) => ({ value: v, label: KIND_NAME[v] }))} onChange={setKind} />
-          <Slider label="Filas del sketch $d$" value={di} min={0} max={DMULT.length - 1} step={1} onChange={setDi} format={(v) => `${Math.round(DMULT[v] * N)} = ${DMULT[v]} n`} />
+          <Segmented label="Sketch" value={kind} options={(Object.keys(KIND_NAME) as SketchKind[]).map((v) => ({ value: v, label: locale === 'en' ? ({ gauss: 'Gaussian', srht: 'SRHT', count: 'CountSketch', unif: 'uniform' } as const)[v] : KIND_NAME[v] }))} onChange={setKind} />
+          <Slider label={t("Filas del sketch $d$", "Sketch rows $d$")} value={di} min={0} max={DMULT.length - 1} step={1} onChange={setDi} format={(v) => `${Math.round(DMULT[v] * N)} = ${DMULT[v]} n`} />
           <Segmented label="$\kappa(\mat{A})$" value={kexp} options={[{ value: '2', label: '$10^2$' }, { value: '6', label: '$10^6$' }]} onChange={setKexp} />
-          <Toggle label={`Matriz coherente (${N / 2} filas con influencia 1)`} checked={coherent} onChange={setCoherent} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otro sketch</Button>
+          <Toggle label={t(`Matriz coherente (${N / 2} filas con influencia 1)`, `Coherent matrix (${N / 2} rows with leverage 1)`)} checked={coherent} onChange={setCoherent} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{t("Otro sketch", "Another sketch")}</Button>
         </>
       }
       readouts={
         <>
           <Readout label="$\kappa(\mat{A}\mat{R}^{-1})$" value={out.singular ? '∞' : num(out.kPre, 2)} emphasis />
-          <Readout label="Razón predicha $(\kappa - 1)/(\kappa + 1)$ por iteración" value={out.singular ? '1' : num(out.rate, 3)} />
-          <Readout label="Error de sketch-and-solve" value={sci(out.errSS)} color="var(--viz-2)" />
-          <Readout label="Error de QR completo" value={sci(out.errQR)} color="var(--viz-8)" />
-          <Readout label="Iteraciones de LSQR hasta el nivel de QR" value={out.singular ? 'no converge' : out.itsTo === null ? `más de ${ITERS}` : String(out.itsTo)} />
-          <Readout label="Flops (modelo): sketch-and-precondition / QR" value={out.singular ? 'no aplica' : num(flSP / flQR, 2)} />
+          <Readout label={t("Razón predicha $(\\kappa - 1)/(\\kappa + 1)$ por iteración", "Predicted ratio $(\\kappa - 1)/(\\kappa + 1)$ per iteration")} value={out.singular ? '1' : num(out.rate, 3)} />
+          <Readout label={t("Error de sketch-and-solve", "Sketch-and-solve error")} value={sci(out.errSS)} color="var(--viz-2)" />
+          <Readout label={t("Error de QR completo", "Full QR error")} value={sci(out.errQR)} color="var(--viz-8)" />
+          <Readout label={t("Iteraciones de LSQR hasta el nivel de QR", "LSQR iterations to QR level")} value={out.singular ? t("no converge", "does not converge") : out.itsTo === null ? t(`más de ${ITERS}`, `more than ${ITERS}`) : String(out.itsTo)} />
+          <Readout label={t("Flops (modelo): sketch-and-precondition / QR", "Flops (model): sketch-and-precondition / QR")} value={out.singular ? t("no aplica", "not applicable") : num(flSP / flQR, 2)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -190,17 +192,17 @@ function SketchLeastSquaresInner() {
       <LineChart
         height={narrow ? 260 : 330}
         series={series}
-        x={{ label: 'iteración de LSQR', domain: [0, ITERS] }}
+        x={{ label: t("iteración de LSQR", "LSQR iteration"), domain: [0, ITERS] }}
         y={{ label: '‖x̂ − x*‖ / ‖x*‖', log: true, format: pow10, domain: [floorY, 1e3] }}
       />
       <p style={{ margin: '0.3rem 0 0', font: '400 0.78rem var(--font-sans)', color: 'var(--ink-3)' }}>
-        <RichText text={`$\\mat{A}$ de $${M} \\times ${N}$, residuo óptimo $\\|\\vb{r}^*\\| = 10^{-3}\\|\\mat{A}\\vb{x}^*\\|$. Sketch de $d = ${d}$ filas aplicado a $[\\mat{A}\\;\\vb{b}]$.`} />
+        <RichText text={t(`$\\mat{A}$ de $${M} \\times ${N}$, residuo óptimo $\\|\\vb{r}^*\\| = 10^{-3}\\|\\mat{A}\\vb{x}^*\\|$. Sketch de $d = ${d}$ filas aplicado a $[\\mat{A}\\;\\vb{b}]$.`, `$\\mat{A}$ of $${M} \\times ${N}$, optimal residual $\\|\\vb{r}^*\\| = 10^{-3}\\|\\mat{A}\\vb{x}^*\\|$. Sketch with $d = ${d}$ rows applied to $[\\mat{A}\\;\\vb{b}]$.`)} />
       </p>
     </Widget>
   );
 }
 
-export default function SketchLeastSquares() {
+export default function SketchLeastSquares({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <SketchLeastSquaresInner /> : <div style={{ minHeight: 700 }} aria-busy="true" />;
+  return mounted ? <SketchLeastSquaresInner locale={locale} /> : <div style={{ minHeight: 700 }} aria-busy="true" />;
 }

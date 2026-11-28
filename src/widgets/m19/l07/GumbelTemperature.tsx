@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useEffect, useMemo, useState } from 'react';
 import { Slider, Widget, num, pct, r2, rng } from '@/widgets/kit';
 
@@ -38,7 +40,9 @@ function simulate(noise: number[][], temperature: number): Simulation {
 }
 
 /** Muestra el compromiso entre muestras casi categóricas y varianza del gradiente relajado. */
-export default function GumbelTemperature() {
+export default function GumbelTemperature({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [step, setStep] = useState(0);
   const [noise, setNoise] = useState<number[][] | null>(null);
   useEffect(() => {
@@ -52,22 +56,21 @@ export default function GumbelTemperature() {
   const result = useMemo(() => noise ? simulate(noise, temperature) : null, [noise, temperature]);
   const discreteGradient = PROBABILITIES[0] * (1 - PROBABILITIES[0]);
 
-  return <Widget
-    hint="Enfría la distribución y compara la concentración junto a los vértices con la varianza del gradiente."
+  return <Widget locale={locale}
+    hint={tr("Enfría la distribución y compara la concentración junto a los vértices con la varianza del gradiente.")}
     onReset={() => setStep(0)}
-    controls={<Slider label="Temperatura τ" value={step} min={-20} max={14} step={1} onChange={setStep} format={(v) => num(10 ** (v / 20), 2)} />}
+    controls={<Slider label={tr("Temperatura τ")} value={step} min={-20} max={14} step={1} onChange={setStep} format={(v) => num(10 ** (v / 20), 2)} />}
     readouts={result && <div style={{ display: 'grid', gap: '0.65rem', fontSize: 'var(--text-sm)', minWidth: 0 }}>
-      <div><span style={{ color: 'var(--ink-2)' }}>Varianza del gradiente</span><br /><strong>{num(result.variance, 6)}</strong></div>
-      <div><span style={{ color: 'var(--ink-2)' }}>Gradiente medio relajado</span><br /><strong>{num(result.mean, 4)}</strong></div>
-      <div><span style={{ color: 'var(--ink-2)' }}>Gradiente categórico exacto</span><br /><strong>{num(discreteGradient, 4)}</strong></div>
-      <div><span style={{ color: 'var(--ink-2)' }}>Muestras con máximo &gt; 0,9</span><br /><strong>{pct(result.sharp, 1)}</strong></div>
+      <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Varianza del gradiente")}{""}</span><br /><strong>{num(result.variance, 6)}</strong></div>
+      <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Gradiente medio relajado")}{""}</span><br /><strong>{num(result.mean, 4)}</strong></div>
+      <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Gradiente categórico exacto")}{""}</span><br /><strong>{num(discreteGradient, 4)}</strong></div>
+      <div><span style={{ color: 'var(--ink-2)' }}>{""}{tr("Muestras con máximo > 0,9")}{""}</span><br /><strong>{pct(result.sharp, 1)}</strong></div>
     </div>}
   >
     <div style={{ minWidth: 0 }}>
       <p style={{ margin: '0 0 0.5rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
-        Cinco categorías con probabilidades 0,40, 0,25, 0,15, 0,12 y 0,08. Cada punto es una muestra relajada; los vértices representan categorías puras.
-      </p>
-      <svg viewBox="0 0 440 285" role="img" aria-label="Proyección de muestras del símplex de cinco categorías sobre un pentágono" style={{ width: '100%', maxHeight: 300, display: 'block' }}>
+        {"\n        "}{tr("Cinco categorías con probabilidades 0,40, 0,25, 0,15, 0,12 y 0,08. Cada punto es una muestra relajada; los vértices representan categorías puras.")}{"\n      "}</p>
+      <svg viewBox="0 0 440 285" role="img" aria-label={tr("Proyección de muestras del símplex de cinco categorías sobre un pentágono")} style={{ width: '100%', maxHeight: 300, display: 'block' }}>
         <polygon points={VERTICES.map(([x, y]) => `${r2(x)},${r2(y)}`).join(' ')} fill="var(--surface-2)" stroke="var(--viz-axis)" strokeWidth="1.5" />
         {result?.points.map(([x, y], i) => <circle key={i} cx={r2(x)} cy={r2(y)} r="2.5" fill="var(--viz-1)" fillOpacity="0.75" />)}
         {VERTICES.map(([x, y], i) => <g key={i}>
@@ -76,8 +79,7 @@ export default function GumbelTemperature() {
         </g>)}
       </svg>
       <p style={{ margin: '0.3rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
-        Se proyectan 200 de las {REPLICATES} muestras como combinaciones de los cinco vértices: la proyección a dos dimensiones no es única. Cada temperatura reutiliza los mismos ruidos Gumbel (semilla 2027). La varianza muestral usa las {REPLICATES} réplicas y divisor N−1. Para la función f(y) = y₁ se deriva respecto al primer logit: y₁(1−y₁)/τ. La media estima el gradiente del objetivo relajado; el valor categórico exacto es π₁(1−π₁). Su diferencia incluye sesgo de relajación y error Monte Carlo.
-      </p>
+        {"\n        "}{tr("Se proyectan 200 de las")}{" "}{REPLICATES} {" "}{tr("muestras como combinaciones de los cinco vértices: la proyección a dos dimensiones no es única. Cada temperatura reutiliza los mismos ruidos Gumbel (semilla 2027). La varianza muestral usa las")}{" "}{REPLICATES} {" "}{tr("réplicas y divisor N−1. Para la función f(y) = y₁ se deriva respecto al primer logit: y₁(1−y₁)/τ. La media estima el gradiente del objetivo relajado; el valor categórico exacto es π₁(1−π₁). Su diferencia incluye sesgo de relajación y error Monte Carlo.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

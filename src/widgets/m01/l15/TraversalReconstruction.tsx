@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Button, Readout, Segmented, Select, Player, useStepper, RichText, useWidth, useNarrow, rng, r2 } from '@/widgets/kit';
 import {
   MATH_FONT,
@@ -71,7 +72,8 @@ const KIND_NAME: Record<TourKind, string> = { pre: 'preorden', in: 'inorden', po
 const C_LEFT = 'var(--viz-4)';
 const C_RIGHT = 'var(--viz-7)';
 
-export default function TraversalReconstruction() {
+export default function TraversalReconstruction({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('unico');
   const [tree, setTree] = useState<BT>(PRESETS.unico.t);
   const [mode, setMode] = useState<Mode>('prein');
@@ -193,6 +195,21 @@ export default function TraversalReconstruction() {
   const rowData = (key: string) => (key === 'pre' ? pre : key === 'in' ? ino : post);
 
   const narrative = (() => {
+    if (en) {
+      if (mode === 'tour') {
+        if (!tourCur) return 'A counterclockwise walk around the tree from its root touches every node three times: from the left, below, and from the right.';
+        return `Contact **${tourCur.kind === 'pre' ? 'from the left' : tourCur.kind === 'in' ? 'from below' : 'from the right'}** with ${tourCur.k}: write it in ${tourCur.kind === 'pre' ? 'preorder' : tourCur.kind === 'in' ? 'inorder' : 'postorder'}.`;
+      }
+      if (mode === 'prepost') {
+        if (family.length === 1) return 'Every node has 0 or 2 children: preorder and postorder suffice, and only one tree is possible.';
+        return `Nodes with a single child: ${single.join(', ')}. In preorder the child follows its parent; in postorder it precedes it. Nothing says whether the child is left or right: ${single.length === 1 ? '2 trees' : `$2^{${single.length}} = ${family.length}$ trees`} share both traversals.`;
+      }
+      if (!cur) return `Step 0: no nodes built. The root is the ${mode === 'prein' ? 'first preorder element' : 'last postorder element'}.`;
+      const [a, b] = cur.ino, r = a + cur.nl, left = ino.slice(a, r).join(' '), right = ino.slice(r + 1, b).join(' ');
+      const where = mode === 'prein' ? 'first in its preorder segment' : 'last in its postorder segment';
+      if (b - a === 1) return `Root **${cur.root}** (${where}). Its inorder segment contains only itself: it is a leaf.`;
+      return `Root **${cur.root}** (${where}). In inorder it leaves ${cur.nl ? `${left} on its left` : 'an empty left side'} and ${b - r - 1 ? `${right} on its right` : 'an empty right side'}: these sizes also split the ${mode === 'prein' ? 'preorder' : 'postorder'} segment.`;
+    }
     if (mode === 'tour') {
       if (!tourCur) return 'Un paseo por el contorno del árbol, en sentido antihorario desde la raíz, toca cada nodo tres veces: por la izquierda, por debajo y por la derecha.';
       return `Contacto **${tourCur.kind === 'pre' ? 'por la izquierda' : tourCur.kind === 'in' ? 'por debajo' : 'por la derecha'}** con ${tourCur.k}: se escribe en el ${KIND_NAME[tourCur.kind]}.`;
@@ -215,34 +232,35 @@ export default function TraversalReconstruction() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Elige un modo y reproduce. En «Preorden + postorden», compara los árboles de la galería: ¿en qué se diferencian?"
+      hint={en ? 'Choose a mode and play. In “Preorder + postorder”, compare the trees in the gallery: how do they differ?' : 'Elige un modo y reproduce. En «Preorden + postorden», compara los árboles de la galería: ¿en qué se diferencian?'}
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             onChange={(m) => {
               setMode(m);
               stepper.reset();
             }}
             options={[
-              { value: 'tour', label: 'Recorrer' },
+              { value: 'tour', label: en ? 'Traverse' : 'Recorrer' },
               { value: 'prein', label: 'Pre + in' },
               { value: 'postin', label: 'Post + in' },
               { value: 'prepost', label: 'Pre + post' },
             ]}
           />
           <Select
-            label="Árbol"
+            label={en ? 'Tree' : 'Árbol'}
             value={preset}
             onChange={(p) => {
               if (p === 'random') return;
               load(PRESETS[p].t, p);
             }}
             options={[
-              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'random'>[]).map((k) => ({ value: k as PresetKey, label: PRESETS[k].label })),
-              ...(preset === 'random' ? [{ value: 'random' as PresetKey, label: 'Aleatorio' }] : []),
+              ...(Object.keys(PRESETS) as Exclude<PresetKey, 'random'>[]).map((k) => ({ value: k as PresetKey, label: en ? ({ unico: 'With single children', lleno: 'Full (0 or 2 children)', zigzag: 'Zigzag' } as const)[k] : PRESETS[k].label })),
+              ...(preset === 'random' ? [{ value: 'random' as PresetKey, label: en ? 'Random' : 'Aleatorio' }] : []),
             ]}
           />
           <Button
@@ -252,23 +270,23 @@ export default function TraversalReconstruction() {
               load(randomBT(sd), 'random');
             }}
           >
-            Árbol aleatorio
+            {en ? 'Random tree' : 'Árbol aleatorio'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="preorden" value={pre.join(' ')} color={C_PRE} />
-          <Readout label="inorden" value={ino.join(' ')} color={C_IN} />
-          <Readout label="postorden" value={post.join(' ')} color={C_POST} />
-          <Readout label="nodos con un solo hijo" value={single.length ? `${single.length} (${single.join(', ')})` : '0'} />
-          {mode === 'prepost' && <Readout label="árboles con ese pre y post" value={String(family.length)} emphasis />}
+          <Readout label={en ? 'preorder' : 'preorden'} value={pre.join(' ')} color={C_PRE} />
+          <Readout label={en ? 'inorder' : 'inorden'} value={ino.join(' ')} color={C_IN} />
+          <Readout label={en ? 'postorder' : 'postorden'} value={post.join(' ')} color={C_POST} />
+          <Readout label={en ? 'nodes with one child' : 'nodos con un solo hijo'} value={single.length ? `${single.length} (${single.join(', ')})` : '0'} />
+          {mode === 'prepost' && <Readout label={en ? 'trees with these pre and post orders' : 'árboles con ese pre y post'} value={String(family.length)} emphasis />}
         </>
       }
     >
-      {mode !== 'prepost' && <Player stepper={stepper} label={(k) => (mode === 'tour' ? `${k} / ${tour.length}` : k === 0 ? 'inicio' : `${k} de ${n} nodos`)} />}
+      {mode !== 'prepost' && <Player locale={locale} stepper={stepper} label={(k) => (mode === 'tour' ? `${k} / ${tour.length}` : k === 0 ? (en ? 'start' : 'inicio') : `${k} ${en ? 'of' : 'de'} ${n} ${en ? 'nodes' : 'nodos'}`)} />}
       <div ref={boxRef} style={{ width: '100%', marginTop: '0.3rem' }}>
-        <svg width={W} height={H} role="img" aria-label={`Árbol binario con preorden ${pre.join(' ')}, inorden ${ino.join(' ')} y postorden ${post.join(' ')}`} style={{ display: 'block' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? `Binary tree with preorder ${pre.join(' ')}, inorder ${ino.join(' ')} and postorder ${post.join(' ')}` : `Árbol binario con preorden ${pre.join(' ')}, inorden ${ino.join(' ')} y postorden ${post.join(' ')}`} style={{ display: 'block' }}>
           {/* franja del subárbol en curso */}
           {cur &&
             (() => {
@@ -361,24 +379,24 @@ export default function TraversalReconstruction() {
       <div style={{ minHeight: '2.8rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', padding: '0.15rem 0.25rem' }}>
         <RichText text={narrative} />
         {finished && (
-          <div style={{ color: 'var(--success-ink)', fontWeight: 650, marginTop: '0.2rem' }}>✓ Reconstruido: coincide con el árbol original, y no había ninguna elección posible.</div>
+          <div style={{ color: 'var(--success-ink)', fontWeight: 650, marginTop: '0.2rem' }}>{en ? '✓ Reconstructed: it matches the original tree, and there was no choice.' : '✓ Reconstruido: coincide con el árbol original, y no había ninguna elección posible.'}</div>
         )}
       </div>
       {mode === 'prepost' && (
         <div style={{ marginTop: '0.4rem' }}>
           <div style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${narrow ? 92 : 112}px, 1fr))`, gap: '0.4rem' }}>
             {family.slice(0, 16).map((t, i) => (
-              <Thumb key={i} t={t} original={btSame(t, tree)} active={hover === i} onHover={(v) => setHover(v ? i : null)} amb={single} />
+              <Thumb key={i} t={t} original={btSame(t, tree)} active={hover === i} onHover={(v) => setHover(v ? i : null)} amb={single} locale={locale} />
             ))}
           </div>
-          {family.length > 16 && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '0.3rem' }}>y {family.length - 16} más</div>}
+          {family.length > 16 && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '0.3rem' }}>{en ? `and ${family.length - 16} more` : `y ${family.length - 16} más`}</div>}
         </div>
       )}
     </Widget>
   );
 }
 
-function Thumb({ t, original, active, onHover, amb }: { t: BT; original: boolean; active: boolean; onHover: (v: boolean) => void; amb: string[] }) {
+function Thumb({ t, original, active, onHover, amb, locale }: { t: BT; original: boolean; active: boolean; onHover: (v: boolean) => void; amb: string[]; locale: Locale }) {
   const lay = layoutBT(t);
   const n = lay.size;
   const h = btHeight(t);
@@ -402,7 +420,7 @@ function Thumb({ t, original, active, onHover, amb }: { t: BT; original: boolean
         minWidth: 0,
       }}
     >
-      <svg viewBox={`0 0 ${w} ${r2(H)}`} width="100%" role="img" aria-label={`Árbol con inorden ${inorder(t).join(' ')}`} style={{ display: 'block' }}>
+      <svg viewBox={`0 0 ${w} ${r2(H)}`} width="100%" role="img" aria-label={`${locale === 'en' ? 'Tree with inorder' : 'Árbol con inorden'} ${inorder(t).join(' ')}`} style={{ display: 'block' }}>
         {[...lay.entries()].map(([k, p]) => {
           if (!p.parent) return null;
           const [x1, y1] = P(p.parent);

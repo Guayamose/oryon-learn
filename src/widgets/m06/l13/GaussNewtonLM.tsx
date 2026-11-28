@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -33,7 +34,8 @@ type MKey = 'exp' | 'mm';
 const GN_COLOR = 'var(--viz-2)';
 const LM_COLOR = 'var(--viz-7)';
 
-export default function GaussNewtonLM() {
+export default function GaussNewtonLM({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mkey, setMkey] = useState<MKey>('exp');
   const [sigma, setSigma] = useState(0.5);
   const [startIdx, setStartIdx] = useState(1);
@@ -137,16 +139,16 @@ export default function GaussNewtonLM() {
   let msg = '';
   if (sigma === 0) {
     tone = 'good';
-    msg = `Datos sin ruido: el residuo en el óptimo es cero, $\\mat{S} = \\sum r_i \\nabla^2 r_i = \\mat{0}$ y Gauss-Newton coincide con Newton en el límite: convergencia cuadrática${gnOk ? ` (${nG} iteraciones)` : ''}.`;
+    msg = en ? `Noise-free data: the residual at the optimum is zero, $\\mat{S} = \\sum r_i \\nabla^2 r_i = \\mat{0}$ and Gauss-Newton approaches Newton at the limit: quadratic convergence${gnOk ? ` (${nG} iterations)` : ''}.` : `Datos sin ruido: el residuo en el óptimo es cero, $\\mat{S} = \\sum r_i \\nabla^2 r_i = \\mat{0}$ y Gauss-Newton coincide con Newton en el límite: convergencia cuadrática${gnOk ? ` (${nG} iteraciones)` : ''}.`;
   } else if (!gnOk && (gn.status === 'diverged' || gnFinal.cost > cStar * 1.5 + 1e-6)) {
     tone = 'warn';
-    msg = `Gauss-Newton puro no llegó al mínimo desde esta salida (no tiene búsqueda lineal ni amortiguamiento y el modelo lineal del residuo deja de valer). Levenberg-Marquardt ${nL >= 0 ? `sí: ${nL} iteraciones` : 'lo intenta con pasos cortos'}.`;
+    msg = en ? `Pure Gauss-Newton did not reach the minimum from this start (it lacks line search or damping and the linear residual model becomes unreliable). Levenberg-Marquardt ${nL >= 0 ? `did: ${nL} iterations` : 'tries with short steps'}.` : `Gauss-Newton puro no llegó al mínimo desde esta salida (no tiene búsqueda lineal ni amortiguamiento y el modelo lineal del residuo deja de valer). Levenberg-Marquardt ${nL >= 0 ? `sí: ${nL} iteraciones` : 'lo intenta con pasos cortos'}.`;
   } else if (Number.isFinite(rate) && rate < 1) {
     tone = 'info';
-    msg = `Residuo en el óptimo $\\norm{\\vb{r}^\\star} = ${fnum(resNorm, 3)}$: el término ignorado pesa y la convergencia es lineal con tasa $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S}) = ${fnum(rate, 3)}$${measured ? ` (medida: ${fnum(measured, 3)})` : ''}. Sube $\\sigma$ y la pendiente de la recta empeora.`;
+    msg = en ? `Residual at the optimum $\\norm{\\vb{r}^\\star} = ${fnum(resNorm, 3)}$: the neglected term matters and convergence is linear with rate $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S}) = ${fnum(rate, 3)}$${measured ? ` (measured: ${fnum(measured, 3)})` : ''}. Increase $\\sigma$ and the slope worsens.` : `Residuo en el óptimo $\\norm{\\vb{r}^\\star} = ${fnum(resNorm, 3)}$: el término ignorado pesa y la convergencia es lineal con tasa $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S}) = ${fnum(rate, 3)}$${measured ? ` (medida: ${fnum(measured, 3)})` : ''}. Sube $\\sigma$ y la pendiente de la recta empeora.`;
   } else {
     tone = 'warn';
-    msg = `La tasa $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S}) = ${fnum(rate, 3)} \\ge 1$: Gauss-Newton no converge localmente a este mínimo; Levenberg-Marquardt sí, porque amortigua el paso.`;
+    msg = en ? `The rate $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S}) = ${fnum(rate, 3)} \\ge 1$: Gauss-Newton does not converge locally to this minimum; Levenberg-Marquardt does because it damps the step.` : `La tasa $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S}) = ${fnum(rate, 3)} \\ge 1$: Gauss-Newton no converge localmente a este mínimo; Levenberg-Marquardt sí, porque amortigua el paso.`;
   }
 
   const reset = () => {
@@ -170,14 +172,15 @@ export default function GaussNewtonLM() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Sube el ruido σ: el residuo en el óptimo crece y la recta de error de Gauss-Newton se inclina. Cambia de arranque y mira cuándo Gauss-Newton se pierde y Levenberg-Marquardt no."
+      hint={en ? "Increase the noise σ: the optimum residual grows and the Gauss-Newton error line changes slope. Change the start and see when Gauss-Newton fails but Levenberg-Marquardt does not." : "Sube el ruido σ: el residuo en el óptimo crece y la recta de error de Gauss-Newton se inclina. Cambia de arranque y mira cuándo Gauss-Newton se pierde y Levenberg-Marquardt no."}
       controls={
         <>
-          <Segmented<MKey> label="Modelo" value={mkey} onChange={changeModel} options={(Object.keys(FIT_MODELS) as MKey[]).map((k) => ({ value: k, label: FIT_MODELS[k].label }))} />
-          <Slider label="Ruido $\sigma$ de los datos" value={sigma} min={0} max={1} step={0.05} onChange={setSigma} format={(v) => fnum(v, 2)} color="var(--viz-5)" />
+          <Segmented<MKey> label={en ? "Model" : "Modelo"} value={mkey} onChange={changeModel} options={(Object.keys(FIT_MODELS) as MKey[]).map((k) => ({ value: k, label: en && k === 'exp' ? 'Exponential' : FIT_MODELS[k].label }))} />
+          <Slider label={en ? "Data noise $\\sigma$" : "Ruido $\\sigma$ de los datos"} value={sigma} min={0} max={1} step={0.05} onChange={setSigma} format={(v) => fnum(v, 2)} color="var(--viz-5)" />
           <Segmented<'1' | '2'>
-            label="Arranque"
+            label={en ? "Start" : "Arranque"}
             value={startIdx === 0 ? '1' : '2'}
             onChange={(v) => {
               const i = v === '1' ? 0 : 1;
@@ -190,7 +193,7 @@ export default function GaussNewtonLM() {
             ]}
           />
           <Segmented<'identity' | 'diag'>
-            label="Amortiguamiento de LM"
+            label={en ? "LM damping" : "Amortiguamiento de LM"}
             value={damping}
             onChange={setDamping}
             options={[
@@ -198,16 +201,16 @@ export default function GaussNewtonLM() {
               { value: 'diag', label: 'Marquardt (diag)' },
             ]}
           />
-          <Slider label="$\mu_0$ relativo (escala log)" value={logMu} min={-6} max={2} step={0.5} onChange={setLogMu} format={(v) => `1e${v}`} color={LM_COLOR} />
-          <Segmented<'gn' | 'lm'> label="Curva ajustada que se muestra" value={shown} onChange={setShown} options={[{ value: 'gn', label: 'GN' }, { value: 'lm', label: 'LM' }]} />
+          <Slider label={en ? "Relative $\\mu_0$ (log scale)" : "$\\mu_0$ relativo (escala log)"} value={logMu} min={-6} max={2} step={0.5} onChange={setLogMu} format={(v) => `1e${v}`} color={LM_COLOR} />
+          <Segmented<'gn' | 'lm'> label={en ? "Fitted curve shown" : "Curva ajustada que se muestra"} value={shown} onChange={setShown} options={[{ value: 'gn', label: 'GN' }, { value: 'lm', label: 'LM' }]} />
         </>
       }
       readouts={
         <>
-          <Readout label="Residuo en el óptimo $\norm{\vb{r}^\star}$" value={fnum(resNorm, 3)} emphasis />
-          <Readout label="Tasa de GN predicha $\rho((\mat{J}\T\mat{J})^{-1}\mat{S})$" value={fnum(rate, 3)} />
-          <Readout label="Iteraciones hasta $10^{-8}$: GN y LM" value={`${nG >= 0 ? nG : 'no'} y ${nL >= 0 ? nL : 'no'}`} />
-          <Readout label="LM: $\mu$ y rechazos" value={`${fnum(mu.mu, 2)} y ${mu.rejected}`} />
+          <Readout label={en ? "Residual at optimum $\\norm{\\vb{r}^\\star}$" : "Residuo en el óptimo $\\norm{\\vb{r}^\\star}$"} value={fnum(resNorm, 3)} emphasis />
+          <Readout label={en ? "Predicted GN rate $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S})$" : "Tasa de GN predicha $\\rho((\\mat{J}\\T\\mat{J})^{-1}\\mat{S})$"} value={fnum(rate, 3)} />
+          <Readout label={en ? "Iterations to $10^{-8}$: GN and LM" : "Iteraciones hasta $10^{-8}$: GN y LM"} value={`${nG >= 0 ? nG : 'no'} ${en ? 'and' : 'y'} ${nL >= 0 ? nL : 'no'}`} />
+          <Readout label={en ? "LM: $\\mu$ and rejections" : "LM: $\\mu$ y rechazos"} value={`${fnum(mu.mu, 2)} ${en ? 'and' : 'y'} ${mu.rejected}`} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
@@ -217,9 +220,9 @@ export default function GaussNewtonLM() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.7rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
-            <RichText text={`Plano de parámetros $(${model.names[0]}, ${model.names[1]})$ y curvas de nivel del coste`} />
+            <RichText text={en ? `Parameter plane $(${model.names[0]}, ${model.names[1]})$ and cost contours` : `Plano de parámetros $(${model.names[0]}, ${model.names[1]})$ y curvas de nivel del coste`} />
           </div>
-          <Plot x={win.x} y={win.y} equal={false} height={hS} grid="major" margin={{ left: 36, bottom: 26, top: 10, right: 12 }} ariaLabel="Trayectorias de Gauss-Newton y Levenberg-Marquardt en el plano de parámetros">
+          <Plot x={win.x} y={win.y} equal={false} height={hS} grid="major" margin={{ left: 36, bottom: 26, top: 10, right: 12 }} ariaLabel={en ? "Gauss-Newton and Levenberg-Marquardt paths in parameter space" : "Trayectorias de Gauss-Newton y Levenberg-Marquardt en el plano de parámetros"}>
             <Contours f={(a, b) => fit.cost([a, b])} levels={levels} color="var(--ink-3)" width={1.1} />
             <PointMark at={xs as Vec2} color="var(--ink-2)" r={5} hollow />
             <PointMark at={model.xTrue as Vec2} color="var(--viz-3)" r={4} hollow />
@@ -231,14 +234,14 @@ export default function GaussNewtonLM() {
             {pathL.map((p, i) => (
               <PointMark key={`l${i}`} at={p} color={LM_COLOR} r={i === pathL.length - 1 ? 5 : 2.6} />
             ))}
-            <Draggable value={start} onChange={(p) => setStart(inWin(p))} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name="arranque del ajuste" />
+            <Draggable value={start} onChange={(p) => setStart(inWin(p))} constrain={inWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name={en ? "fitting start" : "arranque del ajuste"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
-            <RichText text={`Datos y curva ajustada, $${model.tex}$`} />
+            <RichText text={`${en ? 'Data and fitted curve' : 'Datos y curva ajustada'}, $${model.tex}$`} />
           </div>
-          <Plot x={[0, tMax]} y={model.win.y} equal={false} height={hS} grid="major" xLabel="t" margin={{ left: 36, bottom: 30, top: 10, right: 12 }} ariaLabel="Datos y curvas ajustadas">
+          <Plot x={[0, tMax]} y={model.win.y} equal={false} height={hS} grid="major" xLabel="t" margin={{ left: 36, bottom: 30, top: 10, right: 12 }} ariaLabel={en ? "Data and fitted curves" : "Datos y curvas ajustadas"}>
             <Curve points={truth} color="var(--ink-2)" width={1.5} dashed />
             <Curve points={shown === 'gn' ? curveG : curveL} color={shown === 'gn' ? GN_COLOR : LM_COLOR} width={2.6} />
             {model.t.map((t, i) => (
@@ -248,16 +251,16 @@ export default function GaussNewtonLM() {
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
-        <Player stepper={stepper} label={(i) => `iteración ${i}`} />
+        <Player locale={locale} stepper={stepper} label={(i) => `${en ? 'iteration' : 'iteración'} ${i}`} />
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <LineChart
           series={[
-            { name: 'error de GN', points: ptsG, color: GN_COLOR },
-            { name: 'error de LM', points: ptsL, color: LM_COLOR },
-            ...(pred.length ? [{ name: 'recta con la tasa predicha', points: pred, color: 'var(--ink-2)', dashed: true }] : []),
+            { name: en ? 'GN error' : 'error de GN', points: ptsG, color: GN_COLOR },
+            { name: en ? 'LM error' : 'error de LM', points: ptsL, color: LM_COLOR },
+            ...(pred.length ? [{ name: en ? 'line with predicted rate' : 'recta con la tasa predicha', points: pred, color: 'var(--ink-2)', dashed: true }] : []),
           ]}
-          x={{ label: 'iteración k', domain: [0, Math.max(total - 1, 5)] }}
+          x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, Math.max(total - 1, 5)] }}
           y={{ label: 'error', log: true, domain: [FLOOR, errTop] }}
           marker={step}
           height={narrow ? 190 : 210}
@@ -269,10 +272,10 @@ export default function GaussNewtonLM() {
           items={[
             { label: 'Gauss-Newton', color: GN_COLOR, kind: 'dot' },
             { label: 'Levenberg-Marquardt', color: LM_COLOR, kind: 'dot' },
-            { label: 'mínimo local $\\vb{x}^\\star$', color: 'var(--ink-2)', kind: 'dot' },
-            { label: 'parámetros verdaderos', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'datos', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'curva con los parámetros verdaderos', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'local minimum $\\vb{x}^\\star$' : 'mínimo local $\\vb{x}^\\star$', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'true parameters' : 'parámetros verdaderos', color: 'var(--viz-3)', kind: 'dot' },
+            { label: en ? 'data' : 'datos', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'curve using true parameters' : 'curva con los parámetros verdaderos', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

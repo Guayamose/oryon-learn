@@ -16,7 +16,8 @@ const ALPHA = 0.5;
 const STRIDE = 20;
 const DEF = { C: 3, beta2: 0.1 };
 
-export default function ReddiCounterexample() {
+export default function ReddiCounterexample({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [C, setC] = useState(DEF.C);
   const [beta2, setBeta2] = useState(DEF.beta2);
   const narrow = useNarrow();
@@ -50,6 +51,15 @@ export default function ReddiCounterexample() {
   const signed = (d: number) => `${d >= 0 ? '+' : '−'}${fmtSig(Math.abs(d), 2)}`;
 
   const above = beta2 >= thr;
+  const statusEn = above
+    ? {
+        tone: 'good' as const,
+        text: `With $\\beta_2 = ${num(beta2, 3)} \\ge \\beta_2^* \\approx ${num(thr, 3)}$, $v_t$ remembers the large gradient throughout the period and the step toward $-1$ wins: Adam converges too. The counterexample requires a $\\beta_2$ small for this $C$.`,
+      }
+    : {
+        tone: 'warn' as const,
+        text: `Con $\\beta_2 = ${num(beta2, 3)} < \\beta_2^* \\approx ${num(thr, 3)}$, Adam normalizes each gradient almost by itself: gradient $C$ pushes toward $-1$ by a step of size $\\approx\\alpha_t$ and each $-1$ pushes toward $+1$ by the same amount. Two against one: $x_t \\to +1$, the worst point. AMSGrad converges to $x^* = -1$.`,
+      };
   const status = above
     ? {
         tone: 'good' as const,
@@ -64,12 +74,13 @@ export default function ReddiCounterexample() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Mueve $\beta_2$ hasta que Adam deje de escaparse hacia $+1$; después acerca $C$ a 2 y mira cómo sube el umbral."
+      hint={en ? "Move $\\beta_2$ until Adam stops escaping toward $+1$; then bring $C$ closer to 2 and watch the threshold rise." : "Mueve $\\beta_2$ hasta que Adam deje de escaparse hacia $+1$; después acerca $C$ a 2 y mira cómo sube el umbral."}
       controls={
         <>
-          <Slider label="$\beta_2$ (el mismo en Adam y AMSGrad)" value={beta2} min={0} max={0.99} step={0.001} onChange={setBeta2} format={(v) => num(v, 3)} color={COL.adam} />
-          <Slider label="Gradiente grande $C$" value={C} min={2.05} max={10} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
+          <Slider label={en ? "$\\beta_2$ (same for Adam and AMSGrad)" : "$\\beta_2$ (el mismo en Adam y AMSGrad)"} value={beta2} min={0} max={0.99} step={0.001} onChange={setBeta2} format={(v) => num(v, 3)} color={COL.adam} />
+          <Slider label={en ? "Large gradient $C$" : "Gradiente grande $C$"} value={C} min={2.05} max={10} step={0.01} onChange={setC} format={(v) => num(v, 2)} />
           <div style={{ font: '500 0.8rem var(--font-sans)', color: 'var(--ink-2)', display: 'flex', flexWrap: 'wrap', gap: '0.25rem' }}>
             {Array.from({ length: 9 }, (_, i) => i + 1).map((t) => {
               const g = reddiGrad(C, t);
@@ -91,29 +102,29 @@ export default function ReddiCounterexample() {
             })}
             <span style={{ alignSelf: 'center' }}>…</span>
           </div>
-          <Player stepper={stepper} label={() => `t = ${k}`} />
+          <Player locale={locale} stepper={stepper} label={() => `t = ${k}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Umbral $\beta_2^*(C)$" value={num(thr, 3)} emphasis />
+          <Readout label={en ? "Threshold $\\beta_2^*(C)$" : "Umbral $\\beta_2^*(C)$"} value={num(thr, 3)} emphasis />
           <Readout label="Adam: $x_t$" value={num(adam.xs[k], 3)} color={COL.adam} emphasis />
           <Readout label="AMSGrad: $x_t$" value={num(ams.xs[k], 3)} color={COL.ams} emphasis />
-          <Readout label="Adam: paso con $C$" value={signed(stepC(adam))} color={COL.adam} />
-          <Readout label="Adam: paso con cada $-1$" value={signed(stepSmall(adam))} color={COL.adam} />
-          <Readout label="Saldo del periodo, Adam" value={signed(net(adam))} color={COL.adam} />
-          <Readout label="Saldo del periodo, AMSGrad" value={signed(net(ams))} color={COL.ams} />
+          <Readout label={en ? "Adam: step with $C$" : "Adam: paso con $C$"} value={signed(stepC(adam))} color={COL.adam} />
+          <Readout label={en ? "Adam: step with each $-1$" : "Adam: paso con cada $-1$"} value={signed(stepSmall(adam))} color={COL.adam} />
+          <Readout label={en ? "Net per period, Adam" : "Saldo del periodo, Adam"} value={signed(net(adam))} color={COL.adam} />
+          <Readout label={en ? "Net per period, AMSGrad" : "Saldo del periodo, AMSGrad"} value={signed(net(ams))} color={COL.ams} />
           <Readout label="$R_t/t$, Adam" value={num(adam.regret[k], 3)} color={COL.adam} />
           <Readout label="$R_t/t$, AMSGrad" value={num(ams.regret[k], 3)} color={COL.ams} />
-          <Callout tone={status.tone}>
-            <RichText text={status.text} />
+          <Callout tone={(en ? statusEn : status).tone}>
+            <RichText text={(en ? statusEn : status).text} />
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-          <RichText text="El iterado $x_t$ en $[-1, 1]$ (el óptimo es $x^* = -1$)" />
+          <RichText text={en ? "Iterate $x_t$ in $[-1, 1]$ (the optimum is $x^* = -1$)" : "El iterado $x_t$ en $[-1, 1]$ (el óptimo es $x^* = -1$)"} />
         </div>
         <LineChart
           height={chartH + 20}
@@ -121,7 +132,7 @@ export default function ReddiCounterexample() {
           series={[
             { name: 'Adam', color: COL.adam, points: pick(adam.xs) },
             { name: 'AMSGrad', color: COL.ams, points: pick(ams.xs) },
-            { name: 'óptimo $x^* = -1$', color: COL.truth, dashed: true, points: [[0, -1], [T, -1]] },
+            { name: en ? 'optimum $x^* = -1$' : 'óptimo $x^* = -1$', color: COL.truth, dashed: true, points: [[0, -1], [T, -1]] },
           ]}
           x={{ label: 't', domain: [0, T] }}
           y={{ label: 'x_t', domain: [-1.05, 1.05] }}
@@ -129,7 +140,7 @@ export default function ReddiCounterexample() {
       </div>
       <div style={{ minWidth: 0, marginTop: '0.5rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-          <RichText text="Arrepentimiento medio $R_t/t$: tiende a 0 solo si el método aprende" />
+          <RichText text={en ? "Average regret $R_t/t$: it tends to 0 only if the method learns" : "Arrepentimiento medio $R_t/t$: tiende a 0 solo si el método aprende"} />
         </div>
         <LineChart
           height={chartH}

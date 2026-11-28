@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Callout, RichText, LineChart, num, pct, useNarrow, useWidth, r2 } from '@/widgets/kit';
 import data from './spectral-short.json';
@@ -40,7 +41,8 @@ const sci = (v: number) => {
 };
 const SEEDS = Array.from(new Set(D.runs.map((r) => r.seed))).sort();
 
-function Bars({ rows, sel }: { rows: { p: number; test: number[]; bound: number[] }[]; sel: number }) {
+function Bars({ rows, sel, locale }: { rows: { p: number; test: number[]; bound: number[] }[]; sel: number; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useWidth<HTMLDivElement>(520);
   const H = 44 * rows.length + 54;
   const L = 58;
@@ -56,9 +58,9 @@ function Bars({ rows, sel }: { rows: { p: number; test: number[]; bound: number[
   const xB = (v: number) => r2(mid + gap / 2 + (Math.min(v / base, rMax) / rMax) * W2);
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto', overflow: 'visible' }} role="img" aria-label="Error de test y cota espectral relativa por nivel de ruido">
-        <text x={L} y={12} fontSize={12} fill="var(--ink-2)">error de test</text>
-        <text x={mid + gap / 2} y={12} fontSize={12} fill="var(--ink-2)">cota / cota con p = 0</text>
+      <svg viewBox={`0 0 ${width} ${H}`} width={width} height={H} style={{ display: 'block', width: '100%', height: 'auto', overflow: 'visible' }} role="img" aria-label={en ? "Test error and relative spectral bound by noise level" : "Error de test y cota espectral relativa por nivel de ruido"}>
+        <text x={L} y={12} fontSize={12} fill="var(--ink-2)">{en ? "test error" : "error de test"}</text>
+        <text x={mid + gap / 2} y={12} fontSize={12} fill="var(--ink-2)">{en ? "bound / bound at p = 0" : "cota / cota con p = 0"}</text>
         {[0, 0.5, 1].map((t) => (
           <g key={`t${t}`}>
             <line x1={xT(t)} x2={xT(t)} y1={20} y2={H - 30} stroke="var(--viz-grid)" />
@@ -72,7 +74,7 @@ function Bars({ rows, sel }: { rows: { p: number; test: number[]; bound: number[
           </g>
         ))}
         <line x1={xT(0.9)} x2={xT(0.9)} y1={20} y2={H - 30} stroke="var(--ink-2)" strokeDasharray="4 3" />
-        <text x={xT(0.9) - 3} y={24} textAnchor="end" fontSize={10} fill="var(--ink-2)">azar</text>
+        <text x={xT(0.9) - 3} y={24} textAnchor="end" fontSize={10} fill="var(--ink-2)">{en ? "chance" : "azar"}</text>
         {rows.map((r, i) => {
           const y = 26 + i * 44;
           const op = i === sel ? 0.95 : 0.55;
@@ -91,7 +93,8 @@ function Bars({ rows, sel }: { rows: { p: number; test: number[]; bound: number[
   );
 }
 
-export default function SpectralBoundVsTest() {
+export default function SpectralBoundVsTest({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [model, setModel] = useState<'mlp' | 'cnn'>('mlp');
   const [sel, setSel] = useState(3);
@@ -113,43 +116,43 @@ export default function SpectralBoundVsTest() {
   const ratio = rows[3].bound.reduce((a, b) => a + b, 0) / rows[0].bound.reduce((a, b) => a + b, 0);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setModel('mlp');
         setSel(3);
       }}
-      hint="Compara las dos columnas de barras nivel a nivel y busca en qué pares la cota acierta el orden. Después mira las curvas de márgenes normalizados."
+      hint={en ? "Compare the bar columns by noise level. Check whether the bound ranks test errors correctly, then inspect normalized margins." : "Compara las dos columnas de barras nivel a nivel y busca en qué pares la cota acierta el orden. Después mira las curvas de márgenes normalizados."}
       controls={
         <>
-          <Segmented value={model} options={[{ value: 'mlp', label: 'MLP 3×512' }, { value: 'cnn', label: 'CNN pequeña' }]} onChange={(v) => setModel(v as 'mlp' | 'cnn')} />
-          <Slider label="Nivel de ruido resaltado" value={sel} min={0} max={3} step={1} onChange={(v) => setSel(Math.round(v))} format={(v) => `p = ${NOISES[Math.round(v)]}`} />
+          <Segmented value={model} options={[{ value: 'mlp', label: 'MLP 3×512' }, { value: 'cnn', label: (en ? "Small CNN" : 'CNN pequeña') }]} onChange={(v) => setModel(v as 'mlp' | 'cnn')} />
+          <Slider label={en ? "Highlighted noise level" : "Nivel de ruido resaltado"} value={sel} min={0} max={3} step={1} onChange={(v) => setSel(Math.round(v))} format={(v) => `p = ${NOISES[Math.round(v)]}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Error de test (media de semillas)" value={pct(avg((r) => r.test_err))} color={COL[sel]} emphasis />
-          <Readout label="Cota de BFT (media)" value={sci(avg((r) => r.bound))} color={COL[sel]} />
-          <Readout label="$\prod_i\|\mathbf{A}_i\|_\sigma$ y $R_{\mathbf{A}}$ (medias)" value={`${num(avg((r) => r.lipschitz), 1)} y ${sci(avg((r) => r.R_A))}`} />
-          <Readout label="$\gamma$ (percentil 10 del margen, media)" value={num(avg((r) => r.gamma), 2)} />
-          <Readout label="Épocas hasta error cero y hasta parar" value={cur.map((r) => `${r.fit_epoch ?? 'nunca'} y ${r.epochs}`).join(' · ')} />
+          <Readout label={en ? "Test error (mean across seeds)" : "Error de test (media de semillas)"} value={pct(avg((r) => r.test_err))} color={COL[sel]} emphasis />
+          <Readout label={en ? "BFT bound (mean)" : "Cota de BFT (media)"} value={sci(avg((r) => r.bound))} color={COL[sel]} />
+          <Readout label={en ? "$\\prod_i\\|\\mathbf{A}_i\\|_\\sigma$ and $R_{\\mathbf{A}}$ (means)" : "$\\prod_i\\|\\mathbf{A}_i\\|_\\sigma$ y $R_{\\mathbf{A}}$ (medias)"} value={`${num(avg((r) => r.lipschitz), 1)} ${en ? 'and' : 'y'} ${sci(avg((r) => r.R_A))}`} />
+          <Readout label={en ? "$\\gamma$ (mean tenth-percentile margin)" : "$\\gamma$ (percentil 10 del margen, media)"} value={num(avg((r) => r.gamma), 2)} />
+          <Readout label={en ? "Epochs to zero error and to stopping" : "Épocas hasta error cero y hasta parar"} value={cur.map((r) => `${r.fit_epoch ?? (en ? "never" : 'nunca')} ${en ? 'and' : 'y'} ${r.epochs}`).join(' · ')} />
           <Callout tone="info">
-            <RichText text={`Ejecución corta: $n = ${D.config.n_train}$, dos semillas (puntos negros), test de ${D.config.n_test} imágenes. De $p = 0$ a $p = 1$ la cota media se multiplica por ${num(ratio, 2)}, mientras el error de test pasa de ${pct(rows[0].test.reduce((a, b) => a + b, 0) / rows[0].test.length, 0)} al azar. Cualquier valor por encima de 1 es vacuo.`} />
+            <RichText text={(en ? `Recorded short run: $n = ${D.config.n_train}$, two seeds (black dots), and ${D.config.n_test} test images. From $p = 0$ to $p = 1$, the mean bound rises by a factor of ${num(ratio, 2)}, while test error goes from ${pct(rows[0].test.reduce((a, b) => a + b, 0) / rows[0].test.length, 0)} to chance. Values above 1 are vacuous.` : `Ejecución corta: $n = ${D.config.n_train}$, dos semillas (puntos negros), test de ${D.config.n_test} imágenes. De $p = 0$ a $p = 1$ la cota media se multiplica por ${num(ratio, 2)}, mientras el error de test pasa de ${pct(rows[0].test.reduce((a, b) => a + b, 0) / rows[0].test.length, 0)} al azar. Cualquier valor por encima de 1 es vacuo.`)} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Bars rows={rows} sel={sel} />
+          <Bars rows={rows} sel={sel} locale={locale} />
         </div>
         <div style={{ minWidth: 0 }}>
           <LineChart
             height={narrow ? 240 : 250}
             series={series}
             endDots={false}
-            x={{ label: model === 'mlp' ? 'margen normalizado (×10⁻³)' : 'margen normalizado (×10⁻⁶)', domain: [0, Math.max(...allQ) * 1.02] }}
-            y={{ label: 'fracción de puntos', domain: [0, 1], format: (v) => `${Math.round(100 * v)} %` }}
+            x={{ label: model === 'mlp' ? (en ? "normalized margin (×10⁻³)" : 'margen normalizado (×10⁻³)') : (en ? "normalized margin (×10⁻⁶)" : 'margen normalizado (×10⁻⁶)'), domain: [0, Math.max(...allQ) * 1.02] }}
+            y={{ label: (en ? "fraction of points" : 'fracción de puntos'), domain: [0, 1], format: (v) => `${Math.round(100 * v)} %` }}
           />
         </div>
       </div>

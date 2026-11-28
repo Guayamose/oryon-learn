@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, LineChart, num, fmtCount } from '@/widgets/kit';
 
@@ -82,7 +83,8 @@ function slope(xs: number[], ys: number[]): number {
 type View = 'perfil' | 'ejecucion';
 const DEFAULTS = { budget: 3, kappa: 0.1, logH: Math.log10(3e10), view: 'perfil' as View };
 
-export default function ScheduleLengthBias() {
+export default function ScheduleLengthBias({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [budget, setBudget] = useState(DEFAULTS.budget);
   const [kappa, setKappa] = useState(DEFAULTS.kappa);
   const [logH, setLogH] = useState(DEFAULTS.logH);
@@ -105,7 +107,7 @@ export default function ScheduleLengthBias() {
 
   return (
     <Widget
-      hint="Elige un presupuesto y compara el óptimo leído en la ejecución larga con el del calendario ajustado. Cambia κ y el horizonte: el sesgo del exponente puede cambiar de signo."
+      hint={en ? "Pick a budget and compare the optimum read from the long run with the schedule-matched optimum. Change κ and the horizon to see how the exponent bias can change sign." : "Elige un presupuesto y compara el óptimo leído en la ejecución larga con el del calendario ajustado. Cambia κ y el horizonte: el sesgo del exponente puede cambiar de signo."}
       onReset={() => {
         setBudget(DEFAULTS.budget);
         setKappa(DEFAULTS.kappa);
@@ -115,26 +117,26 @@ export default function ScheduleLengthBias() {
       controls={
         <>
           <Segmented
-            label="Vista superior"
+            label={en ? "Top chart" : "Vista superior"}
             value={view}
             onChange={setView}
             options={[
-              { value: 'perfil', label: 'Perfil IsoFLOP' },
-              { value: 'ejecucion', label: 'Una ejecución' },
+              { value: 'perfil', label: (en ? "IsoFLOP profile" : "Perfil IsoFLOP") },
+              { value: 'ejecucion', label: (en ? "Single run" : "Una ejecución") },
             ]}
           />
-          <Slider label="Presupuesto $C$ (FLOPs)" value={budget} min={0} max={BUDGETS.length - 1} step={1} onChange={setBudget} format={(i) => sci(BUDGETS[Math.round(i)])} />
-          <Slider label="Exceso sin decaer $\kappa$ (nats)" value={kappa} min={0} max={0.2} step={0.01} onChange={setKappa} format={(v) => num(v, 2)} />
-          <Slider label="Horizonte largo $D_H$ (tokens)" value={logH} min={10} max={11.5} step={0.05} onChange={setLogH} format={(v) => fmtCount(10 ** v)} />
+          <Slider label={en ? "Budget $C$ (FLOPs)" : "Presupuesto $C$ (FLOPs)"} value={budget} min={0} max={BUDGETS.length - 1} step={1} onChange={setBudget} format={(i) => sci(BUDGETS[Math.round(i)])} />
+          <Slider label={en ? "Residual loss $\\kappa$ (nats)" : "Exceso sin decaer $\\kappa$ (nats)"} value={kappa} min={0} max={0.2} step={0.01} onChange={setKappa} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Long horizon $D_H$ (tokens)" : "Horizonte largo $D_H$ (tokens)"} value={logH} min={10} max={11.5} step={0.05} onChange={setLogH} format={(v) => fmtCount(10 ** v)} />
         </>
       }
       readouts={
         <>
-          <Readout label="$N^*$ ajustado" value={fmtCount(p.nMatched)} color="var(--viz-1)" />
-          <Readout label="$N^*$ con lectura intermedia" value={fmtCount(p.nRead)} color="var(--viz-2)" />
-          <Readout label="Fracción leída $r$ en el mínimo leído" value={num(p.rRead, 2)} />
-          <Readout label="Exponente $a$, ajustado" value={num(aMatched, 3)} color="var(--viz-1)" />
-          <Readout label="Exponente $a$, lectura intermedia" value={num(aRead, 3)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Schedule-matched $N^*$" : "$N^*$ ajustado"} value={fmtCount(p.nMatched)} color="var(--viz-1)" />
+          <Readout label={en ? "Intermediate-read $N^*$" : "$N^*$ con lectura intermedia"} value={fmtCount(p.nRead)} color="var(--viz-2)" />
+          <Readout label={en ? "Read fraction $r$ at the interim minimum" : "Fracción leída $r$ en el mínimo leído"} value={num(p.rRead, 2)} />
+          <Readout label={en ? "Schedule-matched exponent $a$" : "Exponente $a$, ajustado"} value={num(aMatched, 3)} color="var(--viz-1)" />
+          <Readout label={en ? "Intermediate-read exponent $a$" : "Exponente $a$, lectura intermedia"} value={num(aRead, 3)} color="var(--viz-2)" emphasis />
         </>
       }
     >
@@ -144,13 +146,13 @@ export default function ScheduleLengthBias() {
           hover={false}
           endDots={false}
           series={[
-            { name: 'Calendario ajustado', color: 'var(--viz-1)', points: p.matched },
-            { name: 'Lectura del calendario largo', color: 'var(--viz-2)', points: p.read },
-            { name: 'Mínimo ajustado', color: 'var(--viz-1)', dashed: true, points: [[p.nMatched, lo], [p.nMatched, p.lMatched]] },
-            { name: 'Mínimo leído', color: 'var(--viz-2)', dashed: true, points: [[p.nRead, lo], [p.nRead, p.lRead]] },
+            { name: (en ? "Matched schedule" : "Calendario ajustado"), color: 'var(--viz-1)', points: p.matched },
+            { name: (en ? "Long-schedule readout" : "Lectura del calendario largo"), color: 'var(--viz-2)', points: p.read },
+            { name: (en ? "Schedule-matched minimum" : "Mínimo ajustado"), color: 'var(--viz-1)', dashed: true, points: [[p.nMatched, lo], [p.nMatched, p.lMatched]] },
+            { name: (en ? "Interim minimum" : "Mínimo leído"), color: 'var(--viz-2)', dashed: true, points: [[p.nRead, lo], [p.nRead, p.lRead]] },
           ]}
-          x={{ label: 'parámetros N', log: true, format: pow10 }}
-          y={{ label: 'pérdida', domain: [lo, p.lMatched + WINDOW], format: (v) => num(v, 2) }}
+          x={{ label: (en ? "parameters N" : "parámetros N"), log: true, format: pow10 }}
+          y={{ label: (en ? "loss" : "pérdida"), domain: [lo, p.lMatched + WINDOW], format: (v) => num(v, 2) }}
         />
       ) : (
         <LineChart
@@ -159,11 +161,11 @@ export default function ScheduleLengthBias() {
           endDots={false}
           marker={dRead <= horizon ? dRead : undefined}
           series={[
-            { name: 'Ejecución larga, pérdida intermedia', color: 'var(--viz-2)', points: runLong },
-            { name: 'Finales de ejecuciones ajustadas', color: 'var(--viz-1)', points: runShort },
+            { name: (en ? "Long run, intermediate loss" : "Ejecución larga, pérdida intermedia"), color: 'var(--viz-2)', points: runLong },
+            { name: (en ? "End points of schedule-matched runs" : "Finales de ejecuciones ajustadas"), color: 'var(--viz-1)', points: runShort },
           ]}
-          x={{ label: `tokens D (N = ${fmtCount(n)}; la línea marca D = C/6N)`, log: true, domain: [horizon / 100, horizon], format: pow10 }}
-          y={{ label: 'pérdida', format: (v) => num(v, 2) }}
+          x={{ label: (en ? `tokens D (N = ${fmtCount(n)}; line at D = C/6N)` : `tokens D (N = ${fmtCount(n)}; la línea marca D = C/6N)`), log: true, domain: [horizon / 100, horizon], format: pow10 }}
+          y={{ label: (en ? "loss" : "pérdida"), format: (v) => num(v, 2) }}
         />
       )}
       <LineChart
@@ -171,11 +173,11 @@ export default function ScheduleLengthBias() {
         hover={false}
         marker={c}
         series={[
-          { name: "$N^*$ ajustado", color: 'var(--viz-1)', points: BUDGETS.map((b, i) => [b, all[i].nMatched]) },
-          { name: "$N^*$ con lectura intermedia", color: 'var(--viz-2)', points: BUDGETS.map((b, i) => [b, all[i].nRead]) },
+          { name: (en ? "Schedule-matched $N^*$" : "$N^*$ ajustado"), color: 'var(--viz-1)', points: BUDGETS.map((b, i) => [b, all[i].nMatched]) },
+          { name: (en ? "Intermediate-read $N^*$" : "$N^*$ con lectura intermedia"), color: 'var(--viz-2)', points: BUDGETS.map((b, i) => [b, all[i].nRead]) },
         ]}
-        x={{ label: 'presupuesto C (FLOPs)', log: true, format: pow10 }}
-        y={{ label: 'N óptimo', log: true, format: pow10 }}
+        x={{ label: (en ? "budget C (FLOPs)" : "presupuesto C (FLOPs)"), log: true, format: pow10 }}
+        y={{ label: (en ? "optimal N" : "N óptimo"), log: true, format: pow10 }}
       />
     </Widget>
   );

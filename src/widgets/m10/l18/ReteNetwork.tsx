@@ -43,7 +43,8 @@ function layout(net: ReteNet, narrow: boolean): Record<string, Pos> {
   return pos;
 }
 
-export default function ReteNetwork() {
+export default function ReteNetwork({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [share, setShare] = useState(true);
   const [ref, width] = useWidth<HTMLDivElement>(680, 300);
   const { net, logs } = useMemo(() => runRete(DEMO_RULES, DEMO_EVENTS, share), [share]);
@@ -96,32 +97,40 @@ export default function ReteNetwork() {
       (log.newActs.length ? `; ${log.newActs.length} activaci${log.newActs.length === 1 ? 'ón' : 'ones'} a la agenda.` : '; ninguna activación.') +
       ` El emparejador ingenuo habría hecho ${log.naive} comparaciones.`;
   }
+  if (en) {
+    msg = 'Press play or advance event by event: each fact travels only through alpha memories that accept it.';
+    if (log) {
+      const tokens = Object.values(hits).reduce((s, h) => s + h.added, 0);
+      msg = `${fmtFact(log.fact)}: ${log.alphaTested.length} alpha test${log.alphaTested.length === 1 ? '' : 's'}, ${log.comps - log.alphaTested.length} join comparisons and ${tokens} new token${tokens === 1 ? '' : 's'}${log.newActs.length ? `; ${log.newActs.length} activation${log.newActs.length === 1 ? '' : 's'} added to the agenda.` : '; no activation.'} The naive matcher would have made ${log.naive} comparisons.`;
+    }
+  }
 
   const nodeBox = (id: string, w: number, h: number) => ({ x: r2(X(pos[id].x) - w / 2), y: r2(Y(pos[id].y) - h / 2), w, h });
   const aw = narrow ? 54 : 82;
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setShare(true);
         stepper.setStep(logs.length);
       }}
-      hint="Avanza los eventos con el reproductor. Naranja: memorias alfa que el hecho pasa; azul: comparaciones en cada join; verde: tokens nuevos; magenta: activaciones."
+      hint={en ? 'Advance events with the player. Orange: alpha memories passed by the fact; blue: comparisons at each join; green: new tokens; magenta: activations.' : 'Avanza los eventos con el reproductor. Naranja: memorias alfa que el hecho pasa; azul: comparaciones en cada join; verde: tokens nuevos; magenta: activaciones.'}
       controls={
         <>
-          <Player stepper={stepper} label={(k) => (k === 0 ? 'memoria vacía' : `evento ${Math.min(k, logs.length)} de ${logs.length}`)} />
-          <Toggle label="Compartir nodos beta entre reglas" checked={share} onChange={setShare} />
+          <Player locale={locale} stepper={stepper} label={(k) => (k === 0 ? (en ? 'empty memory' : 'memoria vacía') : `${en ? 'event' : 'evento'} ${Math.min(k, logs.length)} ${en ? 'of' : 'de'} ${logs.length}`)} />
+          <Toggle label={en ? 'Share beta nodes between rules' : 'Compartir nodos beta entre reglas'} checked={share} onChange={setShare} />
         </>
       }
       readouts={
         <>
-          <Readout label="Comparaciones de Rete (este evento · acumuladas)" value={`${log ? log.comps : 0} · ${cumR}`} color={JOIN} emphasis />
-          <Readout label="Emparejador ingenuo (este evento · acumuladas)" value={`${log ? log.naive : 0} · ${cumN}`} color={NAIVE} />
+          <Readout label={en ? 'Rete comparisons (this event · cumulative)' : 'Comparaciones de Rete (este evento · acumuladas)'} value={`${log ? log.comps : 0} · ${cumR}`} color={JOIN} emphasis />
+          <Readout label={en ? 'Naive matcher (this event · cumulative)' : 'Emparejador ingenuo (este evento · acumuladas)'} value={`${log ? log.naive : 0} · ${cumN}`} color={NAIVE} />
           <div style={{ minWidth: 0, font: '12px/1.5 var(--font-sans)', color: 'var(--ink-2)' }}>
-            <span style={{ color: ACT, fontWeight: 600 }}>Agenda ({log ? log.agenda.length : 0} activaci{log && log.agenda.length === 1 ? 'ón' : 'ones'}, sin disparar): </span>
+            <span style={{ color: ACT, fontWeight: 600 }}>{en ? `Agenda (${log ? log.agenda.length : 0} activations, not fired): ` : `Agenda (${log ? log.agenda.length : 0} activaci${log && log.agenda.length === 1 ? 'ón' : 'ones'}, sin disparar): `}</span>
             <span style={{ font: '11.5px/1.5 var(--font-mono)', color: 'var(--ink)', overflowWrap: 'anywhere' }}>
-              {log && log.agenda.length ? log.agenda.map((a) => `${RULE_SHORT[a.rule]}[${a.tags.join(',')}]`).join('  ') : 'vacía'}
+              {log && log.agenda.length ? log.agenda.map((a) => `${RULE_SHORT[a.rule]}[${a.tags.join(',')}]`).join('  ') : (en ? 'empty' : 'vacía')}
             </span>
           </div>
           <Callout tone={log && log.newActs.length ? 'good' : 'info'}>{msg}</Callout>
@@ -153,7 +162,7 @@ export default function ReteNetwork() {
             </button>
           ))}
         </div>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label="Red Rete de las tres reglas" style={{ display: 'block' }}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={en ? 'Rete network for the three rules' : 'Red Rete de las tres reglas'} style={{ display: 'block' }}>
           <text x={4} y={Y(0) + 4} style={{ font: '10px var(--font-sans)', fill: 'var(--viz-text)' }}>α</text>
           <text x={4} y={Y(2) + 4} style={{ font: '10px var(--font-sans)', fill: 'var(--viz-text)' }}>β</text>
           {edges.map((e, i) => {
@@ -205,7 +214,7 @@ export default function ReteNetwork() {
               const bx = nodeBox(id, narrow ? 30 : 38, 20);
               return (
                 <g key={id}>
-                  <title>{`Memoria beta de primer nivel: tokens de un solo hecho (${sizes[id] ?? 0})`}</title>
+                  <title>{en ? `First-level beta memory: single-fact tokens (${sizes[id] ?? 0})` : `Memoria beta de primer nivel: tokens de un solo hecho (${sizes[id] ?? 0})`}</title>
                   <rect x={bx.x} y={bx.y} width={bx.w} height={bx.h} rx={4} style={{ fill: h?.added ? TOK : 'var(--viz-surface)', fillOpacity: h?.added ? 0.25 : 1, stroke: h?.added ? TOK : 'var(--ink-2)', strokeWidth: h?.added ? 2 : 1 }} />
                   <text x={X(pos[id].x)} y={r2(Y(pos[id].y) + 4)} textAnchor="middle" style={{ font: '11px var(--font-sans)', fill: 'var(--ink)' }}>
                     {sizes[id] ?? 0}
@@ -225,7 +234,7 @@ export default function ReteNetwork() {
             const R = narrow ? 12 : 14;
             return (
               <g key={j.id}>
-                <title>{`Join ${j.pattern.join(' ')}${j.tests.length ? ' con ' + j.tests.map((t) => t.text).join(', ') : ''}: ${sizes[memOfJoin(j.id)] ?? 0} tokens en su memoria`}</title>
+                <title>{`Join ${j.pattern.join(' ')}${j.tests.length ? (en ? ' with ' : ' con ') + j.tests.map((t) => t.text).join(', ') : ''}: ${sizes[memOfJoin(j.id)] ?? 0} ${en ? 'tokens in memory' : 'tokens en su memoria'}`}</title>
                 <circle cx={x} cy={y} r={R} style={{ fill: h?.comps ? JOIN : 'var(--viz-surface)', fillOpacity: h?.comps ? 0.2 : 1, stroke: h?.comps ? JOIN : 'var(--ink-2)', strokeWidth: h?.comps ? 2.2 : 1.1 }} />
                 <text x={x} y={r2(y + 4)} textAnchor="middle" style={{ font: '12px var(--font-sans)', fill: 'var(--ink)' }}>
                   ⋈
@@ -260,8 +269,8 @@ export default function ReteNetwork() {
             );
           })}
         </svg>
-        <div style={{ font: '11px var(--font-sans)', color: 'var(--ink-2)', margin: '6px 0 2px' }}>Comparaciones por evento</div>
-        <svg width={width} height={70} viewBox={`0 0 ${width} 70`} role="img" aria-label="Comparaciones por evento, Rete frente a ingenuo" style={{ display: 'block' }}>
+        <div style={{ font: '11px var(--font-sans)', color: 'var(--ink-2)', margin: '6px 0 2px' }}>{en ? 'Comparisons per event' : 'Comparaciones por evento'}</div>
+        <svg width={width} height={70} viewBox={`0 0 ${width} 70`} role="img" aria-label={en ? 'Comparisons per event, Rete versus naive' : 'Comparaciones por evento, Rete frente a ingenuo'} style={{ display: 'block' }}>
           <line x1={padX} x2={width - padX} y1={60} y2={60} style={{ stroke: 'var(--viz-axis)' }} />
           {logs.map((g, i) => {
             const x0 = padX + i * barW;
@@ -281,11 +290,11 @@ export default function ReteNetwork() {
         </svg>
         <Legend
           items={[
-            { label: 'memoria alfa que acepta el hecho', color: ALPHA, kind: 'line' },
-            { label: 'join: comparaciones', color: JOIN, kind: 'dot' },
-            { label: 'tokens nuevos', color: TOK, kind: 'dot' },
-            { label: 'activaciones', color: ACT, kind: 'dot' },
-            { label: 'ingenuo', color: NAIVE, kind: 'line' },
+            { label: en ? 'alpha memory accepting the fact' : 'memoria alfa que acepta el hecho', color: ALPHA, kind: 'line' },
+            { label: en ? 'join: comparisons' : 'join: comparaciones', color: JOIN, kind: 'dot' },
+            { label: en ? 'new tokens' : 'tokens nuevos', color: TOK, kind: 'dot' },
+            { label: en ? 'activations' : 'activaciones', color: ACT, kind: 'dot' },
+            { label: en ? 'naive' : 'ingenuo', color: NAIVE, kind: 'line' },
           ]}
         />
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Legend, RichText } from '@/widgets/kit';
 import {
@@ -38,7 +40,8 @@ const START = D_LIST.indexOf(100);
 const NS = 3000;
 type View = 'ratio' | 'diff';
 
-export default function SoapBubble() {
+export default function SoapBubble({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [di, setDi] = useState(START);
   const [view, setView] = useState<View>('ratio');
@@ -122,15 +125,15 @@ export default function SoapBubble() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Sube $d$: el histograma de $\norm{X}/\sqrt d$ se estrecha hacia 1. Cambia a $\norm{X} - \sqrt d$: la anchura deja de encogerse. A la derecha, la densidad es máxima en el origen, pero la masa está en la corteza."
+      hint={en ? "Raise $d$: the histogram of $\\norm{X}/\\sqrt d$ narrows toward 1. Switch to $\\norm{X} - \\sqrt d$: the width stops shrinking. On the right, density peaks at the origin but mass lies in the shell." : "Sube $d$: el histograma de $\\norm{X}/\\sqrt d$ se estrecha hacia 1. Cambia a $\\norm{X} - \\sqrt d$: la anchura deja de encogerse. A la derecha, la densidad es máxima en el origen, pero la masa está en la corteza."}
       controls={
         <>
-          <Slider label="Dimensión $d$" value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
+          <Slider label={en ? "Dimension $d$" : "Dimensión $d$"} value={di} min={0} max={D_LIST.length - 1} step={1} onChange={setDi} format={() => intFmt(d)} />
           <Segmented
-            label="Escala del histograma"
+            label={en ? "Histogram scale" : "Escala del histograma"}
             value={view}
             options={[
               { value: 'ratio', label: '$\\norm{X}/\\sqrt d$' },
@@ -138,26 +141,26 @@ export default function SoapBubble() {
             ]}
             onChange={setView}
           />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otras 3000 muestras</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New 3000 samples" : "Otras 3000 muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media de $\norm{X}$ (simulada)" value={`${num(stats.mean, 3)}  (√d = ${num(sd, 3)})`} emphasis color="var(--viz-1)" />
-          <Readout label="Desviación típica de $\norm{X}$: simulada / exacta" value={`${num(stats.sd, 3)} / ${num(exSd, 3)}`} />
-          <Readout label="Muestras con $\abs{\norm{X} - \sqrt d} \le 1$" value={pct(stats.near, 1)} />
-          <Readout label="$\Pr(\norm{X} \le \sqrt d / 2)$ (exacta)" value={fromLog10(logPsmall)} />
-          <Readout label="Densidad en el origen / densidad en $\norm{x} = \sqrt d$" value={fromLog10(logRatio)} color="var(--viz-2)" />
+          <Readout label={en ? "Mean of $\\norm{X}$ (simulated)" : "Media de $\\norm{X}$ (simulada)"} value={`${num(stats.mean, 3)}  (√d = ${num(sd, 3)})`} emphasis color="var(--viz-1)" />
+          <Readout label={en ? "Standard deviation of $\\norm{X}$: simulated / exact" : "Desviación típica de $\\norm{X}$: simulada / exacta"} value={`${num(stats.sd, 3)} / ${num(exSd, 3)}`} />
+          <Readout label={en ? "Samples with $\\abs{\\norm{X} - \\sqrt d} \\le 1$" : "Muestras con $\\abs{\\norm{X} - \\sqrt d} \\le 1$"} value={pct(stats.near, 1)} />
+          <Readout label={en ? "$\\Pr(\\norm{X} \\le \\sqrt d / 2)$ (exact)" : "$\\Pr(\\norm{X} \\le \\sqrt d / 2)$ (exacta)"} value={fromLog10(logPsmall)} />
+          <Readout label={en ? "Density at the origin / density at $\\norm{x} = \\sqrt d$" : "Densidad en el origen / densidad en $\\norm{x} = \\sqrt d$"} value={fromLog10(logRatio)} color="var(--viz-2)" />
         </>
       }
     >
       <div style={twoCols(narrow, 1.3)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={view === 'ratio' ? `Histograma de $\\norm{X}/\\sqrt d$ con $d = ${intFmt(d).replace(/ /g, '\\,')}$` : `Histograma de $\\norm{X} - \\sqrt d$ con $d = ${intFmt(d).replace(/ /g, '\\,')}$`} />
+            <RichText text={view === 'ratio' ? `${en ? "Histogram of" : "Histograma de"} $\\norm{X}/\\sqrt d$ ${en ? "with" : "con"} $d = ${intFmt(d).replace(/ /g, '\\,')}$` : `${en ? "Histogram of" : "Histograma de"} $\\norm{X} - \\sqrt d$ ${en ? "with" : "con"} $d = ${intFmt(d).replace(/ /g, '\\,')}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(lo, hi, 6)} yTicks={linearTicks(0, yTop, 4)} xLabel={view === 'ratio' ? '‖X‖ / √d' : '‖X‖ − √d'} ariaLabel="Histograma de la norma de un vector gaussiano con la densidad exacta">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(lo, hi, 6)} yTicks={linearTicks(0, yTop, 4)} xLabel={view === 'ratio' ? '‖X‖ / √d' : '‖X‖ − √d'} ariaLabel={en ? "Histogram of a Gaussian vector's norm with exact density" : "Histograma de la norma de un vector gaussiano con la densidad exacta"}>
               {bars.map((b, i) => (
                 <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} fill="var(--viz-1)" opacity={0.55} />
               ))}
@@ -165,14 +168,12 @@ export default function SoapBubble() {
               {originX >= lo && (
                 <>
                   <line x1={sxA(originX)} x2={sxA(originX)} y1={mA.t} y2={hA - mA.b} stroke="var(--viz-2)" strokeWidth={2} strokeDasharray="5 3" />
-                  <SvgText x={sxA(originX) + 5} y={mA.t + 12} color="var(--viz-2)">
-                    origen
-                  </SvgText>
+                  <SvgText x={sxA(originX) + 5} y={mA.t + 12} color="var(--viz-2)">{en ? "origin" : "\n                    origen\n                  "}</SvgText>
                 </>
               )}
               {originX < lo && (
                 <SvgText x={mA.l + 4} y={mA.t + 12} color="var(--viz-2)">
-                  ← origen en −{num(sd, 1)}
+                  ← {en ? "origin at" : "origen en"} −{num(sd, 1)}
                 </SvgText>
               )}
               {d > 1 && modeX >= lo && modeX <= hi && <line x1={sxA(modeX)} x2={sxA(modeX)} y1={mA.t + 18} y2={hA - mA.b} stroke="var(--ink)" strokeWidth={1.2} strokeOpacity={0.55} />}
@@ -181,20 +182,20 @@ export default function SoapBubble() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: '3000 muestras de $\\norm{X}$', color: 'var(--viz-1)', kind: 'area' },
-                { label: 'densidad exacta ($\\chi_d$)', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'origen, donde la densidad de $X$ es máxima', color: 'var(--viz-2)', kind: 'dash' },
-                ...(d > 1 && modeX >= lo && modeX <= hi ? [{ label: 'moda de $\\norm{X}$: $\\sqrt{d-1}$ (vertical)', color: 'var(--ink)', kind: 'line' as const }] : []),
+                { label: (en ? "3000 samples of $\\norm{X}$" : '3000 muestras de $\\norm{X}$'), color: 'var(--viz-1)', kind: 'area' },
+                { label: (en ? "exact density ($\\chi_d$)" : 'densidad exacta ($\\chi_d$)'), color: 'var(--ink-2)', kind: 'line' },
+                { label: (en ? "origin, where density of $X$ is maximal" : 'origen, donde la densidad de $X$ es máxima'), color: 'var(--viz-2)', kind: 'dash' },
+                ...(d > 1 && modeX >= lo && modeX <= hi ? [{ label: (en ? "mode of $\\norm{X}$: $\\sqrt{d-1}$ (vertical)" : 'moda de $\\norm{X}$: $\\sqrt{d-1}$ (vertical)'), color: 'var(--ink)', kind: 'line' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Densidad en un punto frente a masa por radio (cada curva, dividida por su máximo)" />
+            <RichText text={en ? "Point density versus mass by radius (each curve divided by its maximum)" : "Densidad en un punto frente a masa por radio (cada curva, dividida por su máximo)"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 2.5, 5)} yTicks={linearTicks(0, 1, 4)} xLabel="radio / √d" ariaLabel="Densidad en un punto y densidad radial frente al radio">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 2.5, 5)} yTicks={linearTicks(0, 1, 4)} xLabel={en ? "radius / √d" : "radio / √d"} ariaLabel={en ? "Point density and radial density versus radius" : "Densidad en un punto y densidad radial frente al radio"}>
               <path d={areaPath(sGrid, pointDens, sxB, syB)} fill="var(--viz-2)" fillOpacity={0.16} />
               <path d={linePath(sGrid, pointDens, sxB, syB)} fill="none" stroke="var(--viz-2)" strokeWidth={2.2} />
               <path d={areaPath(sGrid, radial, sxB, syB)} fill="var(--viz-1)" fillOpacity={0.16} />
@@ -205,8 +206,8 @@ export default function SoapBubble() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'densidad de $X$ en un punto de radio $r$: $e^{-r^2/2}$', color: 'var(--viz-2)', kind: 'line' },
-                { label: 'masa a radio $r$: $r^{d-1}e^{-r^2/2}$', color: 'var(--viz-1)', kind: 'line' },
+                { label: (en ? "density of $X$ at radius $r$: $e^{-r^2/2}$" : 'densidad de $X$ en un punto de radio $r$: $e^{-r^2/2}$'), color: 'var(--viz-2)', kind: 'line' },
+                { label: (en ? "mass at radius $r$: $r^{d-1}e^{-r^2/2}$" : 'masa a radio $r$: $r^{d-1}e^{-r^2/2}$'), color: 'var(--viz-1)', kind: 'line' },
               ]}
             />
           </div>

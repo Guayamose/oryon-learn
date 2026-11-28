@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Region, Segment, Slider, Segmented, Readout, Callout, Legend, RichText, useNarrow } from '@/widgets/kit';
 import { fx, logSumExp } from './lib';
@@ -63,7 +64,8 @@ const GRID = Array.from({ length: 3201 }, (_, i) => -8 + (16 * i) / 3200);
 const Z_GRID = Array.from({ length: 32001 }, (_, i) => -80 + (160 * i) / 32000);
 const LOG_S_MAX = 2.5;
 
-export default function BoltzmannProjection() {
+export default function BoltzmannProjection({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [logAlpha, setLogAlpha] = useState(Math.log10(0.3));
   const [h, setH] = useState(0.9);
   const [mode, setMode] = useState<'fit' | 'manual'>('fit');
@@ -93,7 +95,7 @@ export default function BoltzmannProjection() {
     return Math.min(4, mx * 1.12);
   }, [h, alpha, pol.m, pol.s]); // eslint-disable-line react-hooks/exhaustive-deps
   const twoBasins = Math.abs(fits.right.m - fits.left.m) > 0.3;
-  const peakName = pol.m > 0.1 ? 'derecho' : pol.m < -0.1 ? 'izquierdo' : 'entre los dos';
+  const peakName = pol.m > 0.1 ? (en ? "right" : "derecho") : pol.m < -0.1 ? (en ? "left" : "izquierdo") : (en ? "between the peaks" : "entre los dos");
 
   const reset = () => {
     setLogAlpha(Math.log10(0.3));
@@ -107,18 +109,18 @@ export default function BoltzmannProjection() {
   return (
     <Widget
       onReset={reset}
-      hint="Baja α hasta que la gaussiana elija un pico y súbelo hasta que los cubra. Cambia de orilla de partida: ¿llegan al mismo sitio?"
+      hint={en ? "Lower α until the Gaussian selects one peak, then raise it until the Gaussian covers both. Try the other starting peak and compare the fit." : "Baja α hasta que la gaussiana elija un pico y súbelo hasta que los cubra. Cambia de orilla de partida: ¿llegan al mismo sitio?"}
       controls={
         <>
-          <Slider label="Temperatura α" value={logAlpha} min={-1.7} max={0.5} step={0.01} onChange={setLogAlpha} format={(v) => fx(10 ** v, 3)} />
-          <Slider label="Altura del pico izquierdo h" value={h} min={0} max={1.5} step={0.01} onChange={setH} format={(v) => fx(v, 2)} />
-          <Segmented label="Política gaussiana" value={mode} options={[{ value: 'fit', label: 'Ajustada' }, { value: 'manual', label: 'Manual' }]} onChange={setMode} />
+          <Slider label={en ? "Temperature α" : "Temperatura α"} value={logAlpha} min={-1.7} max={0.5} step={0.01} onChange={setLogAlpha} format={(v) => fx(10 ** v, 3)} />
+          <Slider label={en ? "Height of left peak h" : "Altura del pico izquierdo h"} value={h} min={0} max={1.5} step={0.01} onChange={setH} format={(v) => fx(v, 2)} />
+          <Segmented label={en ? "Gaussian policy" : "Política gaussiana"} value={mode} options={[{ value: 'fit', label: (en ? "Fitted" : "Ajustada") }, { value: 'manual', label: 'Manual' }]} onChange={setMode} />
           {mode === 'fit' ? (
-            <Segmented label="Empieza en el pico" value={start} options={[{ value: 'right', label: 'Derecho' }, { value: 'left', label: 'Izquierdo' }]} onChange={setStart} />
+            <Segmented label={en ? "Starting peak" : "Empieza en el pico"} value={start} options={[{ value: 'right', label: (en ? "Right" : "Derecho") }, { value: 'left', label: (en ? "Left" : "Izquierdo") }]} onChange={setStart} />
           ) : (
             <>
-              <Slider label="Media m" value={mm} min={-3} max={3} step={0.01} onChange={setMm} format={(v) => fx(v, 2)} color="var(--viz-2)" />
-              <Slider label="Desviación s" value={ms} min={0.05} max={2} step={0.01} onChange={setMs} format={(v) => fx(v, 2)} color="var(--viz-2)" />
+              <Slider label={en ? "Mean m" : "Media m"} value={mm} min={-3} max={3} step={0.01} onChange={setMm} format={(v) => fx(v, 2)} color="var(--viz-2)" />
+              <Slider label={en ? "Standard deviation s" : "Desviación s"} value={ms} min={0.05} max={2} step={0.01} onChange={setMs} format={(v) => fx(v, 2)} color="var(--viz-2)" />
             </>
           )}
         </>
@@ -127,15 +129,15 @@ export default function BoltzmannProjection() {
         <>
           <Readout label="$\E_\pi[Q]$" value={fx(EQ, 3)} />
           <Readout label="$\alpha\,\Ent(\pi)$" value={fx(alpha * H, 3)} />
-          <Readout label="Objetivo $J(\pi)=\E_\pi[Q]+\alpha\Ent(\pi)$" value={fx(pol.J, 3)} color="var(--viz-2)" emphasis />
-          <Readout label="Cota $\alpha\log Z$ (Boltzmann)" value={fx(bound, 3)} color="var(--viz-1)" />
-          <Readout label="Hueco $\alpha\,\KL(\pi\,\|\,p_Q)$" value={fx(gap, 4)} />
-          {mode === 'fit' && <Readout label="Pico que cubre la gaussiana" value={peakName} />}
+          <Readout label={en ? "Objective $J(\\pi)=\\E_\\pi[Q]+\\alpha\\Ent(\\pi)$" : "Objetivo $J(\\pi)=\\E_\\pi[Q]+\\alpha\\Ent(\\pi)$"} value={fx(pol.J, 3)} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Bound $\\alpha\\log Z$ (Boltzmann)" : "Cota $\\alpha\\log Z$ (Boltzmann)"} value={fx(bound, 3)} color="var(--viz-1)" />
+          <Readout label={en ? "Gap $\\alpha\\,\\KL(\\pi\\,\\|\\,p_Q)$" : "Hueco $\\alpha\\,\\KL(\\pi\\,\\|\\,p_Q)$"} value={fx(gap, 4)} />
+          {mode === 'fit' && <Readout label={en ? "Peak covered by the Gaussian" : "Pico que cubre la gaussiana"} value={peakName} />}
           {mode === 'fit' && twoBasins && (
             <Callout tone={other.J > pol.J + 1e-4 ? 'warn' : 'info'}>
               <RichText
-                text={`Desde la otra orilla el ajuste acaba en $m = ${fx(other.m, 2)}$ con $J = ${fx(other.J, 3)}$. ${
-                  other.J > pol.J + 1e-4 ? 'Es mejor: este ajuste está atascado en un óptimo local.' : 'Este es el mejor de los dos óptimos locales.'
+                text={`${en ? 'From the other peak the fit ends at' : 'Desde la otra orilla el ajuste acaba en'} $m = ${fx(other.m, 2)}$ ${en ? 'with' : 'con'} $J = ${fx(other.J, 3)}$. ${
+                  other.J > pol.J + 1e-4 ? (en ? "The other fit is better, so this fit is stuck at a local optimum." : "Es mejor: este ajuste está atascado en un óptimo local.") : (en ? "This is the better of the two local optima." : "Este es el mejor de los dos óptimos locales.")
                 }`}
               />
             </Callout>
@@ -144,16 +146,16 @@ export default function BoltzmannProjection() {
       }
     >
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-        <RichText text="Crítico fijo $Q(a)$" />
+        <RichText text={en ? "Fixed critic $Q(a)$" : "Crítico fijo $Q(a)$"} />
       </div>
-      <Plot x={[-3, 3]} y={[-0.55, 1.65]} equal={false} height={narrow ? 130 : 150} grid="major" xStep={1} yStep={0.5} ticks ariaLabel="Función Q de una acción continua con dos picos">
+      <Plot x={[-3, 3]} y={[-0.55, 1.65]} equal={false} height={narrow ? 130 : 150} grid="major" xStep={1} yStep={0.5} ticks ariaLabel={en ? "Q-function with two peaks over a continuous action" : "Función Q de una acción continua con dos picos"}>
         <FunctionGraph f={(a) => qFun(a, h)} color="var(--ink-2)" width={2.25} />
         <Segment from={[pol.m, -0.55]} to={[pol.m, 1.65]} color="var(--viz-2)" width={1.25} dashed opacity={0.8} />
       </Plot>
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.15rem 0.25rem' }}>
-        <RichText text="Densidades sobre la acción $a$" />
+        <RichText text={en ? "Densities over action $a$" : "Densidades sobre la acción $a$"} />
       </div>
-      <Plot x={[-3, 3]} y={[0, yTop]} equal={false} height={narrow ? 170 : 210} grid="major" xStep={1} ticks ariaLabel="Densidad de Boltzmann y gaussiana ajustada">
+      <Plot x={[-3, 3]} y={[0, yTop]} equal={false} height={narrow ? 170 : 210} grid="major" xStep={1} ticks ariaLabel={en ? "Boltzmann density and fitted Gaussian" : "Densidad de Boltzmann y gaussiana ajustada"}>
         <Region f={boltz} a={-3} b={3} color="var(--viz-1)" opacity={0.18} samples={400} />
         <FunctionGraph f={boltz} color="var(--viz-1)" width={2} samples={600} />
         <FunctionGraph f={gauss} color="var(--viz-2)" width={2.75} samples={600} />
@@ -161,8 +163,8 @@ export default function BoltzmannProjection() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'Boltzmann $p_Q \\propto e^{Q/\\alpha}$: óptimo sin restricciones', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'gaussiana $\\pi = \\Normal(m, s^2)$', color: 'var(--viz-2)', kind: 'line' },
+            { label: (en ? "Boltzmann $p_Q \\propto e^{Q/\\alpha}$: unconstrained optimum" : "Boltzmann $p_Q \\propto e^{Q/\\alpha}$: óptimo sin restricciones"), color: 'var(--viz-1)', kind: 'line' },
+            { label: (en ? "Gaussian $\\pi = \\Normal(m, s^2)$" : "gaussiana $\\pi = \\Normal(m, s^2)$"), color: 'var(--viz-2)', kind: 'line' },
             { label: '$Q(a)$', color: 'var(--ink-2)', kind: 'line' },
           ]}
         />

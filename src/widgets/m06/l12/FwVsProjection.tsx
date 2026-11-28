@@ -55,7 +55,8 @@ const firstBelow = (fs: number[], fstar: number, f0: number) => {
   return i < 0 ? `> ${K}` : String(i);
 };
 
-export default function FwVsProjection() {
+export default function FwVsProjection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [verts, setVerts] = useState<Vec2[]>(V0);
   const [c, setC] = useState<Vec2>(PRESET.arista);
   const [x0, setX0] = useState<Vec2>(X0);
@@ -85,10 +86,10 @@ export default function FwVsProjection() {
   const err = (v: number) => Math.max(v - opt.f, 0);
   const pos = (arr: number[]) => arr.map((v, i) => [i, v] as [number, number]).filter(([, v]) => v > 1e-13 && Number.isFinite(v));
   const series = [
-    { name: 'Gradiente proyectado', color: COL.pgd, points: pos(pgd.fs.map(err)) },
-    { name: `Frank-Wolfe (${mode === 'open' ? '2/(k + 2)' : 'búsqueda lineal'})`, color: COL.fw, points: pos(fw.fs.map(err)) },
-    { name: 'Gap de Frank-Wolfe', color: COL.fw, dashed: true, points: pos(fw.gaps) },
-    ...(away ? [{ name: 'Con pasos de alejamiento', color: COL.away, points: pos(aw.fs.map(err)) }] : []),
+    { name: en ? 'Projected gradient' : 'Gradiente proyectado', color: COL.pgd, points: pos(pgd.fs.map(err)) },
+    { name: `Frank-Wolfe (${mode === 'open' ? '2/(k + 2)' : (en ? 'line search' : 'búsqueda lineal')})`, color: COL.fw, points: pos(fw.fs.map(err)) },
+    { name: en ? 'Frank-Wolfe gap' : 'Gap de Frank-Wolfe', color: COL.fw, dashed: true, points: pos(fw.gaps) },
+    ...(away ? [{ name: en ? 'With away steps' : 'Con pasos de alejamiento', color: COL.away, points: pos(aw.fs.map(err)) }] : []),
   ];
 
   const sK = fw.s[k];
@@ -99,6 +100,26 @@ export default function FwVsProjection() {
   const jumped = k > 0 && Math.hypot(prePg[0] - xPg[0], prePg[1] - xPg[1]) > 1e-6;
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (opt.where === 'arista' && !away) {
+    status = {
+      tone: 'warn',
+      text:
+        mode === 'ls'
+          ? 'Zigzag: the optimum is on an edge rather than a vertex. Frank-Wolfe can only move toward vertices, alternates between edge endpoints and its error falls as $1/k$. Projected gradient identifies the edge and converges linearly. Enable away steps.'
+          : 'With the fixed $2/(k+2)$ step, error falls somewhat faster here than with line search, but remains a power of $k$, not linear: each iteration must move toward a vertex that is not the optimum. Enable away steps.',
+    };
+  } else if (opt.where === 'arista' && away) {
+    status = { tone: 'good', text: 'Away steps remove weight from the obstructing vertex: the method stays on the correct edge and converges linearly, like projected gradient.' };
+  } else if (opt.where === 'interior') {
+    status =
+      mode === 'ls'
+        ? { tone: 'info', text: 'Interior optimum: with line search Frank-Wolfe converges linearly, with a rate that worsens as the optimum approaches the boundary. Move $\\vb{c}$ toward an edge and watch it slow down.' }
+        : { tone: 'warn', text: 'Interior optimum and step $2/(k+2)$: each iteration travels that fixed fraction toward a vertex even near the optimum, so it oscillates around the optimum and converges only sublinearly.' };
+  } else {
+    status = { tone: 'good', text: 'Optimum at a vertex: the linear oracle identifies it immediately and Frank-Wolfe arrives in very few iterations. This is its most favorable case.' };
+  }
+  } else {
   if (opt.where === 'arista' && !away) {
     status = {
       tone: 'warn',
@@ -117,6 +138,7 @@ export default function FwVsProjection() {
   } else {
     status = { tone: 'good', text: 'Óptimo en un vértice: el oráculo lineal lo señala enseguida y Frank-Wolfe llega en muy pocas iteraciones. Es el caso más favorable para él.' };
   }
+  }
 
   const reset = () => {
     setVerts(V0);
@@ -131,42 +153,43 @@ export default function FwVsProjection() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra $\vb{c}$, el punto de partida o los vértices del polígono, y reproduce para seguir las iteraciones."
+      hint={en ? "Drag $\\vb{c}$, the starting point, or the polygon vertices, and play to follow the iterations." : "Arrastra $\\vb{c}$, el punto de partida o los vértices del polígono, y reproduce para seguir las iteraciones."}
       controls={
         <>
           <Segmented<Where>
-            label="Llevar el óptimo"
+            label={en ? "Move the optimum" : "Llevar el óptimo"}
             value={opt.where}
             onChange={(w) => setC(PRESET[w])}
             options={[
               { value: 'interior', label: 'Interior' },
-              { value: 'arista', label: 'Arista' },
-              { value: 'vertice', label: 'Vértice' },
+              { value: 'arista', label: en ? 'Edge' : 'Arista' },
+              { value: 'vertice', label: en ? 'Vertex' : 'Vértice' },
             ]}
           />
           <Segmented<'open' | 'ls'>
-            label="Paso de Frank-Wolfe"
+            label={en ? "Frank-Wolfe step" : "Paso de Frank-Wolfe"}
             value={mode}
             onChange={setMode}
             options={[
               { value: 'open', label: '$2/(k+2)$' },
-              { value: 'ls', label: 'Búsqueda lineal' },
+              { value: 'ls', label: en ? 'Line search' : 'Búsqueda lineal' },
             ]}
           />
-          <Toggle label="Pasos de alejamiento" checked={away} onChange={setAway} color={COL.away} />
-          <Toggle label="Paso antes de proyectar" checked={showPre} onChange={setShowPre} color={COL.pgd} />
-          <Player stepper={stepper} label={() => `k = ${k}`} />
+          <Toggle label={en ? "Away steps" : "Pasos de alejamiento"} checked={away} onChange={setAway} color={COL.away} />
+          <Toggle label={en ? "Step before projection" : "Paso antes de proyectar"} checked={showPre} onChange={setShowPre} color={COL.pgd} />
+          <Player locale={locale} stepper={stepper} label={() => `k = ${k}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Óptimo restringido" value={WHERE_TEXT[opt.where]} />
-          <Readout label="Gradiente proyectado: iteraciones hasta $10^{-6}$" value={firstBelow(pgd.fs, opt.f, f0)} color={COL.pgd} emphasis />
-          <Readout label="Frank-Wolfe: iteraciones hasta $10^{-6}$" value={firstBelow(fw.fs, opt.f, f0)} color={COL.fw} emphasis />
-          {away && <Readout label="Con pasos de alejamiento" value={firstBelow(aw.fs, opt.f, f0)} color={COL.away} emphasis />}
-          <Readout label={`Frank-Wolfe en k = ${k}: $f - f^\\star$`} value={sci(err(fw.fs[k]))} color={COL.fw} />
-          <Readout label="su gap, que lo acota" value={sci(fw.gaps[k])} color={COL.fw} />
+          <Readout label={en ? "Constrained optimum" : "Óptimo restringido"} value={en ? ({interior: 'in the interior', arista: 'on an edge', vertice: 'at a vertex'} as Record<Where, string>)[opt.where] : WHERE_TEXT[opt.where]} />
+          <Readout label={en ? "Projected gradient: iterations to $10^{-6}$" : "Gradiente proyectado: iteraciones hasta $10^{-6}$"} value={firstBelow(pgd.fs, opt.f, f0)} color={COL.pgd} emphasis />
+          <Readout label={en ? "Frank-Wolfe: iterations to $10^{-6}$" : "Frank-Wolfe: iteraciones hasta $10^{-6}$"} value={firstBelow(fw.fs, opt.f, f0)} color={COL.fw} emphasis />
+          {away && <Readout label={en ? "With away steps" : "Con pasos de alejamiento"} value={firstBelow(aw.fs, opt.f, f0)} color={COL.away} emphasis />}
+          <Readout label={`Frank-Wolfe ${en ? 'at' : 'en'} k = ${k}: $f - f^\\star$`} value={sci(err(fw.fs[k]))} color={COL.fw} />
+          <Readout label={en ? "its gap, an upper bound" : "su gap, que lo acota"} value={sci(fw.gaps[k])} color={COL.fw} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -174,7 +197,7 @@ export default function FwVsProjection() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <Plot x={WIN.x} y={WIN.y} height={narrow ? 300 : 400} grid={false} ticks={false} axes={false} ariaLabel="Polígono factible, curvas de nivel y trayectorias de los dos métodos">
+        <Plot x={WIN.x} y={WIN.y} height={narrow ? 300 : 400} grid={false} ticks={false} axes={false} ariaLabel={en ? "Feasible polygon, contours and trajectories of both methods" : "Polígono factible, curvas de nivel y trayectorias de los dos métodos"}>
           <Polygon points={poly} fill={COL.set} fillOpacity={0.1} stroke="var(--ink-2)" width={1.6} />
           <Contours f={fC} levels={levels} color={(l) => (Math.abs(l - opt.f) < 1e-9 ? 'var(--ink-2)' : COL.level)} width={1.1} />
           <Curve points={pgd.pts.slice(0, k + 1)} color={COL.pgd} width={2.2} />
@@ -201,15 +224,15 @@ export default function FwVsProjection() {
               constrain={clampWin}
               color="var(--ink-3)"
               r={5}
-              name={`vértice ${i + 1} del polígono`}
+              name={`${en ? 'polygon vertex' : 'vértice'} ${i + 1}${en ? '' : ' del polígono'}`}
             />
           ))}
-          <Draggable value={start} onChange={(p) => setX0(p)} constrain={(p) => projPoly(clampWin(p), poly)} color="var(--ink-2)" r={6} label="\vb{x}_0" labelOffset={[-4, -18]} name="punto de partida" />
-          <Draggable value={c} onChange={(p) => setC(clampWin(p))} constrain={clampWin} color="var(--ink)" r={6} label="\vb{c}" labelOffset={[12, -14]} name="mínimo sin restricciones c" />
+          <Draggable value={start} onChange={(p) => setX0(p)} constrain={(p) => projPoly(clampWin(p), poly)} color="var(--ink-2)" r={6} label="\vb{x}_0" labelOffset={[-4, -18]} name={en ? "starting point" : "punto de partida"} />
+          <Draggable value={c} onChange={(p) => setC(clampWin(p))} constrain={clampWin} color="var(--ink)" r={6} label="\vb{c}" labelOffset={[12, -14]} name={en ? "unconstrained minimum c" : "mínimo sin restricciones c"} />
         </Plot>
       </div>
       <div style={{ minWidth: 0, marginTop: '0.5rem' }}>
-        <LineChart height={narrow ? 210 : 240} marker={k} series={series} x={{ label: 'iteración k', domain: [0, K] }} y={{ label: 'f − f*', log: true, domain: [1e-12, 30] }} />
+        <LineChart height={narrow ? 210 : 240} marker={k} series={series} x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, K] }} y={{ label: 'f − f*', log: true, domain: [1e-12, 30] }} />
       </div>
     </Widget>
   );

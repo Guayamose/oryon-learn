@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Segmented, Select, Button, Readout, Legend, LiveTex, Player, useStepper, RichText, Callout, useWidth, useNarrow, VIZ } from '@/widgets/kit';
 import { px, COLS, ROWS, ALL_SYMS, isHead, simulate, analyze, allCerts, F, formulaSize, symTex, clauseTex } from './lib';
@@ -16,7 +17,10 @@ const STATE_NAME: Record<string, string> = { A: 'A: el símbolo anterior no fue 
 const fmtInt = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const symLabel = (s: string) => (isHead(s) ? `cabezal ${s[0]} sobre ${s[1] === '_' ? 'blanco' : s[1]}` : s === '_' ? 'blanco' : `símbolo ${s}`);
 
-export default function CookLevinTableau() {
+export default function CookLevinTableau({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const symbol = (s: string) => locale === 'en' ? (isHead(s) ? `head ${s[0]} on ${s[1] === '_' ? 'blank' : s[1]}` : s === '_' ? 'blank' : `symbol ${s}`) : symLabel(s);
+  const state = (s: string) => locale === 'en' ? ({ A: 'A: previous symbol was not 1', B: 'B: previous symbol was 1', Y: 'Y: accept', N: 'N: reject' } as Record<string, string>)[s] : STATE_NAME[s];
   const [bits, setBits] = useState<number[]>([1, 0, 1]);
   const [over, setOver] = useState<Record<string, string>>({});
   const [sel, setSel] = useState<[number, number]>([1, 2]);
@@ -87,7 +91,7 @@ export default function CookLevinTableau() {
           key={`${i}-${j}`}
           role="button"
           tabIndex={live ? 0 : -1}
-          aria-label={`Fila ${i}, columna ${j}: ${symLabel(s)}${bad ? ', ventana ilegal' : ''}`}
+          aria-label={`${tr('Fila', 'Row')} ${i}, ${tr('columna', 'column')} ${j}: ${symbol(s)}${bad ? tr(', ventana ilegal', ', illegal window') : ''}`}
           opacity={live ? 1 : 0.16}
           style={{ cursor: live ? 'pointer' : 'default' }}
           onClick={() => live && setSel([i, j])}
@@ -133,7 +137,7 @@ export default function CookLevinTableau() {
   let explain: ReactNode;
   if (si === 0) {
     explain = (
-      <RichText text={`**Fila 0.** No tiene ventana encima: la fijan las cláusulas de inicio. Las celdas de los extremos están en blanco, la celda 1 lleva el cabezal en el estado $\\mathtt{A}$ sobre el primer bit del certificado, las celdas 2 y 3 llevan los otros dos bits (las únicas variables libres) y el resto está en blanco. ${an.startOk ? 'La fila cumple las cláusulas de inicio.' : 'Aquí **no** las cumple: la cláusula de inicio de alguna celda queda violada.'}`} />
+      <RichText text={locale === 'en' ? `**Row 0.** No window lies above it: the start clauses fix this row. The end cells are blank, cell 1 has the head in state $\\mathtt{A}$ on the certificate’s first bit, cells 2 and 3 contain the other two bits (the only free variables), and the rest are blank. ${an.startOk ? 'The row satisfies the start clauses.' : 'Here it **does not**: a cell’s start clause is violated.'}` : `**Fila 0.** No tiene ventana encima: la fijan las cláusulas de inicio. Las celdas de los extremos están en blanco, la celda 1 lleva el cabezal en el estado $\\mathtt{A}$ sobre el primer bit del certificado, las celdas 2 y 3 llevan los otros dos bits (las únicas variables libres) y el resto está en blanco. ${an.startOk ? 'La fila cumple las cláusulas de inicio.' : 'Aquí **no** las cumple: la cláusula de inicio de alguna celda queda violada.'}`} />
     );
   } else {
     const p = table[si - 1];
@@ -146,7 +150,7 @@ export default function CookLevinTableau() {
     explain = (
       <div>
         <RichText
-          text={`Ventana de la celda $(${si}, ${sj})$. Las tres celdas de arriba${l === null || r === null ? ' (una vecina virtual en blanco fuera de la tabla)' : ''} fijan lo que debe haber debajo: $F(${triple}) = ${symTex(f)}$. En la tabla hay ${'$' + symTex(selCell) + '$'}: ${legal ? '**ventana legal**. La cláusula que la acompaña se satisface (si las tres de arriba son esas, la de abajo es la que manda la regla):' : `**ventana ilegal**. Se viola exactamente esta cláusula, que prohíbe esa combinación:`}`}
+          text={locale === 'en' ? `Window of cell $(${si}, ${sj})$. The three cells above${l === null || r === null ? ' (one virtual blank neighbor outside the table)' : ''} determine what goes below: $F(${triple}) = ${symTex(f)}$. The table has ${'$' + symTex(selCell) + '$'}: ${legal ? '**legal window**. Its clause is satisfied: if the three cells above match, the cell below follows the rule:' : '**illegal window**. This exact clause, which forbids that combination, is violated:'}` : `Ventana de la celda $(${si}, ${sj})$. Las tres celdas de arriba${l === null || r === null ? ' (una vecina virtual en blanco fuera de la tabla)' : ''} fijan lo que debe haber debajo: $F(${triple}) = ${symTex(f)}$. En la tabla hay ${'$' + symTex(selCell) + '$'}: ${legal ? '**ventana legal**. La cláusula que la acompaña se satisface (si las tres de arriba son esas, la de abajo es la que manda la regla):' : `**ventana ilegal**. Se viola exactamente esta cláusula, que prohíbe esa combinación:`}`}
         />
         <LiveTex tex={clauseTex(table, si, sj)} />
       </div>
@@ -154,15 +158,15 @@ export default function CookLevinTableau() {
   }
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Cambia el certificado (se vuelve a ejecutar la máquina), pulsa cualquier celda para ver su ventana de 2×3 y corrómpela con el selector: la cláusula violada aparece debajo."
+      hint={tr("Cambia el certificado (se vuelve a ejecutar la máquina), pulsa cualquier celda para ver su ventana de 2×3 y corrómpela con el selector: la cláusula violada aparece debajo.", "Change the certificate (the machine runs again), select any cell to see its 2×3 window, and corrupt it with the selector: the violated clause appears below.")}
       controls={
         <>
           {[0, 1, 2].map((k) => (
             <Segmented<string>
               key={k}
-              label={`Bit $w_${k + 1}$ del certificado`}
+              label={`${tr('Bit', 'Bit')} $w_${k + 1}$ ${tr('del certificado', 'of the certificate')}`}
               value={String(bits[k])}
               onChange={(v) => setBitsAndKeep(k, Number(v))}
               options={[
@@ -171,26 +175,26 @@ export default function CookLevinTableau() {
               ]}
             />
           ))}
-          <Select<string> label="Contenido de la celda elegida" value={selCell} onChange={setCell} options={ALL_SYMS.map((s) => ({ value: s, label: symLabel(s) }))} />
+          <Select<string> label={tr("Contenido de la celda elegida", "Selected cell contents")} value={selCell} onChange={setCell} options={ALL_SYMS.map((s) => ({ value: s, label: symbol(s) }))} />
           <Button onClick={() => setOver({})} disabled={nOver === 0}>
-            Restaurar la tabla
+            {tr('Restaurar la tabla', 'Restore the tableau')}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Ventanas ilegales" value={`${an.bad.length} de ${nWin}`} emphasis color={an.bad.length === 0 ? VIZ(3) : VIZ(8)} />
-          <Readout label="Cláusulas de inicio" value={an.startOk ? 'satisfechas' : 'violadas'} color={an.startOk ? VIZ(3) : VIZ(8)} />
-          <Readout label="Cláusula de aceptación" value={an.acceptOk ? 'satisfecha' : 'violada'} color={an.acceptOk ? VIZ(3) : VIZ(8)} />
-          <Readout label="¿Satisface la fórmula?" value={satisfied ? 'sí' : 'no'} emphasis />
-          <Readout label="Certificados aceptados" value={`${certs.filter((c) => c.ok).length} de 8`} />
-          <Readout label="Variables $x_{i,j,s}$" value={fmtInt(size.vars)} />
-          <Readout label="Cláusulas en total" value={fmtInt(size.total)} />
+          <Readout label={tr("Ventanas ilegales", "Illegal windows")} value={`${an.bad.length} ${tr('de', 'of')} ${nWin}`} emphasis color={an.bad.length === 0 ? VIZ(3) : VIZ(8)} />
+          <Readout label={tr("Cláusulas de inicio", "Start clauses")} value={an.startOk ? tr("satisfechas", "satisfied") : tr("violadas", "violated")} color={an.startOk ? VIZ(3) : VIZ(8)} />
+          <Readout label={tr("Cláusula de aceptación", "Acceptance clause")} value={an.acceptOk ? tr("satisfecha", "satisfied") : tr("violada", "violated")} color={an.acceptOk ? VIZ(3) : VIZ(8)} />
+          <Readout label={tr("¿Satisface la fórmula?", "Does it satisfy the formula?")} value={satisfied ? tr("sí", "yes") : 'no'} emphasis />
+          <Readout label={tr("Certificados aceptados", "Accepted certificates")} value={`${certs.filter((c) => c.ok).length} ${tr('de', 'of')} 8`} />
+          <Readout label={tr("Variables $x_{i,j,s}$", "Variables $x_{i,j,s}$")} value={fmtInt(size.vars)} />
+          <Readout label={tr("Cláusulas en total", "Total clauses")} value={fmtInt(size.total)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={Wsvg} height={Hsvg} role="group" aria-label="Tabla de configuraciones de la máquina de Turing" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={Wsvg} height={Hsvg} role="group" aria-label={tr("Tabla de configuraciones de la máquina de Turing", "Turing machine configuration tableau")} style={{ display: 'block', maxWidth: '100%' }}>
           {Array.from({ length: COLS }, (_, j) => (
             <text key={`h${j}`} x={px(cx(j) + cs / 2)} y={12} textAnchor="middle" style={{ font: '500 10.5px var(--font-sans)', fill: 'var(--ink-3)' }}>
               {j}
@@ -204,9 +208,9 @@ export default function CookLevinTableau() {
           {cells}
           {winOverlay}
         </svg>
-        <Player stepper={stepper} label={(s) => `fila ${s}`} />
+        <Player stepper={stepper} label={(s) => `${tr('fila', 'row')} ${s}`} />
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', margin: '0.5rem 0.25rem' }}>
-          <span style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>Certificados:</span>
+          <span style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)' }}>{tr('Certificados:', 'Certificates:')}</span>
           {certs.map((c) => {
             const active = c.bits.join('') === bits.join('');
             return (
@@ -237,19 +241,19 @@ export default function CookLevinTableau() {
         {an.bad.length > 0 && (
           <div style={{ marginTop: '0.4rem' }}>
             <Callout tone="warn">
-              <RichText text={`La tabla corrompida **no** es un cómputo: ${an.bad.length === 1 ? 'una ventana ilegal basta' : `${an.bad.length} ventanas ilegales`} para que alguna cláusula de $\\varphi_{\\text{mov}}$ quede falsa: la asignación que describe esta tabla no satisface la fórmula, diga lo que diga su última fila.`} />
+              <RichText text={locale === 'en' ? `The corrupted table is **not** a computation: ${an.bad.length === 1 ? 'one illegal window is enough' : `${an.bad.length} illegal windows are enough`} to make a clause of $\\varphi_{\\text{mov}}$ false: the assignment describing this table does not satisfy the formula, whatever its last row says.` : `La tabla corrompida **no** es un cómputo: ${an.bad.length === 1 ? 'una ventana ilegal basta' : `${an.bad.length} ventanas ilegales`} para que alguna cláusula de $\\varphi_{\\text{mov}}$ quede falsa: la asignación que describe esta tabla no satisface la fórmula, diga lo que diga su última fila.`} />
             </Callout>
           </div>
         )}
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: STATE_NAME.A, color: STATE_COLOR.A, kind: 'area' },
-              { label: STATE_NAME.B, color: STATE_COLOR.B, kind: 'area' },
-              { label: STATE_NAME.Y, color: STATE_COLOR.Y, kind: 'area' },
-              { label: STATE_NAME.N, color: STATE_COLOR.N, kind: 'area' },
-              { label: 'ventana de 2×3 elegida', color: VIZ(5), kind: 'line' },
-              { label: 'celda editada', color: VIZ(5), kind: 'dot' },
+              { label: state('A'), color: STATE_COLOR.A, kind: 'area' },
+              { label: state('B'), color: STATE_COLOR.B, kind: 'area' },
+              { label: state('Y'), color: STATE_COLOR.Y, kind: 'area' },
+              { label: state('N'), color: STATE_COLOR.N, kind: 'area' },
+              { label: tr("ventana de 2×3 elegida", "selected 2×3 window"), color: VIZ(5), kind: 'line' },
+              { label: tr("celda editada", "edited cell"), color: VIZ(5), kind: 'dot' },
             ]}
           />
         </div>

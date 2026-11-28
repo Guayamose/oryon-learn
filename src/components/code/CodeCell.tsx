@@ -7,6 +7,7 @@ import { getSession, LabUnavailableError, warmupPyodide } from '@/lib/runtime/se
 import { registerCell, runPrerequisites } from '@/lib/runtime/cell-registry';
 import { useRuntime } from '@/lib/runtime/store';
 import type { RunEvent, Runtime } from '@/lib/runtime/types';
+import type { Locale } from '@/lib/i18n';
 import styles from './CodeCell.module.css';
 
 export interface CodeCellProps {
@@ -18,12 +19,14 @@ export interface CodeCellProps {
   hidden?: string | boolean;
   autorun?: string | boolean;
   readonly?: string | boolean;
+  locale?: Locale;
 }
 
 const truthy = (v: unknown) => v === true || v === 'true';
 
 /** Celda de Python ejecutable con semántica de notebook (sesión compartida por la lección). */
 export default function CodeCell(props: CodeCellProps) {
+  const locale = props.locale ?? 'es';
   const runtime: Runtime = props.runtime === 'local' ? 'local' : 'pyodide';
   const index = Number(props.cellIndex);
   const hidden = truthy(props.hidden);
@@ -52,7 +55,7 @@ export default function CodeCell(props: CodeCellProps) {
     try {
       session = getSession(runtime);
     } catch (e) {
-      if (e instanceof LabUnavailableError) setNotice(e.message);
+      if (e instanceof LabUnavailableError) setNotice(locale === 'en' ? 'The local lab is not connected. Start it with npm run lab.' : e.message);
       return false;
     }
     setRunning(true);
@@ -62,26 +65,26 @@ export default function CodeCell(props: CodeCellProps) {
     setElapsed(performance.now() - t0);
     setRunning(false);
     if (outcome.cancelled) {
-      setNotice('Ejecución detenida: la sesión se ha reiniciado.');
+      setNotice(locale === 'en' ? 'Execution stopped. The session has been restarted.' : 'Ejecución detenida: la sesión se ha reiniciado.');
       return false;
     }
     ranRef.current = outcome.ok;
     setExecCount((n) => (n ?? 0) + 1);
     return outcome.ok;
-  }, [runtime]);
+  }, [runtime, locale]);
 
   const runWithPrereqs = useCallback(async () => {
     if (running || preparingRef.current) return;
     preparingRef.current = true; setPreparing(true);
-    setNotice('Preparando las celdas anteriores…');
+    setNotice(locale === 'en' ? 'Preparing earlier cells…' : 'Preparando las celdas anteriores…');
     try {
       const ok = await runPrerequisites(index, runtime);
-      if (!ok) { setNotice('Una celda anterior ha fallado. Revísala antes de ejecutar esta.'); return; }
+      if (!ok) { setNotice(locale === 'en' ? 'An earlier cell failed. Check it before running this cell.' : 'Una celda anterior ha fallado. Revísala antes de ejecutar esta.'); return; }
       await execute();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'No se han podido preparar las celdas anteriores.');
+      setNotice(error instanceof Error ? error.message : locale === 'en' ? 'Could not prepare the earlier cells.' : 'No se han podido preparar las celdas anteriores.');
     } finally { preparingRef.current = false; setPreparing(false); }
-  }, [execute, index, runtime, running]);
+  }, [execute, index, runtime, running, locale]);
 
   useEffect(() => {
     return registerCell({ index, runtime, run: execute, hasRun: () => ranRef.current, getEl: () => rootRef.current });
@@ -163,17 +166,17 @@ export default function CodeCell(props: CodeCellProps) {
   };
 
   const labMissing = runtime === 'local' && lab.state !== 'connected';
-  const loadingMsg = runtime === 'pyodide' && running && pyState.state === 'loading' ? pyState.message : null;
+  const loadingMsg = runtime === 'pyodide' && running && pyState.state === 'loading' ? (locale === 'en' ? 'Loading Python…' : pyState.message) : null;
 
   if (hidden) {
     return (
       <div ref={rootRef} className={styles.hiddenCell}>
         <button type="button" className={styles.hiddenToggle} onClick={() => setShowHidden((v) => !v)} aria-expanded={showHidden}>
           <ChevronRight size={14} className={showHidden ? styles.rot : undefined} aria-hidden="true" />
-          Código de preparación {ranRef.current ? '(ejecutado)' : '(se ejecuta automáticamente)'}
+          {locale === 'en' ? 'Setup code' : 'Código de preparación'} {ranRef.current ? (locale === 'en' ? '(run)' : '(ejecutado)') : (locale === 'en' ? '(runs automatically)' : '(se ejecuta automáticamente)')}
         </button>
         {showHidden && <pre className={styles.hiddenCode}>{props.code}</pre>}
-        <OutputView events={events.filter((e) => e.type === 'error')} />
+        <OutputView events={events.filter((e) => e.type === 'error')} locale={locale} />
       </div>
     );
   }
@@ -181,45 +184,45 @@ export default function CodeCell(props: CodeCellProps) {
   return (
     <div ref={rootRef} className={styles.cell} data-runtime={runtime} data-running={running || undefined} id={props.id}>
       <div className={styles.toolbar}>
-        <span className={styles.count} aria-label="Número de ejecución">
+        <span className={styles.count} aria-label={locale === 'en' ? 'Execution number' : 'Número de ejecución'}>
           [{running ? '*' : (execCount ?? ' ')}]
         </span>
         <span className={styles.title}>{props.title ?? 'Python'}</span>
-        <span className={styles.runtime} data-kind={runtime} title={runtime === 'local' ? 'Se ejecuta en tu laboratorio local (PyTorch + CUDA)' : 'Se ejecuta en tu navegador (Pyodide)'}>
+        <span className={styles.runtime} data-kind={runtime} title={locale === 'en' ? (runtime === 'local' ? 'Runs in your local lab (PyTorch + CUDA)' : 'Runs in your browser (Pyodide)') : (runtime === 'local' ? 'Se ejecuta en tu laboratorio local (PyTorch + CUDA)' : 'Se ejecuta en tu navegador (Pyodide)')}>
           {runtime === 'local' ? <Cpu size={12} aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
-          {runtime === 'local' ? 'GPU local' : 'Navegador'}
+          {runtime === 'local' ? 'GPU local' : locale === 'en' ? 'Browser' : 'Navegador'}
         </span>
         <span className={styles.spacer} />
         {dirty && (
-          <button type="button" className={styles.tool} onClick={resetCode} title="Restaurar el código original">
+          <button type="button" className={styles.tool} onClick={resetCode} title={locale === 'en' ? 'Restore original code' : 'Restaurar el código original'}>
             <Undo2 size={14} aria-hidden="true" />
-            <span className="visually-hidden">Restaurar</span>
+            <span className="visually-hidden">{locale === 'en' ? 'Restore' : 'Restaurar'}</span>
           </button>
         )}
-        <button type="button" className={styles.tool} onClick={copy} title="Copiar código">
+        <button type="button" className={styles.tool} onClick={copy} title={locale === 'en' ? 'Copy code' : 'Copiar código'}>
           {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-          <span className="visually-hidden">Copiar</span>
+          <span className="visually-hidden">{locale === 'en' ? 'Copy' : 'Copiar'}</span>
         </button>
-        <button type="button" className={styles.tool} onClick={restart} title="Reiniciar la sesión de Python de esta lección">
+        <button type="button" className={styles.tool} onClick={restart} title={locale === 'en' ? 'Restart the Python session for this lesson' : 'Reiniciar la sesión de Python de esta lección'}>
           <RotateCcw size={14} aria-hidden="true" />
-          <span className="visually-hidden">Reiniciar sesión</span>
+          <span className="visually-hidden">{locale === 'en' ? 'Restart session' : 'Reiniciar sesión'}</span>
         </button>
         {running ? (
-          <button type="button" className={styles.stop} onClick={stop} title="Detener">
+          <button type="button" className={styles.stop} onClick={stop} title={locale === 'en' ? 'Stop' : 'Detener'}>
             <Square size={13} fill="currentColor" aria-hidden="true" />
-            Detener
+            {locale === 'en' ? 'Stop' : 'Detener'}
           </button>
         ) : preparing ? (
-          <button type="button" className={styles.run} disabled><Loader2 size={13} className={styles.spin} aria-hidden="true" /> Preparando…</button>
+          <button type="button" className={styles.run} disabled><Loader2 size={13} className={styles.spin} aria-hidden="true" /> {locale === 'en' ? 'Preparing…' : 'Preparando…'}</button>
         ) : (
-          <button type="button" className={styles.run} onClick={runWithPrereqs} disabled={labMissing} title="Ejecutar (Mayús+Intro)">
+          <button type="button" className={styles.run} onClick={runWithPrereqs} disabled={labMissing} title={locale === 'en' ? 'Run (Shift+Enter)' : 'Ejecutar (Mayús+Intro)'}>
             <Play size={13} fill="currentColor" aria-hidden="true" />
-            Ejecutar
+            {locale === 'en' ? 'Run' : 'Ejecutar'}
           </button>
         )}
       </div>
       <div ref={editorHost} className={styles.editor}>
-        {!mounted && <pre className={styles.fallback}>{props.code}</pre>}
+        {!mounted && <pre className={styles.fallback}><code>{props.code.replace(/\r\n?/g, '\n')}</code></pre>}
       </div>
       {(notice || loadingMsg || labMissing) && (
         <div className={styles.notice}>
@@ -230,15 +233,14 @@ export default function CodeCell(props: CodeCellProps) {
             </>
           ) : labMissing ? (
             <span>
-              Esta celda necesita el laboratorio local (PyTorch con tu GPU). Arráncalo con <code>npm run lab</code> y abre el
-              enlace de conexión.
+              {locale === 'en' ? <>This cell needs the local lab (PyTorch with your GPU). Start it with <code>npm run lab</code> and open the connection link.</> : <>Esta celda necesita el laboratorio local (PyTorch con tu GPU). Arráncalo con <code>npm run lab</code> y abre el enlace de conexión.</>}
             </span>
           ) : (
             <span>{notice}</span>
           )}
         </div>
       )}
-      <OutputView events={events} />
+      <OutputView events={events} locale={locale} />
       {elapsed !== null && !running && events.length > 0 && (
         <div className={styles.timing}>{elapsed < 1000 ? `${Math.round(elapsed)} ms` : `${(elapsed / 1000).toFixed(1)} s`}</div>
       )}

@@ -45,7 +45,8 @@ function seriesTex(K: number, narrow: boolean): string {
 
 const panelTitle: CSSProperties = { fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' };
 
-export default function StirlingSeries() {
+export default function StirlingSeries({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [row, setRow] = useState(2); // n = 1
   const [K, setK] = useState(1);
   const narrow = useNarrow();
@@ -119,24 +120,33 @@ export default function StirlingSeries() {
         ? { tone: 'good' as const, text: `Truncamiento óptimo para $n = ${num(n, 2)}$: $K^* = ${kOpt}$, cerca de $\\pi n \\approx ${num(Math.PI * n, 1)}$. Se corta justo antes del término más pequeño y el error es del orden de $e^{-2\\pi n}/(\\pi\\sqrt n) \\approx ${texFromLog10((-2 * Math.PI * n) / Math.LN10 - Math.log10(Math.PI * Math.sqrt(n)), 1)}$.` }
         : { tone: 'warn' as const, text: `Más allá de $K^* = ${kOpt}$ los términos crecen como $(2k)!/(2\\pi n)^{2k}$: cada término nuevo empeora la aproximación y la serie completa diverge para todo $n$.` };
 
+  const englishStatus = K < kOpt
+    ? K >= 1 && nextTerm < lnAbsStirlingTerm(K, n) / Math.LN10
+      ? `Before optimal truncation: terms still decrease, $|t_{${K + 1}}| = ${texFromLog10(nextTerm, 1)} < |t_{${K}}| = ${texFromLog10(lnAbsStirlingTerm(K, n) / Math.LN10, 1)}$, and adding the next improves the approximation.`
+      : `Before optimal truncation: adding term $t_{${K + 1}}$, of size $${texFromLog10(nextTerm, 1)}$, still improves the approximation.`
+    : K === kOpt
+      ? `Optimal truncation for $n = ${num(n, 2)}$: $K^* = ${kOpt}$, near $\\pi n \\approx ${num(Math.PI * n, 1)}$. Truncate just before the smallest term; the error is of order $e^{-2\\pi n}/(\\pi\\sqrt n) \\approx ${texFromLog10((-2 * Math.PI * n) / Math.LN10 - Math.log10(Math.PI * Math.sqrt(n)), 1)}$.`
+      : `Beyond $K^* = ${kOpt}$, terms grow as $(2k)!/(2\\pi n)^{2k}$: each new term worsens the approximation and the full series diverges for every $n$.`;
+
   const twoCols = narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)';
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setRow(2);
         setK(1);
       }}
-      hint="Con $n = 1$, añade términos uno a uno. ¿Dónde deja de mejorar? Repite con $n = 3$ y $n = 10$."
+      hint={en ? "With $n = 1$, add terms one by one. Where does improvement stop? Repeat for $n = 3$ and $n = 10$." : "Con $n = 1$, añade términos uno a uno. ¿Dónde deja de mejorar? Repite con $n = 3$ y $n = 10$."}
       controls={
         <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
           <div style={{ display: 'grid', gridTemplateColumns: twoCols, gap: '0.5rem 1.5rem' }}>
             <div style={{ minWidth: 0 }}>
-              <Slider label="Argumento $n$ de $n! = \Gamma(n+1)$" value={row} min={0} max={ROWS - 1} step={1} onChange={(v) => setRow(Math.round(v))} format={(v) => num(N_OF(v), 2)} color={ROLE.u} />
+              <Slider label={en ? "Argument $n$ of $n! = \\Gamma(n+1)$" : "Argumento $n$ de $n! = \\Gamma(n+1)$"} value={row} min={0} max={ROWS - 1} step={1} onChange={(v) => setRow(Math.round(v))} format={(v) => num(N_OF(v), 2)} color={ROLE.u} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <Slider label="Términos de corrección $K$" value={K} min={0} max={STIRLING_KMAX} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} color={ROLE.model} />
+              <Slider label={en ? "Correction terms $K$" : "Términos de corrección $K$"} value={K} min={0} max={STIRLING_KMAX} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} color={ROLE.model} />
             </div>
           </div>
           <div style={{ overflowX: 'auto', overflowY: 'hidden', marginTop: '0.35rem' }}>
@@ -149,13 +159,13 @@ export default function StirlingSeries() {
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.3rem 1.75rem' }}>
             <Readout label="$n! = \Gamma(n + 1)$" value={fmtBig(lnFact)} tex color={ROLE.u} />
             <Readout label={`Stirling $S_{${K}}(n)$`} value={fmtBig(lnS)} tex color={ROLE.model} />
-            <Readout label="Error $|\ln S_K - \ln n!|$" value={texFromLog10(lErr, 2)} tex emphasis />
-            <Readout label={`Término omitido $|t_{${K + 1}}|$`} value={texFromLog10(nextTerm, 2)} tex color="var(--ink-3)" />
-            <Readout label="Óptimo $K^*$ para este $n$" value={String(kOpt)} color={ROLE.e2} />
-            <Readout label="Error mínimo alcanzable" value={texFromLog10(errRow[kOpt], 1)} tex color={ROLE.e2} />
+            <Readout label={en ? "Error $|\\ln S_K - \\ln n!|$" : "Error $|\\ln S_K - \\ln n!|$"} value={texFromLog10(lErr, 2)} tex emphasis />
+            <Readout label={`${en ? 'Omitted term' : 'Término omitido'} $|t_{${K + 1}}|$`} value={texFromLog10(nextTerm, 2)} tex color="var(--ink-3)" />
+            <Readout label={en ? "Optimal $K^*$ for this $n$" : "Óptimo $K^*$ para este $n$"} value={String(kOpt)} color={ROLE.e2} />
+            <Readout label={en ? "Smallest attainable error" : "Error mínimo alcanzable"} value={texFromLog10(errRow[kOpt], 1)} tex color={ROLE.e2} />
           </div>
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? englishStatus : status.text} />
           </Callout>
         </div>
       }
@@ -163,15 +173,15 @@ export default function StirlingSeries() {
       <div style={{ display: 'grid', gridTemplateColumns: twoCols, gap: narrow ? '1.1rem' : '1.25rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Error con $n = ${num(n, 2)}$ fijo, más términos: $K \\to \\infty$`} />
+            <RichText text={en ? `Error with fixed $n = ${num(n, 2)}$, more terms: $K \\to \\infty$` : `Error con $n = ${num(n, 2)}$ fijo, más términos: $K \\to \\infty$`} />
           </div>
           <LineChart
             height={narrow ? 220 : 260}
             series={[
-              { name: 'error tras K términos', points: left.err, color: ROLE.model },
-              { name: 'primer término omitido', points: left.env, color: 'var(--ink-3)', dashed: true },
+              { name: en ? 'error after K terms' : 'error tras K términos', points: left.err, color: ROLE.model },
+              { name: en ? 'first omitted term' : 'primer término omitido', points: left.env, color: 'var(--ink-3)', dashed: true },
             ]}
-            x={{ label: 'K (términos de corrección)', domain: [0, Math.max(left.kEnd, K)] }}
+            x={{ label: en ? 'K (correction terms)' : 'K (términos de corrección)', domain: [0, Math.max(left.kEnd, K)] }}
             y={{ log: true, domain: [left.ymin, YMAX], format: powTick }}
             marker={K}
             endDots={false}
@@ -179,14 +189,14 @@ export default function StirlingSeries() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Error con $K = ${K}$ fijo, $n$ creciente: $n \\to \\infty$`} />
+            <RichText text={en ? `Error with fixed $K = ${K}$, increasing $n$: $n \\to \\infty$` : `Error con $K = ${K}$ fijo, $n$ creciente: $n \\to \\infty$`} />
           </div>
           <LineChart
             height={narrow ? 220 : 260}
             series={[
-              { name: `error con K = ${K}`, points: right.cur, color: ROLE.model },
-              { name: `pendiente n${supNum(String(-(2 * K + 1)))}`, points: right.guide, color: 'var(--ink-3)', dashed: true },
-              { name: 'error con K óptimo', points: right.best, color: ROLE.e2, dashed: true },
+              { name: `${en ? 'error with' : 'error con'} K = ${K}`, points: right.cur, color: ROLE.model },
+              { name: `${en ? 'slope' : 'pendiente'} n${supNum(String(-(2 * K + 1)))}`, points: right.guide, color: 'var(--ink-3)', dashed: true },
+              { name: en ? 'error with optimal K' : 'error con K óptimo', points: right.best, color: ROLE.e2, dashed: true },
             ]}
             x={{ label: 'n', domain: [0.5, 10], log: true }}
             y={{ log: true, domain: [RIGHT_YMIN, YMAX], format: powTick }}
@@ -196,7 +206,7 @@ export default function StirlingSeries() {
         </div>
       </div>
       <div style={{ marginTop: '0.45rem', fontFamily: 'var(--font-sans)', fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-        <RichText text={`Error relativo de $n!$ con $K = ${K}$: $${texSci(relErr)}$. Los errores se calcularon con 90 cifras: en float64 no bajarían de $10^{-16}$.`} />
+        <RichText text={en ? `Relative error of $n!$ with $K = ${K}$: $${texSci(relErr)}$. Errors were calculated to 90 digits: in float64 they could not go below $10^{-16}$.` : `Error relativo de $n!$ con $K = ${K}$: $${texSci(relErr)}$. Los errores se calcularon con 90 cifras: en float64 no bajarían de $10^{-16}$.`} />
       </div>
     </Widget>
   );

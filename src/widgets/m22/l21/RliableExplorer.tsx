@@ -34,7 +34,8 @@ function summarize(matrix: number[][], metric: Metric) {
 }
 
 /** Perfiles y bootstrap estratificado de puntuaciones publicadas por ejecución. */
-export default function RliableExplorer() {
+export default function RliableExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [runs, setRuns] = useState(5);
   const [metric, setMetric] = useState<Metric>('iqm');
   const matrices = useMemo(() => datasets.map(d => tasks.map(k => d[k].slice(0, runs).map(x => (x - base[k][0]) / (reference[k][0] - base[k][0])))), [runs]);
@@ -47,16 +48,16 @@ export default function RliableExplorer() {
   });
   const fmt = (s: typeof summaries[number]) => `${num(s.estimate, 3)} [${num(s.low, 3)}, ${num(s.high, 3)}]`;
   return (
-    <Widget hint="Reduce las ejecuciones y cambia el resumen. Los intervalos son bootstrap por tarea; observa dónde se cruzan los perfiles."
+    <Widget locale={locale} hint={english ? 'Reduce the runs and change the summary. Intervals use bootstrap by task; see where the profiles cross.' : 'Reduce las ejecuciones y cambia el resumen. Los intervalos son bootstrap por tarea; observa dónde se cruzan los perfiles.'}
       onReset={() => { setRuns(5); setMetric('iqm'); }}
-      controls={<><Slider label="Ejecuciones por tarea" value={runs} min={2} max={5} step={1} onChange={setRuns} />
-        <Segmented label="Resumen" value={metric} onChange={setMetric} options={[
-          { value: 'media', label: 'Media' }, { value: 'mediana', label: 'Mediana' }, { value: 'iqm', label: 'IQM' },
+      controls={<><Slider label={english ? 'Runs per task' : 'Ejecuciones por tarea'} value={runs} min={2} max={5} step={1} onChange={setRuns} />
+        <Segmented label={english ? 'Summary' : 'Resumen'} value={metric} onChange={setMetric} options={[
+          { value: 'media', label: english ? 'Mean' : 'Media' }, { value: 'mediana', label: english ? 'Median' : 'Mediana' }, { value: 'iqm', label: 'IQM' },
         ]} /></>}
-      readouts={<><Readout label="IRIS, estimación [IC 95 %]" value={fmt(summaries[0])} />
-        <Readout label="TWM, estimación [IC 95 %]" value={fmt(summaries[1])} />
-        <Readout label="Tareas" value={String(tasks.length)} /></>}>
-      <LineChart series={profiles} x={{ label: 'umbral normalizado', domain: [0, 3] }} y={{ label: 'fracción superior', domain: [0, 1] }} height={260} />
+      readouts={<><Readout label={english ? 'IRIS, estimate [95% CI]' : 'IRIS, estimación [IC 95 %]'} value={fmt(summaries[0])} />
+        <Readout label={english ? 'TWM, estimate [95% CI]' : 'TWM, estimación [IC 95 %]'} value={fmt(summaries[1])} />
+        <Readout label={english ? 'Tasks' : 'Tareas'} value={String(tasks.length)} /></>}>
+      <LineChart series={profiles} x={{ label: english ? 'normalized threshold' : 'umbral normalizado', domain: [0, 3] }} y={{ label: english ? 'fraction above' : 'fracción superior', domain: [0, 1] }} height={260} />
     </Widget>
   );
 }

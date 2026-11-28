@@ -110,7 +110,8 @@ function solve(obj: ObjK, max: boolean, set: SetK, c: Vec2, g: Vec2): Sol {
 
 const circle = (r: number, n = 90): Vec2[] => Array.from({ length: n }, (_, i) => [r * Math.cos((2 * Math.PI * i) / n), r * Math.sin((2 * Math.PI * i) / n)] as Vec2);
 
-export default function FeasibleSetLab() {
+export default function FeasibleSetLab({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [obj, setObj] = useState<ObjK>('dist');
   const [max, setMax] = useState(false);
   const [set, setSet] = useState<SetK>('ball');
@@ -179,6 +180,15 @@ export default function FeasibleSetLab() {
   })();
 
   const status = (() => {
+    if (en) {
+      switch (sol.status) {
+        case 'attained': return { tone: 'good' as const, text: `Optimum attained: $p^\\star = ${short(sol.p, 3)}$ at $\\vb{x}^\\star = (${short(sol.x![0], 3)}, ${short(sol.x![1], 3)})$.${max ? ` Maximizing $f$ minimizes $-f$, so the maximum value of $f$ is $${short(-sol.p, 3)}$.` : ''}` };
+        case 'notAttained': return { tone: 'warn' as const, text: `The infimum is $p^\\star = ${short(sol.p, 3)}$ but is not attained: the feasible set is open and the limit point $(${short(sol.x![0], 2)}, ${short(sol.x![1], 2)})$ does not belong to it. There is an optimal value but no solution.` };
+        case 'unbounded': return { tone: 'warn' as const, text: 'Unbounded below: $p^\\star = -\\infty$. Feasible points can make $f$ arbitrarily small, so there is no solution.' };
+        case 'infeasible': return { tone: 'warn' as const, text: 'Infeasible: no point satisfies all constraints. By convention the infimum of the empty set is $p^\\star = +\\infty$.' };
+        case 'flat': return { tone: 'info' as const, text: 'The gradient is parallel to the constraint normal: $f$ is constant on the line and every feasible point is optimal. A solution exists and is not unique.' };
+      }
+    }
     switch (sol.status) {
       case 'attained':
         return { tone: 'good' as const, text: `Óptimo alcanzado: $p^\\star = ${short(sol.p, 3)}$ en $\\vb{x}^\\star = (${short(sol.x![0], 3)}, ${short(sol.x![1], 3)})$.${max ? ` Como maximizar $f$ es minimizar $-f$, el valor máximo de $f$ es $${short(-sol.p, 3)}$.` : ''}` };
@@ -202,11 +212,11 @@ export default function FeasibleSetLab() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el punto $\vb{c}$ (o el vector $\vb{g}$), cambia el conjunto factible y alterna entre minimizar y maximizar: observa cuándo desaparece la solución."
+      hint={en ? 'Drag point c (or vector g), change the feasible set and switch between minimizing and maximizing: observe when the solution disappears.' : String.raw`Arrastra el punto $\vb{c}$ (o el vector $\vb{g}$), cambia el conjunto factible y alterna entre minimizar y maximizar: observa cuándo desaparece la solución.`}
       controls={
         <>
           <Segmented<ObjK>
-            label="Objetivo"
+            label={en ? 'Objective' : 'Objetivo'}
             value={obj}
             options={[
               { value: 'dist', label: '$\\norm{\\vb{x}-\\vb{c}}^2$' },
@@ -214,24 +224,24 @@ export default function FeasibleSetLab() {
             ]}
             onChange={setObj}
           />
-          <Segmented<'min' | 'max'> label="Sentido" value={max ? 'max' : 'min'} options={[{ value: 'min', label: 'Minimizar' }, { value: 'max', label: 'Maximizar' }]} onChange={(v) => setMax(v === 'max')} />
-          <Select label="Conjunto factible" value={set} options={SETS} onChange={setSet} />
+          <Segmented<'min' | 'max'> label={en ? 'Direction' : 'Sentido'} value={max ? 'max' : 'min'} options={[{ value: 'min', label: en ? 'Minimize' : 'Minimizar' }, { value: 'max', label: en ? 'Maximize' : 'Maximizar' }]} onChange={(v) => setMax(v === 'max')} />
+          <Select label={en ? 'Feasible set' : 'Conjunto factible'} value={set} options={en ? SETS.map((o, i) => ({ ...o, label: ['Closed ball ‖x‖ ≤ 1.3', 'Open ball ‖x‖ < 1.3', 'Unconstrained (all ℝ²)', 'Line 2x + y = 2', 'Exterior ‖x‖ ≥ 1.3 (nonconvex)', 'Unit ball and x ≥ 1.5 (incompatible)'][i] })) : SETS} onChange={setSet} />
         </>
       }
       readouts={
         <>
-          <Readout label="Valor óptimo $p^\star$" value={sol.status === 'infeasible' ? '+∞' : Number.isFinite(sol.p) ? num(sol.p, 3) : '−∞'} emphasis />
-          <Readout label="$\vb{x}^\star$" value={ringAll ? 'toda la circunferencia' : xstar && sol.status === 'attained' ?`(${num(xstar[0], 2)}, ${num(xstar[1], 2)})` : sol.status === 'flat' ? 'todo punto factible' : 'no existe'} />
-          {max && Number.isFinite(fstar) && <Readout label="Valor máximo de $f$" value={num(fstar, 3)} />}
+          <Readout label={en ? 'Optimal value $p^\\star$' : 'Valor óptimo $p^\\star$'} value={sol.status === 'infeasible' ? '+∞' : Number.isFinite(sol.p) ? num(sol.p, 3) : '−∞'} emphasis />
+          <Readout label="$\vb{x}^\star$" value={ringAll ? (en ? 'entire circle' : 'toda la circunferencia') : xstar && sol.status === 'attained' ?`(${num(xstar[0], 2)}, ${num(xstar[1], 2)})` : sol.status === 'flat' ? (en ? 'every feasible point' : 'todo punto factible') : (en ? 'does not exist' : 'no existe')} />
+          {max && Number.isFinite(fstar) && <Readout label={en ? 'Maximum value of $f$' : 'Valor máximo de $f$'} value={num(fstar, 3)} />}
           {status && (
             <Callout tone={status.tone}>
-              <RichText text={ringAll ? `Óptimo alcanzado: $p^\\star = ${short(sol.p, 3)}$${max ? ` (valor máximo de $f$: $${short(-sol.p, 3)}$)` : ''}, pero no en un único punto: con $\\vb{c}$ en el centro, todos los puntos de la circunferencia $\\norm{\\vb{x}} = 1.3$ están a la misma distancia y todos son solución.` : status.text} />
+              <RichText text={ringAll && en ? `Optimum attained: $p^\\star = ${short(sol.p, 3)}$${max ? ` (maximum value of $f$: $${short(-sol.p, 3)}$)` : ''}, but not at a unique point: with $\\vb{c}$ at the center, every point on the circle $\\norm{\\vb{x}} = 1.3$ is equally distant and is a solution.` : ringAll ? `Óptimo alcanzado: $p^\\star = ${short(sol.p, 3)}$${max ? ` (valor máximo de $f$: $${short(-sol.p, 3)}$)` : ''}, pero no en un único punto: con $\\vb{c}$ en el centro, todos los puntos de la circunferencia $\\norm{\\vb{x}} = 1.3$ están a la misma distancia y todos son solución.` : status.text} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-3.2, 3.2]} y={[-2.4, 2.4]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Conjunto factible, curvas de nivel del objetivo y solución del problema">
+      <Plot x={[-3.2, 3.2]} y={[-2.4, 2.4]} height={plotH} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en ? 'Feasible set, objective contours and solution' : 'Conjunto factible, curvas de nivel del objetivo y solución del problema'}>
         {feasible}
         {levels}
         {levelThrough !== null && obj === 'dist' && <Curve points={circle(Math.sqrt(Math.max(levelThrough, 0)), 120).map((p) => [p[0] + c[0], p[1] + c[1]] as Vec2)} closed color="var(--accent)" width={2} />}
@@ -241,7 +251,7 @@ export default function FeasibleSetLab() {
         })()}
         {obj === 'dist' && (
           <>
-            <Draggable value={c} onChange={(p) => setC(Math.hypot(...p) < 0.12 ? [0, 0] : p)} color="var(--viz-1)" r={7} label="\vb{c}" labelOffset={[12, -12]} name="punto c" constrain={(p) => [Math.max(-3, Math.min(3, p[0])), Math.max(-2.25, Math.min(2.25, p[1]))]} />
+            <Draggable value={c} onChange={(p) => setC(Math.hypot(...p) < 0.12 ? [0, 0] : p)} color="var(--viz-1)" r={7} label="\vb{c}" labelOffset={[12, -12]} name={en ? 'point c' : 'punto c'} constrain={(p) => [Math.max(-3, Math.min(3, p[0])), Math.max(-2.25, Math.min(2.25, p[1]))]} />
             {xstar && sol.status === 'attained' && Math.hypot(xstar[0] - c[0], xstar[1] - c[1]) > 0.05 && <Segment from={c} to={xstar} color="var(--viz-1)" width={1.5} dashed />}
           </>
         )}
@@ -266,12 +276,12 @@ export default function FeasibleSetLab() {
         {xstar && !ringAll && (sol.status === 'attained' || sol.status === 'notAttained') && (
           <>
             <PointMark at={xstar} color={sol.status === 'attained' ? 'var(--accent)' : 'var(--viz-8)'} r={7} hollow={sol.status === 'notAttained'} />
-            <PlotText at={xstar} offset={[0, -16]}>{sol.status === 'attained' ? 'x*' : 'ínfimo sin alcanzar'}</PlotText>
+            <PlotText at={xstar} offset={[0, -16]}>{sol.status === 'attained' ? 'x*' : en ? 'unattained infimum' : 'ínfimo sin alcanzar'}</PlotText>
           </>
         )}
         {set === 'empty' && <PlotText at={[2.4, 1.8]} style={{ fill: 'var(--viz-2)' }}>x ≥ 1.5</PlotText>}
         {set === 'empty' && <PlotText at={[0, 0]} style={{ fill: 'var(--viz-3)' }}>‖x‖ ≤ 1</PlotText>}
-        {sol.status === 'unbounded' && <PlotText at={[0, -2.1]} style={{ fill: 'var(--viz-8)' }}>{`f baja sin límite por el conjunto factible`}</PlotText>}
+        {sol.status === 'unbounded' && <PlotText at={[0, -2.1]} style={{ fill: 'var(--viz-8)' }}>{en ? 'f decreases without bound over the feasible set' : 'f baja sin límite por el conjunto factible'}</PlotText>}
         {obj === 'lin' && sol.status !== 'infeasible' && (
           <Arrow from={[0, 0]} to={[(max ? 1 : -1) * unit(g)[0] * 0.9, (max ? 1 : -1) * unit(g)[1] * 0.9]} color="var(--viz-3)" width={2.5} />
         )}
@@ -279,10 +289,10 @@ export default function FeasibleSetLab() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'conjunto factible', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'curvas de nivel de $f$', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'nivel que pasa por el óptimo', color: 'var(--accent)', kind: 'line' },
-            ...(obj === 'lin' ? [{ label: 'dirección de mejora', color: 'var(--viz-3)', kind: 'arrow' as const }] : []),
+            { label: en ? 'feasible set' : 'conjunto factible', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'contours of $f$' : 'curvas de nivel de $f$', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'level through the optimum' : 'nivel que pasa por el óptimo', color: 'var(--accent)', kind: 'line' },
+            ...(obj === 'lin' ? [{ label: en ? 'improvement direction' : 'dirección de mejora', color: 'var(--viz-3)', kind: 'arrow' as const }] : []),
           ]}
         />
       </div>

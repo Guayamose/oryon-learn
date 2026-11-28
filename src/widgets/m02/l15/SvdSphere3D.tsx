@@ -126,12 +126,13 @@ function frame(a: Vec3, c: Vec3): Mat {
 }
 
 /** Interactivo de m02-l15: la esfera unidad y su elipsoide imagen; un valor singular nulo aplana el elipsoide y revela núcleo e imagen. */
-export default function SvdSphere3D() {
+export default function SvdSphere3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const tk = useThemeTokens();
   const [shape, setShape] = useState<Shape>('3x3');
   const [s, setS] = useState<[number, number, number]>([1.8, 1.1, 0.6]);
@@ -186,23 +187,23 @@ function Inner() {
   const det = shape === '3x3' ? s[0] * s[1] * s[2] : null;
 
   let callout: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (rank === 0) callout = { tone: 'warn', text: 'Todos los valores singulares son nulos: $\\mat{A} = \\mat{0}$.' };
+  if (rank === 0) callout = { tone: 'warn', text: (en ? 'All singular values are zero: $\\mat{A} = \\mat{0}$.' : 'Todos los valores singulares son nulos: $\\mat{A} = \\mat{0}$.') };
   else if (shape === '3x3' && rank === 3)
-    callout = { tone: 'good', text: `Rango 3: un elipsoide de verdad. Su volumen es $\\sigma_1\\sigma_2\\sigma_3 = ${fmtS(det!)}$ veces el de la esfera. Lleva $\\sigma_3$ a cero.` };
+    callout = { tone: 'good', text: (en ? `Rank 3: a full ellipsoid. Its volume is $\\sigma_1\\sigma_2\\sigma_3 = ${fmtS(det!)}$ times that of the sphere. Set $\\sigma_3$ to zero.` : `Rango 3: un elipsoide de verdad. Su volumen es $\\sigma_1\\sigma_2\\sigma_3 = ${fmtS(det!)}$ veces el de la esfera. Lleva $\\sigma_3$ a cero.`) };
   else if (shape === '3x3' && rank === 2)
-    callout = { tone: 'warn', text: 'Rango 2: el elipsoide se aplasta en una elipse dentro del plano $\\col(\\mat{A}) = \\spn\\{\\vb{u}_1, \\vb{u}_2\\}$. La recta de $\\vb{v}_3$ es el núcleo: todo lo que apunta en esa dirección va a $\\vb{0}$.' };
+    callout = { tone: 'warn', text: (en ? 'Rank 2: the ellipsoid flattens into an ellipse in the plane $\\col(\\mat{A}) = \\spn\\{\\vb{u}_1, \\vb{u}_2\\}$. The line of $\\vb{v}_3$ is the kernel: everything pointing in that direction maps to $\\vb{0}$.' : 'Rango 2: el elipsoide se aplasta en una elipse dentro del plano $\\col(\\mat{A}) = \\spn\\{\\vb{u}_1, \\vb{u}_2\\}$. La recta de $\\vb{v}_3$ es el núcleo: todo lo que apunta en esa dirección va a $\\vb{0}$.') };
   else if (rank === 1)
-    callout = { tone: 'warn', text: 'Rango 1: todo cae sobre la recta de $\\vb{u}_1$. $\\mat{A} = \\sigma_1\\vb{u}_1\\vb{v}_1\\T$, un producto exterior.' };
+    callout = { tone: 'warn', text: (en ? 'Rank 1: everything lands on the line of $\\vb{u}_1$. $\\mat{A} = \\sigma_1\\vb{u}_1\\vb{v}_1\\T$, an outer product.' : 'Rango 1: todo cae sobre la recta de $\\vb{u}_1$. $\\mat{A} = \\sigma_1\\vb{u}_1\\vb{v}_1\\T$, un producto exterior.') };
   else
-    callout = { tone: 'info', text: 'Matriz $3\\times 2$: la circunferencia de $\\R^2$ va a una elipse plana de $\\R^3$. Por mucho que muevas los $\\sigma_i$, la imagen nunca llena $\\R^3$: $\\vb{u}_3$ genera el núcleo izquierdo.' };
+    callout = { tone: 'info', text: (en ? '$3\\times 2$ matrix: the circle in $\\R^2$ maps to a planar ellipse in $\\R^3$. No matter how you change the $\\sigma_i$, the image never fills $\\R^3$: $\\vb{u}_3$ spans the left nullspace.' : 'Matriz $3\\times 2$: la circunferencia de $\\R^2$ va a una elipse plana de $\\R^3$. Por mucho que muevas los $\\sigma_i$, la imagen nunca llena $\\R^3$: $\\vb{u}_3$ genera el núcleo izquierdo.') };
 
   const legend: LegendItem[] = [
-    { label: shape === '3x3' ? 'esfera unidad' : 'disco unidad (en el inserto)', color: 'var(--ink-3)', kind: 'line' },
-    { label: 'imagen', color: 'var(--seq-400)', kind: 'area' },
+    { label: shape === '3x3' ? (en ? "unit sphere" : "esfera unidad") : (en ? "unit disk (in inset)" : "disco unidad (en el inserto)"), color: 'var(--ink-3)', kind: 'line' },
+    { label: (en ? "image" : "imagen"), color: 'var(--seq-400)', kind: 'area' },
     ...sig.map((_, i) => ({ label: `$\\sigma_${i + 1}\\vb{u}_${i + 1}$${shape === '3x3' ? `, $\\vb{v}_${i + 1}$` : ''}`, color: PAIR_CSS[i], kind: 'arrow' as const })),
-    ...(showSub && nullDim > 0 ? [{ label: 'núcleo', color: NULL_CSS, kind: 'line' as const }] : []),
-    ...(showSub && leftNullDim > 0 ? [{ label: 'núcleo izquierdo', color: 'var(--ink-2)', kind: 'line' as const }] : []),
-    ...(showSub && rank === 2 ? [{ label: 'plano imagen', color: PAIR_CSS[0], kind: 'line' as const }] : []),
+    ...(showSub && nullDim > 0 ? [{ label: (en ? "kernel" : "núcleo"), color: NULL_CSS, kind: 'line' as const }] : []),
+    ...(showSub && leftNullDim > 0 ? [{ label: (en ? "left nullspace" : "núcleo izquierdo"), color: 'var(--ink-2)', kind: 'line' as const }] : []),
+    ...(showSub && rank === 2 ? [{ label: (en ? "image plane" : "plano imagen"), color: PAIR_CSS[0], kind: 'line' as const }] : []),
   ];
 
   const texA = `\\mat{A} = \\begin{bmatrix} ${A.map((r) => r.slice(0, n).map((x) => tx(x)).join(' & ')).join(' \\\\ ')} \\end{bmatrix}`;
@@ -210,7 +211,8 @@ function Inner() {
 
   return (
     <Widget
-      hint="Gira la escena arrastrando (Ctrl + rueda para acercar). Lleva el último valor singular a 0 y mira cómo se aplasta la imagen."
+      locale={locale}
+      hint={en ? "Drag to rotate the scene (Ctrl + wheel to zoom). Set the last singular value to 0 and watch the image flatten." : "Gira la escena arrastrando (Ctrl + rueda para acercar). Lleva el último valor singular a 0 y mira cómo se aplasta la imagen."}
       onReset={() => {
         setShape('3x3');
         setS([1.8, 1.1, 0.6]);
@@ -220,15 +222,15 @@ function Inner() {
       }}
       controls={
         <>
-          <Segmented label="Forma de $\mat{A}$" value={shape} onChange={setShape} options={[{ value: '3x3', label: '$3\\times 3$' }, { value: '3x2', label: '$3\\times 2$' }]} />
+          <Segmented label={en ? "Shape of $\\mat{A}$" : "Forma de $\\mat{A}$"} value={shape} onChange={setShape} options={[{ value: '3x3', label: '$3\\times 3$' }, { value: '3x2', label: '$3\\times 2$' }]} />
           <Slider label="$\sigma_1$" value={s[0]} min={0.3} max={2.2} step={0.01} onChange={(v) => setSigma(0, v)} color={PAIR_CSS[0]} />
           <Slider label="$\sigma_2$" value={s[1]} min={0} max={2.2} step={0.01} onChange={(v) => setSigma(1, v)} color={PAIR_CSS[1]} />
           {shape === '3x3' && <Slider label="$\sigma_3$" value={s[2]} min={0} max={2.2} step={0.01} onChange={(v) => setSigma(2, v)} color={PAIR_CSS[2]} />}
-          {shape === '3x3' && <Toggle label="Esfera de entrada y $\vb{v}_i$" checked={showSphere} onChange={setShowSphere} />}
-          <Toggle label="Núcleo e imagen" checked={showSub} onChange={setShowSub} />
+          {shape === '3x3' && <Toggle label={en ? "Input sphere and $\\vb{v}_i$" : "Esfera de entrada y $\\vb{v}_i$"} checked={showSphere} onChange={setShowSphere} />}
+          <Toggle label={en ? "Kernel and image" : "Núcleo e imagen"} checked={showSub} onChange={setShowSub} />
           <div>
             <Button onClick={() => setSeed((k) => k + 1)}>
-              <RichText text="Otras $\mat{U}$ y $\mat{V}$" />
+              <RichText text={en ? "Different $\\mat{U}$ and $\\mat{V}$" : "Otras $\\mat{U}$ y $\\mat{V}$"} />
             </Button>
           </div>
         </>
@@ -239,16 +241,16 @@ function Inner() {
           {shape === '3x2' && (
             <div>
               <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-                <RichText text="Dominio $\R^2$: circunferencia y $\vb{v}_1, \vb{v}_2$" />
+                <RichText text={en ? "Domain $\\R^2$: circle and $\\vb{v}_1, \\vb{v}_2$" : "Dominio $\\R^2$: circunferencia y $\\vb{v}_1, \\vb{v}_2$"} />
               </div>
-              <Plot x={[-1.5, 1.5]} y={[-1.3, 1.3]} height={150} ticks={false} grid={false} ariaLabel="Dominio R2 con v1 y v2">
+              <Plot x={[-1.5, 1.5]} y={[-1.3, 1.3]} height={150} ticks={false} grid={false} ariaLabel={en ? "Domain R2 with v1 and v2" : "Dominio R2 con v1 y v2"}>
                 <Curve points={Array.from({ length: 73 }, (_, i) => [Math.cos((i * Math.PI) / 36), Math.sin((i * Math.PI) / 36)] as Vec2)} color="var(--ink-3)" width={1.2} />
                 <Arrow to={[vcols[0][0], vcols[0][1]]} color={PAIR_CSS[0]} width={2} label="\vb{v}_1" />
                 <Arrow to={[vcols[1][0], vcols[1][1]]} color={PAIR_CSS[1]} width={2} label="\vb{v}_2" />
               </Plot>
             </div>
           )}
-          <Readout label="Rango (n.º de $\sigma_i > 0$)" value={String(rank)} emphasis />
+          <Readout label={en ? "Rank (number of $\\sigma_i > 0$)" : "Rango (n.º de $\\sigma_i > 0$)"} value={String(rank)} emphasis />
           <Readout label="$\dim \col(\mat{A})$, $\dim\nullsp(\mat{A}\T)$" value={`${rank}, ${leftNullDim}`} />
           <Readout label="$\dim \row(\mat{A})$, $\dim\nullsp(\mat{A})$" value={`${rank}, ${nullDim}`} />
           {det !== null && <Readout label="$\abs{\det\mat{A}} = \sigma_1\sigma_2\sigma_3$" value={nf(det, 3)} />}
@@ -262,7 +264,7 @@ function Inner() {
         <div style={{ padding: '0 2px 6px' }}>
           <Legend items={legend} />
         </div>
-        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 340 : 440} extent={2} camera={narrow ? [4.6, -5.8, 3.6] : [3.8, -4.8, 3.0]} ariaLabel="Esfera unidad y su imagen por A">
+        <Scene3D key={narrow ? 'n' : 'w'} height={narrow ? 340 : 440} extent={2} camera={narrow ? [4.6, -5.8, 3.6] : [3.8, -4.8, 3.0]} ariaLabel={en ? "Unit sphere and its image under A" : "Esfera unidad y su imagen por A"}>
           <WheelZoomWithModifier />
           {shape === '3x3' && showSphere && lines.map((l, i) => <Curve3D key={`s${i}`} points={l} color={tk.ink3} width={0.8} />)}
           <ImageMesh A={Aeff} shape={shape} color={tk.seq[2]} />

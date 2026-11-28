@@ -1,4 +1,5 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Slider, Toggle, Button, Readout, Callout, RichText, Tex, Legend, useWidth, r2, rng } from '@/widgets/kit';
 import { divisorsOf, factorize, gcd, posetFrom, linearExtensionCounter, availableAfter, longestChain, maxAntichain, chainPartition } from './lib';
 
@@ -25,7 +26,8 @@ const PLACED0 = [0, 2]; // 1 y 3 ya colocados: quedan 2 y 5 como minimales
 const lcm = (a: number, b: number) => (a / gcd(a, b)) * b;
 
 /** Interactivo 2 de m01-l06: el orden de divisibilidad, su diagrama de Hasse y sus extensiones lineales. */
-export default function HasseDivisors() {
+export default function HasseDivisors({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(N0);
   const [mode, setMode] = useState<Mode>('ext');
   const [placed, setPlaced] = useState<number[]>(PLACED0);
@@ -101,7 +103,7 @@ export default function HasseDivisors() {
       if (!avail.includes(i)) {
         const pending = order.filter((j) => P.below[i] & (1 << j) && !(mask & (1 << j)));
         const top = pending[pending.length - 1];
-        setMsg(`Todavía no: $${D[top]}$ divide a $${D[i]}$ y no está colocado. Solo se puede retirar un minimal de lo que queda.`);
+        setMsg(en ? `Not yet: $${D[top]}$ divides $${D[i]}$ and has not been placed. Only a minimal remaining element can be removed.` : `Todavía no: $${D[top]}$ divide a $${D[i]}$ y no está colocado. Solo se puede retirar un minimal de lo que queda.`);
         return;
       }
       setPlaced([...placed, i]);
@@ -213,12 +215,13 @@ export default function HasseDivisors() {
   };
 
   const done = placed.length === k;
-  const fmtBig = (x: number) => x.toLocaleString('es-ES');
+  const fmtBig = (x: number) => x.toLocaleString(en ? 'en-US' : 'es-ES');
 
   return (
     <Widget
+      locale={locale}
       hint={
-        mode === 'ext'
+        en ? (mode === 'ext' ? 'Select a highlighted element (minimal among those remaining) to place it next in the row.' : mode === 'lattice' ? 'Select two elements to see their common bounds, infimum and supremum.' : 'Adjust $n$ and compare the height and width of the order.') : mode === 'ext'
           ? 'Pulsa un elemento resaltado (un minimal de lo que queda) para ponerlo el siguiente en la fila.'
           : mode === 'lattice'
             ? 'Pulsa dos elementos para ver sus cotas comunes, su ínfimo y su supremo.'
@@ -237,46 +240,49 @@ export default function HasseDivisors() {
         <>
           <Slider label="$n$" value={n} min={2} max={120} step={1} onChange={changeN} />
           <Segmented
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             onChange={(m) => {
               setMode(m);
               setMsg(null);
             }}
             options={[
-              { value: 'ext', label: 'Extensión' },
-              { value: 'chains', label: 'Cadenas' },
-              { value: 'lattice', label: 'Sup e inf' },
+              { value: 'ext', label: en ? 'Extension' : 'Extensión' },
+              { value: 'chains', label: en ? 'Chains' : 'Cadenas' },
+              { value: 'lattice', label: en ? 'Sup and inf' : 'Sup e inf' },
             ]}
           />
           {mode === 'ext' && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
               <Button onClick={() => { setPlaced(placed.slice(0, -1)); setMsg(null); }} disabled={!placed.length}>
-                Deshacer
+                {en ? 'Undo' : 'Deshacer'}
               </Button>
               <Button onClick={() => { setPlaced([]); setMsg(null); }} disabled={!placed.length}>
-                Vaciar
+                {en ? 'Clear' : 'Vaciar'}
               </Button>
               <Button onClick={completeRandom} disabled={done} variant="primary">
-                Completar al azar
+                {en ? 'Complete randomly' : 'Completar al azar'}
               </Button>
             </div>
           )}
-          {mode === 'chains' && <Toggle label="Partición en cadenas (Dilworth)" checked={dilworth} onChange={setDilworth} />}
+          {mode === 'chains' && <Toggle label={en ? 'Chain partition (Dilworth)' : 'Partición en cadenas (Dilworth)'} checked={dilworth} onChange={setDilworth} />}
         </>
       }
       readouts={
         mode === 'ext' ? (
           <>
-            <Readout label="Divisores de $n$" value={`${k}`} />
-            <Readout label="Extensiones lineales $e(P)$" value={fmtBig(total)} emphasis />
-            <Readout label="Compatibles con tu prefijo" value={fmtBig(compat)} color={C_AVAIL} />
-            <Readout label="Minimales disponibles" value={`${avail.length}`} />
+            <Readout label={en ? 'Divisors of $n$' : 'Divisores de $n$'} value={`${k}`} />
+            <Readout label={en ? 'Linear extensions $e(P)$' : 'Extensiones lineales $e(P)$'} value={fmtBig(total)} emphasis />
+            <Readout label={en ? 'Compatible with your prefix' : 'Compatibles con tu prefijo'} value={fmtBig(compat)} color={C_AVAIL} />
+            <Readout label={en ? 'Available minimal elements' : 'Minimales disponibles'} value={`${avail.length}`} />
             <Callout tone={msg ? 'warn' : done ? 'good' : 'info'}>
               <RichText
                 text={
                   msg ??
-                  (done
+                  (en ? (done
+                    ? `Complete linear extension: a total order respecting divisibility. This is one of ${fmtBig(total)}.`
+                    : placed.length === 0 ? `Only $1$ is minimal: it divides every element. Each subsequent choice distributes the ${fmtBig(total)} extensions among the available minimal elements.`
+                      : `You have fixed ${placed.length} of ${k}. The ${fmtBig(compat)} ways to finish are distributed as follows: ${avail.map((i) => `$${D[i]}$ → ${fmtBig(ext(mask | (1 << i)))}`).join(', ')}.`) : done
                     ? `Extensión lineal completa: un orden total que respeta la divisibilidad. Es una de las ${fmtBig(total)}.`
                     : placed.length === 0
                       ? `Solo $1$ es minimal: divide a todos. Cada elección posterior reparte las ${fmtBig(total)} extensiones entre los minimales disponibles.`
@@ -287,13 +293,15 @@ export default function HasseDivisors() {
           </>
         ) : mode === 'chains' ? (
           <>
-            <Readout label="Altura (cadena más larga)" value={`${chain.length}`} color={C_CHAIN} emphasis />
-            <Readout label="Anchura (anticadena máxima)" value={`${anti.length}`} color={C_ANTI} emphasis />
-            {dilworth && <Readout label="Cadenas en la partición" value={`${parts.length}`} />}
+            <Readout label={en ? 'Height (longest chain)' : 'Altura (cadena más larga)'} value={`${chain.length}`} color={C_CHAIN} emphasis />
+            <Readout label={en ? 'Width (maximum antichain)' : 'Anchura (anticadena máxima)'} value={`${anti.length}`} color={C_ANTI} emphasis />
+            {dilworth && <Readout label={en ? 'Chains in the partition' : 'Cadenas en la partición'} value={`${parts.length}`} />}
             <Callout tone="info">
               <RichText
                 text={
-                  dilworth
+                  en ? (dilworth
+                    ? `Dilworth: ${parts.length} chains cover all ${k} elements and no partition uses fewer, because each chain contains at most one element of the antichain of size ${anti.length}.`
+                    : `Chain: $${chain.map((i) => D[i]).join(' \\mid ')}$. Antichain: $\\{${anti.map((i) => D[i]).join(', ')}\\}$, no element divides another. The rows in the diagram are also antichains: there are ${L} rows and ${chain.length} elements in the longest chain.`) : dilworth
                     ? `Dilworth: ${parts.length} cadenas cubren los ${k} elementos y ninguna partición usa menos, porque cada cadena contiene como mucho un elemento de la anticadena de tamaño ${anti.length}.`
                     : `Cadena: $${chain.map((i) => D[i]).join(' \\mid ')}$. Anticadena: $\\{${anti.map((i) => D[i]).join(', ')}\\}$, ninguno divide a otro. Las filas del dibujo también son anticadenas: hay ${L} filas y ${chain.length} elementos en la cadena más larga.`
                 }
@@ -302,11 +310,11 @@ export default function HasseDivisors() {
           </>
         ) : (
           <>
-            <Readout label={`Ínfimo $${D[a]} \\wedge ${D[b]}$`} value={`mcd = ${D[meet]}`} color={C_MEET} emphasis />
-            <Readout label={`Supremo $${D[a]} \\vee ${D[b]}$`} value={`mcm = ${D[join]}`} color={C_JOIN} emphasis />
+            <Readout label={`${en ? 'Infimum' : 'Ínfimo'} $${D[a]} \\wedge ${D[b]}$`} value={`${en ? 'gcd' : 'mcd'} = ${D[meet]}`} color={C_MEET} emphasis />
+            <Readout label={`${en ? 'Supremum' : 'Supremo'} $${D[a]} \\vee ${D[b]}$`} value={`${en ? 'lcm' : 'mcm'} = ${D[join]}`} color={C_JOIN} emphasis />
             <Callout tone="info">
               <RichText
-                text={`Cotas inferiores comunes: $\\{${order.filter(isLower).map((i) => D[i]).join(', ')}\\}$, y la mayor es $${D[meet]}$. Cotas superiores comunes: $\\{${order.filter(isUpper).map((i) => D[i]).join(', ')}\\}$, y la menor es $${D[join]}$. Siempre existen dentro de los divisores de $n$: es un retículo.`}
+                text={en ? `Common lower bounds: $\\{${order.filter(isLower).map((i) => D[i]).join(', ')}\\}$, with greatest $${D[meet]}$. Common upper bounds: $\\{${order.filter(isUpper).map((i) => D[i]).join(', ')}\\}$, with least $${D[join]}$. These always exist among the divisors of $n$: it is a lattice.` : `Cotas inferiores comunes: $\\{${order.filter(isLower).map((i) => D[i]).join(', ')}\\}$, y la mayor es $${D[meet]}$. Cotas superiores comunes: $\\{${order.filter(isUpper).map((i) => D[i]).join(', ')}\\}$, y la menor es $${D[join]}$. Siempre existen dentro de los divisores de $n$: es un retículo.`}
               />
             </Callout>
           </>
@@ -317,7 +325,7 @@ export default function HasseDivisors() {
         <div style={{ textAlign: 'center', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginBottom: '0.2rem' }}>
           <Tex>{`${n} = ${fac.map(([p, e]) => (e > 1 ? `${p}^{${e}}` : `${p}`)).join(' \\cdot ') || '1'}`}</Tex>
         </div>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="group" aria-label={`Diagrama de Hasse de los divisores de ${n}`} style={{ display: 'block' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="group" aria-label={en ? `Hasse diagram of the divisors of ${n}` : `Diagrama de Hasse de los divisores de ${n}`} style={{ display: 'block' }}>
           {P.covers.map(([i, j]) => {
             const hot = mode === 'chains' && !dilworth && chainEdges.has(`${i}-${j}`);
             return <line key={`e${i}-${j}`} x1={px(i)} y1={py(i)} x2={px(j)} y2={py(j)} stroke={hot ? C_CHAIN : 'var(--line-strong)'} strokeWidth={hot ? 3.2 : 1.4} />;
@@ -363,8 +371,8 @@ export default function HasseDivisors() {
         </svg>
         {mode === 'ext' && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.25rem', padding: '0.5rem 0.25rem 0', minHeight: '2rem', fontSize: 'var(--text-sm)' }}>
-            <span style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)', marginRight: '0.2rem' }}>Tu fila:</span>
-            {placed.length === 0 && <span style={{ color: 'var(--ink-3)' }}>vacía</span>}
+            <span style={{ color: 'var(--ink-3)', fontSize: 'var(--text-xs)', marginRight: '0.2rem' }}>{en ? 'Your row:' : 'Tu fila:'}</span>
+            {placed.length === 0 && <span style={{ color: 'var(--ink-3)' }}>{en ? 'empty' : 'vacía'}</span>}
             {placed.map((i, t) => (
               <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
                 {t > 0 && <span style={{ color: 'var(--ink-3)' }}>&lt;</span>}
@@ -378,19 +386,19 @@ export default function HasseDivisors() {
             items={
               mode === 'ext'
                 ? [
-                    { label: 'minimal disponible', color: C_AVAIL, kind: 'dot' },
-                    { label: 'ya colocado (con su posición)', color: 'var(--ink-3)', kind: 'dot' },
+                    { label: en ? 'available minimal element' : 'minimal disponible', color: C_AVAIL, kind: 'dot' },
+                    { label: en ? 'already placed (with position)' : 'ya colocado (con su posición)', color: 'var(--ink-3)', kind: 'dot' },
                   ]
                 : mode === 'chains'
                   ? dilworth
-                    ? [{ label: 'una cadena por color', color: 'var(--viz-1)', kind: 'line' }]
+                    ? [{ label: en ? 'one chain per color' : 'una cadena por color', color: 'var(--viz-1)', kind: 'line' }]
                     : [
-                        { label: 'cadena más larga', color: C_CHAIN, kind: 'line' },
-                        { label: 'anticadena máxima', color: C_ANTI, kind: 'dot' },
+                        { label: en ? 'longest chain' : 'cadena más larga', color: C_CHAIN, kind: 'line' },
+                        { label: en ? 'maximum antichain' : 'anticadena máxima', color: C_ANTI, kind: 'dot' },
                       ]
                   : [
-                      { label: 'cotas inferiores comunes y su máximo (mcd)', color: C_MEET, kind: 'dot' },
-                      { label: 'cotas superiores comunes y su mínimo (mcm)', color: C_JOIN, kind: 'dot' },
+                      { label: en ? 'common lower bounds and their greatest (gcd)' : 'cotas inferiores comunes y su máximo (mcd)', color: C_MEET, kind: 'dot' },
+                      { label: en ? 'common upper bounds and their least (lcm)' : 'cotas superiores comunes y su mínimo (mcm)', color: C_JOIN, kind: 'dot' },
                     ]
             }
           />

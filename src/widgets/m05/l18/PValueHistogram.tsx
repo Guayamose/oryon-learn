@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Slider, Toggle, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, linePath, rng, f2, pctf, muForPower, altCdf, lfdrTheory, tailFdrTheory, simulateMixture, type Tick } from './lib';
@@ -21,7 +23,8 @@ const C_LFDR = 'var(--viz-8)';
 const C_TAIL = 'var(--viz-5)';
 const C_EST = 'var(--viz-4)';
 
-export default function PValueHistogram() {
+export default function PValueHistogram({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [pi0, setPi0] = useState(0.8);
   const [power, setPower] = useState(0.5);
@@ -134,31 +137,31 @@ export default function PValueHistogram() {
         : `La lista «todo $p \\le ${f2(t, 2)}$» tiene ${R} rechazos y un FDR de cola del ${pctf(fdrTheory, 0)}, pero la última barra que ha entrado, la marginal, tiene un FDR local del ${pctf(lfdrBinTheory(sel), 0)}: el hallazgo promedio es mejor que el último que entra.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="La parte plana a la derecha (barras grises) solo tiene nulas: su altura es $\hat\pi_0 \cdot m/20$ (línea amarilla). Todo lo que sobresale por encima en la izquierda es señal. Pulsa una barra para ver su FDR local y el de la lista que acaba en ella. Baja la potencia o sube $\pi_0$ y observa cómo se hunde la señal."
+      hint={en ? "The flat part on the right (gray bars) contains only nulls: its height is $\\hat\\pi_0 \\cdot m/20$ (yellow line). Everything above it on the left is signal. Select a bar to see its local FDR and the FDR of the list ending there. Lower power or raise $\\pi_0$ and watch the signal sink." : "La parte plana a la derecha (barras grises) solo tiene nulas: su altura es $\\hat\\pi_0 \\cdot m/20$ (línea amarilla). Todo lo que sobresale por encima en la izquierda es señal. Pulsa una barra para ver su FDR local y el de la lista que acaba en ella. Baja la potencia o sube $\\pi_0$ y observa cómo se hunde la señal."}
       controls={
         <>
-          <Slider label="Proporción de nulas $\pi_0$" value={pi0} min={0.4} max={1} step={0.05} onChange={setPi0} format={(v) => f2(v, 2)} />
-          <Slider label="Potencia de cada alternativa (a nivel 0.05)" value={power} min={0.1} max={0.95} step={0.05} onChange={setPower} format={(v) => pctf(v, 0)} />
-          <Slider label="Umbral $\lambda$ de Storey" value={lam} min={0.1} max={0.9} step={0.05} onChange={setLam} format={(v) => f2(v, 2)} />
-          <Slider label="Barra seleccionada (umbral $t$ de la lista)" value={bin} min={1} max={NB} step={1} onChange={(v) => setBin(Math.round(v))} format={(v) => `p ≤ ${f2(Math.round(v) * W, 2)}`} />
-          <Toggle label="Mostrar la verdad (nulas y alternativas)" checked={truth} onChange={setTruth} color={C_ALT} />
+          <Slider label={en ? "Proportion of nulls $\\pi_0$" : "Proporción de nulas $\\pi_0$"} value={pi0} min={0.4} max={1} step={0.05} onChange={setPi0} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Power of each alternative (at level 0.05)" : "Potencia de cada alternativa (a nivel 0.05)"} value={power} min={0.1} max={0.95} step={0.05} onChange={setPower} format={(v) => pctf(v, 0)} />
+          <Slider label={en ? "Storey threshold $\\lambda$" : "Umbral $\\lambda$ de Storey"} value={lam} min={0.1} max={0.9} step={0.05} onChange={setLam} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Selected bar (list threshold $t$)" : "Barra seleccionada (umbral $t$ de la lista)"} value={bin} min={1} max={NB} step={1} onChange={(v) => setBin(Math.round(v))} format={(v) => `p ≤ ${f2(Math.round(v) * W, 2)}`} />
+          <Toggle label={en ? "Show truth (nulls and alternatives)" : "Mostrar la verdad (nulas y alternativas)"} checked={truth} onChange={setTruth} color={C_ALT} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevos mil valores p</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "New thousand p-values" : "Nuevos mil valores p"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$\hat\pi_0(\lambda)$ de Storey | $\pi_0$ real" value={`${f2(st.pi0hat, 3)} | ${f2(pi0true, 2)}`} emphasis color={C_EST} />
-          <Readout label={`Barra ${f2(sel * W, 2)} a ${f2(bin * W, 2)}: observados | esperados si fueran todas nulas`} value={`${st.cnt[sel]} | ${f2(expectedFlat, 1)}`} />
-          <Readout label="FDR local de la barra (estimado | teórico)" value={`${pctf(lMarg, 0)} | ${pctf(lfdrBinTheory(sel), 0)}`} emphasis color={C_LFDR} />
-          <Readout label={`Lista «$p \\le ${f2(t, 2)}$»: rechazos`} value={String(R)} />
-          <Readout label="FDR de la lista (estimado | realizado | teórico)" value={`${pctf(fdrEst, 0)} | ${pctf(fdrReal, 0)} | ${pctf(fdrTheory, 0)}`} emphasis color={C_TAIL} />
+          <Readout label={en ? "Storey $\\hat\\pi_0(\\lambda)$ | true $\\pi_0$" : "$\\hat\\pi_0(\\lambda)$ de Storey | $\\pi_0$ real"} value={`${f2(st.pi0hat, 3)} | ${f2(pi0true, 2)}`} emphasis color={C_EST} />
+          <Readout label={en ? `Bar ${f2(sel * W, 2)} to ${f2(bin * W, 2)}: observed | expected if all null` : `Barra ${f2(sel * W, 2)} a ${f2(bin * W, 2)}: observados | esperados si fueran todas nulas`} value={`${st.cnt[sel]} | ${f2(expectedFlat, 1)}`} />
+          <Readout label={en ? "Local FDR of the bar (estimated | theoretical)" : "FDR local de la barra (estimado | teórico)"} value={`${pctf(lMarg, 0)} | ${pctf(lfdrBinTheory(sel), 0)}`} emphasis color={C_LFDR} />
+          <Readout label={en ? `List “$p \\le ${f2(t, 2)}$”: rejections` : `Lista «$p \\le ${f2(t, 2)}$»: rechazos`} value={String(R)} />
+          <Readout label={en ? "List FDR (estimated | realized | theoretical)" : "FDR de la lista (estimado | realizado | teórico)"} value={`${pctf(fdrEst, 0)} | ${pctf(fdrReal, 0)} | ${pctf(fdrTheory, 0)}`} emphasis color={C_TAIL} />
           <Callout tone={lfdrBinTheory(sel) > 0.5 ? 'warn' : 'info'}>
-            <RichText text={message} />
+            <RichText text={en ? (R === 0 ? "There are no p-values in the list: increase the threshold." : sel === 0 ? `With only the first bar, the list and the bar coincide: ${R} rejections and ${pctf(fdrTheory, 0)} nulls among them. Move the threshold to the right: the list grows, but each bar added is worse than the last.` : `The list “all $p \\le ${f2(t, 2)}$” has ${R} rejections and a tail FDR of ${pctf(fdrTheory, 0)}, but the last bar added, the marginal bar, has a local FDR of ${pctf(lfdrBinTheory(sel), 0)}: the average finding is better than the last one included.`) : message} />
           </Callout>
         </>
       }
@@ -166,10 +169,10 @@ export default function PValueHistogram() {
       <div style={twoCols(narrow, 1.25)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Histograma de $m = ${M}$ valores p (${m1} alternativos)`} />
+            <RichText text={en ? `Histogram of $m = ${M}$ p-values (${m1} alternatives)` : `Histograma de $m = ${M}$ valores p (${m1} alternativos)`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, yMax, 4)} xLabel="valor p" ariaLabel="Histograma de mil valores p con la altura de la parte plana estimada por Storey">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, yMax, 4)} xLabel={en ? "p-value" : "valor p"} ariaLabel={en ? "Histogram of one thousand p-values with flat-part height estimated by Storey" : "Histograma de mil valores p con la altura de la parte plana estimada por Storey"}>
               <rect x={sxA(lam)} y={mA.t} width={Math.max(0, sxA(1) - sxA(lam))} height={hA - mA.b - mA.t} fill={C_EST} fillOpacity={0.12} />
               {bars}
               <line x1={mA.l} x2={wA - mA.r} y1={syA(pi0true * M * W)} y2={syA(pi0true * M * W)} stroke="var(--ink)" strokeWidth={1.2} strokeDasharray="2 3" />
@@ -177,9 +180,7 @@ export default function PValueHistogram() {
               <SvgText x={wA - mA.r - 4} y={syA(expectedFlat) - 6} anchor="end" color={C_EST} size={10.5}>
                 {`π̂0·m/20 = ${f2(expectedFlat, 1)}`}
               </SvgText>
-              <SvgText x={sxA(lam) + 5} y={hA - mA.b - 6} color="var(--ink-2)" size={10.5}>
-                barras que estiman π0
-              </SvgText>
+              <SvgText x={sxA(lam) + 5} y={hA - mA.b - 6} color="var(--ink-2)" size={10.5}>{en ? "bars estimating π0" : "\n                barras que estiman π0\n              "}</SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
@@ -187,14 +188,14 @@ export default function PValueHistogram() {
               items={
                 truth
                   ? [
-                      { label: 'alternativos', color: C_ALT, kind: 'area' },
-                      { label: 'nulos', color: C_NULL, kind: 'area' },
-                      { label: 'estimación de Storey', color: C_EST, kind: 'dash' },
-                      { label: 'altura real $\\pi_0 m/20$', color: 'var(--ink)', kind: 'dash' },
+                      { label: (en ? "alternatives" : 'alternativos'), color: C_ALT, kind: 'area' },
+                      { label: (en ? "nulls" : 'nulos'), color: C_NULL, kind: 'area' },
+                      { label: (en ? "Storey estimate" : 'estimación de Storey'), color: C_EST, kind: 'dash' },
+                      { label: (en ? "true height $\\pi_0 m/20$" : 'altura real $\\pi_0 m/20$'), color: 'var(--ink)', kind: 'dash' },
                     ]
                   : [
-                      { label: 'lo único que se observa', color: 'var(--ink-2)', kind: 'area' },
-                      { label: 'estimación de Storey', color: C_EST, kind: 'dash' },
+                      { label: (en ? "all that is observed" : 'lo único que se observa'), color: 'var(--ink-2)', kind: 'area' },
+                      { label: (en ? "Storey estimate" : 'estimación de Storey'), color: C_EST, kind: 'dash' },
                     ]
               }
             />
@@ -202,10 +203,10 @@ export default function PValueHistogram() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Probabilidad de ser nula: de una barra (FDR local) y de la lista hasta $t$ (FDR de cola)" />
+            <RichText text={en ? "Probability of being null: for one bar (local FDR) and the list up to $t$ (tail FDR)" : "Probabilidad de ser nula: de una barra (FDR local) y de la lista hasta $t$ (FDR de cola)"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 1, 5)} yTicks={yTicksB} xLabel="valor p" ariaLabel="FDR local y FDR de cola teóricos frente al valor p, con las estimaciones por barras">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 1, 5)} yTicks={yTicksB} xLabel={en ? "p-value" : "valor p"} ariaLabel={en ? "Theoretical local and tail FDR versus p-value, with estimates by bar" : "FDR local y FDR de cola teóricos frente al valor p, con las estimaciones por barras"}>
               <path d={linePath(curves.xs, curves.lf, sxB, syB)} fill="none" stroke={C_LFDR} strokeWidth={2.6} />
               <path d={linePath(curves.xs, curves.tl, sxB, syB)} fill="none" stroke={C_TAIL} strokeWidth={2.6} />
               <line x1={sxB(t)} x2={sxB(t)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={1} strokeDasharray="3 3" opacity={0.7} />
@@ -214,16 +215,16 @@ export default function PValueHistogram() {
               ))}
               <circle cx={sxB(t)} cy={syB(fdrTheory)} r={5} fill={C_TAIL} stroke="var(--viz-surface)" strokeWidth={1.5} />
               <SvgText x={sxB(t) + (t > 0.7 ? -8 : 8)} y={Math.max(mB.t + 24, syB(fdrTheory) + 16)} anchor={t > 0.7 ? 'end' : 'start'} color={C_TAIL} size={10.5}>
-                {`lista: ${pctf(fdrTheory, 0)}`}
+                {en ? `list: ${pctf(fdrTheory, 0)}` : `lista: ${pctf(fdrTheory, 0)}`}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'FDR local $\\mathrm{fdr}(p)$', color: C_LFDR, kind: 'line' },
-                { label: 'FDR de cola $\\mathrm{Fdr}(t)$', color: C_TAIL, kind: 'line' },
-                { label: 'estimado por barras', color: C_LFDR, kind: 'dot' },
+                { label: (en ? "local FDR $\\mathrm{fdr}(p)$" : 'FDR local $\\mathrm{fdr}(p)$'), color: C_LFDR, kind: 'line' },
+                { label: (en ? "tail FDR $\\mathrm{Fdr}(t)$" : 'FDR de cola $\\mathrm{Fdr}(t)$'), color: C_TAIL, kind: 'line' },
+                { label: (en ? "estimated by bar" : 'estimado por barras'), color: C_LFDR, kind: 'dot' },
               ]}
             />
           </div>

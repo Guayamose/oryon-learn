@@ -29,7 +29,9 @@ const SEG_STYLE: Record<SegKind, { color: string; label: string; opacity?: numbe
 
 const INIT: LogCfg = { model: 'medium', scalars: true, nScalars: 8, scalarEvery: 1, scalarMode: 'item', writer: 'tb', hist: true, histEvery: 100, img: true, imgEvery: 1000, maxQueue: 10 };
 
-export default function LoggingOverhead() {
+export default function LoggingOverhead({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const segEn: Record<SegKind, string> = { launch: 'launch kernels', kernel: 'step kernels', wait: 'CPU waiting (synchronization)', scalar: 'scalars', hist: 'histograms', img: 'images', gen: 'generate samples', block: 'writer queue full' };
   const [cfg, setCfg] = useState<LogCfg>(INIT);
   const [win, setWin] = useState<WinKind>('hist');
   const [ref, W] = useWidth<HTMLDivElement>(640);
@@ -61,13 +63,20 @@ export default function LoggingOverhead() {
   const M = MODELS[cfg.model];
   const over = full.total / base - 1;
   const contrib = [
-    { k: 'scalar' as const, v: sOnly - base, label: 'escalares' },
-    { k: 'hist' as const, v: hOnly - base, label: 'histogramas' },
-    { k: 'img' as const, v: iOnly - base, label: 'imágenes' },
+    { k: 'scalar' as const, v: sOnly - base, label: english ? 'scalars' : 'escalares' },
+    { k: 'hist' as const, v: hOnly - base, label: english ? 'histograms' : 'histogramas' },
+    { k: 'img' as const, v: iOnly - base, label: english ? 'images' : 'imágenes' },
   ];
   const top = [...contrib].sort((a, b) => b.v - a.v)[0];
 
   const insight = (() => {
+    if (english) {
+      if (over < 0.01) return { tone: 'good' as const, text: `Overhead is below 1%: logging hides behind GPU work. Check directory size: ${fmtBytes(full.bytes)}.` };
+      if (top.k === 'hist') return { tone: 'warn' as const, text: `Histograms dominate: each snapshot copies ${num(M.P / 1e6, 0)} M parameters to CPU and traverses them with \`np.histogram\` (${fmtMs(M.P * COST.histPerParam)}) while the GPU is idle. Every ${thousands(cfg.histEvery)} steps yields ${thousands(N / cfg.histEvery)} snapshots across training.` };
+      if (top.k === 'scalar' && full.blockedMs > 0.02 * full.total) return { tone: 'warn' as const, text: `The writer queue fills: ${cfg.nScalars} events at once with \`max_queue=${cfg.maxQueue}\`, and the main thread waits ${fmtMs(full.blockedMs / N)} per step for it to drain.` };
+      if (top.k === 'scalar') return { tone: 'warn' as const, text: `Scalars dominate: ${thousands(full.syncs)} synchronizations. After each, the GPU idles while CPU logs and prepares the next step. Accumulate on GPU and read every 10 or 100 steps.` };
+      return { tone: 'info' as const, text: `Images dominate: PNG encoding takes ${fmtMs(COST.imgEncode)} of CPU time while the GPU is idle.` };
+    }
     if (over < 0.01) return { tone: 'good' as const, text: `Sobrecoste por debajo del 1 %: el registro se esconde detrás del trabajo de la GPU. Mira el tamaño del directorio: ${fmtBytes(full.bytes)}.` };
     if (top.k === 'hist')
       return {
@@ -100,7 +109,7 @@ export default function LoggingOverhead() {
   const usedKinds = [...new Set(segs.map((s) => s.kind))] as SegKind[];
 
   // barra de descomposición
-  const parts = [{ label: 'entrenar', v: base, color: 'var(--viz-1)' }, ...contrib.filter((c) => c.v > 0).map((c) => ({ label: c.label, v: c.v, color: SEG_STYLE[c.k].color }))];
+  const parts = [{ label: english ? 'training' : 'entrenar', v: base, color: 'var(--viz-1)' }, ...contrib.filter((c) => c.v > 0).map((c) => ({ label: c.label, v: c.v, color: SEG_STYLE[c.k].color }))];
   const inter = full.total - parts.reduce((a, p) => a + p.v, 0);
   const barMax = Math.max(full.total, parts.reduce((a, p) => a + p.v, 0));
 
@@ -111,24 +120,24 @@ export default function LoggingOverhead() {
         setCfg(INIT);
         setWin('hist');
       }}
-      hint="Elige qué registrar y cada cuántos pasos. Prueba a leer los escalares acumulados en la GPU, a espaciar los histogramas y a cambiar el tamaño del modelo."
+      hint={english ? 'Choose what to log and how often. Try reading scalars accumulated on the GPU, spacing histograms further apart and changing model size.' : 'Elige qué registrar y cada cuántos pasos. Prueba a leer los escalares acumulados en la GPU, a espaciar los histogramas y a cambiar el tamaño del modelo.'}
       controls={
         <>
-          <ControlGroup title="Escalares">
-            <Toggle label="Registrar escalares" checked={cfg.scalars} onChange={(v) => up({ scalars: v })} color="var(--viz-2)" />
-            <Slider label="Métricas por registro" value={cfg.nScalars} min={1} max={32} step={1} onChange={(v) => up({ nScalars: v })} format={(v) => String(v)} disabled={!cfg.scalars} />
-            <Segmented label="Cada (pasos)" value={String(cfg.scalarEvery)} options={['1', '10', '100'].map((v) => ({ value: v, label: v }))} onChange={(v) => up({ scalarEvery: Number(v) })} />
+          <ControlGroup title={english ? 'Scalars' : 'Escalares'}>
+            <Toggle label={english ? 'Log scalars' : 'Registrar escalares'} checked={cfg.scalars} onChange={(v) => up({ scalars: v })} color="var(--viz-2)" />
+            <Slider label={english ? 'Metrics per log' : 'Métricas por registro'} value={cfg.nScalars} min={1} max={32} step={1} onChange={(v) => up({ nScalars: v })} format={(v) => String(v)} disabled={!cfg.scalars} />
+            <Segmented label={english ? 'Every (steps)' : 'Cada (pasos)'} value={String(cfg.scalarEvery)} options={['1', '10', '100'].map((v) => ({ value: v, label: v }))} onChange={(v) => up({ scalarEvery: Number(v) })} />
             <Segmented
-              label="Lectura"
+              label={english ? 'Readout' : 'Lectura'}
               value={cfg.scalarMode}
               options={[
-                { value: 'item', label: '.item() cada una' },
-                { value: 'acc', label: 'acumular' },
+                { value: 'item', label: english ? '.item() each' : '.item() cada una' },
+                { value: 'acc', label: english ? 'accumulate' : 'acumular' },
               ]}
               onChange={(v) => up({ scalarMode: v })}
             />
             <Segmented
-              label="Escritor"
+              label={english ? 'Writer' : 'Escritor'}
               value={cfg.writer}
               options={[
                 { value: 'tb', label: 'TensorBoard' },
@@ -137,27 +146,27 @@ export default function LoggingOverhead() {
               onChange={(v) => up({ writer: v })}
             />
             {cfg.writer === 'tb' && (
-              <Segmented label="max_queue" value={String(cfg.maxQueue)} options={['10', '1000'].map((v) => ({ value: v, label: v === '10' ? '10 (defecto)' : v }))} onChange={(v) => up({ maxQueue: Number(v) })} />
+              <Segmented label="max_queue" value={String(cfg.maxQueue)} options={['10', '1000'].map((v) => ({ value: v, label: v === '10' ? (english ? '10 (default)' : '10 (defecto)') : v }))} onChange={(v) => up({ maxQueue: Number(v) })} />
             )}
           </ControlGroup>
-          <ControlGroup title="Histogramas de los pesos">
-            <Toggle label="Registrar histogramas" checked={cfg.hist} onChange={(v) => up({ hist: v })} color="var(--viz-7)" />
-            <Segmented label="Cada (pasos)" value={String(cfg.histEvery)} options={['100', '1000', '10000'].map((v) => ({ value: v, label: thousands(Number(v)) }))} onChange={(v) => up({ histEvery: Number(v) })} />
+          <ControlGroup title={english ? 'Weight histograms' : 'Histogramas de los pesos'}>
+            <Toggle label={english ? 'Log histograms' : 'Registrar histogramas'} checked={cfg.hist} onChange={(v) => up({ hist: v })} color="var(--viz-7)" />
+            <Segmented label={english ? 'Every (steps)' : 'Cada (pasos)'} value={String(cfg.histEvery)} options={['100', '1000', '10000'].map((v) => ({ value: v, label: thousands(Number(v)) }))} onChange={(v) => up({ histEvery: Number(v) })} />
           </ControlGroup>
-          <ControlGroup title="Imágenes (PNG de 256×128)">
-            <Toggle label="Registrar imágenes" checked={cfg.img} onChange={(v) => up({ img: v })} color="var(--viz-5)" />
-            <Segmented label="Cada (pasos)" value={String(cfg.imgEvery)} options={['100', '1000', '10000'].map((v) => ({ value: v, label: thousands(Number(v)) }))} onChange={(v) => up({ imgEvery: Number(v) })} />
+          <ControlGroup title={english ? 'Images (256×128 PNG)' : 'Imágenes (PNG de 256×128)'}>
+            <Toggle label={english ? 'Log images' : 'Registrar imágenes'} checked={cfg.img} onChange={(v) => up({ img: v })} color="var(--viz-5)" />
+            <Segmented label={english ? 'Every (steps)' : 'Cada (pasos)'} value={String(cfg.imgEvery)} options={['100', '1000', '10000'].map((v) => ({ value: v, label: thousands(Number(v)) }))} onChange={(v) => up({ imgEvery: Number(v) })} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Tiempo por paso" value={`${fmtMs(full.total / N)} (sin registro: ${fmtMs(base / N)})`} />
-          <Readout label="Sobrecoste" value={pct(over)} emphasis />
-          <Readout label="100 000 pasos" value={fmtMs(full.total)} />
-          <Readout label="Sincronizaciones" value={thousands(full.syncs)} />
-          <Readout label="Directorio de registros" value={fmtBytes(full.bytes)} />
-          <Readout label="Hilo principal bloqueado por el escritor" value={fmtMs(full.blockedMs)} />
+          <Readout label={english ? 'Time per step' : 'Tiempo por paso'} value={`${fmtMs(full.total / N)} (${english ? 'without logging' : 'sin registro'}: ${fmtMs(base / N)})`} />
+          <Readout label={english ? 'Overhead' : 'Sobrecoste'} value={pct(over)} emphasis />
+          <Readout label={english ? '100,000 steps' : '100 000 pasos'} value={fmtMs(full.total)} />
+          <Readout label={english ? 'Synchronizations' : 'Sincronizaciones'} value={thousands(full.syncs)} />
+          <Readout label={english ? 'Log directory' : 'Directorio de registros'} value={fmtBytes(full.bytes)} />
+          <Readout label={english ? 'Main thread blocked by writer' : 'Hilo principal bloqueado por el escritor'} value={fmtMs(full.blockedMs)} />
           <Callout tone={insight.tone}>
             <RichText text={insight.text} />
           </Callout>
@@ -166,22 +175,22 @@ export default function LoggingOverhead() {
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: '0.5rem 1rem', marginBottom: '0.6rem' }}>
-          <Segmented label="Parámetros del modelo (supuesto)" value={cfg.model} options={(Object.keys(MODELS) as ModelSize[]).map((k) => ({ value: k, label: MODELS[k].label }))} onChange={(m) => up({ model: m })} />
+          <Segmented label={english ? 'Model parameters (assumed)' : 'Parámetros del modelo (supuesto)'} value={cfg.model} options={(Object.keys(MODELS) as ModelSize[]).map((k) => ({ value: k, label: MODELS[k].label }))} onChange={(m) => up({ model: m })} />
           <div style={{ font: '400 0.78rem/1.4 var(--font-sans)', color: 'var(--ink-2)', maxWidth: '22rem' }}>
-            {`Paso: ${M.g} ms de GPU y ${M.c} ms de CPU para lanzarlo; ${M.tensors} tensores de pesos.`}
+            {english ? `Step: ${M.g} ms GPU and ${M.c} ms CPU to launch; ${M.tensors} weight tensors.` : `Paso: ${M.g} ms de GPU y ${M.c} ms de CPU para lanzarlo; ${M.tensors} tensores de pesos.`}
           </div>
         </div>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>Duración de 100 000 pasos, descompuesta</div>
-        <div style={{ display: 'flex', height: 22, borderRadius: 4, overflow: 'hidden', background: 'var(--surface-sunken)' }} role="img" aria-label="Descomposición de la duración total">
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>{english ? 'Breakdown of 100,000-step duration' : 'Duración de 100 000 pasos, descompuesta'}</div>
+        <div style={{ display: 'flex', height: 22, borderRadius: 4, overflow: 'hidden', background: 'var(--surface-sunken)' }} role="img" aria-label={english ? 'Breakdown of total duration' : 'Descomposición de la duración total'}>
           {parts.map((p) => (
-            <div key={p.label} title={`${p.label}: ${fmtMs(p.v)}`} style={{ width: `${(100 * p.v) / barMax}%`, background: p.color, opacity: p.label === 'entrenar' ? 0.35 : 0.9 }} />
+            <div key={p.label} title={`${p.label}: ${fmtMs(p.v)}`} style={{ width: `${(100 * p.v) / barMax}%`, background: p.color, opacity: p.label === (english ? 'training' : 'entrenar') ? 0.35 : 0.9 }} />
           ))}
-          {inter > 0.002 * barMax && <div title="interacción" style={{ width: `${(100 * inter) / barMax}%`, background: 'var(--ink-3)', opacity: 0.4 }} />}
+          {inter > 0.002 * barMax && <div title={english ? 'interaction' : 'interacción'} style={{ width: `${(100 * inter) / barMax}%`, background: 'var(--ink-3)', opacity: 0.4 }} />}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.2rem 0.9rem', marginTop: '0.3rem', fontSize: '0.76rem', color: 'var(--ink-2)' }}>
           {parts.map((p) => (
             <span key={p.label} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-              <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 2, background: p.color, opacity: p.label === 'entrenar' ? 0.35 : 0.9 }} />
+              <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 2, background: p.color, opacity: p.label === (english ? 'training' : 'entrenar') ? 0.35 : 0.9 }} />
               {p.label} {fmtMs(p.v)}
             </span>
           ))}
@@ -189,20 +198,20 @@ export default function LoggingOverhead() {
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.9rem' }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-            {winKind ? `Cronograma de los pasos ${thousands(wStep - 1)} a ${thousands(wStep + 1)}` : 'Cronograma de tres pasos sin registro'}
+            {winKind ? (english ? `Timeline for steps ${thousands(wStep - 1)} to ${thousands(wStep + 1)}` : `Cronograma de los pasos ${thousands(wStep - 1)} a ${thousands(wStep + 1)}`) : (english ? 'Timeline of three steps without logging' : 'Cronograma de tres pasos sin registro')}
           </div>
           <Segmented
-            label="Alrededor de"
+            label={english ? 'Around' : 'Alrededor de'}
             value={win}
             options={[
-              { value: 'scalar', label: 'escalares' },
-              { value: 'hist', label: 'histograma' },
-              { value: 'img', label: 'imagen' },
+              { value: 'scalar', label: english ? 'scalars' : 'escalares' },
+              { value: 'hist', label: english ? 'histogram' : 'histograma' },
+              { value: 'img', label: english ? 'image' : 'imagen' },
             ]}
             onChange={setWin}
           />
         </div>
-        <svg width={W} height={96} viewBox={`0 0 ${W} 96`} role="img" aria-label="Cronograma de CPU y GPU alrededor de un paso que registra" style={{ display: 'block', width: '100%', height: 'auto', marginTop: '0.25rem', fontFamily: 'var(--font-sans)' }}>
+        <svg width={W} height={96} viewBox={`0 0 ${W} 96`} role="img" aria-label={english ? 'CPU and GPU timeline around a logging step' : 'Cronograma de CPU y GPU alrededor de un paso que registra'} style={{ display: 'block', width: '100%', height: 'auto', marginTop: '0.25rem', fontFamily: 'var(--font-sans)' }}>
           {(['cpu', 'gpu'] as const).map((lane) => (
             <g key={lane}>
               <rect x={labW} y={laneY[lane]} width={px(plotW)} height={laneH} fill="var(--surface-sunken)" rx={3} />
@@ -229,7 +238,7 @@ export default function LoggingOverhead() {
           ))}
         </svg>
         <div style={{ marginTop: '0.2rem' }}>
-          <Legend items={usedKinds.map((k) => ({ label: SEG_STYLE[k].label, color: SEG_STYLE[k].color, kind: 'dot' as const }))} />
+          <Legend items={usedKinds.map((k) => ({ label: english ? segEn[k] : SEG_STYLE[k].label, color: SEG_STYLE[k].color, kind: 'dot' as const }))} />
         </div>
       </div>
     </Widget>

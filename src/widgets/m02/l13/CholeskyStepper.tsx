@@ -122,7 +122,7 @@ function MatGrid({ M, kind, box, boxTone, title, cell }: { M: Mat; kind: (i: num
   );
 }
 
-function PivotBars({ pivots, upto, failAt, status }: { pivots: number[]; upto: number; failAt: number; status: string }) {
+function PivotBars({ pivots, upto, failAt, status, locale }: { locale: 'es' | 'en'; pivots: number[]; upto: number; failAt: number; status: string }) {
   const n = 5;
   const W = 300;
   const Hh = 92;
@@ -133,7 +133,7 @@ function PivotBars({ pivots, upto, failAt, status }: { pivots: number[]; upto: n
   const bw = 22;
   const gap = W / n;
   return (
-    <svg viewBox={`0 0 ${W} ${Hh}`} width="100%" style={{ maxWidth: 360, display: 'block', margin: '0 auto' }} role="img" aria-label="Pivotes de Cholesky">
+    <svg viewBox={`0 0 ${W} ${Hh}`} width="100%" style={{ maxWidth: 360, display: 'block', margin: '0 auto' }} role="img" aria-label={locale === 'en' ? 'Cholesky pivots' : 'Pivotes de Cholesky'}>
       <line x1={8} x2={W - 8} y1={mid} y2={mid} stroke="var(--viz-axis)" strokeWidth={1} />
       {Array.from({ length: n }, (_, k) => {
         const x = gap * k + gap / 2;
@@ -162,28 +162,30 @@ function PivotBars({ pivots, upto, failAt, status }: { pivots: number[]; upto: n
   );
 }
 
-const PHASE_TITLE = (s: CholState) => {
+const PHASE_TITLE = (s: CholState, locale: 'es' | 'en') => {
+  const en = locale === 'en';
   const k = s.k + 1;
   switch (s.phase) {
     case 'start':
-      return 'Matriz de partida';
+      return (en ? 'Starting matrix' : 'Matriz de partida');
     case 'pivot':
-      return `Columna ${k}: pivote y raíz`;
+      return (en ? `Column ${k}: pivot and square root` : `Columna ${k}: pivote y raíz`);
     case 'column':
-      return `Columna ${k}: dividir por $\\ell_{${k}${k}}$`;
+      return (en ? `Column ${k}: divide by $\\ell_{${k}${k}}$` : `Columna ${k}: dividir por $\\ell_{${k}${k}}$`);
     case 'update':
-      return `Columna ${k}: actualizar lo que queda`;
+      return (en ? `Column ${k}: update the remainder` : `Columna ${k}: actualizar lo que queda`);
     case 'fail':
-      return `Columna ${k}: pivote negativo, se detiene`;
+      return (en ? `Column ${k}: negative pivot, stop` : `Columna ${k}: pivote negativo, se detiene`);
     case 'zero':
-      return `Columna ${k}: pivote nulo, se detiene`;
+      return (en ? `Column ${k}: zero pivot, stop` : `Columna ${k}: pivote nulo, se detiene`);
     default:
-      return 'Factorización completa';
+      return (en ? 'Factorization complete' : 'Factorización completa');
   }
 };
 
 /** Interactivo de m02-l13: Cholesky por la derecha, paso a paso, sobre una matriz 5x5. */
-export default function CholeskyStepper() {
+export default function CholeskyStepper({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [presetId, setPresetId] = useState('pd');
   const [tau, setTau] = useState(0);
   const [wrapRef, w] = useElementWidth<HTMLDivElement>();
@@ -240,13 +242,13 @@ export default function CholeskyStepper() {
   const formula = (() => {
     switch (s.phase) {
       case 'start':
-        return String.raw`\mat{A} = \mat{L}\mat{L}\T,\quad \mat{L}\ \text{triangular inferior},\ \ell_{kk} > 0`;
+        return (en ? String.raw`\mat{A} = \mat{L}\mat{L}\T,\quad \mat{L}\ \text{lower triangular},\ \ell_{kk} > 0` : String.raw`\mat{A} = \mat{L}\mat{L}\T,\quad \mat{L}\ \text{triangular inferior},\ \ell_{kk} > 0`);
       case 'pivot':
         return `\\ell_{${kk}${kk}} = \\sqrt{s_{${kk}}} = \\sqrt{${tnc(pv, 3)}} = ${tnc(Math.sqrt(pv), 3)}`;
       case 'column':
         return k < n - 1 ? `\\ell_{i${kk}} = s_{i${kk}} / \\ell_{${kk}${kk}}, \\quad i = ${kk + 1}, \\dots, ${n}` : '';
       case 'update':
-        return `\\mat{S} \\leftarrow \\mat{S}_{22} - \\boldsymbol{\\ell}\\boldsymbol{\\ell}\\T \\quad (\\text{bloque } ${kk + 1}{:}${n})`;
+        return `\\mat{S} \\leftarrow \\mat{S}_{22} - \\boldsymbol{\\ell}\\boldsymbol{\\ell}\\T \\quad (\\text{${en ? "block" : "bloque"} } ${kk + 1}{:}${n})`;
       case 'fail':
         return `s_{${kk}} = ${tnc(pv, 3)} < 0 \\;\\Rightarrow\\; \\det\\mat{A}_{${kk}} = s_1 \\cdots s_{${kk}} < 0`;
       case 'zero':
@@ -261,34 +263,35 @@ export default function CholeskyStepper() {
   const note = (() => {
     switch (s.phase) {
       case 'start':
-        return 'Cada columna da tres pasos: raíz del pivote, división de la columna y actualización del bloque restante.';
+        return (en ? 'Each column takes three steps: square root of the pivot, division of the column, and update of the remaining block.' : 'Cada columna da tres pasos: raíz del pivote, división de la columna y actualización del bloque restante.');
       case 'pivot':
-        return `$s_{${kk}}$ es la esquina del bloque que queda por factorizar (en la columna 1, $a_{11}$). Vale $\\det\\mat{A}_{${kk}} / \\det\\mat{A}_{${kk - 1}}$, y por eso es positivo si $\\mat{A}$ es definida positiva.`;
+        return (en ? `$s_{${kk}}$ is the corner of the remaining block (in column 1, $a_{11}$). It equals $\\det\\mat{A}_{${kk}} / \\det\\mat{A}_{${kk - 1}}$, so it is positive if $\\mat{A}$ is positive definite.` : `$s_{${kk}}$ es la esquina del bloque que queda por factorizar (en la columna 1, $a_{11}$). Vale $\\det\\mat{A}_{${kk}} / \\det\\mat{A}_{${kk - 1}}$, y por eso es positivo si $\\mat{A}$ es definida positiva.`);
       case 'column':
-        return `Así $\\ell_{i${kk}}\\ell_{${kk}${kk}}$ reproduce la entrada $(i, ${kk})$ del bloque. La columna ${kk} de $\\mat{L}$ queda terminada.`;
+        return (en ? `Thus $\\ell_{i${kk}}\\ell_{${kk}${kk}}$ reproduces entry $(i, ${kk})$ of the block. Column ${kk} of $\\mat{L}$ is complete.` : `Así $\\ell_{i${kk}}\\ell_{${kk}${kk}}$ reproduce la entrada $(i, ${kk})$ del bloque. La columna ${kk} de $\\mat{L}$ queda terminada.`);
       case 'update':
-        return 'Se resta el producto exterior de la columna recién calculada. Lo que queda es el complemento de Schur, que vuelve a ser definido positivo si $\\mat{A}$ lo es.';
+        return (en ? 'Subtract the outer product of the newly calculated column. The remainder is the Schur complement, which is positive definite if $\\mat{A}$ is.' : 'Se resta el producto exterior de la columna recién calculada. Lo que queda es el complemento de Schur, que vuelve a ser definido positivo si $\\mat{A}$ lo es.');
       case 'fail':
-        return `No existe $\\sqrt{s_{${kk}}}$. El recuadro marca $\\mat{A}_{${kk}}$: su determinante es negativo, luego tiene un autovalor negativo y $\\mat{A}$ no es definida positiva.`;
+        return (en ? `The square root $\\sqrt{s_{${kk}}}$ does not exist. The box marks $\\mat{A}_{${kk}}$: its determinant is negative, so it has a negative eigenvalue and $\\mat{A}$ is not positive definite.` : `No existe $\\sqrt{s_{${kk}}}$. El recuadro marca $\\mat{A}_{${kk}}$: su determinante es negativo, luego tiene un autovalor negativo y $\\mat{A}$ no es definida positiva.`);
       case 'zero':
-        return `$\\mat{A}_{${kk}}$ es singular. Si $\\mat{A}$ es semidefinida, la columna que habría que dividir también es nula ($0/0$): Cholesky estricto se detiene.`;
+        return (en ? `$\\mat{A}_{${kk}}$ is singular. If $\\mat{A}$ is semidefinite, the column to divide is also zero ($0/0$): strict Cholesky stops.` : `$\\mat{A}_{${kk}}$ es singular. Si $\\mat{A}$ es semidefinida, la columna que habría que dividir también es nula ($0/0$): Cholesky estricto se detiene.`);
       default:
-        return 'Cinco pivotes positivos: $\\mat{A}$ es definida positiva y $\\mat{A} = \\mat{L}\\mat{L}\\T$.';
+        return (en ? 'Five positive pivots: $\\mat{A}$ is positive definite and $\\mat{A} = \\mat{L}\\mat{L}\\T$.' : 'Cinco pivotes positivos: $\\mat{A}$ es definida positiva y $\\mat{A} = \\mat{L}\\mat{L}\\T$.');
     }
   })();
 
   const verdict =
     tr.status === 'ok'
-      ? { tone: 'good' as const, text: `Cholesky termina: definida positiva. $\\lambda_{\\min}(\\mat{A} + \\tau\\mat{I}) = ${tnc(lams[0] + tau, 3)}$.` }
+      ? { tone: 'good' as const, text: (en ? `Cholesky completes: positive definite. $\\lambda_{\\min}(\\mat{A} + \\tau\\mat{I}) = ${tnc(lams[0] + tau, 3)}$.` : `Cholesky termina: definida positiva. $\\lambda_{\\min}(\\mat{A} + \\tau\\mat{I}) = ${tnc(lams[0] + tau, 3)}$.`) }
       : tr.status === 'fail'
-        ? { tone: 'warn' as const, text: `Falla en la columna ${tr.failAt + 1}: no es definida positiva. Hace falta $\\tau > ${tnc(-lams[0], 3)} = -\\lambda_{\\min}(\\mat{A})$.` }
+        ? { tone: 'warn' as const, text: (en ? `Fails at column ${tr.failAt + 1}: not positive definite. It needs $\\tau > ${tnc(-lams[0], 3)} = -\\lambda_{\\min}(\\mat{A})$.` : `Falla en la columna ${tr.failAt + 1}: no es definida positiva. Hace falta $\\tau > ${tnc(-lams[0], 3)} = -\\lambda_{\\min}(\\mat{A})$.`) }
         : lams[0] + tau > -1e-9
-          ? { tone: 'warn' as const, text: `Pivote nulo en la columna ${tr.failAt + 1}: semidefinida singular, no definida positiva. Cualquier desplazamiento adicional positivo la hace definida positiva.` }
-          : { tone: 'warn' as const, text: `Pivote nulo en la columna ${tr.failAt + 1}: no es definida positiva. Hace falta $\\tau > ${tnc(-lams[0], 3)} = -\\lambda_{\\min}(\\mat{A})$.` };
+          ? { tone: 'warn' as const, text: (en ? `Zero pivot at column ${tr.failAt + 1}: singular semidefinite, not positive definite. Any further positive shift makes it positive definite.` : `Pivote nulo en la columna ${tr.failAt + 1}: semidefinida singular, no definida positiva. Cualquier desplazamiento adicional positivo la hace definida positiva.`) }
+          : { tone: 'warn' as const, text: (en ? `Zero pivot at column ${tr.failAt + 1}: not positive definite. It needs $\\tau > ${tnc(-lams[0], 3)} = -\\lambda_{\\min}(\\mat{A})$.` : `Pivote nulo en la columna ${tr.failAt + 1}: no es definida positiva. Hace falta $\\tau > ${tnc(-lams[0], 3)} = -\\lambda_{\\min}(\\mat{A})$.`) };
 
   return (
     <Widget
-      hint="Reproduce o avanza paso a paso. Cambia de matriz o desplaza la diagonal con $\tau$ hasta que Cholesky pase o falle."
+      locale={locale}
+      hint={en ? "Play or advance step by step. Change the matrix or shift its diagonal by $\\tau$ until Cholesky succeeds or fails." : "Reproduce o avanza paso a paso. Cambia de matriz o desplaza la diagonal con $\\tau$ hasta que Cholesky pase o falle."}
       onReset={() => {
         setPresetId('pd');
         setTau(0);
@@ -297,9 +300,9 @@ export default function CholeskyStepper() {
       }}
       controls={
         <>
-          <Player stepper={stepper} label={(st) => `paso ${st}/${tr.states.length - 1}`} />
-          <Select label="Matriz" value={presetId} onChange={(v) => { setPresetId(v); stepper.setStep(0); }} options={PRESETS.map((p) => ({ value: p.id, label: p.name }))} />
-          <Slider label="Desplazamiento $\tau$ en $\mat{A} + \tau\mat{I}$" value={tau} min={-2} max={2} step={0.01} format={(x) => fmt(x, 2)} onChange={setTau} />
+          <Player locale={locale} stepper={stepper} label={(st) => `${en ? "step" : "paso"} ${st}/${tr.states.length - 1}`} />
+          <Select label={en ? "Matrix" : "Matriz"} value={presetId} onChange={(v) => { setPresetId(v); stepper.setStep(0); }} options={PRESETS.map((p) => ({ value: p.id, label: en ? ({ pd: 'Positive definite', fail4: 'Positive diagonal, indefinite', pos: 'All entries positive', semi: 'Semidefinite (rank 4)', hilb: 'Hilbert 5×5 (nearly singular)' } as Record<string, string>)[p.id] : p.name }))} />
+          <Slider label={en ? "Shift $\\tau$ in $\\mat{A} + \\tau\\mat{I}$" : "Desplazamiento $\\tau$ en $\\mat{A} + \\tau\\mat{I}$"} value={tau} min={-2} max={2} step={0.01} format={(x) => fmt(x, 2)} onChange={setTau} />
         </>
       }
       readouts={
@@ -318,13 +321,13 @@ export default function CholeskyStepper() {
     >
       <div ref={wrapRef}>
         <div style={{ display: 'flex', flexDirection: stacked ? 'column' : 'row', justifyContent: 'center', alignItems: 'center', gap: stacked ? 'var(--s-3)' : 'var(--s-6)', padding: 'var(--s-2) 0' }}>
-          <MatGrid M={A} kind={kindA} box={boxSize} boxTone={boxTone} cell={cell} title={boxSize > 0 && boxSize < n ? `$\\mat{A}$, recuadro: $\\mat{A}_{${boxSize}}$` : '$\\mat{A} + \\tau\\mat{I}$'} />
-          <MatGrid M={work} kind={kindW} box={0} boxTone="info" cell={cell} title="Trabajo: $\mat{L}$ (azul) y bloque restante $\mat{S}$" />
+          <MatGrid M={A} kind={kindA} box={boxSize} boxTone={boxTone} cell={cell} title={boxSize > 0 && boxSize < n ? `$\\mat{A}$, ${en ? "box" : "recuadro"}: $\\mat{A}_{${boxSize}}$` : '$\\mat{A} + \\tau\\mat{I}$'} />
+          <MatGrid M={work} kind={kindW} box={0} boxTone="info" cell={cell} title={en ? "Work: $\\mat{L}$ (blue) and remaining block $\\mat{S}$" : "Trabajo: $\\mat{L}$ (azul) y bloque restante $\\mat{S}$"} />
         </div>
         <div style={{ borderTop: '1px solid var(--line)', marginTop: 'var(--s-2)', paddingTop: 'var(--s-2)', display: 'flex', flexWrap: 'wrap', gap: 'var(--s-3)', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ flex: '1 1 16rem', minWidth: 0 }}>
             <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--ink)' }}>
-              <RichText text={`Paso ${stepper.step}. ${PHASE_TITLE(s)}`} />
+              <RichText text={`${en ? "Step" : "Paso"} ${stepper.step}. ${PHASE_TITLE(s, locale)}`} />
             </div>
             {formula && (
               <div style={{ overflowX: 'auto', overflowY: 'hidden' }}>
@@ -337,9 +340,9 @@ export default function CholeskyStepper() {
           </div>
           <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
             <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', textAlign: 'center' }}>
-              <RichText text="Pivotes $s_k = \det\mat{A}_k / \det\mat{A}_{k-1}$ (escala raíz)" />
+              <RichText text={en ? "Pivots $s_k = \\det\\mat{A}_k / \\det\\mat{A}_{k-1}$ (square-root scale)" : "Pivotes $s_k = \\det\\mat{A}_k / \\det\\mat{A}_{k-1}$ (escala raíz)"} />
             </div>
-            <PivotBars pivots={tr.pivots} upto={s.phase === 'start' ? 0 : s.phase === 'done' ? n : k + 1} failAt={tr.failAt} status={tr.status} />
+            <PivotBars locale={locale} pivots={tr.pivots} upto={s.phase === 'start' ? 0 : s.phase === 'done' ? n : k + 1} failAt={tr.failAt} status={tr.status} />
           </div>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Segmented, Slider, Readout, Callout, RichText, Legend, LiveTex, useWidth, r2 } from '@/widgets/kit';
 import { binom, binomModLucas, digits, int } from './lib';
 
@@ -37,7 +38,8 @@ const C_TARGET = 'var(--viz-5)';
 const mix = (c: string, p: number) => `color-mix(in srgb, ${c} ${p}%, var(--viz-surface))`;
 const sub = (s: number[]) => s.join('');
 
-export default function PascalIdentities() {
+export default function PascalIdentities({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('hockey');
   const [p, setP] = useState(2);
   const [sel, setSel] = useState<[number, number]>(DEFAULT_SEL.hockey);
@@ -105,7 +107,7 @@ export default function PascalIdentities() {
       : String.raw`\binom{${sn}}{${sk}} = 1 \quad \text{(borde del triángulo)}`;
     readouts = (
       <Callout tone="info">
-        <RichText text="Fija un elemento: los subconjuntos de tamaño $k$ que lo contienen son $\binom{n-1}{k-1}$ y los que no, $\binom{n-1}{k}$." />
+        <RichText text={en ? 'Fix one element: the subsets of size $k$ containing it number $\\binom{n-1}{k-1}$, and those without it number $\\binom{n-1}{k}$.' : 'Fija un elemento: los subconjuntos de tamaño $k$ que lo contienen son $\\binom{n-1}{k-1}$ y los que no, $\\binom{n-1}{k}$.'} />
       </Callout>
     );
   } else if (mode === 'hockey') {
@@ -117,16 +119,16 @@ export default function PascalIdentities() {
         : String.raw`\text{elige una casilla con } k \ge 1`;
     readouts = (
       <>
-        <Readout label="Sumandos" value={String(terms.length)} />
+        <Readout label={en ? 'Terms' : 'Sumandos'} value={String(terms.length)} />
         {sk >= 1 ? (
           <Callout tone="info">
             <RichText
-              text={String.raw`Un subconjunto de tamaño $${sk}$ de $\{1, \dots, ${sn}\}$ queda determinado por su mayor elemento $j$ y los $${sk - 1}$ restantes, elegidos de $\{1, \dots, j - 1\}$: un sumando por cada $j$.`}
+              text={en ? String.raw`A subset of size $${sk}$ of $\{1, \dots, ${sn}\}$ is determined by its largest element $j$ and the remaining $${sk - 1}$ elements chosen from $\{1, \dots, j - 1\}$: one term per $j$.` : String.raw`Un subconjunto de tamaño $${sk}$ de $\{1, \dots, ${sn}\}$ queda determinado por su mayor elemento $j$ y los $${sk - 1}$ restantes, elegidos de $\{1, \dots, j - 1\}$: un sumando por cada $j$.`}
             />
           </Callout>
         ) : (
           <Callout tone="warn">
-            <RichText text="Elige una casilla que no esté en el borde izquierdo ($k \ge 1$): el mango del palo está en la diagonal $k - 1$." />
+            <RichText text={en ? 'Select a cell away from the left edge ($k \\ge 1$): the stick lies on diagonal $k - 1$.' : 'Elige una casilla que no esté en el borde izquierdo ($k \\ge 1$): el mango del palo está en la diagonal $k - 1$.'} />
           </Callout>
         )}
       </>
@@ -138,10 +140,10 @@ export default function PascalIdentities() {
     formula = String.raw`\sum_k \binom{${sn}}{k} = ${row.join(' + ')} = ${int(2 ** sn)} = 2^{${sn}}`;
     readouts = (
       <>
-        <Readout label="Suma alternada" tex value={String.raw`\textstyle\sum_k (-1)^k \binom{${sn}}{k} = ${sn === 0 ? 1 : 0}`} />
-        <Readout label="Suma de cuadrados" tex value={String.raw`${int(sq)} = \binom{${2 * sn}}{${sn}}`} />
+        <Readout label={en ? 'Alternating sum' : 'Suma alternada'} tex value={String.raw`\textstyle\sum_k (-1)^k \binom{${sn}}{k} = ${sn === 0 ? 1 : 0}`} />
+        <Readout label={en ? 'Sum of squares' : 'Suma de cuadrados'} tex value={String.raw`${int(sq)} = \binom{${2 * sn}}{${sn}}`} />
         <Callout tone="info">
-          <RichText text="La suma alternada es $(1 - 1)^n$: hay tantos subconjuntos de tamaño par como impar. Los cuadrados son Vandermonde con $m = n = r$." />
+          <RichText text={en ? 'The alternating sum is $(1 - 1)^n$: there are equally many subsets of even and odd size. The squares are Vandermonde with $m = n = r$.' : 'La suma alternada es $(1 - 1)^n$: hay tantos subconjuntos de tamaño par como impar. Los cuadrados son Vandermonde con $m = n = r$.'} />
         </Callout>
       </>
     );
@@ -157,9 +159,9 @@ export default function PascalIdentities() {
     formula = String.raw`\sum_k \binom{${mEff}}{k}\binom{${sn - mEff}}{${r} - k} = ${terms.join(' + ') || '0'} = ${binom(sn, r)} = \binom{${sn}}{${r}}`;
     readouts = (
       <>
-        <Readout label="Filas que se combinan" tex value={String.raw`m = ${mEff},\; n = ${sn - mEff}`} />
+        <Readout label={en ? 'Rows combined' : 'Filas que se combinan'} tex value={String.raw`m = ${mEff},\; n = ${sn - mEff}`} />
         <Callout tone="info">
-          <RichText text={String.raw`Un comité de $${r}$ entre $${mEff}$ personas de un grupo y $${sn - mEff}$ de otro: $k$ del primero y $${r} - k$ del segundo.`} />
+          <RichText text={en ? String.raw`A committee of $${r}$ chosen from $${mEff}$ people in one group and $${sn - mEff}$ in another: $k$ from the first and $${r} - k$ from the second.` : String.raw`Un comité de $${r}$ entre $${mEff}$ personas de un grupo y $${sn - mEff}$ de otro: $k$ del primero y $${r} - k$ del segundo.`} />
         </Callout>
       </>
     );
@@ -183,28 +185,33 @@ export default function PascalIdentities() {
     formula = String.raw`\binom{${sn}}{${sk}} = ${int(binom(sn, sk))} \equiv ${prodTex} \equiv ${prod} \pmod{${p}}`;
     readouts = (
       <>
-        <Readout label="Resto directo" tex value={String.raw`${int(binom(sn, sk))} \bmod ${p} = ${binom(sn, sk) % p}`} />
-        <Readout label={`No nulos en la fila ${sn}`} value={String(nonzeroRow)} emphasis />
+        <Readout label={en ? 'Direct remainder' : 'Resto directo'} tex value={String.raw`${int(binom(sn, sk))} \bmod ${p} = ${binom(sn, sk) % p}`} />
+        <Readout label={`${en ? 'Nonzero entries in row' : 'No nulos en la fila'} ${sn}`} value={String(nonzeroRow)} emphasis />
         <Callout tone="info">
-          <RichText text={String.raw`Por Lucas, la fila $${sn}$ tiene $${factors} = ${nonzeroRow}$ entradas no divisibles por $${p}$: una por cada elección de dígitos $k_i \le n_i$.`} />
+          <RichText text={en ? String.raw`By Lucas, row $${sn}$ has $${factors} = ${nonzeroRow}$ entries not divisible by $${p}$: one for each choice of digits $k_i \le n_i$.` : String.raw`Por Lucas, la fila $${sn}$ tiene $${factors} = ${nonzeroRow}$ entradas no divisibles por $${p}$: una por cada elección de dígitos $k_i \le n_i$.`} />
         </Callout>
       </>
     );
   }
 
+  if (en) {
+    general = general.replace('Regla de Pascal', 'Pascal’s rule').replace('Palo de hockey', 'Hockey-stick identity').replace('El teorema del binomio en', 'The binomial theorem at').replace('Lucas, dígito a dígito', 'Lucas, digit by digit').replace('$ y $', '$ and $');
+    formula = formula.replace('borde del triángulo', 'edge of the triangle').replace('elige una casilla con', 'select a cell with');
+  }
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         changeMode('hockey');
         setP(2);
       }}
-      hint="Pulsa o pasa el ratón por una casilla: el triángulo resalta los términos de la identidad que acaba en ella."
+      hint={en ? 'Select or hover over a cell: the triangle highlights the terms of the identity ending there.' : 'Pulsa o pasa el ratón por una casilla: el triángulo resalta los términos de la identidad que acaba en ella.'}
       controls={
         <>
-          <Select label="Identidad" value={mode} options={MODES} onChange={(v) => changeMode(v)} />
+          <Select label={en ? 'Identity' : 'Identidad'} value={mode} options={MODES.map(o => ({ ...o, label: en ? ({ pascal: 'Pascal’s rule', hockey: 'Hockey-stick identity', row: 'Row sums', vander: 'Vandermonde', mod: 'Modulo p (Lucas)' } as const)[o.value] : o.label }))} onChange={(v) => changeMode(v)} />
           {mode === 'mod' && (
             <Segmented
-              label="Primo $p$"
+              label={en ? 'Prime $p$' : 'Primo $p$'}
               options={[
                 { value: '2', label: '2' },
                 { value: '3', label: '3' },
@@ -219,14 +226,14 @@ export default function PascalIdentities() {
             />
           )}
           {mode === 'vander' && (
-            <Slider label="Tamaño del primer grupo $m$" value={mEff} min={0} max={sn} step={1} onChange={setM} color={C_TERM} />
+            <Slider label={en ? 'Size of first group $m$' : 'Tamaño del primer grupo $m$'} value={mEff} min={0} max={sn} step={1} onChange={setM} color={C_TERM} />
           )}
         </>
       }
       readouts={readouts}
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Triángulo de Pascal" style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Pascal’s triangle' : 'Triángulo de Pascal'} style={{ display: 'block', maxWidth: '100%', touchAction: 'manipulation' }}>
           {Array.from({ length: rows }, (_, n) =>
             Array.from({ length: n + 1 }, (_, k) => {
               const x = cx(n, k);
@@ -282,20 +289,20 @@ export default function PascalIdentities() {
         items={
           mode === 'mod'
             ? [
-                { label: `resto 0 (divisible por ${p})`, color: 'var(--ink-3)', kind: 'area' },
-                ...Array.from({ length: p - 1 }, (_, i) => ({ label: `resto ${i + 1}`, color: RES_COLORS[i], kind: 'dot' as const })),
+                { label: en ? `remainder 0 (divisible by ${p})` : `resto 0 (divisible por ${p})`, color: 'var(--ink-3)', kind: 'area' },
+                ...Array.from({ length: p - 1 }, (_, i) => ({ label: `${en ? 'remainder' : 'resto'} ${i + 1}`, color: RES_COLORS[i], kind: 'dot' as const })),
               ]
             : mode === 'row'
-              ? [{ label: 'fila elegida', color: C_TERM, kind: 'area' }]
+              ? [{ label: en ? 'selected row' : 'fila elegida', color: C_TERM, kind: 'area' }]
               : mode === 'vander'
                 ? [
-                    { label: `fila $m = ${mEff}$`, color: C_TERM, kind: 'area' },
-                    { label: `fila $n = ${sn - mEff}$`, color: C_TERM2, kind: 'area' },
-                    { label: 'resultado', color: C_TARGET, kind: 'area' },
+                    { label: `${en ? 'row' : 'fila'} $m = ${mEff}$`, color: C_TERM, kind: 'area' },
+                    { label: `${en ? 'row' : 'fila'} $n = ${sn - mEff}$`, color: C_TERM2, kind: 'area' },
+                    { label: en ? 'result' : 'resultado', color: C_TARGET, kind: 'area' },
                   ]
                 : [
-                    { label: 'sumandos', color: C_TERM, kind: 'area' },
-                    { label: 'resultado', color: C_TARGET, kind: 'area' },
+                    { label: en ? 'terms' : 'sumandos', color: C_TERM, kind: 'area' },
+                    { label: en ? 'result' : 'resultado', color: C_TARGET, kind: 'area' },
                   ]
         }
       />

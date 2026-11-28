@@ -77,7 +77,8 @@ function run(ds: DS, k: number) {
   return out;
 }
 
-export default function EmbeddingBench() {
+export default function EmbeddingBench({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [ds, setDs] = useState<DS>('roll');
@@ -110,7 +111,7 @@ export default function EmbeddingBench() {
       const cell = Math.floor(Math.min(Wp, Hp - 4) / 5);
       const px = cell / 9;
       return (
-        <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Algunos dígitos del conjunto" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Some digits from the dataset" : "Algunos dígitos del conjunto"} style={{ display: 'block', maxWidth: '100%' }}>
           {Array.from({ length: 25 }, (_, a) => {
             const x = D.X[a * 10];
             const ox = (Wp - 5 * cell) / 2 + (a % 5) * cell;
@@ -124,7 +125,7 @@ export default function EmbeddingBench() {
     }
     const { sx, sy } = fitScales(D.view, Wp, Hp, 10);
     return (
-      <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Datos originales" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Original data" : "Datos originales"} style={{ display: 'block', maxWidth: '100%' }}>
         {D.view.map((p, i) => (
           <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={rPt} fill={fill(i)} opacity={0.85} />
         ))}
@@ -144,7 +145,7 @@ export default function EmbeddingBench() {
       // PCA e Isomap son métricos: misma escala en los dos ejes; los espectrales locales, escala libre
       const { sx, sy } = m <= 1 ? fitScales(r.Y, Wp, Hp, 10) : fitScalesFree(r.Y, Wp, Hp, 10);
       body = (
-        <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={`Incrustación de ${METHODS[m]}`} style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={`${en ? "Embedding of" : "Incrustación de"} ${METHODS[m]}`} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={0.5} y={0.5} width={Wp - 1} height={Hp - 1} fill="none" stroke="var(--viz-grid)" />
           {r.Y.map((p, i) => (
             <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={rPt} fill={fill(i)} opacity={0.85} />
@@ -152,8 +153,8 @@ export default function EmbeddingBench() {
         </svg>
       );
     }
-    const tStr = isFinite(TT(r)) ? num(TT(r), 3) : 'no definida';
-    const cStr = isFinite(CC(r)) ? num(CC(r), 3) : 'no definida';
+    const tStr = isFinite(TT(r)) ? num(TT(r), 3) : (en ? 'undefined' : 'no definida');
+    const cStr = isFinite(CC(r)) ? num(CC(r), 3) : (en ? 'undefined' : 'no definida');
     return (
       <div key={m} style={{ minWidth: 0 }}>
         <div style={{ ...panelTitle, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0 0.4rem' }}>
@@ -174,7 +175,8 @@ export default function EmbeddingBench() {
     sphere: 'Una esfera no cabe en el plano sin romperse. El primer autoespacio no trivial de su Laplaciano tiene dimensión 3 (las funciones $x$, $y$, $z$), y dos de sus autovectores dan una proyección que pliega un hemisferio sobre el otro.',
     digits: 'En los dígitos (64 dimensiones) no hay variedad conocida ni coordenadas verdaderas: solo puedes comparar T y C frente a los datos, y el mejor método cambia con $k$.',
   };
-  const warn = comps > 1 ? `El grafo de ${dk} vecinos tiene ${comps} componentes conexas.` : '';
+  const notesEn: Record<DS, string> = { roll: 'PCA only projects: it sees the spiral but does not unroll it. Isomap unfolds the rectangle and LLE nearly does, with its characteristic normalization curvature. Eigenmaps and diffusion maps form a horseshoe: their second coordinate is the second length harmonic, not height. Against true coordinates, Isomap and LLE approach T = 1 while the horseshoe is lower. Increase k to 20 for shortcuts; with very small k the graph disconnects.', s: 'The S is more elongated than the Swiss roll (length 3π versus height 2): local spectral methods again form a horseshoe while Isomap unfolds it. Compare both T and C references.', moons: 'In the plane, T and C against the data favor PCA, which merely rotates the cloud. Lower k until the graph disconnects: Isomap becomes undefined and spectral methods use coordinates to separate components.', sphere: 'A sphere cannot fit into a plane without tearing. Its first nontrivial Laplacian eigenspace is three-dimensional (x, y, z); two eigenvectors project one hemisphere over the other.', digits: 'For 64-dimensional digits there is no known manifold or true coordinates: compare T and C against the data; the best method changes with k.' };
+  const warn = comps > 1 ? `${en ? "The" : "El grafo de"} ${dk} ${en ? "neighbor graph has" : "vecinos tiene"} ${comps} ${en ? "connected components" : "componentes conexas"}.` : '';
 
   return (
     <Widget
@@ -183,17 +185,17 @@ export default function EmbeddingBench() {
         setK(10);
         setTruth(false);
       }}
-      hint="Cambia de conjunto y mueve k. T y C se miden con 10 vecinos; en verde, el mejor de cada columna."
+      hint={en ? "Change dataset and adjust k. T and C use 10 neighbors; green marks the best in each column." : "Cambia de conjunto y mueve k. T y C se miden con 10 vecinos; en verde, el mejor de cada columna."}
       controls={
         <>
-          <Segmented label="Datos" value={ds} options={DS_OPTS} onChange={setDs} />
-          <Slider label="Vecinos $k$ del grafo" value={k} min={3} max={20} step={1} onChange={setK} format={(v) => String(v)} />
-          <Toggle label="Medir frente a las coordenadas verdaderas (Swiss roll y S)" checked={truth} onChange={setTruth} disabled={!D.chart} />
+          <Segmented label={en ? "Data" : "Datos"} value={ds} options={en ? DS_OPTS.map((v) => ({ ...v, label: v.value === 'moons' ? 'Moons' : v.value === 'sphere' ? 'Sphere' : v.value === 'digits' ? 'Digits' : v.label })) : DS_OPTS} onChange={setDs} />
+          <Slider label={en ? "Graph neighbors $k$" : "Vecinos $k$ del grafo"} value={k} min={3} max={20} step={1} onChange={setK} format={(v) => String(v)} />
+          <Toggle label={en ? "Measure against true coordinates (Swiss roll and S)" : "Medir frente a las coordenadas verdaderas (Swiss roll y S)"} checked={truth} onChange={setTruth} disabled={!D.chart} />
         </>
       }
       readouts={
         <Callout tone={comps > 1 ? 'warn' : 'info'}>
-          <RichText text={`${warn ? warn + ' ' : ''}${notes[dds]}`} />
+          <RichText text={`${warn ? warn + ' ' : ''}${en ? notesEn[dds] : notes[dds]}`} />
         </Callout>
       }
       layout="bottom"
@@ -210,14 +212,14 @@ export default function EmbeddingBench() {
           D.classes
             ? dds === 'moons'
               ? [
-                  { label: 'luna 1', color: GROUP_COLORS[0], kind: 'dot' },
-                  { label: 'luna 2', color: GROUP_COLORS[1], kind: 'dot' },
+                  { label: (en ? 'moon 1' : 'luna 1'), color: GROUP_COLORS[0], kind: 'dot' },
+                  { label: (en ? 'moon 2' : 'luna 2'), color: GROUP_COLORS[1], kind: 'dot' },
                 ]
               : Array.from({ length: 10 }, (_, c) => ({ label: String(c), color: GROUP_COLORS[c], kind: 'dot' as const }))
             : [
-                { label: dds === 'sphere' ? 'z = −1' : 'inicio del parámetro', color: 'var(--viz-7)', kind: 'dot' },
-                { label: 'medio', color: 'var(--viz-3)', kind: 'dot' },
-                { label: dds === 'sphere' ? 'z = 1' : 'final', color: 'var(--viz-4)', kind: 'dot' },
+                { label: dds === 'sphere' ? 'z = −1' : (en ? 'parameter start' : 'inicio del parámetro'), color: 'var(--viz-7)', kind: 'dot' },
+                { label: (en ? 'middle' : 'medio'), color: 'var(--viz-3)', kind: 'dot' },
+                { label: dds === 'sphere' ? 'z = 1' : (en ? 'end' : 'final'), color: 'var(--viz-4)', kind: 'dot' },
               ]
         }
       />

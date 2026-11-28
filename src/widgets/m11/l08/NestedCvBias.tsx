@@ -78,7 +78,8 @@ function histogram(vals: number[], lo: number, hi: number, bins: number) {
   return c.map((x) => x / vals.length);
 }
 
-export default function NestedCvBias() {
+export default function NestedCvBias({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [N, setN] = useState(20);
   const [n, setNn] = useState(200);
@@ -144,30 +145,30 @@ export default function NestedCvBias() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube $N$ y mira cómo el máximo se separa de la verdad; sube $n$ y se acerca. Haz las configuraciones parecidas con $\lambda$: el sesgo baja. La CV anidada se queda centrada en $p$ con cualquier $N$ y cualquier $k$."
+      hint={en ? "Increase $N$ and watch the maximum move away from the truth; increase $n$ and it moves closer. Make configurations similar with $\\lambda$: bias decreases. Nested CV remains centered on $p$ for any $N$ and $k$." : "Sube $N$ y mira cómo el máximo se separa de la verdad; sube $n$ y se acerca. Haz las configuraciones parecidas con $\\lambda$: el sesgo baja. La CV anidada se queda centrada en $p$ con cualquier $N$ y cualquier $k$."}
       controls={
         <>
-          <Slider label="Configuraciones probadas $N$" value={N} min={1} max={100} step={1} onChange={setN} format={(v) => String(v)} color="var(--viz-2)" />
-          <Slider label="Ejemplos de validación $n$" value={n} min={50} max={400} step={10} onChange={setNn} format={(v) => String(v)} />
-          <Slider label="Pliegues externos $k$" value={k} min={2} max={10} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="Exactitud real $p$ (la misma para todas)" value={p} min={0.6} max={0.95} step={0.01} onChange={setP} format={(v) => num(v, 2)} />
-          <Slider label="Parecido entre configuraciones $\lambda$" value={lam} min={0} max={0.95} step={0.05} onChange={setLam} format={(v) => num(v, 2)} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Repetir la simulación</Button>
+          <Slider label={en ? "Configurations tried $N$" : "Configuraciones probadas $N$"} value={N} min={1} max={100} step={1} onChange={setN} format={(v) => String(v)} color="var(--viz-2)" />
+          <Slider label={en ? "Validation examples $n$" : "Ejemplos de validación $n$"} value={n} min={50} max={400} step={10} onChange={setNn} format={(v) => String(v)} />
+          <Slider label={en ? "Outer folds $k$" : "Pliegues externos $k$"} value={k} min={2} max={10} step={1} onChange={setK} format={(v) => String(v)} color="var(--viz-1)" />
+          <Slider label={en ? "True accuracy $p$ (same for all)" : "Exactitud real $p$ (la misma para todas)"} value={p} min={0.6} max={0.95} step={0.01} onChange={setP} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Similarity between configurations $\\lambda$" : "Parecido entre configuraciones $\\lambda$"} value={lam} min={0} max={0.95} step={0.05} onChange={setLam} format={(v) => num(v, 2)} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Repeat simulation' : 'Repetir la simulación'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media del mejor de $N$ (sesgo)" value={sim ? `${num(mMax, 3)} (${signed(biasPts)} puntos)` : '…'} color="var(--viz-2)" emphasis />
-          <Readout label="Predicción $p + \sigma\sqrt{1-\rho}\,\mathbb{E}[\max]$" value={num(pred, 3)} />
-          <Readout label="Media de la CV anidada" value={sim ? `${num(mNest, 3)} (${signed(100 * (mNest - p))} puntos)` : '…'} color="var(--viz-1)" emphasis />
-          <Readout label="Desviación típica: mejor de N / anidada" value={sim ? `${num(sd(sim.maxv), 3)} / ${num(sd(sim.nested), 3)}` : '…'} />
-          <Readout label="$\sigma$ de una sola CV y $\rho = \lambda^2$" value={`${num(sigma, 3)} y ${num(rho, 2)}`} />
+          <Readout label={en ? "Mean of the best of $N$ (bias)" : "Media del mejor de $N$ (sesgo)"} value={sim ? `${num(mMax, 3)} (${signed(biasPts)} ${en ? 'points' : 'puntos'})` : '…'} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Prediction $p + \\sigma\\sqrt{1-\\rho}\\,\\mathbb{E}[\\max]$" : "Predicción $p + \\sigma\\sqrt{1-\\rho}\\,\\mathbb{E}[\\max]$"} value={num(pred, 3)} />
+          <Readout label={en ? "Mean nested CV" : "Media de la CV anidada"} value={sim ? `${num(mNest, 3)} (${signed(100 * (mNest - p))} ${en ? 'points' : 'puntos'})` : '…'} color="var(--viz-1)" emphasis />
+          <Readout label={en ? "Standard deviation: best of N / nested" : "Desviación típica: mejor de N / anidada"} value={sim ? `${num(sd(sim.maxv), 3)} / ${num(sd(sim.nested), 3)}` : '…'} />
+          <Readout label={en ? "$\\sigma$ of one CV and $\\rho = \\lambda^2$" : "$\\sigma$ de una sola CV y $\\rho = \\lambda^2$"} value={`${num(sigma, 3)} ${en ? 'and' : 'y'} ${num(rho, 2)}`} />
           <Callout tone={N === 1 ? 'good' : 'warn'}>
             <RichText
               text={
                 N === 1
-                  ? 'Con una sola configuración no hay selección: su CV no está sesgada por la búsqueda.'
-                  : `Ninguna configuración es mejor que otra, pero la mejor puntuación promedia ${num(mMax, 3)}: ${num(biasPts, 1)} puntos de optimismo puro (la aproximación normal predice ${num(eN * Math.sqrt(1 - rho), 2)}·σ = ${num(100 * (pred - p), 1)} puntos). Si reportas ese número, prometes un rendimiento que no existe.`
+                  ? (en ? 'With one configuration there is no selection: its CV is not biased by the search.' : 'Con una sola configuración no hay selección: su CV no está sesgada por la búsqueda.')
+                  : (en ? `No configuration is better than another, but the best score averages ${num(mMax, 3)}: ${num(biasPts, 1)} points of pure optimism (the normal approximation predicts ${num(eN * Math.sqrt(1 - rho), 2)}·σ = ${num(100 * (pred - p), 1)} points). Reporting that number promises performance that does not exist.` : `Ninguna configuración es mejor que otra, pero la mejor puntuación promedia ${num(mMax, 3)}: ${num(biasPts, 1)} puntos de optimismo puro (la aproximación normal predice ${num(eN * Math.sqrt(1 - rho), 2)}·σ = ${num(100 * (pred - p), 1)} puntos). Si reportas ese número, prometes un rendimiento que no existe.`)
               }
             />
           </Callout>
@@ -175,30 +176,30 @@ export default function NestedCvBias() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={`Distribución en ${R} repeticiones de la puntuación que se reporta${busy ? ' · calculando…' : ''}`} />
+        <RichText text={en ? `Distribution of the reported score over ${R} repetitions${busy ? ' · calculating…' : ''}` : `Distribución en ${R} repeticiones de la puntuación que se reporta${busy ? ' · calculando…' : ''}`} />
       </div>
       <div ref={ref} style={{ minWidth: 0, opacity: busy ? 0.55 : 1, transition: 'opacity 120ms' }}>
-        <Frame width={w} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(lo, hi, narrow ? 4 : 7)} yTicks={[]} xLabel="exactitud reportada" ariaLabel="Histogramas del mejor de N y de la CV anidada">
+        <Frame width={w} height={H} m={mg} sx={sx} sy={sy} xTicks={linearTicks(lo, hi, narrow ? 4 : 7)} yTicks={[]} xLabel={en ? "reported accuracy" : "exactitud reportada"} ariaLabel={en ? "Histograms of the best of N and nested CV" : "Histogramas del mejor de N y de la CV anidada"}>
           {sim && <path d={stepPath(hNest)} fill="var(--viz-1)" fillOpacity={0.22} stroke="var(--viz-1)" strokeWidth={1.6} />}
           {sim && <path d={stepPath(hMax)} fill="var(--viz-2)" fillOpacity={0.22} stroke="var(--viz-2)" strokeWidth={1.6} />}
           <line x1={sx(p)} x2={sx(p)} y1={mg.t} y2={H - mg.b} stroke="var(--ink)" strokeWidth={1.8} />
           <line x1={sx(pred)} x2={sx(pred)} y1={mg.t} y2={H - mg.b} stroke="var(--ink-2)" strokeWidth={1.4} strokeDasharray="5 4" />
           <SvgText x={sx(p) - 5} y={mg.t + 10} anchor="end" size={10.5} color="var(--ink)">
-            {`verdad ${num(p, 2)}`}
+            {`${en ? 'truth' : 'verdad'} ${num(p, 2)}`}
           </SvgText>
           {N > 1 && (
             <SvgText x={sx(pred) + 5} y={mg.t + 10} size={10.5}>
-              predicción
+              {en ? 'prediction' : 'predicción'}
             </SvgText>
           )}
         </Frame>
       </div>
       <Legend
         items={[
-          { label: 'mejor puntuación de la búsqueda', color: 'var(--viz-2)', kind: 'area' },
-          { label: 'CV anidada', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'exactitud real', color: 'var(--ink)', kind: 'line' },
-          { label: 'predicción para el máximo', color: 'var(--ink-2)', kind: 'dash' },
+          { label: en ? "best score in the search" : "mejor puntuación de la búsqueda", color: 'var(--viz-2)', kind: 'area' },
+          { label: en ? "nested CV" : "CV anidada", color: 'var(--viz-1)', kind: 'area' },
+          { label: en ? "true accuracy" : "exactitud real", color: 'var(--ink)', kind: 'line' },
+          { label: en ? "prediction for the maximum" : "predicción para el máximo", color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>

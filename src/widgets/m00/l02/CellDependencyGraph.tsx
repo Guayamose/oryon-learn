@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Segmented, Toggle, Button, Readout, Callout, RichText, Player, useStepper, ControlGroup } from '@/widgets/kit';
 import { PyCode, joinEs, r2 } from './lib';
@@ -94,7 +95,8 @@ type Mode = 'jupyter' | 'marimo';
  * en modo Jupyter sus descendientes quedan obsoletos; en modo reactivo se recalculan en orden topológico.
  * Con la celda 8, que redefine X, aparecen dependencias que solo existen según el orden de ejecución.
  */
-export default function CellDependencyGraph() {
+export default function CellDependencyGraph({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('jupyter');
   const [sel, setSel] = useState(3); // celda 4
   const [extra, setExtra] = useState(false);
@@ -146,16 +148,17 @@ export default function CellDependencyGraph() {
   const ARC_W = narrow ? ARC_W_NARROW : ARC_W_WIDE;
   const yOf = (i: number) => r2(i * ROW + ROW / 2);
   const c = cells[sel];
+  const formatCells = (items: string[]) => en ? (items.length ? new Intl.ListFormat('en').format(items) : 'none') : joinEs(items);
   const staleCount = edited === null ? 0 : mode === 'jupyter' ? affected.length - 1 : Math.max(0, affected.length - done);
 
   return (
-    <Widget
-      hint="Toca una celda para ver qué lee y qué escribe. Después edítala y compara los dos modos."
+    <Widget locale={locale}
+      hint={en ? "Select a cell to see what it reads and writes. Then edit it and compare the two modes." : "Toca una celda para ver qué lee y qué escribe. Después edítala y compara los dos modos."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Modelo de ejecución"
+            label={en ? "Execution model" : "Modelo de ejecución"}
             value={mode}
             onChange={(v) => {
               setMode(v as Mode);
@@ -165,19 +168,19 @@ export default function CellDependencyGraph() {
             }}
             options={[
               { value: 'jupyter', label: 'Jupyter' },
-              { value: 'marimo', label: 'Reactivo' },
+              { value: 'marimo', label: (en ? "Reactive" : "Reactivo") },
             ]}
           />
-          <ControlGroup title={`Celda ${c.n}`}>
+          <ControlGroup title={(en ? `Cell ${c.n}` : `Celda ${c.n}`)}>
             <Button variant="primary" onClick={doEdit} disabled={conflict}>
-              Editar esta celda
+              {en ? 'Edit this cell' : 'Editar esta celda'}
             </Button>
             {edited !== null && mode === 'jupyter' && (
-              <Button onClick={() => setEdited(null)}>Ejecutar las obsoletas</Button>
+              <Button onClick={() => setEdited(null)}>{en ? 'Run stale cells' : 'Ejecutar las obsoletas'}</Button>
             )}
           </ControlGroup>
           <Toggle
-            label="Añadir la celda 8, que redefine X"
+            label={en ? "Add cell 8, which redefines X" : "Añadir la celda 8, que redefine X"}
             checked={extra}
             onChange={(v) => {
               setExtra(v);
@@ -189,35 +192,35 @@ export default function CellDependencyGraph() {
       }
       readouts={
         <>
-          <Readout label="Lee" value={c.reads.length ? c.reads.join(', ') : 'nada'} color={C_ANC} />
-          <Readout label="Escribe" value={c.writes.length ? c.writes.join(', ') : 'nada'} color={C_DESC} />
-          <Readout label="Depende de las celdas" value={joinEs(anc.map((i) => String(cells[i].n)))} />
-          <Readout label="Afecta a las celdas" value={joinEs(desc.map((i) => String(cells[i].n)))} />
-          {edited !== null && <Readout label="Orden de recálculo" value={affected.map((i) => cells[i].n).join(' → ')} emphasis />}
+          <Readout label={en ? "Reads" : "Lee"} value={c.reads.length ? c.reads.join(', ') : (en ? "nothing" : "nada")} color={C_ANC} />
+          <Readout label={en ? "Writes" : "Escribe"} value={c.writes.length ? c.writes.join(', ') : (en ? "nothing" : "nada")} color={C_DESC} />
+          <Readout label={en ? "Depends on cells" : "Depende de las celdas"} value={formatCells(anc.map((i) => String(cells[i].n)))} />
+          <Readout label={en ? "Affects cells" : "Afecta a las celdas"} value={formatCells(desc.map((i) => String(cells[i].n)))} />
+          {edited !== null && <Readout label={en ? "Recomputation order" : "Orden de recálculo"} value={affected.map((i) => cells[i].n).join(' → ')} emphasis />}
           {conflict ? (
             <Callout tone="warn">
-              <RichText text="Un notebook reactivo rechaza este programa: `X` se define en las celdas 3 y 8, y el grafo dejaría de ser una función del texto." />
+              <RichText text={en ? "A reactive notebook rejects this program. `X` is defined in cells 3 and 8, so the graph would depend on more than the source text." : "Un notebook reactivo rechaza este programa: `X` se define en las celdas 3 y 8, y el grafo dejaría de ser una función del texto."} />
             </Callout>
           ) : edited !== null && mode === 'jupyter' ? (
             <Callout tone="warn">
               <RichText
                 text={
                   staleCount === 0
-                    ? 'Ninguna celda lee lo que escribe esta: la edición no deja nada obsoleto, salvo la propia celda hasta que la ejecutes.'
-                    : `Jupyter no recalcula nada: ${staleCount} celda${staleCount === 1 ? '' : 's'} queda${staleCount === 1 ? '' : 'n'} obsoleta${staleCount === 1 ? '' : 's'}, con un estado que ya no corresponde al texto, y nada lo marca en pantalla.`
+                    ? (en ? "No other cell reads what this cell writes. Only this edited cell stays stale until you run it." : "Ninguna celda lee lo que escribe esta: la edición no deja nada obsoleto, salvo la propia celda hasta que la ejecutes.")
+                    : (en ? `Jupyter does not recompute automatically. ${staleCount} ${staleCount === 1 ? 'cell is' : 'cells are'} stale, with state that no longer matches the source and no visible marker.` : `Jupyter no recalcula nada: ${staleCount} celda${staleCount === 1 ? '' : 's'} queda${staleCount === 1 ? '' : 'n'} obsoleta${staleCount === 1 ? '' : 's'}, con un estado que ya no corresponde al texto, y nada lo marca en pantalla.`)
                 }
               />
             </Callout>
           ) : edited !== null && mode === 'marimo' ? (
             <Callout tone={staleCount === 0 ? 'good' : 'info'}>
-              <RichText text={staleCount === 0 ? 'Recalculadas en orden topológico: el estado vuelve a coincidir con el texto.' : 'Recalculando los descendientes en orden topológico…'} />
+              <RichText text={staleCount === 0 ? (en ? "Recomputed in topological order. State matches the source again." : "Recalculadas en orden topológico: el estado vuelve a coincidir con el texto.") : (en ? "Recomputing descendants in topological order…" : "Recalculando los descendientes en orden topológico…")} />
             </Callout>
           ) : null}
         </>
       }
     >
       <div ref={box} style={{ display: 'grid', gridTemplateColumns: `minmax(0, 1fr) ${ARC_W}px`, alignItems: 'start' }}>
-        <div role="listbox" aria-label="Celdas del notebook" style={{ minWidth: 0 }}>
+        <div role="listbox" aria-label={en ? "Notebook cells" : "Celdas del notebook"} style={{ minWidth: 0 }}>
           {cells.map((cell, i) => {
             const st = statusOf(i);
             const isSel = i === sel;
@@ -225,7 +228,7 @@ export default function CellDependencyGraph() {
             const isDesc = desc.includes(i);
             const tint = st === 'error' ? C_ERR : st === 'stale' ? C_STALE : st === 'edited' ? C_STALE : st === 'running' ? 'var(--viz-2)' : st === 'done' ? C_OK : isAnc ? C_ANC : isDesc ? C_DESC : null;
             const statusText =
-              st === 'error' ? 'definición múltiple de X' : st === 'stale' ? (mode === 'jupyter' ? 'obsoleta' : 'pendiente') : st === 'edited' ? 'editada, sin ejecutar' : st === 'running' ? 'ejecutándose' : st === 'done' ? 'recalculada' : isAnc ? 'antepasado' : isDesc ? 'descendiente' : '';
+              st === 'error' ? (en ? "multiple definitions of X" : "definición múltiple de X") : st === 'stale' ? (mode === 'jupyter' ? (en ? "stale" : "obsoleta") : (en ? "pending" : "pendiente")) : st === 'edited' ? (en ? "edited but still unrun" : "editada, sin ejecutar") : st === 'running' ? (en ? "running" : "ejecutándose") : st === 'done' ? (en ? "recomputed" : "recalculada") : isAnc ? (en ? "ancestor" : "antepasado") : isDesc ? (en ? "descendant" : "descendiente") : '';
             return (
               <div
                 key={cell.n}
@@ -275,7 +278,7 @@ export default function CellDependencyGraph() {
             );
           })}
         </div>
-        <svg width={ARC_W} height={height} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label="Arcos de dependencia: de la celda que escribe a la que lee">
+        <svg width={ARC_W} height={height} style={{ display: 'block', overflow: 'visible' }} role="img" aria-label={en ? "Dependency edges from writing cells to reading cells" : "Arcos de dependencia: de la celda que escribe a la que lee"}>
           {edges.map((e, k) => {
             const y1 = yOf(e.from);
             const y2 = yOf(e.to);
@@ -309,11 +312,11 @@ export default function CellDependencyGraph() {
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 0.9rem', margin: '0.5rem 0.2rem 0', fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
         {[
-          { c: C_ANC, t: 'lo que lee (antepasados)' },
-          { c: C_DESC, t: 'quien usa lo que escribe (descendientes)' },
-          { c: C_STALE, t: mode === 'jupyter' ? 'obsoleta' : 'pendiente' },
-          ...(mode === 'marimo' ? [{ c: C_OK, t: 'recalculada' }] : []),
-          ...(extra && mode === 'jupyter' ? [{ c: C_ERR, t: 'depende del orden de ejecución' }] : []),
+          { c: C_ANC, t: (en ? "cells it reads from (ancestors)" : "lo que lee (antepasados)") },
+          { c: C_DESC, t: (en ? "readers of its writes (descendants)" : "quien usa lo que escribe (descendientes)") },
+          { c: C_STALE, t: mode === 'jupyter' ? (en ? "stale" : "obsoleta") : (en ? "pending" : "pendiente") },
+          ...(mode === 'marimo' ? [{ c: C_OK, t: (en ? "recomputed" : "recalculada") }] : []),
+          ...(extra && mode === 'jupyter' ? [{ c: C_ERR, t: (en ? "depends on execution order" : "depende del orden de ejecución") }] : []),
         ].map((l) => (
           <span key={l.t}>
             <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: l.c, marginRight: 4, verticalAlign: '-1px' }} />
@@ -323,7 +326,7 @@ export default function CellDependencyGraph() {
       </div>
       {mode === 'marimo' && edited !== null && !conflict && (
         <div style={{ marginTop: '0.6rem' }}>
-          <Player stepper={stepper} label={(s) => (s >= affected.length ? 'todo recalculado' : `ejecutando la celda ${cells[affected[s]].n}`)} />
+          <Player locale={locale} stepper={stepper} label={(s) => (s >= affected.length ? (en ? "recomputation complete" : "todo recalculado") : (en ? `running cell ${cells[affected[s]].n}` : `ejecutando la celda ${cells[affected[s]].n}`))} />
         </div>
       )}
     </Widget>

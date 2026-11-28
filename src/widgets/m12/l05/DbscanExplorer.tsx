@@ -27,7 +27,8 @@ const MIX_LABEL: Record<Key, string> = {
 const EPS_MAX = 1.2;
 const GRID = Array.from({ length: 118 }, (_, i) => Math.round((0.03 + 0.01 * i) * 100) / 100);
 
-export default function DbscanExplorer() {
+export default function DbscanExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [key, setKey] = useState<Key>('lunas');
@@ -71,7 +72,7 @@ export default function DbscanExplorer() {
 
   const hv = hover;
   const hvCount = hv === null ? 0 : Array.from({ length: n }, (_, j) => D[hv * n + j] <= eps).filter(Boolean).length;
-  const hvKind = hv === null ? '' : res.kind[hv] === 'core' ? 'núcleo' : res.kind[hv] === 'border' ? 'frontera' : 'ruido';
+  const hvKind = hv === null ? '' : res.kind[hv] === 'core' ? (en ? "core" : 'núcleo') : res.kind[hv] === 'border' ? (en ? "border" : 'frontera') : (en ? "noise" : 'ruido');
   const ball = Math.round(eps * k * 100) / 100;
 
   // panel de barrido
@@ -96,39 +97,39 @@ export default function DbscanExplorer() {
   };
   const win =
     good.length > 0
-      ? `Con $\\text{minPts} = ${minPts}$ hay una ventana de $\\varepsilon$ que separa bien los dos grupos: de ${num(bands[0][0], 2)} a ${num(bands[bands.length - 1][1], 2)}.`
-      : `Con $\\text{minPts} = ${minPts}$ no hay ningún $\\varepsilon$ que deje poco ruido, no mezcle los dos grupos y dé dos clusters. Prueba con otros $\\text{minPts}$.`;
+      ? (en ? `With $\\text{minPts} = ${minPts}$ there is a window of $\\varepsilon$ that separates both groups well: from ${num(bands[0][0], 2)} to ${num(bands[bands.length - 1][1], 2)}.` : `Con $\\text{minPts} = ${minPts}$ hay una ventana de $\\varepsilon$ que separa bien los dos grupos: de ${num(bands[0][0], 2)} a ${num(bands[bands.length - 1][1], 2)}.`)
+      : (en ? `With $\\text{minPts} = ${minPts}$ there is no $\\varepsilon$ yielding little noise, no mixing of groups, and two clusters. Try other $\\text{minPts}$.` : `Con $\\text{minPts} = ${minPts}$ no hay ningún $\\varepsilon$ que deje poco ruido, no mezcle los dos grupos y dé dos clusters. Prueba con otros $\\text{minPts}$.`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Mueve ε y minPts. Pasa el ratón sobre un punto para ver su bola. En «Densidades distintas», sube ε hasta que el grupo difuso deje de ser ruido y mira qué le pasa al denso."
+      hint={en ? "Adjust ε and minPts. Hover over a point to see its ball. In “Different densities”, increase ε until the diffuse group is no longer noise and see what happens to the dense group." : "Mueve ε y minPts. Pasa el ratón sobre un punto para ver su bola. En «Densidades distintas», sube ε hasta que el grupo difuso deje de ser ruido y mira qué le pasa al denso."}
       controls={
         <>
           <Segmented<Key>
-            label="Datos"
+            label={en ? "Data" : "Datos"}
             value={key}
             onChange={(v) => {
               setKey(v);
               setHover(null);
             }}
             options={[
-              { value: 'lunas', label: 'Dos lunas y ruido' },
-              { value: 'dens', label: 'Densidades distintas' },
+              { value: 'lunas', label: (en ? "Two moons and noise" : 'Dos lunas y ruido') },
+              { value: 'dens', label: (en ? "Different densities" : 'Densidades distintas') },
             ]}
           />
-          <Slider label="Radio $\varepsilon$" value={eps} min={0.03} max={EPS_MAX} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Radius $\\varepsilon$" : "Radio $\\varepsilon$"} value={eps} min={0.03} max={EPS_MAX} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-5)" />
           <Slider label="$\text{minPts}$" value={minPts} min={2} max={15} step={1} onChange={setMinPts} format={(v) => String(v)} color="var(--viz-1)" />
-          <Toggle label="Dibujar la bola de todos los núcleos" checked={balls} onChange={setBalls} />
+          <Toggle label={en ? "Draw the ball of every core point" : "Dibujar la bola de todos los núcleos"} checked={balls} onChange={setBalls} />
         </>
       }
       readouts={
         <>
           <Readout label="Clusters" value={String(res.count)} emphasis />
-          <Readout label="Núcleo / frontera / ruido" value={`${nCore} / ${nBorder} / ${nNoise}`} />
-          <Readout label="Puntos de grupo etiquetados como ruido" value={`${num(100 * m.noise, 1)} %`} color="var(--viz-8)" />
-          <Readout label={MIX_LABEL[key]} value={`${num(100 * m.mix, 1)} %`} color="var(--viz-1)" />
-          {hv !== null && <Readout label="Punto señalado: $|N_\varepsilon|$ (con él mismo)" value={`${hvCount}, es ${hvKind}`} />}
+          <Readout label={en ? "Core / border / noise" : "Núcleo / frontera / ruido"} value={`${nCore} / ${nBorder} / ${nNoise}`} />
+          <Readout label={en ? "Group points labeled as noise" : "Puntos de grupo etiquetados como ruido"} value={`${num(100 * m.noise, 1)} %`} color="var(--viz-8)" />
+          <Readout label={en ? (key === 'lunas' ? 'Lower moon within the upper moon cluster' : 'Diffuse group within the dense group cluster') : MIX_LABEL[key]} value={`${num(100 * m.mix, 1)} %`} color="var(--viz-1)" />
+          {hv !== null && <Readout label={en ? "Selected point: $|N_\\varepsilon|$ (including itself)" : "Punto señalado: $|N_\\varepsilon|$ (con él mismo)"} value={`${hvCount}, ${en ? "is" : "es"} ${hvKind}`} />}
           <Callout tone={good.length ? 'good' : 'warn'}>
             <RichText text={win} />
           </Callout>
@@ -138,9 +139,9 @@ export default function DbscanExplorer() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 3fr) minmax(0, 2fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Núcleo (disco), frontera (anillo) y ruido (aspa)" />
+            <RichText text={en ? "Core (disk), border (ring), and noise (cross)" : "Núcleo (disco), frontera (anillo) y ruido (aspa)"} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Clasificación de los puntos en núcleo, frontera y ruido" style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-y' }} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Classification of points as core, border and noise" : "Clasificación de los puntos en núcleo, frontera y ruido"} style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-y' }} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)}>
             {balls &&
               ds.pts.map((p, i) =>
                 res.kind[i] === 'core' ? <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={ball} fill={colorOfLabel(sized.labels[i])} opacity={0.07} stroke={colorOfLabel(sized.labels[i])} strokeOpacity={0.25} strokeWidth={0.8} /> : null,
@@ -152,9 +153,9 @@ export default function DbscanExplorer() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Barrido de $\\varepsilon$ con $\\text{minPts} = ${minPts}$: ¿hay una ventana?`} />
+            <RichText text={(en ? `Sweep of $\\varepsilon$ with $\\text{minPts} = ${minPts}$: is there a window?` : `Barrido de $\\varepsilon$ con $\\text{minPts} = ${minPts}$: ¿hay una ventana?`)} />
           </div>
-          <svg viewBox={`0 0 ${Wq} ${Hq}`} width={Wq} height={Hq} role="img" aria-label="Ruido y mezcla en función de epsilon" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wq} ${Hq}`} width={Wq} height={Hq} role="img" aria-label={en ? "Noise and mixing versus epsilon" : "Ruido y mezcla en función de epsilon"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {[0, 25, 50, 75, 100].map((v) => (
                 <g key={v}>
@@ -188,10 +189,10 @@ export default function DbscanExplorer() {
       </div>
       <Legend
         items={[
-          { label: 'puntos de grupo que son ruido', color: 'var(--viz-8)', kind: 'line' },
-          { label: 'mezcla: segundo grupo dentro del cluster del primero', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'ε que separa bien los dos grupos', color: 'var(--viz-3)', kind: 'area' },
-          { label: 'bola de radio ε', color: 'var(--viz-5)', kind: 'dash' },
+          { label: (en ? "group points that are noise" : 'puntos de grupo que son ruido'), color: 'var(--viz-8)', kind: 'line' },
+          { label: (en ? "mixing: second group within first group’s cluster" : 'mezcla: segundo grupo dentro del cluster del primero'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? "ε that separates both groups well" : 'ε que separa bien los dos grupos'), color: 'var(--viz-3)', kind: 'area' },
+          { label: (en ? "ball of radius ε" : 'bola de radio ε'), color: 'var(--viz-5)', kind: 'dash' },
         ]}
       />
     </Widget>

@@ -49,7 +49,7 @@ function composite(first: Tf, second: Tf, t: number): Mat2 {
   return matMul2(S.path(second.p, t - 1), F.mat(first.p));
 }
 
-function Panel({ first, second, t, firstName, secondName, firstColor, secondColor, theme }: { first: Tf; second: Tf; t: number; firstName: 'A' | 'B'; secondName: 'A' | 'B'; firstColor: string; secondColor: string; theme: string }) {
+function Panel({ first, second, t, firstName, secondName, firstColor, secondColor, theme, locale }: { first: Tf; second: Tf; t: number; firstName: 'A' | 'B'; secondName: 'A' | 'B'; firstColor: string; secondColor: string; theme: string; locale: 'es' | 'en' }) {
   const M = composite(first, second, t);
   const Mfirst = KINDS[first.kind].mat(first.p);
   const final = matMul2(KINDS[second.kind].mat(second.p), Mfirst);
@@ -83,11 +83,11 @@ function Panel({ first, second, t, firstName, secondName, firstColor, secondColo
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.35rem', padding: '0 0.25rem' }}>
-        {chip(firstName, firstColor, phase === 1, '1.º')}
+        {chip(firstName, firstColor, phase === 1, locale === 'en' ? '1st' : '1.º')}
         <span style={{ color: 'var(--ink-3)' }} aria-hidden="true">→</span>
-        {chip(secondName, secondColor, phase === 2, '2.º')}
+        {chip(secondName, secondColor, phase === 2, locale === 'en' ? '2nd' : '2.º')}
       </div>
-      <Plot x={[-3.2, 3.2]} y={[-2.6, 3.4]} ariaLabel={`Primero ${firstName}, después ${secondName}`}>
+      <Plot x={[-3.2, 3.2]} y={[-2.6, 3.4]} ariaLabel={(locale === 'en' ? `First ${firstName}, then ${secondName}` : `Primero ${firstName}, después ${secondName}`)}>
         <LinearGrid matrix={M} color="var(--viz-1)" opacity={theme === 'dark' ? 0.42 : 0.24} />
         <Polygon points={F_SHAPE} fill="none" fillOpacity={0} stroke="var(--ink-3)" width={1.1} />
         {phase === 2 && <Curve points={[...ghost, ghost[0]]} color="var(--ink-2)" width={1.4} dashed opacity={0.9} />}
@@ -107,7 +107,8 @@ function Panel({ first, second, t, firstName, secondName, firstColor, secondColo
  * Dos paneles aplican las mismas dos transformaciones en órdenes opuestos, animadas por fases.
  * La matriz del resultado es el producto con la primera transformación a la DERECHA.
  */
-export default function CompositionOrder() {
+export default function CompositionOrder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [a, setA] = useState<Tf>({ kind: 'rotation', p: 30 });
   const [b, setB] = useState<Tf>({ kind: 'shear', p: 1 });
   const stepper = useStepper(FRAMES, { interval: INTERVAL, startAtEnd: true });
@@ -121,16 +122,16 @@ export default function CompositionOrder() {
   const gap = fro2(sub2m(AB, BA));
   const commute = gap < 1e-9;
 
-  const kindOptions = useMemo(() => KIND_ORDER.map((k) => ({ value: k, label: KINDS[k].label })), []);
+  const kindOptions = useMemo(() => KIND_ORDER.map((k) => ({ value: k, label: en ? ({ rotation: 'Rotation', shear: 'Horizontal shear', shearV: 'Vertical shear', scale: 'Horizontal scaling', uniform: 'Uniform scaling', reflection: 'Reflection', projection: 'Projection' } as const)[k] : KINDS[k].label })), [en]);
   const restart = () => {
     stepper.setStep(0);
     stepper.setPlaying(true);
   };
 
   const tfControls = (name: 'A' | 'B', tf: Tf, set: (v: Tf) => void, color: string) => (
-    <ControlGroup title={`Transformación ${name}`}>
+    <ControlGroup title={(en ? `Transformation ${name}` : `Transformación ${name}`)}>
       <Select
-        label="Tipo"
+        label={en ? "Type" : "Tipo"}
         value={tf.kind}
         onChange={(k) => {
           set({ kind: k, p: KINDS[k].def });
@@ -139,7 +140,7 @@ export default function CompositionOrder() {
         options={kindOptions}
       />
       <Slider
-        label={`Parámetro $${KINDS[tf.kind].param}$`}
+        label={(en ? `Parameter $${KINDS[tf.kind].param}$` : `Parámetro $${KINDS[tf.kind].param}$`)}
         value={tf.p}
         min={KINDS[tf.kind].min}
         max={KINDS[tf.kind].max}
@@ -160,8 +161,9 @@ export default function CompositionOrder() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Pulsa reproducir para ver las dos fases. Cambia los tipos y busca parejas que sí conmuten."
+      hint={en ? "Press play to see both phases. Change the types and find pairs that commute." : "Pulsa reproducir para ver las dos fases. Cambia los tipos y busca parejas que sí conmuten."}
       onReset={() => {
         setA({ kind: 'rotation', p: 30 });
         setB({ kind: 'shear', p: 1 });
@@ -177,15 +179,15 @@ export default function CompositionOrder() {
       readouts={
         <>
           <Readout label="$\norm{\mat{A}\mat{B} - \mat{B}\mat{A}}_F$" value={gap < 5e-3 ? '0.000' : gap.toFixed(3)} emphasis />
-          <Readout label="$\tr(\mat{A}\mat{B})$ y $\tr(\mat{B}\mat{A})$" value={`${fmt(tr2(AB), 3)} = ${fmt(tr2(BA), 3)}`} />
-          <Readout label="$\det(\mat{A}\mat{B})$ y $\det(\mat{B}\mat{A})$" value={`${fmt(det2(AB), 3)} = ${fmt(det2(BA), 3)}`} />
+          <Readout label={en ? "$\\tr(\\mat{A}\\mat{B})$ and $\\tr(\\mat{B}\\mat{A})$" : "$\\tr(\\mat{A}\\mat{B})$ y $\\tr(\\mat{B}\\mat{A})$"} value={`${fmt(tr2(AB), 3)} = ${fmt(tr2(BA), 3)}`} />
+          <Readout label={en ? "$\\det(\\mat{A}\\mat{B})$ and $\\det(\\mat{B}\\mat{A})$" : "$\\det(\\mat{A}\\mat{B})$ y $\\det(\\mat{B}\\mat{A})$"} value={`${fmt(det2(AB), 3)} = ${fmt(det2(BA), 3)}`} />
           {commute ? (
             <Callout tone="good">
-              <RichText text="Estas dos conmutan: $\mat{A}\mat{B} = \mat{B}\mat{A}$ y los dos paneles acaban igual." />
+              <RichText text={en ? "These commute: $\\mat{A}\\mat{B} = \\mat{B}\\mat{A}$ and both panels finish identically." : "Estas dos conmutan: $\\mat{A}\\mat{B} = \\mat{B}\\mat{A}$ y los dos paneles acaban igual."} />
             </Callout>
           ) : (
             <Callout tone="info">
-              <RichText text="$\mat{A}\mat{B} \neq \mat{B}\mat{A}$: el mismo par de transformaciones, en otro orden, da otra aplicación." />
+              <RichText text={en ? "$\\mat{A}\\mat{B} \\neq \\mat{B}\\mat{A}$: the same pair of transformations in another order gives a different map." : "$\\mat{A}\\mat{B} \\neq \\mat{B}\\mat{A}$: el mismo par de transformaciones, en otro orden, da otra aplicación."} />
             </Callout>
           )}
         </>
@@ -195,21 +197,22 @@ export default function CompositionOrder() {
         <Legend
           items={[
             { label: 'F original', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'F tras la 1.ª transformación', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'F al final', color: 'var(--viz-7)', kind: 'area' },
+            { label: (en ? 'F after the first transformation' : 'F tras la 1.ª transformación'), color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? 'F at the end' : 'F al final'), color: 'var(--viz-7)', kind: 'area' },
           ]}
         />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '0.75rem 1.25rem' }}>
-        <Panel first={b} second={a} t={t} firstName="B" secondName="A" firstColor={COLOR_B} secondColor={COLOR_A} theme={theme} />
-        <Panel first={a} second={b} t={t} firstName="A" secondName="B" firstColor={COLOR_A} secondColor={COLOR_B} theme={theme} />
+        <Panel first={b} second={a} t={t} firstName="B" secondName="A" firstColor={COLOR_B} secondColor={COLOR_A} theme={theme} locale={locale} />
+        <Panel first={a} second={b} t={t} firstName="A" secondName="B" firstColor={COLOR_A} secondColor={COLOR_B} theme={theme} locale={locale} />
       </div>
       <div style={{ marginTop: '0.6rem', padding: '0 0.25rem' }}>
         <Player
+          locale={locale}
           stepper={stepper}
           label={(s) => {
             const ts = timeOf(s);
-            return s === 0 ? 'inicio' : s === FRAMES - 1 ? 'final' : ts < 1 ? '1.ª fase' : ts === 1 ? 'intermedio' : '2.ª fase';
+            return s === 0 ? (en ? 'start' : 'inicio') : s === FRAMES - 1 ? 'final' : ts < 1 ? (en ? 'first phase' : '1.ª fase') : ts === 1 ? (en ? 'middle' : 'intermedio') : (en ? 'second phase' : '2.ª fase');
           }}
         />
       </div>

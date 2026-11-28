@@ -1,0 +1,968 @@
+---
+lesson: m05-l19
+status: completa
+summary: "Derive exact Gaussian regression inference, interpret predictions and diagnose model failures."
+objectives:
+  - "Derive least-squares sampling distributions and Gauss–Markov optimality."
+  - "Use t and F tests and distinguish confidence from prediction intervals."
+  - "Interpret coefficients and diagnose collinearity, leverage and influence."
+  - "Apply heteroscedasticity-robust standard errors and regression bootstrap."
+---
+
+import SamplingLines from '@/widgets/m05/l19/SamplingLines';
+import ConfidenceVsPrediction from '@/widgets/m05/l19/ConfidenceVsPrediction';
+import CollinearityEllipse from '@/widgets/m05/l19/CollinearityEllipse';
+import LeverageInfluence from '@/widgets/m05/l19/LeverageInfluence';
+
+## Motivation: what slows a service, and how certain are we?
+
+A platform team measures 120 service requests: latency in milliseconds, response size in KB, whether the request hit cache, and server load at the time (hundreds of concurrent requests). Nobody here asks which model best predicts the next request's latency, the question of <Ref to="m11-l01">regression as prediction</Ref>. The questions differ: *how many milliseconds does a cache hit save, and with what margin of error? Is no size effect compatible with the data? How long will a particular request take, and how much uncertainty could more data reduce?* This is **inference**, using the same tool as prediction, least squares, but emphasizing something different: not the fitted value but the distribution of coefficients and predictions under a probability model for the data.
+
+The next cell simulates that service, fits regression, and compares two quantities that run through the lesson: each coefficient's standard error from a **formula** applied to one sample, and actual coefficient dispersion when the experiment is repeated 5000 times with the same design and fresh noise.
+
+```python run title="A service, four coefficients and their uncertainty"
+import numpy as np
+
+rng = np.random.default_rng(19)
+n = 120
+kb = rng.lognormal(3.0, 0.6, n)              # tamaño de la respuesta, en KB
+hit = rng.binomial(1, 0.55, n)               # 1 si la petición acierta en caché
+load = rng.uniform(1, 8, n)                  # peticiones concurrentes, en cientos
+beta_true = np.array([30.0, 0.12, -18.0, 0.9])
+sigma = 12.0
+X = np.column_stack([np.ones(n), kb, hit, load])
+y = X @ beta_true + rng.normal(0, sigma, n)  # latencia en ms
+
+beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+e = y - X @ beta
+s2 = e @ e / (n - X.shape[1])
+se = np.sqrt(s2 * np.diag(np.linalg.inv(X.T @ X)))          # s * sqrt((X'X)^-1_jj)
+
+# 5000 repeticiones del experimento: mismo diseño X, ruido nuevo
+A = np.linalg.inv(X.T @ X) @ X.T
+Bs = beta_true + rng.normal(0, sigma, (5000, n)) @ A.T       # cada fila es un beta_hat
+se_true = sigma * np.sqrt(np.diag(np.linalg.inv(X.T @ X)))
+names = ["constante", "kb", "caché", "carga"]
+print(f"{'':10s} {'verdad':>8s} {'estimado':>9s} {'EE (fórmula, con s)':>20s} {'EE (fórmula, con sigma)':>24s} {'desv. típica en 5000 réplicas':>30s}")
+for j, nm in enumerate(names):
+    print(f"{nm:10s} {beta_true[j]:8.2f} {beta[j]:9.3f} {se[j]:20.3f} {se_true[j]:24.3f} {Bs[:, j].std(ddof=1):30.3f}")
+print(f"\nsigma = {sigma}, s = {np.sqrt(s2):.3f}")
+```
+
+In this sample, a cache hit reduces latency by $19.0$ ms, with standard error $2.1$ ms. That figure, $2.146$, comes from one sample and a formula, and resembles the result of repeating the experiment five thousand times ($2.226$; with true $\sigma$, $2.233$). Coefficients are **random variables**: another sample gives different numbers, and the linear model is one of the few cases where we can say *exactly* how they change. Why does it matter? Without knowing the standard error of the `carga` coefficient is $0.54$, we would not know whether $1.31$ ms per hundred requests is signal or artifact.
+
+The figure gives geometric intuition before formulas. Each line fits a different sample from the same model.
+
+<Figure title="Many possible lines" interactive caption="Left: least-squares lines fitted to up to 200 samples of $y = 1 + 0.8\,x + \varepsilon$ with $\varepsilon \sim \Normal(0, \sigma^2)$ and identical $x$ values. Blue points are one sample and the thick orange line its fit. The shaded band contains the central 90% of lines at each $x$, and dashed lines are the theoretical prediction $\beta_0 + \beta_1 x \pm 1.645\,\sigma\sqrt{h(x)}$. Right: slopes of all lines against their exact normal distribution. Press 'Add lines' to reach 200. Where is line dispersion smallest? Increase $n$ from 25 to 150: how much does the band narrow? Reduce $x$ dispersion to 1: what happens to the slope and the value at $\bar x$? Move $x_0$ outside the data range.">
+  <SamplingLines locale="en" client:visible />
+</Figure>
+
+Three readings of the figure that the lesson will prove:
+
+- **Lines rotate like a door.** All pass near $(\bar x, \bar y)$ and spread out farther away. Uncertainty of the line at $x$ is smallest at $\bar x$, where it is $\sigma/\sqrt n$, and grows with $(x - \bar x)^2$: extrapolation is costly, and the formula says how much.
+- **Three levers control slope precision:** less noise $\sigma$, more data $n$, and, often forgotten, **more dispersion in $x$**. With $S_{xx} = \sum_i (x_i - \bar x)^2$, the slope's standard deviation is $\sigma/\sqrt{S_{xx}}$. Experimental design is largely choosing the $x$ values.
+- **The form is exactly normal.** Not asymptotically: it is so even with $n = 6$, provided noise is normal. This exactness is the Gaussian model's gift and permits use of the $t$ distribution rather than only normal.
+
+This lesson answers five questions. **What is assumed and why?** The Gaussian linear model and a table of which assumption supports which conclusion. **What is the exact distribution of $\hat{\vb{\beta}}$ and $s^2$?** From it come $t$ tests, intervals, and the $F$ test for nested models. **Is least squares optimal?** Gauss–Markov and its limits. **How is the model read and interpreted, and when does it warn that it is wrong?** Categorical variables, collinearity, residuals, leverage and influence. **What happens when assumptions fail?** Sandwich standard errors and bootstrap, plus a complete implementation of the `summary` from `statsmodels`.
+
+We use without further explanation <Ref to="m05.maximum-likelihood-estimator">maximum likelihood</Ref>, <Ref to="m05.normal-sampling-theory">normal sampling theory</Ref> ($\chi^2$, $t$ and $F$), <Ref to="m05.confidence-interval">confidence intervals</Ref>, <Ref to="m05.prediction-interval">prediction intervals</Ref>, <Ref to="m05.hypothesis-test">hypothesis tests</Ref> and the <Ref to="m05.likelihood-ratio-test">likelihood ratio</Ref>, as well as <Ref to="m02.orthogonal-projection">orthogonal projection</Ref>, the <Ref to="m02.projection-matrix">projection matrix</Ref>, <Ref to="m02.column-space">column space</Ref>, <Ref to="m02.rank">rank</Ref>, <Ref to="m02.matrix-inverse">inverse</Ref> and <Ref to="m02.qr-decomposition">QR decomposition</Ref>, and the <Ref to="m04.multivariate-gaussian-definition">multivariate Gaussian</Ref> with its <Ref to="m04.gaussian-affine-transformation">affine transformations</Ref>.
+
+## The Gaussian linear model
+
+<Definition title="Gaussian linear model">
+Let $\mat{X} \in \R^{n \times p}$ be the design matrix (with a column of ones if an intercept is present), of rank $p < n$, treated as fixed (reason **conditional** on $\mat{X}$). The <Concept id="m05.gaussian-linear-model">Gaussian linear model</Concept> is
+$$
+\vb{y} = \mat{X}\vb{\beta} + \vb{\varepsilon}, \qquad \vb{\varepsilon} \sim \Normal(\vb{0},\, \sigma^2 \mat{I}_n),
+$$
+with parameters $\theta = (\vb{\beta}, \sigma^2) \in \R^p \times (0, \infty)$. Equivalently, responses $y_i$ are independent with $y_i \sim \Normal(\vb{x}_i\T\vb{\beta},\, \sigma^2)$, where $\vb{x}_i\T$ is row $i$ of $\mat{X}$.
+</Definition>
+
+This is a <Ref to="m05.statistical-model">statistical model</Ref> as in lesson 2, with $p + 1$ parameters, and is **identifiable** exactly when $\rank(\mat{X}) = p$: if columns are linearly dependent, some $\vb{\beta} \ne \vb{\beta}'$ have $\mat{X}\vb{\beta} = \mat{X}\vb{\beta}'$, both producing the same distribution. “Linear” means linear in $\vb{\beta}$, not variables: a column can be $x^2$, $\log x$ or a product of variables and the model remains linear.
+
+The model combines five assumptions worth separating, because each conclusion rests on a different subset:
+
+1. **Linearity and exogeneity:** $\E[\vb{\varepsilon} \given \mat{X}] = \vb{0}$, i.e. $\E[\vb{y} \given \mat{X}] = \mat{X}\vb{\beta}$.
+2. **Full rank:** $\rank(\mat{X}) = p$.
+3. **Homoscedasticity:** $\Var(\varepsilon_i \given \mat{X}) = \sigma^2$ is equal for all $i$.
+4. **Uncorrelated errors** (independent under the Gaussian model): $\Cov(\varepsilon_i, \varepsilon_j) = 0$ if $i \ne j$.
+5. **Normality:** $\varepsilon_i \sim \Normal(0, \sigma^2)$.
+
+| Assumptions satisfied | What can be claimed |
+|---|---|
+| 1 and 2 | $\hat{\vb{\beta}}$ is unbiased. Nothing about its variance. |
+| 1 through 4 (“spherical” errors) | $\Var(\hat{\vb{\beta}}) = \sigma^2(\mat{X}\T\mat{X})\inv$, $s^2$ unbiased, and Gauss–Markov theorem. |
+| 1 through 5 | Exact distribution of $\hat{\vb{\beta}}$, $s^2$, $t$ and $F$ tests, exact confidence and prediction intervals. $\hat{\vb{\beta}}$ is the MLE and minimum-variance unbiased estimator. |
+| 1 through 4 with independent errors, without 5, large $n$ | $t$ and $F$ tests and **coefficient** intervals asymptotically valid (central limit theorem, if no observation has dominant leverage). **Prediction** intervals are not: they depend on error shape. |
+| 1, 2 and 4, without 3 | $\hat{\vb{\beta}}$ remains unbiased, but classical standard errors are incorrect. Use sandwich or bootstrap. |
+
+Two messages govern the rest. First, normality is the **least** important assumption for coefficients and the **most** important for predicting an individual case, because a coefficient is a weighted sum of errors handled by the central limit theorem, whereas a new observation brings one error with its own shape. Second, the assumption crucial to interpreting coefficients, exogeneity, cannot be tested from data: if a relevant variable correlated with included ones is omitted, $\hat{\vb{\beta}}$ estimates something else and no $p$-value reveals it. We return to this in common mistakes.
+
+## Least squares: projection and maximum likelihood
+
+<Theorem title="Least squares as projection and maximum likelihood">
+Let $\mat{X}$ have rank $p$ and $\vb{y} \in \R^n$. Then:
+
+1. $\hat{\vb{\beta}} = (\mat{X}\T\mat{X})\inv\mat{X}\T\vb{y}$ uniquely minimizes $\mathrm{RSS}(\vb{b}) = \norm{\vb{y} - \mat{X}\vb{b}}^2$, and $\hat{\vb{y}} = \mat{X}\hat{\vb{\beta}} = \mat{H}\vb{y}$ is the orthogonal projection of $\vb{y}$ onto $\col(\mat{X})$, with $\mat{H} = \mat{X}(\mat{X}\T\mat{X})\inv\mat{X}\T$ (the *hat matrix*). Residual vector $\vb{e} = \vb{y} - \hat{\vb{y}} = \mat{M}\vb{y}$, with $\mat{M} = \mat{I} - \mat{H}$, is orthogonal to the columns of $\mat{X}$.
+2. Under the Gaussian model, the maximum likelihood estimator of $\vb{\beta}$ is $\hat{\vb{\beta}}$, and that of $\sigma^2$ is $\hat\sigma^2_{\mathrm{EMV}} = \mathrm{RSS}/n$, with $\mathrm{RSS} = \norm{\vb{e}}^2$.
+3. $\E[\mathrm{RSS}] = (n - p)\,\sigma^2$ (using only assumptions 1 through 4). Thus $\hat\sigma^2_{\mathrm{EMV}}$ is downward biased and $s^2 = \mathrm{RSS}/(n - p)$ unbiased.
+</Theorem>
+
+<Proof>
+(1) Normal equations $\mat{X}\T(\vb{y} - \mat{X}\hat{\vb{\beta}}) = \vb{0}$ say $\vb{e}$ is orthogonal to $\col(\mat{X})$. For any $\vb{b}$, $\vb{y} - \mat{X}\vb{b} = \vb{e} + \mat{X}(\hat{\vb{\beta}} - \vb{b})$ and the terms are orthogonal, so Pythagoras gives $\mathrm{RSS}(\vb{b}) = \norm{\vb{e}}^2 + \norm{\mat{X}(\hat{\vb{\beta}} - \vb{b})}^2$, minimal only if $\mat{X}(\hat{\vb{\beta}} - \vb{b}) = \vb{0}$, i.e. $\vb{b} = \hat{\vb{\beta}}$ because $\mat{X}$ has independent columns. (2) Log-likelihood is
+$$
+\ell(\vb{\beta}, \sigma^2) = -\tfrac{n}{2}\log(2\pi\sigma^2) - \frac{\mathrm{RSS}(\vb{\beta})}{2\sigma^2}.
+$$
+For any fixed $\sigma^2$ it is maximized over $\vb{\beta}$ by minimizing $\mathrm{RSS}$, so $\hat{\vb{\beta}}_{\mathrm{EMV}} = \hat{\vb{\beta}}$. Differentiating $\ell(\hat{\vb{\beta}}, \sigma^2)$ with respect to $\sigma^2$ gives $-\frac{n}{2\sigma^2} + \frac{\mathrm{RSS}}{2\sigma^4} = 0$, i.e. $\hat\sigma^2 = \mathrm{RSS}/n$. (3) $\mathrm{RSS} = \vb{\varepsilon}\T\mat{M}\vb{\varepsilon}$, because $\mat{M}\mat{X} = \mat{0}$ and hence $\mat{M}\vb{y} = \mat{M}\vb{\varepsilon}$, and $\mat{M}$ is symmetric and idempotent. Thus $\E[\vb{\varepsilon}\T\mat{M}\vb{\varepsilon}] = \tr(\mat{M}\,\E[\vb{\varepsilon}\vb{\varepsilon}\T]) = \sigma^2\tr(\mat{M}) = \sigma^2(n - \tr\mat{H}) = \sigma^2(n - p)$, since $\tr(\mat{H}) = \rank(\mat{H}) = p$ (projection trace).
+</Proof>
+
+The geometry is <Ref to="m02.least-squares">least squares</Ref> in observation space $\R^n$: $\vb{y}$ lives in $\R^n$, the model is the $p$-dimensional subspace generated by the columns, and the fit is the shadow of $\vb{y}$ on it. The $n - p$ residual degrees of freedom are the dimension of the orthogonal complement, where residuals live; in the next section noise is measured exactly there.
+
+A numerical warning anticipates implementation. Calculating $\hat{\vb{\beta}}$ by solving the <Ref to="m02.normal-equations">normal equations</Ref> with an explicit inverse squares the <Ref to="m02.condition-number">condition number</Ref>, $\kappa(\mat{X}\T\mat{X}) = \kappa(\mat{X})^2$. The alternative is $\mat{X} = \mat{Q}\mat{R}$: with $\mat{Q}$ having orthonormal columns and $\mat{R}$ triangular, $\hat{\vb{\beta}}$ solves triangular system $\mat{R}\hat{\vb{\beta}} = \mat{Q}\T\vb{y}$, and $\mat{H} = \mat{Q}\mat{Q}\T$ needs no inverse. The cell checks the theorem's facts with service data and maximizes likelihood blindly from scratch to see agreement.
+
+```python run title="Projection, hat matrix and Gaussian likelihood"
+H = X @ np.linalg.inv(X.T @ X) @ X.T
+print("H simétrica:", np.allclose(H, H.T), "| idempotente:", np.allclose(H @ H, H))
+print("traza de H:", round(np.trace(H), 6), "= rango de X:", np.linalg.matrix_rank(X))
+print("H y coincide con X beta_hat:", np.allclose(H @ y, X @ beta))
+print("máx |X' e| (residuos ortogonales a las columnas):", f"{np.abs(X.T @ e).max():.2e}")
+
+from scipy.optimize import minimize
+def nll(theta):                      # menos la log-verosimilitud gaussiana, con theta = (beta, log sigma)
+    b, ls = theta[:4], theta[4]
+    r = y - X @ b
+    return n * ls + 0.5 * r @ r / np.exp(2 * ls) + 0.5 * n * np.log(2 * np.pi)
+sol = minimize(nll, np.r_[np.zeros(4), 3.0], method="BFGS", options={"gtol": 1e-8})
+print("\nbeta por mínimos cuadrados:", np.round(beta, 4))
+print("beta por máxima verosimilitud:", np.round(sol.x[:4], 4))
+rss = e @ e
+print(f"sigma^2 EMV = {np.exp(2 * sol.x[4]):.3f}  frente a RSS/n = {rss / n:.3f}  y s^2 = RSS/(n-p) = {s2:.3f}")
+```
+
+The optimizer, starting from $\vb{\beta} = \vb{0}$ without knowing least squares, reaches the same four coefficients. The MLE variance, $128.6$, is $116/120 = 0.967$ times unbiased $s^2 = 133.0$: MLE underestimates $\sigma^2$ because fitting has “spent” $p = 4$ degrees of freedom approaching the data then used to measure error.
+
+## The exact distribution of coefficients
+
+Everything that follows comes from one theorem, whose proof is pure geometry in $\R^n$.
+
+<Theorem title="Exact distribution of coefficients and residual variance">
+Under the Gaussian linear model, the <Concept id="m05.ols-sampling-distribution">sampling distribution of least-squares coefficients</Concept> and that of residual variance are:
+
+1. $\hat{\vb{\beta}} \sim \Normal\big(\vb{\beta},\ \sigma^2(\mat{X}\T\mat{X})\inv\big)$.
+2. $(n - p)\,s^2/\sigma^2 = \mathrm{RSS}/\sigma^2 \sim \chi^2_{n-p}$.
+3. $\hat{\vb{\beta}}$ and $s^2$ are **independent**.
+4. For every $\vb{c} \ne \vb{0}$, $\dfrac{\vb{c}\T\hat{\vb{\beta}} - \vb{c}\T\vb{\beta}}{s\sqrt{\vb{c}\T(\mat{X}\T\mat{X})\inv\vb{c}}} \sim t_{n-p}$. In particular, with $c_{jj} = [(\mat{X}\T\mat{X})\inv]_{jj}$, the statistic $T_j = (\hat\beta_j - \beta_j)/(s\sqrt{c_{jj}})$ follows $t_{n-p}$.
+</Theorem>
+
+<Proof>
+Complete the orthonormal columns of $\mat{X} = \mat{Q}_1\mat{R}$ to an orthogonal matrix $\mat{Q} = [\mat{Q}_1\ \mat{Q}_2]$ of $\R^n$ ($\mat{Q}_1 \in \R^{n \times p}$, $\mat{Q}_2 \in \R^{n \times (n-p)}$). Since $\mat{Q}\T$ is an orthogonal linear transformation, $\vb{\zeta} = \mat{Q}\T\vb{\varepsilon}/\sigma \sim \Normal(\vb{0}, \mat{Q}\T\mat{Q}) = \Normal(\vb{0}, \mat{I}_n)$ (<Ref to="m04.gaussian-affine-transformation">Gaussian affine transformation</Ref>). Its two blocks, $\vb{u} = \mat{Q}_1\T\vb{\varepsilon}/\sigma \in \R^p$ and $\vb{w} = \mat{Q}_2\T\vb{\varepsilon}/\sigma \in \R^{n-p}$, are therefore **independent** standard Gaussians.
+
+(1) $\hat{\vb{\beta}} = (\mat{X}\T\mat{X})\inv\mat{X}\T(\mat{X}\vb{\beta} + \vb{\varepsilon}) = \vb{\beta} + \mat{R}\inv\mat{Q}_1\T\vb{\varepsilon} = \vb{\beta} + \sigma\mat{R}\inv\vb{u}$, an affine transformation of $\vb{u}$: Gaussian with mean $\vb{\beta}$ and covariance $\sigma^2\mat{R}\inv\mat{R}^{-\mathsf{T}} = \sigma^2(\mat{X}\T\mat{X})\inv$.
+
+(2) Residuals are $\vb{e} = \mat{M}\vb{\varepsilon} = \mat{Q}_2\mat{Q}_2\T\vb{\varepsilon}$, so $\mathrm{RSS} = \norm{\mat{Q}_2\T\vb{\varepsilon}}^2 = \sigma^2\norm{\vb{w}}^2 \sim \sigma^2\chi^2_{n-p}$.
+
+(3) $\hat{\vb{\beta}}$ is a function of $\vb{u}$ and $\mathrm{RSS}$ is a function of $\vb{w}$, and $\vb{u} \indep \vb{w}$.
+
+(4) The standardized numerator, $\vb{c}\T(\hat{\vb{\beta}} - \vb{\beta})/(\sigma\sqrt{\vb{c}\T(\mat{X}\T\mat{X})\inv\vb{c}})$, is $\Normal(0, 1)$ by (1). Dividing by $s/\sigma = \sqrt{(\mathrm{RSS}/\sigma^2)/(n-p)}$, which by (2) is the square root of $\chi^2_{n-p}$ divided by its degrees of freedom and independent by (3), gives the definition of $t_{n-p}$.
+</Proof>
+
+The final proof exercise offers another, algebraic route to (1)–(3). The geometry is the same: *the part of $\vb{\varepsilon}$ inside the model determines $\hat{\vb{\beta}}$, the outside part determines $s^2$, and the parts are independent because they are orthogonal projections of a spherical Gaussian vector.*
+
+From (4) construct intervals and tests together. The level-$1 - \alpha$ **confidence interval** for $\beta_j$ is
+$$
+\hat\beta_j \pm t_{n-p,\,1-\alpha/2}\; s\sqrt{c_{jj}},
+$$
+and the **$t$ test** of $H_0\!: \beta_j = 0$ rejects when $\abs{T_j} = \abs{\hat\beta_j}/\mathrm{EE}(\hat\beta_j) > t_{n-p,\,1-\alpha/2}$; by test–interval duality from <Ref to="m05-l10">lesson 10</Ref>, this coincides with 0 lying outside the interval. Full covariance is $\Cov(\hat{\vb{\beta}}) = \sigma^2(\mat{X}\T\mat{X})\inv$: coefficients **are not independent of one another**, and that correlation will star in collinearity. First, a simulation check with small size ($n = 15$, $p = 3$), where using $1.96$ instead of $t$ makes a difference.
+
+```python run title="The theorem's four results, by simulation"
+from scipy import stats
+rng = np.random.default_rng(17)
+n3, p3, R = 15, 3, 20000
+X3 = np.column_stack([np.ones(n3), rng.normal(size=n3), rng.normal(size=n3)])
+b0, sg = np.array([1.0, 2.0, 0.0]), 2.0                       # beta_2 = 0 de verdad
+A3 = np.linalg.pinv(X3)
+Y = X3 @ b0 + rng.normal(0, sg, (R, n3))
+Bh = Y @ A3.T
+E = Y - Bh @ X3.T
+S2 = (E ** 2).sum(1) / (n3 - p3)
+c = np.diag(np.linalg.inv(X3.T @ X3))
+t = Bh[:, 2] / np.sqrt(S2 * c[2])                             # estadístico t de beta_2 con H0 cierta
+q = (n3 - p3) * S2 / sg ** 2
+print(f"cuantil 97.5 % de t:  simulado {np.quantile(t, .975):.3f}   t_{{{n3-p3}}} {stats.t.ppf(.975, n3 - p3):.3f}   normal {stats.norm.ppf(.975):.3f}")
+print(f"P(|t| > 1.96) = {np.mean(np.abs(t) > 1.96):.4f}   P(|t| > t_12) = {np.mean(np.abs(t) > stats.t.ppf(.975, 12)):.4f}")
+print(f"KS de t contra t_12: p = {stats.kstest(t, 't', args=(12,)).pvalue:.3f}")
+print(f"(n-p)s^2/sigma^2: media {q.mean():.3f} (teoría {n3 - p3}), varianza {q.var():.2f} (teoría {2 * (n3 - p3)}); KS contra chi2_12: p = {stats.kstest(q, 'chi2', args=(12,)).pvalue:.3f}")
+print(f"correlación entre beta_hat_1 y s^2: {np.corrcoef(Bh[:, 1], S2)[0, 1]:+.4f}   (independientes)")
+print(f"correlación entre beta_hat_1 y beta_hat_2: {np.corrcoef(Bh[:, 1], Bh[:, 2])[0, 1]:+.4f}   teoría: {np.linalg.inv(X3.T @ X3)[1, 2] / np.sqrt(c[1] * c[2]):+.4f}")
+```
+
+The $t$ statistic has exactly $t_{12}$ (the Kolmogorov–Smirnov test does not distinguish the simulated sample from it), and the $97.5\ \%$ quantile is $2.18$, not $1.96$. With normal, a “5%” test would reject a true null $7.2\ \%$ of the time. Normalized residual sum of squares has the mean $12$ and variance $24$ of $\chi^2_{12}$, is independent of $\hat{\vb{\beta}}$ (correlation $+0.002$, within Monte Carlo error $1/\sqrt{20000} \approx 0.007$), and coefficients are correlated with each other ($+0.572$, versus theory $+0.574$).
+
+## The Gauss–Markov theorem and its limits
+
+Normality gives exactness, but is not why least squares is used. Its historical rationale is an optimality result that does not need normality.
+
+<Theorem title="Gauss–Markov">
+Suppose $\vb{y} = \mat{X}\vb{\beta} + \vb{\varepsilon}$ with $\mat{X}$ of rank $p$, $\E[\vb{\varepsilon}] = \vb{0}$ and $\Var(\vb{\varepsilon}) = \sigma^2\mat{I}$ (assumptions 1–4, **without** normality). Among all **linear** ($\tilde{\vb{\beta}} = \mat{A}\vb{y}$) and **unbiased** estimators, least squares has smallest variance in the matrix sense: for any other such estimator, $\Var(\tilde{\vb{\beta}}) - \Var(\hat{\vb{\beta}})$ is positive semidefinite. In particular, for every $\vb{c}$, $\vb{c}\T\hat{\vb{\beta}}$ is the best linear unbiased estimator (<Concept id="m05.gauss-markov-theorem">Gauss–Markov theorem</Concept>; BLUE) of $\vb{c}\T\vb{\beta}$.
+</Theorem>
+
+<Proof>
+Let $\tilde{\vb{\beta}} = \mat{A}\vb{y}$ be unbiased: $\E[\tilde{\vb{\beta}}] = \mat{A}\mat{X}\vb{\beta} = \vb{\beta}$ for all $\vb{\beta}$, so $\mat{A}\mat{X} = \mat{I}_p$. Write $\mat{A} = (\mat{X}\T\mat{X})\inv\mat{X}\T + \mat{D}$. Then $\mat{A}\mat{X} = \mat{I} + \mat{D}\mat{X}$, so $\mat{D}\mat{X} = \mat{0}$. Variance is
+$$
+\Var(\tilde{\vb{\beta}}) = \sigma^2\mat{A}\mat{A}\T = \sigma^2\Big[(\mat{X}\T\mat{X})\inv + (\mat{X}\T\mat{X})\inv\underbrace{\mat{X}\T\mat{D}\T}_{=\,(\mat{D}\mat{X})\T\,=\,\mat{0}} + \underbrace{\mat{D}\mat{X}}_{=\,\mat{0}}(\mat{X}\T\mat{X})\inv + \mat{D}\mat{D}\T\Big] = \Var(\hat{\vb{\beta}}) + \sigma^2\mat{D}\mat{D}\T.
+$$
+Matrix $\mat{D}\mat{D}\T$ is positive semidefinite ($\vb{v}\T\mat{D}\mat{D}\T\vb{v} = \norm{\mat{D}\T\vb{v}}^2 \ge 0$), proving the claim. For fixed $\vb{c}$, $\Var(\vb{c}\T\tilde{\vb{\beta}}) - \Var(\vb{c}\T\hat{\vb{\beta}}) = \sigma^2\norm{\mat{D}\T\vb{c}}^2$, zero only if $\mat{D}\T\vb{c} = \vb{0}$, i.e. $\vb{c}\T\tilde{\vb{\beta}} = \vb{c}\T\hat{\vb{\beta}}$.
+</Proof>
+
+What the theorem **does not** say matters as much as what it does, and causes many misunderstandings:
+
+- **It competes only with linear, unbiased estimators.** A biased estimator can have smaller mean squared error, as in <Ref to="m05-l04">the estimators lesson</Ref>: ridge regression, James–Stein or any shrinkage achieves this by sacrificing some unbiasedness, especially when $\mat{X}\T\mat{X}$ is ill-conditioned. Gauss–Markov does not forbid bias: it says that *if unbiasedness is required*, no improvement is possible.
+- **With normality the result is stronger.** With Gaussian errors, $(\hat{\vb{\beta}}, \mathrm{RSS})$ is a complete sufficient statistic of the model's <Ref to="m05.exponential-family">exponential family</Ref>, and Lehmann–Scheffé makes least squares the <Ref to="m05.umvue">minimum-variance unbiased estimator</Ref> among **all** estimators, linear or not.
+- **With heavy-tailed errors, a nonlinear estimator wins.** For Laplace errors, least-absolute-deviation regression (without predictors, the median) is more efficient than least squares (without predictors, the mean). This is the territory of <Ref to="m05.m-estimator">M-estimators</Ref> and the <Ref to="m05.huber-estimator">Huber estimator</Ref>.
+- **It says nothing when homoscedasticity fails.** With $\Var(\vb{\varepsilon}) = \mat{\Sigma} \ne \sigma^2\mat{I}$, least squares remains unbiased but is no longer best (generalized least squares, which weights, is) and its variance is no longer $\sigma^2(\mat{X}\T\mat{X})\inv$.
+
+```python run title="Limits of Gauss–Markov: ridge and median win in mean squared error"
+rng = np.random.default_rng(4)
+n4 = 30
+z1 = rng.normal(size=n4); z2 = 0.95 * z1 + np.sqrt(1 - 0.95 ** 2) * rng.normal(size=n4)
+Xc = np.column_stack([z1 - z1.mean(), z2 - z2.mean()])      # dos predictores con correlación 0.95
+G = Xc.T @ Xc
+bt, sg4 = np.array([1.0, -1.0]), 2.0                        # el peor caso para la cresta: beta en la dirección débil
+def ecm(lam):                                               # fórmulas exactas de varianza y sesgo^2 de la cresta
+    M = np.linalg.inv(G + lam * np.eye(2))
+    return sg4 ** 2 * np.trace(M @ G @ M), lam ** 2 * bt @ M @ M @ bt
+v0 = ecm(0.0)[0]
+lams = np.logspace(-2, 3, 400)
+tot = np.array([sum(ecm(l)) for l in lams])
+k = tot.argmin()
+v, b2 = ecm(lams[k])
+print(f"MCO: varianza {v0:.3f}, sesgo 0, ECM {v0:.3f}")
+print(f"cresta con lambda = {lams[k]:.2f}: varianza {v:.3f}, sesgo^2 {b2:.3f}, ECM {v + b2:.3f}  ({(v + b2) / v0:.0%} del de MCO)")
+print(f"el estimador constante 0 tiene ECM = |beta|^2 = {bt @ bt:.3f}, también menor que el de MCO")
+# errores de Laplace: la media (MCO sin predictores) frente a la mediana (regresión LAD sin predictores)
+n5 = 51
+L = rng.laplace(0, 1, (20000, n5))
+print(f"\nerrores de Laplace, n = {n5}: Var(media) = {L.mean(1).var():.4f}, Var(mediana) = {np.median(L, 1).var():.4f}, cociente {L.mean(1).var() / np.median(L, 1).var():.2f}  (tiende a 2 al crecer n)")
+```
+
+With two predictors correlated at $0.95$ and $n = 30$, least squares has mean squared error $3.91$ from variance alone. Ridge with $\lambda \approx 2$ lowers it to $1.37$ ($35\ \%$), at the cost of squared bias $0.87$, **even** when the true parameter points in the least well-determined direction. With Laplace errors, the median has $1.6$ times less variance than the mean at $n = 51$ (ratio tends to $2$). Gauss–Markov is not contradicted: neither competitor is both linear and unbiased.
+
+## Comparing models: the $F$ test
+
+The $t$ test tests **one** coefficient. To test several simultaneously, or decide if a block of variables contributes, compare two nested models.
+
+<Definition title="F test for nested models">
+Let $\mathcal{M}_0 \subset \mathcal{M}_1$ be Gaussian linear models on the same data with $p_0 < p_1$ parameters, where $\mathcal{M}_0$ results from imposing $q = p_1 - p_0$ linear constraints on $\mathcal{M}_1$ (e.g. $q$ zero coefficients). With residual sums of squares $\mathrm{RSS}_0 \ge \mathrm{RSS}_1$, the <Concept id="m05.f-test-nested-models">$F$ test for nested models</Concept> uses statistic
+$$
+F = \frac{(\mathrm{RSS}_0 - \mathrm{RSS}_1)/(p_1 - p_0)}{\mathrm{RSS}_1/(n - p_1)}
+$$
+and rejects $H_0$: “$\mathcal{M}_0$ is true” if $F > F_{p_1 - p_0,\ n - p_1;\ 1-\alpha}$.
+</Definition>
+
+The numerator measures how much error **falls** when constraints are relaxed, per degree of freedom spent; the denominator is noise estimated with the larger model. If constraints were true, the reduction would be comparable to noise and $F \approx 1$.
+
+<Theorem title="The F test is the likelihood-ratio test, with exact distribution">
+Under $H_0$ (and the Gaussian model), $F \sim F_{p_1 - p_0,\ n - p_1}$. Furthermore, likelihood-ratio statistic $-2\log\Lambda = n\log(\mathrm{RSS}_0/\mathrm{RSS}_1)$ is a strictly increasing function of $F$:
+$$
+F = \frac{n - p_1}{p_1 - p_0}\Big(\exp\!\big(\tfrac{-2\log\Lambda}{n}\big) - 1\Big).
+$$
+Therefore the $F$ test **is** the likelihood-ratio test, with exact distribution instead of Wilks's asymptotic $\chi^2_{q}$.
+</Theorem>
+
+<Proof>
+Let $\mat{H}_0 \subset \mat{H}_1$ be projections onto $V_0 \subset V_1$. Then $\mathrm{RSS}_0 - \mathrm{RSS}_1 = \norm{(\mat{H}_1 - \mat{H}_0)\vb{y}}^2$ (Pythagoras: $\mat{H}_1 - \mat{H}_0$ projects onto the complement of $V_0$ within $V_1$, of dimension $q$). If $H_0$ is true, $\mat{X}_1\vb{\beta}\in V_0$, so $(\mat{H}_1 - \mat{H}_0)\vb{y} = (\mat{H}_1 - \mat{H}_0)\vb{\varepsilon}$ and $\mathrm{RSS}_1 = \norm{(\mat{I} - \mat{H}_1)\vb{\varepsilon}}^2$. The two projections are mutually orthogonal, with ranks $q$ and $n - p_1$; applied to spherical $\vb{\varepsilon}$ they give (as in the previous proof) two independent $\sigma^2\chi^2$ variables with those degrees of freedom, and their normalized ratio is $F_{q,\,n-p_1}$. For likelihood ratio, maximizing over $\sigma^2$ in each model gives $\hat\sigma^2_i = \mathrm{RSS}_i/n$ and $\ell_i = -\frac{n}{2}\log(2\pi\hat\sigma^2_i) - \frac{n}{2}$, so $-2\log\Lambda = 2(\ell_1 - \ell_0) = n\log(\mathrm{RSS}_0/\mathrm{RSS}_1)$. Since $\mathrm{RSS}_0/\mathrm{RSS}_1 = 1 + \frac{q}{n - p_1}F$, we obtain $-2\log\Lambda = n\log\big(1 + \frac{q}{n-p_1}F\big)$, increasing in $F$; solve to obtain the stated formula.
+</Proof>
+
+Three special cases appear in every regression summary:
+
+- **One coefficient** ($q = 1$): $F = T_j^2$, and the $F$ and two-sided $t$ tests coincide. If $T \sim t_\nu$, then $T^2 \sim F_{1,\nu}$.
+- **Global test**, $\mathcal{M}_0$ with intercept only: with $\mathrm{TSS} = \sum_i (y_i - \bar y)^2$ and coefficient of determination $R^2 = 1 - \mathrm{RSS}/\mathrm{TSS}$, $F = \dfrac{R^2/(p-1)}{(1 - R^2)/(n-p)}$. It tests “no variable explains anything.”
+- **Variable blocks**, e.g. all columns encoding a categorical variable: test $q$ coefficients simultaneously, which $q$ separate $t$ tests do poorly (they neither control global error nor account for estimator correlation).
+
+$R^2$ **never decreases** when adding a variable, informative or not; hence adjusted $R^2$, $R^2_{\mathrm{aj}} = 1 - (1 - R^2)\frac{n-1}{n-p}$, which compares $s^2$ with sample variance of $\vb{y}$. Adding **one** variable raises $R^2_{\mathrm{aj}}$ if and only if its $F$ statistic (i.e. $T^2$) exceeds $1$: from $\mathrm{RSS}_1/(n-p_1) < \mathrm{RSS}_0/(n-p_0)$ with $p_1 = p_0 + 1$, rearrange to $(\mathrm{RSS}_0 - \mathrm{RSS}_1)(n-p_1) > \mathrm{RSS}_1$, which is $F > 1$. This is lax (not equivalent to $5\ \%$ significance, requiring $F \gtrsim 4$); useful for description, not selection.
+
+```python run title="F test, likelihood ratio and service R²"
+def rss_of(Xm):
+    b = np.linalg.lstsq(Xm, y, rcond=None)[0]
+    r = y - Xm @ b
+    return r @ r, Xm.shape[1]
+rss1, p1 = rss_of(X)                                  # modelo completo: constante, kb, caché, carga
+rss0, p0 = rss_of(X[:, [0, 3]])                       # anidado: solo constante y carga
+F = ((rss0 - rss1) / (p1 - p0)) / (rss1 / (n - p1))
+pF = stats.f.sf(F, p1 - p0, n - p1)
+lrt = n * np.log(rss0 / rss1)
+print(f"RSS completo {rss1:.1f} ({p1} parámetros), RSS anidado {rss0:.1f} ({p0} parámetros)")
+print(f"F = {F:.3f} con ({p1 - p0}, {n - p1}) gl, p = {pF:.2e}")
+print(f"-2 log Lambda = n log(RSS0/RSS1) = {lrt:.3f}, p chi2_{p1-p0} = {stats.chi2.sf(lrt, p1 - p0):.2e}")
+print(f"F recuperada de -2 log Lambda: {(n - p1) / (p1 - p0) * (np.exp(lrt / n) - 1):.3f}")
+# un solo coeficiente: F = t^2
+rss_nc, _ = rss_of(X[:, [0, 1, 3]])
+F1 = (rss_nc - rss1) / (rss1 / (n - p1))
+t_hit = beta[2] / se[2]
+print(f"\nquitar solo 'caché': F = {F1:.3f}, t^2 = {t_hit ** 2:.3f}")
+tss = ((y - y.mean()) ** 2).sum()
+r2 = 1 - rss1 / tss
+print(f"R^2 = {r2:.4f}, R^2 ajustado = {1 - (1 - r2) * (n - 1) / (n - p1):.4f}, F global = {((tss - rss1) / (p1 - 1)) / (rss1 / (n - p1)):.2f}")
+```
+
+For the service, removing `kb` and `caché` together substantially worsens fit: $F = 44.8$ with $(2, 116)$ degrees of freedom, $p$-value of order $10^{-15}$. The likelihood ratio gives $68.7$ and, converted using the theorem's formula, **exactly** the same $F$; its asymptotic $p$-value ($\chi^2_2$, $1.2 \times 10^{-15}$) is similar here because $n = 120$, but optimistic for small samples. For one coefficient, `caché`, $F = t^2 = 78.4$. The model explains $43.9\ \%$ of variability ($R^2_{\mathrm{aj}} = 0.424$): moderate $R^2$ with clearly significant effects is normal in noisy data, reminding us **significance is not predictive ability**.
+
+## Confidence for the line versus prediction for one case
+
+Two distinct questions share the fitted line. *What is mean latency for requests with certain characteristics?* This is a parameter, $\mu(\vb{x}_0) = \vb{x}_0\T\vb{\beta}$. *How long will the next request with those characteristics take?* This is a random variable, $y_0 = \vb{x}_0\T\vb{\beta} + \varepsilon_0$. The second includes observation noise as well as uncertainty about the line.
+
+<Theorem title="Confidence and prediction intervals">
+Let $h_0 = \vb{x}_0\T(\mat{X}\T\mat{X})\inv\vb{x}_0$ and $\hat y_0 = \vb{x}_0\T\hat{\vb{\beta}}$. Under the Gaussian model, with $t = t_{n-p,\,1-\alpha/2}$:
+
+1. **Confidence interval for the mean** $\mu(\vb{x}_0)$: $\ \hat y_0 \pm t\,s\sqrt{h_0}$.
+2. **Prediction interval for a new observation** $y_0$ independent of data: $\ \hat y_0 \pm t\,s\sqrt{1 + h_0}$.
+3. **Simultaneous band** (Working–Hotelling) for the whole function $\mu(\cdot)$ at once, with $F_{p,n-p,1-\alpha}$ the $F$ quantile: $\ \hat y(\vb{x}) \pm \sqrt{p\,F_{p,\,n-p,\,1-\alpha}}\;s\sqrt{h(\vb{x})}$ for **all** $\vb{x}$ with probability $1 - \alpha$.
+</Theorem>
+
+<Proof>
+(1) $\Var(\hat y_0) = \sigma^2 h_0$ and $\hat y_0 \sim \Normal(\mu_0, \sigma^2 h_0)$ is independent of $s^2$, so $(\hat y_0 - \mu_0)/(s\sqrt{h_0})$ is $t_{n-p}$ (the $\vb{c} = \vb{x}_0$ case of the exact-distribution theorem). (2) $y_0 - \hat y_0$ is Gaussian with mean zero and, since $y_0$ is independent of $\hat y_0$, variance $\sigma^2 + \sigma^2 h_0 = \sigma^2(1 + h_0)$; the ratio to $s\sqrt{1+h_0}$ is again $t_{n-p}$ by independence of $y_0 - \hat y_0$ and $s^2$. (3) By Cauchy–Schwarz, $\sup_{\vb{x}}\dfrac{[\vb{x}\T(\hat{\vb{\beta}} - \vb{\beta})]^2}{\vb{x}\T(\mat{X}\T\mat{X})\inv\vb{x}} = (\hat{\vb{\beta}} - \vb{\beta})\T\mat{X}\T\mat{X}(\hat{\vb{\beta}} - \vb{\beta})$, and divided by $p\,s^2$ this square follows $F_{p,n-p}$ (a $p$-dimensional Gaussian quadratic form divided by its covariance and by $p$, over independent $\chi^2_{n-p}/(n-p)$). The probability the supremum does not exceed $pF_{p,n-p,1-\alpha}s^2$ is $1-\alpha$, equivalent to *all* pointwise inequalities holding simultaneously.
+</Proof>
+
+The two formulas differ by the $1$ under the square root; that $1$ represents observation noise, and its consequences are enormous. As $n \to \infty$, $h_0 \to 0$: the confidence interval **collapses** onto the line, since infinite data determine the mean without error. The prediction interval **approaches** $\pm 1.96\,\sigma$, not zero: no model, however well estimated, can predict noise. Unlike confidence for a coefficient, prediction is **not** rescued by the central limit theorem: it depends on $\varepsilon_0$ being Gaussian (or its actual shape) and having the same variance at $\vb{x}_0$ as in the data.
+
+<Figure title="Confidence band versus prediction band" interactive caption="A fit to $n$ points from $y = 1 + 0.8\,x + \sigma(x)\,\varepsilon$. Orange is the confidence interval for the line and blue the prediction interval for a new observation, both 95%. Dotted lines are the true line and its $\pm 1.96\,\sigma(x)$, the prediction limit. Below, **exact** prediction-band coverage (calculated using the true normal distribution, not simulated) for a new observation at each $x$. Increase $n$ to 400: which band narrows and which does not? Enable heteroscedastic noise: where does the prediction band undercover, and by how much? Enable simultaneous band: why is it wider than confidence? Press 'Another sample'.">
+  <ConfidenceVsPrediction locale="en" client:visible />
+</Figure>
+
+Three things to inspect. **The confidence band is hourglass-shaped**, narrowest at $\bar x$ (the square root of $h(x) = \frac1n + \frac{(x - \bar x)^2}{S_{xx}}$), opening outside the data range; the prediction band barely curves because $1$ dominates. **With heteroscedasticity, $95\ \%$ is roughly true averaged over $x$ but false at each point**: band width is nearly constant, but actual noise grows with $x$, so coverage is far above $95\ \%$ at low noise and far below it at high noise, where it matters most. And **the simultaneous band is wider** than pointwise because it guarantees coverage of the *whole* line at once, not each point separately: the same logic as <Ref to="m05.multiple-testing-problem">multiple testing</Ref>.
+
+The cell measures by simulation what each interval covers. A frequent mistake is to read confidence as “the range containing 95% of observations”:
+
+```python run title="What each interval contains: the mean or a new observation"
+rng = np.random.default_rng(6)
+n6, R6 = 20, 20000
+x6 = np.linspace(0, 10, n6)
+X6 = np.column_stack([np.ones(n6), x6])
+bt6, s6 = np.array([1.0, 0.8]), 1.5
+x0 = np.array([1.0, 9.5])
+A6 = np.linalg.pinv(X6)
+Y6 = X6 @ bt6 + rng.normal(0, s6, (R6, n6))
+Bh6 = Y6 @ A6.T
+E6 = Y6 - Bh6 @ X6.T
+S6 = np.sqrt((E6 ** 2).sum(1) / (n6 - 2))
+h0 = x0 @ np.linalg.inv(X6.T @ X6) @ x0
+tq = stats.t.ppf(.975, n6 - 2)
+yh = Bh6 @ x0
+ci_w, pi_w = tq * S6 * np.sqrt(h0), tq * S6 * np.sqrt(1 + h0)
+mu0 = x0 @ bt6
+ynew = mu0 + rng.normal(0, s6, R6)
+print(f"h(x0) = {h0:.4f};  semianchura media: confianza {ci_w.mean():.3f}, predicción {pi_w.mean():.3f}")
+print(f"El IC de la media contiene mu(x0):        {np.mean(np.abs(yh - mu0) <= ci_w):.4f}")
+print(f"El IC de la media contiene y_nueva:       {np.mean(np.abs(yh - ynew) <= ci_w):.4f}")
+print(f"El IC de predicción contiene y_nueva:     {np.mean(np.abs(yh - ynew) <= pi_w):.4f}")
+print(f"límite con n -> infinito: confianza 0, predicción {1.96 * s6:.3f}")
+```
+
+Both intervals deliver: confidence contains the mean $95.1\ \%$ of the time and prediction contains a new observation $95.0\ \%$. But confidence contains the new observation only $55.8\ \%$ of the time. Used as an “expected latency range,” it excludes nearly half the requests.
+
+## Interpreting coefficients: categories, interactions and logarithms
+
+Read a multiple regression coefficient as “expected change in $y$ per unit of $x_j$, **holding other model variables fixed**.” This is a statement about *conditional association* in data, not what happens if one intervenes on $x_j$ (the latter is covered by <Ref to="m27.causal-vs-descriptive-regression">causal versus descriptive regression</Ref>). Precisely, the Frisch–Waugh–Lovell theorem says $\hat\beta_j$ is the slope of regressing $\vb{y}$ on the **residual** of $\vb{x}_j$ after removing what other columns explain. The part of $x_j$ already explained by other variables contributes nothing to $\hat\beta_j$. We use this next.
+
+**Categorical variables.** A variable with $k$ levels is encoded using $k - 1$ indicator columns plus intercept (treatment coding): each coefficient is the mean difference between that level and reference, holding everything else fixed. Including all $k$ indicators *and* the intercept makes the columns sum to the ones column: $\mat{X}$ loses rank and $\vb{\beta}$ ceases to be identifiable (the “dummy variable trap”). **Interactions.** If the effect of $x$ varies by group $g \in \{0, 1\}$, add $g\,x$: the coefficient of $x$ becomes *the reference group's slope*, that of $g\,x$ the **difference** in slopes, and that of $g$ the shift at $x = 0$, interpretable only if $x = 0$ lies in the data range (centering $x$ helps). **Logarithms.** With $\log y$ and $\log x$, slope is an *elasticity*: $1\ \%$ more $x$ is associated with $\beta\ \%$ more $y$. With $\log y$ and $x$ in levels, a one-unit increase multiplies expected $y$ by $e^{\beta} \approx 1 + \beta$ for small $\beta$.
+
+```python run title="Encoding categories, interactions and elasticities"
+rng = np.random.default_rng(6)
+m = 200
+g = rng.integers(0, 2, m)                                  # 0 = servidor A, 1 = servidor B
+xx = rng.uniform(0, 10, m)
+yy = 5 + 2 * xx + 3 * g + 1.5 * g * xx + rng.normal(0, 2, m)
+ones = np.ones(m)
+trampa = np.column_stack([ones, 1 - g, g])
+print("trampa de la variable ficticia: rango de [1, d_A, d_B] =", np.linalg.matrix_rank(trampa), "con 3 columnas; número de condición:", f"{np.linalg.cond(trampa):.1e}")
+Xi = np.column_stack([ones, xx, g, g * xx])
+bi = np.linalg.lstsq(Xi, yy, rcond=None)[0]
+print("coeficientes [const, x, g, g*x]:", np.round(bi, 3), "   (verdad: 5, 2, 3, 1.5)")
+print(f"pendiente en el servidor A: {bi[1]:.3f}; en el B: {bi[1] + bi[3]:.3f} (la interacción es la DIFERENCIA de pendientes)")
+print(f"desplazamiento de B frente a A en x = 0: {bi[2]:.3f}; en x = 5: {bi[2] + 5 * bi[3]:.3f}")
+# logaritmos
+a_, b_ = 3.0, 0.7
+xl = rng.lognormal(2, 0.8, m)
+yl = a_ * xl ** b_ * np.exp(rng.normal(0, 0.3, m))
+bl = np.polyfit(np.log(xl), np.log(yl), 1)
+print(f"\nlog-log: pendiente {bl[0]:.3f} (verdad {b_}): un 1 % más de x se asocia a un {bl[0]:.2f} % más de y")
+```
+
+The “trap” appears in rank (2, not 3) and condition number of order $10^{15}$, practically infinite. The interaction recovers group slopes and shows why the coefficient of $g$ *alone* misleads: server B does not “cost $3.1$” ms more, but $3.09 + 1.53\,x$, which at $x = 5$ is $10.7$ ms. (Estimates $4.95$, $1.98$, $3.09$ and $1.53$ are within half a standard error of truth, $5$, $2$, $3$ and $1.5$. The shift at $x = 0$ is least well determined, with standard error $0.60$ versus $0.10$ for interaction, because $x = 0$ is at the edge of the range.) With $\log y$ and $\log x$, estimated slope is $0.71$ (truth $0.7$): $1\ \%$ more $x$ is associated with $0.71\ \%$ more $y$.
+
+## Collinearity and variance inflation factor
+
+Coefficients $\hat\beta_1$ and $\hat\beta_2$ of two almost identical predictors cannot be separated: data know only their sum. Measuring this requires an exact coefficient-variance formula.
+
+<Definition title="Variance inflation factor">
+Let $R_j^2$ be the coefficient of determination of the regression of column $\vb{x}_j$ on all other columns of $\mat{X}$ (including the intercept). The <Concept id="m05.multicollinearity-vif">variance inflation factor</Concept> (VIF) of predictor $j$ is
+$$
+\mathrm{VIF}_j = \frac{1}{1 - R_j^2}.
+$$
+</Definition>
+
+<Theorem title="Variance of a coefficient">
+With $S_{jj} = \sum_i (x_{ij} - \bar x_j)^2$ and an intercept, $\Var(\hat\beta_j) = \dfrac{\sigma^2}{(1 - R_j^2)\,S_{jj}} = \sigma^2\,\dfrac{\mathrm{VIF}_j}{S_{jj}}$. VIF multiplies variance relative to a design where $\vb{x}_j$ is orthogonal to the rest; it equals diagonal element $j$ of the inverse predictor correlation matrix.
+</Theorem>
+
+<Proof>
+Partition $\mat{X} = [\mat{Z}\ \ \vb{x}_j]$ and let $\tilde{\vb{x}}_j = (\mat{I} - \mat{H}_Z)\vb{x}_j$ be the residual from regressing $\vb{x}_j$ on $\mat{Z}$. By block inversion (Schur complement), the corresponding $j$ diagonal element of $(\mat{X}\T\mat{X})\inv$ is $(\vb{x}_j\T(\mat{I} - \mat{H}_Z)\vb{x}_j)\inv = 1/\norm{\tilde{\vb{x}}_j}^2$. By definition of $R_j^2$ (with intercept in $\mat{Z}$), $\norm{\tilde{\vb{x}}_j}^2 = (1 - R_j^2)\,S_{jj}$. Substitute into $\Var(\hat\beta_j) = \sigma^2[(\mat{X}\T\mat{X})\inv]_{jj}$. For the inverse correlation matrix, the same argument on standardized columns gives $1/(1 - R_j^2)$. This also yields Frisch–Waugh–Lovell: $\hat\beta_j = \tilde{\vb{x}}_j\T\vb{y}/\norm{\tilde{\vb{x}}_j}^2$, the slope of $\vb{y}$ on $\tilde{\vb{x}}_j$.
+</Proof>
+
+With $\mathrm{VIF}_j = 10$, standard error is multiplied by $\sqrt{10} \approx 3.2$. Two predictors with correlation $\rho$ have $\mathrm{VIF} = 1/(1 - \rho^2)$ (for $\rho = 0.9$, $5.3$; for $0.99$, $50$). Collinearity **does not bias** anything or invalidate the model: it inflates each coefficient's variance separately. What *is* lost is the ability to allocate effects among variables moving together, so damage concentrates in individual $t$ tests. The joint $F$ test retains power against alternatives in the direction data do determine (in the figure, $\beta_1 + \beta_2$), and predictions within the region of similar predictors barely suffer. The figure shows this with a confidence ellipse.
+
+<Figure title="Collinearity and the confidence ellipse" interactive caption="Two standardized predictors with exact sample correlation $\rho$, and $y = \beta_0 + 0.5\,x_1 + 0.5\,x_2 + \varepsilon$. The blue ellipse is the joint 95% confidence region for $(\beta_1, \beta_2)$; orange and aqua strips are separate 95% intervals for each coefficient; gray points are 150 experimental replicates with the same design; the red circle is the origin $H_0\!: \beta_1 = \beta_2 = 0$. 'Typical sample' projects noise so $\hat{\vb{\beta}} = \vb{\beta}$ exactly, showing only effects of $\rho$ and $n$. Raise $\rho$ from 0 to 0.95: what happens to ellipse and cloud shape? When does the origin fall outside the ellipse but inside both strips? With $\rho = 0.95$, how much data is needed for each strip to exclude 0?">
+  <CollinearityEllipse locale="en" client:visible />
+</Figure>
+
+The ellipse is the geometric form of $\Cov(\hat{\vb{\beta}}) = \sigma^2(\mat{X}\T\mat{X})\inv$. With orthogonal predictors it is nearly circular; at high $\rho$ it stretches along $\beta_1 - \beta_2$ (where data cannot distinguish) and narrows along $\beta_1 + \beta_2$ (where they can). The replicate cloud has the same shape, confirming it is not a fitting artifact. With $\rho = 0.9$, $n = 40$ and $\sigma = 1$, both coefficients have $p$-value $0.18$ (**neither** significant separately), yet the joint test gives $F = 18.5$, $p < 0.001$: the origin is clearly outside the ellipse. Reading only the $p$-value table would conclude “neither `x1` nor `x2` matters,” when the truth is “one matters, and I do not know which.”
+
+```python run title="VIF calculated three ways"
+rng = np.random.default_rng(8)
+N8 = 200
+a1 = rng.normal(size=N8)
+a2 = 0.95 * a1 + np.sqrt(1 - 0.95 ** 2) * rng.normal(size=N8)
+a3 = rng.normal(size=N8)
+Z = np.column_stack([a1, a2, a3])
+vif_r2 = []
+for j in range(3):
+    otros = np.column_stack([np.ones(N8), np.delete(Z, j, axis=1)])
+    bj = np.linalg.lstsq(otros, Z[:, j], rcond=None)[0]
+    rj = Z[:, j] - otros @ bj
+    r2j = 1 - rj @ rj / ((Z[:, j] - Z[:, j].mean()) ** 2).sum()
+    vif_r2.append(1 / (1 - r2j))
+print("VIF por 1/(1 - R_j^2):          ", np.round(vif_r2, 3))
+print("VIF por diag de la inversa de R:", np.round(np.diag(np.linalg.inv(np.corrcoef(Z.T))), 3))
+print(f"número de condición de la matriz de diseño estandarizada: {np.linalg.cond((Z - Z.mean(0)) / Z.std(0)):.2f}")
+```
+
+The first two predictors have $\mathrm{VIF} \approx 10.4$ (correlation $0.95$: $1/(1 - 0.95^2) = 10.3$) and the third, independent, $1.0$. Both formulas agree to three decimals. What to do depends on the question: to **predict** for $\vb{x}$ values like those observed, nothing (ridge if stabilization is needed, <Ref to="m11.ridge-regression">ridge regression</Ref>); for a **joint effect**, use the $F$ test; to **separate** effects, only more data or a design decorrelating predictors helps, never a computational trick. VIF $5$–$10$ is often a warning sign, but not a statistical threshold: resulting standard error is what matters.
+
+## Diagnostics: residuals, leverage and influence
+
+The above intervals and tests hold if the model is reasonable. Diagnostics check it is not badly wrong, using residuals and quantities depending only on design.
+
+<Definition title="Regression diagnostics">
+With $\vb{e} = \mat{M}\vb{y}$ and $h_{ii} = [\mat{H}]_{ii}$ (observation $i$'s **leverage**, sensitivity $\partial\hat y_i/\partial y_i$ of its fitted value to its own data), <Concept id="m05.regression-diagnostics">regression diagnostics</Concept> use:
+
+- **internally studentized** residuals $r_i = \dfrac{e_i}{s\sqrt{1 - h_{ii}}}$;
+- **externally studentized** residuals $t_i = \dfrac{e_i}{s_{(i)}\sqrt{1 - h_{ii}}}$, where $s_{(i)}^2$ is residual variance from fitting **without** observation $i$;
+- **Cook's distance** $D_i = \dfrac{(\hat{\vb{\beta}} - \hat{\vb{\beta}}_{(i)})\T\mat{X}\T\mat{X}(\hat{\vb{\beta}} - \hat{\vb{\beta}}_{(i)})}{p\,s^2} = \dfrac{\norm{\hat{\vb{y}} - \hat{\vb{y}}_{(i)}}^2}{p\,s^2}$, measuring fitted-value change when observation $i$ is removed.
+</Definition>
+
+The first fact to internalize: **residuals do not have equal variance even with homoscedastic errors**: $\Var(\vb{e}) = \sigma^2\mat{M}$, so $\Var(e_i) = \sigma^2(1 - h_{ii})$. High-leverage points pull the line toward themselves and leave small residuals; inspecting raw residuals hides them. Leverage properties are $1/n \le h_{ii} \le 1$ (lower bound with an intercept), $\sum_i h_{ii} = \tr(\mat{H}) = p$ (average $p/n$; hence attention to values above $2p/n$ or $3p/n$), and in simple regression $h_{ii} = \frac1n + \frac{(x_i - \bar x)^2}{S_{xx}}$: it depends only on how far $x_i$ is from center, not $y_i$.
+
+Exact deletion formulas avoid refitting the model $n$ times:
+
+<Theorem title="Single-observation deletion formulas">
+Let $\hat{\vb{\beta}}_{(i)}$ and $\mathrm{RSS}_{(i)}$ be fitted quantities without observation $i$ (with $h_{ii} < 1$). Then
+$$
+\hat{\vb{\beta}} - \hat{\vb{\beta}}_{(i)} = \frac{(\mat{X}\T\mat{X})\inv\vb{x}_i\,e_i}{1 - h_{ii}}, \qquad \mathrm{RSS}_{(i)} = \mathrm{RSS} - \frac{e_i^2}{1 - h_{ii}}.
+$$
+Consequences: $s_{(i)}^2 = \mathrm{RSS}_{(i)}/(n - p - 1)$, $\ t_i = r_i\sqrt{\dfrac{n - p - 1}{n - p - r_i^2}}$ and $\ D_i = \dfrac{r_i^2}{p}\cdot\dfrac{h_{ii}}{1 - h_{ii}}$. Also under the Gaussian model, $t_i \sim t_{n-p-1}$ exactly.
+</Theorem>
+
+<Proof>
+Let $\mat{C} = (\mat{X}\T\mat{X})\inv$. Since $\mat{X}_{(i)}\T\mat{X}_{(i)} = \mat{X}\T\mat{X} - \vb{x}_i\vb{x}_i\T$, Sherman–Morrison (rank-one case of the <Ref to="m02.woodbury-identity">Woodbury identity</Ref>) gives $(\mat{X}_{(i)}\T\mat{X}_{(i)})\inv = \mat{C} + \mat{C}\vb{x}_i\vb{x}_i\T\mat{C}/(1 - h_{ii})$. Since $\mat{X}_{(i)}\T\vb{y}_{(i)} = \mat{X}\T\vb{y} - \vb{x}_i y_i$,
+$$
+\hat{\vb{\beta}}_{(i)} = \Big[\mat{C} + \tfrac{\mat{C}\vb{x}_i\vb{x}_i\T\mat{C}}{1 - h_{ii}}\Big](\mat{X}\T\vb{y} - \vb{x}_i y_i) = \hat{\vb{\beta}} - \mat{C}\vb{x}_i y_i + \tfrac{\mat{C}\vb{x}_i\hat y_i}{1 - h_{ii}} - \tfrac{h_{ii}\,\mat{C}\vb{x}_i y_i}{1 - h_{ii}} = \hat{\vb{\beta}} - \frac{\mat{C}\vb{x}_i(y_i - \hat y_i)}{1 - h_{ii}}.
+$$
+For $\mathrm{RSS}_{(i)}$, note fitting without observation $i$ is equivalent to fitting all observations with an added column $\vb{d}_i$ equal to $1$ at $i$ and $0$ elsewhere (this absorbs observation $i$ without error). By Frisch–Waugh–Lovell, the reduction in sum of squares from adding $\vb{d}_i$ is $(\vb{d}_i\T\mat{M}\vb{y})^2/(\vb{d}_i\T\mat{M}\vb{d}_i) = e_i^2/(1 - h_{ii})$. Then $D_i$ follows by substituting the first formula into its definition and using $\vb{x}_i\T\mat{C}\vb{x}_i = h_{ii}$: $D_i = e_i^2h_{ii}/[p\,s^2(1-h_{ii})^2] = r_i^2h_{ii}/[p(1 - h_{ii})]$. The relation between $t_i$ and $r_i$ is algebra from $s^2_{(i)}$. Finally, $t_i^2$ is the $F$ statistic for testing $\delta = 0$ in the model with column $\vb{d}_i$ and follows $F_{1,n-p-1}$ under the model, so $t_i \sim t_{n-p-1}$.
+</Proof>
+
+Cook's distance factors influence into two parts: $D_i = \frac{r_i^2}{p}\cdot\frac{h_{ii}}{1 - h_{ii}}$. The first is how **misaligned** the point is (residual); the second, how **far** it lies in $x$ space (leverage). **Both are needed.** Explore them directly in the figure.
+
+<Figure title="Leverage and influence" interactive caption="Twelve fixed points (blue) and one movable point (red), dragged, clicked into place or moved with arrow keys. Left: fitted line with the movable point (orange) and without it (dashed gray). Right: studentized residual versus leverage for all thirteen points, with Cook's distance curves $D = 0.5$ and $D = 1$ and shaded high-leverage region. Press 'far and aligned', then 'far and misaligned': same leverage, what changes in residual, $D_i$, and slope? With 'center and misaligned': is a point with huge residual but central $x$ influential? Drag it until $D_i$ crosses 0.5: in which $(x, y)$ region does this happen?">
+  <LeverageInfluence locale="en" client:visible />
+</Figure>
+
+The figure covers all four cases, identified on residual versus leverage: **ordinary** (left and near zero), **outlier without leverage** (left and far from zero: large residual, slope barely changes, line shifts slightly and $s$ inflates), **aligned high leverage** (right and near zero: line passes through point, which narrows uncertainty), and **influential** (right and far from zero, beyond Cook curves: pulls the line). With few data there is a nuance: the internally studentized residual is bounded, $r_i^2 \le n - p$, so a central point cannot exceed a certain Cook distance however large its residual (with the figure's thirteen points and central $x$, $D_i < 0.47$). The practical conclusion: a “distant” point is **not** a problem just because it is distant, nor is a large residual; the combination matters, detectable using $h_{ii}$, $t_i$, $D_i$.
+
+The cell checks the factorization with 30 points and one far, misaligned point, comparing Cook's distance from its definition (refitting $n$ times) with the formula:
+
+```python run title="Cook's distance by refitting and formula"
+rng = np.random.default_rng(9)
+n9 = 30
+x9 = rng.uniform(0, 10, n9)
+X9 = np.column_stack([np.ones(n9), x9])
+y9 = 2 + 0.5 * x9 + rng.normal(0, 1, n9)
+x9[-1], y9[-1] = 16, 3                                      # un punto lejano y desalineado
+X9[-1, 1] = 16
+def fitm(Xm, ym):
+    return np.linalg.solve(Xm.T @ Xm, Xm.T @ ym)
+b9 = fitm(X9, y9); e9 = y9 - X9 @ b9; p9 = 2
+s29 = e9 @ e9 / (n9 - p9)
+h9 = np.einsum("ij,jk,ik->i", X9, np.linalg.inv(X9.T @ X9), X9)
+D_def = np.empty(n9)
+for i in range(n9):                                         # n reajustes: lo que se evita con las fórmulas de eliminación
+    keep = np.arange(n9) != i
+    bi_ = fitm(X9[keep], y9[keep])
+    D_def[i] = np.sum((X9 @ b9 - X9 @ bi_) ** 2) / (p9 * s29)
+r9 = e9 / np.sqrt(s29 * (1 - h9))
+D_form = r9 ** 2 * h9 / (p9 * (1 - h9))
+print(f"suma de apalancamientos: {h9.sum():.6f} (= p = {p9}); media p/n = {p9 / n9:.4f}")
+print(f"Cook por reajuste y por fórmula coinciden: {np.allclose(D_def, D_form)}  (máx dif {np.abs(D_def - D_form).max():.1e})")
+i = D_form.argmax()
+print(f"punto más influyente: i = {i}, h = {h9[i]:.3f}, r = {r9[i]:.2f}, D = {D_form[i]:.3f}; el siguiente mayor D es {np.sort(D_form)[-2]:.3f}")
+```
+
+The distant point has leverage $0.28$ (four times the $0.067$ average) and studentized residual $-4.2$, and Cook distance $3.39$, about sixty times the next point's ($0.057$). The formula reproduces refitting to error of order $10^{-15}$.
+
+The four standard diagnostic plots each seek a different defect. **Residuals versus fitted values**: a curve indicates nonlinearity (assumption 1); a funnel, heteroscedasticity (assumption 3). **QQ plot** of $t_i$ versus normal: tails or skew (assumption 5). **Scale–location** ($\sqrt{\abs{t_i}}$ versus $\hat y$): variance versus level. **Residual versus leverage** with Cook contours: the previous figure. The cell draws them for an *intentionally misspecified* model (a line fitted to curved data with growing variance) to show each defect and accompanies them with a formal test.
+
+```python run title="Four diagnostic plots with a misspecified model"
+import matplotlib.pyplot as plt
+from scipy.stats import spearmanr
+
+rng = np.random.default_rng(11)
+nd = 150
+xd = rng.uniform(0, 10, nd)
+yd = 2 + 0.5 * xd + 0.08 * xd ** 2 + (0.3 + 0.25 * xd) * rng.normal(size=nd)   # curvatura y varianza creciente
+Xd = np.column_stack([np.ones(nd), xd])                                          # pero ajustamos una RECTA
+Qd, _ = np.linalg.qr(Xd)
+fit = Qd @ (Qd.T @ yd)
+ed = yd - fit
+hd = (Qd ** 2).sum(1)
+s2d = ed @ ed / (nd - 2)
+rd = ed / np.sqrt(s2d * (1 - hd))
+td = rd * np.sqrt((nd - 3) / (nd - 2 - rd ** 2))
+
+fig, ax = plt.subplots(2, 2, figsize=(9, 7))
+ax[0, 0].scatter(fit, td, s=9, alpha=0.7)
+ax[0, 0].axhline(0, color="gray", lw=1)
+ax[0, 0].set(title="Residuos frente a ajustados", xlabel="valor ajustado", ylabel="residuo estudentizado externo")
+qq = stats.norm.ppf((np.arange(1, nd + 1) - 0.5) / nd)
+ax[0, 1].scatter(qq, np.sort(td), s=9, alpha=0.7)
+ax[0, 1].plot([-3, 3], [-3, 3], color="gray", lw=1)
+ax[0, 1].set(title="QQ normal", xlabel="cuantiles teóricos", ylabel="residuos ordenados")
+orden = np.argsort(fit)
+ax[1, 0].scatter(fit, np.sqrt(np.abs(td)), s=9, alpha=0.7)
+ax[1, 0].plot(fit[orden], np.convolve(np.sqrt(np.abs(td))[orden], np.ones(25) / 25, mode="same"), color="C1", lw=2)
+ax[1, 0].set(title="Escala y localización", xlabel="valor ajustado", ylabel="raíz de |residuo|")
+ax[1, 1].scatter(hd, td, s=9, alpha=0.7)
+ax[1, 1].axhline(0, color="gray", lw=1)
+ax[1, 1].set(title="Residuo frente a apalancamiento", xlabel="apalancamiento", ylabel="residuo estudentizado externo")
+plt.tight_layout()
+plt.show()
+
+X2 = np.column_stack([Xd, xd ** 2])
+r2s = np.linalg.lstsq(X2, yd, rcond=None)[0]
+rss_q = np.sum((yd - X2 @ r2s) ** 2)
+Fq = (ed @ ed - rss_q) / (rss_q / (nd - 3))
+print(f"curvatura: F de añadir x^2 = {Fq:.1f}, p = {stats.f.sf(Fq, 1, nd - 3):.1e}")
+print(f"heterocedasticidad: Spearman entre |t_i| y x = {spearmanr(np.abs(td), xd)[0]:.2f} (p = {spearmanr(np.abs(td), xd)[1]:.1e})")
+print(f"apalancamiento máximo {hd.max():.3f} frente a 2p/n = {4 / nd:.3f}; |t_i| máximo {np.abs(td).max():.2f}")
+```
+
+Both defects are clear: residuals form a $\cup$ (the line underestimates extremes), the funnel opens right and scale–location curve rises, and QQ departs from the diagonal in tails. The $F$ test for adding $x^2$ confirms it ($F = 27.1$, $p \approx 6 \times 10^{-7}$), as does Spearman correlation between $\abs{t_i}$ and $x$ ($0.40$, $p \approx 5 \times 10^{-7}$). Uniform design has no high-leverage points (maximum $0.028$ barely exceeds $2p/n = 0.027$). **A plot without a pattern does not prove correctness**, only that this analysis did not find what it sought. Three professional rules: if a point is removed for influence, **report** fits with and without it; if testing the largest residual, comparison with $t_{n-p-1}$ must account for inspecting $n$ residuals (Bonferroni, $t_{n-p-1,\,1-\alpha/(2n)}$; disguised <Ref to="m05.multiple-testing-problem">multiple testing</Ref>); and legitimate influential points are data the model does not understand, not garbage to discard.
+
+## When assumptions fail: sandwich standard errors and bootstrap
+
+When error variance is not constant (the most common failure), least squares remains unbiased and consistent, but $\sigma^2(\mat{X}\T\mat{X})\inv$ is no longer its variance. With independent errors and $\Var(\varepsilon_i) = \sigma_i^2$, correct variance is
+$$
+\Var(\hat{\vb{\beta}}) = (\mat{X}\T\mat{X})\inv\Big(\sum_i \sigma_i^2\,\vb{x}_i\vb{x}_i\T\Big)(\mat{X}\T\mat{X})\inv,
+$$
+the **sandwich** form of the <Ref to="m05.sandwich-variance">M-estimator variance</Ref> from lesson 8: “bread” is $(\mat{X}\T\mat{X})\inv$ and “filling” is score variance. Estimate it by replacing each $\sigma_i^2$ with a version of squared residual, $\hat{\vb{V}}_{\mathrm{HC}} = (\mat{X}\T\mat{X})\inv\big(\sum_i \omega_i e_i^2\vb{x}_i\vb{x}_i\T\big)(\mat{X}\T\mat{X})\inv$. Each $e_i^2$ is a poor estimator of $\sigma_i^2$ (inconsistent from one observation), but the **weighted sum** converges, which supports the method (White, 1980). Variants differ by weight $\omega_i$:
+
+| Variant | $\omega_i$ | Idea |
+|---|---|---|
+| HC0 | $1$ | White's sandwich; downward bias at small $n$ |
+| HC1 | $n/(n - p)$ | degrees-of-freedom correction |
+| HC2 | $1/(1 - h_{ii})$ | unbiased under homoscedasticity, because $\E[e_i^2] = \sigma^2(1 - h_{ii})$ |
+| HC3 | $1/(1 - h_{ii})^2$ | approximates jackknife; most conservative of HC0, HC2 and HC3, recommended by default at moderate $n$ (MacKinnon and White, 1985; Long and Ervin, 2000) |
+
+Bootstrap offers another route, and the previous resampling lesson, <Ref to="m05.nonparametric-bootstrap">nonparametric bootstrap</Ref>, leaves a regression question: **what is resampled?** There are three answers under different assumptions.
+
+<Definition title="Regression bootstrap">
+Let $\hat{\vb{\beta}}$ and $\vb{e}$ be the fit and residuals. <Concept id="m05.regression-bootstrap">Regression bootstrap</Concept> generates replicates $\hat{\vb{\beta}}^\ast$ in three ways:
+
+- **Pairs bootstrap**: resample **rows** $(\vb{x}_i, y_i)$ with replacement and refit. Treats design as random and assumes neither homoscedasticity nor exact linearity.
+- **Residual bootstrap**: fix $\mat{X}$ and construct $\vb{y}^\ast = \mat{X}\hat{\vb{\beta}} + \vb{e}^\ast$ by resampling residuals (scaled by $1/\sqrt{1 - h_{ii}}$ and centered). Requires identically distributed errors: closest to the classical model and fails under heteroscedasticity.
+- **Wild bootstrap** (Wu, 1986): fix $\mat{X}$ and construct $y_i^\ast = \vb{x}_i\T\hat{\vb{\beta}} + e_i\,v_i$ with independent weights $v_i$ of mean 0 and variance 1 (typically $v_i = \pm 1$ with probability $\frac12$, Rademacher weights). Preserves each observation's own variance $\sigma_i^2$ without needing to estimate it.
+</Definition>
+
+Wild bootstrap is not merely clever: it contains the sandwich.
+
+<Theorem title="Rademacher wild bootstrap reproduces HC0">
+With Rademacher weights, the ideal wild bootstrap covariance ($B = \infty$), conditional on data, is exactly
+$$
+\Cov^\ast(\hat{\vb{\beta}}^\ast) = (\mat{X}\T\mat{X})\inv\Big(\sum_i e_i^2\,\vb{x}_i\vb{x}_i\T\Big)(\mat{X}\T\mat{X})\inv = \hat{\vb{V}}_{\mathrm{HC0}}.
+$$
+</Theorem>
+
+<Proof>
+A replicate is $\hat{\vb{\beta}}^\ast = (\mat{X}\T\mat{X})\inv\mat{X}\T\vb{y}^\ast = \hat{\vb{\beta}} + (\mat{X}\T\mat{X})\inv\sum_i \vb{x}_i\,e_i v_i$, because $\mat{X}\T\mat{X}\hat{\vb{\beta}}$ cancels. Conditional on data, $\E^\ast[v_i] = 0$ and $\E^\ast[v_iv_k] = \delta_{ik}$, so $\Cov^\ast\big(\sum_i \vb{x}_ie_iv_i\big) = \sum_i e_i^2\vb{x}_i\vb{x}_i\T$.
+</Proof>
+
+The cell checks this with 100,000 replicates under strongly increasing variance, where the difference from classical standard error is already visible:
+
+```python run title="Rademacher wild bootstrap is the HC0 sandwich"
+rng = np.random.default_rng(10)
+n10 = 40
+x10 = rng.uniform(0, 10, n10)
+X10 = np.column_stack([np.ones(n10), x10])
+y10 = 1 + 0.8 * x10 + rng.normal(0, 0.2 + 0.1 * x10 ** 2)
+Ainv = np.linalg.inv(X10.T @ X10)
+b10 = Ainv @ X10.T @ y10
+e10 = y10 - X10 @ b10
+hc0 = Ainv @ (X10.T * e10 ** 2) @ X10 @ Ainv
+v = rng.choice([-1.0, 1.0], size=(100000, n10))               # pesos de Rademacher
+Bw = b10 + (v * e10) @ (X10 @ Ainv)                           # beta* = beta_hat + (X'X)^-1 X' (e * v)
+print("HC0 (sándwich):\n", np.round(hc0, 4))
+print("covarianza del bootstrap salvaje (100000 réplicas):\n", np.round(np.cov(Bw.T), 4))
+print(f"EE de la pendiente: clásico {np.sqrt((e10 @ e10 / (n10 - 2)) * Ainv[1, 1]):.4f}, HC0 {np.sqrt(hc0[1, 1]):.4f}, salvaje {Bw[:, 1].std():.4f}")
+```
+
+Slope standard error is $0.2325$ with the classical formula and $0.2653$ with HC0 ($14\ \%$ higher because noise grows where $x$ leverage is greatest); wild bootstrap gives $0.2652$ and its full covariance matrix agrees with the sandwich to a few thousandths ($0.6475$ versus $0.6492$ for intercept variance), the Monte Carlo error of $10^5$ replicates.
+
+### Which default method? A simulation study
+
+The honest answer to “which method?” is *it depends*, and a simulation study measures what it depends on. Follow ADEMP from <Ref to="m05.simulation-study">simulation studies</Ref>. **Aim**: coverage and width of 95% slope intervals. **Data-generating mechanism**: $y = 1 + 2x + \sigma(x)\,\varepsilon$ with $x \sim \mathrm{lognormal}(0, 0.6^2)$, one homoscedastic scenario ($\sigma = 1.5$) and one heteroscedastic ($\sigma(x) = 0.4 + 0.8\,x$), with $n = 30$ and $n = 100$. **Estimand**: true slope, $2$. **Methods**: classic $t$ interval, HC0 with normal quantiles, HC3 with $t_{n-p}$ quantiles, pairs bootstrap and Rademacher wild bootstrap, both percentile with $B = 299$ replicates, and **studentized** wild bootstrap (quantiles of $t^\ast$ with HC0 standard error). **Performance measures**: coverage and mean width over $300$ replicates, so each coverage has Monte Carlo error about $1.3$ points.
+
+```python run title="Coverage of six slope inference methods, n = 30"
+def datos(rng, n, hetero):
+    x = rng.lognormal(0, 0.6, n)
+    sd = 0.4 + 0.8 * x if hetero else np.full(n, 1.5)
+    y = 1 + 2 * x + sd * rng.normal(size=n)
+    return np.column_stack([np.ones(n), x]), y
+
+def intervalos(X, y, rng, B=299, alpha=0.05):
+    n, p = X.shape
+    C = np.linalg.inv(X.T @ X)
+    A = C @ X.T                                                        # beta_hat = A y
+    b = A @ y
+    e = y - X @ b
+    h = np.einsum("ij,jk,ik->i", X, C, X)
+    tq, zq = stats.t.ppf(1 - alpha / 2, n - p), stats.norm.ppf(1 - alpha / 2)
+    sandwich = lambda w: np.sqrt((C @ ((X.T * (w * e ** 2)) @ X) @ C)[1, 1])
+    se_cl, se0, se3 = np.sqrt(e @ e / (n - p) * C[1, 1]), sandwich(1.0), sandwich(1 / (1 - h) ** 2)
+    out = {"clásico": (b[1] - tq * se_cl, b[1] + tq * se_cl),
+           "HC0": (b[1] - zq * se0, b[1] + zq * se0),
+           "HC3": (b[1] - tq * se3, b[1] + tq * se3)}
+    idx = rng.integers(0, n, (B, n))                                   # pares: remuestrear filas (x_i, y_i)
+    Xb, yb = X[idx], y[idx]
+    bb = np.linalg.solve(np.einsum("bni,bnj->bij", Xb, Xb), np.einsum("bni,bn->bi", Xb, yb)[..., None])[:, 1, 0]
+    out["pares"] = tuple(np.quantile(bb, [alpha / 2, 1 - alpha / 2]))
+    ve = rng.choice([-1.0, 1.0], (B, n)) * e                           # salvaje: y* = X beta_hat + e_i v_i
+    bw = b[1] + ve @ A[1]
+    out["salvaje"] = tuple(np.quantile(bw, [alpha / 2, 1 - alpha / 2]))
+    estar = ve - (ve @ X) @ A                                          # residuos del ajuste de cada y*
+    tstar = (bw - b[1]) / np.sqrt((estar ** 2) @ (A[1] ** 2))          # estudentizado con HC0
+    qlo, qhi = np.quantile(tstar, [alpha / 2, 1 - alpha / 2])
+    out["salvaje-t"] = (b[1] - qhi * se0, b[1] - qlo * se0)
+    return out
+
+def simula(hetero, n, R=300, seed=2024):
+    rng = np.random.default_rng(seed)
+    cub, anc = {}, {}
+    for _ in range(R):
+        X, y = datos(rng, n, hetero)
+        for k, (lo, hi) in intervalos(X, y, rng).items():
+            cub[k] = cub.get(k, 0) + (lo <= 2.0 <= hi)
+            anc[k] = anc.get(k, 0) + (hi - lo)
+    print(f"{'heterocedástico' if hetero else 'homocedástico'}, n = {n}")
+    for k in cub:
+        print(f"  {k:10s} cobertura {cub[k] / R:.3f}  anchura media {anc[k] / R:.3f}")
+
+simula(False, 30)
+simula(True, 30)
+```
+
+```python run title="Coverage of six slope inference methods, n = 100"
+simula(True, 100)
+```
+
+Results are fairly clear, though not to be overinterpreted (one generating mechanism, strong leverage from the lognormal tail). **With homoscedasticity, the classical interval is best** ($96\ \%$ with $n = 30$, somewhat conservative), and robust methods pay a small price: HC3 ($94\ \%$) with intervals $9\ \%$ wider, pairs ($94\ \%$) with equal width, and HC0, wild percentile and studentized wild fall short ($90$ to $91\ \%$). **With heteroscedasticity, the classical interval collapses** ($75\ \%$ with $n = 30$ and $67\ \%$ with $n = 100$: **increasing $n$ does not fix it and even worsens it**, because error is an incorrect formula, not small sample), and simple percentile wild gives $78\ \%$ and $83\ \%$. HC3 ($91\ \%$ and $93\ \%$), pairs ($89\ \%$ and $91\ \%$) and studentized wild ($87\ \%$ and $91\ \%$) come closest to nominal, with correspondingly wider intervals: the short classical interval was short from optimism. None reaches $95\ \%$ with such extreme leverage and $n \le 100$.
+
+This yields a reasoned rule, not dogma. **By default report HC3 standard errors** (with $t_{n-p}$ quantiles), because they cost little under homoscedasticity and rescue coverage under heteroscedasticity. **Use bootstrap** when the statistic is not a coefficient (coefficient ratio, point prediction, $R^2$) or $n$ is small: use **pairs** if design is random and **studentized wild** if conditioning on $\mat{X}$; **not** residual or simple percentile wild if heteroscedasticity is suspected. Always inspect residuals: variance robustness does not fix nonlinearity or omitted variables.
+
+## With libraries: the statsmodels `summary`, line by line
+
+So far each formula had its own cell. The following implementation combines everything in a QR least-squares class, without forming or inverting $\mat{X}\T\mat{X}$ during fitting, and checks against `statsmodels`, what will be used in practice.
+
+```python run title="Least squares with inference, from scratch and by QR"
+from scipy.linalg import solve_triangular
+
+class MCO:
+    """Mínimos cuadrados por QR. X debe llevar la columna de unos como primera columna."""
+    def __init__(self, X, y):
+        self.X, self.y = np.asarray(X, float), np.asarray(y, float)
+        self.n, self.p = self.X.shape
+        self.df = self.n - self.p
+        self.Q, self.R = np.linalg.qr(self.X)                      # X = Q R
+        self.beta = solve_triangular(self.R, self.Q.T @ self.y)     # R beta = Q' y
+        self.fitted = self.Q @ (self.Q.T @ self.y)                  # H y sin construir H
+        self.resid = self.y - self.fitted
+        self.rss = self.resid @ self.resid
+        self.s2 = self.rss / self.df
+        Ri = solve_triangular(self.R, np.eye(self.p))
+        self.XtXi = Ri @ Ri.T                                       # (X'X)^-1 = R^-1 R^-T
+        self.se = np.sqrt(self.s2 * np.diag(self.XtXi))
+        self.h = (self.Q ** 2).sum(axis=1)                          # h_ii = norma al cuadrado de la fila i de Q
+        self.tss = ((self.y - self.y.mean()) ** 2).sum()
+
+    def t(self):
+        return self.beta / self.se
+    def pvalues(self):
+        return 2 * stats.t.sf(np.abs(self.t()), self.df)
+    def conf_int(self, alpha=0.05):
+        q = stats.t.ppf(1 - alpha / 2, self.df)
+        return np.column_stack([self.beta - q * self.se, self.beta + q * self.se])
+    def r2(self):
+        return 1 - self.rss / self.tss
+    def r2_adj(self):
+        return 1 - (1 - self.r2()) * (self.n - 1) / self.df
+    def f_global(self):
+        F = ((self.tss - self.rss) / (self.p - 1)) / self.s2
+        return F, stats.f.sf(F, self.p - 1, self.df)
+    def f_nested(self, quitar):
+        """Test F de H0: los coeficientes de las columnas `quitar` son cero."""
+        sub = MCO(np.delete(self.X, quitar, axis=1), self.y)
+        q = len(quitar)
+        F = ((sub.rss - self.rss) / q) / self.s2
+        return F, stats.f.sf(F, q, self.df), q
+    def predict(self, x0, alpha=0.05):
+        x0 = np.asarray(x0, float)
+        mu = x0 @ self.beta
+        h0 = x0 @ self.XtXi @ x0
+        q, s = stats.t.ppf(1 - alpha / 2, self.df), np.sqrt(self.s2)
+        return mu, (mu - q * s * np.sqrt(h0), mu + q * s * np.sqrt(h0)), (mu - q * s * np.sqrt(1 + h0), mu + q * s * np.sqrt(1 + h0))
+    def influence(self):
+        r = self.resid / np.sqrt(self.s2 * (1 - self.h))                       # estudentizado interno
+        s2_i = (self.rss - self.resid ** 2 / (1 - self.h)) / (self.df - 1)     # sigma^2 sin la observación i
+        t = self.resid / np.sqrt(s2_i * (1 - self.h))                          # estudentizado externo
+        D = r ** 2 * self.h / (self.p * (1 - self.h))                          # Cook
+        return r, t, D
+    def hc3(self):
+        meat = (self.X.T * (self.resid ** 2 / (1 - self.h) ** 2)) @ self.X
+        return self.XtXi @ meat @ self.XtXi
+    def loglik(self):
+        return -0.5 * self.n * (np.log(2 * np.pi) + np.log(self.rss / self.n) + 1)
+
+m = MCO(X, y)
+print(f"{'':10s} {'coef':>9s} {'std err':>9s} {'t':>8s} {'P>|t|':>8s} {'[0.025':>9s} {'0.975]':>9s}")
+ci95 = m.conf_int()
+for j, nm in enumerate(names):
+    print(f"{nm:10s} {m.beta[j]:9.4f} {m.se[j]:9.3f} {m.t()[j]:8.3f} {m.pvalues()[j]:8.3f} {ci95[j, 0]:9.3f} {ci95[j, 1]:9.3f}")
+F_g, pF_g = m.f_global()
+print(f"\nR2 {m.r2():.3f}   R2 ajustado {m.r2_adj():.3f}   F {F_g:.2f}   Prob(F) {pF_g:.2e}   gl residuales {m.df}")
+```
+
+```python run title="Reproduce statsmodels summary number by number"
+import statsmodels.api as sm
+
+res = sm.OLS(y, X).fit()
+print(res.summary(xname=names))
+```
+
+Read top to bottom: every cell has a formula from the lesson. **Left header:** `R-squared` is $R^2 = 1 - \mathrm{RSS}/\mathrm{TSS}$ and `Adj. R-squared` adjusted; `F-statistic` and `Prob (F-statistic)` are the global test (the $F$ test with intercept-only $\mathcal{M}_0$); `Df Residuals` is $n - p$ and `Df Model` is $p - 1$. **Right header:** `Log-Likelihood` is $-\frac n2[\log 2\pi + \log(\mathrm{RSS}/n) + 1]$, Gaussian likelihood at its maximum (using the MLE of $\sigma^2$, not $s^2$); `AIC` and `BIC` are $-2\ell + 2p$ and $-2\ell + p\log n$. **Coefficient table:** `coef` is $\hat{\vb{\beta}}$; `std err` is $s\sqrt{c_{jj}}$; `t` their ratio; `P>|t|` the two-sided $p$-value with $t_{n-p}$; and the last two are interval $\hat\beta_j \pm t_{n-p,0.975}\,\mathrm{EE}$. **Footer:** `Omnibus` and `Jarque-Bera` test residual normality (skewness and kurtosis), `Durbin-Watson` first-order autocorrelation ($\approx 2$ if absent), and `Cond. No.` is $\kappa(\mat{X})$, the numerical collinearity alarm. Note [1] is most important and least read: *standard errors assume the error covariance is correctly specified*; these are assumptions 3 and 4 in the initial table.
+
+The custom class and `statsmodels` should agree to rounding error for every quantity in the lesson, including those `summary` does not print:
+
+```python run title="Full comparison, including prediction intervals and influence"
+ll = m.loglik()
+dif = lambda a, b: float(np.max(np.abs(np.asarray(a) - np.asarray(b))))
+infl = res.get_influence()
+r_in, t_ex, D = m.influence()
+x0 = np.array([1.0, 25.0, 1.0, 5.0])
+mu, ci, pi = m.predict(x0)
+sf = res.get_prediction(x0[None, :]).summary_frame(alpha=0.05)
+Fn, pn, qn = m.f_nested([1, 2])
+fa = res.compare_f_test(sm.OLS(y, X[:, [0, 3]]).fit())
+res3 = sm.OLS(y, X).fit(cov_type="HC3")
+filas = [
+    ("coeficientes", dif(m.beta, res.params)),
+    ("errores estándar", dif(m.se, res.bse)),
+    ("estadísticos t", dif(m.t(), res.tvalues)),
+    ("valores p", dif(m.pvalues(), res.pvalues)),
+    ("intervalos de confianza", dif(m.conf_int(), res.conf_int())),
+    ("R2 y R2 ajustado", dif([m.r2(), m.r2_adj()], [res.rsquared, res.rsquared_adj])),
+    ("F global y su p", dif([F_g, pF_g], [res.fvalue, res.f_pvalue])),
+    ("log-verosimilitud, AIC, BIC", dif([ll, -2 * ll + 2 * m.p, -2 * ll + np.log(m.n) * m.p], [res.llf, res.aic, res.bic])),
+    ("F de anidados", dif([Fn, pn, qn], [fa[0], fa[1], fa[2]])),
+    ("IC de la media", dif(ci, [sf["mean_ci_lower"][0], sf["mean_ci_upper"][0]])),
+    ("IC de predicción", dif(pi, [sf["obs_ci_lower"][0], sf["obs_ci_upper"][0]])),
+    ("apalancamientos", dif(m.h, infl.hat_matrix_diag)),
+    ("estudentizados internos", dif(r_in, infl.resid_studentized_internal)),
+    ("estudentizados externos", dif(t_ex, infl.resid_studentized_external)),
+    ("distancia de Cook", dif(D, infl.cooks_distance[0])),
+    ("errores estándar HC3", dif(np.sqrt(np.diag(m.hc3())), res3.bse)),
+]
+print(f"{'cantidad':28s} máx |propio - statsmodels|")
+for nom, d in filas:
+    print(f"{nom:28s} {d:.2e}")
+print(f"\nEE clásico y HC3 de 'caché': {m.se[2]:.3f} y {np.sqrt(m.hc3()[2, 2]):.3f}")
+```
+
+All sixteen quantities agree to rounding error (largest difference is order $4 \times 10^{-14}$). A deeper detail: `statsmodels` also avoids normal equations; by default it solves with the pseudoinverse of $\mat{X}$ (based on SVD), for the same numerical reason. With service data, HC3 standard error for `caché` barely differs from classical ($2.24$ versus $2.15$): noise is homoscedastic by construction. Robustness is nearly free here. Obtain the robust version with `fit(cov_type="HC3")`; pairs bootstrap must be written, as in the simulation study.
+
+## Common mistakes
+
+<Warning title="Reading coefficients as causal effects">
+“Holding other variables fixed” describes comparisons between requests differing in one variable and matching on the others *included in the model*. If an important variable correlated with an included one is omitted (e.g. a client type that both uses more cache and requests smaller responses), $\hat{\vb{\beta}}$ estimates a mixture, and its perfectly exact confidence interval is for that mixture. Exogeneity cannot be tested with residuals. Causal identification is the subject of <Ref to="m27.causal-vs-descriptive-regression">the causal inference module</Ref>, which also explains which controls worsen estimation (<Ref to="m27.bad-controls">bad controls</Ref>).
+</Warning>
+
+<Warning title="Confusing the mean confidence interval with a prediction interval">
+Confidence contains the conditional **mean** 95% of the time and misses nearly half of new observations (the relevant cell measured $44\ \%$ failures). To announce “a request of this type takes between $a$ and $b$,” use prediction, whose half-width tends to $1.96\,\sigma$, not zero, however much data is collected, and which unlike confidence depends on normality and homoscedasticity.
+</Warning>
+
+<Warning title="Reading 'not significant' as 'no effect' under collinearity">
+With $\mathrm{VIF} = 10$, standard error triples. A coefficient can have $p = 0.2$ and be practically enormous, and neither of a collinear pair may be significant although the pair is decisively significant (ellipse figure). Test the block with an $F$ test before removing variables. Absence of evidence is not evidence of absence, especially with a design unable to distinguish effects.
+</Warning>
+
+<Warning title="Calculating beta by explicitly inverting X'X">
+This works for well-conditioned designs and silently fails for ill-conditioned ones: $\kappa(\mat{X}\T\mat{X}) = \kappa(\mat{X})^2$ loses twice as many digits. Use QR (as above) or `np.linalg.lstsq`, which uses SVD. And **never** construct the $n \times n$ hat matrix: calculate its diagonal using rows of $\mat{Q}$.
+</Warning>
+
+<Warning title="Selecting variables stepwise and reporting final-regression p-values">
+The $p$-values, intervals and $F$ test assume a model **fixed before** inspecting data. If variables are chosen for significance (forward, backward or stepwise selection), the final model survives a filter using $\vb{y}$: coefficients inflate, $p$-values are too small, and intervals undercover. This is <Ref to="m05.researcher-degrees-of-freedom">researcher degrees of freedom</Ref> in regression; valid post-selection inference is the subject of <Ref to="m05-l27">the module's last lesson</Ref>.
+</Warning>
+
+<Warning title="Extrapolating, or believing high R² validates the model">
+The confidence band opens outside the data range, but only assuming the relationship remains linear there, which data cannot check. High $R^2$ is compatible with curvature, heteroscedasticity and influential points (Anscombe's dataset in <Ref to="m05-l01">lesson 1</Ref> shares the same $R^2$ across four distinct shapes), and low $R^2$ is compatible with precisely estimated coefficients. $R^2$ describes fit; it does not certify validity.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="demo-gauss-markov" title="Gauss–Markov for a linear combination" difficulty={3} statement="Let $\vb{y} = \mat{X}\vb{\beta} + \vb{\varepsilon}$, with $\mat{X}$ of rank $p$, $\E[\vb{\varepsilon}] = \vb{0}$ and $\Var(\vb{\varepsilon}) = \sigma^2\mat{I}$. If $\vb{a}\T\vb{y}$ unbiasedly estimates $\vb{c}\T\vb{\beta}$, then $\Var(\vb{a}\T\vb{y}) \ge \Var(\vb{c}\T\hat{\vb{\beta}})$, with equality only if $\vb{a}\T\vb{y} = \vb{c}\T\hat{\vb{\beta}}$." setup="Unlike the lesson's route, decompose the estimator into least squares plus a part uncorrelated with it, rather than using the full matrix $\mat{A}$. Let $\vb{a}_0 = \mat{X}(\mat{X}\T\mat{X})\inv\vb{c}$, so $\vb{c}\T\hat{\vb{\beta}} = \vb{a}_0\T\vb{y}$, and $\vb{d} = \vb{a} - \vb{a}_0$." steps={[
+  { prompt: String.raw`What does unbiasedness of $\vb{a}\T\vb{y}$ for $\vb{c}\T\vb{\beta}$ for every $\vb{\beta}$ imply?`, options: [String.raw`$\mat{X}\T\vb{a} = \vb{c}$, because $\E[\vb{a}\T\vb{y}] = \vb{a}\T\mat{X}\vb{\beta}$ must equal $\vb{c}\T\vb{\beta}$ for all $\vb{\beta}$.`, String.raw`$\vb{a} = \vb{c}$, because the estimator must use the parameter's coefficients.`, String.raw`$\mat{X}\vb{a} = \vb{c}$, because the expectation of $\vb{y}$ is $\mat{X}\vb{\beta}$.`], answer: 0, optionNotes: [String.raw`Correct. Equating $\vb{a}\T\mat{X}\vb{\beta} = \vb{c}\T\vb{\beta}$ for every $\vb{\beta}$ gives $\mat{X}\T\vb{a} = \vb{c}$ (a vector in $\R^p$).`, String.raw`$\vb{a}$ lies in $\R^n$ and $\vb{c}$ in $\R^p$: they cannot be equal, and the condition is on $\mat{X}\T\vb{a}$.`, String.raw`Dimensions do not match: $\mat{X}\vb{a}$ is undefined ($\mat{X}$ is $n \times p$ and $\vb{a}$ has $n$ components). The expectation of $\vb{y}$ is $\mat{X}\vb{\beta}$, and $\vb{a}\T\mat{X}\vb{\beta} = (\mat{X}\T\vb{a})\T\vb{\beta}$.`] },
+  { prompt: String.raw`What does $\vb{d} = \vb{a} - \vb{a}_0$ satisfy relative to columns of $\mat{X}$?`, options: [String.raw`$\mat{X}\T\vb{d} = \vb{0}$: $\mat{X}\T\vb{a}_0 = \mat{X}\T\mat{X}(\mat{X}\T\mat{X})\inv\vb{c} = \vb{c}$ and $\mat{X}\T\vb{a} = \vb{c}$ from the previous step.`, String.raw`$\mat{X}\T\vb{d} = \vb{c}$, because $\vb{a}_0$ already contains everything $\vb{a}$ contributes.`, String.raw`$\vb{d} = \vb{0}$, because the unbiased estimator is unique.`], answer: 0, optionNotes: [String.raw`Correct: the difference is orthogonal to $\col(\mat{X})$, used to separate variances.`, String.raw`False: $\mat{X}\T\vb{a}_0 = \vb{c}$ *already* satisfies unbiasedness, and $\vb{d}$ is the difference, orthogonal to $\col(\mat{X})$.`, String.raw`There are infinitely many linear unbiased estimators (any $\vb{d}$ orthogonal to $\col(\mat{X})$ yields one). Least squares has minimum variance, not unique unbiasedness.`] },
+  { prompt: String.raw`What is $\Cov(\vb{a}_0\T\vb{y},\ \vb{d}\T\vb{y})$?`, options: [String.raw`$\sigma^2\vb{a}_0\T\vb{d} = \sigma^2\vb{c}\T(\mat{X}\T\mat{X})\inv\mat{X}\T\vb{d} = 0$.`, String.raw`$\sigma^2\vb{a}_0\T\vb{d} = \sigma^2\norm{\vb{d}}^2$.`, String.raw`$\sigma^2\mat{I}$, because $\Var(\vb{y}) = \sigma^2\mat{I}$.`], answer: 0, optionNotes: [String.raw`Correct: $\vb{a}_0 \in \col(\mat{X})$ and $\vb{d} \perp \col(\mat{X})$, so they are orthogonal and estimators uncorrelated (even without Gaussian $\vb{y}$, only $\Var(\vb{y}) = \sigma^2\mat{I}$ is needed).`, String.raw`$\sigma^2\norm{\vb{d}}^2$ is variance of $\vb{d}\T\vb{y}$, not its covariance with $\vb{a}_0\T\vb{y}$.`, String.raw`That is covariance of $\vb{y}$ with itself, an $n \times n$ matrix; covariance between scalar estimators is one number.`] },
+  { prompt: "Combine these results to compare variances.", options: [String.raw`$\Var(\vb{a}\T\vb{y}) = \Var(\vb{a}_0\T\vb{y}) + \Var(\vb{d}\T\vb{y}) = \Var(\vb{c}\T\hat{\vb{\beta}}) + \sigma^2\norm{\vb{d}}^2 \ge \Var(\vb{c}\T\hat{\vb{\beta}})$.`, String.raw`$\Var(\vb{a}\T\vb{y}) = \Var(\vb{a}_0\T\vb{y}) - \Var(\vb{d}\T\vb{y}) \le \Var(\vb{c}\T\hat{\vb{\beta}})$.`, String.raw`$\Var(\vb{a}\T\vb{y}) = \Var(\vb{a}_0\T\vb{y})$, because $\vb{d}\T\vb{y}$ is constant.`], answer: 0, optionNotes: [String.raw`Correct: with zero cross-covariance, variance of the sum adds variances, and $\Var(\vb{d}\T\vb{y}) = \sigma^2\norm{\vb{d}}^2 \ge 0$.`, String.raw`Variance of a sum of uncorrelated variables **adds**, not subtracts: that sign gives an estimator *better* than optimal.`, String.raw`$\vb{d}\T\vb{y}$ is not constant: its variance is $\sigma^2\norm{\vb{d}}^2$ unless $\vb{d} = \vb{0}$.`] },
+  { prompt: "When is there equality?", options: [String.raw`Only if $\norm{\vb{d}}^2 = 0$, i.e. $\vb{a} = \vb{a}_0$ and $\vb{a}\T\vb{y} = \vb{c}\T\hat{\vb{\beta}}$.`, String.raw`Always, because both estimators are unbiased.`, String.raw`Only if $\sigma^2 = 0$.`], answer: 0, optionNotes: [String.raw`Correct: inequality is strict for any other linear unbiased estimator.`, String.raw`Both being unbiased does not equalize variances: it is the assumption under which they are compared.`, String.raw`With $\sigma^2 = 0$ all variances vanish; but the claim is for $\sigma^2 > 0$ and equality depends on $\vb{d}$, not $\sigma^2$.`] }
+]} conclusion="Therefore $\vb{c}\T\hat{\vb{\beta}}$ has minimum variance among linear unbiased estimators of $\vb{c}\T\vb{\beta}$, uniquely. Taking $\vb{c} = \vb{e}_j$ gives each coefficient. Notice what was **not** used: normality or even independence (uncorrelated errors with common variance suffice)." />
+
+<ProofExercise id="demo-distribucion-exacta" title="The distribution of beta_hat and s² by the algebraic route" difficulty={3} statement="Under the Gaussian linear model, $\hat{\vb{\beta}} \sim \Normal(\vb{\beta}, \sigma^2(\mat{X}\T\mat{X})\inv)$, $\mathrm{RSS}/\sigma^2 \sim \chi^2_{n-p}$, and the two quantities are independent." setup="The lesson proved this with an orthonormal basis completed by $\mat{Q}_2$. Now use matrices $\mat{H} = \mat{X}(\mat{X}\T\mat{X})\inv\mat{X}\T$ and $\mat{M} = \mat{I} - \mat{H}$, symmetric and idempotent, with $\mat{M}\mat{X} = \mat{0}$ and $\tr(\mat{M}) = n - p$." steps={[
+  { prompt: String.raw`Express $\hat{\vb{\beta}} - \vb{\beta}$ and residual vector $\vb{e}$ in terms of $\vb{\varepsilon}$.`, options: [String.raw`$\hat{\vb{\beta}} - \vb{\beta} = (\mat{X}\T\mat{X})\inv\mat{X}\T\vb{\varepsilon}$ and $\vb{e} = \mat{M}\vb{\varepsilon}$.`, String.raw`$\hat{\vb{\beta}} - \vb{\beta} = (\mat{X}\T\mat{X})\inv\mat{X}\T\vb{\varepsilon}$ and $\vb{e} = \mat{H}\vb{\varepsilon}$.`, String.raw`$\hat{\vb{\beta}} - \vb{\beta} = \mat{X}\T\vb{\varepsilon}$ and $\vb{e} = \mat{M}\vb{\varepsilon}$.`], answer: 0, optionNotes: [String.raw`Correct: $\vb{y} = \mat{X}\vb{\beta} + \vb{\varepsilon}$ and $\mat{M}\mat{X} = \mat{0}$ give $\vb{e} = \mat{M}\vb{y} = \mat{M}\vb{\varepsilon}$.`, String.raw`$\mat{H}\vb{\varepsilon}$ is the part of $\vb{\varepsilon}$ *inside* the model; residuals are outside, $\mat{M}\vb{\varepsilon}$.`, String.raw`The factor $(\mat{X}\T\mat{X})\inv$ is missing: substituting $\vb{y}$ in the formula for $\hat{\vb{\beta}}$ introduces it.`] },
+  { prompt: String.raw`What is the cross-covariance of $\hat{\vb{\beta}}$ and $\vb{e}$, and what follows?`, options: [String.raw`$\Cov(\hat{\vb{\beta}}, \vb{e}) = \sigma^2(\mat{X}\T\mat{X})\inv\mat{X}\T\mat{M}\T = \sigma^2(\mat{X}\T\mat{X})\inv(\mat{M}\mat{X})\T = \mat{0}$. Since $(\hat{\vb{\beta}}, \vb{e})$ is jointly Gaussian (linear transformation of $\vb{\varepsilon}$), zero covariance implies independence.`, String.raw`$\Cov(\hat{\vb{\beta}}, \vb{e}) = \sigma^2(\mat{X}\T\mat{X})\inv\mat{X}\T\mat{H}\ne\mat{0}$, so they are not independent.`, String.raw`Covariance is zero, but this never implies independence even under normality.`], answer: 0, optionNotes: [String.raw`Correct. This makes the Gaussian model special: for jointly normal variables, uncorrelatedness implies independence.`, String.raw`The relevant product uses $\mat{M}$, not $\mat{H}$, because $\vb{e} = \mat{M}\vb{\varepsilon}$; and $\mat{X}\T\mat{M} = (\mat{M}\mat{X})\T = \mat{0}$.`, String.raw`For **jointly** Gaussian vectors, zero covariance does imply independence. Without joint normality it does not.`] },
+  { prompt: String.raw`What is the distribution of $\hat{\vb{\beta}}$?`, options: [String.raw`$\Normal(\vb{\beta}, \sigma^2(\mat{X}\T\mat{X})\inv)$: affine in $\vb{\varepsilon}$ with covariance $(\mat{X}\T\mat{X})\inv\mat{X}\T(\sigma^2\mat{I})\mat{X}(\mat{X}\T\mat{X})\inv$.`, String.raw`$\Normal(\vb{\beta}, \sigma^2\mat{I}_p)$, since every $\vb{\varepsilon}$ component has variance $\sigma^2$.`, String.raw`$\Normal(\vb{0}, \sigma^2(\mat{X}\T\mat{X})\inv)$, since $\vb{\varepsilon}$ has zero mean.`], answer: 0, optionNotes: [String.raw`Correct: mean is $\vb{\beta}$ and covariance simplifies because $(\mat{X}\T\mat{X})\inv\mat{X}\T\mat{X}(\mat{X}\T\mat{X})\inv = (\mat{X}\T\mat{X})\inv$.`, String.raw`Coefficients are neither independent nor of variance $\sigma^2$: $(\mat{X}\T\mat{X})\inv$ captures column scale and correlation.`, String.raw`The mean of $\hat{\vb{\beta}}$ is $\vb{\beta}$ (unbiased), not zero: $\vb{\varepsilon}$ has mean zero, but $\hat{\vb{\beta}} = \vb{\beta} + $ (a zero-mean term).`] },
+  { prompt: String.raw`Express $\mathrm{RSS}$ as a quadratic form and diagonalize.`, options: [String.raw`$\mathrm{RSS} = \vb{\varepsilon}\T\mat{M}\vb{\varepsilon}$. As $\mat{M}$ is a rank-$n - p$ projection, some orthogonal $\mat{U}$ has $\mat{M} = \mat{U}\,\diag(1,\dots,1,0,\dots,0)\,\mat{U}\T$ ($n - p$ ones), and with $\vb{w} = \mat{U}\T\vb{\varepsilon}/\sigma \sim \Normal(\vb{0}, \mat{I})$ we obtain $\mathrm{RSS}/\sigma^2 = \sum_{k=1}^{n-p}w_k^2 \sim \chi^2_{n-p}$.`, String.raw`$\mathrm{RSS} = \vb{\varepsilon}\T\mat{M}\vb{\varepsilon}$, with $\mat{M}$ of rank $n$, so $\mathrm{RSS}/\sigma^2 \sim \chi^2_n$.`, String.raw`$\mathrm{RSS} = \vb{\varepsilon}\T\mat{H}\vb{\varepsilon}$, which is $\sigma^2\chi^2_p$.`], answer: 0, optionNotes: [String.raw`Correct: projection eigenvalues are 0 or 1, and the number of ones is its trace, $\tr\mat{M} = n - p$.`, String.raw`$\mat{M}$ has rank less than $n$: it annihilates the $p$ columns of $\mat{X}$. Its rank is $n - p$.`, String.raw`$\vb{\varepsilon}\T\mat{H}\vb{\varepsilon}$ is the noise *explained* by the model, not residual sum of squares.`] },
+  { prompt: String.raw`How do you conclude independence of $s^2$ and $\hat{\vb{\beta}}$?`, options: [String.raw`$\mathrm{RSS} = \norm{\vb{e}}^2$ is a measurable function of $\vb{e}$, which is independent of $\hat{\vb{\beta}}$ by the second step.`, String.raw`Because $\mathrm{RSS}$ and $\hat{\vb{\beta}}$ use the same data, they are independent.`, String.raw`They are not independent: $\mathrm{RSS}$ depends on $\hat{\vb{\beta}}$ through $\vb{y} - \mat{X}\hat{\vb{\beta}}$.`], answer: 0, optionNotes: [String.raw`Correct: functions of independent variables are independent. This gives the theorem's $t$ ratio.`, String.raw`Sharing data does not imply independence, rather the reverse; independence here is geometric from orthogonal projections, and **false** without joint normality (what always holds is uncorrelatedness of $\hat{\vb{\beta}}$ and $\vb{e}$).`, String.raw`$\mathrm{RSS}$ depends on $\vb{y}$ and $\hat{\vb{\beta}}$, but residuals $\vb{e}$ are orthogonal to the space containing $\hat{\vb{y}}$, and under the Gaussian model orthogonality becomes independence.`] }
+]} conclusion="This proves all three results. Algebraic and geometric routes express the same idea: $\mat{H}\vb{\varepsilon}$ and $\mat{M}\vb{\varepsilon}$ are orthogonal projections of a spherical Gaussian vector, hence independent, and $\mat{M}\vb{\varepsilon}$ lives in a space of dimension $n - p$." />
+
+<NumericExercise id="f-anidados" title="An F test for nested models" difficulty={2} question="Compare two models with $n = 60$. The full model has 5 parameters and $\mathrm{RSS}_1 = 120$. The nested model has 3 parameters and $\mathrm{RSS}_0 = 150$. What is the $F$ statistic?" answer={6.875} rtol={0.002} hints={[String.raw`There are $q = p_1 - p_0 = 2$ constraints, and residual degrees of freedom in the larger model are $n - p_1 = 55$.`, String.raw`$F = \dfrac{(\mathrm{RSS}_0 - \mathrm{RSS}_1)/q}{\mathrm{RSS}_1/(n - p_1)}$.`]} solution="Numerator: $(150 - 120)/2 = 15$. Denominator: $120/55 = 2.1818$. $F = 15/2.1818 = 6.875$, with $(2, 55)$ degrees of freedom. The $5\,\%$ critical value is $F_{2,55;0.95} = 3.165$, and $p$-value $0.0022$: reject that the two extra variables add nothing." commonMistakes={{ "7.125": String.raw`You divided by $n - p_0 = 57$ in the denominator. Residual degrees of freedom are those of the **full** model, $n - p_1 = 55$.`, "13.75": String.raw`You forgot to divide the numerator by $q = 2$: each constraint shares the error reduction.`, "30": String.raw`This is the reduction in sum of squares $\mathrm{RSS}_0 - \mathrm{RSS}_1$, without normalization by degrees of freedom or noise.` }} />
+
+<NumericExercise id="vif-r2" title="How much is variance inflated?" difficulty={1} question="Regressing a predictor on all others gives $R_j^2 = 0.9$. What is its variance inflation factor?" answer={10} rtol={0.002} hints={[String.raw`$\mathrm{VIF}_j = 1/(1 - R_j^2)$.`]} solution="$\mathrm{VIF}_j = 1/(1 - 0.9) = 10$. Variance of $\hat\beta_j$ is 10 times that with a predictor orthogonal to the others, and its standard error is $\sqrt{10} \approx 3.16$ times larger." commonMistakes={{ "0.1": String.raw`This is $1 - R_j^2$, the fraction of $x_j$ **not** explained by the others. VIF is its reciprocal.`, "3.16": String.raw`This is the square root of VIF, the multiplier for **standard error**, not variance.`, "0.9": String.raw`This is $R_j^2$ itself: the transformation $1/(1 - R_j^2)$ is missing.` }} />
+
+<NumericExercise id="semianchura-prediccion" title="Prediction interval half-width" difficulty={2} question="In simple regression with $n = 22$ observations, $s = 3$ ms. At point $x_0$ leverage is $h_0 = 0.1$. What is the half-width (ms) of the 95% prediction interval for a new observation at $x_0$? Use $t_{20,\,0.975} = 2.086$." answer={6.563} rtol={0.003} hints={[String.raw`Degrees of freedom are $n - p = 22 - 2 = 20$.`, String.raw`Half-width $= t\,s\sqrt{1 + h_0}$.`]} solution="$2.086 \times 3 \times \sqrt{1.1} = 2.086 \times 3 \times 1.0488 = 6.563$ ms. The confidence interval for the mean at the same point would have half-width $2.086 \times 3 \times \sqrt{0.1} = 1.979$ ms: with small $n$ the mean is poorly known, and even as $n \to \infty$ prediction half-width only falls to $1.96\,\sigma$, about $1.96 \times 3 = 5.88$ ms if $\sigma \approx s$." commonMistakes={{ "1.979": String.raw`This is the half-width of the **confidence** interval for the mean ($\sqrt{h_0}$ rather than $\sqrt{1 + h_0}$). A new observation adds its own noise.`, "6.167": String.raw`You used $1.96$ rather than $t_{20} = 2.086$. With small $n$ the $t$ tail matters.`, "6.258": String.raw`You omitted leverage: $t\,s = 6.258$ ignores that $x_0$ is not at the data center.` }} />
+
+<CodeExercise id="diagnosticos-sin-reajustar" title="Studentized residuals and Cook's distance without refitting" difficulty={3} prompt="Complete `diagnosticos(X, y)`, which receives design matrix `X` (including the ones column) and response `y`, returning four vectors `(h, r, t, D)`: leverage $h_{ii}$, internally studentized residuals $r_i$, externally studentized residuals $t_i$, and Cook's distances $D_i$. **Do not refit the model $n$ times**: use deletion formulas (with $s_{(i)}^2 = (\mathrm{RSS} - e_i^2/(1 - h_{ii}))/(n - p - 1)$, $t_i = e_i/(s_{(i)}\sqrt{1 - h_{ii}})$ and $D_i = r_i^2 h_{ii}/(p(1 - h_{ii}))$). Compute leverage using QR without constructing the $n \times n$ matrix." starter={`import numpy as np
+
+def diagnosticos(X, y):
+    """Devuelve (h, r, t, D): apalancamiento, estudentizado interno, estudentizado externo y distancia de Cook."""
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n, p = X.shape
+    # tu código: QR de X, ajuste, residuos, h, s2, r, s2 sin la observación i, t y D
+    h = np.zeros(n)
+    r = np.zeros(n)
+    t = np.zeros(n)
+    D = np.zeros(n)
+    return h, r, t, D`} tests={`import numpy as np
+
+def _datos(seed=0, n=40):
+    rng = np.random.default_rng(seed)
+    X = np.column_stack([np.ones(n), rng.normal(size=n), rng.uniform(-1, 3, n)])
+    y = X @ np.array([1.0, 2.0, -1.0]) + rng.normal(0, 1, n)
+    y[3] += 6.0
+    X[7, 1] = 6.0
+    return X, y
+
+def _fuerza_bruta(X, y):
+    n, p = X.shape
+    b = np.linalg.lstsq(X, y, rcond=None)[0]
+    e = y - X @ b
+    s2 = e @ e / (n - p)
+    h = np.diag(X @ np.linalg.inv(X.T @ X) @ X.T)
+    t = np.empty(n)
+    D = np.empty(n)
+    for i in range(n):
+        k = np.arange(n) != i
+        bi = np.linalg.lstsq(X[k], y[k], rcond=None)[0]
+        ei = y[k] - X[k] @ bi
+        s2i = ei @ ei / (n - 1 - p)
+        t[i] = e[i] / np.sqrt(s2i * (1 - h[i]))
+        D[i] = np.sum((X @ b - X @ bi) ** 2) / (p * s2)
+    r = e / np.sqrt(s2 * (1 - h))
+    return h, r, t, D
+
+def test_apalancamientos():
+    "Los apalancamientos coinciden con la diagonal de la matriz sombrero y suman p"
+    X, y = _datos()
+    h, r, t, D = diagnosticos(X, y)
+    h0 = _fuerza_bruta(X, y)[0]
+    assert np.allclose(h, h0, atol=1e-9), "h no coincide con diag(H)"
+    assert abs(h.sum() - X.shape[1]) < 1e-9, f"la suma de h es {h.sum():.4f} y debería ser p = {X.shape[1]}"
+
+def test_estudentizados():
+    "Los residuos estudentizados internos y externos coinciden con el reajuste n veces"
+    X, y = _datos(1)
+    h, r, t, D = diagnosticos(X, y)
+    _, r0, t0, _ = _fuerza_bruta(X, y)
+    assert np.allclose(r, r0, atol=1e-8), "r (interno) no coincide"
+    assert np.allclose(t, t0, atol=1e-8), "t (externo) no coincide con el reajuste dejando una observación fuera"
+
+def test_cook():
+    "La distancia de Cook coincide con su definición por reajuste"
+    X, y = _datos(2, n=60)
+    D = diagnosticos(X, y)[3]
+    D0 = _fuerza_bruta(X, y)[3]
+    assert np.allclose(D, D0, atol=1e-9), f"máx diferencia {np.abs(D - D0).max():.2e}"
+
+def test_relacion_externo_interno():
+    "Se cumple t_i = r_i sqrt((n-p-1)/(n-p-r_i^2))"
+    X, y = _datos(3)
+    n, p = X.shape
+    h, r, t, D = diagnosticos(X, y)
+    assert np.allclose(t, r * np.sqrt((n - p - 1) / (n - p - r ** 2)), atol=1e-9)
+
+def test_mal_condicionado():
+    "Con un diseño casi colineal sigue siendo exacto (QR, no ecuaciones normales)"
+    rng = np.random.default_rng(4)
+    n = 50
+    a = rng.normal(size=n)
+    X = np.column_stack([np.ones(n), a, a + 1e-7 * rng.normal(size=n)])
+    y = 1 + a + rng.normal(0, 1, n)
+    h, r, t, D = diagnosticos(X, y)
+    assert abs(h.sum() - 3) < 1e-6, f"suma de h = {h.sum():.6f}"
+    assert np.all(np.isfinite(D)), "hay valores no finitos en D"
+`} solution={`import numpy as np
+
+def diagnosticos(X, y):
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n, p = X.shape
+    Q, R = np.linalg.qr(X)
+    e = y - Q @ (Q.T @ y)
+    h = (Q ** 2).sum(axis=1)
+    rss = e @ e
+    s2 = rss / (n - p)
+    r = e / np.sqrt(s2 * (1 - h))
+    s2_i = (rss - e ** 2 / (1 - h)) / (n - p - 1)
+    t = e / np.sqrt(s2_i * (1 - h))
+    D = r ** 2 * h / (p * (1 - h))
+    return h, r, t, D`} hints={["With `Q, R = np.linalg.qr(X)`, the fit is `Q @ (Q.T @ y)` and leverage is the sum of squares of each **row** of `Q`: `(Q**2).sum(axis=1)`.", "Residuals are `e = y - ajuste` and `rss = e @ e`. Variance without observation $i$ is a vector: `(rss - e**2/(1 - h)) / (n - p - 1)`.", "Check against refitting: a loop omitting each observation and refitting should give `t` and `D` to $10^{-9}$."]} />
+
+<Quiz id="log-log-interaccion" title="Reading a log model with interaction" difficulty={2} question="A team fits $\ln(\text{tiempo}) = a + 0.8\,\ln(\text{tamaño}) + 0.3\,B + 0.5\,B\cdot\ln(\text{tamaño}) + \varepsilon$, where $B = 1$ for server B and $0$ for A. Which interpretation is correct?" options={[String.raw`On server A, 1% more size is associated with approximately 0.8% more mean time; on B, 1.3%. The 0.3 is the difference in $\ln(\text{tiempo})$ between B and A when $\ln(\text{tamaño}) = 0$, i.e. size one unit.`, "Size has a 0.8% effect per 1% on both servers, and interaction adds 0.5 points to B's time.", "On B, 1% more size is associated with 0.5% more time, because interaction is B's specific effect.", "Each additional KB increases time by 0.8 ms on A and 1.3 ms on B."]} answer={0} optionNotes={[String.raw`Correct. With $\ln$ on both sides, slope is elasticity. The $\ln(\text{tamaño})$ coefficient is the reference-group slope (A), and interaction is the **difference** in slopes: $0.8 + 0.5 = 1.3$ on B. The $B$ coefficient alone shifts at $\ln(\text{tamaño}) = 0$, meaningful only if that point matters.`, String.raw`If interaction only added a shift, there would be no interaction: $0.5$ changes size **slope** on B, not its level.`, String.raw`0.5 is the difference between B and A slopes, not B's slope. B's slope is $0.8 + 0.5$.`, String.raw`Coefficients are logarithmic on both sides: elasticities (percentages), not milliseconds per KB. Reading $0.8$ as ms per KB confuses units.`]} explanation="Elasticities and slope differences: with interaction, read each coefficient conditional on 0 for other variables involved, and a group's slope is a sum of coefficients." />
+
+<Quiz id="intervalo-media-o-prediccion" title="What do you tell the on-call team?" difficulty={2} question="The service model estimates expected latency of 42 ms for 5 KB cache-hit requests at average load, with 95% confidence interval $[40, 44]$. An on-call engineer concludes: '95% of those requests take between 40 and 44 ms.' With $s = 12$ ms and large $n$, what is correct?" options={[String.raw`Incorrect: $[40, 44]$ is an interval for the **mean**. A single request needs a prediction interval with half-width near $1.96 \times 12 \approx 23.5$ ms, or about $[18.5, 65.5]$.`, "Correct, because at large $n$ confidence and prediction intervals coincide.", "Correct if data are normal; confidence already includes observation noise.", "Incorrect, but prediction is even narrower because predicting one value is more precise than estimating a mean."]} answer={0} optionNotes={[String.raw`Correct. $[40, 44]$ quantifies uncertainty about the mean; individual noise $\sigma = 12$ is absent. At large $n$, prediction half-width tends to $1.96\,\sigma$, the number for the on-call team (assuming approximately normal, constant-variance noise).`, String.raw`At large $n$ confidence **collapses** onto the mean and prediction tends to $\pm 1.96\,\sigma$. The opposite of coincidence.`, String.raw`Normality does not change what confidence measures: $\mu(\vb{x}_0)$, not an observation. Prediction adds individual noise.`, String.raw`Predicting an observation is always less precise than estimating its mean: observation noise adds to line-estimation error ($1 + h_0 > h_0$).`]} explanation="The 1 under the square root is new-observation noise. A narrow confidence interval says nothing about dispersion of individual cases." />
+
+<Quiz id="normalidad-n-grande" title="Nonnormal residuals with large n" difficulty={3} question="With $n = 500$ observations and skewed errors of finite constant variance, the residual QQ plot clearly curves. What can still be claimed?" options={["Coefficient $t$ tests and intervals remain approximately valid by the central limit theorem (with no dominant-leverage points), but prediction intervals for individual observations do not: they depend on error shape.", "Nothing: without normality, regression $p$-values have no meaning.", "Everything, including prediction intervals, because at $n = 500$ all normal-based inference is valid.", "Least-squares coefficients are biased, so robust regression is needed."]} answer={0} optionNotes={[String.raw`Correct. $\hat{\vb{\beta}}$ is a linear combination of errors and converges to normal even when they do not (if no design point dominates). A new observation brings **one** error with its own shape, which no central limit theorem averages.`, "With large $n$ and finite variance, coefficient inference is asymptotically valid without normality; normality is essential for small-sample exactness and predicting one case.", "Sample size fixes coefficients, not predictions: prediction-interval width does not tend to zero with more data, and its quantiles require the error distribution.", String.raw`Unbiasedness does not use normality: it holds with $\E[\vb{\varepsilon}] = \vb{0}$. Error skewness does not bias least squares.`]} explanation="Normality is least critical for coefficients and most critical for predicting one case; empirical prediction intervals (residual quantiles) or bootstrap offer alternatives." />
+
+## Summary
+
+<KeyIdea>The Gaussian linear model is one of few with exact estimator distributions: $\hat{\vb{\beta}} \sim \Normal(\vb{\beta}, \sigma^2(\mat{X}\T\mat{X})\inv)$ independently of $s^2$, with $\mathrm{RSS}/\sigma^2 \sim \chi^2_{n-p}$. From these follow $t$ and $F$ tests and confidence and prediction intervals; Gauss–Markov guarantees optimality among linear unbiased estimators without normality; diagnostics (leverage, studentized residuals, Cook's distance), collinearity and robust standard errors reveal when and how assumptions fail.</KeyIdea>
+
+- **Model and assumptions.** $\vb{y} = \mat{X}\vb{\beta} + \vb{\varepsilon}$, with $\vb{\varepsilon} \sim \Normal(\vb{0}, \sigma^2\mat{I})$. Each conclusion uses a subset: unbiasedness (linearity and exogeneity), variance and Gauss–Markov (plus spherical errors), exact $t$ and $F$ (plus normality). Exogeneity determines whether coefficients admit causal reading and is untestable.
+- **Least squares.** Orthogonal projection of $\vb{y}$ onto $\col(\mat{X})$ and MLE under Gaussian errors. $s^2 = \mathrm{RSS}/(n-p)$ is unbiased; $\mathrm{RSS}/n$ is MLE and underestimates. Calculate using QR, not $(\mat{X}\T\mat{X})\inv$.
+- **Exact distribution.** $T_j = (\hat\beta_j - \beta_j)/\mathrm{EE}(\hat\beta_j) \sim t_{n-p}$; interval $\hat\beta_j \pm t_{n-p,1-\alpha/2}\,s\sqrt{c_{jj}}$. Coefficients are correlated with matrix $\sigma^2(\mat{X}\T\mat{X})\inv$.
+- **Gauss–Markov.** Least squares has smallest variance among linear unbiased estimators (proof using $\mat{A} = (\mat{X}\T\mat{X})\inv\mat{X}\T + \mat{D}$, $\mat{D}\mat{X} = \mat{0}$). It does not compete with biased estimators (ridge, shrinkage), or nonlinear ones with heavy-tailed errors, or say anything without homoscedasticity.
+- **$F$ test.** $F = \frac{(\mathrm{RSS}_0 - \mathrm{RSS}_1)/q}{\mathrm{RSS}_1/(n - p_1)} \sim F_{q,n-p_1}$ under $H_0$; the exact likelihood-ratio test ($-2\log\Lambda = n\log(1 + \frac{q}{n-p_1}F)$). With $q = 1$, $F = t^2$; adjusted $R^2$ rises if and only if $F > 1$.
+- **Confidence and prediction.** $\hat y_0 \pm t\,s\sqrt{h_0}$ for the mean, $\hat y_0 \pm t\,s\sqrt{1 + h_0}$ for a new observation. The former collapses with $n$; the latter tends to $\pm 1.96\,\sigma$ and depends on normality and homoscedasticity. The Working–Hotelling simultaneous band uses $\sqrt{pF}$.
+- **Interpretation.** Coefficients are conditional associations (Frisch–Waugh–Lovell). Encode categorical variables with $k - 1$ indicators, interaction as slope difference, log-log as elasticity.
+- **Collinearity.** $\Var(\hat\beta_j) = \sigma^2\,\mathrm{VIF}_j/S_{jj}$ with $\mathrm{VIF}_j = 1/(1 - R_j^2)$. It inflates individual standard errors and stretches the confidence ellipse diagonally; it does not bias, and joint $F$ retains power in the data-determined direction.
+- **Diagnostics.** $\sum_i h_{ii} = p$; $r_i$ and $t_i$ correct unequal residual variance; $D_i = \frac{r_i^2}{p}\frac{h_{ii}}{1 - h_{ii}}$ requires leverage **and** misalignment; deletion formulas avoid refitting $n$ times.
+- **Robustness.** HC0 through HC3 replace $\sigma_i^2$ by squared residuals (HC3 by default); pairs, residual and wild bootstrap resample different things, and Rademacher wild reproduces HC0. Under heteroscedasticity more data do not fix the classical interval.
+
+<Connection>
+Regression as a **prediction** problem (regularization, cross-validation and metrics) is covered by <Ref to="m11.ridge-regression">ridge regression</Ref> and validation in module 11; endogeneity, generalized least squares and clustered errors by <Ref to="m27.cluster-robust-inference">cluster-robust inference</Ref>; and Bayesian regression, which places a prior on $\vb{\beta}$ and recovers ridge as MAP, by <Ref to="m14.bayesian-linear-regression">Bayesian linear regression</Ref>. Projection geometry and QR decomposition come from <Ref to="m02.least-squares">least squares in module 2</Ref>.
+</Connection>

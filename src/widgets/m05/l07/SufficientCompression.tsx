@@ -45,7 +45,7 @@ function shuffled(x: number[], seed: number) {
   return y;
 }
 
-function SeqRow({ label, color, seq, onToggle }: { label: string; color: string; seq: number[]; onToggle: (i: number) => void }) {
+function SeqRow({ label, color, seq, onToggle, en }: { label: string; color: string; seq: number[]; onToggle: (i: number) => void; en: boolean }) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '1.4rem minmax(0, 1fr)', alignItems: 'center', gap: '0.35rem', margin: '0.2rem 0' }}>
       <span style={{ font: '700 0.85rem var(--font-sans)', color }}>{label}</span>
@@ -55,7 +55,7 @@ function SeqRow({ label, color, seq, onToggle }: { label: string; color: string;
             key={i}
             type="button"
             onClick={() => onToggle(i)}
-            aria-label={`Lanzamiento ${i + 1} de ${label}: ${v ? 'cara' : 'cruz'}. Pulsa para cambiarlo.`}
+            aria-label={en ? `Toss ${i + 1} of ${label}: ${v ? 'heads' : 'tails'}. Press to change it.` : `Lanzamiento ${i + 1} de ${label}: ${v ? 'cara' : 'cruz'}. Pulsa para cambiarlo.`}
             style={{
               minWidth: 0,
               aspectRatio: '1 / 1',
@@ -73,7 +73,8 @@ function SeqRow({ label, color, seq, onToggle }: { label: string; color: string;
   );
 }
 
-export default function SufficientCompression() {
+export default function SufficientCompression({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [A, setA] = useState<number[]>(A0);
   const [B, setB] = useState<number[]>(B0);
@@ -148,30 +149,30 @@ export default function SufficientCompression() {
 
   const status = (() => {
     if (hA === hB && prop)
-      return { tone: 'good' as const, text: `Mismo número de caras (${hA}) y $\\ell_A - \\ell_B$ constante: para $p$, las dos secuencias contienen exactamente la misma información.` };
+      return { tone: 'good' as const, text: en ? `Same number of heads (${hA}) and constant $\\ell_A - \\ell_B$: the sequences contain exactly the same information about $p$.` : `Mismo número de caras (${hA}) y $\\ell_A - \\ell_B$ constante: para $p$, las dos secuencias contienen exactamente la misma información.` };
     if (hA === hB && !prop)
-      return { tone: 'warn' as const, text: `Mismo número de caras, pero con dependencia ($\\kappa > 0$) importan también las transiciones: el número de caras ya no es suficiente.` };
-    if (prop) return { tone: 'info' as const, text: 'Verosimilitudes proporcionales: mismo estadístico suficiente.' };
-    return { tone: 'info' as const, text: `Distinto número de caras (${hA} frente a ${hB}): curvas distintas incluso sin dependencia.` };
+      return { tone: 'warn' as const, text: en ? 'Same number of heads, but under dependence ($\\kappa > 0$) transitions matter too: the head count is no longer sufficient.' : `Mismo número de caras, pero con dependencia ($\\kappa > 0$) importan también las transiciones: el número de caras ya no es suficiente.` };
+    if (prop) return { tone: 'info' as const, text: en ? 'Proportional likelihoods: same sufficient statistic.' : 'Verosimilitudes proporcionales: mismo estadístico suficiente.' };
+    return { tone: 'info' as const, text: en ? `Different head counts (${hA} versus ${hB}): different curves even without dependence.` : `Distinto número de caras (${hA} frente a ${hB}): curvas distintas incluso sin dependencia.` };
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Pulsa los círculos para cambiar lanzamientos (relleno = cara). Compara las dos curvas y después sube la dependencia $\kappa$."
+      hint={en ? 'Press circles to change tosses (filled = heads). Compare the curves, then increase dependence $\\kappa$.' : 'Pulsa los círculos para cambiar lanzamientos (relleno = cara). Compara las dos curvas y después sube la dependencia $\\kappa$.'}
       controls={
         <>
           <Segmented
-            label="Pareja de secuencias"
+            label={en ? 'Sequence pair' : 'Pareja de secuencias'}
             value={preset}
             options={[
-              { value: 'same', label: 'Mismas caras' },
-              { value: 'diff', label: 'Distintas' },
-              { value: 'free', label: 'Libre' },
+              { value: 'same', label: en ? 'Same heads' : 'Mismas caras' },
+              { value: 'diff', label: en ? 'Different' : 'Distintas' },
+              { value: 'free', label: en ? 'Free' : 'Libre' },
             ]}
             onChange={applyPreset}
           />
-          <Slider label="Dependencia entre lanzamientos $\kappa$" value={kappa} min={0} max={0.85} step={0.01} onChange={setKappa} format={(v) => v.toFixed(2)} />
+          <Slider label={en ? 'Dependence between tosses $\\kappa$' : 'Dependencia entre lanzamientos $\\kappa$'} value={kappa} min={0} max={0.85} step={0.01} onChange={setKappa} format={(v) => v.toFixed(2)} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
             <Button
               variant="primary"
@@ -181,7 +182,7 @@ export default function SufficientCompression() {
                 setSeed((s) => s + 1);
               }}
             >
-              B = A barajada
+              {en ? 'B = shuffled A' : 'B = A barajada'}
             </Button>
             <Button
               onClick={() => {
@@ -191,20 +192,20 @@ export default function SufficientCompression() {
                 setSeed((s) => s + 1);
               }}
             >
-              Nueva A
+              {en ? 'New A' : 'Nueva A'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Caras A | B" value={`${hA} | ${hB}`} />
-          <Readout label="Alternancias A | B" value={`${tA[1] + tA[2]} | ${tB[1] + tB[2]}`} />
+          <Readout label={en ? 'Heads A | B' : 'Caras A | B'} value={`${hA} | ${hB}`} />
+          <Readout label={en ? 'Alternations A | B' : 'Alternancias A | B'} value={`${tA[1] + tA[2]} | ${tB[1] + tB[2]}`} />
           <Readout label="$\hat p$ A | B" value={`${f2(curves.pa, 3)} | ${f2(curves.pb, 3)}`} />
-          <Readout label="Variación de $\ell_A - \ell_B$" value={prop ? '0' : f2(curves.spread, 3)} emphasis />
-          <Readout label="Suficiente del modelo" value={kappa === 0 ? 'caras' : 'x₁ y transiciones'} />
-          {kappa > 0 && <Readout label="$(n_{00}, n_{01}, n_{10}, n_{11})$ de A" value={tA.join('  ')} color={COL_A} />}
-          {kappa > 0 && <Readout label="$(n_{00}, n_{01}, n_{10}, n_{11})$ de B" value={tB.join('  ')} color={COL_B} />}
+          <Readout label={en ? 'Variation of $\\ell_A - \\ell_B$' : 'Variación de $\\ell_A - \\ell_B$'} value={prop ? '0' : f2(curves.spread, 3)} emphasis />
+          <Readout label={en ? 'Model sufficient statistic' : 'Suficiente del modelo'} value={kappa === 0 ? (en ? 'heads' : 'caras') : (en ? 'x₁ and transitions' : 'x₁ y transiciones')} />
+          {kappa > 0 && <Readout label={en ? '$(n_{00}, n_{01}, n_{10}, n_{11})$ for A' : '$(n_{00}, n_{01}, n_{10}, n_{11})$ de A'} value={tA.join('  ')} color={COL_A} />}
+          {kappa > 0 && <Readout label={en ? '$(n_{00}, n_{01}, n_{10}, n_{11})$ for B' : '$(n_{00}, n_{01}, n_{10}, n_{11})$ de B'} value={tB.join('  ')} color={COL_B} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -212,34 +213,34 @@ export default function SufficientCompression() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <SeqRow label="A" color={COL_A} seq={A} onToggle={toggle('A')} />
-        <SeqRow label="B" color={COL_B} seq={B} onToggle={toggle('B')} />
+        <SeqRow en={en} label="A" color={COL_A} seq={A} onToggle={toggle('A')} />
+        <SeqRow en={en} label="B" color={COL_B} seq={B} onToggle={toggle('B')} />
         <div style={{ ...panelTitle, marginTop: '0.55rem' }}>
-          <RichText text="Verosimilitud relativa $L(p)/\max_p L(p)$ de cada secuencia" />
+          <RichText text={en ? 'Relative likelihood $L(p)/\\max_p L(p)$ of each sequence' : 'Verosimilitud relativa $L(p)/\\max_p L(p)$ de cada secuencia'} />
         </div>
         <div ref={ref1} style={{ minWidth: 0 }}>
-          <Frame width={w1} height={H1} m={m1} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 4)} xLabel="p" ariaLabel="Verosimilitud relativa de las secuencias A y B en función de p">
+          <Frame width={w1} height={H1} m={m1} sx={sx} sy={sy} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 4)} xLabel="p" ariaLabel={en ? 'Relative likelihood of sequences A and B versus p' : 'Verosimilitud relativa de las secuencias A y B en función de p'}>
             <path d={linePath(PG, curves.ra, sx, sy)} fill="none" stroke={COL_A} strokeWidth={4} opacity={0.85} />
             <path d={linePath(PG, curves.rb, sx, sy)} fill="none" stroke={COL_B} strokeWidth={2} strokeDasharray={prop ? '7 5' : undefined} />
             <line x1={sx(curves.pa)} x2={sx(curves.pa)} y1={sy(0)} y2={sy(1)} stroke={COL_A} strokeDasharray="2 3" />
             <line x1={sx(curves.pb)} x2={sx(curves.pb)} y1={sy(0)} y2={sy(1)} stroke={COL_B} strokeDasharray="2 3" />
             <SvgText x={Math.min(sx(curves.pa) + 5, w1 - m1.r - 40)} y={sy(1.04)} color={COL_A} size={10.5}>
-              EMV
+              {en ? 'MLE' : 'EMV'}
             </SvgText>
           </Frame>
         </div>
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="Diferencia de log-verosimilitudes $\ell_A(p) - \ell_B(p)$: plana si y solo si las curvas de arriba coinciden" />
+          <RichText text={en ? 'Log-likelihood difference $\\ell_A(p) - \\ell_B(p)$: flat if and only if curves above agree' : 'Diferencia de log-verosimilitudes $\\ell_A(p) - \\ell_B(p)$: plana si y solo si las curvas de arriba coinciden'} />
         </div>
-        <Frame width={w1} height={H2} m={m2} sx={sx} sy={sy2} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-dAbs, dAbs, 3)} xLabel="p" ariaLabel="Diferencia entre las log-verosimilitudes de A y B">
+        <Frame width={w1} height={H2} m={m2} sx={sx} sy={sy2} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(-dAbs, dAbs, 3)} xLabel="p" ariaLabel={en ? 'Difference between log likelihoods of A and B' : 'Diferencia entre las log-verosimilitudes de A y B'}>
           <line x1={sx(0)} x2={sx(1)} y1={sy2(0)} y2={sy2(0)} stroke="var(--viz-axis)" />
           <path d={linePath(PG, curves.diff, sx, sy2)} fill="none" stroke="var(--viz-5)" strokeWidth={2.4} />
         </Frame>
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'secuencia A', color: COL_A, kind: 'line' },
-              { label: 'secuencia B', color: COL_B, kind: 'line' },
+              { label: en ? 'sequence A' : 'secuencia A', color: COL_A, kind: 'line' },
+              { label: en ? 'sequence B' : 'secuencia B', color: COL_B, kind: 'line' },
               { label: '$\\ell_A - \\ell_B$', color: 'var(--viz-5)', kind: 'line' },
             ]}
           />

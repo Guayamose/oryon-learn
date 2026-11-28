@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Legend, Callout, RichText, Button, useWidth, useNarrow, r2, num, pct } from '@/widgets/kit';
 import { amdahl, gustafson, karpFlatt, fitAmdahl, heteroSpeedup, capacity, REF } from './lib';
@@ -36,7 +37,9 @@ function parsePoints(txt: string): [number, number][] {
   return out.sort((a, b) => a[0] - b[0]);
 }
 
-export default function AmdahlExplorer() {
+export default function AmdahlExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const dataLabel = (data: Exclude<Data, 'none'>) => locale === 'en' ? ({ mc: 'Monte Carlo with threads', stencil: 'stencil with threads', mandel: 'Mandelbrot with OpenMP', mine: 'your measurements' })[data] : DATA_LABEL[data];
   const [mode, setMode] = useState<Mode>('amdahl');
   const [f, setF] = useState(0.05);
   const [r, setR] = useState(REF.eSpeed.scalar);
@@ -74,45 +77,45 @@ export default function AmdahlExplorer() {
     setData('mc');
   };
 
-  const fLabel = mode === 'gustafson' ? 'Fracción secuencial $s$ (de la ejecución paralela)' : 'Fracción secuencial $f$';
+  const fLabel = mode === 'gustafson' ? tr("Fracción secuencial $s$ (de la ejecución paralela)", "Sequential fraction $s$ (of the parallel run)") : tr("Fracción secuencial $f$", "Sequential fraction $f$");
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
       hint={
         mode === 'amdahl'
-          ? 'Mueve f y compara con los puntos medidos; pulsa «Ajustar» para la f que mejor los explica.'
+          ? tr("Mueve f y compara con los puntos medidos; pulsa «Ajustar» para la f que mejor los explica.", "Move f and compare it with the measured points; press “Fit” to find the f that best explains them.")
           : mode === 'gustafson'
-            ? 'Con el tiempo fijo y el problema creciendo con p, la misma fracción da una recta.'
-            : 'Baja la velocidad de los núcleos lentos y compara el reparto estático con el dinámico.'
+            ? tr("Con el tiempo fijo y el problema creciendo con p, la misma fracción da una recta.", "With fixed time and a problem growing with p, the same fraction gives a straight line.")
+            : tr("Baja la velocidad de los núcleos lentos y compara el reparto estático con el dinámico.", "Lower the speed of the slow cores and compare static and dynamic scheduling.")
       }
       controls={
         <>
           <Segmented
-            label="Modelo"
+            label={tr("Modelo", "Model")}
             value={mode}
             options={[
               { value: 'amdahl', label: 'Amdahl' },
               { value: 'gustafson', label: 'Gustafson' },
-              { value: 'hetero', label: 'Heterogéneo' },
+              { value: 'hetero', label: tr("Heterogéneo", "Heterogeneous") },
             ]}
             onChange={setMode}
           />
           <Slider label={fLabel} value={f} min={0} max={0.4} step={0.001} onChange={setF} format={(v) => pct(v, 1)} color="var(--viz-2)" />
           {mode === 'hetero' && (
-            <Slider label="Velocidad de los 16 núcleos lentos $r$" value={r} min={0.2} max={1} step={0.01} onChange={setR} format={(v) => num(v, 2)} color="var(--viz-3)" />
+            <Slider label={tr("Velocidad de los 16 núcleos lentos $r$", "Speed of the 16 slow cores $r$")} value={r} min={0.2} max={1} step={0.01} onChange={setR} format={(v) => num(v, 2)} color="var(--viz-3)" />
           )}
           {mode === 'amdahl' && (
             <>
               <Segmented
-                label="Puntos medidos"
+                label={tr("Puntos medidos", "Measured points")}
                 value={data}
                 options={[
                   { value: 'mc', label: 'Monte Carlo' },
                   { value: 'stencil', label: 'Stencil' },
                   { value: 'mandel', label: 'OpenMP' },
-                  { value: 'mine', label: 'Tuyos' },
-                  { value: 'none', label: 'Ninguno' },
+                  { value: 'mine', label: tr("Tuyos", "Yours") },
+                  { value: 'none', label: tr("Ninguno", "None") },
                 ]}
                 onChange={setData}
               />
@@ -121,14 +124,14 @@ export default function AmdahlExplorer() {
                   Tus speedups como p:S, separados por comas
                   <input
                     value={mine}
-                    placeholder="p:S separados por comas, como 2:1.8, 4:3.1"
+                    placeholder={tr("p:S separados por comas, como 2:1.8, 4:3.1", "p:S separated by commas, e.g. 2:1.8, 4:3.1")}
                     onChange={(e) => setMine(e.target.value)}
                     spellCheck={false}
                     style={{ font: '0.85rem var(--font-mono)', padding: '0.35rem 0.5rem', border: '1px solid var(--line)', borderRadius: 6, background: 'var(--surface)', color: 'var(--ink)', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
                   />
                 </label>
               )}
-              {points.length > 1 && <Button onClick={() => setF(Math.round(fFit * 1000) / 1000)}>Ajustar f a los puntos</Button>}
+              {points.length > 1 && <Button onClick={() => setF(Math.round(fFit * 1000) / 1000)}>{tr("Ajustar f a los puntos", "Fit f to the points")}</Button>}
             </>
           )}
         </>
@@ -136,30 +139,30 @@ export default function AmdahlExplorer() {
       readouts={
         mode === 'amdahl' ? (
           <>
-            <Readout label="S(24) con esta f" value={num(amdahl(f, 24), 2)} emphasis />
-            <Readout label="Eficiencia con 24" value={pct(amdahl(f, 24) / 24, 0)} />
-            <Readout label="Límite 1/f con infinitos núcleos" value={f > 0 ? num(asym, 1) : '∞'} />
-            {points.length > 1 && <Readout label="f que mejor ajusta los puntos" value={pct(fFit, 1)} color="var(--viz-5)" />}
-            {last && last[0] > 1 && <Readout label={`Karp-Flatt con p = ${last[0]}`} value={pct(karpFlatt(last[1], last[0]), 1)} color="var(--viz-5)" />}
+            <Readout label={tr("S(24) con esta f", "S(24) with this f")} value={num(amdahl(f, 24), 2)} emphasis />
+            <Readout label={tr("Eficiencia con 24", "Efficiency with 24")} value={pct(amdahl(f, 24) / 24, 0)} />
+            <Readout label={tr("Límite 1/f con infinitos núcleos", "Limit 1/f with infinitely many cores")} value={f > 0 ? num(asym, 1) : '∞'} />
+            {points.length > 1 && <Readout label={tr("f que mejor ajusta los puntos", "f that best fits the points")} value={pct(fFit, 1)} color="var(--viz-5)" />}
+            {last && last[0] > 1 && <Readout label={`Karp-Flatt ${tr('con', 'with')} p = ${last[0]}`} value={pct(karpFlatt(last[1], last[0]), 1)} color="var(--viz-5)" />}
           </>
         ) : mode === 'gustafson' ? (
           <>
-            <Readout label="Speedup escalado con 24" value={num(gustafson(f, 24), 2)} emphasis />
-            <Readout label="Amdahl con la misma cifra" value={num(amdahl(f, 24), 2)} />
-            <Readout label="f de Amdahl equivalente con 24" value={pct(f / (f + 24 * (1 - f)), 2)} />
+            <Readout label={tr("Speedup escalado con 24", "Scaled speedup with 24")} value={num(gustafson(f, 24), 2)} emphasis />
+            <Readout label={tr("Amdahl con la misma cifra", "Amdahl with the same value")} value={num(amdahl(f, 24), 2)} />
+            <Readout label={tr("f de Amdahl equivalente con 24", "Equivalent Amdahl f with 24")} value={pct(f / (f + 24 * (1 - f)), 2)} />
           </>
         ) : (
           <>
-            <Readout label="Capacidad C(24) en núcleos rápidos" value={num(capacity(24, r), 2)} />
-            <Readout label="S(24) dinámico" value={num(heteroSpeedup(f, 24, r, 'dynamic'), 2)} emphasis />
-            <Readout label="S(24) estático" value={num(heteroSpeedup(f, 24, r, 'static'), 2)} />
-            <Readout label="Mejor p con reparto estático" value={`${bestStaticP}`} />
+            <Readout label={tr("Capacidad C(24) en núcleos rápidos", "Capacity C(24) in fast cores")} value={num(capacity(24, r), 2)} />
+            <Readout label={tr("S(24) dinámico", "Dynamic S(24)")} value={num(heteroSpeedup(f, 24, r, 'dynamic'), 2)} emphasis />
+            <Readout label={tr("S(24) estático", "Static S(24)")} value={num(heteroSpeedup(f, 24, r, 'static'), 2)} />
+            <Readout label={tr("Mejor p con reparto estático", "Best p with static scheduling")} value={`${bestStaticP}`} />
           </>
         )
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Speedup frente al número de núcleos" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={tr("Speedup frente al número de núcleos", "Speedup versus number of cores")} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {yTicks.map((t) => (
             <g key={`y${t}`}>
               <line x1={m.l} x2={w - m.r} y1={Y(t)} y2={Y(t)} stroke="var(--viz-grid)" />
@@ -169,14 +172,14 @@ export default function AmdahlExplorer() {
           {xTicks.map((t) => (
             <text key={`x${t}`} x={X(t)} y={H - m.b + 15} fontSize={10.5} textAnchor="middle" fill="var(--viz-text)">{t}</text>
           ))}
-          <text x={r2((m.l + w - m.r) / 2)} y={H - 6} fontSize={11} textAnchor="middle" fill="var(--ink-2)">núcleos p</text>
+          <text x={r2((m.l + w - m.r) / 2)} y={H - 6} fontSize={11} textAnchor="middle" fill="var(--ink-2)">{tr("núcleos p", "cores p")}</text>
           <text x={12} y={r2(m.t + 8)} fontSize={11} fill="var(--ink-2)">S</text>
           {/* ideal */}
           <path d={path((p) => p)} fill="none" stroke="var(--ink-3)" strokeWidth={1.5} strokeDasharray="5 4" />
           {mode === 'hetero' && (
             <>
               <line x1={X(8)} x2={X(8)} y1={m.t} y2={H - m.b} stroke="var(--ink-3)" strokeDasharray="2 3" />
-              <text x={X(8) + 4} y={m.t + 10} fontSize={10.5} fill="var(--viz-text)">8 rápidos | 16 lentos</text>
+              <text x={X(8) + 4} y={m.t + 10} fontSize={10.5} fill="var(--viz-text)">{tr("8 rápidos | 16 lentos", "8 fast | 16 slow")}</text>
               <path d={path((p) => capacity(p, r))} fill="none" stroke="var(--viz-3)" strokeWidth={1.4} strokeDasharray="1 3" />
               <path d={path((p) => heteroSpeedup(f, p, r, 'dynamic'))} fill="none" stroke="var(--viz-1)" strokeWidth={2.5} />
               <path d={intPs.map((p, i) => `${i ? 'L' : 'M'}${X(p)},${Y(staticCurve[i])}`).join(' ')} fill="none" stroke="var(--viz-8)" strokeWidth={2.5} />
@@ -214,21 +217,21 @@ export default function AmdahlExplorer() {
             mode === 'amdahl'
               ? [
                   { label: 'ideal S = p', color: 'var(--ink-3)', kind: 'dash' },
-                  { label: 'Amdahl con f', color: 'var(--viz-2)', kind: 'line' },
-                  ...(points.length ? [{ label: data === 'none' ? '' : DATA_LABEL[data], color: 'var(--viz-1)', kind: 'dot' as const }] : []),
-                  ...(points.length > 1 ? [{ label: 'Amdahl con la f ajustada', color: 'var(--viz-5)', kind: 'dash' as const }] : []),
+                  { label: tr("Amdahl con f", "Amdahl with f"), color: 'var(--viz-2)', kind: 'line' },
+                  ...(points.length ? [{ label: data === 'none' ? '' : dataLabel(data), color: 'var(--viz-1)', kind: 'dot' as const }] : []),
+                  ...(points.length > 1 ? [{ label: tr("Amdahl con la f ajustada", "Amdahl with fitted f"), color: 'var(--viz-5)', kind: 'dash' as const }] : []),
                 ]
               : mode === 'gustafson'
                 ? [
                     { label: 'ideal S = p', color: 'var(--ink-3)', kind: 'dash' },
-                    { label: 'Gustafson: problema escalado', color: 'var(--viz-2)', kind: 'line' },
-                    { label: 'Amdahl: problema fijo', color: 'var(--viz-1)', kind: 'dash' },
+                    { label: tr("Gustafson: problema escalado", "Gustafson: scaled problem"), color: 'var(--viz-2)', kind: 'line' },
+                    { label: tr("Amdahl: problema fijo", "Amdahl: fixed problem"), color: 'var(--viz-1)', kind: 'dash' },
                   ]
                 : [
-                    { label: 'ideal homogéneo S = p', color: 'var(--ink-3)', kind: 'dash' },
-                    { label: 'capacidad C(p)', color: 'var(--viz-3)', kind: 'dash' },
-                    { label: 'reparto dinámico', color: 'var(--viz-1)', kind: 'line' },
-                    { label: 'reparto estático', color: 'var(--viz-8)', kind: 'line' },
+                    { label: tr("ideal homogéneo S = p", "homogeneous ideal S = p"), color: 'var(--ink-3)', kind: 'dash' },
+                    { label: tr("capacidad C(p)", "capacity C(p)"), color: 'var(--viz-3)', kind: 'dash' },
+                    { label: tr("reparto dinámico", "dynamic scheduling"), color: 'var(--viz-1)', kind: 'line' },
+                    { label: tr("reparto estático", "static scheduling"), color: 'var(--viz-8)', kind: 'line' },
                   ]
           }
         />
@@ -236,7 +239,7 @@ export default function AmdahlExplorer() {
       {mode === 'amdahl' && points.length > 1 && (
         <Callout tone={fFit > 0.1 ? 'warn' : 'info'}>
           <RichText
-            text={`Los puntos de ${data === 'none' ? '' : DATA_LABEL[data]} se explican con una fracción secuencial del ${pct(fFit, 1)}. ${
+            text={locale === 'en' ? `The ${data === 'none' ? '' : dataLabel(data)} points are explained by a sequential fraction of ${pct(fFit, 1)}. ${fFit > 0.1 ? 'No one writes a program with that much sequential work: what Amdahl attributes to f here is the GIL, shared bandwidth, slow cores and synchronization costs.' : 'A small f: there is little sequential work in the schedule and slow cores chiefly set the limit.'}` : `Los puntos de ${data === 'none' ? '' : dataLabel(data)} se explican con una fracción secuencial del ${pct(fFit, 1)}. ${
               fFit > 0.1
                 ? 'Nadie escribe un programa con tanta parte secuencial: lo que Amdahl atribuye a f es aquí el GIL, el ancho de banda compartido, los núcleos lentos y el coste de sincronizar.'
                 : 'Una f pequeña: el reparto apenas tiene partes secuenciales y el límite lo ponen sobre todo los núcleos lentos.'
@@ -248,7 +251,7 @@ export default function AmdahlExplorer() {
         <Callout tone="info">
           <RichText
             text={
-              heteroSpeedup(f, 9, r, 'static') < heteroSpeedup(f, 8, r, 'static')
+              locale === 'en' ? (heteroSpeedup(f, 9, r, 'static') < heteroSpeedup(f, 8, r, 'static') ? `With static scheduling, going from 8 to 9 threads lowers speedup from ${num(heteroSpeedup(f, 8, r, 'static'), 2)} to ${num(heteroSpeedup(f, 9, r, 'static'), 2)}: the ninth thread lands on a slow core and everyone waits for it. With 24 threads, static scheduling performs like 24 slow cores.` : `With $r \\ge 8/9$ the ninth thread no longer slows the others. Lower $r$: as soon as $9r < 8$, static scheduling worsens when the first slow core is added.`) : heteroSpeedup(f, 9, r, 'static') < heteroSpeedup(f, 8, r, 'static')
                 ? `Con reparto estático, pasar de 8 a 9 hilos baja el speedup de ${num(heteroSpeedup(f, 8, r, 'static'), 2)} a ${num(heteroSpeedup(f, 9, r, 'static'), 2)}: el noveno hilo cae en un núcleo lento y todos esperan por él. Con 24 hilos, el estático rinde como 24 núcleos lentos.`
                 : `Con $r \\ge 8/9$ el noveno hilo ya no frena a los demás. Baja $r$: en cuanto $9r < 8$, el reparto estático empeora al añadir el primer núcleo lento.`
             }

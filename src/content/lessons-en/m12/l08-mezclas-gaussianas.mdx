@@ -1,0 +1,751 @@
+---
+lesson: m12-l08
+status: completa
+summary: "Gaussian mixture models, expectation-maximization, numerical stability, model selection and the k-means limit."
+objectives:
+  - "Describe the generative mixture model and its latent assignments."
+  - "Derive EM responsibilities and parameter updates."
+  - "Implement numerically stable EM with covariance regularization."
+  - "Explain likelihood singularities and component collapse."
+  - "Select components and covariance type using BIC and validation likelihood."
+  - "Prove k-means is the zero-variance limit of EM."
+---
+
+import GmmEmAnimation from '@/widgets/m12/l08/GmmEmAnimation';
+import PosteriorShape from '@/widgets/m12/l08/PosteriorShape';
+import GmmSingularity from '@/widgets/m12/l08/GmmSingularity';
+import CovarianceTypesBic from '@/widgets/m12/l08/CovarianceTypesBic';
+import KmeansLimit from '@/widgets/m12/l08/KmeansLimit';
+
+## Motivation: elliptical, overlapping groups of different sizes
+
+<Ref to="m12.kmeans-objective">k-means</Ref> gives each group a fixed shape: a Voronoi cell, the region of points nearest a centroid. This amounts to assuming round, similarly sized groups separated by hyperplanes, and making a hard decision about each point's membership. Real data are often elliptical with different orientations and sizes, and frequently overlap: near the boundary, an honest answer to “which group does this point belong to?” is “probably one, but possibly the other.”
+
+A **Gaussian mixture model** addresses all three limitations at once. Each group is described by a mean, covariance matrix (shape and orientation) and weight (size), and each point receives a *probability* of belonging to each group. The model is also a full density $p(\vb{x})$: evaluate it, sample it, or use it for classification or anomaly detection. In the first example, three elongated oblique clouds challenge k-means, which can draw only straight lines.
+
+```python run title="k-means versus a Gaussian mixture on elliptical groups"
+import numpy as np, warnings
+from sklearn.datasets import make_blobs
+from sklearn.cluster import KMeans
+from sklearn.mixture import GaussianMixture
+from sklearn.metrics import adjusted_rand_score as ARI
+warnings.filterwarnings("ignore")
+
+X, y = make_blobs(n_samples=600, centers=3, cluster_std=1.1, random_state=170)
+X = X @ np.array([[0.608, -0.637], [-0.409, 0.853]])      # estira y gira las nubes: elipses oblicuas
+km = KMeans(3, n_init=10, random_state=0).fit(X)
+gm = GaussianMixture(3, covariance_type="full", n_init=5, random_state=0).fit(X)
+R = gm.predict_proba(X)
+print(f"ARI k-means = {ARI(y, km.labels_):.3f}    ARI mezcla gaussiana = {ARI(y, gm.predict(X)):.3f}")
+print(f"log-verosimilitud media por punto de la mezcla: {gm.score(X):.3f}")
+print("pesos estimados:", np.round(gm.weights_, 3))
+for u in (0.99, 0.9, 0.6):
+    print(f"puntos con responsabilidad máxima < {u}: {(R.max(1) < u).sum()} de {len(X)}")
+i = np.argmin(R.max(1))
+print("el punto más ambiguo reparte su pertenencia así:", np.round(R[i], 3), "; k-means lo manda al grupo", km.labels_[i], "sin matices")
+```
+
+
+Adjusted Rand index (ARI) is 1 if the partition matches truth. k-means reaches 0.493 because Voronoi boundaries cannot separate oblique clouds; the mixture gets nearly everything right (0.995) and recovers the three weights (0.332, 0.333 and 0.335, versus true 1/3 each). Notice the last line: of 600 points only 6 have maximum responsibility below 0.99, and the most ambiguous splits 0.249 and 0.751 between two groups. These groups barely overlap; the next interactive uses data that do.
+
+Before definitions, watch the algorithm work. It is **EM** (*expectation-maximization*) on 180 points from three ellipses, two touching on the left. Each iteration has two half-steps. In the E step, each point divides its color among components according to the probability each generated it. In the M step, each component refits (mean, covariance and weight) using points weighted by those probabilities. Everything in the lesson is a more careful version of those steps.
+
+<Figure title="EM in action" interactive caption="Three full-covariance components fitted to 180 points from an explicit mixture of three ellipses (fixed seed). Each point is colored by a mixture of component colors weighted by responsibilities; ellipses are Mahalanobis contours of radius 1 (dashed) and 2. With 'All in center', EM converges in 28 iterations to $\ell/n = -3.3514$, the best value found (28 of 30 k-means seeds reach it), and the plot below never decreases: the monotonicity guarantee proved next lesson. With 'Two on right', initialization puts two means in the right group: EM stops at a local maximum with $\ell/n \approx -3.75$, one broad component covering both left groups and the other two splitting the right one. Drag initial means at step 0 and seek other stuck initializations.">
+  <GmmEmAnimation client:visible locale="en" />
+</Figure>
+
+## Review: the multivariate Gaussian
+
+A Gaussian mixture is made of Gaussian pieces, so keep their geometry fresh. The density of $\Normal(\vb{\mu}, \mat{\Sigma})$ in $\R^d$, with symmetric positive-definite $\mat{\Sigma}$ (<Ref to="m04.multivariate-gaussian-definition">definition</Ref>), is
+
+$$
+\Normal(\vb{x}; \vb{\mu}, \mat{\Sigma}) = (2\pi)^{-d/2}\,\det(\mat{\Sigma})^{-1/2}\exp\!\Big(-\tfrac12\,\Delta^2\Big), \qquad \Delta^2 = (\vb{x} - \vb{\mu})\T\mat{\Sigma}\inv(\vb{x} - \vb{\mu}).
+$$
+
+Quantity $\Delta$ is <Ref to="m04.mahalanobis-distance">Mahalanobis distance</Ref> to the mean. By the spectral theorem, $\mat{\Sigma} = \mat{U}\mat{\Lambda}\mat{U}\T$, and points at Mahalanobis distance $r$ form an ellipsoid with semiaxes $r\sqrt{\lambda_j}$ along eigenvector directions $\vb{u}_j$. Thus covariance *is* cloud shape: eigenvectors give orientation and eigenvalues each axis's length. In the plane, $\Delta^2$ follows $\chi^2_2$ when $\vb{x} \sim \Normal(\vb{\mu}, \mat{\Sigma})$, so a radius-$r$ ellipsoid contains probability $1 - e^{-r^2/2}$: 39.3% at $r = 1$ and 86.5% at $r = 2$, the interactive contours.
+
+Two useful facts: the density's $\log$ is *quadratic* in $\vb{x}$, and stable evaluation does not require inverting $\mat{\Sigma}$ (Cholesky factorization, <Ref to="m02.cholesky-decomposition">linear algebra lesson</Ref>, suffices; below).
+
+## The model: a randomly chosen Gaussian
+
+<Definition title="Gaussian mixture">
+A $K$-component <Concept id="m12.gaussian-mixture-model">Gaussian mixture</Concept> (GMM) is the generative model with categorical latent variable $z \in \{1, \dots, K\}$ selecting the component and a Gaussian generating data within it:
+
+$$
+z \sim \mathrm{Cat}(\vb{\pi}), \qquad \vb{x} \given z = k \sim \Normal(\vb{\mu}_k, \mat{\Sigma}_k),
+$$
+
+with weights $\pi_k \ge 0$, $\sum_k \pi_k = 1$, and covariances $\mat{\Sigma}_k \succ 0$. The parameter is $\theta = \{(\pi_k, \vb{\mu}_k, \mat{\Sigma}_k)\}_{k=1}^K$. Marginalizing the latent variable (<Ref to="m04.mixture-distributions">mixture distributions</Ref>), the data density is
+
+$$
+p(\vb{x}; \theta) = \sum_{k=1}^K \pi_k\, \Normal(\vb{x}; \vb{\mu}_k, \mat{\Sigma}_k).
+$$
+
+Joint density with $z$ encoded as a zero–one vector $z_k \in \{0, 1\}$ is $p(\vb{x}, z; \theta) = \prod_k \big(\pi_k \Normal(\vb{x}; \vb{\mu}_k, \mat{\Sigma}_k)\big)^{z_k}$.
+</Definition>
+
+It is a *generative* model, so use ancestral sampling: draw $z$ with probabilities $\vb{\pi}$ and then $\vb{x}$ from the selected Gaussian (with $\mat{\Sigma}_k = \mat{L}_k\mat{L}_k\T$, $\vb{x} = \vb{\mu}_k + \mat{L}_k\vb{\varepsilon}$ with $\vb{\varepsilon} \sim \Normal(\vb{0}, \mat{I})$, as in the <Ref to="m04.gaussian-sampling-cholesky">Gaussian lesson</Ref>). This lesson's interactives generate data that way.
+
+A mixture is *not* a Gaussian. It can be multimodal (with well-separated components, one mode each; if they overlap, modes merge and there are fewer modes than components, as with two nearby clouds below), asymmetric and more kurtotic than a normal distribution. With large $K$ it can approximate arbitrary densities: <Ref to="m12.kernel-density-estimation">lesson 4's kernel estimation</Ref> is exactly a mixture with $K = n$ components of weight $1/n$, means at data points and covariances $h^2\mat{I}$, converging to any density in $L^1$ as $h \to 0$ and $nh^d \to \infty$ (Devroye and Györfi, 1985). A mixture with $K \ll n$ compresses that idea: a few fitted components instead of one per datum.
+
+Count free parameters: $K - 1$ weights, $Kd$ means and $K\,d(d+1)/2$ symmetric covariance entries. With $d = 64$ and $K = 10$ that is 21449; quadratic growth in $d$ motivates other covariance types below.
+
+## Responsibilities: component posterior
+
+The natural question about an observed point is where it came from. By Bayes,
+
+<Definition title="Responsibilities">
+<Concept id="m12.responsibilities">Responsibilities</Concept> are posterior probabilities of the latent variable:
+
+$$
+r_{ik} = \Pr(z_i = k \given \vb{x}_i; \theta) = \frac{\pi_k\,\Normal(\vb{x}_i; \vb{\mu}_k, \mat{\Sigma}_k)}{\sum_{j=1}^K \pi_j\,\Normal(\vb{x}_i; \vb{\mu}_j, \mat{\Sigma}_j)}, \qquad \sum_k r_{ik} = 1.
+$$
+
+This is a *softmax* of scores $s_k(\vb{x}) = \log\pi_k - \tfrac12\log\det\mat{\Sigma}_k - \tfrac12\Delta_k^2(\vb{x})$, since factor $(2\pi)^{-d/2}$ is common to all.
+</Definition>
+
+The three forces in $s_k$ have clear interpretations: weight $\pi_k$ favors large components; $-\tfrac12\log\det\mat{\Sigma}_k$ penalizes wide components because they spread mass over more volume and give less density at each point; and Mahalanobis distance penalizes distance from center *measured using component shape*. k-means keeps only the third, with $\mat{\Sigma} = \mat{I}$ for all. Hard assignment $\hat z = \argmax_k r_{ik}$ is the model's Bayes classifier, and responsibilities are *its* confidence: reliable probabilities only if the mixture models data well (the same <Ref to="m11.classifier-calibration">calibration</Ref> caveat).
+
+What is the boundary between two components? The log-likelihood ratio is quadratic:
+
+<Theorem title="The boundary between two components">
+For $K = 2$,
+
+$$
+\log\frac{r_1(\vb{x})}{r_2(\vb{x})} = \tfrac12\,\vb{x}\T\big(\mat{\Sigma}_2\inv - \mat{\Sigma}_1\inv\big)\vb{x} + \big(\mat{\Sigma}_1\inv\vb{\mu}_1 - \mat{\Sigma}_2\inv\vb{\mu}_2\big)\T\vb{x} + c,
+$$
+
+with $c = \log\frac{\pi_1}{\pi_2} - \tfrac12\log\frac{\det\mat{\Sigma}_1}{\det\mat{\Sigma}_2} - \tfrac12\vb{\mu}_1\T\mat{\Sigma}_1\inv\vb{\mu}_1 + \tfrac12\vb{\mu}_2\T\mat{\Sigma}_2\inv\vb{\mu}_2$. If $\mat{\Sigma}_1 = \mat{\Sigma}_2 = \mat{\Sigma}$, the quadratic term vanishes and
+
+$$
+r_1(\vb{x}) = \sigmoid(\vb{w}\T\vb{x} + b), \qquad \vb{w} = \mat{\Sigma}\inv(\vb{\mu}_1 - \vb{\mu}_2), \quad b = \log\tfrac{\pi_1}{\pi_2} - \tfrac12(\vb{\mu}_1 + \vb{\mu}_2)\T\mat{\Sigma}\inv(\vb{\mu}_1 - \vb{\mu}_2).
+$$
+</Theorem>
+
+<Proof>
+Since $\log r_1 - \log r_2 = s_1 - s_2$, subtract scores and expand $\Delta_k^2 = \vb{x}\T\mat{\Sigma}_k\inv\vb{x} - 2\vb{\mu}_k\T\mat{\Sigma}_k\inv\vb{x} + \vb{\mu}_k\T\mat{\Sigma}_k\inv\vb{\mu}_k$ (symmetry of $\mat{\Sigma}_k\inv$ gives factor 2). With $\mat{\Sigma}_1 = \mat{\Sigma}_2$ quadratic and volume terms cancel, leaving affine function $\vb{w}\T\vb{x} + b$; since $r_1 = e^{L}/(1 + e^{L})$ with $L$ the log-likelihood ratio, $r_1 = \sigmoid(L)$. For $b$: $-\tfrac12\vb{\mu}_1\T\mat{\Sigma}\inv\vb{\mu}_1 + \tfrac12\vb{\mu}_2\T\mat{\Sigma}\inv\vb{\mu}_2 = -\tfrac12(\vb{\mu}_1 - \vb{\mu}_2)\T\mat{\Sigma}\inv(\vb{\mu}_1 + \vb{\mu}_2)$.
+</Proof>
+
+This is familiar from <Ref to="m11.linear-discriminant-analysis">LDA</Ref> and <Ref to="m11.quadratic-discriminant-analysis">QDA</Ref>: a mixture posterior with shared covariance is logistic regression, whose form linear discriminant analysis shares (and with $K > 2$ components, softmax regression); if covariances differ, the boundary is quadratic. In one dimension a degree-2 polynomial can cross 0 at two points, and it does: the wider component wins again in both tails, which one threshold rule cannot imitate.
+
+<Figure title="The shape of the posterior" interactive caption="Explicit mixture of two 1D Gaussians, no data: the interactive calculates $r_1(x)$ from the theorem. Initially ($\mu = 0$ and $3$, $\sigma = 1$, equal weights), log-likelihood ratio is $-3x + 4.5$, a line, and $r_1(1) = 0.818$ (the lesson's numeric exercise): a sigmoid with one crossing at $x = 1.5$. Move $\pi_1$: it only shifts the sigmoid. Switch to 'Different': the second standard deviation becomes 2.2 and the parabola crosses zero twice ($x = -3.00$ and $x = 1.44$ for these parameters), so $r_1$ rises, falls again and returns to 0 in both tails where the wide component wins. With equal weights both crossings never disappear, however close the means (the narrow one always wins near its mean); lower $\pi_1$ to 0.1 and they disappear: the wide component wins everywhere.">
+  <PosteriorShape client:visible locale="en" />
+</Figure>
+
+```python run title="Responsibilities and decision boundary in 1D"
+import numpy as np
+from scipy.special import logsumexp, expit
+
+def resp(x, pis, mus, sig):
+    lp = np.log(pis)[None] - 0.5 * ((x[:, None] - mus[None]) / sig[None]) ** 2 - np.log(sig)[None]
+    return np.exp(lp - logsumexp(lp, axis=1, keepdims=True))
+
+x = np.linspace(-6, 10, 4001)
+# (1) el ejemplo del ejercicio: pesos iguales, N(0,1) y N(3,1), x = 1
+r = resp(np.array([1.0]), np.array([0.5, 0.5]), np.array([0.0, 3.0]), np.array([1.0, 1.0]))
+print("r_1(1) =", np.round(r[0], 4))
+# (2) varianzas iguales: la posterior es una sigmoide de una función afín de x
+pis, mus, sig = np.array([0.3, 0.7]), np.array([0.0, 3.0]), np.array([1.2, 1.2])
+w = (mus[0] - mus[1]) / sig[0] ** 2
+b = np.log(pis[0] / pis[1]) - 0.5 * (mus[0] + mus[1]) * (mus[0] - mus[1]) / sig[0] ** 2
+print("varianzas iguales: máx |r_1 - sigmoide(w x + b)| =", np.abs(resp(x, pis, mus, sig)[:, 0] - expit(w * x + b)).max())
+# (3) varianzas distintas: dos cortes de r_1 = 1/2
+pis, mus, sig = np.array([0.5, 0.5]), np.array([0.0, 3.0]), np.array([0.7, 2.0])
+r1 = resp(x, pis, mus, sig)[:, 0]
+cortes = x[:-1][np.diff(np.sign(r1 - 0.5)) != 0]
+print("varianzas distintas: cortes de r_1 = 0.5 en x ≈", np.round(cortes, 2), " r_1 en x = -6 y x = 10:", np.round([r1[0], r1[-1]], 4))
+```
+
+
+The cell confirms all three facts: $r_1(1) = 0.8176$, the sigmoid reproduces the posterior with an error of $10^{-15}$ (rounding), and with $\sigma = (0.7, 2)$ there are two crossings (at $x \approx -2.04$ and $x \approx 1.19$) and $r_1 \approx 0$ at both extremes.
+
+## The log-likelihood and why there is no closed-form solution
+
+For independent observations $\vb{x}_1, \dots, \vb{x}_n$ (ordinary <Ref to="m05.maximum-likelihood-estimator">maximum likelihood</Ref>), the objective function is
+
+$$
+\ell(\theta) = \sum_{i=1}^n \log \sum_{k=1}^K \pi_k\,\Normal(\vb{x}_i; \vb{\mu}_k, \mat{\Sigma}_k).
+$$
+
+The logarithm of a sum does not split into a sum of logarithms, so each component's parameters are coupled to all the others inside the logarithm. For a single Gaussian, the derivative vanishes at the sample mean and covariance; here there is no formula. But an identity makes everything clear: the derivative with respect to the parameters $\theta_k$ of component $k$ is
+
+$$
+\pd{\ell}{\theta_k} = \sum_{i=1}^n \frac{\pi_k\,\partial_{\theta_k}\Normal(\vb{x}_i; \theta_k)}{\sum_j \pi_j\,\Normal(\vb{x}_i; \theta_j)} = \sum_{i=1}^n r_{ik}\,\pd{}{\theta_k}\log\big(\pi_k\,\Normal(\vb{x}_i; \theta_k)\big),
+$$
+
+because $\partial_\theta \Normal = \Normal\,\partial_\theta\log\Normal$. This is the *score* (the gradient of the log-likelihood) of an ordinary Gaussian, but each observation has weight $r_{ik}$, which itself depends on $\theta$. The next cell checks the identity for the means, $\partial\ell/\partial\vb{\mu}_k = \sum_i r_{ik}\mat{\Sigma}_k\inv(\vb{x}_i - \vb{\mu}_k)$, against finite differences.
+
+```python run title="The gradient is the responsibility-weighted score"
+import numpy as np
+from scipy.stats import multivariate_normal as mvn
+
+rng = np.random.default_rng(5)
+X = rng.normal(size=(50, 2)) * [2, 1]
+pis = np.array([0.4, 0.6]); mus = np.array([[0., 0.], [1., 0.5]])
+covs = np.array([[[1.5, 0.3], [0.3, 0.8]], [[0.7, -0.2], [-0.2, 1.2]]])
+
+def ell(mus):
+    return np.log(sum(p * mvn(m, S).pdf(X) for p, m, S in zip(pis, mus, covs))).sum()
+
+dens = np.column_stack([p * mvn(m, S).pdf(X) for p, m, S in zip(pis, mus, covs)])
+R = dens / dens.sum(1, keepdims=True)
+analitico = np.array([((R[:, k, None] * (X - mus[k])) @ np.linalg.inv(covs[k])).sum(0) for k in range(2)])
+h, numerico = 1e-6, np.zeros_like(mus)
+for k in range(2):
+    for a in range(2):
+        mp, mm = mus.copy(), mus.copy()
+        mp[k, a] += h; mm[k, a] -= h
+        numerico[k, a] = (ell(mp) - ell(mm)) / (2 * h)
+print("gradiente analítico:\n", np.round(analitico, 6))
+print("diferencias finitas:\n", np.round(numerico, 6))
+print("máx |diferencia| =", np.abs(analitico - numerico).max())
+```
+
+
+The two matrices agree to all displayed digits (the maximum difference, $1.3 \cdot 10^{-8}$, is finite-difference error). Setting the gradient to zero is therefore the maximum-likelihood problem for $K$ Gaussians with *weighted* data, and this is the blueprint for EM: with fixed weights the problem has a closed-form solution, and given that solution the weights are recalculated.
+
+<Theorem title="First-order conditions for a Gaussian mixture">
+Let $\hat\theta$ be a stationary point of $\ell$ on $\{\sum_k\pi_k = 1\}$ with all $\pi_k > 0$ and $\mat{\Sigma}_k \succ 0$, and let $r_{ik}$ be the responsibilities at $\hat\theta$ and $N_k = \sum_i r_{ik}$ (the “effective number” of points in component $k$). Then
+
+$$
+\hat{\vb{\mu}}_k = \frac{1}{N_k}\sum_{i} r_{ik}\,\vb{x}_i, \qquad \hat{\mat{\Sigma}}_k = \frac{1}{N_k}\sum_i r_{ik}\,(\vb{x}_i - \hat{\vb{\mu}}_k)(\vb{x}_i - \hat{\vb{\mu}}_k)\T, \qquad \hat\pi_k = \frac{N_k}{n}.
+$$
+</Theorem>
+
+<Proof>
+By the gradient identity, the equations for $\vb{\mu}_k$ and $\mat{\Sigma}_k$ are those of a Gaussian with weighted data. For $\vb{\mu}_k$: $\sum_i r_{ik}\mat{\Sigma}_k\inv(\vb{x}_i - \vb{\mu}_k) = \vb{0}$; since $\mat{\Sigma}_k$ is invertible, $\sum_i r_{ik}(\vb{x}_i - \vb{\mu}_k) = \vb{0}$, giving the weighted mean. For $\mat{\Sigma}_k$: $\log\Normal = -\tfrac12\log\det\mat{\Sigma} - \tfrac12(\vb{x} - \vb{\mu})\T\mat{\Sigma}\inv(\vb{x} - \vb{\mu}) + \text{cte}$ has gradient with respect to $\mat{\Sigma}$ equal to $-\tfrac12\mat{\Sigma}\inv + \tfrac12\mat{\Sigma}\inv(\vb{x} - \vb{\mu})(\vb{x} - \vb{\mu})\T\mat{\Sigma}\inv$ (using $\partial\log\det\mat{\Sigma} = \mat{\Sigma}\inv$ and $\partial\,\tr(\mat{\Sigma}\inv\mat{S}) = -\mat{\Sigma}\inv\mat{S}\mat{\Sigma}\inv$, with $\mat{\Sigma}$ and $\mat{S}$ symmetric, as matrix gradients); summing with weights $r_{ik}$ and setting to zero gives $N_k\mat{\Sigma}_k\inv = \mat{\Sigma}_k\inv\big[\sum_i r_{ik}(\vb{x}_i - \vb{\mu}_k)(\vb{x}_i - \vb{\mu}_k)\T\big]\mat{\Sigma}_k\inv$, and multiplying by $\mat{\Sigma}_k$ on both sides yields the result. For the weights, the Lagrangian $\ell + \lambda(\sum_k\pi_k - 1)$ gives, by the gradient identity with $\partial_{\pi_k}\log(\pi_k\,\Normal_k) = 1/\pi_k$, the equation $\sum_i r_{ik}/\pi_k + \lambda = 0$, that is, $N_k = -\lambda\pi_k$. Summing over $k$ and using $\sum_k N_k = \sum_i\sum_k r_{ik} = n$ gives $\lambda = -n$ and $\pi_k = N_k/n$. (<Ref to="m06.lagrange-multipliers">Lagrange multipliers</Ref>.)
+</Proof>
+
+Notice that the equations do not *solve* anything: the right-hand side depends on $\hat\theta$ through the $r_{ik}$. They form a fixed-point equation, $\theta = F(\theta)$, and the natural way to find a fixed point is to iterate.
+
+## The EM algorithm for Gaussian mixtures
+
+<Definition title="EM for a Gaussian mixture">
+Given $\theta^{(t)}$, one iteration of <Concept id="m12.em-for-gmm">EM for a Gaussian mixture</Concept> has two steps:
+
+1. **E-step.** Calculate responsibilities using the current parameters, $r_{ik}^{(t)} = \Pr(z_i = k \given \vb{x}_i; \theta^{(t)})$, and the log-likelihood $\ell(\theta^{(t)})$.
+2. **M-step.** With $N_k = \sum_i r_{ik}^{(t)}$, update
+$$
+\pi_k^{(t+1)} = \frac{N_k}{n}, \qquad \vb{\mu}_k^{(t+1)} = \frac{1}{N_k}\sum_i r_{ik}^{(t)}\vb{x}_i, \qquad \mat{\Sigma}_k^{(t+1)} = \frac{1}{N_k}\sum_i r_{ik}^{(t)}\big(\vb{x}_i - \vb{\mu}_k^{(t+1)}\big)\big(\vb{x}_i - \vb{\mu}_k^{(t+1)}\big)\T.
+$$
+
+Repeat until $\ell$ changes very little. The covariance uses the *new* mean: the M-step jointly maximizes over $(\vb{\mu}_k, \mat{\Sigma}_k)$.
+</Definition>
+
+The M-step is the Gaussian MLE with observations “distributed” among components. If you knew the assignments $z_i$, with $r_{ik} = \ind[z_i = k]$, these would be the mean, covariance and frequency of each group: those of a supervised Gaussian classification model, as in LDA or QDA. EM works with the best information available: the *expected* assignments. That is why the mixed colors in the first interactive are at the heart of the algorithm.
+
+Two questions deliberately lie beyond this lesson. The first is *why* this procedure cannot decrease likelihood: in the <Ref to="m12.em-algorithm">next lesson</Ref> you will see that the E-step builds a lower bound on $\ell$ touching $\ell$ at $\theta^{(t)}$ and that the M-step maximizes that bound, yielding $\ell(\theta^{(t+1)}) \ge \ell(\theta^{(t)})$ (<Ref to="m12.em-monotonicity-convergence">monotonicity and convergence</Ref>). Here you can see the result: the first interactive's $\ell$ graph never decreases. The second question is what *kind* of point it reaches: a stationary point, not necessarily the global maximum. Per iteration, including Cholesky factorizations of the $K$ covariance matrices, the cost is $\bigO(Kd^3 + nKd^2)$ in time and $\bigO(nK + Kd^2)$ in memory.
+
+## A stable implementation from scratch
+
+Three decisions separate an implementation that works from one that returns NaN:
+
+- **Log-space with log-sum-exp.** In moderate dimensions the densities $\Normal(\vb{x}; \dots)$ are $e^{-500}$ or less and the ratio in the definition is $0/0$. Calculate each component's score $\log\pi_k + \log\Normal_k$ and normalize with $\log\sum_k e^{a_k} = m + \log\sum_k e^{a_k - m}$, where $m = \max_k a_k$ (the <Ref to="m09.log-sum-exp-trick">log-sum-exp</Ref> trick), which also gives $\ell$ without leaving log-space.
+- **Cholesky instead of inversion.** With $\mat{\Sigma} = \mat{L}\mat{L}\T$, obtain $\Delta^2 = \norm{\mat{L}\inv(\vb{x} - \vb{\mu})}^2$ by solving a triangular system, and $\log\det\mat{\Sigma} = 2\sum_j\log L_{jj}$. It is cheaper and more stable than inversion, and also *fails* with a Cholesky error when the covariance ceases to be positive definite rather than continuing with meaningless numbers.
+- **Regularization.** Add $\lambda\mat{I}$ (in scikit-learn, `reg_covar`, default $10^{-6}$) to each estimated covariance, the same device as <Ref to="m09.cholesky-stability-jitter">Cholesky</Ref> *jitter*. It prevents singular matrices and, as you will see, controls the model's main pathology.
+
+Initialization and stopping remain to be decided. Standard initialization uses k-means (with <Ref to="m12.kmeans-plus-plus">k-means++ seeding</Ref>): Lloyd's hard assignments are the responsibilities for the first M-step. The stopping rule compares the mean log-likelihood with the previous iteration and stops when its increase is less than `tol`. The cell implements everything and validates it against `sklearn.mixture.GaussianMixture`, giving it *the same initial conditions* so that the comparison concerns algorithms rather than seeds.
+
+```python run title="EM for a Gaussian mixture from scratch in log-space"
+import numpy as np, warnings
+from scipy.linalg import solve_triangular
+from scipy.special import logsumexp
+from sklearn.datasets import make_blobs
+from sklearn.mixture import GaussianMixture
+warnings.filterwarnings("ignore")
+
+def log_gauss(X, mu, L):
+    """log N(x | mu, Sigma) con Sigma = L L^T: el exponente es ||L^{-1}(x - mu)||^2, sin invertir Sigma."""
+    z = solve_triangular(L, (X - mu).T, lower=True)
+    return -0.5 * (X.shape[1] * np.log(2 * np.pi) + (z ** 2).sum(0)) - np.log(np.diag(L)).sum()
+
+def e_step(X, pis, mus, chols):
+    """Log-responsabilidades (n, K) y log-verosimilitud media, siempre en log-espacio."""
+    lp = np.column_stack([np.log(p) + log_gauss(X, m, L) for p, m, L in zip(pis, mus, chols)])
+    lse = logsumexp(lp, axis=1)
+    return lp - lse[:, None], lse.mean()
+
+def m_step(X, resp, reg):
+    """Pesos, medias y covarianzas ponderados por las responsabilidades; reg se suma a la diagonal."""
+    n, d = X.shape
+    nk = resp.sum(0) + 10 * np.finfo(float).eps
+    mus = (resp.T @ X) / nk[:, None]
+    covs = np.empty((resp.shape[1], d, d))
+    for k in range(resp.shape[1]):
+        D = X - mus[k]
+        covs[k] = (resp[:, k, None] * D).T @ D / nk[k] + reg * np.eye(d)
+    return nk / n, mus, covs
+
+def kmeanspp(X, K, rng):
+    C = [X[rng.integers(len(X))]]
+    for _ in range(K - 1):
+        D2 = np.min([((X - c) ** 2).sum(1) for c in C], axis=0)
+        C.append(X[rng.choice(len(X), p=D2 / D2.sum())])
+    return np.array(C)
+
+def init_params(X, K, rng, reg=1e-6):
+    """k-means++ y Lloyd; las asignaciones duras son las responsabilidades del primer paso M."""
+    C = kmeanspp(X, K, rng)
+    for _ in range(50):
+        z = ((X[:, None] - C[None]) ** 2).sum(2).argmin(1)
+        C2 = np.array([X[z == k].mean(0) if (z == k).any() else C[k] for k in range(K)])
+        if np.allclose(C2, C):
+            break
+        C = C2
+    return m_step(X, np.eye(K)[z], reg)
+
+def em(X, pis, mus, covs, reg=1e-6, tol=1e-6, max_iter=200):
+    prev = -np.inf
+    for it in range(1, max_iter + 1):
+        chols = [np.linalg.cholesky(S) for S in covs]
+        log_r, ll = e_step(X, pis, mus, chols)
+        pis, mus, covs = m_step(X, np.exp(log_r), reg)
+        if abs(ll - prev) < tol:
+            break
+        prev = ll
+    return pis, mus, covs, ll, it
+
+X, _ = make_blobs(600, centers=[[0, 0], [3.5, 0], [1.5, 3.5]], cluster_std=1.0, random_state=0)
+X = X @ np.array([[1.0, 0.5], [0.0, 0.7]])
+p0, m0, c0 = init_params(X, 3, np.random.default_rng(0))
+pis, mus, covs, ll, it = em(X, p0, m0, c0)
+sk = GaussianMixture(3, covariance_type="full", tol=1e-6, reg_covar=1e-6, max_iter=200,
+                     weights_init=p0, means_init=m0, precisions_init=np.linalg.inv(c0)).fit(X)
+print(f"iteraciones: nuestra {it}, sklearn {sk.n_iter_}")
+print(f"log-verosimilitud media: nuestra {ll:.10f}, sklearn lower_bound_ {sk.lower_bound_:.10f}")
+print(f"máx |medias| = {np.abs(mus - sk.means_).max():.1e}   máx |pesos| = {np.abs(pis - sk.weights_).max():.1e}   máx |covarianzas| = {np.abs(covs - sk.covariances_).max():.1e}")
+
+# el mismo cálculo en espacio lineal se rompe en dimensión alta: d = 600, tres componentes N(m_k, I)
+rng = np.random.default_rng(1)
+d = 600
+M = rng.normal(0, 0.3, size=(3, d)); Z = rng.normal(size=(5, d)) + M[0]
+I = np.eye(d)
+lp = np.column_stack([np.log(1 / 3) + log_gauss(Z, M[k], I) for k in range(3)])
+dens = np.exp(lp)                                           # densidades en espacio lineal
+print("densidad mínima en espacio lineal:", dens.min(), "  log-densidad típica:", np.round(lp[0], 1))
+print("responsabilidades ingenuas (fila 0):", dens[0] / dens[0].sum())
+print("responsabilidades con logsumexp (fila 0):", np.round(np.exp(lp[0] - logsumexp(lp[0])), 4))
+```
+
+
+With the same initial conditions, our EM and scikit-learn's both take 21 iterations, end at the same mean log-likelihood ($-3.4058449705$ to the ten printed decimal places), and their means, weights and covariances match to machine precision (differences of order $10^{-16}$). That is no magic: it is the same algorithm. The second half of the cell shows why log-space is necessary: in $d = 600$ the log-densities range from $-843$ to $-905$, and since the smallest positive number representable by a `float64` is $4.9 \cdot 10^{-324} \approx e^{-744.4}$ (and $e^{-746}$ already rounds to 0), all three densities are exactly $0.0$ and naive responsibilities are `nan`, while log-sum-exp gives the correct values (1, 0, 0). The lesson's coding exercise asks you to write exactly this E-step.
+
+## Pathologies: singularities, permutations and local optima
+
+Maximum likelihood for mixtures has a history of problems that a single Gaussian does not. There are three <Concept id="m12.mixture-degeneracies">mixture pathologies</Concept>: an unbounded likelihood, a solution that exists only up to label permutation, and a surface with many local optima.
+
+### Singularities: a collapsing component
+
+<Theorem title="A GMM's likelihood is unbounded">
+Let $\vb{x}_1, \dots, \vb{x}_n \in \R^d$ be distinct and $K \ge 2$. Fix any $\pi_1 \in (0, 1)$ and any components $k \ge 2$ with $\pi_k > 0$ and $\mat{\Sigma}_k \succ 0$. If $\vb{\mu}_1 = \vb{x}_1$ and $\mat{\Sigma}_1 = \varepsilon\mat{I}$, then $\ell(\theta_\varepsilon) \to +\infty$ as $\varepsilon \to 0$.
+</Theorem>
+
+<Proof>
+At $\vb{x}_1$, the density is at least component 1's contribution: $p(\vb{x}_1) \ge \pi_1\Normal(\vb{x}_1; \vb{x}_1, \varepsilon\mat{I}) = \pi_1(2\pi\varepsilon)^{-d/2}$. At each $\vb{x}_i$ with $i \ge 2$, $p(\vb{x}_i) \ge \sum_{k \ge 2}\pi_k\Normal(\vb{x}_i; \vb{\mu}_k, \mat{\Sigma}_k) =: q_i > 0$, which does not depend on $\varepsilon$. Hence
+$$
+\ell(\theta_\varepsilon) \ge \log\pi_1 - \tfrac d2\log(2\pi\varepsilon) + \sum_{i \ge 2}\log q_i \longrightarrow +\infty \quad (\varepsilon \to 0).
+$$
+</Proof>
+
+Consequences: the supremum of $\ell$ is $+\infty$, so the *global* maximum-likelihood estimator does not exist; EM finds local maxima, and the closer a solution is to collapse, the more “likely” a useless solution appears. The mechanism is a component shrinking onto a single observation (or, more generally, a few observations contained in a proper affine subspace, such as $d$ points in $\R^d$). With one covariance shared by all components, this pathology disappears if enough observations are in general position: a single $\mat{\Sigma}$ cannot shrink without destroying the density of all observations away from a mean. In 1D, more distinct observations than components suffice: two observations then share the nearest mean, one is at distance $\ge \delta/2$ from every mean ($\delta$ is the smallest separation between observations), and its density, of order $\sigma^{-1}e^{-\delta^2/(8\sigma^2)}$, pulls $\ell$ to $-\infty$ as $\sigma \to 0$. The interactive uses an explicit model: one component centered on an observation, with standard deviation $\sigma_A$ under your control, and another fixed component explaining the rest.
+
+<Figure title="A collapsing component" interactive caption="Fourteen 1D observations from an explicit mixture (fixed seed). Component A (red, weight $\pi_A = 0.15$) is centered on your chosen observation, with standard deviation $\sigma_A$; B is the maximum-likelihood Gaussian for the other 13 observations. With $\lambda = 0$ (no variance floor), the red curve below grows without bound as the component narrows: each decade of $\sigma_A$ adds $\log 10 = 2.30$ (from $-25.14$ at $\sigma_A = 0.01$ to $-22.86$ at $0.001$ and $-20.56$ at $0.0001$), far above a single Gaussian ($-26.41$). Enable a floor $\lambda$ (added to the variance, like `reg_covar`): the blue curve flattens at $-22.87$ with $10^{-6}$, at $-25.14$ with $10^{-4}$ and at $-26.26$ with $10^{-2}$. The floor *bounds* $\ell$, but the best value still occurs as $\sigma_A \to 0$, with the component stuck to one observation. Next select the inverse-gamma prior on $\sigma_A^2$ (shape 1, scale 0.02, mode 0.01): the term $-0.02/\sigma_A^2$ drives the objective down as the component narrows and the maximum becomes an interior point, $\ell + \log p = -22.97$ at $\sigma_A \approx 0.09$. Both floor and prior bound the pathology; only the prior removes the boundary supremum, and both require choosing a scale.">
+  <GmmSingularity client:visible locale="en" />
+</Figure>
+
+The interactive describes a family of parameters; the next cell lets *EM* make the journey, with a two-component mixture over 14 1D observations and the `em` function you have already implemented, with component A starting at $x_7 = -1.028$.
+
+```python run title="EM with a collapsing component, with and without a variance floor"
+rng = np.random.default_rng(3)
+x = np.sort(np.where(rng.random(14) < 0.5, rng.normal(-1.5, 0.7, 14), rng.normal(1.8, 1.0, 14)))[:, None]
+j = 6                                           # la componente A se inicia sobre el dato x_j = -1.028
+
+def corre(v0, reg, iters=60):
+    pis, mus, covs = np.array([0.15, 0.85]), np.array([x[j], x.mean(0)]), np.array([[[v0]], [[x.var()]]])
+    for t in range(iters):
+        chols = [np.linalg.cholesky(S) for S in covs]
+        log_r, ll = e_step(x, pis, mus, chols)
+        if t in (0, 1, 3, 10):
+            print(f"      t={t:2d}  ell = {14 * ll:8.2f}   varianza de A = {covs[0, 0, 0]:.2e}")
+        pis, mus, covs = m_step(x, np.exp(log_r), reg)
+    return 14 * ll, covs[0, 0, 0], np.exp(log_r)[:, 0].sum()
+
+print("Datos 1D:", np.round(x.ravel(), 2))
+for v0, reg, nota in [(0.09, 0, "arranque ancho, sin suelo"), (1e-3, 0, "arranque estrecho, sin suelo"), (1e-3, 1e-6, "reg_covar = 1e-6"), (1e-3, 1e-2, "reg_covar = 1e-2")]:
+    print(f"{nota}:")
+    ell, var, nA = corre(v0, reg)
+    print(f"   final: ell = {ell:.2f}, varianza de A = {var:.2e}, puntos que le pertenecen = {nA:.2f}")
+```
+
+
+There are three things to read. With a broad start (variance 0.09), EM reaches a reasonable solution, $\ell = -20.61$, with the component covering 4.14 effective points. With a narrow start (variance $10^{-3}$) and no floor, collapse occurs: A's variance drops from $10^{-3}$ to $9.35 \cdot 10^{-10}$ in *one* iteration and to $6 \cdot 10^{-30}$ in three, and $\ell$ jumps to $+5.75$, more than 26 units above the good solution, with 1.00 effective points. Collapse is explosive because the new variance is on the order of the other observations' responsibilities for A, which are $e^{-\delta^2/(2\sigma^2)}$ with $\delta$ the distance to the nearest observation: $\sigma^2_{t+1} \approx e^{-c/\sigma^2_t}$ (here $\delta \approx 0.2$ and $\sigma^2 = 10^{-3}$ give $e^{-20} \approx 2 \cdot 10^{-9}$, the order of the variance after one iteration, and at the next $e^{-0.04/(2 \cdot 10^{-9})}$ is already 0 in `float64`). Variance stays at $6 \cdot 10^{-30}$, the rounding error of the weighted mean, and $\ell$ stops rising only because `float64` precision runs out. With `reg_covar` $= 10^{-6}$ the variance stays pinned to the $10^{-6}$ floor and $\ell = -20.47$, *greater* than the reasonable solution's: the floor bounds $\ell$ but does not eliminate the attractor, and that solution is still spurious (0.99 effective points). With $10^{-2}$ it disappears (A ends with 0.26 effective points and $\ell = -24.16$), but at the cost of destroying the component.
+
+There are two kinds of safeguards. **Numerical**: a variance floor `reg_covar`, which guarantees $\mat{\Sigma}_k \succeq \lambda\mat{I}$ and therefore $\ell \le -\tfrac{nd}{2}\log(2\pi\lambda)$; and discarding or restarting components whose effective count $N_k$ falls below a few points (collapse is signaled by $N_k \approx 1$ or a tiny variance, as in the cell). **Statistical**: bound the eigenvalue ratio across components, restoring estimator consistency (Hathaway, 1985), or place a prior on covariances (with an inverse Wishart of scale $\mat{\Psi} = \lambda\mat{I}$, <Ref to="m05.map-estimator">MAP</Ref> adds $\mat{\Psi}$ to the M-step's weighted sum of squares, much like the floor; Bayesian models in module 14 cover this in depth; unlike the floor, the prior drives the objective to $-\infty$ as $\mat{\Sigma}_k \to \mat{0}$, as the last interactive option shows). Asymptotic theory is not lost for lack of a global maximum: with probability tending to 1, the likelihood equation has a consistent, asymptotically efficient root that is a *local* maximum (the classic review is Redner and Walker, 1984). That root is what you seek with EM, not the supremum.
+
+### Non-identifiability: permuting labels
+
+Permuting components leaves the model unchanged: $\ell(\theta) = \ell(\theta\circ\sigma)$ for any permutation $\sigma$ of $\{1, \dots, K\}$. If the pairs $(\vb{\mu}_k, \mat{\Sigma}_k)$ are distinct and weights positive, there are exactly $K!$ equivalent points, and this is the entire lack of identifiability: a finite Gaussian mixture determines its components up to ordering (Teicher, 1963, in one dimension; Yakowitz and Spragins, 1968, in several). The practical consequence is **label switching**: runs with different seeds can return the same solution with components in a different order, so averaging parameters across runs, comparing “component 1” of two fits, or calculating *bootstrap* intervals makes no sense without first aligning labels (with an optimal assignment, for example the Hungarian algorithm, <Ref to="m08.assignment-problem-hungarian">graphs lesson</Ref>). A more serious lack of identifiability arises when $K$ is *greater* than the true number of components: an extra component can then have zero weight (and arbitrary mean and covariance), or two components can split a true component in infinitely many ways; the maximum is not a point and the Fisher information matrix is singular. This breaks the usual asymptotic approximations and explains why selecting $K$ is delicate.
+
+### Local optima, initialization and slow convergence
+
+$\ell$ is not concave (permuting gives another maximum and the average of the two, which merges components, usually has a lower value), and EM only guarantees that $\ell$ does not decrease, so it ends at a stationary point depending on $\theta^{(0)}$. The first interactive showed this: two means in one group suffice to trap EM. Standard countermeasures are k-means initialization (cheaper and better than random), multiple restarts retaining the best $\ell$ (`n_init` in scikit-learn), and always inspecting the solution's weights and $N_k$. Two cells measure this. The first compares two initializations over 20 runs on the same data.
+
+```python run title="Local optima: random versus k-means initialization"
+import numpy as np, warnings
+from sklearn.datasets import make_blobs
+from sklearn.mixture import GaussianMixture
+warnings.filterwarnings("ignore")
+
+Xo, _ = make_blobs(450, centers=[[0, 0], [3.5, 0.3], [1.2, 3.6]], cluster_std=[1.0, 0.8, 1.2], random_state=2)
+Xo = Xo @ np.array([[1.0, 0.6], [0.0, 0.7]])
+print("óptimos locales con 20 inicializaciones (K = 3, covarianza completa):")
+for init in ["random_from_data", "kmeans"]:
+    ajustes = [GaussianMixture(3, init_params=init, tol=1e-6, max_iter=500, random_state=s).fit(Xo) for s in range(20)]
+    lb = np.array([g.lower_bound_ for g in ajustes])
+    its = np.array([g.n_iter_ for g in ajustes])
+    print(f"   init = {init:16s} mejor ell/n = {lb.max():.4f}   alcanzan el mejor: {(lb > lb.max() - 1e-3).sum():2d} de 20   peor: {lb.min():.4f}   iteraciones: mediana {np.median(its):.0f}, máximo {its.max()}")
+```
+
+
+With means randomly chosen from the data, 15 of 20 runs reach the best value ($\ell/n = -3.4132$) and the other five remain at local maxima, the worst at $-3.5614$, taking up to 183 iterations; with k-means initialization, all 20 reach the best in a median of 30 iterations (maximum 31). This is no guarantee: in the first interactive, 2 of 30 k-means++ seeds remain at a local maximum with $\ell/n = -3.7475$, the same kind of poor solution as the “Two on the right” initialization. The second cell measures the other side: EM is *slow* when groups are poorly separated because it converges linearly at a rate approaching 1 when information about labels is weak (Redner and Walker, 1984).
+
+```python run title="EM iterations versus separation of two clouds"
+print("iteraciones de EM hasta tol = 1e-6 frente a la separación s de dos nubes N(0, I) y N((s, 0), I) con 200 puntos cada una:")
+r = np.random.default_rng(0)
+A, B = r.normal(size=(200, 2)), r.normal(size=(200, 2))
+for s in [1, 2, 3, 4, 6]:
+    g = GaussianMixture(2, tol=1e-6, max_iter=2000, random_state=0).fit(np.vstack([A, B + [s, 0]]))
+    print(f"   s = {s}: {g.n_iter_:4d} iteraciones")
+```
+
+
+With $s = 6$ EM needs 3 iterations and with $s = 4$ nine; with $s = 2$ and $s = 1$, 275 and 372. The jump between $s = 2$ and $s = 3$ (275 versus 8) fits a classic fact: a 50/50 mixture of two Gaussians with the same variance $\sigma^2$ is unimodal if and only if the distance between means is at most $2\sigma$. With $s \le 2$ the data do not even have two modes, and EM moves across an almost flat likelihood plateau. Practical lesson: a huge iteration count is a symptom of overlapping groups or excessive $K$, not just an overly demanding stopping criterion.
+
+## Covariance types
+
+A full covariance per component costs $\bigO(Kd^2)$ parameters, a luxury with little data or high $d$. Four common restrictions trade flexibility for parameters; in scikit-learn choose them with `covariance_type`.
+
+| Type | $\mat{\Sigma}_k$ | Ellipses | Covariance parameters | M-step |
+|---|---|---|---|---|
+| `full` | free and positive definite | any | $K\,d(d+1)/2$ | $\mat{S}_k$ (weighted covariance) |
+| `tied` | one shared $\mat{\Sigma}$ | all identical (same shape and rotation) | $d(d+1)/2$ | $\sum_k (N_k/n)\mat{S}_k$ |
+| `diag` | $\diag(\sigma_{k1}^2, \dots, \sigma_{kd}^2)$ | axes parallel to coordinate axes | $Kd$ | $\diag(\mat{S}_k)$ |
+| `spherical` | $\sigma_k^2\mat{I}$ | circles | $K$ | $\tr(\mat{S}_k)/d$ |
+
+Here $\mat{S}_k = \frac1{N_k}\sum_i r_{ik}(\vb{x}_i - \vb{\mu}_k)(\vb{x}_i - \vb{\mu}_k)\T$ is the weighted covariance of the full M-step. The three restricted-row formulas follow from the same step: after substituting $\hat{\vb{\mu}}_k$, the $\mat{\Sigma}_k$ term in $Q$ is $-\tfrac{N_k}{2}\big(\log\det\mat{\Sigma}_k + \tr(\mat{\Sigma}_k\inv\mat{S}_k)\big)$, maximized within each family. With a shared matrix, the sum of the $K$ terms is $-\tfrac n2\big(\log\det\mat{\Sigma} + \tr(\mat{\Sigma}\inv\sum_k\tfrac{N_k}{n}\mat{S}_k)\big)$, maximized at the weighted mean of the $\mat{S}_k$. With $\mat{\Sigma}_k = \sigma_k^2\mat{I}$, the term is $-\tfrac{N_k}{2}\big(d\log\sigma_k^2 + \tr(\mat{S}_k)/\sigma_k^2\big)$, whose derivative with respect to $\sigma_k^2$ vanishes at $\tr(\mat{S}_k)/d$. With a diagonal matrix, the problem separates by coordinates and each $\sigma_{kj}^2$ is the diagonal element of $\mat{S}_k$.
+
+The counts grow much faster than intuition suggests, and you can check them against scikit-learn's BIC, which depends only on $\ell$ and the number of parameters.
+
+```python run title="Parameter counts by covariance type, checked against scikit-learn BIC"
+import numpy as np, warnings
+from sklearn.mixture import GaussianMixture
+warnings.filterwarnings("ignore")
+
+def n_params(K, d, tipo):
+    cov = {"full": K * d * (d + 1) // 2, "tied": d * (d + 1) // 2, "diag": K * d, "spherical": K}[tipo]
+    return (K - 1) + K * d + cov
+
+print("parámetros libres (pesos + medias + covarianzas):")
+print(f"{'d, K':>8s} " + " ".join(f"{t:>10s}" for t in ["full", "tied", "diag", "spherical"]))
+for d, K in [(2, 3), (10, 5), (64, 10)]:
+    print(f"{d:>4d},{K:>3d} " + " ".join(f"{n_params(K, d, t):10d}" for t in ["full", "tied", "diag", "spherical"]))
+
+# comprobamos la fórmula contra el BIC de scikit-learn: BIC = -2 ell + p ln n
+Xr = np.random.default_rng(0).normal(size=(400, 5)) * [3, 1, 1, 0.5, 2]
+for t in ["full", "tied", "diag", "spherical"]:
+    g = GaussianMixture(3, covariance_type=t, random_state=0).fit(Xr)
+    mio = -2 * g.score(Xr) * len(Xr) + n_params(3, 5, t) * np.log(len(Xr))
+    print(f"{t:9s} BIC sklearn = {g.bic(Xr):9.3f}   con nuestra cuenta = {mio:9.3f}")
+```
+
+
+With $d = 64$ and $K = 10$, full covariance has 21,449 parameters, tied has 2,729, diagonal has 1,289 and spherical has 659: moving from full to diagonal divides model size by 16.6. Each restriction is a deliberate bias: diagonal and spherical are more stable and work with little data, but cannot represent *correlation* between variables within a group, which is precisely what tilts the ellipses. When groups have internal correlation, restricted types compensate with more components. An intermediate form, diagonal covariance plus a low-rank term, is factor analysis in <Ref to="m12.em-for-factor-analysis">lesson 12</Ref>.
+
+## Model selection: how many components and which covariance
+
+EM does not make two choices for you: the number of components $K$ and the covariance type. Comparing log-likelihood is tempting but a trap: the model with $K + 1$ components contains (as a limit, giving the new one almost zero weight) the model with $K$, and full covariance contains the other types, so the *maximum* training likelihood never decreases as the model gets more complex and with singularities is not even bounded. You must penalize complexity or measure on data the model has not seen.
+
+<Definition title="Criteria for mixtures">
+With $\hat\ell$ the log-likelihood at the estimator, $p$ the number of free parameters and $n$ the number of observations, the Bayesian and Akaike information criteria are
+$$
+\mathrm{BIC} = -2\hat\ell + p\ln n, \qquad \mathrm{AIC} = -2\hat\ell + 2p,
+$$
+and the model with the smallest value is selected. The alternative is <Concept id="m12.mixture-model-selection">model selection for mixtures</Concept> using mean log-likelihood on held-out data (or cross-validation), which needs no penalty formula: an overfitted model is penalized because it assigns low density to new data.
+</Definition>
+
+AIC and BIC use different penalties: AIC aims for good prediction (up to a constant it estimates the expected KL divergence between truth and fitted model), while BIC aims to identify the true model (it comes from a Laplace approximation of $-2\log$ marginal likelihood retaining only terms that grow with $n$, <Ref to="m14.bic">BIC</Ref>, hence the $p\ln n$ penalty). With $n \ge 8$ BIC's penalty exceeds AIC's, so it selects smaller models. See <Ref to="m26.order-selection-criteria">order selection with information criteria</Ref> for another use in time series.
+
+For mixtures these criteria require care. The approximation justifying BIC requires a true parameter in the interior of a regular space with nonsingular Fisher information, and this fails when $K$ exceeds the true number (above). Keribin (2000) showed under technical assumptions that penalized likelihood criteria of this kind consistently estimate a mixture's *order*, and in practice BIC is standard for choosing covariance type and $K$ jointly (Fraley and Raftery, 2002). What does not work is a likelihood-ratio test for $K$ versus $K + 1$ with a $\chi^2$ tail: its assumptions fail, so a parametric *bootstrap* is used (McLachlan, 1987). One more warning: “number of components” is not “number of clusters.” A non-Gaussian group needs several components, and BIC counts components. If clusters are the goal, merge overlapping components afterward (Baudry et al., 2010).
+
+<Figure title="Covariance types and selection" interactive caption="Three 2D datasets (150 training and 150 validation points each, from explicit mixtures or two moons) and, for each of the four covariance types and $K$ from 1 to 8, the best of four EM fits using k-means++ training seeds. With 'Rotated ellipses' (truth: 3 components with full covariances) and BIC, full with $K = 3$ wins easily (BIC 1034, versus 1097 for the best tied fit, with $K = 7$): restricted types try to imitate tilted ellipses with many components. With 'Four spheres', the types are similar (at $K = 4$: tied 1218, spherical 1221, diagonal 1235, full 1253) and full pays for extra parameters. With 'Two moons', truth is not a Gaussian mixture: BIC and validation select full with $K = 6$ (BIC 479), and diagonal with $K = 8$ (507) beats full with $K = 3$ (528). Change the criterion to training ℓ: curves rise with $K$ and their best value is always at or near $K = 8$; it cannot select a model. Where one falls (diagonal on 'Four spheres', from $K = 7$ to $8$), EM is stuck in a worse local optimum: the maximum of the larger family can never be smaller.">
+  <CovarianceTypesBic client:visible locale="en" />
+</Figure>
+
+The cell does the same with scikit-learn on another two-moons dataset (240 training and 240 validation points, `n_init=2`), and is half of this lesson's density lab.
+
+```python run title="Selecting K and covariance type: BIC and validation likelihood"
+from sklearn.datasets import make_moons
+Xm, _ = make_moons(480, noise=0.1, random_state=0)
+tr, va = Xm[:240], Xm[240:]
+tipos = ["full", "tied", "diag", "spherical"]
+Ks = range(1, 9)
+bic = {t: [] for t in tipos}; val = {t: [] for t in tipos}; trn = {t: [] for t in tipos}
+for t in tipos:
+    for K in Ks:
+        g = GaussianMixture(K, covariance_type=t, n_init=2, random_state=0).fit(tr)
+        bic[t].append(g.bic(tr)); val[t].append(g.score(va)); trn[t].append(g.score(tr))
+print("K                 " + " ".join(f"{K:7d}" for K in Ks))
+for t in tipos:
+    print(f"BIC {t:10s}    " + " ".join(f"{v:7.1f}" for v in bic[t]))
+print("ell/n entren. full" + " ".join(f"{v:7.3f}" for v in trn["full"]))
+for t in tipos:
+    print(f"ell/n valid. {t[:4]} " + " ".join(f"{v:7.3f}" for v in val[t]))
+for t in tipos:
+    print(f"{t:10s} mejor K por BIC: {1 + int(np.argmin(bic[t]))} (BIC {min(bic[t]):.1f}); por validación: {1 + int(np.argmax(val[t]))} ({max(val[t]):.3f})")
+```
+
+
+The numbers tell the same story as the interactive. With full covariance, training log-likelihood per point rises steadily from $-1.919$ ($K = 1$) to $-0.908$ ($K = 8$), while validation rises until $K = 7$ ($-1.087$) and *falls* at $K = 8$ ($-1.113$): overfitting. Full covariance BIC is minimized at $K = 6$ (671.5). Across types, diagonal with $K = 8$ reaches 744.8, better than full with $K = 4$ (762.4) or $K = 3$ (805.5), but worse than full with $K = 5$ or $6$ (693.2 and 671.5): with enough components, a restricted type can beat a more flexible one with *few* components, but not enough. For tied, diagonal and spherical the BIC-best $K$ is 8, the edge of the tested range: a sign that higher values must be tried before trusting the choice.
+
+## k-means as the zero-variance limit
+
+At the start of the lesson k-means appeared as the “poor” model; now you can state exactly *what* it lacks. It is the limit of a GMM with the most restricted possible components.
+
+<Theorem title="k-means is the limit of EM as σ tends to 0">
+Consider a GMM with **shared** spherical covariance $\mat{\Sigma}_k = \sigma^2\mat{I}$ (the same $\sigma$ for all), weights $\pi_k > 0$ and distinct means $\vb{\mu}_1, \dots, \vb{\mu}_K$. If point $\vb{x}$ has a unique closest center $\vb{\mu}_k$, then $r_k(\vb{x}) \to 1$ and $r_j(\vb{x}) \to 0$ for $j \neq k$ as $\sigma \to 0$, and the tail is exponential: $r_j/r_k = (\pi_j/\pi_k)\,e^{-g/(2\sigma^2)}$ with $g = \norm{\vb{x} - \vb{\mu}_j}^2 - \norm{\vb{x} - \vb{\mu}_k}^2 > 0$. Therefore, if at each Lloyd iteration no observation is equidistant from its two nearest centers and no cell is empty, the EM iterations (with $\vb{\mu}_k$ and $\pi_k$ free and $\sigma$ fixed) converge as $\sigma \to 0$ to those of Lloyd's algorithm.
+</Theorem>
+
+<Proof>
+The factors $(2\pi\sigma^2)^{-d/2}$ and $\det$ are equal for all components and cancel in the responsibilities: $r_j \propto \pi_j\exp(-\norm{\vb{x} - \vb{\mu}_j}^2/(2\sigma^2))$. Thus $r_j/r_k = (\pi_j/\pi_k)\exp\!\big(-(D_j - D_k)/(2\sigma^2)\big)$ with $D_j = \norm{\vb{x} - \vb{\mu}_j}^2$. If $D_k < D_j$, the exponent tends to $-\infty$, so $r_j/r_k \to 0$ with the stated bound; since $\sum_j r_j = 1$, $r_k \to 1$. With responsibilities in $\{0, 1\}$ (the nearest center), the M-step sets $\vb{\mu}_k$ to the mean of points in its Voronoi cell, the update of <Ref to="m12.lloyd-algorithm">Lloyd's algorithm</Ref>, and $\pi_k = N_k/n$, which does not affect limiting assignments: $\log\pi_k = \bigO(1)$ versus $\bigO(1/\sigma^2)$. Since the M-step is continuous in responsibilities, a finite number of EM iterations converges to Lloyd's.
+</Proof>
+
+Two conditions are essential. First, $\sigma$ must be *shared*: with distinct $\sigma_k = c_k\sigma$, the dominant score is $-\norm{\vb{x} - \vb{\mu}_k}^2/(2c_k^2\sigma^2)$, so in the limit each point goes to the component minimizing $\norm{\vb{x} - \vb{\mu}_k}^2/c_k^2$, a component-rescaled distance whose boundaries are circles, not Voronoi bisectors: there is no Lloyd limit. Second, the no-ties assumption: points nearly equidistant from two centers have split responsibilities until $\sigma^2$ is small relative to distance from the boundary. This is *classification EM* (CEM, Celeux and Govaert, 1992) in its simplest form: assign each point to its most likely component and maximize *complete*-data likelihood. This explains k-means' biases: it favors round groups of similar spread because it is a GMM with covariance frozen to a common $\sigma^2\mat{I}$.
+
+<Figure title="From EM to Lloyd" interactive caption="150 points from three spherical Gaussians of standard deviation 1 (fixed seed), with three draggable initial k-means++ centroids (rings), and trajectories of EM means with fixed covariance $\sigma^2 I$ (solid) and Lloyd means (dashed) from those same centroids. With seed 4 and $\sigma = 1.5$ (initial state), only 52.7% of points have responsibility above 0.99, EM takes 19 iterations versus Lloyd's 6, and means separate by up to 2.31 units along the way. Lower $\sigma$: at 1.0, 89.3% of points are hard and separation is 1.36; at 0.316, 99.3% and 0.05; at 0.1, 100% and 0.03. The two plots below sweep 28 values of $\sigma$. With $\sigma = 3$, no point has responsibility above 0.99 and EM means bear no resemblance to Lloyd's.">
+  <KmeansLimit client:visible locale="en" />
+</Figure>
+
+```python run title="From EM to Lloyd: separation shrinks with σ² and linear space breaks"
+from sklearn.datasets import make_blobs
+Xk, _ = make_blobs(150, centers=3, cluster_std=1.0, random_state=11)
+C0 = kmeanspp(Xk, 3, np.random.default_rng(4))
+
+def lloyd_paso(X, C):
+    z = ((X[:, None] - C[None]) ** 2).sum(2).argmin(1)
+    return np.array([X[z == k].mean(0) if (z == k).any() else C[k] for k in range(len(C))])
+
+def em_paso(X, C, pis, s2):
+    lp = np.log(pis) - ((X[:, None] - C[None]) ** 2).sum(2) / (2 * s2)        # la constante -d/2 log(2 pi s2) se cancela
+    r = np.exp(lp - logsumexp(lp, axis=1, keepdims=True))
+    nk = r.sum(0)
+    return (r.T @ X) / nk[:, None], nk / len(X), r
+
+print("   sigma^2   dist. máxima de medias EM-Lloyd tras 4 pasos   máx |r - dura|   densidades en espacio lineal = 0")
+for s2 in [4.0, 1.0, 0.25, 0.04, 1e-3, 1e-5]:
+    Ce, pe, Cl = C0.copy(), np.full(3, 1 / 3), C0.copy()
+    for _ in range(4):
+        Ce, pe, r = em_paso(Xk, Ce, pe, s2)
+        Cl = lloyd_paso(Xk, Cl)
+    dura = np.eye(3)[r.argmax(1)]
+    nulas = (np.exp(-((Xk[:, None] - Ce[None]) ** 2).sum(2) / (2 * s2)) == 0).all(1).mean()
+    print(f"{s2:10.3g}   {np.abs(Ce - Cl).max():26.2e}   {np.abs(r - dura).max():22.2e}   {nulas:10.0%} de los puntos")
+```
+
+
+The result matches the theorem: separation between EM and Lloyd means after four steps falls from 0.376 with $\sigma^2 = 4$ to 0.0077 with $\sigma^2 = 1$, to $1.3 \cdot 10^{-5}$ with $0.25$ and to zero (below machine precision) from $0.04$ onward; the maximum distance of responsibilities from a hard assignment falls in parallel, from 0.381 to $9 \cdot 10^{-24}$. The last column repeats the implementation lesson: with $\sigma^2 = 10^{-3}$, 46% of points have all linear-space densities exactly 0, and with $10^{-5}$, 99%. The entire $\sigma \to 0$ limit is *impossible* to study without log-sum-exp.
+
+## The mixture as a density estimator and classifier
+
+A fitted GMM is a density model $\hat p(\vb{x}) = \sum_k\hat\pi_k\Normal(\vb{x}; \hat{\vb{\mu}}_k, \hat{\mat{\Sigma}}_k)$ with three immediate uses. First, **density estimation**, with validation likelihood as criterion: this is the same framework as KDE <Ref to="m12.bandwidth-selection">bandwidth selection</Ref>, and the comparison is natural because KDE is a mixture with $K = n$ and all parameters fixed to the data. Second, **generate new data** (ancestral sampling) and as a byproduct **detect anomalies**: very low-density points are suspicious (<Ref to="m12-l19">lesson 19</Ref>). Third, **classify**: if instead of one density you fit a GMM *per class*, $\hat p(\vb{x} \given y = c)$, and combine it with class frequencies, Bayes' theorem gives the generative classifier $\hat y = \argmax_c \log\hat p(y = c) + \log\hat p(\vb{x} \given y = c)$. With $K = 1$ per class and full covariance this is QDA; with $K = 1$ and covariance shared by *all classes*, LDA (careful: this is not scikit-learn's `tied`, which ties components within each mixture, not across classes; with $K = 1$ per class, `tied` and `full` coincide); with $K = 1$ and diagonal covariance, Gaussian <Ref to="m11.naive-bayes">naive Bayes</Ref>. With $K > 1$ it interpolates toward multimodal class densities.
+
+```python run title="GMM as a density model: validation, KDE comparison and generated data"
+from sklearn.neighbors import KernelDensity
+from sklearn.model_selection import GridSearchCV
+from scipy.spatial import cKDTree
+
+g6 = GaussianMixture(6, covariance_type="full", n_init=2, random_state=0).fit(tr)
+g8 = GaussianMixture(8, covariance_type="diag", n_init=2, random_state=0).fit(tr)
+kde = GridSearchCV(KernelDensity(), {"bandwidth": np.logspace(-1.5, 0, 12)}, cv=5).fit(tr).best_estimator_
+print(f"ell/n en validación: GMM full K=6 {g6.score(va):.3f}   GMM diag K=8 {g8.score(va):.3f}   KDE (h = {kde.bandwidth:.3f}, por validación cruzada) {kde.score(va) / len(va):.3f}")
+print(f"parámetros: GMM full K=6 = {n_params(6, 2, 'full')}; la KDE guarda los {len(tr)} puntos")
+
+nuevos, _ = g6.sample(240)
+d_nuevos = cKDTree(tr).query(nuevos)[0]; d_valid = cKDTree(tr).query(va)[0]
+print(f"distancia mediana al dato de entrenamiento más cercano: puntos generados {np.median(d_nuevos):.3f}, puntos de validación reales {np.median(d_valid):.3f}")
+print("fracción de puntos generados con densidad GMM por debajo del percentil 1 de los datos reales:",
+      round(float((g6.score_samples(nuevos) < np.percentile(g6.score_samples(tr), 1)).mean()), 3))
+```
+
+
+On the two moons, the full mixture with $K = 6$ achieves $-1.107$ per validation point, and KDE with cross-validated bandwidth ($h = 0.081$) achieves $-1.087$: slightly better, but with 240 stored points versus 35 parameters; the diagonal mixture with $K = 8$, $-1.378$, does worse. KDE's narrow win is no surprise: with $d = 2$ it is in its most favorable case, and its cost and error grow with dimension (<Ref to="m12.kde-bias-variance">KDE bias and variance</Ref>), while the mixture pays for parameters, not stored data. Mixture-generated points have median distance 0.048 to the nearest training observation, versus 0.046 for real validation points: indistinguishable by this measure, and only 1.7% fall in the lowest-density 1% tail of the data.
+
+```python run title="Generative classifier with one mixture per class on digits"
+from sklearn.datasets import load_digits
+from sklearn.decomposition import PCA
+
+D = load_digits()
+Z = PCA(10, random_state=0).fit_transform(D.data); yd = D.target
+perm = np.random.default_rng(0).permutation(len(Z))
+Zt, yt, Zv, yv = Z[perm[:1000]], yd[perm[:1000]], Z[perm[1000:]], yd[perm[1000:]]
+
+def clasificador(K, tipo):
+    gms = [GaussianMixture(K, covariance_type=tipo, reg_covar=1e-3, random_state=0).fit(Zt[yt == c]) for c in range(10)]
+    log_prior = np.log(np.bincount(yt) / len(yt))
+    S = np.column_stack([g.score_samples(Zv) + lp for g, lp in zip(gms, log_prior)])   # log p(x | c) + log p(c)
+    return (S.argmax(1) == yv).mean()
+
+print("dígitos (10 componentes principales, 1000 entrenamiento y", len(Zv), "validación): exactitud del clasificador generativo")
+for K, tipo, nota in [(1, "diag", "Bayes ingenuo gaussiano"), (1, "full", "QDA"), (2, "full", ""), (3, "diag", ""), (5, "diag", "")]:
+    print(f"   K = {K} por clase, covarianza {tipo:4s}: {clasificador(K, tipo):.4f}  {nota}")
+```
+
+
+On digits reduced to 10 principal components, Gaussian naive Bayes correctly classifies 89.5% of 797 validation examples; QDA, which adds correlations, 96.9%. Two full components per class give 97.1%, a difference of two examples that is not significant. Diagonal mixtures with $K = 3$ and $5$ recover part of the gap to QDA (94.4% and 95.6%) with more components and fewer parameters per component, but do not reach it. This is the previous section's lesson in classification form: correlation matters and can be bought with full covariance or many diagonal components.
+
+## Common mistakes
+
+<Warning title="Computing densities in linear space">
+With moderate $d$ or narrow components, $\Normal(\vb{x}; \dots)$ underflows to 0 and the responsibility ratio is $0/0$ = `nan`, as you saw with $d = 600$ and $\sigma^2 \le 10^{-3}$. Always compute in log-space, with Cholesky and log-sum-exp.
+</Warning>
+
+<Warning title="Not regularizing covariances">
+Without a variance floor, a component can collapse onto one point and log-likelihood shoots up to a value that looks successful (in the cell, $+5.75$ versus $-20.61$ for the reasonable solution). Always inspect the effective counts $N_k$ and fitted covariances: an $N_k$ near 1 or tiny variance is a warning. And since $\lambda$ has the units of the data (it is not a universal constant), standardize first or scale $\lambda$ accordingly: with variables in millimeters and kilometers at once, the same `reg_covar` is huge for one and tiny for the other.
+</Warning>
+
+<Warning title="Treating each component as a cluster">
+A non-Gaussian group (a moon, a ring) needs several components, and BIC counts components, not groups: for two moons it chooses $K = 6$. If clusters are your goal, fit the mixture as a density estimator and then merge overlapping components, or change methods (<Ref to="m12.eigengap-heuristic">spectral</Ref> or <Ref to="m12-l05">density-based</Ref>).
+</Warning>
+
+<Warning title="Comparing log-likelihoods of models with different parameter counts">
+Training likelihood improves when components are added or covariance becomes more flexible, so the largest model always “wins.” Compare using BIC, AIC or validation likelihood, and do not trust a choice at the edge of the tested $K$ range.
+</Warning>
+
+<Warning title="Averaging or comparing parameters without aligning labels">
+The components of two fits (with different seeds, or two *bootstrap* replicas) can be permuted. Averaging means “of component 1” mixes distinct components. First align them by optimal component assignment, or compare permutation-invariant quantities (density $\hat p$, likelihood, partition).
+</Warning>
+
+## Exercises
+
+<ProofExercise id="mstep-gmm" title="The M-step updates" difficulty={2} statement="With fixed responsibilities $r_{ik}$, let $Q(\theta) = \sum_i\sum_k r_{ik}\big[\log\pi_k + \log\mathcal N(\mathbf x_i; \boldsymbol\mu_k, \boldsymbol\Sigma_k)\big]$ with $\sum_k\pi_k = 1$ and $N_k = \sum_i r_{ik}$. Assuming $N_k > 0$ and the resulting weighted covariance is positive definite (otherwise the supremum is not attained), prove that its maximizers are $\boldsymbol\mu_k = \frac1{N_k}\sum_i r_{ik}\mathbf x_i$, $\boldsymbol\Sigma_k = \frac1{N_k}\sum_i r_{ik}(\mathbf x_i - \boldsymbol\mu_k)(\mathbf x_i - \boldsymbol\mu_k)^{\mathsf T}$ and $\pi_k = N_k/n$." setup="Rewrite Q separating terms depending on each parameter. For $\boldsymbol\Sigma_k$, use $\partial\log\det\boldsymbol\Sigma = \boldsymbol\Sigma^{-1}$ and $\partial\,\mathrm{tr}(\boldsymbol\Sigma^{-1}\mathbf S) = -\boldsymbol\Sigma^{-1}\mathbf S\boldsymbol\Sigma^{-1}$." steps={[
+  { prompt: String.raw`How is $Q$ structured, and what does this allow?`, options: [String.raw`$Q = \sum_k N_k\log\pi_k + \sum_k\sum_i r_{ik}\log\Normal(\vb{x}_i; \vb{\mu}_k, \mat{\Sigma}_k)$: one term depends only on $\vb{\pi}$ and $K$ terms are independent, one per component; maximize separately.`, String.raw`$Q$ does not separate because $\sum_k r_{ik} = 1$ couples components: maximize everything together.`, String.raw`It separates only if all components share covariance.`], answer: 0, optionNotes: [String.raw`Correct: $r_{ik}$ are constants in this step, so $Q$ is a sum of terms with disjoint parameters (except the weight constraint, which affects only the first term).`, String.raw`$\sum_k r_{ik} = 1$ is a property of constants $r_{ik}$, not a constraint on parameters. Parameters $(\vb{\mu}_k, \mat{\Sigma}_k)$ of different components never appear together.`, String.raw`Separation requires nothing of covariances: it follows from fixed $r_{ik}$. Shared covariance would in fact couple them, but that is another model family (tied).`] },
+  { prompt: String.raw`What does the first-order condition in $\vb{\mu}_k$ give?`, options: [String.raw`$\sum_i r_{ik}\mat{\Sigma}_k\inv(\vb{x}_i - \vb{\mu}_k) = \vb{0}$, that is $\vb{\mu}_k = \frac1{N_k}\sum_i r_{ik}\vb{x}_i$, the weighted mean.`, String.raw`$\vb{\mu}_k = \frac1n\sum_i\vb{x}_i$, the mean of all observations, because $\mat{\Sigma}_k\inv$ is invertible and cancels.`, String.raw`$\vb{\mu}_k = \sum_i r_{ik}\vb{x}_i$, without dividing.`], answer: 0, optionNotes: [String.raw`Correct: cancel $\mat{\Sigma}_k\inv$ (it is invertible), leaving $\sum_i r_{ik}\vb{x}_i = N_k\vb{\mu}_k$.`, String.raw`$\mat{\Sigma}_k\inv$ cancels, but weights $r_{ik}$ do not: the remaining sum is $\sum_i r_{ik}(\vb{x}_i - \vb{\mu}_k) = \vb{0}$.`, String.raw`Normalization is missing: $\sum_i r_{ik}\vb{x}_i = N_k\vb{\mu}_k$ with $N_k = \sum_i r_{ik}$, which is not 1.`] },
+  { prompt: String.raw`How do we obtain $\mat{\Sigma}_k$?`, options: [String.raw`With $\mat{S}_k = \sum_i r_{ik}(\vb{x}_i - \vb{\mu}_k)(\vb{x}_i - \vb{\mu}_k)\T$, the gradient is $-\tfrac12N_k\mat{\Sigma}_k\inv + \tfrac12\mat{\Sigma}_k\inv\mat{S}_k\mat{\Sigma}_k\inv$; setting it to 0 and multiplying by $\mat{\Sigma}_k$ on both sides gives $\mat{\Sigma}_k = \mat{S}_k/N_k$, with the mean $\vb{\mu}_k$ already updated.`, String.raw`The same, but $\mat{\Sigma}_k = \mat{S}_k/n$, because the sum runs over $n$ observations.`, String.raw`The same, but with the previous iteration's mean $\vb{\mu}_k^{(t)}$, because $Q$ is built from old parameters.`], answer: 0, optionNotes: [String.raw`Correct: the derivative of $-\tfrac12\log\det\mat{\Sigma}$ is $-\tfrac12\mat{\Sigma}\inv$ and that of $-\tfrac12\tr(\mat{\Sigma}\inv\mat{S})$ is $+\tfrac12\mat{\Sigma}\inv\mat{S}\mat{\Sigma}\inv$.`, String.raw`The coefficient of the $\log\det$ term is $N_k = \sum_i r_{ik}$, not $n$: dividing by $n$ gives too small a covariance unless $r_{ik} = 1$ for every $i$.`, String.raw`The $r_{ik}$ come from $\theta^{(t)}$, but $\vb{\mu}_k$ and $\mat{\Sigma}_k$ are the unknowns of $Q$, jointly maximized: the optimum uses the new mean (the old one would not maximize $Q$).`] },
+  { prompt: String.raw`How do the weights follow with constraint $\sum_k\pi_k = 1$?`, options: [String.raw`Using Lagrangian $\sum_k N_k\log\pi_k + \lambda(\sum_k\pi_k - 1)$: $N_k/\pi_k + \lambda = 0$, so $\pi_k = -N_k/\lambda$; since $\sum_k N_k = n$, we get $\lambda = -n$ and $\pi_k = N_k/n$.`, String.raw`$\pi_k = 1/K$, because the constraint forces equal weights.`, String.raw`$\pi_k = N_k$, because the derivative of $N_k\log\pi_k$ is $N_k$.`], answer: 0, optionNotes: [String.raw`Correct: $\sum_k N_k = \sum_i\sum_k r_{ik} = n$ fixes the multiplier, giving each component's effective fraction of points.`, String.raw`The constraint only requires a sum of 1: with objective $\sum_k N_k\log\pi_k$, components with more mass $N_k$ receive more weight.`, String.raw`The derivative of $N_k\log\pi_k$ with respect to $\pi_k$ is $N_k/\pi_k$, not $N_k$; and $\sum_k N_k = n \neq 1$, so these weights would not sum to 1.`] }
+]} conclusion="Each subproblem is concave in the Gaussian's natural parameters (precision $\boldsymbol\Sigma_k^{-1}$ and $\boldsymbol\Sigma_k^{-1}\boldsymbol\mu_k$) and in $\boldsymbol\pi$ over the simplex, so the stationary point is the M-step's global maximum. These are exactly the first-order theorem's equations with fixed $r_{ik}$." />
+
+<ProofExercise id="limite-kmeans" title="From EM to Lloyd" difficulty={3} statement="Consider a mixture with $\boldsymbol\Sigma_k = \varepsilon\mathbf I$ for all components, weights $\pi_k > 0$ and distinct means. Prove that as $\varepsilon \to 0$, responsibilities of a point with a unique nearest center tend to a hard assignment and the M-step tends to Lloyd's." setup="Write $r_{ik}$ as a softmax and identify factors that cancel between components. Then compare the M-step with hard assignments." steps={[
+  { prompt: String.raw`How is $r_{ik}$ written when $\mat{\Sigma}_k = \varepsilon\mat{I}$ for all components?`, options: [String.raw`$r_{ik} \propto \pi_k\exp\!\big(-\norm{\vb{x}_i - \vb{\mu}_k}^2/(2\varepsilon)\big)$: factor $(2\pi\varepsilon)^{-d/2}$ is common to all components and cancels upon normalization.`, String.raw`$r_{ik} \propto \pi_k\,\varepsilon^{-d/2}\exp(\cdots)$, and $\varepsilon^{-d/2}$ dominates as $\varepsilon \to 0$.`, String.raw`$r_{ik} \propto \exp\!\big(-\norm{\vb{x}_i - \vb{\mu}_k}^2/(2\varepsilon)\big)$, without weights, because weights are negligible as $\varepsilon \to 0$.`], answer: 0, optionNotes: [String.raw`Correct. This is the *shared* covariance assumption: with different $\sigma_k$, factor $\sigma_k^{-d}$ would not cancel.`, String.raw`The factor $\varepsilon^{-d/2}$ appears equally in every component and cancels on normalization: it favors none.`, String.raw`Weights remain in the formula; they are negligible only *relative to the terms with $1/\varepsilon$*, which must be proved, not assumed.`] },
+  { prompt: String.raw`Let $k$ be the unique nearest center to $\vb{x}$ and $g = D_j - D_k > 0$ with $D_j = \norm{\vb{x} - \vb{\mu}_j}^2$. What happens to $r_j/r_k$?`, options: [String.raw`$r_j/r_k = (\pi_j/\pi_k)e^{-g/(2\varepsilon)} \to 0$, so $r_j \to 0$ for all $j \neq k$ and $r_k \to 1$ by normalization.`, String.raw`$r_j/r_k \to \pi_j/\pi_k$, because the exponents, large in absolute value, cancel each other.`, String.raw`$r_j/r_k \to 1$ for all $j$: responsibilities become uniform.`], answer: 0, optionNotes: [String.raw`Correct, with an exponential tail: the assignment hardens at rate $e^{-g/(2\varepsilon)}$.`, String.raw`The exponents do not cancel: $g > 0$ gives a strictly negative difference growing without bound in magnitude.`, String.raw`That happens as $\varepsilon \to \infty$ (very wide components), not as $\varepsilon \to 0$.`] },
+  { prompt: String.raw`With $r_{ik} = \ind[k = \text{nearest center to } \vb{x}_i]$, what does the M-step give?`, options: [String.raw`$\vb{\mu}_k$ is the mean of points in the Voronoi cell of $k$ and $\pi_k = N_k/n$: Lloyd's update; $\pi_k$ does not affect assignments in the limit, because $\log\pi_k = \bigO(1)$ versus $\bigO(1/\varepsilon)$.`, String.raw`$\vb{\mu}_k$ does not change, because hard assignments leave nothing to weight.`, String.raw`$\vb{\mu}_k$ is the mean of *all* observations, because $\varepsilon \to 0$ removes dependence on assignments.`], answer: 0, optionNotes: [String.raw`Correct: this is Lloyd's update step, and $\pi_k$ only decide ties in the limit.`, String.raw`With hard assignments the weighted sum is over the group's points, and the mean moves to the group's centroid.`, String.raw`Dependence on assignments does not disappear: the limiting $r_{ik}$ *are* the Voronoi assignments.`] },
+  { prompt: String.raw`When is convergence of the iterations valid and what fails otherwise?`, options: [String.raw`While no observation is equidistant from its two nearest centers in any iteration (the M-step is continuous in responsibilities, and finitely many steps converge). A tie gives $r = (1/2, 1/2)$ in the limit, which is not a hard assignment and depends on the weights.`, String.raw`Always, even with ties: ties have probability zero and the limit is the same.`, String.raw`Only if $K = 2$, because with three components responsibilities do not harden.`], answer: 0, optionNotes: [String.raw`Correct. The bound $e^{-g/(2\varepsilon)}$ says points with small $g$ (near the boundary) take time to harden, as seen in the interactive.`, String.raw`Ties are a measure-zero set for “generic” data, but data are fixed and an iteration can create a tie (an equidistant point); then the limit is not Lloyd's.`, String.raw`The argument does not use $K$: it holds for any number of components, with the same exponential tail.`] }
+]} conclusion="With shared $\Sigma_k = \varepsilon I$, EM converges to Lloyd as $\varepsilon \to 0$ at each iteration without ties, and with finite $\varepsilon$ is a soft version of Lloyd. With a different $\varepsilon$ per component, distances are rescaled per component and the limit is no longer Lloyd: boundaries are no longer bisectors." />
+
+<NumericExercise id="responsabilidad-ejemplo" title="A responsibility by hand" difficulty={1} question="A two-component mixture has $\pi = (0.5, 0.5)$ and components $\mathcal N(0, 1)$ and $\mathcal N(3, 1)$. What is the first component's responsibility for $x = 1$?" answer={0.8176} rtol={0.002} hints={[String.raw`With equal weights, $r_1 = \varphi(1 - 0)/(\varphi(1 - 0) + \varphi(1 - 3))$ and the factor $1/\sqrt{2\pi}$ cancels.`, String.raw`With equal variance, $r_1$ is a sigmoid of $\log(r_1/r_2)$, which is linear in $x$.`]} solution="$r_1 = e^{-1/2}/(e^{-1/2} + e^{-2}) = 0.6065/(0.6065 + 0.1353) = 0.8176$. Using the theorem's formula, $w = (0 - 3)/1 = -3$, $b = 0 - \tfrac12(0 + 3)(-3) = 4.5$ and $r_1 = \sigma(-3 \cdot 1 + 4.5) = \sigma(1.5) = 0.8176$." commonMistakes={{ "0.5": "You ignored distance: point $x = 1$ is closer to the first mean than the second.", "0.6065": "This is only the numerator $e^{-1/2}$: normalize by the sum of both components.", "0.9526": String.raw`You forgot $1/2$ in the exponent: $(x - \mu_2)^2 - (x - \mu_1)^2 = 3$ gives $\sigma(3)$, but the log-likelihood ratio is half that difference, $1.5$.`, "0.1824": "This is the *second* component's responsibility." }} />
+
+<NumericExercise id="pico-singular" title="Height of a collapsed component" difficulty={2} question="In $d = 2$, a component of weight $\pi_1 = 0.2$ has its mean at observation $\mathbf x_1$ and covariance $10^{-6}\mathbf I$. What is its contribution $\pi_1\,\mathcal N(\mathbf x_1; \mathbf x_1, 10^{-6}\mathbf I)$ to density at $\mathbf x_1$?" answer={31831} rtol={0.002} hints={[String.raw`A Gaussian's density at its own mean is $(2\pi)^{-d/2}\det(\mat{\Sigma})^{-1/2}$.`, String.raw`With $\mat{\Sigma} = \varepsilon\mat{I}$ and $d = 2$, $\det\mat{\Sigma} = \varepsilon^2$ and $\det^{-1/2} = 1/\varepsilon$.`]} solution="With $\mathbf\Sigma = \varepsilon\mathbf I$, $\mathcal N(\mathbf x_1; \mathbf x_1, \varepsilon\mathbf I) = (2\pi\varepsilon)^{-d/2} = (2\pi\cdot 10^{-6})^{-1}$ for $d = 2$, or $1.5915 \cdot 10^5$. Multiplying by $0.2$ gives $31831$. Every time you divide $\varepsilon$ by $10$, the contribution is multiplied by $10$ in $d = 2$ (by $10^{d/2}$ in general): this drives collapse." commonMistakes={{ "159155": String.raw`You forgot weight $\pi_1 = 0.2$.`, "79.79": String.raw`You used the $d = 1$ formula, $(2\pi\varepsilon)^{-1/2}$: with $d = 2$ the exponent is $d/2 = 1$.`, "31.83": String.raw`You treated standard deviation $10^{-3}$ as variance $\varepsilon$.` }} />
+
+<NumericExercise id="parametros-ligada" title="Parameters of a tied-covariance mixture" difficulty={1} question="How many free parameters does a mixture of $K = 4$ components in $d = 8$ have with tied covariance (one shared symmetric matrix $\mathbf\Sigma$)?" answer={71} hints={["Weights: $K - 1$, because they sum to 1.", "The shared symmetric covariance has $d(d+1)/2$ free entries."]} solution="Weights: $K - 1 = 3$. Means: $Kd = 32$. Shared covariance: $d(d+1)/2 = 36$. Total: $3 + 32 + 36 = 71$. With full covariance per component it would be $3 + 32 + 4 \cdot 36 = 179$." commonMistakes={{ "72": "You counted $K$ weights instead of $K - 1$: they sum to 1, so one is determined by the others.", "179": "That is full covariance (a different matrix per component), not tied.", "67": "That is diagonal covariance ($Kd = 32$ variances), not tied." }} />
+
+<NumericExercise id="bic-contra-aic" title="BIC and AIC need not agree" difficulty={2} question="With $n = 500$ observations in $d = 2$, model A is a $K = 2$ mixture with full covariance and $\hat\ell_A = -1520.0$, and model B is a $K = 3$ mixture with diagonal covariance and $\hat\ell_B = -1512.0$. What is $\mathrm{BIC}_B - \mathrm{BIC}_A$? (Positive means BIC prefers A.)" answer={2.644} rtol={0.01} hints={["Count each model's weights, means and covariances: diagonal has $d$ variances per component; full has $d(d+1)/2$.", String.raw`Only differences matter: $\Delta\mathrm{BIC} = -2\,\Delta\hat\ell + \Delta p\,\ln n$, with $\ln 500 = 6.2146$.`]} solution="$p_A = (K - 1) + Kd + Kd(d+1)/2 = 1 + 4 + 6 = 11$ and $p_B = 2 + 6 + 6 = 14$. $\mathrm{BIC}_A = 3040 + 11\ln 500 = 3108.36$ and $\mathrm{BIC}_B = 3024 + 14\ln 500 = 3111.00$, with difference $3\ln 500 - 16 = 2.644$: BIC prefers A. In contrast, $\mathrm{AIC}_A = 3062$ and $\mathrm{AIC}_B = 3052$, and AIC prefers B: B improves log-likelihood by 8 units, which AIC values ($2 \cdot 8 = 16$ gain versus $2 \cdot 3 = 6$ penalty), but BIC does not ($3 \ln 500 = 18.6$ penalty)." commonMistakes={{ "-10": String.raw`This is the AIC difference ($\mathrm{AIC}_B - \mathrm{AIC}_A$), not BIC's.`, "18.64": String.raw`This is only penalty $3\ln 500$: subtract the $2 \cdot 8 = 16$ likelihood improvement.`, "-16": String.raw`This is only the likelihood term $-2(\hat\ell_B - \hat\ell_A)$: add the penalty for 3 extra parameters.` }} />
+
+<CodeExercise id="e-step-estable" title="The stable E-step" difficulty={3} prompt="Implement `e_step(X, pis, mus, chols)`: `X` has shape `(n, d)`, `pis` has `K` weights, `mus` is a list of `K` means and `chols` is a list of `K` lower Cholesky factors $\mathbf L_k$ with $\boldsymbol\Sigma_k = \mathbf L_k\mathbf L_k^{\mathsf T}$. Return `(log_resp, ll)`: log-responsibilities `(n, K)` and **total** log-likelihood $\sum_i\log\sum_k\pi_k\mathcal N(\mathbf x_i; \boldsymbol\mu_k, \boldsymbol\Sigma_k)$. Avoid overflow and NaN in high dimensions, and do not invert any matrix." starter={`import numpy as np
+from scipy.linalg import solve_triangular
+from scipy.special import logsumexp
+
+def e_step(X, pis, mus, chols):
+    """Devuelve (log_resp de forma (n, K), log-verosimilitud total)."""
+    X = np.asarray(X, dtype=float)
+    n, d = X.shape
+    K = len(pis)
+    # tu código: log de pi_k N(x_i | mu_k, L_k L_k^T) con solve_triangular, y normaliza con logsumexp
+    return np.zeros((n, K)), 0.0`} tests={`import numpy as np
+from scipy.stats import multivariate_normal as mvn
+
+def _modelo(d, K, seed):
+    rng = np.random.default_rng(seed)
+    pis = rng.dirichlet(np.ones(K) * 3)
+    mus = [rng.normal(size=d) for _ in range(K)]
+    chols = []
+    for _ in range(K):
+        A = rng.normal(size=(d, d)) * 0.3
+        chols.append(np.linalg.cholesky(A @ A.T + np.eye(d)))
+    return pis, mus, chols
+
+def _referencia(X, pis, mus, chols):
+    lp = np.column_stack([np.log(p) + mvn(m, L @ L.T).logpdf(X).reshape(len(X)) for p, m, L in zip(pis, mus, chols)])
+    m = lp.max(1, keepdims=True)
+    lse = m[:, 0] + np.log(np.exp(lp - m).sum(1))
+    return lp - lse[:, None], lse.sum()
+
+def test_forma_y_normalizacion():
+    "log_resp tiene forma (n, K) y exp(log_resp) suma 1 por fila"
+    pis, mus, chols = _modelo(3, 4, 0)
+    X = np.random.default_rng(1).normal(size=(25, 3))
+    lr, ll = e_step(X, pis, mus, chols)
+    lr = np.asarray(lr)
+    assert lr.shape == (25, 4), f"forma {lr.shape}"
+    assert np.allclose(np.exp(lr).sum(1), 1.0), "las responsabilidades deben sumar 1"
+
+def test_coincide_con_scipy():
+    "Coincide con la referencia calculada con multivariate_normal.logpdf, incluida la log-verosimilitud total"
+    pis, mus, chols = _modelo(4, 3, 2)
+    X = np.random.default_rng(3).normal(size=(40, 4)) * 2
+    lr, ll = e_step(X, pis, mus, chols)
+    lr0, ll0 = _referencia(X, pis, mus, chols)
+    assert np.allclose(lr, lr0, atol=1e-8), "log-responsabilidades distintas de la referencia"
+    assert abs(float(ll) - ll0) < 1e-6, f"ll = {ll}, esperado {ll0} (¿es la suma, no la media?)"
+
+def test_pesos_desiguales():
+    "Los pesos pi_k entran en las responsabilidades"
+    pis = np.array([0.9, 0.1]); mus = [np.zeros(2), np.zeros(2)]; chols = [np.eye(2), np.eye(2)]
+    X = np.array([[0.3, -0.2], [1.0, 1.0]])
+    lr, ll = e_step(X, pis, mus, chols)
+    assert np.allclose(np.exp(lr), [[0.9, 0.1], [0.9, 0.1]]), "con componentes idénticas, r_ik = pi_k"
+
+def test_dimension_alta_sin_desbordar():
+    "En d = 600 las densidades en espacio lineal valen 0: el resultado debe seguir siendo finito"
+    d = 600
+    rng = np.random.default_rng(4)
+    mus = [rng.normal(0, 0.3, size=d) for _ in range(3)]
+    chols = [np.eye(d)] * 3
+    X = rng.normal(size=(6, d)) + mus[1]
+    lr, ll = e_step(X, np.ones(3) / 3, mus, chols)
+    lr = np.asarray(lr)
+    assert np.isfinite(lr).all() and np.isfinite(ll), "NaN o infinito en dimensión alta"
+    assert np.allclose(np.exp(lr).sum(1), 1.0)
+    lr0, ll0 = _referencia(X, np.ones(3) / 3, mus, chols)
+    assert np.allclose(lr, lr0, atol=1e-6), "no coincide con la referencia en dimensión alta"
+`} solution={`import numpy as np
+from scipy.linalg import solve_triangular
+from scipy.special import logsumexp
+
+def e_step(X, pis, mus, chols):
+    X = np.asarray(X, dtype=float)
+    n, d = X.shape
+    cols = []
+    for pi_k, mu_k, L in zip(pis, mus, chols):
+        z = solve_triangular(L, (X - mu_k).T, lower=True)          # L^{-1} (x - mu), sin invertir
+        logdens = -0.5 * (d * np.log(2 * np.pi) + (z ** 2).sum(0)) - np.log(np.diag(L)).sum()
+        cols.append(np.log(pi_k) + logdens)
+    lp = np.column_stack(cols)
+    lse = logsumexp(lp, axis=1)
+    return lp - lse[:, None], lse.sum()`} hints={[String.raw`The exponent of $\mathcal N(\mathbf x;\boldsymbol\mu,\mathbf L\mathbf L^{\mathsf T})$ is $-\tfrac12\|\mathbf L^{-1}(\mathbf x - \boldsymbol\mu)\|^2$: solve a triangular system with solve_triangular(L, (X - mu).T, lower=True).`, String.raw`$\log\det\boldsymbol\Sigma = 2\sum_j\log L_{jj}$, so the normalization term is $-\sum_j\log L_{jj}$ (half power).`, String.raw`Add $\log\pi_k$ to each column and normalize row by row with logsumexp(lp, axis=1); log-likelihood is the **sum** of these normalizers.`]} />
+
+<Quiz id="ll-entrenamiento-y-k" title="Why training likelihood cannot select K" difficulty={2} question="Why can't you use training log-likelihood to select the number of components $K$?" options={["Because EM only finds local optima: the value for each $K$ depends on initialization and comparison across values of $K$ is noise.", String.raw`Because families are nested: any mixture of $K$ components is also one of $K + 1$ (repeat a component while splitting its weight), so maximum training $\ell$ does not decrease as $K$ grows and you would always select the largest.`, "Because models with different $K$ are not nested and their likelihoods cannot be compared.", "Because with large $K$ training likelihood falls through overfitting, and you would select too small a $K$."]} answer={1} optionNotes={["Local optima add noise (addressed with multiple restarts), but are not the reason: even finding the best local maximum for each $K$, the curve would still rise with $K$.", String.raw`Correct: the $K + 1$ component family contains the $K$ family, so $\max\ell$ cannot decrease, and singularity worsens it because collapse gives $\ell \to +\infty$. That is why we penalize (BIC, AIC) or measure on held-out data.`, "They are nested, and that is exactly the problem: the larger model can imitate the smaller one exactly, so it never loses on the data used to fit it.", "Overfitting makes *validation* likelihood decrease; training likelihood rises with complexity because the model fits those same observations ever more closely."]} explanation="Two remedies are to penalize the number of parameters (BIC, AIC) or measure likelihood on data the model has not seen (validation or cross-validation)." />
+
+<Quiz id="dos-cortes-misma-media" title="The boundary with the same mean" difficulty={2} question="Two 1D components have equal weights, the same mean $\mu$ and standard deviations $\sigma_1 < \sigma_2$. How many points satisfy $r_1(x) = 1/2$?" options={["None: with the same mean there is no boundary.", String.raw`One, at $x = \mu$, by symmetry.`, String.raw`Two, symmetric about $\mu$: the narrow component wins at the center and the wide one in both tails.`, "Infinitely many: the log-likelihood ratio is constant."]} answer={2} optionNotes={[String.raw`There is a boundary: the log-likelihood ratio is $\log(\sigma_2/\sigma_1) > 0$ at $x = \mu$ and tends to $-\infty$ far from $\mu$, so it changes sign.`, String.raw`At $x = \mu$ the narrow component wins ($r_1 > 1/2$), so there is no tie there: $\log\frac{r_1}{r_2}(\mu) = \log(\sigma_2/\sigma_1) > 0$.`, String.raw`Correct: $L(x) = \log\frac{\sigma_2}{\sigma_1} - (x - \mu)^2\big(\frac{1}{2\sigma_1^2} - \frac{1}{2\sigma_2^2}\big)$ vanishes at $(x - \mu)^2 = \log(\sigma_2/\sigma_1)/(\cdots)$, two symmetric roots.`, String.raw`$L$ depends on $x$ through the quadratic term, whose coefficient is nonzero because $\sigma_1 \neq \sigma_2$.`]} explanation="This is the clearest case where a mixture's decision boundary is not a threshold: the wide component wins in both tails." />
+
+<Quiz id="componente-no-es-cluster" title="Six components for two moons" difficulty={2} question="You fit Gaussian mixtures to two interlocking moons and minimum BIC occurs at $K = 6$ with full covariance. Which interpretation is correct?" options={["There are six groups in the data.", "BIC is miscalculated: it should give $K = 2$.", "Each moon is not Gaussian and is approximated by several components; the six components form a good density model, but obtaining two clusters requires merging components or another method (spectral, density-based).", "Increase `reg_covar`, because extra components arise from insufficient regularization."]} answer={2} optionNotes={["BIC counts mixture components, and a mixture may need several to approximate a non-Gaussian group. It does not count clusters.", "BIC is correct: it selects the best *density* model among candidates, and two curves need several Gaussian components per curve.", "Correct: this is the lesson's warning. Baudry et al. propose merging overlapping components by an entropy criterion.", "`reg_covar` prevents singularities; it does not change the fact that a curved moon needs several ellipses for coverage."]} explanation="Number of components is not number of clusters: fit the mixture as a density estimator, then decide how to group components." />
+
+## Summary
+
+<KeyIdea>A Gaussian mixture explains data as generated by one of $K$ randomly selected Gaussians. EM fits it by alternating two steps: responsibilities (the component posterior, a softmax of scores) and re-estimating weights, means and covariances as weighted Gaussian MLEs. Likelihood is unbounded (a component collapsing on one observation sends it upward), invariant to label permutations and has local optima: log-space, Cholesky, a variance floor, good initialization and multiple restarts are needed. And k-means is the $\sigma \to 0$ limit of the shared spherical covariance GMM.</KeyIdea>
+
+- Model: $z \sim \mathrm{Cat}(\vb{\pi})$, $\vb{x} \given z = k \sim \Normal(\vb{\mu}_k, \mat{\Sigma}_k)$, $p(\vb{x}) = \sum_k\pi_k\Normal(\vb{x}; \vb{\mu}_k, \mat{\Sigma}_k)$; free parameters are $(K - 1) + Kd + $ covariance parameters (full: $K\,d(d+1)/2$; tied: $d(d+1)/2$; diagonal: $Kd$; spherical: $K$).
+- Responsibilities: $r_{ik} = \softmax_k\big(\log\pi_k - \tfrac12\log\det\mat{\Sigma}_k - \tfrac12\Delta_k^2\big)$; with equal covariances the posterior is a sigmoid (logistic regression); with distinct covariances the boundary is a quadric with two crossings in 1D.
+- Stationarity: $\partial\ell/\partial\theta_k = \sum_i r_{ik}\,\partial_{\theta_k}\log(\pi_k\Normal_k)$, yielding $\mu_k = \frac1{N_k}\sum_i r_{ik}x_i$, $\mat{\Sigma}_k = \mat{S}_k/N_k$ and $\pi_k = N_k/n$; EM iterates these equations and cannot decrease $\ell$ (lesson 9).
+- Implementation: log-sum-exp and Cholesky; in $d = 600$, linear-space densities are 0 and responsibilities `nan`. With the same initial conditions the from-scratch implementation matches scikit-learn to $10^{-16}$.
+- Pathologies: $\ell$ is unbounded (collapse onto a point, with $\ell$ rising $\tfrac d2\log 10$ for each decade the variance falls); a variance floor (`reg_covar`) bounds it and a covariance prior also eliminates the boundary supremum, both at the cost of choosing a scale. The solution is unique up to $K!$ permutations; local optima and slow convergence under overlap require k-means initialization and multiple restarts.
+- Selection: training likelihood is unsuitable; BIC ($p\ln n$) and AIC ($2p$) penalize, and validation likelihood measures directly. Components are not clusters: two moons need six.
+- k-means is the $\sigma \to 0$ limit of EM with shared $\mat{\Sigma}_k = \sigma^2\mat{I}$, with exponential tail $e^{-g/(2\sigma^2)}$; the mixture is also a density estimator (KDE is a mixture with $K = n$), a generator, and, with one mixture per class, a generative classifier generalizing LDA and QDA.
+

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, Callout, Legend, RichText } from '@/widgets/kit';
 import { clamp, log2, logit2, num, oddsText, pctAuto, r2, sigmoid2, svgHalo, svgText, useNarrow, useWidth } from './lib';
@@ -78,7 +80,10 @@ const DOM = 12;
 const C_NAIVE = 'var(--viz-7)';
 const C_TRUE = 'var(--viz-3)';
 
-export default function LogOddsAccumulator() {
+export default function LogOddsAccumulator({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const detectorName = (key: string) => ({regla:'Static rule',taint:'Flow analysis',patron:'Known pattern',modelo:'Model score'} as Record<string,string>)[key];
+  const detectorShort = (key: string) => ({regla:'Rule',taint:'Flow',patron:'Pattern',modelo:'Model'} as Record<string,string>)[key];
   const [lp, setLp] = useState(-2);
   const [rho, setRho] = useState(0.8);
   const [st, setSt] = useState<State>(PRESETS.redundant);
@@ -91,21 +96,21 @@ export default function LogOddsAccumulator() {
 
   const { naive, truth } = useMemo(() => {
     const mk = (kind: 'naive' | 'true') => {
-      const rows: Row[] = [{ label: 'A priori', from: 0, to: priorBits, kind: 'prior', value: priorBits }];
+      const rows: Row[] = [{ label: en?'Prior':'A priori', from: 0, to: priorBits, kind: 'prior', value: priorBits }];
       let cum = priorBits;
       DETS.forEach((d, i) => {
         const s = st.status[i];
         if (s === 'off') return;
         const m = st.copies[i];
         const v = kind === 'naive' ? m * llr1(d, s) : llrGroup(d, s, m, rho);
-        rows.push({ label: `${d.short} ×${m} · ${s === 'alert' ? 'alerta' : 'silencio'}`, from: cum, to: cum + v, kind: 'step', value: v });
+        rows.push({ label: `${en?detectorShort(d.key):d.short} ×${m} · ${s === 'alert' ? (en?'alert':'alerta') : (en?'silent':'silencio')}`, from: cum, to: cum + v, kind: 'step', value: v });
         cum += v;
       });
       rows.push({ label: 'Posterior', from: 0, to: cum, kind: 'total', value: cum });
       return rows;
     };
     return { naive: mk('naive'), truth: mk('true') };
-  }, [priorBits, st, rho]);
+  }, [priorBits, st, rho, en]);
 
   const totN = naive[naive.length - 1].to;
   const totT = truth[truth.length - 1].to;
@@ -194,9 +199,9 @@ export default function LogOddsAccumulator() {
 
   const detCell = (d: Det, i: number) => (
     <div key={d.key} style={{ minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.3rem' }}>
-      <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink)' }}>{d.name}</div>
+      <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink)' }}>{en?detectorName(d.key):d.name}</div>
       <div style={{ font: '0.72rem var(--font-sans)', color: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' }}>
-        {`LR alerta ${num(d.se / d.fpr, 1)} · silencio ${num((1 - d.se) / (1 - d.fpr), 2)}`}
+        {`LR ${en?'alert':'alerta'} ${num(d.se / d.fpr, 1)} · ${en?'silent':'silencio'} ${num((1 - d.se) / (1 - d.fpr), 2)}`}
       </div>
       {/* el contenedor evita que la regla `span 2` del kit para Segmented cree una columna implícita en esta celda */}
       <div style={{ minWidth: 0 }}>
@@ -204,18 +209,18 @@ export default function LogOddsAccumulator() {
           value={st.status[i]}
           onChange={(v) => setStatus(i, v as Status)}
           options={[
-            { value: 'off', label: 'sin usar' },
-            { value: 'alert', label: 'alerta' },
-            { value: 'quiet', label: 'silencio' },
+            { value: 'off', label: en?'unused':'sin usar' },
+            { value: 'alert', label: en?'alert':'alerta' },
+            { value: 'quiet', label: en?'silent':'silencio' },
           ]}
         />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', opacity: st.status[i] === 'off' ? 0.45 : 1 }}>
-        <Button onClick={() => setCopies(i, -1)} disabled={st.status[i] === 'off' || st.copies[i] <= 1} title="Una réplica menos">
+        <Button onClick={() => setCopies(i, -1)} disabled={st.status[i] === 'off' || st.copies[i] <= 1} title={en?'One fewer copy':'Una réplica menos'}>
           −
         </Button>
-        <span style={{ font: '600 0.82rem var(--font-sans)', minWidth: '5.5rem', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{`${st.copies[i]} ${st.copies[i] === 1 ? 'copia' : 'copias'}`}</span>
-        <Button onClick={() => setCopies(i, 1)} disabled={st.status[i] === 'off' || st.copies[i] >= 4} title="Una réplica más">
+        <span style={{ font: '600 0.82rem var(--font-sans)', minWidth: '5.5rem', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{`${st.copies[i]} ${st.copies[i] === 1 ? (en?'copy':'copia') : (en?'copies':'copias')}`}</span>
+        <Button onClick={() => setCopies(i, 1)} disabled={st.status[i] === 'off' || st.copies[i] >= 4} title={en?'One more copy':'Una réplica más'}>
           +
         </Button>
       </div>
@@ -224,13 +229,13 @@ export default function LogOddsAccumulator() {
 
   const status =
     active === 0
-      ? { tone: 'info' as const, text: 'Activa algún detector: elige si salta o calla.' }
+      ? { tone: 'info' as const, text: en?'Enable a detector: choose alert or silence.':'Activa algún detector: elige si salta o calla.' }
       : excess > 1.5
-        ? { tone: 'warn' as const, text: `El modelo ingenuo suma ${num(excess, 1)} bits de más: cuenta varias veces la misma evidencia y pasa de ${pctAuto(pT)} a ${pctAuto(pN)}. Las copias no son independientes dado el estado real, así que su verosimilitud conjunta no es un producto.` }
-        : { tone: 'good' as const, text: 'Con señales (casi) independientes dado el estado real, la suma de log-cocientes de verosimilitud es exacta: los dos modelos coinciden.' };
+        ? { tone: 'warn' as const, text: en?`The naive model adds ${num(excess, 1)} extra bits: it counts the same evidence repeatedly and moves from ${pctAuto(pT)} to ${pctAuto(pN)}. Copies are not independent given true state, so joint likelihood is not a product.`:`El modelo ingenuo suma ${num(excess, 1)} bits de más: cuenta varias veces la misma evidencia y pasa de ${pctAuto(pT)} a ${pctAuto(pN)}. Las copias no son independientes dado el estado real, así que su verosimilitud conjunta no es un producto.` }
+        : { tone: 'good' as const, text: en?'With signals (nearly) independent given true state, summing log-likelihood ratios is exact: both models match.':'Con señales (casi) independientes dado el estado real, la suma de log-cocientes de verosimilitud es exacta: los dos modelos coinciden.' };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setLp(-2);
@@ -238,23 +243,23 @@ export default function LogOddsAccumulator() {
         setSt(PRESETS.redundant);
         setPreset('redundant');
       }}
-      hint="Cada barra suma sus bits a los log-odds. Sube las copias de una regla: el modelo ingenuo las cuenta todas, el correcto no. Con $\rho = 0$ las copias son independientes y vuelven a sumar."
+      hint={en?'Each bar adds its bits to log odds. Increase copies of a rule: the naive model counts all; the correct one does not. At $\\rho = 0$ copies are independent and add again.':'Cada barra suma sus bits a los log-odds. Sube las copias de una regla: el modelo ingenuo las cuenta todas, el correcto no. Con $\\rho = 0$ las copias son independientes y vuelven a sumar.'}
       controls={
         <>
-          <Slider label="Prevalencia a priori $\Pr(V)$" value={lp} min={-3} max={Math.log10(0.5)} step={0.01} onChange={setLp} format={(v) => pctAuto(10 ** v)} color="var(--ink-3)" />
-          <Slider label="Correlación entre copias $\rho$" value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en?'Prior prevalence $\\Pr(V)$':'Prevalencia a priori $\\Pr(V)$'} value={lp} min={-3} max={Math.log10(0.5)} step={0.01} onChange={setLp} format={(v) => pctAuto(10 ** v)} color="var(--ink-3)" />
+          <Slider label={en?'Correlation between copies $\\rho$':'Correlación entre copias $\\rho$'} value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
           <div style={{ display: 'grid', gap: '0.3rem', alignContent: 'start' }}>
             <Segmented
-              label="Escenario"
+              label={en?'Scenario':'Escenario'}
               value={preset}
               onChange={(v) => {
                 setPreset(v);
                 setSt(PRESETS[v]);
               }}
               options={[
-                { value: 'redundant', label: 'Redundante' },
-                { value: 'diverse', label: 'Diverso' },
-                { value: 'mixed', label: 'Mixto' },
+                { value: 'redundant', label: en?'Redundant':'Redundante' },
+                { value: 'diverse', label: en?'Diverse':'Diverso' },
+                { value: 'mixed', label: en?'Mixed':'Mixto' },
               ]}
             />
           </div>
@@ -263,12 +268,12 @@ export default function LogOddsAccumulator() {
       }
       readouts={
         <>
-          <Readout label="Log-odds a priori" value={`${fmtBits(priorBits)} bits (${oddsText(prior)})`} />
-          <Readout label="Evidencia sumada: ingenuo" value={`${fmtBits(totN - priorBits)} bits`} color={C_NAIVE} />
-          <Readout label="Evidencia sumada: correcto" value={`${fmtBits(totT - priorBits)} bits`} color={C_TRUE} />
-          <Readout label="Posterior ingenuo" value={pctAuto(pN)} />
-          <Readout label="Posterior correcto" value={pctAuto(pT)} emphasis />
-          <Readout label="Bits de más (sobreconfianza)" value={`${fmtBits(excess, false)} bits`} />
+          <Readout label={en?'Prior log odds':'Log-odds a priori'} value={`${fmtBits(priorBits)} bits (${oddsText(prior)})`} />
+          <Readout label={en?'Evidence added: naive':'Evidencia sumada: ingenuo'} value={`${fmtBits(totN - priorBits)} bits`} color={C_NAIVE} />
+          <Readout label={en?'Evidence added: correct':'Evidencia sumada: correcto'} value={`${fmtBits(totT - priorBits)} bits`} color={C_TRUE} />
+          <Readout label={en?'Naive posterior':'Posterior ingenuo'} value={pctAuto(pN)} />
+          <Readout label={en?'Correct posterior':'Posterior correcto'} value={pctAuto(pT)} emphasis />
+          <Readout label={en?'Excess bits (overconfidence)':'Bits de más (sobreconfianza)'} value={`${fmtBits(excess, false)} bits`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -276,13 +281,13 @@ export default function LogOddsAccumulator() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width="100%" viewBox={`0 0 ${r2(W)} ${r2(H)}`} role="img" aria-label="Dos cascadas de log-odds: el modelo ingenuo, que suma todas las copias, y el correcto" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width="100%" viewBox={`0 0 ${r2(W)} ${r2(H)}`} role="img" aria-label={en?'Two log-odds waterfalls: the naive model adding every copy and the correct model':'Dos cascadas de log-odds: el modelo ingenuo, que suma todas las copias, y el correcto'} style={{ display: 'block', maxWidth: '100%' }}>
           {/* rejilla en las probabilidades de referencia */}
           {PROB_TICKS.map(([p]) => (
             <line key={p} x1={r2(X(logit2(p)))} x2={r2(X(logit2(p)))} y1={0} y2={r2(axisY)} stroke={p === 0.5 ? 'var(--viz-axis)' : 'var(--viz-grid)'} strokeWidth={p === 0.5 ? 1.5 : 1} />
           ))}
-          {panel(naive, yN, 'Ingenuo: suma todas las copias', C_NAIVE)}
-          {panel(truth, yT, 'Correcto: verosimilitud conjunta', C_TRUE)}
+          {panel(naive, yN, en?'Naive: adds every copy':'Ingenuo: suma todas las copias', C_NAIVE)}
+          {panel(truth, yT, en?'Correct: joint likelihood':'Correcto: verosimilitud conjunta', C_TRUE)}
           {/* eje */}
           <line x1={LW} x2={r2(LW + BW)} y1={r2(axisY)} y2={r2(axisY)} stroke="var(--viz-axis)" />
           {PROB_TICKS.filter(([p]) => !narrow || (p > 0.005 && p < 0.995)).map(([p, lab]) => (
@@ -299,17 +304,17 @@ export default function LogOddsAccumulator() {
             </text>
           ))}
           <text x={r2(LW + BW)} y={r2(axisY + 44)} textAnchor="end" style={{ ...svgText, fill: 'var(--ink-3)', fontSize: 10.5 }}>
-            {narrow ? 'bits de log-odds (abajo) y probabilidad (arriba)' : 'log-odds en bits (fila inferior) y la probabilidad que le corresponde (fila superior)'}
+            {narrow ? (en?'log-odds bits (below) and probability (above)':'bits de log-odds (abajo) y probabilidad (arriba)') : (en?'log odds in bits (bottom) and corresponding probability (top)':'log-odds en bits (fila inferior) y la probabilidad que le corresponde (fila superior)')}
           </text>
         </svg>
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: 'evidencia a favor de una vulnerabilidad real', color: 'var(--div-pos)', kind: 'area' },
-              { label: 'evidencia a favor de un hallazgo inocuo', color: 'var(--div-neg)', kind: 'area' },
-              { label: 'a priori', color: 'var(--ink-3)', kind: 'area' },
-              { label: 'posterior ingenuo', color: C_NAIVE, kind: 'area' },
-              { label: 'posterior correcto', color: C_TRUE, kind: 'area' },
+              { label: en?'evidence favoring a real vulnerability':'evidencia a favor de una vulnerabilidad real', color: 'var(--div-pos)', kind: 'area' },
+              { label: en?'evidence favoring a harmless finding':'evidencia a favor de un hallazgo inocuo', color: 'var(--div-neg)', kind: 'area' },
+              { label: en?'prior':'a priori', color: 'var(--ink-3)', kind: 'area' },
+              { label: en?'naive posterior':'posterior ingenuo', color: C_NAIVE, kind: 'area' },
+              { label: en?'correct posterior':'posterior correcto', color: C_TRUE, kind: 'area' },
             ]}
           />
         </div>

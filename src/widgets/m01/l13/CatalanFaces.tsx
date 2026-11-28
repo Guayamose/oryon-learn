@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Slider, Button, Readout, LiveTex, Legend, Player, useStepper, useWidth, useNarrow, RichText, ROLE } from '@/widgets/kit';
 import { dyckWords, matching, wordToTree, rotateUp, triangles, subtreeIds, findNode, size, catalanNum, px, svgText, type TNode, type Word } from './lib';
 
@@ -36,7 +37,8 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-export default function CatalanFaces() {
+export default function CatalanFaces({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [n, setN] = useState(4);
   const all = useMemo(() => dyckWords(n), [n]);
   const stepper = useStepper(all.length, { interval: 1100, loop: true });
@@ -184,39 +186,40 @@ export default function CatalanFaces() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Pulsa un paso, un paréntesis, un nodo o un triángulo para elegir un nodo. Edita con los círculos huecos del camino (picos y valles) o con las diagonales del polígono."
+      hint={en ? 'Select a step, parenthesis, node or triangle to choose a node. Edit using the path’s hollow circles (peaks and valleys) or the polygon diagonals.' : 'Pulsa un paso, un paréntesis, un nodo o un triángulo para elegir un nodo. Edita con los círculos huecos del camino (picos y valles) o con las diagonales del polígono.'}
       controls={
         <>
-          <Slider label="Semilongitud $n$" value={n} min={1} max={7} step={1} onChange={(v) => changeN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Player stepper={stepper} label={(s) => `objeto ${s + 1} de ${all.length}`} />
+          <Slider label={en ? 'Semilength $n$' : 'Semilongitud $n$'} value={n} min={1} max={7} step={1} onChange={(v) => changeN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${en ? 'object' : 'objeto'} ${s + 1} ${en ? 'of' : 'de'} ${all.length}`} />
           <Button onClick={() => rotate(f)} disabled={!canRotate}>
-            Rotar el nodo elegido
+            {en ? 'Rotate selected node' : 'Rotar el nodo elegido'}
           </Button>
           <Button onClick={() => setFocus(0)} disabled={f === 0}>
-            Volver a la raíz
+            {en ? 'Return to root' : 'Volver a la raíz'}
           </Button>
         </>
       }
       readouts={
         <>
           <Readout label="$C_n$" value={String(catalanNum(n))} emphasis />
-          <Readout label="Paréntesis" value={w.replace(/U/g, '(').replace(/D/g, ')')} />
-          <Readout label="Nodo elegido: $\lvert L\rvert$, $\lvert R\rvert$" value={`${sL}, ${sR}`} />
+          <Readout label={en ? 'Parentheses' : 'Paréntesis'} value={w.replace(/U/g, '(').replace(/D/g, ')')} />
+          <Readout label={en ? 'Selected node: $\\lvert L\\rvert$, $\\lvert R\\rvert$' : 'Nodo elegido: $\\lvert L\\rvert$, $\\lvert R\\rvert$'} value={`${sL}, ${sR}`} />
           {f === 0 ? (
             <>
               <LiveTex tex={`C_{${n}} = \\sum_{k=0}^{${n - 1}} C_k\\, C_{${n - 1}-k}`} />
-              <Readout label={`Objetos con este reparto: $C_{${sL}}\\,C_{${sR}}$`} value={String(catalanNum(sL) * catalanNum(sR))} />
+              <Readout label={`${en ? 'Objects with this split' : 'Objetos con este reparto'}: $C_{${sL}}\\,C_{${sR}}$`} value={String(catalanNum(sL) * catalanNum(sR))} />
             </>
           ) : (
-            <Readout label="Diagonal que voltea «Rotar»" value={`(${fTri.i}, ${fTri.j})`} />
+            <Readout label={en ? 'Diagonal flipped by “Rotate”' : 'Diagonal que voltea «Rotar»'} value={`(${fTri.i}, ${fTri.j})`} />
           )}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Panel title="Camino de Dyck y paréntesis: $w = U\,w_L\,D\,w_R$">
-          <svg width={W} height={pathSvgH} viewBox={`0 0 ${W} ${pathSvgH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`Camino de Dyck ${w}`}>
+        <Panel title={en ? 'Dyck path and parentheses: $w = U\\,w_L\\,D\\,w_R$' : 'Camino de Dyck y paréntesis: $w = U\\,w_L\\,D\\,w_R$'}>
+          <svg width={W} height={pathSvgH} viewBox={`0 0 ${W} ${pathSvgH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`${en ? 'Dyck path' : 'Camino de Dyck'} ${w}`}>
             {Array.from({ length: Math.max(3, n) + 1 }, (_, h) => (
               <line key={h} x1={PX(0)} x2={PX(2 * n)} y1={PY(h)} y2={PY(h)} stroke="var(--viz-grid)" strokeWidth={1} />
             ))}
@@ -277,8 +280,8 @@ export default function CatalanFaces() {
           </svg>
         </Panel>
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '1rem', marginTop: '0.6rem' }}>
-          <Panel title="Árbol binario: raíz, subárbol izquierdo y derecho">
-            <svg width={treeW} height={treeH} viewBox={`0 0 ${treeW} ${treeH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Árbol binario">
+          <Panel title={en ? 'Binary tree: root, left and right subtrees' : 'Árbol binario: raíz, subárbol izquierdo y derecho'}>
+            <svg width={treeW} height={treeH} viewBox={`0 0 ${treeW} ${treeH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Binary tree' : 'Árbol binario'}>
               {placed.map((p, i) =>
                 p.parent ? (
                   <line
@@ -313,8 +316,8 @@ export default function CatalanFaces() {
               )}
             </svg>
           </Panel>
-          <Panel title={`Triangulación del polígono de ${n + 2} lados`}>
-            <svg width={half} height={polyH} viewBox={`0 0 ${half} ${polyH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Triangulación del polígono">
+          <Panel title={en ? `Triangulation of the ${n + 2}-sided polygon` : `Triangulación del polígono de ${n + 2} lados`}>
+            <svg width={half} height={polyH} viewBox={`0 0 ${half} ${polyH}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Polygon triangulation' : 'Triangulación del polígono'}>
               {tris.map((t) => {
                 const role = roleOfNode(t.id);
                 return (
@@ -344,7 +347,7 @@ export default function CatalanFaces() {
                   const sel = t.id === f;
                   return (
                     <g key={`d${t.id}`} onClick={() => rotate(t.id)} style={{ cursor: 'pointer' }}>
-                      <title>Voltear esta diagonal (rotación del árbol)</title>
+                      <title>{en ? 'Flip this diagonal (tree rotation)' : 'Voltear esta diagonal (rotación del árbol)'}</title>
                       <line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke="transparent" strokeWidth={14} />
                       <line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={sel ? 'var(--ink)' : 'var(--ink-2)'} strokeWidth={sel ? 2.5 : 1.5} strokeDasharray={sel ? '6 4' : undefined} />
                     </g>
@@ -370,9 +373,9 @@ export default function CatalanFaces() {
         <div style={{ marginTop: '0.5rem' }}>
           <Legend
             items={[
-              { label: 'nodo elegido: su $U$ y su $D$, su triángulo', color: COLOR.root, kind: 'dot' },
-              { label: 'subárbol izquierdo $w_L$', color: COLOR.left, kind: 'dot' },
-              { label: 'subárbol derecho $w_R$', color: COLOR.right, kind: 'dot' },
+              { label: en ? 'selected node: its $U$, $D$ and triangle' : 'nodo elegido: su $U$ y su $D$, su triángulo', color: COLOR.root, kind: 'dot' },
+              { label: en ? 'left subtree $w_L$' : 'subárbol izquierdo $w_L$', color: COLOR.left, kind: 'dot' },
+              { label: en ? 'right subtree $w_R$' : 'subárbol derecho $w_R$', color: COLOR.right, kind: 'dot' },
             ]}
           />
         </div>

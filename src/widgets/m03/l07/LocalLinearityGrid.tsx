@@ -69,7 +69,8 @@ function rectBoundary(u0: number, u1: number, v0: number, v1: number, k = 6): Ve
   return pts;
 }
 
-export default function LocalLinearityGrid() {
+export default function LocalLinearityGrid({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key>('wave');
   const [A, setA] = useState(0.9);
   const [a, setAPoint] = useState<Vec2>(PRESETS.wave.a0);
@@ -165,8 +166,9 @@ export default function LocalLinearityGrid() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Arrastra $f(\vb{a})$ en la imagen y reduce $\rho$: la lupa deja de distinguir la malla curva de la de $\mat{J}$."
+      hint={en ? "Drag $f(\\vb{a})$ in the image and reduce $\\rho$: the magnifier no longer distinguishes the curved grid from the $\\mat{J}$ grid." : "Arrastra $f(\\vb{a})$ en la imagen y reduce $\\rho$: la lupa deja de distinguir la malla curva de la de $\\mat{J}$."}
       onReset={() => {
         setKey('wave');
         setA(0.9);
@@ -177,29 +179,29 @@ export default function LocalLinearityGrid() {
       controls={
         <>
           <Segmented
-            label="Aplicación"
+            label={en ? "Map" : "Aplicación"}
             value={key}
             onChange={choose}
-            options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+            options={(Object.keys(PRESETS) as Key[]).map((k) => ({ value: k, label: en && k === 'polar' ? 'Polar' : en && k === 'wave' ? 'Ripple' : PRESETS[k].label }))}
           />
-          <Slider label="Radio de la lupa $\rho$" value={logRho} min={-2.3} max={0} step={0.01} onChange={setLogRho} format={() => sci(rho, rho < 0.1 ? 3 : 2)} color={QCOL} />
-          {key === 'wave' && <Slider label="Amplitud $A$" value={A} min={0} max={1.6} step={0.05} onChange={setA} format={(v) => v.toFixed(2)} />}
-          <Toggle label="Malla lineal $\mat{J}\vb{h}$" checked={showLin} onChange={setShowLin} color={ROLE.e1} />
+          <Slider label={en ? "Magnifier radius $\\rho$" : "Radio de la lupa $\\rho$"} value={logRho} min={-2.3} max={0} step={0.01} onChange={setLogRho} format={() => sci(rho, rho < 0.1 ? 3 : 2)} color={QCOL} />
+          {key === 'wave' && <Slider label={en ? "Amplitude $A$" : "Amplitud $A$"} value={A} min={0} max={1.6} step={0.05} onChange={setA} format={(v) => v.toFixed(2)} />}
+          <Toggle label={en ? "Linear grid $\\mat{J}\\vb{h}$" : "Malla lineal $\\mat{J}\\vb{h}$"} checked={showLin} onChange={setShowLin} color={ROLE.e1} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\mat{J}(\\vb{a}) = ${texM(J)}`} caption={`$\\vb{a} = (${P.vars[0]}, ${P.vars[1]}) = (${a[0].toFixed(2)}, ${a[1].toFixed(2)})$`} />
           <Readout label="$\det \mat{J}(\vb{a})$" value={fmtSigned(dJ, 3)} emphasis />
-          <Readout label="área con signo de $f(Q)$ / área de $Q$" value={fmtSigned(areaRatio, 3)} color={QCOL} />
-          <Readout label="desajuste en la lupa, $\max \norm{\varphi - \mat{J}\vb{s}}$" value={sci(mis, 3)} />
+          <Readout label={en ? "signed area of $f(Q)$ / area of $Q$" : "área con signo de $f(Q)$ / área de $Q$"} value={fmtSigned(areaRatio, 3)} color={QCOL} />
+          <Readout label={en ? "magnified mismatch, $\\max \\norm{\\varphi - \\mat{J}\\vb{s}}$" : "desajuste en la lupa, $\\max \\norm{\\varphi - \\mat{J}\\vb{s}}$"} value={sci(mis, 3)} />
           {nearSing ? (
             <Callout tone="warn">
-              <RichText text="$\det \mat{J} \approx 0$: aquí la malla se pliega. Los paralelogramos de la lupa degeneran en segmentos y, cerca, puntos distintos van al mismo sitio." />
+              <RichText text={en ? "$\\det \\mat{J} \\approx 0$: the grid folds here. The magnified parallelograms degenerate into segments and, nearby, distinct points map to the same place." : "$\\det \\mat{J} \\approx 0$: aquí la malla se pliega. Los paralelogramos de la lupa degeneran en segmentos y, cerca, puntos distintos van al mismo sitio."} />
             </Callout>
           ) : dJ < 0 ? (
             <Callout tone="info">
-              <RichText text="$\det \mat{J} < 0$: la aplicación invierte la orientación aquí (celdas rojas). El giro de $\mat{J}\vb{e}_1$ a $\mat{J}\vb{e}_2$ es horario." />
+              <RichText text={en ? "$\\det \\mat{J} < 0$: the map reverses orientation here (red cells). The turn from $\\mat{J}\\vb{e}_1$ to $\\mat{J}\\vb{e}_2$ is clockwise." : "$\\det \\mat{J} < 0$: la aplicación invierte la orientación aquí (celdas rojas). El giro de $\\mat{J}\\vb{e}_1$ a $\\mat{J}\\vb{e}_2$ es horario."} />
             </Callout>
           ) : null}
         </>
@@ -207,8 +209,8 @@ export default function LocalLinearityGrid() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          {panelTitle('Imagen de la malla por $f$')}
-          <Plot x={view.x} y={view.y} ticks={!narrow} ariaLabel="Imagen global de la malla por f">
+          {panelTitle(en ? 'Image of the grid under $f$' : 'Imagen de la malla por $f$')}
+          <Plot x={view.x} y={view.y} ticks={!narrow} ariaLabel={en ? "Global image of the grid under f" : "Imagen global de la malla por f"}>
             {global.cells.map((c, i) => (
               <Polygon key={i} points={c.pts} fill={c.pos ? POS : NEG} fillOpacity={c.pos ? 0.08 : 0.2} stroke="none" width={0} />
             ))}
@@ -217,12 +219,12 @@ export default function LocalLinearityGrid() {
             ))}
             <Polygon points={fQ} fill={QCOL} fillOpacity={0.3} stroke={QCOL} width={1.75} />
             <PointMark at={fa} r={3} color={QCOL} />
-            <Draggable value={fa} onChange={(q) => setAPoint(pullBack(map, a, q, P.box))} color={QCOL} r={6} label="f(\vb{a})" labelOffset={[10, -16]} name="imagen del punto a" />
+            <Draggable value={fa} onChange={(q) => setAPoint(pullBack(map, a, q, P.box))} color={QCOL} r={6} label="f(\vb{a})" labelOffset={[10, -16]} name={en ? "image of point a" : "imagen del punto a"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          {panelTitle(`Lupa: $f(Q)$ reescalada por $1/\\rho$`)}
-          <Plot x={[-ext, ext]} y={[-ext, ext]} ticks={false} ariaLabel="Lupa: imagen del cuadrado Q reescalada">
+          {panelTitle(en ? `Magnifier: $f(Q)$ rescaled by $1/\\rho$` : `Lupa: $f(Q)$ reescalada por $1/\\rho$`)}
+          <Plot x={[-ext, ext]} y={[-ext, ext]} ticks={false} ariaLabel={en ? "Magnifier: rescaled image of square Q" : "Lupa: imagen del cuadrado Q reescalada"}>
             {lupaCells.map((c, i) => (
               <Polygon key={i} points={c.pts} fill={c.pos ? POS : NEG} fillOpacity={c.pos ? 0.1 : 0.24} stroke="none" width={0} />
             ))}
@@ -239,9 +241,9 @@ export default function LocalLinearityGrid() {
       <div style={{ padding: '0.5rem 0.25rem 0' }}>
         <Legend
           items={[
-            { label: 'malla $f$ (curva)', color: 'var(--viz-1)', kind: 'line' },
-            ...(showLin ? [{ label: 'malla lineal $\\mat{J}\\vb{h}$', color: ROLE.e1, kind: 'dash' as const }] : []),
-            { label: '$Q = \\vb{a} + [-\\rho, \\rho]^2$ y su imagen', color: QCOL, kind: 'area' as const },
+            { label: en ? '$f$ grid (curved)' : 'malla $f$ (curva)', color: 'var(--viz-1)', kind: 'line' },
+            ...(showLin ? [{ label: en ? 'linear grid $\\mat{J}\\vb{h}$' : 'malla lineal $\\mat{J}\\vb{h}$', color: ROLE.e1, kind: 'dash' as const }] : []),
+            { label: en ? '$Q = \\vb{a} + [-\\rho, \\rho]^2$ and its image' : '$Q = \\vb{a} + [-\\rho, \\rho]^2$ y su imagen', color: QCOL, kind: 'area' as const },
             { label: '$\\det \\mat{J} > 0$', color: POS, kind: 'area' as const },
             { label: '$\\det \\mat{J} < 0$', color: NEG, kind: 'area' as const },
           ]}

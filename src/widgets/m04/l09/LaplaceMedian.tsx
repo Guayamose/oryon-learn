@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useState } from 'react';
 import {
   Widget,
@@ -39,7 +41,8 @@ const median = (a: number[]) => {
   return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
 };
 
-export default function LaplaceMedian() {
+export default function LaplaceMedian({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [set, setSet] = useState('outlier');
   const [xs, setXs] = useState<number[]>(SETS.outlier);
@@ -58,28 +61,28 @@ export default function LaplaceMedian() {
   const plotH = narrow ? 240 : 280;
 
   const status = (() => {
-    if (Math.abs(mean - med) < 0.15) return { tone: 'info' as const, text: 'Datos casi simétricos: media y mediana casi coinciden y las dos verosimilitudes son comparables.' };
-    if (llL > llN) return { tone: 'warn' as const, text: 'La media se ha desplazado hacia el dato lejano pero la mediana apenas se mueve; la Laplace explica los datos mejor que la normal (mayor log-verosimilitud).' };
-    return { tone: 'info' as const, text: 'Aquí la normal ajusta mejor que la Laplace: los datos no tienen colas largas que penalicen la media.' };
+    if (Math.abs(mean - med) < 0.15) return { tone: 'info' as const, text: (en ? "Nearly symmetric data: mean and median almost coincide and both likelihoods are comparable." : 'Datos casi simétricos: media y mediana casi coinciden y las dos verosimilitudes son comparables.') };
+    if (llL > llN) return { tone: 'warn' as const, text: (en ? "The mean shifts toward the distant point but the median barely moves; Laplace explains the data better than normal (higher log-likelihood)." : 'La media se ha desplazado hacia el dato lejano pero la mediana apenas se mueve; la Laplace explica los datos mejor que la normal (mayor log-verosimilitud).') };
+    return { tone: 'info' as const, text: (en ? "Here the normal fits better than Laplace: the data have no long tails penalizing the mean." : 'Aquí la normal ajusta mejor que la Laplace: los datos no tienen colas largas que penalicen la media.') };
   })();
 
   const tick = (e: number) => (e < 0 ? `−${-e}` : String(e));
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setSet('outlier');
         setXs(SETS.outlier);
       }}
-      hint="Arrastra los puntos azules (también con las flechas del teclado). Aleja el más lejano: la media lo sigue, la mediana apenas se entera. Con dos grupos, la mediana es el dato central: si lo arrastras a través del hueco, ella cruza con él."
+      hint={en ? "Drag the blue points (or use the arrow keys). Move the furthest away: the mean follows, the median barely notices. With two groups, the median is the central point: drag it across the gap and the median follows." : "Arrastra los puntos azules (también con las flechas del teclado). Aleja el más lejano: la media lo sigue, la mediana apenas se entera. Con dos grupos, la mediana es el dato central: si lo arrastras a través del hueco, ella cruza con él."}
       controls={
         <Segmented
-          label="Conjunto de datos"
+          label={en ? "Data set" : "Conjunto de datos"}
           value={set}
           options={[
-            { value: 'outlier', label: 'Un atípico' },
-            { value: 'clean', label: 'Limpios' },
-            { value: 'groups', label: 'Dos grupos' },
+            { value: 'outlier', label: (en ? "One outlier" : 'Un atípico') },
+            { value: 'clean', label: (en ? "Clean" : 'Limpios') },
+            { value: 'groups', label: (en ? "Two groups" : 'Dos grupos') },
           ]}
           onChange={(v) => {
             setSet(v);
@@ -89,11 +92,11 @@ export default function LaplaceMedian() {
       }
       readouts={
         <>
-          <Readout label="Media (MLE normal)" value={num(mean, 3)} emphasis color={ROLE.e1} />
-          <Readout label="Mediana (MLE Laplace)" value={num(med, 3)} emphasis color={ROLE.e2} />
-          <Readout label="$\hat\sigma$ normal y $\hat b$ Laplace" value={`${num(sig, 3)}  y  ${num(b, 3)}`} />
-          <Readout label="Log-verosimilitud normal" value={num(llN, 2)} color={ROLE.e1} />
-          <Readout label="Log-verosimilitud Laplace" value={num(llL, 2)} color={ROLE.e2} />
+          <Readout label={en ? "Mean (normal MLE)" : "Media (MLE normal)"} value={num(mean, 3)} emphasis color={ROLE.e1} />
+          <Readout label={en ? "Median (Laplace MLE)" : "Mediana (MLE Laplace)"} value={num(med, 3)} emphasis color={ROLE.e2} />
+          <Readout label={en ? "Normal $\\hat\\sigma$ and Laplace $\\hat b$" : "$\\hat\\sigma$ normal y $\\hat b$ Laplace"} value={`${num(sig, 3)}  ${en ? "and" : "y"}  ${num(b, 3)}`} />
+          <Readout label={en ? "Normal log-likelihood" : "Log-verosimilitud normal"} value={num(llN, 2)} color={ROLE.e1} />
+          <Readout label={en ? "Laplace log-likelihood" : "Log-verosimilitud Laplace"} value={num(llL, 2)} color={ROLE.e2} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -103,9 +106,9 @@ export default function LaplaceMedian() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Datos y densidades ajustadas por máxima verosimilitud" />
+            <RichText text={en ? "Data and maximum-likelihood fitted densities" : "Datos y densidades ajustadas por máxima verosimilitud"} />
           </div>
-          <Plot x={XR} y={[-0.16 * pdfMax, pdfMax]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Datos arrastrables y densidades ajustadas">
+          <Plot x={XR} y={[-0.16 * pdfMax, pdfMax]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Draggable data and fitted densities" : "Datos arrastrables y densidades ajustadas"}>
             {[-4, 0, 4, 8].map((e) => (
               <g key={e}>
                 <Segment from={[e, 0]} to={[e, pdfMax]} color="var(--viz-grid)" width={1} />
@@ -120,24 +123,24 @@ export default function LaplaceMedian() {
             <Segment from={[mean, 0]} to={[mean, pdfMax * 0.92]} color={ROLE.e1} width={1.5} dashed />
             <Segment from={[med, 0]} to={[med, pdfMax * 0.92]} color={ROLE.e2} width={1.5} dashed />
             {xs.map((x, i) => (
-              <Draggable key={i} value={[x, -0.075 * pdfMax]} onChange={(v) => move(i, v)} constrain={(v) => [clamp(v[0], XR[0] + 0.2, XR[1] - 0.2), -0.075 * pdfMax]} color={ROLE.u} r={6} snap={0.05} name={`dato ${i + 1}`} />
+              <Draggable key={i} value={[x, -0.075 * pdfMax]} onChange={(v) => move(i, v)} constrain={(v) => [clamp(v[0], XR[0] + 0.2, XR[1] - 0.2), -0.075 * pdfMax]} color={ROLE.u} r={6} snap={0.05} name={`${en ? "data point" : "dato"} ${i + 1}`} />
             ))}
           </Plot>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'normal ajustada (centro: media)', color: ROLE.e1, kind: 'line' },
-                { label: 'Laplace ajustada (centro: mediana)', color: ROLE.e2, kind: 'line' },
-                { label: 'datos', color: ROLE.u, kind: 'dot' },
+                { label: (en ? "fitted normal (center: mean)" : 'normal ajustada (centro: media)'), color: ROLE.e1, kind: 'line' },
+                { label: (en ? "fitted Laplace (center: median)" : 'Laplace ajustada (centro: mediana)'), color: ROLE.e2, kind: 'line' },
+                { label: (en ? "data" : 'datos'), color: ROLE.u, kind: 'dot' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Error medio de resumir los datos con un número $c$" />
+            <RichText text={en ? "Mean error when summarizing the data by a number $c$" : "Error medio de resumir los datos con un número $c$"} />
           </div>
-          <Plot x={XR} y={[-1, 7]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel="Error absoluto medio y error cuadrático medio frente a la posición">
+          <Plot x={XR} y={[-1, 7]} equal={false} height={plotH} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 6, top: 8, right: 10 }} ariaLabel={en ? "Mean absolute error and mean squared error versus position" : "Error absoluto medio y error cuadrático medio frente a la posición"}>
             {[-4, 0, 4, 8].map((e) => (
               <g key={e}>
                 <Segment from={[e, 0]} to={[e, 7]} color="var(--viz-grid)" width={1} />
@@ -162,8 +165,8 @@ export default function LaplaceMedian() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'raíz del error cuadrático medio (mínimo: media)', color: ROLE.e1, kind: 'line' },
-                { label: 'error absoluto medio (mínimo: mediana)', color: ROLE.e2, kind: 'line' },
+                { label: (en ? "root mean squared error (minimum: mean)" : 'raíz del error cuadrático medio (mínimo: media)'), color: ROLE.e1, kind: 'line' },
+                { label: (en ? "mean absolute error (minimum: median)" : 'error absoluto medio (mínimo: mediana)'), color: ROLE.e2, kind: 'line' },
               ]}
             />
           </div>

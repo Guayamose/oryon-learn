@@ -102,8 +102,11 @@ const CLASS_LABEL: Record<string, string> = {
   inf: 'infinito',
   nan: 'NaN (no es un número)',
 };
+const EN_PRESET: Record<string, string> = { '0.1': '0.1 (not exact)', max: 'largest finite', minnorm: 'smallest normal', maxsub: 'largest subnormal', minsub: 'smallest subnormal', inf: '+∞ (or closest)' };
+const EN_CLASS: Record<string, string> = { zero: 'zero', subnormal: 'subnormal (no implicit bit)', normal: 'normal', inf: 'infinity', nan: 'NaN (not a number)' };
 
-export default function FloatBitExplorer() {
+export default function FloatBitExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [fk, setFk] = useState<FKey>('fp32');
   const f = FMT[fk];
@@ -203,6 +206,13 @@ export default function FloatBitExplorer() {
   };
 
   const status = (() => {
+    if (english) {
+      if (d.cls === 'subnormal') return { tone: 'info' as const, text: `All-zero exponent: there is no implicit bit and the exponent is fixed at $1 - ${B} = ${1 - B}$. Spacing no longer decreases: it is that of the lowest binade.` };
+      if (d.cls === 'inf') return { tone: 'warn' as const, text: 'All-one exponent and zero fraction: $\\pm\\infty$. Add 1 to the bit pattern to get a NaN.' };
+      if (d.cls === 'nan') return { tone: 'warn' as const, text: f.kind === 'fn' ? 'In E4M3 only $S.1111.111$ is NaN and there are no infinities: exponent 1111 with another fraction gives normal numbers (up to 448).' : 'All-one exponent and nonzero fraction: NaN. The fraction bits are its payload and do not change its meaning.' };
+      if (f.kind === 'fn' && d.E === 2 ** f.ebits - 1) return { tone: 'info' as const, text: 'IEEE reserves this exponent for $\\infty$ and NaN; E4M3 uses it for normal numbers and gains a binade: its maximum is 448.' };
+      return null;
+    }
     if (d.cls === 'subnormal')
       return { tone: 'info' as const, text: `Exponente todo a ceros: no hay bit implícito y el exponente queda fijo en $1 - ${B} = ${1 - B}$. El espaciado ya no se reduce: es el de la binada más baja.` };
     if (d.cls === 'inf') return { tone: 'warn' as const, text: 'Exponente todo a unos y fracción nula: $\\pm\\infty$. Suma 1 al patrón y obtendrás un NaN.' };
@@ -218,6 +228,7 @@ export default function FloatBitExplorer() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setFk('fp32');
         setPreset('0.1');
@@ -225,11 +236,11 @@ export default function FloatBitExplorer() {
         setAsked(0.1);
         setBits(bitsOf(roundTo(0.1, FMT.fp32), FMT.fp32));
       }}
-      hint="Pulsa cualquier bit para cambiarlo, o escribe un decimal. Prueba «patrón + 1» sobre el mayor finito y sobre el mayor subnormal."
+      hint={english ? 'Click any bit to change it, or enter a decimal. Try “pattern + 1” on the largest finite and largest subnormal values.' : 'Pulsa cualquier bit para cambiarlo, o escribe un decimal. Prueba «patrón + 1» sobre el mayor finito y sobre el mayor subnormal.'}
       controls={
         <>
           <Segmented
-            label="Formato"
+            label={english ? 'Format' : 'Formato'}
             value={fk}
             options={[
               { value: 'fp32', label: 'FP32' },
@@ -239,15 +250,15 @@ export default function FloatBitExplorer() {
             ]}
             onChange={(k) => changeFormat(k)}
           />
-          <Select label="Ir a" value={preset} options={PRESETS.map((p) => ({ value: p.value, label: p.label }))} onChange={(k) => choosePreset(k)} />
-          <ControlGroup title="Escribe un decimal">
+          <Select label={english ? 'Go to' : 'Ir a'} value={preset} options={PRESETS.map((p) => ({ value: p.value, label: english ? EN_PRESET[p.value] ?? p.label : p.label }))} onChange={(k) => choosePreset(k)} />
+          <ControlGroup title={english ? 'Enter a decimal' : 'Escribe un decimal'}>
             <input
               type="text"
               inputMode="decimal"
               value={text}
-              aria-label="número decimal que se redondea al formato"
+              aria-label={english ? 'decimal rounded to the format' : 'número decimal que se redondea al formato'}
               onChange={(e) => applyText(e.target.value)}
-              placeholder="por ejemplo 0.1 o 6.5e-5"
+              placeholder={english ? 'for example 0.1 or 6.5e-5' : 'por ejemplo 0.1 o 6.5e-5'}
               style={{
                 width: '100%',
                 boxSizing: 'border-box',
@@ -264,23 +275,23 @@ export default function FloatBitExplorer() {
             />
           </ControlGroup>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button onClick={() => step(-1)}>patrón − 1</Button>
+            <Button onClick={() => step(-1)}>{english ? 'pattern − 1' : 'patrón − 1'}</Button>
             <Button variant="primary" onClick={() => step(1)}>
-              patrón + 1
+              {english ? 'pattern + 1' : 'patrón + 1'}
             </Button>
-            <Button onClick={() => step(d.sign ? -(2 ** (N - 1)) : 2 ** (N - 1))}>cambiar signo</Button>
+            <Button onClick={() => step(d.sign ? -(2 ** (N - 1)) : 2 ** (N - 1))}>{english ? 'change sign' : 'cambiar signo'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Patrón en hexadecimal" value={toHex(bits, N)} />
-          <Readout label="Clase" value={CLASS_LABEL[d.cls]} emphasis={d.cls !== 'normal'} />
-          <Readout label={`Exponente almacenado $E$ y real $e = E - ${B}$`} value={d.cls === 'normal' ? `${d.E} y ${String(d.E - B).replace('-', '−')}` : d.cls === 'subnormal' || d.cls === 'zero' ? `0 (se usa e = ${String(1 - B).replace('-', '−')})` : `${d.E} (reservado)`} />
-          <Readout label="Flotante anterior" value={down === null ? '(ninguno)' : sci(down, 9)} />
-          <Readout label="Flotante siguiente" value={up === null ? '(ninguno)' : sci(up, 9)} />
-          <Readout label="ulp (espaciado en esta binada)" value={finite ? `${sci(u, 4)} = 2^${Math.log2(u)}`.replace('-', '−') : '(no definido)'} />
-          {asked !== null && relErr !== null && <Readout label={`Error relativo frente a ${text || 'lo escrito'}`} value={relErr === 0 ? '0 (exacto)' : sci(relErr, 3)} emphasis />}
+          <Readout label={english ? 'Hexadecimal pattern' : 'Patrón en hexadecimal'} value={toHex(bits, N)} />
+          <Readout label={english ? 'Class' : 'Clase'} value={english ? EN_CLASS[d.cls] : CLASS_LABEL[d.cls]} emphasis={d.cls !== 'normal'} />
+          <Readout label={english ? `Stored exponent $E$ and actual $e = E - ${B}$` : `Exponente almacenado $E$ y real $e = E - ${B}$`} value={d.cls === 'normal' ? `${d.E} ${english ? 'and' : 'y'} ${String(d.E - B).replace('-', '−')}` : d.cls === 'subnormal' || d.cls === 'zero' ? `0 (${english ? 'uses' : 'se usa'} e = ${String(1 - B).replace('-', '−')})` : `${d.E} (${english ? 'reserved' : 'reservado'})`} />
+          <Readout label={english ? 'Previous float' : 'Flotante anterior'} value={down === null ? (english ? '(none)' : '(ninguno)') : sci(down, 9)} />
+          <Readout label={english ? 'Next float' : 'Flotante siguiente'} value={up === null ? (english ? '(none)' : '(ninguno)') : sci(up, 9)} />
+          <Readout label={english ? 'ulp (spacing in this binade)' : 'ulp (espaciado en esta binada)'} value={finite ? `${sci(u, 4)} = 2^${Math.log2(u)}`.replace('-', '−') : (english ? '(undefined)' : '(no definido)')} />
+          {asked !== null && relErr !== null && <Readout label={english ? `Relative error versus ${text || 'input'}` : `Error relativo frente a ${text || 'lo escrito'}`} value={relErr === 0 ? (english ? '0 (exact)' : '0 (exacto)') : sci(relErr, 3)} emphasis />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -289,14 +300,14 @@ export default function FloatBitExplorer() {
         </>
       }
     >
-      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: narrow ? 2 : 3 }} role="group" aria-label={`los ${N} bits del patrón`}>
+      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: narrow ? 2 : 3 }} role="group" aria-label={english ? `the ${N} bits of the pattern` : `los ${N} bits del patrón`}>
         {Array.from({ length: N }, (_, i) => (
           <button
             key={`${fk}-${i}`}
             type="button"
             style={cell(i)}
             onClick={() => flip(i)}
-            aria-label={`bit ${N - 1 - i} (${fieldOf(i) === 'sign' ? 'signo' : fieldOf(i) === 'exp' ? 'exponente' : 'fracción'}): ${bin[i]}`}
+            aria-label={`bit ${N - 1 - i} (${fieldOf(i) === 'sign' ? (english ? 'sign' : 'signo') : fieldOf(i) === 'exp' ? (english ? 'exponent' : 'exponente') : (english ? 'fraction' : 'fracción')}): ${bin[i]}`}
             aria-pressed={bin[i] === '1'}
           >
             {bin[i]}
@@ -306,9 +317,9 @@ export default function FloatBitExplorer() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'signo $s$ (1 bit)', color: C_SIGN, kind: 'area' },
-            { label: `exponente sesgado $E$ (${f.ebits} bits, sesgo ${B})`, color: C_EXP, kind: 'area' },
-            { label: `fracción $f$ (${m} bits)`, color: C_FRAC, kind: 'area' },
+            { label: english ? 'sign $s$ (1 bit)' : 'signo $s$ (1 bit)', color: C_SIGN, kind: 'area' },
+            { label: english ? `biased exponent $E$ (${f.ebits} bits, bias ${B})` : `exponente sesgado $E$ (${f.ebits} bits, sesgo ${B})`, color: C_EXP, kind: 'area' },
+            { label: english ? `fraction $f$ (${m} bits)` : `fracción $f$ (${m} bits)`, color: C_FRAC, kind: 'area' },
           ]}
         />
       </div>
@@ -316,7 +327,7 @@ export default function FloatBitExplorer() {
         <LiveTex tex={narrow && (d.cls === 'normal' || d.cls === 'subnormal') ? tex.replace(/ = [^=]*$/, '') : tex} />
       </div>
       <div style={{ marginTop: '0.25rem', fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--ink)', overflowWrap: 'anywhere', minWidth: 0 }}>
-        <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>Valor exacto almacenado: </span>
+        <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>{english ? 'Exact stored value: ' : 'Valor exacto almacenado: '}</span>
         {abbrevDecimal(exactDecimal(v), narrow ? 46 : 120)}
       </div>
     </Widget>

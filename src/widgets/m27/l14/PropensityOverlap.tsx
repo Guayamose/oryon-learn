@@ -52,7 +52,8 @@ export function overlapEstimate(data: Row[], trim: number) {
     effect: a.mean - b.mean, se: Math.sqrt(a.variance + b.variance) };
 }
 
-export default function PropensityOverlap() {
+export default function PropensityOverlap({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [strength, setStrength] = useState(1.2);
   const [trim, setTrim] = useState(0);
   const [ref, width] = useWidth<HTMLDivElement>(640, 260);
@@ -64,19 +65,19 @@ export default function PropensityOverlap() {
   const left = 32, right = 12, top = 20, mid = 125, bottom = 230;
   const plotWidth = width - left - right;
   const bx = (v: number) => left + v * plotWidth;
-  const fmtInterval = result.treated && result.control ? '[' + fmt(result.effect - 1.96 * result.se, 2) + ', ' + fmt(result.effect + 1.96 * result.se, 2) + ']' : 'Sin comparación';
-  return <Widget layout="bottom" ariaLabel="Solapamiento y recorte de propensity score" hint="Aumenta la confusión y después recorta: observa el tamaño retenido y la incertidumbre."
+  const fmtInterval = result.treated && result.control ? '[' + fmt(result.effect - 1.96 * result.se, 2) + ', ' + fmt(result.effect + 1.96 * result.se, 2) + ']' : (en ? 'No comparison' : 'Sin comparación');
+  return <Widget locale={locale} layout="bottom" ariaLabel={en ? "Propensity score overlap and trimming" : "Solapamiento y recorte de propensity score"} hint={en ? "Increase confounding and then trim: observe retained sample size and uncertainty." : "Aumenta la confusión y después recorta: observa el tamaño retenido y la incertidumbre."}
     onReset={() => { setStrength(1.2); setTrim(0); }}
-    controls={<><Slider label="Fuerza de la asignación" min={0} max={2.4} step={0.1} value={strength} onChange={setStrength} />
-      <Slider label="Recorte en cada cola" min={0} max={0.4} step={0.02} value={trim} onChange={setTrim} /></>}
-    readouts={<><Readout label="Unidades retenidas" value={result.kept + ' / ' + rows.length} emphasis />
-      <Readout label="Tratados / controles" value={result.treated + ' / ' + result.control} />
-      <Readout label="Peso máximo IPW" value={fmt(result.maxWeight, 2)} />
-      <Readout label="Efecto Hájek" value={result.treated && result.control ? fmt(result.effect, 2) : 'Sin comparación'} />
-      <Readout label="Intervalo aproximado" value={fmtInterval} /></>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Cada barra cuenta unidades de la muestra completa. Las zonas atenuadas quedan fuera del recorte; el eje horizontal es el propensity estimado.</p>
+    controls={<><Slider label={en ? "Assignment strength" : "Fuerza de la asignación"} min={0} max={2.4} step={0.1} value={strength} onChange={setStrength} />
+      <Slider label={en ? "Trim in each tail" : "Recorte en cada cola"} min={0} max={0.4} step={0.02} value={trim} onChange={setTrim} /></>}
+    readouts={<><Readout label={en ? "Units retained" : "Unidades retenidas"} value={result.kept + ' / ' + rows.length} emphasis />
+      <Readout label={en ? "Treated / controls" : "Tratados / controles"} value={result.treated + ' / ' + result.control} />
+      <Readout label={en ? "Maximum IPW weight" : "Peso máximo IPW"} value={fmt(result.maxWeight, 2)} />
+      <Readout label={en ? "Hájek effect" : "Efecto Hájek"} value={result.treated && result.control ? fmt(result.effect, 2) : (en ? 'No comparison' : 'Sin comparación')} />
+      <Readout label={en ? "Approximate interval" : "Intervalo aproximado"} value={fmtInterval} /></>}>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en ? "Each bar counts units in the full sample. Shaded regions lie outside the trim; the horizontal axis is the estimated propensity." : "Cada barra cuenta unidades de la muestra completa. Las zonas atenuadas quedan fuera del recorte; el eje horizontal es el propensity estimado."}</p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width="100%" height="255" viewBox={'0 0 ' + width + ' 255'} role="img" aria-label="Histogramas espejo de propensity por tratamiento">
+      <svg width="100%" height="255" viewBox={'0 0 ' + width + ' 255'} role="img" aria-label={en ? "Mirror histograms of propensity by treatment" : "Histogramas espejo de propensity por tratamiento"}>
         <rect x={left} y={top} width={r2(trim * plotWidth)} height={bottom - top} fill="var(--surface-3)" />
         <rect x={r2(bx(1 - trim))} y={top} width={r2(trim * plotWidth)} height={bottom - top} fill="var(--surface-3)" />
         {counts.map((group, t) => group.map((n, i) => {
@@ -89,7 +90,7 @@ export default function PropensityOverlap() {
         {[0, .25, .5, .75, 1].map(v => <text key={v} x={r2(bx(v))} y="246" textAnchor="middle" fill="var(--ink-2)" fontSize="11">{v}</text>)}
       </svg>
     </div>
-    <Legend items={[{ label: 'Tratados', color: 'var(--viz-1)', kind: 'area' }, { label: 'Controles', color: 'var(--viz-2)', kind: 'area' }]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Simulación reproducible: X uniforme entre -2 y 2; T es Bernoulli con probabilidad logística de fuerza × X; Y = 1 + 1,2X + T(1 + 0,35X) + ruido normal estándar. Se ajusta una logística de T sobre X. El intervalo usa 1,96 errores estándar de una varianza robusta para medias ponderadas, tratando el propensity ajustado y el recorte como fijos; omite su estimación y no garantiza cobertura. El recorte cambia la población objetivo.</p>
+    <Legend items={[{ label: (en ? 'Treated' : 'Tratados'), color: 'var(--viz-1)', kind: 'area' }, { label: (en ? 'Controls' : 'Controles'), color: 'var(--viz-2)', kind: 'area' }]} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en ? "Reproducible simulation: X is uniform from -2 to 2; T is Bernoulli with logistic probability based on strength × X; Y = 1 + 1.2X + T(1 + 0.35X) + standard normal noise. A logistic model of T on X is fitted. The interval uses 1.96 standard errors from a robust variance for weighted means, treating fitted propensity and trimming as fixed; it omits their estimation and does not guarantee coverage. Trimming changes the target population." : "Simulación reproducible: X uniforme entre -2 y 2; T es Bernoulli con probabilidad logística de fuerza × X; Y = 1 + 1,2X + T(1 + 0,35X) + ruido normal estándar. Se ajusta una logística de T sobre X. El intervalo usa 1,96 errores estándar de una varianza robusta para medias ponderadas, tratando el propensity ajustado y el recorte como fijos; omite su estimación y no garantiza cobertura. El recorte cambia la población objetivo."}</p>
   </Widget>;
 }

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Player, useStepper, Readout, Callout, RichText, Select, Slider, ControlGroup, Tex, useWidth, useNarrow, r2, num } from '@/widgets/kit';
 import { parseExpr, buildTrace, defTex, reverseSweep, centralGrad, consumers, type Trace, type TraceNode, type Contribution } from './lib';
@@ -25,7 +26,8 @@ const vsub = (j: number) => 'v' + String(j).split('').map((c) => SUB[c]).join(''
 const OPLAB: Record<string, string> = { '+': '+', '-': '−', '*': '×', '/': '÷', pow: '^', neg: '−', ln: 'ln', exp: 'exp', sin: 'sin', cos: 'cos', tanh: 'tanh', sqrt: '√' };
 const fmt = (x: number) => num(x, Math.abs(x) >= 100 ? 1 : 3);
 
-export default function ReverseSweep() {
+export default function ReverseSweep({ locale = 'es' }: { locale?: Locale }) {
+  const loc = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [preset, setPreset] = useState('baydin');
   const [x1, setX1] = useState(2);
@@ -74,17 +76,17 @@ export default function ReverseSweep() {
   const g2 = sw.adj.get(0)!;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Los primeros pasos rellenan los valores (azul); después la pasada hacia atrás recorre la traza al revés y cada instrucción envía su contribución v̄ · ∂v/∂v_i (violeta) a sus argumentos. Fíjate en los nodos con dos flechas de salida."
+      hint={loc("Los primeros pasos rellenan los valores (azul); después la pasada hacia atrás recorre la traza al revés y cada instrucción envía su contribución v̄ · ∂v/∂v_i (violeta) a sus argumentos. Fíjate en los nodos con dos flechas de salida.", "The first steps fill in values (blue); then the backward pass traverses the trace in reverse and each instruction sends its contribution v̄ · ∂v/∂v_i (violet) to its arguments. Notice nodes with two outgoing arrows.")}
       controls={
         <>
-          <ControlGroup title="Función y punto">
+          <ControlGroup title={loc("Función y punto", "Function and point")}>
             <Select
-              label="Ejemplo"
+              label={loc("Ejemplo", "Example")}
               value={preset}
-              options={PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+              options={PRESETS.map((p) => ({ value: p.value, label: locale === 'en' ? ({ baydin: 'Baydin et al.: ln x1 + x1 x2 − sin x2', shared: 'Shared subexpression: x1 x2 + exp(x1 x2)', norm: 'Norm: sqrt(x1² + x2²)', neuron: 'Neuron: tanh(0.5 x1 − x2 + 1)', quot: 'Quotient: sin(x1 x2) / x2' } as Record<string, string>)[p.value] : p.label }))}
               onChange={(v) => {
                 setPreset(v);
                 st.setPlaying(false);
@@ -98,23 +100,23 @@ export default function ReverseSweep() {
             stepper={st}
             label={(s) => {
               const k = Math.min(s, N + R);
-              if (k === 0) return 'entradas';
-              if (k <= N) return `hacia delante: ${vsub(inter[k - 1].idx)}`;
-              return `hacia atrás: ${vsub(sw.order[k - N - 1])}`;
+              if (k === 0) return loc("entradas", "inputs");
+              if (k <= N) return `${loc('hacia delante', 'forward')}: ${vsub(inter[k - 1].idx)}`;
+              return `${loc('hacia atrás', 'backward')}: ${vsub(sw.order[k - N - 1])}`;
             }}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Fase" value={phase === 'fwd' ? (step === N ? 'fin de la pasada hacia delante: ȳ = 1' : 'hacia delante (se guardan valores)') : finished ? 'terminada' : 'hacia atrás (se acumulan adjuntos)'} />
+          <Readout label={loc("Fase", "Phase")} value={phase === 'fwd' ? (step === N ? loc("fin de la pasada hacia delante: ȳ = 1", "end of forward pass: ȳ = 1") : loc("hacia delante (se guardan valores)", "forward (values stored)")) : finished ? loc("terminada", "finished") : loc("hacia atrás (se acumulan adjuntos)", "backward (adjoints accumulated)")} />
           <Readout label="$\bar x_1 = \partial f/\partial x_1$" value={adjKnown(-1) ? num(adjNow(-1), 6) : '…'} color={ADJ} emphasis={finished} />
           <Readout label="$\bar x_2 = \partial f/\partial x_2$" value={adjKnown(0) ? num(adjNow(0), 6) : '…'} color={ADJ} emphasis={finished} />
-          <Readout label="Centradas, $h = 10^{-6}$" value={`${num(fd[0], 6)},  ${num(fd[1], 6)}`} />
+          <Readout label={loc("Centradas, $h = 10^{-6}$", "Central differences, $h = 10^{-6}$")} value={`${num(fd[0], 6)},  ${num(fd[1], 6)}`} />
           {finished && (
             <Callout tone="good">
               <RichText
-                text={`Una pasada hacia delante y una hacia atrás dan el gradiente entero: $(${num(g1, 4)}, ${num(g2, 4)})$. El modo forward habría necesitado dos pasadas, una por entrada. ${
+                text={locale === 'en' ? `One forward and one backward pass give the full gradient: $(${num(g1, 4)}, ${num(g2, 4)})$. Forward mode would need two passes, one per input. ${multi.length ? `Variables ${multi.map((n) => `$v_{${n.idx}}$`).join(', ')} have multiple consumers: their adjoints sum the contributions received.` : ''}` : `Una pasada hacia delante y una hacia atrás dan el gradiente entero: $(${num(g1, 4)}, ${num(g2, 4)})$. El modo forward habría necesitado dos pasadas, una por entrada. ${
                   multi.length ? `Las variables ${multi.map((n) => `$v_{${n.idx}}$`).join(', ')} tienen varios consumidores: su adjunto es la suma de lo que recibe.` : ''
                 }`}
               />
@@ -122,22 +124,23 @@ export default function ReverseSweep() {
           )}
           {!finished && phase === 'back' && (
             <Callout tone="info">
-              <RichText text="Una variable solo envía su adjunto cuando ya ha recibido todo: en la cinta, sus consumidores van después que ella y la pasada hacia atrás los procesa antes." />
+              <RichText text={loc("Una variable solo envía su adjunto cuando ya ha recibido todo: en la cinta, sus consumidores van después que ella y la pasada hacia atrás los procesa antes.", "A variable sends its adjoint only after receiving every contribution: on the tape its consumers come later, and the backward pass processes them first.")} />
             </Callout>
           )}
         </>
       }
     >
-      <SweepGraph tr={tr} sw={sw} hasVal={hasVal} current={current} phase={phase} sentList={sentList} adjNow={adjNow} adjKnown={adjKnown} narrow={narrow} nCons={nCons} back={back} />
+      <SweepGraph locale={locale} tr={tr} sw={sw} hasVal={hasVal} current={current} phase={phase} sentList={sentList} adjNow={adjNow} adjKnown={adjKnown} narrow={narrow} nCons={nCons} back={back} />
       <div style={{ font: '0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0.2rem 0.25rem' }}>
-        Bajo cada nodo, su valor (azul) y su adjunto (violeta). «·2» marca una variable con dos consumidores y «(1/2)», cuántas contribuciones ha recibido ya.
+        {loc("Bajo cada nodo, su valor (azul) y su adjunto (violeta). «·2» marca una variable con dos consumidores y «(1/2)», cuántas contribuciones ha recibido ya.", "Below each node, its value (blue) and adjoint (violet). “·2” marks a variable with two consumers and “(1/2)” shows how many contributions have arrived.")}
       </div>
-      <SweepTable tr={tr} sw={sw} hasVal={hasVal} current={current} sentList={sentList} adjNow={adjNow} adjKnown={adjKnown} narrow={narrow} nCons={nCons} />
+      <SweepTable locale={locale} tr={tr} sw={sw} hasVal={hasVal} current={current} sentList={sentList} adjNow={adjNow} adjKnown={adjKnown} narrow={narrow} nCons={nCons} />
     </Widget>
   );
 }
 
 interface GProps {
+  locale: Locale;
   tr: Trace;
   sw: ReturnType<typeof reverseSweep>;
   hasVal: (n: TraceNode) => boolean;
@@ -151,7 +154,8 @@ interface GProps {
   back: number;
 }
 
-function SweepGraph({ tr, sw, hasVal, current, phase, sentList, adjNow, adjKnown, narrow, nCons, back }: GProps) {
+function SweepGraph({ tr, sw, hasVal, current, phase, sentList, adjNow, adjKnown, narrow, nCons, back, locale }: GProps) {
+  const loc = (es: string, en: string) => locale === 'en' ? en : es;
   const [ref, width] = useWidth<HTMLDivElement>(640, 280);
   const maxD = Math.max(...tr.nodes.map((n) => n.depth));
   const cols = new Map<number, TraceNode[]>();
@@ -175,7 +179,7 @@ function SweepGraph({ tr, sw, hasVal, current, phase, sentList, adjNow, adjKnown
   const curEdges = new Set(phase === 'back' && current !== null ? sw.contribs.filter((c) => c.from === current).map((c) => `${c.to}>${c.from}`) : []);
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={width} height={height} role="img" aria-label="Grafo de la traza con valores y adjuntos" style={{ display: 'block' }}>
+      <svg width={width} height={height} role="img" aria-label={loc("Grafo de la traza con valores y adjuntos", "Trace graph with values and adjoints")} style={{ display: 'block' }}>
         <defs>
           <marker id="rs-arrow-adj" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
             <path d="M0,0 L10,5 L0,10 z" fill={ADJ} />
@@ -263,7 +267,8 @@ function SweepGraph({ tr, sw, hasVal, current, phase, sentList, adjNow, adjKnown
   );
 }
 
-function SweepTable({ tr, sw, hasVal, current, sentList, adjNow, adjKnown, narrow, nCons }: Omit<GProps, 'phase' | 'back'>) {
+function SweepTable({ tr, sw, hasVal, current, sentList, adjNow, adjKnown, narrow, nCons, locale }: Omit<GProps, 'phase' | 'back'>) {
+  const loc = (es: string, en: string) => locale === 'en' ? en : es;
   const cell: CSSProperties = { padding: narrow ? '0.2rem 0.3rem' : '0.25rem 0.5rem', borderBottom: '1px solid var(--line)', whiteSpace: 'nowrap', verticalAlign: 'middle' };
   const head: CSSProperties = { ...cell, font: '600 0.74rem var(--font-sans)', color: 'var(--ink-2)', textAlign: 'left', borderBottom: '1px solid var(--line-strong)' };
   // fórmula del adjunto de cada variable: suma de v̄_n ∂v_n/∂v_j sobre sus consumidores n
@@ -274,9 +279,9 @@ function SweepTable({ tr, sw, hasVal, current, sentList, adjNow, adjKnown, narro
         <thead>
           <tr>
             <th style={head}>Variable</th>
-            <th style={{ ...head, color: VAL }}>Valor</th>
+            <th style={{ ...head, color: VAL }}>{loc("Valor", "Value")}</th>
             <th style={{ ...head, color: ADJ }}>
-              Adjunto <Tex>{'\\bar v'}</Tex>
+              {loc("Adjunto", "Adjoint")} <Tex>{'\\bar v'}</Tex>
             </th>
             <th style={{ ...head, color: ADJ, textAlign: 'right' }} />
           </tr>
@@ -305,7 +310,7 @@ function SweepTable({ tr, sw, hasVal, current, sentList, adjNow, adjKnown, narro
                 <td style={{ ...cell, textAlign: 'right', fontFamily: 'var(--font-mono)', color: ADJ, fontWeight: 600 }}>
                   {adjKnown(n.idx)
                     ? got.length < terms.length
-                      ? `${parts} + … (faltan ${terms.length - got.length})`
+                      ? `${parts} + … (${loc('faltan', 'remaining')} ${terms.length - got.length})`
                       : got.length >= 2
                         ? `${parts} = ${num(adjNow(n.idx), 4)}`
                         : num(adjNow(n.idx), 4)

@@ -184,7 +184,8 @@ function localOrbits(f: Field, c: Vec2, r: number): Vec2[][] {
 const energy = (p: Vec2) => 0.5 * p[1] * p[1] + 1 - Math.cos(p[0]);
 const lvH = (p: Vec2) => p[0] - Math.log(p[0]) + p[1] - Math.log(p[1]);
 
-export default function PhasePlane() {
+export default function PhasePlane({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<SysKey>('pend');
   const [param, setParam] = useState(SYS.pend.param!.def);
   const [mode, setMode] = useState<GameMode>('cont');
@@ -246,9 +247,9 @@ export default function PhasePlane() {
     if (last.length < 2) return null;
     const a = last[0];
     const b = last[last.length - 1];
-    if (key === 'pend') return <Readout label="Energía $E = \tfrac12 y^2 + 1 - \cos x$: inicio → final" value={`${num(energy(a), 3)} → ${num(energy(b), 3)}`} />;
+    if (key === 'pend') return <Readout label={en ? "Energy $E = \\tfrac12 y^2 + 1 - \\cos x$: start → end" : "Energía $E = \\tfrac12 y^2 + 1 - \\cos x$: inicio → final"} value={`${num(energy(a), 3)} → ${num(energy(b), 3)}`} />;
     if (key === 'lv') {
-      if (a[0] <= 0 || a[1] <= 0) return <Readout label="Cantidad conservada $H$" value="no definida en los ejes" />;
+      if (a[0] <= 0 || a[1] <= 0) return <Readout label={en ? "Conserved quantity $H$" : "Cantidad conservada $H$"} value={en ? "undefined on the axes" : "no definida en los ejes"} />;
       let lo = Infinity;
       let hi = -Infinity;
       for (const p of last) {
@@ -256,16 +257,16 @@ export default function PhasePlane() {
         lo = Math.min(lo, v);
         hi = Math.max(hi, v);
       }
-      return <Readout label="$H$ en la órbita (mín, máx)" value={`${num(lo, 5)}, ${num(hi, 5)}`} />;
+      return <Readout label={en ? "$H$ on the orbit (min, max)" : "$H$ en la órbita (mín, máx)"} value={`${num(lo, 5)}, ${num(hi, 5)}`} />;
     }
     if (key === 'vdp') {
       const tail = last.slice(Math.floor(last.length * 0.7));
       const amp = Math.max(...tail.map((p) => Math.abs(p[0])));
-      return <Readout label="Amplitud final $\max\abs{x}$" value={num(amp, 3)} />;
+      return <Readout label={en ? "Final amplitude $\\max\\abs{x}$" : "Amplitud final $\\max\\abs{x}$"} value={num(amp, 3)} />;
     }
     const r0 = Math.hypot(a[0], a[1]);
     const r1 = Math.hypot(b[0], b[1]);
-    return <Readout label={discrete ? `Radio: inicio → tras ${last.length - 1} pasos` : 'Radio: inicio → final'} value={`${num(r0, 3)} → ${num(r1, 3)}`} emphasis={discrete} />;
+    return <Readout label={discrete ? `${en ? 'Radius: start → after' : 'Radio: inicio → tras'} ${last.length - 1} ${en ? 'steps' : 'pasos'}` : (en ? 'Radius: start → end' : 'Radio: inicio → final')} value={`${num(r0, 3)} → ${num(r1, 3)}`} emphasis={discrete} />;
   })();
 
   const verdict = (() => {
@@ -321,48 +322,49 @@ export default function PhasePlane() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => changeSystem('pend')}
-      hint="Pulsa en el plano para lanzar una trayectoria; pulsa un equilibrio (o elígelo en «Lupa en») para verlo en la lupa."
+      hint={en ? "Click the plane to launch a trajectory; click an equilibrium (or choose it under “Zoom at”) to inspect it." : "Pulsa en el plano para lanzar una trayectoria; pulsa un equilibrio (o elígelo en «Lupa en») para verlo en la lupa."}
       controls={
         <>
-          <Select label="Sistema" value={key} options={(Object.keys(SYS) as SysKey[]).map((k) => ({ value: k, label: SYS[k].label.replace(/\$/g, '') }))} onChange={changeSystem} />
-          {def.param && <Slider label={def.param.label} value={param} min={def.param.min} max={def.param.max} step={def.param.step} onChange={setParam} format={(v) => num(v, 2)} />}
+          <Select label={en ? "System" : "Sistema"} value={key} options={(Object.keys(SYS) as SysKey[]).map((k) => ({ value: k, label: en ? ({ pend: 'Damped pendulum', lv: 'Lotka-Volterra', vdp: 'Van der Pol', game: 'Bilinear game f(x, y) = xy' } as const)[k] : SYS[k].label.replace(/\$/g, '') }))} onChange={changeSystem} />
+          {def.param && <Slider label={en ? def.param.label.replace('Rozamiento', 'Friction').replace('No linealidad', 'Nonlinearity') : def.param.label} value={param} min={def.param.min} max={def.param.max} step={def.param.step} onChange={setParam} format={(v) => num(v, 2)} />}
           {key === 'game' && (
-            <ControlGroup title="Dinámica">
+            <ControlGroup title={en ? "Dynamics" : "Dinámica"}>
               <Segmented
                 value={mode}
                 onChange={setMode}
                 options={[
-                  { value: 'cont', label: 'Flujo' },
-                  { value: 'sim', label: 'Simultáneo' },
-                  { value: 'alt', label: 'Alternado' },
+                  { value: 'cont', label: en ? 'Flow' : 'Flujo' },
+                  { value: 'sim', label: en ? 'Simultaneous' : 'Simultáneo' },
+                  { value: 'alt', label: en ? 'Alternating' : 'Alternado' },
                 ]}
               />
-              {mode !== 'cont' && <Slider label="Paso $h$" value={h} min={0.05} max={0.6} step={0.01} onChange={setH} format={(v) => num(v, 2)} />}
+              {mode !== 'cont' && <Slider label={en ? "Step $h$" : "Paso $h$"} value={h} min={0.05} max={0.6} step={0.01} onChange={setH} format={(v) => num(v, 2)} />}
             </ControlGroup>
           )}
           {eqs.length > 1 && (
-            <Segmented label="Lupa en" value={String(Math.min(eqIdx, eqs.length - 1))} onChange={(v) => setEqIdx(Number(v))} options={eqs.map((q, i) => ({ value: String(i), label: q.name }))} />
+            <Segmented label={en ? "Zoom at" : "Lupa en"} value={String(Math.min(eqIdx, eqs.length - 1))} onChange={(v) => setEqIdx(Number(v))} options={eqs.map((q, i) => ({ value: String(i), label: q.name }))} />
           )}
-          <Slider label="Tamaño de la lupa" value={zoom} min={0.15} max={2} step={0.05} onChange={setZoom} format={(v) => `×${num(v, 2)}`} />
-          <Button onClick={() => setSeeds([])}>Borrar trayectorias</Button>
+          <Slider label={en ? "Zoom size" : "Tamaño de la lupa"} value={zoom} min={0.15} max={2} step={0.05} onChange={setZoom} format={(v) => `×${num(v, 2)}`} />
+          <Button onClick={() => setSeeds([])}>{en ? 'Clear trajectories' : 'Borrar trayectorias'}</Button>
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\mat{J}(\\vb{x}^*) = ${matTex(J)}`} />
           <LiveTex tex={discrete ? (mode === 'sim' ? `\\abs{1 \\pm ih} = ${num(Math.sqrt(1 + h * h), 4)}` : `\\det = 1`) : eigTex(e)} />
-          <Readout label="Tipo (linealización)" value={discrete ? (mode === 'sim' ? 'espiral divergente' : 'elipse cerrada') : cl.kind} emphasis />
+          <Readout label={en ? "Type (linearization)" : "Tipo (linealización)"} value={discrete ? (mode === 'sim' ? (en ? 'diverging spiral' : 'espiral divergente') : (en ? 'closed ellipse' : 'elipse cerrada')) : en ? cl.kind.replace('centro lineal', 'linear center').replace('foco estable', 'stable focus').replace('foco inestable', 'unstable focus').replace('no hiperbólico', 'nonhyperbolic').replace('nodo estable', 'stable node').replace('nodo inestable', 'unstable node').replace('silla', 'saddle') : cl.kind} emphasis />
           {lastReadout}
           <Callout tone={verdict.tone}>
-            <RichText text={verdict.text} />
+            <RichText text={en ? (discrete ? (mode === 'sim' ? `The simultaneous step is the linear map $\\begin{bmatrix} 1 & -h \\\\ h & 1 \\end{bmatrix}$, with eigenvalues $1 \\pm ih$ of magnitude $\\sqrt{1 + h^2} = ${num(Math.sqrt(1 + h * h), 4)} > 1$: the continuous-flow center becomes a diverging spiral for every $h > 0$.` : 'The alternating step has determinant 1 and, for $h < 2$, eigenvalues of magnitude 1: iterates follow a closed ellipse and do not diverge.') : cl.hyperbolic ? `Hyperbolic (no eigenvalue with zero real part): by Hartman–Grobman, near $\\vb{x}^*$ the nonlinear portrait is a deformed copy of the linear one. Verdict: ${cl.verdict === 'asintóticamente estable' ? 'asymptotically stable' : cl.verdict === 'inestable' ? 'unstable' : 'inconclusive'}.` : `Nonhyperbolic (zero real part): linearization is inconclusive.${key === 'lv' ? ' Here the conserved quantity $H$ forces closed orbits: this is a true center.' : key === 'pend' ? ' Without friction energy is conserved and orbits close; with $c > 0$ the equilibrium is no longer a center.' : key === 'game' ? ' The flow is linear and the center exact, but no Euler step preserves it: try discrete mode.' : ' With $\\mu = 0$ the system is the linear harmonic oscillator: an exact center.'}`) : verdict.text} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={def.x} y={def.y} height={narrow ? 330 : 420} grid="major" xStep={1} yStep={1} ticks={!narrow} onClick={onClick} ariaLabel={`Plano de fases: ${def.label}`}>
+          <Plot x={def.x} y={def.y} height={narrow ? 330 : 420} grid="major" xStep={1} yStep={1} ticks={!narrow} onClick={onClick} ariaLabel={en ? 'Phase plane' : `Plano de fases: ${def.label}`}>
             <DirectionField f={f} step={narrow ? def.step * 1.6 : def.step} />
             {key === 'game' && discrete && <Parametric f={(t) => [1.4 * Math.cos(t), 1.4 * Math.sin(t)]} color="var(--ink-3)" width={1} dashed />}
             <Polygon points={square(eq.p, r)} fill="var(--accent)" fillOpacity={0.06} stroke="var(--accent)" width={1.25} />
@@ -393,22 +395,22 @@ export default function PhasePlane() {
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'trayectoria (pulsa para lanzar otra)', color: 'var(--viz-1)', kind: 'arrow' },
-                { label: 'equilibrio (relleno si es asintóticamente estable)', color: 'var(--ink)', kind: 'dot' },
-                ...(key === 'game' && discrete ? [{ label: 'círculo que conserva el flujo', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+                { label: en ? 'trajectory (click to launch another)' : 'trayectoria (pulsa para lanzar otra)', color: 'var(--viz-1)', kind: 'arrow' },
+                { label: en ? 'equilibrium (filled if asymptotically stable)' : 'equilibrio (relleno si es asintóticamente estable)', color: 'var(--ink)', kind: 'dot' },
+                ...(key === 'game' && discrete ? [{ label: en ? 'circle preserved by the flow' : 'círculo que conserva el flujo', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: narrow ? '0.5rem' : '1rem', minWidth: 0 }}>
-          {lupaPlot(f, orbitsNL, `No lineal, cerca de ${eq.name}`, false)}
-          {lupaPlot(lin, orbitsL, 'Linealización $\\dot{\\vb{u}} = \\mat{J}\\vb{u}$', true)}
+          {lupaPlot(f, orbitsNL, `${en ? 'Nonlinear, near' : 'No lineal, cerca de'} ${eq.name}`, false)}
+          {lupaPlot(lin, orbitsL, (en ? 'Linearization $\\dot{\\vb{u}} = \\mat{J}\\vb{u}$' : 'Linealización $\\dot{\\vb{u}} = \\mat{J}\\vb{u}$'), true)}
         </div>
         {e.vecs && !discrete && (
           <Legend
             items={[
-              { label: `recta propia de $\\lambda_1 = ${tn(e.re[0])}$`, color: ROLE.e1, kind: 'line' },
-              { label: `recta propia de $\\lambda_2 = ${tn(e.re[1])}$`, color: ROLE.e2, kind: 'line' },
+              { label: `${en ? 'eigenline of' : 'recta propia de'} $\\lambda_1 = ${tn(e.re[0])}$`, color: ROLE.e1, kind: 'line' },
+              { label: `${en ? 'eigenline of' : 'recta propia de'} $\\lambda_2 = ${tn(e.re[1])}$`, color: ROLE.e2, kind: 'line' },
             ]}
           />
         )}

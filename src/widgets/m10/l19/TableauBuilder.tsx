@@ -105,7 +105,7 @@ function conceptColor(f: Frame, nodeId: number, k: string) {
   return 'var(--ink)';
 }
 
-function BranchTree({ branches, frames, step, width }: { branches: Branch[]; frames: Frame[]; step: number; width: number }) {
+function BranchTree({ branches, frames, step, width, locale = 'es' }: { branches: Branch[]; frames: Frame[]; step: number; width: number; locale?: 'es' | 'en' }) {
   // momento en que aparece cada rama: el primer fotograma que la usa
   const born = new Map<number, number>();
   frames.forEach((f, i) => {
@@ -138,7 +138,7 @@ function BranchTree({ branches, frames, step, width }: { branches: Branch[]; fra
   const cur = frames[step]?.branch ?? 0;
   const status = (b: Branch) => (b.closedAt !== null && b.closedAt <= step ? 'closed' : b.openAt !== null && b.openAt <= step ? 'open' : b.limitAt !== null && b.limitAt <= step ? 'limit' : 'run');
   return (
-    <svg width="100%" viewBox={`0 0 ${r2(W)} ${H}`} role="img" aria-label="Árbol de ramas de la búsqueda" style={{ display: 'block', maxWidth: W }}>
+    <svg width="100%" viewBox={`0 0 ${r2(W)} ${H}`} role="img" aria-label={locale === 'en' ? 'Search branch tree' : 'Árbol de ramas de la búsqueda'} style={{ display: 'block', maxWidth: W }}>
       {visible.map((b) =>
         b.parent !== null && pos.has(b.parent) ? (
           <g key={`e${b.id}`}>
@@ -168,7 +168,10 @@ function BranchTree({ branches, frames, step, width }: { branches: Branch[]; fra
   );
 }
 
-export default function TableauBuilder() {
+export default function TableauBuilder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetEn: Record<PKey, string> = { branch: 'A disjunction, one closed branch', clashSucc: 'Clash in a successor', bothClosed: 'Both branches close', cyclic: 'Cyclic TBox: blocking', cyclicClash: 'Cyclic TBox with clash', security: 'Security: isolated web server?' };
+  const ruleEn: Record<Frame['rule'], string> = { init: 'start', and: '⊓ rule', tbox: 'TBox rule', forall: '∀ rule', or: '⊔ rule (branching)', exists: '∃ rule', block: 'blocking', clash: 'clash', open: 'complete tree', backtrack: 'backtrack', limit: 'limit' };
   const [preset, setPreset] = useState<PKey>('branch');
   const [concept, setConcept] = useState(PRESETS.branch.concept);
   const [tbox, setTbox] = useState(PRESETS.branch.tbox.join('\n'));
@@ -179,11 +182,11 @@ export default function TableauBuilder() {
     try {
       const C = parseConcept(concept);
       const T = parseTBox(tbox.split('\n'));
-      return { res: conceptTableau(C, T, { blocking, maxNodes: blocking ? 12 : 6 }), T, error: null as string | null };
+      return { res: conceptTableau(C, T, { blocking, maxNodes: blocking ? 12 : 6, locale }), T, error: null as string | null };
     } catch (e) {
       return { res: null, T: null, error: e instanceof ParseError || e instanceof Error ? e.message : String(e) };
     }
-  }, [concept, tbox, blocking]);
+  }, [concept, tbox, blocking, locale]);
 
   const res = built.res;
   const total = res ? res.frames.length : 1;
@@ -212,10 +215,10 @@ export default function TableauBuilder() {
   const finalMsg = !res
     ? null
     : res.result === 'sat'
-      ? { tone: 'good' as const, text: 'Satisfacible: hay una rama abierta y completa, y de ella se lee un modelo.' }
+      ? { tone: 'good' as const, text: en ? 'Satisfiable: an open, complete branch yields a model.' : 'Satisfacible: hay una rama abierta y completa, y de ella se lee un modelo.' }
       : res.result === 'unsat'
-        ? { tone: 'warn' as const, text: 'Insatisfacible: todas las ramas acaban en choque.' }
-        : { tone: 'warn' as const, text: blocking ? 'El ejemplo se corta por tamaño.' : 'Sin bloqueo, la regla ∃ crea sucesores para siempre: el procedimiento no termina.' };
+        ? { tone: 'warn' as const, text: en ? 'Unsatisfiable: all branches end in a clash.' : 'Insatisfacible: todas las ramas acaban en choque.' }
+        : { tone: 'warn' as const, text: en ? (blocking ? 'The example stops due to its size.' : 'Without blocking, the ∃ rule creates successors forever: the procedure does not terminate.') : (blocking ? 'El ejemplo se corta por tamaño.' : 'Sin bloqueo, la regla ∃ crea sucesores para siempre: el procedimiento no termina.') };
 
   const state = frame?.state;
 
@@ -229,14 +232,15 @@ export default function TableauBuilder() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => choose('branch')}
-      hint="Elige un ejemplo o escribe tu concepto y tu TBox. Reproduce la construcción: cada paso aplica una regla; los conceptos nuevos salen en azul y los que chocan, en rojo."
+      hint={en ? 'Choose an example or enter a concept and TBox. Play the construction: each step applies a rule; new concepts appear in blue and clashes in red.' : 'Elige un ejemplo o escribe tu concepto y tu TBox. Reproduce la construcción: cada paso aplica una regla; los conceptos nuevos salen en azul y los que chocan, en rojo.'}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={ORDER.map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={choose} />
+          <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={ORDER.map((k) => ({ value: k, label: en ? presetEn[k] : PRESETS[k].label }))} onChange={choose} />
           <label style={{ display: 'grid', gap: 3, font: '12px var(--font-sans)', color: 'var(--ink-2)', minWidth: 0 }}>
-            Concepto (⊓ ⊔ ¬ ∃R.C ∀R.C, o and, or, not, some, all)
+            {en ? 'Concept (⊓ ⊔ ¬ ∃R.C ∀R.C, or and, or, not, some, all)' : 'Concepto (⊓ ⊔ ¬ ∃R.C ∀R.C, o and, or, not, some, all)'}
             <input
               value={concept}
               spellCheck={false}
@@ -246,7 +250,7 @@ export default function TableauBuilder() {
             />
           </label>
           <label style={{ display: 'grid', gap: 3, font: '12px var(--font-sans)', color: 'var(--ink-2)', minWidth: 0 }}>
-            TBox: un axioma por línea (C ⊑ D o A ≡ C; también {'<='} y ==)
+            {en ? 'TBox: one axiom per line (C ⊑ D or A ≡ C; also <= and ==)' : 'TBox: un axioma por línea (C ⊑ D o A ≡ C; también <= y ==)'}
             <textarea
               value={tbox}
               rows={3}
@@ -255,28 +259,28 @@ export default function TableauBuilder() {
               style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, padding: '4px 8px', borderRadius: 6, borderWidth: 0, borderStyle: 'none', boxShadow: 'inset 0 0 0 1px var(--viz-grid)', backgroundColor: 'var(--viz-surface)', color: 'var(--ink)', minWidth: 0, width: '100%', boxSizing: 'border-box', resize: 'vertical' }}
             />
           </label>
-          <Toggle label="Bloqueo por inclusión" checked={blocking} onChange={setBlocking} />
-          {res && <Player stepper={stepper} label={(k) => `paso ${Math.min(k, total - 1) + 1} de ${total}`} />}
+          <Toggle label={en ? 'Subset blocking' : 'Bloqueo por inclusión'} checked={blocking} onChange={setBlocking} />
+          {res && <Player locale={locale} stepper={stepper} label={(k) => `${en ? 'step' : 'paso'} ${Math.min(k, total - 1) + 1} ${en ? 'of' : 'de'} ${total}`} />}
         </>
       }
       readouts={
         res && frame ? (
           <>
-            <Readout label="Regla de este paso" value={RULE_NAME[frame.rule]} emphasis={frame.rule === 'clash' || frame.rule === 'block'} />
-            <Readout label="Nodos en el árbol" value={String(frame.state.nodes.length)} />
-            <Readout label="Ramas cerradas hasta aquí" value={String(closedSoFar)} />
+            <Readout label={en ? 'Rule at this step' : 'Regla de este paso'} value={en ? ruleEn[frame.rule] : RULE_NAME[frame.rule]} emphasis={frame.rule === 'clash' || frame.rule === 'block'} />
+            <Readout label={en ? 'Nodes in tree' : 'Nodos en el árbol'} value={String(frame.state.nodes.length)} />
+            <Readout label={en ? 'Branches closed so far' : 'Ramas cerradas hasta aquí'} value={String(closedSoFar)} />
             {finalMsg && step === total - 1 && <Callout tone={finalMsg.tone}>{finalMsg.text}</Callout>}
             {built.T && built.T.described.length > 0 && (
               <div style={{ font: '11.5px/1.5 var(--font-mono)', color: 'var(--ink-2)', minWidth: 0, overflowWrap: 'anywhere' }}>
-                <div style={{ font: '600 12px var(--font-sans)', marginBottom: 2 }}>Cómo usa la TBox el razonador</div>
+                <div style={{ font: '600 12px var(--font-sans)', marginBottom: 2 }}>{en ? 'How the reasoner uses the TBox' : 'Cómo usa la TBox el razonador'}</div>
                 {built.T.described.map((d, i) => (
-                  <div key={i}>{d}</div>
+                  <div key={i}>{en ? d.replace('(despliegue perezoso)', '(lazy unfolding)').replace('(absorbido)', '(absorbed)').replace('(internalizado)', '(internalized)') : d}</div>
                 ))}
               </div>
             )}
           </>
         ) : (
-          <Callout tone="warn">{built.error}</Callout>
+          <Callout tone="warn">{en ? 'Could not parse the concept or TBox; check their syntax.' : built.error}</Callout>
         )
       }
     >
@@ -284,10 +288,10 @@ export default function TableauBuilder() {
         {frame && state && (
           <>
             <div style={{ font: '13px/1.45 var(--font-sans)', color: 'var(--ink)', background: 'var(--viz-grid)', borderRadius: 6, padding: '6px 10px', marginBottom: 8, minHeight: 40, overflowWrap: 'anywhere' }}>
-              <b style={{ color: frame.rule === 'clash' ? BAD : frame.rule === 'open' ? OK : frame.rule === 'block' ? BLK : 'var(--ink)' }}>{RULE_NAME[frame.rule]}.</b> {frame.text}
+              <b style={{ color: frame.rule === 'clash' ? BAD : frame.rule === 'open' ? OK : frame.rule === 'block' ? BLK : 'var(--ink)' }}>{en ? ruleEn[frame.rule] : RULE_NAME[frame.rule]}.</b> {frame.text}
             </div>
             {useTree && L ? (
-              <svg width="100%" viewBox={`0 0 ${r2(L.W)} ${r2(L.H)}`} role="img" aria-label="Árbol de completado del tableaux" style={{ display: 'block', maxWidth: L.W, margin: '0 auto' }}>
+              <svg width="100%" viewBox={`0 0 ${r2(L.W)} ${r2(L.H)}`} role="img" aria-label={en ? 'Tableau completion tree' : 'Árbol de completado del tableaux'} style={{ display: 'block', maxWidth: L.W, margin: '0 auto' }}>
                 <defs>
                   <marker id="tb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                     <path d="M0,0 L10,5 L0,10 z" style={{ fill: 'var(--ink-2)' }} />
@@ -332,8 +336,8 @@ export default function TableauBuilder() {
                       <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={6} style={{ fill: 'var(--viz-surface)', stroke: clash ? BAD : blocked ? BLK : focus ? NEW : 'var(--ink-3)', strokeWidth: focus || clash ? 2.2 : 1.2, strokeDasharray: blocked ? '5 3' : undefined }} />
                       <text x={r2(b.x + 8)} y={r2(b.y + 14)} style={{ font: '600 11.5px var(--font-sans)', fill: 'var(--ink-2)' }}>
                         {n.name}
-                        {blocked ? `  · bloqueado por ${state.nodes[state.blocked[n.id]].name}` : ''}
-                        {clash ? '  · choque' : ''}
+                        {blocked ? `  · ${en ? 'blocked by' : 'bloqueado por'} ${state.nodes[state.blocked[n.id]].name}` : ''}
+                        {clash ? (en ? '  · clash' : '  · choque') : ''}
                       </text>
                       {renderLabel(n.id).map((c, i) => (
                         <text key={c.k} x={r2(b.x + 8)} y={r2(b.y + 30 + i * LINE)} style={{ font: `${c.bold ? 700 : 400} 11.5px var(--font-mono)`, fill: c.col }}>
@@ -345,7 +349,7 @@ export default function TableauBuilder() {
                 })}
               </svg>
             ) : (
-              <div style={{ display: 'grid', gap: 6, minWidth: 0 }} role="list" aria-label="Árbol de completado del tableaux">
+              <div style={{ display: 'grid', gap: 6, minWidth: 0 }} role="list" aria-label={en ? 'Tableau completion tree' : 'Árbol de completado del tableaux'}>
                 {state.nodes.map((n) => {
                   const focus = frame.node === n.id;
                   const blocked = state.blocked[n.id] !== undefined;
@@ -355,9 +359,9 @@ export default function TableauBuilder() {
                     <div key={n.id} role="listitem" style={{ marginLeft: Math.min(n.depth, 6) * 16, minWidth: 0, borderRadius: 6, padding: '4px 8px', boxShadow: `inset 0 0 0 ${focus || clash ? 2 : 1}px ${clash ? BAD : blocked ? BLK : focus ? NEW : 'var(--viz-grid)'}`, borderStyle: 'none' }}>
                       <div style={{ font: '600 11.5px var(--font-sans)', color: 'var(--ink-2)' }}>
                         {n.name}
-                        {inEdge ? ` (${inEdge.role}-sucesor de ${state.nodes[inEdge.from].name})` : ''}
-                        {blocked ? ` · bloqueado por ${state.nodes[state.blocked[n.id]].name}` : ''}
-                        {clash ? ' · choque' : ''}
+                        {inEdge ? ` (${inEdge.role}-${en ? 'successor of' : 'sucesor de'} ${state.nodes[inEdge.from].name})` : ''}
+                        {blocked ? ` · ${en ? 'blocked by' : 'bloqueado por'} ${state.nodes[state.blocked[n.id]].name}` : ''}
+                        {clash ? (en ? ' · clash' : ' · choque') : ''}
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px', font: '11.5px/1.45 var(--font-mono)', minWidth: 0 }}>
                         {renderLabel(n.id).map((c) => (
@@ -373,17 +377,17 @@ export default function TableauBuilder() {
             )}
             {res && res.branches.length > 1 && (
               <div style={{ marginTop: 10 }}>
-                <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>Ramas de la búsqueda: cada ⊔ bifurca; ✗ es una rama cerrada por un choque</div>
-                <BranchTree branches={res.branches} frames={res.frames} step={step} width={Math.min(width, 520)} />
+                <div style={{ font: '600 12px var(--font-sans)', color: 'var(--ink-2)', marginBottom: 2 }}>{en ? 'Search branches: each ⊔ branches; ✗ is a branch closed by a clash' : 'Ramas de la búsqueda: cada ⊔ bifurca; ✗ es una rama cerrada por un choque'}</div>
+                <BranchTree locale={locale} branches={res.branches} frames={res.frames} step={step} width={Math.min(width, 520)} />
               </div>
             )}
             <div style={{ marginTop: 6 }}>
               <Legend
                 items={[
-                  { label: 'añadido en este paso', color: NEW, kind: 'dot' },
-                  { label: 'choque', color: BAD, kind: 'dot' },
-                  { label: 'rama o árbol abierto', color: OK, kind: 'dot' },
-                  { label: 'bloqueo', color: BLK, kind: 'dash' },
+                  { label: en ? 'added in this step' : 'añadido en este paso', color: NEW, kind: 'dot' },
+                  { label: en ? 'clash' : 'choque', color: BAD, kind: 'dot' },
+                  { label: en ? 'open branch or tree' : 'rama o árbol abierto', color: OK, kind: 'dot' },
+                  { label: en ? 'blocking' : 'bloqueo', color: BLK, kind: 'dash' },
                 ]}
               />
             </div>

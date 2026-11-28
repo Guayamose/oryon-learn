@@ -179,7 +179,8 @@ function trainStep(st: TrainState, K: number, optimal: boolean) {
 
 const reducedMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-export default function InfoNceCeiling() {
+export default function InfoNceCeiling({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [K, setK] = useState<'16' | '64' | '256'>('64');
   const [mode, setMode] = useState<'train' | 'opt'>('train');
   const [seed, setSeed] = useState(1);
@@ -265,20 +266,20 @@ export default function InfoNceCeiling() {
   const done = step >= TOTAL;
   const nce = tailStats('nce');
   const note = (() => {
-    if (!done) return { tone: 'info' as const, text: `Entrenando: paso ${step} de ${TOTAL}. La escalera discontinua es la información verdadera.` };
+    if (!done) return { tone: 'info' as const, text: en ? `Training: step ${step} of ${TOTAL}. The dashed staircase is the true information.` : `Entrenando: paso ${step} de ${TOTAL}. La escalera discontinua es la información verdadera.` };
     if (mode === 'opt')
-      return { tone: 'warn' as const, text: `Con el crítico exacto InfoNCE se satura igual en $\\log K = ${num(logK, 2)}$: el techo es de la cota, no del entrenamiento. NWJ es insesgada pero ruidosa, y MINE evaluada en el lote sobreestima (el logaritmo de una media de lote está sesgado hacia abajo).` };
-    return { tone: 'good' as const, text: `InfoNCE termina en ${nce ? num(nce.mean, 2) : '…'} con 10 nats verdaderos: nunca puede pasar de $\\log K = ${num(logK, 2)}$, aunque su varianza es mínima. NWJ y MINE suben más, pero con oscilaciones de varios nats. Prueba otro $K$.` };
+      return { tone: 'warn' as const, text: en ? `With the exact critic InfoNCE still saturates at $\\log K = ${num(logK, 2)}$: the ceiling belongs to the bound, not training. NWJ is unbiased but noisy, and batch-evaluated MINE overestimates (the log of a batch mean is downward biased).` : `Con el crítico exacto InfoNCE se satura igual en $\\log K = ${num(logK, 2)}$: el techo es de la cota, no del entrenamiento. NWJ es insesgada pero ruidosa, y MINE evaluada en el lote sobreestima (el logaritmo de una media de lote está sesgado hacia abajo).` };
+    return { tone: 'good' as const, text: en ? `InfoNCE finishes at ${nce ? num(nce.mean, 2) : '…'} with 10 true nats: it can never exceed $\\log K = ${num(logK, 2)}$, though variance is minimal. NWJ and MINE rise higher but fluctuate by several nats. Try another $K$.` : `InfoNCE termina en ${nce ? num(nce.mean, 2) : '…'} con 10 nats verdaderos: nunca puede pasar de $\\log K = ${num(logK, 2)}$, aunque su varianza es mínima. NWJ y MINE suben más, pero con oscilaciones de varios nats. Prueba otro $K$.` };
   })();
 
   return (
     <Widget
       onReset={reset}
-      hint="Cambia el tamaño de lote $K$ y compara la línea azul con $\log K$. Pasa al crítico óptimo: ¿desaparece el techo?"
+      hint={en ? "Change batch size $K$ and compare the blue line with $\\log K$. Switch to the optimal critic: does the ceiling disappear?" : "Cambia el tamaño de lote $K$ y compara la línea azul con $\\log K$. Pasa al crítico óptimo: ¿desaparece el techo?"}
       controls={
         <>
           <Segmented
-            label="Tamaño de lote $K$"
+            label={en ? "Batch size $K$" : "Tamaño de lote $K$"}
             value={K}
             options={[
               { value: '16', label: '16' },
@@ -288,29 +289,29 @@ export default function InfoNceCeiling() {
             onChange={setK}
           />
           <Segmented
-            label="Crítico"
+            label={en ? "Critic" : "Crítico"}
             value={mode}
             options={[
-              { value: 'train', label: 'Entrenado' },
-              { value: 'opt', label: 'Óptimo' },
+              { value: 'train', label: en ? 'Trained' : 'Entrenado' },
+              { value: 'opt', label: en ? 'Optimal' : 'Óptimo' },
             ]}
             onChange={setMode}
           />
-          <ControlGroup title="Cotas visibles">
+          <ControlGroup title={en ? "Visible bounds" : "Cotas visibles"}>
             {ESTS.map((e) => (
               <Toggle key={e} label={NAME[e]} checked={show[e]} onChange={(v) => setShow((s) => ({ ...s, [e]: v }))} color={COLOR[e]} />
             ))}
           </ControlGroup>
-          <Button onClick={() => setSeed((s) => s + 1)}>Volver a entrenar</Button>
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Retrain' : 'Volver a entrenar'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Escalón actual: $I$ verdadera" value={`${LEVELS[level]} nats`} />
-          <Readout label="Techo $\log K$" value={num(logK, 2)} color="var(--viz-8)" />
+          <Readout label={en ? "Current step: true $I$" : "Escalón actual: $I$ verdadera"} value={`${LEVELS[level]} nats`} />
+          <Readout label={en ? "Ceiling $\\log K$" : "Techo $\\log K$"} value={num(logK, 2)} color="var(--viz-8)" />
           {ESTS.map((e) => {
             const s = tailStats(e);
-            return <Readout key={e} label={`${NAME[e]} (media ± desv.)`} value={s ? `${num(s.mean, 2)} ± ${num(s.sd, 2)}` : '…'} color={COLOR[e]} emphasis={e === 'nce'} />;
+            return <Readout key={e} label={`${NAME[e]} (${en ? 'mean ± sd' : 'media ± desv.'})`} value={s ? `${num(s.mean, 2)} ± ${num(s.sd, 2)}` : '…'} color={COLOR[e]} emphasis={e === 'nce'} />;
           })}
           <Callout tone={note.tone}>
             <RichText text={note.text} />
@@ -319,7 +320,7 @@ export default function InfoNceCeiling() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Estimaciones de InfoNCE, NWJ y MINE durante el entrenamiento con la información verdadera en escalera" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? "InfoNCE, NWJ and MINE estimates during training with true information in steps" : "Estimaciones de InfoNCE, NWJ y MINE durante el entrenamiento con la información verdadera en escalera"} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 2, 4, 6, 8, 10, 12].map((t) => (
             <g key={t}>
               <line x1={m.l} x2={w - m.r} y1={Y(t)} y2={Y(t)} stroke="var(--viz-grid)" />
@@ -337,7 +338,7 @@ export default function InfoNceCeiling() {
             </g>
           ))}
           <text x={w - m.r} y={H - 4} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            paso de entrenamiento (nats en el eje vertical)
+            {en ? 'training step (nats on vertical axis)' : 'paso de entrenamiento (nats en el eje vertical)'}
           </text>
           <line x1={m.l} x2={w - m.r} y1={Y(logK)} y2={Y(logK)} stroke="var(--viz-8)" strokeWidth={1.5} strokeDasharray="6 4" />
           <text x={m.l + 4} y={Y(logK) - 5} style={{ ...txt, fill: 'var(--viz-8)', fontWeight: 600, ...halo }}>
@@ -356,7 +357,7 @@ export default function InfoNceCeiling() {
         <Legend
           items={[
             ...ESTS.filter((e) => show[e]).map((e) => ({ label: NAME[e], color: COLOR[e], kind: 'line' as const })),
-            { label: '$I$ verdadera', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'true $I$' : '$I$ verdadera', color: 'var(--ink-2)', kind: 'dash' },
             { label: '$\\log K$', color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Polygon, Segment, PointMark, FunctionGraph, Curve, Slider, Button, Readout, Legend, RichText, Callout, useAnimationFrame, useNarrow, rng, num, pct } from '@/widgets/kit';
 import { buildZiggurat, zigAttempt, zigF, type ZigOutcome } from './lib';
@@ -19,7 +20,8 @@ const NS = [4, 8, 16, 32, 64, 128, 256];
 const COLORS: Record<ZigOutcome, string> = { fast: 'var(--viz-1)', wedge: 'var(--viz-3)', tail: 'var(--viz-5)', reject: 'var(--viz-8)' };
 const XMAX = 4.2;
 
-export default function ZigguratLayers() {
+export default function ZigguratLayers({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [ni, setNi] = useState(1); // n = 8
   const [count, setCount] = useState(300);
@@ -71,40 +73,40 @@ export default function ZigguratLayers() {
   const borders = n <= 64;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setNi(1);
         setCount(300);
         setRunning(false);
       }}
-      hint="Cambia el número de capas y lanza muestras. Azul: resueltas con una sola comparación; aguamarina y rojo: cuñas que necesitan evaluar $e^{-x^2/2}$."
+      hint={tr("Cambia el número de capas y lanza muestras. Azul: resueltas con una sola comparación; aguamarina y rojo: cuñas que necesitan evaluar $e^{-x^2/2}$.", "Change the number of layers and draw samples. Blue: resolved with one comparison; aquamarine and red: wedges requiring evaluation of $e^{-x^2/2}$.")}
       controls={
         <>
-          <Slider label="Capas $n$" value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => { setNi(Math.round(v)); setCount(300); }} format={(v) => String(NS[Math.round(v)])} />
+          <Slider label={tr("Capas $n$", "Layers $n$")} value={ni} min={0} max={NS.length - 1} step={1} onChange={(v) => { setNi(Math.round(v)); setCount(300); }} format={(v) => String(NS[Math.round(v)])} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={() => setRunning((r) => !r)}>{running ? 'Parar' : 'Lanzar muestras'}</Button>
+            <Button variant="primary" onClick={() => setRunning((r) => !r)}>{running ? tr("Parar", "Stop") : tr("Lanzar muestras", "Draw samples")}</Button>
             <Button onClick={() => setCount((k) => Math.min(40000, k + 5000))}>+5000</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Inicio de la cola, $r$" value={num(Z.r, 4)} />
-          <Readout label="Área de cada capa, $v$" value={Z.v < 0.01 ? Z.v.toExponential(4).replace('-', '−') : num(Z.v, 4)} />
-          <Readout label="Vía rápida, teórica $\frac1n\sum_i x_{i+1}/x_i$" value={pct(Z.fast, 2)} />
-          <Readout label={`Vía rápida, observada (${draws.length} intentos)`} value={pct(tally.fast / N, 2)} emphasis />
-          <Readout label="Cuña aceptada" value={pct(tally.wedge / N, 1)} />
-          <Readout label="Cuña rechazada" value={pct(tally.reject / N, 1)} />
-          <Readout label="Cola" value={pct(tally.tail / N, 2)} />
+          <Readout label={tr("Inicio de la cola, $r$", "Start of tail, $r$")} value={num(Z.r, 4)} />
+          <Readout label={tr("Área de cada capa, $v$", "Area of each layer, $v$")} value={Z.v < 0.01 ? Z.v.toExponential(4).replace('-', '−') : num(Z.v, 4)} />
+          <Readout label={tr("Vía rápida, teórica $\\frac1n\\sum_i x_{i+1}/x_i$", "Fast path, theoretical $\\frac1n\\sum_i x_{i+1}/x_i$")} value={pct(Z.fast, 2)} />
+          <Readout label={`${tr('Vía rápida, observada', 'Fast path, observed')} (${draws.length} ${tr('intentos', 'attempts')})`} value={pct(tally.fast / N, 2)} emphasis />
+          <Readout label={tr("Cuña aceptada", "Accepted wedge")} value={pct(tally.wedge / N, 1)} />
+          <Readout label={tr("Cuña rechazada", "Rejected wedge")} value={pct(tally.reject / N, 1)} />
+          <Readout label={tr("Cola", "Tail")} value={pct(tally.tail / N, 2)} />
           {n >= 128 && (
             <Callout tone="good">
-              <RichText text={`Con ${n} capas, ${pct(Z.fast, 1)} de los intentos se resuelven con un entero aleatorio, una consulta a la tabla y una comparación: sin $\\exp$, sin $\\log$, sin raíces.`} />
+              <RichText text={locale === 'en' ? `With ${n} layers, ${pct(Z.fast, 1)} of attempts are resolved with a random integer, a table lookup and a comparison: no $\\exp$, no $\\log$, no roots.` : `Con ${n} capas, ${pct(Z.fast, 1)} de los intentos se resuelven con un entero aleatorio, una consulta a la tabla y una comparación: sin $\\exp$, sin $\\log$, sin raíces.`} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[-0.3, XMAX]} y={[0, 1.04]} equal={false} height={narrow ? 230 : 300} grid={false} ticks={!narrow} xStep={1} yStep={0.25} ariaLabel="Capas del Ziggurat sobre la semidensidad normal">
+      <Plot x={[-0.3, XMAX]} y={[0, 1.04]} equal={false} height={narrow ? 230 : 300} grid={false} ticks={!narrow} xStep={1} yStep={0.25} ariaLabel={tr("Capas del Ziggurat sobre la semidensidad normal", "Ziggurat layers over the normal half-density")}>
         {layers.map((L, i) => (
           <g key={i}>
             <Polygon points={L.inner} fill="var(--viz-1)" fillOpacity={0.1} stroke={borders ? 'var(--viz-grid)' : undefined} width={borders ? 1 : 0} />
@@ -118,18 +120,18 @@ export default function ZigguratLayers() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'vía rápida ($x < x_{i+1}$)', color: COLORS.fast, kind: 'dot' },
-            { label: 'cuña aceptada', color: COLORS.wedge, kind: 'dot' },
-            { label: 'cuña rechazada', color: COLORS.reject, kind: 'dot' },
-            { label: 'cola ($x > r$)', color: COLORS.tail, kind: 'dot' },
+            { label: tr("vía rápida ($x < x_{i+1}$)", "fast path ($x < x_{i+1}$)"), color: COLORS.fast, kind: 'dot' },
+            { label: tr("cuña aceptada", "accepted wedge"), color: COLORS.wedge, kind: 'dot' },
+            { label: tr("cuña rechazada", "rejected wedge"), color: COLORS.reject, kind: 'dot' },
+            { label: tr("cola ($x > r$)", "tail ($x > r$)"), color: COLORS.tail, kind: 'dot' },
             { label: '$e^{-x^2/2}$', color: 'var(--ink-2)', kind: 'line' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.15rem 0.25rem' }}>
-        <RichText text="Fracción teórica de la vía rápida según $\log_2 n$" />
+        <RichText text={tr("Fracción teórica de la vía rápida según $\\log_2 n$", "Theoretical fast-path fraction versus $\\log_2 n$")} />
       </div>
-      <Plot x={[-0.6, 8.4]} y={[0.5, 1.01]} equal={false} height={narrow ? 120 : 140} grid ticks xStep={1} yStep={0.1} ariaLabel="Fracción de la vía rápida frente al número de capas">
+      <Plot x={[-0.6, 8.4]} y={[0.5, 1.01]} equal={false} height={narrow ? 120 : 140} grid ticks xStep={1} yStep={0.1} ariaLabel={tr("Fracción de la vía rápida frente al número de capas", "Fast-path fraction versus number of layers")}>
         <Curve points={all.map((a) => [Math.log2(a.n), a.fast] as [number, number])} color="var(--ink-3)" width={1.25} />
         {all.map((a) => (
           <PointMark key={a.n} at={[Math.log2(a.n), a.fast]} r={a.n === n ? 6 : 3} color={a.n === n ? 'var(--viz-1)' : 'var(--ink-2)'} />

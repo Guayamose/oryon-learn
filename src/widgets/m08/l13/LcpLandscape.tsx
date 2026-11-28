@@ -29,7 +29,8 @@ interface Repeat {
   text: string;
 }
 
-export default function LcpLandscape() {
+export default function LcpLandscape({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const dna = useMemo(() => syntheticDna(), []);
   const [preset, setPreset] = useState<PresetKey>('code');
   const [custom, setCustom] = useState('abracadabra, abracadabra; pata de cabra');
@@ -183,20 +184,21 @@ export default function LcpLandscape() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => choose('code')}
-      hint="Pasa el ratón por la gráfica (o toca un pico) para ver los dos sufijos vecinos y su prefijo común. Sube el umbral: lo que queda por encima son los fragmentos repetidos de al menos esa longitud."
+      hint={en ? "Hover over the chart (or tap a peak) to see the two neighboring suffixes and their common prefix. Increase the threshold: what remains above it consists of repeated fragments at least that long." : "Pasa el ratón por la gráfica (o toca un pico) para ver los dos sufijos vecinos y su prefijo común. Sube el umbral: lo que queda por encima son los fragmentos repetidos de al menos esa longitud."}
       controls={
         <>
-          <Select label="Texto" value={preset} options={(Object.keys(PRESET_LABEL) as PresetKey[]).map((k) => ({ value: k, label: PRESET_LABEL[k] }))} onChange={choose} />
-          <Slider label="Longitud mínima de repetición" value={thrEff} min={1} max={Math.max(2, maxLcp)} step={1} onChange={setThr} format={(v) => `${v} caracteres`} color="var(--viz-2)" />
+          <Select label={en ? "Text" : "Texto"} value={preset} options={(Object.keys(PRESET_LABEL) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ code: 'Python code (one module, Spanish docstrings)', quijote: 'Prose: the opening of Don Quixote (Spanish)', dna: 'Synthetic DNA with repeats', custom: 'Your text' } as Record<PresetKey, string>)[k] : PRESET_LABEL[k] }))} onChange={choose} />
+          <Slider label={en ? "Minimum repeat length" : "Longitud mínima de repetición"} value={thrEff} min={1} max={Math.max(2, maxLcp)} step={1} onChange={setThr} format={(v) => `${v} ${en ? 'characters' : 'caracteres'}`} color="var(--viz-2)" />
           {preset === 'custom' && (
-            <ControlGroup title="Pega un texto (hasta 6000 caracteres)">
+            <ControlGroup title={en ? "Paste text (up to 6000 characters)" : "Pega un texto (hasta 6000 caracteres)"}>
               <textarea
                 value={custom}
                 spellCheck={false}
                 rows={4}
-                aria-label="Texto propio"
+                aria-label={en ? "Your text" : "Texto propio"}
                 onChange={(e) => {
                   setCustom(e.target.value.slice(0, MAXCUSTOM));
                   setSel(null);
@@ -209,11 +211,11 @@ export default function LcpLandscape() {
       }
       readouts={
         <>
-          <Readout label="Caracteres $m$ (sin centinela)" value={fmtInt(n - 1)} />
-          <Readout label="Repetición más larga (LCP máx)" value={`${maxLcp} caracteres`} color="var(--viz-2)" emphasis />
-          <Readout label="Subcadenas distintas $\tfrac{m(m+1)}{2} - \sum \mathrm{lcp}$" value={fmtInt(data.distinct)} />
-          <Readout label={`Tramos con lcp ≥ ${thrEff}`} value={String(runs.length)} />
-          <Readout label="Texto dentro de repeticiones ≥ umbral" value={`${(100 * coverFrac).toFixed(1)} %`} color="var(--viz-2)" />
+          <Readout label={en ? "Characters $m$ (without sentinel)" : "Caracteres $m$ (sin centinela)"} value={fmtInt(n - 1)} />
+          <Readout label={en ? "Longest repeat (max LCP)" : "Repetición más larga (LCP máx)"} value={`${maxLcp} ${en ? 'characters' : 'caracteres'}`} color="var(--viz-2)" emphasis />
+          <Readout label={en ? "Distinct substrings $\\tfrac{m(m+1)}{2} - \\sum \\mathrm{lcp}$" : "Subcadenas distintas $\\tfrac{m(m+1)}{2} - \\sum \\mathrm{lcp}$"} value={fmtInt(data.distinct)} />
+          <Readout label={`${en ? 'Runs with' : 'Tramos con'} lcp ≥ ${thrEff}`} value={String(runs.length)} />
+          <Readout label={en ? "Text inside repeats ≥ threshold" : "Texto dentro de repeticiones ≥ umbral"} value={`${(100 * coverFrac).toFixed(1)} %`} color="var(--viz-2)" />
         </>
       }
     >
@@ -222,7 +224,7 @@ export default function LcpLandscape() {
           width={w}
           height={H}
           role="img"
-          aria-label="Array LCP de los sufijos ordenados: los picos son repeticiones"
+          aria-label={en ? "LCP array of sorted suffixes: peaks are repeats" : "Array LCP de los sufijos ordenados: los picos son repeticiones"}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-y', cursor: 'crosshair' }}
           onMouseMove={(e) => setHover(pickAt(e.clientX, e.currentTarget))}
           onMouseLeave={() => setHover(null)}
@@ -243,18 +245,18 @@ export default function LcpLandscape() {
           <circle cx={X(rA + 0.5)} cy={Y(lcp[rA])} r={4} fill="var(--ink)" />
           <line x1={m.l} x2={m.l + pw} y1={m.t + ph} y2={m.t + ph} stroke="var(--viz-axis)" />
           <text x={m.l} y={H - 6} style={{ font: '400 10px var(--font-sans)', fill: 'var(--viz-text)' }}>
-            sufijos en el orden del array de sufijos (r = 0 … {n - 1})
+            {en ? 'suffixes in suffix-array order' : 'sufijos en el orden del array de sufijos'} (r = 0 … {n - 1})
           </text>
         </svg>
         <Legend
           items={[
-            { label: 'lcp[r]: prefijo común con el sufijo anterior', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'por encima del umbral', color: 'var(--viz-2)', kind: 'area' },
+            { label: en ? 'lcp[r]: common prefix with preceding suffix' : 'lcp[r]: prefijo común con el sufijo anterior', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? 'above threshold' : 'por encima del umbral', color: 'var(--viz-2)', kind: 'area' },
           ]}
         />
         <div style={{ marginTop: '0.55rem', padding: '0.5rem 0.65rem', borderRadius: 8, background: 'var(--surface-sunken)', minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.3rem' }}>
-            <RichText text={`Fila $r = ${rA}$: $\\mathrm{lcp}[${rA}] = ${h}$. Sufijos vecinos en las posiciones ${pA} y ${pB} del texto.`} />
+            <RichText text={en ? `Row $r = ${rA}$: $\\mathrm{lcp}[${rA}] = ${h}$. Neighboring suffixes at text positions ${pA} and ${pB}.` : `Fila $r = ${rA}$: $\\mathrm{lcp}[${rA}] = ${h}$. Sufijos vecinos en las posiciones ${pA} y ${pB} del texto.`} />
           </div>
           {[pA, pB].map((p, k) => (
             <div key={k} style={{ font: `400 ${narrow ? 0.72 : 0.8}rem/1.5 var(--font-mono)`, whiteSpace: 'pre', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--ink)' }}>
@@ -265,7 +267,7 @@ export default function LcpLandscape() {
         </div>
         {top.length > 0 && (
           <div style={{ marginTop: '0.55rem', minWidth: 0 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>Repeticiones más largas (toca una para verla)</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.25rem' }}>{en ? 'Longest repeats (tap one to inspect)' : 'Repeticiones más largas (toca una para verla)'}</div>
             <div style={{ display: 'grid', gap: '0.2rem' }}>
               {top.map((o) => (
                 <button
@@ -286,7 +288,7 @@ export default function LcpLandscape() {
                     font: '400 0.78rem var(--font-sans)',
                   }}
                 >
-                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>{o.len} car.</span>
+                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>{o.len} {en ? 'chars.' : 'car.'}</span>
                   <span style={{ color: 'var(--ink-3)' }}>×{o.count}</span>
                   <span style={{ font: '400 0.76rem var(--font-mono)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
                     {Array.from(o.text.slice(0, 80)).map((c) => visible(c, true)).join('')}
@@ -296,7 +298,7 @@ export default function LcpLandscape() {
             </div>
           </div>
         )}
-        <div style={{ marginTop: '0.55rem', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>El texto: en naranja suave, lo que cae dentro de alguna repetición ≥ umbral; en azul, las dos apariciones de la fila elegida</div>
+        <div style={{ marginTop: '0.55rem', font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>{en ? 'Text: pale orange marks positions inside a repeat ≥ threshold; blue marks the two occurrences in the selected row' : 'El texto: en naranja suave, lo que cae dentro de alguna repetición ≥ umbral; en azul, las dos apariciones de la fila elegida'}</div>
         <pre
           style={{
             margin: '0.3rem 0 0',

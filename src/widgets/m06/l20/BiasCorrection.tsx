@@ -18,7 +18,8 @@ const FIX_OPTIONS: { value: Fix; label: string }[] = [
   { value: 'both', label: 'Ambas' },
 ];
 
-export default function BiasCorrection() {
+export default function BiasCorrection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [beta1, setBeta1] = useState(0.9);
   const [beta2, setBeta2] = useState(0.999);
   const [mu, setMu] = useState(1);
@@ -45,21 +46,21 @@ export default function BiasCorrection() {
   const flat = (v: number) => [[1, v], [T, v]] as [number, number][];
 
   const mSeries = [
-    { name: 'm_t sin corregir', color: 'var(--viz-8)', points: pts(tr.m) },
-    { name: 'm̂_t corregido', color: 'var(--viz-1)', points: pts(tr.mHat) },
+    { name: en ? 'uncorrected m_t' : 'm_t sin corregir', color: 'var(--viz-8)', points: pts(tr.m) },
+    { name: en ? 'corrected m̂_t' : 'm̂_t corregido', color: 'var(--viz-1)', points: pts(tr.mHat) },
     { name: 'E[m_t] = (1 − β₁ᵗ) μ', color: 'var(--viz-8)', dashed: true, points: pts(tr.Em) },
     { name: 'μ', color: 'var(--ink-2)', dashed: true, points: flat(mu) },
   ];
   const v0 = mu * mu + sigma * sigma;
   const vSeries = [
-    { name: 'v_t sin corregir', color: 'var(--viz-8)', points: pts(tr.v) },
-    { name: 'v̂_t corregido', color: 'var(--viz-1)', points: pts(tr.vHat) },
+    { name: en ? 'uncorrected v_t' : 'v_t sin corregir', color: 'var(--viz-8)', points: pts(tr.v) },
+    { name: en ? 'corrected v̂_t' : 'v̂_t corregido', color: 'var(--viz-1)', points: pts(tr.vHat) },
     { name: 'E[v_t] = (1 − β₂ᵗ) E[g²]', color: 'var(--viz-8)', dashed: true, points: pts(tr.Ev) },
     { name: 'E[g²]', color: 'var(--ink-2)', dashed: true, points: flat(v0) },
   ];
   const stepSeries = [
-    { name: 'paso con la corrección elegida', color: 'var(--viz-5)', points: pts(step) },
-    { name: 'valor estacionario |μ|/√E[g²]', color: 'var(--ink-2)', dashed: true, points: flat(target) },
+    { name: en ? 'step with selected correction' : 'paso con la corrección elegida', color: 'var(--viz-5)', points: pts(step) },
+    { name: en ? 'steady-state value |μ|/√E[g²]' : 'valor estacionario |μ|/√E[g²]', color: 'var(--ink-2)', dashed: true, points: flat(target) },
   ];
 
   const first = (1 - beta1) / Math.sqrt(1 - beta2);
@@ -75,6 +76,19 @@ export default function BiasCorrection() {
   };
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
+  if (en) {
+  if (fix === 'none' && first > 1.5) {
+    status = { tone: 'warn', text: `Without correction, the first step is independent of the gradient: $|\\Delta_1|/\\eta = (1-\\beta_1)/\\sqrt{1-\\beta_2} = ${num(first, 2)}$. With $\\beta_2$ close to 1, $v$ starts much smaller than $E[g^2]$ and the step spikes.` };
+  } else if (fix === 'm' && first > 1.5) {
+    status = { tone: 'warn', text: 'Correcting only $m$ worsens the start: the numerator is no longer small but the denominator is. The first step is $1/\\sqrt{1-\\beta_2}$ times $\\eta$.' };
+  } else if (fix === 'v' && first > 1.5) {
+    status = { tone: 'info', text: 'Correcting only $v$ prevents the spike, but $m$ remains a fraction $1-\\beta_1^t$ of its expected value: the start is slow, not explosive.' };
+  } else if (fix === 'both') {
+    status = { tone: 'good', text: 'With both corrections the first step has magnitude exactly $\\eta$ in any stream, and the estimates $\\hat m$ y $\\hat v$ fluctuate around $\\mu$ and $E[g^2]$ from $t = 1$.' };
+  } else {
+    status = { tone: 'info', text: 'With a smaller $\\beta_2$ the bias in $v$ disappears sooner: its weight $1-\\beta_2^t$ approaches 1 in about $1/(1-\\beta_2)$ iterations.' };
+  }
+  } else {
   if (fix === 'none' && first > 1.5) {
     status = { tone: 'warn', text: `Sin corregir, el primer paso no depende del gradiente: $|\\Delta_1|/\\eta = (1-\\beta_1)/\\sqrt{1-\\beta_2} = ${num(first, 2)}$. Con $\\beta_2$ cercano a 1, $v$ arranca mucho más pequeño que $E[g^2]$ y el paso se dispara.` };
   } else if (fix === 'm' && first > 1.5) {
@@ -85,6 +99,7 @@ export default function BiasCorrection() {
     status = { tone: 'good', text: 'Con ambas correcciones el primer paso mide exactamente $\\eta$ en cualquier flujo, y las estimaciones $\\hat m$ y $\\hat v$ oscilan alrededor de $\\mu$ y $E[g^2]$ desde $t = 1$.' };
   } else {
     status = { tone: 'info', text: 'Con $\\beta_2$ más pequeño el sesgo de $v$ desaparece antes: su peso $1-\\beta_2^t$ llega a 1 en unas $1/(1-\\beta_2)$ iteraciones.' };
+  }
   }
 
   const reset = () => {
@@ -99,26 +114,27 @@ export default function BiasCorrection() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Compara β₂ = 0.999 con 0.99, cambia qué se corrige y mira el tamaño del paso en los primeros instantes."
+      hint={en ? "Compare β₂ = 0.999 with 0.99, change which moments are corrected, and watch the step size at the start." : "Compara β₂ = 0.999 con 0.99, cambia qué se corrige y mira el tamaño del paso en los primeros instantes."}
       controls={
         <>
-          <Segmented<string> label="$\beta_2$ típico" value={beta2 === 0.999 ? 'a' : beta2 === 0.99 ? 'b' : ''} onChange={(v) => setBeta2(v === 'a' ? 0.999 : 0.99)} options={[{ value: 'a', label: '0.999' }, { value: 'b', label: '0.99' }]} />
+          <Segmented<string> label={en ? "Typical $\\beta_2$" : "$\\beta_2$ típico"} value={beta2 === 0.999 ? 'a' : beta2 === 0.99 ? 'b' : ''} onChange={(v) => setBeta2(v === 'a' ? 0.999 : 0.99)} options={[{ value: 'a', label: '0.999' }, { value: 'b', label: '0.99' }]} />
           <Slider label="$\beta_1$" value={beta1} min={0.5} max={0.99} step={0.005} onChange={setBeta1} format={(v) => num(v, 3)} />
           <Slider label="$\beta_2$" value={beta2} min={0.9} max={0.9995} step={0.0005} onChange={setBeta2} format={(v) => num(v, 4)} />
-          <Slider label="Media del gradiente $\mu$" value={mu} min={0} max={2} step={0.05} onChange={setMu} format={(v) => num(v, 2)} />
-          <Slider label="Desviación $\sigma$" value={sigma} min={0} max={2} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
-          <Segmented<string> label="Horizonte (pasos)" value={String(T)} onChange={(v) => setT(Number(v))} options={[{ value: '30', label: '30' }, { value: '100', label: '100' }, { value: '300', label: '300' }]} />
-          <Segmented<Fix> label="Corrección aplicada al paso" value={fix} onChange={setFix} options={FIX_OPTIONS} />
-          <Button onClick={() => setSeed((s) => s + 1)} title="Otro flujo de gradientes">Otra muestra</Button>
+          <Slider label={en ? "Gradient mean $\\mu$" : "Media del gradiente $\\mu$"} value={mu} min={0} max={2} step={0.05} onChange={setMu} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Standard deviation $\\sigma$" : "Desviación $\\sigma$"} value={sigma} min={0} max={2} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Segmented<string> label={en ? "Horizon (steps)" : "Horizonte (pasos)"} value={String(T)} onChange={(v) => setT(Number(v))} options={[{ value: '30', label: '30' }, { value: '100', label: '100' }, { value: '300', label: '300' }]} />
+          <Segmented<Fix> label={en ? "Correction applied to step" : "Corrección aplicada al paso"} value={fix} onChange={setFix} options={en ? [{value: 'none', label: 'None'}, {value: 'm', label: 'Only $m$'}, {value: 'v', label: 'Only $v$'}, {value: 'both', label: 'Both'}] : FIX_OPTIONS} />
+          <Button onClick={() => setSeed((s) => s + 1)} title={en ? "Another gradient stream" : "Otro flujo de gradientes"}>{en ? 'Another sample' : 'Otra muestra'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Primer paso sin corregir $/\eta$" value={num(first, 2)} color="var(--viz-8)" emphasis />
-          <Readout label={`Paso en $t = ${t10}$ con la corrección elegida $/\\eta$`} value={num(at(t10), 2)} color="var(--viz-5)" />
-          <Readout label="Paso estacionario $/\eta$" value={num(target, 2)} />
-          <Readout label="Escala de tiempo de $v$: $1/(1-\beta_2)$" value={num(1 / (1 - beta2), 0)} />
+          <Readout label={en ? "First uncorrected step $/\\eta$" : "Primer paso sin corregir $/\\eta$"} value={num(first, 2)} color="var(--viz-8)" emphasis />
+          <Readout label={`${en ? 'Step at' : 'Paso en'} $t = ${t10}$ ${en ? 'with selected correction' : 'con la corrección elegida'} $/\\eta$`} value={num(at(t10), 2)} color="var(--viz-5)" />
+          <Readout label={en ? "Steady-state step $/\\eta$" : "Paso estacionario $/\\eta$"} value={num(target, 2)} />
+          <Readout label={en ? "Time scale of $v$: $1/(1-\\beta_2)$" : "Escala de tiempo de $v$: $1/(1-\\beta_2)$"} value={num(1 / (1 - beta2), 0)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -127,17 +143,17 @@ export default function BiasCorrection() {
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-          <RichText text="Primer momento $m_t$ (promedio de los gradientes, ventana $\approx 1/(1-\beta_1)$)" />
+          <RichText text={en ? "First moment $m_t$ (gradient average, window $\\approx 1/(1-\\beta_1)$)" : "Primer momento $m_t$ (promedio de los gradientes, ventana $\\approx 1/(1-\\beta_1)$)"} />
         </div>
         <LineChart height={h} series={mSeries} x={{ domain: [1, T] }} y={{ domain: dom([tr.m, tr.mHat, [mu]]) }} endDots={false} />
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0.5rem 0 2px' }}>
-          <RichText text="Segundo momento $v_t$ (promedio de $g^2$, ventana $\approx 1/(1-\beta_2)$)" />
+          <RichText text={en ? "Second moment $v_t$ (average of $g^2$, window $\\approx 1/(1-\\beta_2)$)" : "Segundo momento $v_t$ (promedio de $g^2$, ventana $\\approx 1/(1-\\beta_2)$)"} />
         </div>
         <LineChart height={h} series={vSeries} x={{ domain: [1, T] }} y={{ domain: dom([tr.v, tr.vHat, [v0]]) }} endDots={false} />
         <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0.5rem 0 2px' }}>
-          <RichText text="Tamaño del paso de Adam, $|\Delta_t|/\eta = |m|/\sqrt{v}$ con $\varepsilon = 0$" />
+          <RichText text={en ? "Adam step size, $|\\Delta_t|/\\eta = |m|/\\sqrt{v}$ with $\\varepsilon = 0$" : "Tamaño del paso de Adam, $|\\Delta_t|/\\eta = |m|/\\sqrt{v}$ con $\\varepsilon = 0$"} />
         </div>
-        <LineChart height={h} series={stepSeries} x={{ label: 'iteración t', domain: [1, T] }} y={{ domain: [0, Math.max(stepMax, 1.2)] }} endDots={false} />
+        <LineChart height={h} series={stepSeries} x={{ label: en ? 'iteration t' : 'iteración t', domain: [1, T] }} y={{ domain: [0, Math.max(stepMax, 1.2)] }} endDots={false} />
       </div>
     </Widget>
   );

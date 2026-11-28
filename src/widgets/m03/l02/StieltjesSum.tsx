@@ -137,7 +137,8 @@ function exactValue(G: GSpec, f: (x: number) => number): number | null {
   return v;
 }
 
-export default function StieltjesSum() {
+export default function StieltjesSum({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [gk, setGk] = useState<GKey>('mixed');
   const [fk, setFk] = useState<FKey>('x');
   const [tag, setTag] = useState<Tag>('mid');
@@ -163,46 +164,47 @@ export default function StieltjesSum() {
   const margin = { left: 30, right: 10, top: 8, bottom: 20 };
 
   const note = (() => {
-    if (gk === 'nonbv') return { tone: 'warn' as const, text: `$g$ oscila infinitas veces junto a 0 con amplitud $\\sim x$. La variación de la partición, $\\sum_i |\\Delta g_i| = ${num(R.V, 3)}$, crece como $\\log n$ al refinar: $g$ no tiene variación acotada y la teoría de Riemann-Stieltjes no garantiza nada.` };
-    if (conflict) return { tone: 'warn' as const, text: `$f$ salta en 2.5, justo donde $g$ tiene un átomo. Con etiqueta izquierda la suma es ${num(sLeft, 4)} y con derecha ${num(sRight, 4)}: cuando 2.5 cae dentro de un subintervalo, la diferencia es al menos $0.3$, el peso del átomo, por fina que sea la partición. La integral no existe.` };
-    if (gk === 'continuous') return { tone: 'info' as const, text: 'Integrador derivable: $\\int f\\,\\mathrm{d}g = \\int f(x)\\,g\'(x)\\,\\mathrm{d}x$, una integral de Riemann con densidad $x/8$.' };
-    if (gk === 'discrete') return { tone: 'info' as const, text: 'Integrador escalonado: solo los subintervalos que contienen un átomo aportan, y la suma tiende a $\\sum_k f(c_k)\\,p_k$.' };
-    return { tone: 'info' as const, text: 'Átomos y densidad a la vez: la suma converge a $0.2 f(1) + 0.3 f(2.5) + \\int f(x)\\,\\tfrac{1}{8}\\,\\mathrm{d}x$. Ni una suma ni una integral de Riemann lo expresan por separado.' };
+    if (gk === 'nonbv') return { tone: 'warn' as const, text: en ? `$g$ oscillates infinitely near 0 with amplitude $\\sim x$. Partition variation $\\sum_i |\\Delta g_i| = ${num(R.V, 3)}$ grows like $\\log n$ under refinement: $g$ has unbounded variation and Riemann–Stieltjes theory gives no guarantee.` : `$g$ oscila infinitas veces junto a 0 con amplitud $\\sim x$. La variación de la partición, $\\sum_i |\\Delta g_i| = ${num(R.V, 3)}$, crece como $\\log n$ al refinar: $g$ no tiene variación acotada y la teoría de Riemann-Stieltjes no garantiza nada.` };
+    if (conflict) return { tone: 'warn' as const, text: en ? `$f$ jumps at 2.5, exactly where $g$ has an atom. Left tags give ${num(sLeft, 4)}, right tags ${num(sRight, 4)}: when 2.5 lies inside a subinterval, the difference is at least $0.3$, the atom's weight, however fine the partition. The integral does not exist.` : `$f$ salta en 2.5, justo donde $g$ tiene un átomo. Con etiqueta izquierda la suma es ${num(sLeft, 4)} y con derecha ${num(sRight, 4)}: cuando 2.5 cae dentro de un subintervalo, la diferencia es al menos $0.3$, el peso del átomo, por fina que sea la partición. La integral no existe.` };
+    if (gk === 'continuous') return { tone: 'info' as const, text: en ? 'Differentiable integrator: $\\int f\\,\\mathrm{d}g = \\int f(x)\\,g\'(x)\\,\\mathrm{d}x$, a Riemann integral with density $x/8$.' : 'Integrador derivable: $\\int f\\,\\mathrm{d}g = \\int f(x)\\,g\'(x)\\,\\mathrm{d}x$, una integral de Riemann con densidad $x/8$.' };
+    if (gk === 'discrete') return { tone: 'info' as const, text: en ? 'Step integrator: only subintervals containing an atom contribute, and the sum tends to $\\sum_k f(c_k)\\,p_k$.' : 'Integrador escalonado: solo los subintervalos que contienen un átomo aportan, y la suma tiende a $\\sum_k f(c_k)\\,p_k$.' };
+    return { tone: 'info' as const, text: en ? 'Atoms and density together: the sum converges to $0.2 f(1) + 0.3 f(2.5) + \\int f(x)\\,\\tfrac{1}{8}\\,\\mathrm{d}x$. Neither a sum nor a Riemann integral expresses both alone.' : 'Átomos y densidad a la vez: la suma converge a $0.2 f(1) + 0.3 f(2.5) + \\int f(x)\\,\\tfrac{1}{8}\\,\\mathrm{d}x$. Ni una suma ni una integral de Riemann lo expresan por separado.' };
   })();
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setGk('mixed');
         setFk('x');
         setTag('mid');
         setN(10);
       }}
-      hint="Sube $n$ y mira cómo $S$ se acerca a $\E[f(X)]$. Elige $f$ con salto en 2.5 y cambia la etiqueta."
+      hint={en ? 'Increase $n$ and watch $S$ approach $\\E[f(X)]$. Choose $f$ with a jump at 2.5 and change the tag.' : 'Sube $n$ y mira cómo $S$ se acerca a $\\E[f(X)]$. Elige $f$ con salto en 2.5 y cambia la etiqueta.'}
       controls={
         <>
-          <Select label="Integrador $g = F$" value={gk} options={(Object.keys(GS) as GKey[]).map((k) => ({ value: k, label: GS[k].label }))} onChange={setGk} />
-          <Select label="Integrando $f$" value={fk} options={(Object.keys(FS) as FKey[]).map((k) => ({ value: k, label: FS[k].label }))} onChange={setFk} />
+          <Select label={en ? 'Integrator $g = F$' : 'Integrador $g = F$'} value={gk} options={(Object.keys(GS) as GKey[]).map((k) => ({ value: k, label: en ? GS[k].label.replace('Mixta: átomos y uniforme', 'Mixed: atoms and uniform').replace('Discreta:', 'Discrete:').replace('Continua: densidad', 'Continuous: density').replace('Sin variación acotada', 'Unbounded variation') : GS[k].label }))} onChange={setGk} />
+          <Select label={en ? 'Integrand $f$' : 'Integrando $f$'} value={fk} options={(Object.keys(FS) as FKey[]).map((k) => ({ value: k, label: en ? FS[k].label.replace(' si ', ' if ') : FS[k].label }))} onChange={setFk} />
           <Segmented
-            label="Etiqueta $t_i$"
+            label={en ? 'Tag $t_i$' : 'Etiqueta $t_i$'}
             value={tag}
             options={[
-              { value: 'left', label: 'Izquierda' },
-              { value: 'mid', label: 'Centro' },
-              { value: 'right', label: 'Derecha' },
+              { value: 'left', label: en ? 'Left' : 'Izquierda' },
+              { value: 'mid', label: en ? 'Middle' : 'Centro' },
+              { value: 'right', label: en ? 'Right' : 'Derecha' },
             ]}
             onChange={setTag}
           />
-          <Slider label="Subintervalos $n$" value={n} min={1} max={200} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={en ? 'Subintervals $n$' : 'Subintervalos $n$'} value={n} min={1} max={200} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
           <Readout label="$S = \sum_i f(t_i)\,\Delta g_i$" value={num(R.S, 4)} color={ROLE.w} emphasis />
-          <Readout label={`$\\E[${F.tex}] = \\int f\\,\\mathrm{d}F$`} value={exact === null ? 'no definida' : num(exact, 4)} />
+          <Readout label={`$\\E[${F.tex}] = \\int f\\,\\mathrm{d}F$`} value={exact === null ? (en ? 'undefined' : 'no definida') : num(exact, 4)} />
           {exact !== null && <Readout label="Error $|S - \int f\,\mathrm{d}g|$" value={num(Math.abs(R.S - exact), 4)} />}
-          <Readout label="Variación $\sum_i |\Delta g_i|$" value={num(R.V, 4)} />
-          {conflict && <Readout label="Suma con etiqueta izquierda / derecha" value={`${num(sLeft, 3)} / ${num(sRight, 3)}`} />}
+          <Readout label={en ? 'Variation $\\sum_i |\\Delta g_i|$' : 'Variación $\\sum_i |\\Delta g_i|$'} value={num(R.V, 4)} />
+          {conflict && <Readout label={en ? 'Sum with left / right tag' : 'Suma con etiqueta izquierda / derecha'} value={`${num(sLeft, 3)} / ${num(sRight, 3)}`} />}
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -210,9 +212,9 @@ export default function StieltjesSum() {
       }
     >
       <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-        <RichText text="Integrando $f$ y sus valores en las etiquetas $t_i$" />
+        <RichText text={en ? 'Integrand $f$ and values at tags $t_i$' : 'Integrando $f$ y sus valores en las etiquetas $t_i$'} />
       </div>
-      <Plot x={[A - 0.1, B + 0.1]} y={F.y} equal={false} height={narrow ? 150 : 165} grid="major" xStep={1} yStep={fk === 'x2' ? 4 : fk === 'x' ? 1 : 0.5} margin={margin} ariaLabel="Integrando f con los puntos de etiqueta">
+      <Plot x={[A - 0.1, B + 0.1]} y={F.y} equal={false} height={narrow ? 150 : 165} grid="major" xStep={1} yStep={fk === 'x2' ? 4 : fk === 'x' ? 1 : 0.5} margin={margin} ariaLabel={en ? 'Integrand f with tag points' : 'Integrando f con los puntos de etiqueta'}>
         {fk === 'step' ? (
           <>
             <Segment from={[A, 0]} to={[CUT, 0]} color="var(--ink)" width={2} />
@@ -226,9 +228,9 @@ export default function StieltjesSum() {
         {n <= 120 && <Dots points={R.tags} r={n > 40 ? 2 : 3} color={ROLE.w} />}
       </Plot>
       <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0.45rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Integrador $g$ y la poligonal de sus incrementos $\Delta g_i$" />
+        <RichText text={en ? 'Integrator $g$ and polygonal line of increments $\\Delta g_i$' : 'Integrador $g$ y la poligonal de sus incrementos $\\Delta g_i$'} />
       </div>
-      <Plot x={[A - 0.1, B + 0.1]} y={G.y} equal={false} height={narrow ? 165 : 185} grid="major" xStep={1} yStep={0.25} margin={margin} ariaLabel="Integrador g con la partición">
+      <Plot x={[A - 0.1, B + 0.1]} y={G.y} equal={false} height={narrow ? 165 : 185} grid="major" xStep={1} yStep={0.25} margin={margin} ariaLabel={en ? 'Integrator g with partition' : 'Integrador g con la partición'}>
         {gPieces.map(([a, b], i) => (
           <FunctionGraph key={i} f={G.g} domain={[a + (i > 0 ? 1e-9 : 0), b - (i < gPieces.length - 1 ? 1e-9 : 0)]} color={ROLE.u} width={2.25} samples={gk === 'nonbv' ? 3000 : 120} />
         ))}
@@ -243,17 +245,17 @@ export default function StieltjesSum() {
         {n <= 120 && R.poly.map((p, i) => <Segment key={i} from={[p[0], G.y[0]]} to={[p[0], G.y[0] + 0.04]} color="var(--ink-2)" width={1} />)}
       </Plot>
       <div style={{ fontFamily: 'var(--font-sans)', fontWeight: 600, fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0.45rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Aportaciones $f(t_i)\,\Delta g_i$ de cada subintervalo (su suma es $S$)" />
+        <RichText text={en ? 'Contributions $f(t_i)\\,\\Delta g_i$ from each subinterval (their sum is $S$)' : 'Aportaciones $f(t_i)\\,\\Delta g_i$ de cada subintervalo (su suma es $S$)'} />
       </div>
-      <Plot x={[A - 0.1, B + 0.1]} y={[barMin - 0.06 * barMax, barMax * 1.12]} equal={false} height={narrow ? 110 : 120} grid={false} axes ticks={false} margin={margin} ariaLabel="Aportaciones de cada subintervalo a la suma de Riemann-Stieltjes">
+      <Plot x={[A - 0.1, B + 0.1]} y={[barMin - 0.06 * barMax, barMax * 1.12]} equal={false} height={narrow ? 110 : 120} grid={false} axes ticks={false} margin={margin} ariaLabel={en ? 'Each subinterval’s contribution to the Riemann–Stieltjes sum' : 'Aportaciones de cada subintervalo a la suma de Riemann-Stieltjes'}>
         <Rects rects={R.bars} fill={ROLE.w} fillOpacity={0.55} stroke={ROLE.w} strokeWidth={n > 80 ? 0 : 1} />
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'integrando $f$', color: 'var(--ink)', kind: 'line' },
-            { label: 'integrador $g$ (función de distribución)', color: ROLE.u, kind: 'line' },
-            { label: 'etiquetas, incrementos y aportaciones', color: ROLE.w, kind: 'dot' },
+            { label: en ? 'integrand $f$' : 'integrando $f$', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'integrator $g$ (distribution function)' : 'integrador $g$ (función de distribución)', color: ROLE.u, kind: 'line' },
+            { label: en ? 'tags, increments and contributions' : 'etiquetas, incrementos y aportaciones', color: ROLE.w, kind: 'dot' },
           ]}
         />
       </div>

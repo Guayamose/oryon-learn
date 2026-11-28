@@ -67,7 +67,8 @@ function simulate(pop: Pop, n: number, seed: number): Sim {
   return { covNormal: cN / R, above: ab / R, below: be / R, covOrder: cO / R, covCI: cC / R, R };
 }
 
-export default function PredictionVsConfidence() {
+export default function PredictionVsConfidence({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [pop, setPop] = useState<Pop>('normal');
   const [nIdx, setNIdx] = useState(2);
@@ -164,31 +165,31 @@ export default function PredictionVsConfidence() {
 
   const status =
     j === 0
-      ? { tone: 'warn' as const, text: `Con $n = ${n}$ no existe un intervalo de predicción por estadísticos de orden al 95 %: ni siquiera $[X_{(1)}, X_{(n)}]$ llega (su cobertura es $(n - 1)/(n + 1)$, es decir, ${pctf(orderCov)}). Hacen falta $n \\ge 39$.` }
+      ? { tone: 'warn' as const, text: en ? `With $n = ${n}$, there is no 95% prediction interval based on order statistics: even $[X_{(1)}, X_{(n)}]$ falls short (its coverage is $(n - 1)/(n + 1)$, or ${pctf(orderCov)}). You need $n \\ge 39$.` : `Con $n = ${n}$ no existe un intervalo de predicción por estadísticos de orden al 95 %: ni siquiera $[X_{(1)}, X_{(n)}]$ llega (su cobertura es $(n - 1)/(n + 1)$, es decir, ${pctf(orderCov)}). Hacen falta $n \\ge 39$.` }
       : Math.abs(sim.above - sim.below) > 0.02
-        ? { tone: 'warn' as const, text: `El intervalo de predicción normal falla casi siempre del mismo lado (${pctf(sim.above)} por encima, ${pctf(sim.below)} por debajo) aunque cubra el ${pctf(sim.covNormal)} en total. El de orden reparte los fallos a partes iguales por construcción.` }
-        : { tone: 'good' as const, text: `Con datos así el intervalo de predicción normal cubre el ${pctf(sim.covNormal)} y reparte bien los fallos; el de orden garantiza el ${pctf(orderCov)} sin suponer nada de la población.` };
+        ? { tone: 'warn' as const, text: en ? `The normal prediction interval misses mostly on the same side (${pctf(sim.above)} above, ${pctf(sim.below)} below), although its total coverage is ${pctf(sim.covNormal)}. The order interval splits misses equally by construction.` : `El intervalo de predicción normal falla casi siempre del mismo lado (${pctf(sim.above)} por encima, ${pctf(sim.below)} por debajo) aunque cubra el ${pctf(sim.covNormal)} en total. El de orden reparte los fallos a partes iguales por construcción.` }
+        : { tone: 'good' as const, text: en ? `For data like these, the normal prediction interval covers ${pctf(sim.covNormal)} and distributes misses evenly; the order interval guarantees ${pctf(orderCov)} without assumptions about the population.` : `Con datos así el intervalo de predicción normal cubre el ${pctf(sim.covNormal)} y reparte bien los fallos; el de orden garantiza el ${pctf(orderCov)} sin suponer nada de la población.` };
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Sube $n$: el intervalo azul (la media) se estrecha hasta ser casi un punto, pero los de predicción no bajan de $\approx 2 \times 1.96\,\sigma$. Cambia a exponencial o lognormal y mira la cobertura por encima y por debajo."
+      hint={en ? "Increase $n$: the blue interval (for the mean) shrinks almost to a point, but the prediction intervals do not fall below $\\approx 2 \\times 1.96\\,\\sigma$. Switch to exponential or lognormal and compare coverage above and below." : "Sube $n$: el intervalo azul (la media) se estrecha hasta ser casi un punto, pero los de predicción no bajan de $\\approx 2 \\times 1.96\\,\\sigma$. Cambia a exponencial o lognormal y mira la cobertura por encima y por debajo."}
       controls={
         <>
-          <Segmented label="Población" value={pop} options={POP_OPTS} onChange={setPop} />
-          <Slider label="Tamaño muestral $n$" value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
+          <Segmented label={en ? "Population" : "Población"} value={pop} options={POP_OPTS.map(o => ({ ...o, label: en && o.value === 'expo' ? 'Exponential' : o.label }))} onChange={setPop} />
+          <Slider label={en ? "Sample size $n$" : "Tamaño muestral $n$"} value={nIdx} min={0} max={NS.length - 1} step={1} onChange={(v) => setNIdx(Math.round(v))} format={(v) => String(NS[Math.round(v)])} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another sample' : 'Otra muestra'}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <ReadRow label="Anchura en desviaciones típicas: IC media | predicción normal | predicción orden" value={`${f2(wCI, 2)} | ${f2(wPN, 2)} | ${f2(wPO, 2)}`} />
-          <ReadRow label="Predicción normal: cubre la siguiente observación" value={`${pctf(sim.covNormal)} (por encima ${pctf(sim.above)} | por debajo ${pctf(sim.below)})`} color={C_PN} emphasis />
-          <ReadRow label="Predicción por orden: cobertura exacta | simulada" value={`${pctf(orderCov, 2)} | ${pctf(sim.covOrder)}`} color={C_PO} emphasis />
-          <ReadRow label="Si usaras el IC de la media para predecir" value={`cubre solo el ${pctf(sim.covCI)}`} color={C_CI} />
+          <ReadRow label={en ? "Width in standard deviations: mean CI | normal prediction | order prediction" : "Anchura en desviaciones típicas: IC media | predicción normal | predicción orden"} value={`${f2(wCI, 2)} | ${f2(wPN, 2)} | ${f2(wPO, 2)}`} />
+          <ReadRow label={en ? "Normal prediction: covers next observation" : "Predicción normal: cubre la siguiente observación"} value={en ? `${pctf(sim.covNormal)} (above ${pctf(sim.above)} | below ${pctf(sim.below)})` : `${pctf(sim.covNormal)} (por encima ${pctf(sim.above)} | por debajo ${pctf(sim.below)})`} color={C_PN} emphasis />
+          <ReadRow label={en ? "Order prediction: exact | simulated coverage" : "Predicción por orden: cobertura exacta | simulada"} value={`${pctf(orderCov, 2)} | ${pctf(sim.covOrder)}`} color={C_PO} emphasis />
+          <ReadRow label={en ? "Using the mean CI for prediction" : "Si usaras el IC de la media para predecir"} value={en ? `covers only ${pctf(sim.covCI)}` : `cubre solo el ${pctf(sim.covCI)}`} color={C_CI} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -198,10 +199,10 @@ export default function PredictionVsConfidence() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.4rem 1rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Una muestra de $n = ${n}$ y sus tres intervalos al 95 %`} />
+            <RichText text={en ? `A sample of $n = ${n}$ and its three 95% intervals` : `Una muestra de $n = ${n}$ y sus tres intervalos al 95 %`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={ticksA} yTicks={[]} xLabel="valor de la variable" ariaLabel="Densidad de la población, la muestra y los intervalos de confianza y de predicción">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={ticksA} yTicks={[]} xLabel={en ? "variable value" : "valor de la variable"} ariaLabel={en ? "Population density, sample, and confidence and prediction intervals" : "Densidad de la población, la muestra y los intervalos de confianza y de predicción"}>
               <path d={areaPath(grid, dens.map((d) => Math.min(d, dmax * 1.05)), 0, sxA, syA)} fill="var(--ink-3)" fillOpacity={0.16} />
               <path d={linePath(grid, dens.map((d) => Math.min(d, dmax * 1.05)), sxA, syA)} fill="none" stroke="var(--ink-2)" strokeWidth={1.6} />
               {Array.from(sample.x).slice(0, 400).map((v, i) => (
@@ -215,12 +216,12 @@ export default function PredictionVsConfidence() {
             </Frame>
           </div>
           <div style={{ ...panelTitle, fontWeight: 400 }}>
-            <RichText text={`IC ${ivl(sample.ci[0], sample.ci[1], 2)} · predicción normal ${ivl(sample.pn[0], sample.pn[1], 2)} · orden ${ivl(sample.po[0], sample.po[1], 2)}`} />
+            <RichText text={en ? `CI ${ivl(sample.ci[0], sample.ci[1], 2)} · normal prediction ${ivl(sample.pn[0], sample.pn[1], 2)} · order ${ivl(sample.po[0], sample.po[1], 2)}` : `IC ${ivl(sample.ci[0], sample.ci[1], 2)} · predicción normal ${ivl(sample.pn[0], sample.pn[1], 2)} · orden ${ivl(sample.po[0], sample.po[1], 2)}`} />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Anchura típica (en desviaciones típicas $\sigma$) frente a $n$" />
+            <RichText text={en ? "Typical width (in standard deviations $\\sigma$) versus $n$" : "Anchura típica (en desviaciones típicas $\\sigma$) frente a $n$"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
             <Frame
@@ -231,9 +232,9 @@ export default function PredictionVsConfidence() {
               sy={syB}
               xTicks={ticksBx}
               yTicks={ticksBy}
-              xLabel="n (escala logarítmica)"
-              ariaLabel="Anchura de los intervalos de confianza y de predicción en función del tamaño muestral"
-              overlay={<SvgText x={wB - mB.r - 4} y={syB(wLimit) - 6} anchor="end" color="var(--ink-2)" size={10.5}>{narrow ? `95 % central: ${f2(wLimit, 2)}` : `95 % central de la población: ${f2(wLimit, 2)}`}</SvgText>}
+              xLabel={en ? "n (log scale)" : "n (escala logarítmica)"}
+              ariaLabel={en ? "Width of confidence and prediction intervals versus sample size" : "Anchura de los intervalos de confianza y de predicción en función del tamaño muestral"}
+              overlay={<SvgText x={wB - mB.r - 4} y={syB(wLimit) - 6} anchor="end" color="var(--ink-2)" size={10.5}>{en ? (narrow ? `central 95%: ${f2(wLimit, 2)}` : `central 95% of population: ${f2(wLimit, 2)}`) : (narrow ? `95 % central: ${f2(wLimit, 2)}` : `95 % central de la población: ${f2(wLimit, 2)}`)}</SvgText>}
             >
               <line x1={mB.l} x2={wB - mB.r} y1={syB(wLimit)} y2={syB(wLimit)} stroke="var(--ink-3)" strokeDasharray="5 4" />
               <path d={linePath(lxs, curves.pn, sxB, syB)} fill="none" stroke={C_PN} strokeWidth={2.2} />
@@ -250,10 +251,10 @@ export default function PredictionVsConfidence() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'IC para la media', color: C_CI, kind: 'line' },
-            { label: 'predicción normal', color: C_PN, kind: 'line' },
-            { label: 'predicción por orden', color: C_PO, kind: 'line' },
-            { label: 'media verdadera', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'CI for the mean' : 'IC para la media', color: C_CI, kind: 'line' },
+            { label: en ? 'normal prediction' : 'predicción normal', color: C_PN, kind: 'line' },
+            { label: en ? 'order prediction' : 'predicción por orden', color: C_PO, kind: 'line' },
+            { label: en ? 'true mean' : 'media verdadera', color: 'var(--ink)', kind: 'line' },
           ]}
         />
       </div>

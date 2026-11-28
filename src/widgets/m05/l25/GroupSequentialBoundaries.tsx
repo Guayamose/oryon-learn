@@ -21,7 +21,8 @@ const DESIGNS: { value: DesignKind; label: string }[] = [
 const DEFAULTS = { design: 'sf-obf' as DesignKind, K: 5, power: '80' as '80' | '90', truth: 'h1' as 'h0' | 'h1' };
 const FINE = 400;
 
-export default function GroupSequentialBoundaries() {
+export default function GroupSequentialBoundaries({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [design, setDesign] = useState<DesignKind>(DEFAULTS.design);
   const [K, setK] = useState(DEFAULTS.K);
@@ -98,7 +99,15 @@ export default function GroupSequentialBoundaries() {
   const lastNominal = 2 * PhiC(bd.cs[K - 1]);
   const bw = Math.max(4, Math.min(26, ((wB - mB.l - mB.r) / (K + 1)) * 0.5));
 
-  const verdict =
+  const verdict = en
+    ? K === 1
+      ? { tone: 'info' as const, text: 'One analysis gives the fixed design: boundary 1.96, no inflation and no early stopping.' }
+      : design === 'obf' || design === 'sf-obf'
+        ? { tone: 'good' as const, text: `**Cautious early.** The first boundary is high (${f2(bd.cs[0], 2)}), spending almost no early α; the final boundary is ${f2(bd.cs[K - 1], 2)}, near 1.96. Maximum cost is small (×${f2(st.R, 3)}), and if an effect exists mean stopping size is ${pctf(st.EN1, 0)} of fixed.` }
+        : design === 'sf-lin'
+          ? { tone: 'info' as const, text: `**Intermediate.** Linear spending allocates α by information: first boundary ${f2(bd.cs[0], 2)}, last ${f2(bd.cs[K - 1], 2)}. Maximum size ×${f2(st.R, 3)}, and expected size under $H_1$ ${pctf(st.EN1, 0)} of fixed.` }
+          : { tone: 'warn' as const, text: `**Aggressive early.** Large effects may stop sooner, but final analysis requires ${f2(bd.cs[K - 1], 2)} instead of 1.96 and maximum size grows to ×${f2(st.R, 3)}. Expected size under $H_1$: ${pctf(st.EN1, 0)} of fixed.` }
+    :
     K === 1
       ? { tone: 'info' as const, text: 'Con un único análisis el diseño es el fijo: frontera 1.96, sin inflación y sin parada temprana.' }
       : design === 'obf' || design === 'sf-obf'
@@ -117,25 +126,25 @@ export default function GroupSequentialBoundaries() {
         setTruth(DEFAULTS.truth);
         setSeed(1);
       }}
-      hint="Cambia entre O’Brien-Fleming y Pocock con 5 análisis: compara la primera y la última frontera, las barras de α gastado y el tamaño máximo. Simula varios ensayos bajo $H_1$ y bajo $H_0$."
+      hint={en ? 'Switch between O’Brien–Fleming and Pocock with 5 analyses: compare first and last boundaries, α-spending bars and maximum size. Simulate trials under $H_1$ and $H_0$.' : 'Cambia entre O’Brien-Fleming y Pocock con 5 análisis: compara la primera y la última frontera, las barras de α gastado y el tamaño máximo. Simula varios ensayos bajo $H_1$ y bajo $H_0$.'}
       controls={
         <>
-          <Select label="Diseño" value={design} options={DESIGNS} onChange={setDesign} />
-          <Slider label="Número de análisis $K$" value={K} min={1} max={10} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Segmented label="Potencia objetivo" value={power} options={[{ value: '80', label: '80 %' }, { value: '90', label: '90 %' }]} onChange={setPower} />
-          <Segmented label="Efecto real del ensayo simulado" value={truth} options={[{ value: 'h0', label: 'ninguno ($H_0$)' }, { value: 'h1', label: 'el de diseño ($H_1$)' }]} onChange={setTruth} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Simular otro ensayo</Button>
+          <Select label={en ? 'Design' : 'Diseño'} value={design} options={en ? DESIGNS.map((d) => ({ ...d, label: ({ 'sf-obf': 'O’Brien–Fleming-type spending (Lan–DeMets)', 'sf-pocock': 'Pocock-type spending (Lan–DeMets)', 'sf-lin': 'Linear spending α t', obf: 'Classical O’Brien–Fleming', pocock: 'Classical Pocock (constant boundary)' } as Record<string, string>)[d.value] })) : DESIGNS} onChange={setDesign} />
+          <Slider label={en ? 'Number of analyses $K$' : 'Número de análisis $K$'} value={K} min={1} max={10} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Segmented label={en ? 'Target power' : 'Potencia objetivo'} value={power} options={[{ value: '80', label: '80 %' }, { value: '90', label: '90 %' }]} onChange={setPower} />
+          <Segmented label={en ? 'True effect in simulated trial' : 'Efecto real del ensayo simulado'} value={truth} options={[{ value: 'h0', label: en ? 'none ($H_0$)' : 'ninguno ($H_0$)' }, { value: 'h1', label: en ? 'design effect ($H_1$)' : 'el de diseño ($H_1$)' }]} onChange={setTruth} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Simulate another trial' : 'Simular otro ensayo'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Fronteras $c_1, \dots, c_K$ en escala z" value={bd.cs.map((c) => f2(c, 2)).join('  ')} />
-          <Readout label="Nivel nominal del último análisis" value={f2(lastNominal, 4)} />
-          <Readout label="Tamaño máximo / tamaño fijo" value={`× ${f2(st.R, 3)}`} />
-          <Readout label="Tamaño esperado / fijo, bajo $H_1$ | bajo $H_0$" value={`${pctf(st.EN1, 0)} | ${pctf(st.EN0, 0)}`} emphasis />
+          <Readout label={en ? 'Boundaries $c_1, \\dots, c_K$ on z scale' : 'Fronteras $c_1, \\dots, c_K$ en escala z'} value={bd.cs.map((c) => f2(c, 2)).join('  ')} />
+          <Readout label={en ? 'Nominal level of final analysis' : 'Nivel nominal del último análisis'} value={f2(lastNominal, 4)} />
+          <Readout label={en ? 'Maximum / fixed size' : 'Tamaño máximo / tamaño fijo'} value={`× ${f2(st.R, 3)}`} />
+          <Readout label={en ? 'Expected / fixed size, under $H_1$ | under $H_0$' : 'Tamaño esperado / fijo, bajo $H_1$ | bajo $H_0$'} value={`${pctf(st.EN1, 0)} | ${pctf(st.EN0, 0)}`} emphasis />
           <Readout
-            label="Ensayo simulado"
-            value={trial.stopK >= 0 ? `para en el análisis ${trial.stopK + 1} (Z = ${f2(trial.zk[trial.stopK], 2)})` : 'llega al final sin rechazar'}
+            label={en ? 'Simulated trial' : 'Ensayo simulado'}
+            value={trial.stopK >= 0 ? (en ? `stops at analysis ${trial.stopK + 1} (Z = ${f2(trial.zk[trial.stopK], 2)})` : `para en el análisis ${trial.stopK + 1} (Z = ${f2(trial.zk[trial.stopK], 2)})`) : (en ? 'reaches the end without rejection' : 'llega al final sin rechazar')}
           />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
@@ -146,7 +155,7 @@ export default function GroupSequentialBoundaries() {
       <div style={twoCols(narrow, 1.45)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Fronteras de rechazo $\pm c_k$ y un ensayo simulado $Z(t)$" />
+            <RichText text={en ? 'Rejection boundaries $\\pm c_k$ and a simulated trial $Z(t)$' : 'Fronteras de rechazo $\\pm c_k$ y un ensayo simulado $Z(t)$'} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame
@@ -157,11 +166,11 @@ export default function GroupSequentialBoundaries() {
               sy={syA}
               xTicks={linearTicks(0, 1, 5)}
               yTicks={linearTicks(-yMax, yMax, 6)}
-              xLabel="fracción de la información máxima t"
-              ariaLabel="Fronteras del diseño secuencial en escala z y una trayectoria simulada"
+              xLabel={en ? 'fraction of maximum information t' : 'fracción de la información máxima t'}
+              ariaLabel={en ? 'Sequential design boundaries on z scale and simulated path' : 'Fronteras del diseño secuencial en escala z y una trayectoria simulada'}
               overlay={
                 <SvgText x={sxA(1) + 2} y={syA(Z975) + 14} anchor="end" color="var(--ink-2)" size={10}>
-                  fijo 1.96
+                  {en ? 'fixed 1.96' : 'fijo 1.96'}
                 </SvgText>
               }
             >
@@ -190,7 +199,7 @@ export default function GroupSequentialBoundaries() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="α gastado en cada análisis (barras) y acumulado" />
+            <RichText text={en ? 'α spent at each analysis (bars) and cumulative' : 'α gastado en cada análisis (barras) y acumulado'} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
             <Frame
@@ -201,8 +210,8 @@ export default function GroupSequentialBoundaries() {
               sy={syB}
               xTicks={linearTicks(0, 1, 5)}
               yTicks={linearTicks(0, 0.05, 5)}
-              xLabel="fracción de la información t"
-              ariaLabel="Error de tipo I gastado en cada análisis y su acumulado"
+              xLabel={en ? 'information fraction t' : 'fracción de la información t'}
+              ariaLabel={en ? 'Type-I error spent per analysis and cumulative' : 'Error de tipo I gastado en cada análisis y su acumulado'}
               overlay={
                 <SvgText x={mB.l + 6} y={syB(0.05) - 5} size={10.5}>
                   α = 0.05
@@ -225,11 +234,11 @@ export default function GroupSequentialBoundaries() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'frontera $\\pm c_k$', color: COL.bad, kind: 'dot' },
-            { label: 'frontera del diseño fijo, 1.96', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'ensayo simulado (se ve hasta que para)', color: COL.path, kind: 'line' },
-            { label: 'α gastado en el análisis', color: COL.fixed, kind: 'area' },
-            { label: 'α acumulado / función de gasto', color: COL.bound, kind: 'line' },
+            { label: en ? 'boundary $\\pm c_k$' : 'frontera $\\pm c_k$', color: COL.bad, kind: 'dot' },
+            { label: en ? 'fixed-design boundary, 1.96' : 'frontera del diseño fijo, 1.96', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'simulated trial (shown until stopping)' : 'ensayo simulado (se ve hasta que para)', color: COL.path, kind: 'line' },
+            { label: en ? 'α spent at analysis' : 'α gastado en el análisis', color: COL.fixed, kind: 'area' },
+            { label: en ? 'cumulative α / spending function' : 'α acumulado / función de gasto', color: COL.bound, kind: 'line' },
           ]}
         />
       </div>

@@ -18,7 +18,8 @@ const C_CAD = VIZ(2);
 const C_DPLL = VIZ(8);
 const C_STR = VIZ(3);
 
-export default function PigeonholeWall() {
+export default function PigeonholeWall({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [h, setH] = useState(7);
   const [metric, setMetric] = useState<Metric>('conf');
   const [ref, width] = useWidth<HTMLDivElement>(640, 300);
@@ -56,7 +57,7 @@ export default function PigeonholeWall() {
 
   const row = data.php.find((p) => p.h === h)!;
   const prev = data.php.find((p) => p.h === h - 1);
-  const ratio = (a: number | null | undefined, b: number | null | undefined) => (a && b ? `×${num(a / b, 1)}` : 'sin dato previo');
+  const ratio = (a: number | null | undefined, b: number | null | undefined) => (a && b ? `×${num(a / b, 1)}` : en ? 'no previous data' : 'sin dato previo');
   const big = data.structured[data.structured.length - 1];
 
   const xt = [10, 30, 100, 300, 1000];
@@ -65,21 +66,22 @@ export default function PigeonholeWall() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setH(7);
         setMetric('conf');
       }}
-      hint="Mueve h para recorrer el palomar y cambia el eje vertical entre conflictos y tiempo. Los dos ejes son logarítmicos."
+      hint={en ? 'Move h through the pigeonhole instances and switch the vertical axis between conflicts and time. Both axes use logarithmic scales.' : 'Mueve h para recorrer el palomar y cambia el eje vertical entre conflictos y tiempo. Los dos ejes son logarítmicos.'}
       controls={
         <>
-          <Slider label="Huecos $h$" value={h} min={3} max={8} step={1} onChange={(v) => setH(Math.round(v))} format={(v) => `${Math.round(v)}`} />
+          <Slider label={en ? 'Holes $h$' : 'Huecos $h$'} value={h} min={3} max={8} step={1} onChange={(v) => setH(Math.round(v))} format={(v) => `${Math.round(v)}`} />
           <Segmented
-            label="Eje vertical"
+            label={en ? 'Vertical axis' : 'Eje vertical'}
             value={metric}
             options={[
-              { value: 'conf', label: 'conflictos' },
-              { value: 'time', label: 'tiempo (s)' },
+              { value: 'conf', label: en ? 'conflicts' : 'conflictos' },
+              { value: 'time', label: en ? 'time (s)' : 'tiempo (s)' },
             ]}
             onChange={setMetric}
           />
@@ -87,19 +89,19 @@ export default function PigeonholeWall() {
       }
       readouts={
         <>
-          <Readout label="Palomar elegido" value={`${row.vars} variables, ${row.clauses} cláusulas`} />
-          <Readout label="CDCL propio: conflictos (frente a h − 1)" value={row.cdcl ? `${fmtCount(row.cdcl)} (${ratio(row.cdcl, prev?.cdcl)})` : 'no se ejecuta (más de 5 s)'} color={C_CDCL} emphasis />
-          <Readout label="CaDiCaL: conflictos (frente a h − 1)" value={`${fmtCount(row.cadical)} (${ratio(row.cadical, prev?.cadical)})`} color={C_CAD} />
-          <Readout label="DPLL sin aprender: conflictos" value={row.dpll ? `${fmtCount(row.dpll)} (${ratio(row.dpll, prev?.dpll)})` : 'no se ejecuta'} color={C_DPLL} />
-          <Readout label="Cotas $2^h$ · $2^{h/20}$" value={`${fmtCount(2 ** h)} · ${num(2 ** (h / 20), 2)}`} />
+          <Readout label={en ? 'Selected pigeonhole' : 'Palomar elegido'} value={`${row.vars} variables, ${row.clauses} ${en ? 'clauses' : 'cláusulas'}`} />
+          <Readout label={en ? 'Our CDCL: conflicts (versus h − 1)' : 'CDCL propio: conflictos (frente a h − 1)'} value={row.cdcl ? `${fmtCount(row.cdcl)} (${ratio(row.cdcl, prev?.cdcl)})` : en ? 'not run (over 5 s)' : 'no se ejecuta (más de 5 s)'} color={C_CDCL} emphasis />
+          <Readout label={en ? 'CaDiCaL: conflicts (versus h − 1)' : 'CaDiCaL: conflictos (frente a h − 1)'} value={`${fmtCount(row.cadical)} (${ratio(row.cadical, prev?.cadical)})`} color={C_CAD} />
+          <Readout label={en ? 'DPLL without learning: conflicts' : 'DPLL sin aprender: conflictos'} value={row.dpll ? `${fmtCount(row.dpll)} (${ratio(row.dpll, prev?.dpll)})` : en ? 'not run' : 'no se ejecuta'} color={C_DPLL} />
+          <Readout label={en ? 'Bounds $2^h$ · $2^{h/20}$' : 'Cotas $2^h$ · $2^{h/20}$'} value={`${fmtCount(2 ** h)} · ${num(2 ** (h / 20), 2)}`} />
           <Callout tone="warn">
-            {`Con ${row.vars} variables, el palomar ya pide ${fmtCount(row.cadical)} conflictos a CaDiCaL; la planificación con ${big.vars} variables se resolvió con ${fmtCount(big.cdcl)} (propio) y ${fmtCount(big.cadical as number)} (CaDiCaL).`}
+            {en ? `With ${row.vars} variables, pigeonhole already needs ${fmtCount(row.cadical)} CaDiCaL conflicts; planning with ${big.vars} variables was solved with ${fmtCount(big.cdcl)} (ours) and ${fmtCount(big.cadical as number)} (CaDiCaL).` : `Con ${row.vars} variables, el palomar ya pide ${fmtCount(row.cadical)} conflictos a CaDiCaL; la planificación con ${big.vars} variables se resolvió con ${fmtCount(big.cdcl)} (propio) y ${fmtCount(big.cadical as number)} (CaDiCaL).`}
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label="Conflictos o tiempo frente a número de variables, en escala logarítmica" style={{ display: 'block' }}>
+        <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={en ? 'Conflicts or time versus number of variables, on logarithmic scales' : 'Conflictos o tiempo frente a número de variables, en escala logarítmica'} style={{ display: 'block' }}>
           {yt.map((v) => (
             <g key={v}>
               <line x1={m.l} x2={width - m.r} y1={Y(v)} y2={Y(v)} style={{ stroke: 'var(--viz-grid)' }} />
@@ -117,7 +119,7 @@ export default function PigeonholeWall() {
             </g>
           ))}
           <text x={r2((m.l + width - m.r) / 2)} y={H - 5} textAnchor="middle" style={tick}>
-            variables (escala logarítmica)
+            {en ? 'variables (logarithmic scale)' : 'variables (escala logarítmica)'}
           </text>
           {metric === 'conf' && (
             <>
@@ -148,16 +150,16 @@ export default function PigeonholeWall() {
         </svg>
         <Legend
           items={[
-            { label: 'palomar: CDCL propio', color: C_CDCL, kind: 'line' },
-            { label: 'palomar: CaDiCaL', color: C_CAD, kind: 'line' },
+            { label: en ? 'pigeonhole: our CDCL' : 'palomar: CDCL propio', color: C_CDCL, kind: 'line' },
+            { label: en ? 'pigeonhole: CaDiCaL' : 'palomar: CaDiCaL', color: C_CAD, kind: 'line' },
             ...(metric === 'conf'
               ? [
-                  { label: 'palomar: DPLL sin aprender', color: C_DPLL, kind: 'line' as const },
-                  { label: 'cota $2^h$ (resolución en árbol)', color: C_DPLL, kind: 'dash' as const },
-                  { label: 'cota $2^{h/20}$ (resolución general)', color: 'var(--ink-2)', kind: 'dash' as const },
+                  { label: en ? 'pigeonhole: DPLL without learning' : 'palomar: DPLL sin aprender', color: C_DPLL, kind: 'line' as const },
+                  { label: en ? 'bound $2^h$ (tree resolution)' : 'cota $2^h$ (resolución en árbol)', color: C_DPLL, kind: 'dash' as const },
+                  { label: en ? 'bound $2^{h/20}$ (general resolution)' : 'cota $2^{h/20}$ (resolución general)', color: 'var(--ink-2)', kind: 'dash' as const },
                 ]
               : []),
-            { label: 'planificación y sudoku: CDCL propio (relleno), CaDiCaL (borde)', color: C_STR, kind: 'area' },
+            { label: en ? 'planning and sudoku: our CDCL (filled), CaDiCaL (outline)' : 'planificación y sudoku: CDCL propio (relleno), CaDiCaL (borde)', color: C_STR, kind: 'area' },
           ]}
         />
       </div>

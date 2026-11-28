@@ -27,7 +27,8 @@ function dataFor(seed: number) {
   return { tr, va };
 }
 
-export default function PolyDegree() {
+export default function PolyDegree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [M, setM] = useState(12);
   const [seed, setSeed] = useState(1);
@@ -77,6 +78,13 @@ export default function PolyDegree() {
   const p = M + 1;
 
   const status = (() => {
+    if (en) {
+      if (p > N_TRAIN) return { tone: 'warn' as const, text: `There are $p = ${p}$ parameters and $n = ${N_TRAIN}$ data points: infinitely many polynomials interpolate them; the minimum-norm one (in the Legendre basis) is drawn.` };
+      if (p === N_TRAIN) return { tone: 'warn' as const, text: `$p = n = ${N_TRAIN}$: the polynomial interpolates the data. Training error is zero and risk is highest on the curve.` };
+      if (cur.val > 2 * best.val && M > best.M) return { tone: 'warn' as const, text: 'Overfitting: training error keeps falling, but validation error rises.' };
+      if (M < best.M && cur.val > 1.5 * best.val) return { tone: 'info' as const, text: 'Underfitting: the model is too rigid; both errors are high.' };
+      return { tone: 'good' as const, text: 'Good region: validation is near its minimum.' };
+    }
     if (p > N_TRAIN) return { tone: 'warn' as const, text: `Hay $p = ${p}$ parámetros y $n = ${N_TRAIN}$ datos: infinitos polinomios pasan por los puntos y se dibuja el de norma mínima (en la base de Legendre).` };
     if (p === N_TRAIN) return { tone: 'warn' as const, text: `$p = n = ${N_TRAIN}$: el polinomio interpola los datos. Error de entrenamiento cero y el peor riesgo de toda la curva.` };
     if (cur.val > 2 * best.val && M > best.M) return { tone: 'warn' as const, text: 'Sobreajuste: el error de entrenamiento sigue bajando, pero el de validación sube.' };
@@ -96,27 +104,27 @@ export default function PolyDegree() {
         setSeed(1);
         setOverlay(false);
       }}
-      hint="Mueve el grado y mira las tres gráficas a la vez. Con «Superponer» verás 20 ajustes de 20 muestras distintas del mismo generador."
+      hint={en ? 'Move the degree and inspect all three plots. “Overlay” shows 20 fits from 20 samples of the same generator.' : 'Mueve el grado y mira las tres gráficas a la vez. Con «Superponer» verás 20 ajustes de 20 muestras distintas del mismo generador.'}
       controls={
         <>
-          <Slider label="Grado $M$" value={M} min={0} max={M_MAX} step={1} onChange={setM} format={(v) => `${v}  (p = ${v + 1})`} />
+          <Slider label={en ? 'Degree $M$' : 'Grado $M$'} value={M} min={0} max={M_MAX} step={1} onChange={setM} format={(v) => `${v}  (p = ${v + 1})`} />
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nueva muestra</Button>
-            <Toggle label="Superponer 20 muestras" checked={overlay} onChange={setOverlay} />
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'New sample' : 'Nueva muestra'}</Button>
+            <Toggle label={en ? 'Overlay 20 samples' : 'Superponer 20 muestras'} checked={overlay} onChange={setOverlay} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Error de entrenamiento" value={num(cur.train, 4)} color={ROLE.data} />
-          <Readout label="Error de validación (30 puntos)" value={num(cur.val, 3)} color="var(--viz-5)" />
-          <Readout label="Riesgo verdadero" value={num(cur.risk, 3)} />
-          <Readout label="Mejor grado según validación ($M \le 13$)" value={`${best.M}`} />
-          <Readout label="$\max_j |w_j|$ (monomios de $x$)" value={sci(maxCoef)} />
-          <Readout label="$\kappa$ Vandermonde en $[0, 1]$" value={kappaMono > 1e16 ? '> 10¹⁶' : sci(kappaMono)} />
-          <Readout label="$\kappa$ Legendre en $[-1, 1]$" value={sci(kappaLeg)} />
-          {many && <Readout label="Sesgo² (20 muestras)" value={num(many.bias2, 4)} />}
-          {many && <Readout label="Varianza (20 muestras)" value={many.vari > 1e3 ? sci(many.vari) : num(many.vari, 4)} />}
+          <Readout label={en ? 'Training error' : 'Error de entrenamiento'} value={num(cur.train, 4)} color={ROLE.data} />
+          <Readout label={en ? 'Validation error (30 points)' : 'Error de validación (30 puntos)'} value={num(cur.val, 3)} color="var(--viz-5)" />
+          <Readout label={en ? 'True risk' : 'Riesgo verdadero'} value={num(cur.risk, 3)} />
+          <Readout label={en ? 'Best degree by validation ($M \\le 13$)' : 'Mejor grado según validación ($M \\le 13$)'} value={String(best.M)} />
+          <Readout label={en ? '$\\max_j |w_j|$ (monomials in $x$)' : '$\\max_j |w_j|$ (monomios de $x$)'} value={sci(maxCoef)} />
+          <Readout label={en ? '$\\kappa$ Vandermonde on $[0, 1]$' : '$\\kappa$ Vandermonde en $[0, 1]$'} value={kappaMono > 1e16 ? '> 10¹⁶' : sci(kappaMono)} />
+          <Readout label={en ? '$\\kappa$ Legendre on $[-1, 1]$' : '$\\kappa$ Legendre en $[-1, 1]$'} value={sci(kappaLeg)} />
+          {many && <Readout label={en ? 'Bias² (20 samples)' : 'Sesgo² (20 muestras)'} value={num(many.bias2, 4)} />}
+          {many && <Readout label={en ? 'Variance (20 samples)' : 'Varianza (20 muestras)'} value={many.vari > 1e3 ? sci(many.vari) : num(many.vari, 4)} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -125,8 +133,8 @@ export default function PolyDegree() {
     >
       <TwoPanels narrow={narrow}>
         <Cell>
-          <PanelTitle text={`Ajuste de grado $M = ${M}$ a $n = 15$ puntos`} />
-          <Plot x={[-0.03, 1.03]} y={yLim} equal={false} height={narrow ? 230 : 270} grid="major" xStep={0.25} yStep={1} ariaLabel="Datos, función verdadera y polinomio ajustado">
+          <PanelTitle text={en ? `Degree $M = ${M}$ fit to $n = 15$ points` : `Ajuste de grado $M = ${M}$ a $n = 15$ puntos`} />
+          <Plot x={[-0.03, 1.03]} y={yLim} equal={false} height={narrow ? 230 : 270} grid="major" xStep={0.25} yStep={1} ariaLabel={en ? 'Data, true function, and fitted polynomial' : 'Datos, función verdadera y polinomio ajustado'}>
             {many?.preds.map((pr, k) => (
               <Curve key={k} points={many.grid.map((x, i) => [x, pr[i]] as Vec2)} color={ROLE.model} width={1} opacity={0.28} />
             ))}
@@ -142,33 +150,33 @@ export default function PolyDegree() {
           </Plot>
           <Legend
             items={[
-              { label: 'entrenamiento (15)', color: ROLE.data, kind: 'dot' },
-              { label: 'validación (30)', color: 'var(--viz-5)', kind: 'dot' },
-              { label: many ? 'media de los 20 ajustes' : 'ajuste', color: ROLE.model },
+              { label: en ? 'training (15)' : 'entrenamiento (15)', color: ROLE.data, kind: 'dot' },
+              { label: en ? 'validation (30)' : 'validación (30)', color: 'var(--viz-5)', kind: 'dot' },
+              { label: many ? (en ? 'mean of 20 fits' : 'media de los 20 ajustes') : (en ? 'fit' : 'ajuste'), color: ROLE.model },
               { label: '$f(x) = \\sin 2\\pi x$', color: ROLE.truth, kind: 'dash' },
             ]}
           />
         </Cell>
         <Cell>
-          <PanelTitle text="Error cuadrático medio según el grado (escala log)" />
+          <PanelTitle text={en ? 'Mean squared error by degree (log scale)' : 'Error cuadrático medio según el grado (escala log)'} />
           <LineChart
             height={narrow ? 230 : 270}
             marker={M}
             endDots={false}
-            x={{ label: 'grado M', domain: [0, M_MAX], ticks: 5 }}
+            x={{ label: en ? 'degree M' : 'grado M', domain: [0, M_MAX], ticks: 5 }}
             y={{ log: true, domain: [Y_LO, Y_HI], format: (v) => sci(v, 0).replace('1 · ', '') }}
             series={[
-              { name: 'entrenamiento', color: ROLE.data, points: curves.map((r) => [r.M, clampLog(r.train)]) },
-              { name: 'validación', color: 'var(--viz-5)', points: curves.map((r) => [r.M, clampLog(r.val)]) },
-              { name: 'riesgo verdadero', color: ROLE.truth, dashed: true, points: curves.map((r) => [r.M, clampLog(r.risk)]) },
+              { name: en ? 'training' : 'entrenamiento', color: ROLE.data, points: curves.map((r) => [r.M, clampLog(r.train)]) },
+              { name: en ? 'validation' : 'validación', color: 'var(--viz-5)', points: curves.map((r) => [r.M, clampLog(r.val)]) },
+              { name: en ? 'true risk' : 'riesgo verdadero', color: ROLE.truth, dashed: true, points: curves.map((r) => [r.M, clampLog(r.risk)]) },
               { name: '$\\sigma^2$', color: 'var(--ink-3)', points: [[0, SIGMA * SIGMA], [M_MAX, SIGMA * SIGMA]] },
             ]}
           />
         </Cell>
       </TwoPanels>
       <div style={{ marginTop: '0.6rem' }}>
-        <PanelTitle text="$|w_j|$ en la base de monomios de $x$ (escala log): azul si $w_j > 0$, rojo si $w_j < 0$" />
-        <Plot x={[-2.6, M_MAX + 1.5]} y={[stemBot - 2.4, stemTop]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 2, bottom: 2, top: 4, right: 6 }} ariaLabel="Magnitud de los coeficientes en escala logarítmica">
+        <PanelTitle text={en ? '$|w_j|$ in the monomial basis of $x$ (log scale): blue if $w_j > 0$, red if $w_j < 0$' : '$|w_j|$ en la base de monomios de $x$ (escala log): azul si $w_j > 0$, rojo si $w_j < 0$'} />
+        <Plot x={[-2.6, M_MAX + 1.5]} y={[stemBot - 2.4, stemTop]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 2, bottom: 2, top: 4, right: 6 }} ariaLabel={en ? 'Coefficient magnitude on a logarithmic scale' : 'Magnitud de los coeficientes en escala logarítmica'}>
           {[0, 4, 8, 12, 16].map((e) => (
             <g key={e}>
               <Segment from={[-0.9, e]} to={[M_MAX + 0.7, e]} color="var(--viz-grid)" width={1} />

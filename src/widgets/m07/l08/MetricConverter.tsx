@@ -23,13 +23,14 @@ const PRESETS: Record<Exclude<PresetKey, 'libre'>, { label: string; L: number; b
   chars: { label: 'Mismos bits por byte, un token por byte', L: 0.8081, b: 1, logN: Math.log10(4.94e8) },
 };
 
-function paramsLabel(N: number): string {
-  if (N >= 1e12) return `${num(N / 1e12, 1)} billones`;
-  if (N >= 1e9) return `${num(N / 1e9, N >= 1e10 ? 0 : 1)} mil millones`;
-  return `${num(N / 1e6, 0)} millones`;
+function paramsLabel(N: number, en: boolean): string {
+  if (N >= 1e12) return `${num(N / 1e12, 1)} ${en ? 'trillion' : 'billones'}`;
+  if (N >= 1e9) return `${num(N / 1e9, N >= 1e10 ? 0 : 1)} ${en ? 'billion' : 'mil millones'}`;
+  return `${num(N / 1e6, 0)} ${en ? 'million' : 'millones'}`;
 }
 
-export default function MetricConverter() {
+export default function MetricConverter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [preset, setPreset] = useState<PresetKey>('es');
   const [L, setL] = useState(PRESETS.es.L);
@@ -73,12 +74,12 @@ export default function MetricConverter() {
   const barX = labelW + 6;
   const barW = W - barX - valueW;
   const rows: { label: string; parts: { v: number; color: string }[]; total: number }[] = [
-    { label: 'Sin comprimir', parts: [{ v: D, color: 'var(--ink-3)' }], total: D },
+    { label: en ? 'Uncompressed' : 'Sin comprimir', parts: [{ v: D, color: 'var(--ink-3)' }], total: D },
     { label: 'gzip -9', parts: [{ v: gz, color: 'var(--viz-4)' }], total: gz },
     { label: 'xz -9e', parts: [{ v: xz, color: 'var(--viz-6)' }], total: xz },
-    { label: 'LM: mensaje', parts: [{ v: payload, color: 'var(--viz-1)' }], total: payload },
+    { label: en ? 'LM: message' : 'LM: mensaje', parts: [{ v: payload, color: 'var(--viz-1)' }], total: payload },
     {
-      label: 'LM + modelo',
+      label: en ? 'LM + model' : 'LM + modelo',
       parts: [
         { v: payload, color: 'var(--viz-1)' },
         { v: modelBytes, color: 'var(--viz-8)' },
@@ -110,25 +111,25 @@ export default function MetricConverter() {
   const py = sy(Math.min(yTop, Math.log10(ppl)));
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Elige un modelo medido o mueve la pérdida y los bytes por token. Fíjate en qué lecturas cambian al cambiar solo el tokenizador."
+      hint={en ? 'Choose a measured model or change loss and bytes per token. Notice which readings change when only the tokenizer changes.' : 'Elige un modelo medido o mueve la pérdida y los bytes por token. Fíjate en qué lecturas cambian al cambiar solo el tokenizador.'}
       controls={
         <>
           <Select
-            label="Punto de partida"
+            label={en ? 'Starting point' : 'Punto de partida'}
             value={preset}
             options={[
-              { value: 'es', label: PRESETS.es.label },
-              { value: 'en', label: PRESETS.en.label },
-              { value: 'chars', label: PRESETS.chars.label },
-              { value: 'libre', label: 'Ajuste libre' },
+              { value: 'es', label: en ? 'Qwen2.5-0.5B, Spanish text' : PRESETS.es.label },
+              { value: 'en', label: en ? 'Qwen2.5-0.5B, the same text in English' : PRESETS.en.label },
+              { value: 'chars', label: en ? 'Same bits per byte, one token per byte' : PRESETS.chars.label },
+              { value: 'libre', label: en ? 'Custom settings' : 'Ajuste libre' },
             ]}
             onChange={apply}
           />
-          <ControlGroup title="El modelo">
+          <ControlGroup title={en ? 'Model' : 'El modelo'}>
             <Slider
-              label="Pérdida (nats por token)"
+              label={en ? 'Loss (nats per token)' : 'Pérdida (nats por token)'}
               value={L}
               min={0.2}
               max={6}
@@ -140,7 +141,7 @@ export default function MetricConverter() {
               format={(v) => num(v, 3)}
             />
             <Slider
-              label="Bytes por token"
+              label={en ? 'Bytes per token' : 'Bytes por token'}
               value={b}
               min={1}
               max={6}
@@ -151,9 +152,9 @@ export default function MetricConverter() {
               }}
               format={(v) => num(v, 2)}
             />
-            <Slider label="Parámetros" value={logN} min={6} max={12} step={0.01} onChange={setLogN} format={(v) => paramsLabel(10 ** v)} />
+            <Slider label={en ? 'Parameters' : 'Parámetros'} value={logN} min={6} max={12} step={0.01} onChange={setLogN} format={(v) => paramsLabel(10 ** v, en)} />
             <Segmented
-              label="Bits por parámetro"
+              label={en ? 'Bits per parameter' : 'Bits por parámetro'}
               value={wbits}
               options={[
                 { value: '32', label: '32' },
@@ -164,30 +165,30 @@ export default function MetricConverter() {
               onChange={setWbits}
             />
           </ControlGroup>
-          <ControlGroup title="El texto">
-            <Slider label="Tamaño a comprimir" value={logD} min={6} max={13} step={0.05} onChange={setLogD} format={(v) => bytesLabel(10 ** v)} />
+          <ControlGroup title={en ? 'Text' : 'El texto'}>
+            <Slider label={en ? 'Size to compress' : 'Tamaño a comprimir'} value={logD} min={6} max={13} step={0.05} onChange={setLogD} format={(v) => bytesLabel(10 ** v)} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Bits por token" value={num(bitsTok, 3)} />
-          <Readout label="Perplejidad por token" value={num(ppl, ppl < 100 ? 2 : 0)} />
-          <Readout label="Bits por byte" value={num(bpb, 3)} emphasis />
-          <Readout label="Tasa bruta" value={`${num(100 * rawRate, 1)} %`} />
-          <Readout label="Tasa ajustada (con el modelo)" value={`${num(100 * adjRate, adjRate < 10 ? 1 : 0)} %`} emphasis />
-          <Readout label="Supera a xz a partir de" value={Number.isFinite(breakEven) ? bytesLabel(breakEven) : 'nunca'} />
+          <Readout label={en ? 'Bits per token' : 'Bits por token'} value={num(bitsTok, 3)} />
+          <Readout label={en ? 'Perplexity per token' : 'Perplejidad por token'} value={num(ppl, ppl < 100 ? 2 : 0)} />
+          <Readout label={en ? 'Bits per byte' : 'Bits por byte'} value={num(bpb, 3)} emphasis />
+          <Readout label={en ? 'Raw rate' : 'Tasa bruta'} value={`${num(100 * rawRate, 1)} %`} />
+          <Readout label={en ? 'Adjusted rate (including model)' : 'Tasa ajustada (con el modelo)'} value={`${num(100 * adjRate, adjRate < 10 ? 1 : 0)} %`} emphasis />
+          <Readout label={en ? 'Beats xz above' : 'Supera a xz a partir de'} value={Number.isFinite(breakEven) ? bytesLabel(breakEven) : (en ? 'never' : 'nunca')} />
           {adjRate > 1 ? (
             <Callout tone="warn">
-              <RichText text="Con el modelo incluido, el «archivo comprimido» ocupa más que el original: el LM solo compensa cuando el texto es mucho mayor que sus parámetros." />
+              <RichText text={en ? 'Including the model, the compressed file is larger than the original: the LM pays off only when the text is much larger than its parameters.' : 'Con el modelo incluido, el «archivo comprimido» ocupa más que el original: el LM solo compensa cuando el texto es mucho mayor que sus parámetros.'} />
             </Callout>
           ) : adjRate > XZ_BPB / 8 ? (
             <Callout tone="info">
-              <RichText text="El mensaje es pequeño, pero sumando el modelo todavía pierde frente a xz." />
+              <RichText text={en ? 'The message is small, but including the model still loses to xz.' : 'El mensaje es pequeño, pero sumando el modelo todavía pierde frente a xz.'} />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text="Aun contando el modelo, gana a gzip y a xz con este volumen de texto." />
+              <RichText text={en ? 'Even including the model, it beats gzip and xz for this amount of text.' : 'Aun contando el modelo, gana a gzip y a xz con este volumen de texto.'} />
             </Callout>
           )}
         </>
@@ -195,9 +196,9 @@ export default function MetricConverter() {
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.1rem' }}>
-          <RichText text={`Tamaño de ${bytesLabel(D)} de texto tras comprimirlo (gzip y xz: tasas medidas en WikiText-2)`} />
+          <RichText text={en ? `Compressed size of ${bytesLabel(D)} of text (gzip and xz: rates measured on WikiText-2)` : `Tamaño de ${bytesLabel(D)} de texto tras comprimirlo (gzip y xz: tasas medidas en WikiText-2)`} />
         </div>
-        <svg width={W} height={barsH} viewBox={`0 0 ${W} ${barsH}`} role="img" aria-label="Tamaños comprimidos con cada método" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={barsH} viewBox={`0 0 ${W} ${barsH}`} role="img" aria-label={en ? 'Compressed sizes by method' : 'Tamaños comprimidos con cada método'} style={{ display: 'block', maxWidth: '100%' }}>
           {rows.map((row, i) => {
             const y = 4 + i * rowH;
             let x = barX;
@@ -222,14 +223,14 @@ export default function MetricConverter() {
         </svg>
         <Legend
           items={[
-            { label: 'mensaje codificado por el LM', color: 'var(--viz-1)', kind: 'area' },
-            { label: `parámetros (${wbits} bits cada uno)`, color: 'var(--viz-8)', kind: 'area' },
+            { label: en ? 'LM-encoded message' : 'mensaje codificado por el LM', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? `parameters (${wbits} bits each)` : `parámetros (${wbits} bits cada uno)`, color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.75rem 0 0.25rem 0.1rem' }}>
-          <RichText text={`Perplejidad que tendría un modelo con ${num(bpb, 3)} bits por byte según los bytes por token`} />
+          <RichText text={en ? `Perplexity for a model with ${num(bpb, 3)} bits per byte versus bytes per token` : `Perplejidad que tendría un modelo con ${num(bpb, 3)} bits por byte según los bytes por token`} />
         </div>
-        <svg width={W} height={cH} viewBox={`0 0 ${W} ${cH}`} role="img" aria-label="Perplejidad frente a bytes por token con bits por byte fijos" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={cH} viewBox={`0 0 ${W} ${cH}`} role="img" aria-label={en ? 'Perplexity versus bytes per token at fixed bits per byte' : 'Perplejidad frente a bytes por token con bits por byte fijos'} style={{ display: 'block', maxWidth: '100%' }}>
           {yTicks.map((t) => (
             <g key={t}>
               <line x1={m.l} x2={W - m.r} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -244,18 +245,18 @@ export default function MetricConverter() {
             </text>
           ))}
           <text x={r2(m.l + pw / 2)} y={cH - 4} textAnchor="middle" style={{ font: '500 11px var(--font-sans)', fill: 'var(--ink-2)' }}>
-            bytes por token
+            {en ? 'bytes per token' : 'bytes por token'}
           </text>
           <line x1={m.l} x2={W - m.r} y1={sy(0)} y2={sy(0)} stroke="var(--viz-axis)" strokeWidth={1.25} />
           <path d={curve.join('')} fill="none" stroke="var(--viz-1)" strokeWidth={2.25} />
           <circle cx={sx(1)} cy={sy(Math.log10(pplBytes))} r={4.5} fill="var(--surface)" stroke="var(--viz-1)" strokeWidth={2} />
           <text x={sx(1) + 8} y={sy(Math.log10(pplBytes)) + 16} style={{ font: '500 11px var(--font-sans)', fill: 'var(--ink-2)', stroke: 'var(--surface)', strokeWidth: 3, paintOrder: 'stroke' }}>
-            {`un token por byte: ${num(pplBytes, 2)}`}
+            {en ? `one token per byte: ${num(pplBytes, 2)}` : `un token por byte: ${num(pplBytes, 2)}`}
           </text>
           <line x1={px} x2={px} y1={sy(0)} y2={py} stroke="var(--viz-1)" strokeDasharray="3 3" strokeWidth={1} opacity={0.6} />
           <circle cx={px} cy={py} r={6} fill="var(--viz-1)" stroke="var(--surface)" strokeWidth={2} />
           <text x={px > W - 150 ? px - 10 : px + 10} y={py + (py < m.t + 30 ? 18 : -12)} textAnchor={px > W - 150 ? 'end' : 'start'} style={{ font: '600 12px var(--font-sans)', fill: 'var(--ink)', stroke: 'var(--surface)', strokeWidth: 3, paintOrder: 'stroke' }}>
-            {`tu modelo: ${num(ppl, ppl < 100 ? 1 : 0)}`}
+            {en ? `your model: ${num(ppl, ppl < 100 ? 1 : 0)}` : `tu modelo: ${num(ppl, ppl < 100 ? 1 : 0)}`}
           </text>
         </svg>
       </div>

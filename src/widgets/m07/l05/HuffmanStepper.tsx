@@ -26,7 +26,7 @@ const MAXSYM = 10;
 const NAMES = 'abcdefghij';
 
 /** Interpreta la entrada: lista de frecuencias numéricas o, si no, un texto cuyos caracteres se cuentan. */
-function parseInput(text: string): { items: Item[]; note: string } {
+function parseInput(text: string, en: boolean): { items: Item[]; note: string } {
   const t = text.trim();
   if (/^[\d\s,;.]+$/.test(t) && /\d/.test(t)) {
     const raw = t.split(/[\s,;]+/).filter((s) => s.length > 0);
@@ -37,7 +37,7 @@ function parseInput(text: string): { items: Item[]; note: string } {
       .filter((v) => Number.isFinite(v) && v > 0);
     const kept = nums.slice(0, MAXSYM);
     const items = kept.map((w, i) => ({ label: NAMES[i], w }));
-    const notes = [nums.length > MAXSYM ? `Se usan las primeras ${MAXSYM} frecuencias.` : '', dec > 0 ? `Pesos multiplicados por ${10 ** dec} para trabajar con enteros.` : ''];
+    const notes = [nums.length > MAXSYM ? (en ? `Using the first ${MAXSYM} frequencies.` : `Se usan las primeras ${MAXSYM} frecuencias.`) : '', dec > 0 ? (en ? `Weights multiplied by ${10 ** dec} to use integers.` : `Pesos multiplicados por ${10 ** dec} para trabajar con enteros.`) : ''];
     return { items, note: notes.filter(Boolean).join(' ') };
   }
   const counts = new Map<string, number>();
@@ -46,7 +46,7 @@ function parseInput(text: string): { items: Item[]; note: string } {
   const kept = all.slice(0, MAXSYM);
   return {
     items: kept.map(([ch, w]) => ({ label: ch === ' ' ? '␣' : ch, w })),
-    note: all.length > MAXSYM ? `Hay ${all.length} símbolos distintos: se usan los ${MAXSYM} más frecuentes.` : '',
+    note: all.length > MAXSYM ? (en ? `There are ${all.length} distinct symbols: using the ${MAXSYM} most frequent.` : `Hay ${all.length} símbolos distintos: se usan los ${MAXSYM} más frecuentes.`) : '',
   };
 }
 
@@ -59,12 +59,13 @@ const C_NEW = 'var(--viz-5)';
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-3)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function HuffmanStepper() {
+export default function HuffmanStepper({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetKey>('four');
   const [text, setText] = useState(PRESETS.four.text);
   const [wrapRef, w] = useWidth<HTMLDivElement>(560, 280);
 
-  const { items, note } = useMemo(() => parseInput(text), [text]);
+  const { items, note } = useMemo(() => parseInput(text, en), [text, en]);
   const valid = items.length >= 2;
   const safe = valid ? items : [{ label: 'a', w: 1 }, { label: 'b', w: 1 }];
   const ws = safe.map((i) => i.w);
@@ -130,17 +131,17 @@ export default function HuffmanStepper() {
   };
 
   const status = (() => {
-    if (!valid) return { tone: 'warn' as const, text: 'Escribe al menos dos símbolos distintos (o dos frecuencias positivas).' };
+    if (!valid) return { tone: 'warn' as const, text: en ? 'Enter at least two distinct symbols (or two positive frequencies).' : 'Escribe al menos dos símbolos distintos (o dos frecuencias positivas).' };
     if (s === 0) {
       const mg = h.merges[0];
-      return { tone: 'info' as const, text: `Cola inicial: ${n} hojas ordenadas por peso. Primer paso: se sacan las dos más ligeras, **${nameOf(mg.a)}** (${h.nodes[mg.a].w}) y **${nameOf(mg.b)}** (${h.nodes[mg.b].w}).` };
+      return { tone: 'info' as const, text: en ? `Initial queue: ${n} leaves sorted by weight. First remove the two lightest, **${nameOf(mg.a)}** (${h.nodes[mg.a].w}) and **${nameOf(mg.b)}** (${h.nodes[mg.b].w}).` : `Cola inicial: ${n} hojas ordenadas por peso. Primer paso: se sacan las dos más ligeras, **${nameOf(mg.a)}** (${h.nodes[mg.a].w}) y **${nameOf(mg.b)}** (${h.nodes[mg.b].w}).` };
     }
     if (!final) {
       const prev = h.merges[s - 1];
       const mg = h.merges[s];
-      return { tone: 'info' as const, text: `Paso ${s}: ${nameOf(prev.a)} + ${nameOf(prev.b)} dan un nodo de peso ${h.nodes[prev.c].w}, que vuelve a la cola. Ahora las dos más ligeras son **${nameOf(mg.a)}** (${h.nodes[mg.a].w}) y **${nameOf(mg.b)}** (${h.nodes[mg.b].w}).` };
+      return { tone: 'info' as const, text: en ? `Step ${s}: ${nameOf(prev.a)} + ${nameOf(prev.b)} form a node of weight ${h.nodes[prev.c].w}, returned to the queue. The two lightest are now **${nameOf(mg.a)}** (${h.nodes[mg.a].w}) and **${nameOf(mg.b)}** (${h.nodes[mg.b].w}).` : `Paso ${s}: ${nameOf(prev.a)} + ${nameOf(prev.b)} dan un nodo de peso ${h.nodes[prev.c].w}, que vuelve a la cola. Ahora las dos más ligeras son **${nameOf(mg.a)}** (${h.nodes[mg.a].w}) y **${nameOf(mg.b)}** (${h.nodes[mg.b].w}).` };
     }
-    return { tone: 'good' as const, text: `Árbol completo en ${m} pasos. La suma de los pesos de los nodos internos es $L = ${num(acc, 3)}$ bits por símbolo, justo la longitud media del código. El redondeo a longitudes enteras cuesta $L - H = ${num(Lh - H, 3)}$ bits.` };
+    return { tone: 'good' as const, text: en ? `Tree complete in ${m} steps. Internal-node weights sum to $L = ${num(acc, 3)}$ bits per symbol, exactly the mean code length. Rounding to integer lengths costs $L - H = ${num(Lh - H, 3)}$ bits.` : `Árbol completo en ${m} pasos. La suma de los pesos de los nodos internos es $L = ${num(acc, 3)}$ bits por símbolo, justo la longitud media del código. El redondeo a longitudes enteras cuesta $L - H = ${num(Lh - H, 3)}$ bits.` };
   })();
 
   const choose = (k: PresetKey) => {
@@ -152,25 +153,25 @@ export default function HuffmanStepper() {
 
   const barMax = Math.max(Lf, Ls, Lh, H, 1e-9);
   const bars: { name: string; v: number; col: string; hide?: boolean; sub: string }[] = [
-    { name: 'Entropía', v: H, col: C_ENT, sub: '$\\Ent(p)$' },
-    { name: 'Huffman', v: Lh, col: C_HUFF, hide: !final, sub: 'óptimo' },
+    { name: en ? 'Entropy' : 'Entropía', v: H, col: C_ENT, sub: '$\\Ent(p)$' },
+    { name: 'Huffman', v: Lh, col: C_HUFF, hide: !final, sub: en ? 'optimal' : 'óptimo' },
     { name: 'Shannon', v: Ls, col: C_SHAN, sub: '$\\lceil -\\log p\\rceil$' },
-    { name: 'Longitud fija', v: Lf, col: C_FIX, sub: '$\\lceil \\log n\\rceil$' },
+    { name: en ? 'Fixed length' : 'Longitud fija', v: Lf, col: C_FIX, sub: '$\\lceil \\log n\\rceil$' },
   ];
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => choose('four')}
-      hint="Pulsa ▶ para ver la construcción, o avanza paso a paso. Cambia las frecuencias o pega un texto: el árbol se reconstruye."
+      hint={en ? 'Press ▶ to watch construction, or step through it. Change frequencies or paste text to rebuild the tree.' : 'Pulsa ▶ para ver la construcción, o avanza paso a paso. Cambia las frecuencias o pega un texto: el árbol se reconstruye.'}
       controls={
         <>
-          <Select label="Ejemplo" value={preset} options={[...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: 'Personalizado' }] : []), ...(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((k) => ({ value: k as PresetKey, label: PRESETS[k].label }))]} onChange={(k) => choose(k)} />
-          <ControlGroup title="Frecuencias o texto">
+          <Select label={en ? 'Example' : 'Ejemplo'} value={preset} options={[...(preset === 'custom' ? [{ value: 'custom' as PresetKey, label: en ? 'Custom' : 'Personalizado' }] : []), ...(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((k) => ({ value: k as PresetKey, label: en ? ({ four: 'p = (0.4, 0.3, 0.2, 0.1)', dyadic: 'Dyadic (1/2, 1/4, 1/8, 1/8)', uniform: 'Uniform over 8 symbols', skew: 'Highly skewed (60, 20, 10, 5, 3, 2)', abra: 'Text: abracadabra', texto: 'Text: la entropía mide la sorpresa' } as const)[k] : PRESETS[k].label }))]} onChange={(k) => choose(k)} />
+          <ControlGroup title={en ? 'Frequencies or text' : 'Frecuencias o texto'}>
             <input
               type="text"
               value={text}
               spellCheck={false}
-              aria-label="Frecuencias separadas por espacios, o un texto"
+              aria-label={en ? 'Space-separated frequencies, or text' : 'Frecuencias separadas por espacios, o un texto'}
               onChange={(e) => {
                 setText(e.target.value.slice(0, 120));
                 setPreset('custom');
@@ -185,11 +186,11 @@ export default function HuffmanStepper() {
       }
       readouts={
         <>
-          <Readout label="Suma de pesos fusionados" value={`${num(acc, 3)} bits`} emphasis color={C_HUFF} />
-          <Readout label="Huffman $L$" value={final ? `${num(Lh, 3)} bits` : 'al terminar'} />
-          <Readout label="Entropía $H$" value={`${num(H, 3)} bits`} />
+          <Readout label={en ? 'Sum of merged weights' : 'Suma de pesos fusionados'} value={`${num(acc, 3)} bits`} emphasis color={C_HUFF} />
+          <Readout label="Huffman $L$" value={final ? `${num(Lh, 3)} bits` : (en ? 'when complete' : 'al terminar')} />
+          <Readout label={en ? 'Entropy $H$' : 'Entropía $H$'} value={`${num(H, 3)} bits`} />
           <Readout label="Shannon $\lceil -\log p \rceil$" value={`${num(Ls, 3)} bits`} />
-          <Readout label="Longitud fija" value={`${Lf} bits`} />
+          <Readout label={en ? 'Fixed length' : 'Longitud fija'} value={`${Lf} bits`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -199,7 +200,7 @@ export default function HuffmanStepper() {
       <div ref={wrapRef} style={{ minWidth: 0 }}>
         {/* cola de prioridad */}
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.3rem 0.25rem' }}>
-          Cola de prioridad (menor peso primero){final ? '' : '; se fusionan los dos primeros'}
+          {en ? 'Priority queue (smallest weight first)' : 'Cola de prioridad (menor peso primero)'}{final ? '' : (en ? '; the first two are merged' : '; se fusionan los dos primeros')}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '0 0 0.4rem 0.25rem', minHeight: 40 }}>
           {queue.map((id) => {
@@ -229,7 +230,7 @@ export default function HuffmanStepper() {
           })}
         </div>
 
-        <svg width={w} height={svgH} role="img" aria-label="Árbol de Huffman en construcción" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={svgH} role="img" aria-label={en ? 'Huffman tree under construction' : 'Árbol de Huffman en construcción'} style={{ display: 'block', maxWidth: '100%' }}>
           {/* aristas */}
           {h.merges.slice(0, s).map((mg) => {
             const nd = h.nodes[mg.c];
@@ -290,11 +291,11 @@ export default function HuffmanStepper() {
         </svg>
 
         <div style={{ margin: '0.15rem 0 0.4rem 0.25rem' }}>
-          <Player stepper={stepper} label={(k) => (k === 0 ? 'Hojas' : k === m ? 'Árbol completo' : `Fusión ${k} de ${m}`)} />
+          <Player locale={locale} stepper={stepper} label={(k) => (k === 0 ? (en ? 'Leaves' : 'Hojas') : k === m ? (en ? 'Complete tree' : 'Árbol completo') : (en ? `Merge ${k} of ${m}` : `Fusión ${k} de ${m}`))} />
         </div>
 
         {/* comparación de longitudes medias */}
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.35rem 0.25rem' }}>Bits por símbolo, en media</div>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.35rem 0.25rem' }}>{en ? 'Mean bits per symbol' : 'Bits por símbolo, en media'}</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 6.2rem) minmax(0, 1fr) 3.4rem', gap: '0.3rem 0.6rem', alignItems: 'center', margin: '0 0 0 0.25rem' }}>
           {bars.map((b) => (
             <div key={b.name} style={{ display: 'contents' }}>

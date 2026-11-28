@@ -140,7 +140,8 @@ function train(m: number, seed: number, algo: Algo, T: number): Run {
   return { loss, pl, params0, params: [w, b, a] };
 }
 
-export default function OverparamPL() {
+export default function OverparamPL({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const mounted = useMounted();
   const [width, setWidth] = useState<WStr>('64');
@@ -204,6 +205,22 @@ export default function OverparamPL() {
   const overP = 3 * m >= N;
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg = '';
+  if (en) {
+  if (run) {
+    if (lossEnd < 1e-8) {
+      tone = 'good';
+      msg = `With ${3 * m} parameters for ${N} data points, $\\lambda_{\\min}(\\mat{K})$ never drops below $${texSci(lminTraj)}$ along the trajectory: the PL condition holds with that constant and the loss falls in a straight line (factor $${num(rate, 4)}$ per step).`;
+    } else if (!overP) {
+      tone = 'warn';
+      msg = `With ${3 * m} parameters and ${N} data points, $\\mat{K} = \\mat{J}\\mat{J}\\T/n$ has rank at most ${3 * m} $< ${N}$: it is singular, no PL constant exists and GD stalls at positive loss.`;
+    } else {
+      tone = 'warn';
+      msg = `There are more parameters than data points, but $\\lambda_{\\min}(\\mat{K})$ reaches $${texSci(lminTraj)}$: counting parameters is not enough; the tangent kernel must stay well conditioned along the path.`;
+    }
+    if (algo === 'sgd' && lossEnd < 1e-8) msg += ' The same holds for constant-step SGD: in the interpolation regime gradient noise vanishes at the solution.';
+    if (algo === 'sgd' && lossEnd >= 1e-8 && !overP) msg += ' Constant-step SGD also keeps bouncing: without interpolation, noise does not vanish.';
+  }
+  } else {
   if (run) {
     if (lossEnd < 1e-8) {
       tone = 'good';
@@ -218,31 +235,33 @@ export default function OverparamPL() {
     if (algo === 'sgd' && lossEnd < 1e-8) msg += ' Con SGD y paso constante también: en el régimen de interpolación el ruido del gradiente se anula en la solución.';
     if (algo === 'sgd' && lossEnd >= 1e-8 && !overP) msg += ' SGD con paso constante, además, se queda rebotando: sin interpolación, el ruido no se apaga.';
   }
+  }
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={() => {
         setWidth('64');
         setAlgo('gd');
         setSeed(0);
       }}
-      hint="Las siete anchuras se entrenan sobre los mismos 8 datos. Elige una para ver su ajuste y su constante PL a lo largo del entrenamiento; cambia a SGD o prueba otra inicialización."
+      hint={en ? "All seven widths train on the same 8 data points. Choose one to see its fit and PL constant during training; switch to SGD or try another initialization." : "Las siete anchuras se entrenan sobre los mismos 8 datos. Elige una para ver su ajuste y su constante PL a lo largo del entrenamiento; cambia a SGD o prueba otra inicialización."}
       controls={
         <>
-          <Segmented<WStr> label="Anchura m (neuronas ocultas)" value={width} onChange={setWidth} options={WIDTHS.map((v) => ({ value: v, label: v }))} />
-          <Segmented<Algo> label="Algoritmo" value={algo} onChange={setAlgo} options={[{ value: 'gd', label: 'GD (η = 1.5)' }, { value: 'sgd', label: 'SGD, un ejemplo (η = 1)' }]} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra inicialización</Button>
+          <Segmented<WStr> label={en ? "Width m (hidden neurons)" : "Anchura m (neuronas ocultas)"} value={width} onChange={setWidth} options={WIDTHS.map((v) => ({ value: v, label: v }))} />
+          <Segmented<Algo> label={en ? "Algorithm" : "Algoritmo"} value={algo} onChange={setAlgo} options={[{ value: 'gd', label: 'GD (η = 1.5)' }, { value: 'sgd', label: en ? 'SGD, one example (η = 1)' : 'SGD, un ejemplo (η = 1)' }]} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another initialization' : 'Otra inicialización'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="parámetros / datos" value={`${3 * m} / ${N}`} color={COLORS[width]} emphasis />
-          <Readout label="pérdida final" value={Number.isFinite(lossEnd) ? sci(lossEnd, 1) : 'n/d'} color={COLORS[width]} emphasis />
-          <Readout label="factor por paso observado (2.ª mitad)" value={Number.isFinite(rate) ? num(rate, 4) : 'n/d'} />
-          <Readout label="mín. de λ_min(K) en la trayectoria" value={Number.isFinite(lminTraj) ? sci(lminTraj, 1) : 'n/d'} />
-          <Readout label="mín. de ½‖∇L‖²/L observado" value={Number.isFinite(muTraj) ? sci(muTraj, 1) : 'n/d'} />
-          {algo === 'gd' && Number.isFinite(lminTraj) && lminTraj > 1e-6 && <Readout label="cota 1 − ημ con μ = mín λ_min(K) (si η ≤ 1/β)" value={num(1 - 1.5 * lminTraj, 4)} color="var(--ink-2)" />}
+          <Readout label={en ? "parameters / data points" : "parámetros / datos"} value={`${3 * m} / ${N}`} color={COLORS[width]} emphasis />
+          <Readout label={en ? "final loss" : "pérdida final"} value={Number.isFinite(lossEnd) ? sci(lossEnd, 1) : (en ? 'n/a' : 'n/d')} color={COLORS[width]} emphasis />
+          <Readout label={en ? "observed per-step factor (second half)" : "factor por paso observado (2.ª mitad)"} value={Number.isFinite(rate) ? num(rate, 4) : (en ? 'n/a' : 'n/d')} />
+          <Readout label={en ? "min. λ_min(K) along trajectory" : "mín. de λ_min(K) en la trayectoria"} value={Number.isFinite(lminTraj) ? sci(lminTraj, 1) : (en ? 'n/a' : 'n/d')} />
+          <Readout label={en ? "min. observed ½‖∇L‖²/L" : "mín. de ½‖∇L‖²/L observado"} value={Number.isFinite(muTraj) ? sci(muTraj, 1) : (en ? 'n/a' : 'n/d')} />
+          {algo === 'gd' && Number.isFinite(lminTraj) && lminTraj > 1e-6 && <Readout label={en ? "bound 1 − ημ with μ = min λ_min(K) (if η ≤ 1/β)" : "cota 1 − ημ con μ = mín λ_min(K) (si η ≤ 1/β)"} value={num(1 - 1.5 * lminTraj, 4)} color="var(--ink-2)" />}
           {msg && (
             <Callout tone={tone}>
               <RichText text={msg} />
@@ -254,10 +273,10 @@ export default function OverparamPL() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text="Pérdida de entrenamiento $L(\vb{w}_k)$ (escala log) para cada anchura" />
+            <RichText text={en ? "Training loss $L(\\vb{w}_k)$ (log scale) for each width" : "Pérdida de entrenamiento $L(\\vb{w}_k)$ (escala log) para cada anchura"} />
           </div>
-          <Plot x={[0, T]} y={[lo, hi]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} margin={{ left: 44, right: 10, top: 8, bottom: 30 }} ariaLabel="Curvas de pérdida de entrenamiento para varias anchuras">
-            <AxesGrid xTicks={niceTicks(0, T, narrow ? 4 : 5)} yTicks={decadeTicks(lo, hi, 6)} xLabel="iteración k" />
+          <Plot x={[0, T]} y={[lo, hi]} equal={false} height={narrow ? 210 : 250} grid={false} axes={false} ticks={false} margin={{ left: 44, right: 10, top: 8, bottom: 30 }} ariaLabel={en ? "Training loss curves for several widths" : "Curvas de pérdida de entrenamiento para varias anchuras"}>
+            <AxesGrid xTicks={niceTicks(0, T, narrow ? 4 : 5)} yTicks={decadeTicks(lo, hi, 6)} xLabel={en ? "iteration k" : "iteración k"} />
             {runs &&
               WIDTHS.filter((wd) => wd !== width).map((wd) => <Curve key={wd} points={lossPts(runs[wd])} color={COLORS[wd]} width={1.4} opacity={0.45} />)}
             {run && <Curve points={lossPts(run)} color={COLORS[width]} width={3} />}
@@ -280,9 +299,9 @@ export default function OverparamPL() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
-            <RichText text={`Datos y red de anchura ${width}: inicial y final`} />
+            <RichText text={`${en ? 'Data and width' : 'Datos y red de anchura'} ${width}${en ? ' network: initial and final' : ': inicial y final'}`} />
           </div>
-          <Plot x={[-1.15, 1.15]} y={[-2, 2]} equal={false} height={narrow ? 180 : 250} grid={false} axes={false} ticks={false} margin={{ left: 30, right: 8, top: 8, bottom: 26 }} ariaLabel="Datos de entrenamiento y función de la red">
+          <Plot x={[-1.15, 1.15]} y={[-2, 2]} equal={false} height={narrow ? 180 : 250} grid={false} axes={false} ticks={false} margin={{ left: 30, right: 8, top: 8, bottom: 26 }} ariaLabel={en ? "Training data and network function" : "Datos de entrenamiento y función de la red"}>
             <AxesGrid xTicks={niceTicks(-1, 1, 4)} yTicks={niceTicks(-2, 2, 4)} />
             {run && <Curve points={linspace(-1.15, 1.15, 160).map((x) => [x, Math.max(-2.5, Math.min(2.5, predict(run.params0, x)))] as Vec2)} color={COLORS[width]} width={1.5} dashed opacity={0.6} />}
             {run && <Curve points={linspace(-1.15, 1.15, 220).map((x) => [x, Math.max(-2.5, Math.min(2.5, predict(run.params, x)))] as Vec2)} color={COLORS[width]} width={2.6} />}
@@ -293,19 +312,19 @@ export default function OverparamPL() {
         </div>
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.15rem 0.25rem' }}>
-        <RichText text={String.raw`Constante PL a lo largo del entrenamiento: estimada, $\tfrac12\norm{\grad L}^2/L$, y su cota $\lambda_{\min}(\mat{K})$ (escala log)`} />
+        <RichText text={(en ? String.raw`PL constant during training: estimated $\tfrac12\norm{\grad L}^2/L$ and its bound $\lambda_{\min}(\mat{K})$ (log scale)` : String.raw`Constante PL a lo largo del entrenamiento: estimada, $\tfrac12\norm{\grad L}^2/L$, y su cota $\lambda_{\min}(\mat{K})$ (escala log)`)} />
       </div>
-      <Plot x={[0, T]} y={[plLo, plHi]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 44, right: 10, top: 8, bottom: 30 }} ariaLabel="Estimación de la constante PL a lo largo de la trayectoria">
-        <AxesGrid xTicks={niceTicks(0, T, narrow ? 4 : 6)} yTicks={decadeTicks(plLo, plHi, 5)} xLabel="iteración k" />
+      <Plot x={[0, T]} y={[plLo, plHi]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 44, right: 10, top: 8, bottom: 30 }} ariaLabel={en ? "PL constant estimate along the trajectory" : "Estimación de la constante PL a lo largo de la trayectoria"}>
+        <AxesGrid xTicks={niceTicks(0, T, narrow ? 4 : 6)} yTicks={decadeTicks(plLo, plHi, 5)} xLabel={en ? "iteration k" : "iteración k"} />
         <Curve points={plPts(1)} color={COLORS[width]} width={2.4} />
         <Curve points={plPts(2)} color="var(--ink-2)" width={1.8} dashed />
       </Plot>
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            ...WIDTHS.map((wd) => ({ label: wd === width ? `m = ${wd} (elegida)` : `m = ${wd}`, color: COLORS[wd], kind: 'line' as const })),
-            { label: 'λ_min(K), cota inferior de la constante PL', color: 'var(--ink-2)', kind: 'dash' as const },
-            { label: 'red inicial', color: COLORS[width], kind: 'dash' as const },
+            ...WIDTHS.map((wd) => ({ label: wd === width ? `m = ${wd} (${en ? 'selected' : 'elegida'})` : `m = ${wd}`, color: COLORS[wd], kind: 'line' as const })),
+            { label: en ? 'λ_min(K), lower bound on the PL constant' : 'λ_min(K), cota inferior de la constante PL', color: 'var(--ink-2)', kind: 'dash' as const },
+            { label: en ? 'initial network' : 'red inicial', color: COLORS[width], kind: 'dash' as const },
           ]}
         />
       </div>

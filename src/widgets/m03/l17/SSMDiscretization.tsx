@@ -63,7 +63,8 @@ const KEY = 4;
 
 const log10 = (x: number) => Math.log10(x);
 
-export default function SSMDiscretization() {
+export default function SSMDiscretization({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [view, setView] = useState<'kernel' | 'select'>('kernel');
   const [kind, setKind] = useState<'real' | 'complex'>('real');
@@ -162,73 +163,74 @@ export default function SSMDiscretization() {
   const controls =
     view === 'kernel' ? (
       <>
-        <Segmented label="Vista" value={view} onChange={setView} options={[{ value: 'kernel', label: 'Núcleo' }, { value: 'select', label: 'Selectividad' }]} />
+        <Segmented label={en ? "View" : "Vista"} value={view} onChange={setView} options={[{ value: 'kernel', label: en ? 'Kernel' : 'Núcleo' }, { value: 'select', label: en ? 'Selectivity' : 'Selectividad' }]} />
         <Segmented
-          label="Polos"
+          label={en ? "Poles" : "Polos"}
           value={kind}
           onChange={setKind}
-          options={[{ value: 'real', label: 'Dos reales' }, { value: 'complex', label: 'Par complejo' }]}
+          options={[{ value: 'real', label: en ? 'Two real' : 'Dos reales' }, { value: 'complex', label: en ? 'Complex pair' : 'Par complejo' }]}
         />
         {kind === 'real' ? (
           <>
-            <Slider label="Polo $\lambda_1 = -a_1$" value={s1} min={log10(0.05)} max={log10(5)} step={0.01} onChange={setS1} format={(v) => `−${dFmt(v)}`} color={ROLE.e1} />
-            <Slider label="Polo $\lambda_2 = -a_2$" value={s2} min={log10(0.05)} max={log10(5)} step={0.01} onChange={setS2} format={(v) => `−${dFmt(v)}`} color={ROLE.e2} />
+            <Slider label={en ? "Pole $\\lambda_1 = -a_1$" : "Polo $\\lambda_1 = -a_1$"} value={s1} min={log10(0.05)} max={log10(5)} step={0.01} onChange={setS1} format={(v) => `−${dFmt(v)}`} color={ROLE.e1} />
+            <Slider label={en ? "Pole $\\lambda_2 = -a_2$" : "Polo $\\lambda_2 = -a_2$"} value={s2} min={log10(0.05)} max={log10(5)} step={0.01} onChange={setS2} format={(v) => `−${dFmt(v)}`} color={ROLE.e2} />
           </>
         ) : (
           <>
-            <Slider label="Decaimiento $a$ ($\lambda = -a \pm i\omega$)" value={s1} min={log10(0.05)} max={log10(5)} step={0.01} onChange={setS1} format={dFmt} color={ROLE.e1} />
-            <Slider label="Frecuencia $\omega$" value={om} min={0.2} max={6} step={0.05} onChange={setOm} format={(v) => num(v, 2)} color={ROLE.e2} />
+            <Slider label={en ? "Decay $a$ ($\\lambda = -a \\pm i\\omega$)" : "Decaimiento $a$ ($\\lambda = -a \\pm i\\omega$)"} value={s1} min={log10(0.05)} max={log10(5)} step={0.01} onChange={setS1} format={dFmt} color={ROLE.e1} />
+            <Slider label={en ? "Frequency $\\omega$" : "Frecuencia $\\omega$"} value={om} min={0.2} max={6} step={0.05} onChange={setOm} format={(v) => num(v, 2)} color={ROLE.e2} />
           </>
         )}
-        <Slider label="Paso $\Delta$" value={sd} min={log10(0.05)} max={log10(3)} step={0.01} onChange={setSd} format={dFmt} color={ROLE.w} />
-        <Toggle label="Comparar con el método bilineal" checked={bil} onChange={setBil} />
+        <Slider label={en ? "Step $\\Delta$" : "Paso $\\Delta$"} value={sd} min={log10(0.05)} max={log10(3)} step={0.01} onChange={setSd} format={dFmt} color={ROLE.w} />
+        <Toggle label={en ? "Compare with the bilinear method" : "Comparar con el método bilineal"} checked={bil} onChange={setBil} />
       </>
     ) : (
       <>
-        <Segmented label="Vista" value={view} onChange={setView} options={[{ value: 'kernel', label: 'Núcleo' }, { value: 'select', label: 'Selectividad' }]} />
-        <Slider label="Polo $\lambda = -a$" value={sLam} min={log10(0.1)} max={log10(3)} step={0.01} onChange={setSLam} format={(v) => `−${dFmt(v)}`} color={ROLE.e1} />
-        <Slider label="$\Delta$ en la ficha clave" value={sdSig} min={log10(0.1)} max={log10(3)} step={0.01} onChange={setSdSig} format={dFmt} color={ROLE.w} />
-        <Slider label="$\Delta$ en el ruido (selectivo)" value={sdNoise} min={log10(0.01)} max={log10(3)} step={0.01} onChange={setSdNoise} format={dFmt} color={ROLE.v} />
+        <Segmented label={en ? "View" : "Vista"} value={view} onChange={setView} options={[{ value: 'kernel', label: en ? 'Kernel' : 'Núcleo' }, { value: 'select', label: en ? 'Selectivity' : 'Selectividad' }]} />
+        <Slider label={en ? "Pole $\\lambda = -a$" : "Polo $\\lambda = -a$"} value={sLam} min={log10(0.1)} max={log10(3)} step={0.01} onChange={setSLam} format={(v) => `−${dFmt(v)}`} color={ROLE.e1} />
+        <Slider label={en ? "$\\Delta$ at the key token" : "$\\Delta$ en la ficha clave"} value={sdSig} min={log10(0.1)} max={log10(3)} step={0.01} onChange={setSdSig} format={dFmt} color={ROLE.w} />
+        <Slider label={en ? "$\\Delta$ in the noise (selective)" : "$\\Delta$ en el ruido (selectivo)"} value={sdNoise} min={log10(0.01)} max={log10(3)} step={0.01} onChange={setSdNoise} format={dFmt} color={ROLE.v} />
       </>
     );
 
   const readouts =
     view === 'kernel' ? (
       <>
-        <Readout label="$\abs{\bar a} = e^{-\Delta a}$ (polo lento)" value={num(Math.exp(-dt * aSlow), 4)} />
-        <Readout label="Memoria en pasos $1/(\Delta a)$" value={num(memSteps, 1)} emphasis />
-        <Readout label="Memoria en tiempo $1/a$" value={num(1 / aSlow, 1)} />
-        <Readout label="Pasos en la ventana $[0, 12]$" value={String(Math.floor(T / dt))} />
+        <Readout label={en ? "$\\abs{\\bar a} = e^{-\\Delta a}$ (slow pole)" : "$\\abs{\\bar a} = e^{-\\Delta a}$ (polo lento)"} value={num(Math.exp(-dt * aSlow), 4)} />
+        <Readout label={en ? "Memory in steps $1/(\\Delta a)$" : "Memoria en pasos $1/(\\Delta a)$"} value={num(memSteps, 1)} emphasis />
+        <Readout label={en ? "Memory in time $1/a$" : "Memoria en tiempo $1/a$"} value={num(1 / aSlow, 1)} />
+        <Readout label={en ? "Steps in window $[0, 12]$" : "Pasos en la ventana $[0, 12]$"} value={String(Math.floor(T / dt))} />
         {bil && kind === 'real' && K.A_b.some((z) => z[0] < 0) && (
           <Callout tone="warn">
-            <RichText text="Con $\Delta\abs{\lambda} > 2$ el bilineal da un polo discreto negativo: la contribución de ese modo al núcleo alterna de signo, cosa que la dinámica continua no hace. Sube los dos polos para verlo en el núcleo total." />
+            <RichText text={en ? "With $\\Delta\\abs{\\lambda} > 2$ the bilinear method yields a negative discrete pole: that mode’s kernel contribution alternates sign, unlike continuous dynamics. Increase both poles to see it in the total kernel." : "Con $\\Delta\\abs{\\lambda} > 2$ el bilineal da un polo discreto negativo: la contribución de ese modo al núcleo alterna de signo, cosa que la dinámica continua no hace. Sube los dos polos para verlo en el núcleo total."} />
           </Callout>
         )}
         {memSteps < 1.5 && (
           <Callout tone="info">
-            <RichText text="Memoria de menos de dos pasos: $\Delta$ es tan grande que cada token borra casi todo lo anterior." />
+            <RichText text={en ? "Memory under two steps: $\\Delta$ is so large that each token erases almost everything before it." : "Memoria de menos de dos pasos: $\\Delta$ es tan grande que cada token borra casi todo lo anterior."} />
           </Callout>
         )}
       </>
     ) : (
       <>
-        <Readout label="Clave que sobrevive, $\Delta$ fijo" value={num(sel.fixed.xk, 4)} />
-        <Readout label="Clave que sobrevive, selectivo" value={num(sel.selective.xk, 4)} emphasis />
-        <Readout label="Señal / ruido, $\Delta$ fijo" value={fmtSnr(snr(sel.fixed))} />
-        <Readout label="Señal / ruido, selectivo" value={fmtSnr(snr(sel.selective))} emphasis />
+        <Readout label={en ? "Surviving key, fixed $\\Delta$" : "Clave que sobrevive, $\\Delta$ fijo"} value={num(sel.fixed.xk, 4)} />
+        <Readout label={en ? "Surviving key, selective" : "Clave que sobrevive, selectivo"} value={num(sel.selective.xk, 4)} emphasis />
+        <Readout label={en ? "Signal / noise, fixed $\\Delta$" : "Señal / ruido, $\\Delta$ fijo"} value={fmtSnr(snr(sel.fixed))} />
+        <Readout label={en ? "Signal / noise, selective" : "Señal / ruido, selectivo"} value={fmtSnr(snr(sel.selective))} emphasis />
         <Callout tone="info">
-          <RichText text="$\Delta$ pequeño en un token hace $\bar a \approx 1$ y $\bar b \approx 0$: el estado se conserva y la entrada casi no entra." />
+          <RichText text={en ? "Small $\\Delta$ at a token makes $\\bar a \\approx 1$ and $\\bar b \\approx 0$: the state is preserved and little input enters." : "$\\Delta$ pequeño en un token hace $\\bar a \\approx 1$ y $\\bar b \\approx 0$: el estado se conserva y la entrada casi no entra."} />
         </Callout>
       </>
     );
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
       hint={
         view === 'kernel'
-          ? 'Baja $\\Delta$: los puntos discretos se pegan a la curva continua. Súbelo: la memoria, medida en pasos, se acorta.'
-          : 'Con el mismo polo, $\\Delta$ dependiente de la entrada conserva la ficha clave entre el ruido.'
+          ? (en ? 'Lower $\\Delta$: discrete points approach the continuous curve. Increase it: memory measured in steps shortens.' : 'Baja $\\Delta$: los puntos discretos se pegan a la curva continua. Súbelo: la memoria, medida en pasos, se acorta.')
+          : (en ? 'With the same pole, input-dependent $\\Delta$ preserves the key token among noise.' : 'Con el mismo polo, $\\Delta$ dependiente de la entrada conserva la ficha clave entre el ruido.')
       }
       controls={controls}
       readouts={readouts}
@@ -238,9 +240,9 @@ export default function SSMDiscretization() {
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.3fr) minmax(0, 0.9fr)', gap: '0.75rem', alignItems: 'start' }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-                <RichText text="Respuesta a un impulso: continua frente a discreta" />
+                <RichText text={en ? "Impulse response: continuous versus discrete" : "Respuesta a un impulso: continua frente a discreta"} />
               </div>
-              <Plot x={[0, T]} y={[yLo, 1.2]} equal={false} height={narrow ? 250 : 320} grid="major" xStep={2} yStep={0.5} ticks ariaLabel="Respuesta impulsional continua y núcleo discreto" margin={{ left: 34, bottom: 22, top: 8, right: 12 }}>
+              <Plot x={[0, T]} y={[yLo, 1.2]} equal={false} height={narrow ? 250 : 320} grid="major" xStep={2} yStep={0.5} ticks ariaLabel={en ? "Continuous impulse response and discrete kernel" : "Respuesta impulsional continua y núcleo discreto"} margin={{ left: 34, bottom: 22, top: 8, right: 12 }}>
                 <Segment from={[0, 0]} to={[T, 0]} color="var(--viz-axis)" width={1.25} />
                 {bil && (stems ? K.bl.map(([t, v], i) => <Dot key={`b${i}`} at={[t, v]} color={ROLE.u} hollow />) : <Curve points={K.bl} color={ROLE.u} width={1.5} dashed />)}
                 {stems ? <Stems pts={K.zoh} color={ROLE.w} /> : <Curve points={K.zoh} color={ROLE.w} width={2} />}
@@ -250,9 +252,9 @@ export default function SSMDiscretization() {
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-                <RichText text={bil ? 'Polos discretos en el plano $z$ (llenos: ZOH; huecos: bilineal)' : 'Polos discretos $e^{\\Delta\\lambda}$ en el plano $z$'} />
+                <RichText text={bil ? (en ? 'Discrete poles in the $z$ plane (filled: ZOH; hollow: bilinear)' : 'Polos discretos en el plano $z$ (llenos: ZOH; huecos: bilineal)') : (en ? 'Discrete poles $e^{\\Delta\\lambda}$ in the $z$ plane' : 'Polos discretos $e^{\\Delta\\lambda}$ en el plano $z$')} />
               </div>
-              <Plot x={[-1.35, 1.35]} y={[-1.35, 1.35]} height={narrow ? 250 : 260} grid={false} ticks={false} ariaLabel="Polos discretos en el plano z con la circunferencia unidad">
+              <Plot x={[-1.35, 1.35]} y={[-1.35, 1.35]} height={narrow ? 250 : 260} grid={false} ticks={false} ariaLabel={en ? "Discrete poles in the z-plane with the unit circle" : "Polos discretos en el plano z con la circunferencia unidad"}>
                 <Segment from={[-1.35, 0]} to={[1.35, 0]} color="var(--viz-axis)" width={1} />
                 <Segment from={[0, -1.35]} to={[0, 1.35]} color="var(--viz-axis)" width={1} />
                 <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.5} dashed />
@@ -265,9 +267,9 @@ export default function SSMDiscretization() {
           <div style={{ marginTop: '0.4rem' }}>
             <Legend
               items={[
-                { label: 'respuesta continua $h(t) = C e^{tA} B$', color: 'var(--ink-2)', kind: 'line' },
-                { label: 'discreta exacta (retención de orden cero), $K_m / \\Delta$', color: ROLE.w, kind: 'dot' },
-                ...(bil ? [{ label: 'discreta bilineal, $K_m / \\Delta$ (círculos huecos)', color: ROLE.u, kind: stems ? ('dot' as const) : ('dash' as const) }] : []),
+                { label: en ? 'continuous response $h(t) = C e^{tA} B$' : 'respuesta continua $h(t) = C e^{tA} B$', color: 'var(--ink-2)', kind: 'line' },
+                { label: en ? 'exact discrete (zero-order hold), $K_m / \\Delta$' : 'discreta exacta (retención de orden cero), $K_m / \\Delta$', color: ROLE.w, kind: 'dot' },
+                ...(bil ? [{ label: en ? 'bilinear discrete, $K_m / \\Delta$ (hollow circles)' : 'discreta bilineal, $K_m / \\Delta$ (círculos huecos)', color: ROLE.u, kind: stems ? ('dot' as const) : ('dash' as const) }] : []),
               ]}
             />
           </div>
@@ -275,9 +277,9 @@ export default function SSMDiscretization() {
       ) : (
         <>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text="Secuencia de entrada: una ficha clave (la quinta) entre ruido" />
+            <RichText text={en ? "Input sequence: one key token (the fifth) among noise" : "Secuencia de entrada: una ficha clave (la quinta) entre ruido"} />
           </div>
-          <Plot x={[0, NTOK + 1]} y={[-1.25, 1.25]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 10, bottom: 18, top: 6, right: 10 }} ariaLabel="Secuencia de entradas con una ficha clave">
+          <Plot x={[0, NTOK + 1]} y={[-1.25, 1.25]} equal={false} height={narrow ? 130 : 150} grid={false} axes={false} ticks={false} margin={{ left: 10, bottom: 18, top: 6, right: 10 }} ariaLabel={en ? "Input sequence with one key token" : "Secuencia de entradas con una ficha clave"}>
             <Segment from={[0, 0]} to={[NTOK + 1, 0]} color="var(--viz-axis)" width={1} />
             {tokens.map((u, k) => (
               <g key={k}>
@@ -288,16 +290,16 @@ export default function SSMDiscretization() {
             <PlotText at={[KEY + 1.6, 1.1]} anchor="start" style={{ fontSize: 11 }}>clave</PlotText>
           </Plot>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0.1rem 0.25rem' }}>
-            <RichText text="Estado $x_k$ del sistema discretizado" />
+            <RichText text={en ? "State $x_k$ of the discretized system" : "Estado $x_k$ del sistema discretizado"} />
           </div>
           <LineChart
             height={narrow ? 210 : 240}
             series={[
-              { name: '$\\Delta$ fijo (igual en todos los tokens)', points: sel.fixed.traj, color: 'var(--ink-3)', dashed: true },
-              { name: '$\\Delta$ selectivo (pequeño en el ruido)', points: sel.selective.traj, color: ROLE.w },
+              { name: en ? 'fixed $\\Delta$ (same for all tokens)' : '$\\Delta$ fijo (igual en todos los tokens)', points: sel.fixed.traj, color: 'var(--ink-3)', dashed: true },
+              { name: en ? 'selective $\\Delta$ (small in noise)' : '$\\Delta$ selectivo (pequeño en el ruido)', points: sel.selective.traj, color: ROLE.w },
             ]}
-            x={{ label: 'paso k', domain: [0, NTOK] }}
-            y={{ label: 'estado xₖ' }}
+            x={{ label: en ? 'step k' : 'paso k', domain: [0, NTOK] }}
+            y={{ label: en ? 'state xₖ' : 'estado xₖ' }}
             marker={KEY + 1}
           />
         </>

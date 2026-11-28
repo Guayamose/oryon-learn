@@ -44,7 +44,8 @@ function median(xs: number[]) {
   return s[Math.floor(s.length / 2)];
 }
 
-export default function PriorDial() {
+export default function PriorDial({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<Preset>('enganoso');
   const [custom, setCustom] = useState<number[]>(PRIORS.enganoso);
   const [c, setC] = useState(1.5);
@@ -146,6 +147,8 @@ export default function PriorDial() {
   const correctedText = corrected <= iters ? `en la iteración ${corrected}` : corrected <= T_MAX ? `en la ${corrected} (más allá de las ${iters} actuales)` : `no en ${T_MAX} iteraciones`;
 
   const cur = sweep.reduce((b, s) => (Math.abs(Math.log(s.c / c)) < Math.abs(Math.log(b.c / c)) ? s : b), sweep[0]);
+  const correctedEn = corrected <= iters ? `at iteration ${corrected}` : corrected <= T_MAX ? `at ${corrected} (beyond the current ${iters})` : `not within ${T_MAX} iterations`;
+  const statusEn = corrected > T_MAX ? `For this seed, the best child a4 does not become most visited within ${T_MAX} iterations: its exploration term starts near zero.` : mostVisited === BEST ? 'The most visited child is already the best, a4.' : `a${mostVisited + 1} still leads: search corrects the prior ${correctedEn}.`;
   const status =
     corrected > T_MAX
       ? { tone: 'warn' as const, text: `Con esta semilla, el mejor hijo, a4, no llega a ser el más visitado en ${T_MAX} iteraciones: su exploración $c\\,P\\sqrt{N}/(1+n)$ empieza casi en cero.` }
@@ -163,17 +166,17 @@ export default function PriorDial() {
         setIters(800);
         setSeed(1);
       }}
-      hint="Elige un prior o arrastra las barras naranjas para dibujar el tuyo. Mueve $c_{\text{puct}}$ y las iteraciones: ¿cuándo pasa a mandar a4?"
+      hint={en ? "Choose a prior or drag the orange bars to draw your own. Change $c_{\\text{puct}}$ and iterations: when does a4 take the lead?" : "Elige un prior o arrastra las barras naranjas para dibujar el tuyo. Mueve $c_{\\text{puct}}$ y las iteraciones: ¿cuándo pasa a mandar a4?"}
       controls={
         <>
           <Segmented
             label="Prior $P$"
             value={preset}
             options={[
-              { value: 'uniforme', label: 'Uniforme' },
-              { value: 'acertado', label: 'Acertado' },
-              { value: 'enganoso', label: 'Engañoso' },
-              { value: 'editar', label: 'Dibujado' },
+              { value: 'uniforme', label: (en ? "Uniform" : 'Uniforme') },
+              { value: 'acertado', label: (en ? "Accurate" : 'Acertado') },
+              { value: 'enganoso', label: (en ? "Misleading" : 'Engañoso') },
+              { value: 'editar', label: (en ? "Drawn" : 'Dibujado') },
             ]}
             onChange={(v) => {
               if (v === 'editar') setCustom(P);
@@ -181,25 +184,25 @@ export default function PriorDial() {
             }}
           />
           <Slider label="$c_{\text{puct}}$" value={c} min={0.25} max={5.6} step={0.05} onChange={setC} format={(v) => num(v, 2)} />
-          <Slider label="Iteraciones $N$" value={iters} min={0} max={T_MAX} step={10} onChange={setIters} format={(v) => String(Math.round(v))} />
-          <Select label="Hijos sin visitas" value={fpu} options={FPU_OPTS} onChange={setFpu} />
-          <Button onClick={() => setSeed((s) => s + 1)}>Otra semilla ({seed})</Button>
+          <Slider label={en ? "Iterations $N$" : "Iteraciones $N$"} value={iters} min={0} max={T_MAX} step={10} onChange={setIters} format={(v) => String(Math.round(v))} />
+          <Select label={en ? "Unvisited children" : "Hijos sin visitas"} value={fpu} options={en ? FPU_OPTS.map(o => ({...o, label: ({loss:'Q = 0: counts as loss', parent:'Q = root mean', win:'Q = 1: optimistic'} as Record<Fpu,string>)[o.value]})) : FPU_OPTS} onChange={setFpu} />
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another seed' : 'Otra semilla'} ({seed})</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Hijo más visitado" value={`a${mostVisited + 1} (q = ${num(Q_TRUE[mostVisited], 2)})`} emphasis={mostVisited !== BEST} />
-          <Readout label="Visitas a a4 / π̄(a4)" value={`${num(counts[BEST] / N, 3)} / ${num(pb[BEST], 3)}`} />
-          <Readout label="a4 pasa a ser el más visitado" value={corrected <= T_MAX ? `iteración ${corrected}` : `no en ${T_MAX}`} />
-          <Readout label={`Mediana con c = ${num(cur.c, 2)} (${SEEDS} semillas)`} value={cur.fails > SEEDS / 2 ? `no en ${T_MAX}` : String(cur.med)} />
+          <Readout label={en ? "Most visited child" : "Hijo más visitado"} value={`a${mostVisited + 1} (q = ${num(Q_TRUE[mostVisited], 2)})`} emphasis={mostVisited !== BEST} />
+          <Readout label={en ? "Visits to a4 / π̄(a4)" : "Visitas a a4 / π̄(a4)"} value={`${num(counts[BEST] / N, 3)} / ${num(pb[BEST], 3)}`} />
+          <Readout label={en ? "a4 becomes most visited" : "a4 pasa a ser el más visitado"} value={corrected <= T_MAX ? `${en ? 'iteration' : 'iteración'} ${corrected}` : `${en ? 'not within' : 'no en'} ${T_MAX}`} />
+          <Readout label={`${en ? 'Median with' : 'Mediana con'} c = ${num(cur.c, 2)} (${SEEDS} ${en ? 'seeds' : 'semillas'})`} value={cur.fails > SEEDS / 2 ? `${en ? 'not within' : 'no en'} ${T_MAX}` : String(cur.med)} />
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? statusEn : status.text} />
           </Callout>
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg ref={svgRef} width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', touchAction: 'none' }} role="img" aria-label="Prior y fracción de visitas de los ocho hijos de la raíz">
+        <svg ref={svgRef} width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', touchAction: 'none' }} role="img" aria-label={en ? "Prior and visit share of eight root children" : "Prior y fracción de visitas de los ocho hijos de la raíz"}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={padL} x2={W - padR} y1={Y(t)} y2={Y(t)} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -214,24 +217,24 @@ export default function PriorDial() {
         <div style={{ marginTop: '0.2rem' }}>
           <Legend
             items={[
-              { label: 'fracción de visitas $n/N$', color: COL.visits, kind: 'area' },
-              { label: 'prior $P$ (arrastrable)', color: COL.prior, kind: 'area' },
+              { label: (en ? "visit share $n/N$" : 'fracción de visitas $n/N$'), color: COL.visits, kind: 'area' },
+              { label: (en ? "prior $P$ (draggable)" : 'prior $P$ (arrastrable)'), color: COL.prior, kind: 'area' },
               { label: '$\\bar\\pi$ de Grill et al. con los $q$ reales', color: COL.pibar, kind: 'line' },
             ]}
           />
         </div>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.1rem 0.25rem' }}>
-          <RichText text={`Iteraciones hasta que a4 es el más visitado, según $c_{\\text{puct}}$ (mediana y cuartiles de ${SEEDS} semillas; ${T_MAX} = no lo consigue)`} />
+          <RichText text={(en ? `Iterations until a4 is most visited, by $c_{\\text{puct}}$ (median and quartiles over ${SEEDS} seeds; ${T_MAX} = not achieved)` : `Iteraciones hasta que a4 es el más visitado, según $c_{\\text{puct}}$ (mediana y cuartiles de ${SEEDS} semillas; ${T_MAX} = no lo consigue)`)} />
         </div>
         <LineChart
           height={narrow ? 170 : 190}
           endDots={false}
           x={{ label: 'c_puct', log: true, domain: [0.25, 5.6], format: (v) => num(v, v < 1 ? 2 : 1) }}
-          y={{ label: 'iteraciones', log: true, domain: [1, T_MAX] }}
+          y={{ label: (en ? "iterations" : 'iteraciones'), log: true, domain: [1, T_MAX] }}
           marker={c}
           series={[
             {
-              name: 'mediana',
+              name: (en ? "median" : 'mediana'),
               color: COL.visits,
               points: sweep.map((s) => [s.c, Math.max(1, s.med)] as [number, number]),
               band: sweep.map((s) => [s.c, Math.max(1, s.lo), Math.max(1, s.hi)] as [number, number, number]),

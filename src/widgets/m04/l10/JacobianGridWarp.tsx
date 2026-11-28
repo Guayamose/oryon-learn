@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, Polygon, Curve, PointMark, Segmented, Select, Slider, Readout, Legend, RichText, clamp, useNarrow, type Vec2 } from '@/widgets/kit';
 import { panelTitle, fx, twoCols, r2 } from './lib';
@@ -116,7 +118,10 @@ const logPz = (z: Vec2) => -0.5 * (z[0] * z[0] + z[1] * z[1]) - Math.log(2 * Mat
 const LN_LO = -7;
 const LN_SPAN = 7.2;
 
-export default function JacobianGridWarp() {
+export default function JacobianGridWarp({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
+  const kindLabel = (kind: Kind) => en ? ({ affine: "affine (rotation and scale)", planar: "planar (near a line)", radial: "radial (around a center)" } as Record<Kind, string>)[kind] : KIND_LABEL[kind];
+  const sliderLabels: Record<Kind, string[]> = { affine: ["Rotation (degrees)", "Axis 1 stretch: $a$ in $e^{a}$", "Axis 2 stretch: $b$ in $e^{b}$"], planar: ["Strength $s$ (invertible for $s \\ge -0.6$)", "Line direction $\\varphi$ (degrees)", "Line position $b$"], radial: ["Strength $\\beta$", "Radius of action $\\alpha$", "Distance from center to origin"] };
   const [layers, setLayers] = useState<Layer[]>(START);
   const [count, setCount] = useState(3);
   const [sel, setSel] = useState(0);
@@ -195,7 +200,7 @@ export default function JacobianGridWarp() {
   const barW = Math.min(44, ((bw - 34) / count) * 0.6);
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setLayers(START);
@@ -204,47 +209,47 @@ export default function JacobianGridWarp() {
         setMode('dens');
         setProbe([-0.8, 0.9]);
       }}
-      hint="Arrastra el punto de la sonda en el espacio base. Cambia el número de capas y edita una: la densidad de cada celda es su masa entre su área, y las barras suman $\log\abs{\det}$ capa a capa."
+      hint={en ? "Drag the probe point in base space. Change the number of layers and edit one: each cell's density is its mass divided by its area, and the bars add $\\log\\abs{\\det}$ layer by layer." : "Arrastra el punto de la sonda en el espacio base. Cambia el número de capas y edita una: la densidad de cada celda es su masa entre su área, y las barras suman $\\log\\abs{\\det}$ capa a capa."}
       controls={
         <>
-          <Segmented label="Capas apiladas" value={String(count)} options={Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))} onChange={(v) => setCount(Number(v))} />
-          <Segmented label="Colorear celdas por" value={mode} options={[{ value: 'dens', label: 'densidad $p_X$' }, { value: 'ldet', label: '$\\log\\abs{\\det J}$' }]} onChange={(v) => setMode(v)} />
-          <Select label="Capa que editas" value={String(selIdx)} options={used.map((l, i) => ({ value: String(i), label: `${i + 1}. ${KIND_LABEL[l.kind]}` }))} onChange={(v) => setSel(Number(v))} />
-          <Select label="Tipo de esa capa" value={cur.kind} options={(Object.keys(KIND_LABEL) as Kind[]).map((k) => ({ value: k, label: KIND_LABEL[k] }))} onChange={(k) => setLayer(selIdx, { kind: k, p: [...DEFAULT_P[k]] as [number, number, number], ang: cur.ang || 200 })} />
+          <Segmented label={en ? "Stacked layers" : "Capas apiladas"} value={String(count)} options={Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))} onChange={(v) => setCount(Number(v))} />
+          <Segmented label={en ? "Color cells by" : "Colorear celdas por"} value={mode} options={[{ value: 'dens', label: (en ? "density $p_X$" : 'densidad $p_X$') }, { value: 'ldet', label: '$\\log\\abs{\\det J}$' }]} onChange={(v) => setMode(v)} />
+          <Select label={en ? "Layer to edit" : "Capa que editas"} value={String(selIdx)} options={used.map((l, i) => ({ value: String(i), label: `${i + 1}. ${kindLabel(l.kind)}` }))} onChange={(v) => setSel(Number(v))} />
+          <Select label={en ? "Layer type" : "Tipo de esa capa"} value={cur.kind} options={(Object.keys(KIND_LABEL) as Kind[]).map((k) => ({ value: k, label: kindLabel(k) }))} onChange={(k) => setLayer(selIdx, { kind: k, p: [...DEFAULT_P[k]] as [number, number, number], ang: cur.ang || 200 })} />
           {sl.map((s, k) => (
-            <Slider key={`${selIdx}-${cur.kind}-${k}`} label={s.label} value={cur.p[k]} min={s.min} max={s.max} step={s.step} format={s.fmt} onChange={(v) => setParam(selIdx, k as 0 | 1 | 2, v)} />
+            <Slider key={`${selIdx}-${cur.kind}-${k}`} label={en ? sliderLabels[cur.kind][k] : s.label} value={cur.p[k]} min={s.min} max={s.max} step={s.step} format={s.fmt} onChange={(v) => setParam(selIdx, k as 0 | 1 | 2, v)} />
           ))}
         </>
       }
       readouts={
         <>
-          <Readout label="$\log p_Z(\vb{z})$ en la sonda" value={fx(logPz(probe), 3)} />
+          <Readout label={en ? "$\\log p_Z(\\vb{z})$ at the probe" : "$\\log p_Z(\\vb{z})$ en la sonda"} value={fx(logPz(probe), 3)} />
           <Readout label="$\sum_k \log\abs{\det J_k}$" value={fx(pr.f.ld, 3)} />
           <Readout label="$\log p_X(\vb{x}) = \log p_Z(\vb{z}) - \sum_k \log\abs{\det J_k}$" value={fx(logPz(probe) - pr.f.ld, 3)} emphasis />
-          <Readout label="Área de la elipse / área del círculo" value={`${fx(pr.ratio, 3)}  (e^Σ = ${fx(Math.exp(pr.f.ld), 3)})`} />
-          <Readout label="Masa de las celdas: base → imagen" value={`${fx(cells.massBase, 4)} → ${fx(cells.massImg, 4)}`} />
+          <Readout label={en ? "Ellipse area / circle area" : "Área de la elipse / área del círculo"} value={`${fx(pr.ratio, 3)}  (e^Σ = ${fx(Math.exp(pr.f.ld), 3)})`} />
+          <Readout label={en ? "Cell mass: base → image" : "Masa de las celdas: base → imagen"} value={`${fx(cells.massBase, 4)} → ${fx(cells.massImg, 4)}`} />
         </>
       }
     >
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Espacio base: $\vb{z} \sim \Normal(\vb{0}, \mat{I})$, celdas iguales" />
+            <RichText text={en ? "Base space: $\\vb{z} \\sim \\Normal(\\vb{0}, \\mat{I})$, equal cells" : "Espacio base: $\\vb{z} \\sim \\Normal(\\vb{0}, \\mat{I})$, celdas iguales"} />
           </div>
-          <Plot x={[-WIN_Z, WIN_Z]} y={[-WIN_Z, WIN_Z]} height={narrow ? 320 : 340} grid={false} axes ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel="Espacio base con la sonda">
+          <Plot x={[-WIN_Z, WIN_Z]} y={[-WIN_Z, WIN_Z]} height={narrow ? 320 : 340} grid={false} axes ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel={en ? "Base space with probe" : "Espacio base con la sonda"}>
             {cells.out.map((c, i) => {
               const f = fillFor({ lp: logPz([(c.base[0][0] + c.base[2][0]) / 2, (c.base[0][1] + c.base[2][1]) / 2]), ld: 0 });
               return <Polygon key={i} points={c.base} fill={f.fill} fillOpacity={f.op} stroke="var(--viz-surface)" width={0.5} />;
             })}
             <Polygon points={pr.circ} fill="var(--viz-5)" fillOpacity={0.35} stroke="var(--ink)" width={1.75} />
-            <Draggable value={probe} onChange={(p) => setProbe([clamp(p[0], -EXT, EXT), clamp(p[1], -EXT, EXT)])} color="var(--viz-5)" r={5} name="sonda en el espacio base" />
+            <Draggable value={probe} onChange={(p) => setProbe([clamp(p[0], -EXT, EXT), clamp(p[1], -EXT, EXT)])} color="var(--viz-5)" r={5} name={en ? "probe in base space" : "sonda en el espacio base"} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Espacio de datos tras ${count} ${count === 1 ? 'capa' : 'capas'}: las mismas celdas, deformadas`} />
+            <RichText text={en ? `Data space after ${count} ${count === 1 ? 'layer' : 'layers'}: the same cells, warped` : `Espacio de datos tras ${count} ${count === 1 ? 'capa' : 'capas'}: las mismas celdas, deformadas`} />
           </div>
-          <Plot x={[-WIN_X, WIN_X]} y={[-WIN_X, WIN_X]} height={narrow ? 320 : 340} grid={false} axes ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel="Espacio de datos con las celdas deformadas">
+          <Plot x={[-WIN_X, WIN_X]} y={[-WIN_X, WIN_X]} height={narrow ? 320 : 340} grid={false} axes ticks={false} margin={{ left: 6, right: 6, top: 6, bottom: 6 }} ariaLabel={en ? "Data space with warped cells" : "Espacio de datos con las celdas deformadas"}>
             {cells.out.map((c, i) => {
               const f = fillFor(c);
               return <Polygon key={i} points={c.img} fill={f.fill} fillOpacity={f.op} stroke="var(--viz-surface)" width={0.5} />;
@@ -260,9 +265,9 @@ export default function JacobianGridWarp() {
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <div style={panelTitle}>
-          <RichText text="Contribución de cada capa al log-determinante en la sonda (barras) y suma acumulada (línea)" />
+          <RichText text={en ? "Each layer's contribution to log-determinant at the probe (bars) and cumulative sum (line)" : "Contribución de cada capa al log-determinante en la sonda (barras) y suma acumulada (línea)"} />
         </div>
-        <svg viewBox={`0 0 ${bw} ${bh}`} width="100%" style={{ maxHeight: 150, display: 'block' }} role="img" aria-label="Log-determinante por capa en el punto sonda">
+        <svg viewBox={`0 0 ${bw} ${bh}`} width="100%" style={{ maxHeight: 150, display: 'block' }} role="img" aria-label={en ? "Log-determinant per layer at the probe point" : "Log-determinante por capa en el punto sonda"}>
           <line x1={22} x2={bw - 6} y1={yy(0)} y2={yy(0)} stroke="var(--viz-axis)" strokeWidth={1} />
           {[-1, 1].map((s) => (
             <text key={s} x={18} y={yy(s) + 3} textAnchor="end" style={{ fill: 'var(--ink-3)', fontSize: 9 }}>{s > 0 ? '1' : '−1'}</text>
@@ -280,11 +285,11 @@ export default function JacobianGridWarp() {
         </svg>
         <Legend
           items={[
-            ...(mode === 'dens' ? [{ label: 'celdas: más intensas cuanto más densas', color: 'var(--viz-1)', kind: 'area' as const }] : []),
-            { label: mode === 'dens' ? 'barra: la capa expande ($\\log\\abs{\\det}>0$)' : 'celda o barra que expande ($\\log\\abs{\\det}>0$)', color: 'var(--viz-8)', kind: 'area' },
-            { label: mode === 'dens' ? 'barra: la capa contrae ($\\log\\abs{\\det}<0$)' : 'celda o barra que contrae ($\\log\\abs{\\det}<0$)', color: 'var(--viz-1)', kind: 'area' },
-            { label: 'sonda y su imagen', color: 'var(--viz-5)', kind: 'dot' },
-            { label: 'trayectoria por las capas', color: 'var(--ink-2)', kind: 'dash' },
+            ...(mode === 'dens' ? [{ label: (en ? "cells: stronger color means higher density" : 'celdas: más intensas cuanto más densas'), color: 'var(--viz-1)', kind: 'area' as const }] : []),
+            { label: mode === 'dens' ? (en ? "bar: layer expands ($\\log\\abs{\\det}>0$)" : 'barra: la capa expande ($\\log\\abs{\\det}>0$)') : (en ? "cell or bar expands ($\\log\\abs{\\det}>0$)" : 'celda o barra que expande ($\\log\\abs{\\det}>0$)'), color: 'var(--viz-8)', kind: 'area' },
+            { label: mode === 'dens' ? (en ? "bar: layer contracts ($\\log\\abs{\\det}<0$)" : 'barra: la capa contrae ($\\log\\abs{\\det}<0$)') : (en ? "cell or bar contracts ($\\log\\abs{\\det}<0$)" : 'celda o barra que contrae ($\\log\\abs{\\det}<0$)'), color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? "probe and its image" : 'sonda y su imagen'), color: 'var(--viz-5)', kind: 'dot' },
+            { label: (en ? "path through layers" : 'trayectoria por las capas'), color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

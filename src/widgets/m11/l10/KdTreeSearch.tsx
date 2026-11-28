@@ -222,7 +222,8 @@ function Scene({ phase, step, events, q }: { phase: Phase; step: number; events:
   );
 }
 
-export default function KdTreeSearch() {
+export default function KdTreeSearch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [phase, setPhase] = useState<Phase>('search');
@@ -240,12 +241,12 @@ export default function KdTreeSearch() {
   const message = (() => {
     if (phase === 'build') {
       const nd = TREE2.nodes[BFS[step]];
-      return `Celda con ${nd.size} punto${nd.size === 1 ? '' : 's'}: corte por $${nd.dim === 0 ? 'x' : 'y'}$ en la mediana. Profundidad ${DEPTH_OF[BFS[step]]}.`;
+      return (en ? `Cell with ${nd.size} point${nd.size === 1 ? "" : "s"}: split on $${nd.dim === 0 ? "x" : "y"}$ at the median. Depth ${DEPTH_OF[BFS[step]]}.` : `Celda con ${nd.size} punto${nd.size === 1 ? '' : 's'}: corte por $${nd.dim === 0 ? 'x' : 'y'}$ en la mediana. Profundidad ${DEPTH_OF[BFS[step]]}.`);
     }
     if (!ev) return '';
-    if (ev.kind === 'visit') return `Distancia nº ${ev.count}: ${num(Math.hypot(PTS2[2 * TREE2.nodes[ev.node].p] - q[0], PTS2[2 * TREE2.nodes[ev.node].p + 1] - q[1]), 3)}${ev.improved ? ', nuevo mejor' : ', no mejora'}.`;
-    if (ev.kind === 'prune') return `Al volver: la franja del corte está a ${num(ev.gap, 3)} ≥ ${num(ev.best, 3)} (mejor actual). Se poda la celda con ${TREE2.nodes[ev.node].size} puntos sin mirarlos.`;
-    return `Al volver: el corte está a ${num(ev.gap, 3)} < ${num(ev.best, 3)}: la bola del mejor cruza al otro lado y hay que explorarlo.`;
+    if (ev.kind === 'visit') return (en ? `Distance ${ev.count}: ${num(Math.hypot(PTS2[2 * TREE2.nodes[ev.node].p] - q[0], PTS2[2 * TREE2.nodes[ev.node].p + 1] - q[1]), 3)}${ev.improved ? ", new best" : ", no improvement"}.` : `Distancia nº ${ev.count}: ${num(Math.hypot(PTS2[2 * TREE2.nodes[ev.node].p] - q[0], PTS2[2 * TREE2.nodes[ev.node].p + 1] - q[1]), 3)}${ev.improved ? ', nuevo mejor' : ', no mejora'}.`);
+    if (ev.kind === 'prune') return (en ? `On backtracking: the split is ${num(ev.gap, 3)} ≥ ${num(ev.best, 3)} away (current best). Prune the cell with ${TREE2.nodes[ev.node].size} points without checking them.` : `Al volver: la franja del corte está a ${num(ev.gap, 3)} ≥ ${num(ev.best, 3)} (mejor actual). Se poda la celda con ${TREE2.nodes[ev.node].size} puntos sin mirarlos.`);
+    return (en ? `On backtracking: the split is ${num(ev.gap, 3)} < ${num(ev.best, 3)} away: the current best ball crosses the split, so explore the other side.` : `Al volver: el corte está a ${num(ev.gap, 3)} < ${num(ev.best, 3)}: la bola del mejor cruza al otro lado y hay que explorarlo.`);
   })();
 
   const W = Math.max(240, w);
@@ -267,11 +268,11 @@ export default function KdTreeSearch() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra la consulta y reproduce la búsqueda paso a paso. Después mueve la dimensión del panel inferior."
+      hint={en ? "Drag the query and play the search step by step. Then change the dimension in the lower panel." : "Arrastra la consulta y reproduce la búsqueda paso a paso. Después mueve la dimensión del panel inferior."}
       controls={
         <>
           <Segmented
-            label="Fase"
+            label={en ? "Phase" : "Fase"}
             value={phase}
             onChange={(p) => {
               setPhase(p);
@@ -279,25 +280,25 @@ export default function KdTreeSearch() {
               stepper.setStep(0);
             }}
             options={[
-              { value: 'build', label: 'Construir' },
-              { value: 'search', label: 'Buscar' },
+              { value: 'build', label: en ? "Build" : "Construir" },
+              { value: 'search', label: en ? "Search" : "Buscar" },
             ]}
           />
-          <Slider label="Dimensión $d$ (panel inferior)" value={dSel} min={1} max={20} step={1} onChange={setDSel} format={(v) => String(v)} />
+          <Slider label={en ? "Dimension $d$ (lower panel)" : "Dimensión $d$ (panel inferior)"} value={dSel} min={1} max={20} step={1} onChange={setDSel} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
           {phase === 'search' && ev && (
             <>
-              <Readout label="Distancias calculadas" value={`${ev.count} de ${N2}`} emphasis color="var(--viz-1)" />
-              <Readout label="Mejor distancia hasta ahora" value={num(ev.best, 3)} color="var(--viz-5)" />
-              <Readout label="Total al terminar" value={`${last.count} de ${N2} (${pct(last.count / N2, 0)})`} />
+              <Readout label={en ? "Distances computed" : "Distancias calculadas"} value={`${ev.count} ${en ? 'of' : 'de'} ${N2}`} emphasis color="var(--viz-1)" />
+              <Readout label={en ? "Best distance so far" : "Mejor distancia hasta ahora"} value={num(ev.best, 3)} color="var(--viz-5)" />
+              <Readout label={en ? "Final total" : "Total al terminar"} value={`${last.count} ${en ? 'of' : 'de'} ${N2} (${pct(last.count / N2, 0)})`} />
             </>
           )}
-          {phase === 'build' && <Readout label="Nodos construidos" value={`${step + 1} de ${BFS.length}`} />}
-          <Readout label={`Con $d = ${dSel}$ y $n = 4000$: distancias por consulta`} value={`${num(fracSel * NBIG, 0)} (${pct(fracSel, 1)})`} emphasis color="var(--viz-2)" />
-          <Readout label="Cortes por coordenada en un camino raíz-hoja, $\log_2 n / d$" value={num(Math.log2(NBIG) / dSel, 2)} />
+          {phase === 'build' && <Readout label={en ? "Nodes built" : "Nodos construidos"} value={`${step + 1} ${en ? 'of' : 'de'} ${BFS.length}`} />}
+          <Readout label={en ? `With $d = ${dSel}$ and $n = 4000$: distances per query` : `Con $d = ${dSel}$ y $n = 4000$: distancias por consulta`} value={`${num(fracSel * NBIG, 0)} (${pct(fracSel, 1)})`} emphasis color="var(--viz-2)" />
+          <Readout label={en ? "Splits per coordinate on a root-to-leaf path, $\\log_2 n / d$" : "Cortes por coordenada en un camino raíz-hoja, $\\log_2 n / d$"} value={num(Math.log2(NBIG) / dSel, 2)} />
           <Callout tone={phase === 'search' && ev?.kind === 'prune' ? 'good' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -305,9 +306,9 @@ export default function KdTreeSearch() {
       }
     >
       <div style={panelTitle}>
-        <RichText text={phase === 'build' ? 'Construcción: cortes por $x$ (naranja) y por $y$ (aguamarina) en la mediana de cada celda' : 'Búsqueda del vecino más próximo: bola del mejor actual (magenta), puntos con distancia calculada (azul) y celdas podadas (gris)'} />
+        <RichText text={phase === 'build' ? (en ? 'Building: $x$ splits (orange) and $y$ splits (teal) at each cell median' : 'Construcción: cortes por $x$ (naranja) y por $y$ (aguamarina) en la mediana de cada celda') : (en ? 'Nearest-neighbor search: current best ball (magenta), calculated distances (blue) and pruned cells (gray)' : 'Búsqueda del vecino más próximo: bola del mejor actual (magenta), puntos con distancia calculada (azul) y celdas podadas (gris)')} />
       </div>
-      <Plot x={[0, 1]} y={[0, 1]} height={narrow ? 320 : 380} grid={false} axes={false} ticks={false} ariaLabel="Árbol KD sobre 40 puntos y búsqueda del vecino más próximo">
+      <Plot x={[0, 1]} y={[0, 1]} height={narrow ? 320 : 380} grid={false} axes={false} ticks={false} ariaLabel={en ? "KD tree over 40 points and nearest-neighbor search" : "Árbol KD sobre 40 puntos y búsqueda del vecino más próximo"}>
         <Polygon points={[[0, 0], [1, 0], [1, 1], [0, 1]]} fill="none" stroke="var(--viz-axis)" width={1.2} />
         <Scene phase={phase} step={step} events={events} q={q} />
         {phase === 'search' && (
@@ -321,26 +322,26 @@ export default function KdTreeSearch() {
             }}
             color="var(--ink)"
             r={7}
-            name="punto de consulta"
+            name={en ? "query point" : "punto de consulta"}
           />
         )}
       </Plot>
-      <Player stepper={{ ...stepper, step, total }} label={(s) => `paso ${s + 1} de ${total}`} />
+      <Player stepper={{ ...stepper, step, total }} label={(s) => `${en ? 'step' : 'paso'} ${s + 1} ${en ? 'of' : 'de'} ${total}`} />
       <Legend
         items={[
-          { label: 'corte por $x$', color: 'var(--viz-2)', kind: 'line' },
-          { label: 'corte por $y$', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'distancia calculada', color: 'var(--viz-1)', kind: 'dot' },
-          ...(phase === 'search' ? [{ label: 'sin calcular (hueco)', color: 'var(--ink-2)', kind: 'dot' as const }] : []),
-          { label: 'mejor vecino y su bola', color: 'var(--viz-5)', kind: 'dash' },
-          { label: 'celda podada', color: 'var(--ink-3)', kind: 'area' },
+          { label: en ? "$x$ split" : "corte por $x$", color: 'var(--viz-2)', kind: 'line' },
+          { label: en ? "$y$ split" : "corte por $y$", color: 'var(--viz-3)', kind: 'line' },
+          { label: en ? "distance computed" : "distancia calculada", color: 'var(--viz-1)', kind: 'dot' },
+          ...(phase === 'search' ? [{ label: en ? "not computed (hollow)" : "sin calcular (hueco)", color: 'var(--ink-2)', kind: 'dot' as const }] : []),
+          { label: en ? "best neighbor and its ball" : "mejor vecino y su bola", color: 'var(--viz-5)', kind: 'dash' },
+          { label: en ? "pruned cell" : "celda podada", color: 'var(--ink-3)', kind: 'area' },
         ]}
       />
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="El mismo algoritmo con $n = 4000$ puntos uniformes en $[0, 1]^d$: fracción media de puntos cuya distancia se calcula (40 consultas)" />
+        <RichText text={en ? "The same algorithm with $n = 4000$ uniform points in $[0, 1]^d$: mean fraction of points whose distance is calculated (40 queries)" : "El mismo algoritmo con $n = 4000$ puntos uniformes en $[0, 1]^d$: fracción media de puntos cuya distancia se calcula (40 consultas)"} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy} xTicks={[1, 4, 8, 12, 16, 20].map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(0, 1, 4).map((t) => ({ v: t.v, label: `${Math.round(t.v * 100)} %` }))} xLabel="dimensión d" ariaLabel="Fracción de distancias calculadas frente a la dimensión">
+        <Frame width={W} height={H2} m={mg} sx={sx} sy={sy} xTicks={[1, 4, 8, 12, 16, 20].map((v) => ({ v, label: String(v) }))} yTicks={linearTicks(0, 1, 4).map((t) => ({ v: t.v, label: `${Math.round(t.v * 100)} %` }))} xLabel={en ? "dimension d" : "dimensión d"} ariaLabel={en ? "Fraction of distances computed versus dimension" : "Fracción de distancias calculadas frente a la dimensión"}>
           <line x1={sx(Math.log2(NBIG))} x2={sx(Math.log2(NBIG))} y1={mg.t} y2={H2 - mg.b} stroke="var(--ink-3)" strokeDasharray="4 3" strokeWidth={1.2} />
           <SvgText x={sx(Math.log2(NBIG)) - 4} y={mg.t + 10} anchor="end" size={10.5}>
             d = log₂ n

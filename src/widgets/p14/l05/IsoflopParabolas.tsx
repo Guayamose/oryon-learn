@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import {
   Widget, Segmented, Readout, Plot, Curve, PointMark, Segment, Legend, Button, ControlGroup, Callout,
@@ -57,17 +58,18 @@ function slope(xs: number[], ys: number[]) {
 const allOn = (d: Dataset) => d.profiles.map((p) => p.points.map(() => true));
 
 /** Puntos pulsables: el kit no trae un PointMark interactivo. */
-function TogglePoints({ pts, on, color, onToggle }: { pts: Vec2[]; on: boolean[]; color: string; onToggle: (j: number) => void }) {
+function TogglePoints({ pts, on, color, onToggle, en }: { pts: Vec2[]; on: boolean[]; color: string; onToggle: (j: number) => void; en: boolean }) {
   const { sx, sy } = usePlot();
   return <g>{pts.map((p, j) => (
-    <g key={j} style={{ cursor: 'pointer' }} onClick={() => onToggle(j)} role="button" aria-label={(on[j] ? 'Retirar' : 'Devolver') + ' el punto ' + (j + 1)}>
+    <g key={j} style={{ cursor: 'pointer' }} onClick={() => onToggle(j)} role="button" aria-label={en ? `${on[j] ? 'Remove' : 'Restore'} point ${j + 1}` : (on[j] ? 'Retirar' : 'Devolver') + ' el punto ' + (j + 1)}>
       <circle cx={r2(sx(p[0]))} cy={r2(sy(p[1]))} r={13} fill="transparent" />
       <circle cx={r2(sx(p[0]))} cy={r2(sy(p[1]))} r={6} fill={on[j] ? color : 'var(--viz-surface)'} stroke={on[j] ? 'var(--viz-surface)' : 'var(--ink-3)'} strokeWidth={2} />
     </g>
   ))}</g>;
 }
 
-export default function IsoflopParabolas() {
+export default function IsoflopParabolas({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [which, setWhich] = useState<'lab' | 'chin'>('lab');
   const data = which === 'lab' ? LAB : CHINCHILLA;
   const [masks, setMasks] = useState<Record<string, boolean[][]>>(() => ({ lab: allOn(LAB), chin: allOn(CHINCHILLA) }));
@@ -117,11 +119,11 @@ export default function IsoflopParabolas() {
   const lyd: [number, number] = [Math.min(...vy) - 0.35, Math.max(...vy) + 0.35];
   const line = (l: { b: number; i: number }): Vec2[] => [[ld[0], l.i + l.b * ld[0]], [ld[1], l.i + l.b * ld[1]]];
 
-  let status = 'Mínimo interior: la parábola tiene puntos a ambos lados del vértice.';
+  let status = (en ? "Interior minimum: the parabola has points on both sides of its vertex." : "Mínimo interior: la parábola tiene puntos a ambos lados del vértice.");
   let tone: 'info' | 'good' | 'warn' = 'good';
-  if (!cur) { status = 'Menos de tres tamaños distintos: la parábola no está determinada.'; tone = 'warn'; }
-  else if (!(cur.a2 > 0)) { status = 'Curvatura no positiva: el ajuste no tiene mínimo.'; tone = 'warn'; }
-  else if (!cur.ok) { status = 'Vértice fuera de los tamaños conservados: sería una extrapolación y se rechaza.'; tone = 'warn'; }
+  if (!cur) { status = (en ? "The parabola needs at least three distinct sizes." : "Menos de tres tamaños distintos: la parábola no está determinada."); tone = 'warn'; }
+  else if (!(cur.a2 > 0)) { status = (en ? "A nonpositive curvature prevents the fit from having a minimum." : "Curvatura no positiva: el ajuste no tiene mínimo."); tone = 'warn'; }
+  else if (!cur.ok) { status = (en ? "The vertex is outside the kept sizes, so it is rejected as an extrapolation." : "Vértice fuera de los tamaños conservados: sería una extrapolación y se rechaza."); tone = 'warn'; }
 
   const plotsStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '0.75rem' } as const;
   const cell = { minWidth: 0 } as const;
@@ -129,45 +131,45 @@ export default function IsoflopParabolas() {
 
   return <Widget
     layout="bottom"
-    hint="Pulsa los puntos para retirarlos o devolverlos, o usa los atajos de rejilla. Prueba «Solo izquierda»."
+    hint={en ? "Click points to remove or restore them, or use a grid preset such as Left only." : "Pulsa los puntos para retirarlos o devolverlos, o usa los atajos de rejilla. Prueba «Solo izquierda»."}
     onReset={() => { setWhich('lab'); setProfile('2'); setMasks({ lab: allOn(LAB), chin: allOn(CHINCHILLA) }); }}
     controls={<>
-      <Segmented label="Datos" value={which} onChange={(v) => setWhich(v as 'lab' | 'chin')} options={[{ value: 'lab', label: 'Laboratorio (medido)' }, { value: 'chin', label: 'Escala Chinchilla (modelo)' }]} />
-      <Segmented label="Presupuesto" value={profile} onChange={setProfile} options={data.profiles.map((p, k) => ({ value: String(k), label: data.budgetLabels[k] }))} />
-      <ControlGroup title="Rejilla de este perfil">
+      <Segmented label={en ? "Data" : "Datos"} value={which} onChange={(v) => setWhich(v as 'lab' | 'chin')} options={[{ value: 'lab', label: (en ? "Lab (measured)" : "Laboratorio (medido)") }, { value: 'chin', label: (en ? "Chinchilla scale (model)" : "Escala Chinchilla (modelo)") }]} />
+      <Segmented label={en ? "Budget" : "Presupuesto"} value={profile} onChange={setProfile} options={data.profiles.map((p, k) => ({ value: String(k), label: data.budgetLabels[k] }))} />
+      <ControlGroup title={en ? "Grid for this profile" : "Rejilla de este perfil"}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-          <Button onClick={() => preset(() => true)}>Todos</Button>
-          <Button onClick={() => preset((j) => j < 3)}>Solo izquierda</Button>
-          <Button onClick={() => preset((j, n) => j >= n - 3)}>Solo derecha</Button>
-          <Button onClick={() => preset((j, n) => j > 0 && j < n - 1)}>Sin extremos</Button>
+          <Button onClick={() => preset(() => true)}>{en ? 'All' : 'Todos'}</Button>
+          <Button onClick={() => preset((j) => j < 3)}>{en ? 'Left only' : 'Solo izquierda'}</Button>
+          <Button onClick={() => preset((j, n) => j >= n - 3)}>{en ? 'Right only' : 'Solo derecha'}</Button>
+          <Button onClick={() => preset((j, n) => j > 0 && j < n - 1)}>{en ? 'Exclude endpoints' : 'Sin extremos'}</Button>
         </div>
       </ControlGroup>
     </>}
     readouts={<>
-      <Readout label="N* de este perfil" value={nStar ? fmtCount(nStar) : 'No identificable'} emphasis />
-      <Readout label="Cambio frente a todos los puntos" value={shift === null ? (nStar ? 'sin referencia' : 'No identificable') : (shift >= 0 ? '+' : '') + num(shift, 1) + ' %'} />
-      <Readout label="Tokens por parámetro óptimos" value={ratio ? num(ratio, 1) : 'No identificable'} />
-      <Readout label="Exponente a (todos los perfiles)" value={law ? num(law.b, 3) : 'No identificable'} emphasis />
-      <Readout label="b = 1 - a" value={law ? num(1 - law.b, 3) : 'No identificable'} />
-      <Readout label="a con las rejillas completas" value={num(lawFull.b, 3)} />
+      <Readout label={en ? "N* for this profile" : "N* de este perfil"} value={nStar ? fmtCount(nStar) : (en ? "Not identified" : "No identificable")} emphasis />
+      <Readout label={en ? "Change versus all points" : "Cambio frente a todos los puntos"} value={shift === null ? (nStar ? (en ? "no reference" : "sin referencia") : (en ? "Not identified" : "No identificable")) : (shift >= 0 ? '+' : '') + num(shift, 1) + ' %'} />
+      <Readout label={en ? "Optimal tokens per parameter" : "Tokens por parámetro óptimos"} value={ratio ? num(ratio, 1) : (en ? "Not identified" : "No identificable")} />
+      <Readout label={en ? "Exponent a (all profiles)" : "Exponente a (todos los perfiles)"} value={law ? num(law.b, 3) : (en ? "Not identified" : "No identificable")} emphasis />
+      <Readout label="b = 1 - a" value={law ? num(1 - law.b, 3) : (en ? "Not identified" : "No identificable")} />
+      <Readout label={en ? "a with full grids" : "a con las rejillas completas"} value={num(lawFull.b, 3)} />
     </>}>
     <Callout tone={tone}>{status}</Callout>
     <div style={plotsStyle}>
       <div style={cell}>
-        <p style={cap}>{data.profileCaption} {data.budgetLabels[i]} = {P.budget.toExponential(1).replace('e+', 'e')} FLOPs</p>
-        <Plot x={xd} y={yd} equal={false} height={260} margin={{ top: 12, right: 12, bottom: 38, left: 46 }} xStep={0.25} xLabel="log₁₀ N (parámetros)" yLabel={data.lossLabel} ariaLabel="Perfil isoFLOP: pérdida final frente al tamaño, con la parábola ajustada">
+        <p style={cap}>{en ? (which === 'lab' ? 'Measured profile with C =' : 'Model profile with C =') : data.profileCaption} {data.budgetLabels[i]} = {P.budget.toExponential(1).replace('e+', 'e')} FLOPs</p>
+        <Plot x={xd} y={yd} equal={false} height={260} margin={{ top: 12, right: 12, bottom: 38, left: 46 }} xStep={0.25} xLabel={en ? "log₁₀ N (parameters)" : "log₁₀ N (parámetros)"} yLabel={en ? (which === 'lab' ? 'Loss (nats)' : 'Loss (model)') : data.lossLabel} ariaLabel={en ? "IsoFLOP profile showing final loss versus size with a fitted parabola" : "Perfil isoFLOP: pérdida final frente al tamaño, con la parábola ajustada"}>
           {full[i] && full[i]!.ok && <Curve points={sampled(full[i]!, full[i]!.lo, full[i]!.hi)} color="var(--ink-3)" width={1.5} dashed />}
           {cur && cur.a2 > 0 && !cur.ok && <Curve points={sampled(cur, xd[0], xd[1])} color="var(--viz-5)" width={1.5} dashed />}
           {cur && <Curve points={sampled(cur, cur.lo, cur.hi)} color="var(--viz-5)" width={3} />}
           {P.points.map((p, j) => p.seeds.map((s, q) => <PointMark key={j + '-' + q} at={[Math.log10(p.n), s]} r={2} color="var(--ink-3)" />))}
-          <TogglePoints pts={P.points.map((p) => [Math.log10(p.n), p.loss] as Vec2)} on={mask[i]} color="var(--viz-1)" onToggle={toggle} />
+          <TogglePoints en={en} pts={P.points.map((p) => [Math.log10(p.n), p.loss] as Vec2)} on={mask[i]} color="var(--viz-1)" onToggle={toggle} />
           {cur && cur.a2 > 0 && Number.isFinite(cur.v) && cur.v > xd[0] && cur.v < xd[1] && inY(evalFit(cur, cur.v)) &&
             <PointMark at={[cur.v, evalFit(cur, cur.v)]} color="var(--viz-5)" r={6} hollow={!cur.ok} />}
         </Plot>
       </div>
       <div style={cell}>
-        <p style={cap}>Ley de asignación: vértices de los {data.profiles.length} perfiles</p>
-        <Plot x={ld} y={lyd} equal={false} height={260} margin={{ top: 12, right: 12, bottom: 38, left: 46 }} xStep={data.lawStep} yStep={0.25} xLabel="log₁₀ C (FLOPs)" yLabel="log₁₀ N*" ariaLabel="Vértices de los perfiles frente al presupuesto con la recta ajustada">
+        <p style={cap}>{en ? <>Allocation law from the vertices of all {data.profiles.length} profiles</> : <>Ley de asignación: vértices de los {data.profiles.length} perfiles</>}</p>
+        <Plot x={ld} y={lyd} equal={false} height={260} margin={{ top: 12, right: 12, bottom: 38, left: 46 }} xStep={data.lawStep} yStep={0.25} xLabel="log₁₀ C (FLOPs)" yLabel="log₁₀ N*" ariaLabel={en ? "Profile vertices versus compute budget with a fitted line" : "Vértices de los perfiles frente al presupuesto con la recta ajustada"}>
           <Curve points={line(lawFull)} color="var(--ink-3)" width={1.5} dashed />
           {law && <Curve points={line(law)} color="var(--viz-2)" width={2.5} />}
           {fits.map((f, k) => f && f.ok
@@ -177,12 +179,12 @@ export default function IsoflopParabolas() {
       </div>
     </div>
     <Legend items={[
-      { label: 'Media de semillas (pulsable)', color: 'var(--viz-1)', kind: 'dot' },
-      { label: 'Semillas individuales', color: 'var(--ink-3)', kind: 'dot' },
-      { label: 'Parábola y vértice', color: 'var(--viz-5)', kind: 'line' },
-      { label: 'Ajuste con todos los puntos', color: 'var(--ink-3)', kind: 'dash' },
-      { label: 'Ley N* ∝ C^a actual', color: 'var(--viz-2)', kind: 'line' },
+      { label: (en ? "Mean across seeds (click to toggle)" : "Media de semillas (pulsable)"), color: 'var(--viz-1)', kind: 'dot' },
+      { label: (en ? "Individual seeds" : "Semillas individuales"), color: 'var(--ink-3)', kind: 'dot' },
+      { label: (en ? "Parabola and vertex" : "Parábola y vértice"), color: 'var(--viz-5)', kind: 'line' },
+      { label: (en ? "Fit using all points" : "Ajuste con todos los puntos"), color: 'var(--ink-3)', kind: 'dash' },
+      { label: (en ? "Current N* ∝ C^a law" : "Ley N* ∝ C^a actual"), color: 'var(--viz-2)', kind: 'line' },
     ]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.25rem 0 0' }}>{data.note}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.25rem 0 0' }}>{en ? (which === 'lab' ? 'Each blue point averages three independent lab runs. Gray points show individual seeds. The minimum achievable source loss is 2.2497 nats.' : 'Chinchilla-scale profiles from the noise-free surface fitted by Besiroglu et al. (2024), using the budgets from Hoffmann et al.’s second approach. The exact exponent is β/(α+β) = 0.513. The loss values come from the fitted model.') : data.note}</p>
   </Widget>;
 }

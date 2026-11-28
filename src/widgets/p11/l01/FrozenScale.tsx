@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Plot, Arrow, DraggableVector, Parametric, InfiniteLine, PointMark, Label, Segmented, Readout, Legend, Callout, RichText, useNarrow, ROLE, type Vec2 } from '@/widgets/kit';
 import { fmt, signed } from './lib';
@@ -28,7 +30,8 @@ const snap = (p: Vec2): Vec2 => [r2(p[0]), r2(p[1])];
 type Ablate = 'none' | '0' | '1' | '2';
 const COLORS = [ROLE.e1, ROLE.e2, ROLE.e3];
 
-export default function FrozenScale() {
+export default function FrozenScale({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [c, setC] = useState<Vec2[]>([INIT.c1, INIT.c2, INIT.c3]);
   const [u, setU] = useState<Vec2>(INIT.u);
   const [ablate, setAblate] = useState<Ablate>('0');
@@ -66,32 +69,32 @@ export default function FrozenScale() {
   };
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       onReset={reset}
-      hint="Arrastra las puntas de $\vb{c}_1, \vb{c}_2, \vb{c}_3$ y la dirección de lectura $\vb{u}$. Elige qué escritura quitar y compara la predicción de su barra con el logit que de verdad resulta."
+      hint={en?'Drag the tips of $\\vb{c}_1, \\vb{c}_2, \\vb{c}_3$ and readout direction $\\vb{u}$. Choose a write to remove and compare its bar prediction with the resulting logit.':'Arrastra las puntas de $\\vb{c}_1, \\vb{c}_2, \\vb{c}_3$ y la dirección de lectura $\\vb{u}$. Elige qué escritura quitar y compara la predicción de su barra con el logit que de verdad resulta.'}
       controls={<>
-        <Segmented label="Quitar una escritura" value={ablate} onChange={setAblate} options={[
-          { value: 'none', label: 'Ninguna' }, { value: '0', label: '$\\vb{c}_1$' }, { value: '1', label: '$\\vb{c}_2$' }, { value: '2', label: '$\\vb{c}_3$' }]} />
+        <Segmented label={en?'Remove a write':'Quitar una escritura'} value={ablate} onChange={setAblate} options={[
+          { value: 'none', label: en?'None':'Ninguna' }, { value: '0', label: '$\\vb{c}_1$' }, { value: '1', label: '$\\vb{c}_2$' }, { value: '2', label: '$\\vb{c}_3$' }]} />
       </>}
       readouts={<>
-        <Readout label="Escala $s(\vb{r})$" value={fmt(s, 3)} />
+        <Readout label={en?'Scale $s(\\vb{r})$':'Escala $s(\\vb{r})$'} value={fmt(s, 3)} />
         <Readout label="Logit $z = \vb{u}\T\hat{\vb{r}}$" value={fmt(z, 3)} emphasis />
         <Readout label="$\sum_k d_k$" value={fmt(d[0] + d[1] + d[2], 3)} />
         {k >= 0 && sp != null && zp != null && predicted != null && <>
-          <Readout label="Escala tras quitar" value={fmt(sp, 3)} />
-          <Readout label="Predicción $z - d_k$" value={fmt(predicted, 3)} />
-          <Readout label="Logit real sin la escritura" value={fmt(zp, 3)} color="var(--viz-5)" emphasis />
+          <Readout label={en?'Scale after removal':'Escala tras quitar'} value={fmt(sp, 3)} />
+          <Readout label={en?'Prediction $z - d_k$':'Predicción $z - d_k$'} value={fmt(predicted, 3)} />
+          <Readout label={en?'Actual logit without the write':'Logit real sin la escritura'} value={fmt(zp, 3)} color="var(--viz-5)" emphasis />
           <Callout tone={Math.sign(zp - z) !== Math.sign(-d[k]) && Math.abs(d[k]) > 1e-3 ? 'warn' : Math.abs(zp - predicted) > 0.1 ? 'info' : 'good'}>
             {Math.sign(zp - z) !== Math.sign(-d[k]) && Math.abs(d[k]) > 1e-3
-              ? `La barra de c${SUB[k]} es ${d[k] > 0 ? 'positiva' : 'negativa'}, pero al quitarla el logit ${zp > z ? 'sube' : 'baja'}: la escala ha cambiado de ${fmt(s, 2)} a ${fmt(sp, 2)}.`
+              ? (en ? `The c${SUB[k]} bar is ${d[k] > 0 ? 'positive' : 'negative'}, but removing it makes the logit ${zp > z ? 'rise' : 'fall'}: scale changed from ${fmt(s, 2)} to ${fmt(sp, 2)}.` : `La barra de c${SUB[k]} es ${d[k] > 0 ? 'positiva' : 'negativa'}, pero al quitarla el logit ${zp > z ? 'sube' : 'baja'}: la escala ha cambiado de ${fmt(s, 2)} a ${fmt(sp, 2)}.`)
               : Math.abs(zp - predicted) > 0.1
-                ? `El signo coincide, pero la barra se equivoca en ${fmt(Math.abs(zp - predicted), 2)}: la escala pasa de ${fmt(s, 2)} a ${fmt(sp, 2)}.`
-                : 'Aquí la escala apenas cambia y la barra predice bien el efecto. Es un caso particular, no la regla.'}
+                ? (en ? `The sign matches, but the bar is off by ${fmt(Math.abs(zp - predicted), 2)}: scale changes from ${fmt(s, 2)} to ${fmt(sp, 2)}.` : `El signo coincide, pero la barra se equivoca en ${fmt(Math.abs(zp - predicted), 2)}: la escala pasa de ${fmt(s, 2)} a ${fmt(sp, 2)}.`)
+                : (en?'Here scale barely changes and the bar predicts the effect well. This is a special case, not the rule.':'Aquí la escala apenas cambia y la barra predice bien el efecto. Es un caso particular, no la regla.')}
           </Callout>
         </>}
       </>}
     >
-      <Plot x={[-3.4, 3.4]} y={[-2.3, 3.7]} height={narrow ? 330 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel="Plano centrado del residual con tres escrituras, su suma y la salida de LayerNorm">
+      <Plot x={[-3.4, 3.4]} y={[-2.3, 3.7]} height={narrow ? 330 : 430} grid="major" xStep={1} yStep={1} ticks={!narrow} ariaLabel={en?'Centered residual plane with three writes, their sum and LayerNorm output':'Plano centrado del residual con tres escrituras, su suma y la salida de LayerNorm'}>
         <Parametric f={(t) => [R3 * Math.cos(t), R3 * Math.sin(t)]} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.25} dashed />
         <InfiniteLine point={[0, 0]} direction={u} color={ROLE.v} width={1} opacity={0.35} />
         {rp && <Arrow to={rp} color="var(--ink-3)" width={1.75} dashed />}
@@ -102,29 +105,29 @@ export default function FrozenScale() {
         <PointMark at={[(dot(u, rh) * u[0]) / dot(u, u), (dot(u, rh) * u[1]) / dot(u, u)]} color="var(--viz-1)" r={3.5} hollow />
         {c.map((ck, i) => (
           <DraggableVector key={i} origin={origins[i]} value={ck} onChange={setK(i)} color={COLORS[i]}
-            label={`\\vb{c}_${i + 1}`} labelOffset={i === 2 ? [-30, -8] : ck[0] >= 0 ? [10, 4] : [-28, -10]} name={`punta de c${i + 1}`} />
+            label={`\\vb{c}_${i + 1}`} labelOffset={i === 2 ? [-30, -8] : ck[0] >= 0 ? [10, 4] : [-28, -10]} name={`${en?'tip of':'punta de'} c${i + 1}`} />
         ))}
-        <DraggableVector value={u} onChange={(p) => setU(snap(Math.hypot(p[0], p[1]) < 0.2 ? u : p))} color={ROLE.v} label="\vb{u}" labelOffset={[8, 16]} name="dirección de lectura u" />
+        <DraggableVector value={u} onChange={(p) => setU(snap(Math.hypot(p[0], p[1]) < 0.2 ? u : p))} color={ROLE.v} label="\vb{u}" labelOffset={[8, 16]} name={en?'readout direction u':'dirección de lectura u'} />
       </Plot>
       <div style={{ display: 'grid', gap: 4, margin: '0.6rem 0 0.2rem', minWidth: 0 }}>
-        <div style={{ font: '600 0.82rem var(--font-sans)', color: 'var(--ink-2)' }}><RichText text="Barras $d_k$ con la escala congelada, y lo que pasa al quitar una escritura" /></div>
+        <div style={{ font: '600 0.82rem var(--font-sans)', color: 'var(--ink-2)' }}><RichText text={en?'Bars $d_k$ with frozen scale, and what happens when a write is removed':'Barras $d_k$ con la escala congelada, y lo que pasa al quitar una escritura'} /></div>
         {d.map((v, i) => bar(`c${SUB[i]}`, v, COLORS[i]))}
-        {bar('suma de barras = z', z, 'var(--viz-1)')}
+        {bar(en?'sum of bars = z':'suma de barras = z', z, 'var(--viz-1)')}
         {k >= 0 && predicted != null && zp != null && <>
-          {bar(`predicción z − d${SUB[k]}`, predicted, 'var(--ink-3)', true)}
-          {bar(`z real sin c${SUB[k]}`, zp, 'var(--viz-5)')}
+          {bar(`${en?'prediction':'predicción'} z − d${SUB[k]}`, predicted, 'var(--ink-3)', true)}
+          {bar(`${en?'actual z without':'z real sin'} c${SUB[k]}`, zp, 'var(--viz-5)')}
         </>}
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend items={[
           { label: '$\\vb{c}_1$', color: COLORS[0], kind: 'arrow' },
           { label: '$\\vb{c}_2$', color: COLORS[1], kind: 'arrow' },
-          { label: '$\\vb{c}_3$ (escrituras encadenadas)', color: COLORS[2], kind: 'arrow' },
-          { label: 'dirección de lectura $\\vb{u}$', color: ROLE.v, kind: 'arrow' },
+          { label: en?'$\\vb{c}_3$ (chained writes)':'$\\vb{c}_3$ (escrituras encadenadas)', color: COLORS[2], kind: 'arrow' },
+          { label: en?'readout direction $\\vb{u}$':'dirección de lectura $\\vb{u}$', color: ROLE.v, kind: 'arrow' },
           { label: 'residual $\\vb{r} = \\sum_k \\vb{c}_k$', color: 'var(--ink-2)', kind: 'arrow' },
-          { label: 'salida de LayerNorm $\\hat{\\vb{r}}$', color: 'var(--viz-1)', kind: 'arrow' },
-          { label: 'tras quitar una escritura', color: 'var(--viz-5)', kind: 'arrow' },
-          { label: 'circunferencia de radio $\\sqrt{3}$', color: 'var(--ink-3)', kind: 'dash' },
+          { label: en?'LayerNorm output $\\hat{\\vb{r}}$':'salida de LayerNorm $\\hat{\\vb{r}}$', color: 'var(--viz-1)', kind: 'arrow' },
+          { label: en?'after removing a write':'tras quitar una escritura', color: 'var(--viz-5)', kind: 'arrow' },
+          { label: en?'circle of radius $\\sqrt{3}$':'circunferencia de radio $\\sqrt{3}$', color: 'var(--ink-3)', kind: 'dash' },
         ]} />
       </div>
     </Widget>

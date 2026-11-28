@@ -26,7 +26,8 @@ function permutation(n: number, seed: number): number[] {
 
 const values = (n: number, input: Input, seed: number) => (input === 'dec' ? Array.from({ length: n }, (_, i) => n - i) : permutation(n, seed * 1009 + n));
 
-export default function BuildHeapCost() {
+export default function BuildHeapCost({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [n, setN] = useState(31);
   const [method, setMethod] = useState<Method>('floyd');
   const [input, setInput] = useState<Input>('dec');
@@ -118,45 +119,45 @@ export default function BuildHeapCost() {
   return (
     <Widget
       onReset={reset}
-      hint="Alterna entre los dos métodos con $n$ fijo y compara el color de las filas de abajo: en la construcción ascendente el trabajo se amontona arriba, donde hay pocos nodos; en las inserciones, abajo, donde hay muchos."
+      hint={en ? "Switch between the two methods with fixed $n$ and compare the rows below: bottom-up construction concentrates work near the top, where there are few nodes; insertions concentrate it near the bottom, where there are many." : "Alterna entre los dos métodos con $n$ fijo y compara el color de las filas de abajo: en la construcción ascendente el trabajo se amontona arriba, donde hay pocos nodos; en las inserciones, abajo, donde hay muchos."}
       controls={
         <>
-          <Slider label="Nodos $n$" value={n} min={3} max={63} step={1} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? "Nodes $n$" : "Nodos $n$"} value={n} min={3} max={63} step={1} onChange={setN} format={(v) => String(v)} />
           <Segmented
-            label="Método"
+            label={en ? "Method" : "Método"}
             value={method}
             options={[
-              { value: 'floyd', label: 'Ascendente (Floyd)' },
-              { value: 'insert', label: '$n$ inserciones' },
+              { value: 'floyd', label: en ? 'Bottom-up (Floyd)' : 'Ascendente (Floyd)' },
+              { value: 'insert', label: en ? '$n$ insertions' : '$n$ inserciones' },
             ]}
             onChange={setMethod}
           />
           <Segmented
-            label="Entrada"
+            label={en ? "Input" : "Entrada"}
             value={input}
             options={[
-              { value: 'dec', label: 'Peor caso' },
-              { value: 'rand', label: 'Aleatoria' },
+              { value: 'dec', label: en ? 'Worst case' : 'Peor caso' },
+              { value: 'rand', label: en ? 'Random' : 'Aleatoria' },
             ]}
             onChange={setInput}
           />
-          {input === 'rand' && <Button onClick={() => setSeed((s) => s + 1)}>Otra permutación</Button>}
+          {input === 'rand' && <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Another permutation' : 'Otra permutación'}</Button>}
         </>
       }
       readouts={
         <>
-          <Readout label="Intercambios, ascendente" value={String(fl.swaps)} color="var(--viz-1)" emphasis={method === 'floyd'} />
-          <Readout label="Intercambios, $n$ inserciones" value={String(ins.swaps)} color="var(--viz-2)" emphasis={method === 'insert'} />
-          <Readout label="Cota de la ascendente $\sum h(v) = n - s_2(n)$" value={`${sH}  (${n} − ${popcount(n)})`} />
-          <Readout label="Cota de las inserciones $\sum \text{prof}(v)$" value={String(sD)} />
-          <Readout label="Hojas (sin trabajo en Floyd)" value={`${leaves} de ${n}`} color="var(--viz-3)" />
-          <Readout label="Comparaciones (método actual)" value={String(cur.cmps)} />
+          <Readout label={en ? "Swaps, bottom-up" : "Intercambios, ascendente"} value={String(fl.swaps)} color="var(--viz-1)" emphasis={method === 'floyd'} />
+          <Readout label={en ? "Swaps, $n$ insertions" : "Intercambios, $n$ inserciones"} value={String(ins.swaps)} color="var(--viz-2)" emphasis={method === 'insert'} />
+          <Readout label={en ? "Bottom-up bound $\\sum h(v) = n - s_2(n)$" : "Cota de la ascendente $\\sum h(v) = n - s_2(n)$"} value={`${sH}  (${n} − ${popcount(n)})`} />
+          <Readout label={en ? "Insertion bound $\\sum \\text{depth}(v)$" : "Cota de las inserciones $\\sum \\text{prof}(v)$"} value={String(sD)} />
+          <Readout label={en ? "Leaves (no work in Floyd)" : "Hojas (sin trabajo en Floyd)"} value={`${leaves} ${en ? 'of' : 'de'} ${n}`} color="var(--viz-3)" />
+          <Readout label={en ? "Comparisons (current method)" : "Comparaciones (método actual)"} value={String(cur.cmps)} />
           <Callout tone={method === 'floyd' ? 'good' : 'warn'}>
             <RichText
               text={
                 method === 'floyd'
-                  ? `La ascendente hace ${fl.swaps} intercambios, nunca más de $n - s_2(n) = ${sH}$, menos que $n = ${n}$. Al menos la mitad de los nodos (${leaves}) son hojas: no hacen nada.`
-                  : `Las inserciones hacen ${ins.swaps} intercambios${input === 'dec' ? `, el peor caso: cada elemento sube hasta la raíz y la suma de profundidades crece como $n\\log_2 n$` : ''}.`
+                  ? (en ? `Bottom-up makes ${fl.swaps} swaps, never more than $n - s_2(n) = ${sH}$, less than $n = ${n}$. At least half the nodes (${leaves}) are leaves: they do no work.` : `La ascendente hace ${fl.swaps} intercambios, nunca más de $n - s_2(n) = ${sH}$, menos que $n = ${n}$. Al menos la mitad de los nodos (${leaves}) son hojas: no hacen nada.`)
+                  : (en ? `The insertions make ${ins.swaps} swaps${input === 'dec' ? `, the worst case: each element rises to the root and the sum of depths grows like $n\\log_2 n$` : ''}.` : `Las inserciones hacen ${ins.swaps} intercambios${input === 'dec' ? `, el peor caso: cada elemento sube hasta la raíz y la suma de profundidades crece como $n\\log_2 n$` : ''}.`)
               }
             />
           </Callout>
@@ -164,16 +165,16 @@ export default function BuildHeapCost() {
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={Hsvg} role="img" aria-label="Trabajo por nodo, por nivel y por tamaño al construir un montículo con dos métodos" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={Hsvg} role="img" aria-label={en ? "Work per node, level, and size for two heap construction methods" : "Trabajo por nodo, por nivel y por tamaño al construir un montículo con dos métodos"} style={{ display: 'block', maxWidth: '100%' }}>
           {/* ---------- A: icicle ---------- */}
           <text x={m.l} y={13} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
             {narrow
               ? method === 'floyd'
-                ? 'Hundimiento de cada nodo (oscuro = más)'
-                : 'Subida de cada inserción (oscuro = más)'
+                ? (en ? 'Sift-down per node (darker = more)' : 'Hundimiento de cada nodo (oscuro = más)')
+                : (en ? 'Sift-up per insertion (darker = more)' : 'Subida de cada inserción (oscuro = más)')
               : method === 'floyd'
-                ? 'Intercambios del hundimiento de cada nodo (más oscuro = más trabajo)'
-                : 'Intercambios de la subida de cada inserción (más oscuro = más trabajo)'}
+                ? (en ? 'Swaps while sifting each node down (darker = more work)' : 'Intercambios del hundimiento de cada nodo (más oscuro = más trabajo)')
+                : (en ? 'Swaps while sifting each insertion up (darker = more work)' : 'Intercambios de la subida de cada inserción (más oscuro = más trabajo)')}
           </text>
           {Array.from({ length: n }, (_, i) => {
             const d = depthOf(i);
@@ -199,23 +200,23 @@ export default function BuildHeapCost() {
           <text x={m.l} y={topA + hA + 14} style={txt}>
             {narrow
               ? method === 'floyd'
-                ? `punto = hoja: nada que hundir`
-                : `máximo por celda: su profundidad`
+                ? (en ? `dot = leaf: nothing to sift down` : `punto = hoja: nada que hundir`)
+                : (en ? `maximum per cell: its depth` : `máximo por celda: su profundidad`)
               : method === 'floyd'
-                ? `punto = hoja (${leaves} nodos): nada que hundir · cada celda cuesta como mucho su altura`
-                : `cada celda cuesta como mucho su profundidad (nivel)`}
+                ? (en ? `dot = leaf (${leaves} nodes): nothing to sift down · each cell costs at most its height` : `punto = hoja (${leaves} nodos): nada que hundir · cada celda cuesta como mucho su altura`)
+                : (en ? `each cell costs at most its depth (level)` : `cada celda cuesta como mucho su profundidad (nivel)`)}
           </text>
 
           {/* ---------- B: trabajo por nivel ---------- */}
           <text x={m.l} y={topB - 12} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Trabajo total por nivel del árbol
+            {en ? 'Total work per tree level' : 'Trabajo total por nivel del árbol'}
           </text>
           {perLevel.map((p, d) => {
             const y = topB + d * (barH + gapB);
             return (
               <g key={d}>
                 <text x={m.l + labW - 8} y={y + barH / 2} textAnchor="end" dominantBaseline="central" style={txt}>
-                  {narrow ? `n.${d} · ${p.nodes}` : `nivel ${d} · ${p.nodes} nodo${p.nodes === 1 ? '' : 's'}`}
+                  {narrow ? `${en ? 'l.' : 'n.'}${d} · ${p.nodes}` : `${en ? 'level' : 'nivel'} ${d} · ${p.nodes} ${en ? 'node' : 'nodo'}${p.nodes === 1 ? '' : 's'}`}
                 </text>
                 <rect x={m.l + labW} y={y} width={Math.max(0, px(BX(p.max) - BX(0)))} height={barH} rx={3} fill="none" stroke="var(--ink-3)" strokeDasharray="3 3" />
                 <rect x={m.l + labW} y={y} width={Math.max(0, px(BX(p.real) - BX(0)))} height={barH} rx={3} fill={color} opacity={0.82} />
@@ -226,12 +227,12 @@ export default function BuildHeapCost() {
             );
           })}
           <text x={m.l + labW} y={topB + hB + 8} style={txt}>
-            {narrow ? 'sólido: real · discontinuo: máximo del nivel' : `sólido: realizado · discontinuo: máximo posible del nivel (${method === 'floyd' ? 'nodos × altura' : 'nodos × profundidad'})`}
+            {narrow ? (en ? 'solid: actual · dashed: level maximum' : 'sólido: real · discontinuo: máximo del nivel') : (en ? `solid: actual · dashed: level maximum (${method === 'floyd' ? 'nodes × height' : 'nodes × depth'})` : `sólido: realizado · discontinuo: máximo posible del nivel (${method === 'floyd' ? 'nodos × altura' : 'nodos × profundidad'})`)}
           </text>
 
           {/* ---------- C: swaps por elemento según n ---------- */}
           <text x={m.l} y={topC - 14} style={{ font: '600 0.78rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            {narrow ? 'Intercambios por elemento según n' : `Intercambios por elemento según n (${input === 'dec' ? 'peor caso' : 'media de 4 permutaciones'})`}
+            {narrow ? (en ? 'Swaps per element by n' : 'Intercambios por elemento según n') : (en ? `Swaps per element by n (${input === 'dec' ? 'worst case' : 'mean of 4 permutations'})` : `Intercambios por elemento según n (${input === 'dec' ? 'peor caso' : 'media de 4 permutaciones'})`)}
           </text>
           {Array.from({ length: Math.floor(yTop) + 1 }, (_, t) => t).map((t) => (
             <g key={t}>
@@ -247,7 +248,7 @@ export default function BuildHeapCost() {
             </text>
           ))}
           <text x={w - m.r} y={topC + hC + 30} textAnchor="end" style={{ ...txt, fontStyle: 'italic' }}>
-            n (escala logarítmica)
+            {en ? 'n (logarithmic scale)' : 'n (escala logarítmica)'}
           </text>
           <line x1={m.l + 34} x2={w - m.r} y1={YC(1)} y2={YC(1)} stroke="var(--ink-2)" strokeDasharray="5 4" strokeWidth={1.4} />
           <path d={refLog.map((v, i) => (v <= yTop ? `${i ? 'L' : 'M'}${XC(i + 1)},${YC(v)}` : '')).join('')} fill="none" stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="1 3" />
@@ -259,15 +260,15 @@ export default function BuildHeapCost() {
         </svg>
         <Legend
           items={[
-            { label: 'ascendente (Floyd)', color: 'var(--viz-1)', kind: 'line' },
-            { label: '$n$ inserciones', color: 'var(--viz-2)', kind: 'line' },
-            { label: '1 intercambio por elemento', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'bottom-up (Floyd)' : 'ascendente (Floyd)', color: 'var(--viz-1)', kind: 'line' },
+            { label: en ? '$n$ insertions' : '$n$ inserciones', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? '1 swap per element' : '1 intercambio por elemento', color: 'var(--ink-2)', kind: 'dash' },
             { label: '$\\log_2 n$', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'hoja (nada que hundir)', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'leaf (nothing to sift down)' : 'hoja (nada que hundir)', color: 'var(--viz-3)', kind: 'area' },
           ]}
         />
         <div style={{ marginTop: '0.3rem', font: '0.78rem var(--font-sans)', color: 'var(--ink-3)' }}>
-          {`Con n = ${n}: n log₂ n ≈ ${num(n * Math.log2(n), 0)} y 2n = ${2 * n}.`}
+          {en ? `With n = ${n}: n log₂ n ≈ ${num(n * Math.log2(n), 0)} and 2n = ${2 * n}.` : `Con n = ${n}: n log₂ n ≈ ${num(n * Math.log2(n), 0)} y 2n = ${2 * n}.`}
         </div>
       </div>
     </Widget>

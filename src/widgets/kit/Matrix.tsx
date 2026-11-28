@@ -1,6 +1,7 @@
 import { useRef, useState, type CSSProperties } from 'react';
 import styles from './kit.module.css';
 import { fmt } from './math';
+import { useWidgetLocale } from './locale';
 
 export interface MatrixInputProps {
   value: number[][];
@@ -19,10 +20,12 @@ export interface MatrixInputProps {
  * Matriz editable: cada celda se puede escribir o "arrastrar" horizontalmente para cambiar su valor
  * (como los números de Bret Victor). Sin onChange es de solo lectura.
  */
-export function MatrixInput({ value, onChange, columnColors, step = 0.1, min = -10, max = 10, digits = 2, name = 'matriz' }: MatrixInputProps) {
+export function MatrixInput({ value, onChange, columnColors, step = 0.1, min = -10, max = 10, digits = 2, name }: MatrixInputProps) {
+  const locale = useWidgetLocale();
+  const matrixName = name ?? (locale === 'en' ? 'matrix' : 'matriz');
   const cols = value[0]?.length ?? 0;
   return (
-    <div className={styles.matrix} role="group" aria-label={name}>
+    <div className={styles.matrix} role="group" aria-label={matrixName}>
       <span className={styles.bracket} data-side="l" />
       <div className={styles.matrixGrid} style={{ gridTemplateColumns: `repeat(${cols}, auto)` }}>
         {value.map((row, i) =>
@@ -36,7 +39,7 @@ export function MatrixInput({ value, onChange, columnColors, step = 0.1, min = -
                 min={min}
                 max={max}
                 digits={digits}
-                label={`${name}[${i + 1},${j + 1}]`}
+                label={`${matrixName}[${i + 1},${j + 1}]`}
                 onChange={(nv) => {
                   const next = value.map((r) => [...r]);
                   next[i][j] = nv;

@@ -20,7 +20,8 @@ const COL_KNN = 'var(--viz-2)';
 const COL_ZONE = 'var(--viz-3)';
 const COL_BAD = 'var(--viz-8)';
 
-export default function FanoBoundExplorer() {
+export default function FanoBoundExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const { VW, VH, L, Rr, T, B } = narrow ? NARROW : WIDE;
   const W = Rr - L;
@@ -96,19 +97,19 @@ export default function FanoBoundExplorer() {
   const msg = hv
     ? {
         tone: 'info' as const,
-        text: `${FANO_MODEL_NAMES[hv.model]}, $m = ${m}$: $P_e = ${f2(hv.pe, 3)}$ y $H(X\\mid\\hat X) = ${f2(hv.H, 3)}$ bits. Fano admite hasta $F(P_e) = ${f2(fanoF(hv.pe, m), 3)}$: la cota está ${f2(fanoF(hv.pe, m) - hv.H, 2)} bits por encima, sobre todo porque los errores reales no se reparten por igual entre las otras clases (y porque la tasa de error cambia según la clase predicha).`,
+        text: en ? `${hv.model === 7 ? 'Nearest neighbors (k = 5)' : FANO_MODEL_NAMES[hv.model].replace('Regresión logística', 'Logistic regression').replace('componentes', 'components').replace('componente', 'component')}, $m = ${m}$: $P_e = ${f2(hv.pe, 3)}$ and $H(X\\mid\\hat X) = ${f2(hv.H, 3)}$ bits. Fano allows up to $F(P_e) = ${f2(fanoF(hv.pe, m), 3)}$: the bound is ${f2(fanoF(hv.pe, m) - hv.H, 2)} bits higher, mainly because real errors are not distributed equally among other classes and error rate varies by predicted class.` : `${FANO_MODEL_NAMES[hv.model]}, $m = ${m}$: $P_e = ${f2(hv.pe, 3)}$ y $H(X\\mid\\hat X) = ${f2(hv.H, 3)}$ bits. Fano admite hasta $F(P_e) = ${f2(fanoF(hv.pe, m), 3)}$: la cota está ${f2(fanoF(hv.pe, m) - hv.H, 2)} bits por encima, sobre todo porque los errores reales no se reparten por igual entre las otras clases (y porque la tasa de error cambia según la clase predicha).`,
       }
     : hh <= 0
-      ? { tone: 'info' as const, text: 'Con $H(X\\mid Y) = 0$ la cota no exige ningún error: $Y$ determina a $X$ y un clasificador perfecto es posible.' }
+      ? { tone: 'info' as const, text: en ? 'With $H(X\\mid Y) = 0$ the bound requires no error: $Y$ determines $X$ and a perfect classifier is possible.' : 'Con $H(X\\mid Y) = 0$ la cota no exige ningún error: $Y$ determina a $X$ y un clasificador perfecto es posible.' }
       : {
           tone: 'good' as const,
-          text: `Con $m = ${m}$ clases y una incertidumbre residual $H(X\\mid Y) = ${f2(hh, 2)}$ bits, **ningún** clasificador basado en $Y$ puede equivocarse menos del ${f2(100 * peMin, 1)} %: la precisión máxima es ${f2(100 * (1 - peMin), 1)} %.${(m > 10 || m < 3) && real ? ' (Solo hay clasificadores reales precalculados para $3 \\le m \\le 10$.)' : ''}`,
+          text: en ? `With $m = ${m}$ classes and residual uncertainty $H(X\\mid Y) = ${f2(hh, 2)}$ bits, **no** classifier based on $Y$ can err less than ${f2(100 * peMin, 1)}%: maximum accuracy is ${f2(100 * (1 - peMin), 1)}%.${(m > 10 || m < 3) && real ? ' (Precomputed real classifiers are available only for $3 \\le m \\le 10$.)' : ''}` : `Con $m = ${m}$ clases y una incertidumbre residual $H(X\\mid Y) = ${f2(hh, 2)}$ bits, **ningún** clasificador basado en $Y$ puede equivocarse menos del ${f2(100 * peMin, 1)} %: la precisión máxima es ${f2(100 * (1 - peMin), 1)} %.${(m > 10 || m < 3) && real ? ' (Solo hay clasificadores reales precalculados para $3 \\le m \\le 10$.)' : ''}`,
         };
 
   const yTicks = Array.from({ length: Math.floor(ymax) + 1 }, (_, i) => i);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setM(10);
@@ -116,12 +117,12 @@ export default function FanoBoundExplorer() {
         setReal(true);
         setHover(null);
       }}
-      hint="Arrastra sobre el plano para fijar la incertidumbre residual $H(X\mid Y)$ (o usa el control) y pasa el ratón por los puntos. Cambia el número de clases $m$."
+      hint={en ? 'Drag on the plane to set residual uncertainty $H(X\\mid Y)$ (or use the control), and hover over the points. Change the number of classes $m$.' : 'Arrastra sobre el plano para fijar la incertidumbre residual $H(X\\mid Y)$ (o usa el control) y pasa el ratón por los puntos. Cambia el número de clases $m$.'}
       controls={
         <>
-          <Slider label="Número de clases m" value={m} min={2} max={16} step={1} onChange={(v) => setM(v)} format={(v) => String(v)} />
-          <Slider label="Incertidumbre residual (bits)" value={hh} min={0} max={Math.round(hmax * 100) / 100} step={0.01} onChange={setH} format={(v) => f2(v, 2)} />
-          <Toggle label="Clasificadores reales (digits)" checked={real} onChange={setReal} />
+          <Slider label={en ? 'Number of classes m' : 'Número de clases m'} value={m} min={2} max={16} step={1} onChange={(v) => setM(v)} format={(v) => String(v)} />
+          <Slider label={en ? 'Residual uncertainty (bits)' : 'Incertidumbre residual (bits)'} value={hh} min={0} max={Math.round(hmax * 100) / 100} step={0.01} onChange={setH} format={(v) => f2(v, 2)} />
+          <Toggle label={en ? 'Real classifiers (digits)' : 'Clasificadores reales (digits)'} checked={real} onChange={setReal} />
         </>
       }
       readouts={
@@ -129,9 +130,9 @@ export default function FanoBoundExplorer() {
           <Readout label="$\log_2 m$ (bits)" value={f2(hmax, 3)} />
           <Readout label="$H(X\mid Y)$" value={f2(hh, 3)} color={COL_ZONE} />
           <Readout label="$P_e \ge$ (Fano)" value={f2(peMin, 4)} color={COL_BAD} emphasis />
-          <Readout label="$P_e \ge$ (versión débil)" value={f2(weak, 4)} />
-          <Readout label="Precisión máxima" value={f2(100 * (1 - peMin), 1) + ' %'} />
-          <Readout label="Azar uniforme: $P_e$" value={f2(top, 4)} />
+          <Readout label={en ? '$P_e \\ge$ (weak version)' : '$P_e \\ge$ (versión débil)'} value={f2(weak, 4)} />
+          <Readout label={en ? 'Maximum accuracy' : 'Precisión máxima'} value={f2(100 * (1 - peMin), 1) + ' %'} />
+          <Readout label={en ? 'Uniform random: $P_e$' : 'Azar uniforme: $P_e$'} value={f2(top, 4)} />
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
@@ -143,7 +144,7 @@ export default function FanoBoundExplorer() {
         viewBox={`0 0 ${VW} ${VH}`}
         style={{ display: 'block', width: '100%', height: 'auto', maxWidth: 760, margin: '0 auto', touchAction: 'none', cursor: 'ns-resize', minWidth: narrow ? 0 : undefined }}
         role="img"
-        aria-label="Plano del error Pe frente a la entropía condicional con la curva de Fano"
+        aria-label={en ? 'Error Pe versus conditional entropy with the Fano curve' : 'Plano del error Pe frente a la entropía condicional con la curva de Fano'}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -167,10 +168,10 @@ export default function FanoBoundExplorer() {
           </g>
         ))}
         <text x={(L + Rr) / 2} y={VH - 12} textAnchor="middle" fontSize={12.5} fill="var(--ink-2)">
-          probabilidad de error Pₑ
+          {en ? 'error probability Pₑ' : 'probabilidad de error Pₑ'}
         </text>
         <text x={14} y={(T + B) / 2} textAnchor="middle" fontSize={12.5} fill="var(--ink-2)" transform={`rotate(-90 14 ${(T + B) / 2})`}>
-          H(X | X̂) en bits
+          {en ? 'H(X | X̂) in bits' : 'H(X | X̂) en bits'}
         </text>
         {/* zona prohibida y zona viable */}
         <path d={forbidden} fill={COL_BAD} opacity={0.1} />
@@ -181,10 +182,10 @@ export default function FanoBoundExplorer() {
         </text>
         <line x1={sx(top)} x2={sx(top)} y1={T} y2={B} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 4" />
         <text x={sx(top) - 5} y={T + 12} textAnchor="end" fontSize={11} fill="var(--ink-2)">
-          azar uniforme
+          {en ? 'uniform random' : 'azar uniforme'}
         </text>
         <text x={sx(0.02)} y={T + 16} fontSize={12.5} fontWeight={600} fill={COL_BAD}>
-          prohibido por Fano
+          {en ? 'forbidden by Fano' : 'prohibido por Fano'}
         </text>
         <path d={curve} fill="none" stroke="var(--ink)" strokeWidth={2.5} />
         {/* nivel h y cotas */}
@@ -206,7 +207,7 @@ export default function FanoBoundExplorer() {
         ))}
         {real && m <= 10 && m >= 3 && (
           <text x={sx(0.99)} y={B - 8} textAnchor="end" fontSize={11.5} fill="var(--ink-2)">
-            {data.length} clasificadores reales (digits)
+            {data.length} {en ? 'real classifiers (digits)' : 'clasificadores reales (digits)'}
           </text>
         )}
         <rect x={sx(top) - 5} y={sy(hmax) - 5} width={10} height={10} fill="var(--viz-4)" stroke="var(--viz-surface)" strokeWidth={1.5} transform={`rotate(45 ${sx(top)} ${sy(hmax)})`} />
@@ -216,14 +217,14 @@ export default function FanoBoundExplorer() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'curva de Fano $F(P_e) = h(P_e) + P_e \\log_2(m-1)$', color: 'var(--ink)', kind: 'line' },
-            { label: 'zona viable con $H(X\\mid Y) = h$', color: COL_ZONE, kind: 'area' },
-            { label: 'región prohibida', color: COL_BAD, kind: 'area' },
-            { label: 'error mínimo (Fano exacta)', color: COL_BAD, kind: 'dash' },
-            { label: 'cota débil $(h - 1)/\\log_2 m$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'regresión logística', color: COL_LR, kind: 'dot' },
-            { label: 'vecinos más próximos', color: COL_KNN, kind: 'dot' },
-            { label: 'azar uniforme', color: 'var(--viz-4)', kind: 'dot' },
+            { label: en ? 'Fano curve $F(P_e) = h(P_e) + P_e \\log_2(m-1)$' : 'curva de Fano $F(P_e) = h(P_e) + P_e \\log_2(m-1)$', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'feasible region with $H(X\\mid Y) = h$' : 'zona viable con $H(X\\mid Y) = h$', color: COL_ZONE, kind: 'area' },
+            { label: en ? 'forbidden region' : 'región prohibida', color: COL_BAD, kind: 'area' },
+            { label: en ? 'minimum error (exact Fano)' : 'error mínimo (Fano exacta)', color: COL_BAD, kind: 'dash' },
+            { label: en ? 'weak bound $(h - 1)/\\log_2 m$' : 'cota débil $(h - 1)/\\log_2 m$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'logistic regression' : 'regresión logística', color: COL_LR, kind: 'dot' },
+            { label: en ? 'nearest neighbors' : 'vecinos más próximos', color: COL_KNN, kind: 'dot' },
+            { label: en ? 'uniform random' : 'azar uniforme', color: 'var(--viz-4)', kind: 'dot' },
           ]}
         />
       </div>

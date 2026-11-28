@@ -24,6 +24,11 @@ const MAPS: { value: CmapName; label: string }[] = [
   { value: 'gray', label: 'gray (grises)' },
   { value: 'RdBu_r', label: 'RdBu_r (divergente)' },
 ];
+const MAPS_EN: { value: CmapName; label: string }[] = [
+  { value: 'jet', label: 'jet (rainbow)' }, { value: 'turbo', label: 'turbo (improved rainbow)' },
+  { value: 'viridis', label: 'viridis (sequential)' }, { value: 'cividis', label: 'cividis (sequential, color vision)' },
+  { value: 'gray', label: 'gray (grayscale)' }, { value: 'RdBu_r', label: 'RdBu_r (diverging)' },
+];
 
 const X0 = -2;
 const X1 = 2;
@@ -101,7 +106,8 @@ function extrema(s: number[], delta: number): number[] {
   return out;
 }
 
-export default function ColormapPerception() {
+export default function ColormapPerception({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [map, setMap] = useState<CmapName>('jet');
   const [field, setField] = useState<Field>('loss');
   const [view, setView] = useState<View>('color');
@@ -188,13 +194,13 @@ export default function ColormapPerception() {
     if (rainbow)
       return {
         tone: 'warn' as const,
-        text: `La luminosidad de ${map} no es monótona: sube hasta los verdes y amarillos y vuelve a bajar, así que valores muy distintos comparten luminosidad. Donde $L^*$ cambia de dirección o de ritmo, el ojo ve un borde aunque el dato varíe suavemente${fake > 0 ? `: en este perfil hay ${fake} extremo${fake > 1 ? 's' : ''} de $L^*$ que no existe${fake > 1 ? 'n' : ''} en los datos.` : '.'}`,
+        text: en ? `${map} lightness is not monotonic: it rises through greens and yellows then falls, so very different values share lightness. Where $L^*$ changes direction or speed, the eye sees an edge even if data vary smoothly${fake > 0 ? `: this profile has ${fake} $L^*$ ${fake === 1 ? 'extremum' : 'extrema'} absent from the data.` : '.'}` : `La luminosidad de ${map} no es monótona: sube hasta los verdes y amarillos y vuelve a bajar, así que valores muy distintos comparten luminosidad. Donde $L^*$ cambia de dirección o de ritmo, el ojo ve un borde aunque el dato varíe suavemente${fake > 0 ? `: en este perfil hay ${fake} extremo${fake > 1 ? 's' : ''} de $L^*$ que no existe${fake > 1 ? 'n' : ''} en los datos.` : '.'}`,
       };
-    if (div && field === 'loss') return { tone: 'warn' as const, text: 'Un mapa divergente anuncia un centro con significado. Esta pérdida no tiene ninguno: el blanco marca un valor arbitrario y parte el paisaje en dos.' };
-    if (div && !centered) return { tone: 'warn' as const, text: 'Sin centrar, el blanco cae donde la diferencia vale $' + num(grid.lo + 0.5 * (grid.hi - grid.lo), 2) + '$, no en $0$: zonas donde el modelo gana aparecen en azul, el color de «pierde».' };
-    if (div) return { tone: 'good' as const, text: 'Centrado en $0$: el blanco es «sin diferencia», el rojo y el azul son signos opuestos y la misma intensidad significa el mismo tamaño. Si el perfil pasa por el cero, el máximo de $L^*$ en el blanco es un borde buscado: marca el cambio de signo.' };
-    if (field === 'diff') return { tone: 'info' as const, text: 'Un mapa secuencial no distingue el signo: el cero es un tono más de la rampa y no se ve dónde cambia de ganador. Para datos con un centro, usa un mapa divergente.' };
-    return { tone: 'good' as const, text: '$L^*$ crece de forma monótona con el dato: el perfil de luminosidad tiene los mismos extremos que el de los datos y no aparecen bordes falsos.' };
+    if (div && field === 'loss') return { tone: 'warn' as const, text: en ? 'A diverging map signals a meaningful center. This loss has none: white marks an arbitrary value and splits the landscape in two.' : 'Un mapa divergente anuncia un centro con significado. Esta pérdida no tiene ninguno: el blanco marca un valor arbitrario y parte el paisaje en dos.' };
+    if (div && !centered) return { tone: 'warn' as const, text: en ? `Without centering, white falls at difference $${num(grid.lo + 0.5 * (grid.hi - grid.lo), 2)}$, not $0$: regions where the model wins appear blue, the losing color.` : 'Sin centrar, el blanco cae donde la diferencia vale $' + num(grid.lo + 0.5 * (grid.hi - grid.lo), 2) + '$, no en $0$: zonas donde el modelo gana aparecen en azul, el color de «pierde».' };
+    if (div) return { tone: 'good' as const, text: en ? 'Centered at $0$: white means no difference, red and blue have opposite signs, and equal intensity means equal magnitude. Where the profile crosses zero, peak $L^*$ at white is an intended edge marking the sign change.' : 'Centrado en $0$: el blanco es «sin diferencia», el rojo y el azul son signos opuestos y la misma intensidad significa el mismo tamaño. Si el perfil pasa por el cero, el máximo de $L^*$ en el blanco es un borde buscado: marca el cambio de signo.' };
+    if (field === 'diff') return { tone: 'info' as const, text: en ? 'A sequential map does not distinguish sign: zero is just another shade, hiding where the winner changes. Use a diverging map for data with a center.' : 'Un mapa secuencial no distingue el signo: el cero es un tono más de la rampa y no se ve dónde cambia de ganador. Para datos con un centro, usa un mapa divergente.' };
+    return { tone: 'good' as const, text: en ? '$L^*$ increases monotonically with data: the lightness profile has the same extrema as the data and no false edges appear.' : '$L^*$ crece de forma monótona con el dato: el perfil de luminosidad tiene los mismos extremos que el de los datos y no aparecen bordes falsos.' };
   })();
 
   const reset = () => {
@@ -212,40 +218,40 @@ export default function ColormapPerception() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra la línea blanca sobre el mapa para mover el perfil. Compara jet con viridis y con la vista en grises."
+      hint={en ? 'Drag the white line on the map to move the profile. Compare jet with viridis and grayscale.' : 'Arrastra la línea blanca sobre el mapa para mover el perfil. Compara jet con viridis y con la vista en grises.'}
       controls={
         <>
-          <Select label="Mapa de color" value={map} options={MAPS} onChange={setMap} />
+          <Select label={en ? 'Colormap' : 'Mapa de color'} value={map} options={en ? MAPS_EN : MAPS} onChange={setMap} />
           <Segmented
-            label="Datos"
+            label={en ? 'Data' : 'Datos'}
             value={field}
             onChange={setField}
             options={[
-              { value: 'loss', label: 'pérdida' },
-              { value: 'diff', label: 'diferencia ±' },
+              { value: 'loss', label: en ? 'loss' : 'pérdida' },
+              { value: 'diff', label: en ? 'difference ±' : 'diferencia ±' },
             ]}
           />
-          {field === 'diff' && <Toggle label="Centrar en 0 (CenteredNorm)" checked={centered} onChange={setCentered} />}
+          {field === 'diff' && <Toggle label={en ? 'Center at 0 (CenteredNorm)' : 'Centrar en 0 (CenteredNorm)'} checked={centered} onChange={setCentered} />}
           <Select
-            label="Cómo se ve"
+            label={en ? 'View' : 'Cómo se ve'}
             value={view}
             onChange={setView}
             options={[
-              { value: 'color', label: 'en color' },
-              { value: 'gray', label: 'solo luminosidad (impresión en grises)' },
-              { value: 'deutan', label: 'deuteranopia (simulada)' },
-              { value: 'protan', label: 'protanopia (simulada)' },
+              { value: 'color', label: en ? 'color' : 'en color' },
+              { value: 'gray', label: en ? 'lightness only (grayscale print)' : 'solo luminosidad (impresión en grises)' },
+              { value: 'deutan', label: en ? 'deuteranopia (simulated)' : 'deuteranopia (simulada)' },
+              { value: 'protan', label: en ? 'protanopia (simulated)' : 'protanopia (simulada)' },
             ]}
           />
-          <Slider label="Altura del perfil $y$" value={py} min={-0.98} max={0.98} step={0.01} onChange={setPy} format={(v) => num(v, 2)} />
+          <Slider label={en ? 'Profile height $y$' : 'Altura del perfil $y$'} value={py} min={-0.98} max={0.98} step={0.01} onChange={setPy} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label="¿$L^*$ monótona en el mapa?" value={mapExt.length === 0 ? 'sí' : 'no'} emphasis={mapExt.length > 0} />
-          <Readout label="Rango de $L^*$" value={`${num(lRange[0], 0)} a ${num(lRange[1], 0)}`} />
-          <Readout label="Extremos en el perfil: dato / $L^*$" value={`${dataExt.length} / ${lumExt.length}`} />
-          <Readout label="Extremos de $L^*$ que el dato no tiene" value={String(fake)} emphasis={fake > 0 && map !== 'RdBu_r'} />
+          <Readout label={en ? 'Is map $L^*$ monotonic?' : '¿$L^*$ monótona en el mapa?'} value={mapExt.length === 0 ? (en ? 'yes' : 'sí') : 'no'} emphasis={mapExt.length > 0} />
+          <Readout label={en ? '$L^*$ range' : 'Rango de $L^*$'} value={`${num(lRange[0], 0)} ${en ? 'to' : 'a'} ${num(lRange[1], 0)}`} />
+          <Readout label={en ? 'Profile extrema: data / $L^*$' : 'Extremos en el perfil: dato / $L^*$'} value={`${dataExt.length} / ${lumExt.length}`} />
+          <Readout label={en ? '$L^*$ extrema absent from data' : 'Extremos de $L^*$ que el dato no tiene'} value={String(fake)} emphasis={fake > 0 && map !== 'RdBu_r'} />
           <Callout tone={verdict.tone}>
             <RichText text={verdict.text} />
           </Callout>
@@ -260,7 +266,7 @@ export default function ColormapPerception() {
           viewBox={`0 0 ${W} ${H}`}
           style={{ display: 'block', maxWidth: '100%', touchAction: 'pan-x', userSelect: 'none' }}
           role="img"
-          aria-label="Campo escalar pintado con un mapa de color, la luminosidad del mapa y el perfil del dato frente a la luminosidad"
+          aria-label={en ? 'Scalar field colored by a colormap, map lightness and data versus lightness profile' : 'Campo escalar pintado con un mapa de color, la luminosidad del mapa y el perfil del dato frente a la luminosidad'}
           onPointerDown={(e) => {
             if (setFromEvent(e)) {
               dragging.current = true;
@@ -294,7 +300,7 @@ export default function ColormapPerception() {
 
           {/* barra de color con su L* */}
           <text x={x0} y={cbTop - 8} style={head}>
-            {`Barra de color y su luminosidad L* (0 a 100)`}
+            {en ? 'Color bar and its lightness L* (0 to 100)' : 'Barra de color y su luminosidad L* (0 a 100)'}
           </text>
           {cbStops.slice(0, -1).map((v, i) => (
             <rect key={`cb${i}`} x={r2(cbX(v))} y={cbTop + cbH - 12} width={r2(cbX(cbStops[i + 1]) - cbX(v) + 0.6)} height={12} fill={css(viewColor(cmap(map, v), view))} />
@@ -314,7 +320,7 @@ export default function ColormapPerception() {
 
           {/* perfil: dato frente a L* */}
           <text x={x0} y={prTop - 12} style={head}>
-            {`Perfil en y = ${num(py, 2)}: dato normalizado frente a L*/100`}
+            {en ? `Profile at y = ${num(py, 2)}: normalized data versus L*/100` : `Perfil en y = ${num(py, 2)}: dato normalizado frente a L*/100`}
           </text>
           {[0, 0.5, 1].map((t) => (
             <g key={`pg${t}`}>
@@ -339,10 +345,10 @@ export default function ColormapPerception() {
         <div style={{ marginTop: 4 }}>
           <Legend
             items={[
-              { label: 'dato a lo largo del perfil', color: 'var(--ink-2)', kind: 'line' },
-              { label: 'luminosidad $L^*$ del color mostrado', color: 'var(--viz-5)', kind: 'line' },
-              { label: 'extremo de $L^*$ que el dato no tiene (borde falso)', color: 'var(--viz-5)', kind: 'dot' },
-              { label: 'extremo de $L^*$ que sí está en el dato', color: 'var(--ink-3)', kind: 'dot' },
+              { label: en ? 'data along profile' : 'dato a lo largo del perfil', color: 'var(--ink-2)', kind: 'line' },
+              { label: en ? '$L^*$ lightness of displayed color' : 'luminosidad $L^*$ del color mostrado', color: 'var(--viz-5)', kind: 'line' },
+              { label: en ? '$L^*$ extremum absent from data (false edge)' : 'extremo de $L^*$ que el dato no tiene (borde falso)', color: 'var(--viz-5)', kind: 'dot' },
+              { label: en ? '$L^*$ extremum also present in data' : 'extremo de $L^*$ que sí está en el dato', color: 'var(--ink-3)', kind: 'dot' },
             ]}
           />
         </div>

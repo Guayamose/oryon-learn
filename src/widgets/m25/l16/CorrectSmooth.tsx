@@ -15,7 +15,8 @@ function diffuse(seed: number[], alpha: number) {
 }
 
 /** Propaga residuos conocidos y después predicciones en una cadena explícita de cuatro nodos. */
-export default function CorrectSmooth() {
+export default function CorrectSmooth({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [alpha, setAlpha] = useState(0.5);
   const [beta, setBeta] = useState(0.5);
   const [stage, setStage] = useState<Stage>('base');
@@ -26,26 +27,26 @@ export default function CorrectSmooth() {
   const smooth = diffuse(seed, beta);
   const current = stage === 'base' ? BASE : stage === 'corrected' ? corrected : smooth;
   const accuracy = [1, 2].filter(i => (current[i] >= 0.5 ? 1 : 0) === TRUTH[i]).length / 2;
-  return <Widget
-    hint="Cambia de paso y ajusta la propagación. Los nodos de los extremos son entrenamiento; los centrales son test ilustrativo."
+  return <Widget locale={locale}
+    hint={en?"Change the step and adjust propagation. End nodes are training; middle nodes are illustrative test.":"Cambia de paso y ajusta la propagación. Los nodos de los extremos son entrenamiento; los centrales son test ilustrativo."}
     onReset={() => { setAlpha(0.5); setBeta(0.5); setStage('base'); }}
     controls={<>
-      <Segmented label="Paso" value={stage} onChange={setStage} options={[
-        { value: 'base', label: 'Base' }, { value: 'corrected', label: 'Corrección' }, { value: 'smooth', label: 'Suavizado' },
+      <Segmented label={en?"Step":"Paso"} value={stage} onChange={setStage} options={[
+        { value: 'base', label: 'Base' }, { value: 'corrected', label: en ? 'Correction' : 'Corrección' }, { value: 'smooth', label: en ? 'Smoothing' : 'Suavizado' },
       ]} />
-      <Slider label="Propagación de residuos" value={alpha} min={0} max={0.9} step={0.05} onChange={setAlpha} />
-      <Slider label="Propagación de predicciones" value={beta} min={0} max={0.9} step={0.05} onChange={setBeta} />
+      <Slider label={en?"Residual propagation":"Propagación de residuos"} value={alpha} min={0} max={0.9} step={0.05} onChange={setAlpha} />
+      <Slider label={en?"Prediction propagation":"Propagación de predicciones"} value={beta} min={0} max={0.9} step={0.05} onChange={setBeta} />
     </>}
-    readouts={<Readout label="Exactitud en dos nodos de test ilustrativo" value={`${num(accuracy * 100, 0)} %`} />}
+    readouts={<Readout label={en?"Accuracy on two illustrative test nodes":"Exactitud en dos nodos de test ilustrativo"} value={`${num(accuracy * 100, 0)} %`} />}
   >
-    <svg viewBox="0 0 480 140" role="img" aria-label="Cadena de cuatro nodos con puntuaciones de la clase cero" style={{ width: '100%', height: 'auto' }}>
+    <svg viewBox="0 0 480 140" role="img" aria-label={en?"Four-node chain with class-zero scores":"Cadena de cuatro nodos con puntuaciones de la clase cero"} style={{ width: '100%', height: 'auto' }}>
       {[0, 1, 2].map(i => <line key={i} x1={60 + i * 120} y1="55" x2={180 + i * 120} y2="55" stroke="var(--line-strong)" strokeWidth="2" />)}
       {current.map((value, i) => <g key={i}>
         <circle cx={60 + i * 120} cy="55" r="18" fill={value >= 0.5 ? 'var(--viz-1)' : 'var(--viz-2)'} stroke="var(--viz-surface)" strokeWidth="2" />
         <text x={60 + i * 120} y="99" textAnchor="middle" fill="var(--ink)" fontSize={narrow ? 19 : 15}>{num(value, 2)}</text>
-        <text x={60 + i * 120} y="122" textAnchor="middle" fill="var(--ink-2)" fontSize={narrow ? 16 : 12}>{i === 0 || i === 3 ? (narrow ? 'train' : 'entrenamiento') : 'test'}</text>
+        <text x={60 + i * 120} y="122" textAnchor="middle" fill="var(--ink-2)" fontSize={narrow ? 16 : 12}>{i === 0 || i === 3 ? (narrow || en ? 'train' : 'entrenamiento') : 'test'}</text>
       </g>)}
     </svg>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Azul: clase 0; naranja: clase 1. Las cifras son puntuaciones de clase 0, no probabilidades calibradas después de corregir.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?"Blue: class 0; orange: class 1. Figures are class 0 scores, not calibrated probabilities after correction.":"Azul: clase 0; naranja: clase 1. Las cifras son puntuaciones de clase 0, no probabilidades calibradas después de corregir."}</p>
   </Widget>;
 }

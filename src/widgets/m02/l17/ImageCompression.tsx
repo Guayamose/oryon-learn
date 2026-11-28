@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Select, Button, Toggle, Readout, Callout, RichText, Legend, useThemeTokens } from '@/widgets/kit';
 import {
@@ -31,6 +32,17 @@ import {
   cuadros (rango 2), onda diagonal suave (rango 3), rayas diagonales duras (rango alto), ruido (espectro plano).
 */
 
+const ENGLISH_OPTIONS: { value: Pattern | 'user'; label: string }[] = [
+  { value: 'scene', label: 'Landscape' },
+  { value: 'hstripes', label: 'Horizontal stripes' },
+  { value: 'plaid', label: 'Checkerboard' },
+  { value: 'wave', label: 'Smooth diagonal wave' },
+  { value: 'diag', label: 'Diagonal stripes' },
+  { value: 'disk', label: 'Disk' },
+  { value: 'noise', label: 'Noise' },
+  { value: 'user', label: 'Your image' },
+];
+
 const OPTIONS: { value: Pattern | 'user'; label: string }[] = [
   { value: 'scene', label: 'Paisaje' },
   { value: 'hstripes', label: 'Rayas horizontales' },
@@ -46,12 +58,13 @@ const DEFAULT_K = 10;
 const ERR_SCALE = 0.25;
 
 /** Interactivo de m02-l17: compresión de una imagen en escala de grises con la SVD truncada. */
-export default function ImageCompression() {
+export default function ImageCompression({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: Locale }) {
+  const en = locale === 'en';
   const [choice, setChoice] = useState<Pattern | 'user'>('scene');
   const [userImg, setUserImg] = useState<Gray | null>(null);
   const [k, setK] = useState(DEFAULT_K);
@@ -105,7 +118,7 @@ function Inner() {
       setK(DEFAULT_K);
       setMsg(null);
     } catch {
-      setMsg('No se ha podido leer ese fichero como imagen.');
+      setMsg((en ? "Could not read that file as an image." : 'No se ha podido leer ese fichero como imagen.'));
     }
   };
 
@@ -131,36 +144,36 @@ function Inner() {
   );
 
   let note: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (kk >= nrank) note = { tone: 'good', text: `Con $k = ${kk} \\ge$ rango numérico (${nrank}) la reconstrucción es exacta hasta el redondeo: no queda nada por capturar.` };
-  else if (choice === 'noise') note = { tone: 'warn', text: 'El ruido no tiene estructura: tras $\\sigma_1$ (el brillo medio) el espectro cae despacio y sin escalones, y cada capa aporta una fracción parecida de la energía. No se comprime.' };
-  else if (ratio >= 1) note = { tone: 'warn', text: 'Con este $k$ guardar los factores ocupa más que la imagen: $k(m + n + 1) \\ge mn$.' };
-  else note = { tone: 'info', text: 'El error relativo es exactamente $\\sqrt{\\sum_{i>k}\\sigma_i^2 / \\sum_i \\sigma_i^2}$: la zona sombreada del espectro es lo que se pierde.' };
+  if (kk >= nrank) note = { tone: 'good', text: (en ? `With $k = ${kk} \\ge$ the numerical rank (${nrank}), the reconstruction is exact up to rounding.` : `Con $k = ${kk} \\ge$ rango numérico (${nrank}) la reconstrucción es exacta hasta el redondeo: no queda nada por capturar.`) };
+  else if (choice === 'noise') note = { tone: 'warn', text: (en ? "Noise has no structure. After $\\sigma_1$, which captures average brightness, the spectrum falls slowly without steps, and each layer adds a similar share of the energy. It is hard to compress." : 'El ruido no tiene estructura: tras $\\sigma_1$ (el brillo medio) el espectro cae despacio y sin escalones, y cada capa aporta una fracción parecida de la energía. No se comprime.') };
+  else if (ratio >= 1) note = { tone: 'warn', text: (en ? "At this $k$, storing the factors takes more space than storing the image because $k(m + n + 1) \\ge mn$." : 'Con este $k$ guardar los factores ocupa más que la imagen: $k(m + n + 1) \\ge mn$.') };
+  else note = { tone: 'info', text: (en ? "The relative error is exactly $\\sqrt{\\sum_{i>k}\\sigma_i^2 / \\sum_i \\sigma_i^2}$. The shaded portion of the spectrum is what you lose." : 'El error relativo es exactamente $\\sqrt{\\sum_{i>k}\\sigma_i^2 / \\sum_i \\sigma_i^2}$: la zona sombreada del espectro es lo que se pierde.') };
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Elige una imagen y mueve $k$. Prueba las texturas: su rango depende de cómo se alinean con los ejes."
+      hint={en ? "Select an image and vary $k$. Try the textures. Their ranks depend on how they align with the axes." : "Elige una imagen y mueve $k$. Prueba las texturas: su rango depende de cómo se alinean con los ejes."}
       onReset={reset}
       controls={
         <>
-          <Select label="Imagen" value={choice} options={OPTIONS} onChange={(v) => (v === 'user' && !userImg ? fileRef.current?.click() : (setChoice(v), setK(DEFAULT_K)))} />
-          <Slider label="Rango $k$ de la aproximación" value={kk} min={1} max={p} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Select label={en ? "Image" : "Imagen"} value={choice} options={en ? ENGLISH_OPTIONS : OPTIONS} onChange={(v) => (v === 'user' && !userImg ? fileRef.current?.click() : (setChoice(v), setK(DEFAULT_K)))} />
+          <Slider label={en ? "Approximation rank $k$" : "Rango $k$ de la aproximación"} value={kk} min={1} max={p} step={1} onChange={(v) => setK(Math.round(v))} format={(v) => String(Math.round(v))} />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button onClick={() => fileRef.current?.click()}>Subir una imagen</Button>
-            <Toggle label="Mostrar el error" checked={showErr} onChange={setShowErr} />
-            <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => onFile(e.target.files?.[0])} aria-label="Subir una imagen propia" />
+            <Button onClick={() => fileRef.current?.click()}>{en ? 'Upload an image' : 'Subir una imagen'}</Button>
+            <Toggle label={en ? "Show error" : "Mostrar el error"} checked={showErr} onChange={setShowErr} />
+            <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => onFile(e.target.files?.[0])} aria-label={en ? "Upload your own image" : "Subir una imagen propia"} />
           </div>
           {msg && <Callout tone="warn">{msg}</Callout>}
         </>
       }
       readouts={
         <>
-          <Readout label="tamaño $m \times n$ y rango numérico" value={`${m} × ${n}, rango ${nrank}`} />
-          <Readout label="números guardados $k(m + n + 1) / mn$" value={pct(ratio)} emphasis />
-          <Readout label="error relativo $\norm{\mat{A} - \mat{A}_k}_F / \norm{\mat{A}}_F$" value={pct(relF)} emphasis />
-          <Readout label="error espectral relativo $\sigma_{k+1} / \sigma_1$" value={pct(rel2)} />
-          <Readout label="energía capturada" value={pct(energy)} />
-          <Readout label="mayor error en un píxel" value={nf(maxAbs, 3)} />
+          <Readout label={en ? "size $m \\times n$ and numerical rank" : "tamaño $m \\times n$ y rango numérico"} value={`${m} × ${n}, rango ${nrank}`} />
+          <Readout label={en ? "stored numbers $k(m + n + 1) / mn$" : "números guardados $k(m + n + 1) / mn$"} value={pct(ratio)} emphasis />
+          <Readout label={en ? "relative error $\\norm{\\mat{A} - \\mat{A}_k}_F / \\norm{\\mat{A}}_F$" : "error relativo $\\norm{\\mat{A} - \\mat{A}_k}_F / \\norm{\\mat{A}}_F$"} value={pct(relF)} emphasis />
+          <Readout label={en ? "relative spectral error $\\sigma_{k+1} / \\sigma_1$" : "error espectral relativo $\\sigma_{k+1} / \\sigma_1$"} value={pct(rel2)} />
+          <Readout label={en ? "captured energy" : "energía capturada"} value={pct(energy)} />
+          <Readout label={en ? "largest error per pixel" : "mayor error en un píxel"} value={nf(maxAbs, 3)} />
           <Callout tone={note.tone}>
             <RichText text={note.text} />
           </Callout>
@@ -168,11 +181,11 @@ function Inner() {
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(${showErr ? 3 : 2}, minmax(0, 1fr))`, gap: 10, maxWidth: showErr ? 640 : 440, margin: '0 auto' }}>
-        {panel(cA, '$\\mat{A}$ original', 'Imagen original')}
-        {panel(cK, `$\\mat{A}_{${kk}}$: ${kk} capa${kk === 1 ? '' : 's'}`, `Aproximación de rango ${kk}`)}
-        {showErr && panel(cE, '$\\mat{A} - \\mat{A}_k$ (rojo +, azul −, escala fija ±0.25)', 'Error de la aproximación')}
+        {panel(cA, (en ? "Original $\\mat{A}$" : '$\\mat{A}$ original'), (en ? "Original image" : 'Imagen original'))}
+        {panel(cK, (en ? `$\\mat{A}_{${kk}}$: ${kk} layer${kk === 1 ? "" : "s"}` : `$\\mat{A}_{${kk}}$: ${kk} capa${kk === 1 ? '' : 's'}`), (en ? `Rank-${kk} approximation` : `Aproximación de rango ${kk}`))}
+        {showErr && panel(cE, (en ? "$\\mat{A} - \\mat{A}_k$ (red +, blue −, fixed scale ±0.25)" : '$\\mat{A} - \\mat{A}_k$ (rojo +, azul −, escala fija ±0.25)'), (en ? "Approximation error" : 'Error de la aproximación'))}
       </div>
-      <Spectrum s={d.s} k={kk} />
+      <Spectrum s={d.s} k={kk} locale={locale} />
     </Widget>
   );
 }
@@ -185,7 +198,8 @@ const sub = (n: number) =>
     .join('');
 
 /** Espectro en escala logarítmica con los valores descartados sombreados. */
-function Spectrum({ s, k }: { s: Float64Array; k: number }) {
+function Spectrum({ s, k, locale }: { s: Float64Array; k: number; locale: Locale }) {
+  const en = locale === 'en';
   const [ref, width] = useElementWidth<HTMLDivElement>(640);
   const p = s.length;
   const H = 190;
@@ -218,16 +232,16 @@ function Spectrum({ s, k }: { s: Float64Array; k: number }) {
     <div ref={ref} style={{ marginTop: 14, minWidth: 0 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
         <span style={{ fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>
-          <RichText text="Valores singulares $\sigma_i$ (escala logarítmica)" />
+          <RichText text={en ? "Singular values $\\sigma_i$ (log scale)" : "Valores singulares $\\sigma_i$ (escala logarítmica)"} />
         </span>
         <Legend
           items={[
-            { label: 'conservados', color: 'var(--viz-1)', kind: 'line' },
-            { label: 'descartados', color: 'var(--viz-8)', kind: 'area' },
+            { label: (en ? "retained" : 'conservados'), color: 'var(--viz-1)', kind: 'line' },
+            { label: (en ? "discarded" : 'descartados'), color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
       </div>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={`Espectro de valores singulares; se conservan los ${k} primeros`}>
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label={(en ? `Singular-value spectrum with the first ${k} retained` : `Espectro de valores singulares; se conservan los ${k} primeros`)}>
         {yTicks.map((e) => (
           <g key={e}>
             <line x1={ml} x2={W - mr} y1={r2(ys(10 ** e))} y2={r2(ys(10 ** e))} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -243,7 +257,7 @@ function Spectrum({ s, k }: { s: Float64Array; k: number }) {
         ))}
         <line x1={ml} x2={W - mr} y1={base} y2={base} stroke="var(--viz-axis)" strokeWidth={1} />
         <text x={(ml + W - mr) / 2} y={H - 2} textAnchor="middle" fontSize={11} fill="var(--ink-2)" fontFamily="var(--font-sans)">
-          índice i
+          {en ? 'index i' : 'índice i'}
         </text>
         {area && <path d={area} fill="var(--viz-8)" opacity={0.14} />}
         {k < p && <path d={dropPath} fill="none" stroke="var(--viz-8)" strokeWidth={1.5} opacity={0.8} />}

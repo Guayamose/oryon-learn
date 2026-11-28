@@ -80,7 +80,8 @@ function propagate(start: number): { dist: Float64Array[]; other: number[] } {
 const tOf = (s: number) => (s <= 10 ? s : Math.round(10 * Math.pow(T_MAX / 10, (s - 10) / 30)));
 const S_MAX = 40;
 
-export default function RandomWalkLeak() {
+export default function RandomWalkLeak({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [start, setStart] = useState(START0);
@@ -130,21 +131,21 @@ export default function RandomWalkLeak() {
 
   const msg =
     run.other[t] < 0.5 * piOther
-      ? `Tras ${t} pasos solo el ${pct(run.other[t], 1)} de la probabilidad ha cruzado a la otra luna; en el equilibrio sería el ${pct(piOther, 1)}. Desde la distribución estacionaria, un paso cruza con probabilidad ${pct(P_AB, 2)} (de la luna superior) o ${pct(P_BA, 2)} (de la inferior): eso es Ncut.`
-      : `Tras ${t} pasos el paseo ya se ha repartido entre las dos lunas (${pct(run.other[t], 1)} en la otra; equilibrio: ${pct(piOther, 1)}). Hace falta esperar mucho porque Ncut es pequeño.`;
+      ? (en ? `After ${t} steps only ${pct(run.other[t], 1)} of the probability has crossed to the other moon; at equilibrium it would be ${pct(piOther, 1)}. From the stationary distribution, one step crosses with probability ${pct(P_AB, 2)} (from the upper moon) or ${pct(P_BA, 2)} (from the lower): that is Ncut.` : `Tras ${t} pasos solo el ${pct(run.other[t], 1)} de la probabilidad ha cruzado a la otra luna; en el equilibrio sería el ${pct(piOther, 1)}. Desde la distribución estacionaria, un paso cruza con probabilidad ${pct(P_AB, 2)} (de la luna superior) o ${pct(P_BA, 2)} (de la inferior): eso es Ncut.`)
+      : (en ? `After ${t} steps the walk has spread across both moons (${pct(run.other[t], 1)} on the other; equilibrium: ${pct(piOther, 1)} ). A long wait is needed because Ncut is small.` : `Tras ${t} pasos el paseo ya se ha repartido entre las dos lunas (${pct(run.other[t], 1)} en la otra; equilibrio: ${pct(piOther, 1)}). Hace falta esperar mucho porque Ncut es pequeño.`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Pulsa un punto para soltar ahí al caminante y mueve $t$. Prueba a soltarlo lejos de la otra luna y compara la curva."
-      controls={<Slider label="Pasos $t$" value={s} min={0} max={S_MAX} step={1} onChange={setS} format={(v) => String(tOf(v))} color="var(--viz-5)" />}
+      hint={en ? "Click a point to release the walker there and adjust $t$. Try starting far from the other moon and compare the curve." : "Pulsa un punto para soltar ahí al caminante y mueve $t$. Prueba a soltarlo lejos de la otra luna y compara la curva."}
+      controls={<Slider label={en ? "Steps $t$" : "Pasos $t$"} value={s} min={0} max={S_MAX} step={1} onChange={setS} format={(v) => String(tOf(v))} color="var(--viz-5)" />}
       readouts={
         <>
-          <Readout label="Masa en la otra luna tras $t$ pasos" value={pct(run.other[t], 1)} color="var(--viz-5)" emphasis />
-          <Readout label="Masa en la otra luna en el equilibrio, $\pi(\text{otra})$" value={pct(piOther, 1)} />
-          <Readout label="$\Pr(\bar A \mid A)$ en un paso desde $\pi$" value={pct(P_AB, 2)} />
-          <Readout label="$\Pr(A \mid \bar A)$ en un paso desde $\pi$" value={pct(P_BA, 2)} />
-          <Readout label="$\mathrm{Ncut}(A, \bar A)$ de las dos lunas" value={num(CV.ncut, 4)} color="var(--viz-3)" />
+          <Readout label={en ? "Mass on the other moon after $t$ steps" : "Masa en la otra luna tras $t$ pasos"} value={pct(run.other[t], 1)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Mass on the other moon at equilibrium, $\\pi(\\text{other})$" : "Masa en la otra luna en el equilibrio, $\\pi(\\text{otra})$"} value={pct(piOther, 1)} />
+          <Readout label={en ? "$\\Pr(\\bar A \\mid A)$ in one step from $\\pi$" : "$\\Pr(\\bar A \\mid A)$ en un paso desde $\\pi$"} value={pct(P_AB, 2)} />
+          <Readout label={en ? "$\\Pr(A \\mid \\bar A)$ in one step from $\\pi$" : "$\\Pr(A \\mid \\bar A)$ en un paso desde $\\pi$"} value={pct(P_BA, 2)} />
+          <Readout label={en ? "$\\mathrm{Ncut}(A, \\bar A)$ of the two moons" : "$\\mathrm{Ncut}(A, \\bar A)$ de las dos lunas"} value={num(CV.ncut, 4)} color="var(--viz-3)" />
           <Callout tone="info">
             <RichText text={msg} />
           </Callout>
@@ -154,9 +155,9 @@ export default function RandomWalkLeak() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${W1}fr) minmax(0, ${W2}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución del caminante tras $t = ${t}$ pasos (tamaño y opacidad: probabilidad)`} />
+            <RichText text={(en ? `Walker distribution after $t = ${t}$ steps (size and opacity: probability)` : `Distribución del caminante tras $t = ${t}$ pasos (tamaño y opacidad: probabilidad)`)} />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label="Distribución del paseo aleatorio sobre las lunas" style={{ display: 'block', maxWidth: '100%', cursor: 'crosshair' }} onClick={pick}>
+          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label={en ? "Random-walk distribution over the moons" : "Distribución del paseo aleatorio sobre las lunas"} style={{ display: 'block', maxWidth: '100%', cursor: 'crosshair' }} onClick={pick}>
             <g aria-hidden="true">
               {G.edges.map(([i, j], e) => (
                 <line key={e} x1={sx(DS.pts[i][0])} y1={sy(DS.pts[i][1])} x2={sx(DS.pts[j][0])} y2={sy(DS.pts[j][1])} stroke="var(--ink-3)" strokeWidth={0.6} opacity={0.18} />
@@ -171,9 +172,9 @@ export default function RandomWalkLeak() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Masa en la otra luna frente a $t$ (escala logarítmica)" />
+            <RichText text={en ? "Mass on the other moon versus $t$ (logarithmic scale)" : "Masa en la otra luna frente a $t$ (escala logarítmica)"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H}`} width={W2} height={H} role="img" aria-label="Probabilidad de estar en la otra luna frente al número de pasos" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H}`} width={W2} height={H} role="img" aria-label={en ? "Probability of being on the other moon versus number of steps" : "Probabilidad de estar en la otra luna frente al número de pasos"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(0, 0.5, 5).map((tk, i) => (
                 <g key={i}>
@@ -195,7 +196,7 @@ export default function RandomWalkLeak() {
             </g>
             <line x1={mg.l} x2={W2 - mg.r} y1={cy(piOther)} y2={cy(piOther)} stroke="var(--ink-2)" strokeDasharray="5 4" strokeWidth={1.3} />
             <SvgText x={W2 - mg.r - 4} y={cy(piOther) - 6} anchor="end">
-              equilibrio
+              {en ? "equilibrium" : "equilibrio"}
             </SvgText>
             <path d={path} fill="none" stroke="var(--viz-5)" strokeWidth={2.4} />
             <circle cx={cx(lx(t))} cy={cy(run.other[t])} r={4.5} fill="var(--viz-5)" />
@@ -204,9 +205,9 @@ export default function RandomWalkLeak() {
       </div>
       <Legend
         items={[
-          { label: 'luna superior ($A$)', color: CLUSTER_COLORS[0], kind: 'dot' },
-          { label: 'luna inferior ($\\bar A$)', color: CLUSTER_COLORS[1], kind: 'dot' },
-          { label: 'punto de partida', color: 'var(--viz-5)', kind: 'dot' },
+          { label: (en ? 'upper moon ($A$)' : 'luna superior ($A$)'), color: CLUSTER_COLORS[0], kind: 'dot' },
+          { label: (en ? 'lower moon ($\\bar A$)' : 'luna inferior ($\\bar A$)'), color: CLUSTER_COLORS[1], kind: 'dot' },
+          { label: (en ? 'starting point' : 'punto de partida'), color: 'var(--viz-5)', kind: 'dot' },
         ]}
       />
     </Widget>

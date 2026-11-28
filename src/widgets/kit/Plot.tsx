@@ -19,6 +19,7 @@ import { Tex } from '@/components/math/Tex';
 import type { Vec2, Mat2 } from './math';
 import { matVec2, clamp } from './math';
 import styles from './kit.module.css';
+import { useWidgetLocale } from './locale';
 
 /* ------------------------------------------------------------------ */
 /* Contexto del plano                                                  */
@@ -623,6 +624,7 @@ export interface DraggableProps {
 
 /** Punto que se arrastra con ratón, táctil o teclado (flechas; Mayús para pasos finos). */
 export function Draggable({ value, onChange, color = 'var(--viz-1)', r = 7, label, labelOffset = [12, -12], snap, constrain, name, onDragStart, onDragEnd }: DraggableProps) {
+  const locale = useWidgetLocale();
   const { sx, sy, invert, svg, width, height } = usePlot();
   const [dragging, setDragging] = useState(false);
   const apply = useCallback(
@@ -668,7 +670,7 @@ export function Draggable({ value, onChange, color = 'var(--viz-1)', r = 7, labe
       style={{ color }}
       tabIndex={0}
       role="slider"
-      aria-label={`${name ?? label ?? 'punto'}: (${value[0].toFixed(2)}, ${value[1].toFixed(2)})`}
+      aria-label={`${name ?? label ?? (locale === 'en' ? 'point' : 'punto')}: (${value[0].toFixed(2)}, ${value[1].toFixed(2)})`}
       aria-valuetext={`(${value[0].toFixed(2)}, ${value[1].toFixed(2)})`}
       data-dragging={dragging || undefined}
       onPointerDown={onDown}

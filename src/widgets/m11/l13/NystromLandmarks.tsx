@@ -99,7 +99,8 @@ function landmarks(X: P2[], m: number, mode: Mode, draw: number): P2[] {
   return sampleIdx(X.length, m, makeRng(100 + draw)).map((i) => X[i]);
 }
 
-export default function NystromLandmarks() {
+export default function NystromLandmarks({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const tokens = useThemeTokens();
@@ -297,9 +298,9 @@ export default function NystromLandmarks() {
   const MS = twoCol ? 200 : Math.min(W, 240);
 
   const msg = (() => {
-    if (lin.agree >= 0.995) return `Con ${m} puntos de referencia la frontera de Nyström coincide con la exacta en el ${pct(lin.agree, 1)} de los puntos de prueba.`;
-    if (mode === 'uniforme') return `Muestreo uniforme: los puntos de referencia siguen la densidad de los datos y dejan las puntas poco pobladas sin cubrir (fondo gris). Coincidencia con el exacto: ${pct(lin.agree, 1)}.`;
-    return `Coincidencia con el SVM exacto: ${pct(lin.agree, 1)}. Sube $m$ hasta que el fondo se aclare donde hay datos.`;
+    if (lin.agree >= 0.995) return (en ? `With ${m} landmarks the Nyström boundary agrees with the exact boundary on ${pct(lin.agree, 1)} of test points.` : `Con ${m} puntos de referencia la frontera de Nyström coincide con la exacta en el ${pct(lin.agree, 1)} de los puntos de prueba.`);
+    if (mode === 'uniforme') return (en ? `Uniform sampling: landmarks follow data density and leave sparsely populated tips uncovered (gray background). Agreement with exact: ${pct(lin.agree, 1)}.` : `Muestreo uniforme: los puntos de referencia siguen la densidad de los datos y dejan las puntas poco pobladas sin cubrir (fondo gris). Coincidencia con el exacto: ${pct(lin.agree, 1)}.`);
+    return (en ? `Agreement with exact SVM: ${pct(lin.agree, 1)}. Increase $m$ until the background lightens where data exist.` : `Coincidencia con el SVM exacto: ${pct(lin.agree, 1)}. Sube $m$ hasta que el fondo se aclare donde hay datos.`);
   })();
 
   return (
@@ -310,40 +311,40 @@ export default function NystromLandmarks() {
         setDraw(INIT.draw);
         setBg(INIT.bg);
       }}
-      hint="Mueve $m$ y cambia entre muestreo uniforme y k-means. Fíjate en el fondo: el gris es lo que los puntos de referencia no ven."
+      hint={en ? "Change $m$ and switch between uniform sampling and k-means. Watch the background: gray marks what landmarks do not see." : "Mueve $m$ y cambia entre muestreo uniforme y k-means. Fíjate en el fondo: el gris es lo que los puntos de referencia no ven."}
       controls={
         <>
-          <Slider label="Puntos de referencia $m$" value={m} min={2} max={60} step={1} onChange={setM} />
+          <Slider label={en ? "Landmarks $m$" : "Puntos de referencia $m$"} value={m} min={2} max={60} step={1} onChange={setM} />
           <Segmented
-            label="Cómo se eligen"
+            label={en ? "Selection method" : "Cómo se eligen"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'uniforme', label: 'Uniforme' },
+              { value: 'uniforme', label: en ? "Uniform" : "Uniforme" },
               { value: 'kmeans', label: 'k-means' },
             ]}
           />
           <Button onClick={() => setDraw(draw + 1)} disabled={mode !== 'uniforme'}>
-            Otro sorteo uniforme
+            {en ? 'Another uniform draw' : 'Otro sorteo uniforme'}
           </Button>
           <Segmented
-            label="Fondo"
+            label={en ? "Background" : "Fondo"}
             value={bg}
             onChange={setBg}
             options={[
-              { value: 'error', label: 'Residuo' },
-              { value: 'clases', label: 'Clases (Nyström)' },
+              { value: 'error', label: en ? "Residual" : "Residuo" },
+              { value: 'clases', label: en ? "Classes (Nyström)" : "Clases (Nyström)" },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Error relativo de traza $\tr(\mat{K} - \tilde{\mat{K}})/\tr \mat{K}$" value={pct(tErr, 1)} emphasis />
-          <Readout label="Error relativo de Frobenius" value={pct(lin.frob, 1)} />
-          <Readout label="Exactitud de prueba: exacto y Nyström" value={`${pct(base.accEx, 1)} y ${pct(lin.acc, 1)}`} />
-          <Readout label="Coincidencia con el SVM exacto" value={pct(lin.agree, 1)} color="var(--viz-5)" />
-          <Readout label="Vectores soporte del exacto; rango de $\mat{K}_{mm}$" value={`${base.ex.nSV}; ${ny.r}`} />
+          <Readout label={en ? "Relative trace error $\\tr(\\mat{K} - \\tilde{\\mat{K}})/\\tr \\mat{K}$" : "Error relativo de traza $\\tr(\\mat{K} - \\tilde{\\mat{K}})/\\tr \\mat{K}$"} value={pct(tErr, 1)} emphasis />
+          <Readout label={en ? "Relative Frobenius error" : "Error relativo de Frobenius"} value={pct(lin.frob, 1)} />
+          <Readout label={en ? "Test accuracy: exact and Nyström" : "Exactitud de prueba: exacto y Nyström"} value={`${pct(base.accEx, 1)} ${en ? 'and' : 'y'} ${pct(lin.acc, 1)}`} />
+          <Readout label={en ? "Agreement with exact SVM" : "Coincidencia con el SVM exacto"} value={pct(lin.agree, 1)} color="var(--viz-5)" />
+          <Readout label={en ? "Exact support vectors; rank of $\\mat{K}_{mm}$" : "Vectores soporte del exacto; rango de $\\mat{K}_{mm}$"} value={`${base.ex.nSV}; ${ny.r}`} />
           <Callout tone={lin.agree >= 0.995 ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -352,11 +353,11 @@ export default function NystromLandmarks() {
     >
       <div ref={ref} style={{ minWidth: 0, width: '100%' }}>
         <div style={panelTitle}>
-          <RichText text={bg === 'error' ? 'Fondo: residuo $k(\\vb{x}, \\vb{x}) - \\tilde K(\\vb{x}, \\vb{x})$, de 0 (color del fondo) a 1 (gris)' : 'Fondo: clase que predice el modelo de Nyström'} />
+          <RichText text={bg === 'error' ? (en ? 'Background: residual $k(\\vb{x}, \\vb{x}) - \\tilde K(\\vb{x}, \\vb{x})$, from 0 (background color) to 1 (gray)' : 'Fondo: residuo $k(\\vb{x}, \\vb{x}) - \\tilde K(\\vb{x}, \\vb{x})$, de 0 (color del fondo) a 1 (gris)') : (en ? 'Background: class predicted by the Nyström model' : 'Fondo: clase que predice el modelo de Nyström')} />
         </div>
         <div style={{ position: 'relative', width: '100%', height: H }}>
           <canvas ref={canvasRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, width: W, height: H, borderRadius: 6 }} />
-          <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img" aria-label="Datos, puntos de referencia y fronteras del SVM exacto y del de Nyström">
+          <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img" aria-label={en ? "Data, landmarks and exact and Nyström SVM boundaries" : "Datos, puntos de referencia y fronteras del SVM exacto y del de Nyström"}>
             {base.X.map((p, i) => (
               <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={2.4} fill={base.y[i] > 0 ? CLS.pos : CLS.neg} opacity={0.85} />
             ))}
@@ -372,23 +373,23 @@ export default function NystromLandmarks() {
         </div>
         <Legend
           items={[
-            { label: 'clase +1', color: CLS.pos, kind: 'dot' },
-            { label: 'clase −1', color: CLS.neg, kind: 'dot' },
-            { label: 'punto de referencia (rombo)', color: 'var(--ink)', kind: 'dot' },
-            { label: 'frontera del SVM exacto', color: 'var(--ink)', kind: 'dash' },
-            { label: 'frontera de Nyström + SVM lineal', color: 'var(--viz-5)', kind: 'line' },
+            { label: en ? "class +1" : "clase +1", color: CLS.pos, kind: 'dot' },
+            { label: en ? "class −1" : "clase −1", color: CLS.neg, kind: 'dot' },
+            { label: en ? "landmark (diamond)" : "punto de referencia (rombo)", color: 'var(--ink)', kind: 'dot' },
+            { label: en ? "exact SVM boundary" : "frontera del SVM exacto", color: 'var(--ink)', kind: 'dash' },
+            { label: en ? "Nyström + linear SVM boundary" : "frontera de Nyström + SVM lineal", color: 'var(--viz-5)', kind: 'line' },
           ]}
         />
         <div style={{ display: 'grid', gridTemplateColumns: twoCol ? `${MS}px minmax(0, 1fr)` : 'minmax(0, 1fr)', gap: '0.5rem 1.25rem', marginTop: '0.5rem', alignItems: 'start' }}>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text="$|\mat{K} - \tilde{\mat{K}}|$, datos ordenados por clase y por $x_1$ (0 a 0.5 o más)" />
+              <RichText text={en ? "$|\\mat{K} - \\tilde{\\mat{K}}|$, data ordered by class and $x_1$ (0 to 0.5 or more)" : "$|\\mat{K} - \\tilde{\\mat{K}}|$, datos ordenados por clase y por $x_1$ (0 a 0.5 o más)"} />
             </div>
-            <canvas ref={matRef} aria-label="Mapa de calor del error de la matriz de Gram aproximada" role="img" style={{ width: MS, height: MS, imageRendering: 'pixelated', borderRadius: 4, display: 'block' }} />
+            <canvas ref={matRef} aria-label={en ? "Heatmap of approximate Gram matrix error" : "Mapa de calor del error de la matriz de Gram aproximada"} role="img" style={{ width: MS, height: MS, imageRendering: 'pixelated', borderRadius: 4, display: 'block' }} />
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={panelTitle}>
-              <RichText text="Error relativo de traza frente a $m$ (escala logarítmica); uniforme: media de 3 sorteos" />
+              <RichText text={en ? "Relative trace error versus $m$ (log scale); uniform: mean of 3 draws" : "Error relativo de traza frente a $m$ (escala logarítmica); uniforme: media de 3 sorteos"} />
             </div>
             <LineChart
               height={narrow ? 170 : 200}
@@ -397,7 +398,7 @@ export default function NystromLandmarks() {
               x={{ label: 'm', domain: [2, 60] }}
               y={{ label: 'error', log: true, format: (v) => `${num(100 * v, v < 0.01 ? 1 : 0)} %` }}
               series={[
-                { name: 'uniforme', points: curves.uni, color: 'var(--viz-1)' },
+                { name: en ? 'uniform' : 'uniforme', points: curves.uni, color: 'var(--viz-1)' },
                 { name: 'k-means', points: curves.km, color: 'var(--viz-5)' },
               ]}
             />

@@ -1,8 +1,11 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Plot, FunctionGraph, Legend, Readout, rng, num } from '@/widgets/kit';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 
 /** Una medida de |x| produce dos modos; el EKF linealiza en la media previa. */
-export default function BimodalTracking() {
+export default function BimodalTracking({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [y, setY] = useState(2);
   const [side, setSide] = useState<'positive' | 'negative'>('positive');
   const priorMean = side === 'positive' ? 0.1 : -0.1;
@@ -22,11 +25,11 @@ export default function BimodalTracking() {
     return { density, ekf, mean, massPositive: xs.reduce((s, x, i) => s + (x > 0 ? weights[i] : 0), 0) };
   }, [y, priorMean]);
   return (
-    <Widget hint="Cambia la medida y el signo de la media previa. Compara los dos picos con la única gaussiana del EKF." onReset={() => { setY(2); setSide('positive'); }}
-      controls={<><Slider label="Medida de distancia al origen" min={0.5} max={3} step={0.1} value={y} onChange={setY} /><Segmented label="Signo de la media previa" value={side} onChange={setSide} options={[{ value: 'positive', label: 'Positivo' }, { value: 'negative', label: 'Negativo' }]} /></>}
-      readouts={<><Readout label="Media del EKF" value={num(calc.mean, 2)} /><Readout label="Masa positiva de partículas" value={num(calc.massPositive, 2)} /></>}>
-      <Legend items={[{ label: 'Partículas ponderadas, densidad suavizada', color: 'var(--viz-1)', kind: 'line' }, { label: 'EKF', color: 'var(--viz-5)', kind: 'line' }]} />
-      <Plot x={[-4.5, 4.5]} y={[0, 1.5]} equal={false} height={260} xLabel="Estado x" yLabel="Densidad" ariaLabel="Posterior de partículas y aproximación del EKF">
+    <Widget locale={localeOverride} hint={en?'Change the measurement and prior mean sign. Compare both peaks with the single EKF Gaussian.':'Cambia la medida y el signo de la media previa. Compara los dos picos con la única gaussiana del EKF.'} onReset={() => { setY(2); setSide('positive'); }}
+      controls={<><Slider label={en?'Distance measurement from origin':'Medida de distancia al origen'} min={0.5} max={3} step={0.1} value={y} onChange={setY} /><Segmented label={en?'Sign of prior mean':'Signo de la media previa'} value={side} onChange={setSide} options={[{ value: 'positive', label: en?'Positive':'Positivo' }, { value: 'negative', label: en?'Negative':'Negativo' }]} /></>}
+      readouts={<><Readout label={en?'EKF mean':'Media del EKF'} value={num(calc.mean, 2)} /><Readout label={en?'Positive particle mass':'Masa positiva de partículas'} value={num(calc.massPositive, 2)} /></>}>
+      <Legend items={[{ label: en?'Weighted particles, smoothed density':'Partículas ponderadas, densidad suavizada', color: 'var(--viz-1)', kind: 'line' }, { label: 'EKF', color: 'var(--viz-5)', kind: 'line' }]} />
+      <Plot x={[-4.5, 4.5]} y={[0, 1.5]} equal={false} height={260} xLabel={en?'State x':'Estado x'} yLabel={en?'Density':'Densidad'} ariaLabel={en?'Particle posterior and EKF approximation':'Posterior de partículas y aproximación del EKF'}>
         <FunctionGraph f={calc.density} color="var(--viz-1)" samples={150} />
         <FunctionGraph f={calc.ekf} color="var(--viz-5)" samples={150} />
       </Plot>

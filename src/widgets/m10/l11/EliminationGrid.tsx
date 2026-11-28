@@ -54,7 +54,9 @@ function resolve(C: Lit[], D: Lit[], v: string): { lits: Lit[]; taut: boolean } 
   return { lits: set.sort((p, q) => order(p) - order(q)), taut };
 }
 
-export default function EliminationGrid() {
+export default function EliminationGrid({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Con una puerta":"With a gate","Sin estructura":"No structure","Las tres primeras cláusulas son la definición de Tseitin de x ↔ (a ∧ b).":"The first three clauses are the Tseitin definition of x ↔ (a ∧ b).","Las mismas seis variables, sin ninguna definición escondida.":"The same six variables, with no hidden definition."};
   const [fk, setFk] = useState<'gate' | 'plain'>('gate');
   const [v, setV] = useState('x');
   const narrow = useNarrow();
@@ -100,51 +102,51 @@ export default function EliminationGrid() {
   const clauseStr = (c: Lit[]) => `(${c.map(show).join(' ∨ ')})`;
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setFk('gate');
         setV('x');
       }}
-      hint="Elige la fórmula y la variable que quieres eliminar. Cada casilla es un resolvente."
+      hint={tr("Elige la fórmula y la variable que quieres eliminar. Cada casilla es un resolvente.", "Choose the formula and variable to eliminate. Each cell is a resolvent.")}
       controls={
         <>
           <Segmented<'gate' | 'plain'>
-            label="Fórmula"
+            label={tr("Fórmula", "Formula")}
             value={fk}
             onChange={setFk}
             options={[
-              { value: 'gate', label: FORMULAS.gate.label },
-              { value: 'plain', label: FORMULAS.plain.label },
+              { value: 'gate', label: tr(FORMULAS.gate.label, globalsEn[FORMULAS.gate.label] ?? FORMULAS.gate.label) },
+              { value: 'plain', label: tr(FORMULAS.plain.label, globalsEn[FORMULAS.plain.label] ?? FORMULAS.plain.label) },
             ]}
           />
-          <Segmented<string> label="Variable que se elimina" value={v} onChange={setV} options={VARS.map((u) => ({ value: u, label: u }))} />
+          <Segmented<string> label={tr("Variable que se elimina", "Variable to eliminate")} value={v} onChange={setV} options={VARS.map((u) => ({ value: u, label: u }))} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Cláusulas con ${v} y con ¬${v}`} value={`${P.length} + ${Nn.length} = ${before}`} />
-          <Readout label="Resolventes: todos · tautológicos · distintos útiles" value={`${P.length * Nn.length} · ${nTaut} · ${distinct}`} emphasis />
+          <Readout label={(locale === 'en' ? `Clauses with ${v} and with ¬${v}` : `Cláusulas con ${v} y con ¬${v}`)} value={`${P.length} + ${Nn.length} = ${before}`} />
+          <Readout label={tr("Resolventes: todos · tautológicos · distintos útiles", "Resolvents: all · tautological · distinct useful")} value={`${P.length * Nn.length} · ${nTaut} · ${distinct}`} emphasis />
           <Callout tone={ok ? 'good' : 'warn'}>
             {before === 0
-              ? `${v} no aparece en la fórmula.`
+              ? (locale === 'en' ? `${v} does not occur in the formula.` : `${v} no aparece en la fórmula.`)
               : P.length === 0 || Nn.length === 0
-                ? `${v} es pura: se eliminan sus ${before} cláusulas sin añadir ninguna.`
+                ? (locale === 'en' ? `${v} is pure: its ${before} clauses are removed without adding any.` : `${v} es pura: se eliminan sus ${before} cláusulas sin añadir ninguna.`)
                 : ok
-                  ? `Se elimina: ${before} cláusulas salen y entran ${distinct}. Para reconstruir el modelo se guardan las ${P.length} cláusulas con ${v}.`
-                  : `No se elimina: saldrían ${before} cláusulas y entrarían ${distinct}.`}
+                  ? (locale === 'en' ? `Eliminated: ${before} clauses leave and ${distinct} enter. To reconstruct the model, keep the ${P.length} clauses containing ${v}.` : `Se elimina: ${before} cláusulas salen y entran ${distinct}. Para reconstruir el modelo se guardan las ${P.length} cláusulas con ${v}.`)
+                  : (locale === 'en' ? `Not eliminated: ${before} clauses would leave and ${distinct} would enter.` : `No se elimina: saldrían ${before} cláusulas y entrarían ${distinct}.`)}
           </Callout>
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <p style={{ font: '12.5px var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 8px' }}>
-          {F.note} Fórmula: {F.clauses.map(clauseStr).join(' ∧ ')}
+          {tr(F.note, globalsEn[F.note] ?? F.note)} {tr(" Fórmula: ", " Formula: ")}{F.clauses.map(clauseStr).join(' ∧ ')}
         </p>
         {P.length > 0 && Nn.length > 0 ? (
           <div style={{ display: 'grid', gridTemplateColumns: `minmax(0, 0.9fr) repeat(${Nn.length}, minmax(0, 1fr))`, gap: narrow ? 3 : 5, alignItems: 'stretch' }}>
             <div style={{ ...head, color: 'var(--ink-3)' }}>
-              con {v} ↓ · con ¬{v} →
+              {tr(" con ", " with ")}{v} {tr(" ↓ · con ¬", " ↓ · with ¬")}{v} →
             </div>
             {Nn.map((D, j) => (
               <div key={`h${j}`} style={{ ...head, textAlign: 'center', color: VIZ(8) }}>
@@ -163,13 +165,13 @@ export default function EliminationGrid() {
             ))}
           </div>
         ) : (
-          <p style={{ font: '13px var(--font-sans)', color: 'var(--ink-2)' }}>Sin resolventes que calcular.</p>
+          <p style={{ font: '13px var(--font-sans)', color: 'var(--ink-2)' }}>{tr("Sin resolventes que calcular.", "No resolvents to calculate.")}</p>
         )}
         <div style={{ marginTop: 10 }}>
           <Legend
             items={[
-              { label: 'resolvente que hay que añadir', color: VIZ(1), kind: 'area' },
-              { label: 'tautológico: no se añade', color: 'var(--ink-3)', kind: 'area' },
+              { label: tr("resolvente que hay que añadir", "resolvent to add"), color: VIZ(1), kind: 'area' },
+              { label: tr("tautológico: no se añade", "tautological: not added"), color: 'var(--ink-3)', kind: 'area' },
             ]}
           />
         </div>

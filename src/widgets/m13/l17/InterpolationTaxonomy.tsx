@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Plot, Curve, LineChart, num, useNarrow, usePlot, r2 } from '@/widgets/kit';
 import { data1D, fStar, nn1, laplaceInterp, nwSingular, gaussCoefs, gaussEval } from './lib';
@@ -25,12 +26,12 @@ const L_GAU = 0.05;
 const A_NW = 0.45;
 const COND_MAX = 1e13;
 
-const META: Record<Method, { name: string; color: string }> = {
+const methodMetadata = (en: boolean): Record<Method, { name: string; color: string }> => ({
   nn: { name: '1-NN', color: 'var(--viz-2)' },
-  nw: { name: 'Nadaraya-Watson singular', color: 'var(--viz-3)' },
-  lap: { name: 'Laplace sin regularizar', color: 'var(--viz-1)' },
-  gau: { name: 'gaussiano sin regularizar', color: 'var(--viz-8)' },
-};
+  nw: { name: (en ? "Singular Nadaraya–Watson" : 'Nadaraya-Watson singular'), color: 'var(--viz-3)' },
+  lap: { name: (en ? "Unregularized Laplace" : 'Laplace sin regularizar'), color: 'var(--viz-1)' },
+  gau: { name: (en ? "Unregularized Gaussian" : 'gaussiano sin regularizar'), color: 'var(--viz-8)' },
+});
 
 type Pred = ((t: number) => number) | null;
 
@@ -65,7 +66,8 @@ function Dots({ x, y }: { x: Float64Array; y: Float64Array }) {
   );
 }
 
-export default function InterpolationTaxonomy() {
+export default function InterpolationTaxonomy({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [method, setMethod] = useState<Method>('nn');
   const [ni, setNi] = useState(6);
@@ -120,51 +122,52 @@ export default function InterpolationTaxonomy() {
   const lastGau = curves.gau.length ? curves.gau[curves.gau.length - 1] : null;
 
   // los valores por encima de 10^6 (el gaussiano) se dibujan en el borde superior del eje
-  const series = (['nn', 'nw', 'lap', 'gau'] as Method[]).map((m) => ({ name: META[m].name, points: curves[m].map(([a, b]) => [a, Math.min(b, 1e6)] as [number, number]), color: META[m].color }));
+  const meta = methodMetadata(en);
+  const series = (['nn', 'nw', 'lap', 'gau'] as Method[]).map((m) => ({ name: meta[m].name, points: curves[m].map(([a, b]) => [a, Math.min(b, 1e6)] as [number, number]), color: meta[m].color }));
   series.push({ name: 'σ²', points: [[8, s2], [1024, s2]], color: 'var(--ink-2)', dashed: true } as (typeof series)[number]);
   series.push({ name: '2σ²/3', points: [[8, (2 * s2) / 3], [1024, (2 * s2) / 3]], color: 'var(--ink-3)', dashed: true } as (typeof series)[number]);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
       onReset={() => {
         setMethod('nn');
         setNi(6);
         setSigma(0.5);
       }}
-      hint="Elige un método y recorre $n$: arriba ves cómo interpola los datos; abajo, si su riesgo en exceso baja a cero, se estanca o se dispara."
+      hint={en ? "Select a method and vary $n$. Compare the fit above with excess risk below." : "Elige un método y recorre $n$: arriba ves cómo interpola los datos; abajo, si su riesgo en exceso baja a cero, se estanca o se dispara."}
       controls={
         <>
           <Segmented
             value={method}
-            options={(['nn', 'nw', 'lap', 'gau'] as Method[]).map((m) => ({ value: m, label: META[m].name }))}
+            options={(['nn', 'nw', 'lap', 'gau'] as Method[]).map((m) => ({ value: m, label: meta[m].name }))}
             onChange={(v) => setMethod(v as Method)}
           />
-          <Slider label="Muestras $n$" value={ni} min={0} max={N_GRID.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(N_GRID[Math.round(v)])} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0.1} max={1} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Sample count $n$" : "Muestras $n$"} value={ni} min={0} max={N_GRID.length - 1} step={1} onChange={(v) => setNi(Math.round(v))} format={(v) => String(N_GRID[Math.round(v)])} />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0.1} max={1} step={0.05} onChange={setSigma} format={(v) => num(v, 2)} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Riesgo en exceso (${method === 'gau' ? 'mediana' : 'media'}), ${META[method].name}, n = ${n}`} value={cur ? num(cur[1], 4) : 'no calculable'} color={META[method].color} emphasis />
-          <Readout label="El mismo, dividido por σ²" value={cur ? num(cur[1] / s2, 3) : 'no calculable'} />
-          {lastGau && <Readout label="Gaussiano: mayor n calculable en doble precisión" value={String(lastGau[0])} color={META.gau.color} />}
+          <Readout label={(en ? `Excess risk (${method === 'gau' ? 'median' : 'mean'}), ${meta[method].name}, n = ${n}` : `Riesgo en exceso (${method === 'gau' ? 'mediana' : 'media'}), ${meta[method].name}, n = ${n}`)} value={cur ? num(cur[1], 4) : (en ? "unavailable" : 'no calculable')} color={meta[method].color} emphasis />
+          <Readout label={en ? "Excess risk divided by σ²" : "El mismo, dividido por σ²"} value={cur ? num(cur[1] / s2, 3) : (en ? "unavailable" : 'no calculable')} />
+          {lastGau && <Readout label={en ? "Gaussian: largest n computable in double precision" : "Gaussiano: mayor n calculable en doble precisión"} value={String(lastGau[0])} color={meta.gau.color} />}
           <Callout tone="info">
-            <RichText text="Las líneas discontinuas marcan $\sigma^2$ y $2\sigma^2/3$. Un método benigno baja hacia 0; uno templado se queda en una meseta proporcional a $\sigma^2$; uno catastrófico crece sin límite." />
+            <RichText text={en ? "Dashed lines mark $\\sigma^2$ and $2\\sigma^2/3$. Benign risk approaches zero, tempered risk plateaus in proportion to $\\sigma^2$, and catastrophic risk grows without bound." : "Las líneas discontinuas marcan $\\sigma^2$ y $2\\sigma^2/3$. Un método benigno baja hacia 0; uno templado se queda en una meseta proporcional a $\\sigma^2$; uno catastrófico crece sin límite."} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, 1]} y={[-2.8, 2.8]} equal={false} height={narrow ? 240 : 300} xLabel="x" margin={{ left: 30, bottom: 26 }} ariaLabel="Datos y función ajustada">
+          <Plot x={[0, 1]} y={[-2.8, 2.8]} equal={false} height={narrow ? 240 : 300} xLabel="x" margin={{ left: 30, bottom: 26 }} ariaLabel={en ? "Data and fitted function" : "Datos y función ajustada"}>
             <Dots x={sample.x} y={sample.y} />
             <Curve points={truth} color="var(--ink-2)" dashed width={1.6} />
-            {pred && <Curve points={fitPts} color={META[method].color} width={1.8} />}
+            {pred && <Curve points={fitPts} color={meta[method].color} width={1.8} />}
           </Plot>
           {!pred && (
             <div style={{ fontSize: '0.85rem', color: 'var(--ink-2)' }}>
-              Con este n, la matriz de Gram gaussiana ya no es definida positiva en doble precisión: el interpolante no se puede calcular.
+              {en ? "At this n, the Gaussian Gram matrix loses positive definiteness in double precision, so the interpolant cannot be computed." : "Con este n, la matriz de Gram gaussiana ya no es definida positiva en doble precisión: el interpolante no se puede calcular."}
             </div>
           )}
         </div>
@@ -174,7 +177,7 @@ export default function InterpolationTaxonomy() {
             series={series}
             marker={n}
             x={{ label: 'n (log)', log: true, domain: [8, 1024] }}
-            y={{ label: 'riesgo en exceso (log)', log: true, domain: [0.003, 1e6] }}
+            y={{ label: (en ? "excess risk (log)" : 'riesgo en exceso (log)'), log: true, domain: [0.003, 1e6] }}
           />
         </div>
       </div>

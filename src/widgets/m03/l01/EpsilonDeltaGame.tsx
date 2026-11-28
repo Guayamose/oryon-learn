@@ -203,7 +203,9 @@ function ThomaeDots({ box }: { box: { x0: number; x1: number; lo: number; hi: nu
   return <g>{out}</g>;
 }
 
-export default function EpsilonDeltaGame() {
+export default function EpsilonDeltaGame({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const labelsEn: Record<Key, string> = { sq: 'x² at a = 1', jump: 'Jump at a = 0', xsin: 'x·sin(1/x) at a = 0', sin1x: 'sin(1/x) at a = 0', thomae: 'Thomae at a = 1/2' };
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('sq');
   const S = SPECS[key];
@@ -264,16 +266,16 @@ export default function EpsilonDeltaGame() {
     if (win)
       return {
         tone: 'good' as const,
-        text: `Ganas la ronda: en $0 < |x - ${S.aTex}| < \\delta$ el mayor desvío es $${sciTexShort(dev)} < \\varepsilon$.`,
+        text: en ? `You win this round: for $0 < |x - ${S.aTex}| < \\delta$ the largest deviation is $${sciTexShort(dev)} < \\varepsilon$.` : `Ganas la ronda: en $0 < |x - ${S.aTex}| < \\delta$ el mayor desvío es $${sciTexShort(dev)} < \\varepsilon$.`,
       };
     if (deltaStar === 0)
       return {
         tone: 'warn' as const,
-        text: `Con $L = ${num(L, 2)}$ y este $\\varepsilon$ **ningún** $\\delta$ funciona: se cumple la negación de la definición (debajo). Testigo para tu $\\delta$: $x = ${sciTexShort(wx)}$${irr ? ' (irracional)' : ''}, con $|f(x) - L| = ${sciTexShort(dev)}$.`,
+        text: en ? `With $L = ${num(L, 2)}$ and this $\\varepsilon$, **no** $\\delta$ works: the negation of the definition holds (below). Witness for your $\\delta$: $x = ${sciTexShort(wx)}$${irr ? ' (irrational)' : ''}, with $|f(x) - L| = ${sciTexShort(dev)}$.` : `Con $L = ${num(L, 2)}$ y este $\\varepsilon$ **ningún** $\\delta$ funciona: se cumple la negación de la definición (debajo). Testigo para tu $\\delta$: $x = ${sciTexShort(wx)}$${irr ? ' (irracional)' : ''}, con $|f(x) - L| = ${sciTexShort(dev)}$.`,
       };
     return {
       tone: 'warn' as const,
-      text: `Pierdes: $x = ${sciTexShort(wx)}$ está en la franja vertical y $|f(x) - L| = ${sciTexShort(dev)} \\ge \\varepsilon$. Hay $\\delta$ que funcionan: cualquiera por debajo de $${sciTexShort(deltaStar)}$.`,
+      text: en ? `You lose: $x = ${sciTexShort(wx)}$ lies in the vertical band and $|f(x) - L| = ${sciTexShort(dev)} \\ge \\varepsilon$. Some $\\delta$ work: any below $${sciTexShort(deltaStar)}$.` : `Pierdes: $x = ${sciTexShort(wx)}$ está en la franja vertical y $|f(x) - L| = ${sciTexShort(dev)} \\ge \\varepsilon$. Hay $\\delta$ que funcionan: cualquiera por debajo de $${sciTexShort(deltaStar)}$.`,
     };
   })();
 
@@ -281,48 +283,49 @@ export default function EpsilonDeltaGame() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => reset()}
-      hint="El adversario fija $\varepsilon$. Tú eliges $\delta$: toda la gráfica de la franja vertical (salvo en $x = a$) debe quedar dentro de la caja. Si ganas, pasa a la ronda siguiente."
+      hint={en ? 'The adversary chooses $\\varepsilon$. You choose $\\delta$: the entire graph in the vertical band (except at $x = a$) must fit inside the box. Win to advance to the next round.' : 'El adversario fija $\\varepsilon$. Tú eliges $\\delta$: toda la gráfica de la franja vertical (salvo en $x = a$) debe quedar dentro de la caja. Si ganas, pasa a la ronda siguiente.'}
       controls={
         <>
           <Select
-            label="Función"
+            label={en ? 'Function' : 'Función'}
             value={key}
-            options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: SPECS[k].label }))}
+            options={(Object.keys(SPECS) as Key[]).map((k) => ({ value: k, label: en ? labelsEn[k] : SPECS[k].label }))}
             onChange={(k) => {
               setKey(k);
               reset(k);
             }}
           />
-          <Slider label="$\varepsilon$ (lo elige el adversario)" value={logEps} min={-3} max={0} step={0.01} onChange={setLogEps} format={(v) => sci(10 ** v, 2)} color={ROLE.e1} />
-          <Slider label="$\delta$ (lo eliges tú)" value={logDelta} min={-5} max={0} step={0.01} onChange={setLogDelta} format={(v) => sci(10 ** v, 2)} color={ROLE.e2} />
-          <Slider label="Candidato a límite $L$" value={L} min={S.Lrange[0]} max={S.Lrange[1]} step={0.01} onChange={setL} format={(v) => num(v, 2)} />
+          <Slider label={en ? '$\\varepsilon$ (chosen by the adversary)' : '$\\varepsilon$ (lo elige el adversario)'} value={logEps} min={-3} max={0} step={0.01} onChange={setLogEps} format={(v) => sci(10 ** v, 2)} color={ROLE.e1} />
+          <Slider label={en ? '$\\delta$ (chosen by you)' : '$\\delta$ (lo eliges tú)'} value={logDelta} min={-5} max={0} step={0.01} onChange={setLogDelta} format={(v) => sci(10 ** v, 2)} color={ROLE.e2} />
+          <Slider label={en ? 'Candidate limit $L$' : 'Candidato a límite $L$'} value={L} min={S.Lrange[0]} max={S.Lrange[1]} step={0.01} onChange={setL} format={(v) => num(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={nextRound} disabled={!win}>
-              Siguiente ronda
+              {en ? 'Next round' : 'Siguiente ronda'}
             </Button>
             <Button onClick={() => deltaStar > 0 && setLogDelta(Math.log10(deltaStar * 0.97))} disabled={deltaStar === 0}>
-              Usar el δ máximo
+              {en ? 'Use maximum δ' : 'Usar el δ máximo'}
             </Button>
           </div>
           <Segmented
-            label="Encuadre"
+            label={en ? 'View' : 'Encuadre'}
             value={frame}
             onChange={setFrame}
             options={[
-              { value: 'box', label: 'Seguir la caja' },
-              { value: 'full', label: 'Vista fija' },
+              { value: 'box', label: en ? 'Follow box' : 'Seguir la caja' },
+              { value: 'full', label: en ? 'Fixed view' : 'Vista fija' },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="$\sup |f(x) - L|$ en la franja" value={sci(dev, 3)} emphasis={!win} />
-          <Readout label="$\delta$ máximo para este $\varepsilon$" value={deltaStar === 0 ? 'no existe' : deltaStar >= 1 ? '≥ 1' : sci(deltaStar, 3)} />
+          <Readout label={en ? '$\\sup |f(x) - L|$ in the band' : '$\\sup |f(x) - L|$ en la franja'} value={sci(dev, 3)} emphasis={!win} />
+          <Readout label={en ? 'Maximum $\\delta$ for this $\\varepsilon$' : '$\\delta$ máximo para este $\\varepsilon$'} value={deltaStar === 0 ? (en ? 'none' : 'no existe') : deltaStar >= 1 ? '≥ 1' : sci(deltaStar, 3)} />
           {deltaStar > 0 && deltaStar < 1 && <Readout label="$\delta_{\max} / \varepsilon$" value={num(deltaStar / eps, 3)} />}
-          <Readout label="Rondas ganadas" value={rounds.length ? String(rounds.length) : 'ninguna'} />
-          {rounds.length > 0 && <Readout label="$\varepsilon$ más exigente superado" value={sci(Math.min(...rounds.map((r) => r.eps)), 2)} />}
+          <Readout label={en ? 'Rounds won' : 'Rondas ganadas'} value={rounds.length ? String(rounds.length) : (en ? 'none' : 'ninguna')} />
+          {rounds.length > 0 && <Readout label={en ? 'Smallest $\\varepsilon$ beaten' : '$\\varepsilon$ más exigente superado'} value={sci(Math.min(...rounds.map((r) => r.eps)), 2)} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -332,7 +335,7 @@ export default function EpsilonDeltaGame() {
       <div style={{ padding: '0 0.25rem 0.35rem', overflowX: 'auto', overflowY: 'hidden' }}>
         <LiveTex tex={`f(x) = ${S.tex}`} />
       </div>
-      <Plot x={view.x} y={view.y} equal={false} height={h} grid margin={{ left: view.x[0] >= 0 || view.x[1] <= 0 ? 32 : 8 }} ariaLabel="Gráfica de f con la franja ε alrededor de L y la franja δ alrededor de a">
+      <Plot x={view.x} y={view.y} equal={false} height={h} grid margin={{ left: view.x[0] >= 0 || view.x[1] <= 0 ? 32 : 8 }} ariaLabel={en ? 'Graph of f with the ε band around L and δ band around a' : 'Gráfica de f con la franja ε alrededor de L y la franja δ alrededor de a'}>
         {/* franjas */}
         <Rect x0={-big} x1={big} y0={box.lo} y1={box.hi} fill={ROLE.e1} fillOpacity={0.1} />
         <Rect x0={box.x0} x1={box.x1} y0={-big} y1={big} fill={ROLE.e2} fillOpacity={0.1} />
@@ -360,22 +363,22 @@ export default function EpsilonDeltaGame() {
         {!win && <PointMark at={[wx, irr ? 0 : fw]} color={ROLE.v} r={6} />}
         {!win && (
           <PlotText at={[wx, irr ? 0 : fw]} offset={[0, -16]} style={{ fill: ROLE.v }}>
-            testigo
+            {en ? 'witness' : 'testigo'}
           </PlotText>
         )}
       </Plot>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'franja $|y - L| < \\varepsilon$', color: ROLE.e1, kind: 'area' },
-            { label: 'franja $0 < |x - a| < \\delta$', color: ROLE.e2, kind: 'area' },
-            { label: 'puntos que se salen de la caja', color: ROLE.v, kind: 'line' },
+            { label: en ? 'band $|y - L| < \\varepsilon$' : 'franja $|y - L| < \\varepsilon$', color: ROLE.e1, kind: 'area' },
+            { label: en ? 'band $0 < |x - a| < \\delta$' : 'franja $0 < |x - a| < \\delta$', color: ROLE.e2, kind: 'area' },
+            { label: en ? 'points outside the box' : 'puntos que se salen de la caja', color: ROLE.v, kind: 'line' },
           ]}
         />
       </div>
       <div style={{ marginTop: '0.35rem', overflowX: 'auto', overflowY: 'hidden', textAlign: 'center' }}>
         <LiveTex tex={`${stmt}\\quad ${win ? '\\checkmark' : '\\times'}`} />
-        {deltaStar === 0 && <LiveTex tex={neg} caption={`La negación de la definición, que aquí se cumple con $\\varepsilon = ${sciTexShort(eps)}$.`} />}
+        {deltaStar === 0 && <LiveTex tex={neg} caption={en ? `The negation of the definition, which holds here with $\\varepsilon = ${sciTexShort(eps)}$.` : `La negación de la definición, que aquí se cumple con $\\varepsilon = ${sciTexShort(eps)}$.`} />}
       </div>
     </Widget>
   );

@@ -111,7 +111,8 @@ const LXR: [number, number] = [-1.45, 0.35];
 const LYR: [number, number] = [-1.45, 0.55];
 const l10 = Math.log10;
 
-export default function UncertaintyPrinciple() {
+export default function UncertaintyPrinciple({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [shape, setShape] = useState<Shape>('gauss');
   const [s, setS] = useState(S_DEFAULT.gauss);
   const [xi0, setXi0] = useState(0.8);
@@ -135,10 +136,10 @@ export default function UncertaintyPrinciple() {
   const boundY = (lx: number) => l10(BOUND) - lx;
 
   const status = (() => {
-    if (shape === 'gauss') return { tone: 'good' as const, text: 'La gaussiana alcanza la cota: $\\Delta x\\,\\Delta\\xi = 1/(4\\pi)$ para cualquier $s$. Estrecharla en $x$ la ensancha en $\\xi$ en la misma proporción.' };
-    if (shape === 'rect') return { tone: 'warn' as const, text: '$\\hat f$ es un seno cardinal: $|\\hat f(\\xi)|^2 \\sim 1/\\xi^2$, así que $\\xi^2|\\hat f|^2$ no es integrable y $\\Delta\\xi = \\infty$. Los saltos cuestan infinita anchura de banda.' };
-    if (shape === 'packet') return { tone: 'info' as const, text: 'Un coseno real tiene dos picos en $\\pm\\xi_0$: la dispersión alrededor de $\\xi = 0$ crece con $\\xi_0$ y el producto se aleja de la cota. Con $\\xi_0 = 0$ vuelves a la gaussiana.' };
-    return { tone: 'info' as const, text: `Producto ${num(RATIO[shape]!, 3)} veces la cota, sea cual sea $s$: cambiar la escala desliza el punto por su recta, y solo la forma decide la distancia a la cota.` };
+    if (shape === 'gauss') return { tone: 'good' as const, text: (en ? 'The Gaussian attains the bound: $\\Delta x\\,\\Delta\\xi = 1/(4\\pi)$ for any $s$. Narrowing it in $x$ widens it in $\\xi$ by the same factor.' : 'La gaussiana alcanza la cota: $\\Delta x\\,\\Delta\\xi = 1/(4\\pi)$ para cualquier $s$. Estrecharla en $x$ la ensancha en $\\xi$ en la misma proporción.') };
+    if (shape === 'rect') return { tone: 'warn' as const, text: (en ? '$\\hat f$ is a sinc: $|\\hat f(\\xi)|^2 \\sim 1/\\xi^2$, so $\\xi^2|\\hat f|^2$ is not integrable and $\\Delta\\xi = \\infty$. Jumps cost infinite bandwidth.' : '$\\hat f$ es un seno cardinal: $|\\hat f(\\xi)|^2 \\sim 1/\\xi^2$, así que $\\xi^2|\\hat f|^2$ no es integrable y $\\Delta\\xi = \\infty$. Los saltos cuestan infinita anchura de banda.') };
+    if (shape === 'packet') return { tone: 'info' as const, text: (en ? 'A real cosine has two peaks at $\\pm\\xi_0$: spread around $\\xi = 0$ grows with $\\xi_0$ and the product moves away from the bound. With $\\xi_0 = 0$ you return to the Gaussian.' : 'Un coseno real tiene dos picos en $\\pm\\xi_0$: la dispersión alrededor de $\\xi = 0$ crece con $\\xi_0$ y el producto se aleja de la cota. Con $\\xi_0 = 0$ vuelves a la gaussiana.') };
+    return { tone: 'info' as const, text: en ? `Product ${num(RATIO[shape]!, 3)} times the bound for any $s$: changing scale moves the point along its line, and only shape determines the distance to the bound.` : `Producto ${num(RATIO[shape]!, 3)} veces la cota, sea cual sea $s$: cambiar la escala desliza el punto por su recta, y solo la forma decide la distancia a la cota.` };
   })();
 
   const reset = () => {
@@ -160,21 +161,22 @@ export default function UncertaintyPrinciple() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Cambia la anchura $s$ y la forma. Abajo, cada punto es una función: no puede entrar en la zona sombreada."
+      hint={en ? "Change width $s$ and shape. Below, each point represents a function: it cannot enter the shaded region." : "Cambia la anchura $s$ y la forma. Abajo, cada punto es una función: no puede entrar en la zona sombreada."}
       controls={
         <>
           <Select
-            label="Forma de $f$"
+            label={en ? "Shape of $f$" : "Forma de $f$"}
             value={shape}
-            options={SHAPES}
+            options={en ? SHAPES.map((v) => ({ ...v, label: ({ gauss: 'Gaussian', exp2: 'Two-sided exponential', tri: 'Triangle', rect: 'Rectangle', packet: 'Wave packet (Gaussian × cosine)' } as const)[v.value] })) : SHAPES}
             onChange={(k) => {
               setShape(k);
               setS(S_DEFAULT[k]);
             }}
           />
-          <Slider label="Anchura $s$" value={s} min={S_RANGE[shape][0]} max={S_RANGE[shape][1]} step={0.01} onChange={setS} format={(v) => num(v, 2)} color={C_X} />
-          {shape === 'packet' && <Slider label="Frecuencia $\xi_0$" value={xi0} min={0} max={1.5} step={0.01} onChange={setXi0} format={(v) => num(v, 2)} color={C_XI} />}
+          <Slider label={en ? "Width $s$" : "Anchura $s$"} value={s} min={S_RANGE[shape][0]} max={S_RANGE[shape][1]} step={0.01} onChange={setS} format={(v) => num(v, 2)} color={C_X} />
+          {shape === 'packet' && <Slider label={en ? "Frequency $\\xi_0$" : "Frecuencia $\\xi_0$"} value={xi0} min={0} max={1.5} step={0.01} onChange={setXi0} format={(v) => num(v, 2)} color={C_XI} />}
         </>
       }
       readouts={
@@ -182,8 +184,8 @@ export default function UncertaintyPrinciple() {
           <Readout label="$\Delta x$" value={num(dx, 3)} color={C_X} />
           <Readout label="$\Delta \xi$" value={inf ? '∞' : num(dxi, 3)} color={C_XI} />
           <Readout label="$\Delta x\,\Delta\xi$" value={inf ? '∞' : num(prod, 4)} emphasis />
-          <Readout label="Cota $1/(4\pi)$" value={num(BOUND, 4)} />
-          <Readout label="Producto / cota" value={inf ? '∞' : num(prod / BOUND, 3)} />
+          <Readout label={en ? "Bound $1/(4\\pi)$" : "Cota $1/(4\\pi)$"} value={num(BOUND, 4)} />
+          <Readout label={en ? "Product / bound" : "Producto / cota"} value={inf ? '∞' : num(prod / BOUND, 3)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -193,9 +195,9 @@ export default function UncertaintyPrinciple() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.6rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text="$f(x)$ y la banda $\pm\Delta x$" />
+            <RichText text={en ? "$f(x)$ and the band $\\pm\\Delta x$" : "$f(x)$ y la banda $\\pm\\Delta x$"} />
           </div>
-          <Plot x={[-4, 4]} y={[-1.32, 1.12]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 18 }} ariaLabel="La función f y su dispersión">
+          <Plot x={[-4, 4]} y={[-1.32, 1.12]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 18 }} ariaLabel={en ? "Function f and its spread" : "La función f y su dispersión"}>
             <Polygon points={[[-dx, -1.1], [dx, -1.1], [dx, 1.12], [-dx, 1.12]]} fill={C_X} fillOpacity={0.12} stroke="none" width={0} />
             {[-4, -2, 0, 2, 4].map((t) => (
               <PlotText key={t} at={[t, -1.2]} anchor={t === -4 ? 'start' : t === 4 ? 'end' : 'middle'} offset={[t === -4 ? 2 : t === 4 ? -2 : 0, 0]} style={tickStyle}>
@@ -212,9 +214,9 @@ export default function UncertaintyPrinciple() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text="$\hat f(\xi)$ (normalizada) y la banda $\pm\Delta\xi$" />
+            <RichText text={en ? "$\\hat f(\\xi)$ (normalized) and the band $\\pm\\Delta\\xi$" : "$\\hat f(\\xi)$ (normalizada) y la banda $\\pm\\Delta\\xi$"} />
           </div>
-          <Plot x={[-3, 3]} y={[-0.52, 1.12]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 18 }} ariaLabel="La transformada y su dispersión">
+          <Plot x={[-3, 3]} y={[-0.52, 1.12]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 6, right: 6, top: 4, bottom: 18 }} ariaLabel={en ? "The transform and its spread" : "La transformada y su dispersión"}>
             {!inf && <Polygon points={[[-dxi, -0.35], [dxi, -0.35], [dxi, 1.12], [-dxi, 1.12]]} fill={C_XI} fillOpacity={0.12} stroke="none" width={0} />}
             {[-3, -2, -1, 0, 1, 2, 3].map((t) => (
               <PlotText key={t} at={[t, -0.44]} anchor={t === -3 ? 'start' : t === 3 ? 'end' : 'middle'} offset={[t === -3 ? 2 : t === 3 ? -2 : 0, 0]} style={tickStyle}>
@@ -237,9 +239,9 @@ export default function UncertaintyPrinciple() {
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-          <RichText text="El plano $(\Delta x, \Delta\xi)$ en escala log-log: debajo de la cota no hay ninguna función" />
+          <RichText text={en ? "The $(\\Delta x, \\Delta\\xi)$ plane on log-log axes: no function lies below the bound" : "El plano $(\\Delta x, \\Delta\\xi)$ en escala log-log: debajo de la cota no hay ninguna función"} />
         </div>
-        <Plot x={[LXR[0] - 0.14, LXR[1]]} y={[LYR[0] - 0.17, LYR[1]]} equal={false} height={narrow ? 230 : 260} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel="Plano de dispersiones con la cota de Heisenberg">
+        <Plot x={[LXR[0] - 0.14, LXR[1]]} y={[LYR[0] - 0.17, LYR[1]]} equal={false} height={narrow ? 230 : 260} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel={en ? "Spread plane with the Heisenberg bound" : "Plano de dispersiones con la cota de Heisenberg"}>
           {[-1, 0].map((e) => (
             <g key={`x${e}`}>
               <Segment from={[e, LYR[0]]} to={[e, LYR[1]]} color="var(--viz-grid)" width={1} />
@@ -298,9 +300,9 @@ export default function UncertaintyPrinciple() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'cota $\\Delta x\\,\\Delta\\xi = 1/(4\\pi)$ (gaussianas)', color: 'var(--ink-2)', kind: 'line' },
-            { label: 'exponencial doble ($\\sqrt 2$ veces) y triángulo ($\\sqrt{1.2}$ veces)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'recorrido de la forma elegida al variar $s$', color: C_P, kind: 'line' },
+            { label: en ? 'bound $\\Delta x\\,\\Delta\\xi = 1/(4\\pi)$ (Gaussians)' : 'cota $\\Delta x\\,\\Delta\\xi = 1/(4\\pi)$ (gaussianas)', color: 'var(--ink-2)', kind: 'line' },
+            { label: en ? 'two-sided exponential ($\\sqrt 2$ times) and triangle ($\\sqrt{1.2}$ times)' : 'exponencial doble ($\\sqrt 2$ veces) y triángulo ($\\sqrt{1.2}$ veces)', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'path of chosen shape as $s$ varies' : 'recorrido de la forma elegida al variar $s$', color: C_P, kind: 'line' },
           ]}
         />
       </div>

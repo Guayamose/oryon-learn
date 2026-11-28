@@ -43,6 +43,23 @@ const COMMITS: Commit[] = [
   { id: 'm8', t: 13, lane: 0, parents: ['m7'], branch: 'main', date: '28 feb', msg: 'docs: README con instrucciones de reproducción', note: '28 feb. La figura 5 se hizo con un cambio sin commitear en modelo.py (prueba rápida de dropout). No es reproducible: hay que rehacerla desde un commit limpio.' },
 ];
 const C = Object.fromEntries(COMMITS.map((c) => [c.id, c])) as Record<string, Commit>;
+const COMMIT_EN: Record<string, { msg: string; note?: string }> = {
+  m0: { msg: 'start: atlas_lab package, configs and tests' },
+  m1: { msg: 'data: SHA-256 manifest of prices 2019–2024' },
+  m2: { msg: 'baseline: reference model and training loop', note: '07 Feb. Baseline with configs/base.yaml: 88.1 ± 0.2 (5 seeds). Reference for all subsequent hypotheses.' },
+  w1: { msg: 'hypothesis: linear warmup of 2000 steps', note: '10 Feb. Hypothesis: a long warmup prevents loss spikes in the first epoch and raises final accuracy. Expected: +0.5 points. First test with one seed: 89.2.' },
+  l1: { msg: 'hypothesis: label smoothing 0.1', note: '11 Feb. Hypothesis: label smoothing 0.1 improves calibration without accuracy cost. Result (5 seeds): ECE 2.1 to 1.4, accuracy −0.1 ± 0.3. Decision: discard; calibration is not the paper’s objective. Branch archived with tag archivo/label-smoothing.' },
+  w2: { msg: 'warmup: peak lr 3e-4 (configs/lr3e-4.yaml)' },
+  m3: { msg: 'merge hip/warmup-largo: +1.3 points with 5 seeds', note: '14 Feb. Result: 89.4 ± 0.2 versus 88.1 ± 0.2 (5 seeds each, same seeds). Decision: merge with --no-ff so the branch remains visible in history.' },
+  m4: { msg: 'eval: per-seed metrics in runs/<id>/metricas.json' },
+  m5: { msg: 'table 2: 5-seed sweep with base.yaml', note: '18 Feb. Table 2 generated with scripts/tabla2.py from a clean tree. Tag res/tabla2-v1.' },
+  x1: { msg: 'hypothesis: mixer block instead of MLP' },
+  x2: { msg: 'mixer: normalization before block', note: '21 Feb. Hypothesis: mixer block beats the MLP. Result: 86.2 without normalization (2 of 5 seeds diverge) and 87.9 ± 0.6 with it, below main. Decision: discard; retain as a negative result in the appendix (figure A1). Trained in a separate worktree while main continued.' },
+  m6: { msg: 'fig3: reports/make_fig3.py' }, m7: { msg: 'refactor: datos.py with cargar_datos tests' },
+  m8: { msg: 'docs: README with reproduction instructions', note: '28 Feb. Figure 5 was made with an uncommitted change in modelo.py (quick dropout test). It is not reproducible: remake it from a clean commit.' },
+};
+const artifactEn = (s: string) => s.replace('Figura', 'Figure').replace('Tabla', 'Table');
+const metricEn = (s: string) => s.replace('divergen', 'diverge');
 const T_MAX = 13;
 
 interface Tag {
@@ -99,7 +116,8 @@ const BRANCH_COLOR: Record<string, string> = { main: 'var(--viz-1)', 'hip/warmup
 const DATA_SHA = '9c2e41b';
 const hashOf = (id: string) => shortHash(COMMITS.findIndex((c) => c.id === id), 77);
 
-export default function ResearchBranchingHistory() {
+export default function ResearchBranchingHistory({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [art, setArt] = useState<ArtId>('fig3');
   const [selC, setSelC] = useState<string | null>(null);
   const [showAband, setShowAband] = useState(true);
@@ -140,10 +158,10 @@ export default function ResearchBranchingHistory() {
     for (const r of rs) {
       const c = C[r.commit];
       const tg = tagsOf(c.id).map((t) => t.name);
-      lines.push(`← \`runs/${r.dir}/\` (${r.seeds} ${r.seeds === 1 ? 'semilla' : 'semillas'}: ${r.metric})`);
-      lines.push(`    commit \`${hashOf(c.id)}${r.dirty ? '-dirty' : ''}\` en \`${c.branch}\`${tg.length ? `, etiqueta \`${tg.join('`, `')}\`` : ''}; config \`configs/${r.cfg}\``);
+      lines.push(`← \`runs/${r.dir}/\` (${r.seeds} ${english ? (r.seeds === 1 ? 'seed' : 'seeds') : (r.seeds === 1 ? 'semilla' : 'semillas')}: ${english ? metricEn(r.metric) : r.metric})`);
+      lines.push(`    commit \`${hashOf(c.id)}${r.dirty ? '-dirty' : ''}\` ${english ? 'on' : 'en'} \`${c.branch}\`${tg.length ? `, ${english ? 'tag' : 'etiqueta'} \`${tg.join('`, `')}\`` : ''}; config \`configs/${r.cfg}\``);
     }
-    lines.push(`    datos \`${DATA_SHA}\` (suma de data/MANIFEST.sha256${rs.length > 1 ? ', la misma en todas' : ''})`);
+    lines.push(`    ${english ? 'data' : 'datos'} \`${DATA_SHA}\` (${english ? 'hash from' : 'suma de'} data/MANIFEST.sha256${rs.length > 1 ? (english ? ', same for all' : ', la misma en todas') : ''})`);
     return { lines, dirty, aband: rs.some((r) => C[r.commit].abandoned) };
   })();
 
@@ -169,31 +187,31 @@ export default function ResearchBranchingHistory() {
         setShowRuns(true);
         setShowWt(false);
       }}
-      hint="Elige un artefacto del informe y sigue su procedencia hasta el commit. Pulsa un commit para leer su entrada del cuaderno."
+      hint={english ? 'Choose a report artifact and follow its provenance to the commit. Select a commit to read its lab notebook entry.' : 'Elige un artefacto del informe y sigue su procedencia hasta el commit. Pulsa un commit para leer su entrada del cuaderno.'}
       controls={
         <>
           <Select
-            label="Seguir la procedencia de"
+            label={english ? 'Trace provenance of' : 'Seguir la procedencia de'}
             value={art}
             options={[
-              { value: 'fig3', label: 'Figura 3' },
-              { value: 'tab2', label: 'Tabla 2' },
-              { value: 'fig5', label: 'Figura 5' },
-              { value: 'figA1', label: 'Figura A1 (resultados negativos)' },
-              { value: 'none', label: 'Ninguno' },
+              { value: 'fig3', label: english ? 'Figure 3' : 'Figura 3' },
+              { value: 'tab2', label: english ? 'Table 2' : 'Tabla 2' },
+              { value: 'fig5', label: english ? 'Figure 5' : 'Figura 5' },
+              { value: 'figA1', label: english ? 'Figure A1 (negative results)' : 'Figura A1 (resultados negativos)' },
+              { value: 'none', label: english ? 'None' : 'Ninguno' },
             ]}
             onChange={(v) => setArt(v)}
           />
-          <Toggle label="Ramas abandonadas (archivadas)" checked={showAband} onChange={setShowAband} color="var(--viz-7)" />
-          <Toggle label="Ejecuciones (una marca por semilla)" checked={showRuns} onChange={setShowRuns} />
-          <Toggle label="Worktrees del 19 al 21 de febrero" checked={showWt} onChange={setShowWt} color="var(--viz-6)" />
+          <Toggle label={english ? 'Abandoned branches (archived)' : 'Ramas abandonadas (archivadas)'} checked={showAband} onChange={setShowAband} color="var(--viz-7)" />
+          <Toggle label={english ? 'Runs (one mark per seed)' : 'Ejecuciones (una marca por semilla)'} checked={showRuns} onChange={setShowRuns} />
+          <Toggle label={english ? 'Worktrees from February 19–21' : 'Worktrees del 19 al 21 de febrero'} checked={showWt} onChange={setShowWt} color="var(--viz-6)" />
         </>
       }
       readouts={
         <>
           {chain && (
             <div style={{ minWidth: 0, flexBasis: '100%' }}>
-              <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.15rem' }}>{`Procedencia de ${artifact!.label}`}</div>
+              <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', marginBottom: '0.15rem' }}>{english ? `Provenance of ${artifactEn(artifact!.label)}` : `Procedencia de ${artifact!.label}`}</div>
               <div style={{ font: '400 0.78rem/1.5 var(--font-sans)', overflowWrap: 'anywhere' }}>
                 {chain.lines.map((l, i) => (
                   <div key={i} style={{ paddingLeft: l.startsWith('    ') ? '1.1rem' : 0 }}>
@@ -205,49 +223,49 @@ export default function ResearchBranchingHistory() {
           )}
           {chain?.dirty && (
             <Callout tone="warn">
-              <RichText text="La ejecución se lanzó con cambios sin commitear (`-dirty`): el commit no describe el código que corrió. La cadena se rompe aquí y la figura no se puede reconstruir." />
+              <RichText text={english ? 'The run used uncommitted changes (`-dirty`): the commit does not describe the code that ran. The chain breaks here and the figure cannot be reconstructed.' : 'La ejecución se lanzó con cambios sin commitear (`-dirty`): el commit no describe el código que corrió. La cadena se rompe aquí y la figura no se puede reconstruir.'} />
             </Callout>
           )}
           {chain && !chain.dirty && !chain.aband && (
             <Callout tone="good">
-              <RichText text="Cadena completa: con el commit, la configuración y la suma de los datos, `git worktree add` y el script reproducen el artefacto." />
+              <RichText text={english ? 'Complete chain: with the commit, configuration and data hash, `git worktree add` and the script reproduce the artifact.' : 'Cadena completa: con el commit, la configuración y la suma de los datos, `git worktree add` y el script reproducen el artefacto.'} />
             </Callout>
           )}
           {chain?.aband && (
             <Callout tone="info">
-              <RichText text="Las hipótesis descartadas siguen en la historia gracias a sus etiquetas `archivo/...`: el apéndice cita ejecuciones de ramas que nunca se fusionaron." />
+              <RichText text={english ? 'Discarded hypotheses remain in history thanks to their `archivo/...` tags: the appendix cites runs from branches never merged.' : 'Las hipótesis descartadas siguen en la historia gracias a sus etiquetas `archivo/...`: el apéndice cita ejecuciones de ramas que nunca se fusionaron.'} />
             </Callout>
           )}
           {commit && (
             <div style={{ minWidth: 0, flexBasis: '100%', padding: '0.45rem 0.6rem', borderRadius: 'var(--r-md)', background: 'var(--surface)', border: '1px solid var(--line)' }}>
               <div style={{ font: '600 0.8rem var(--font-mono)', overflowWrap: 'anywhere' }}>
-                <span style={{ color: BRANCH_COLOR[commit.branch] }}>{hashOf(commit.id)}</span> {commit.msg}
+                <span style={{ color: BRANCH_COLOR[commit.branch] }}>{hashOf(commit.id)}</span> {english ? COMMIT_EN[commit.id].msg : commit.msg}
               </div>
               <div style={{ font: '400 0.74rem var(--font-sans)', color: 'var(--ink-2)', marginTop: '0.15rem' }}>
-                {`${commit.date} · ${commit.branch}${commit.parents.length > 1 ? ' · commit de fusión' : ''}${tagsOf(commit.id).length ? ` · etiqueta ${tagsOf(commit.id).map((t) => t.name).join(', ')}` : ''}`}
+                {`${english ? commit.date.replace('feb', 'Feb') : commit.date} · ${commit.branch}${commit.parents.length > 1 ? (english ? ' · merge commit' : ' · commit de fusión') : ''}${tagsOf(commit.id).length ? ` · ${english ? 'tag' : 'etiqueta'} ${tagsOf(commit.id).map((t) => t.name).join(', ')}` : ''}`}
               </div>
               {runsOf(commit.id).map((r) => (
-                <div key={r.id} style={{ font: '400 0.76rem var(--font-mono)', marginTop: '0.2rem', overflowWrap: 'anywhere' }}>{`runs/${r.dir}/  ${r.metric}${r.dirty ? '  (árbol sucio)' : ''}`}</div>
+                <div key={r.id} style={{ font: '400 0.76rem var(--font-mono)', marginTop: '0.2rem', overflowWrap: 'anywhere' }}>{`runs/${r.dir}/  ${english ? metricEn(r.metric) : r.metric}${r.dirty ? (english ? '  (dirty tree)' : '  (árbol sucio)') : ''}`}</div>
               ))}
               {commit.note && (
                 <div style={{ font: '400 0.78rem/1.45 var(--font-serif)', marginTop: '0.35rem', paddingLeft: '0.55rem', borderLeft: '3px solid var(--line-strong)', color: 'var(--ink)' }}>
                   <span style={{ font: '600 0.72rem var(--font-sans)', color: 'var(--ink-2)' }}>docs/cuaderno.md · </span>
-                  {commit.note}
+                  {english ? COMMIT_EN[commit.id].note : commit.note}
                 </div>
               )}
             </div>
           )}
-          {!commit && <div style={{ flexBasis: '100%', font: '400 0.78rem/1.4 var(--font-sans)', color: 'var(--ink-2)' }}>Pulsa un commit del grafo para leer su mensaje, sus ejecuciones y su entrada del cuaderno.</div>}
+          {!commit && <div style={{ flexBasis: '100%', font: '400 0.78rem/1.4 var(--font-sans)', color: 'var(--ink-2)' }}>{english ? 'Select a commit in the graph to read its message, runs and notebook entry.' : 'Pulsa un commit del grafo para leer su mensaje, sus ejecuciones y su entrada del cuaderno.'}</div>}
           {showWt && (
             <Callout tone="info">
-              <RichText text="Del 19 al 21 de febrero hubo dos directorios de trabajo del mismo repositorio: `../atlas` en main (donde se seguía trabajando a partir de la tabla 2) y `../atlas-mixer` en `hip/mixer` (los entrenamientos largos del mixer), cada uno con su `.venv`. Un solo `.git`, dos versiones del código a la vez." />
+              <RichText text={english ? 'From February 19–21 two work directories shared the repository: `../atlas` on main (continuing from table 2) and `../atlas-mixer` on `hip/mixer` (long mixer training), each with its own `.venv`. One `.git`, two code versions at once.' : 'Del 19 al 21 de febrero hubo dos directorios de trabajo del mismo repositorio: `../atlas` en main (donde se seguía trabajando a partir de la tabla 2) y `../atlas-mixer` en `hip/mixer` (los entrenamientos largos del mixer), cada uno con su `.venv`. Un solo `.git`, dos versiones del código a la vez.'} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Grafo de commits con ramas por hipótesis, ejecuciones, etiquetas y artefactos" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={english ? 'Commit graph with hypothesis branches, runs, tags and artifacts' : 'Grafo de commits con ramas por hipótesis, ejecuciones, etiquetas y artefactos'} style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
           {/* nombres de las ramas */}
           {[
             { lane: 0, t: 0, name: 'main', col: BRANCH_COLOR.main, ab: false },
@@ -294,7 +312,7 @@ export default function ResearchBranchingHistory() {
                 const hi = hiRuns.has(r.id);
                 return (
                   <rect key={`${r.id}-${k}`} x={px(x - (narrow ? 1.9 : 2.75))} y={px(y - (narrow ? 1.9 : 2.75))} width={narrow ? 3.8 : 5.5} height={narrow ? 3.8 : 5.5} rx={1} fill={r.dirty ? 'none' : hi ? 'var(--ink)' : 'var(--ink-3)'} stroke={r.dirty ? 'var(--viz-8)' : 'none'} strokeWidth={1.4} opacity={artifact && !hi ? 0.45 : 1}>
-                    <title>{`runs/${r.dir}/ · ${r.metric}`}</title>
+                    <title>{`runs/${r.dir}/ · ${english ? metricEn(r.metric) : r.metric}`}</title>
                   </rect>
                 );
               }),
@@ -307,7 +325,7 @@ export default function ResearchBranchingHistory() {
               <g key={c.id} style={{ cursor: 'pointer' }} onClick={() => setSelC(isSel ? null : c.id)} opacity={dim(c.id) ? 0.4 : 1}>
                 <circle cx={sx(c.t)} cy={laneY[c.lane]} r={13} fill="transparent" />
                 <circle cx={sx(c.t)} cy={laneY[c.lane]} r={isSel ? 7.5 : 6} fill={c.parents.length > 1 ? 'var(--viz-surface)' : col} stroke={isSel ? 'var(--ink)' : col} strokeWidth={isSel ? 2.5 : 2} />
-                <title>{`${hashOf(c.id)} ${c.msg}`}</title>
+                <title>{`${hashOf(c.id)} ${english ? COMMIT_EN[c.id].msg : c.msg}`}</title>
               </g>
             );
           })}
@@ -350,18 +368,18 @@ export default function ResearchBranchingHistory() {
               <g key={a.id} style={{ cursor: 'pointer' }} onClick={() => setArt(on ? 'none' : a.id)}>
                 <rect x={px(slotX(i) - bw / 2)} y={artY - 12} width={bw} height={24} rx={5} fill={on ? 'var(--accent-softer)' : 'var(--surface-2)'} stroke={on ? (dirty ? 'var(--viz-8)' : 'var(--ink)') : 'var(--line-strong)'} strokeWidth={on ? 1.75 : 1} />
                 <text x={slotX(i)} y={artY} fontSize={fs + 0.5} textAnchor="middle" dominantBaseline="middle" fill="var(--ink)" fontWeight={on ? 700 : 500}>
-                  {narrow ? a.label.replace('Figura', 'Fig.') : a.label}
+                  {english ? artifactEn(a.label) : narrow ? a.label.replace('Figura', 'Fig.') : a.label}
                 </text>
               </g>
             );
           })}
           <text x={mL} y={artY - 22} fontSize={fs} fill="var(--ink-2)">
-            artefactos del informe
+            {english ? 'report artifacts' : 'artefactos del informe'}
           </text>
           {/* eje de fechas */}
           {[0, 4, 8, 13].map((t) => (
             <text key={t} x={sx(t)} y={16} fontSize={fs} textAnchor={t === 0 ? 'start' : t === 13 ? 'end' : 'middle'} fill="var(--viz-text)">
-              {COMMITS.find((c) => c.t === t)!.date}
+              {english ? COMMITS.find((c) => c.t === t)!.date.replace('feb', 'Feb') : COMMITS.find((c) => c.t === t)!.date}
             </text>
           ))}
         </svg>
@@ -369,11 +387,11 @@ export default function ResearchBranchingHistory() {
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: 'commit (hueco: fusión)', color: 'var(--viz-1)', kind: 'dot' },
-            { label: 'rama abandonada', color: 'var(--viz-7)', kind: 'dash' },
-            { label: 'ejecución, una marca por semilla', color: 'var(--ink-3)', kind: 'area' },
-            { label: 'ejecución con árbol sucio', color: 'var(--viz-8)', kind: 'dash' },
-            { label: 'etiqueta de resultado', color: 'var(--viz-5)', kind: 'line' },
+            { label: english ? 'commit (hollow: merge)' : 'commit (hueco: fusión)', color: 'var(--viz-1)', kind: 'dot' },
+            { label: english ? 'abandoned branch' : 'rama abandonada', color: 'var(--viz-7)', kind: 'dash' },
+            { label: english ? 'run, one mark per seed' : 'ejecución, una marca por semilla', color: 'var(--ink-3)', kind: 'area' },
+            { label: english ? 'run with dirty tree' : 'ejecución con árbol sucio', color: 'var(--viz-8)', kind: 'dash' },
+            { label: english ? 'result tag' : 'etiqueta de resultado', color: 'var(--viz-5)', kind: 'line' },
           ]}
         />
       </div>

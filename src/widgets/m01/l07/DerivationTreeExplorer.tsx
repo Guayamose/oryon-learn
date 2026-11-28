@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Toggle, Button, Slider, Readout, Callout, RichText, ControlGroup, Segmented, useWidth, r2 } from '@/widgets/kit';
 import {
   MATH_FONT,
@@ -136,7 +137,23 @@ function stepLine(p: Prop, e: Expr, x: number): string {
 const LEAF_LABEL = (e: Expr) => (e.k === 'num' ? String(e.v) : e.k === 'var' ? 'x' : e.k === 'add' ? '+' : e.k === 'mul' ? '×' : '−');
 const CTOR_NAME: Record<Ctor, string> = { num: 'número', var: 'variable', add: 'suma', mul: 'producto', neg: 'menos unario' };
 
-export default function DerivationTreeExplorer() {
+export default function DerivationTreeExplorer({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const localize = (s: string) => !en ? s : s
+    .replace(/abajo, \$h\$ es la altura del nodo/g, 'below, $h$ is the node height')
+    .replace(/con \$x \\ge 0\$/g, 'with $x \\ge 0$')
+    .replace(/igual que \$\+\$: el constructor tiene dos hijos y un nodo/g, 'as for $+$: the constructor has two children and one node')
+    .replace(/igual que \$\+\$/g, 'as for $+$')
+    .replace(/la hipótesis no da/g, 'the hypothesis does not imply')
+    .replace(/falta un/g, 'missing a')
+    .replace(/por hipótesis/g, 'by hypothesis')
+    .replace(/suma de dos números/g, 'sum of two numbers')
+    .replace(/producto de dos números/g, 'product of two numbers')
+    .replace(/hojas del hijo/g, 'child leaves')
+    .replace(/caso base, vale/g, 'base case, equals')
+    .replace(/tamaño/g, 'size').replace(/altura/g, 'height').replace(/hojas/g, 'leaves')
+    .replace(/internos/g, 'internal nodes').replace(/valor/g, 'value').replace(/máx/g, 'max').replace(/tam =/g, 'size =')
+    .replace(/\\operatorname\{tam\}/g, '\\operatorname{size}').replace(/\\operatorname\{alt\}/g, '\\operatorname{height}');
   const [expr, setExpr] = useState<Expr>(PRESETS.inicial.e);
   const [history, setHistory] = useState<Expr[]>([]);
   const [preset, setPreset] = useState<PresetKey | 'custom'>('inicial');
@@ -208,12 +225,13 @@ export default function DerivationTreeExplorer() {
 
   return (
     <Widget
-      hint="Pulsa un nodo para seleccionarlo y aplícale constructores. Activa el menos unario y mira qué caso de la prueba se pone en rojo."
+      locale={locale}
+      hint={en ? 'Select a node and apply constructors to it. Enable unary minus and see which proof case turns red.' : 'Pulsa un nodo para seleccionarlo y aplícale constructores. Activa el menos unario y mira qué caso de la prueba se pone en rojo.'}
       onReset={reset}
       controls={
         <>
           <Select
-            label="Ejemplos"
+            label={en ? 'Examples' : 'Ejemplos'}
             value={preset}
             onChange={(p) => {
               if (p === 'custom') return;
@@ -224,28 +242,28 @@ export default function DerivationTreeExplorer() {
               if (PRESETS[p].neg) setAllowNeg(true);
             }}
             options={[
-              ...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Personalizada' }] : []),
-              ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: PRESETS[k].label })),
+              ...(preset === 'custom' ? [{ value: 'custom' as const, label: en ? 'Custom' : 'Personalizada' }] : []),
+              ...(Object.keys(PRESETS) as PresetKey[]).map((k) => ({ value: k, label: en ? ({ inicial: 'Initial example', peine: 'Comb (all to the left)', equilibrado: 'Balanced', conmenos: 'With unary minus' } as const)[k] : PRESETS[k].label })),
             ]}
           />
-          <ControlGroup title="Constructores sobre la selección">
+          <ControlGroup title={en ? 'Constructors on the selection' : 'Constructores sobre la selección'}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
-              <Button onClick={() => wrap((e) => add(e, num(1)))} disabled={!canGrowBin} title="La selección e pasa a ser el hijo izquierdo de una suma">
+              <Button onClick={() => wrap((e) => add(e, num(1)))} disabled={!canGrowBin} title={en ? 'Selection e becomes the left child of a sum' : 'La selección e pasa a ser el hijo izquierdo de una suma'}>
                 <RichText text="$e \mapsto (e + 1)$" />
               </Button>
-              <Button onClick={() => wrap((e) => mul(e, num(1)))} disabled={!canGrowBin} title="La selección e pasa a ser el hijo izquierdo de un producto">
+              <Button onClick={() => wrap((e) => mul(e, num(1)))} disabled={!canGrowBin} title={en ? 'Selection e becomes the left child of a product' : 'La selección e pasa a ser el hijo izquierdo de un producto'}>
                 <RichText text="$e \mapsto (e \times 1)$" />
               </Button>
               {allowNeg && (
-                <Button onClick={() => wrap((e) => neg(e))} disabled={!canGrowNeg} title="Menos unario aplicado a la selección">
+                <Button onClick={() => wrap((e) => neg(e))} disabled={!canGrowNeg} title={en ? 'Unary minus applied to the selection' : 'Menos unario aplicado a la selección'}>
                   <RichText text="$e \mapsto -e$" />
                 </Button>
               )}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginTop: '0.35rem', alignItems: 'center' }}>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>Sustituir por</span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>{en ? 'Replace with' : 'Sustituir por'}</span>
               {[num(1), num(2), num(3), X].map((a) => (
-                <Button key={showE(a)} onClick={() => apply(setAt(expr, selPath, a))} title={`Sustituir la selección por ${showE(a)}`}>
+                <Button key={showE(a)} onClick={() => apply(setAt(expr, selPath, a))} title={`${en ? 'Replace the selection with' : 'Sustituir la selección por'} ${showE(a)}`}>
                   <span style={{ font: `${a.k === 'var' ? 'italic ' : ''}1rem ${MATH_FONT}` }}>{showE(a)}</span>
                 </Button>
               ))}
@@ -259,12 +277,12 @@ export default function DerivationTreeExplorer() {
                 }}
                 disabled={history.length === 0}
               >
-                Deshacer
+                {en ? 'Undo' : 'Deshacer'}
               </Button>
             </div>
           </ControlGroup>
           <Toggle
-            label="Permitir el constructor $-a$"
+            label={en ? 'Allow constructor $-a$' : 'Permitir el constructor $-a$'}
             checked={allowNeg}
             onChange={(v) => {
               setAllowNeg(v);
@@ -274,20 +292,20 @@ export default function DerivationTreeExplorer() {
             }}
             color="var(--viz-8)"
           />
-          <Segmented label="Valor en cada nodo" value={fn} onChange={setFn} options={(Object.keys(FN_LABEL) as Fn[]).map((k) => ({ value: k, label: FN_LABEL[k] }))} />
+          <Segmented label={en ? 'Value at each node' : 'Valor en cada nodo'} value={fn} onChange={setFn} options={(Object.keys(FN_LABEL) as Fn[]).map((k) => ({ value: k, label: localize(FN_LABEL[k]) }))} />
           {fn === 'val' || (proof && prop === 'signo') ? <Slider label="$x$" value={x} min={0} max={4} step={1} onChange={setX} /> : null}
-          <Toggle label="Capa de prueba" checked={proof} onChange={setProof} color={C_OK} />
+          <Toggle label={en ? 'Proof overlay' : 'Capa de prueba'} checked={proof} onChange={setProof} color={C_OK} />
           {proof && (
-            <Select label="Propiedad que se demuestra" value={prop} onChange={setProp} options={(Object.keys(PROP_LABEL) as Prop[]).map((k) => ({ value: k, label: PROP_LABEL[k] }))} />
+            <Select label={en ? 'Property to prove' : 'Propiedad que se demuestra'} value={prop} onChange={setProp} options={(Object.keys(PROP_LABEL) as Prop[]).map((k) => ({ value: k, label: en ? ({ hojas: 'leaves = internal nodes + 1', altura: 'size ≤ 2^(height+1) − 1', signo: 'value ≥ 0' } as const)[k] : PROP_LABEL[k] }))} />
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="tamaño" value={String(size(expr))} />
-          <Readout label="altura" value={String(height(expr))} />
-          <Readout label="hojas, internos" value={`${leaves(expr)}, ${internals(expr)}`} />
-          <Readout label={`valor con x = ${x}`} value={minus(evalE(expr, x))} />
+          <Readout label={en ? 'size' : 'tamaño'} value={String(size(expr))} />
+          <Readout label={en ? 'height' : 'altura'} value={String(height(expr))} />
+          <Readout label={en ? 'leaves, internal nodes' : 'hojas, internos'} value={`${leaves(expr)}, ${internals(expr)}`} />
+          <Readout label={`${en ? 'value with' : 'valor con'} x = ${x}`} value={minus(evalE(expr, x))} />
         </>
       }
     >
@@ -295,7 +313,7 @@ export default function DerivationTreeExplorer() {
         <span style={{ font: `1.02rem ${MATH_FONT}`, color: 'var(--ink)', whiteSpace: 'nowrap' }}>{showE(expr)}</span>
       </div>
       <div ref={boxRef} style={{ width: '100%', overflowX: 'auto', marginTop: '0.2rem' }}>
-        <svg width={treeW} height={H} role="img" aria-label={`Árbol de la expresión ${showE(expr)}`} style={{ display: 'block' }}>
+        <svg width={treeW} height={H} role="img" aria-label={`${en ? 'Expression tree' : 'Árbol de la expresión'} ${showE(expr)}`} style={{ display: 'block' }}>
           {nodes.map((n) => {
             if (n.path === '') return null;
             const p = byPath.get(n.path.slice(0, -1))!;
@@ -318,7 +336,7 @@ export default function DerivationTreeExplorer() {
                 key={`n${n.path}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`${CTOR_NAME[n.e.k]} ${showE(n.e)}, ${FN_LABEL[fn]} ${badge}${proof ? (good ? ', cumple la propiedad' : ', no la cumple') : ''}`}
+                aria-label={`${en ? ({ num: 'number', var: 'variable', add: 'sum', mul: 'product', neg: 'unary minus' } as const)[n.e.k] : CTOR_NAME[n.e.k]} ${showE(n.e)}, ${localize(FN_LABEL[fn])} ${badge}${proof ? (good ? (en ? ', satisfies the property' : ', cumple la propiedad') : en ? ', does not satisfy the property' : ', no la cumple') : ''}`}
                 onClick={act}
                 onKeyDown={(ev) => {
                   if (ev.key === 'Enter' || ev.key === ' ') {
@@ -346,7 +364,7 @@ export default function DerivationTreeExplorer() {
                 </g>
                 {isHI && (
                   <text x={r2(cx - R - 4)} y={r2(cy - R - 2)} textAnchor="end" style={{ font: '700 10.5px var(--font-sans)', fill: C_HI, pointerEvents: 'none' }}>
-                    HI
+                    {en ? 'IH' : 'HI'}
                   </text>
                 )}
               </g>
@@ -356,24 +374,24 @@ export default function DerivationTreeExplorer() {
       </div>
       <div style={{ display: 'grid', gap: '0.35rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', padding: '0.2rem 0.25rem 0' }}>
         <div>
-          <strong style={{ color: 'var(--ink)' }}>Selección</strong> ({CTOR_NAME[selE.k]}): <span style={{ font: `1rem ${MATH_FONT}`, color: 'var(--ink)' }}>{showE(selE)}</span>
+          <strong style={{ color: 'var(--ink)' }}>{en ? 'Selection' : 'Selección'}</strong> ({en ? ({ num: 'number', var: 'variable', add: 'sum', mul: 'product', neg: 'unary minus' } as const)[selE.k] : CTOR_NAME[selE.k]}): <span style={{ font: `1rem ${MATH_FONT}`, color: 'var(--ink)' }}>{showE(selE)}</span>
         </div>
         <div>
-          <strong style={{ color: 'var(--ink)' }}>Recursión</strong>: {recursionLine(fn, selE, x)}
+          <strong style={{ color: 'var(--ink)' }}>{en ? 'Recursion' : 'Recursión'}</strong>: {localize(recursionLine(fn, selE, x))}
         </div>
         {proof && (
           <div>
-            <strong style={{ color: 'var(--ink)' }}>Paso</strong>:{' '}
+            <strong style={{ color: 'var(--ink)' }}>{en ? 'Step' : 'Paso'}</strong>:{' '}
             {children(selE).length > 0 && (
               <span style={{ color: C_HI }}>
-                HI en {children(selE).length === 1 ? 'el hijo' : 'los hijos'}{' '}
+                {en ? 'IH in' : 'HI en'} {children(selE).length === 1 ? (en ? 'the child' : 'el hijo') : en ? 'the children' : 'los hijos'}{' '}
                 {children(selE)
                   .map((c) => (holds(prop, c, x) ? '✓' : '✗'))
                   .join(' ')}
                 {' · '}
               </span>
             )}
-            {stepLine(prop, selE, x)}{' '}
+            {localize(stepLine(prop, selE, x))}{' '}
             <strong style={{ color: holds(prop, selE, x) ? 'var(--success-ink)' : 'var(--danger-ink)' }}>{holds(prop, selE, x) ? '✓' : '✗'}</strong>
           </div>
         )}
@@ -381,7 +399,7 @@ export default function DerivationTreeExplorer() {
       {proof && (
         <div style={{ marginTop: '0.6rem', border: '1px solid var(--line)', borderRadius: 10, padding: '0.55rem 0.65rem', background: 'var(--surface-2)' }}>
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink)', marginBottom: '0.35rem' }}>
-            <RichText text={`Prueba por inducción estructural de ${PROP_TEX[prop]}: un caso por constructor.`} />
+            <RichText text={en ? `Proof by structural induction of ${localize(PROP_TEX[prop])}: one case per constructor.` : `Prueba por inducción estructural de ${PROP_TEX[prop]}: un caso por constructor.`} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 4.6rem) minmax(0, 1fr)', gap: '0.25rem 0.6rem', fontSize: 'var(--text-sm)', alignItems: 'baseline' }}>
             {grammar.map((c) => {
@@ -392,7 +410,7 @@ export default function DerivationTreeExplorer() {
                   {cs.ok ? '✓' : '✗'} <RichText text={CTOR_TEX[c]} />
                 </div>,
                 <div key={`${c}-v`} style={{ color: cs.ok ? 'var(--ink-2)' : 'var(--danger-ink)', minWidth: 0, overflowWrap: 'anywhere' }}>
-                  <RichText text={cs.tex} />
+                  <RichText text={localize(cs.tex)} />
                 </div>,
               ];
             })}
@@ -400,13 +418,15 @@ export default function DerivationTreeExplorer() {
           <div style={{ marginTop: '0.5rem' }}>
             {failing.length === 0 ? (
               <Callout tone="good">
-                <RichText text={`Todos los casos se cumplen, así que $P(e)$ vale para **toda** expresión de esta gramática, no solo para las ${size(expr)} subexpresiones del árbol.`} />
+                <RichText text={en ? `All cases hold, so $P(e)$ holds for **every** expression in this grammar, not only for the ${size(expr)} subexpressions in the tree.` : `Todos los casos se cumplen, así que $P(e)$ vale para **toda** expresión de esta gramática, no solo para las ${size(expr)} subexpresiones del árbol.`} />
               </Callout>
             ) : (
               <Callout tone="warn">
                 <RichText
                   text={
-                    counter
+                    en ? (counter
+                      ? `The case ${CTOR_TEX[failing[0]]} does not follow from the hypothesis, and here is a counterexample: $${showE(counter.e).replace(/−/g, '-').replace(/×/g, '\\times ')}$ does not satisfy $P$.`
+                      : `The case ${CTOR_TEX[failing[0]]} does not follow from the hypothesis. Apply that constructor to build a counterexample.`) : counter
                       ? `El caso ${CTOR_TEX[failing[0]]} no se sigue de la hipótesis, y aquí hay un contraejemplo: $${showE(counter.e).replace(/−/g, '-').replace(/×/g, '\\times ')}$ no cumple $P$.`
                       : `El caso ${CTOR_TEX[failing[0]]} no se sigue de la hipótesis. Aplica ese constructor para fabricar un contraejemplo.`
                   }

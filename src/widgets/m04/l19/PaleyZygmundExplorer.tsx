@@ -72,7 +72,9 @@ function lawOf(k: Key, par: number): LawInfo {
 
 const TH = Array.from({ length: 101 }, (_, i) => i / 100);
 
-export default function PaleyZygmundExplorer() {
+export default function PaleyZygmundExplorer({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
+  const globalsEn: Record<string, string> = {"Exponencial(1)":"Exponential(1)","Dos puntos: 1/q con prob. q, o 0":"Two points: 1/q with prob. q, or 0","Lognormal con media 1":"Lognormal with mean 1"};
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('pois');
   const [par, setPar] = useState(1.5);
@@ -81,6 +83,7 @@ export default function PaleyZygmundExplorer() {
   const [refB, wB] = useWidth<HTMLDivElement>(320, 220);
 
   const L = useMemo(() => lawOf(key, par), [key, par]);
+  const lawLabel = locale === 'en' ? L.parLabel.replace('Exponencial', 'Exponential').replace('Dos puntos', 'Two points') : L.parLabel;
   const pz = (th: number) => ((1 - th) ** 2 * L.mu * L.mu) / L.m2;
   const truthGrid = useMemo(() => TH.map((th) => L.truth(th)), [L]);
   const pzGrid = useMemo(() => TH.map(pz), [L]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -124,26 +127,27 @@ export default function PaleyZygmundExplorer() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Desliza $\theta$: la zona sombreada es $\{X > \theta\E[X]\}$ y su masa siempre queda por encima de la curva azul. Con «Dos puntos» la cota se toca en $\theta = 0$. Con la lognormal y $\sigma$ grande, la cota se hunde aunque $X > 0$ siempre."
+      hint={tr("Desliza $\\theta$: la zona sombreada es $\\{X > \\theta\\E[X]\\}$ y su masa siempre queda por encima de la curva azul. Con «Dos puntos» la cota se toca en $\\theta = 0$. Con la lognormal y $\\sigma$ grande, la cota se hunde aunque $X > 0$ siempre.", "Move $\\theta$: the shaded region is $\\{X > \\theta\\E[X]\\}$ and its mass remains above the blue curve. With “Two points” the bound is attained at $\\theta = 0$. For the lognormal with large $\\sigma$, the bound sinks even though $X > 0$ always.")}
       controls={
         <>
-          <Select label="Ley de $X$" value={key} options={OPTIONS} onChange={changeKey} />
+          <Select label={tr("Ley de $X$", "Law of $X$")} value={key} options={OPTIONS.map((option) => ({ ...option, label: tr(option.label, globalsEn[option.label] ?? option.label) }))} onChange={changeKey} />
           {parSpec && <Slider label={parSpec.label} value={par} min={parSpec.min} max={parSpec.max} step={parSpec.step} onChange={setPar} format={parSpec.fmt} />}
           <Slider label="$\theta$" value={theta} min={0} max={1} step={0.01} onChange={setTheta} format={(v) => v.toFixed(2)} color={COL.cheb} />
         </>
       }
       readouts={
         <>
-          <Readout label="$\E[X]$ y $\E[X^2]$" value={`${L.mu.toFixed(3)} y ${L.m2.toFixed(3)}`} />
-          <Readout label={`$\\Pr(X > \\theta\\,\\E[X])$ exacta, $\\theta = ${theta.toFixed(2)}$`} value={truthNow.toFixed(4)} emphasis />
-          <Readout label="Cota de Paley-Zygmund" value={pzNow.toFixed(4)} color={COL.chernoff} emphasis />
-          <Readout label="Cota sobre $\Pr(X = 0)$: Chebyshev $\Var/\E[X]^2$" value={Math.min(1, var_ / (L.mu * L.mu)).toFixed(4)} color={COL.cheb} />
-          <Readout label="Cota sobre $\Pr(X = 0)$: segundo momento $\Var/\E[X^2]$" value={(1 - secondMoment).toFixed(4)} color={COL.chernoff} />
+          <Readout label={tr("$\\E[X]$ y $\\E[X^2]$", "$\\E[X]$ and $\\E[X^2]$")} value={(locale === 'en' ? `${L.mu.toFixed(3)} and ${L.m2.toFixed(3)}` : `${L.mu.toFixed(3)} y ${L.m2.toFixed(3)}`)} />
+          <Readout label={(locale === 'en' ? `$\\Pr(X > \\theta\\,\\E[X])$ exact, $\\theta = ${theta.toFixed(2)}$` : `$\\Pr(X > \\theta\\,\\E[X])$ exacta, $\\theta = ${theta.toFixed(2)}$`)} value={truthNow.toFixed(4)} emphasis />
+          <Readout label={tr("Cota de Paley-Zygmund", "Paley–Zygmund bound")} value={pzNow.toFixed(4)} color={COL.chernoff} emphasis />
+          <Readout label={tr("Cota sobre $\\Pr(X = 0)$: Chebyshev $\\Var/\\E[X]^2$", "Bound on $\\Pr(X = 0)$: Chebyshev $\\Var/\\E[X]^2$")} value={Math.min(1, var_ / (L.mu * L.mu)).toFixed(4)} color={COL.cheb} />
+          <Readout label={tr("Cota sobre $\\Pr(X = 0)$: segundo momento $\\Var/\\E[X^2]$", "Bound on $\\Pr(X = 0)$: second moment $\\Var/\\E[X^2]$")} value={(1 - secondMoment).toFixed(4)} color={COL.chernoff} />
           {key === 'two' && theta === 0 && (
             <Callout tone="good">
-              <RichText text="Con $\theta = 0$ y dos puntos, la cota es exacta: $\Pr(X > 0) = q = \E[X]^2/\E[X^2]$." />
+              <RichText text={tr("Con $\\theta = 0$ y dos puntos, la cota es exacta: $\\Pr(X > 0) = q = \\E[X]^2/\\E[X^2]$.", "With $\\theta = 0$ and two points, the bound is exact: $\\Pr(X > 0) = q = \\E[X]^2/\\E[X^2]$.")} />
             </Callout>
           )}
         </>
@@ -152,10 +156,10 @@ export default function PaleyZygmundExplorer() {
       <div style={twoCols(narrow)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`La ley de $X$ (${L.parLabel}) y la zona $\\{X > \\theta\\E[X]\\}$`} />
+            <RichText text={(locale === 'en' ? `The law of $X$ (${lawLabel}) and region $\\{X > \\theta\\E[X]\\}$` : `La ley de $X$ (${lawLabel}) y la zona $\\{X > \\theta\\E[X]\\}$`)} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel="x" ariaLabel="Ley de X con la zona por encima de theta por la media">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={xTicksA} yTicks={yTicksA} xLabel="x" ariaLabel={tr("Ley de X con la zona por encima de theta por la media", "Law of X with region above theta times the mean")}>
               {L.discrete
                 ? L.xs.map((x, i) => {
                     const above = x > cut + 1e-12;
@@ -182,10 +186,10 @@ export default function PaleyZygmundExplorer() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="$\Pr(X > \theta\E[X])$ frente a la cota de Paley-Zygmund" />
+            <RichText text={tr("$\\Pr(X > \\theta\\E[X])$ frente a la cota de Paley-Zygmund", "$\\Pr(X > \\theta\\E[X])$ versus the Paley–Zygmund bound")} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 4)} xLabel="θ" ariaLabel="Cola exacta y cota de Paley-Zygmund en función de theta">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(0, 1, 5)} yTicks={linearTicks(0, 1, 4)} xLabel="θ" ariaLabel={tr("Cola exacta y cota de Paley-Zygmund en función de theta", "Exact tail and Paley–Zygmund bound as functions of theta")}>
               <path d={areaPath(TH, pzGrid, 0, sxB, syB)} fill={COL.chernoff} opacity={0.1} />
               <path d={linePath(TH, truthGrid, sxB, syB)} fill="none" stroke={COL.exact} strokeWidth={2.4} strokeLinejoin="round" />
               <path d={linePath(TH, pzGrid, sxB, syB)} fill="none" stroke={COL.chernoff} strokeWidth={2.6} strokeLinejoin="round" />

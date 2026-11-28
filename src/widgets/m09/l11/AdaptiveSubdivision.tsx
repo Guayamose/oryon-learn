@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, Segment, Polygon, Select, Slider, Readout, Callout, RichText, Legend, LiveTex, Player, useStepper, useNarrow, num, fmtCount } from '@/widgets/kit';
 import { adaptiveSimpson, simpson, type Fn } from './lib';
@@ -37,7 +38,8 @@ const CASES: Record<Key, { label: string; tex: string; f: Fn; exact: number; yma
 
 const TOLS = [-2, -2.5, -3, -3.5, -4, -4.5, -5, -5.5, -6, -6.5, -7];
 
-export default function AdaptiveSubdivision() {
+export default function AdaptiveSubdivision({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [key, setKey] = useState<Key>('hard');
   const [it, setIt] = useState(6); // 1e−5
@@ -88,20 +90,20 @@ export default function AdaptiveSubdivision() {
   const minW = 0.0025;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setKey('hard');
         setIt(6);
         stepper.setPlaying(false);
         stepper.setStep(Number.MAX_SAFE_INTEGER);
       }}
-      hint="Mueve la tolerancia y reproduce la subdivisión. Cada paso parte en dos el panel con mayor error estimado; mira dónde se apilan los niveles."
+      hint={tr("Mueve la tolerancia y reproduce la subdivisión. Cada paso parte en dos el panel con mayor error estimado; mira dónde se apilan los niveles.", "Change the tolerance and play the subdivision. Each step splits the panel with greatest estimated error; see where levels accumulate.")}
       controls={
         <>
           <Select
-            label="Integrando"
+            label={tr("Integrando", "Integrand")}
             value={key}
-            options={(Object.keys(CASES) as Key[]).map((q) => ({ value: q, label: CASES[q].label }))}
+            options={(Object.keys(CASES) as Key[]).map((q) => ({ value: q, label: locale === 'en' ? (q === 'hard' ? 'Singularity and peak' : 'Smooth: eˣ') : CASES[q].label }))}
             onChange={(v) => {
               setKey(v);
               stepper.setPlaying(false);
@@ -110,7 +112,7 @@ export default function AdaptiveSubdivision() {
           />
           <LiveTex tex={c.tex} />
           <Slider
-            label="Tolerancia"
+            label={tr("Tolerancia", "Tolerance")}
             value={it}
             min={0}
             max={TOLS.length - 1}
@@ -122,30 +124,30 @@ export default function AdaptiveSubdivision() {
             }}
             format={(v) => (10 ** TOLS[Math.round(v)]).toExponential(0).replace('-', '−')}
           />
-          <Player stepper={stepper} label={(s) => `división ${Math.min(s, hist.length - 1)} de ${hist.length - 1}`} />
+          <Player stepper={stepper} label={(s) => `${tr('división', 'split')} ${Math.min(s, hist.length - 1)} ${tr('de', 'of')} ${hist.length - 1}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Evaluaciones de f" value={String(st.evals)} emphasis />
-          <Readout label="Paneles · profundidad máxima" value={`${st.panels.length} · ${Math.max(...st.panels.map((p) => p.depth))}`} />
-          <Readout label="Error estimado $\sum \abs{S_2 - S_1}/15$" value={st.estimate.toExponential(1).replace('-', '−')} />
-          <Readout label="Error real" value={trueErr.toExponential(1).replace('-', '−')} color={trueErr > 3 * Math.max(st.estimate, tol) ? 'var(--viz-8)' : undefined} />
-          <Readout label="Evaluaciones de Simpson uniforme para el mismo error real" value={uN === null ? '> 10⁶' : fmtCount(uN)} />
+          <Readout label={tr("Evaluaciones de f", "f evaluations")} value={String(st.evals)} emphasis />
+          <Readout label={tr("Paneles · profundidad máxima", "Panels · maximum depth")} value={`${st.panels.length} · ${Math.max(...st.panels.map((p) => p.depth))}`} />
+          <Readout label={tr("Error estimado $\\sum \\abs{S_2 - S_1}/15$", "Estimated error $\\sum \\abs{S_2 - S_1}/15$")} value={st.estimate.toExponential(1).replace('-', '−')} />
+          <Readout label={tr("Error real", "Actual error")} value={trueErr.toExponential(1).replace('-', '−')} color={trueErr > 3 * Math.max(st.estimate, tol) ? 'var(--viz-8)' : undefined} />
+          <Readout label={tr("Evaluaciones de Simpson uniforme para el mismo error real", "Uniform Simpson evaluations for the same actual error")} value={uN === null ? '> 10⁶' : fmtCount(uN)} />
           {missedPeak && (
             <Callout tone="warn">
-              <RichText text="Ninguna evaluación ha caído en el pico: para el algoritmo no existe. El error estimado es pequeño y el real, enorme." />
+              <RichText text={tr("Ninguna evaluación ha caído en el pico: para el algoritmo no existe. El error estimado es pequeño y el real, enorme.", "No evaluation has landed on the peak: to the algorithm it does not exist. Estimated error is small and actual error enormous.")} />
             </Callout>
           )}
           {!missedPeak && atEnd && key === 'hard' && trueErr > 2 * tol && (
             <Callout tone="warn">
-              <RichText text={`El error real es ${num(trueErr / tol, 1)} veces la tolerancia: el estimador supone que el error del panel baja como $h^4$, y junto a la singularidad baja como $h^{1/2}$.`} />
+              <RichText text={locale === 'en' ? `Actual error is ${num(trueErr / tol, 1)} times the tolerance: the estimator assumes panel error falls as $h^4$, but near the singularity it falls as $h^{1/2}$.` : `El error real es ${num(trueErr / tol, 1)} veces la tolerancia: el estimador supone que el error del panel baja como $h^4$, y junto a la singularidad baja como $h^{1/2}$.`} />
             </Callout>
           )}
         </>
       }
     >
-      <Plot x={[0, 1]} y={[-0.06 * c.ymax, c.ymax]} equal={false} height={narrow ? 170 : 190} grid ticks={!narrow} ariaLabel="Integrando y puntos evaluados">
+      <Plot x={[0, 1]} y={[-0.06 * c.ymax, c.ymax]} equal={false} height={narrow ? 170 : 190} grid ticks={!narrow} ariaLabel={tr("Integrando y puntos evaluados", "Integrand and evaluated points")}>
         <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-axis)" width={1.25} />
         {tree.split.length > 0 && st.split && (
           <Polygon
@@ -166,7 +168,7 @@ export default function AdaptiveSubdivision() {
         ))}
       </Plot>
       <div style={{ marginTop: '0.35rem' }}>
-        <Plot x={[0, 1]} y={[-rows, 0.2]} equal={false} height={narrow ? 170 : 200} grid={false} ticks={false} ariaLabel="Árbol de subdivisiones por profundidad">
+        <Plot x={[0, 1]} y={[-rows, 0.2]} equal={false} height={narrow ? 170 : 200} grid={false} ticks={false} ariaLabel={tr("Árbol de subdivisiones por profundidad", "Subdivision tree by depth")}>
           {tree.split.map((p, i) => (
             <Polygon
               key={`s${i}`}
@@ -199,10 +201,10 @@ export default function AdaptiveSubdivision() {
       </div>
       <Legend
         items={[
-          { label: 'puntos evaluados', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'paneles finales (hojas), uno por nivel de profundidad hacia abajo', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'paneles ya divididos', color: 'var(--ink-3)', kind: 'area' },
-          { label: 'división del paso actual', color: 'var(--viz-5)', kind: 'area' },
+          { label: tr("puntos evaluados", "evaluated points"), color: 'var(--viz-1)', kind: 'line' },
+          { label: tr("paneles finales (hojas), uno por nivel de profundidad hacia abajo", "final panels (leaves), one per depth level downward"), color: 'var(--viz-1)', kind: 'area' },
+          { label: tr("paneles ya divididos", "already split panels"), color: 'var(--ink-3)', kind: 'area' },
+          { label: tr("división del paso actual", "split in current step"), color: 'var(--viz-5)', kind: 'area' },
         ]}
       />
     </Widget>

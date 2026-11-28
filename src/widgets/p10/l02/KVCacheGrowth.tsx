@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useState } from 'react';
 import { Widget, Slider, Select, Readout, Legend, Player, useStepper, useWidth, fmtBytes, fmtCount, num, r2 } from '@/widgets/kit';
 import { PRESETS, blockLinearParams, divisors, fmtFlop, grp, kvBytesPerToken, rowsWith, rowsWithout } from './lib';
@@ -13,7 +15,10 @@ import { PRESETS, blockLinearParams, divisors, fmtFlop, grp, kvBytesPerToken, ro
 const INITIAL = { preset: 'smol', layers: 30, kv: 3, pLog: 7, cLog: 11 };
 const MAX_FRAMES = 48;
 
-export default function KVCacheGrowth() {
+export default function KVCacheGrowth({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [presetKey, setPresetKey] = useState(INITIAL.preset);
   const m = PRESETS.find((p) => p.key === presetKey) ?? PRESETS[0];
   const [layers, setLayers] = useState(INITIAL.layers);
@@ -64,39 +69,39 @@ export default function KVCacheGrowth() {
   const xOf = (pos: number) => r2(left + (plotW * pos) / C);
   const strip = Math.max(2, (rowH - 1) / 2);
 
-  return <Widget
+  return <Widget locale={locale}
     layout="bottom"
     onReset={reset}
-    hint="Reproduce el prefill y la decodificación. Cambia a Llama 2 7B (atención multicabeza) y a Llama 3 8B (GQA) con la misma capacidad: compara los bytes por token."
+    hint={tr("Reproduce el prefill y la decodificación. Cambia a Llama 2 7B (atención multicabeza) y a Llama 3 8B (GQA) con la misma capacidad: compara los bytes por token.", "Play prefill and decoding. Switch between Llama 2 7B (multi-head attention) and Llama 3 8B (GQA) with the same capacity: compare bytes per token.")}
     controls={<>
-      <Select label="Modelo" value={presetKey} onChange={choosePreset}
+      <Select label={tr("Modelo", "Model")} value={presetKey} onChange={choosePreset}
         options={PRESETS.map((p) => ({ value: p.key, label: p.label }))} />
-      <Slider label="Capas $L$" value={layers} min={1} max={48} step={1} onChange={setLayers} format={(v) => String(v)} />
-      <Slider label={`Cabezas KV $h_{kv}$ (de $h = ${m.qHeads}$)`} value={Math.max(0, kvOptions.indexOf(kvHeads))} min={0} max={kvOptions.length - 1} step={1}
+      <Slider label={tr("Capas $L$", "Layers $L$")} value={layers} min={1} max={48} step={1} onChange={setLayers} format={(v) => String(v)} />
+      <Slider label={`${tr("Cabezas KV ", "KV heads ")}$h_{kv}$ (de $h = ${m.qHeads}$)`} value={Math.max(0, kvOptions.indexOf(kvHeads))} min={0} max={kvOptions.length - 1} step={1}
         onChange={(i) => setKvHeads(kvOptions[i])} format={(i) => String(kvOptions[i])} />
-      <Slider label="Prompt $P$" value={pLog} min={4} max={14} step={1} format={(v) => grp(2 ** v)} onChange={(v) => {
+      <Slider label={tr("Prompt $P$", "Prompt $P$")} value={pLog} min={4} max={14} step={1} format={(v) => grp(2 ** v)} onChange={(v) => {
         setPLog(v); if (v >= cLog) setCLog(v + 1); stepper.reset();
       }} />
-      <Slider label="Capacidad $C$" value={cLog} min={5} max={17} step={1} format={(v) => grp(2 ** v)} onChange={(v) => {
+      <Slider label={tr("Capacidad $C$", "Capacity $C$")} value={cLog} min={5} max={17} step={1} format={(v) => grp(2 ** v)} onChange={(v) => {
         setCLog(v); if (pLog >= v) setPLog(v - 1); stepper.reset();
       }} />
     </>}
     readouts={<>
-      <Readout label="Bytes de K y V por token (bf16)" value={fmtBytes(perToken)} emphasis />
-      <Readout label="Memoria válida" value={fmtBytes(used)} color="var(--viz-1)" />
-      <Readout label="Memoria reservada" value={fmtBytes(reserved)} />
-      <Readout label="Con $h_{kv} = h$ (atención multicabeza)" value={mhaFactor === 1 ? 'es este caso' : `${fmtBytes(reserved * mhaFactor)} (×${num(mhaFactor, 0)})`} />
-      <Readout label="Pesos bf16, aprox." value={fmtBytes(weightBytes)} />
-      <Readout label="Contexto con KV igual a los pesos" value={`${fmtCount(Math.round(weightBytes / perToken))} tokens`} />
-      <Readout label="FLOP de matrices evitados hasta aquí" value={fmtFlop(avoidedFlop)} color="var(--viz-3)" />
+      <Readout label={tr("Bytes de K y V por token (bf16)", "K and V bytes per token (bf16)")} value={fmtBytes(perToken)} emphasis />
+      <Readout label={tr("Memoria válida", "Valid memory")} value={fmtBytes(used)} color="var(--viz-1)" />
+      <Readout label={tr("Memoria reservada", "Reserved memory")} value={fmtBytes(reserved)} />
+      <Readout label={tr("Con $h_{kv} = h$ (atención multicabeza)", "With $h_{kv} = h$ (multi-head attention)")} value={mhaFactor === 1 ? tr("es este caso", "this case") : `${fmtBytes(reserved * mhaFactor)} (×${num(mhaFactor, 0)})`} />
+      <Readout label={tr("Pesos bf16, aprox.", "bf16 weights, approx.")} value={fmtBytes(weightBytes)} />
+      <Readout label={tr("Contexto con KV igual a los pesos", "Context where KV equals weights")} value={`${fmtCount(Math.round(weightBytes / perToken))} tokens`} />
+      <Readout label={tr("FLOP de matrices evitados hasta aquí", "Matrix FLOPs avoided so far")} value={fmtFlop(avoidedFlop)} color="var(--viz-3)" />
     </>}
   >
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
       <svg width={width} height={chartH} viewBox={`0 0 ${width} ${chartH}`} role="img"
-        aria-label={`${layers} capas, ${valid} posiciones válidas de ${C} reservadas`} style={{ display: 'block', maxWidth: '100%' }}>
-        <text x={left - 5} y={11} textAnchor="end" fill="var(--ink-2)" fontSize="10">capa</text>
-        <text x={left + 6} y={11} fill="var(--ink-2)" fontSize="10">posición 0 →</text>
-        <text x={width - right} y={11} textAnchor="end" fill="var(--ink-2)" fontSize="10">{`capacidad ${grp(C)}`}</text>
+        aria-label={`${layers}${tr(" capas, ", " layers, ")}${valid}${tr(" posiciones válidas de ", " valid positions of ")}${C}${tr(" reservadas", " reserved")}`} style={{ display: 'block', maxWidth: '100%' }}>
+        <text x={left - 5} y={11} textAnchor="end" fill="var(--ink-2)" fontSize="10">{tr("capa", "layer")}</text>
+        <text x={left + 6} y={11} fill="var(--ink-2)" fontSize="10">{tr("posición 0 →", "position 0 →")}</text>
+        <text x={width - right} y={11} textAnchor="end" fill="var(--ink-2)" fontSize="10">{`${tr("capacidad ", "capacity ")}${grp(C)}`}</text>
         {Array.from({ length: layers }, (_, i) => {
           const y = top + i * rowH;
           const showLabel = layers <= 12 || i === 0 || (i + 1) % 5 === 0;
@@ -116,19 +121,18 @@ export default function KVCacheGrowth() {
       </svg>
     </div>
     <Legend items={[
-      { label: 'Escrito en el prefill', color: 'var(--viz-1)', kind: 'area' },
-      { label: 'Escrito en la decodificación', color: 'var(--viz-3)', kind: 'area' },
-      { label: 'Siguiente posición de escritura', color: 'var(--viz-2)', kind: 'line' },
-      { label: 'Reservado sin escribir', color: 'var(--line-strong)', kind: 'area' },
+      { label: tr("Escrito en el prefill", "Written in prefill"), color: 'var(--viz-1)', kind: 'area' },
+      { label: tr("Escrito en la decodificación", "Written during decoding"), color: 'var(--viz-3)', kind: 'area' },
+      { label: tr("Siguiente posición de escritura", "Next write position"), color: 'var(--viz-2)', kind: 'line' },
+      { label: tr("Reservado sin escribir", "Reserved but unwritten"), color: 'var(--line-strong)', kind: 'area' },
     ]} />
-    <Player stepper={stepper} label={(s) => {
-      if (s === 0) return 'Caché vacía';
-      if (s === 1) return `Prefill: ${grp(P)} posiciones, primer token`;
+    <Player locale={locale} stepper={stepper} label={(s) => {
+      if (s === 0) return tr("Caché vacía", "Empty cache");
+      if (s === 1) return `Prefill: ${grp(P)}${tr(" posiciones, primer token", " positions, first token")}`;
       const d = Math.ceil(((Math.min(s, decodeFrames + 1) - 1) * room) / decodeFrames);
-      return `${grp(P + d)} posiciones válidas, ${grp(d + 1)} tokens generados`;
+      return `${grp(P + d)}${tr(" posiciones válidas, ", " valid positions, ")}${grp(d + 1)}${tr(" tokens generados", " generated tokens")}`;
     }} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0 0' }}>
-      Cada capa guarda dos tensores de forma (lote, cabezas KV, capacidad, d_h): la franja superior es K y la inferior V. Lote 1 y 2 bytes por componente. Los FLOP evitados cuentan las proyecciones Q, K, V, O y la MLP que la línea base sin caché vuelve a aplicar al prefijo (2 FLOP por peso y fila); no incluyen la atención ni la cabeza de salida.
-    </p>
+      {tr("\n      Cada capa guarda dos tensores de forma (lote, cabezas KV, capacidad, d_h): la franja superior es K y la inferior V. Lote 1 y 2 bytes por componente. Los FLOP evitados cuentan las proyecciones Q, K, V, O y la MLP que la línea base sin caché vuelve a aplicar al prefijo (2 FLOP por peso y fila); no incluyen la atención ni la cabeza de salida.\n    ", "\n      Each layer stores two tensors shaped (batch, KV heads, capacity, d_h): the upper band is K and the lower band V. Batch 1 and 2 bytes per component. Avoided FLOPs count Q, K, V, O projections and the MLP that the uncached baseline reapplies to the prefix (2 FLOPs per weight and row); they exclude attention and the output head.\n    ")}</p>
   </Widget>;
 }

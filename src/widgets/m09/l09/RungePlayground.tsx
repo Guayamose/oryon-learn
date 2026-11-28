@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Curve, PointMark, Segment, Slider, Segmented, Toggle, Button, Readout, Callout, RichText, Legend, useNarrow, rng, type Vec2 } from '@/widgets/kit';
 import { equiNodes, chebNodes, baryWeights, baryEval, lebesgueAt, trueWeights, PlotText, sci, sup, texSci, type NodeKind } from './lib';
@@ -29,7 +30,8 @@ const KINDS: { value: NodeKind; label: string }[] = [
   { value: 'rand', label: 'Aleatorios' },
 ];
 
-export default function RungePlayground() {
+export default function RungePlayground({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const [kind, setKind] = useState<NodeKind>('equi');
   const [n, setN] = useState(12);
   const [noisy, setNoisy] = useState(false);
@@ -80,6 +82,12 @@ export default function RungePlayground() {
 
   const blown = r.maxErrNoisy > 1;
   const status = (() => {
+    if (locale === 'en') {
+      if (kind === 'cheb') return { tone: 'good' as const, text: `With Chebyshev nodes $\\Lambda_n = ${r.Lam.toFixed(2)}$: it grows as $\\tfrac{2}{\\pi}\\log n$, and error decreases as degree rises.` };
+      if (kind === 'equi' && blown) return { tone: 'warn' as const, text: `Equally spaced nodes: $\\Lambda_n \\approx ${texSci(r.Lam, 2)}$. The interpolant oscillates near the ends and increasing degree worsens error.` };
+      if (kind === 'rand') return { tone: 'warn' as const, text: 'Uniform random nodes: large gaps near the ends inflate the Lebesgue function. Try another sample.' };
+      return null;
+    }
     if (kind === 'cheb') return { tone: 'good' as const, text: `Con nodos de Chebyshev $\\Lambda_n = ${r.Lam.toFixed(2)}$: crece como $\\tfrac{2}{\\pi}\\log n$, y el error baja al subir el grado.` };
     if (kind === 'equi' && blown) return { tone: 'warn' as const, text: `Nodos equiespaciados: $\\Lambda_n \\approx ${texSci(r.Lam, 2)}$. El interpolante oscila cerca de los extremos y subir el grado empeora el error.` };
     if (kind === 'rand') return { tone: 'warn' as const, text: 'Nodos aleatorios uniformes: los huecos grandes cerca de los extremos disparan la función de Lebesgue. Prueba otra muestra.' };
@@ -87,7 +95,7 @@ export default function RungePlayground() {
   })();
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setKind('equi');
         setN(12);
@@ -95,24 +103,24 @@ export default function RungePlayground() {
         setLe(-6);
         setSeed(7);
       }}
-      hint="Sube el grado con nodos equiespaciados y luego cambia a Chebyshev. Activa el ruido: la amplificación medida nunca pasa de $\Lambda_n$."
+      hint={tr("Sube el grado con nodos equiespaciados y luego cambia a Chebyshev. Activa el ruido: la amplificación medida nunca pasa de $\\Lambda_n$.", "Increase degree with equally spaced nodes, then switch to Chebyshev. Enable noise: measured amplification never exceeds $\\Lambda_n$.")}
       controls={
         <>
-          <Segmented label="Nodos" value={kind} options={KINDS} onChange={setKind} />
-          <Slider label="Grado $n$ ($n + 1$ nodos)" value={n} min={2} max={40} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Toggle label="Ruido en los datos" checked={noisy} onChange={setNoisy} />
-          <Slider label="Amplitud del ruido $\varepsilon$" value={le} min={-12} max={-2} step={1} onChange={setLe} format={(v) => `1e${Math.round(v)}`.replace('-', '−')} disabled={!noisy} color="var(--viz-8)" />
+          <Segmented label={tr("Nodos", "Nodes")} value={kind} options={KINDS.map((o) => ({ ...o, label: locale === 'en' ? ({ equi: 'Equally spaced', cheb: 'Chebyshev', rand: 'Random' })[o.value] : o.label }))} onChange={setKind} />
+          <Slider label={tr("Grado $n$ ($n + 1$ nodos)", "Degree $n$ ($n + 1$ nodes)")} value={n} min={2} max={40} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Toggle label={tr("Ruido en los datos", "Noise in data")} checked={noisy} onChange={setNoisy} />
+          <Slider label={tr("Amplitud del ruido $\\varepsilon$", "Noise amplitude $\\varepsilon$")} value={le} min={-12} max={-2} step={1} onChange={setLe} format={(v) => `1e${Math.round(v)}`.replace('-', '−')} disabled={!noisy} color="var(--viz-8)" />
           {kind === 'rand' && (
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra de nodos</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{tr("Otra muestra de nodos", "Another node sample")}</Button>
           )}
         </>
       }
       readouts={
         <>
-          <Readout label="Constante de Lebesgue $\Lambda_n$" value={sci(r.Lam, 3)} color="var(--viz-7)" emphasis />
-          <Readout label="Error $\|f - p\|_\infty$ sin ruido" value={sci(r.maxErr, 2)} />
-          {noisy && <Readout label="Error con ruido $\|f - p_\varepsilon\|_\infty$" value={sci(r.maxErrNoisy, 2)} color="var(--viz-8)" />}
-          {noisy && <Readout label="Amplificación medida $\|p_\varepsilon - p\|_\infty / \varepsilon$" value={sci(r.amp, 3)} emphasis />}
+          <Readout label={tr("Constante de Lebesgue $\\Lambda_n$", "Lebesgue constant $\\Lambda_n$")} value={sci(r.Lam, 3)} color="var(--viz-7)" emphasis />
+          <Readout label={tr("Error $\\|f - p\\|_\\infty$ sin ruido", "Error $\\|f - p\\|_\\infty$ without noise")} value={sci(r.maxErr, 2)} />
+          {noisy && <Readout label={tr("Error con ruido $\\|f - p_\\varepsilon\\|_\\infty$", "Error with noise $\\|f - p_\\varepsilon\\|_\\infty$")} value={sci(r.maxErrNoisy, 2)} color="var(--viz-8)" />}
+          {noisy && <Readout label={tr("Amplificación medida $\\|p_\\varepsilon - p\\|_\\infty / \\varepsilon$", "Measured amplification $\\|p_\\varepsilon - p\\|_\\infty / \\varepsilon$")} value={sci(r.amp, 3)} emphasis />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -121,7 +129,7 @@ export default function RungePlayground() {
         </>
       }
     >
-      <Plot x={[xl, 1.05]} y={[-0.75, 1.65]} equal={false} height={narrow ? 230 : 290} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel="Función de Runge y su interpolante polinómico">
+      <Plot x={[xl, 1.05]} y={[-0.75, 1.65]} equal={false} height={narrow ? 230 : 290} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel={tr("Función de Runge y su interpolante polinómico", "Runge function and its polynomial interpolant")}>
         {[-0.5, 0, 0.5, 1, 1.5].map((v) => (
           <g key={v}>
             <Segment from={[-1.05, v]} to={[1.05, v]} color={v === 0 ? 'var(--viz-axis)' : 'var(--viz-grid)'} width={v === 0 ? 1.25 : 1} />
@@ -142,9 +150,9 @@ export default function RungePlayground() {
         ))}
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem 0.25rem' }}>
-        <RichText text="Escala logarítmica: error $|f(x) - p(x)|$ y función de Lebesgue $\lambda(x) = \sum_j |\ell_j(x)|$" />
+        <RichText text={tr("Escala logarítmica: error $|f(x) - p(x)|$ y función de Lebesgue $\\lambda(x) = \\sum_j |\\ell_j(x)|$", "Log scale: error $|f(x) - p(x)|$ and Lebesgue function $\\lambda(x) = \\sum_j |\\ell_j(x)|$")} />
       </div>
-      <Plot x={[xl, 1.05]} y={[bottom - 0.09 * (top - bottom), top + 0.05 * (top - bottom)]} equal={false} height={narrow ? 180 : 210} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel="Error y función de Lebesgue en escala logarítmica">
+      <Plot x={[xl, 1.05]} y={[bottom - 0.09 * (top - bottom), top + 0.05 * (top - bottom)]} equal={false} height={narrow ? 180 : 210} grid={false} axes={false} ticks={false} margin={{ left: 4, right: 8, top: 6, bottom: 4 }} ariaLabel={tr("Error y función de Lebesgue en escala logarítmica", "Error and Lebesgue function on a log scale")}>
         {ticks.map((k) => (
           <g key={k}>
             <Segment from={[-1.05, k]} to={[1.05, k]} color="var(--viz-grid)" width={1} />
@@ -166,10 +174,10 @@ export default function RungePlayground() {
         <Legend
           items={[
             { label: '$f(x) = 1/(1 + 25x^2)$', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'interpolante $p$ y nodos', color: 'var(--viz-1)', kind: 'line' },
+            { label: tr("interpolante $p$ y nodos", "interpolant $p$ and nodes"), color: 'var(--viz-1)', kind: 'line' },
             { label: 'error $|f - p|$', color: 'var(--viz-8)', kind: 'line' },
-            { label: 'función de Lebesgue $\\lambda(x)$', color: 'var(--viz-7)', kind: 'line' },
-            ...(noisy ? [{ label: 'amplitud del ruido $\\varepsilon$', color: 'var(--viz-8)', kind: 'dash' as const }] : []),
+            { label: tr('función de Lebesgue $\\lambda(x)$', 'Lebesgue function $\\lambda(x)$'), color: 'var(--viz-7)', kind: 'line' },
+            ...(noisy ? [{ label: tr('amplitud del ruido $\\varepsilon$', 'noise amplitude $\\varepsilon$'), color: 'var(--viz-8)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>

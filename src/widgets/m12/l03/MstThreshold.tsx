@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, num, scaleOf, linearTicks, fitScales, SvgText, panelTitle, TXT, CLUSTER_COLORS, NEUTRAL } from './lib';
@@ -38,7 +39,8 @@ function samePartition(a: number[], b: number[]): boolean {
   return true;
 }
 
-export default function MstThreshold() {
+export default function MstThreshold({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [t, setT] = useState(0.55);
@@ -78,21 +80,21 @@ export default function MstThreshold() {
   const reset = () => setT(0.55);
   const msg =
     r.g.count === 1
-      ? 'Con este umbral el grafo $G_t$ ya es conexo: una sola componente y un solo cluster.'
-      : `El grafo $G_t$ tiene ${r.nG} aristas y ${r.g.count} componentes; el MST recortado usa solo ${r.kept} aristas y deja las mismas ${r.m.count} componentes. ${next ? `La siguiente fusión ocurre a $t = ${num(next.w, 3)}$.` : ''}`;
+      ? (en ? "At this threshold $G_t$ is connected, giving one component and one cluster." : 'Con este umbral el grafo $G_t$ ya es conexo: una sola componente y un solo cluster.')
+      : (en ? `The graph $G_t$ has ${r.nG} edges and ${r.g.count} components. The thresholded MST uses only ${r.kept} edges and leaves the same ${r.m.count} components. ${next ? `The next merge occurs at $t = ${num(next.w, 3)}$.` : ""}` : `El grafo $G_t$ tiene ${r.nG} aristas y ${r.g.count} componentes; el MST recortado usa solo ${r.kept} aristas y deja las mismas ${r.m.count} componentes. ${next ? `La siguiente fusión ocurre a $t = ${num(next.w, 3)}$.` : ''}`);
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Sube $t$ despacio: cada vez que cruzas el peso de una arista del árbol, dos clusters se fusionan. Las demás aristas del grafo no cambian la partición."
-      controls={<Slider label="Umbral $t$" value={t} min={0} max={WMAX * 1.05} step={0.01} onChange={setT} format={(v) => num(v, 2)} color="var(--viz-5)" />}
+      hint={en ? "Increase $t$ slowly. Two clusters merge each time you cross the weight of a tree edge. The other graph edges leave the partition unchanged." : "Sube $t$ despacio: cada vez que cruzas el peso de una arista del árbol, dos clusters se fusionan. Las demás aristas del grafo no cambian la partición."}
+      controls={<Slider label={en ? "Threshold $t$" : "Umbral $t$"} value={t} min={0} max={WMAX * 1.05} step={0.01} onChange={setT} format={(v) => num(v, 2)} color="var(--viz-5)" />}
       readouts={
         <>
-          <Readout label="Aristas del grafo $G_t$ ($d \le t$)" value={String(r.nG)} />
-          <Readout label="Aristas del MST con peso $\le t$" value={`${r.kept} de ${N - 1}`} color="var(--viz-1)" />
-          <Readout label="Clusters (componentes)" value={String(r.g.count)} emphasis />
-          <Readout label="Las tres particiones coinciden" value={r.same ? 'sí' : 'NO'} color={r.same ? 'var(--viz-3)' : 'var(--viz-8)'} />
-          <Readout label="Mayor diferencia entre alturas del simple y pesos del MST" value={hMatch < 1e-9 ? '0 (iguales)' : num(hMatch, 6)} />
+          <Readout label={en ? "Edges in graph $G_t$ ($d \\le t$)" : "Aristas del grafo $G_t$ ($d \\le t$)"} value={String(r.nG)} />
+          <Readout label={en ? "MST edges with weight $\\le t$" : "Aristas del MST con peso $\\le t$"} value={(en ? `${r.kept} of ${N - 1}` : `${r.kept} de ${N - 1}`)} color="var(--viz-1)" />
+          <Readout label={en ? "Clusters (components)" : "Clusters (componentes)"} value={String(r.g.count)} emphasis />
+          <Readout label={en ? "All three partitions agree" : "Las tres particiones coinciden"} value={r.same ? (en ? "yes" : 'sí') : (en ? "NO" : 'NO')} color={r.same ? 'var(--viz-3)' : 'var(--viz-8)'} />
+          <Readout label={en ? "Largest difference between single-linkage heights and MST edge weights" : "Mayor diferencia entre alturas del simple y pesos del MST"} value={hMatch < 1e-9 ? (en ? "0 (equal)" : '0 (iguales)') : num(hMatch, 6)} />
           <Callout tone={r.same ? 'info' : 'warn'}>
             <RichText text={msg} />
           </Callout>
@@ -102,9 +104,9 @@ export default function MstThreshold() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, 3fr) minmax(0, 2fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Grafo $G_t$ (gris), árbol de expansión mínimo (trazo grueso) y componentes" />
+            <RichText text={en ? "Graph $G_t$ (gray), minimum spanning tree (thick edges) and components" : "Grafo $G_t$ (gris), árbol de expansión mínimo (trazo grueso) y componentes"} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hg}`} width={Wp} height={Hg} role="img" aria-label="Grafo de umbral, árbol de expansión mínimo y componentes" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hg}`} width={Wp} height={Hg} role="img" aria-label={en ? "Threshold graph, minimum spanning tree and components" : "Grafo de umbral, árbol de expansión mínimo y componentes"} style={{ display: 'block', maxWidth: '100%' }}>
             {PAIRS.filter((p) => p.d <= t).map((p, i) => (
               <line key={i} x1={sx(DATA.pts[p.u][0])} y1={sy(DATA.pts[p.u][1])} x2={sx(DATA.pts[p.v][0])} y2={sy(DATA.pts[p.v][1])} stroke="var(--ink-3)" strokeWidth={1} opacity={0.35} />
             ))}
@@ -132,9 +134,9 @@ export default function MstThreshold() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Pesos de las $n - 1$ aristas del árbol, ordenados: son las alturas del enlace simple" />
+            <RichText text={en ? "Sorted weights of the $n - 1$ tree edges, corresponding to single-linkage heights" : "Pesos de las $n - 1$ aristas del árbol, ordenados: son las alturas del enlace simple"} />
           </div>
-          <svg viewBox={`0 0 ${Wq} ${Hs}`} width={Wq} height={Hs} role="img" aria-label="Pesos ordenados de las aristas del árbol de expansión mínimo" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wq} ${Hs}`} width={Wq} height={Hs} role="img" aria-label={en ? "Sorted minimum spanning tree edge weights" : "Pesos ordenados de las aristas del árbol de expansión mínimo"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {yTicks.map((tk, i) => (
                 <g key={i}>
@@ -146,7 +148,7 @@ export default function MstThreshold() {
               ))}
               <line x1={mg.l} x2={Wq - mg.r} y1={Hs - mg.b} y2={Hs - mg.b} stroke="var(--viz-axis)" strokeWidth={1.25} />
               <text x={(mg.l + Wq - mg.r) / 2} y={Hs - 6} textAnchor="middle" style={{ ...TXT, fontSize: 11.5, fill: 'var(--ink-2)' }}>
-                arista (de menor a mayor peso)
+                {en ? 'edge (increasing weight)' : 'arista (de menor a mayor peso)'}
               </text>
             </g>
             {MST.map((e, i) => {
@@ -163,9 +165,9 @@ export default function MstThreshold() {
       </div>
       <Legend
         items={[
-          { label: 'arista del MST con peso $\\le t$ (color = componente)', color: 'var(--viz-1)', kind: 'line' },
-          { label: 'arista del MST con peso $> t$ (eliminada)', color: 'var(--viz-8)', kind: 'dash' },
-          { label: 'otras aristas de $G_t$', color: 'var(--ink-3)', kind: 'line' },
+          { label: (en ? "MST edge with weight $\\le t$ (color shows component)" : 'arista del MST con peso $\\le t$ (color = componente)'), color: 'var(--viz-1)', kind: 'line' },
+          { label: (en ? "MST edge with weight $> t$ (removed)" : 'arista del MST con peso $> t$ (eliminada)'), color: 'var(--viz-8)', kind: 'dash' },
+          { label: (en ? "other edges in $G_t$" : 'otras aristas de $G_t$'), color: 'var(--ink-3)', kind: 'line' },
         ]}
       />
     </Widget>

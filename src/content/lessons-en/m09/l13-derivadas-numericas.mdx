@@ -1,0 +1,865 @@
+---
+lesson: m09-l13
+status: completa
+summary: "Understand the limits of alternatives to automatic differentiation: finite differences trade truncation against rounding, complex step avoids cancellation for analytic functions, and symbolic expressions can grow uncontrollably. Build a gradient checker for later AD engines."
+objectives:
+  - Derive forward, central and higher-order finite-difference errors using Taylor expansions.
+  - Calculate the optimal finite-difference step and explain the V-shaped error curve.
+  - Implement complex-step derivatives and Richardson extrapolation for derivatives.
+  - Build a robust gradient checker based on relative error.
+  - Explain symbolic expression growth and its relation to sharing subexpressions.
+---
+
+import ErrorVCurve from '@/widgets/m09/l13/ErrorVCurve';
+import StencilBuilder from '@/widgets/m09/l13/StencilBuilder';
+import ExpressionSwell from '@/widgets/m09/l13/ExpressionSwell';
+import GradCheckLab from '@/widgets/m09/l13/GradCheckLab';
+
+## Motivation: an incorrectly programmed gradient raises no error
+
+You write a new model layer with a manual backward pass because the automatic version uses too much memory. A detail goes wrong: you forget the regularization term $\lambda\mat{W}$, the 2 in the derivative of a square, or a sign in a bias component. No exception appears. Loss falls (gradient descent tolerates directions merely resembling the right one), the model trains somewhat worse, and nobody knows why. <Ref to="m15.backpropagation">Backpropagation</Ref> turns a calculation error into silent degradation.
+
+Compare the gradient computed by your code against an independent estimate obtained only by evaluating the function. Before <Ref to="m09-l14">automatic differentiation</Ref>, there were three ways to compute derivatives, each studied here because it fails instructively:
+
+- **Finite differences.** Evaluate $f$ at nearby points and subtract. Easy to program in one line, but accuracy is limited by the truncation–rounding trade-off: with optimal step, about half the digits of $f$ remain.
+- **Complex step.** For analytic functions, evaluating $f$ at $x + ih$ yields the derivative without subtraction and therefore with all digits. In exchange, code for $f$ must genuinely accept complex numbers, which many common functions do not.
+- **Symbolic differentiation.** Apply derivative rules to the expression. It is exact, but without sharing repeated subexpressions, derivative formulas grow exponentially with composition depth.
+
+Finally, build a **gradient checker** for the automatic differentiation engines of the next three lessons and any later layer, and see four traps that make it useless: the wrong step, single precision, kinks and absolute error.
+
+## Finite differences and truncation error
+
+The derivative is a limit, $f'(x) = \lim_{h \to 0} (f(x + h) - f(x))/h$. Finite differences truncate that limit at a small but nonzero $h$.
+
+<Definition title="Finite differences">
+Given step $h > 0$, the first-derivative <Concept id="m09.finite-differences">finite differences</Concept> for $f'(x)$ are
+
+$$
+D_+ f(x) = \frac{f(x + h) - f(x)}{h}, \qquad D_- f(x) = \frac{f(x) - f(x - h)}{h}, \qquad D_0 f(x) = \frac{f(x + h) - f(x - h)}{2h},
+$$
+
+the **forward**, **backward** and **central** differences. Generally, a **stencil** with nodes $s_1, \dots, s_n$ (in units of $h$) and weights $w_1, \dots, w_n$ approximates the $m$-th derivative by $f^{(m)}(x) \approx h^{-m}\sum_j w_j f(x + s_j h)$.
+</Definition>
+
+The error from truncating the limit in exact arithmetic is **truncation error**, given by the <Ref to="m03.taylor-remainder">Taylor remainder</Ref>.
+
+<Theorem title="Forward and central truncation error">
+1. If $f \in C^2$ in a neighborhood of $[x, x + h]$, there exists $\xi \in (x, x + h)$ with $D_+ f(x) - f'(x) = \dfrac{h}{2}f''(\xi)$.
+2. If $f \in C^3$ in a neighborhood of $[x - h, x + h]$, there exists $\xi \in (x - h, x + h)$ with $D_0 f(x) - f'(x) = \dfrac{h^2}{6}f'''(\xi)$.
+
+Forward and backward errors are $\bigO(h)$ (order 1); central error is $\bigO(h^2)$ (order 2).
+</Theorem>
+
+<Proof>
+1. Taylor with Lagrange remainder: $f(x + h) = f(x) + hf'(x) + \tfrac{h^2}{2}f''(\xi)$ with $\xi \in (x, x + h)$. Subtract $f(x)$ and divide by $h$.
+2. Expand through order 3 with a remainder on each side: $f(x \pm h) = f(x) \pm hf'(x) + \tfrac{h^2}{2}f''(x) \pm \tfrac{h^3}{6}f'''(\xi_\pm)$, with $\xi_+ \in (x, x + h)$ and $\xi_- \in (x - h, x)$. Subtraction cancels $f(x)$ and the $f''$ term:
+
+$$
+\frac{f(x + h) - f(x - h)}{2h} = f'(x) + \frac{h^2}{6}\cdot\frac{f'''(\xi_+) + f'''(\xi_-)}{2}.
+$$
+
+The average of $f'''(\xi_+)$ and $f'''(\xi_-)$ lies between them; since $f'''$ is continuous on $[\xi_-, \xi_+]$, the intermediate value theorem gives an $\xi$ in that interval where $f'''$ equals the average.
+</Proof>
+
+Symmetry gives an extra order: in the central difference, even Taylor terms have the same sign in $f(x + h)$ and $f(x - h)$ and cancel upon subtraction. For the same reason, the full expansion of $D_0$ has only even powers of $h$,
+
+$$
+D_0 f(x) = f'(x) + \frac{h^2}{6}f'''(x) + \frac{h^4}{120}f^{(5)}(x) + \frac{h^6}{5040}f^{(7)}(x) + \cdots,
+$$
+
+a fact exploited by Richardson extrapolation below.
+
+### More nodes, higher order: the Taylor table
+
+Where do higher-order formulas come from, such as the five-point central formula
+
+$$
+f'(x) \approx \frac{-f(x + 2h) + 8f(x + h) - 8f(x - h) + f(x - 2h)}{12h}, \qquad \text{error} = -\frac{h^4}{30}f^{(5)}(x) + \bigO(h^6)?
+$$
+
+Taylor-expand each $f(x + s_j h)$ and group by derivative:
+
+$$
+\frac{1}{h^m}\sum_{j=1}^n w_j f(x + s_j h) = \sum_{k \ge 0} \underbrace{\Big(\sum_{j=1}^n w_j \frac{s_j^k}{k!}\Big)}_{\mu_k} h^{k - m} f^{(k)}(x).
+$$
+
+For the right side to equal $f^{(m)}(x)$ plus small error, the “moments” $\mu_k$ must equal $\mu_m = 1$ and $\mu_k = 0$ for other controllable $k$. With $n$ nodes there are $n$ unknowns, so impose $\mu_k = \delta_{km}$ for $k = 0, \dots, n - 1$:
+
+$$
+\sum_{j=1}^n w_j \frac{s_j^k}{k!} = \delta_{km}, \qquad k = 0, 1, \dots, n - 1.
+$$
+
+This is a Vandermonde system (each row is a power of the nodes divided by $k!$), invertible for distinct nodes. This **Taylor table** produces all finite-difference formulas.
+
+<Theorem title="Order of a stencil">
+Let $s_1, \dots, s_n$ be distinct and $0 \le m \le n - 1$. Unique weights satisfy $\mu_k = \delta_{km}$ for $k = 0, \dots, n - 1$: those making the formula exact for every polynomial of degree $\le n - 1$. If $q \ge n$ is the first index with $\mu_q \neq 0$ and $f \in C^{q + 1}$ near $x$, then
+
+$$
+\frac{1}{h^m}\sum_j w_j f(x + s_j h) - f^{(m)}(x) = \mu_q\, h^{q - m} f^{(q)}(x) + \bigO(h^{q - m + 1}).
+$$
+
+Accuracy order is $p = q - m \ge n - m$ and error constant $C = \mu_q$.
+</Theorem>
+
+The proof repeats the calculation with Lagrange remainder of order $q + 1$ at each node. With symmetric nodes and odd $m$, weights are antisymmetric and $\mu_k$ vanishes for every even $k$. If $n$ is even, the first candidate $q = n$ is even and vanishes, gaining an order: two-node stencil $\{-1, 1\}$ has order 2 rather than 1. If $n$ is odd, the center receives weight 0 (its contribution to each $\mu_k$ with $k \ge 1$ is zero and antisymmetry forces it), contributing nothing: the three-node central stencil $\{-1, 0, 1\}$ is the two-node one with an unused node, and its order 2 is the generic $n - m$.
+
+Solving the Vandermonde system works for four or five nodes, but is ill-conditioned and requires a different system per derivative. **Fornberg (1988)** gave a recursive algorithm computing weights for all derivatives $0, \dots, M$ on arbitrary nodes at once, adding nodes one by one without forming a matrix. PDE libraries use it to build stencils on irregular grids, and you will implement it in the lab.
+
+<Figure title="Difference formula builder" interactive caption="Drag nodes (in units of $h$) and choose the derivative. Weights come from Fornberg's algorithm; order $p$ and constant $C$ from the first nonzero moment $\mu_q$. Below is actual formula error on $g(x) = e^{\sin x}$ at $x_0 = 0.6$, computed in float64, with a dashed truncation-plus-rounding model. Start with three symmetric nodes: why does the center weigh 0? Move an endpoint and watch order fall; try the three-node one-sided formula (same order as central, but what constant?) and a third derivative, whose rounding floor rises like $h^{-3}$.">
+  <StencilBuilder locale="en" client:visible />
+</Figure>
+
+Three observations from the figure:
+
+1. **Order is not determined by node count alone.** One-sided $(-3f(x) + 4f(x + h) - f(x + 2h))/(2h)$ and three-node central stencils are order 2, but the one's constant is $-\tfrac13$ versus $\tfrac16$: twice the error at the same $h$. Irregular $\{-1, 0, \tfrac12, 2\}$ is order 3 with four nodes, as $n - m$ predicts.
+2. **Higher order amplifies rounding.** Sum $\sum_j \abs{w_j}$ measures amplification of error in each evaluation of $f$. It is 1 for two-node central, 1.5 for five-node and 4 for the three-node second derivative $(f(x + h) - 2f(x) + f(x - h))/h^2$.
+3. **Higher derivatives are worse.** Rounding error in a formula for $f^{(m)}$ scales as $u/h^m$: higher derivatives raise the floor earlier and preserve fewer digits. That is the next section's topic.
+
+## Truncation plus rounding: the V-shaped curve
+
+The theorem suggests taking $h$ extremely small. Computers show the opposite. Compute $D_+$ for $f(x) = e^x$ at $x = 1$ with $h = 10^{-15}$: relative error is 14%, as the lab cell prints. Subtraction fails. $f(x + h)$ and $f(x)$ agree in nearly all digits, each carrying rounding error of size $u\abs{f}$; subtraction cancels shared digits, leaving noise divided by tiny $h$. This is <Ref to="m09.catastrophic-cancellation">catastrophic cancellation</Ref> caused by the method itself.
+
+To quantify this, suppose the program evaluating $f$ returns $\hat f(y) = f(y)(1 + \delta_y)$ with $\abs{\delta_y} \le \eps_f$. If $f$ is a correctly rounded elementary operation, $\eps_f = u$, the <Ref to="m09.machine-epsilon">unit roundoff</Ref>; for a long program, $\eps_f$ may be much larger. Let $M_0 \approx \abs{f}$ and $M_2 \ge \abs{f''}$ near $x$. Then
+
+$$
+\abs{\hat D_+ f(x) - f'(x)} \le \underbrace{\frac{M_2 h}{2}}_{\text{truncamiento}} + \underbrace{\frac{2\eps_f M_0}{h}}_{\text{redondeo}} =: E(h).
+$$
+
+The first term is the preceding theorem; the second is subtraction error $\hat f(x + h) - \hat f(x)$ (at most $\eps_f\abs{f(x + h)} + \eps_f\abs{f(x)} \approx 2\eps_f M_0$) divided by $h$. Floating-point subtraction and division add relative errors of size $u$, negligible by comparison. This is the familiar <Ref to="m09.forward-error-bound">forward error bound</Ref> viewed differently: differentiation is ill-conditioned because relative input perturbation $\eps_f$ produces output change $2\eps_f M_0/h$, larger as $h$ shrinks.
+
+<Definition title="Optimal step">
+The <Concept id="m09.optimal-step-size">optimal step</Concept> for a difference formula is the $h$ minimizing truncation-plus-rounding bound $E(h)$. For forward differences, $E'(h) = M_2/2 - 2\eps_f M_0/h^2 = 0$ gives
+
+$$
+h_\ast = 2\sqrt{\frac{\eps_f M_0}{M_2}}, \qquad E(h_\ast) = 2\sqrt{\eps_f M_0 M_2}.
+$$
+</Definition>
+
+With $M_0 \approx M_2 \approx 1$ and $\eps_f = u = 2^{-53}$, $h_\ast = 2\sqrt u \approx 2.1\times 10^{-8}$ and error is also $\approx 2.1\times 10^{-8}$: about 8 of the 16 digits of $f$ survive. The rule of thumb is therefore $h \approx \sqrt{\eps} \approx 1.5\times 10^{-8}$, of the same order and the default for `scipy.optimize.approx_fprime`. The formula's $h_\ast \propto \sqrt{\eps_f}$ dependence matters, not the factor 2.
+
+For central differences, truncation is $M_3h^2/6$ and rounding $2\eps_f M_0/(2h) = \eps_f M_0/h$:
+
+$$
+E(h) = \frac{M_3 h^2}{6} + \frac{\eps_f M_0}{h}, \qquad h_\ast = \Big(\frac{3\eps_f M_0}{M_3}\Big)^{1/3}, \qquad E(h_\ast) = \frac{(3\eps_f M_0)^{2/3}M_3^{1/3}}{2}.
+$$
+
+With all quantities of order 1 and $\eps_f = u$, $h_\ast \approx 6.9\times 10^{-6}$ and $E \approx 2.4\times 10^{-11}$: about two-thirds of the digits. Fourth order, with truncation $M_5h^4/30$ and amplification $18/12 = 1.5$, has $h_\ast = (45u/4)^{1/5} \approx 1.0\times 10^{-3}$ and $E \approx 2\times 10^{-13}$. Generally, an order-$p$ formula for the $m$-th derivative has $E(h) \approx A h^p + B u/h^m$, minimized at $h_\ast \propto u^{1/(p + m)}$ with error $\propto u^{p/(p + m)}$. No difference formula reaches $u$: higher order moves the exponent toward 1 but never reaches it.
+
+<Figure title="The V-shaped curve" interactive caption="Relative error of $f'(x_0)$ versus step $h$ on log–log axes, computed live in float64 (JavaScript numbers are binary64) and compared with the exact closed-form derivative. Slide $h$ or click the graph. Truncation dominates to the right of each V, with slope equal to order (1, 2, 4); rounding dominates to the left, with slope $-1$. Enable the model to see bound $E(h)$ with $\eps_f = u$. Switch to $10^6 + \sin x$: its derivative matches $\sin x$, but rounding scales with $\abs{f}$ and every V's bottom rises. Complex step stays flat at $u$ down to $h = 10^{-20}$.">
+  <ErrorVCurve locale="en" client:visible />
+</Figure>
+
+The lab's first cell reports, with $e^x$ at $x = 1$: best forward $h$ is $10^{-8}$ with error $2.4\times 10^{-9}$, central $5.0\times 10^{-6}$ with $8.5\times 10^{-13}$, and fourth-order $3.5\times 10^{-4}$ with $4.5\times 10^{-14}$. Steps match the model's order of magnitude; measured errors are somewhat below the bound because the two evaluation rounding errors do not always combine in the worst direction. With $10^6 + \sin x$, the forward V's bottom rises to $6\times 10^{-6}$ and its best step shifts to $2.5\times 10^{-6}$: $M_0 = 10^6$ enters rounding, not truncation. This occurs with a loss containing a large constant, such as enormous regularization or an unnormalized sum over millions of examples.
+
+<Warning title="The step does not scale itself">
+Optimal step depends on the scales of $x$ and $f$. If $x = 10^6$, the ulp of $x$ is $2^{-33} \approx 1.2\times 10^{-10}$, so $x + 10^{-8}$ can only land on a multiple of that ulp: the actual step has relative error up to $0.6\,\%$, and $f(x + h)$ and $f(x)$ share nearly all digits because the relative change of $x$ is $10^{-14}$. Standard practice uses $h = \sqrt{\eps}\max(1, \abs{x})$ for forward and $h = \eps^{1/3}\max(1, \abs{x})$ for central differences. A second detail: $x + h$ is rounded, so actual step is $(x + h) - x$, not $h$. With $x = 1$ and $h = 10^{-8}$, the cell shows a relative difference of $6\times 10^{-9}$, as large as optimal forward error; some implementations therefore compute `t = x + h; h = t - x` before division.
+</Warning>
+
+## Richardson extrapolation for derivatives
+
+The expansion of $D_0$ has only even powers of $h$: $D_0(h) = f' + c_2h^2 + c_4h^4 + \cdots$. This is exactly the <Ref to="m09.richardson-extrapolation">Richardson extrapolation</Ref> setting from quadrature: combining $D_0(h)$ and $D_0(h/2)$ eliminates term $h^2$,
+
+$$
+R(h) = \frac{4D_0(h/2) - D_0(h)}{3} = f'(x) - \frac{h^4}{480}f^{(5)}(x) + \bigO(h^6).
+$$
+
+Substitute the definition of $D_0$ and let $k = h/2$: $R$ is exactly the five-point central formula with step $k$. Richardson and the Taylor table reach the same result. Repeating, each level $j$ of table $T_{i,j} = T_{i,j-1} + (T_{i,j-1} - T_{i-1,j-1})/(4^j - 1)$ removes another term, $h^{2j}$. **Ridders' method** (1982) organizes the table adaptively, stopping when estimated error stops falling.
+
+The practical advantage over directly writing a high-order formula: Richardson starts with **large** steps where rounding $u/h$ is negligible, letting extrapolation remove truncation. In the cell, with $h_0 = 0.4$ and five reductions, the table reaches relative error $1.8\times 10^{-15}$, much better than a difference with a single $h$. Rounding does not vanish: each level amplifies it slightly, and starting at $h_0 = 10^{-4}$ makes the diagonal drop to $3\times 10^{-13}$ at the first level then rise to $4\times 10^{-11}$. Richardson still requires choosing an initial step.
+
+## Complex step: differentiation without subtraction
+
+If $f$ is real and <Ref to="m03.analytic-function">analytic</Ref> at $x$, evaluate it at a nearby complex point. Expand in the imaginary direction:
+
+$$
+f(x + ih) = f(x) + ih f'(x) - \frac{h^2}{2}f''(x) - i\frac{h^3}{6}f'''(x) + \frac{h^4}{24}f^{(4)}(x) + \cdots
+$$
+
+Since $f$ and its derivatives are real at $x$, odd powers of $ih$ enter the imaginary part and even powers the real part. The derivative appears alone in the imaginary part, **without subtraction**.
+
+<Definition title="Complex-step derivative">
+If $f$ is real on the real axis and holomorphic near $x \in \R$, its <Concept id="m09.complex-step-derivative">complex-step derivative</Concept> is
+
+$$
+f'(x) \approx \frac{\operatorname{Im} f(x + ih)}{h}.
+$$
+</Definition>
+
+<Theorem title="Complex-step error">
+If $f(z) = \sum_k a_k (z - x)^k$ with $a_k \in \R$ in disk $\abs{z - x} < \rho$, then for $0 < h < \rho$
+
+$$
+\frac{\operatorname{Im} f(x + ih)}{h} = \sum_{k \ge 0} (-1)^k \frac{f^{(2k + 1)}(x)}{(2k + 1)!}h^{2k} = f'(x) - \frac{h^2}{6}f'''(x) + \bigO(h^4).
+$$
+</Theorem>
+
+<Proof>
+Substitute $z - x = ih$ into the series: $f(x + ih) = \sum_k a_k i^k h^k$. Since $a_k$ and $h$ are real, the imaginary part receives only odd $k$, $k = 2j + 1$, with $\operatorname{Im}(i^{2j + 1}) = (-1)^j$. With $a_k = f^{(k)}(x)/k!$, dividing by $h$ yields the stated series, convergent because $h < \rho$.
+</Proof>
+
+Truncation is the same size as central differences, $h^2f'''/6$. Rounding differs: without cancellation, if each complex operation has small relative error, result error is of order $u$ relative to $f'$ **for any $h$**. Choose $h$ small enough that $h^2\abs{f'''}/6$ is below $u\abs{f'}$, for example $h = 10^{-20}$, and the derivative retains all digits. In the cell, with Martins, Sturdza and Alonso's (2003) test function $f(x) = e^x/\sqrt{\sin^3 x + \cos^3 x}$ at $x = 1.5$, relative error is $2.2\times 10^{-16}$ (one relative ulp) with $h = 10^{-20}$ and $10^{-100}$, and 0 with $h = 10^{-8}$ and $10^{-300}$; with $h = 10^{-4}$, truncation is visible: $1.3\times 10^{-8}$.
+
+<MarginNote label="History">Lyness and Moler (1967) used complex variables and Cauchy's integral formula to differentiate analytic functions numerically. Squire and Trapp (1998) popularized the single-point formula $\operatorname{Im}f(x + ih)/h$ in a three-page *SIAM Review* note; Martins, Sturdza and Alonso (2003) brought it to industrial fluid and structural dynamics code.</MarginNote>
+
+The price is that **all** code for $f$ must be the real function's holomorphic extension. This excludes:
+
+- **Non-holomorphic functions.** `np.abs(z)` returns modulus $\sqrt{x^2 + h^2}$, which is real: the imaginary part is lost and the derivative is 0. The same applies to `np.linalg.norm`, `np.vdot` and product `v.conj() @ v`, which conjugate. `np.sign(z)` returns $z/\abs{z}$ and a false derivative. Rewrite using each branch's analytic extension: $\abs{x}$ is $z$ if $\operatorname{Re} z \ge 0$ and $-z$ otherwise.
+- **Conversion to real.** `float(z)` raises an error; `astype(float)` silently discards the imaginary part (with a warning few read).
+- **Comparisons and branches.** With Python scalars `z > 0` raises an error; with NumPy arrays comparison is lexicographic and chooses by real part, correct except at ties. At a kink ($\abs{x}$ at 0, `max` at a tie) there is no derivative to compute.
+- **Functions without complex versions.** `np.arctan2` and `np.logaddexp` do not accept complex inputs.
+
+The lab cell tests each case. Also note that $\operatorname{Re} f(x + ih) = f(x) - \tfrac{h^2}{2}f''(x) + \cdots$ gives the second derivative but subtracts $f(x)$: cancellation returns, and with $h = 10^{-20}$ the cell obtains $-1.8\times 10^{25}$ instead of $9.46$.
+
+Complex step is closely related to the next lesson's <Ref to="m09.dual-numbers">dual-number arithmetic</Ref>: there evaluate $f(x + \epsilon)$ with $\epsilon^2 = 0$ instead of $i^2 = -1$, and the part accompanying $\epsilon$ is exactly $f'(x)$, without truncation or $h$. Complex step obtains nearly the same using the `complex` type available in most languages, at the cost of negligible truncation $h^2$.
+
+## Cost: $n$ or $2n$ evaluations per gradient
+
+The above concerns one variable. For the <Ref to="m03.gradient">gradient</Ref> of $f: \R^n \to \R$, estimate each <Ref to="m03.partial-derivative">partial derivative</Ref> separately by perturbing one coordinate at a time:
+
+$$
+\frac{\partial f}{\partial \theta_j}(\theta) \approx \frac{f(\theta + h\vb{e}_j) - f(\theta - h\vb{e}_j)}{2h}, \qquad j = 1, \dots, n.
+$$
+
+Forward differences need $n + 1$ evaluations of $f$ (reusing $f(\theta)$), central $2n$, and complex step $n$ complex evaluations. Cost grows linearly with parameter count, while neural-network $n$ ranges from millions to billions. Baydin et al. (2018) identify numerical differentiation's $\bigO(n)$ complexity for a gradient in $n$ dimensions as its main machine-learning obstacle. <Ref to="m09.reverse-mode-ad">Reverse-mode automatic differentiation</Ref> computes the whole gradient at a small fixed multiple of evaluating $f$, independent of $n$ (the <Ref to="m09.cheap-gradient-principle">cheap gradient principle</Ref>). Finite differences are thus unsuitable for training but useful for **checking**: not every component must be checked, and directional derivative $\grad f(\theta)\T\vb{v} \approx (f(\theta + h\vb{v}) - f(\theta - h\vb{v}))/(2h)$ costs two evaluations for any direction $\vb{v}$.
+
+## Symbolic differentiation and expression growth
+
+The third approach uses a computer algebra system: represent $f$ as an expression tree and apply differentiation rules. <Concept id="m09.symbolic-differentiation">Symbolic differentiation</Concept> returns another exact expression that can be simplified, printed or turned into code. `sympy.diff(sp.exp(x) * sp.sin(x), x)` gives `exp(x)*sin(x) + exp(x)*cos(x)` without $h$ or truncation error.
+
+Composition causes trouble. Product rule $(uv)' = u'v + uv'$ copies $u$ and $v$: if $u$ and $v$ are large expressions themselves, the derivative contains two copies of each plus their derivatives. Baydin et al. (2018, table 1) illustrate this with the **logistic map** $l_1 = x$, $l_{k+1} = 4l_k(1 - l_k)$, which uses $l_k$ twice per step. Already $l_3'$ follows from `sympy.diff` as:
+
+```text
+16*x*(1 - x)*(8*x - 4) - 16*x*(-4*x*(1 - x) + 1) + 16*(1 - x)*(-4*x*(1 - x) + 1)
+```
+
+Size explodes: in the second symbolic cell, `count_ops` counts 21 operations in $l_3'$, 264 in $l_5'$ and 2,096 in $l_7'$, while $l_7$ has 158. Expanding the polynomial does not help: $l_n'$ has degree $2^{n-1} - 1$, and term count also doubles each step.
+
+<Figure title="Expression growth" interactive caption="Above, the expanded tree of $l_n'$, built using product and subtraction rules (simplifying only zeros and ones): each subexpression occurrence is a rectangle, width proportional to its leaves, colored by iteration $k$ where it originates. Below, the same calculation with shared subexpressions: each $l_k$ and $l_k'$ appears once. The size graph shows exact counts up to $n = 12$ on a logarithmic scale. Start at $n = 4$ and play the animation: the tree repeats identical blocks, while the graph reuses them.">
+  <ExpressionSwell locale="en" client:visible />
+</Figure>
+
+The interactive counts nodes in an explicit model (a binary tree with $+$, $-$, $\times$ and negation), different from SymPy's operation count, but the story is the same: the $l_n'$ tree grows from 44 nodes at $n = 3$ to 27,136 at $n = 10$, multiplying by slightly more than 2 per iteration; the shared-subexpression graph adds exactly 8 nodes per iteration, 73 total at $n = 10$. Explosion is a property of **representation**, not the derivative: a tree cannot say “reuse the earlier result.”
+
+**Common subexpression elimination** (`sympy.cse`) restores sharing: find repeated subtrees, name them and return assignments. With `cse`, $l_7'$ falls from 2,096 operations to 93 and growth becomes nearly linear. That list is a sequence of elementary operations, each intermediate saved and reused: exactly the <Ref to="m09.evaluation-trace">evaluation trace</Ref> starting automatic differentiation. Baydin et al. (2018) describe AD this way: symbolically differentiate each elementary operation and save intermediate numerical results. The next lesson starts there.
+
+Symbolic differentiation has another limit no `cse` fixes: it requires the function as a closed expression. A program with data-dependent loops, `if` on intermediates or calls to an iterative solver is not an expression; AD differentiates its concrete execution.
+
+## Gradient checking
+
+Now build the tool motivating the lesson.
+
+<Definition title="Gradient checking">
+<Concept id="m09.gradient-checking">Gradient checking</Concept> compares a program-computed gradient $\vb{g}$ with a finite-difference estimate $\hat{\vb{g}}$ at one or more points using **relative error**
+
+$$
+r_j = \frac{\abs{g_j - \hat g_j}}{\max(\abs{g_j}, \abs{\hat g_j})} \quad (\text{y } r_j = 0 \text{ si ambos son } 0),
+$$
+
+and accepts the gradient if $\max_j r_j$ is below a threshold chosen from expected finite-difference error.
+</Definition>
+
+Each procedural choice builds on what you have seen:
+
+1. **Central differences in float64 with $h \approx \eps^{1/3}\max(1, \abs{\theta_j})$.** With $u = 2^{-53}$ and order-1 scales, expected error is about $10^{-10}$; threshold $10^{-6}$ leaves four orders of margin. In float32, $u = 2^{-24}$ and the same calculation yields optimal error $(3u)^{2/3}/2 \approx 1.6\times 10^{-5}$ at unit scales, practically $10^{-4}$ to $10^{-3}$: the necessary threshold can miss a real 0.01% error.
+2. **Relative, not absolute error.** A correct gradient with components $10^4$ has finite-difference absolute errors $10^{-4}$; one with components $10^{-6}$ can be completely wrong with absolute error $10^{-6}$. Relative error is invariant under scaling $f$.
+3. **A generic point.** Avoid $\theta = 0$ (many terms vanish and an error multiplied by zero is invisible), ties or zero preactivations: at a kink, central differences average both slopes and raise a false alarm no $h$ fixes.
+4. **Random directions for large models.** Comparing $\vb{g}\T\vb{v}$ with numerical directional derivatives for a few random $\vb{v}$ costs 2 evaluations per direction instead of $2n$. An error in any component appears in almost every random direction because $\vb{v}$ has nonzero components in all coordinates with probability 1.
+5. **Taylor test for confirmation.** If $\vb{g}$ is the gradient, remainder $\abs{f(\theta + h\vb{v}) - f(\theta) - h\,\vb{g}\T\vb{v}}$ is $\bigO(h^2)$ by <Ref to="m03.multivariable-taylor">multivariable Taylor expansion</Ref>; if $\vb{g}$ is wrong in direction $\vb{v}$, remainder is $\bigO(h)$. Measuring log–log slope (<Ref to="m09.empirical-order-verification">empirical order verification</Ref>) needs no threshold. This is the <Ref to="m29.gradient-taylor-test">gradient Taylor test</Ref> used in inverse problems with adjoints.
+
+<Figure title="The checker and its traps" interactive caption="A tiny network (2 inputs, 3 ReLU neurons, 16 examples generated with a fixed seed) with mean-square loss plus $(\lambda/2)\norm{\mat{W}}^2$, $\lambda = 10^{-4}$. Bars show relative error of each of 13 analytic-gradient components against central differences; the line is the threshold ($10^{-6}$ in float64, $10^{-2}$ in float32). Initially a subtle bug omits $\lambda\mat{W}$ from the gradient. Inspect float64, then switch to float32 and find an $h$ passing the correct gradient: can you still see the bug? Also try the kink, a ReLU with preactivation exactly 0 on one example.">
+  <GradCheckLab locale="en" client:visible />
+</Figure>
+
+For these particular data, the figure shows: in float64 with $h = 10^{-6}$, the correct gradient has relative error at most $7\times 10^{-9}$, whereas the $\lambda\mat{W}$ bug yields $1.2\times 10^{-4}$ to $2.3\times 10^{-3}$ in the six components of $\mat{W}$: over four orders of separation, with the threshold between them. In float32 with $h = 10^{-6}$ even the correct gradient fails: some errors exceed 1 because the loss difference is only a few float32 ulps. With $h = 10^{-2}$ the correct one falls below threshold (at most $1.8\times 10^{-4}$), but so does the one omitting $\lambda\mat{W}$ ($2.4\times 10^{-3}$): float32 cannot distinguish them. With $h \le 10^{-7.75}$, $\theta_j \pm h$ rounds to $\theta_j$ for components near magnitude 1 (float32 ulp at 1 is $1.2\times 10^{-7}$): effective step is 0 and the quotient is NaN. At the kink, the correct gradient fails in the affected neuron's three components ($W_{11}$, $W_{12}$ and $b_1$, errors 0.24, 0.24 and 0.47), with the same errors for $h = 10^{-6}$ and $h = 10^{-3}$.
+
+## Lab: finite differences, complex step and checker
+
+Start with four single-variable formulas and the V curve for the figure's three functions. Exact derivatives are closed-form.
+
+```python run title="Finite differences from scratch and the V curve"
+import numpy as np
+
+def progresiva(f, x, h):
+    return (f(x + h) - f(x)) / h
+
+def centrada(f, x, h):
+    return (f(x + h) - f(x - h)) / (2 * h)
+
+def cuarto_orden(f, x, h):
+    return (-f(x + 2*h) + 8*f(x + h) - 8*f(x - h) + f(x - 2*h)) / (12 * h)
+
+def paso_complejo(f, x, h):
+    return np.imag(f(x + 1j * h)) / h
+
+# función de prueba de Martins, Sturdza y Alonso (2003) y su derivada exacta
+def f_st(x):
+    return np.exp(x) / np.sqrt(np.sin(x)**3 + np.cos(x)**3)
+
+def df_st(x):
+    s, c = np.sin(x), np.cos(x)
+    g, dg = s**3 + c**3, 3*s*s*c - 3*c*c*s
+    return f_st(x) * (1 - dg / (2 * g))
+
+casos = {"exp en x = 1": (np.exp, 1.0, np.exp(1.0)),
+         "Squire-Trapp en x = 1.5": (f_st, 1.5, df_st(1.5)),
+         "1e6 + sin x en x = 1": (lambda x: 1e6 + np.sin(x), 1.0, np.cos(1.0))}
+metodos = {"progresiva": progresiva, "centrada": centrada,
+           "cuarto orden": cuarto_orden, "paso complejo": paso_complejo}
+hs = 10.0 ** np.arange(-20, -0.49, 0.05)
+
+for nombre, (f, x0, d) in casos.items():
+    print(nombre)
+    for m, D in metodos.items():
+        err = np.array([abs(D(f, x0, h) - d) / abs(d) for h in hs])
+        i = np.argmin(err)
+        print(f"  {m:14s} mejor h = {hs[i]:.1e}   error = {err[i]:.1e}"
+              f"   error con h = 1e-15: {err[np.argmin(abs(hs - 1e-15))]:.1e}"
+              + (f"   peor error con h <= 1e-8: {err[hs <= 1e-8].max():.1e}" if m == "paso complejo" else ""))
+
+u = 2.0**-53
+print("\nmodelo con |f| = |f''| = |f'''| = |f^(5)| = 1 y eps_f = u:")
+print(f"  progresiva    h* = 2 sqrt(u)     = {2*np.sqrt(u):.2e}   E* = {2*np.sqrt(u):.2e}")
+print(f"  centrada      h* = (3u)^(1/3)    = {(3*u)**(1/3):.2e}   E* = {(3*u)**(2/3)/2:.2e}")
+h4 = (11.25*u)**0.2
+print(f"  cuarto orden  h* = (45u/4)^(1/5) = {h4:.2e}   E* = {h4**4/30 + 1.5*u/h4:.2e}")
+
+# el paso que de verdad se usa no es h, sino (x + h) - x
+x, h = 1.0, 1e-8
+print(f"\n(x + h) - x = {(x + h) - x!r}, error relativo respecto a h: {((x + h) - x - h) / h:.1e}")
+```
+
+All three V curves bottom out where the model predicts, and complex step gives zero error or error of order $u$ across $h \le 10^{-8}$. With $h = 10^{-15}$, forward differences lose every digit at $10^6 + \sin x$ (relative error 1: $f(x + h)$ and $f(x)$ are the same floating-point number, so their difference is exactly 0), and fourth order is wrong by a factor $1.8\times 10^4$.
+
+Now Fornberg's algorithm. For each new node $x_i$ it updates weights of previous nodes and computes the new one's using a matrix-free recurrence; the loop performs on the order of $n^2 M$ operations for $n$ nodes and derivatives through $M$. Function `orden` finds the Taylor table's first nonzero moment.
+
+```python run title="Fornberg weights and stencil order"
+import numpy as np
+from fractions import Fraction
+from math import factorial
+
+def fornberg(z, x, M):
+    """Pesos c[j, k] de la derivada k-ésima (k = 0..M) en z con los nodos x[0..n] (Fornberg)."""
+    x = np.asarray(x, dtype=float)
+    n = len(x) - 1
+    c = np.zeros((n + 1, M + 1))
+    c[0, 0] = 1.0
+    c1, c4 = 1.0, x[0] - z
+    for i in range(1, n + 1):
+        mn = min(i, M)
+        c2, c5, c4 = 1.0, c4, x[i] - z
+        for j in range(i):
+            c3 = x[i] - x[j]
+            c2 *= c3
+            if j == i - 1:                      # pesos del nodo nuevo
+                for k in range(mn, 0, -1):
+                    c[i, k] = c1 * (k * c[i - 1, k - 1] - c5 * c[i - 1, k]) / c2
+                c[i, 0] = -c1 * c5 * c[i - 1, 0] / c2
+            for k in range(mn, 0, -1):          # actualización de los anteriores
+                c[j, k] = (c4 * c[j, k] - k * c[j, k - 1]) / c3
+            c[j, 0] = c4 * c[j, 0] / c3
+        c1 = c2
+    return c
+
+def orden(s, w, m):
+    """Primer momento no nulo mu_k = sum_j w_j s_j^k / k! con k > m: error ~ mu_k h^(k-m) f^(k)."""
+    for k in range(m + 1, len(s) + 5):
+        mu = sum(wj * sj**k for wj, sj in zip(w, s)) / factorial(k)
+        if abs(mu) > 1e-10:
+            return k - m, mu
+    return None, 0.0
+
+def frac(v):
+    return str(Fraction(v).limit_denominator(10000))
+
+plantillas = [("progresiva", [0, 1], 1), ("centrada", [-1, 0, 1], 1), ("unilateral 3", [0, 1, 2], 1),
+              ("centrada 5", [-2, -1, 0, 1, 2], 1), ("segunda, 3", [-1, 0, 1], 2),
+              ("irregular", [-1, 0, 0.5, 2], 1)]
+for nombre, s, m in plantillas:
+    w = fornberg(0.0, s, m)[:, m]
+    p, C = orden(s, w, m)
+    print(f"{nombre:13s} m={m}  pesos = [{', '.join(frac(v) for v in w)}]   orden {p}, C = {frac(C)}")
+
+# el orden, medido: al dividir h por 2 el error debe dividirse por 2^p
+f = lambda x: np.exp(np.sin(x))
+d1 = np.cos(0.6) * f(0.6)
+s = [0, 1, 2]
+w = fornberg(0.0, s, 1)[:, 1]
+print("\nunilateral de 3 nodos sobre e^{sin x} en x = 0.6:")
+anterior = None
+for h in [0.1, 0.05, 0.025, 0.0125]:
+    e = abs(sum(wj * f(0.6 + sj * h) for wj, sj in zip(w, s)) / h - d1)
+    print(f"  h = {h:<7} error = {e:.3e}" + (f"   cociente = {anterior / e:.2f}" if anterior else ""))
+    anterior = e
+```
+
+Weights and constants match the text, and error ratios when halving $h$ approach 4: order 2, checked without knowing the constant.
+
+The Richardson table on central differences, with large and small initial steps:
+
+```python run title="Richardson for derivatives"
+import numpy as np
+
+def richardson_derivada(f, x, h0, niveles=6):
+    """Tabla de Richardson sobre la centrada: T[i][j] elimina los términos h^2, ..., h^(2j)."""
+    T = [[0.0] * niveles for _ in range(niveles)]
+    h = h0
+    for i in range(niveles):
+        T[i][0] = (f(x + h) - f(x - h)) / (2 * h)
+        for j in range(1, i + 1):
+            T[i][j] = T[i][j - 1] + (T[i][j - 1] - T[i - 1][j - 1]) / (4**j - 1)
+        h /= 2
+    return T
+
+f, x0, exacta = np.exp, 1.0, np.exp(1.0)
+T = richardson_derivada(f, x0, 0.4)
+print("error relativo (filas: h = 0.4, 0.2, ...; columnas: nivel de extrapolación)")
+for i, fila in enumerate(T):
+    print(f"h = {0.4 / 2**i:<8.4g}" + "  ".join(f"{abs(v - exacta) / exacta:9.1e}" for v in fila[: i + 1]))
+
+# un nivel de Richardson sobre la centrada es la fórmula de cinco puntos con paso h/2
+h = 0.1
+D = lambda h: (f(x0 + h) - f(x0 - h)) / (2 * h)
+rich = (4 * D(h / 2) - D(h)) / 3
+k = h / 2
+cinco = (-f(x0 + 2*k) + 8*f(x0 + k) - 8*f(x0 - k) + f(x0 - 2*k)) / (12 * k)
+print(f"\n(4 D(h/2) - D(h)) / 3 = {float(rich)!r}\nfórmula de 5 puntos    = {float(cinco)!r}")
+
+T = richardson_derivada(f, x0, 1e-4)
+print("\ncon h0 = 1e-4, error de la diagonal:", "  ".join(f"{abs(T[i][i] - exacta)/exacta:.1e}" for i in range(6)))
+```
+
+The two five-point formulas differ only in the last bit because operation order differs. With $h_0 = 0.4$ the level-3 column reaches $1.8\times 10^{-15}$ and the table stalls at $10^{-14}$; with $h_0 = 10^{-4}$ the first level already reaches $3\times 10^{-13}$ and later levels worsen.
+
+Complex step and what breaks it:
+
+```python run title="Complex step and what breaks it"
+import numpy as np
+import warnings
+
+def f_st(x):
+    return np.exp(x) / np.sqrt(np.sin(x)**3 + np.cos(x)**3)
+
+s, c = np.sin(1.5), np.cos(1.5)
+exacta = f_st(1.5) * (1 - (3*s*s*c - 3*c*c*s) / (2 * (s**3 + c**3)))
+for h in [1e-4, 1e-8, 1e-20, 1e-100, 1e-300]:
+    d = np.imag(f_st(1.5 + 1j * h)) / h
+    print(f"h = {h:.0e}   paso complejo = {d:.17f}   error relativo = {abs(d - exacta) / exacta:.1e}")
+print(f"exacta                       {exacta:.17f}")
+
+# la segunda derivada con la parte real vuelve a restar
+for h in [1e-4, 1e-20]:
+    print(f"f'' = 2 (f(x) - Re f(x + ih)) / h^2 con h = {h:.0e}: {2 * (f_st(1.5) - np.real(f_st(1.5 + 1j * h))) / h**2:.6g}")
+
+x, h = 0.7, 1e-20
+def cs(f):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return f"{np.imag(f(x + 1j * h)) / h:.6g}"
+        except TypeError:
+            return "TypeError"
+pruebas = [
+    ("np.tanh(z)", lambda z: np.tanh(z), 1 - np.tanh(x)**2),
+    ("np.log1p(z)", lambda z: np.log1p(z), 1 / (1 + x)),
+    ("np.sqrt(np.sum(v**2))", lambda z: np.sqrt(np.sum(np.array([z, 1.0])**2)), x / np.hypot(x, 1)),
+    ("np.abs(z)**3", lambda z: np.abs(z)**3, 3 * x**2),
+    ("np.linalg.norm(v)", lambda z: np.linalg.norm(np.array([z, 1.0])), x / np.hypot(x, 1)),
+    ("np.vdot(v, v)", lambda z: np.vdot(np.array([z, 2.0]), np.array([z, 2.0])), 2 * x),
+    ("np.sign(z) * z**2", lambda z: np.sign(z) * z**2, 2 * x),
+    ("v.astype(float)**2", lambda z: np.array([z]).astype(float)[0]**2, 2 * x),
+    ("float(z)**2", lambda z: float(z)**2, 2 * x),
+    ("z > 0 (escalar)", lambda z: z**2 if z > 0 else 0.0, 2 * x),
+    ("np.where(arr > 0, ...)", lambda z: np.where(np.array([z]) > 0, np.array([z])**2, 0.0)[0], 2 * x),
+    ("np.arctan2(z, 1)", lambda z: np.arctan2(z, 1.0), 1 / (1 + x * x)),
+    ("np.logaddexp(z, 0)", lambda z: np.logaddexp(z, 0.0), 1 / (1 + np.exp(-x))),
+]
+print(f"\n{'expresión':24s} {'paso complejo':>14s} {'exacta':>10s}")
+for nombre, f, d in pruebas:
+    print(f"{nombre:24s} {cs(f):>14s} {d:10.6g}")
+
+def abs_cs(z):
+    """|x| extendida analíticamente a cada lado de 0: conserva la parte imaginaria."""
+    return np.where(np.real(z) < 0, -z, z)
+print(f"\ncon abs_cs: derivada de |x|^3 en x = -0.7 = {np.imag(abs_cs(-0.7 + 1e-20j)**3) / 1e-20:.6g}"
+      f"   (exacta {-3 * 0.49:.6g})")
+```
+
+Elementary holomorphic functions (`tanh`, `log1p`, a manually written square root of a sum of squares) work. Modulus or conjugation returns 0, `sign` silently gives a false value, and scalar conversions or comparisons fail with `TypeError`. Array comparisons work because NumPy orders complex numbers by real part first. Silent failures such as `abs` or `norm` are dangerous; Martins, Sturdza and Alonso therefore redefine these functions before applying the method to large code.
+
+Finally, the checker. The first function compares directional derivatives in random directions: use it with large models and the following lessons' AD engines. The model is a perceptron with one hidden layer of 8 tanh neurons, 64 examples and regularization $\lambda = 10^{-5}$; the gradient is handwritten with optional bugs.
+
+```python run title="Gradient checking with random directions"
+import numpy as np
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(64, 5))
+y = np.sin(X[:, 0]) + 0.5 * X[:, 1] + 0.1 * rng.normal(size=64)
+LAM = 1e-5
+FORMAS = [(8, 5), (8,), (8,), ()]
+N_PARAM = sum(int(np.prod(f)) for f in FORMAS)
+
+def desempaqueta(theta):
+    partes, i = [], 0
+    for f in FORMAS:
+        k = int(np.prod(f))
+        partes.append(theta[i:i + k].reshape(f))
+        i += k
+    return partes
+
+def perdida(theta, dtype=np.float64):
+    W1, b1, w2, b2 = (p.astype(dtype) for p in desempaqueta(theta.astype(dtype)))
+    Xd, yd = X.astype(dtype), y.astype(dtype)
+    a = np.tanh(Xd @ W1.T + b1)
+    r = a @ w2 + b2 - yd
+    return np.mean(r * r) + dtype(LAM / 2) * np.sum(W1 * W1)
+
+def gradiente(theta, fallo=None):
+    W1, b1, w2, b2 = desempaqueta(theta)
+    a = np.tanh(X @ W1.T + b1)
+    r = a @ w2 + b2 - y
+    dr = (1.0 if fallo == "factor 2" else 2.0) * r / len(y)
+    gw2, gb2 = a.T @ dr, dr.sum()
+    dz = np.outer(dr, w2) * (1 - a * a)
+    gW1, gb1 = dz.T @ X, dz.sum(axis=0)
+    if fallo != "sin lambda W":
+        gW1 = gW1 + LAM * W1
+    if fallo == "signo":
+        gb1 = gb1.copy(); gb1[3] = -gb1[3]
+    return np.concatenate([gW1.ravel(), gb1, gw2, [gb2]])
+
+def comprueba_direcciones(f, g, theta, k=8, h=None, semilla=1):
+    """Máximo error relativo de k derivadas direccionales: 2 evaluaciones de f por dirección."""
+    rng = np.random.default_rng(semilla)
+    h = h if h is not None else (3 * 2.0**-53) ** (1 / 3) * max(1.0, np.max(np.abs(theta)))
+    gt = g(theta)
+    peor = 0.0
+    for _ in range(k):
+        v = rng.normal(size=theta.shape)
+        v /= np.linalg.norm(v)
+        num = (f(theta + h * v) - f(theta - h * v)) / (2 * h)
+        ana = gt @ v
+        peor = max(peor, abs(num - ana) / max(abs(num), abs(ana), 1e-300))
+    return peor
+
+theta = 0.5 * rng.normal(size=N_PARAM)
+print(f"{N_PARAM} parámetros; con 8 direcciones: 16 evaluaciones en lugar de {2 * N_PARAM}")
+for fallo in [None, "signo", "factor 2", "sin lambda W"]:
+    e64 = comprueba_direcciones(perdida, lambda t: gradiente(t, fallo), theta)
+    e32 = comprueba_direcciones(lambda t: perdida(t, np.float32), lambda t: gradiente(t, fallo), theta, h=1e-2)
+    print(f"gradiente {str(fallo or 'correcto'):13s}  float64: {e64:.1e}   float32 (h = 1e-2): {e32:.1e}")
+
+# prueba de Taylor: el resto f(θ + hv) - f(θ) - h g·v es O(h^2) solo si g es el gradiente
+v = rng.normal(size=N_PARAM); v /= np.linalg.norm(v)
+print("\nprueba de Taylor (resto frente a h = 1e-1 ... 1e-5)")
+for fallo in [None, "sin lambda W"]:
+    g = gradiente(theta, fallo)
+    restos = [abs(perdida(theta + h * v) - perdida(theta) - h * (g @ v)) for h in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5]]
+    pend = [np.log10(restos[i] / restos[i + 1]) for i in range(4)]
+    print(f"  {str(fallo or 'correcto'):13s} restos = {', '.join(f'{r:.1e}' for r in restos)}"
+          f"   pendientes = {', '.join(f'{p:.2f}' for p in pend)}")
+
+# un pliegue: f(w) = sum relu(w) + |w|^2 / 2 en un punto con w_2 = 0
+f = lambda w: np.maximum(w, 0).sum() + 0.5 * w @ w
+gw = lambda w: (w > 0).astype(float) + w           # convenio relu'(0) = 0, como PyTorch
+w = np.array([0.3, 0.0, -0.2])
+num = np.array([(f(w + 1e-6 * e) - f(w - 1e-6 * e)) / 2e-6 for e in np.eye(3)])
+print(f"\npliegue: analítico = {gw(w)}, numérico = {np.round(num, 6)}")
+```
+
+Read the output carefully; it summarizes the lesson:
+
+- In float64, the correct gradient gives $2.6\times 10^{-9}$ and the three bugs $0.74$, $0.50$ and $2.0\times 10^{-4}$. The $\lambda\mat{W}$ bug is subtle (a term of size $10^{-5}$) but almost five orders above noise.
+- In float32, the **correct** gradient gives $4.7\times 10^{-4}$ and the one omitting $\lambda\mat{W}$ gives $2.6\times 10^{-4}$: less than the correct one. No threshold separates them.
+- The correct gradient's Taylor test has slope $2.00$ throughout; the gradient omitting $\lambda\mat{W}$ starts at 2 (large $h$ makes the quadratic term dominate) and falls to $1.33$ between $h = 10^{-4}$ and $10^{-5}$, toward 1 as linear error takes over.
+- At the kink, the correct gradient (under convention $\relu'(0) = 0$) gives 0 in the second component and central differences give 0.5, the mean of both slopes.
+
+## Symbolic differentiation with SymPy
+
+The second lab measures expression growth in the logistic map, the effect of `cse` and evaluation cost.
+
+```python run title="SymPy: growth, cse and lambdify"
+import time
+import numpy as np
+import sympy as sp
+
+x = sp.Symbol("x")
+l = x
+print(" n   ops(l_n)   ops(l_n')   ops(expand(l_n'))   ops con cse")
+for n in range(1, 8):
+    d = sp.diff(l, x)
+    sustituciones, (reducida,) = sp.cse(d)
+    ops_cse = sum(sp.count_ops(e) for _, e in sustituciones) + sp.count_ops(reducida)
+    exp_ops = sp.count_ops(sp.expand(d)) if n <= 6 else None
+    print(f"{n:2d} {sp.count_ops(l):10d} {sp.count_ops(d):11d} "
+          f"{str(exp_ops if exp_ops is not None else '-'):>19s} {ops_cse:14d}")
+    if n == 7:
+        d7, l7 = d, l
+    l = 4 * l * (1 - l)
+
+print("\nl_3' tal cual sale de sympy.diff:\n ", sp.diff(4*(4*x*(1 - x))*(1 - 4*x*(1 - x)), x))
+
+# tres maneras de evaluar l_7'(x) en 50 000 puntos
+xs = np.linspace(0.0, 1.0, 50_000)
+f_sin = sp.lambdify(x, d7, "numpy", cse=False)
+f_cse = sp.lambdify(x, d7, "numpy", cse=True)
+f_l7 = sp.lambdify(x, l7, "numpy", cse=True)
+def mide(fn, rep=3):
+    t = time.perf_counter()
+    for _ in range(rep):
+        fn()
+    return (time.perf_counter() - t) / rep
+t_sin = mide(lambda: f_sin(xs))
+t_cse = mide(lambda: f_cse(xs))
+h = 1e-5
+t_fd = mide(lambda: (f_l7(xs + h) - f_l7(xs - h)) / (2 * h))
+ref = f_cse(xs)
+err_fd = np.max(np.abs((f_l7(xs + h) - f_l7(xs - h)) / (2 * h) - ref) / np.maximum(1.0, np.abs(ref)))
+print(f"\nl_7' sin cse: {t_sin*1e3:.1f} ms   con cse: {t_cse*1e3:.1f} ms   diferencias centradas: {t_fd*1e3:.1f} ms")
+print(f"coinciden sin y con cse: {np.allclose(f_sin(xs), ref, rtol=1e-9, atol=1e-6)}"
+      f"   error de las centradas (relativo a max(1, |l'|)): {err_fd:.1e}")
+```
+
+The table confirms the figure under another size model: operations of $l_n'$ grow by slightly less than threefold per iteration (768 to 2,096 between $n = 6$ and $n = 7$), expanded-form operations double (44 to 92 between $n = 5$ and $n = 6$, the polynomial degree), and `cse` form grows only slightly faster than linearly (67 and 93). Browser timings vary by run, but their order is robust: unshared evaluation costs over ten times `cse` evaluation, as the operation ratio suggests (2,096 versus 93). Central differences evaluate $l_7$ only twice and are cheapest but have 1.8% error: $l_7$ is a degree-64 polynomial with enormous high derivatives, so truncation $h^2 f'''/6$ with $h = 10^{-5}$ is no longer small. AD will combine symbolic accuracy with numerical cost.
+
+## In libraries
+
+- **`scipy.optimize.approx_fprime(x, f, epsilon)`** computes gradients using **forward** differences, with default `epsilon` $\sqrt{\eps} \approx 1.49\times 10^{-8}$ (a scalar or component vector). A custom central difference is better for checking.
+- **`scipy.optimize.check_grad(f, grad, x0)`** returns the 2-norm of the difference between `grad(x0)` and `approx_fprime`: an **absolute error**. With `direction="random"` it compares in one random direction.
+- **`torch.autograd.gradcheck(fn, inputs)`** compares the Jacobian from `backward` against central differences, with defaults `eps=1e-6`, `atol=1e-5` and `rtol=1e-3`, accepting if $\abs{a - n} \le \text{atol} + \text{rtol}\,\abs{n}$ for every entry. It warns when inputs are not double precision.
+- **`sympy.diff`, `sympy.cse` and `sympy.lambdify(..., cse=True)`** differentiate, share subexpressions and generate a NumPy function, as in the lab.
+
+```python run title="check_grad measures absolute error"
+import numpy as np
+from scipy.optimize import approx_fprime, check_grad
+
+x0 = np.array([0.3, -1.2, 2.0])
+grande = lambda x: 1e4 * np.sum(np.exp(x))
+g_grande = lambda x: 1e4 * np.exp(x)                    # correcto
+pequena = lambda x: 1e-6 * np.sum(x**2)
+g_pequena_mal = lambda x: 1e-6 * x                      # falta el 2
+
+print("approx_fprime (progresiva):", approx_fprime(x0, grande))
+print("gradiente exacto:          ", g_grande(x0))
+
+def centrada(f, x, h=6e-6):
+    hs = h * np.maximum(1.0, np.abs(x))
+    return np.array([(f(x + hj * e) - f(x - hj * e)) / (2 * hj) for hj, e in zip(hs, np.eye(len(x)))])
+
+def rel_max(g, gn):
+    return np.max(np.abs(g - gn) / np.maximum(np.maximum(np.abs(g), np.abs(gn)), 1e-300))
+
+for nombre, f, g in [("grande, correcto", grande, g_grande), ("pequeña, sin el 2", pequena, g_pequena_mal)]:
+    print(f"{nombre:18s} check_grad = {check_grad(f, g, x0):.1e}"
+          f"   error relativo máximo (centradas) = {rel_max(g(x0), centrada(f, x0)):.1e}")
+```
+
+`check_grad` returns a number about 600 times larger for the correct gradient ($1.4\times 10^{-3}$) than for the incorrect one ($2.4\times 10^{-6}$): it measures the scale of $f$, not gradient quality. Relative error separates them by ten orders of magnitude.
+
+Now `gradcheck` on a PyTorch function with handwritten backward pass and two bugs: one gross (use $\sigma(2x)$ instead of $\sigma(x)$) and one precision-related (compute sigmoid in float32 within float64 `backward`). This cell requires PyTorch and runs locally.
+
+```python run runtime=local title="torch.autograd.gradcheck and its tolerances"
+import warnings
+import torch
+from torch.autograd.gradcheck import GradcheckError
+
+class SoftplusAMano(torch.autograd.Function):
+    """softplus(x) = log(1 + e^x) con el backward escrito a mano. Derivada correcta: sigmoid(x)."""
+    @staticmethod
+    def forward(ctx, x, fallo):
+        ctx.save_for_backward(x)
+        ctx.fallo = fallo
+        return torch.nn.functional.softplus(x)
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        (x,) = ctx.saved_tensors
+        if ctx.fallo == "sigmoid(2x)":
+            s = 0.5 * (1 + torch.tanh(x))                # = sigmoid(2x): parecida, pero otra función
+        elif ctx.fallo == "sigmoid en float32":
+            s = torch.sigmoid(x.float()).to(x.dtype)       # pierde precisión sin avisar
+        else:
+            s = torch.sigmoid(x)
+        return grad_out * s, None
+
+torch.manual_seed(0)
+configs = [("float64, tolerancias por defecto", torch.float64, {}),
+           ("float32, tolerancias por defecto", torch.float32, {}),
+           ("float64, atol=1e-9, rtol=1e-8", torch.float64, dict(atol=1e-9, rtol=1e-8))]
+for nombre, dtype, tol in configs:
+    x = torch.randn(20, dtype=dtype, requires_grad=True)
+    print(nombre)
+    for fallo in (None, "sigmoid(2x)", "sigmoid en float32"):
+        with warnings.catch_warnings(record=True) as avisos:
+            warnings.simplefilter("always")
+            try:
+                torch.autograd.gradcheck(lambda t: SoftplusAMano.apply(t, fallo), (x,), **tol)
+                res = "pasa"
+            except GradcheckError:
+                res = "falla (Jacobian mismatch)"
+        aviso = "  [aviso: la entrada no es float64]" if any("double precision" in str(a.message) for a in avisos) else ""
+        print(f"   backward {str(fallo or 'correcto'):20s} {res}{aviso}")
+```
+
+With default tolerances and float64, `gradcheck` detects the gross bug but misses the precision bug: float32 sigmoid relative error of order $u_{32} = 2^{-24} \approx 6\times 10^{-8}$ easily fits within `rtol=1e-3`. In float32 everything fails, including correct `backward`, with a warning that input is not double precision. Tolerances tuned to actual float64 central-difference error ($\approx 10^{-10}$) reveal the precision bug too. Defaults avoid false alarms rather than find small bugs; tune them when writing your own `backward`.
+
+## Common mistakes
+
+<Warning title="Using h = 1e-15 believing smaller is always better">
+Convergence $D_+ \to f'$ when $h \to 0$ assumes exact arithmetic. In floating point, below the optimal step error grows as $u\abs{f}/h$: with $h = 10^{-15}$, the forward difference for $e^x$ at $x = 1$ has 14% error and that for $10^6 + \sin x$ gives 0. Use $h \approx \sqrt{\eps}\max(1, \abs{x})$ for forward and $h \approx \eps^{1/3}\max(1, \abs{x})$ for central differences, or complex step if $f$ supports it.
+</Warning>
+
+<Warning title="Checking gradients in float32">
+In float32, central-difference error at optimal step is around $10^{-4}$ or more, so the threshold must be $10^{-2}$ or $10^{-3}$ and smaller relative bugs pass. In the lab, the gradient omitting $\lambda\mat{W}$ had smaller error than the correct one. Check in float64 even if training uses float32 or bfloat16: convert model and data with `.double()` only for checking.
+</Warning>
+
+<Warning title="Checking gradients at nondifferentiable points">
+At ReLU preactivation 0, `max` with a tie, or $\abs{x}$ at 0, central differences return the mean of one-sided slopes while the program's convention (PyTorch takes $\relu'(0) = 0$) returns something else. This is a false alarm. Choose random points instead of zero initializations; if one component fails, check whether a preactivation is within $h$ of 0.
+</Warning>
+
+<Warning title="Using absolute error for gradients on very different scales">
+`np.allclose` with default `atol` or `check_grad` measure absolute differences. If loss is $10^4$, a correct gradient yields differences $10^{-3}$; if it is $10^{-6}$, a completely wrong gradient yields $10^{-6}$. Compare componentwise relative error $\abs{g - \hat g}/\max(\abs{g}, \abs{\hat g})$, protecting the denominator when both are 0.
+
+Relative error has its own limit. Rounding noise of component $j$ is $\eps_f\abs{f}/h$, proportional to $\abs{f}$ rather than $\abs{g_j}$: if $f = \sum_j s_je^{x_j}$ with $s = (10^4, 1, 10^{-4})$, then $\abs{f} \approx 10^4$, absolute noise at optimal step is about $10^{-7}$ in every component, and against $g_3 \approx 10^{-4}$ is $10^{-3}$ relative error even for a perfect gradient. No bug-detecting threshold rescues a component $10^8$ times smaller than $f$; check that part separately (with a loss depending only on it) or use complex step.
+</Warning>
+
+## Exercises
+
+<NumericExercise id="paso-optimo-progresiva" title="Optimal forward-difference step" difficulty={1} question="With model $E(h) = \tfrac{M_2}{2}h + \tfrac{2\eps_f M_0}{h}$, where $M_0 = \abs{f(x)} = 1$, $M_2 = \abs{f''} = 1$ and each evaluation of $f$ is correctly rounded in float64 ($\eps_f = u = 2^{-53} \approx 1.11\times 10^{-16}$), what step $h$ minimizes the bound?" answer={2.1073424255447017e-8} rtol={0.02} hints={["Differentiate $E(h)$ with respect to $h$ and set it to zero.", String.raw`Solve for $h^2$ and substitute; check which epsilon you use.`]} solution="$E'(h) = \tfrac{M_2}{2} - \tfrac{2\eps_f M_0}{h^2} = 0$ gives $h_\ast = 2\sqrt{\eps_f M_0/M_2} = 2\sqrt{u} = \sqrt{2\eps} \approx 2.11\times 10^{-8}$, with $\eps = 2^{-52}$. Minimum error is $E(h_\ast) = 2\sqrt{u} \approx 2.1\times 10^{-8}$: about 8 of 16 digits. The rule $h \approx \sqrt{\eps} \approx 1.5\times 10^{-8}$ has the same order; what matters is $h_\ast \propto \sqrt{\eps_f}$." commonMistakes={{ "1.4901161193847656e-8": String.raw`That is $\sqrt{2u} = \sqrt{\eps}$, the rule of thumb, also obtained by forgetting the rounding factor 2 ($E = h/2 + u/h$ gives $h^2 = 2u$). Here rounding is $2u/h$ and $h_\ast^2 = 4u$.`, "1.0536712127723509e-8": String.raw`That is $\sqrt{u}$: you obtained $h^2 = u$. From $\tfrac12 - \tfrac{2u}{h^2} = 0$ comes $h^2 = 4u$, whose square root supplies the missing factor 2.`, "4.806217383937355e-6": "$u^{1/3}$ is the optimal central step scale, not forward." }} />
+
+<NumericExercise id="error-centrada-float32" title="Central-difference digits in float32" difficulty={2} question="For central-difference model $E(h) = \tfrac{M_3}{6}h^2 + \tfrac{\eps_f M_0}{h}$, $M_0 = M_3 = 1$ and $\eps_f = u = 2^{-24}$ (float32), what is the minimum of bound $E$?" answer={1.58697801441338e-5} rtol={0.02} hints={["First find the optimal step: $E'(h) = 0$.", "Substitute into both terms and express each as a multiple of the same power of $3u$."]} solution="$E'(h) = \tfrac{h}{3} - \tfrac{u}{h^2} = 0$ gives $h_\ast = (3u)^{1/3} \approx 5.63\times 10^{-3}$. Thus $E(h_\ast) = \tfrac{(3u)^{2/3}}{6} + \tfrac{u}{(3u)^{1/3}} = (3u)^{2/3}\big(\tfrac16 + \tfrac13\big) = \tfrac{(3u)^{2/3}}{2} \approx 1.59\times 10^{-5}$: fewer than 5 digits. A float32 checker therefore cannot distinguish a relative $10^{-4}$ bug from noise." commonMistakes={{ "3.17395602882676e-5": "That is $(3u)^{2/3}$; correctly summing the two terms gives half: $(3u)^{2/3}(1/6 + 1/3)$.", "0.000244140625": String.raw`$\sqrt{u}$ is the forward error scale, not central.`, "0.005633787384013315": String.raw`That is optimal step $h_\ast$, not error.`, "2.4024682708074624e-11": String.raw`That is the float64 minimum ($u = 2^{-53}$); the question asks for float32 with $u = 2^{-24}$, six orders apart.` }} />
+
+<NumericExercise id="peso-segunda-unilateral" title="A one-sided second derivative" difficulty={2} question="Construct $f''(x) \approx h^{-2}\big[w_0 f(x) + w_1 f(x + h) + w_2 f(x + 2h) + w_3 f(x + 3h)\big]$, exact for polynomials of degree $\le 3$. What is $w_1$?" answer={-5} rtol={1e-9} hints={[String.raw`Conditions are $\sum_j w_j s_j^k/k! = \delta_{k2}$ for $k = 0, 1, 2, 3$, with $s = (0, 1, 2, 3)$.`, String.raw`Multiply each equation by $k!$ to remove factorials and eliminate $w_0$ using the first.`]} solution="The system is $w_0 + w_1 + w_2 + w_3 = 0$, $w_1 + 2w_2 + 3w_3 = 0$, $w_1 + 4w_2 + 9w_3 = 2$, $w_1 + 8w_2 + 27w_3 = 0$. Subtract equations two and three to get $2w_2 + 6w_3 = 2$; subtract three and four for $4w_2 + 18w_3 = -2$. Thus $w_3 = -1$, $w_2 = 4$, $w_1 = -2w_2 - 3w_3 = -5$ and $w_0 = 2$: formula $(2f_0 - 5f_1 + 4f_2 - f_3)/h^2$. The next moment is $\sum w_j s_j^4/24 = -11/12$, giving error $-\tfrac{11}{12}h^2 f^{(4)}(x)$: order 2, constant eleven times central's ($\tfrac{1}{12}$), with $\sum\abs{w_j} = 12$ versus 4." commonMistakes={{ "-2": "That is the central weight of the centered second derivative $(1, -2, 1)$; one-sided nodes change the weights.", "4": "That is $w_2$.", "2": "That is $w_0$, the weight of $f(x)$." }} />
+
+<NumericExercise id="richardson-un-paso" title="One Richardson step" difficulty={2} question="For $f(x) = e^x$ at $x = 0$, central difference is $D_0(h) = \sinh(h)/h$: $D_0(0.2) = 1.0066800127$ and $D_0(0.1) = 1.0016675002$. What does one Richardson extrapolation step produce from these values?" answer={0.9999966627} rtol={2e-9} hints={[String.raw`The error of $D_0$ has only even powers: $D_0(h) = f' + c_2h^2 + \bigO(h^4)$.`, String.raw`Expand $D_0(0.2)$ and $D_0(0.1)$ and find a linear combination with coefficients summing to 1 that removes $c_2$.`]} solution="$R = (4D_0(0.1) - D_0(0.2))/3 = (4.0066700008 - 1.0066800127)/3 = 0.9999966627$. Error $-3.3\times 10^{-6}$ matches term $-h^4f^{(5)}/480$ with $h = 0.2$: $-0.0016/480 = -3.33\times 10^{-6}$. The two central differences had errors $6.7\times 10^{-3}$ and $1.7\times 10^{-3}$." commonMistakes={{ "0.9966549877": String.raw`You used factor 2 as if error were $\bigO(h)$: $2D_0(0.1) - D_0(0.2)$. Central error is $\bigO(h^2)$ and factor is 4.`, "1.0083508502": "The steps are swapped: multiply the smaller-step $D_0(0.1)$ by 4.", "1.0013333327": "You used second-level factor 16, $(16D_0(h/2) - D_0(h))/15$, removing $h^4$; the first step removes $h^2$." }} />
+
+<ProofExercise id="centrada-y-paso-optimo" title="Central-difference error and optimal step" difficulty={2} statement="If $f \in C^3$ near $x$, $\abs{f'''} \le M_3$, $\abs{f} \le M_0$ and each evaluation of $f$ has relative error $\le \eps_f$, then computed central-difference error is at most $E(h) = \tfrac{M_3h^2}{6} + \tfrac{\eps_f M_0}{h}$, minimized at $h_\ast = (3\eps_f M_0/M_3)^{1/3}$ with $E(h_\ast) \propto \eps_f^{2/3}$." setup="Separate truncation (exact arithmetic) from rounding (evaluation of $f$)." steps={[
+  { prompt: String.raw`Which expansions give truncation error?`, options: [String.raw`$f(x \pm h) = f(x) \pm hf'(x) + \tfrac{h^2}{2}f''(x) \pm \tfrac{h^3}{6}f'''(\xi_\pm)$, with a Lagrange remainder on each side.`, String.raw`$f(x \pm h) = f(x) \pm hf'(\xi_\pm)$, the mean value theorem.`, String.raw`$f(x + h) - f(x - h) = 2hf'(x)$ exactly because even terms cancel.`], answer: 0, optionNotes: [String.raw`Correct: order 3 reveals the first term that does not cancel.`, String.raw`The mean value theorem gives $D_0 = (f'(\xi_+) + f'(\xi_-))/2$, only $\bigO(h)$ error: cancellation of the $f''$ term is lost.`, String.raw`Even terms cancel, but odd terms of order 3 and above do not: exact equality is false except for polynomials of degree $\le 2$.`] },
+  { prompt: String.raw`What remains after subtracting and dividing by $2h$?`, options: [String.raw`$D_0 - f'(x) = \tfrac{h^2}{12}(f'''(\xi_+) + f'''(\xi_-)) = \tfrac{h^2}{6}f'''(\xi)$ for some $\xi$, by the intermediate value theorem for continuous $f'''$.`, String.raw`$D_0 - f'(x) = \tfrac{h^2}{6}f'''(x)$ exactly.`, String.raw`$D_0 - f'(x) = \tfrac{h^2}{3}f'''(\xi)$, because both remainders add.`], answer: 0, optionNotes: [String.raw`Correct. Truncation is therefore bounded by $M_3h^2/6$.`, String.raw`That is only the first expansion term: Lagrange remainder points differ and $f'''(x)$ cannot be used without an additional $\bigO(h^3)$ term.`, String.raw`Remainders sum to $\tfrac{h^3}{6}(f'''(\xi_+) + f'''(\xi_-))$, then divide by $2h$: $\tfrac{h^2}{12}$ times the sum, or $\tfrac{h^2}{6}$ times the mean.`] },
+  { prompt: String.raw`What is the rounding error?`, options: [String.raw`$\abs{\hat f(x + h) - \hat f(x - h) - (f(x + h) - f(x - h))} \le 2\eps_f M_0$, giving $\eps_f M_0/h$ after division by $2h$.`, String.raw`$\eps_f M_0$, because each evaluation's relative error is $\eps_f$.`, String.raw`$\eps_f\abs{f'(x)}$, because a derivative is computed.`], answer: 0, optionNotes: [String.raw`Correct: absolute errors $\eps_f\abs{f(x \pm h)}$ add in the worst case and division by $2h$ amplifies them.`, String.raw`Division by $2h$ is missing: it makes rounding grow as $h \to 0$.`, String.raw`Each evaluation's error is relative to $f$, not $f'$. Subtraction does not make it small: it causes cancellation.`] },
+  { prompt: String.raw`Where is the minimum of $E(h) = M_3h^2/6 + \eps_f M_0/h$?`, options: [String.raw`$E'(h) = M_3h/3 - \eps_f M_0/h^2 = 0$, so $h_\ast^3 = 3\eps_f M_0/M_3$, and $E(h_\ast) = \tfrac12(3\eps_f M_0)^{2/3}M_3^{1/3}$.`, String.raw`Where the terms are equal: $M_3h^2/6 = \eps_f M_0/h$, so $h_\ast = (6\eps_f M_0/M_3)^{1/3}$.`, String.raw`$h_\ast = \sqrt{\eps_f}$, as for forward differences.`], answer: 0, optionNotes: [String.raw`Correct. Since $E$ is convex for $h > 0$ ($E'' > 0$), this critical point is the global minimum. Minimum error scales as $\eps_f^{2/3}$: two-thirds of the digits.`, String.raw`Equating terms gives the correct order ($\propto \eps_f^{1/3}$) but not the minimizer: at the minimum rounding is twice truncation.`, String.raw`The square root balances linear truncation in $h$ with rounding $1/h$; here truncation is quadratic and exponent $1/3$.`] }
+]} conclusion="Thus computed central-difference error is $\le M_3h^2/6 + \eps_f M_0/h$, minimized at $h_\ast = (3\eps_f M_0/M_3)^{1/3}$ with error $\tfrac12(3\eps_f M_0)^{2/3}M_3^{1/3}$. With $\eps_f = u = 2^{-53}$ and unit scales, $h_\ast \approx 6.9\times 10^{-6}$ and error $2.4\times 10^{-11}$." />
+
+<Quiz id="paso-complejo-numpy" title="Why complex step works and what breaks it" difficulty={2} question="For $\operatorname{Im} f(x + ih)/h$ with $f$ real analytic at $x$ and $h = 10^{-20}$, which statements are true?" options={["It avoids cancellation because $f'(x)$ appears alone in the imaginary part: $f(x)$ is not subtracted.", "It avoids cancellation because complex arithmetic uses twice as many bits as real arithmetic.", "If $f$ uses `np.abs(z)`, the result is 0 even if the real derivative is not.", "If $f$ uses `np.tanh(z)`, the result is wrong because tanh has poles in the complex plane.", String.raw`Its truncation error is $\bigO(h)$, like forward differences, and negligible with $h = 10^{-20}$.`]} answer={[0, 2]} optionNotes={["Correct: the real part contains $f(x)$ and even terms; the imaginary part contains $hf'(x)$ and odd terms. Dividing by $h$ does not amplify error from subtracting similar values because none are subtracted.", "A complex number is two independent float64 values: each has the same precision as a real number. The difference is no subtraction.", "Correct: " + "`np.abs`" + String.raw` returns the modulus, a real number, so the imaginary part disappears. Use each branch's analytic extension, $\pm z$ according to the sign of $\operatorname{Re} z$.`, String.raw`Tanh poles are at $\pm i\pi/2$; for $\abs{h} < \pi/2$ it is holomorphic on the segment and the method works (in the cell, ` + "`np.tanh`" + " gives the exact derivative).", "Truncation is $h^2 f'''(x)/6$, order 2 like central differences: even powers of $ih$ are real."]} explanation="Complex step replaces subtraction with a code requirement: everything must be the real function's holomorphic extension. abs, norm, vdot and conj lose the imaginary part; sign gives a false value; float() and scalar comparisons raise TypeError; arctan2 and logaddexp do not accept complex inputs." />
+
+<Quiz id="coste-gradiente-numerico" title="Gradient of a large model" difficulty={1} question="A model has $10^7$ parameters and evaluating its loss takes 1 s. How long would a full central-difference gradient take?" options={["About 2 s, because central differences use two evaluations.", "About 116 days.", "About 231 days.", "About 23 days."]} answer={2} optionNotes={[String.raw`Two evaluations give a directional derivative, not the gradient: each of $10^7$ partials needs its own pair $f(\theta \pm h\vb{e}_j)$.`, "That is $10^7$ evaluations, the cost of complex step or forward differences (which use $n + 1$). Central differences use $2n$.", String.raw`Correct: $2 \times 10^7$ evaluations of 1 s are $2\times 10^7/86\,400 \approx 231$ days. Reverse-mode AD gives the same gradient for a small multiple of 1 s.`, String.raw`You divided by $864\,000$ instead of $86\,400$ (one extra zero in seconds per day): $2\times 10^7$ s is 231 days, about 7.6 months.`]} explanation="Finite differences cost $\\bigO(n)$ evaluations per gradient. Verification does not require the whole gradient: a few random directional derivatives, two evaluations each, detect almost any error." />
+
+<Quiz id="leer-verificacion" title="Reading a verification report" difficulty={3} question="You check a new ReLU layer whose `backward` treats all neurons with the same vectorized code, using central differences in float64 with $h = 10^{-6}$. All components have relative error between $10^{-11}$ and $10^{-9}$ except three, at $0.24$, $0.23$ and $0.47$: two weights and the bias of one neuron. Changing $h$ to $10^{-4}$ leaves them at $0.24$, $0.23$ and $0.47$. What is most likely?" options={["A gradient bug in that neuron: an error unchanged with $h$ cannot be from finite differences.", "The step is too small and rounding dominates those components.", "One preactivation of that neuron is exactly 0 (or within $h$) for an example: central differences average the two ReLU slopes.", String.raw`A ReLU mask bug, such as using $z \ge 0$ instead of $z > 0$.`]} answer={2} optionNotes={["Natural, but at a kink central-difference error also remains unchanged with $h$ while $h$ exceeds distance to the kink: the average slope is the same. A vectorized-code bug would affect all neurons, not just one.", String.raw`Rounding errors vary with $h$ (like $u/h$) and affect all components, not three from one neuron.`, String.raw`Correct: error stable under changing $h$ and concentrated in one neuron's parameters when code treats them identically signals a kink. Check by moving the point (another seed) or finding a preactivation with $\abs{z} < h$. The interactive shows this in «Pliegue» mode.`, String.raw`A reasonable suspicion because it matters only at exactly $z = 0$, but it is not a bug: the derivative does not exist at the kink and any convention is valid. With $z \ge 0$ the analytic gradient takes the right slope while the central difference still averages, so error remains. The point is the cause.`]} explanation="A good checker distinguishes finite-difference noise (depends on $h$, with smaller $h$ amplifying rounding, and affects everything), kinks (independent of $h$, disappear when the point moves), and real bugs (independent of $h$ and point)." />
+
+<Quiz id="cse-y-ad" title="What cse does" difficulty={2} question="Which statement about symbolic differentiation of $l_{k+1} = 4l_k(1 - l_k)$ is correct?" options={["The derivative grows exponentially because its polynomial degree is $2^{n-1} - 1$; no representation can avoid it.", "The tree grows exponentially because the product rule copies $l_k$ and $l_k'$ at each step; with shared subexpressions, size grows linearly in $n$.", "`cse` simplifies the derivative algebraically, reducing operations.", "Expanding the polynomial is best because its term count grows linearly."]} answer={1} optionNotes={["Degree is exponential, but the recurrence evaluates the function in $3(n - 1)$ operations: degree does not force exponential representation if results are shared.", "Correct: calculate each $l_k$ and $l_k'$ once and reuse it. The interactive graph adds 8 nodes per iteration; it is AD's evaluation trace.", "`cse` does not simplify algebraically: it names identical subexpressions and computes them once. Value is unchanged; the expression is shorter.", "An expanded polynomial of degree $2^{n-1} - 1$ has on the order of $2^{n-1}$ terms: also doubling per iteration (the cell has 44 and 92 operations for $n = 5$ and $n = 6$)."]} explanation="Explosion belongs to the tree representation, not the derivative. Sharing subexpressions turns the symbolic derivative into elementary operations with intermediate results: automatic differentiation." />
+
+<CodeExercise id="grad-check" title="A componentwise gradient checker" difficulty={3} prompt="Implement `grad_check(f, grad_f, x, eps=None)`, returning the **maximum componentwise relative error** between `grad_f(x)` and the central-difference gradient of `f` at `x` (a float64 array). For each component use step $h_j = \text{eps}\cdot\max(1, \abs{x_j})$, default `eps` $(3u)^{1/3}$, $u = 2^{-53}$; component $j$ relative error is $\abs{g_j - \hat g_j}/\max(\abs{g_j}, \abs{\hat g_j})$, or 0 if both are 0. Do not modify `x`. Tests check that a correct gradient gives less than $10^{-6}$ and a changed sign, missing factor 2 or missing small term exceeds $10^{-5}$, also when function scale is $10^6$ or $10^{-8}$ (where absolute error fails)." starter={`import numpy as np
+
+def grad_check(f, grad_f, x, eps=None):
+    """Máximo error relativo por componente entre grad_f(x) y las diferencias centradas de f."""
+    x = np.asarray(x, dtype=float)
+    if eps is None:
+        eps = (3 * 2.0**-53) ** (1 / 3)
+    g = np.asarray(grad_f(x), dtype=float)
+    # tu código: gradiente numérico componente a componente y error relativo
+    return 0.0`} tests={`import numpy as np
+
+def _f(x):
+    return np.sum(np.sin(x) * x**2) + 0.5 * x[0] * x[1]
+
+def _g(x):
+    g = np.cos(x) * x**2 + 2 * x * np.sin(x)
+    g[0] += 0.5 * x[1]
+    g[1] += 0.5 * x[0]
+    return g
+
+X0 = np.array([0.7, -1.3, 2.1, 0.4])
+
+def test_correcto():
+    "Un gradiente correcto pasa"
+    r = grad_check(_f, _g, X0)
+    assert r < 1e-6, f"gradiente correcto: error {r:.2e}, debería ser < 1e-6"
+
+def test_signo():
+    "Un signo cambiado en una componente se detecta"
+    def g_mal(x):
+        g = _g(x); g[2] = -g[2]; return g
+    r = grad_check(_f, g_mal, X0)
+    assert r > 1e-5, f"signo cambiado: error {r:.2e}, debería ser > 1e-5"
+
+def test_factor_dos():
+    "Un 2 olvidado en la regla de la cadena se detecta"
+    def g_mal(x):
+        g = np.cos(x) * x**2 + x * np.sin(x)
+        g[0] += 0.5 * x[1]; g[1] += 0.5 * x[0]
+        return g
+    r = grad_check(_f, g_mal, X0)
+    assert r > 1e-5, f"factor 2 olvidado: error {r:.2e}, debería ser > 1e-5"
+
+def test_termino_pequeno():
+    "Un término de tamaño 1e-4 olvidado se detecta"
+    f = lambda x: _f(x) + 5e-5 * np.sum(x**2)
+    r = grad_check(f, _g, X0)
+    assert r > 1e-5, f"término 1e-4 olvidado: error {r:.2e}, debería ser > 1e-5"
+    r2 = grad_check(f, lambda x: _g(x) + 1e-4 * x, X0)
+    assert r2 < 1e-6, f"con el término incluido: error {r2:.2e}, debería ser < 1e-6"
+
+def test_escalas():
+    "Error relativo: no depende de la escala de la función"
+    x = np.array([0.3, -0.2, 0.5])
+    grande = lambda x: 1e6 * np.sum(np.exp(x))
+    g_grande = lambda x: 1e6 * np.exp(x)
+    assert grad_check(grande, g_grande, x) < 1e-6, "un gradiente correcto de una función de escala 1e6 debería pasar"
+    pequena = lambda x: 1e-8 * np.sum(np.exp(x))
+    def g_pequena_mal(x):
+        v = 1e-8 * np.exp(x); v[2] = -v[2]; return v
+    assert grad_check(pequena, g_pequena_mal, x) > 1e-5, "un signo cambiado en una función de escala 1e-8 debe detectarse"
+
+def test_x_grande_y_no_modifica():
+    "Paso relativo a |x_j| y x intacto"
+    f = lambda x: np.sum(np.log(x))
+    g = lambda x: 1 / x
+    x = np.array([1e6, 3e5, 2.0])
+    copia = x.copy()
+    assert grad_check(f, g, x) < 1e-6, "con x grandes, el paso debe escalar con |x_j|"
+    assert np.array_equal(x, copia), "grad_check no debe modificar x"
+
+def test_ceros():
+    "Componentes con gradiente nulo en ambos lados cuentan como 0"
+    f = lambda x: x[0]**2 + 0 * x[1]
+    g = lambda x: np.array([2 * x[0], 0.0])
+    assert grad_check(f, g, np.array([0.5, 0.3])) < 1e-6, "0 frente a 0 debe contar como error 0"
+`} solution={`import numpy as np
+
+def grad_check(f, grad_f, x, eps=None):
+    x = np.asarray(x, dtype=float)
+    if eps is None:
+        eps = (3 * 2.0**-53) ** (1 / 3)
+    g = np.asarray(grad_f(x.copy()), dtype=float)
+    peor = 0.0
+    for j in range(x.size):
+        h = eps * max(1.0, abs(x[j]))
+        xp, xm = x.copy(), x.copy()
+        xp[j] += h
+        xm[j] -= h
+        num = (f(xp) - f(xm)) / (xp[j] - xm[j])
+        den = max(abs(g[j]), abs(num))
+        r = 0.0 if den == 0 else abs(g[j] - num) / den
+        peor = max(peor, r)
+    return peor`} hints={["For each $j$, copy `x` twice, add and subtract $h_j$ in component $j$, and evaluate `f` on both copies.", "Divide by actual step `xp[j] - xm[j]`, not `2 * h`: this compensates rounding of $x_j$ plus or minus $h_j$.", String.raw`Protect the denominator: if $g_j = \hat g_j = 0$ that component's error is 0.`]} />
+
+## Connections and further reading
+
+<Connection>
+- **Neural networks.** Gradient checking is the first debugging tool when implementing a new layer or <Ref to="m15.scalar-autograd-engine">autograd engine</Ref>; lessons 14–16 use `comprueba_direcciones` and `grad_check` to validate forward- and reverse-mode engines, and <Ref to="m09.custom-derivative-rules">custom derivative rules</Ref> are always accompanied by `gradcheck`.
+- **PDEs.** These stencils underpin partial differential equation discretization: the Laplacian's <Ref to="m29.finite-difference-stencil">finite-difference stencil</Ref> is the central second derivative in each direction, where error order and constant determine required grid spacing.
+- **Derivative-free optimization.** When $f$ is a noisy black box, AD is unavailable; <Ref to="m06.zeroth-order-gradient-estimation">zeroth-order gradient estimators</Ref> use random directional derivatives like the checker, trading bias (truncation) against variance (noise in $f$) instead of rounding.
+</Connection>
+
+Further reading: Squire and Trapp (1998) is three pages; Martins, Sturdza and Alonso (2003) explain converting large programs to complex step and its relation to AD; Fornberg (1988) gives the full weight recurrence; and section 2 of Baydin et al. (2018) compares the three alternatives with AD.
+
+## Summary
+
+<KeyIdea>Differentiating by subtracting $f$ values loses digits to cancellation: truncation falls with $h$ and rounding rises like $u\abs{f}/h$, leaving at most half the digits for forward differences and two-thirds for central differences. Complex step avoids subtraction; AD also avoids the step.</KeyIdea>
+
+- Taylor table $\sum_j w_j s_j^k/k! = \delta_{km}$ yields any difference formula; the first nonzero moment gives order and error constant, and Fornberg's algorithm calculates weights without solving systems.
+- Total error $E(h) \approx Ah^p + B\eps_f\abs{f}/h^m$ forms a V; optimal step is $h_\ast \propto \eps_f^{1/(p + m)}$ and minimum error $\propto \eps_f^{p/(p + m)}$: $\sqrt{u}$ for forward and $u^{2/3}$ for central differences.
+- Richardson eliminates even central-error terms, permits large starting steps and one level equals the five-point formula.
+- $\operatorname{Im} f(x + ih)/h$ gives $f'$ to machine precision for arbitrarily small $h$ if all $f$ code is holomorphic: `abs`, `norm`, `conj`, `sign` and real conversions break it.
+- A numerical gradient costs $\bigO(n)$ evaluations; it is useful for verification, not training.
+- Symbolic differentiation is exact, but its expression tree grows exponentially with composition; sharing subexpressions (`cse`) makes it linear, and that assignment list is the AD trace.
+- Check gradients in float64 using relative error at generic points away from kinks, with central differences or random directions, and confirm slope 2 with the Taylor test.

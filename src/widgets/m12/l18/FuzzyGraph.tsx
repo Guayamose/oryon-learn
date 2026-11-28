@@ -39,7 +39,8 @@ const C_A = 'var(--viz-1)';
 const C_B = 'var(--viz-2)';
 const C_S = 'var(--viz-5)';
 
-export default function FuzzyGraph() {
+export default function FuzzyGraph({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(620, 260);
   const [k, setK] = useState(8);
@@ -167,38 +168,38 @@ export default function FuzzyGraph() {
         setMode('dir');
         setSel(N_DENSE + 3);
       }}
-      hint="Pasa por encima de un punto (o tócalo) para ver sus pesos. Compara un punto de la nube densa con uno de la dispersa y cambia de modo."
+      hint={en ? "Hover over or touch a point to see its weights. Compare a point in the dense cloud with one in the sparse cloud and change mode." : "Pasa por encima de un punto (o tócalo) para ver sus pesos. Compara un punto de la nube densa con uno de la dispersa y cambia de modo."}
       controls={
         <>
-          <Segmented label="Pesos" value={mode} options={MODES} onChange={setMode} />
-          <Slider label="n_neighbors $k$ (y perplejidad en t-SNE)" value={k} min={3} max={20} step={1} onChange={setK} format={(v) => String(v)} />
+          <Segmented label={en ? "Weights" : "Pesos"} value={mode} options={en ? MODES.map((o) => ({ ...o, label: o.value === 'dir' ? 'UMAP directed' : o.value === 'union' ? 'UMAP fuzzy union' : o.label })) : MODES} onChange={setMode} />
+          <Slider label={en ? "n_neighbors $k$ (and perplexity in t-SNE)" : "n_neighbors $k$ (y perplejidad en t-SNE)"} value={k} min={3} max={20} step={1} onChange={setK} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
           {mode !== 'tsne' ? (
             <>
-              <Readout label="$\rho_i$ (distancia al vecino más cercano)" value={num(row.rho, 3)} />
+              <Readout label={en ? "$\\rho_i$ (distance to nearest neighbor)" : "$\\rho_i$ (distancia al vecino más cercano)"} value={num(row.rho, 3)} />
               <Readout label="$\sigma_i$" value={num(row.sigma, 3)} />
               <Readout label="$\sum_j w_{j\mid i}$ y $\log_2 k$" value={`${num(sumW, 3)} = ${num(Math.log2(k), 3)}`} />
-              <Readout label="Aristas de $i$ tras la unión y grado $d_i = \sum_j \mu_{ij}$" value={`${nEdges}, ${num(degFuzzy, 2)}`} />
-              <Readout label="Componentes conexas del grafo" value={String(comps)} emphasis={comps > 1} />
+              <Readout label={en ? "Edges of $i$ after union and degree $d_i = \\sum_j \\mu_{ij}$" : "Aristas de $i$ tras la unión y grado $d_i = \\sum_j \\mu_{ij}$"} value={`${nEdges}, ${num(degFuzzy, 2)}`} />
+              <Readout label={en ? "Connected graph components" : "Componentes conexas del grafo"} value={String(comps)} emphasis={comps > 1} />
             </>
           ) : (
             <>
-              <Readout label="Ancho gaussiano $s_i$" value={num(T.s[sel], 3)} />
+              <Readout label={en ? "Gaussian width $s_i$" : "Ancho gaussiano $s_i$"} value={num(T.s[sel], 3)} />
               <Readout label="$\sum_j p_{j\mid i}$" value="1" />
-              <Readout label={`Masa de $p_{\\cdot\\mid i}$ en los ${k - 1} vecinos de UMAP`} value={`${num(100 * tsneMass, 1)} %`} />
+              <Readout label={`${en ? "Mass of" : "Masa de"} $p_{\\cdot\\mid i}$ ${en ? "in the" : "en los"} ${k - 1} ${en ? "UMAP neighbors" : "vecinos de UMAP"}`} value={`${num(100 * tsneMass, 1)} %`} />
             </>
           )}
           <Callout tone="info">
             <RichText
               text={
                 mode === 'dir'
-                  ? 'El vecino más cercano recibe siempre peso 1 (conectividad local). $\\sigma_i$ crece en la nube dispersa: cada punto mide las distancias con su propia regla, de modo que sus pesos suman $\\log_2 k$ sea cual sea la densidad.'
+                  ? (en ? 'The nearest neighbor always gets weight 1 (local connectivity). $\\sigma_i$ grows in the sparse cloud: each point measures distances using its own ruler, so weights sum to $\\log_2 k$ regardless of density.' : 'El vecino más cercano recibe siempre peso 1 (conectividad local). $\\sigma_i$ crece en la nube dispersa: cada punto mide las distancias con su propia regla, de modo que sus pesos suman $\\log_2 k$ sea cual sea la densidad.')
                   : mode === 'union'
-                    ? 'Rosa: $i$ eligió a $j$. Naranja discontinuo: solo $j$ eligió a $i$, y la unión le da su peso $b$. Como $a + b - ab \\ge \\max(a, b)$, basta que uno de los dos se elija para que la arista exista. Baja $k$ a 3 y cuenta componentes.'
-                    : 't-SNE reparte una probabilidad entre todos los puntos (suma 1 por fila) y simetriza con la media, que queda entre $a$ y $b$. El vecino más cercano no recibe un peso fijo: en la nube densa la masa se reparte entre muchos vecinos parecidos.'
+                    ? (en ? 'Pink: $i$ chose $j$. Dashed orange: only $j$ chose $i$, and the union gives it weight $b$. Since $a + b - ab \\ge \\max(a, b)$, one choice suffices for the edge to exist. Lower $k$ to 3 and count components.' : 'Rosa: $i$ eligió a $j$. Naranja discontinuo: solo $j$ eligió a $i$, y la unión le da su peso $b$. Como $a + b - ab \\ge \\max(a, b)$, basta que uno de los dos se elija para que la arista exista. Baja $k$ a 3 y cuenta componentes.')
+                    : (en ? 't-SNE distributes probability over all points (sum 1 per row) and symmetrizes by averaging, between $a$ and $b$. The nearest neighbor gets no fixed weight: in the dense cloud mass is spread across similar neighbors.' : 't-SNE reparte una probabilidad entre todos los puntos (suma 1 por fila) y simetriza con la media, que queda entre $a$ y $b$. El vecino más cercano no recibe un peso fijo: en la nube densa la masa se reparte entre muchos vecinos parecidos.')
               }
             />
           </Callout>
@@ -206,7 +207,7 @@ export default function FuzzyGraph() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Nube de puntos con los pesos del punto elegido" style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'pointer' }} onPointerMove={pick} onPointerDown={pick}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Point cloud with selected point’s weights" : "Nube de puntos con los pesos del punto elegido"} style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'pointer' }} onPointerMove={pick} onPointerDown={pick}>
           {bg &&
             mode === 'union' &&
             Array.from({ length: N }, (_, a) =>
@@ -238,14 +239,14 @@ export default function FuzzyGraph() {
           <RichText
             text={
               mode === 'tsne'
-                ? 'Vecinos de $i$ (de más cercano a más lejano): $p_{j\\mid i}$, $p_{i\\mid j}$ y su media $n\\,p_{ij}$'
+                ? (en ? 'Neighbors of $i$ (nearest to farthest): $p_{j\\mid i}$, $p_{i\\mid j}$ and their mean $n\\,p_{ij}$' : 'Vecinos de $i$ (de más cercano a más lejano): $p_{j\\mid i}$, $p_{i\\mid j}$ y su media $n\\,p_{ij}$')
                 : mode === 'union'
-                  ? 'Vecinos de $i$ tras la unión: $a = w_{j\\mid i}$, $b = w_{i\\mid j}$ y $\\mu_{ij} = a + b - ab$'
-                  : 'Pesos dirigidos $w_{j\\mid i} = \\exp(-(d_{ij} - \\rho_i)/\\sigma_i)$ de los $k - 1$ vecinos de $i$'
+                  ? (en ? 'Neighbors of $i$ after union: $a = w_{j\\mid i}$, $b = w_{i\\mid j}$ and $\\mu_{ij} = a + b - ab$' : 'Vecinos de $i$ tras la unión: $a = w_{j\\mid i}$, $b = w_{i\\mid j}$ y $\\mu_{ij} = a + b - ab$')
+                  : (en ? 'Directed weights $w_{j\\mid i} = \\exp(-(d_{ij} - \\rho_i)/\\sigma_i)$ for the $k - 1$ neighbors of $i$' : 'Pesos dirigidos $w_{j\\mid i} = \\exp(-(d_{ij} - \\rho_i)/\\sigma_i)$ de los $k - 1$ vecinos de $i$')
             }
           />
         </div>
-        <svg viewBox={`0 0 ${bw} ${bh}`} width={bw} height={bh} role="img" aria-label="Pesos de los vecinos del punto elegido" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${bw} ${bh}`} width={bw} height={bh} role="img" aria-label={en ? "Weights of selected point’s neighbors" : "Pesos de los vecinos del punto elegido"} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 0.5, 1].map((f) => (
             <g key={f}>
               <line x1={padL} x2={bw - 4} y1={by(f * yMax)} y2={by(f * yMax)} stroke="var(--viz-grid)" />
@@ -276,7 +277,7 @@ export default function FuzzyGraph() {
             mode === 'dir'
               ? [
                   { label: '$w_{j\\mid i}$', color: C_A, kind: 'area' },
-                  { label: 'círculo $\\rho_i$ (peso 1) y $\\rho_i + \\sigma_i$ (peso $e^{-1}$)', color: 'var(--ink-2)', kind: 'dash' },
+                  { label: (en ? 'circle $\\rho_i$ (weight 1) and $\\rho_i + \\sigma_i$ (weight $e^{-1}$)' : 'círculo $\\rho_i$ (peso 1) y $\\rho_i + \\sigma_i$ (peso $e^{-1}$)'), color: 'var(--ink-2)', kind: 'dash' },
                 ]
               : mode === 'union'
                 ? [
@@ -287,12 +288,12 @@ export default function FuzzyGraph() {
                 : [
                     { label: '$p_{j\\mid i}$', color: C_A, kind: 'area' },
                     { label: '$p_{i\\mid j}$', color: C_B, kind: 'area' },
-                    { label: 'media $(p_{j\\mid i} + p_{i\\mid j})/2$', color: C_S, kind: 'area' },
+                    { label: (en ? 'mean $(p_{j\\mid i} + p_{i\\mid j})/2$' : 'media $(p_{j\\mid i} + p_{i\\mid j})/2$'), color: C_S, kind: 'area' },
                   ]
           }
         />
         <div style={{ ...panelTitle, fontWeight: 400, color: 'var(--ink-3)' }}>
-          <RichText text={mode === 'union' ? 'Bajo cada barra, la distancia $d_{ij}$ en el plano; en naranja, los vecinos que solo eligieron a $i$.' : 'Bajo cada barra, la distancia $d_{ij}$ en el plano.'} />
+          <RichText text={mode === 'union' ? (en ? 'Below each bar, distance $d_{ij}$ in the plane; orange marks neighbors that only chose $i$.' : 'Bajo cada barra, la distancia $d_{ij}$ en el plano; en naranja, los vecinos que solo eligieron a $i$.') : (en ? 'Below each bar, distance $d_{ij}$ in the plane.' : 'Bajo cada barra, la distancia $d_{ij}$ en el plano.')} />
         </div>
       </div>
     </Widget>

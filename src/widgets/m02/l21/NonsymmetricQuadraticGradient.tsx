@@ -55,12 +55,13 @@ const gradBad = (A: Mat2, x: Vec2): Vec2 => {
 const deg = (r: number) => (r * 180) / Math.PI;
 
 /** Interactivo de m02-l21: el gradiente de xᵀAx con A no simétrica es (A + Aᵀ)x, no 2Ax. */
-export default function NonsymmetricQuadraticGradient() {
+export default function NonsymmetricQuadraticGradient({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 560 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<Key | 'custom'>('gen');
   const [A, setA] = useState<Mat2>(PRESETS.gen.A);
   const [x, setX] = useState<Vec2>(X0);
@@ -113,10 +114,10 @@ function Inner() {
   }, [paths, A, x]);
 
   const legend: LegendItem[] = [
-    { label: 'gradiente correcto $(\\mat{A} + \\mat{A}\\T)\\vb{x}$', color: GOOD, kind: 'arrow' },
-    { label: 'fórmula errónea $2\\mat{A}\\vb{x}$', color: BAD, kind: 'arrow' },
-    { label: 'diferencia $(\\mat{A} - \\mat{A}\\T)\\vb{x}$', color: ANTI, kind: 'dash' },
-    { label: 'curva de nivel por $\\vb{x}$ y su tangente', color: 'var(--ink-2)', kind: 'line' },
+    { label: (en ? "correct gradient $(\\mat{A} + \\mat{A}\\T)\\vb{x}$" : 'gradiente correcto $(\\mat{A} + \\mat{A}\\T)\\vb{x}$'), color: GOOD, kind: 'arrow' },
+    { label: (en ? "incorrect formula $2\\mat{A}\\vb{x}$" : 'fórmula errónea $2\\mat{A}\\vb{x}$'), color: BAD, kind: 'arrow' },
+    { label: (en ? "difference $(\\mat{A} - \\mat{A}\\T)\\vb{x}$" : 'diferencia $(\\mat{A} - \\mat{A}\\T)\\vb{x}$'), color: ANTI, kind: 'dash' },
+    { label: (en ? "level curve through $\\vb{x}$ and its tangent" : 'curva de nivel por $\\vb{x}$ y su tangente'), color: 'var(--ink-2)', kind: 'line' },
   ];
 
   // escala de las flechas en el punto (para que quepan en el lienzo)
@@ -131,18 +132,19 @@ function Inner() {
   const tip = (v: Vec2): Vec2 => [x[0] + sc * v[0], x[1] + sc * v[1]];
 
   let callout: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (symmetric) callout = { tone: 'good', text: 'Con $\\mat{A}$ simétrica, $\\mat{A} + \\mat{A}\\T = 2\\mat{A}$ y las dos fórmulas coinciden. Prueba una matriz no simétrica.' };
+  if (symmetric) callout = { tone: 'good', text: (en ? "For symmetric $\\mat{A}$, $\\mat{A} + \\mat{A}\\T = 2\\mat{A}$ and both formulas agree. Try a nonsymmetric matrix." : 'Con $\\mat{A}$ simétrica, $\\mat{A} + \\mat{A}\\T = 2\\mat{A}$ y las dos fórmulas coinciden. Prueba una matriz no simétrica.') };
   else if (descentCos < 0)
-    callout = { tone: 'warn', text: 'Aquí $-2\\mat{A}\\vb{x}$ ni siquiera es dirección de descenso: forma un ángulo obtuso con $-\\grad f$ y un paso pequeño en esa dirección hace **subir** $f$.' };
+    callout = { tone: 'warn', text: (en ? "Here $-2\\mat{A}\\vb{x}$ is not even a descent direction: it forms an obtuse angle with $-\\grad f$, and a small step that way **increases** $f$." : 'Aquí $-2\\mat{A}\\vb{x}$ ni siquiera es dirección de descenso: forma un ángulo obtuso con $-\\grad f$ y un paso pequeño en esa dirección hace **subir** $f$.') };
   else
     callout = {
       tone: 'info',
-      text: `La flecha roja se desvía ${nf(Math.abs(90 - angBad), 1)}° de la perpendicular. Si fuese el gradiente, moverse por la curva de nivel cambiaría $f$ a ritmo ${nf(dirBad, 2)}, pero $f$ es constante en ella.`,
+      text: en ? `The red arrow deviates ${nf(Math.abs(90 - angBad), 1)}° from perpendicular. If it were the gradient, moving along the level curve would change $f$ at rate ${nf(dirBad, 2)}, but $f$ is constant there.` : `La flecha roja se desvía ${nf(Math.abs(90 - angBad), 1)}° de la perpendicular. Si fuese el gradiente, moverse por la curva de nivel cambiaría $f$ a ritmo ${nf(dirBad, 2)}, pero $f$ es constante en ella.`,
     };
 
   return (
     <Widget
-      hint="Arrastra el punto $\vb{x}$. Cambia el campo dibujado entre la fórmula correcta y la errónea, y edita $\mat{A}$."
+      locale={locale}
+      hint={en ? "Drag point $\\vb{x}$. Switch the displayed field between the correct and incorrect formulas, and edit $\\mat{A}$." : "Arrastra el punto $\vb{x}$. Cambia el campo dibujado entre la fórmula correcta y la errónea, y edita $\mat{A}$."}
       onReset={() => {
         setKey('gen');
         setA(PRESETS.gen.A);
@@ -153,7 +155,7 @@ function Inner() {
       controls={
         <>
           <Segmented
-            label="Campo dibujado"
+            label={en ? "Displayed field" : "Campo dibujado"}
             value={field}
             onChange={setField}
             options={[
@@ -162,13 +164,13 @@ function Inner() {
             ]}
           />
           <Select
-            label="Matriz A"
+            label={en ? "Matrix A" : "Matriz A"}
             value={key}
             onChange={(kk) => {
               setKey(kk);
               if (kk !== 'custom') setA(PRESETS[kk].A);
             }}
-            options={[...(Object.keys(PRESETS) as Key[]).map((kk) => ({ value: kk as Key | 'custom', label: PRESETS[kk].label })), { value: 'custom', label: 'Personalizada' }]}
+            options={[...(Object.keys(PRESETS) as Key[]).map((kk) => ({ value: kk as Key | 'custom', label: en ? ({ gen: "Nonsymmetric", rot: "Dominant antisymmetry", sym: "Symmetric", indef: "Indefinite" } as Record<Key,string>)[kk] : PRESETS[kk].label })), { value: 'custom', label: (en ? "Custom" : 'Personalizada') }]}
           />
           <MatrixInput
             value={A}
@@ -178,20 +180,20 @@ function Inner() {
               setKey('custom');
             }}
           />
-          <Toggle label="Trayectorias de descenso" checked={paths} onChange={setPaths} />
+          <Toggle label={en ? "Descent trajectories" : "Trayectorias de descenso"} checked={paths} onChange={setPaths} />
         </>
       }
       readouts={
         <>
           <Readout label="$f(\vb{x}) = \vb{x}\T\mat{A}\vb{x}$" value={nf(fx, 3)} />
-          <Readout label="ángulo con la tangente, correcto" value={`${nf(angOk, 1)}°`} color={GOOD} />
-          <Readout label="ángulo con la tangente, $2\mat{A}\vb{x}$" value={`${nf(angBad, 1)}°`} color={BAD} emphasis />
+          <Readout label={en ? "angle to tangent, correct" : "ángulo con la tangente, correcto"} value={`${nf(angOk, 1)}°`} color={GOOD} />
+          <Readout label={en ? "angle to tangent, $2\\mat{A}\\vb{x}$" : "ángulo con la tangente, $2\mat{A}\vb{x}$"} value={`${nf(angBad, 1)}°`} color={BAD} emphasis />
           <Readout label="$\norm{(\mat{A} - \mat{A}\T)\vb{x}}$" value={nf(Math.hypot(...k), 3)} color={ANTI} />
         </>
       }
     >
       <div ref={ref} style={{ display: 'grid', gap: 8, minWidth: 0 }}>
-        <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 340 : 440} grid ticks ariaLabel="Curvas de nivel de x transpuesta A x y campo de gradientes">
+        <Plot x={[-R, R]} y={[-R, R]} height={narrow ? 340 : 440} grid ticks ariaLabel={en ? "Level curves of x transpose A x and gradient field" : "Curvas de nivel de x transpuesta A x y campo de gradientes"}>
           <Contours f={(a, c) => quad(A, [a, c])} levels={levels} color="var(--ink-3)" width={1} />
           <VectorField f={(p) => (field === 'ok' ? gradOk(A, p) : gradBad(A, p))} step={0.5} scale={0.32} normalize color={field === 'ok' ? 'var(--viz-1)' : 'var(--viz-8)'} />
           {Math.abs(fx) > 1e-6 && <Contours f={(a, c) => quad(A, [a, c])} levels={[fx]} color="var(--ink-2)" width={2.2} />}
@@ -201,11 +203,11 @@ function Inner() {
           <Arrow from={x} to={tip(g)} color={GOOD} width={3} />
           <Arrow from={x} to={tip(b)} color={BAD} width={3} />
           <Arrow from={tip(g)} to={tip(b)} color={ANTI} width={1.75} dashed headSize={7} />
-          <Draggable value={x} onChange={setX} color="var(--ink)" r={7} label="\vb{x}" name="punto x" />
+          <Draggable value={x} onChange={setX} color="var(--ink)" r={7} label="\vb{x}" name={en ? "point x" : "punto x"} />
         </Plot>
         <Legend items={legend} />
         <div style={{ textAlign: 'center', overflowX: 'auto', fontSize: narrow ? '0.8rem' : '0.9rem' }}>
-          <Tex display>{String.raw`\mat{A} = \underbrace{${texM(S as unknown as number[][], 2)}}_{\mat{S}\ \text{(simétrica)}} + \underbrace{${texM(K as unknown as number[][], 2)}}_{\mat{K}\ \text{(antisimétrica)}}, \qquad \vb{x}\T\mat{K}\vb{x} = 0`}</Tex>
+          <Tex display>{String.raw`\mat{A} = \underbrace{${texM(S as unknown as number[][], 2)}}_{\mat{S}\ \text{(${en ? "symmetric" : "simétrica"})}} + \underbrace{${texM(K as unknown as number[][], 2)}}_{\mat{K}\ \text{(${en ? "antisymmetric" : "antisimétrica"})}}, \qquad \vb{x}\T\mat{K}\vb{x} = 0`}</Tex>
         </div>
         <Callout tone={callout.tone}>
           <RichText text={callout.text} />

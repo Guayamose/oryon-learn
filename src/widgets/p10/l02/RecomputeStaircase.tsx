@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Legend, Player, useStepper, useWidth, fmtCount, num, r2 } from '@/widgets/kit';
 import { rowsWithout, rowsWith, pairsWithout, pairsWith } from './lib';
@@ -13,7 +15,10 @@ import { rowsWithout, rowsWith, pairsWithout, pairsWith } from './lib';
 type Mode = 'sin' | 'con';
 const INITIAL = { P: 6, G: 10, mode: 'sin' as Mode };
 
-export default function RecomputeStaircase() {
+export default function RecomputeStaircase({ locale }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(locale) === 'en';
+  const tr = (spanish: string, english: string) => en ? english : spanish;
+
   const [P, setP] = useState(INITIAL.P);
   const [G, setG] = useState(INITIAL.G);
   const [mode, setMode] = useState<Mode>(INITIAL.mode);
@@ -56,31 +61,31 @@ export default function RecomputeStaircase() {
     new: 'var(--viz-2)',
   };
 
-  return <Widget
+  return <Widget locale={locale}
     layout="bottom"
     onReset={reset}
-    hint="Cambia de modo con la animación detenida en la última fila y compara las lecturas. Después alarga la salida $G$: ¿qué recuento crece como $G^2$?"
+    hint={tr("Cambia de modo con la animación detenida en la última fila y compara las lecturas. Después alarga la salida $G$: ¿qué recuento crece como $G^2$?", "Switch modes with the animation paused on the last row and compare the readouts. Then lengthen the output $G$: which count grows as $G^2$?")}
     controls={<>
-      <Segmented label="Generador" value={mode} onChange={setMode} options={[
-        { value: 'sin', label: 'Sin caché' },
-        { value: 'con', label: 'Con caché KV' },
+      <Segmented label={tr("Generador", "Generator")} value={mode} onChange={setMode} options={[
+        { value: 'sin', label: tr("Sin caché", "Without cache") },
+        { value: 'con', label: tr("Con caché KV", "With KV cache") },
       ]} />
-      <Slider label="Tokens del prompt $P$" value={P} min={1} max={12} step={1} onChange={setP} format={(v) => String(v)} />
-      <Slider label="Tokens generados $G$" value={G} min={1} max={16} step={1} onChange={(v) => { setG(v); stepper.setPlaying(false); stepper.setStep(v); }} format={(v) => String(v)} />
+      <Slider label={tr("Tokens del prompt $P$", "Prompt tokens $P$")} value={P} min={1} max={12} step={1} onChange={setP} format={(v) => String(v)} />
+      <Slider label={tr("Tokens generados $G$", "Generated tokens $G$")} value={G} min={1} max={16} step={1} onChange={(v) => { setG(v); stepper.setPlaying(false); stepper.setStep(v); }} format={(v) => String(v)} />
     </>}
     readouts={<>
-      <Readout label="Filas proyectadas sin caché" value={fmtCount(nSin)} color="var(--viz-8)" emphasis={mode === 'sin'} />
-      <Readout label="Filas proyectadas con caché" value={fmtCount(nCon)} color="var(--viz-2)" emphasis={mode === 'con'} />
-      <Readout label="Cociente de filas" value={g === 0 ? '−' : `${num(nSin / nCon, 2)}×`} />
-      <Readout label="Pares de atención sin / con" value={g === 0 ? '−' : `${fmtCount(aSin)} / ${fmtCount(aCon)}`} />
+      <Readout label={tr("Filas proyectadas sin caché", "Rows projected without cache")} value={fmtCount(nSin)} color="var(--viz-8)" emphasis={mode === 'sin'} />
+      <Readout label={tr("Filas proyectadas con caché", "Rows projected with cache")} value={fmtCount(nCon)} color="var(--viz-2)" emphasis={mode === 'con'} />
+      <Readout label={tr("Cociente de filas", "Row ratio")} value={g === 0 ? '−' : `${num(nSin / nCon, 2)}×`} />
+      <Readout label={tr("Pares de atención sin / con", "Attention pairs without / with")} value={g === 0 ? '−' : `${fmtCount(aSin)} / ${fmtCount(aCon)}`} />
     </>}
   >
     <div ref={ref} style={{ width: '100%', minWidth: 0, overflowX: 'auto' }}>
       <svg width={svgW} height={height} viewBox={`0 0 ${svgW} ${height}`} role="img"
-        aria-label={`${G} llamadas al modelo sobre un prompt de ${P} tokens, ${mode === 'sin' ? 'sin' : 'con'} caché`}
+        aria-label={`${G}${tr(" llamadas al modelo sobre un prompt de ", " model calls on a prompt of ")}${P} tokens, ${mode === 'sin' ? tr("sin", "without") : tr("con", "with")}${tr(" caché", " cache")}`}
         style={{ display: 'block', maxWidth: '100%', height: 'auto', margin: '0 auto' }}>
-        <text x={left} y={12} fill="var(--ink-2)" fontSize="10">posición de entrada →</text>
-        <text x={r2(left + cols * cell + 6)} y={12} fill="var(--ink-2)" fontSize="10">sale</text>
+        <text x={left} y={12} fill="var(--ink-2)" fontSize="10">{tr("posición de entrada →", "input position →")}</text>
+        <text x={r2(left + cols * cell + 6)} y={12} fill="var(--ink-2)" fontSize="10">{tr("sale", "output")}</text>
         {/* frontera entre prompt y tokens generados */}
         <line x1={r2(left + P * cell - gap / 2)} x2={r2(left + P * cell - gap / 2)} y1={top - 4} y2={r2(top + G * cell)}
           stroke="var(--line-strong)" strokeDasharray="3 3" />
@@ -90,7 +95,7 @@ export default function RecomputeStaircase() {
           const visible = i <= shown;
           return <g key={i} opacity={visible ? 1 : 0.18}>
             <text x={left - 6} y={r2(y + cell * 0.7)} textAnchor="end" fill="var(--ink-2)" fontSize={cell >= 14 ? 10 : 8}>
-              {i === 1 ? 'prefill' : `paso ${i}`}
+              {i === 1 ? 'prefill' : `${tr("paso ", "step ")}${i}`}
             </text>
             {Array.from({ length: cols }, (_, j) => {
               const k = kind(i, j);
@@ -106,12 +111,12 @@ export default function RecomputeStaircase() {
       </svg>
     </div>
     <Legend items={[
-      { label: 'Primera proyección (prefill)', color: 'var(--viz-1)', kind: 'area' },
-      { label: 'Recalculada sin necesidad', color: 'var(--viz-8)', kind: 'area' },
-      { label: 'Leída de la caché', color: 'color-mix(in srgb, var(--viz-1) 30%, transparent)', kind: 'area' },
-      { label: 'Posición nueva de la llamada', color: 'var(--viz-2)', kind: 'area' },
-      { label: 'Token elegido', color: 'var(--viz-5)', kind: 'dot' },
+      { label: tr("Primera proyección (prefill)", "First projection (prefill)"), color: 'var(--viz-1)', kind: 'area' },
+      { label: tr("Recalculada sin necesidad", "Unnecessarily recomputed"), color: 'var(--viz-8)', kind: 'area' },
+      { label: tr("Leída de la caché", "Read from cache"), color: 'color-mix(in srgb, var(--viz-1) 30%, transparent)', kind: 'area' },
+      { label: tr("Posición nueva de la llamada", "New call position"), color: 'var(--viz-2)', kind: 'area' },
+      { label: tr("Token elegido", "Selected token"), color: 'var(--viz-5)', kind: 'dot' },
     ]} />
-    <Player stepper={stepper} label={(s) => s === 0 ? 'Ninguna llamada' : s === 1 ? 'Prefill: produce el token 1' : `Llamada ${s}: produce el token ${s}`} />
+    <Player locale={locale} stepper={stepper} label={(s) => s === 0 ? tr("Ninguna llamada", "No call") : s === 1 ? tr("Prefill: produce el token 1", "Prefill: produces token 1") : `${tr("Llamada ", "Call ")}${s}${tr(": produce el token ", ": produces token ")}${s}`} />
   </Widget>;
 }

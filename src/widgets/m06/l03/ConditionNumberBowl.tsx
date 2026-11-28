@@ -62,7 +62,8 @@ function runGD(A: M, rule: Rule, L: number, mu: number, start: Vec2, steps: numb
   return { path, iters };
 }
 
-export default function ConditionNumberBowl() {
+export default function ConditionNumberBowl({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mu, setMu] = useState(1);
   const [Lraw, setL] = useState(9);
   const [deg, setDeg] = useState(30);
@@ -103,10 +104,10 @@ export default function ConditionNumberBowl() {
 
   const status =
     kappa < 1.05
-      ? { tone: 'good' as const, text: 'Con $\\kappa = 1$ las curvas de nivel son circunferencias y el gradiente apunta exactamente al mínimo: con $\\eta = 1/L$ llegas en un paso.' }
+      ? { tone: 'good' as const, text: en ? 'With $\\kappa = 1$ the contours are circles and the gradient points exactly to the minimum: with $\\eta = 1/L$ you arrive in one step.' : 'Con $\\kappa = 1$ las curvas de nivel son circunferencias y el gradiente apunta exactamente al mínimo: con $\\eta = 1/L$ llegas en un paso.' }
       : kappa > 25
-        ? { tone: 'warn' as const, text: 'Con $\\kappa$ grande el valle es estrecho: el gradiente apunta casi perpendicular al fondo y el descenso zigzaguea. El número de pasos crece como $\\kappa$.' }
-        : { tone: 'info' as const, text: 'Gira el cuenco: las entradas de $\\mat{A}$ cambian, los autovalores y $\\kappa$ no. Estira $L$ y mira cómo el valle se estrecha.' };
+        ? { tone: 'warn' as const, text: en ? 'With large $\\kappa$ the valley is narrow: the gradient points almost perpendicular to the bottom and descent zigzags. The number of steps grows like $\\kappa$.' : 'Con $\\kappa$ grande el valle es estrecho: el gradiente apunta casi perpendicular al fondo y el descenso zigzaguea. El número de pasos crece como $\\kappa$.' }
+        : { tone: 'info' as const, text: en ? 'Rotate the bowl: the entries of $\\mat{A}$ change, but its eigenvalues and $\\kappa$ do not. Increase $L$ and watch the valley narrow.' : 'Gira el cuenco: las entradas de $\\mat{A}$ cambian, los autovalores y $\\kappa$ no. Estira $L$ y mira cómo el valle se estrecha.' };
 
   return (
     <Widget
@@ -118,29 +119,29 @@ export default function ConditionNumberBowl() {
         setSteps(20);
         setStart([-1.5, 1.2]);
       }}
-      hint="Cambia $\mu$ y $L$ para estirar el cuenco, gíralo, y arrastra el punto de partida del descenso por gradiente sobre las curvas de nivel."
+      hint={en ? String.raw`Change $\mu$ and $L$ to stretch the bowl, rotate it, and drag the gradient-descent starting point across the contours.` : String.raw`Cambia $\mu$ y $L$ para estirar el cuenco, gíralo, y arrastra el punto de partida del descenso por gradiente sobre las curvas de nivel.`}
       controls={
         <>
           <Slider label="$\mu = \lambda_{\min}$" value={mu} min={0.1} max={3} step={0.05} onChange={setMu} format={(v) => num(v, 2)} color="var(--viz-3)" />
           <Slider label="$L = \lambda_{\max}$" value={Lraw} min={0.5} max={40} step={0.1} onChange={setL} format={(v) => num(Math.max(v, mu), 1)} color="var(--viz-8)" />
-          <Slider label="Giro de los ejes" value={deg} min={0} max={180} step={1} onChange={setDeg} format={(v) => `${num(v, 0)}°`} />
+          <Slider label={en ? 'Axis rotation' : 'Giro de los ejes'} value={deg} min={0} max={180} step={1} onChange={setDeg} format={(v) => `${num(v, 0)}°`} />
           <Segmented<Rule>
-            label="Paso"
+            label={en ? 'Step' : 'Paso'}
             value={rule}
             onChange={setRule}
-            options={(Object.keys(RULE_LABEL) as Rule[]).map((k) => ({ value: k, label: RULE_LABEL[k] }))}
+            options={(Object.keys(RULE_LABEL) as Rule[]).map((k) => ({ value: k, label: en && k === 'exact' ? 'exact line search' : RULE_LABEL[k] }))}
           />
-          <Slider label="Pasos dibujados" value={steps} min={1} max={80} step={1} onChange={setSteps} format={(v) => num(v, 0)} />
+          <Slider label={en ? 'Steps drawn' : 'Pasos dibujados'} value={steps} min={1} max={80} step={1} onChange={setSteps} format={(v) => num(v, 0)} />
         </>
       }
       readouts={
         <>
           <Readout label="$\kappa = L/\mu$" value={num(kappa, 2)} emphasis />
-          <Readout label="$\lambda_{\max}(\mat{A}) / \lambda_{\min}(\mat{A})$ desde las entradas" value={num(eigCheck.lmax / eigCheck.lmin, 2)} />
+          <Readout label={en ? String.raw`$\lambda_{\max}(\mat{A}) / \lambda_{\min}(\mat{A})$ from entries` : String.raw`$\lambda_{\max}(\mat{A}) / \lambda_{\min}(\mat{A})$ desde las entradas`} value={num(eigCheck.lmax / eigCheck.lmin, 2)} />
           <Readout label="$\mat{A}$" value={`[${num(A[0][0], 2)}, ${num(A[0][1], 2)}; ${num(A[0][1], 2)}, ${num(A[1][1], 2)}]`} />
-          <Readout label="Razón entre semiejes $\sqrt{\kappa}$" value={num(Math.sqrt(kappa), 2)} />
-          <Readout label="Pasos hasta $f \le 10^{-6} f(\vb{x}_0)$" value={gd.iters >= MAXIT ? `> ${MAXIT}` : String(gd.iters)} emphasis />
-          <Readout label="Factor teórico por paso de $f - f^\star$" value={num(theory, 4)} />
+          <Readout label={en ? String.raw`Semiaxis ratio $\sqrt{\kappa}$` : String.raw`Razón entre semiejes $\sqrt{\kappa}$`} value={num(Math.sqrt(kappa), 2)} />
+          <Readout label={en ? String.raw`Steps until $f \le 10^{-6} f(\vb{x}_0)$` : String.raw`Pasos hasta $f \le 10^{-6} f(\vb{x}_0)$`} value={gd.iters >= MAXIT ? `> ${MAXIT}` : String(gd.iters)} emphasis />
+          <Readout label={en ? String.raw`Theoretical factor per step for $f - f^\star$` : String.raw`Factor teórico por paso de $f - f^\star$`} value={num(theory, 4)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -150,7 +151,7 @@ export default function ConditionNumberBowl() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           {mounted ? (
-            <Scene3D height={narrow ? 280 : 340} extent={2} camera={[4.6, -5.4, 4.2]} ariaLabel="Superficie z igual a un medio de x traspuesta A x, con la trayectoria del descenso por gradiente">
+            <Scene3D height={narrow ? 280 : 340} extent={2} camera={[4.6, -5.4, 4.2]} ariaLabel={en ? 'Surface z equals one half x transpose A x, with gradient descent trajectory' : 'Superficie z igual a un medio de x traspuesta A x, con la trayectoria del descenso por gradiente'}>
               <Surface f={zSurf} x={[-HALF, HALF]} y={[-HALF, HALF]} resolution={56} opacity={0.92} />
               <Curve3D points={path3} color={tk.viz[7]} width={3} />
               <Points3D points={path3.slice(0, 1)} color={tk.viz[0]} size={0.09} />
@@ -160,19 +161,19 @@ export default function ConditionNumberBowl() {
           )}
         </div>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-HALF, HALF]} y={[-HALF, HALF]} height={narrow ? 280 : 340} grid="major" xStep={1} yStep={1} ariaLabel="Curvas de nivel de la cuadrática y trayectoria del descenso por gradiente">
+          <Plot x={[-HALF, HALF]} y={[-HALF, HALF]} height={narrow ? 280 : 340} grid="major" xStep={1} yStep={1} ariaLabel={en ? 'Quadratic contours and gradient descent trajectory' : 'Curvas de nivel de la cuadrática y trayectoria del descenso por gradiente'}>
             <Contours f={fSurf} levels={levels} color="var(--viz-4)" width={1.5} />
             <Curve points={gd.path} color="var(--viz-8)" width={2} />
-            <Draggable value={start} onChange={(p) => setStart(clampWin(p))} constrain={clampWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name="punto de partida del descenso" />
+            <Draggable value={start} onChange={(p) => setStart(clampWin(p))} constrain={clampWin} color="var(--viz-1)" r={7} label="x_0" labelOffset={[0, -16]} name={en ? 'descent starting point' : 'punto de partida del descenso'} />
           </Plot>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'curvas de nivel de $f$', color: 'var(--viz-4)', kind: 'line' },
-            { label: 'descenso por gradiente', color: 'var(--viz-8)', kind: 'line' },
-            { label: 'punto de partida $\\vb{x}_0$', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'contours of $f$' : 'curvas de nivel de $f$', color: 'var(--viz-4)', kind: 'line' },
+            { label: en ? 'gradient descent' : 'descenso por gradiente', color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? 'starting point $\\vb{x}_0$' : 'punto de partida $\\vb{x}_0$', color: 'var(--viz-1)', kind: 'dot' },
           ]}
         />
       </div>

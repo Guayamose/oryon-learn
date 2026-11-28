@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Legend, Plot, Slider, Widget, num, r2, usePlot } from '@/widgets/kit';
 
@@ -63,18 +64,19 @@ function Drawing({t}:{t:number}) {
   </>;
 }
 
-export default function ConditionalVsMarginalField() {
+export default function ConditionalVsMarginalField({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [step,setStep]=useState(50),t=step/100;
   const at=field([.8,0],t);
-  return <Widget layout="bottom" hint="Mueve el tiempo y compara el cruce de dos pares con el campo promedio." onReset={()=>setStep(50)}
-    controls={<Slider label="Tiempo t × 100" value={step} min={0} max={100} step={5} onChange={setStep}/>}
-    readouts={<><div><span style={{color:'var(--ink-2)'}}>Tiempo t</span><br/><strong>{num(t,2)}</strong></div>
-      <div><span style={{color:'var(--ink-2)'}}>Posterior centro izquierdo</span><br/><strong>{num(at.weights[0],3)}</strong></div>
-      <div><span style={{color:'var(--ink-2)'}}>Posterior centro derecho</span><br/><strong>{num(at.weights[1],3)}</strong></div></>}>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0 0 .5rem'}}>Dos pares concretos siguen rectas que coinciden en t=0,5. Las flechas grises muestran el campo marginal, con una sola velocidad en cada posición y tiempo.</p>
-    <div style={{maxWidth:520,margin:'0 auto'}}><Plot x={[-2.7,2.7]} y={[-2,2]} equal height={330} xLabel="x₁" yLabel="x₂" ariaLabel="Rectas de pares condicionales y campo marginal"><Drawing t={t}/></Plot></div>
-    <Legend items={[{label:'Par hacia la derecha',color:'var(--viz-1)'},{label:'Par hacia la izquierda',color:'var(--viz-2)'},{label:'Trayectorias marginales',color:'var(--ink)'},{label:'Promedio en el punto marcado',color:'var(--viz-3)'},{label:'Campo marginal',color:'var(--ink-3)'}]}/>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.7rem 0 0'}}>En el punto marcado, las dos flechas de color son velocidades medias condicionadas por cada componente de la mezcla; la tercera es su media con las probabilidades posteriores indicadas. Las dos rectas corresponden a pares concretos, no a esas medias condicionales. Las longitudes de todas las flechas se comprimen para facilitar la lectura; conservan su dirección.</p>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.5rem 0 0'}}>Modelo comprobable: x₀ es normal estándar y x₁ procede con igual probabilidad de dos gaussianas con centros (−1,4; 0) y (1,4; 0), desviación 0,35. Para cada componente, la varianza de xₜ es (1−t)²+0,35²t²; el campo y las probabilidades proceden de la condicional gaussiana exacta. Los dos pares dibujados se eligieron explícitamente para mostrar el cruce. Las trayectorias marginales parten de los mismos puntos y se integran con RK4 y 100 pasos.</p>
+  return <Widget locale={locale} layout="bottom" hint={en ? "Move the time slider and compare two crossing pairs with the averaged field." : "Mueve el tiempo y compara el cruce de dos pares con el campo promedio."} onReset={()=>setStep(50)}
+    controls={<Slider label={en ? "Time t × 100" : "Tiempo t × 100"} value={step} min={0} max={100} step={5} onChange={setStep}/>}
+    readouts={<><div><span style={{color:'var(--ink-2)'}}>{en ? "Time t" : "Tiempo t"}</span><br/><strong>{num(t,2)}</strong></div>
+      <div><span style={{color:'var(--ink-2)'}}>{en ? "Left component posterior" : "Posterior centro izquierdo"}</span><br/><strong>{num(at.weights[0],3)}</strong></div>
+      <div><span style={{color:'var(--ink-2)'}}>{en ? "Right component posterior" : "Posterior centro derecho"}</span><br/><strong>{num(at.weights[1],3)}</strong></div></>}>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0 0 .5rem'}}>{en ? "Two particular pairs follow straight lines that meet at t = 0.5. Gray arrows show the marginal field, which assigns one velocity to each position and time." : "Dos pares concretos siguen rectas que coinciden en t=0,5. Las flechas grises muestran el campo marginal, con una sola velocidad en cada posición y tiempo."}</p>
+    <div style={{maxWidth:520,margin:'0 auto'}}><Plot x={[-2.7,2.7]} y={[-2,2]} equal height={330} xLabel="x₁" yLabel="x₂" ariaLabel={en ? "Conditional paths and the marginal field" : "Rectas de pares condicionales y campo marginal"}><Drawing t={t}/></Plot></div>
+    <Legend items={[{label:(en ? "Pair moving right" : 'Par hacia la derecha'),color:'var(--viz-1)'},{label:(en ? "Pair moving left" : 'Par hacia la izquierda'),color:'var(--viz-2)'},{label:(en ? "Marginal trajectories" : 'Trayectorias marginales'),color:'var(--ink)'},{label:(en ? "Average at the marked point" : 'Promedio en el punto marcado'),color:'var(--viz-3)'},{label:(en ? "Marginal field" : 'Campo marginal'),color:'var(--ink-3)'}]}/>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.7rem 0 0'}}>{en ? <>At the marked point, two colored arrows show the mean velocities conditional on each mixture component. The third averages them with the displayed posterior probabilities. The two straight lines follow the individual pairs. Arrow lengths are compressed for readability while preserving direction.</> : <>En el punto marcado, las dos flechas de color son velocidades medias condicionadas por cada componente de la mezcla; la tercera es su media con las probabilidades posteriores indicadas. Las dos rectas corresponden a pares concretos, no a esas medias condicionales. Las longitudes de todas las flechas se comprimen para facilitar la lectura; conservan su dirección.</>}</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.5rem 0 0'}}>{en ? <>The source x₀ is standard normal. The target x₁ is an equal-weight mixture of two Gaussians centered at (−1.4, 0) and (1.4, 0), with standard deviation 0.35. Within each component, xₜ has variance (1−t)²+0.35²t². The field and probabilities use exact Gaussian conditioning. The two example pairs were selected to cross. The marginal paths start at the same positions and use RK4 with 100 steps.</> : <>Modelo comprobable: x₀ es normal estándar y x₁ procede con igual probabilidad de dos gaussianas con centros (−1,4; 0) y (1,4; 0), desviación 0,35. Para cada componente, la varianza de xₜ es (1−t)²+0,35²t²; el campo y las probabilidades proceden de la condicional gaussiana exacta. Los dos pares dibujados se eligieron explícitamente para mostrar el cruce. Las trayectorias marginales parten de los mismos puntos y se integran con RK4 y 100 pasos.</>}</p>
   </Widget>;
 }

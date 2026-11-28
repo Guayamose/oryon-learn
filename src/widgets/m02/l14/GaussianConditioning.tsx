@@ -44,7 +44,8 @@ function Cloud({ pts, a, show }: { pts: [number, number][]; a: number; show: boo
  * Gaussiana bidimensional con elipses de covarianza; la condicional de x₂ dado x₁ = a se dibuja como una
  * rebanada cuya varianza es el complemento de Schur Σ/Σ₁₁ y no depende del valor observado.
  */
-export default function GaussianConditioning() {
+export default function GaussianConditioning({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [s1, setS1] = useState(1.4);
   const [s2, setS2] = useState(1.2);
   const [rho, setRho] = useState(0.8);
@@ -117,27 +118,28 @@ export default function GaussianConditioning() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra el punto azul de abajo para fijar $x_1 = a$. Cambia $\rho$ y las desviaciones."
+      hint={en ? "Drag the blue point below to set $x_1 = a$. Change $\\rho$ and the standard deviations." : "Arrastra el punto azul de abajo para fijar $x_1 = a$. Cambia $\\rho$ y las desviaciones."}
       controls={
         <>
-          <Slider label="Valor observado $a$" value={a} min={-3.5} max={3.5} step={0.05} onChange={setA} color={C.obs} />
-          <Slider label="Correlación $\rho$" value={rho} min={-0.95} max={0.95} step={0.01} onChange={setRho} />
-          <Slider label="Desviación $\sigma_1$" value={s1} min={0.5} max={2} step={0.05} onChange={setS1} />
-          <Slider label="Desviación $\sigma_2$" value={s2} min={0.5} max={2} step={0.05} onChange={setS2} />
-          <Toggle label="Nube de muestras" checked={showCloud} onChange={setShowCloud} />
+          <Slider label={en ? "Observed value $a$" : "Valor observado $a$"} value={a} min={-3.5} max={3.5} step={0.05} onChange={setA} color={C.obs} />
+          <Slider label={en ? "Correlation $\\rho$" : "Correlación $\\rho$"} value={rho} min={-0.95} max={0.95} step={0.01} onChange={setRho} />
+          <Slider label={en ? "Standard deviation $\\sigma_1$" : "Desviación $\\sigma_1$"} value={s1} min={0.5} max={2} step={0.05} onChange={setS1} />
+          <Slider label={en ? "Standard deviation $\\sigma_2$" : "Desviación $\\sigma_2$"} value={s2} min={0.5} max={2} step={0.05} onChange={setS2} />
+          <Toggle label={en ? "Sample cloud" : "Nube de muestras"} checked={showCloud} onChange={setShowCloud} />
         </>
       }
       readouts={
         <>
           <LiveTex tex={sigmaTex} />
-          <Readout label="Varianza marginal $\Sigma_{22}$" value={fmt(S22, 3)} />
-          <Readout label="Explicada: $\Sigma_{21}\Sigma_{11}^{-1}\Sigma_{12}$" value={fmt(explained, 3)} />
-          <Readout label="Condicional (Schur)" value={fmt(schur, 3)} color={C.cond} emphasis />
+          <Readout label={en ? "Marginal variance $\\Sigma_{22}$" : "Varianza marginal $\\Sigma_{22}$"} value={fmt(S22, 3)} />
+          <Readout label={en ? "Explained: $\\Sigma_{21}\\Sigma_{11}^{-1}\\Sigma_{12}$" : "Explicada: $\\Sigma_{21}\\Sigma_{11}^{-1}\\Sigma_{12}$"} value={fmt(explained, 3)} />
+          <Readout label={en ? "Conditional (Schur)" : "Condicional (Schur)"} value={fmt(schur, 3)} color={C.cond} emphasis />
           <Readout label="$1/(\boldsymbol{\Sigma}^{-1})_{22}$" value={fmt(1 / prec22, 3)} />
-          <Readout label="Media $\mathbb{E}[x_2 \mid x_1 = a]$" value={fmt(mCond, 3)} />
-          <Readout label="Desviación condicional" value={fmt(sc, 3)} />
-          <Readout label={mounted ? `Medida en las ${band.n} de la franja` : 'Medida en la franja'} value={!mounted ? '' : Number.isFinite(band.sd) ? fmt(band.sd, 3) : 'pocas'} />
+          <Readout label={en ? "Mean $\\mathbb{E}[x_2 \\mid x_1 = a]$" : "Media $\\mathbb{E}[x_2 \\mid x_1 = a]$"} value={fmt(mCond, 3)} />
+          <Readout label={en ? "Conditional standard deviation" : "Desviación condicional"} value={fmt(sc, 3)} />
+          <Readout label={mounted ? (en ? `Measured in the ${band.n} samples in the band` : `Medida en las ${band.n} de la franja`) : (en ? 'Measured in the band' : 'Medida en la franja')} value={!mounted ? '' : Number.isFinite(band.sd) ? fmt(band.sd, 3) : (en ? 'too few' : 'pocas')} />
         </>
       }
     >
@@ -153,16 +155,16 @@ export default function GaussianConditioning() {
         <PointMark at={[a, mCond]} color={C.cond} r={5} />
         <Segment from={[X[0] + 0.06, -s2]} to={[X[0] + 0.06, s2]} color={C.marg} width={4} />
         <Label at={[X[0] + 0.15, s2]} text="marginal" offset={[6, -10]} size={12} color="var(--ink-2)" />
-        <Label at={[a, mCond + sc]} text="condicional" offset={[8, -14]} size={12} color="var(--ink-2)" />
-        <Draggable value={[a, Y[0] + 0.3]} onChange={(p) => setA(clamp(Math.round(p[0] * 20) / 20, -3.5, 3.5))} constrain={(p) => [clamp(p[0], -3.5, 3.5), Y[0] + 0.3]} color={C.obs} name="valor observado de x₁" />
+        <Label at={[a, mCond + sc]} text={en ? "conditional" : "condicional"} offset={[8, -14]} size={12} color="var(--ink-2)" />
+        <Draggable value={[a, Y[0] + 0.3]} onChange={(p) => setA(clamp(Math.round(p[0] * 20) / 20, -3.5, 3.5))} constrain={(p) => [clamp(p[0], -3.5, 3.5), Y[0] + 0.3]} color={C.obs} name={en ? "observed value of x₁" : "valor observado de x₁"} />
       </Plot>
       <div style={{ padding: '6px 4px 2px', display: 'flex', flexDirection: 'column', gap: 6 }}>
         <Legend
           items={[
-            { label: 'recta $x_1 = a$', color: C.obs, kind: 'line' },
-            { label: '$p(x_2 \\mid x_1 = a)$ y $\\pm$ una desviación', color: C.cond, kind: 'area' },
+            { label: (en ? 'line ' : 'recta ') + '$x_1 = a$', color: C.obs, kind: 'line' },
+            { label: (en ? '$p(x_2 \\mid x_1 = a)$ and $\\pm$ one standard deviation' : '$p(x_2 \\mid x_1 = a)$ y $\\pm$ una desviación'), color: C.cond, kind: 'area' },
             { label: '$p(x_2)$ marginal', color: C.marg, kind: 'dash' },
-            { label: 'regresión $\\mathbb{E}[x_2 \\mid x_1]$', color: C.reg, kind: 'dash' },
+            { label: (en ? 'regression ' : 'regresión ') + '$\\mathbb{E}[x_2 \\mid x_1]$', color: C.reg, kind: 'dash' },
           ]}
         />
         <LiveTex tex={schurTex} />

@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Button, Readout, Callout, RichText, Legend, type LegendItem } from '@/widgets/kit';
 import LogChart from './LogChart';
 import { randomFactors, testMatrix, qrCGS, qrMGS, qrCGS2, qrHouseholder, orthLoss, fmtSci, texSci, sup, U_DOUBLE, useElementWidth, useMounted, type Cols } from './lib';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Carrera de pérdida de ortogonalidad.
@@ -36,7 +38,7 @@ const fmtKappaTex = (v: number) => {
 };
 
 /** Mapa de calor de log10 |(QᵀQ - I)_ij|, de 10⁻¹⁷ (claro) a 1 (oscuro). */
-function ErrorHeat({ E, title, color, size }: { E: number[][]; title: string; color: string; size: number }) {
+function ErrorHeat({ E, title, color, size, english }: { E: number[][]; title: string; color: string; size: number; english: boolean }) {
   const n = E.length;
   const c = size / n;
   const fill = (e: number) => {
@@ -49,7 +51,7 @@ function ErrorHeat({ E, title, color, size }: { E: number[][]; title: string; co
         <span aria-hidden="true" style={{ width: 10, height: 3, borderRadius: 2, background: color }} />
         {title}
       </div>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Errores de ortogonalidad de ${title}`} style={{ display: 'block', borderRadius: 4, outline: '1px solid var(--line)' }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${english ? 'Orthogonality errors of' : 'Errores de ortogonalidad de'} ${title}`} style={{ display: 'block', borderRadius: 4, outline: '1px solid var(--line)' }}>
         {E.map((row, i) => row.map((e, j) => <rect key={`${i}-${j}`} x={j * c} y={i * c} width={c + 0.4} height={c + 0.4} fill={fill(e)} />))}
       </svg>
     </div>
@@ -57,13 +59,13 @@ function ErrorHeat({ E, title, color, size }: { E: number[][]; title: string; co
 }
 
 /** Barra de color del mapa de calor. */
-function HeatScale({ width }: { width: number }) {
+function HeatScale({ width, english }: { width: number; english: boolean }) {
   const ticks = [-16, -12, -8, -4, 0];
   const w = Math.min(width, 300);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, marginTop: 6 }}>
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>
-        escala de color (logarítmica)
+        {english ? 'color scale (logarithmic)' : 'escala de color (logarítmica)'}
       </div>
       <svg width={w} height={30} viewBox={`0 0 ${w} 30`} aria-hidden="true" style={{ display: 'block', overflow: 'visible' }}>
         <defs>
@@ -93,12 +95,14 @@ function HeatScale({ width }: { width: number }) {
  * Interactivo de m02-l09: carrera de pérdida de ortogonalidad entre CGS, MGS y Householder (y CGS2, opcional)
  * en función del número de condición, con las pendientes teóricas uκ², uκ y u.
  */
-export default function OrthogonalityRace() {
+export default function OrthogonalityRace({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const locale = useWidgetLocale(localeOverride);
   const mounted = useMounted();
-  return mounted ? <Race /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
+  return mounted ? <Race locale={locale} /> : <div style={{ minHeight: 640 }} aria-busy="true" />;
 }
 
-function Race() {
+function Race({ locale }: { locale: Locale }) {
+  const english = locale === 'en';
   const [logK, setLogK] = useState(6);
   const [seed, setSeed] = useState(1);
   const [show2, setShow2] = useState(false);
@@ -130,26 +134,28 @@ function Race() {
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
   if (logK < 1.5)
-    status = { tone: 'good', text: 'Con $\\kappa$ pequeño los tres métodos devuelven columnas ortonormales a precisión de máquina.' };
+    status = { tone: 'good', text: english ? 'For small $\\kappa$, all three methods return orthonormal columns to machine precision.' : 'Con $\\kappa$ pequeño los tres métodos devuelven columnas ortonormales a precisión de máquina.' };
   else if (lossC >= 0.5)
     status = {
       tone: 'warn',
-      text: `CGS ya no produce una base ortonormal ($\\norm{\\mat{Q}\\T\\mat{Q} - \\mat{I}}_2 \\approx ${texSci(lossC, 1)}$). ` +
-        (lossM >= 0.5 ? 'Tampoco MGS: con $u\\kappa \\gtrsim 1$ también él lo pierde todo. ' : 'MGS aún conserva unas cifras, ') +
-        'Householder sigue en el nivel de $u$.',
+      text: (english ? `CGS no longer produces an orthonormal basis ($\\norm{\\mat{Q}\\T\\mat{Q} - \\mat{I}}_2 \\approx ${texSci(lossC, 1)}$). ` : `CGS ya no produce una base ortonormal ($\\norm{\\mat{Q}\\T\\mat{Q} - \\mat{I}}_2 \\approx ${texSci(lossC, 1)}$). `) +
+        (lossM >= 0.5 ? (english ? 'Neither does MGS: with $u\\kappa \\gtrsim 1$ it too loses everything. ' : 'Tampoco MGS: con $u\\kappa \\gtrsim 1$ también él lo pierde todo. ') : (english ? 'MGS still retains some digits; ' : 'MGS aún conserva unas cifras, ')) +
+        (english ? 'Householder remains at the level of $u$.' : 'Householder sigue en el nivel de $u$.'),
     };
   else
-    status = { tone: 'info', text: 'Cada década de $\\kappa$ cuesta dos cifras de ortogonalidad a CGS y una a MGS. Householder no se inmuta.' };
+    status = { tone: 'info', text: english ? 'Each decade of $\\kappa$ costs CGS two digits of orthogonality and MGS one. Householder remains unaffected.' : 'Cada década de $\\kappa$ cuesta dos cifras de ortogonalidad a CGS y una a MGS. Householder no se inmuta.' };
 
+  const methodName = (mm: typeof METHODS[number]) => english ? ({ cgs: 'Classical Gram-Schmidt', mgs: 'Modified Gram-Schmidt', hh: 'Householder', cgs2: 'CGS with reorthogonalization' } as const)[mm.key] : mm.name;
   const legend: LegendItem[] = [
-    ...shown.map((mm) => ({ label: mm.name, color: mm.color, kind: 'line' as const })),
-    { label: 'referencias $u\\kappa^2$, $u\\kappa$, $u$', color: 'var(--ink-3)', kind: 'dash' },
+    ...shown.map((mm) => ({ label: methodName(mm), color: mm.color, kind: 'line' as const })),
+    { label: english ? 'references $u\\kappa^2$, $u\\kappa$, $u$' : 'referencias $u\\kappa^2$, $u\\kappa$, $u$', color: 'var(--ink-3)', kind: 'dash' },
   ];
   const heatSize = Math.max(64, Math.min(150, Math.floor((stageW - (shown.length - 1) * 14) / shown.length)));
 
   return (
     <Widget
-      hint="Mueve $\kappa$ y compara las pendientes: por cada década de $\kappa$, CGS pierde dos cifras de ortogonalidad, MGS una y Householder ninguna."
+      locale={locale}
+      hint={english ? 'Move $\\kappa$ and compare the slopes: for each decade of $\\kappa$, CGS loses two digits of orthogonality, MGS one, and Householder none.' : 'Mueve $\\kappa$ y compara las pendientes: por cada década de $\\kappa$, CGS pierde dos cifras de ortogonalidad, MGS una y Householder ninguna.'}
       onReset={() => {
         setLogK(6);
         setSeed(1);
@@ -157,28 +163,28 @@ function Race() {
       }}
       controls={
         <>
-          <Slider label="Número de condición $\kappa(\mat{A})$" value={logK} min={0} max={16} step={0.25} onChange={setLogK} format={fmtKappa} />
-          <Toggle label="Añadir CGS2 (reortogonalizar)" checked={show2} onChange={setShow2} />
+          <Slider label={english ? 'Condition number $\\kappa(\\mat{A})$' : 'Número de condición $\\kappa(\\mat{A})$'} value={logK} min={0} max={16} step={0.25} onChange={setLogK} format={fmtKappa} />
+          <Toggle label={english ? 'Add CGS2 (reorthogonalize)' : 'Añadir CGS2 (reortogonalizar)'} checked={show2} onChange={setShow2} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Nuevas matrices</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{english ? 'New matrices' : 'Nuevas matrices'}</Button>
           </div>
         </>
       }
       readouts={
         <>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', fontWeight: 600 }}>
-            <RichText text={`$\\norm{\\mat{Q}\\T\\mat{Q} - \\mat{I}}_2$ con $\\kappa = ${fmtKappaTex(logK)}$`} />
+            <RichText text={`$\\norm{\\mat{Q}\\T\\mat{Q} - \\mat{I}}_2$ ${english ? 'with' : 'con'} $\\kappa = ${fmtKappaTex(logK)}$`} />
           </div>
           {shown.map((mm) => (
             <Readout key={mm.key} label={`${mm.short}`} color={mm.color} value={fmtSci(current[mm.key].loss, 1)} emphasis={mm.key === 'cgs'} />
           ))}
-          <Readout label="Unidad de redondeo $u$" value={fmtSci(u, 1)} />
+          <Readout label={english ? 'Unit roundoff $u$' : 'Unidad de redondeo $u$'} value={fmtSci(u, 1)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
           {lossH > 1e-13 && (
             <Callout tone="warn">
-              <RichText text="Householder fuera de su nivel habitual: revisa la implementación." />
+              <RichText text={english ? 'Householder is outside its usual level: check the implementation.' : 'Householder fuera de su nivel habitual: revisa la implementación.'} />
             </Callout>
           )}
         </>
@@ -189,28 +195,28 @@ function Race() {
           <Legend items={legend} />
         </div>
         <LogChart
-          ariaLabel="Pérdida de ortogonalidad frente al número de condición, en escala logarítmica"
-          x={{ domain: [1, 1e16], label: 'número de condición κ(A)' }}
+          ariaLabel={english ? 'Loss of orthogonality versus condition number, on a logarithmic scale' : 'Pérdida de ortogonalidad frente al número de condición, en escala logarítmica'}
+          x={{ domain: [1, 1e16], label: english ? 'condition number κ(A)' : 'número de condición κ(A)' }}
           y={{ domain: [1e-17, 10], label: '‖QᵀQ − I‖₂' }}
           height={stageW < 480 ? 230 : 270}
-          band={{ from: 0.5, to: 10, label: 'ortogonalidad perdida' }}
+          band={{ from: 0.5, to: 10, label: english ? 'orthogonality lost' : 'ortogonalidad perdida' }}
           guides={[
             { label: 'uκ²', points: guidePts((k) => u * k * k) },
             { label: 'uκ', points: guidePts((k) => u * k) },
             { label: 'u', points: guidePts(() => u) },
           ]}
-          series={shown.map((mm) => ({ name: mm.name, color: mm.color, points: sweep[mm.key], dots: true }))}
+          series={shown.map((mm) => ({ name: methodName(mm), color: mm.color, points: sweep[mm.key], dots: true }))}
           marker={{ x: kappa, values: shown.map((mm) => ({ color: mm.color, y: current[mm.key].loss })) }}
         />
         <div style={{ marginTop: 14, fontSize: 'var(--text-xs)', color: 'var(--ink-2)', textAlign: 'center' }}>
-          <RichText text={`Dónde se pierde la ortogonalidad con $\\kappa = ${fmtKappaTex(logK)}$: la celda $(i, j)$ es $\\abs{\\vb{q}_i\\T\\vb{q}_j - \\delta_{ij}}$`} />
+          <RichText text={english ? `Where orthogonality is lost with $\\kappa = ${fmtKappaTex(logK)}$: cell $(i, j)$ is $\\abs{\\vb{q}_i\\T\\vb{q}_j - \\delta_{ij}}$` : `Dónde se pierde la ortogonalidad con $\\kappa = ${fmtKappaTex(logK)}$: la celda $(i, j)$ es $\\abs{\\vb{q}_i\\T\\vb{q}_j - \\delta_{ij}}$`} />
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 14, marginTop: 8 }}>
           {shown.map((mm) => (
-            <ErrorHeat key={mm.key} E={current[mm.key].E} title={mm.short} color={mm.color} size={heatSize} />
+            <ErrorHeat key={mm.key} E={current[mm.key].E} title={mm.short} color={mm.color} size={heatSize} english={english} />
           ))}
         </div>
-        <HeatScale width={Math.min(stageW - 20, 320)} />
+        <HeatScale width={Math.min(stageW - 20, 320)} english={english} />
       </div>
     </Widget>
   );

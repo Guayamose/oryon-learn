@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Button, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, rng, f2, pctf, histogram, histBars, sortedCopy, quantSorted, PhiInv, Phi, bcaZ, accelFromJack, linePath, type Tick } from './lib';
@@ -33,7 +35,8 @@ const statOf = (k: StatK, a: Float64Array, idx: Int32Array | null, m: number) =>
   return s2 / (m - 1);
 };
 
-export default function BcaCorrectionGeometry() {
+export default function BcaCorrectionGeometry({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [stat, setStat] = useState<StatK>('mean');
   const [seed, setSeed] = useState(4);
@@ -138,54 +141,50 @@ export default function BcaCorrectionGeometry() {
     : `BCa lee los cuantiles ${pctf(al1, 2)} y ${pctf(al2, 2)} en lugar de 2.5 % y 97.5 %. ${est} La distribución bootstrap no ha cambiado: solo dónde se corta.`;
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={() => {
         setStat('mean');
         setSeed(4);
         setOver(null);
       }}
-      hint="Pon $a = 0$ y mueve $z_0$: los dos niveles se desplazan en la misma dirección. Pon $z_0 = 0$ y mueve $a$: la cola en la que la distribución es más larga se alarga todavía más."
+      hint={en ? "Set $a = 0$ and move $z_0$: both levels shift in the same direction. Set $z_0 = 0$ and move $a$: the longer tail of the distribution grows even longer." : "Pon $a = 0$ y mueve $z_0$: los dos niveles se desplazan en la misma dirección. Pon $z_0 = 0$ y mueve $a$: la cola en la que la distribución es más larga se alarga todavía más."}
       controls={
         <>
           <Segmented
-            label="Estadístico (muestra lognormal, $n = 20$)"
+            label={en ? "Statistic (lognormal sample, $n = 20$)" : "Estadístico (muestra lognormal, $n = 20$)"}
             value={stat}
             options={[
-              { value: 'mean', label: 'media' },
-              { value: 'var', label: 'varianza' },
+              { value: 'mean', label: (en ? "mean" : 'media') },
+              { value: 'var', label: (en ? "variance" : 'varianza') },
             ]}
             onChange={(v) => {
               setStat(v);
               setOver(null);
             }}
           />
-          <Slider label="Corrección de sesgo $z_0$" value={z0} min={-0.6} max={0.6} step={0.005} onChange={(v) => setOver({ z0: v, a })} format={(v) => f2(v, 3)} />
-          <Slider label="Aceleración $a$" value={a} min={-0.25} max={0.25} step={0.0025} onChange={(v) => setOver({ z0, a: v })} format={(v) => f2(v, 4)} />
+          <Slider label={en ? "Bias correction $z_0$" : "Corrección de sesgo $z_0$"} value={z0} min={-0.6} max={0.6} step={0.005} onChange={(v) => setOver({ z0: v, a })} format={(v) => f2(v, 3)} />
+          <Slider label={en ? "Acceleration $a$" : "Aceleración $a$"} value={a} min={-0.25} max={0.25} step={0.0025} onChange={(v) => setOver({ z0, a: v })} format={(v) => f2(v, 4)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <Button variant="primary" onClick={() => setOver(null)}>
-              Valores estimados
-            </Button>
-            <Button onClick={() => setOver({ z0: 0, a: 0 })}>z₀ = a = 0 (percentil)</Button>
+            <Button variant="primary" onClick={() => setOver(null)}>{en ? "Estimated values" : "\n              Valores estimados\n            "}</Button>
+            <Button onClick={() => setOver({ z0: 0, a: 0 })}>{en ? "z₀ = a = 0 (percentile)" : "z₀ = a = 0 (percentil)"}</Button>
             <Button
               onClick={() => {
                 setSeed((s) => s + 1);
                 setOver(null);
               }}
-            >
-              Otra muestra
-            </Button>
+            >{en ? "Another sample" : "\n              Otra muestra\n            "}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Estimación $\hat\theta$ | réplicas por debajo de $\hat\theta$" value={`${f2(d.th, 3)} | ${pctf(d.p0, 1)}`} />
-          <Readout label="Niveles BCa $\alpha_1$ | $\alpha_2$" value={ok ? `${pctf(al1, 2)} | ${pctf(al2, 2)}` : 'no definidos'} color={C_BCA} />
-          <Readout label="Intervalo percentil" value={`[${f2(perc[0], 3)}, ${f2(perc[1], 3)}]`} color={C_PERC} />
-          <Readout label="Intervalo BCa" value={ok ? `[${f2(bca[0], 3)}, ${f2(bca[1], 3)}]` : 'no definido'} color={C_BCA} />
+          <Readout label={en ? "Estimate $\\hat\\theta$ | replicates below $\\hat\\theta$" : "Estimación $\\hat\\theta$ | réplicas por debajo de $\\hat\\theta$"} value={`${f2(d.th, 3)} | ${pctf(d.p0, 1)}`} />
+          <Readout label={en ? "BCa levels $\\alpha_1$ | $\\alpha_2$" : "Niveles BCa $\\alpha_1$ | $\\alpha_2$"} value={ok ? `${pctf(al1, 2)} | ${pctf(al2, 2)}` : (en ? "undefined" : 'no definidos')} color={C_BCA} />
+          <Readout label={en ? "Percentile interval" : "Intervalo percentil"} value={`[${f2(perc[0], 3)}, ${f2(perc[1], 3)}]`} color={C_PERC} />
+          <Readout label={en ? "BCa interval" : "Intervalo BCa"} value={ok ? `[${f2(bca[0], 3)}, ${f2(bca[1], 3)}]` : (en ? "undefined" : 'no definido')} color={C_BCA} />
           <Callout tone={ok ? 'info' : 'warn'}>
-            <RichText text={message} />
+            <RichText text={en ? (!ok ? `With these values, $1 - a(z_0 + z_\\alpha) \\le 0$ for one of the levels: the BCa formula is no longer defined. With such large accelerations the model underlying BCa is no longer credible.` : `BCa reads the ${pctf(al1, 2)} and ${pctf(al2, 2)} quantiles instead of 2.5% and 97.5%. Estimated from the sample: $\\hat z_0$ = ${f2(d.z0, 3)} and $\\hat a$ = ${f2(d.a, 4)}. The bootstrap distribution has not changed: only where it is cut.`) : message} />
           </Callout>
         </>
       }
@@ -193,10 +192,10 @@ export default function BcaCorrectionGeometry() {
       <div style={twoCols(narrow, 1.45)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Distribución bootstrap de la ${stat === 'mean' ? 'media' : 'varianza'} (${BIG} réplicas): la misma para los dos intervalos`} />
+            <RichText text={en ? `Bootstrap distribution of the ${stat === 'mean' ? 'mean' : 'variance'} (${BIG} replicates): the same for both intervals` : `Distribución bootstrap de la ${stat === 'mean' ? (en ? "mean" : 'media') : (en ? "variance" : 'varianza')} (${BIG} réplicas): la misma para los dos intervalos`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(d.lo, d.hi, narrow ? 4 : 6)} yTicks={[]} xLabel={stat === 'mean' ? 'media bootstrap' : 'varianza bootstrap'} ariaLabel="Histograma bootstrap con los intervalos percentil y BCa">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={linearTicks(d.lo, d.hi, narrow ? 4 : 6)} yTicks={[]} xLabel={stat === 'mean' ? (en ? "bootstrap mean" : 'media bootstrap') : (en ? "bootstrap variance" : 'varianza bootstrap')} ariaLabel={en ? "Bootstrap histogram with percentile and BCa intervals" : "Histograma bootstrap con los intervalos percentil y BCa"}>
               {histBars(midCounts, d.lo, d.hi, sxA, syA, C_HIST, 0.5, 'm')}
               {histBars(tailCounts, d.lo, d.hi, sxA, syA, C_TAIL, 0.75, 't')}
               <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--viz-axis)" />
@@ -223,10 +222,10 @@ export default function BcaCorrectionGeometry() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Niveles en escala $z$: nominal frente a BCa" />
+            <RichText text={en ? "Levels on the $z$ scale: nominal versus BCa" : "Niveles en escala $z$: nominal frente a BCa"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={levelTicks} yTicks={levelTicks} xLabel="nivel nominal (%)" yLabel="nivel BCa (%)" ariaLabel="Aplicación de niveles de BCa en escala normal">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={levelTicks} yTicks={levelTicks} xLabel={en ? "nominal level (%)" : "nivel nominal (%)"} yLabel={en ? "BCa level (%)" : "nivel BCa (%)"} ariaLabel={en ? "BCa level mapping on the normal scale" : "Aplicación de niveles de BCa en escala normal"}>
               <line x1={sxB(-ZR)} y1={syB(-ZR)} x2={sxB(ZR)} y2={syB(ZR)} stroke="var(--ink-3)" strokeWidth={1.3} strokeDasharray="5 4" />
               <path d={linePath(zs, ys, sxB, syB)} fill="none" stroke={C_BCA} strokeWidth={2.4} />
               {ok &&
@@ -247,9 +246,9 @@ export default function BcaCorrectionGeometry() {
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: 'percentil (2.5 %, 97.5 %)', color: C_PERC, kind: 'dash' },
+            { label: (en ? "percentile (2.5%, 97.5%)" : 'percentil (2.5 %, 97.5 %)'), color: C_PERC, kind: 'dash' },
             { label: 'BCa', color: C_BCA, kind: 'line' },
-            { label: 'masa fuera del intervalo BCa', color: C_TAIL, kind: 'area' },
+            { label: (en ? "mass outside the BCa interval" : 'masa fuera del intervalo BCa'), color: C_TAIL, kind: 'area' },
             { label: 'θ̂', color: 'var(--ink)', kind: 'line' },
           ]}
         />

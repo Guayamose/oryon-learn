@@ -64,12 +64,12 @@ const PRESETS: Record<Preset, { A: Mat; B: Mat }> = {
 type Hover = { kind: 'cell'; r: number; c: number } | { kind: 'outer'; i: number; j: number } | null;
 
 /** Interactivo de m02-l20: A ⊗ B como mosaico y su espectro como productos de espectros. */
-export default function KroneckerMosaic() {
+export default function KroneckerMosaic({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
+  return mounted ? <Inner en={locale === 'en'} /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ en }: { en: boolean }) {
   const [A, setA] = useState<Mat>(PRESETS.tri.A);
   const [B, setB] = useState<Mat>(PRESETS.tri.B);
   const [order, setOrder] = useState<Order>('AB');
@@ -159,7 +159,7 @@ function Inner() {
     const s = smallCell;
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-        <svg width={n * s + 2} height={n * s + 2} role="img" aria-label={`matriz ${name}`} style={{ display: 'block' }}>
+        <svg width={n * s + 2} height={n * s + 2} role="img" aria-label={`${en ? 'matrix' : 'matriz'} ${name}`} style={{ display: 'block' }}>
           {M.map((row, i) =>
             row.map((v, j) => {
               const lit = isOuter ? hb && hb.i === i && hb.j === j : hInner ? hInner.k === i && hInner.l === j : !!hb;
@@ -189,7 +189,7 @@ function Inner() {
 
   return (
     <Widget
-      hint="Edita $\mat{A}$ y $\mat{B}$ (escribe o arrastra los números). Pasa el puntero por el mosaico o por $\mat{A}$ para ver qué entrada escala cada bloque."
+      hint={en ? "Edit $\\mat{A}$ and $\\mat{B}$ (type or drag numbers). Hover over the mosaic or $\\mat{A}$ to see which entry scales each block." : "Edita $\\mat{A}$ y $\\mat{B}$ (escribe o arrastra los números). Pasa el puntero por el mosaico o por $\\mat{A}$ para ver qué entrada escala cada bloque."}
       onReset={() => {
         load('tri');
         setOrder('AB');
@@ -197,17 +197,17 @@ function Inner() {
       controls={
         <>
           <Select
-            label="Ejemplo"
+            label={en ? "Example" : "Ejemplo"}
             value={preset}
             onChange={(v) => load(v)}
             options={[
-              { value: 'tri', label: 'Triangulares' },
-              { value: 'rot', label: 'A: giro de 90°' },
+              { value: 'tri', label: en ? 'Triangular' : 'Triangulares' },
+              { value: 'rot', label: en ? 'A: 90° rotation' : 'A: giro de 90°' },
               { value: 'sing', label: 'A singular' },
               { value: 'id', label: 'A = I' },
             ]}
           />
-          <ControlGroup title="Factores">
+          <ControlGroup title={en ? "Factors" : "Factores"}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
               <RichText text="$\mat{A}$ ($2\times 2$)" />
               <MatrixInput value={A} onChange={setA} step={0.5} digits={1} name="A" />
@@ -218,7 +218,7 @@ function Inner() {
             </div>
           </ControlGroup>
           <Segmented
-            label="Orden"
+            label={en ? "Order" : "Orden"}
             value={order}
             onChange={setOrder}
             options={[
@@ -231,14 +231,19 @@ function Inner() {
       readouts={
         <>
           {readCell()}
-          <Readout label="$\tr(\mat{A}\otimes\mat{B})$ y $\tr\mat{A}\cdot\tr\mat{B}$" value={`${nf(trK, 2, true)} y ${nf(trace(A) * trace(B), 2, true)}`} />
-          <Readout label="$\det(\mat{A}\otimes\mat{B})$ y $(\det\mat{A})^3(\det\mat{B})^2$" value={`${nf(detK, 2, true)} y ${nf(detPred, 2, true)}`} />
+          <Readout label={en ? "$\\tr(\\mat{A}\\otimes\\mat{B})$ and $\\tr\\mat{A}\\cdot\\tr\\mat{B}$" : "$\\tr(\\mat{A}\\otimes\\mat{B})$ y $\\tr\\mat{A}\\cdot\\tr\\mat{B}$"} value={`${nf(trK, 2, true)} ${en ? 'and' : 'y'} ${nf(trace(A) * trace(B), 2, true)}`} />
+          <Readout label={en ? "$\\det(\\mat{A}\\otimes\\mat{B})$ and $(\\det\\mat{A})^3(\\det\\mat{B})^2$" : "$\\det(\\mat{A}\\otimes\\mat{B})$ y $(\\det\\mat{A})^3(\\det\\mat{B})^2$"} value={`${nf(detK, 2, true)} ${en ? 'and' : 'y'} ${nf(detPred, 2, true)}`} />
           <Readout label="$\rank$: $\mat{A}$, $\mat{B}$, $\mat{A}\otimes\mat{B}$" value={`${rA}, ${rB}, ${rK}`} />
-          <Readout label="máx. distancia entre $\lambda_i\mu_j$ y el espectro calculado" value={discrepancy < 1e-6 ? '< 10⁻⁶' : nf(discrepancy, 6)} />
+          <Readout label={en ? "max. distance between $\\lambda_i\\mu_j$ and computed spectrum" : "máx. distancia entre $\\lambda_i\\mu_j$ y el espectro calculado"} value={discrepancy < 1e-6 ? '< 10⁻⁶' : nf(discrepancy, 6)} />
           <Callout tone={order === 'BA' ? 'info' : rK < N ? 'warn' : 'good'}>
             <RichText
               text={
-                order === 'BA'
+                en ? (order === 'BA'
+                  ? 'The same $36$ entries in another order: $\\mat{B}\\otimes\\mat{A} = \\mat{P}(\\mat{A}\\otimes\\mat{B})\\mat{P}\\T$ with $\\mat{P}$ a permutation, so the spectrum is unchanged.'
+                  : rK < N
+                    ? `$\\mat{A}\\otimes\\mat{B}$ is singular: $\\rank(\\mat{A}\\otimes\\mat{B}) = ${rA}\\cdot${rB} = ${rK}$. Each zero eigenvalue of a factor zeros every product containing it.`
+                    : 'Rings (products $\\lambda_i\\mu_j$) coincide with points (directly computed eigenvalues of $\\mat{A}\\otimes\\mat{B}$).')
+                : order === 'BA'
                   ? 'Mismas $36$ entradas en otro orden: $\\mat{B}\\otimes\\mat{A} = \\mat{P}(\\mat{A}\\otimes\\mat{B})\\mat{P}\\T$ con $\\mat{P}$ una permutación. Por eso el espectro no cambia.'
                   : rK < N
                     ? `$\\mat{A}\\otimes\\mat{B}$ es singular: $\\rank(\\mat{A}\\otimes\\mat{B}) = ${rA}\\cdot${rB} = ${rK}$. Cada autovalor nulo de un factor anula todos los productos en los que interviene.`
@@ -258,7 +263,7 @@ function Inner() {
             <RichText text="$=$" />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-            <svg width={mosaicW + 4} height={mosaicW + 4} role="img" aria-label={`mosaico ${outerName} ⊗ ${innerName}`} style={{ display: 'block', touchAction: 'none' }} onPointerLeave={() => setHover(null)}>
+            <svg width={mosaicW + 4} height={mosaicW + 4} role="img" aria-label={`${en ? 'mosaic' : 'mosaico'} ${outerName} ⊗ ${innerName}`} style={{ display: 'block', touchAction: 'none' }} onPointerLeave={() => setHover(null)}>
               {outer.map((row, bi) =>
                 row.map((_, bj) => {
                   const lit = hb && hb.i === bi && hb.j === bj;
@@ -299,23 +304,23 @@ function Inner() {
                 }),
               )}
             </svg>
-            <RichText text={order === 'AB' ? '$\\mat{A}\\otimes\\mat{B} = [a_{ij}\\mat{B}]$, de $6\\times 6$' : '$\\mat{B}\\otimes\\mat{A} = [b_{kl}\\mat{A}]$, de $6\\times 6$'} />
+            <RichText text={order === 'AB' ? (en ? '$\\mat{A}\\otimes\\mat{B} = [a_{ij}\\mat{B}]$, of size $6\\times 6$' : '$\\mat{A}\\otimes\\mat{B} = [a_{ij}\\mat{B}]$, de $6\\times 6$') : (en ? '$\\mat{B}\\otimes\\mat{A} = [b_{kl}\\mat{A}]$, of size $6\\times 6$' : '$\\mat{B}\\otimes\\mat{A} = [b_{kl}\\mat{A}]$, de $6\\times 6$')} />
           </div>
         </div>
 
         <div style={{ marginTop: 14 }}>
           <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', marginBottom: 4, fontFamily: 'var(--font-sans)' }}>
-            <RichText text="Espectros en el plano complejo" />
+            <RichText text={en ? "Spectra in the complex plane" : "Espectros en el plano complejo"} />
           </div>
           <Legend
             items={[
-              { label: 'autovalores $\\lambda_i$ de $\\mat{A}$', color: 'var(--viz-2)', kind: 'dot' },
-              { label: 'autovalores $\\mu_j$ de $\\mat{B}$', color: 'var(--viz-3)', kind: 'dot' },
-              { label: 'productos $\\lambda_i\\mu_j$', color: 'var(--viz-5)', kind: 'dot' },
-              { label: 'espectro calculado de $\\mat{A}\\otimes\\mat{B}$', color: 'var(--ink)', kind: 'dot' },
+              { label: en ? 'eigenvalues $\\lambda_i$ of $\\mat{A}$' : 'autovalores $\\lambda_i$ de $\\mat{A}$', color: 'var(--viz-2)', kind: 'dot' },
+              { label: en ? 'eigenvalues $\\mu_j$ of $\\mat{B}$' : 'autovalores $\\mu_j$ de $\\mat{B}$', color: 'var(--viz-3)', kind: 'dot' },
+              { label: en ? 'products $\\lambda_i\\mu_j$' : 'productos $\\lambda_i\\mu_j$', color: 'var(--viz-5)', kind: 'dot' },
+              { label: en ? 'computed spectrum of $\\mat{A}\\otimes\\mat{B}$' : 'espectro calculado de $\\mat{A}\\otimes\\mat{B}$', color: 'var(--ink)', kind: 'dot' },
             ]}
           />
-          <Plot x={[-L, L]} y={[-L / 1.8, L / 1.8]} grid axes ticks height={240} ariaLabel="plano complejo con los espectros">
+          <Plot x={[-L, L]} y={[-L / 1.8, L / 1.8]} grid axes ticks height={240} ariaLabel={en ? "complex plane with spectra" : "plano complejo con los espectros"}>
             <Segment from={[-L, 0]} to={[L, 0]} color="var(--viz-axis)" width={1} />
             {prods.map((z, i) => (
               <PointMark key={`p${i}`} at={z} color="var(--viz-5)" r={10} hollow />

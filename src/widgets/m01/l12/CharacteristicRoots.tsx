@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import {
   Widget,
   Plot,
@@ -53,7 +54,8 @@ const TRI: Vec2[] = [
   [0, 1],
 ];
 
-export default function CharacteristicRoots() {
+export default function CharacteristicRoots({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [c1, setC1] = useState(1);
   const [c2, setC2] = useState(1);
   const [a0, setA0] = useState(1);
@@ -136,20 +138,20 @@ export default function CharacteristicRoots() {
   const status = (() => {
     const { kind, r1 } = roots;
     if (kind === 'double') {
-      return { tone: 'info' as const, text: `Raíz doble $r = ${tn(r1[0], 3)}$: la solución es $(\\alpha + \\beta n)\\,r^n$. Activa «dividir por $\\rho^n$» y verás la recta $\\alpha + \\beta n$.` };
+      return { tone: 'info' as const, text: en ? `Double root $r = ${tn(r1[0], 3)}$: the solution is $(\\alpha + \\beta n)\\,r^n$. Enable “divide by $\\rho^n$” to see the line $\\alpha + \\beta n$.` : `Raíz doble $r = ${tn(r1[0], 3)}$: la solución es $(\\alpha + \\beta n)\\,r^n$. Activa «dividir por $\\rho^n$» y verás la recta $\\alpha + \\beta n$.` };
     }
     if (kind === 'complex') {
       const th = Math.atan2(r1[1], r1[0]);
       const per = (2 * Math.PI) / th;
-      const where = rho < 1 - 1e-9 ? 'se apaga' : rho > 1 + 1e-9 ? 'crece' : 'ni crece ni se apaga';
-      return { tone: 'info' as const, text: `Par complejo de módulo $\\rho = ${tn(rho, 3)}$ y argumento $\\theta = ${tn((th * 180) / Math.PI, 1)}°$: la sucesión oscila con periodo $2\\pi/\\theta \\approx ${tn(per, 2)}$ pasos y ${where}.` };
+      const where = rho < 1 - 1e-9 ? (en ? 'decays' : 'se apaga') : rho > 1 + 1e-9 ? (en ? 'grows' : 'crece') : en ? 'neither grows nor decays' : 'ni crece ni se apaga';
+      return { tone: 'info' as const, text: en ? `Complex pair with modulus $\\rho = ${tn(rho, 3)}$ and argument $\\theta = ${tn((th * 180) / Math.PI, 1)}°$: the sequence oscillates with period $2\\pi/\\theta \\approx ${tn(per, 2)}$ steps and ${where}.` : `Par complejo de módulo $\\rho = ${tn(rho, 3)}$ y argumento $\\theta = ${tn((th * 180) / Math.PI, 1)}°$: la sucesión oscila con periodo $2\\pi/\\theta \\approx ${tn(per, 2)}$ pasos y ${where}.` };
     }
-    if (Math.abs(m1 - m2) < 1e-9) return { tone: 'warn' as const, text: 'Dos raíces reales del mismo módulo y signo opuesto: ninguna domina y los términos pares e impares siguen leyes distintas.' };
+    if (Math.abs(m1 - m2) < 1e-9) return { tone: 'warn' as const, text: en ? 'Two real roots have equal modulus and opposite signs: neither dominates, and even and odd terms follow different laws.' : 'Dos raíces reales del mismo módulo y signo opuesto: ninguna domina y los términos pares e impares siguen leyes distintas.' };
     const dom = roots.r1[0];
-    if (rho < 1) return { tone: 'good' as const, text: 'Las dos raíces están dentro del círculo unidad: $a_n \\to 0$ desde cualesquiera valores iniciales.' };
+    if (rho < 1) return { tone: 'good' as const, text: en ? 'Both roots are inside the unit circle: $a_n \\to 0$ for any initial values.' : 'Las dos raíces están dentro del círculo unidad: $a_n \\to 0$ desde cualesquiera valores iniciales.' };
     return {
       tone: 'info' as const,
-      text: `La raíz dominante $r_1 = ${tn(dom, 3)}$ gobierna: $a_{n+1}/a_n \\to r_1$${dom < 0 ? ' y el signo alterna en cada paso' : ''}.`,
+      text: en ? `The dominant root $r_1 = ${tn(dom, 3)}$ governs: $a_{n+1}/a_n \\to r_1$${dom < 0 ? ' and the sign alternates at each step' : ''}.` : `La raíz dominante $r_1 = ${tn(dom, 3)}$ gobierna: $a_{n+1}/a_n \\to r_1$${dom < 0 ? ' y el signo alterna en cada paso' : ''}.`,
     };
   })();
 
@@ -160,21 +162,22 @@ export default function CharacteristicRoots() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra el punto $(c_1, c_2)$: cruza la parábola, entra y sal del triángulo, y mira las raíces y la sucesión."
+      hint={en ? 'Drag the point $(c_1, c_2)$ across the parabola and in and out of the triangle; observe the roots and sequence.' : 'Arrastra el punto $(c_1, c_2)$: cruza la parábola, entra y sal del triángulo, y mira las raíces y la sucesión.'}
       controls={
         <>
-          <Select label="Caso" value={preset} onChange={applyPreset} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k as Preset, label: v.label })), { value: 'libre', label: 'Libre' }]} />
-          <ControlGroup title="Coeficientes">
+          <Select label={en ? 'Case' : 'Caso'} value={preset} onChange={applyPreset} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k as Preset, label: en ? v.label.replace('Oscilación amortiguada', 'Damped oscillation').replace('Periódica', 'Periodic').replace('Raíz doble', 'Double root').replace('Dominante negativa', 'Negative dominant root').replace('Espiral: raíces', 'Spiral: roots') : v.label })), { value: 'libre', label: en ? 'Custom' : 'Libre' }]} />
+          <ControlGroup title={en ? 'Coefficients' : 'Coeficientes'}>
             <Slider label="$c_1$" value={c1} min={-2.5} max={2.5} step={0.01} onChange={(v) => { setC1(v); setPreset('libre'); }} format={(v) => tn(v, 2)} />
             <Slider label="$c_2$" value={c2} min={-2} max={2} step={0.01} onChange={(v) => { setC2(v); setPreset('libre'); }} format={(v) => tn(v, 2)} />
           </ControlGroup>
-          <ControlGroup title="Valores iniciales">
+          <ControlGroup title={en ? 'Initial values' : 'Valores iniciales'}>
             <Slider label="$a_0$" value={a0} min={-3} max={3} step={0.1} onChange={setA0} format={(v) => tn(v, 1)} />
             <Slider label="$a_1$" value={a1} min={-3} max={3} step={0.1} onChange={setA1} format={(v) => tn(v, 1)} />
           </ControlGroup>
-          <Toggle label="Dividir por $\rho^n$" checked={norm} onChange={setNorm} />
+          <Toggle label={en ? 'Divide by $\\rho^n$' : 'Dividir por $\\rho^n$'} checked={norm} onChange={setNorm} />
         </>
       }
       readouts={
@@ -183,14 +186,14 @@ export default function CharacteristicRoots() {
           <Readout label="$r_1$, $|r_1|$" value={`${cfmt(roots.r1, 3)},  ${m1.toFixed(3)}`} color={ROOT} />
           <Readout label="$r_2$, $|r_2|$" value={`${cfmt(roots.r2, 3)},  ${m2.toFixed(3)}`} color={ROOT} />
           <Readout label={`$a_{${N}}$`} value={bigFmt(seq[N])} />
-          {roots.kind === 'real' && Math.abs(m1 - m2) > 1e-9 && <Readout label={`$a_{${N}}/a_{${N - 1}}$ frente a $r_1$`} value={`${Number.isFinite(ratio) ? ratio.toFixed(4).replace('-', '−') : 'n/d'}  vs  ${roots.r1[0].toFixed(4).replace('-', '−')}`} emphasis />}
+          {roots.kind === 'real' && Math.abs(m1 - m2) > 1e-9 && <Readout label={`$a_{${N}}/a_{${N - 1}}$ ${en ? 'versus' : 'frente a'} $r_1$`} value={`${Number.isFinite(ratio) ? ratio.toFixed(4).replace('-', '−') : en ? 'n/a' : 'n/d'}  vs  ${roots.r1[0].toFixed(4).replace('-', '−')}`} emphasis />}
           <LiveTex tex={closed.tex} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
           {killed && (
             <Callout tone="warn">
-              <RichText text="Los valores iniciales anulan el coeficiente de $r_1$: la sucesión sigue a $r_2$, aunque cualquier error de redondeo despertaría a $r_1$." />
+              <RichText text={en ? 'The initial values cancel the coefficient of $r_1$: the sequence follows $r_2$, although any rounding error would awaken $r_1$.' : 'Los valores iniciales anulan el coeficiente de $r_1$: la sucesión sigue a $r_2$, aunque cualquier error de redondeo despertaría a $r_1$.'} />
             </Callout>
           )}
         </>
@@ -199,13 +202,13 @@ export default function CharacteristicRoots() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.25rem' }}>
-            <RichText text="Parámetros $(c_1, c_2)$" />
+            <RichText text={en ? 'Parameters $(c_1, c_2)$' : 'Parámetros $(c_1, c_2)$'} />
           </div>
-          <Plot x={[-2.6, 2.6]} y={[-2.1, 2.1]} equal={false} height={plotH} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 6 }} ariaLabel="Plano de parámetros c1, c2" xLabel="c₁" yLabel="c₂">
+          <Plot x={[-2.6, 2.6]} y={[-2.1, 2.1]} equal={false} height={plotH} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 6 }} ariaLabel={en ? 'Parameter plane c1, c2' : 'Plano de parámetros c1, c2'} xLabel="c₁" yLabel="c₂">
             <Polygon points={TRI} fill="var(--viz-3)" fillOpacity={0.14} stroke="var(--viz-3)" width={1.25} />
             <Parametric f={(t) => [t, -(t * t) / 4]} t={[-2.6, 2.6]} color="var(--ink-2)" width={1.5} dashed />
-            <PlotText at={[0, -1.55]} style={{ fontSize: 11 }}>raíces complejas</PlotText>
-            <PlotText at={[1.55, 1.55]} style={{ fontSize: 11 }}>reales</PlotText>
+            <PlotText at={[0, -1.55]} style={{ fontSize: 11 }}>{en ? 'complex roots' : 'raíces complejas'}</PlotText>
+            <PlotText at={[1.55, 1.55]} style={{ fontSize: 11 }}>{en ? 'real' : 'reales'}</PlotText>
             <PlotText at={[0, -0.55]} style={{ fontSize: 10.5, fill: 'var(--viz-3)' }}>|r| &lt; 1</PlotText>
             <Draggable
               value={[c1, c2]}
@@ -217,15 +220,15 @@ export default function CharacteristicRoots() {
               constrain={constrain}
               color={PT}
               r={7}
-              name="coeficientes c1, c2"
+              name={en ? 'coefficients c1, c2' : 'coeficientes c1, c2'}
             />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.25rem' }}>
-            <RichText text="Raíces de $x^2 - c_1 x - c_2$" />
+            <RichText text={en ? 'Roots of $x^2 - c_1 x - c_2$' : 'Raíces de $x^2 - c_1 x - c_2$'} />
           </div>
-          <Plot x={[-2.4, 2.4]} y={[-2.1, 2.1]} height={plotH} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 6 }} ariaLabel="Raíces características en el plano complejo" xLabel="Re" yLabel="Im">
+          <Plot x={[-2.4, 2.4]} y={[-2.1, 2.1]} height={plotH} grid="major" margin={{ left: 22, bottom: 20, top: 6, right: 6 }} ariaLabel={en ? 'Characteristic roots in the complex plane' : 'Raíces características en el plano complejo'} xLabel="Re" yLabel="Im">
             <Parametric f={(t) => [Math.cos(t), Math.sin(t)]} color="var(--viz-3)" width={1.5} />
             {rho > 0.05 && Math.abs(rho - 1) > 0.02 && <Parametric f={(t) => [rho * Math.cos(t), rho * Math.sin(t)]} color={ROOT} width={1} dashed opacity={0.6} />}
             {roots.kind === 'complex' && <Segment from={[roots.r1[0], roots.r1[1]]} to={[roots.r2[0], roots.r2[1]]} color="var(--ink-3)" width={1} dashed />}
@@ -236,9 +239,9 @@ export default function CharacteristicRoots() {
         </div>
       </div>
       <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0.25rem 0.25rem' }}>
-        <RichText text={norm ? `La sucesión dividida por $\\rho^n$, con $\\rho = ${tn(rho, 3)}$` : 'La sucesión $a_0, \\dots, a_{24}$'} />
+        <RichText text={en ? (norm ? `The sequence divided by $\\rho^n$, with $\\rho = ${tn(rho, 3)}$` : 'The sequence $a_0, \\dots, a_{24}$') : norm ? `La sucesión dividida por $\\rho^n$, con $\\rho = ${tn(rho, 3)}$` : 'La sucesión $a_0, \\dots, a_{24}$'} />
       </div>
-      <Plot x={[-0.6, N + 0.6]} y={[yMin, yMax]} equal={false} height={narrow ? 200 : 220} grid="major" margin={{ left: 52, bottom: 22, top: 6, right: 8 }} ariaLabel="Términos de la sucesión">
+      <Plot x={[-0.6, N + 0.6]} y={[yMin, yMax]} equal={false} height={narrow ? 200 : 220} grid="major" margin={{ left: 52, bottom: 22, top: 6, right: 8 }} ariaLabel={en ? 'Sequence terms' : 'Términos de la sucesión'}>
         {Number.isFinite(domVals[N]) && (
           <>
             <FunctionGraph f={(t) => closed.dom(t) / scale(t)} domain={[0, N]} color="var(--ink-2)" width={1.4} dashed />
@@ -255,11 +258,11 @@ export default function CharacteristicRoots() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'triángulo de estabilidad: $|r_1|, |r_2| < 1$', color: 'var(--viz-3)', kind: 'area' },
-            { label: 'parábola $c_1^2 + 4c_2 = 0$: raíz doble', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'raíces características', color: ROOT, kind: 'dot' },
-            { label: 'sucesión $a_n$', color: SEQ, kind: 'dot' },
-            { label: closed.env ? 'envolvente del término dominante' : 'término dominante', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'stability triangle: $|r_1|, |r_2| < 1$' : 'triángulo de estabilidad: $|r_1|, |r_2| < 1$', color: 'var(--viz-3)', kind: 'area' },
+            { label: en ? 'parabola $c_1^2 + 4c_2 = 0$: double root' : 'parábola $c_1^2 + 4c_2 = 0$: raíz doble', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'characteristic roots' : 'raíces características', color: ROOT, kind: 'dot' },
+            { label: en ? 'sequence $a_n$' : 'sucesión $a_n$', color: SEQ, kind: 'dot' },
+            { label: closed.env ? (en ? 'dominant-term envelope' : 'envolvente del término dominante') : en ? 'dominant term' : 'término dominante', color: 'var(--ink-2)', kind: 'dash' },
           ]}
         />
       </div>

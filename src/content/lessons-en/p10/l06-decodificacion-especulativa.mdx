@@ -1,0 +1,200 @@
+---
+lesson: p10-l06
+status: completa
+summary: "Implement speculative sampling with small draft and target models sharing a tokenizer, verify distribution preservation statistically, and compare measured speedup with acceptance-based predictions."
+objectives:
+  - "Implement drafting, parallel verification and rejection acceptance with residual sampling."
+  - "Use a chi-square test to check token distribution against the target."
+  - "Measure acceptance by position and speedup as a function of k."
+  - "Compare measured speedup with an analytical model."
+---
+
+import Accept from '@/widgets/p10/l06/Accept';
+import Speed from '@/widgets/p10/l06/Speed';
+
+## Propose without changing the distribution
+
+A small draft model can propose several tokens autoregressively. The target model verifies all candidates in one causal pass, which can cost less than running it once per token. This depends on model, context, hardware and batch: verifying $k$ tokens does not necessarily cost the same as verifying one. The goal is faster sampling while preserving its distribution, not guaranteeing the same sequence from two runs with the same seed.
+
+<Concept id="p10.speculative-sampling-implementation">Speculative sampling implementation</Concept> uses $p$ for the draft and $q$ for the target. The draft proposes $x\sim p$ and it is accepted with probability $\min(1,q(x)/p(x))$. If rejected, sample from $r(x)\propto\max(q(x)-p(x),0)$. If all $k$ candidates are accepted, obtain an additional token from the target distribution after the last. [Leviathan, Kalman and Matias](https://arxiv.org/abs/2211.17192) and [Chen and colleagues](https://arxiv.org/abs/2302.01318) describe this correction.
+
+<Figure title="Accept or use the residual" interactive caption="Finite toy distributions; the control fixes the proposed token and uniform value. The residual shows a distribution, not an invented token."><Accept client:visible locale="en" /></Figure>
+
+For token $x$, accepted proposal mass is $p(x)\min(1,q(x)/p(x))=\min(p(x),q(x))$. Total rejection probability is $Z=\sum_y(q(y)-p(y))_+$, equal to $\sum_y(p(y)-q(y))_+$ because both distributions sum to one. The residual contributes $(q(x)-p(x))_+$ after its normalized distribution is multiplied by $Z$. Thus emitted mass is $\min(p(x),q(x))+(q(x)-p(x))_+=q(x)$. If $Z=0$, rejection does not occur and division by zero is unnecessary.
+
+The proof applies at each actually accepted prefix. After rejection, later candidates are discarded: their distributions were conditioned on a prefix that was not emitted. If temperature, top-k or top-p change, acceptance and residual must use the effective sampling distributions. Draft and target can differ, including their supports; a proposal with $p(x)=0$ cannot have been sampled from $p$.
+
+The residual distribution is not simply the target renormalized over tokens other than the rejected proposal. It is calculated over the entire vocabulary by subtracting draft mass and truncating negative values. A token can be in the target support and absent from the draft support: all its target mass belongs to the residual. If draft and target agree exactly, acceptance is one for every possible proposal and rejection is unreachable.
+
+## Two caches and one verification
+
+The draft generates $k$ candidates while updating its cache. The target receives all $k$ at once and produces logits at each position; logits from the previous prefix evaluate the first candidate and output after each candidate evaluates the next. This alignment avoids shifting probabilities by one position. The local test uses the shared SmolLM2-135M and SmolLM2-360M tokenizer, temperature 0.8 and top-k 32 for both; EOS is deliberately excluded to fix the step count.
+
+When candidate $i$ is rejected, both caches must retain only the prefix and earlier accepted candidates. Then process the residual token in both models to continue from the same prefix. If all are accepted, process the additional target token. In Transformers 5.23, `crop(-n)` removes the last $n$ tokens; other versions may use another contract. Checking length after every rollback avoids a silent error that appears only after several rounds.
+
+Parallel verification needs a causal mask: prediction for candidate $i$ may depend on earlier candidates, not later ones. The target can calculate them in one call because the draft has already proposed the full block; this does not mean all candidates will be accepted. The additional-token distribution corresponds to the position after the last candidate and is used only when all earlier ones were accepted. With EOS, stop and truncate both output and caches at the stopping point; the experiment excludes EOS to avoid hiding that case.
+
+## Statistical test and its scope
+
+The <Concept id="p10.distribution-preservation-test">distribution-preservation test</Concept> compares 100000 direct next-token samples with 100000 speculative outputs on a fixed prefix. To make expected counts interpretable, 16 likely-token categories and one remaining-token category are fixed before sampling. A chi-square homogeneity test compares the two tables and displays the minimum expected count. Grouping can hide differences within the remaining category.
+
+A $p$ value above 0.05 means the test finds insufficient evidence against equality at the chosen level. It does not prove that all distributions, prefixes or implementations are identical. The algebraic proof establishes the ideal property; the statistical test seeks errors in one particular configuration and sample. A one-token test alone does not validate cache alignment in long generations. The lab also forces a rejection outside the benchmark and compares both recovered logits with full-prefix recomputation using explicit BF16 tolerance.
+
+In the recorded run, the test gave $\chi^2=15.6707$, 16 degrees of freedom and $p=0.476172$, with minimum expected count 593.5. No evidence of a difference was found for that grouping and prefix. First-candidate acceptance was 0.7529 in the vectorized test. The sample uses both models’ real distributions at that prefix but does not run 100000 transformer passes: it reuses those logits for sampling.
+
+## Acceptance and cost
+
+The <Concept id="p10.acceptance-speedup-model">speedup model</Concept> counts tokens emitted per verification. With constant independent acceptance $\alpha$, at least one token is always emitted and the probability of emitting more than $i$ tokens is $\alpha^i$. Thus $E[N]=1+\alpha+\cdots+\alpha^k$. For $\alpha=0.8$ and $k=4$ the result is 3.3616 tokens per round. Independence and constant rate are simplifications; observed acceptances can depend on position and prefix.
+
+<Figure title="Speedup model and measurement" interactive caption="The hypothetical curve uses a constant rate and selected relative cost. Measured points and their prediction were recorded with the two models and lab scope described below."><Speed client:visible locale="en" /></Figure>
+
+A simple cost model divides $E[N]$ by verification and draft cost in units of one target step. If verification grows with $k$, the draft is not small enough or the batch already uses the GPU well, speedup can disappear. Resampling, rollback and Python work also count. A calculation omitting them can predict a gain that is not observed. [EAGLE](https://arxiv.org/abs/2401.15077) and [Medusa](https://arxiv.org/abs/2401.10774) study other candidate-generation methods; they are not implemented in this lab.
+
+In the recorded sweep, the target alone produced 5.933 tokens/s. For $k=1$, 2.857 tokens/s were observed, a ratio of 0.482 against prediction 0.424, a 13.6% relative difference. For $k=2$ and $k=4$ the differences were 23.1% and 33.9%, respectively. None of the three configurations sped up this run. Position rates come from few rounds and costs were measured under shared conditions; there is no evidence the model predicts all values within 20% or that this model pair improves a different workload.
+
+The plotted prediction uses observed conditional acceptance at each position and multiplies survival probabilities to estimate tokens per round. The denominator sums one $k$ verification, one target step and $k+1$ draft steps measured separately on a fixed prefix. The last two terms include the final-token update. Selection, resampling and some Python overhead are omitted; acceptance and cost are also estimated from few samples. This is an explanatory model fitted to this implementation, not an independent evaluation of its accuracy.
+
+In the sweep, a position’s attempt counter includes only rounds that reached it. Dividing acceptances by all rounds would underestimate that conditional rate, because an earlier rejection prevents later positions from being attempted. Multiplying conditional rates recovers the fraction of rounds reaching each depth in that sample. If the last position was attempted once, its estimate has high uncertainty and does not justify extrapolation to another workload.
+
+## Local lab
+
+PyTorch CUDA, NumPy, SciPy, Transformers and the pinned revisions of SmolLM2-135M and SmolLM2-360M are required. If absent from cache, they can be downloaded beforehand with a connection. The comparison uses BF16 on the local GPU, one prompt and short output; CUDA is synchronized to measure wall time. The sweep and predictions do not characterize every length or a concurrent server.
+
+The default sample count is 100000 per group and sweep output is at least 24 tokens. For a quick flow check use `P10_L06_TOKENS=8`; `P10_L06_SAMPLES` may also be changed, but fewer samples weaken the test. `P10_L06_OUT` selects the result file; if unset, one is created in a temporary directory. The graph retains recorded results and does not change when the cell is rerun.
+
+```python run runtime=local title="Two models and speculative sampling"
+import json, math, os, tempfile, time, numpy as np, torch
+from scipy.stats import chi2_contingency
+from transformers import AutoModelForCausalLM,AutoTokenizer
+torch.set_num_threads(1);torch.manual_seed(823);rng=np.random.default_rng(823)
+assert torch.cuda.is_available();device='cuda';draft_name='HuggingFaceTB/SmolLM2-135M';target_name='HuggingFaceTB/SmolLM2-360M'
+draft_rev='93efa2f097d58c2a74874c7e644dbc9b0cee75a2';target_rev='f8027fd0eaeea54caa13c31d31b9fdc459c38b49'
+tokenizer=AutoTokenizer.from_pretrained(target_name,revision=target_rev,local_files_only=True);draft_tokenizer=AutoTokenizer.from_pretrained(draft_name,revision=draft_rev,local_files_only=True)
+assert tokenizer.get_vocab()==draft_tokenizer.get_vocab() and tokenizer.eos_token_id==draft_tokenizer.eos_token_id
+draft=AutoModelForCausalLM.from_pretrained(draft_name,revision=draft_rev,local_files_only=True,dtype=torch.bfloat16).eval().cuda();target=AutoModelForCausalLM.from_pretrained(target_name,revision=target_rev,local_files_only=True,dtype=torch.bfloat16).eval().cuda()
+prompt=tokenizer('A curious scientist opens a small wooden box and finds',return_tensors='pt').input_ids.to(device);TOPK=32;TEMPERATURE=.8;EOS=tokenizer.eos_token_id
+
+def distribution(logits):
+    logits=logits.float().clone()/TEMPERATURE;logits[EOS]=-torch.inf
+    values,ids=torch.topk(logits,TOPK);probs=torch.softmax(values,dim=0);out=torch.zeros_like(logits);out.scatter_(0,ids,probs);return out
+def draw(probs):return int(torch.multinomial(probs,1).item())
+def init(model):
+    out=model(input_ids=prompt,use_cache=True);return out.past_key_values,out.logits[0,-1]
+def feed(model,cache,token):
+    out=model(input_ids=torch.tensor([[token]],device=device),past_key_values=cache,use_cache=True);return out.past_key_values,out.logits[0,-1]
+def statistical(target_logits,draft_logits):
+    p=distribution(target_logits).cpu().numpy().astype(np.float64);q=distribution(draft_logits).cpu().numpy().astype(np.float64);p/=p.sum();q/=q.sum();n=int(os.environ.get('P10_L06_SAMPLES','100000'));assert n>=1000
+    direct=rng.choice(len(p),size=n,p=p);proposed=rng.choice(len(q),size=n,p=q);accept=rng.random(n)<np.minimum(1,p[proposed]/q[proposed]);residual=np.maximum(p-q,0);residual/=residual.sum()
+    speculative=proposed.copy();speculative[~accept]=rng.choice(len(p),size=(~accept).sum(),p=residual)
+    # Agrupar 16 tokens probables y el resto antes de observar los resultados.
+    top=np.argsort(p)[-16:];category=np.full(len(p),16);category[top]=np.arange(16)
+    table=np.stack([np.bincount(category[direct],minlength=17),np.bincount(category[speculative],minlength=17)])
+    chi,pvalue,dof,expected=chi2_contingency(table,correction=False);print('chi² homogeneidad',round(chi,4),'gl',dof,'p',round(pvalue,6),'mínimo esperado',round(expected.min(),1),'muestras por grupo',n,'aceptación',round(accept.mean(),4),flush=True)
+    return {'chi2':chi,'df':dof,'pvalue':pvalue,'min_expected':float(expected.min()),'n':n,'p':p.tolist(),'q':q.tolist()}
+
+def speculative(k,max_new=24,verify=False,force_reject=False):
+    tc,tlog=init(target);dc,dlog=init(draft);prefix=prompt.shape[1];out=[];attempt=[0]*k;accepted=[0]*k;rounds=0
+    torch.cuda.synchronize();start=time.perf_counter()
+    while len(out)<max_new:
+        rounds+=1;tokens=[];qs=[]
+        for i in range(k):
+            q=distribution(dlog);token=draw(q);tokens.append(token);qs.append(q);dc,dlog=feed(draft,dc,token)
+        checked=target(input_ids=torch.tensor([tokens],device=device),past_key_values=tc,use_cache=True);tc=checked.past_key_values
+        ps=[distribution(tlog)]+[distribution(checked.logits[0,i-1]) for i in range(1,k)];bonus=distribution(checked.logits[0,k-1]);chosen=None;accepted_count=0
+        for i,token in enumerate(tokens):
+            attempt[i]+=1;ratio=min(1.,float(ps[i][token]/qs[i][token]))
+            if not(force_reject and rounds==1 and i==0) and rng.random()<ratio:out.append(token);accepted[i]+=1;accepted_count+=1
+            else:
+                residual=(ps[i]-qs[i]).clamp_min(0);residual=residual/residual.sum();chosen=draw(residual);break
+        if chosen is None:chosen=draw(bonus)
+        out.append(chosen)
+        # Transformers 5.23: un entero negativo indica cuántos tokens se eliminan.
+        remove=k-accepted_count
+        if remove:tc.crop(-remove);dc.crop(-remove)
+        assert tc.get_seq_length()==prefix+accepted_count and dc.get_seq_length()==prefix+accepted_count
+        tc,tlog=feed(target,tc,chosen);dc,dlog=feed(draft,dc,chosen);prefix+=accepted_count+1
+        assert tc.get_seq_length()==prefix and dc.get_seq_length()==prefix
+        if verify:
+            full=torch.cat([prompt,torch.tensor([out],device=device)],dim=1)
+            target_full=target(input_ids=full,use_cache=False).logits[0,-1];draft_full=draft(input_ids=full,use_cache=False).logits[0,-1]
+            target_error=float((tlog-target_full).abs().max());draft_error=float((dlog-draft_full).abs().max())
+            assert torch.allclose(tlog,target_full,atol=.5,rtol=.05) and torch.allclose(dlog,draft_full,atol=.5,rtol=.05)
+            print('rollback contra recomputación completa: longitud',prefix,'error objetivo',target_error,'borrador',draft_error,flush=True)
+    torch.cuda.synchronize();elapsed=time.perf_counter()-start
+    return {'k':k,'tokens':len(out),'rounds':rounds,'seconds':elapsed,'tokens_per_s':len(out)/elapsed,'attempt':attempt,'accepted':accepted,'text':tokenizer.decode(out[:max_new])}
+
+def baseline(max_new=24):
+    cache,logits=init(target);torch.cuda.synchronize();start=time.perf_counter();tokens=[]
+    for _ in range(max_new):
+        token=draw(distribution(logits));tokens.append(token);cache,logits=feed(target,cache,token)
+    torch.cuda.synchronize();return len(tokens)/(time.perf_counter()-start)
+
+def timed_calls(model,count):
+    cache,_=init(model);ids=torch.full((1,count),42,device=device,dtype=torch.long);times=[]
+    for _ in range(3):
+        torch.cuda.synchronize();start=time.perf_counter();model(input_ids=ids,past_key_values=cache,use_cache=True);torch.cuda.synchronize();times.append(time.perf_counter()-start);cache.crop(-count)
+    return sorted(times)[1]
+
+@torch.inference_mode()
+def main():
+    print('GPU',torch.cuda.get_device_name(),'objetivo',target_name,'borrador',draft_name,'BF16 top-k',TOPK,'temperatura',TEMPERATURE,'EOS excluido',flush=True)
+    tc,tlog=init(target);dc,dlog=init(draft);stats=statistical(tlog,dlog);del tc,dc
+    max_new=int(os.environ.get('P10_L06_TOKENS','24'));assert max_new>=4
+    base=baseline(max_new);draft_time=timed_calls(draft,1);target_time=timed_calls(target,1);results=[]
+    print('baseline objetivo tokens/s',round(base,3),'paso borrador s',round(draft_time,4),'paso objetivo s',round(target_time,4),flush=True)
+    for k in (1,2,4):
+        verify_time=timed_calls(target,k);row=speculative(k,max_new);alpha=[a/n if n else 0 for a,n in zip(row['accepted'],row['attempt'])];survival=1.;expected=1.
+        for x in alpha:survival*=x;expected+=survival
+        predicted=expected*target_time/(verify_time+target_time+(k+1)*draft_time);observed=row['tokens_per_s']/base
+        row.update({'alpha':alpha,'expected':expected,'verify_seconds':verify_time,'predicted':predicted,'observed':observed,'relative_error':abs(predicted-observed)/predicted if predicted else None});results.append(row)
+        print('k',k,'intentados',row['attempt'],'aceptados',row['accepted'],'tokens/s',round(row['tokens_per_s'],3),'aceleración real',round(observed,3),'predicha',round(predicted,3),'error relativo',round(row['relative_error'],3),flush=True)
+    # El rechazo forzado comprueba el rollback, no forma parte de la prueba de distribución ni del cronómetro de rendimiento.
+    checked=speculative(2,4,verify=True,force_reject=True);print('rechazo forzado: intentos',checked['attempt'],'aceptaciones',checked['accepted'],flush=True)
+    top=np.argsort(stats['p'])[-8:][::-1];summary={'target':target_name,'draft':draft_name,'gpu':torch.cuda.get_device_name(),'test':{k:stats[k] for k in ('chi2','df','pvalue','min_expected','n')},'tokens':[tokenizer.decode([int(i)]) for i in top],'p':[stats['p'][i] for i in top],'q':[stats['q'][i] for i in top],'results':results,'baseline':base}
+    out=os.environ.get('P10_L06_OUT') or os.path.join(tempfile.mkdtemp(prefix='p10-l06-'),'evidence.json')
+    with open(out,'w',encoding='utf8') as f:json.dump(summary,f,ensure_ascii=False)
+    print('resultados guardados en',out)
+if __name__=='__main__':main()
+
+```
+
+## Exercises
+
+<NumericExercise id="esperanza" question="With independent acceptance 0.8 and k=4, how many tokens are emitted per round on average, including the final token?" answer={3.3616} atol={0.0001} solution="1+0.8+0.64+0.512+0.4096=3.3616." />
+
+<ProofExercise id="garantia" statement="Prove the emitted mass for a token x." steps={[
+ {prompt:"What mass of x is accepted from the draft?",options:["min(p(x),q(x))", "p(x)+q(x)", "Always q(x)"],answer:0,optionNotes:["p(x)·min(1,q(x)/p(x))=min(p(x),q(x)).","The sum can exceed one.","Residual mass is missing if p(x)<q(x)."]},
+ {prompt:"What does residual resampling contribute?",options:["Positive (q(x)−p(x))", "Positive (p(x)−q(x))", "Always zero"],answer:0,optionNotes:["Rejection mass cancels residual normalization.","That is excess draft mass.","Not when the target assigns more mass."]}
+]} conclusion="min(p,q) plus positive (q−p) equals q for each token." />
+
+<CodeExercise id="spec-step" prompt="Implement speculative_step(p_draft,q_target,draft_tokens,rng). p_draft contains one distribution per candidate, q_target one per candidate plus the additional distribution, and rng has random() and choice(n,p=...). Return a list: accept each candidate with min(1,q/p); on the first rejection sample normalized max(q−p,0) and stop; if all are accepted, sample from q_target[-1]. Distributions are normalized NumPy arrays and candidates have positive probability in p." starter={`import numpy as np
+def speculative_step(p_draft,q_target,draft_tokens,rng):
+    ...`} tests={`import numpy as np
+def test_rechazo():
+    rng=np.random.default_rng(5)
+    result=speculative_step([np.array([1.,0.])],[np.array([0.,1.]),np.array([1.,0.])],[0],rng)
+    assert result==[1]
+def test_todo_aceptado():
+    rng=np.random.default_rng(7)
+    result=speculative_step([np.array([1.,0.]),np.array([0.,1.])],[np.array([1.,0.]),np.array([0.,1.]),np.array([1.,0.])],[0,1],rng)
+    assert result==[0,1,0]
+def test_probabilidad_positiva():
+    rng=np.random.default_rng(2)
+    try: speculative_step([np.array([0.,1.])],[np.array([1.,0.]),np.array([1.,0.])],[0],rng)
+    except ValueError: pass
+    else: assert False`} solution={`import numpy as np
+def speculative_step(p_draft,q_target,draft_tokens,rng):
+    emitted=[]
+    for i,token in enumerate(draft_tokens):
+        p=np.asarray(p_draft[i],dtype=float);q=np.asarray(q_target[i],dtype=float)
+        if p[token]<=0: raise ValueError('propuesta imposible')
+        if rng.random()<min(1.,q[token]/p[token]): emitted.append(token)
+        else:
+            residual=np.maximum(q-p,0);residual/=residual.sum()
+            emitted.append(int(rng.choice(len(q),p=residual)));return emitted
+    q=np.asarray(q_target[-1],dtype=float)
+    emitted.append(int(rng.choice(len(q),p=q)));return emitted`} />
+
+<Quiz id="lotes" question="Why can speculative speedup disappear with large batches?" options={["Extra verification, draft and traffic can cost more when the target already uses the GPU well.","Because rejection acceptance stops defining a distribution.","Because every verification must use CPU rather than GPU."]} answer={0} optionNotes={["Correct: measure costs and latency on the specific workload.","The distribution guarantee remains valid when applied correctly.","The implementation can run computation on GPU."]} explanation="Higher target occupancy reduces the headroom speculation can exploit." />
+
+<KeyIdea>Rejection and residual correction preserve the target distribution under their assumptions. Acceptance helps model benefit, but only complete measurement reveals whether speculation speeds up the specific workload.</KeyIdea>

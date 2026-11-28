@@ -25,7 +25,8 @@ const X0: Vec2 = [-0.6, 1.6];
  * I + u vᵀ como deslizamiento a lo largo de u controlado por vᵀx: recta fija, autovalor 1 + vᵀu,
  * determinante e inversa de Sherman-Morrison en vivo.
  */
-export default function RankOneUpdate() {
+export default function RankOneUpdate({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [u, setU] = useState<Vec2>(U0);
   const [v, setV] = useState<Vec2>(V0);
   const [x, setX] = useState<Vec2>(X0);
@@ -56,7 +57,7 @@ export default function RankOneUpdate() {
   const t = (z: number) => fmt(z, 2).replace('−', '-');
   const invTex = inv
     ? `\\mat{M}^{-1} = \\begin{bmatrix} ${t(inv[0][0])} & ${t(inv[0][1])} \\\\ ${t(inv[1][0])} & ${t(inv[1][1])} \\end{bmatrix}`
-    : '\\mat{M}^{-1}\\ \\text{no existe}';
+    : (en ? '\\mat{M}^{-1}\\ \\text{does not exist}' : '\\mat{M}^{-1}\\ \\text{no existe}');
 
   const reset = () => {
     setU(U0);
@@ -72,25 +73,26 @@ export default function RankOneUpdate() {
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Arrastra $\vb{u}$ (azul), $\vb{v}$ (rojo) y el punto $\vb{x}$ (naranja)."
+      hint={en ? "Drag $\\vb{u}$ (blue), $\\vb{v}$ (red) and the point $\\vb{x}$ (orange)." : "Arrastra $\\vb{u}$ (azul), $\\vb{v}$ (rojo) y el punto $\\vb{x}$ (naranja)."}
       controls={
         <>
           <Button onClick={collapse}>
-            <RichText text="Llevar $\vb{v}\T\vb{u}$ a $-1$" />
+            <RichText text={en ? "Set $\\vb{v}\\T\\vb{u}$ to $-1$" : "Llevar $\\vb{v}\\T\\vb{u}$ a $-1$"} />
           </Button>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', lineHeight: 1.45 }}>
-            <RichText text="$\mat{M} = \mat{I} + \vb{u}\vb{v}\T$ y $\mat{M}\vb{x} = \vb{x} + (\vb{v}\T\vb{x})\,\vb{u}$." />
+            <RichText text={en ? "$\\mat{M} = \\mat{I} + \\vb{u}\\vb{v}\\T$ and $\\mat{M}\\vb{x} = \\vb{x} + (\\vb{v}\\T\\vb{x})\\,\\vb{u}$." : "$\\mat{M} = \\mat{I} + \\vb{u}\\vb{v}\\T$ y $\\mat{M}\\vb{x} = \\vb{x} + (\\vb{v}\\T\\vb{x})\\,\\vb{u}$."} />
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$\vb{v}\T\vb{x}$: cuánto se desliza $\vb{x}$" value={fmt(vx, 2)} color={C.x} />
+          <Readout label={en ? "$\\vb{v}\\T\\vb{x}$: how far $\\vb{x}$ slides" : "$\\vb{v}\\T\\vb{x}$: cuánto se desliza $\\vb{x}$"} value={fmt(vx, 2)} color={C.x} />
           <Readout label="$\vb{v}\T\vb{u}$" value={fmt(vu, 3)} />
-          <Readout label="Autovalores de $\mat{M}$" value={`1 y ${fmt(d, 3)}`} />
+          <Readout label={en ? "Eigenvalues of $\\mat{M}$" : "Autovalores de $\\mat{M}$"} value={`1 ${en ? "and" : "y"} ${fmt(d, 3)}`} />
           <Readout label="$1 + \vb{v}\T\vb{u}$" value={fmt(d, 3)} emphasis />
-          <Readout label="$\det \mat{M}$ (calculado)" value={fmt(det2(M), 3)} />
+          <Readout label={en ? "$\\det \\mat{M}$ (calculated)" : "$\\det \\mat{M}$ (calculado)"} value={fmt(det2(M), 3)} />
           <LiveTex tex={invTex} caption="Sherman-Morrison: $\mat{I} - \vb{u}\vb{v}\T/(1 + \vb{v}\T\vb{u})$" />
         </>
       }
@@ -106,20 +108,20 @@ export default function RankOneUpdate() {
         <Arrow to={Mx} color={C.Mx} width={2.4} label="\mat{M}\vb{x}" labelOffset={[8, -14]} />
         <DraggableVector value={v} onChange={setV} color={C.v} label="\vb{v}" name="vector v" />
         <DraggableVector value={u} onChange={setU} color={C.u} label="\vb{u}" name="vector u" />
-        <Draggable value={x} onChange={setX} color={C.x} label="\vb{x}" name="punto x" />
+        <Draggable value={x} onChange={setX} color={C.x} label="\vb{x}" name={en ? "point x" : "punto x"} />
       </Plot>
       <div style={{ padding: '6px 4px 2px', display: 'flex', flexDirection: 'column', gap: 6 }}>
         <Legend
           items={[
-            { label: 'recta fija $\\vb{v}\\T\\vb{x} = 0$', color: 'var(--ink-2)', kind: 'dash' },
+            { label: (en ? 'fixed line ' : 'recta fija ') + '$\\vb{v}\\T\\vb{x} = 0$', color: 'var(--ink-2)', kind: 'dash' },
             { label: '$\\mat{M}\\vb{u} = (1 + \\vb{v}\\T\\vb{u})\\,\\vb{u}$', color: C.u, kind: 'arrow' },
-            { label: 'desplazamiento $(\\vb{v}\\T\\vb{x})\\,\\vb{u}$', color: C.Mx, kind: 'dash' },
-            { label: 'cuadrado unidad transformado: área $\\abs{\\det\\mat{M}}$', color: C.sq, kind: 'area' },
+            { label: (en ? 'displacement ' : 'desplazamiento ') + '$(\\vb{v}\\T\\vb{x})\\,\\vb{u}$', color: C.Mx, kind: 'dash' },
+            { label: (en ? 'transformed unit square: area ' : 'cuadrado unidad transformado: área ') + '$\\abs{\\det\\mat{M}}$', color: C.sq, kind: 'area' },
           ]}
         />
         {singular && (
           <Callout tone="warn">
-            <RichText text="$1 + \vb{v}\T\vb{u} \approx 0$: el deslizamiento devuelve $\vb{u}$ al origen, $\mat{M}\vb{u} = \vb{0}$ y el plano se aplasta sobre la recta fija. $\mat{M}$ es singular y Sherman-Morrison divide por cero." />
+            <RichText text={en ? "$1 + \\vb{v}\\T\\vb{u} \\approx 0$: the slide sends $\\vb{u}$ back to the origin, $\\mat{M}\\vb{u} = \\vb{0}$, and the plane collapses onto the fixed line. $\\mat{M}$ is singular and Sherman-Morrison divides by zero." : "$1 + \\vb{v}\\T\\vb{u} \\approx 0$: el deslizamiento devuelve $\\vb{u}$ al origen, $\\mat{M}\\vb{u} = \\vb{0}$ y el plano se aplasta sobre la recta fija. $\\mat{M}$ es singular y Sherman-Morrison divide por cero."} />
           </Callout>
         )}
       </div>

@@ -164,34 +164,35 @@ const OPN = ['A', 'B', 'C', 'D', 'E'];
 export const operandName = (k: number) => OPN[k] ?? `X${k}`;
 
 /** Analiza una cadena einsum (sin puntos suspensivos) frente a unas formas, como haría np.einsum. */
-export function parseEinsum(specRaw: string, shapes: (number[] | null)[]): EinsumParse {
+export function parseEinsum(specRaw: string, shapes: (number[] | null)[], locale: 'es' | 'en' = 'es'): EinsumParse {
+  const en = locale === 'en';
   const spec = specRaw.replace(/\s+/g, '');
-  if (spec.length === 0) return { ok: false, error: 'Escribe una cadena, por ejemplo ij,jk->ik.', where: -1 };
-  if (spec.includes('.')) return { ok: false, error: 'Este visualizador no admite los puntos suspensivos (...): escribe todos los índices.', where: -1 };
+  if (spec.length === 0) return { ok: false, error: en ? 'Enter a specification, for example ij,jk->ik.' : 'Escribe una cadena, por ejemplo ij,jk->ik.', where: -1 };
+  if (spec.includes('.')) return { ok: false, error: en ? 'This visualizer does not support ellipses (...): enter every index.' : 'Este visualizador no admite los puntos suspensivos (...): escribe todos los índices.', where: -1 };
   const arrowCount = spec.split('->').length - 1;
-  if (arrowCount > 1) return { ok: false, error: 'La flecha -> solo puede aparecer una vez.', where: -1 };
+  if (arrowCount > 1) return { ok: false, error: en ? 'The arrow -> can appear only once.' : 'La flecha -> solo puede aparecer una vez.', where: -1 };
   const [lhs, rhsRaw] = spec.split('->');
   const implicit = arrowCount === 0;
   const inputs = lhs.split(',');
   for (let k = 0; k < inputs.length; k++) {
-    if (!/^[a-zA-Z]*$/.test(inputs[k])) return { ok: false, error: `El operando ${operandName(k)} («${inputs[k]}») contiene caracteres que no son letras.`, where: k };
+    if (!/^[a-zA-Z]*$/.test(inputs[k])) return { ok: false, error: en ? `Operand ${operandName(k)} (“${inputs[k]}”) contains non-letter characters.` : `El operando ${operandName(k)} («${inputs[k]}») contiene caracteres que no son letras.`, where: k };
   }
-  if (inputs.length > 4) return { ok: false, error: 'Este visualizador admite como mucho cuatro operandos.', where: -1 };
-  if (!implicit && !/^[a-zA-Z]*$/.test(rhsRaw)) return { ok: false, error: `La salida «${rhsRaw}» contiene caracteres que no son letras.`, where: -1 };
+  if (inputs.length > 4) return { ok: false, error: en ? 'This visualizer supports at most four operands.' : 'Este visualizador admite como mucho cuatro operandos.', where: -1 };
+  if (!implicit && !/^[a-zA-Z]*$/.test(rhsRaw)) return { ok: false, error: en ? `Output “${rhsRaw}” contains non-letter characters.` : `La salida «${rhsRaw}» contiene caracteres que no son letras.`, where: -1 };
   if (shapes.length !== inputs.length)
-    return { ok: false, error: `La cadena tiene ${inputs.length} operando${inputs.length > 1 ? 's' : ''} y hay ${shapes.length} forma${shapes.length > 1 ? 's' : ''}.`, where: -1 };
+    return { ok: false, error: en ? `The specification has ${inputs.length} operand(s), but ${shapes.length} shape(s) were provided.` : `La cadena tiene ${inputs.length} operando${inputs.length > 1 ? 's' : ''} y hay ${shapes.length} forma${shapes.length > 1 ? 's' : ''}.`, where: -1 };
   const notes: string[] = [];
   const sizes: Record<string, number> = {};
   const where: Record<string, string> = {};
   const counts: Record<string, number> = {};
   for (let k = 0; k < inputs.length; k++) {
     const sh = shapes[k];
-    if (!sh) return { ok: false, error: `La forma de ${operandName(k)} no se entiende: escribe enteros positivos separados por comas, por ejemplo 2, 3.`, where: k };
+    if (!sh) return { ok: false, error: en ? `The shape of ${operandName(k)} is invalid: enter positive integers separated by commas, for example 2, 3.` : `La forma de ${operandName(k)} no se entiende: escribe enteros positivos separados por comas, por ejemplo 2, 3.`, where: k };
     const term = inputs[k];
     if (term.length !== sh.length) {
       return {
         ok: false,
-        error: `${operandName(k)} tiene ${term.length} índice${term.length === 1 ? '' : 's'} («${term}») pero su forma ${shapeStr(sh)} tiene ${sh.length} eje${sh.length === 1 ? '' : 's'}: cada eje necesita exactamente una letra.`,
+        error: en ? `${operandName(k)} has ${term.length} index(es) (“${term}”) but shape ${shapeStr(sh)} has ${sh.length} axis/axes: each axis needs exactly one letter.` : `${operandName(k)} tiene ${term.length} índice${term.length === 1 ? '' : 's'} («${term}») pero su forma ${shapeStr(sh)} tiene ${sh.length} eje${sh.length === 1 ? '' : 's'}: cada eje necesita exactamente una letra.`,
         where: k,
       };
     }
@@ -200,9 +201,9 @@ export function parseEinsum(specRaw: string, shapes: (number[] | null)[]): Einsu
       const c = term[a];
       counts[c] = (counts[c] ?? 0) + 1;
       if (seenHere[c] !== undefined && sh[seenHere[c]] !== sh[a]) {
-        return { ok: false, error: `En ${operandName(k)} el índice ${c} aparece dos veces con tamaños ${sh[seenHere[c]]} y ${sh[a]}: para tomar una diagonal los dos ejes deben medir lo mismo.`, where: k };
+        return { ok: false, error: en ? `In ${operandName(k)}, index ${c} appears twice with sizes ${sh[seenHere[c]]} and ${sh[a]}: the two axes must match to take a diagonal.` : `En ${operandName(k)} el índice ${c} aparece dos veces con tamaños ${sh[seenHere[c]]} y ${sh[a]}: para tomar una diagonal los dos ejes deben medir lo mismo.`, where: k };
       }
-      if (seenHere[c] !== undefined) notes.push(`En ${operandName(k)} el índice ${c} se repite: se recorre la diagonal de esos dos ejes.`);
+      if (seenHere[c] !== undefined) notes.push(en ? `In ${operandName(k)}, index ${c} repeats: the diagonal of those two axes is traversed.` : `En ${operandName(k)} el índice ${c} se repite: se recorre la diagonal de esos dos ejes.`);
       seenHere[c] = a;
       const d = sh[a];
       if (sizes[c] === undefined) {
@@ -210,12 +211,12 @@ export function parseEinsum(specRaw: string, shapes: (number[] | null)[]): Einsu
         where[c] = operandName(k);
       } else if (sizes[c] !== d) {
         if (sizes[c] === 1 || d === 1) {
-          notes.push(`El índice ${c} mide ${sizes[c]} en ${where[c]} y ${d} en ${operandName(k)}: NumPy lo acepta y difunde (broadcasting) el eje de tamaño 1.`);
+          notes.push(en ? `Index ${c} has size ${sizes[c]} in ${where[c]} and ${d} in ${operandName(k)}: NumPy accepts this and broadcasts the size-1 axis.` : `El índice ${c} mide ${sizes[c]} en ${where[c]} y ${d} en ${operandName(k)}: NumPy lo acepta y difunde (broadcasting) el eje de tamaño 1.`);
           sizes[c] = Math.max(sizes[c], d);
         } else {
           return {
             ok: false,
-            error: `El índice ${c} mide ${sizes[c]} en ${where[c]} y ${d} en ${operandName(k)}. Una letra repetida es la misma variable de bucle en todos los sitios donde aparece, así que tiene que recorrer el mismo rango.`,
+            error: en ? `Index ${c} has size ${sizes[c]} in ${where[c]} and ${d} in ${operandName(k)}. A repeated letter is the same loop variable everywhere it appears, so it must span the same range.` : `El índice ${c} mide ${sizes[c]} en ${where[c]} y ${d} en ${operandName(k)}. Una letra repetida es la misma variable de bucle en todos los sitios donde aparece, así que tiene que recorrer el mismo rango.`,
             where: k,
           };
         }
@@ -228,21 +229,21 @@ export function parseEinsum(specRaw: string, shapes: (number[] | null)[]): Einsu
       .filter((c) => counts[c] === 1)
       .sort()
       .join('');
-    notes.push(`Sin flecha (modo implícito) la salida son los índices que aparecen una sola vez, en orden alfabético: «${output || '(escalar)'}».`);
+    notes.push(en ? `Without an arrow (implicit mode), the output contains indices appearing once, in alphabetical order: “${output || '(scalar)'}”.` : `Sin flecha (modo implícito) la salida son los índices que aparecen una sola vez, en orden alfabético: «${output || '(escalar)'}».`);
   } else {
     output = rhsRaw;
     const seenOut = new Set<string>();
     for (const c of output) {
-      if (seenOut.has(c)) return { ok: false, error: `La salida repite el índice ${c}: einsum no puede escribir en una diagonal de la salida (para eso hay que crear la matriz y usar np.diag o una máscara).`, where: -1 };
+      if (seenOut.has(c)) return { ok: false, error: en ? `The output repeats index ${c}: einsum cannot write to an output diagonal (create the matrix and use np.diag or a mask instead).` : `La salida repite el índice ${c}: einsum no puede escribir en una diagonal de la salida (para eso hay que crear la matriz y usar np.diag o una máscara).`, where: -1 };
       seenOut.add(c);
-      if (sizes[c] === undefined) return { ok: false, error: `El índice ${c} está en la salida pero en ningún operando: no hay de dónde sacar su rango.`, where: -1 };
+      if (sizes[c] === undefined) return { ok: false, error: en ? `Index ${c} occurs in the output but in no operand, so its range is undefined.` : `El índice ${c} está en la salida pero en ningún operando: no hay de dónde sacar su rango.`, where: -1 };
     }
   }
   const free = output.split('').filter(Boolean);
   const summed: string[] = [];
   for (const t of inputs) for (const c of t) if (!free.includes(c) && !summed.includes(c)) summed.push(c);
   const totalLoop = prod([...free, ...summed].map((c) => sizes[c]));
-  if (totalLoop > 1e9) return { ok: false, error: 'El bucle tendría más de mil millones de iteraciones: reduce las formas.', where: -1 };
+  if (totalLoop > 1e9) return { ok: false, error: en ? 'The loop would exceed one billion iterations: reduce the shapes.' : 'El bucle tendría más de mil millones de iteraciones: reduce las formas.', where: -1 };
   return { ok: true, inputs, output, implicit, sizes, free, summed, loop: [...free, ...summed], notes };
 }
 

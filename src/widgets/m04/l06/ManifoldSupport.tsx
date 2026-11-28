@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { Widget, Slider, Segmented, Button, Readout, Legend, Callout, RichText, rng, useThemeTokens, type Vec3 } from '@/widgets/kit';
@@ -79,7 +81,8 @@ function distances(A: Vec3[], B: Vec3[]): { dmin: number; hausBA: number } {
   return { dmin: Math.sqrt(dmin), hausBA: Math.sqrt(haus) };
 }
 
-export default function ManifoldSupport() {
+export default function ManifoldSupport({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const [dim, setDim] = useState<Dim>('1');
   const [dx, setDx] = useState(1.6);
   const [dz, setDz] = useState(1.0);
@@ -176,58 +179,58 @@ export default function ManifoldSupport() {
     setSeed(3);
   };
 
-  const relation = same ? 'Q = P' : touch ? (k === 2 ? 'se cortan en una curva' : 'casi se tocan') : 'soportes disjuntos';
-  const ratio = same ? 'dP/dQ = 1' : sigma > 0 ? 'existe y es finito (con ruido)' : 'no existe (P ⊥ Q)';
-  const kl = same ? '0' : sigma > 0 ? 'finita (≤ W₂² / 2σ²)' : '∞';
+  const relation = same ? 'Q = P' : touch ? (k === 2 ? (en ? "intersect along a curve" : 'se cortan en una curva') : (en ? "almost touch" : 'casi se tocan')) : (en ? 'disjoint supports' : 'soportes disjuntos');
+  const ratio = same ? 'dP/dQ = 1' : sigma > 0 ? (en ? "exists and is finite (with noise)" : 'existe y es finito (con ruido)') : (en ? "does not exist (P ⊥ Q)" : 'no existe (P ⊥ Q)');
+  const kl = same ? '0' : sigma > 0 ? (en ? 'finite (≤ W₂² / 2σ²)' : 'finita (≤ W₂² / 2σ²)') : '∞';
 
   const verdict = same ? (
     <Callout tone="info">
-      <RichText text="$Q$ coincide con $P$ (sin movimiento, o con un giro de $\pm 120^\circ$, que lleva el nudo trébol a sí mismo): son la misma ley y el cociente vale $1$. Cualquier otro movimiento, por pequeño que sea, las vuelve mutuamente singulares." />
+      <RichText text={en ? "$Q$ coincides with $P$ (no movement, or a rotation of $\\pm 120^\\circ$ mapping the trefoil knot to itself): they are the same law and the ratio is $1$. Any other movement, however small, makes them mutually singular." : "$Q$ coincide con $P$ (sin movimiento, o con un giro de $\\pm 120^\\circ$, que lleva el nudo trébol a sí mismo): son la misma ley y el cociente vale $1$. Cualquier otro movimiento, por pequeño que sea, las vuelve mutuamente singulares."} />
     </Callout>
   ) : sigma > 0 ? (
     <Callout tone="good">
-      <RichText text={`Con ruido $\\sigma = ${fx(sigma, 2)}$ las dos leyes son $P * \\Normal(\\vb{0}, \\sigma^2\\mat{I})$ y $Q * \\Normal(\\vb{0}, \\sigma^2\\mat{I})$: tienen densidad estrictamente positiva en todo $\\R^3$ y un cociente de verosimilitud bien definido. ${touch ? (k === 2 ? 'Como los soportes se cortan, las nubes se solapan al menos a lo largo de esa curva.' : 'Los soportes casi se tocan, así que las nubes se solapan en cuanto $\\sigma$ es comparable a esa distancia.') : dmin / sigma > 2 ? `Pero las nubes apenas se tocan: la distancia entre soportes es ${fx(dmin, 2)}, ${fx(dmin / sigma, 1)} veces $\\sigma$, y el cociente toma valores gigantescos.` : `Las nubes se solapan: la distancia entre soportes (${fx(dmin, 2)}) es solo ${fx(dmin / sigma, 1)} veces $\\sigma$, y el cociente es moderado.`}`} />
+      <RichText text={(en ? `With noise $\\sigma = ${fx(sigma, 2)}$ the two laws are $P * \\Normal(\\vb{0}, \\sigma^2\\mat{I})$ and $Q * \\Normal(\\vb{0}, \\sigma^2\\mat{I})$: they have strictly positive density throughout $\\R^3$ and a well-defined likelihood ratio. ${touch ? (k === 2 ? 'Since the supports intersect, the clouds overlap at least along that curve.' : 'The supports almost touch, so the clouds overlap when $\\sigma$ is comparable to that distance.') : dmin / sigma > 2 ? `But the clouds barely touch: the distance between supports is ${fx(dmin, 2)}, ${fx(dmin / sigma, 1)} times $\\sigma$, and the ratio takes enormous values.` : `The clouds overlap: the distance between supports (${fx(dmin, 2)}) is only ${fx(dmin / sigma, 1)} times $\\sigma$, and the ratio is moderate.`}` : `Con ruido $\\sigma = ${fx(sigma, 2)}$ las dos leyes son $P * \\Normal(\\vb{0}, \\sigma^2\\mat{I})$ y $Q * \\Normal(\\vb{0}, \\sigma^2\\mat{I})$: tienen densidad estrictamente positiva en todo $\\R^3$ y un cociente de verosimilitud bien definido. ${touch ? (k === 2 ? 'Como los soportes se cortan, las nubes se solapan al menos a lo largo de esa curva.' : 'Los soportes casi se tocan, así que las nubes se solapan en cuanto $\\sigma$ es comparable a esa distancia.') : dmin / sigma > 2 ? `Pero las nubes apenas se tocan: la distancia entre soportes es ${fx(dmin, 2)}, ${fx(dmin / sigma, 1)} veces $\\sigma$, y el cociente toma valores gigantescos.` : `Las nubes se solapan: la distancia entre soportes (${fx(dmin, 2)}) es solo ${fx(dmin / sigma, 1)} veces $\\sigma$, y el cociente es moderado.`}`)} />
     </Callout>
   ) : (
     <Callout tone="warn">
       <RichText
         text={
           k === 1
-            ? `$P$ y $Q$ viven en curvas de $\\R^3$: volumen $0$, sin densidad de Lebesgue. Las curvas ${touch ? 'casi se tocan, pero dos curvas generales' : 'no se cortan, y dos curvas'} de $\\R^3$ no comparten masa: $P \\perp Q$, el cociente no existe y $\\mathrm{KL}(P \\,\\|\\, Q) = \\infty$ por pequeño que sea el movimiento.`
-            : `$P$ y $Q$ viven en superficies de $\\R^3$: volumen $0$, sin densidad. ${touch ? 'Las superficies se cortan a lo largo de una curva, que tiene área $0$ para las dos' : 'Los soportes son disjuntos'}: $P \\perp Q$, el cociente no existe y $\\mathrm{KL}(P \\,\\|\\, Q) = \\infty$.`
+            ? (en ? `$P$ and $Q$ live on curves in $\\R^3$: zero volume, no Lebesgue density. The curves ${touch ? 'almost touch, but two general curves' : 'do not intersect, and two curves'} in $\\R^3$ share no mass: $P \\perp Q$, the ratio does not exist and $\\mathrm{KL}(P \\,\\|\\, Q) = \\infty$ however small the movement.` : `$P$ y $Q$ viven en curvas de $\\R^3$: volumen $0$, sin densidad de Lebesgue. Las curvas ${touch ? 'casi se tocan, pero dos curvas generales' : 'no se cortan, y dos curvas'} de $\\R^3$ no comparten masa: $P \\perp Q$, el cociente no existe y $\\mathrm{KL}(P \\,\\|\\, Q) = \\infty$ por pequeño que sea el movimiento.`)
+            : (en ? `$P$ and $Q$ live on surfaces in $\\R^3$: zero volume, no density. ${touch ? 'The surfaces intersect along a curve of area $0$ for both' : 'The supports are disjoint'}: $P \\perp Q$, the ratio does not exist and $\\mathrm{KL}(P \\,\\|\\, Q) = \\infty$.` : `$P$ y $Q$ viven en superficies de $\\R^3$: volumen $0$, sin densidad. ${touch ? 'Las superficies se cortan a lo largo de una curva, que tiene área $0$ para las dos' : 'Los soportes son disjuntos'}: $P \\perp Q$, el cociente no existe y $\\mathrm{KL}(P \\,\\|\\, Q) = \\infty$.`)
         }
       />
     </Callout>
   );
 
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
       expandable
-      hint="Gira la escena arrastrando. Mueve y gira $Q$ y observa la distancia entre soportes. Sube $\sigma$ para ver el ruido que crea densidades y solapa las nubes."
+      hint={en ? "Drag to rotate the scene. Move and rotate $Q$ and observe the distance between supports. Increase $\\sigma$ to see noise create densities and overlap the clouds." : "Gira la escena arrastrando. Mueve y gira $Q$ y observa la distancia entre soportes. Sube $\\sigma$ para ver el ruido que crea densidades y solapa las nubes."}
       controls={
         <>
-          <Segmented<Dim> label="Dimensión del ruido $k$" value={dim} onChange={pickDim} options={[{ value: '1', label: '1: curva' }, { value: '2', label: '2: superficie' }]} />
-          <Slider label="Desplazamiento lateral de $Q$" value={dx} min={-3} max={3} step={0.05} onChange={setDx} color={Q_COL} />
-          <Slider label="Desplazamiento vertical de $Q$" value={dz} min={-3} max={3} step={0.05} onChange={setDz} color={Q_COL} />
-          <Slider label="Giro de $Q$ alrededor de $z$" value={alpha} min={-180} max={180} step={1} onChange={setAlpha} color={Q_COL} format={(v) => `${v}°`} />
-          <Slider label="Ruido $\sigma$" value={sigma} min={0} max={1} step={0.01} onChange={setSigma} />
-          <Button onClick={() => setSeed((v) => v + 1)}>Nuevas muestras</Button>
+          <Segmented<Dim> label={en ? "Noise dimension $k$" : "Dimensión del ruido $k$"} value={dim} onChange={pickDim} options={[{ value: '1', label: en ? '1: curve' : '1: curva' }, { value: '2', label: en ? '2: surface' : '2: superficie' }]} />
+          <Slider label={en ? "Lateral displacement of $Q$" : "Desplazamiento lateral de $Q$"} value={dx} min={-3} max={3} step={0.05} onChange={setDx} color={Q_COL} />
+          <Slider label={en ? "Vertical displacement of $Q$" : "Desplazamiento vertical de $Q$"} value={dz} min={-3} max={3} step={0.05} onChange={setDz} color={Q_COL} />
+          <Slider label={en ? "Rotation of $Q$ around $z$" : "Giro de $Q$ alrededor de $z$"} value={alpha} min={-180} max={180} step={1} onChange={setAlpha} color={Q_COL} format={(v) => `${v}°`} />
+          <Slider label={en ? "Noise $\\sigma$" : "Ruido $\\sigma$"} value={sigma} min={0} max={1} step={0.01} onChange={setSigma} />
+          <Button onClick={() => setSeed((v) => v + 1)}>{en ? "New samples" : "Nuevas muestras"}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Dimensión del soporte / del ambiente" value={`${k} / 3`} />
-          <Readout label="Volumen del soporte en $\R^3$" value="0  (sin densidad de Lebesgue)" />
-          <Readout label="Distancia mínima entre soportes" value={dShown === 0 ? '0' : `≈ ${fx(dShown, 2)}`} emphasis />
-          <Readout label="Relación de los soportes" value={relation} />
-          <Readout label="Cociente $\dd P / \dd Q$" value={ratio} tex={false} />
+          <Readout label={en ? "Support / ambient dimension" : "Dimensión del soporte / del ambiente"} value={`${k} / 3`} />
+          <Readout label={en ? "Support volume in $\\R^3$" : "Volumen del soporte en $\\R^3$"} value={en ? "0  (no Lebesgue density)" : "0  (sin densidad de Lebesgue)"} />
+          <Readout label={en ? "Minimum distance between supports" : "Distancia mínima entre soportes"} value={dShown === 0 ? '0' : `≈ ${fx(dShown, 2)}`} emphasis />
+          <Readout label={en ? "Relationship between supports" : "Relación de los soportes"} value={relation} />
+          <Readout label={en ? "Ratio $\\dd P / \\dd Q$" : "Cociente $\\dd P / \\dd Q$"} value={ratio} tex={false} />
           <Readout label="$\mathrm{KL}(P \,\|\, Q)$" value={kl} />
         </>
       }
     >
-      <Scene3D height={narrow ? 340 : 430} camera={narrow ? [6.6, -8.4, 5.4] : [5.4, -7, 4.8]} extent={4} ariaLabel="Dos distribuciones soportadas en curvas o superficies de R3">
+      <Scene3D height={narrow ? 340 : 430} camera={narrow ? [6.6, -8.4, 5.4] : [5.4, -7, 4.8]} extent={4} ariaLabel={en ? "Two distributions supported on curves or surfaces in R3" : "Dos distribuciones soportadas en curvas o superficies de R3"}>
         {geo.lines.map((l, i) => (
           <Curve3D key={`p${i}`} points={l} color={cP} width={k === 1 ? 2.5 : 1} />
         ))}
@@ -240,8 +243,8 @@ export default function ManifoldSupport() {
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: 'ley $P$ y su soporte', color: P_COL, kind: 'dot' },
-            { label: 'ley $Q$ y su soporte', color: Q_COL, kind: 'dot' },
+            { label: (en ? "law $P$ and its support" : 'ley $P$ y su soporte'), color: P_COL, kind: 'dot' },
+            { label: (en ? "law $Q$ and its support" : 'ley $Q$ y su soporte'), color: Q_COL, kind: 'dot' },
           ]}
         />
       </div>

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, PointMark, Draggable, Select, Readout, Legend, useNarrow, num, type Vec2 } from '@/widgets/kit';
 import data from './latent-data.json';
@@ -28,7 +30,9 @@ function decode(z: Vec2) {
 }
 
 /** Permite explorar un latente 2D sin prior y observar su reconstrucción. */
-export default function LatentHoles() {
+export default function LatentHoles({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [z, setZ] = useState<Vec2>(INITIAL);
   const [digit, setDigit] = useState('todas');
   const narrow = useNarrow();
@@ -47,40 +51,39 @@ export default function LatentHoles() {
   }, [z, digit]);
   const position = (p: Vec2) => [Math.max(XD[0], Math.min(XD[1], p[0])), Math.max(YD[0], Math.min(YD[1], p[1]))] as Vec2;
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Mueve el cursor por el plano o arrastra el punto. Explora regiones con muchos códigos y otras alejadas de ellos."
+      hint={tr("Mueve el cursor por el plano o arrastra el punto. Explora regiones con muchos códigos y otras alejadas de ellos.")}
       onReset={() => { setZ(INITIAL); setDigit('todas'); }}
-      controls={<Select label="Códigos visibles" value={digit} onChange={setDigit} options={[
-        { value: 'todas', label: 'Todas las clases' },
-        ...Array.from({ length: 10 }, (_, i) => ({ value: String(i), label: `Dígito ${i}` })),
+      controls={<Select label={tr("Códigos visibles")} value={digit} onChange={setDigit} options={[
+        { value: 'todas', label: tr("Todas las clases") },
+        ...Array.from({ length: 10 }, (_, i) => ({ value: String(i), label: `${en ? "Digit " : "Dígito "}${i}` })),
       ]} />}
       readouts={
         <>
-          <Readout label="Coordenadas latentes" value={`(${num(z[0], 2)}, ${num(z[1], 2)})`} />
-          <Readout label="Distancia al código mostrado más cercano" value={num(nearest.distance, 2)} />
-          <Readout label="Etiqueta de ese código" value={String(nearest.digit)} />
+          <Readout label={tr("Coordenadas latentes")} value={`(${num(z[0], 2)}, ${num(z[1], 2)})`} />
+          <Readout label={tr("Distancia al código mostrado más cercano")} value={num(nearest.distance, 2)} />
+          <Readout label={tr("Etiqueta de ese código")} value={String(nearest.digit)} />
         </>
       }
     >
       <Legend items={colors.map((color, i) => ({ label: String(i), color, kind: 'dot' as const }))} />
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: '1rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={XD} y={YD} equal={false} height={300} xLabel="z₁" yLabel="z₂" onClick={(p) => setZ(position(p))} onHover={(p) => { if (p) setZ(position(p)); }} ariaLabel="Códigos de entrenamiento y punto latente explorado">
+          <Plot x={XD} y={YD} equal={false} height={300} xLabel="z₁" yLabel="z₂" onClick={(p) => setZ(position(p))} onHover={(p) => { if (p) setZ(position(p)); }} ariaLabel={tr("Códigos de entrenamiento y punto latente explorado")}>
             {pointMarks}
-            <Draggable value={z} onChange={(p) => setZ(position(p))} constrain={position} color="var(--ink)" r={6} name="punto latente" />
+            <Draggable value={z} onChange={(p) => setZ(position(p))} constrain={position} color="var(--ink)" r={6} name={tr("punto latente")} />
           </Plot>
         </div>
         <div style={{ minWidth: 0, textAlign: 'center' }}>
-          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginBottom: '0.3rem' }}>Decodificación de la posición actual</div>
-          <svg viewBox="0 0 28 28" role="img" aria-label="Imagen reconstruida por el decodificador" style={{ display: 'block', margin: '0 auto', width: 'min(70%, 220px)', aspectRatio: '1', background: 'var(--viz-surface)', border: '1px solid var(--ink-3)', imageRendering: 'pixelated' }}>
+          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginBottom: '0.3rem' }}>{""}{tr("Decodificación de la posición actual")}{""}</div>
+          <svg viewBox="0 0 28 28" role="img" aria-label={tr("Imagen reconstruida por el decodificador")} style={{ display: 'block', margin: '0 auto', width: 'min(70%, 220px)', aspectRatio: '1', background: 'var(--viz-surface)', border: '1px solid var(--ink-3)', imageRendering: 'pixelated' }}>
             {pixels.map((value, i) => <rect key={i} x={i % 28} y={Math.floor(i / 28)} width="1" height="1" fill="var(--ink)" fillOpacity={Math.round(value * 255) / 255} />)}
           </svg>
         </div>
       </div>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0 0' }}>
-        Puntos y pesos proceden de una ejecución corta de un autoencoder con cuello de botella 2D sobre MNIST. Se muestran 1000 códigos de los 6000 ejemplos de entrenamiento, no toda la distribución. La imagen se muestra con 256 niveles de intensidad. La distancia es a esos códigos, no una medida de calidad de la imagen ni una prueba de que un punto sea imposible.
-      </p>
+        {"\n        "}{tr("Puntos y pesos proceden de una ejecución corta de un autoencoder con cuello de botella 2D sobre MNIST. Se muestran 1000 códigos de los 6000 ejemplos de entrenamiento, no toda la distribución. La imagen se muestra con 256 niveles de intensidad. La distancia es a esos códigos, no una medida de calidad de la imagen ni una prueba de que un punto sea imposible.")}{"\n      "}</p>
     </Widget>
   );
 }

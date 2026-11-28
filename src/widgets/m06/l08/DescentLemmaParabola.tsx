@@ -60,7 +60,8 @@ const C_PAR = 'var(--viz-8)';
 const C_TAN = 'var(--ink-3)';
 const T_STEPS = 24;
 
-export default function DescentLemmaParabola() {
+export default function DescentLemmaParabola({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [fk, setFk] = useState<FKey>('pl');
   const [c, setC] = useState(1);
   const [ratio, setRatio] = useState(1);
@@ -129,6 +130,23 @@ export default function DescentLemmaParabola() {
 
   let tone: 'info' | 'good' | 'warn' = 'info';
   let msg: string;
+  if (en) {
+  if (ratio < 0.999 && !valid) {
+    tone = 'warn';
+    msg = `You assumed $L = ${num(La, 2)}$, lower than the true value ($${num(fn.L, 2)}$): the parabola crosses $f$ and ceases to be an upper bound. The lemma cannot be used with this $L$.`;
+  } else if (c >= 2) {
+    tone = 'warn';
+    msg = `With $\\eta L = ${num(c, 2)} \\ge 2$ the point $x^+$ is no longer below the level of $f(x_k)$ on the parabola: guaranteed descent disappears and GD can increase or diverge.`;
+  } else if (Math.abs(c - 1) < 0.026) {
+    tone = 'good';
+    msg = '$\\eta = 1/L$: the next iterate is exactly the minimum of the parabola. This step maximizes the guaranteed decrease, $\\norm{\\nabla f}^2/(2L)$.';
+  } else if (c > 1) {
+    msg = `$\\eta L = ${num(c, 2)}$: you overshoot the parabola minimum, but while $\\eta L < 2$ you remain below the starting level, and the guaranteed decrease $\\eta(1 - L\\eta/2)\\norm{\\nabla f}^2$ is smaller than with $1/L$.`;
+  } else {
+    msg = `$\\eta L = ${num(c, 2)}$: a short step. The guarantee $\\eta(1 - L\\eta/2)\\norm{\\nabla f}^2$ is positive but smaller than the maximum, attained with $\\eta = 1/L$.`;
+  }
+
+  } else {
   if (ratio < 0.999 && !valid) {
     tone = 'warn';
     msg = `Has supuesto $L = ${num(La, 2)}$, menor que la verdadera ($${num(fn.L, 2)}$): la parábola corta a $f$ y deja de ser cota superior. Con una $L$ así el lema no se puede usar.`;
@@ -143,38 +161,41 @@ export default function DescentLemmaParabola() {
   } else {
     msg = `$\\eta L = ${num(c, 2)}$: un paso corto. La garantía $\\eta(1 - L\\eta/2)\\norm{\\nabla f}^2$ es positiva pero menor que la máxima, que se alcanza con $\\eta = 1/L$.`;
   }
-  if (tone === 'info') msg += ' ' + fn.note;
+
+  }
+  if (tone === 'info') msg += ' ' + (en ? ({logreg: "$f(x) = \\log(1 + e^x) + 0.05x^2$, with $f'' \\in (0.1,\\, 0.35]$.", pl: "$f(x) = x^2 + 3\\sin^2 x$, with $f'' = 2 + 6\\cos 2x \\in [-4, 8]$: it is not convex, yet the lemma holds.", wavy: "$f(x) = \\tfrac12x^2 + 1.2\\cos 2x$, with $f'' = 1 - 4.8\\cos 2x \\in [-3.8, 5.8]$: GD may stop at a local minimum, but each step respects the lemma."} as Record<FKey, string>)[fk] : fn.note);
 
   const dX = 0.012 * (b - a);
   const atEnd = k >= total - 1;
 
   return (
     <Widget
+      locale={locale}
       onReset={() => pickFn(fk)}
-      hint="Avanza paso a paso y compara la barra roja (lo que garantiza la parábola) con la azul (lo que baja de verdad). Prueba η·L = 1, 2 y 2.2, y finge una L menor que la verdadera."
+      hint={en ? "Advance step by step and compare the red bar (the guaranteed decrease) with the blue one (the actual decrease). Try η·L = 1, 2 and 2.2, and assume an L smaller than the true value." : "Avanza paso a paso y compara la barra roja (lo que garantiza la parábola) con la azul (lo que baja de verdad). Prueba η·L = 1, 2 y 2.2, y finge una L menor que la verdadera."}
       controls={
         <>
-          <Select label="Función" value={fk} options={(Object.keys(FUNCS) as FKey[]).map((kk) => ({ value: kk, label: FUNCS[kk].label }))} onChange={pickFn} />
-          <Slider label="Paso η, en unidades de 1/L" value={c} min={0.1} max={2.3} step={0.05} onChange={setC} format={(v) => num(v, 2)} />
-          <Slider label="L supuesta (× la verdadera)" value={ratio} min={0.3} max={1.6} step={0.05} onChange={setRatio} color={C_PAR} format={(v) => num(v, 2)} />
-          <Slider label="Punto inicial" value={x0} min={a + 0.2} max={b - 0.2} step={0.1} onChange={(v) => { setX0(v); st.reset(); }} format={(v) => num(v, 1)} />
+          <Select label={en ? "Function" : "Función"} value={fk} options={(Object.keys(FUNCS) as FKey[]).map((kk) => ({ value: kk, label: en ? ({logreg: 'Regularized logistic (convex)', pl: 'x² + 3 sin² x (nonconvex)', wavy: 'x²/2 + 1.2 cos 2x (nonconvex, multiple minima)'} as Record<FKey, string>)[kk] : FUNCS[kk].label }))} onChange={pickFn} />
+          <Slider label={en ? "Step η, in units of 1/L" : "Paso η, en unidades de 1/L"} value={c} min={0.1} max={2.3} step={0.05} onChange={setC} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Assumed L (× true value)" : "L supuesta (× la verdadera)"} value={ratio} min={0.3} max={1.6} step={0.05} onChange={setRatio} color={C_PAR} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Starting point" : "Punto inicial"} value={x0} min={a + 0.2} max={b - 0.2} step={0.1} onChange={(v) => { setX0(v); st.reset(); }} format={(v) => num(v, 1)} />
         </>
       }
       readouts={
         <>
           <Readout label="$f(x_k)$" value={num(fk0, 3)} color={C_F} />
           <Readout label="$f'(x_k)^2$" value={num(gk * gk, 3)} />
-          <Readout label="Bajada garantizada" value={num(guar, 4)} color={C_PAR} emphasis />
-          <Readout label="Bajada real" value={num(real, 4)} color={C_F} emphasis />
-          <Readout label="real / garantizada" value={Math.abs(guar) < 1e-12 ? 'n/d' : num(real / guar, 2)} />
-          <Readout label="Cota en $x^+$" value={atEnd && total < T_STEPS + 1 ? 'fin: sale de la ventana' : boundHolds ? 'se cumple' : 'se viola'} emphasis={!boundHolds} />
+          <Readout label={en ? "Guaranteed decrease" : "Bajada garantizada"} value={num(guar, 4)} color={C_PAR} emphasis />
+          <Readout label={en ? "Actual decrease" : "Bajada real"} value={num(real, 4)} color={C_F} emphasis />
+          <Readout label={en ? "actual / guaranteed" : "real / garantizada"} value={Math.abs(guar) < 1e-12 ? (en ? 'n/a' : 'n/d') : num(real / guar, 2)} />
+          <Readout label={en ? "Bound at $x^+$" : "Cota en $x^+$"} value={atEnd && total < T_STEPS + 1 ? (en ? 'end: leaves the window' : 'fin: sale de la ventana') : boundHolds ? (en ? 'holds' : 'se cumple') : (en ? 'violated' : 'se viola')} emphasis={!boundHolds} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>
         </>
       }
     >
-      <Plot x={[a, b]} y={[yLo, yHi]} equal={false} height={300} grid="major" margin={{ left: 34, right: 12, top: 10, bottom: 22 }} ariaLabel="Función, parábola superior tangente y siguiente iterado del descenso por gradiente">
+      <Plot x={[a, b]} y={[yLo, yHi]} equal={false} height={300} grid="major" margin={{ left: 34, right: 12, top: 10, bottom: 22 }} ariaLabel={en ? "Function, tangent upper parabola and next gradient-descent iterate" : "Función, parábola superior tangente y siguiente iterado del descenso por gradiente"}>
         <InfiniteLine point={[xk, fk0]} direction={[1, gk]} color={C_TAN} width={1.25} dashed opacity={0.8} />
         <Segment from={[a, fk0]} to={[b, fk0]} color="var(--ink-3)" width={1} dashed opacity={0.5} />
         <Curve points={xs.map((x) => [x, clampY(Q(x))] as Vec2)} color={C_PAR} width={2.25} />
@@ -191,29 +212,29 @@ export default function DescentLemmaParabola() {
         <PlotText at={[xk, fk0]} offset={[0, -16]}>{'xₖ'}</PlotText>
         <PlotText at={[xn, fn1]} offset={[0, 17]}>{'x⁺'}</PlotText>
       </Plot>
-      <Player stepper={st} label={(s) => `k = ${s}`} />
+      <Player locale={locale} stepper={st} label={(s) => `k = ${s}`} />
       <div style={{ margin: '0.35rem 0' }}>
         <Legend
           items={[
             { label: '$f$', color: C_F, kind: 'line' },
-            { label: 'parábola $Q_k$ de curvatura $L$', color: C_PAR, kind: 'line' },
-            { label: 'tangente en $x_k$', color: C_TAN, kind: 'dash' },
+            { label: en ? 'parabola $Q_k$ with curvature $L$' : 'parábola $Q_k$ de curvatura $L$', color: C_PAR, kind: 'line' },
+            { label: en ? 'tangent at $x_k$' : 'tangente en $x_k$', color: C_TAN, kind: 'dash' },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.15rem 0.25rem' }}>
-        <RichText text={String.raw`Valor de la función por iteración y cota acumulada $f(x_0) - \sum_{i<k}\eta(1 - L\eta/2)f'(x_i)^2$`} />
+        <RichText text={String.raw`${en ? 'Function value by iteration and cumulative bound' : 'Valor de la función por iteración y cota acumulada'} $f(x_0) - \sum_{i<k}\eta(1 - L\eta/2)f'(x_i)^2$`} />
       </div>
       <LineChart
         height={170}
         marker={k}
         endDots={false}
         hover={false}
-        x={{ label: 'iteración k', domain: [0, Math.max(1, traj.length - 1)] }}
+        x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, Math.max(1, traj.length - 1)] }}
         y={{ domain: [fmin - 0.05 * span, Math.max(fn.f(traj[0]), fmin + 0.1) + 0.08 * span], format: (v) => num(v, v >= 10 ? 0 : 1) }}
         series={[
-          { name: '$f(x_k)$ real', points: series.real, color: C_F },
-          { name: 'cota acumulada', points: series.env, color: C_PAR, dashed: true },
+          { name: en ? 'actual $f(x_k)$' : '$f(x_k)$ real', points: series.real, color: C_F },
+          { name: en ? 'cumulative bound' : 'cota acumulada', points: series.env, color: C_PAR, dashed: true },
           { name: '$\\min f$', points: [[0, fmin], [Math.max(1, traj.length - 1), fmin]], color: 'var(--ink-3)', dashed: true },
         ]}
       />

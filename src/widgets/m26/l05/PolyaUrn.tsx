@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, PointMark, Polygon, Readout, Segment, Slider, Widget, num, rng, type Vec2 } from '@/widgets/kit';
 
@@ -33,7 +35,9 @@ function betaDensity(x: number, a: number, b: number): number {
 }
 
 /** La proporción es una martingala: las trayectorias convergen a límites aleatorios, no a una constante. */
-export default function PolyaUrn() {
+export default function PolyaUrn({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [a, setA] = useState(2);
   const [b, setB] = useState(3);
   const [time, setTime] = useState(500);
@@ -56,45 +60,45 @@ export default function PolyaUrn() {
   const shownTime = Math.max(STEP, time);
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Cambia las bolas iniciales y avanza el tiempo. Las barras usan las 100 urnas en ese paso; la curva describe el límite."
+      hint={tr("Cambia las bolas iniciales y avanza el tiempo. Las barras usan las 100 urnas en ese paso; la curva describe el límite.")}
       onReset={() => { setA(2); setB(3); setTime(500); setSeed(INITIAL_SEED); }}
       controls={
         <>
-          <Slider label="Bolas rojas iniciales a" value={a} min={1} max={6} step={1} onChange={setA} />
-          <Slider label="Bolas azules iniciales b" value={b} min={1} max={6} step={1} onChange={setB} />
-          <Slider label="Extracciones por urna" value={time} min={0} max={HORIZON} step={STEP} onChange={setTime} />
-          <Button onClick={() => setSeed((value) => value + 1)}>Nuevas urnas</Button>
+          <Slider label={tr("Bolas rojas iniciales a")} value={a} min={1} max={6} step={1} onChange={setA} />
+          <Slider label={tr("Bolas azules iniciales b")} value={b} min={1} max={6} step={1} onChange={setB} />
+          <Slider label={tr("Extracciones por urna")} value={time} min={0} max={HORIZON} step={STEP} onChange={setTime} />
+          <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevas urnas")}{""}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Media de las 100 urnas" value={num(mean, 3)} />
-          <Readout label="Media teórica en cualquier paso" value={num(theoreticalMean, 3)} />
-          <Readout label="Varianza muestral" value={num(variance, 4)} />
-          <Readout label="Varianza teórica en el paso actual" value={num(finiteVariance, 4)} />
-          <Readout label="Varianza teórica del límite" value={num(limitVariance, 4)} />
-          <Readout label="Semilla" value={String(seed)} />
+          <Readout label={tr("Media de las 100 urnas")} value={num(mean, 3)} />
+          <Readout label={tr("Media teórica en cualquier paso")} value={num(theoreticalMean, 3)} />
+          <Readout label={tr("Varianza muestral")} value={num(variance, 4)} />
+          <Readout label={tr("Varianza teórica en el paso actual")} value={num(finiteVariance, 4)} />
+          <Readout label={tr("Varianza teórica del límite")} value={num(limitVariance, 4)} />
+          <Readout label={tr("Semilla")} value={String(seed)} />
         </>
       }
     >
-      <div style={{ color: 'var(--ink)', fontWeight: 650, margin: '0.5rem 0.5rem 0' }}>Cien proporciones a lo largo del tiempo</div>
-      <Plot x={[-0.04 * shownTime, 1.03 * shownTime]} y={[-0.05, 1.05]} equal={false} height={250} margin={{ left: 40, right: 14, top: 12, bottom: 25 }} grid="major" xStep={Math.max(10, Math.ceil(shownTime / 50) * 10)} yStep={0.2} ariaLabel="Trayectorias de proporciones de bolas rojas en cien urnas">
+      <div style={{ color: 'var(--ink)', fontWeight: 650, margin: '0.5rem 0.5rem 0' }}>{""}{tr("Cien proporciones a lo largo del tiempo")}{""}</div>
+      <Plot x={[-0.04 * shownTime, 1.03 * shownTime]} y={[-0.05, 1.05]} equal={false} height={250} margin={{ left: 40, right: 14, top: 12, bottom: 25 }} grid="major" xStep={Math.max(10, Math.ceil(shownTime / 50) * 10)} yStep={0.2} ariaLabel={tr("Trayectorias de proporciones de bolas rojas en cien urnas")}>
         <Segment from={[0, theoreticalMean]} to={[shownTime, theoreticalMean]} color="var(--ink-2)" width={1.5} dashed />
         {time > 0 && trajectories.map((path, i) => (
           <Curve key={i} points={path.slice(0, index + 1).map((value, j) => [j * STEP, value] as Vec2)} color={COLORS[i % COLORS.length]} width={1.2} opacity={0.3} />
         ))}
         {time === 0 && <PointMark at={[0, theoreticalMean]} color="var(--viz-1)" r={4} />}
       </Plot>
-      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Extracciones; se dibuja un punto cada 10 pasos</div>
+      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Extracciones; se dibuja un punto cada 10 pasos")}{""}</div>
       <Legend items={[
-        { label: 'Una línea por urna', color: 'var(--viz-1)', kind: 'line' },
-        { label: 'Media teórica', color: 'var(--ink-2)', kind: 'dash' },
+        { label: tr("Una línea por urna"), color: 'var(--viz-1)', kind: 'line' },
+        { label: tr("Media teórica"), color: 'var(--ink-2)', kind: 'dash' },
       ]} />
 
-      <div style={{ color: 'var(--ink)', fontWeight: 650, margin: '1rem 0.5rem 0' }}>Distribución en el paso {time} y ley del límite</div>
-      <Plot x={[-0.04, 1.04]} y={[-0.04 * yMaximum, yMaximum]} equal={false} height={235} margin={{ left: 40, right: 14, top: 12, bottom: 25 }} grid="major" xStep={0.2} ariaLabel="Histograma de proporciones actuales frente a la densidad beta del límite">
+      <div style={{ color: 'var(--ink)', fontWeight: 650, margin: '1rem 0.5rem 0' }}>{""}{tr("Distribución en el paso")}{" "}{time} {" "}{tr("y ley del límite")}{""}</div>
+      <Plot x={[-0.04, 1.04]} y={[-0.04 * yMaximum, yMaximum]} equal={false} height={235} margin={{ left: 40, right: 14, top: 12, bottom: 25 }} grid="major" xStep={0.2} ariaLabel={tr("Histograma de proporciones actuales frente a la densidad beta del límite")}>
         {bins.map((count, i) => {
           const height = count / URNS * BINS;
           const left = i / BINS;
@@ -103,14 +107,13 @@ export default function PolyaUrn() {
         })}
         <Curve points={betaCurve} color="var(--viz-8)" width={2.5} />
       </Plot>
-      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Proporción de bolas rojas; eje vertical en densidad</div>
+      <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Proporción de bolas rojas; eje vertical en densidad")}{""}</div>
       <Legend items={[
-        { label: `Histograma de las 100 urnas en el paso ${time}`, color: 'var(--viz-1)', kind: 'area' },
-        { label: `Densidad beta(${a}, ${b}) del límite`, color: 'var(--viz-8)', kind: 'line' },
+        { label: `${en ? "Histogram of 100 urns at step " : "Histograma de las 100 urnas en el paso "}${time}`, color: 'var(--viz-1)', kind: 'area' },
+        { label: `${en ? "Limiting beta density(" : "Densidad beta("}${a}, ${b}${en ? ")" : ") del límite"}`, color: 'var(--viz-8)', kind: 'line' },
       ]} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.5rem 0' }}>
-        Las barras agrupan proporciones en tiempo finito y su área suma 1. La curva es la densidad de la distribución límite, no la densidad de estas 100 observaciones ni la ley exacta de un paso finito. Aumentar el tiempo acerca las leyes, pero cada urna tiene su propio límite aleatorio; cambiar la semilla cambia la muestra.
-      </p>
+        {"\n        "}{tr("Las barras agrupan proporciones en tiempo finito y su área suma 1. La curva es la densidad de la distribución límite, no la densidad de estas 100 observaciones ni la ley exacta de un paso finito. Aumentar el tiempo acerca las leyes, pero cada urna tiene su propio límite aleatorio; cambiar la semilla cambia la muestra.")}{"\n      "}</p>
     </Widget>
   );
 }

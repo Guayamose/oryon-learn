@@ -83,60 +83,61 @@ function evaluate(position: Position): Evaluation[] {
   });
 }
 
-const valueText = (v: number) => v === 1 ? 'gana' : v === 0 ? 'empata' : 'pierde';
+const valueText = (v: number, en: boolean) => v === 1 ? (en ? 'wins' : 'gana') : v === 0 ? (en ? 'draws' : 'empata') : (en ? 'loses' : 'pierde');
 const valueSymbol = (v: number) => v === 1 ? '+1' : v === 0 ? '0' : '−1';
-const playerName = (p: Player) => p === 1 ? 'azul' : 'naranja';
+const playerName = (p: Player, en: boolean) => p === 1 ? (en ? 'blue' : 'azul') : (en ? 'orange' : 'naranja');
 
-export default function Connect4SolverBoard() {
+export default function Connect4SolverBoard({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [example, setExample] = useState<Example>('a');
   const [position, setPosition] = useState<Position>(() => fromSequence(EXAMPLES.a));
   const [mode, setMode] = useState<'oracle' | 'both'>('oracle');
-  const [message, setMessage] = useState('Elige una columna para jugar con las fichas azules.');
+  const [message, setMessage] = useState(en ? 'Choose a column to play with blue pieces.' : 'Elige una columna para jugar con las fichas azules.');
   const evaluations = useMemo(() => evaluate(position), [position]);
   const available = evaluations.filter((item): item is NonNullable<Evaluation> => item !== null);
   const best = available.length ? Math.max(...available.map(item => item.value)) : null;
   const reset = (which: Example) => {
     setExample(which); setPosition(fromSequence(EXAMPLES[which]));
-    setMessage('Elige una columna.');
+    setMessage(en ? 'Choose a column.' : 'Elige una columna.');
   };
   const move = (col: number) => {
     if (position.result !== 'playing' || position.heights[col] === 6) return;
     const first = play(position, col);
     if (first.result !== 'playing' || mode === 'both') {
-      setPosition(first); setMessage(`Has jugado la columna ${col + 1}.`); return;
+      setPosition(first); setMessage(en ? `You played column ${col + 1}.` : `Has jugado la columna ${col + 1}.`); return;
     }
     const replies = evaluate(first);
     const legal = ORDER.filter(c => replies[c] !== null);
     const reply = legal.reduce((a, b) => replies[b]!.value > replies[a]!.value ? b : a);
     setPosition(play(first, reply));
-    setMessage(`Has jugado la columna ${col + 1}; el oráculo responde en la ${reply + 1}.`);
+    setMessage(en ? `You played column ${col + 1}; the oracle replies in ${reply + 1}.` : `Has jugado la columna ${col + 1}; el oráculo responde en la ${reply + 1}.`);
   };
-  const status = position.result === 'playing' ? `Turno ${playerName(position.turn)}` :
-    position.result === 'draw' ? 'Tablero lleno: empate' : `Ganó ${playerName(position.result)}`;
+  const status = position.result === 'playing' ? `${en ? 'Turn' : 'Turno'} ${playerName(position.turn, en)}` :
+    position.result === 'draw' ? (en ? 'Full board: draw' : 'Tablero lleno: empate') : `${en ? 'Winner' : 'Ganó'} ${playerName(position.result, en)}`;
 
   return <Widget
-    ariaLabel="Tablero de Conecta 4 con evaluación exacta de finales"
-    hint="Elige una columna. Cambia de final y compara las alternativas; el valor es desde el turno actual."
+    ariaLabel={en ? 'Connect 4 board with exact endgame evaluation' : 'Tablero de Conecta 4 con evaluación exacta de finales'}
+    hint={en ? 'Choose a column. Change the endgame and compare alternatives; value is from the current turn.' : 'Elige una columna. Cambia de final y compara las alternativas; el valor es desde el turno actual.'}
     onReset={() => { setMode('oracle'); reset('a'); }}
     controls={<>
-      <Select label="Final inicial" value={example} onChange={reset} options={[
-        { value: 'a', label: 'A: salvar el empate' },
-        { value: 'b', label: 'B: buscar la victoria' },
-        { value: 'c', label: 'C: defensa precisa' },
+      <Select label={en ? 'Starting endgame' : 'Final inicial'} value={example} onChange={reset} options={[
+        { value: 'a', label: en ? 'A: save the draw' : 'A: salvar el empate' },
+        { value: 'b', label: en ? 'B: seek the win' : 'B: buscar la victoria' },
+        { value: 'c', label: en ? 'C: precise defense' : 'C: defensa precisa' },
       ]} />
-      <Segmented label="Modo" value={mode} onChange={setMode} options={[
-        { value: 'oracle', label: 'Contra oráculo' }, { value: 'both', label: 'Ambos bandos' },
+      <Segmented label={en ? 'Mode' : 'Modo'} value={mode} onChange={setMode} options={[
+        { value: 'oracle', label: en ? 'Against oracle' : 'Contra oráculo' }, { value: 'both', label: en ? 'Both sides' : 'Ambos bandos' },
       ]} />
     </>}
     readouts={<>
-      <Readout label="Estado" value={status} emphasis />
-      <Readout label="Mejor resultado del turno" value={best === null ? 'Partida terminada' : valueText(best)} />
+      <Readout label={en ? 'Status' : 'Estado'} value={status} emphasis />
+      <Readout label={en ? 'Best outcome this turn' : 'Mejor resultado del turno'} value={best === null ? (en ? 'Game over' : 'Partida terminada') : valueText(best, en)} />
     </>}>
     <div style={{ maxWidth: 480, margin: '0 auto', minWidth: 0 }}>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 3 }}>
         {evaluations.map((item, col) => <button key={col} type="button"
           onClick={() => move(col)} disabled={!item}
-          aria-label={item ? `Jugar columna ${col + 1}: ${valueText(item.value)}, ${item.nodes} nodos` : `Columna ${col + 1}: no disponible`}
+          aria-label={item ? `${en ? 'Play column' : 'Jugar columna'} ${col + 1}: ${valueText(item.value, en)}, ${item.nodes} ${en ? 'nodes' : 'nodos'}` : `${en ? 'Column' : 'Columna'} ${col + 1}: ${en ? 'unavailable' : 'no disponible'}`}
           style={{ minWidth: 0, padding: '0.35rem 0', border: '1px solid var(--line-strong)', borderRadius: 5,
             background: item ? 'var(--surface)' : 'var(--viz-surface)', color: 'var(--ink)', cursor: item ? 'pointer' : 'default' }}>
           <strong style={{ display: 'block' }}>{col + 1}</strong>
@@ -146,8 +147,8 @@ export default function Connect4SolverBoard() {
           <small style={{ display: 'block', fontSize: '0.65rem' }}>{item ? fmtCount(item.nodes) : ' '}</small>
         </button>)}
       </div>
-      <div role="img" aria-label={'Tablero, filas de arriba abajo: ' + Array.from({ length: 6 }, (_, row) =>
-        Array.from({ length: 7 }, (_, col) => ['vacío', 'azul', 'naranja'][position.cells[col * 6 + 5 - row]]).join(', ')).join('; ')}
+      <div role="img" aria-label={(en ? 'Board, rows top to bottom: ' : 'Tablero, filas de arriba abajo: ') + Array.from({ length: 6 }, (_, row) =>
+        Array.from({ length: 7 }, (_, col) => (en ? ['empty', 'blue', 'orange'] : ['vacío', 'azul', 'naranja'])[position.cells[col * 6 + 5 - row]]).join(', ')).join('; ')}
         style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 3,
           padding: 5, marginTop: 5, borderRadius: 6, background: 'var(--viz-surface)', border: '1px solid var(--line-strong)' }}>
         {Array.from({ length: 42 }, (_, i) => {
@@ -160,9 +161,7 @@ export default function Connect4SolverBoard() {
       </div>
       <p role="status" style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{message}</p>
       <p style={{ margin: '0.4rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
-        En cada botón: columna, resultado exacto (+1 gana, 0 empata, −1 pierde) y llamadas a la búsqueda.
-        Se calcula cada columna por separado con una tabla vacía; las llamadas incluyen consultas que encuentran la tabla.
-        La búsqueda termina al hallar una victoria forzada, el máximo posible. Los finales parten de 30 jugadas legales.
+        {en ? 'Each button shows column, exact outcome (+1 win, 0 draw, −1 loss), and search calls. Each column is calculated separately with an empty table; calls include table hits. Search ends when a forced win is found, the maximum possible. Endgames start from 30 legal moves.' : 'En cada botón: columna, resultado exacto (+1 gana, 0 empata, −1 pierde) y llamadas a la búsqueda. Se calcula cada columna por separado con una tabla vacía; las llamadas incluyen consultas que encuentran la tabla. La búsqueda termina al hallar una victoria forzada, el máximo posible. Los finales parten de 30 jugadas legales.'}
       </p>
     </div>
   </Widget>;

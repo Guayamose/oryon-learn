@@ -206,16 +206,17 @@ function substInto(t: Term, v: string, by: Term): Term {
 }
 
 /** Traza del algoritmo de Martelli-Montanari sobre {s = t}: siempre trata la primera ecuación. */
-export function mmTrace(s: Term, t: Term, occursCheck = true, maxSteps = 60): MMStep[] {
+export function mmTrace(s: Term, t: Term, occursCheck = true, maxSteps = 60, locale: 'es' | 'en' = 'es'): MMStep[] {
+  const en = locale === 'en';
   let eqs: Equation[] = [{ l: s, r: t, path: [] }];
   let sigma: [string, Term][] = [];
   const cyclic = new Map<string, Term>();
-  const steps: MMStep[] = [{ rule: 'inicio', eqs, sigma, focus: null, text: 'Partimos del sistema con una sola ecuación.', status: 'sigue' }];
+  const steps: MMStep[] = [{ rule: 'inicio', eqs, sigma, focus: null, text: en ? 'Start with a system containing one equation.' : 'Partimos del sistema con una sola ecuación.', status: 'sigue' }];
   const push = (rule: MMRule, focus: Equation | null, text: string, status: MMStep['status'] = 'sigue') =>
     steps.push({ rule, eqs, sigma, focus, text, status });
   while (eqs.length) {
     if (steps.length > maxSteps) {
-      push('fin', null, 'El algoritmo no termina: sin comprobación de ocurrencia, la ligadura cíclica reaparece en cada paso.', 'sin terminar');
+      push('fin', null, en ? 'The algorithm does not terminate: without the occurs check, the cyclic binding reappears at every step.' : 'El algoritmo no termina: sin comprobación de ocurrencia, la ligadura cíclica reaparece en cada paso.', 'sin terminar');
       return steps;
     }
     const e = eqs[0];
@@ -227,38 +228,38 @@ export function mmTrace(s: Term, t: Term, occursCheck = true, maxSteps = 60): MM
     const eqStr = `${show(e.l)} = ${show(e.r)}`;
     if (termEq(l, r)) {
       eqs = rest;
-      push('eliminar trivial', e, `${eqStr} es trivial: se borra.`);
+      push('eliminar trivial', e, en ? `${eqStr} is trivial: delete it.` : `${eqStr} es trivial: se borra.`);
     } else if (!isVar(l) && !isVar(r)) {
       if (l.f !== r.f || l.a.length !== r.a.length) {
-        push('conflicto', e, `${eqStr}: los símbolos de cabeza ${l.f}/${l.a.length} y ${r.f}/${r.a.length} son distintos. No hay unificador.`, 'fallo');
+        push('conflicto', e, en ? `${eqStr}: head symbols ${l.f}/${l.a.length} and ${r.f}/${r.a.length} differ. There is no unifier.` : `${eqStr}: los símbolos de cabeza ${l.f}/${l.a.length} y ${r.f}/${r.a.length} son distintos. No hay unificador.`, 'fallo');
         return steps;
       }
       const L = l as App;
       const R = r as App;
       eqs = [...L.a.map((x, i) => ({ l: x, r: R.a[i], path: [...e.path, i] })), ...rest];
-      push('descomponer', e, L.a.length ? `${eqStr}: misma cabeza ${L.f}, se sustituye por ${L.a.length === 1 ? 'una ecuación' : `${L.a.length} ecuaciones`} entre argumentos.` : `${eqStr}: misma constante.`);
+      push('descomponer', e, en ? (L.a.length ? `${eqStr}: same head ${L.f}; replace with ${L.a.length === 1 ? 'one equation' : `${L.a.length} equations`} between arguments.` : `${eqStr}: same constant.`) : (L.a.length ? `${eqStr}: misma cabeza ${L.f}, se sustituye por ${L.a.length === 1 ? 'una ecuación' : `${L.a.length} ecuaciones`} entre argumentos.` : `${eqStr}: misma constante.`));
     } else if (!isVar(l) && isVar(r)) {
       eqs = [{ l: r, r: l, path: e.path }, ...rest];
-      push('orientar', e, `${eqStr}: se da la vuelta para dejar la variable a la izquierda.`);
+      push('orientar', e, en ? `${eqStr}: reverse it to place the variable on the left.` : `${eqStr}: se da la vuelta para dejar la variable a la izquierda.`);
     } else {
       const v = l as string;
       if (occursIn(v, r)) {
         if (occursCheck) {
-          push('ocurrencia', e, `${v} aparece dentro de ${show(r)}: ${v} tendría que ser un término infinito. No hay unificador.`, 'fallo');
+          push('ocurrencia', e, en ? `${v} occurs within ${show(r)}: ${v} would have to be an infinite term. There is no unifier.` : `${v} aparece dentro de ${show(r)}: ${v} tendría que ser un término infinito. No hay unificador.`, 'fallo');
           return steps;
         }
         cyclic.set(v, r);
         eqs = rest;
         sigma = [...sigma, [v, r]];
-        push('ligadura cíclica', e, `Sin comprobación de ocurrencia se acepta ${v} ↦ ${show(r)}: ${v} pasa a denotar el término infinito ${show(unroll(v, r, 4))}.`);
+        push('ligadura cíclica', e, en ? `Without the occurs check, accept ${v} ↦ ${show(r)}: ${v} denotes the infinite term ${show(unroll(v, r, 4))}.` : `Sin comprobación de ocurrencia se acepta ${v} ↦ ${show(r)}: ${v} pasa a denotar el término infinito ${show(unroll(v, r, 4))}.`);
       } else {
         eqs = rest.map((q) => ({ ...q, l: substInto(q.l, v, r), r: substInto(q.r, v, r) }));
         sigma = [...sigma.map(([w, u]) => [w, substInto(u, v, r)] as [string, Term]), [v, r]];
-        push('eliminar variable', e, `${v} no aparece en ${show(r)}: se añade ${v} ↦ ${show(r)} y se sustituye ${v} en el resto.`);
+        push('eliminar variable', e, en ? `${v} does not occur in ${show(r)}: add ${v} ↦ ${show(r)} and substitute ${v} in the rest.` : `${v} no aparece en ${show(r)}: se añade ${v} ↦ ${show(r)} y se sustituye ${v} en el resto.`);
       }
     }
   }
-  push('fin', null, cyclic.size ? 'Termina, pero el «unificador» contiene ligaduras cíclicas: no es una sustitución de términos finitos.' : 'Sistema vacío: la sustitución acumulada es el unificador más general.', cyclic.size ? 'sin terminar' : 'éxito');
+  push('fin', null, en ? (cyclic.size ? 'It terminates, but the “unifier” contains cyclic bindings: it is not a substitution of finite terms.' : 'Empty system: the accumulated substitution is the most general unifier.') : (cyclic.size ? 'Termina, pero el «unificador» contiene ligaduras cíclicas: no es una sustitución de términos finitos.' : 'Sistema vacío: la sustitución acumulada es el unificador más general.'), cyclic.size ? 'sin terminar' : 'éxito');
   return steps;
 }
 
@@ -340,7 +341,7 @@ export interface ResolventInfo {
 }
 
 /** Resolventes binarias de C y D (D renombrada con '), con su información para explicarlas. */
-export function resolventsInfo(C: Clause, D0: Clause, selection = false, renameApart = true): ResolventInfo[] {
+export function resolventsInfo(C: Clause, D0: Clause, selection = false, renameApart = true, locale: 'es' | 'en' = 'es'): ResolventInfo[] {
   const out: ResolventInfo[] = [];
   const eC = eligible(C, selection);
   const eD = eligible(D0, selection);
@@ -351,7 +352,7 @@ export function resolventsInfo(C: Clause, D0: Clause, selection = false, renameA
   for (const [i, j] of pairs) {
     const s = unify(C[i].atom, D[j].atom);
     if (!s) {
-      out.push({ i, j, mgu: null, result: null, reason: whyNotUnify(C[i].atom, D[j].atom) });
+      out.push({ i, j, mgu: null, result: null, reason: whyNotUnify(C[i].atom, D[j].atom, locale) });
       continue;
     }
     const lits = [...C.slice(0, i), ...C.slice(i + 1), ...D.slice(0, j), ...D.slice(j + 1)];
@@ -360,8 +361,8 @@ export function resolventsInfo(C: Clause, D0: Clause, selection = false, renameA
   return out;
 }
 
-export function whyNotUnify(a: Term, b: Term): string {
-  const tr = mmTrace(a, b, true);
+export function whyNotUnify(a: Term, b: Term, locale: 'es' | 'en' = 'es'): string {
+  const tr = mmTrace(a, b, true, 60, locale);
   const last = tr[tr.length - 1];
   return last.text;
 }

@@ -96,7 +96,24 @@ function Chip({ t, children }: { t: Tr; children?: ReactNode }) {
   );
 }
 
-export default function TransformComposition() {
+const RULE_EN: Record<Tr, string> = {
+  grad: 'requires scalar output and returns an object with the shape of $\\vb{w}$',
+  jacfwd: 'appends the shape of $\\vb{w}$ to the output (one column per JVP)',
+  jacrev: 'appends the shape of $\\vb{w}$ to the output (one row per VJP)',
+  vmap: 'adds a new axis at the start of $\\vb{x}$ and the output',
+  jit: 'does not change the signature: it compiles the whole function with XLA',
+};
+const PRESET_EN: Record<string, string> = {
+  pe: 'Per-example gradients: the inexpensive form.',
+  'pe-rev': 'The same per-example gradients, differentiating the whole batch.',
+  err: 'Error: grad of a function with vector output.',
+  hess: 'The Hessian for one example: forward over reverse.',
+  'hess-pe': 'Per-example Hessians, the inexpensive form.',
+  'hess-rev': 'Per-example Hessians, at quadratic cost in the batch size.',
+  jit: 'The same as vmap(grad(f)), compiled as a whole.',
+};
+export default function TransformComposition({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [st, setSt] = useState<Tr[]>(['grad', 'vmap']);
   const narrow = useNarrow();
   const key = keyOf(st);
@@ -131,7 +148,7 @@ export default function TransformComposition() {
   if (cur.err) {
     message = (
       <Callout tone="warn">
-        <RichText text={`La capa ${firstErr + 1} (\`${st[firstErr]}\`) falla al trazar: su función interior devuelve un vector, y \`grad\` solo deriva funciones con salida escalar. Para derivar un vector, \`jacrev\` o \`jacfwd\`; para gradientes por ejemplo, intercambia el orden.`} />
+        <RichText text={english ? `Layer ${firstErr + 1} (${st[firstErr]}) fails while tracing: its inner function returns a vector, and grad only differentiates scalar-output functions. To differentiate a vector use jacrev or jacfwd; for per-example gradients, swap the order.` : `La capa ${firstErr + 1} (\`${st[firstErr]}\`) falla al trazar: su función interior devuelve un vector, y \`grad\` solo deriva funciones con salida escalar. Para derivar un vector, \`jacrev\` o \`jacfwd\`; para gradientes por ejemplo, intercambia el orden.`} />
       </Callout>
     );
   } else if (ratio > 1.05 && !revOverBatch) {
@@ -143,66 +160,66 @@ export default function TransformComposition() {
           : '';
     message = (
       <Callout tone="info">
-        <RichText text={`Misma función que la más barata de su clase, con ${num1(ratio)} veces más elementos intermedios con $B = 256$, un sobrecoste de factor constante, no cuadrático en el lote: el orden y el modo de las derivadas cambian el coste, no el resultado.${why}`} />
+        <RichText text={english ? `The same function as the least expensive in its class, with ${num1(ratio)} times more intermediate elements at B = 256. This is a constant-factor overhead, not quadratic in the batch size: derivative order and mode change the cost, not the result. ${order === 1 ? "For a gradient, grad (one VJP of a scalar function) is minimal; jacfwd makes one JVP per component of w and jacrev constructs a cotangent basis." : order === 2 ? "For a Hessian, jacfwd(grad(f)), forward over reverse, is common." : ""}` : `Misma función que la más barata de su clase, con ${num1(ratio)} veces más elementos intermedios con $B = 256$, un sobrecoste de factor constante, no cuadrático en el lote: el orden y el modo de las derivadas cambian el coste, no el resultado.${why}`} />
       </Callout>
     );
   } else if (ratio > 1.05) {
     message = (
       <Callout tone="warn">
-        <RichText text={`Calcula lo mismo que la composición más barata de su clase, pero con ${num1(ratio)} veces más elementos intermedios con $B = 256$: deriva el lote entero como una sola función de $\\vb{w}$, sin aprovechar que la salida $i$ solo depende del ejemplo $i$.${/\b(iota|eq)\b/.test(cur.j ?? '') ? ' Busca las filas `iota` y `eq` resaltadas: construyen una identidad $B \\times B$, un cotangente por salida, casi todo ceros.' : ''}`} />
+        <RichText text={english ? `Computes the same as the least expensive composition in its class, but with ${num1(ratio)} times more intermediate elements at B = 256: it differentiates the whole batch as one function of w, without using the fact that output i only depends on example i.${/\b(iota|eq)\b/.test(cur.j ?? "") ? " Find the highlighted iota and eq rows: they construct a B by B identity, one cotangent per output, almost entirely zeros." : ""}` : `Calcula lo mismo que la composición más barata de su clase, pero con ${num1(ratio)} veces más elementos intermedios con $B = 256$: deriva el lote entero como una sola función de $\\vb{w}$, sin aprovechar que la salida $i$ solo depende del ejemplo $i$.${/\b(iota|eq)\b/.test(cur.j ?? '') ? ' Busca las filas `iota` y `eq` resaltadas: construyen una identidad $B \\times B$, un cotangente por salida, casi todo ceros.' : ''}`} />
       </Callout>
     );
   } else if (equivalents.length) {
     message = (
       <Callout tone="good">
-        <RichText text="Es la composición más barata de su clase (o empata con ella). Las de la lista calculan los mismos números, hasta el redondeo." />
+        <RichText text={english ? 'This is the least expensive composition in its class (or tied for it). Those listed compute the same numbers, up to rounding.' : 'Es la composición más barata de su clase (o empata con ella). Las de la lista calculan los mismos números, hasta el redondeo.'} />
       </Callout>
     );
   }
 
   return (
     <Widget
-      hint="Pulsa transformaciones para apilarlas (la última queda por fuera). «Intermedios» suma los elementos de todas las salidas del jaxpr: una medida de memoria y trabajo."
+      hint={english ? 'Select transformations to stack them (the last is outermost). Intermediates sums the elements of all jaxpr outputs: a measure of memory and work.' : 'Pulsa transformaciones para apilarlas (la última queda por fuera). «Intermedios» suma los elementos de todas las salidas del jaxpr: una medida de memoria y trabajo.'}
       onReset={() => setSt(['grad', 'vmap'])}
       controls={
         <>
-          <ControlGroup title="Añadir por fuera">
+          <ControlGroup title={english ? 'Add outside' : 'Añadir por fuera'}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(6.2rem, 1fr))', gap: '0.35rem' }}>
               {TRS.map((t) => (
-                <Button key={t} onClick={() => push(t)} disabled={st.length >= MAX} title={`Aplicar ${t} a la función actual`}>
+                <Button key={t} onClick={() => push(t)} disabled={st.length >= MAX} title={english ? `Apply ${t} to the current function` : `Aplicar ${t} a la función actual`}>
                   <Chip t={t}>{`+ ${t}`}</Chip>
                 </Button>
               ))}
             </div>
             <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
               <Button onClick={() => setSt(st.slice(0, -1))} disabled={!st.length}>
-                Quitar la de fuera
+                {english ? 'Remove outermost' : 'Quitar la de fuera'}
               </Button>
               <Button onClick={() => setSt([])} disabled={!st.length}>
-                Vaciar
+                {english ? 'Clear' : 'Vaciar'}
               </Button>
             </div>
           </ControlGroup>
           <Select
-            label="Composiciones de ejemplo"
+            label={english ? 'Example compositions' : 'Composiciones de ejemplo'}
             value={presetValue}
             onChange={(v) => {
               const p = PRESETS.find((q) => q.value === v);
               if (p) setSt(p.st);
             }}
-            options={[...(presetValue === 'custom' ? [{ value: 'custom', label: 'Composición propia' }] : []), ...PRESETS.map((p) => ({ value: p.value, label: p.label }))]}
+            options={[...(presetValue === 'custom' ? [{ value: 'custom', label: english ? 'Custom composition' : 'Composición propia' }] : []), ...PRESETS.map((p) => ({ value: p.value, label: p.label }))]}
           />
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', lineHeight: 1.4, marginTop: '-0.2rem' }}>
-            {PRESETS.find((p) => p.value === presetValue)?.desc ?? 'Una composición propia: compárala con las equivalentes de abajo.'}
+            {english ? (PRESET_EN[presetValue] ?? 'A custom composition: compare it with the equivalents below.') : (PRESETS.find((p) => p.value === presetValue)?.desc ?? 'Una composición propia: compárala con las equivalentes de abajo.')}
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Forma de la salida" value={cur.err ? 'error' : shapeTex(cur.s ?? [])} emphasis />
-          <Readout label="Ecuaciones del jaxpr" value={cur.err ? 'ninguna' : String(cur.n)} />
-          <Readout label="Intermedios, $B = 4$" value={cur.err ? 'ninguno' : fmtCount(cur.e ?? 0)} />
-          <Readout label="Intermedios, $B = 256$" value={cur.err ? 'ninguno' : fmtCount(cur.eb ?? 0)} emphasis />
+          <Readout label={english ? 'Output shape' : 'Forma de la salida'} value={cur.err ? 'error' : shapeTex(cur.s ?? [])} emphasis />
+          <Readout label={english ? 'jaxpr equations' : 'Ecuaciones del jaxpr'} value={cur.err ? (english ? 'none' : 'ninguna') : String(cur.n)} />
+          <Readout label={english ? 'Intermediates, $B = 4$' : 'Intermedios, $B = 4$'} value={cur.err ? (english ? 'none' : 'ninguno') : fmtCount(cur.e ?? 0)} />
+          <Readout label={english ? 'Intermediates, $B = 256$' : 'Intermedios, $B = 256$'} value={cur.err ? (english ? 'none' : 'ninguno') : fmtCount(cur.eb ?? 0)} emphasis />
           {message}
         </>
       }
@@ -223,7 +240,7 @@ export default function TransformComposition() {
           )}
         </div>
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '-0.35rem' }}>
-          <RichText text="$f(\vb{w}, \vb{x}) = \tanh(\vb{x}\T\vb{w})$ con $\vb{w}, \vb{x} \in \R^d$, $d = 3$. Las derivadas son respecto a $\vb{w}$ (`argnums=0`) y `vmap` recorre $\vb{x}$ (`in_axes=(None, 0)`). Lotes: $B = 4$, $C = 2$, $D = 5$." />
+          <RichText text={english ? "$f(\\vb{w}, \\vb{x}) = \\tanh(\\vb{x}\\T\\vb{w})$ with $\\vb{w}, \\vb{x} \\in \\R^d$, $d = 3$. Derivatives are with respect to $\\vb{w}$ (`argnums=0`) and `vmap` maps over $\\vb{x}$ (`in_axes=(None, 0)`). Batches: $B = 4$, $C = 2$, $D = 5$." : "$f(\\vb{w}, \\vb{x}) = \\tanh(\\vb{x}\\T\\vb{w})$ con $\\vb{w}, \\vb{x} \\in \\R^d$, $d = 3$. Las derivadas son respecto a $\\vb{w}$ (`argnums=0`) y `vmap` recorre $\\vb{x}$ (`in_axes=(None, 0)`). Lotes: $B = 4$, $C = 2$, $D = 5$."} />
         </div>
 
         {/* tubería de firmas */}
@@ -250,11 +267,11 @@ export default function TransformComposition() {
                   minWidth: 0,
                 }}
               >
-                <span style={{ ...mono, fontWeight: 600, color: 'var(--ink)' }}>{t ? `capa ${i + 1}: ${t}` : 'f'}</span>
+                <span style={{ ...mono, fontWeight: 600, color: 'var(--ink)' }}>{t ? (english ? `layer ${i + 1}: ${t}` : `capa ${i + 1}: ${t}`) : 'f'}</span>
                 <span style={{ minWidth: 0 }}>
-                  <span style={{ ...mono, color: 'var(--ink)', display: 'block', overflowX: 'auto', whiteSpace: 'nowrap' }}>{dead ? 'no se llega a trazar' : e.err ? sig(undefined, k) : sig(e.s, k)}</span>
+                  <span style={{ ...mono, color: 'var(--ink)', display: 'block', overflowX: 'auto', whiteSpace: 'nowrap' }}>{dead ? (english ? 'not reached during tracing' : 'no se llega a trazar') : e.err ? sig(undefined, k) : sig(e.s, k)}</span>
                   <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: bad ? 'var(--ink)' : 'var(--ink-2)', lineHeight: 1.4 }}>
-                    {t ? bad ? <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>{e.err}</span> : <RichText text={RULE[t]} /> : <RichText text="la función de un solo ejemplo, escrita una vez" />}
+                    {t ? bad ? <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>{e.err}</span> : <RichText text={english ? RULE_EN[t] : RULE[t]} /> : <RichText text={english ? 'the single-example function, written once' : 'la función de un solo ejemplo, escrita una vez'} />}
                   </span>
                 </span>
               </div>
@@ -265,7 +282,7 @@ export default function TransformComposition() {
         {/* jaxpr */}
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', marginBottom: 3 }}>
-            {cur.err ? 'jaxpr: no existe, la traza se detiene en el error' : `jaxpr que traza JAX para ${codeOf(st)}`}
+            {cur.err ? (english ? 'jaxpr: none; tracing stops at the error' : 'jaxpr: no existe, la traza se detiene en el error') : (english ? `jaxpr traced by JAX for ${codeOf(st)}` : `jaxpr que traza JAX para ${codeOf(st)}`)}
           </div>
           {!cur.err && (
             <div style={{ ...mono, fontSize: narrow ? '0.64rem' : '0.7rem', background: 'var(--surface-2)', borderRadius: 6, padding: '0.45rem 0.55rem', maxHeight: 270, overflow: 'auto', color: 'var(--ink)' }}>
@@ -278,7 +295,7 @@ export default function TransformComposition() {
         {!cur.err && (
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', marginBottom: 4 }}>
-              {equivalents.length ? `Misma función (mismos valores en (w, ${xName(nv)})): ${equivalents.length} composiciones más` : 'Ninguna otra composición de tres capas o menos da esta función'}
+              {equivalents.length ? (english ? `Same function (same values at (w, ${xName(nv)})): ${equivalents.length} more compositions` : `Misma función (mismos valores en (w, ${xName(nv)})): ${equivalents.length} composiciones más`) : (english ? 'No other composition of three layers or fewer gives this function' : 'Ninguna otra composición de tres capas o menos da esta función')}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
               {equivalents.slice(0, 8).map(({ k, v }) => {
@@ -299,14 +316,14 @@ export default function TransformComposition() {
                       cursor: 'pointer',
                       textAlign: 'left',
                     }}
-                    title="Pulsa para cargar esta composición"
+                    title={english ? 'Select to load this composition' : 'Pulsa para cargar esta composición'}
                   >
                     {codeOf(s)}
-                    <span style={{ display: 'block', fontFamily: 'var(--font-sans)', fontSize: '0.64rem', color: 'var(--ink-2)' }}>{r > 1.05 ? `×${num1(r)} intermedios con B = 256` : 'la más barata'}</span>
+                    <span style={{ display: 'block', fontFamily: 'var(--font-sans)', fontSize: '0.64rem', color: 'var(--ink-2)' }}>{r > 1.05 ? (english ? `×${num1(r)} intermediates at B = 256` : `×${num1(r)} intermedios con B = 256`) : (english ? 'least expensive' : 'la más barata')}</span>
                   </button>
                 );
               })}
-              {equivalents.length > 8 && <span style={{ fontSize: '0.72rem', color: 'var(--ink-3)', alignSelf: 'center' }}>{`y ${equivalents.length - 8} más con jit en medio`}</span>}
+              {equivalents.length > 8 && <span style={{ fontSize: '0.72rem', color: 'var(--ink-3)', alignSelf: 'center' }}>{english ? `and ${equivalents.length - 8} more with jit in the middle` : `y ${equivalents.length - 8} más con jit en medio`}</span>}
             </div>
           </div>
         )}

@@ -133,7 +133,14 @@ function outline(inside: (k: number) => boolean, sx: (i: number) => number, sy: 
 const C_USER = 'var(--viz-2)';
 const C_NP = 'var(--viz-1)';
 
-export default function NeymanPearsonRegion() {
+export default function NeymanPearsonRegion({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const english: Record<PairKey, { label: string; naive: string; h1: string }> = {
+    shift: { label: 'Mean shift', naive: 'look only at X₁', h1: PAIRS.shift.h1 },
+    scale: { label: 'More dispersion', naive: 'an observation far away', h1: PAIRS.scale.h1 },
+    laplace: { label: 'Normal versus Laplace', naive: 'tails: far from center', h1: '$H_1$: $X_i$ iid Laplace with variance 1' },
+    corr: { label: 'Independence versus correlation', naive: 'large product', h1: '$H_1$: bivariate normal with $\\rho = 0.75$' },
+  };
   const narrow = useNarrow();
   const [pair, setPair] = useState<PairKey>('shift');
   const [alpha, setAlpha] = useState(0.1);
@@ -261,45 +268,45 @@ export default function NeymanPearsonRegion() {
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Pinta casillas con el ratón o el dedo para construir tu región de rechazo. El contorno azul es la región de Neyman-Pearson con tu mismo tamaño."
+      hint={en ? "Paint cells with the mouse or your finger to construct your rejection region. The blue outline is the Neyman-Pearson region with the same size." : "Pinta casillas con el ratón o el dedo para construir tu región de rechazo. El contorno azul es la región de Neyman-Pearson con tu mismo tamaño."}
       controls={
         <>
           <Select
-            label="Hipótesis simples (H₀: X₁, X₂ iid N(0, 1))"
+            label={en ? "Simple hypotheses (H₀: X₁, X₂ iid N(0, 1))" : "Hipótesis simples (H₀: X₁, X₂ iid N(0, 1))"}
             value={pair}
-            options={(Object.keys(PAIRS) as PairKey[]).map((k) => ({ value: k, label: PAIRS[k].label }))}
+            options={(Object.keys(PAIRS) as PairKey[]).map((k) => ({ value: k, label: en ? english[k].label : PAIRS[k].label }))}
             onChange={(k) => {
               setPair(k);
               setAnim(null);
               setRegion(naiveRegion(buildSpace(k), alpha));
             }}
           />
-          <Slider label="Tamaño objetivo $\alpha$ de los botones" value={alpha} min={0.02} max={0.3} step={0.01} onChange={setAlpha} format={(v) => f2(v, 2)} />
+          <Slider label={en ? "Target size $\\alpha$ for buttons" : "Tamaño objetivo $\\alpha$ de los botones"} value={alpha} min={0.02} max={0.3} step={0.01} onChange={setAlpha} format={(v) => f2(v, 2)} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button onClick={() => { setAnim(null); setRegion(naiveRegion(S, alpha)); }}>
-              {`Región ingenua: ${P.naive.label.toLowerCase()}`}
+              {en ? `Naive region: ${english[pair].naive}` : `Región ingenua: ${P.naive.label.toLowerCase()}`}
             </Button>
             <Button variant="primary" onClick={() => setAnim(0)} disabled={anim !== null}>
-              Llenar por razón de verosimilitudes
+              {en ? 'Fill by likelihood ratio' : 'Llenar por razón de verosimilitudes'}
             </Button>
-            <Button onClick={() => { setAnim(null); setRegion(new Uint8Array(G * G)); }}>Vaciar</Button>
+            <Button onClick={() => { setAnim(null); setRegion(new Uint8Array(G * G)); }}>{en ? 'Clear' : 'Vaciar'}</Button>
           </div>
-          <Toggle label="Sombrear por $p_1/p_0$ (más oscuro, mayor)" checked={shade} onChange={setShade} />
+          <Toggle label={en ? "Shade by $p_1/p_0$ (darker means higher)" : "Sombrear por $p_1/p_0$ (más oscuro, mayor)"} checked={shade} onChange={setShade} />
         </>
       }
       readouts={
         <>
-          <Readout label="Tamaño de tu región, $P_0(R)$" value={pctf(animCount !== null ? animSize : userSize, 2)} color={C_USER} emphasis />
-          <Readout label="Potencia de tu región, $P_1(R)$" value={pctf(animCount !== null ? animPower : userPower, 1)} color={C_USER} emphasis />
-          <Readout label="Neyman-Pearson con el mismo tamaño" value={pctf(np.power, 1)} color={C_NP} emphasis />
-          <Readout label="Casilla frontera aleatorizada, $\gamma$" value={np.next >= 0 && np.gamma > 1e-6 ? f2(np.gamma, 2) : 'ninguna'} />
+          <Readout label={en ? "Size of your region, $P_0(R)$" : "Tamaño de tu región, $P_0(R)$"} value={pctf(animCount !== null ? animSize : userSize, 2)} color={C_USER} emphasis />
+          <Readout label={en ? "Power of your region, $P_1(R)$" : "Potencia de tu región, $P_1(R)$"} value={pctf(animCount !== null ? animPower : userPower, 1)} color={C_USER} emphasis />
+          <Readout label={en ? "Neyman-Pearson at the same size" : "Neyman-Pearson con el mismo tamaño"} value={pctf(np.power, 1)} color={C_NP} emphasis />
+          <Readout label={en ? "Randomized boundary cell, $\\gamma$" : "Casilla frontera aleatorizada, $\\gamma$"} value={np.next >= 0 && np.gamma > 1e-6 ? f2(np.gamma, 2) : (en ? 'none' : 'ninguna')} />
           {animCount === null && userSize > 0 && (
             <Callout tone={gap > 0.0005 ? 'warn' : 'good'}>
               <RichText
                 text={
                   gap > 0.0005
-                    ? `Con el mismo tamaño, Neyman-Pearson detecta $H_1$ un ${pctf(gap, 1)} más de las veces. Ninguna región lo supera.`
-                    : 'Tu región coincide con la de Neyman-Pearson: ha cogido las casillas de mayor $p_1/p_0$.'
+                    ? (en ? `At the same size, Neyman-Pearson detects $H_1$ ${pctf(gap, 1)} more often. No region exceeds it.` : `Con el mismo tamaño, Neyman-Pearson detecta $H_1$ un ${pctf(gap, 1)} más de las veces. Ninguna región lo supera.`)
+                    : (en ? 'Your region matches Neyman-Pearson: it selected the cells with the highest $p_1/p_0$.' : 'Tu región coincide con la de Neyman-Pearson: ha cogido las casillas de mayor $p_1/p_0$.')
                 }
               />
             </Callout>
@@ -310,7 +317,7 @@ export default function NeymanPearsonRegion() {
       <div style={twoCols(narrow, 1.05)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Espacio muestral $(x_1, x_2)$ en ${G}×${G} casillas. ${P.h1}`} />
+            <RichText text={en ? `Sample space $(x_1, x_2)$ in ${G}×${G} cells. ${english[pair].h1}` : `Espacio muestral $(x_1, x_2)$ en ${G}×${G} casillas. ${P.h1}`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
             <svg
@@ -318,7 +325,7 @@ export default function NeymanPearsonRegion() {
               width={side}
               height={side}
               role="img"
-              aria-label="Rejilla del espacio muestral; pulsa una casilla para añadirla o quitarla de la región de rechazo"
+              aria-label={en ? "Sample space grid; press a cell to add or remove it from the rejection region" : "Rejilla del espacio muestral; pulsa una casilla para añadirla o quitarla de la región de rechazo"}
               style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'crosshair', userSelect: 'none' }}
               onPointerDown={(e) => {
                 const k = cellAt(e);
@@ -396,16 +403,16 @@ export default function NeymanPearsonRegion() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'tu región de rechazo', color: C_USER, kind: 'area' },
-                { label: 'Neyman-Pearson, mismo tamaño', color: C_NP, kind: 'line' },
-                { label: 'casilla aleatorizada (fracción γ)', color: C_NP, kind: 'dash' },
+                { label: en ? 'your rejection region' : 'tu región de rechazo', color: C_USER, kind: 'area' },
+                { label: en ? 'Neyman-Pearson, same size' : 'Neyman-Pearson, mismo tamaño', color: C_NP, kind: 'line' },
+                { label: en ? 'randomized cell (fraction γ)' : 'casilla aleatorizada (fracción γ)', color: C_NP, kind: 'dash' },
               ]}
             />
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Potencia frente a tamaño: ninguna región queda por encima de la frontera" />
+            <RichText text={en ? "Power versus size: no region lies above the frontier" : "Potencia frente a tamaño: ninguna región queda por encima de la frontera"} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
             <Frame
@@ -416,9 +423,9 @@ export default function NeymanPearsonRegion() {
               sy={syB}
               xTicks={linearTicks(0, aMax, 4)}
               yTicks={linearTicks(0, 1, 5)}
-              xLabel="tamaño α = P₀(rechazar)"
-              yLabel="potencia"
-              ariaLabel="Frontera de Neyman-Pearson de potencia frente a tamaño y el punto de la región del lector"
+              xLabel={en ? "size α = P₀(reject)" : "tamaño α = P₀(rechazar)"}
+              yLabel={en ? "power" : "potencia"}
+              ariaLabel={en ? "Neyman-Pearson frontier of power versus size and the point for the reader's region" : "Frontera de Neyman-Pearson de potencia frente a tamaño y el punto de la región del lector"}
             >
               <line x1={sxB(0)} y1={syB(0)} x2={sxB(aMax)} y2={syB(aMax)} stroke="var(--ink-3)" strokeDasharray="4 4" strokeWidth={1.2} />
               <path d={linePath(frontier.xs, frontier.ys, sxB, syB)} fill="none" stroke={C_NP} strokeWidth={2.4} />
@@ -431,15 +438,15 @@ export default function NeymanPearsonRegion() {
                 </g>
               )}
               <SvgText x={sxB(aMax) - 4} y={syB(0.22)} anchor="end" color="var(--ink-2)" size={10.5} weight={500}>
-                ignorar los datos: φ ≡ α
+                {en ? 'ignore the data: φ ≡ α' : 'ignorar los datos: φ ≡ α'}
               </SvgText>
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'frontera de Neyman-Pearson', color: C_NP, kind: 'line' },
-                { label: 'tu región', color: C_USER, kind: 'dot' },
+                { label: en ? 'Neyman-Pearson frontier' : 'frontera de Neyman-Pearson', color: C_NP, kind: 'line' },
+                { label: en ? 'your region' : 'tu región', color: C_USER, kind: 'dot' },
               ]}
             />
           </div>

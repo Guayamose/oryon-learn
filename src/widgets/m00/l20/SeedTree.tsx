@@ -50,7 +50,7 @@ function Strip({ stream, cell = 10 }: { stream: number[]; cell?: number }) {
   );
 }
 
-function Row({ c, group, near, compact }: { c: Component; group: number | null; near: boolean; compact: boolean }) {
+function Row({ c, group, near, compact, english }: { c: Component; group: number | null; near: boolean; compact: boolean; english: boolean }) {
   const isMain = c.index === 0;
   const perm = isMain
     ? c.stream
@@ -76,22 +76,22 @@ function Row({ c, group, near, compact }: { c: Component; group: number | null; 
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.8rem/1.2 var(--font-sans)', color: 'var(--ink)', display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <span>{c.label}</span>
+          <span>{english ? c.label.replace('principal', 'main').replace('trabajador', 'worker') : c.label}</span>
           {group !== null && (
             <span style={{ font: '700 0.68rem/1 var(--font-sans)', color: 'var(--ink)', background: `color-mix(in srgb, ${gcol} 30%, transparent)`, borderRadius: 999, padding: '0.12rem 0.4rem' }}>
-              {compact ? '=' : '= flujo'} {LETTERS[group % LETTERS.length]}
+              {compact ? '=' : english ? '= stream' : '= flujo'} {LETTERS[group % LETTERS.length]}
             </span>
           )}
           {near && group === null && (
-            <span style={{ font: '600 0.68rem/1 var(--font-sans)', color: 'var(--ink-2)', border: '1px solid var(--line-strong)', borderRadius: 999, padding: '0.1rem 0.35rem' }}>{compact ? 'u₁ ≈' : 'u₁ casi igual'}</span>
+            <span style={{ font: '600 0.68rem/1 var(--font-sans)', color: 'var(--ink-2)', border: '1px solid var(--line-strong)', borderRadius: 999, padding: '0.1rem 0.35rem' }}>{compact ? 'u₁ ≈' : english ? 'u₁ nearly equal' : 'u₁ casi igual'}</span>
           )}
         </div>
-        <div style={{ font: '400 0.7rem/1.3 var(--font-mono)', color: 'var(--ink-3)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.seedText}</div>
+        <div style={{ font: '400 0.7rem/1.3 var(--font-mono)', color: 'var(--ink-3)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{english ? c.seedText.replace('semilla', 'seed') : c.seedText}</div>
       </div>
       <Strip stream={c.stream} cell={compact ? 6 : 10} />
       <div style={{ display: 'flex', gap: compact ? 2 : 3, minWidth: compact ? 64 : 84, justifyContent: 'flex-end' }}>
         {isMain ? (
-          <span title="orden de las 6 primeras muestras" style={{ font: `500 ${compact ? 0.64 : 0.72}rem/1 var(--font-mono)`, color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>
+          <span title={english ? 'order of the first 6 samples' : 'orden de las 6 primeras muestras'} style={{ font: `500 ${compact ? 0.64 : 0.72}rem/1 var(--font-mono)`, color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>
             {perm.join(' ')}
           </span>
         ) : (
@@ -109,7 +109,7 @@ const PAIRS = [
 ] as const;
 type PairKey = (typeof PAIRS)[number]['value'];
 
-function DiffPlot({ cur, other }: { cur: number[]; other: number[] }) {
+function DiffPlot({ cur, other, english }: { cur: number[]; other: number[]; english: boolean }) {
   const [ref, w] = useWidth<HTMLDivElement>(560);
   const h = 150;
   const m = { l: 34, r: 10, t: 8, b: 26 };
@@ -117,7 +117,7 @@ function DiffPlot({ cur, other }: { cur: number[]; other: number[] }) {
   const sy = (v: number) => r2(m.t + (1 - v) * (h - m.t - m.b));
   return (
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width={w} height={h} role="img" aria-label="Diferencia módulo 1 entre los dos flujos elegidos" style={{ display: 'block' }}>
+      <svg width={w} height={h} role="img" aria-label={english ? 'Difference modulo 1 between the two selected streams' : 'Diferencia módulo 1 entre los dos flujos elegidos'} style={{ display: 'block' }}>
         {[0, 0.5, 1].map((v) => (
           <g key={v}>
             <line x1={m.l} x2={w - m.r} y1={sy(v)} y2={sy(v)} stroke="var(--viz-grid)" />
@@ -142,7 +142,9 @@ function DiffPlot({ cur, other }: { cur: number[]; other: number[] }) {
   );
 }
 
-export default function SeedTree() {
+export default function SeedTree({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
+  const pairNames = ['workers 0 and 1 (replica 0)', 'main and worker 0 (replica 0)', 'worker 3 (replica 0) and worker 0 (replica 1)'];
   const [gen, setGen] = useState<GenKind>('minstd');
   const [strategy, setStrategy] = useState<Strategy>('plus');
   const [root, setRoot] = useState(0);
@@ -186,6 +188,12 @@ export default function SeedTree() {
   const allZero = dCur.every((v) => v < 1e-12 || v > 1 - 1e-12);
 
   const status = (() => {
+    if (english) {
+      if (analysis.samePairs > 0 && strategy === 'same') return { tone: 'warn' as const, text: 'With the same seed everywhere, all four workers in each replica apply **the same augmentations** and repeat the main process stream.' };
+      if (analysis.samePairs > 0) return { tone: 'warn' as const, text: `Seed plus index: worker 0 repeats the main stream, and in replica 1, ${analysis.reused} of its 5 components repeat a stream from replica 0, shifted one position.` };
+      if (analysis.nearPairs > 0 && strategy !== 'spawn') return { tone: 'warn' as const, text: 'No repeated streams, but first outputs are nearly equal: the congruential generator maps consecutive seeds to consecutive numbers.' };
+      return { tone: 'good' as const, text: 'Ten distinct streams, with no visible relationship: each component has its own key in the tree.' };
+    }
     if (analysis.samePairs > 0 && strategy === 'same')
       return { tone: 'warn' as const, text: 'Con la misma semilla en todo, los cuatro trabajadores de cada réplica aplican **las mismas aumentaciones** y repiten el flujo del principal.' };
     if (analysis.samePairs > 0)
@@ -201,42 +209,42 @@ export default function SeedTree() {
     setPair('w0w1');
   };
 
-  const replicaTitle = (r: number) => (strategy === 'spawn' ? `réplica ${r}: SeedSequence(${root}).spawn(2)[${r}]` : `réplica ${r}: semilla ${root + r}`);
+  const replicaTitle = (r: number) => (strategy === 'spawn' ? `${english ? 'replica' : 'réplica'} ${r}: SeedSequence(${root}).spawn(2)[${r}]` : `${english ? 'replica' : 'réplica'} ${r}: ${english ? 'seed' : 'semilla'} ${root + r}`);
 
   return (
     <Widget
       layout="bottom"
       onReset={reset}
-      hint="Cambia la estrategia y el generador. Las filas con la misma etiqueta de color tienen exactamente el mismo flujo."
+      hint={english ? 'Change the strategy and generator. Rows with the same colored label have exactly the same stream.' : 'Cambia la estrategia y el generador. Las filas con la misma etiqueta de color tienen exactamente el mismo flujo.'}
       controls={
         <>
           <Segmented
-            label="Estrategia de siembra"
+            label={english ? 'Seeding strategy' : 'Estrategia de siembra'}
             value={strategy}
             options={[
-              { value: 'same', label: 'Misma semilla' },
-              { value: 'plus', label: 'Semilla + índice' },
+              { value: 'same', label: english ? 'Same seed' : 'Misma semilla' },
+              { value: 'plus', label: english ? 'Seed + index' : 'Semilla + índice' },
               { value: 'spawn', label: 'SeedSequence.spawn' },
             ]}
             onChange={setStrategy}
           />
           <Segmented
-            label="Generador"
+            label={english ? 'Generator' : 'Generador'}
             value={gen}
             options={[
-              { value: 'minstd', label: 'MINSTD (congruencial)' },
+              { value: 'minstd', label: english ? 'MINSTD (congruential)' : 'MINSTD (congruencial)' },
               { value: 'pcg64', label: 'PCG64 (NumPy)' },
             ]}
             onChange={setGen}
           />
-          <Slider label="Semilla raíz" value={root} min={0} max={99} step={1} onChange={(v) => setRoot(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={english ? 'Root seed' : 'Semilla raíz'} value={root} min={0} max={99} step={1} onChange={(v) => setRoot(Math.round(v))} format={(v) => String(Math.round(v))} />
         </>
       }
       readouts={
         <>
-          <Readout label="Flujos distintos" value={`${analysis.distinct} de ${comps.length}`} emphasis={analysis.distinct < comps.length} />
-          <Readout label="Pares con el mismo flujo" value={String(analysis.samePairs)} />
-          <Readout label="Pares con $u_1$ casi igual ($|\Delta| < 10^{-4}$)" value={String(analysis.nearPairs)} />
+          <Readout label={english ? 'Distinct streams' : 'Flujos distintos'} value={`${analysis.distinct} ${english ? 'of' : 'de'} ${comps.length}`} emphasis={analysis.distinct < comps.length} />
+          <Readout label={english ? 'Pairs with the same stream' : 'Pares con el mismo flujo'} value={String(analysis.samePairs)} />
+          <Readout label={english ? String.raw`Pairs with nearly equal $u_1$ ($|\Delta| < 10^{-4}$)` : String.raw`Pares con $u_1$ casi igual ($|\Delta| < 10^{-4}$)`} value={String(analysis.nearPairs)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -252,7 +260,7 @@ export default function SeedTree() {
                 .map((c, i) => ({ c, i }))
                 .filter(({ c }) => c.replica === r)
                 .map(({ c, i }) => (
-                  <Row key={i} c={{ ...c, stream: c.stream.slice(0, N_STREAM) }} group={analysis.groups[i]} near={analysis.near[i]} compact={compactRows} />
+                  <Row key={i} c={{ ...c, stream: c.stream.slice(0, N_STREAM) }} group={analysis.groups[i]} near={analysis.near[i]} compact={compactRows} english={english} />
                 ))}
             </div>
           </div>
@@ -260,37 +268,37 @@ export default function SeedTree() {
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem 1rem', alignItems: 'center', margin: '0.45rem 0 0.1rem', font: '400 0.75rem/1.3 var(--font-sans)', color: 'var(--ink-3)' }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          huella: 12 primeros números, de 0 <Strip stream={[0, 0.25, 0.5, 0.75, 1]} /> a 1
+          {english ? 'fingerprint: first 12 numbers, from 0' : 'huella: 12 primeros números, de 0'} <Strip stream={[0, 0.25, 0.5, 0.75, 1]} /> {english ? 'to 1' : 'a 1'}
         </span>
-        <span>principal: orden de las 6 primeras muestras · trabajadores: tres aumentaciones (giro y volteo)</span>
+        <span>{english ? 'main: order of first 6 samples · workers: three augmentations (rotation and flip)' : 'principal: orden de las 6 primeras muestras · trabajadores: tres aumentaciones (giro y volteo)'}</span>
       </div>
       <div style={{ marginTop: '0.6rem', borderTop: '1px solid var(--line)', paddingTop: '0.5rem' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', alignItems: 'flex-end', justifyContent: 'space-between' }}>
           <div style={{ font: '600 0.8rem/1.3 var(--font-sans)', color: 'var(--ink-2)', minWidth: 0 }}>
-            <RichText text="Diferencia entre dos flujos, $(u'_n - u_n) \bmod 1$" />
+            <RichText text={english ? String.raw`Difference between two streams, $(u'_n - u_n) \bmod 1$` : String.raw`Diferencia entre dos flujos, $(u'_n - u_n) \bmod 1$`} />
           </div>
           <div style={{ minWidth: 0, maxWidth: '100%' }}>
-            <Select label="Pareja" value={pair} options={PAIRS.map((q) => ({ value: q.value, label: q.label }))} onChange={setPair} />
+            <Select label={english ? 'Pair' : 'Pareja'} value={pair} options={PAIRS.map((q, i) => ({ value: q.value, label: english ? pairNames[i] : q.label }))} onChange={setPair} />
           </div>
         </div>
-        <DiffPlot cur={dCur} other={dOther} />
+        <DiffPlot cur={dCur} other={dOther} english={english} />
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.2rem', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem 1rem', font: '400 0.78rem/1.3 var(--font-sans)', color: 'var(--ink-2)' }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <svg width={12} height={12} aria-hidden="true">
                 <circle cx={6} cy={6} r={3} fill="var(--viz-1)" />
               </svg>
-              {`semilla raíz ${root}`}
+              {`${english ? 'root seed' : 'semilla raíz'} ${root}`}
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <svg width={14} height={14} aria-hidden="true">
                 <circle cx={7} cy={7} r={5.2} fill="none" stroke="var(--viz-2)" strokeWidth={1.6} />
               </svg>
-              {`semilla raíz ${root + OTHER_ROOT}`}
+              {`${english ? 'root seed' : 'semilla raíz'} ${root + OTHER_ROOT}`}
             </span>
           </div>
           <span style={{ font: '500 0.78rem/1.3 var(--font-sans)', color: 'var(--ink-2)' }}>
-            {allZero ? 'Diferencia nula: es el mismo flujo.' : invariant ? 'La diferencia no depende de la raíz: los dos flujos van «atados».' : `La diferencia cambia con la raíz (primer término: ${num(dCur[0], 3)} frente a ${num(dOther[0], 3)}).`}
+            {english ? (allZero ? 'Zero difference: this is the same stream.' : invariant ? 'The difference does not depend on the root: the streams are tied.' : `The difference changes with the root (first term: ${num(dCur[0], 3)} versus ${num(dOther[0], 3)}).`) : (allZero ? 'Diferencia nula: es el mismo flujo.' : invariant ? 'La diferencia no depende de la raíz: los dos flujos van «atados».' : `La diferencia cambia con la raíz (primer término: ${num(dCur[0], 3)} frente a ${num(dOther[0], 3)}).`)}
           </span>
         </div>
       </div>

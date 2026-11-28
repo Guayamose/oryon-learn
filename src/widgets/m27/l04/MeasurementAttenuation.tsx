@@ -43,33 +43,34 @@ function Scatter({ points, slope }: { points: Point[]; slope: number }) {
 }
 
 /** Atenuación clásica con y sin residualizar por un control. */
-export default function MeasurementAttenuation() {
+export default function MeasurementAttenuation({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [noise,setNoise]=useState(.7);
   const [correlation,setCorrelation]=useState(.6);
   const [control,setControl]=useState(false);
   const data=useMemo(()=>attenuationSample(noise,correlation,control),[noise,correlation,control]);
   const xLimit=Math.max(5,Math.ceil(1.05*Math.max(...data.points.map(([x])=>Math.abs(x)))));
   const yLimit=Math.max(7,Math.ceil(1.05*Math.max(...data.points.map(([,y])=>Math.abs(y)))));
-  return <Widget layout="bottom" hint="Aumenta el ruido y compara la pendiente sin control y con el control."
+  return <Widget layout="bottom" hint={english ? "Increase noise and compare the slope without and with the control." : "Aumenta el ruido y compara la pendiente sin control y con el control."}
     onReset={()=>{setNoise(.7);setCorrelation(.6);setControl(false);}}
     controls={<>
-      <Slider label="Desviación del error de medida" min={0} max={1.5} step={.1} value={noise} onChange={setNoise} />
-      <Slider label="Correlación entre X verdadero y control" min={0} max={.9} step={.05} value={correlation} onChange={setCorrelation} />
-      <Toggle label="Controlar por Z" checked={control} onChange={setControl} />
+      <Slider label={english ? "Measurement-error standard deviation" : "Desviación del error de medida"} min={0} max={1.5} step={.1} value={noise} onChange={setNoise} />
+      <Slider label={english ? "Correlation between true X and control" : "Correlación entre X verdadero y control"} min={0} max={.9} step={.05} value={correlation} onChange={setCorrelation} />
+      <Toggle label={english ? "Control for Z" : "Controlar por Z"} checked={control} onChange={setControl} />
     </>}
     readouts={<>
-      <Readout label="Pendiente muestral" value={num(data.slope,3)} emphasis />
-      <Readout label="Límite poblacional" value={num(data.theory,3)} />
-      <Readout label="Razón de fiabilidad" value={num(data.reliability,3)} />
-      <Readout label="Pendiente estructural" value={String(BETA)} />
+      <Readout label={english ? "Sample slope" : "Pendiente muestral"} value={num(data.slope,3)} emphasis />
+      <Readout label={english ? "Population limit" : "Límite poblacional"} value={num(data.theory,3)} />
+      <Readout label={english ? "Reliability ratio" : "Razón de fiabilidad"} value={num(data.reliability,3)} />
+      <Readout label={english ? "Structural slope" : "Pendiente estructural"} value={String(BETA)} />
     </>}>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Cada punto procede de una muestra reproducible de {N} observaciones. La nube y la recta usan variables centradas; al controlar se muestran los residuos de X observado y de Y tras proyectar cada uno sobre constante y Z.</p>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Eje horizontal: {control?'X observado residual':'X observado centrado'}. Eje vertical: {control?'Y residual':'Y centrado'}.</p>
-    <Plot x={[-xLimit,xLimit]} y={[-yLimit,yLimit]} equal={false} height={260} ariaLabel="Observaciones y pendiente afectadas por error de medida">
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? <> Each point comes from a reproducible sample of {N} observations. The cloud and line use centered variables; when controlling, the displayed values are residuals of observed X and Y after projecting each on a constant and Z.</> : <> Cada punto procede de una muestra reproducible de {N} observaciones. La nube y la recta usan variables centradas; al controlar se muestran los residuos de X observado y de Y tras proyectar cada uno sobre constante y Z.</>}</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? <> Horizontal axis: {control?'residual observed X':'centered observed X'}. Vertical axis: {control?'residual Y':'centered Y'}.</> : <> Eje horizontal: {control?'X observado residual':'X observado centrado'}. Eje vertical: {control?'Y residual':'Y centrado'}.</>}</p>
+    <Plot x={[-xLimit,xLimit]} y={[-yLimit,yLimit]} equal={false} height={260} ariaLabel={english ? "Observations and slope affected by measurement error" : "Observaciones y pendiente afectadas por error de medida"}>
       <Scatter points={data.points} slope={data.slope} />
     </Plot>
-    <Legend items={[{label:'Observaciones',color:'var(--viz-1)',kind:'dot'},{label:'Pendiente OLS',color:'var(--viz-2)'}]} />
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Modelo explícito: Z y V normales estándar independientes; X verdadero = ρZ+√(1−ρ²)V; X observado = X verdadero+ση; Y=2X verdadero+0,6ε. Los errores η y ε son normales independientes de Z y V. La muestra es finita y puede diferir del límite teórico.</p>
-    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Sin control la fiabilidad es 1/(1+σ²); con Z es (1−ρ²)/(1−ρ²+σ²). Al aumentar ρ queda menos variación verdadera residual, mientras la varianza del error de medida permanece fija. La conclusión depende de esas hipótesis clásicas; errores no clásicos pueden comportarse de otro modo.</p>
+    <Legend items={[{label:english ? 'Observations' : 'Observaciones',color:'var(--viz-1)',kind:'dot'},{label:english ? 'OLS slope' : 'Pendiente OLS',color:'var(--viz-2)'}]} />
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? "Explicit model: Z and V are independent standard normals; true X = ρZ+√(1−ρ²)V; observed X = true X+ση; Y=2 true X+0.6ε. Errors η and ε are normal and independent of Z and V. The sample is finite and may differ from the theoretical limit." : <> Modelo explícito: Z y V normales estándar independientes; X verdadero = ρZ+√(1−ρ²)V; X observado = X verdadero+ση; Y=2X verdadero+0,6ε. Los errores η y ε son normales independientes de Z y V. La muestra es finita y puede diferir del límite teórico.</>}</p>
+    <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>{english ? "Without a control reliability is 1/(1+σ²); with Z it is (1−ρ²)/(1−ρ²+σ²). Increasing ρ leaves less true residual variation while measurement-error variance stays fixed. The conclusion depends on those classical assumptions; nonclassical errors may behave differently." : <> Sin control la fiabilidad es 1/(1+σ²); con Z es (1−ρ²)/(1−ρ²+σ²). Al aumentar ρ queda menos variación verdadera residual, mientras la varianza del error de medida permanece fija. La conclusión depende de esas hipótesis clásicas; errores no clásicos pueden comportarse de otro modo.</>}</p>
   </Widget>;
 }

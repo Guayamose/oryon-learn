@@ -20,7 +20,8 @@ const N = DS.pts.length;
 const D = distMatrix(DS.pts);
 const S = sortRows(D, N);
 
-export default function ReachabilityPlot() {
+export default function ReachabilityPlot({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [minPts, setMinPts] = useState(5);
@@ -74,23 +75,23 @@ export default function ReachabilityPlot() {
         setT(N);
         setPath(true);
       }}
-      hint="Desliza «puntos visitados» para seguir el orden de OPTICS: un valle es una zona densa que se recorre de una vez, y cada salto es el paso a otra. Arrastra la línea ε′ para cortar el gráfico."
+      hint={en ? "Adjust “visited points” to follow the OPTICS order: a valley is a dense region traversed at once, and each jump moves to another. Drag the ε′ line to cut the plot." : "Desliza «puntos visitados» para seguir el orden de OPTICS: un valle es una zona densa que se recorre de una vez, y cada salto es el paso a otra. Arrastra la línea ε′ para cortar el gráfico."}
       controls={
         <>
           <Slider label="$\text{minPts}$" value={minPts} min={2} max={15} step={1} onChange={setMinPts} format={(v) => String(v)} color="var(--viz-1)" />
-          <Slider label="Corte $\varepsilon'$" value={eps} min={0.02} max={1.5} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Slider label="Puntos visitados" value={t} min={1} max={N} step={1} onChange={setT} format={(v) => `${v} de ${N}`} />
-          <Toggle label="Dibujar el recorrido" checked={path} onChange={setPath} />
+          <Slider label={en ? "Cut $\\varepsilon'$" : "Corte $\\varepsilon'$"} value={eps} min={0.02} max={1.5} step={0.01} onChange={setEps} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Visited points" : "Puntos visitados"} value={t} min={1} max={N} step={1} onChange={setT} format={(v) => `${v} ${en ? "of" : "de"} ${N}`} />
+          <Toggle label={en ? "Draw traversal" : "Dibujar el recorrido"} checked={path} onChange={setPath} />
         </>
       }
       readouts={
         <>
-          <Readout label="Clusters con el corte $\varepsilon'$" value={String(sized.sizes.length)} emphasis />
-          <Readout label="Ruido" value={`${nNoise} puntos`} />
-          <Readout label="Núcleos: misma partición que DBSCAN($\varepsilon'$, minPts)" value={same ? 'sí' : 'NO'} color={same ? 'var(--viz-3)' : 'var(--viz-8)'} />
-          <Readout label="Punto actual: alcanzabilidad · distancia núcleo" value={`${Number.isFinite(o.reach[Math.max(0, t - 1)]) ? num(o.reach[Math.max(0, t - 1)], 2) : '∞'} · ${num(o.core[cur], 2)}`} />
+          <Readout label={en ? "Clusters at cut $\\varepsilon'$" : "Clusters con el corte $\\varepsilon'$"} value={String(sized.sizes.length)} emphasis />
+          <Readout label={en ? "Noise" : "Ruido"} value={`${nNoise} ${en ? "points" : "puntos"}`} />
+          <Readout label={en ? "Core points: same partition as DBSCAN($\\varepsilon'$, minPts)" : "Núcleos: misma partición que DBSCAN($\\varepsilon'$, minPts)"} value={same ? (en ? "yes" : 'sí') : 'NO'} color={same ? 'var(--viz-3)' : 'var(--viz-8)'} />
+          <Readout label={en ? "Current point: reachability · core distance" : "Punto actual: alcanzabilidad · distancia núcleo"} value={`${Number.isFinite(o.reach[Math.max(0, t - 1)]) ? num(o.reach[Math.max(0, t - 1)], 2) : '∞'} · ${num(o.core[cur], 2)}`} />
           <Callout tone="info">
-            <RichText text="Un valle profundo y estrecho es un cluster denso; uno ancho y más alto, un cluster difuso. Cada ε′ es un DBSCAN distinto: con un corte bajo solo emergen los valles más profundos, al subirlo aparecen los difusos y, más arriba, todo se funde en uno." />
+            <RichText text={en ? "A deep narrow valley is a dense cluster; a wider higher one is diffuse. Each ε′ gives a different DBSCAN: at a low cut only the deepest valleys appear, then diffuse clusters emerge, and at a higher cut all merge." : "Un valle profundo y estrecho es un cluster denso; uno ancho y más alto, un cluster difuso. Cada ε′ es un DBSCAN distinto: con un corte bajo solo emergen los valles más profundos, al subirlo aparecen los difusos y, más arriba, todo se funde en uno."} />
           </Callout>
         </>
       }
@@ -98,9 +99,9 @@ export default function ReachabilityPlot() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 2fr) minmax(0, 3fr)', gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Los puntos y el orden en que OPTICS los visita" />
+            <RichText text={en ? "Points and the order OPTICS visits them" : "Los puntos y el orden en que OPTICS los visita"} />
           </div>
-          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label="Puntos coloreados por el cluster extraído y recorrido de OPTICS" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${Wp} ${Hp}`} width={Wp} height={Hp} role="img" aria-label={en ? "Points colored by extracted cluster and OPTICS traversal" : "Puntos coloreados por el cluster extraído y recorrido de OPTICS"} style={{ display: 'block', maxWidth: '100%' }}>
             {path && t > 1 && <path d={pathD} fill="none" stroke="var(--ink-3)" strokeWidth={1} opacity={0.45} />}
             <PointMarks pts={DS.pts} sx={sx} sy={sy} labels={sized.labels} faded={faded} colors={colorOfLabel} />
             <circle cx={sx(DS.pts[cur][0])} cy={sy(DS.pts[cur][1])} r={7} fill="none" stroke="var(--ink)" strokeWidth={1.8} />
@@ -108,14 +109,14 @@ export default function ReachabilityPlot() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Gráfico de alcanzabilidad: un valle por cluster" />
+            <RichText text={en ? "Reachability plot: one valley per cluster" : "Gráfico de alcanzabilidad: un valle por cluster"} />
           </div>
           <svg
             viewBox={`0 0 ${Wq} ${Hq}`}
             width={Wq}
             height={Hq}
             role="img"
-            aria-label="Gráfico de alcanzabilidad con un corte horizontal arrastrable"
+            aria-label={en ? "Reachability plot with draggable horizontal cut" : "Gráfico de alcanzabilidad con un corte horizontal arrastrable"}
             style={{ display: 'block', maxWidth: '100%', touchAction: 'none', cursor: 'ns-resize' }}
             onPointerDown={(e) => {
               drag.current = true;
@@ -162,10 +163,10 @@ export default function ReachabilityPlot() {
       </div>
       <Legend
         items={[
-          { label: 'cluster extraído con el corte ε′ (color)', color: 'var(--viz-1)', kind: 'area' },
-          { label: 'ruido', color: NEUTRAL, kind: 'area' },
-          { label: 'corte ε′ (arrastra)', color: 'var(--viz-5)', kind: 'line' },
-          { label: 'barra recortada: alcanzabilidad mayor que el eje o infinita', color: 'var(--ink)', kind: 'line' },
+          { label: (en ? "cluster extracted at cut ε′ (color)" : 'cluster extraído con el corte ε′ (color)'), color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? "noise" : 'ruido'), color: NEUTRAL, kind: 'area' },
+          { label: (en ? "cut ε′ (drag)" : 'corte ε′ (arrastra)'), color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? "clipped bar: reachability above axis or infinite" : 'barra recortada: alcanzabilidad mayor que el eje o infinita'), color: 'var(--ink)', kind: 'line' },
         ]}
       />
     </Widget>

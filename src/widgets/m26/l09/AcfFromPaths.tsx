@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, Readout, Segment, Segmented, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -61,7 +63,9 @@ function GraphLabels({ xTicks, yTicks, xMin, labelY }: { xTicks: number[]; yTick
   </g>;
 }
 
-function Correlogram({ values, band, title, color }: { values: number[]; band: number; title: string; color: string }) {
+function Correlogram({ values, band, title, color, locale = 'es' }: { values: number[]; band: number; title: string; color: string; locale?: Locale }) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   return <div style={{ minWidth: 0 }}>
     <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{title}</p>
     <Plot x={[-3, LAGS + 1]} y={[-1.45, 1.15]} height={190} equal={false} grid="major" axes={false} xStep={5} yStep={0.5} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={title}>
@@ -71,12 +75,14 @@ function Correlogram({ values, band, title, color }: { values: number[]; band: n
       <Segment from={[0, -band]} to={[LAGS, -band]} color="var(--ink-2)" width={1.2} dashed />
       {values.slice(1).map((value, i) => <Segment key={i} from={[i + 1, 0]} to={[i + 1, value]} color={color} width={3} />)}
     </Plot>
-    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Retardo</div>
+    <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Retardo")}{""}</div>
   </div>;
 }
 
 /** Una realización no permite concluir independencia ni estacionariedad por sí sola. */
-export default function AcfFromPaths() {
+export default function AcfFromPaths({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [model, setModel] = useState<Model>('ar');
   const [phi, setPhi] = useState(0.8);
   const [seed, setSeed] = useState(INITIAL_SEED);
@@ -88,39 +94,37 @@ export default function AcfFromPaths() {
   const low = Math.min(...path);
   const high = Math.max(...path);
   const pad = Math.max((high - low) * 0.12, 0.1);
-  return <Widget layout="bottom" hint="Cambia de proceso y de semilla: compara la dependencia de los niveles con la de sus cuadrados." onReset={() => { setModel('ar'); setPhi(0.8); setSeed(INITIAL_SEED); }} controls={<>
-    <Segmented label="Proceso" value={model} onChange={setModel} options={[
-      { value: 'iid', label: 'Ruido iid' }, { value: 'ar', label: 'AR(1)' }, { value: 'trend', label: 'Tendencia' },
-      { value: 'walk', label: 'Paseo' }, { value: 'garch', label: 'GARCH' },
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia de proceso y de semilla: compara la dependencia de los niveles con la de sus cuadrados.")} onReset={() => { setModel('ar'); setPhi(0.8); setSeed(INITIAL_SEED); }} controls={<>
+    <Segmented label={tr("Proceso")} value={model} onChange={setModel} options={[
+      { value: 'iid', label: tr("Ruido iid") }, { value: 'ar', label: 'AR(1)' }, { value: 'trend', label: tr("Tendencia") },
+      { value: 'walk', label: tr("Paseo") }, { value: 'garch', label: 'GARCH' },
     ]} />
-    {model === 'ar' && <Slider label="Persistencia φ" value={phi} min={-0.95} max={0.95} step={0.05} onChange={setPhi} />}
-    <Button onClick={() => setSeed((old) => old + 1)}>Nueva trayectoria</Button>
+    {model === 'ar' && <Slider label={tr("Persistencia φ")} value={phi} min={-0.95} max={0.95} step={0.05} onChange={setPhi} />}
+    <Button onClick={() => setSeed((old) => old + 1)}>{""}{tr("Nueva trayectoria")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Observaciones" value={String(N)} />
-    <Readout label="ACF de niveles, retardo 1" value={num(correlations[1], 3)} />
-    <Readout label="ACF de cuadrados, retardo 1" value={num(squared[1], 3)} />
-    <Readout label="Banda de referencia iid" value={`±${num(band, 3)}`} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Observaciones")} value={String(N)} />
+    <Readout label={tr("ACF de niveles, retardo 1")} value={num(correlations[1], 3)} />
+    <Readout label={tr("ACF de cuadrados, retardo 1")} value={num(squared[1], 3)} />
+    <Readout label={tr("Banda de referencia iid")} value={`±${num(band, 3)}`} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>{details[model]}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>{tr(details[model])}</p>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 285px), 1fr))', gap: '0.7rem' }}>
       <div style={{ minWidth: 0 }}>
-        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>Una trayectoria finita</p>
-        <Plot x={[-85, N + 15]} y={[low - 2.8 * pad, high + pad]} equal={false} height={190} axes={false} grid="major" xStep={100} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel="Trayectoria observada">
+        <p style={{ margin: '0.4rem 0', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>{""}{tr("Una trayectoria finita")}{""}</p>
+        <Plot x={[-85, N + 15]} y={[low - 2.8 * pad, high + pad]} equal={false} height={190} axes={false} grid="major" xStep={100} margin={{ left: 8, right: 12, top: 10, bottom: 8 }} ariaLabel={tr("Trayectoria observada")}>
           <GraphLabels xTicks={[1, 100, 200, 300, 400]} yTicks={[low, (low + high) / 2, high]} xMin={1} labelY={low - 1.8 * pad} />
           <Curve points={points} color="var(--viz-1)" width={1.5} />
         </Plot>
-        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Tiempo</div>
+        <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo")}{""}</div>
       </div>
-      <Correlogram values={correlations} band={band} title="ACF muestral de niveles" color="var(--viz-1)" />
-      <Correlogram values={squared} band={band} title="ACF muestral de cuadrados" color="var(--viz-3)" />
+      <Correlogram locale={locale} values={correlations} band={band} title={tr("ACF muestral de niveles")} color="var(--viz-1)" />
+      <Correlogram locale={locale} values={squared} band={band} title={tr("ACF muestral de cuadrados")} color="var(--viz-3)" />
     </div>
-    <Legend items={[{ label: 'Correlaciones muestrales', color: 'var(--viz-1)' }, { label: 'Cuadrados', color: 'var(--viz-3)' }, { label: 'Referencia iid puntual', color: 'var(--ink-2)', kind: 'dash' }]} />
+    <Legend items={[{ label: tr("Correlaciones muestrales"), color: 'var(--viz-1)' }, { label: tr("Cuadrados"), color: 'var(--viz-3)' }, { label: tr("Referencia iid puntual"), color: 'var(--ink-2)', kind: 'dash' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      Cada ACF usa la media de su propia serie y el mismo divisor n en todos los retardos. Las líneas ±1.96/√n son una referencia asintótica puntual para una serie iid con momentos adecuados, no una banda simultánea ni un criterio universal. En presencia de dependencia o heterocedasticidad, incluso si los niveles no están correlacionados, su varianza puede ser distinta y estas líneas no son un contraste válido sin ajustar. En tendencia y paseo, la ACF muestral describe la trayectoria, pero no una ACF estacionaria del proceso.
-    </p>
+      {"\n      "}{tr("Cada ACF usa la media de su propia serie y el mismo divisor n en todos los retardos. Las líneas ±1.96/√n son una referencia asintótica puntual para una serie iid con momentos adecuados, no una banda simultánea ni un criterio universal. En presencia de dependencia o heterocedasticidad, incluso si los niveles no están correlacionados, su varianza puede ser distinta y estas líneas no son un contraste válido sin ajustar. En tendencia y paseo, la ACF muestral describe la trayectoria, pero no una ACF estacionaria del proceso.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      La ausencia de barras visibles no prueba independencia. En GARCH los niveles tienen autocorrelación teórica nula, aunque sus cuadrados dependen del pasado; una muestra finita puede apartarse de ese patrón. Cambia la semilla para observar la variación muestral.
-    </p>
+      {"\n      "}{tr("La ausencia de barras visibles no prueba independencia. En GARCH los niveles tienen autocorrelación teórica nula, aunque sus cuadrados dependen del pasado; una muestra finita puede apartarse de ese patrón. Cambia la semilla para observar la variación muestral.")}{"\n    "}</p>
   </Widget>;
 }

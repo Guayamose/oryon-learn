@@ -35,7 +35,9 @@ function makeSeq(p: Preset, n: number, seed: number): number[] {
   return out;
 }
 
-export default function PatienceSorting() {
+export default function PatienceSorting({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const presetEn: Record<Preset, string> = { example: 'Lesson example', random: 'Random permutation', sorted: 'Already increasing', desc: 'Decreasing', dups: 'With repeated values' };
   const [preset, setPreset] = useState<Preset>('example');
   const [n, setN] = useState(14);
   const [seed, setSeed] = useState(1);
@@ -97,20 +99,20 @@ export default function PatienceSorting() {
   // ---------- texto ----------
   let explain: string;
   if (s === 0) {
-    explain = strict
+    explain = en ? (strict ? 'Deal the cards left to right. Each goes on the leftmost pile whose top card is **greater than or equal** (so the sequence is strictly increasing); if none exists, open a new pile on the right.' : 'Deal the cards left to right. Each goes on the leftmost pile whose top card is **strictly greater** (allowing repeats in a nondecreasing sequence); if none exists, open a new pile.') : strict
       ? 'Se reparten las cartas de izquierda a derecha. Cada una va sobre el montón de más a la izquierda cuya carta de arriba es **mayor o igual** (para que la secuencia sea estrictamente creciente); si no hay ninguno, abre un montón nuevo a la derecha.'
       : 'Se reparten las cartas de izquierda a derecha. Cada una va sobre el montón de más a la izquierda cuya carta de arriba es **estrictamente mayor** (para admitir repetidos, una secuencia no decreciente); si no hay ninguno, abre un montón nuevo.';
   } else if (s <= N) {
     const x = seq[frame.card];
     const tops = frame.piles.map((p) => seq[p[p.length - 1]]);
-    const probeTxt = frame.probes.length === 0 ? 'No había montones.' : `La búsqueda binaria compara con las cimas de los montones ${frame.probes.map((p) => p.pile + 1).join(', ')} (${frame.probes.map((p) => p.top).join(', ')}).`;
+    const probeTxt = frame.probes.length === 0 ? (en ? 'There were no piles.' : 'No había montones.') : en ? `Binary search compares pile tops ${frame.probes.map((p) => p.pile + 1).join(', ')} (${frame.probes.map((p) => p.top).join(', ')}).` : `La búsqueda binaria compara con las cimas de los montones ${frame.probes.map((p) => p.pile + 1).join(', ')} (${frame.probes.map((p) => p.top).join(', ')}).`;
     const ptr = P.back[frame.card];
     const opened = frame.piles[frame.pile].length === 1;
-    explain = `Carta **${x}**. ${probeTxt} ${opened ? `Ninguna cima la cubre: abre el montón ${frame.pile + 1}.` : `Va al montón ${frame.pile + 1}, sustituyendo a la cima anterior.`} ${ptr >= 0 ? `Su puntero apunta a la cima del montón ${frame.pile}, que era **${seq[ptr]}**.` : 'Al estar en el primer montón no tiene puntero.'} Cimas ahora: $(${tops.join(', ')})$.`;
+    explain = en ? `Card **${x}**. ${probeTxt} ${opened ? `No top covers it: open pile ${frame.pile + 1}.` : `Place it on pile ${frame.pile + 1}, replacing the previous top.`} ${ptr >= 0 ? `Its pointer refers to the top of pile ${frame.pile}, which was **${seq[ptr]}**.` : 'The first pile has no pointer.'} Current tops: $(${tops.join(', ')})$.` : `Carta **${x}**. ${probeTxt} ${opened ? `Ninguna cima la cubre: abre el montón ${frame.pile + 1}.` : `Va al montón ${frame.pile + 1}, sustituyendo a la cima anterior.`} ${ptr >= 0 ? `Su puntero apunta a la cima del montón ${frame.pile}, que era **${seq[ptr]}**.` : 'Al estar en el primer montón no tiene puntero.'} Cimas ahora: $(${tops.join(', ')})$.`;
   } else if (recon < P.chain.length) {
-    explain = `Reconstrucción: se parte de la cima del último montón y se siguen los punteros hacia atrás. Cartas de la subsecuencia hasta ahora: $${chainShown.map((i) => seq[i]).join(', ')}$.`;
+    explain = en ? `Reconstruction starts at the top of the last pile and follows the pointers backward. Subsequence cards so far: $${chainShown.map((i) => seq[i]).join(', ')}$.` : `Reconstrucción: se parte de la cima del último montón y se siguen los punteros hacia atrás. Cartas de la subsecuencia hasta ahora: $${chainShown.map((i) => seq[i]).join(', ')}$.`;
   } else {
-    explain = `Subsecuencia recuperada: $(${P.chain.map((i) => seq[i]).join(', ')})$, de longitud **${P.chain.length}** = número de montones (${P.frames[N].piles.length}) = longitud de la LIS por la recurrencia cuadrática (${lisLen}).`;
+    explain = en ? `Recovered subsequence: $(${P.chain.map((i) => seq[i]).join(', ')})$, of length **${P.chain.length}** = number of piles (${P.frames[N].piles.length}) = LIS length from the quadratic recurrence (${lisLen}).` : `Subsecuencia recuperada: $(${P.chain.map((i) => seq[i]).join(', ')})$, de longitud **${P.chain.length}** = número de montones (${P.frames[N].piles.length}) = longitud de la LIS por la recurrencia cuadrática (${lisLen}).`;
   }
 
   const probeColor = (goLeft: boolean) => (goLeft ? VIZ(6) : VIZ(8));
@@ -118,44 +120,44 @@ export default function PatienceSorting() {
   return (
     <Widget
       onReset={reset}
-      hint="Avanza carta a carta y mira qué cimas compara la búsqueda binaria. Al final, la reconstrucción sigue los punteros. Prueba «Ya creciente» (un montón por carta), «Decreciente» (un solo montón) y la variante no decreciente con repetidos."
+      hint={en ? 'Advance card by card and see which tops binary search compares. Reconstruction follows the pointers. Try “Already increasing” (one pile per card), “Decreasing” (one pile) and the nondecreasing variant with repeated values.' : 'Avanza carta a carta y mira qué cimas compara la búsqueda binaria. Al final, la reconstrucción sigue los punteros. Prueba «Ya creciente» (un montón por carta), «Decreciente» (un solo montón) y la variante no decreciente con repetidos.'}
       controls={
         <>
           <Select<Preset>
-            label="Secuencia"
+            label={en ? 'Sequence' : 'Secuencia'}
             value={preset}
             onChange={(v) => { setPreset(v); restart(); }}
-            options={(Object.keys(PRESET_LABEL) as Preset[]).map((k) => ({ value: k, label: PRESET_LABEL[k] }))}
+            options={(Object.keys(PRESET_LABEL) as Preset[]).map((k) => ({ value: k, label: en ? presetEn[k] : PRESET_LABEL[k] }))}
           />
-          {preset !== 'example' && <Slider label="Número de cartas $n$" value={n} min={6} max={20} step={1} onChange={(v) => { setN(v); restart(); }} format={(v) => String(v)} />}
-          {(preset === 'random' || preset === 'dups') && <Button onClick={() => { setSeed((x) => x + 1); restart(); }}>Barajar otra vez</Button>}
+          {preset !== 'example' && <Slider label={en ? 'Number of cards $n$' : 'Número de cartas $n$'} value={n} min={6} max={20} step={1} onChange={(v) => { setN(v); restart(); }} format={(v) => String(v)} />}
+          {(preset === 'random' || preset === 'dups') && <Button onClick={() => { setSeed((x) => x + 1); restart(); }}>{en ? 'Shuffle again' : 'Barajar otra vez'}</Button>}
           <Segmented<'strict' | 'weak'>
-            label="Qué se busca"
+            label={en ? 'Find' : 'Qué se busca'}
             value={strict ? 'strict' : 'weak'}
             onChange={(v) => { setStrict(v === 'strict'); restart(); }}
             options={[
-              { value: 'strict', label: 'Estrictamente creciente' },
-              { value: 'weak', label: 'No decreciente' },
+              { value: 'strict', label: en ? 'Strictly increasing' : 'Estrictamente creciente' },
+              { value: 'weak', label: en ? 'Nondecreasing' : 'No decreciente' },
             ]}
           />
-          <Toggle label="Mostrar punteros hacia atrás" checked={pointers} onChange={setPointers} />
+          <Toggle label={en ? 'Show back pointers' : 'Mostrar punteros hacia atrás'} checked={pointers} onChange={setPointers} />
         </>
       }
       readouts={
         <>
-          <Readout label="Montones" value={String(frame.piles.length)} color={VIZ(1)} emphasis />
-          <Readout label="Longitud de la LIS (recurrencia cuadrática)" value={String(lisLen)} color={VIZ(3)} />
-          <Readout label="Cartas repartidas" value={`${Math.max(0, frame.card + 1)} de ${N}`} />
-          <Readout label="Comparaciones (búsqueda binaria)" value={String(frame.binComps)} color={VIZ(2)} />
-          <Readout label="Comparaciones (búsqueda lineal)" value={String(frame.linComps)} />
+          <Readout label={en ? 'Piles' : 'Montones'} value={String(frame.piles.length)} color={VIZ(1)} emphasis />
+          <Readout label={en ? 'LIS length (quadratic recurrence)' : 'Longitud de la LIS (recurrencia cuadrática)'} value={String(lisLen)} color={VIZ(3)} />
+          <Readout label={en ? 'Cards dealt' : 'Cartas repartidas'} value={`${Math.max(0, frame.card + 1)} ${en ? 'of' : 'de'} ${N}`} />
+          <Readout label={en ? 'Comparisons (binary search)' : 'Comparaciones (búsqueda binaria)'} value={String(frame.binComps)} color={VIZ(2)} />
+          <Readout label={en ? 'Comparisons (linear search)' : 'Comparaciones (búsqueda lineal)'} value={String(frame.linComps)} />
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0 }}>
-        <svg width={w} height={H} role="img" aria-label="Montones del patience sorting y subsecuencia creciente más larga" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={w} height={H} role="img" aria-label={en ? 'Patience sorting piles and longest increasing subsequence' : 'Montones del patience sorting y subsecuencia creciente más larga'} style={{ display: 'block', maxWidth: '100%' }}>
           {/* la secuencia */}
           <text x={pad} y={11} style={{ font: '600 0.74rem var(--font-sans)', fill: 'var(--ink-2)' }}>
-            Secuencia de cartas
+            {en ? 'Card sequence' : 'Secuencia de cartas'}
           </text>
           {seq.map((v, i) => {
             const done = i <= dealt;
@@ -183,7 +185,7 @@ export default function PatienceSorting() {
           {s >= 1 && s <= N && (
             <g>
               <text x={pad} y={68} style={{ font: '600 0.72rem var(--font-sans)', fill: 'var(--ink-3)' }}>
-                Búsqueda binaria: verde cabe, rojo va a la derecha
+                {en ? 'Binary search: green fits, red moves right' : 'Búsqueda binaria: verde cabe, rojo va a la derecha'}
               </text>
               {frame.probes.map((p, t) => (
                 <g key={`p${t}`}>
@@ -211,7 +213,7 @@ export default function PatienceSorting() {
           {finalPiles.map((pile, p) => (
             <g key={`pile${p}`}>
               <text x={pileX(p)} y={px(pilesTop + (maxPile - 1) * off + ch + 20)} textAnchor="middle" style={{ font: '600 10.5px var(--font-sans)', fill: p < frame.piles.length ? 'var(--ink-2)' : 'var(--ink-muted)' }}>
-                {pileW >= 46 ? `montón ${p + 1}` : String(p + 1)}
+                {pileW >= 46 ? `${en ? 'pile' : 'montón'} ${p + 1}` : String(p + 1)}
               </text>
               {p < frame.piles.length && <rect x={px(pileX(p) - pileW / 2 + 1)} y={pilesTop - 5} width={px(pileW - 2)} height={px((pile.length - 1) * off + ch + 10)} rx={7} fill="none" stroke={p === frame.pile && s >= 1 && s <= N ? VIZ(2) : 'var(--viz-grid)'} strokeWidth={p === frame.pile && s >= 1 && s <= N ? 2 : 1} strokeDasharray={p === frame.pile && s >= 1 && s <= N ? undefined : '3 3'} />}
               {pile.map((idx) => {
@@ -242,14 +244,14 @@ export default function PatienceSorting() {
         </svg>
         <Legend
           items={[
-            { label: 'cima de un montón', color: VIZ(1), kind: 'area' },
-            { label: 'carta que se reparte', color: VIZ(2), kind: 'area' },
-            { label: 'puntero hacia atrás', color: 'var(--ink-3)', kind: 'line' },
-            { label: 'subsecuencia recuperada', color: VIZ(3), kind: 'area' },
+            { label: en ? 'pile top' : 'cima de un montón', color: VIZ(1), kind: 'area' },
+            { label: en ? 'card being dealt' : 'carta que se reparte', color: VIZ(2), kind: 'area' },
+            { label: en ? 'back pointer' : 'puntero hacia atrás', color: 'var(--ink-3)', kind: 'line' },
+            { label: en ? 'recovered subsequence' : 'subsecuencia recuperada', color: VIZ(3), kind: 'area' },
           ]}
         />
         <div style={{ marginTop: '0.5rem' }}>
-          <Player stepper={stepper} label={(k) => (k === 0 ? 'inicio' : k <= N ? `carta ${k} / ${N}` : `puntero ${k - N} / ${P.chain.length}`)} />
+          <Player stepper={stepper} label={(k) => (k === 0 ? (en ? 'start' : 'inicio') : k <= N ? `${en ? 'card' : 'carta'} ${k} / ${N}` : `${en ? 'pointer' : 'puntero'} ${k - N} / ${P.chain.length}`)} />
         </div>
         <div style={{ marginTop: '0.45rem', minHeight: '5.4em', font: '0.86rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }} aria-live="polite">
           <RichText text={explain} />

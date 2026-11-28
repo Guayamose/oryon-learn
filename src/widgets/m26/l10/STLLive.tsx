@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, Curve, Legend, Plot, Readout, Slider, Toggle, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -112,7 +114,9 @@ function Panel({ title, values, color, overlay }: { title: string; values: numbe
 }
 
 /** Explora cómo STL distribuye un atípico entre componentes al activar la robustez. */
-export default function STLLive() {
+export default function STLLive({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [trendSpan, setTrendSpan] = useState(25);
   const [seasonalSpan, setSeasonalSpan] = useState(7);
   const [robust, setRobust] = useState(false);
@@ -121,30 +125,28 @@ export default function STLLive() {
   const values = useMemo(() => simulate(seed, spike), [seed, spike]);
   const result = useMemo(() => decompose(values, seasonalSpan, trendSpan, robust), [values, seasonalSpan, trendSpan, robust]);
   const remainderRms = Math.sqrt(result.residual.reduce((sum, value) => sum + value * value, 0) / N);
-  return <Widget layout="bottom" hint="Activa la robustez con el atípico presente y compara la componente estacional y el resto." onReset={() => { setTrendSpan(25); setSeasonalSpan(7); setRobust(false); setSpike(true); setSeed(INITIAL_SEED); }} controls={<>
-    <Slider label="Ventana de tendencia, observaciones" value={trendSpan} min={13} max={61} step={2} onChange={setTrendSpan} />
-    <Slider label="Ventana estacional, ciclos" value={seasonalSpan} min={5} max={11} step={2} onChange={setSeasonalSpan} />
-    <Toggle label="Robustez bisquare" checked={robust} onChange={setRobust} />
-    <Toggle label="Insertar atípico" checked={spike} onChange={setSpike} />
-    <Button onClick={() => setSeed((value) => value + 1)}>Nueva serie</Button>
+  return <Widget locale={locale} layout="bottom" hint={tr("Activa la robustez con el atípico presente y compara la componente estacional y el resto.")} onReset={() => { setTrendSpan(25); setSeasonalSpan(7); setRobust(false); setSpike(true); setSeed(INITIAL_SEED); }} controls={<>
+    <Slider label={tr("Ventana de tendencia, observaciones")} value={trendSpan} min={13} max={61} step={2} onChange={setTrendSpan} />
+    <Slider label={tr("Ventana estacional, ciclos")} value={seasonalSpan} min={5} max={11} step={2} onChange={setSeasonalSpan} />
+    <Toggle label={tr("Robustez bisquare")} checked={robust} onChange={setRobust} />
+    <Toggle label={tr("Insertar atípico")} checked={spike} onChange={setSpike} />
+    <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nueva serie")}{""}</Button>
   </>} readouts={<>
-    <Readout label="Peso de robustez en observación 61" value={num(result.weights[SPIKE], 3)} />
-    <Readout label="Resto en observación 61" value={num(result.residual[SPIKE], 3)} />
-    <Readout label="Raíz del promedio del resto²" value={num(remainderRms, 3)} />
-    <Readout label="Semilla" value={String(seed)} />
+    <Readout label={tr("Peso de robustez en observación 61")} value={num(result.weights[SPIKE], 3)} />
+    <Readout label={tr("Resto en observación 61")} value={num(result.residual[SPIKE], 3)} />
+    <Readout label={tr("Raíz del promedio del resto²")} value={num(remainderRms, 3)} />
+    <Readout label={tr("Semilla")} value={String(seed)} />
   </>}>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.5rem 1rem' }}>
-      <Panel title="Serie observada y tendencia" values={values} overlay={result.trend} color="var(--viz-1)" />
-      <Panel title="Tendencia estimada" values={result.trend} color="var(--viz-3)" />
-      <Panel title="Estacionalidad estimada" values={result.season} color="var(--viz-4)" />
-      <Panel title="Resto: observado menos tendencia y estacionalidad" values={result.residual} color="var(--viz-5)" />
+      <Panel title={tr("Serie observada y tendencia")} values={values} overlay={result.trend} color="var(--viz-1)" />
+      <Panel title={tr("Tendencia estimada")} values={result.trend} color="var(--viz-3)" />
+      <Panel title={tr("Estacionalidad estimada")} values={result.season} color="var(--viz-4)" />
+      <Panel title={tr("Resto: observado menos tendencia y estacionalidad")} values={result.residual} color="var(--viz-5)" />
     </div>
-    <Legend items={[{ label: 'Observado', color: 'var(--viz-1)' }, { label: 'Tendencia', color: 'var(--viz-3)' }, { label: 'Estacional', color: 'var(--viz-4)' }, { label: 'Resto', color: 'var(--viz-5)' }]} />
+    <Legend items={[{ label: tr("Observado"), color: 'var(--viz-1)' }, { label: 'Tendencia', color: 'var(--viz-3)' }, { label: tr("Estacional"), color: 'var(--viz-4)' }, { label: tr("Resto"), color: 'var(--viz-5)' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
-      Serie simulada de consumo: 120 meses, periodo 12, tendencia 10 + 0.025t + 0.8 sen(2πt/84), estacionalidad (2 + 0.004t) sen(2πt/12) + 0.6 cos(4πt/12) y ruido normal independiente de desviación 0.3. Aquí t empieza en 0. El atípico añade 10 en t = 60, observación 61.
-    </p>
+      {"\n      "}{tr("Serie simulada de consumo: 120 meses, periodo 12, tendencia 10 + 0.025t + 0.8 sen(2πt/84), estacionalidad (2 + 0.004t) sen(2πt/12) + 0.6 cos(4πt/12) y ruido normal independiente de desviación 0.3. Aquí t empieza en 0. El atípico añade 10 en t = 60, observación 61.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>
-      Esta implementación propia de STL aditivo usa LOESS lineal tricúbico en cada subserie mensual y en la tendencia, dos iteraciones interiores, paso bajo de medias 12, 12 y 3 seguido de LOESS de ventana 13, y seis actualizaciones exteriores bisquare al activar robustez. Los extremos se extrapolan con la recta local. El peso mostrado es el usado en la última iteración; con robustez desactivada es 1. Las opciones y resultados pueden diferir de statsmodels. Es una descomposición retrospectiva: utiliza observaciones futuras, no un pronóstico en tiempo real.
-    </p>
+      {"\n      "}{tr("Esta implementación propia de STL aditivo usa LOESS lineal tricúbico en cada subserie mensual y en la tendencia, dos iteraciones interiores, paso bajo de medias 12, 12 y 3 seguido de LOESS de ventana 13, y seis actualizaciones exteriores bisquare al activar robustez. Los extremos se extrapolan con la recta local. El peso mostrado es el usado en la última iteración; con robustez desactivada es 1. Las opciones y resultados pueden diferir de statsmodels. Es una descomposición retrospectiva: utiliza observaciones futuras, no un pronóstico en tiempo real.")}{"\n    "}</p>
   </Widget>;
 }

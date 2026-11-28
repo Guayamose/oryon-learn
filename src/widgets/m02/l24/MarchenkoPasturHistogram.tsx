@@ -45,7 +45,9 @@ interface Ghost {
 }
 
 
-export default function MarchenkoPasturHistogram() {
+export default function MarchenkoPasturHistogram({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const distLabel = (d: EntryDist) => en ? ({ gauss: 'Gaussian', rademacher: 'Rademacher (±1)', t5: 'Student t, ν = 5', t3: 'Student t, ν = 3' })[d] : DIST_LABEL[d];
   const [n, setN] = useState(SCENARIOS.base.n);
   const [p, setP] = useState(SCENARIOS.base.p);
   const [dist, setDist] = useState<EntryDist>('gauss');
@@ -90,9 +92,9 @@ export default function MarchenkoPasturHistogram() {
 
   const status = (() => {
     if (dist === 't3' && lmax > hi * 1.25)
-      return { tone: 'warn' as const, text: 'Con $\\nu = 3$ las entradas no tienen momento de orden 4: el **bulto** sigue la ley de MP, pero aparecen autovalores sueltos mucho más allá del borde.' };
-    if (g > 1) return { tone: 'info' as const, text: `Hay más variables que muestras: la matriz tiene rango $\\le n$ y el ${num(atom * 100, 0)} % de los autovalores es exactamente 0 (átomo de MP).` };
-    if (g > 0.85) return { tone: 'info' as const, text: 'Con $\\gamma$ cerca de 1 el mínimo del bulto se acerca a 0: la covarianza muestral es casi singular aunque $n > p$.' };
+      return { tone: 'warn' as const, text: en ? 'With $\\nu = 3$, entries have no fourth moment: the **bulk** follows MP, but isolated eigenvalues appear well beyond the edge.' : 'Con $\\nu = 3$ las entradas no tienen momento de orden 4: el **bulto** sigue la ley de MP, pero aparecen autovalores sueltos mucho más allá del borde.' };
+    if (g > 1) return { tone: 'info' as const, text: en ? `There are more variables than samples: the matrix has rank $\\le n$ and ${num(atom * 100, 0)} % of eigenvalues are exactly 0 (MP atom).` : `Hay más variables que muestras: la matriz tiene rango $\\le n$ y el ${num(atom * 100, 0)} % de los autovalores es exactamente 0 (átomo de MP).` };
+    if (g > 0.85) return { tone: 'info' as const, text: en ? 'With $\\gamma$ near 1, the bulk minimum approaches 0: sample covariance is nearly singular even when $n > p$.' : 'Con $\\gamma$ cerca de 1 el mínimo del bulto se acerca a 0: la covarianza muestral es casi singular aunque $n > p$.' };
     return null;
   })();
 
@@ -112,42 +114,42 @@ export default function MarchenkoPasturHistogram() {
   // las etiquetas de los bordes van en el margen superior, para no chocar con las marcas del eje vertical
   const bulkLabelY = -8;
   const legendItems = [
-    { label: 'autovalores de $\\mat{S}$', color: 'var(--viz-1)', kind: 'area' as const },
-    { label: 'densidad de Marchenko-Pastur', color: 'var(--ink)', kind: 'line' as const },
-    { label: 'autovalores por encima de $\\lambda_+$', color: 'var(--viz-8)', kind: 'dot' as const },
-    ...(ghost ? [{ label: `fantasma: ${ghost.label}`, color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+    { label: (en ? 'eigenvalues of $\\mat{S}$' : 'autovalores de $\\mat{S}$'), color: 'var(--viz-1)', kind: 'area' as const },
+    { label: (en ? 'Marchenko–Pastur density' : 'densidad de Marchenko-Pastur'), color: 'var(--ink)', kind: 'line' as const },
+    { label: (en ? 'eigenvalues above $\\lambda_+$' : 'autovalores por encima de $\\lambda_+$'), color: 'var(--viz-8)', kind: 'dot' as const },
+    ...(ghost ? [{ label: `${en ? "ghost" : "fantasma"}: ${ghost.label}`, color: 'var(--ink-3)', kind: 'dash' as const }] : []),
   ];
 
   return (
     <Widget
       onReset={reset}
-      hint="Cambia $n$, $p$ y la distribución de las entradas. Guarda un «fantasma» y compara: ¿qué cambia al pasar de gaussiana a Rademacher? ¿Y a $\nu = 3$?"
+      hint={en ? "Change $n$, $p$ and the entry distribution. Save a “ghost” and compare: what changes from Gaussian to Rademacher? What about $\\nu = 3$?" : "Cambia $n$, $p$ y la distribución de las entradas. Guarda un «fantasma» y compara: ¿qué cambia al pasar de gaussiana a Rademacher? ¿Y a $\\nu = 3$?"}
       controls={
         <>
           <Segmented<Scenario>
-            label="Escenarios"
+            label={en ? "Scenarios" : "Escenarios"}
             value={scenario}
-            options={(Object.keys(SCENARIOS) as Scenario[]).map((k) => ({ value: k, label: SCENARIOS[k].label }))}
+            options={(Object.keys(SCENARIOS) as Scenario[]).map((k) => ({ value: k, label: en && k === 'heavy' ? 'Heavy tails' : SCENARIOS[k].label }))}
             onChange={preset}
           />
-          <Slider label="Muestras $n$" value={n} min={20} max={1500} step={10} onChange={(v) => setN(v)} format={(v) => String(v)} color="var(--viz-1)" />
+          <Slider label={en ? "Samples $n$" : "Muestras $n$"} value={n} min={20} max={1500} step={10} onChange={(v) => setN(v)} format={(v) => String(v)} color="var(--viz-1)" />
           <Slider label="Variables $p$" value={p} min={10} max={300} step={5} onChange={(v) => setP(v)} format={(v) => String(v)} color="var(--viz-3)" />
           <Select<EntryDist>
-            label="Entradas de $\mat{X}$ (media 0, varianza 1)"
+            label={en ? "Entries of $\\mat{X}$ (mean 0, variance 1)" : "Entradas de $\\mat{X}$ (media 0, varianza 1)"}
             value={dist}
-            options={(Object.keys(DIST_LABEL) as EntryDist[]).map((k) => ({ value: k, label: DIST_LABEL[k] }))}
+            options={(Object.keys(DIST_LABEL) as EntryDist[]).map((k) => ({ value: k, label: distLabel(k) }))}
             onChange={setDist}
           />
           <ControlGroup>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <Button onClick={() => setSeed((s) => s + 1)}>Otra muestra</Button>
+              <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another sample" : "Otra muestra"}</Button>
               <Button
-                onClick={() => setGhost({ edges: hist.edges, dens: hist.dens, label: `${DIST_LABEL[dist]}, $p=${p}$, $n=${n}$` })}
-                title="Guarda el histograma actual como contorno punteado"
+                onClick={() => setGhost({ edges: hist.edges, dens: hist.dens, label: `${distLabel(dist)}, $p=${p}$, $n=${n}$` })}
+                title={en ? "Save the current histogram as a dotted outline" : "Guarda el histograma actual como contorno punteado"}
               >
-                Guardar fantasma
+                {en ? "Save ghost" : "Guardar fantasma"}
               </Button>
-              {ghost && <Button onClick={() => setGhost(null)}>Quitar</Button>}
+              {ghost && <Button onClick={() => setGhost(null)}>{en ? "Remove" : "Quitar"}</Button>}
             </div>
           </ControlGroup>
         </>
@@ -155,11 +157,11 @@ export default function MarchenkoPasturHistogram() {
       readouts={
         <>
           <Readout label="$\gamma = p/n$" value={num(g, 3)} emphasis />
-          <Readout label="Bordes de MP $\lambda_\mp$" value={`${num(lo, 3)}  y  ${num(hi, 3)}`} />
-          <Readout label="Menor y mayor autovalor" value={`${num(lmin, 3)}  y  ${num(lmax, 3)}`} />
-          <Readout label="Por encima de $\lambda_+$" value={String(above)} color="var(--viz-8)" />
-          <Readout label="Distancia de Kolmogorov a MP" value={num(ks, 3)} />
-          <Readout label="Media de los autovalores" value={num(mean, 3)} />
+          <Readout label={en ? "MP edges $\\lambda_\\mp$" : "Bordes de MP $\\lambda_\\mp$"} value={`${num(lo, 3)}  ${en ? "and" : "y"}  ${num(hi, 3)}`} />
+          <Readout label={en ? "Smallest and largest eigenvalues" : "Menor y mayor autovalor"} value={`${num(lmin, 3)}  ${en ? "and" : "y"}  ${num(lmax, 3)}`} />
+          <Readout label={en ? "Above $\\lambda_+$" : "Por encima de $\\lambda_+$"} value={String(above)} color="var(--viz-8)" />
+          <Readout label={en ? "Kolmogorov distance to MP" : "Distancia de Kolmogorov a MP"} value={num(ks, 3)} />
+          <Readout label={en ? "Mean eigenvalue" : "Media de los autovalores"} value={num(mean, 3)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -172,11 +174,11 @@ export default function MarchenkoPasturHistogram() {
         height={narrow ? 300 : 360}
         x={[x0d, x1d]}
         y={[0, ymax]}
-        xLabel="autovalor λ de la covarianza muestral"
-        yLabel="densidad"
+        xLabel={en ? "sample covariance eigenvalue λ" : "autovalor λ de la covarianza muestral"}
+        yLabel={en ? "density" : "densidad"}
         yFormat={yFmt}
         margin={{ top: 26 }}
-        ariaLabel={`Histograma de los ${p} autovalores de la covarianza muestral con ${n} observaciones y densidad de Marchenko-Pastur`}
+        ariaLabel={en ? `Histogram of the ${p} sample covariance eigenvalues from ${n} observations and Marchenko–Pastur density` : `Histograma de los ${p} autovalores de la covarianza muestral con ${n} observaciones y densidad de Marchenko-Pastur`}
       >
         {(s) => (
           <g>
@@ -208,7 +210,7 @@ export default function MarchenkoPasturHistogram() {
               <g>
                 <line x1={px(s.sx(0) + 2)} x2={px(s.sx(0) + 2)} y1={px(s.sy(ymax * 0.86))} y2={px(s.y0)} stroke="var(--viz-1)" strokeWidth={5} strokeLinecap="round" opacity={0.85} />
                 <text x={px(s.sx(0) + 12)} y={px(s.sy(ymax * 0.86) + 10)} style={haloStyle}>
-                  átomo en 0: masa {num(atom, 2)}
+                  {en ? "atom at 0: mass " : "átomo en 0: masa "}{num(atom, 2)}
                 </text>
               </g>
             )}

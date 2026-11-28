@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Button, LineChart, Readout, Segmented, Slider, Widget, num, rng, type Vec2 } from '@/widgets/kit';
 
@@ -59,7 +61,8 @@ export function simulateFokkerPlanck(seed: number, strength: number, diffusion: 
 }
 
 /** Contrasta Fokker-Planck conservativo y partículas para dos potenciales periódicos. */
-export default function FokkerPlanckParticles() {
+export default function FokkerPlanckParticles({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [potential, setPotential] = useState<Potential>('simple');
   const [initial, setInitial] = useState<Initial>('izquierda');
   const [strength, setStrength] = useState(1);
@@ -69,33 +72,33 @@ export default function FokkerPlanckParticles() {
   const result = useMemo(() => simulateFokkerPlanck(seed, strength, diffusion, potential, initial), [seed, strength, diffusion, potential, initial]);
   const current = result.records[frame];
   const toPoints = (values: number[]): Vec2[] => result.centers.map((x, i) => [x, values[i]]);
-  return <Widget layout="bottom" hint="Cambia potencial, difusión y posición inicial; después mueve la fecha y observa la conservación y la aproximación a la estacionaria."
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia potencial, difusión y posición inicial; después mueve la fecha y observa la conservación y la aproximación a la estacionaria.")}
     onReset={() => { setPotential('simple'); setInitial('izquierda'); setStrength(1); setDiffusion(0.35); setFrame(20); setSeed(INITIAL_SEED); }}
     controls={<>
-      <Segmented label="Potencial" value={potential} onChange={setPotential} options={[{ value: 'simple', label: 'Un pozo' }, { value: 'doble', label: 'Dos pozos' }]} />
-      <Segmented label="Distribución inicial" value={initial} onChange={setInitial} options={[{ value: 'izquierda', label: 'Izquierda' }, { value: 'centro', label: 'Centro' }, { value: 'derecha', label: 'Derecha' }]} />
-      <Slider label="Intensidad de deriva κ" value={strength} min={0.4} max={1.6} step={0.1} onChange={setStrength} format={(v) => num(v, 1)} />
-      <Slider label="Difusión D" value={diffusion} min={0.15} max={0.75} step={0.05} onChange={setDiffusion} format={(v) => num(v, 2)} />
-      <Slider label="Fecha t" value={frame} min={0} max={SNAPSHOTS} step={1} onChange={setFrame} format={(v) => num(T * v / SNAPSHOTS, 1)} />
-      <Button onClick={() => setSeed((old) => old + 1)}>Nuevas partículas</Button>
+      <Segmented label={tr("Potencial")} value={potential} onChange={setPotential} options={[{ value: 'simple', label: tr("Un pozo") }, { value: 'doble', label: tr("Dos pozos") }]} />
+      <Segmented label={tr("Distribución inicial")} value={initial} onChange={setInitial} options={[{ value: 'izquierda', label: tr("Izquierda") }, { value: 'centro', label: tr("Centro") }, { value: 'derecha', label: tr("Derecha") }]} />
+      <Slider label={tr("Intensidad de deriva κ")} value={strength} min={0.4} max={1.6} step={0.1} onChange={setStrength} format={(v) => num(v, 1)} />
+      <Slider label={tr("Difusión D")} value={diffusion} min={0.15} max={0.75} step={0.05} onChange={setDiffusion} format={(v) => num(v, 2)} />
+      <Slider label={tr("Fecha t")} value={frame} min={0} max={SNAPSHOTS} step={1} onChange={setFrame} format={(v) => num(T * v / SNAPSHOTS, 1)} />
+      <Button onClick={() => setSeed((old) => old + 1)}>{""}{tr("Nuevas partículas")}{""}</Button>
     </>}
     readouts={<>
-      <Readout label="Tiempo" value={num(T * frame / SNAPSHOTS, 1)} />
-      <Readout label="Masa de Fokker-Planck" value={num(current.mass, 6)} />
-      <Readout label="Densidad mínima" value={num(current.min, 6)} />
-      <Readout label="Distancia entre masas por celda" value={num(current.discrepancy, 3)} />
-      <Readout label="Paso numérico" value={num(result.dt, 5)} />
-      <Readout label="Partículas" value={String(PARTICLES)} />
-      <Readout label="Semilla" value={String(seed)} />
+      <Readout label={tr("Tiempo")} value={num(T * frame / SNAPSHOTS, 1)} />
+      <Readout label={tr("Masa de Fokker-Planck")} value={num(current.mass, 6)} />
+      <Readout label={tr("Densidad mínima")} value={num(current.min, 6)} />
+      <Readout label={tr("Distancia entre masas por celda")} value={num(current.discrepancy, 3)} />
+      <Readout label={tr("Paso numérico")} value={num(result.dt, 5)} />
+      <Readout label={tr("Partículas")} value={String(PARTICLES)} />
+      <Readout label={tr("Semilla")} value={String(seed)} />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Comparamos {PARTICLES} partículas con una densidad en {CELLS} celdas sobre un círculo: −π y π son el mismo punto. Ambas comienzan con una gaussiana envuelta de desviación 0,45 y evolucionan hasta T=4. Las líneas del histograma conectan alturas de celdas, no representan una densidad suavizada.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Comparamos")}{" "}{PARTICLES} {""}{tr("partículas con una densidad en")}{" "}{CELLS} {""}{tr("celdas sobre un círculo: −π y π son el mismo punto. Ambas comienzan con una gaussiana envuelta de desviación 0,45 y evolucionan hasta T=4. Las líneas del histograma conectan alturas de celdas, no representan una densidad suavizada.")}{""}</p>
     <LineChart series={[
-      { name: 'Fokker-Planck por volúmenes finitos', points: toPoints(current.density), color: 'var(--viz-1)' },
-      { name: 'Histograma de partículas', points: toPoints(current.histogram), color: 'var(--viz-2)' },
-      { name: 'Estacionaria continua', points: toPoints(result.stationary), color: 'var(--ink-2)', dashed: true },
-    ]} x={{ label: 'Posición angular x', domain: [-Math.PI, Math.PI] }} y={{ label: 'Densidad' }} height={270} hover={false} endDots={false} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Modelo: dX=b(X)dt+√(2D)dB, con posición reducida módulo 2π. {potential === 'simple' ? 'Para un pozo, b(x)=−κ sen(x) y U(x)=κ(1−cos x).' : 'Para dos pozos, b(x)=−κ sen(2x) y U(x)=κ(1−cos 2x)/2.'} La densidad continua estacionaria es proporcional a exp(−U/D), normalizada aquí en la malla; el esquema discreto tiene su propia estacionaria aproximada.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Fokker-Planck cumple ∂ₜp=−∂ₓ(bp)+D∂ₓ²p. Cada flujo entre celdas usa transporte ascendente y difusión centrada; el flujo que sale de una celda entra en su vecina, también en la unión periódica. La condición de paso elegida mantiene los coeficientes no negativos. Las partículas usan Euler-Maruyama con el mismo paso temporal y envoltura periódica: hay error de discretización y ruido de muestreo.</p>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La distancia mostrada es la mitad de la suma de diferencias absolutas entre masas por celda. No tiene por qué ser cero con una muestra finita. La masa numérica y la densidad mínima permiten comprobar conservación y positividad; ni la coincidencia visual ni un tiempo finito demuestran el equilibrio.</p>
+      { name: tr("Fokker-Planck por volúmenes finitos"), points: toPoints(current.density), color: 'var(--viz-1)' },
+      { name: tr("Histograma de partículas"), points: toPoints(current.histogram), color: 'var(--viz-2)' },
+      { name: tr("Estacionaria continua"), points: toPoints(result.stationary), color: 'var(--ink-2)', dashed: true },
+    ]} x={{ label: tr("Posición angular x"), domain: [-Math.PI, Math.PI] }} y={{ label: tr("Densidad") }} height={270} hover={false} endDots={false} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Modelo: dX=b(X)dt+√(2D)dB, con posición reducida módulo 2π.")}{" "}{potential === 'simple' ? tr("Para un pozo, b(x)=−κ sen(x) y U(x)=κ(1−cos x).") : tr("Para dos pozos, b(x)=−κ sen(2x) y U(x)=κ(1−cos 2x)/2.")} {""}{tr("La densidad continua estacionaria es proporcional a exp(−U/D), normalizada aquí en la malla; el esquema discreto tiene su propia estacionaria aproximada.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Fokker-Planck cumple ∂ₜp=−∂ₓ(bp)+D∂ₓ²p. Cada flujo entre celdas usa transporte ascendente y difusión centrada; el flujo que sale de una celda entra en su vecina, también en la unión periódica. La condición de paso elegida mantiene los coeficientes no negativos. Las partículas usan Euler-Maruyama con el mismo paso temporal y envoltura periódica: hay error de discretización y ruido de muestreo.")}{""}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La distancia mostrada es la mitad de la suma de diferencias absolutas entre masas por celda. No tiene por qué ser cero con una muestra finita. La masa numérica y la densidad mínima permiten comprobar conservación y positividad; ni la coincidencia visual ni un tiempo finito demuestran el equilibrio.")}{""}</p>
   </Widget>;
 }

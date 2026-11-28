@@ -143,7 +143,8 @@ function computeBasin(key: SysKey) {
   return res;
 }
 
-export default function LyapunovCertificate() {
+export default function LyapunovCertificate({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<SysKey>('vdpr');
   const s = SYS[key];
   const P0 = useMemo(() => lyapunovP(s.A), [key]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -332,17 +333,18 @@ export default function LyapunovCertificate() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => changeSystem(key)}
-      hint="Mueve las entradas de $\mat{P}$ y el nivel $c$. Pulsa en el plano para ver $V$ a lo largo de una trayectoria."
+      hint={en ? "Change the entries of $\\mat{P}$ and level $c$. Click the plane to see $V$ along a trajectory." : "Mueve las entradas de $\\mat{P}$ y el nivel $c$. Pulsa en el plano para ver $V$ a lo largo de una trayectoria."}
       controls={
         <>
-          <Select label="Sistema" value={key} options={(Object.keys(SYS) as SysKey[]).map((k) => ({ value: k, label: SYS[k].label }))} onChange={changeSystem} />
-          <ControlGroup title="Candidata cuadrática">
+          <Select label={en ? "System" : "Sistema"} value={key} options={(Object.keys(SYS) as SysKey[]).map((k) => ({ value: k, label: en ? ({ vdpr: 'Reverse Van der Pol', well: 'Damped cubic well', pend: 'Damped pendulum (c = 0.5)' } as const)[k] : SYS[k].label }))} onChange={changeSystem} />
+          <ControlGroup title={en ? "Quadratic candidate" : "Candidata cuadrática"}>
             {slider(0, '$p_{11}$', 0.05, 3)}
             {slider(1, '$p_{12}$', -1.5, 1.5)}
             {slider(2, '$p_{22}$', 0.05, 3)}
           </ControlGroup>
-          <Slider label="Nivel $c$" value={cLevel} min={0} max={cMax} step={cMax / 400} onChange={(v) => setCFrac(v / cMax)} format={(v) => num(v, 3)} color={good} />
+          <Slider label={en ? "Level $c$" : "Nivel $c$"} value={cLevel} min={0} max={cMax} step={cMax / 400} onChange={(v) => setCFrac(v / cMax)} format={(v) => num(v, 3)} color={good} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => setCFrac(null)}>
               c = c*
@@ -361,18 +363,18 @@ export default function LyapunovCertificate() {
       readouts={
         <>
           <LiveTex tex={`\\mat{P} = ${matTex([[p11, p12], [p12, p22]])}`} />
-          <Readout label="Autovalores de $\mat{P}$" value={`${num(eigP[0])}, ${num(eigP[1])}`} />
-          <Readout label="Autovalores de $\mat{A}\T\mat{P} + \mat{P}\mat{A}$" value={`${num(-eigQ[1])}, ${num(-eigQ[0])}`} />
-          <Readout label="Mayor nivel certificado $c^*$" value={num(cStar, 3)} emphasis />
-          <Readout label="Área certificada / área de la cuenca" value={basin && certified ? pct(ellArea / basin.area) : basin ? 'no certifica' : 'calculando…'} />
-          {traj && <Readout label="$V(\vb{x}(t))$ decrece siempre" value={traj.monotone ? 'sí' : 'no'} />}
+          <Readout label={en ? "Eigenvalues of $\\mat{P}$" : "Autovalores de $\\mat{P}$"} value={`${num(eigP[0])}, ${num(eigP[1])}`} />
+          <Readout label={en ? "Eigenvalues of $\\mat{A}\\T\\mat{P} + \\mat{P}\\mat{A}$" : "Autovalores de $\\mat{A}\\T\\mat{P} + \\mat{P}\\mat{A}$"} value={`${num(-eigQ[1])}, ${num(-eigQ[0])}`} />
+          <Readout label={en ? "Largest certified level $c^*$" : "Mayor nivel certificado $c^*$"} value={num(cStar, 3)} emphasis />
+          <Readout label={en ? "Certified area / basin area" : "Área certificada / área de la cuenca"} value={basin && certified ? pct(ellArea / basin.area) : basin ? (en ? 'not certified' : 'no certifica') : (en ? 'calculating…' : 'calculando…')} />
+          {traj && <Readout label={en ? "$V(\\vb{x}(t))$ always decreases" : "$V(\\vb{x}(t))$ decrece siempre"} value={traj.monotone ? (en ? 'yes' : 'sí') : 'no'} />}
           <Callout tone={status.tone}>
-            <RichText text={status.text} />
+            <RichText text={en ? (!posDef ? '$\\mat{P}$ is not positive definite: $V$ has no strict minimum at the origin and is not a suitable candidate.' : eigQ[0] < -1e-9 ? '$\\mat{A}\\T\\mat{P} + \\mat{P}\\mat{A}$ is not negative definite: $\\dot V > 0$ arbitrarily close to the origin and $c^* = 0$. This $\\mat{P}$ certifies nothing.' : eigQ[0] < 1e-6 ? '$\\dot V$ is only semidefinite near the origin: it vanishes on a line. The certificate also needs LaSalle’s principle (no trajectory remains in $\\dot V = 0$).' : !certified ? 'The set $\\{V \\le c\\}$ enters the red region: $V$ can grow there and the set is no longer invariant. It certifies nothing.' : 'All of $\\{V \\le c\\}$ lies where $\\dot V \\le 0$: trajectories starting inside stay inside and reach the origin. This is a certified estimate of the basin.') : status.text} />
           </Callout>
         </>
       }
     >
-      <Plot x={s.x} y={s.y} height={narrow ? 300 : 400} grid="major" xStep={1} yStep={1} ticks={!narrow} onClick={(q) => setSeed(q)} ariaLabel="Región donde la derivada de V es positiva y conjunto de subnivel certificado">
+      <Plot x={s.x} y={s.y} height={narrow ? 300 : 400} grid="major" xStep={1} yStep={1} ticks={!narrow} onClick={(q) => setSeed(q)} ariaLabel={en ? "Region where the derivative of V is positive and certified sublevel set" : "Región donde la derivada de V es positiva y conjunto de subnivel certificado"}>
         <g opacity={0.2}>
           <Contours f={VdotF} levels={[0]} color="none" fillRamp={() => 'var(--viz-8)'} resolution={narrow ? 90 : 130} />
         </g>
@@ -397,17 +399,17 @@ export default function LyapunovCertificate() {
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'región donde $\\dot V > 0$', color: 'var(--viz-8)', kind: 'area' },
-            { label: 'conjunto $\\{V \\le c\\}$', color: good, kind: 'area' },
-            { label: 'borde de la cuenca real (simulada)', color: 'var(--ink)', kind: 'line' },
-            { label: 'trayectoria lanzada', color: 'var(--viz-2)', kind: 'arrow' },
+            { label: en ? 'region where $\\dot V > 0$' : 'región donde $\\dot V > 0$', color: 'var(--viz-8)', kind: 'area' },
+            { label: en ? 'set $\\{V \\le c\\}$' : 'conjunto $\\{V \\le c\\}$', color: good, kind: 'area' },
+            { label: en ? 'actual basin boundary (simulated)' : 'borde de la cuenca real (simulada)', color: 'var(--ink)', kind: 'line' },
+            { label: en ? 'launched trajectory' : 'trayectoria lanzada', color: 'var(--viz-2)', kind: 'arrow' },
           ]}
         />
       </div>
       {traj && (
         <div style={{ marginTop: '0.4rem' }}>
           <div style={{ font: '600 0.76rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>
-            <RichText text="$V(\vb{x}(t))$ a lo largo de la trayectoria lanzada" />
+            <RichText text={en ? "$V(\\vb{x}(t))$ along the launched trajectory" : "$V(\\vb{x}(t))$ a lo largo de la trayectoria lanzada"} />
           </div>
           <LineChart series={[{ name: 'V(x(t))', points: traj.vals, color: 'var(--viz-2)' }]} x={{ label: 't' }} y={{ label: 'V' }} height={140} />
         </div>

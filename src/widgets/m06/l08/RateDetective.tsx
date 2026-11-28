@@ -129,8 +129,39 @@ const fmtErr = (v: number) => {
 const C_DATA = 'var(--viz-1)';
 const C_FIT = 'var(--viz-2)';
 
-export default function RateDetective() {
+export default function RateDetective({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const cases = useMemo(buildCases, []);
+  const englishCases: {title: string; reveal: string}[] = [
+  {
+    "title": "GD, quadratic with κ = 30",
+    "reveal": "GD with step $1/L$ on $\\tfrac12\\vb{x}\\T\\mathrm{diag}(1, 3, 10, 30)\\vb{x}$. **Linear**: after fast modes fade, the slowest dominates and error is multiplied by $(1 - 1/30)^2 \\approx 0.934$ each step."
+  },
+  {
+    "title": "GD, unregularized logistic",
+    "reveal": "GD on $\\log(1 + e^{-w})$, the loss of a separable data point without $\\ell_2$. **Sublinear**: $w_k$ grows as $\\log k$ and error is $\\approx 1/(\\eta k)$, a line with slope $-1$ on a log-log plot. There is no $\\mu$: the gradient vanishes with the error."
+  },
+  {
+    "title": "Newton’s method for √2",
+    "reveal": "Newton for $x^2 = 2$. **Superlinear, order 2** (quadratic): $e_{k+1} = e_k^2 / (2(e_k + \\sqrt2))$, so the number of correct digits doubles each step. On a semilog plot the curve falls increasingly fast."
+  },
+  {
+    "title": "GD on x⁴/4",
+    "reveal": "GD on $x^4/4$ with $\\eta = 0.2$. **Sublinear**: convexity is weak ($f''(0) = 0$, $\\mu = 0$ at the minimum) and $x_k \\approx (2\\eta k)^{-1/2}$, so $f(x_k) \\approx 1/(16\\eta^2 k^2)$: slope $-2$ on a log-log plot, faster than $1/k$ but without a contraction factor."
+  },
+  {
+    "title": "Bisection",
+    "reveal": "Bisection halves the interval at each step, $e_k = 2^{-k}$. **Linear** with $\\rho = 1/2$: one more bit of precision per iteration. It is an exact straight line on a semilog plot."
+  },
+  {
+    "title": "Secant method for √2",
+    "reveal": "Secant for $x^2 = 2$ from $x_0 = 1$, $x_1 = 2$. **Superlinear**, order $(1 + \\sqrt5)/2 \\approx 1.618$: $e_{k+1} \\approx C\\,e_k e_{k-1}$. Slower than Newton per iteration, but requires no derivatives. The order scale shows a line of slope $\\approx 1.6$."
+  },
+  {
+    "title": "GD, quadratic with κ = 500",
+    "reveal": "GD with step $1/L$ and $\\kappa = 500$. **Linear**, but with $\\rho = (1 - 1/500)^2 \\approx 0.996$: after the first step removes the fast mode, in 800 iterations the error barely falls by a factor of 25. On log-log it looks like a smooth power-law curve; on semilog it is a perfect line. Linear does not mean fast."
+  }
+];
   const [ci, setCi] = useState(0);
   const [scale, setScale] = useState<Scale>('lin');
   const [from, setFrom] = useState(40);
@@ -139,7 +170,7 @@ export default function RateDetective() {
   const [score, setScore] = useState({ ok: 0, n: 0 });
   const [seen, setSeen] = useState<Record<number, boolean>>({});
 
-  const cs = cases[ci];
+  const cs = en ? { ...cases[ci], ...englishCases[ci] } : cases[ci];
   const errs = cs.errs;
   const N = errs.length - 1;
   const k0 = Math.min(N - 3, Math.floor((from / 100) * N));
@@ -180,29 +211,29 @@ export default function RateDetective() {
     yDom = [0, an.emax * 1.06];
     xT = niceTicks(0, N, 5);
     yT = niceTicks(0, an.emax * 1.06, 4, fmtErr);
-    xLab = 'iteración k';
+    xLab = en ? 'iteration k' : 'iteración k';
     yLab = 'error';
   } else if (scale === 'semi') {
     xDom = [0, N];
     yDom = [lgMin, lgMax];
     xT = niceTicks(0, N, 5);
     yT = decadeTicks(lgMin, lgMax, 7);
-    xLab = 'iteración k';
-    yLab = 'error (escala log)';
+    xLab = en ? 'iteration k' : 'iteración k';
+    yLab = en ? 'error (log scale)' : 'error (escala log)';
   } else if (scale === 'log') {
     xDom = [-0.04, Math.max(0.5, Math.log10(N)) + 0.05];
     yDom = [lgMin, lgMax];
     xT = decadeTicks(xDom[0], xDom[1], 5);
     yT = decadeTicks(lgMin, lgMax, 7);
-    xLab = 'iteración k (escala log)';
-    yLab = 'error (escala log)';
+    xLab = en ? 'iteration k (log scale)' : 'iteración k (escala log)';
+    yLab = en ? 'error (log scale)' : 'error (escala log)';
   } else {
     xDom = [lgMin, lgMax];
     yDom = [lgMin, lgMax];
     xT = decadeTicks(lgMin, lgMax, 6);
     yT = decadeTicks(lgMin, lgMax, 6);
-    xLab = 'eₖ (escala log)';
-    yLab = 'eₖ₊₁ (escala log)';
+    xLab = en ? 'eₖ (log scale)' : 'eₖ (escala log)';
+    yLab = en ? 'eₖ₊₁ (log scale)' : 'eₖ₊₁ (escala log)';
   }
 
   /* recta de ajuste en la escala activa */
@@ -259,66 +290,73 @@ export default function RateDetective() {
     order: 'Orden: la pendiente de $\\log e_{k+1}$ frente a $\\log e_k$ es el orden $q$. Pegada a la diagonal ($q = 1$): lineal o sublineal; más empinada: superlineal.',
   };
 
+  const englishHints: Record<Scale, string> = {
+  "lin": "On a linear scale most curves look alike: they fall quickly and then hug the axis, making their rates hard to distinguish.",
+  "semi": "Semilog: a straight line means $e_k \\approx C\\rho^k$ (linear). Its slope is $\\log_{10}\\rho$.",
+  "log": "Log-log: a straight line means $e_k \\approx C k^{-p}$ (sublinear). Its slope is $-p$.",
+  "order": "Order: the slope of $\\log e_{k+1}$ against $\\log e_k$ is order $q$. Near the diagonal ($q = 1$): linear or sublinear; steeper: superlinear."
+};
   const verdict = revealed && guess ? (guess === cs.kind ? 'good' : 'warn') : 'info';
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
-      hint="Cambia de escala hasta que la curva se vuelva una recta, mueve «Ajustar desde» para separar el transitorio de la tasa asintótica y emite tu diagnóstico."
+      hint={en ? "Change scale until the curve becomes a straight line, adjust “Fit from” to separate the transient from the asymptotic rate, and make your diagnosis." : "Cambia de escala hasta que la curva se vuelva una recta, mueve «Ajustar desde» para separar el transitorio de la tasa asintótica y emite tu diagnóstico."}
       controls={
         <>
-          <Select label="Caso" value={String(ci)} options={cases.map((_, i) => ({ value: String(i), label: `Caso ${i + 1}${seen[i] ? ' ✓' : ''}` }))} onChange={(v) => pick(Number(v))} />
+          <Select label={en ? "Case" : "Caso"} value={String(ci)} options={cases.map((_, i) => ({ value: String(i), label: `${en ? 'Case' : 'Caso'} ${i + 1}${seen[i] ? ' ✓' : ''}` }))} onChange={(v) => pick(Number(v))} />
           <Segmented<Scale>
-            label="Escala"
+            label={en ? "Scale" : "Escala"}
             value={scale}
             onChange={setScale}
             options={[
-              { value: 'lin', label: 'Lineal' },
+              { value: 'lin', label: en ? 'Linear' : 'Lineal' },
               { value: 'semi', label: 'Semilog' },
               { value: 'log', label: 'Log-log' },
-              { value: 'order', label: 'Orden' },
+              { value: 'order', label: en ? 'Order' : 'Orden' },
             ]}
           />
-          <Slider label="Ajustar desde (% del recorrido)" value={from} min={0} max={90} step={5} onChange={setFrom} format={(v) => `${v} %`} color={C_FIT} />
+          <Slider label={en ? "Fit from (% of trajectory)" : "Ajustar desde (% del recorrido)"} value={from} min={0} max={90} step={5} onChange={setFrom} format={(v) => `${v} %`} color={C_FIT} />
           <Segmented<Kind>
-            label="Mi diagnóstico"
+            label={en ? "My diagnosis" : "Mi diagnóstico"}
             value={guess ?? ('' as Kind)}
             onChange={(g) => {
               setGuess(g);
               setRevealed(false);
             }}
             options={[
-              { value: 'sub', label: 'Sublineal' },
-              { value: 'lin', label: 'Lineal' },
-              { value: 'sup', label: 'Superlineal' },
+              { value: 'sub', label: en ? 'Sublinear' : 'Sublineal' },
+              { value: 'lin', label: en ? 'Linear' : 'Lineal' },
+              { value: 'sup', label: en ? 'Superlinear' : 'Superlineal' },
             ]}
           />
           <Button variant="primary" onClick={check} disabled={!guess || revealed}>
-            Comprobar
+            {en ? 'Check' : 'Comprobar'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="$R^2$ en semilog" value={num(an.semi.r2, 4)} emphasis={bestIsSemi} />
-          <Readout label="$R^2$ en log-log" value={num(an.logl.r2, 4)} emphasis={!bestIsSemi} />
-          <Readout label={String.raw`$\hat\rho$ (pendiente semilog)`} value={num(rho, 4)} color={C_FIT} />
-          <Readout label={String.raw`$\hat p$ (pendiente log-log)`} value={num(p, 2)} />
-          <Readout label={String.raw`$\hat q$ (orden)`} value={num(q, 2)} />
-          <Readout label="Aciertos" value={`${score.ok} de ${score.n}`} />
+          <Readout label={en ? "$R^2$ on semilog" : "$R^2$ en semilog"} value={num(an.semi.r2, 4)} emphasis={bestIsSemi} />
+          <Readout label={en ? "$R^2$ on log-log" : "$R^2$ en log-log"} value={num(an.logl.r2, 4)} emphasis={!bestIsSemi} />
+          <Readout label={en ? String.raw`$\hat\rho$ (semilog slope)` : String.raw`$\hat\rho$ (pendiente semilog)`} value={num(rho, 4)} color={C_FIT} />
+          <Readout label={en ? String.raw`$\hat p$ (log-log slope)` : String.raw`$\hat p$ (pendiente log-log)`} value={num(p, 2)} />
+          <Readout label={en ? String.raw`$\hat q$ (order)` : String.raw`$\hat q$ (orden)`} value={num(q, 2)} />
+          <Readout label={en ? "Correct" : "Aciertos"} value={`${score.ok} ${en ? 'of' : 'de'} ${score.n}`} />
           <Callout tone={verdict}>
             <RichText
               text={
                 revealed
-                  ? `**${cs.title}.** ${guess === cs.kind ? 'Correcto.' : `Era ${KIND_LABEL[cs.kind]}, no ${KIND_LABEL[guess as Kind]}.`} ${cs.reveal}`
-                  : scaleHint[scale]
+                  ? `**${cs.title}.** ${guess === cs.kind ? (en ? 'Correct.' : 'Correcto.') : en ? `It was ${{sub: 'sublinear', lin: 'linear', sup: 'superlinear'}[cs.kind]}, not ${{sub: 'sublinear', lin: 'linear', sup: 'superlinear'}[guess as Kind]}.` : `Era ${KIND_LABEL[cs.kind]}, no ${KIND_LABEL[guess as Kind]}.`} ${cs.reveal}`
+                  : (en ? englishHints[scale] : scaleHint[scale])
               }
             />
           </Callout>
         </>
       }
     >
-      <Plot x={xDom} y={yDom} equal={false} height={400} grid={false} axes={false} ticks={false} margin={{ left: 46, right: 14, top: 24, bottom: 34 }} ariaLabel="Curva de error de un método iterativo en la escala elegida">
+      <Plot x={xDom} y={yDom} equal={false} height={400} grid={false} axes={false} ticks={false} margin={{ left: 46, right: 14, top: 24, bottom: 34 }} ariaLabel={en ? "Error curve of an iterative method on the selected scale" : "Curva de error de un método iterativo en la escala elegida"}>
         <AxesGrid xTicks={xT} yTicks={yT} xLabel={xLab} yLabel={yLab} />
         {scale === 'order' && <Segment from={[yDom[0], yDom[0]]} to={[yDom[1], yDom[1]]} color="var(--ink-3)" width={1.25} dashed />}
         {scale === 'order' && <PlotText at={[yDom[0] + 0.62 * (yDom[1] - yDom[0]), yDom[0] + 0.62 * (yDom[1] - yDom[0])]} offset={[34, -12]} style={{ fill: 'var(--ink-3)', fontSize: 11 }}>{'y = x (q = 1)'}</PlotText>}
@@ -330,8 +368,8 @@ export default function RateDetective() {
       <div style={{ margin: '0.35rem 0' }}>
         <Legend
           items={[
-            { label: 'sucesión de errores', color: C_DATA, kind: 'line' },
-            ...(scale === 'lin' ? [] : [{ label: 'recta de mínimos cuadrados (desde el punto de ajuste)', color: C_FIT, kind: 'dash' as const }]),
+            { label: en ? 'error sequence' : 'sucesión de errores', color: C_DATA, kind: 'line' },
+            ...(scale === 'lin' ? [] : [{ label: en ? 'least-squares line (from the fit point)' : 'recta de mínimos cuadrados (desde el punto de ajuste)', color: C_FIT, kind: 'dash' as const }]),
           ]}
         />
       </div>

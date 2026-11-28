@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { useWidgetLocale } from '@/widgets/kit/locale';
 import { useMemo, useState, useRef, type ReactNode, type PointerEvent as RPointerEvent } from 'react';
 import { Widget, Segmented, Slider, Readout, Legend, RichText, Callout } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, invScaleOf, linearTicks, linePath, f2, pctf, rng, partialShuffle, tQuantile, mean, variance, DATASETS, type StatKind } from './lib';
@@ -104,7 +106,8 @@ function pAt(kind: StatKind, y: number[], delta: number): { p: number; obs: numb
   return { p: Math.min(1, 2 * Math.min(pge, ple)), obs, stats, upper: pge <= ple };
 }
 
-export default function PermutationCiInversion() {
+export default function PermutationCiInversion({ locale: localeOverride }: { locale?: Locale } = {}) {
+  const en = useWidgetLocale(localeOverride) === 'en';
   const narrow = useNarrow();
   const [key, setKey] = useState('moderate');
   const [kind, setKind] = useState<StatKind>('mean');
@@ -241,27 +244,30 @@ export default function PermutationCiInversion() {
     ? `Con $\\delta_0 = ${f2(delta, 1)}$ se rechaza ($p = ${f2(cur.p, 4)}$): ese efecto no es compatible con los datos. La cola roja (la del lado del observado), duplicada, es el valor p.`
     : `Con $\\delta_0 = ${f2(delta, 1)}$ no se rechaza ($p = ${f2(cur.p, 3)}$): restando ese efecto a los tratados, las etiquetas quedan intercambiables. Pertenece al intervalo.`;
 
+  const messageEn = reject
+    ? `At $\\delta_0 = ${f2(delta, 1)}$ reject ($p = ${f2(cur.p, 4)}$): this effect is incompatible with the data. The red tail on the observed side, doubled, is the p-value.`
+    : `At $\\delta_0 = ${f2(delta, 1)}$ do not reject ($p = ${f2(cur.p, 3)}$): after subtracting this effect from treated observations, labels are exchangeable. It lies in the interval.`;
   return (
-    <Widget
+    <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint="Arrastra sobre la curva (o usa el deslizador) para cambiar $\delta_0$: los puntos naranjas se desplazan y la distribución de permutación se recalcula. El intervalo es la zona donde la curva queda por encima de 0.05. Compáralo con el $t$ y prueba la mediana y el atípico."
+      hint={en ? "Drag over the curve (or use the slider) to change $\\delta_0$: orange points shift and the permutation distribution is recalculated. The interval is where the curve exceeds 0.05. Compare with $t$ and try the median and outlier." : "Arrastra sobre la curva (o usa el deslizador) para cambiar $\\delta_0$: los puntos naranjas se desplazan y la distribución de permutación se recalcula. El intervalo es la zona donde la curva queda por encima de 0.05. Compáralo con el $t$ y prueba la mediana y el atípico."}
       controls={
         <>
-          <Segmented label="Datos" value={key} options={KEYS.map((k) => ({ value: k, label: DATASETS.find((d) => d.key === k)!.label }))} onChange={(v) => setKey(v)} />
-          <Segmented label="Estadístico" value={kind} options={[{ value: 'mean', label: 'Dif. de medias' }, { value: 'median', label: 'Dif. de medianas' }]} onChange={(v) => setKind(v as StatKind)} />
-          <Slider label="Efecto hipotético $\delta_0$" value={delta} min={D_LO} max={D_HI} step={STEP} onChange={setDelta} format={(v) => f2(v, 1)} color={C_B} />
+          <Segmented label={en ? "Data" : "Datos"} value={key} options={KEYS.map((k) => ({ value: k, label: en ? ({ moderate: "Moderate effect", null: "No effect", outlier: "With an outlier" } as Record<string, string>)[k] : DATASETS.find((d) => d.key === k)!.label }))} onChange={(v) => setKey(v)} />
+          <Segmented label={en ? "Statistic" : "Estadístico"} value={kind} options={[{ value: 'mean', label: (en ? "Mean difference" : 'Dif. de medias') }, { value: 'median', label: (en ? "Median difference" : 'Dif. de medianas') }]} onChange={(v) => setKind(v as StatKind)} />
+          <Slider label={en ? "Hypothetical effect $\\delta_0$" : "Efecto hipotético $\\delta_0$"} value={delta} min={D_LO} max={D_HI} step={STEP} onChange={setDelta} format={(v) => f2(v, 1)} color={C_B} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Estimación ${kind === 'mean' ? '(diferencia de medias)' : '(diferencia de medianas)'}`} value={f2(estimate, 1)} />
-          <Readout label="Valor p de permutación en $\delta_0$" value={f2(cur.p, 4)} emphasis color={reject ? C_EXT : C_CI} />
-          <Readout label="Intervalo de permutación (95 %)" value={ci ? `[${f2(ci.lo, 1)},  ${f2(ci.hi, 1)}]${ci.contiguous ? '' : ' (no conexo)'}` : 'vacío'} emphasis color={C_CI} />
-          <Readout label="Intervalo $t$ de Welch (95 %)" value={`[${f2(tci.lo, 1)},  ${f2(tci.hi, 1)}]`} color={C_T} />
-          <Readout label="¿Contiene el 0 (efecto nulo)?" value={ci && ci.lo <= 0 && ci.hi >= 0 ? 'sí: no significativo al 5 %' : 'no: significativo al 5 %'} />
+          <Readout label={`${en ? "Estimate" : "Estimación"} ${kind === 'mean' ? (en ? "(mean difference)" : '(diferencia de medias)') : (en ? "(median difference)" : '(diferencia de medianas)')}`} value={f2(estimate, 1)} />
+          <Readout label={en ? "Permutation p-value at $\\delta_0$" : "Valor p de permutación en $\\delta_0$"} value={f2(cur.p, 4)} emphasis color={reject ? C_EXT : C_CI} />
+          <Readout label={en ? "Permutation interval (95%)" : "Intervalo de permutación (95 %)"} value={ci ? `[${f2(ci.lo, 1)},  ${f2(ci.hi, 1)}]${ci.contiguous ? '' : (en ? " (disconnected)" : ' (no conexo)')}` : (en ? "empty" : 'vacío')} emphasis color={C_CI} />
+          <Readout label={en ? "Welch $t$ interval (95%)" : "Intervalo $t$ de Welch (95 %)"} value={`[${f2(tci.lo, 1)},  ${f2(tci.hi, 1)}]`} color={C_T} />
+          <Readout label={en ? "Does it contain 0 (null effect)?" : "¿Contiene el 0 (efecto nulo)?"} value={ci && ci.lo <= 0 && ci.hi >= 0 ? (en ? "yes: not significant at 5%" : 'sí: no significativo al 5 %') : (en ? "no: significant at 5%" : 'no: significativo al 5 %')} />
           <Callout tone={reject ? 'warn' : 'good'}>
-            <RichText text={message} />
+            <RichText text={en ? messageEn : message} />
           </Callout>
         </>
       }
@@ -269,10 +275,10 @@ export default function PermutationCiInversion() {
       <div style={twoCols(narrow, 1)}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Datos ajustados $y' = y - \\delta_0 W$ con $\\delta_0 = ${f2(delta, 1)}$`} />
+            <RichText text={`${en ? "Adjusted data" : "Datos ajustados"} $y' = y - \\delta_0 W$ ${en ? "with" : "con"} $\\delta_0 = ${f2(delta, 1)}$`} />
           </div>
           <div ref={refA} style={{ minWidth: 0 }}>
-            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={scaleOf(0, 1, hA - mA.b, mA.t)} xTicks={linearTicks(aLo, aHi, 6)} yTicks={[]} xLabel="tiempo de tarea ajustado (s)" ariaLabel="Diagrama de puntos de los datos con el efecto hipotético restado al grupo tratado">
+            <Frame width={wA} height={hA} m={mA} sx={sxA} sy={scaleOf(0, 1, hA - mA.b, mA.t)} xTicks={linearTicks(aLo, aHi, 6)} yTicks={[]} xLabel={en ? "adjusted task time (s)" : "tiempo de tarea ajustado (s)"} ariaLabel={en ? "Dot plot of data with the hypothetical effect subtracted from the treated group" : "Diagrama de puntos de los datos con el efecto hipotético restado al grupo tratado"}>
               {ds.treated.map((v, i) => (
                 <g key={`ghost${i}`}>
                   <circle cx={sxA(v)} cy={rows[1]} r={5} fill="none" stroke={C_B} strokeOpacity={0.45} strokeWidth={1.2} strokeDasharray="2 2" />
@@ -291,10 +297,10 @@ export default function PermutationCiInversion() {
             </Frame>
           </div>
           <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-            <RichText text={`Distribución de permutación de $T^*$ en $\\delta_0$ (${B} asignaciones)`} />
+            <RichText text={`${en ? "Permutation distribution of" : "Distribución de permutación de"} $T^*$ ${en ? "at" : "en"} $\\delta_0$ (${B} ${en ? "assignments" : "asignaciones"})`} />
           </div>
           <div ref={refB} style={{ minWidth: 0 }}>
-            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-maxAbs, maxAbs, 6)} yTicks={[]} xLabel="estadístico con etiquetas barajadas" ariaLabel="Histograma del estadístico de los datos ajustados con etiquetas barajadas y valor observado">
+            <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(-maxAbs, maxAbs, 6)} yTicks={[]} xLabel={en ? "statistic with shuffled labels" : "estadístico con etiquetas barajadas"} ariaLabel={en ? "Histogram of adjusted-data statistic with shuffled labels and observed value" : "Histograma del estadístico de los datos ajustados con etiquetas barajadas y valor observado"}>
               {bars}
               <line x1={sxB(cur.obs)} x2={sxB(cur.obs)} y1={mB.t} y2={hB - mB.b} stroke="var(--ink)" strokeWidth={2} strokeDasharray="5 3" />
               <SvgText x={sxB(cur.obs) + (cur.obs > 0 ? -5 : 5)} y={mB.t + 11} anchor={cur.obs > 0 ? 'end' : 'start'} color="var(--ink)" size={10.5}>observado</SvgText>
@@ -303,10 +309,10 @@ export default function PermutationCiInversion() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Valor p de permutación frente al efecto hipotético $\delta_0$ (arrastra)" />
+            <RichText text={en ? "Permutation p-value versus hypothetical effect $\\delta_0$ (drag)" : "Valor p de permutación frente al efecto hipotético $\\delta_0$ (arrastra)"} />
           </div>
           <div ref={refC} style={{ minWidth: 0 }}>
-            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(D_LO, D_HI, 7)} yTicks={ticksC} xLabel="efecto hipotético δ₀ (s, tratamiento − control)" ariaLabel="Valor p de permutación en función del efecto hipotético, con el intervalo de confianza donde p supera 0.05" svgProps={svgProps}>
+            <Frame width={wC} height={hC} m={mC} sx={sxC} sy={syC} xTicks={linearTicks(D_LO, D_HI, 7)} yTicks={ticksC} xLabel={en ? "hypothetical effect δ₀ (s, treatment − control)" : "efecto hipotético δ₀ (s, tratamiento − control)"} ariaLabel={en ? "Permutation p-value versus hypothetical effect, with confidence interval where p exceeds 0.05" : "Valor p de permutación en función del efecto hipotético, con el intervalo de confianza donde p supera 0.05"} svgProps={svgProps}>
               {ci && <rect x={sxC(ci.lo)} y={mC.t} width={Math.max(0, sxC(ci.hi) - sxC(ci.lo))} height={syC(0) - mC.t} fill={C_CI} fillOpacity={0.13} />}
               <line x1={mC.l} x2={wC - mC.r} y1={syC(ALPHA)} y2={syC(ALPHA)} stroke={C_EXT} strokeWidth={1.6} strokeDasharray="5 3" />
               <line x1={sxC(estimate)} x2={sxC(estimate)} y1={mC.t} y2={syC(0)} stroke="var(--ink-3)" strokeWidth={1.2} strokeDasharray="2 3" />
@@ -322,15 +328,15 @@ export default function PermutationCiInversion() {
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: `$p(\\delta_0)$ de permutación`, color: 'var(--ink)', kind: 'line' },
-                { label: 'intervalo de permutación', color: C_CI, kind: 'line' },
-                { label: 'intervalo $t$ de Welch', color: C_T, kind: 'line' },
-                { label: 'tu $\\delta_0$', color: C_B, kind: 'dot' },
+                { label: `$p(\\delta_0)$ ${en ? "permutation" : "de permutación"}`, color: 'var(--ink)', kind: 'line' },
+                { label: (en ? "permutation interval" : 'intervalo de permutación'), color: C_CI, kind: 'line' },
+                { label: (en ? "Welch $t$ interval" : 'intervalo $t$ de Welch'), color: C_T, kind: 'line' },
+                { label: (en ? "your $\\delta_0$" : 'tu $\\delta_0$'), color: C_B, kind: 'dot' },
               ]}
             />
           </div>
           <div style={{ ...panelTitle, marginTop: '0.2rem', color: 'var(--ink-3)' }}>
-            <RichText text={`Valor p bilateral $p(\\delta_0) = 2\\min(p_\\ge, p_\\le)$: el intervalo es donde las dos colas superan 0.025.`} />
+            <RichText text={en ? `Two-sided p-value $p(\\delta_0) = 2\\min(p_\\ge, p_\\le)$: the interval is where both tails exceed 0.025.` : `Valor p bilateral $p(\\delta_0) = 2\\min(p_\\ge, p_\\le)$: el intervalo es donde las dos colas superan 0.025.`} />
           </div>
         </div>
       </div>

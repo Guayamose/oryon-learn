@@ -20,7 +20,8 @@ const INIT = {
 const dir = (t: number): Vec2 => [Math.cos(t), Math.sin(t)];
 const dot = (u: Vec2, v: Vec2) => u[0] * v[0] + u[1] * v[1];
 
-export default function InfoNceSoftmax() {
+export default function InfoNceSoftmax({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(520, 260);
   const [za, setZa] = useState<Vec2>(dir(INIT.a));
@@ -94,11 +95,11 @@ export default function InfoNceSoftmax() {
   return (
     <Widget
       onReset={reset}
-      hint="Arrastra el ancla, el positivo y los negativos por la circunferencia y mueve la temperatura. Las flechas muestran hacia dónde empuja el gradiente a cada punto."
+      hint={en ? "Drag the anchor, positive and negatives around the circle and change temperature. Arrows show where the gradient pushes each point." : "Arrastra el ancla, el positivo y los negativos por la circunferencia y mueve la temperatura. Las flechas muestran hacia dónde empuja el gradiente a cada punto."}
       controls={
         <>
-          <Slider label="Temperatura $\tau$" value={lt} min={Math.log10(0.03)} max={Math.log10(3)} step={0.01} onChange={setLt} format={(v) => num(10 ** v, 3)} />
-          <Toggle label="Normalizar los vectores (coseno)" checked={normed} onChange={(v) => {
+          <Slider label={en ? "Temperature $\\tau$" : "Temperatura $\\tau$"} value={lt} min={Math.log10(0.03)} max={Math.log10(3)} step={0.01} onChange={setLt} format={(v) => num(10 ** v, 3)} />
+          <Toggle label={en ? "Normalize vectors (cosine)" : "Normalizar los vectores (coseno)"} checked={normed} onChange={(v) => {
             setNormed(v);
             if (v) {
               setZa(dir(Math.atan2(za[1], za[0])));
@@ -110,22 +111,22 @@ export default function InfoNceSoftmax() {
       }
       readouts={
         <>
-          <Readout label="Pérdida $\mathcal{L} = -\log w^+$" value={num(loss, 3)} emphasis />
-          <Readout label="$\log N - \mathcal{L}$" value={`${num(Math.log(N) - loss, 3)}  (máx. ${num(Math.log(N), 3)})`} />
-          <Readout label="Peso del positivo $w^+$" value={num(wts[0], 3)} />
-          <Readout label="Parte del negativo más difícil" value={num(hardShare, 3)} />
-          <Readout label="Negativos efectivos" value={`${num(effNeg, 2)} de ${NNEG}`} />
-          <Readout label="Fuerza sobre el ancla $\|\nabla_{z_a}\mathcal{L}\|$" value={num(Math.hypot(gA[0], gA[1]), 3)} />
+          <Readout label={en ? "Loss $\\mathcal{L} = -\\log w^+$" : "Pérdida $\\mathcal{L} = -\\log w^+$"} value={num(loss, 3)} emphasis />
+          <Readout label="$\log N - \mathcal{L}$" value={`${num(Math.log(N) - loss, 3)}  (${en ? 'max.' : 'máx.'} ${num(Math.log(N), 3)})`} />
+          <Readout label={en ? "Positive weight $w^+$" : "Peso del positivo $w^+$"} value={num(wts[0], 3)} />
+          <Readout label={en ? "Hardest negative share" : "Parte del negativo más difícil"} value={num(hardShare, 3)} />
+          <Readout label={en ? "Effective negatives" : "Negativos efectivos"} value={`${num(effNeg, 2)} ${en ? 'of' : 'de'} ${NNEG}`} />
+          <Readout label={en ? "Force on the anchor $\\|\\nabla_{z_a}\\mathcal{L}\\|$" : "Fuerza sobre el ancla $\\|\\nabla_{z_a}\\mathcal{L}\\|$"} value={num(Math.hypot(gA[0], gA[1]), 3)} />
           {!normed && (
             <Callout tone="warn">
-              <RichText text={`Sin normalizar, $\\|z_a\\| = ${num(Math.hypot(za[0], za[1]), 2)}$ actúa como un divisor de la temperatura: alarga el ancla y todos los logits se escalan a la vez. La pérdida puede bajar solo inflando normas.`} />
+              <RichText text={(en ? `Without normalization, $\\|z_a\\| = ${num(Math.hypot(za[0], za[1]), 2)}$ acts as a temperature divisor: lengthen the anchor and all logits scale together. Loss can decrease simply by inflating norms.` : `Sin normalizar, $\\|z_a\\| = ${num(Math.hypot(za[0], za[1]), 2)}$ actúa como un divisor de la temperatura: alarga el ancla y todos los logits se escalan a la vez. La pérdida puede bajar solo inflando normas.`)} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <Plot x={[-1.5, 1.5]} y={[-1.5, 1.5]} height={plotH} grid={false} axes={false} ticks={false} ariaLabel="Ancla, positivo y negativos sobre la circunferencia unidad con las fuerzas del gradiente">
+        <Plot x={[-1.5, 1.5]} y={[-1.5, 1.5]} height={plotH} grid={false} axes={false} ticks={false} ariaLabel={en ? "Anchor, positive and negatives on the unit circle with gradient forces" : "Ancla, positivo y negativos sobre la circunferencia unidad con las fuerzas del gradiente"}>
           <Parametric f={(t) => dir(t)} t={[0, 2 * Math.PI]} color="var(--ink-3)" width={1.25} opacity={0.6} />
           <Segment from={[0, 0]} to={za} color={ROLE.u} width={1} dashed opacity={0.5} />
           {show(dA) && <Arrow from={za} to={tip(za, dA)} color={ROLE.u} width={2.5} opacity={0.8} />}
@@ -141,24 +142,24 @@ export default function InfoNceSoftmax() {
               label={`${j + 1}`}
               labelOffset={[z[0] >= 0 ? 9 : -18, z[1] >= 0 ? -9 : 18]}
               constrain={project}
-              name={`negativo ${j + 1}`}
+              name={`${en ? 'negative' : 'negativo'} ${j + 1}`}
             />
           ))}
-          <Draggable value={zp} onChange={(v) => setZp(project(v))} color="var(--viz-3)" r={7} label="z^{+}" labelOffset={[zp[0] >= 0 ? 10 : -30, zp[1] >= 0 ? -10 : 20]} constrain={project} name="positivo" />
-          <Draggable value={za} onChange={(v) => setZa(project(v))} color={ROLE.u} r={8} label="z_a" labelOffset={[za[0] >= 0 ? 12 : -30, za[1] >= 0 ? -10 : 20]} constrain={project} name="ancla" />
+          <Draggable value={zp} onChange={(v) => setZp(project(v))} color="var(--viz-3)" r={7} label="z^{+}" labelOffset={[zp[0] >= 0 ? 10 : -30, zp[1] >= 0 ? -10 : 20]} constrain={project} name={en ? "positive" : "positivo"} />
+          <Draggable value={za} onChange={(v) => setZa(project(v))} color={ROLE.u} r={8} label="z_a" labelOffset={[za[0] >= 0 ? 12 : -30, za[1] >= 0 ? -10 : 20]} constrain={project} name={en ? "anchor" : "ancla"} />
         </Plot>
         <Legend
           items={[
-            { label: 'ancla $z_a$', color: ROLE.u, kind: 'dot' },
-            { label: 'positivo $z^+$', color: 'var(--viz-3)', kind: 'dot' },
-            { label: 'negativos', color: 'var(--viz-8)', kind: 'dot' },
-            { label: 'dirección de descenso $-\\nabla\\mathcal{L}$', color: 'var(--ink-2)', kind: 'arrow' },
+            { label: (en ? "anchor $z_a$" : 'ancla $z_a$'), color: ROLE.u, kind: 'dot' },
+            { label: (en ? "positive $z^+$" : 'positivo $z^+$'), color: 'var(--viz-3)', kind: 'dot' },
+            { label: (en ? "negatives" : 'negativos'), color: 'var(--viz-8)', kind: 'dot' },
+            { label: (en ? 'descent direction $-\\nabla\\mathcal{L}$' : 'dirección de descenso $-\\nabla\\mathcal{L}$'), color: 'var(--ink-2)', kind: 'arrow' },
           ]}
         />
         <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-          <RichText text="Pesos de la softmax $w_j = e^{s_j}/\sum_k e^{s_k}$ (el positivo y los 6 negativos)" />
+          <RichText text={en ? "Softmax weights $w_j = e^{s_j}/\\sum_k e^{s_k}$ (the positive and the 6 negatives)" : "Pesos de la softmax $w_j = e^{s_j}/\\sum_k e^{s_k}$ (el positivo y los 6 negativos)"} />
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Pesos de la softmax de cada candidato" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Softmax weights for each candidate" : "Pesos de la softmax de cada candidato"} style={{ display: 'block', maxWidth: '100%' }}>
           <line x1={0} x2={W} y1={H - padB} y2={H - padB} stroke="var(--viz-axis)" />
           {wts.map((v, j) => {
             const hh = p2(v * (H - padB - padT));

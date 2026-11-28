@@ -84,12 +84,12 @@ function ConeMesh({ color }: { color: string }) {
 }
 
 /** Regla de autovalores: dónde están λ1 y λ2 respecto a 0. */
-function EigRuler({ l1, l2 }: { l1: number; l2: number }) {
+function EigRuler({ l1, l2, en }: { l1: number; l2: number; en: boolean }) {
   const W = 300;
   const lim = 4;
   const X = (v: number) => Math.round(((Math.max(-lim, Math.min(lim, v)) + lim) / (2 * lim)) * (W - 24) * 100) / 100 + 12;
   return (
-    <svg viewBox={`0 0 ${W} 54`} width="100%" role="img" aria-label="Autovalores de la matriz sobre la recta real" style={{ display: 'block' }}>
+    <svg viewBox={`0 0 ${W} 54`} width="100%" role="img" aria-label={en ? 'Matrix eigenvalues on the real line' : 'Autovalores de la matriz sobre la recta real'} style={{ display: 'block' }}>
       <rect x={12} y={20} width={X(0) - 12} height={14} fill="var(--viz-8)" opacity={0.14} />
       <rect x={X(0)} y={20} width={W - 12 - X(0)} height={14} fill="var(--viz-3)" opacity={0.14} />
       <line x1={12} x2={W - 12} y1={27} y2={27} stroke="var(--viz-axis)" strokeWidth={1.25} />
@@ -106,7 +106,7 @@ function EigRuler({ l1, l2 }: { l1: number; l2: number }) {
             <text x={X(l) + dx} y={11} textAnchor={anchor} style={{ fill: 'var(--ink-2)', fontSize: 12, fontFamily: 'var(--font-sans)', fontWeight: 600 }}>
               λ
               <tspan dy={3} style={{ fontSize: 9 }}>
-                {i === 0 ? 'mín' : 'máx'}
+                {i === 0 ? (en ? 'min' : 'mín') : (en ? 'max' : 'máx')}
               </tspan>
             </text>
           </g>
@@ -116,7 +116,8 @@ function EigRuler({ l1, l2 }: { l1: number; l2: number }) {
   );
 }
 
-export default function PsdCone3D() {
+export default function PsdCone3D({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [m, setM] = useState<[number, number, number]>(PRESETS.pd);
   const [t, setT] = useState(0);
   const [preset, setPreset] = useState<Preset | ''>('pd');
@@ -153,6 +154,11 @@ export default function PsdCone3D() {
   };
 
   const msg = (() => {
+    if (en) {
+      if (inside) return { tone: 'good' as const, text: `$\\lambda_{\\min} = ${num(l2, 2)} > 0$: **positive definite**, inside the cone (its interior), with $\\det > 0$.` };
+      if (onBoundary) return { tone: 'info' as const, text: `$\\lambda_{\\min} = 0$ and $\\det = 0$: on the cone's **boundary**. The matrix is singular, with rank ${rank}, and the cone has a supporting plane there.` };
+      return { tone: 'warn' as const, text: `$\\lambda_{\\min} = ${num(l2, 2)} < 0$: **outside** the cone. The nearest projection truncates this eigenvalue to $0$; the Frobenius distance is $\\lvert\\lambda_{\\min}\\rvert$ if the other is positive.` };
+    }
     if (inside) return { tone: 'good' as const, text: `$\\lambda_{\\min} = ${num(l2, 2)} > 0$: **definida positiva**, dentro del cono (su interior), con $\\det > 0$.` };
     if (onBoundary) return { tone: 'info' as const, text: `$\\lambda_{\\min} = 0$ y $\\det = 0$: en la **frontera** del cono. La matriz es singular, de rango ${rank}, y ahí el cono tiene un plano de apoyo.` };
     return { tone: 'warn' as const, text: `$\\lambda_{\\min} = ${num(l2, 2)} < 0$: **fuera** del cono. La proyección más cercana trunca ese autovalor a $0$; la distancia de Frobenius es $\\lvert\\lambda_{\\min}\\rvert$ si el otro es positivo.` };
@@ -161,46 +167,46 @@ export default function PsdCone3D() {
   return (
     <Widget
       onReset={() => choose('pd')}
-      hint="Gira la escena arrastrando; Ctrl y rueda para acercar. Mueve las entradas de la matriz o desplaza toda la diagonal con $t$ y mira cuándo $\lambda_{\min}$ cambia de signo."
+      hint={en ? String.raw`Drag to rotate the scene; Ctrl and wheel to zoom. Adjust matrix entries or shift the whole diagonal with $t$ and observe when $\lambda_{\min}$ changes sign.` : String.raw`Gira la escena arrastrando; Ctrl y rueda para acercar. Mueve las entradas de la matriz o desplaza toda la diagonal con $t$ y mira cuándo $\lambda_{\min}$ cambia de signo.`}
       controls={
         <>
           <Segmented<Preset>
-            label="Ejemplos"
+            label={en ? 'Examples' : 'Ejemplos'}
             value={(preset || 'pd') as Preset}
             options={[
-              { value: 'pd', label: 'Def. positiva' },
-              { value: 'psd', label: 'Rango 1' },
-              { value: 'indef', label: 'Indefinida' },
-              { value: 'nd', label: 'Def. negativa' },
+              { value: 'pd', label: en ? 'Positive def.' : 'Def. positiva' },
+              { value: 'psd', label: en ? 'Rank 1' : 'Rango 1' },
+              { value: 'indef', label: en ? 'Indefinite' : 'Indefinida' },
+              { value: 'nd', label: en ? 'Negative def.' : 'Def. negativa' },
             ]}
             onChange={choose}
           />
           {/* el título de ControlGroup va en mayúsculas: sin fórmulas (x, y, z se leerían X, Y, Z) */}
-          <ControlGroup title="Entradas de la matriz">
+          <ControlGroup title={en ? 'Matrix entries' : 'Entradas de la matriz'}>
             <Slider label="$x$" value={x0} min={-2} max={2} step={0.05} onChange={(v) => setEntry(0, v)} />
             <Slider label="$y$" value={y0} min={-2} max={2} step={0.05} onChange={(v) => setEntry(1, v)} />
             <Slider label="$z$" value={z0} min={-2} max={2} step={0.05} onChange={(v) => setEntry(2, v)} />
-            <Slider label="Desplazamiento $t$ ($\mat{X} + t\mat{I}$)" value={t} min={-2} max={2} step={0.05} onChange={setT} color="var(--viz-5)" />
+            <Slider label={en ? String.raw`Shift $t$ ($\mat{X} + t\mat{I}$)` : String.raw`Desplazamiento $t$ ($\mat{X} + t\mat{I}$)`} value={t} min={-2} max={2} step={0.05} onChange={setT} color="var(--viz-5)" />
           </ControlGroup>
         </>
       }
       readouts={
         <>
           <LiveTex tex={`\\mat{X} = \\begin{bmatrix} ${num(x, 2).replace('−', '-')} & ${num(y, 2).replace('−', '-')} \\\\ ${num(y, 2).replace('−', '-')} & ${num(z, 2).replace('−', '-')} \\end{bmatrix}`} />
-          <EigRuler l1={l1} l2={l2} />
+          <EigRuler l1={l1} l2={l2} en={en} />
           <Readout label="$\lambda_{\max}$" value={num(l1, 3)} />
           <Readout label="$\lambda_{\min}$" value={num(l2, 3)} emphasis />
           <Readout label="$\det\mat{X} = xz - y^2$" value={num(det, 3)} />
           <Readout label="$\tr\mat{X}$" value={num(tr, 3)} />
-          <Readout label="Posición" value={status} emphasis={inside} />
-          {!inside && <Readout label="Distancia de Frobenius al cono" value={num(distF, 3)} />}
+          <Readout label={en ? 'Position' : 'Posición'} value={en ? (inside ? 'interior' : onBoundary ? 'boundary' : 'outside') : status} emphasis={inside} />
+          {!inside && <Readout label={en ? 'Frobenius distance to the cone' : 'Distancia de Frobenius al cono'} value={num(distF, 3)} />}
           <Callout tone={msg.tone}>
             <RichText text={msg.text} />
           </Callout>
         </>
       }
     >
-      <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 380 : 450} extent={3} camera={narrow ? [8.5, -10.5, 6.5] : [7, -9, 5.5]} axisLabels={false} ariaLabel="El cono de las matrices simétricas 2×2 semidefinidas positivas en R3 y un punto que se mueve">
+      <Scene3D key={narrow ? 'estrecha' : 'ancha'} height={narrow ? 380 : 450} extent={3} camera={narrow ? [8.5, -10.5, 6.5] : [7, -9, 5.5]} axisLabels={false} ariaLabel={en ? 'Cone of positive semidefinite symmetric 2×2 matrices in R3 and a moving point' : 'El cono de las matrices simétricas 2×2 semidefinidas positivas en R3 y un punto que se mueve'}>
         <WheelZoomWithModifier />
         <ConeMesh color={tok.viz[0]} />
         <Label3D at={[3.6, 0, 0]} tex="p" color={tok.ink2} />
@@ -224,9 +230,9 @@ export default function PsdCone3D() {
       <div style={{ marginTop: '0.5rem' }}>
         <Legend
           items={[
-            { label: 'cono $\\mathbb{S}^2_+$: $r \\ge \\sqrt{p^2 + q^2}$', color: 'var(--viz-1)', kind: 'area' },
-            { label: '$\\mat{X}$ (verde dentro, ámbar en la frontera, rojo fuera)', color: 'var(--viz-6)', kind: 'dot' },
-            { label: 'proyección $\\Pi(\\mat{X})$ sobre el cono', color: 'var(--viz-5)', kind: 'dot' },
+            { label: en ? 'cone $\\mathbb{S}^2_+$: $r \\ge \\sqrt{p^2 + q^2}$' : 'cono $\\mathbb{S}^2_+$: $r \\ge \\sqrt{p^2 + q^2}$', color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? '$\\mat{X}$ (green inside, amber on boundary, red outside)' : '$\\mat{X}$ (verde dentro, ámbar en la frontera, rojo fuera)', color: 'var(--viz-6)', kind: 'dot' },
+            { label: en ? 'projection $\\Pi(\\mat{X})$ onto the cone' : 'proyección $\\Pi(\\mat{X})$ sobre el cono', color: 'var(--viz-5)', kind: 'dot' },
           ]}
         />
       </div>

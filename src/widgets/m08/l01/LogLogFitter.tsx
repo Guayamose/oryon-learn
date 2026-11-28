@@ -130,7 +130,15 @@ function measure(spec: Spec, n: number): number {
 
 type Data = Partial<Record<FnKey, { n: number; t: number }[]>>;
 
-export default function LogLogFitter() {
+const ENGLISH_SPECS: Record<FnKey, { label: string; name: string; model: string }> = {
+  sum: { label: 'Sum', name: 'sum', model: 'linear, b = 1' },
+  sort: { label: 'Sorting', name: 'sorting', model: 'n log n, b slightly above 1' },
+  pairs: { label: 'Nested loop', name: 'nested loop', model: 'quadratic, b = 2' },
+  chase: { label: 'Random access', name: 'random access', model: 'constant, b = 0' },
+};
+
+export default function LogLogFitter({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [fn, setFn] = useState<FnKey>('sort');
   const [data, setData] = useState<Data>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -154,7 +162,7 @@ export default function LogLogFitter() {
       const pts: { n: number; t: number }[] = [];
       for (const n of spec.sizes) {
         if (!alive.current || token.current !== my) return;
-        setBusy(`${spec.label}: n = ${fmtCount(n)}`);
+        setBusy(`${english ? ENGLISH_SPECS[k].label : spec.label}: n = ${fmtCount(n)}`);
         await nextTick();
         pts.push({ n, t: measure(spec, n) });
         setData((d) => ({ ...d, [k]: [...pts] }));
@@ -176,7 +184,7 @@ export default function LogLogFitter() {
   const sl = slopes.slice(kk);
   const dup = sl.length ? 2 ** (sl.reduce((s, v) => s + v.s, 0) / sl.length) : NaN;
 
-  const series = measured.map((k) => ({ name: SPECS[k].name, color: SPECS[k].color, points: (data[k] ?? []).map((p) => [p.n, p.t] as [number, number]) }));
+  const series = measured.map((k) => ({ name: english ? ENGLISH_SPECS[k].name : SPECS[k].name, color: SPECS[k].color, points: (data[k] ?? []).map((p) => [p.n, p.t] as [number, number]) }));
   if (ref && cur.length >= 2) {
     const p0 = cur[0];
     const last = cur[cur.length - 1].n;
@@ -184,15 +192,15 @@ export default function LogLogFitter() {
     for (const b of [1, 2]) {
       // la recta de referencia se corta donde sale por arriba de los datos, para no aplastarlos
       const end = Math.min(last, p0.n * (yTop / p0.t) ** (1 / b));
-      series.push({ name: `pendiente ${b}`, color: b === 1 ? 'var(--ink-3)' : 'var(--ink-2)', points: [[p0.n, p0.t], [end, p0.t * (end / p0.n) ** b]] });
+      series.push({ name: `${english ? 'slope' : 'pendiente'} ${b}`, color: b === 1 ? 'var(--ink-3)' : 'var(--ink-2)', points: [[p0.n, p0.t], [end, p0.t * (end / p0.n) ** b]] });
     }
   }
-  const dashed = new Set(['pendiente 1', 'pendiente 2']);
+  const dashed = new Set(english ? ['slope 1', 'slope 2'] : ['pendiente 1', 'pendiente 2']);
 
   const chart = (
     <LineChart
       series={series.map((s) => ({ ...s, dashed: dashed.has(s.name) }))}
-      x={{ log: true, label: 'tamaño n', format: fmtCount }}
+      x={{ log: true, label: english ? 'size n' : 'tamaño n', format: fmtCount }}
       y={{ log: true, format: fmtTime, ticks: 5 }}
       height={290}
       endDots={false}
@@ -203,11 +211,11 @@ export default function LogLogFitter() {
     slopes.length >= 2 ? (
       <LineChart
         series={[
-          { name: 'pendiente local', color: SPECS[fn].color, points: slopes.map((s) => [s.n, clamp(s.s)] as [number, number]) },
-          ...(fit ? [{ name: 'pendiente del ajuste', color: 'var(--ink-3)', dashed: true, points: [[slopes[0].n, fit.b], [slopes[slopes.length - 1].n, fit.b]] as [number, number][] }] : []),
+          { name: english ? 'local slope' : 'pendiente local', color: SPECS[fn].color, points: slopes.map((s) => [s.n, clamp(s.s)] as [number, number]) },
+          ...(fit ? [{ name: english ? 'fitted slope' : 'pendiente del ajuste', color: 'var(--ink-3)', dashed: true, points: [[slopes[0].n, fit.b], [slopes[slopes.length - 1].n, fit.b]] as [number, number][] }] : []),
         ]}
-        x={{ log: true, label: 'tamaño n', format: fmtCount }}
-        y={{ domain: [-0.5, 3.5], label: 'exponente local', ticks: 4 }}
+        x={{ log: true, label: english ? 'size n' : 'tamaño n', format: fmtCount }}
+        y={{ domain: [-0.5, 3.5], label: english ? 'local exponent' : 'exponente local', ticks: 4 }}
         height={150}
         endDots={false}
       />
@@ -226,51 +234,51 @@ export default function LogLogFitter() {
         setData({});
         void run(['sort']);
       }}
-      hint="Cada punto es el mínimo de tres mediciones en tu navegador. En log-log, una ley de potencias es una recta; su pendiente es el exponente."
+      hint={english ? 'Each point is the minimum of three measurements in your browser. On a log-log plot, a power law is a line whose slope is its exponent.' : 'Cada punto es el mínimo de tres mediciones en tu navegador. En log-log, una ley de potencias es una recta; su pendiente es el exponente.'}
       controls={
         <>
-          <Segmented<FnKey> label="Tarea a analizar" value={fn} onChange={(k) => { setFn(k); setKmin(0); if (!data[k] && !busy) void run([k]); }} options={ORDER.map((k) => ({ value: k, label: SPECS[k].label }))} />
-          <Slider label="Ignorar los primeros tamaños" value={kk} min={0} max={Math.max(1, kmax)} step={1} onChange={setKmin} format={(v) => (v === 0 ? 'ninguno' : `${v}`)} disabled={cur.length < 4} />
-          <Toggle label="Rectas de pendiente 1 y 2" checked={ref} onChange={setRef} />
+          <Segmented<FnKey> label={english ? 'Task to analyze' : 'Tarea a analizar'} value={fn} onChange={(k) => { setFn(k); setKmin(0); if (!data[k] && !busy) void run([k]); }} options={ORDER.map((k) => ({ value: k, label: english ? ENGLISH_SPECS[k].label : SPECS[k].label }))} />
+          <Slider label={english ? 'Skip first sizes' : 'Ignorar los primeros tamaños'} value={kk} min={0} max={Math.max(1, kmax)} step={1} onChange={setKmin} format={(v) => (v === 0 ? (english ? 'none' : 'ninguno') : `${v}`)} disabled={cur.length < 4} />
+          <Toggle label={english ? 'Reference slopes 1 and 2' : 'Rectas de pendiente 1 y 2'} checked={ref} onChange={setRef} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Button variant="primary" onClick={() => void run([fn])} disabled={!!busy}>
-              Medir de nuevo
+              {english ? 'Measure again' : 'Medir de nuevo'}
             </Button>
             <Button onClick={() => void run(ORDER)} disabled={!!busy}>
-              Medir las cuatro
+              {english ? 'Measure all four' : 'Medir las cuatro'}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Predice el modelo RAM" value={SPECS[fn].model} />
-          <Readout label="Exponente ajustado $b$" value={fit ? `${num(fit.b, 2)}${Number.isFinite(fit.se) ? ` ± ${num(2 * fit.se, 2)}` : ''}` : '...'} emphasis />
-          <Readout label="Razón de duplicación $T(2n)/T(n)$" value={Number.isFinite(dup) ? num(dup, 2) : '...'} />
-          <Readout label="Puntos en el ajuste" value={fit ? String(fit.m) : '0'} />
+          <Readout label={english ? 'RAM model predicts' : 'Predice el modelo RAM'} value={english ? ENGLISH_SPECS[fn].model : SPECS[fn].model} />
+          <Readout label={english ? 'Fitted exponent $b$' : 'Exponente ajustado $b$'} value={fit ? `${num(fit.b, 2)}${Number.isFinite(fit.se) ? ` ± ${num(2 * fit.se, 2)}` : ''}` : '...'} emphasis />
+          <Readout label={english ? 'Doubling ratio $T(2n)/T(n)$' : 'Razón de duplicación $T(2n)/T(n)$'} value={Number.isFinite(dup) ? num(dup, 2) : '...'} />
+          <Readout label={english ? 'Points in fit' : 'Puntos en el ajuste'} value={fit ? String(fit.m) : '0'} />
           {busy && (
             <Callout tone="info">
-              <RichText text={`Midiendo. ${busy}`} />
+              <RichText text={english ? `Measuring. ${busy}` : `Midiendo. ${busy}`} />
             </Callout>
           )}
           {!busy && fn === 'chase' && spread > 0.35 && (
             <Callout tone="warn">
-              <RichText text="La pendiente local no es 0: al crecer $n$ los datos salen de la caché y cada acceso cuesta más. El modelo RAM no lo ve." />
+              <RichText text={english ? 'The local slope is not 0: as $n$ grows, data outgrows cache and each access costs more. The RAM model does not capture this.' : 'La pendiente local no es 0: al crecer $n$ los datos salen de la caché y cada acceso cuesta más. El modelo RAM no lo ve.'} />
             </Callout>
           )}
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
-        {!measured.some((k) => (data[k]?.length ?? 0) >= 2) ? <div style={{ height: 290, display: 'grid', placeItems: 'center', color: 'var(--ink-3)' }}>Midiendo...</div> : (
+        {!measured.some((k) => (data[k]?.length ?? 0) >= 2) ? <div style={{ height: 290, display: 'grid', placeItems: 'center', color: 'var(--ink-3)' }}>{english ? 'Measuring...' : 'Midiendo...'}</div> : (
           <>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>Tiempo por llamada frente al tamaño de la entrada (ambos ejes logarítmicos)</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>{english ? 'Time per call versus input size (both axes logarithmic)' : 'Tiempo por llamada frente al tamaño de la entrada (ambos ejes logarítmicos)'}</div>
             {chart}
           </>
         )}
         {slopeChart && (
           <div style={{ marginTop: 8 }}>
-            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>Exponente local entre tamaños consecutivos ({SPECS[fn].label.toLowerCase()})</div>
+            <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>{english ? 'Local exponent between consecutive sizes' : 'Exponente local entre tamaños consecutivos'} ({(english ? ENGLISH_SPECS[fn].label : SPECS[fn].label).toLowerCase()})</div>
             {slopeChart}
           </div>
         )}

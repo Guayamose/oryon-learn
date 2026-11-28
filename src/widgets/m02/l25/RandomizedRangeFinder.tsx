@@ -24,7 +24,9 @@ const C_SKETCH = ROLE.u;
 const C_EST = ROLE.w;
 const C_OPT = 'var(--ink-2)';
 
-export default function RandomizedRangeFinder() {
+export default function RandomizedRangeFinder({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
+  const stageLabel = (label: string) => en ? label.replace('Ω gaussiana', 'Gaussian Ω').replace('SVD pequeña (rango k)', 'Small SVD (rank k)') : label;
   const [spec, setSpec] = useState<SpectrumKey>(DEF.spec);
   const [k, setK] = useState(DEF.k);
   const [p, setP] = useState(DEF.p);
@@ -98,18 +100,18 @@ export default function RandomizedRangeFinder() {
   const status = !final
     ? null
     : tone === 'good'
-      ? { tone: 'good' as const, text: `El rango $k$ aleatorizado está a un ${num((ratioK - 1) * 100, 0)} % del óptimo de Eckart-Young.` }
+      ? { tone: 'good' as const, text: en ? `Randomized rank $k$ is ${num((ratioK - 1) * 100, 0)} % from the Eckart–Young optimum.` : `El rango $k$ aleatorizado está a un ${num((ratioK - 1) * 100, 0)} % del óptimo de Eckart-Young.` }
       : tone === 'warn'
         ? {
             tone: 'warn' as const,
             text:
               spec === 'fast'
-                ? 'Error lejos de $\\sigma_{k+1}$. Con un espectro que decae deprisa basta sobremuestrear: sube $p$.'
+                ? (en ? 'Error is far from $\\sigma_{k+1}$. With a fast-decaying spectrum, oversampling suffices: increase $p$.' : 'Error lejos de $\\sigma_{k+1}$. Con un espectro que decae deprisa basta sobremuestrear: sube $p$.')
                 : q === 0
-                  ? 'Error lejos de $\\sigma_{k+1}$: la cola del espectro pesa demasiado. Aquí rinden más las iteraciones de potencia ($q$) que el sobremuestreo.'
-                  : 'Todavía lejos del óptimo: sube $q$ o el sobremuestreo $p$.',
+                  ? (en ? 'Error is far from $\\sigma_{k+1}$: the spectral tail weighs too much. Power iterations ($q$) help more than oversampling here.' : 'Error lejos de $\\sigma_{k+1}$: la cola del espectro pesa demasiado. Aquí rinden más las iteraciones de potencia ($q$) que el sobremuestreo.')
+                  : (en ? 'Still far from optimal: increase $q$ or oversampling $p$.' : 'Todavía lejos del óptimo: sube $q$ o el sobremuestreo $p$.'),
           }
-        : { tone: 'info' as const, text: 'Cerca del óptimo, pero los $\\tilde\\sigma_i$ pequeños aún se subestiman. Compara con $q$ una unidad mayor.' };
+        : { tone: 'info' as const, text: (en ? 'Near optimal, but small $\\tilde\\sigma_i$ are still underestimated. Compare with $q$ one unit higher.' : 'Cerca del óptimo, pero los $\\tilde\\sigma_i$ pequeños aún se subestiman. Compara con $q$ una unidad mayor.') };
 
   const reset = () => {
     setSpec(DEF.spec);
@@ -125,27 +127,27 @@ export default function RandomizedRangeFinder() {
   return (
     <Widget
       onReset={reset}
-      hint="Cambia el espectro, $k$, $p$ y $q$; reproduce las etapas para ver cómo cada producto por $\mat{A}$ concentra el sketch en las primeras direcciones."
+      hint={en ? "Change the spectrum, $k$, $p$ and $q$; play the stages to see how each product by $\\mat{A}$ concentrates the sketch in the leading directions." : "Cambia el espectro, $k$, $p$ y $q$; reproduce las etapas para ver cómo cada producto por $\\mat{A}$ concentra el sketch en las primeras direcciones."}
       controls={
         <>
-          <Segmented label="Espectro de $\mat{A}$" value={spec} options={SPECS} onChange={setSpec} />
-          <Slider label="Rango objetivo $k$" value={k} min={2} max={25} step={1} onChange={setK} format={(v) => String(v)} />
-          <Slider label="Sobremuestreo $p$" value={p} min={0} max={15} step={1} onChange={setP} format={(v) => String(v)} />
-          <Slider label="Iteraciones de potencia $q$" value={q} min={0} max={4} step={1} onChange={setQ} format={(v) => String(v)} color={C_EST} />
-          <Player stepper={stepper} label={(s) => res.stages[Math.min(s, total - 1)].label} />
+          <Segmented label={en ? "Spectrum of $\\mat{A}$" : "Espectro de $\\mat{A}$"} value={spec} options={en ? SPECS.map(({ value }) => ({ value, label: value === 'fast' ? 'Fast decay' : value === 'slow' ? 'Slow decay' : 'Low rank + noise' })) : SPECS} onChange={setSpec} />
+          <Slider label={en ? "Target rank $k$" : "Rango objetivo $k$"} value={k} min={2} max={25} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? "Oversampling $p$" : "Sobremuestreo $p$"} value={p} min={0} max={15} step={1} onChange={setP} format={(v) => String(v)} />
+          <Slider label={en ? "Power iterations $q$" : "Iteraciones de potencia $q$"} value={q} min={0} max={4} step={1} onChange={setQ} format={(v) => String(v)} color={C_EST} />
+          <Player stepper={stepper} label={(s) => stageLabel(res.stages[Math.min(s, total - 1)].label)} />
           <div>
-            <Button onClick={() => setSeed((s) => s + 1)}>Otra Ω</Button>
+            <Button onClick={() => setSeed((s) => s + 1)}>{en ? "Another Ω" : "Otra Ω"}</Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="$\|\mat{A} - \mat{Q}\mat{Q}\T\mat{A}\|_2 / \sigma_{k+1}$ ($k + p$ columnas)" value={num(res.errRange / sk1, 3)} />
-          <Readout label="$\|\mat{A} - \tilde{\mat{A}}_k\|_2 / \sigma_{k+1}$ (rango $k$)" value={num(ratioK, 3)} emphasis />
-          <Readout label="$\|\mat{A} - \tilde{\mat{A}}_k\|_F$ frente al óptimo" value={`${num(res.errKF / tailF, 3)} ×`} />
-          <Readout label="Error relativo de $\tilde\sigma_1$ y de $\tilde\sigma_k$" value={`${num(relTop * 100, 1)} %,  ${num(relK * 100, 1)} %`} />
-          <Readout label="Productos matriz-vector con $\mat{A}$ o $\mat{A}\T$" value={`${(2 * q + 1) * l}`} />
-          {q === 0 && <Readout label="Cota de HMT para $\E\|\cdot\|_2 / \sigma_{k+1}$" value={hmt === null ? 'requiere p ≥ 2' : num(hmt, 2)} />}
+          <Readout label={en ? "$\\|\\mat{A} - \\mat{Q}\\mat{Q}\\T\\mat{A}\\|_2 / \\sigma_{k+1}$ ($k + p$ columns)" : "$\\|\\mat{A} - \\mat{Q}\\mat{Q}\\T\\mat{A}\\|_2 / \\sigma_{k+1}$ ($k + p$ columnas)"} value={num(res.errRange / sk1, 3)} />
+          <Readout label={en ? "$\\|\\mat{A} - \\tilde{\\mat{A}}_k\\|_2 / \\sigma_{k+1}$ (rank $k$)" : "$\\|\\mat{A} - \\tilde{\\mat{A}}_k\\|_2 / \\sigma_{k+1}$ (rango $k$)"} value={num(ratioK, 3)} emphasis />
+          <Readout label={en ? "$\\|\\mat{A} - \\tilde{\\mat{A}}_k\\|_F$ versus optimal" : "$\\|\\mat{A} - \\tilde{\\mat{A}}_k\\|_F$ frente al óptimo"} value={`${num(res.errKF / tailF, 3)} ×`} />
+          <Readout label={en ? "Relative error of $\\tilde\\sigma_1$ and $\\tilde\\sigma_k$" : "Error relativo de $\\tilde\\sigma_1$ y de $\\tilde\\sigma_k$"} value={`${num(relTop * 100, 1)} %,  ${num(relK * 100, 1)} %`} />
+          <Readout label={en ? "Matrix-vector products with $\\mat{A}$ or $\\mat{A}\\T$" : "Productos matriz-vector con $\\mat{A}$ o $\\mat{A}\\T$"} value={`${(2 * q + 1) * l}`} />
+          {q === 0 && <Readout label={en ? "HMT bound for $\\E\\|\\cdot\\|_2 / \\sigma_{k+1}$" : "Cota de HMT para $\\E\\|\\cdot\\|_2 / \\sigma_{k+1}$"} value={hmt === null ? (en ? 'requires p ≥ 2' : 'requiere p ≥ 2') : num(hmt, 2)} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -155,9 +157,9 @@ export default function RandomizedRangeFinder() {
       }
     >
       <div ref={ref} style={{ minWidth: 0, width: '100%' }}>
-        <svg width={W} height={hA} role="img" aria-label="Peso de cada columna del sketch sobre cada dirección singular" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={hA} role="img" aria-label={en ? "Weight of each sketch column on each singular direction" : "Peso de cada columna del sketch sobre cada dirección singular"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={L} y={11} style={{ ...svgText, fontWeight: 600 }}>
-            {W < 560 ? `${stage.label}: peso por dirección j` : `${stage.label}: peso de cada columna sobre la dirección singular j`}
+            {W < 560 ? `${stageLabel(stage.label)}: ${en ? "weight per direction j" : "peso por dirección j"}` : `${stageLabel(stage.label)}: ${en ? "weight of each column on singular direction j" : "peso de cada columna sobre la dirección singular j"}`}
           </text>
           <g transform="translate(0, 18)">
             {cells.map((c) => (
@@ -170,9 +172,9 @@ export default function RandomizedRangeFinder() {
           </g>
         </svg>
 
-        <svg width={W} height={hB} role="img" aria-label="Fracción capturada de cada dirección singular" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={hB} role="img" aria-label={en ? "Captured fraction of each singular direction" : "Fracción capturada de cada dirección singular"} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={L} y={11} style={{ ...svgText, fontWeight: 600 }}>
-            {W < 560 ? (final ? 'eⱼ conservada en el rango k' : 'eⱼ capturada, ‖Qᵀeⱼ‖²') : final ? 'fracción de cada eⱼ que conserva la aproximación de rango k' : 'fracción de cada eⱼ dentro del espacio generado, ‖Qᵀeⱼ‖²'}
+            {W < 560 ? (final ? (en ? 'eⱼ retained at rank k' : 'eⱼ conservada en el rango k') : (en ? 'eⱼ captured, ‖Qᵀeⱼ‖²' : 'eⱼ capturada, ‖Qᵀeⱼ‖²')) : final ? (en ? 'fraction of each eⱼ retained by the rank-k approximation' : 'fracción de cada eⱼ que conserva la aproximación de rango k') : (en ? 'fraction of each eⱼ in the generated space, ‖Qᵀeⱼ‖²' : 'fracción de cada eⱼ dentro del espacio generado, ‖Qᵀeⱼ‖²')}
           </text>
           <line x1={L} x2={W - Rm} y1={bTop + bH} y2={bTop + bH} stroke="var(--viz-axis)" />
           <line x1={L} x2={W - Rm} y1={bTop} y2={bTop} stroke="var(--viz-grid)" strokeDasharray="2 3" />
@@ -199,7 +201,7 @@ export default function RandomizedRangeFinder() {
           )}
         </svg>
 
-        <svg width={W} height={hC} role="img" aria-label="Espectro verdadero, valores singulares estimados y error" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={hC} role="img" aria-label={en ? "True spectrum, estimated singular values and error" : "Espectro verdadero, valores singulares estimados y error"} style={{ display: 'block', maxWidth: '100%' }}>
           {decades.map((e) => (
             <g key={e}>
               <line x1={L} x2={W - Rm} y1={px(yOf(10 ** e))} y2={px(yOf(10 ** e))} stroke="var(--viz-grid)" />
@@ -217,11 +219,11 @@ export default function RandomizedRangeFinder() {
           <line x1={L} x2={W - Rm} y1={px(yOf(sk1))} y2={px(yOf(sk1))} stroke={C_OPT} strokeDasharray="5 4" strokeWidth={1.25} />
           {final && <line x1={L} x2={W - Rm} y1={px(yOf(res.errK))} y2={px(yOf(res.errK))} stroke={C_EST} strokeWidth={1.75} />}
           <text x={W - Rm - 2} y={px(yOf(sk1) + (final && res.errK > sk1 * 1.25 ? 11 : -7))} textAnchor="end" style={{ ...svgText, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
-            σₖ₊₁ (óptimo)
+            {en ? "σₖ₊₁ (optimal)" : "σₖ₊₁ (óptimo)"}
           </text>
           {final && res.errK > sk1 * 1.08 && (
             <text x={W - Rm - 2} y={px(yOf(res.errK) - 7)} textAnchor="end" style={{ ...svgText, fill: C_EST, fontWeight: 600, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
-              error obtenido
+              {en ? "resulting error" : "error obtenido"}
             </text>
           )}
           <line x1={px(kLine)} x2={px(kLine)} y1={cTop - 4} y2={hC - cBot + 4} stroke="var(--ink-2)" strokeDasharray="3 3" strokeWidth={1} />
@@ -232,16 +234,16 @@ export default function RandomizedRangeFinder() {
             </text>
           ))}
           <text x={W - Rm} y={hC - 1} textAnchor="end" style={svgText}>
-            índice j de la dirección singular
+            {en ? "singular direction index j" : "índice j de la dirección singular"}
           </text>
         </svg>
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
-              { label: 'sketch (columnas de la etapa)', color: C_SKETCH, kind: 'area' },
-              { label: '$\\sigma_j$ verdaderos', color: 'var(--ink-3)', kind: 'line' },
-              { label: '$\\tilde\\sigma_i$ estimados y error obtenido', color: C_EST, kind: 'dot' },
-              { label: 'óptimo $\\sigma_{k+1}$', color: C_OPT, kind: 'dash' },
+              { label: (en ? 'sketch (stage columns)' : 'sketch (columnas de la etapa)'), color: C_SKETCH, kind: 'area' },
+              { label: (en ? 'true $\\sigma_j$' : '$\\sigma_j$ verdaderos'), color: 'var(--ink-3)', kind: 'line' },
+              { label: (en ? 'estimated $\\tilde\\sigma_i$ and resulting error' : '$\\tilde\\sigma_i$ estimados y error obtenido'), color: C_EST, kind: 'dot' },
+              { label: (en ? 'optimal $\\sigma_{k+1}$' : 'óptimo $\\sigma_{k+1}$'), color: C_OPT, kind: 'dash' },
             ]}
           />
         </div>

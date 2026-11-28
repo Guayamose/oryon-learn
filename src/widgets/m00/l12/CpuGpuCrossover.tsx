@@ -22,8 +22,10 @@ const PATTERN_TXT: Record<Pattern, string> = {
   each: 'X sube y baja en cada paso (como un `.cpu()` dentro del bucle)',
   resident: 'los datos ya están en la GPU: no hay copias',
 };
+const PATTERN_EN: Record<Pattern, string> = { once: 'upload X (and W) initially, k GPU steps, download X at the end', each: 'X goes up and down each step (like `.cpu()` inside the loop)', resident: 'data already reside on GPU: no copies' };
 
-export default function CpuGpuCrossover() {
+export default function CpuGpuCrossover({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [op, setOp] = useState<OpKind>('matmul');
   const [logN, setLogN] = useState(8);
   const [logK, setLogK] = useState(0);
@@ -95,6 +97,13 @@ export default function CpuGpuCrossover() {
 
   const opLabel = op === 'matmul' ? 'X = X @ W' : 'X = torch.tanh(X)';
   const message = (() => {
+    if (en) {
+      if (pattern === 'each' && op === 'elementwise' && nStar === null) return 'An elementwise operation performs one operation per eight bytes moved: if data also cross PCIe every step, the GPU cannot win because PCIe is slower than CPU memory.';
+      if (nStar === null) return 'With these parameters GPU never wins in the displayed range.';
+      if (nStar <= 2 ** LOG_LO + 1e-9) return 'GPU wins throughout the range: data are already there and there is plenty of work.';
+      if (!gpuWins && n < nStar) return `At $n = ${n}$ GPU loses: ${pcieFrac > 0.5 ? 'over half its time is spent on PCIe copies' : launchFrac > 0.5 ? 'kernel launches dominate rather than computation' : 'computation is too small to offset fixed costs'}. Increase $n$ or chain more operations.`;
+      return `At $n = ${n}$ GPU is ${speed.toFixed(speed >= 10 ? 0 : 1)} times faster. ${pcieFrac > 0.3 ? `Still, ${Math.round(pcieFrac * 100)}% of its time is copying: it would gain more if data were already there.` : ''}`;
+    }
     if (pattern === 'each' && op === 'elementwise' && nStar === null)
       return 'Una operación elemento a elemento hace una operación por cada ocho bytes que mueve: si además los datos cruzan PCIe en cada paso, la GPU no puede ganar nunca, porque PCIe es más lento que la propia memoria de la CPU.';
     if (nStar === null) return 'Con estos parámetros la GPU no gana en ningún tamaño del rango.';
@@ -119,43 +128,43 @@ export default function CpuGpuCrossover() {
   return (
     <Widget
       layout="bottom"
-      hint="Mueve $n$ y $k$ y cambia el patrón de copias. La banda verde marca los tamaños en los que la GPU gana; las barras desglosan el tiempo en el $n$ actual."
+      hint={en ? 'Adjust $n$ and $k$ and change the copy pattern. The green band marks sizes where GPU wins; bars break down time at the current $n$.' : 'Mueve $n$ y $k$ y cambia el patrón de copias. La banda verde marca los tamaños en los que la GPU gana; las barras desglosan el tiempo en el $n$ actual.'}
       onReset={reset}
       controls={
         <>
-          <ControlGroup title="Trabajo">
+          <ControlGroup title={en ? 'Work' : 'Trabajo'}>
             <Segmented
-              label="Operación"
+              label={en ? 'Operation' : 'Operación'}
               value={op}
               onChange={setOp}
               options={[
                 { value: 'matmul', label: 'matmul' },
-                { value: 'elementwise', label: 'tanh (elemento a elemento)' },
+                { value: 'elementwise', label: en ? 'tanh (elementwise)' : 'tanh (elemento a elemento)' },
               ]}
             />
-            <Slider label="Tamaño $n$ (matrices $n \times n$)" value={logN} min={LOG_LO} max={LOG_HI} step={0.25} onChange={setLogN} format={() => `${n} (${fmtBytes(4 * n * n)})`} />
-            <Slider label="Operaciones encadenadas $k$" value={logK} min={0} max={3} step={0.05} onChange={setLogK} format={() => `${k}`} />
+            <Slider label={en ? String.raw`Size $n$ ($n \times n$ matrices)` : String.raw`Tamaño $n$ (matrices $n \times n$)`} value={logN} min={LOG_LO} max={LOG_HI} step={0.25} onChange={setLogN} format={() => `${n} (${fmtBytes(4 * n * n)})`} />
+            <Slider label={en ? 'Chained operations $k$' : 'Operaciones encadenadas $k$'} value={logK} min={0} max={3} step={0.05} onChange={setLogK} format={() => `${k}`} />
           </ControlGroup>
-          <ControlGroup title="Datos">
+          <ControlGroup title={en ? 'Data' : 'Datos'}>
             <Segmented
-              label="Copias por PCIe"
+              label={en ? 'PCIe copies' : 'Copias por PCIe'}
               value={pattern}
               onChange={setPattern}
               options={[
-                { value: 'once', label: 'al principio y al final' },
-                { value: 'each', label: 'en cada paso' },
-                { value: 'resident', label: 'ya en la GPU' },
+                { value: 'once', label: en ? 'at start and end' : 'al principio y al final' },
+                { value: 'each', label: en ? 'every step' : 'en cada paso' },
+                { value: 'resident', label: en ? 'already on GPU' : 'ya en la GPU' },
               ]}
             />
-            <Toggle label="Ajustar el hardware (tus medidas)" checked={edit} onChange={setEdit} />
+            <Toggle label={en ? 'Adjust hardware (your measurements)' : 'Ajustar el hardware (tus medidas)'} checked={edit} onChange={setEdit} />
             {edit && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))', gap: '0.2rem 1rem', minWidth: 0 }}>
                 {hwSlider('pCpu', 'CPU, matmul', 50, 3000, 10, 'GFLOP/s')}
                 {hwSlider('pGpu', 'GPU, matmul', 1, 80, 0.5, 'TFLOP/s')}
-                {hwSlider('bwCpu', 'CPU, memoria', 5, 200, 1, 'GB/s')}
-                {hwSlider('bwGpu', 'GPU, memoria', 50, 3000, 10, 'GB/s')}
+                {hwSlider('bwCpu', en ? 'CPU, memory' : 'CPU, memoria', 5, 200, 1, 'GB/s')}
+                {hwSlider('bwGpu', en ? 'GPU, memory' : 'GPU, memoria', 50, 3000, 10, 'GB/s')}
                 {hwSlider('pcie', 'PCIe', 1, 64, 0.5, 'GB/s')}
-                {hwSlider('launch', 'Lanzamiento de kernel', 1, 40, 0.5, 'µs')}
+                {hwSlider('launch', en ? 'Kernel launch' : 'Lanzamiento de kernel', 1, 40, 0.5, 'µs')}
               </div>
             )}
           </ControlGroup>
@@ -163,11 +172,11 @@ export default function CpuGpuCrossover() {
       }
       readouts={
         <>
-          <Readout label="tiempo en CPU" value={fmtTime(c.cpu)} color={C_CPU} />
-          <Readout label="tiempo en GPU" value={fmtTime(c.gpu)} color={C_GPU} />
-          <Readout label="aceleración de la GPU" value={speed >= 1 ? `×${speed.toFixed(speed >= 10 ? 0 : 1)}` : `×${speed.toFixed(2)} (más lenta)`} emphasis />
-          <Readout label="parte del tiempo GPU en PCIe" value={`${Math.round(pcieFrac * 100)} %`} color={C_PCIE} />
-          <Readout label="cruce $n^*$" value={nStar === null ? 'no hay' : nStar <= 2 ** LOG_LO + 1e-9 ? `≤ ${2 ** LOG_LO}` : `≈ ${Math.round(nStar)}`} />
+          <Readout label={en ? 'CPU time' : 'tiempo en CPU'} value={fmtTime(c.cpu)} color={C_CPU} />
+          <Readout label={en ? 'GPU time' : 'tiempo en GPU'} value={fmtTime(c.gpu)} color={C_GPU} />
+          <Readout label={en ? 'GPU speedup' : 'aceleración de la GPU'} value={speed >= 1 ? `×${speed.toFixed(speed >= 10 ? 0 : 1)}` : `×${speed.toFixed(2)} (${en ? 'slower' : 'más lenta'})`} emphasis />
+          <Readout label={en ? 'GPU time spent on PCIe' : 'parte del tiempo GPU en PCIe'} value={`${Math.round(pcieFrac * 100)} %`} color={C_PCIE} />
+          <Readout label={en ? 'crossover $n^*$' : 'cruce $n^*$'} value={nStar === null ? (en ? 'none' : 'no hay') : nStar <= 2 ** LOG_LO + 1e-9 ? `≤ ${2 ** LOG_LO}` : `≈ ${Math.round(nStar)}`} />
           <Callout tone={gpuWins ? 'good' : 'warn'}>
             <RichText text={message} />
           </Callout>
@@ -176,9 +185,9 @@ export default function CpuGpuCrossover() {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ padding: '0 0.2rem 0.3rem', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', overflowWrap: 'anywhere' }}>
-          <code>{opLabel}</code> {k > 1 ? `${k} veces` : 'una vez'} · <RichText text={PATTERN_TXT[pattern]} />
+          <code>{opLabel}</code> {k > 1 ? `${k} ${en ? 'times' : 'veces'}` : (en ? 'once' : 'una vez')} · <RichText text={en ? PATTERN_EN[pattern] : PATTERN_TXT[pattern]} />
         </div>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label="Tiempo total en CPU y GPU frente al tamaño de la matriz">
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? 'Total CPU and GPU time versus matrix size' : 'Tiempo total en CPU y GPU frente al tamaño de la matriz'}>
           {/* zona en la que gana la GPU */}
           {eStar !== null && <rect x={r2(X(eStar))} y={PT} width={r2(PL + iw - X(eStar))} height={ih} fill={C_WIN} fillOpacity={0.1} />}
           {/* rejilla */}
@@ -200,7 +209,7 @@ export default function CpuGpuCrossover() {
           ))}
           <line x1={PL} x2={PL + iw} y1={PT + ih} y2={PT + ih} stroke="var(--ink-3)" />
           <text x={PL + iw} y={H - 4} textAnchor="end" fontSize={11} fill="var(--ink-2)">
-            n (escala log)
+            {en ? 'n (log scale)' : 'n (escala log)'}
           </text>
           {/* curvas */}
           {pattern !== 'resident' && <path d={path((s) => s.gpuNoCopy)} fill="none" stroke={C_GPU} strokeWidth={1.6} strokeDasharray="5 4" opacity={0.75} />}
@@ -219,7 +228,7 @@ export default function CpuGpuCrossover() {
                 fill="var(--ink)"
                 style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 4, strokeLinejoin: 'round' }}
               >
-                {`cruce n* ≈ ${Math.round(nStar as number)}`}
+                {`${en ? 'crossover' : 'cruce'} n* ≈ ${Math.round(nStar as number)}`}
               </text>
             </g>
           )}
@@ -229,7 +238,7 @@ export default function CpuGpuCrossover() {
           <circle cx={r2(X(logN))} cy={r2(Y(c.gpu))} r={4.5} fill={C_GPU} />
           {eStar !== null && (
             <text x={PL + iw - 6} y={PT + 13} textAnchor="end" fontSize={11} fill={C_WIN} fontWeight={600} style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 4, strokeLinejoin: 'round' }}>
-              la GPU gana
+              {en ? 'GPU wins' : 'la GPU gana'}
             </text>
           )}
         </svg>
@@ -238,15 +247,15 @@ export default function CpuGpuCrossover() {
             items={[
               { label: 'CPU', color: C_CPU, kind: 'line' },
               { label: 'GPU, total', color: C_GPU, kind: 'line' },
-              ...(pattern !== 'resident' ? [{ label: 'GPU sin copias', color: C_GPU, kind: 'dash' as const }] : []),
+              ...(pattern !== 'resident' ? [{ label: en ? 'GPU without copies' : 'GPU sin copias', color: C_GPU, kind: 'dash' as const }] : []),
             ]}
           />
         </div>
 
         {/* desglose en el n actual */}
-        <svg width={W} height={2 * BH + 46} viewBox={`0 0 ${W} ${2 * BH + 46}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={`Desglose del tiempo en n = ${n}`}>
+        <svg width={W} height={2 * BH + 46} viewBox={`0 0 ${W} ${2 * BH + 46}`} style={{ display: 'block', maxWidth: '100%' }} role="img" aria-label={en ? `Time breakdown at n = ${n}` : `Desglose del tiempo en n = ${n}`}>
           <text x={0} y={12} fontSize={11.5} fontWeight={600} fill="var(--ink-2)">
-            {`Desglose en n = ${n} (escala lineal)`}
+            {en ? `Breakdown at n = ${n} (linear scale)` : `Desglose en n = ${n} (escala lineal)`}
           </text>
           <text x={BL - 6} y={20 + BH / 2 + 4} textAnchor="end" fontSize={11} fill="var(--ink-2)">
             CPU
@@ -271,9 +280,9 @@ export default function CpuGpuCrossover() {
         <div style={{ padding: '0 0.2rem', minWidth: 0 }}>
           <Legend
             items={[
-              { label: `copias PCIe (${fmtTime(c.h2d + c.d2h)})`, color: C_PCIE, kind: 'area' },
-              { label: `lanzamientos (${fmtTime(c.launch)})`, color: C_LAUNCH, kind: 'area' },
-              { label: `cómputo GPU (${fmtTime(c.compute)})`, color: C_GPU, kind: 'area' },
+              { label: `${en ? 'PCIe copies' : 'copias PCIe'} (${fmtTime(c.h2d + c.d2h)})`, color: C_PCIE, kind: 'area' },
+              { label: `${en ? 'launches' : 'lanzamientos'} (${fmtTime(c.launch)})`, color: C_LAUNCH, kind: 'area' },
+              { label: `${en ? 'GPU compute' : 'cómputo GPU'} (${fmtTime(c.compute)})`, color: C_GPU, kind: 'area' },
             ]}
           />
         </div>

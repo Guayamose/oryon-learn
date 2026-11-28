@@ -62,7 +62,8 @@ function evaluate(data: Summary[], concentration: number) {
 }
 
 /** Compara muestras IV débiles y cobertura de Wald y Anderson-Rubin. */
-export default function WeakIVDistribution() {
+export default function WeakIVDistribution({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [strength, setStrength] = useState(5);
   const [seed, setSeed] = useState(SEED);
   const [ref, width] = useWidth<HTMLDivElement>(650, 260);
@@ -82,22 +83,22 @@ export default function WeakIVDistribution() {
   const outsideOLS = result.ols.filter(x => x < lower || x >= upper).length;
   const outsideIV = result.iv.filter(x => x < lower || x >= upper).length;
   const paragraph = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.55rem 0' };
-  return <Widget layout="bottom" hint="Reduce la concentración y compara las colas y las coberturas; cambia la semilla para repetir."
+  return <Widget layout="bottom" hint={english ? "Reduce concentration and compare tails and coverage; change the seed to repeat." : "Reduce la concentración y compara las colas y las coberturas; cambia la semilla para repetir."}
     onReset={() => { setStrength(5); setSeed(SEED); }}
     controls={<>
-      <Slider label="Parámetro de concentración λ" min={0} max={80} step={1} value={strength} onChange={setStrength} />
-      <Slider label="Semilla" min={SEED} max={SEED + 4} step={1} value={seed} onChange={setSeed} />
+      <Slider label={english ? "Concentration parameter λ" : "Parámetro de concentración λ"} min={0} max={80} step={1} value={strength} onChange={setStrength} />
+      <Slider label={english ? "Seed" : "Semilla"} min={SEED} max={SEED + 4} step={1} value={seed} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="Mediana OLS" value={num(result.medianOLS, 3)} />
-      <Readout label="Mediana MC2E" value={num(result.medianIV, 3)} emphasis />
-      <Readout label="Cobertura Wald nominal 95 %" value={pct(result.wald, 1)} />
-      <Readout label="Cobertura AR nominal 95 %" value={pct(result.ar, 1)} />
-      <Readout label="F medio de primera etapa" value={num(result.meanF, 2)} />
+      <Readout label={english ? "OLS median" : "Mediana OLS"} value={num(result.medianOLS, 3)} />
+      <Readout label={english ? "2SLS median" : "Mediana MC2E"} value={num(result.medianIV, 3)} emphasis />
+      <Readout label={english ? "Nominal 95% Wald coverage" : "Cobertura Wald nominal 95 %"} value={pct(result.wald, 1)} />
+      <Readout label={english ? "Nominal 95% AR coverage" : "Cobertura AR nominal 95 %"} value={pct(result.ar, 1)} />
+      <Readout label={english ? "Mean first-stage F" : "F medio de primera etapa"} value={num(result.meanF, 2)} />
     </>}>
-    <p style={paragraph}>Cada curva cuenta la fracción de {REPS} réplicas que cae en cada intervalo; la línea vertical marca el efecto verdadero, 1. Los valores fuera de la ventana no desaparecen del experimento: OLS {outsideOLS}, MC2E {outsideIV}.</p>
+    <p style={paragraph}>{english ? <> Each curve counts the fraction of {REPS} replicates in each interval; the vertical line marks the true effect, 1. Values outside the window do not disappear from the experiment: OLS {outsideOLS}, 2SLS {outsideIV}.</> : <> Cada curva cuenta la fracción de {REPS} réplicas que cae en cada intervalo; la línea vertical marca el efecto verdadero, 1. Los valores fuera de la ventana no desaparecen del experimento: OLS {outsideOLS}, MC2E {outsideIV}.</>}</p>
     <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
-      <svg width="100%" height="250" viewBox={'0 0 ' + width + ' 250'} role="img" aria-label="Histogramas de OLS y MC2E en réplicas simuladas">
+      <svg width="100%" height="250" viewBox={'0 0 ' + width + ' 250'} role="img" aria-label={english ? "OLS and 2SLS histograms across simulated replicates" : "Histogramas de OLS y MC2E en réplicas simuladas"}>
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--line)" />
         <line x1={left} x2={left} y1={top} y2={bottom} stroke="var(--line)" />
         <line x1={r2(sx(1))} x2={r2(sx(1))} y1={top} y2={bottom} stroke="var(--ink-2)" strokeDasharray="5 4" />
@@ -106,11 +107,11 @@ export default function WeakIVDistribution() {
         <text x={left - 4} y={top + 4} textAnchor="end" fontSize="10" fill="var(--ink-2)">{pct(ymax, 1)}</text>
         <text x={left - 4} y={bottom} textAnchor="end" fontSize="10" fill="var(--ink-2)">0</text>
         {[lower, 0, 1, 2, upper].map(v => <text key={v} x={r2(sx(v))} y={bottom + 16} textAnchor="middle" fontSize="10" fill="var(--ink-2)">{num(v, 1)}</text>)}
-        <text x={r2((left + right) / 2)} y="244" textAnchor="middle" fontSize="11" fill="var(--ink-2)">Estimación del coeficiente</text>
+        <text x={r2((left + right) / 2)} y="244" textAnchor="middle" fontSize="11" fill="var(--ink-2)">{english ? 'Coefficient estimate' : 'Estimación del coeficiente'}</text>
       </svg>
     </div>
-    <Legend items={[{ label: 'OLS', color: 'var(--viz-1)' }, { label: 'MC2E', color: 'var(--viz-2)' }]} />
-    <p style={paragraph}>En cada réplica, tres columnas normales se centran y ortonormalizan en Q. Generamos v y ε normales estándar independientes y centradas, u=0,8v+0,6ε, x=√λq₁+v e y=x+u. Hay constante, {N} observaciones y tres instrumentos excluidos. La fuerza λ es la concentración condicional de esta construcción; las mismas perturbaciones se usan al mover el deslizador.</p>
-    <p style={paragraph}>La cobertura de Wald usa el error clásico estructural y cuantil normal. AR contrasta el valor verdadero con F de 3 y 116 grados de libertad y es exacto bajo este modelo normal homocedástico, también con λ=0. Cada proporción tiene incertidumbre Monte Carlo: cerca del 95 %, el error estándar es aproximadamente 0,9 puntos porcentuales. Estos resultados describen el experimento, no una garantía para datos heterocedásticos o dependientes.</p>
+    <Legend items={[{ label: 'OLS', color: 'var(--viz-1)' }, { label: english ? '2SLS' : 'MC2E', color: 'var(--viz-2)' }]} />
+    <p style={paragraph}>{english ? <> In each replicate, three normal columns are centered and orthonormalized into Q. Generate independent centered standard normals v and ε, u=0.8v+0.6ε, x=√λq₁+v and y=x+u. There is a constant, {N} observations and three excluded instruments. Strength λ is conditional concentration in this construction; the same disturbances are used as the slider moves.</> : <> En cada réplica, tres columnas normales se centran y ortonormalizan en Q. Generamos v y ε normales estándar independientes y centradas, u=0,8v+0,6ε, x=√λq₁+v e y=x+u. Hay constante, {N} observaciones y tres instrumentos excluidos. La fuerza λ es la concentración condicional de esta construcción; las mismas perturbaciones se usan al mover el deslizador.</>}</p>
+    <p style={paragraph}>{english ? "Wald coverage uses the classical structural standard error and normal quantile. AR tests the true value with F on 3 and 116 degrees of freedom and is exact under this normal homoskedastic model, including λ=0. Each proportion has Monte Carlo uncertainty: near 95% the standard error is about 0.9 percentage points. These results describe the experiment, not a guarantee for heteroskedastic or dependent data." : <> La cobertura de Wald usa el error clásico estructural y cuantil normal. AR contrasta el valor verdadero con F de 3 y 116 grados de libertad y es exacto bajo este modelo normal homocedástico, también con λ=0. Cada proporción tiene incertidumbre Monte Carlo: cerca del 95 %, el error estándar es aproximadamente 0,9 puntos porcentuales. Estos resultados describen el experimento, no una garantía para datos heterocedásticos o dependientes.</>}</p>
   </Widget>;
 }

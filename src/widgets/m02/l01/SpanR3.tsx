@@ -87,7 +87,8 @@ type Count = "1" | "2" | "3";
  * de la envolvente. El usuario cierra el ángulo entre v1 y v2 hasta hacerlos paralelos o saca v3 del plano de los
  * otros dos y ve cómo la caja se aplasta.
  */
-export default function SpanR3() {
+export default function SpanR3({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [count, setCount] = useState<Count>("3");
   const [phiDeg, setPhiDeg] = useState(70);
   const [h, setH] = useState(H0);
@@ -163,14 +164,25 @@ export default function SpanR3() {
       text: "$\\vb{v}_3$ sale del plano: las combinaciones llenan un paralelepípedo sólido y la envolvente es todo $\\R^3$.",
     };
 
+
+  if (en) {
+    if (m === 1) status = { tone: 'info', text: 'A nonzero vector spans a line: all its multiples $c_1\\vb{v}_1$. With $0 \\le c_1 \\le 1$ we obtain the segment from $\\vb{0}$ to $\\vb{v}_1$.' };
+    else if (m === 2 && parallel12) status = { tone: 'warn', text: '$\\vb{v}_1$ and $\\vb{v}_2$ are parallel: the parallelogram has collapsed to a segment and the span is only a line.' };
+    else if (m === 2) status = { tone: 'info', text: 'Two nonparallel vectors: combinations with $0 \\le c_i \\le 1$ form the parallelogram with sides $\\vb{v}_1$ and $\\vb{v}_2$, and the span is a plane through the origin.' };
+    else if (parallel12 && v3InPlane) status = { tone: 'warn', text: 'Three vectors and only a plane: $\\vb{v}_1 \\parallel \\vb{v}_2$ and $\\vb{v}_3$ lies in their plane.' };
+    else if (parallel12) status = { tone: 'warn', text: '$\\vb{v}_1 \\parallel \\vb{v}_2$: although $\\vb{v}_3$ leaves the plane, only two independent directions remain and the span is a plane.' };
+    else if (v3InPlane) status = { tone: 'warn', text: '$\\vb{v}_3$ lies in the plane of $\\vb{v}_1$ and $\\vb{v}_2$: it is their combination, does not enlarge the span, and the box flattens.' };
+    else status = { tone: 'good', text: '$\\vb{v}_3$ leaves the plane: combinations fill a solid parallelepiped and the span is all of $\\R^3$.' };
+  }
+
   const dimText =
     dim === 0
-      ? "0\\ (\\text{el origen})"
+      ? (en ? "0\\ (\\text{the origin})" : "0\\ (\\text{el origen})")
       : dim === 1
-        ? "1\\ (\\text{recta})"
+        ? (en ? "1\\ (\\text{line})" : "1\\ (\\text{recta})")
         : dim === 2
-          ? "2\\ (\\text{plano})"
-          : "3\\ (\\text{todo } \\R^3)";
+          ? (en ? "2\\ (\\text{plane})" : "2\\ (\\text{plano})")
+          : (en ? "3\\ (\\text{all of } \\R^3)" : "3\\ (\\text{todo } \\R^3)");
 
   const reset = () => {
     setCount("3");
@@ -196,14 +208,14 @@ export default function SpanR3() {
       ? [{ label: "$\\vb{v}_3$", color: C.a3, kind: "arrow" } as LegendItem]
       : []),
     {
-      label: "$\\sum_i c_i\\vb{v}_i$ con $0 \\le c_i \\le 1$",
+      label: (en ? "$\\sum_i c_i\\vb{v}_i$ with $0 \\le c_i \\le 1$" : "$\\sum_i c_i\\vb{v}_i$ con $0 \\le c_i \\le 1$"),
       color: C.result,
       kind: "dot",
     },
     ...(dim === 2
       ? [
           {
-            label: "envolvente (plano)",
+            label: (en ? "span (plane)" : "envolvente (plano)"),
             color: C.result,
             kind: "area",
           } as LegendItem,
@@ -211,7 +223,7 @@ export default function SpanR3() {
       : dim === 1
         ? [
             {
-              label: "envolvente (recta)",
+              label: (en ? "span (line)" : "envolvente (recta)"),
               color: C.result,
               kind: "line",
             } as LegendItem,
@@ -220,7 +232,7 @@ export default function SpanR3() {
     ...(showRef
       ? [
           {
-            label: "plano de $\\vb{v}_1$ y $\\vb{v}_2$",
+            label: (en ? "plane of $\\vb{v}_1$ and $\\vb{v}_2$" : "plano de $\\vb{v}_1$ y $\\vb{v}_2$"),
             color: "var(--ink-3)",
             kind: "area",
           } as LegendItem,
@@ -234,12 +246,13 @@ export default function SpanR3() {
 
   return (
     <Widget
-      hint="Gira la escena arrastrando. Quita y añade vectores, cierra el ángulo entre $\vb{v}_1$ y $\vb{v}_2$ o lleva la altura de $\vb{v}_3$ a cero."
+      locale={locale}
+      hint={en ? "Drag to rotate the scene. Remove or add vectors, close the angle between $\\vb{v}_1$ and $\\vb{v}_2$, or set the height of $\\vb{v}_3$ to zero." : "Gira la escena arrastrando. Quita y añade vectores, cierra el ángulo entre $\\vb{v}_1$ y $\\vb{v}_2$ o lleva la altura de $\\vb{v}_3$ a cero."}
       onReset={reset}
       controls={
         <>
           <Segmented
-            label="Vectores del conjunto"
+            label={en ? "Vectors in the set" : "Vectores del conjunto"}
             value={count}
             onChange={setCount}
             options={[
@@ -250,7 +263,7 @@ export default function SpanR3() {
           />
           <div style={dimStyle(m < 2)}>
             <Slider
-              label="Ángulo entre $\vb{v}_1$ y $\vb{v}_2$"
+              label={en ? "Angle between $\\vb{v}_1$ and $\\vb{v}_2$" : "Ángulo entre $\\vb{v}_1$ y $\\vb{v}_2$"}
               value={phiDeg}
               min={0}
               max={180}
@@ -263,7 +276,7 @@ export default function SpanR3() {
           </div>
           <div style={dimStyle(m < 3)}>
             <Slider
-              label="Altura $h$ de $\vb{v}_3$"
+              label={en ? "Height $h$ of $\\vb{v}_3$" : "Altura $h$ de $\\vb{v}_3$"}
               value={h}
               min={-2}
               max={2}
@@ -278,19 +291,19 @@ export default function SpanR3() {
           </div>
           <div>
             <Button onClick={toggleEdge}>
-              {edgeOn ? "Vista inicial" : "Ver de canto"}
+              {edgeOn ? (en ? "Initial view" : "Vista inicial") : (en ? "View edge-on" : "Ver de canto")}
             </Button>
           </div>
         </>
       }
       readouts={
         <>
-          <Readout label="Dimensión" value={dimText} tex emphasis />
-          <Readout label="Forma" value={shapeName(dim, vs)} />
+          <Readout label={en ? "Dimension" : "Dimensión"} value={dimText} tex emphasis />
+          <Readout label={en ? "Shape" : "Forma"} value={en ? ({ 'un punto': 'a point', 'segmento': 'line segment', 'paralelepípedo': 'parallelepiped', 'hexágono plano': 'flat hexagon', 'paralelogramo': 'parallelogram' } as Record<string, string>)[shapeName(dim, vs)] : shapeName(dim, vs)} />
           {m === 3 && (
             <Readout
               label="$\vb{v}_3 \in \spn\{\vb{v}_1, \vb{v}_2\}$"
-              value={spanContains([v1, v2], v3) ? "sí" : "no"}
+              value={spanContains([v1, v2], v3) ? (en ? "yes" : "sí") : "no"}
             />
           )}
           <Callout tone={status.tone}>
@@ -309,7 +322,7 @@ export default function SpanR3() {
           extent={3}
           axes={false}
           camera={cam}
-          ariaLabel="Vectores en el espacio, nube de combinaciones lineales y su envolvente"
+          ariaLabel={en ? "Vectors in space, cloud of linear combinations and their span" : "Vectores en el espacio, nube de combinaciones lineales y su envolvente"}
         >
           {AXES.map((a, i) => (
             <Curve3D key={`ax${i}`} points={a} color={t.axis} width={1.5} />

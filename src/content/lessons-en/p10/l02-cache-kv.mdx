@@ -1,0 +1,694 @@
+---
+lesson: p10-l02
+status: completa
+summary: "Implement a preallocated KV cache per layer with separate prefill and decoding paths, correct RoPE positions and GQA support; verify token-by-token greedy-generation equality with and without caching, and measure speedup and memory."
+objectives:
+  - "Explain why causal prefix keys and values can be cached."
+  - "Implement a preallocated per-layer KV cache with valid lengths."
+  - "Split prefill and decoding using absolute positions and the correct causal mask."
+  - "Demonstrate token-by-token equality of cached and uncached greedy generation, and compare their logits in FP32 and bf16."
+  - "Measure cache speedup and memory as a function of context length."
+---
+
+import RecomputeStaircase from '@/widgets/p10/l02/RecomputeStaircase';
+import KVCacheGrowth from '@/widgets/p10/l02/KVCacheGrowth';
+import AbsolutePositions from '@/widgets/p10/l02/AbsolutePositions';
+import SpeedupModel from '@/widgets/p10/l02/SpeedupModel';
+
+## Work repeated by the baseline
+
+The engine from the <Ref to="p10-l01">previous lesson</Ref> generates as follows: run the model on the prompt, choose the most probable token, append it and rerun the model on the **entire** prefix. To produce token 500 it projects the previous 499 positions again, layer by layer, although it already did so in calls 499, 498 and every earlier one. If outputs at those positions never changed, that work would be wasted.
+
+They do not change because of the <Ref to="m18.causal-mask">causal mask</Ref>: no position can look to its right, so adding text on the right changes nothing already calculated. A new position only needs past keys and values at each layer. If stored, each call after the prompt processes **one** position instead of all of them. That memory is the <Ref to="m18.kv-cache">KV cache</Ref>, introduced conceptually in the transformers module and now built, proved and measured on the custom model.
+
+The figure shows work in both strategies. Each row is a model call; each column is an input position, starting at 0 as in the code.
+
+<Figure title="The recomputation staircase" interactive caption="Each row is a call and each cell a projected position. Without cache, call $i$ reprojects the whole prefix (red); with cache, only the new position (orange) and the rest are read from memory (faint blue). Readouts count projected rows and attention pairs through the animated row.">
+  <RecomputeStaircase client:visible locale="en" />
+</Figure>
+
+What to observe:
+
+- **Without cache, work is a trapezoid; with cache, one row (prefill) plus a diagonal.** For a prompt of $P$ tokens and $G$ generated tokens, the call producing token $i$ processes $P + i - 1$ positions without cache and one with cache, except prefill, which processes all $P$ prompt positions in both.
+- **The first row is identical in both modes.** The first token comes from prefill. Cache does not accelerate it; it makes later work cheaper.
+- **The row ratio grows without limit with $G$.** For $P = 6$ and $G = 10$ it is $105/15 = 7$; with $G = 16$ it is already $216/21 \approx 10.3$.
+- **Attention does not disappear.** Even with cache, the new query is compared with every prior key: what is removed is **recomputing** those keys, not **reading** them again.
+
+Both sums fit on one line. Without cache, calls process prefixes of lengths $P, P+1, \dots, P+G-1$; with cache, prefill processes $P$ rows and each of the remaining $G-1$ calls processes one:
+
+$$
+N_{\text{sin}} = \sum_{i=0}^{G-1} (P+i) = GP + \frac{G(G-1)}{2},\qquad
+N_{\text{con}} = P + G - 1,\qquad
+N_{\text{sin}} - N_{\text{con}} = (G-1)P + \frac{(G-1)(G-2)}{2}.
+$$
+
+This counts rows passing through each positionwise projection (Q, K, V, attention output and MLP) in every layer. With fixed $P$, $N_{\text{sin}} = \Theta(G^2)$ and $N_{\text{con}} = \Theta(G)$. Attention worsens by another degree: an uncached call with $t$ positions scores $t(t+1)/2$ causal pairs, and the generation sum is $\Theta(G^3)$; with cache, a call with $t$ valid positions scores $t$ pairs and the sum is $\Theta(G^2)$. Cache removes one degree of growth from each term, but full-context attention remains quadratic in generated length. This quadratic term is addressed by the project’s <Ref to="p10-l08">long-context attention kernels</Ref>.
+
+## Why the past can be stored
+
+The statement “adding text on the right does not change the past” is a theorem with assumptions, each of which will later appear as a real error if violated. Fix a decoder transformer like the baseline and call $\vb{x}_j^{(\ell)}$ the representation of position $j$ at the input of layer $\ell$, with $\ell = 0$ for embeddings, and $\vb{k}_j^{(\ell)}, \vb{v}_j^{(\ell)}$ its key and value in that layer.
+
+<Theorem title="Causal prefix invariance">
+
+Suppose (i) weights remain fixed during generation; (ii) the input at position $j$ is determined by its token and absolute index $j$; (iii) every operation except attention acts positionwise (projections, RMSNorm, MLP, residuals); and (iv) attention at position $i$ combines only keys and values at positions $j \le i$. Then in exact arithmetic, $\vb{x}_i^{(\ell)}$, $\vb{k}_i^{(\ell)}$ and $\vb{v}_i^{(\ell)}$ depend only on tokens $w_0, \dots, w_i$ for every layer $\ell$. In particular, they do not change when tokens are added after $i$.
+
+</Theorem>
+
+The proof is induction over layers. Build it yourself:
+
+<ProofExercise id="invariancia-causal" title="Induction over layers" difficulty={3} statement="Under assumptions (i) to (iv), representation $\vb{x}_i^{(\ell)}$ of each position $i$ in each layer $\ell$ depends only on tokens $w_0, \dots, w_i$." setup="Call $\mathcal{D}(i)$ the property “depends only on $w_0, \dots, w_i$” and induct over $\ell$." steps={[
+  { prompt: String.raw`What is the base case, $\ell = 0$?`, options: [String.raw`$\vb{x}_i^{(0)}$ is the embedding of token $w_i$ with its absolute index $i$, so it satisfies $\mathcal{D}(i)$ by assumption (ii).`, String.raw`$\vb{x}_i^{(0)}$ depends on no token because it is an input vector.`, String.raw`$\vb{x}_i^{(0)}$ depends on every token, but the model learns to ignore the future.`], answer: 0, optionNotes: ["Correct. If the index depended on total length, for example positions counted from the end, the base case would already fail.", String.raw`It depends on token $w_i$: it is its embedding.`, "Causality is not learned by the model; the mask imposes it. There is nothing to ignore here."] },
+  { prompt: String.raw`Suppose all $\vb{x}_j^{(\ell)}$ satisfy $\mathcal{D}(j)$. What can you say about $\vb{k}_j^{(\ell)}$ and $\vb{v}_j^{(\ell)}$?`, options: [String.raw`They satisfy $\mathcal{D}(j)$: they are normalized $\vb{x}_j^{(\ell)}$ multiplied by fixed matrices and, for K, rotated by index $j$.`, String.raw`They satisfy $\mathcal{D}(j)$ only if the head does not use GQA.`, String.raw`They depend on the entire prefix because normalization mixes positions.`], answer: 0, optionNotes: ["Correct: assumptions (i), (ii) and (iii).", "Grouping heads changes how many K and V exist, not their dependencies.", "RMSNorm acts on each vector separately. Normalization along the sequence would violate (iii), and the theorem would no longer hold."] },
+  { prompt: String.raw`Why does the attention output at position $i$ satisfy $\mathcal{D}(i)$?`, options: [String.raw`Because it combines $\vb{q}_i^{(\ell)}$ with $\vb{k}_j^{(\ell)}, \vb{v}_j^{(\ell)}$ for $j \le i$, and each $\mathcal{D}(j)$ with $j \le i$ implies $\mathcal{D}(i)$.`, String.raw`Because softmax assigns almost zero weight to future positions.`, String.raw`Because the cache already contains those keys.`], answer: 0, optionNotes: [String.raw`Correct: dependence on $w_0, \dots, w_j$ with $j \le i$ is in particular dependence only on $w_0, \dots, w_i$.`, "Without a mask, a future position can receive any weight. The mask, assumption (iv), makes it exactly zero.", "That would be circular: the cache is the consequence we want to justify, not an argument."] },
+  { prompt: String.raw`How is the step to layer $\ell+1$ closed?`, options: [String.raw`The residual, second RMSNorm and MLP act only on position $i$, so $\vb{x}_i^{(\ell+1)}$ satisfies $\mathcal{D}(i)$.`, String.raw`Floating-point addition must also be associative.`, String.raw`The prompt must not contain repeated tokens.`], answer: 0, optionNotes: ["Correct. By induction the property holds at every layer and for each layer’s K and V.", "The theorem concerns exact arithmetic. Floating point is precisely what breaks it in practice, as the lab shows.", "Repeated tokens do not enter the argument."] }
+]} conclusion="By induction, each representation, key and value at position $i$ depends only on $w_0, \dots, w_i$: it is fixed once that position is processed and can be stored." />
+
+The theorem says more than “something can be stored.” The only way a future position reads the past is attention, and attention reads only $\vb{k}_j^{(\ell)}$ and $\vb{v}_j^{(\ell)}$. Past representations $\vb{x}_j^{(\ell)}$ and queries $\vb{q}_j^{(\ell)}$ are never reused. Thus the pair $(\vb{k}_j^{(\ell)}, \vb{v}_j^{(\ell)})$ for all layers is exactly the state to retain: storing less would require recomputation, and storing more, such as queries or MLP outputs, adds nothing. The other side of that fact is that cache is the only channel through which the past influences the future, making it a natural point to **intervene** in the model. Replacing a position’s value in one layer changes everything generated afterwards without touching weights, and the mechanistic interpretability project (P11) will use interventions of this kind to locate what information travels where.
+
+Each assumption can fail in its own way. Changing weights mid-generation breaks (i). Counting positions from the end breaks (ii). Batch normalization along the sequence breaks (iii). Assumption (iv) fails if the mask exposes the future, as happens when a block of multiple new tokens is processed without a mask, shown shortly. Note also what the theorem does **not** say: that two floating-point implementations of the same calculation produce identical bits. That gap between function and program is central to the lab.
+
+## Cache design: shape, capacity and valid length
+
+<Definition title="Preallocated KV cache">
+
+For a model with $L$ layers, $h$ query heads, $h_{kv}$ key and value heads of dimension $d_h$, and a batch of $B$ equal-length sequences, the <Concept id="p10.kv-cache-implementation">preallocated KV cache</Concept> stores for each layer $\ell$ two tensors $\mat{K}^{(\ell)}, \mat{V}^{(\ell)} \in \R^{B \times h_{kv} \times C \times d_h}$ of fixed **capacity** $C$ and a **valid length** counter $s^{(\ell)} \le C$. Its contract has two operations:
+
+- `update(l, k, v, pos)` writes a block of $n \ge 1$ positions at `[pos, pos + n)` and requires `pos == s` (no gaps or overwrites) and `pos + n <= C` (no overflow). Afterwards, $s^{(\ell)} \leftarrow \text{pos} + n$.
+- `get(l)` returns views `K[:, :, :s]` and `V[:, :, :s]`: the valid part and nothing else.
+
+</Definition>
+
+Each contract decision addresses a concrete error. **Preallocation** avoids the naive alternative, `torch.cat` at every step, which copies the whole cache to append one position: $\Theta(t)$ bytes per step and $\Theta(G^2)$ total, while fragmenting the allocator. **The counter** separates capacity from content: reserved memory contains garbage (`torch.empty` does not initialize), and only the counter identifies state. **The `pos == s` check** turns an indexing mistake that could otherwise produce plausible false outputs into an immediate exception. **A counter per layer** allows checking all layers advance together; the lab checks this after each generation.
+
+The cache stores K and V **before** expanding them for <Ref to="m18.grouped-query-attention">GQA</Ref>. With $h$ query heads and $h_{kv}$ key and value heads, each KV head serves $h/h_{kv}$ queries; expansion (`repeat_interleave` on the head axis) occurs when reading in each call. Storing the expanded version would multiply memory by $h/h_{kv}$ without adding information. Cache memory for $T$ valid positions and $b$ bytes per component is
+
+$$
+M = 2 \cdot L \cdot B \cdot h_{kv} \cdot T \cdot d_h \cdot b,
+$$
+
+where 2 counts K and V. Physical reservation uses $C$ instead of $T$ and is paid upfront. For SmolLM2-135M ($L = 30$, $h = 9$, $h_{kv} = 3$, $d_h = 64$) in bf16, each token costs $2 \cdot 30 \cdot 3 \cdot 64 \cdot 2 = 23\,040$ bytes, about 22.5 KiB. This is the transformers module’s <Ref to="m18.kv-cache-memory">cache memory calculation</Ref>, now with a model you will run.
+
+<Figure title="The cache grows token by token" interactive caption="Each row is a layer with two tensors: K above and V below, capacity $C$. Prefill writes the $P$ prompt positions (blue) and each decode step writes one more (aqua). Change model, layers and KV heads, and compare valid, reserved and equivalent multi-head attention memory.">
+  <KVCacheGrowth client:visible locale="en" />
+</Figure>
+
+What to observe:
+
+- **Reservation stays fixed during generation; the valid part changes.** Fixed capacity pays the maximum from the first token. Matching capacity to each request saves memory but requires knowing duration in advance, which a server does not. <Ref to="p10-l04">Paged cache</Ref> addresses that dilemma with block reservations.
+- **GQA divides memory by $h/h_{kv}$.** Llama 2 7B uses multi-head attention ($h_{kv} = h = 32$, $d_h = 128$): 512 KiB per token. Llama 3 8B has nearly the same shape with $h_{kv} = 8$: 128 KiB per token, four times less. The idea comes from multi-query attention by [Shazeer (2019)](https://arxiv.org/abs/1911.02150), which shares one KV head to reduce decode memory traffic, and its grouped generalization by [Ainslie et al. (2023)](https://arxiv.org/abs/2305.13245).
+- **Cache can outweigh the model.** The “context with KV equal to weights” readout is the token count at which one sequence’s cache occupies as much as bf16 weights: about 11,700 for SmolLM2-135M, 25,700 for Llama 2 7B and 122,500 for Llama 3 8B. With batch $B$ the threshold is divided by $B$. In serving, cache rather than weights can limit concurrent requests; [Pope et al. (2022)](https://arxiv.org/abs/2211.05102) analyze this tradeoff.
+- **Avoided FLOPs grow as $G^2$.** They are the avoided rows in the preceding formula times the cost of one block’s matrices.
+
+One final design detail: the cache stores keys **already rotated** with RoPE. Each key is rotated once with its absolute position in the call that writes it, and is never touched again. The next section explains why that works and how it breaks.
+
+```python run title="Bytes, rows and pairs: formulas versus direct counting"
+def kv_bytes(layers, kv_heads, head_dim, tokens, batch=1, bytes_per=2):
+    return 2 * layers * batch * kv_heads * tokens * head_dim * bytes_per
+
+print("SmolLM2-135M, bytes por token:", kv_bytes(30, 3, 64, 1))
+print("Llama 2 7B y Llama 3 8B, KiB por token:", kv_bytes(32, 32, 128, 1) / 1024, kv_bytes(32, 8, 128, 1) / 1024)
+print("SmolLM2-135M, 2048 posiciones, MiB:", kv_bytes(30, 3, 64, 2048) / 2**20)
+
+for P, G in [(6, 10), (6, 16), (16, 2048)]:
+    rows_sin = sum(P + i for i in range(G))                       # cada llamada reproyecta todo
+    rows_con = P + (G - 1)                                        # prefill y una fila por paso
+    pairs_sin = sum((P + i) * (P + i + 1) // 2 for i in range(G))
+    pairs_con = P * (P + 1) // 2 + sum(P + i for i in range(1, G))
+    assert rows_sin == G * P + G * (G - 1) // 2 and rows_con == P + G - 1
+    assert rows_sin - rows_con == (G - 1) * P + (G - 1) * (G - 2) // 2
+    print(f"P={P}, G={G}: filas {rows_sin} frente a {rows_con} ({rows_sin / rows_con:.1f}x), "
+          f"pares {pairs_sin} frente a {pairs_con} ({pairs_sin / pairs_con:.1f}x)")
+```
+
+## Prefill and decoding: a position contract
+
+<Concept id="p10.prefill-decode-split">Splitting prefill and decoding</Concept> divides generation into two call types to the **same** model with the same cache:
+
+- **Prefill.** All $P$ prompt positions enter together. Each layer computes Q, K and V in parallel, writes K and V to positions $0, \dots, P-1$ and applies attention with a square causal mask. Only the final position’s logit row is needed: it produces the first token.
+- **Decoding.** **One** token enters, the last chosen, at the absolute position following those already written. Each layer computes its Q, K and V, writes K and V at that position and compares its query to every valid key, including its own. No mask is needed: no written key is in its future.
+
+Watch the counter. The token just chosen is not yet in the cache: it is an output, not an already processed input. After generating $G$ tokens, the cache contains $P + G - 1$ positions because the last chosen token has never been fed to the model. The lab therefore reserves $P + G - 1$ positions, no more.
+
+Both call types are cases of one rule. Suppose the cache has $S$ valid positions and a block of $K$ new tokens arrives. Their absolute positions are $S, S+1, \dots, S+K-1$; after writing them there are $S + K$ keys. Query $i$ in the block ($0 \le i < K$) occupies position $S + i$, and the correct mask is
+
+$$
+\text{visible}(i, j) \iff j \le S + i, \qquad 0 \le i < K,\ 0 \le j < S + K.
+$$
+
+Prefill is the case $S = 0$, $K = P$, the usual square mask. Decoding is $K = 1$: the only row sees all $S + 1$ columns. With $1 < K$ and $S > 0$ there is **chunked** prefill, used by servers to avoid blocking the GPU with long prompts and used as a lab test.
+
+With <Ref to="m18.rope">RoPE</Ref> the position rule extends to rotations. For each coordinate pair with frequency $\theta$, the query at position $m$ is multiplied by rotation $\mat{R}_{m\theta}$ and the key at position $n$ by $\mat{R}_{n\theta}$. The property making caching work is that the score depends only on the difference:
+
+<Derivation steps={[
+  { tex: String.raw`(\mat{R}_{m\theta}\vb{q})\T(\mat{R}_{n\theta}\vb{k}) = \vb{q}\T\mat{R}_{m\theta}\T\mat{R}_{n\theta}\vb{k}`, note: "Transpose of a product." },
+  { tex: String.raw`\mat{R}_{m\theta}\T = \mat{R}_{-m\theta}`, note: "A rotation is orthogonal: its inverse is its transpose, the rotation by the opposite angle." },
+  { tex: String.raw`\mat{R}_{-m\theta}\mat{R}_{n\theta} = \mat{R}_{(n-m)\theta}`, note: "Planar rotations compose by adding angles." },
+  { tex: String.raw`(\mat{R}_{m\theta}\vb{q})\T(\mat{R}_{n\theta}\vb{k}) = \vb{q}\T\mat{R}_{(n-m)\theta}\,\vb{k}`, note: String.raw`The score sees distance $m - n$, not the positions separately. This is RoPE’s design property ([Su et al., 2021](https://arxiv.org/abs/2104.09864)).` }
+]} />
+
+Two implementation consequences follow. First, because the key at position $n$ is stored already multiplied by $\mat{R}_{n\theta}$, it can be used unchanged by any future query; rotating it again would change the distance. Second, the new query **must** be rotated at absolute position $m = S + i$. If an implementation uses the index inside the call ($m = i$, always 0 in decoding), its score against a cached key sees distance $i - n$ instead of $S + i - n$: the whole past appears $S$ positions closer. Keys in the same block, however, receive the same wrong offset and retain relative distances, making the error harder to see in small tests.
+
+<Figure title="The index that does not reset" interactive caption="Rows are the $K$ new queries at their absolute positions. Columns are the $S + K$ valid keys. Compare the correct mask, an upper-left triangle and relative RoPE positions; color shows relative distance $m - n$.">
+  <AbsolutePositions client:visible locale="en" />
+</Figure>
+
+What to observe:
+
+- **“Upper-left triangle” hides the past.** A causal mask built as if rows were positions $0, \dots, K-1$ lets query $i$ see only columns $0, \dots, i$. This is exactly what `is_causal=True` in PyTorch `scaled_dot_product_attention` does for a nonsquare matrix: [its documentation](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html) says the mask aligns with the upper-left corner. With $K = 1$ and $S > 0$, the only query sees only key 0.
+- **“Unmasked block” leaks the future.** Reading the entire block without a mask is correct for $K = 1$ (set $K = 1$ and the warning disappears) and false for $K > 1$: early block rows see later keys.
+- **“Reset RoPE” keeps the mask intact but corrupts distances** to the cache: all subtract $S$. With $S = 0$ there is no error, so prefill on this faulty path is correct and the first token always matches. The error can first appear at the second token.
+
+The lab mask implements the absolute-index rule in a line: `blocked = arange(S + K)[None, :] > (S + arange(K))[:, None]`. Prefill, chunked prefill and one-token decode use the same code; there is no separate corner-case mask.
+
+<Warning title="Common KV-cache mistakes">
+
+- **RoPE with call-relative positions.** Symptom: the first token always matches and divergence begins at the second or later. Fix: pass each call its starting position $S$ and rotate with $S + i$.
+- **Reading full preallocated capacity.** If attention receives `K[:, :, :C]` rather than `K[:, :, :s]`, unwritten positions enter softmax. If newly reserved memory happens to contain zeros, a test can miss the error; the lab fills the free region with `NaN` before comparing.
+- **Verifying with random sampling.** Two correct sampled runs may produce different text and two incorrect ones may coincide by chance. The correctness test uses greedy decoding, making output deterministic from logits, and compares logits too.
+- **Storing expanded K and V for GQA.** This multiplies memory by $h/h_{kv}$ without changing the result.
+- **Mixing batch lengths with one counter.** Different-length sequences need their own valid length, positions and a <Ref to="m18.padding-mask">padding mask</Ref>. The lab processes uniform-length batches.
+
+</Warning>
+
+## Lab: the cache from scratch
+
+The lab rewrites the custom model from <Ref to="p10.llama-weights-own-implementation">Llama weight loading</Ref> here (each Oryon Learn page has its own kernel, so it does not depend on cells in the previous lesson) and adds the cache. It uses the same checkpoint and revision: [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M). CUDA GPU, PyTorch and Transformers are needed. All sizes are read from environment variables with full defaults: 100 prompts of 32 tokens for correctness and outputs up to 2048 tokens for performance. At those values, a full run takes on the order of half an hour on a laptop GPU, estimated from our short run, almost all in long uncached generations; for a first pass, `P10_L02_PROMPTS=12`, `P10_L02_CONTEXTS=16,256,1024`, `P10_L02_LENGTHS=16,64,256` and `P10_L02_REPS=1` reduce it to about three or four minutes. This is the short-run configuration discussed below.
+
+The first cell loads the model directly onto the GPU. It includes a memory guard: a thread measures its own process’s resident memory and terminates it above a limit. A misconfigured uncached sweep can reserve large temporary memory, and terminating the process is preferable to making the machine unresponsive.
+
+```python run runtime=local title="Loading, configuration and memory guard"
+import math, os, statistics, threading, time
+import torch
+import torch.nn.functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+
+def memory_guard(limit_gb):
+    """Termina el proceso si su memoria residente supera limit_gb."""
+    import psutil
+    proc = psutil.Process(os.getpid())
+
+    def watch():
+        while True:
+            if proc.memory_info().rss > limit_gb * 2**30:
+                print(f"memoria residente por encima de {limit_gb} GB: se aborta", flush=True)
+                os._exit(3)
+            time.sleep(0.5)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+if not globals().get("GUARD_ON"):
+    memory_guard(float(os.environ.get("P10_L02_MAX_RSS_GB", "8")))
+    GUARD_ON = True
+
+MODEL, REV = "HuggingFaceTB/SmolLM2-135M", "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
+assert torch.cuda.is_available(), "El laboratorio necesita una GPU con CUDA"
+dev = torch.device("cuda")
+torch.backends.cuda.matmul.allow_tf32 = False      # FP32 de verdad en la prueba de paridad
+torch.backends.cudnn.allow_tf32 = False
+
+tok = AutoTokenizer.from_pretrained(MODEL, revision=REV)
+ref = AutoModelForCausalLM.from_pretrained(MODEL, revision=REV, dtype=torch.bfloat16, device_map="cuda",
+                                           low_cpu_mem_usage=True, attn_implementation="eager").eval()
+cfg = ref.config
+rope = getattr(cfg, "rope_parameters", None) or getattr(cfg, "rope_scaling", None) or {}
+assert cfg.model_type == "llama" and rope.get("rope_type", rope.get("type", "default")) == "default"
+assert not cfg.attention_bias and cfg.hidden_act == "silu"
+THETA = rope.get("rope_theta", getattr(cfg, "rope_theta", 10000.0))
+L, HQ, HKV = cfg.num_hidden_layers, cfg.num_attention_heads, cfg.num_key_value_heads
+D = cfg.hidden_size // HQ
+assert HQ % HKV == 0 and D % 2 == 0
+INV_FREQ = 1.0 / THETA ** (torch.arange(0, D, 2, device=dev, dtype=torch.float32) / D)
+
+W16 = dict(ref.state_dict())                        # comparte memoria con la referencia
+W16.setdefault("lm_head.weight", W16["model.embed_tokens.weight"])
+W32 = {k: v.float() for k, v in W16.items() if k != "lm_head.weight"}   # mismos valores, cálculo en FP32
+W32["lm_head.weight"] = W32["model.embed_tokens.weight"] if cfg.tie_word_embeddings else W16["lm_head.weight"].float()
+print(f"{MODEL}: {L} capas, h = {HQ}, h_kv = {HKV}, d_h = {D}; KV por token en bf16: {2 * L * HKV * D * 2} bytes")
+```
+
+`W32` contains **the same values** as the bf16 checkpoint, converted to float32 for computation. It cannot recover precision absent from the checkpoint; it runs the same function with much finer rounding, as the equality test shows.
+
+The class follows the definition’s contract exactly. Checks raise `ValueError` before writing, so a rejected call does not leave the cache partially modified in that layer.
+
+```python run runtime=local title="The KVCache class"
+class KVCache:
+    """Por capa, K y V preasignados de forma (B, h_kv, C, d_h) y una longitud válida."""
+
+    def __init__(self, batch, capacity, dtype):
+        shape = (batch, HKV, capacity, D)
+        self.k = [torch.empty(shape, dtype=dtype, device=dev) for _ in range(L)]
+        self.v = [torch.empty(shape, dtype=dtype, device=dev) for _ in range(L)]
+        self.length = [0] * L
+        self.capacity = capacity
+
+    def update(self, layer, k, v, pos):
+        n = k.shape[2]
+        if pos != self.length[layer]:
+            raise ValueError(f"capa {layer}: se escribe en {pos} pero hay {self.length[layer]} posiciones válidas")
+        if pos + n > self.capacity:
+            raise ValueError(f"capa {layer}: {pos} + {n} supera la capacidad {self.capacity}")
+        self.k[layer][:, :, pos:pos + n] = k
+        self.v[layer][:, :, pos:pos + n] = v
+        self.length[layer] = pos + n
+
+    def get(self, layer):
+        n = self.length[layer]
+        return self.k[layer][:, :, :n], self.v[layer][:, :, :n]
+
+    def reset(self):
+        self.length = [0] * L
+
+    def nbytes(self):
+        return sum(t.numel() * t.element_size() for t in self.k + self.v)
+```
+
+The forward step matches the baseline with three changes: it receives start position `pos`, builds a mask using absolute indices and, if a cache exists, writes to it and reads its valid portion. The `bug` argument deliberately injects two mistakes from the preceding section; a test that fails to detect an injected error is ineffective, which we will check.
+
+```python run runtime=local title="Cached forward pass and greedy generation"
+def rms_norm(x, w):
+    xf = x.float()
+    return (xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + cfg.rms_norm_eps)).to(x.dtype) * w
+
+
+def rotate_half(x):
+    a, b = x.chunk(2, dim=-1)
+    return torch.cat((-b, a), dim=-1)
+
+
+def forward(W, ids, cache=None, pos=0, last_only=True, bug=None):
+    """Logits de las posiciones pos..pos+T-1. Con caché, las anteriores se leen de ella."""
+    B, T = ids.shape
+    assert cache is not None or pos == 0
+    x = F.embedding(ids, W["model.embed_tokens.weight"])
+    absolute = torch.arange(pos, pos + T, device=dev)
+    rope_pos = absolute - pos if bug == "rope-relativa" else absolute   # el error: reiniciar en cada llamada
+    ang = torch.outer(rope_pos.float(), INV_FREQ)
+    ang = torch.cat((ang, ang), dim=-1)
+    cos, sin = ang.cos().to(x.dtype)[None, None], ang.sin().to(x.dtype)[None, None]
+    # La fila i es la posición absoluta pos+i y ve las columnas j <= pos+i.
+    blocked = torch.arange(pos + T, device=dev)[None, :] > absolute[:, None]
+    for l in range(L):
+        p = f"model.layers.{l}."
+        h = rms_norm(x, W[p + "input_layernorm.weight"])
+        q = F.linear(h, W[p + "self_attn.q_proj.weight"]).view(B, T, HQ, D).transpose(1, 2)
+        k = F.linear(h, W[p + "self_attn.k_proj.weight"]).view(B, T, HKV, D).transpose(1, 2)
+        v = F.linear(h, W[p + "self_attn.v_proj.weight"]).view(B, T, HKV, D).transpose(1, 2)
+        q = q * cos + rotate_half(q) * sin
+        k = k * cos + rotate_half(k) * sin             # K se guarda ya rotada con su posición
+        if cache is not None:
+            cache.update(l, k, v, pos)
+            k, v = cache.get(l)
+            if bug == "leer-todo":                     # el error: toda la capacidad, escrita o no
+                k, v = cache.k[l], cache.v[l]
+        k = k.repeat_interleave(HQ // HKV, dim=1)      # GQA: cada cabeza KV sirve a su grupo
+        v = v.repeat_interleave(HQ // HKV, dim=1)
+        s = (q @ k.transpose(-1, -2)) / math.sqrt(D)
+        if bug != "leer-todo":
+            s = s.masked_fill(blocked, torch.finfo(s.dtype).min)
+        a = F.softmax(s, dim=-1, dtype=torch.float32).to(q.dtype)
+        x = x + F.linear((a @ v).transpose(1, 2).reshape(B, T, HQ * D), W[p + "self_attn.o_proj.weight"])
+        h = rms_norm(x, W[p + "post_attention_layernorm.weight"])
+        gate = F.silu(F.linear(h, W[p + "mlp.gate_proj.weight"]))
+        x = x + F.linear(gate * F.linear(h, W[p + "mlp.up_proj.weight"]), W[p + "mlp.down_proj.weight"])
+    if last_only:
+        x = x[:, -1:]
+    return F.linear(rms_norm(x, W["model.norm.weight"]), W["lm_head.weight"]).float()
+
+
+@torch.inference_mode()
+def generate(W, ids, n_new, use_cache, bug=None, keep_logits=False):
+    """Voraz. Devuelve los n_new tokens nuevos y, si se pide, los logits de cada paso."""
+    B, P = ids.shape
+    cache = KVCache(B, P + n_new - 1, W["lm_head.weight"].dtype) if use_cache else None
+    seq, kept = ids, []
+    for i in range(n_new):
+        if not use_cache:
+            logits = forward(W, seq)                                     # recalcula todo el prefijo
+        elif i == 0:
+            logits = forward(W, ids, cache, 0)                           # prefill: P posiciones
+        else:
+            logits = forward(W, seq[:, -1:], cache, P + i - 1, bug=bug)  # una posición, la P+i-1
+        nxt = logits[:, -1].argmax(-1, keepdim=True)
+        seq = torch.cat((seq, nxt), dim=1)
+        if keep_logits:
+            kept.append(logits[:, -1])
+    if use_cache:                                                        # todas las capas, a la par
+        assert cache.length == [P + n_new - 1] * L, cache.length
+    return (seq[:, P:], torch.stack(kept, 1)) if keep_logits else seq[:, P:]
+
+
+with torch.inference_mode():
+    probe = tok("The capital of France is a city with a long history", return_tensors="pt").input_ids.to(dev)
+    err = (forward(W16, probe, last_only=False) - ref(probe, use_cache=False).logits.float()).abs().max().item()
+print(f"paridad con Transformers en bf16, sin caché: error máximo de logits {err:.3g}")
+```
+
+Before comparing complete generations, test the pieces separately with cases designed to fail if the contract breaks: writes with gaps, overlaps and exactly at the capacity limit; a free region poisoned with `NaN`, which would contaminate any over-read; and chunked prefill exercising the rectangular mask with $S = 5$.
+
+```python run runtime=local title="Contract tests"
+with torch.inference_mode():
+    # 1) Escritura contigua, rechazo de huecos, sobrescrituras y desbordamiento; capas independientes.
+    c = KVCache(1, 4, torch.float32)
+    one = torch.ones(1, HKV, 1, D, device=dev)
+    c.update(0, one, 2 * one, 0)
+    c.update(0, 3 * one.repeat(1, 1, 2, 1), 4 * one.repeat(1, 1, 2, 1), 1)
+    k0, v0 = c.get(0)
+    assert k0.shape == (1, HKV, 3, D) and k0[0, 0, :, 0].tolist() == [1, 3, 3] and v0[0, 0, :, 0].tolist() == [2, 4, 4]
+    assert c.get(1)[0].shape[2] == 0
+    for pos, n in [(5, 1), (2, 1), (3, 2)]:              # hueco, sobrescritura, desbordamiento
+        try:
+            c.update(0, one.repeat(1, 1, n, 1), one.repeat(1, 1, n, 1), pos)
+            raise AssertionError(f"aceptó pos={pos}, n={n}")
+        except ValueError:
+            pass
+    c.update(0, one, one, 3)                             # la última posición libre sí cabe
+    c.reset()
+    assert c.get(0)[0].shape[2] == 0
+    print("contrato de KVCache: correcto")
+
+    # 2) La zona no escrita no influye: se envenena con NaN y la salida no cambia ni un bit.
+    ids = tok("Rain falls because water vapour condenses into droplets", return_tensors="pt").input_ids.to(dev)
+    P = ids.shape[1]
+    clean, poisoned = KVCache(1, P + 8, torch.float32), KVCache(1, P + 8, torch.float32)
+    for t in poisoned.k + poisoned.v:
+        t.fill_(float("nan"))
+    nxt = forward(W32, ids, clean)[:, -1].argmax(-1, keepdim=True)
+    forward(W32, ids, poisoned)
+    a, b = forward(W32, nxt, clean, P), forward(W32, nxt, poisoned, P)
+    assert torch.equal(a, b) and not b.isnan().any()
+    print("zona libre con NaN y lectura de la parte válida: logits idénticos bit a bit")
+    leak = KVCache(1, P + 8, torch.float32)
+    for t in leak.k + leak.v:
+        t.fill_(float("nan"))
+    forward(W32, ids, leak)
+    print("la misma caché leída entera (error inyectado), logits NaN:", bool(forward(W32, nxt, leak, P, bug="leer-todo").isnan().all()))
+
+    # 3) Prefill por trozos: 5 posiciones y después un bloque rectangular con el resto.
+    full = forward(W32, ids, last_only=False)
+    c = KVCache(1, P, torch.float32)
+    forward(W32, ids[:, :5], c, 0, last_only=False)
+    chunk = forward(W32, ids[:, 5:], c, 5, last_only=False)
+    print(f"bloque de {P - 5} consultas sobre {P} claves, FP32: error máximo frente al prefill entero "
+          f"{(chunk - full[:, 5:]).abs().max().item():.2g}")
+    del c, clean, poisoned, leak
+```
+
+### The equality test
+
+The project’s correctness requirement is strict: with greedy decoding, the cache-generated sequence must be **identical token by token** to the uncached sequence across 100 different prompts. Three design decisions make the test reliable.
+
+1. **Greedy rather than sampling.** With sampling, output is random and a difference does not distinguish error from chance. With `argmax`, output is a deterministic function of logits.
+2. **Compare logits only with the same history.** Once two generations choose different tokens, their next inputs differ and logit comparison mixes two causes. The suite compares step logits up to and including the first divergence, never afterwards.
+3. **FP32 first, then bf16.** The theorem concerns exact arithmetic. FP32 is the closest available approximation; bf16 is the production precision. These are different questions and should remain distinct.
+
+For each divergent generation, the cell also records the **margin** between the top two uncached-path logits at divergence, measured in bf16 ulps (distance between consecutive bf16 numbers at that magnitude: $2^{\lfloor \log_2 \abs{z} \rfloor - 7}$, because bf16 has eight significand bits). It ends with a mutation test: the same suite with an injected RoPE error.
+
+```python run runtime=local title="Equality tests: FP32, bf16 and an injected error"
+N_PROMPTS = int(os.environ.get("P10_L02_PROMPTS", "100"))
+N_NEW = int(os.environ.get("P10_L02_NEW", "32"))
+topics = ["why rain falls", "how plants grow", "what causes tides", "how magnets work", "why stars shine",
+          "how vaccines help", "how computers add", "why ice floats", "how bridges stand", "what makes music"]
+frames = ["Explain {} to a student.", "Summarize {} for a beginner.", "Describe {} with an example.",
+          "Teach {} in simple words.", "Write a short paragraph on {}.", "What should we know about {}?",
+          "Give an overview of {}.", "Write a brief lesson about {}.", "Help me understand {}.",
+          "Start an explanation of {}."]
+PROMPTS = [f.format(t) for f in frames for t in topics][:N_PROMPTS]
+assert len(set(PROMPTS)) == len(PROMPTS)
+
+
+def first_divergence(a, b):
+    diff = (a != b).nonzero()
+    return None if len(diff) == 0 else int(diff[0])
+
+
+def battery(W, prompts, bug=None):
+    """Generación voraz con y sin caché, prompt a prompt (lote 1, sin padding)."""
+    same, firsts, max_err, ulps = 0, [], 0.0, []
+    for text in prompts:
+        ids = tok(text, return_tensors="pt").input_ids.to(dev)
+        a, la = generate(W, ids, N_NEW, use_cache=False, keep_logits=True)
+        b, lb = generate(W, ids, N_NEW, use_cache=True, bug=bug, keep_logits=True)
+        j = first_divergence(a[0], b[0])
+        upto = N_NEW if j is None else j + 1            # solo logits con el mismo historial
+        max_err = max(max_err, (la[0, :upto] - lb[0, :upto]).abs().max().item())
+        if j is None:
+            same += 1
+        else:
+            firsts.append(j + 1)                         # 1 = el token que sale del prefill
+            top = la[0, j].topk(2).values
+            ulp = 2.0 ** (math.floor(math.log2(abs(top[0].item()))) - 7)
+            ulps.append(round((top[0] - top[1]).item() / ulp))
+    return same, firsts, max_err, ulps
+
+
+t0 = time.perf_counter()
+for name, W in [("fp32", W32), ("bf16", W16)]:
+    same, firsts, err, ulps = battery(W, PROMPTS)
+    print(f"{name}: {same}/{len(PROMPTS)} generaciones idénticas de {N_NEW} tokens; "
+          f"error máximo de logits con el mismo historial: {err:.3g}")
+    if firsts:
+        print(f"   primer token distinto: {sorted(firsts)}")
+        print(f"   margen entre los dos mejores logits sin caché allí, en ulps de bf16: {sorted(ulps)}")
+n_bug = min(20, len(PROMPTS))
+same, firsts, _, _ = battery(W32, PROMPTS[:n_bug], bug="rope-relativa")
+print(f"fp32 con RoPE relativa a la llamada (error inyectado): {same}/{n_bug} idénticas; "
+      f"primer token distinto: mínimo {min(firsts) if firsts else '-'}, mediana {statistics.median(firsts) if firsts else '-'}")
+print(f"tiempo de la batería: {time.perf_counter() - t0:.0f} s")
+```
+
+### What the suite shows
+
+The output discussed is our **short verification run**, with 12 prompts of 32 tokens (`P10_L02_PROMPTS=12`); the full run uses 100. Three results each teach something.
+
+**In FP32, 12 of 12 generations matched**, with maximum logit error $7.06 \times 10^{-5}$ while histories match. This is the footprint of floating point: the paths do not execute the same operations (one multiplies matrices of $t$ rows, the other one row) and sum in a different order. With that error, a greedy decision would require the top two logits to be less than $10^{-4}$ apart to change, uncommon when the winning logit lies between 10 and 40 as in this model. With 100 prompts and 3200 decisions we expect the same result, 100 of 100; if a generation diverges, inspect its margin before suspecting logic.
+
+**With injected RoPE error, 0 of 12 matched**, with earliest divergence at the second token (minimum 2, median 3). This is precisely the previous figure’s signature: prefill is correct ($S = 0$), so the first token cannot fail, and sometimes the second does not either because the error moves logits without changing their maximum. The test detects the fault in every prompt.
+
+**In bf16, 8 of 12 matched.** All four divergences occur late (tokens 14, 24, 30 and 32), and in each the top-two uncached-logit margin was **0 or 1 bf16 ulp**. A 0-ulp margin is an exact tie: two tokens share the same representable logit and `argmax` picks the lower index. Maximum logit error, 0.688, is ten thousand times larger than in FP32 because bf16 rounds each activation to eight significand bits and summation-order differences propagate through 30 layers.
+
+Is the cache wrong? The argument is precise. The theorem guarantees equality of the **function**; the paths are two floating-point **programs** approximating it with different rounding, because libraries choose kernels and reduction orders according to operation shape. [He and Thinking Machines Lab (2025)](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) call the missing property **batch invariance**: a row’s result does not depend on how many rows accompany it. Neither path is the exact answer: the uncached path is another rounding of the same function. The suite checks FP32 agreement, where rounding is too fine to change decisions except at near-exact ties, and bf16 divergences occurring only at margins of a few ulps. Bitwise equality in bf16 would require batch-invariant kernels fixing reduction order independently of shape, at a performance cost.
+
+<Quiz id="bf16-divergencia" title="Reading a bf16 test suite" difficulty={3} question="Your suite gives 100 of 100 identical generations in FP32 and 81 of 100 in bf16. In the 19 bf16 divergences, the uncached top-two-logit margin was 0, 1 or 2 ulps. What do you conclude?" options={["The cache logic is correct; bf16 divergences are different roundings of the same function resolving ties differently. Neither bf16 path is exact output.", "A position error appears only at low precision; inspect RoPE.", "The cached path is less accurate than the uncached path and must be disabled in production.", "Compare with a larger tolerance until all 100 generations match."]} answer={0} optionNotes={["Correct. FP32 certifies the logic; margins of a few ulps explain each bf16 divergence.", "A position error is systematic: it would also break FP32 testing and would not wait for ties. Compare the mutation test, which fails on every prompt.", "Neither path is privileged: the uncached path also rounds, just in another order. Both bf16 paths are legitimate approximations of the function.", "Sequence comparison has no tolerance: a token either matches or does not. Increasing logit tolerance does not change the selected token and only hides information."]} explanation="The ulp margin distinguishes a logic error (large-margin divergences also in FP32) from a numerical tie (0 to 2 ulps only at low precision)." />
+
+### With the library
+
+Transformers implements the same idea in its cache classes (`DynamicCache`, which grows by concatenation, and preallocated `StaticCache` like ours), and `generate(use_cache=...)` toggles it. The cell repeats the comparison with the library and also checks our cache against its own token by token on the first prompts in the suite.
+
+```python run runtime=local title="The same question to Transformers"
+HF_PROMPTS = PROMPTS[:min(20, len(PROMPTS))]
+same_hf = same_ours = 0
+for text in HF_PROMPTS:
+    ids = tok(text, return_tensors="pt").input_ids.to(dev)
+    kw = dict(max_new_tokens=N_NEW, min_new_tokens=N_NEW, do_sample=False, pad_token_id=tok.eos_token_id)
+    with torch.inference_mode():
+        hf_cache = ref.generate(ids, use_cache=True, **kw)[0, ids.shape[1]:]
+        hf_plain = ref.generate(ids, use_cache=False, **kw)[0, ids.shape[1]:]
+    ours = generate(W16, ids, N_NEW, use_cache=True)[0]
+    same_hf += bool(torch.equal(hf_cache, hf_plain))
+    same_ours += bool(torch.equal(ours, hf_cache))
+print(f"Transformers bf16, con su caché frente a sin caché: {same_hf}/{len(HF_PROMPTS)} idénticas")
+print(f"nuestra caché bf16 frente a la caché de Transformers: {same_ours}/{len(HF_PROMPTS)} idénticas")
+```
+
+In the short run, Transformers with its cache matched Transformers without cache in **8 of 12** generations, the same proportion as ours, and our cache matched its cache in **12 of 12**. The library shows the same phenomenon for the same reason, and our cached path matches its tokens because it executes the same operations with the same shapes. This provides independent confirmation that bf16 divergences are not a defect of our implementation.
+
+## Performance: when the cache shows up on the clock
+
+Cache removes nearly all projected rows. Does it speed up proportionally? The answer depends on what limits a call. In the baseline, each call launches roughly a thousand small kernels from Python, about 45 operations per layer across 30 layers, and the GPU finishes each before the next arrives. While this holds, a call costs the same whether it processes 1 position or 200: a launch **floor** sets duration rather than work. The last cell measures this first in individual calls and then full generation using the previous lesson’s <Ref to="p10.inference-metrics-harness">metrics harness</Ref>, with synchronization and CPU token availability at each step.
+
+```python run runtime=local title="Cost per call, speedup and memory"
+CONTEXTS = [int(x) for x in os.environ.get("P10_L02_CONTEXTS", "16,256,1024,2048").split(",")]
+LENGTHS = [int(x) for x in os.environ.get("P10_L02_LENGTHS", "16,64,256,1024,2048").split(",")]
+REPS = int(os.environ.get("P10_L02_REPS", "3"))
+
+
+def median_ms(fn, n=5):
+    fn()
+    samples = []
+    for _ in range(n):
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        fn()
+        torch.cuda.synchronize()
+        samples.append(1e3 * (time.perf_counter() - t0))
+    return statistics.median(samples)
+
+
+@torch.inference_mode()
+def timed(W, ids, n_new, use_cache):
+    """Instante en que cada token está en la CPU: TTFT, TPOT, total y tokens."""
+    B, P = ids.shape
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    cache = KVCache(B, P + n_new - 1, W["lm_head.weight"].dtype) if use_cache else None
+    seq, marks = ids, []
+    for i in range(n_new):
+        if not use_cache:
+            logits = forward(W, seq)
+        elif i == 0:
+            logits = forward(W, ids, cache, 0)
+        else:
+            logits = forward(W, seq[:, -1:], cache, P + i - 1)
+        nxt = logits[:, -1].argmax(-1, keepdim=True)
+        seq = torch.cat((seq, nxt), dim=1)
+        nxt.cpu()
+        marks.append(time.perf_counter())
+    return marks[0] - t0, (marks[-1] - marks[0]) / max(1, n_new - 1), marks[-1] - t0, seq
+
+
+with torch.inference_mode():
+    print("coste de una llamada en bf16, lote 1, mediana de 5:")
+    gen = torch.Generator(device=dev).manual_seed(0)
+    for t in CONTEXTS:
+        x = torch.randint(0, cfg.vocab_size, (1, t), generator=gen, device=dev)
+        plain = median_ms(lambda: forward(W16, x))
+        c = KVCache(1, t, torch.bfloat16)
+        forward(W16, x[:, :-1], c, 0)
+
+        def step():
+            c.length = [t - 1] * L          # reescribe siempre la última posición
+            forward(W16, x[:, -1:], c, t - 1)
+
+        print(f"  t = {t:5d}: sin caché (t posiciones) {plain:7.1f} ms | con caché (1 posición) {median_ms(step):6.1f} ms")
+        del c, x
+
+ids = tok(PROMPTS[0], return_tensors="pt").input_ids.to(dev)
+P = ids.shape[1]
+timed(W16, ids, 4, False), timed(W16, ids, 4, True)              # calentamiento
+print(f"\ngeneración voraz en bf16, prompt de {P} tokens, mediana de {REPS} repeticiones:")
+print("      G | TPOT sin  | TPOT con  | total sin | total con | aceleración | mismos tokens")
+for G in LENGTHS:
+    runs = {u: [timed(W16, ids, G, u) for _ in range(REPS)] for u in (False, True)}
+    tpot = {u: 1e3 * statistics.median(r[1] for r in runs[u]) for u in runs}
+    total = {u: statistics.median(r[2] for r in runs[u]) for u in runs}
+    equal = torch.equal(runs[False][0][3], runs[True][0][3])
+    print(f" {G:6d} | {tpot[False]:6.1f} ms | {tpot[True]:6.1f} ms | {total[False]:7.2f} s | {total[True]:7.2f} s |"
+          f" {total[False] / total[True]:10.2f}x | {'sí' if equal else 'no'}")
+
+# Memoria: la caché frente a la fórmula y el pico adicional de cada ruta.
+before = torch.cuda.memory_allocated()
+c = KVCache(1, P + max(LENGTHS) - 1, torch.bfloat16)
+formula = 2 * L * HKV * (P + max(LENGTHS) - 1) * D * 2
+print(f"\ncaché para {P + max(LENGTHS) - 1} posiciones: fórmula {formula / 2**20:.2f} MiB, "
+      f"tensores {c.nbytes() / 2**20:.2f} MiB, asignador {(torch.cuda.memory_allocated() - before) / 2**20:.2f} MiB")
+assert c.nbytes() == formula
+del c
+for u in (False, True):
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    timed(W16, ids, max(LENGTHS), u)
+    print(f"pico de memoria sobre lo ya asignado, {max(LENGTHS)} tokens {'con' if u else 'sin'} caché: "
+          f"{(torch.cuda.max_memory_allocated() - base) / 2**20:.1f} MiB")
+del ids
+torch.cuda.empty_cache()
+```
+
+In the short run (contexts up to 1024 and outputs up to 256 tokens, one repetition on a laptop GPU shared with other processes), an uncached call cost 20.1 ms at 16 positions, 23.9 ms at 256 and 54.5 ms at 1024; a cached call cost 23.7 to 27.7 ms across the three contexts. Processing 256 positions cost the same as processing one. In complete generation, speedups were 1.01, 0.96 and 0.95 for 16, 64 and 256 tokens, with the same tokens on both paths. **Cache removed 90% to 99% of projected rows without affecting the clock.**
+
+We repeated the same short run later under heavier machine load and the floor rose: 36 to 38 ms per cached call across all three contexts, 37.2 and 34.3 ms uncached at 16 and 256 positions, and 60.2 ms at 1024. Speedups were 0.96, 1.06 and 1.13. The two runs differ by nearly two tenths, 0.95 versus 1.13 at 256 tokens, which with one repetition on a shared machine is measurement noise; they agree on the main observation: for this model and these lengths speedup remains near 1. The two correctness figures repeated exactly, 12 of 12 FP32 and 8 of 12 bf16 at the same divergent tokens, because they do not depend on time. For the full run use several repetitions and inspect dispersion before interpreting 5% differences: each cached-path layer launches two extra kernels, K and V writes, and when launch sets time that detail can move the result either way.
+
+The floor explains this. A call costs the maximum of kernel launch time and GPU execution time. With 135 million parameters and fewer than a thousand positions, the GPU finishes each kernel before Python launches the next, so removing work shortens nothing. Cache begins to matter only when the uncached call exceeds the floor, as it already does at 1024 positions. The figure turns this reasoning into an explicit model.
+
+<Figure title="When does the cache matter?" interactive caption="A cost model, not a measurement. Left: cost of uncached ($t$ positions) and cached (one position) calls versus context $t$. Right: total-time speedup versus generated tokens $G$. Each call lasts the maximum of floor $\tau$ and the sum of compute and memory ceilings for its operations. Change floor, batch, attention type and effective GPU. Dashed lines are measurements from the first short run.">
+  <SpeedupModel client:visible locale="en" />
+</Figure>
+
+What to observe:
+
+- **At initial values, speedup is 1 until a few hundred tokens.** The model fitted to the first short run (25 ms floor, and 56 ms versus measured 54.5 ms for an uncached 1024-position call) puts that call above the floor from roughly 640 positions and predicts total speedup 1.2 at 1024 tokens and 3.0 at 2048. This is the reasoned expectation for the full lab reaching 2048: modest speedup that rises at the curve’s end. Your value will differ with your machine’s floor, but the shape should be similar.
+- **Lowering the floor changes the picture.** With $\tau = 1$ ms, the same model gives about 2.3 at 256 tokens and 15 at 1024. Reducing launch cost is the goal of the <Ref to="p10-l03">next lesson’s CUDA Graphs</Ref>: cache creates headroom and graphs expose it.
+- **Batch also exposes it.** With $B = 8$ each uncached call processes eight times as many rows and exceeds the floor much earlier. <Ref to="p10-l05">Continuous batching</Ref> exploits this.
+- **Fused attention makes the uncached path much cheaper.** Much of the uncached baseline cost is not projections but $t \times t$ score matrices that eager attention writes and rereads in memory. Fused attention does not materialize them, so cache takes longer to pay off with this floor.
+
+Memory behaved as predicted. For the longest output’s 263 positions, the formula gives 5.78 MiB and cache tensors total exactly that (the cell checks with an `assert`); PyTorch’s allocator counted 5.80 MiB because it reserves in blocks. Peak memory above already allocated memory was 9.7 MiB uncached and 6.9 MiB cached: the uncached path stores no state but creates temporaries growing as $t^2$ every call. In the full run with 2048 tokens, each layer’s score matrix has $9 \times 2048 \times 2048$ elements, about 72 MiB in bf16 and twice that in FP32 softmax, while the whole cache occupies about 45 MiB: the path that “uses no memory” has the higher peak.
+
+## Exercises
+
+<NumericExercise id="memoria-kv" title="Reserve before generating" difficulty={2} question="A model has 28 layers and 2 KV heads of dimension 128. How many MiB does its bf16 KV cache occupy for one sequence with 32,768 context tokens? Ignore metadata and temporaries; one MiB is $2^{20}$ bytes." answer={896} hints={["Per token and layer, one key and one value are stored per KV head, each with 128 components.", "bf16 uses 2 bytes per component."]} solution="$2 \cdot 28 \cdot 2 \cdot 128 \cdot 2 = 28\,672$ bytes per token; for $32\,768$ tokens, $939\,524\,096$ bytes $= 896$ MiB. With multi-head attention and, for example, 12 KV heads it would be six times more: 5.25 GiB of state for one request." />
+
+<NumericExercise id="filas-evitadas" title="Rows not recomputed" difficulty={2} question="A prompt of $P = 100$ tokens generates $G = 50$ tokens. How many rows per projection and layer does caching avoid versus the baseline that recomputes the prefix?" answer={6076} hints={["Without cache, the call producing token $i$ processes $P + i - 1$ rows. With cache, prefill processes $P$ and every later call processes one.", "Subtract the sums or use the difference formula."]} solution="$N_{\text{sin}} = 50 \cdot 100 + 50 \cdot 49 / 2 = 6225$ and $N_{\text{con}} = 100 + 49 = 149$. The difference is $6076 = 49 \cdot 100 + 49 \cdot 48 / 2$." />
+
+<CodeExercise id="cache-posiciones" title="Write without gaps" difficulty={3} prompt="Complete the NumPy KVCache class with one buffer per layer of shape (batch, heads, capacity, dimension). update(layer, k, v, pos) receives equally shaped k and v blocks (batch, heads, n, dimension) with n ≥ 1. Raise ValueError if the layer does not exist, shapes do not match, pos is not exactly that layer’s valid length (gap or overwrite), or the block exceeds capacity; otherwise write and advance length. get(layer) returns copies of valid K and V portions. Each layer has its own length." starter={`import numpy as np
+
+class KVCache:
+    def __init__(self, layers, batch, heads, capacity, dim):
+        self.shape = (batch, heads, capacity, dim)
+        self.keys = [np.empty(self.shape) for _ in range(layers)]
+        self.values = [np.empty(self.shape) for _ in range(layers)]
+        self.lengths = [0] * layers
+
+    def update(self, layer, k, v, pos):
+        pass
+
+    def get(self, layer):
+        pass`} tests={`import numpy as np
+
+def test_prefill_y_decode():
+    c = KVCache(2, 1, 2, 4, 1)
+    a = np.array([[[[1.], [2.]], [[3.], [4.]]]])
+    c.update(0, a, a + 10, 0)
+    c.update(0, a[:, :, :1, :] + 20, a[:, :, :1, :] + 30, 2)
+    k, v = c.get(0)
+    assert k.shape == (1, 2, 3, 1) and v.shape == k.shape
+    assert list(k[0, 0, :, 0]) == [1, 2, 21]
+    assert list(v[0, 1, :, 0]) == [13, 14, 33]
+    assert c.get(1)[0].shape == (1, 2, 0, 1)
+    k[:] = -5
+    assert c.get(0)[0][0, 0, 0, 0] == 1
+
+def test_rechazos():
+    c = KVCache(1, 1, 1, 2, 1)
+    x = np.ones((1, 1, 1, 1))
+    for layer, k, v, pos in [(0, x, x, 1), (-1, x, x, 0), (1, x, x, 0), (0, x, x[:, :, :0, :], 0), (0, np.ones((1, 2, 1, 1)), np.ones((1, 2, 1, 1)), 0)]:
+        try: c.update(layer, k, v, pos)
+        except ValueError: pass
+        else: assert False, 'Debe rechazar la escritura'
+    c.update(0, x, x, 0)
+    for pos, n in [(0, 1), (1, 2)]:
+        try: c.update(0, np.ones((1, 1, n, 1)), np.ones((1, 1, n, 1)), pos)
+        except ValueError: pass
+        else: assert False, 'Debe rechazar solape o desbordamiento'
+    assert c.get(0)[0].shape[2] == 1
+    c.update(0, x, x, 1)
+    assert c.get(0)[0].shape[2] == 2`} solution={`import numpy as np
+
+class KVCache:
+    def __init__(self, layers, batch, heads, capacity, dim):
+        self.shape = (batch, heads, capacity, dim)
+        self.keys = [np.empty(self.shape) for _ in range(layers)]
+        self.values = [np.empty(self.shape) for _ in range(layers)]
+        self.lengths = [0] * layers
+
+    def update(self, layer, k, v, pos):
+        if not 0 <= layer < len(self.keys):
+            raise ValueError('capa inexistente')
+        b, h, capacity, d = self.shape
+        if k.ndim != 4 or v.shape != k.shape or k.shape[:2] != (b, h) or k.shape[3] != d or k.shape[2] == 0:
+            raise ValueError('forma incorrecta')
+        end = pos + k.shape[2]
+        if pos != self.lengths[layer]:
+            raise ValueError('hueco o sobrescritura')
+        if end > capacity:
+            raise ValueError('desbordamiento')
+        self.keys[layer][:, :, pos:end, :] = k
+        self.values[layer][:, :, pos:end, :] = v
+        self.lengths[layer] = end
+
+    def get(self, layer):
+        if not 0 <= layer < len(self.keys):
+            raise ValueError('capa inexistente')
+        end = self.lengths[layer]
+        return self.keys[layer][:, :, :end, :].copy(), self.values[layer][:, :, :end, :].copy()`} />
+
+<Quiz id="rope-incremental" title="Divergence from the second token" difficulty={3} question="Your cached path matches the reference on the first token of every prompt and diverges on many from the second or third onward, including FP32. You find each call builds RoPE phases with torch.arange(T), where T is that call’s token count. What is the diagnosis?" options={[String.raw`The new token’s query and key are rotated at position 0 rather than absolute position $S$: against cached keys, RoPE sees a distance $S$ smaller than reality. In prefill $S = 0$, so the first token always matches.`, "Cached keys must be rotated again each step using the new token’s position so all share a reference.", "This is floating-point rounding accumulated across generation; increasing comparison tolerance suffices.", "The decode mask hides past keys because with one query the causal mask allows only the diagonal."]} answer={0} optionNotes={["Correct. Pass start $S$ to each call and rotate using $S + i$; leave cached keys unchanged.", String.raw`Rotating cached keys again changes their distance to all future queries. Each key already has $\mat{R}_{n\theta}$ at its absolute position $n$, exactly what the score needs.`, "In FP32 this implementation’s rounding errors remain below 1e-4 in logits; a systematic failure from the second token is a logic error, and greater tolerance would only hide it.", "With one query at position S and an absolute-index mask, every written key is visible. Also, the inspected code concerns RoPE phases, not the mask."]} explanation="The symptom, first token always correct and divergences from the second also in FP32, points to something acting only when $S > 0$. The lab mutation test reproduces this case." />
+
+<Quiz id="mascara-decode" title="One query and many keys" difficulty={3} question="In a decoding call you use PyTorch scaled_dot_product_attention(q, k, v, is_causal=True) with q of length 1 and k, v containing the S + 1 valid cache positions (S > 0). What does it compute?" options={["The query attends only to key 0: the causal mask of a nonsquare matrix aligns at the upper-left corner. For one token, call without a mask (all valid keys are past or present) or use an absolute-index mask.", "It attends to all keys: PyTorch aligns the rectangular mask with the lower-right corner, as decoding needs.", "It raises a shape error because is_causal requires equal query and key lengths.", "It attends to all keys except its own position, excluded by the causal mask."]} answer={0} optionNotes={["Correct, and this is silent: the model still produces plausible text, only without context. This is the third figure’s upper-left triangle mode.", "PyTorch documentation states upper-left alignment for is_causal; other libraries choose different conventions, so none should be assumed without checking.", "The function accepts rectangular shapes with is_causal=True; the issue is the mask it constructs, not shape.", "The causal mask permits the diagonal: a position always attends to itself."]} explanation="The rule visible(i, j) ⇔ j ≤ S + i does not depend on any alignment convention: implement it or verify that the function you call does." />
+
+<KeyIdea>
+
+The causal mask guarantees that a position’s keys and values at every layer depend only on its prefix: they are the exact state a future position needs, and the KV cache stores them once instead of recomputing at every step. Correct implementation is a position contract: contiguous writes at valid length, reading only the valid part, RoPE with absolute indices and mask $j \le S + i$ covering prefill, chunked prefill and decoding. Token-by-token equality is certified in FP32; in bf16 both paths round the same function differently and diverge at ties. Cache removes a factor $G$ of work, but the clock notices only when that work, rather than kernel launch, dominates each call.
+
+</KeyIdea>

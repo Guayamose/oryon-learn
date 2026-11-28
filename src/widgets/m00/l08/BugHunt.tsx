@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Toggle, Button, ControlGroup, Readout, Callout, RichText } from '@/widgets/kit';
 import { HUNT_CASES, TEST_KINDS, TEST_LABEL, makeHuntData, runHunt, sci, useNarrow, type TestKind, type HuntId, type TestOutcome } from './lib';
@@ -22,7 +24,7 @@ type Verdict = 'det' | 'miss' | 'fa';
 const verdictOf = (o: TestOutcome): Verdict => (!o.passOk ? 'fa' : o.passBug ? 'miss' : 'det');
 const VERDICT_TEXT: Record<Verdict, string> = { det: 'detecta', miss: 'no lo ve', fa: 'falsa alarma' };
 
-function Badge({ v, dim }: { v: Verdict; dim: boolean }) {
+function Badge({ v, dim, locale }: { v: Verdict; dim: boolean; locale: Locale }) {
   const color = v === 'det' ? C_DET : v === 'fa' ? C_FA : C_MISS;
   const icon = v === 'det' ? '✓' : v === 'fa' ? '!' : '·';
   return (
@@ -44,12 +46,14 @@ function Badge({ v, dim }: { v: Verdict; dim: boolean }) {
       <span aria-hidden="true" style={{ fontWeight: 800, color: v === 'miss' ? 'var(--ink-3)' : color }}>
         {icon}
       </span>
-      {VERDICT_TEXT[v]}
+      {locale === 'en' ? english[VERDICT_TEXT[v]] : VERDICT_TEXT[v]}
     </span>
   );
 }
 
-export default function BugHunt() {
+export default function BugHunt({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+  const measurement = (text: string) => en ? text.replaceAll('máx', 'max').replaceAll('referencia', 'reference').replace('suma de una fila', 'row sum').replace('forma', 'shape').replace('valores finitos', 'finite values').replace('frente a', 'versus').replace('con γ', 'with γ').replace('permutado', 'permuted').replace('que debe ser', 'which must be').replace('constante', 'constant') : text;
   const narrow = useNarrow();
   const [lr, setLr] = useState(-3);
   const [seed, setSeed] = useState(0);
@@ -72,20 +76,20 @@ export default function BugHunt() {
   const v = verdictOf(o);
 
   const status = (() => {
-    if (kinds.length === 0) return { tone: 'info' as const, text: 'Activa al menos un tipo de test para formar la batería.' };
-    if (falseAlarms > 0) return { tone: 'warn' as const, text: `${falseAlarms === 1 ? 'Un test falla' : `${falseAlarms} tests fallan`} con la implementación correcta: con rtol = ${sci(rtol, 1)} la tolerancia es más estricta que el redondeo de float32. Un test que falla sin bug acaba ignorándose.` };
-    if (caught === 5 && kinds.length < 4) return { tone: 'good' as const, text: `Esta batería detecta los cinco bugs sin falsas alarmas.` };
-    if (caught === 5) return { tone: 'good' as const, text: 'Los cuatro tipos juntos detectan los cinco bugs sin falsas alarmas. Ninguno lo consigue solo.' };
-    if (kinds.length === 1) return { tone: 'warn' as const, text: `Solo con tests de tipo «${TEST_LABEL[kinds[0]].toLowerCase()}» ${5 - caught === 1 ? 'se escapa 1' : `se escapan ${5 - caught}`} de los 5 bugs. Prueba a combinar tipos.` };
-    return { tone: 'info' as const, text: `La batería detecta ${caught} de 5. ¿Qué tipo cubre lo que falta?` };
+    if (kinds.length === 0) return { tone: 'info' as const, text: tr("Activa al menos un tipo de test para formar la batería.") };
+    if (falseAlarms > 0) return { tone: 'warn' as const, text: en ? `${falseAlarms} test${falseAlarms === 1 ? '' : 's'} fail on the correct implementation: at rtol = ${sci(rtol, 1)}, tolerance is stricter than float32 rounding. A test that fails without a bug ends up ignored.` : `${falseAlarms === 1 ? 'Un test falla' : `${falseAlarms} tests fallan`} con la implementación correcta: con rtol = ${sci(rtol, 1)} la tolerancia es más estricta que el redondeo de float32. Un test que falla sin bug acaba ignorándose.` };
+    if (caught === 5 && kinds.length < 4) return { tone: 'good' as const, text: en ? 'This suite detects all five bugs without false alarms.' : 'Esta batería detecta los cinco bugs sin falsas alarmas.' };
+    if (caught === 5) return { tone: 'good' as const, text: tr("Los cuatro tipos juntos detectan los cinco bugs sin falsas alarmas. Ninguno lo consigue solo.") };
+    if (kinds.length === 1) return { tone: 'warn' as const, text: en ? `Using only ${tr(TEST_LABEL[kinds[0]]).toLowerCase()} tests misses ${5 - caught} of the 5 bugs. Try combining types.` : `Solo con tests de tipo «${TEST_LABEL[kinds[0]].toLowerCase()}» ${5 - caught === 1 ? 'se escapa 1' : `se escapan ${5 - caught}`} de los 5 bugs. Prueba a combinar tipos.` };
+    return { tone: 'info' as const, text: en ? `The suite detects ${caught} of 5. Which type covers the rest?` : `La batería detecta ${caught} de 5. ¿Qué tipo cubre lo que falta?` };
   })();
 
   const cols = narrow ? 'minmax(0, 2.3fr) repeat(4, minmax(0, 1fr))' : 'minmax(0, 1.6fr) repeat(4, minmax(0, 1fr))';
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Elige los tipos de test de la batería y ajusta rtol. Pulsa una celda para ver el test y sus números."
+      hint={tr("Elige los tipos de test de la batería y ajusta rtol. Pulsa una celda para ver el test y sus números.")}
       onReset={() => {
         setLr(-3);
         setSeed(0);
@@ -94,25 +98,25 @@ export default function BugHunt() {
       }}
       controls={
         <>
-          <ControlGroup title="Tipos de test en la batería">
+          <ControlGroup title={tr("Tipos de test en la batería")}>
             <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: '0.35rem 0.8rem' }}>
               {TEST_KINDS.map((k) => (
                 <div key={k} style={{ minWidth: 0 }}>
-                  <Toggle label={TEST_LABEL[k]} checked={suite[k]} onChange={(b) => setSuite((s) => ({ ...s, [k]: b }))} />
+                  <Toggle label={tr(TEST_LABEL[k])} checked={suite[k]} onChange={(b) => setSuite((s) => ({ ...s, [k]: b }))} />
                 </div>
               ))}
             </div>
           </ControlGroup>
-          <ControlGroup title="Comparaciones numéricas">
-            <Slider label="rtol de los tests (atol = rtol)" value={lr} min={-8} max={-1} step={0.25} onChange={setLr} format={(x) => sci(10 ** x, 1)} />
-            <Button onClick={() => setSeed((s) => (s + 1) % 50)}>Otros datos (semilla {seed})</Button>
+          <ControlGroup title={tr("Comparaciones numéricas")}>
+            <Slider label={tr("rtol de los tests (atol = rtol)")} value={lr} min={-8} max={-1} step={0.25} onChange={setLr} format={(x) => sci(10 ** x, 1)} />
+            <Button onClick={() => setSeed((s) => (s + 1) % 50)}>{""}{tr("Otros datos (semilla")}{" "}{seed})</Button>
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Bugs detectados por la batería" value={`${caught} de 5`} emphasis={caught === 5} color={C_DET} />
-          <Readout label="Falsas alarmas" value={String(falseAlarms)} color={C_FA} emphasis={falseAlarms > 0} />
+          <Readout label={tr("Bugs detectados por la batería")} value={`${caught} ${en ? "of" : "de"} 5`} emphasis={caught === 5} color={C_DET} />
+          <Readout label={tr("Falsas alarmas")} value={String(falseAlarms)} color={C_FA} emphasis={falseAlarms > 0} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -120,21 +124,20 @@ export default function BugHunt() {
       }
     >
       <div style={{ minWidth: 0 }}>
-        <div role="table" aria-label="Resultado de cada tipo de test sobre cada función" style={{ display: 'grid', gridTemplateColumns: cols, gap: narrow ? '0.3rem 0.25rem' : '0.35rem 0.5rem', alignItems: 'center' }}>
+        <div role="table" aria-label={tr("Resultado de cada tipo de test sobre cada función")} style={{ display: 'grid', gridTemplateColumns: cols, gap: narrow ? '0.3rem 0.25rem' : '0.35rem 0.5rem', alignItems: 'center' }}>
           <div role="columnheader" style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)' }}>
-            Función y bug plantado
-          </div>
+            {""}{tr("Función y bug plantado")}{"\n          "}</div>
           {TEST_KINDS.map((k, j) => (
             <div key={k} role="columnheader" style={{ font: '650 0.78rem var(--font-sans)', color: suite[k] ? 'var(--ink)' : 'var(--ink-3)', textAlign: 'center', minWidth: 0 }}>
-              {narrow ? SHORT[k] : TEST_LABEL[k]}
-              <div style={{ font: '500 0.7rem var(--font-sans)', color: 'var(--ink-3)' }}>{perKind[j]} de 5</div>
+              {tr(narrow ? SHORT[k] : TEST_LABEL[k])}
+              <div style={{ font: '500 0.7rem var(--font-sans)', color: 'var(--ink-3)' }}>{perKind[j]} {en ? "of" : "de"} 5</div>
             </div>
           ))}
           {HUNT_CASES.map((c, i) => (
             <div key={c.id} role="row" style={{ display: 'contents' }}>
               <div role="rowheader" style={{ minWidth: 0, borderTop: '1px solid var(--line)', paddingTop: '0.35rem' }}>
-                <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--ink)' }}>{c.title}</div>
-                <div style={{ font: '450 0.72rem var(--font-sans)', color: 'var(--viz-8)', overflowWrap: 'anywhere' }}>{c.bug}</div>
+                <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--ink)' }}>{tr(c.title)}</div>
+                <div style={{ font: '450 0.72rem var(--font-sans)', color: 'var(--viz-8)', overflowWrap: 'anywhere' }}>{tr(c.bug)}</div>
               </div>
               {TEST_KINDS.map((k, j) => {
                 const vv = verdictOf(grid[i][j]);
@@ -146,7 +149,7 @@ export default function BugHunt() {
                     role="cell"
                     onClick={() => setSel({ id: c.id, kind: k })}
                     aria-pressed={active}
-                    aria-label={`${c.title}, ${TEST_LABEL[k]}: ${VERDICT_TEXT[vv]}`}
+                    aria-label={`${tr(c.title)}, ${tr(TEST_LABEL[k])}: ${tr(VERDICT_TEXT[vv])}`}
                     style={{
                       minWidth: 0,
                       display: 'flex',
@@ -165,7 +168,7 @@ export default function BugHunt() {
                         {vv === 'det' ? '✓' : vv === 'fa' ? '!' : '·'}
                       </span>
                     ) : (
-                      <Badge v={vv} dim={!suite[k]} />
+                      <Badge locale={locale} v={vv} dim={!suite[k]} />
                     )}
                   </button>
                 );
@@ -177,25 +180,25 @@ export default function BugHunt() {
         <div style={{ marginTop: '0.75rem', padding: '0.6rem 0.75rem', border: '1px solid var(--line)', borderRadius: 10, background: 'var(--surface-1, var(--surface-2))' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem 0.8rem', alignItems: 'baseline', marginBottom: '0.35rem' }}>
             <span style={{ font: '700 0.85rem var(--font-sans)' }}>
-              {HUNT_CASES[ci].title} · {TEST_LABEL[sel.kind]}
+              {tr(HUNT_CASES[ci].title)} · {tr(TEST_LABEL[sel.kind])}
             </span>
-            <Badge v={v} dim={false} />
+            <Badge locale={locale} v={v} dim={false} />
           </div>
           <pre style={{ margin: 0, font: '500 0.76rem/1.45 var(--font-mono)', color: 'var(--ink-2)', background: 'var(--surface-2)', borderRadius: 6, padding: '0.45rem 0.6rem', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{HUNT_CASES[ci].code[sel.kind]}</pre>
-          <div style={{ marginTop: '0.45rem', font: '500 0.76rem var(--font-sans)', color: 'var(--ink-3)' }}>Se mide: {o.what}</div>
+          <div style={{ marginTop: '0.45rem', font: '500 0.76rem var(--font-sans)', color: 'var(--ink-3)' }}>{""}{tr("Se mide:")}{" "}{measurement(o.what)}</div>
           <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))', gap: '0.25rem 1rem', marginTop: '0.2rem', font: '500 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
             <div>
-              <span style={{ color: 'var(--ink-3)' }}>Versión correcta: </span>
-              <b style={{ fontVariantNumeric: 'tabular-nums' }}>{sci(o.errOk)}</b> <span style={{ color: o.passOk ? C_DET : C_FA }}>{o.passOk ? 'pasa' : 'falla'}</span>
+              <span style={{ color: 'var(--ink-3)' }}>{""}{tr("Versión correcta:")}{" "}</span>
+              <b style={{ fontVariantNumeric: 'tabular-nums' }}>{sci(o.errOk)}</b> <span style={{ color: o.passOk ? C_DET : C_FA }}>{o.passOk ? tr("pasa") : tr("falla")}</span>
             </div>
             <div>
-              <span style={{ color: 'var(--ink-3)' }}>Con el bug: </span>
-              <b style={{ fontVariantNumeric: 'tabular-nums' }}>{sci(o.errBug)}</b> <span style={{ color: o.passBug ? 'var(--ink-3)' : C_DET }}>{o.passBug ? 'pasa' : 'falla'}</span>
+              <span style={{ color: 'var(--ink-3)' }}>{""}{tr("Con el bug:")}{" "}</span>
+              <b style={{ fontVariantNumeric: 'tabular-nums' }}>{sci(o.errBug)}</b> <span style={{ color: o.passBug ? 'var(--ink-3)' : C_DET }}>{o.passBug ? tr("pasa") : tr("falla")}</span>
             </div>
             <div>
-              <span style={{ color: 'var(--ink-3)' }}>{sel.kind === 'prop' && sel.id === 'returns' ? 'Cota: ' : 'Tolerancia: '}</span>
+              <span style={{ color: 'var(--ink-3)' }}>{sel.kind === 'prop' && sel.id === 'returns' ? tr("Cota: ") : tr("Tolerancia: ")}</span>
               <b style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {sel.kind === 'prop' && sel.id === 'linear' ? 'no se usa' : sel.kind === 'prop' && sel.id === 'returns' ? sci(o.tol) : sel.kind === 'prop' && sel.id === 'std' ? `4.2·rtol = ${sci(o.tol)}` : `rtol = atol = ${sci(rtol, 1)}`}
+                {sel.kind === 'prop' && sel.id === 'linear' ? tr("no se usa") : sel.kind === 'prop' && sel.id === 'returns' ? sci(o.tol) : sel.kind === 'prop' && sel.id === 'std' ? `4.2·rtol = ${sci(o.tol)}` : `rtol = atol = ${sci(rtol, 1)}`}
               </b>
             </div>
           </div>

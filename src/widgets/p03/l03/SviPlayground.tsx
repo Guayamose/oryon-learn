@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Plot, Curve, Readout, Callout, num, type Vec2 } from '@/widgets/kit';
+import type { Locale } from '@/lib/i18n';
 
 function domain(points: Vec2[], lo: number, hi: number): [number, number] {
   const values = points.map(p => p[1]).filter(Number.isFinite);
@@ -8,7 +9,8 @@ function domain(points: Vec2[], lo: number, hi: number): [number, number] {
 }
 
 /** SVI y su densidad analítica: muestra solo una malla, no certifica las colas. */
-export default function SviPlayground() {
+export default function SviPlayground({ locale = 'es' }: { locale?: Locale }) {
+  const english = locale === 'en';
   const [a, setA] = useState(.02), [b, setB] = useState(.15), [rho, setRho] = useState(-.4);
   const [m, setM] = useState(0), [s, setS] = useState(.15);
   const out = useMemo(() => {
@@ -27,26 +29,26 @@ export default function SviPlayground() {
     return { variance, vol, density, minG, valid, minW: a+b*s*Math.sqrt(1-rho*rho) };
   },[a,b,rho,m,s]);
   const reset = () => {setA(.02);setB(.15);setRho(-.4);setM(0);setS(.15);};
-  return <Widget layout="bottom" onReset={reset} hint="Mueve un parámetro cada vez. El mínimo de varianza y las pendientes se calculan en todo el eje; el mínimo de g solo se comprueba en la malla dibujada."
+  return <Widget layout="bottom" onReset={reset} hint={english ? 'Move one parameter at a time. Minimum variance and slopes are calculated over the whole axis; minimum g is checked only on the displayed grid.' : 'Mueve un parámetro cada vez. El mínimo de varianza y las pendientes se calculan en todo el eje; el mínimo de g solo se comprueba en la malla dibujada.'}
     controls={<>
-      <Slider label="Nivel a" min={-.04} max={.12} step={.005} value={a} onChange={setA} format={v=>num(v,3)} />
-      <Slider label="Escala b" min={.01} max={.8} step={.01} value={b} onChange={setB} format={v=>num(v,2)} />
-      <Slider label="Asimetría ρ" min={-.9} max={.9} step={.05} value={rho} onChange={setRho} format={v=>num(v,2)} />
-      <Slider label="Desplazamiento m" min={-.5} max={.5} step={.05} value={m} onChange={setM} format={v=>num(v,2)} />
-      <Slider label="Curvatura σ" min={.05} max={.5} step={.05} value={s} onChange={setS} format={v=>num(v,2)} />
+      <Slider label={english?'Level a':'Nivel a'} min={-.04} max={.12} step={.005} value={a} onChange={setA} format={v=>num(v,3)} />
+      <Slider label={english?'Scale b':'Escala b'} min={.01} max={.8} step={.01} value={b} onChange={setB} format={v=>num(v,2)} />
+      <Slider label={english?'Asymmetry ρ':'Asimetría ρ'} min={-.9} max={.9} step={.05} value={rho} onChange={setRho} format={v=>num(v,2)} />
+      <Slider label={english?'Shift m':'Desplazamiento m'} min={-.5} max={.5} step={.05} value={m} onChange={setM} format={v=>num(v,2)} />
+      <Slider label={english?'Curvature σ':'Curvatura σ'} min={.05} max={.5} step={.05} value={s} onChange={setS} format={v=>num(v,2)} />
     </>}
     readouts={<>
-      <Readout label="Mínimo global de w" value={num(out.minW,4)} />
-      <Readout label="Pendiente izquierda" value={num(b*(1-rho),3)} />
-      <Readout label="Pendiente derecha" value={num(b*(1+rho),3)} />
-      <Readout label="Mínimo g en malla" value={out.valid ? num(out.minG,3) : 'no definido'} />
-      {out.minW<=0 ? <Callout tone="warn">La varianza no es positiva en todo el eje.</Callout> : out.minG<0 ? <Callout tone="warn">Hay densidad negativa en la malla.</Callout> : <Callout tone="info">La malla no certifica ausencia global de arbitraje.</Callout>}
+      <Readout label={english?'Global minimum w':'Mínimo global de w'} value={num(out.minW,4)} />
+      <Readout label={english?'Left slope':'Pendiente izquierda'} value={num(b*(1-rho),3)} />
+      <Readout label={english?'Right slope':'Pendiente derecha'} value={num(b*(1+rho),3)} />
+      <Readout label={english?'Minimum g on grid':'Mínimo g en malla'} value={out.valid ? num(out.minG,3) : english?'undefined':'no definido'} />
+      {out.minW<=0 ? <Callout tone="warn">{english?'Variance is not positive over the whole axis.':'La varianza no es positiva en todo el eje.'}</Callout> : out.minG<0 ? <Callout tone="warn">{english?'Density is negative on the grid.':'Hay densidad negativa en la malla.'}</Callout> : <Callout tone="info">{english?'The grid does not certify global absence of arbitrage.':'La malla no certifica ausencia global de arbitraje.'}</Callout>}
     </>}>
-    <strong>Varianza total</strong>
-    <Plot x={[-1.2,1.2]} y={domain(out.variance,-.02,.15)} equal={false} height={180} xLabel="k" yLabel="w" ariaLabel="Varianza total SVI"><Curve points={out.variance}/></Plot>
-    <strong>Volatilidad implícita, T = 1</strong>
-    <Plot x={[-1.2,1.2]} y={domain(out.vol,0,.4)} equal={false} height={180} xLabel="k" yLabel="σ imp" ariaLabel="Volatilidad implícita"><Curve points={out.vol}/></Plot>
-    <strong>Densidad neutral al riesgo, F = 100</strong>
-    <Plot x={[-1.2,1.2]} y={domain(out.density,-.005,.03)} equal={false} height={180} xLabel="k" yLabel="q(K)" ariaLabel="Densidad por strike"><Curve points={out.density}/></Plot>
+    <strong>{english?'Total variance':'Varianza total'}</strong>
+    <Plot x={[-1.2,1.2]} y={domain(out.variance,-.02,.15)} equal={false} height={180} xLabel="k" yLabel="w" ariaLabel={english?'SVI total variance':'Varianza total SVI'}><Curve points={out.variance}/></Plot>
+    <strong>{english?'Implied volatility, T = 1':'Volatilidad implícita, T = 1'}</strong>
+    <Plot x={[-1.2,1.2]} y={domain(out.vol,0,.4)} equal={false} height={180} xLabel="k" yLabel="σ imp" ariaLabel={english?'Implied volatility':'Volatilidad implícita'}><Curve points={out.vol}/></Plot>
+    <strong>{english?'Risk-neutral density, F = 100':'Densidad neutral al riesgo, F = 100'}</strong>
+    <Plot x={[-1.2,1.2]} y={domain(out.density,-.005,.03)} equal={false} height={180} xLabel="k" yLabel="q(K)" ariaLabel={english?'Density by strike':'Densidad por strike'}><Curve points={out.density}/></Plot>
   </Widget>;
 }

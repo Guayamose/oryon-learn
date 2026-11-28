@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Readout, Callout, RichText, Segmented, Legend, Plot, Arrow, usePlot, rng, num, useNarrow, r2 } from '@/widgets/kit';
 import { ChartFrame, pathOf, useChart } from './chart';
@@ -102,7 +103,8 @@ function DirLine({ ang, color, dashed }: { ang: number; color: string; dashed?: 
   return <line x1={sx(-c)} y1={sy(-s)} x2={sx(c)} y2={sy(s)} stroke={color} strokeWidth={1.6} strokeDasharray={dashed ? '6 4' : undefined} />;
 }
 
-export default function WhitenedRotationSearch() {
+export default function WhitenedRotationSearch({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<Mode>('unif');
   const [theta, setTheta] = useState(10);
   const narrow = useNarrow();
@@ -148,45 +150,45 @@ export default function WhitenedRotationSearch() {
 
   const msg =
     mode === 'gauss'
-      ? 'Con dos fuentes gaussianas la nube blanqueada es un disco: todas las proyecciones son $\\mathcal{N}(0, 1)$, las dos curvas son planas salvo ruido de muestreo y ningún ángulo es mejor que otro. Las fuentes no son identificables.'
+      ? (en ? "With two Gaussian sources, the whitened data form a disk. All projections are $\\mathcal{N}(0, 1)$, both curves are flat except for sampling noise, and all angles are equivalent. The sources are unidentifiable." : 'Con dos fuentes gaussianas la nube blanqueada es un disco: todas las proyecciones son $\\mathcal{N}(0, 1)$, las dos curvas son planas salvo ruido de muestreo y ningún ángulo es mejor que otro. Las fuentes no son identificables.')
       : near < 3
-        ? `Estás a ${num(near, 1)}° de la dirección de una fuente: la proyección es esa fuente (correlación ${num(Math.max(cur.c1, cur.c2), 3)}) y su histograma es el menos gaussiano.`
+        ? (en ? `You are ${num(near, 1)}° from a source direction. The projection recovers that source (correlation ${num(Math.max(cur.c1, cur.c2), 3)}), and its histogram is the least Gaussian.` : `Estás a ${num(near, 1)}° de la dirección de una fuente: la proyección es esa fuente (correlación ${num(Math.max(cur.c1, cur.c2), 3)}) y su histograma es el menos gaussiano.`)
         : mode === 'mix'
-          ? 'Una fuente es gaussiana y la otra uniforme: el máximo de $J_G$ sigue marcando la uniforme, y la gaussiana queda como la dirección ortogonal. Con una sola gaussiana, todo sigue siendo identificable.'
-          : 'Esta proyección mezcla las dos fuentes y su histograma está más cerca de la campana gaussiana. Busca el ángulo donde $J_G$ es máxima.';
+          ? (en ? "One source is Gaussian and the other uniform. The maximum of $J_G$ still identifies the uniform source, and the other lies in the orthogonal direction. With only one Gaussian, both sources remain identifiable." : 'Una fuente es gaussiana y la otra uniforme: el máximo de $J_G$ sigue marcando la uniforme, y la gaussiana queda como la dirección ortogonal. Con una sola gaussiana, todo sigue siendo identificable.')
+          : (en ? "This projection mixes both sources, so its histogram is closer to the Gaussian bell curve. Find the angle where $J_G$ is largest." : 'Esta proyección mezcla las dos fuentes y su histograma está más cerca de la campana gaussiana. Busca el ángulo donde $J_G$ es máxima.');
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setMode('unif');
         setTheta(10);
       }}
-      hint="Gira la dirección $\mathbf{w}$ y mira la proyección $y = \mathbf{w}^\top\mathbf{z}$: su histograma, su curtosis y su negentropía. Cambia el tipo de fuentes."
+      hint={en ? "Rotate $\\mathbf{w}$ and watch the histogram, kurtosis, and negentropy of the projection $y = \\mathbf{w}^\\top\\mathbf{z}$. Change the source distributions." : "Gira la dirección $\\mathbf{w}$ y mira la proyección $y = \\mathbf{w}^\\top\\mathbf{z}$: su histograma, su curtosis y su negentropía. Cambia el tipo de fuentes."}
       controls={
         <>
           <Segmented
-            label="Fuentes"
+            label={en ? "Sources" : "Fuentes"}
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'unif', label: 'Uniformes' },
+              { value: 'unif', label: (en ? "Uniform" : 'Uniformes') },
               { value: 'lap', label: 'Laplace' },
-              { value: 'mix', label: 'Unif. + gauss.' },
-              { value: 'gauss', label: 'Gaussianas' },
+              { value: 'mix', label: (en ? "Uniform + Gaussian" : 'Unif. + gauss.') },
+              { value: 'gauss', label: (en ? "Gaussian" : 'Gaussianas') },
             ]}
           />
-          <Slider label="Ángulo de $\mathbf{w}$" value={theta} min={0} max={179.5} step={0.5} onChange={setTheta} format={(v) => `${num(v, 1)}°`} color="var(--viz-5)" />
+          <Slider label={en ? "Angle of $\\mathbf{w}$" : "Ángulo de $\\mathbf{w}$"} value={theta} min={0} max={179.5} step={0.5} onChange={setTheta} format={(v) => `${num(v, 1)}°`} color="var(--viz-5)" />
           <Button variant="primary" onClick={() => setTheta(R.best.a)}>
-            Ir al máximo de la negentropía
+            {en ? 'Go to maximum negentropy' : 'Ir al máximo de la negentropía'}
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Curtosis en exceso de $y$" value={num(cur.kurt, 3)} tex emphasis />
+          <Readout label={en ? "Excess kurtosis of $y$" : "Curtosis en exceso de $y$"} value={num(cur.kurt, 3)} tex emphasis />
           <Readout label="$J_G(y) \times 10^3$" value={num(cur.j * 1000, 3)} tex color="var(--viz-5)" />
-          <Readout label="Distancia a la fuente más cercana" value={`${num(near, 1)}°`} />
-          <Readout label="$|\mathrm{corr}|$ de $y$ con $s_1$ y $s_2$" value={`${num(cur.c1, 3)} · ${num(cur.c2, 3)}`} tex />
+          <Readout label={en ? "Distance to the nearest source direction" : "Distancia a la fuente más cercana"} value={`${num(near, 1)}°`} />
+          <Readout label={en ? "$|\\mathrm{corr}|$ of $y$ with $s_1$ and $s_2$" : "$|\\mathrm{corr}|$ de $y$ con $s_1$ y $s_2$"} value={`${num(cur.c1, 3)} · ${num(cur.c2, 3)}`} tex />
           <Callout tone={mode === 'gauss' ? 'warn' : near < 3 ? 'good' : 'info'}>
             <RichText text={msg} />
           </Callout>
@@ -196,9 +198,9 @@ export default function WhitenedRotationSearch() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.8rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Datos blanqueados $\mathbf{z}$ y dirección $\mathbf{w}(\theta)$" />
+            <RichText text={en ? "Whitened data $\\mathbf{z}$ and direction $\\mathbf{w}(\\theta)$" : "Datos blanqueados $\\mathbf{z}$ y dirección $\\mathbf{w}(\\theta)$"} />
           </div>
-          <Plot x={[-3.6, 3.6]} y={[-3.6, 3.6]} height={330} grid="major" axes ticks={false} ariaLabel="Nube de datos blanqueados con la dirección de proyección">
+          <Plot x={[-3.6, 3.6]} y={[-3.6, 3.6]} height={330} grid="major" axes ticks={false} ariaLabel={en ? "Whitened data cloud and projection direction" : "Nube de datos blanqueados con la dirección de proyección"}>
             <Cloud Z={R.Z} />
             {R.srcAng.map((a, i) => (
               <DirLine key={i} ang={a} color={SRC_COL[i]} dashed />
@@ -208,38 +210,38 @@ export default function WhitenedRotationSearch() {
           </Plot>
           <Legend
             items={[
-              { label: 'dirección de s₁', color: SRC_COL[0], kind: 'dash' },
-              { label: 'dirección de s₂', color: SRC_COL[1], kind: 'dash' },
+              { label: (en ? "direction of s₁" : 'dirección de s₁'), color: SRC_COL[0], kind: 'dash' },
+              { label: (en ? "direction of s₂" : 'dirección de s₂'), color: SRC_COL[1], kind: 'dash' },
               { label: 'w(θ)', color: 'var(--viz-5)' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Histograma de $y = \mathbf{w}^\top\mathbf{z}$ y densidad $\mathcal{N}(0, 1)$" />
+            <RichText text={en ? "Histogram of $y = \\mathbf{w}^\\top\\mathbf{z}$ and $\\mathcal{N}(0, 1)$ density" : "Histograma de $y = \\mathbf{w}^\\top\\mathbf{z}$ y densidad $\\mathcal{N}(0, 1)$"} />
           </div>
-          <ChartFrame c={cH} xTicks={[-4, -2, 0, 2, 4]} yTicks={[0, 0.25, 0.5, 0.75]} ariaLabel="Histograma de la proyección frente a la densidad normal">
+          <ChartFrame c={cH} xTicks={[-4, -2, 0, 2, 4]} yTicks={[0, 0.25, 0.5, 0.75]} ariaLabel={en ? "Projection histogram compared with the normal density" : "Histograma de la proyección frente a la densidad normal"}>
             {cur.hist.map((b, i) => (
               <rect key={i} x={cH.sx(b.x0)} width={r2(cH.sx(b.x1) - cH.sx(b.x0) - 0.6)} y={cH.sy(Math.min(b.d, 0.75))} height={r2(cH.sy(0) - cH.sy(Math.min(b.d, 0.75)))} fill="var(--viz-5)" fillOpacity={0.55} />
             ))}
             <path d={pathOf(Array.from({ length: 161 }, (_, i) => [-4 + i * 0.05, phi(-4 + i * 0.05)] as [number, number]), cH.sx, cH.sy)} fill="none" stroke="var(--ink-2)" strokeWidth={1.8} strokeDasharray="5 3" />
           </ChartFrame>
-          <div style={{ ...panelTitle, marginTop: '0.4rem' }}>Curtosis en exceso de y según θ (grados)</div>
-          <ChartFrame c={cK} xTicks={[0, 45, 90, 135, 180]} ariaLabel="Curtosis de la proyección en función del ángulo">
+          <div style={{ ...panelTitle, marginTop: '0.4rem' }}>{en ? 'Excess kurtosis of y by θ (degrees)' : 'Curtosis en exceso de y según θ (grados)'}</div>
+          <ChartFrame c={cK} xTicks={[0, 45, 90, 135, 180]} ariaLabel={en ? "Projection kurtosis by angle" : "Curtosis de la proyección en función del ángulo"}>
             <line x1={cK.sx(0)} x2={cK.sx(180)} y1={cK.sy(0)} y2={cK.sy(0)} stroke="var(--viz-axis)" strokeWidth={1} />
             {marks(cK, K_LO, K_HI)}
             <path d={pathOf(R.sweep.map((p) => [p.a, p.k] as [number, number]), cK.sx, cK.sy)} fill="none" stroke="var(--viz-1)" strokeWidth={2.2} />
             <circle cx={cK.sx(theta)} cy={cK.sy(cur.kurt)} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
           </ChartFrame>
           <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
-            <RichText text="Negentropía aproximada $J_G$ según θ" />
+            <RichText text={en ? "Approximate negentropy $J_G$ by θ" : "Negentropía aproximada $J_G$ según θ"} />
           </div>
-          <ChartFrame c={cJ} xTicks={[0, 45, 90, 135, 180]} ariaLabel="Negentropía aproximada de la proyección en función del ángulo" fmtY={(v) => num(v * 1000, 1)}>
+          <ChartFrame c={cJ} xTicks={[0, 45, 90, 135, 180]} ariaLabel={en ? "Approximate negentropy of the projection by angle" : "Negentropía aproximada de la proyección en función del ángulo"} fmtY={(v) => num(v * 1000, 1)}>
             {marks(cJ, 0, J_HI)}
             <path d={pathOf(R.sweep.map((p) => [p.a, p.j] as [number, number]), cJ.sx, cJ.sy)} fill="none" stroke="var(--viz-5)" strokeWidth={2.2} />
             <circle cx={cJ.sx(theta)} cy={cJ.sy(cur.j)} r={4.5} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={1.5} />
           </ChartFrame>
-          <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.72rem', color: 'var(--ink-3)', margin: '0.15rem 0 0 0.25rem' }}><RichText text="θ en grados; eje vertical de $J_G$ en milésimas." /></div>
+          <div style={{ fontFamily: 'var(--font-sans)', fontSize: '0.72rem', color: 'var(--ink-3)', margin: '0.15rem 0 0 0.25rem' }}><RichText text={en ? "θ in degrees, with $J_G$ on the vertical axis in thousandths." : "θ en grados; eje vertical de $J_G$ en milésimas."} /></div>
         </div>
       </div>
     </Widget>

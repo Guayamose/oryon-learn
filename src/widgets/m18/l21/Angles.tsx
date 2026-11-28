@@ -1,8 +1,11 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo,useState } from 'react';
 import { Widget, Slider, Segmented, LineChart, Readout, num } from '@/widgets/kit';
 
 /** Compara el extremo angular entrenado y extendido en cada par de RoPE. */
-export default function Angles(){
+export default function Angles({ locale = 'es' }: { locale?: Locale } = {}){
+const en = locale === 'en'; const tr = (spanish: string, english: string) => en ? english : spanish;
+
  const [mode,setMode]=useState<'base'|'pi'|'ntk'|'yarn'>('pi');const [scale,setScale]=useState(4);const [d,setD]=useState(32);const L=256,theta=10000;
  const data=useMemo(()=>{
   const f=Array.from({length:d/2},(_,j)=>theta**(-2*j/d));
@@ -10,9 +13,9 @@ export default function Angles(){
   const train=f.map((v,j):[number,number]=>[j,(L-1)*v]), extended=ff.map((v,j):[number,number]=>[j,(scale*L-1)*v]);
   return {train,extended,inside:extended.filter((p,i)=>p[1]<=train[i][1]+1e-12).length,fast:ff[0]/f[0]};
  },[mode,scale,d]);
- return <Widget layout="bottom" hint="Compara el último ángulo discreto; PI con m/s queda en el intervalo continuo [0,L), pero rebasa ligeramente L−1." onReset={()=>{setMode('pi');setScale(4);setD(32);}}
- controls={<><Segmented label="Escalado" value={mode} onChange={setMode} options={[{value:'base',label:'Sin escalar'},{value:'pi',label:'PI'},{value:'ntk',label:'NTK'},{value:'yarn',label:'YaRN'}]}/><Slider label="Factor de extensión" min={2} max={4} step={1} value={scale} onChange={setScale}/><Slider label="Dimensión por cabeza" min={8} max={128} step={8} value={d} onChange={setD}/></>}
- readouts={<><Readout label="Pares dentro del máximo discreto original" value={`${data.inside} / ${d/2}`}/><Readout label="Frecuencia rápida modificada / original" value={num(data.fast,3)}/></>}>
- <LineChart series={[{name:'Último ángulo entrenado',points:data.train,color:'var(--viz-1)'},{name:'Último ángulo extendido',points:data.extended,color:'var(--viz-2)',dashed:true}]} x={{label:'Índice de par'}} y={{label:'Ángulo (radianes)',log:true}} height={260}/>
+ return <Widget locale={locale} layout="bottom" hint={tr("Compara el último ángulo discreto; PI con m/s queda en el intervalo continuo [0,L), pero rebasa ligeramente L−1.","Compares the last discrete angle; PI with m/s lies in the continuous interval [0,L), but slightly exceeds L−1.")} onReset={()=>{setMode('pi');setScale(4);setD(32);}}
+ controls={<><Segmented label={tr("Escalado","Scaling")} value={mode} onChange={setMode} options={[{value:'base',label:tr("Sin escalar","Unscaled")},{value:'pi',label:'PI'},{value:'ntk',label:'NTK'},{value:'yarn',label:'YaRN'}]}/><Slider label={tr("Factor de extensión","Extension factor")} min={2} max={4} step={1} value={scale} onChange={setScale}/><Slider label={tr("Dimensión por cabeza","Dimension per head")} min={8} max={128} step={8} value={d} onChange={setD}/></>}
+ readouts={<><Readout label={tr("Pares dentro del máximo discreto original","Pairs within the original discrete maximum")} value={`${data.inside} / ${d/2}`}/><Readout label={tr("Frecuencia rápida modificada / original","Modified / original fast frequency")} value={num(data.fast,3)}/></>}>
+ <LineChart series={[{name:tr("Último ángulo entrenado","Last trained angle"),points:data.train,color:'var(--viz-1)'},{name:tr("Último ángulo extendido","Last extended angle"),points:data.extended,color:'var(--viz-2)',dashed:true}]} x={{label:tr("Índice de par","Pair index")}} y={{label:tr("Ángulo (radianes)","Angle (radians)"),log:true}} height={260}/>
  </Widget>;
 }

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useNarrow, useWidth, makeRng, num, pct, r2, SvgText, scaleOf, panelTitle } from './lib';
@@ -27,7 +28,10 @@ function Marker({ role, x, y, r, fill, stroke, sw }: { role: number; x: number; 
   return <polygon points={`${r2(x)},${r2(y - t)} ${r2(x + t)},${r2(y + t * 0.8)} ${r2(x - t)},${r2(y + t * 0.8)}`} fill={fill} stroke={stroke} strokeWidth={sw} />;
 }
 
-export default function GowerWeights() {
+export default function GowerWeights({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const familyNames = en ? ['numeric (2)', 'operating system', 'site', 'ports (10)'] : FAMILY_NAMES;
+  const roleNames = en ? ['web', 'workstation', 'database'] : ROLE_NAMES;
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(600, 260);
   const [wt, setWt] = useState<Weights>(W_INIT);
@@ -76,40 +80,40 @@ export default function GowerWeights() {
   };
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={reset}
-      hint="Con todos los pesos a 1 y los puertos simétricos manda una familia. Pasa los puertos a asimétricos, baja el peso de lo que no informa y observa el ARI."
+      hint={en ? "With all weights set to 1 and symmetric ports, one family dominates. Switch to asymmetric ports, reduce weights on uninformative variables and watch the ARI." : "Con todos los pesos a 1 y los puertos simétricos manda una familia. Pasa los puertos a asimétricos, baja el peso de lo que no informa y observa el ARI."}
       controls={
         <>
           <Segmented
-            label="Puertos (binarias raras)"
+            label={en ? "Ports (rare binary features)" : "Puertos (binarias raras)"}
             value={asym ? 'asym' : 'sym'}
             onChange={(v) => setAsym(v === 'asym')}
             options={[
-              { value: 'sym', label: 'Simétricas' },
-              { value: 'asym', label: 'Asimétricas' },
+              { value: 'sym', label: (en ? "Symmetric" : 'Simétricas') },
+              { value: 'asym', label: (en ? "Asymmetric" : 'Asimétricas') },
             ]}
           />
-          <Slider label="Peso de cada numérica" value={wt[0]} min={0} max={3} step={0.25} onChange={(v) => setW(0, v)} color="var(--viz-4)" format={(v) => num(v, 2)} />
-          <Slider label="Peso del sistema operativo" value={wt[1]} min={0} max={3} step={0.25} onChange={(v) => setW(1, v)} color="var(--viz-6)" format={(v) => num(v, 2)} />
-          <Slider label="Peso de la sede" value={wt[2]} min={0} max={3} step={0.25} onChange={(v) => setW(2, v)} color="var(--viz-8)" format={(v) => num(v, 2)} />
-          <Slider label="Peso de cada puerto" value={wt[3]} min={0} max={3} step={0.25} onChange={(v) => setW(3, v)} color="var(--viz-7)" format={(v) => num(v, 2)} />
-          <Slider label="Niveles de la sede $L$" value={L} min={2} max={30} step={1} onChange={setL} />
+          <Slider label={en ? "Weight per numeric variable" : "Peso de cada numérica"} value={wt[0]} min={0} max={3} step={0.25} onChange={(v) => setW(0, v)} color="var(--viz-4)" format={(v) => num(v, 2)} />
+          <Slider label={en ? "Operating system weight" : "Peso del sistema operativo"} value={wt[1]} min={0} max={3} step={0.25} onChange={(v) => setW(1, v)} color="var(--viz-6)" format={(v) => num(v, 2)} />
+          <Slider label={en ? "Site weight" : "Peso de la sede"} value={wt[2]} min={0} max={3} step={0.25} onChange={(v) => setW(2, v)} color="var(--viz-8)" format={(v) => num(v, 2)} />
+          <Slider label={en ? "Weight per port" : "Peso de cada puerto"} value={wt[3]} min={0} max={3} step={0.25} onChange={(v) => setW(3, v)} color="var(--viz-7)" format={(v) => num(v, 2)} />
+          <Slider label={en ? "Number of sites $L$" : "Niveles de la sede $L$"} value={L} min={2} max={30} step={1} onChange={setL} />
         </>
       }
       readouts={
         <>
-          <Readout label="Acuerdo con los papeles reales (ARI)" value={num(res.ari, 2)} emphasis color="var(--viz-5)" />
-          <Readout label="Familia dominante" value={`${FAMILY_NAMES[top]}: ${pct(res.g.share[top], 0)}`} />
-          <Readout label="Hosts por grupo" value={[0, 1, 2].map((c) => res.km.labels.filter((l) => l === c).length).join(', ')} />
+          <Readout label={en ? "Agreement with true roles (ARI)" : "Acuerdo con los papeles reales (ARI)"} value={num(res.ari, 2)} emphasis color="var(--viz-5)" />
+          <Readout label={en ? "Dominant family" : "Familia dominante"} value={`${familyNames[top]}: ${pct(res.g.share[top], 0)}`} />
+          <Readout label={en ? "Hosts per cluster" : "Hosts por grupo"} value={[0, 1, 2].map((c) => res.km.labels.filter((l) => l === c).length).join(', ')} />
           <Callout tone={res.ari > 0.75 ? 'good' : res.ari < 0.55 ? 'warn' : 'info'}>
             <RichText
               text={
                 res.ari > 0.75
-                  ? 'La partición recupera casi todos los papeles: cada familia pesa en la disimilitud en proporción a lo que informa.'
+                  ? (en ? "The clustering recovers nearly every role. Each family contributes to dissimilarity roughly in proportion to its information." : 'La partición recupera casi todos los papeles: cada familia pesa en la disimilitud en proporción a lo que informa.')
                   : res.ari < 0.55
-                    ? `La disimilitud la manda «${FAMILY_NAMES[top]}» (${pct(res.g.share[top], 0)} de la varianza) y la partición se aleja de los papeles reales.`
-                    : 'Mejora a medias: mira qué familia sigue aportando más varianza de la que informa.'
+                    ? (en ? `The ${familyNames[top]} family dominates dissimilarity (${pct(res.g.share[top], 0)} of variance), and the clustering departs from the true roles.` : `La disimilitud la manda «${familyNames[top]}» (${pct(res.g.share[top], 0)} de la varianza) y la partición se aleja de los papeles reales.`)
+                    : (en ? "The clustering partly improves. Look for a family that still contributes more variance than its information warrants." : 'Mejora a medias: mira qué familia sigue aportando más varianza de la que informa.')
               }
             />
           </Callout>
@@ -117,10 +121,10 @@ export default function GowerWeights() {
       }
     >
       <div style={panelTitle}>
-        <RichText text="Proyección MDS de la matriz de Gower: color = grupo hallado por k-medoides ($k = 3$), forma = papel real" />
+        <RichText text={en ? "MDS projection of the Gower matrix. Color shows the k-medoids cluster ($k = 3$) and shape shows the true role." : "Proyección MDS de la matriz de Gower: color = grupo hallado por k-medoides ($k = 3$), forma = papel real"} />
       </div>
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Proyección de los hosts coloreada por el grupo de k-medoides" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={en ? "Projection of hosts colored by k-medoids cluster" : "Proyección de los hosts coloreada por el grupo de k-medoides"} style={{ display: 'block', maxWidth: '100%' }}>
           <rect x={0.5} y={0.5} width={W - 1} height={H - 1} fill="none" stroke="var(--viz-grid)" />
           {Array.from({ length: N }, (_, i) => (
             <Marker key={i} role={HOSTS.role[i]} x={sx(res.xy[2 * i])} y={sy(res.xy[2 * i + 1])} r={4.4} fill={CLUSTER_COLORS[res.km.labels[i]]} stroke="var(--viz-surface)" sw={1} />
@@ -132,19 +136,19 @@ export default function GowerWeights() {
       </div>
       <Legend
         items={[
-          { label: 'grupo 1', color: CLUSTER_COLORS[0], kind: 'dot' },
-          { label: 'grupo 2', color: CLUSTER_COLORS[1], kind: 'dot' },
-          { label: 'grupo 3', color: CLUSTER_COLORS[2], kind: 'dot' },
-          { label: 'círculo grande: medoide', color: 'var(--ink-2)', kind: 'line' },
+          { label: (en ? "cluster 1" : 'grupo 1'), color: CLUSTER_COLORS[0], kind: 'dot' },
+          { label: (en ? "cluster 2" : 'grupo 2'), color: CLUSTER_COLORS[1], kind: 'dot' },
+          { label: (en ? "cluster 3" : 'grupo 3'), color: CLUSTER_COLORS[2], kind: 'dot' },
+          { label: (en ? "large circle: medoid" : 'círculo grande: medoide'), color: 'var(--ink-2)', kind: 'line' },
         ]}
       />
       <div style={{ font: 'inherit', fontSize: '0.78rem', color: 'var(--ink-2)', margin: '0.15rem 0 0 0.25rem' }}>
-        Forma del marcador: círculo = {ROLE_NAMES[0]}, cuadrado = {ROLE_NAMES[1]}, triángulo = {ROLE_NAMES[2]}.
+        {en ? `Marker shapes: circle = ${roleNames[0]}, square = ${roleNames[1]}, triangle = ${roleNames[2]}.` : `Forma del marcador: círculo = ${roleNames[0]}, cuadrado = ${roleNames[1]}, triángulo = ${roleNames[2]}.`}
       </div>
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text="Parte de la varianza de $d_{ij}$ que aporta cada familia de variables (suma 1)" />
+        <RichText text={en ? "Share of variance in $d_{ij}$ contributed by each variable family (sums to 1)" : "Parte de la varianza de $d_{ij}$ que aporta cada familia de variables (suma 1)"} />
       </div>
-      <svg viewBox={`0 0 ${W} ${HB}`} width={W} height={HB} role="img" aria-label="Reparto de la varianza de la disimilitud por familia" style={{ display: 'block', maxWidth: '100%' }}>
+      <svg viewBox={`0 0 ${W} ${HB}`} width={W} height={HB} role="img" aria-label={en ? "Dissimilarity variance by variable family" : "Reparto de la varianza de la disimilitud por familia"} style={{ display: 'block', maxWidth: '100%' }}>
         {[0, 0.25, 0.5, 0.75, 1].map((v) => (
           <g key={v}>
             <line x1={sxb(v)} x2={sxb(v)} y1={mgb.t} y2={HB - mgb.b} stroke="var(--viz-grid)" />
@@ -160,7 +164,7 @@ export default function GowerWeights() {
           return (
             <g key={f}>
               <text x={mgb.l - 8} y={y + 15} textAnchor="end" style={{ fontFamily: 'var(--font-sans)', fontSize: 11.5, fill: 'var(--ink-2)' }}>
-                {FAMILY_NAMES[f]}
+                {familyNames[f]}
               </text>
               <rect x={mgb.l} y={y + 3} width={r2(wbar)} height={17} fill={col} opacity={0.85} />
               <SvgText x={Math.min(W - mgb.r + 4, mgb.l + wbar + 5)} y={y + 16} size={11}>

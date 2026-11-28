@@ -117,9 +117,9 @@ function runAls(X: Float64Array, R: number, seed: number): Hist {
 }
 
 /** Interactivo de m02-l20: CP-ALS sobre un tensor usuarios × productos × semanas, con recuperación y degeneración. */
-export default function CpAlsFit() {
+export default function CpAlsFit({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
+  return mounted ? <Inner en={locale === 'en'} /> : <div style={{ minHeight: 720 }} aria-busy="true" />;
 }
 
 function MiniBars({ v, ref0, color, w, h }: { v: number[]; ref0?: number[] | null; color: string; w: number; h: number }) {
@@ -157,7 +157,7 @@ function MiniLine({ v, ref0, color, w, h }: { v: number[]; ref0?: number[] | nul
   );
 }
 
-function Inner() {
+function Inner({ en }: { en: boolean }) {
   const [data, setData] = useState<Data>('rank3');
   const [R, setR] = useState(3);
   const [seed, setSeed] = useState(0);
@@ -204,26 +204,26 @@ function Inner() {
   const degenerate = R > 1 && cong < -0.8;
   const cols = width >= 520 ? 2 : 1;
   // la iteración 0 es el inicio aleatorio: las curvas empiezan tras el primer barrido
-  const errSeries: Series[] = [{ name: 'error relativo', points: hist.err.slice(1, t + 1).map((e, k) => [k + 1, Math.min(1, Math.max(e, 1e-6))] as [number, number]), color: 'var(--viz-1)' }];
-  if (data === 'rank3') errSeries.push({ name: 'nivel del ruido', points: [[0, noise], [ITERS, noise]], color: 'var(--ink-2)', dashed: true });
-  const lamSeries: Series[] = [{ name: 'mayor peso', points: hist.lam.slice(1, t + 1).map((e, k) => [k + 1, Math.min(100, Math.max(1, e))] as [number, number]), color: 'var(--viz-8)' }];
+  const errSeries: Series[] = [{ name: en ? 'relative error' : 'error relativo', points: hist.err.slice(1, t + 1).map((e, k) => [k + 1, Math.min(1, Math.max(e, 1e-6))] as [number, number]), color: 'var(--viz-1)' }];
+  if (data === 'rank3') errSeries.push({ name: en ? 'noise level' : 'nivel del ruido', points: [[0, noise], [ITERS, noise]], color: 'var(--ink-2)', dashed: true });
+  const lamSeries: Series[] = [{ name: en ? 'largest weight' : 'mayor peso', points: hist.lam.slice(1, t + 1).map((e, k) => [k + 1, Math.min(100, Math.max(1, e))] as [number, number]), color: 'var(--viz-8)' }];
 
   const panelW = Math.max(60, Math.floor((width - 92) / 3) - 8);
 
   const msg = (() => {
     if (data === 'border' && R === 2)
-      return { tone: 'warn' as const, text: 'Degeneración: el error baja cada vez más despacio y nunca llega a un mínimo, mientras dos componentes casi iguales con signos opuestos crecen (congruencia cerca de $-1$). La mejor aproximación de rango 2 **no existe**.' };
-    if (degenerate) return { tone: 'warn' as const, text: 'Dos componentes casi opuestos (congruencia $< -0.8$): se cancelan entre sí. Es la firma de un rango demasiado alto o de un problema sin mínimo.' };
-    if (data === 'rank3' && R < 3) return { tone: 'info' as const, text: `Rango insuficiente: el error se estanca en ${nf(err, 3)}, muy por encima del ruido (${nf(noise, 3)}).` };
-    if (data === 'rank3' && R === 3) return { tone: 'good' as const, text: 'Con el rango verdadero, el error baja hasta el nivel del ruido y cada componente coincide con un patrón real (puntos y trazos grises).' };
-    if (data === 'rank3') return { tone: 'info' as const, text: 'Sobran componentes: el error apenas baja del ruido (se ajusta ruido) y los factores dejan de ser interpretables.' };
-    return { tone: 'info' as const, text: 'Con $R = 3$ la descomposición es exacta (el tensor tiene rango 3). Prueba $R = 2$.' };
+      return { tone: 'warn' as const, text: en ? 'Degeneracy: error falls ever more slowly and never reaches a minimum, while two nearly equal components of opposite signs grow (congruence near $-1$). The best rank-2 approximation **does not exist**.' : 'Degeneración: el error baja cada vez más despacio y nunca llega a un mínimo, mientras dos componentes casi iguales con signos opuestos crecen (congruencia cerca de $-1$). La mejor aproximación de rango 2 **no existe**.' };
+    if (degenerate) return { tone: 'warn' as const, text: en ? 'Two nearly opposite components (congruence $< -0.8$) cancel each other. This signals excessive rank or a problem without a minimum.' : 'Dos componentes casi opuestos (congruencia $< -0.8$): se cancelan entre sí. Es la firma de un rango demasiado alto o de un problema sin mínimo.' };
+    if (data === 'rank3' && R < 3) return { tone: 'info' as const, text: en ? `Insufficient rank: error stalls at ${nf(err, 3)}, well above noise (${nf(noise, 3)}).` : `Rango insuficiente: el error se estanca en ${nf(err, 3)}, muy por encima del ruido (${nf(noise, 3)}).` };
+    if (data === 'rank3' && R === 3) return { tone: 'good' as const, text: en ? 'With the true rank, error falls to the noise level and each component matches a real pattern (gray dots and lines).' : 'Con el rango verdadero, el error baja hasta el nivel del ruido y cada componente coincide con un patrón real (puntos y trazos grises).' };
+    if (data === 'rank3') return { tone: 'info' as const, text: en ? 'Extra components fit noise: error barely falls below the noise level and factors cease to be interpretable.' : 'Sobran componentes: el error apenas baja del ruido (se ajusta ruido) y los factores dejan de ser interpretables.' };
+    return { tone: 'info' as const, text: en ? 'With $R = 3$ the decomposition is exact (the tensor has rank 3). Try $R = 2$.' : 'Con $R = 3$ la descomposición es exacta (el tensor tiene rango 3). Prueba $R = 2$.' };
   })();
 
   return (
     <Widget
       layout="bottom"
-      hint="Elige el tensor y el rango $R$; ALS arranca desde un inicio aleatorio. Observa las curvas y los factores."
+      hint={en ? "Choose tensor and rank $R$; ALS starts from a random initialization. Observe curves and factors." : "Elige el tensor y el rango $R$; ALS arranca desde un inicio aleatorio. Observa las curvas y los factores."}
       onReset={() =>
         restart(() => {
           setData('rank3');
@@ -245,24 +245,24 @@ function Inner() {
               })
             }
             options={[
-              { value: 'rank3', label: 'Rango 3 + ruido' },
-              { value: 'border', label: 'Tensor límite' },
+              { value: 'rank3', label: en ? 'Rank 3 + noise' : 'Rango 3 + ruido' },
+              { value: 'border', label: en ? 'Border tensor' : 'Tensor límite' },
             ]}
           />
           </div>
-          <Slider label="Rango del ajuste $R$" value={R} min={1} max={5} step={1} onChange={(v) => restart(() => setR(v))} format={(v) => String(v)} />
+          <Slider label={en ? "Fit rank $R$" : "Rango del ajuste $R$"} value={R} min={1} max={5} step={1} onChange={(v) => restart(() => setR(v))} format={(v) => String(v)} />
           <div style={{ whiteSpace: 'nowrap' }}>
-            <Button onClick={() => restart(() => setSeed((s) => s + 1))}>Otro inicio aleatorio</Button>
+            <Button onClick={() => restart(() => setSeed((s) => s + 1))}>{en ? 'Another random start' : 'Otro inicio aleatorio'}</Button>
           </div>
-          <Player stepper={stepper} label={(s) => `iteración ${Math.min(s, ITERS)}`} />
+          <Player stepper={stepper} label={(s) => `${en ? 'iteration' : 'iteración'} ${Math.min(s, ITERS)}`} />
         </div>
       }
       readouts={
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 12rem), 1fr))', gap: '4px 16px', flex: '1 1 100%', minWidth: 0 }}>
-          <Readout label="iteración" value={`${t}`} />
-          <Readout label="error relativo" value={nf(err, 4)} emphasis />
-          <Readout label="mayor peso $\lambda_r$ (y $\norm{\mat{\mathcal{X}}}_F$)" value={`${nf(lam, 1)} (${nf(nX, 1)})`} />
-          <Readout label="congruencia mínima entre componentes" value={R > 1 ? nf(cong, 3) : '·'} />
+          <Readout label={en ? "iteration" : "iteración"} value={`${t}`} />
+          <Readout label={en ? "relative error" : "error relativo"} value={nf(err, 4)} emphasis />
+          <Readout label={en ? "largest weight $\\lambda_r$ (and $\\norm{\\mat{\\mathcal{X}}}_F$)" : "mayor peso $\\lambda_r$ (y $\\norm{\\mat{\\mathcal{X}}}_F$)"} value={`${nf(lam, 1)} (${nf(nX, 1)})`} />
+          <Readout label={en ? "minimum congruence between components" : "congruencia mínima entre componentes"} value={R > 1 ? nf(cong, 3) : '·'} />
           <div style={{ gridColumn: '1 / -1' }}>
             <Callout tone={msg.tone}>
               <RichText text={msg.text} />
@@ -274,25 +274,25 @@ function Inner() {
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: 16 }}>
           <div style={{ minWidth: 0 }}>
-            <LineChart series={errSeries} x={{ label: 'iteración', domain: [0, ITERS] }} y={{ label: 'error relativo', log: true, domain: [data === 'rank3' ? 0.02 : 0.003, 1], format: logFmt }} height={190} marker={t} hover={false} />
+            <LineChart series={errSeries} x={{ label: en ? 'iteration' : 'iteración', domain: [0, ITERS] }} y={{ label: en ? 'relative error' : 'error relativo', log: true, domain: [data === 'rank3' ? 0.02 : 0.003, 1], format: logFmt }} height={190} marker={t} hover={false} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <LineChart series={lamSeries} x={{ label: 'iteración', domain: [0, ITERS] }} y={{ label: 'mayor peso λ', log: true, domain: [1, 100], format: logFmt }} height={190} marker={t} hover={false} />
+            <LineChart series={lamSeries} x={{ label: en ? 'iteration' : 'iteración', domain: [0, ITERS] }} y={{ label: en ? 'largest weight λ' : 'mayor peso λ', log: true, domain: [1, 100], format: logFmt }} height={190} marker={t} hover={false} />
           </div>
         </div>
 
         <div style={{ marginTop: 14 }}>
           <Legend
             items={[
-              ...comps.map((_, r) => ({ label: `componente ${r + 1}`, color: VIZ(r + 1), kind: 'area' as const })),
-              ...(data === 'rank3' ? [{ label: 'patrón verdadero', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+              ...comps.map((_, r) => ({ label: `${en ? 'component' : 'componente'} ${r + 1}`, color: VIZ(r + 1), kind: 'area' as const })),
+              ...(data === 'rank3' ? [{ label: en ? 'true pattern' : 'patrón verdadero', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
             ]}
           />
           <div style={{ display: 'grid', gridTemplateColumns: `84px repeat(3, minmax(0, 1fr))`, gap: '6px 8px', alignItems: 'center', marginTop: 8, fontFamily: 'var(--font-sans)' }}>
             <span />
-            <span style={{ fontSize: '0.74rem', color: 'var(--ink-3)' }}>usuarios</span>
-            <span style={{ fontSize: '0.74rem', color: 'var(--ink-3)' }}>productos</span>
-            <span style={{ fontSize: '0.74rem', color: 'var(--ink-3)' }}>semanas</span>
+            <span style={{ fontSize: '0.74rem', color: 'var(--ink-3)' }}>{en ? 'users' : 'usuarios'}</span>
+            <span style={{ fontSize: '0.74rem', color: 'var(--ink-3)' }}>{en ? 'products' : 'productos'}</span>
+            <span style={{ fontSize: '0.74rem', color: 'var(--ink-3)' }}>{en ? 'weeks' : 'semanas'}</span>
             {comps.map((cp, r) => {
               const showRef = data === 'rank3' && cp.bestC > 0.6;
               const tr = (v: number[][]) => (showRef ? v[cp.best].map((x) => x / nrm(v[cp.best])) : null);
@@ -301,7 +301,7 @@ function Inner() {
                   <div>
                     <RichText text={`$\\lambda_${r + 1} = ${nf(cp.lam, 1).replace('−', '-')}$`} />
                   </div>
-                  {data === 'rank3' && <div style={{ color: 'var(--ink-3)' }}>{cp.bestC > 0.6 ? `${PATTERN[cp.best]} (${nf(cp.bestC, 2)})` : 'sin patrón'}</div>}
+                  {data === 'rank3' && <div style={{ color: 'var(--ink-3)' }}>{cp.bestC > 0.6 ? `${en ? ['steady purchasing', 'rising trend', '4-week cycle'][cp.best] : PATTERN[cp.best]} (${nf(cp.bestC, 2)})` : (en ? 'no pattern' : 'sin patrón')}</div>}
                 </div>,
                 <MiniBars key={`a${r}`} v={cp.a} ref0={tr(TRUE_A)} color={VIZ(r + 1)} w={panelW} h={44} />,
                 <MiniBars key={`b${r}`} v={cp.b} ref0={tr(TRUE_B)} color={VIZ(r + 1)} w={panelW} h={44} />,

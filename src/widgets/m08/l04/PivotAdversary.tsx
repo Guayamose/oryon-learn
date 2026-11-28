@@ -21,7 +21,8 @@ const RULES: { value: PivotRule; label: string }[] = [
  * Quicksort con partición de Hoare y tres reglas de pivote. El adversario de McIlroy construye, comparando, una
  * entrada que lo lleva a coste cuadrático. Con pivote aleatorio solo funciona si conoce la semilla.
  */
-export default function PivotAdversary() {
+export default function PivotAdversary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [rule, setRule] = useState<PivotRule>('median3');
   const [kind, setKind] = useState<Kind>('adversary');
   const [n, setN] = useState(128);
@@ -77,19 +78,19 @@ export default function PivotAdversary() {
   const message = (() => {
     if (kind === 'adversary' && rule === 'random') {
       return leak
-        ? 'El atacante conoce la semilla: puede simular el algoritmo, ajustar la entrada a sus elecciones y volver a ganar.'
-        : 'El adversario construyó su entrada contra otra semilla. Para este algoritmo es una entrada cualquiera: coste de orden $n\\ln n$.';
+        ? (en ? 'The adversary knows the seed: it can simulate the algorithm, tailor the input to its choices, and win again.' : 'El atacante conoce la semilla: puede simular el algoritmo, ajustar la entrada a sus elecciones y volver a ganar.')
+        : (en ? 'The adversary built its input against another seed. For this algorithm it is an ordinary input, costing order $n\\ln n$.' : 'El adversario construyó su entrada contra otra semilla. Para este algoritmo es una entrada cualquiera: coste de orden $n\\ln n$.');
     }
-    if (kind === 'adversary') return `Esta entrada hace cuadrático al algoritmo: ${ratio.toFixed(2)} veces $n^2/2$ y una recursión de profundidad ${sc.run.depth}.`;
-    if (kind === 'sorted' && rule === 'first') return 'Con el primero como pivote, una entrada ya ordenada es el peor caso: cada partición descarta un solo elemento.';
-    if (kind === 'sorted') return 'Con esta regla la entrada ordenada deja de ser un problema. El adversario sí lo sigue siendo (prueba «Adversaria»).';
-    return 'Una entrada aleatoria no pone en apuros a ninguna regla: el coste es de orden $n\\ln n$.';
+    if (kind === 'adversary') return en ? `This input makes the algorithm quadratic: ${ratio.toFixed(2)} times $n^2/2$ and recursion depth ${sc.run.depth}.` : `Esta entrada hace cuadrático al algoritmo: ${ratio.toFixed(2)} veces $n^2/2$ y una recursión de profundidad ${sc.run.depth}.`;
+    if (kind === 'sorted' && rule === 'first') return en ? 'With the first element as pivot, a sorted input is the worst case: each partition removes only one element.' : 'Con el primero como pivote, una entrada ya ordenada es el peor caso: cada partición descarta un solo elemento.';
+    if (kind === 'sorted') return en ? 'This rule handles sorted input well. An adversarial input remains a problem (try “Adversarial”).' : 'Con esta regla la entrada ordenada deja de ser un problema. El adversario sí lo sigue siendo (prueba «Adversaria»).';
+    return en ? 'Random input does not trouble any rule: the cost is of order $n\\ln n$.' : 'Una entrada aleatoria no pone en apuros a ninguna regla: el coste es de orden $n\\ln n$.';
   })();
 
   return (
     <Widget
       layout="bottom"
-      hint="Elige regla y entrada. Con «Adversaria», el generador decide los valores mientras el algoritmo compara, de modo que cada pivote resulte de los menores de lo que queda."
+      hint={en ? "Choose a rule and input. With “Adversarial”, the generator decides values as the algorithm compares, so each pivot is among the smallest remaining elements." : "Elige regla y entrada. Con «Adversaria», el generador decide los valores mientras el algoritmo compara, de modo que cada pivote resulte de los menores de lo que queda."}
       onReset={() => {
         setRule('median3');
         setKind('adversary');
@@ -98,30 +99,30 @@ export default function PivotAdversary() {
       }}
       controls={
         <>
-          <ControlGroup title="Algoritmo">
-            <Segmented label="Regla de pivote" value={rule} onChange={setRule} options={RULES} />
-            <Toggle label="El atacante conoce la semilla" checked={leak} onChange={setLeak} disabled={rule !== 'random'} />
+          <ControlGroup title={en ? "Algorithm" : "Algoritmo"}>
+            <Segmented label={en ? "Pivot rule" : "Regla de pivote"} value={rule} onChange={setRule} options={en ? RULES.map((item, i) => ({...item, label: ['First', 'Median of three', 'Random'][i]})) : RULES} />
+            <Toggle label={en ? "The adversary knows the seed" : "El atacante conoce la semilla"} checked={leak} onChange={setLeak} disabled={rule !== 'random'} />
           </ControlGroup>
-          <ControlGroup title="Entrada">
+          <ControlGroup title={en ? "Input" : "Entrada"}>
             <Segmented
               value={kind}
               onChange={setKind}
               options={[
-                { value: 'sorted', label: 'Ordenada' },
-                { value: 'random', label: 'Aleatoria' },
-                { value: 'adversary', label: 'Adversaria' },
+                { value: 'sorted', label: en ? 'Sorted' : 'Ordenada' },
+                { value: 'random', label: en ? 'Random' : 'Aleatoria' },
+                { value: 'adversary', label: en ? 'Adversarial' : 'Adversaria' },
               ]}
             />
-            <Slider label="$n$, tamaño" value={n} min={16} max={512} step={16} format={(x) => String(x)} onChange={setN} />
+            <Slider label={en ? "$n$, size" : "$n$, tamaño"} value={n} min={16} max={512} step={16} format={(x) => String(x)} onChange={setN} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Comparaciones" value={fmtInt(comps)} emphasis />
-          <Readout label="Cociente con $n^2/2$" value={ratio.toFixed(2).replace('-', '−')} />
-          <Readout label="Referencia $2n\ln n$" value={fmtInt(ref)} />
-          <Readout label="Profundidad de recursión" value={String(sc.run.depth)} />
+          <Readout label={en ? "Comparisons" : "Comparaciones"} value={fmtInt(comps)} emphasis />
+          <Readout label={en ? "Ratio to $n^2/2$" : "Cociente con $n^2/2$"} value={ratio.toFixed(2).replace('-', '−')} />
+          <Readout label={en ? "Reference $2n\\ln n$" : "Referencia $2n\\ln n$"} value={fmtInt(ref)} />
+          <Readout label={en ? "Recursion depth" : "Profundidad de recursión"} value={String(sc.run.depth)} />
           <Callout tone={kind === 'adversary' && (rule !== 'random' || leak) ? 'warn' : 'info'}>
             <RichText text={message} />
           </Callout>
@@ -131,33 +132,33 @@ export default function PivotAdversary() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.6rem 1rem', alignItems: 'start', minWidth: 0 }}>
         <div ref={refS} style={{ minWidth: 0 }}>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}>
-            La entrada: posición (eje horizontal) y valor (vertical)
+            {en ? 'Input: position (horizontal axis) and value (vertical)' : 'La entrada: posición (eje horizontal) y valor (vertical)'}
           </div>
-          <svg width={W} height={H} role="img" aria-label="Permutación de entrada coloreada por profundidad de recursión" style={{ display: 'block', background: 'var(--surface-2)', borderRadius: 6 }}>
+          <svg width={W} height={H} role="img" aria-label={en ? "Input permutation colored by recursion depth" : "Permutación de entrada coloreada por profundidad de recursión"} style={{ display: 'block', background: 'var(--surface-2)', borderRadius: 6 }}>
             {dots}
           </svg>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', padding: '0.25rem 0.1rem 0', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <span>color = profundidad a la que se fija cada elemento:</span>
+            <span>{en ? 'color = depth at which each element is fixed:' : 'color = profundidad a la que se fija cada elemento:'}</span>
             <span aria-hidden="true" style={{ display: 'inline-flex', gap: 1 }}>
               {[2, 3, 4, 5, 6].map((k) => (
                 <span key={k} style={{ width: 12, height: 8, background: `var(--seq-${k}00)` }} />
               ))}
             </span>
-            <span>0 a {sc.run.depth}</span>
+            <span>0 {en ? 'to' : 'a'} {sc.run.depth}</span>
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}><RichText text="Comparaciones frente a $n$ (ejes logarítmicos)" /></div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', fontWeight: 600, padding: '0 0.1rem 0.25rem' }}><RichText text={en ? "Comparisons versus $n$ (logarithmic axes)" : "Comparaciones frente a $n$ (ejes logarítmicos)"} /></div>
           <LineChart
             height={H + 40}
             x={{ label: 'n', log: true, domain: [8, 2048], ticks: 5 }}
-            y={{ label: 'comparaciones', log: true, domain: [10, 4e6], ticks: 6 }}
+            y={{ label: en ? 'comparisons' : 'comparaciones', log: true, domain: [10, 4e6], ticks: 6 }}
             endDots={false}
             marker={n}
             series={[
-              { name: 'ordenada', points: curves.sorted, color: C_SORTED },
-              { name: 'aleatoria', points: curves.random, color: C_RANDOM },
-              { name: 'adversaria', points: curves.adv, color: C_ADV },
+              { name: en ? 'sorted' : 'ordenada', points: curves.sorted, color: C_SORTED },
+              { name: en ? 'random' : 'aleatoria', points: curves.random, color: C_RANDOM },
+              { name: en ? 'adversarial' : 'adversaria', points: curves.adv, color: C_ADV },
               { name: 'n²/2', points: quad, color: 'var(--ink-2)', dashed: true },
               { name: '2n ln n', points: nlog, color: 'var(--ink-3)', dashed: true },
             ]}

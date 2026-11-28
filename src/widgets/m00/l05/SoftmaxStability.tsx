@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { useElementWidth } from './lib';
@@ -43,7 +44,8 @@ const show = (x: number, digits = 3) => {
   return s.replace('-', '−');
 };
 
-export default function SoftmaxStability() {
+export default function SoftmaxStability({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [iS, setIS] = useState(I_S);
   const [c, setC] = useState(I_C);
   const [dt, setDt] = useState<DT>('float32');
@@ -118,8 +120,8 @@ export default function SoftmaxStability() {
   };
 
   return (
-    <Widget
-      hint="Sube la escala o desplaza los logits hasta que la versión ingenua se rompa. Cambia a float64: el límite se mueve, pero existe."
+    <Widget locale={locale}
+      hint={en ? "Increase the scale or shift the logits until naive softmax fails. Switch to float64 to see how the limit moves." : "Sube la escala o desplaza los logits hasta que la versión ingenua se rompa. Cambia a float64: el límite se mueve, pero existe."}
       onReset={() => {
         setIS(I_S);
         setC(I_C);
@@ -128,7 +130,7 @@ export default function SoftmaxStability() {
       controls={
         <>
           <Segmented
-            label="Tipo"
+            label={en ? "Type" : "Tipo"}
             value={dt}
             onChange={setDt}
             options={[
@@ -136,30 +138,30 @@ export default function SoftmaxStability() {
               { value: 'float64', label: 'float64' },
             ]}
           />
-          <Slider label="Escala $s$" value={iS} min={0} max={SCALES.length - 1} step={1} onChange={setIS} format={(i) => `× ${SCALES[i]}`} color="var(--viz-1)" />
-          <Slider label="Desplazamiento $c$" value={c} min={-1000} max={1000} step={10} onChange={setC} format={(v) => (v < 0 ? `−${-v}` : String(v))} color="var(--viz-2)" />
+          <Slider label={en ? "Scale $s$" : "Escala $s$"} value={iS} min={0} max={SCALES.length - 1} step={1} onChange={setIS} format={(i) => `× ${SCALES[i]}`} color="var(--viz-1)" />
+          <Slider label={en ? "Shift $c$" : "Desplazamiento $c$"} value={c} min={-1000} max={1000} step={10} onChange={setC} format={(v) => (v < 0 ? `−${-v}` : String(v))} color="var(--viz-2)" />
         </>
       }
       readouts={
         <>
           <Readout label="$\max_k z_k$" value={show(m, 2)} />
-          <Readout label="$\sum_k e^{z_k}$ (ingenua)" value={show(S)} color={over || under ? 'var(--viz-8)' : undefined} />
+          <Readout label={en ? "$\\sum_k e^{z_k}$ (naive)" : "$\\sum_k e^{z_k}$ (ingenua)"} value={show(S)} color={over || under ? 'var(--viz-8)' : undefined} />
           <Readout label="$\sum_k e^{z_k - \max z}$" value={show(S2)} />
-          <Readout label="logsumexp ingenuo" value={show(lseNaive)} />
-          <Readout label="logsumexp estable" value={show(lseStable)} emphasis />
+          <Readout label={en ? "naive logsumexp" : "logsumexp ingenuo"} value={show(lseNaive)} />
+          <Readout label={en ? "stable logsumexp" : "logsumexp estable"} value={show(lseStable)} emphasis />
           {naiveBad ? (
             <Callout tone="warn">
               <RichText
                 text={
                   over
-                    ? `Algún $z_k$ pasa de ${limit} y $e^{z_k}$ desborda a inf en ${dt}: inf/inf = nan.`
-                    : `Todos los $e^{z_k}$ se quedan en 0 (subdesbordamiento): 0/0 = nan.`
+                    ? (en ? `At least one $z_k$ exceeds ${limit}, and $e^{z_k}$ overflows to inf in ${dt}. Then inf/inf = nan.` : `Algún $z_k$ pasa de ${limit} y $e^{z_k}$ desborda a inf en ${dt}: inf/inf = nan.`)
+                    : (en ? `Every $e^{z_k}$ underflows to 0, so 0/0 = nan.` : `Todos los $e^{z_k}$ se quedan en 0 (subdesbordamiento): 0/0 = nan.`)
                 }
               />
             </Callout>
           ) : (
             <Callout tone="good">
-              <RichText text="Las dos versiones coinciden. Mueve $c$: la estable no cambia, porque la softmax es invariante por desplazamiento." />
+              <RichText text={en ? "Both implementations agree. Moving $c$ leaves the stable one unchanged because softmax is shift invariant." : "Las dos versiones coinciden. Mueve $c$: la estable no cambia, porque la softmax es invariante por desplazamiento."} />
             </Callout>
           )}
         </>
@@ -176,20 +178,20 @@ export default function SoftmaxStability() {
             </div>
           ))}
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', height: 'auto' }} role="img" aria-label="Probabilidades de la softmax ingenua y de la estable">
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', height: 'auto' }} role="img" aria-label={en ? "Naive and stable softmax probabilities" : "Probabilidades de la softmax ingenua y de la estable"}>
           <defs>
             <pattern id="nanHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <rect width="8" height="8" fill="color-mix(in srgb, var(--viz-8) 12%, transparent)" />
               <line x1="0" y1="0" x2="0" y2="8" stroke="var(--viz-8)" strokeWidth="3" opacity="0.55" />
             </pattern>
           </defs>
-          {rowLabel(0, 'Ingenua: exp(z) / sum(exp(z))')}
-          {rowLabel(1, 'Estable: exp(z − max z) / sum(exp(z − max z))')}
+          {rowLabel(0, (en ? "Naive: exp(z) / sum(exp(z))" : "Ingenua: exp(z) / sum(exp(z))"))}
+          {rowLabel(1, (en ? "Stable: exp(z − max z) / sum(exp(z − max z))" : "Estable: exp(z − max z) / sum(exp(z − max z))"))}
           {pNaive.map((p, k) => bar(0, k, p))}
           {pStable.map((p, k) => bar(1, k, p))}
         </svg>
         <div style={{ marginTop: 4 }}>
-          <Legend items={BASE.map((_, k) => ({ label: `clase ${k + 1}`, color: COLORS[k], kind: 'area' as const }))} />
+          <Legend items={BASE.map((_, k) => ({ label: `${en ? 'class' : 'clase'} ${k + 1}`, color: COLORS[k], kind: 'area' as const }))} />
         </div>
       </div>
     </Widget>

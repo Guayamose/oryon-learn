@@ -34,7 +34,8 @@ const handle = (u: Unit): Vec2 => {
 };
 
 /** Dos neuronas ReLU recolocan las cuatro entradas de XOR en un espacio oculto de dimensión dos. */
-export default function XorHidden() {
+export default function XorHidden({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [u1, setU1] = useState<Unit>(INIT1);
   const [u2, setU2] = useState<Unit>(INIT2);
   const [v1, setV1] = useState(1);
@@ -60,38 +61,38 @@ export default function XorHidden() {
   return (
     <Widget
       layout="bottom"
-      hint="Arrastra las asas de las rectas para desplazarlas. Gíralas con los deslizadores y ajusta la salida para probar si separa las representaciones."
+      hint={en ? 'Drag the line handles to move them. Rotate them with the sliders and adjust the output to test whether it separates the representations.' : 'Arrastra las asas de las rectas para desplazarlas. Gíralas con los deslizadores y ajusta la salida para probar si separa las representaciones.'}
       onReset={() => { setU1(INIT1); setU2(INIT2); setV1(1); setV2(-2); setB(-0.5); }}
       controls={<>
-        <Slider label="Ángulo de la neurona 1" value={u1.angle} min={-180} max={180} step={1} onChange={(a) => changeAngle(u1, setU1, a)} format={(a) => `${num(a, 0)}°`} color={FIRST} />
-        <Slider label="Ángulo de la neurona 2" value={u2.angle} min={-180} max={180} step={1} onChange={(a) => changeAngle(u2, setU2, a)} format={(a) => `${num(a, 0)}°`} color={SECOND} />
-        <Slider label="Peso de salida $v_1$" value={v1} min={-3} max={3} step={0.1} onChange={setV1} />
-        <Slider label="Peso de salida $v_2$" value={v2} min={-3} max={3} step={0.1} onChange={setV2} />
-        <Slider label="Bias de salida $c$" value={b} min={-2} max={2} step={0.1} onChange={setB} />
+        <Slider label={en ? 'Neuron 1 angle' : 'Ángulo de la neurona 1'} value={u1.angle} min={-180} max={180} step={1} onChange={(a) => changeAngle(u1, setU1, a)} format={(a) => `${num(a, 0)}°`} color={FIRST} />
+        <Slider label={en ? 'Neuron 2 angle' : 'Ángulo de la neurona 2'} value={u2.angle} min={-180} max={180} step={1} onChange={(a) => changeAngle(u2, setU2, a)} format={(a) => `${num(a, 0)}°`} color={SECOND} />
+        <Slider label={en ? 'Output weight $v_1$' : 'Peso de salida $v_1$'} value={v1} min={-3} max={3} step={0.1} onChange={setV1} />
+        <Slider label={en ? 'Output weight $v_2$' : 'Peso de salida $v_2$'} value={v2} min={-3} max={3} step={0.1} onChange={setV2} />
+        <Slider label={en ? 'Output bias $c$' : 'Bias de salida $c$'} value={b} min={-2} max={2} step={0.1} onChange={setB} />
       </>}
       readouts={<>
-        <Readout label="Bias de la neurona 1" value={num(u1.bias, 2)} />
-        <Readout label="Bias de la neurona 2" value={num(u2.bias, 2)} />
-        <Readout label="Aciertos de esta salida" value={`${correct} / 4`} emphasis />
+        <Readout label={en ? 'Neuron 1 bias' : 'Bias de la neurona 1'} value={num(u1.bias, 2)} />
+        <Readout label={en ? 'Neuron 2 bias' : 'Bias de la neurona 2'} value={num(u2.bias, 2)} />
+        <Readout label={en ? 'Correct with this output' : 'Aciertos de esta salida'} value={`${correct} / 4`} emphasis />
         {mapped.map((e) => <Readout key={e.name} label={`h(${e.name})`} value={`(${num(e.h[0], 2)}, ${num(e.h[1], 2)})`} />)}
       </>}
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 20rem), 1fr))', gap: '0.5rem' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', fontWeight: 600, padding: '0.3rem' }}>Entrada: dos rectas de activación</div>
-          <Plot x={[-0.8, 1.8]} y={[-0.8, 1.8]} height={narrow ? 280 : 300} grid="major" xLabel="x₁" yLabel="x₂" ariaLabel="Entradas XOR y rectas de las dos neuronas ocultas">
+          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', fontWeight: 600, padding: '0.3rem' }}>{en ? 'Input: two activation lines' : 'Entrada: dos rectas de activación'}</div>
+          <Plot x={[-0.8, 1.8]} y={[-0.8, 1.8]} height={narrow ? 280 : 300} grid="major" xLabel="x₁" yLabel="x₂" ariaLabel={en ? 'XOR inputs and lines of the two hidden neurons' : 'Entradas XOR y rectas de las dos neuronas ocultas'}>
             {[u1, u2].map((u, i) => {
               const n = normal(u);
               return <InfiniteLine key={i} point={foot(u)} direction={[-n[1], n[0]]} color={i ? SECOND : FIRST} width={2} />;
             })}
             {DATA.map((e) => <PointMark key={e.name} at={e.x} color={e.label ? POS : NEG} r={6} label={e.name} labelOffset={[9, -10]} />)}
-            <Draggable value={handle(u1)} onChange={(p) => changeLine(u1, setU1, p)} color={FIRST} r={7} name="desplazar recta de neurona 1" />
-            <Draggable value={handle(u2)} onChange={(p) => changeLine(u2, setU2, p)} color={SECOND} r={7} name="desplazar recta de neurona 2" />
+            <Draggable value={handle(u1)} onChange={(p) => changeLine(u1, setU1, p)} color={FIRST} r={7} name={en ? 'move neuron 1 line' : 'desplazar recta de neurona 1'} />
+            <Draggable value={handle(u2)} onChange={(p) => changeLine(u2, setU2, p)} color={SECOND} r={7} name={en ? 'move neuron 2 line' : 'desplazar recta de neurona 2'} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', fontWeight: 600, padding: '0.3rem' }}>Capa oculta: coordenadas ReLU</div>
-          <Plot x={[-0.4, hiddenMax]} y={[-0.4, hiddenMax]} height={narrow ? 280 : 300} grid="major" xLabel="h₁" yLabel="h₂" ariaLabel="Representaciones ocultas y recta de la capa de salida">
+          <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', fontWeight: 600, padding: '0.3rem' }}>{en ? 'Hidden layer: ReLU coordinates' : 'Capa oculta: coordenadas ReLU'}</div>
+          <Plot x={[-0.4, hiddenMax]} y={[-0.4, hiddenMax]} height={narrow ? 280 : 300} grid="major" xLabel="h₁" yLabel="h₂" ariaLabel={en ? 'Hidden representations and output layer line' : 'Representaciones ocultas y recta de la capa de salida'}>
             {outNorm > 1e-12 && <InfiniteLine point={[-b * v1 / outNorm, -b * v2 / outNorm]} direction={[-v2, v1]} color="var(--ink-2)" width={2} />}
             {groups.map((g, index) => {
               const first = g.examples[0];
@@ -108,12 +109,12 @@ export default function XorHidden() {
       <Legend items={[
         { label: 'XOR = 1', color: POS, kind: 'dot' },
         { label: 'XOR = 0', color: NEG, kind: 'dot' },
-        { label: 'Recta de neurona 1', color: FIRST, kind: 'line' },
-        { label: 'Recta de neurona 2', color: SECOND, kind: 'line' },
-        { label: 'Frontera de salida', color: 'var(--ink-2)', kind: 'line' },
+        { label: en ? 'Neuron 1 line' : 'Recta de neurona 1', color: FIRST, kind: 'line' },
+        { label: en ? 'Neuron 2 line' : 'Recta de neurona 2', color: SECOND, kind: 'line' },
+        { label: en ? 'Output boundary' : 'Frontera de salida', color: 'var(--ink-2)', kind: 'line' },
       ]} />
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.5rem' }}>
-        <RichText text="Cada etiqueta identifica una entrada: 10 es $(1,0)$. En cada neurona $h_i=\max(0,\vb{w}_i\cdot\vb{x}+b_i)$; las rectas marcan preactivación cero. La salida predice 1 si $v_1h_1+v_2h_2+c>0$. Puntos coincidentes comparten etiqueta; si pertenecen a clases distintas, aparecen con un anillo del segundo color. Los aciertos solo evalúan la salida seleccionada." />
+        <RichText text={en ? String.raw`Each label identifies an input: 10 is $(1,0)$. Each neuron has $h_i=\max(0,\vb{w}_i\cdot\vb{x}+b_i)$; the lines mark zero preactivation. The output predicts 1 if $v_1h_1+v_2h_2+c>0$. Coincident points share a label; if they belong to different classes, a ring in the second color appears. Correct predictions evaluate only the selected output.` : String.raw`Cada etiqueta identifica una entrada: 10 es $(1,0)$. En cada neurona $h_i=\max(0,\vb{w}_i\cdot\vb{x}+b_i)$; las rectas marcan preactivación cero. La salida predice 1 si $v_1h_1+v_2h_2+c>0$. Puntos coincidentes comparten etiqueta; si pertenecen a clases distintas, aparecen con un anillo del segundo color. Los aciertos solo evalúan la salida seleccionada.`} />
       </div>
     </Widget>
   );

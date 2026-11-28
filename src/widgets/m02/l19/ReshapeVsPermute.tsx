@@ -63,6 +63,15 @@ const SCEN: Record<string, Scenario> = {
   },
   free: { label: 'Libre', ops: [], axes: [['b', 't', 'd']], note: '' },
 };
+const SCEN_EN: Record<string, {label: string; note: string}> = {
+  splitOk: { label: 'Split: reshape and permute', note: 'The reshape only splits the last axis $D = 4$ into $(H, d_k) = (2, 2)$: adjacent axes, same order, preserving meaning. Permute moves heads before tokens without moving data: each $(b, h)$ block is one head’s matrix, one token per row.' },
+  splitBad: { label: 'Split: reshape alone', note: 'Correct shape, wrong contents. Reshape rereads memory row by row: the block you call “head 0” contains the first six numbers of the batch, mixing tokens and heads. No error: the network still trains, but worse.' },
+  mergeOk: { label: 'Merge: permute and reshape', note: 'To return to $(B, T, D)$, first undo the permute (head after token), then merge adjacent $(H, d_k)$ axes. The final tensor equals the original, and reshape does not copy: undoing permute restored row-major strides.' },
+  mergeBad: { label: 'Merge without undoing permute', note: 'Reshaping $(B, H, T, d_k)$ to $(B, T, D)$ merges axes other than those of $D$: each output “token” contains pieces of two tokens. This reshape also copied because the permuted tensor was noncontiguous (view would fail).' },
+  transBad: { label: 'Transpose with reshape', note: 'reshape(2, 4, 3) has the transpose’s shape but not its contents: columns are not the former rows. Use permute (or transpose) to exchange axes.' },
+  transOk: { label: 'Transpose with permute', note: 'permute(0, 2, 1) exchanges the last two axes’ strides, from (4, 1) to (1, 4). Memory is unchanged; the view becomes noncontiguous.' },
+  free: { label: 'Free', note: '' },
+};
 type ScenKey = keyof typeof SCEN;
 
 const BASE: Strided = { storage: Array.from({ length: 24 }, (_, i) => i), shape: [2, 3, 4], strides: [12, 4, 1], copies: 0 };
@@ -101,12 +110,13 @@ function applyOps(ops: Op[]): { states: Strided[]; copied: boolean[] } {
 
 const opText = (op: Op) => (op.kind === 'reshape' ? `.reshape(${op.shape.join(', ')})` : op.kind === 'permute' ? `.permute(${op.perm.join(', ')})` : '.contiguous()');
 
-export default function ReshapeVsPermute() {
+export default function ReshapeVsPermute({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const mounted = useMounted();
-  return mounted ? <Inner /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
+  return mounted ? <Inner locale={locale} /> : <div style={{ minHeight: 600 }} aria-busy="true" />;
 }
 
-function Inner() {
+function Inner({ locale }: { locale: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [scen, setScen] = useState<ScenKey>('splitBad');
   const [freeOps, setFreeOps] = useState<Op[]>([]);
   const [rsh, setRsh] = useState('2,3,2,2');
@@ -170,8 +180,8 @@ function Inner() {
         if (isBHTK && s.every((x) => x.b === s[0].b && x.h === s[0].h)) blocksOk++;
         if (!isBHTK && s.every((x) => x.b === s[0].b && x.t === s[0].t)) blocksOk++;
       }
-    checks.push({ label: isBHTK ? 'bloques (b, h) de una sola cabeza' : 'bloques (b, t) de un solo token', value: `${blocksOk} de ${A0 * A1}`, ok: blocksOk === A0 * A1 });
-    checks.push({ label: 'filas en su sitio (lote, cabeza, token)', value: `${rowsOk} de ${rows}`, ok: rowsOk === rows });
+    checks.push({ label: isBHTK ? (en ? '(b, h) blocks of one head' : 'bloques (b, h) de una sola cabeza') : (en ? '(b, t) blocks of one token' : 'bloques (b, t) de un solo token'), value: `${blocksOk} ${en ? "of" : "de"} ${A0 * A1}`, ok: blocksOk === A0 * A1 });
+    checks.push({ label: en ? 'rows correctly placed (batch, head, token)' : 'filas en su sitio (lote, cabeza, token)', value: `${rowsOk} ${en ? "of" : "de"} ${rows}`, ok: rowsOk === rows });
   }
   if (key === '2,3,4') {
     const same = logical.every((id, f) => id === f);
@@ -180,8 +190,8 @@ function Inner() {
       const s = [0, 1, 2, 3].map((c) => sem(logical[r * 4 + c]));
       if (s.every((x) => x.t === s[0].t && x.b === s[0].b)) rowsOk++;
     }
-    checks.push({ label: 'filas con un solo token', value: `${rowsOk} de 6`, ok: rowsOk === 6 });
-    checks.push({ label: 'idéntico a x', value: same ? 'sí' : 'no', ok: same });
+    checks.push({ label: en ? 'rows with one token' : 'filas con un solo token', value: `${rowsOk} ${en ? "of" : "de"} 6`, ok: rowsOk === 6 });
+    checks.push({ label: en ? 'identical to x' : 'idéntico a x', value: same ? (en ? 'yes' : 'sí') : 'no', ok: same });
   }
   if (key === '2,4,3') {
     let good = 0;
@@ -189,7 +199,7 @@ function Inner() {
       const [b, d, tt] = unravel(f, [2, 4, 3]);
       if (logical[f] === b * 12 + tt * 4 + d) good++;
     }
-    checks.push({ label: 'coincide con la traspuesta de x', value: `${good} de 24`, ok: good === 24 });
+    checks.push({ label: en ? 'matches transpose of x' : 'coincide con la traspuesta de x', value: `${good} ${en ? "of" : "de"} 24`, ok: good === 24 });
   }
 
   const lastOp = step > 0 ? ops[step - 1] : null;
@@ -215,19 +225,19 @@ function Inner() {
       text: String(id),
       bold: emph,
       textColor: 'var(--ink)',
-      title: `elemento ${id}: lote ${s.b}, token ${s.t}, cabeza ${s.h}, componente ${s.d % 2}`,
+      title: en ? `element ${id}: batch ${s.b}, token ${s.t}, head ${s.h}, component ${s.d % 2}` : `elemento ${id}: lote ${s.b}, token ${s.t}, cabeza ${s.h}, componente ${s.d % 2}`,
     };
   };
 
   const controls = (
     <>
-      <Select label="Escenario" value={scen} options={Object.entries(SCEN).map(([value, v]) => ({ value: value as ScenKey, label: v.label }))} onChange={choose} />
+      <Select label={en ? "Scenario" : "Escenario"} value={scen} options={Object.entries(SCEN).map(([value, v]) => ({ value: value as ScenKey, label: en ? SCEN_EN[value].label : v.label }))} onChange={choose} />
       {isFree && (
         <>
-          <Select label="Nueva forma" value={rsh} options={RESHAPES.map((s) => ({ value: s.join(','), label: shapeStr(s) }))} onChange={setRsh} />
+          <Select label={en ? "New shape" : "Nueva forma"} value={rsh} options={RESHAPES.map((s) => ({ value: s.join(','), label: shapeStr(s) }))} onChange={setRsh} />
           <Button onClick={() => pushFree({ kind: 'reshape', shape: reshapeTarget })}>reshape</Button>
           <Select
-            label="Permutación de ejes"
+            label={en ? "Axis permutation" : "Permutación de ejes"}
             value={perms(nd).some((p) => p.join(',') === prm) ? prm : perms(nd)[0].join(',')}
             options={perms(nd).map((p) => ({ value: p.join(','), label: `(${p.join(', ')})` }))}
             onChange={setPrm}
@@ -250,7 +260,7 @@ function Inner() {
               }}
               disabled={freeOps.length === 0}
             >
-              Deshacer
+              {en ? 'Undo' : 'Deshacer'}
             </Button>
           </div>
         </>
@@ -260,11 +270,11 @@ function Inner() {
 
   const readouts = (
     <>
-      <Readout label="forma" value={shapeStr(t.shape)} emphasis />
-      <Readout label="strides (en elementos)" value={`(${t.strides.join(', ')})`} emphasis />
-      <Readout label="contiguo" value={contig ? 'sí' : 'no'} />
-      <Readout label="memoria" value={shares ? 'la de x (vista)' : 'copia nueva'} />
-      {isFree && <Readout label={`view${shapeStr(reshapeTarget)} sin copiar`} value={canView ? 'posible' : 'imposible'} />}
+      <Readout label={en ? "shape" : "forma"} value={shapeStr(t.shape)} emphasis />
+      <Readout label={en ? "strides (in elements)" : "strides (en elementos)"} value={`(${t.strides.join(', ')})`} emphasis />
+      <Readout label={en ? "contiguous" : "contiguo"} value={contig ? (en ? 'yes' : 'sí') : 'no'} />
+      <Readout label={en ? "memory" : "memoria"} value={shares ? (en ? 'x storage (view)' : 'la de x (vista)') : (en ? 'new copy' : 'copia nueva')} />
+      {isFree && <Readout label={en ? `view${shapeStr(reshapeTarget)} without copying` : `view${shapeStr(reshapeTarget)} sin copiar`} value={canView ? (en ? 'possible' : 'posible') : (en ? 'impossible' : 'imposible')} />}
       {checks.map((c) => (
         <Readout key={c.label} label={c.label} value={`${c.ok ? '✓' : '✗'} ${c.value}`} color={c.ok ? 'var(--status-good)' : 'var(--status-critical)'} />
       ))}
@@ -274,13 +284,14 @@ function Inner() {
   const memRows = Math.ceil(24 / memCols);
   return (
     <Widget
+      locale={locale}
       controls={controls}
       readouts={readouts}
       onReset={() => {
         setFreeOps([]);
         choose('splitBad');
       }}
-      hint="Elige un escenario y recorre sus pasos. Pasa el ratón por una celda de la vista lógica para ver dónde vive en memoria."
+      hint={en ? "Choose a scenario and step through it. Hover over a logical-view cell to see where it lives in memory." : "Elige un escenario y recorre sus pasos. Pasa el ratón por una celda de la vista lógica para ver dónde vive en memoria."}
     >
       <div ref={ref} style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
         <Legend
@@ -291,7 +302,7 @@ function Inner() {
           ]}
         />
         <div style={{ fontSize: '0.78rem', color: 'var(--ink-2)', marginTop: -6 }}>
-          Relleno intenso: cabeza 0; relleno tenue: cabeza 1. El número es la posición del elemento en la memoria original (0 a 11, lote 0; 12 a 23, lote 1).
+          {en ? 'Strong fill: head 0; pale fill: head 1. The number is the element position in original memory (0–11 batch 0; 12–23 batch 1).' : 'Relleno intenso: cabeza 0; relleno tenue: cabeza 1. El número es la posición del elemento en la memoria original (0 a 11, lote 0; 12 a 23, lote 1).'}
         </div>
         <div
           style={{
@@ -319,19 +330,19 @@ function Inner() {
               {opText(op)}
             </span>
           ))}
-          {ops.length === 0 && <span style={{ color: 'var(--ink-3)' }}>{'  # aplica operaciones con el panel'}</span>}
+          {ops.length === 0 && <span style={{ color: 'var(--ink-3)' }}>{en ? '  # apply operations using the panel' : '  # aplica operaciones con el panel'}</span>}
         </div>
-        {states.length > 1 && <Player stepper={stepper} label={(s) => (s === 0 ? 'x original' : `tras ${opText(ops[s - 1])}`)} />}
+        {states.length > 1 && <Player locale={locale} stepper={stepper} label={(s) => (s === 0 ? (en ? 'original x' : 'x original') : `${en ? 'after' : 'tras'} ${opText(ops[s - 1])}`)} />}
 
         {/* memoria */}
         <div>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <span>
-              <b style={{ color: 'var(--ink)' }}>Memoria</b> (storage, en orden de direcciones)
+              <b style={{ color: 'var(--ink)' }}>{en ? 'Memory' : 'Memoria'}</b> {en ? '(storage, in address order)' : '(storage, en orden de direcciones)'}
             </span>
-            <span>{lastOp && copied[step] ? 'este paso copió los datos' : shares ? 'compartida con x' : 'copia'}</span>
+            <span>{lastOp && copied[step] ? (en ? 'this step copied data' : 'este paso copió los datos') : shares ? (en ? 'shared with x' : 'compartida con x') : (en ? 'copy' : 'copia')}</span>
           </div>
-          <svg width={memCols * memCell + 2} height={memRows * (memCell + 12) + 2} role="img" aria-label="Memoria del tensor" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg width={memCols * memCell + 2} height={memRows * (memCell + 12) + 2} role="img" aria-label={en ? "Tensor memory" : "Memoria del tensor"} style={{ display: 'block', maxWidth: '100%' }}>
             {t.storage.map((id, a) => {
               const r = Math.floor(a / memCols);
               const c = a % memCols;
@@ -347,7 +358,7 @@ function Inner() {
                   <text x={x + memCell / 2 - 0.5} y={y + memCell + 8.5} textAnchor="middle" fontSize={7.5} fontFamily="var(--font-mono)" fill="var(--ink-3)">
                     {a}
                   </text>
-                  <title>{`dirección ${a}: ${L.title}`}</title>
+                  <title>{`${en ? "address" : "dirección"} ${a}: ${L.title}`}</title>
                 </g>
               );
             })}
@@ -357,7 +368,7 @@ function Inner() {
         {/* vista lógica */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
           <div style={{ alignSelf: 'stretch', fontSize: '0.8rem', color: 'var(--ink-2)' }}>
-            <b style={{ color: 'var(--ink)' }}>Vista lógica</b> {shapeStr(t.shape)}, ejes <span style={{ fontFamily: 'var(--font-mono)' }}>({axes.join(', ')})</span>
+            <b style={{ color: 'var(--ink)' }}>{en ? 'Logical view' : 'Vista lógica'}</b> {shapeStr(t.shape)}, {en ? 'axes' : 'ejes'} <span style={{ fontFamily: 'var(--font-mono)' }}>({axes.join(', ')})</span>
           </div>
           <TensorGrid
             shape={t.shape}
@@ -365,24 +376,28 @@ function Inner() {
             cell={lcell}
             look={(flat) => look(logical[flat], hover === flat)}
             onHover={setHover}
-            ariaLabel={`Vista lógica de forma ${shapeStr(t.shape)}`}
+            ariaLabel={en ? `Logical view of shape ${shapeStr(t.shape)}` : `Vista lógica de forma ${shapeStr(t.shape)}`}
           />
           <div style={{ minHeight: '1.3em', fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-mono)', textAlign: 'center' }}>
             {hoverIdx && hoverAddr !== null
-              ? `${step === 0 ? 'x' : 'vista'}[${hoverIdx.join(', ')}] → dirección ${hoverIdx.map((i, k) => `${i}·${t.strides[k]}`).join(' + ')} = ${hoverAddr}`
-              : 'pasa el ratón por una celda'}
+              ? `${step === 0 ? 'x' : en ? 'view' : 'vista'}[${hoverIdx.join(', ')}] → ${en ? 'address' : 'dirección'} ${hoverIdx.map((i, k) => `${i}·${t.strides[k]}`).join(' + ')} = ${hoverAddr}`
+              : (en ? 'hover over a cell' : 'pasa el ratón por una celda')}
           </div>
         </div>
         {!isFree && step === states.length - 1 && SCEN[scen].note && (
           <Callout tone={checks.length > 0 && checks.every((c) => c.ok) ? 'good' : 'warn'}>
-            <RichText text={SCEN[scen].note} />
+            <RichText text={en ? SCEN_EN[scen].note : SCEN[scen].note} />
           </Callout>
         )}
         {isFree && lastOp && (
           <Callout tone="info">
             <RichText
               text={
-                lastOp.kind === 'permute'
+                en ? (lastOp.kind === 'permute'
+                  ? `permute does not move data: strides become (${t.strides.join(', ')}). ${contig ? 'The view remains contiguous.' : 'The view is no longer contiguous.'}`
+                  : lastOp.kind === 'reshape'
+                    ? copied[step] ? 'This reshape could not be a view: it copied data in logical order (view would have failed).' : `This reshape is a view: same data, strides (${t.strides.join(', ')}).`
+                    : copied[step] ? 'contiguous() copied data in view order: memory now reads row by row.' : 'Already contiguous: contiguous() does nothing.') : lastOp.kind === 'permute'
                   ? `permute no mueve datos: reordena los strides a (${t.strides.join(', ')}). ${contig ? 'La vista sigue siendo contigua.' : 'La vista ya no es contigua.'}`
                   : lastOp.kind === 'reshape'
                     ? copied[step]

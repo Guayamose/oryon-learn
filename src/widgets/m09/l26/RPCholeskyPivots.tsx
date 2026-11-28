@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Slider, Segmented, Button, Readout, Legend, Callout, RichText, LineChart, usePlot, useNarrow, rng, r2, num, pct } from '@/widgets/kit';
 import { pivotedCholesky, median, pow10, sampleWithoutReplacement, type PivotRule, useMounted } from './lib';
@@ -54,7 +55,8 @@ function Points({ pts, d, piv, color }: { pts: [number, number][]; d: Float64Arr
   );
 }
 
-function RPCholeskyPivotsInner() {
+function RPCholeskyPivotsInner({ locale }: { locale: Locale }) {
+  const t = (es: string, en: string) => locale === 'en' ? en : es;
   const [rule, setRule] = useState<PivotRule>('greedy');
   const [k, setK] = useState(20);
   const [seed, setSeed] = useState(1);
@@ -88,44 +90,44 @@ function RPCholeskyPivotsInner() {
 
   const status =
     rule === 'greedy' && nOut >= 4
-      ? { tone: 'warn' as const, text: `El voraz ha gastado ${nOut} de sus ${k} pivotes en los atípicos: cada uno solo explica su propio punto.` }
+      ? { tone: 'warn' as const, text: t(`El voraz ha gastado ${nOut} de sus ${k} pivotes en los atípicos: cada uno solo explica su propio punto.`, `Greedy spent ${nOut} of its ${k} pivots on outliers: each explains only its own point.`) }
       : rule === 'uniform' && nSmall === 0
-        ? { tone: 'warn' as const, text: 'El muestreo uniforme no ha elegido ningún punto del cúmulo pequeño: su varianza sigue entera (puntos de color intenso).' }
+        ? { tone: 'warn' as const, text: t("El muestreo uniforme no ha elegido ningún punto del cúmulo pequeño: su varianza sigue entera (puntos de color intenso).", "Uniform sampling has selected no point from the small cluster: its variance remains unexplained (bright points).") }
         : rule === 'rp'
-          ? { tone: 'good' as const, text: 'RPCholesky elige en proporción a la diagonal residual: los pivotes van a donde queda varianza.' }
+          ? { tone: 'good' as const, text: t("RPCholesky elige en proporción a la diagonal residual: los pivotes van a donde queda varianza.", "RPCholesky samples proportional to the residual diagonal: pivots go where variance remains.") }
           : null;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setRule('greedy');
         setK(20);
         setSeed(1);
       }}
-      hint="Cambia la regla y el número de pivotes $k$. Cuanto más intenso el color de un punto, más varianza le queda sin explicar."
+      hint={t("Cambia la regla y el número de pivotes $k$. Cuanto más intenso el color de un punto, más varianza le queda sin explicar.", "Change the rule and number of pivots $k$. Brighter points have more unexplained variance.")}
       controls={
         <>
           <Segmented
-            label="Regla de pivoteo"
+            label={t("Regla de pivoteo", "Pivot rule")}
             value={rule}
-            options={(['greedy', 'uniform', 'rp'] as PivotRule[]).map((v) => ({ value: v, label: NAME[v] }))}
+            options={(['greedy', 'uniform', 'rp'] as PivotRule[]).map((v) => ({ value: v, label: locale === 'en' ? ({greedy:'greedy', uniform:'uniform', rp:'RPCholesky'} as const)[v] : NAME[v] }))}
             onChange={setRule}
           />
-          <Slider label="Pivotes $k$" value={k} min={1} max={KMAX} step={1} onChange={setK} format={(v) => String(v)} color={C_RULE[rule]} />
-          <Button onClick={() => setSeed((s) => s + 1)} disabled={rule === 'greedy'} title="El voraz es determinista">
+          <Slider label={t("Pivotes $k$", "Pivots $k$")} value={k} min={1} max={KMAX} step={1} onChange={setK} format={(v) => String(v)} color={C_RULE[rule]} />
+          <Button onClick={() => setSeed((s) => s + 1)} disabled={rule === 'greedy'} title={t("El voraz es determinista", "Greedy is deterministic")}>
             Otra semilla
           </Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Error en traza, esta ejecución" value={pct(err, 1)} emphasis color={C_RULE[rule]} />
+          <Readout label={t("Error en traza, esta ejecución", "Trace error, this run")} value={pct(err, 1)} emphasis color={C_RULE[rule]} />
           {(['greedy', 'uniform', 'rp'] as PivotRule[]).map((ru) => (
-            <Readout key={ru} label={ru === 'greedy' ? 'Voraz (determinista)' : `Mediana de ${SEEDS} semillas, ${NAME[ru]}`} value={pct(med(ru), 1)} color={C_RULE[ru]} />
+            <Readout key={ru} label={ru === 'greedy' ? t("Voraz (determinista)", "Greedy (deterministic)") : t(`Mediana de ${SEEDS} semillas, ${NAME[ru]}`, `Median of ${SEEDS} seeds, ${ru === 'uniform' ? 'uniform' : 'RPCholesky'}`)} value={pct(med(ru), 1)} color={C_RULE[ru]} />
           ))}
-          <Readout label="Entradas evaluadas, $(k + 1)N$" value={`${(k + 1) * data.N} de ${data.N * data.N}`} />
-          <Readout label="Pivotes en los 10 atípicos" value={String(nOut)} />
-          <Readout label="Pivotes en el cúmulo pequeño" value={String(nSmall)} />
+          <Readout label={t("Entradas evaluadas, $(k + 1)N$", "Entries evaluated, $(k + 1)N$")} value={`${(k + 1) * data.N} ${t('de', 'of')} ${data.N * data.N}`} />
+          <Readout label={t("Pivotes en los 10 atípicos", "Pivots among 10 outliers")} value={String(nOut)} />
+          <Readout label={t("Pivotes en el cúmulo pequeño", "Pivots in small cluster")} value={String(nSmall)} />
           {status && (
             <Callout tone={status.tone}>
               <RichText text={status.text} />
@@ -136,7 +138,7 @@ function RPCholeskyPivotsInner() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-6, 6]} y={[-4.6, 4.6]} ticks={false} grid={false} axes={false} height={narrow ? 280 : 330} ariaLabel="Nube de puntos coloreada por la diagonal residual, con los pivotes elegidos">
+          <Plot x={[-6, 6]} y={[-4.6, 4.6]} ticks={false} grid={false} axes={false} height={narrow ? 280 : 330} ariaLabel={t("Nube de puntos coloreada por la diagonal residual, con los pivotes elegidos", "Point cloud colored by residual diagonal, with selected pivots")}>
             <Points pts={data.pts} d={run.d} piv={run.piv} color={C_RULE[rule]} />
           </Plot>
         </div>
@@ -144,28 +146,28 @@ function RPCholeskyPivotsInner() {
           <LineChart
             height={narrow ? 220 : 280}
             marker={k}
-            series={(['greedy', 'uniform', 'rp'] as PivotRule[]).map((ru) => ({ name: NAME[ru], points: data.curves[ru], color: C_RULE[ru], dashed: ru === 'uniform' }))}
-            x={{ label: 'pivotes k', domain: [1, KMAX] }}
-            y={{ label: 'tr(A − Â) / tr(A), mediana', log: true, format: pow10, domain: [1e-3, 1] }}
+            series={(['greedy', 'uniform', 'rp'] as PivotRule[]).map((ru) => ({ name: locale === 'en' ? ({greedy:'greedy', uniform:'uniform', rp:'RPCholesky'} as const)[ru] : NAME[ru], points: data.curves[ru], color: C_RULE[ru], dashed: ru === 'uniform' }))}
+            x={{ label: t("pivotes k", "pivots k"), domain: [1, KMAX] }}
+            y={{ label: t("tr(A − Â) / tr(A), mediana", "tr(A − Â) / tr(A), median"), log: true, format: pow10, domain: [1e-3, 1] }}
           />
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: 'punto, más intenso cuanto mayor su diagonal residual', color: 'var(--viz-3)', kind: 'dot' },
-            { label: `pivote elegido (${NAME[rule]})`, color: C_RULE[rule], kind: 'dot' },
+            { label: t("punto, más intenso cuanto mayor su diagonal residual", "point, brighter for larger residual diagonal"), color: 'var(--viz-3)', kind: 'dot' },
+            { label: t(`pivote elegido (${NAME[rule]})`, `selected pivot (${({greedy:'greedy', uniform:'uniform', rp:'RPCholesky'} as const)[rule]})`), color: C_RULE[rule], kind: 'dot' },
           ]}
         />
       </div>
       <p style={{ margin: '0.3rem 0 0', font: '400 0.78rem var(--font-sans)', color: 'var(--ink-3)' }}>
-        <RichText text={`$N = ${data.N}$ puntos, núcleo gaussiano con $h = ${num(H, 1)}$: $\\operatorname{diag}(\\mat{A}) = 1$ y $\\tr(\\mat{A}) = N$.`} />
+        <RichText text={t(`$N = ${data.N}$ puntos, núcleo gaussiano con $h = ${num(H, 1)}$: $\\operatorname{diag}(\\mat{A}) = 1$ y $\\tr(\\mat{A}) = N$.`, `$N = ${data.N}$ points, Gaussian kernel with $h = ${num(H, 1)}$: $\\operatorname{diag}(\\mat{A}) = 1$ and $\\tr(\\mat{A}) = N$.`)} />
       </p>
     </Widget>
   );
 }
 
-export default function RPCholeskyPivots() {
+export default function RPCholeskyPivots({ locale = 'es' }: { locale?: Locale }) {
   const mounted = useMounted();
-  return mounted ? <RPCholeskyPivotsInner /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
+  return mounted ? <RPCholeskyPivotsInner locale={locale} /> : <div style={{ minHeight: 620 }} aria-busy="true" />;
 }

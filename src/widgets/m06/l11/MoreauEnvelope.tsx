@@ -30,7 +30,8 @@ const A = -3.4;
 const B = 3.4;
 const OPTS: FnId[] = ['abs', 'box', 'hinge', 'vee'];
 
-export default function MoreauEnvelope() {
+export default function MoreauEnvelope({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [id, setId] = useState<FnId>('abs');
   const [lam, setLam] = useState(0.8);
   const [x, setX] = useState(1.6);
@@ -77,6 +78,14 @@ export default function MoreauEnvelope() {
   const height = narrow ? 240 : 300;
   const arg = fn.argmin;
 
+  const noteEn =
+    id === 'box'
+      ? 'The envelope of an indicator is $\\tfrac{1}{2\\lambda}\\operatorname{dist}(x, C)^2$: zero inside the box and a parabola outside. The minimizers of $g$ and $M_{\\lambda g}$ form the whole box.'
+      : id === 'abs'
+        ? `The envelope of $|x|$ is the **Huber function**: parabola $x^2/(2\\lambda)$ for $|x| \\le \\lambda$ and line $|x| - \\lambda/2$ outside. With $\\lambda = ${f(lam)}$ the valley is rounded on $[-${f(lam)}, ${f(lam)}]$ and remains at $0$.`
+        : id === 'hinge'
+          ? 'The hinge envelope is the **smoothed hinge** (quadratic on $[1-\\lambda, 1]$). The minimizers remain $[1, \\infty)$ and the minimum is $0$.'
+          : 'The asymmetric V is rounded with slopes $-2$ and $1$ on its sides and a parabola at the vertex; the minimum remains at $0$.';
   const note =
     id === 'box'
       ? 'La envolvente de una indicatriz es $\\tfrac{1}{2\\lambda}\\operatorname{dist}(x, C)^2$: cero dentro de la caja y parábola fuera. El conjunto de minimizadores de $g$ y de $M_{\\lambda g}$ es la caja entera.'
@@ -88,39 +97,40 @@ export default function MoreauEnvelope() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setId('abs');
         setLam(0.8);
         setX(1.6);
         setShowPar(true);
       }}
-      hint="Sube $\lambda$ y mira cómo se redondean las esquinas sin que el mínimo se mueva. Con la parábola de contacto activada, arrastra $x$: siempre queda por encima de la envolvente y la toca en $x$."
+      hint={en ? "Increase $\\lambda$ and watch the corners round without moving the minimum. With the contact parabola enabled, drag $x$: it stays above the envelope and touches it at $x$." : "Sube $\\lambda$ y mira cómo se redondean las esquinas sin que el mínimo se mueva. Con la parábola de contacto activada, arrastra $x$: siempre queda por encima de la envolvente y la toca en $x$."}
       controls={
         <>
-          <Segmented<FnId> label="Función $g$" value={id} onChange={setId} options={OPTS.map((k) => ({ value: k, label: FNS[k].label }))} />
-          <Slider label="Suavizado $\lambda$" value={lam} min={0.05} max={2} step={0.05} onChange={setLam} format={(v) => f(v)} color={COL.res} />
-          <Slider label="Punto $x$" value={x} min={A} max={B} step={0.05} onChange={setX} format={(v) => f(v)} color={COL.cursor} />
-          <Toggle label="Parábola de contacto" checked={showPar} onChange={setShowPar} color={COL.quad} />
+          <Segmented<FnId> label={en ? "Function $g$" : "Función $g$"} value={id} onChange={setId} options={OPTS.map((k) => ({ value: k, label: en && k === 'hinge' ? 'hinge' : en && k === 'vee' ? 'asymmetric V' : FNS[k].label }))} />
+          <Slider label={en ? "Smoothing $\\lambda$" : "Suavizado $\\lambda$"} value={lam} min={0.05} max={2} step={0.05} onChange={setLam} format={(v) => f(v)} color={COL.res} />
+          <Slider label={en ? "Point $x$" : "Punto $x$"} value={x} min={A} max={B} step={0.05} onChange={setX} format={(v) => f(v)} color={COL.cursor} />
+          <Toggle label={en ? "Contact parabola" : "Parábola de contacto"} checked={showPar} onChange={setShowPar} color={COL.quad} />
         </>
       }
       readouts={
         <>
           <Readout label="$M_{\lambda g}(x)$" value={f(Mx, 3)} color={COL.res} emphasis />
           <Readout label="$\nabla M_{\lambda g}(x) = (x - \operatorname{prox}(x))/\lambda$" value={f(grad, 3)} />
-          <Readout label="Derivada numérica de $M$" value={f(num, 3)} />
-          <Readout label="Error máximo de la fórmula (rejilla)" value={stats.err < 1e-6 ? '< 1e-6' : stats.err.toExponential(1)} />
-          <Readout label="Pendiente máxima de $\nabla M$" value={f(stats.slope, 2)} />
-          <Readout label="Cota $1/\lambda$" value={f(1 / lam, 2)} />
+          <Readout label={en ? "Numerical derivative of $M$" : "Derivada numérica de $M$"} value={f(num, 3)} />
+          <Readout label={en ? "Maximum formula error (grid)" : "Error máximo de la fórmula (rejilla)"} value={stats.err < 1e-6 ? '< 1e-6' : stats.err.toExponential(1)} />
+          <Readout label={en ? "Maximum slope of $\\nabla M$" : "Pendiente máxima de $\\nabla M$"} value={f(stats.slope, 2)} />
+          <Readout label={en ? "Bound $1/\\lambda$" : "Cota $1/\\lambda$"} value={f(1 / lam, 2)} />
           <Callout tone="info">
-            <RichText text={note} />
+            <RichText text={en ? noteEn : note} />
           </Callout>
         </>
       }
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="$g$ y su envolvente $M_{\lambda g}$" /></div>
-          <Plot x={[A, B]} y={[-0.55, yMax]} equal={false} height={height} grid="major" ariaLabel="Función g y su envolvente de Moreau">
+          <div style={panelTitle}><RichText text={en ? "$g$ and its envelope $M_{\\lambda g}$" : "$g$ y su envolvente $M_{\\lambda g}$"} /></div>
+          <Plot x={[A, B]} y={[-0.55, yMax]} equal={false} height={height} grid="major" ariaLabel={en ? "Function g and its Moreau envelope" : "Función g y su envolvente de Moreau"}>
             {id === 'box' && (
               <>
                 <Segment from={[-1, -0.55]} to={[-1, yMax]} color={COL.g} width={1.5} dashed opacity={0.6} />
@@ -140,12 +150,12 @@ export default function MoreauEnvelope() {
             {showPar && <PointMark at={[p, gp]} color={COL.quad} r={5} />}
             <Segment from={[x, -0.55]} to={[x, Math.min(Mx, yMax)]} color={COL.cursor} width={1.25} dashed opacity={0.8} />
             <PointMark at={[x, Math.min(Mx, yMax)]} color={COL.res} r={6.5} />
-            <PlotText at={[(arg[0] + arg[1]) / 2, -0.4]} color={COL.cursor}>minimizadores</PlotText>
+            <PlotText at={[(arg[0] + arg[1]) / 2, -0.4]} color={COL.cursor}>{en ? 'minimizers' : 'minimizadores'}</PlotText>
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
-          <div style={panelTitle}><RichText text="Su gradiente, $1/\lambda$-Lipschitz" /></div>
-          <Plot x={[A, B]} y={[-gMax - 0.25, gMax + 0.25]} equal={false} height={height} grid="major" ariaLabel="Gradiente de la envolvente de Moreau">
+          <div style={panelTitle}><RichText text={en ? "Its gradient, $1/\\lambda$-Lipschitz" : "Su gradiente, $1/\\lambda$-Lipschitz"} /></div>
+          <Plot x={[A, B]} y={[-gMax - 0.25, gMax + 0.25]} equal={false} height={height} grid="major" ariaLabel={en ? "Gradient of the Moreau envelope" : "Gradiente de la envolvente de Moreau"}>
             <Segment from={[A, grad - (x - A) / lam]} to={[B, grad + (B - x) / lam]} color={COL.quad} width={1.5} dashed opacity={0.85} />
             <Curve points={grd} color={COL.res} width={3} />
             {dots.map((d, i) => (
@@ -159,9 +169,9 @@ export default function MoreauEnvelope() {
         items={[
           { label: '$g$', color: COL.g },
           { label: '$M_{\\lambda g}$', color: COL.res },
-          { label: 'parábola de contacto (curvatura $1/\\lambda$) y recta de pendiente $1/\\lambda$', color: COL.quad, kind: 'dash' },
-          { label: 'minimizadores de $g$ y de $M_{\\lambda g}$', color: COL.cursor, kind: 'area' },
-          { label: 'derivada numérica', color: 'var(--ink)', kind: 'dot' },
+          { label: en ? 'contact parabola (curvature $1/\\lambda$) and line of slope $1/\\lambda$' : 'parábola de contacto (curvatura $1/\\lambda$) y recta de pendiente $1/\\lambda$', color: COL.quad, kind: 'dash' },
+          { label: en ? 'minimizers of $g$ and $M_{\\lambda g}$' : 'minimizadores de $g$ y de $M_{\\lambda g}$', color: COL.cursor, kind: 'area' },
+          { label: en ? 'numerical derivative' : 'derivada numérica', color: 'var(--ink)', kind: 'dot' },
         ]}
       />
     </Widget>

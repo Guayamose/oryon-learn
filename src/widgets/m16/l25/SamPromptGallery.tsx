@@ -12,7 +12,9 @@ const boxLabels = ['Cara', 'Persona', 'Casco'];
 const imageSrc = (value: string) => `data:image/png;base64,${value}`;
 const distance = (a: number[], b: number[]) => a.reduce((sum, v, i) => sum + (v - b[i]) ** 2, 0);
 
-export default function SamPromptGallery() {
+export default function SamPromptGallery({locale='es'}:{locale?:'es'|'en'}) {
+ const en=locale==='en';
+  const displayLabels = en ? ['Face', 'Person', 'Helmet'] : boxLabels;
   const [mode, setMode] = useState<'points' | 'box'>('points');
   const [pointMode, setPointMode] = useState<'positive' | 'negative'>('positive');
   const [positive, setPositive] = useState(0), [negative, setNegative] = useState(-1);
@@ -22,7 +24,7 @@ export default function SamPromptGallery() {
   const entry = data.prompts.find(item => mode === 'points'
     ? item.kind === 'points' && item.positive === positive && item.negative === negative
     : item.kind === 'box' && item.box_index === Number(box));
-  if (!entry) return <p>No está disponible esta combinación precalculada.</p>;
+  if (!entry) return <p>{en?"This precomputed combination is unavailable.":"No está disponible esta combinación precalculada."}</p>;
   const current = entry.candidates[Number(candidate)];
   const local = (event: PointerEvent<SVGSVGElement>): Point => {
     const matrix = event.currentTarget.getScreenCTM();
@@ -52,24 +54,24 @@ export default function SamPromptGallery() {
   };
   const reset = () => { setMode('points'); setPointMode('positive'); setPositive(0); setNegative(-1); setBox('0'); setCandidate('0'); setStart(null); setEnd(null); };
   const boxValue = data.boxes[Number(box)];
-  return <Widget layout="bottom" ariaLabel="Prompts precalculados de SAM" onReset={reset}
-    hint="Selecciona una indicación y compara las tres candidatas, sin confundir la puntuación con una IoU medida."
-    controls={<><Segmented<'points' | 'box'> label="Indicación" value={mode} onChange={setMode}
-      options={[{ value: 'points', label: 'Puntos' }, { value: 'box', label: 'Caja' }]} />
-      {mode === 'points' ? <><Segmented<'positive' | 'negative'> label="Tipo de punto" value={pointMode} onChange={setPointMode}
-        options={[{ value: 'positive', label: 'Positivo' }, { value: 'negative', label: 'Negativo' }]} />
-        <Segmented<string> label="Punto positivo" value={String(positive)} onChange={value => { const i = Number(value); setPositive(i); if (i === negative) setNegative(-1); }}
-          options={boxLabels.map((label, i) => ({ value: String(i), label }))} />
-        <Segmented<string> label="Punto negativo" value={String(negative)} onChange={value => { const i = Number(value); if (i !== positive) setNegative(i); }}
-          options={[{ value: '-1', label: 'Ninguno' }, ...boxLabels.map((label, i) => ({ value: String(i), label }))]} />
-        <Button onClick={() => setNegative(-1)}>Quitar negativo</Button></> :
-        <Segmented<string> label="Caja precalculada" value={box} onChange={setBox} options={boxLabels.map((label, i) => ({ value: String(i), label }))} />}
-      <Segmented<string> label="Máscara candidata" value={candidate} onChange={setCandidate}
-        options={[0, 1, 2].map(i => ({ value: String(i), label: `Candidata ${i + 1}` }))} /></>}
-    readouts={<><Readout label="IoU estimada por SAM" value={num(current.estimated_iou, 3)} />
-      <Readout label="Candidata" value={`${Number(candidate) + 1} de 3`} /></>}>
-    <p>Son salidas reales precalculadas: los clics se ajustan al punto disponible más cercano y las cajas dibujadas a una de tres cajas disponibles. Un mismo punto no puede ser positivo y negativo a la vez. Usa los botones para elegirlas con teclado.</p>
-    <svg viewBox={`0 0 ${data.width} ${data.height}`} role="img" aria-label="Fotografía con indicación y máscara candidata"
+  return <Widget layout="bottom" ariaLabel={en?"Precomputed SAM prompts":"Prompts precalculados de SAM"} onReset={reset}
+    hint={en?"Select a prompt and compare the three candidates, without confusing the score with measured IoU.":"Selecciona una indicación y compara las tres candidatas, sin confundir la puntuación con una IoU medida."}
+    controls={<><Segmented<'points' | 'box'> label={en?"Prompt":"Indicación"} value={mode} onChange={setMode}
+      options={[{ value: 'points', label: (en?"Points":"Puntos") }, { value: 'box', label: (en?"Box":"Caja") }]} />
+      {mode === 'points' ? <><Segmented<'positive' | 'negative'> label={en?"Point type":"Tipo de punto"} value={pointMode} onChange={setPointMode}
+        options={[{ value: 'positive', label: (en?"Positive":"Positivo") }, { value: 'negative', label: (en?"Negative":"Negativo") }]} />
+        <Segmented<string> label={en?"Positive point":"Punto positivo"} value={String(positive)} onChange={value => { const i = Number(value); setPositive(i); if (i === negative) setNegative(-1); }}
+          options={displayLabels.map((label, i) => ({ value: String(i), label }))} />
+        <Segmented<string> label={en?"Negative point":"Punto negativo"} value={String(negative)} onChange={value => { const i = Number(value); if (i !== positive) setNegative(i); }}
+          options={[{ value: '-1', label: (en?"None":"Ninguno") }, ...displayLabels.map((label, i) => ({ value: String(i), label }))]} />
+        <Button onClick={() => setNegative(-1)}>{en?"Remove negative":"Quitar negativo"}</Button></> :
+        <Segmented<string> label={en?"Precomputed box":"Caja precalculada"} value={box} onChange={setBox} options={displayLabels.map((label, i) => ({ value: String(i), label }))} />}
+      <Segmented<string> label={en?"Candidate mask":"Máscara candidata"} value={candidate} onChange={setCandidate}
+        options={[0, 1, 2].map(i => ({ value: String(i), label: `${en ? "Candidate" : "Candidata"} ${i + 1}` }))} /></>}
+    readouts={<><Readout label={en?"SAM-estimated IoU":"IoU estimada por SAM"} value={num(current.estimated_iou, 3)} />
+      <Readout label={en?"Candidate":"Candidata"} value={`${Number(candidate) + 1} ${en ? "of" : "de"} 3`} /></>}>
+    <p>{en ? <>These are real precomputed outputs: clicks snap to the nearest available point and drawn boxes to one of three available boxes. A point cannot be both positive and negative. Use buttons to choose them by keyboard.</> : <>Son salidas reales precalculadas: los clics se ajustan al punto disponible más cercano y las cajas dibujadas a una de tres cajas disponibles. Un mismo punto no puede ser positivo y negativo a la vez. Usa los botones para elegirlas con teclado.</>}</p>
+    <svg viewBox={`0 0 ${data.width} ${data.height}`} role="img" aria-label={en?"Photograph with prompt and candidate mask":"Fotografía con indicación y máscara candidata"}
       onPointerDown={onDown} onPointerMove={event => { if (start) setEnd(local(event)); }} onPointerUp={onUp}
       onPointerCancel={() => { setStart(null); setEnd(null); }}
       style={{ display: 'block', width: '100%', maxWidth: 512, margin: 'auto', touchAction: 'none', cursor: 'crosshair' }}>
@@ -89,6 +91,6 @@ export default function SamPromptGallery() {
       {mode === 'box' && start && end && <rect x={Math.min(start[0], end[0])} y={Math.min(start[1], end[1])}
         width={Math.abs(start[0] - end[0])} height={Math.abs(start[1] - end[1])} fill="none" stroke="var(--ink)" strokeWidth="2" strokeDasharray="6 4" />}
     </svg>
-    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>Fotografía NASA de Eileen Collins, imagen de ejemplo de scikit-image. SAM ViT-B genera las tres máscaras de cada combinación en el laboratorio. La puntuación no utiliza una referencia y no mide la corrección real de la máscara.</p>
+    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{en ? <>NASA photograph of Eileen Collins, a scikit-image example image. SAM ViT-B generates three masks for each combination in the lab. The score uses no reference and does not measure actual mask correctness.</> : <>Fotografía NASA de Eileen Collins, imagen de ejemplo de scikit-image. SAM ViT-B genera las tres máscaras de cada combinación en el laboratorio. La puntuación no utiliza una referencia y no mide la corrección real de la máscara.</>}</p>
   </Widget>;
 }

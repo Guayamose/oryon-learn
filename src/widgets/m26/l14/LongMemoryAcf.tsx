@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Readout, LineChart, num, r2, type Series } from '@/widgets/kit';
 
@@ -49,7 +51,9 @@ function meanVariances(acf: number[]): number[] {
   return out;
 }
 
-export default function LongMemoryAcf() {
+export default function LongMemoryAcf({ locale = 'es' }: { locale?: Locale } = {}) {
+const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+
   const [d, setD] = useState(0.3);
   const [phi, setPhi] = useState(0.85);
   const [n, setN] = useState(200);
@@ -74,38 +78,35 @@ export default function LongMemoryAcf() {
     return { frac, ar, fracMean, arMean, acfSeries, spectrumSeries, meanSeries };
   }, [d, phi]);
 
-  return <Widget
-    hint="Compara las colas de la ACF y aumenta n. Acerca φ a 1 para ver cómo una memoria corta puede parecer persistente."
+  return <Widget locale={locale}
+    hint={tr("Compara las colas de la ACF y aumenta n. Acerca φ a 1 para ver cómo una memoria corta puede parecer persistente.")}
     onReset={() => { setD(0.3); setPhi(0.85); setN(200); }}
     controls={<>
-      <Slider label="Memoria fraccional d" value={d} min={0.02} max={0.48} step={0.02} onChange={setD} format={(v) => num(v, 2)} />
-      <Slider label="Coeficiente AR(1) φ" value={phi} min={0.1} max={0.99} step={0.01} onChange={setPhi} format={(v) => num(v, 2)} />
-      <Slider label="Tamaño de la media n" value={n} min={10} max={1000} step={10} onChange={setN} />
+      <Slider label={tr("Memoria fraccional d")} value={d} min={0.02} max={0.48} step={0.02} onChange={setD} format={(v) => num(v, 2)} />
+      <Slider label={tr("Coeficiente AR(1) φ")} value={phi} min={0.1} max={0.99} step={0.01} onChange={setPhi} format={(v) => num(v, 2)} />
+      <Slider label={tr("Tamaño de la media n")} value={n} min={10} max={1000} step={10} onChange={setN} />
     </>}
     readouts={<>
-      <Readout label="Varianza de cada proceso" value="1" />
-      <Readout label={`Varianza de la media AR(1), n = ${n}`} value={num(quantities.arMean[n], 5)} />
-      <Readout label={`Varianza de la media ARFIMA, n = ${n}`} value={num(quantities.fracMean[n], 5)} emphasis />
-      <Readout label="Exponente asintótico ARFIMA" value={num(2 * d - 1, 2)} />
-      <Readout label="Varianza de innovación ARFIMA" value={num(fractionalInnovationVariance(d), 4)} />
+      <Readout label={tr("Varianza de cada proceso")} value="1" />
+      <Readout label={`${en ? "AR(1) mean variance, n = " : "Varianza de la media AR(1), n = "}${n}`} value={num(quantities.arMean[n], 5)} />
+      <Readout label={`${en ? "ARFIMA mean variance, n = " : "Varianza de la media ARFIMA, n = "}${n}`} value={num(quantities.fracMean[n], 5)} emphasis />
+      <Readout label={tr("Exponente asintótico ARFIMA")} value={num(2 * d - 1, 2)} />
+      <Readout label={tr("Varianza de innovación ARFIMA")} value={num(fractionalInnovationVariance(d), 4)} />
     </>}
   >
     <div style={{ minWidth: 0, padding: '0.25rem' }}>
-      <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>ACF teórica en escala log-log para retardos positivos.</p>
-      <LineChart series={quantities.acfSeries} x={{ log: true, domain: [1, MAX_N], label: 'retardo k' }} y={{ log: true, domain: [MIN_ACF, 1] }} height={210} endDots={false} hover={false} />
-      <p style={{ margin: '0.5rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Densidad espectral por radián cerca del origen, con frecuencia angular ω positiva.</p>
-      <LineChart series={quantities.spectrumSeries} x={{ log: true, domain: [1e-4, 1], label: 'ω (rad/muestra)' }} y={{ log: true }} height={210} endDots={false} hover={false} />
-      <p style={{ margin: '0.5rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Varianza exacta de la media muestral frente a n; la línea vertical indica el n elegido.</p>
-      <LineChart series={quantities.meanSeries} x={{ log: true, domain: [1, MAX_N], label: 'tamaño n' }} y={{ log: true }} marker={r2(n)} height={210} endDots={false} hover={false} />
+      <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("ACF teórica en escala log-log para retardos positivos.")}{""}</p>
+      <LineChart series={quantities.acfSeries} x={{ log: true, domain: [1, MAX_N], label: tr("retardo k") }} y={{ log: true, domain: [MIN_ACF, 1] }} height={210} endDots={false} hover={false} />
+      <p style={{ margin: '0.5rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Densidad espectral por radián cerca del origen, con frecuencia angular ω positiva.")}{""}</p>
+      <LineChart series={quantities.spectrumSeries} x={{ log: true, domain: [1e-4, 1], label: tr("ω (rad/muestra)") }} y={{ log: true }} height={210} endDots={false} hover={false} />
+      <p style={{ margin: '0.5rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Varianza exacta de la media muestral frente a n; la línea vertical indica el n elegido.")}{""}</p>
+      <LineChart series={quantities.meanSeries} x={{ log: true, domain: [1, MAX_N], label: tr("tamaño n") }} y={{ log: true }} marker={r2(n)} height={210} endDots={false} hover={false} />
       <p style={{ margin: '0.65rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        Ambos procesos tienen media cero y varianza 1. El AR(1) usa 0 &lt; φ &lt; 1 y varianza de innovación 1−φ². El ARFIMA cumple (1−B)ᵈXₜ = εₜ con 0 &lt; d &lt; 1/2 y varianza de innovación Γ(1−d)²/Γ(1−2d). Se limita φ a valores positivos para mostrar su ACF en logaritmos.
-      </p>
+        {"\n        "}{tr("Ambos procesos tienen media cero y varianza 1. El AR(1) usa 0 < φ < 1 y varianza de innovación 1−φ². El ARFIMA cumple (1−B)ᵈXₜ = εₜ con 0 < d < 1/2 y varianza de innovación Γ(1−d)²/Γ(1−2d). Se limita φ a valores positivos para mostrar su ACF en logaritmos.")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        La ACF AR vale φᵏ. Para el ARFIMA parte de ρ(0)=1 y aplica ρ(k)=ρ(k−1)(k−1+d)/(k−d). La curva AR se deja de dibujar cuando baja de 10⁻⁶, límite inferior de la gráfica. A retardos grandes, la primera decae exponencialmente y la segunda como k^(2d−1).
-      </p>
+        {"\n        "}{tr("La ACF AR vale φᵏ. Para el ARFIMA parte de ρ(0)=1 y aplica ρ(k)=ρ(k−1)(k−1+d)/(k−d). La curva AR se deja de dibujar cuando baja de 10⁻⁶, límite inferior de la gráfica. A retardos grandes, la primera decae exponencialmente y la segunda como k^(2d−1).")}{"\n      "}</p>
       <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
-        La densidad fraccional es σ²ε |2 sen(ω/2)|^(−2d)/(2π); diverge al acercarse a cero, pero su integral es finita porque d &lt; 1/2. Se dibuja desde ω=10⁻⁴, no en cero. La varianza de cada media se calcula exactamente con [n + 2Σₖ₌₁ⁿ⁻¹(n−k)ρ(k)]/n²: para n grande decae como 1/n en el AR(1) y como n^(2d−1) en el ARFIMA. Una muestra finita puede parecer distinta de su régimen asintótico.
-      </p>
+        {"\n        "}{tr("La densidad fraccional es σ²ε |2 sen(ω/2)|^(−2d)/(2π); diverge al acercarse a cero, pero su integral es finita porque d < 1/2. Se dibuja desde ω=10⁻⁴, no en cero. La varianza de cada media se calcula exactamente con [n + 2Σₖ₌₁ⁿ⁻¹(n−k)ρ(k)]/n²: para n grande decae como 1/n en el AR(1) y como n^(2d−1) en el ARFIMA. Una muestra finita puede parecer distinta de su régimen asintótico.")}{"\n      "}</p>
     </div>
   </Widget>;
 }

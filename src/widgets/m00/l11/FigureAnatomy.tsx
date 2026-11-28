@@ -63,6 +63,28 @@ const INFO: Record<Id, Info> = {
   legend: { cls: 'matplotlib.legend.Legend', tree: 'Legend', path: 'Figure › Axes › legend_', get: 'leg = ax.legend()', set: 'ax.legend(loc="upper right", frameon=False)', note: 'Un contenedor con sus propios Artists (muestras de línea y Text). A menudo es mejor etiquetar las curvas directamente.' },
 };
 
+// Code snippets remain the original executable examples; descriptions and figure labels are localized.
+const NOTES_EN: Record<Id, string> = {
+  fig: 'The container for everything. Its size in inches is the physical figure size; its background is fig.patch, a Rectangle.',
+  ax: 'A region with its own data coordinate system. Most drawing API calls are Axes methods. Its background is ax.patch.',
+  title: 'An ordinary Text object: it has position, font, color and transform like any other.',
+  xaxis: 'Not the axis line (that is a Spine): it contains ticks, their labels, the axis label, Locator and Formatter.',
+  xtick: 'Each tick contains tick1line, tick2line, label1, label2 and gridline. The Locator chooses positions and the Formatter their text.',
+  xgrid: 'The grid is not separate: each XTick has a gridline spanning the Axes.',
+  xlabel: 'The label belongs to XAxis, not directly to Axes.',
+  yaxis: 'Like XAxis, for the vertical direction.',
+  ytick: 'Vertical-axis ticks; set_yticks fixes their positions with a FixedLocator.',
+  ygrid: 'Horizontal grid lines are the YTick gridlines.',
+  ylabel: 'Rotated 90° by default; here placed horizontally above the axis for readability.',
+  spines: 'Lines delimiting the data area. The top and right are hidden here but exist.',
+  lineA: 'A curve is an Artist containing its data: animate it by changing them with set_data without redrawing the rest.',
+  lineB: 'Unset properties come from rcParams and the Axes color cycle (C0, C1, ...).',
+  band: 'A PolyCollection: many polygons in one Artist. In matplotlib ≥ 3.10 it is the FillBetweenPolyCollection subclass.',
+  annot: 'Text with an arrow. xy and xytext can use different coordinate systems (xycoords, textcoords).',
+  legend: 'A container with its own Artists (line samples and Text). Direct curve labels are often better.',
+};
+const TREE_EN: Partial<Record<Id, string>> = { title: 'Text (title)', xlabel: 'Text (label)', ylabel: 'Text (label)', band: 'Collection (band)' };
+
 const TREE: [Id, number][] = [
   ['fig', 0],
   ['ax', 1],
@@ -97,7 +119,8 @@ const code = (s: string): ReactNode => (
   <code style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', wordBreak: 'break-word', whiteSpace: 'pre-wrap', color: 'var(--ink)' }}>{s}</code>
 );
 
-export default function FigureAnatomy() {
+export default function FigureAnatomy({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mode, setMode] = useState<'artists' | 'coords'>('artists');
   const [sel, setSel] = useState<Id>('lineA');
   const [hover, setHover] = useState<Id | null>(null);
@@ -175,11 +198,11 @@ export default function FigureAnatomy() {
         setHover(null);
         setPtData([7, fA(7)]);
       }}
-      hint={mode === 'artists' ? 'Pasa el puntero o pulsa sobre cualquier elemento de la figura, o sobre el árbol: verás qué objeto es y cómo se controla.' : 'Mueve el puntero por la figura: el mismo punto tiene cuatro juegos de coordenadas.'}
+      hint={mode === 'artists' ? (en ? 'Hover or click any figure element or the tree to see the object and how to control it.' : 'Pasa el puntero o pulsa sobre cualquier elemento de la figura, o sobre el árbol: verás qué objeto es y cómo se controla.') : (en ? 'Move the pointer across the figure: the same point has four coordinate representations.' : 'Mueve el puntero por la figura: el mismo punto tiene cuatro juegos de coordenadas.')}
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={en ? 'Mode' : 'Modo'}
             value={mode}
             onChange={(m) => {
               setMode(m);
@@ -187,12 +210,12 @@ export default function FigureAnatomy() {
             }}
             options={[
               { value: 'artists', label: 'Artists' },
-              { value: 'coords', label: 'Coordenadas' },
+              { value: 'coords', label: en ? 'Coordinates' : 'Coordenadas' },
             ]}
           />
           {mode === 'artists' && (
-            <ControlGroup title="Árbol de Artists">
-              <div role="tree" aria-label="Árbol de Artists de la figura" style={{ display: 'grid', gap: 1 }}>
+            <ControlGroup title={en ? 'Artist tree' : 'Árbol de Artists'}>
+              <div role="tree" aria-label={en ? 'Figure Artist tree' : 'Árbol de Artists de la figura'} style={{ display: 'grid', gap: 1 }}>
                 {TREE.map(([id, depth]) => {
                   const on = lit.has(id);
                   return (
@@ -221,7 +244,7 @@ export default function FigureAnatomy() {
                       }}
                     >
                       {depth > 0 ? '└ ' : ''}
-                      {INFO[id].tree}
+                      {en ? (TREE_EN[id] ?? INFO[id].tree) : INFO[id].tree}
                     </button>
                   );
                 })}
@@ -233,16 +256,16 @@ export default function FigureAnatomy() {
       readouts={
         mode === 'artists' ? undefined : (
           <>
-            <Readout label="Datos (ax.transData)" value={coords ? `(${num(coords.data[0], 2)}, ${num(coords.data[1], 3)})` : '·'} emphasis={inAxes} />
-            <Readout label="Ejes (ax.transAxes)" value={coords ? `(${num(coords.axes[0], 3)}, ${num(coords.axes[1], 3)})` : '·'} />
-            <Readout label="Figura (fig.transFigure)" value={coords ? `(${num(coords.figure[0], 3)}, ${num(coords.figure[1], 3)})` : '·'} />
-            <Readout label={`Pantalla en píxeles (${DPI} ppp)`} value={coords ? `(${num(coords.display[0], 0)}, ${num(coords.display[1], 0)})` : '·'} />
+            <Readout label={en ? 'Data (ax.transData)' : 'Datos (ax.transData)'} value={coords ? `(${num(coords.data[0], 2)}, ${num(coords.data[1], 3)})` : '·'} emphasis={inAxes} />
+            <Readout label={en ? 'Axes (ax.transAxes)' : 'Ejes (ax.transAxes)'} value={coords ? `(${num(coords.axes[0], 3)}, ${num(coords.axes[1], 3)})` : '·'} />
+            <Readout label={en ? 'Figure (fig.transFigure)' : 'Figura (fig.transFigure)'} value={coords ? `(${num(coords.figure[0], 3)}, ${num(coords.figure[1], 3)})` : '·'} />
+            <Readout label={en ? `Display pixels (${DPI} dpi)` : `Pantalla en píxeles (${DPI} ppp)`} value={coords ? `(${num(coords.display[0], 0)}, ${num(coords.display[1], 0)})` : '·'} />
             <Callout tone={inAxes ? 'good' : 'info'}>
               <RichText
                 text={
                   inAxes
-                    ? 'Dentro del Axes las coordenadas de ejes están en $[0, 1]$. Una etiqueta de panel dibujada con transform=ax.transAxes no se mueve al cambiar los límites de los datos.'
-                    : 'Fuera del Axes los datos se extrapolan y las coordenadas de ejes salen de $[0, 1]$: el título y las etiquetas viven ahí.'
+                    ? (en ? 'Inside the Axes, axes coordinates are in $[0, 1]$. A panel label drawn with transform=ax.transAxes stays put when data limits change.' : 'Dentro del Axes las coordenadas de ejes están en $[0, 1]$. Una etiqueta de panel dibujada con transform=ax.transAxes no se mueve al cambiar los límites de los datos.')
+                    : (en ? 'Outside the Axes, data are extrapolated and axes coordinates leave $[0, 1]$: title and labels live there.' : 'Fuera del Axes los datos se extrapolan y las coordenadas de ejes salen de $[0, 1]$: el título y las etiquetas viven ahí.')
                 }
               />
             </Callout>
@@ -257,7 +280,7 @@ export default function FigureAnatomy() {
         width="100%"
         style={{ display: 'block', height: 'auto', touchAction: mode === 'coords' ? 'none' : 'auto', userSelect: 'none' }}
         role="img"
-        aria-label="Figura de matplotlib con dos curvas de pérdida, una banda, una anotación y una leyenda"
+        aria-label={en ? 'Matplotlib figure with two loss curves, a band, annotation and legend' : 'Figura de matplotlib con dos curvas de pérdida, una banda, una anotación y una leyenda'}
         onPointerMove={onMove}
         onPointerDown={onMove}
       >
@@ -291,7 +314,7 @@ export default function FigureAnatomy() {
         {/* anotación */}
         <g {...bind('annot')}>
           <text x={r2(sx(4.25))} y={r2(sy(0.66))} style={{ ...tickTxt, fill: 'var(--ink-2)', fontWeight: 600 }}>
-            mejor época
+            {en ? 'best epoch' : 'mejor época'}
           </text>
           <line x1={r2(sx(5.6))} y1={r2(sy(0.6))} x2={r2(sx(6.92))} y2={r2(sy(0.29))} stroke="var(--ink-2)" strokeWidth={1.25} />
           <path d={`M${r2(sx(6.92))},${r2(sy(0.29))} l-7.5,-4.5 M${r2(sx(6.92))},${r2(sy(0.29))} l-1,-8.5`} stroke="var(--ink-2)" strokeWidth={1.25} fill="none" />
@@ -340,15 +363,15 @@ export default function FigureAnatomy() {
 
         {/* etiquetas de los ejes y título */}
         <text x={r2((AX.l + AX.r) / 2)} y={r2(AX.b + 46)} textAnchor="middle" {...bind('xlabel')} style={{ ...tickTxt, ...cur, fontSize: 13, fill: isLit('xlabel') ? hl : 'var(--ink-2)', fontWeight: 600 }}>
-          época
+          {en ? 'epoch' : 'época'}
         </text>
         {isLit('xlabel') && box((AX.l + AX.r) / 2 - 30, AX.b + 32, 60, 20, 'xlb')}
         <text x={r2(AX.l - 40)} y={r2(AX.t - 14)} textAnchor="start" {...bind('ylabel')} style={{ ...tickTxt, ...cur, fontSize: 13, fill: isLit('ylabel') ? hl : 'var(--ink-2)', fontWeight: 600 }}>
-          pérdida
+          {en ? 'loss' : 'pérdida'}
         </text>
         {isLit('ylabel') && box(AX.l - 44, AX.t - 29, 66, 21, 'ylb')}
         <text x={r2(AX.l)} y={narrow ? 19 : 30} {...bind('title')} style={{ ...tickTxt, ...cur, fontSize: 15, fill: isLit('title') ? hl : 'var(--ink)', fontWeight: 650 }}>
-          Pérdida de validación
+          {en ? 'Validation loss' : 'Pérdida de validación'}
         </text>
         {isLit('title') && box(AX.l - 4, narrow ? 2 : 12, 186, 24, 'tb')}
         {isLit('xaxis') && box(AX.l - 14, AX.b + 1, AX.r - AX.l + 28, 54, 'xab')}
@@ -359,7 +382,7 @@ export default function FigureAnatomy() {
           <rect x={r2(AX.r - 132)} y={r2(AX.t + 10)} width={122} height={52} rx={4} fill="var(--viz-surface)" stroke={isLit('legend') ? hl : 'var(--viz-grid)'} strokeWidth={isLit('legend') ? 2 : 1} />
           <line x1={r2(AX.r - 122)} x2={r2(AX.r - 98)} y1={r2(AX.t + 27)} y2={r2(AX.t + 27)} stroke="var(--viz-1)" strokeWidth={2.5} />
           <text x={r2(AX.r - 90)} y={r2(AX.t + 27)} dominantBaseline="middle" style={tickTxt}>
-            A (media ± EE)
+            {en ? 'A (mean ± SE)' : 'A (media ± EE)'}
           </text>
           <line x1={r2(AX.r - 122)} x2={r2(AX.r - 98)} y1={r2(AX.t + 46)} y2={r2(AX.t + 46)} stroke="var(--viz-2)" strokeWidth={2.5} />
           <text x={r2(AX.r - 90)} y={r2(AX.t + 46)} dominantBaseline="middle" style={tickTxt}>
@@ -372,13 +395,13 @@ export default function FigureAnatomy() {
           <g pointerEvents="none">
             <rect x={r2(AX.l)} y={r2(AX.t)} width={r2(AX.r - AX.l)} height={r2(AX.b - AX.t)} fill="none" stroke="var(--viz-3)" strokeWidth={1.5} strokeDasharray="5 4" />
             <text x={r2(AX.l + 4)} y={r2(AX.b - 6)} style={{ ...tickTxt, fontSize: 11, fill: 'var(--viz-3)', fontWeight: 600 }}>
-              ejes (0, 0)
+              {en ? 'axes (0, 0)' : 'ejes (0, 0)'}
             </text>
             <text x={r2(AX.r - 4)} y={r2(AX.t + 14)} textAnchor="end" style={{ ...tickTxt, fontSize: 11, fill: 'var(--viz-3)', fontWeight: 600 }}>
-              ejes (1, 1)
+              {en ? 'axes (1, 1)' : 'ejes (1, 1)'}
             </text>
             <text x={6} y={H - 6} style={{ ...tickTxt, fontSize: 11, fill: 'var(--viz-7)', fontWeight: 600 }}>
-              figura y pantalla (0, 0)
+              {en ? 'figure and display (0, 0)' : 'figura y pantalla (0, 0)'}
             </text>
             <line x1={r2(pt[0])} x2={r2(pt[0])} y1={0} y2={H} stroke="var(--accent)" strokeWidth={1} opacity={0.6} />
             <line x1={0} x2={W} y1={r2(pt[1])} y2={r2(pt[1])} stroke="var(--accent)" strokeWidth={1} opacity={0.6} />
@@ -407,14 +430,15 @@ export default function FigureAnatomy() {
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--ink-3)', minWidth: 0 }}>{info.path}</span>
           </div>
           <div style={{ minWidth: 0 }}>
-            <span style={{ fontWeight: 600 }}>Obtenerlo: </span>
+            <span style={{ fontWeight: 600 }}>{en ? 'Get it: ' : 'Obtenerlo: '}</span>
             {code(info.get)}
           </div>
           <div style={{ minWidth: 0 }}>
-            <span style={{ fontWeight: 600 }}>Cambiarlo: </span>
+            <span style={{ fontWeight: 600 }}>{en ? 'Change it: ' : 'Cambiarlo: '}</span>
             {code(info.set)}
           </div>
-          <div style={{ color: 'var(--ink)', lineHeight: 1.45 }}>{info.note}</div>
+          {en && <div>Code examples retain their original Spanish string labels.</div>}
+          <div style={{ color: 'var(--ink)', lineHeight: 1.45 }}>{en ? NOTES_EN[active] : info.note}</div>
         </div>
       )}
     </Widget>

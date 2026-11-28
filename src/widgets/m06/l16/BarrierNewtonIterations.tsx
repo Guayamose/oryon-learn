@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Segmented, Slider, Toggle, Readout, Callout, LineChart, RichText, ControlGroup, useNarrow, type Series } from '@/widgets/kit';
 import { randomLP, barrierRun, fnum, type BarrierRun } from './lib';
 
@@ -32,7 +33,8 @@ const supTen = (v: number) => {
   return `10${k < 0 ? '⁻' : ''}${digits}`;
 };
 
-export default function BarrierNewtonIterations() {
+export default function BarrierNewtonIterations({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [size, setSize] = useState<Size>('small');
   const [on, setOn] = useState<Record<number, boolean>>({ 2: true, 10: true, 50: true, 200: true });
   const [logMu, setLogMu] = useState(Math.log10(20));
@@ -47,7 +49,7 @@ export default function BarrierNewtonIterations() {
 
   const series: Series[] = [
     ...MUS.filter((u) => on[u]).map((u) => ({ name: `μ = ${u}`, points: runs[u].stairs, color: COLORS[u] })),
-    { name: `μ = ${fnum(mu, 3)} (libre)`, points: free.stairs, color: 'var(--viz-8)', dashed: true },
+    { name: `μ = ${fnum(mu, 3)} (${en ? 'custom' : 'libre'})`, points: free.stairs, color: 'var(--viz-8)', dashed: true },
   ];
   const maxX = Math.max(...series.map((s) => s.points[s.points.length - 1][0]));
 
@@ -64,24 +66,25 @@ export default function BarrierNewtonIterations() {
   const perStage = (r: BarrierRun) => (r.stages.length > 1 ? (r.total - r.stages[0].newton) / (r.stages.length - 1) : 0);
 
   const runText = (r: BarrierRun) =>
-    narrow ? `${r.stages.length} centrados · ${r.total} Newton` : `${r.stages.length} centrados, ${r.total} Newton (${fnum(perStage(r), 2)} por etapa)`;
+    narrow ? `${r.stages.length} ${en ? 'centering steps' : 'centrados'} · ${r.total} Newton` : `${r.stages.length} ${en ? 'centering steps' : 'centrados'}, ${r.total} Newton (${fnum(perStage(r), 2)} ${en ? 'per stage' : 'por etapa'})`;
 
   return (
     <Widget
+      locale={locale}
       onReset={reset}
       layout="bottom"
-      hint="Activa y desactiva cada μ, mueve el μ libre y cambia el tamaño del problema. Cada peldaño es un centrado completo."
+      hint={en ? "Toggle each μ, move the custom μ and change the problem size. Each step is a complete centering." : "Activa y desactiva cada μ, mueve el μ libre y cambia el tamaño del problema. Cada peldaño es un centrado completo."}
       controls={
         <>
-          <Segmented<Size> label="Problema" value={size} onChange={setSize} options={(Object.keys(SIZES) as Size[]).map((k) => ({ value: k, label: SIZES[k].label }))} />
-          <ControlGroup title="Factores de actualización">
+          <Segmented<Size> label={en ? "Problem" : "Problema"} value={size} onChange={setSize} options={(Object.keys(SIZES) as Size[]).map((k) => ({ value: k, label: SIZES[k].label }))} />
+          <ControlGroup title={en ? "Update factors" : "Factores de actualización"}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 1rem' }}>
               {MUS.map((u) => (
                 <Toggle key={u} label={`$\\mu = ${u}$`} checked={on[u]} onChange={(v) => setOn({ ...on, [u]: v })} color={COLORS[u]} />
               ))}
             </div>
           </ControlGroup>
-          <Slider label="$\mu$ libre" value={logMu} min={Math.log10(1.2)} max={Math.log10(2000)} step={0.01} onChange={setLogMu} format={(v) => fnum(10 ** v, 3)} color="var(--viz-8)" />
+          <Slider label={en ? "Custom $\\mu$" : "$\\mu$ libre"} value={logMu} min={Math.log10(1.2)} max={Math.log10(2000)} step={0.01} onChange={setLogMu} format={(v) => fnum(10 ** v, 3)} color="var(--viz-8)" />
         </>
       }
       readouts={
@@ -89,10 +92,10 @@ export default function BarrierNewtonIterations() {
           {MUS.filter((u) => on[u]).map((u) => (
             <Readout key={u} label={`$\\mu = ${u}$`} value={runText(runs[u])} color={COLORS[u]} />
           ))}
-          <Readout label={`$\\mu = ${fnum(mu, 3)}$ (libre)`} value={runText(free)} color="var(--viz-8)" emphasis />
+          <Readout label={`$\\mu = ${fnum(mu, 3)}$ (${en ? 'custom' : 'libre'})`} value={runText(free)} color="var(--viz-8)" emphasis />
           <Callout tone="info">
             <RichText
-              text={`Con $\\mu = 2$ hacen falta ${r2.stages.length} centrados de unas ${fnum(perStage(r2), 2)} iteraciones; con $\\mu = 200$, ${r200.stages.length} centrados de unas ${fnum(perStage(r200), 2)}. El menor total de los que ves es ${best.tot}, con $\\mu = ${fnum(best.u, 3)}$.`}
+              text={en ? `With $\\mu = 2$ there are ${r2.stages.length} centering steps of about ${fnum(perStage(r2), 2)} iterations; with $\\mu = 200$, ${r200.stages.length} steps of about ${fnum(perStage(r200), 2)}. The lowest displayed total is ${best.tot}, at $\\mu = ${fnum(best.u, 3)}$.` : `Con $\\mu = 2$ hacen falta ${r2.stages.length} centrados de unas ${fnum(perStage(r2), 2)} iteraciones; con $\\mu = 200$, ${r200.stages.length} centrados de unas ${fnum(perStage(r200), 2)}. El menor total de los que ves es ${best.tot}, con $\\mu = ${fnum(best.u, 3)}$.`}
             />
           </Callout>
         </>
@@ -101,11 +104,11 @@ export default function BarrierNewtonIterations() {
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.5fr) minmax(0, 1fr)', gap: '0.9rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>
-            <RichText text="Cota del gap $m/t$ frente a las iteraciones de Newton acumuladas" />
+            <RichText text={en ? "Gap bound $m/t$ versus cumulative Newton iterations" : "Cota del gap $m/t$ frente a las iteraciones de Newton acumuladas"} />
           </div>
           <LineChart
             series={series}
-            x={{ label: 'iteraciones de Newton', domain: [0, Math.ceil(maxX / 10) * 10] }}
+            x={{ label: en ? 'Newton iterations' : 'iteraciones de Newton', domain: [0, Math.ceil(maxX / 10) * 10] }}
             y={{ label: 'm/t', log: true, domain: [1e-7, m > 100 ? 1000 : 100], format: supTen }}
             height={narrow ? 250 : 300}
             endDots={false}
@@ -113,10 +116,10 @@ export default function BarrierNewtonIterations() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>
-            <RichText text="Total de iteraciones hasta $m/t \le 10^{-6}$ según $\mu$" />
+            <RichText text={en ? "Total iterations to $m/t \\le 10^{-6}$ by $\\mu$" : "Total de iteraciones hasta $m/t \\le 10^{-6}$ según $\\mu$"} />
           </div>
           <LineChart
-            series={[{ name: 'total de Newton', points: sweep, color: 'var(--ink-2)' }]}
+            series={[{ name: en ? 'total Newton iterations' : 'total de Newton', points: sweep, color: 'var(--ink-2)' }]}
             x={{ label: 'μ', log: true, domain: [1, 2000], format: (v) => (v >= 1000 ? `${v / 1000}k` : String(v)) }}
             y={{ label: 'Newton', domain: [0, Math.max(120, Math.ceil(Math.max(...sweep.map((p) => p[1])) / 50) * 50)] }}
             height={narrow ? 210 : 300}

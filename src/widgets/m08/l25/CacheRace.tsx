@@ -30,7 +30,9 @@ const KINDS: { value: TraceKind; label: string }[] = [
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 10.5, fill: 'var(--viz-text)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function CacheRace() {
+export default function CacheRace({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
+  const en = locale === 'en';
+  const policyName = (p: (typeof POLICIES)[number]) => en && p.id === 'MARK' ? 'Marking' : p.label;
   const [kind, setKind] = useState<TraceKind>('loop');
   const [k, setK] = useState(4);
   const [h, setH] = useState(4);
@@ -79,7 +81,7 @@ export default function CacheRace() {
   const cur = t > 0 ? runs.map((r) => r[t - 1]) : null;
 
   const series = POLICIES.map((P, i) => ({
-    name: P.id === 'OPT' && hh < k ? `Belady (h = ${hh})` : P.label,
+    name: P.id === 'OPT' && hh < k ? `Belady (h = ${hh})` : policyName(P),
     color: P.color,
     dashed: P.id === 'OPT',
     points: [[0, 0] as [number, number], ...runs[i].map((s, j) => [j + 1, s.misses] as [number, number])],
@@ -88,6 +90,13 @@ export default function CacheRace() {
   const Hk = harmonic(k);
   const lruBound = k / (k - hh + 1);
   const status = (() => {
+    if (en) {
+      if (kind === 'loop') return { tone: 'warn' as const, text: `With $k + 1 = ${k + 1}$ pages in a loop, the requested page is always the one LRU and FIFO just evicted: they miss every access. ${hh === k ? 'Belady evicts the page used latest and misses once every $k$ requests.' : `Belady, with only $h = ${hh}$ slots, misses more, and the LRU ratio stays below the bound $k/(k - h + 1)$, approaching it as the trace grows.`}` };
+      if (kind === 'scan') return { tone: 'info' as const, text: 'Each scan of non-repeating pages evicts the entire hot set from LRU. LFU protects frequent pages and sacrifices only one slot.' };
+      if (kind === 'uniform') return { tone: 'info' as const, text: 'With uniform requests there is nothing to learn from the past: the four online policies are very similar. Such a trace does not distinguish them well.' };
+      if (kind === 'zipf') return { tone: 'info' as const, text: 'With highly uneven popularity, all hit on popular pages and their ratio to Belady remains far below the worst-case bound.' };
+      return { tone: 'info' as const, text: "Custom trace: enter numbers separated by spaces. The example is the classic Belady anomaly for FIFO: try k = 3 and k = 4." };
+    }
     if (kind === 'loop')
       return { tone: 'warn' as const, text: `Con $k + 1 = ${k + 1}$ páginas en bucle, la página pedida es siempre la que LRU y FIFO acaban de desalojar: fallan en todos los accesos. ${hh === k ? 'Belady desaloja la que se usará más tarde y falla una vez cada $k$ peticiones.' : `Belady, con solo $h = ${hh}$ ranuras, falla más, y el cociente de LRU con él queda por debajo de la cota $k/(k - h + 1)$, a la que se acerca al alargar la traza.`}` };
     if (kind === 'scan') return { tone: 'info' as const, text: 'Cada escaneo de páginas que no se repiten expulsa de LRU todo el conjunto caliente. LFU protege las páginas frecuentes y solo sacrifica una ranura.' };
@@ -98,6 +107,7 @@ export default function CacheRace() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setKind('loop');
         setK(4);
@@ -105,16 +115,16 @@ export default function CacheRace() {
         setN(40);
         setSeed(3);
       }}
-      hint="Cambia de traza y compara los fallos. Recorre el tiempo con el reproductor para ver qué guarda cada caché y por qué desaloja lo que desaloja."
+      hint={en ? 'Change the trace and compare misses. Use the player to move through time and see what each cache stores and why it evicts pages.' : 'Cambia de traza y compara los fallos. Recorre el tiempo con el reproductor para ver qué guarda cada caché y por qué desaloja lo que desaloja.'}
       controls={
         <>
-          <Select label="Traza" value={kind} options={KINDS} onChange={(v) => setKind(v)} />
-          <Slider label="Tamaño de caché $k$" value={k} min={2} max={8} step={1} onChange={(v) => { setK(v); setH(hh === k ? v : Math.min(hh, v)); }} format={(v) => String(v)} />
-          <Slider label="Caché de Belady $h$" value={hh} min={1} max={k} step={1} onChange={setH} format={(v) => String(v)} color="var(--ink-2)" />
-          {kind !== 'custom' && <Slider label="Longitud de la traza" value={n} min={16} max={120} step={4} onChange={setN} format={(v) => String(v)} />}
-          <ControlGroup title="Peticiones">
+          <Select label={en ? 'Trace' : 'Traza'} value={kind} options={KINDS.map((x) => ({ ...x, label: en ? ({ loop: 'Loop of k + 1 pages', scan: 'Hot set and scans', zipf: 'Zipf (popularity 1/i)', uniform: 'Uniform over 2k pages', custom: 'Custom' } as Record<TraceKind, string>)[x.value] : x.label }))} onChange={(v) => setKind(v)} />
+          <Slider label={en ? 'Cache size $k$' : 'Tamaño de caché $k$'} value={k} min={2} max={8} step={1} onChange={(v) => { setK(v); setH(hh === k ? v : Math.min(hh, v)); }} format={(v) => String(v)} />
+          <Slider label={en ? "Belady's cache $h$" : 'Caché de Belady $h$'} value={hh} min={1} max={k} step={1} onChange={setH} format={(v) => String(v)} color="var(--ink-2)" />
+          {kind !== 'custom' && <Slider label={en ? 'Trace length' : 'Longitud de la traza'} value={n} min={16} max={120} step={4} onChange={setN} format={(v) => String(v)} />}
+          <ControlGroup title={en ? 'Requests' : 'Peticiones'}>
             <textarea
-              aria-label="Traza de peticiones"
+              aria-label={en ? 'Request trace' : 'Traza de peticiones'}
               value={kind === 'custom' ? custom : trace.join(' ')}
               onChange={(e) => {
                 setCustom(e.target.value);
@@ -125,24 +135,24 @@ export default function CacheRace() {
               style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', resize: 'vertical', font: '0.78rem var(--font-mono)', color: 'var(--ink)', background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: 6, padding: '0.35rem 0.45rem' }}
             />
           </ControlGroup>
-          <Button onClick={() => setSeed(seed + 1)}>Otra semilla</Button>
+          <Button onClick={() => setSeed(seed + 1)}>{en ? 'Another seed' : 'Otra semilla'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Fallos (y veces Belady)" value="" />
+          <Readout label={en ? 'Misses (and multiple of Belady)' : 'Fallos (y veces Belady)'} value="" />
           {POLICIES.map((P, i) => (
             <Readout
               key={P.id}
-              label={P.id === 'OPT' ? (hh < k ? `Belady, h = ${hh}` : 'Belady (óptimo)') : P.label}
+              label={P.id === 'OPT' ? (hh < k ? `Belady, h = ${hh}` : (en ? 'Belady (optimal)' : 'Belady (óptimo)')) : policyName(P)}
               value={P.id === 'OPT' ? String(missesAt(i)) : `${missesAt(i)} (${optM ? num(missesAt(i) / optM, 2) : '·'}×)`}
               color={P.color}
               emphasis={P.id === 'LRU'}
             />
           ))}
-          <Readout label="Fases de $k$ páginas distintas" value={String(phases.length)} />
-          <Readout label="Cota de LRU $k/(k - h + 1)$" value={num(lruBound, 2)} />
-          <Readout label="Cota del marcado $2H_k$" value={num(2 * Hk, 2)} />
+          <Readout label={en ? 'Phases of $k$ distinct pages' : 'Fases de $k$ páginas distintas'} value={String(phases.length)} />
+          <Readout label={en ? 'LRU bound $k/(k - h + 1)$' : 'Cota de LRU $k/(k - h + 1)$'} value={num(lruBound, 2)} />
+          <Readout label={en ? 'Marking bound $2H_k$' : 'Cota del marcado $2H_k$'} value={num(2 * Hk, 2)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -150,15 +160,15 @@ export default function CacheRace() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Fallos de cada política a lo largo de la traza y contenido de cada caché" style={{ display: 'block', maxWidth: '100%' }}>
+        <svg width={W} height={H} role="img" aria-label={en ? 'Misses of each policy along the trace and contents of each cache' : 'Fallos de cada política a lo largo de la traza y contenido de cada caché'} style={{ display: 'block', maxWidth: '100%' }}>
           <text x={0} y={11} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            {narrow ? 'Traza y fallos (cuadros)' : 'Traza de peticiones y fallos de cada política (cuadro lleno = fallo)'}
+            {en ? (narrow ? 'Trace and misses (squares)' : 'Request trace and misses per policy (filled square = miss)') : (narrow ? 'Traza y fallos (cuadros)' : 'Traza de peticiones y fallos de cada política (cuadro lleno = fallo)')}
           </text>
           {/* columna del instante actual */}
           {t > 0 && <rect x={px(xc(t - 1))} y={top} width={px(Math.max(cw, 1.5))} height={px(gridBottom - top)} fill="var(--accent-softer)" />}
           {/* traza */}
           <text x={labelW - 6} y={px(top + 12)} textAnchor="end" style={{ ...txt, fontWeight: 600 }}>
-            página
+            {en ? 'page' : 'página'}
           </text>
           {trace.map((p, j) => (
             <g key={j}>
@@ -178,7 +188,7 @@ export default function CacheRace() {
           {POLICIES.map((P, i) => (
             <g key={P.id}>
               <text x={labelW - 6} y={px(yRow(i) + rowH - 3)} textAnchor="end" style={{ ...txt, fill: P.color, fontWeight: 600 }}>
-                {P.id === 'OPT' && hh < k ? `Bel. h=${hh}` : P.label}
+                {P.id === 'OPT' && hh < k ? `Bel. h=${hh}` : policyName(P)}
               </text>
               {runs[i].map((s, j) =>
                 j >= t ? null : s.hit ? (
@@ -191,7 +201,7 @@ export default function CacheRace() {
           ))}
           {/* estado de las cachés en el instante t */}
           <text x={0} y={px(stateTop - 12)} style={{ ...txt, fontWeight: 600, fill: 'var(--ink-2)' }}>
-            {t === 0 ? 'Cachés vacías' : `Tras la petición ${t} (página ${trace[t - 1]})`}
+            {t === 0 ? (en ? 'Empty caches' : 'Cachés vacías') : (en ? `After request ${t} (page ${trace[t - 1]})` : `Tras la petición ${t} (página ${trace[t - 1]})`)}
           </text>
           {POLICIES.map((P, i) => {
             const s = cur ? cur[i] : null;
@@ -200,7 +210,7 @@ export default function CacheRace() {
             return (
               <g key={P.id}>
                 <text x={labelW - 6} y={px(y0 + 15)} textAnchor="end" style={{ ...txt, fill: P.color, fontWeight: 600 }}>
-                  {P.label}
+                  {policyName(P)}
                 </text>
                 {Array.from({ length: kk }, (_, q) => {
                   const page = s ? s.slots[q] : null;
@@ -214,7 +224,7 @@ export default function CacheRace() {
                       </text>
                       {s && page !== null && s.notes[q] && slotW >= 30 && (
                         <text x={px(labelW + q * slotW + (slotW - 3) / 2)} y={px(y0 + 31)} textAnchor="middle" style={{ ...txt, fontSize: 8.5, fill: 'var(--ink-3)' }}>
-                          {s.notes[q]}
+                          {en ? s.notes[q].replace('marcada', 'marked').replace('nunca', 'never').replace(/^en /, 'in ') : s.notes[q]}
                         </text>
                       )}
                     </g>
@@ -222,7 +232,7 @@ export default function CacheRace() {
                 })}
                 {s && (
                   <text x={px(labelW + kk * slotW + 4)} y={px(y0 + 15)} style={{ ...txt, fill: s.hit ? 'var(--ink-3)' : P.color, fontWeight: s.hit ? 400 : 700 }}>
-                    {s.hit ? 'acierto' : s.evicted !== null ? `fallo, sale ${s.evicted}` : 'fallo'}
+                    {s.hit ? (en ? 'hit' : 'acierto') : s.evicted !== null ? (en ? `miss, evict ${s.evicted}` : `fallo, sale ${s.evicted}`) : (en ? 'miss' : 'fallo')}
                   </text>
                 )}
               </g>
@@ -230,14 +240,14 @@ export default function CacheRace() {
           })}
         </svg>
         <div style={{ margin: '0.1rem 0 0.4rem 0.25rem' }}>
-          <Player stepper={stepper} label={(q) => (q === 0 ? 'Inicio' : `${Math.min(q, T)} de ${T}`)} />
+          <Player locale={locale} stepper={stepper} label={(q) => q === 0 ? (en ? 'Start' : 'Inicio') : `${Math.min(q, T)} ${en ? 'of' : 'de'} ${T}`} />
         </div>
         <LineChart
           series={series}
           height={W < 460 ? 190 : 220}
           marker={t}
-          x={{ label: 'peticiones servidas', domain: [0, Math.max(T, 1)] }}
-          y={{ label: 'fallos acumulados', domain: [0, Math.max(4, ...finalMiss)] }}
+          x={{ label: en ? 'requests served' : 'peticiones servidas', domain: [0, Math.max(T, 1)] }}
+          y={{ label: en ? 'cumulative misses' : 'fallos acumulados', domain: [0, Math.max(4, ...finalMiss)] }}
         />
       </div>
     </Widget>

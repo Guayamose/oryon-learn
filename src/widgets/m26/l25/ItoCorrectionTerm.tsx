@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Legend, Plot, Curve, usePlot, rng, num, r2 } from '@/widgets/kit';
 
@@ -49,7 +51,8 @@ function Axes({ lower, upper }: { lower: number; upper: number }) {
 }
 
 /** Contrasta la regla ordinaria con la corrección cuadrática de Itô. */
-export default function ItoCorrectionTerm() {
+export default function ItoCorrectionTerm({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [kind, setKind] = useState<FunctionKind>('square');
   const [power, setPower] = useState(6);
   const [seed, setSeed] = useState(1);
@@ -62,30 +65,30 @@ export default function ItoCorrectionTerm() {
   const observed = last(result.observed), ordinary = last(result.ordinary), ito = last(result.ito);
   const model = kind === 'logarithm' ? 'Xₜ=exp(Bₜ−t/2), dXₜ=Xₜ dBₜ' : 'Xₜ=Bₜ, dXₜ=dBₜ';
 
-  return <Widget layout="bottom" hint="Cambia la función y refina la misma trayectoria. Compara el cambio observado con las sumas con y sin corrección."
+  return <Widget locale={locale} layout="bottom" hint={tr("Cambia la función y refina la misma trayectoria. Compara el cambio observado con las sumas con y sin corrección.")}
     onReset={() => { setKind('square'); setPower(6); setSeed(1); }}
     controls={<>
-      <Segmented label="Función f" value={kind} onChange={setKind} options={[{ value: 'square', label: 'x²' }, { value: 'exponential', label: 'eˣ' }, { value: 'sine', label: 'sen x' }, { value: 'logarithm', label: 'log x' }]} />
-      <Slider label="Malla: n = 2ᵏ" value={power} min={3} max={MAX_POWER} step={1} onChange={setPower} />
-      <Slider label="Semilla reproducible" value={seed} min={1} max={5} step={1} onChange={setSeed} />
+      <Segmented label={tr("Función f")} value={kind} onChange={setKind} options={[{ value: 'square', label: 'x²' }, { value: 'exponential', label: 'eˣ' }, { value: 'sine', label: tr("sen x") }, { value: 'logarithm', label: 'log x' }]} />
+      <Slider label={tr("Malla: n = 2ᵏ")} value={power} min={3} max={MAX_POWER} step={1} onChange={setPower} />
+      <Slider label={tr("Semilla reproducible")} value={seed} min={1} max={5} step={1} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="Intervalos" value={String(2 ** power)} />
-      <Readout label="Cambio observado" value={num(observed, 4)} />
-      <Readout label="Suma sin corrección" value={num(ordinary, 4)} />
-      <Readout label="Suma con corrección" value={num(ito, 4)} emphasis />
-      <Readout label="Error absoluto sin corrección" value={num(Math.abs(ordinary - observed), 4)} />
-      <Readout label="Error absoluto con corrección" value={num(Math.abs(ito - observed), 4)} />
+      <Readout label={tr("Intervalos")} value={String(2 ** power)} />
+      <Readout label={tr("Cambio observado")} value={num(observed, 4)} />
+      <Readout label={tr("Suma sin corrección")} value={num(ordinary, 4)} />
+      <Readout label={tr("Suma con corrección")} value={num(ito, 4)} emphasis />
+      <Readout label={tr("Error absoluto sin corrección")} value={num(Math.abs(ordinary - observed), 4)} />
+      <Readout label={tr("Error absoluto con corrección")} value={num(Math.abs(ito - observed), 4)} />
     </>}>
-    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Modelo actual: {model}. La curva de referencia es f(Xₜ)−f(X₀) en los nodos de la malla; las tres curvas usan la misma realización.</p>
-    <Legend items={[{ label: 'Cambio observado', color: 'var(--viz-1)', kind: 'line' }, { label: 'Sin corrección', color: 'var(--viz-2)', kind: 'line' }, { label: 'Con corrección de Itô', color: 'var(--viz-3)', kind: 'line' }]} />
-    <Plot x={[0, 1]} y={[lower - 0.14 * (upper - lower), upper]} height={260} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Cambio de la función y sumas con y sin corrección">
+    <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Modelo actual:")}{" "}{model}{""}{tr(". La curva de referencia es f(Xₜ)−f(X₀) en los nodos de la malla; las tres curvas usan la misma realización.")}{""}</p>
+    <Legend items={[{ label: tr("Cambio observado"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Sin corrección"), color: 'var(--viz-2)', kind: 'line' }, { label: tr("Con corrección de Itô"), color: 'var(--viz-3)', kind: 'line' }]} />
+    <Plot x={[0, 1]} y={[lower - 0.14 * (upper - lower), upper]} height={260} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Cambio de la función y sumas con y sin corrección")}>
       <Curve points={result.observed} color="var(--viz-1)" width={2.4} />
       <Curve points={result.ordinary} color="var(--viz-2)" width={1.8} />
       <Curve points={result.ito} color="var(--viz-3)" width={1.8} />
       <Axes lower={lower} upper={upper} />
     </Plot>
-    <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>En cada intervalo usamos el extremo izquierdo: la suma sin corrección es Σf′(Xᵢ)ΔXᵢ y añadimos ½Σf″(Xᵢ)σᵢ²Δt. Para cuadrado, exponencial y seno, X=B y σ=1. Para el logaritmo, X=exp(B−t/2) permanece estrictamente positivo y σ=X: no se aplica logaritmo a valores negativos de B.</p>
-    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Se conserva una malla fina de 1.024 incrementos normales y se usan subconjuntos anidados al cambiar n. Las sumas son aproximaciones finitas: su error no tiene por qué disminuir monótonamente al refinar una sola trayectoria. La identidad de Itô se obtiene en el límite, bajo sus hipótesis.</p>
+    <p style={{ margin: '0.5rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("En cada intervalo usamos el extremo izquierdo: la suma sin corrección es Σf′(Xᵢ)ΔXᵢ y añadimos ½Σf″(Xᵢ)σᵢ²Δt. Para cuadrado, exponencial y seno, X=B y σ=1. Para el logaritmo, X=exp(B−t/2) permanece estrictamente positivo y σ=X: no se aplica logaritmo a valores negativos de B.")}{""}</p>
+    <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Se conserva una malla fina de 1.024 incrementos normales y se usan subconjuntos anidados al cambiar n. Las sumas son aproximaciones finitas: su error no tiene por qué disminuir monótonamente al refinar una sola trayectoria. La identidad de Itô se obtiene en el límite, bajo sus hipótesis.")}{""}</p>
   </Widget>;
 }

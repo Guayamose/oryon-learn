@@ -117,7 +117,8 @@ function TextInput({ value, onChange, label }: { value: string; onChange: (s: st
   );
 }
 
-export default function DecimalToBinary() {
+export default function DecimalToBinary({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [mode, setMode] = useState<'one' | 'sum'>('one');
   const [pStr, setPStr] = useState('53');
@@ -206,6 +207,11 @@ export default function DecimalToBinary() {
 
   const decision = (() => {
     if (!ex || !rounded) return '';
+    if (english) {
+      if (ex.terminates && ex.steps.length <= ex.sigFracEnd) return 'The expansion terminates before the bits run out: the number is exact in this format.';
+      if (rounded.tie) return `The remainder after bit ${p} is exactly half an ulp: a tie, and the even pattern wins (${rounded.up ? 'up' : 'down'}).`;
+      return rounded.up ? `The remainder after bit ${p} exceeds half an ulp: round up (add 1 to the last bit).` : `The remainder after bit ${p} is less than half an ulp: truncate.`;
+    }
     if (ex.terminates && ex.steps.length <= ex.sigFracEnd) return 'El desarrollo termina antes de agotar los bits: el número es exacto en este formato.';
     if (rounded.tie) return `Lo que queda tras el bit ${p} vale exactamente medio ulp: empate, y gana el patrón par (${rounded.up ? 'hacia arriba' : 'hacia abajo'}).`;
     return rounded.up ? `Lo que queda tras el bit ${p} vale más de medio ulp: se redondea hacia arriba (se suma 1 al último bit).` : `Lo que queda tras el bit ${p} vale menos de medio ulp: se trunca.`;
@@ -214,6 +220,7 @@ export default function DecimalToBinary() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setMode('one');
         setPStr('53');
@@ -223,20 +230,20 @@ export default function DecimalToBinary() {
         stepper.setPlaying(false);
         stepper.setStep(100000);
       }}
-      hint={mode === 'one' ? 'Pulsa reproducir para ver el algoritmo paso a paso. Prueba 0.5, 0.375, 0.2, 1e-8 o 3.14.' : 'Cambia los sumandos: ¿qué pares de decimales suman bien en binario y cuáles no?'}
+      hint={english ? mode === 'one' ? 'Press play to see the algorithm step by step. Try 0.5, 0.375, 0.2, 1e-8 or 3.14.' : 'Change the addends: which pairs of decimals add correctly in binary and which do not?' : mode === 'one' ? 'Pulsa reproducir para ver el algoritmo paso a paso. Prueba 0.5, 0.375, 0.2, 1e-8 o 3.14.' : 'Cambia los sumandos: ¿qué pares de decimales suman bien en binario y cuáles no?'}
       controls={
         <>
           <Segmented
-            label="Modo"
+            label={english ? 'Mode' : 'Modo'}
             value={mode}
             options={[
-              { value: 'one', label: 'Un decimal' },
-              { value: 'sum', label: 'Suma a + b' },
+              { value: 'one', label: english ? 'One decimal' : 'Un decimal' },
+              { value: 'sum', label: english ? 'Sum a + b' : 'Suma a + b' },
             ]}
             onChange={(v) => setMode(v)}
           />
           <Segmented
-            label="Formato (precisión p)"
+            label={english ? 'Format (precision p)' : 'Formato (precisión p)'}
             value={pStr}
             options={P_OPTS}
             onChange={(v) => {
@@ -247,7 +254,7 @@ export default function DecimalToBinary() {
           />
           {mode === 'one' ? (
             <>
-              <ControlGroup title="Decimal positivo">
+              <ControlGroup title={english ? 'Positive decimal' : 'Decimal positivo'}>
                 <TextInput
                   value={text}
                   onChange={(s) => {
@@ -255,16 +262,16 @@ export default function DecimalToBinary() {
                     stepper.setPlaying(false);
                     stepper.setStep(100000);
                   }}
-                  label="decimal que se convierte a binario"
+                  label={english ? 'decimal converted to binary' : 'decimal que se convierte a binario'}
                 />
               </ControlGroup>
-              <Player stepper={stepper} label={(s) => (s >= total - 1 ? 'redondeo' : `bit ${s}`)} />
+              <Player locale={locale} stepper={stepper} label={(s) => (s >= total - 1 ? (english ? 'rounding' : 'redondeo') : `bit ${s}`)} />
             </>
           ) : (
-            <ControlGroup title="Sumandos">
-              <TextInput value={ta} onChange={setTa} label="primer sumando" />
+            <ControlGroup title={english ? 'Addends' : 'Sumandos'}>
+              <TextInput value={ta} onChange={setTa} label={english ? 'first addend' : 'primer sumando'} />
               <div style={{ height: 6 }} />
-              <TextInput value={tb} onChange={setTb} label="segundo sumando" />
+              <TextInput value={tb} onChange={setTb} label={english ? 'second addend' : 'segundo sumando'} />
             </ControlGroup>
           )}
         </>
@@ -273,21 +280,21 @@ export default function DecimalToBinary() {
         mode === 'one' ? (
           ex && rounded ? (
             <>
-              <Readout label="Periodo" value={ex.terminates ? (done ? 'ninguno: el desarrollo termina' : 'aún no visible') : periodVisible && ex.period ? `${ex.steps.slice(ex.period.start, ex.period.start + ex.period.len).map((s) => s.bit).join('')} (desde el bit ${ex.period.start + 1})` : done ? `más largo que los ${ex.steps.length} bits calculados` : 'aún no visible'} />
-              <Readout label="Bits fraccionarios generados" value={`${Math.min(k, ex.steps.length)}`} />
-              {done && <Readout label="Error absoluto $\mathrm{fl}(x) - x$" value={absErr === 0 ? '0' : sci(absErr, 4)} />}
-              {done && <Readout label="Error relativo" value={relErr === 0 ? '0' : `${sci(relErr, 4)} (u = 2^−${p})`} emphasis />}
+              <Readout label={english ? 'Period' : 'Periodo'} value={ex.terminates ? (done ? (english ? 'none: expansion terminates' : 'ninguno: el desarrollo termina') : (english ? 'not yet visible' : 'aún no visible')) : periodVisible && ex.period ? `${ex.steps.slice(ex.period.start, ex.period.start + ex.period.len).map((s) => s.bit).join('')} (${english ? 'from bit' : 'desde el bit'} ${ex.period.start + 1})` : done ? (english ? `longer than the ${ex.steps.length} calculated bits` : `más largo que los ${ex.steps.length} bits calculados`) : (english ? 'not yet visible' : 'aún no visible')} />
+              <Readout label={english ? 'Fractional bits generated' : 'Bits fraccionarios generados'} value={`${Math.min(k, ex.steps.length)}`} />
+              {done && <Readout label={english ? 'Absolute error $\\mathrm{fl}(x) - x$' : 'Error absoluto $\\mathrm{fl}(x) - x$'} value={absErr === 0 ? '0' : sci(absErr, 4)} />}
+              {done && <Readout label={english ? 'Relative error' : 'Error relativo'} value={relErr === 0 ? '0' : `${sci(relErr, 4)} (u = 2^−${p})`} emphasis />}
             </>
           ) : (
-            <Callout tone="warn">Escribe un decimal positivo entre 1e-30 y 1e30, por ejemplo 0.1 o 2.5e-3.</Callout>
+            <Callout tone="warn">{english ? 'Enter a positive decimal between 1e-30 and 1e30, for example 0.1 or 2.5e-3.' : 'Escribe un decimal positivo entre 1e-30 y 1e30, por ejemplo 0.1 o 2.5e-3.'}</Callout>
           )
         ) : sum ? (
           <>
-            <Readout label="¿$\mathrm{fl}(a) \oplus \mathrm{fl}(b) = \mathrm{fl}(a + b)$?" value={sum.same ? 'sí' : `no: difieren en ${sum.ulps > 0 ? '+' : '−'}${Math.abs(sum.ulps)} ulp`} emphasis />
-            <Readout label="Bits del significando de la suma exacta" value={`${sum.sBits.length} (caben ${p})`} />
+            <Readout label={english ? '$\\mathrm{fl}(a) \\oplus \\mathrm{fl}(b) = \\mathrm{fl}(a + b)$?' : '¿$\\mathrm{fl}(a) \\oplus \\mathrm{fl}(b) = \\mathrm{fl}(a + b)$?'} value={sum.same ? (english ? 'yes' : 'sí') : `${english ? 'no: differ by' : 'no: difieren en'} ${sum.ulps > 0 ? '+' : '−'}${Math.abs(sum.ulps)} ulp`} emphasis />
+            <Readout label={english ? 'Significand bits of exact sum' : 'Bits del significando de la suma exacta'} value={`${sum.sBits.length} (${english ? 'fits' : 'caben'} ${p})`} />
           </>
         ) : (
-          <Callout tone="warn">Escribe dos decimales positivos entre 1e-30 y 1e30.</Callout>
+          <Callout tone="warn">{english ? 'Enter two positive decimals between 1e-30 and 1e30.' : 'Escribe dos decimales positivos entre 1e-30 y 1e30.'}</Callout>
         )
       }
     >
@@ -304,10 +311,10 @@ export default function DecimalToBinary() {
                 <span style={{ fontWeight: 700, color: firstRowIndex + j >= ex.sigFracEnd ? C_OUT : C_SIG }}>→ {s.bit}</span>
               </div>
             ))}
-            {lastRows.length === 0 && <div style={{ color: 'var(--ink-3)' }}>Pulsa reproducir: cada paso duplica la parte fraccionaria y su parte entera es el siguiente bit.</div>}
+            {lastRows.length === 0 && <div style={{ color: 'var(--ink-3)' }}>{english ? 'Press play: each step doubles the fractional part and its integer part is the next bit.' : 'Pulsa reproducir: cada paso duplica la parte fraccionaria y su parte entera es el siguiente bit.'}</div>}
           </div>
           <div style={{ marginTop: '0.6rem', ...mono, lineHeight: 1.6 }}>
-            <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>En binario: </span>
+            <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>{english ? 'In binary: ' : 'En binario: '}</span>
             <span style={{ fontWeight: 600 }}>{ex.intBits.slice(0, p)}</span>
             {ex.intBits.length > p && <span style={{ color: C_OUT, textDecoration: 'line-through' }}>{ex.intBits.slice(p)}</span>}.{visibleSteps.map((s, i) => bitSpan(i, s.bit))}
             {!ex.terminates && done && <span style={{ color: 'var(--ink-3)' }}>…</span>}
@@ -318,11 +325,11 @@ export default function DecimalToBinary() {
                 <RichText text={decision} />
               </Callout>
               <div style={mono}>
-                <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>Escribiste: </span>
+                <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>{english ? 'You entered: ' : 'Escribiste: '}</span>
                 {text.trim()}
               </div>
               <div style={mono}>
-                <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>Se guarda exactamente: </span>
+                <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>{english ? 'Exactly stored: ' : 'Se guarda exactamente: '}</span>
                 {abbrevDecimal(exactDecimalMB(rounded.M, rounded.E), narrow ? 60 : 140)}
               </div>
             </div>
@@ -330,9 +337,9 @@ export default function DecimalToBinary() {
           <div style={{ marginTop: '0.5rem' }}>
             <Legend
               items={[
-                { label: 'bits significativos que se guardan', color: 'var(--ink)', kind: 'line' },
-                { label: 'bloque periódico', color: C_PER, kind: 'area' },
-                { label: `bits más allá del ${p}.º significativo (se redondean)`, color: C_OUT, kind: 'line' },
+                { label: english ? 'significant bits stored' : 'bits significativos que se guardan', color: 'var(--ink)', kind: 'line' },
+                { label: english ? 'repeating block' : 'bloque periódico', color: C_PER, kind: 'area' },
+                { label: english ? `bits beyond significant bit ${p} (rounded)` : `bits más allá del ${p}.º significativo (se redondean)`, color: C_OUT, kind: 'line' },
               ]}
             />
           </div>
@@ -342,8 +349,8 @@ export default function DecimalToBinary() {
           {[
             { k: `fl(${ta.trim()})`, v: exactDecimalMB(sum.qa.M, sum.qa.E) },
             { k: `fl(${tb.trim()})`, v: exactDecimalMB(sum.qb.M, sum.qb.E) },
-            { k: 'suma exacta de los dos', v: exactDecimalMB(sum.Ms, sum.E) },
-            { k: 'redondeada a p bits', v: exactDecimalMB(sum.qs.M, sum.qs.E), strong: true },
+            { k: english ? 'exact sum of both' : 'suma exacta de los dos', v: exactDecimalMB(sum.Ms, sum.E) },
+            { k: english ? 'rounded to p bits' : 'redondeada a p bits', v: exactDecimalMB(sum.qs.M, sum.qs.E), strong: true },
             { k: `fl(${ta.trim()} + ${tb.trim()})`, v: exactDecimalMB(sum.qab.M, sum.qab.E), strong: true },
           ].map((row) => (
             <div key={row.k} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 11rem) minmax(0, 1fr)', gap: narrow ? 0 : '0.6rem' }}>
@@ -352,14 +359,19 @@ export default function DecimalToBinary() {
             </div>
           ))}
           <div style={{ ...mono, marginTop: '0.3rem', lineHeight: 1.6 }}>
-            <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>Significando de la suma exacta: </span>
+            <span style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>{english ? 'Significand of the exact sum: ' : 'Significando de la suma exacta: '}</span>
             <span style={{ color: 'var(--ink)', fontWeight: 600 }}>{sum.sBits.slice(0, p)}</span>
             <span style={{ color: C_OUT, textDecoration: 'line-through' }}>{sum.sBits.slice(p)}</span>
           </div>
           <Callout tone={sum.same ? 'good' : 'warn'}>
             <RichText
               text={
-                sum.sBits.length <= p
+                english ? sum.sBits.length <= p
+                  ? 'The exact sum fits in $p$ bits: there is no rounding and the result is what you expect.'
+                  : sum.qs.tie
+                    ? `The exact sum has ${sum.sBits.length} bits and the remainder is exactly half an ulp: a tie, and even wins (${sum.qs.up ? 'up' : 'down'}). ${sum.same ? 'It agrees with fl(a + b).' : 'The result is not the float closest to a + b: the errors of fl(a) and fl(b) have added up.'}`
+                    : `The exact sum has ${sum.sBits.length} bits and the excess bits must be rounded. ${sum.same ? 'It agrees with fl(a + b).' : 'The result is not the float closest to a + b: the errors of fl(a) and fl(b) have added up.'}`
+                : sum.sBits.length <= p
                   ? 'La suma exacta cabe en $p$ bits: no hay redondeo y el resultado es el que esperas.'
                   : sum.qs.tie
                     ? `La suma exacta tiene ${sum.sBits.length} bits y lo que sobra vale justo medio ulp: empate, y gana el par (${sum.qs.up ? 'hacia arriba' : 'hacia abajo'}). ${sum.same ? 'Coincide con fl(a + b).' : 'El resultado no es el flotante más cercano a a + b: los errores de fl(a) y fl(b) se han sumado.'}`

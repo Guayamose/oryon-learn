@@ -29,6 +29,14 @@ const PRESETS: { value: string; label: string; x: number; note: string }[] = [
   { value: 'sq', label: 'suma de 256 cuadrados de 20', x: 102400, note: '256 · 20² = 102 400 > 65 504: el máximo de FP16.' },
   { value: 'tiny', label: 'cerca del límite de FP32: 1e−40', x: 1e-40, note: 'Por debajo de 2^−126 ≈ 1.18·10^−38, FP32 y BF16 ya son subnormales.' },
 ];
+const EN_PRESETS: Record<string, { label: string; note: string }> = {
+  grad: { label: 'small gradient: 1e−8', note: 'An example value for a small gradient.' },
+  act: { label: 'large activation: 7·10⁴', note: 'An outlier in an activation or a sum of squares.' },
+  prob: { label: 'probability: 0.9999', note: 'With 8 or 11 bits of precision, 0.9999 is indistinguishable from 1, and log(1 − p) gives −∞.' },
+  w: { label: 'weight: 0.02', note: 'The standard deviation used to initialize GPT-2 and BERT weights.' },
+  sq: { label: 'sum of 256 squares of 20', note: '256 · 20² = 102 400 > 65 504: the FP16 maximum.' },
+  tiny: { label: 'near the FP32 limit: 1e−40', note: 'Below 2^−126 ≈ 1.18·10^−38, FP32 and BF16 are subnormal.' },
+};
 
 /** nombre corto: FP32, BF16, FP16, E5M2, E4M3 */
 const shortName = (f: FloatFormat) => f.label.replace(/^.*\((.*)\)$/, '$1').replace('FP8 ', '');
@@ -47,7 +55,8 @@ function classify(x: number, f: FloatFormat): { v: number; st: Status; rel: numb
 const LMIN = -46;
 const LMAX = 40;
 
-export default function FormatRuler() {
+export default function FormatRuler({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const english = locale === 'en';
   const narrow = useNarrow();
   const [ref, W] = useWidth<HTMLDivElement>(640);
   const [preset, setPreset] = useState('grad');
@@ -73,8 +82,15 @@ export default function FormatRuler() {
 
   const fp16 = res.find((r) => r.f.key === 'fp16')!;
   const bf16 = res.find((r) => r.f.key === 'bf16')!;
-  const msg =
-    fp16.st === 'zero' && bf16.st !== 'zero'
+  const msg = english
+    ? fp16.st === 'zero' && bf16.st !== 'zero'
+      ? { tone: 'warn' as const, text: `The value rounds to zero in FP16 but not BF16: BF16 has FP32's exponent. Raise the scale factor until FP16 stores it; at $2^{${Math.floor(Math.log2(minSub(FMT.fp16) / 2 / x0)) + 1}}$ it no longer rounds to zero, and at $2^{${Math.ceil(Math.log2(minNormal(FMT.fp16) / x0))}}$ it is normal.` }
+      : fp16.st === 'over' && bf16.st === 'ok'
+        ? { tone: 'warn' as const, text: 'FP16 overflows to $\\infty$ (its maximum is 65 504), but BF16 does not. Scaling down would make it fit, but would push small values in the same tensor toward underflow: FP16 range is a fixed-width window.' }
+        : fp16.st === 'sub'
+          ? { tone: 'info' as const, text: 'In FP16 the value is subnormal: it is stored, but with fewer bits of precision (see its relative error).' }
+          : null
+    : fp16.st === 'zero' && bf16.st !== 'zero'
       ? { tone: 'warn' as const, text: `En FP16 el valor se anula y en BF16 no: BF16 tiene el exponente de FP32. Sube el factor de escala hasta que FP16 lo guarde; con $2^{${Math.floor(Math.log2(minSub(FMT.fp16) / 2 / x0)) + 1}}$ deja de anularse y con $2^{${Math.ceil(Math.log2(minNormal(FMT.fp16) / x0))}}$ ya es normal.` }
       : fp16.st === 'over' && bf16.st === 'ok'
         ? { tone: 'warn' as const, text: 'FP16 desborda a $\\infty$ (su máximo es 65 504) y BF16 no. Escalar hacia abajo lo haría caber, pero empujaría hacia el underflow a los valores pequeños del mismo tensor: el rango de FP16 es una ventana de anchura fija.' }
@@ -88,18 +104,19 @@ export default function FormatRuler() {
   return (
     <Widget
       layout="bottom"
+      locale={locale}
       onReset={() => {
         setPreset('grad');
         setLx(-8);
         setK(0);
       }}
-      hint="Elige un valor y mira en qué formatos cabe. Después sube el factor de escala $2^k$ y observa qué pasa en FP16."
+      hint={english ? 'Choose a value and see which formats can hold it. Then increase the scale factor $2^k$ and observe what happens in FP16.' : 'Elige un valor y mira en qué formatos cabe. Después sube el factor de escala $2^k$ y observa qué pasa en FP16.'}
       controls={
         <>
           <Select
-            label="Valor típico"
+            label={english ? 'Typical value' : 'Valor típico'}
             value={preset}
-            options={[...PRESETS.map((q) => ({ value: q.value, label: q.label })), { value: 'custom', label: 'otro (usa el deslizador)' }]}
+            options={[...PRESETS.map((q) => ({ value: q.value, label: english ? EN_PRESETS[q.value].label : q.label })), { value: 'custom', label: english ? 'other (use slider)' : 'otro (usa el deslizador)' }]}
             onChange={(v) => {
               setPreset(v);
               const q = PRESETS.find((r) => r.value === v);
@@ -121,15 +138,15 @@ export default function FormatRuler() {
             }}
             format={(v) => sci(10 ** v, 4)}
           />
-          <Slider label="factor de escala $2^k$ (como el escalado de la pérdida)" value={k} min={0} max={24} step={1} onChange={setK} format={(v) => `2^${v} = ${sci(2 ** v, 4)}`} />
+          <Slider label={english ? 'scale factor $2^k$ (as in loss scaling)' : 'factor de escala $2^k$ (como el escalado de la pérdida)'} value={k} min={0} max={24} step={1} onChange={setK} format={(v) => `2^${v} = ${sci(2 ** v, 4)}`} />
         </>
       }
       readouts={
         <>
-          <Readout label="Valor que se guarda $x \cdot 2^k$" value={sci(x, 6)} emphasis />
+          <Readout label={english ? 'Stored value $x \\cdot 2^k$' : 'Valor que se guarda $x \\cdot 2^k$'} value={sci(x, 6)} emphasis />
           {p && (
             <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>
-              <RichText text={p.note} />
+              <RichText text={english ? EN_PRESETS[p.value].note : p.note} />
             </div>
           )}
           {msg && (
@@ -141,7 +158,7 @@ export default function FormatRuler() {
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={H} role="img" aria-label="Rango representable de cada formato en escala logarítmica" style={{ display: 'block' }}>
+        <svg width={W} height={H} role="img" aria-label={english ? 'Representable range of each format on a logarithmic scale' : 'Rango representable de cada formato en escala logarítmica'} style={{ display: 'block' }}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={sx(t)} x2={sx(t)} y1={top} y2={top + ROWS.length * rowH} stroke="var(--viz-grid)" strokeWidth={1} />
@@ -169,20 +186,20 @@ export default function FormatRuler() {
           {k > 0 && <line x1={sx(lx)} x2={sx(lx)} y1={top - 4} y2={top + ROWS.length * rowH + 2} stroke="var(--ink-3)" strokeWidth={1.5} strokeDasharray="4 3" />}
         </svg>
         <div style={{ marginTop: '0.3rem' }}>
-          <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>Barra llena: rango normal. Barra clara: subnormales, con menos bits de precisión.</div>
+          <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>{english ? 'Solid bar: normal range. Light bar: subnormals, with fewer bits of precision.' : 'Barra llena: rango normal. Barra clara: subnormales, con menos bits de precisión.'}</div>
           <Legend
             items={[
-              { label: '$x \\cdot 2^k$, el valor que se guarda', color: 'var(--ink)', kind: 'line' },
-              ...(k > 0 ? [{ label: '$x$ sin escalar', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
+              { label: english ? '$x \\cdot 2^k$, stored value' : '$x \\cdot 2^k$, el valor que se guarda', color: 'var(--ink)', kind: 'line' },
+              ...(k > 0 ? [{ label: english ? 'unscaled $x$' : '$x$ sin escalar', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
             ]}
           />
         </div>
-        <div role="table" aria-label="Resultado en cada formato" style={{ marginTop: '0.5rem', fontSize: narrow ? '0.78rem' : '0.86rem', color: 'var(--ink)' }}>
+        <div role="table" aria-label={english ? 'Result in each format' : 'Resultado en cada formato'} style={{ marginTop: '0.5rem', fontSize: narrow ? '0.78rem' : '0.86rem', color: 'var(--ink)' }}>
           <div role="row" style={{ display: 'grid', gridTemplateColumns: colTpl, gap: '0.4rem', fontWeight: 600, color: 'var(--ink-2)', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: 'var(--line)', paddingBottom: '0.2rem' }}>
-            <span role="columnheader" style={cellStyle}>formato (p)</span>
-            <span role="columnheader" style={cellStyle}>guardado</span>
-            <span role="columnheader" style={cellStyle}>estado</span>
-            <span role="columnheader" style={cellStyle}>error rel.</span>
+            <span role="columnheader" style={cellStyle}>{english ? 'format (p)' : 'formato (p)'}</span>
+            <span role="columnheader" style={cellStyle}>{english ? 'stored' : 'guardado'}</span>
+            <span role="columnheader" style={cellStyle}>{english ? 'status' : 'estado'}</span>
+            <span role="columnheader" style={cellStyle}>{english ? 'rel. error' : 'error rel.'}</span>
           </div>
           {res.map((r) => (
             <div key={r.f.key} role="row" style={{ display: 'grid', gridTemplateColumns: colTpl, gap: '0.4rem', padding: '0.18rem 0', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: 'var(--line)' }}>
@@ -194,7 +211,7 @@ export default function FormatRuler() {
                 {Number.isNaN(r.v) ? 'NaN' : sci(r.v, 5)}
               </span>
               <span role="cell" style={{ ...cellStyle, fontWeight: r.st === 'ok' ? 400 : 700, color: r.st === 'ok' ? 'var(--ink-2)' : 'var(--ink)' }}>
-                {STATUS_LABEL[r.st]}
+                {english ? ({ ok: 'normal', sub: 'subnormal', zero: 'rounds to zero', over: 'overflow' } as Record<Status, string>)[r.st] : STATUS_LABEL[r.st]}
               </span>
               <span role="cell" style={cellStyle}>
                 {r.st === 'over' ? '(no)' : r.rel === 0 ? '0' : sci(r.rel, narrow ? 1 : 2)}

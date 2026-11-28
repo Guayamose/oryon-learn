@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Toggle, Segmented, Readout, Callout, RichText, Player, useStepper, useWidth, r2 } from '@/widgets/kit';
 import { TVARS, TCOLOR, bit, popcount, maskText, buildCfg, iterate, type CfgOptions, type Mask } from './lib';
 
@@ -46,7 +47,8 @@ function Chips({ m, x, y, size = 15 }: { m: Mask; x: number; y: number; size?: n
   );
 }
 
-export default function KleeneIterationCFG() {
+export default function KleeneIterationCFG({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [opts, setOpts] = useState<CfgOptions>(OPT0);
   const [fromTop, setFromTop] = useState(false);
   const [sel, setSel] = useState(3);
@@ -124,8 +126,9 @@ export default function KleeneIterationCFG() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Reproduce la iteración o arrastra la línea de tiempo. Pulsa un nodo del grafo para seguir su conjunto en el retículo."
+      hint={en ? 'Play the iteration or drag the timeline. Select a graph node to follow its set in the lattice.' : 'Reproduce la iteración o arrastra la línea de tiempo. Pulsa un nodo del grafo para seguir su conjunto en el retículo.'}
       onReset={() => {
         setOpts(OPT0);
         setFromTop(false);
@@ -133,39 +136,39 @@ export default function KleeneIterationCFG() {
       }}
       controls={
         <>
-          <Toggle label="Bucle (arista 7 → 4)" checked={opts.loop} onChange={(v) => toggle({ loop: v })} color="var(--ink-2)" />
-          <Toggle label="Saneador: t = escape(u)" checked={opts.sanitizer} onChange={(v) => toggle({ sanitizer: v })} color={TCOLOR.t} />
-          <Toggle label="Intercambiar las líneas 5 y 6" checked={opts.swap} onChange={(v) => toggle({ swap: v })} color="var(--ink-2)" />
-          <Toggle label="Transferencia no monótona en q = q + t" checked={opts.nonMonotone} onChange={(v) => toggle({ nonMonotone: v })} color="var(--viz-8)" />
+          <Toggle label={en ? 'Loop (edge 7 → 4)' : 'Bucle (arista 7 → 4)'} checked={opts.loop} onChange={(v) => toggle({ loop: v })} color="var(--ink-2)" />
+          <Toggle label={en ? 'Sanitizer: t = escape(u)' : 'Saneador: t = escape(u)'} checked={opts.sanitizer} onChange={(v) => toggle({ sanitizer: v })} color={TCOLOR.t} />
+          <Toggle label={en ? 'Swap lines 5 and 6' : 'Intercambiar las líneas 5 y 6'} checked={opts.swap} onChange={(v) => toggle({ swap: v })} color="var(--ink-2)" />
+          <Toggle label={en ? 'Non-monotone transfer at q = q + t' : 'Transferencia no monótona en q = q + t'} checked={opts.nonMonotone} onChange={(v) => toggle({ nonMonotone: v })} color="var(--viz-8)" />
           <Segmented
-            label="Punto de partida"
+            label={en ? 'Starting point' : 'Punto de partida'}
             value={fromTop ? 'top' : 'bot'}
             onChange={(v) => setFromTop(v === 'top')}
             options={[
-              { value: 'bot', label: '$\\bot$: nada contaminado' },
-              { value: 'top', label: '$\\top$: todo contaminado' },
+              { value: 'bot', label: en ? '$\\bot$: nothing tainted' : '$\\bot$: nada contaminado' },
+              { value: 'top', label: en ? '$\\top$: everything tainted' : '$\\top$: todo contaminado' },
             ]}
           />
         </>
       }
       readouts={
         <>
-          <Readout label={`nodo ${sel + 1} tras ${k} pasos`} value={maskText(X[sel])} emphasis />
-          <Readout label="bits contaminados" value={`${bits} de ${height}`} />
+          <Readout label={en ? `node ${sel + 1} after ${k} steps` : `nodo ${sel + 1} tras ${k} pasos`} value={maskText(X[sel])} emphasis />
+          <Readout label={en ? 'tainted bits' : 'bits contaminados'} value={`${bits} ${en ? 'of' : 'de'} ${height}`} />
           <Readout
-            label="estabiliza en"
-            value={it.stableAt !== null ? `${it.stableAt} pasos` : it.cycle ? `nunca (ciclo de periodo ${it.cycle.period})` : 'más de 40'}
+            label={en ? 'stabilizes in' : 'estabiliza en'}
+            value={it.stableAt !== null ? `${it.stableAt} ${en ? 'steps' : 'pasos'}` : it.cycle ? (en ? `never (cycle of period ${it.cycle.period})` : `nunca (ciclo de periodo ${it.cycle.period})`) : en ? 'over 40' : 'más de 40'}
             color={it.stableAt === null ? 'var(--danger-ink)' : undefined}
           />
-          <Readout label="q contaminada en el sumidero"value={sinkTainted ? 'sí: alarma' : 'no'} color={sinkTainted ? 'var(--viz-8)' : 'var(--viz-3)'} />
+          <Readout label={en ? 'q tainted at sink' : 'q contaminada en el sumidero'} value={sinkTainted ? (en ? 'yes: alarm' : 'sí: alarma') : 'no'} color={sinkTainted ? 'var(--viz-8)' : 'var(--viz-3)'} />
         </>
       }
     >
       <div ref={boxRef} style={{ width: '100%' }}>
         <div style={{ display: 'grid', gridTemplateColumns: stacked ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 16 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 2 }}>Grafo de flujo: variables contaminadas a la salida de cada nodo</div>
-            <svg width={cw} height={cH} role="img" aria-label="Grafo de flujo de control del programa con el conjunto de variables contaminadas en cada nodo" style={{ display: 'block' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 2 }}>{en ? 'Control-flow graph: tainted variables at each node’s output' : 'Grafo de flujo: variables contaminadas a la salida de cada nodo'}</div>
+            <svg width={cw} height={cH} role="img" aria-label={en ? 'Program control-flow graph with the tainted variable set at each node' : 'Grafo de flujo de control del programa con el conjunto de variables contaminadas en cada nodo'} style={{ display: 'block' }}>
               <defs>
                 <marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                   <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ink-3)" />
@@ -195,7 +198,7 @@ export default function KleeneIterationCFG() {
                     key={i}
                     role="button"
                     tabIndex={0}
-                    aria-label={`Nodo ${i + 1}: ${s.code}. Contaminadas: ${maskText(X[i])}`}
+                    aria-label={en ? `Node ${i + 1}: ${s.code}. Tainted: ${maskText(X[i])}` : `Nodo ${i + 1}: ${s.code}. Contaminadas: ${maskText(X[i])}`}
                     onClick={() => setSel(i)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -230,9 +233,9 @@ export default function KleeneIterationCFG() {
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginBottom: 2 }}>
-              Retículo de subconjuntos de {'{u, t, q, n}'}: trayectoria del nodo {sel + 1}
+              {en ? 'Subset lattice of' : 'Retículo de subconjuntos de'} {'{u, t, q, n}'}: {en ? 'path of node' : 'trayectoria del nodo'} {sel + 1}
             </div>
-            <svg width={hw} height={hH} role="img" aria-label={`Diagrama de Hasse con la trayectoria del nodo ${sel + 1}: ${traj.map(maskText).join(', ')}`} style={{ display: 'block' }}>
+            <svg width={hw} height={hH} role="img" aria-label={en ? `Hasse diagram with the path of node ${sel + 1}: ${traj.map(maskText).join(', ')}` : `Diagrama de Hasse con la trayectoria del nodo ${sel + 1}: ${traj.map(maskText).join(', ')}`} style={{ display: 'block' }}>
               {hasseEdges.map(([a, b]) => {
                 const [x1, y1] = pos.get(a)!;
                 const [x2, y2] = pos.get(b)!;
@@ -288,13 +291,13 @@ export default function KleeneIterationCFG() {
                 );
               })}
               <text x={4} y={r2(hTop + 4 * rankGap + nodeH + 22)} style={{ font: '11px var(--font-sans)', fill: 'var(--ink-3)' }}>
-                ⊥ = ∅ abajo, ⊤ arriba; cada arista añade una variable
+                {en ? '⊥ = ∅ below, ⊤ above; each edge adds one variable' : '⊥ = ∅ abajo, ⊤ arriba; cada arista añade una variable'}
               </text>
               <g transform={`translate(4, ${r2(hTop + 4 * rankGap + nodeH + 38)})`} style={{ font: '11px var(--font-sans)', fill: 'var(--ink-3)' }}>
                 <line x1={0} y1={0} x2={18} y2={0} stroke={C_UP} strokeWidth={3.2} strokeLinecap="round" />
-                <text x={24} y={4}>la trayectoria sube</text>
+                <text x={24} y={4}>{en ? 'path rises' : 'la trayectoria sube'}</text>
                 <line x1={136} y1={0} x2={154} y2={0} stroke={C_DOWN} strokeWidth={3.2} strokeLinecap="round" />
-                <text x={160} y={4}>baja</text>
+                <text x={160} y={4}>{en ? 'falls' : 'baja'}</text>
               </g>
             </svg>
           </div>
@@ -302,6 +305,7 @@ export default function KleeneIterationCFG() {
       </div>
       <div style={{ marginTop: '0.5rem' }}>
         <Player
+          locale={locale}
           stepper={stepper}
           label={(s) => (s === 0 ? `X0 = ${fromTop ? '⊤' : '⊥'}` : `X${s} = F(X${s - 1})`)}
         />
@@ -310,14 +314,16 @@ export default function KleeneIterationCFG() {
         {it.stableAt === null ? (
           <Callout tone="warn">
             <RichText
-              text={`La función de transferencia «o exclusivo» no es monótona: dos entradas contaminadas dan una salida limpia. La trayectoria sube y baja por el retículo y el estado se repite cada ${it.cycle?.period ?? '?'} pasos: la iteración no termina.`}
+              text={en ? `The exclusive-or transfer function is not monotone: two tainted inputs give a clean output. The path rises and falls through the lattice and the state repeats every ${it.cycle?.period ?? '?'} steps: the iteration does not terminate.` : `La función de transferencia «o exclusivo» no es monótona: dos entradas contaminadas dan una salida limpia. La trayectoria sube y baja por el retículo y el estado se repite cada ${it.cycle?.period ?? '?'} pasos: la iteración no termina.`}
             />
           </Callout>
         ) : isFixed ? (
           <Callout tone={fromTop ? 'info' : 'good'}>
             <RichText
               text={
-                fromTop
+                en ? (fromTop
+                  ? `From $\\top$ the iteration descends to the **greatest** fixed point. Compare it with the least: ${opts.loop ? 'here $n$ remains “tainted” through circular reasoning ($n = n + 1$ inside the loop)' : 'here they coincide, because without a loop there is no circular reasoning'}${opts.sanitizer && opts.loop ? ', and so does $q$: the analysis would raise a false alarm at db.execute(q)' : ''}.`
+                  : `Fixed point: $F(X_{${it.stableAt}}) = X_{${it.stableAt}}$ after ${it.stableAt} steps, well below the bound ${height} (the lattice height). This is the **least** fixed point: what can be justified from the source.`) : fromTop
                   ? `Desde $\\top$ la iteración baja hasta el **mayor** punto fijo. Compáralo con el menor: aquí ${
                       opts.loop ? 'la variable $n$ queda «contaminada» por un razonamiento circular ($n = n + 1$ dentro del bucle)' : 'coinciden, porque sin bucle no hay razonamientos circulares'
                     }${opts.sanitizer && opts.loop ? ', y $q$ también: el análisis daría una falsa alarma en db.execute(q)' : ''}.`
@@ -327,7 +333,7 @@ export default function KleeneIterationCFG() {
           </Callout>
         ) : (
           <Callout tone="info">
-            <RichText text={`Paso ${k}: cada aplicación de $F$ recalcula todos los nodos a partir del estado anterior. Los nodos resaltados acaban de cambiar.`} />
+            <RichText text={en ? `Step ${k}: each application of $F$ recalculates all nodes from the previous state. The highlighted nodes have just changed.` : `Paso ${k}: cada aplicación de $F$ recalcula todos los nodos a partir del estado anterior. Los nodos resaltados acaban de cambiar.`} />
           </Callout>
         )}
       </div>

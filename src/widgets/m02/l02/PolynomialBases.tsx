@@ -105,7 +105,8 @@ const cellStyle: CSSProperties = { padding: '3px 6px', textAlign: 'right', fontF
  * Polinomios de grado ≤ 3 como vectores: coordenadas del mismo polinomio en las bases de monomios,
  * Legendre desplazados a [0, 1] y Bernstein, con la sensibilidad de cada base a errores en las coordenadas.
  */
-export default function PolynomialBases() {
+export default function PolynomialBases({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [mono, setMono] = useState<number[]>(PRESETS[0].mono);
   const [basis, setBasis] = useState<PolyBasis>('mono');
   const [showComp, setShowComp] = useState(false);
@@ -167,8 +168,9 @@ export default function PolynomialBases() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
-      hint="Mueve las coordenadas y cambia de base: la curva no se mueve, sus coordenadas sí."
+      hint={en ? "Move the coordinates and change basis: the curve stays put, its coordinates change." : "Mueve las coordenadas y cambia de base: la curva no se mueve, sus coordenadas sí."}
       onReset={() => {
         setMono(PRESETS[0].mono);
         setBasis('mono');
@@ -177,7 +179,7 @@ export default function PolynomialBases() {
       }}
       controls={
         <>
-          <ControlGroup title="Coordenadas en esta base">
+          <ControlGroup title={en ? "Coordinates in this basis" : "Coordenadas en esta base"}>
             {c.map((ck, k) => {
               const max = Math.max(RANGE[basis].max, Math.ceil(Math.abs(ck) * 1.2));
               return (
@@ -195,17 +197,17 @@ export default function PolynomialBases() {
               );
             })}
           </ControlGroup>
-          <ControlGroup title="Polinomio de partida">
+          <ControlGroup title={en ? "Initial polynomial" : "Polinomio de partida"}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {PRESETS.map((pr) => (
-                <Button key={pr.name} onClick={() => setMono(pr.mono)} title={pr.tex}>
+                <Button key={en ? ({ 'Seno cúbico': 'Cubic sine', 'Legendre P̃₃': 'Legendre P̃₃', 'x³': 'x³', 'Campana': 'Bell' } as Record<string, string>)[pr.name] : pr.name} onClick={() => setMono(pr.mono)} title={pr.tex}>
                   {pr.name}
                 </Button>
               ))}
             </div>
           </ControlGroup>
-          <ControlGroup title="Sensibilidad">
-            <Slider label="Error relativo $\delta$ por coordenada" value={deltaPct} min={0} max={5} step={0.1} onChange={setDeltaPct} format={(v) => `${v.toFixed(1)} %`} color="var(--viz-1)" />
+          <ControlGroup title={en ? "Sensitivity" : "Sensibilidad"}>
+            <Slider label={en ? "Relative error $\\delta$ per coordinate" : "Error relativo $\\delta$ por coordenada"} value={deltaPct} min={0} max={5} step={0.1} onChange={setDeltaPct} format={(v) => `${v.toFixed(1)} %`} color="var(--viz-1)" />
           </ControlGroup>
         </>
       }
@@ -222,7 +224,7 @@ export default function PolynomialBases() {
                       <Tex>{`c_${k}`}</Tex>
                     </th>
                   ))}
-                  <th style={{ ...cellStyle, fontFamily: 'var(--font-sans)', fontWeight: 600 }} title="Amplificación del error relativo de las coordenadas">
+                  <th style={{ ...cellStyle, fontFamily: 'var(--font-sans)', fontWeight: 600 }} title={en ? "Amplification of relative coordinate error" : "Amplificación del error relativo de las coordenadas"}>
                     amplif.
                   </th>
                 </tr>
@@ -232,13 +234,13 @@ export default function PolynomialBases() {
                   const on = b.value === basis;
                   return (
                     <tr key={b.value} style={{ background: on ? 'var(--accent-soft)' : undefined, fontWeight: on ? 650 : 400 }}>
-                      <td style={{ ...cellStyle, textAlign: 'left', fontFamily: 'var(--font-sans)' }}>{b.label}</td>
+                      <td style={{ ...cellStyle, textAlign: 'left', fontFamily: 'var(--font-sans)' }}>{en && b.value === 'mono' ? 'Monomials' : b.label}</td>
                       {b.c.map((x, k) => (
                         <td key={k} style={cellStyle}>
                           {fmt(x, 2)}
                         </td>
                       ))}
-                      <td style={cellStyle}>{Number.isFinite(b.amp) ? fmt(b.amp, 1) : 'n/d'}</td>
+                      <td style={cellStyle}>{Number.isFinite(b.amp) ? fmt(b.amp, 1) : (en ? 'n/a' : 'n/d')}</td>
                     </tr>
                   );
                 })}
@@ -246,11 +248,11 @@ export default function PolynomialBases() {
             </table>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--s-2) var(--s-6)' }}>
-            <Readout label={`Peor error en $p$ con $\\delta = ${deltaPct.toFixed(1)}\\,\\%$ (${BASE_NAME[basis]})`} value={fmt(delta * cur.smax, 3)} emphasis />
-            <Readout label="Tamaño de $p$: $\max_{[0,1]} \abs{p}$" value={fmt(cur.pmax, 2)} />
+            <Readout label={(en ? `Worst error in $p$ with $\\delta = ${deltaPct.toFixed(1)}\\,\\%$ (${({ mono: 'monomial basis', leg: 'Legendre basis', bern: 'Bernstein basis' } as const)[basis]})` : `Peor error en $p$ con $\\delta = ${deltaPct.toFixed(1)}\\,\\%$ (${BASE_NAME[basis]})`)} value={fmt(delta * cur.smax, 3)} emphasis />
+            <Readout label={en ? "Size of $p$: $\\max_{[0,1]} \\abs{p}$" : "Tamaño de $p$: $\\max_{[0,1]} \\abs{p}$"} value={fmt(cur.pmax, 2)} />
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            <RichText text="amplif. $= \max_x \sum_k \abs{c_k\phi_k(x)} \,/\, \max_x \abs{p(x)}$: cuánto puede crecer, en relación con $p$, un error relativo en las coordenadas." />
+            <RichText text={en ? "amplif. $= \\max_x \\sum_k \\abs{c_k\\phi_k(x)} \\,/\\, \\max_x \\abs{p(x)}$: how much relative coordinate error can grow compared with $p$." : "amplif. $= \\max_x \\sum_k \\abs{c_k\\phi_k(x)} \\,/\\, \\max_x \\abs{p(x)}$: cuánto puede crecer, en relación con $p$, un error relativo en las coordenadas."} />
           </div>
         </div>
       }
@@ -258,12 +260,12 @@ export default function PolynomialBases() {
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--s-3) var(--s-5)', padding: '0 2px 10px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s-2)' }}>
           <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--ink-2)' }}>Base</span>
-          <Segmented value={basis} onChange={setBasis} options={BASES} />
+          <Segmented value={basis} onChange={setBasis} options={en ? BASES.map(b => ({ ...b, label: b.value === 'mono' ? 'Monomials' : b.label })) : BASES} />
         </div>
-        <Toggle label="Componentes $c_k\phi_k$" checked={showComp} onChange={setShowComp} />
+        <Toggle label={en ? "Components $c_k\\phi_k$" : "Componentes $c_k\\phi_k$"} checked={showComp} onChange={setShowComp} />
         {zoomOut > 1.05 && (
           <span style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)', background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: 'var(--r-sm)', padding: '1px 6px', whiteSpace: 'nowrap' }}>
-            vista alejada ×{zoomOut.toFixed(1)}
+            {en ? 'zoomed out' : 'vista alejada'} ×{zoomOut.toFixed(1)}
           </span>
         )}
       </div>
@@ -272,12 +274,12 @@ export default function PolynomialBases() {
           items={[
             { label: '$p(x)$', color: 'var(--viz-1)', kind: 'line' },
             ...(showComp ? comps.map(({ k }) => ({ label: `$c_${k} \\cdot ${PHI_TEX[basis][k]}$`, color: COMP_COLORS[k], kind: 'line' as const })) : []),
-            ...(delta > 0 ? [{ label: `banda de error ($\\delta = ${deltaPct.toFixed(1)}\\,\\%$)`, color: 'var(--viz-1)', kind: 'area' as const }] : []),
-            ...(basis === 'bern' ? [{ label: 'polígono de control $(k/3, c_k)$', color: 'var(--ink-2)', kind: 'dash' as const }] : []),
+            ...(delta > 0 ? [{ label: (en ? `error band ($\\delta = ${deltaPct.toFixed(1)}\\,\\%$)` : `banda de error ($\\delta = ${deltaPct.toFixed(1)}\\,\\%$)`), color: 'var(--viz-1)', kind: 'area' as const }] : []),
+            ...(basis === 'bern' ? [{ label: (en ? 'control polygon $(k/3, c_k)$' : 'polígono de control $(k/3, c_k)$'), color: 'var(--ink-2)', kind: 'dash' as const }] : []),
           ]}
         />
       </div>
-      <Plot x={[-0.02, 1.02]} y={[-yMax, yMax]} equal={false} height={300} grid={false} axes={false} margin={{ left: 36, right: 22, bottom: 22, top: 8 }} ariaLabel="Polinomio de grado 3 en [0, 1] y sus componentes en la base elegida">
+      <Plot x={[-0.02, 1.02]} y={[-yMax, yMax]} equal={false} height={300} grid={false} axes={false} margin={{ left: 36, right: 22, bottom: 22, top: 8 }} ariaLabel={en ? "Degree-3 polynomial on [0, 1] and its components in the chosen basis" : "Polinomio de grado 3 en [0, 1] y sus componentes en la base elegida"}>
         <PolyAxes />
         {band && <Polygon points={band} fill="var(--viz-1)" fillOpacity={0.14} width={0} stroke="none" />}
         {showComp &&

@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Widget, Segmented, Select, Toggle, Button, ControlGroup, Readout, Callout, RichText } from '@/widgets/kit';
 import { r2, useElementWidth } from './lib';
@@ -38,7 +40,8 @@ interface Hover {
  * np.take_along_axis y torch.gather. Con «backward» se ve que el gradiente respecto a x es un scatter-add de g sobre
  * las mismas posiciones, que acumula cuando un índice se repite.
  */
-export default function GatherLens() {
+export default function GatherLens({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [preset, setPreset] = useState('top2');
   const [axis, setAxis] = useState<Axis>('1');
   const [idx, setIdx] = useState<number[][]>(PRESETS.top2.idx);
@@ -194,8 +197,7 @@ export default function GatherLens() {
     nodes.push(<line key="sepb" x1={0} x2={W} y1={r2(backTop - 56)} y2={r2(backTop - 56)} stroke="var(--line)" />);
     nodes.push(
       <text key="bt" x={2} y={r2(backTop - 38)} fontSize={11.5} fontWeight={650} fill="var(--viz-5)">
-        backward: grad_x = scatter-add de g
-      </text>,
+        {""}{tr("backward: grad_x = scatter-add de g")}{"\n      "}</text>,
     );
     nodes.push(title('tg', bg, `g = ∂L/∂out`, oC));
     out.forEach((row, i) => row.forEach((_, j) => nodes.push(cell(`g${i}-${j}`, bg, i, j, '1', { fill: PICK_COLORS[pickOf(i, j) % 4], hl: hover?.i === i && hover?.j === j, onEnter: () => setHover({ i, j }) }))));
@@ -210,7 +212,7 @@ export default function GatherLens() {
 
   /* ------------------------------ lecturas ------------------------------ */
   const formula = axis === '1' ? 'out[i, j] = x[i, idx[i, j]]' : 'out[i, j] = x[idx[i, j], j]';
-  let hoverText = 'Pasa el puntero (o toca) una celda de out.';
+  let hoverText = tr("Pasa el puntero (o toca) una celda de out.");
   if (hover) {
     const [a, b] = srcOf(hover.i, hover.j);
     hoverText = axis === '1' ? `out[${hover.i}, ${hover.j}] = x[${hover.i}, idx[${hover.i}, ${hover.j}]] = x[${a}, ${b}] = ${fmt(X[a][b])}` : `out[${hover.i}, ${hover.j}] = x[idx[${hover.i}, ${hover.j}], ${hover.j}] = x[${a}, ${b}] = ${fmt(X[a][b])}`;
@@ -218,54 +220,54 @@ export default function GatherLens() {
   const repeated = gradX.some((r) => r.some((v) => v > 1));
 
   return (
-    <Widget
+    <Widget locale={locale}
       layout="bottom"
-      hint="Pulsa una celda de idx para cambiar su valor. Activa el backward y busca qué pasa cuando un índice se repite."
+      hint={tr("Pulsa una celda de idx para cambiar su valor. Activa el backward y busca qué pasa cuando un índice se repite.")}
       onReset={() => {
         choose('top2');
         setBackward(false);
       }}
       controls={
         <>
-          <ControlGroup title="Índices">
-            <Select label="Ejemplo" value={preset} onChange={choose} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label })), { value: 'custom', label: 'Personalizado' }]} />
-            <Segmented label="Eje (`dim`)" value={axis} onChange={setAxisReset} options={[{ value: '1', label: 'dim = 1' }, { value: '0', label: 'dim = 0' }]} />
+          <ControlGroup title={tr("Índices")}>
+            <Select label={tr("Ejemplo")} value={preset} onChange={choose} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: tr(v.label) })), { value: 'custom', label: tr("Personalizado") }]} />
+            <Segmented label={tr("Eje (`dim`)")} value={axis} onChange={setAxisReset} options={[{ value: '1', label: 'dim = 1' }, { value: '0', label: 'dim = 0' }]} />
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
               <Button onClick={() => grow(1)} disabled={!canGrow}>
-                {axis === '1' ? 'Más columnas' : 'Más filas'}
+                {axis === '1' ? tr("Más columnas") : tr("Más filas")}
               </Button>
               <Button onClick={() => grow(-1)} disabled={!canShrink}>
-                {axis === '1' ? 'Menos columnas' : 'Menos filas'}
+                {axis === '1' ? tr("Menos columnas") : tr("Menos filas")}
               </Button>
             </div>
           </ControlGroup>
-          <ControlGroup title="Gradiente">
-            <Toggle label="Ver el backward ($g$ = unos)" checked={backward} onChange={setBackward} color="var(--viz-5)" />
+          <ControlGroup title={tr("Gradiente")}>
+            <Toggle label={tr("Ver el backward ($g$ = unos)")} checked={backward} onChange={setBackward} color="var(--viz-5)" />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label="Regla" value={formula} emphasis />
+          <Readout label={tr("Regla")} value={formula} emphasis />
           <Readout label="NumPy" value={axis === '1' ? 'np.take_along_axis(x, idx, axis=1)' : 'np.take_along_axis(x, idx, axis=0)'} />
-          <Readout label="Con índices" value={axis === '1' ? 'x[np.arange(4)[:, None], idx]' : 'x[idx, np.arange(6)]'} />
+          <Readout label={tr("Con índices")} value={axis === '1' ? 'x[np.arange(4)[:, None], idx]' : 'x[idx, np.arange(6)]'} />
           <Readout label="PyTorch" value={`torch.gather(x, ${axis}, idx)`} />
-          <Readout label="En cambio, `np.take` daría" value={axis === '1' ? `forma (4, ${oR}, ${oC})` : `forma (${oR}, ${oC}, 6)`} />
+          <Readout label={tr("En cambio, `np.take` daría")} value={axis === '1' ? `${en ? "shape" : "forma"} (4, ${oR}, ${oC})` : `${en ? "shape" : "forma"} (${oR}, ${oC}, 6)`} />
           {backward &&
             (repeated ? (
               <Callout tone="warn">
-                <RichText text="Un índice repetido recibe la suma de sus gradientes: el backward de gather es `np.add.at(grad_x, …, g)`, no una asignación." />
+                <RichText text={tr("Un índice repetido recibe la suma de sus gradientes: el backward de gather es `np.add.at(grad_x, …, g)`, no una asignación.")} />
               </Callout>
             ) : (
               <Callout tone="info">
-                <RichText text="Sin repetidos, cada posición elegida recibe un 1 y el resto 0. Repite un índice en una fila." />
+                <RichText text={tr("Sin repetidos, cada posición elegida recibe un 1 y el resto 0. Repite un índice en una fila.")} />
               </Callout>
             ))}
         </>
       }
     >
       <div ref={ref} style={{ minWidth: 0 }}>
-        <svg width={W} height={r2(svgH)} role="img" aria-label="Gather por filas y su backward" style={{ display: 'block', overflow: 'visible' }}>
+        <svg width={W} height={r2(svgH)} role="img" aria-label={tr("Gather por filas y su backward")} style={{ display: 'block', overflow: 'visible' }}>
           {nodes}
         </svg>
         <div style={{ textAlign: 'center', fontFamily: mono, fontSize: '0.78rem', color: 'var(--ink-2)', minHeight: '1.3em', padding: '0.5rem 0 0.1rem', overflowX: 'auto', whiteSpace: 'nowrap' }}>{hoverText}</div>

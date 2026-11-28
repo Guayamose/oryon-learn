@@ -69,7 +69,8 @@ const RADII = (() => {
   return Array.from({ length: 12 }, () => 1 + u());
 })();
 
-function HouseholderMirrorInner() {
+function HouseholderMirrorInner({ locale }: { locale: 'es' | 'en' }) {
+  const english = locale === 'en';
   const [lt, setLt] = useState(-1.6); // log10 θ
   const [p, setP] = useState<'11' | '24'>('11');
   const [f, setF] = useState<Formula>('naive');
@@ -123,8 +124,15 @@ function HouseholderMirrorInner() {
     for (let g = Math.ceil(lx[0] / ulp) * ulp; g <= lx[1]; g += ulp) gridLines.push(g);
   }
 
-  const status =
-    f === 'naive' && x[0] > 0 && res.v1 === 0
+  const status = english
+    ? f === 'naive' && x[0] > 0 && res.v1 === 0
+      ? { tone: 'warn' as const, text: `$\\hat v_1 = 0$: rounding has consumed the entire difference between $x_1$ and $\\norm{\\vb{x}}$. The computed mirror is the horizontal axis and $(\\hat{\\mat{H}}\\vb{x})_2 = -x_2$: it zeros nothing (error ${sci(resid)} $\\approx \\theta$).` }
+      : f === 'naive' && x[0] > 0 && resid > 10 * u
+        ? { tone: 'warn' as const, text: `$\\vb{x}$ is nearly aligned with $\\vb{e}_1$ and the target is $+\\norm{\\vb{x}}\\vb{e}_1$: $v_1 = x_1 - \\norm{\\vb{x}}$ subtracts nearly equal numbers, and the entry to be zeroed is ${sci(resid)} times $\\norm{\\vb{x}}$, about ${Math.round(resid / u)} times $u$.` }
+        : f === 'naive' && x[0] <= 0
+          ? { tone: 'info' as const, text: 'With $x_1 < 0$ the target $+\\norm{\\vb{x}}\\vb{e}_1$ is opposite $\\vb{x}$: the naive and stable formulas agree and there is no cancellation.' }
+          : { tone: 'good' as const, text: `No cancellation: the entry to be zeroed is ${sci(resid)} times $\\norm{\\vb{x}}$, on the order of $u = 2^{-${P}}$.` }
+    : f === 'naive' && x[0] > 0 && res.v1 === 0
       ? { tone: 'warn' as const, text: `$\\hat v_1 = 0$: el redondeo se ha comido toda la diferencia entre $x_1$ y $\\norm{\\vb{x}}$. El espejo calculado es el eje horizontal y $(\\hat{\\mat{H}}\\vb{x})_2 = -x_2$: no anula nada (error ${sci(resid)} $\\approx \\theta$).` }
       : f === 'naive' && x[0] > 0 && resid > 10 * u
       ?{ tone: 'warn' as const, text: `$\\vb{x}$ casi alineado con $\\vb{e}_1$ y destino $+\\norm{\\vb{x}}\\vb{e}_1$: $v_1 = x_1 - \\norm{\\vb{x}}$ resta dos números casi iguales y la entrada que debía anularse vale ${sci(resid)} veces $\\norm{\\vb{x}}$, unas ${Math.round(resid / u)} veces $u$.` }
@@ -134,27 +142,28 @@ function HouseholderMirrorInner() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setLt(-1.6);
         setP('11');
         setF('naive');
         setRad(1.6);
       }}
-      hint="Baja el ángulo con el deslizador y cambia de fórmula: mira la lupa y la entrada que debería ser cero."
+      hint={english ? 'Lower the angle with the slider and change formula: inspect the zoom and the entry that should be zero.' : 'Baja el ángulo con el deslizador y cambia de fórmula: mira la lupa y la entrada que debería ser cero.'}
       controls={
         <>
-          <Segmented label="Fórmula de $v_1$" value={f} options={[{ value: 'naive', label: 'Ingenua' }, { value: 'stable', label: 'Estable' }, { value: 'parlett', label: 'Parlett' }]} onChange={(v) => setF(v as Formula)} />
-          <Segmented label="Precisión" value={p} options={[{ value: '11', label: 'p = 11 (float16)' }, { value: '24', label: 'p = 24 (float32)' }]} onChange={(v) => setP(v as '11' | '24')} />
-          <Slider label="Ángulo $\theta$ entre $\vb{x}$ y $\vb{e}_1$" value={lt} min={-5} max={Math.log10(3)} step={0.01} onChange={setLt} format={(v) => (10 ** v >= 0.01 ? `${((10 ** v * 180) / Math.PI).toFixed(2)}°` : `${sci(10 ** v)} rad`)} color={ROLE.u} />
+          <Segmented label={english ? 'Formula for $v_1$' : 'Fórmula de $v_1$'} value={f} options={[{ value: 'naive', label: english ? 'Naive' : 'Ingenua' }, { value: 'stable', label: english ? 'Stable' : 'Estable' }, { value: 'parlett', label: 'Parlett' }]} onChange={(v) => setF(v as Formula)} />
+          <Segmented label={english ? 'Precision' : 'Precisión'} value={p} options={[{ value: '11', label: 'p = 11 (float16)' }, { value: '24', label: 'p = 24 (float32)' }]} onChange={(v) => setP(v as '11' | '24')} />
+          <Slider label={english ? 'Angle $\\theta$ between $\\vb{x}$ and $\\vb{e}_1$' : 'Ángulo $\\theta$ entre $\\vb{x}$ y $\\vb{e}_1$'} value={lt} min={-5} max={Math.log10(3)} step={0.01} onChange={setLt} format={(v) => (10 ** v >= 0.01 ? `${((10 ** v * 180) / Math.PI).toFixed(2)}°` : `${sci(10 ** v)} rad`)} color={ROLE.u} />
         </>
       }
       readouts={
         <>
-          <Readout label="$v_1$ exacto" value={sci(v1x, 3)} />
-          <Readout label="$\hat v_1$ calculado" value={sci(res.v1, 3)} />
-          <Readout label="Error relativo de $\hat v_1$" value={sci(errV1)} emphasis={errV1 > 0.01} />
-          <Readout label="Entrada que debía anularse, $|(\hat{\mat{H}}\vb{x})_2| / \norm{\vb{x}}$" value={sci(resid)} emphasis />
-          <Readout label="Guía $u/\theta$" value={sci(u / theta)} />
+          <Readout label={english ? 'Exact $v_1$' : '$v_1$ exacto'} value={sci(v1x, 3)} />
+          <Readout label={english ? 'Computed $\\hat v_1$' : '$\\hat v_1$ calculado'} value={sci(res.v1, 3)} />
+          <Readout label={english ? 'Relative error of $\\hat v_1$' : 'Error relativo de $\\hat v_1$'} value={sci(errV1)} emphasis={errV1 > 0.01} />
+          <Readout label={english ? 'Entry to be zeroed, $|(\\hat{\\mat{H}}\\vb{x})_2| / \\norm{\\vb{x}}$' : 'Entrada que debía anularse, $|(\\hat{\\mat{H}}\\vb{x})_2| / \\norm{\\vb{x}}$'} value={sci(resid)} emphasis />
+          <Readout label={english ? 'Guide $u/\\theta$' : 'Guía $u/\\theta$'} value={sci(u / theta)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>
@@ -163,7 +172,7 @@ function HouseholderMirrorInner() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-2.3, 2.3]} y={[-1.4, 2.1]} height={narrow ? 260 : 300} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel="Vector x, destinos ±‖x‖e₁, vector v y espejo">
+          <Plot x={[-2.3, 2.3]} y={[-1.4, 2.1]} height={narrow ? 260 : 300} grid="major" xStep={1} yStep={1} ticks={false} ariaLabel={english ? 'Vector x, targets ±‖x‖e₁, vector v and mirror' : 'Vector x, destinos ±‖x‖e₁, vector v y espejo'}>
             <InfiniteLine point={[0, 0]} direction={mirrorDir(vEx)} color="var(--ink-3)" width={1.5} dashed />
             <PointMark at={[sig, 0]} color={f === 'stable' ? 'var(--ink-3)' : ROLE.w} r={5} hollow={f === 'stable'} />
             <PointMark at={[-sig, 0]} color={f === 'stable' ? ROLE.w : 'var(--ink-3)'} r={5} hollow={f !== 'stable'} />
@@ -188,18 +197,18 @@ function HouseholderMirrorInner() {
           <Legend
             items={[
               { label: '$\\vb{x}$', color: ROLE.u, kind: 'arrow' },
-              { label: '$\\vb{v} = \\vb{x} - \\text{destino}$', color: ROLE.v, kind: 'arrow' },
-              { label: 'destino elegido', color: ROLE.w, kind: 'dot' },
-              { label: 'espejo $\\vb{v}^\\perp$', color: 'var(--ink-3)', kind: 'dash' },
+              { label: english ? '$\\vb{v} = \\vb{x} - \\text{target}$' : '$\\vb{v} = \\vb{x} - \\text{destino}$', color: ROLE.v, kind: 'arrow' },
+              { label: english ? 'chosen target' : 'destino elegido', color: ROLE.w, kind: 'dot' },
+              { label: english ? 'mirror $\\vb{v}^\\perp$' : 'espejo $\\vb{v}^\\perp$', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-            <RichText text={nearTarget ? `Lupa junto a $+\\norm{\\vb{x}}\\vb{e}_1$ (escalas distintas en cada eje); líneas verticales: números de ${P} bits` : 'Lupa junto a $+\\norm{\\vb{x}}\\vb{e}_1$'} />
+            <RichText text={english ? nearTarget ? `Zoom near $+\\norm{\\vb{x}}\\vb{e}_1$ (different scales on each axis); vertical lines: ${P}-bit numbers` : 'Zoom near $+\\norm{\\vb{x}}\\vb{e}_1$' : nearTarget ? `Lupa junto a $+\\norm{\\vb{x}}\\vb{e}_1$ (escalas distintas en cada eje); líneas verticales: números de ${P} bits` : 'Lupa junto a $+\\norm{\\vb{x}}\\vb{e}_1$'} />
           </div>
           {nearTarget ? (
-            <Plot x={lx} y={ly} equal={false} height={narrow ? 200 : 268} grid={false} ticks={false} axes={false} ariaLabel="Ampliación cerca de ‖x‖e₁ con la rejilla de números de p bits">
+            <Plot x={lx} y={ly} equal={false} height={narrow ? 200 : 268} grid={false} ticks={false} axes={false} ariaLabel={english ? 'Zoom near ‖x‖e₁ with the grid of p-bit numbers' : 'Ampliación cerca de ‖x‖e₁ con la rejilla de números de p bits'}>
               {gridLines.map((g) => (
                 <Segment key={g} from={[g, ly[0]]} to={[g, ly[1]]} color="var(--viz-grid)" width={1} />
               ))}
@@ -209,20 +218,20 @@ function HouseholderMirrorInner() {
               <PointMark at={[sig, 0]} color={ROLE.w} r={5} hollow />
               <PointMark at={[res.sigma, 0]} color={ROLE.w} r={4} />
               <PointMark at={x} color={ROLE.u} r={5} />
-              <Label at={[sig, 0]} text="‖x‖ exacto" offset={[8, 4]} />
-              <Label at={[res.sigma, 0]} text="‖x‖ calculado" offset={res.sigma < sig ? [-92, -24] : [8, -24]} />
+              <Label at={[sig, 0]} text={english ? 'exact ‖x‖' : '‖x‖ exacto'} offset={[8, 4]} />
+              <Label at={[res.sigma, 0]} text={english ? 'computed ‖x‖' : '‖x‖ calculado'} offset={res.sigma < sig ? [-92, -24] : [8, -24]} />
               <Label at={x} tex="\vb{x}" offset={[8, -8]} />
             </Plot>
           ) : (
             <Callout tone="info">
-              <RichText text={x[0] <= 0 ? 'Con $x_1 < 0$, $+\\norm{\\vb{x}}\\vb{e}_1$ está al otro lado: $\\vb{v}$ es largo y no hay nada que ampliar.' : 'Con el destino estable, $\\vb{v}$ mide al menos $\\norm{\\vb{x}}$: sus entradas se calculan con error relativo del orden de $u$ y no hace falta lupa.'} />
+              <RichText text={english ? x[0] <= 0 ? 'With $x_1 < 0$, $+\\norm{\\vb{x}}\\vb{e}_1$ is on the other side: $\\vb{v}$ is long and there is nothing to zoom into.' : 'With the stable target, $\\vb{v}$ is at least $\\norm{\\vb{x}}$ long: its entries are computed with relative error of order $u$ and no zoom is needed.' : x[0] <= 0 ? 'Con $x_1 < 0$, $+\\norm{\\vb{x}}\\vb{e}_1$ está al otro lado: $\\vb{v}$ es largo y no hay nada que ampliar.' : 'Con el destino estable, $\\vb{v}$ mide al menos $\\norm{\\vb{x}}$: sus entradas se calculan con error relativo del orden de $u$ y no hace falta lupa.'} />
             </Callout>
           )}
           {nearTarget && (
             <Legend
               items={[
-                { label: '$\\vb{v}$ exacto', color: ROLE.v, kind: 'line' },
-                { label: '$\\hat{\\vb{v}}$ calculado', color: ROLE.v, kind: 'dash' },
+                { label: english ? 'exact $\\vb{v}$' : '$\\vb{v}$ exacto', color: ROLE.v, kind: 'line' },
+                { label: english ? 'computed $\\hat{\\vb{v}}$' : '$\\hat{\\vb{v}}$ calculado', color: ROLE.v, kind: 'dash' },
               ]}
             />
           )}
@@ -231,15 +240,15 @@ function HouseholderMirrorInner() {
       <div style={{ marginTop: '0.6rem' }}>
         <LogChart
           height={narrow ? 220 : 240}
-          ariaLabel="Entrada que debería anularse frente al ángulo, para las tres fórmulas"
-          x={{ domain: [1e-6, 3], label: 'ángulo θ entre x y e₁ (radianes)', log: true }}
+          ariaLabel={english ? 'Entry to be zeroed versus angle, for all three formulas' : 'Entrada que debería anularse frente al ángulo, para las tres fórmulas'}
+          x={{ domain: [1e-6, 3], label: english ? 'angle θ between x and e₁ (radians)' : 'ángulo θ entre x y e₁ (radianes)', log: true }}
           y={{ domain: [1e-10, 1], label: '|(Ĥx)₂| / ‖x‖' }}
           marker={theta}
           series={[
-            { name: 'ingenua: x₁ − ‖x‖', points: curves.naive, color: COLORS.naive, kind: f === 'naive' ? 'line' : 'line', width: f === 'naive' ? 2.5 : 1.5 },
-            { name: 'estable: x₁ + sign(x₁)‖x‖', points: curves.stable, color: COLORS.stable, width: f === 'stable' ? 2.5 : 1.5 },
+            { name: english ? 'naive: x₁ − ‖x‖' : 'ingenua: x₁ − ‖x‖', points: curves.naive, color: COLORS.naive, kind: f === 'naive' ? 'line' : 'line', width: f === 'naive' ? 2.5 : 1.5 },
+            { name: english ? 'stable: x₁ + sign(x₁)‖x‖' : 'estable: x₁ + sign(x₁)‖x‖', points: curves.stable, color: COLORS.stable, width: f === 'stable' ? 2.5 : 1.5 },
             { name: 'Parlett: −x₂²/(x₁ + ‖x‖)', points: curves.parlett, color: COLORS.parlett, width: f === 'parlett' ? 2.5 : 1.5 },
-            { name: 'guías u/θ y θ', points: guide, color: 'var(--ink-3)', kind: 'dash' },
+            { name: english ? 'guides u/θ and θ' : 'guías u/θ y θ', points: guide, color: 'var(--ink-3)', kind: 'dash' },
             { name: ' ', points: guide.map(([th]) => [th, th] as [number, number]), color: 'var(--ink-3)', kind: 'dash' },
           ]}
           rules={[{ at: u, dir: 'h', label: `u = 2${['⁻¹¹', '⁻²⁴'][P === 11 ? 0 : 1]}` }]}
@@ -250,10 +259,10 @@ function HouseholderMirrorInner() {
 }
 
 
-export default function HouseholderMirror() {
+export default function HouseholderMirror({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   return (
     <ClientOnly minHeight={760}>
-      <HouseholderMirrorInner />
+      <HouseholderMirrorInner locale={locale} />
     </ClientOnly>
   );
 }

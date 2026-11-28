@@ -1,3 +1,5 @@
+import type { Locale } from '@/lib/i18n';
+import { english } from './translations';
 import { useMemo, useState } from 'react';
 import { Curve, Legend, Plot, PointMark, Readout, Segmented, Segment, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
@@ -45,7 +47,8 @@ function PathLabels({ low, high }: { low: number; high: number }) {
 }
 
 /** Compara variaciones en mallas anidadas de una misma trayectoria y una curva suave. */
-export default function QuadraticVariation() {
+export default function QuadraticVariation({ locale = 'es' }: { locale?: Locale } = {}) {
+  const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
   const [k, setK] = useState(6);
   const [seed, setSeed] = useState(1);
   const [mode, setMode] = useState<Mode>('browniano');
@@ -62,38 +65,38 @@ export default function QuadraticVariation() {
   const quadTop = Math.max(1.4, ...bStats.map(s => s.quadratic), ...sStats.map(s => s.quadratic)) * 1.12;
   const totalPoints = (rows: Variation[]): Vec2[] => rows.map(v => [v.k, v.total]);
   const quadraticPoints = (rows: Variation[]): Vec2[] => rows.map(v => [v.k, v.quadratic]);
-  return <Widget layout="bottom"
-    hint="Refina la misma trayectoria y compara las dos sumas. Cambia a la curva suave para observar otro límite."
+  return <Widget locale={locale} layout="bottom"
+    hint={tr("Refina la misma trayectoria y compara las dos sumas. Cambia a la curva suave para observar otro límite.")}
     onReset={() => { setK(6); setSeed(1); setMode('browniano'); }}
     controls={<>
-      <Segmented label="Trayectoria mostrada" value={mode} onChange={setMode} options={[{ value: 'browniano', label: 'Browniano' }, { value: 'suave', label: 'Curva suave' }]} />
-      <Slider label="Nivel de malla k, con n=2ᵏ" value={k} min={1} max={MAX_K} step={1} onChange={setK} />
-      <Slider label="Semilla" value={seed} min={1} max={5} step={1} onChange={setSeed} />
+      <Segmented label={tr("Trayectoria mostrada")} value={mode} onChange={setMode} options={[{ value: 'browniano', label: tr("Browniano") }, { value: 'suave', label: tr("Curva suave") }]} />
+      <Slider label={tr("Nivel de malla k, con n=2ᵏ")} value={k} min={1} max={MAX_K} step={1} onChange={setK} />
+      <Slider label={tr("Semilla")} value={seed} min={1} max={5} step={1} onChange={setSeed} />
     </>}
     readouts={<>
-      <Readout label="Número de incrementos" value={String(2 ** k)} />
-      <Readout label="Variación total en la malla" value={num(selectedStats.total, 3)} emphasis />
-      <Readout label="Suma cuadrática en la malla" value={num(selectedStats.quadratic, 3)} emphasis />
-      <Readout label="Esperanza cuadrática browniana" value="1" />
+      <Readout label={tr("Número de incrementos")} value={String(2 ** k)} />
+      <Readout label={tr("Variación total en la malla")} value={num(selectedStats.total, 3)} emphasis />
+      <Readout label={tr("Suma cuadrática en la malla")} value={num(selectedStats.quadratic, 3)} emphasis />
+      <Readout label={tr("Esperanza cuadrática browniana")} value="1" />
     </>}>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Una muestra browniana en [0,1] se genera con {N} incrementos independientes N(0,1/{N}); las mallas más gruesas reutilizan exactamente sus nodos. La curva suave es sin(2πt). Los segmentos rectos entre nodos son interpolación visual, no el comportamiento continuo completo.</p>
-    <Legend items={[{ label: mode === 'browniano' ? 'Muestra browniana' : 'Curva suave', color: 'var(--viz-1)', kind: 'line' }]} />
-    <Plot x={[-0.03, 1.03]} y={[yMin - 0.2 * (yMax - yMin), yMax + 0.1 * (yMax - yMin)]} height={190} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Trayectoria en la malla elegida">
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Una muestra browniana en [0,1] se genera con")}{" "}{N} {""}{tr("incrementos independientes N(0,1/")}{""}{N}{""}{tr("); las mallas más gruesas reutilizan exactamente sus nodos. La curva suave es sin(2πt). Los segmentos rectos entre nodos son interpolación visual, no el comportamiento continuo completo.")}{""}</p>
+    <Legend items={[{ label: mode === 'browniano' ? tr("Muestra browniana") : tr("Curva suave"), color: 'var(--viz-1)', kind: 'line' }]} />
+    <Plot x={[-0.03, 1.03]} y={[yMin - 0.2 * (yMax - yMin), yMax + 0.1 * (yMax - yMin)]} height={190} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Trayectoria en la malla elegida")}>
       <PathLabels low={yMin} high={yMax} />
       <Curve points={points} color="var(--viz-1)" width={1.8} />
     </Plot>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La suma de valores absolutos aumenta al refinar una partición anidada. La suma de cuadrados no tiene por qué ser monótona: en una trayectoria browniana se acerca a 1 en mallas diádicas, mientras que para la función suave tiende a 0.</p>
-    <Legend items={[{ label: 'Browniano', color: 'var(--viz-1)', kind: 'line' }, { label: 'Suave', color: 'var(--viz-2)', kind: 'line' }, { label: 'Nivel seleccionado', color: 'var(--viz-3)', kind: 'dash' }]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: 4 }}>Suma de incrementos absolutos frente al nivel k</p>
-    <Plot x={[0.5, MAX_K + 0.5]} y={[-0.2 * totalTop, totalTop]} height={170} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Variación total de las dos trayectorias por nivel">
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La suma de valores absolutos aumenta al refinar una partición anidada. La suma de cuadrados no tiene por qué ser monótona: en una trayectoria browniana se acerca a 1 en mallas diádicas, mientras que para la función suave tiende a 0.")}{""}</p>
+    <Legend items={[{ label: tr("Browniano"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Suave"), color: 'var(--viz-2)', kind: 'line' }, { label: tr("Nivel seleccionado"), color: 'var(--viz-3)', kind: 'dash' }]} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: 4 }}>{""}{tr("Suma de incrementos absolutos frente al nivel k")}{""}</p>
+    <Plot x={[0.5, MAX_K + 0.5]} y={[-0.2 * totalTop, totalTop]} height={170} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Variación total de las dos trayectorias por nivel")}>
       <Labels max={totalTop} top={totalTop} />
       <Segment from={[k, 0]} to={[k, totalTop * 0.9]} color="var(--viz-3)" dashed />
       <Curve points={totalPoints(bStats)} color="var(--viz-1)" width={2} />
       <Curve points={totalPoints(sStats)} color="var(--viz-2)" width={2} />
       <PointMark at={[k, selectedStats.total]} color="var(--viz-3)" r={4} />
     </Plot>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: 4 }}>Suma de incrementos al cuadrado frente al nivel k</p>
-    <Plot x={[0.5, MAX_K + 0.5]} y={[-0.2 * quadTop, quadTop]} height={170} equal={false} axes={false} grid={false} ticks={false} ariaLabel="Variación cuadrática de las dos trayectorias por nivel">
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: 4 }}>{""}{tr("Suma de incrementos al cuadrado frente al nivel k")}{""}</p>
+    <Plot x={[0.5, MAX_K + 0.5]} y={[-0.2 * quadTop, quadTop]} height={170} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Variación cuadrática de las dos trayectorias por nivel")}>
       <Labels max={quadTop} top={quadTop} />
       <Segment from={[1, 1]} to={[MAX_K, 1]} color="var(--ink-2)" dashed />
       <Segment from={[k, 0]} to={[k, quadTop * 0.9]} color="var(--viz-3)" dashed />
@@ -101,6 +104,6 @@ export default function QuadraticVariation() {
       <Curve points={quadraticPoints(sStats)} color="var(--viz-2)" width={2} />
       <PointMark at={[k, selectedStats.quadratic]} color="var(--viz-3)" r={4} />
     </Plot>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La línea discontinua horizontal marca la esperanza browniana 1. Para n incrementos iguales, la varianza de la suma cuadrática es 2/n. Una sola trayectoria puede fluctuar alrededor de su límite; la visualización llega a un nivel finito.</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La línea discontinua horizontal marca la esperanza browniana 1. Para n incrementos iguales, la varianza de la suma cuadrática es 2/n. Una sola trayectoria puede fluctuar alrededor de su límite; la visualización llega a un nivel finito.")}{""}</p>
   </Widget>;
 }

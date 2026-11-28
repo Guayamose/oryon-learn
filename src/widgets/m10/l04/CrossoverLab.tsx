@@ -82,10 +82,10 @@ function chanceInherit() {
   return inh / T;
 }
 
-function TourSvg({ t, color, bad }: { t: number[]; color: string; bad?: Set<number> }) {
+function TourSvg({ t, color, bad, locale = 'es' }: { t: number[]; color: string; bad?: Set<number>; locale?: 'es' | 'en' }) {
   const S = 150;
   return (
-    <svg width="100%" viewBox={`0 0 ${S} ${S}`} style={{ display: 'block', maxWidth: 170, margin: '0 auto' }} role="img" aria-label="recorrido">
+    <svg width="100%" viewBox={`0 0 ${S} ${S}`} style={{ display: 'block', maxWidth: 170, margin: '0 auto' }} role="img" aria-label={locale === 'en' ? 'tour' : 'recorrido'}>
       {t.map((c, k) => {
         const a = POS[c];
         const b = POS[t[(k + 1) % t.length]];
@@ -121,7 +121,8 @@ function Seq({ t, hl, color, label }: { t: number[]; hl: (k: number) => string |
   );
 }
 
-export default function CrossoverLab() {
+export default function CrossoverLab({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [op, setOp] = useState<Op>('one');
   const [seed, setSeed] = useState(2);
   const [i, setI] = useState(4);
@@ -145,35 +146,36 @@ export default function CrossoverLab() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setOp('one');
         setSeed(2);
         setI(4);
         setJ(8);
       }}
-      hint="Cambia el operador y los cortes. Las casillas rojas del hijo son ciudades repetidas; las de la rueda, ciudades que faltan."
+      hint={en ? 'Change the operator and cuts. Red cells in the child are repeated cities; red cities on the wheel are missing.' : 'Cambia el operador y los cortes. Las casillas rojas del hijo son ciudades repetidas; las de la rueda, ciudades que faltan.'}
       controls={
         <>
-          <Segmented label="Cruce" value={op} onChange={setOp} options={[{ value: 'one', label: 'Un punto' }, { value: 'ox', label: 'Por orden (OX)' }]} />
-          <Slider label={op === 'one' ? 'Punto de corte' : 'Inicio del tramo de P1'} value={i} min={op === 'one' ? 1 : 0} max={N - 1} step={1} onChange={setI} format={(v) => String(v)} />
-          {op === 'ox' && <Slider label="Fin del tramo de P1" value={j} min={0} max={N - 1} step={1} onChange={setJ} format={(v) => String(v)} />}
-          <Button onClick={() => setSeed((s) => s + 1)}>Otros padres</Button>
+          <Segmented label={en ? 'Crossover' : 'Cruce'} value={op} onChange={setOp} options={[{ value: 'one', label: en ? 'One point' : 'Un punto' }, { value: 'ox', label: en ? 'Order (OX)' : 'Por orden (OX)' }]} />
+          <Slider label={op === 'one' ? (en ? 'Cut point' : 'Punto de corte') : (en ? 'Start of P1 segment' : 'Inicio del tramo de P1')} value={i} min={op === 'one' ? 1 : 0} max={N - 1} step={1} onChange={setI} format={(v) => String(v)} />
+          {op === 'ox' && <Slider label={en ? 'End of P1 segment' : 'Fin del tramo de P1'} value={j} min={0} max={N - 1} step={1} onChange={setJ} format={(v) => String(v)} />}
+          <Button onClick={() => setSeed((s) => s + 1)}>{en ? 'Other parents' : 'Otros padres'}</Button>
         </>
       }
       readouts={
         <>
-          <Readout label="Este hijo" value={valid ? 'válido' : 'no es recorrido'} emphasis />
-          <Readout label="Ciudades repetidas / ausentes" value={`${dup.size} / ${missing.size}`} />
-          <Readout label="Hijos válidos en 2000 cruces: un punto" value={pct(st.one.valid, 1)} />
-          <Readout label="Hijos válidos en 2000 cruces: OX" value={pct(st.ox.valid, 1)} />
-          <Readout label="Aristas del hijo presentes en algún padre: OX" value={pct(st.ox.inherit, 0)} />
-          <Readout label="Lo mismo para un recorrido al azar" value={pct(st.chance, 0)} />
+          <Readout label={en ? 'This child' : 'Este hijo'} value={valid ? (en ? 'valid' : 'válido') : (en ? 'not a tour' : 'no es recorrido')} emphasis />
+          <Readout label={en ? 'Repeated / missing cities' : 'Ciudades repetidas / ausentes'} value={`${dup.size} / ${missing.size}`} />
+          <Readout label={en ? 'Valid children in 2000 crossovers: one point' : 'Hijos válidos en 2000 cruces: un punto'} value={pct(st.one.valid, 1)} />
+          <Readout label={en ? 'Valid children in 2000 crossovers: OX' : 'Hijos válidos en 2000 cruces: OX'} value={pct(st.ox.valid, 1)} />
+          <Readout label={en ? 'Child edges present in a parent: OX' : 'Aristas del hijo presentes en algún padre: OX'} value={pct(st.ox.inherit, 0)} />
+          <Readout label={en ? 'Same for a random tour' : 'Lo mismo para un recorrido al azar'} value={pct(st.chance, 0)} />
           <Callout tone={valid ? 'good' : 'warn'}>
             <RichText
               text={
                 op === 'one'
-                  ? 'Un punto pega el principio de P1 con el final de P2: casi nunca sale una permutación. Repararlo a posteriori destruye justo lo que se quería heredar.'
-                  : 'OX copia un tramo de P1 tal cual y rellena con las ciudades que faltan en el orden en que aparecen en P2: el hijo siempre es válido y conserva el tramo y buena parte de las adyacencias.'
+                  ? (en ? 'One-point crossover joins the beginning of P1 to the end of P2: the result is rarely a permutation. Repairing it afterward destroys precisely what was meant to be inherited.' : 'Un punto pega el principio de P1 con el final de P2: casi nunca sale una permutación. Repararlo a posteriori destruye justo lo que se quería heredar.')
+                  : (en ? 'OX copies a P1 segment and fills in missing cities in P2 order: the child is always valid and keeps the segment and many adjacencies.' : 'OX copia un tramo de P1 tal cual y rellena con las ciudades que faltan en el orden en que aparecen en P2: el hijo siempre es válido y conserva el tramo y buena parte de las adyacencias.')
               }
             />
           </Callout>
@@ -181,29 +183,29 @@ export default function CrossoverLab() {
       }
     >
       <div style={{ display: 'grid', gap: 8 }}>
-        <Seq t={p1} label="Padre P1" color={VIZ(1)} hl={(k) => (fromP1(k) ? VIZ(1) : null)} />
-        <Seq t={p2} label="Padre P2" color={VIZ(2)} hl={() => null} />
-        <Seq t={child} label="Hijo" color="var(--ink-3)" hl={(k) => (dup.has(child[k]) ? VIZ(8) : fromP1(k) ? VIZ(1) : null)} />
+        <Seq t={p1} label={en ? 'Parent P1' : 'Padre P1'} color={VIZ(1)} hl={(k) => (fromP1(k) ? VIZ(1) : null)} />
+        <Seq t={p2} label={en ? 'Parent P2' : 'Padre P2'} color={VIZ(2)} hl={() => null} />
+        <Seq t={child} label={en ? 'Child' : 'Hijo'} color="var(--ink-3)" hl={(k) => (dup.has(child[k]) ? VIZ(8) : fromP1(k) ? VIZ(1) : null)} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: narrow ? 4 : 12, marginTop: 10 }}>
         <div style={{ minWidth: 0, textAlign: 'center', font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>
           P1
-          <TourSvg t={p1} color={VIZ(1)} />
+          <TourSvg locale={locale} t={p1} color={VIZ(1)} />
         </div>
         <div style={{ minWidth: 0, textAlign: 'center', font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>
           P2
-          <TourSvg t={p2} color={VIZ(2)} />
+          <TourSvg locale={locale} t={p2} color={VIZ(2)} />
         </div>
         <div style={{ minWidth: 0, textAlign: 'center', font: '600 0.75rem var(--font-sans)', color: 'var(--ink-2)' }}>
-          Hijo
-          <TourSvg t={child} color="var(--ink-2)" bad={missing} />
+          {en ? 'Child' : 'Hijo'}
+          <TourSvg locale={locale} t={child} color="var(--ink-2)" bad={missing} />
         </div>
       </div>
       <div style={{ marginTop: 6 }}>
         <Legend
           items={[
-            { label: 'posiciones copiadas de P1', color: VIZ(1), kind: 'area' },
-            { label: 'ciudad repetida en el hijo / ausente en la rueda', color: VIZ(8), kind: 'area' },
+            { label: en ? 'positions copied from P1' : 'posiciones copiadas de P1', color: VIZ(1), kind: 'area' },
+            { label: en ? 'repeated city in child / missing on wheel' : 'ciudad repetida en el hijo / ausente en la rueda', color: VIZ(8), kind: 'area' },
           ]}
         />
       </div>

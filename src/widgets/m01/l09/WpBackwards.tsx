@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode, type CSSProperties } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Button, Readout, Callout, RichText, Tex, useStepper, Player, useThemeTokens } from '@/widgets/kit';
 import s from './l09.module.css';
 import {
@@ -349,19 +350,30 @@ function analyzeSource(src: string): { a?: Analysis; error?: string } {
 /* Presentación                                                        */
 /* ------------------------------------------------------------------ */
 
-function statusOf(r: Check): { tone: 'ok' | 'bad'; text: string } {
-  if (r.status === 'trivial') return { tone: 'ok', text: 'se simplifica a V' };
-  if (r.status === 'valid') return { tone: 'ok', text: `sin contraejemplos en [−${r.D}, ${r.D}]^${r.vars.length}` };
-  return { tone: 'bad', text: 'falla' };
+const translateLabel = (s: string, en: boolean) => !en ? s : s
+  .replace('skip: no cambia nada', 'skip: nothing changes')
+  .replace('Asignación ', 'Assignment ').replace('Condicional: Q baja por las dos ramas', 'Conditional: Q flows down both branches')
+  .replace('Condicional: se juntan las dos ramas', 'Conditional: the two branches join')
+  .replace('Bucle: condición de salida', 'Loop: exit condition').replace('Bucle: el cuerpo restablece I y hace bajar la variante', 'Loop: the body restores I and decreases the variant')
+  .replace('Bucle: el cuerpo debe restablecer el invariante', 'Loop: the body must restore the invariant')
+  .replace('Bucle: la variante está acotada', 'Loop: the variant is bounded').replace('Bucle: conservación y decrecimiento', 'Loop: preservation and decrease')
+  .replace('Bucle: conservación del invariante', 'Loop: invariant preservation').replace('Bucle: su precondición es el invariante', 'Loop: its precondition is the invariant')
+  .replace('Se parte de la postcondición Q', 'Start from postcondition Q').replace('Condición inicial: P ⇒ wp', 'Initial condition: P ⇒ wp')
+  .replace('Salida del bucle', 'Loop exit').replace('Variante acotada', 'Bounded variant').replace('Conservación y decrecimiento', 'Preservation and decrease').replace('Conservación', 'Preservation').replace('Inicial:', 'Initial:');
+function statusOf(r: Check, en: boolean): { tone: 'ok' | 'bad'; text: string } {
+  if (r.status === 'trivial') return { tone: 'ok', text: en ? 'simplifies to true' : 'se simplifica a V' };
+  if (r.status === 'valid') return { tone: 'ok', text: `${en ? 'no counterexamples in' : 'sin contraejemplos en'} [−${r.D}, ${r.D}]^${r.vars.length}` };
+  return { tone: 'bad', text: en ? 'fails' : 'falla' };
 }
 
-function VCCard({ vc, colors }: { vc: VCItem; colors: string[] }) {
-  const st = statusOf(vc.res);
+function VCCard({ vc, colors, locale }: { vc: VCItem; colors: string[]; locale: Locale }) {
+  const en = locale === 'en';
+  const st = statusOf(vc.res, en);
   const shown = simpB(vc.f);
   return (
     <div className={s.vc} data-status={st.tone}>
       <div className={s.vcHead}>
-        <span>{vc.label}</span>
+        <span>{translateLabel(vc.label, en)}</span>
         <span className={s.chip} data-tone={st.tone}>
           {st.text}
         </span>
@@ -371,7 +383,7 @@ function VCCard({ vc, colors }: { vc: VCItem; colors: string[] }) {
       </div>
       {vc.res.status === 'counter' && vc.res.cex && (
         <div className={s.cex}>
-          Contraejemplo: <Tex>{stateTex(vc.res.cex, vc.res.vars)}</Tex>
+          {en ? 'Counterexample:' : 'Contraejemplo:'} <Tex>{stateTex(vc.res.cex, vc.res.vars)}</Tex>
         </div>
       )}
     </div>
@@ -385,7 +397,8 @@ const DETAIL_TEXT: Record<VCKind, string> = {
   bound: 'Mientras el bucle sigue dando vueltas, la variante no puede ser negativa: así no puede bajar indefinidamente.',
 };
 
-export default function WpBackwards() {
+export default function WpBackwards({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PresetId>('div');
   const [src, setSrc] = useState<string>(PRESETS[0].src);
   const [draft, setDraft] = useState<string>(PRESETS[0].src);
@@ -433,7 +446,7 @@ export default function WpBackwards() {
               {tx(d.q)}
             </div>
             <p className={s.explain}>
-              <RichText text="El cálculo empieza por el final: la pregunta es qué tiene que ser cierto antes de cada orden para que, al terminar, valga $Q$." />
+              <RichText text={en ? 'The calculation starts at the end: what must hold before each command so that $Q$ holds on termination?' : 'El cálculo empieza por el final: la pregunta es qué tiene que ser cierto antes de cada orden para que, al terminar, valga $Q$.'} />
             </p>
           </>
         );
@@ -444,7 +457,7 @@ export default function WpBackwards() {
         return (
           <>
             <div className={s.eq}>
-              <span>regla</span>
+              <span>{en ? 'rule' : 'regla'}</span>
               <Tex>{String.raw`\operatorname{wp}(x := e,\ Q) = Q[e/x]`}</Tex>
               <span>Q</span>
               {tx(markVarsB(d.q, d.xs, 0))}
@@ -454,7 +467,7 @@ export default function WpBackwards() {
               {tx(marked)}
               {!sameB(d.r, marked) && (
                 <>
-                  <span>simplificada</span>
+                  <span>{en ? 'simplified' : 'simplificada'}</span>
                   {tx(d.r)}
                 </>
               )}
@@ -462,7 +475,9 @@ export default function WpBackwards() {
             <p className={s.explain}>
               <RichText
                 text={
-                  sim
+                  en ? (sim
+                    ? 'Simultaneous assignment: all variables are substituted **at once**, each by its expression evaluated in the previous state.'
+                    : `Each occurrence of $${varTex(d.xs[0])}$ in $Q$ (orange) is replaced with $${texE(d.es[0])}$: what $Q$ says about $${varTex(d.xs[0])}$ afterwards must hold for $${texE(d.es[0])}$ beforehand.`) : sim
                     ? 'Asignación simultánea: todas las variables se sustituyen **a la vez**, cada una por su expresión, evaluadas en el estado anterior.'
                     : `Cada aparición de $${varTex(d.xs[0])}$ en $Q$ (en naranja) se cambia por $${texE(d.es[0])}$: lo que $Q$ dirá de $${varTex(d.xs[0])}$ después, lo tiene que decir antes de $${texE(d.es[0])}$.`
                 }
@@ -474,7 +489,7 @@ export default function WpBackwards() {
       case 'skip':
         return (
           <div className={s.eq}>
-            <span>regla</span>
+            <span>{en ? 'rule' : 'regla'}</span>
             <Tex>{String.raw`\operatorname{wp}(\mathbf{skip},\ Q) = Q`}</Tex>
             <span>Q</span>
             {tx(d.q)}
@@ -484,13 +499,13 @@ export default function WpBackwards() {
         return (
           <>
             <div className={s.eq}>
-              <span>guarda</span>
+              <span>{en ? 'guard' : 'guarda'}</span>
               <Tex>{texB({ k: 'bmark', a: d.b, c: 1 }, { colors })}</Tex>
               <span>Q</span>
               {tx(d.q)}
             </div>
             <p className={s.explain}>
-              <RichText text="Las dos ramas terminan en el mismo punto, así que las dos heredan $Q$ como postcondición. Cada una se calcula por separado, de abajo arriba." />
+              <RichText text={en ? 'Both branches end at the same point, so both inherit $Q$ as their postcondition. Each is calculated separately, bottom up.' : 'Las dos ramas terminan en el mismo punto, así que las dos heredan $Q$ como postcondición. Cada una se calcula por separado, de abajo arriba.'} />
             </p>
           </>
         );
@@ -499,17 +514,17 @@ export default function WpBackwards() {
         return (
           <>
             <div className={s.eq}>
-              <span>regla</span>
+              <span>{en ? 'rule' : 'regla'}</span>
               <Tex>{String.raw`(b \Rightarrow \operatorname{wp}(C_1, Q)) \wedge (\neg b \Rightarrow \operatorname{wp}(C_2, Q))`}</Tex>
-              <span>caso b</span>
+              <span>{en ? 'case b' : 'caso b'}</span>
               <Tex>{texB(imp(bm, d.r1), { colors })}</Tex>
-              <span>caso ¬b</span>
+              <span>{en ? 'case ¬b' : 'caso ¬b'}</span>
               <Tex>{texB(imp(not(bm), d.r2), { colors })}</Tex>
-              <span>simplificada</span>
+              <span>{en ? 'simplified' : 'simplificada'}</span>
               {tx(d.r)}
             </div>
             <p className={s.explain}>
-              <RichText text="El estado inicial decide la rama: si cumple la guarda (en azul) necesita la wp de la rama *then*; si no, la de la rama *else*." />
+              <RichText text={en ? 'The initial state selects the branch: if it satisfies the guard (blue), it needs the *then* branch’s wp; otherwise it needs the *else* branch’s.' : 'El estado inicial decide la rama: si cumple la guarda (en azul) necesita la wp de la rama *then*; si no, la de la rama *else*.'} />
             </p>
           </>
         );
@@ -522,17 +537,19 @@ export default function WpBackwards() {
               {tx(d.I)}
               {d.vari && d.ghost && (
                 <>
-                  <span>variante</span>
+                  <span>{en ? 'variant' : 'variante'}</span>
                   <Tex>{texE(d.vari)}</Tex>
                 </>
               )}
-              <span>post. del cuerpo</span>
+              <span>{en ? 'body postcondition' : 'post. del cuerpo'}</span>
               {tx(d.post)}
             </div>
             <p className={s.explain}>
               <RichText
                 text={
-                  d.vari && d.ghost
+                  en ? (d.vari && d.ghost
+                    ? `Total correctness: each iteration must restore $I$ and leave the variant below $${varTex(d.ghost)}$, its value at the start of the iteration (a ghost variable).`
+                    : 'A loop’s wp is not obtained by substitution. It is replaced by a promise: the body, executed from a state satisfying $I$ and the guard, must restore $I$.') : d.vari && d.ghost
                     ? `Corrección total: cada vuelta debe restablecer $I$ y dejar la variante por debajo de $${varTex(d.ghost)}$, su valor al empezar la vuelta (una variable fantasma).`
                     : 'La wp de un bucle no se obtiene sustituyendo. Se cambia por una promesa: el cuerpo, ejecutado desde un estado con $I$ y la guarda, debe volver a $I$.'
                 }
@@ -544,11 +561,11 @@ export default function WpBackwards() {
         return (
           <>
             <div className={s.eq}>
-              <span>pre del bucle</span>
+              <span>{en ? 'loop precondition' : 'pre del bucle'}</span>
               {tx(d.I)}
             </div>
             <p className={s.explain}>
-              <RichText text="Con las condiciones del bucle aparte, lo único que el bucle exige antes de empezar es su invariante. El cálculo sigue hacia arriba con $I$ como postcondición de lo anterior." />
+              <RichText text={en ? 'With the loop conditions handled separately, the only requirement before the loop starts is its invariant. The calculation continues upward with $I$ as the preceding postcondition.' : 'Con las condiciones del bucle aparte, lo único que el bucle exige antes de empezar es su invariante. El cálculo sigue hacia arriba con $I$ como postcondición de lo anterior.'} />
             </p>
           </>
         );
@@ -556,11 +573,11 @@ export default function WpBackwards() {
         const vc = a.vcs[d.vc];
         return (
           <>
-            <VCCard vc={vc} colors={colors} />
-            <p className={s.explain}>{DETAIL_TEXT[vc.kind]}</p>
+            <VCCard vc={vc} colors={colors} locale={locale} />
+            <p className={s.explain}>{en ? ({ init: 'The calculated wp required at program entry must follow from the contract’s promise P. If this implication is valid, the annotated program is correct.', exit: 'When the guard is false the loop terminates: the invariant and negated guard must imply what follows.', pres: 'If the invariant and guard hold at the start of an iteration, the invariant must hold again at its end: this is the body wp with respect to I, calculated just above.', bound: 'While the loop continues, the variant cannot be negative, so it cannot decrease indefinitely.' } as const)[vc.kind] : DETAIL_TEXT[vc.kind]}</p>
             {vc.res.status === 'counter' && vc.res.cex && (
               <p className={s.explain}>
-                <RichText text={`En $${stateTex(vc.res.cex, vc.res.vars)}$ la hipótesis es cierta y la conclusión es falsa.`} />
+                <RichText text={en ? `In $${stateTex(vc.res.cex, vc.res.vars)}$ the hypothesis is true and the conclusion false.` : `En $${stateTex(vc.res.cex, vc.res.vars)}$ la hipótesis es cierta y la conclusión es falsa.`} />
               </p>
             )}
           </>
@@ -579,16 +596,17 @@ export default function WpBackwards() {
 
   return (
     <Widget
+      locale={locale}
       layout="bottom"
       onReset={reset}
-      hint="Reproduce el cálculo o avanza paso a paso. Cambia de programa o edítalo: rompe un invariante y mira qué condición falla."
+      hint={en ? 'Play the calculation or advance step by step. Change or edit the program: break an invariant and see which condition fails.' : 'Reproduce el cálculo o avanza paso a paso. Cambia de programa o edítalo: rompe un invariante y mira qué condición falla.'}
       controls={
         <div className={s.bar} style={{ marginBottom: 0 }}>
           <div className={s.grow}>
             <Select
-              label="Programa"
+              label={en ? 'Program' : 'Programa'}
               value={preset}
-              options={PRESETS.map((p) => ({ value: p.id, label: p.label }))}
+              options={PRESETS.map((p) => ({ value: p.id, label: en ? ({ div: 'Integer division', abs: 'Absolute value (conditional)', swapbad: 'Swap with an error', swap: 'Simultaneous swap', sum: 'Sum 1 + 2 + … + n', pow: 'Fast exponentiation', divtotal: 'Division with variant (fails)' } as const)[p.id] : p.label }))}
               onChange={(id) => {
                 setPreset(id);
                 setEditing(false);
@@ -602,20 +620,22 @@ export default function WpBackwards() {
               setEditing(!editing);
             }}
           >
-            {editing ? 'Cerrar el editor' : 'Editar el programa'}
+            {editing ? (en ? 'Close editor' : 'Cerrar el editor') : en ? 'Edit program' : 'Editar el programa'}
           </Button>
         </div>
       }
       readouts={
         a && (
           <>
-            <Readout label="Paso" value={`${k + 1} de ${total}`} />
-            <Readout label="Condiciones de verificación" value={`${a.vcs.length - failing.length} de ${a.vcs.length} sin contraejemplo`} emphasis={!!finished && failing.length === 0} />
+            <Readout label={en ? 'Step' : 'Paso'} value={`${k + 1} ${en ? 'of' : 'de'} ${total}`} />
+            <Readout label={en ? 'Verification conditions' : 'Condiciones de verificación'} value={`${a.vcs.length - failing.length} ${en ? 'of' : 'de'} ${a.vcs.length} ${en ? 'without counterexample' : 'sin contraejemplo'}`} emphasis={!!finished && failing.length === 0} />
             {finished && (
               <Callout tone={failing.length ? 'warn' : 'good'}>
                 <RichText
                   text={
-                    failing.length
+                    en ? (failing.length
+                      ? `“${translateLabel(failing[0].label, true)}” fails. A concrete counterexample identifies the state that breaks the chain: correct the invariant, guard or program.`
+                      : 'All conditions pass. Trivial ones close by simplification; the rest by exhaustive search in an integer box, which is not a proof: the Z3 lab proves them for all $\\Z$.') : failing.length
                       ? `Falla «${failing[0].label}». Un contraejemplo concreto dice qué estado rompe la cadena: corrige el invariante, la guarda o el programa.`
                       : 'Todas las condiciones pasan. Las triviales se cierran por simplificación; el resto, por búsqueda exhaustiva en una caja de enteros, que no es una demostración: en el laboratorio de Z3 se demuestran para todo $\\Z$.'
                   }
@@ -629,29 +649,29 @@ export default function WpBackwards() {
       <div className={s.cq}>
         {editing && (
           <div style={{ marginBottom: 'var(--s-3)' }}>
-            <textarea className={s.editor} value={draft} spellCheck={false} onChange={(e) => setDraft(e.target.value)} aria-label="Programa anotado" />
+            <textarea className={s.editor} value={draft} spellCheck={false} onChange={(e) => setDraft(e.target.value)} aria-label={en ? 'Annotated program' : 'Programa anotado'} />
             <div className={s.bar} style={{ marginTop: 'var(--s-2)', marginBottom: 0 }}>
               <Button variant="primary" onClick={() => load(draft, true)} disabled={!!draftError || draft === src}>
-                Aplicar y animar
+                {en ? 'Apply and animate' : 'Aplicar y animar'}
               </Button>
               <span className={s.muted}>
-                Sintaxis: <code>x := e</code>, <code>x, y := e, f</code>, <code>if b then … else … end</code>, <code>while b inv I var V do … end</code>; operadores <code>+ − * div mod ^</code>, <code>= ≠ &lt; ≤</code> (o <code>!= &lt;=</code>), <code>∧ ∨ ¬ ⇒</code> (o <code>&amp;&amp; || ! =&gt;</code>), <code>fact(n)</code>.
+                {en ? 'Syntax:' : 'Sintaxis:'} <code>x := e</code>, <code>x, y := e, f</code>, <code>if b then … else … end</code>, <code>while b inv I var V do … end</code>; {en ? 'operators' : 'operadores'} <code>+ − * div mod ^</code>, <code>= ≠ &lt; ≤</code> ({en ? 'or' : 'o'} <code>!= &lt;=</code>), <code>∧ ∨ ¬ ⇒</code> ({en ? 'or' : 'o'} <code>&amp;&amp; || ! =&gt;</code>), <code>fact(n)</code>.
               </span>
             </div>
-            {draftError && <div className={s.error}>{draftError}</div>}
+            {draftError && <div className={s.error}>{en ? draftError.replace('Línea', 'Line').replace('carácter inesperado', 'unexpected character').replace('se esperaba', 'expected').replace('y aparece', 'but found').replace('el final', 'end of input').replace('Cada while necesita su invariante: escribe «while b inv I do … end». La wp de un bucle no se obtiene por sustitución.', 'Every while needs an invariant: write «while b inv I do … end». A loop’s wp is not obtained by substitution.') : draftError}</div>}
           </div>
         )}
         {error && <Callout tone="warn">{error}</Callout>}
         {a && (
           <>
             <div style={{ marginBottom: 'var(--s-3)' }}>
-              <Player stepper={stepper} label={(i) => a.frames[Math.min(i, total - 1)]?.title ?? ''} />
+              <Player locale={locale} stepper={stepper} label={(i) => translateLabel(a.frames[Math.min(i, total - 1)]?.title ?? '', en)} />
             </div>
             <div className={s.cols}>
               <div className={s.card}>
                 <div className={s.cardTitle}>
-                  <span>Programa anotado</span>
-                  <span>se lee de abajo arriba</span>
+                  <span>{en ? 'Annotated program' : 'Programa anotado'}</span>
+                  <span>{en ? 'read bottom up' : 'se lee de abajo arriba'}</span>
                 </div>
                 <div className={s.listing}>
                   {a.rows.map((r, i) => {
@@ -704,20 +724,20 @@ export default function WpBackwards() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-3)', minWidth: 0 }}>
                 <div className={s.card}>
                   <div className={s.cardTitle}>
-                    <span>Este paso</span>
-                    <span>{frame?.title}</span>
+                    <span>{en ? 'This step' : 'Este paso'}</span>
+                    <span>{translateLabel(frame?.title ?? '', en)}</span>
                   </div>
                   {detail()}
                 </div>
                 <div className={s.card}>
                   <div className={s.cardTitle}>
-                    <span>Condiciones de verificación</span>
-                    <span>{visibleVCs.length ? `${visibleVCs.length} de ${a.vcs.length}` : 'aún ninguna'}</span>
+                    <span>{en ? 'Verification conditions' : 'Condiciones de verificación'}</span>
+                    <span>{visibleVCs.length ? `${visibleVCs.length} ${en ? 'of' : 'de'} ${a.vcs.length}` : en ? 'none yet' : 'aún ninguna'}</span>
                   </div>
                   <div className={s.vcList}>
-                    {visibleVCs.length === 0 && <span className={s.muted}>Aparecen al cruzar cada bucle y, al final, la condición inicial.</span>}
+                    {visibleVCs.length === 0 && <span className={s.muted}>{en ? 'They appear at each loop and, at the end, the initial condition.' : 'Aparecen al cruzar cada bucle y, al final, la condición inicial.'}</span>}
                     {visibleVCs.map((v, i) => (
-                      <VCCard key={i} vc={v} colors={colors} />
+                      <VCCard key={i} vc={v} colors={colors} locale={locale} />
                     ))}
                   </div>
                 </div>

@@ -1,3 +1,4 @@
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, PointMark, Segment, Label, Slider, Segmented, Readout, Callout, RichText, LineChart, useNarrow, fmtCount } from '@/widgets/kit';
 import { DIM_G, oneDimValues, productError, productNeeded, mcSigma, type DimKey } from './lib';
@@ -27,7 +28,8 @@ const fmtBig = (N: number | null) => {
 };
 const fmtErr = (e: number) => (e < 1e-16 ? '< 1e−16' : e.toExponential(1).replace('-', '−'));
 
-export default function DimensionCurseGrid() {
+export default function DimensionCurseGrid({ locale = 'es' }: { locale?: Locale }) {
+  const tr = (es: string, en: string) => locale === 'en' ? en : es;
   const narrow = useNarrow();
   const [key, setKey] = useState<DimKey>('kink');
   const [d, setD] = useState(5);
@@ -62,8 +64,8 @@ export default function DimensionCurseGrid() {
   const nG = atD(need.gauss);
   const nM = atD(need.mc);
   const best = [
-    { name: 'trapecio producto', v: nT },
-    { name: 'Gauss producto', v: nG },
+    { name: tr("trapecio producto", "product trapezoid"), v: nT },
+    { name: tr("Gauss producto", "product Gauss"), v: nG },
     { name: 'Monte Carlo', v: nM },
   ]
     .filter((q) => q.v !== null)
@@ -74,31 +76,31 @@ export default function DimensionCurseGrid() {
   const r = n > 20 ? 1.6 : n > 12 ? 2.4 : 3.4;
 
   return (
-    <Widget
+    <Widget locale={locale}
       onReset={() => {
         setKey('kink');
         setD(5);
         setN(10);
         setEps('1e-3');
       }}
-      hint="Sube la dimensión d: la regla producto multiplica sus puntos por n en cada eje, Monte Carlo no. Cambia al integrando analítico y mira cuánto se retrasa el cruce."
+      hint={tr("Sube la dimensión d: la regla producto multiplica sus puntos por n en cada eje, Monte Carlo no. Cambia al integrando analítico y mira cuánto se retrasa el cruce.", "Increase dimension d: the product rule multiplies its points by n on each axis; Monte Carlo does not. Switch to the analytic integrand and see how much later the crossover occurs.")}
       controls={
         <>
-          <Segmented label="Integrando $g$ por eje" value={key} options={[{ value: 'exp', label: 'Analítico' }, { value: 'kink', label: 'Con esquina' }]} onChange={setKey} />
-          <Slider label="Dimensión $d$" value={d} min={1} max={DMAX} step={1} onChange={(v) => setD(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Slider label="Puntos por eje $n$" value={n} min={2} max={30} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
-          <Segmented label="Error objetivo ε (gráfica)" value={eps} options={EPS.map((e) => ({ value: e, label: EPS_LABEL[e] }))} onChange={setEps} />
+          <Segmented label={tr("Integrando $g$ por eje", "Integrand $g$ per axis")} value={key} options={[{ value: 'exp', label: tr("Analítico", "Analytic") }, { value: 'kink', label: tr("Con esquina", "With a kink") }]} onChange={setKey} />
+          <Slider label={tr("Dimensión $d$", "Dimension $d$")} value={d} min={1} max={DMAX} step={1} onChange={(v) => setD(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Slider label={tr("Puntos por eje $n$", "Points per axis $n$")} value={n} min={2} max={30} step={1} onChange={(v) => setN(Math.round(v))} format={(v) => String(Math.round(v))} />
+          <Segmented label={tr("Error objetivo ε (gráfica)", "Target error ε (chart)")} value={eps} options={EPS.map((e) => ({ value: e, label: EPS_LABEL[e] }))} onChange={setEps} />
         </>
       }
       readouts={
         <>
-          <Readout label="Evaluaciones de la rejilla $N = n^d$" value={fmtBig(N)} emphasis />
-          <Readout label="Error, trapecio producto" value={fmtErr(eTrap)} color="var(--viz-2)" />
-          <Readout label="Error, Gauss producto" value={fmtErr(eGauss)} color="var(--viz-1)" />
-          <Readout label="Error típico de Monte Carlo con esas $N$" value={fmtErr(eMC)} color="var(--viz-5)" />
+          <Readout label={tr("Evaluaciones de la rejilla $N = n^d$", "Grid evaluations $N = n^d$")} value={fmtBig(N)} emphasis />
+          <Readout label={tr("Error, trapecio producto", "Error, product trapezoid")} value={fmtErr(eTrap)} color="var(--viz-2)" />
+          <Readout label={tr("Error, Gauss producto", "Error, product Gauss")} value={fmtErr(eGauss)} color="var(--viz-1)" />
+          <Readout label={tr("Error típico de Monte Carlo con esas $N$", "Typical Monte Carlo error with those $N$")} value={fmtErr(eMC)} color="var(--viz-5)" />
           {best && (
             <Callout tone="info">
-              <RichText text={`Para $\\varepsilon = 10^{${Math.log10(epsV)}}$ en $d = ${d}$: trapecio ${fmtBig(nT)}, Gauss ${fmtBig(nG)}, Monte Carlo ${fmtBig(nM)} evaluaciones. Gana ${best.name}.`} />
+              <RichText text={locale === 'en' ? `For $\\varepsilon = 10^{${Math.log10(epsV)}}$ in $d = ${d}$: trapezoid ${fmtBig(nT)}, Gauss ${fmtBig(nG)}, Monte Carlo ${fmtBig(nM)} evaluations. ${best.name} wins.` : `Para $\\varepsilon = 10^{${Math.log10(epsV)}}$ en $d = ${d}$: trapecio ${fmtBig(nT)}, Gauss ${fmtBig(nG)}, Monte Carlo ${fmtBig(nM)} evaluaciones. Gana ${best.name}.`} />
             </Callout>
           )}
         </>
@@ -106,13 +108,13 @@ export default function DimensionCurseGrid() {
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 0.8fr) minmax(0, 1.6fr)', gap: '0.75rem', alignItems: 'center' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[-0.08, 1.08]} y={[-0.16, 1.08]} height={narrow ? 190 : 210} grid={false} ticks={false} ariaLabel="Rejilla de las dos primeras coordenadas">
+          <Plot x={[-0.08, 1.08]} y={[-0.16, 1.08]} height={narrow ? 190 : 210} grid={false} ticks={false} ariaLabel={tr("Rejilla de las dos primeras coordenadas", "Grid of the first two coordinates")}>
             <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-axis)" width={1} />
             {d >= 2 && <Segment from={[0, 0]} to={[0, 1]} color="var(--viz-axis)" width={1} />}
             {d === 1
               ? pts.map((x, i) => <PointMark key={i} at={[x, 0.5]} color="var(--viz-2)" r={r} />)
               : pts.flatMap((x, i) => pts.map((y, j) => <PointMark key={`${i}-${j}`} at={[x, y]} color="var(--viz-2)" r={r} />))}
-            <Label at={[0.5, -0.1]} text={d <= 2 ? `${n}${d === 2 ? ` × ${n}` : ''} puntos` : `${n} × ${n} puntos, × ${fmtBig(n ** (d - 2))} copias`} size={12} />
+            <Label at={[0.5, -0.1]} text={d <= 2 ? `${n}${d === 2 ? ` × ${n}` : ''} ${tr('puntos', 'points')}` : `${n} × ${n} ${tr('puntos', 'points')}, × ${fmtBig(n ** (d - 2))} ${tr('copias', 'copies')}`} size={12} />
           </Plot>
         </div>
         <div style={{ minWidth: 0 }}>
@@ -120,12 +122,12 @@ export default function DimensionCurseGrid() {
             height={narrow ? 240 : 270}
             marker={d <= DCHART ? d : undefined}
             series={[
-              { name: 'Trapecio producto', points: need.trap.filter(([k, v]) => k <= DCHART && v <= YMAX), color: 'var(--viz-2)' },
-              { name: 'Gauss producto', points: need.gauss.filter(([k, v]) => k <= DCHART && v <= YMAX), color: 'var(--viz-1)' },
+              { name: tr("Trapecio producto", "Product trapezoid"), points: need.trap.filter(([k, v]) => k <= DCHART && v <= YMAX), color: 'var(--viz-2)' },
+              { name: tr("Gauss producto", "product Gauss"), points: need.gauss.filter(([k, v]) => k <= DCHART && v <= YMAX), color: 'var(--viz-1)' },
               { name: 'Monte Carlo (σ²/ε²)', points: need.mc.filter(([k, v]) => k <= DCHART && v <= YMAX), color: 'var(--viz-5)' },
             ]}
-            x={{ label: 'dimensión d', domain: [1, DCHART] }}
-            y={{ label: `evaluaciones para error ${EPS_LABEL[eps]}`, log: true, domain: [1, YMAX] }}
+            x={{ label: tr("dimensión d", "dimension d"), domain: [1, DCHART] }}
+            y={{ label: `${tr('evaluaciones para error', 'evaluations for error')} ${EPS_LABEL[eps]}`, log: true, domain: [1, YMAX] }}
           />
         </div>
       </div>

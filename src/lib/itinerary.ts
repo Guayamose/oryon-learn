@@ -1,5 +1,6 @@
 import { FINAL_STAGE, STAGES } from '@/data/itinerary';
 import type { Curriculum, ModuleData } from '@/lib/curriculum';
+import type { Locale } from '@/lib/i18n';
 
 export interface ItineraryStage {
   id: string;
@@ -24,7 +25,7 @@ export interface Itinerary {
  * Construye el itinerario: las etapas de src/data/itinerary.ts con cada proyecto insertado justo después
  * del último módulo o proyecto que declara como requisito.
  */
-export function buildItinerary(cur: Curriculum): Itinerary {
+export function buildItinerary(cur: Curriculum, locale: Locale = 'es'): Itinerary {
   const projects = cur.modules.filter((m) => m.block === 'bp').sort((a, b) => a.number - b.number);
   const placed = new Set<string>();
   const pending = new Set(projects.map((p) => p.id));
@@ -54,12 +55,18 @@ export function buildItinerary(cur: Curriculum): Itinerary {
       // en la última etapa de módulos, los proyectos que esperan al final pasan a la etapa de proyectos
       if (index < STAGES.length - 1 || id !== s.modules.at(-1)) drain(items);
     }
-    return { id: s.id, index, title: s.title, tagline: s.tagline, items };
+    return { id: s.id, index, title: locale === 'en' ? s.titleEn : s.title, tagline: locale === 'en' ? s.taglineEn : s.tagline, items };
   });
   const finalItems: ModuleData[] = [];
   drain(finalItems);
   for (const id of pending) finalItems.push(cur.byId.get(id)!);
-  if (finalItems.length) stages.push({ ...FINAL_STAGE, index: stages.length, items: finalItems });
+  if (finalItems.length) stages.push({
+    id: FINAL_STAGE.id,
+    index: stages.length,
+    title: locale === 'en' ? FINAL_STAGE.titleEn : FINAL_STAGE.title,
+    tagline: locale === 'en' ? FINAL_STAGE.taglineEn : FINAL_STAGE.tagline,
+    items: finalItems,
+  });
 
   // módulos que no estén en ninguna etapa (por ejemplo, uno nuevo): al final de la última etapa de módulos
   const listed = new Set(stages.flatMap((s) => s.items.map((m) => m.id)));

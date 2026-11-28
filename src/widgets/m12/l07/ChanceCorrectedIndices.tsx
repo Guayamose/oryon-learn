@@ -57,7 +57,8 @@ function simulate(n: number, K: number, kmax: number, rho: number): Row[] {
   return rows;
 }
 
-export default function ChanceCorrectedIndices() {
+export default function ChanceCorrectedIndices({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const narrow = useNarrow();
   const [ref, w] = useWidth<HTMLDivElement>(640, 260);
   const [n, setN] = useState(INIT.n);
@@ -101,30 +102,30 @@ export default function ChanceCorrectedIndices() {
 
   const msg =
     rho === 0
-      ? `Las particiones son independientes de la verdad, así que la información compartida es nula. Aun así, con $k = ${ks}$ el índice de Rand vale ${num(cur.mean[0], 2)} y la NMI ${num(cur.mean[1], 2)}; ARI y AMI valen ${num(cur.mean[2], 3)} y ${num(cur.mean[3], 3)}. La NMI sube porque la información mutua empírica de una tabla ${K} × ${ks} con ${n} puntos es positiva aunque no haya relación (${num(cur.mi, 2)} nats, frente a un valor esperado de ${num(cur.emi, 2)}).`
-      : `Con $\\rho = ${num(rho, 2)}$ una fracción de los puntos copia su clase. Con $k = ${ks}$: ARI ${num(cur.mean[2], 2)}, AMI ${num(cur.mean[3], 2)}, NMI ${num(cur.mean[1], 2)}, Rand ${num(cur.mean[0], 2)}. Los índices corregidos solo suben cuando hay señal, y la señal pierde fuerza cuando $k$ se aleja de $K = ${K}$ y los clusters se parten.`;
+      ? (en ? `Partitions are independent of ground truth, so shared information is zero. Yet with $k = ${ks}$ the Rand index is ${num(cur.mean[0], 2)} and NMI is ${num(cur.mean[1], 2)}; ARI and AMI are ${num(cur.mean[2], 3)} and ${num(cur.mean[3], 3)}. NMI rises because empirical mutual information in a ${K} × ${ks} table with ${n} points is positive even without a relationship (${num(cur.mi, 2)} nats, versus an expected value of ${num(cur.emi, 2)}).` : `Las particiones son independientes de la verdad, así que la información compartida es nula. Aun así, con $k = ${ks}$ el índice de Rand vale ${num(cur.mean[0], 2)} y la NMI ${num(cur.mean[1], 2)}; ARI y AMI valen ${num(cur.mean[2], 3)} y ${num(cur.mean[3], 3)}. La NMI sube porque la información mutua empírica de una tabla ${K} × ${ks} con ${n} puntos es positiva aunque no haya relación (${num(cur.mi, 2)} nats, frente a un valor esperado de ${num(cur.emi, 2)}).`)
+      : (en ? `With $\\rho = ${num(rho, 2)}$ a fraction of points copies its class. With $k = ${ks}$: ARI ${num(cur.mean[2], 2)}, AMI ${num(cur.mean[3], 2)}, NMI ${num(cur.mean[1], 2)}, Rand ${num(cur.mean[0], 2)}. Corrected indices only rise when there is signal, and signal weakens when $k$ moves away from $K = ${K}$ and clusters split.` : `Con $\\rho = ${num(rho, 2)}$ una fracción de los puntos copia su clase. Con $k = ${ks}$: ARI ${num(cur.mean[2], 2)}, AMI ${num(cur.mean[3], 2)}, NMI ${num(cur.mean[1], 2)}, Rand ${num(cur.mean[0], 2)}. Los índices corregidos solo suben cuando hay señal, y la señal pierde fuerza cuando $k$ se aleja de $K = ${K}$ y los clusters se parten.`);
 
   return (
     <Widget
       onReset={reset}
-      hint="Deja $\rho = 0$ (particiones sin información) y sube $k_{\max}$: ¿qué índices siguen cerca de 0? Después sube $\rho$ y mira dónde alcanza su máximo cada uno."
+      hint={en ? "Keep $\\rho = 0$ (uninformative partitions) and increase $k_{\\max}$: which indices stay near 0? Then increase $\\rho$ and see where each peaks." : "Deja $\\rho = 0$ (particiones sin información) y sube $k_{\\max}$: ¿qué índices siguen cerca de 0? Después sube $\\rho$ y mira dónde alcanza su máximo cada uno."}
       controls={
         <>
-          <Slider label="Puntos $n$" value={n} min={40} max={400} step={10} onChange={setN} format={(v) => String(v)} />
-          <Slider label="Clases verdaderas $K$" value={K} min={2} max={10} step={1} onChange={setK} format={(v) => String(v)} />
-          <Slider label="Máximo de clusters $k_{\max}$" value={kmax} min={10} max={Math.min(80, n)} step={1} onChange={setKmax} format={(v) => String(v)} />
-          <Slider label="Información compartida $\rho$" value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Slider label="Marcar $k$" value={ks} min={2} max={kmax} step={1} onChange={setKSel} format={(v) => String(v)} />
+          <Slider label={en ? "Points $n$" : "Puntos $n$"} value={n} min={40} max={400} step={10} onChange={setN} format={(v) => String(v)} />
+          <Slider label={en ? "True classes $K$" : "Clases verdaderas $K$"} value={K} min={2} max={10} step={1} onChange={setK} format={(v) => String(v)} />
+          <Slider label={en ? "Maximum clusters $k_{\\max}$" : "Máximo de clusters $k_{\\max}$"} value={kmax} min={10} max={Math.min(80, n)} step={1} onChange={setKmax} format={(v) => String(v)} />
+          <Slider label={en ? "Shared information $\\rho$" : "Información compartida $\\rho$"} value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Select $k$" : "Marcar $k$"} value={ks} min={2} max={kmax} step={1} onChange={setKSel} format={(v) => String(v)} />
         </>
       }
       readouts={
         <>
-          <Readout label={`Rand, NMI con $k = ${ks}$`} value={`${num(cur.mean[0], 3)}, ${num(cur.mean[1], 3)}`} color="var(--viz-2)" />
-          <Readout label={`ARI, AMI con $k = ${ks}$`} value={`${num(cur.mean[2], 3)}, ${num(cur.mean[3], 3)}`} color="var(--viz-1)" emphasis />
+          <Readout label={`${en ? "Rand, NMI with" : "Rand, NMI con"} $k = ${ks}$`} value={`${num(cur.mean[0], 3)}, ${num(cur.mean[1], 3)}`} color="var(--viz-2)" />
+          <Readout label={`${en ? "ARI, AMI with" : "ARI, AMI con"} $k = ${ks}$`} value={`${num(cur.mean[2], 3)}, ${num(cur.mean[3], 3)}`} color="var(--viz-1)" emphasis />
           {rho === 0 ? (
-            <Readout label="Mayor $|\mathrm{AMI}|$ medio entre todos los $k$" value={num(Math.max(...rows.map((r) => Math.abs(r.mean[3]))), 3)} />
+            <Readout label={en ? "Largest mean $|\\mathrm{AMI}|$ across all $k$" : "Mayor $|\\mathrm{AMI}|$ medio entre todos los $k$"} value={num(Math.max(...rows.map((r) => Math.abs(r.mean[3]))), 3)} />
           ) : (
-            <Readout label="$k$ que maximiza NMI / AMI" value={`${argmax(1)} / ${argmax(3)}`} />
+            <Readout label={en ? "$k$ maximizing NMI / AMI" : "$k$ que maximiza NMI / AMI"} value={`${argmax(1)} / ${argmax(3)}`} />
           )}
           <Callout tone={rho === 0 ? 'warn' : 'info'}>
             <RichText text={msg} />
@@ -135,9 +136,9 @@ export default function ChanceCorrectedIndices() {
       <div ref={ref} style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : `minmax(0, ${W1}fr) minmax(0, ${W2}fr)`, gap, alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text={`Media (línea) y ± 1 desv. típica (banda) de ${R} particiones por cada $k$`} />
+            <RichText text={en ? `Mean (line) and ± 1 standard deviation (band) of ${R} partitions per $k$` : `Media (línea) y ± 1 desv. típica (banda) de ${R} particiones por cada $k$`} />
           </div>
-          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label="Índices frente al número de clusters" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W1} ${H}`} width={W1} height={H} role="img" aria-label={en ? "Indices versus number of clusters" : "Índices frente al número de clusters"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {[0, 0.25, 0.5, 0.75, 1].map((v) => (
                 <g key={v}>
@@ -184,9 +185,9 @@ export default function ChanceCorrectedIndices() {
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>
-            <RichText text="Información mutua $I$ y su valor esperado $\E[I]$ (nats)" />
+            <RichText text={en ? "Mutual information $I$ and its expected value $\\E[I]$ (nats)" : "Información mutua $I$ y su valor esperado $\\E[I]$ (nats)"} />
           </div>
-          <svg viewBox={`0 0 ${W2} ${H}`} width={W2} height={H} role="img" aria-label="Información mutua empírica y esperada frente a k" style={{ display: 'block', maxWidth: '100%' }}>
+          <svg viewBox={`0 0 ${W2} ${H}`} width={W2} height={H} role="img" aria-label={en ? "Empirical and expected mutual information versus k" : "Información mutua empírica y esperada frente a k"} style={{ display: 'block', maxWidth: '100%' }}>
             <g aria-hidden="true">
               {linearTicks(0, miMax, 4).map((t) => (
                 <g key={t.v}>
@@ -220,8 +221,8 @@ export default function ChanceCorrectedIndices() {
           { label: 'NMI', color: 'var(--viz-5)', kind: 'dash' },
           { label: 'ARI', color: 'var(--viz-1)', kind: 'line' },
           { label: 'AMI', color: 'var(--viz-3)', kind: 'line' },
-          { label: 'información mutua $I$ (derecha)', color: 'var(--viz-5)', kind: 'line' },
-          { label: 'valor esperado $\\E[I]$ (derecha)', color: 'var(--ink-2)', kind: 'dash' },
+          { label: (en ? 'mutual information $I$ (right)' : 'información mutua $I$ (derecha)'), color: 'var(--viz-5)', kind: 'line' },
+          { label: (en ? 'expected value $\\E[I]$ (right)' : 'valor esperado $\\E[I]$ (derecha)'), color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />
     </Widget>
